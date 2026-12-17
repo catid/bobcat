@@ -106,6 +106,7 @@ PRETTY_LATENCY_LABELS: Dict[str, str] = {
 }
 
 PRETTY_QUALITY_LABELS: Dict[str, Tuple[str, str]] = {
+    "P_rs1b_qr44": ("QR RS(44,28) GMD-Chase vs Hard t=8", "Optical & Short"),
     "P_qr_format_2copy": ("QR Format (30,5) 2-Copy ML vs Hard", "Optical & Short"),
     "P_qr_version_2copy": ("QR Version (36,6) 2-Copy ML vs Hard", "Optical & Short"),
     "P_golay_m17": ("M17 Golay (24,12) Turyn ML vs Hard t=3", "Optical & Short"),
@@ -120,8 +121,9 @@ PRETTY_QUALITY_LABELS: Dict[str, Tuple[str, str]] = {
     "P_ldpc_tc128": ("CCSDS TC128 (128,64) OSD-3 vs BP-25", "HF & Space LDPC"),
     "P_ldpc_datac0": ("FreeDV DATAC0 (256,112) OSD-2 vs BP-25", "HF & Space LDPC"),
     "P_vara_ctrl_wava": ("HF Control (128,64) WAVA vs Hard", "HF & Wireless"),
-    "P_ble_s2_l8": ("BLE Coded S=2 List-8 vs Hard", "HF & Wireless"),
-    "P_rfid_epc_l16": ("RFID Gen2 EPC List-16 vs List-1", "HF & Wireless"),
+    "P_ble_s2_l8": ("BLE Coded S=2 List-16 vs Hard", "HF & Wireless"),
+    "P_rfid_epc_l16": ("RFID Gen2 EPC List-16 vs Pair Slicer", "HF & Wireless"),
+    "P_adsb_df17": ("ADS-B DF17 Soft Repair vs Hard CRC24", "HF & Wireless"),
 }
 
 
@@ -293,8 +295,8 @@ def plot_latency_overview(
         b_p99 = statistics.median(x[1] for x in b_samples)
         deep_items.append((PRETTY_LATENCY_LABELS.get(c, c), b_med, max(b_med, b_p99)))
 
-    fig, (ax_a, ax_b) = plt.subplots(1, 2, figsize=(15.8, 8.6), dpi=240)
-    fig.subplots_adjust(left=0.17, right=0.98, top=0.85, bottom=0.09, wspace=0.38)
+    fig, (ax_a, ax_b) = plt.subplots(1, 2, figsize=(16.2, 9.4), dpi=240)
+    fig.subplots_adjust(left=0.18, right=0.98, top=0.86, bottom=0.08, wspace=0.38)
 
     # Panel A: Paired Speedup Shootout
     y_a = np.arange(len(paired_items))[::-1]
@@ -437,8 +439,14 @@ def plot_coding_gains(
             [p[0] for p in rv_pts], [p[1] for p in rv_pts], [p[2] for p in rv_pts], 0.01
         )
         if bc_x is not None and rv_x is not None:
+            gain_db = rv_x - bc_x
+            if gain_db <= 0.0:
+                raise ValueError(
+                    f"Non-positive AWGN coding gain for {pair}: {gain_db:+.2f} dB "
+                    f"(bobcat={bc_x:.2f} dB vs {riv}={rv_x:.2f} dB)"
+                )
             lbl, fam = PRETTY_QUALITY_LABELS.get(pair, (pair, "FEC"))
-            gain_entries.append((lbl, fam, rv_x - bc_x, bc_x, rv_x))
+            gain_entries.append((lbl, fam, gain_db, bc_x, rv_x))
 
     fam_colors = {
         "Optical & Short": C_BOBCAT,
@@ -449,8 +457,8 @@ def plot_coding_gains(
         "FEC": C_SLATE,
     }
 
-    fig, (ax_a, ax_b) = plt.subplots(1, 2, figsize=(15.6, 8.0), dpi=240)
-    fig.subplots_adjust(left=0.22, right=0.98, top=0.88, bottom=0.10, wspace=0.24)
+    fig, (ax_a, ax_b) = plt.subplots(1, 2, figsize=(16.4, 9.5), dpi=240)
+    fig.subplots_adjust(left=0.22, right=0.98, top=0.83, bottom=0.08, wspace=0.24)
 
     # Panel A: Horizontal dB Coding Gain Bars @ FER = 0.01
     y_a = np.arange(len(gain_entries))[::-1]
@@ -459,11 +467,11 @@ def plot_coding_gains(
     ax_a.barh(y_a, gains, height=0.60, color=cols, edgecolor=C_EDGE, linewidth=0.55)
 
     max_g = max(gains) if gains else 4.0
-    ax_a.set_xlim(0.0, max_g * 1.48)
+    ax_a.set_xlim(0.0, max_g * 1.54)
     ax_a.set_yticks(y_a)
     ax_a.set_yticklabels([g[0] for g in gain_entries])
     ax_a.set_xlabel("Verified AWGN Sensitivity Gain @ FER = 0.01 (dB — higher is better)")
-    ax_a.set_title("A. Soft-Decision Coding Gain Over Hard / BP Baselines")
+    ax_a.set_title("A. Soft-Decision Coding Gain Over Hard / BP Baselines", pad=42)
     ax_a.grid(True, axis="x", color=C_GRID, linestyle="--", linewidth=0.7)
     ax_a.set_axisbelow(True)
     ax_a.spines["top"].set_visible(False)
@@ -477,7 +485,17 @@ def plot_coding_gains(
             handles.append(
                 plt.Rectangle((0, 0), 1, 1, facecolor=fam_colors.get(fam, C_BOBCAT), edgecolor=C_EDGE, linewidth=0.5)
             )
-    ax_a.legend(handles, seen_fams, loc="lower right", frameon=True, facecolor="#FFFFFF", edgecolor="#CBD5E1")
+    ax_a.legend(
+        handles,
+        seen_fams,
+        loc="lower right",
+        bbox_to_anchor=(1.0, 1.01),
+        ncol=3,
+        fontsize=8.0,
+        frameon=True,
+        facecolor="#FFFFFF",
+        edgecolor="#CBD5E1",
+    )
 
     for yi, (_, _, g_db, bc_x, rv_x) in zip(y_a, gain_entries):
         ax_a.text(
@@ -497,6 +515,7 @@ def plot_coding_gains(
         ("P_golay_m17", "M17 Golay (24,12)", C_BOBCAT, "s"),
         ("P_osd_ebch128", "eBCH(128,64) OSD-3", C_TEAL, "^"),
         ("P_ldpc_ft8", "FT8 (174,91) OSD-3", C_PURPLE, "D"),
+        ("P_vara_ctrl_wava", "HF Control WAVA", C_BOBCAT_DARK, "P"),
     ]
     for pair_id, short_lbl, col, mk in showcase:
         if pair_id not in rival_for_pair:
@@ -523,7 +542,7 @@ def plot_coding_gains(
     ax_b.set_ylim(4e-4, 1.05)
     ax_b.set_xlabel("Channel Eb/N0 (dB)")
     ax_b.set_ylabel("Verified Frame Error Rate (FER = 1 - P_correct)")
-    ax_b.set_title("B. Paired AWGN Frame Error Rate Waterfalls")
+    ax_b.set_title("B. Paired AWGN Frame Error Rate Waterfalls", pad=16)
     ax_b.grid(True, which="both", color=C_GRID, linestyle="--", linewidth=0.65)
     ax_b.set_axisbelow(True)
     ax_b.spines["top"].set_visible(False)
@@ -583,23 +602,27 @@ def plot_isa_scaling(
         "NEON": "#0072B2",
     }
 
-    fig, (ax_a, ax_b) = plt.subplots(1, 2, figsize=(15.6, 7.6), dpi=240)
-    fig.subplots_adjust(left=0.07, right=0.90, top=0.86, bottom=0.16, wspace=0.22)
+    fig, (ax_a, ax_b) = plt.subplots(1, 2, figsize=(17.4, 8.8), dpi=240)
+    fig.subplots_adjust(left=0.06, right=0.91, top=0.72, bottom=0.14, wspace=0.20)
 
     short_x_labels = {
+        "verify_quant_post": "Verify\n64-Cand",
         "rs1b_qr_44_28_b64": "RS(44,28)\nB=64 Hard",
         "golay_m17_turyn": "M17 Golay\nTuryn ML",
         "wava_k9_64": "K=9 WAVA\n4-Pass",
-        "osd_ebch128_ord2": "eBCH(128,64)\nMRB OSD-2",
+        "osd_ebch128_ord2": "eBCH128\nOSD-2",
         "ldpc_ft8_bp25": "FT8 LDPC\nBP-25",
         "ldpc_ft8_osd2": "FT8 LDPC\nBP+OSD-2",
         "vara_qrn_16x32": "HF QRN\n16x32",
+        "vara_ir_k512_dec": "HF HARQ\nk=512",
+        "ble_s8_128_l8": "BLE S=8\nList-8",
+        "adsb_df17_repair": "ADS-B\nDF17",
     }
 
-    # Panel A: Grouped Speedup vs Portable Scalar (log2 scale so both 135x GFNI and 2x-30x kernels shine)
+    # Panel A: Grouped Speedup vs Portable Scalar (log2 scale so both 100x+ GFNI and 2x-30x kernels shine)
     x_k = np.arange(len(kernels))
     n_t = max(1, len(present_tiers))
-    bar_w = min(0.13, 0.78 / n_t)
+    bar_w = min(0.13, 0.80 / n_t)
     max_sp = 1.0
 
     for ti, tier in enumerate(present_tiers):
@@ -609,7 +632,7 @@ def plot_isa_scaling(
         bars = ax_a.bar(
             x_k + offset, vals, width=bar_w * 0.92,
             color=tier_palette.get(tier, C_BOBCAT),
-            edgecolor=C_EDGE, linewidth=0.45, label=tier
+            edgecolor=C_EDGE, linewidth=0.42, label=tier
         )
         if tier == present_tiers[-1]:
             for bx, v in zip(bars, vals):
@@ -618,25 +641,36 @@ def plot_isa_scaling(
                     v * 1.07,
                     f"{v:.1f}x",
                     ha="center", va="bottom",
-                    fontsize=7.6, fontweight="bold", color=C_BOBCAT_DARK
+                    fontsize=7.2, fontweight="bold", color=C_BOBCAT_DARK
                 )
 
     ax_a.set_yscale("log", base=2)
     ax_a.yaxis.set_major_formatter(ticker.FuncFormatter(lambda val, _pos: f"{val:g}x"))
     ax_a.set_ylim(0.80, max_sp * 2.2)
     ax_a.set_xticks(x_k)
-    ax_a.set_xticklabels([short_x_labels.get(k, k_labels[k]) for k in kernels], fontsize=8.3)
+    ax_a.set_xticklabels([short_x_labels.get(k, k_labels[k]) for k in kernels], fontsize=7.9)
     ax_a.set_ylabel("Speedup Over Portable Scalar (log2 scale — higher is better)")
-    ax_a.set_title("A. Runtime Per-TU SIMD Dispatch Speedup vs Scalar")
+    ax_a.set_title("A. Runtime Per-TU SIMD Dispatch Speedup vs Scalar", pad=46)
     ax_a.grid(True, which="major", axis="y", color=C_GRID, linestyle="--", linewidth=0.7)
     ax_a.set_axisbelow(True)
     ax_a.spines["top"].set_visible(False)
     ax_a.spines["right"].set_visible(False)
-    ax_a.legend(loc="upper right", ncol=2, frameon=True, facecolor="#FFFFFF", edgecolor="#CBD5E1")
+    ax_a.legend(
+        loc="lower right",
+        bbox_to_anchor=(1.0, 1.01),
+        ncol=3,
+        fontsize=8.0,
+        frameon=True,
+        facecolor="#FFFFFF",
+        edgecolor="#CBD5E1",
+    )
 
     # Panel B: Per-Job Latency Trajectory Across Tiers
-    line_colors = [C_BOBCAT, C_VERMILION, C_TEAL, C_PURPLE, C_REF, C_BOBCAT_DARK, C_SLATE]
-    markers = ["o", "s", "^", "D", "v", "P", "X"]
+    line_colors = [
+        C_BOBCAT, C_VERMILION, C_TEAL, C_PURPLE, C_REF,
+        C_BOBCAT_DARK, "#0F766E", "#B45309", "#7C3AED", C_SLATE,
+    ]
+    markers = ["o", "s", "^", "D", "v", "P", "X", "h", "<", ">"]
     x_t = np.arange(len(present_tiers))
     all_lats: List[float] = []
     end_annots: List[Tuple[float, str, str]] = []
@@ -647,26 +681,34 @@ def plot_isa_scaling(
         col = line_colors[ki % len(line_colors)]
         mk = markers[ki % len(markers)]
         ax_b.semilogy(
-            x_t, ys, color=col, marker=mk, markersize=5.0, linewidth=2.0,
+            x_t, ys, color=col, marker=mk, markersize=4.8, linewidth=1.9,
             label=k_labels[k]
         )
         end_annots.append((math.log10(max(ys[-1], 1e-6)), fmt_us(ys[-1]), col))
 
     ax_b.set_xticks(x_t)
     ax_b.set_xticklabels(present_tiers, rotation=18, ha="right")
-    ax_b.set_xlim(-0.25, len(present_tiers) - 1 + 1.05)
-    ax_b.set_ylim(min(all_lats) * 0.50, max(all_lats) * 2.2)
+    ax_b.set_xlim(-0.25, len(present_tiers) - 1 + 1.10)
+    ax_b.set_ylim(min(all_lats) * 0.45, max(all_lats) * 2.2)
     ax_b.set_ylabel("Median Single-Core Latency per Job (µs, log scale)")
-    ax_b.set_title("B. Per-Job Latency Trajectory Across Explicit ISA Selectors")
+    ax_b.set_title("B. Per-Job Latency Trajectory Across Explicit ISA Selectors", pad=76)
     ax_b.grid(True, which="both", color=C_GRID, linestyle="--", linewidth=0.65)
     ax_b.set_axisbelow(True)
     ax_b.spines["top"].set_visible(False)
     ax_b.spines["right"].set_visible(False)
-    ax_b.legend(loc="upper right", fontsize=7.9, frameon=True, facecolor="#FFFFFF", edgecolor="#CBD5E1")
+    ax_b.legend(
+        loc="lower right",
+        bbox_to_anchor=(1.0, 1.01),
+        ncol=2,
+        fontsize=7.3,
+        frameon=True,
+        facecolor="#FFFFFF",
+        edgecolor="#CBD5E1",
+    )
 
     # Repel right-hand endpoint labels in log10-space so adjacent lines never overlap
     indexed = sorted(enumerate(end_annots), key=lambda t: t[1][0])
-    min_gap_log = 0.14
+    min_gap_log = 0.16
     placed_logs = [item[1][0] for item in indexed]
     for i in range(1, len(placed_logs)):
         if placed_logs[i] - placed_logs[i - 1] < min_gap_log:
@@ -678,7 +720,7 @@ def plot_isa_scaling(
             10.0 ** plog,
             txt,
             va="center", ha="left",
-            fontsize=7.8, fontweight="bold", color=col,
+            fontsize=7.6, fontweight="bold", color=col,
         )
 
     fig.suptitle(
