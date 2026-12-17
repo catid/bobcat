@@ -1,0 +1,1124 @@
+/-
+  Challenge.lean
+  Definition-only specification ledger for `bobcat_bounds` (Section 6.1, Milestone M0-M4 64/64 Closure).
+  Imports `BobcatBounds.Defs` and `BobcatBounds.Fixtures` ONLY (`0` implementation imports,
+  `0` custom postulates, `0` unfinished proof holes). Stores all 64 closed public theorem
+  statements (`01..64` across all 9 proof modules) as named `Prop` definitions.
+-/
+
+import BobcatBounds.Defs
+import BobcatBounds.Fixtures
+
+namespace Challenge
+
+open BobcatBounds
+
+/-! ### 1. `BobcatBounds/GF8.lean` (IDs `01..08`) -/
+
+def stmt_01_gf8_moduli_irreducible : Prop :=
+  ∀ m16 ∈ kGf8AllModuli,
+    (∀ a b : BitVec 8, a ≠ 0#8 → b ≠ 0#8 → clmul8 a b ≠ m16) ∧
+    (∀ d : BitVec 8, 2 ≤ d.toNat → d.toNat < 32 → ∀ q : BitVec 8, clmul8 d q ≠ m16)
+
+def stmt_02_gf8_mul_inverse : Prop :=
+  ∀ m16 ∈ kGf8AllModuli,
+    (∀ a b c : BitVec 8, gf8Mul m16 (gf8Mul m16 a b) c = gf8Mul m16 a (gf8Mul m16 b c)) ∧
+    (∀ a b : BitVec 8, gf8Mul m16 a b = gf8Mul m16 b a) ∧
+    (∀ a b c : BitVec 8, gf8Mul m16 a (b ^^^ c) = gf8Mul m16 a b ^^^ gf8Mul m16 a c) ∧
+    (∀ a : BitVec 8, gf8Mul m16 1#8 a = a ∧ gf8Mul m16 a 1#8 = a) ∧
+    (∀ x : BitVec 8, x ≠ 0#8 →
+      gf8Inv m16 x = gf8Pow m16 x 254 ∧ gf8Mul m16 x (gf8Pow m16 x 254) = 1#8)
+
+def stmt_03_gfni_affine_rows : Prop :=
+  ∀ (M : BitVec 64) (x y : BitVec 8),
+    gfniQwordLane M 0#8 x = gfniParityRows M x ∧
+    (∀ i : Fin 8, (gfniQwordLane M 0#8 x).getLsbD i.val = byteParity (x &&& gfniSection32Row M i.val)) ∧
+    gfniQwordLane M 0#8 (x ^^^ y) = gfniQwordLane M 0#8 x ^^^ gfniQwordLane M 0#8 y ∧
+    gfniQwordLane M 0#8 0#8 = 0#8
+
+def stmt_04_gf8_forward_maps : Prop :=
+  ∀ (x y : BitVec 8),
+    (gfniQwordLane kGfni11DTo11B 0#8 0x01#8 = 0x01#8 ∧
+     gfniQwordLane kGfni11DTo11B 0#8 0x02#8 = kRoot11DIn11B ∧
+     gfniQwordLane kGfni11DTo11B 0#8 (gf8Mul kMod11D x y) =
+       gf8Mul kMod11B (gfniQwordLane kGfni11DTo11B 0#8 x) (gfniQwordLane kGfni11DTo11B 0#8 y)) ∧
+    (gfniQwordLane kGfni12DTo11B 0#8 0x01#8 = 0x01#8 ∧
+     gfniQwordLane kGfni12DTo11B 0#8 0x02#8 = kRoot12DIn11B ∧
+     gfniQwordLane kGfni12DTo11B 0#8 (gf8Mul kMod12D x y) =
+       gf8Mul kMod11B (gfniQwordLane kGfni12DTo11B 0#8 x) (gfniQwordLane kGfni12DTo11B 0#8 y)) ∧
+    (gfniQwordLane kGfni187To11B 0#8 0x01#8 = 0x01#8 ∧
+     gfniQwordLane kGfni187To11B 0#8 0x02#8 = kRoot187In11B ∧
+     gfniQwordLane kGfni187To11B 0#8 (gf8Mul kMod187 x y) =
+       gf8Mul kMod11B (gfniQwordLane kGfni187To11B 0#8 x) (gfniQwordLane kGfni187To11B 0#8 y))
+
+def stmt_05_gf8_inverse_maps : Prop :=
+  ∀ (s : GF8WireRepr) (x : BitVec 8),
+    reprInverse s (reprForward s x) = x ∧
+    reprForward s (reprInverse s x) = x ∧
+    gfniQwordLane kGfniIdentity 0#8 x = x
+
+def stmt_06_ccsds_trace_dual : Prop :=
+  ∀ (x : BitVec 8),
+    (∀ j : Fin 8,
+      gf8TraceByte kMod187 (gf8Mul kMod187 x (gf8Pow kMod187 0x02#8 (117 * (7 - j.val)))) =
+        (if (ccsdsConvToDual x).getLsbD j.val then 1#8 else 0#8)) ∧
+    (∀ j : Fin 8, ccsdsConvToDual (bvBasis 8 j.val) = kCcsdsTalUnitCols j) ∧
+    ccsdsDualToConv (ccsdsConvToDual x) = x ∧
+    ccsdsConvToDual (ccsdsDualToConv x) = x
+
+def stmt_07_ccsds_dual_gfni : Prop :=
+  ∀ (u v : BitVec 8),
+    reprForward .dual187 u = reprForward .poly187 (ccsdsDualToConv u) ∧
+    reprInverse .dual187 u = ccsdsConvToDual (reprInverse .poly187 u) ∧
+    reprForward .dual187 kCcsdsDualOne = 0x01#8 ∧
+    reprForward .dual187 kCcsdsDualAlpha = kRoot187In11B ∧
+    reprForward .dual187 (ccsdsDualMul u v) =
+      gf8Mul kMod11B (reprForward .dual187 u) (reprForward .dual187 v)
+
+def stmt_08_gf8_transport_groupoid : Prop :=
+  ∀ (s t u : GF8WireRepr) (x y : BitVec 8),
+    gf8Transport s t (x ^^^ y) = gf8Transport s t x ^^^ gf8Transport s t y ∧
+    gf8Transport s t (reprUnit s) = reprUnit t ∧
+    gf8Transport s t (reprMul s x y) = reprMul t (gf8Transport s t x) (gf8Transport s t y) ∧
+    gf8Transport t s (gf8Transport s t x) = x ∧
+    gf8Transport s s x = x ∧
+    gf8Transport t u (gf8Transport s t x) = gf8Transport s u x ∧
+    gf8Transport .poly187 .poly11D x = gfniQwordLane kGfni187To11D 0#8 x ∧
+    gf8Transport .poly187 .poly11D 0x02#8 = 0x34#8 ∧
+    gf8Pow kMod11D 0x02#8 106 = 0x34#8 ∧
+    gf8Transport .poly187 .poly11D (rsBeta kMod187 11) = rsBeta kMod11D 146
+
+/-! ### 2. `BobcatBounds/CyclicRS.lean` (IDs `09..18`) -/
+
+def stmt_09_rs_roots_distinct : Prop :=
+  ∀ {m16 : BitVec 16} {n k fcr prim : Nat},
+    ValidRSParams m16 n k fcr prim →
+    (∀ j, j < n → rsWireLoc m16 n prim j ≠ 0#8) ∧
+    (∀ j1, j1 < n → ∀ j2, j2 < n → j1 ≠ j2 → rsWireLoc m16 n prim j1 ≠ rsWireLoc m16 n prim j2) ∧
+    (∀ i, i < n - k → rsGenRoot m16 fcr prim i ≠ 0#8) ∧
+    (∀ i1, i1 < n - k → ∀ i2, i2 < n - k → i1 ≠ i2 →
+      rsGenRoot m16 fcr prim i1 ≠ rsGenRoot m16 fcr prim i2)
+
+def stmt_10_rs_systematic_shortening : Prop :=
+  ∀ {m16 : BitVec 16} {n k fcr prim : Nat},
+    ValidRSParams m16 n k fcr prim →
+    ∀ (msg : List (BitVec 8)) (pad : Nat),
+      let r := n - k
+      let cw := rsEncode m16 fcr prim r msg
+      cw.length = msg.length + r ∧
+      cw.take msg.length = msg ∧
+      (∀ i, i < r → rsSyndrome m16 fcr prim cw i = 0#8) ∧
+      rsParityDesc m16 fcr prim r (List.replicate pad 0#8 ++ msg) = rsParityDesc m16 fcr prim r msg ∧
+      rsEncode m16 fcr prim r (List.replicate pad 0#8 ++ msg) = List.replicate pad 0#8 ++ cw ∧
+      (rsEncode m16 fcr prim r (List.replicate pad 0#8 ++ msg)).drop pad = cw
+
+def stmt_11_rs_modified_syndromes : Prop :=
+  ∀ {m16 : BitVec 16} {n k fcr prim : Nat},
+    ValidRSParams m16 n k fcr prim →
+    ∀ (cw err : List (BitVec 8)),
+      cw.length = n →
+      err.length = n →
+      (∀ i, i < n - k → rsSyndrome m16 fcr prim cw i = 0#8) →
+      ∀ (erasures : List Nat),
+        erasures.length ≤ n - k →
+        let r := n - k
+        let e := erasures.length
+        let y := List.zipWith (· ^^^ ·) cw err
+        let modSyn := rsModifiedSyndromes m16 fcr prim r y erasures
+        modSyn.length = r - e ∧
+        (∀ i, i < r - e → modSyn.getD i 0#8 = rsUnknownErrorSum m16 n fcr prim err erasures i)
+
+def stmt_12_bm_prefix_minimal : Prop :=
+  ∀ {m16 : BitVec 16},
+    ValidRSModulus m16 →
+    ∀ (s : List (BitVec 8)) (k : Nat),
+      let st := rsBmPrefix m16 s k
+      st.L ≤ k ∧
+      st.b ≠ 0#8 ∧
+      RsLfsrGenerates m16 s k st.C st.L ∧
+      (∀ (C' : Poly8) (L' : Nat), RsLfsrGenerates m16 s k C' L' → st.L ≤ L')
+
+def stmt_13_ribm_scaled_equivalence : Prop :=
+  ∀ {m16 : BitVec 16},
+    ValidRSModulus m16 →
+    ∀ (n fcr prim r : Nat)
+      (y : List (BitVec 8))
+      (erasures : List Nat)
+      (s : List (BitVec 8)) (k : Nat),
+      let st := rsBmPrefix m16 s k
+      let uf := rsInvFreeBmPrefix m16 s k
+      let scale := poly8Coeff uf.C 0
+      let gamma := rsLocatorPoly m16 n prim erasures
+      let S := rsSyndromePoly m16 fcr prim r y
+      let lambdaNorm := poly8Mul m16 gamma st.C
+      let lambdaUf := poly8Mul m16 gamma uf.C
+      let omegaNorm := poly8ModZr r (poly8Mul m16 S lambdaNorm)
+      let omegaUf := poly8ModZr r (poly8Mul m16 S lambdaUf)
+      scale ≠ 0#8 ∧
+      uf.L = st.L ∧
+      uf.m = st.m ∧
+      uf.C = poly8Scale m16 scale st.C ∧
+      lambdaUf = poly8Scale m16 scale lambdaNorm ∧
+      omegaUf = poly8Scale m16 scale omegaNorm ∧
+      (∀ degBound : Nat, r ≤ 32 → degBound ≤ 16 →
+        let vec49 := rsFast49Pack r omegaUf lambdaUf
+        vec49.length = 49 ∧
+        rsFast49ExtractEval r vec49 = omegaUf ∧
+        rsFast49ExtractLoc degBound vec49 = poly8ModZr (degBound + 1) lambdaUf)
+
+def stmt_14_bm_locator_exact : Prop :=
+  ∀ {m16 : BitVec 16} {n k fcr prim : Nat},
+    ValidRSParams m16 n k fcr prim →
+    ∀ (cw err : List (BitVec 8)),
+      cw.length = n →
+      err.length = n →
+      (∀ i, i < n - k → rsSyndrome m16 fcr prim cw i = 0#8) →
+      ∀ (erasures : List Nat),
+        (∀ u ∈ erasures, u < n) →
+        ∀ (errLocs : List Nat),
+          errLocs.Nodup →
+          (∀ u ∈ errLocs, u < n ∧ u ∉ erasures ∧ err.getD u 0#8 ≠ 0#8) →
+          (∀ j, j < n → j ∉ erasures → err.getD j 0#8 ≠ 0#8 → j ∈ errLocs) →
+          2 * errLocs.length + erasures.length ≤ n - k →
+          let r := n - k
+          let y := List.zipWith (· ^^^ ·) cw err
+          let modSyn := rsModifiedSyndromes m16 fcr prim r y erasures
+          let bm := rsBmRun m16 modSyn
+          bm.L = errLocs.length ∧
+          bm.C = rsLocatorPoly m16 n prim errLocs
+
+def stmt_15_chien_simple_roots : Prop :=
+  ∀ {m16 : BitVec 16} {n k fcr prim : Nat},
+    ValidRSParams m16 n k fcr prim →
+    ∀ (activeLocs : List Nat),
+      activeLocs.Nodup →
+      (∀ u ∈ activeLocs, u < n) →
+      ∀ (scale : BitVec 8), scale ≠ 0#8 →
+        let lambda := poly8Scale m16 scale (rsLocatorPoly m16 n prim activeLocs)
+        (∀ j, j < n →
+          (poly8Eval m16 lambda (gf8Inv m16 (rsWireLoc m16 n prim j)) = 0#8 ↔ j ∈ activeLocs)) ∧
+        (∀ j, j ∈ activeLocs →
+          poly8Eval m16 (poly8Deriv lambda) (gf8Inv m16 (rsWireLoc m16 n prim j)) ≠ 0#8)
+
+def stmt_16_forney_magnitude_exact : Prop :=
+  ∀ {m16 : BitVec 16} {n k fcr prim : Nat},
+    ValidRSParams m16 n k fcr prim →
+    ∀ (cw err : List (BitVec 8)),
+      cw.length = n →
+      err.length = n →
+      (∀ i, i < n - k → rsSyndrome m16 fcr prim cw i = 0#8) →
+      ∀ (activeLocs : List Nat),
+        activeLocs.Nodup →
+        (∀ u ∈ activeLocs, u < n) →
+        activeLocs.length ≤ n - k →
+        (∀ idx, idx < n → idx ∉ activeLocs → err.getD idx 0#8 = 0#8) →
+        ∀ (scale : BitVec 8), scale ≠ 0#8 →
+          let r := n - k
+          let y := List.zipWith (· ^^^ ·) cw err
+          let lambda := poly8Scale m16 scale (rsLocatorPoly m16 n prim activeLocs)
+          let omega := poly8ModZr r (poly8Mul m16 (rsSyndromePoly m16 fcr prim r y) lambda)
+          ∀ j, j ∈ activeLocs →
+            rsForneyMagnitude m16 n fcr prim omega lambda j = err.getD j 0#8
+
+def stmt_17_rs_decode_radius : Prop :=
+  ∀ {m16 : BitVec 16} {n k fcr prim : Nat},
+    ValidRSParams m16 n k fcr prim →
+    ∀ (cw err : List (BitVec 8)),
+      cw.length = n →
+      err.length = n →
+      (∀ i, i < n - k → rsSyndrome m16 fcr prim cw i = 0#8) →
+      ∀ (erasures : List Nat),
+        erasures.Nodup →
+        (∀ u ∈ erasures, u < n) →
+        2 * rsOutsideDiffCount (List.zipWith (· ^^^ ·) cw err) cw n erasures + erasures.length ≤ n - k →
+        let y := List.zipWith (· ^^^ ·) cw err
+        rsDecodeHard m16 n k fcr prim y erasures = some cw ∧
+        (∀ cw' : List (BitVec 8),
+          cw'.length = n →
+          (∀ i, i < n - k → rsSyndrome m16 fcr prim cw' i = 0#8) →
+          2 * rsOutsideDiffCount y cw' n erasures + erasures.length ≤ n - k →
+          cw' = cw)
+
+def stmt_18_rs_decode_transport : Prop :=
+  ∀ (n k fcr : Nat)
+    (msg y : List (BitVec 8))
+    (erasures : List Nat),
+    let phi := gf8Transport .poly187 .poly11D
+    let phiInv := gf8Transport .poly11D .poly187
+    let r := n - k
+    phi (rsBeta kMod187 11) = rsBeta kMod11D 146 ∧
+    phi (rsBeta kMod187 11) ≠ rsBeta kMod11D 1 ∧
+    (rsEncode kMod187 fcr 11 r msg).map phi = rsEncode kMod11D fcr 146 r (msg.map phi) ∧
+    (rsEncode kMod11D fcr 146 r (msg.map phi)).map phiInv = rsEncode kMod187 fcr 11 r msg ∧
+    rsDecodeHard kMod11D n k fcr 146 (y.map phi) erasures =
+      (rsDecodeHard kMod187 n k fcr 11 y erasures).map (List.map phi) ∧
+    (rsDecodeHard kMod11D n k fcr 146 (y.map phi) erasures).map (List.map phiInv) =
+      rsDecodeHard kMod187 n k fcr 11 y erasures
+
+/-! ### 3. `BobcatBounds/Golay.lean` (IDs `19..24`) -/
+
+def stmt_19_golay_systematic_bijection : Prop :=
+  ∀ (m m1 m2 : BitVec 12),
+    m17GolayEncode 0#12 = 0#24 ∧
+    m17GolayEncode (m1 ^^^ m2) = m17GolayEncode m1 ^^^ m17GolayEncode m2 ∧
+    (m17GolayEncode m).extractLsb' 12 12 = m ∧
+    (m17GolayEncode m1 = m17GolayEncode m2 → m1 = m2) ∧
+    m17GolayEncode 0x001#12 = 0x0018eb#24 ∧
+    (∀ j : Fin 12, (m17GolayEncode (bvBasis 12 j.val)).truncate 12 = kM17PinnedParityRow j)
+
+def stmt_20_golay_spectrum_distance : Prop :=
+  (∀ w : Nat, golayWeightCount4096 w = kGolayExpectedWeightCount w) ∧
+  (∀ m : BitVec 12, m ≠ 0#12 → 8 ≤ bitVecPopcount (m17GolayEncode m)) ∧
+  (∀ m1 m2 : BitVec 12, m1 ≠ m2 → 8 ≤ hammingDist24 (m17GolayEncode m1) (m17GolayEncode m2)) ∧
+  bitVecPopcount (m17GolayEncode 0x001#12) = 8
+
+def stmt_21_golay_doubly_even_self_dual : Prop :=
+  (∀ m : BitVec 12, bitVecPopcount (m17GolayEncode m) % 4 = 0) ∧
+  (∀ v : BitVec 24, IsOrthogonalToM17 v ↔ IsM17Codeword v)
+
+def stmt_22_turyn_partition_bijective : Prop :=
+  (∀ tIdx aIdx bIdx : BitVec 4,
+    m17GolayEncode (turynToM17Msg tIdx aIdx bIdx) = turynMap tIdx aIdx bIdx ∧
+    m17MsgToTuryn (turynToM17Msg tIdx aIdx bIdx) = (tIdx, aIdx, bIdx)) ∧
+  (∀ m : BitVec 12,
+    let (tIdx, aIdx, bIdx) := m17MsgToTuryn m
+    turynToM17Msg tIdx aIdx bIdx = m ∧
+    turynMap tIdx aIdx bIdx = m17GolayEncode m) ∧
+  (∀ (t3 a3 b3 : BitVec 3) (u0 u1 u2 : Bool),
+    let ct := xor (xor u0 u1) u2
+    let ca := xor u1 u2
+    let cb := xor u0 u2
+    turynComplementWord t3 a3 b3 u0 u1 u2 =
+      turynMap (packQuotComplement t3 ct) (packQuotComplement a3 ca) (packQuotComplement b3 cb)) ∧
+  (∀ tIdx aIdx bIdx : BitVec 4,
+    ∃ (t3 a3 b3 : BitVec 3) (u0 u1 u2 : Bool),
+      turynComplementWord t3 a3 b3 u0 u1 u2 = turynMap tIdx aIdx bIdx)
+
+def stmt_23_turyn_ml_optimal : Prop :=
+  ∀ (llrs : Fin 24 → Int),
+    (∀ m : BitVec 12,
+      llrTotalAbs24 llrs - turynMaxAbsCorr512 llrs ≤ 2 * llrDisagree24 llrs (m17GolayEncode m)) ∧
+    (∃ mStar : BitVec 12,
+      2 * llrDisagree24 llrs (m17GolayEncode mStar) = llrTotalAbs24 llrs - turynMaxAbsCorr512 llrs ∧
+      ∀ m : BitVec 12, llrDisagree24 llrs (m17GolayEncode mStar) ≤ llrDisagree24 llrs (m17GolayEncode m)) ∧
+    (∀ (t3 a3 b3 : BitVec 3) (u0 u1 u2 : Bool),
+      let w := turynComplementWord t3 a3 b3 u0 u1 u2
+      let s0 := octetSignedCorr llrs kTurynA0 (turynT3 t3 ^^^ turynH3 a3)
+      let s1 := octetSignedCorr llrs kTurynA1 (turynT3 t3 ^^^ turynH3 b3)
+      let s2 := octetSignedCorr llrs kTurynA2 (turynT3 t3 ^^^ turynH3 a3 ^^^ turynH3 b3)
+      (∀ m : BitVec 12, llrDisagree24 llrs w ≤ llrDisagree24 llrs (m17GolayEncode m)) ↔
+        (turynTripleAbsCorr llrs t3 a3 b3 = turynMaxAbsCorr512 llrs ∧
+         (if u0 then -s0 else s0) = Int.ofNat s0.natAbs ∧
+         (if u1 then -s1 else s1) = Int.ofNat s1.natAbs ∧
+         (if u2 then -s2 else s2) = Int.ofNat s2.natAbs))
+
+def stmt_24_golay_bdd_exact : Prop :=
+  ∀ (m : BitVec 12) (e e' : BitVec 24),
+    bitVecPopcount e ≤ 3 → bitVecPopcount e' ≤ 3 →
+    (m17Syndrome e' = m17Syndrome e → e' = e) ∧
+    m17Syndrome (m17GolayEncode m ^^^ e) = m17Syndrome e ∧
+    (m17Syndrome e' = m17Syndrome (m17GolayEncode m ^^^ e) →
+      (m17GolayEncode m ^^^ e) ^^^ e' = m17GolayEncode m ∧
+      (((m17GolayEncode m ^^^ e) ^^^ e').extractLsb' 12 12) = m)
+
+/-! ### 4. `BobcatBounds/ADSB.lean` (IDs `25..30`) -/
+
+def stmt_25_mode_s_even_weight : Prop :=
+  (∀ supp : List Nat, modeSSupportSyndrome supp = 0 → supp.length % 2 = 0) ∧
+  (∀ k ∈ ([1, 3, 5] : List Nat), ∀ supp : List Nat,
+    IsModeSSupport k supp → modeSSupportSyndrome supp ≠ 0) ∧
+  (∀ w : BitVec 112, modeSWord112Syndrome w = 0 → bitVecPopcount w % 2 = 0)
+
+def stmt_26_mode_s_pair_injective : Prop :=
+  (∀ i : Nat, i < 112 → modeSResidue i ≠ 0) ∧
+  (∀ i j : Nat, i < 112 → j < 112 → modeSResidue i = modeSResidue j → i = j) ∧
+  (∀ i j : Nat, i < j → j < 112 → (modeSResidue i ^^^ modeSResidue j) ≠ 0) ∧
+  (∀ i1 j1 i2 j2 : Nat,
+    i1 < j1 → j1 < 112 → i2 < j2 → j2 < 112 →
+    (modeSResidue i1 ^^^ modeSResidue j1) = (modeSResidue i2 ^^^ modeSResidue j2) →
+    i1 = i2 ∧ j1 = j2)
+
+def stmt_27_mode_s_no_weight_one_to_five : Prop :=
+  (∀ k : Nat, 1 ≤ k → k ≤ 5 → ∀ supp : List Nat,
+    IsModeSSupport k supp → modeSSupportSyndrome supp ≠ 0) ∧
+  (∀ w : BitVec 112, 1 ≤ bitVecPopcount w → bitVecPopcount w ≤ 5 →
+    modeSWord112Syndrome w ≠ 0)
+
+def stmt_28_mode_s_weight_six : Prop :=
+  IsModeSSupport 6 kModeSWitness6 ∧
+  modeSSupportSyndrome kModeSWitness6 = 0 ∧
+  bitVecPopcount (modeSSupportToWord112 kModeSWitness6) = 6 ∧
+  modeSWord112Syndrome (modeSSupportToWord112 kModeSWitness6) = 0
+
+def stmt_29_mode_s_dmin_six : Prop :=
+  (∀ w : BitVec 112, w ≠ 0#112 → modeSWord112Syndrome w = 0 → 6 ≤ bitVecPopcount w) ∧
+  (∀ c1 c2 : BitVec 112, c1 ≠ c2 →
+    modeSWord112Syndrome c1 = 0 → modeSWord112Syndrome c2 = 0 →
+    6 ≤ hammingDist112 c1 c2) ∧
+  (bitVecPopcount (modeSSupportToWord112 kModeSWitness6) = 6 ∧
+   modeSWord112Syndrome (modeSSupportToWord112 kModeSWitness6) = 0) ∧
+  (∃ words224 : List (List Nat),
+    words224.length = 224 ∧
+    words224.Nodup ∧
+    ∀ supp : List Nat,
+      supp ∈ words224 ↔ (IsModeSSupport 6 supp ∧ modeSSupportSyndrome supp = 0)) ∧
+  (∃ collisions2240 : List (List Nat × List Nat),
+    collisions2240.length = 2240 ∧
+    collisions2240.Nodup ∧
+    ∀ t1 t2 : List Nat,
+      (t1, t2) ∈ collisions2240 ↔
+        (IsModeSSupport 3 t1 ∧ IsModeSSupport 3 t2 ∧
+         t1.headD 0 < t2.headD 0 ∧
+         modeSSupportSyndrome t1 = modeSSupportSyndrome t2)) ∧
+  (natChoose 112 3 = 227920 ∧
+   ∃ (collidingTriples : List (List Nat)) (collidingSyndromes : List Nat),
+     collidingTriples.length = 4465 ∧
+     collidingTriples.Nodup ∧
+     collidingSyndromes.length = 2230 ∧
+     collidingSyndromes.Nodup ∧
+     227920 - collidingTriples.length + collidingSyndromes.length = 225685 ∧
+     (∀ t : List Nat,
+       t ∈ collidingTriples ↔
+         (IsModeSSupport 3 t ∧
+          ∃ t' : List Nat, IsModeSSupport 3 t' ∧ t' ≠ t ∧
+            modeSSupportSyndrome t' = modeSSupportSyndrome t)) ∧
+     (∀ v : Nat,
+       v ∈ collidingSyndromes ↔
+         (∃ t ∈ collidingTriples, modeSSupportSyndrome t = v)) ∧
+     (∀ t : List Nat,
+       IsModeSSupport 3 t → t ∉ collidingTriples →
+       modeSSupportSyndrome t ∉ collidingSyndromes) ∧
+     (∀ t1 t2 : List Nat,
+       IsModeSSupport 3 t1 → IsModeSSupport 3 t2 →
+       t1 ∉ collidingTriples →
+       modeSSupportSyndrome t1 = modeSSupportSyndrome t2 → t1 = t2))
+
+def stmt_30_mode_s_three_error_ambiguity : Prop :=
+  let c0 : BitVec 112 := 0#112
+  let c1 : BitVec 112 := modeSSupportToWord112 kModeSWitness6
+  let rx : BitVec 112 := modeSSupportToWord112 kModeSHalfA
+  c0 ≠ c1 ∧
+  modeSWord112Syndrome c0 = 0 ∧
+  modeSWord112Syndrome c1 = 0 ∧
+  hammingDist112 rx c0 = 3 ∧
+  hammingDist112 rx c1 = 3 ∧
+  ∀ dec : BitVec 112 → Option (BitVec 112), ¬ (dec rx = some c0 ∧ dec rx = some c1)
+
+/-! ### 5. `BobcatBounds/Verify.lean` (IDs `31..42`) -/
+
+def stmt_31_llr_clamp_safe : Prop :=
+  ∀ (rawVal : Int) (width : Nat) (scaleQ16 : Nat),
+    1 ≤ scaleQ16 → scaleQ16 ≤ kBobcatMaxLlrScaleQ16 →
+    ∀ (obsCount visits : Nat),
+      obsCount ≤ kBobcatMaxObservations →
+      visits ≤ kBobcatMaxHarqVisits →
+      ∀ (disagree : Fin obsCount → Int),
+        (∀ i : Fin obsCount, 0 ≤ disagree i ∧ disagree i ≤ Int.ofNat (visits * kBobcatMaxQ8Mag)) →
+        let out := normalizeOneLlrQ8 rawVal width scaleQ16
+        let totalDisQ8 := (List.finRange obsCount).foldl (fun acc i => acc + disagree i) 0
+        (-32767 ≤ out ∧ out ≤ 32767) ∧
+        (rawVal = 0 → out = 0) ∧
+        (0 ≤ rawVal → 0 ≤ out) ∧
+        (rawVal ≤ 0 → out ≤ 0) ∧
+        (kInt64MinVal ≤ totalDisQ8 ∧ totalDisQ8 ≤ kInt64MaxVal) ∧
+        (kInt64MinVal ≤ 256 * totalDisQ8 ∧ 256 * totalDisQ8 ≤ kInt64MaxVal)
+
+def stmt_32_logadd_table_encloses : Prop :=
+  kLogAddFloorQ16 0 = 65536 ∧
+  kLogAddCeilQ16 0 = 65536 ∧
+  (∀ j : Nat, 1 ≤ j → j ≤ 8192 → kLogAddCeilQ16 j = kLogAddFloorQ16 j + 1) ∧
+  (∀ (j p q : Nat), j ≤ 8192 → 0 < q →
+    (q ^ 256 ≤ 2 ^ j * p ^ 256 →
+      2 ^ (kLogAddFloorQ16 j) * q ^ 65536 ≤ (q + p) ^ 65536) ∧
+    (2 ^ j * p ^ 256 ≤ q ^ 256 →
+      (q + p) ^ 65536 ≤ 2 ^ (kLogAddCeilQ16 j) * q ^ 65536)) ∧
+  (∀ (gap p q : Nat), 0 < q →
+    (((gap + 255) / 256 ≤ 8192 ∧ q ^ 65536 ≤ 2 ^ gap * p ^ 65536) →
+      2 ^ (kLogAddFloorQ16 ((gap + 255) / 256)) * q ^ 65536 ≤ (q + p) ^ 65536) ∧
+    ((gap / 256 ≤ 8192 ∧ 2 ^ gap * p ^ 65536 ≤ q ^ 65536) →
+      (q + p) ^ 65536 ≤ 2 ^ (kLogAddCeilQ16 (gap / 256)) * q ^ 65536)) ∧
+  (∀ (p q : Nat), 0 < q → 2 ^ 32 * p ≤ q →
+    q ^ 65536 ≤ (q + p) ^ 65536 ∧ (q + p) ^ 65536 < 2 * q ^ 65536)
+
+def stmt_33_lse_fold_sound : Prop :=
+  ∀ (exp2 : Int → Nat),
+    ValidQ16LogAddScale exp2 →
+    ∀ (items : List (Nat × Option Int × Option Int)),
+      (∀ item ∈ items, q16MassEnclosed exp2 item.1 item.2.1 item.2.2) →
+      let totalWeight := items.foldl (fun acc item => acc + item.1) 0
+      let foldLo := lseFoldLoWith kLogAddFloorQ16 (items.map (fun item => item.2.1))
+      let foldHi := lseFoldHiWith kLogAddCeilQ16 (items.map (fun item => item.2.2))
+      q16MassEnclosed exp2 totalWeight foldLo foldHi ∧
+      lseFoldLoWith kLogAddFloorQ16 [] = none ∧
+      lseFoldHiWith kLogAddCeilQ16 [] = none
+
+def stmt_34_posterior_odds_monotone : Prop :=
+  ∀ (b W W' D D' : Nat),
+    W ≤ W' → D' ≤ D →
+    0 < W + D → 0 < W' + D' →
+    W * (W' + D') ≤ W' * (W + D) ∧
+    (acceptOddsBits b W D → acceptOddsBits b W' D') ∧
+    (acceptOddsBits b W D → (1 + 2 ^ b) * D ≤ W + D)
+
+def stmt_35_posterior_tail_conservative : Prop :=
+  ∀ {L : Nat}
+    (exp2 : Int → Nat),
+    ValidQ16LogAddScale exp2 →
+    ∀ (b : Nat),
+      (∀ (q : Int), 2 ^ b * exp2 q ≤ exp2 (q + Int.ofNat b * 65536)) →
+      ∀ (nullMass omittedMass : Nat)
+        (candMass : Fin L → Nat)
+        (w : Fin L),
+        0 < nullMass + sumFinNat candMass + omittedMass →
+        ∀ (winLo nullHi : Int),
+          0 < exp2 winLo →
+          ∀ (rivalHi : Fin L → Option Int)
+            (omittedHi : Option Int),
+            exp2 winLo ≤ candMass w →
+            nullMass ≤ exp2 nullHi →
+            (∀ j : Fin L, j ≠ w → q16MassEnclosed exp2 (candMass j) none (rivalHi j)) →
+            q16MassEnclosed exp2 omittedMass none omittedHi →
+            let rivals := (List.finRange L).filter (· != w)
+            let D_exact := nullMass + rivals.foldl (fun acc j => acc + candMass j) 0 + omittedMass
+            let denomHiList : List (Option Int) := (some nullHi) :: (rivals.map rivalHi ++ [omittedHi])
+            ∃ acc : Int,
+              lseFoldHiWith kLogAddCeilQ16 denomHiList = some acc ∧
+              D_exact ≤ exp2 acc ∧
+              exp2 winLo * (candMass w + D_exact) ≤ candMass w * (exp2 winLo + exp2 acc) ∧
+              (Int.ofNat b * 65536 ≤ winLo - acc →
+                acceptOddsBits b (candMass w) D_exact ∧
+                (1 + 2 ^ b) * D_exact ≤ candMass w + D_exact)
+
+def stmt_36_forney_erasure_optimal : Prop :=
+  ∀ {M : Nat} (b omittedMass : Nat)
+    (candMass : Fin M → Nat) (w : Fin M),
+    (∀ c : Fin M, candMass c ≤ candMass w) →
+    0 < sumFinNat candMass + omittedMass →
+    let T := sumFinNat candMass + omittedMass
+    let W := candMass w
+    let D := T - W
+    let opt := forneyDecision b candMass omittedMass w
+    (∀ act : Option (Fin M), forneyScaledLoss b T candMass opt ≤ forneyScaledLoss b T candMass act) ∧
+    (2 ^ b * D < W → forneyScaledLoss b T candMass (some w) < forneyScaledLoss b T candMass none) ∧
+    (W < 2 ^ b * D → ∀ c : Fin M, forneyScaledLoss b T candMass none < forneyScaledLoss b T candMass (some c))
+
+def stmt_37_np_likelihood_optimal : Prop :=
+  ∀ {N : Nat}
+    (p0 p1 : Fin N → Nat)
+    (cNum cDen : Nat),
+    0 < cDen →
+    ∀ (altTest : Fin N → Bool),
+      npTestMass p0 altTest ≤ npTestMass p0 (npLrTest p0 p1 cNum cDen) →
+      npTestMass p1 altTest ≤ npTestMass p1 (npLrTest p0 p1 cNum cDen)
+
+def stmt_38_sign_mixture_null_mean : Prop :=
+  ∀ {n M : Nat}
+    (pDis qAgr : Fin n → Nat),
+    (∀ i : Fin n, 0 < qAgr i + pDis i) →
+    ∀ (tmpl : Fin M → BitVec n)
+      (prior : Fin M → Nat)
+      (priorDen : Nat),
+      sumFinNat prior ≤ priorDen →
+      let wordDen := signWordLrDen pDis qAgr
+      (∀ c : BitVec n,
+        sumFinNat (fun ω : Fin (2 ^ n) => signWordLrNum pDis qAgr (BitVec.ofNat n ω.val) c) =
+          2 ^ n * wordDen) ∧
+      sumFinNat (fun ω : Fin (2 ^ n) =>
+        sumFinNat (fun m : Fin M =>
+          prior m * signWordLrNum pDis qAgr (BitVec.ofNat n ω.val) (tmpl m))) ≤
+        2 ^ n * (priorDen * wordDen)
+
+def stmt_39_np_pfa_bound_log2 : Prop :=
+  ∀ {L N : Nat} (F J sDen : Nat),
+    L ≤ 2 ^ J →
+    0 < sDen →
+    ∀ (p0 : Fin N → Nat),
+      0 < sumFinNat p0 →
+      ∀ (stat scoreLo : Fin L → Fin N → Nat)
+        (extraGate : Fin L → Fin N → Bool),
+        (∀ (ℓ : Fin L) (ω : Fin N), scoreLo ℓ ω ≤ stat ℓ ω) →
+        (∀ ℓ : Fin L, sumFinNat (fun ω => p0 ω * stat ℓ ω) ≤ sumFinNat p0 * sDen) →
+        2 ^ F * npFalseAlarmMass p0 scoreLo extraGate F J sDen ≤ sumFinNat p0 ∧
+        pfaBoundLog2 F = -Int.ofNat F
+
+def stmt_40_joint_check_no_double_credit : Prop :=
+  ∀ {U K : Nat}
+    (mass : Fin K → Nat)
+    (crcValid : Fin K → Bool)
+    (foldCrc : Fin U → Fin K),
+    (∀ u1 u2 : Fin U, foldCrc u1 = foldCrc u2 → u1 = u2) →
+    (∀ u : Fin U, crcValid (foldCrc u) = true) →
+    (∀ x : Fin K, crcValid x = true → ∃ u : Fin U, foldCrc u = x) →
+    ∀ (w : Fin U),
+      (∀ x : Fin K,
+        condCheckOnce (condCheckOnce mass crcValid) crcValid x = condCheckOnce mass crcValid x) ∧
+      sumFinNat (condCheckOnce (condCheckOnce mass crcValid) crcValid) =
+        sumFinNat (condCheckOnce mass crcValid) ∧
+      sumFinNat (fun u : Fin U => mass (foldCrc u)) =
+        sumFinNat (condCheckOnce mass crcValid) ∧
+      sumFinNat (condCheckOnce (fun _ : Fin K => 1) crcValid) = U ∧
+      (let W_folded := mass (foldCrc w)
+       let D_folded := sumFinNat (fun u : Fin U => mass (foldCrc u)) - W_folded
+       let W_cond := condCheckOnce mass crcValid (foldCrc w)
+       let D_cond := sumFinNat (condCheckOnce mass crcValid) - W_cond
+       W_folded = W_cond ∧ D_folded = D_cond)
+
+def stmt_41_decision_cell_posterior : Prop :=
+  ∀ (c : CellDecisionMasses)
+    (Q l u_m u_w h F : Nat),
+    0 < Q →
+    0 < l →
+    u_m + u_w < Q →
+    c.pi0 ≤ 2 ^ h * c.pi1 →
+    2 ^ F * c.h0Accept ≤ c.h0Total →
+    l * c.h1Total ≤ Q * c.h1EventT →
+    Q * c.mOmitted ≤ u_m * c.h1EventT →
+    Q * c.mListedLost ≤ u_w * c.h1EventT →
+    let u := u_m + u_w
+    c.wrongJointScaled * (2 ^ F * (Q - u) * l) ≤
+      c.correctJointScaled * (2 ^ F * u * l + 2 ^ h * Q * Q)
+
+def stmt_42_verified_commit_required : Prop :=
+  ∀ (mem : CallerMemoryState VerifyOutcome)
+    (staged : List (BitVec 8))
+    (expectedProfile expectedGen : Nat)
+    (vr : VerifyOutcome)
+    (finalMem : CallerMemoryState VerifyOutcome),
+    softFinishStep mem staged expectedProfile expectedGen vr = (OpStatus.ok, finalMem) →
+    ∃ (ticket : VerifiedTicket) (w : Nat) (qRatio : Int),
+      VerifiedTicket.issue? staged expectedProfile expectedGen vr = some ticket ∧
+      finalMem.protectedPayload = staged ∧
+      finalMem.protectedReport = vr ∧
+      ticket.stagedBytes = staged ∧
+      ticket.profileTag = expectedProfile ∧
+      ticket.generation = expectedGen ∧
+      vr.winner = some w ∧
+      w < vr.candidateCount ∧
+      vr.logPostRatio = some qRatio ∧
+      vr.accepted = true ∧
+      vr.h0Evaluated = true ∧
+      vr.npPass = true ∧
+      vr.forneyPass = true ∧
+      vr.checksPass = true ∧
+      vr.tailBound = true ∧
+      vr.hasTie = false
+
+/-! ### 6. `BobcatBounds/OSD.lean` (IDs `43..48`) -/
+
+def stmt_43_mrip_transform_invertible : Prop :=
+  ∀ {k n : Nat}
+    (G : BinMat k n) (colOrder : List (Fin n)),
+    ((∃ basis : Fin k → Fin n, binColsIndep G basis ∧ ∀ a : Fin k, basis a ∈ colOrder) →
+      ∃ G' U Uinv sel, mripTransform G colOrder = some (G', U, Uinv, sel)) ∧
+    (∀ G' U Uinv sel,
+      mripTransform G colOrder = some (G', U, Uinv, sel) →
+      ∃ hLen : sel.length = k,
+        let selFn : Fin k → Fin n := fun m => sel[m.val]'(by rw [hLen]; exact m.isLt)
+        binMatMul U G = G' ∧
+        binMatMul U Uinv = binMatId k ∧
+        binMatMul Uinv U = binMatId k ∧
+        (∀ i m : Fin k, G' i (selFn m) = binMatId k i m) ∧
+        binColsIndep G selFn ∧
+        (∀ w : Fin n → Bool,
+          (∃ u : Fin k → Bool, w = binVecMatMul u G) ↔
+          (∃ v : Fin k → Bool, w = binVecMatMul v G')))
+
+def stmt_44_mrip_weight_maximal : Prop :=
+  ∀ {k n : Nat}
+    (G : BinMat k n) (colOrder : List (Fin n)) (w : Fin n → Int),
+    (∀ (i j : Fin colOrder.length), i.val ≤ j.val → w (colOrder[j]) ≤ w (colOrder[i])) →
+    ∀ (G' : BinMat k n) (U Uinv : BinMat k k) (sel : List (Fin n)),
+      mripTransform G colOrder = some (G', U, Uinv, sel) →
+      ∀ (alt : Fin k → Fin n),
+        binColsIndep G alt →
+        (∀ a : Fin k, alt a ∈ colOrder) →
+        ∃ hLen : sel.length = k,
+          let selFn : Fin k → Fin n := fun m => sel[m.val]'(by rw [hLen]; exact m.isLt)
+          sumFinInt (fun a => w (alt a)) ≤ sumFinInt (fun m => w (selFn m))
+
+def stmt_45_osd_shell_complete : Prop :=
+  ∀ (k n q : Nat) (G' : BinMat k n) (hard : Fin k → Bool),
+    (osdGrayLists k q).length = natChoose k q ∧
+    (osdGrayLists k q).Nodup ∧
+    (∀ bs : List Bool, bs ∈ osdGrayLists k q ↔ (bs.length = k ∧ boolListWeight bs = q)) ∧
+    (∀ delta : Fin k → Bool,
+      binVecMatMul (fun i => xor (hard i) (delta i)) G' =
+        fun j => xor (binVecMatMul hard G' j) (binVecMatMul delta G' j)) ∧
+    (∀ (u : Fin k → Bool) (pivRow : Fin k) (j : Fin n),
+      binVecMatMul (fun i => xor (u i) (i == pivRow)) G' j =
+        xor (binVecMatMul u G' j) (G' pivRow j))
+
+def stmt_46_osd_ml_stop_sufficient : Prop :=
+  ∀ {k n : Nat}
+    (G' : BinMat k n) (llrs : Fin n → Int) (piv : Fin k → Fin n),
+    (∀ m1 m2 : Fin k, piv m1 = piv m2 → m1 = m2) →
+    (∀ i m : Fin k, G' i (piv m) = (i == m)) →
+    (∀ m1 m2 : Fin k, m1.val ≤ m2.val →
+      (llrs (piv m1)).natAbs ≤ (llrs (piv m2)).natAbs) →
+    ∀ (q : Nat) (hqk : q + 1 ≤ k),
+      (∀ u : Fin k → Bool,
+        q + 1 ≤ osdPivotDiffCount llrs piv u →
+        osdStopThreshold llrs piv q hqk ≤ llrDisagreeVec llrs (binVecMatMul u G')) ∧
+      (∀ uBest : Fin k → Bool,
+        (∀ u : Fin k → Bool, osdPivotDiffCount llrs piv u ≤ q →
+          llrDisagreeVec llrs (binVecMatMul uBest G') ≤ llrDisagreeVec llrs (binVecMatMul u G')) →
+        llrDisagreeVec llrs (binVecMatMul uBest G') ≤ osdStopThreshold llrs piv q hqk →
+        ∀ u : Fin k → Bool,
+          llrDisagreeVec llrs (binVecMatMul uBest G') ≤ llrDisagreeVec llrs (binVecMatMul u G')) ∧
+      (∀ uBest : Fin k → Bool,
+        osdPivotDiffCount llrs piv uBest ≤ q →
+        (∀ u : Fin k → Bool, osdPivotDiffCount llrs piv u ≤ q → u ≠ uBest →
+          llrDisagreeVec llrs (binVecMatMul uBest G') < llrDisagreeVec llrs (binVecMatMul u G')) →
+        llrDisagreeVec llrs (binVecMatMul uBest G') < osdStopThreshold llrs piv q hqk →
+        ∀ u : Fin k → Bool, u ≠ uBest →
+          llrDisagreeVec llrs (binVecMatMul uBest G') < llrDisagreeVec llrs (binVecMatMul u G'))
+
+def stmt_47_ebch128_distance_22 : Prop :=
+  kEbch128Gen64.getLsbD 63 = true ∧
+  ebch128Cyclotomic63.length = 63 ∧
+  ebch128Cyclotomic63.Nodup ∧
+  (∀ e : Nat, 1 ≤ e → e ≤ 20 →
+    e ∈ ebch128Cyclotomic63 ∧ bvEval7 kEbch128Gen64 (gf7Pow 0x02#7 e) = 0#7) ∧
+  ebch128Encode 0#64 = 0#128 ∧
+  (∀ a b : BitVec 64, ebch128Encode (a ^^^ b) = ebch128Encode a ^^^ ebch128Encode b) ∧
+  (∀ a b : BitVec 64, ebch128Encode a = ebch128Encode b → a = b) ∧
+  (∀ m : BitVec 64, bitVecPopcount (ebch128Encode m) % 2 = 0) ∧
+  (∀ m : BitVec 64, m ≠ 0#64 → 22 ≤ bitVecPopcount (ebch128Encode m)) ∧
+  kEbch128WitnessMsg ≠ 0#64 ∧
+  ebch128Encode kEbch128WitnessMsg = kEbch128WitnessCw ∧
+  bitVecPopcount kEbch128WitnessCw = 22
+
+def stmt_48_restricted_erasure_exact : Prop :=
+  (∀ {r n e : Nat} (H : BinMat r n) (erasures : Fin e → Fin n) (rhs : Fin r → Bool),
+    binColsIndep H erasures →
+    (∃ x : Fin e → Bool, binMatVecMul (fun i j => H i (erasures j)) x = rhs) →
+    ∃ x : Fin e → Bool,
+      binMatVecMul (fun i j => H i (erasures j)) x = rhs ∧
+      (∀ y : Fin e → Bool, binMatVecMul (fun i j => H i (erasures j)) y = rhs → y = x)) ∧
+  (∀ {r n e rE rH : Nat} (hrEH : rE ≤ rH) (hrHr : rH ≤ r)
+    (H : BinMat r n) (R : BinMat r r) (erasures : Fin e → Fin n)
+    (resPiv : Fin (rH - rE) → Fin n),
+    (∀ (i : Fin r) (j : Fin e), rE ≤ i.val →
+      binMatMul R (fun r' j' => H r' (erasures j')) i j = false) →
+    (∀ (a b : Fin (rH - rE)),
+      binMatMul R H ⟨rE + a.val, by omega⟩ (resPiv b) = (a == b)) →
+    let Hres : BinMat (rH - rE) n :=
+      fun a col => binMatMul R H ⟨rE + a.val, by omega⟩ col
+    (∀ (a : Fin (rH - rE)) (j : Fin e), Hres a (erasures j) = false) ∧
+    binColsIndep Hres resPiv) ∧
+  (∀ (pos w : Nat) (_hw : w ≤ 24) (hEnd : pos + w ≤ 112),
+    let HmodeS : BinMat 24 112 := fun r j => (modeSResidue j.val).testBit r.val
+    let winCols : Fin w → Fin 112 := fun t => ⟨pos + t.val, by omega⟩
+    binColsIndep HmodeS winCols)
+
+/-! ### 7. `BobcatBounds/Trellis.lean` (IDs `49..53`) -/
+
+def stmt_49_syndrome_cut_ml : Prop :=
+  ∀ (cols : List Nat) (costFn : List Bool → Int),
+    (∀ bits : List Bool,
+      syndromeCutPathCheck [] cols 0 bits = true ↔
+        (bits.length = cols.length ∧ directColsSyndrome cols bits = 0)) ∧
+    (∃ bestBits : List Bool,
+      syndromeCutPathCheck [] cols 0 bestBits = true ∧
+      (∀ bits : List Bool,
+        bits.length = cols.length → directColsSyndrome cols bits = 0 →
+        costFn bestBits ≤ costFn bits)) ∧
+    (∀ s : Nat, gf2InSpan cols s = true ↔ inColSpan cols s) ∧
+    (∀ coeff : List Bool,
+      coeff.length = gf2RankCols cols →
+      directColsSyndrome (gf2BasisOfCols cols) coeff = 0 →
+      ∀ c ∈ coeff, c = false) ∧
+    syndromeCutSectionEdges kPocsag32PermutedCols = 14972 ∧
+    syndromeCutSectionEdges kBt15PermutedCols = 220
+
+def stmt_50_viterbi_list_partition : Prop :=
+  ∀ {S : Nat}
+    (nextSt : Fin S → Bool → Fin S)
+    (branchCost : Nat → Fin S → Bool → Int)
+    (initActive : Fin S → Option Int)
+    (t0 steps : Nat),
+    let dp0 : Fin S → Option (Int × Fin S × List Bool) := fun s =>
+      match initActive s with
+      | some v => some (v, s, [])
+      | none => none
+    AcyclicDpValid nextSt branchCost initActive t0 steps
+      (trellisAcsRun nextSt branchCost t0 steps dp0) ∧
+    (∀ (base : List Bool) (freeLen : Nat),
+      freeLen ≤ base.length →
+      (∀ cand : List Bool,
+        inLastDevSubspace base freeLen cand ↔
+          (cand = base ∨
+           ∃ ch ∈ lastDevChildren base freeLen, inLastDevSubspace ch.1 ch.2 cand)) ∧
+      (∀ ch ∈ lastDevChildren base freeLen, ¬inLastDevSubspace ch.1 ch.2 base) ∧
+      (∀ (i j : Nat)
+         (hi : i < (lastDevChildren base freeLen).length)
+         (hj : j < (lastDevChildren base freeLen).length),
+        i ≠ j →
+        ∀ cand : List Bool,
+          inLastDevSubspace ((lastDevChildren base freeLen)[i]'hi).1
+                            ((lastDevChildren base freeLen)[i]'hi).2 cand →
+          ¬inLastDevSubspace ((lastDevChildren base freeLen)[j]'hj).1
+                             ((lastDevChildren base freeLen)[j]'hj).2 cand)) ∧
+    (∀ (Path : Type) (cost : Path → Int)
+       (popped : List Path) (frontier : List (Int × (Path → Prop))),
+      popped.Pairwise (fun p1 p2 => cost p1 ≤ cost p2) →
+      (∀ p ∈ popped, ∀ node ∈ frontier, cost p ≤ node.1) →
+      (∀ node ∈ frontier, ∀ q : Path, node.2 q → node.1 ≤ cost q) →
+      ∀ p ∈ popped, ∀ (q : Path) (node : Int × (Path → Prop)),
+        node ∈ frontier → node.2 q → cost p ≤ cost q)
+
+def stmt_51_wava_trace_closed : Prop :=
+  (∀ (K : Nat) (bits : List Bool) (s0 : Nat),
+    1 ≤ K - 1 →
+    K - 1 ≤ bits.length →
+    convRunStates K s0 bits = s0 →
+    s0 = tailBitingInitState K bits ∧
+    convRunStates K (tailBitingInitState K bits) bits = tailBitingInitState K bits) ∧
+  (∀ {S : Nat} (nextSt : Fin S → Bool → Fin S)
+     (branchCost : Nat → Fin S → Bool → Int)
+     (T maxPasses : Nat) (initPot : Fin S → Int),
+    maxPasses ≤ 4 →
+    let (passes, steps, _) := wavaBoundedPasses nextSt branchCost T maxPasses initPot
+    passes = maxPasses ∧ passes ≤ 4 ∧ steps = passes * T ∧ steps ≤ 4 * T)
+
+def stmt_52_wava_fixed_point_sound : Prop :=
+  ∀ {S : Nat}
+    (nextSt : Fin S → Bool → Fin S)
+    (branchCost : Nat → Fin S → Bool → Int)
+    (T : Nat) (v : Fin S → Int) (lambda : Int)
+    (sStar : Fin S) (pStar : List Bool),
+    (∀ s : Fin S,
+      ∃ (orig : Fin S) (p : List Bool),
+        trellisAcsRun nextSt branchCost 0 T (fun st => some (v st, st, [])) s =
+          some (v s + lambda, orig, p)) →
+    trellisAcsRun nextSt branchCost 0 T (fun st => some (v st, st, [])) sStar =
+      some (v sStar + lambda, sStar, pStar) →
+    pStar.length = T ∧
+    trellisEndState nextSt sStar pStar = sStar ∧
+    trellisPathCost nextSt branchCost 0 sStar pStar = lambda ∧
+    (∀ (s0 : Fin S) (bits : List Bool),
+      bits.length = T →
+      trellisEndState nextSt s0 bits = s0 →
+      lambda ≤ trellisPathCost nextSt branchCost 0 s0 bits)
+
+def stmt_53_line_trellis_ml : Prop :=
+  (∀ (l0 : Bool) (bits : List Bool),
+    fm0DecodeHalfPairs l0 (fm0Encode l0 bits) = some bits) ∧
+  (∀ (l0 : Bool) (pairs : List (Bool × Bool)) (bits : List Bool),
+    fm0DecodeHalfPairs l0 pairs = some bits →
+    fm0Encode l0 bits = pairs ∧ pairs.length = bits.length) ∧
+  (∀ (l0 p0 : Bool) (bits : List Bool),
+    millerDecodeHalfPairs l0 p0 (millerEncode l0 p0 bits) = some bits) ∧
+  (∀ (l0 p0 : Bool) (pairs : List (Bool × Bool)) (bits : List Bool),
+    millerDecodeHalfPairs l0 p0 pairs = some bits →
+    millerEncode l0 p0 bits = pairs ∧ pairs.length = bits.length) ∧
+  (∀ (l0 : Bool) (llrs : List (Int × Int)),
+    let st0 : Fin 2 := if l0 then ⟨1, by decide⟩ else ⟨0, by decide⟩
+    let dp0 : Fin 2 → Option (Int × Fin 2 × List Bool) :=
+      fun s => if s == st0 then some (0, s, []) else none
+    let dpF := trellisAcsRun fm0NextFin (fm0BranchCost llrs) 0 llrs.length dp0
+    ∃ (cBest : Int) (pBest : List Bool),
+      trellisBestTerminal dpF = some (cBest, st0, pBest) ∧
+      pBest.length = llrs.length ∧
+      cBest = halfSymbolDisagree llrs (fm0Encode l0 pBest) ∧
+      (∀ bits : List Bool, bits.length = llrs.length →
+        halfSymbolDisagree llrs (fm0Encode l0 pBest) ≤
+          halfSymbolDisagree llrs (fm0Encode l0 bits))) ∧
+  (∀ (l0 p0 : Bool) (llrs : List (Int × Int)),
+    let st0 : Fin 4 :=
+      ⟨(if l0 then 2 else 0) + (if p0 then 1 else 0), by cases l0 <;> cases p0 <;> decide⟩
+    let dp0 : Fin 4 → Option (Int × Fin 4 × List Bool) :=
+      fun s => if s == st0 then some (0, s, []) else none
+    let dpF := trellisAcsRun millerNextFin (millerBranchCost llrs) 0 llrs.length dp0
+    ∃ (cBest : Int) (pBest : List Bool),
+      trellisBestTerminal dpF = some (cBest, st0, pBest) ∧
+      pBest.length = llrs.length ∧
+      cBest = halfSymbolDisagree llrs (millerEncode l0 p0 pBest) ∧
+      (∀ bits : List Bool, bits.length = llrs.length →
+        halfSymbolDisagree llrs (millerEncode l0 p0 pBest) ≤
+          halfSymbolDisagree llrs (millerEncode l0 p0 bits)))
+
+/-! ### 8. `BobcatBounds/HF.lean` (IDs `54..61`) -/
+
+def stmt_54_ldpc_systematic_kernel : Prop :=
+  (∀ {k m : Nat}
+     (H_sys : BinMat m k) (H_par H_par_inv : BinMat m m)
+     (perm permInv : Fin (k + m) → Fin (k + m)),
+    binMatMul H_par H_par_inv = binMatId m →
+    binMatMul H_par_inv H_par = binMatId m →
+    (∀ j, permInv (perm j) = j) →
+    (∀ j, perm (permInv j) = j) →
+    let H := sysPermutedH H_sys H_par permInv
+    let G := sysPermutedG H_sys H_par_inv permInv
+    binColsIndep G (fun i : Fin k => perm ⟨i.val, Nat.lt_of_lt_of_le i.isLt (Nat.le_add_right k m)⟩) ∧
+    binColsIndep H (fun s : Fin m => perm ⟨k + s.val, Nat.add_lt_add_left s.isLt k⟩) ∧
+    binMatMul G (binMatTranspose H) = (fun _ _ => false) ∧
+    (∀ u1 u2 : Fin k → Bool, binVecMatMul u1 G = binVecMatMul u2 G → u1 = u2) ∧
+    (∀ c : Fin (k + m) → Bool,
+      binMatVecMul H c = (fun _ => false) ↔ ∃ u : Fin k → Bool, c = binVecMatMul u G)) ∧
+  (kLdpcParentSpecs.map LdpcParentSpec.graphId = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16] ∧
+   (∀ s ∈ kLdpcParentSpecs,
+     1 ≤ s.graphId ∧ s.graphId ≤ 16 ∧ 0 < s.u ∧ s.u ≤ s.k ∧ s.k < s.n ∧
+     0 < s.scaleNum ∧ s.scaleNum < s.scaleDen ∧ s.maxOrder ≤ 3) ∧
+   binMatMul kTc128Hpar kTc128HparInv = binMatId 64 ∧
+   binMatMul kTc128HparInv kTc128Hpar = binMatId 64 ∧
+   packRow64Msb (fun c : Fin 64 =>
+     sysPermutedG kTc128Hsys kTc128HparInv id ⟨0, by decide⟩ ⟨64 + c.val, by omega⟩) =
+     0x0e69166bef4c0bc2#64 ∧
+   (∀ c : Fin 128 → Bool,
+     binMatVecMul (sysPermutedH kTc128Hsys kTc128Hpar id) c = (fun _ => false) ↔
+       ∃ u : Fin 64 → Bool, c = binVecMatMul u (sysPermutedG kTc128Hsys kTc128HparInv id))) ∧
+  (kLdpcFreeDvSpecs.map LdpcFreeDvSpec.profileId = [17, 18, 19, 20, 21, 22] ∧
+   (∀ f ∈ kLdpcFreeDvSpecs,
+     ∃ p ∈ kLdpcParentSpecs,
+       p.graphId = f.parentId ∧ 0 < f.u ∧ f.u ≤ f.sentSys ∧
+       f.sentSys + f.fixedOnes = p.k ∧ f.wireN = f.sentSys + (p.n - p.k)) ∧
+   (∀ (sentSys fixedOnes : Nat) (parityFn : List Bool → List Bool) (sysPrefix : List Bool),
+     sysPrefix.length = sentSys →
+     let tx := freeDvProjectEncode fixedOnes parityFn sysPrefix
+     let restored := freeDvRestoreOnes fixedOnes tx.1 tx.2
+     restored = (sysPrefix ++ List.replicate fixedOnes true,
+                 parityFn (sysPrefix ++ List.replicate fixedOnes true)) ∧
+     restored.1.take sentSys = sysPrefix) ∧
+   (∀ (sentSys fixedOnes : Nat) (parityFn : List Bool → List Bool) (rxSys rxPar : List Bool),
+     (rxSys.length = sentSys ∧ rxPar = parityFn (rxSys ++ List.replicate fixedOnes true)) ↔
+       (∃ fullSys : List Bool,
+         fullSys.length = sentSys + fixedOnes ∧
+         fullSys.drop sentSys = List.replicate fixedOnes true ∧
+         freeDvRestoreOnes fixedOnes rxSys rxPar = (fullSys, parityFn fullSys) ∧
+         freeDvProjectEncode fixedOnes parityFn (fullSys.take sentSys) = (rxSys, rxPar))))
+
+def stmt_55_minsum_layer_bounded : Prop :=
+  (∀ {d : Nat} (_hd : 2 ≤ d) (scaleNum scaleDen : Nat)
+     (extrinsics : Fin d → Int) (edge : Fin d),
+    minSumTwoMinEdge scaleNum scaleDen extrinsics edge =
+      minSumExplicitEdge scaleNum scaleDen extrinsics edge) ∧
+  (∀ {d : Nat} (_hd : 2 ≤ d) (scaleNum scaleDen : Nat)
+     (extrinsics : Fin d → Int) (edge : Fin d),
+    scaleNum ≤ scaleDen →
+    0 < scaleDen →
+    (∀ j : Fin d, -127 ≤ extrinsics j ∧ extrinsics j ≤ 127) →
+    -127 ≤ minSumTwoMinEdge scaleNum scaleDen extrinsics edge ∧
+    minSumTwoMinEdge scaleNum scaleDen extrinsics edge ≤ 127) ∧
+  (∀ {deg : Nat} (chLlr : Int) (msgs : Fin deg → Int) (e : Fin deg) (newMsg : Int),
+    -127 ≤ chLlr ∧ chLlr ≤ 127 →
+    (∀ j : Fin deg, -127 ≤ msgs j ∧ msgs j ≤ 127) →
+    -127 ≤ newMsg ∧ newMsg ≤ 127 →
+    let total := chLlr + sumFinInt msgs
+    let msgs' : Fin deg → Int := fun j => if j == e then newMsg else msgs j
+    let total' := total - msgs e + newMsg
+    total' = chLlr + sumFinInt msgs' ∧
+    -(127 * Int.ofNat (deg + 1)) ≤ total' ∧
+    total' ≤ 127 * Int.ofNat (deg + 1))
+
+def stmt_56_qrn_bounded_odd_monotone : Prop :=
+  ∀ (vFloor vNom rMed : Nat),
+    0 < vFloor →
+    let v := qrnVarianceFromMedian vFloor rMed
+    let f := qrnToneLlr vFloor vNom rMed
+    (4 * v > 81 * vNom → ∀ y : Int, f y = 0) ∧
+    (∀ y : Int, -4096 ≤ f y ∧ f y ≤ 4096) ∧
+    (∀ y : Int, f (-y) = -(f y)) ∧
+    (∀ y1 y2 : Int, y1 ≤ y2 → f y1 ≤ f y2)
+
+def stmt_57_qc_systematic_unique : Prop :=
+  ∀ (shifts : Fin 24 → Nat × Nat × Nat) (Z : Nat)
+    (u : Fin 8 → Nat → Bool),
+    (∀ (r : Fin 24) (t : Nat),
+      varaCheckSyndrome shifts Z u (varaEncodeParity shifts Z u) r t = false) ∧
+    (0 < Z →
+      ∀ p' : Fin 24 → Nat → Bool,
+        (∀ (r : Fin 24) (t : Nat), t < Z → varaCheckSyndrome shifts Z u p' r t = false) →
+        ∀ (r : Fin 24) (t : Nat), t < Z → p' r t = varaEncodeParity shifts Z u r t)
+
+def stmt_58_qc_lifts_no_four_cycles : Prop :=
+  ∀ (i : Fin 5),
+    let Z := kVaraLiftZ i
+    let r7 : Fin 24 := kVaraParityRowOrder ⟨0, by decide⟩
+    (∀ (r1 r2 : Fin 24) (t1 t2 : Fin Z) (v1 v2 : Fin (32 * Z)),
+      (r1 ≠ r2 ∨ t1 ≠ t2) →
+      v1 ≠ v2 →
+      varaCheckIncidence kVaraQcShifts Z r1 t1 v1 = true →
+      varaCheckIncidence kVaraQcShifts Z r1 t1 v2 = true →
+      varaCheckIncidence kVaraQcShifts Z r2 t2 v1 = true →
+      varaCheckIncidence kVaraQcShifts Z r2 t2 v2 = false) ∧
+    (∀ (b : Fin 8) (idx : Fin Z),
+      varaBlockWeight Z (varaEncodeParity kVaraQcShifts Z (varaSysUnit b idx.val) r7) = 3) ∧
+    (∀ (b1 b2 : Fin 8) (idx1 idx2 : Fin Z),
+      (∀ t < Z,
+        varaEncodeParity kVaraQcShifts Z (varaSysUnit b1 idx1.val) r7 t =
+        varaEncodeParity kVaraQcShifts Z (varaSysUnit b2 idx2.val) r7 t) →
+      b1 = b2 ∧ idx1 = idx2) ∧
+    (∀ u : Fin 8 → Nat → Bool,
+      0 < varaSysWeight Z u →
+      4 ≤ varaSysWeight Z u + varaBlockWeight Z (varaEncodeParity kVaraQcShifts Z u r7))
+
+def stmt_59_ir_prefix_nested : Prop :=
+  ((∀ r : Fin 24, kVaraParityRowOrder (kVaraParityRowOrder r) = r) ∧
+   (∀ a b : Fin 24, kVaraParityRowOrder a = kVaraParityRowOrder b → a = b) ∧
+   (∀ y : Fin 24, ∃ x : Fin 24, kVaraParityRowOrder x = y)) ∧
+  (∀ i : Fin 5,
+    let k := kVaraLiftK i
+    (∀ q : Fin 5, varaParityLenD k q = kVaraPinnedParityTable i q) ∧
+    (0 < varaParityLenD k ⟨0, by decide⟩ ∧
+     varaParityLenD k ⟨0, by decide⟩ < varaParityLenD k ⟨1, by decide⟩ ∧
+     varaParityLenD k ⟨1, by decide⟩ < varaParityLenD k ⟨2, by decide⟩ ∧
+     varaParityLenD k ⟨2, by decide⟩ < varaParityLenD k ⟨3, by decide⟩ ∧
+     varaParityLenD k ⟨3, by decide⟩ < varaParityLenD k ⟨4, by decide⟩ ∧
+     varaParityLenD k ⟨4, by decide⟩ = 3 * k) ∧
+    (∀ (q : Fin 5),
+      (∀ rv : Nat, rv ≤ 4 - q.val →
+        (varaRvParityInterval k q.val rv).1 < (varaRvParityInterval k q.val rv).2 ∧
+        (varaRvParityInterval k q.val rv).2 ≤ 3 * k) ∧
+      (varaRvParityInterval k q.val 0).1 = 0 ∧
+      (varaRvParityInterval k q.val (4 - q.val)).2 = 3 * k ∧
+      (∀ rv : Nat, rv < 4 - q.val →
+        (varaRvParityInterval k q.val rv).2 = (varaRvParityInterval k q.val (rv + 1)).1) ∧
+      (∀ rv1 rv2 : Nat, rv1 < rv2 → rv2 ≤ 4 - q.val →
+        (varaRvParityInterval k q.val rv1).2 ≤ (varaRvParityInterval k q.val rv2).1)) ∧
+    (varaRvSysInterval k 0 = (0, k) ∧
+     (varaRvSysInterval k 1).1 = 0 ∧
+     (varaRvSysInterval k 4).2 = k ∧
+     (∀ rv : Nat, 1 ≤ rv → rv ≤ 4 →
+       (varaRvSysInterval k rv).1 < (varaRvSysInterval k rv).2 ∧
+       (varaRvSysInterval k rv).2 ≤ k) ∧
+     (∀ rv : Nat, 1 ≤ rv → rv < 4 →
+       (varaRvSysInterval k rv).2 = (varaRvSysInterval k (rv + 1)).1)))
+
+def stmt_60_harq_merge_likelihood : Prop :=
+  ∀ {motherLen : Nat}
+    (session sequence k rate looksBudget : Nat)
+    (st : HarqCombineState motherLen)
+    (allObs : List (Fin motherLen × Int))
+    (allNorms : List Int),
+    HarqReachable session sequence k rate looksBudget st allObs allNorms →
+    st.k = k ∧
+    (∀ idx : Fin motherLen, st.visits idx ≤ (if idx.val < k then 8 else 4)) ∧
+    (∀ idx : Fin motherLen, -262136 ≤ st.sumQ8 idx ∧ st.sumQ8 idx ≤ 262136) ∧
+    (∀ idx : Fin motherLen,
+      st.sumQ8 idx = allObs.foldl (fun acc (j, x) => if j == idx then acc + x else acc) 0) ∧
+    (∀ idx : Fin motherLen,
+      st.visits idx = allObs.foldl (fun acc (j, _) => if j == idx then acc + 1 else acc) 0) ∧
+    st.totalAbsQ8 = allObs.foldl (fun acc (_, x) => acc + Int.ofNat x.natAbs) 0 ∧
+    st.normOffsetQ16 = allNorms.foldl (· + ·) 0 ∧
+    (∀ cand : Fin motherLen → Bool,
+      st.totalAbsQ8 - sumFinInt (fun idx => if cand idx then -(st.sumQ8 idx) else st.sumQ8 idx) =
+        2 * allObs.foldl (fun acc (idx, x) => acc + llrBitDisagree x (cand idx)) 0)
+
+def stmt_61_harq_replay_no_change : Prop :=
+  ∀ {motherLen : Nat}
+    (st : HarqCombineState motherLen)
+    (inp : HarqRoundInput motherLen),
+    ((harqCombineStep st inp).1 ≠ HarqStatus.ok → (harqCombineStep st inp).2 = st) ∧
+    ((inp.kind ≠ 0 ∨ inp.session ≠ st.session ∨ inp.sequence ≠ st.sequence ∨
+      inp.k ≠ st.k ∨ inp.rate ≠ st.rate ∨ ¬(st.rate ≤ 4) ∨
+      ¬(4 * (5 - st.rate) ≤ inp.looks) ∨ inp.looks ≠ st.looksBudget ∨
+      ¬(inp.obs.map Prod.fst).Nodup ∨
+      ¬(inp.rv ≤ 4 - st.rate ∧ inp.rep ≤ 3)) →
+     harqCombineStep st inp = (HarqStatus.errInvalidArg, st)) ∧
+    (∀ lastRv lastRep : Nat,
+      st.lastRound = some (lastRv, lastRep) →
+      (inp.rv < lastRv ∨ (inp.rv = lastRv ∧ inp.rep ≤ lastRep)) →
+      (harqCombineStep st inp).1 ≠ HarqStatus.ok ∧ (harqCombineStep st inp).2 = st) ∧
+    ((st.lastRound = none ∧ (inp.rv ≠ 0 ∨ inp.rep ≠ 0)) →
+     (harqCombineStep st inp).1 ≠ HarqStatus.ok ∧ (harqCombineStep st inp).2 = st) ∧
+    (∀ lastRv lastRep : Nat,
+      st.lastRound = some (lastRv, lastRep) →
+      ¬(inp.rv < lastRv ∨ (inp.rv = lastRv ∧ inp.rep ≤ lastRep)) →
+      ¬((inp.rv = lastRv ∧ inp.rep = lastRep + 1) ∨ (inp.rv = lastRv + 1 ∧ inp.rep = 0)) →
+      (harqCombineStep st inp).1 ≠ HarqStatus.ok ∧ (harqCombineStep st inp).2 = st)
+
+/-! ### 9. `BobcatBounds/Commit.lean` (IDs `62..64`) -/
+
+def stmt_62_failure_no_store : Prop :=
+  ∀ {Report : Type}
+    (initMem : CallerMemoryState Report)
+    (stageInScratch : List (BitVec 8) → (OpStatus × List (BitVec 8) × Option (List (BitVec 8) × Report)))
+    (memSoft : CallerMemoryState VerifyOutcome)
+    (staged : List (BitVec 8)) (prof gen : Nat) (vr : VerifyOutcome),
+    (let (st, finalMem) := runPublicOp initMem stageInScratch
+     st ≠ OpStatus.ok →
+       finalMem.protectedPayload = initMem.protectedPayload ∧
+       finalMem.protectedReport = initMem.protectedReport ∧
+       finalMem.protectedStoreTrace = initMem.protectedStoreTrace) ∧
+    (let (stSoft, finalSoft) := softFinishStep memSoft staged prof gen vr
+     stSoft ≠ OpStatus.ok →
+       finalSoft.protectedPayload = memSoft.protectedPayload ∧
+       finalSoft.protectedReport = memSoft.protectedReport ∧
+       finalSoft.protectedStoreTrace = memSoft.protectedStoreTrace)
+
+def stmt_63_batch_commit_atomic : Prop :=
+  ∀ {B : Nat} {HardValid : List (BitVec 8) → Prop}
+    (init : BatchCallerState B)
+    (newScratch : List (BitVec 8))
+    (stagedLanes : Fin B → Option (StagedLaneProof HardValid)),
+    let (st, finalState) := runAtomicBatch init newScratch stagedLanes
+    ((∃ i : Fin B, stagedLanes i = none) →
+      st ≠ OpStatus.ok ∧
+      (∀ j : Fin B, finalState.outputs j = init.outputs j) ∧
+      (∀ j : Fin B, finalState.reports j = init.reports j)) ∧
+    (st = OpStatus.ok →
+      ∀ j : Fin B, ∃ lp : StagedLaneProof HardValid,
+        stagedLanes j = some lp ∧
+        finalState.outputs j = writeDeclaredPrefix (init.outputs j) lp.payload ∧
+        (finalState.outputs j).take lp.payload.length = lp.payload ∧
+        (finalState.outputs j).drop lp.payload.length = (init.outputs j).drop lp.payload.length ∧
+        finalState.reports j = lp.report ∧
+        (HardValid lp.payload ∨
+          (lp.report.accepted = true ∧
+           lp.report.h0Evaluated = true ∧
+           lp.report.npPass = true ∧
+           lp.report.forneyPass = true ∧
+           lp.report.checksPass = true ∧
+           lp.report.tailBound = true ∧
+           lp.report.hasTie = false)))
+
+def stmt_64_ack_reference_sound : Prop :=
+  ∀ (initMem : CallerMemoryState VerifyOutcome)
+    (stateSession stateSeq expectedProfile expectedGen : Nat)
+    (stagedPayload senderTruePayload : List (BitVec 8))
+    (vr : VerifyOutcome)
+    (trustedRef : Option TrustedAckReference)
+    (ackCodedBytes : List (BitVec 8)),
+    (∀ ref : TrustedAckReference,
+      trustedRef = some ref →
+      ref.session = stateSession →
+      ref.sequence = stateSeq →
+      ref.payloadBytes = senderTruePayload) →
+    let (st, finalMem) :=
+      varaAckStep initMem stateSession stateSeq expectedProfile expectedGen
+        stagedPayload vr trustedRef ackCodedBytes
+    ((st = OpStatus.ok ∨
+      finalMem.protectedStoreTrace ≠ initMem.protectedStoreTrace ∨
+      finalMem.protectedPayload ≠ initMem.protectedPayload) →
+      ∃ (ticket : VerifiedTicket) (ref : TrustedAckReference) (w : Nat) (qRatio : Int),
+        st = OpStatus.ok ∧
+        trustedRef = some ref ∧
+        ref.session = stateSession ∧
+        ref.sequence = stateSeq ∧
+        stagedPayload = ref.payloadBytes ∧
+        stagedPayload = senderTruePayload ∧
+        ackCodedBytes.length = 16 ∧
+        finalMem.protectedPayload = ackCodedBytes ∧
+        finalMem.protectedStoreTrace = initMem.protectedStoreTrace ++ [ackCodedBytes] ∧
+        VerifiedTicket.issue? stagedPayload expectedProfile expectedGen vr = some ticket ∧
+        ticket.stagedBytes = stagedPayload ∧
+        ticket.profileTag = expectedProfile ∧
+        ticket.generation = expectedGen ∧
+        vr.winner = some w ∧
+        w < vr.candidateCount ∧
+        vr.logPostRatio = some qRatio ∧
+        vr.accepted = true ∧
+        vr.h0Evaluated = true ∧
+        vr.npPass = true ∧
+        vr.forneyPass = true ∧
+        vr.checksPass = true ∧
+        vr.tailBound = true ∧
+        vr.hasTie = false) ∧
+    (stagedPayload ≠ senderTruePayload →
+      st ≠ OpStatus.ok ∧
+      finalMem.protectedPayload = initMem.protectedPayload ∧
+      finalMem.protectedReport = initMem.protectedReport ∧
+      finalMem.protectedStoreTrace = initMem.protectedStoreTrace)
+
+end Challenge
