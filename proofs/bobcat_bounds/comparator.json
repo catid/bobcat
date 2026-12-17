@@ -1,0 +1,39 @@
+{
+  "solution_module": "Solution",
+  "theorem_names": [
+    "BobcatBounds.gf8_moduli_irreducible",
+    "BobcatBounds.gf8_mul_inverse",
+    "BobcatBounds.gfni_affine_rows",
+    "BobcatBounds.gf8_forward_maps",
+    "BobcatBounds.gf8_inverse_maps",
+    "BobcatBounds.ccsds_trace_dual",
+    "BobcatBounds.ccsds_dual_gfni",
+    "BobcatBounds.gf8_transport_groupoid",
+    "BobcatBounds.rs_roots_distinct",
+    "BobcatBounds.rs_systematic_shortening",
+    "BobcatBounds.rs_modified_syndromes",
+    "BobcatBounds.chien_simple_roots",
+    "BobcatBounds.forney_magnitude_exact",
+    "BobcatBounds.golay_systematic_bijection",
+    "BobcatBounds.golay_spectrum_distance",
+    "BobcatBounds.golay_doubly_even_self_dual",
+    "BobcatBounds.turyn_partition_bijective",
+    "BobcatBounds.turyn_ml_optimal",
+    "BobcatBounds.golay_bdd_exact",
+    "BobcatBounds.llr_clamp_safe",
+    "BobcatBounds.posterior_odds_monotone",
+    "BobcatBounds.forney_erasure_optimal",
+    "BobcatBounds.np_pfa_bound_log2",
+    "BobcatBounds.decision_cell_posterior",
+    "BobcatBounds.verified_commit_required",
+    "BobcatBounds.failure_no_store",
+    "BobcatBounds.batch_commit_atomic"
+  ],
+  "definition_names": [],
+  "permitted_axioms": [
+    "propext",
+    "Quot.sound",
+    "Classical.choice"
+  ],
+  "enable_nanoda": true
+}
