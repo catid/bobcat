@@ -2131,6 +2131,25 @@ pub enum RfidProfile {
 pub struct RfidParams(sys::bobcat_rfid_params_t);
 
 impl RfidParams {
+    pub const fn query() -> Self {
+        Self(sys::bobcat_rfid_params_t {
+            struct_bytes: core::mem::size_of::<sys::bobcat_rfid_params_t>() as u32,
+            abi_version: BOBCAT_ABI_VERSION,
+            profile: RfidProfile::Query as u32,
+            reserved: 0,
+            line: sys::bobcat_mlse_params_t {
+                struct_bytes: 0,
+                abi_version: 0,
+                line_code: 0,
+                data_bits: 0,
+                m: 0,
+                list: 0,
+                last_level: 0,
+                last_bit: 0,
+            },
+        })
+    }
+
     pub const fn new(profile: RfidProfile, line: MlseParams) -> Self {
         Self(sys::bobcat_rfid_params_t {
             struct_bytes: core::mem::size_of::<sys::bobcat_rfid_params_t>() as u32,

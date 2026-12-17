@@ -658,61 +658,255 @@ func TestM3DeferredAPIsAndExperimentalOptIn(t *testing.T) {
 		t.Fatalf("VTC violation on rejected LDPC")
 	}
 
-	// VARA HF deferred
-	vp := bobcat.VaraHfParams{K: 128, Rate: bobcat.Rate1_2, Control: bobcat.ControlWAVA}
-	if _, err := bobcat.VaraHfWorkspaceBytes(vp); !errors.Is(err, bobcat.ErrUnsupportedProfile) {
-		t.Fatalf("VaraHfWorkspaceBytes got %v", err)
+	// M3-B VARA-HF live round-trip (QRN + BHF1 control + 2-RV IR-HARQ combine -> decode -> verified ACK)
+	qp := bobcat.QrnParams{Symbols: 16, Tones: 32, Pilots: 9, FloorQ24: 65536, NominalQ24: 16777216}
+	qrnRes := make([]int16, 16*9)
+	for i := range qrnRes {
+		qrnRes[i] = int16((i*173)%900 - 450)
 	}
-	if _, err := bobcat.VaraHfStateBytes(vp); !errors.Is(err, bobcat.ErrUnsupportedProfile) {
-		t.Fatalf("VaraHfStateBytes got %v", err)
+	qrnMat := make([]int16, 16*32)
+	for i := range qrnMat {
+		if (i & 1) != 0 {
+			qrnMat[i] = -3800
+		} else {
+			qrnMat[i] = 3800
+		}
 	}
-	if _, err := bobcat.NewVaraState(ctx, vp); !errors.Is(err, bobcat.ErrUnsupportedProfile) {
-		t.Fatalf("NewVaraState got %v", err)
+	qrnVar := make([]uint32, 16)
+	qrnLLRs := make([]int16, 16*32)
+	if err := ctx.VaraHfQrn(qp, qrnRes, qrnMat, qrnVar, qrnLLRs); err != nil {
+		t.Fatalf("VaraHfQrn failed: %v", err)
 	}
-	if err := ctx.VaraHfQrn(bobcat.QrnParams{}, make([]int16, 8), make([]int16, 8), make([]uint32, 8), make([]int16, 8)); !errors.Is(err, bobcat.ErrUnsupportedProfile) {
-		t.Fatalf("VaraHfQrn got %v", err)
-	}
-	if err := ctx.VaraHfControlEncode(vp, bobcat.Round{}, ws, out); !errors.Is(err, bobcat.ErrUnsupportedProfile) {
-		t.Fatalf("VaraHfControlEncode got %v", err)
-	}
-	if _, _, err := ctx.VaraHfControlDecode(vp, rx, ws); !errors.Is(err, bobcat.ErrUnsupportedProfile) {
-		t.Fatalf("VaraHfControlDecode got %v", err)
-	}
-	if err := ctx.VaraHfEncode(vp, bobcat.Round{}, make([]byte, 16), ws, out); !errors.Is(err, bobcat.ErrUnsupportedProfile) {
-		t.Fatalf("VaraHfEncode got %v", err)
+	if qrnLLRs[0] <= 0 || qrnLLRs[1] >= 0 {
+		t.Fatalf("VaraHfQrn unexpected signs: %d %d", qrnLLRs[0], qrnLLRs[1])
 	}
 
-	// ADS-B requires explicit opt-in on BOTH Context and AdsbParams
-	if _, err := ctx.AdsbDecode(bobcat.AdsbParams{}, rx, make([]int16, 16), ws, out); !errors.Is(err, bobcat.ErrExperimentalOptInReq) {
-		t.Fatalf("AdsbDecode without opt-in got %v, want ErrExperimentalOptInReq", err)
+	vp := bobcat.VaraHfParams{K: 128, Rate: bobcat.Rate7_8, Control: bobcat.ControlWAVA, Session: 0x1234, Sequence: 0x5678}
+	vWSBytes, err := bobcat.VaraHfWorkspaceBytes(vp)
+	if err != nil || vWSBytes != 2097152 {
+		t.Fatalf("VaraHfWorkspaceBytes got (%d, %v)", vWSBytes, err)
+	}
+	if stBytes, err := bobcat.VaraHfStateBytes(vp); err != nil || stBytes != 512+32*128 {
+		t.Fatalf("VaraHfStateBytes got (%d, %v)", stBytes, err)
+	}
+	if err := ws.Ensure(vWSBytes); err != nil {
+		t.Fatal(err)
+	}
+	rnd0 := bobcat.Round{Kind: bobcat.HFData, RV: 0, Repeat: 0, Session: 0x1234, Sequence: 0x5678, K: 128, Rate: bobcat.Rate7_8}
+	rnd1 := bobcat.Round{Kind: bobcat.HFData, RV: 1, Repeat: 0, Session: 0x1234, Sequence: 0x5678, K: 128, Rate: bobcat.Rate7_8}
+	ctrlCW := make([]byte, 16)
+	if err := ctx.VaraHfControlEncode(vp, rnd0, ws, ctrlCW); err != nil {
+		t.Fatalf("VaraHfControlEncode failed: %v", err)
+	}
+	ctrlLLRs := encodeBitsToLLR16(ctrlCW, 128, 2200)
+	ctrlLLRs[13] = -ctrlLLRs[13] / 2
+	ctrlLLRs[71] = -ctrlLLRs[71] / 2
+	varaRef := make([]int16, 128)
+	for i := range varaRef {
+		varaRef[i] = 2048
+	}
+	ctrlPol := bobcat.NewVerifyPolicy()
+	ctrlPol.FaBits = 24
+	ctrlPol.OddsBits = 20
+	ctrlPol.Looks = 1
+	gotRnd, ctrlRep, err := ctx.VaraHfControlDecode(vp, bobcat.Rx{
+		Policy:    ctrlPol,
+		Data:      bobcat.LLRInt16(ctrlLLRs),
+		Reference: bobcat.LLRInt16(varaRef),
+	}, ws)
+	if err != nil || !ctrlRep.Verify.Accepted || gotRnd != rnd0 {
+		t.Fatalf("VaraHfControlDecode got (%+v, accepted=%v, err=%v), want %+v", gotRnd, ctrlRep.Verify.Accepted, err, rnd0)
+	}
+
+	varaPay := make([]byte, 6)
+	rv0Tx := make([]byte, 19)
+	rv1Tx := make([]byte, 7)
+	if err := ctx.VaraHfEncode(vp, rnd0, varaPay, ws, rv0Tx); err != nil {
+		t.Fatalf("VaraHfEncode RV0 failed: %v", err)
+	}
+	if err := ctx.VaraHfEncode(vp, rnd1, varaPay, ws, rv1Tx); err != nil {
+		t.Fatalf("VaraHfEncode RV1 failed: %v", err)
+	}
+	vState, err := bobcat.NewVaraState(ctx, vp)
+	if err != nil {
+		t.Fatalf("NewVaraState failed: %v", err)
+	}
+	defer vState.Close()
+	varaPol := bobcat.NewVerifyPolicy()
+	varaPol.FaBits = 24
+	varaPol.OddsBits = 20
+	varaPol.Looks = 40
+	rv0LLRs := encodeBitsToLLR16(rv0Tx, 147, 2048)
+	rv1LLRs := encodeBitsToLLR16(rv1Tx, 56, 2048)
+	if err := ctx.VaraHfCombine(vState, rnd0, bobcat.Rx{Policy: varaPol, Data: bobcat.LLRInt16(rv0LLRs), Reference: bobcat.LLRInt16(varaRef)}, ws); err != nil {
+		t.Fatalf("VaraHfCombine RV0 failed: %v", err)
+	}
+	if err := ctx.VaraHfCombine(vState, rnd1, bobcat.Rx{Policy: varaPol, Data: bobcat.LLRInt16(rv1LLRs), Reference: bobcat.LLRInt16(varaRef)}, ws); err != nil {
+		t.Fatalf("VaraHfCombine RV1 failed: %v", err)
+	}
+	varaDec := []byte{0xAA, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA}
+	vRep, err := ctx.VaraHfDecode(vState, ws, varaDec)
+	if err != nil || !vRep.Verify.Accepted || !bytes.Equal(varaDec, varaPay) {
+		t.Fatalf("VaraHfDecode got (%x, accepted=%v, err=%v)", varaDec, vRep.Verify.Accepted, err)
+	}
+	ackSentinel := make([]byte, 16)
+	fillSentinel(ackSentinel, 0xCC)
+	if err := ctx.VaraHfAck(vState, []byte{0, 0, 0, 0, 0, 1}, ws, ackSentinel); !errors.Is(err, bobcat.ErrRejectedUnverified) {
+		t.Fatalf("VaraHfAck wrong payload got %v, want ErrRejectedUnverified", err)
+	}
+	if !allBytesEqual(ackSentinel, 0xCC) {
+		t.Fatalf("VTC violation on rejected VaraHfAck")
+	}
+	ack16 := make([]byte, 16)
+	if err := ctx.VaraHfAck(vState, varaPay, ws, ack16); err != nil {
+		t.Fatalf("VaraHfAck failed: %v", err)
+	}
+
+	// M3-B ADS-B requires explicit opt-in on BOTH Context and AdsbParams, then recovers Mode-S DF17
+	df17 := []byte{0x8D, 0xAB, 0xCD, 0xEF, 0x58, 0xC3, 0x82, 0xD6, 0x90, 0xC8, 0xAC, 0, 0, 0}
+	var reg uint32
+	for i := 0; i < 88; i++ {
+		b := uint32((df17[i>>3] >> uint(7-(i&7))) & 1)
+		fb := ((reg >> 23) & 1) ^ b
+		reg = ((reg << 1) & 0xFFFFFF)
+		if fb != 0 {
+			reg ^= 0xFFF409
+		}
+	}
+	df17[11] = byte(reg >> 16)
+	df17[12] = byte(reg >> 8)
+	df17[13] = byte(reg)
+	adsbLLRs := encodeBitsToLLR16(df17, 112, 3200)
+	adsbLLRs[53] = -adsbLLRs[53] / 18
+	adsbSums := make([]int16, 112)
+	for i := range adsbSums {
+		adsbSums[i] = 4096
+	}
+	adsbRef := make([]int16, 16)
+	for i := range adsbRef {
+		adsbRef[i] = 3200
+	}
+	adsbPol := bobcat.NewVerifyPolicy()
+	adsbPol.FaBits = 24
+	adsbPol.OddsBits = 10
+	adsbPol.Looks = 1
+	adsbRx := bobcat.Rx{Policy: adsbPol, Data: bobcat.LLRInt16(adsbLLRs), Reference: bobcat.LLRInt16(adsbRef)}
+	adsbOut := make([]byte, 14)
+	fillSentinel(adsbOut, 0xCC)
+	if _, err := ctx.AdsbDecode(bobcat.AdsbParams{Flags: bobcat.FlagExperimentalADSB, KnownAddress: bobcat.NoIndex, BurstStart: bobcat.NoIndex}, adsbRx, adsbSums, ws, adsbOut); !errors.Is(err, bobcat.ErrExperimentalOptInReq) {
+		t.Fatalf("AdsbDecode without ctx opt-in got %v, want ErrExperimentalOptInReq", err)
 	}
 	ctxExp, err := bobcat.NewContext(bobcat.ISAAuto, bobcat.FlagExperimentalADSB)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer ctxExp.Close()
-	if _, err := ctxExp.AdsbDecode(bobcat.AdsbParams{Flags: bobcat.FlagExperimentalADSB}, rx, make([]int16, 16), ws, out); !errors.Is(err, bobcat.ErrUnsupportedProfile) {
-		t.Fatalf("AdsbDecode with dual opt-in got %v, want ErrUnsupportedProfile", err)
+	if _, err := ctxExp.AdsbDecode(bobcat.AdsbParams{KnownAddress: bobcat.NoIndex, BurstStart: bobcat.NoIndex}, adsbRx, adsbSums, ws, adsbOut); !errors.Is(err, bobcat.ErrExperimentalOptInReq) {
+		t.Fatalf("AdsbDecode without param opt-in got %v, want ErrExperimentalOptInReq", err)
+	}
+	if !allBytesEqual(adsbOut, 0xCC) {
+		t.Fatalf("VTC violation on rejected AdsbDecode")
+	}
+	adsbWS, err := bobcat.AdsbWorkspaceBytes(bobcat.AdsbParams{Flags: bobcat.FlagExperimentalADSB, KnownAddress: bobcat.NoIndex, BurstStart: bobcat.NoIndex})
+	if err != nil || adsbWS <= 0 {
+		t.Fatalf("AdsbWorkspaceBytes got (%d, %v)", adsbWS, err)
+	}
+	if err := ws.Ensure(adsbWS); err != nil {
+		t.Fatal(err)
+	}
+	adsbRes, err := ctxExp.AdsbDecode(bobcat.AdsbParams{Flags: bobcat.FlagExperimentalADSB, KnownAddress: bobcat.NoIndex, BurstStart: bobcat.NoIndex}, adsbRx, adsbSums, ws, adsbOut)
+	if err != nil || !adsbRes.Verify.Accepted || adsbRes.Corrected != 1 || !bytes.Equal(adsbOut, df17) {
+		t.Fatalf("AdsbDecode got (%x, corrected=%d, err=%v)", adsbOut, adsbRes.Corrected, err)
 	}
 
-	// BLE & RFID deferred
-	if _, err := bobcat.BleWorkspaceBytes(bobcat.BleParams{Spreading: 8}); !errors.Is(err, bobcat.ErrUnsupportedProfile) {
-		t.Fatalf("BleWorkspaceBytes got %v", err)
+	// M3-B BLE Coded PHY S=2 live 88-bit PDU round-trip
+	blePDU := []byte{0x42, 0x09, 0xa6, 0xa5, 0xa4, 0xa3, 0xa2, 0xc1, 0x01, 0x02, 0x03}
+	bleP := bobcat.BleParams{Spreading: 2, PduBits: 88, AccessAddress: 0x8e89bed6, CrcInit: 0x555555, Channel: 38, List: 32}
+	bleWS, err := bobcat.BleWorkspaceBytes(bleP)
+	if err != nil || bleWS <= 0 {
+		t.Fatalf("BleWorkspaceBytes got (%d, %v)", bleWS, err)
 	}
-	if err := ctx.BleEncode(bobcat.BleParams{Spreading: 8}, make([]byte, 8), ws, out); !errors.Is(err, bobcat.ErrUnsupportedProfile) {
-		t.Fatalf("BleEncode got %v", err)
+	if err := ws.Ensure(bleWS); err != nil {
+		t.Fatal(err)
 	}
-	if _, err := ctx.BleDecode(bobcat.BleParams{Spreading: 8}, rx, ws, out); !errors.Is(err, bobcat.ErrUnsupportedProfile) {
-		t.Fatalf("BleDecode got %v", err)
+	bleChips := make([]byte, 66)
+	if err := ctx.BleEncode(bleP, blePDU, ws, bleChips); err != nil {
+		t.Fatalf("BleEncode failed: %v", err)
 	}
-	if _, err := bobcat.RfidWorkspaceBytes(bobcat.RfidParams{Profile: bobcat.RfidEPC}); !errors.Is(err, bobcat.ErrUnsupportedProfile) {
-		t.Fatalf("RfidWorkspaceBytes got %v", err)
+	bleLLRs := encodeBitsToLLR16(bleChips, 526, 1800)
+	bleRef := make([]int16, 32)
+	for i := range bleRef {
+		bleRef[i] = 2400
 	}
-	if _, err := ctx.RfidDecode(bobcat.RfidParams{Profile: bobcat.RfidEPC}, rx, ws, out); !errors.Is(err, bobcat.ErrUnsupportedProfile) {
-		t.Fatalf("RfidDecode got %v", err)
+	blePol := bobcat.NewVerifyPolicy()
+	blePol.FaBits = 20
+	blePol.OddsBits = 12
+	blePol.Looks = 1
+	bleOut := make([]byte, 11)
+	bleRes, err := ctx.BleDecode(bleP, bobcat.Rx{Policy: blePol, Data: bobcat.LLRInt16(bleLLRs), Reference: bobcat.LLRInt16(bleRef)}, ws, bleOut)
+	if err != nil || !bleRes.Verify.Accepted || !bytes.Equal(bleOut, blePDU) {
+		t.Fatalf("BleDecode got (%x, accepted=%v, err=%v)", bleOut, bleRes.Verify.Accepted, err)
 	}
-	if !allBytesEqual(out, 0xCC) {
-		t.Fatalf("VTC violation on deferred wireless APIs")
+
+	// M3-B RFID Gen2 live 22b Query + 128b EPC FM0 round-trips
+	rfidPol := bobcat.NewVerifyPolicy()
+	rfidPol.FaBits = 20
+	rfidPol.OddsBits = 10
+	rfidPol.Looks = 1
+	rfidQP := bobcat.RfidParams{Profile: bobcat.RfidQuery}
+	rfidQWS, err := bobcat.RfidWorkspaceBytes(rfidQP)
+	if err != nil || rfidQWS <= 0 {
+		t.Fatalf("RfidWorkspaceBytes(Query) got (%d, %v)", rfidQWS, err)
+	}
+	if err := ws.Ensure(rfidQWS); err != nil {
+		t.Fatal(err)
+	}
+	qLLRs := encodeBitsToLLR16([]byte{0x80, 0x00, 0x40}, 22, 3200)
+	qRef := make([]int16, 16)
+	for i := range qRef {
+		qRef[i] = 3200
+	}
+	qOut := []byte{0xFF, 0xFF, 0xFF}
+	qRes, err := ctx.RfidDecode(rfidQP, bobcat.Rx{Policy: rfidPol, Data: bobcat.LLRInt16(qLLRs), Reference: bobcat.LLRInt16(qRef)}, ws, qOut)
+	if err != nil || !qRes.Verify.Accepted || !bytes.Equal(qOut, []byte{0x80, 0x00, 0x00}) {
+		t.Fatalf("RfidDecode(Query) got (%x, accepted=%v, err=%v)", qOut, qRes.Verify.Accepted, err)
+	}
+
+	pkt16 := []byte{0x30, 0x00, 0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0xff, 0x27}
+	halfFM0 := make([]byte, 32)
+	var lvl byte
+	for i := 0; i < 128; i++ {
+		b := (pkt16[i>>3] >> uint(7-(i&7))) & 1
+		a := lvl ^ 1
+		d := a ^ (1 - b)
+		lvl = d
+		if a != 0 {
+			halfFM0[(2*i)>>3] |= 1 << uint(7-((2*i)&7))
+		}
+		if d != 0 {
+			halfFM0[(2*i+1)>>3] |= 1 << uint(7-((2*i+1)&7))
+		}
+	}
+	rfidEP := bobcat.RfidParams{
+		Profile: bobcat.RfidEPC,
+		Line:    bobcat.MlseParams{LineCode: bobcat.LineFM0, DataBits: 128, M: 1, List: 16},
+	}
+	rfidEWS, err := bobcat.RfidWorkspaceBytes(rfidEP)
+	if err != nil || rfidEWS <= 0 {
+		t.Fatalf("RfidWorkspaceBytes(EPC) got (%d, %v)", rfidEWS, err)
+	}
+	if err := ws.Ensure(rfidEWS); err != nil {
+		t.Fatal(err)
+	}
+	epcLLRs := encodeBitsToLLR16(halfFM0, 256, 3200)
+	epcRef := make([]int16, 16)
+	for i := range epcRef {
+		epcRef[i] = 2800
+	}
+	epcOut := make([]byte, 14)
+	epcRes, err := ctx.RfidDecode(rfidEP, bobcat.Rx{Policy: rfidPol, Data: bobcat.LLRInt16(epcLLRs), Reference: bobcat.LLRInt16(epcRef)}, ws, epcOut)
+	if err != nil || !epcRes.Verify.Accepted || !bytes.Equal(epcOut, pkt16[:14]) {
+		t.Fatalf("RfidDecode(EPC) got (%x, accepted=%v, err=%v)", epcOut, epcRes.Verify.Accepted, err)
 	}
 }
 

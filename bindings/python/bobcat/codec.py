@@ -13,6 +13,7 @@ from . import _ffi
 from . import _libbobcat_ext as _ext
 from ._ffi import (
     BOBCAT_ABI_VERSION,
+    BOBCAT_NO_INDEX,
     BOBCAT_LOG_ZERO,
     BobcatInvalidArgError,
     Isa,
@@ -1656,7 +1657,7 @@ class LdpcHf:
         )
 
 
-@dataclass
+@dataclass(frozen=True)
 class VaraRound:
     """32-byte bobcat_round_t incremental redundancy descriptor."""
 
@@ -1667,8 +1668,9 @@ class VaraRound:
     sequence: int = 0
     k: int = 0
     rate: Union[VaraRate, int] = VaraRate.R_1_2
+    _raw_bytes: bytes = b""
 
-    def to_bytes(self) -> bytes:
+    def __post_init__(self) -> None:
         raw = _ffi.RoundC()
         raw.kind = _u32(int(self.kind), "kind")
         raw.rv = _u32(self.rv, "rv")
@@ -1678,7 +1680,15 @@ class VaraRound:
         raw.sequence = _u32(self.sequence, "sequence")
         raw.k = _u32(self.k, "k")
         raw.rate = _u32(int(self.rate), "rate")
-        return ctypes.string_at(ctypes.addressof(raw), ctypes.sizeof(raw))
+        object.__setattr__(self, "_raw_bytes", ctypes.string_at(ctypes.addressof(raw), ctypes.sizeof(raw)))
+
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, VaraRound):
+            return NotImplemented
+        return self._raw_bytes == other._raw_bytes
+
+    def to_bytes(self) -> bytes:
+        return self._raw_bytes
 
     @classmethod
     def from_bytes(cls, raw_bytes: BufferLike) -> "VaraRound":
@@ -1706,8 +1716,9 @@ class QrnParams:
     pilots: int = 0
     floor_q24: int = 0
     nominal_q24: int = 0
+    _raw_bytes: bytes = b""
 
-    def to_bytes(self) -> bytes:
+    def __post_init__(self) -> None:
         raw = _ffi.QrnParamsC()
         raw.struct_bytes = ctypes.sizeof(raw)
         raw.abi_version = BOBCAT_ABI_VERSION
@@ -1717,7 +1728,15 @@ class QrnParams:
         raw.floor_q24 = _u32(self.floor_q24, "floor_q24")
         raw.nominal_q24 = _u32(self.nominal_q24, "nominal_q24")
         raw.reserved = 0
-        return ctypes.string_at(ctypes.addressof(raw), ctypes.sizeof(raw))
+        object.__setattr__(self, "_raw_bytes", ctypes.string_at(ctypes.addressof(raw), ctypes.sizeof(raw)))
+
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, QrnParams):
+            return NotImplemented
+        return self._raw_bytes == other._raw_bytes
+
+    def to_bytes(self) -> bytes:
+        return self._raw_bytes
 
 
 class VaraHf:
@@ -1758,6 +1777,9 @@ class VaraHf:
         raise_for_status(st, "bobcat_vara_hf_workspace_bytes")
         return int(out.value)
 
+    def new_workspace(self) -> Workspace:
+        return Workspace(self.workspace_bytes())
+
     def state_bytes(self) -> int:
         out = ctypes.c_size_t(0)
         st = int(_ffi.lib.bobcat_vara_hf_state_bytes(ctypes.byref(self._params_c), ctypes.byref(out)))
@@ -1776,12 +1798,12 @@ class VaraHf:
         llrs_q8_out: BufferLike,
     ) -> None:
         _ext.vara_qrn_fast(
-            self._ctx._native, qrn_params.to_bytes(), residuals_q12, matched_q12, variance_q24_out, llrs_q8_out
+            self._ctx._native, qrn_params._raw_bytes, residuals_q12, matched_q12, variance_q24_out, llrs_q8_out
         )
 
     def control_encode_into(self, round_desc: VaraRound, workspace: BufferLike, coded_out: BufferLike) -> None:
         _ext.vara_op_fast(
-            1, self._ctx._native, self._params_bytes, round_desc.to_bytes(),
+            1, self._ctx._native, self._params_bytes, round_desc._raw_bytes,
             None, None, 16, None, 16, workspace, coded_out, None, 1,
         )
 
@@ -1793,11 +1815,13 @@ class VaraHf:
         report: Result,
         llr_width: int = 16,
         policy: Optional[VerifyPolicy] = None,
+        reference_llrs: Optional[BufferLike] = None,
+        ref_width: int = 16,
     ) -> None:
         pol = policy if policy is not None else self._default_policy
         _ext.vara_op_fast(
             2, self._ctx._native, self._params_bytes, None,
-            pol, llrs, llr_width, None, 16, workspace, round_out_32b, report, 1,
+            pol, llrs, llr_width, reference_llrs, ref_width, workspace, round_out_32b, report, 1,
         )
 
     def encode_into(
@@ -1808,7 +1832,7 @@ class VaraHf:
         transmitted_out: BufferLike,
     ) -> None:
         _ext.vara_op_fast(
-            3, self._ctx._native, self._params_bytes, round_desc.to_bytes(),
+            3, self._ctx._native, self._params_bytes, round_desc._raw_bytes,
             None, data, 16, None, 16, workspace, transmitted_out, None, 1,
         )
 
@@ -1820,11 +1844,13 @@ class VaraHf:
         workspace: BufferLike,
         llr_width: int = 16,
         policy: Optional[VerifyPolicy] = None,
+        reference_llrs: Optional[BufferLike] = None,
+        ref_width: int = 16,
     ) -> None:
         pol = policy if policy is not None else self._default_policy
         _ext.vara_op_fast(
-            4, self._ctx._native, state, round_desc.to_bytes(),
-            pol, llrs, llr_width, None, 16, workspace, None, None, 1,
+            4, self._ctx._native, state, round_desc._raw_bytes,
+            pol, llrs, llr_width, reference_llrs, ref_width, workspace, None, None, 1,
         )
 
     def decode_into(self, state: VaraState, workspace: BufferLike, data_out: BufferLike, report: Result) -> None:
@@ -1850,10 +1876,10 @@ class Adsb:
         ctx: Context,
         *,
         flags: int = 0,
-        known_address: int = 0,
+        known_address: int = BOBCAT_NO_INDEX,
         track_confirmed: int = 0,
-        burst_start: int = 0,
-        burst_bits: int = 112,
+        burst_start: int = BOBCAT_NO_INDEX,
+        burst_bits: int = 0,
         policy: Optional[VerifyPolicy] = None,
     ) -> None:
         if not isinstance(ctx, Context):
@@ -1878,6 +1904,9 @@ class Adsb:
         raise_for_status(st, "bobcat_adsb_workspace_bytes")
         return int(out.value)
 
+    def new_workspace(self) -> Workspace:
+        return Workspace(self.workspace_bytes())
+
     def decode_into(
         self,
         llrs: BufferLike,
@@ -1887,11 +1916,13 @@ class Adsb:
         report: Result,
         llr_width: int = 16,
         policy: Optional[VerifyPolicy] = None,
+        reference_llrs: Optional[BufferLike] = None,
+        ref_width: int = 16,
     ) -> None:
         pol = policy if policy is not None else self._default_policy
         _ext.decode_soft_fast(
             9, self._ctx._native, self._params_bytes, sums_q12, pol, llrs, llr_width, 0,
-            None, 16, 1, workspace, frame_out, 0, report, 1,
+            reference_llrs, ref_width, 1, workspace, frame_out, 0, report, 1,
         )
 
 
@@ -1934,6 +1965,9 @@ class Ble:
         raise_for_status(st, "bobcat_ble_workspace_bytes")
         return int(out.value)
 
+    def new_workspace(self) -> Workspace:
+        return Workspace(self.workspace_bytes())
+
     def encode_into(self, pdu: BufferLike, workspace: BufferLike, chips_out: BufferLike) -> None:
         _ext.encode_fast(6, self._ctx._native, self._params_bytes, None, 1, pdu, 0, workspace, chips_out, 0)
 
@@ -1945,11 +1979,13 @@ class Ble:
         report: Result,
         llr_width: int = 16,
         policy: Optional[VerifyPolicy] = None,
+        reference_llrs: Optional[BufferLike] = None,
+        ref_width: int = 16,
     ) -> None:
         pol = policy if policy is not None else self._default_policy
         _ext.decode_soft_fast(
             10, self._ctx._native, self._params_bytes, None, pol, llrs, llr_width, 0,
-            None, 16, 1, workspace, pdu_out, 0, report, 1,
+            reference_llrs, ref_width, 1, workspace, pdu_out, 0, report, 1,
         )
 
 
@@ -1963,29 +1999,31 @@ class Rfid:
         ctx: Context,
         profile: Union[RfidProfile, int] = RfidProfile.EPC,
         *,
-        line_code: Union[LineCode, int] = LineCode.FM0,
-        data_bits: int = 128,
-        m: int = 1,
-        list_size: int = 4,
+        line_code: Optional[Union[LineCode, int]] = None,
+        data_bits: Optional[int] = None,
+        m: Optional[int] = None,
+        list_size: Optional[int] = None,
         last_level: int = 0,
         last_bit: int = 0,
         policy: Optional[VerifyPolicy] = None,
     ) -> None:
         if not isinstance(ctx, Context):
             raise TypeError("ctx must be a Context")
+        prof_u32 = _u32(int(profile), "profile")
         raw = _ffi.RfidParamsC()
         raw.struct_bytes = ctypes.sizeof(raw)
         raw.abi_version = BOBCAT_ABI_VERSION
-        raw.profile = _u32(int(profile), "profile")
+        raw.profile = prof_u32
         raw.reserved = 0
-        raw.line.struct_bytes = ctypes.sizeof(_ffi.MlseParamsC)
-        raw.line.abi_version = BOBCAT_ABI_VERSION
-        raw.line.line_code = _u32(int(line_code), "line_code")
-        raw.line.data_bits = _u32(data_bits, "data_bits")
-        raw.line.m = _u32(m, "m")
-        raw.line.list = _u32(list_size, "list_size")
-        raw.line.last_level = _u32(last_level, "last_level")
-        raw.line.last_bit = _u32(last_bit, "last_bit")
+        if prof_u32 != int(RfidProfile.QUERY) or any(x is not None for x in (line_code, data_bits, m, list_size)):
+            raw.line.struct_bytes = ctypes.sizeof(_ffi.MlseParamsC)
+            raw.line.abi_version = BOBCAT_ABI_VERSION
+            raw.line.line_code = _u32(int(LineCode.FM0 if line_code is None else line_code), "line_code")
+            raw.line.data_bits = _u32(128 if data_bits is None else data_bits, "data_bits")
+            raw.line.m = _u32(1 if m is None else m, "m")
+            raw.line.list = _u32(4 if list_size is None else list_size, "list_size")
+            raw.line.last_level = _u32(last_level, "last_level")
+            raw.line.last_bit = _u32(last_bit, "last_bit")
         self._ctx = ctx
         self._params_c = raw
         self._params_bytes = ctypes.string_at(ctypes.addressof(raw), ctypes.sizeof(raw))
@@ -1997,6 +2035,9 @@ class Rfid:
         raise_for_status(st, "bobcat_rfid_workspace_bytes")
         return int(out.value)
 
+    def new_workspace(self) -> Workspace:
+        return Workspace(self.workspace_bytes())
+
     def decode_into(
         self,
         llrs: BufferLike,
@@ -2005,9 +2046,11 @@ class Rfid:
         report: Result,
         llr_width: int = 16,
         policy: Optional[VerifyPolicy] = None,
+        reference_llrs: Optional[BufferLike] = None,
+        ref_width: int = 16,
     ) -> None:
         pol = policy if policy is not None else self._default_policy
         _ext.decode_soft_fast(
             11, self._ctx._native, self._params_bytes, None, pol, llrs, llr_width, 0,
-            None, 16, 1, workspace, data_out, 0, report, 1,
+            reference_llrs, ref_width, 1, workspace, data_out, 0, report, 1,
         )

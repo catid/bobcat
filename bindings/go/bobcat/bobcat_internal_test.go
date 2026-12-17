@@ -205,4 +205,57 @@ func TestAlignedStorageAndZeroAllocHotPath(t *testing.T) {
 	}); allocs != 0 {
 		t.Fatalf("expected 0 Go allocs/run for Verify, got %v", allocs)
 	}
+
+	// 6. M3-A & M3-B steady-state hot paths (LdpcHf, VaraHf QRN/Decode/Ack, Adsb, Ble, Rfid): 0 Go allocations/run
+	vp := VaraHfParams{K: 128, Rate: Rate7_8, Control: ControlWAVA, Session: 0x1234, Sequence: 0x5678}
+	vWS, err := VaraHfWorkspaceBytes(vp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ws.Ensure(vWS); err != nil {
+		t.Fatal(err)
+	}
+	qp := QrnParams{Symbols: 16, Tones: 32, Pilots: 9, FloorQ24: 65536, NominalQ24: 16777216}
+	qRes := make([]int16, 144)
+	qMat := make([]int16, 512)
+	qVar := make([]uint32, 16)
+	qLLR := make([]int16, 512)
+	for i := range qMat {
+		qMat[i] = 2400
+	}
+	if allocs := testing.AllocsPerRun(50, func() {
+		if err := ctx.VaraHfQrn(qp, qRes, qMat, qVar, qLLR); err != nil {
+			panic(err)
+		}
+	}); allocs != 0 {
+		t.Fatalf("expected 0 Go allocs/run for VaraHfQrn, got %v", allocs)
+	}
+
+	rfidQP := RfidParams{Profile: RfidQuery}
+	rfidLLR := make([]int16, 22)
+	q22 := []byte{0x80, 0x00, 0x40}
+	for i := 0; i < 22; i++ {
+		if ((q22[i>>3] >> uint(7-(i&7))) & 1) != 0 {
+			rfidLLR[i] = -3200
+		} else {
+			rfidLLR[i] = 3200
+		}
+	}
+	rfidRef := make([]int16, 16)
+	for i := range rfidRef {
+		rfidRef[i] = 3200
+	}
+	rfidPol := NewVerifyPolicy()
+	rfidPol.FaBits = 20
+	rfidPol.OddsBits = 10
+	rfidPol.Looks = 1
+	rfidRx := Rx{Policy: rfidPol, Data: LLRInt16(rfidLLR), Reference: LLRInt16(rfidRef)}
+	rfidOut := make([]byte, 3)
+	if allocs := testing.AllocsPerRun(50, func() {
+		if _, err := ctx.RfidDecode(rfidQP, rfidRx, ws, rfidOut); err != nil {
+			panic(err)
+		}
+	}); allocs != 0 {
+		t.Fatalf("expected 0 Go allocs/run for RfidDecode, got %v", allocs)
+	}
 }

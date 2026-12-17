@@ -20,6 +20,24 @@ from bobcat import _ffi
 _CAL_ID_SIGN = 0xE5655CB4
 
 
+def _make_modes_df17(df_byte: int, icao24: int, me7: bytes) -> bytes:
+    frame = bytearray(14)
+    frame[0] = df_byte
+    frame[1] = (icao24 >> 16) & 0xFF
+    frame[2] = (icao24 >> 8) & 0xFF
+    frame[3] = icao24 & 0xFF
+    frame[4:11] = me7
+    reg = 0
+    for i in range(88):
+        b = (frame[i >> 3] >> (7 - (i & 7))) & 1
+        fb = ((reg >> 23) & 1) ^ b
+        reg = ((reg << 1) & 0xFFFFFF) ^ (0xFFF409 if fb else 0)
+    frame[11] = (reg >> 16) & 0xFF
+    frame[12] = (reg >> 8) & 0xFF
+    frame[13] = reg & 0xFF
+    return bytes(frame)
+
+
 def _bits_to_llrs(packed: bytes, n_bits: int, mag: int = 1536, width: int = 16) -> array.array:
     code = "b" if width == 8 else "h"
     out = array.array(code, [0]) * n_bits
@@ -386,6 +404,63 @@ def test_zero_tracemalloc_steady_state_hot_paths() -> None:
         ldpc_llrs = _bits_to_llrs(bytes(ldpc_cw), 256, mag=1600)
         ldpc_ref = array.array("h", [1024] * 64)
 
+        vara = bobcat.VaraHf(
+            ctx, k=128, rate=bobcat.VaraRate.R_7_8, control=bobcat.VaraControl.WAVA, session=0x1234, sequence=0x5678
+        )
+        ws_vara = vara.new_workspace()
+        st_vara = vara.new_state()
+        qp = bobcat.QrnParams(symbols=16, tones=32, pilots=9, floor_q24=65536, nominal_q24=16777216)
+        qrn_res = array.array("h", [120] * 144)
+        qrn_mat = array.array("h", [2400] * 512)
+        qrn_var = array.array("I", [0] * 16)
+        qrn_llrs = array.array("h", [0] * 512)
+        rnd0 = bobcat.VaraRound(
+            kind=bobcat.VaraRoundKind.DATA, rv=0, repeat=0, session=0x1234, sequence=0x5678, k=128, rate=bobcat.VaraRate.R_7_8
+        )
+        rnd1 = bobcat.VaraRound(
+            kind=bobcat.VaraRoundKind.DATA, rv=1, repeat=0, session=0x1234, sequence=0x5678, k=128, rate=bobcat.VaraRate.R_7_8
+        )
+        ctrl_cw = bytearray(16)
+        vara.control_encode_into(rnd0, ws_vara, ctrl_cw)
+        ctrl_llrs = _bits_to_llrs(bytes(ctrl_cw), 128, mag=2200)
+        ctrl_pol = bobcat.VerifyPolicy(fa_bits=24, odds_bits=20, looks=1)
+        vara_pol = bobcat.VerifyPolicy(fa_bits=24, odds_bits=20, looks=40)
+        vara_ref = array.array("h", [2048] * 128)
+        rnd_out = bytearray(32)
+        vara_pay = b"\x00" * 6
+        rv0_tx = bytearray(19)
+        rv1_tx = bytearray(7)
+        vara.encode_into(rnd0, vara_pay, ws_vara, rv0_tx)
+        vara.encode_into(rnd1, vara_pay, ws_vara, rv1_tx)
+        vara.combine(st_vara, rnd0, _bits_to_llrs(bytes(rv0_tx), 147, mag=2048), ws_vara, 16, vara_pol, vara_ref, 16)
+        vara.combine(st_vara, rnd1, _bits_to_llrs(bytes(rv1_tx), 56, mag=2048), ws_vara, 16, vara_pol, vara_ref, 16)
+        vara_out = bytearray(6)
+        vara_ack = bytearray(16)
+
+        ctx_exp = bobcat.Context(flags=bobcat.BOBCAT_EXPERIMENTAL_ADSB)
+        adsb_pol = bobcat.VerifyPolicy(fa_bits=24, odds_bits=10, looks=1)
+        adsb = bobcat.Adsb(ctx_exp, flags=bobcat.BOBCAT_EXPERIMENTAL_ADSB, policy=adsb_pol)
+        df17 = _make_modes_df17(0x8D, 0xABCDEF, bytes.fromhex("58c382d690c8ac"))
+        adsb_llrs = _bits_to_llrs(df17, 112, mag=3200)
+        adsb_sums = array.array("h", [4096] * 112)
+        adsb_ref = array.array("h", [3200] * 16)
+        adsb_out = bytearray(14)
+
+        ble_pol = bobcat.VerifyPolicy(fa_bits=20, odds_bits=12, looks=1)
+        ble = bobcat.Ble(ctx, pdu_bits=88, spreading=2, channel=38, list_size=8, policy=ble_pol)
+        ble_pdu = bytes.fromhex("4209a6a5a4a3a2c1010203")
+        ble_chips = bytearray(66)
+        ble.encode_into(ble_pdu, ws_vara, ble_chips)
+        ble_llrs = _bits_to_llrs(bytes(ble_chips), 526, mag=1800)
+        ble_ref = array.array("h", [2400] * 32)
+        ble_out = bytearray(11)
+
+        rfid_pol = bobcat.VerifyPolicy(fa_bits=20, odds_bits=10, looks=1)
+        rfid_q = bobcat.Rfid(ctx, bobcat.RfidProfile.QUERY, policy=rfid_pol)
+        rfid_llrs = _bits_to_llrs(b"\x80\x00\x40", 22, mag=3200)
+        rfid_ref = array.array("h", [3200] * 16)
+        rfid_out = bytearray(3)
+
         rep = bobcat.Result()
 
         try:
@@ -405,6 +480,16 @@ def test_zero_tracemalloc_steady_state_hot_paths() -> None:
             osd.decode_soft_into(osd_llrs, ws_osd, osd_out, rep)
             ldpc.encode_into(ldpc_msg, ws_ldpc, ldpc_cw)
             ldpc.decode_soft_into(ldpc_llrs, ws_ldpc, ldpc_out, rep, 16, ldpc_pol, ldpc_ref, 16)
+            vara.qrn_into(qp, qrn_res, qrn_mat, qrn_var, qrn_llrs)
+            vara.control_encode_into(rnd0, ws_vara, ctrl_cw)
+            vara.control_decode_into(ctrl_llrs, ws_vara, rnd_out, rep, 16, ctrl_pol, vara_ref, 16)
+            vara.encode_into(rnd0, vara_pay, ws_vara, rv0_tx)
+            vara.decode_into(st_vara, ws_vara, vara_out, rep)
+            vara.ack_into(st_vara, vara_pay, ws_vara, vara_ack)
+            adsb.decode_into(adsb_llrs, adsb_sums, ws_vara, adsb_out, rep, 16, adsb_pol, adsb_ref, 16)
+            ble.encode_into(ble_pdu, ws_vara, ble_chips)
+            ble.decode_into(ble_llrs, ws_vara, ble_out, rep, 16, ble_pol, ble_ref, 16)
+            rfid_q.decode_into(rfid_llrs, ws_vara, rfid_out, rep, 16, rfid_pol, rfid_ref, 16)
 
             gc.collect()
             for _ in range(16):
@@ -426,16 +511,32 @@ def test_zero_tracemalloc_steady_state_hot_paths() -> None:
                     osd.decode_soft_into(osd_llrs, ws_osd, osd_out, rep)
                     ldpc.encode_into(ldpc_msg, ws_ldpc, ldpc_cw)
                     ldpc.decode_soft_into(ldpc_llrs, ws_ldpc, ldpc_out, rep, 16, ldpc_pol, ldpc_ref, 16)
+                    vara.qrn_into(qp, qrn_res, qrn_mat, qrn_var, qrn_llrs)
+                    vara.control_encode_into(rnd0, ws_vara, ctrl_cw)
+                    vara.control_decode_into(ctrl_llrs, ws_vara, rnd_out, rep, 16, ctrl_pol, vara_ref, 16)
+                    vara.encode_into(rnd0, vara_pay, ws_vara, rv0_tx)
+                    vara.decode_into(st_vara, ws_vara, vara_out, rep)
+                    vara.ack_into(st_vara, vara_pay, ws_vara, vara_ack)
+                    adsb.decode_into(adsb_llrs, adsb_sums, ws_vara, adsb_out, rep, 16, adsb_pol, adsb_ref, 16)
+                    ble.encode_into(ble_pdu, ws_vara, ble_chips)
+                    ble.decode_into(ble_llrs, ws_vara, ble_out, rep, 16, ble_pol, ble_ref, 16)
+                    rfid_q.decode_into(rfid_llrs, ws_vara, rfid_out, rep, 16, rfid_pol, rfid_ref, 16)
                     cur, peak = tracemalloc.get_traced_memory()
                 finally:
                     tracemalloc.stop()
                 assert cur == 0 and peak == 0, f"Hot path allocated Python memory: cur={cur} B, peak={peak} B"
 
-            for ba in (rs_cw, rs_out, qr_out, gol_cw, gol_out, wav_cw, wav_out, osd_cw, osd_out, ldpc_cw, ldpc_out):
+            for ba in (
+                rs_cw, rs_out, qr_out, gol_cw, gol_out, wav_cw, wav_out, osd_cw, osd_out,
+                ldpc_cw, ldpc_out, ctrl_cw, rnd_out, rv0_tx, vara_out, vara_ack, adsb_out, ble_chips, ble_out, rfid_out
+            ):
                 orig = len(ba)
                 ba.append(0)
                 del ba[orig:]
         finally:
+            ctx_exp.close()
+            st_vara.close()
+            ws_vara.close()
             ws_ver.close()
             ws_rs.close()
             ws_qr.close()
@@ -607,18 +708,38 @@ def test_concurrent_decode_and_context_close_no_uaf() -> None:
 
 
 def test_m3_hooks_and_adsb_experimental_gate() -> None:
+    df17 = _make_modes_df17(0x8D, 0xABCDEF, bytes.fromhex("58c382d690c8ac"))
+    adsb_llrs = _bits_to_llrs(df17, 112, mag=3200)
+    adsb_llrs[53] = -(adsb_llrs[53] // 18)
+    adsb_sums = array.array("h", [4096] * 112)
+    adsb_ref = array.array("h", [3200] * 16)
+    adsb_pol = bobcat.VerifyPolicy(fa_bits=24, odds_bits=10, looks=1)
+
     with bobcat.Context(flags=0) as ctx_no_exp:
-        adsb_no_opt = bobcat.Adsb(ctx_no_exp, flags=0)
-        with bobcat.Workspace(4096) as ws:
+        adsb_param_opt = bobcat.Adsb(ctx_no_exp, flags=bobcat.BOBCAT_EXPERIMENTAL_ADSB, policy=adsb_pol)
+        with adsb_param_opt.new_workspace() as ws:
+            sentinel14 = bytearray(b"\xEE" * 14)
             with pytest.raises(bobcat.BobcatUnsupportedError) as exc_info:
-                adsb_no_opt.decode_into(
-                    array.array("h", [1000] * 112),
-                    array.array("h", [1000] * 112),
-                    ws,
-                    bytearray(14),
-                    bobcat.Result(),
-                )
+                adsb_param_opt.decode_into(adsb_llrs, adsb_sums, ws, sentinel14, bobcat.Result(), 16, adsb_pol, adsb_ref, 16)
             assert exc_info.value.status == bobcat.Status.ERR_EXPERIMENTAL_OPT_IN_REQUIRED
+            assert sentinel14 == b"\xEE" * 14
+
+    with bobcat.Context(flags=bobcat.BOBCAT_EXPERIMENTAL_ADSB) as ctx_exp:
+        adsb_no_param = bobcat.Adsb(ctx_exp, flags=0, policy=adsb_pol)
+        adsb_both = bobcat.Adsb(ctx_exp, flags=bobcat.BOBCAT_EXPERIMENTAL_ADSB, policy=adsb_pol)
+        with adsb_both.new_workspace() as ws:
+            sentinel14 = bytearray(b"\xEE" * 14)
+            with pytest.raises(bobcat.BobcatUnsupportedError) as exc_info2:
+                adsb_no_param.decode_into(adsb_llrs, adsb_sums, ws, sentinel14, bobcat.Result(), 16, adsb_pol, adsb_ref, 16)
+            assert exc_info2.value.status == bobcat.Status.ERR_EXPERIMENTAL_OPT_IN_REQUIRED
+            assert sentinel14 == b"\xEE" * 14
+
+            adsb_out = bytearray(14)
+            adsb_rep = bobcat.Result()
+            adsb_both.decode_into(adsb_llrs, adsb_sums, ws, adsb_out, adsb_rep, 16, adsb_pol, adsb_ref, 16)
+            assert bytes(adsb_out) == df17
+            assert adsb_rep.accepted and adsb_rep.corrected == 1
+            assert (adsb_rep.flags & bobcat.VerifyFlag.EXPERIMENTAL) != 0
 
     rnd = bobcat.VaraRound(
         kind=bobcat.VaraRoundKind.DATA, rv=1, repeat=0, session=42, sequence=7, k=256, rate=bobcat.VaraRate.R_3_4
@@ -627,6 +748,7 @@ def test_m3_hooks_and_adsb_experimental_gate() -> None:
     assert rnd2 == rnd
 
     with bobcat.Context() as ctx:
+        # 1. Live M3-A LDPC-HF (DATAC0 256-bit / 112-bit)
         ldpc_pol = bobcat.VerifyPolicy(odds_bits=6, looks=2)
         ldpc = bobcat.LdpcHf(ctx, bobcat.LdpcGraph.DATAC0, iterations=25, order=2, policy=ldpc_pol)
         assert ldpc.workspace_bytes() >= 64
@@ -650,12 +772,119 @@ def test_m3_hooks_and_adsb_experimental_gate() -> None:
             assert exc_bad.value.status == bobcat.Status.ERR_UNSUPPORTED_PROFILE
             assert sentinel == b"\xCC" * 14
 
-        vara = bobcat.VaraHf(ctx, k=128)
-        ble = bobcat.Ble(ctx, pdu_bits=128)
-        rfid = bobcat.Rfid(ctx, bobcat.RfidProfile.EPC)
-        for obj in (vara, ble, rfid):
+        # 2. Live M3-B VARA-HF (QRN + BHF1 control + 2-RV IR-HARQ combine -> decode -> verified ACK)
+        vara = bobcat.VaraHf(
+            ctx,
+            k=128,
+            rate=bobcat.VaraRate.R_7_8,
+            control=bobcat.VaraControl.WAVA,
+            session=0x1234,
+            sequence=0x5678,
+        )
+        assert vara.workspace_bytes() == 2_097_152
+        assert vara.state_bytes() == 512 + 32 * 128
+
+        qp = bobcat.QrnParams(symbols=16, tones=32, pilots=9, floor_q24=65536, nominal_q24=16777216)
+        qrn_res = array.array("h", [((i * 173) % 900) - 450 for i in range(16 * 9)])
+        qrn_mat = array.array("h", [-3800 if (i & 1) else 3800 for i in range(16 * 32)])
+        qrn_var = array.array("I", [0] * 16)
+        qrn_llrs = array.array("h", [0] * (16 * 32))
+        vara.qrn_into(qp, qrn_res, qrn_mat, qrn_var, qrn_llrs)
+        assert all(v >= 65536 for v in qrn_var)
+        assert qrn_llrs[0] > 0 and qrn_llrs[1] < 0
+
+        with vara.new_workspace() as ws_vara:
+            rnd0 = bobcat.VaraRound(
+                kind=bobcat.VaraRoundKind.DATA, rv=0, repeat=0, session=0x1234, sequence=0x5678, k=128, rate=bobcat.VaraRate.R_7_8
+            )
+            rnd1 = bobcat.VaraRound(
+                kind=bobcat.VaraRoundKind.DATA, rv=1, repeat=0, session=0x1234, sequence=0x5678, k=128, rate=bobcat.VaraRate.R_7_8
+            )
+            ctrl_cw = bytearray(16)
+            vara.control_encode_into(rnd0, ws_vara, ctrl_cw)
+            assert bytes(ctrl_cw) == bytes.fromhex("96ab03705c47e023e075c00003bdbd47")
+            ctrl_llrs = _bits_to_llrs(bytes(ctrl_cw), 128, mag=2200)
+            ctrl_llrs[13] = -(ctrl_llrs[13] // 2)
+            ctrl_llrs[71] = -(ctrl_llrs[71] // 2)
+            vara_ref = array.array("h", [2048] * 128)
+            ctrl_pol = bobcat.VerifyPolicy(fa_bits=24, odds_bits=20, looks=1)
+            rnd_out = bytearray(32)
+            ctrl_rep = bobcat.Result()
+            vara.control_decode_into(ctrl_llrs, ws_vara, rnd_out, ctrl_rep, 16, ctrl_pol, vara_ref, 16)
+            assert bobcat.VaraRound.from_bytes(rnd_out) == rnd0 and ctrl_rep.accepted
+
+            vara_pay = b"\x00" * 6
+            rv0_tx = bytearray(19)
+            rv1_tx = bytearray(7)
+            vara.encode_into(rnd0, vara_pay, ws_vara, rv0_tx)
+            vara.encode_into(rnd1, vara_pay, ws_vara, rv1_tx)
+            st = vara.new_state()
             try:
-                nb = obj.workspace_bytes()
-                assert nb >= 64
-            except bobcat.BobcatUnsupportedError as e:
-                assert e.status == bobcat.Status.ERR_UNSUPPORTED_PROFILE
+                vara_pol = bobcat.VerifyPolicy(fa_bits=24, odds_bits=20, looks=40)
+                rv0_llrs = _bits_to_llrs(bytes(rv0_tx), 147, mag=2048)
+                rv1_llrs = _bits_to_llrs(bytes(rv1_tx), 56, mag=2048)
+                vara.combine(st, rnd0, rv0_llrs, ws_vara, 16, vara_pol, vara_ref, 16)
+                vara.combine(st, rnd1, rv1_llrs, ws_vara, 16, vara_pol, vara_ref, 16)
+                vara_dec = bytearray(b"\xAA" * 6)
+                vara_rep = bobcat.Result()
+                vara.decode_into(st, ws_vara, vara_dec, vara_rep)
+                assert bytes(vara_dec) == vara_pay and vara_rep.accepted
+
+                ack_sentinel = bytearray(b"\xCC" * 16)
+                with pytest.raises(bobcat.BobcatRejectedError):
+                    vara.ack_into(st, b"\x00\x00\x00\x00\x00\x01", ws_vara, ack_sentinel)
+                assert ack_sentinel == b"\xCC" * 16
+
+                ack16 = bytearray(16)
+                vara.ack_into(st, vara_pay, ws_vara, ack16)
+                assert bytes(ack16) == bytes.fromhex("985d2f705c47e023e075c0ef836f02f7")
+            finally:
+                st.close()
+
+        # 3. Live M3-B BLE Coded PHY S=2 (88-bit PDU encode -> soft-decode round-trip)
+        ble_pdu = bytes.fromhex("4209a6a5a4a3a2c1010203")
+        ble_pol = bobcat.VerifyPolicy(fa_bits=20, odds_bits=12, looks=1)
+        ble = bobcat.Ble(ctx, pdu_bits=88, spreading=2, channel=38, list_size=32, policy=ble_pol)
+        with ble.new_workspace() as ws_ble:
+            ble_chips = bytearray(66)
+            ble.encode_into(ble_pdu, ws_ble, ble_chips)
+            ble_llrs = _bits_to_llrs(bytes(ble_chips), 526, mag=1800)
+            ble_ref = array.array("h", [2400] * 32)
+            ble_out = bytearray(11)
+            ble_rep = bobcat.Result()
+            ble.decode_into(ble_llrs, ws_ble, ble_out, ble_rep, 16, ble_pol, ble_ref, 16)
+            assert bytes(ble_out) == ble_pdu and ble_rep.accepted
+
+        # 4. Live M3-B RFID Gen2 (22b Reader Query + 128b Tag EPC FM0 decode)
+        rfid_pol = bobcat.VerifyPolicy(fa_bits=20, odds_bits=10, looks=1)
+        rfid_q = bobcat.Rfid(ctx, bobcat.RfidProfile.QUERY, policy=rfid_pol)
+        with rfid_q.new_workspace() as ws_rfid_q:
+            q_llrs = _bits_to_llrs(b"\x80\x00\x40", 22, mag=3200)
+            q_ref = array.array("h", [3200] * 16)
+            q_out = bytearray(b"\xFF\xFF\xFF")
+            q_rep = bobcat.Result()
+            rfid_q.decode_into(q_llrs, ws_rfid_q, q_out, q_rep, 16, rfid_pol, q_ref, 16)
+            assert bytes(q_out) == b"\x80\x00\x00" and q_rep.accepted
+
+        pkt16 = bytes.fromhex("3000000102030405060708090a0bff27")
+        half_fm0 = bytearray(32)
+        lvl = 0
+        for i in range(128):
+            b = (pkt16[i >> 3] >> (7 - (i & 7))) & 1
+            a = lvl ^ 1
+            d = a ^ (1 - b)
+            lvl = d
+            if a:
+                half_fm0[(2 * i) >> 3] |= 1 << (7 - ((2 * i) & 7))
+            if d:
+                half_fm0[(2 * i + 1) >> 3] |= 1 << (7 - ((2 * i + 1) & 7))
+        rfid_epc = bobcat.Rfid(
+            ctx, bobcat.RfidProfile.EPC, line_code=bobcat.LineCode.FM0, data_bits=128, m=1, list_size=16, policy=rfid_pol
+        )
+        with rfid_epc.new_workspace() as ws_epc:
+            epc_llrs = _bits_to_llrs(bytes(half_fm0), 256, mag=3200)
+            epc_ref = array.array("h", [2800] * 16)
+            epc_out = bytearray(14)
+            epc_rep = bobcat.Result()
+            rfid_epc.decode_into(epc_llrs, ws_epc, epc_out, epc_rep, 16, rfid_pol, epc_ref, 16)
+            assert bytes(epc_out) == pkt16[:14] and epc_rep.accepted
