@@ -1,0 +1,318 @@
+/*
+ * Bobcat (BOBCAT_1.0) — Cross-ISA Bit-Exact Differential Parity Suite (Viterbi/WAVA/CCSDS/MLSE)
+ * Copyright (c) 2026 Christopher A. Taylor.  All rights reserved.
+ * SPDX-License-Identifier: BSD-3-Clause
+ */
+
+#include "bobcat/bobcat.h"
+
+#include <stdint.h>
+#include <initializer_list>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+namespace {
+
+#define REQUIRE(cond)                                                          \
+    do {                                                                       \
+        if (!(cond)) {                                                         \
+            fprintf(stderr, "FAIL [%s:%d]: %s\n", __FILE__, __LINE__, #cond);  \
+            exit(1);                                                           \
+        }                                                                      \
+    } while (0)
+
+struct SplitMix64 {
+    uint64_t s;
+    explicit SplitMix64(uint64_t seed) : s(seed) {}
+    uint64_t next() {
+        uint64_t z = (s += 0x9e3779b97f4a7c15ULL);
+        z = (z ^ (z >> 30u)) * 0xbf58476d1ce4e5b9ULL;
+        z = (z ^ (z >> 27u)) * 0x94d049bb133111ebULL;
+        return z ^ (z >> 31u);
+    }
+};
+
+static inline uint32_t get_bit_msb(const uint8_t *buf, size_t idx) {
+    return (static_cast<uint32_t>(buf[idx >> 3u]) >> (7u - static_cast<uint32_t>(idx & 7u))) & 1u;
+}
+
+static void *alloc_ws(size_t bytes) {
+    void *ptr = nullptr;
+    REQUIRE(posix_memalign(&ptr, 64u, bytes) == 0);
+    return ptr;
+}
+
+static void assert_results_identical(const bobcat_result_t &a, const bobcat_result_t &b) {
+    REQUIRE(a.verify.log_post_ratio == b.verify.log_post_ratio);
+    REQUIRE(a.verify.accepted == b.verify.accepted);
+    REQUIRE(a.verify.candidate_count == b.verify.candidate_count);
+    REQUIRE(a.verify.pfa_bound_log2 == b.verify.pfa_bound_log2);
+    REQUIRE(a.verify.flags == b.verify.flags);
+    REQUIRE(a.verify.winner == b.verify.winner);
+    REQUIRE(a.verify.residual_rank == b.verify.residual_rank);
+    REQUIRE(a.best_metric == b.best_metric);
+    REQUIRE(a.second_metric == b.second_metric);
+    REQUIRE(a.kind == b.kind);
+    REQUIRE(a.corrected == b.corrected);
+    REQUIRE(a.iterations == b.iterations);
+    REQUIRE(a.trials == b.trials);
+}
+
+} // namespace
+
+int main() {
+    const bobcat_isa_t all_isas[] = {
+        BOBCAT_ISA_SCALAR,
+        BOBCAT_ISA_SSSE3,
+        BOBCAT_ISA_AVX2,
+        BOBCAT_ISA_AVX2_GFNI,
+        BOBCAT_ISA_AVX512,
+        BOBCAT_ISA_AVX512_GFNI,
+        BOBCAT_ISA_NEON,
+        BOBCAT_ISA_AUTO,
+    };
+
+    bobcat_context_t ctxs[8];
+    size_t num_ctx = 0u;
+    for (size_t i = 0u; i < 8u; ++i) {
+        bobcat_context_t c{};
+        if (bobcat_context_init(&c, sizeof(c), all_isas[i], 0u) == BOBCAT_OK) {
+            ctxs[num_ctx++] = c;
+        }
+    }
+    REQUIRE(num_ctx >= 2u);
+    REQUIRE(ctxs[0].active_isa == BOBCAT_ISA_SCALAR);
+
+    bobcat_verify_policy_t pol{};
+    REQUIRE(bobcat_verify_policy_init(&pol, sizeof(pol)) == BOBCAT_OK);
+    pol.odds_bits = 8u;
+
+    SplitMix64 rng(0xD1FF2026ULL);
+
+    // 1. Differential sweep across K=4, 5, 7, 9 (ZERO_TAIL, TRUNCATED, TAIL_BITING, M17_LSF)
+    struct TrellisCfg {
+        uint32_t profile, K, bits, g0, g1, inv, term, period, list, start_st, coded_bits;
+        uint64_t punc;
+    };
+    const TrellisCfg cfgs[] = {
+        { BOBCAT_TRELLIS_RAW,     4u, 272u, 0x0fu, 0x0du, 0u, BOBCAT_ZERO_TAIL,   1u,  8u,  0u, 550u, 1ULL },
+        { BOBCAT_TRELLIS_M17_LSF, 5u, 240u, 0x19u, 0x17u, 0u, BOBCAT_ZERO_TAIL,   61u, 8u,  0u, 368u, 0x1bbbbbbbbbbbbbbbULL },
+        { BOBCAT_TRELLIS_RAW,     7u, 520u, 0x4fu, 0x6du, 2u, BOBCAT_TRUNCATED,   6u,  16u, 19u,694u, 0x27ULL },
+        { BOBCAT_TRELLIS_RAW,     7u, 64u,  0x6du, 0x4fu, 0u, BOBCAT_TAIL_BITING, 1u,  1u,  0u, 128u, 1ULL },
+        { BOBCAT_TRELLIS_RAW,     9u, 64u,  0x1afu,0x11du,0u, BOBCAT_TAIL_BITING, 1u,  1u,  0u, 128u, 1ULL },
+        { BOBCAT_TRELLIS_RAW,     9u, 528u, 0x1afu,0x11du,0u, BOBCAT_TAIL_BITING, 1u,  1u,  0u, 1056u,1ULL },
+    };
+
+    for (size_t ci = 0u; ci < sizeof(cfgs) / sizeof(cfgs[0]); ++ci) {
+        const TrellisCfg &tc = cfgs[ci];
+        bobcat_viterbi_wava_params_t p{};
+        p.struct_bytes = sizeof(p);
+        p.abi_version = BOBCAT_ABI_VERSION;
+        p.constraint = tc.K;
+        p.data_bits = tc.bits;
+        p.g0 = tc.g0;
+        p.g1 = tc.g1;
+        p.invert = tc.inv;
+        p.termination = tc.term;
+        p.puncture = tc.punc;
+        p.period = tc.period;
+        p.list = tc.list;
+        p.profile = tc.profile;
+        p.start_state = tc.start_st;
+
+        size_t ws_bytes = 0u;
+        REQUIRE(bobcat_viterbi_wava_workspace_bytes(&p, &ws_bytes) == BOBCAT_OK);
+        void *ws = alloc_ws(ws_bytes);
+
+        const size_t msg_bytes = (tc.profile == BOBCAT_TRELLIS_M17_LSF) ? 28u : ((tc.bits + 7u) / 8u);
+        const size_t coded_bytes = (tc.coded_bits + 7u) / 8u;
+
+        for (uint32_t trial = 0u; trial < 20u; ++trial) {
+            uint8_t msg[160] = { 0 };
+            for (size_t j = 0u; j < msg_bytes; ++j) {
+                msg[j] = static_cast<uint8_t>(rng.next() & 0xFFu);
+            }
+            if (tc.profile == BOBCAT_TRELLIS_RAW && (tc.bits & 7u) != 0u) {
+                msg[msg_bytes - 1u] &= static_cast<uint8_t>(0xFFu << (8u - (tc.bits & 7u)));
+            }
+
+            uint8_t ref_coded[160] = { 0 };
+            REQUIRE(bobcat_viterbi_wava_encode(&ctxs[0], &p, { msg, msg_bytes }, { ws, ws_bytes }, { ref_coded, coded_bytes }) == BOBCAT_OK);
+
+            // Verify bit-identical encoding across every active ISA (including 32/64-byte SIMD + tail)
+            for (size_t k = 1u; k < num_ctx; ++k) {
+                uint8_t isa_coded[160] = { 0 };
+                REQUIRE(bobcat_viterbi_wava_encode(&ctxs[k], &p, { msg, msg_bytes }, { ws, ws_bytes }, { isa_coded, coded_bytes }) == BOBCAT_OK);
+                REQUIRE(memcmp(ref_coded, isa_coded, coded_bytes) == 0);
+            }
+
+            // Build noisy / clamped / tied LLRs covering both accept and reject regimes
+            int16_t llrs[1200];
+            const int32_t amp = (trial % 4u == 0u) ? 250 : ((trial % 4u == 1u) ? 0 : 1250);
+            for (uint32_t b = 0u; b < tc.coded_bits; ++b) {
+                if (trial % 7u == 6u && b == 0u) {
+                    llrs[b] = -32768; // exercises minimum-code clamping flag BOBCAT_V_CLAMPED
+                } else {
+                    const int32_t sgn = (get_bit_msb(ref_coded, b) == 0u) ? amp : -amp;
+                    const int32_t noise = static_cast<int32_t>(rng.next() % 1401ULL) - 700;
+                    llrs[b] = static_cast<int16_t>(sgn + noise);
+                }
+            }
+
+            bobcat_rx_t rx{};
+            rx.policy = &pol;
+            rx.data = { llrs, tc.coded_bits, 16u, 0u };
+
+            uint8_t ref_out[160];
+            memset(ref_out, 0xCC, sizeof(ref_out));
+            bobcat_result_t ref_rep{};
+            memset(&ref_rep, 0xCC, sizeof(ref_rep));
+            const bobcat_status_t ref_st = bobcat_viterbi_wava_decode(
+                &ctxs[0], &p, &rx, { ws, ws_bytes }, { ref_out, msg_bytes }, &ref_rep);
+
+            for (size_t k = 1u; k < num_ctx; ++k) {
+                uint8_t isa_out[160];
+                memset(isa_out, 0xCC, sizeof(isa_out));
+                bobcat_result_t isa_rep{};
+                memset(&isa_rep, 0xCC, sizeof(isa_rep));
+                const bobcat_status_t isa_st = bobcat_viterbi_wava_decode(
+                    &ctxs[k], &p, &rx, { ws, ws_bytes }, { isa_out, msg_bytes }, &isa_rep);
+                REQUIRE(isa_st == ref_st);
+                REQUIRE(memcmp(ref_out, isa_out, sizeof(ref_out)) == 0);
+                if (ref_st == BOBCAT_OK) {
+                    assert_results_identical(ref_rep, isa_rep);
+                } else {
+                    REQUIRE(memcmp(&ref_rep, &isa_rep, sizeof(ref_rep)) == 0);
+                }
+            }
+        }
+        free(ws);
+    }
+
+    // 2. Differential sweep across Concatenated CCSDS_RS (exercises dual-basis GFNI vs pshufb vs scalar)
+    {
+        bobcat_viterbi_wava_params_t p{};
+        p.struct_bytes = sizeof(p);
+        p.abi_version = BOBCAT_ABI_VERSION;
+        p.constraint = 7u;
+        p.data_bits = 2040u;
+        p.g0 = 0x4fu;
+        p.g1 = 0x6du;
+        p.invert = 2u;
+        p.termination = BOBCAT_ZERO_TAIL;
+        p.puncture = 1ULL;
+        p.period = 1u;
+        p.list = 32u;
+        p.profile = BOBCAT_TRELLIS_CCSDS_RS;
+        p.interleave = 1u;
+
+        size_t ws_bytes = 0u;
+        REQUIRE(bobcat_viterbi_wava_workspace_bytes(&p, &ws_bytes) == BOBCAT_OK);
+        void *ws = alloc_ws(ws_bytes);
+
+        for (uint32_t trial = 0u; trial < 6u; ++trial) {
+            uint8_t msg[223];
+            for (size_t j = 0u; j < 223u; ++j) msg[j] = static_cast<uint8_t>(rng.next() & 0xFFu);
+
+            uint8_t ref_coded[512] = { 0 };
+            REQUIRE(bobcat_viterbi_wava_encode(&ctxs[0], &p, { msg, 223u }, { ws, ws_bytes }, { ref_coded, 512u }) == BOBCAT_OK);
+            for (size_t k = 1u; k < num_ctx; ++k) {
+                uint8_t isa_coded[512] = { 0 };
+                REQUIRE(bobcat_viterbi_wava_encode(&ctxs[k], &p, { msg, 223u }, { ws, ws_bytes }, { isa_coded, 512u }) == BOBCAT_OK);
+                REQUIRE(memcmp(ref_coded, isa_coded, 512u) == 0);
+            }
+
+            int16_t llrs[4092];
+            const int32_t amp = (trial < 4u) ? 620 : 120;
+            for (uint32_t b = 0u; b < 4092u; ++b) {
+                const int32_t sgn = (get_bit_msb(ref_coded, b) == 0u) ? amp : -amp;
+                const int32_t noise = static_cast<int32_t>(rng.next() % 1101ULL) - 550;
+                llrs[b] = static_cast<int16_t>(sgn + noise);
+            }
+            bobcat_rx_t rx{};
+            rx.policy = &pol;
+            rx.data = { llrs, 4092u, 16u, 0u };
+
+            uint8_t ref_out[223];
+            memset(ref_out, 0xCC, sizeof(ref_out));
+            bobcat_result_t ref_rep{};
+            memset(&ref_rep, 0xCC, sizeof(ref_rep));
+            const bobcat_status_t ref_st = bobcat_viterbi_wava_decode_ccsds(
+                &ctxs[0], &p, &rx, { ws, ws_bytes }, { ref_out, 223u }, &ref_rep);
+
+            for (size_t k = 1u; k < num_ctx; ++k) {
+                uint8_t isa_out[223];
+                memset(isa_out, 0xCC, sizeof(isa_out));
+                bobcat_result_t isa_rep{};
+                memset(&isa_rep, 0xCC, sizeof(isa_rep));
+                const bobcat_status_t isa_st = bobcat_viterbi_wava_decode_ccsds(
+                    &ctxs[k], &p, &rx, { ws, ws_bytes }, { isa_out, 223u }, &isa_rep);
+                REQUIRE(isa_st == ref_st);
+                REQUIRE(memcmp(ref_out, isa_out, 223u) == 0);
+                if (ref_st == BOBCAT_OK) {
+                    assert_results_identical(ref_rep, isa_rep);
+                } else {
+                    REQUIRE(memcmp(&ref_rep, &isa_rep, sizeof(ref_rep)) == 0);
+                }
+            }
+        }
+        free(ws);
+    }
+
+    // 3. Differential sweep across FM0 & Miller MLSE (list = 1 and list = 8, width = 8)
+    for (uint32_t lc = BOBCAT_FM0; lc <= BOBCAT_MILLER; ++lc) {
+        for (uint32_t list : { 1u, 8u }) {
+            bobcat_mlse_params_t p{};
+            p.struct_bytes = sizeof(p);
+            p.abi_version = BOBCAT_ABI_VERSION;
+            p.line_code = lc;
+            p.data_bits = 128u;
+            p.m = (lc == BOBCAT_FM0) ? 1u : 4u;
+            p.list = list;
+            p.last_level = 1u;
+            p.last_bit = (lc == BOBCAT_FM0) ? 0u : 1u;
+
+            size_t ws_bytes = 0u;
+            REQUIRE(bobcat_mlse_workspace_bytes(&p, &ws_bytes) == BOBCAT_OK);
+            void *ws = alloc_ws(ws_bytes);
+
+            for (uint32_t trial = 0u; trial < 16u; ++trial) {
+                int8_t llrs8[256];
+                for (uint32_t i = 0u; i < 256u; ++i) {
+                    llrs8[i] = static_cast<int8_t>(static_cast<int32_t>(rng.next() % 256ULL) - 128);
+                }
+                bobcat_rx_t rx{};
+                rx.policy = &pol;
+                rx.data = { llrs8, 256u, 8u, 0u };
+
+                uint8_t ref_out[16];
+                memset(ref_out, 0xCC, sizeof(ref_out));
+                bobcat_result_t ref_rep{};
+                memset(&ref_rep, 0xCC, sizeof(ref_rep));
+                const bobcat_status_t ref_st = bobcat_mlse_decode(
+                    &ctxs[0], &p, &rx, { ws, ws_bytes }, { ref_out, 16u }, &ref_rep);
+
+                for (size_t k = 1u; k < num_ctx; ++k) {
+                    uint8_t isa_out[16];
+                    memset(isa_out, 0xCC, sizeof(isa_out));
+                    bobcat_result_t isa_rep{};
+                    memset(&isa_rep, 0xCC, sizeof(isa_rep));
+                    const bobcat_status_t isa_st = bobcat_mlse_decode(
+                        &ctxs[k], &p, &rx, { ws, ws_bytes }, { isa_out, 16u }, &isa_rep);
+                    REQUIRE(isa_st == ref_st);
+                    REQUIRE(memcmp(ref_out, isa_out, 16u) == 0);
+                    if (ref_st == BOBCAT_OK) {
+                        assert_results_identical(ref_rep, isa_rep);
+                    } else {
+                        REQUIRE(memcmp(&ref_rep, &isa_rep, sizeof(ref_rep)) == 0);
+                    }
+                }
+            }
+            free(ws);
+        }
+    }
+
+    printf("test_viterbi_differential: ALL PASSED across %zu active ISAs\n", num_ctx);
+    return 0;
+}

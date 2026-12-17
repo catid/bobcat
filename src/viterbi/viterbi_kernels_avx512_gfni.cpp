@@ -1,0 +1,137 @@
+/*
+ * Bobcat (BOBCAT_1.0) — Viterbi/WAVA/MLSE KernelTable TU (avx512_gfni)
+ * Copyright (c) 2026 Christopher A. Taylor.  All rights reserved.
+ * SPDX-License-Identifier: BSD-3-Clause
+ */
+
+#include "viterbi/avx512_common.hpp"
+
+namespace bobcat::viterbi {
+namespace k_avx512_gfni {
+namespace {
+
+static void conv_encode_bytes_impl(
+    const uint8_t *in_bytes,
+    size_t byte_count,
+    uint8_t init_prev_byte,
+    const ConvBytePlan *plan,
+    uint8_t *out_coded_bytes) noexcept {
+    const __m512i mp_hi = _mm512_set1_epi64(static_cast<int64_t>(plan->mat_prev_hi));
+    const __m512i mc_hi = _mm512_set1_epi64(static_cast<int64_t>(plan->mat_cur_hi));
+    const __m512i mp_lo = _mm512_set1_epi64(static_cast<int64_t>(plan->mat_prev_lo));
+    const __m512i mc_lo = _mm512_set1_epi64(static_cast<int64_t>(plan->mat_cur_lo));
+    const __m512i v_inv = _mm512_set1_epi8(static_cast<char>(plan->inv_byte));
+    const __m512i qidx0 = _mm512_setr_epi64(0, 1, 8, 9, 2, 3, 10, 11);
+    const __m512i qidx1 = _mm512_setr_epi64(4, 5, 12, 13, 6, 7, 14, 15);
+
+    size_t j = 0u;
+    for (; j + 64u <= byte_count; j += 64u) {
+        const __m512i cur = _mm512_loadu_si512(in_bytes + j);
+        const __m512i prev = (j == 0u)
+            ? _mm512_alignr_epi8(
+                  cur,
+                  _mm512_alignr_epi32(cur, _mm512_set1_epi8(static_cast<char>(init_prev_byte)), 12),
+                  15)
+            : _mm512_loadu_si512(in_bytes + j - 1u);
+
+        const __m512i hi = _mm512_xor_si512(
+            _mm512_xor_si512(
+                _mm512_gf2p8affine_epi64_epi8(prev, mp_hi, 0),
+                _mm512_gf2p8affine_epi64_epi8(cur, mc_hi, 0)),
+            v_inv);
+        const __m512i lo = _mm512_xor_si512(
+            _mm512_xor_si512(
+                _mm512_gf2p8affine_epi64_epi8(prev, mp_lo, 0),
+                _mm512_gf2p8affine_epi64_epi8(cur, mc_lo, 0)),
+            v_inv);
+
+        const __m512i unp_lo = _mm512_unpacklo_epi8(hi, lo);
+        const __m512i unp_hi = _mm512_unpackhi_epi8(hi, lo);
+        _mm512_storeu_si512(out_coded_bytes + 2u * j, _mm512_permutex2var_epi64(unp_lo, qidx0, unp_hi));
+        _mm512_storeu_si512(out_coded_bytes + 2u * j + 64u, _mm512_permutex2var_epi64(unp_lo, qidx1, unp_hi));
+    }
+    kern::scalar_conv_encode_range(in_bytes, j, byte_count, init_prev_byte, plan, out_coded_bytes);
+}
+
+static int64_t conv_acs_forward_impl(
+    const int32_t *step_bm4,
+    uint32_t total_steps,
+    uint32_t data_steps,
+    uint32_t num_states,
+    uint32_t start_state,
+    const ConvAcsPlan *plan,
+    int32_t *metric_a,
+    int32_t *metric_b,
+    uint8_t *win_out,
+    uint32_t *delta_out) noexcept {
+    return avx512_core::conv_acs_avx512(
+        step_bm4, total_steps, data_steps, num_states, start_state,
+        plan, metric_a, metric_b, win_out, delta_out);
+}
+
+static void circular_acs_wava4_impl(
+    const int32_t *step_bm4,
+    uint32_t total_steps,
+    uint32_t num_states,
+    const ConvAcsPlan *plan,
+    int32_t *metric_a,
+    int32_t *metric_b,
+    uint8_t *pass_win_out,
+    int32_t *pass1_end_metrics) noexcept {
+    avx512_core::circular_wava4_avx512(
+        step_bm4, total_steps, num_states, plan,
+        metric_a, metric_b, pass_win_out, pass1_end_metrics);
+}
+
+static int64_t line_acs_forward_impl(
+    const int32_t *step_bm4,
+    uint32_t total_steps,
+    uint32_t line_code,
+    uint32_t start_state,
+    int32_t *end_metrics,
+    uint8_t *win_out,
+    uint32_t *delta_out) noexcept {
+    return avx2_core::line_acs_avx2(
+        step_bm4, total_steps, line_code, start_state, end_metrics, win_out, delta_out);
+}
+
+static void ccsds_dual_xform_impl(
+    const uint8_t *src,
+    size_t count,
+    uint32_t to_dual,
+    uint8_t *dst) noexcept {
+    const uint64_t mat_u64 = (to_dual != 0u) ? kern::kConvToDualMat : kern::kDualToConvMat;
+    const __m512i mat = _mm512_set1_epi64(static_cast<int64_t>(mat_u64));
+    size_t i = 0u;
+    for (; i + 64u <= count; i += 64u) {
+        const __m512i v = _mm512_loadu_si512(src + i);
+        _mm512_storeu_si512(dst + i, _mm512_gf2p8affine_epi64_epi8(v, mat, 0));
+    }
+    kern::scalar_ccsds_dual_range(src, i, count, to_dual, dst);
+}
+
+static void wava_closed_origins_impl(
+    const uint8_t *pass_win_out, uint32_t total_steps, uint32_t num_states,
+    uint8_t *orig_scratch, uint8_t *closed_out) noexcept {
+    avx2_core::wava_closed_origins_avx2(pass_win_out, total_steps, num_states, orig_scratch, closed_out);
+}
+
+static void build_step_bm4_unp_impl(
+    const int16_t *llrs_q8, uint32_t total_steps, int32_t *step_bm4) noexcept {
+    avx2_core::build_step_bm4_unp_avx2(llrs_q8, total_steps, step_bm4);
+}
+
+} // namespace
+} // namespace k_avx512_gfni
+
+extern const ViterbiKernelTable kViterbiAvx512Gfni = {
+    &k_avx512_gfni::conv_encode_bytes_impl,
+    &k_avx512_gfni::conv_acs_forward_impl,
+    &k_avx512_gfni::circular_acs_wava4_impl,
+    &k_avx512_gfni::line_acs_forward_impl,
+    &k_avx512_gfni::ccsds_dual_xform_impl,
+    &k_avx512_gfni::wava_closed_origins_impl,
+    &k_avx512_gfni::build_step_bm4_unp_impl,
+};
+
+} // namespace bobcat::viterbi
