@@ -1,0 +1,510 @@
+/*
+ * Bobcat (BOBCAT_1.0) — Baseline ARMv8.0-A NEON Kernel TU for M3-A LDPC_HF
+ * Copyright (c) 2026 Christopher A. Taylor.  All rights reserved.
+ * SPDX-License-Identifier: BSD-3-Clause
+ */
+
+#include "ldpc/kernels_common.hpp"
+#include <arm_neon.h>
+
+namespace bobcat::ldpc {
+
+namespace k_neon_v80 {
+namespace {
+
+alignas(16) static constexpr uint16_t kLaneIdx0_7[8] = {
+    0u, 1u, 2u, 3u, 4u, 5u, 6u, 7u
+};
+alignas(16) static constexpr uint16_t kLaneIdx8_15[8] = {
+    8u, 9u, 10u, 11u, 12u, 13u, 14u, 15u
+};
+alignas(16) static constexpr uint8_t kBitWeights16[16] = {
+    1u, 2u, 4u, 8u, 16u, 32u, 64u, 128u,
+    1u, 2u, 4u, 8u, 16u, 32u, 64u, 128u
+};
+alignas(16) static constexpr uint16_t kActiveMask16[17][16] = {
+    {0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0},
+    {0xFFFF,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0},
+    {0xFFFF,0xFFFF,0,0,0,0,0,0, 0,0,0,0,0,0,0,0},
+    {0xFFFF,0xFFFF,0xFFFF,0,0,0,0,0, 0,0,0,0,0,0,0,0},
+    {0xFFFF,0xFFFF,0xFFFF,0xFFFF,0,0,0,0, 0,0,0,0,0,0,0,0},
+    {0xFFFF,0xFFFF,0xFFFF,0xFFFF,0xFFFF,0,0,0, 0,0,0,0,0,0,0,0},
+    {0xFFFF,0xFFFF,0xFFFF,0xFFFF,0xFFFF,0xFFFF,0,0, 0,0,0,0,0,0,0,0},
+    {0xFFFF,0xFFFF,0xFFFF,0xFFFF,0xFFFF,0xFFFF,0xFFFF,0, 0,0,0,0,0,0,0,0},
+    {0xFFFF,0xFFFF,0xFFFF,0xFFFF,0xFFFF,0xFFFF,0xFFFF,0xFFFF, 0,0,0,0,0,0,0,0},
+    {0xFFFF,0xFFFF,0xFFFF,0xFFFF,0xFFFF,0xFFFF,0xFFFF,0xFFFF, 0xFFFF,0,0,0,0,0,0,0},
+    {0xFFFF,0xFFFF,0xFFFF,0xFFFF,0xFFFF,0xFFFF,0xFFFF,0xFFFF, 0xFFFF,0xFFFF,0,0,0,0,0,0},
+    {0xFFFF,0xFFFF,0xFFFF,0xFFFF,0xFFFF,0xFFFF,0xFFFF,0xFFFF, 0xFFFF,0xFFFF,0xFFFF,0,0,0,0,0},
+    {0xFFFF,0xFFFF,0xFFFF,0xFFFF,0xFFFF,0xFFFF,0xFFFF,0xFFFF, 0xFFFF,0xFFFF,0xFFFF,0xFFFF,0,0,0,0},
+    {0xFFFF,0xFFFF,0xFFFF,0xFFFF,0xFFFF,0xFFFF,0xFFFF,0xFFFF, 0xFFFF,0xFFFF,0xFFFF,0xFFFF,0xFFFF,0,0,0},
+    {0xFFFF,0xFFFF,0xFFFF,0xFFFF,0xFFFF,0xFFFF,0xFFFF,0xFFFF, 0xFFFF,0xFFFF,0xFFFF,0xFFFF,0xFFFF,0xFFFF,0,0},
+    {0xFFFF,0xFFFF,0xFFFF,0xFFFF,0xFFFF,0xFFFF,0xFFFF,0xFFFF, 0xFFFF,0xFFFF,0xFFFF,0xFFFF,0xFFFF,0xFFFF,0xFFFF,0},
+    {0xFFFF,0xFFFF,0xFFFF,0xFFFF,0xFFFF,0xFFFF,0xFFFF,0xFFFF, 0xFFFF,0xFFFF,0xFFFF,0xFFFF,0xFFFF,0xFFFF,0xFFFF,0xFFFF},
+};
+
+static inline void init_segment_neon(
+    const int16_t *llrs_q8,
+    uint32_t w_start,
+    uint32_t count,
+    uint32_t v_offset,
+    int16_t *var_tot,
+    uint64_t *chan_hard_words,
+    uint16_t *chan_abs_q8) noexcept {
+    const int16x8_t v_min_clamp = vdupq_n_s16(-32767);
+    const int16x8_t v_4096      = vdupq_n_s16(4096);
+    const int16x8_t v_15        = vdupq_n_s16(15);
+    const int16x8_t v_1         = vdupq_n_s16(1);
+    const int16x8_t v_127       = vdupq_n_s16(127);
+    const uint8x16_t v_weights  = vld1q_u8(kBitWeights16);
+
+    uint32_t i = 0u;
+    for (; i + 16u <= count; i += 16u) {
+        const uint32_t w = w_start + i;
+        const uint32_t v = w + v_offset;
+        const int16x8_t x0 = vld1q_s16(llrs_q8 + w);
+        const int16x8_t x1 = vld1q_s16(llrs_q8 + w + 8u);
+
+        const int16x8_t u0 = vabsq_s16(vmaxq_s16(x0, v_min_clamp));
+        const int16x8_t u1 = vabsq_s16(vmaxq_s16(x1, v_min_clamp));
+        vst1q_u16(chan_abs_q8 + v, vreinterpretq_u16_s16(u0));
+        vst1q_u16(chan_abs_q8 + v + 8u, vreinterpretq_u16_s16(u1));
+
+        const int16x8_t neg0 = vshrq_n_s16(x0, 15);
+        const int16x8_t neg1 = vshrq_n_s16(x1, 15);
+
+        const int16x8_t uc0 = vminq_s16(u0, v_4096);
+        const int16x8_t uc1 = vminq_s16(u1, v_4096);
+        const int16x8_t q0  = vandq_s16(vshrq_n_s16(uc0, 5), v_1);
+        const int16x8_t q1  = vandq_s16(vshrq_n_s16(uc1, 5), v_1);
+        int16x8_t m0 = vminq_s16(vshrq_n_s16(vaddq_s16(vaddq_s16(uc0, v_15), q0), 5), v_127);
+        int16x8_t m1 = vminq_s16(vshrq_n_s16(vaddq_s16(vaddq_s16(uc1, v_15), q1), 5), v_127);
+        m0 = vsubq_s16(veorq_s16(m0, neg0), neg0);
+        m1 = vsubq_s16(veorq_s16(m1, neg1), neg1);
+        vst1q_s16(var_tot + v, m0);
+        vst1q_s16(var_tot + v + 8u, m1);
+
+        const uint8x16_t pk = vcombine_u8(
+            vmovn_u16(vreinterpretq_u16_s16(neg0)),
+            vmovn_u16(vreinterpretq_u16_s16(neg1)));
+        const uint8x16_t wt = vandq_u8(pk, v_weights);
+        const uint64_t mask16 = static_cast<uint64_t>(
+            static_cast<uint32_t>(vaddv_u8(vget_low_u8(wt))) |
+            (static_cast<uint32_t>(vaddv_u8(vget_high_u8(wt))) << 8u));
+        const uint32_t word_idx = v >> 6u;
+        const uint32_t bit_off  = v & 63u;
+        chan_hard_words[word_idx] |= (mask16 << bit_off);
+        if (bit_off > 48u) {
+            chan_hard_words[word_idx + 1u] |= (mask16 >> (64u - bit_off));
+        }
+    }
+    for (; i < count; ++i) {
+        const uint32_t w = w_start + i;
+        scalar_init_var_totals_one(llrs_q8[w], w + v_offset, var_tot, chan_hard_words, chan_abs_q8);
+    }
+}
+
+void init_var_totals_q8(
+    const int16_t *llrs_q8,
+    uint32_t n_wire,
+    uint32_t s_sent,
+    uint32_t k_parent,
+    uint32_t n_parent,
+    int16_t *var_tot,
+    uint64_t *chan_hard_words,
+    uint16_t *chan_abs_q8) noexcept {
+    const uint32_t num_words = (n_parent + 63u) >> 6u;
+    for (uint32_t w = 0u; w < num_words; ++w) {
+        chan_hard_words[w] = 0ULL;
+    }
+    init_segment_neon(llrs_q8, 0u, s_sent, 0u, var_tot, chan_hard_words, chan_abs_q8);
+    for (uint32_t v = s_sent; v < k_parent; ++v) {
+        var_tot[v] = -16384;
+        chan_abs_q8[v] = 0u;
+        chan_hard_words[v >> 6u] |= (uint64_t{1} << (v & 63u));
+    }
+    init_segment_neon(
+        llrs_q8, s_sent, n_wire - s_sent, k_parent - s_sent, var_tot, chan_hard_words, chan_abs_q8);
+}
+
+void bp_layered_sweep(
+    uint32_t m_rows,
+    const uint32_t *row_offsets,
+    const uint16_t *check_cols,
+    uint32_t scale_num,
+    int16_t *var_tot,
+    int8_t *edge_msg,
+    int16_t *row_scratch) noexcept {
+    const int16x8_t v_p127   = vdupq_n_s16(127);
+    const int16x8_t v_n127   = vdupq_n_s16(-127);
+    const uint16x8_t v_2000  = vdupq_n_u16(2000u);
+    const uint16x8_t v_one16 = vdupq_n_u16(1u);
+    const uint16x8_t v_idx0  = vld1q_u16(kLaneIdx0_7);
+    const uint16x8_t v_idx1  = vld1q_u16(kLaneIdx8_15);
+
+    vst1q_s16(row_scratch, vdupq_n_s16(0));
+    vst1q_s16(row_scratch + 8, vdupq_n_s16(0));
+
+    int8_t *msg_out = reinterpret_cast<int8_t *>(row_scratch + 32);
+
+    for (uint32_t r = 0u; r < m_rows; ++r) {
+        const uint32_t e0 = row_offsets[r];
+        const uint32_t e1 = row_offsets[r + 1u];
+        const uint32_t deg = e1 - e0;
+
+        for (uint32_t i = 0u; i < deg; ++i) {
+            const uint32_t col = check_cols[e0 + i];
+            row_scratch[i] = static_cast<int16_t>(
+                static_cast<int32_t>(var_tot[col]) - static_cast<int32_t>(edge_msg[e0 + i]));
+        }
+
+        if (deg <= 8u) {
+            const int16x8_t v_diff = vld1q_s16(row_scratch);
+            const uint16x8_t v_act = vld1q_u16(kActiveMask16[deg]);
+            const int16x8_t v_dm   = vreinterpretq_s16_u16(vandq_u16(vreinterpretq_u16_s16(v_diff), v_act));
+            const int16x8_t v_x    = vmaxq_s16(vminq_s16(v_dm, v_p127), v_n127);
+            const int16x8_t v_neg  = vshrq_n_s16(v_x, 15);
+            const uint16x8_t v_abs = vorrq_u16(
+                vreinterpretq_u16_s16(vabsq_s16(v_x)), vbicq_u16(v_2000, v_act));
+
+            const uint32_t tot_neg = static_cast<uint32_t>(
+                vaddvq_u16(vandq_u16(vreinterpretq_u16_s16(v_neg), v_one16))) & 1u;
+            const int16x8_t v_tmask = vdupq_n_s16(static_cast<int16_t>(-static_cast<int32_t>(tot_neg)));
+
+            const uint16_t m1t  = vminvq_u16(vorrq_u16(vshlq_n_u16(v_abs, 4), v_idx0));
+            const uint32_t min1 = static_cast<uint32_t>(m1t) >> 4u;
+            const uint32_t idx1 = static_cast<uint32_t>(m1t) & 15u;
+            const uint16x8_t v_eq = vceqq_u16(v_idx0, vdupq_n_u16(static_cast<uint16_t>(idx1)));
+            const uint32_t min2 = vminvq_u16(vorrq_u16(v_abs, vandq_u16(v_eq, v_2000)));
+
+            const int16x8_t vs1   = vdupq_n_s16(static_cast<int16_t>((scale_num * min1) >> 3u));
+            const int16x8_t vs2   = vdupq_n_s16(static_cast<int16_t>((scale_num * min2) >> 3u));
+            const int16x8_t v_mag = vbslq_s16(v_eq, vs2, vs1);
+            const int16x8_t v_oneg = veorq_s16(v_neg, v_tmask);
+            const int16x8_t v_new  = vsubq_s16(veorq_s16(v_mag, v_oneg), v_oneg);
+
+            vst1q_s16(row_scratch + 16, vaddq_s16(v_diff, v_new));
+            vst1_s8(msg_out, vmovn_s16(v_new));
+        } else {
+            const int16x8_t vd0  = vld1q_s16(row_scratch);
+            const int16x8_t vd1  = vld1q_s16(row_scratch + 8);
+            const uint16x8_t va0 = vld1q_u16(kActiveMask16[deg]);
+            const uint16x8_t va1 = vld1q_u16(kActiveMask16[deg] + 8);
+
+            const int16x8_t vx0 = vmaxq_s16(vminq_s16(
+                vreinterpretq_s16_u16(vandq_u16(vreinterpretq_u16_s16(vd0), va0)), v_p127), v_n127);
+            const int16x8_t vx1 = vmaxq_s16(vminq_s16(
+                vreinterpretq_s16_u16(vandq_u16(vreinterpretq_u16_s16(vd1), va1)), v_p127), v_n127);
+            const int16x8_t vn0 = vshrq_n_s16(vx0, 15);
+            const int16x8_t vn1 = vshrq_n_s16(vx1, 15);
+            const uint16x8_t vb0 = vorrq_u16(vreinterpretq_u16_s16(vabsq_s16(vx0)), vbicq_u16(v_2000, va0));
+            const uint16x8_t vb1 = vorrq_u16(vreinterpretq_u16_s16(vabsq_s16(vx1)), vbicq_u16(v_2000, va1));
+
+            const uint16x8_t vones_sum = vaddq_u16(
+                vandq_u16(vreinterpretq_u16_s16(vn0), v_one16),
+                vandq_u16(vreinterpretq_u16_s16(vn1), v_one16));
+            const uint32_t tot_neg = static_cast<uint32_t>(vaddvq_u16(vones_sum)) & 1u;
+            const int16x8_t v_tmask = vdupq_n_s16(static_cast<int16_t>(-static_cast<int32_t>(tot_neg)));
+
+            const uint16x8_t vt0 = vorrq_u16(vshlq_n_u16(vb0, 4), v_idx0);
+            const uint16x8_t vt1 = vorrq_u16(vshlq_n_u16(vb1, 4), v_idx1);
+            const uint16_t m1t   = vminvq_u16(vminq_u16(vt0, vt1));
+            const uint32_t min1  = static_cast<uint32_t>(m1t) >> 4u;
+            const uint32_t idx1  = static_cast<uint32_t>(m1t) & 15u;
+
+            const uint16x8_t v_id = vdupq_n_u16(static_cast<uint16_t>(idx1));
+            const uint16x8_t veq0 = vceqq_u16(v_idx0, v_id);
+            const uint16x8_t veq1 = vceqq_u16(v_idx1, v_id);
+            const uint32_t min2   = vminvq_u16(vminq_u16(
+                vorrq_u16(vb0, vandq_u16(veq0, v_2000)),
+                vorrq_u16(vb1, vandq_u16(veq1, v_2000))));
+
+            const int16x8_t vs1 = vdupq_n_s16(static_cast<int16_t>((scale_num * min1) >> 3u));
+            const int16x8_t vs2 = vdupq_n_s16(static_cast<int16_t>((scale_num * min2) >> 3u));
+            const int16x8_t vm0 = vbslq_s16(veq0, vs2, vs1);
+            const int16x8_t vm1 = vbslq_s16(veq1, vs2, vs1);
+            const int16x8_t vo0 = veorq_s16(vn0, v_tmask);
+            const int16x8_t vo1 = veorq_s16(vn1, v_tmask);
+            const int16x8_t vnew0 = vsubq_s16(veorq_s16(vm0, vo0), vo0);
+            const int16x8_t vnew1 = vsubq_s16(veorq_s16(vm1, vo1), vo1);
+
+            vst1q_s16(row_scratch + 16, vaddq_s16(vd0, vnew0));
+            vst1q_s16(row_scratch + 24, vaddq_s16(vd1, vnew1));
+            vst1q_s8(msg_out, vcombine_s8(vmovn_s16(vnew0), vmovn_s16(vnew1)));
+        }
+
+        for (uint32_t i = 0u; i < deg; ++i) {
+            edge_msg[e0 + i] = msg_out[i];
+            var_tot[check_cols[e0 + i]] = row_scratch[16u + i];
+        }
+    }
+}
+
+uint32_t slice_and_check_syndrome(
+    uint32_t n_parent,
+    uint32_t s_sent,
+    uint32_t k_parent,
+    uint32_t m_rows,
+    const uint32_t *row_offsets,
+    const uint16_t *check_cols,
+    const int16_t *var_tot,
+    uint8_t *hard_bits,
+    uint64_t *cw_words) noexcept {
+    const uint32_t num_words = (n_parent + 63u) >> 6u;
+    for (uint32_t w = 0u; w < num_words; ++w) {
+        cw_words[w] = 0ULL;
+    }
+    const uint8x16_t v_one8    = vdupq_n_u8(1u);
+    const uint8x16_t v_weights = vld1q_u8(kBitWeights16);
+    uint32_t v = 0u;
+    for (; v + 16u <= n_parent; v += 16u) {
+        const uint16x8_t t0 = vreinterpretq_u16_s16(vshrq_n_s16(vld1q_s16(var_tot + v), 15));
+        const uint16x8_t t1 = vreinterpretq_u16_s16(vshrq_n_s16(vld1q_s16(var_tot + v + 8u), 15));
+        const uint8x16_t pk = vcombine_u8(vmovn_u16(t0), vmovn_u16(t1));
+        vst1q_u8(hard_bits + v, vandq_u8(pk, v_one8));
+        const uint8x16_t wt = vandq_u8(pk, v_weights);
+        const uint64_t m16 = static_cast<uint64_t>(
+            static_cast<uint32_t>(vaddv_u8(vget_low_u8(wt))) |
+            (static_cast<uint32_t>(vaddv_u8(vget_high_u8(wt))) << 8u));
+        cw_words[v >> 6u] |= (m16 << (v & 63u));
+    }
+    for (; v < n_parent; ++v) {
+        const uint8_t bit = static_cast<uint8_t>(var_tot[v] < 0 ? 1u : 0u);
+        hard_bits[v] = bit;
+        if (bit != 0u) {
+            cw_words[v >> 6u] |= (uint64_t{1} << (v & 63u));
+        }
+    }
+    for (uint32_t sv = s_sent; sv < k_parent; ++sv) {
+        hard_bits[sv] = 1u;
+        cw_words[sv >> 6u] |= (uint64_t{1} << (sv & 63u));
+    }
+    for (uint32_t r = 0u; r < m_rows; ++r) {
+        uint8_t acc = 0u;
+        const uint32_t e0 = row_offsets[r];
+        const uint32_t e1 = row_offsets[r + 1u];
+        for (uint32_t e = e0; e < e1; ++e) {
+            acc ^= hard_bits[check_cols[e]];
+        }
+        if (acc != 0u) {
+            return 0u;
+        }
+    }
+    return 1u;
+}
+
+uint32_t gauss_jordan_rref_256(
+    uint32_t k_rows,
+    uint32_t n_cols,
+    const uint16_t *col_order,
+    uint64_t *rows_4w,
+    uint16_t *piv_cols_out,
+    uint16_t *nonpiv_cols_out) noexcept {
+    uint32_t piv = 0u;
+    uint32_t nonpiv = 0u;
+    for (uint32_t c_idx = 0u; c_idx < n_cols; ++c_idx) {
+        const uint16_t col = col_order[c_idx];
+        if (piv >= k_rows) {
+            nonpiv_cols_out[nonpiv++] = col;
+            continue;
+        }
+        const uint32_t w = static_cast<uint32_t>(col) >> 6u;
+        const uint32_t b = static_cast<uint32_t>(col) & 63u;
+        const uint64_t bit_mask = uint64_t{1} << b;
+
+        uint32_t p_row = k_rows;
+        for (uint32_t r = piv; r < k_rows; ++r) {
+            if ((rows_4w[4u * r + w] & bit_mask) != 0ULL) {
+                p_row = r;
+                break;
+            }
+        }
+        if (p_row == k_rows) {
+            nonpiv_cols_out[nonpiv++] = col;
+            continue;
+        }
+        if (p_row != piv) {
+            const uint64x2_t a0 = vld1q_u64(rows_4w + 4u * piv);
+            const uint64x2_t a1 = vld1q_u64(rows_4w + 4u * piv + 2u);
+            const uint64x2_t b0 = vld1q_u64(rows_4w + 4u * p_row);
+            const uint64x2_t b1 = vld1q_u64(rows_4w + 4u * p_row + 2u);
+            vst1q_u64(rows_4w + 4u * piv, b0);
+            vst1q_u64(rows_4w + 4u * piv + 2u, b1);
+            vst1q_u64(rows_4w + 4u * p_row, a0);
+            vst1q_u64(rows_4w + 4u * p_row + 2u, a1);
+        }
+        const uint64x2_t vp0 = vld1q_u64(rows_4w + 4u * piv);
+        const uint64x2_t vp1 = vld1q_u64(rows_4w + 4u * piv + 2u);
+        for (uint32_t r = 0u; r < k_rows; ++r) {
+            if (r == piv) {
+                continue;
+            }
+            const uint64_t m = uint64_t{0} - ((rows_4w[4u * r + w] >> b) & 1ULL);
+            const uint64x2_t vm = vdupq_n_u64(m);
+            vst1q_u64(rows_4w + 4u * r, veorq_u64(vld1q_u64(rows_4w + 4u * r), vandq_u64(vp0, vm)));
+            vst1q_u64(rows_4w + 4u * r + 2u, veorq_u64(vld1q_u64(rows_4w + 4u * r + 2u), vandq_u64(vp1, vm)));
+        }
+        piv_cols_out[piv++] = col;
+    }
+    return piv;
+}
+
+static inline void transpose_16x64_to_bytes_neon(
+    const uint64_t *w16,
+    uint8_t *dst128) noexcept {
+    const uint8_t *src = reinterpret_cast<const uint8_t *>(w16);
+    const uint8x16_t r0 = vld1q_u8(src +   0);
+    const uint8x16_t r1 = vld1q_u8(src +  16);
+    const uint16x8_t p0 = vreinterpretq_u16_u8(vzip1q_u8(r0, vextq_u8(r0, r0, 8)));
+    const uint16x8_t p1 = vreinterpretq_u16_u8(vzip1q_u8(r1, vextq_u8(r1, r1, 8)));
+    const uint32x4_t q0_lo = vreinterpretq_u32_u16(vzip1q_u16(p0, p1));
+    const uint32x4_t q0_hi = vreinterpretq_u32_u16(vzip2q_u16(p0, p1));
+
+    const uint8x16_t r2 = vld1q_u8(src +  32);
+    const uint8x16_t r3 = vld1q_u8(src +  48);
+    const uint16x8_t p2 = vreinterpretq_u16_u8(vzip1q_u8(r2, vextq_u8(r2, r2, 8)));
+    const uint16x8_t p3 = vreinterpretq_u16_u8(vzip1q_u8(r3, vextq_u8(r3, r3, 8)));
+    const uint32x4_t q1_lo = vreinterpretq_u32_u16(vzip1q_u16(p2, p3));
+    const uint32x4_t q1_hi = vreinterpretq_u32_u16(vzip2q_u16(p2, p3));
+
+    const uint8x16_t r4 = vld1q_u8(src +  64);
+    const uint8x16_t r5 = vld1q_u8(src +  80);
+    const uint16x8_t p4 = vreinterpretq_u16_u8(vzip1q_u8(r4, vextq_u8(r4, r4, 8)));
+    const uint16x8_t p5 = vreinterpretq_u16_u8(vzip1q_u8(r5, vextq_u8(r5, r5, 8)));
+    const uint32x4_t q2_lo = vreinterpretq_u32_u16(vzip1q_u16(p4, p5));
+    const uint32x4_t q2_hi = vreinterpretq_u32_u16(vzip2q_u16(p4, p5));
+
+    const uint8x16_t r6 = vld1q_u8(src +  96);
+    const uint8x16_t r7 = vld1q_u8(src + 112);
+    const uint16x8_t p6 = vreinterpretq_u16_u8(vzip1q_u8(r6, vextq_u8(r6, r6, 8)));
+    const uint16x8_t p7 = vreinterpretq_u16_u8(vzip1q_u8(r7, vextq_u8(r7, r7, 8)));
+    const uint32x4_t q3_lo = vreinterpretq_u32_u16(vzip1q_u16(p6, p7));
+    const uint32x4_t q3_hi = vreinterpretq_u32_u16(vzip2q_u16(p6, p7));
+
+    const uint64x2_t s0_01 = vreinterpretq_u64_u32(vzip1q_u32(q0_lo, q1_lo));
+    const uint64x2_t s0_23 = vreinterpretq_u64_u32(vzip2q_u32(q0_lo, q1_lo));
+    const uint64x2_t s1_01 = vreinterpretq_u64_u32(vzip1q_u32(q2_lo, q3_lo));
+    const uint64x2_t s1_23 = vreinterpretq_u64_u32(vzip2q_u32(q2_lo, q3_lo));
+
+    vst1q_u8(dst128 +  0, vreinterpretq_u8_u64(vzip1q_u64(s0_01, s1_01)));
+    vst1q_u8(dst128 + 16, vreinterpretq_u8_u64(vzip2q_u64(s0_01, s1_01)));
+    vst1q_u8(dst128 + 32, vreinterpretq_u8_u64(vzip1q_u64(s0_23, s1_23)));
+    vst1q_u8(dst128 + 48, vreinterpretq_u8_u64(vzip2q_u64(s0_23, s1_23)));
+
+    const uint64x2_t s0_45 = vreinterpretq_u64_u32(vzip1q_u32(q0_hi, q1_hi));
+    const uint64x2_t s0_67 = vreinterpretq_u64_u32(vzip2q_u32(q0_hi, q1_hi));
+    const uint64x2_t s1_45 = vreinterpretq_u64_u32(vzip1q_u32(q2_hi, q3_hi));
+    const uint64x2_t s1_67 = vreinterpretq_u64_u32(vzip2q_u32(q2_hi, q3_hi));
+
+    vst1q_u8(dst128 +  64, vreinterpretq_u8_u64(vzip1q_u64(s0_45, s1_45)));
+    vst1q_u8(dst128 +  80, vreinterpretq_u8_u64(vzip2q_u64(s0_45, s1_45)));
+    vst1q_u8(dst128 +  96, vreinterpretq_u8_u64(vzip1q_u64(s0_67, s1_67)));
+    vst1q_u8(dst128 + 112, vreinterpretq_u8_u64(vzip2q_u64(s0_67, s1_67)));
+}
+
+void tep_score_batch16(
+    const uint64_t *batch_words,
+    uint32_t num_words,
+    const uint8_t *lut_lo,
+    const uint8_t *lut_mid,
+    const uint8_t *lut_top,
+    const uint32_t *batch_piv_dis,
+    uint8_t *xpose_scratch,
+    uint32_t *out_dis_q8) noexcept {
+    const uint8x16_t mask0f = vdupq_n_u8(0x0Fu);
+    uint16x8_t acc_lo_0  = vdupq_n_u16(0u);
+    uint16x8_t acc_lo_1  = vdupq_n_u16(0u);
+    uint16x8_t acc_mid_0 = vdupq_n_u16(0u);
+    uint16x8_t acc_mid_1 = vdupq_n_u16(0u);
+    uint8x16_t acc_top   = vdupq_n_u8(0u);
+
+    for (uint32_t w = 0u; w < num_words; ++w) {
+        transpose_16x64_to_bytes_neon(batch_words + w * 16u, xpose_scratch);
+        const uint32_t base_g = w * 16u;
+        for (uint32_t B = 0u; B < 8u; ++B) {
+            const uint8x16_t bv   = vld1q_u8(xpose_scratch + 16u * B);
+            const uint8x16_t nib0 = vandq_u8(bv, mask0f);
+            const uint8x16_t nib1 = vshrq_n_u8(bv, 4);
+
+            const uint32_t off0 = (base_g + 2u * B) * 16u;
+            const uint32_t off1 = off0 + 16u;
+
+            const uint8x16_t lo0 = vqtbl1q_u8(vld1q_u8(lut_lo + off0), nib0);
+            const uint8x16_t lo1 = vqtbl1q_u8(vld1q_u8(lut_lo + off1), nib1);
+            acc_lo_0 = vaddq_u16(acc_lo_0, vaddl_u8(vget_low_u8(lo0), vget_low_u8(lo1)));
+            acc_lo_1 = vaddq_u16(acc_lo_1, vaddl_high_u8(lo0, lo1));
+
+            const uint8x16_t md0 = vqtbl1q_u8(vld1q_u8(lut_mid + off0), nib0);
+            const uint8x16_t md1 = vqtbl1q_u8(vld1q_u8(lut_mid + off1), nib1);
+            acc_mid_0 = vaddq_u16(acc_mid_0, vaddl_u8(vget_low_u8(md0), vget_low_u8(md1)));
+            acc_mid_1 = vaddq_u16(acc_mid_1, vaddl_high_u8(md0, md1));
+
+            const uint8x16_t tp0 = vqtbl1q_u8(vld1q_u8(lut_top + off0), nib0);
+            const uint8x16_t tp1 = vqtbl1q_u8(vld1q_u8(lut_top + off1), nib1);
+            acc_top = vaddq_u8(acc_top, vaddq_u8(tp0, tp1));
+        }
+    }
+
+    const uint16x8_t top_0_7  = vmovl_u8(vget_low_u8(acc_top));
+    const uint16x8_t top_8_15 = vmovl_high_u8(acc_top);
+
+    const uint32x4_t d0 = vaddq_u32(
+        vaddw_u16(vld1q_u32(batch_piv_dis + 0), vget_low_u16(acc_lo_0)),
+        vaddq_u32(vshlq_n_u32(vmovl_u16(vget_low_u16(acc_mid_0)), 8),
+                  vshlq_n_u32(vmovl_u16(vget_low_u16(top_0_7)), 16)));
+    const uint32x4_t d1 = vaddq_u32(
+        vaddw_high_u16(vld1q_u32(batch_piv_dis + 4), acc_lo_0),
+        vaddq_u32(vshlq_n_u32(vmovl_high_u16(acc_mid_0), 8),
+                  vshlq_n_u32(vmovl_high_u16(top_0_7), 16)));
+    const uint32x4_t d2 = vaddq_u32(
+        vaddw_u16(vld1q_u32(batch_piv_dis + 8), vget_low_u16(acc_lo_1)),
+        vaddq_u32(vshlq_n_u32(vmovl_u16(vget_low_u16(acc_mid_1)), 8),
+                  vshlq_n_u32(vmovl_u16(vget_low_u16(top_8_15)), 16)));
+    const uint32x4_t d3 = vaddq_u32(
+        vaddw_high_u16(vld1q_u32(batch_piv_dis + 12), acc_lo_1),
+        vaddq_u32(vshlq_n_u32(vmovl_high_u16(acc_mid_1), 8),
+                  vshlq_n_u32(vmovl_high_u16(top_8_15), 16)));
+
+    vst1q_u32(out_dis_q8 +  0, d0);
+    vst1q_u32(out_dis_q8 +  4, d1);
+    vst1q_u32(out_dis_q8 +  8, d2);
+    vst1q_u32(out_dis_q8 + 12, d3);
+}
+
+void pack_le64_to_msb(
+    const uint64_t *src_le64,
+    uint32_t bit_count,
+    uint8_t *dst_msb) noexcept {
+    const uint32_t total_bytes = (bit_count + 7u) >> 3u;
+    const uint8_t *src8 = reinterpret_cast<const uint8_t *>(src_le64);
+    uint32_t B = 0u;
+    for (; B + 16u <= total_bytes; B += 16u) {
+        vst1q_u8(dst_msb + B, vrbitq_u8(vld1q_u8(src8 + B)));
+    }
+    scalar_pack_le64_to_msb_range(src_le64, B, bit_count, dst_msb);
+}
+
+void osd_prep_gnp_luts(
+    const uint64_t *rows_4w, uint32_t k_eff, const uint16_t *nonpiv_cols, uint32_t m_np,
+    const uint16_t *chan_abs_q8, uint64_t *g_np_wm, uint8_t *lut_lo, uint8_t *lut_mid, uint8_t *lut_top) noexcept {
+    scalar_osd_prep_gnp_luts(rows_4w, k_eff, nonpiv_cols, m_np, chan_abs_q8, g_np_wm, lut_lo, lut_mid, lut_top);
+}
+
+uint32_t osd_feed_prefix(const OsdFeedArgs *args, uint32_t *io_i, uint32_t *io_slot) noexcept {
+    return generic_osd_feed_prefix<tep_score_batch16>(args, io_i, io_slot);
+}
+
+} // namespace
+} // namespace k_neon_v80
+
+extern const LdpcKernelTable kLdpcTableNeonV80 = {
+    k_neon_v80::init_var_totals_q8,
+    k_neon_v80::bp_layered_sweep,
+    k_neon_v80::slice_and_check_syndrome,
+    k_neon_v80::gauss_jordan_rref_256,
+    k_neon_v80::tep_score_batch16,
+    k_neon_v80::osd_prep_gnp_luts,
+    k_neon_v80::osd_feed_prefix,
+    k_neon_v80::pack_le64_to_msb,
+};
+
+} // namespace bobcat::ldpc

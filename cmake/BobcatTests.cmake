@@ -78,3 +78,7 @@ endif()
 if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/osd/tests.cmake")
     include("${CMAKE_CURRENT_SOURCE_DIR}/src/osd/tests.cmake")
 endif()
+
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/ldpc/tests.cmake")
+    include("${CMAKE_CURRENT_SOURCE_DIR}/src/ldpc/tests.cmake")
+endif()
