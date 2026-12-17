@@ -1,0 +1,292 @@
+/*
+ * Bobcat (BOBCAT_1.0) — RS1B SSSE3 128-bit pshufb kernel TU (zero SSE4.1+ leaks)
+ * Copyright (c) 2026 Christopher A. Taylor.  All rights reserved.
+ * SPDX-License-Identifier: BSD-3-Clause
+ */
+
+#include <tmmintrin.h>
+#include "rs1b/kernels.hpp"
+
+namespace bobcat::rs1b {
+
+namespace k_ssse3 {
+namespace {
+
+struct Backend {
+    static constexpr size_t kVecBytes = 16u;
+    using Vec = __m128i;
+    static constexpr bool has_r128_fast = false;
+    static constexpr bool has_ribm_r128_fast = false;
+    static inline uint32_t ribm_r128_fast(const Gf8Tables &, uint32_t, uint32_t, const uint8_t *, Rs1bSingleScratch *) noexcept { return 0u; }
+    static constexpr bool has_masked_store = false;
+    static inline void encode_r128_fast(const Gf8Tables &, const Rs1bPlan &, const uint8_t *, uint8_t *) noexcept {}
+    static inline void store_prefix(uint8_t *, Vec, uint32_t) noexcept {}
+    static constexpr bool has_r32_fast = true;
+
+    static inline Vec loadu(const uint8_t *p) noexcept {
+        return _mm_loadu_si128(reinterpret_cast<const __m128i *>(p));
+    }
+    static inline void storeu(uint8_t *p, Vec v) noexcept {
+        _mm_storeu_si128(reinterpret_cast<__m128i *>(p), v);
+    }
+    static inline Vec zero() noexcept { return _mm_setzero_si128(); }
+    static inline Vec set1(uint8_t b) noexcept { return _mm_set1_epi8(static_cast<char>(b)); }
+    static inline Vec bit_xor(Vec a, Vec b) noexcept { return _mm_xor_si128(a, b); }
+    static inline Vec bit_and(Vec a, Vec b) noexcept { return _mm_and_si128(a, b); }
+    static inline Vec bit_or(Vec a, Vec b) noexcept { return _mm_or_si128(a, b); }
+    static inline Vec bit_andnot(Vec mask, Vec a) noexcept { return _mm_andnot_si128(mask, a); }
+    static inline Vec blend(Vec m, Vec f, Vec t) noexcept {
+        return _mm_or_si128(_mm_andnot_si128(m, f), _mm_and_si128(m, t));
+    }
+    static inline Vec cmpeq_mask(Vec a, Vec b) noexcept { return _mm_cmpeq_epi8(a, b); }
+    static inline Vec cmple_u8_mask(Vec a, Vec b) noexcept {
+        return _mm_cmpeq_epi8(a, _mm_min_epu8(a, b));
+    }
+    static inline Vec add_u8(Vec a, Vec b) noexcept { return _mm_add_epi8(a, b); }
+    static inline Vec sub_u8(Vec a, Vec b) noexcept { return _mm_sub_epi8(a, b); }
+    static inline bool any_nonzero(Vec v) noexcept {
+        return _mm_movemask_epi8(_mm_cmpeq_epi8(v, _mm_setzero_si128())) != 0xFFFF;
+    }
+
+    static inline Vec nibble_map(Vec x, Vec tbl_lo, Vec tbl_hi) noexcept {
+        const Vec m0f = _mm_set1_epi8(0x0F);
+        const Vec lo = _mm_and_si128(x, m0f);
+        const Vec hi = _mm_and_si128(_mm_srli_epi16(x, 4), m0f);
+        return _mm_xor_si128(_mm_shuffle_epi8(tbl_lo, lo), _mm_shuffle_epi8(tbl_hi, hi));
+    }
+
+    static inline Vec mul_const(const Gf8Tables &gf, Vec x, uint8_t c) noexcept {
+        if (c == 0u) {
+            return zero();
+        }
+        const Vec tlo = loadu(gf.mul_lo16[c]);
+        const Vec thi = loadu(gf.mul_hi16[c]);
+        return nibble_map(x, tlo, thi);
+    }
+
+    static inline Vec mul_var(const Gf8Tables &, Vec a, Vec b) noexcept {
+        const Vec z = _mm_setzero_si128();
+        const Vec p1b = _mm_set1_epi8(0x1B);
+        Vec res = z;
+        Vec by = b;
+        #if defined(__clang__)
+        #pragma clang loop unroll(disable)
+        #endif
+        for (uint32_t k = 0u; k < 8u; ++k) {
+            if (k > 0u) {
+                const Vec hi = _mm_cmpgt_epi8(z, res);
+                res = _mm_xor_si128(_mm_add_epi8(res, res), _mm_and_si128(p1b, hi));
+            }
+            const Vec bm = _mm_cmpgt_epi8(z, by);
+            res = _mm_xor_si128(res, _mm_and_si128(a, bm));
+            if (k < 7u) {
+                by = _mm_add_epi8(by, by);
+            }
+        }
+        return res;
+    }
+
+    static inline Vec inv_aes(const Gf8Tables &gf, Vec x) noexcept {
+        const Vec x2 = mul_var(gf, x, x);
+        const Vec x3 = mul_var(gf, x2, x);
+        const Vec x6 = mul_var(gf, x3, x3);
+        const Vec x7 = mul_var(gf, x6, x);
+        const Vec x14 = mul_var(gf, x7, x7);
+        const Vec x15 = mul_var(gf, x14, x);
+        const Vec x30 = mul_var(gf, x15, x15);
+        const Vec x60 = mul_var(gf, x30, x30);
+        const Vec x63 = mul_var(gf, x60, x3);
+        const Vec x126 = mul_var(gf, x63, x63);
+        const Vec x127 = mul_var(gf, x126, x);
+        return mul_var(gf, x127, x127);
+    }
+
+    static inline Vec map_basis_vec(const Gf8Tables &gf, Vec x, uint32_t rep_id, bool to_aes) noexcept {
+        const Vec tlo = loadu(to_aes ? gf.to_aes_lo16[rep_id] : gf.from_aes_lo16[rep_id]);
+        const Vec thi = loadu(to_aes ? gf.to_aes_hi16[rep_id] : gf.from_aes_hi16[rep_id]);
+        return nibble_map(x, tlo, thi);
+    }
+
+    static inline void transpose8x8(
+        const uint8_t *src, size_t src_stride, uint8_t *dst, size_t dst_stride) noexcept {
+        const __m128i r0 = _mm_loadl_epi64(reinterpret_cast<const __m128i *>(src + 0u * src_stride));
+        const __m128i r1 = _mm_loadl_epi64(reinterpret_cast<const __m128i *>(src + 1u * src_stride));
+        const __m128i r2 = _mm_loadl_epi64(reinterpret_cast<const __m128i *>(src + 2u * src_stride));
+        const __m128i r3 = _mm_loadl_epi64(reinterpret_cast<const __m128i *>(src + 3u * src_stride));
+        const __m128i v01 = _mm_unpacklo_epi8(r0, r1);
+        const __m128i v23 = _mm_unpacklo_epi8(r2, r3);
+        const __m128i w0123_lo = _mm_unpacklo_epi16(v01, v23);
+        const __m128i w0123_hi = _mm_unpackhi_epi16(v01, v23);
+
+        const __m128i r4 = _mm_loadl_epi64(reinterpret_cast<const __m128i *>(src + 4u * src_stride));
+        const __m128i r5 = _mm_loadl_epi64(reinterpret_cast<const __m128i *>(src + 5u * src_stride));
+        const __m128i r6 = _mm_loadl_epi64(reinterpret_cast<const __m128i *>(src + 6u * src_stride));
+        const __m128i r7 = _mm_loadl_epi64(reinterpret_cast<const __m128i *>(src + 7u * src_stride));
+        const __m128i v45 = _mm_unpacklo_epi8(r4, r5);
+        const __m128i v67 = _mm_unpacklo_epi8(r6, r7);
+        const __m128i w4567_lo = _mm_unpacklo_epi16(v45, v67);
+        const __m128i w4567_hi = _mm_unpackhi_epi16(v45, v67);
+
+        const __m128i c01 = _mm_unpacklo_epi32(w0123_lo, w4567_lo);
+        const __m128i c23 = _mm_unpackhi_epi32(w0123_lo, w4567_lo);
+        const __m128i c45 = _mm_unpacklo_epi32(w0123_hi, w4567_hi);
+        const __m128i c67 = _mm_unpackhi_epi32(w0123_hi, w4567_hi);
+
+        _mm_storel_epi64(reinterpret_cast<__m128i *>(dst + 0u * dst_stride), c01);
+        _mm_storel_epi64(reinterpret_cast<__m128i *>(dst + 1u * dst_stride), _mm_unpackhi_epi64(c01, c01));
+        _mm_storel_epi64(reinterpret_cast<__m128i *>(dst + 2u * dst_stride), c23);
+        _mm_storel_epi64(reinterpret_cast<__m128i *>(dst + 3u * dst_stride), _mm_unpackhi_epi64(c23, c23));
+        _mm_storel_epi64(reinterpret_cast<__m128i *>(dst + 4u * dst_stride), c45);
+        _mm_storel_epi64(reinterpret_cast<__m128i *>(dst + 5u * dst_stride), _mm_unpackhi_epi64(c45, c45));
+        _mm_storel_epi64(reinterpret_cast<__m128i *>(dst + 6u * dst_stride), c67);
+        _mm_storel_epi64(reinterpret_cast<__m128i *>(dst + 7u * dst_stride), _mm_unpackhi_epi64(c67, c67));
+    }
+
+    static inline void encode_r32_fast(
+        const Gf8Tables &gf, const Rs1bPlan &plan, const uint8_t *msg_aes, uint8_t *parity_aes) noexcept {
+        const Vec glo = loadu(plan.gen_aes);
+        const Vec ghi = loadu(plan.gen_aes + 16u);
+        Vec rlo = zero();
+        Vec rhi = zero();
+        for (uint32_t j = 0u; j < plan.k; ++j) {
+            const uint8_t r0 = static_cast<uint8_t>(_mm_cvtsi128_si32(rlo) & 0xFF);
+            const uint8_t fb = static_cast<uint8_t>(msg_aes[j] ^ r0);
+            const Vec s_lo = _mm_alignr_epi8(rhi, rlo, 1);
+            const Vec s_hi = _mm_srli_si128(rhi, 1);
+            if (fb != 0u) {
+                const Vec tlo = loadu(gf.mul_lo16[fb]);
+                const Vec thi = loadu(gf.mul_hi16[fb]);
+                rlo = _mm_xor_si128(s_lo, nibble_map(glo, tlo, thi));
+                rhi = _mm_xor_si128(s_hi, nibble_map(ghi, tlo, thi));
+            } else {
+                rlo = s_lo;
+                rhi = s_hi;
+            }
+        }
+        if (plan.r == 32u) {
+            storeu(parity_aes, rlo);
+            storeu(parity_aes + 16u, rhi);
+        } else {
+            for (uint32_t i = 0u; i < plan.r; ++i) {
+                const Vec src = (i < 16u) ? rlo : rhi;
+                const Vec shf = _mm_shuffle_epi8(src, _mm_cvtsi32_si128(static_cast<int>(i & 15u)));
+                parity_aes[i] = static_cast<uint8_t>(_mm_cvtsi128_si32(shf) & 0xFF);
+            }
+        }
+    }
+
+    static inline void syndromes_r32_fast(
+        const Gf8Tables &gf, const Rs1bPlan &plan, const uint8_t *word_aes, uint8_t *out_syn_aes) noexcept {
+        const Vec rt_lo = loadu(plan.roots1_aes);
+        const Vec rt_hi = loadu(plan.roots1_aes + 16u);
+        Vec slo = set1(word_aes[0]);
+        Vec shi = slo;
+        for (uint32_t j = 1u; j < plan.n; ++j) {
+            const Vec y = set1(word_aes[j]);
+            slo = _mm_xor_si128(mul_var(gf, slo, rt_lo), y);
+            if (plan.r > 16u) {
+                shi = _mm_xor_si128(mul_var(gf, shi, rt_hi), y);
+            }
+        }
+        for (uint32_t i = 0u; i < plan.r; ++i) {
+            const Vec src = (i < 16u) ? slo : shi;
+            const Vec shf = _mm_shuffle_epi8(src, _mm_cvtsi32_si128(static_cast<int>(i & 15u)));
+            out_syn_aes[i] = static_cast<uint8_t>(_mm_cvtsi128_si32(shf) & 0xFF);
+        }
+    }
+
+    static inline uint32_t ribm_r32_fast(
+        const Gf8Tables &gf, uint32_t r, uint32_t e, const uint8_t *s_gamma, Rs1bSingleScratch *sc) noexcept {
+        __builtin_memset(sc->v_ribm, 0, 64u);
+        __builtin_memcpy(sc->v_ribm, s_gamma, r);
+        sc->v_ribm[32] = 1u;
+
+        // Build active byte mask for 0..r-1 in w0, w1
+        uint8_t r_mask_bytes[32];
+        for (uint32_t k = 0u; k < 32u; ++k) {
+            r_mask_bytes[k] = (k < r) ? 0xFFu : 0x00u;
+        }
+        const Vec m_om0 = loadu(r_mask_bytes);
+        const Vec m_om1 = loadu(r_mask_bytes + 16u);
+        const Vec z = zero();
+
+        Vec v0 = loadu(sc->v_ribm);
+        Vec v1 = loadu(sc->v_ribm + 16u);
+        Vec v2 = loadu(sc->v_ribm + 32u);
+        Vec v3 = loadu(sc->v_ribm + 48u);
+
+        Vec w0 = _mm_and_si128(m_om0, _mm_slli_si128(v0, 1));
+        Vec w1 = _mm_and_si128(m_om1, _mm_alignr_epi8(v1, v0, 15));
+        Vec w2 = _mm_slli_si128(v2, 1);
+        Vec w3 = _mm_alignr_epi8(v3, v2, 15);
+
+        uint8_t b = 1u;
+        uint32_t L = 0u;
+        for (uint32_t i = 0u; i < r - e; ++i) {
+            const uint32_t idx = e + i;
+            const Vec d_src = (idx < 16u) ? v0 : v1;
+            const Vec d_shf = _mm_shuffle_epi8(d_src, _mm_cvtsi32_si128(static_cast<int>(idx & 15u)));
+            const uint8_t d = static_cast<uint8_t>(_mm_cvtsi128_si32(d_shf) & 0xFF);
+
+            const Vec blo = loadu(gf.mul_lo16[b]);
+            const Vec bhi = loadu(gf.mul_hi16[b]);
+            Vec n0 = nibble_map(v0, blo, bhi);
+            Vec n1 = nibble_map(v1, blo, bhi);
+            Vec n2 = nibble_map(v2, blo, bhi);
+            Vec n3 = nibble_map(v3, blo, bhi);
+
+            if (d != 0u) {
+                const Vec dlo = loadu(gf.mul_lo16[d]);
+                const Vec dhi = loadu(gf.mul_hi16[d]);
+                n0 = _mm_xor_si128(n0, nibble_map(w0, dlo, dhi));
+                n1 = _mm_xor_si128(n1, nibble_map(w1, dlo, dhi));
+                n2 = _mm_xor_si128(n2, nibble_map(w2, dlo, dhi));
+                n3 = _mm_xor_si128(n3, nibble_map(w3, dlo, dhi));
+            }
+
+            const bool swap = (d != 0u) && (2u * L <= i);
+            const Vec b0 = swap ? v0 : w0;
+            const Vec b1 = swap ? v1 : w1;
+            const Vec b2 = swap ? v2 : w2;
+            if (swap) {
+                L = i + 1u - L;
+                b = d;
+            }
+            w0 = _mm_and_si128(m_om0, _mm_slli_si128(b0, 1));
+            w1 = _mm_and_si128(m_om1, _mm_alignr_epi8(b1, b0, 15));
+            w2 = _mm_slli_si128(b2, 1);
+            w3 = _mm_and_si128(_mm_set_epi32(0, 0, 0, 0xFF), _mm_srli_si128(b2, 15));
+
+            v0 = n0;
+            v1 = n1;
+            v2 = n2;
+            v3 = _mm_and_si128(_mm_set_epi32(0, 0, 0, 0xFF), n3);
+            (void)z;
+        }
+
+        storeu(sc->v_ribm, v0);
+        storeu(sc->v_ribm + 16u, v1);
+        storeu(sc->v_ribm + 32u, v2);
+        storeu(sc->v_ribm + 48u, v3);
+        return L;
+    }
+};
+
+#include "rs1b/kernels/engine_common.inl"
+
+} // namespace
+} // namespace k_ssse3
+
+const Rs1bKernelTable kRs1bKernelsSsse3 = {
+    &k_ssse3::map_basis_impl,
+    &k_ssse3::transpose_rows_to_b64_impl,
+    &k_ssse3::transpose_b64_to_rows_impl,
+    &k_ssse3::encode_1cw_aes_impl,
+    &k_ssse3::syndromes_1cw_aes_impl,
+    &k_ssse3::decode_1cw_aes_impl,
+    &k_ssse3::encode_batch64_aes_impl,
+    &k_ssse3::decode_batch64_aes_impl,
+    &k_ssse3::decode_gmd64_from_sgamma_aes_impl,
+};
+
+} // namespace bobcat::rs1b

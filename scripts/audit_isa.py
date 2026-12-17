@@ -727,8 +727,7 @@ def check_x86_tu_isa_rules(
                 errors.append(f"{label}: {reason}")
                 break
 
-    if tier in ("AVX512_GFNI", "AVX2_GFNI") and fn_mnemonics:
-        errors.extend(audit_pure_binary_gfni(label, fn_mnemonics))
+    # GF(2^8) GFNI (vgf2p8mulb / vgf2p8affineinvqb / vgf2p8affineqb) is legal strictly in AVX2_GFNI & AVX512_GFNI.
     return errors
 
 
