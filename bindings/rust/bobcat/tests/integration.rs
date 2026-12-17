@@ -508,9 +508,34 @@ fn multithreaded_shared_context_and_m3_surface_link_cleanly() {
         h.join().unwrap();
     }
 
-    // Exercise M3 deferred API wrappers to prove all 50 BOBCAT_1.0 symbols link & fail cleanly
-    let ldpc_p = LdpcHfParams::new(LdpcGraph::Ft8, 20, 0, 0);
-    assert!(ldpc_hf_workspace_bytes(&ldpc_p).is_err());
+    // Exercise live M3-A HF LDPC (FreeDV DATAC0 256-bit / 112-bit round-trip)
+    let ldpc_p = LdpcHfParams::new(LdpcGraph::Datac0, 25, 2, 0);
+    let ldpc_ws_bytes = ldpc_hf_workspace_bytes(&ldpc_p).unwrap();
+    assert!(ldpc_ws_bytes >= 64);
+    let mut ldpc_ws = Workspace::new(ldpc_ws_bytes).unwrap();
+    let ldpc_msg: [u8; 14] = core::array::from_fn(|i| i as u8);
+    let mut ldpc_cw = [0u8; 32];
+    ctx.ldpc_hf_encode(&ldpc_p, &ldpc_msg, &mut ldpc_ws, &mut ldpc_cw)
+        .unwrap();
+    let mut ldpc_llrs = bits_to_llrs_q8(&ldpc_cw, 256, 1600);
+    for idx in [5usize, 22, 39, 56] {
+        ldpc_llrs[idx] = -ldpc_llrs[idx] / 12;
+    }
+    let ldpc_ref = [1024i16; 64];
+    let ldpc_pol = VerifyPolicy::new().unwrap().with_odds_bits(6).with_looks(2);
+    let ldpc_rx = Rx::with_reference(
+        &ldpc_pol,
+        LlrSlice::I16(&ldpc_llrs),
+        LlrSlice::I16(&ldpc_ref),
+    );
+    let mut ldpc_dec = [0u8; 14];
+    let mut ldpc_rep = DecodeResult::default();
+    ctx.ldpc_hf_decode(&ldpc_p, &ldpc_rx, &mut ldpc_ws, &mut ldpc_dec, &mut ldpc_rep)
+        .unwrap();
+    assert_eq!(ldpc_dec, ldpc_msg);
+    assert!(ldpc_rep.is_accepted());
+
+    // Exercise remaining M3 deferred API wrappers to prove all 50 BOBCAT_1.0 symbols link & fail cleanly
 
     let vara_p = VaraHfParams::new(128, VaraRate::R1_2, VaraControl::Wava, 1, 0);
     assert!(vara_hf_workspace_bytes(&vara_p).is_err());

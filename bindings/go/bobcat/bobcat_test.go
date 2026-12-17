@@ -609,20 +609,53 @@ func TestM3DeferredAPIsAndExperimentalOptIn(t *testing.T) {
 	pol := bobcat.NewVerifyPolicy()
 	rx := bobcat.Rx{Policy: pol, Data: bobcat.LLRInt16(make([]int16, 64))}
 
-	// LDPC HF deferred
-	if _, err := bobcat.LdpcHfWorkspaceBytes(bobcat.LdpcHfParams{Graph: bobcat.LdpcFT8}); !errors.Is(err, bobcat.ErrUnsupportedProfile) {
-		t.Fatalf("LdpcHfWorkspaceBytes got %v, want ErrUnsupportedProfile", err)
+	// M3-A HF LDPC live round-trip (FreeDV DATAC0 256-bit / 112-bit) + invalid-graph VTC check
+	ldpcP := bobcat.LdpcHfParams{Graph: bobcat.LdpcDataC0, Iterations: 25, Order: 2}
+	ldpcWSBytes, err := bobcat.LdpcHfWorkspaceBytes(ldpcP)
+	if err != nil || ldpcWSBytes <= 0 {
+		t.Fatalf("LdpcHfWorkspaceBytes got (%d, %v)", ldpcWSBytes, err)
+	}
+	if err := ws.Ensure(ldpcWSBytes); err != nil {
+		t.Fatal(err)
+	}
+	ldpcMsg := make([]byte, 14)
+	for i := range ldpcMsg {
+		ldpcMsg[i] = byte(i)
+	}
+	ldpcCW := make([]byte, 32)
+	if err := ctx.LdpcHfEncode(ldpcP, ldpcMsg, ws, ldpcCW); err != nil {
+		t.Fatalf("LdpcHfEncode failed: %v", err)
+	}
+	ldpcLLRs := encodeBitsToLLR16(ldpcCW, 256, 1600)
+	for _, idx := range []int{5, 22, 39, 56} {
+		ldpcLLRs[idx] = -ldpcLLRs[idx] / 12
+	}
+	ldpcRef := make([]int16, 64)
+	for i := range ldpcRef {
+		ldpcRef[i] = 1024
+	}
+	ldpcPol := bobcat.NewVerifyPolicy()
+	ldpcPol.OddsBits = 6
+	ldpcPol.Looks = 2
+	ldpcDec := make([]byte, 14)
+	ldpcRes, err := ctx.LdpcHfDecode(ldpcP, bobcat.Rx{
+		Policy:    ldpcPol,
+		Data:      bobcat.LLRInt16(ldpcLLRs),
+		Reference: bobcat.LLRInt16(ldpcRef),
+	}, ws, ldpcDec)
+	if err != nil {
+		t.Fatalf("LdpcHfDecode failed: %v", err)
+	}
+	if !ldpcRes.Verify.Accepted || !bytes.Equal(ldpcDec, ldpcMsg) {
+		t.Fatalf("LdpcHfDecode mismatch: accepted=%v got=%x want=%x", ldpcRes.Verify.Accepted, ldpcDec, ldpcMsg)
 	}
 	out := make([]byte, 32)
 	fillSentinel(out, 0xCC)
-	if err := ctx.LdpcHfEncode(bobcat.LdpcHfParams{Graph: bobcat.LdpcFT8}, make([]byte, 16), ws, out); !errors.Is(err, bobcat.ErrUnsupportedProfile) {
-		t.Fatalf("LdpcHfEncode got %v, want ErrUnsupportedProfile", err)
-	}
-	if _, err := ctx.LdpcHfDecode(bobcat.LdpcHfParams{Graph: bobcat.LdpcFT8}, rx, ws, out); !errors.Is(err, bobcat.ErrUnsupportedProfile) {
-		t.Fatalf("LdpcHfDecode got %v, want ErrUnsupportedProfile", err)
+	if _, err := ctx.LdpcHfDecode(bobcat.LdpcHfParams{Graph: 999}, rx, ws, out); !errors.Is(err, bobcat.ErrUnsupportedProfile) {
+		t.Fatalf("LdpcHfDecode invalid graph got %v, want ErrUnsupportedProfile", err)
 	}
 	if !allBytesEqual(out, 0xCC) {
-		t.Fatalf("VTC violation on deferred LDPC")
+		t.Fatalf("VTC violation on rejected LDPC")
 	}
 
 	// VARA HF deferred
