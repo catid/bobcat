@@ -1,0 +1,806 @@
+// Package bobcat provides safe, idiomatic, zero-hot-allocation Go bindings for
+// catid/bobcat (BOBCAT_1.0, all 50 C99 exports).
+package bobcat
+
+//go:generate bash ../build_native.sh
+
+/*
+#cgo CFLAGS: -std=c99 -I${SRCDIR}/../../../include -DBOBCAT_STATIC=1
+#cgo LDFLAGS: ${SRCDIR}/../native/libbobcat.a
+#include "bridge.h"
+*/
+import "C"
+
+import (
+	"fmt"
+	"math"
+	"runtime"
+	"sync"
+	"unsafe"
+)
+
+// ABI and protocol constants matching include/bobcat/bobcat.h.
+const (
+	VersionMajor         uint32 = C.BOBCAT_VERSION_MAJOR
+	VersionMinor         uint32 = C.BOBCAT_VERSION_MINOR
+	VersionPatch         uint32 = C.BOBCAT_VERSION_PATCH
+	ABIVersionConst      uint32 = C.BOBCAT_ABI_VERSION
+	WorkspaceAlignConst  int    = C.BOBCAT_WORKSPACE_ALIGN
+	MaxWords             int    = C.BOBCAT_MAX_WORDS
+	MaxCandidates        int    = C.BOBCAT_MAX_CANDIDATES
+	MaxObservations      int    = C.BOBCAT_MAX_OBSERVATIONS
+	LogZero              int64  = math.MinInt64
+	NoIndex              uint32 = math.MaxUint32
+	FlagExperimentalADSB uint32 = C.BOBCAT_EXPERIMENTAL_ADSB
+)
+
+// Status represents a BOBCAT_1.0 status code.
+type Status int32
+
+const (
+	StatusOK                   Status = C.BOBCAT_OK
+	StatusRejectedUnverified   Status = C.BOBCAT_ERR_REJECTED_UNVERIFIED
+	StatusUncorrectable        Status = C.BOBCAT_ERR_UNCORRECTABLE
+	StatusInvalidArg           Status = C.BOBCAT_ERR_INVALID_ARG
+	StatusBufferTooSmall       Status = C.BOBCAT_ERR_BUFFER_TOO_SMALL
+	StatusWorkspaceTooSmall    Status = C.BOBCAT_ERR_WORKSPACE_TOO_SMALL
+	StatusUnalignedWorkspace   Status = C.BOBCAT_ERR_UNALIGNED_WORKSPACE
+	StatusUnsupportedISA       Status = C.BOBCAT_ERR_UNSUPPORTED_ISA
+	StatusExperimentalOptInReq Status = C.BOBCAT_ERR_EXPERIMENTAL_OPT_IN_REQUIRED
+	StatusUnsupportedProfile   Status = C.BOBCAT_ERR_UNSUPPORTED_PROFILE
+	StatusABIMismatch          Status = C.BOBCAT_ERR_ABI_MISMATCH
+	StatusOverlap              Status = C.BOBCAT_ERR_OVERLAP
+	StatusOverflow             Status = C.BOBCAT_ERR_OVERFLOW
+	StatusBadState             Status = C.BOBCAT_ERR_BAD_STATE
+	StatusDuplicate            Status = C.BOBCAT_ERR_DUPLICATE
+	StatusNeedMore             Status = C.BOBCAT_ERR_NEED_MORE
+	StatusCalibration          Status = C.BOBCAT_ERR_CALIBRATION
+	StatusReservedNonZero      Status = C.BOBCAT_ERR_RESERVED_NONZERO
+	StatusInternal             Status = C.BOBCAT_ERR_INTERNAL
+)
+
+// StatusError wraps a non-zero bobcat_status_t error code.
+type StatusError struct {
+	Code Status
+}
+
+func (e StatusError) Error() string {
+	return fmt.Sprintf("bobcat: %s (%d)", StatusString(e.Code), e.Code)
+}
+
+// Is supports errors.Is matching against sentinel StatusError values.
+func (e StatusError) Is(target error) bool {
+	other, ok := target.(StatusError)
+	return ok && e.Code == other.Code
+}
+
+// Sentinel errors for idiomatic errors.Is checks.
+var (
+	ErrRejectedUnverified   = StatusError{Code: StatusRejectedUnverified}
+	ErrUncorrectable        = StatusError{Code: StatusUncorrectable}
+	ErrInvalidArg           = StatusError{Code: StatusInvalidArg}
+	ErrBufferTooSmall       = StatusError{Code: StatusBufferTooSmall}
+	ErrWorkspaceTooSmall    = StatusError{Code: StatusWorkspaceTooSmall}
+	ErrUnalignedWorkspace   = StatusError{Code: StatusUnalignedWorkspace}
+	ErrUnsupportedISA       = StatusError{Code: StatusUnsupportedISA}
+	ErrExperimentalOptInReq = StatusError{Code: StatusExperimentalOptInReq}
+	ErrUnsupportedProfile   = StatusError{Code: StatusUnsupportedProfile}
+	ErrABIMismatch          = StatusError{Code: StatusABIMismatch}
+	ErrOverlap              = StatusError{Code: StatusOverlap}
+	ErrOverflow             = StatusError{Code: StatusOverflow}
+	ErrBadState             = StatusError{Code: StatusBadState}
+	ErrDuplicate            = StatusError{Code: StatusDuplicate}
+	ErrNeedMore             = StatusError{Code: StatusNeedMore}
+	ErrCalibration          = StatusError{Code: StatusCalibration}
+	ErrReservedNonZero      = StatusError{Code: StatusReservedNonZero}
+	ErrInternal             = StatusError{Code: StatusInternal}
+)
+
+// ISA identifies a runtime SIMD dispatch selector.
+type ISA uint32
+
+const (
+	ISAAuto       ISA = C.BOBCAT_ISA_AUTO
+	ISAScalar     ISA = C.BOBCAT_ISA_SCALAR
+	ISASSSE3      ISA = C.BOBCAT_ISA_SSSE3
+	ISAAVX2       ISA = C.BOBCAT_ISA_AVX2
+	ISAAVX2GFNI   ISA = C.BOBCAT_ISA_AVX2_GFNI
+	ISAAVX512     ISA = C.BOBCAT_ISA_AVX512
+	ISAAVX512GFNI ISA = C.BOBCAT_ISA_AVX512_GFNI
+	ISANEON       ISA = C.BOBCAT_ISA_NEON
+)
+
+// Verification check bitmasks.
+const (
+	CheckSyndrome uint32 = C.BOBCAT_CHECK_SYNDROME
+	CheckCRC      uint32 = C.BOBCAT_CHECK_CRC
+	CheckParity   uint32 = C.BOBCAT_CHECK_PARITY
+	CheckSync     uint32 = C.BOBCAT_CHECK_SYNC
+	CheckSyntax   uint32 = C.BOBCAT_CHECK_SYNTAX
+	CheckTrack    uint32 = C.BOBCAT_CHECK_TRACK
+	CheckSession  uint32 = C.BOBCAT_CHECK_SESSION
+	CheckReencode uint32 = C.BOBCAT_CHECK_REENCODE
+)
+
+// Verification result flag bitmasks.
+const (
+	VerifyFlagH0           uint32 = C.BOBCAT_V_H0
+	VerifyFlagNPPass       uint32 = C.BOBCAT_V_NP_PASS
+	VerifyFlagForneyPass   uint32 = C.BOBCAT_V_FORNEY_PASS
+	VerifyFlagChecksPass   uint32 = C.BOBCAT_V_CHECKS_PASS
+	VerifyFlagTailBound    uint32 = C.BOBCAT_V_TAIL_BOUND
+	VerifyFlagComplete     uint32 = C.BOBCAT_V_COMPLETE
+	VerifyFlagCalibrated   uint32 = C.BOBCAT_V_CALIBRATED
+	VerifyFlagTie          uint32 = C.BOBCAT_V_TIE
+	VerifyFlagClamped      uint32 = C.BOBCAT_V_CLAMPED
+	VerifyFlagFolded       uint32 = C.BOBCAT_V_FOLDED
+	VerifyFlagExperimental uint32 = C.BOBCAT_V_EXPERIMENTAL
+	VerifyFlagErasure      uint32 = C.BOBCAT_V_ERASURE
+)
+
+// Verification noise models and tail-bound modes.
+const (
+	ModelSign      uint32 = C.BOBCAT_MODEL_SIGN
+	ModelReference uint32 = C.BOBCAT_MODEL_REFERENCE
+	TailAnalytic   uint32 = C.BOBCAT_TAIL_ANALYTIC
+	TailCell       uint32 = C.BOBCAT_TAIL_CELL
+)
+
+// ResultKind describes how a decoder confirmed its output.
+type ResultKind uint32
+
+const (
+	KindOriginalValid     ResultKind = C.BOBCAT_ORIGINAL_VALID
+	KindAlgebraicCorrect  ResultKind = C.BOBCAT_ALGEBRAIC_CORRECTED
+	KindSoftMLConfirmed   ResultKind = C.BOBCAT_SOFT_ML_CONFIRMED
+	KindSoftListConfirmed ResultKind = C.BOBCAT_SOFT_LIST_CONFIRMED
+	KindErasureRecovered  ResultKind = C.BOBCAT_ERASURE_RECOVERED
+)
+
+func checkStatus(st C.bobcat_status_t) error {
+	if st == C.BOBCAT_OK {
+		return nil
+	}
+	return StatusError{Code: Status(st)}
+}
+
+func checkedSizeToInt(n C.size_t) (int, error) {
+	if uint64(n) > uint64(math.MaxInt) {
+		return 0, ErrOverflow
+	}
+	return int(n), nil
+}
+
+func byteSliceRaw(b []byte) (unsafe.Pointer, C.size_t) {
+	if len(b) == 0 {
+		return nil, 0
+	}
+	return unsafe.Pointer(&b[0]), C.size_t(len(b))
+}
+
+func int16SliceRaw(s []int16) (unsafe.Pointer, C.size_t) {
+	if len(s) == 0 {
+		return nil, 0
+	}
+	return unsafe.Pointer(&s[0]), C.size_t(len(s) * 2)
+}
+
+func int8SliceRaw(s []int8) (unsafe.Pointer, C.size_t) {
+	if len(s) == 0 {
+		return nil, 0
+	}
+	return unsafe.Pointer(&s[0]), C.size_t(len(s))
+}
+
+func uint32SliceRaw(s []uint32) (unsafe.Pointer, C.size_t) {
+	if len(s) == 0 {
+		return nil, 0
+	}
+	return unsafe.Pointer(&s[0]), C.size_t(len(s) * 4)
+}
+
+func packedBitBytes(bits uint32) int {
+	return int((uint64(bits) + 7) / 8)
+}
+
+// VersionString returns the compiled library semantic version string ("1.0.0").
+func VersionString() string {
+	return C.GoString(C.bobcat_version_string())
+}
+
+// ABIVersion returns the compiled BOBCAT_ABI_VERSION constant.
+func ABIVersion() uint32 {
+	return uint32(C.bobcat_abi_version())
+}
+
+// StatusString returns the static name of a bobcat_status_t code.
+func StatusString(code Status) string {
+	return C.GoString(C.bobcat_status_string(C.bobcat_status_t(code)))
+}
+
+// ISAName returns the static name of a bobcat_isa_t selector.
+func ISAName(isa ISA) string {
+	return C.GoString(C.bobcat_isa_name(C.bobcat_isa_t(isa)))
+}
+
+// DetectedISA returns the highest SIMD ISA supported by the host CPU.
+func DetectedISA() ISA {
+	return ISA(C.bobcat_detected_isa())
+}
+
+// WorkspaceAlignment returns the required caller workspace alignment in bytes (64).
+func WorkspaceAlignment() int {
+	return int(C.bobcat_workspace_alignment())
+}
+
+// LLR holds signed soft log-likelihood ratios log2(P(0)/P(1)).
+// Use LLRInt8 for Q3 (width 8) or LLRInt16 for Q8 (width 16).
+// An empty zero LLR represents an omitted optional observation table.
+type LLR struct {
+	Int8  []int8
+	Int16 []int16
+}
+
+// LLRInt8 constructs an 8-bit Q3 LLR view.
+func LLRInt8(samples []int8) LLR { return LLR{Int8: samples} }
+
+// LLRInt16 constructs a 16-bit Q8 LLR view.
+func LLRInt16(samples []int16) LLR { return LLR{Int16: samples} }
+
+// Len returns the number of soft LLR samples (or -1 if both Int8 and Int16 are set).
+func (l LLR) Len() int {
+	if len(l.Int8) > 0 && len(l.Int16) > 0 {
+		return -1
+	}
+	if len(l.Int8) > 0 {
+		return len(l.Int8)
+	}
+	return len(l.Int16)
+}
+
+func (l LLR) raw() (ptr unsafe.Pointer, count C.size_t, width C.uint32_t, err error) {
+	if len(l.Int8) > 0 && len(l.Int16) > 0 {
+		return nil, 0, 0, ErrInvalidArg
+	}
+	if len(l.Int8) > 0 {
+		return unsafe.Pointer(&l.Int8[0]), C.size_t(len(l.Int8)), 8, nil
+	}
+	if len(l.Int16) > 0 {
+		return unsafe.Pointer(&l.Int16[0]), C.size_t(len(l.Int16)), 16, nil
+	}
+	return nil, 0, 0, nil
+}
+
+func (l LLR) keepAlive() {
+	runtime.KeepAlive(l.Int8)
+	runtime.KeepAlive(l.Int16)
+}
+
+// VerifyPolicy mirrors bobcat_verify_policy_t. Start with NewVerifyPolicy().
+type VerifyPolicy struct {
+	Model          uint32
+	TailMode       uint32
+	LLRScaleQ16    uint32
+	Sigma2Q20      uint32
+	EsN0Q20        uint32
+	FaBits         uint32
+	OddsBits       uint32
+	Looks          uint32
+	RequiredChecks uint32
+	CalibrationID  uint32
+	LogH0H1Q16     int32
+}
+
+// NewVerifyPolicy initializes a VerifyPolicy matching bobcat_verify_policy_init defaults.
+func NewVerifyPolicy() VerifyPolicy {
+	var raw C.bobcat_verify_policy_t
+	_ = C.bobcat_verify_policy_init(&raw, C.sizeof_bobcat_verify_policy_t)
+	return VerifyPolicy{
+		Model:          uint32(raw.model),
+		TailMode:       uint32(raw.tail_mode),
+		LLRScaleQ16:    uint32(raw.llr_scale_q16),
+		Sigma2Q20:      uint32(raw.sigma2_q20),
+		EsN0Q20:        uint32(raw.es_n0_q20),
+		FaBits:         uint32(raw.fa_bits),
+		OddsBits:       uint32(raw.odds_bits),
+		Looks:          uint32(raw.looks),
+		RequiredChecks: uint32(raw.required_checks),
+		CalibrationID:  uint32(raw.calibration_id),
+		LogH0H1Q16:     int32(raw.log_h0_h1_q16),
+	}
+}
+
+func (p VerifyPolicy) toC() C.bobcat_verify_policy_t {
+	var raw C.bobcat_verify_policy_t
+	raw.struct_bytes = C.uint32_t(C.sizeof_bobcat_verify_policy_t)
+	raw.abi_version = C.BOBCAT_ABI_VERSION
+	raw.model = C.uint32_t(p.Model)
+	raw.tail_mode = C.uint32_t(p.TailMode)
+	raw.llr_scale_q16 = C.uint32_t(p.LLRScaleQ16)
+	raw.sigma2_q20 = C.uint32_t(p.Sigma2Q20)
+	raw.es_n0_q20 = C.uint32_t(p.EsN0Q20)
+	raw.fa_bits = C.uint32_t(p.FaBits)
+	raw.odds_bits = C.uint32_t(p.OddsBits)
+	raw.looks = C.uint32_t(p.Looks)
+	raw.required_checks = C.uint32_t(p.RequiredChecks)
+	raw.calibration_id = C.uint32_t(p.CalibrationID)
+	raw.log_h0_h1_q16 = C.int32_t(p.LogH0H1Q16)
+	return raw
+}
+
+// Rx bundles a VerifyPolicy, soft channel data LLRs, and optional reference LLRs.
+type Rx struct {
+	Policy    VerifyPolicy
+	Data      LLR
+	Reference LLR
+}
+
+// Evidence mirrors bobcat_evidence_t for standalone posterior verification.
+type Evidence struct {
+	Flags       uint32
+	OmittedHi   int64
+	ReferenceLo int64
+}
+
+func (e Evidence) toC() C.bobcat_evidence_t {
+	var raw C.bobcat_evidence_t
+	raw.struct_bytes = C.uint32_t(C.sizeof_bobcat_evidence_t)
+	raw.abi_version = C.BOBCAT_ABI_VERSION
+	raw.flags = C.uint32_t(e.Flags)
+	raw.omitted_hi = C.int64_t(e.OmittedHi)
+	raw.reference_lo = C.int64_t(e.ReferenceLo)
+	return raw
+}
+
+// Candidate mirrors bobcat_candidate_t (one canonical distinct candidate per entry).
+type Candidate struct {
+	LogMassLo    int64
+	LogMassHi    int64
+	Index        uint32
+	Checked      uint32
+	Failed       uint32
+	ResidualRank uint32
+}
+
+func (c Candidate) toC() C.bobcat_candidate_t {
+	var raw C.bobcat_candidate_t
+	raw.log_mass_lo = C.int64_t(c.LogMassLo)
+	raw.log_mass_hi = C.int64_t(c.LogMassHi)
+	raw.index = C.uint32_t(c.Index)
+	raw.checked = C.uint32_t(c.Checked)
+	raw.failed = C.uint32_t(c.Failed)
+	raw.residual_rank = C.uint32_t(c.ResidualRank)
+	return raw
+}
+
+// VerifyResult mirrors bobcat_verify_result_t.
+type VerifyResult struct {
+	LogPostRatio   int64
+	Accepted       bool
+	CandidateCount uint32
+	PfaBoundLog2   int32
+	Flags          uint32
+	Winner         uint32
+	ResidualRank   uint32
+}
+
+func verifyResultFromC(raw C.bobcat_verify_result_t) VerifyResult {
+	return VerifyResult{
+		LogPostRatio:   int64(raw.log_post_ratio),
+		Accepted:       raw.accepted != 0,
+		CandidateCount: uint32(raw.candidate_count),
+		PfaBoundLog2:   int32(raw.pfa_bound_log2),
+		Flags:          uint32(raw.flags),
+		Winner:         uint32(raw.winner),
+		ResidualRank:   uint32(raw.residual_rank),
+	}
+}
+
+// Result mirrors bobcat_result_t.
+type Result struct {
+	Verify       VerifyResult
+	BestMetric   int64
+	SecondMetric int64
+	Kind         ResultKind
+	Corrected    uint32
+	Iterations   uint32
+	Trials       uint32
+}
+
+func resultFromC(raw C.bobcat_result_t) Result {
+	return Result{
+		Verify:       verifyResultFromC(raw.verify),
+		BestMetric:   int64(raw.best_metric),
+		SecondMetric: int64(raw.second_metric),
+		Kind:         ResultKind(raw.kind),
+		Corrected:    uint32(raw.corrected),
+		Iterations:   uint32(raw.iterations),
+		Trials:       uint32(raw.trials),
+	}
+}
+
+// contextState is the single private pointer-backed owner of an initialized
+// bobcat_context_t. Readers take RLock() across the entire cgo call while Close()
+// takes Lock(), guaranteeing concurrent safety with zero TOCTOU UAF even if
+// callers copy a Context struct by value.
+type contextState struct {
+	mu     sync.RWMutex
+	raw    *C.bobcat_context_t
+	closed bool
+}
+
+func (st *contextState) close() {
+	if st == nil {
+		return
+	}
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	defer runtime.KeepAlive(st)
+	if st.closed {
+		return
+	}
+	st.closed = true
+	if st.raw != nil {
+		C.free(unsafe.Pointer(st.raw))
+		st.raw = nil
+	}
+	runtime.SetFinalizer(st, nil)
+}
+
+func (st *contextState) ensureOpenRLocked() error {
+	if st.closed || st.raw == nil {
+		return ErrBadState
+	}
+	return nil
+}
+
+// Context holds an immutable initialized BOBCAT_1.0 dispatch context.
+// A single *Context may be shared safely across concurrent goroutines (each using
+// its own *Workspace), and Close() synchronizes with in-flight calls via RWMutex.
+type Context struct {
+	state *contextState
+}
+
+// NewContext initializes a Context for the requested ISA selector and flags.
+func NewContext(requested ISA, flags uint32) (*Context, error) {
+	mem := C.bobcat_go_alloc_aligned(C.bobcat_workspace_alignment(), C.sizeof_bobcat_context_t)
+	if mem == nil {
+		return nil, ErrInternal
+	}
+	raw := (*C.bobcat_context_t)(mem)
+	if err := checkStatus(C.bobcat_context_init(
+		raw, C.sizeof_bobcat_context_t, C.bobcat_isa_t(requested), C.uint32_t(flags),
+	)); err != nil {
+		C.free(mem)
+		return nil, err
+	}
+	st := &contextState{raw: raw}
+	runtime.SetFinalizer(st, (*contextState).close)
+	return &Context{state: st}, nil
+}
+
+// Close releases the native context storage. Safe to call multiple times or concurrently.
+func (c *Context) Close() {
+	if c == nil || c.state == nil {
+		return
+	}
+	c.state.close()
+}
+
+// ActiveISA returns the resolved runtime ISA for this context (0 if closed/nil).
+func (c *Context) ActiveISA() ISA {
+	if c == nil || c.state == nil {
+		return 0
+	}
+	st := c.state
+	st.mu.RLock()
+	defer st.mu.RUnlock()
+	defer runtime.KeepAlive(st)
+	if st.closed || st.raw == nil {
+		return 0
+	}
+	return ISA(st.raw.active_isa)
+}
+
+// RequestedISA returns the requested ISA selector for this context (0 if closed/nil).
+func (c *Context) RequestedISA() ISA {
+	if c == nil || c.state == nil {
+		return 0
+	}
+	st := c.state
+	st.mu.RLock()
+	defer st.mu.RUnlock()
+	defer runtime.KeepAlive(st)
+	if st.closed || st.raw == nil {
+		return 0
+	}
+	return ISA(st.raw.requested_isa)
+}
+
+// Flags returns the context option flags (0 if closed/nil).
+func (c *Context) Flags() uint32 {
+	if c == nil || c.state == nil {
+		return 0
+	}
+	st := c.state
+	st.mu.RLock()
+	defer st.mu.RUnlock()
+	defer runtime.KeepAlive(st)
+	if st.closed || st.raw == nil {
+		return 0
+	}
+	return uint32(st.raw.flags)
+}
+
+// workspaceState is the single private pointer-backed owner of a reusable
+// 64-byte-aligned scratch arena plus C staging arrays for zero-Go-alloc batch/verify calls.
+type workspaceState struct {
+	mu      sync.Mutex
+	ptr     unsafe.Pointer
+	bytes   C.size_t
+	cands   *C.bobcat_candidate_t
+	reps    *C.bobcat_result_t
+	repsCap int
+	closed  bool
+}
+
+func (st *workspaceState) close() {
+	if st == nil {
+		return
+	}
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	defer runtime.KeepAlive(st)
+	if st.closed {
+		return
+	}
+	st.closed = true
+	if st.cands != nil {
+		C.free(unsafe.Pointer(st.cands))
+		st.cands = nil
+	}
+	if st.reps != nil {
+		C.free(unsafe.Pointer(st.reps))
+		st.reps = nil
+		st.repsCap = 0
+	}
+	if st.ptr != nil {
+		C.free(st.ptr)
+		st.ptr = nil
+	}
+	st.bytes = 0
+	runtime.SetFinalizer(st, nil)
+}
+
+func (st *workspaceState) ensureOpenLocked() error {
+	if st.closed || st.ptr == nil {
+		return ErrBadState
+	}
+	return nil
+}
+
+func (st *workspaceState) ensureCandsLocked() (*C.bobcat_candidate_t, error) {
+	if st.cands != nil {
+		return st.cands, nil
+	}
+	mem := C.bobcat_go_alloc_aligned(C.bobcat_workspace_alignment(), C.BOBCAT_MAX_CANDIDATES*C.sizeof_bobcat_candidate_t)
+	if mem == nil {
+		return nil, ErrInternal
+	}
+	st.cands = (*C.bobcat_candidate_t)(mem)
+	return st.cands, nil
+}
+
+func (st *workspaceState) ensureRepsLocked(count int) (*C.bobcat_result_t, error) {
+	if st.reps != nil && st.repsCap >= count {
+		return st.reps, nil
+	}
+	mem := C.bobcat_go_alloc_aligned(C.bobcat_workspace_alignment(), C.size_t(count)*C.sizeof_bobcat_result_t)
+	if mem == nil {
+		return nil, ErrInternal
+	}
+	if st.reps != nil {
+		C.free(unsafe.Pointer(st.reps))
+	}
+	st.reps = (*C.bobcat_result_t)(mem)
+	st.repsCap = count
+	return st.reps, nil
+}
+
+// Workspace owns a reusable 64-byte-aligned scratch buffer for zero-allocation
+// hot-path encoding, decoding, and verification. Use distinct Workspaces for
+// concurrent calls; accidental value copies share one synchronized owner.
+type Workspace struct {
+	state *workspaceState
+}
+
+// NewWorkspace allocates a 64-byte-aligned scratch workspace of capacity bytes.
+func NewWorkspace(bytes int) (*Workspace, error) {
+	if bytes < 0 {
+		return nil, ErrInvalidArg
+	}
+	align := C.bobcat_workspace_alignment()
+	allocBytes := C.size_t(bytes)
+	if allocBytes < align {
+		allocBytes = align
+	}
+	ptr := C.bobcat_go_alloc_aligned(align, allocBytes)
+	if ptr == nil {
+		return nil, ErrInternal
+	}
+	st := &workspaceState{ptr: ptr, bytes: C.size_t(bytes)}
+	runtime.SetFinalizer(st, (*workspaceState).close)
+	return &Workspace{state: st}, nil
+}
+
+// Close releases the native aligned workspace. Safe to call repeatedly or concurrently.
+func (w *Workspace) Close() {
+	if w == nil || w.state == nil {
+		return
+	}
+	w.state.close()
+}
+
+// Len returns the usable capacity of the workspace in bytes (0 if closed/nil).
+func (w *Workspace) Len() int {
+	if w == nil || w.state == nil {
+		return 0
+	}
+	st := w.state
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	defer runtime.KeepAlive(st)
+	if st.closed || st.ptr == nil {
+		return 0
+	}
+	return int(st.bytes)
+}
+
+// Ensure grows the 64-byte-aligned workspace to at least minBytes if needed.
+// No allocation occurs when the workspace already holds at least minBytes.
+func (w *Workspace) Ensure(minBytes int) error {
+	if w == nil || w.state == nil {
+		return ErrBadState
+	}
+	if minBytes < 0 {
+		return ErrInvalidArg
+	}
+	st := w.state
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	defer runtime.KeepAlive(st)
+	if err := st.ensureOpenLocked(); err != nil {
+		return err
+	}
+	if C.size_t(minBytes) <= st.bytes {
+		return nil
+	}
+	align := C.bobcat_workspace_alignment()
+	allocBytes := C.size_t(minBytes)
+	if allocBytes < align {
+		allocBytes = align
+	}
+	ptr := C.bobcat_go_alloc_aligned(align, allocBytes)
+	if ptr == nil {
+		return ErrInternal
+	}
+	C.free(st.ptr)
+	st.ptr = ptr
+	st.bytes = C.size_t(minBytes)
+	return nil
+}
+
+// QuantizeInt8 converts signed Q12 channel observations into 8-bit Q3 LLRs.
+func (c *Context) QuantizeInt8(policy VerifyPolicy, samplesQ12 []int16, dst []int8) error {
+	if c == nil || c.state == nil {
+		return ErrBadState
+	}
+	if len(samplesQ12) == 0 || len(samplesQ12) > MaxObservations {
+		return ErrInvalidArg
+	}
+	if len(dst) < len(samplesQ12) {
+		return ErrBufferTooSmall
+	}
+	cst := c.state
+	cst.mu.RLock()
+	defer cst.mu.RUnlock()
+	defer runtime.KeepAlive(cst)
+	if err := cst.ensureOpenRLocked(); err != nil {
+		return err
+	}
+	inPtr, inBytes := int16SliceRaw(samplesQ12)
+	outPtr, outBytes := int8SliceRaw(dst)
+	err := checkStatus(C.bobcat_go_quantize(cst.raw, policy.toC(), inPtr, inBytes, 8, outPtr, outBytes))
+	runtime.KeepAlive(samplesQ12)
+	runtime.KeepAlive(dst)
+	runtime.KeepAlive(cst)
+	return err
+}
+
+// QuantizeInt16 converts signed Q12 channel observations into 16-bit Q8 LLRs.
+func (c *Context) QuantizeInt16(policy VerifyPolicy, samplesQ12 []int16, dst []int16) error {
+	if c == nil || c.state == nil {
+		return ErrBadState
+	}
+	if len(samplesQ12) == 0 || len(samplesQ12) > MaxObservations {
+		return ErrInvalidArg
+	}
+	if len(dst) < len(samplesQ12) {
+		return ErrBufferTooSmall
+	}
+	cst := c.state
+	cst.mu.RLock()
+	defer cst.mu.RUnlock()
+	defer runtime.KeepAlive(cst)
+	if err := cst.ensureOpenRLocked(); err != nil {
+		return err
+	}
+	inPtr, inBytes := int16SliceRaw(samplesQ12)
+	outPtr, outBytes := int16SliceRaw(dst)
+	err := checkStatus(C.bobcat_go_quantize(cst.raw, policy.toC(), inPtr, inBytes, 16, outPtr, outBytes))
+	runtime.KeepAlive(samplesQ12)
+	runtime.KeepAlive(dst)
+	runtime.KeepAlive(cst)
+	return err
+}
+
+// VerifyWorkspaceBytes returns the workspace size in bytes required for bobcat_verify.
+func VerifyWorkspaceBytes(candidateCount int) (int, error) {
+	if candidateCount < 0 {
+		return 0, ErrInvalidArg
+	}
+	res := C.bobcat_go_verify_workspace_bytes(C.size_t(candidateCount))
+	if err := checkStatus(res.status); err != nil {
+		return 0, err
+	}
+	return checkedSizeToInt(res.bytes)
+}
+
+// Verify evaluates calibrated posterior acceptance over distinct candidates.
+// A nil error indicates a completed evaluation; inspect result.Accepted before use.
+func (c *Context) Verify(
+	policy VerifyPolicy,
+	evidence Evidence,
+	candidates []Candidate,
+	ws *Workspace,
+) (VerifyResult, error) {
+	if c == nil || c.state == nil || ws == nil || ws.state == nil {
+		return VerifyResult{}, ErrBadState
+	}
+	if len(candidates) == 0 || len(candidates) > MaxCandidates {
+		return VerifyResult{}, ErrInvalidArg
+	}
+	cst := c.state
+	cst.mu.RLock()
+	defer cst.mu.RUnlock()
+	defer runtime.KeepAlive(cst)
+	if err := cst.ensureOpenRLocked(); err != nil {
+		return VerifyResult{}, err
+	}
+	wst := ws.state
+	wst.mu.Lock()
+	defer wst.mu.Unlock()
+	defer runtime.KeepAlive(wst)
+	if err := wst.ensureOpenLocked(); err != nil {
+		return VerifyResult{}, err
+	}
+
+	cListPtr, err := wst.ensureCandsLocked()
+	if err != nil {
+		return VerifyResult{}, err
+	}
+	cListSlice := unsafe.Slice(cListPtr, MaxCandidates)
+	for i := range candidates {
+		cListSlice[i] = candidates[i].toC()
+	}
+	res := C.bobcat_go_verify(
+		cst.raw, policy.toC(), evidence.toC(), cListPtr, C.size_t(len(candidates)),
+		wst.ptr, wst.bytes,
+	)
+	runtime.KeepAlive(cst)
+	runtime.KeepAlive(wst)
+	if err := checkStatus(res.status); err != nil {
+		return VerifyResult{}, err
+	}
+	return verifyResultFromC(res.result), nil
+}

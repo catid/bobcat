@@ -1,0 +1,208 @@
+package bobcat
+
+import (
+	"testing"
+	"unsafe"
+)
+
+func TestAlignedStorageAndZeroAllocHotPath(t *testing.T) {
+	ctx, err := NewContext(ISAAuto, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ctx.Close()
+
+	if uintptr(unsafe.Pointer(ctx.state.raw))%64 != 0 {
+		t.Fatalf("context raw pointer not 64-byte aligned: %p", ctx.state.raw)
+	}
+
+	ws, err := NewWorkspace(4096)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ws.Close()
+	if uintptr(ws.state.ptr)%64 != 0 {
+		t.Fatalf("workspace pointer not 64-byte aligned: %p", ws.state.ptr)
+	}
+
+	if err := ws.Ensure(131072); err != nil {
+		t.Fatal(err)
+	}
+	if ws.Len() != 131072 || uintptr(ws.state.ptr)%64 != 0 {
+		t.Fatalf("resized workspace not 64-byte aligned: len=%d ptr=%p", ws.Len(), ws.state.ptr)
+	}
+
+	// Ensure(smaller) must be a zero-alloc no-op
+	oldPtr := ws.state.ptr
+	if allocs := testing.AllocsPerRun(20, func() {
+		if err := ws.Ensure(65536); err != nil {
+			panic(err)
+		}
+	}); allocs != 0 {
+		t.Fatalf("expected 0 allocs on Workspace.Ensure no-op, got %v", allocs)
+	}
+	if ws.state.ptr != oldPtr {
+		t.Fatalf("Workspace.Ensure reallocated unnecessarily")
+	}
+
+	pol := NewVerifyPolicy()
+	pol.OddsBits = 8
+
+	// 1. M17 Turyn Golay soft decode: 0 Go allocations/run
+	gp := GolayShortParams{Profile: ShortM17, Algorithm: ShortML}
+	gWS, err := GolayShortWorkspaceBytes(gp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ws.Ensure(gWS); err != nil {
+		t.Fatal(err)
+	}
+	gMsg := []byte{0xA5, 0xC0}
+	gCW := make([]byte, 3)
+	if err := ctx.GolayShortEncode(gp, gMsg, ws, gCW); err != nil {
+		t.Fatal(err)
+	}
+	gLLR := make([]int16, 24)
+	for i := 0; i < 24; i++ {
+		if ((gCW[i>>3] >> uint(7-(i&7))) & 1) == 0 {
+			gLLR[i] = 1800
+		} else {
+			gLLR[i] = -1800
+		}
+	}
+	gRef := make([]int16, 64)
+	for i := range gRef {
+		gRef[i] = 1800
+	}
+	gOut := make([]byte, 2)
+	gRx := Rx{Policy: pol, Data: LLRInt16(gLLR), Reference: LLRInt16(gRef)}
+	if allocs := testing.AllocsPerRun(50, func() {
+		if _, err := ctx.GolayShortDecodeSoft(gp, gRx, ws, gOut); err != nil {
+			panic(err)
+		}
+	}); allocs != 0 {
+		t.Fatalf("expected 0 Go allocs/run for GolayShortDecodeSoft, got %v", allocs)
+	}
+
+	// 2. RS(26,9) hard decode: 0 Go allocations/run
+	rsP := Rs1bParams{N: 26, K: 9, Polynomial: 0x11D, FCR: 0, Prim: 1, Basis: BasisPoly}
+	rsWS, err := Rs1bWorkspaceBytes(rsP, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ws.Ensure(rsWS); err != nil {
+		t.Fatal(err)
+	}
+	rsMsg := []byte{1, 2, 3, 4, 5, 6, 7, 8, 9}
+	rsCW := make([]byte, 26)
+	if err := ctx.Rs1bEncode(rsP, 1, rsMsg, ws, rsCW); err != nil {
+		t.Fatal(err)
+	}
+	rsOut := make([]byte, 26)
+	rsReps := make([]Result, 1)
+	// Warm up one call so lazy C staging buffer inside Workspace is initialized before steady-state measurement.
+	if err := ctx.Rs1bDecode(rsP, 1, rsCW, nil, ws, rsOut, rsReps); err != nil {
+		t.Fatal(err)
+	}
+	if allocs := testing.AllocsPerRun(50, func() {
+		if err := ctx.Rs1bDecode(rsP, 1, rsCW, nil, ws, rsOut, rsReps); err != nil {
+			panic(err)
+		}
+	}); allocs != 0 {
+		t.Fatalf("expected 0 Go allocs/run for Rs1bDecode, got %v", allocs)
+	}
+
+	// 3. eBCH(128,64) OSD-2 decode: 0 Go allocations/run
+	op := OsdParams{Profile: OsdEBCH128, Order: 2, N: 128, K: 64}
+	oWS, err := OsdWorkspaceBytes(op)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ws.Ensure(oWS); err != nil {
+		t.Fatal(err)
+	}
+	oMsg := []byte{0x01, 0x23, 0x45, 0x67, 0x89, 0xAB, 0xCD, 0xEF}
+	oCW := make([]byte, 16)
+	if err := ctx.OsdEncode(op, oMsg, ws, oCW); err != nil {
+		t.Fatal(err)
+	}
+	oLLR := make([]int16, 128)
+	for i := 0; i < 128; i++ {
+		if ((oCW[i>>3] >> uint(7-(i&7))) & 1) == 0 {
+			oLLR[i] = 2560
+		} else {
+			oLLR[i] = -2560
+		}
+	}
+	oOut := make([]byte, 8)
+	oRx := Rx{Policy: pol, Data: LLRInt16(oLLR)}
+	if allocs := testing.AllocsPerRun(20, func() {
+		if _, err := ctx.OsdDecode(op, oRx, ws, oOut); err != nil {
+			panic(err)
+		}
+	}); allocs != 0 {
+		t.Fatalf("expected 0 Go allocs/run for OsdDecode, got %v", allocs)
+	}
+
+	// 4. K=9 Tail-Biting WAVA decode: 0 Go allocations/run
+	wp := ViterbiWavaParams{
+		Constraint:  9,
+		DataBits:    64,
+		G0:          0x1AF,
+		G1:          0x11D,
+		Termination: TailBiting,
+		Puncture:    1,
+		Period:      1,
+		List:        1,
+		Profile:     TrellisRaw,
+	}
+	wWS, err := ViterbiWavaWorkspaceBytes(wp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ws.Ensure(wWS); err != nil {
+		t.Fatal(err)
+	}
+	wMsg := []byte{0xDE, 0xAD, 0xBE, 0xEF, 0xCA, 0xFE, 0xBA, 0xBE}
+	wCoded := make([]byte, 16)
+	if err := ctx.ViterbiWavaEncode(wp, wMsg, ws, wCoded); err != nil {
+		t.Fatal(err)
+	}
+	wLLR := make([]int16, 128)
+	for i := 0; i < 128; i++ {
+		if ((wCoded[i>>3] >> uint(7-(i&7))) & 1) == 0 {
+			wLLR[i] = 2400
+		} else {
+			wLLR[i] = -2400
+		}
+	}
+	wOut := make([]byte, 8)
+	wRx := Rx{Policy: pol, Data: LLRInt16(wLLR)}
+	if allocs := testing.AllocsPerRun(20, func() {
+		if _, err := ctx.ViterbiWavaDecode(wp, wRx, ws, wOut); err != nil {
+			panic(err)
+		}
+	}); allocs != 0 {
+		t.Fatalf("expected 0 Go allocs/run for ViterbiWavaDecode, got %v", allocs)
+	}
+
+	// 5. Standalone Verify: 0 Go allocations/run
+	vPol := NewVerifyPolicy()
+	vPol.OddsBits = 19
+	vPol.Looks = 1
+	vEv := Evidence{Flags: VerifyFlagComplete, OmittedHi: LogZero, ReferenceLo: 1310720}
+	vCands := []Candidate{
+		{LogMassLo: 0, LogMassHi: 0, Index: 0, Checked: CheckReencode},
+		{LogMassLo: -1310720, LogMassHi: -1310720, Index: 1, Checked: CheckReencode},
+	}
+	if _, err := ctx.Verify(vPol, vEv, vCands, ws); err != nil {
+		t.Fatal(err)
+	}
+	if allocs := testing.AllocsPerRun(50, func() {
+		if _, err := ctx.Verify(vPol, vEv, vCands, ws); err != nil {
+			panic(err)
+		}
+	}); allocs != 0 {
+		t.Fatalf("expected 0 Go allocs/run for Verify, got %v", allocs)
+	}
+}
