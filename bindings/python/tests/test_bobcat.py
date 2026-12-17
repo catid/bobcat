@@ -356,13 +356,37 @@ def test_zero_tracemalloc_steady_state_hot_paths() -> None:
         vr_out = bobcat.VerifyResult()
         ws_ver = bobcat.Workspace(ctx.verify_workspace_bytes(1))
 
+        rs_b16_pol = bobcat.VerifyPolicy(
+            tail_mode=bobcat.TailMode.CELL, calibration_id=_CAL_ID_SIGN, odds_bits=8, looks=16
+        )
+        rs_b64_pol = bobcat.VerifyPolicy(odds_bits=8, looks=64)
         rs = bobcat.Rs1b.qr_v1h(ctx, policy=rs_pol)
+        rs_er64_codec = bobcat.Rs1b(
+            ctx, n=155, k=125, polynomial=0x11D, fcr=1, prim=1,
+            soft_mode=bobcat.RsSoftMode.BIT_ERASURES, policy=rs_b64_pol
+        )
         ws_rs = rs.new_workspace(1)
         rs_msg = b"BOBCAT-QR"
         rs_cw = bytearray(rs.n)
         rs_out = bytearray(rs.n)
         rs.encode_into(rs_msg, ws_rs, rs_cw, 1)
         rs_llrs = _bits_to_llrs(bytes(rs_cw), rs.n * 8, mag=1600)
+
+        ws_rs64 = rs_er64_codec.new_workspace(64)
+        rs16_reps = tuple(bobcat.Result() for _ in range(16))
+        rs16_msg = b"BOBCAT-QR" * 16
+        rs16_cw = bytearray(rs.n * 16)
+        rs16_out = bytearray(rs.n * 16)
+        rs.encode_into(rs16_msg, ws_rs64, rs16_cw, 16)
+        rs16_llrs = _bits_to_llrs(bytes(rs16_cw), rs.n * 16 * 8, mag=3200)
+
+        rs64_msg = (b"A" * 125) * 64
+        rs64_cw = bytearray(155 * 64)
+        rs64_out = bytearray(155 * 64)
+        rs64_er = bytearray(b"\x80" + b"\x00" * 154) * 64
+        rs64_reps = tuple(bobcat.Result() for _ in range(64))
+        rs_er64_codec.encode_into(rs64_msg, ws_rs64, rs64_cw, 64)
+        rs64_llrs = _bits_to_llrs(bytes(rs64_cw), 155 * 64 * 8, mag=5632)
 
         qr = bobcat.QrHeader(ctx, bobcat.QrProfile.FORMAT, copies=2, policy=pol)
         ws_qr = qr.new_workspace()
@@ -469,6 +493,9 @@ def test_zero_tracemalloc_steady_state_hot_paths() -> None:
             rs.encode_into(rs_msg, ws_rs, rs_cw, 1)
             rs.decode_into(rs_cw, ws_rs, rs_out, rep, 1)
             rs.decode_soft_into(rs_llrs, ws_rs, rs_out, rep, 1)
+            rs_er64_codec.decode_into(rs64_cw, ws_rs64, rs64_out, rs64_reps, 64)
+            rs.decode_soft_into(rs16_llrs, ws_rs64, rs16_out, rs16_reps, 16, 16, rs_b16_pol)
+            rs_er64_codec.decode_soft_into(rs64_llrs, ws_rs64, rs64_out, rs64_reps, 64, 16, rs_b64_pol, rs64_er)
             qr.decode_soft_into(qr_llrs, ws_qr, qr_out, rep)
             gol.encode_into(gol_msg, ws_gol, gol_cw)
             gol.decode_into(gol_cw, ws_gol, gol_out, rep)
@@ -500,6 +527,9 @@ def test_zero_tracemalloc_steady_state_hot_paths() -> None:
                     rs.encode_into(rs_msg, ws_rs, rs_cw, 1)
                     rs.decode_into(rs_cw, ws_rs, rs_out, rep, 1)
                     rs.decode_soft_into(rs_llrs, ws_rs, rs_out, rep, 1)
+                    rs_er64_codec.decode_into(rs64_cw, ws_rs64, rs64_out, rs64_reps, 64)
+                    rs.decode_soft_into(rs16_llrs, ws_rs64, rs16_out, rs16_reps, 16, 16, rs_b16_pol)
+                    rs_er64_codec.decode_soft_into(rs64_llrs, ws_rs64, rs64_out, rs64_reps, 64, 16, rs_b64_pol, rs64_er)
                     qr.decode_soft_into(qr_llrs, ws_qr, qr_out, rep)
                     gol.encode_into(gol_msg, ws_gol, gol_cw)
                     gol.decode_into(gol_cw, ws_gol, gol_out, rep)
@@ -527,7 +557,7 @@ def test_zero_tracemalloc_steady_state_hot_paths() -> None:
                 assert cur == 0 and peak == 0, f"Hot path allocated Python memory: cur={cur} B, peak={peak} B"
 
             for ba in (
-                rs_cw, rs_out, qr_out, gol_cw, gol_out, wav_cw, wav_out, osd_cw, osd_out,
+                rs_cw, rs_out, rs16_cw, rs16_out, rs64_cw, rs64_out, qr_out, gol_cw, gol_out, wav_cw, wav_out, osd_cw, osd_out,
                 ldpc_cw, ldpc_out, ctrl_cw, rnd_out, rv0_tx, vara_out, vara_ack, adsb_out, ble_chips, ble_out, rfid_out
             ):
                 orig = len(ba)
@@ -539,6 +569,7 @@ def test_zero_tracemalloc_steady_state_hot_paths() -> None:
             ws_vara.close()
             ws_ver.close()
             ws_rs.close()
+            ws_rs64.close()
             ws_qr.close()
             ws_gol.close()
             ws_wav.close()

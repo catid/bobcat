@@ -1639,7 +1639,9 @@ static PyObject *py_decode_hard_fast(PyObject *Py_UNUSED(self), PyObject *const 
     }
 
     NativeResultObj *single_rep = NULL;
+    bobcat_result_t stack_reps[64];
     bobcat_result_t *batch_reps = NULL;
+    bobcat_result_t *heap_reps = NULL;
     if (kind == 2u || words == 1u) {
         if (!PyObject_TypeCheck(args[10], &NativeResultType)) {
             PyErr_SetString(PyExc_TypeError, "report must be a Result instance");
@@ -1661,8 +1663,13 @@ static PyObject *py_decode_hard_fast(PyObject *Py_UNUSED(self), PyObject *const 
         if (words > BOBCAT_MAX_WORDS) {
             return raise_bobcat_status(BOBCAT_ERR_INVALID_ARG, "words exceeds BOBCAT_MAX_WORDS");
         }
-        batch_reps = (bobcat_result_t *)malloc(words * sizeof(bobcat_result_t));
-        if (batch_reps == NULL) return PyErr_NoMemory();
+        if (words <= 64u) {
+            batch_reps = stack_reps;
+        } else {
+            heap_reps = (bobcat_result_t *)malloc(words * sizeof(bobcat_result_t));
+            if (heap_reps == NULL) return PyErr_NoMemory();
+            batch_reps = heap_reps;
+        }
         for (size_t i = 0u; i < words; ++i) {
             batch_reps[i] = ((NativeResultObj *)items[i])->r;
         }
@@ -1670,7 +1677,7 @@ static PyObject *py_decode_hard_fast(PyObject *Py_UNUSED(self), PyObject *const 
 
     Py_buffer rx_buf;
     if (acquire_byte_buf(args[4], 0, exp_rx, 1, "received", &rx_buf) < 0) {
-        free(batch_reps);
+        free(heap_reps);
         return NULL;
     }
     Py_buffer er_buf;
@@ -1678,7 +1685,7 @@ static PyObject *py_decode_hard_fast(PyObject *Py_UNUSED(self), PyObject *const 
     if (args[6] != Py_None) {
         if (acquire_byte_buf(args[6], 0, exp_rx, 1, "erased", &er_buf) < 0) {
             PyBuffer_Release(&rx_buf);
-            free(batch_reps);
+            free(heap_reps);
             return NULL;
         }
         has_er = 1;
@@ -1687,7 +1694,7 @@ static PyObject *py_decode_hard_fast(PyObject *Py_UNUSED(self), PyObject *const 
     if (acquire_ws_arg(args[7], &wsh) < 0) {
         if (has_er) PyBuffer_Release(&er_buf);
         PyBuffer_Release(&rx_buf);
-        free(batch_reps);
+        free(heap_reps);
         return NULL;
     }
     Py_buffer out_buf;
@@ -1695,7 +1702,7 @@ static PyObject *py_decode_hard_fast(PyObject *Py_UNUSED(self), PyObject *const 
         release_ws_arg(&wsh);
         if (has_er) PyBuffer_Release(&er_buf);
         PyBuffer_Release(&rx_buf);
-        free(batch_reps);
+        free(heap_reps);
         return NULL;
     }
 
@@ -1745,7 +1752,7 @@ static PyObject *py_decode_hard_fast(PyObject *Py_UNUSED(self), PyObject *const 
                 ((NativeResultObj *)items[i])->r = batch_reps[i];
             }
         }
-        free(batch_reps);
+        free(heap_reps);
     }
 
     PyBuffer_Release(&out_buf);
@@ -1885,7 +1892,9 @@ static PyObject *py_decode_soft_fast(PyObject *Py_UNUSED(self), PyObject *const 
     }
 
     NativeResultObj *single_rep = NULL;
+    bobcat_result_t stack_reps[64];
     bobcat_result_t *batch_reps = NULL;
+    bobcat_result_t *heap_reps = NULL;
     if (kind != 1u || words == 1u) {
         if (!PyObject_TypeCheck(args[14], &NativeResultType)) {
             if (has_aux) PyBuffer_Release(&aux_buf);
@@ -1911,10 +1920,15 @@ static PyObject *py_decode_soft_fast(PyObject *Py_UNUSED(self), PyObject *const 
             if (has_aux) PyBuffer_Release(&aux_buf);
             return raise_bobcat_status(BOBCAT_ERR_INVALID_ARG, "words exceeds BOBCAT_MAX_WORDS");
         }
-        batch_reps = (bobcat_result_t *)malloc(words * sizeof(bobcat_result_t));
-        if (batch_reps == NULL) {
-            if (has_aux) PyBuffer_Release(&aux_buf);
-            return PyErr_NoMemory();
+        if (words <= 64u) {
+            batch_reps = stack_reps;
+        } else {
+            heap_reps = (bobcat_result_t *)malloc(words * sizeof(bobcat_result_t));
+            if (heap_reps == NULL) {
+                if (has_aux) PyBuffer_Release(&aux_buf);
+                return PyErr_NoMemory();
+            }
+            batch_reps = heap_reps;
         }
         for (size_t i = 0u; i < words; ++i) {
             batch_reps[i] = ((NativeResultObj *)items[i])->r;
@@ -1925,7 +1939,7 @@ static PyObject *py_decode_soft_fast(PyObject *Py_UNUSED(self), PyObject *const 
     bobcat_llr_t llr_data;
     if (acquire_llr_buf(args[5], llr_w, exp_llr, exp_llr > 0u ? 1 : 0, "llrs", &llr_buf, &llr_data) < 0) {
         if (has_aux) PyBuffer_Release(&aux_buf);
-        free(batch_reps);
+        free(heap_reps);
         return NULL;
     }
 
@@ -1936,7 +1950,7 @@ static PyObject *py_decode_soft_fast(PyObject *Py_UNUSED(self), PyObject *const 
         if (acquire_llr_buf(args[8], ref_w, 0u, 0, "reference_llrs", &ref_buf, &llr_ref) < 0) {
             PyBuffer_Release(&llr_buf);
             if (has_aux) PyBuffer_Release(&aux_buf);
-            free(batch_reps);
+            free(heap_reps);
             return NULL;
         }
         has_ref = 1;
@@ -1947,7 +1961,7 @@ static PyObject *py_decode_soft_fast(PyObject *Py_UNUSED(self), PyObject *const 
         if (has_ref) PyBuffer_Release(&ref_buf);
         PyBuffer_Release(&llr_buf);
         if (has_aux) PyBuffer_Release(&aux_buf);
-        free(batch_reps);
+        free(heap_reps);
         return NULL;
     }
 
@@ -1957,15 +1971,49 @@ static PyObject *py_decode_soft_fast(PyObject *Py_UNUSED(self), PyObject *const 
         if (has_ref) PyBuffer_Release(&ref_buf);
         PyBuffer_Release(&llr_buf);
         if (has_aux) PyBuffer_Release(&aux_buf);
-        free(batch_reps);
+        free(heap_reps);
         return NULL;
     }
 
     bobcat_verify_policy_t pol = pol_obj->pol;
     bobcat_rx_t rx;
-    rx.policy = &pol;
-    rx.data = llr_data;
-    rx.reference = llr_ref;
+    bobcat_rx_t stack_rxs[64];
+    bobcat_rx_t *heap_rxs = NULL;
+    const bobcat_rx_t *rx_ptr = &rx;
+    if (kind == 1u && words > 1u) {
+        bobcat_rx_t *rx_arr = NULL;
+        if (words <= 64u) {
+            rx_arr = stack_rxs;
+        } else {
+            heap_rxs = (bobcat_rx_t *)malloc(words * sizeof(bobcat_rx_t));
+            if (heap_rxs == NULL) {
+                PyBuffer_Release(&out_buf);
+                release_ws_arg(&wsh);
+                if (has_ref) PyBuffer_Release(&ref_buf);
+                PyBuffer_Release(&llr_buf);
+                if (has_aux) PyBuffer_Release(&aux_buf);
+                free(heap_reps);
+                return PyErr_NoMemory();
+            }
+            rx_arr = heap_rxs;
+        }
+        const size_t cw_bits = (size_t)p.rs1b.n * 8u;
+        const size_t elem_bytes = (llr_data.width == 8u) ? 1u : 2u;
+        const uint8_t *base_llr = (const uint8_t *)llr_data.data;
+        for (size_t w = 0u; w < words; ++w) {
+            rx_arr[w].policy = &pol;
+            rx_arr[w].data.data = base_llr + w * cw_bits * elem_bytes;
+            rx_arr[w].data.count = cw_bits;
+            rx_arr[w].data.width = llr_data.width;
+            rx_arr[w].data.reserved = 0u;
+            rx_arr[w].reference = llr_ref;
+        }
+        rx_ptr = rx_arr;
+    } else {
+        rx.policy = &pol;
+        rx.data = llr_data;
+        rx.reference = llr_ref;
+    }
 
     bobcat_rw_t rw_out = { out_buf.buf, (size_t)out_buf.len };
     bobcat_result_t *rep_ptr = (single_rep != NULL) ? &single_rep->r : batch_reps;
@@ -1994,7 +2042,7 @@ static PyObject *py_decode_soft_fast(PyObject *Py_UNUSED(self), PyObject *const 
             switch (kind) {
                 case 1u: {
                     bobcat_ro_t ro_er = has_aux ? (bobcat_ro_t){ aux_buf.buf, (size_t)aux_buf.len } : (bobcat_ro_t){ NULL, 0u };
-                    st = g_fn.rs1b_decode_soft(ctx_obj->ctx, &p.rs1b, &rx, words, ro_er, rw_ws, rw_out, rep_ptr, words);
+                    st = g_fn.rs1b_decode_soft(ctx_obj->ctx, &p.rs1b, rx_ptr, words, ro_er, rw_ws, rw_out, rep_ptr, words);
                     break;
                 }
                 case 2u:
@@ -2048,8 +2096,9 @@ static PyObject *py_decode_soft_fast(PyObject *Py_UNUSED(self), PyObject *const 
                 ((NativeResultObj *)items[i])->r = batch_reps[i];
             }
         }
-        free(batch_reps);
+        free(heap_reps);
     }
+    free(heap_rxs);
 
     PyBuffer_Release(&out_buf);
     release_ws_arg(&wsh);

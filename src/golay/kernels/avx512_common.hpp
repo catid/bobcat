@@ -447,6 +447,151 @@ static inline __m512i pocsag32_xor_lanes_fast(__m512i v, __m512i shuf_lo3) noexc
     return v;
 }
 
+template <uint32_t G>
+__attribute__((noinline)) static void pocsag32_transpose_grp_noinline(
+    const uint16_t *p14, uint16_t *b2) noexcept {
+    constexpr uint32_t B = G * 8u;
+    #define BOBCAT_PRE_VEC_LOCAL(U) \
+        pocsag32_xor_lanes_fast<kPoc32PreXor[(U)]>( \
+            _mm512_load_si512(reinterpret_cast<const __m512i *>(p14 + (static_cast<uint32_t>(kPoc32PreQ[(U)]) << 5u))), \
+            _mm512_load_si512(reinterpret_cast<const __m512i *>(kPoc32Xor.shuf8[kPoc32PreXor[(U)] & 7u])))
+    const __m512i r0 = BOBCAT_PRE_VEC_LOCAL(B + 0u);
+    const __m512i r1 = BOBCAT_PRE_VEC_LOCAL(B + 1u);
+    const __m512i r2 = BOBCAT_PRE_VEC_LOCAL(B + 2u);
+    const __m512i r3 = BOBCAT_PRE_VEC_LOCAL(B + 3u);
+    const __m512i t0 = _mm512_unpacklo_epi16(r0, r1);
+    const __m512i t1 = _mm512_unpackhi_epi16(r0, r1);
+    const __m512i t2 = _mm512_unpacklo_epi16(r2, r3);
+    const __m512i t3 = _mm512_unpackhi_epi16(r2, r3);
+    const __m512i s0 = _mm512_unpacklo_epi32(t0, t2);
+    const __m512i s1 = _mm512_unpackhi_epi32(t0, t2);
+    const __m512i s2 = _mm512_unpacklo_epi32(t1, t3);
+    const __m512i s3 = _mm512_unpackhi_epi32(t1, t3);
+
+    const __m512i r4 = BOBCAT_PRE_VEC_LOCAL(B + 4u);
+    const __m512i r5 = BOBCAT_PRE_VEC_LOCAL(B + 5u);
+    const __m512i r6 = BOBCAT_PRE_VEC_LOCAL(B + 6u);
+    const __m512i r7 = BOBCAT_PRE_VEC_LOCAL(B + 7u);
+    const __m512i t4 = _mm512_unpacklo_epi16(r4, r5);
+    const __m512i t5 = _mm512_unpackhi_epi16(r4, r5);
+    const __m512i t6 = _mm512_unpacklo_epi16(r6, r7);
+    const __m512i t7 = _mm512_unpackhi_epi16(r6, r7);
+    const __m512i s4 = _mm512_unpacklo_epi32(t4, t6);
+    const __m512i s5 = _mm512_unpackhi_epi32(t4, t6);
+    const __m512i s6 = _mm512_unpacklo_epi32(t5, t7);
+    const __m512i s7 = _mm512_unpackhi_epi32(t5, t7);
+
+    _mm512_store_si512(reinterpret_cast<__m512i *>(b2 + ((B + 0u) << 5u)), _mm512_unpacklo_epi64(s0, s4));
+    _mm512_store_si512(reinterpret_cast<__m512i *>(b2 + ((B + 1u) << 5u)), _mm512_unpackhi_epi64(s0, s4));
+    _mm512_store_si512(reinterpret_cast<__m512i *>(b2 + ((B + 2u) << 5u)), _mm512_unpacklo_epi64(s1, s5));
+    _mm512_store_si512(reinterpret_cast<__m512i *>(b2 + ((B + 3u) << 5u)), _mm512_unpackhi_epi64(s1, s5));
+    _mm512_store_si512(reinterpret_cast<__m512i *>(b2 + ((B + 4u) << 5u)), _mm512_unpacklo_epi64(s2, s6));
+    _mm512_store_si512(reinterpret_cast<__m512i *>(b2 + ((B + 5u) << 5u)), _mm512_unpackhi_epi64(s2, s6));
+    _mm512_store_si512(reinterpret_cast<__m512i *>(b2 + ((B + 6u) << 5u)), _mm512_unpacklo_epi64(s3, s7));
+    _mm512_store_si512(reinterpret_cast<__m512i *>(b2 + ((B + 7u) << 5u)), _mm512_unpackhi_epi64(s3, s7));
+    #undef BOBCAT_PRE_VEC_LOCAL
+}
+
+template <uint32_t K0, uint32_t P_G0, uint32_t P_G1, uint32_t P_G2, uint32_t P_G3>
+__attribute__((noinline)) static void pocsag32_bridge_slice_noinline(
+    const uint16_t *b2, uint16_t *p16, uint32_t *sm,
+    const uint16_t *c0_arr, const uint16_t *c1_arr) noexcept {
+    constexpr uint32_t K1 = 7u - K0;
+    const __m512i shuf2 = _mm512_load_si512(reinterpret_cast<const __m512i *>(kPoc32Xor.shuf8[2]));
+    const __m512i vc00 = _mm512_set1_epi16(static_cast<int16_t>(c0_arr[14] + c0_arr[15]));
+    const __m512i vc10 = _mm512_set1_epi16(static_cast<int16_t>(c1_arr[14] + c0_arr[15]));
+    const __m512i vc01 = _mm512_set1_epi16(static_cast<int16_t>(c0_arr[14] + c1_arr[15]));
+    const __m512i vc11 = _mm512_set1_epi16(static_cast<int16_t>(c1_arr[14] + c1_arr[15]));
+    const __m512i add0_lo = _mm512_mask_mov_epi16(vc00, 0x66999966u, vc10);
+    const __m512i add1_lo = _mm512_mask_mov_epi16(vc11, 0x66999966u, vc01);
+    const __m512i add0_hi = _mm512_mask_mov_epi16(vc00, 0x99666699u, vc10);
+    const __m512i add1_hi = _mm512_mask_mov_epi16(vc11, 0x99666699u, vc01);
+
+    #define BOBCAT_BRIDGE_DIRECT_LOCAL(P0_VAL, G0_BIT, KM01, KM23, G1_BIT, RM01, RM23) \
+        do { \
+            constexpr uint32_t P0 = (P0_VAL); \
+            constexpr uint32_t P1 = P0 ^ 5u; \
+            constexpr bool INV0 = (((0x3333CCCCu >> P0) & 1u) != 0u); \
+            constexpr bool INV1 = (((0x3333CCCCu >> P1) & 1u) != 0u); \
+            const __m512i y0 = pocsag32_finish_post<(G0_BIT), kPoc32PostXor[P0]>((KM01), (KM23)); \
+            const __m512i y1 = pocsag32_finish_post<(G1_BIT), kPoc32PostXor[P1]>((RM01), (RM23)); \
+            const __m512i v0_0 = _mm512_add_epi16(y0, INV0 ? add0_hi : add0_lo); \
+            const __m512i v1_0 = _mm512_add_epi16(pocsag32_xor_lanes_fast<18u>(y1, shuf2), INV0 ? add1_hi : add1_lo); \
+            const __m512i v0_1 = _mm512_add_epi16(y1, INV1 ? add0_hi : add0_lo); \
+            const __m512i v1_1 = _mm512_add_epi16(pocsag32_xor_lanes_fast<18u>(y0, shuf2), INV1 ? add1_hi : add1_lo); \
+            sm[15u * 32u + P0] = static_cast<uint32_t>(_mm512_cmpgt_epu16_mask(v0_0, v1_0)); \
+            sm[15u * 32u + P1] = static_cast<uint32_t>(_mm512_cmpgt_epu16_mask(v0_1, v1_1)); \
+            _mm512_store_si512(reinterpret_cast<__m512i *>(p16 + (P0 << 5u)), _mm512_min_epu16(v0_0, v1_0)); \
+            _mm512_store_si512(reinterpret_cast<__m512i *>(p16 + (P1 << 5u)), _mm512_min_epu16(v0_1, v1_1)); \
+        } while (0)
+
+    __m512i km01_lo, km23_lo, km01_hi, km23_hi;
+    {
+        const __m512i ka0 = _mm512_load_si512(reinterpret_cast<const __m512i *>(b2 + ((0u * 8u + K0) << 5u)));
+        const __m512i ka1 = _mm512_load_si512(reinterpret_cast<const __m512i *>(b2 + ((1u * 8u + K0) << 5u)));
+        const __m512i ka2 = _mm512_load_si512(reinterpret_cast<const __m512i *>(b2 + ((2u * 8u + K0) << 5u)));
+        const __m512i ka3 = _mm512_load_si512(reinterpret_cast<const __m512i *>(b2 + ((3u * 8u + K0) << 5u)));
+        km01_lo = _mm512_shuffle_i32x4(ka0, ka1, 0x44);
+        km23_lo = _mm512_shuffle_i32x4(ka2, ka3, 0x44);
+        km01_hi = _mm512_shuffle_i32x4(ka0, ka1, 0xEE);
+        km23_hi = _mm512_shuffle_i32x4(ka2, ka3, 0xEE);
+    }
+    __m512i rm01_hi, rm23_hi, rm01_lo, rm23_lo;
+    {
+        const __m512i ra0 = _mm512_load_si512(reinterpret_cast<const __m512i *>(b2 + ((0u * 8u + K1) << 5u)));
+        const __m512i ra1 = _mm512_load_si512(reinterpret_cast<const __m512i *>(b2 + ((1u * 8u + K1) << 5u)));
+        const __m512i ra2 = _mm512_load_si512(reinterpret_cast<const __m512i *>(b2 + ((2u * 8u + K1) << 5u)));
+        const __m512i ra3 = _mm512_load_si512(reinterpret_cast<const __m512i *>(b2 + ((3u * 8u + K1) << 5u)));
+        rm01_hi = _mm512_shuffle_i32x4(ra0, ra1, 0xEE);
+        rm23_hi = _mm512_shuffle_i32x4(ra2, ra3, 0xEE);
+        rm01_lo = _mm512_shuffle_i32x4(ra0, ra1, 0x44);
+        rm23_lo = _mm512_shuffle_i32x4(ra2, ra3, 0x44);
+    }
+    BOBCAT_BRIDGE_DIRECT_LOCAL(P_G0, 0u, km01_lo, km23_lo, 1u, rm01_hi, rm23_hi);
+    BOBCAT_BRIDGE_DIRECT_LOCAL(P_G1, 1u, km01_lo, km23_lo, 0u, rm01_hi, rm23_hi);
+    BOBCAT_BRIDGE_DIRECT_LOCAL(P_G2, 0u, km01_hi, km23_hi, 1u, rm01_lo, rm23_lo);
+    BOBCAT_BRIDGE_DIRECT_LOCAL(P_G3, 1u, km01_hi, km23_hi, 0u, rm01_lo, rm23_lo);
+    #undef BOBCAT_BRIDGE_DIRECT_LOCAL
+}
+
+template <bool NeedSecond>
+static inline __attribute__((always_inline)) void pocsag32_fuse_11_12_13(
+    uint32_t u0, __m512i mn_lo, __m512i mn_hi2,
+    uint16_t *u16_base, uint16_t *p14, uint32_t *sm,
+    int16_t s_c0_11, int16_t s_c1_11,
+    __m512i shuf7, __m512i shuf4,
+    __m512i vc00, __m512i vc11, __m512i vc10, __m512i vc01,
+    __m512i vc0_13, __m512i vc1_13) noexcept {
+    const uint32_t u1 = u0 ^ 18u;
+    if constexpr (NeedSecond) {
+        uint16_t *p12 = u16_base + kPoc32U16Off[12];
+        _mm512_store_si512(reinterpret_cast<__m512i *>(p12 + (u0 << 5u)),
+            _mm512_add_epi16(mn_lo, _mm512_set1_epi16(s_c0_11)));
+        _mm512_store_si512(reinterpret_cast<__m512i *>(p12 + (u1 << 5u)),
+            _mm512_add_epi16(mn_hi2, _mm512_set1_epi16(s_c1_11)));
+    }
+    const __m512i a0 = _mm512_add_epi16(mn_lo, vc00);
+    const __m512i e0 = _mm512_add_epi16(_mm512_shuffle_epi8(mn_hi2, shuf7), vc11);
+    const __m512i a1 = _mm512_add_epi16(mn_hi2, vc10);
+    const __m512i e1 = _mm512_add_epi16(_mm512_shuffle_epi8(mn_lo, shuf7), vc01);
+    sm[12u * 32u + u0] = static_cast<uint32_t>(_mm512_cmpgt_epu16_mask(a0, e0));
+    sm[12u * 32u + u1] = static_cast<uint32_t>(_mm512_cmpgt_epu16_mask(a1, e1));
+    const __m512i m0 = _mm512_min_epu16(a0, e0);
+    const __m512i m1 = _mm512_min_epu16(a1, e1);
+    if constexpr (NeedSecond) {
+        _mm512_store_si512(reinterpret_cast<__m512i *>(u16_base + kPoc32U16Off[13] + (u0 << 5u)), m0);
+        _mm512_store_si512(reinterpret_cast<__m512i *>(u16_base + kPoc32U16Off[13] + (u1 << 5u)), m1);
+    }
+    const __m512i x0 = _mm512_add_epi16(m0, vc0_13);
+    const __m512i y0 = _mm512_add_epi16(pocsag32_xor_lanes_fast<28u>(m1, shuf4), vc1_13);
+    const __m512i x1 = _mm512_add_epi16(m1, vc0_13);
+    const __m512i y1 = _mm512_add_epi16(pocsag32_xor_lanes_fast<28u>(m0, shuf4), vc1_13);
+    sm[13u * 32u + u0] = static_cast<uint32_t>(_mm512_cmpgt_epu16_mask(x0, y0));
+    sm[13u * 32u + u1] = static_cast<uint32_t>(_mm512_cmpgt_epu16_mask(x1, y1));
+    _mm512_store_si512(reinterpret_cast<__m512i *>(p14 + (u0 << 5u)), _mm512_min_epu16(x0, y0));
+    _mm512_store_si512(reinterpret_cast<__m512i *>(p14 + (u1 << 5u)), _mm512_min_epu16(x1, y1));
+}
+
 template <bool NeedSecond>
 [[maybe_unused]] static inline __attribute__((always_inline)) bool pocsag32_acs_avx512_fast(
     const uint8_t *order,
@@ -595,48 +740,16 @@ template <bool NeedSecond>
     {
         const uint16_t *p10 = cut_ptr(10u, b0);
         uint16_t *p14 = cut_ptr(14u, b1);
-        const __m512i shuf5 = _mm512_load_si512(reinterpret_cast<const __m512i *>(kPoc32Xor.shuf8[5]));
-        const __m512i shuf7 = _mm512_load_si512(reinterpret_cast<const __m512i *>(kPoc32Xor.shuf8[7]));
-        const __m512i shuf4 = _mm512_load_si512(reinterpret_cast<const __m512i *>(kPoc32Xor.shuf8[4]));
-        const __m512i vc0_10 = _mm512_set1_epi16(static_cast<int16_t>(c0_arr[10]));
-        const __m512i vc1_10 = _mm512_set1_epi16(static_cast<int16_t>(c1_arr[10]));
-        const __m512i vc00_11_12 = _mm512_set1_epi16(static_cast<int16_t>(c0_arr[11] + c0_arr[12]));
-        const __m512i vc11_11_12 = _mm512_set1_epi16(static_cast<int16_t>(c1_arr[11] + c1_arr[12]));
-        const __m512i vc10_11_12 = _mm512_set1_epi16(static_cast<int16_t>(c1_arr[11] + c0_arr[12]));
-        const __m512i vc01_11_12 = _mm512_set1_epi16(static_cast<int16_t>(c0_arr[11] + c1_arr[12]));
-        const __m512i vc0_13 = _mm512_set1_epi16(static_cast<int16_t>(c0_arr[13]));
-        const __m512i vc1_13 = _mm512_set1_epi16(static_cast<int16_t>(c1_arr[13]));
-
-        auto fuse_11_12_13 = [&](uint32_t u0, __m512i mn_lo, __m512i mn_hi2) noexcept {
-            const uint32_t u1 = u0 ^ 18u;
-            if constexpr (NeedSecond) {
-                uint16_t *p12 = u16_base + kPoc32U16Off[12];
-                _mm512_store_si512(reinterpret_cast<__m512i *>(p12 + (u0 << 5u)),
-                    _mm512_add_epi16(mn_lo, _mm512_set1_epi16(static_cast<int16_t>(c0_arr[11]))));
-                _mm512_store_si512(reinterpret_cast<__m512i *>(p12 + (u1 << 5u)),
-                    _mm512_add_epi16(mn_hi2, _mm512_set1_epi16(static_cast<int16_t>(c1_arr[11]))));
-            }
-            const __m512i a0 = _mm512_add_epi16(mn_lo, vc00_11_12);
-            const __m512i e0 = _mm512_add_epi16(_mm512_shuffle_epi8(mn_hi2, shuf7), vc11_11_12);
-            const __m512i a1 = _mm512_add_epi16(mn_hi2, vc10_11_12);
-            const __m512i e1 = _mm512_add_epi16(_mm512_shuffle_epi8(mn_lo, shuf7), vc01_11_12);
-            sm[12u * 32u + u0] = static_cast<uint32_t>(_mm512_cmpgt_epu16_mask(a0, e0));
-            sm[12u * 32u + u1] = static_cast<uint32_t>(_mm512_cmpgt_epu16_mask(a1, e1));
-            const __m512i m0 = _mm512_min_epu16(a0, e0);
-            const __m512i m1 = _mm512_min_epu16(a1, e1);
-            if constexpr (NeedSecond) {
-                _mm512_store_si512(reinterpret_cast<__m512i *>(u16_base + kPoc32U16Off[13] + (u0 << 5u)), m0);
-                _mm512_store_si512(reinterpret_cast<__m512i *>(u16_base + kPoc32U16Off[13] + (u1 << 5u)), m1);
-            }
-            const __m512i x0 = _mm512_add_epi16(m0, vc0_13);
-            const __m512i y0 = _mm512_add_epi16(pocsag32_xor_lanes_fast<28u>(m1, shuf4), vc1_13);
-            const __m512i x1 = _mm512_add_epi16(m1, vc0_13);
-            const __m512i y1 = _mm512_add_epi16(pocsag32_xor_lanes_fast<28u>(m0, shuf4), vc1_13);
-            sm[13u * 32u + u0] = static_cast<uint32_t>(_mm512_cmpgt_epu16_mask(x0, y0));
-            sm[13u * 32u + u1] = static_cast<uint32_t>(_mm512_cmpgt_epu16_mask(x1, y1));
-            _mm512_store_si512(reinterpret_cast<__m512i *>(p14 + (u0 << 5u)), _mm512_min_epu16(x0, y0));
-            _mm512_store_si512(reinterpret_cast<__m512i *>(p14 + (u1 << 5u)), _mm512_min_epu16(x1, y1));
-        };
+        const int16_t s_c0_10 = static_cast<int16_t>(c0_arr[10]);
+        const int16_t s_c1_10 = static_cast<int16_t>(c1_arr[10]);
+        const int16_t s_c0_11 = static_cast<int16_t>(c0_arr[11]);
+        const int16_t s_c1_11 = static_cast<int16_t>(c1_arr[11]);
+        const int16_t s_c00_11_12 = static_cast<int16_t>(c0_arr[11] + c0_arr[12]);
+        const int16_t s_c11_11_12 = static_cast<int16_t>(c1_arr[11] + c1_arr[12]);
+        const int16_t s_c10_11_12 = static_cast<int16_t>(c1_arr[11] + c0_arr[12]);
+        const int16_t s_c01_11_12 = static_cast<int16_t>(c0_arr[11] + c1_arr[12]);
+        const int16_t s_c0_13 = static_cast<int16_t>(c0_arr[13]);
+        const int16_t s_c1_13 = static_cast<int16_t>(c1_arr[13]);
 
         #if defined(__clang__)
         #pragma clang loop unroll(disable)
@@ -650,152 +763,64 @@ template <bool NeedSecond>
             const uint32_t w15 = w ^ 15u;
             __m512i mn_w, mn_w13, mn_w2, mn_w15;
             {
-                const __m512i s0 = _mm512_load_si512(reinterpret_cast<const __m512i *>(p10 + (w << 5u)));
-                const __m512i s1 = _mm512_load_si512(reinterpret_cast<const __m512i *>(p10 + (w13 << 5u)));
-                const __m512i a0 = _mm512_add_epi16(s0, vc0_10);
-                const __m512i e0 = _mm512_add_epi16(_mm512_shuffle_epi8(s1, shuf5), vc1_10);
-                const __m512i a1 = _mm512_add_epi16(s1, vc0_10);
-                const __m512i e1 = _mm512_add_epi16(_mm512_shuffle_epi8(s0, shuf5), vc1_10);
-                sm[10u * 32u + w]   = static_cast<uint32_t>(_mm512_cmpgt_epu16_mask(a0, e0));
-                sm[10u * 32u + w13] = static_cast<uint32_t>(_mm512_cmpgt_epu16_mask(a1, e1));
-                mn_w   = _mm512_min_epu16(a0, e0);
-                mn_w13 = _mm512_min_epu16(a1, e1);
+                const __m512i shuf5  = _mm512_load_si512(reinterpret_cast<const __m512i *>(kPoc32Xor.shuf8[5]));
+                const __m512i vc0_10 = _mm512_set1_epi16(s_c0_10);
+                const __m512i vc1_10 = _mm512_set1_epi16(s_c1_10);
+                {
+                    const __m512i s0 = _mm512_load_si512(reinterpret_cast<const __m512i *>(p10 + (w << 5u)));
+                    const __m512i s1 = _mm512_load_si512(reinterpret_cast<const __m512i *>(p10 + (w13 << 5u)));
+                    const __m512i a0 = _mm512_add_epi16(s0, vc0_10);
+                    const __m512i e0 = _mm512_add_epi16(_mm512_shuffle_epi8(s1, shuf5), vc1_10);
+                    const __m512i a1 = _mm512_add_epi16(s1, vc0_10);
+                    const __m512i e1 = _mm512_add_epi16(_mm512_shuffle_epi8(s0, shuf5), vc1_10);
+                    sm[10u * 32u + w]   = static_cast<uint32_t>(_mm512_cmpgt_epu16_mask(a0, e0));
+                    sm[10u * 32u + w13] = static_cast<uint32_t>(_mm512_cmpgt_epu16_mask(a1, e1));
+                    mn_w   = _mm512_min_epu16(a0, e0);
+                    mn_w13 = _mm512_min_epu16(a1, e1);
+                }
+                {
+                    const __m512i s0 = _mm512_load_si512(reinterpret_cast<const __m512i *>(p10 + (w2 << 5u)));
+                    const __m512i s1 = _mm512_load_si512(reinterpret_cast<const __m512i *>(p10 + (w15 << 5u)));
+                    const __m512i a0 = _mm512_add_epi16(s0, vc0_10);
+                    const __m512i e0 = _mm512_add_epi16(_mm512_shuffle_epi8(s1, shuf5), vc1_10);
+                    const __m512i a1 = _mm512_add_epi16(s1, vc0_10);
+                    const __m512i e1 = _mm512_add_epi16(_mm512_shuffle_epi8(s0, shuf5), vc1_10);
+                    sm[10u * 32u + w2]  = static_cast<uint32_t>(_mm512_cmpgt_epu16_mask(a0, e0));
+                    sm[10u * 32u + w15] = static_cast<uint32_t>(_mm512_cmpgt_epu16_mask(a1, e1));
+                    mn_w2  = _mm512_min_epu16(a0, e0);
+                    mn_w15 = _mm512_min_epu16(a1, e1);
+                }
             }
             {
-                const __m512i s0 = _mm512_load_si512(reinterpret_cast<const __m512i *>(p10 + (w2 << 5u)));
-                const __m512i s1 = _mm512_load_si512(reinterpret_cast<const __m512i *>(p10 + (w15 << 5u)));
-                const __m512i a0 = _mm512_add_epi16(s0, vc0_10);
-                const __m512i e0 = _mm512_add_epi16(_mm512_shuffle_epi8(s1, shuf5), vc1_10);
-                const __m512i a1 = _mm512_add_epi16(s1, vc0_10);
-                const __m512i e1 = _mm512_add_epi16(_mm512_shuffle_epi8(s0, shuf5), vc1_10);
-                sm[10u * 32u + w2]  = static_cast<uint32_t>(_mm512_cmpgt_epu16_mask(a0, e0));
-                sm[10u * 32u + w15] = static_cast<uint32_t>(_mm512_cmpgt_epu16_mask(a1, e1));
-                mn_w2  = _mm512_min_epu16(a0, e0);
-                mn_w15 = _mm512_min_epu16(a1, e1);
+                const __m512i shuf7  = _mm512_load_si512(reinterpret_cast<const __m512i *>(kPoc32Xor.shuf8[7]));
+                const __m512i shuf4  = _mm512_load_si512(reinterpret_cast<const __m512i *>(kPoc32Xor.shuf8[4]));
+                const __m512i vc00   = _mm512_set1_epi16(s_c00_11_12);
+                const __m512i vc11   = _mm512_set1_epi16(s_c11_11_12);
+                const __m512i vc10   = _mm512_set1_epi16(s_c10_11_12);
+                const __m512i vc01   = _mm512_set1_epi16(s_c01_11_12);
+                const __m512i vc0_13 = _mm512_set1_epi16(s_c0_13);
+                const __m512i vc1_13 = _mm512_set1_epi16(s_c1_13);
+                pocsag32_fuse_11_12_13<NeedSecond>(w,   mn_w,   mn_w2,  u16_base, p14, sm, s_c0_11, s_c1_11, shuf7, shuf4, vc00, vc11, vc10, vc01, vc0_13, vc1_13);
+                pocsag32_fuse_11_12_13<NeedSecond>(w2,  mn_w2,  mn_w,   u16_base, p14, sm, s_c0_11, s_c1_11, shuf7, shuf4, vc00, vc11, vc10, vc01, vc0_13, vc1_13);
+                pocsag32_fuse_11_12_13<NeedSecond>(w13, mn_w13, mn_w15, u16_base, p14, sm, s_c0_11, s_c1_11, shuf7, shuf4, vc00, vc11, vc10, vc01, vc0_13, vc1_13);
+                pocsag32_fuse_11_12_13<NeedSecond>(w15, mn_w15, mn_w13, u16_base, p14, sm, s_c0_11, s_c1_11, shuf7, shuf4, vc00, vc11, vc10, vc01, vc0_13, vc1_13);
             }
-            fuse_11_12_13(w,   mn_w,   mn_w2);
-            fuse_11_12_13(w2,  mn_w2,  mn_w);
-            fuse_11_12_13(w13, mn_w13, mn_w15);
-            fuse_11_12_13(w15, mn_w15, mn_w13);
         }
     }
 
     // Steps 14+15 fused via single 32x32 Schur-complement transpose (0 VPERMWs, 0 table loads, 0 spills!)
     {
         const uint16_t *p14 = cut_ptr(14u, b1);
-        #define BOBCAT_PRE_VEC(U) \
-            pocsag32_xor_lanes_fast<kPoc32PreXor[(U)]>( \
-                _mm512_load_si512(reinterpret_cast<const __m512i *>(p14 + (static_cast<uint32_t>(kPoc32PreQ[(U)]) << 5u))), \
-                _mm512_load_si512(reinterpret_cast<const __m512i *>(kPoc32Xor.shuf8[kPoc32PreXor[(U)] & 7u])))
-        #define BOBCAT_TRANSPOSE_GRP(G) \
-            do { \
-                constexpr uint32_t B = (G) * 8u; \
-                const __m512i r0 = BOBCAT_PRE_VEC(B + 0u); \
-                const __m512i r1 = BOBCAT_PRE_VEC(B + 1u); \
-                const __m512i r2 = BOBCAT_PRE_VEC(B + 2u); \
-                const __m512i r3 = BOBCAT_PRE_VEC(B + 3u); \
-                const __m512i r4 = BOBCAT_PRE_VEC(B + 4u); \
-                const __m512i r5 = BOBCAT_PRE_VEC(B + 5u); \
-                const __m512i r6 = BOBCAT_PRE_VEC(B + 6u); \
-                const __m512i r7 = BOBCAT_PRE_VEC(B + 7u); \
-                const __m512i t0 = _mm512_unpacklo_epi16(r0, r1); \
-                const __m512i t1 = _mm512_unpackhi_epi16(r0, r1); \
-                const __m512i t2 = _mm512_unpacklo_epi16(r2, r3); \
-                const __m512i t3 = _mm512_unpackhi_epi16(r2, r3); \
-                const __m512i t4 = _mm512_unpacklo_epi16(r4, r5); \
-                const __m512i t5 = _mm512_unpackhi_epi16(r4, r5); \
-                const __m512i t6 = _mm512_unpacklo_epi16(r6, r7); \
-                const __m512i t7 = _mm512_unpackhi_epi16(r6, r7); \
-                const __m512i s0 = _mm512_unpacklo_epi32(t0, t2); \
-                const __m512i s1 = _mm512_unpackhi_epi32(t0, t2); \
-                const __m512i s2 = _mm512_unpacklo_epi32(t1, t3); \
-                const __m512i s3 = _mm512_unpackhi_epi32(t1, t3); \
-                const __m512i s4 = _mm512_unpacklo_epi32(t4, t6); \
-                const __m512i s5 = _mm512_unpackhi_epi32(t4, t6); \
-                const __m512i s6 = _mm512_unpacklo_epi32(t5, t7); \
-                const __m512i s7 = _mm512_unpackhi_epi32(t5, t7); \
-                _mm512_store_si512(reinterpret_cast<__m512i *>(b2 + ((B + 0u) << 5u)), _mm512_unpacklo_epi64(s0, s4)); \
-                _mm512_store_si512(reinterpret_cast<__m512i *>(b2 + ((B + 1u) << 5u)), _mm512_unpackhi_epi64(s0, s4)); \
-                _mm512_store_si512(reinterpret_cast<__m512i *>(b2 + ((B + 2u) << 5u)), _mm512_unpacklo_epi64(s1, s5)); \
-                _mm512_store_si512(reinterpret_cast<__m512i *>(b2 + ((B + 3u) << 5u)), _mm512_unpackhi_epi64(s1, s5)); \
-                _mm512_store_si512(reinterpret_cast<__m512i *>(b2 + ((B + 4u) << 5u)), _mm512_unpacklo_epi64(s2, s6)); \
-                _mm512_store_si512(reinterpret_cast<__m512i *>(b2 + ((B + 5u) << 5u)), _mm512_unpackhi_epi64(s2, s6)); \
-                _mm512_store_si512(reinterpret_cast<__m512i *>(b2 + ((B + 6u) << 5u)), _mm512_unpacklo_epi64(s3, s7)); \
-                _mm512_store_si512(reinterpret_cast<__m512i *>(b2 + ((B + 7u) << 5u)), _mm512_unpackhi_epi64(s3, s7)); \
-            } while (0)
-
-        BOBCAT_TRANSPOSE_GRP(0u);
-        BOBCAT_TRANSPOSE_GRP(1u);
-        BOBCAT_TRANSPOSE_GRP(2u);
-        BOBCAT_TRANSPOSE_GRP(3u);
-        #undef BOBCAT_TRANSPOSE_GRP
-        #undef BOBCAT_PRE_VEC
+        pocsag32_transpose_grp_noinline<0u>(p14, b2);
+        pocsag32_transpose_grp_noinline<1u>(p14, b2);
+        pocsag32_transpose_grp_noinline<2u>(p14, b2);
+        pocsag32_transpose_grp_noinline<3u>(p14, b2);
 
         uint16_t *p16 = cut_ptr(16u, b1);
-        const __m512i shuf2 = _mm512_load_si512(reinterpret_cast<const __m512i *>(kPoc32Xor.shuf8[2]));
-        const __m512i vc00 = _mm512_set1_epi16(static_cast<int16_t>(c0_arr[14] + c0_arr[15]));
-        const __m512i vc10 = _mm512_set1_epi16(static_cast<int16_t>(c1_arr[14] + c0_arr[15]));
-        const __m512i vc01 = _mm512_set1_epi16(static_cast<int16_t>(c0_arr[14] + c1_arr[15]));
-        const __m512i vc11 = _mm512_set1_epi16(static_cast<int16_t>(c1_arr[14] + c1_arr[15]));
-        const __m512i add0_lo = _mm512_mask_mov_epi16(vc00, 0x66999966u, vc10);
-        const __m512i add1_lo = _mm512_mask_mov_epi16(vc11, 0x66999966u, vc01);
-        const __m512i add0_hi = _mm512_mask_mov_epi16(vc00, 0x99666699u, vc10);
-        const __m512i add1_hi = _mm512_mask_mov_epi16(vc11, 0x99666699u, vc01);
-
-        #define BOBCAT_BRIDGE_DIRECT(P0_VAL, G0_BIT, KM01, KM23, G1_BIT, RM01, RM23) \
-            do { \
-                constexpr uint32_t P0 = (P0_VAL); \
-                constexpr uint32_t P1 = P0 ^ 5u; \
-                constexpr bool INV0 = (((0x3333CCCCu >> P0) & 1u) != 0u); \
-                constexpr bool INV1 = (((0x3333CCCCu >> P1) & 1u) != 0u); \
-                const __m512i y0 = pocsag32_finish_post<(G0_BIT), kPoc32PostXor[P0]>((KM01), (KM23)); \
-                const __m512i y1 = pocsag32_finish_post<(G1_BIT), kPoc32PostXor[P1]>((RM01), (RM23)); \
-                const __m512i v0_0 = _mm512_add_epi16(y0, INV0 ? add0_hi : add0_lo); \
-                const __m512i v1_0 = _mm512_add_epi16(pocsag32_xor_lanes_fast<18u>(y1, shuf2), INV0 ? add1_hi : add1_lo); \
-                const __m512i v0_1 = _mm512_add_epi16(y1, INV1 ? add0_hi : add0_lo); \
-                const __m512i v1_1 = _mm512_add_epi16(pocsag32_xor_lanes_fast<18u>(y0, shuf2), INV1 ? add1_hi : add1_lo); \
-                sm[15u * 32u + P0] = static_cast<uint32_t>(_mm512_cmpgt_epu16_mask(v0_0, v1_0)); \
-                sm[15u * 32u + P1] = static_cast<uint32_t>(_mm512_cmpgt_epu16_mask(v0_1, v1_1)); \
-                _mm512_store_si512(reinterpret_cast<__m512i *>(p16 + (P0 << 5u)), _mm512_min_epu16(v0_0, v1_0)); \
-                _mm512_store_si512(reinterpret_cast<__m512i *>(p16 + (P1 << 5u)), _mm512_min_epu16(v0_1, v1_1)); \
-            } while (0)
-
-        #define BOBCAT_BRIDGE_SLICE(K_VAL, P_G0, P_G1, P_G2, P_G3) \
-            do { \
-                constexpr uint32_t K0 = (K_VAL); \
-                constexpr uint32_t K1 = 7u - K0; \
-                const __m512i ka0 = _mm512_load_si512(reinterpret_cast<const __m512i *>(b2 + ((0u * 8u + K0) << 5u))); \
-                const __m512i ka1 = _mm512_load_si512(reinterpret_cast<const __m512i *>(b2 + ((1u * 8u + K0) << 5u))); \
-                const __m512i ka2 = _mm512_load_si512(reinterpret_cast<const __m512i *>(b2 + ((2u * 8u + K0) << 5u))); \
-                const __m512i ka3 = _mm512_load_si512(reinterpret_cast<const __m512i *>(b2 + ((3u * 8u + K0) << 5u))); \
-                const __m512i ra0 = _mm512_load_si512(reinterpret_cast<const __m512i *>(b2 + ((0u * 8u + K1) << 5u))); \
-                const __m512i ra1 = _mm512_load_si512(reinterpret_cast<const __m512i *>(b2 + ((1u * 8u + K1) << 5u))); \
-                const __m512i ra2 = _mm512_load_si512(reinterpret_cast<const __m512i *>(b2 + ((2u * 8u + K1) << 5u))); \
-                const __m512i ra3 = _mm512_load_si512(reinterpret_cast<const __m512i *>(b2 + ((3u * 8u + K1) << 5u))); \
-                { \
-                    const __m512i km01_lo = _mm512_shuffle_i32x4(ka0, ka1, 0x44); \
-                    const __m512i km23_lo = _mm512_shuffle_i32x4(ka2, ka3, 0x44); \
-                    const __m512i rm01_hi = _mm512_shuffle_i32x4(ra0, ra1, 0xEE); \
-                    const __m512i rm23_hi = _mm512_shuffle_i32x4(ra2, ra3, 0xEE); \
-                    BOBCAT_BRIDGE_DIRECT((P_G0), 0u, km01_lo, km23_lo, 1u, rm01_hi, rm23_hi); \
-                    BOBCAT_BRIDGE_DIRECT((P_G1), 1u, km01_lo, km23_lo, 0u, rm01_hi, rm23_hi); \
-                } \
-                { \
-                    const __m512i km01_hi = _mm512_shuffle_i32x4(ka0, ka1, 0xEE); \
-                    const __m512i km23_hi = _mm512_shuffle_i32x4(ka2, ka3, 0xEE); \
-                    const __m512i rm01_lo = _mm512_shuffle_i32x4(ra0, ra1, 0x44); \
-                    const __m512i rm23_lo = _mm512_shuffle_i32x4(ra2, ra3, 0x44); \
-                    BOBCAT_BRIDGE_DIRECT((P_G2), 0u, km01_hi, km23_hi, 1u, rm01_lo, rm23_lo); \
-                    BOBCAT_BRIDGE_DIRECT((P_G3), 1u, km01_hi, km23_hi, 0u, rm01_lo, rm23_lo); \
-                } \
-            } while (0)
-
-        BOBCAT_BRIDGE_SLICE(0u,  0u, 12u, 26u, 22u);
-        BOBCAT_BRIDGE_SLICE(1u,  1u, 13u, 27u, 23u);
-        BOBCAT_BRIDGE_SLICE(2u, 24u, 20u,  2u, 14u);
-        BOBCAT_BRIDGE_SLICE(3u, 25u, 21u,  3u, 15u);
-        #undef BOBCAT_BRIDGE_SLICE
-        #undef BOBCAT_BRIDGE_DIRECT
+        pocsag32_bridge_slice_noinline<0u,  0u, 12u, 26u, 22u>(b2, p16, sm, c0_arr, c1_arr);
+        pocsag32_bridge_slice_noinline<1u,  1u, 13u, 27u, 23u>(b2, p16, sm, c0_arr, c1_arr);
+        pocsag32_bridge_slice_noinline<2u, 24u, 20u,  2u, 14u>(b2, p16, sm, c0_arr, c1_arr);
+        pocsag32_bridge_slice_noinline<3u, 25u, 21u,  3u, 15u>(b2, p16, sm, c0_arr, c1_arr);
     }
 
     // Steps 16+17 fused on 4-vector cosets {w, w^14, w^19, w^29} (cut 16 -> cut 18, -4 KiB L1D traffic!)

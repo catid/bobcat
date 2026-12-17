@@ -253,7 +253,17 @@ class Context:
 class Rs1b:
     """S=1B GF(2^8) Reed-Solomon hard, erasure, and soft GMD/glare codec."""
 
-    __slots__ = ("_ctx", "_n", "_k", "_params_c", "_params_bytes", "_default_policy")
+    __slots__ = (
+        "_ctx",
+        "_n",
+        "_k",
+        "_wk_bytes",
+        "_wn_bytes",
+        "_wn_bits",
+        "_params_c",
+        "_params_bytes",
+        "_default_policy",
+    )
 
     def __init__(
         self,
@@ -283,6 +293,9 @@ class Rs1b:
         self._ctx = ctx
         self._n = int(raw.n)
         self._k = int(raw.k)
+        self._wk_bytes = tuple(w * self._k for w in range(65))
+        self._wn_bytes = tuple(w * self._n for w in range(65))
+        self._wn_bits = tuple(w * self._n * 8 for w in range(65))
         self._params_c = raw
         self._params_bytes = ctypes.string_at(ctypes.addressof(raw), ctypes.sizeof(raw))
         self._default_policy = policy if policy is not None else VerifyPolicy()
@@ -313,6 +326,8 @@ class Rs1b:
         return Workspace(self.workspace_bytes(words))
 
     def encode_into(self, messages: BufferLike, workspace: BufferLike, codewords_out: BufferLike, words: int = 1) -> None:
+        kb = self._wk_bytes[words] if 0 <= words <= 64 else words * self._k
+        nb = self._wn_bytes[words] if 0 <= words <= 64 else words * self._n
         _ext.encode_fast(
             1,
             self._ctx._native,
@@ -320,10 +335,10 @@ class Rs1b:
             None,
             words,
             messages,
-            words * self._k,
+            kb,
             workspace,
             codewords_out,
-            words * self._n,
+            nb,
         )
 
     def encode(self, messages: BufferLike, workspace: Optional[BufferLike] = None, words: int = 1) -> bytes:
@@ -344,17 +359,18 @@ class Rs1b:
         words: int = 1,
         erased: Optional[BufferLike] = None,
     ) -> None:
+        nb = self._wn_bytes[words] if 0 <= words <= 64 else words * self._n
         _ext.decode_hard_fast(
             1,
             self._ctx._native,
             self._params_bytes,
             words,
             received,
-            words * self._n,
+            nb,
             erased,
             workspace,
             corrected_out,
-            words * self._n,
+            nb,
             report,
             1,
         )
@@ -368,6 +384,7 @@ class Rs1b:
         words: int = 1,
         erased: Optional[BufferLike] = None,
     ) -> int:
+        nb = self._wn_bytes[words] if 0 <= words <= 64 else words * self._n
         return (
             _ext.decode_hard_fast(
                 1,
@@ -375,11 +392,11 @@ class Rs1b:
                 self._params_bytes,
                 words,
                 received,
-                words * self._n,
+                nb,
                 erased,
                 workspace,
                 corrected_out,
-                words * self._n,
+                nb,
                 report,
                 0,
             )
@@ -415,6 +432,8 @@ class Rs1b:
         ref_width: int = 16,
     ) -> None:
         pol = policy if policy is not None else self._default_policy
+        nbits = self._wn_bits[words] if 0 <= words <= 64 else words * self._n * 8
+        nb = self._wn_bytes[words] if 0 <= words <= 64 else words * self._n
         _ext.decode_soft_fast(
             1,
             self._ctx._native,
@@ -423,13 +442,13 @@ class Rs1b:
             pol,
             llrs,
             llr_width,
-            words * self._n * 8,
+            nbits,
             reference_llrs,
             ref_width,
             words,
             workspace,
             corrected_out,
-            words * self._n,
+            nb,
             report,
             1,
         )
@@ -448,6 +467,8 @@ class Rs1b:
         ref_width: int = 16,
     ) -> int:
         pol = policy if policy is not None else self._default_policy
+        nbits = self._wn_bits[words] if 0 <= words <= 64 else words * self._n * 8
+        nb = self._wn_bytes[words] if 0 <= words <= 64 else words * self._n
         return (
             _ext.decode_soft_fast(
                 1,
@@ -457,13 +478,13 @@ class Rs1b:
                 pol,
                 llrs,
                 llr_width,
-                words * self._n * 8,
+                nbits,
                 reference_llrs,
                 ref_width,
                 words,
                 workspace,
                 corrected_out,
-                words * self._n,
+                nb,
                 report,
                 0,
             )
