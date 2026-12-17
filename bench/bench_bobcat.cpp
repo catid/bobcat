@@ -3088,7 +3088,7 @@ int main(int argc, char **argv) {
         });
 
         qspecs.push_back({
-            "P_qr_format_2copy", "ref_qr_hard_2copy", 100, 750, 50, 30u, 5.0 / 30.0,
+            "P_qr_format_2copy", "ref_qr_hard_2copy", 100, 850, 50, 30u, 5.0 / 30.0,
             [&](SplitMix64 &rng, int32_t snr_cdb, Sha256 &in_sha, int &st_b, int &st_r) {
                 const uint8_t sym = static_cast<uint8_t>(rng.next() & 31u);
                 const uint16_t w = kQrFormatWords[sym];
@@ -3244,7 +3244,7 @@ int main(int argc, char **argv) {
         });
 
         qspecs.push_back({
-            "P_wava_k9", "ref_wava_k9_hard", 100, 700, 50, 128u, 64.0 / 128.0,
+            "P_wava_k9", "ref_wava_k9_hard", 100, 800, 50, 128u, 64.0 / 128.0,
             [&](SplitMix64 &rng, int32_t snr_cdb, Sha256 &in_sha, int &st_b, int &st_r) {
                 bobcat_viterbi_wava_params_t pk9{};
                 pk9.struct_bytes = sizeof(pk9);
@@ -3278,7 +3278,7 @@ int main(int argc, char **argv) {
         });
 
         qspecs.push_back({
-            "P_mlse_fm0", "ref_fm0_halfslice", 500, 1150, 50, 256u, 0.5,
+            "P_mlse_fm0", "ref_fm0_halfslice", 500, 1250, 50, 256u, 0.5,
             [&](SplitMix64 &rng, int32_t snr_cdb, Sha256 &in_sha, int &st_b, int &st_r) {
                 bobcat_mlse_params_t pml{};
                 pml.struct_bytes = sizeof(pml);
