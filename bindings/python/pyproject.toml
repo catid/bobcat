@@ -1,0 +1,20 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "bobcat-fec"
+version = "1.0.0"
+description = "Safe zero-allocation Python bindings for catid/bobcat (BOBCAT_1.0) short-frame soft-decision FEC"
+license = { text = "BSD-3-Clause" }
+requires-python = ">=3.9"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["bobcat*"]
+
+[tool.setuptools.package-data]
+bobcat = ["_libbobcat*.so", "_libbobcat*.dylib", "_libbobcat*.dll", "_libbobcat*.pyd"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
