@@ -62,3 +62,7 @@ foreach(_verify_test IN ITEMS
         add_test(NAME test_verify_${_verify_test} COMMAND test_verify_${_verify_test})
     endif()
 endforeach()
+
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/ldpc/tests.cmake")
+    include("${CMAKE_CURRENT_SOURCE_DIR}/src/ldpc/tests.cmake")
+endif()
