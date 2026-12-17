@@ -1,0 +1,10 @@
+[package]
+name = "bobcat-sys"
+version = "1.0.0"
+edition = "2021"
+license = "BSD-3-Clause"
+description = "Low-level C99 FFI bindings to libbobcat (BOBCAT_1.0)"
+links = "bobcat"
+build = "build.rs"
+
+[dependencies]
