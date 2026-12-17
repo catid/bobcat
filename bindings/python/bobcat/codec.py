@@ -1607,9 +1607,9 @@ class LdpcHf:
         ctx: Context,
         graph: Union[LdpcGraph, int] = LdpcGraph.FT8,
         *,
-        iterations: int = 30,
+        iterations: int = 25,
         order: int = 0,
-        fold_crc: int = 1,
+        fold_crc: int = 0,
         policy: Optional[VerifyPolicy] = None,
     ) -> None:
         if not isinstance(ctx, Context):

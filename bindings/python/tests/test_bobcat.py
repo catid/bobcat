@@ -376,6 +376,16 @@ def test_zero_tracemalloc_steady_state_hot_paths() -> None:
         osd.encode_into(osd_msg, ws_osd, osd_cw)
         osd_llrs = _bits_to_llrs(bytes(osd_cw), osd.n, mag=2560)
 
+        ldpc_pol = bobcat.VerifyPolicy(odds_bits=6, looks=2)
+        ldpc = bobcat.LdpcHf(ctx, bobcat.LdpcGraph.DATAC0, iterations=25, order=2, fold_crc=0, policy=ldpc_pol)
+        ws_ldpc = ldpc.new_workspace()
+        ldpc_msg = bytes(range(14))
+        ldpc_cw = bytearray(32)
+        ldpc_out = bytearray(14)
+        ldpc.encode_into(ldpc_msg, ws_ldpc, ldpc_cw)
+        ldpc_llrs = _bits_to_llrs(bytes(ldpc_cw), 256, mag=1600)
+        ldpc_ref = array.array("h", [1024] * 64)
+
         rep = bobcat.Result()
 
         try:
@@ -393,6 +403,8 @@ def test_zero_tracemalloc_steady_state_hot_paths() -> None:
             wav.decode_into(wav_llrs, ws_wav, wav_out, rep, 16, pol, ref_holdout, 16)
             osd.encode_into(osd_msg, ws_osd, osd_cw)
             osd.decode_soft_into(osd_llrs, ws_osd, osd_out, rep)
+            ldpc.encode_into(ldpc_msg, ws_ldpc, ldpc_cw)
+            ldpc.decode_soft_into(ldpc_llrs, ws_ldpc, ldpc_out, rep, 16, ldpc_pol, ldpc_ref, 16)
 
             gc.collect()
             for _ in range(16):
@@ -412,12 +424,14 @@ def test_zero_tracemalloc_steady_state_hot_paths() -> None:
                     wav.decode_into(wav_llrs, ws_wav, wav_out, rep, 16, pol, ref_holdout, 16)
                     osd.encode_into(osd_msg, ws_osd, osd_cw)
                     osd.decode_soft_into(osd_llrs, ws_osd, osd_out, rep)
+                    ldpc.encode_into(ldpc_msg, ws_ldpc, ldpc_cw)
+                    ldpc.decode_soft_into(ldpc_llrs, ws_ldpc, ldpc_out, rep, 16, ldpc_pol, ldpc_ref, 16)
                     cur, peak = tracemalloc.get_traced_memory()
                 finally:
                     tracemalloc.stop()
                 assert cur == 0 and peak == 0, f"Hot path allocated Python memory: cur={cur} B, peak={peak} B"
 
-            for ba in (rs_cw, rs_out, qr_out, gol_cw, gol_out, wav_cw, wav_out, osd_cw, osd_out):
+            for ba in (rs_cw, rs_out, qr_out, gol_cw, gol_out, wav_cw, wav_out, osd_cw, osd_out, ldpc_cw, ldpc_out):
                 orig = len(ba)
                 ba.append(0)
                 del ba[orig:]
@@ -428,6 +442,7 @@ def test_zero_tracemalloc_steady_state_hot_paths() -> None:
             ws_gol.close()
             ws_wav.close()
             ws_osd.close()
+            ws_ldpc.close()
 
 
 # ---------------------------------------------------------------------------
@@ -612,11 +627,33 @@ def test_m3_hooks_and_adsb_experimental_gate() -> None:
     assert rnd2 == rnd
 
     with bobcat.Context() as ctx:
-        ldpc = bobcat.LdpcHf(ctx, bobcat.LdpcGraph.FT8)
+        ldpc_pol = bobcat.VerifyPolicy(odds_bits=6, looks=2)
+        ldpc = bobcat.LdpcHf(ctx, bobcat.LdpcGraph.DATAC0, iterations=25, order=2, policy=ldpc_pol)
+        assert ldpc.workspace_bytes() >= 64
+        with ldpc.new_workspace() as ws_ldpc:
+            ldpc_msg = bytes(range(14))
+            ldpc_cw = bytearray(32)
+            ldpc.encode_into(ldpc_msg, ws_ldpc, ldpc_cw)
+            ldpc_llrs = _bits_to_llrs(bytes(ldpc_cw), 256, mag=1600)
+            for idx in (5, 22, 39, 56):
+                ldpc_llrs[idx] = -(ldpc_llrs[idx] // 12)
+            ldpc_ref = array.array("h", [1024] * 64)
+            ldpc_dec = bytearray(14)
+            ldpc_rep = bobcat.Result()
+            ldpc.decode_soft_into(ldpc_llrs, ws_ldpc, ldpc_dec, ldpc_rep, 16, ldpc_pol, ldpc_ref, 16)
+            assert bytes(ldpc_dec) == ldpc_msg and ldpc_rep.accepted
+
+            bad_ldpc = bobcat.LdpcHf(ctx, 999)
+            sentinel = bytearray(b"\xCC" * 14)
+            with pytest.raises(bobcat.BobcatUnsupportedError) as exc_bad:
+                bad_ldpc.decode_soft_into(ldpc_llrs, ws_ldpc, sentinel, bobcat.Result(), 16, ldpc_pol, ldpc_ref, 16)
+            assert exc_bad.value.status == bobcat.Status.ERR_UNSUPPORTED_PROFILE
+            assert sentinel == b"\xCC" * 14
+
         vara = bobcat.VaraHf(ctx, k=128)
         ble = bobcat.Ble(ctx, pdu_bits=128)
         rfid = bobcat.Rfid(ctx, bobcat.RfidProfile.EPC)
-        for obj in (ldpc, vara, ble, rfid):
+        for obj in (vara, ble, rfid):
             try:
                 nb = obj.workspace_bytes()
                 assert nb >= 64
