@@ -205,8 +205,15 @@ WASM_SIMD128_OP_RE = re.compile(
 )
 
 ZMM_MOVE_MNEM_RE = re.compile(r"^vmov(?:dqa(?:32|64)|dqu(?:8|16|32|64)|ap[sd]|up[sd]|ntdq[a]?)\b")
+ZMM_SUBVEC_MEM_MNEM_RE = re.compile(
+    r"^(?:vpbroadcast|vbroadcast[isf](?:32x[24]|64x2)|vpmov[sz]x|vmovddup|vinsert|vextract)"
+)
 RSP_STACK_OPERAND_RE = re.compile(r"\([^)]*%rsp[^)]*\)")
 RBP_STACK_OPERAND_RE = re.compile(r"\([^)]*%rbp[^)]*\)")
+FIXED_RSP_SLOT_RE = re.compile(r"(?:^|[,\s])(-?(?:0x[0-9a-fA-F]+|\d+))?\(\s*%rsp\s*\)")
+FIXED_RBP_SLOT_RE = re.compile(r"(?:^|[,\s])(-?(?:0x[0-9a-fA-F]+|\d+))?\(\s*%rbp\s*\)")
+FIXED_NEG_RBP_SLOT_RE = re.compile(r"(?:^|[,\s])(-(?:0x[0-9a-fA-F]+|\d+))\(\s*%rbp\s*\)")
+REDZONE_RSP_SLOT_RE = re.compile(r"(?:^|[,\s])-(?:0x[0-9a-fA-F]+|\d+)\(\s*%rsp\s*\)")
 AVX512_OPMASK_RE = re.compile(r"(?:\{%k[0-7]\}|\{z\}|\{1to\d+\}|\{(?:rn|rd|ru|rz)?-?sae\})")
 
 # Greedy <(.+)> so C++ demangled templates never truncate!
@@ -457,23 +464,59 @@ def parse_disassembly_text(text: str) -> Tuple[List[str], str, Dict[str, List[st
     return mnemonics, "\n".join(operands_lines), fn_mnemonics
 
 
+def _classify_zmm_fixed_stack_op(
+    mnem: str,
+    code: str,
+    has_rbp_frame: bool,
+    *,
+    allow_nonneg_rbp: bool = False,
+) -> Optional[Tuple[str, bool, bool, bool]]:
+    """Classify a full-64-byte %zmm fixed stack-slot instruction.
+    Returns (slot_key, is_move, is_store, is_redzone) or None if not a 64B stack-slot op.
+    Excludes narrow scalar/sub-vector broadcasts & zero/sign-extending sub-vector loads."""
+    if "%zmm" not in code or "{1to" in code or ZMM_SUBVEC_MEM_MNEM_RE.match(mnem):
+        return None
+    slot_key: Optional[str] = None
+    m_rsp = FIXED_RSP_SLOT_RE.search(code)
+    if m_rsp:
+        disp_s = m_rsp.group(1) or "0"
+        slot_key = f"rsp:{int(disp_s, 0)}"
+    elif has_rbp_frame:
+        m_rbp = (FIXED_RBP_SLOT_RE if allow_nonneg_rbp else FIXED_NEG_RBP_SLOT_RE).search(code)
+        if m_rbp:
+            disp_s = m_rbp.group(1) or "0"
+            slot_key = f"rbp:{int(disp_s, 0)}"
+    if slot_key is None:
+        return None
+    is_move = bool(ZMM_MOVE_MNEM_RE.match(mnem))
+    is_store = is_move and bool(re.search(r",\s*-?(?:0x[0-9a-fA-F]+|\d+)?\(\s*%(?:rsp|rbp)\s*\)\s*$", code))
+    is_redzone = bool(REDZONE_RSP_SLOT_RE.search(code))
+    return (slot_key, is_move, is_store, is_redzone)
+
+
 def scan_avx512_hot_loop_zmm_spills(
     func_insns: Sequence[Tuple[str, Sequence[Tuple[int, str, str, str, str, str]]]],
 ) -> List[Tuple[str, str]]:
-    """Detect 64-byte %zmm stack spills/reloads (%rsp/%rbp) inside innermost SIMD loops
-    (including call-bearing loops inside AVX-512 kernel functions)."""
+    """Detect 64-byte %zmm stack spills/reloads (%rsp and frame-pointer %rbp) BOTH:
+      1. Inside innermost backward-branch SIMD/call-bearing loops (0 tolerance for %zmm vmov*
+         stack moves OR fused EVEX stack-slot memory operands like `vpaddw 0x40(%rsp), %zmm1, %zmm2`), AND
+      2. Across whole AVX-512 functions (catching manually macro-unrolled straight-line kernel blocks):
+         flags any redzone `-(%rsp)` %zmm access, any fused non-move EVEX fixed stack-slot reload,
+         or > 2 spilled/reloaded 64B stack slots (> 2 64B reloads or > 2 `-(%rbp)` frame spill slots)."""
     spills: List[Tuple[str, str]] = []
     for fn_name, insns in func_insns:
         if not insns:
             continue
         has_rbp_frame = any(
             bool(re.match(r"^(?:movq?\s+%rsp\s*,\s*%rbp|leaq?\s+[^,]*\(%rsp\)[^,]*,\s*%rbp)$", ins[2]))
-            for ins in insns[:24]
+            for ins in insns[:32]
         )
         seen_addrs: Set[int] = set()
         fn_lo = insns[0][0]
         fn_hi = insns[-1][0]
         addr_set = {ins[0] for ins in insns}
+
+        # 1. Innermost backward-branch loop scan (0 tolerance for vmov* or fused EVEX %zmm stack ops)
         loops: List[Tuple[int, int]] = []
         for ins in insns:
             addr, mnem, _code, raw_code = ins[0], ins[1], ins[2], ins[3]
@@ -485,45 +528,82 @@ def scan_avx512_hot_loop_zmm_spills(
             tgt = int(mb.group(1), 16)
             if fn_lo <= tgt <= addr <= fn_hi and tgt in addr_set:
                 loops.append((tgt, addr))
-        if not loops:
-            continue
 
-        max_hi_by_hdr: Dict[int, int] = {}
-        for lo, hi in loops:
-            if lo not in max_hi_by_hdr or hi > max_hi_by_hdr[lo]:
-                max_hi_by_hdr[lo] = hi
-        natural_loops = sorted(max_hi_by_hdr.items())
-        innermost = [
-            (lo, hi) for lo, hi in natural_loops
-            if not any((lo < lo2 and hi2 <= hi) for lo2, hi2 in natural_loops)
-        ]
-        for lo, hi in innermost:
-            body = [ins for ins in insns if lo <= ins[0] <= hi]
-            has_call = any(ins[1] in ("call", "callq") for ins in body)
-            zmm_compute_ops = sum(
-                1 for ins in body if ("%zmm" in ins[2] and not ZMM_MOVE_MNEM_RE.match(ins[1]))
-            )
-            zmm_stack_ops = sum(
-                1 for ins in body
-                if "%zmm" in ins[2]
-                and ZMM_MOVE_MNEM_RE.match(ins[1])
-                and (
-                    bool(RSP_STACK_OPERAND_RE.search(ins[2]))
-                    or (has_rbp_frame and bool(RBP_STACK_OPERAND_RE.search(ins[2])))
+        if loops:
+            max_hi_by_hdr: Dict[int, int] = {}
+            for lo, hi in loops:
+                if lo not in max_hi_by_hdr or hi > max_hi_by_hdr[lo]:
+                    max_hi_by_hdr[lo] = hi
+            natural_loops = sorted(max_hi_by_hdr.items())
+            innermost = [
+                (lo, hi) for lo, hi in natural_loops
+                if not any((lo < lo2 and hi2 <= hi) for lo2, hi2 in natural_loops)
+            ]
+            for lo, hi in innermost:
+                body = [ins for ins in insns if lo <= ins[0] <= hi]
+                has_call = any(ins[1] in ("call", "callq") for ins in body)
+                zmm_compute_ops = sum(
+                    1 for ins in body if ("%zmm" in ins[2] and not ZMM_MOVE_MNEM_RE.match(ins[1]))
                 )
-            )
-            if zmm_compute_ops < 1 and not (has_call and zmm_stack_ops > 0):
+                loop_stack_hits = [
+                    ins for ins in body
+                    if _classify_zmm_fixed_stack_op(ins[1], ins[2], has_rbp_frame, allow_nonneg_rbp=True) is not None
+                ]
+                if zmm_compute_ops < 1 and not (has_call and len(loop_stack_hits) > 0):
+                    continue
+                for ins in loop_stack_hits:
+                    addr, orig = ins[0], ins[4]
+                    if addr not in seen_addrs:
+                        seen_addrs.add(addr)
+                        spills.append((fn_name, orig))
+
+        # 2. Whole-function scan (catches straight-line macro-unrolled ZMM register spills,
+        # redzone %zmm spills, and fused EVEX stack-slot arithmetic/shuffle reloads)
+        fn_hits: List[Tuple[int, str, str, bool, bool, bool]] = []
+        stored_slots: Set[str] = set()
+        loaded_slots: Set[str] = set()
+        neg_rbp_slots: Set[str] = set()
+        n_loads = 0
+        has_redzone_or_fused = False
+
+        for ins in insns:
+            addr, mnem, code, _raw_code, orig = ins[0], ins[1], ins[2], ins[3], ins[4]
+            cls = _classify_zmm_fixed_stack_op(mnem, code, has_rbp_frame, allow_nonneg_rbp=False)
+            if cls is None:
                 continue
-            for ins in body:
-                addr, mnem, code, _raw_code, orig = ins[0], ins[1], ins[2], ins[3], ins[4]
+            slot_key, is_move, is_store, is_redzone = cls
+            fn_hits.append((addr, orig, slot_key, is_move, is_store, is_redzone))
+            if slot_key.startswith("rbp:"):
+                neg_rbp_slots.add(slot_key)
+            if is_redzone or not is_move:
+                has_redzone_or_fused = True
+            if is_store:
+                stored_slots.add(slot_key)
+            else:
+                loaded_slots.add(slot_key)
+                n_loads += 1
+
+        reloaded_slots = stored_slots & loaded_slots
+        whole_fn_spill = (
+            has_redzone_or_fused
+            or len(reloaded_slots) > 2
+            or n_loads > 2
+            or len(neg_rbp_slots) > 2
+        )
+        if whole_fn_spill:
+            for addr, orig, slot_key, is_move, _is_store, is_redzone in fn_hits:
                 if addr in seen_addrs:
                     continue
-                is_stack_op = bool(RSP_STACK_OPERAND_RE.search(code)) or (
-                    has_rbp_frame and bool(RBP_STACK_OPERAND_RE.search(code))
-                )
-                if "%zmm" in code and is_stack_op and ZMM_MOVE_MNEM_RE.match(mnem):
+                if (
+                    is_redzone
+                    or not is_move
+                    or slot_key in reloaded_slots
+                    or slot_key.startswith("rbp:")
+                    or n_loads > 2
+                ):
                     seen_addrs.add(addr)
                     spills.append((fn_name, orig))
+
     return spills
 
 
@@ -1828,6 +1908,44 @@ def run_selftest() -> None:
     )
     expect(len(scan_avx512_hot_loop_zmm_spills(parse_x86_disassembly_funcs(one_op_zmm_loop))) == 2,
            "missed 1-compute-op ZMM loop spill/reload")
+
+    # 3b. Whole-function macro-unrolled ZMM spills, fused EVEX stack reloads, and redzone spills (P0-B3)
+    unrolled_fused_dis = (
+        "0000000000000000 <golay_unrolled_fused_spill>:\n"
+        "       0:\t48 89 e5\tmovq %rsp,%rbp\n"
+        "      10:\t62 f1 fd 48 7f 44 24 10\tvmovdqa64 %zmm0,0x400(%rsp)\n"
+        "      18:\t62 f1 05 48 fd 6c 24 10\tvpaddw 0x400(%rsp),%zmm15,%zmm5\n"
+        "      20:\tc3\tretq\n"
+    )
+    expect(len(scan_avx512_hot_loop_zmm_spills(parse_x86_disassembly_funcs(unrolled_fused_dis))) == 2,
+           "missed whole-function fused EVEX %rsp spill/reload")
+
+    unrolled_vmov_dis = (
+        "0000000000000000 <golay_unrolled_3slot_spill>:\n"
+        "      10:\t62 f1 fe 48 7f 44 24 01\tvmovdqu64 %zmm0,0x40(%rsp)\n"
+        "      18:\t62 f1 fe 48 7f 4c 24 02\tvmovdqu64 %zmm1,0x80(%rsp)\n"
+        "      20:\t62 f1 fe 48 7f 54 24 03\tvmovdqu64 %zmm2,0xc0(%rsp)\n"
+        "      28:\t62 f1 7d 48 ef db\tvpxorq %zmm3,%zmm0,%zmm3\n"
+        "      30:\t62 f1 fe 48 6f 44 24 01\tvmovdqu64 0x40(%rsp),%zmm0\n"
+        "      38:\t62 f1 fe 48 6f 4c 24 02\tvmovdqu64 0x80(%rsp),%zmm1\n"
+        "      40:\t62 f1 fe 48 6f 54 24 03\tvmovdqu64 0xc0(%rsp),%zmm2\n"
+        "      48:\tc3\tretq\n"
+    )
+    expect(len(scan_avx512_hot_loop_zmm_spills(parse_x86_disassembly_funcs(unrolled_vmov_dis))) == 6,
+           "missed whole-function >2-slot straight-line ZMM register spills")
+
+    clean_lut_and_bcast_dis = (
+        "0000000000000000 <clean_lut_and_stack_arg_bcast>:\n"
+        "       0:\t48 89 e5\tmovq %rsp,%rbp\n"
+        "       8:\t62 f2 fd 48 59 5d 03\tvpbroadcastq 0x18(%rbp),%zmm3\n"
+        "      10:\t62 f1 fd 48 7f 04 24\tvmovdqa64 %zmm0,(%rsp)\n"
+        "      18:\t62 f1 fd 48 7f 44 24 01\tvmovdqa64 %zmm0,0x40(%rsp)\n"
+        "      20:\t62 f2 7d 48 31 34 1c\tvpmovzxbd (%rsp,%rbx),%zmm6\n"
+        "      28:\t75 f6\tjne 20 <clean_lut_and_stack_arg_bcast+0x20>\n"
+        "      2a:\tc3\tretq\n"
+    )
+    expect(not scan_avx512_hot_loop_zmm_spills(parse_x86_disassembly_funcs(clean_lut_and_bcast_dis)),
+           "write-only aligned prologue LUT + indexed vpmovzxbd + stack-arg vpbroadcastq falsely flagged")
 
     # 4. WASM SIMD128 & baseline WASM parser fixtures
     good_wasm = (
