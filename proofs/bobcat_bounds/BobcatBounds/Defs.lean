@@ -570,7 +570,844 @@ def softFinishStep
       else
         (OpStatus.errInternal, memScratched)
 
-/-- General two-phase public operation execution (Section 2.4):
+/-- Trusted independent reference record for `bobcat_vara_hf_ack` (`Theorem 64`). -/
+structure TrustedAckReference where
+  session : Nat
+  sequence : Nat
+  payloadBytes : List (BitVec 8)
+  deriving DecidableEq, Repr
+
+/-- Validated `bobcat_vara_hf_ack` commit transition (`Section 3.7` & `Theorem 64`):
+    requires a verified soft ticket on `stagedPayload` matching `(stateSession, stateSeq)` AND
+    exact bytewise equality against `trustedRef` for the same `(session, sequence)` before writing
+    the 128-bit (`16`-byte) `ackCodedBytes` to protected caller storage. -/
+def varaAckStep
+    (initMem : CallerMemoryState VerifyOutcome)
+    (stateSession stateSeq expectedProfile expectedGen : Nat)
+    (stagedPayload : List (BitVec 8))
+    (vr : VerifyOutcome)
+    (trustedRef : Option TrustedAckReference)
+    (ackCodedBytes : List (BitVec 8)) : OpStatus × CallerMemoryState VerifyOutcome :=
+  let memScratched := { initMem with scratch := stagedPayload }
+  match VerifiedTicket.issue? stagedPayload expectedProfile expectedGen vr, trustedRef with
+  | some ticket, some ref =>
+      if decide (ackCodedBytes.length = 16) &&
+         decide (ref.session = stateSession) &&
+         decide (ref.sequence = stateSeq) &&
+         decide (stagedPayload = ref.payloadBytes) &&
+         decide (ticket.stagedBytes = stagedPayload) &&
+         decide (ticket.profileTag = expectedProfile) &&
+         decide (ticket.generation = expectedGen) &&
+         vr.accepted &&
+         decide (vr.winner = some ticket.winnerIdx) &&
+         !vr.hasTie &&
+         vr.h0Evaluated && vr.npPass && vr.forneyPass && vr.checksPass && vr.tailBound then
+        (OpStatus.ok,
+         { protectedPayload := ackCodedBytes,
+           protectedReport := vr,
+           scratch := stagedPayload,
+           protectedStoreTrace := initMem.protectedStoreTrace ++ [ackCodedBytes] })
+      else
+        (OpStatus.errRejectedUnverified, memScratched)
+  | _, _ =>
+      (OpStatus.errRejectedUnverified, memScratched)
+
+/-! ### 7. Berlekamp-Massey, RiBM, 49-Byte Fast Layout & Hard RS Decoder (`Section 3.2` & `6.3`) -/
+
+/-- Discrepancy `\sum_{j=0}^{L} C_j * s_{i - j}` at 0-based sample `i` (`i >= L` during recurrence). -/
+def rsBmDiscrepancy (m16 : BitVec 16) (C : Poly8) (L : Nat) (s : List (BitVec 8)) (i : Nat) : BitVec 8 :=
+  (List.range (L + 1)).foldl
+    (fun acc j => acc ^^^ gf8Mul m16 (poly8Coeff C j) (s.getD (i - j) 0#8))
+    0#8
+
+/-- An LFSR `(C, L)` has constant term `1`, degree `<= L`, and annihilates prefix `N` (`L <= i < N`). -/
+def RsLfsrGenerates (m16 : BitVec 16) (s : List (BitVec 8)) (N : Nat) (C : Poly8) (L : Nat) : Prop :=
+  poly8Coeff C 0 = 1#8 ∧
+  C.length ≤ L + 1 ∧
+  (∀ i : Nat, L ≤ i → i < N → rsBmDiscrepancy m16 C L s i = 0#8)
+
+/-- Scalar normalized Berlekamp-Massey state (`Section 3.2` bullet 3). -/
+structure RsBmState where
+  C : Poly8
+  B : Poly8
+  L : Nat
+  m : Nat
+  b : BitVec 8
+  deriving DecidableEq, Repr
+
+def rsBmInit : RsBmState :=
+  { C := [1#8], B := [1#8], L := 0, m := 1, b := 1#8 }
+
+/-- Shift ascending-degree polynomial `P` by `z^m` (`m` leading zero coefficients). -/
+def poly8Shift (m : Nat) (P : Poly8) : Poly8 :=
+  List.replicate m 0#8 ++ P
+
+def rsBmStep (m16 : BitVec 16) (s : List (BitVec 8)) (i : Nat) (st : RsBmState) : RsBmState :=
+  let d := rsBmDiscrepancy m16 st.C st.L s i
+  if d == 0#8 then
+    { st with m := st.m + 1 }
+  else
+    let coef := gf8Mul m16 d (gf8Inv m16 st.b)
+    let cNext := poly8Add st.C (poly8Scale m16 coef (poly8Shift st.m st.B))
+    if 2 * st.L ≤ i then
+      { C := cNext, B := st.C, L := i + 1 - st.L, m := 1, b := d }
+    else
+      { st with C := cNext, m := st.m + 1 }
+
+def rsBmPrefix (m16 : BitVec 16) (s : List (BitVec 8)) : Nat → RsBmState
+  | 0 => rsBmInit
+  | k + 1 => rsBmStep m16 s k (rsBmPrefix m16 s k)
+
+def rsBmRun (m16 : BitVec 16) (s : List (BitVec 8)) : RsBmState :=
+  rsBmPrefix m16 s s.length
+
+/-- Division-free (unnormalized) Berlekamp-Massey update (`Section 3.2` bullet 3:
+    `C' = b * C + d * z^m * B`, preserving nonzero common scale). -/
+structure RsInvFreeBmState where
+  C : Poly8
+  B : Poly8
+  L : Nat
+  m : Nat
+  b : BitVec 8
+  deriving DecidableEq, Repr
+
+def rsInvFreeBmInit : RsInvFreeBmState :=
+  { C := [1#8], B := [1#8], L := 0, m := 1, b := 1#8 }
+
+def rsInvFreeBmStep (m16 : BitVec 16) (s : List (BitVec 8)) (i : Nat) (st : RsInvFreeBmState) :
+    RsInvFreeBmState :=
+  let d := rsBmDiscrepancy m16 st.C st.L s i
+  if d == 0#8 then
+    { st with m := st.m + 1 }
+  else
+    let cNext := poly8Add (poly8Scale m16 st.b st.C) (poly8Scale m16 d (poly8Shift st.m st.B))
+    if 2 * st.L ≤ i then
+      { C := cNext, B := st.C, L := i + 1 - st.L, m := 1, b := d }
+    else
+      { st with C := cNext, m := st.m + 1 }
+
+def rsInvFreeBmPrefix (m16 : BitVec 16) (s : List (BitVec 8)) : Nat → RsInvFreeBmState
+  | 0 => rsInvFreeBmInit
+  | k + 1 => rsInvFreeBmStep m16 s k (rsInvFreeBmPrefix m16 s k)
+
+def rsInvFreeBmRun (m16 : BitVec 16) (s : List (BitVec 8)) : RsInvFreeBmState :=
+  rsInvFreeBmPrefix m16 s s.length
+
+/-- Section 3.2 49-byte active RiBM fast-layout vector (`r <= 32` evaluator/recurrence bytes `0..31`
+    followed by `17` locator bytes `32..48` for locator degrees `0..16`). -/
+def rsFast49Pack (r : Nat) (omega lambda : Poly8) : List (BitVec 8) :=
+  (List.range 32).map (fun d => if d < r then poly8Coeff omega d else 0#8) ++
+  (List.range 17).map (fun d => poly8Coeff lambda d)
+
+def rsFast49ExtractEval (r : Nat) (vec49 : List (BitVec 8)) : Poly8 :=
+  (vec49.take 32).take r
+
+def rsFast49ExtractLoc (degBound : Nat) (vec49 : List (BitVec 8)) : Poly8 :=
+  (vec49.drop 32).take (degBound + 1)
+
+/-- Chien reciprocal root scan across transmitted wire positions `0 <= j < n`. -/
+def rsChienRoots (m16 : BitVec 16) (n prim : Nat) (lambda : Poly8) : List Nat :=
+  (List.range n).filter (fun j => poly8Eval m16 lambda (gf8Inv m16 (rsWireLoc m16 n prim j)) == 0#8)
+
+/-- Count changed wire bytes outside declared erasure set `erasures`. -/
+def rsOutsideDiffCount (u v : List (BitVec 8)) (n : Nat) (erasures : List Nat) : Nat :=
+  (List.range n).countP (fun j => !decide (j ∈ erasures) && (u.getD j 0#8 != v.getD j 0#8))
+
+/-- Full Section 3.2 hard BM/Chien/Forney Reed-Solomon decoder with syndrome & radius verification. -/
+def rsDecodeHard (m16 : BitVec 16) (n k fcr prim : Nat)
+    (y : List (BitVec 8)) (erasures : List Nat) : Option (List (BitVec 8)) :=
+  let r := n - k
+  let e := erasures.length
+  if (y.length == n) && decide (e ≤ r) && decide erasures.Nodup && erasures.all (fun u => decide (u < n)) then
+    let modSyn := rsModifiedSyndromes m16 fcr prim r y erasures
+    let bm := rsBmRun m16 modSyn
+    if decide (2 * bm.L + e ≤ r) then
+      let gamma := rsLocatorPoly m16 n prim erasures
+      let lambda := poly8Mul m16 gamma bm.C
+      let omega := poly8ModZr r (poly8Mul m16 (rsSyndromePoly m16 fcr prim r y) lambda)
+      let roots := rsChienRoots m16 n prim lambda
+      if roots.length == bm.L + e &&
+         erasures.all (fun u => decide (u ∈ roots)) &&
+         roots.all (fun j =>
+           poly8Eval m16 (poly8Deriv lambda) (gf8Inv m16 (rsWireLoc m16 n prim j)) != 0#8) then
+        let corr := (List.range n).map (fun j =>
+          if decide (j ∈ roots) then
+            y.getD j 0#8 ^^^ rsForneyMagnitude m16 n fcr prim omega lambda j
+          else
+            y.getD j 0#8)
+        if (List.range r).all (fun i => rsSyndrome m16 fcr prim corr i == 0#8) &&
+           decide (2 * rsOutsideDiffCount y corr n erasures + e ≤ r) then
+          some corr
+        else
+          none
+      else
+        none
+    else
+      none
+  else
+    none
+
+/-! ### 8. Mode S / ADS-B Cyclic `[112, 88, 6]` Definitions (`Section 3.8` & `6.5`) -/
+
+/-- Mode S degree-24 binary CRC generator `0x1fff409` (`popcount = 16`). -/
+def kModeSGen : Nat := 0x1fff409
+
+def modeSNextResidue (cur : Nat) : Nat :=
+  let sh := cur <<< 1
+  if Nat.testBit sh 24 then Nat.xor sh kModeSGen else sh
+
+/-- Remainder `S(i) = x^i mod 0x1fff409` as a 24-bit `Nat`. -/
+def modeSResidue : Nat → Nat
+  | 0 => 1
+  | i + 1 => modeSNextResidue (modeSResidue i)
+
+/-- XOR syndrome `\bigoplus_{i \in supp} S(i)` of an exponent list `supp`. -/
+def modeSSupportSyndrome (supp : List Nat) : Nat :=
+  supp.foldl (fun acc i => Nat.xor acc (modeSResidue i)) 0
+
+/-- Canonical strictly ascending `k`-element support inside `{0..111}`. -/
+def IsModeSSupport (k : Nat) (supp : List Nat) : Prop :=
+  supp.length = k ∧ supp.Pairwise (· < ·) ∧ (∀ i ∈ supp, i < 112)
+
+/-- 112-bit Mode S polynomial syndrome `\bigoplus_{i=0}^{111} w_i S(i)` (`BitVec 112` bit `i` = `x^i`). -/
+def modeSWord112Syndrome (w : BitVec 112) : Nat :=
+  (List.range 112).foldl
+    (fun acc i => if w.getLsbD i then Nat.xor acc (modeSResidue i) else acc)
+    0
+
+def modeSSupportToWord112 (supp : List Nat) : BitVec 112 :=
+  supp.foldl (fun acc i => acc ^^^ ((1#112) <<< i)) 0#112
+
+def hammingDist112 (u v : BitVec 112) : Nat :=
+  bitVecPopcount (u ^^^ v)
+
+/-! ### 9. Outward `logadd`, LSE Fold, NP Optimality & Sign Mixture (`Section 3.1` & `6.6`) -/
+
+/-- Balanced binary tree of `Nat` constants for `O(log N)` kernel table lookups. -/
+inductive NatTree where
+  | leaf (v : Nat)
+  | node (l r : NatTree)
+  deriving DecidableEq, Repr
+
+def natTreeGetAt : Nat → NatTree → Nat → Nat
+  | 0, NatTree.leaf v, _ => v
+  | d + 1, NatTree.node l r, idx =>
+      if Nat.testBit idx d then natTreeGetAt d r idx else natTreeGetAt d l idx
+  | _, _, _ => 0
+
+/-- Outward upper `logadd_hi_q16` (`src/verify/posterior.cpp:36-52`), `none` = `BOBCAT_LOG_ZERO`. -/
+def logaddHiWith (ceilTable : Nat → Nat) (a b : Option Int) : Option Int :=
+  match a, b with
+  | none, y => y
+  | x, none => x
+  | some x, some y =>
+      let hi := if y ≤ x then x else y
+      let lo := if y ≤ x then y else x
+      let gap := (hi - lo).toNat
+      let jFloor := gap / 256
+      let corr : Int := if jFloor ≤ 8192 then Int.ofNat (ceilTable jFloor) else 1
+      some (hi + corr)
+
+/-- Outward lower `logadd_lo_q16` (`src/verify/posterior.cpp:54-70`), `none` = `BOBCAT_LOG_ZERO`. -/
+def logaddLoWith (floorTable : Nat → Nat) (a b : Option Int) : Option Int :=
+  match a, b with
+  | none, y => y
+  | x, none => x
+  | some x, some y =>
+      let hi := if y ≤ x then x else y
+      let lo := if y ≤ x then y else x
+      let gap := (hi - lo).toNat
+      let jCeil := (gap + 255) / 256
+      let corr : Int := if jCeil ≤ 8192 then Int.ofNat (floorTable jCeil) else 0
+      some (hi + corr)
+
+def lseFoldHiWith (ceilTable : Nat → Nat) (xs : List (Option Int)) : Option Int :=
+  xs.foldl (logaddHiWith ceilTable) none
+
+def lseFoldLoWith (floorTable : Nat → Nat) (xs : List (Option Int)) : Option Int :=
+  xs.foldl (logaddLoWith floorTable) none
+
+/-- Enclosure of a nonnegative integer mass `w : Nat` by Q16 log bounds `(lo, hi)` with respect
+    to a monotone Q16 base-2 scale `exp2 : Int → Nat`. -/
+def q16MassEnclosed (exp2 : Int → Nat) (w : Nat) (lo hi : Option Int) : Prop :=
+  (match lo with
+   | none => True
+   | some q => exp2 q ≤ w) ∧
+  (match hi with
+   | none => w = 0
+   | some q => w ≤ exp2 q)
+
+/-- Monotone Q16 base-2 scale compatible with outward `floorTable`/`ceilTable` bounds (`Section 3.1`). -/
+def ValidQ16LogAddScaleWith (floorTable ceilTable : Nat → Nat) (exp2 : Int → Nat) : Prop :=
+  (∀ q1 q2 : Int, q1 ≤ q2 → exp2 q1 ≤ exp2 q2) ∧
+  (∀ hi lo : Int, lo ≤ hi →
+    let gap := (hi - lo).toNat
+    let jFloor := gap / 256
+    let corrHi : Int := if jFloor ≤ 8192 then Int.ofNat (ceilTable jFloor) else 1
+    exp2 hi + exp2 lo ≤ exp2 (hi + corrHi)) ∧
+  (∀ hi lo : Int, lo ≤ hi →
+    let gap := (hi - lo).toNat
+    let jCeil := (gap + 255) / 256
+    let corrLo : Int := if jCeil ≤ 8192 then Int.ofNat (floorTable jCeil) else 0
+    exp2 (hi + corrLo) ≤ exp2 hi + exp2 lo)
+
+/-- Neyman-Pearson likelihood-ratio test `cNum * p0(w) <= cDen * p1(w)` (`Theorem 37`). -/
+def npLrTest {N : Nat} (p0 p1 : Fin N → Nat) (cNum cDen : Nat) (ω : Fin N) : Bool :=
+  decide (cNum * p0 ω ≤ cDen * p1 ω)
+
+def npTestMass {N : Nat} (p : Fin N → Nat) (test : Fin N → Bool) : Nat :=
+  sumFinNat (fun ω => if test ω then p ω else 0)
+
+/-- Fair-sign single-bit likelihood-ratio numerator `2 * qAgr` on agreement and `2 * pDis` on
+    disagreement, relative to denominator `qAgr + pDis` (`Section 3.1` & `Theorem 38`). -/
+def signBitLrNum (pDis qAgr : Nat) (obsSign tmplBit : Bool) : Nat :=
+  if obsSign == tmplBit then 2 * qAgr else 2 * pDis
+
+def signWordLrNum {n : Nat} (pDis qAgr : Fin n → Nat) (obsSign tmpl : BitVec n) : Nat :=
+  (List.finRange n).foldl
+    (fun acc i => acc * signBitLrNum (pDis i) (qAgr i) (obsSign.getLsbD i.val) (tmpl.getLsbD i.val))
+    1
+
+def signWordLrDen {n : Nat} (pDis qAgr : Fin n → Nat) : Nat :=
+  (List.finRange n).foldl (fun acc i => acc * (qAgr i + pDis i)) 1
+
+/-- Deterministic membership check conditioning (`Theorem 40`). -/
+def condCheckOnce {M : Nat} (mass : Fin M → Nat) (chk : Fin M → Bool) (c : Fin M) : Nat :=
+  if chk c then mass c else 0
+
+/-! ### 10. Binary Matrices, MRIP, OSD Gray Shells & `eBCH(128,64)` (`Section 3.5` & `6.7`) -/
+
+abbrev BinMat (r c : Nat) := Fin r → Fin c → Bool
+
+def binMatId (k : Nat) : BinMat k k :=
+  fun i j => i.val == j.val
+
+def binDot {m : Nat} (u v : Fin m → Bool) : Bool :=
+  (List.finRange m).foldl (fun acc t => xor acc (u t && v t)) false
+
+def binMatMul {a b c : Nat} (A : BinMat a b) (B : BinMat b c) : BinMat a c :=
+  fun i j => binDot (fun t => A i t) (fun t => B t j)
+
+def binVecMatMul {r c : Nat} (u : Fin r → Bool) (G : BinMat r c) : Fin c → Bool :=
+  fun j => binDot u (fun i => G i j)
+
+def binMatVecMul {r c : Nat} (H : BinMat r c) (x : Fin c → Bool) : Fin r → Bool :=
+  fun i => binDot (fun j => H i j) x
+
+/-- Swap rows `r1` and `r2` in `M : BinMat k c`. -/
+def binSwapRows {k c : Nat} (r1 r2 : Fin k) (M : BinMat k c) : BinMat k c :=
+  fun i j =>
+    if i == r1 then M r2 j
+    else if i == r2 then M r1 j
+    else M i j
+
+/-- Swap columns `c1` and `c2` in `M : BinMat r k`. -/
+def binSwapCols {r k : Nat} (c1 c2 : Fin k) (M : BinMat r k) : BinMat r k :=
+  fun i j =>
+    if j == c1 then M i c2
+    else if j == c2 then M i c1
+    else M i j
+
+/-- Eliminate `pivCol` from all rows `i != pivRow` in `G` by XORing row `pivRow`. -/
+def binElimRowsG {k n : Nat} (pivRow : Fin k) (pivCol : Fin n) (G : BinMat k n) : BinMat k n :=
+  fun i j =>
+    if i != pivRow && G i pivCol then xor (G i j) (G pivRow j) else G i j
+
+/-- Matching left-multiplier row update on `U : BinMat k k` using `G`'s column `pivCol`. -/
+def binElimRowsU {k n : Nat} (pivRow : Fin k) (pivCol : Fin n) (G : BinMat k n) (U : BinMat k k) :
+    BinMat k k :=
+  fun i j =>
+    if i != pivRow && G i pivCol then xor (U i j) (U pivRow j) else U i j
+
+/-- Matching inverse column update on `Uinv : BinMat k k` (`U * Uinv = I_k`). -/
+def binElimColsUinv {k n : Nat} (pivRow : Fin k) (pivCol : Fin n) (G : BinMat k n) (Uinv : BinMat k k) :
+    BinMat k k :=
+  fun i j =>
+    if j == pivRow then
+      (List.finRange k).foldl
+        (fun acc t => if t != pivRow && G t pivCol then xor acc (Uinv i t) else acc)
+        (Uinv i pivRow)
+    else
+      Uinv i j
+
+/-- Find first row `p >= r` (`p : Fin k`) where `G p col = true`. -/
+def mripFindPivotRow {k n : Nat} (G : BinMat k n) (r : Nat) (col : Fin n) : Option (Fin k) :=
+  (List.finRange k).find? (fun p => decide (r ≤ p.val) && G p col)
+
+/-- Greedy MRIP elimination loop across reliability-ordered candidate columns `cols`
+    starting at pivot index `r` (`0 <= r <= k`). Returns `(curG, U, Uinv, selectedCols)` when
+    `k - r` independent columns are found. -/
+def mripLoop {k n : Nat} (r : Nat) :
+    List (Fin n) → BinMat k n → BinMat k k → BinMat k k → List (Fin n) →
+      Option (BinMat k n × BinMat k k × BinMat k k × List (Fin n))
+  | cols, curG, U, Uinv, acc =>
+      if hDone : k ≤ r then
+        some (curG, U, Uinv, acc.reverse)
+      else
+        match cols with
+        | [] => none
+        | col :: rest =>
+            match mripFindPivotRow curG r col with
+            | none => mripLoop r rest curG U Uinv acc
+            | some p =>
+                let rFin : Fin k := ⟨r, Nat.lt_of_not_le hDone⟩
+                let gSw := binSwapRows rFin p curG
+                let uSw := binSwapRows rFin p U
+                let uiSw := binSwapCols rFin p Uinv
+                let gElim := binElimRowsG rFin col gSw
+                let uElim := binElimRowsU rFin col gSw uSw
+                let uiElim := binElimColsUinv rFin col gSw uiSw
+                mripLoop (r + 1) rest gElim uElim uiElim (col :: acc)
+termination_by cols => cols.length
+
+def mripTransform {k n : Nat} (G : BinMat k n) (colOrder : List (Fin n)) :
+    Option (BinMat k n × BinMat k k × BinMat k k × List (Fin n)) :=
+  mripLoop 0 colOrder G (binMatId k) (binMatId k) []
+
+/-- Fixed-weight reflected Gray-code recursion (`Section 3.5`:
+    `G(m, w) = G(m-1, w)` with bit `m-1 = false`, followed by `(G(m-1, w-1)).reverse` with `true`). -/
+def osdGrayLists : Nat → Nat → List (List Bool)
+  | 0, 0 => [[]]
+  | 0, _ + 1 => []
+  | m + 1, 0 => [List.replicate (m + 1) false]
+  | m + 1, w + 1 =>
+      (osdGrayLists m (w + 1)).map (fun bs => bs ++ [false]) ++
+      (osdGrayLists m w).reverse.map (fun bs => bs ++ [true])
+
+def boolListWeight (bs : List Bool) : Nat :=
+  bs.countP (· == true)
+
+def boolListXor : List Bool → List Bool → List Bool
+  | a :: as, b :: bs => xor a b :: boolListXor as bs
+  | _, _ => []
+
+/-- Weighted channel LLR disagreement on a general `n`-bit codeword `w : Fin n → Bool`. -/
+def llrDisagreeVec {n : Nat} (llrs : Fin n → Int) (w : Fin n → Bool) : Int :=
+  (List.finRange n).foldl (fun acc i => acc + llrBitDisagree (llrs i) (w i)) 0
+
+/-- Hard slice on `llrs i` (`Section 3.1`: positive or zero slices to `0`/`false`, negative to `1`/`true`). -/
+def llrHardBit (ell : Int) : Bool :=
+  decide (ell < 0)
+
+/-- `GF(2^7)` multiplication modulo primitive `0x89` (`x^7 + x^3 + 1`) for `eBCH(128,64)`. -/
+def gf7MulX (x : BitVec 7) : BitVec 7 :=
+  (x <<< 1) ^^^ (bvBitMask x 6 7 &&& 0x09#7)
+
+def gf7IterMulX : Nat → BitVec 7 → BitVec 7
+  | 0, x => x
+  | k + 1, x => gf7MulX (gf7IterMulX k x)
+
+def gf7MulAux (a b : BitVec 7) : Nat → BitVec 7
+  | 0 => 0#7
+  | k + 1 => gf7MulAux a b k ^^^ (bvBitMask b k 7 &&& gf7IterMulX k a)
+
+def gf7Mul (a b : BitVec 7) : BitVec 7 :=
+  gf7MulAux a b 7
+
+def gf7Pow (x : BitVec 7) : Nat → BitVec 7
+  | 0 => 1#7
+  | e + 1 => gf7Mul x (gf7Pow x e)
+
+/-- Top-down binary Euclidean remainder of 127-bit `p` modulo degree-63 `g` (`0xa1ab815bc7ec8025`). -/
+def polyMod127By63Aux (g127 : BitVec 127) : Nat → BitVec 127 → BitVec 127
+  | 0, p => p
+  | k + 1, p =>
+      let bit := 63 + k
+      let pNext := p ^^^ (bvBitMask p bit 127 &&& (g127 <<< k))
+      polyMod127By63Aux g127 k pNext
+
+def kEbch128Gen64 : BitVec 64 := 0xa1ab815bc7ec8025#64
+
+def ebch128Cyc127 (m : BitVec 64) : BitVec 127 :=
+  let shifted : BitVec 127 := (m.zeroExtend 127) <<< 63
+  let g127 : BitVec 127 := kEbch128Gen64.zeroExtend 127
+  let rem : BitVec 127 := (polyMod127By63Aux g127 64 shifted) &&& ((1#127 <<< 63) - 1#127)
+  shifted ^^^ rem
+
+def ebch128Encode (m : BitVec 64) : BitVec 128 :=
+  let c127 := ebch128Cyc127 m
+  let oddPar : Bool := bitVecPopcount c127 % 2 == 1
+  (c127.zeroExtend 128 <<< 1) ||| (if oddPar then 1#128 else 0#128)
+
+/-! ### 11. Syndrome-Cut Trellis, Viterbi List, WAVA & Line Trellis (`Section 3.3, 3.4` & `6.8`) -/
+
+/-- Insert a `Nat` bitvector into a descending echelon basis over `GF(2)`. -/
+def gf2BasisInsert (x : Nat) : List Nat → List Nat
+  | [] => if x == 0 then [] else [x]
+  | b :: bs =>
+      if x == 0 then b :: bs
+      else
+        let xRed := if (Nat.xor x b) < x then Nat.xor x b else x
+        if xRed == 0 then b :: bs
+        else if b < xRed then xRed :: b :: bs
+        else b :: gf2BasisInsert xRed bs
+
+def gf2BasisOfCols (cols : List Nat) : List Nat :=
+  cols.foldl (fun basis c => gf2BasisInsert c basis) []
+
+def gf2RankCols (cols : List Nat) : Nat :=
+  (gf2BasisOfCols cols).length
+
+def gf2ReduceByBasis (x : Nat) (basis : List Nat) : Nat :=
+  basis.foldl (fun cur b => if (Nat.xor cur b) < cur then Nat.xor cur b else cur) x
+
+def gf2InSpan (cols : List Nat) (s : Nat) : Bool :=
+  gf2ReduceByBasis s (gf2BasisOfCols cols) == 0
+
+/-- Total section edges `\sum_{i=0}^{n-1} 2^{rank(prefix_{i+1}) + rank(suffix_i) - rank(all)}`
+    of a reduced intersection-of-spans syndrome trellis (`Section 3.3`). -/
+def syndromeCutSectionEdges (cols : List Nat) : Nat :=
+  let rTot := gf2RankCols cols
+  (List.range cols.length).foldl
+    (fun acc i =>
+      let a := gf2RankCols (cols.take (i + 1))
+      let b := gf2RankCols (cols.drop i)
+      acc + (1 <<< (a + b - rTot)))
+    0
+
+/-- Valid path through the intersection-of-spans reduced syndrome trellis from `0` to `0`. -/
+def syndromeCutPathCheck : List Nat → List Nat → Nat → List Bool → Bool
+  | _, [], cur, [] => cur == 0
+  | pref, h :: suff, cur, b :: bs =>
+      let inCut := gf2InSpan pref cur && gf2InSpan (h :: suff) cur
+      let nxt := if b then Nat.xor cur h else cur
+      inCut && syndromeCutPathCheck (h :: pref) suff nxt bs
+  | _, _, _, _ => false
+
+/-- Direct full-word syndrome `\bigoplus_{i} b_i * h_i` of `bits` against `cols`. -/
+def directColsSyndrome : List Nat → List Bool → Nat
+  | h :: hs, b :: bs => Nat.xor (if b then h else 0) (directColsSyndrome hs bs)
+  | _, _ => 0
+
+/-- Convolutional shift-register state transition `((state << 1) + b) mod 2^(K - 1)`. -/
+def convNextState (K : Nat) (state : Nat) (b : Bool) : Nat :=
+  ((state <<< 1) + (if b then 1 else 0)) % (1 <<< (K - 1))
+
+def convRunStates (K : Nat) (st : Nat) : List Bool → Nat
+  | [] => st
+  | b :: bs => convRunStates K (convNextState K st b) bs
+
+/-- Tail-biting initial state formed by shifting the last `K - 1` chronological bits from `0`. -/
+def tailBitingInitState (K : Nat) (bits : List Bool) : Nat :=
+  convRunStates K 0 (bits.drop (bits.length - (K - 1)))
+
+/-- FM0 half-symbol transition (`Section 3.4`: `a = l xor 1`, `d = a xor (1 - b)`, next state `d`). -/
+def fm0Step (prevLevel : Bool) (b : Bool) : (Bool × Bool) × Bool :=
+  let a := !prevLevel
+  let d := xor a (!b)
+  ((a, d), d)
+
+def fm0Encode (l0 : Bool) : List Bool → List (Bool × Bool)
+  | [] => []
+  | b :: bs =>
+      let (pair, l1) := fm0Step l0 b
+      pair :: fm0Encode l1 bs
+
+def fm0DecodeHalfPairs (l0 : Bool) : List (Bool × Bool) → Option (List Bool)
+  | [] => some []
+  | (a, d) :: rest =>
+      if a == !l0 then
+        let b := !(xor a d)
+        match fm0DecodeHalfPairs d rest with
+        | some bs => some (b :: bs)
+        | none => none
+      else
+        none
+
+/-- Miller half-symbol transition (`Section 3.4`:
+    `a = l xor ((1 - p) * (1 - b))`, `d = a xor b`, next state `(d, b)`). -/
+def millerStep (prevLevel prevBit : Bool) (b : Bool) : (Bool × Bool) × (Bool × Bool) :=
+  let a := xor prevLevel ((!prevBit) && (!b))
+  let d := xor a b
+  ((a, d), (d, b))
+
+def millerEncode (l0 p0 : Bool) : List Bool → List (Bool × Bool)
+  | [] => []
+  | b :: bs =>
+      let (pair, (l1, p1)) := millerStep l0 p0 b
+      pair :: millerEncode l1 p1 bs
+
+def millerDecodeHalfPairs (l0 p0 : Bool) : List (Bool × Bool) → Option (List Bool)
+  | [] => some []
+  | (a, d) :: rest =>
+      let b := xor a d
+      if a == xor l0 ((!p0) && (!b)) then
+        match millerDecodeHalfPairs d b rest with
+        | some bs => some (b :: bs)
+        | none => none
+      else
+        none
+
+/-- Weighted LLR disagreement over a sequence of half-symbol pairs `(a_t, d_t)`. -/
+def halfSymbolDisagree : List (Int × Int) → List (Bool × Bool) → Int
+  | (la, ld) :: lrest, (a, d) :: prest =>
+      llrBitDisagree la a + llrBitDisagree ld d + halfSymbolDisagree lrest prest
+  | _, _ => 0
+
+/-! ### 12. HF LDPC, Layered Min-Sum, QRN, VARA QC-LDPC & HARQ (`Section 3.6, 3.7` & `6.9`) -/
+
+structure LdpcParentSpec where
+  graphId : Nat
+  n : Nat
+  k : Nat
+  u : Nat
+  hEdges : Nat
+  scaleNum : Nat
+  scaleDen : Nat
+  maxOrder : Nat
+  deriving DecidableEq, Repr
+
+structure LdpcFreeDvSpec where
+  profileId : Nat
+  parentId : Nat
+  u : Nat
+  sentSys : Nat
+  fixedOnes : Nat
+  wireN : Nat
+  deriving DecidableEq, Repr
+
+/-- Shortening projection for FreeDV modes `17..22`: appends `fixedOnes` `true` bits to `sysPrefix`
+    of length `sentSys`, computes parent parity `parityFn (sysPrefix ++ replicate fixedOnes true)`,
+    and transmits `(sysPrefix, parity)` (`Section 3.6`). -/
+def freeDvProjectEncode (fixedOnes : Nat) (parityFn : List Bool → List Bool) (sysPrefix : List Bool) :
+    List Bool × List Bool :=
+  let fullSys := sysPrefix ++ List.replicate fixedOnes true
+  (sysPrefix, parityFn fullSys)
+
+/-- Receiver fixed-ones restoration for FreeDV modes `17..22`: inserts `fixedOnes` `true` bits
+    between received `rxSys` and `rxParity` to reconstruct the full parent `(sys, parity)` word. -/
+def freeDvRestoreOnes (fixedOnes : Nat) (rxSys rxParity : List Bool) : List Bool × List Bool :=
+  (rxSys ++ List.replicate fixedOnes true, rxParity)
+
+/-- Sign of an extrinsic in layered normalized min-sum (`Section 3.6`: `0` has positive sign `false`). -/
+def minSumNegSign (x : Int) : Bool :=
+  decide (x < 0)
+
+/-- Explicit minimum magnitude excluding `skipIdx`, scaled by `floor(scaleNum * minOther / scaleDen)`
+    and signed by the XOR of signs of all `j != skipIdx` (`Section 3.6`). -/
+def minSumExplicitEdge {d : Nat} (scaleNum scaleDen : Nat) (extrinsics : Fin d → Int) (skipIdx : Fin d) :
+    Int :=
+  let others := (List.finRange d).filter (fun j => j != skipIdx)
+  match others with
+  | [] => 0
+  | j0 :: js =>
+      let minOther := js.foldl (fun best j => min best (extrinsics j).natAbs) (extrinsics j0).natAbs
+      let signOther := (j0 :: js).foldl (fun s j => xor s (minSumNegSign (extrinsics j))) false
+      let mag := (scaleNum * minOther) / scaleDen
+      if mag == 0 then 0 else if signOther then -Int.ofNat mag else Int.ofNat mag
+
+/-- Single-pass `(min1, idx1, min2, totalSign)` two-minimum scan with multiplicity (`Section 3.6`). -/
+def minSumTwoMinEdge {d : Nat} (scaleNum scaleDen : Nat) (extrinsics : Fin d → Int) (edge : Fin d) :
+    Int :=
+  if h : 2 ≤ d then
+    let i0 : Fin d := ⟨0, by omega⟩
+    let i1 : Fin d := ⟨1, by omega⟩
+    let m0 := (extrinsics i0).natAbs
+    let m1 := (extrinsics i1).natAbs
+    let init : Nat × Fin d × Nat :=
+      if m0 ≤ m1 then (m0, i0, m1) else (m1, i1, m0)
+    let (min1, idx1, min2) :=
+      ((List.finRange d).drop 2).foldl
+        (fun (a1, id1, a2) j =>
+          let mj := (extrinsics j).natAbs
+          if mj < a1 then (mj, j, a1)
+          else if mj < a2 then (a1, id1, mj)
+          else (a1, id1, a2))
+        init
+    let totSign := (List.finRange d).foldl (fun s j => xor s (minSumNegSign (extrinsics j))) false
+    let minOther := if edge == idx1 then min2 else min1
+    let signOther := xor totSign (minSumNegSign (extrinsics edge))
+    let mag := (scaleNum * minOther) / scaleDen
+    if mag == 0 then 0 else if signOther then -Int.ofNat mag else Int.ofNat mag
+  else
+    0
+
+/-- General exact round-to-nearest ties-to-even `RNE(num / den)` for `den > 0` (`Section 3.7`). -/
+def rneDivNat (num den : Nat) : Nat :=
+  if den == 0 then 0
+  else
+    let q := num / den
+    let r := num % den
+    if 2 * r > den then q + 1
+    else if 2 * r < den then q
+    else if q % 2 == 1 then q + 1
+    else q
+
+def clampSymInt (bound : Nat) (y : Int) : Int :=
+  let b := Int.ofNat bound
+  if y < -b then -b else if b < y then b else y
+
+/-- QRN symbol variance `v = min(2^32 - 1, max(vFloor, RNE(2304885 * r^2 / 2^20)))` (`Section 3.7`). -/
+def qrnVarianceFromMedian (vFloor : Nat) (rMed : Nat) : Nat :=
+  let est := rneDivNat (2304885 * rMed * rMed) 1048576
+  min 4294967295 (max vFloor est)
+
+/-- QRN tone LLR transform for fixed pilot median `rMed`, `vFloor`, and `vNom` (`Section 3.7`). -/
+def qrnToneLlr (vFloor vNom rMed : Nat) (y : Int) : Int :=
+  let v := qrnVarianceFromMedian vFloor rMed
+  if 4 * v > 81 * vNom then
+    0
+  else
+    let a := 4096 + 3 * Nat.sqrt v
+    let yClip := clampSymInt a y
+    if yClip == 0 then
+      0
+    else
+      let mag := yClip.natAbs
+      let scaled := min 4096 (rneDivNat (mag * 1549082005) (512 * v))
+      if scaled == 0 then 0
+      else if yClip < 0 then -Int.ofNat scaled else Int.ofNat scaled
+
+/-- VARA QC-LDPC systematic block offsets by group `floor(r / 8)` (`Section 3.7`). -/
+def varaSysOffsets (grp : Nat) : Nat × Nat × Nat :=
+  if grp == 0 then (0, 1, 3)
+  else if grp == 1 then (0, 2, 5)
+  else (0, 3, 7)
+
+/-- XOR of the three shifted systematic coordinates in VARA QC-LDPC row `(r, t)`. -/
+def varaSysRowXor (shifts : Fin 24 → Nat × Nat × Nat) (Z : Nat)
+    (u : Fin 8 → Nat → Bool) (r : Fin 24) (t : Nat) : Bool :=
+  let (d0, d1, d2) := varaSysOffsets (r.val / 8)
+  let (s0, s1, s2) := shifts r
+  let b0 : Fin 8 := ⟨(r.val + d0) % 8, Nat.mod_lt _ (by decide)⟩
+  let b1 : Fin 8 := ⟨(r.val + d1) % 8, Nat.mod_lt _ (by decide)⟩
+  let b2 : Fin 8 := ⟨(r.val + d2) % 8, Nat.mod_lt _ (by decide)⟩
+  xor (xor (u b0 ((t + s0) % Z)) (u b1 ((t + s1) % Z))) (u b2 ((t + s2) % Z))
+
+/-- Lower-bidiagonal parity recurrence `p_{r, t} = p_{r-1, t} xor sysRowXor(r, t)` (`Section 3.7`). -/
+def varaEncodeParityAux (shifts : Fin 24 → Nat × Nat × Nat) (Z : Nat)
+    (u : Fin 8 → Nat → Bool) : Nat → Nat → Bool
+  | 0, t => varaSysRowXor shifts Z u ⟨0, by decide⟩ (t % Z)
+  | r + 1, t =>
+      if h : r + 1 < 24 then
+        xor (varaEncodeParityAux shifts Z u r (t % Z))
+            (varaSysRowXor shifts Z u ⟨r + 1, h⟩ (t % Z))
+      else
+        false
+
+def varaEncodeParity (shifts : Fin 24 → Nat × Nat × Nat) (Z : Nat)
+    (u : Fin 8 → Nat → Bool) (r : Fin 24) (t : Nat) : Bool :=
+  varaEncodeParityAux shifts Z u r.val (t % Z)
+
+/-- Check syndrome bit at block row `r`, circulant offset `t` (`Section 3.7`). -/
+def varaCheckSyndrome (shifts : Fin 24 → Nat × Nat × Nat) (Z : Nat)
+    (u : Fin 8 → Nat → Bool) (p : Fin 24 → Nat → Bool) (r : Fin 24) (t : Nat) : Bool :=
+  let tMod := t % Z
+  let prevP :=
+    match r.val with
+    | 0 => false
+    | rPrev + 1 =>
+        if h : rPrev < 24 then p ⟨rPrev, h⟩ tMod else false
+  xor (xor prevP (p r tMod)) (varaSysRowXor shifts Z u r tMod)
+
+/-- Cumulative distinct parity prefix lengths `D = [ceil(k/7), ceil(k/3), k, 2k, 3k]` (`Section 3.7`). -/
+def varaParityLenD (k : Nat) : Fin 5 → Nat
+  | ⟨0, _⟩ => (k + 6) / 7
+  | ⟨1, _⟩ => (k + 2) / 3
+  | ⟨2, _⟩ => k
+  | ⟨3, _⟩ => 2 * k
+  | ⟨4, _⟩ => 3 * k
+
+/-- Half-open systematic bit interval `[lo, hi)` transmitted in RV `rv` (`0..4`). -/
+def varaRvSysInterval (k rv : Nat) : Nat × Nat :=
+  if rv == 0 then (0, k)
+  else ((rv - 1) * (k / 4), rv * (k / 4))
+
+/-- Half-open parity stream interval `[lo, hi)` transmitted in RV `rv` starting at rate `q`. -/
+def varaRvParityInterval (k q rv : Nat) : Nat × Nat :=
+  if rv == 0 then
+    if h : q < 5 then (0, varaParityLenD k ⟨q, h⟩) else (0, 0)
+  else
+    if h : q + rv < 5 then
+      (varaParityLenD k ⟨q + rv - 1, by omega⟩, varaParityLenD k ⟨q + rv, h⟩)
+    else
+      (0, 0)
+
+/-- Persistent HARQ combining state (`Section 3.7`). -/
+structure HarqCombineState (motherLen : Nat) where
+  session : Nat
+  sequence : Nat
+  k : Nat
+  rate : Nat
+  looksBudget : Nat
+  lastRound : Option (Nat × Nat)  -- `(rv, repeat)`
+  sumQ8 : Fin motherLen → Int
+  visits : Fin motherLen → Nat
+  totalAbsQ8 : Int
+  normOffsetQ16 : Int
+
+structure HarqRoundInput (motherLen : Nat) where
+  kind : Nat       -- `0 = DATA, 1 = NAK, 2 = ACK`
+  rv : Nat
+  rep : Nat
+  session : Nat
+  sequence : Nat
+  k : Nat
+  rate : Nat
+  looks : Nat
+  obs : List (Fin motherLen × Int)
+  roundNormQ16 : Int
+
+inductive HarqStatus where
+  | ok
+  | errDuplicate
+  | errBadState
+  | errInvalidArg
+  deriving DecidableEq, Repr
+
+/-- Legal next `(rv, repeat)` predicate (`Section 3.7` bullet 1:
+    starts at `(0, 0)`, thereafter accepts only `(rv, rep + 1)` or `(rv + 1, 0)`). -/
+def harqNextRoundStatus (q : Nat) (last : Option (Nat × Nat)) (rv rep : Nat) : HarqStatus :=
+  if !(decide (rv ≤ 4 - q) && decide (rep ≤ 3)) then
+    HarqStatus.errInvalidArg
+  else
+    match last with
+    | none =>
+        if rv == 0 && rep == 0 then HarqStatus.ok else HarqStatus.errBadState
+    | some (lastRv, lastRep) =>
+        if decide (rv < lastRv) || (rv == lastRv && decide (rep ≤ lastRep)) then
+          HarqStatus.errDuplicate
+        else if (rv == lastRv && rep == lastRep + 1) || (rv == lastRv + 1 && rep == 0) then
+          HarqStatus.ok
+        else
+          HarqStatus.errBadState
+
+/-- Validate-before-write HARQ `combine` step (`Section 3.7` bullets 1 & 3). -/
+def harqCombineStep {motherLen : Nat}
+    (st : HarqCombineState motherLen)
+    (inp : HarqRoundInput motherLen) : HarqStatus × HarqCombineState motherLen :=
+  if !(inp.kind == 0 &&
+       inp.session == st.session &&
+       inp.sequence == st.sequence &&
+       inp.k == st.k &&
+       inp.rate == st.rate &&
+       decide (st.rate ≤ 4) &&
+       decide (4 * (5 - st.rate) ≤ inp.looks) &&
+       inp.looks == st.looksBudget &&
+       decide ((inp.obs.map Prod.fst).Nodup) &&
+       inp.obs.all (fun (idx, x) =>
+         decide (-32767 ≤ x ∧ x ≤ 32767) &&
+         decide (st.visits idx + 1 ≤ (if idx.val < st.k then 8 else 4)))) then
+    (HarqStatus.errInvalidArg, st)
+  else
+    match harqNextRoundStatus st.rate st.lastRound inp.rv inp.rep with
+    | HarqStatus.ok =>
+        let newSum : Fin motherLen → Int := fun idx =>
+          inp.obs.foldl (fun acc (j, x) => if j == idx then acc + x else acc) (st.sumQ8 idx)
+        let newVis : Fin motherLen → Nat := fun idx =>
+          inp.obs.foldl (fun acc (j, _) => if j == idx then acc + 1 else acc) (st.visits idx)
+        let addAbs : Int :=
+          inp.obs.foldl (fun acc (_, x) => acc + Int.ofNat x.natAbs) 0
+        (HarqStatus.ok,
+         { st with
+           lastRound := some (inp.rv, inp.rep),
+           sumQ8 := newSum,
+           visits := newVis,
+           totalAbsQ8 := st.totalAbsQ8 + addAbs,
+           normOffsetQ16 := st.normOffsetQ16 + inp.roundNormQ16 })
+    | errSt => (errSt, st)
+
+/-- General two-phase public operation execution (`Section 2.4`):
     Phase 1 validates & stages inside `scratch` only (`0` protected stores);
     Phase 2 commits to `protectedPayload`/`protectedReport` strictly when Phase 1 returns `some`. -/
 def runPublicOp {Report : Type}
@@ -637,5 +1474,279 @@ def runAtomicBatch {B : Nat} {HardValid : List (BitVec 8) → Prop}
        scratch := newScratch })
   else
     (OpStatus.errUncorrectable, { init with scratch := newScratch })
+
+/-! ### 13. Combinatorial, OSD Basis, Acyclic/Circular Trellis DP & Systematic Kernel Primitives -/
+
+/-- Binomial coefficient `\binom{n}{k}` in zero-Mathlib Lean 4 core. -/
+def natChoose : Nat → Nat → Nat
+  | _, 0 => 1
+  | 0, _ + 1 => 0
+  | n + 1, k + 1 => natChoose n k + natChoose n (k + 1)
+
+/-- Sum of `Int`-valued weights over `Fin n`. -/
+def sumFinInt {n : Nat} (f : Fin n → Int) : Int :=
+  (List.finRange n).foldl (fun acc i => acc + f i) 0
+
+/-- Matrix transpose over `GF(2)`. -/
+def binMatTranspose {r c : Nat} (M : BinMat r c) : BinMat c r :=
+  fun i j => M j i
+
+/-- `GF(2)` linear independence of `m` selected columns of `M : BinMat r c`. -/
+def binColsIndep {r c m : Nat} (M : BinMat r c) (cols : Fin m → Fin c) : Prop :=
+  ∀ coeff : Fin m → Bool,
+    (∀ i : Fin r, binDot (fun j => M i (cols j)) coeff = false) →
+    ∀ j : Fin m, coeff j = false
+
+/-- Deterministic binary-input trellis terminal state after driving `bits` from `s0`. -/
+def trellisEndState {S : Nat} (nextSt : Fin S → Bool → Fin S) (s0 : Fin S) : List Bool → Fin S
+  | [] => s0
+  | b :: bs => trellisEndState nextSt (nextSt s0 b) bs
+
+/-- Cumulative branch cost along a binary-input trellis starting at time `t` and state `s0`. -/
+def trellisPathCost {S : Nat} (nextSt : Fin S → Bool → Fin S)
+    (branchCost : Nat → Fin S → Bool → Int) : Nat → Fin S → List Bool → Int
+  | _, _, [] => 0
+  | t, s0, b :: bs =>
+      branchCost t s0 b + trellisPathCost nextSt branchCost (t + 1) (nextSt s0 b) bs
+
+/-- Deterministic minimum-cost selector preserving the left argument on ties (`ca <= cb`). -/
+def optMinOriginPath {Orig : Type}
+    (a b : Option (Int × Orig × List Bool)) : Option (Int × Orig × List Bool) :=
+  match a, b with
+  | none, y => y
+  | x, none => x
+  | some (ca, oa, pa), some (cb, ob, pb) =>
+      if ca ≤ cb then some (ca, oa, pa) else some (cb, ob, pb)
+
+/-- One forward Add-Compare-Select (ACS) step tracking `(cost, originState, survivorBits)`. -/
+def trellisAcsStep {S : Nat} (nextSt : Fin S → Bool → Fin S)
+    (branchCost : Nat → Fin S → Bool → Int) (t : Nat)
+    (dp : Fin S → Option (Int × Fin S × List Bool)) :
+    Fin S → Option (Int × Fin S × List Bool) :=
+  fun dst =>
+    (List.finRange S).foldl
+      (fun best src =>
+        let tryBit (b : Bool) : Option (Int × Fin S × List Bool) :=
+          if nextSt src b == dst then
+            match dp src with
+            | none => none
+            | some (cPrev, orig, pPrev) =>
+                some (cPrev + branchCost t src b, orig, pPrev ++ [b])
+          else
+            none
+        optMinOriginPath (optMinOriginPath best (tryBit false)) (tryBit true))
+      none
+
+/-- Multi-step forward ACS recurrence across `steps` trellis sections starting at time `t`. -/
+def trellisAcsRun {S : Nat} (nextSt : Fin S → Bool → Fin S)
+    (branchCost : Nat → Fin S → Bool → Int) :
+    Nat → Nat → (Fin S → Option (Int × Fin S × List Bool)) →
+      (Fin S → Option (Int × Fin S × List Bool))
+  | _, 0, dp => dp
+  | t, steps + 1, dp =>
+      trellisAcsRun nextSt branchCost (t + 1) steps (trellisAcsStep nextSt branchCost t dp)
+
+/-- Last-deviation subspace representation `(baseBits, freePrefixLen)`:
+    all length-`T` bitstrings agreeing with `baseBits` on indices `i >= freePrefixLen`. -/
+def inLastDevSubspace (baseBits : List Bool) (freePrefixLen : Nat) (cand : List Bool) : Prop :=
+  cand.length = baseBits.length ∧
+  ∀ i : Nat, freePrefixLen ≤ i → i < baseBits.length → cand.getD i false = baseBits.getD i false
+
+/-- Flip bit `idx` of a `List Bool`, leaving all other positions unchanged. -/
+def flipBoolListAt (bs : List Bool) (idx : Nat) : List Bool :=
+  (List.range bs.length).map (fun i => if i == idx then !(bs.getD i false) else bs.getD i false)
+
+/-- Child subspaces generated by splitting `(baseBits, freePrefixLen)` at every possible last
+    deviation `d < freePrefixLen` (`Section 3.4` & `Theorem 50`). -/
+def lastDevChildren (baseBits : List Bool) (freePrefixLen : Nat) : List (List Bool × Nat) :=
+  (List.range freePrefixLen).map (fun d => (flipBoolListAt baseBits d, d))
+
+/-- Bounded WAVA multi-pass execution counter (`maxPasses` passes of `T` ACS steps each,
+    returning `(passesExecuted, totalStepsExecuted, finalDp)`). -/
+def wavaBoundedPasses {S : Nat} (nextSt : Fin S → Bool → Fin S)
+    (branchCost : Nat → Fin S → Bool → Int) (T : Nat) :
+    Nat → (Fin S → Int) → Nat × Nat × (Fin S → Option (Int × Fin S × List Bool))
+  | 0, initPot =>
+      (0, 0, fun s => some (initPot s, s, []))
+  | rem + 1, initPot =>
+      let dpPass := trellisAcsRun nextSt branchCost 0 T (fun s => some (initPot s, s, []))
+      if rem == 0 then
+        (1, T, dpPass)
+      else
+        let nextPot : Fin S → Int := fun s =>
+          match dpPass s with
+          | some (c, _, _) => c
+          | none => initPot s
+        let (pRest, sRest, dpFinal) := wavaBoundedPasses nextSt branchCost T rem nextPot
+        (1 + pRest, T + sRest, dpFinal)
+
+/-- Number of systematic pivot disagreements between `u : Fin k → Bool` and the channel hard slice
+    on `piv : Fin k → Fin n` (`Theorem 46`). -/
+def osdPivotDiffCount {k n : Nat} (llrs : Fin n → Int) (piv : Fin k → Fin n)
+    (u : Fin k → Bool) : Nat :=
+  ((List.finRange k).filter (fun m => u m != llrHardBit (llrs (piv m)))).length
+
+/-- Sum of the `q + 1` smallest systematic pivot LLR magnitudes (`q + 1 <= k`, `Theorem 46`). -/
+def osdStopThreshold {k n : Nat} (llrs : Fin n → Int) (piv : Fin k → Fin n)
+    (q : Nat) (hqk : q + 1 ≤ k) : Int :=
+  sumFinInt (fun s : Fin (q + 1) =>
+    Int.ofNat (llrs (piv ⟨s.val, Nat.lt_of_lt_of_le s.isLt hqk⟩)).natAbs)
+
+/-- The 9 cyclotomic coset leaders modulo 127 generating the 63 roots of `eBCH(128, 64)` (`Theorem 47`). -/
+def ebch128CosetLeaders : List Nat := [1, 3, 5, 7, 9, 11, 13, 15, 19]
+
+/-- Size-7 Frobenius cyclotomic coset `{c * 2^t mod 127 : 0 <= t < 7}` (`Theorem 47`). -/
+def ebch128Coset (c : Nat) : List Nat :=
+  (List.range 7).map (fun t => (c * (1 <<< t)) % 127)
+
+/-- 63-element cyclotomic root set of `kEbch128Gen64` over `GF(2^7)` (`0x89`, `Theorem 47`). -/
+def ebch128Cyclotomic63 : List Nat :=
+  ebch128CosetLeaders.flatMap ebch128Coset
+
+def bvEval7Aux {w : Nat} (v : BitVec w) (z : BitVec 7) : Nat → BitVec 7
+  | 0 => 0#7
+  | m + 1 => bvEval7Aux v z m ^^^ (if v.getLsbD m then gf7Pow z m else 0#7)
+
+/-- Polynomial evaluation `\bigoplus_{i=0}^{w-1} v_i * z^i` of `v : BitVec w` at `z : BitVec 7` (`Theorem 47`). -/
+def bvEval7 {w : Nat} (v : BitVec w) (z : BitVec 7) : BitVec 7 :=
+  bvEval7Aux v z w
+
+/-- `inColSpan cols s`: `s` is a `GF(2)` linear combination of `cols` (`Theorem 49`). -/
+def inColSpan (cols : List Nat) (s : Nat) : Prop :=
+  ∃ bits : List Bool, bits.length = cols.length ∧ directColsSyndrome cols bits = s
+
+/-- Invariant satisfied by `dp` after `steps` forward ACS sections from `initActive` (`Theorem 50`). -/
+def AcyclicDpValid {S : Nat}
+    (nextSt : Fin S → Bool → Fin S)
+    (branchCost : Nat → Fin S → Bool → Int)
+    (initActive : Fin S → Option Int)
+    (t0 steps : Nat)
+    (dp : Fin S → Option (Int × Fin S × List Bool)) : Prop :=
+  ∀ dst : Fin S,
+    (dp dst = none →
+      ∀ (s0 : Fin S) (v0 : Int) (bits : List Bool),
+        initActive s0 = some v0 → bits.length = steps →
+        trellisEndState nextSt s0 bits ≠ dst) ∧
+    (∀ (cBest : Int) (orig : Fin S) (pBest : List Bool),
+      dp dst = some (cBest, orig, pBest) →
+      (∃ v0 : Int,
+        initActive orig = some v0 ∧
+        pBest.length = steps ∧
+        trellisEndState nextSt orig pBest = dst ∧
+        cBest = v0 + trellisPathCost nextSt branchCost t0 orig pBest) ∧
+      (∀ (s0 : Fin S) (v0 : Int) (bits : List Bool),
+        initActive s0 = some v0 → bits.length = steps →
+        trellisEndState nextSt s0 bits = dst →
+        cBest ≤ v0 + trellisPathCost nextSt branchCost t0 s0 bits))
+
+/-- 2-state FM0 trellis transition on `Fin 2` (`0 -> false`, `1 -> true`, `Theorem 53`). -/
+def fm0NextFin (st : Fin 2) (b : Bool) : Fin 2 :=
+  let (_, l1) := fm0Step (st.val == 1) b
+  if l1 then ⟨1, by decide⟩ else ⟨0, by decide⟩
+
+def fm0BranchCost (llrs : List (Int × Int)) (t : Nat) (st : Fin 2) (b : Bool) : Int :=
+  let (la, ld) := llrs.getD t (0, 0)
+  let ((a, d), _) := fm0Step (st.val == 1) b
+  llrBitDisagree la a + llrBitDisagree ld d
+
+/-- 4-state Miller trellis transition on `Fin 4` (`2 * l + p`, `Theorem 53`). -/
+def millerNextFin (st : Fin 4) (b : Bool) : Fin 4 :=
+  let l0 := st.val / 2 == 1
+  let p0 := st.val % 2 == 1
+  let (_, (l1, p1)) := millerStep l0 p0 b
+  ⟨(if l1 then 2 else 0) + (if p1 then 1 else 0), by cases l1 <;> cases p1 <;> decide⟩
+
+def millerBranchCost (llrs : List (Int × Int)) (t : Nat) (st : Fin 4) (b : Bool) : Int :=
+  let l0 := st.val / 2 == 1
+  let p0 := st.val % 2 == 1
+  let (la, ld) := llrs.getD t (0, 0)
+  let ((a, d), _) := millerStep l0 p0 b
+  llrBitDisagree la a + llrBitDisagree ld d
+
+/-- Select the minimum-cost terminal survivor across all `S` states of a forward ACS table (`Theorem 53`). -/
+def trellisBestTerminal {S : Nat}
+    (dp : Fin S → Option (Int × Fin S × List Bool)) : Option (Int × Fin S × List Bool) :=
+  (List.finRange S).foldl (fun best s => optMinOriginPath best (dp s)) none
+
+/-- Wire-permuted systematic parity-check matrix `[H_sys | H_par] * P^{-1}` (`Theorem 54`). -/
+def sysPermutedH {k m : Nat} (H_sys : BinMat m k) (H_par : BinMat m m)
+    (permInv : Fin (k + m) → Fin (k + m)) : BinMat m (k + m) :=
+  fun r j =>
+    let p := permInv j
+    if h : p.val < k then H_sys r ⟨p.val, h⟩
+    else H_par r ⟨p.val - k, by omega⟩
+
+/-- Wire-permuted systematic generator matrix `[I_k | (H_par_inv * H_sys)^T] * P^{-1}` (`Theorem 54`). -/
+def sysPermutedG {k m : Nat} (H_sys : BinMat m k) (H_par_inv : BinMat m m)
+    (permInv : Fin (k + m) → Fin (k + m)) : BinMat k (k + m) :=
+  fun i j =>
+    let p := permInv j
+    if h : p.val < k then i.val == p.val
+    else (binMatMul H_par_inv H_sys) ⟨p.val - k, by omega⟩ i
+
+/-- Pack a 64-bit row MSB-first (`col 0` at bit `63`, `col 63` at bit `0`, `Section 3.6`). -/
+def packRow64Msb (row : Fin 64 → Bool) : BitVec 64 :=
+  (List.finRange 64).foldl
+    (fun acc c => if row c then acc ||| (1#64 <<< (63 - c.val)) else acc)
+    0#64
+
+/-- Bipartite Tanner check-to-variable incidence of lifted VARA QC-LDPC (`24*Z` checks, `32*Z`
+    variables: `0..8*Z-1` systematic blocks `0..7`, `8*Z..32*Z-1` parity blocks `0..23`, `Theorem 58`). -/
+def varaCheckIncidence (shifts : Fin 24 → Nat × Nat × Nat) (Z : Nat)
+    (r : Fin 24) (t : Fin Z) (v : Fin (32 * Z)) : Bool :=
+  let blk := v.val / Z
+  let off := v.val % Z
+  if blk < 8 then
+    let (d0, d1, d2) := varaSysOffsets (r.val / 8)
+    let (s0, s1, s2) := shifts r
+    ((blk == (r.val + d0) % 8) && (off == (t.val + s0) % Z)) ||
+    ((blk == (r.val + d1) % 8) && (off == (t.val + s1) % Z)) ||
+    ((blk == (r.val + d2) % 8) && (off == (t.val + s2) % Z))
+  else
+    let pBlk := blk - 8
+    ((pBlk == r.val) && (off == t.val)) ||
+    (decide (0 < r.val) && (pBlk + 1 == r.val) && (off == t.val))
+
+/-- Systematic unit message with a single `true` bit at block `b`, circulant index `idx` (`Theorem 58`). -/
+def varaSysUnit (b : Fin 8) (idx : Nat) : Fin 8 → Nat → Bool :=
+  fun b' idx' => (b' == b) && (idx' == idx)
+
+/-- Hamming weight of a single `Z`-bit circulant block `0..Z-1` (`Theorem 58`). -/
+def varaBlockWeight (Z : Nat) (f : Nat → Bool) : Nat :=
+  ((List.range Z).filter f).length
+
+/-- Total systematic Hamming weight across all 8 circulant blocks `0..Z-1` (`Theorem 58`). -/
+def varaSysWeight (Z : Nat) (u : Fin 8 → Nat → Bool) : Nat :=
+  (List.finRange 8).foldl (fun acc b => acc + varaBlockWeight Z (u b)) 0
+
+/-- Fresh placement-initialized HARQ combining state (`Section 3.7` bullet 1 & `Theorem 60`). -/
+def harqZeroState (motherLen session sequence k rate looksBudget : Nat) :
+    HarqCombineState motherLen :=
+  { session := session,
+    sequence := sequence,
+    k := k,
+    rate := rate,
+    looksBudget := looksBudget,
+    lastRound := none,
+    sumQ8 := fun _ => 0,
+    visits := fun _ => 0,
+    totalAbsQ8 := 0,
+    normOffsetQ16 := 0 }
+
+/-- Reachable HARQ combining state along a trace of accepted `harqCombineStep` rounds (`Theorem 60`). -/
+inductive HarqReachable {motherLen : Nat} (session sequence k rate looksBudget : Nat) :
+    HarqCombineState motherLen → List (Fin motherLen × Int) → List Int → Prop where
+  | init :
+      rate ≤ 4 →
+      4 * (5 - rate) ≤ looksBudget →
+      HarqReachable session sequence k rate looksBudget
+        (harqZeroState motherLen session sequence k rate looksBudget) [] []
+  | step {st st' : HarqCombineState motherLen}
+      {allObs : List (Fin motherLen × Int)} {allNorms : List Int}
+      (inp : HarqRoundInput motherLen) :
+      HarqReachable session sequence k rate looksBudget st allObs allNorms →
+      harqCombineStep st inp = (HarqStatus.ok, st') →
+      HarqReachable session sequence k rate looksBudget st'
+        (allObs ++ inp.obs) (allNorms ++ [inp.roundNormQ16])
 
 end BobcatBounds

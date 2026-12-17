@@ -1,8 +1,9 @@
 /-
   BobcatBounds/Commit.lean
-  Verify-Then-Commit (`VTC`) Non-Mutation & Atomic Batch Theorems (Section 6.10):
+  Verify-Then-Commit (`VTC`) Non-Mutation, Atomic Batch & ACK Reference Soundness (Section 6.10):
     62 `failure_no_store`
     63 `batch_commit_atomic`
+    64 `ack_reference_sound`
 -/
 
 import BobcatBounds.Defs
@@ -145,5 +146,168 @@ theorem batch_commit_atomic
                   exact ⟨hAcc, hH0, hNp, hFor, hChk, hTail, hNoTie⟩
                 case isFalse =>
                   cases hIss
+
+/-- Theorem 64 (`ack_reference_sound`):
+    Whenever `varaAckStep` writes ACK bytes (either returning `OpStatus.ok` or appending any write
+    to `protectedStoreTrace` / mutating `protectedPayload`), a `VerifiedTicket` satisfying Theorem 42
+    was issued for `stagedPayload` on `(expectedProfile, expectedGen)`, `trustedRef` is present and
+    bound to `(stateSession, stateSeq)`, and `stagedPayload = ref.payloadBytes` byte-for-byte.
+    Under the explicit trusted-reference assumption that `trustedRef` holds `senderTruePayload` for
+    `(stateSession, stateSeq)`, no incorrect payload (`stagedPayload != senderTruePayload`) is ever
+    acknowledged or written to protected caller storage. -/
+theorem ack_reference_sound
+    (initMem : CallerMemoryState VerifyOutcome)
+    (stateSession stateSeq expectedProfile expectedGen : Nat)
+    (stagedPayload senderTruePayload : List (BitVec 8))
+    (vr : VerifyOutcome)
+    (trustedRef : Option TrustedAckReference)
+    (ackCodedBytes : List (BitVec 8))
+    (hTrustedRefTruthful :
+      ∀ ref : TrustedAckReference,
+        trustedRef = some ref →
+        ref.session = stateSession →
+        ref.sequence = stateSeq →
+        ref.payloadBytes = senderTruePayload) :
+    let (st, finalMem) :=
+      varaAckStep initMem stateSession stateSeq expectedProfile expectedGen
+        stagedPayload vr trustedRef ackCodedBytes
+    ((st = OpStatus.ok ∨
+      finalMem.protectedStoreTrace ≠ initMem.protectedStoreTrace ∨
+      finalMem.protectedPayload ≠ initMem.protectedPayload) →
+      ∃ (ticket : VerifiedTicket) (ref : TrustedAckReference) (w : Nat) (qRatio : Int),
+        st = OpStatus.ok ∧
+        trustedRef = some ref ∧
+        ref.session = stateSession ∧
+        ref.sequence = stateSeq ∧
+        stagedPayload = ref.payloadBytes ∧
+        stagedPayload = senderTruePayload ∧
+        ackCodedBytes.length = 16 ∧
+        finalMem.protectedPayload = ackCodedBytes ∧
+        finalMem.protectedStoreTrace = initMem.protectedStoreTrace ++ [ackCodedBytes] ∧
+        VerifiedTicket.issue? stagedPayload expectedProfile expectedGen vr = some ticket ∧
+        ticket.stagedBytes = stagedPayload ∧
+        ticket.profileTag = expectedProfile ∧
+        ticket.generation = expectedGen ∧
+        vr.winner = some w ∧
+        w < vr.candidateCount ∧
+        vr.logPostRatio = some qRatio ∧
+        vr.accepted = true ∧
+        vr.h0Evaluated = true ∧
+        vr.npPass = true ∧
+        vr.forneyPass = true ∧
+        vr.checksPass = true ∧
+        vr.tailBound = true ∧
+        vr.hasTie = false) ∧
+    (stagedPayload ≠ senderTruePayload →
+      st ≠ OpStatus.ok ∧
+      finalMem.protectedPayload = initMem.protectedPayload ∧
+      finalMem.protectedReport = initMem.protectedReport ∧
+      finalMem.protectedStoreTrace = initMem.protectedStoreTrace) := by
+  dsimp only
+  have hMain :
+      let (st, finalMem) :=
+        varaAckStep initMem stateSession stateSeq expectedProfile expectedGen
+          stagedPayload vr trustedRef ackCodedBytes
+      (st = OpStatus.ok ∨
+       finalMem.protectedStoreTrace ≠ initMem.protectedStoreTrace ∨
+       finalMem.protectedPayload ≠ initMem.protectedPayload) →
+      ∃ (ticket : VerifiedTicket) (ref : TrustedAckReference) (w : Nat) (qRatio : Int),
+        st = OpStatus.ok ∧
+        trustedRef = some ref ∧
+        ref.session = stateSession ∧
+        ref.sequence = stateSeq ∧
+        stagedPayload = ref.payloadBytes ∧
+        stagedPayload = senderTruePayload ∧
+        ackCodedBytes.length = 16 ∧
+        finalMem.protectedPayload = ackCodedBytes ∧
+        finalMem.protectedStoreTrace = initMem.protectedStoreTrace ++ [ackCodedBytes] ∧
+        VerifiedTicket.issue? stagedPayload expectedProfile expectedGen vr = some ticket ∧
+        ticket.stagedBytes = stagedPayload ∧
+        ticket.profileTag = expectedProfile ∧
+        ticket.generation = expectedGen ∧
+        vr.winner = some w ∧
+        w < vr.candidateCount ∧
+        vr.logPostRatio = some qRatio ∧
+        vr.accepted = true ∧
+        vr.h0Evaluated = true ∧
+        vr.npPass = true ∧
+        vr.forneyPass = true ∧
+        vr.checksPass = true ∧
+        vr.tailBound = true ∧
+        vr.hasTie = false := by
+    dsimp only
+    unfold varaAckStep
+    cases hIss : VerifiedTicket.issue? stagedPayload expectedProfile expectedGen vr with
+    | none =>
+      intro hOr
+      rcases hOr with hOk | hTr | hPay
+      · cases hOk
+      · exact False.elim (hTr rfl)
+      · exact False.elim (hPay rfl)
+    | some tk =>
+      cases hRef : trustedRef with
+      | none =>
+        intro hOr
+        rcases hOr with hOk | hTr | hPay
+        · cases hOk
+        · exact False.elim (hTr rfl)
+        · exact False.elim (hPay rfl)
+      | some ref =>
+        dsimp only
+        split
+        case isTrue hCond =>
+          intro _
+          simp only [Bool.and_eq_true, Bool.not_eq_true', decide_eq_true_eq] at hCond
+          rcases hCond with
+            ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨hLen16, hSess⟩, hSeq⟩, hEqRef⟩, hTkB⟩, hTkP⟩, hTkG⟩, hAcc⟩, hWinTk⟩, hNoTie⟩,
+              hH0⟩, hNp⟩, hFor⟩, hChk⟩, hTail⟩
+          have hTrueEq : ref.payloadBytes = senderTruePayload :=
+            hTrustedRefTruthful ref hRef hSess hSeq
+          have hStagedTrue : stagedPayload = senderTruePayload := hEqRef.trans hTrueEq
+          unfold VerifiedTicket.issue? at hIss
+          cases hW : vr.winner with
+          | none => rw [hW] at hIss; cases hIss
+          | some w =>
+            cases hL : vr.logPostRatio with
+            | none => rw [hW, hL] at hIss; cases hIss
+            | some q =>
+              rw [hW, hL] at hIss
+              dsimp only at hIss
+              split at hIss
+              case isTrue hFlags =>
+                injection hIss with hTkEq
+                subst hTkEq
+                simp only [Bool.and_eq_true, Bool.not_eq_true', decide_eq_true_eq] at hFlags
+                rcases hFlags with ⟨⟨⟨⟨⟨⟨⟨_, hwLt⟩, _⟩, _⟩, _⟩, _⟩, _⟩, _⟩
+                exact ⟨_, ref, w, q, rfl, rfl, hSess, hSeq, hEqRef, hStagedTrue, hLen16,
+                       rfl, rfl, rfl, rfl, rfl, rfl, rfl, hwLt, rfl,
+                       hAcc, hH0, hNp, hFor, hChk, hTail, hNoTie⟩
+              case isFalse =>
+                cases hIss
+        case isFalse =>
+          intro hOr
+          rcases hOr with hOk | hTr | hPay
+          · cases hOk
+          · exact False.elim (hTr rfl)
+          · exact False.elim (hPay rfl)
+  refine ⟨hMain, ?_⟩
+  intro hNe
+  by_cases hOk : (varaAckStep initMem stateSession stateSeq expectedProfile expectedGen
+                    stagedPayload vr trustedRef ackCodedBytes).1 = OpStatus.ok
+  · rcases hMain (Or.inl hOk) with ⟨_, _, _, _, _, _, _, _, _, hEqTrue, _⟩
+    exact False.elim (hNe hEqTrue)
+  · refine ⟨hOk, ?_⟩
+    revert hOk
+    unfold varaAckStep
+    cases VerifiedTicket.issue? stagedPayload expectedProfile expectedGen vr with
+    | none => intro _; exact ⟨rfl, rfl, rfl⟩
+    | some tk =>
+      cases trustedRef with
+      | none => intro _; exact ⟨rfl, rfl, rfl⟩
+      | some ref =>
+        dsimp only
+        split
+        · intro hOk; exact False.elim (hOk rfl)
+        · intro _; exact ⟨rfl, rfl, rfl⟩
 
 end BobcatBounds

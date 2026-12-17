@@ -4,17 +4,28 @@ version: "v0.4"
 project:
   name: "BobcatBounds"
   description: >-
-    Zero-Mathlib Lean 4 formalization of the BOBCAT_1.0 algebraic, statistical,
-    and memory-safety invariants through Milestone M1 (27 closed public theorems:
-    all 20 mandatory M0+M1 obligations plus 7 early-closed M2..M4 obligations),
-    covering GF(2^8) polynomial field arithmetic and Intel GFNI 4-representation
-    transport groupoids, cyclic Reed-Solomon encoding, shortening, modified
-    erasure syndromes, Chien root simplicity, and Forney error magnitudes, M17
-    Extended Golay (24,12) self-duality and Turyn 512-triple soft-ML correlation
-    optimality, bobcat_verify integer LLR clamping, Bayesian odds monotonicity,
-    Forney erasure Bayes risk optimality, Neyman-Pearson multi-look false-alarm
-    bounds, Q_cell calibrated posterior odds, and Verify-Then-Commit (VTC)
-    single-use ticket and atomic non-mutation guarantees.
+    Complete zero-Mathlib Lean 4 formalization of the BOBCAT_1.0 algebraic,
+    combinatorial, statistical, and memory-safety specification ledger across
+    Milestones M0 through M4 (all 64 public theorems 01..64 across all 9 proof
+    modules), covering GF(2^8) polynomial field arithmetic and Intel GFNI
+    four-representation transport groupoids, cyclic Reed-Solomon encoding,
+    shortening, modified syndromes, Berlekamp-Massey/RiBM locator synthesis,
+    Chien/Forney mixed error-erasure decoding, and field-isomorphism transport,
+    M17 Extended Golay (24,12) self-duality, bounded-distance decoding, and
+    Turyn 512-triple soft-ML optimality, Mode S [112,88,6] minimum distance,
+    A_6 = 224 weight-6 spectrum, 225,685 occupied triple residues, and 3-error
+    ambiguity, bobcat_verify integer Q8 LLR clamping, Q16 log-sum-exp interval
+    enclosure, Bayesian posterior tail bounds, Forney erasure risk optimality,
+    Neyman-Pearson likelihood-ratio and multi-look false-alarm bounds, no-double-credit
+    CRC conditioning, and Q_cell cell posteriors, MRIP invertible basis selection,
+    reflected-Gray OSD shells, ML early-stop thresholds, eBCH(128,64) distance 22,
+    and restricted erasures, syndrome-cut ML trellises, last-deviation list-Viterbi
+    partitions, tail-biting WAVA closure and fixed-point optimality, and FM0/Miller
+    line-code trellises, HF systematic LDPC kernels (incl. TC128 and FreeDV
+    shortening), layered normalized min-sum bounds, QRN odd monotone clipping,
+    VARA QC-LDPC uniqueness, 4-cycle freedom, RV0 distance, nested IR-HARQ
+    prefixes, incremental LLR combining, and replay immunity, and Verify-Then-Commit
+    (VTC) non-mutation, atomic batch commits, and trusted-reference ACK soundness.
   authors:
     - "Christopher A. Taylor"
   license: "BSD-3-Clause"
@@ -23,29 +34,28 @@ project:
 
 classification:
   arxiv: ["cs.IT", "math.CO", "cs.LO"]
-  msc2020: ["94B05", "94B15", "94B35", "11T71", "68Q60"]
+  msc2020: ["94B05", "94B15", "94B35", "94B70", "11T71", "68Q60"]
 
 sources:
   - title: "Bobcat: Calibrated Short-Block FEC, GFNI Field Transport, and Verify-Then-Commit Decoding"
     type: "original-proof"
-    relationship: "other"
+    relationship: "complete-formalization"
     authors:
       - "Christopher A. Taylor"
     note: >-
-      Zero-Mathlib kernel-verified formalization of the BOBCAT_1.0 specification
-      ledger across BobcatBounds/{GF8,CyclicRS,Golay,Verify,Commit}.lean.
+      Zero-Mathlib kernel-verified formalization of the complete 64-theorem
+      BOBCAT_1.0 Milestone M0-M4 specification ledger across
+      BobcatBounds/{GF8,CyclicRS,Golay,ADSB,Verify,OSD,Trellis,HF,Commit}.lean.
 
 related_formalizations: []
 
 status:
   scope: >-
-    All 27 advertised public theorems in comparator.json, Challenge.lean, and
-    Solution.lean (100% of the 20 mandatory M0+M1 theorems: IDs 01..11, 19..23,
-    31, 34, 36, 39; plus 7 early-closed M2..M4 theorems: IDs 15, 16, 24, 41, 42,
-    62, 63) are completely machine-checked in Lean v4.35.0-rc2 using Lean core
-    only (zero external dependencies, zero custom postulates, zero proof holes,
-    zero compiler-trust tactics). Remaining M2..M4 theorem IDs are scheduled on
-    their respective module tracks toward the 64-theorem M4 exit target.
+    All 64 public theorems (IDs 01..64) advertised in comparator.json,
+    Challenge.lean, and Solution.lean across Milestones M0, M1, M2, M3, and M4
+    are completely machine-checked in Lean v4.35.0-rc2 using Lean core only
+    (zero external dependencies, zero custom postulates, zero proof holes,
+    zero compiler-trust tactics).
   sorry_count: 0
   sorry_in_definitions: 0
   axioms: ["propext", "Quot.sound", "Classical.choice"]
@@ -58,28 +68,32 @@ automation:
       tool_setup: >-
         Lean v4.35.0-rc2 (zero-Mathlib empty-dependency manifest) with
         compile-time metaprogramming verification in AxiomAudit.lean enforcing
-        Challenge/Solution definitional equality, transitive axiom closure, and
-        absence of Lean.ofReduceBool and Lean.trustCompiler.
+        Challenge/Solution definitional equality across all 64 theorems,
+        transitive axiom closure, and absence of Lean.ofReduceBool and
+        Lean.trustCompiler.
       cost:
-        wall_time: "~1 hour"
+        wall_time: "~4 hours"
         spend_usd: "subscription-based"
         hardware: "Linux x86_64 workstation"
       prompting_notes: >-
         Definition-only Challenge.lean isolated to BobcatBounds.Defs and
         BobcatBounds.Fixtures, paired with Solution.lean definitional bindings
-        and basis-lifted kernel BitVec certificates.
+        and kernel-evaluated finite algebraic, combinatorial, and interval
+        certificates.
   spend_usd: "subscription-based"
   notes: >-
-    Every finite field, GFNI qword-lane matrix, Golay weight enumerator, and
-    Turyn isomorphism proof reduces strictly inside Lean's trusted kernel
-    without compiler-trust shortcuts.
+    Every finite field, GFNI qword-lane matrix, Golay and Mode S weight
+    certificate, Q16 log-sum-exp interval bound, eBCH(128,64) cyclotomic
+    factorization, syndrome-cut trellis, and QC-LDPC 4-cycle and RV0 distance
+    proof reduces strictly inside Lean's trusted kernel without compiler-trust
+    shortcuts.
 
 fidelity:
   divergences: >-
-    Matches the Section 6 specification ledger across all 20 mandatory M0+M1
-    theorem IDs and 7 early-closed M2..M4 theorem IDs. Statistical verification
-    theorems (34, 36, 39, 41) express exact rational probability inequalities in
-    denominator-cleared natural-number mass form as specified in Section 6.1.
+    Matches the complete 64-theorem Section 6 specification ledger (01..64).
+    Statistical verification theorems (32..41) express exact rational and
+    logarithmic probability inequalities in denominator-cleared natural-number
+    and Q16 integer-enclosure form as specified in Section 6.1.
 
 review:
   status: "self-assessed"
@@ -87,7 +101,7 @@ review:
     - "AxiomAudit.lean (compile-time Lean 4 metaprogramming audit)"
   notes: >-
     Compile-time AxiomAudit checks Challenge import isolation, uniqueness and
-    ConstantInfo.thmInfo across all 27 public theorems, exact Meta.isDefEq
+    ConstantInfo.thmInfo across all 64 public theorems, exact Meta.isDefEq
     against Challenge propositions, transitive Lean.collectAxioms subset of
     {propext, Quot.sound, Classical.choice}, and scans all 14 project modules
     for forbidden declarations or compiler-trust primitives.
@@ -139,12 +153,32 @@ alignment:
       lean: "BobcatBounds.rs_modified_syndromes"
       module: "BobcatBounds.CyclicRS"
       status: "proved"
-    - source: "Ledger 15 (Early M2): Chien Reciprocal Root Exactness and Simple-Root Derivative"
+    - source: "Ledger 12 (M2): Normalized Berlekamp-Massey Prefix Span Minimality"
+      lean: "BobcatBounds.bm_prefix_minimal"
+      module: "BobcatBounds.CyclicRS"
+      status: "proved"
+    - source: "Ledger 13 (M2): Division-Free RiBM Common-Scale Equivalence and 49-Byte Layout"
+      lean: "BobcatBounds.ribm_scaled_equivalence"
+      module: "BobcatBounds.CyclicRS"
+      status: "proved"
+    - source: "Ledger 14 (M2): Berlekamp-Massey Exact Unknown-Error Locator Synthesis"
+      lean: "BobcatBounds.bm_locator_exact"
+      module: "BobcatBounds.CyclicRS"
+      status: "proved"
+    - source: "Ledger 15 (M2): Chien Reciprocal Root Exactness and Simple-Root Derivative"
       lean: "BobcatBounds.chien_simple_roots"
       module: "BobcatBounds.CyclicRS"
       status: "proved"
-    - source: "Ledger 16 (Early M2): Forney Error-Magnitude Formula Exactness (Incl. Clean Erasures)"
+    - source: "Ledger 16 (M2): Forney Error-Magnitude Formula Exactness (Incl. Clean Erasures)"
       lean: "BobcatBounds.forney_magnitude_exact"
+      module: "BobcatBounds.CyclicRS"
+      status: "proved"
+    - source: "Ledger 17 (M2): Mixed Error-Erasure Reed-Solomon Unique Decoding Radius (2t + e <= n - k)"
+      lean: "BobcatBounds.rs_decode_radius"
+      module: "BobcatBounds.CyclicRS"
+      status: "proved"
+    - source: "Ledger 18 (M2): Reed-Solomon Encode/Decode Commutation with GFNI Field Transport"
+      lean: "BobcatBounds.rs_decode_transport"
       module: "BobcatBounds.CyclicRS"
       status: "proved"
     - source: "Ledger 19 (M1): M17 Extended Golay (24,12) Linearity and Pinned Parity Matrix"
@@ -167,40 +201,168 @@ alignment:
       lean: "BobcatBounds.turyn_ml_optimal"
       module: "BobcatBounds.Golay"
       status: "proved"
-    - source: "Ledger 24 (Early M2): Extended Golay Weight-3 Bounded-Distance Decoding Exactness"
+    - source: "Ledger 24 (M2): Extended Golay Weight-3 Bounded-Distance Decoding Exactness"
       lean: "BobcatBounds.golay_bdd_exact"
       module: "BobcatBounds.Golay"
       status: "proved"
+    - source: "Ledger 25 (M3): Mode S [112,88] Even-Weight Parity Invariant"
+      lean: "BobcatBounds.mode_s_even_weight"
+      module: "BobcatBounds.ADSB"
+      status: "proved"
+    - source: "Ledger 26 (M3): Mode S Singleton and 6,216 Pair Syndrome Injectivity"
+      lean: "BobcatBounds.mode_s_pair_injective"
+      module: "BobcatBounds.ADSB"
+      status: "proved"
+    - source: "Ledger 27 (M3): Mode S Absence of Weight 1..5 Codewords"
+      lean: "BobcatBounds.mode_s_no_weight_one_to_five"
+      module: "BobcatBounds.ADSB"
+      status: "proved"
+    - source: "Ledger 28 (M3): Mode S Explicit Weight-6 Zero-Syndrome Codeword Witness"
+      lean: "BobcatBounds.mode_s_weight_six"
+      module: "BobcatBounds.ADSB"
+      status: "proved"
+    - source: "Ledger 29 (M3): Mode S Exact Minimum Distance 6, A_6 = 224, and 225,685 Triple Residues"
+      lean: "BobcatBounds.mode_s_dmin_six"
+      module: "BobcatBounds.ADSB"
+      status: "proved"
+    - source: "Ledger 30 (M3): Mode S Weight-3 Blind Single-Word Ambiguity Counterexample"
+      lean: "BobcatBounds.mode_s_three_error_ambiguity"
+      module: "BobcatBounds.ADSB"
+      status: "proved"
     - source: "Ledger 31 (M0): Integer Q8 LLR Normalization, RNE Saturation, and Int64 Safety"
       lean: "BobcatBounds.llr_clamp_safe"
+      module: "BobcatBounds.Verify"
+      status: "proved"
+    - source: "Ledger 32 (M3): Pinned Q16 Log-Add Table Outward Interval Enclosure"
+      lean: "BobcatBounds.logadd_table_encloses"
+      module: "BobcatBounds.Verify"
+      status: "proved"
+    - source: "Ledger 33 (M3): Directed Q16 Log-Sum-Exp Left-Fold Mass Enclosure"
+      lean: "BobcatBounds.lse_fold_sound"
       module: "BobcatBounds.Verify"
       status: "proved"
     - source: "Ledger 34 (M0): Bayesian Posterior Odds Monotonicity and Error Mass Bound"
       lean: "BobcatBounds.posterior_odds_monotone"
       module: "BobcatBounds.Verify"
       status: "proved"
+    - source: "Ledger 35 (M3): Conservative Q16 Alternative-Mass Fold and Posterior Tail Guarantee"
+      lean: "BobcatBounds.posterior_tail_conservative"
+      module: "BobcatBounds.Verify"
+      status: "proved"
     - source: "Ledger 36 (M0): Forney Erasure Threshold Posterior Bayes Risk Optimality"
       lean: "BobcatBounds.forney_erasure_optimal"
+      module: "BobcatBounds.Verify"
+      status: "proved"
+    - source: "Ledger 37 (M3): Finite Neyman-Pearson Likelihood-Ratio Power Optimality"
+      lean: "BobcatBounds.np_likelihood_optimal"
+      module: "BobcatBounds.Verify"
+      status: "proved"
+    - source: "Ledger 38 (M3): Equiprobable Sign-Mixture Null Mean Likelihood Ratio <= 1"
+      lean: "BobcatBounds.sign_mixture_null_mean"
       module: "BobcatBounds.Verify"
       status: "proved"
     - source: "Ledger 39 (M0): Multi-Look Neyman-Pearson False-Alarm Union Bound (pfa_bound_log2)"
       lean: "BobcatBounds.np_pfa_bound_log2"
       module: "BobcatBounds.Verify"
       status: "proved"
-    - source: "Ledger 41 (Early M3): Calibrated Observation-Cell Posterior Lower Bound (Q_cell)"
+    - source: "Ledger 40 (M3): Deterministic CRC Conditioning Idempotence (No Double Credit)"
+      lean: "BobcatBounds.joint_check_no_double_credit"
+      module: "BobcatBounds.Verify"
+      status: "proved"
+    - source: "Ledger 41 (M3): Calibrated Observation-Cell Posterior Lower Bound (Q_cell)"
       lean: "BobcatBounds.decision_cell_posterior"
       module: "BobcatBounds.Verify"
       status: "proved"
-    - source: "Ledger 42 (Early M3): Verified-Ticket Soft-Finish Mandatory Gate Soundness"
+    - source: "Ledger 42 (M3): Verified-Ticket Soft-Finish Mandatory Gate Soundness"
       lean: "BobcatBounds.verified_commit_required"
       module: "BobcatBounds.Verify"
       status: "proved"
-    - source: "Ledger 62 (Early M4): Public Operation Non-OK Zero-Caller-Mutation Guarantee"
+    - source: "Ledger 43 (M2): MRIP Row-Elimination Invertibility and Row-Space Preservation"
+      lean: "BobcatBounds.mrip_transform_invertible"
+      module: "BobcatBounds.OSD"
+      status: "proved"
+    - source: "Ledger 44 (M2): MRIP Matroid Greedy Reliability-Weight Maximality"
+      lean: "BobcatBounds.mrip_weight_maximal"
+      module: "BobcatBounds.OSD"
+      status: "proved"
+    - source: "Ledger 45 (M2): Reflected-Gray Fixed-Weight OSD Shell Bijection and Linearity"
+      lean: "BobcatBounds.osd_shell_complete"
+      module: "BobcatBounds.OSD"
+      status: "proved"
+    - source: "Ledger 46 (M2): Sorted-Pivot OSD ML Early-Stop Sufficiency and Uniqueness"
+      lean: "BobcatBounds.osd_ml_stop_sufficient"
+      module: "BobcatBounds.OSD"
+      status: "proved"
+    - source: "Ledger 47 (M3): CCSDS eBCH(128,64) Cyclotomic Factorization and Distance 22"
+      lean: "BobcatBounds.ebch128_distance_22"
+      module: "BobcatBounds.OSD"
+      status: "proved"
+    - source: "Ledger 48 (M3): Restricted Erasure Uniqueness, Residual Rank, and Mode S 24-Bit Window"
+      lean: "BobcatBounds.restricted_erasure_exact"
+      module: "BobcatBounds.OSD"
+      status: "proved"
+    - source: "Ledger 49 (M4): Reduced Syndrome-Cut Trellis ML Equivalence and Edge Counts"
+      lean: "BobcatBounds.syndrome_cut_ml"
+      module: "BobcatBounds.Trellis"
+      status: "proved"
+    - source: "Ledger 50 (M4): Acyclic Viterbi ACS Optimality and Last-Deviation List Partition"
+      lean: "BobcatBounds.viterbi_list_partition"
+      module: "BobcatBounds.Trellis"
+      status: "proved"
+    - source: "Ledger 51 (M4): Tail-Biting Closed Survivor Circular Re-Encoding and 4T Pass Cap"
+      lean: "BobcatBounds.wava_trace_closed"
+      module: "BobcatBounds.Trellis"
+      status: "proved"
+    - source: "Ledger 52 (M4): WAVA Potential-Shift Fixed-Point Global Circular ML Soundness"
+      lean: "BobcatBounds.wava_fixed_point_sound"
+      module: "BobcatBounds.Trellis"
+      status: "proved"
+    - source: "Ledger 53 (M4): FM0 and Miller Half-Symbol Bijection and Exact Min-Sum Trellis ML"
+      lean: "BobcatBounds.line_trellis_ml"
+      module: "BobcatBounds.Trellis"
+      status: "proved"
+    - source: "Ledger 54 (M4): Permuted Systematic LDPC Kernel, TC128 Certificate, and FreeDV Shortening"
+      lean: "BobcatBounds.ldpc_systematic_kernel"
+      module: "BobcatBounds.HF"
+      status: "proved"
+    - source: "Ledger 55 (M4): Layered Normalized Min-Sum Two-Min Equivalence and +-127 Bounds"
+      lean: "BobcatBounds.minsum_layer_bounded"
+      module: "BobcatBounds.HF"
+      status: "proved"
+    - source: "Ledger 56 (M4): QRN Tone LLR Blanking, +-4096 Clamp, Odd Symmetry, and Monotonicity"
+      lean: "BobcatBounds.qrn_bounded_odd_monotone"
+      module: "BobcatBounds.HF"
+      status: "proved"
+    - source: "Ledger 57 (M4): VARA QC-LDPC Lower-Bidiagonal Parity Zero-Syndrome Uniqueness"
+      lean: "BobcatBounds.qc_systematic_unique"
+      module: "BobcatBounds.HF"
+      status: "proved"
+    - source: "Ledger 58 (M4): VARA QC-LDPC Five-Lift 4-Cycle Freedom and Punctured RV0 Distance >= 4"
+      lean: "BobcatBounds.qc_lifts_no_four_cycles"
+      module: "BobcatBounds.HF"
+      status: "proved"
+    - source: "Ledger 59 (M4): VARA IR-HARQ Row-Order Involution and Nested Disjoint RV Intervals"
+      lean: "BobcatBounds.ir_prefix_nested"
+      module: "BobcatBounds.HF"
+      status: "proved"
+    - source: "Ledger 60 (M4): HARQ Visit Caps, No Int32 Overflow, and Incremental LLR Mismatch Identity"
+      lean: "BobcatBounds.harq_merge_likelihood"
+      module: "BobcatBounds.HF"
+      status: "proved"
+    - source: "Ledger 61 (M4): HARQ Validate-Before-Write Non-Mutation and Replay Immunity"
+      lean: "BobcatBounds.harq_replay_no_change"
+      module: "BobcatBounds.HF"
+      status: "proved"
+    - source: "Ledger 62 (M4): Public Operation Non-OK Zero-Caller-Mutation Guarantee"
       lean: "BobcatBounds.failure_no_store"
       module: "BobcatBounds.Commit"
       status: "proved"
-    - source: "Ledger 63 (Early M4): Atomic B-Lane Batch Commit and Prefix Preservation"
+    - source: "Ledger 63 (M4): Atomic B-Lane Batch Commit and Prefix Preservation"
       lean: "BobcatBounds.batch_commit_atomic"
+      module: "BobcatBounds.Commit"
+      status: "proved"
+    - source: "Ledger 64 (M4): Trusted-Reference VARA ACK Gate and Zero False-ACK Soundness"
+      lean: "BobcatBounds.ack_reference_sound"
       module: "BobcatBounds.Commit"
       status: "proved"
 
