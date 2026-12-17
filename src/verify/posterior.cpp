@@ -1,0 +1,389 @@
+/*
+ * Bobcat (BOBCAT_1.0) — Outward-rounded integer Bayesian posterior & NP gate
+ * Copyright (c) 2026 Christopher A. Taylor.  All rights reserved.
+ * SPDX-License-Identifier: BSD-3-Clause
+ */
+
+#include "verify/internal.hpp"
+#include "core/arena.hpp"
+#include "core/checked.hpp"
+#include "core/metrics.hpp"
+#include "core/private.hpp"
+
+namespace bobcat::verify {
+
+namespace {
+
+#include "generated/logadd.inc"
+
+static constexpr uint32_t kAllowedEvidenceFlags =
+    BOBCAT_V_CLAMPED | BOBCAT_V_FOLDED | BOBCAT_V_EXPERIMENTAL |
+    BOBCAT_V_ERASURE | BOBCAT_V_COMPLETE | BOBCAT_V_TIE;
+
+static constexpr uint32_t kExactMembershipChecks =
+    BOBCAT_CHECK_SYNDROME | BOBCAT_CHECK_CRC | BOBCAT_CHECK_PARITY |
+    BOBCAT_CHECK_SYNTAX | BOBCAT_CHECK_SESSION | BOBCAT_CHECK_REENCODE;
+
+} // namespace
+
+const uint32_t *logadd_floor_table() noexcept {
+    return kLogAddFloorQ16;
+}
+
+const uint32_t *logadd_ceil_table() noexcept {
+    return kLogAddCeilQ16;
+}
+
+int64_t logadd_hi_q16(int64_t a, int64_t b) noexcept {
+    if (a == BOBCAT_LOG_ZERO) {
+        return b;
+    }
+    if (b == BOBCAT_LOG_ZERO) {
+        return a;
+    }
+    const int64_t hi = (a >= b) ? a : b;
+    const int64_t lo = (a >= b) ? b : a;
+    const uint64_t gap = static_cast<uint64_t>(hi - lo);
+    const uint64_t j_floor = gap >> 8u;
+    const int64_t corr = (j_floor <= 8192u)
+        ? static_cast<int64_t>(kLogAddCeilQ16[j_floor])
+        : int64_t{1};
+    return hi + corr;
+}
+
+int64_t logadd_lo_q16(int64_t a, int64_t b) noexcept {
+    if (a == BOBCAT_LOG_ZERO) {
+        return b;
+    }
+    if (b == BOBCAT_LOG_ZERO) {
+        return a;
+    }
+    const int64_t hi = (a >= b) ? a : b;
+    const int64_t lo = (a >= b) ? b : a;
+    const uint64_t gap = static_cast<uint64_t>(hi - lo);
+    const uint64_t j_ceil = (gap + 255u) >> 8u;
+    const int64_t corr = (j_ceil <= 8192u)
+        ? static_cast<int64_t>(kLogAddFloorQ16[j_ceil])
+        : int64_t{0};
+    return hi + corr;
+}
+
+bobcat_status_t ingest_llr_span_q8(
+    const KernelTable &tbl,
+    bobcat_llr_t span,
+    uint32_t llr_scale_q16,
+    int16_t *dst_q8,
+    uint32_t *inout_clamped) noexcept {
+    if (span.reserved != 0u) {
+        return BOBCAT_ERR_RESERVED_NONZERO;
+    }
+    if (span.count == 0u) {
+        if (span.data != nullptr || span.width != 0u) {
+            return BOBCAT_ERR_INVALID_ARG;
+        }
+        return BOBCAT_OK;
+    }
+    if (span.data == nullptr || dst_q8 == nullptr || inout_clamped == nullptr ||
+        span.count > BOBCAT_MAX_OBSERVATIONS ||
+        (span.width != 8u && span.width != 16u)) {
+        return BOBCAT_ERR_INVALID_ARG;
+    }
+    if (span.width == 16u && !is_aligned_ptr(span.data, alignof(int16_t))) {
+        return BOBCAT_ERR_INVALID_ARG;
+    }
+    const uint32_t op_mode = (span.width == 8u) ? 0u : 1u;
+    uint32_t local_clamped = 0u;
+    tbl.normalize_llr(span.data, span.count, op_mode, llr_scale_q16, dst_q8, &local_clamped);
+    if (local_clamped != 0u) {
+        *inout_clamped = 1u;
+    }
+    return BOBCAT_OK;
+}
+
+void score_template_q8(
+    const KernelTable &tbl,
+    const int16_t *llrs_q8,
+    const uint8_t *template_bits_msb,
+    size_t bit_count,
+    uint32_t log2_codebook_bits,
+    int64_t *out_log_mass_lo_q16,
+    int64_t *out_log_mass_hi_q16,
+    int64_t *out_disagreement_q8) noexcept {
+    int64_t common_lo = 0;
+    int64_t common_hi = 0;
+    int64_t disagree_q8 = 0;
+    if (bit_count > 0u) {
+        tbl.score_terms(
+            llrs_q8,
+            template_bits_msb,
+            bit_count,
+            kLogAddFloorQ16,
+            kLogAddCeilQ16,
+            nullptr,
+            0u,
+            0,
+            &common_lo,
+            &common_hi,
+            &disagree_q8);
+    }
+    const int64_t prior_q16 = static_cast<int64_t>(log2_codebook_bits) * int64_t{65536};
+    const int64_t dist_q16 = disagree_q8 * int64_t{256};
+    *out_log_mass_lo_q16 = common_lo - dist_q16 - prior_q16;
+    *out_log_mass_hi_q16 = common_hi - dist_q16 - prior_q16;
+    *out_disagreement_q8 = disagree_q8;
+}
+
+bobcat_status_t evaluate_candidates(
+    const KernelTable &tbl,
+    const bobcat_verify_policy_t &policy,
+    const bobcat_evidence_t &evidence,
+    const bobcat_candidate_t *list,
+    size_t count,
+    bobcat_rw_t workspace,
+    bobcat_verify_result_t *out_staged) noexcept {
+    if (count < 1u || count > BOBCAT_MAX_CANDIDATES) {
+        return BOBCAT_ERR_INVALID_ARG;
+    }
+    if (evidence.struct_bytes != sizeof(bobcat_evidence_t)) {
+        return BOBCAT_ERR_INVALID_ARG;
+    }
+    if (evidence.abi_version != BOBCAT_ABI_VERSION) {
+        return BOBCAT_ERR_ABI_MISMATCH;
+    }
+    if (evidence.reserved != 0u) {
+        return BOBCAT_ERR_RESERVED_NONZERO;
+    }
+    if ((evidence.flags & ~kAllowedEvidenceFlags) != 0u) {
+        return BOBCAT_ERR_INVALID_ARG;
+    }
+    if (evidence.reference_lo < -kMaxFiniteLogQ16 || evidence.reference_lo > kMaxFiniteLogQ16) {
+        return BOBCAT_ERR_INVALID_ARG;
+    }
+
+    CalibratedCellInfo cell{};
+    if (policy.tail_mode == BOBCAT_TAIL_CELL) {
+        if ((evidence.flags & BOBCAT_V_COMPLETE) != 0u ||
+            evidence.omitted_hi != BOBCAT_LOG_ZERO) {
+            return BOBCAT_ERR_CALIBRATION;
+        }
+        if (!lookup_calibrated_cell(policy.calibration_id, policy, &cell)) {
+            return BOBCAT_ERR_CALIBRATION;
+        }
+    } else {
+        if (evidence.omitted_hi != BOBCAT_LOG_ZERO &&
+            (evidence.omitted_hi < -kMaxFiniteLogQ16 || evidence.omitted_hi > kMaxFiniteLogQ16)) {
+            return BOBCAT_ERR_INVALID_ARG;
+        }
+    }
+
+    for (size_t i = 0u; i < count; ++i) {
+        const bobcat_candidate_t &c = list[i];
+        if (c.index != static_cast<uint32_t>(i)) {
+            return BOBCAT_ERR_INVALID_ARG;
+        }
+        if ((c.checked & ~kAllCheckBitsMask) != 0u ||
+            (c.failed & ~kAllCheckBitsMask) != 0u ||
+            (c.failed & ~c.checked) != 0u) {
+            return BOBCAT_ERR_INVALID_ARG;
+        }
+        if (c.log_mass_lo < -kMaxFiniteLogQ16 || c.log_mass_lo > kMaxFiniteLogQ16 ||
+            c.log_mass_hi < -kMaxFiniteLogQ16 || c.log_mass_hi > kMaxFiniteLogQ16 ||
+            c.log_mass_lo > c.log_mass_hi) {
+            return BOBCAT_ERR_INVALID_ARG;
+        }
+        if (i > 0u) {
+            if (list[i - 1u].log_mass_hi < c.log_mass_hi ||
+                list[i - 1u].log_mass_lo < c.log_mass_lo) {
+                return BOBCAT_ERR_INVALID_ARG;
+            }
+        }
+    }
+
+    ArenaCursor arena{};
+    if (!ArenaCursor::init(&arena, workspace)) {
+        return BOBCAT_ERR_INTERNAL;
+    }
+    bobcat_candidate_t *staged_list = arena.alloc_array<bobcat_candidate_t>(count);
+    int64_t *rival_hi = arena.alloc_array<int64_t>(count);
+    if (staged_list == nullptr || rival_hi == nullptr) {
+        return BOBCAT_ERR_WORKSPACE_TOO_SMALL;
+    }
+
+    const uint32_t req_checks = policy.required_checks | BOBCAT_CHECK_REENCODE;
+    const bool sync_ok = ((req_checks & BOBCAT_CHECK_SYNC) == 0u) || (evidence.reference_lo >= 0);
+
+    size_t winner_idx = BOBCAT_NO_INDEX;
+    for (size_t i = 0u; i < count; ++i) {
+        staged_list[i] = list[i];
+        const bool admissible =
+            sync_ok &&
+            ((staged_list[i].checked & req_checks) == req_checks) &&
+            (staged_list[i].failed == 0u);
+        if (admissible && winner_idx == BOBCAT_NO_INDEX) {
+            winner_idx = i;
+        }
+        // Rivals excluded by an exact deterministic membership failure carry zero valid signal mass.
+        if ((staged_list[i].failed & kExactMembershipChecks) != 0u) {
+            rival_hi[i] = BOBCAT_LOG_ZERO;
+        } else {
+            rival_hi[i] = staged_list[i].log_mass_hi;
+        }
+    }
+
+    uint32_t flags = BOBCAT_V_H0 | (evidence.flags & kAllowedEvidenceFlags);
+    const int32_t pfa_log2 = -static_cast<int32_t>(policy.fa_bits);
+
+    bool tail_covered = false;
+    if (policy.tail_mode == BOBCAT_TAIL_ANALYTIC) {
+        if ((evidence.flags & BOBCAT_V_COMPLETE) != 0u || evidence.omitted_hi != BOBCAT_LOG_ZERO) {
+            tail_covered = true;
+            flags |= BOBCAT_V_TAIL_BOUND;
+        }
+    }
+
+    bobcat_verify_result_t res{};
+    res.log_post_ratio = BOBCAT_LOG_ZERO;
+    res.accepted = 0u;
+    res.candidate_count = static_cast<uint32_t>(count);
+    res.pfa_bound_log2 = pfa_log2;
+    res.flags = flags;
+    res.winner = BOBCAT_NO_INDEX;
+    res.residual_rank = 0u;
+
+    if (winner_idx == BOBCAT_NO_INDEX) {
+        *out_staged = res;
+        return BOBCAT_OK;
+    }
+
+    const bobcat_candidate_t &win = staged_list[winner_idx];
+    res.winner = static_cast<uint32_t>(winner_idx);
+    res.residual_rank = win.residual_rank;
+    flags |= BOBCAT_V_CHECKS_PASS;
+
+    // Scan rivals via active SIMD slot for max rival score & tie detection against win.log_mass_lo
+    int64_t unused_lo = 0;
+    int64_t max_rival_hi = BOBCAT_LOG_ZERO;
+    int64_t tie_rival_hits = 0;
+    tbl.score_terms(
+        nullptr,
+        nullptr,
+        count,
+        kLogAddFloorQ16,
+        kLogAddCeilQ16,
+        rival_hi,
+        winner_idx,
+        win.log_mass_lo,
+        &unused_lo,
+        &max_rival_hi,
+        &tie_rival_hits);
+
+    for (size_t i = 0u; i < count; ++i) {
+        if (i == winner_idx) {
+            continue;
+        }
+        const bool admissible =
+            sync_ok &&
+            ((staged_list[i].checked & req_checks) == req_checks) &&
+            (staged_list[i].failed == 0u);
+        if (admissible && staged_list[i].log_mass_hi >= win.log_mass_lo) {
+            flags |= BOBCAT_V_TIE;
+            break;
+        }
+    }
+    if (tie_rival_hits > 0 && max_rival_hi == win.log_mass_hi && win.log_mass_lo == win.log_mass_hi) {
+        // An exact equal-cost unexcluded rival is also treated as a tie before pruning.
+        for (size_t i = 0u; i < count; ++i) {
+            if (i != winner_idx && rival_hi[i] == win.log_mass_lo) {
+                const bool adm_i = sync_ok &&
+                    ((staged_list[i].checked & req_checks) == req_checks) &&
+                    (staged_list[i].failed == 0u);
+                if (adm_i) {
+                    flags |= BOBCAT_V_TIE;
+                }
+            }
+        }
+    }
+
+    // Neyman-Pearson null hypothesis test: E >= (F + J) * 65536
+    const uint32_t j_looks = ceil_log2_u32(policy.looks);
+    const int64_t np_thresh_q16 =
+        static_cast<int64_t>(policy.fa_bits + j_looks) * int64_t{65536};
+    const int64_t e_np_q16 = (policy.model == BOBCAT_MODEL_SIGN)
+        ? (evidence.reference_lo + win.log_mass_lo)
+        : evidence.reference_lo;
+    if (e_np_q16 >= np_thresh_q16) {
+        flags |= BOBCAT_V_NP_PASS;
+    }
+
+    const int64_t odds_thresh_q16 = static_cast<int64_t>(policy.odds_bits) * int64_t{65536};
+
+    if (policy.tail_mode == BOBCAT_TAIL_ANALYTIC) {
+        if (tail_covered) {
+            // Fold in ascending candidate index, tails in canonical order, null first:
+            //   acc = log2( 2^(h - R_lo) + sum_{j != w} 2^A_hi(j) + 2^U_hi )
+            int64_t acc = static_cast<int64_t>(policy.log_h0_h1_q16) - evidence.reference_lo;
+            for (size_t j = 0u; j < count; ++j) {
+                if (j == winner_idx || rival_hi[j] == BOBCAT_LOG_ZERO) {
+                    continue;
+                }
+                acc = logadd_hi_q16(acc, rival_hi[j]);
+            }
+            if (evidence.omitted_hi != BOBCAT_LOG_ZERO) {
+                acc = logadd_hi_q16(acc, evidence.omitted_hi);
+            }
+            const int64_t q_post_q16 = win.log_mass_lo - acc;
+            res.log_post_ratio = q_post_q16;
+            if (q_post_q16 >= odds_thresh_q16) {
+                flags |= BOBCAT_V_FORNEY_PASS;
+            }
+        }
+    } else {
+        // BOBCAT_TAIL_CELL: event T requires CHECKS_PASS, NP_PASS, !TIE, and
+        // truncated list log-odds A_lo(w) - LSE_hi(rivals) >= (b + 1) * 65536.
+        int64_t rivals_lse = BOBCAT_LOG_ZERO;
+        for (size_t j = 0u; j < count; ++j) {
+            if (j == winner_idx || rival_hi[j] == BOBCAT_LOG_ZERO) {
+                continue;
+            }
+            rivals_lse = logadd_hi_q16(rivals_lse, rival_hi[j]);
+        }
+        const int64_t list_margin_req =
+            static_cast<int64_t>(policy.odds_bits + 1u) * int64_t{65536};
+        const bool list_margin_ok =
+            (rivals_lse == BOBCAT_LOG_ZERO) ||
+            ((win.log_mass_lo - rivals_lse) >= list_margin_req);
+
+        const bool event_t =
+            ((flags & BOBCAT_V_CHECKS_PASS) != 0u) &&
+            ((flags & BOBCAT_V_NP_PASS) != 0u) &&
+            ((flags & BOBCAT_V_TIE) == 0u) &&
+            list_margin_ok;
+
+        if (event_t) {
+            int64_t q_cell_q16 = BOBCAT_LOG_ZERO;
+            if (compute_cell_posterior_q16(cell, policy, &q_cell_q16)) {
+                flags |= (BOBCAT_V_CALIBRATED | BOBCAT_V_TAIL_BOUND);
+                res.log_post_ratio = q_cell_q16;
+                if (q_cell_q16 >= odds_thresh_q16) {
+                    flags |= BOBCAT_V_FORNEY_PASS;
+                }
+            }
+        }
+    }
+
+    static constexpr uint32_t kAcceptReq =
+        BOBCAT_V_H0 | BOBCAT_V_NP_PASS | BOBCAT_V_FORNEY_PASS |
+        BOBCAT_V_CHECKS_PASS | BOBCAT_V_TAIL_BOUND;
+
+    res.flags = flags;
+    if ((flags & kAcceptReq) == kAcceptReq && (flags & BOBCAT_V_TIE) == 0u) {
+        res.accepted = 1u;
+    } else {
+        res.accepted = 0u;
+    }
+
+    *out_staged = res;
+    return BOBCAT_OK;
+}
+
+} // namespace bobcat::verify

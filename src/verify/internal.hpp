@@ -1,0 +1,69 @@
+/*
+ * Bobcat (BOBCAT_1.0) — Internal verification, calibration & scoring oracle
+ * Copyright (c) 2026 Christopher A. Taylor.  All rights reserved.
+ * SPDX-License-Identifier: BSD-3-Clause
+ */
+
+#ifndef BOBCAT_VERIFY_INTERNAL_HPP
+#define BOBCAT_VERIFY_INTERNAL_HPP
+
+#include "bobcat/bobcat.h"
+#include "kernels/table.hpp"
+
+namespace bobcat::verify {
+
+struct CalibratedCellInfo {
+    uint32_t calibration_id;
+    uint32_t model;
+    uint32_t fa_bits;
+    uint32_t odds_bits_max;
+    uint32_t looks_max;
+    uint64_t l_lo_q48;
+    uint64_t u_hi_q48;
+};
+
+bool lookup_calibrated_cell(
+    uint32_t calibration_id,
+    const bobcat_verify_policy_t &policy,
+    CalibratedCellInfo *out_cell) noexcept;
+
+bool compute_cell_posterior_q16(
+    const CalibratedCellInfo &cell,
+    const bobcat_verify_policy_t &policy,
+    int64_t *out_q_cell_q16) noexcept;
+
+const uint32_t *logadd_floor_table() noexcept;
+const uint32_t *logadd_ceil_table() noexcept;
+
+int64_t logadd_hi_q16(int64_t a, int64_t b) noexcept;
+int64_t logadd_lo_q16(int64_t a, int64_t b) noexcept;
+
+bobcat_status_t ingest_llr_span_q8(
+    const KernelTable &tbl,
+    bobcat_llr_t span,
+    uint32_t llr_scale_q16,
+    int16_t *dst_q8,
+    uint32_t *inout_clamped) noexcept;
+
+void score_template_q8(
+    const KernelTable &tbl,
+    const int16_t *llrs_q8,
+    const uint8_t *template_bits_msb,
+    size_t bit_count,
+    uint32_t log2_codebook_bits,
+    int64_t *out_log_mass_lo_q16,
+    int64_t *out_log_mass_hi_q16,
+    int64_t *out_disagreement_q8) noexcept;
+
+bobcat_status_t evaluate_candidates(
+    const KernelTable &tbl,
+    const bobcat_verify_policy_t &policy,
+    const bobcat_evidence_t &evidence,
+    const bobcat_candidate_t *list,
+    size_t count,
+    bobcat_rw_t workspace,
+    bobcat_verify_result_t *out_staged) noexcept;
+
+} // namespace bobcat::verify
+
+#endif // BOBCAT_VERIFY_INTERNAL_HPP

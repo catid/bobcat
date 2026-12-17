@@ -1,0 +1,1886 @@
+{
+  "entries_sha256": "1f56bc1e76f822599de65ac51241e9cf8a3dee7062909db3b9f856fbbe32a071",
+  "pinned_mentions": [
+    {
+      "byte_length": 5,
+      "col_byte": 26,
+      "family": "NOISE_GUESS",
+      "line": 19,
+      "line_sha256": "077ee459475dedf6ac69e6ac3cbde63cf524156ba2168864b73b1078d0e95a36",
+      "matched_text": "GRAND",
+      "path": "AGENTS.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    },
+    {
+      "byte_length": 7,
+      "col_byte": 33,
+      "family": "NOISE_GUESS",
+      "line": 19,
+      "line_sha256": "077ee459475dedf6ac69e6ac3cbde63cf524156ba2168864b73b1078d0e95a36",
+      "matched_text": "GRANDAB",
+      "path": "AGENTS.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    },
+    {
+      "byte_length": 8,
+      "col_byte": 42,
+      "family": "NOISE_GUESS",
+      "line": 19,
+      "line_sha256": "077ee459475dedf6ac69e6ac3cbde63cf524156ba2168864b73b1078d0e95a36",
+      "matched_text": "ORBGRAND",
+      "path": "AGENTS.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    },
+    {
+      "byte_length": 6,
+      "col_byte": 52,
+      "family": "NOISE_GUESS",
+      "line": 19,
+      "line_sha256": "077ee459475dedf6ac69e6ac3cbde63cf524156ba2168864b73b1078d0e95a36",
+      "matched_text": "SGRAND",
+      "path": "AGENTS.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    },
+    {
+      "byte_length": 7,
+      "col_byte": 60,
+      "family": "NOISE_GUESS",
+      "line": 19,
+      "line_sha256": "077ee459475dedf6ac69e6ac3cbde63cf524156ba2168864b73b1078d0e95a36",
+      "matched_text": "SOGRAND",
+      "path": "AGENTS.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    },
+    {
+      "byte_length": 26,
+      "col_byte": 82,
+      "family": "NOISE_GUESS",
+      "line": 19,
+      "line_sha256": "077ee459475dedf6ac69e6ac3cbde63cf524156ba2168864b73b1078d0e95a36",
+      "matched_text": "ranked additive noise-mask",
+      "path": "AGENTS.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    },
+    {
+      "byte_length": 5,
+      "col_byte": 134,
+      "family": "CHANNEL_SPLIT",
+      "line": 19,
+      "line_sha256": "077ee459475dedf6ac69e6ac3cbde63cf524156ba2168864b73b1078d0e95a36",
+      "matched_text": "Polar",
+      "path": "AGENTS.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    },
+    {
+      "byte_length": 5,
+      "col_byte": 144,
+      "family": "CHANNEL_SPLIT",
+      "line": 19,
+      "line_sha256": "077ee459475dedf6ac69e6ac3cbde63cf524156ba2168864b73b1078d0e95a36",
+      "matched_text": "Polar",
+      "path": "AGENTS.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    },
+    {
+      "byte_length": 5,
+      "col_byte": 165,
+      "family": "CHANNEL_SPLIT",
+      "line": 19,
+      "line_sha256": "077ee459475dedf6ac69e6ac3cbde63cf524156ba2168864b73b1078d0e95a36",
+      "matched_text": "Polar",
+      "path": "AGENTS.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    },
+    {
+      "byte_length": 3,
+      "col_byte": 172,
+      "family": "PRECODED_LIST",
+      "line": 19,
+      "line_sha256": "077ee459475dedf6ac69e6ac3cbde63cf524156ba2168864b73b1078d0e95a36",
+      "matched_text": "PAC",
+      "path": "AGENTS.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    },
+    {
+      "byte_length": 6,
+      "col_byte": 177,
+      "family": "CHANNEL_SPLIT",
+      "line": 19,
+      "line_sha256": "077ee459475dedf6ac69e6ac3cbde63cf524156ba2168864b73b1078d0e95a36",
+      "matched_text": "Arikan",
+      "path": "AGENTS.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    },
+    {
+      "byte_length": 3,
+      "col_byte": 205,
+      "family": "SEP_EXCLUDED",
+      "line": 19,
+      "line_sha256": "077ee459475dedf6ac69e6ac3cbde63cf524156ba2168864b73b1078d0e95a36",
+      "matched_text": "BG1",
+      "path": "AGENTS.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    },
+    {
+      "byte_length": 3,
+      "col_byte": 209,
+      "family": "SEP_EXCLUDED",
+      "line": 19,
+      "line_sha256": "077ee459475dedf6ac69e6ac3cbde63cf524156ba2168864b73b1078d0e95a36",
+      "matched_text": "BG2",
+      "path": "AGENTS.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    },
+    {
+      "byte_length": 7,
+      "col_byte": 216,
+      "family": "SEP_EXCLUDED",
+      "line": 19,
+      "line_sha256": "077ee459475dedf6ac69e6ac3cbde63cf524156ba2168864b73b1078d0e95a36",
+      "matched_text": "RaptorQ",
+      "path": "AGENTS.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    },
+    {
+      "byte_length": 5,
+      "col_byte": 26,
+      "family": "NOISE_GUESS",
+      "line": 34,
+      "line_sha256": "077ee459475dedf6ac69e6ac3cbde63cf524156ba2168864b73b1078d0e95a36",
+      "matched_text": "GRAND",
+      "path": "docs/plans/BOBCAT_ROADMAP.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    },
+    {
+      "byte_length": 7,
+      "col_byte": 33,
+      "family": "NOISE_GUESS",
+      "line": 34,
+      "line_sha256": "077ee459475dedf6ac69e6ac3cbde63cf524156ba2168864b73b1078d0e95a36",
+      "matched_text": "GRANDAB",
+      "path": "docs/plans/BOBCAT_ROADMAP.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    },
+    {
+      "byte_length": 8,
+      "col_byte": 42,
+      "family": "NOISE_GUESS",
+      "line": 34,
+      "line_sha256": "077ee459475dedf6ac69e6ac3cbde63cf524156ba2168864b73b1078d0e95a36",
+      "matched_text": "ORBGRAND",
+      "path": "docs/plans/BOBCAT_ROADMAP.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    },
+    {
+      "byte_length": 6,
+      "col_byte": 52,
+      "family": "NOISE_GUESS",
+      "line": 34,
+      "line_sha256": "077ee459475dedf6ac69e6ac3cbde63cf524156ba2168864b73b1078d0e95a36",
+      "matched_text": "SGRAND",
+      "path": "docs/plans/BOBCAT_ROADMAP.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    },
+    {
+      "byte_length": 7,
+      "col_byte": 60,
+      "family": "NOISE_GUESS",
+      "line": 34,
+      "line_sha256": "077ee459475dedf6ac69e6ac3cbde63cf524156ba2168864b73b1078d0e95a36",
+      "matched_text": "SOGRAND",
+      "path": "docs/plans/BOBCAT_ROADMAP.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    },
+    {
+      "byte_length": 26,
+      "col_byte": 82,
+      "family": "NOISE_GUESS",
+      "line": 34,
+      "line_sha256": "077ee459475dedf6ac69e6ac3cbde63cf524156ba2168864b73b1078d0e95a36",
+      "matched_text": "ranked additive noise-mask",
+      "path": "docs/plans/BOBCAT_ROADMAP.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    },
+    {
+      "byte_length": 5,
+      "col_byte": 134,
+      "family": "CHANNEL_SPLIT",
+      "line": 34,
+      "line_sha256": "077ee459475dedf6ac69e6ac3cbde63cf524156ba2168864b73b1078d0e95a36",
+      "matched_text": "Polar",
+      "path": "docs/plans/BOBCAT_ROADMAP.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    },
+    {
+      "byte_length": 5,
+      "col_byte": 144,
+      "family": "CHANNEL_SPLIT",
+      "line": 34,
+      "line_sha256": "077ee459475dedf6ac69e6ac3cbde63cf524156ba2168864b73b1078d0e95a36",
+      "matched_text": "Polar",
+      "path": "docs/plans/BOBCAT_ROADMAP.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    },
+    {
+      "byte_length": 5,
+      "col_byte": 165,
+      "family": "CHANNEL_SPLIT",
+      "line": 34,
+      "line_sha256": "077ee459475dedf6ac69e6ac3cbde63cf524156ba2168864b73b1078d0e95a36",
+      "matched_text": "Polar",
+      "path": "docs/plans/BOBCAT_ROADMAP.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    },
+    {
+      "byte_length": 3,
+      "col_byte": 172,
+      "family": "PRECODED_LIST",
+      "line": 34,
+      "line_sha256": "077ee459475dedf6ac69e6ac3cbde63cf524156ba2168864b73b1078d0e95a36",
+      "matched_text": "PAC",
+      "path": "docs/plans/BOBCAT_ROADMAP.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    },
+    {
+      "byte_length": 6,
+      "col_byte": 177,
+      "family": "CHANNEL_SPLIT",
+      "line": 34,
+      "line_sha256": "077ee459475dedf6ac69e6ac3cbde63cf524156ba2168864b73b1078d0e95a36",
+      "matched_text": "Arikan",
+      "path": "docs/plans/BOBCAT_ROADMAP.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    },
+    {
+      "byte_length": 3,
+      "col_byte": 205,
+      "family": "SEP_EXCLUDED",
+      "line": 34,
+      "line_sha256": "077ee459475dedf6ac69e6ac3cbde63cf524156ba2168864b73b1078d0e95a36",
+      "matched_text": "BG1",
+      "path": "docs/plans/BOBCAT_ROADMAP.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    },
+    {
+      "byte_length": 3,
+      "col_byte": 209,
+      "family": "SEP_EXCLUDED",
+      "line": 34,
+      "line_sha256": "077ee459475dedf6ac69e6ac3cbde63cf524156ba2168864b73b1078d0e95a36",
+      "matched_text": "BG2",
+      "path": "docs/plans/BOBCAT_ROADMAP.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    },
+    {
+      "byte_length": 7,
+      "col_byte": 216,
+      "family": "SEP_EXCLUDED",
+      "line": 34,
+      "line_sha256": "077ee459475dedf6ac69e6ac3cbde63cf524156ba2168864b73b1078d0e95a36",
+      "matched_text": "RaptorQ",
+      "path": "docs/plans/BOBCAT_ROADMAP.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    },
+    {
+      "byte_length": 8,
+      "col_byte": 203,
+      "family": "CHANNEL_SPLIT",
+      "line": 845,
+      "line_sha256": "85fba9a249968526c02be96fb76be8f28740dcd7b94d66118866bb31188fb83d",
+      "matched_text": "polarity",
+      "path": "docs/plans/BOBCAT_ROADMAP.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    },
+    {
+      "byte_length": 7,
+      "col_byte": 464,
+      "family": "CHANNEL_SPLIT",
+      "line": 1397,
+      "line_sha256": "ca9089669dd56063dd5b85c6b838afe62460f24afca1f58f4543ae5d00b833b1",
+      "matched_text": "bipolar",
+      "path": "docs/plans/BOBCAT_ROADMAP.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    },
+    {
+      "byte_length": 5,
+      "col_byte": 93,
+      "family": "NOISE_GUESS",
+      "line": 1655,
+      "line_sha256": "e7297037f647ba99a11352fabecf158554065cd6eeec40f50fb8204078595482",
+      "matched_text": "grand",
+      "path": "docs/plans/BOBCAT_ROADMAP.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    },
+    {
+      "byte_length": 8,
+      "col_byte": 102,
+      "family": "NOISE_GUESS",
+      "line": 1655,
+      "line_sha256": "e7297037f647ba99a11352fabecf158554065cd6eeec40f50fb8204078595482",
+      "matched_text": "orbgrand",
+      "path": "docs/plans/BOBCAT_ROADMAP.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    },
+    {
+      "byte_length": 6,
+      "col_byte": 114,
+      "family": "NOISE_GUESS",
+      "line": 1655,
+      "line_sha256": "e7297037f647ba99a11352fabecf158554065cd6eeec40f50fb8204078595482",
+      "matched_text": "sgrand",
+      "path": "docs/plans/BOBCAT_ROADMAP.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    },
+    {
+      "byte_length": 7,
+      "col_byte": 124,
+      "family": "NOISE_GUESS",
+      "line": 1655,
+      "line_sha256": "e7297037f647ba99a11352fabecf158554065cd6eeec40f50fb8204078595482",
+      "matched_text": "sogrand",
+      "path": "docs/plans/BOBCAT_ROADMAP.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    },
+    {
+      "byte_length": 7,
+      "col_byte": 135,
+      "family": "NOISE_GUESS",
+      "line": 1655,
+      "line_sha256": "e7297037f647ba99a11352fabecf158554065cd6eeec40f50fb8204078595482",
+      "matched_text": "grandab",
+      "path": "docs/plans/BOBCAT_ROADMAP.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    },
+    {
+      "byte_length": 7,
+      "col_byte": 146,
+      "family": "NOISE_GUESS",
+      "line": 1655,
+      "line_sha256": "e7297037f647ba99a11352fabecf158554065cd6eeec40f50fb8204078595482",
+      "matched_text": "grandmo",
+      "path": "docs/plans/BOBCAT_ROADMAP.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    },
+    {
+      "byte_length": 9,
+      "col_byte": 157,
+      "family": "NOISE_GUESS",
+      "line": 1655,
+      "line_sha256": "e7297037f647ba99a11352fabecf158554065cd6eeec40f50fb8204078595482",
+      "matched_text": "grandsoft",
+      "path": "docs/plans/BOBCAT_ROADMAP.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    },
+    {
+      "byte_length": 11,
+      "col_byte": 170,
+      "family": "NOISE_GUESS",
+      "line": 1655,
+      "line_sha256": "e7297037f647ba99a11352fabecf158554065cd6eeec40f50fb8204078595482",
+      "matched_text": "grandmarkov",
+      "path": "docs/plans/BOBCAT_ROADMAP.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    },
+    {
+      "byte_length": 14,
+      "col_byte": 185,
+      "family": "NOISE_GUESS",
+      "line": 1655,
+      "line_sha256": "e7297037f647ba99a11352fabecf158554065cd6eeec40f50fb8204078595482",
+      "matched_text": "landslidegrand",
+      "path": "docs/plans/BOBCAT_ROADMAP.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    },
+    {
+      "byte_length": 5,
+      "col_byte": 203,
+      "family": "CHANNEL_SPLIT",
+      "line": 1655,
+      "line_sha256": "e7297037f647ba99a11352fabecf158554065cd6eeec40f50fb8204078595482",
+      "matched_text": "polar",
+      "path": "docs/plans/BOBCAT_ROADMAP.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    },
+    {
+      "byte_length": 7,
+      "col_byte": 212,
+      "family": "CHANNEL_SPLIT",
+      "line": 1655,
+      "line_sha256": "e7297037f647ba99a11352fabecf158554065cd6eeec40f50fb8204078595482",
+      "matched_text": "capolar",
+      "path": "docs/plans/BOBCAT_ROADMAP.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    },
+    {
+      "byte_length": 9,
+      "col_byte": 223,
+      "family": "CHANNEL_SPLIT",
+      "line": 1655,
+      "line_sha256": "e7297037f647ba99a11352fabecf158554065cd6eeec40f50fb8204078595482",
+      "matched_text": "5gnrpolar",
+      "path": "docs/plans/BOBCAT_ROADMAP.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    },
+    {
+      "byte_length": 7,
+      "col_byte": 236,
+      "family": "CHANNEL_SPLIT",
+      "line": 1655,
+      "line_sha256": "e7297037f647ba99a11352fabecf158554065cd6eeec40f50fb8204078595482",
+      "matched_text": "nrpolar",
+      "path": "docs/plans/BOBCAT_ROADMAP.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    },
+    {
+      "byte_length": 6,
+      "col_byte": 247,
+      "family": "CHANNEL_SPLIT",
+      "line": 1655,
+      "line_sha256": "e7297037f647ba99a11352fabecf158554065cd6eeec40f50fb8204078595482",
+      "matched_text": "arikan",
+      "path": "docs/plans/BOBCAT_ROADMAP.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    },
+    {
+      "byte_length": 5,
+      "col_byte": 257,
+      "family": "CHANNEL_SPLIT",
+      "line": 1655,
+      "line_sha256": "e7297037f647ba99a11352fabecf158554065cd6eeec40f50fb8204078595482",
+      "matched_text": "cascl",
+      "path": "docs/plans/BOBCAT_ROADMAP.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    },
+    {
+      "byte_length": 7,
+      "col_byte": 266,
+      "family": "SEP_EXCLUDED",
+      "line": 1655,
+      "line_sha256": "e7297037f647ba99a11352fabecf158554065cd6eeec40f50fb8204078595482",
+      "matched_text": "raptorq",
+      "path": "docs/plans/BOBCAT_ROADMAP.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    },
+    {
+      "byte_length": 30,
+      "col_byte": 301,
+      "family": "NOISE_GUESS",
+      "line": 1655,
+      "line_sha256": "e7297037f647ba99a11352fabecf158554065cd6eeec40f50fb8204078595482",
+      "matched_text": "Guessing Random Additive Noise",
+      "path": "docs/plans/BOBCAT_ROADMAP.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    },
+    {
+      "byte_length": 12,
+      "col_byte": 404,
+      "family": "CHANNEL_SPLIT",
+      "line": 1655,
+      "line_sha256": "e7297037f647ba99a11352fabecf158554065cd6eeec40f50fb8204078595482",
+      "matched_text": "polarization",
+      "path": "docs/plans/BOBCAT_ROADMAP.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    },
+    {
+      "byte_length": 35,
+      "col_byte": 404,
+      "family": "PRECODED_LIST",
+      "line": 1655,
+      "line_sha256": "e7297037f647ba99a11352fabecf158554065cd6eeec40f50fb8204078595482",
+      "matched_text": "polarization adjusted convolutional",
+      "path": "docs/plans/BOBCAT_ROADMAP.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    },
+    {
+      "byte_length": 3,
+      "col_byte": 461,
+      "family": "PRECODED_LIST",
+      "line": 1655,
+      "line_sha256": "e7297037f647ba99a11352fabecf158554065cd6eeec40f50fb8204078595482",
+      "matched_text": "PAC",
+      "path": "docs/plans/BOBCAT_ROADMAP.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    },
+    {
+      "byte_length": 5,
+      "col_byte": 546,
+      "family": "PRECODED_LIST",
+      "line": 1655,
+      "line_sha256": "e7297037f647ba99a11352fabecf158554065cd6eeec40f50fb8204078595482",
+      "matched_text": "P-A-C",
+      "path": "docs/plans/BOBCAT_ROADMAP.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    },
+    {
+      "byte_length": 3,
+      "col_byte": 567,
+      "family": "PRECODED_LIST",
+      "line": 1655,
+      "line_sha256": "e7297037f647ba99a11352fabecf158554065cd6eeec40f50fb8204078595482",
+      "matched_text": "pac",
+      "path": "docs/plans/BOBCAT_ROADMAP.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    },
+    {
+      "byte_length": 3,
+      "col_byte": 722,
+      "family": "SEP_EXCLUDED",
+      "line": 1655,
+      "line_sha256": "e7297037f647ba99a11352fabecf158554065cd6eeec40f50fb8204078595482",
+      "matched_text": "BG1",
+      "path": "docs/plans/BOBCAT_ROADMAP.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    },
+    {
+      "byte_length": 3,
+      "col_byte": 726,
+      "family": "SEP_EXCLUDED",
+      "line": 1655,
+      "line_sha256": "e7297037f647ba99a11352fabecf158554065cd6eeec40f50fb8204078595482",
+      "matched_text": "BG2",
+      "path": "docs/plans/BOBCAT_ROADMAP.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    },
+    {
+      "byte_length": 10,
+      "col_byte": 730,
+      "family": "SEP_EXCLUDED",
+      "line": 1655,
+      "line_sha256": "e7297037f647ba99a11352fabecf158554065cd6eeec40f50fb8204078595482",
+      "matched_text": "BaseGraph1",
+      "path": "docs/plans/BOBCAT_ROADMAP.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    },
+    {
+      "byte_length": 10,
+      "col_byte": 741,
+      "family": "SEP_EXCLUDED",
+      "line": 1655,
+      "line_sha256": "e7297037f647ba99a11352fabecf158554065cd6eeec40f50fb8204078595482",
+      "matched_text": "BaseGraph2",
+      "path": "docs/plans/BOBCAT_ROADMAP.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    },
+    {
+      "byte_length": 3,
+      "col_byte": 24,
+      "family": "PRECODED_LIST",
+      "line": 1656,
+      "line_sha256": "e0b3145e7985481acf7d5d66a69bb6ec5093cd345050d4a732c322c56611838a",
+      "matched_text": "pac",
+      "path": "docs/plans/BOBCAT_ROADMAP.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    },
+    {
+      "byte_length": 15,
+      "col_byte": 178,
+      "family": "PRECODED_LIST",
+      "line": 1656,
+      "line_sha256": "e0b3145e7985481acf7d5d66a69bb6ec5093cd345050d4a732c322c56611838a",
+      "matched_text": "pack_pac_decode",
+      "path": "docs/plans/BOBCAT_ROADMAP.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    },
+    {
+      "byte_length": 7,
+      "col_byte": 263,
+      "family": "CHANNEL_SPLIT",
+      "line": 1656,
+      "line_sha256": "e0b3145e7985481acf7d5d66a69bb6ec5093cd345050d4a732c322c56611838a",
+      "matched_text": "bipolar",
+      "path": "docs/plans/BOBCAT_ROADMAP.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    },
+    {
+      "byte_length": 12,
+      "col_byte": 271,
+      "family": "CHANNEL_SPLIT",
+      "line": 1656,
+      "line_sha256": "e0b3145e7985481acf7d5d66a69bb6ec5093cd345050d4a732c322c56611838a",
+      "matched_text": "polarization",
+      "path": "docs/plans/BOBCAT_ROADMAP.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    },
+    {
+      "byte_length": 12,
+      "col_byte": 284,
+      "family": "CHANNEL_SPLIT",
+      "line": 1656,
+      "line_sha256": "e0b3145e7985481acf7d5d66a69bb6ec5093cd345050d4a732c322c56611838a",
+      "matched_text": "polarisation",
+      "path": "docs/plans/BOBCAT_ROADMAP.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    },
+    {
+      "byte_length": 5,
+      "col_byte": 514,
+      "family": "CHANNEL_SPLIT",
+      "line": 1656,
+      "line_sha256": "e0b3145e7985481acf7d5d66a69bb6ec5093cd345050d4a732c322c56611838a",
+      "matched_text": "polar",
+      "path": "docs/plans/BOBCAT_ROADMAP.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    },
+    {
+      "byte_length": 7,
+      "col_byte": 537,
+      "family": "CHANNEL_SPLIT",
+      "line": 1656,
+      "line_sha256": "e0b3145e7985481acf7d5d66a69bb6ec5093cd345050d4a732c322c56611838a",
+      "matched_text": "bipolar",
+      "path": "docs/plans/BOBCAT_ROADMAP.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    },
+    {
+      "byte_length": 5,
+      "col_byte": 26,
+      "family": "NOISE_GUESS",
+      "line": 34,
+      "line_sha256": "077ee459475dedf6ac69e6ac3cbde63cf524156ba2168864b73b1078d0e95a36",
+      "matched_text": "GRAND",
+      "path": "docs/plans/ROADMAP_ASTRA.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    },
+    {
+      "byte_length": 7,
+      "col_byte": 33,
+      "family": "NOISE_GUESS",
+      "line": 34,
+      "line_sha256": "077ee459475dedf6ac69e6ac3cbde63cf524156ba2168864b73b1078d0e95a36",
+      "matched_text": "GRANDAB",
+      "path": "docs/plans/ROADMAP_ASTRA.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    },
+    {
+      "byte_length": 8,
+      "col_byte": 42,
+      "family": "NOISE_GUESS",
+      "line": 34,
+      "line_sha256": "077ee459475dedf6ac69e6ac3cbde63cf524156ba2168864b73b1078d0e95a36",
+      "matched_text": "ORBGRAND",
+      "path": "docs/plans/ROADMAP_ASTRA.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    },
+    {
+      "byte_length": 6,
+      "col_byte": 52,
+      "family": "NOISE_GUESS",
+      "line": 34,
+      "line_sha256": "077ee459475dedf6ac69e6ac3cbde63cf524156ba2168864b73b1078d0e95a36",
+      "matched_text": "SGRAND",
+      "path": "docs/plans/ROADMAP_ASTRA.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    },
+    {
+      "byte_length": 7,
+      "col_byte": 60,
+      "family": "NOISE_GUESS",
+      "line": 34,
+      "line_sha256": "077ee459475dedf6ac69e6ac3cbde63cf524156ba2168864b73b1078d0e95a36",
+      "matched_text": "SOGRAND",
+      "path": "docs/plans/ROADMAP_ASTRA.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    },
+    {
+      "byte_length": 26,
+      "col_byte": 82,
+      "family": "NOISE_GUESS",
+      "line": 34,
+      "line_sha256": "077ee459475dedf6ac69e6ac3cbde63cf524156ba2168864b73b1078d0e95a36",
+      "matched_text": "ranked additive noise-mask",
+      "path": "docs/plans/ROADMAP_ASTRA.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    },
+    {
+      "byte_length": 5,
+      "col_byte": 134,
+      "family": "CHANNEL_SPLIT",
+      "line": 34,
+      "line_sha256": "077ee459475dedf6ac69e6ac3cbde63cf524156ba2168864b73b1078d0e95a36",
+      "matched_text": "Polar",
+      "path": "docs/plans/ROADMAP_ASTRA.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    },
+    {
+      "byte_length": 5,
+      "col_byte": 144,
+      "family": "CHANNEL_SPLIT",
+      "line": 34,
+      "line_sha256": "077ee459475dedf6ac69e6ac3cbde63cf524156ba2168864b73b1078d0e95a36",
+      "matched_text": "Polar",
+      "path": "docs/plans/ROADMAP_ASTRA.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    },
+    {
+      "byte_length": 5,
+      "col_byte": 165,
+      "family": "CHANNEL_SPLIT",
+      "line": 34,
+      "line_sha256": "077ee459475dedf6ac69e6ac3cbde63cf524156ba2168864b73b1078d0e95a36",
+      "matched_text": "Polar",
+      "path": "docs/plans/ROADMAP_ASTRA.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    },
+    {
+      "byte_length": 3,
+      "col_byte": 172,
+      "family": "PRECODED_LIST",
+      "line": 34,
+      "line_sha256": "077ee459475dedf6ac69e6ac3cbde63cf524156ba2168864b73b1078d0e95a36",
+      "matched_text": "PAC",
+      "path": "docs/plans/ROADMAP_ASTRA.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    },
+    {
+      "byte_length": 6,
+      "col_byte": 177,
+      "family": "CHANNEL_SPLIT",
+      "line": 34,
+      "line_sha256": "077ee459475dedf6ac69e6ac3cbde63cf524156ba2168864b73b1078d0e95a36",
+      "matched_text": "Arikan",
+      "path": "docs/plans/ROADMAP_ASTRA.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    },
+    {
+      "byte_length": 3,
+      "col_byte": 205,
+      "family": "SEP_EXCLUDED",
+      "line": 34,
+      "line_sha256": "077ee459475dedf6ac69e6ac3cbde63cf524156ba2168864b73b1078d0e95a36",
+      "matched_text": "BG1",
+      "path": "docs/plans/ROADMAP_ASTRA.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    },
+    {
+      "byte_length": 3,
+      "col_byte": 209,
+      "family": "SEP_EXCLUDED",
+      "line": 34,
+      "line_sha256": "077ee459475dedf6ac69e6ac3cbde63cf524156ba2168864b73b1078d0e95a36",
+      "matched_text": "BG2",
+      "path": "docs/plans/ROADMAP_ASTRA.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    },
+    {
+      "byte_length": 7,
+      "col_byte": 216,
+      "family": "SEP_EXCLUDED",
+      "line": 34,
+      "line_sha256": "077ee459475dedf6ac69e6ac3cbde63cf524156ba2168864b73b1078d0e95a36",
+      "matched_text": "RaptorQ",
+      "path": "docs/plans/ROADMAP_ASTRA.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    },
+    {
+      "byte_length": 8,
+      "col_byte": 203,
+      "family": "CHANNEL_SPLIT",
+      "line": 845,
+      "line_sha256": "85fba9a249968526c02be96fb76be8f28740dcd7b94d66118866bb31188fb83d",
+      "matched_text": "polarity",
+      "path": "docs/plans/ROADMAP_ASTRA.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    },
+    {
+      "byte_length": 7,
+      "col_byte": 464,
+      "family": "CHANNEL_SPLIT",
+      "line": 1381,
+      "line_sha256": "ca9089669dd56063dd5b85c6b838afe62460f24afca1f58f4543ae5d00b833b1",
+      "matched_text": "bipolar",
+      "path": "docs/plans/ROADMAP_ASTRA.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    },
+    {
+      "byte_length": 5,
+      "col_byte": 93,
+      "family": "NOISE_GUESS",
+      "line": 1639,
+      "line_sha256": "e7297037f647ba99a11352fabecf158554065cd6eeec40f50fb8204078595482",
+      "matched_text": "grand",
+      "path": "docs/plans/ROADMAP_ASTRA.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    },
+    {
+      "byte_length": 8,
+      "col_byte": 102,
+      "family": "NOISE_GUESS",
+      "line": 1639,
+      "line_sha256": "e7297037f647ba99a11352fabecf158554065cd6eeec40f50fb8204078595482",
+      "matched_text": "orbgrand",
+      "path": "docs/plans/ROADMAP_ASTRA.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    },
+    {
+      "byte_length": 6,
+      "col_byte": 114,
+      "family": "NOISE_GUESS",
+      "line": 1639,
+      "line_sha256": "e7297037f647ba99a11352fabecf158554065cd6eeec40f50fb8204078595482",
+      "matched_text": "sgrand",
+      "path": "docs/plans/ROADMAP_ASTRA.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    },
+    {
+      "byte_length": 7,
+      "col_byte": 124,
+      "family": "NOISE_GUESS",
+      "line": 1639,
+      "line_sha256": "e7297037f647ba99a11352fabecf158554065cd6eeec40f50fb8204078595482",
+      "matched_text": "sogrand",
+      "path": "docs/plans/ROADMAP_ASTRA.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    },
+    {
+      "byte_length": 7,
+      "col_byte": 135,
+      "family": "NOISE_GUESS",
+      "line": 1639,
+      "line_sha256": "e7297037f647ba99a11352fabecf158554065cd6eeec40f50fb8204078595482",
+      "matched_text": "grandab",
+      "path": "docs/plans/ROADMAP_ASTRA.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    },
+    {
+      "byte_length": 7,
+      "col_byte": 146,
+      "family": "NOISE_GUESS",
+      "line": 1639,
+      "line_sha256": "e7297037f647ba99a11352fabecf158554065cd6eeec40f50fb8204078595482",
+      "matched_text": "grandmo",
+      "path": "docs/plans/ROADMAP_ASTRA.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    },
+    {
+      "byte_length": 9,
+      "col_byte": 157,
+      "family": "NOISE_GUESS",
+      "line": 1639,
+      "line_sha256": "e7297037f647ba99a11352fabecf158554065cd6eeec40f50fb8204078595482",
+      "matched_text": "grandsoft",
+      "path": "docs/plans/ROADMAP_ASTRA.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    },
+    {
+      "byte_length": 11,
+      "col_byte": 170,
+      "family": "NOISE_GUESS",
+      "line": 1639,
+      "line_sha256": "e7297037f647ba99a11352fabecf158554065cd6eeec40f50fb8204078595482",
+      "matched_text": "grandmarkov",
+      "path": "docs/plans/ROADMAP_ASTRA.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    },
+    {
+      "byte_length": 14,
+      "col_byte": 185,
+      "family": "NOISE_GUESS",
+      "line": 1639,
+      "line_sha256": "e7297037f647ba99a11352fabecf158554065cd6eeec40f50fb8204078595482",
+      "matched_text": "landslidegrand",
+      "path": "docs/plans/ROADMAP_ASTRA.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    },
+    {
+      "byte_length": 5,
+      "col_byte": 203,
+      "family": "CHANNEL_SPLIT",
+      "line": 1639,
+      "line_sha256": "e7297037f647ba99a11352fabecf158554065cd6eeec40f50fb8204078595482",
+      "matched_text": "polar",
+      "path": "docs/plans/ROADMAP_ASTRA.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    },
+    {
+      "byte_length": 7,
+      "col_byte": 212,
+      "family": "CHANNEL_SPLIT",
+      "line": 1639,
+      "line_sha256": "e7297037f647ba99a11352fabecf158554065cd6eeec40f50fb8204078595482",
+      "matched_text": "capolar",
+      "path": "docs/plans/ROADMAP_ASTRA.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    },
+    {
+      "byte_length": 9,
+      "col_byte": 223,
+      "family": "CHANNEL_SPLIT",
+      "line": 1639,
+      "line_sha256": "e7297037f647ba99a11352fabecf158554065cd6eeec40f50fb8204078595482",
+      "matched_text": "5gnrpolar",
+      "path": "docs/plans/ROADMAP_ASTRA.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    },
+    {
+      "byte_length": 7,
+      "col_byte": 236,
+      "family": "CHANNEL_SPLIT",
+      "line": 1639,
+      "line_sha256": "e7297037f647ba99a11352fabecf158554065cd6eeec40f50fb8204078595482",
+      "matched_text": "nrpolar",
+      "path": "docs/plans/ROADMAP_ASTRA.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    },
+    {
+      "byte_length": 6,
+      "col_byte": 247,
+      "family": "CHANNEL_SPLIT",
+      "line": 1639,
+      "line_sha256": "e7297037f647ba99a11352fabecf158554065cd6eeec40f50fb8204078595482",
+      "matched_text": "arikan",
+      "path": "docs/plans/ROADMAP_ASTRA.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    },
+    {
+      "byte_length": 5,
+      "col_byte": 257,
+      "family": "CHANNEL_SPLIT",
+      "line": 1639,
+      "line_sha256": "e7297037f647ba99a11352fabecf158554065cd6eeec40f50fb8204078595482",
+      "matched_text": "cascl",
+      "path": "docs/plans/ROADMAP_ASTRA.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    },
+    {
+      "byte_length": 7,
+      "col_byte": 266,
+      "family": "SEP_EXCLUDED",
+      "line": 1639,
+      "line_sha256": "e7297037f647ba99a11352fabecf158554065cd6eeec40f50fb8204078595482",
+      "matched_text": "raptorq",
+      "path": "docs/plans/ROADMAP_ASTRA.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    },
+    {
+      "byte_length": 30,
+      "col_byte": 301,
+      "family": "NOISE_GUESS",
+      "line": 1639,
+      "line_sha256": "e7297037f647ba99a11352fabecf158554065cd6eeec40f50fb8204078595482",
+      "matched_text": "Guessing Random Additive Noise",
+      "path": "docs/plans/ROADMAP_ASTRA.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    },
+    {
+      "byte_length": 12,
+      "col_byte": 404,
+      "family": "CHANNEL_SPLIT",
+      "line": 1639,
+      "line_sha256": "e7297037f647ba99a11352fabecf158554065cd6eeec40f50fb8204078595482",
+      "matched_text": "polarization",
+      "path": "docs/plans/ROADMAP_ASTRA.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    },
+    {
+      "byte_length": 35,
+      "col_byte": 404,
+      "family": "PRECODED_LIST",
+      "line": 1639,
+      "line_sha256": "e7297037f647ba99a11352fabecf158554065cd6eeec40f50fb8204078595482",
+      "matched_text": "polarization adjusted convolutional",
+      "path": "docs/plans/ROADMAP_ASTRA.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    },
+    {
+      "byte_length": 3,
+      "col_byte": 461,
+      "family": "PRECODED_LIST",
+      "line": 1639,
+      "line_sha256": "e7297037f647ba99a11352fabecf158554065cd6eeec40f50fb8204078595482",
+      "matched_text": "PAC",
+      "path": "docs/plans/ROADMAP_ASTRA.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    },
+    {
+      "byte_length": 5,
+      "col_byte": 546,
+      "family": "PRECODED_LIST",
+      "line": 1639,
+      "line_sha256": "e7297037f647ba99a11352fabecf158554065cd6eeec40f50fb8204078595482",
+      "matched_text": "P-A-C",
+      "path": "docs/plans/ROADMAP_ASTRA.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    },
+    {
+      "byte_length": 3,
+      "col_byte": 567,
+      "family": "PRECODED_LIST",
+      "line": 1639,
+      "line_sha256": "e7297037f647ba99a11352fabecf158554065cd6eeec40f50fb8204078595482",
+      "matched_text": "pac",
+      "path": "docs/plans/ROADMAP_ASTRA.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    },
+    {
+      "byte_length": 3,
+      "col_byte": 722,
+      "family": "SEP_EXCLUDED",
+      "line": 1639,
+      "line_sha256": "e7297037f647ba99a11352fabecf158554065cd6eeec40f50fb8204078595482",
+      "matched_text": "BG1",
+      "path": "docs/plans/ROADMAP_ASTRA.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    },
+    {
+      "byte_length": 3,
+      "col_byte": 726,
+      "family": "SEP_EXCLUDED",
+      "line": 1639,
+      "line_sha256": "e7297037f647ba99a11352fabecf158554065cd6eeec40f50fb8204078595482",
+      "matched_text": "BG2",
+      "path": "docs/plans/ROADMAP_ASTRA.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    },
+    {
+      "byte_length": 10,
+      "col_byte": 730,
+      "family": "SEP_EXCLUDED",
+      "line": 1639,
+      "line_sha256": "e7297037f647ba99a11352fabecf158554065cd6eeec40f50fb8204078595482",
+      "matched_text": "BaseGraph1",
+      "path": "docs/plans/ROADMAP_ASTRA.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    },
+    {
+      "byte_length": 10,
+      "col_byte": 741,
+      "family": "SEP_EXCLUDED",
+      "line": 1639,
+      "line_sha256": "e7297037f647ba99a11352fabecf158554065cd6eeec40f50fb8204078595482",
+      "matched_text": "BaseGraph2",
+      "path": "docs/plans/ROADMAP_ASTRA.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    },
+    {
+      "byte_length": 3,
+      "col_byte": 24,
+      "family": "PRECODED_LIST",
+      "line": 1640,
+      "line_sha256": "e0b3145e7985481acf7d5d66a69bb6ec5093cd345050d4a732c322c56611838a",
+      "matched_text": "pac",
+      "path": "docs/plans/ROADMAP_ASTRA.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    },
+    {
+      "byte_length": 15,
+      "col_byte": 178,
+      "family": "PRECODED_LIST",
+      "line": 1640,
+      "line_sha256": "e0b3145e7985481acf7d5d66a69bb6ec5093cd345050d4a732c322c56611838a",
+      "matched_text": "pack_pac_decode",
+      "path": "docs/plans/ROADMAP_ASTRA.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    },
+    {
+      "byte_length": 7,
+      "col_byte": 263,
+      "family": "CHANNEL_SPLIT",
+      "line": 1640,
+      "line_sha256": "e0b3145e7985481acf7d5d66a69bb6ec5093cd345050d4a732c322c56611838a",
+      "matched_text": "bipolar",
+      "path": "docs/plans/ROADMAP_ASTRA.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    },
+    {
+      "byte_length": 12,
+      "col_byte": 271,
+      "family": "CHANNEL_SPLIT",
+      "line": 1640,
+      "line_sha256": "e0b3145e7985481acf7d5d66a69bb6ec5093cd345050d4a732c322c56611838a",
+      "matched_text": "polarization",
+      "path": "docs/plans/ROADMAP_ASTRA.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    },
+    {
+      "byte_length": 12,
+      "col_byte": 284,
+      "family": "CHANNEL_SPLIT",
+      "line": 1640,
+      "line_sha256": "e0b3145e7985481acf7d5d66a69bb6ec5093cd345050d4a732c322c56611838a",
+      "matched_text": "polarisation",
+      "path": "docs/plans/ROADMAP_ASTRA.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    },
+    {
+      "byte_length": 5,
+      "col_byte": 514,
+      "family": "CHANNEL_SPLIT",
+      "line": 1640,
+      "line_sha256": "e0b3145e7985481acf7d5d66a69bb6ec5093cd345050d4a732c322c56611838a",
+      "matched_text": "polar",
+      "path": "docs/plans/ROADMAP_ASTRA.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    },
+    {
+      "byte_length": 7,
+      "col_byte": 537,
+      "family": "CHANNEL_SPLIT",
+      "line": 1640,
+      "line_sha256": "e0b3145e7985481acf7d5d66a69bb6ec5093cd345050d4a732c322c56611838a",
+      "matched_text": "bipolar",
+      "path": "docs/plans/ROADMAP_ASTRA.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    },
+    {
+      "byte_length": 26,
+      "col_byte": 873,
+      "family": "NOISE_GUESS",
+      "line": 27,
+      "line_sha256": "341474fb9bc66b429fc217637b735d3e9cbf31fd21c8c5fd3a2c75204b2feaef",
+      "matched_text": "ranked additive noise-mask",
+      "path": "docs/plans/ROADMAP_CARBON.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    },
+    {
+      "byte_length": 16,
+      "col_byte": 118,
+      "family": "NOISE_GUESS",
+      "line": 402,
+      "line_sha256": "bef0da36c9fd10f57cf1d7a9613025c7de61a2bb7108716662eeb18ae8495ed9",
+      "matched_text": "noise_mask_guess",
+      "path": "docs/plans/ROADMAP_CARBON.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    },
+    {
+      "byte_length": 17,
+      "col_byte": 138,
+      "family": "NOISE_GUESS",
+      "line": 402,
+      "line_sha256": "bef0da36c9fd10f57cf1d7a9613025c7de61a2bb7108716662eeb18ae8495ed9",
+      "matched_text": "ranked_noise_mask",
+      "path": "docs/plans/ROADMAP_CARBON.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    },
+    {
+      "byte_length": 15,
+      "col_byte": 159,
+      "family": "NOISE_GUESS",
+      "line": 402,
+      "line_sha256": "bef0da36c9fd10f57cf1d7a9613025c7de61a2bb7108716662eeb18ae8495ed9",
+      "matched_text": "crc_noise_guess",
+      "path": "docs/plans/ROADMAP_CARBON.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    },
+    {
+      "byte_length": 5,
+      "col_byte": 114,
+      "family": "CHANNEL_SPLIT",
+      "line": 403,
+      "line_sha256": "09d6269e7a25cc787912aea4c52c3d3a7baa5f3502f5986f8d50bd888d88a180",
+      "matched_text": "CASCL",
+      "path": "docs/plans/ROADMAP_CARBON.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    },
+    {
+      "byte_length": 8,
+      "col_byte": 43,
+      "family": "SEP_EXCLUDED",
+      "line": 404,
+      "line_sha256": "9bbe62df988858c60b3f64c7d5c37dbea9ceacd71abeab700a40230961229d0b",
+      "matched_text": "3GPP_BG1",
+      "path": "docs/plans/ROADMAP_CARBON.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    },
+    {
+      "byte_length": 8,
+      "col_byte": 55,
+      "family": "SEP_EXCLUDED",
+      "line": 404,
+      "line_sha256": "9bbe62df988858c60b3f64c7d5c37dbea9ceacd71abeab700a40230961229d0b",
+      "matched_text": "3GPP_BG2",
+      "path": "docs/plans/ROADMAP_CARBON.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    },
+    {
+      "byte_length": 5,
+      "col_byte": 33,
+      "family": "NOISE_GUESS",
+      "line": 49,
+      "line_sha256": "181ff5a33235bac93c823941dd109efd58e4dd13b2d64b9a00a01c1b8c40faf1",
+      "matched_text": "GRAND",
+      "path": "research/MERGED_OPPORTUNITIES.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    },
+    {
+      "byte_length": 5,
+      "col_byte": 242,
+      "family": "NOISE_GUESS",
+      "line": 49,
+      "line_sha256": "181ff5a33235bac93c823941dd109efd58e4dd13b2d64b9a00a01c1b8c40faf1",
+      "matched_text": "GRAND",
+      "path": "research/MERGED_OPPORTUNITIES.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    },
+    {
+      "byte_length": 8,
+      "col_byte": 250,
+      "family": "NOISE_GUESS",
+      "line": 49,
+      "line_sha256": "181ff5a33235bac93c823941dd109efd58e4dd13b2d64b9a00a01c1b8c40faf1",
+      "matched_text": "ORBGRAND",
+      "path": "research/MERGED_OPPORTUNITIES.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    },
+    {
+      "byte_length": 26,
+      "col_byte": 392,
+      "family": "NOISE_GUESS",
+      "line": 49,
+      "line_sha256": "181ff5a33235bac93c823941dd109efd58e4dd13b2d64b9a00a01c1b8c40faf1",
+      "matched_text": "ranked additive noise-mask",
+      "path": "research/MERGED_OPPORTUNITIES.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    },
+    {
+      "byte_length": 5,
+      "col_byte": 7,
+      "family": "NOISE_GUESS",
+      "line": 179,
+      "line_sha256": "1b4436af116fce6b877ea3a706d2daf4b93fe2db2a7b6fb87a288a0dbc8b7796",
+      "matched_text": "GRAND",
+      "path": "research/MERGED_OPPORTUNITIES.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    },
+    {
+      "byte_length": 8,
+      "col_byte": 17,
+      "family": "NOISE_GUESS",
+      "line": 179,
+      "line_sha256": "1b4436af116fce6b877ea3a706d2daf4b93fe2db2a7b6fb87a288a0dbc8b7796",
+      "matched_text": "ORBGRAND",
+      "path": "research/MERGED_OPPORTUNITIES.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    },
+    {
+      "byte_length": 6,
+      "col_byte": 30,
+      "family": "NOISE_GUESS",
+      "line": 179,
+      "line_sha256": "1b4436af116fce6b877ea3a706d2daf4b93fe2db2a7b6fb87a288a0dbc8b7796",
+      "matched_text": "SGRAND",
+      "path": "research/MERGED_OPPORTUNITIES.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    },
+    {
+      "byte_length": 7,
+      "col_byte": 41,
+      "family": "NOISE_GUESS",
+      "line": 179,
+      "line_sha256": "1b4436af116fce6b877ea3a706d2daf4b93fe2db2a7b6fb87a288a0dbc8b7796",
+      "matched_text": "GRANDAB",
+      "path": "research/MERGED_OPPORTUNITIES.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    },
+    {
+      "byte_length": 26,
+      "col_byte": 212,
+      "family": "NOISE_GUESS",
+      "line": 179,
+      "line_sha256": "1b4436af116fce6b877ea3a706d2daf4b93fe2db2a7b6fb87a288a0dbc8b7796",
+      "matched_text": "ranked additive noise-mask",
+      "path": "research/MERGED_OPPORTUNITIES.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    },
+    {
+      "byte_length": 3,
+      "col_byte": 20,
+      "family": "SEP_EXCLUDED",
+      "line": 180,
+      "line_sha256": "60309ebe824810184f89aec68bc36bcde5deca174a071c547bc66b62bf3d714f",
+      "matched_text": "BG1",
+      "path": "research/MERGED_OPPORTUNITIES.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    },
+    {
+      "byte_length": 3,
+      "col_byte": 24,
+      "family": "SEP_EXCLUDED",
+      "line": 180,
+      "line_sha256": "60309ebe824810184f89aec68bc36bcde5deca174a071c547bc66b62bf3d714f",
+      "matched_text": "BG2",
+      "path": "research/MERGED_OPPORTUNITIES.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    },
+    {
+      "byte_length": 7,
+      "col_byte": 48,
+      "family": "SEP_EXCLUDED",
+      "line": 180,
+      "line_sha256": "60309ebe824810184f89aec68bc36bcde5deca174a071c547bc66b62bf3d714f",
+      "matched_text": "RaptorQ",
+      "path": "research/MERGED_OPPORTUNITIES.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    },
+    {
+      "byte_length": 5,
+      "col_byte": 7,
+      "family": "CHANNEL_SPLIT",
+      "line": 182,
+      "line_sha256": "b43ae5b7763380ed7cf209b5b9cbb9cd7d11db32b6ee91d2db031acfdf9cd1d7",
+      "matched_text": "Polar",
+      "path": "research/MERGED_OPPORTUNITIES.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    },
+    {
+      "byte_length": 3,
+      "col_byte": 28,
+      "family": "PRECODED_LIST",
+      "line": 182,
+      "line_sha256": "b43ae5b7763380ed7cf209b5b9cbb9cd7d11db32b6ee91d2db031acfdf9cd1d7",
+      "matched_text": "PAC",
+      "path": "research/MERGED_OPPORTUNITIES.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    },
+    {
+      "byte_length": 7,
+      "col_byte": 35,
+      "family": "CHANNEL_SPLIT",
+      "line": 182,
+      "line_sha256": "b43ae5b7763380ed7cf209b5b9cbb9cd7d11db32b6ee91d2db031acfdf9cd1d7",
+      "matched_text": "Ar\u0131kan",
+      "path": "research/MERGED_OPPORTUNITIES.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    },
+    {
+      "byte_length": 5,
+      "col_byte": 75,
+      "family": "CHANNEL_SPLIT",
+      "line": 182,
+      "line_sha256": "b43ae5b7763380ed7cf209b5b9cbb9cd7d11db32b6ee91d2db031acfdf9cd1d7",
+      "matched_text": "polar",
+      "path": "research/MERGED_OPPORTUNITIES.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    },
+    {
+      "byte_length": 3,
+      "col_byte": 212,
+      "family": "PRECODED_LIST",
+      "line": 182,
+      "line_sha256": "b43ae5b7763380ed7cf209b5b9cbb9cd7d11db32b6ee91d2db031acfdf9cd1d7",
+      "matched_text": "PAC",
+      "path": "research/MERGED_OPPORTUNITIES.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    },
+    {
+      "byte_length": 5,
+      "col_byte": 222,
+      "family": "CHANNEL_SPLIT",
+      "line": 182,
+      "line_sha256": "b43ae5b7763380ed7cf209b5b9cbb9cd7d11db32b6ee91d2db031acfdf9cd1d7",
+      "matched_text": "Polar",
+      "path": "research/MERGED_OPPORTUNITIES.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    },
+    {
+      "byte_length": 3,
+      "col_byte": 8,
+      "family": "PRECODED_LIST",
+      "line": 186,
+      "line_sha256": "34959f57736e054b517eec47c16fd2efd2e50ffa3e5c25879da77a4c15bf3af4",
+      "matched_text": "PAC",
+      "path": "research/MERGED_OPPORTUNITIES.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    },
+    {
+      "byte_length": 5,
+      "col_byte": 8,
+      "family": "CHANNEL_SPLIT",
+      "line": 187,
+      "line_sha256": "c2d3a37ade66084c2838c2a49151212f86a03522911694605702b712f3cbdbef",
+      "matched_text": "Polar",
+      "path": "research/MERGED_OPPORTUNITIES.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    },
+    {
+      "byte_length": 5,
+      "col_byte": 29,
+      "family": "NOISE_GUESS",
+      "line": 208,
+      "line_sha256": "b6935cf1731407fd50dca4ee95ac414e61e49942ed5f5e88f70cde695f19e946",
+      "matched_text": "GRAND",
+      "path": "research/MERGED_OPPORTUNITIES.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    },
+    {
+      "byte_length": 8,
+      "col_byte": 37,
+      "family": "NOISE_GUESS",
+      "line": 208,
+      "line_sha256": "b6935cf1731407fd50dca4ee95ac414e61e49942ed5f5e88f70cde695f19e946",
+      "matched_text": "ORBGRAND",
+      "path": "research/MERGED_OPPORTUNITIES.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    },
+    {
+      "byte_length": 17,
+      "col_byte": 61,
+      "family": "NOISE_GUESS",
+      "line": 208,
+      "line_sha256": "b6935cf1731407fd50dca4ee95ac414e61e49942ed5f5e88f70cde695f19e946",
+      "matched_text": "ranked noise-mask",
+      "path": "research/MERGED_OPPORTUNITIES.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    },
+    {
+      "byte_length": 5,
+      "col_byte": 94,
+      "family": "CHANNEL_SPLIT",
+      "line": 208,
+      "line_sha256": "b6935cf1731407fd50dca4ee95ac414e61e49942ed5f5e88f70cde695f19e946",
+      "matched_text": "Polar",
+      "path": "research/MERGED_OPPORTUNITIES.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    },
+    {
+      "byte_length": 3,
+      "col_byte": 102,
+      "family": "PRECODED_LIST",
+      "line": 208,
+      "line_sha256": "b6935cf1731407fd50dca4ee95ac414e61e49942ed5f5e88f70cde695f19e946",
+      "matched_text": "PAC",
+      "path": "research/MERGED_OPPORTUNITIES.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    },
+    {
+      "byte_length": 5,
+      "col_byte": 17,
+      "family": "NOISE_GUESS",
+      "line": 67,
+      "line_sha256": "a6d88009e4f9feec8373cf4338b0a9365862d176d2a1bc19ef20ce831b1efb10",
+      "matched_text": "GRAND",
+      "path": "research/RESEARCH_ASTRA.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    },
+    {
+      "byte_length": 8,
+      "col_byte": 25,
+      "family": "NOISE_GUESS",
+      "line": 67,
+      "line_sha256": "a6d88009e4f9feec8373cf4338b0a9365862d176d2a1bc19ef20ce831b1efb10",
+      "matched_text": "ORBGRAND",
+      "path": "research/RESEARCH_ASTRA.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    },
+    {
+      "byte_length": 5,
+      "col_byte": 38,
+      "family": "CHANNEL_SPLIT",
+      "line": 67,
+      "line_sha256": "a6d88009e4f9feec8373cf4338b0a9365862d176d2a1bc19ef20ce831b1efb10",
+      "matched_text": "Polar",
+      "path": "research/RESEARCH_ASTRA.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    },
+    {
+      "byte_length": 3,
+      "col_byte": 46,
+      "family": "PRECODED_LIST",
+      "line": 67,
+      "line_sha256": "a6d88009e4f9feec8373cf4338b0a9365862d176d2a1bc19ef20ce831b1efb10",
+      "matched_text": "PAC",
+      "path": "research/RESEARCH_ASTRA.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    },
+    {
+      "byte_length": 3,
+      "col_byte": 151,
+      "family": "PRECODED_LIST",
+      "line": 67,
+      "line_sha256": "a6d88009e4f9feec8373cf4338b0a9365862d176d2a1bc19ef20ce831b1efb10",
+      "matched_text": "PAC",
+      "path": "research/RESEARCH_ASTRA.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    },
+    {
+      "byte_length": 5,
+      "col_byte": 230,
+      "family": "NOISE_GUESS",
+      "line": 67,
+      "line_sha256": "a6d88009e4f9feec8373cf4338b0a9365862d176d2a1bc19ef20ce831b1efb10",
+      "matched_text": "GRAND",
+      "path": "research/RESEARCH_ASTRA.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    },
+    {
+      "byte_length": 8,
+      "col_byte": 238,
+      "family": "NOISE_GUESS",
+      "line": 67,
+      "line_sha256": "a6d88009e4f9feec8373cf4338b0a9365862d176d2a1bc19ef20ce831b1efb10",
+      "matched_text": "ORBGRAND",
+      "path": "research/RESEARCH_ASTRA.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    },
+    {
+      "byte_length": 5,
+      "col_byte": 270,
+      "family": "CHANNEL_SPLIT",
+      "line": 67,
+      "line_sha256": "a6d88009e4f9feec8373cf4338b0a9365862d176d2a1bc19ef20ce831b1efb10",
+      "matched_text": "Polar",
+      "path": "research/RESEARCH_ASTRA.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    },
+    {
+      "byte_length": 3,
+      "col_byte": 278,
+      "family": "PRECODED_LIST",
+      "line": 67,
+      "line_sha256": "a6d88009e4f9feec8373cf4338b0a9365862d176d2a1bc19ef20ce831b1efb10",
+      "matched_text": "PAC",
+      "path": "research/RESEARCH_ASTRA.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    },
+    {
+      "byte_length": 5,
+      "col_byte": 153,
+      "family": "CHANNEL_SPLIT",
+      "line": 204,
+      "line_sha256": "292821e8dba552314928c5e85841e5186fbc84c4c6dcab4db1fed7a7e8b75a4e",
+      "matched_text": "Polar",
+      "path": "research/RESEARCH_ASTRA.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    },
+    {
+      "byte_length": 3,
+      "col_byte": 159,
+      "family": "PRECODED_LIST",
+      "line": 204,
+      "line_sha256": "292821e8dba552314928c5e85841e5186fbc84c4c6dcab4db1fed7a7e8b75a4e",
+      "matched_text": "PAC",
+      "path": "research/RESEARCH_ASTRA.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    },
+    {
+      "byte_length": 8,
+      "col_byte": 47,
+      "family": "NOISE_GUESS",
+      "line": 371,
+      "line_sha256": "0b26b2f75ea3f510885466b480c1161e572e815575874b5061f5138f1bed726f",
+      "matched_text": "ORBGRAND",
+      "path": "research/RESEARCH_ASTRA.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    },
+    {
+      "byte_length": 8,
+      "col_byte": 19,
+      "family": "CHANNEL_SPLIT",
+      "line": 418,
+      "line_sha256": "ed8bed26c9f23fadd499967d302e3b3bb7cde8a2f3b72d462f23be32e6bbd259",
+      "matched_text": "polarity",
+      "path": "research/RESEARCH_ASTRA.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    },
+    {
+      "byte_length": 5,
+      "col_byte": 5,
+      "family": "NOISE_GUESS",
+      "line": 446,
+      "line_sha256": "be9110e271cd89086263d974abe8e47e7ce1ce63b7a43385900e257102d2ba6f",
+      "matched_text": "GRAND",
+      "path": "research/RESEARCH_ASTRA.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    },
+    {
+      "byte_length": 8,
+      "col_byte": 15,
+      "family": "NOISE_GUESS",
+      "line": 446,
+      "line_sha256": "be9110e271cd89086263d974abe8e47e7ce1ce63b7a43385900e257102d2ba6f",
+      "matched_text": "ORBGRAND",
+      "path": "research/RESEARCH_ASTRA.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    },
+    {
+      "byte_length": 6,
+      "col_byte": 28,
+      "family": "NOISE_GUESS",
+      "line": 446,
+      "line_sha256": "be9110e271cd89086263d974abe8e47e7ce1ce63b7a43385900e257102d2ba6f",
+      "matched_text": "SGRAND",
+      "path": "research/RESEARCH_ASTRA.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    },
+    {
+      "byte_length": 7,
+      "col_byte": 39,
+      "family": "NOISE_GUESS",
+      "line": 446,
+      "line_sha256": "be9110e271cd89086263d974abe8e47e7ce1ce63b7a43385900e257102d2ba6f",
+      "matched_text": "GRANDAB",
+      "path": "research/RESEARCH_ASTRA.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    },
+    {
+      "byte_length": 5,
+      "col_byte": 50,
+      "family": "CHANNEL_SPLIT",
+      "line": 448,
+      "line_sha256": "3a59ae41a0df18114b418b341bb4342c3be35d1d47d5fd9a89251563d2b6defc",
+      "matched_text": "Polar",
+      "path": "research/RESEARCH_ASTRA.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    },
+    {
+      "byte_length": 3,
+      "col_byte": 60,
+      "family": "PRECODED_LIST",
+      "line": 448,
+      "line_sha256": "3a59ae41a0df18114b418b341bb4342c3be35d1d47d5fd9a89251563d2b6defc",
+      "matched_text": "PAC",
+      "path": "research/RESEARCH_ASTRA.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    },
+    {
+      "byte_length": 5,
+      "col_byte": 4,
+      "family": "CHANNEL_SPLIT",
+      "line": 450,
+      "line_sha256": "5df47bbe1e854c6acf6be7af8f9d4ec8fac2164fc7bc71a73b54d6677c0bd99e",
+      "matched_text": "Polar",
+      "path": "research/RESEARCH_ASTRA.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    },
+    {
+      "byte_length": 3,
+      "col_byte": 136,
+      "family": "PRECODED_LIST",
+      "line": 450,
+      "line_sha256": "5df47bbe1e854c6acf6be7af8f9d4ec8fac2164fc7bc71a73b54d6677c0bd99e",
+      "matched_text": "PAC",
+      "path": "research/RESEARCH_ASTRA.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    },
+    {
+      "byte_length": 5,
+      "col_byte": 377,
+      "family": "CHANNEL_SPLIT",
+      "line": 450,
+      "line_sha256": "5df47bbe1e854c6acf6be7af8f9d4ec8fac2164fc7bc71a73b54d6677c0bd99e",
+      "matched_text": "Polar",
+      "path": "research/RESEARCH_ASTRA.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    },
+    {
+      "byte_length": 3,
+      "col_byte": 383,
+      "family": "PRECODED_LIST",
+      "line": 450,
+      "line_sha256": "5df47bbe1e854c6acf6be7af8f9d4ec8fac2164fc7bc71a73b54d6677c0bd99e",
+      "matched_text": "PAC",
+      "path": "research/RESEARCH_ASTRA.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    },
+    {
+      "byte_length": 3,
+      "col_byte": 4,
+      "family": "PRECODED_LIST",
+      "line": 458,
+      "line_sha256": "90e0972c5432af63f68502d590ea8f05e15af7c22336cb6ee35ca38d38085e59",
+      "matched_text": "PAC",
+      "path": "research/RESEARCH_ASTRA.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    },
+    {
+      "byte_length": 5,
+      "col_byte": 4,
+      "family": "CHANNEL_SPLIT",
+      "line": 459,
+      "line_sha256": "1d65273e2c588552bad43be48f2f44e9b1d4e1871d2c705b4b0a0a71a6e15145",
+      "matched_text": "Polar",
+      "path": "research/RESEARCH_ASTRA.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    },
+    {
+      "byte_length": 5,
+      "col_byte": 76,
+      "family": "NOISE_GUESS",
+      "line": 465,
+      "line_sha256": "afa65eb4031d5f6dbc00c90d9e43aa43c3d0deb8440ff1c988dc04e1d0fd3ca6",
+      "matched_text": "GRAND",
+      "path": "research/RESEARCH_ASTRA.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    },
+    {
+      "byte_length": 5,
+      "col_byte": 17,
+      "family": "NOISE_GUESS",
+      "line": 550,
+      "line_sha256": "c8680d58c82a75e3ce2ae7c4458d3eefc23dc659c515eb99bfcb60176be6274d",
+      "matched_text": "GRAND",
+      "path": "research/RESEARCH_ASTRA.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    },
+    {
+      "byte_length": 8,
+      "col_byte": 27,
+      "family": "NOISE_GUESS",
+      "line": 550,
+      "line_sha256": "c8680d58c82a75e3ce2ae7c4458d3eefc23dc659c515eb99bfcb60176be6274d",
+      "matched_text": "ORBGRAND",
+      "path": "research/RESEARCH_ASTRA.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    },
+    {
+      "byte_length": 6,
+      "col_byte": 40,
+      "family": "NOISE_GUESS",
+      "line": 550,
+      "line_sha256": "c8680d58c82a75e3ce2ae7c4458d3eefc23dc659c515eb99bfcb60176be6274d",
+      "matched_text": "SGRAND",
+      "path": "research/RESEARCH_ASTRA.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    },
+    {
+      "byte_length": 5,
+      "col_byte": 79,
+      "family": "NOISE_GUESS",
+      "line": 551,
+      "line_sha256": "baa279fc8bcfdf7868f0b1f542faac069d2aac7fe127345377d20322722f98e2",
+      "matched_text": "GRAND",
+      "path": "research/RESEARCH_ASTRA.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    },
+    {
+      "byte_length": 5,
+      "col_byte": 17,
+      "family": "CHANNEL_SPLIT",
+      "line": 552,
+      "line_sha256": "bdc93bd30ddf50b22385af46089b7c667277bcf294b5d885d2cfa4ebf5652366",
+      "matched_text": "Polar",
+      "path": "research/RESEARCH_ASTRA.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    },
+    {
+      "byte_length": 3,
+      "col_byte": 27,
+      "family": "PRECODED_LIST",
+      "line": 552,
+      "line_sha256": "bdc93bd30ddf50b22385af46089b7c667277bcf294b5d885d2cfa4ebf5652366",
+      "matched_text": "PAC",
+      "path": "research/RESEARCH_ASTRA.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    },
+    {
+      "byte_length": 3,
+      "col_byte": 73,
+      "family": "PRECODED_LIST",
+      "line": 552,
+      "line_sha256": "bdc93bd30ddf50b22385af46089b7c667277bcf294b5d885d2cfa4ebf5652366",
+      "matched_text": "PAC",
+      "path": "research/RESEARCH_ASTRA.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    },
+    {
+      "byte_length": 5,
+      "col_byte": 39,
+      "family": "CHANNEL_SPLIT",
+      "line": 113,
+      "line_sha256": "92057a7ec0148c9ff4c17e8ee11f5f12a181d14a9bcd76d9b5f66eedce873b75",
+      "matched_text": "Polar",
+      "path": "research/RESEARCH_CARBON.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    },
+    {
+      "byte_length": 5,
+      "col_byte": 5,
+      "family": "NOISE_GUESS",
+      "line": 179,
+      "line_sha256": "d58099551552a288762c8b0d10610588b9cc54056e15c78e9893df8c33eb9514",
+      "matched_text": "GRAND",
+      "path": "research/RESEARCH_CARBON.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    },
+    {
+      "byte_length": 8,
+      "col_byte": 15,
+      "family": "NOISE_GUESS",
+      "line": 179,
+      "line_sha256": "d58099551552a288762c8b0d10610588b9cc54056e15c78e9893df8c33eb9514",
+      "matched_text": "ORBGRAND",
+      "path": "research/RESEARCH_CARBON.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    },
+    {
+      "byte_length": 6,
+      "col_byte": 28,
+      "family": "NOISE_GUESS",
+      "line": 179,
+      "line_sha256": "d58099551552a288762c8b0d10610588b9cc54056e15c78e9893df8c33eb9514",
+      "matched_text": "SGRAND",
+      "path": "research/RESEARCH_CARBON.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    },
+    {
+      "byte_length": 3,
+      "col_byte": 5,
+      "family": "PRECODED_LIST",
+      "line": 180,
+      "line_sha256": "a1351385f19e08ba654cc2ba35e53c273f21422e5a168491ea064425c65a0f32",
+      "matched_text": "PAC",
+      "path": "research/RESEARCH_CARBON.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    },
+    {
+      "byte_length": 5,
+      "col_byte": 27,
+      "family": "CHANNEL_SPLIT",
+      "line": 180,
+      "line_sha256": "a1351385f19e08ba654cc2ba35e53c273f21422e5a168491ea064425c65a0f32",
+      "matched_text": "Polar",
+      "path": "research/RESEARCH_CARBON.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    },
+    {
+      "byte_length": 7,
+      "col_byte": 50,
+      "family": "CHANNEL_SPLIT",
+      "line": 180,
+      "line_sha256": "a1351385f19e08ba654cc2ba35e53c273f21422e5a168491ea064425c65a0f32",
+      "matched_text": "Ar\u0131kan",
+      "path": "research/RESEARCH_CARBON.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    },
+    {
+      "byte_length": 5,
+      "col_byte": 170,
+      "family": "CHANNEL_SPLIT",
+      "line": 180,
+      "line_sha256": "a1351385f19e08ba654cc2ba35e53c273f21422e5a168491ea064425c65a0f32",
+      "matched_text": "polar",
+      "path": "research/RESEARCH_CARBON.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    },
+    {
+      "byte_length": 3,
+      "col_byte": 18,
+      "family": "SEP_EXCLUDED",
+      "line": 181,
+      "line_sha256": "3afac9a41468b99bfc23b06bd7f34fabf477de075b7ae1b9c8f5e4cb99f50891",
+      "matched_text": "BG1",
+      "path": "research/RESEARCH_CARBON.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    },
+    {
+      "byte_length": 3,
+      "col_byte": 22,
+      "family": "SEP_EXCLUDED",
+      "line": 181,
+      "line_sha256": "3afac9a41468b99bfc23b06bd7f34fabf477de075b7ae1b9c8f5e4cb99f50891",
+      "matched_text": "BG2",
+      "path": "research/RESEARCH_CARBON.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    },
+    {
+      "byte_length": 7,
+      "col_byte": 35,
+      "family": "SEP_EXCLUDED",
+      "line": 181,
+      "line_sha256": "3afac9a41468b99bfc23b06bd7f34fabf477de075b7ae1b9c8f5e4cb99f50891",
+      "matched_text": "RaptorQ",
+      "path": "research/RESEARCH_CARBON.md",
+      "rationale": "Historical research / governance patent-ban exclusion specification"
+    }
+  ],
+  "version": 1
+}

@@ -1,0 +1,207 @@
+
+static inline uint64x2_t neon_rne_shr_u64(uint64x2_t prod, uint32_t shift) noexcept {
+    const uint64x2_t half_m1 = vdupq_n_u64((uint64_t{1} << (shift - 1u)) - 1u);
+    const uint64x2_t one64 = vdupq_n_u64(1u);
+    const int64x2_t neg_sh = vdupq_n_s64(-static_cast<int64_t>(shift));
+    const uint64x2_t odd = vandq_u64(vshlq_u64(prod, neg_sh), one64);
+    const uint64x2_t biased = vaddq_u64(vaddq_u64(prod, half_m1), odd);
+    return vshlq_u64(biased, neg_sh);
+}
+
+static inline int16x8_t neon_scale8_u16_to_s16(
+    uint16x8_t abs_u16, uint16x8_t neg_mask_u16, uint32_t mult_u32, uint32_t shift,
+    uint32_t sat_lim, uint32_t *clamped) noexcept {
+    const uint32x2_t mult2 = vdup_n_u32(mult_u32);
+    const uint64x2_t lim64 = vdupq_n_u64(sat_lim);
+
+    const uint32x4_t u32_lo = vmovl_u16(vget_low_u16(abs_u16));
+    const uint32x4_t u32_hi = vmovl_u16(vget_high_u16(abs_u16));
+
+    const uint64x2_t p01 = neon_rne_shr_u64(vmull_u32(vget_low_u32(u32_lo), mult2), shift);
+    const uint64x2_t p23 = neon_rne_shr_u64(vmull_u32(vget_high_u32(u32_lo), mult2), shift);
+    const uint64x2_t p45 = neon_rne_shr_u64(vmull_u32(vget_low_u32(u32_hi), mult2), shift);
+    const uint64x2_t p67 = neon_rne_shr_u64(vmull_u32(vget_high_u32(u32_hi), mult2), shift);
+
+    const uint64x2_t g01 = vcgtq_u64(p01, lim64);
+    const uint64x2_t g23 = vcgtq_u64(p23, lim64);
+    const uint64x2_t g45 = vcgtq_u64(p45, lim64);
+    const uint64x2_t g67 = vcgtq_u64(p67, lim64);
+    const uint64x2_t g_any = vorrq_u64(vorrq_u64(g01, g23), vorrq_u64(g45, g67));
+    if ((vgetq_lane_u64(g_any, 0) | vgetq_lane_u64(g_any, 1)) != 0u && clamped != nullptr) {
+        *clamped = 1u;
+    }
+
+    const uint64x2_t c01 = vbslq_u64(g01, lim64, p01);
+    const uint64x2_t c23 = vbslq_u64(g23, lim64, p23);
+    const uint64x2_t c45 = vbslq_u64(g45, lim64, p45);
+    const uint64x2_t c67 = vbslq_u64(g67, lim64, p67);
+
+    const uint32x4_t m_lo = vcombine_u32(vmovn_u64(c01), vmovn_u64(c23));
+    const uint32x4_t m_hi = vcombine_u32(vmovn_u64(c45), vmovn_u64(c67));
+    const int16x8_t mag_s16 = vreinterpretq_s16_u16(vcombine_u16(vmovn_u32(m_lo), vmovn_u32(m_hi)));
+    const int16x8_t neg_s16 = vnegq_s16(mag_s16);
+    return vbslq_s16(neg_mask_u16, neg_s16, mag_s16);
+}
+
+static void normalize_llr_impl(
+    const void *src, size_t count, uint32_t op_mode, uint32_t param_u32,
+    void *dst, uint32_t *out_clamped) noexcept {
+    uint32_t clamped = 0u;
+    size_t i = 0u;
+    const int16x8_t zero_s16 = vdupq_n_s16(0);
+    const uint16x8_t zero_u16 = vdupq_n_u16(0);
+
+    if (op_mode == 0u) {
+        const int8_t *in8 = static_cast<const int8_t *>(src);
+        int16_t *out16 = static_cast<int16_t *>(dst);
+        const int16x8_t min8_16 = vdupq_n_s16(-128);
+        const int16x8_t rep8_16 = vdupq_n_s16(-127);
+        for (; i + 8u <= count; i += 8u) {
+            int16x8_t v16 = vmovl_s8(vld1_s8(in8 + i));
+            const uint16x8_t is_min = vceqq_s16(v16, min8_16);
+            if ((vgetq_lane_u64(vreinterpretq_u64_u16(is_min), 0) |
+                 vgetq_lane_u64(vreinterpretq_u64_u16(is_min), 1)) != 0u) {
+                clamped = 1u;
+                v16 = vbslq_s16(is_min, rep8_16, v16);
+            }
+            const int16x8_t promoted = vshlq_n_s16(v16, 5);
+            const uint16x8_t neg_m = vcltq_s16(promoted, zero_s16);
+            const uint16x8_t vu = vreinterpretq_u16_s16(promoted);
+            const uint16x8_t abs_u16 = vbslq_u16(neg_m, vsubq_u16(zero_u16, vu), vu);
+            const int16x8_t res = neon_scale8_u16_to_s16(abs_u16, neg_m, param_u32, 16u, 32767u, &clamped);
+            vst1q_s16(out16 + i, res);
+        }
+    } else if (op_mode == 1u) {
+        const int16_t *in16 = static_cast<const int16_t *>(src);
+        int16_t *out16 = static_cast<int16_t *>(dst);
+        const int16x8_t min16 = vdupq_n_s16(-32768);
+        const int16x8_t rep16 = vdupq_n_s16(-32767);
+        for (; i + 8u <= count; i += 8u) {
+            int16x8_t v16 = vld1q_s16(in16 + i);
+            const uint16x8_t is_min = vceqq_s16(v16, min16);
+            if ((vgetq_lane_u64(vreinterpretq_u64_u16(is_min), 0) |
+                 vgetq_lane_u64(vreinterpretq_u64_u16(is_min), 1)) != 0u) {
+                clamped = 1u;
+                v16 = vbslq_s16(is_min, rep16, v16);
+            }
+            const uint16x8_t neg_m = vcltq_s16(v16, zero_s16);
+            const uint16x8_t vu = vreinterpretq_u16_s16(v16);
+            const uint16x8_t abs_u16 = vbslq_u16(neg_m, vsubq_u16(zero_u16, vu), vu);
+            const int16x8_t res = neon_scale8_u16_to_s16(abs_u16, neg_m, param_u32, 16u, 32767u, &clamped);
+            vst1q_s16(out16 + i, res);
+        }
+    } else if (op_mode == 2u || op_mode == 3u) {
+        uint32_t k_log2 = 0u;
+        if (bobcat::verify_kern::is_pow2_u32(param_u32, &k_log2)) {
+            const int16_t *in16 = static_cast<const int16_t *>(src);
+            const uint32_t shift = k_log2 + ((op_mode == 2u) ? 18u : 13u);
+            const uint32_t sat_lim = (op_mode == 2u) ? 127u : 32767u;
+            if (op_mode == 3u) {
+                int16_t *out16 = static_cast<int16_t *>(dst);
+                for (; i + 8u <= count; i += 8u) {
+                    const int16x8_t v16 = vld1q_s16(in16 + i);
+                    const uint16x8_t neg_m = vcltq_s16(v16, zero_s16);
+                    const uint16x8_t vu = vreinterpretq_u16_s16(v16);
+                    const uint16x8_t abs_u16 = vbslq_u16(neg_m, vsubq_u16(zero_u16, vu), vu);
+                    const int16x8_t res = neon_scale8_u16_to_s16(
+                        abs_u16, neg_m, static_cast<uint32_t>(bobcat::verify_kern::kInvLn2Q30),
+                        shift, sat_lim, nullptr);
+                    vst1q_s16(out16 + i, res);
+                }
+            } else {
+                int8_t *out8 = static_cast<int8_t *>(dst);
+                for (; i + 8u <= count; i += 8u) {
+                    const int16x8_t v16 = vld1q_s16(in16 + i);
+                    const uint16x8_t neg_m = vcltq_s16(v16, zero_s16);
+                    const uint16x8_t vu = vreinterpretq_u16_s16(v16);
+                    const uint16x8_t abs_u16 = vbslq_u16(neg_m, vsubq_u16(zero_u16, vu), vu);
+                    const int16x8_t res16 = neon_scale8_u16_to_s16(
+                        abs_u16, neg_m, static_cast<uint32_t>(bobcat::verify_kern::kInvLn2Q30),
+                        shift, sat_lim, nullptr);
+                    vst1_s8(out8 + i, vmovn_s16(res16));
+                }
+            }
+        }
+    }
+
+    bobcat::verify_kern::scalar_normalize_range(src, i, count, op_mode, param_u32, dst, &clamped);
+    *out_clamped = clamped;
+}
+
+static void score_terms_impl(
+    const int16_t *llrs_q8,
+    const uint8_t *template_bits_msb,
+    size_t count,
+    const uint32_t *logadd_floor_q16,
+    const uint32_t *logadd_ceil_q16,
+    const int64_t *cand_hi_q16,
+    size_t skip_idx,
+    int64_t tie_floor_q16,
+    int64_t *out_lo_q16,
+    int64_t *out_hi_q16,
+    int64_t *out_aux_q8) noexcept {
+    if (llrs_q8 == nullptr) {
+        *out_lo_q16 = 0;
+        bobcat::verify_kern::scalar_scan_rivals(
+            cand_hi_q16, count, skip_idx, tie_floor_q16, out_hi_q16, out_aux_q8);
+        return;
+    }
+
+    static constexpr uint16_t kBitPosArr[8] = { 0x80u, 0x40u, 0x20u, 0x10u, 0x08u, 0x04u, 0x02u, 0x01u };
+    const uint16x8_t bit_pos_mask = vld1q_u16(kBitPosArr);
+    const int16x8_t zero_s16 = vdupq_n_s16(0);
+    const uint16x8_t zero_u16 = vdupq_n_u16(0);
+    uint64x2_t dis_acc64 = vdupq_n_u64(0u);
+    int64_t lo = 0;
+    int64_t hi = 0;
+    size_t i = 0u;
+
+    for (; i + 8u <= count; i += 8u) {
+        const int16x8_t ell = vld1q_s16(llrs_q8 + i);
+        const uint16x8_t ell_neg = vcltq_s16(ell, zero_s16);
+        const uint16x8_t ell_pos = vcgtq_s16(ell, zero_s16);
+        const uint16x8_t vu = vreinterpretq_u16_s16(ell);
+        const uint16x8_t mag16 = vbslq_u16(ell_neg, vsubq_u16(zero_u16, vu), vu);
+
+        uint16x8_t bit_is_one = zero_u16;
+        if (template_bits_msb != nullptr) {
+            const uint16x8_t b_rep = vdupq_n_u16(static_cast<uint16_t>(template_bits_msb[i >> 3u]));
+            bit_is_one = vtstq_u16(b_rep, bit_pos_mask);
+        }
+
+        const uint16x8_t disagree_mask = vorrq_u16(
+            vandq_u16(bit_is_one, ell_pos),
+            vbicq_u16(ell_neg, bit_is_one));
+        const uint16x8_t dis16 = vandq_u16(mag16, disagree_mask);
+        dis_acc64 = vpadalq_u32(dis_acc64, vpaddlq_u16(dis16));
+
+        const uint64x2_t mag_u64 = vreinterpretq_u64_u16(mag16);
+        uint64_t w0 = vgetq_lane_u64(mag_u64, 0);
+        uint64_t w1 = vgetq_lane_u64(mag_u64, 1);
+        for (uint32_t k = 0u; k < 4u; ++k) {
+            const uint32_t m0 = static_cast<uint32_t>(w0 & 0xFFFFu);
+            w0 >>= 16u;
+            if (m0 != 0u) {
+                const int64_t fc0 = (m0 <= 8192u) ? static_cast<int64_t>(logadd_ceil_q16[m0]) : int64_t{1};
+                const int64_t ff0 = (m0 <= 8192u) ? static_cast<int64_t>(logadd_floor_q16[m0]) : int64_t{0};
+                lo += (int64_t{65536} - fc0);
+                hi += (int64_t{65536} - ff0);
+            }
+            const uint32_t m1 = static_cast<uint32_t>(w1 & 0xFFFFu);
+            w1 >>= 16u;
+            if (m1 != 0u) {
+                const int64_t fc1 = (m1 <= 8192u) ? static_cast<int64_t>(logadd_ceil_q16[m1]) : int64_t{1};
+                const int64_t ff1 = (m1 <= 8192u) ? static_cast<int64_t>(logadd_floor_q16[m1]) : int64_t{0};
+                lo += (int64_t{65536} - fc1);
+                hi += (int64_t{65536} - ff1);
+            }
+        }
+    }
+
+    int64_t dis = static_cast<int64_t>(vgetq_lane_u64(dis_acc64, 0) + vgetq_lane_u64(dis_acc64, 1));
+    bobcat::verify_kern::scalar_score_obs_range(
+        llrs_q8, template_bits_msb, i, count, logadd_floor_q16, logadd_ceil_q16, &lo, &hi, &dis);
+    *out_lo_q16 = lo;
+    *out_hi_q16 = hi;
+    *out_aux_q8 = dis;
+}

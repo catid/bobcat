@@ -1,0 +1,64 @@
+enable_testing()
+find_package(Threads REQUIRED)
+
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_c99_abi.c")
+    add_executable(test_c99_abi tests/test_c99_abi.c)
+    if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+        target_compile_options(test_c99_abi PRIVATE
+            -Wall -Wextra -Wpedantic -Wpadded -fshort-enums
+            $<$<BOOL:${BOBCAT_WARNINGS_AS_ERRORS}>:-Werror>
+        )
+    endif()
+    if(TARGET bobcat_shared)
+        target_link_libraries(test_c99_abi PRIVATE bobcat::bobcat_shared)
+    else()
+        target_link_libraries(test_c99_abi PRIVATE bobcat::bobcat)
+    endif()
+    add_test(NAME test_c99_abi COMMAND test_c99_abi)
+endif()
+
+foreach(_cxx_test IN ITEMS
+    test_layout
+    test_dispatch
+    test_guard
+    test_cross_isa
+    test_alloc
+    test_threads
+    test_adversarial
+)
+    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/${_cxx_test}.cpp")
+        add_executable(${_cxx_test} "tests/${_cxx_test}.cpp")
+        if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+            target_compile_options(${_cxx_test} PRIVATE
+                -Wall -Wextra -Wpedantic -fno-exceptions -fno-rtti -fno-lto
+                $<$<BOOL:${BOBCAT_WARNINGS_AS_ERRORS}>:-Werror>
+            )
+        endif()
+        target_include_directories(${_cxx_test} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+        target_link_libraries(${_cxx_test} PRIVATE bobcat::bobcat Threads::Threads)
+        if(_cxx_test STREQUAL "test_alloc")
+            target_link_libraries(${_cxx_test} PRIVATE ${CMAKE_DL_LIBS})
+        endif()
+        add_test(NAME ${_cxx_test} COMMAND ${_cxx_test})
+    endif()
+endforeach()
+
+foreach(_verify_test IN ITEMS
+    reference
+    kat
+    differential
+    noise
+)
+    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/verify/${_verify_test}.cpp")
+        add_executable(test_verify_${_verify_test} "tests/verify/${_verify_test}.cpp")
+        if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+            target_compile_options(test_verify_${_verify_test} PRIVATE
+                -Wall -Wextra -Wpedantic -fno-exceptions -fno-rtti -fno-lto
+                $<$<BOOL:${BOBCAT_WARNINGS_AS_ERRORS}>:-Werror>
+            )
+        endif()
+        target_include_directories(test_verify_${_verify_test} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+        target_link_libraries(test_verify_${_verify_test} PRIVATE bobcat::bobcat Threads::Threads)
+        add_test(NAME test_verify_${_verify_test} COMMAND test_verify_${_verify_test})
+    endif()
+endforeach()

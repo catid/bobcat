@@ -1,0 +1,39 @@
+# Build directories & compiled objects
+build/
+build-*/
+*.o
+*.obj
+*.a
+*.lib
+*.so
+*.so.*
+*.dylib
+*.dll
+*.su
+
+# Benchmark sandboxes & external competitor builds
+bench/vendor/
+bench/build/
+bench/bin/
+bench/.toolchains/
+bench/datasets/generated/
+
+# Language binding build artifacts (manifests live strictly under bindings/)
+bindings/rust/target/
+bindings/rust/Cargo.lock
+bindings/go/native/
+bindings/python/build/
+bindings/python/dist/
+bindings/python/*.egg-info/
+bindings/python/bobcat/_libbobcat*.so
+bindings/python/bobcat/_libbobcat*.dylib
+bindings/python/bobcat/_libbobcat*.pyd
+
+# Lean 4 build cache
+proofs/bobcat_bounds/.lake/
+
+# Python & test caches
+__pycache__/
+*.py[cod]
+.pytest_cache/
+**/.pytest_cache/

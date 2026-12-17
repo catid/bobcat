@@ -1,0 +1,300 @@
+/*
+ * Bobcat (BOBCAT_1.0) — Pure C99 (-std=c99 -Wpadded -fshort-enums) 50-symbol ABI & KAT test
+ * Copyright (c) 2026 Christopher A. Taylor.  All rights reserved.
+ * SPDX-License-Identifier: BSD-3-Clause
+ */
+
+#include "bobcat/bobcat.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define CHECK(cond)                                                            \
+    do {                                                                       \
+        if (!(cond)) {                                                         \
+            fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond);    \
+            return 1;                                                          \
+        }                                                                      \
+    } while (0)
+
+static int check_all_bytes(const uint8_t *buf, size_t n, uint8_t expected) {
+    size_t i;
+    for (i = 0u; i < n; ++i) {
+        if (buf[i] != expected) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+int main(void) {
+    uint8_t ctx_buf[64];
+    uint8_t pol_buf[128];
+    bobcat_context_t *ctx;
+    bobcat_verify_policy_t *pol;
+    uint8_t raw_ws[1024 + 64];
+    uintptr_t ws_addr;
+    uint8_t *ws64;
+    size_t ws_bytes = 0u;
+
+    /* 01–07: Version, status, ISA & context */
+    CHECK(strcmp(bobcat_version_string(), "1.0.0") == 0);
+    CHECK(bobcat_abi_version() == BOBCAT_ABI_VERSION);
+    CHECK(bobcat_workspace_alignment() == 64u);
+    CHECK(strcmp(bobcat_status_string(BOBCAT_OK), "BOBCAT_OK") == 0);
+    CHECK(strcmp(bobcat_status_string(BOBCAT_ERR_REJECTED_UNVERIFIED), "BOBCAT_ERR_REJECTED_UNVERIFIED") == 0);
+    CHECK(strcmp(bobcat_status_string(BOBCAT_ERR_INTERNAL), "BOBCAT_ERR_INTERNAL") == 0);
+    CHECK(strcmp(bobcat_status_string(BOBCAT_STATUS_PADDING), "UNKNOWN") == 0);
+    CHECK(strcmp(bobcat_isa_name(BOBCAT_ISA_AUTO), "Auto") == 0);
+    CHECK(strcmp(bobcat_isa_name(BOBCAT_ISA_SCALAR), "Scalar") == 0);
+    CHECK(strcmp(bobcat_isa_name(BOBCAT_ISA_AVX512_GFNI), "AVX512_GFNI") == 0);
+    CHECK(strcmp(bobcat_isa_name(BOBCAT_ISA_NEON), "NEON") == 0);
+    CHECK(strcmp(bobcat_isa_name(BOBCAT_ISA_PADDING), "UNKNOWN") == 0);
+
+    CHECK(bobcat_detected_isa() >= BOBCAT_ISA_SCALAR && bobcat_detected_isa() <= BOBCAT_ISA_NEON);
+
+    /* Context & policy trailing-byte preservation */
+    memset(ctx_buf, 0xA5, sizeof(ctx_buf));
+    ctx = (bobcat_context_t *)(void *)ctx_buf;
+    CHECK(bobcat_context_init(ctx, sizeof(ctx_buf), BOBCAT_ISA_AUTO, 0u) == BOBCAT_OK);
+    CHECK(ctx->struct_bytes == sizeof(bobcat_context_t));
+    CHECK(ctx->abi_version == BOBCAT_ABI_VERSION);
+    CHECK(ctx->active_isa == (uint32_t)bobcat_detected_isa());
+    CHECK(check_all_bytes(ctx_buf + sizeof(bobcat_context_t), sizeof(ctx_buf) - sizeof(bobcat_context_t), 0xA5u));
+
+    memset(pol_buf, 0x5A, sizeof(pol_buf));
+    pol = (bobcat_verify_policy_t *)(void *)pol_buf;
+    CHECK(bobcat_verify_policy_init(pol, sizeof(pol_buf)) == BOBCAT_OK);
+    CHECK(pol->struct_bytes == sizeof(bobcat_verify_policy_t));
+    CHECK(pol->abi_version == BOBCAT_ABI_VERSION);
+    CHECK(pol->llr_scale_q16 == 65536u && pol->sigma2_q20 == 524288u && pol->es_n0_q20 == 1048576u);
+    CHECK(pol->fa_bits == 20u && pol->odds_bits == 0u && pol->looks == 1u);
+    CHECK(check_all_bytes(pol_buf + sizeof(bobcat_verify_policy_t), sizeof(pol_buf) - sizeof(bobcat_verify_policy_t), 0x5Au));
+
+    /* 09: Exact M0 quantizer KAT fixtures (Section 3.1) */
+    {
+        const int16_t q12_in[6] = { 0, 256, 4096, -4096, 32767, -32768 };
+        const int8_t exp_w8[6] = { 0, 3, 46, -46, 127, -127 };
+        const int16_t exp_w16[6] = { 0, 92, 1477, -1477, 11818, -11819 };
+        int8_t got_w8[8];
+        int16_t got_w16[8];
+        bobcat_ro_t s_ro;
+        bobcat_rw_t l_rw;
+
+        memset(got_w8, 0x7E, sizeof(got_w8));
+        memset(got_w16, 0x7E, sizeof(got_w16));
+        s_ro.data = q12_in;
+        s_ro.bytes = sizeof(q12_in);
+
+        l_rw.data = got_w8;
+        l_rw.bytes = sizeof(got_w8);
+        CHECK(bobcat_quantize(ctx, pol, s_ro, 8u, l_rw) == BOBCAT_OK);
+        CHECK(memcmp(got_w8, exp_w8, sizeof(exp_w8)) == 0);
+        CHECK(got_w8[6] == 0x7E && got_w8[7] == 0x7E);
+
+        l_rw.data = got_w16;
+        l_rw.bytes = sizeof(got_w16);
+        CHECK(bobcat_quantize(ctx, pol, s_ro, 16u, l_rw) == BOBCAT_OK);
+        CHECK(memcmp(got_w16, exp_w16, sizeof(exp_w16)) == 0);
+        CHECK(got_w16[6] == 0x7E7E && got_w16[7] == 0x7E7E);
+    }
+
+    /* 10–11: Exact M0 bobcat_verify 4 boundary KAT fixtures (Section 3.1) */
+    ws_addr = ((uintptr_t)raw_ws + 63u) & ~(uintptr_t)63u;
+    ws64 = (uint8_t *)ws_addr;
+    CHECK(bobcat_verify_workspace_bytes(2u, &ws_bytes) == BOBCAT_OK);
+    CHECK(ws_bytes == 384u);
+
+    {
+        bobcat_candidate_t list[2];
+        bobcat_evidence_t ev;
+        bobcat_verify_result_t vr;
+        bobcat_rw_t ws_span;
+
+        memset(list, 0, sizeof(list));
+        list[0].log_mass_lo = 0;
+        list[0].log_mass_hi = 0;
+        list[0].index = 0u;
+        list[0].checked = 128u;
+        list[0].failed = 0u;
+        list[0].residual_rank = 0u;
+
+        list[1].log_mass_lo = -1310720;
+        list[1].log_mass_hi = -1310720;
+        list[1].index = 1u;
+        list[1].checked = 128u;
+        list[1].failed = 0u;
+        list[1].residual_rank = 0u;
+
+        memset(&ev, 0, sizeof(ev));
+        ev.struct_bytes = sizeof(ev);
+        ev.abi_version = BOBCAT_ABI_VERSION;
+        ev.flags = BOBCAT_V_COMPLETE;
+        ev.omitted_hi = BOBCAT_LOG_ZERO;
+        ev.reference_lo = 1310720;
+
+        ws_span.data = ws64;
+        ws_span.bytes = 384u;
+
+        /* Fixture 1: odds_bits = 19 -> 1245184, 1, 2, -20, 63, 0, 0 */
+        pol->odds_bits = 19u;
+        pol->looks = 1u;
+        CHECK(bobcat_verify(ctx, pol, &ev, list, 2u, ws_span, &vr) == BOBCAT_OK);
+        CHECK(vr.log_post_ratio == 1245184);
+        CHECK(vr.accepted == 1u);
+        CHECK(vr.candidate_count == 2u);
+        CHECK(vr.pfa_bound_log2 == -20);
+        CHECK(vr.flags == 63u);
+        CHECK(vr.winner == 0u);
+        CHECK(vr.residual_rank == 0u);
+
+        /* Fixture 2: odds_bits = 20 -> clears FORNEY_PASS (4) and accepted */
+        pol->odds_bits = 20u;
+        CHECK(bobcat_verify(ctx, pol, &ev, list, 2u, ws_span, &vr) == BOBCAT_OK);
+        CHECK(vr.log_post_ratio == 1245184);
+        CHECK(vr.accepted == 0u);
+        CHECK((vr.flags & BOBCAT_V_FORNEY_PASS) == 0u);
+        CHECK(vr.flags == 59u);
+
+        /* Fixture 3: odds_bits = 19, looks = 2 -> clears NP_PASS (2) and accepted */
+        pol->odds_bits = 19u;
+        pol->looks = 2u;
+        CHECK(bobcat_verify(ctx, pol, &ev, list, 2u, ws_span, &vr) == BOBCAT_OK);
+        CHECK(vr.accepted == 0u);
+        CHECK((vr.flags & BOBCAT_V_NP_PASS) == 0u);
+        CHECK(vr.flags == 61u);
+
+        /* Fixture 4: looks = 1, COMPLETE = 0, omitted_hi = -1310720 -> 1206847, rejected */
+        pol->looks = 1u;
+        ev.flags = 0u;
+        ev.omitted_hi = -1310720;
+        CHECK(bobcat_verify(ctx, pol, &ev, list, 2u, ws_span, &vr) == BOBCAT_OK);
+        CHECK(vr.log_post_ratio == 1206847);
+        CHECK(vr.accepted == 0u);
+        CHECK((vr.flags & BOBCAT_V_TAIL_BOUND) != 0u);
+        CHECK((vr.flags & BOBCAT_V_COMPLETE) == 0u);
+        CHECK((vr.flags & BOBCAT_V_FORNEY_PASS) == 0u);
+    }
+
+    /* 12–50: Link & VTC non-mutation smoke test across all 39 deferred symbols */
+    {
+        uint8_t in_bytes[64];
+        int8_t in_llrs[128];
+        uint8_t out_bytes[128];
+        bobcat_result_t rep;
+        size_t sz_out = 0xDEADBEEFu;
+        bobcat_ro_t ro_in = { in_bytes, sizeof(in_bytes) };
+        bobcat_ro_t ro_empty = { NULL, 0u };
+        bobcat_rw_t rw_out = { out_bytes, sizeof(out_bytes) };
+        bobcat_rw_t ws_span = { ws64, 512u };
+        bobcat_rx_t rx;
+
+        bobcat_rs1b_params_t p_rs;
+        bobcat_qr_header_params_t p_qr;
+        bobcat_golay_short_params_t p_gs;
+        bobcat_viterbi_wava_params_t p_vw;
+        bobcat_mlse_params_t p_ml;
+        bobcat_osd_params_t p_osd;
+        bobcat_ldpc_hf_params_t p_ld;
+        bobcat_vara_hf_params_t p_vh;
+        bobcat_qrn_params_t p_qrn;
+        bobcat_round_t rnd;
+        bobcat_vara_state_t *vstate = (bobcat_vara_state_t *)(void *)(ws64 + 512u);
+        bobcat_adsb_params_t p_ad;
+        bobcat_ble_params_t p_bl;
+        bobcat_rfid_params_t p_rf;
+        uint8_t qr_val = 0xCCu;
+
+        memset(in_bytes, 0x11, sizeof(in_bytes));
+        memset(in_llrs, 7, sizeof(in_llrs));
+        memset(out_bytes, 0xCC, sizeof(out_bytes));
+        memset(&rep, 0xCC, sizeof(rep));
+
+        memset(&rx, 0, sizeof(rx));
+        rx.policy = pol;
+        rx.data.data = in_llrs;
+        rx.data.count = 64u;
+        rx.data.width = 8u;
+
+        #define INIT_HDR(rec) do { memset(&(rec), 0, sizeof(rec)); (rec).struct_bytes = sizeof(rec); (rec).abi_version = BOBCAT_ABI_VERSION; } while (0)
+        INIT_HDR(p_rs); INIT_HDR(p_qr); INIT_HDR(p_gs); INIT_HDR(p_vw);
+        INIT_HDR(p_ml); INIT_HDR(p_osd); INIT_HDR(p_ld); INIT_HDR(p_vh);
+        INIT_HDR(p_qrn); INIT_HDR(p_ad); INIT_HDR(p_bl); INIT_HDR(p_rf);
+        memset(&rnd, 0, sizeof(rnd));
+
+        CHECK(bobcat_rs1b_workspace_bytes(&p_rs, 1u, &sz_out) == BOBCAT_ERR_UNSUPPORTED_PROFILE);
+        CHECK(bobcat_rs1b_encode(ctx, &p_rs, 1u, ro_in, ws_span, rw_out) == BOBCAT_ERR_UNSUPPORTED_PROFILE);
+        CHECK(bobcat_rs1b_decode(ctx, &p_rs, 1u, ro_in, ro_empty, ws_span, rw_out, &rep, 1u) == BOBCAT_ERR_UNSUPPORTED_PROFILE);
+        CHECK(bobcat_rs1b_decode_soft(ctx, &p_rs, &rx, 1u, ro_empty, ws_span, rw_out, &rep, 1u) == BOBCAT_ERR_UNSUPPORTED_PROFILE);
+
+        CHECK(bobcat_qr_header_workspace_bytes(&p_qr, &sz_out) == BOBCAT_ERR_UNSUPPORTED_PROFILE);
+        CHECK(bobcat_qr_header_decode_soft(ctx, &p_qr, &rx, ws_span, &qr_val, &rep) == BOBCAT_ERR_UNSUPPORTED_PROFILE);
+
+        CHECK(bobcat_golay_short_workspace_bytes(&p_gs, &sz_out) == BOBCAT_ERR_UNSUPPORTED_PROFILE);
+        CHECK(bobcat_golay_short_encode(ctx, &p_gs, ro_in, ws_span, rw_out) == BOBCAT_ERR_UNSUPPORTED_PROFILE);
+        CHECK(bobcat_golay_short_decode(ctx, &p_gs, ro_in, ws_span, rw_out, &rep) == BOBCAT_ERR_UNSUPPORTED_PROFILE);
+        CHECK(bobcat_golay_short_decode_soft(ctx, &p_gs, &rx, ws_span, rw_out, &rep) == BOBCAT_ERR_UNSUPPORTED_PROFILE);
+
+        CHECK(bobcat_viterbi_wava_workspace_bytes(&p_vw, &sz_out) == BOBCAT_ERR_UNSUPPORTED_PROFILE);
+        CHECK(bobcat_viterbi_wava_encode(ctx, &p_vw, ro_in, ws_span, rw_out) == BOBCAT_ERR_UNSUPPORTED_PROFILE);
+        CHECK(bobcat_viterbi_wava_decode(ctx, &p_vw, &rx, ws_span, rw_out, &rep) == BOBCAT_ERR_UNSUPPORTED_PROFILE);
+        CHECK(bobcat_viterbi_wava_decode_ccsds(ctx, &p_vw, &rx, ws_span, rw_out, &rep) == BOBCAT_ERR_UNSUPPORTED_PROFILE);
+
+        CHECK(bobcat_mlse_workspace_bytes(&p_ml, &sz_out) == BOBCAT_ERR_UNSUPPORTED_PROFILE);
+        CHECK(bobcat_mlse_decode(ctx, &p_ml, &rx, ws_span, rw_out, &rep) == BOBCAT_ERR_UNSUPPORTED_PROFILE);
+
+        CHECK(bobcat_osd_workspace_bytes(&p_osd, &sz_out) == BOBCAT_ERR_UNSUPPORTED_PROFILE);
+        CHECK(bobcat_osd_encode(ctx, &p_osd, ro_in, ws_span, rw_out) == BOBCAT_ERR_UNSUPPORTED_PROFILE);
+        CHECK(bobcat_osd_decode(ctx, &p_osd, &rx, ws_span, rw_out, &rep) == BOBCAT_ERR_UNSUPPORTED_PROFILE);
+
+        CHECK(bobcat_ldpc_hf_workspace_bytes(&p_ld, &sz_out) == BOBCAT_ERR_UNSUPPORTED_PROFILE);
+        CHECK(bobcat_ldpc_hf_encode(ctx, &p_ld, ro_in, ws_span, rw_out) == BOBCAT_ERR_UNSUPPORTED_PROFILE);
+        CHECK(bobcat_ldpc_hf_decode(ctx, &p_ld, &rx, ws_span, rw_out, &rep) == BOBCAT_ERR_UNSUPPORTED_PROFILE);
+
+        CHECK(bobcat_vara_hf_workspace_bytes(&p_vh, &sz_out) == BOBCAT_ERR_UNSUPPORTED_PROFILE);
+        CHECK(bobcat_vara_hf_state_bytes(&p_vh, &sz_out) == BOBCAT_ERR_UNSUPPORTED_PROFILE);
+        {
+            bobcat_vara_state_t *st_out = vstate;
+            CHECK(bobcat_vara_hf_init(ctx, &p_vh, ws_span, &st_out) == BOBCAT_ERR_UNSUPPORTED_PROFILE);
+            CHECK(st_out == vstate);
+        }
+        {
+            uint32_t var_buf[16];
+            bobcat_rw_t rw_var = { var_buf, sizeof(var_buf) };
+            memset(var_buf, 0xCC, sizeof(var_buf));
+            CHECK(bobcat_vara_hf_qrn(ctx, &p_qrn, ro_in, ro_in, rw_var, rw_out) == BOBCAT_ERR_UNSUPPORTED_PROFILE);
+            CHECK(check_all_bytes((const uint8_t *)var_buf, sizeof(var_buf), 0xCCu));
+        }
+        CHECK(bobcat_vara_hf_control_encode(ctx, &p_vh, &rnd, ws_span, rw_out) == BOBCAT_ERR_UNSUPPORTED_PROFILE);
+        {
+            bobcat_round_t rnd_out;
+            memset(&rnd_out, 0xCC, sizeof(rnd_out));
+            CHECK(bobcat_vara_hf_control_decode(ctx, &p_vh, &rx, ws_span, &rnd_out, &rep) == BOBCAT_ERR_UNSUPPORTED_PROFILE);
+            CHECK(check_all_bytes((const uint8_t *)&rnd_out, sizeof(rnd_out), 0xCCu));
+        }
+        CHECK(bobcat_vara_hf_encode(ctx, &p_vh, &rnd, ro_in, ws_span, rw_out) == BOBCAT_ERR_UNSUPPORTED_PROFILE);
+        CHECK(bobcat_vara_hf_combine(ctx, vstate, &rnd, &rx, ws_span) == BOBCAT_ERR_UNSUPPORTED_PROFILE);
+        CHECK(bobcat_vara_hf_decode(ctx, vstate, ws_span, rw_out, &rep) == BOBCAT_ERR_UNSUPPORTED_PROFILE);
+        CHECK(bobcat_vara_hf_ack(ctx, vstate, ro_in, ws_span, rw_out) == BOBCAT_ERR_UNSUPPORTED_PROFILE);
+
+        CHECK(bobcat_adsb_workspace_bytes(&p_ad, &sz_out) == BOBCAT_ERR_UNSUPPORTED_PROFILE);
+        CHECK(bobcat_adsb_decode(ctx, &p_ad, &rx, ro_in, ws_span, rw_out, &rep) == BOBCAT_ERR_EXPERIMENTAL_OPT_IN_REQUIRED);
+
+        CHECK(bobcat_ble_workspace_bytes(&p_bl, &sz_out) == BOBCAT_ERR_UNSUPPORTED_PROFILE);
+        CHECK(bobcat_ble_encode(ctx, &p_bl, ro_in, ws_span, rw_out) == BOBCAT_ERR_UNSUPPORTED_PROFILE);
+        CHECK(bobcat_ble_decode(ctx, &p_bl, &rx, ws_span, rw_out, &rep) == BOBCAT_ERR_UNSUPPORTED_PROFILE);
+
+        CHECK(bobcat_rfid_workspace_bytes(&p_rf, &sz_out) == BOBCAT_ERR_UNSUPPORTED_PROFILE);
+        CHECK(bobcat_rfid_decode(ctx, &p_rf, &rx, ws_span, rw_out, &rep) == BOBCAT_ERR_UNSUPPORTED_PROFILE);
+
+        /* Verify ZERO bytes mutated across all non-OK calls */
+        CHECK(sz_out == 0xDEADBEEFu);
+        CHECK(qr_val == 0xCCu);
+        CHECK(check_all_bytes(out_bytes, sizeof(out_bytes), 0xCCu));
+        CHECK(check_all_bytes((const uint8_t *)&rep, sizeof(rep), 0xCCu));
+    }
+
+    printf("PASS: test_c99_abi (50/50 BOBCAT_1.0 symbols, KAT fixtures & VTC non-mutation)\n");
+    return 0;
+}

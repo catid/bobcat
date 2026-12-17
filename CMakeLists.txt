@@ -1,0 +1,189 @@
+cmake_minimum_required(VERSION 3.22)
+
+project(bobcat
+    VERSION 1.0.0
+    LANGUAGES C CXX
+)
+
+option(BOBCAT_BUILD_SHARED "Build shared library libbobcat.so with BOBCAT_1.0 version script" ON)
+option(BOBCAT_BUILD_TESTS "Build C99 ABI & C++20 unit/differential/null test suite" ON)
+option(BOBCAT_WARNINGS_AS_ERRORS "Treat compiler warnings as errors" ON)
+option(BOBCAT_BUILD_BENCH "Build pinned benchmark adapters" OFF)
+option(BOBCAT_BUILD_COMPAT "Build opt-in libcorrect/libfec shim DSOs" OFF)
+option(BOBCAT_ENABLE_PGO "Enable Profile-Guided Optimization (OFF by default per AGENTS.md)" OFF)
+option(BOBCAT_TEST_HOOKS "Enable internal fault-injection test hooks (OFF in production)" OFF)
+
+set(CMAKE_C_STANDARD 99)
+set(CMAKE_C_STANDARD_REQUIRED ON)
+set(CMAKE_C_EXTENSIONS OFF)
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+set(CMAKE_INTERPROCEDURAL_OPTIMIZATION OFF)
+set(CMAKE_UNITY_BUILD OFF)
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+
+include(GNUInstallDirs)
+include(CMakePackageConfigHelpers)
+include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/BobcatISA.cmake")
+
+set(BOBCAT_CORE_SOURCES
+    src/core/api.cpp
+    src/core/dispatch.cpp
+    src/core/commit.cpp
+    src/verify/api.cpp
+    src/verify/posterior.cpp
+    src/verify/calibration.cpp
+    src/kernels/bobcat_kernels_scalar.cpp
+)
+
+foreach(_mod IN ITEMS
+    rs1b
+    qr_header
+    golay_short
+    viterbi_wava
+    mlse
+    osd
+    ldpc_hf
+    vara_hf
+    adsb
+    ble
+    rfid
+)
+    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/${_mod}/api.cpp")
+        list(APPEND BOBCAT_CORE_SOURCES "src/${_mod}/api.cpp")
+    else()
+        list(APPEND BOBCAT_CORE_SOURCES "src/core/deferred/${_mod}.cpp")
+    endif()
+endforeach()
+
+add_library(bobcat_core_obj OBJECT ${BOBCAT_CORE_SOURCES})
+target_include_directories(bobcat_core_obj PUBLIC
+    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+    $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
+)
+target_include_directories(bobcat_core_obj PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_compile_definitions(bobcat_core_obj PRIVATE BOBCAT_BUILDING BOBCAT_DLL)
+if(BOBCAT_TEST_HOOKS)
+    target_compile_definitions(bobcat_core_obj PRIVATE BOBCAT_ENABLE_TEST_HOOKS=1)
+endif()
+target_compile_options(bobcat_core_obj PRIVATE ${BOBCAT_COMMON_CXX_FLAGS} ${BOBCAT_BASELINE_ISA_FLAGS})
+
+set(BOBCAT_OBJ_TARGETS $<TARGET_OBJECTS:bobcat_core_obj>)
+set(BOBCAT_DISPATCH_DEFS "")
+
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64)$")
+    bobcat_add_simd_tu(bobcat_k_ssse3
+        src/kernels/bobcat_kernels_ssse3.cpp BOBCAT_HAS_KERNEL_SSSE3
+        -march=x86-64 -mssse3 -mno-sse4.1 -mno-sse4.2 -mno-avx -mno-avx2 -mno-avx512f -mno-gfni
+        ${BOBCAT_X86_TAIL_DISABLES})
+
+    bobcat_add_simd_tu(bobcat_k_avx2
+        src/kernels/bobcat_kernels_avx2.cpp BOBCAT_HAS_KERNEL_AVX2
+        -march=x86-64 -mavx2 -mno-avx512f -mno-gfni -mno-fma -mno-f16c
+        ${BOBCAT_X86_TAIL_DISABLES})
+
+    bobcat_add_simd_tu(bobcat_k_avx2_gfni
+        src/kernels/bobcat_kernels_avx2_gfni.cpp BOBCAT_HAS_KERNEL_AVX2_GFNI
+        -march=x86-64 -mavx2 -mgfni -mno-avx512f -mno-fma -mno-f16c
+        ${BOBCAT_X86_TAIL_DISABLES})
+
+    bobcat_add_simd_tu(bobcat_k_avx512
+        src/kernels/bobcat_kernels_avx512.cpp BOBCAT_HAS_KERNEL_AVX512
+        -march=x86-64 -mavx512f -mavx512bw -mavx512vl -mno-avx512dq -mno-gfni
+        ${BOBCAT_X86_TAIL_DISABLES})
+
+    bobcat_add_simd_tu(bobcat_k_avx512_gfni
+        src/kernels/bobcat_kernels_avx512_gfni.cpp BOBCAT_HAS_KERNEL_AVX512_GFNI
+        -march=x86-64 -mavx512f -mavx512bw -mavx512vl -mno-avx512dq -mgfni
+        ${BOBCAT_X86_TAIL_DISABLES})
+elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64)$")
+    bobcat_add_simd_tu(bobcat_k_neon_v80
+        src/kernels/bobcat_kernels_neon_v80.cpp BOBCAT_HAS_KERNEL_NEON_V80
+        -march=armv8-a+simd+nocrypto -mno-outline-atomics)
+endif()
+
+if(BOBCAT_DISPATCH_DEFS)
+    target_compile_definitions(bobcat_core_obj PRIVATE ${BOBCAT_DISPATCH_DEFS})
+endif()
+
+add_library(bobcat STATIC ${BOBCAT_OBJ_TARGETS})
+add_library(bobcat::bobcat ALIAS bobcat)
+set_target_properties(bobcat PROPERTIES
+    OUTPUT_NAME bobcat_static
+    LINKER_LANGUAGE CXX
+)
+target_include_directories(bobcat PUBLIC
+    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+    $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
+)
+target_compile_definitions(bobcat PUBLIC BOBCAT_STATIC)
+
+if(BOBCAT_BUILD_SHARED)
+    add_library(bobcat_shared SHARED ${BOBCAT_OBJ_TARGETS})
+    add_library(bobcat::bobcat_shared ALIAS bobcat_shared)
+    set_target_properties(bobcat_shared PROPERTIES
+        OUTPUT_NAME bobcat
+        VERSION ${PROJECT_VERSION}
+        SOVERSION ${PROJECT_VERSION_MAJOR}
+        LINKER_LANGUAGE CXX
+        CXX_VISIBILITY_PRESET hidden
+        VISIBILITY_INLINES_HIDDEN YES
+    )
+    target_include_directories(bobcat_shared PUBLIC
+        $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+        $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
+    )
+    if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+        target_link_options(bobcat_shared PRIVATE -fno-lto)
+    endif()
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        set(BOBCAT_VERSION_SCRIPT "${CMAKE_CURRENT_SOURCE_DIR}/src/bobcat.map")
+        target_link_options(bobcat_shared PRIVATE
+            "LINKER:--version-script=${BOBCAT_VERSION_SCRIPT}"
+            "LINKER:--no-undefined-version"
+        )
+        if(NOT "${CMAKE_CXX_FLAGS} ${CMAKE_SHARED_LINKER_FLAGS}" MATCHES "fsanitize")
+            target_link_options(bobcat_shared PRIVATE "LINKER:-z,defs")
+        endif()
+        set_property(TARGET bobcat_shared APPEND PROPERTY LINK_DEPENDS "${BOBCAT_VERSION_SCRIPT}")
+    endif()
+endif()
+
+install(DIRECTORY include/bobcat DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}")
+set(BOBCAT_INSTALL_TARGETS bobcat)
+if(TARGET bobcat_shared)
+    list(APPEND BOBCAT_INSTALL_TARGETS bobcat_shared)
+endif()
+install(TARGETS ${BOBCAT_INSTALL_TARGETS}
+    EXPORT BobcatTargets
+    ARCHIVE DESTINATION "${CMAKE_INSTALL_LIBDIR}"
+    LIBRARY DESTINATION "${CMAKE_INSTALL_LIBDIR}"
+    RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}"
+)
+install(EXPORT BobcatTargets
+    FILE BobcatTargets.cmake
+    NAMESPACE bobcat::
+    DESTINATION "${CMAKE_INSTALL_LIBDIR}/cmake/bobcat"
+)
+configure_package_config_file(
+    "${CMAKE_CURRENT_SOURCE_DIR}/cmake/BobcatConfig.cmake.in"
+    "${CMAKE_CURRENT_BINARY_DIR}/BobcatConfig.cmake"
+    INSTALL_DESTINATION "${CMAKE_INSTALL_LIBDIR}/cmake/bobcat"
+)
+write_basic_package_version_file(
+    "${CMAKE_CURRENT_BINARY_DIR}/BobcatConfigVersion.cmake"
+    VERSION ${PROJECT_VERSION}
+    COMPATIBILITY SameMajorVersion
+)
+install(FILES
+    "${CMAKE_CURRENT_BINARY_DIR}/BobcatConfig.cmake"
+    "${CMAKE_CURRENT_BINARY_DIR}/BobcatConfigVersion.cmake"
+    DESTINATION "${CMAKE_INSTALL_LIBDIR}/cmake/bobcat"
+)
+
+if(BOBCAT_BUILD_TESTS)
+    include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/BobcatTests.cmake")
+endif()

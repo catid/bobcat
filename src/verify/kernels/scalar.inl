@@ -1,0 +1,39 @@
+static void normalize_llr_impl(
+    const void *src,
+    size_t count,
+    uint32_t op_mode,
+    uint32_t param_u32,
+    void *dst,
+    uint32_t *out_clamped) noexcept {
+    uint32_t clamped = 0u;
+    bobcat::verify_kern::scalar_normalize_range(src, 0u, count, op_mode, param_u32, dst, &clamped);
+    *out_clamped = clamped;
+}
+
+static void score_terms_impl(
+    const int16_t *llrs_q8,
+    const uint8_t *template_bits_msb,
+    size_t count,
+    const uint32_t *logadd_floor_q16,
+    const uint32_t *logadd_ceil_q16,
+    const int64_t *cand_hi_q16,
+    size_t skip_idx,
+    int64_t tie_floor_q16,
+    int64_t *out_lo_q16,
+    int64_t *out_hi_q16,
+    int64_t *out_aux_q8) noexcept {
+    if (llrs_q8 == nullptr) {
+        *out_lo_q16 = 0;
+        bobcat::verify_kern::scalar_scan_rivals(
+            cand_hi_q16, count, skip_idx, tie_floor_q16, out_hi_q16, out_aux_q8);
+        return;
+    }
+    int64_t lo = 0;
+    int64_t hi = 0;
+    int64_t dis = 0;
+    bobcat::verify_kern::scalar_score_obs_range(
+        llrs_q8, template_bits_msb, 0u, count, logadd_floor_q16, logadd_ceil_q16, &lo, &hi, &dis);
+    *out_lo_q16 = lo;
+    *out_hi_q16 = hi;
+    *out_aux_q8 = dis;
+}

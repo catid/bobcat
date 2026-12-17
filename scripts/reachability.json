@@ -1,0 +1,49 @@
+{
+  "active_milestone": "M0",
+  "milestone_slot_counts": {
+    "M0": 2,
+    "M1": 10,
+    "M2": 15,
+    "M3": 21,
+    "M4": 21
+  },
+  "slots": [
+    {
+      "byte_offset_lp64": 0,
+      "index": 0,
+      "internal_callers": [
+        "src/verify/api.cpp",
+        "src/verify/posterior.cpp"
+      ],
+      "milestone": "M0",
+      "module": "verify",
+      "public_roots": [
+        "bobcat_quantize"
+      ],
+      "slot": "normalize_llr"
+    },
+    {
+      "byte_offset_lp64": 8,
+      "index": 1,
+      "internal_callers": [
+        "src/verify/posterior.cpp"
+      ],
+      "milestone": "M0",
+      "module": "verify",
+      "public_roots": [
+        "bobcat_verify"
+      ],
+      "slot": "score_terms"
+    }
+  ],
+  "tiers": [
+    "scalar",
+    "ssse3",
+    "avx2",
+    "avx2_gfni",
+    "avx512",
+    "avx512_gfni",
+    "neon_v80"
+  ],
+  "version": 1
+}

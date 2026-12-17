@@ -1,0 +1,25 @@
+{
+  "cells": [
+    {
+      "calibration_id": 3848625332,
+      "fa_bits": 20,
+      "l_lo_q48": 140737488355328,
+      "looks_max": 16,
+      "model": 1,
+      "odds_bits_max": 30,
+      "profile": "M0_SIGN_CELL_DEFAULT",
+      "u_hi_q48": 16777216
+    },
+    {
+      "calibration_id": 1684309506,
+      "fa_bits": 20,
+      "l_lo_q48": 140737488355328,
+      "looks_max": 16,
+      "model": 2,
+      "odds_bits_max": 30,
+      "profile": "M0_REF_CELL_DEFAULT",
+      "u_hi_q48": 16777216
+    }
+  ],
+  "version": 1
+}

@@ -1,0 +1,211 @@
+
+static inline __m128i ssse3_rne_shr_u64(__m128i prod, uint32_t shift) noexcept {
+    const __m128i half_m1 = _mm_set1_epi64x(static_cast<int64_t>((uint64_t{1} << (shift - 1u)) - 1u));
+    const __m128i one64 = _mm_set1_epi64x(1);
+    const __m128i odd = _mm_and_si128(_mm_srl_epi64(prod, _mm_cvtsi32_si128(static_cast<int>(shift))), one64);
+    const __m128i biased = _mm_add_epi64(_mm_add_epi64(prod, half_m1), odd);
+    return _mm_srl_epi64(biased, _mm_cvtsi32_si128(static_cast<int>(shift)));
+}
+
+static inline __m128i ssse3_scale8_u16_to_s16(
+    __m128i abs_u16, __m128i sign_s16, uint32_t mult_u32, uint32_t shift,
+    int32_t sat_lim, uint32_t *clamped) noexcept {
+    const __m128i zero = _mm_setzero_si128();
+    const __m128i mult64 = _mm_set1_epi64x(static_cast<int64_t>(mult_u32));
+    const __m128i lim32 = _mm_set1_epi32(sat_lim);
+    const __m128i shuf_pack32 = _mm_setr_epi8(
+        0, 1, 2, 3, 8, 9, 10, 11, -1, -1, -1, -1, -1, -1, -1, -1);
+
+    const __m128i u32_lo = _mm_unpacklo_epi16(abs_u16, zero); // 0, 1, 2, 3
+    const __m128i u32_hi = _mm_unpackhi_epi16(abs_u16, zero); // 4, 5, 6, 7
+
+    const __m128i p02 = ssse3_rne_shr_u64(_mm_mul_epu32(u32_lo, mult64), shift);
+    const __m128i p13 = ssse3_rne_shr_u64(_mm_mul_epu32(_mm_srli_si128(u32_lo, 4), mult64), shift);
+    const __m128i p46 = ssse3_rne_shr_u64(_mm_mul_epu32(u32_hi, mult64), shift);
+    const __m128i p57 = ssse3_rne_shr_u64(_mm_mul_epu32(_mm_srli_si128(u32_hi, 4), mult64), shift);
+
+    // Clamp > 65535 in 64-bit before narrowing to 32-bit so huge scales never wrap
+    const __m128i hi_mask = _mm_set1_epi64x(static_cast<int64_t>(0xFFFFFFFFFFFF0000ULL));
+    const __m128i ov_any = _mm_or_si128(
+        _mm_or_si128(_mm_and_si128(p02, hi_mask), _mm_and_si128(p13, hi_mask)),
+        _mm_or_si128(_mm_and_si128(p46, hi_mask), _mm_and_si128(p57, hi_mask)));
+
+    __m128i q0123 = _mm_unpacklo_epi32(
+        _mm_shuffle_epi8(p02, shuf_pack32), _mm_shuffle_epi8(p13, shuf_pack32));
+    __m128i q4567 = _mm_unpacklo_epi32(
+        _mm_shuffle_epi8(p46, shuf_pack32), _mm_shuffle_epi8(p57, shuf_pack32));
+
+    if (_mm_movemask_epi8(ov_any) != 0) {
+        // Rare extreme overflow fallback handled lane-by-lane cleanly
+        const __m128i big = _mm_set1_epi32(65536);
+        if (_mm_movemask_epi8(_mm_and_si128(p02, hi_mask)) != 0 ||
+            _mm_movemask_epi8(_mm_and_si128(p13, hi_mask)) != 0) {
+            q0123 = _mm_or_si128(q0123, big);
+        }
+        if (_mm_movemask_epi8(_mm_and_si128(p46, hi_mask)) != 0 ||
+            _mm_movemask_epi8(_mm_and_si128(p57, hi_mask)) != 0) {
+            q4567 = _mm_or_si128(q4567, big);
+        }
+    }
+
+    const __m128i gt_lo = _mm_cmpgt_epi32(q0123, lim32);
+    const __m128i gt_hi = _mm_cmpgt_epi32(q4567, lim32);
+    if ((_mm_movemask_epi8(gt_lo) | _mm_movemask_epi8(gt_hi)) != 0) {
+        if (clamped != nullptr) {
+            *clamped = 1u;
+        }
+        q0123 = _mm_or_si128(_mm_andnot_si128(gt_lo, q0123), _mm_and_si128(gt_lo, lim32));
+        q4567 = _mm_or_si128(_mm_andnot_si128(gt_hi, q4567), _mm_and_si128(gt_hi, lim32));
+    }
+
+    const __m128i sat16 = _mm_packs_epi32(q0123, q4567);
+    return _mm_sign_epi16(sat16, sign_s16);
+}
+
+static void normalize_llr_impl(
+    const void *src,
+    size_t count,
+    uint32_t op_mode,
+    uint32_t param_u32,
+    void *dst,
+    uint32_t *out_clamped) noexcept {
+    uint32_t clamped = 0u;
+    size_t i = 0u;
+
+    if (op_mode == 0u) {
+        const int8_t *in8 = static_cast<const int8_t *>(src);
+        int16_t *out16 = static_cast<int16_t *>(dst);
+        const __m128i min8_16 = _mm_set1_epi16(-128);
+        for (; i + 8u <= count; i += 8u) {
+            const __m128i raw8 = _mm_loadl_epi64(reinterpret_cast<const __m128i *>(in8 + i));
+            __m128i v16 = _mm_srai_epi16(_mm_unpacklo_epi8(raw8, raw8), 8);
+            const __m128i is_min = _mm_cmpeq_epi16(v16, min8_16);
+            if (_mm_movemask_epi8(is_min) != 0) {
+                clamped = 1u;
+                v16 = _mm_sub_epi16(v16, is_min);
+            }
+            const __m128i promoted = _mm_slli_epi16(v16, 5);
+            const __m128i abs16 = _mm_abs_epi16(promoted);
+            const __m128i res = ssse3_scale8_u16_to_s16(abs16, promoted, param_u32, 16u, 32767, &clamped);
+            _mm_storeu_si128(reinterpret_cast<__m128i *>(out16 + i), res);
+        }
+    } else if (op_mode == 1u) {
+        const int16_t *in16 = static_cast<const int16_t *>(src);
+        int16_t *out16 = static_cast<int16_t *>(dst);
+        const __m128i min16 = _mm_set1_epi16(-32768);
+        for (; i + 8u <= count; i += 8u) {
+            __m128i v16 = _mm_loadu_si128(reinterpret_cast<const __m128i *>(in16 + i));
+            const __m128i is_min = _mm_cmpeq_epi16(v16, min16);
+            if (_mm_movemask_epi8(is_min) != 0) {
+                clamped = 1u;
+                v16 = _mm_sub_epi16(v16, is_min);
+            }
+            const __m128i abs16 = _mm_abs_epi16(v16);
+            const __m128i res = ssse3_scale8_u16_to_s16(abs16, v16, param_u32, 16u, 32767, &clamped);
+            _mm_storeu_si128(reinterpret_cast<__m128i *>(out16 + i), res);
+        }
+    } else if (op_mode == 2u || op_mode == 3u) {
+        uint32_t k_log2 = 0u;
+        if (bobcat::verify_kern::is_pow2_u32(param_u32, &k_log2)) {
+            const int16_t *in16 = static_cast<const int16_t *>(src);
+            const uint32_t shift = k_log2 + ((op_mode == 2u) ? 18u : 13u);
+            const int32_t sat_lim = (op_mode == 2u) ? 127 : 32767;
+            if (op_mode == 3u) {
+                int16_t *out16 = static_cast<int16_t *>(dst);
+                for (; i + 8u <= count; i += 8u) {
+                    const __m128i v16 = _mm_loadu_si128(reinterpret_cast<const __m128i *>(in16 + i));
+                    const __m128i abs16 = _mm_abs_epi16(v16);
+                    const __m128i res = ssse3_scale8_u16_to_s16(
+                        abs16, v16, static_cast<uint32_t>(bobcat::verify_kern::kInvLn2Q30),
+                        shift, sat_lim, nullptr);
+                    _mm_storeu_si128(reinterpret_cast<__m128i *>(out16 + i), res);
+                }
+            } else {
+                int8_t *out8 = static_cast<int8_t *>(dst);
+                for (; i + 8u <= count; i += 8u) {
+                    const __m128i v16 = _mm_loadu_si128(reinterpret_cast<const __m128i *>(in16 + i));
+                    const __m128i abs16 = _mm_abs_epi16(v16);
+                    const __m128i res16 = ssse3_scale8_u16_to_s16(
+                        abs16, v16, static_cast<uint32_t>(bobcat::verify_kern::kInvLn2Q30),
+                        shift, sat_lim, nullptr);
+                    const __m128i res8 = _mm_packs_epi16(res16, res16);
+                    _mm_storel_epi64(reinterpret_cast<__m128i *>(out8 + i), res8);
+                }
+            }
+        }
+    }
+
+    bobcat::verify_kern::scalar_normalize_range(src, i, count, op_mode, param_u32, dst, &clamped);
+    *out_clamped = clamped;
+}
+
+static void score_terms_impl(
+    const int16_t *llrs_q8,
+    const uint8_t *template_bits_msb,
+    size_t count,
+    const uint32_t *logadd_floor_q16,
+    const uint32_t *logadd_ceil_q16,
+    const int64_t *cand_hi_q16,
+    size_t skip_idx,
+    int64_t tie_floor_q16,
+    int64_t *out_lo_q16,
+    int64_t *out_hi_q16,
+    int64_t *out_aux_q8) noexcept {
+    if (llrs_q8 == nullptr) {
+        *out_lo_q16 = 0;
+        bobcat::verify_kern::scalar_scan_rivals(
+            cand_hi_q16, count, skip_idx, tie_floor_q16, out_hi_q16, out_aux_q8);
+        return;
+    }
+
+    const __m128i zero = _mm_setzero_si128();
+    const __m128i bit_pos_mask = _mm_setr_epi16(0x80, 0x40, 0x20, 0x10, 0x08, 0x04, 0x02, 0x01);
+    const __m128i bcast_byte0 = _mm_setzero_si128();
+    __m128i dis_acc64 = _mm_setzero_si128();
+    int64_t lo = 0;
+    int64_t hi = 0;
+
+    size_t i = 0u;
+    for (; i + 8u <= count; i += 8u) {
+        const __m128i ell = _mm_loadu_si128(reinterpret_cast<const __m128i *>(llrs_q8 + i));
+        const __m128i mag16 = _mm_abs_epi16(ell);
+
+        __m128i bit_is_one = zero;
+        if (template_bits_msb != nullptr) {
+            const __m128i raw_b = _mm_cvtsi32_si128(static_cast<int>(template_bits_msb[i >> 3u]));
+            const __m128i b_rep = _mm_and_si128(_mm_shuffle_epi8(raw_b, bcast_byte0), _mm_set1_epi16(0x00FF));
+            bit_is_one = _mm_cmpeq_epi16(_mm_and_si128(b_rep, bit_pos_mask), bit_pos_mask);
+        }
+
+        const __m128i ell_pos = _mm_cmpgt_epi16(ell, zero);
+        const __m128i ell_neg = _mm_cmpgt_epi16(zero, ell);
+        const __m128i disagree_mask = _mm_or_si128(
+            _mm_and_si128(bit_is_one, ell_pos),
+            _mm_andnot_si128(bit_is_one, ell_neg));
+        const __m128i dis16 = _mm_and_si128(mag16, disagree_mask);
+        const __m128i dis32 = _mm_add_epi32(_mm_unpacklo_epi16(dis16, zero), _mm_unpackhi_epi16(dis16, zero));
+        dis_acc64 = _mm_add_epi64(dis_acc64, _mm_add_epi64(_mm_unpacklo_epi32(dis32, zero), _mm_unpackhi_epi32(dis32, zero)));
+
+        alignas(16) uint16_t mags[8];
+        _mm_store_si128(reinterpret_cast<__m128i *>(mags), mag16);
+        for (size_t k = 0u; k < 8u; ++k) {
+            const uint32_t m = mags[k];
+            if (m != 0u) {
+                const int64_t fc = (m <= 8192u) ? static_cast<int64_t>(logadd_ceil_q16[m]) : int64_t{1};
+                const int64_t ff = (m <= 8192u) ? static_cast<int64_t>(logadd_floor_q16[m]) : int64_t{0};
+                lo += (int64_t{65536} - fc);
+                hi += (int64_t{65536} - ff);
+            }
+        }
+    }
+
+    alignas(16) int64_t dis_lanes[2];
+    _mm_store_si128(reinterpret_cast<__m128i *>(dis_lanes), dis_acc64);
+    int64_t dis = dis_lanes[0] + dis_lanes[1];
+
+    bobcat::verify_kern::scalar_score_obs_range(
+        llrs_q8, template_bits_msb, i, count, logadd_floor_q16, logadd_ceil_q16, &lo, &hi, &dis);
+    *out_lo_q16 = lo;
+    *out_hi_q16 = hi;
+    *out_aux_q8 = dis;
+}

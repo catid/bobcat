@@ -1,0 +1,394 @@
+/*
+ * Bobcat (BOBCAT_1.0) — Cross-ISA & clean-room reference differential verifier fuzz
+ * Copyright (c) 2026 Christopher A. Taylor.  All rights reserved.
+ * SPDX-License-Identifier: BSD-3-Clause
+ */
+
+#include "bobcat/bobcat.h"
+#include "core/commit.hpp"
+#include "core/private.hpp"
+#include "verify/internal.hpp"
+#include "prng_sha256.hpp"
+
+#include <algorithm>
+#include <cstdio>
+#include <cstring>
+#include <vector>
+
+#define CHECK(cond)                                                               \
+    do {                                                                          \
+        if (!(cond)) {                                                            \
+            std::fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond);  \
+            return 1;                                                             \
+        }                                                                         \
+    } while (0)
+
+namespace {
+
+static uint32_t ref_ceil_log2_u32(uint32_t v) noexcept {
+    if (v <= 1u) {
+        return 0u;
+    }
+    uint32_t p = 0u;
+    uint32_t x = v - 1u;
+    while (x != 0u) {
+        x >>= 1u;
+        ++p;
+    }
+    return p;
+}
+
+static bobcat_verify_result_t ref_evaluate_independent(
+    const bobcat_verify_policy_t &pol,
+    const bobcat_evidence_t &ev,
+    const bobcat_candidate_t *list,
+    size_t count) noexcept {
+    static constexpr uint32_t kAllowedEv =
+        BOBCAT_V_CLAMPED | BOBCAT_V_FOLDED | BOBCAT_V_EXPERIMENTAL |
+        BOBCAT_V_ERASURE | BOBCAT_V_COMPLETE | BOBCAT_V_TIE;
+    static constexpr uint32_t kExactMask =
+        BOBCAT_CHECK_SYNDROME | BOBCAT_CHECK_CRC | BOBCAT_CHECK_PARITY |
+        BOBCAT_CHECK_SYNTAX | BOBCAT_CHECK_SESSION | BOBCAT_CHECK_REENCODE;
+
+    const uint32_t req = pol.required_checks | BOBCAT_CHECK_REENCODE;
+    const bool sync_ok = ((req & BOBCAT_CHECK_SYNC) == 0u) || (ev.reference_lo >= 0);
+
+    size_t win_idx = BOBCAT_NO_INDEX;
+    int64_t rival_hi[BOBCAT_MAX_CANDIDATES];
+    for (size_t i = 0u; i < count; ++i) {
+        const bool adm = sync_ok && ((list[i].checked & req) == req) && (list[i].failed == 0u);
+        if (adm && win_idx == BOBCAT_NO_INDEX) {
+            win_idx = i;
+        }
+        rival_hi[i] = ((list[i].failed & kExactMask) != 0u) ? BOBCAT_LOG_ZERO : list[i].log_mass_hi;
+    }
+
+    uint32_t flags = BOBCAT_V_H0 | (ev.flags & kAllowedEv);
+    bool tail_cov = false;
+    if (pol.tail_mode == BOBCAT_TAIL_ANALYTIC) {
+        if ((ev.flags & BOBCAT_V_COMPLETE) != 0u || ev.omitted_hi != BOBCAT_LOG_ZERO) {
+            tail_cov = true;
+            flags |= BOBCAT_V_TAIL_BOUND;
+        }
+    }
+
+    bobcat_verify_result_t res{};
+    res.log_post_ratio = BOBCAT_LOG_ZERO;
+    res.accepted = 0u;
+    res.candidate_count = static_cast<uint32_t>(count);
+    res.pfa_bound_log2 = -static_cast<int32_t>(pol.fa_bits);
+    res.flags = flags;
+    res.winner = BOBCAT_NO_INDEX;
+    res.residual_rank = 0u;
+
+    if (win_idx == BOBCAT_NO_INDEX) {
+        return res;
+    }
+
+    const bobcat_candidate_t &win = list[win_idx];
+    res.winner = static_cast<uint32_t>(win_idx);
+    res.residual_rank = win.residual_rank;
+    flags |= BOBCAT_V_CHECKS_PASS;
+
+    for (size_t i = 0u; i < count; ++i) {
+        if (i == win_idx) {
+            continue;
+        }
+        const bool adm = sync_ok && ((list[i].checked & req) == req) && (list[i].failed == 0u);
+        if (adm && list[i].log_mass_hi >= win.log_mass_lo) {
+            flags |= BOBCAT_V_TIE;
+            break;
+        }
+    }
+
+    const uint32_t j_looks = ref_ceil_log2_u32(pol.looks);
+    const int64_t np_req = static_cast<int64_t>(pol.fa_bits + j_looks) * 65536;
+    const int64_t e_np = (pol.model == BOBCAT_MODEL_SIGN)
+        ? (ev.reference_lo + win.log_mass_lo)
+        : ev.reference_lo;
+    if (e_np >= np_req) {
+        flags |= BOBCAT_V_NP_PASS;
+    }
+
+    const int64_t odds_req = static_cast<int64_t>(pol.odds_bits) * 65536;
+    if (pol.tail_mode == BOBCAT_TAIL_ANALYTIC) {
+        if (tail_cov) {
+            int64_t acc = static_cast<int64_t>(pol.log_h0_h1_q16) - ev.reference_lo;
+            for (size_t j = 0u; j < count; ++j) {
+                if (j == win_idx || rival_hi[j] == BOBCAT_LOG_ZERO) {
+                    continue;
+                }
+                acc = bobcat::verify::logadd_hi_q16(acc, rival_hi[j]);
+            }
+            if (ev.omitted_hi != BOBCAT_LOG_ZERO) {
+                acc = bobcat::verify::logadd_hi_q16(acc, ev.omitted_hi);
+            }
+            res.log_post_ratio = win.log_mass_lo - acc;
+            if (res.log_post_ratio >= odds_req) {
+                flags |= BOBCAT_V_FORNEY_PASS;
+            }
+        }
+    } else {
+        int64_t riv_lse = BOBCAT_LOG_ZERO;
+        for (size_t j = 0u; j < count; ++j) {
+            if (j == win_idx || rival_hi[j] == BOBCAT_LOG_ZERO) {
+                continue;
+            }
+            riv_lse = bobcat::verify::logadd_hi_q16(riv_lse, rival_hi[j]);
+        }
+        const int64_t margin_req = static_cast<int64_t>(pol.odds_bits + 1u) * 65536;
+        const bool margin_ok =
+            (riv_lse == BOBCAT_LOG_ZERO) || ((win.log_mass_lo - riv_lse) >= margin_req);
+        const bool ev_t =
+            ((flags & BOBCAT_V_CHECKS_PASS) != 0u) &&
+            ((flags & BOBCAT_V_NP_PASS) != 0u) &&
+            ((flags & BOBCAT_V_TIE) == 0u) &&
+            margin_ok;
+        if (ev_t) {
+            bobcat::verify::CalibratedCellInfo cell{};
+            int64_t q_cell = BOBCAT_LOG_ZERO;
+            if (bobcat::verify::lookup_calibrated_cell(pol.calibration_id, pol, &cell) &&
+                bobcat::verify::compute_cell_posterior_q16(cell, pol, &q_cell)) {
+                flags |= (BOBCAT_V_CALIBRATED | BOBCAT_V_TAIL_BOUND);
+                res.log_post_ratio = q_cell;
+                if (q_cell >= odds_req) {
+                    flags |= BOBCAT_V_FORNEY_PASS;
+                }
+            }
+        }
+    }
+
+    static constexpr uint32_t kAcceptReq =
+        BOBCAT_V_H0 | BOBCAT_V_NP_PASS | BOBCAT_V_FORNEY_PASS |
+        BOBCAT_V_CHECKS_PASS | BOBCAT_V_TAIL_BOUND;
+    res.flags = flags;
+    res.accepted = (((flags & kAcceptReq) == kAcceptReq) && ((flags & BOBCAT_V_TIE) == 0u)) ? 1u : 0u;
+    return res;
+}
+
+} // namespace
+
+int main() {
+    struct ActiveCtx {
+        uint32_t isa;
+        bobcat_context_t storage;
+        bobcat_context_t *ctx;
+        const bobcat::KernelTable *tbl;
+    };
+    ActiveCtx active[8]{};
+    size_t num_active = 0u;
+
+    for (uint32_t isa = BOBCAT_ISA_AUTO; isa <= BOBCAT_ISA_NEON; ++isa) {
+        const bobcat_status_t ist = bobcat_context_init(
+            &active[num_active].storage,
+            sizeof(active[num_active].storage),
+            static_cast<bobcat_isa_t>(isa),
+            0u);
+        if (ist == BOBCAT_ERR_UNSUPPORTED_ISA) {
+            continue;
+        }
+        CHECK(ist == BOBCAT_OK);
+        active[num_active].isa = isa;
+        active[num_active].ctx = &active[num_active].storage;
+        CHECK(bobcat::validate_context(active[num_active].ctx, &active[num_active].tbl) == BOBCAT_OK);
+        ++num_active;
+    }
+    CHECK(num_active >= 2u); // At least AUTO and SCALAR
+
+    static const size_t kLengths[14] = {
+        1u, 7u, 15u, 16u, 31u, 32u, 63u, 64u, 65u, 127u, 128u, 255u, 257u, 513u
+    };
+    static const size_t kCandCounts[10] = {
+        1u, 2u, 3u, 7u, 15u, 16u, 31u, 32u, 63u, 64u
+    };
+
+    alignas(64) uint8_t ws_buf[4608];
+
+    for (uint64_t tc = 0u; tc < 1500u; ++tc) {
+        const uint64_t seed = bobcat::test_util::b1_trial_seed(
+            "m0_diff", "verify", 0, "adversarial", tc);
+        bobcat::test_util::SplitMix64 rng(seed);
+
+        const size_t n_bits = kLengths[tc % 14u];
+        const size_t l_cands = kCandCounts[tc % 10u];
+        const size_t tmpl_bytes = (n_bits + 7u) >> 3u;
+
+        bobcat_verify_policy_t pol{};
+        CHECK(bobcat_verify_policy_init(&pol, sizeof(pol)) == BOBCAT_OK);
+
+        const bool cell_mode = ((tc % 3u) == 2u);
+        if (!cell_mode) {
+            pol.model = BOBCAT_MODEL_SIGN;
+            pol.tail_mode = BOBCAT_TAIL_ANALYTIC;
+            pol.fa_bits = 20u + static_cast<uint32_t>(rng.next() % 16u);
+            pol.odds_bits = static_cast<uint32_t>(rng.next() % 25u);
+            pol.looks = 1u + static_cast<uint32_t>(rng.next() % 64u);
+            pol.log_h0_h1_q16 = static_cast<int32_t>(rng.next() % (16u * 65536u));
+        } else {
+            pol.model = ((tc & 1u) == 0u) ? BOBCAT_MODEL_SIGN : BOBCAT_MODEL_REFERENCE;
+            pol.tail_mode = BOBCAT_TAIL_CELL;
+            pol.calibration_id = (pol.model == BOBCAT_MODEL_SIGN) ? 0xe5655cb4u : 0x64648602u;
+            pol.fa_bits = 20u;
+            pol.odds_bits = static_cast<uint32_t>(rng.next() % 28u);
+            pol.looks = 1u + static_cast<uint32_t>(rng.next() % 16u);
+            pol.log_h0_h1_q16 = 0;
+        }
+        pol.llr_scale_q16 = 16384u + static_cast<uint32_t>(rng.next() % 196608u);
+        if ((tc % 5u) == 0u) {
+            pol.required_checks |= BOBCAT_CHECK_SYNC | BOBCAT_CHECK_CRC;
+        }
+
+        // Generate Q12 observations & templates
+        std::vector<int16_t> q12(n_bits);
+        for (size_t i = 0u; i < n_bits; ++i) {
+            const uint64_t r = rng.next();
+            q12[i] = static_cast<int16_t>(static_cast<int32_t>(r & 0xFFFFu) - 32768);
+        }
+
+        std::vector<uint8_t> templates(l_cands * tmpl_bytes);
+        for (size_t j = 0u; j < templates.size(); ++j) {
+            templates[j] = static_cast<uint8_t>(rng.next() & 0xFFu);
+        }
+
+        size_t ws_req = 0u;
+        CHECK(bobcat_verify_workspace_bytes(l_cands, &ws_req) == BOBCAT_OK);
+        CHECK(ws_req <= sizeof(ws_buf));
+
+        // Run pipeline across every active ISA and verify identical intermediate & final results
+        std::vector<int16_t> ref_ing(n_bits);
+        uint32_t ref_clamped = 0u;
+        bobcat_verify_result_t first_res{};
+
+        for (size_t a = 0u; a < num_active; ++a) {
+            const uint32_t width = ((tc & 2u) == 0u) ? 16u : 8u;
+            std::vector<int16_t> q_w16(n_bits);
+            std::vector<int8_t> q_w8(n_bits);
+
+            if (width == 16u) {
+                CHECK(bobcat_quantize(
+                    active[a].ctx, &pol,
+                    { q12.data(), n_bits * sizeof(int16_t) },
+                    16u,
+                    { q_w16.data(), n_bits * sizeof(int16_t) }) == BOBCAT_OK);
+            } else {
+                CHECK(bobcat_quantize(
+                    active[a].ctx, &pol,
+                    { q12.data(), n_bits * sizeof(int16_t) },
+                    8u,
+                    { q_w8.data(), n_bits * sizeof(int8_t) }) == BOBCAT_OK);
+                if ((tc % 7u) == 0u) {
+                    q_w8[0] = static_cast<int8_t>(-128);
+                }
+            }
+
+            std::vector<int16_t> ing(n_bits);
+            uint32_t clamped = 0u;
+            bobcat_llr_t span{};
+            span.data = (width == 16u)
+                ? static_cast<const void *>(q_w16.data())
+                : static_cast<const void *>(q_w8.data());
+            span.count = n_bits;
+            span.width = width;
+            span.reserved = 0u;
+            CHECK(bobcat::verify::ingest_llr_span_q8(
+                *active[a].tbl, span, pol.llr_scale_q16, ing.data(), &clamped) == BOBCAT_OK);
+
+            if (a == 0u) {
+                ref_ing = ing;
+                ref_clamped = clamped;
+            } else {
+                CHECK(clamped == ref_clamped);
+                CHECK(ing == ref_ing);
+            }
+
+            struct CandTmp {
+                int64_t lo;
+                int64_t hi;
+                uint32_t checked;
+                uint32_t failed;
+                uint32_t rank;
+            };
+            std::vector<CandTmp> raw_cands(l_cands);
+            for (size_t c = 0u; c < l_cands; ++c) {
+                int64_t lo = 0, hi = 0, dis = 0;
+                bobcat::verify::score_template_q8(
+                    *active[a].tbl,
+                    ing.data(),
+                    templates.data() + c * tmpl_bytes,
+                    n_bits,
+                    6u,
+                    &lo,
+                    &hi,
+                    &dis);
+                raw_cands[c].lo = lo;
+                raw_cands[c].hi = hi;
+
+                // Deterministic check bits derived from tc & c
+                uint32_t chk = BOBCAT_CHECK_REENCODE | BOBCAT_CHECK_CRC | BOBCAT_CHECK_SYNC;
+                uint32_t fail = 0u;
+                if (((tc + c) % 11u) == 0u) {
+                    fail = BOBCAT_CHECK_CRC;
+                } else if (((tc + c) % 13u) == 0u) {
+                    chk |= BOBCAT_CHECK_TRACK;
+                    fail = BOBCAT_CHECK_TRACK;
+                }
+                raw_cands[c].checked = chk;
+                raw_cands[c].failed = fail;
+                raw_cands[c].rank = static_cast<uint32_t>((c * 3u) & 31u);
+            }
+
+            std::stable_sort(raw_cands.begin(), raw_cands.end(), [](const CandTmp &x, const CandTmp &y) {
+                if (x.hi != y.hi) {
+                    return x.hi > y.hi;
+                }
+                return x.lo > y.lo;
+            });
+
+            std::vector<bobcat_candidate_t> list(l_cands);
+            for (size_t c = 0u; c < l_cands; ++c) {
+                list[c].log_mass_lo = raw_cands[c].lo;
+                list[c].log_mass_hi = raw_cands[c].hi;
+                list[c].index = static_cast<uint32_t>(c);
+                list[c].checked = raw_cands[c].checked;
+                list[c].failed = raw_cands[c].failed;
+                list[c].residual_rank = raw_cands[c].rank;
+            }
+
+            bobcat_evidence_t ev{};
+            ev.struct_bytes = static_cast<uint32_t>(sizeof(ev));
+            ev.abi_version = BOBCAT_ABI_VERSION;
+            ev.reserved = 0u;
+            ev.reference_lo = static_cast<int64_t>((tc % 9u) * 262144) - 262144;
+            if (cell_mode) {
+                ev.flags = (clamped != 0u ? static_cast<uint32_t>(BOBCAT_V_CLAMPED) : 0u);
+                ev.omitted_hi = BOBCAT_LOG_ZERO;
+            } else {
+                const bool complete = ((tc & 4u) == 0u);
+                ev.flags = (complete ? static_cast<uint32_t>(BOBCAT_V_COMPLETE) : 0u) | (clamped != 0u ? static_cast<uint32_t>(BOBCAT_V_CLAMPED) : 0u);
+                ev.omitted_hi = complete ? BOBCAT_LOG_ZERO : (list[0].log_mass_hi - 1048576);
+            }
+
+            bobcat_verify_result_t res{};
+            CHECK(bobcat_verify(
+                active[a].ctx, &pol, &ev, list.data(), l_cands, { ws_buf, ws_req }, &res) == BOBCAT_OK);
+
+            const bobcat_verify_result_t indep = ref_evaluate_independent(pol, ev, list.data(), l_cands);
+            CHECK(res.log_post_ratio == indep.log_post_ratio);
+            CHECK(res.accepted == indep.accepted);
+            CHECK(res.candidate_count == indep.candidate_count);
+            CHECK(res.pfa_bound_log2 == indep.pfa_bound_log2);
+            CHECK(res.flags == indep.flags);
+            CHECK(res.winner == indep.winner);
+            CHECK(res.residual_rank == indep.residual_rank);
+
+            if (a == 0u) {
+                first_res = res;
+            } else {
+                CHECK(std::memcmp(&res, &first_res, sizeof(res)) == 0);
+            }
+        }
+    }
+
+    std::printf("test_verify_differential: PASS (%zu active ISAs x 1500 fuzz frames)\n", num_active);
+    return 0;
+}
