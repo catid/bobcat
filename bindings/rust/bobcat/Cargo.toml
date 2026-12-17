@@ -1,0 +1,9 @@
+[package]
+name = "bobcat"
+version = "1.0.0"
+edition = "2021"
+license = "BSD-3-Clause"
+description = "Safe, zero-allocation Rust bindings for catid/bobcat (BOBCAT_1.0) short-frame soft-decision FEC"
+
+[dependencies]
+bobcat-sys = { path = "../bobcat-sys" }

@@ -1,0 +1,781 @@
+//! Low-level C99 FFI bindings to all 50 `BOBCAT_1.0` exports in `include/bobcat/bobcat.h`.
+#![allow(non_camel_case_types)]
+
+use core::ffi::{c_char, c_void};
+use core::mem::{offset_of, size_of};
+
+pub const BOBCAT_VERSION_MAJOR: u32 = 1;
+pub const BOBCAT_VERSION_MINOR: u32 = 0;
+pub const BOBCAT_VERSION_PATCH: u32 = 0;
+pub const BOBCAT_ABI_VERSION: u32 = 0x0001_0000;
+pub const BOBCAT_WORKSPACE_ALIGN: usize = 64;
+pub const BOBCAT_MAX_WORDS: u32 = 4096;
+pub const BOBCAT_MAX_CANDIDATES: u32 = 64;
+pub const BOBCAT_MAX_OBSERVATIONS: u32 = 32768;
+pub const BOBCAT_LOG_ZERO: i64 = i64::MIN;
+pub const BOBCAT_NO_INDEX: u32 = u32::MAX;
+pub const BOBCAT_EXPERIMENTAL_ADSB: u32 = 0x0000_0001;
+
+// bobcat_status_t (4-byte C enum)
+pub type bobcat_status_t = i32;
+pub const BOBCAT_OK: bobcat_status_t = 0;
+pub const BOBCAT_ERR_REJECTED_UNVERIFIED: bobcat_status_t = -1;
+pub const BOBCAT_ERR_UNCORRECTABLE: bobcat_status_t = -2;
+pub const BOBCAT_ERR_INVALID_ARG: bobcat_status_t = -3;
+pub const BOBCAT_ERR_BUFFER_TOO_SMALL: bobcat_status_t = -4;
+pub const BOBCAT_ERR_WORKSPACE_TOO_SMALL: bobcat_status_t = -5;
+pub const BOBCAT_ERR_UNALIGNED_WORKSPACE: bobcat_status_t = -6;
+pub const BOBCAT_ERR_UNSUPPORTED_ISA: bobcat_status_t = -7;
+pub const BOBCAT_ERR_EXPERIMENTAL_OPT_IN_REQUIRED: bobcat_status_t = -8;
+pub const BOBCAT_ERR_UNSUPPORTED_PROFILE: bobcat_status_t = -9;
+pub const BOBCAT_ERR_ABI_MISMATCH: bobcat_status_t = -10;
+pub const BOBCAT_ERR_OVERLAP: bobcat_status_t = -11;
+pub const BOBCAT_ERR_OVERFLOW: bobcat_status_t = -12;
+pub const BOBCAT_ERR_BAD_STATE: bobcat_status_t = -13;
+pub const BOBCAT_ERR_DUPLICATE: bobcat_status_t = -14;
+pub const BOBCAT_ERR_NEED_MORE: bobcat_status_t = -15;
+pub const BOBCAT_ERR_CALIBRATION: bobcat_status_t = -16;
+pub const BOBCAT_ERR_RESERVED_NONZERO: bobcat_status_t = -17;
+pub const BOBCAT_ERR_INTERNAL: bobcat_status_t = -18;
+
+// bobcat_isa_t (4-byte C enum)
+pub type bobcat_isa_t = u32;
+pub const BOBCAT_ISA_AUTO: bobcat_isa_t = 0;
+pub const BOBCAT_ISA_SCALAR: bobcat_isa_t = 1;
+pub const BOBCAT_ISA_SSSE3: bobcat_isa_t = 2;
+pub const BOBCAT_ISA_AVX2: bobcat_isa_t = 3;
+pub const BOBCAT_ISA_AVX2_GFNI: bobcat_isa_t = 4;
+pub const BOBCAT_ISA_AVX512: bobcat_isa_t = 5;
+pub const BOBCAT_ISA_AVX512_GFNI: bobcat_isa_t = 6;
+pub const BOBCAT_ISA_NEON: bobcat_isa_t = 7;
+
+// Verification structural check flags
+pub const BOBCAT_CHECK_SYNDROME: u32 = 1;
+pub const BOBCAT_CHECK_CRC: u32 = 2;
+pub const BOBCAT_CHECK_PARITY: u32 = 4;
+pub const BOBCAT_CHECK_SYNC: u32 = 8;
+pub const BOBCAT_CHECK_SYNTAX: u32 = 16;
+pub const BOBCAT_CHECK_TRACK: u32 = 32;
+pub const BOBCAT_CHECK_SESSION: u32 = 64;
+pub const BOBCAT_CHECK_REENCODE: u32 = 128;
+
+// Verification result / evidence flags
+pub const BOBCAT_V_H0: u32 = 1;
+pub const BOBCAT_V_NP_PASS: u32 = 2;
+pub const BOBCAT_V_FORNEY_PASS: u32 = 4;
+pub const BOBCAT_V_CHECKS_PASS: u32 = 8;
+pub const BOBCAT_V_TAIL_BOUND: u32 = 16;
+pub const BOBCAT_V_COMPLETE: u32 = 32;
+pub const BOBCAT_V_CALIBRATED: u32 = 64;
+pub const BOBCAT_V_TIE: u32 = 128;
+pub const BOBCAT_V_CLAMPED: u32 = 256;
+pub const BOBCAT_V_FOLDED: u32 = 512;
+pub const BOBCAT_V_EXPERIMENTAL: u32 = 1024;
+pub const BOBCAT_V_ERASURE: u32 = 2048;
+
+// Verification noise models and tail modes
+pub const BOBCAT_MODEL_SIGN: u32 = 1;
+pub const BOBCAT_MODEL_REFERENCE: u32 = 2;
+pub const BOBCAT_TAIL_ANALYTIC: u32 = 1;
+pub const BOBCAT_TAIL_CELL: u32 = 2;
+
+// Decode outcome kind
+pub const BOBCAT_ORIGINAL_VALID: u32 = 1;
+pub const BOBCAT_ALGEBRAIC_CORRECTED: u32 = 2;
+pub const BOBCAT_SOFT_ML_CONFIRMED: u32 = 3;
+pub const BOBCAT_SOFT_LIST_CONFIRMED: u32 = 4;
+pub const BOBCAT_ERASURE_RECOVERED: u32 = 5;
+
+// RS1B & QR header constants
+pub const BOBCAT_BASIS_POLY: u32 = 0;
+pub const BOBCAT_BASIS_CCSDS_DUAL: u32 = 1;
+pub const BOBCAT_RS_GMD_CHASE: u32 = 1;
+pub const BOBCAT_RS_BIT_ERASURES: u32 = 2;
+pub const BOBCAT_QR_FORMAT: u32 = 1;
+pub const BOBCAT_QR_VERSION: u32 = 2;
+
+// Short block code profiles & algorithms
+pub const BOBCAT_SHORT_M17: u32 = 1;
+pub const BOBCAT_SHORT_POCSAG31: u32 = 2;
+pub const BOBCAT_SHORT_POCSAG32: u32 = 3;
+pub const BOBCAT_SHORT_BT15: u32 = 4;
+pub const BOBCAT_SHORT_BT_HEC: u32 = 5;
+pub const BOBCAT_SHORT_TC63: u32 = 6;
+pub const BOBCAT_SHORT_P25_NID: u32 = 7;
+pub const BOBCAT_SHORT_DMR_QR16: u32 = 8;
+pub const BOBCAT_SHORT_ML: u32 = 1;
+pub const BOBCAT_SHORT_CHASE: u32 = 2;
+
+// Convolutional, concatenated & line code constants
+pub const BOBCAT_ZERO_TAIL: u32 = 1;
+pub const BOBCAT_TRUNCATED: u32 = 2;
+pub const BOBCAT_TAIL_BITING: u32 = 3;
+pub const BOBCAT_TRELLIS_RAW: u32 = 0;
+pub const BOBCAT_TRELLIS_M17_LSF: u32 = 1;
+pub const BOBCAT_TRELLIS_CCSDS_RS: u32 = 2;
+pub const BOBCAT_FM0: u32 = 1;
+pub const BOBCAT_MILLER: u32 = 2;
+
+// OSD profiles
+pub const BOBCAT_OSD_CUSTOM: u32 = 0;
+pub const BOBCAT_OSD_QR1H: u32 = 1;
+pub const BOBCAT_OSD_QR2H: u32 = 2;
+pub const BOBCAT_OSD_EBCH128: u32 = 3;
+pub const BOBCAT_OSD_IL2P15: u32 = 4;
+
+// LDPC HF graphs
+pub const BOBCAT_LDPC_FT8: u32 = 1;
+pub const BOBCAT_LDPC_MSK80: u32 = 2;
+pub const BOBCAT_LDPC_MSK90: u32 = 3;
+pub const BOBCAT_LDPC_FST101: u32 = 4;
+pub const BOBCAT_LDPC_FST74: u32 = 5;
+pub const BOBCAT_LDPC_TC128: u32 = 6;
+pub const BOBCAT_LDPC_TC256: u32 = 7;
+pub const BOBCAT_LDPC_TC512: u32 = 8;
+pub const BOBCAT_LDPC_HRA56: u32 = 9;
+pub const BOBCAT_LDPC_HRA112: u32 = 10;
+pub const BOBCAT_LDPC_C2_128_256: u32 = 11;
+pub const BOBCAT_LDPC_C2_256_512: u32 = 12;
+pub const BOBCAT_LDPC_HRAB396: u32 = 13;
+pub const BOBCAT_LDPC_H2064_516: u32 = 14;
+pub const BOBCAT_LDPC_C2_1024_2048: u32 = 15;
+pub const BOBCAT_LDPC_C2_4096_8192: u32 = 16;
+pub const BOBCAT_LDPC_DATAC0: u32 = 17;
+pub const BOBCAT_LDPC_DATAC1: u32 = 18;
+pub const BOBCAT_LDPC_DATAC3: u32 = 19;
+pub const BOBCAT_LDPC_DATAC4: u32 = 20;
+pub const BOBCAT_LDPC_DATAC13: u32 = 21;
+pub const BOBCAT_LDPC_C2_2020: u32 = 22;
+
+// Open HF control & incremental redundancy constants
+pub const BOBCAT_CONTROL_WAVA: u32 = 1;
+pub const BOBCAT_CONTROL_EBCH: u32 = 2;
+pub const BOBCAT_RATE_7_8: u32 = 0;
+pub const BOBCAT_RATE_3_4: u32 = 1;
+pub const BOBCAT_RATE_1_2: u32 = 2;
+pub const BOBCAT_RATE_1_3: u32 = 3;
+pub const BOBCAT_RATE_1_4: u32 = 4;
+pub const BOBCAT_HF_DATA: u32 = 0;
+pub const BOBCAT_HF_NAK: u32 = 1;
+pub const BOBCAT_HF_ACK: u32 = 2;
+
+// RFID profiles
+pub const BOBCAT_RFID_EPC: u32 = 1;
+pub const BOBCAT_RFID_QUERY: u32 = 2;
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct bobcat_ro_t {
+    pub data: *const c_void,
+    pub bytes: usize,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct bobcat_rw_t {
+    pub data: *mut c_void,
+    pub bytes: usize,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct bobcat_llr_t {
+    pub data: *const c_void,
+    pub count: usize,
+    pub width: u32,
+    pub reserved: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct bobcat_context_t {
+    pub struct_bytes: u32,
+    pub abi_version: u32,
+    pub requested_isa: u32,
+    pub active_isa: u32,
+    pub flags: u32,
+    pub reserved: [u32; 3],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct bobcat_verify_policy_t {
+    pub struct_bytes: u32,
+    pub abi_version: u32,
+    pub model: u32,
+    pub tail_mode: u32,
+    pub llr_scale_q16: u32,
+    pub sigma2_q20: u32,
+    pub es_n0_q20: u32,
+    pub fa_bits: u32,
+    pub odds_bits: u32,
+    pub looks: u32,
+    pub required_checks: u32,
+    pub calibration_id: u32,
+    pub log_h0_h1_q16: i32,
+    pub reserved: [u32; 3],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct bobcat_rx_t {
+    pub policy: *const bobcat_verify_policy_t,
+    pub data: bobcat_llr_t,
+    pub reference: bobcat_llr_t,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct bobcat_candidate_t {
+    pub log_mass_lo: i64,
+    pub log_mass_hi: i64,
+    pub index: u32,
+    pub checked: u32,
+    pub failed: u32,
+    pub residual_rank: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct bobcat_evidence_t {
+    pub struct_bytes: u32,
+    pub abi_version: u32,
+    pub flags: u32,
+    pub reserved: u32,
+    pub omitted_hi: i64,
+    pub reference_lo: i64,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct bobcat_verify_result_t {
+    pub log_post_ratio: i64,
+    pub accepted: u32,
+    pub candidate_count: u32,
+    pub pfa_bound_log2: i32,
+    pub flags: u32,
+    pub winner: u32,
+    pub residual_rank: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct bobcat_result_t {
+    pub verify: bobcat_verify_result_t,
+    pub best_metric: i64,
+    pub second_metric: i64,
+    pub kind: u32,
+    pub corrected: u32,
+    pub iterations: u32,
+    pub trials: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct bobcat_rs1b_params_t {
+    pub struct_bytes: u32,
+    pub abi_version: u32,
+    pub n: u32,
+    pub k: u32,
+    pub polynomial: u32,
+    pub fcr: u32,
+    pub prim: u32,
+    pub basis: u32,
+    pub soft_mode: u32,
+    pub reserved: [u32; 3],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct bobcat_qr_header_params_t {
+    pub struct_bytes: u32,
+    pub abi_version: u32,
+    pub profile: u32,
+    pub copies: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct bobcat_golay_short_params_t {
+    pub struct_bytes: u32,
+    pub abi_version: u32,
+    pub profile: u32,
+    pub algorithm: u32,
+    pub uap: u32,
+    pub reserved: [u32; 3],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct bobcat_viterbi_wava_params_t {
+    pub struct_bytes: u32,
+    pub abi_version: u32,
+    pub constraint: u32,
+    pub data_bits: u32,
+    pub g0: u32,
+    pub g1: u32,
+    pub invert: u32,
+    pub termination: u32,
+    pub puncture: u64,
+    pub period: u32,
+    pub list: u32,
+    pub profile: u32,
+    pub interleave: u32,
+    pub start_state: u32,
+    pub reserved: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct bobcat_mlse_params_t {
+    pub struct_bytes: u32,
+    pub abi_version: u32,
+    pub line_code: u32,
+    pub data_bits: u32,
+    pub m: u32,
+    pub list: u32,
+    pub last_level: u32,
+    pub last_bit: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct bobcat_osd_params_t {
+    pub struct_bytes: u32,
+    pub abi_version: u32,
+    pub profile: u32,
+    pub order: u32,
+    pub n: u32,
+    pub k: u32,
+    pub reserved: [u32; 2],
+    pub generator: bobcat_ro_t,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct bobcat_ldpc_hf_params_t {
+    pub struct_bytes: u32,
+    pub abi_version: u32,
+    pub graph: u32,
+    pub iterations: u32,
+    pub order: u32,
+    pub fold_crc: u32,
+    pub reserved: [u32; 2],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct bobcat_vara_hf_params_t {
+    pub struct_bytes: u32,
+    pub abi_version: u32,
+    pub k: u32,
+    pub rate: u32,
+    pub control: u32,
+    pub session: u32,
+    pub sequence: u32,
+    pub reserved: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct bobcat_round_t {
+    pub kind: u32,
+    pub rv: u32,
+    pub repeat: u32,
+    pub reserved: u32,
+    pub session: u32,
+    pub sequence: u32,
+    pub k: u32,
+    pub rate: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct bobcat_qrn_params_t {
+    pub struct_bytes: u32,
+    pub abi_version: u32,
+    pub symbols: u32,
+    pub tones: u32,
+    pub pilots: u32,
+    pub floor_q24: u32,
+    pub nominal_q24: u32,
+    pub reserved: u32,
+}
+
+#[repr(C)]
+pub struct bobcat_vara_state_t {
+    _private: [u8; 0],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct bobcat_adsb_params_t {
+    pub struct_bytes: u32,
+    pub abi_version: u32,
+    pub flags: u32,
+    pub known_address: u32,
+    pub track_confirmed: u32,
+    pub burst_start: u32,
+    pub burst_bits: u32,
+    pub reserved: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct bobcat_ble_params_t {
+    pub struct_bytes: u32,
+    pub abi_version: u32,
+    pub spreading: u32,
+    pub pdu_bits: u32,
+    pub access_address: u32,
+    pub crc_init: u32,
+    pub channel: u32,
+    pub list: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct bobcat_rfid_params_t {
+    pub struct_bytes: u32,
+    pub abi_version: u32,
+    pub profile: u32,
+    pub reserved: u32,
+    pub line: bobcat_mlse_params_t,
+}
+
+// Compile-time ABI layout checks mirroring `bobcat_abi_checks` in include/bobcat/bobcat.h
+const _: () = {
+    assert!(size_of::<bobcat_status_t>() == 4);
+    assert!(size_of::<bobcat_isa_t>() == 4);
+    assert!(size_of::<bobcat_context_t>() == 32);
+    assert!(size_of::<bobcat_verify_policy_t>() == 64);
+    assert!(size_of::<bobcat_candidate_t>() == 32);
+    assert!(size_of::<bobcat_evidence_t>() == 32);
+    assert!(size_of::<bobcat_verify_result_t>() == 32);
+    assert!(size_of::<bobcat_result_t>() == 64);
+    assert!(size_of::<bobcat_viterbi_wava_params_t>() == 64);
+    assert!(offset_of!(bobcat_verify_result_t, flags) == 20);
+    assert!(size_of::<bobcat_rs1b_params_t>() == 48);
+    assert!(size_of::<bobcat_qr_header_params_t>() == 16);
+    assert!(size_of::<bobcat_golay_short_params_t>() == 32);
+    assert!(size_of::<bobcat_mlse_params_t>() == 32);
+    assert!(size_of::<bobcat_ldpc_hf_params_t>() == 32);
+    assert!(size_of::<bobcat_vara_hf_params_t>() == 32);
+    assert!(size_of::<bobcat_round_t>() == 32);
+    assert!(size_of::<bobcat_qrn_params_t>() == 32);
+    assert!(size_of::<bobcat_adsb_params_t>() == 32);
+    assert!(size_of::<bobcat_ble_params_t>() == 32);
+    assert!(size_of::<bobcat_rfid_params_t>() == 48);
+};
+
+extern "C" {
+    // 01-07. Version, dispatch and storage
+    pub fn bobcat_version_string() -> *const c_char;
+    pub fn bobcat_abi_version() -> u32;
+    pub fn bobcat_status_string(status: bobcat_status_t) -> *const c_char;
+    pub fn bobcat_isa_name(isa: bobcat_isa_t) -> *const c_char;
+    pub fn bobcat_detected_isa() -> bobcat_isa_t;
+    pub fn bobcat_context_init(
+        out: *mut bobcat_context_t,
+        bytes: usize,
+        requested: bobcat_isa_t,
+        flags: u32,
+    ) -> bobcat_status_t;
+    pub fn bobcat_workspace_alignment() -> usize;
+
+    // 08-11. Calibration and common acceptance
+    pub fn bobcat_verify_policy_init(
+        out: *mut bobcat_verify_policy_t,
+        bytes: usize,
+    ) -> bobcat_status_t;
+    pub fn bobcat_quantize(
+        ctx: *const bobcat_context_t,
+        policy: *const bobcat_verify_policy_t,
+        samples_q12: bobcat_ro_t,
+        width: u32,
+        llrs: bobcat_rw_t,
+    ) -> bobcat_status_t;
+    pub fn bobcat_verify_workspace_bytes(count: usize, bytes: *mut usize) -> bobcat_status_t;
+    pub fn bobcat_verify(
+        ctx: *const bobcat_context_t,
+        policy: *const bobcat_verify_policy_t,
+        evidence: *const bobcat_evidence_t,
+        list: *const bobcat_candidate_t,
+        count: usize,
+        workspace: bobcat_rw_t,
+        out: *mut bobcat_verify_result_t,
+    ) -> bobcat_status_t;
+
+    // 12-17. Cyclic byte RS and optical headers
+    pub fn bobcat_rs1b_workspace_bytes(
+        p: *const bobcat_rs1b_params_t,
+        words: usize,
+        bytes: *mut usize,
+    ) -> bobcat_status_t;
+    pub fn bobcat_rs1b_encode(
+        ctx: *const bobcat_context_t,
+        p: *const bobcat_rs1b_params_t,
+        words: usize,
+        messages: bobcat_ro_t,
+        workspace: bobcat_rw_t,
+        codewords: bobcat_rw_t,
+    ) -> bobcat_status_t;
+    pub fn bobcat_rs1b_decode(
+        ctx: *const bobcat_context_t,
+        p: *const bobcat_rs1b_params_t,
+        words: usize,
+        received: bobcat_ro_t,
+        erased: bobcat_ro_t,
+        workspace: bobcat_rw_t,
+        corrected_words: bobcat_rw_t,
+        reports: *mut bobcat_result_t,
+        report_count: usize,
+    ) -> bobcat_status_t;
+    pub fn bobcat_rs1b_decode_soft(
+        ctx: *const bobcat_context_t,
+        p: *const bobcat_rs1b_params_t,
+        rx: *const bobcat_rx_t,
+        words: usize,
+        erased: bobcat_ro_t,
+        workspace: bobcat_rw_t,
+        corrected_words: bobcat_rw_t,
+        reports: *mut bobcat_result_t,
+        report_count: usize,
+    ) -> bobcat_status_t;
+    pub fn bobcat_qr_header_workspace_bytes(
+        p: *const bobcat_qr_header_params_t,
+        bytes: *mut usize,
+    ) -> bobcat_status_t;
+    pub fn bobcat_qr_header_decode_soft(
+        ctx: *const bobcat_context_t,
+        p: *const bobcat_qr_header_params_t,
+        rx: *const bobcat_rx_t,
+        workspace: bobcat_rw_t,
+        value: *mut u8,
+        report: *mut bobcat_result_t,
+    ) -> bobcat_status_t;
+
+    // 18-21. Short block codes
+    pub fn bobcat_golay_short_workspace_bytes(
+        p: *const bobcat_golay_short_params_t,
+        bytes: *mut usize,
+    ) -> bobcat_status_t;
+    pub fn bobcat_golay_short_encode(
+        ctx: *const bobcat_context_t,
+        p: *const bobcat_golay_short_params_t,
+        data: bobcat_ro_t,
+        workspace: bobcat_rw_t,
+        codeword: bobcat_rw_t,
+    ) -> bobcat_status_t;
+    pub fn bobcat_golay_short_decode(
+        ctx: *const bobcat_context_t,
+        p: *const bobcat_golay_short_params_t,
+        received: bobcat_ro_t,
+        workspace: bobcat_rw_t,
+        data: bobcat_rw_t,
+        report: *mut bobcat_result_t,
+    ) -> bobcat_status_t;
+    pub fn bobcat_golay_short_decode_soft(
+        ctx: *const bobcat_context_t,
+        p: *const bobcat_golay_short_params_t,
+        rx: *const bobcat_rx_t,
+        workspace: bobcat_rw_t,
+        data: bobcat_rw_t,
+        report: *mut bobcat_result_t,
+    ) -> bobcat_status_t;
+
+    // 22-27. Convolutional, concatenated and line codes
+    pub fn bobcat_viterbi_wava_workspace_bytes(
+        p: *const bobcat_viterbi_wava_params_t,
+        bytes: *mut usize,
+    ) -> bobcat_status_t;
+    pub fn bobcat_viterbi_wava_encode(
+        ctx: *const bobcat_context_t,
+        p: *const bobcat_viterbi_wava_params_t,
+        data: bobcat_ro_t,
+        workspace: bobcat_rw_t,
+        coded: bobcat_rw_t,
+    ) -> bobcat_status_t;
+    pub fn bobcat_viterbi_wava_decode(
+        ctx: *const bobcat_context_t,
+        p: *const bobcat_viterbi_wava_params_t,
+        rx: *const bobcat_rx_t,
+        workspace: bobcat_rw_t,
+        data: bobcat_rw_t,
+        report: *mut bobcat_result_t,
+    ) -> bobcat_status_t;
+    pub fn bobcat_viterbi_wava_decode_ccsds(
+        ctx: *const bobcat_context_t,
+        p: *const bobcat_viterbi_wava_params_t,
+        rx: *const bobcat_rx_t,
+        workspace: bobcat_rw_t,
+        data: bobcat_rw_t,
+        report: *mut bobcat_result_t,
+    ) -> bobcat_status_t;
+    pub fn bobcat_mlse_workspace_bytes(
+        p: *const bobcat_mlse_params_t,
+        bytes: *mut usize,
+    ) -> bobcat_status_t;
+    pub fn bobcat_mlse_decode(
+        ctx: *const bobcat_context_t,
+        p: *const bobcat_mlse_params_t,
+        rx: *const bobcat_rx_t,
+        workspace: bobcat_rw_t,
+        data: bobcat_rw_t,
+        report: *mut bobcat_result_t,
+    ) -> bobcat_status_t;
+
+    // 28-33. Binary images and HF parity graphs
+    pub fn bobcat_osd_workspace_bytes(
+        p: *const bobcat_osd_params_t,
+        bytes: *mut usize,
+    ) -> bobcat_status_t;
+    pub fn bobcat_osd_encode(
+        ctx: *const bobcat_context_t,
+        p: *const bobcat_osd_params_t,
+        data: bobcat_ro_t,
+        workspace: bobcat_rw_t,
+        codeword: bobcat_rw_t,
+    ) -> bobcat_status_t;
+    pub fn bobcat_osd_decode(
+        ctx: *const bobcat_context_t,
+        p: *const bobcat_osd_params_t,
+        rx: *const bobcat_rx_t,
+        workspace: bobcat_rw_t,
+        data: bobcat_rw_t,
+        report: *mut bobcat_result_t,
+    ) -> bobcat_status_t;
+    pub fn bobcat_ldpc_hf_workspace_bytes(
+        p: *const bobcat_ldpc_hf_params_t,
+        bytes: *mut usize,
+    ) -> bobcat_status_t;
+    pub fn bobcat_ldpc_hf_encode(
+        ctx: *const bobcat_context_t,
+        p: *const bobcat_ldpc_hf_params_t,
+        data: bobcat_ro_t,
+        workspace: bobcat_rw_t,
+        codeword: bobcat_rw_t,
+    ) -> bobcat_status_t;
+    pub fn bobcat_ldpc_hf_decode(
+        ctx: *const bobcat_context_t,
+        p: *const bobcat_ldpc_hf_params_t,
+        rx: *const bobcat_rx_t,
+        workspace: bobcat_rw_t,
+        data: bobcat_rw_t,
+        report: *mut bobcat_result_t,
+    ) -> bobcat_status_t;
+
+    // 34-43. Open HF control and incremental redundancy
+    pub fn bobcat_vara_hf_workspace_bytes(
+        p: *const bobcat_vara_hf_params_t,
+        bytes: *mut usize,
+    ) -> bobcat_status_t;
+    pub fn bobcat_vara_hf_state_bytes(
+        p: *const bobcat_vara_hf_params_t,
+        bytes: *mut usize,
+    ) -> bobcat_status_t;
+    pub fn bobcat_vara_hf_init(
+        ctx: *const bobcat_context_t,
+        p: *const bobcat_vara_hf_params_t,
+        state_storage: bobcat_rw_t,
+        out: *mut *mut bobcat_vara_state_t,
+    ) -> bobcat_status_t;
+    pub fn bobcat_vara_hf_qrn(
+        ctx: *const bobcat_context_t,
+        p: *const bobcat_qrn_params_t,
+        residuals_q12: bobcat_ro_t,
+        matched_q12: bobcat_ro_t,
+        variance_q24: bobcat_rw_t,
+        llrs_q8: bobcat_rw_t,
+    ) -> bobcat_status_t;
+    pub fn bobcat_vara_hf_control_encode(
+        ctx: *const bobcat_context_t,
+        p: *const bobcat_vara_hf_params_t,
+        round: *const bobcat_round_t,
+        workspace: bobcat_rw_t,
+        coded: bobcat_rw_t,
+    ) -> bobcat_status_t;
+    pub fn bobcat_vara_hf_control_decode(
+        ctx: *const bobcat_context_t,
+        p: *const bobcat_vara_hf_params_t,
+        rx: *const bobcat_rx_t,
+        workspace: bobcat_rw_t,
+        round: *mut bobcat_round_t,
+        report: *mut bobcat_result_t,
+    ) -> bobcat_status_t;
+    pub fn bobcat_vara_hf_encode(
+        ctx: *const bobcat_context_t,
+        p: *const bobcat_vara_hf_params_t,
+        round: *const bobcat_round_t,
+        data: bobcat_ro_t,
+        workspace: bobcat_rw_t,
+        transmitted: bobcat_rw_t,
+    ) -> bobcat_status_t;
+    pub fn bobcat_vara_hf_combine(
+        ctx: *const bobcat_context_t,
+        state: *mut bobcat_vara_state_t,
+        round: *const bobcat_round_t,
+        rx: *const bobcat_rx_t,
+        workspace: bobcat_rw_t,
+    ) -> bobcat_status_t;
+    pub fn bobcat_vara_hf_decode(
+        ctx: *const bobcat_context_t,
+        state: *const bobcat_vara_state_t,
+        workspace: bobcat_rw_t,
+        data: bobcat_rw_t,
+        report: *mut bobcat_result_t,
+    ) -> bobcat_status_t;
+    pub fn bobcat_vara_hf_ack(
+        ctx: *const bobcat_context_t,
+        state: *const bobcat_vara_state_t,
+        trusted_payload: bobcat_ro_t,
+        workspace: bobcat_rw_t,
+        coded: bobcat_rw_t,
+    ) -> bobcat_status_t;
+
+    // 44-50. Receiver adapters
+    pub fn bobcat_adsb_workspace_bytes(
+        p: *const bobcat_adsb_params_t,
+        bytes: *mut usize,
+    ) -> bobcat_status_t;
+    pub fn bobcat_adsb_decode(
+        ctx: *const bobcat_context_t,
+        p: *const bobcat_adsb_params_t,
+        rx: *const bobcat_rx_t,
+        sums_q12: bobcat_ro_t,
+        workspace: bobcat_rw_t,
+        frame: bobcat_rw_t,
+        report: *mut bobcat_result_t,
+    ) -> bobcat_status_t;
+    pub fn bobcat_ble_workspace_bytes(
+        p: *const bobcat_ble_params_t,
+        bytes: *mut usize,
+    ) -> bobcat_status_t;
+    pub fn bobcat_ble_encode(
+        ctx: *const bobcat_context_t,
+        p: *const bobcat_ble_params_t,
+        pdu: bobcat_ro_t,
+        workspace: bobcat_rw_t,
+        chips: bobcat_rw_t,
+    ) -> bobcat_status_t;
+    pub fn bobcat_ble_decode(
+        ctx: *const bobcat_context_t,
+        p: *const bobcat_ble_params_t,
+        rx: *const bobcat_rx_t,
+        workspace: bobcat_rw_t,
+        pdu: bobcat_rw_t,
+        report: *mut bobcat_result_t,
+    ) -> bobcat_status_t;
+    pub fn bobcat_rfid_workspace_bytes(
+        p: *const bobcat_rfid_params_t,
+        bytes: *mut usize,
+    ) -> bobcat_status_t;
+    pub fn bobcat_rfid_decode(
+        ctx: *const bobcat_context_t,
+        p: *const bobcat_rfid_params_t,
+        rx: *const bobcat_rx_t,
+        workspace: bobcat_rw_t,
+        data: bobcat_rw_t,
+        report: *mut bobcat_result_t,
+    ) -> bobcat_status_t;
+}
