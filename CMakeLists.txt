@@ -62,6 +62,9 @@ endforeach()
 if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/rs1b/sources.cmake")
     include("${CMAKE_CURRENT_SOURCE_DIR}/src/rs1b/sources.cmake")
 endif()
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/golay/sources.cmake")
+    include("${CMAKE_CURRENT_SOURCE_DIR}/src/golay/sources.cmake")
+endif()
 
 add_library(bobcat_core_obj OBJECT ${BOBCAT_CORE_SOURCES})
 target_include_directories(bobcat_core_obj PUBLIC
@@ -111,6 +114,9 @@ endif()
 
 if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/rs1b/simd.cmake")
     include("${CMAKE_CURRENT_SOURCE_DIR}/src/rs1b/simd.cmake")
+endif()
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/golay/simd.cmake")
+    include("${CMAKE_CURRENT_SOURCE_DIR}/src/golay/simd.cmake")
 endif()
 
 if(BOBCAT_DISPATCH_DEFS)

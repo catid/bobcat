@@ -66,3 +66,7 @@ endforeach()
 if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/rs1b/tests.cmake")
     include("${CMAKE_CURRENT_SOURCE_DIR}/src/rs1b/tests.cmake")
 endif()
+
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/golay/tests.cmake")
+    include("${CMAKE_CURRENT_SOURCE_DIR}/src/golay/tests.cmake")
+endif()

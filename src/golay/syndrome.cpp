@@ -1,0 +1,1396 @@
+/*
+ * Bobcat (BOBCAT_1.0) — Short Block Encoders, Hard BDD, Reduced Syndrome Trellises & Enumerators
+ * Copyright (c) 2026 Christopher A. Taylor.  All rights reserved.
+ * SPDX-License-Identifier: BSD-3-Clause
+ */
+
+#include "golay/internal.hpp"
+#include "core/bitspan.hpp"
+#include "verify/internal.hpp"
+
+namespace bobcat::golay {
+
+namespace {
+
+#include "generated/short_codes.inc"
+
+struct TrellisDescriptor {
+    uint32_t n_steps;
+    uint32_t peak_step;
+    const uint8_t *order;
+    const uint16_t *cut_sizes;
+    const uint8_t *step_ops;
+    const uint16_t *step_cur_sz;
+    const uint16_t *step_nxt_sz;
+    const uint16_t *step_delta;
+    const uint16_t *bridge_src0;
+    const uint16_t *bridge_src1;
+};
+
+static const TrellisDescriptor kTrellisPocsag32 = {
+    32u, 15u, kTrellisPocsag32Order, kTrellisPocsag32CutSizes,
+    kTrellisPocsag32StepOps, kTrellisPocsag32StepCurSz, kTrellisPocsag32StepNxtSz,
+    kTrellisPocsag32StepDelta, kTrellisPocsag32BridgeSrc0, kTrellisPocsag32BridgeSrc1
+};
+
+static const TrellisDescriptor kTrellisPocsag31 = {
+    31u, 10u, kTrellisPocsag31Order, kTrellisPocsag31CutSizes,
+    kTrellisPocsag31StepOps, kTrellisPocsag31StepCurSz, kTrellisPocsag31StepNxtSz,
+    kTrellisPocsag31StepDelta, kTrellisPocsag31BridgeSrc0, kTrellisPocsag31BridgeSrc1
+};
+
+static const TrellisDescriptor kTrellisBt15 = {
+    15u, 6u, kTrellisBt15Order, kTrellisBt15CutSizes,
+    kTrellisBt15StepOps, kTrellisBt15StepCurSz, kTrellisBt15StepNxtSz,
+    kTrellisBt15StepDelta, kTrellisBt15BridgeSrc0, kTrellisBt15BridgeSrc1
+};
+
+static const TrellisDescriptor kTrellisTc63 = {
+    63u, 7u, kTrellisTc63Order, kTrellisTc63CutSizes,
+    kTrellisTc63StepOps, kTrellisTc63StepCurSz, kTrellisTc63StepNxtSz,
+    kTrellisTc63StepDelta, kTrellisTc63BridgeSrc0, kTrellisTc63BridgeSrc1
+};
+
+static inline uint32_t read_be32(const uint8_t *p) noexcept {
+    return (static_cast<uint32_t>(p[0]) << 24u) |
+           (static_cast<uint32_t>(p[1]) << 16u) |
+           (static_cast<uint32_t>(p[2]) << 8u) |
+           static_cast<uint32_t>(p[3]);
+}
+
+static inline void write_be32(uint8_t *p, uint32_t v) noexcept {
+    p[0] = static_cast<uint8_t>((v >> 24u) & 0xFFu);
+    p[1] = static_cast<uint8_t>((v >> 16u) & 0xFFu);
+    p[2] = static_cast<uint8_t>((v >> 8u) & 0xFFu);
+    p[3] = static_cast<uint8_t>(v & 0xFFu);
+}
+
+static inline uint64_t read_be64(const uint8_t *p) noexcept {
+    return (static_cast<uint64_t>(read_be32(p)) << 32u) |
+           static_cast<uint64_t>(read_be32(p + 4u));
+}
+
+static inline void write_be64(uint8_t *p, uint64_t v) noexcept {
+    write_be32(p, static_cast<uint32_t>(v >> 32u));
+    write_be32(p + 4u, static_cast<uint32_t>(v & 0xFFFFFFFFULL));
+}
+
+static inline uint32_t pocsag_encode32_u21(uint32_t m21) noexcept {
+    return kPocsagEncB0[(m21 >> 13u) & 0xFFu] ^
+           kPocsagEncB1[(m21 >> 5u) & 0xFFu] ^
+           kPocsagEncB2[m21 & 0x1Fu];
+}
+
+static inline uint16_t pocsag31_syndrome_msb32(uint32_t w31_msb32) noexcept {
+    return static_cast<uint16_t>(
+        kPocsag31SynBytes[0u * 256u + ((w31_msb32 >> 24u) & 0xFFu)] ^
+        kPocsag31SynBytes[1u * 256u + ((w31_msb32 >> 16u) & 0xFFu)] ^
+        kPocsag31SynBytes[2u * 256u + ((w31_msb32 >> 8u) & 0xFFu)] ^
+        kPocsag31SynBytes[3u * 256u + (w31_msb32 & 0xFFu)]);
+}
+
+static inline uint16_t pocsag32_syndrome_u32(uint32_t w32) noexcept {
+    return static_cast<uint16_t>(
+        kPocsag32SynBytes[0u * 256u + ((w32 >> 24u) & 0xFFu)] ^
+        kPocsag32SynBytes[1u * 256u + ((w32 >> 16u) & 0xFFu)] ^
+        kPocsag32SynBytes[2u * 256u + ((w32 >> 8u) & 0xFFu)] ^
+        kPocsag32SynBytes[3u * 256u + (w32 & 0xFFu)]);
+}
+
+static inline uint32_t rem_bt15_u15(uint32_t v15) noexcept {
+    for (int b = 14; b >= 5; --b) {
+        if (((v15 >> static_cast<uint32_t>(b)) & 1u) != 0u) {
+            v15 ^= (0x35u << static_cast<uint32_t>(b - 5));
+        }
+    }
+    return v15 & 0x1Fu;
+}
+
+static inline uint64_t rem_p25_u63(uint64_t v63) noexcept {
+    static constexpr uint64_t kGenP25 = 0xCD930BDD3B2BULL;
+    for (int b = 62; b >= 47; --b) {
+        if (((v63 >> static_cast<uint32_t>(b)) & 1ULL) != 0ULL) {
+            v63 ^= (kGenP25 << static_cast<uint32_t>(b - 47));
+        }
+    }
+    return v63 & ((1ULL << 47u) - 1ULL);
+}
+
+static inline void bt_hec_encode_bytes(uint32_t m10, uint32_t uap8, uint8_t *out_cw7) noexcept {
+    const uint32_t hec8 = static_cast<uint32_t>(kBtHecHdr0[m10 & 0x3FFu] ^ kBtHecUap0[uap8 & 0xFFu]);
+    const uint32_t h18 = ((m10 & 0x3FFu) << 8u) | hec8;
+    __builtin_memset(out_cw7, 0, 7u);
+    for (uint32_t j = 0u; j < 18u; ++j) {
+        if (((h18 >> (17u - j)) & 1u) != 0u) {
+            for (uint32_t r = 0u; r < 3u; ++r) {
+                const uint32_t w = j * 3u + r;
+                out_cw7[w >> 3u] = static_cast<uint8_t>(out_cw7[w >> 3u] | (1u << (7u - (w & 7u))));
+            }
+        }
+    }
+}
+
+static inline uint8_t tc63_syndrome_u64msb(uint64_t u64_msb) noexcept {
+    uint8_t syn = 0u;
+    for (uint32_t b = 0u; b < 8u; ++b) {
+        const uint32_t byte_v = static_cast<uint32_t>((u64_msb >> (56u - 8u * b)) & 0xFFULL);
+        syn ^= kTc63SynBytes[b * 256u + byte_v];
+    }
+    return syn;
+}
+
+static inline int64_t disagree_packed_msb_q8(
+    const int16_t *llr_q8, const uint8_t *wire_msb, uint32_t bits) noexcept {
+    int64_t dis = 0;
+    for (uint32_t i = 0u; i < bits; ++i) {
+        const int32_t ell = static_cast<int32_t>(llr_q8[i]);
+        const uint32_t b = bit_get_msb(wire_msb, i);
+        if (b == 0u && ell < 0) {
+            dis += static_cast<int64_t>(-ell);
+        } else if (b == 1u && ell > 0) {
+            dis += static_cast<int64_t>(ell);
+        }
+    }
+    return dis;
+}
+
+static inline uint32_t count_hard_changes_msb(
+    const int16_t *llr_q8, const uint8_t *wire_msb, uint32_t bits) noexcept {
+    uint32_t chg = 0u;
+    for (uint32_t i = 0u; i < bits; ++i) {
+        const uint32_t hard_b = (llr_q8[i] < 0) ? 1u : 0u;
+        if (bit_get_msb(wire_msb, i) != hard_b) {
+            ++chg;
+        }
+    }
+    return chg;
+}
+
+static inline void pack_bits_array_msb(
+    const uint8_t *bit_arr, uint32_t bits, uint8_t *out_msb, uint32_t out_bytes) noexcept {
+    __builtin_memset(out_msb, 0, out_bytes);
+    for (uint32_t i = 0u; i < bits; ++i) {
+        if (bit_arr[i] != 0u) {
+            out_msb[i >> 3u] = static_cast<uint8_t>(out_msb[i >> 3u] | (1u << (7u - (i & 7u))));
+        }
+    }
+}
+
+static inline int64_t inline_logadd_hi_q16(
+    int64_t a, int64_t b, const uint32_t *ceil_tbl) noexcept {
+    if (a == BOBCAT_LOG_ZERO) {
+        return b;
+    }
+    if (b == BOBCAT_LOG_ZERO) {
+        return a;
+    }
+    const int64_t hi = (a >= b) ? a : b;
+    const int64_t lo = (a >= b) ? b : a;
+    const uint64_t gap = static_cast<uint64_t>(hi - lo);
+    const uint64_t j_floor = gap >> 8u;
+    const int64_t corr = (j_floor <= 8192u)
+        ? static_cast<int64_t>(ceil_tbl[j_floor])
+        : int64_t{1};
+    return hi + corr;
+}
+
+struct TrieNode {
+    int32_t child[2];
+};
+
+struct TrieDfsFrame {
+    uint16_t t;
+    uint16_t idx;
+    int32_t node;
+    int64_t rel_q16;
+};
+
+static inline int32_t fast_logadd_hi_s32(
+    int32_t a, int32_t b, const uint32_t *ceil_tbl) noexcept {
+    const int32_t hi = (a >= b) ? a : b;
+    const int32_t lo = (a >= b) ? b : a;
+    const uint32_t j = static_cast<uint32_t>(hi - lo) >> 8u;
+    return hi + static_cast<int32_t>(j <= 8192u ? ceil_tbl[j] : 1u);
+}
+
+static bobcat_status_t trellis_omitted_analytic_only(
+    const TrellisDescriptor &tr,
+    const uint32_t *cut_offsets,
+    uint32_t total_slots,
+    const int16_t *llr_trellis_q8,
+    const uint8_t (*cand_bits_wire)[64],
+    uint32_t cand_count,
+    ArenaCursor &arena,
+    int64_t *out_omitted_rel_q16) noexcept {
+    static constexpr int32_t kLogZero32 = INT32_MIN;
+    int32_t *bwd_lse = arena.alloc_array<int32_t>(total_slots);
+    int16_t *bridge_out = arena.alloc_array<int16_t>(4096u);
+    const uint32_t n = tr.n_steps;
+    const size_t max_nodes = static_cast<size_t>(cand_count) * static_cast<size_t>(n) + 2u;
+    TrieNode *trie = arena.alloc_array<TrieNode>(max_nodes);
+    TrieDfsFrame *dfs_stack = arena.alloc_array<TrieDfsFrame>(max_nodes);
+    if (bwd_lse == nullptr || bridge_out == nullptr || trie == nullptr || dfs_stack == nullptr) {
+        return BOBCAT_ERR_WORKSPACE_TOO_SMALL;
+    }
+
+    const uint32_t *ceil_tbl = bobcat::verify::logadd_ceil_table();
+    bwd_lse[cut_offsets[n]] = 0;
+
+    for (uint32_t rev = 0u; rev < n; ++rev) {
+        const uint32_t t = n - 1u - rev;
+        const int32_t ell = static_cast<int32_t>(llr_trellis_q8[tr.order[t]]);
+        const int32_t e0_hi = -((ell < 0) ? -ell : 0) * 256;
+        const int32_t e1_hi = -((ell > 0) ? ell : 0) * 256;
+
+        int32_t *cur_l = bwd_lse + cut_offsets[t];
+        const int32_t *nxt_l = bwd_lse + cut_offsets[t + 1u];
+        const uint8_t op = tr.step_ops[t];
+        const uint32_t cur_sz = tr.step_cur_sz[t];
+        const uint32_t nxt_sz = tr.step_nxt_sz[t];
+
+        if (op == 0u) {
+            for (uint32_t s = 0u; s < cur_sz; ++s) {
+                cur_l[s] = fast_logadd_hi_s32(e0_hi + nxt_l[s], e1_hi + nxt_l[s + cur_sz], ceil_tbl);
+            }
+        } else if (op == 1u) {
+            const uint32_t delta = tr.step_delta[t];
+            for (uint32_t s = 0u; s < cur_sz; ++s) {
+                cur_l[s] = fast_logadd_hi_s32(e0_hi + nxt_l[s], e1_hi + nxt_l[s ^ delta], ceil_tbl);
+            }
+        } else if (op == 2u) {
+            for (uint32_t dst = 0u; dst < nxt_sz; ++dst) {
+                const int32_t nl = nxt_l[dst];
+                cur_l[dst] = e0_hi + nl;
+                cur_l[dst + nxt_sz] = e1_hi + nl;
+            }
+        } else {
+            for (uint32_t i = 0u; i < cur_sz * 2u; ++i) {
+                bridge_out[i] = -1;
+            }
+            if (cur_sz == nxt_sz * 2u) {
+                for (uint32_t dst = 0u; dst < nxt_sz; ++dst) {
+                    const uint32_t s0 = tr.bridge_src0[dst];
+                    const uint32_t s1 = tr.bridge_src1[dst];
+                    bridge_out[s0 * 2u + 0u] = static_cast<int16_t>(dst);
+                    bridge_out[s1 * 2u + 1u] = static_cast<int16_t>(dst);
+                    const int32_t nl = nxt_l[dst];
+                    cur_l[s0] = e0_hi + nl;
+                    cur_l[s1] = e1_hi + nl;
+                }
+            } else {
+                for (uint32_t s = 0u; s < cur_sz; ++s) {
+                    cur_l[s] = kLogZero32;
+                }
+                for (uint32_t dst = 0u; dst < nxt_sz; ++dst) {
+                    const uint32_t s0 = tr.bridge_src0[dst];
+                    const uint32_t s1 = tr.bridge_src1[dst];
+                    bridge_out[s0 * 2u + 0u] = static_cast<int16_t>(dst);
+                    bridge_out[s1 * 2u + 1u] = static_cast<int16_t>(dst);
+                    const int32_t v0 = e0_hi + nxt_l[dst];
+                    const int32_t v1 = e1_hi + nxt_l[dst];
+                    cur_l[s0] = (cur_l[s0] == kLogZero32) ? v0 : fast_logadd_hi_s32(cur_l[s0], v0, ceil_tbl);
+                    cur_l[s1] = (cur_l[s1] == kLogZero32) ? v1 : fast_logadd_hi_s32(cur_l[s1], v1, ceil_tbl);
+                }
+            }
+        }
+    }
+
+    auto step_forward = [&](uint32_t t, uint32_t idx, uint8_t bit) noexcept -> int32_t {
+        const uint8_t op = tr.step_ops[t];
+        if (op == 0u) {
+            return static_cast<int32_t>(bit == 0u ? idx : (idx + tr.step_cur_sz[t]));
+        }
+        if (op == 1u) {
+            return static_cast<int32_t>(bit == 0u ? idx : (idx ^ tr.step_delta[t]));
+        }
+        if (op == 2u) {
+            const uint32_t nsz = tr.step_nxt_sz[t];
+            if (idx < nsz) {
+                return (bit == 0u) ? static_cast<int32_t>(idx) : -1;
+            }
+            return (bit == 1u) ? static_cast<int32_t>(idx - nsz) : -1;
+        }
+        return static_cast<int32_t>(bridge_out[idx * 2u + bit]);
+    };
+
+    trie[0].child[0] = -1;
+    trie[0].child[1] = -1;
+    int32_t node_cnt = 1;
+
+    for (uint32_t c = 0u; c < cand_count; ++c) {
+        int32_t cur = 0;
+        for (uint32_t t = 0u; t < n; ++t) {
+            const uint8_t b = cand_bits_wire[c][tr.order[t]];
+            int32_t nxt_node = trie[cur].child[b];
+            if (nxt_node < 0) {
+                nxt_node = node_cnt++;
+                trie[nxt_node].child[0] = -1;
+                trie[nxt_node].child[1] = -1;
+                trie[cur].child[b] = nxt_node;
+            }
+            cur = nxt_node;
+        }
+    }
+
+    int64_t omitted_rel = BOBCAT_LOG_ZERO;
+    size_t sp = 0u;
+    dfs_stack[sp++] = { 0u, 0u, 0, 0 };
+
+    while (sp > 0u) {
+        const TrieDfsFrame fr = dfs_stack[--sp];
+        const uint32_t t = fr.t;
+        const int32_t ell = static_cast<int32_t>(llr_trellis_q8[tr.order[t]]);
+        const int32_t c0 = (ell < 0) ? -ell : 0;
+        const int32_t c1 = (ell > 0) ? ell : 0;
+
+        for (uint8_t b = 0u; b < 2u; ++b) {
+            const int32_t nxt_idx = step_forward(t, fr.idx, b);
+            if (nxt_idx < 0) {
+                continue;
+            }
+            const int64_t edge_q16 = -static_cast<int64_t>(b == 0u ? c0 : c1) * int64_t{256};
+            const int64_t br_rel = fr.rel_q16 + edge_q16;
+            const int32_t ch = trie[fr.node].child[b];
+            if (ch < 0) {
+                const int64_t sub_hi = br_rel + static_cast<int64_t>(bwd_lse[cut_offsets[t + 1u] + static_cast<uint32_t>(nxt_idx)]);
+                omitted_rel = inline_logadd_hi_q16(omitted_rel, sub_hi, ceil_tbl);
+            } else if (t + 1u < n) {
+                dfs_stack[sp++] = {
+                    static_cast<uint16_t>(t + 1u),
+                    static_cast<uint16_t>(nxt_idx),
+                    ch,
+                    br_rel
+                };
+            }
+        }
+    }
+    *out_omitted_rel_q16 = omitted_rel;
+    return BOBCAT_OK;
+}
+
+static bobcat_status_t run_trellis_ml_profile(
+    const GolayKernelTable &gk,
+    uint32_t profile,
+    const TrellisDescriptor &tr,
+    const bobcat_verify_policy_t &policy,
+    const ProfileGeometry &geom,
+    const int16_t *llr_q8,
+    int64_t common_lo_q16,
+    int64_t common_hi_q16,
+    uint32_t cand_checked_mask,
+    uint32_t cand_failed_mask,
+    ArenaCursor &arena,
+    bobcat_candidate_t *out_cands,
+    SoftProposalOutput *out_prop) noexcept {
+    const size_t saved = arena.mark();
+    uint32_t cut_offsets[65];
+    uint32_t off = 0u;
+    for (uint32_t k = 0u; k <= tr.n_steps; ++k) {
+        cut_offsets[k] = off;
+        const uint32_t sz = tr.cut_sizes[k];
+        const uint32_t padded = (sz + 15u) & ~15u;
+        off += padded;
+    }
+
+    int32_t *fwd_layers = arena.alloc_array<int32_t>(off);
+    uint8_t *survivors = arena.alloc_array<uint8_t>(off);
+    int16_t *llr_tr = arena.alloc_array<int16_t>(64u);
+    if (fwd_layers == nullptr || survivors == nullptr || llr_tr == nullptr) {
+        return BOBCAT_ERR_WORKSPACE_TOO_SMALL;
+    }
+
+    for (uint32_t i = 0u; i < tr.n_steps; ++i) {
+        int16_t v = llr_q8[i];
+        if (profile == BOBCAT_SHORT_TC63 && i >= 56u && i < 63u) {
+            v = static_cast<int16_t>(-static_cast<int32_t>(v));
+        }
+        llr_tr[i] = v;
+    }
+
+    uint8_t cand_bits[2][64]{};
+    int32_t best_dis32 = 0;
+    int64_t sec_dis_tr = 0;
+    gk.syndrome_acs(
+        tr.n_steps, tr.order, tr.step_ops, tr.step_cur_sz, tr.step_nxt_sz,
+        tr.step_delta, tr.bridge_src0, tr.bridge_src1, cut_offsets,
+        llr_tr, fwd_layers, survivors, cand_bits[0], &best_dis32,
+        cand_bits[1], &sec_dis_tr);
+
+    const bool analytic = (policy.tail_mode == BOBCAT_TAIL_ANALYTIC);
+    int64_t omitted_rel = BOBCAT_LOG_ZERO;
+    bobcat_status_t st = BOBCAT_OK;
+
+    if (analytic) {
+        st = trellis_omitted_analytic_only(
+            tr, cut_offsets, off, llr_tr, cand_bits, 2u, arena, &omitted_rel);
+        if (st != BOBCAT_OK) {
+            (void)arena.rewind(saved);
+            return st;
+        }
+    }
+
+    uint8_t wire_msb[2][8]{};
+    uint8_t data_msb[2][8]{};
+    for (uint32_t c = 0u; c < 2u; ++c) {
+        uint8_t full_bits[64]{};
+        for (uint32_t i = 0u; i < tr.n_steps; ++i) {
+            uint8_t b = cand_bits[c][i];
+            if (profile == BOBCAT_SHORT_TC63 && i >= 56u && i < 63u) {
+                b = static_cast<uint8_t>(1u ^ b);
+            }
+            full_bits[i] = b;
+        }
+        if (profile == BOBCAT_SHORT_TC63) {
+            full_bits[63] = 0u;
+        }
+        pack_bits_array_msb(full_bits, geom.obs_bits, wire_msb[c], geom.obs_bytes);
+        pack_bits_array_msb(full_bits, geom.data_bits, data_msb[c], geom.data_bytes);
+
+        bobcat_golay_short_params_t p_chk{};
+        p_chk.profile = profile;
+        uint8_t re_wire[8]{};
+        if (short_encode_profile(p_chk, data_msb[c], re_wire) != BOBCAT_OK ||
+            __builtin_memcmp(re_wire, wire_msb[c], geom.obs_bytes) != 0) {
+            (void)arena.rewind(saved);
+            return BOBCAT_ERR_INTERNAL;
+        }
+    }
+
+    const int64_t dis0 = disagree_packed_msb_q8(llr_q8, wire_msb[0], geom.obs_bits);
+    const int64_t dis1 = disagree_packed_msb_q8(llr_q8, wire_msb[1], geom.obs_bits);
+    if (__builtin_memcmp(wire_msb[0], wire_msb[1], geom.obs_bytes) == 0 || dis0 > dis1) {
+        (void)arena.rewind(saved);
+        return BOBCAT_ERR_INTERNAL;
+    }
+
+    if (dis0 == dis1 && __builtin_memcmp(wire_msb[1], wire_msb[0], geom.obs_bytes) < 0) {
+        uint8_t tmp[8];
+        __builtin_memcpy(tmp, wire_msb[0], 8u);
+        __builtin_memcpy(wire_msb[0], wire_msb[1], 8u);
+        __builtin_memcpy(wire_msb[1], tmp, 8u);
+        __builtin_memcpy(tmp, data_msb[0], 8u);
+        __builtin_memcpy(data_msb[0], data_msb[1], 8u);
+        __builtin_memcpy(data_msb[1], tmp, 8u);
+    }
+
+    const int64_t base_lo = (policy.model == BOBCAT_MODEL_SIGN ? common_lo_q16 : int64_t{0}) - geom.prior_lo_q16;
+    const int64_t base_hi = (policy.model == BOBCAT_MODEL_SIGN ? common_hi_q16 : int64_t{0}) - geom.prior_hi_q16;
+
+    out_cands[0] = { base_lo - dis0 * int64_t{256}, base_hi - dis0 * int64_t{256}, 0u, cand_checked_mask, cand_failed_mask, 0u };
+    out_cands[1] = { base_lo - dis1 * int64_t{256}, base_hi - dis1 * int64_t{256}, 1u, cand_checked_mask, cand_failed_mask, 0u };
+
+    int64_t omitted_hi = BOBCAT_LOG_ZERO;
+    if (analytic && omitted_rel != BOBCAT_LOG_ZERO) {
+        int64_t fill_dis_q16 = 0;
+        if (profile == BOBCAT_SHORT_TC63 && llr_q8[63] < 0) {
+            fill_dis_q16 = -static_cast<int64_t>(-static_cast<int32_t>(llr_q8[63])) * int64_t{256};
+        }
+        omitted_hi = (common_hi_q16 - geom.prior_hi_q16) + fill_dis_q16 + omitted_rel;
+    }
+
+    out_prop->cand_count = 2u;
+    out_prop->trials = 1u;
+    out_prop->iterations = 1u;
+    out_prop->corrected_bits = count_hard_changes_msb(llr_q8, wire_msb[0], geom.obs_bits);
+    out_prop->best_disagree_q8 = dis0;
+    out_prop->second_disagree_q8 = dis1;
+    out_prop->omitted_hi_q16 = omitted_hi;
+    __builtin_memcpy(out_prop->best_data_msb, data_msb[0], geom.data_bytes);
+    __builtin_memcpy(out_prop->best_wire_msb, wire_msb[0], geom.obs_bytes);
+
+    (void)arena.rewind(saved);
+    return BOBCAT_OK;
+}
+
+static bobcat_status_t run_pocsag_chase(
+    const GolayKernelTable &gk,
+    uint32_t profile,
+    const bobcat_verify_policy_t &policy,
+    const ProfileGeometry &geom,
+    const int16_t *llr_q8,
+    int64_t common_lo_q16,
+    int64_t common_hi_q16,
+    uint32_t cand_checked_mask,
+    uint32_t cand_failed_mask,
+    ArenaCursor &arena,
+    bobcat_candidate_t *out_cands,
+    SoftProposalOutput *out_prop) noexcept {
+    const size_t saved = arena.mark();
+    const uint32_t n_bits = geom.obs_bits;
+
+    uint32_t weak_idx[6] = { 0, 1, 2, 3, 4, 5 };
+    bool picked[32]{};
+    for (uint32_t k = 0u; k < 6u; ++k) {
+        int32_t best_mag = 0x7FFFFFFF;
+        uint32_t best_i = 0u;
+        for (uint32_t i = 0u; i < n_bits; ++i) {
+            if (picked[i]) {
+                continue;
+            }
+            const int32_t v = static_cast<int32_t>(llr_q8[i]);
+            const int32_t mag = (v < 0) ? -v : v;
+            if (mag < best_mag) {
+                best_mag = mag;
+                best_i = i;
+            }
+        }
+        picked[best_i] = true;
+        weak_idx[k] = best_i;
+    }
+
+    uint32_t r_base_msb32 = 0u;
+    for (uint32_t i = 0u; i < n_bits; ++i) {
+        if (llr_q8[i] < 0) {
+            r_base_msb32 |= (1u << (31u - i));
+        }
+    }
+
+    uint32_t uniq_cw32[64];
+    uint32_t uniq_cnt = 0u;
+
+    for (uint32_t s = 0u; s < 64u; ++s) {
+        const uint32_t gray = s ^ (s >> 1u);
+        uint32_t r_try = r_base_msb32;
+        for (uint32_t k = 0u; k < 6u; ++k) {
+            if (((gray >> k) & 1u) != 0u) {
+                r_try ^= (1u << (31u - weak_idx[k]));
+            }
+        }
+
+        uint32_t dec_msb32 = 0u;
+        bool ok = false;
+        if (profile == BOBCAT_SHORT_POCSAG31) {
+            const uint16_t syn = pocsag31_syndrome_msb32(r_try & ~1u);
+            const uint32_t ldr = kPocsag31Leader[syn & 0x3FFu];
+            if (ldr != 0xFFFFFFFFu) {
+                const uint32_t c31 = (r_try >> 1u) ^ ldr;
+                const uint32_t m21 = (c31 >> 10u) & 0x1FFFFFu;
+                const uint32_t re31 = pocsag_encode32_u21(m21) >> 1u;
+                if (re31 == c31) {
+                    dec_msb32 = c31 << 1u;
+                    ok = true;
+                }
+            }
+        } else {
+            const uint16_t syn = pocsag32_syndrome_u32(r_try);
+            const uint32_t ldr = kPocsag32Leader[syn & 0x7FFu];
+            if (ldr != 0xFFFFFFFFu) {
+                const uint32_t c32 = r_try ^ ldr;
+                const uint32_t m21 = (c32 >> 11u) & 0x1FFFFFu;
+                if (pocsag_encode32_u21(m21) == c32) {
+                    dec_msb32 = c32;
+                    ok = true;
+                }
+            }
+        }
+
+        if (ok) {
+            bool dup = false;
+            for (uint32_t j = 0u; j < uniq_cnt; ++j) {
+                if (uniq_cw32[j] == dec_msb32) {
+                    dup = true;
+                    break;
+                }
+            }
+            if (!dup) {
+                uniq_cw32[uniq_cnt++] = dec_msb32;
+            }
+        }
+    }
+
+    if (uniq_cnt == 0u) {
+        (void)arena.rewind(saved);
+        return BOBCAT_ERR_UNCORRECTABLE;
+    }
+
+    int64_t uniq_dis[64];
+    for (uint32_t j = 0u; j < uniq_cnt; ++j) {
+        uint8_t wb[4];
+        write_be32(wb, uniq_cw32[j]);
+        uniq_dis[j] = disagree_packed_msb_q8(llr_q8, wb, n_bits);
+    }
+
+    for (uint32_t i = 1u; i < uniq_cnt; ++i) {
+        const uint32_t cw_k = uniq_cw32[i];
+        const int64_t dis_k = uniq_dis[i];
+        uint32_t j = i;
+        while (j > 0u && (dis_k < uniq_dis[j - 1u] ||
+                          (dis_k == uniq_dis[j - 1u] && cw_k < uniq_cw32[j - 1u]))) {
+            uniq_cw32[j] = uniq_cw32[j - 1u];
+            uniq_dis[j] = uniq_dis[j - 1u];
+            --j;
+        }
+        uniq_cw32[j] = cw_k;
+        uniq_dis[j] = dis_k;
+    }
+
+    const int64_t base_lo = (policy.model == BOBCAT_MODEL_SIGN ? common_lo_q16 : int64_t{0}) - geom.prior_lo_q16;
+    const int64_t base_hi = (policy.model == BOBCAT_MODEL_SIGN ? common_hi_q16 : int64_t{0}) - geom.prior_hi_q16;
+
+    for (uint32_t i = 0u; i < uniq_cnt; ++i) {
+        out_cands[i] = {
+            base_lo - uniq_dis[i] * int64_t{256},
+            base_hi - uniq_dis[i] * int64_t{256},
+            i,
+            cand_checked_mask,
+            cand_failed_mask,
+            0u
+        };
+    }
+
+    int64_t omitted_hi = BOBCAT_LOG_ZERO;
+    if (policy.tail_mode == BOBCAT_TAIL_ANALYTIC) {
+        const TrellisDescriptor &tr = (profile == BOBCAT_SHORT_POCSAG31) ? kTrellisPocsag31 : kTrellisPocsag32;
+        uint32_t cut_offsets[34];
+        uint32_t off = 0u;
+        for (uint32_t k = 0u; k <= tr.n_steps; ++k) {
+            cut_offsets[k] = off;
+            off += ((static_cast<uint32_t>(tr.cut_sizes[k]) + 15u) & ~15u);
+        }
+        uint8_t (*cand_bits)[64] = reinterpret_cast<uint8_t (*)[64]>(arena.alloc_array<uint8_t>(64u * 64u));
+        int32_t *fwd_layers = arena.alloc_array<int32_t>(off);
+        uint8_t *survivors = arena.alloc_array<uint8_t>(off);
+        if (cand_bits == nullptr || fwd_layers == nullptr || survivors == nullptr) {
+            (void)arena.rewind(saved);
+            return BOBCAT_ERR_WORKSPACE_TOO_SMALL;
+        }
+        (void)gk; (void)fwd_layers; (void)survivors;
+
+        for (uint32_t c = 0u; c < uniq_cnt; ++c) {
+            for (uint32_t b = 0u; b < n_bits; ++b) {
+                cand_bits[c][b] = static_cast<uint8_t>((uniq_cw32[c] >> (31u - b)) & 1u);
+            }
+        }
+        int64_t omitted_rel = BOBCAT_LOG_ZERO;
+        bobcat_status_t st = trellis_omitted_analytic_only(
+            tr, cut_offsets, off, llr_q8, cand_bits, uniq_cnt, arena, &omitted_rel);
+        if (st != BOBCAT_OK) {
+            (void)arena.rewind(saved);
+            return st;
+        }
+        if (omitted_rel != BOBCAT_LOG_ZERO) {
+            omitted_hi = (common_hi_q16 - geom.prior_hi_q16) + omitted_rel;
+        }
+    }
+
+    const uint32_t win_cw32 = uniq_cw32[0];
+    const uint32_t m21 = (win_cw32 >> 11u) & 0x1FFFFFu;
+    write_be32(out_prop->best_wire_msb, win_cw32);
+    out_prop->best_data_msb[0] = static_cast<uint8_t>((m21 >> 13u) & 0xFFu);
+    out_prop->best_data_msb[1] = static_cast<uint8_t>((m21 >> 5u) & 0xFFu);
+    out_prop->best_data_msb[2] = static_cast<uint8_t>((m21 & 0x1Fu) << 3u);
+
+    out_prop->cand_count = uniq_cnt;
+    out_prop->trials = 64u;
+    out_prop->iterations = 0u;
+    out_prop->corrected_bits = count_hard_changes_msb(llr_q8, out_prop->best_wire_msb, n_bits);
+    out_prop->best_disagree_q8 = uniq_dis[0];
+    out_prop->second_disagree_q8 = (uniq_cnt >= 2u) ? uniq_dis[1] : INT64_MAX;
+    out_prop->omitted_hi_q16 = omitted_hi;
+
+    (void)arena.rewind(saved);
+    return BOBCAT_OK;
+}
+
+static inline void heap64_push_or_fold(
+    const uint32_t *ceil_tbl,
+    uint64_t *heap,
+    uint32_t *inout_cnt,
+    uint64_t key,
+    bool fold_omitted,
+    int64_t *inout_omitted_rel_q16) noexcept {
+    uint32_t cnt = *inout_cnt;
+    if (cnt < 64u) {
+        uint32_t idx = cnt++;
+        while (idx > 0u) {
+            const uint32_t parent = (idx - 1u) >> 1u;
+            if (heap[parent] >= key) {
+                break;
+            }
+            heap[idx] = heap[parent];
+            idx = parent;
+        }
+        heap[idx] = key;
+        *inout_cnt = cnt;
+        return;
+    }
+
+    if (key >= heap[0]) {
+        if (fold_omitted) {
+            const int64_t dis = static_cast<int64_t>(key >> 16u);
+            *inout_omitted_rel_q16 = inline_logadd_hi_q16(*inout_omitted_rel_q16, -dis * int64_t{256}, ceil_tbl);
+        }
+        return;
+    }
+
+    if (fold_omitted) {
+        const int64_t evicted_dis = static_cast<int64_t>(heap[0] >> 16u);
+        *inout_omitted_rel_q16 = inline_logadd_hi_q16(*inout_omitted_rel_q16, -evicted_dis * int64_t{256}, ceil_tbl);
+    }
+
+    uint32_t idx = 0u;
+    for (;;) {
+        const uint32_t left = (idx << 1u) + 1u;
+        if (left >= 64u) {
+            break;
+        }
+        const uint32_t right = left + 1u;
+        const uint32_t child = (right < 64u && heap[right] > heap[left]) ? right : left;
+        if (key >= heap[child]) {
+            break;
+        }
+        heap[idx] = heap[child];
+        idx = child;
+    }
+    heap[idx] = key;
+}
+
+static inline void sort_u64_asc(uint64_t *arr, uint32_t cnt) noexcept {
+    for (uint32_t i = 1u; i < cnt; ++i) {
+        const uint64_t v = arr[i];
+        uint32_t j = i;
+        while (j > 0u && v < arr[j - 1u]) {
+            arr[j] = arr[j - 1u];
+            --j;
+        }
+        arr[j] = v;
+    }
+}
+
+} // namespace
+
+bool get_profile_geometry(uint32_t profile, ProfileGeometry *out) noexcept {
+    if (out == nullptr) {
+        return false;
+    }
+    switch (profile) {
+        case BOBCAT_SHORT_M17:
+            *out = { 12u, 24u, 2u, 3u,
+                     BOBCAT_CHECK_SYNDROME | BOBCAT_CHECK_PARITY | BOBCAT_CHECK_REENCODE,
+                     int64_t{12} * 65536, int64_t{12} * 65536 };
+            return true;
+        case BOBCAT_SHORT_POCSAG31:
+            *out = { 21u, 31u, 3u, 4u,
+                     BOBCAT_CHECK_SYNDROME | BOBCAT_CHECK_SYNC | BOBCAT_CHECK_REENCODE,
+                     int64_t{21} * 65536, int64_t{21} * 65536 };
+            return true;
+        case BOBCAT_SHORT_POCSAG32:
+            *out = { 21u, 32u, 3u, 4u,
+                     BOBCAT_CHECK_SYNDROME | BOBCAT_CHECK_PARITY | BOBCAT_CHECK_SYNC | BOBCAT_CHECK_REENCODE,
+                     int64_t{21} * 65536, int64_t{21} * 65536 };
+            return true;
+        case BOBCAT_SHORT_BT15:
+            *out = { 10u, 15u, 2u, 2u,
+                     BOBCAT_CHECK_SYNDROME | BOBCAT_CHECK_REENCODE,
+                     int64_t{10} * 65536, int64_t{10} * 65536 };
+            return true;
+        case BOBCAT_SHORT_BT_HEC:
+            *out = { 10u, 54u, 2u, 7u,
+                     BOBCAT_CHECK_SYNDROME | BOBCAT_CHECK_CRC | BOBCAT_CHECK_REENCODE,
+                     int64_t{10} * 65536, int64_t{10} * 65536 };
+            return true;
+        case BOBCAT_SHORT_TC63:
+            *out = { 56u, 64u, 7u, 8u,
+                     BOBCAT_CHECK_SYNDROME | BOBCAT_CHECK_PARITY | BOBCAT_CHECK_REENCODE,
+                     int64_t{56} * 65536, int64_t{56} * 65536 };
+            return true;
+        case BOBCAT_SHORT_P25_NID:
+            *out = { 16u, 64u, 2u, 8u,
+                     BOBCAT_CHECK_SYNDROME | BOBCAT_CHECK_PARITY | BOBCAT_CHECK_SYNTAX | BOBCAT_CHECK_REENCODE,
+                     int64_t{970415}, int64_t{970414} };
+            return true;
+        case BOBCAT_SHORT_DMR_QR16:
+            *out = { 7u, 16u, 1u, 2u,
+                     BOBCAT_CHECK_SYNDROME | BOBCAT_CHECK_PARITY | BOBCAT_CHECK_REENCODE,
+                     int64_t{7} * 65536, int64_t{7} * 65536 };
+            return true;
+        default:
+            return false;
+    }
+}
+
+bobcat_status_t short_encode_profile(
+    const bobcat_golay_short_params_t &p,
+    const uint8_t *data_msb,
+    uint8_t *out_cw_msb) noexcept {
+    switch (p.profile) {
+        case BOBCAT_SHORT_M17:
+            m17_encode_bytes(data_msb, out_cw_msb);
+            return BOBCAT_OK;
+        case BOBCAT_SHORT_POCSAG31:
+        case BOBCAT_SHORT_POCSAG32: {
+            const uint32_t m21 =
+                (static_cast<uint32_t>(data_msb[0]) << 13u) |
+                (static_cast<uint32_t>(data_msb[1]) << 5u) |
+                (static_cast<uint32_t>(data_msb[2]) >> 3u);
+            uint32_t cw32 = pocsag_encode32_u21(m21);
+            if (p.profile == BOBCAT_SHORT_POCSAG31) {
+                cw32 &= ~1u;
+            }
+            write_be32(out_cw_msb, cw32);
+            return BOBCAT_OK;
+        }
+        case BOBCAT_SHORT_BT15: {
+            const uint32_t m10 =
+                (static_cast<uint32_t>(data_msb[0]) << 2u) |
+                (static_cast<uint32_t>(data_msb[1]) >> 6u);
+            const uint16_t cw16 = static_cast<uint16_t>(kBt15Codewords[m10 & 0x3FFu] << 1u);
+            out_cw_msb[0] = static_cast<uint8_t>((cw16 >> 8u) & 0xFFu);
+            out_cw_msb[1] = static_cast<uint8_t>(cw16 & 0xFFu);
+            return BOBCAT_OK;
+        }
+        case BOBCAT_SHORT_BT_HEC: {
+            const uint32_t m10 =
+                (static_cast<uint32_t>(data_msb[0]) << 2u) |
+                (static_cast<uint32_t>(data_msb[1]) >> 6u);
+            bt_hec_encode_bytes(m10, p.uap, out_cw_msb);
+            return BOBCAT_OK;
+        }
+        case BOBCAT_SHORT_TC63: {
+            uint8_t rem7 = 0u;
+            for (uint32_t b = 0u; b < 7u; ++b) {
+                out_cw_msb[b] = data_msb[b];
+                rem7 ^= kTc63RemBytes[b * 256u + data_msb[b]];
+            }
+            out_cw_msb[7] = static_cast<uint8_t>(((rem7 ^ 0x7Fu) & 0x7Fu) << 1u);
+            return BOBCAT_OK;
+        }
+        case BOBCAT_SHORT_P25_NID: {
+            const uint32_t m16 =
+                (static_cast<uint32_t>(data_msb[0]) << 8u) |
+                static_cast<uint32_t>(data_msb[1]);
+            const uint32_t duid = m16 & 0x0Fu;
+            const uint64_t duid_cw = kP25DuidCw64[duid];
+            if (duid_cw == 0xFFFFFFFFFFFFFFFFULL) {
+                return BOBCAT_ERR_INVALID_ARG;
+            }
+            const uint32_t nac = (m16 >> 4u) & 0xFFFu;
+            const uint64_t w64 = kP25NacHi6[nac >> 6u] ^ kP25NacLo6[nac & 63u] ^ duid_cw;
+            write_be64(out_cw_msb, w64);
+            return BOBCAT_OK;
+        }
+        case BOBCAT_SHORT_DMR_QR16: {
+            const uint32_t m7 = (static_cast<uint32_t>(data_msb[0]) >> 1u) & 0x7Fu;
+            const uint16_t cw16 = kDmrQr16Codewords[m7];
+            out_cw_msb[0] = static_cast<uint8_t>((cw16 >> 8u) & 0xFFu);
+            out_cw_msb[1] = static_cast<uint8_t>(cw16 & 0xFFu);
+            return BOBCAT_OK;
+        }
+        default:
+            return BOBCAT_ERR_UNSUPPORTED_PROFILE;
+    }
+}
+
+bobcat_status_t short_decode_hard_profile(
+    const bobcat_golay_short_params_t &p,
+    const uint8_t *rx_msb,
+    ArenaCursor &arena,
+    uint8_t *out_data_msb,
+    uint32_t *out_corrected) noexcept {
+    switch (p.profile) {
+        case BOBCAT_SHORT_M17:
+            return m17_decode_hard(rx_msb, out_data_msb, out_corrected);
+
+        case BOBCAT_SHORT_POCSAG31: {
+            const uint32_t r32 = read_be32(rx_msb);
+            const uint16_t syn = pocsag31_syndrome_msb32(r32);
+            const uint32_t ldr = kPocsag31Leader[syn & 0x3FFu];
+            if (ldr == 0xFFFFFFFFu) {
+                return BOBCAT_ERR_UNCORRECTABLE;
+            }
+            const uint32_t c31 = (r32 >> 1u) ^ ldr;
+            const uint32_t wt = swar_popcnt32(ldr);
+            const uint32_t m21 = (c31 >> 10u) & 0x1FFFFFu;
+            if (wt > 2u || (pocsag_encode32_u21(m21) >> 1u) != c31) {
+                return BOBCAT_ERR_INTERNAL;
+            }
+            out_data_msb[0] = static_cast<uint8_t>((m21 >> 13u) & 0xFFu);
+            out_data_msb[1] = static_cast<uint8_t>((m21 >> 5u) & 0xFFu);
+            out_data_msb[2] = static_cast<uint8_t>((m21 & 0x1Fu) << 3u);
+            *out_corrected = wt;
+            return BOBCAT_OK;
+        }
+
+        case BOBCAT_SHORT_POCSAG32: {
+            const uint32_t r32 = read_be32(rx_msb);
+            const uint16_t syn = pocsag32_syndrome_u32(r32);
+            const uint32_t ldr = kPocsag32Leader[syn & 0x7FFu];
+            if (ldr == 0xFFFFFFFFu) {
+                return BOBCAT_ERR_UNCORRECTABLE;
+            }
+            const uint32_t c32 = r32 ^ ldr;
+            const uint32_t wt = swar_popcnt32(ldr);
+            const uint32_t m21 = (c32 >> 11u) & 0x1FFFFFu;
+            if (wt > 2u || pocsag_encode32_u21(m21) != c32) {
+                return BOBCAT_ERR_INTERNAL;
+            }
+            out_data_msb[0] = static_cast<uint8_t>((m21 >> 13u) & 0xFFu);
+            out_data_msb[1] = static_cast<uint8_t>((m21 >> 5u) & 0xFFu);
+            out_data_msb[2] = static_cast<uint8_t>((m21 & 0x1Fu) << 3u);
+            *out_corrected = wt;
+            return BOBCAT_OK;
+        }
+
+        case BOBCAT_SHORT_BT15: {
+            const uint32_t r15 =
+                ((static_cast<uint32_t>(rx_msb[0]) << 8u) | static_cast<uint32_t>(rx_msb[1])) >> 1u;
+            const uint32_t syn = rem_bt15_u15(r15);
+            const uint16_t ldr = kBt15Leader[syn & 0x1Fu];
+            if (ldr == 0xFFFFu) {
+                return BOBCAT_ERR_UNCORRECTABLE;
+            }
+            const uint32_t c15 = r15 ^ static_cast<uint32_t>(ldr);
+            const uint32_t wt = swar_popcnt32(ldr);
+            const uint32_t m10 = (c15 >> 5u) & 0x3FFu;
+            if (wt > 1u || kBt15Codewords[m10] != c15) {
+                return BOBCAT_ERR_INTERNAL;
+            }
+            out_data_msb[0] = static_cast<uint8_t>((m10 >> 2u) & 0xFFu);
+            out_data_msb[1] = static_cast<uint8_t>((m10 & 3u) << 6u);
+            *out_corrected = wt;
+            return BOBCAT_OK;
+        }
+
+        case BOBCAT_SHORT_BT_HEC: {
+            uint32_t h18 = 0u;
+            for (uint32_t j = 0u; j < 18u; ++j) {
+                const uint32_t ones =
+                    bit_get_msb(rx_msb, j * 3u + 0u) +
+                    bit_get_msb(rx_msb, j * 3u + 1u) +
+                    bit_get_msb(rx_msb, j * 3u + 2u);
+                if (ones >= 2u) {
+                    h18 |= (1u << (17u - j));
+                }
+            }
+            const uint32_t m10 = (h18 >> 8u) & 0x3FFu;
+            const uint32_t got_hec = h18 & 0xFFu;
+            const uint32_t exp_hec = static_cast<uint32_t>(kBtHecHdr0[m10] ^ kBtHecUap0[p.uap & 0xFFu]);
+            if (got_hec != exp_hec) {
+                return BOBCAT_ERR_UNCORRECTABLE;
+            }
+            uint8_t re_cw[7];
+            bt_hec_encode_bytes(m10, p.uap, re_cw);
+            uint32_t hd = 0u;
+            for (uint32_t b = 0u; b < 7u; ++b) {
+                hd += swar_popcnt32(static_cast<uint32_t>(re_cw[b] ^ rx_msb[b]));
+            }
+            out_data_msb[0] = static_cast<uint8_t>((m10 >> 2u) & 0xFFu);
+            out_data_msb[1] = static_cast<uint8_t>((m10 & 3u) << 6u);
+            *out_corrected = hd;
+            return BOBCAT_OK;
+        }
+
+        case BOBCAT_SHORT_TC63: {
+            if ((rx_msb[7] & 1u) != 0u) {
+                return BOBCAT_ERR_UNCORRECTABLE;
+            }
+            const uint64_t r64 = read_be64(rx_msb);
+            const uint64_t u64_msb = r64 ^ (0x7FULL << 1u);
+            const uint8_t syn = tc63_syndrome_u64msb(u64_msb);
+            const uint64_t ldr = kTc63Leader[syn & 0x7Fu];
+            if (ldr == 0xFFFFFFFFFFFFFFFFULL) {
+                return BOBCAT_ERR_UNCORRECTABLE;
+            }
+            const uint32_t wt = swar_popcnt64(ldr);
+            const uint64_t c64 = r64 ^ (ldr << 1u);
+            uint8_t d7[7];
+            uint8_t re8[8];
+            write_be64(re8, c64);
+            for (uint32_t b = 0u; b < 7u; ++b) {
+                d7[b] = re8[b];
+            }
+            uint8_t chk8[8];
+            if (wt > 1u || short_encode_profile(p, d7, chk8) != BOBCAT_OK ||
+                __builtin_memcmp(chk8, re8, 8u) != 0) {
+                return BOBCAT_ERR_INTERNAL;
+            }
+            __builtin_memcpy(out_data_msb, d7, 7u);
+            *out_corrected = wt;
+            return BOBCAT_OK;
+        }
+
+        case BOBCAT_SHORT_P25_NID: {
+            const uint64_t r64 = read_be64(rx_msb);
+            const uint64_t r_flag = r64 & 1ULL;
+            const uint64_t r63 = r64 >> 1u;
+
+            if (rem_p25_u63(r63) == 0ULL) {
+                const uint32_t m16 = static_cast<uint32_t>((r63 >> 47u) & 0xFFFFULL);
+                const uint32_t duid = m16 & 0x0Fu;
+                const uint64_t dcw = kP25DuidCw64[duid];
+                if (dcw == 0xFFFFFFFFFFFFFFFFULL || (dcw & 1ULL) != r_flag) {
+                    return BOBCAT_ERR_UNCORRECTABLE;
+                }
+                out_data_msb[0] = static_cast<uint8_t>((m16 >> 8u) & 0xFFu);
+                out_data_msb[1] = static_cast<uint8_t>(m16 & 0xFFu);
+                *out_corrected = 0u;
+                return BOBCAT_OK;
+            }
+
+            const size_t saved = arena.mark();
+            uint8_t *byte_hd = arena.alloc_array<uint8_t>(8u * 256u);
+            if (byte_hd == nullptr) {
+                return BOBCAT_ERR_WORKSPACE_TOO_SMALL;
+            }
+            for (uint32_t b = 0u; b < 8u; ++b) {
+                const uint32_t rb = rx_msb[b];
+                for (uint32_t v = 0u; v < 256u; ++v) {
+                    byte_hd[b * 256u + v] = static_cast<uint8_t>(swar_popcnt32(v ^ rb));
+                }
+            }
+
+            uint64_t match_duid_cw[7];
+            uint32_t match_duid_val[7];
+            uint32_t match_duid_cnt = 0u;
+            for (uint32_t di = 0u; di < 7u; ++di) {
+                const uint32_t dv = kP25LegalDuids[di];
+                const uint64_t dcw = kP25DuidCw64[dv];
+                if ((dcw & 1ULL) == r_flag) {
+                    match_duid_cw[match_duid_cnt] = dcw;
+                    match_duid_val[match_duid_cnt] = dv;
+                    ++match_duid_cnt;
+                }
+            }
+
+            bool found = false;
+            uint32_t best_m16 = 0u;
+            uint32_t best_hd = 65u;
+
+            for (uint32_t hi = 0u; hi < 64u && !found; ++hi) {
+                const uint64_t base_hi = kP25NacHi6[hi];
+                for (uint32_t di = 0u; di < match_duid_cnt && !found; ++di) {
+                    const uint64_t base_hd = base_hi ^ match_duid_cw[di];
+                    for (uint32_t lo = 0u; lo < 64u; ++lo) {
+                        const uint64_t w64 = base_hd ^ kP25NacLo6[lo];
+                        const uint32_t hd =
+                            static_cast<uint32_t>(byte_hd[0u * 256u + ((w64 >> 56u) & 0xFFULL)]) +
+                            static_cast<uint32_t>(byte_hd[1u * 256u + ((w64 >> 48u) & 0xFFULL)]) +
+                            static_cast<uint32_t>(byte_hd[2u * 256u + ((w64 >> 40u) & 0xFFULL)]) +
+                            static_cast<uint32_t>(byte_hd[3u * 256u + ((w64 >> 32u) & 0xFFULL)]) +
+                            static_cast<uint32_t>(byte_hd[4u * 256u + ((w64 >> 24u) & 0xFFULL)]) +
+                            static_cast<uint32_t>(byte_hd[5u * 256u + ((w64 >> 16u) & 0xFFULL)]) +
+                            static_cast<uint32_t>(byte_hd[6u * 256u + ((w64 >> 8u) & 0xFFULL)]) +
+                            static_cast<uint32_t>(byte_hd[7u * 256u + (w64 & 0xFFULL)]);
+                        if (hd <= 11u) {
+                            best_m16 = (hi << 10u) | (lo << 4u) | match_duid_val[di];
+                            best_hd = hd;
+                            found = true;
+                            break;
+                        }
+                    }
+                }
+            }
+            (void)arena.rewind(saved);
+
+            if (!found) {
+                return BOBCAT_ERR_UNCORRECTABLE;
+            }
+            uint8_t d2[2] = {
+                static_cast<uint8_t>((best_m16 >> 8u) & 0xFFu),
+                static_cast<uint8_t>(best_m16 & 0xFFu)
+            };
+            uint8_t chk8[8];
+            if (short_encode_profile(p, d2, chk8) != BOBCAT_OK ||
+                rem_p25_u63(read_be64(chk8) >> 1u) != 0ULL ||
+                swar_popcnt64(read_be64(chk8) ^ r64) != best_hd) {
+                return BOBCAT_ERR_INTERNAL;
+            }
+            out_data_msb[0] = d2[0];
+            out_data_msb[1] = d2[1];
+            *out_corrected = best_hd;
+            return BOBCAT_OK;
+        }
+
+        case BOBCAT_SHORT_DMR_QR16: {
+            const uint32_t r16 =
+                (static_cast<uint32_t>(rx_msb[0]) << 8u) | static_cast<uint32_t>(rx_msb[1]);
+            const uint16_t syn = static_cast<uint16_t>(kDmrQr16SynB0[rx_msb[0]] ^ kDmrQr16SynB1[rx_msb[1]]);
+            const uint32_t ldr = kDmrQr16Leader[syn & 0x1FFu];
+            if (ldr == 0xFFFFFFFFu) {
+                return BOBCAT_ERR_UNCORRECTABLE;
+            }
+            const uint32_t c16 = r16 ^ ldr;
+            const uint32_t wt = swar_popcnt32(ldr);
+            const uint32_t m7 = (c16 >> 9u) & 0x7Fu;
+            if (wt > 2u || kDmrQr16Codewords[m7] != c16) {
+                return BOBCAT_ERR_INTERNAL;
+            }
+            out_data_msb[0] = static_cast<uint8_t>(m7 << 1u);
+            *out_corrected = wt;
+            return BOBCAT_OK;
+        }
+
+        default:
+            return BOBCAT_ERR_UNSUPPORTED_PROFILE;
+    }
+}
+
+bobcat_status_t short_propose_soft_profile(
+    const GolayKernelTable &gk,
+    const bobcat_golay_short_params_t &p,
+    const bobcat_verify_policy_t &policy,
+    const ProfileGeometry &geom,
+    const int16_t *llr_q8,
+    int64_t common_lo_q16,
+    int64_t common_hi_q16,
+    uint32_t cand_checked_mask,
+    uint32_t cand_failed_mask,
+    ArenaCursor &arena,
+    bobcat_candidate_t *out_cands,
+    SoftProposalOutput *out_prop) noexcept {
+    if (p.profile == BOBCAT_SHORT_M17) {
+        return m17_propose_soft_turyn(
+            gk, policy, llr_q8, common_lo_q16, common_hi_q16,
+            cand_checked_mask, arena, out_cands, out_prop);
+    }
+
+    if (p.profile == BOBCAT_SHORT_POCSAG31 || p.profile == BOBCAT_SHORT_POCSAG32) {
+        if (p.algorithm == BOBCAT_SHORT_CHASE) {
+            return run_pocsag_chase(
+                gk, p.profile, policy, geom, llr_q8, common_lo_q16, common_hi_q16,
+                cand_checked_mask, cand_failed_mask, arena, out_cands, out_prop);
+        }
+        const TrellisDescriptor &tr = (p.profile == BOBCAT_SHORT_POCSAG31) ? kTrellisPocsag31 : kTrellisPocsag32;
+        return run_trellis_ml_profile(
+            gk, p.profile, tr, policy, geom, llr_q8, common_lo_q16, common_hi_q16,
+            cand_checked_mask, cand_failed_mask, arena, out_cands, out_prop);
+    }
+
+    if (p.profile == BOBCAT_SHORT_BT15) {
+        return run_trellis_ml_profile(
+            gk, p.profile, kTrellisBt15, policy, geom, llr_q8, common_lo_q16, common_hi_q16,
+            cand_checked_mask, cand_failed_mask, arena, out_cands, out_prop);
+    }
+
+    if (p.profile == BOBCAT_SHORT_TC63) {
+        return run_trellis_ml_profile(
+            gk, p.profile, kTrellisTc63, policy, geom, llr_q8, common_lo_q16, common_hi_q16,
+            cand_checked_mask, cand_failed_mask, arena, out_cands, out_prop);
+    }
+
+    const size_t saved = arena.mark();
+    uint64_t *top_keys = arena.alloc_array<uint64_t>(64u);
+    if (top_keys == nullptr) {
+        return BOBCAT_ERR_WORKSPACE_TOO_SMALL;
+    }
+
+    const bool analytic = (policy.tail_mode == BOBCAT_TAIL_ANALYTIC);
+    const uint32_t *ceil_tbl = bobcat::verify::logadd_ceil_table();
+    uint32_t top_cnt = 0u;
+    int64_t omitted_rel = BOBCAT_LOG_ZERO;
+
+    if (p.profile == BOBCAT_SHORT_DMR_QR16) {
+        uint32_t lut4[4][16];
+        for (uint32_t nib = 0u; nib < 4u; ++nib) {
+            const int16_t *ln = llr_q8 + nib * 4u;
+            for (uint32_t v = 0u; v < 16u; ++v) {
+                uint32_t d = 0u;
+                for (uint32_t k = 0u; k < 4u; ++k) {
+                    const int32_t ell = static_cast<int32_t>(ln[k]);
+                    const uint32_t bit = (v >> (3u - k)) & 1u;
+                    d += static_cast<uint32_t>((bit == 0u) ? ((ell < 0) ? -ell : 0) : ((ell > 0) ? ell : 0));
+                }
+                lut4[nib][v] = d;
+            }
+        }
+        for (uint32_t m7 = 0u; m7 < 128u; ++m7) {
+            const uint16_t cw16 = kDmrQr16Codewords[m7];
+            const uint32_t dis =
+                lut4[0][(cw16 >> 12u) & 15u] +
+                lut4[1][(cw16 >> 8u) & 15u] +
+                lut4[2][(cw16 >> 4u) & 15u] +
+                lut4[3][cw16 & 15u];
+            const uint64_t key = (static_cast<uint64_t>(dis) << 16u) | static_cast<uint64_t>(m7);
+            heap64_push_or_fold(ceil_tbl, top_keys, &top_cnt, key, analytic, &omitted_rel);
+        }
+        sort_u64_asc(top_keys, top_cnt);
+        const uint32_t win_m7 = static_cast<uint32_t>(top_keys[0] & 0xFFFFULL);
+        const uint16_t win_cw16 = kDmrQr16Codewords[win_m7];
+        out_prop->best_wire_msb[0] = static_cast<uint8_t>((win_cw16 >> 8u) & 0xFFu);
+        out_prop->best_wire_msb[1] = static_cast<uint8_t>(win_cw16 & 0xFFu);
+        out_prop->best_data_msb[0] = static_cast<uint8_t>(win_m7 << 1u);
+    } else if (p.profile == BOBCAT_SHORT_BT_HEC) {
+        uint32_t bit_dis[18][2];
+        for (uint32_t j = 0u; j < 18u; ++j) {
+            uint32_t d0 = 0u;
+            uint32_t d1 = 0u;
+            for (uint32_t r = 0u; r < 3u; ++r) {
+                const int32_t ell = static_cast<int32_t>(llr_q8[j * 3u + r]);
+                d0 += static_cast<uint32_t>((ell < 0) ? -ell : 0);
+                d1 += static_cast<uint32_t>((ell > 0) ? ell : 0);
+            }
+            bit_dis[j][0] = d0;
+            bit_dis[j][1] = d1;
+        }
+        uint32_t lut6[3][64];
+        for (uint32_t g = 0u; g < 3u; ++g) {
+            for (uint32_t v = 0u; v < 64u; ++v) {
+                uint32_t d = 0u;
+                for (uint32_t k = 0u; k < 6u; ++k) {
+                    d += bit_dis[g * 6u + k][(v >> (5u - k)) & 1u];
+                }
+                lut6[g][v] = d;
+            }
+        }
+        const uint32_t uap_xor = kBtHecUap0[p.uap & 0xFFu];
+        uint32_t dis_all[1024];
+        uint16_t hist_hi[256]{};
+        for (uint32_t m10 = 0u; m10 < 1024u; ++m10) {
+            const uint32_t h18 = (m10 << 8u) | static_cast<uint32_t>(kBtHecHdr0[m10] ^ uap_xor);
+            const uint32_t dis =
+                lut6[0][(h18 >> 12u) & 63u] +
+                lut6[1][(h18 >> 6u) & 63u] +
+                lut6[2][h18 & 63u];
+            dis_all[m10] = dis;
+            ++hist_hi[(dis >> 13u) & 0xFFu];
+        }
+        uint32_t acc_cnt = 0u;
+        uint32_t bin_hi = 255u;
+        for (uint32_t b = 0u; b < 256u; ++b) {
+            acc_cnt += hist_hi[b];
+            if (acc_cnt >= 64u) {
+                bin_hi = b;
+                break;
+            }
+        }
+        uint32_t cutoff_dis = (bin_hi + 1u) << 13u;
+        if (hist_hi[bin_hi] > 96u) {
+            const uint32_t base_cnt = acc_cnt - hist_hi[bin_hi];
+            uint16_t hist_lo[256]{};
+            for (uint32_t m10 = 0u; m10 < 1024u; ++m10) {
+                const uint32_t d = dis_all[m10];
+                if ((d >> 13u) == bin_hi) {
+                    ++hist_lo[(d >> 5u) & 0xFFu];
+                }
+            }
+            uint32_t sub_acc = base_cnt;
+            for (uint32_t s = 0u; s < 256u; ++s) {
+                sub_acc += hist_lo[s];
+                if (sub_acc >= 64u) {
+                    cutoff_dis = (bin_hi << 13u) | ((s + 1u) << 5u);
+                    break;
+                }
+            }
+        }
+        for (uint32_t m10 = 0u; m10 < 1024u; ++m10) {
+            const uint32_t dis = dis_all[m10];
+            if (dis >= cutoff_dis) {
+                if (analytic) {
+                    omitted_rel = inline_logadd_hi_q16(
+                        omitted_rel, -static_cast<int64_t>(dis) * int64_t{256}, ceil_tbl);
+                }
+                continue;
+            }
+            const uint64_t key = (static_cast<uint64_t>(dis) << 16u) | static_cast<uint64_t>(m10);
+            heap64_push_or_fold(ceil_tbl, top_keys, &top_cnt, key, analytic, &omitted_rel);
+        }
+        sort_u64_asc(top_keys, top_cnt);
+        const uint32_t win_m10 = static_cast<uint32_t>(top_keys[0] & 0xFFFFULL);
+        bt_hec_encode_bytes(win_m10, p.uap, out_prop->best_wire_msb);
+        out_prop->best_data_msb[0] = static_cast<uint8_t>((win_m10 >> 2u) & 0xFFu);
+        out_prop->best_data_msb[1] = static_cast<uint8_t>((win_m10 & 3u) << 6u);
+    } else if (p.profile == BOBCAT_SHORT_P25_NID) {
+        uint32_t *byte_dis = arena.alloc_array<uint32_t>(8u * 256u);
+        if (byte_dis == nullptr) {
+            (void)arena.rewind(saved);
+            return BOBCAT_ERR_WORKSPACE_TOO_SMALL;
+        }
+        for (uint32_t b = 0u; b < 8u; ++b) {
+            const int16_t *lb = llr_q8 + b * 8u;
+            for (uint32_t v = 0u; v < 256u; ++v) {
+                uint32_t d = 0u;
+                for (uint32_t k = 0u; k < 8u; ++k) {
+                    const int32_t ell = static_cast<int32_t>(lb[k]);
+                    const uint32_t bit = (v >> (7u - k)) & 1u;
+                    if (bit == 0u && ell < 0) {
+                        d += static_cast<uint32_t>(-ell);
+                    } else if (bit == 1u && ell > 0) {
+                        d += static_cast<uint32_t>(ell);
+                    }
+                }
+                byte_dis[b * 256u + v] = d;
+            }
+        }
+
+        for (uint32_t hi = 0u; hi < 64u; ++hi) {
+            const uint64_t base_hi = kP25NacHi6[hi];
+            for (uint32_t lo = 0u; lo < 64u; ++lo) {
+                const uint64_t base_nac = base_hi ^ kP25NacLo6[lo];
+                const uint32_t nac_m = (hi << 10u) | (lo << 4u);
+                for (uint32_t di = 0u; di < 7u; ++di) {
+                    const uint32_t dv = kP25LegalDuids[di];
+                    const uint64_t w64 = base_nac ^ kP25DuidCw64[dv];
+                    const uint32_t dis =
+                        byte_dis[0u * 256u + ((w64 >> 56u) & 0xFFULL)] +
+                        byte_dis[1u * 256u + ((w64 >> 48u) & 0xFFULL)] +
+                        byte_dis[2u * 256u + ((w64 >> 40u) & 0xFFULL)] +
+                        byte_dis[3u * 256u + ((w64 >> 32u) & 0xFFULL)] +
+                        byte_dis[4u * 256u + ((w64 >> 24u) & 0xFFULL)] +
+                        byte_dis[5u * 256u + ((w64 >> 16u) & 0xFFULL)] +
+                        byte_dis[6u * 256u + ((w64 >> 8u) & 0xFFULL)] +
+                        byte_dis[7u * 256u + (w64 & 0xFFULL)];
+                    const uint64_t key = (static_cast<uint64_t>(dis) << 16u) | static_cast<uint64_t>(nac_m | dv);
+                    if (top_cnt == 64u && key >= top_keys[0]) {
+                        if (analytic) {
+                            omitted_rel = inline_logadd_hi_q16(
+                                omitted_rel, -static_cast<int64_t>(dis) * int64_t{256}, ceil_tbl);
+                        }
+                        continue;
+                    }
+                    heap64_push_or_fold(ceil_tbl, top_keys, &top_cnt, key, analytic, &omitted_rel);
+                }
+            }
+        }
+        sort_u64_asc(top_keys, top_cnt);
+        const uint32_t win_m16 = static_cast<uint32_t>(top_keys[0] & 0xFFFFULL);
+        out_prop->best_data_msb[0] = static_cast<uint8_t>((win_m16 >> 8u) & 0xFFu);
+        out_prop->best_data_msb[1] = static_cast<uint8_t>(win_m16 & 0xFFu);
+        const uint64_t win_w64 =
+            kP25NacHi6[(win_m16 >> 10u) & 63u] ^
+            kP25NacLo6[(win_m16 >> 4u) & 63u] ^
+            kP25DuidCw64[win_m16 & 15u];
+        write_be64(out_prop->best_wire_msb, win_w64);
+    } else {
+        (void)arena.rewind(saved);
+        return BOBCAT_ERR_UNSUPPORTED_PROFILE;
+    }
+
+    const int64_t win_dis = static_cast<int64_t>(top_keys[0] >> 16u);
+    uint8_t re_wire[8]{};
+    if (short_encode_profile(p, out_prop->best_data_msb, re_wire) != BOBCAT_OK ||
+        __builtin_memcmp(re_wire, out_prop->best_wire_msb, geom.obs_bytes) != 0 ||
+        disagree_packed_msb_q8(llr_q8, re_wire, geom.obs_bits) != win_dis) {
+        (void)arena.rewind(saved);
+        return BOBCAT_ERR_INTERNAL;
+    }
+
+    const int64_t base_lo = (policy.model == BOBCAT_MODEL_SIGN ? common_lo_q16 : int64_t{0}) - geom.prior_lo_q16;
+    const int64_t base_hi = (policy.model == BOBCAT_MODEL_SIGN ? common_hi_q16 : int64_t{0}) - geom.prior_hi_q16;
+
+    for (uint32_t i = 0u; i < top_cnt; ++i) {
+        const int64_t dis_i = static_cast<int64_t>(top_keys[i] >> 16u);
+        out_cands[i] = {
+            base_lo - dis_i * int64_t{256},
+            base_hi - dis_i * int64_t{256},
+            i,
+            cand_checked_mask,
+            cand_failed_mask,
+            0u
+        };
+    }
+
+    out_prop->cand_count = top_cnt;
+    out_prop->trials = 1u;
+    out_prop->iterations = 0u;
+    out_prop->corrected_bits = count_hard_changes_msb(llr_q8, out_prop->best_wire_msb, geom.obs_bits);
+    out_prop->best_disagree_q8 = win_dis;
+    out_prop->second_disagree_q8 = (top_cnt >= 2u) ? static_cast<int64_t>(top_keys[1] >> 16u) : INT64_MAX;
+    out_prop->omitted_hi_q16 = (analytic && omitted_rel != BOBCAT_LOG_ZERO)
+        ? ((common_hi_q16 - geom.prior_hi_q16) + omitted_rel)
+        : BOBCAT_LOG_ZERO;
+
+    (void)arena.rewind(saved);
+    return BOBCAT_OK;
+}
+
+} // namespace bobcat::golay
