@@ -1,11 +1,12 @@
 {
-  "active_milestone": "M0",
+  "active_milestone": "BOBCAT_1.0",
   "milestone_slot_counts": {
+    "BOBCAT_1.0": 40,
     "M0": 2,
-    "M1": 10,
-    "M2": 15,
-    "M3": 21,
-    "M4": 21
+    "M1": 11,
+    "M2": 24,
+    "M3-A": 32,
+    "M3-B": 40
   },
   "slots": [
     {
@@ -18,9 +19,12 @@
       "milestone": "M0",
       "module": "verify",
       "public_roots": [
-        "bobcat_quantize"
+        "bobcat_quantize",
+        "bobcat_verify"
       ],
-      "slot": "normalize_llr"
+      "slot": "normalize_llr",
+      "table": "KernelTable",
+      "table_slot_index": 0
     },
     {
       "byte_offset_lp64": 8,
@@ -33,7 +37,813 @@
       "public_roots": [
         "bobcat_verify"
       ],
-      "slot": "score_terms"
+      "slot": "score_terms",
+      "table": "KernelTable",
+      "table_slot_index": 1
+    },
+    {
+      "byte_offset_lp64": 0,
+      "index": 2,
+      "internal_callers": [
+        "src/rs1b/engine.cpp",
+        "src/rs1b/soft.cpp"
+      ],
+      "milestone": "M1",
+      "module": "rs1b",
+      "public_roots": [
+        "bobcat_rs1b_encode",
+        "bobcat_rs1b_decode",
+        "bobcat_rs1b_decode_soft"
+      ],
+      "slot": "map_basis",
+      "table": "Rs1bKernelTable",
+      "table_slot_index": 0
+    },
+    {
+      "byte_offset_lp64": 8,
+      "index": 3,
+      "internal_callers": [
+        "src/rs1b/engine.cpp",
+        "src/rs1b/soft.cpp"
+      ],
+      "milestone": "M1",
+      "module": "rs1b",
+      "public_roots": [
+        "bobcat_rs1b_encode",
+        "bobcat_rs1b_decode",
+        "bobcat_rs1b_decode_soft"
+      ],
+      "slot": "transpose_rows_to_b64",
+      "table": "Rs1bKernelTable",
+      "table_slot_index": 1
+    },
+    {
+      "byte_offset_lp64": 16,
+      "index": 4,
+      "internal_callers": [
+        "src/rs1b/engine.cpp",
+        "src/rs1b/soft.cpp"
+      ],
+      "milestone": "M1",
+      "module": "rs1b",
+      "public_roots": [
+        "bobcat_rs1b_encode",
+        "bobcat_rs1b_decode",
+        "bobcat_rs1b_decode_soft"
+      ],
+      "slot": "transpose_b64_to_rows",
+      "table": "Rs1bKernelTable",
+      "table_slot_index": 2
+    },
+    {
+      "byte_offset_lp64": 24,
+      "index": 5,
+      "internal_callers": [
+        "src/rs1b/engine.cpp",
+        "src/rs1b/soft.cpp"
+      ],
+      "milestone": "M1",
+      "module": "rs1b",
+      "public_roots": [
+        "bobcat_rs1b_encode",
+        "bobcat_rs1b_decode_soft"
+      ],
+      "slot": "encode_1cw_aes",
+      "table": "Rs1bKernelTable",
+      "table_slot_index": 3
+    },
+    {
+      "byte_offset_lp64": 32,
+      "index": 6,
+      "internal_callers": [
+        "src/rs1b/soft.cpp"
+      ],
+      "milestone": "M1",
+      "module": "rs1b",
+      "public_roots": [
+        "bobcat_rs1b_decode_soft"
+      ],
+      "slot": "syndromes_1cw_aes",
+      "table": "Rs1bKernelTable",
+      "table_slot_index": 4
+    },
+    {
+      "byte_offset_lp64": 40,
+      "index": 7,
+      "internal_callers": [
+        "src/rs1b/engine.cpp"
+      ],
+      "milestone": "M1",
+      "module": "rs1b",
+      "public_roots": [
+        "bobcat_rs1b_decode"
+      ],
+      "slot": "decode_1cw_aes",
+      "table": "Rs1bKernelTable",
+      "table_slot_index": 5
+    },
+    {
+      "byte_offset_lp64": 48,
+      "index": 8,
+      "internal_callers": [
+        "src/rs1b/engine.cpp"
+      ],
+      "milestone": "M1",
+      "module": "rs1b",
+      "public_roots": [
+        "bobcat_rs1b_encode"
+      ],
+      "slot": "encode_batch64_aes",
+      "table": "Rs1bKernelTable",
+      "table_slot_index": 6
+    },
+    {
+      "byte_offset_lp64": 56,
+      "index": 9,
+      "internal_callers": [
+        "src/rs1b/engine.cpp"
+      ],
+      "milestone": "M1",
+      "module": "rs1b",
+      "public_roots": [
+        "bobcat_rs1b_decode"
+      ],
+      "slot": "decode_batch64_aes",
+      "table": "Rs1bKernelTable",
+      "table_slot_index": 7
+    },
+    {
+      "byte_offset_lp64": 64,
+      "index": 10,
+      "internal_callers": [
+        "src/rs1b/soft.cpp"
+      ],
+      "milestone": "M1",
+      "module": "rs1b",
+      "public_roots": [
+        "bobcat_rs1b_decode_soft"
+      ],
+      "slot": "decode_gmd64_from_sgamma_aes",
+      "table": "Rs1bKernelTable",
+      "table_slot_index": 8
+    },
+    {
+      "byte_offset_lp64": 0,
+      "index": 11,
+      "internal_callers": [
+        "src/golay/turyn.cpp"
+      ],
+      "milestone": "M2",
+      "module": "golay",
+      "public_roots": [
+        "bobcat_golay_short_decode_soft"
+      ],
+      "slot": "turyn_ml",
+      "table": "GolayKernelTable",
+      "table_slot_index": 0
+    },
+    {
+      "byte_offset_lp64": 8,
+      "index": 12,
+      "internal_callers": [
+        "src/golay/turyn.cpp"
+      ],
+      "milestone": "M2",
+      "module": "golay",
+      "public_roots": [
+        "bobcat_golay_short_decode_soft"
+      ],
+      "slot": "turyn_runner_up",
+      "table": "GolayKernelTable",
+      "table_slot_index": 1
+    },
+    {
+      "byte_offset_lp64": 16,
+      "index": 13,
+      "internal_callers": [
+        "src/golay/syndrome.cpp"
+      ],
+      "milestone": "M2",
+      "module": "golay",
+      "public_roots": [
+        "bobcat_golay_short_decode_soft"
+      ],
+      "slot": "syndrome_acs",
+      "table": "GolayKernelTable",
+      "table_slot_index": 2
+    },
+    {
+      "byte_offset_lp64": 0,
+      "index": 14,
+      "internal_callers": [
+        "src/viterbi/engine.cpp"
+      ],
+      "milestone": "M2",
+      "module": "viterbi",
+      "public_roots": [
+        "bobcat_viterbi_wava_encode"
+      ],
+      "slot": "conv_encode_bytes",
+      "table": "ViterbiKernelTable",
+      "table_slot_index": 0
+    },
+    {
+      "byte_offset_lp64": 8,
+      "index": 15,
+      "internal_callers": [
+        "src/viterbi/engine.cpp"
+      ],
+      "milestone": "M2",
+      "module": "viterbi",
+      "public_roots": [
+        "bobcat_viterbi_wava_decode",
+        "bobcat_viterbi_wava_decode_ccsds"
+      ],
+      "slot": "conv_acs_forward",
+      "table": "ViterbiKernelTable",
+      "table_slot_index": 1
+    },
+    {
+      "byte_offset_lp64": 16,
+      "index": 16,
+      "internal_callers": [
+        "src/viterbi/engine.cpp"
+      ],
+      "milestone": "M2",
+      "module": "viterbi",
+      "public_roots": [
+        "bobcat_viterbi_wava_decode"
+      ],
+      "slot": "circular_acs_wava4",
+      "table": "ViterbiKernelTable",
+      "table_slot_index": 2
+    },
+    {
+      "byte_offset_lp64": 24,
+      "index": 17,
+      "internal_callers": [
+        "src/viterbi/engine.cpp"
+      ],
+      "milestone": "M2",
+      "module": "viterbi",
+      "public_roots": [
+        "bobcat_mlse_decode"
+      ],
+      "slot": "line_acs_forward",
+      "table": "ViterbiKernelTable",
+      "table_slot_index": 3
+    },
+    {
+      "byte_offset_lp64": 32,
+      "index": 18,
+      "internal_callers": [
+        "src/viterbi/ccsds_rs.cpp"
+      ],
+      "milestone": "M2",
+      "module": "viterbi",
+      "public_roots": [
+        "bobcat_viterbi_wava_decode_ccsds"
+      ],
+      "slot": "ccsds_dual_xform",
+      "table": "ViterbiKernelTable",
+      "table_slot_index": 4
+    },
+    {
+      "byte_offset_lp64": 40,
+      "index": 19,
+      "internal_callers": [
+        "src/viterbi/engine.cpp"
+      ],
+      "milestone": "M2",
+      "module": "viterbi",
+      "public_roots": [
+        "bobcat_viterbi_wava_decode"
+      ],
+      "slot": "wava_closed_origins",
+      "table": "ViterbiKernelTable",
+      "table_slot_index": 5
+    },
+    {
+      "byte_offset_lp64": 48,
+      "index": 20,
+      "internal_callers": [
+        "src/viterbi/engine.cpp"
+      ],
+      "milestone": "M2",
+      "module": "viterbi",
+      "public_roots": [
+        "bobcat_viterbi_wava_decode",
+        "bobcat_viterbi_wava_decode_ccsds"
+      ],
+      "slot": "build_step_bm4_unp",
+      "table": "ViterbiKernelTable",
+      "table_slot_index": 6
+    },
+    {
+      "byte_offset_lp64": 8,
+      "index": 21,
+      "internal_callers": [
+        "src/osd/engine.cpp"
+      ],
+      "milestone": "M2",
+      "module": "osd",
+      "public_roots": [
+        "bobcat_osd_decode"
+      ],
+      "slot": "mrip_reduce",
+      "table": "OsdKernelSet",
+      "table_slot_index": 0
+    },
+    {
+      "byte_offset_lp64": 16,
+      "index": 22,
+      "internal_callers": [
+        "src/osd/engine.cpp"
+      ],
+      "milestone": "M2",
+      "module": "osd",
+      "public_roots": [
+        "bobcat_osd_encode",
+        "bobcat_osd_decode"
+      ],
+      "slot": "encode_uG",
+      "table": "OsdKernelSet",
+      "table_slot_index": 1
+    },
+    {
+      "byte_offset_lp64": 24,
+      "index": 23,
+      "internal_callers": [
+        "src/osd/engine.cpp"
+      ],
+      "milestone": "M2",
+      "module": "osd",
+      "public_roots": [
+        "bobcat_osd_decode"
+      ],
+      "slot": "tep_score_batch64",
+      "table": "OsdKernelSet",
+      "table_slot_index": 2
+    },
+    {
+      "byte_offset_lp64": 0,
+      "index": 24,
+      "internal_callers": [
+        "src/ldpc/engine.cpp"
+      ],
+      "milestone": "M3-A",
+      "module": "ldpc",
+      "public_roots": [
+        "bobcat_ldpc_hf_decode"
+      ],
+      "slot": "init_var_totals_q8",
+      "table": "LdpcKernelTable",
+      "table_slot_index": 0
+    },
+    {
+      "byte_offset_lp64": 8,
+      "index": 25,
+      "internal_callers": [
+        "src/ldpc/engine.cpp"
+      ],
+      "milestone": "M3-A",
+      "module": "ldpc",
+      "public_roots": [
+        "bobcat_ldpc_hf_decode"
+      ],
+      "slot": "bp_layered_sweep",
+      "table": "LdpcKernelTable",
+      "table_slot_index": 1
+    },
+    {
+      "byte_offset_lp64": 16,
+      "index": 26,
+      "internal_callers": [
+        "src/ldpc/engine.cpp"
+      ],
+      "milestone": "M3-A",
+      "module": "ldpc",
+      "public_roots": [
+        "bobcat_ldpc_hf_decode"
+      ],
+      "slot": "slice_and_check_syndrome",
+      "table": "LdpcKernelTable",
+      "table_slot_index": 2
+    },
+    {
+      "byte_offset_lp64": 24,
+      "index": 27,
+      "internal_callers": [
+        "src/ldpc/engine.cpp"
+      ],
+      "milestone": "M3-A",
+      "module": "ldpc",
+      "public_roots": [
+        "bobcat_ldpc_hf_decode"
+      ],
+      "slot": "gauss_jordan_rref_256",
+      "table": "LdpcKernelTable",
+      "table_slot_index": 3
+    },
+    {
+      "byte_offset_lp64": 32,
+      "index": 28,
+      "internal_callers": [
+        "src/ldpc/engine.cpp"
+      ],
+      "milestone": "M3-A",
+      "module": "ldpc",
+      "public_roots": [
+        "bobcat_ldpc_hf_decode"
+      ],
+      "slot": "tep_score_batch16",
+      "table": "LdpcKernelTable",
+      "table_slot_index": 4
+    },
+    {
+      "byte_offset_lp64": 40,
+      "index": 29,
+      "internal_callers": [
+        "src/ldpc/engine.cpp"
+      ],
+      "milestone": "M3-A",
+      "module": "ldpc",
+      "public_roots": [
+        "bobcat_ldpc_hf_decode"
+      ],
+      "slot": "osd_prep_gnp_luts",
+      "table": "LdpcKernelTable",
+      "table_slot_index": 5
+    },
+    {
+      "byte_offset_lp64": 48,
+      "index": 30,
+      "internal_callers": [
+        "src/ldpc/engine.cpp"
+      ],
+      "milestone": "M3-A",
+      "module": "ldpc",
+      "public_roots": [
+        "bobcat_ldpc_hf_decode"
+      ],
+      "slot": "osd_feed_prefix",
+      "table": "LdpcKernelTable",
+      "table_slot_index": 6
+    },
+    {
+      "byte_offset_lp64": 56,
+      "index": 31,
+      "internal_callers": [
+        "src/ldpc/engine.cpp"
+      ],
+      "milestone": "M3-A",
+      "module": "ldpc",
+      "public_roots": [
+        "bobcat_ldpc_hf_encode",
+        "bobcat_ldpc_hf_decode"
+      ],
+      "slot": "pack_le64_to_msb",
+      "table": "LdpcKernelTable",
+      "table_slot_index": 7
+    },
+    {
+      "byte_offset_lp64": 0,
+      "index": 32,
+      "internal_callers": [
+        "src/vara_hf/engine.cpp"
+      ],
+      "milestone": "M3-B",
+      "module": "vara_hf",
+      "public_roots": [
+        "bobcat_vara_hf_qrn"
+      ],
+      "slot": "qrn_scale_tones",
+      "table": "VaraKernelTable",
+      "table_slot_index": 0
+    },
+    {
+      "byte_offset_lp64": 8,
+      "index": 33,
+      "internal_callers": [
+        "src/vara_hf/engine.cpp"
+      ],
+      "milestone": "M3-B",
+      "module": "vara_hf",
+      "public_roots": [
+        "bobcat_vara_hf_control_decode"
+      ],
+      "slot": "wava_k9_pass_64",
+      "table": "VaraKernelTable",
+      "table_slot_index": 1
+    },
+    {
+      "byte_offset_lp64": 16,
+      "index": 34,
+      "internal_callers": [
+        "src/vara_hf/engine.cpp"
+      ],
+      "milestone": "M3-B",
+      "module": "vara_hf",
+      "public_roots": [
+        "bobcat_vara_hf_decode"
+      ],
+      "slot": "qc_ldpc_row_minsum",
+      "table": "VaraKernelTable",
+      "table_slot_index": 2
+    },
+    {
+      "byte_offset_lp64": 24,
+      "index": 35,
+      "internal_callers": [
+        "src/vara_hf/engine.cpp"
+      ],
+      "milestone": "M3-B",
+      "module": "vara_hf",
+      "public_roots": [
+        "bobcat_vara_hf_decode"
+      ],
+      "slot": "dot_codeword_llr_q8",
+      "table": "VaraKernelTable",
+      "table_slot_index": 3
+    },
+    {
+      "byte_offset_lp64": 0,
+      "index": 36,
+      "internal_callers": [
+        "src/wireless/engine.cpp"
+      ],
+      "milestone": "M3-B",
+      "module": "wireless",
+      "public_roots": [
+        "bobcat_adsb_decode"
+      ],
+      "slot": "adsb_count_valid_sums",
+      "table": "WirelessKernelTable",
+      "table_slot_index": 0
+    },
+    {
+      "byte_offset_lp64": 8,
+      "index": 37,
+      "internal_callers": [
+        "src/wireless/engine.cpp"
+      ],
+      "milestone": "M3-B",
+      "module": "wireless",
+      "public_roots": [
+        "bobcat_ble_decode"
+      ],
+      "slot": "ble_demap_p4_q8",
+      "table": "WirelessKernelTable",
+      "table_slot_index": 1
+    },
+    {
+      "byte_offset_lp64": 16,
+      "index": 38,
+      "internal_callers": [
+        "src/wireless/engine.cpp"
+      ],
+      "milestone": "M3-B",
+      "module": "wireless",
+      "public_roots": [
+        "bobcat_ble_decode"
+      ],
+      "slot": "ble_k4_forward_acs_8",
+      "table": "WirelessKernelTable",
+      "table_slot_index": 2
+    },
+    {
+      "byte_offset_lp64": 24,
+      "index": 39,
+      "internal_callers": [
+        "src/wireless/engine.cpp"
+      ],
+      "milestone": "M3-B",
+      "module": "wireless",
+      "public_roots": [
+        "bobcat_ble_encode",
+        "bobcat_ble_decode"
+      ],
+      "slot": "reverse_bytes_lsb_msb",
+      "table": "WirelessKernelTable",
+      "table_slot_index": 3
+    }
+  ],
+  "tables": [
+    {
+      "dispatch_cpp": "src/core/dispatch.cpp",
+      "dispatch_tokens": {
+        "avx2": "&kTableAvx2",
+        "avx2_gfni": "&kTableAvx2Gfni",
+        "avx512": "&kTableAvx512",
+        "avx512_gfni": "&kTableAvx512Gfni",
+        "neon_v80": "&kTableNeonV80",
+        "scalar": "&kTableScalar",
+        "ssse3": "&kTableSsse3"
+      },
+      "header": "src/kernels/table.hpp",
+      "leading_data_fields": 0,
+      "milestone": "M0",
+      "module": "verify",
+      "struct_name": "KernelTable",
+      "tier_symbols": {
+        "avx2": "kTableAvx2",
+        "avx2_gfni": "kTableAvx2Gfni",
+        "avx512": "kTableAvx512",
+        "avx512_gfni": "kTableAvx512Gfni",
+        "neon_v80": "kTableNeonV80",
+        "scalar": "kTableScalar",
+        "ssse3": "kTableSsse3"
+      },
+      "tu_pattern": "src/kernels/bobcat_kernels_{tier}.cpp"
+    },
+    {
+      "dispatch_cpp": "src/rs1b/dispatch.cpp",
+      "dispatch_tokens": {
+        "avx2": "&kRs1bKernelsAvx2",
+        "avx2_gfni": "&kRs1bKernelsAvx2Gfni",
+        "avx512": "&kRs1bKernelsAvx512",
+        "avx512_gfni": "&kRs1bKernelsAvx512Gfni",
+        "neon_v80": "&kRs1bKernelsNeonV80",
+        "scalar": "&kRs1bKernelsScalar",
+        "ssse3": "&kRs1bKernelsSsse3"
+      },
+      "header": "src/rs1b/kernels.hpp",
+      "leading_data_fields": 0,
+      "milestone": "M1",
+      "module": "rs1b",
+      "struct_name": "Rs1bKernelTable",
+      "tier_symbols": {
+        "avx2": "kRs1bKernelsAvx2",
+        "avx2_gfni": "kRs1bKernelsAvx2Gfni",
+        "avx512": "kRs1bKernelsAvx512",
+        "avx512_gfni": "kRs1bKernelsAvx512Gfni",
+        "neon_v80": "kRs1bKernelsNeonV80",
+        "scalar": "kRs1bKernelsScalar",
+        "ssse3": "kRs1bKernelsSsse3"
+      },
+      "tu_pattern": "src/rs1b/rs1b_kernels_{tier}.cpp"
+    },
+    {
+      "dispatch_cpp": "src/golay/dispatch.cpp",
+      "dispatch_tokens": {
+        "avx2": "&kGolayKernelsAvx2",
+        "avx2_gfni": "&kGolayKernelsAvx2Gfni",
+        "avx512": "&kGolayKernelsAvx512",
+        "avx512_gfni": "&kGolayKernelsAvx512Gfni",
+        "neon_v80": "&kGolayKernelsNeonV80",
+        "scalar": "&kGolayKernelsScalar",
+        "ssse3": "&kGolayKernelsSsse3"
+      },
+      "header": "src/golay/kernels.hpp",
+      "leading_data_fields": 0,
+      "milestone": "M2",
+      "module": "golay",
+      "struct_name": "GolayKernelTable",
+      "tier_symbols": {
+        "avx2": "kGolayKernelsAvx2",
+        "avx2_gfni": "kGolayKernelsAvx2Gfni",
+        "avx512": "kGolayKernelsAvx512",
+        "avx512_gfni": "kGolayKernelsAvx512Gfni",
+        "neon_v80": "kGolayKernelsNeonV80",
+        "scalar": "kGolayKernelsScalar",
+        "ssse3": "kGolayKernelsSsse3"
+      },
+      "tu_pattern": "src/golay/golay_kernels_{tier}.cpp"
+    },
+    {
+      "dispatch_cpp": "src/viterbi/dispatch.cpp",
+      "dispatch_tokens": {
+        "avx2": "&kViterbiAvx2",
+        "avx2_gfni": "&kViterbiAvx2Gfni",
+        "avx512": "&kViterbiAvx512",
+        "avx512_gfni": "&kViterbiAvx512Gfni",
+        "neon_v80": "&kViterbiNeonV80",
+        "scalar": "&kViterbiScalar",
+        "ssse3": "&kViterbiSsse3"
+      },
+      "header": "src/viterbi/kernels.hpp",
+      "leading_data_fields": 0,
+      "milestone": "M2",
+      "module": "viterbi",
+      "struct_name": "ViterbiKernelTable",
+      "tier_symbols": {
+        "avx2": "kViterbiAvx2",
+        "avx2_gfni": "kViterbiAvx2Gfni",
+        "avx512": "kViterbiAvx512",
+        "avx512_gfni": "kViterbiAvx512Gfni",
+        "neon_v80": "kViterbiNeonV80",
+        "scalar": "kViterbiScalar",
+        "ssse3": "kViterbiSsse3"
+      },
+      "tu_pattern": "src/viterbi/viterbi_kernels_{tier}.cpp"
+    },
+    {
+      "dispatch_cpp": "src/osd/dispatch.cpp",
+      "dispatch_tokens": {
+        "avx2": "&osd_kernels_avx2()",
+        "avx2_gfni": "&osd_kernels_avx2_gfni()",
+        "avx512": "&osd_kernels_avx512()",
+        "avx512_gfni": "&osd_kernels_avx512_gfni()",
+        "neon_v80": "&osd_kernels_neon_v80()",
+        "scalar": "&osd_kernels_scalar()",
+        "ssse3": "&osd_kernels_ssse3()"
+      },
+      "header": "src/osd/kernels.hpp",
+      "leading_data_fields": 1,
+      "milestone": "M2",
+      "module": "osd",
+      "struct_name": "OsdKernelSet",
+      "tier_symbols": {
+        "avx2": "kSet",
+        "avx2_gfni": "kSet",
+        "avx512": "kSet",
+        "avx512_gfni": "kSet",
+        "neon_v80": "kSet",
+        "scalar": "kSet",
+        "ssse3": "kSet"
+      },
+      "tu_pattern": "src/osd/osd_kernels_{tier}.cpp"
+    },
+    {
+      "dispatch_cpp": "src/ldpc/dispatch.cpp",
+      "dispatch_tokens": {
+        "avx2": "&kLdpcTableAvx2",
+        "avx2_gfni": "&kLdpcTableAvx2Gfni",
+        "avx512": "&kLdpcTableAvx512",
+        "avx512_gfni": "&kLdpcTableAvx512Gfni",
+        "neon_v80": "&kLdpcTableNeonV80",
+        "scalar": "&kLdpcTableScalar",
+        "ssse3": "&kLdpcTableSsse3"
+      },
+      "header": "src/ldpc/kernels.hpp",
+      "leading_data_fields": 0,
+      "milestone": "M3-A",
+      "module": "ldpc",
+      "struct_name": "LdpcKernelTable",
+      "tier_symbols": {
+        "avx2": "kLdpcTableAvx2",
+        "avx2_gfni": "kLdpcTableAvx2Gfni",
+        "avx512": "kLdpcTableAvx512",
+        "avx512_gfni": "kLdpcTableAvx512Gfni",
+        "neon_v80": "kLdpcTableNeonV80",
+        "scalar": "kLdpcTableScalar",
+        "ssse3": "kLdpcTableSsse3"
+      },
+      "tu_pattern": "src/ldpc/ldpc_kernels_{tier}.cpp"
+    },
+    {
+      "dispatch_cpp": "src/vara_hf/dispatch.cpp",
+      "dispatch_tokens": {
+        "avx2": "&kVaraTableAvx2",
+        "avx2_gfni": "&kVaraTableAvx2Gfni",
+        "avx512": "&kVaraTableAvx512",
+        "avx512_gfni": "&kVaraTableAvx512Gfni",
+        "neon_v80": "&kVaraTableNeonV80",
+        "scalar": "&kVaraTableScalar",
+        "ssse3": "&kVaraTableSsse3"
+      },
+      "header": "src/vara_hf/kernels.hpp",
+      "leading_data_fields": 0,
+      "milestone": "M3-B",
+      "module": "vara_hf",
+      "struct_name": "VaraKernelTable",
+      "tier_symbols": {
+        "avx2": "kVaraTableAvx2",
+        "avx2_gfni": "kVaraTableAvx2Gfni",
+        "avx512": "kVaraTableAvx512",
+        "avx512_gfni": "kVaraTableAvx512Gfni",
+        "neon_v80": "kVaraTableNeonV80",
+        "scalar": "kVaraTableScalar",
+        "ssse3": "kVaraTableSsse3"
+      },
+      "tu_pattern": "src/vara_hf/vara_kernels_{tier}.cpp"
+    },
+    {
+      "dispatch_cpp": "src/wireless/dispatch.cpp",
+      "dispatch_tokens": {
+        "avx2": "&kWirelessTableAvx2",
+        "avx2_gfni": "&kWirelessTableAvx2Gfni",
+        "avx512": "&kWirelessTableAvx512",
+        "avx512_gfni": "&kWirelessTableAvx512Gfni",
+        "neon_v80": "&kWirelessTableNeonV80",
+        "scalar": "&kWirelessTableScalar",
+        "ssse3": "&kWirelessTableSsse3"
+      },
+      "header": "src/wireless/kernels.hpp",
+      "leading_data_fields": 0,
+      "milestone": "M3-B",
+      "module": "wireless",
+      "struct_name": "WirelessKernelTable",
+      "tier_symbols": {
+        "avx2": "kWirelessTableAvx2",
+        "avx2_gfni": "kWirelessTableAvx2Gfni",
+        "avx512": "kWirelessTableAvx512",
+        "avx512_gfni": "kWirelessTableAvx512Gfni",
+        "neon_v80": "kWirelessTableNeonV80",
+        "scalar": "kWirelessTableScalar",
+        "ssse3": "kWirelessTableSsse3"
+      },
+      "tu_pattern": "src/wireless/wireless_kernels_{tier}.cpp"
     }
   ],
   "tiers": [
@@ -45,5 +855,5 @@
     "avx512_gfni",
     "neon_v80"
   ],
-  "version": 1
+  "version": 2
 }

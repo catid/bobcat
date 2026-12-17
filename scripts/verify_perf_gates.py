@@ -7,6 +7,7 @@ from __future__ import annotations
 import argparse
 import csv
 import decimal
+import functools
 import hashlib
 import io
 import json
@@ -73,6 +74,7 @@ GOLDEN_COLS: Tuple[str, ...] = (
 )
 
 
+@functools.lru_cache(maxsize=512)
 def strip_c_comments_and_strings(text: str) -> str:
     """Remove C/C++ comments, string/char literals, and #if 0 ... #endif dead blocks."""
     out: List[str] = []
@@ -136,6 +138,24 @@ def strip_c_comments_and_strings(text: str) -> str:
                     if0_depth = 0
             lines_out.append("")
     return "\n".join(lines_out)
+
+
+def _expand_simple_object_macros(text: str) -> str:
+    macros = dict(re.findall(r"^\s*#\s*define\s+([A-Za-z_][A-Za-z0-9_]*)\s+([A-Za-z_][A-Za-z0-9_]*)\s*$", text, flags=re.M))
+    out = text
+    for k, v in macros.items():
+        out = re.sub(rf"\b{re.escape(k)}\b", v, out)
+    return out
+
+
+def _is_kernel_tu_path(pk: str) -> bool:
+    if pk.startswith("src/kernels/") or "/kernels/" in pk:
+        return True
+    bn = Path(pk).name
+    return "_kernels_" in bn
+
+
+SELF_TEST_COUNT = 38
 
 
 def check_source_map(files: Dict[str, str]) -> List[str]:
@@ -289,7 +309,7 @@ def check_source_map(files: Dict[str, str]) -> List[str]:
         if m_bad:
             errors.append(f"{path_k}: forbidden allocator/exception/float/STL construct '{m_bad.group(0).strip()}'")
 
-    # 5. KernelTable Slot Liveness & Non-Test Production Reachability Gate
+    # 5. Full BOBCAT_1.0 8-Table (40/40-Slot, 56/56-TU) KernelTable Liveness & Production Reachability Gate
     try:
         reach = json.loads(files["scripts/reachability.json"])
     except Exception as exc:
@@ -298,82 +318,147 @@ def check_source_map(files: Dict[str, str]) -> List[str]:
     ms = str(reach.get("active_milestone", ""))
     expected_slot_count = reach.get("milestone_slot_counts", {}).get(ms)
     slot_entries = reach.get("slots", [])
+    table_entries = reach.get("tables", [])
+    if ms != "BOBCAT_1.0":
+        errors.append(f"scripts/reachability.json: active_milestone '{ms}' != 'BOBCAT_1.0'")
     if expected_slot_count is None or len(slot_entries) != expected_slot_count:
         errors.append(f"scripts/reachability.json: slot count {len(slot_entries)} != milestone {ms} count {expected_slot_count}")
+    if tuple(reach.get("tiers", [])) != EXPECTED_TIERS:
+        errors.append(f"scripts/reachability.json: tiers {reach.get('tiers')} != {list(EXPECTED_TIERS)}")
+    if len(table_entries) != 8:
+        errors.append(f"scripts/reachability.json: expected 8 kernel tables, found {len(table_entries)}")
 
-    # Collect declared slots in order from included slots.inc files referenced by src/kernels/table.hpp
-    tbl_clean = strip_c_comments_and_strings(files["src/kernels/table.hpp"])
-    inc_paths = re.findall(r'#\s*include\s+"([^"]+slots\.inc)"', files["src/kernels/table.hpp"])
-    if not inc_paths:
-        errors.append("src/kernels/table.hpp: no slots.inc included in KernelTable")
-    declared_slots: List[str] = []
-    for inc_rel in inc_paths:
-        full_inc = f"src/{inc_rel}"
-        if full_inc not in files:
-            errors.append(f"src/kernels/table.hpp includes missing {full_inc}")
+    registered_structs = {str(te.get("struct_name", "")) for te in table_entries}
+    for path_k, content in sorted(files.items()):
+        if not path_k.startswith("src/") or not path_k.endswith((".h", ".hpp", ".cpp", ".inl", ".inc")):
             continue
-        inc_clean = strip_c_comments_and_strings(files[full_inc])
-        for sm in re.finditer(r"\(\s*\*\s*([A-Za-z0-9_]+)\s*\)\s*\(", inc_clean):
+        sc = strip_c_comments_and_strings(content)
+        for m_st in re.finditer(r"\bstruct\s+([A-Za-z0-9_]*(?:KernelTable|KernelSet))\s*\{", sc):
+            found_st = m_st.group(1)
+            if found_st not in registered_structs:
+                errors.append(f"{path_k}: unregistered kernel dispatch table struct '{found_st}' not in scripts/reachability.json")
+
+    all_declared_slots: List[Tuple[str, str]] = []
+    for te in table_entries:
+        st_name = str(te.get("struct_name", ""))
+        hdr_rel = str(te.get("header", ""))
+        disp_rel = str(te.get("dispatch_cpp", ""))
+        tu_pat = str(te.get("tu_pattern", ""))
+        mod_name = str(te.get("module", ""))
+        lead_fields = int(te.get("leading_data_fields", 0))
+        tier_syms: Dict[str, str] = dict(te.get("tier_symbols", {}))
+        disp_toks: Dict[str, str] = dict(te.get("dispatch_tokens", {}))
+
+        if hdr_rel not in files:
+            errors.append(f"Missing kernel table header: {hdr_rel}")
+            continue
+        if disp_rel not in files:
+            errors.append(f"Missing kernel dispatch source: {disp_rel}")
+            continue
+
+        hdr_raw = files[hdr_rel]
+        hdr_sc = strip_c_comments_and_strings(hdr_raw)
+        m_struct = re.search(rf"\bstruct\s+{re.escape(st_name)}\s*\{{([^}}]*)\}}", hdr_sc, flags=re.S)
+        if not m_struct:
+            errors.append(f"{hdr_rel}: missing 'struct {st_name} {{ ... }}'")
+            continue
+        s_body_clean = m_struct.group(1)
+
+        m_struct_raw = re.search(rf"\bstruct\s+{re.escape(st_name)}\s*\{{([^}}]*)\}}", hdr_raw, flags=re.S)
+        inc_paths = re.findall(r'#\s*include\s+"([^"]+\.inc)"', m_struct_raw.group(1) if m_struct_raw else "")
+        if mod_name == "verify" and not inc_paths:
+            errors.append("src/kernels/table.hpp: no slots.inc included in KernelTable")
+
+        declared_slots: List[str] = []
+        for inc_rel in inc_paths:
+            full_inc = f"src/{inc_rel}"
+            if full_inc not in files:
+                errors.append(f"{hdr_rel} includes missing {full_inc}")
+                continue
+            inc_clean = strip_c_comments_and_strings(files[full_inc])
+            for sm in re.finditer(r"\(\s*\*\s*([A-Za-z0-9_]+)\s*\)\s*\(", inc_clean):
+                declared_slots.append(sm.group(1))
+        for sm in re.finditer(r"\(\s*\*\s*([A-Za-z0-9_]+)\s*\)\s*\(", s_body_clean):
             declared_slots.append(sm.group(1))
-    # Also check any direct function pointer fields inside table.hpp itself
-    for sm in re.finditer(r"\(\s*\*\s*([A-Za-z0-9_]+)\s*\)\s*\(", tbl_clean):
-        declared_slots.append(sm.group(1))
 
-    reach_slot_names = [str(e.get("slot", "")) for e in slot_entries]
-    if declared_slots != reach_slot_names:
-        errors.append(f"KernelTable slot declaration mismatch: declared={declared_slots} vs reachability.json={reach_slot_names}")
+        expected_tbl_slots = [str(e.get("slot", "")) for e in slot_entries if str(e.get("table", "")) == st_name]
+        if declared_slots != expected_tbl_slots:
+            errors.append(
+                f"{st_name} ({hdr_rel}) slot declaration mismatch: "
+                f"declared={declared_slots} vs reachability.json={expected_tbl_slots}"
+            )
+        for sl in declared_slots:
+            all_declared_slots.append((st_name, sl))
 
-    # Verify all 7 concrete per-ISA KernelTable TUs define all slots with non-null pointers
-    disp_clean = strip_c_comments_and_strings(files["src/core/dispatch.cpp"])
-    for tier in EXPECTED_TIERS:
-        ktu = f"src/kernels/bobcat_kernels_{tier}.cpp"
-        tsym = EXPECTED_TABLE_SYMBOLS[tier]
-        if ktu not in files:
-            errors.append(f"Missing per-ISA kernel TU: {ktu}")
-            continue
-        ktu_clean = strip_c_comments_and_strings(files[ktu])
-        m_init = re.search(rf"\bKernelTable\s+{tsym}\s*=\s*\{{([^}}]*)\}}", ktu_clean, flags=re.S)
-        if not m_init:
-            errors.append(f"{ktu}: missing 'KernelTable {tsym} = {{ ... }}' definition")
-        else:
-            items = [it.strip() for it in m_init.group(1).split(",") if it.strip()]
-            if len(items) != len(declared_slots):
-                errors.append(f"{ktu}: {tsym} initializes {len(items)} slot(s), expected {len(declared_slots)}")
-            for it in items:
-                if it in ("nullptr", "NULL", "0"):
-                    errors.append(f"{ktu}: {tsym} contains forbidden null slot '{it}'")
-        if f"&{tsym}" not in disp_clean:
-            errors.append(f"src/core/dispatch.cpp: missing dispatch reference to &{tsym}")
+        disp_clean = strip_c_comments_and_strings(files[disp_rel])
+        if len(set(disp_toks.values())) != len(EXPECTED_TIERS):
+            errors.append(f"scripts/reachability.json: {st_name} dispatch_tokens must be distinct across all 7 tiers")
 
-        # Verify each active module's kernels/<tier>.inl exists and defines *_impl functions
-        for se in slot_entries:
-            mod_name = str(se.get("module", ""))
-            slot_name = str(se.get("slot", ""))
-            inl_p = f"src/{mod_name}/kernels/{tier}.inl"
-            if inl_p not in files:
-                errors.append(f"Missing tier kernel body {inl_p} for slot '{slot_name}'")
+        for tier in EXPECTED_TIERS:
+            ktu = tu_pat.format(tier=tier)
+            tsym = tier_syms.get(tier, "")
+            dtok = disp_toks.get(tier, "")
+            if not tsym or not dtok:
+                errors.append(f"scripts/reachability.json: {st_name} missing tier_symbols/dispatch_tokens for '{tier}'")
+                continue
+            if ktu not in files:
+                errors.append(f"Missing per-ISA kernel TU: {ktu}")
+                continue
+            ktu_clean = _expand_simple_object_macros(strip_c_comments_and_strings(files[ktu]))
+            m_init = re.search(rf"\b{re.escape(st_name)}\s+{re.escape(tsym)}\s*=\s*\{{([^}}]*)\}}", ktu_clean, flags=re.S)
+            if not m_init:
+                errors.append(f"{ktu}: missing '{st_name} {tsym} = {{ ... }}' definition")
             else:
-                inl_clean = strip_c_comments_and_strings(files[inl_p])
-                if not re.search(rf"\b{re.escape(slot_name)}_impl\s*\(", inl_clean):
-                    errors.append(f"{inl_p}: missing definition of '{slot_name}_impl'")
+                items = [it.strip() for it in m_init.group(1).split(",") if it.strip()]
+                exp_items = lead_fields + len(declared_slots)
+                if len(items) != exp_items:
+                    errors.append(f"{ktu}: {tsym} initializes {len(items)} item(s), expected {exp_items}")
+                for fn_item in items[lead_fields:]:
+                    if fn_item in ("nullptr", "NULL", "0", "0u", "0U", "0L", "0UL"):
+                        errors.append(f"{ktu}: {tsym} contains forbidden null slot '{fn_item}'")
+            if dtok not in disp_clean:
+                errors.append(f"{disp_rel}: missing dispatch reference to {dtok}")
 
-    # Verify >= 1 live non-test, non-#if-0, non-self production caller for EVERY slot in src/
+            if mod_name == "verify":
+                for sl in declared_slots:
+                    inl_p = f"src/verify/kernels/{tier}.inl"
+                    if inl_p not in files:
+                        errors.append(f"Missing tier kernel body {inl_p} for slot '{sl}'")
+                    else:
+                        inl_clean = strip_c_comments_and_strings(files[inl_p])
+                        if not re.search(rf"\b{re.escape(sl)}_impl\s*\(", inl_clean):
+                            errors.append(f"{inl_p}: missing definition of '{sl}_impl'")
+
+    reach_pairs = [(str(e.get("table", "")), str(e.get("slot", ""))) for e in slot_entries]
+    if all_declared_slots != reach_pairs:
+        errors.append(
+            f"Global 8-table slot order mismatch: declared={len(all_declared_slots)} vs reachability.json={len(reach_pairs)}"
+        )
+
+    # Verify >= 1 live non-test, non-#if-0, non-kernel-TU production caller for EVERY slot in src/
     prod_non_kernel: Dict[str, str] = {
         pk: strip_c_comments_and_strings(cv)
         for pk, cv in files.items()
-        if pk.startswith("src/") and not pk.startswith("src/kernels/") and pk.endswith(".cpp")
+        if pk.startswith("src/") and not _is_kernel_tu_path(pk) and pk.endswith(".cpp")
     }
     for se in slot_entries:
+        st_name = str(se.get("table", ""))
         slot_name = str(se.get("slot", ""))
         call_re = re.compile(rf"(?:\.|->)\s*{re.escape(slot_name)}\s*\(")
         live_callers = [pk for pk, body in sorted(prod_non_kernel.items()) if call_re.search(body)]
         if not live_callers:
-            errors.append(f"DEAD KERNEL SLOT: '{slot_name}' has 0 live non-test production callers in src/")
+            errors.append(f"DEAD KERNEL SLOT: '{st_name}::{slot_name}' has 0 live non-test production callers in src/")
+        for req_caller in se.get("internal_callers", []):
+            if req_caller not in prod_non_kernel or not call_re.search(prod_non_kernel[req_caller]):
+                errors.append(
+                    f"Declared internal_caller '{req_caller}' for '{st_name}::{slot_name}' has no live call site"
+                )
         for req_root in se.get("public_roots", []):
-            # Verify public root exists in production src/ and either calls slot directly or calls internal helper
+            if req_root not in exp_txt_syms:
+                errors.append(f"Public root '{req_root}' for '{st_name}::{slot_name}' is not an exported BOBCAT_1.0 symbol")
             found_root = any(re.search(rf"\b{re.escape(req_root)}\s*\(", body) for body in prod_non_kernel.values())
             if not found_root:
-                errors.append(f"Public root '{req_root}' for slot '{slot_name}' not defined in src/")
+                errors.append(f"Public root '{req_root}' for '{st_name}::{slot_name}' not defined in src/")
 
     # 6. Verify-Then-Commit (VTC) structural check in src/core/commit.cpp
     commit_clean = strip_c_comments_and_strings(files["src/core/commit.cpp"])
@@ -420,7 +505,21 @@ def check_build_dir_artifacts(source_dir: Path, build_dir: Path) -> List[str]:
         return [f"{cc_path}: invalid JSON: {exc}"]
 
     compiled_files = {Path(str(e.get("file", ""))).name for e in entries if isinstance(e, dict)}
-    for req_cpp in ("api.cpp", "dispatch.cpp", "commit.cpp", "posterior.cpp", "calibration.cpp", "bobcat_kernels_scalar.cpp"):
+    for req_cpp in (
+        "api.cpp",
+        "dispatch.cpp",
+        "commit.cpp",
+        "posterior.cpp",
+        "calibration.cpp",
+        "bobcat_kernels_scalar.cpp",
+        "rs1b_kernels_scalar.cpp",
+        "golay_kernels_scalar.cpp",
+        "viterbi_kernels_scalar.cpp",
+        "osd_kernels_scalar.cpp",
+        "ldpc_kernels_scalar.cpp",
+        "vara_kernels_scalar.cpp",
+        "wireless_kernels_scalar.cpp",
+    ):
         if req_cpp not in compiled_files:
             errors.append(f"{cc_path}: missing required production TU '{req_cpp}'")
 
@@ -470,8 +569,8 @@ def evaluate_csv_bundle(
     max_reg_pct: decimal.Decimal,
 ) -> List[str]:
     errors: List[str] = []
-    if max_reg_pct < decimal.Decimal("0") or max_reg_pct > decimal.Decimal("5"):
-        return [f"--max-regression-pct {max_reg_pct} outside [0, 5]"]
+    if not max_reg_pct.is_finite() or max_reg_pct < decimal.Decimal("0") or max_reg_pct > decimal.Decimal("5"):
+        return [f"--max-regression-pct {max_reg_pct} outside finite [0, 5]"]
 
     for req_name, cols in (
         ("latency.csv", LATENCY_COLS),
@@ -490,95 +589,182 @@ def evaluate_csv_bundle(
             continue
 
         if req_name == "quality.csv":
+            def _index_quality(rows: Sequence[Dict[str, str]], tag: str) -> Dict[Tuple[str, str, str, str], Dict[str, str]]:
+                idx_map: Dict[Tuple[str, str, str, str], Dict[str, str]] = {}
+                for r in rows:
+                    frames = int(r["frames"])
+                    corr = int(r["correct"])
+                    rej = int(r["rejected"])
+                    wrong = int(r["wrong"])
+                    acks = int(r["acks"])
+                    f_acks = int(r["false_acks"])
+                    if frames <= 0 or corr + rej + wrong != frames:
+                        errors.append(f"{tag}/quality.csv cell {r['cell']}: correct+rejected+wrong != frames")
+                    if f_acks > 0 or not (0 <= f_acks <= acks <= frames):
+                        errors.append(f"{tag}/quality.csv cell {r['cell']}: invalid false_acks={f_acks} / acks={acks}")
+                    key = (r["cell"], r["impl"], r["snr_cdb"], r["shard"])
+                    if key in idx_map:
+                        errors.append(f"{tag}/quality.csv: duplicate row key {key}")
+                    idx_map[key] = r
+                return idx_map
+
+            b_q = _index_quality(b_rows, "baseline")
+            c_q = _index_quality(c_rows, "candidate")
+            for qk, br in b_q.items():
+                if qk not in c_q:
+                    errors.append(f"quality.csv: missing baseline row {qk} in candidate")
+                    continue
+                cr = c_q[qk]
+                b_fr, c_fr = int(br["frames"]), int(cr["frames"])
+                b_co, c_co = int(br["correct"]), int(cr["correct"])
+                b_wr, c_wr = int(br["wrong"]), int(cr["wrong"])
+                if c_fr < b_fr:
+                    errors.append(f"quality.csv {qk}: candidate frames {c_fr} < baseline {b_fr}")
+                if b_fr > 0 and c_fr > 0:
+                    if c_wr * b_fr > b_wr * c_fr:
+                        errors.append(f"quality.csv {qk}: wrong-frame rate regressed ({c_wr}/{c_fr} > {b_wr}/{b_fr})")
+                    if c_co * b_fr < b_co * c_fr:
+                        errors.append(f"quality.csv {qk}: correct-frame rate regressed ({c_co}/{c_fr} < {b_co}/{b_fr})")
+
+            bobcat_by_pair: Dict[str, List[int]] = {}
             for r in c_rows:
-                frames = int(r["frames"])
-                corr = int(r["correct"])
-                rej = int(r["rejected"])
-                wrong = int(r["wrong"])
-                acks = int(r["acks"])
-                f_acks = int(r["false_acks"])
-                if frames <= 0 or corr + rej + wrong != frames:
-                    errors.append(f"quality.csv cell {r['cell']}: correct+rejected+wrong != frames")
-                if f_acks > 0 or not (0 <= f_acks <= acks <= frames):
-                    errors.append(f"quality.csv cell {r['cell']}: invalid false_acks={f_acks} / acks={acks}")
+                if r["impl"] == "bobcat":
+                    bobcat_by_pair.setdefault(r["pair"], []).append(int(r["correct"]))
+            for pair_id, corrs in bobcat_by_pair.items():
+                if len(corrs) >= 3 and sum(corrs) == 0:
+                    errors.append(f"quality.csv pair '{pair_id}': 0 correct frames across entire {len(corrs)}-point SNR sweep")
 
         elif req_name == "alarms.csv":
-            for r in c_rows:
-                attempts = int(r["attempts"])
-                accepts = int(r["accepts"])
-                ack_acc = int(r["ack_accepts"])
-                unver = int(r["unverified"])
-                if attempts <= 0 or accepts != 0 or ack_acc != 0 or unver != 0:
-                    errors.append(
-                        f"alarms.csv cell {r['cell']}: non-zero false/unverified accepts "
-                        f"(attempts={attempts}, accepts={accepts}, ack_accepts={ack_acc}, unverified={unver})"
-                    )
+            def _index_alarms(rows: Sequence[Dict[str, str]], tag: str) -> Dict[Tuple[str, str, str], Dict[str, str]]:
+                idx_map: Dict[Tuple[str, str, str], Dict[str, str]] = {}
+                for r in rows:
+                    attempts = int(r["attempts"])
+                    accepts = int(r["accepts"])
+                    ack_acc = int(r["ack_accepts"])
+                    unver = int(r["unverified"])
+                    if attempts <= 0 or accepts != 0 or ack_acc != 0 or unver != 0:
+                        errors.append(
+                            f"{tag}/alarms.csv cell {r['cell']}: non-zero false/unverified accepts "
+                            f"(attempts={attempts}, accepts={accepts}, ack_accepts={ack_acc}, unverified={unver})"
+                        )
+                    key = (r["cell"], r["impl"], r["shard"])
+                    if key in idx_map:
+                        errors.append(f"{tag}/alarms.csv: duplicate row key {key}")
+                    idx_map[key] = r
+                return idx_map
+
+            b_a = _index_alarms(b_rows, "baseline")
+            c_a = _index_alarms(c_rows, "candidate")
+            for ak, br in b_a.items():
+                if ak not in c_a:
+                    errors.append(f"alarms.csv: missing baseline cell {ak} in candidate")
+                    continue
+                cr = c_a[ak]
+                if int(cr["attempts"]) < int(br["attempts"]):
+                    errors.append(f"alarms.csv {ak}: candidate attempts {cr['attempts']} < baseline {br['attempts']}")
+                if int(cr["fa_bits"]) < int(br["fa_bits"]):
+                    errors.append(f"alarms.csv {ak}: candidate fa_bits {cr['fa_bits']} < baseline {br['fa_bits']}")
 
         elif req_name == "golden.csv":
-            for r in c_rows:
-                cases = int(r["cases"])
-                ok_c = int(r["ok"])
-                rej_c = int(r["rejected"])
-                err_c = int(r["errors"])
-                mism = int(r["mismatches"])
-                st_err = int(r["stores_on_error"])
-                allocs = int(r["allocations"])
-                if cases <= 0 or ok_c + rej_c + err_c != cases:
-                    errors.append(f"golden.csv cell {r['cell']}: ok+rejected+errors != cases")
-                if mism != 0 or st_err != 0 or allocs != 0:
-                    errors.append(
-                        f"golden.csv cell {r['cell']}: mismatches={mism}, stores_on_error={st_err}, allocations={allocs}"
-                    )
+            def _index_golden(rows: Sequence[Dict[str, str]], tag: str) -> Dict[Tuple[str, str, str, str], Dict[str, str]]:
+                idx_map: Dict[Tuple[str, str, str, str], Dict[str, str]] = {}
+                for r in rows:
+                    cases = int(r["cases"])
+                    ok_c = int(r["ok"])
+                    rej_c = int(r["rejected"])
+                    err_c = int(r["errors"])
+                    mism = int(r["mismatches"])
+                    st_err = int(r["stores_on_error"])
+                    allocs = int(r["allocations"])
+                    if cases <= 0 or ok_c + rej_c + err_c != cases:
+                        errors.append(f"{tag}/golden.csv cell {r['cell']}: ok+rejected+errors != cases")
+                    if mism != 0 or st_err != 0 or allocs != 0:
+                        errors.append(
+                            f"{tag}/golden.csv cell {r['cell']}: mismatches={mism}, stores_on_error={st_err}, allocations={allocs}"
+                        )
+                    key = (r["cell"], r["impl"], r["selector"], r["binding"])
+                    if key in idx_map:
+                        errors.append(f"{tag}/golden.csv: duplicate row key {key}")
+                    idx_map[key] = r
+                return idx_map
+
+            b_g = _index_golden(b_rows, "baseline")
+            c_g = _index_golden(c_rows, "candidate")
+            for gk, br in b_g.items():
+                if gk not in c_g:
+                    errors.append(f"golden.csv: missing baseline cell {gk} in candidate")
+                    continue
+                cr = c_g[gk]
+                b_cs, c_cs = int(br["cases"]), int(cr["cases"])
+                if c_cs < b_cs:
+                    errors.append(f"golden.csv {gk}: candidate cases {c_cs} < baseline {b_cs}")
+                if b_cs > 0 and c_cs > 0:
+                    if int(cr["ok"]) * b_cs < int(br["ok"]) * c_cs:
+                        errors.append(f"golden.csv {gk}: accepted ok rate regressed ({cr['ok']}/{c_cs} < {br['ok']}/{b_cs})")
+                    if int(cr["errors"]) * b_cs > int(br["errors"]) * c_cs:
+                        errors.append(f"golden.csv {gk}: error count increased ({cr['errors']}/{c_cs} > {br['errors']}/{b_cs})")
+                if cr["fixture_set"] == br["fixture_set"] and c_cs == b_cs:
+                    if cr["oracle_hash"] != br["oracle_hash"] or cr["observed_hash"] != br["observed_hash"]:
+                        errors.append(
+                            f"golden.csv {gk}: digest drift vs baseline "
+                            f"(oracle {cr['oracle_hash']} vs {br['oracle_hash']}, observed {cr['observed_hash']} vs {br['observed_hash']})"
+                        )
 
         elif req_name == "latency.csv":
-            def med_ns_per_job(rows: Sequence[Dict[str, str]], impl_filter: str) -> Dict[str, Tuple[int, int]]:
-                by_cell: Dict[str, List[Tuple[int, int]]] = {}
+            def med_ns_per_job(rows: Sequence[Dict[str, str]], impl_filter: str, tag: str) -> Dict[Tuple[str, str], Tuple[int, int]]:
+                by_key: Dict[Tuple[str, str], List[Tuple[int, int]]] = {}
                 for r in rows:
+                    cache_mode = r["cache"].strip()
+                    if cache_mode not in ("warm", "cold"):
+                        errors.append(f"{tag}/latency.csv cell {r['cell']}: invalid cache='{r['cache']}' (expected 'warm' or 'cold')")
+                        continue
                     if r["impl"] != impl_filter:
                         continue
                     ns = int(r["ns"])
                     jobs = int(r["jobs"])
                     mig = int(r["migrations"])
                     if ns <= 0 or jobs <= 0 or mig != 0:
-                        errors.append(f"latency.csv cell {r['cell']}: invalid ns={ns}, jobs={jobs}, migrations={mig}")
+                        errors.append(f"{tag}/latency.csv cell {r['cell']} ({cache_mode}): invalid ns={ns}, jobs={jobs}, migrations={mig}")
                         continue
-                    by_cell.setdefault(r["cell"], []).append((ns, jobs))
-                res: Dict[str, Tuple[int, int]] = {}
-                for cid, pairs in by_cell.items():
+                    by_key.setdefault((r["cell"], cache_mode), []).append((ns, jobs))
+                res: Dict[Tuple[str, str], Tuple[int, int]] = {}
+                for k, pairs in by_key.items():
                     pairs_sorted = sorted(pairs, key=lambda x: decimal.Decimal(x[0]) / decimal.Decimal(x[1]))
-                    res[cid] = pairs_sorted[len(pairs_sorted) // 2]
+                    res[k] = pairs_sorted[len(pairs_sorted) // 2]
                 return res
 
-            base_med = med_ns_per_job(b_rows, "bobcat")
-            cand_med = med_ns_per_job(c_rows, "bobcat")
+            base_med = med_ns_per_job(b_rows, "bobcat", "baseline")
+            cand_med = med_ns_per_job(c_rows, "bobcat", "candidate")
             abs_limits = floors.get("max_ns_per_job", {})
 
-            # Check incumbent >= 1.00x dominance on paired cells
-            inc_by_cell: Dict[str, List[Tuple[int, int]]] = {}
+            inc_by_key: Dict[Tuple[str, str], List[Tuple[int, int]]] = {}
             for r in c_rows:
-                if r["impl"] != "bobcat":
-                    inc_by_cell.setdefault(r["cell"], []).append((int(r["ns"]), int(r["jobs"])))
+                cache_mode = r["cache"].strip()
+                if r["impl"] != "bobcat" and cache_mode in ("warm", "cold"):
+                    inc_by_key.setdefault((r["cell"], cache_mode), []).append((int(r["ns"]), int(r["jobs"])))
 
-            for cid, (b_ns, b_jobs) in base_med.items():
-                if cid not in cand_med:
-                    errors.append(f"latency.csv: missing baseline cell '{cid}' in candidate")
+            for (cid, cache_mode), (b_ns, b_jobs) in base_med.items():
+                if (cid, cache_mode) not in cand_med:
+                    errors.append(f"latency.csv: missing baseline (cell='{cid}', cache='{cache_mode}') in candidate")
                     continue
-                c_ns, c_jobs = cand_med[cid]
-                # Cross-multiplied integer regression check: c_ns / c_jobs <= (1 + max_reg_pct/100) * (b_ns / b_jobs)
+                c_ns, c_jobs = cand_med[(cid, cache_mode)]
                 scale_num = int((decimal.Decimal("100") + max_reg_pct) * decimal.Decimal("1000"))
                 if c_ns * b_jobs * 100000 > b_ns * c_jobs * scale_num:
-                    errors.append(f"latency.csv cell {cid}: candidate regressed > {max_reg_pct}% vs baseline")
+                    errors.append(f"latency.csv cell {cid} ({cache_mode}): candidate regressed > {max_reg_pct}% vs baseline")
 
-            for cid, (c_ns, c_jobs) in cand_med.items():
-                if cid in abs_limits:
-                    lim_ns = int(abs_limits[cid])
+            for (cid, cache_mode), (c_ns, c_jobs) in cand_med.items():
+                floor_key = f"{cid}:{cache_mode}" if f"{cid}:{cache_mode}" in abs_limits else cid
+                if floor_key in abs_limits:
+                    lim_ns = int(abs_limits[floor_key])
                     if c_ns > lim_ns * c_jobs:
-                        errors.append(f"latency.csv cell {cid}: {c_ns / c_jobs:.1f} ns exceeds floor {lim_ns} ns")
-                if cid in inc_by_cell:
-                    # Must beat or tie fastest incumbent (c_ns / c_jobs <= inc_ns / inc_jobs)
-                    for inc_ns, inc_jobs in inc_by_cell[cid]:
+                        errors.append(f"latency.csv cell {cid} ({cache_mode}): {c_ns / c_jobs:.1f} ns exceeds floor {lim_ns} ns")
+                if (cid, cache_mode) in inc_by_key:
+                    for inc_ns, inc_jobs in inc_by_key[(cid, cache_mode)]:
                         if c_ns * inc_jobs > inc_ns * c_jobs:
-                            errors.append(f"latency.csv cell {cid}: slower than incumbent ({c_ns/c_jobs:.1f} > {inc_ns/inc_jobs:.1f} ns)")
+                            errors.append(
+                                f"latency.csv cell {cid} ({cache_mode}): slower than incumbent "
+                                f"({c_ns/c_jobs:.1f} > {inc_ns/inc_jobs:.1f} ns)"
+                            )
 
     return errors
 
@@ -592,9 +778,9 @@ def run_selftest(repo_root: Path) -> None:
 
     base_files = load_repo_files_for_source_check(repo_root)
     clean_errs = check_source_map(base_files)
-    expect(not clean_errs, f"Clean M0 repository failed check_source_map: {clean_errs}")
+    expect(not clean_errs, f"Clean BOBCAT_1.0 repository failed check_source_map: {clean_errs}")
 
-    # Negative source mutations (every single mutation must independently force errors!)
+    # Negative source mutations across M0..M3-B (every single mutation must independently force errors!)
     mutations: List[Tuple[str, Callable[[Dict[str, str]], None]]] = [
         ("AGENTS.md anchor tamper", lambda m: m.__setitem__("AGENTS.md", m["AGENTS.md"] + "\ndrift\n")),
         ("duplicate anchor heading", lambda m: m.__setitem__(
@@ -629,6 +815,21 @@ def run_selftest(repo_root: Path) -> None:
         ("removed BOBCAT_V_TIE guard in commit.cpp", lambda m: m.__setitem__(
             "src/core/commit.cpp",
             m["src/core/commit.cpp"].replace("BOBCAT_V_TIE", "0u"))),
+        ("dead slot in M3-B VaraKernelTable", lambda m: m.__setitem__(
+            "src/vara_hf/kernels.hpp",
+            m["src/vara_hf/kernels.hpp"].replace("struct VaraKernelTable {", "struct VaraKernelTable {\n    void (*dead_vara_slot)(void) noexcept;"))),
+        ("nullptr slot in M3-A LdpcKernelTable AVX-512", lambda m: m.__setitem__(
+            "src/ldpc/ldpc_kernels_avx512.cpp",
+            m["src/ldpc/ldpc_kernels_avx512.cpp"].replace("k_avx512::pack_le64_to_msb", "nullptr"))),
+        ("missing &osd_kernels_neon_v80() in M2 OSD dispatch", lambda m: m.__setitem__(
+            "src/osd/dispatch.cpp",
+            m["src/osd/dispatch.cpp"].replace("&osd_kernels_neon_v80()", "&osd_kernels_scalar()"))),
+        ("#if 0 caller hiding M3-B adsb_count_valid_sums", lambda m: m.__setitem__(
+            "src/wireless/engine.cpp",
+            "#if 0\n" + m["src/wireless/engine.cpp"] + "\n#endif\n")),
+        ("unregistered 9th RogueKernelTable in src/", lambda m: m.__setitem__(
+            "src/core/api.cpp",
+            m["src/core/api.cpp"] + "\nstruct RogueKernelTable { void (*fn)(void) noexcept; };\n")),
     ]
 
     for label, mut_fn in mutations:
@@ -639,6 +840,7 @@ def run_selftest(repo_root: Path) -> None:
 
     # CSV matrix positive & negative checks
     h64 = "a" * 64
+    h64_b = "b" * 64
     lat_hdr = ",".join(LATENCY_COLS)
     qual_hdr = ",".join(QUALITY_COLS)
     alm_hdr = ",".join(ALARMS_COLS)
@@ -660,9 +862,13 @@ def run_selftest(repo_root: Path) -> None:
     expect(not evaluate_csv_bundle(good_bundle, good_bundle, floors, decimal.Decimal("5")),
            "Valid CSV bundle falsely failed")
 
-    # Negative CSV mutations
+    # Negative CSV mutations (18 checks)
     expect(bool(evaluate_csv_bundle(good_bundle, good_bundle, floors, decimal.Decimal("5.1"))),
            "max-regression-pct > 5 was not rejected")
+    expect(bool(evaluate_csv_bundle(good_bundle, good_bundle, floors, decimal.Decimal("NaN"))),
+           "max-regression-pct NaN was not rejected cleanly")
+    expect(bool(evaluate_csv_bundle(good_bundle, good_bundle, floors, decimal.Decimal("Infinity"))),
+           "max-regression-pct Infinity was not rejected cleanly")
 
     bad_reg = dict(good_bundle)
     bad_reg["latency.csv"] = f"{lat_hdr}\n" + lat_row_ok.replace(",200000,", ",215000,") + f"\n{lat_inc_ok}\n"
@@ -674,20 +880,79 @@ def run_selftest(repo_root: Path) -> None:
     expect(bool(evaluate_csv_bundle(good_bundle, bad_inc, floors, decimal.Decimal("5"))),
            "Slower-than-incumbent cell was not rejected")
 
+    bad_cache_swap = dict(good_bundle)
+    bad_cache_swap["latency.csv"] = f"{lat_hdr}\n" + lat_row_ok.replace(",warm,", ",cold,") + f"\n{lat_inc_ok.replace(',warm,', ',cold,')}\n"
+    expect(bool(evaluate_csv_bundle(good_bundle, bad_cache_swap, floors, decimal.Decimal("5"))),
+           "Re-pairing warm baseline with cold candidate in latency.csv was not rejected")
+
+    lat_cold_base = lat_row_ok.replace(",warm,", ",cold,").replace(",200000,", ",250000,")
+    both_cache_base = dict(good_bundle)
+    both_cache_base["latency.csv"] = f"{lat_hdr}\n{lat_row_ok}\n{lat_cold_base}\n{lat_inc_ok}\n"
+    both_cache_bad_cold = dict(both_cache_base)
+    both_cache_bad_cold["latency.csv"] = (
+        f"{lat_hdr}\n{lat_row_ok}\n" + lat_cold_base.replace(",250000,", ",280000,") + f"\n{lat_inc_ok}\n"
+    )
+    expect(bool(evaluate_csv_bundle(both_cache_base, both_cache_bad_cold, {"max_ns_per_job": {"c1:warm": 300, "c1:cold": 300}}, decimal.Decimal("5"))),
+           "12% cold-cache latency regression masked by warm-cache row was not rejected")
+
     bad_alm = dict(good_bundle)
     bad_alm["alarms.csv"] = f"{alm_hdr}\n" + alm_row_ok.replace(",3000000,1,0,0,0,", ",3000000,1,1,0,0,") + "\n"
     expect(bool(evaluate_csv_bundle(good_bundle, bad_alm, floors, decimal.Decimal("5"))),
            "1 false alarm in alarms.csv was not rejected")
+
+    bad_alm_shrunk = dict(good_bundle)
+    bad_alm_shrunk["alarms.csv"] = f"{alm_hdr}\n" + alm_row_ok.replace(",3000000,", ",1000000,") + "\n"
+    expect(bool(evaluate_csv_bundle(good_bundle, bad_alm_shrunk, floors, decimal.Decimal("5"))),
+           "Shrunk attempts vs baseline in alarms.csv was not rejected")
+
+    bad_alm_missing = dict(good_bundle)
+    bad_alm_missing["alarms.csv"] = f"{alm_hdr}\n" + alm_row_ok.replace("c1,", "c2,", 1) + "\n"
+    expect(bool(evaluate_csv_bundle(good_bundle, bad_alm_missing, floors, decimal.Decimal("5"))),
+           "Deleted baseline cell in alarms.csv was not rejected")
 
     bad_fack = dict(good_bundle)
     bad_fack["quality.csv"] = f"{qual_hdr}\n" + qual_row_ok.replace(",990,0,", ",990,1,") + "\n"
     expect(bool(evaluate_csv_bundle(good_bundle, bad_fack, floors, decimal.Decimal("5"))),
            "1 false ACK in quality.csv was not rejected")
 
+    bad_qual_reg = dict(good_bundle)
+    bad_qual_reg["quality.csv"] = f"{qual_hdr}\n" + qual_row_ok.replace(",1000,990,10,0,990,0,", ",1000,950,50,0,950,0,") + "\n"
+    expect(bool(evaluate_csv_bundle(good_bundle, bad_qual_reg, floors, decimal.Decimal("5"))),
+           "Correct-frame sensitivity regression vs baseline in quality.csv was not rejected")
+
+    bad_qual_wrong = dict(good_bundle)
+    bad_qual_wrong["quality.csv"] = f"{qual_hdr}\n" + qual_row_ok.replace(",1000,990,10,0,990,0,", ",1000,990,9,1,990,0,") + "\n"
+    expect(bool(evaluate_csv_bundle(good_bundle, bad_qual_wrong, floors, decimal.Decimal("5"))),
+           "Undetected wrong-frame increase vs baseline in quality.csv was not rejected")
+
+    bad_qual_missing = dict(good_bundle)
+    bad_qual_missing["quality.csv"] = f"{qual_hdr}\n" + qual_row_ok.replace("c1,", "c_other,", 1) + "\n"
+    expect(bool(evaluate_csv_bundle(good_bundle, bad_qual_missing, floors, decimal.Decimal("5"))),
+           "Deleted baseline row in quality.csv was not rejected")
+
+    zero_sweep_rows = "\n".join(
+        f"c_{s},p_broken,bobcat,{h64},release,{h64},{s},0,450,0,450,0,0,0,57600,450,{h64},{h64}"
+        for s in (100, 200, 300)
+    )
+    bad_zero_sweep = dict(good_bundle)
+    bad_zero_sweep["quality.csv"] = f"{qual_hdr}\n{qual_row_ok}\n{zero_sweep_rows}\n"
+    expect(bool(evaluate_csv_bundle(bad_zero_sweep, bad_zero_sweep, floors, decimal.Decimal("5"))),
+           "All-zero-correct 3-point broken quality sweep was not rejected")
+
     bad_store = dict(good_bundle)
     bad_store["golden.csv"] = f"{gld_hdr}\n" + gld_row_ok.replace(",0,0,0,", ",0,1,0,") + "\n"
     expect(bool(evaluate_csv_bundle(good_bundle, bad_store, floors, decimal.Decimal("5"))),
            "stores_on_error=1 in golden.csv was not rejected")
+
+    bad_gld_missing = dict(good_bundle)
+    bad_gld_missing["golden.csv"] = f"{gld_hdr}\n" + gld_row_ok.replace("c1,", "c2,", 1) + "\n"
+    expect(bool(evaluate_csv_bundle(good_bundle, bad_gld_missing, floors, decimal.Decimal("5"))),
+           "Deleted baseline cell in golden.csv was not rejected")
+
+    bad_gld_hash = dict(good_bundle)
+    bad_gld_hash["golden.csv"] = f"{gld_hdr}\n" + gld_row_ok[:-64] + h64_b + "\n"
+    expect(bool(evaluate_csv_bundle(good_bundle, bad_gld_hash, floors, decimal.Decimal("5"))),
+           "Drifted observed_hash vs baseline in golden.csv was not rejected")
 
     if failures:
         raise RuntimeError("verify_perf_gates.py self-test failed:\n  - " + "\n  - ".join(failures))
@@ -701,14 +966,14 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         print(f"SELF-TEST FAILURE: {exc}", file=sys.stderr)
         return 1
 
-    ap = argparse.ArgumentParser(description="BOBCAT_1.0 Spec-Anchor, Reachability & CSV Ratchet Verifier.")
-    ap.add_argument("--check-source", type=Path, default=None, help="Verify source tree against Spec Anchor & reachability.")
+    ap = argparse.ArgumentParser(description="BOBCAT_1.0 Spec-Anchor, 8-Table Reachability & CSV Ratchet Verifier.")
+    ap.add_argument("--check-source", type=Path, default=None, help="Verify source tree against Spec Anchor & 40/40 reachability.")
     ap.add_argument("--build-dir", type=Path, default=None, help="Optional CMake build directory to cross-check.")
     ap.add_argument("--baseline-dir", type=Path, default=None)
     ap.add_argument("--candidate-dir", type=Path, default=None)
     ap.add_argument("--grid", type=Path, default=None)
     ap.add_argument("--floors", type=Path, default=None)
-    ap.add_argument("--milestone", type=str, default="M0")
+    ap.add_argument("--milestone", type=str, default="BOBCAT_1.0")
     ap.add_argument("--max-regression-pct", type=str, default="5")
     ap.add_argument("--self-test", action="store_true")
     ap.add_argument("--selftest-only", action="store_true")
@@ -720,7 +985,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         and args.baseline_dir is None
         and args.candidate_dir is None
     ):
-        print("PASS: verify_perf_gates.py self-tests (22 in-memory Spec-Anchor, dead-slot, VTC & CSV ratchet checks) passed.")
+        print(
+            f"PASS: verify_perf_gates.py self-tests ({SELF_TEST_COUNT} in-memory Spec-Anchor, "
+            "8-table/40-slot dead-slot, VTC & CSV ratchet checks) passed."
+        )
         return 0
 
     if args.check_source is None and args.baseline_dir is None and args.candidate_dir is None:
@@ -743,7 +1011,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 print(f"ERROR: invalid --build-dir {bdir}", file=sys.stderr)
                 return 2
             errors.extend(check_build_dir_artifacts(sdir, bdir))
-        summaries.append("Spec Anchor, 50-symbol 4-way ABI, zero-alloc/zero-float source, VTC & 2/2 KernelTable reachability verified")
+        summaries.append(
+            "Spec Anchor, 50-symbol 4-way ABI, zero-alloc/zero-float source, VTC & "
+            "40/40 KernelTable reachability across 8 tables (56/56 ISA TUs) verified"
+        )
 
     if args.baseline_dir is not None or args.candidate_dir is not None:
         if args.baseline_dir is None or args.candidate_dir is None:
@@ -779,7 +1050,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         return 1
 
     if args.self_test:
-        summaries.insert(0, "22/22 self-tests passed")
+        summaries.insert(0, f"{SELF_TEST_COUNT}/{SELF_TEST_COUNT} self-tests passed")
     print("PASS: " + "; ".join(summaries) + ".")
     return 0
 
