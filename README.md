@@ -1,6 +1,4 @@
-<img src="docs/logo.svg" alt="Bobcat logo" width="96" height="96" align="right">
-
-# Bobcat (`BOBCAT_1.0`)
+# <img src="docs/logo.svg" alt="Bobcat logo" width="64" height="64" align="absmiddle">&nbsp; Bobcat (`BOBCAT_1.0`)
 
 **Patent-free, zero-allocation soft-decision error correction for radio, wireless, and 2D optical links (`BSD-3-Clause`).**
 
