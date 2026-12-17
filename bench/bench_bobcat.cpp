@@ -2092,7 +2092,8 @@ static M3bAvailability probe_m3b_features() noexcept {
     vp.session = 0x1234u;
     vp.sequence = 1u;
     size_t ws_bytes = 0u;
-    av.vara_hf = check_probe("vara_hf", bobcat_vara_hf_workspace_bytes(&vp, &ws_bytes), ws_bytes);
+    bobcat_status_t st = bobcat_vara_hf_workspace_bytes(&vp, &ws_bytes);
+    av.vara_hf = check_probe("vara_hf", st, ws_bytes);
 
     bobcat_adsb_params_t ap{};
     ap.struct_bytes = sizeof(ap);
@@ -2103,7 +2104,8 @@ static M3bAvailability probe_m3b_features() noexcept {
     ap.burst_start = BOBCAT_NO_INDEX;
     ap.burst_bits = 0u;
     ws_bytes = 0u;
-    av.adsb = check_probe("adsb", bobcat_adsb_workspace_bytes(&ap, &ws_bytes), ws_bytes);
+    st = bobcat_adsb_workspace_bytes(&ap, &ws_bytes);
+    av.adsb = check_probe("adsb", st, ws_bytes);
 
     bobcat_ble_params_t bp{};
     bp.struct_bytes = sizeof(bp);
@@ -2115,7 +2117,8 @@ static M3bAvailability probe_m3b_features() noexcept {
     bp.channel = 38u;
     bp.list = 8u;
     ws_bytes = 0u;
-    av.ble = check_probe("ble", bobcat_ble_workspace_bytes(&bp, &ws_bytes), ws_bytes);
+    st = bobcat_ble_workspace_bytes(&bp, &ws_bytes);
+    av.ble = check_probe("ble", st, ws_bytes);
 
     bobcat_rfid_params_t rp{};
     rp.struct_bytes = sizeof(rp);
@@ -2130,7 +2133,8 @@ static M3bAvailability probe_m3b_features() noexcept {
     rp.line.last_level = 0u;
     rp.line.last_bit = 0u;
     ws_bytes = 0u;
-    av.rfid = check_probe("rfid", bobcat_rfid_workspace_bytes(&rp, &ws_bytes), ws_bytes);
+    st = bobcat_rfid_workspace_bytes(&rp, &ws_bytes);
+    av.rfid = check_probe("rfid", st, ws_bytes);
 
     std::printf("[M3-B probe] vara_hf=%s adsb=%s ble=%s rfid=%s\n",
                 av.vara_hf ? "ACTIVE" : "DEFERRED(skip)",
