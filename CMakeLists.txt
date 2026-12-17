@@ -231,3 +231,7 @@ install(FILES
 if(BOBCAT_BUILD_TESTS)
     include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/BobcatTests.cmake")
 endif()
+
+if(BOBCAT_BUILD_BENCH AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/bench/CMakeLists.txt")
+    add_subdirectory(bench)
+endif()
