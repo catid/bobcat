@@ -59,6 +59,13 @@ foreach(_mod IN ITEMS
     endif()
 endforeach()
 
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/vara_hf/sources.cmake")
+    include("${CMAKE_CURRENT_SOURCE_DIR}/src/vara_hf/sources.cmake")
+endif()
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/wireless/sources.cmake")
+    include("${CMAKE_CURRENT_SOURCE_DIR}/src/wireless/sources.cmake")
+endif()
+
 add_library(bobcat_core_obj OBJECT ${BOBCAT_CORE_SOURCES})
 target_include_directories(bobcat_core_obj PUBLIC
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
@@ -103,6 +110,13 @@ elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64)$")
     bobcat_add_simd_tu(bobcat_k_neon_v80
         src/kernels/bobcat_kernels_neon_v80.cpp BOBCAT_HAS_KERNEL_NEON_V80
         -march=armv8-a+simd+nocrypto -mno-outline-atomics)
+endif()
+
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/vara_hf/simd.cmake")
+    include("${CMAKE_CURRENT_SOURCE_DIR}/src/vara_hf/simd.cmake")
+endif()
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/wireless/simd.cmake")
+    include("${CMAKE_CURRENT_SOURCE_DIR}/src/wireless/simd.cmake")
 endif()
 
 if(BOBCAT_DISPATCH_DEFS)
