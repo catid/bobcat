@@ -1,0 +1,30 @@
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64)$")
+    bobcat_add_simd_tu(bobcat_osd_ssse3
+        src/osd/osd_kernels_ssse3.cpp BOBCAT_HAS_OSD_SSSE3
+        -march=x86-64 -mssse3 -mno-sse4.1 -mno-sse4.2 -mno-avx -mno-avx2 -mno-avx512f -mno-gfni
+        ${BOBCAT_X86_TAIL_DISABLES})
+
+    bobcat_add_simd_tu(bobcat_osd_avx2
+        src/osd/osd_kernels_avx2.cpp BOBCAT_HAS_OSD_AVX2
+        -march=x86-64 -mavx2 -mno-avx512f -mno-gfni -mno-fma -mno-f16c
+        ${BOBCAT_X86_TAIL_DISABLES})
+
+    bobcat_add_simd_tu(bobcat_osd_avx2_gfni
+        src/osd/osd_kernels_avx2_gfni.cpp BOBCAT_HAS_OSD_AVX2_GFNI
+        -march=x86-64 -mavx2 -mgfni -mno-avx512f -mno-fma -mno-f16c
+        ${BOBCAT_X86_TAIL_DISABLES})
+
+    bobcat_add_simd_tu(bobcat_osd_avx512
+        src/osd/osd_kernels_avx512.cpp BOBCAT_HAS_OSD_AVX512
+        -march=x86-64 -mavx512f -mavx512bw -mavx512vl -mno-avx512dq -mno-gfni
+        ${BOBCAT_X86_TAIL_DISABLES})
+
+    bobcat_add_simd_tu(bobcat_osd_avx512_gfni
+        src/osd/osd_kernels_avx512_gfni.cpp BOBCAT_HAS_OSD_AVX512_GFNI
+        -march=x86-64 -mavx512f -mavx512bw -mavx512vl -mno-avx512dq -mgfni
+        ${BOBCAT_X86_TAIL_DISABLES})
+elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64)$")
+    bobcat_add_simd_tu(bobcat_osd_neon_v80
+        src/osd/osd_kernels_neon_v80.cpp BOBCAT_HAS_OSD_NEON_V80
+        -march=armv8-a+simd+nocrypto -mno-outline-atomics)
+endif()
