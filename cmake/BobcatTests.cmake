@@ -88,3 +88,13 @@ endif()
 if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/wireless/tests.cmake")
     include("${CMAKE_CURRENT_SOURCE_DIR}/src/wireless/tests.cmake")
 endif()
+
+# Keep libgcc's runtime-selected LSE helpers out of the linked ARMv8.0 tests.
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64)$" AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    get_property(_bobcat_tests DIRECTORY PROPERTY TESTS)
+    foreach(_test IN LISTS _bobcat_tests)
+        if(TARGET ${_test})
+            target_compile_options(${_test} PRIVATE -mno-outline-atomics)
+        endif()
+    endforeach()
+endif()
