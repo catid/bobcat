@@ -33,6 +33,8 @@ Pinned unit-vector smoke fixtures include `M17` $`m = 1 \mapsto \texttt{0x0018EB
 
 ## 2. Extended Golay $`(24, 12, 8)`$ & Turyn 512-Triple Soft-ML
 
+The [NEON scan](../../code_math.md) partitions the same packed keys into two streams and combines their maxima, preserving the tie rule.
+
 ### 2.1 Algebraic Invariants (Theorems `19–21`, `24`)
 
 The M17 Extended Golay code $`\mathcal{C}_{\mathrm{M17}} \subset \mathbb{F}_2^{24}`$ has dimension $`12`$, exact minimum distance $`d_{\min} = 8`$, and exact Hamming weight enumerator:

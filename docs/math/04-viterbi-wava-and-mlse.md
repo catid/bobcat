@@ -87,6 +87,8 @@ Ties in the frontier order by descending split time, ascending predecessor state
 
 ## 4. Four-Pass Tail-Biting WAVA & Fixed-Point ML Optimality (Theorems `51–52`)
 
+The separate VARA control decoder uses [bounded metric packing](../../code_math.md) for its 64-step passes. It retains the original observations for verification.
+
 For tail-biting convolutional codes (including $`K = 9`$, $`256`$-state `HF-CTRL WAVA`), optimal decoding requires minimizing cost over the subset of **circular** paths starting and ending at the same state $`s_0 = s_T`$. Exhaustive all-start-state Viterbi would cost $`S = 256`$ full trellis passes.
 
 Bobcat runs **exactly four full circulations** ($`4T`$ trellis steps) of **Wrap-Around Viterbi (`WAVA`)**:

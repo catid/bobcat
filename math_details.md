@@ -57,6 +57,8 @@ All 50 symbols in [`include/bobcat/bobcat.h`](include/bobcat/bobcat.h) and `src/
 
 ## 4. Recommended Reading Paths
 
+For the mapping from equations to ARMv8.0-A vector lanes, see the [implementation notes](code_math.md).
+
 - **Modem & PHY Integrators:** Start with [`math.md`](math.md), then read [Chapter 1](docs/math/01-verification-and-vtc.md) (LLR scaling, look budgets, and `rx.reference` rules) followed by your target PHY chapter ([Chapter 2](docs/math/02-rs1b-and-qr-headers.md) optical/CCSDS RS, [Chapter 3](docs/math/03-short-block-and-osd.md) M17/POCSAG/BT/OSD, [Chapter 4](docs/math/04-viterbi-wava-and-mlse.md) Viterbi/WAVA/MLSE, or [Chapter 5](docs/math/05-ldpc-and-harq.md) HF LDPC/VARA/wireless).
 - **Security & Protocol Auditors:** Read [Chapter 1](docs/math/01-verification-and-vtc.md) (null false-acceptance bounds, no double credit, and `VTC` zero-store non-mutation) together with [Chapter 5](docs/math/05-ldpc-and-harq.md) (Mode S 3-error ambiguity and deterministic VARA zero-false-ACK theorem).
 - **Formal Verification Reviewers:** Read [Chapter 6](docs/math/06-formal-proofs-map.md) and [`proofs/bobcat_bounds/README.md`](proofs/bobcat_bounds/README.md), then execute `lake clean && lake build && lake env lean AxiomAudit.lean` under `proofs/bobcat_bounds/`.

@@ -14,6 +14,8 @@ These constructions are formalized by Lean 4 theorems **`25–30`**, **`48`**, *
 
 ## 1. Layered Normalized Min-Sum LDPC & Hybrid BP+OSD (`bobcat_ldpc_hf`)
 
+The [NEON short-check update](../../code_math.md) computes each extrinsic minimum by partitioning the other lanes. It keeps the layered row order even when several magnitudes tie.
+
 ### 1.1 Exact Integer Layered Min-Sum Schedule (Theorem `55`)
 
 To maximize convergence speed while eliminating floating-point drift, Bobcat executes **row-layered normalized min-sum** entirely in integer arithmetic:

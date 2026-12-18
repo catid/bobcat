@@ -84,6 +84,8 @@ Because each $`F_s`$ is a field isomorphism ($`F_s(a \oplus b) = F_s(a) \oplus F
 
 ## 2. Algebraic Bounded-Distance Decoding & Division-Free 49-Byte RiBM
 
+The [NEON syndrome loop](../../code_math.md) combines four Horner steps by linearity of polynomial reduction.
+
 ### 2.1 Syndromes, Erasure Convolution & Berlekamp–Massey (Theorems `09–12`)
 
 Given received symbols $`y_0, \dots, y_{n-1}`$ and declared erasure set $`E \subseteq \{0, \dots, n-1\}`$ with $`e = \lvert E \rvert \le r`$:
@@ -104,7 +106,7 @@ Because $`S(z)\Gamma(z)`$ eliminates all pole residues at $`X_j^{-1}`$ for $`j \
 
 Field inversions inside the inner BM loop stall SIMD lanes. Bobcat's optimized $`r \le 32`$ single-word engine uses **Reformulated Inversionless Berlekamp–Massey (RiBM)**, keeping all $`32`$ syndrome/evaluator lanes and all $`17`$ locator coefficients packed inside **49 active bytes of a single 512-bit vector register** (with a separate backup vector $`\Theta`$). Instead of dividing by $`b`$, RiBM updates $`C \leftarrow b \cdot C \oplus d \cdot z^m B`$, preserving a nonzero common scalar factor $`\alpha = C_0 \ne 0`$ across $`(C, \Lambda, \Omega)`$ at every iteration (`BobcatBounds.ribm_scaled_equivalence`). Because both numerator and denominator of Forney's formula scale by $`\alpha`$, the ratio cancels identically without ever normalizing $`C(0)`$.
 
-For $`r \gt 32`$ or locator degree above $`16`$, Bobcat switches cleanly to striped multi-register / arena rows. On non-GFNI SIMD targets (`AVX-512`, `AVX2`, `SSSE3`, `ARMv8.0-A NEON`), fixed multiplications split into low/high nibble table shuffles (`VPSHUFB` / `VTBL`), while variable multiplications execute 8 carry-reduced masked shifts. Multi-word batches (`B` homogeneous codewords) store one column per SIMD lane across tiled widths `64 / 32 / 16 / 1` with masked inactive lanes and zero out-of-bounds loads.
+For $`r \gt 32`$ or locator degree above $`16`$, Bobcat switches cleanly to striped multi-register / arena rows. On non-GFNI SIMD targets (`AVX-512`, `AVX2`, `SSSE3`, `ARMv8.0-A NEON`), fixed multiplications split into low/high nibble table shuffles (`VPSHUFB` / `VTBL`), while variable multiplications use eight carry-reduced masked shifts on x86 and widening polynomial byte products on NEON. Multi-word batches (`B` homogeneous codewords) store one column per SIMD lane across tiled widths `64 / 32 / 16 / 1` with masked inactive lanes and zero out-of-bounds loads.
 
 ### 2.3 Chien Search, Forney Magnitudes & Exact Transport Commutation (Theorems `14–18`)
 
