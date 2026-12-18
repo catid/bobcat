@@ -117,6 +117,8 @@ Each SIMD backend compiles as an isolated translation unit with strict ISA flags
 
 ## 5. Reproducing the Certification Suite
 
+For ARM runs, record the host, compiler, CPU affinity and active selector separately. Count a batch of 64 as one timed call and 64 codewords for throughput. The [NEON implementation notes](code_math.md) describe the kernels. Host-specific results belong in separate output directories so the certified grids retain their original provenance.
+
 ```bash
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release \
   -DBOBCAT_BUILD_BENCH=ON -DBOBCAT_TEST_HOOKS=OFF -DBOBCAT_WARNINGS_AS_ERRORS=ON

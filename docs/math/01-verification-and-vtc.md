@@ -10,6 +10,8 @@ This chapter derives the exact fixed-point LLR arithmetic, null-hypothesis tail 
 
 ## 1. Sign Convention, Quantization & Overflow-Safe `Q8` Ingest
 
+At unit gain the [NEON ingest path](../../code_math.md) clips the signed minimum before widening and accumulates clipping flags across vectors.
+
 ### 1.1 Canonical LLR Units and Symmetric Clamping
 
 Bobcat enforces a single wire-bit sign convention across all 50 C99 exports:

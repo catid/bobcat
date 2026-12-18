@@ -115,6 +115,8 @@ Optical, packet-radio, and space-telemetry standards use four incompatible 1-byt
 
 ## 6. Mathematical Complexity & Formal Proof Coverage ([Chapter 6](docs/math/06-formal-proofs-map.md))
 
+The [NEON implementation notes](code_math.md) derive the bounds used for packed metrics and explain where binary-field reductions can be shared.
+
 Measured cross-ISA throughput and SNR/FER curves are published separately in `BENCHMARKS.md`; the table below summarizes the deterministic mathematical structure and exact formal-verification closure across Bobcat's **64 zero-Mathlib Lean 4 theorems** (`proofs/bobcat_bounds/`):
 
 | Subsystem | Core Mathematical Method | Structural Budget / Exact Scope | Lean 4 Modules & Theorems |
