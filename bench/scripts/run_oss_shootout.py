@@ -278,6 +278,152 @@ def run_cmd_json(prefix: list[str], cmd: list[str]) -> dict[str, Any]:
     return json.loads(lines[-1])
 
 
+def verify_build_manifest(
+    sandbox: Path,
+    libbobcat: Path,
+    bobcat_sha: str,
+    git_sha_resolver=resolve_git_sha,
+) -> Path:
+    """R2-P1-08 + R4-P1-03: Unconditionally verify schema-v2 manifest, libbobcat.so SHA-256,
+    bobcat_git_sha, KA9Q libfec.so, and every competitor binary/archive/checkout."""
+    bin_dir = sandbox / "bin"
+    manifest_path = sandbox / "build_manifest.json"
+    if not manifest_path.is_file():
+        raise FileNotFoundError(
+            f"Missing {manifest_path}; re-run bench/scripts/fetch_and_build_competitors.sh to emit build_manifest.json"
+        )
+    build_manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    if build_manifest.get("schema_version") != 2:
+        raise AssertionError(
+            f"build_manifest.json schema_version={build_manifest.get('schema_version')!r} != 2; rebuild sandbox"
+        )
+    exp_bobcat_git_sha = str(build_manifest.get("bobcat_git_sha", "")).strip()
+    if len(exp_bobcat_git_sha) != 40 or bobcat_sha != exp_bobcat_git_sha:
+        raise AssertionError(
+            f"bobcat git SHA drift vs build_manifest.json ({bobcat_sha} != {exp_bobcat_git_sha!r})"
+        )
+    exp_bobcat_adapter_sha = str(build_manifest.get("bobcat_adapter_bin_sha256", "")).strip()
+    act_bobcat_adapter_sha = hashlib.sha256((bin_dir / "bobcat-bench-bobcat").read_bytes()).hexdigest()
+    if len(exp_bobcat_adapter_sha) != 64 or exp_bobcat_adapter_sha != act_bobcat_adapter_sha:
+        raise AssertionError(
+            f"bobcat-bench-bobcat binary drift vs build_manifest.json ({act_bobcat_adapter_sha} != {exp_bobcat_adapter_sha!r})"
+        )
+    # R4-P1-03: Unconditionally verify the selected libbobcat.so digest regardless of path spelling!
+    exp_libbobcat_path = str(build_manifest.get("libbobcat_so_path", "")).strip()
+    exp_libbobcat_sha = str(build_manifest.get("libbobcat_so_sha256", "")).strip()
+    if not exp_libbobcat_path or len(exp_libbobcat_sha) != 64:
+        raise AssertionError("build_manifest.json missing mandatory libbobcat_so_path / libbobcat_so_sha256")
+    act_libbobcat_sha = hashlib.sha256(libbobcat.read_bytes()).hexdigest()
+    if act_libbobcat_sha != exp_libbobcat_sha:
+        raise AssertionError(
+            f"libbobcat.so digest drift vs build_manifest.json ({act_libbobcat_sha} != {exp_libbobcat_sha}; "
+            f"selected={libbobcat}, manifest={exp_libbobcat_path})"
+        )
+    ka9q_so_path = sandbox / "build/ka9q/libfec.so"
+    if not ka9q_so_path.is_file():
+        raise FileNotFoundError(f"Missing KA9Q shared library {ka9q_so_path}")
+    act_ka9q_so_sha = hashlib.sha256(ka9q_so_path.read_bytes()).hexdigest()
+    exp_ka9q_so_sha = str(build_manifest.get("ka9q_libfec_so_sha256", "")).strip()
+    if len(exp_ka9q_so_sha) != 64 or act_ka9q_so_sha != exp_ka9q_so_sha:
+        raise AssertionError(
+            f"KA9Q libfec.so drift vs build_manifest.json ({act_ka9q_so_sha} != {exp_ka9q_so_sha!r})"
+        )
+    manifest_adapters = build_manifest.get("competitor_adapters", {})
+    if not isinstance(manifest_adapters, dict) or not manifest_adapters:
+        raise AssertionError("build_manifest.json missing competitor_adapters")
+    for bname, meta in manifest_adapters.items():
+        bpath = bin_dir / bname
+        if not bpath.is_file():
+            raise FileNotFoundError(f"Missing competitor adapter binary {bpath}")
+        act_bsha = hashlib.sha256(bpath.read_bytes()).hexdigest()
+        if act_bsha != meta["bin_sha256"]:
+            raise AssertionError(f"{bname}: bin_sha256 {act_bsha} != build_manifest.json {meta['bin_sha256']}")
+        lib_rel = meta.get("lib_relpath", "")
+        exp_lsha = meta.get("lib_sha256", "")
+        if not lib_rel or len(exp_lsha) != 64:
+            raise AssertionError(f"{bname}: missing lib_relpath/lib_sha256 in build_manifest.json")
+        lpath = sandbox / lib_rel
+        if not lpath.is_file():
+            raise FileNotFoundError(f"{bname}: missing bound library artifact {lpath}")
+        act_lsha = hashlib.sha256(lpath.read_bytes()).hexdigest()
+        if act_lsha != exp_lsha:
+            raise AssertionError(f"{bname}: {lib_rel} sha256 {act_lsha} != build_manifest.json {exp_lsha}")
+        live_repo_sha = git_sha_resolver(sandbox / "deps" / meta["repo"])
+        if live_repo_sha != meta["git_sha"]:
+            raise AssertionError(f"{bname}: deps/{meta['repo']} HEAD {live_repo_sha} != build_manifest.json {meta['git_sha']}")
+    return ka9q_so_path
+
+
+def run_manifest_self_test() -> None:
+    import tempfile
+    with tempfile.TemporaryDirectory(prefix="bobcat_oss_st_") as td:
+        sb = Path(td)
+        (sb / "bin").mkdir(parents=True)
+        (sb / "build/ka9q").mkdir(parents=True)
+        (sb / "build_bobcat").mkdir(parents=True)
+        (sb / "alt_build").mkdir(parents=True)
+        (sb / "deps/ka9q-fec").mkdir(parents=True)
+
+        bobcat_bytes = b"libbobcat-v101-test"
+        adapter_bytes = b"adapter-bobcat"
+        ka9q_bin_bytes = b"adapter-ka9q"
+        ka9q_so_bytes = b"libfec-so"
+
+        (sb / "build_bobcat/libbobcat.so").write_bytes(bobcat_bytes)
+        (sb / "alt_build/libbobcat.so").write_bytes(bobcat_bytes)
+        (sb / "alt_build/libbobcat_tampered.so").write_bytes(bobcat_bytes + b"X")
+        (sb / "bin/bobcat-bench-bobcat").write_bytes(adapter_bytes)
+        (sb / "bin/bobcat-bench-ka9q").write_bytes(ka9q_bin_bytes)
+        (sb / "build/ka9q/libfec.so").write_bytes(ka9q_so_bytes)
+
+        good_sha = "a" * 40
+        dep_sha = "b" * 40
+        base_manifest = {
+            "schema_version": 2,
+            "bobcat_git_sha": good_sha,
+            "bobcat_adapter_bin_sha256": hashlib.sha256(adapter_bytes).hexdigest(),
+            "libbobcat_so_path": str(sb / "build_bobcat/libbobcat.so"),
+            "libbobcat_so_sha256": hashlib.sha256(bobcat_bytes).hexdigest(),
+            "ka9q_libfec_so_sha256": hashlib.sha256(ka9q_so_bytes).hexdigest(),
+            "competitor_adapters": {
+                "bobcat-bench-ka9q": {
+                    "repo": "ka9q-fec",
+                    "git_sha": dep_sha,
+                    "bin_sha256": hashlib.sha256(ka9q_bin_bytes).hexdigest(),
+                    "lib_relpath": "build/ka9q/libfec.so",
+                    "lib_sha256": hashlib.sha256(ka9q_so_bytes).hexdigest(),
+                }
+            },
+        }
+        (sb / "build_manifest.json").write_text(json.dumps(base_manifest), encoding="utf-8")
+        fake_git = lambda _p: dep_sha
+
+        # 1. Valid identical binary at alternate path succeeds
+        verify_build_manifest(sb, sb / "alt_build/libbobcat.so", good_sha, fake_git)
+
+        def _expect_fail(label: str, mut_manifest=None, lib_p=None, sha=good_sha) -> None:
+            m = json.loads(json.dumps(base_manifest))
+            if mut_manifest is not None:
+                mut_manifest(m)
+            (sb / "build_manifest.json").write_text(json.dumps(m), encoding="utf-8")
+            try:
+                verify_build_manifest(sb, lib_p or (sb / "build_bobcat/libbobcat.so"), sha, fake_git)
+            except AssertionError:
+                return
+            raise RuntimeError(f"R4-P1-03 self-test failed to reject: {label}")
+
+        # 2. Tampered libbobcat.so at a DIFFERENT path MUST FAIL (previously bypassed!)
+        _expect_fail("different-path tampered libbobcat.so", lib_p=sb / "alt_build/libbobcat_tampered.so")
+        # 3. Empty libbobcat_so_path / libbobcat_so_sha256 MUST FAIL
+        _expect_fail("empty libbobcat_so_path", lambda m: m.__setitem__("libbobcat_so_path", ""))
+        _expect_fail("empty libbobcat_so_sha256", lambda m: m.__setitem__("libbobcat_so_sha256", ""))
+        # 4. Schema v1 MUST FAIL
+        _expect_fail("schema_version=1", lambda m: m.__setitem__("schema_version", 1))
+        # 5. Mismatched bobcat_git_sha MUST FAIL
+        _expect_fail("bobcat_git_sha mismatch", sha="c" * 40)
+    print("PASS: run_oss_shootout.py --self-test (R4-P1-03 unconditional manifest/digest/SHA checks verified)")
+
+
 def main() -> int:
     repo_root = Path(__file__).resolve().parents[2]
     default_sandbox = Path(os.environ.get("BOBCAT_COMPETITORS_DIR", "/tmp/bobcat_competitors"))
@@ -318,7 +464,15 @@ def main() -> int:
         action="store_true",
         help="Reuse existing vector banks in <competitors-dir>/vectors without regenerating",
     )
+    ap.add_argument(
+        "--self-test",
+        action="store_true",
+        help="Run negative manifest/digest/SHA tamper verification self-tests and exit",
+    )
     args = ap.parse_args()
+    if args.self_test:
+        run_manifest_self_test()
+        return 0
 
     sandbox = args.competitors_dir.resolve()
     bin_dir = sandbox / "bin"
@@ -335,66 +489,15 @@ def main() -> int:
         fetch_script = repo_root / "bench/scripts/fetch_and_build_competitors.sh"
         cmd = [str(fetch_script), "--competitors-dir", str(sandbox)]
         if args.bobcat_build_dir is not None or args.libbobcat is not None:
-            cmd.append("--skip-bobcat")
+            cmd += ["--skip-bobcat", "--libbobcat", str(libbobcat)]
         subprocess.run(cmd, check=True)
 
     if not libbobcat.is_file():
         raise FileNotFoundError(f"libbobcat.so not found at {libbobcat}")
 
-    # R2-P1-08: Verify build-time binary manifest binding every competitor binary SHA-256 to its checkout git SHA
-    manifest_path = sandbox / "build_manifest.json"
-    if not manifest_path.is_file():
-        raise FileNotFoundError(
-            f"Missing {manifest_path}; re-run bench/scripts/fetch_and_build_competitors.sh to emit build_manifest.json"
-        )
-    build_manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-    manifest_adapters = build_manifest.get("competitor_adapters", {})
-    exp_bobcat_adapter_sha = build_manifest.get("bobcat_adapter_bin_sha256", "")
-    act_bobcat_adapter_sha = hashlib.sha256((bin_dir / "bobcat-bench-bobcat").read_bytes()).hexdigest()
-    if exp_bobcat_adapter_sha != act_bobcat_adapter_sha:
-        raise AssertionError(
-            f"bobcat-bench-bobcat binary drift vs build_manifest.json ({act_bobcat_adapter_sha} != {exp_bobcat_adapter_sha})"
-        )
-    ka9q_so_path = sandbox / "build/ka9q/libfec.so"
-    if not ka9q_so_path.is_file():
-        raise FileNotFoundError(f"Missing KA9Q shared library {ka9q_so_path}")
-    act_ka9q_so_sha = hashlib.sha256(ka9q_so_path.read_bytes()).hexdigest()
-    exp_ka9q_so_sha = build_manifest.get("ka9q_libfec_so_sha256", "")
-    if not exp_ka9q_so_sha or act_ka9q_so_sha != exp_ka9q_so_sha:
-        raise AssertionError(
-            f"KA9Q libfec.so drift vs build_manifest.json ({act_ka9q_so_sha} != {exp_ka9q_so_sha})"
-        )
-    exp_libbobcat_path = build_manifest.get("libbobcat_so_path", "")
-    exp_libbobcat_sha = build_manifest.get("libbobcat_so_sha256", "")
-    if exp_libbobcat_path and Path(exp_libbobcat_path).resolve() == libbobcat.resolve():
-        act_libbobcat_sha = hashlib.sha256(libbobcat.read_bytes()).hexdigest()
-        if not exp_libbobcat_sha or act_libbobcat_sha != exp_libbobcat_sha:
-            raise AssertionError(
-                f"libbobcat.so drift vs build_manifest.json ({act_libbobcat_sha} != {exp_libbobcat_sha})"
-            )
-    for bname, meta in manifest_adapters.items():
-        bpath = bin_dir / bname
-        if not bpath.is_file():
-            raise FileNotFoundError(f"Missing competitor adapter binary {bpath}")
-        act_bsha = hashlib.sha256(bpath.read_bytes()).hexdigest()
-        if act_bsha != meta["bin_sha256"]:
-            raise AssertionError(f"{bname}: bin_sha256 {act_bsha} != build_manifest.json {meta['bin_sha256']}")
-        lib_rel = meta.get("lib_relpath", "")
-        exp_lsha = meta.get("lib_sha256", "")
-        if not lib_rel or not exp_lsha:
-            raise AssertionError(f"{bname}: missing lib_relpath/lib_sha256 in build_manifest.json")
-        lpath = sandbox / lib_rel
-        if not lpath.is_file():
-            raise FileNotFoundError(f"{bname}: missing bound library artifact {lpath}")
-        act_lsha = hashlib.sha256(lpath.read_bytes()).hexdigest()
-        if act_lsha != exp_lsha:
-            raise AssertionError(f"{bname}: {lib_rel} sha256 {act_lsha} != build_manifest.json {exp_lsha}")
-        live_repo_sha = resolve_git_sha(sandbox / "deps" / meta["repo"])
-        if live_repo_sha != meta["git_sha"]:
-            raise AssertionError(f"{bname}: deps/{meta['repo']} HEAD {live_repo_sha} != build_manifest.json {meta['git_sha']}")
-
     bobcat_src_root = resolve_bobcat_source_root(libbobcat, repo_root)
     bobcat_sha = resolve_git_sha(bobcat_src_root)
+    ka9q_so_path = verify_build_manifest(sandbox, libbobcat, bobcat_sha)
     cell_bounds = bobcat_src_root / "src/generated/cell_bounds.inc"
     if not cell_bounds.is_file():
         cell_bounds = repo_root / "src/generated/cell_bounds.inc"

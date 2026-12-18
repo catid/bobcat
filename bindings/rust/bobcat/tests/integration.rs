@@ -66,8 +66,19 @@ fn extract_json_str<'a>(obj: &'a str, key: &str) -> Option<&'a str> {
     let colon = after.find(':')?;
     let val_str = after[colon + 1..].trim_start();
     let rest = val_str.strip_prefix('"')?;
-    let end = rest.find('"')?;
-    Some(&rest[..end])
+    let mut escaped = false;
+    for (idx, ch) in rest.char_indices() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        if ch == '\\' {
+            escaped = true;
+        } else if ch == '"' {
+            return Some(&rest[..idx]);
+        }
+    }
+    None
 }
 
 fn parse_calibration_cell_from_json(text: &str, profile_or_label: &str) -> Option<CalCellRecord> {

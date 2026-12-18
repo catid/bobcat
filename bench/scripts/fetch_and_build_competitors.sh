@@ -14,6 +14,8 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
 SANDBOX="${BOBCAT_COMPETITORS_DIR:-/tmp/bobcat_competitors}"
 SKIP_BOBCAT=0
+EXPLICIT_LIBBOBCAT=""
+EXPLICIT_BOBCAT_BUILD_DIR=""
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -24,6 +26,16 @@ while [[ $# -gt 0 ]]; do
     --skip-bobcat)
       SKIP_BOBCAT=1
       shift
+      ;;
+    --libbobcat)
+      EXPLICIT_LIBBOBCAT="$2"
+      SKIP_BOBCAT=1
+      shift 2
+      ;;
+    --bobcat-build-dir)
+      EXPLICIT_BOBCAT_BUILD_DIR="$2"
+      SKIP_BOBCAT=1
+      shift 2
       ;;
     *)
       echo "Unknown option: $1" >&2
@@ -37,7 +49,8 @@ BUILD="${SANDBOX}/build"
 OBJ="${BUILD}/obj"
 BIN="${SANDBOX}/bin"
 VEC="${SANDBOX}/vectors"
-BOBCAT_BUILD="${SANDBOX}/build_bobcat"
+BOBCAT_BUILD="${EXPLICIT_BOBCAT_BUILD_DIR:-${SANDBOX}/build_bobcat}"
+TARGET_LIBBOBCAT="${EXPLICIT_LIBBOBCAT:-${BOBCAT_BUILD}/libbobcat.so}"
 
 mkdir -p "${DEPS}" "${BUILD}" "${OBJ}" "${BIN}" "${VEC}"
 
@@ -121,16 +134,33 @@ fetch_pinned "quirc"      "https://github.com/dlbeer/quirc.git"              "${
 fetch_pinned "libdmtx"    "https://github.com/dmtx/libdmtx.git"              "${SHA_LIBDMTX}"
 fetch_pinned "dump1090"   "https://github.com/flightaware/dump1090.git"      "${SHA_DUMP1090}"
 
-# R3-P1-05: Invalidate cached archive/object builds whenever dependency git SHA or compiler/flags change!
+# R3-P1-05 + R4-P1-03: Invalidate cached archive/object builds whenever dependency git SHA, compiler/flags,
+# OR the on-disk archive/object SHA-256 digest changes (so replaced archives are never reused)!
+hash_artifact_file() {
+  sha256sum "$1" | awk '{print $1}'
+}
+
 needs_dep_rebuild() {
   local dep_id="$1"
   local dep_sha="$2"
   local artifact="$3"
   local clean_target="$4"
+  local extra_artifact="${5:-}"
   local stamp_file="${BUILD}/.${dep_id}.stamp"
-  local expected="${dep_sha}|${CC}|${CXX}|${OPT_FLAGS}"
-  if [[ -f "${artifact}" && -f "${stamp_file}" && "$(cat "${stamp_file}")" == "${expected}" ]]; then
-    return 1
+  if [[ -f "${artifact}" && -f "${stamp_file}" ]]; then
+    local art_sha
+    art_sha="$(hash_artifact_file "${artifact}")"
+    local expected="${dep_sha}|${CC}|${CXX}|${OPT_FLAGS}|${art_sha}"
+    if [[ -n "${extra_artifact}" ]]; then
+      if [[ ! -f "${extra_artifact}" ]]; then
+        rm -rf "${clean_target}" "${artifact}" "${extra_artifact}" "${stamp_file}"
+        return 0
+      fi
+      expected="${expected}|$(hash_artifact_file "${extra_artifact}")"
+    fi
+    if [[ "$(cat "${stamp_file}")" == "${expected}" ]]; then
+      return 1
+    fi
   fi
   rm -rf "${clean_target}" "${artifact}" "${stamp_file}"
   return 0
@@ -139,11 +169,19 @@ needs_dep_rebuild() {
 write_dep_stamp() {
   local dep_id="$1"
   local dep_sha="$2"
-  printf '%s' "${dep_sha}|${CC}|${CXX}|${OPT_FLAGS}" > "${BUILD}/.${dep_id}.stamp"
+  local artifact="$3"
+  local extra_artifact="${4:-}"
+  local art_sha
+  art_sha="$(hash_artifact_file "${artifact}")"
+  local val="${dep_sha}|${CC}|${CXX}|${OPT_FLAGS}|${art_sha}"
+  if [[ -n "${extra_artifact}" ]]; then
+    val="${val}|$(hash_artifact_file "${extra_artifact}")"
+  fi
+  printf '%s' "${val}" > "${BUILD}/.${dep_id}.stamp"
 }
 
 # 1. aff3ct static library (MIT)
-if needs_dep_rebuild "aff3ct" "${SHA_AFF3CT}" "${BUILD}/aff3ct/lib/libaff3ct-3.0.2.a" "${BUILD}/aff3ct"; then
+if needs_dep_rebuild "aff3ct" "${SHA_AFF3CT}" "${BUILD}/aff3ct/lib/libaff3ct-3.0.2.a" "${BUILD}/aff3ct" "${BUILD}/aff3ct/lib/streampu/lib/cpptrace/lib/libcpptrace.a"; then
   echo "[build] aff3ct"
   cmake -S "${DEPS}/aff3ct" -B "${BUILD}/aff3ct" \
     -DCMAKE_BUILD_TYPE=Release \
@@ -156,7 +194,7 @@ if needs_dep_rebuild "aff3ct" "${SHA_AFF3CT}" "${BUILD}/aff3ct/lib/libaff3ct-3.0
     -DCMAKE_CXX_FLAGS="${OPT_FLAGS}" \
     -DCMAKE_CXX_FLAGS_RELEASE="${OPT_FLAGS}"
   cmake --build "${BUILD}/aff3ct" -j "${JOBS}"
-  write_dep_stamp "aff3ct" "${SHA_AFF3CT}"
+  write_dep_stamp "aff3ct" "${SHA_AFF3CT}" "${BUILD}/aff3ct/lib/libaff3ct-3.0.2.a" "${BUILD}/aff3ct/lib/streampu/lib/cpptrace/lib/libcpptrace.a"
 fi
 
 # 2. ka9q-fec shared library (LGPL-2.1+)
@@ -168,7 +206,7 @@ if needs_dep_rebuild "ka9q" "${SHA_KA9Q}" "${BUILD}/ka9q/libfec.so" "${BUILD}/ka
     -DCMAKE_C_FLAGS="${OPT_FLAGS}" \
     -DCMAKE_C_FLAGS_RELEASE="${OPT_FLAGS}"
   cmake --build "${BUILD}/ka9q" -j "${JOBS}"
-  write_dep_stamp "ka9q" "${SHA_KA9Q}"
+  write_dep_stamp "ka9q" "${SHA_KA9Q}" "${BUILD}/ka9q/libfec.so"
 fi
 
 # 3. libcorrect static library (BSD-3-Clause)
@@ -180,7 +218,7 @@ if needs_dep_rebuild "libcorrect" "${SHA_LIBCORRECT}" "${BUILD}/libcorrect/lib/l
     -DCMAKE_C_FLAGS="${OPT_FLAGS}" \
     -DCMAKE_C_FLAGS_RELEASE="${OPT_FLAGS}"
   cmake --build "${BUILD}/libcorrect" -j "${JOBS}"
-  write_dep_stamp "libcorrect" "${SHA_LIBCORRECT}"
+  write_dep_stamp "libcorrect" "${SHA_LIBCORRECT}" "${BUILD}/libcorrect/lib/libcorrect.a"
 fi
 
 # 4. ft8_lib standalone LDPC + CRC-14 archive (MIT)
@@ -191,7 +229,7 @@ if needs_dep_rebuild "ft8_lib" "${SHA_FT8_LIB}" "${BUILD}/libft8_core.a" "${OBJ}
   "${CC}" ${OPT_FLAGS} -I"${DEPS}/ft8_lib" -c "${DEPS}/ft8_lib/ft8/constants.c" -o "${OBJ}/ft8/constants.o"
   "${CC}" ${OPT_FLAGS} -I"${DEPS}/ft8_lib" -c "${DEPS}/ft8_lib/ft8/crc.c"       -o "${OBJ}/ft8/crc.o"
   ar rcs "${BUILD}/libft8_core.a" "${OBJ}/ft8/ldpc.o" "${OBJ}/ft8/constants.o" "${OBJ}/ft8/crc.o"
-  write_dep_stamp "ft8_lib" "${SHA_FT8_LIB}"
+  write_dep_stamp "ft8_lib" "${SHA_FT8_LIB}" "${BUILD}/libft8_core.a"
 fi
 
 # 5. codec2 standalone LDPC archive (LGPL-2.1, zero audio/speex deps)
@@ -208,7 +246,7 @@ if needs_dep_rebuild "codec2" "${SHA_CODEC2}" "${BUILD}/libcodec2_ldpc.a" "${OBJ
       -o "${OBJ}/codec2/${src_file%.c}.o"
   done
   ar rcs "${BUILD}/libcodec2_ldpc.a" "${OBJ}/codec2/"*.o
-  write_dep_stamp "codec2" "${SHA_CODEC2}"
+  write_dep_stamp "codec2" "${SHA_CODEC2}" "${BUILD}/libcodec2_ldpc.a"
 fi
 
 # 6. libm17 static library (GPL-2.0 — strictly process-isolated CLI)
@@ -222,7 +260,7 @@ if needs_dep_rebuild "libm17" "${SHA_LIBM17}" "${BUILD}/libm17/libm17.a" "${BUIL
     -DCMAKE_C_FLAGS="${OPT_FLAGS}" \
     -DCMAKE_C_FLAGS_RELEASE="${OPT_FLAGS}"
   cmake --build "${BUILD}/libm17" -j "${JOBS}"
-  write_dep_stamp "libm17" "${SHA_LIBM17}"
+  write_dep_stamp "libm17" "${SHA_LIBM17}" "${BUILD}/libm17/libm17.a"
 fi
 
 # 7. zxing-cpp core library (Apache-2.0)
@@ -240,7 +278,7 @@ if needs_dep_rebuild "zxing" "${SHA_ZXING}" "${BUILD}/zxing/core/libZXing.a" "${
     -DCMAKE_CXX_FLAGS="${OPT_FLAGS}" \
     -DCMAKE_CXX_FLAGS_RELEASE="${OPT_FLAGS}"
   cmake --build "${BUILD}/zxing" -j "${JOBS}"
-  write_dep_stamp "zxing" "${SHA_ZXING}"
+  write_dep_stamp "zxing" "${SHA_ZXING}" "${BUILD}/zxing/core/libZXing.a"
 fi
 
 # 8. quirc static library (ISC)
@@ -253,7 +291,7 @@ if needs_dep_rebuild "quirc" "${SHA_QUIRC}" "${BUILD}/libquirc.a" "${OBJ}/quirc"
       -o "${OBJ}/quirc/${src_file%.c}.o"
   done
   ar rcs "${BUILD}/libquirc.a" "${OBJ}/quirc/"*.o
-  write_dep_stamp "quirc" "${SHA_QUIRC}"
+  write_dep_stamp "quirc" "${SHA_QUIRC}" "${BUILD}/libquirc.a"
 fi
 
 # 9. libdmtx single-TU object (BSD-2-Clause)
@@ -261,7 +299,7 @@ if needs_dep_rebuild "libdmtx" "${SHA_LIBDMTX}" "${OBJ}/dmtx.o" "${OBJ}/dmtx.o";
   echo "[build] libdmtx"
   "${CC}" ${OPT_FLAGS} -DVERSION='"0.7.7"' -I"${DEPS}/libdmtx" \
     -c "${DEPS}/libdmtx/dmtx.c" -o "${OBJ}/dmtx.o"
-  write_dep_stamp "libdmtx" "${SHA_LIBDMTX}"
+  write_dep_stamp "libdmtx" "${SHA_LIBDMTX}" "${OBJ}/dmtx.o"
 fi
 
 # 10. dump1090 Mode-S / ADS-B CRC-24 object (GPL-2.0+ — strictly process-isolated CLI)
@@ -269,7 +307,7 @@ if needs_dep_rebuild "dump1090" "${SHA_DUMP1090}" "${OBJ}/dump1090_crc.o" "${OBJ
   echo "[build] dump1090 crc.o"
   "${CC}" ${OPT_FLAGS} -I"${DEPS}/dump1090" \
     -c "${DEPS}/dump1090/crc.c" -o "${OBJ}/dump1090_crc.o"
-  write_dep_stamp "dump1090" "${SHA_DUMP1090}"
+  write_dep_stamp "dump1090" "${SHA_DUMP1090}" "${OBJ}/dump1090_crc.o"
 fi
 
 # 11. Out-of-tree Release build of libbobcat.so (optional --skip-bobcat when using --bobcat-build-dir)
@@ -370,14 +408,14 @@ ADAPTER_DIR="${REPO_ROOT}/bench/competitors"
   "${OBJ}/dump1090_crc.o" -lm \
   -o "${BIN}/bobcat-bench-dump1090"
 
-# 13. Emit build-time binary provenance manifest binding each compiled adapter SHA-256 to its exact dependency checkout SHA (R2-P1-08)
-python3 -B - "${SANDBOX}" "${CC}" "${CXX}" "${OPT_FLAGS}" "${BOBCAT_BUILD}" "${REPO_ROOT}" << 'PY'
+# 13. Emit build-time binary provenance manifest binding each compiled adapter SHA-256 & libbobcat.so to its exact checkout SHA (R2-P1-08 + R4-P1-03)
+python3 -B - "${SANDBOX}" "${CC}" "${CXX}" "${OPT_FLAGS}" "${TARGET_LIBBOBCAT}" "${REPO_ROOT}" << 'PY'
 import hashlib, json, subprocess, sys
 from pathlib import Path
 
 comp_dir = Path(sys.argv[1]).resolve()
 cc_bin, cxx_bin, opt_flags = sys.argv[2], sys.argv[3], sys.argv[4]
-bobcat_build_dir = Path(sys.argv[5]).resolve()
+target_libbobcat = Path(sys.argv[5]).resolve()
 repo_root = Path(sys.argv[6]).resolve()
 bin_dir = comp_dir / "bin"
 deps_dir = comp_dir / "deps"
@@ -417,9 +455,28 @@ for bname, (rname, lib_rel) in sorted(ADAPTER_REPOS.items()):
 
 ka9q_so = comp_dir / "build/ka9q/libfec.so"
 ka9q_so_sha = hashlib.sha256(ka9q_so.read_bytes()).hexdigest()
-libbobcat_so = bobcat_build_dir / "libbobcat.so"
-libbobcat_so_sha = hashlib.sha256(libbobcat_so.read_bytes()).hexdigest() if libbobcat_so.is_file() else ""
-bobcat_git_sha = subprocess.check_output(["git", "-C", str(repo_root), "rev-parse", "HEAD"], text=True).strip()
+libbobcat_so = target_libbobcat
+if not libbobcat_so.is_file():
+    raise SystemExit(
+        f"Missing target libbobcat.so at {libbobcat_so}; pass --libbobcat PATH or --bobcat-build-dir DIR (or omit --skip-bobcat)"
+    )
+libbobcat_so_sha = hashlib.sha256(libbobcat_so.read_bytes()).hexdigest()
+
+def _resolve_bobcat_src_root(lib_path: Path, fallback: Path) -> Path:
+    bdir = lib_path.parent.resolve()
+    cfile = bdir / "CMakeCache.txt"
+    if cfile.is_file():
+        for ln in cfile.read_text(errors="replace").splitlines():
+            if ln.startswith("CMAKE_HOME_DIRECTORY:INTERNAL="):
+                cand = Path(ln.split("=", 1)[1].strip())
+                if (cand / "include/bobcat/bobcat.h").is_file():
+                    return cand
+    if (bdir.parent / "include/bobcat/bobcat.h").is_file():
+        return bdir.parent
+    return fallback
+
+bobcat_src_root = _resolve_bobcat_src_root(libbobcat_so, repo_root)
+bobcat_git_sha = subprocess.check_output(["git", "-C", str(bobcat_src_root), "rev-parse", "HEAD"], text=True).strip()
 
 manifest = {
     "schema_version": 2,
@@ -428,7 +485,7 @@ manifest = {
     "opt_flags": opt_flags,
     "bobcat_git_sha": bobcat_git_sha,
     "bobcat_adapter_bin_sha256": hashlib.sha256((bin_dir / "bobcat-bench-bobcat").read_bytes()).hexdigest(),
-    "libbobcat_so_path": str(libbobcat_so) if libbobcat_so.is_file() else "",
+    "libbobcat_so_path": str(libbobcat_so),
     "libbobcat_so_sha256": libbobcat_so_sha,
     "ka9q_libfec_so_sha256": ka9q_so_sha,
     "competitor_adapters": adapters,

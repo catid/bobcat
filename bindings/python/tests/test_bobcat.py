@@ -2287,17 +2287,18 @@ def test_r3_p0_07_08_and_p1_08_09_python_ext_hardening() -> None:
             re_reps_inner = (bobcat.Result(), bobcat.Result())
             re_entered = []
 
-            class ReentrantRxExporter:
-                def __buffer__(self, flags: int) -> memoryview:
-                    rs_re.decode_into(re_cws, re_ws, re_out_inner, re_reps_inner, words=2)
-                    re_entered.append(bytes(re_out_inner))
-                    return memoryview(re_cws)
+            if sys.version_info >= (3, 12):
+                class ReentrantRxExporter:
+                    def __buffer__(self, flags: int) -> memoryview:
+                        rs_re.decode_into(re_cws, re_ws, re_out_inner, re_reps_inner, words=2)
+                        re_entered.append(bytes(re_out_inner))
+                        return memoryview(re_cws)
 
-            re_out_outer = bytearray(2 * rs_re.n)
-            re_reps_outer = (bobcat.Result(), bobcat.Result())
-            rs_re.decode_into(ReentrantRxExporter(), re_ws, re_out_outer, re_reps_outer, words=2)
-            assert len(re_entered) == 1 and re_entered[0] == bytes(re_cws)
-            assert bytes(re_out_outer) == bytes(re_cws)
+                re_out_outer = bytearray(2 * rs_re.n)
+                re_reps_outer = (bobcat.Result(), bobcat.Result())
+                rs_re.decode_into(ReentrantRxExporter(), re_ws, re_out_outer, re_reps_outer, words=2)
+                assert len(re_entered) == 1 and re_entered[0] == bytes(re_cws)
+                assert bytes(re_out_outer) == bytes(re_cws)
 
         # 4. R3-P0-08: Deterministic 24-thread Barrier(24) saturation of the 16-slot static .bss raw scratch pool
         #    proving immediate non-blocking ERR_BAD_STATE busy return and full 16/16 slot recovery afterward!
@@ -2382,6 +2383,7 @@ def test_r3_p0_07_08_and_p1_08_09_python_ext_hardening() -> None:
                 t.start()
             for t in rec_threads:
                 t.join(timeout=15.0)
+                assert not t.is_alive(), "raw scratch recovery worker hung!"
             assert rec_ok == 16
         finally:
             for mv in sat_views:
@@ -2401,3 +2403,209 @@ def test_r3_p0_07_08_and_p1_08_09_python_ext_hardening() -> None:
         with pytest.raises(bobcat.BobcatStateError) as exc_q3:
             rs_cell.decode_soft(llr26_q3, llr_width=8, policy=pol_valid_rs26)
         assert exc_q3.value.status == bobcat.Status.ERR_CALIBRATION
+
+
+def test_r4_p1_04_05_06_and_boundary_hardening() -> None:
+    from bobcat import _libbobcat_ext as _ext
+
+    def _bits_to_llrs_q8(packed: bytes, n_bits: int, mag: int = 2048) -> array.array:
+        return array.array("h", [-mag if ((packed[i >> 3] >> (7 - (i & 7))) & 1) else mag for i in range(n_bits)])
+
+    with bobcat.Context() as ctx:
+        rs = bobcat.Rs1b.qr_v1h(ctx, policy=bobcat.VerifyPolicy(odds_bits=8, looks=2))
+        msgs2 = (b"BOBCAT-QR" * 2)[: 2 * rs.k]
+        cws2 = rs.encode(msgs2, words=2)
+        llrs2 = _bits_to_llrs_q8(cws2, 2 * rs.n * 8, mag=4096)
+
+        msgs3 = (b"BOBCAT-QR" * 3)[: 3 * rs.k]
+        cws3 = rs.encode(msgs3, words=3)
+        llrs3 = _bits_to_llrs_q8(cws3, 3 * rs.n * 8, mag=4096)
+
+        # 1. R4-P1-05: Duplicate Result objects ([r, r] and (r1, r2, r1)) MUST raise ERR_OVERLAP
+        #    on BOTH hard and soft batch decoders with ZERO output or report mutation!
+        with rs.new_workspace(3) as ws:
+            r_dup = bobcat.Result()
+            r_other = bobcat.Result()
+            seed_out = bytearray(rs.n)
+            rs.decode_into(cws2[: rs.n], ws, seed_out, r_dup, words=1)
+            snap_acc = r_dup.verify.accepted
+            snap_flags = r_dup.verify.flags
+            snap_corr = r_dup.corrected
+
+            for dup_reps, cw_in, n_w in (([r_dup, r_dup], cws2, 2), ((r_dup, r_other, r_dup), cws3, 3)):
+                sent_hard = bytearray(b"\xA5" * (n_w * rs.n))
+                with pytest.raises(bobcat.BobcatInvalidArgError) as exc_h:
+                    rs.decode_into(cw_in, ws, sent_hard, dup_reps, words=n_w)
+                assert exc_h.value.status == bobcat.Status.ERR_OVERLAP
+                assert sent_hard == b"\xA5" * (n_w * rs.n)
+                assert (r_dup.verify.accepted, r_dup.verify.flags, r_dup.corrected) == (
+                    snap_acc, snap_flags, snap_corr
+                )
+                with pytest.raises(bobcat.BobcatInvalidArgError) as exc_ht:
+                    rs.try_decode_into(cw_in, ws, sent_hard, dup_reps, words=n_w)
+                assert exc_ht.value.status == bobcat.Status.ERR_OVERLAP
+                assert sent_hard == b"\xA5" * (n_w * rs.n)
+
+            for dup_reps, llr_in, n_w in (([r_dup, r_dup], llrs2, 2), ((r_dup, r_other, r_dup), llrs3, 3)):
+                sent_soft = bytearray(b"\x5A" * (n_w * rs.n))
+                pol_n = bobcat.VerifyPolicy(odds_bits=8, looks=n_w)
+                with pytest.raises(bobcat.BobcatInvalidArgError) as exc_s:
+                    rs.decode_soft_into(llr_in, ws, sent_soft, dup_reps, n_w, 16, pol_n)
+                assert exc_s.value.status == bobcat.Status.ERR_OVERLAP
+                assert sent_soft == b"\x5A" * (n_w * rs.n)
+                assert (r_dup.verify.accepted, r_dup.verify.flags, r_dup.corrected) == (
+                    snap_acc, snap_flags, snap_corr
+                )
+                with pytest.raises(bobcat.BobcatInvalidArgError) as exc_st:
+                    rs.try_decode_soft_into(llr_in, ws, sent_soft, dup_reps, n_w, 16, pol_n)
+                assert exc_st.value.status == bobcat.Status.ERR_OVERLAP
+                assert sent_soft == b"\x5A" * (n_w * rs.n)
+
+            ok_out = bytearray(2 * rs.n)
+            ok_reps = (bobcat.Result(), bobcat.Result())
+            rs.decode_into(cws2, ws, ok_out, ok_reps, words=2)
+            assert bytes(ok_out) == bytes(cws2)
+
+        # 2. R4-P1-04: verify_fast rejects aliased candidate buffer inside active workspace WITHOUT copying first
+        ev_ok = bobcat.Evidence(omitted_hi=-(40 << 16), reference_lo=0).to_bytes()
+        with bobcat.Workspace(8192) as vf_ws:
+            mv_ws = memoryview(vf_ws)
+            cand_alias = mv_ws[:32]
+            vr_out = bobcat.VerifyResult()
+            try:
+                with pytest.raises(bobcat.BobcatInvalidArgError) as exc_ov:
+                    _ext.verify_fast(ctx._native, bobcat.VerifyPolicy(), ev_ok, cand_alias, 1, vf_ws, vr_out)
+                assert exc_ov.value.status == bobcat.Status.ERR_OVERLAP
+            finally:
+                cand_alias.release()
+                mv_ws.release()
+            cand_valid = bobcat.pack_candidates([
+                bobcat.Candidate(log_mass_lo=(32 << 16), log_mass_hi=(32 << 16), index=0, checked=129, residual_rank=24)
+            ])
+            vr_ok = bobcat.VerifyResult()
+            _ext.verify_fast(ctx._native, bobcat.VerifyPolicy(odds_bits=8), ev_ok, cand_valid, 1, vf_ws, vr_ok)
+            assert vr_ok.accepted == 1
+
+        # 3. R4-P1-06: Bounded cross-thread __release_buffer__ AND Result finalizer hooks targeting the SAME
+        #    NativeWorkspace MUST NOT deadlock (ws->scratch_in_use released before PyBuffer_Release & Py_XDECREF)!
+        if sys.version_info >= (3, 12):
+            with rs.new_workspace(2) as rel_ws:
+                cross_errs: list[str] = []
+                cross_hits: list[str] = []
+
+                def _run_cross_thread_use(tag: str) -> None:
+                    def _worker() -> None:
+                        try:
+                            w_out = bytearray(2 * rs.n)
+                            w_reps = (bobcat.Result(), bobcat.Result())
+                            rs.decode_into(cws2, rel_ws, w_out, w_reps, words=2)
+                            if bytes(w_out) != bytes(cws2):
+                                cross_errs.append(f"{tag}: output mismatch")
+                            else:
+                                cross_hits.append(tag)
+                        except BaseException as exc:  # pragma: no cover
+                            cross_errs.append(f"{tag}: {exc!r}")
+
+                    th = threading.Thread(target=_worker)
+                    th.start()
+                    th.join(timeout=5.0)
+                    if th.is_alive():
+                        cross_errs.append(f"{tag}: DEADLOCKED waiting on ws->scratch_in_use!")
+
+                class TrackedResult(bobcat.Result):
+                    def __del__(self) -> None:
+                        _run_cross_thread_use("result_finalizer")
+
+                hard_reps_holder: list[bobcat.Result] = [TrackedResult(), TrackedResult()]
+
+                class CrossThreadReleaseExporter:
+                    def __init__(self, payload: bytes, tag: str, clear_list: list[bobcat.Result]) -> None:
+                        self._payload = payload
+                        self._tag = tag
+                        self._clear_list = clear_list
+
+                    def __buffer__(self, flags: int) -> memoryview:
+                        return memoryview(self._payload)
+
+                    def __release_buffer__(self, view: memoryview) -> None:
+                        view.release()
+                        self._clear_list.clear()
+                        _run_cross_thread_use(self._tag)
+
+                h_out = bytearray(2 * rs.n)
+                rs.decode_into(
+                    CrossThreadReleaseExporter(cws2, "hard_release_buf", hard_reps_holder),
+                    rel_ws,
+                    h_out,
+                    hard_reps_holder,
+                    words=2,
+                )
+                assert bytes(h_out) == bytes(cws2)
+
+                soft_reps_holder: list[bobcat.Result] = [TrackedResult(), TrackedResult()]
+                s_out = bytearray(2 * rs.n)
+                rs.decode_soft_into(
+                    CrossThreadReleaseExporter(llrs2, "soft_release_buf", soft_reps_holder),
+                    rel_ws,
+                    s_out,
+                    soft_reps_holder,
+                    2,
+                    16,
+                    bobcat.VerifyPolicy(odds_bits=8, looks=2),
+                )
+                assert bytes(s_out) == bytes(cws2)
+                assert not cross_errs, f"R4-P1-06 cross-thread release/finalizer errors: {cross_errs}"
+                assert "hard_release_buf" in cross_hits
+                assert "soft_release_buf" in cross_hits
+                assert cross_hits.count("result_finalizer") == 4
+
+        # 4. R4-NIT-05: Negative boundary tests for short/overlong RS masks, empty references, and 32,769-element ref limit
+        rs_bit_er = bobcat.Rs1b(
+            ctx, n=155, k=125, polynomial=0x11D, fcr=1, prim=1,
+            soft_mode=bobcat.RsSoftMode.BIT_ERASURES,
+        )
+        llrs155 = array.array("h", [1024] * (155 * 8))
+        with rs_bit_er.new_workspace(1) as rws_er:
+            for bad_mask_len, exp_st in (
+                (154, bobcat.Status.ERR_BUFFER_TOO_SMALL),
+                (156, bobcat.Status.ERR_INVALID_ARG),
+            ):
+                with pytest.raises(bobcat.BobcatInvalidArgError) as exc_bm:
+                    _ext.decode_soft_fast(
+                        1, ctx._native, rs_bit_er._params_bytes, bytearray(bad_mask_len), bobcat.VerifyPolicy(),
+                        llrs155, 16, 155 * 8, None, 16, 1,
+                        rws_er, bytearray(155), 155, bobcat.Result(), 1,
+                    )
+                assert exc_bm.value.status == exp_st
+
+        golay = bobcat.GolayShort(ctx, bobcat.ShortProfile.M17, bobcat.ShortAlgorithm.ML)
+        cw_g = golay.encode(b"\x12\x30")
+        llr_g = _bits_to_llrs_q8(cw_g, 24, mag=2048)
+        with golay.new_workspace() as gws:
+            empty_ref = array.array("h")
+            with pytest.raises(ValueError):
+                _ext.decode_soft_fast(
+                    3, ctx._native, golay._params_bytes, None, bobcat.VerifyPolicy(),
+                    llr_g, 16, 24, empty_ref, 16, 1, gws, bytearray(2), 2, bobcat.Result(), 1,
+                )
+            empty_slice = memoryview(array.array("h", [0]))[:0]
+            try:
+                with pytest.raises(bobcat.BobcatInvalidArgError) as exc_er0:
+                    _ext.decode_soft_fast(
+                        3, ctx._native, golay._params_bytes, None, bobcat.VerifyPolicy(),
+                        llr_g, 16, 24, empty_slice, 16, 1, gws, bytearray(2), 2, bobcat.Result(), 1,
+                    )
+                assert exc_er0.value.status == bobcat.Status.ERR_INVALID_ARG
+            finally:
+                empty_slice.release()
+
+        vit = bobcat.ViterbiWava.k9_wava(ctx, data_bits=64)
+        with vit.new_workspace() as vws:
+            over_obs_ref = array.array("h", [1024] * 32769)
+            with pytest.raises(bobcat.BobcatInvalidArgError) as exc_32k:
+                _ext.decode_soft_fast(
+                    4, ctx._native, vit._params_bytes, None, bobcat.VerifyPolicy(),
+                    array.array("h", [1024] * 128), 16, 128,
+                    over_obs_ref, 16, 1, vws, bytearray(8), 8, bobcat.Result(), 1,
+                )
+            assert exc_32k.value.status == bobcat.Status.ERR_INVALID_ARG

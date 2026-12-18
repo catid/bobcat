@@ -343,13 +343,17 @@ struct CellRawResult {
 static std::string compute_runtime_experiment_sha256(
     const bobcat::verify::DecoderCellSpec &cpp_spec,
     const bobcat_verify_policy_t &pol,
+    uint32_t min_cands,
+    uint32_t min_np_excess_q16,
     uint32_t cal_ref_bits,
+    uint32_t min_ref_bits,
     int32_t es_n0_cdb,
     uint64_t seed,
     uint64_t n_trials,
     uint64_t forced_erasures) {
-    uint8_t msg[18u + 148u]{};
-    std::memcpy(msg, "BOBCAT-CAL-EXP-V1", 17u);
+    uint8_t msg[18u + 160u]{};
+    static_assert(sizeof(msg) + 9u <= 192u, "BOBCAT-CAL-EXP-V2 preimage must fit 3 SHA-256 blocks");
+    std::memcpy(msg, "BOBCAT-CAL-EXP-V2", 17u);
     msg[17] = 0u;
     size_t off = 18u;
     auto put_u32 = [&](uint32_t v) {
@@ -373,7 +377,10 @@ static std::string compute_runtime_experiment_sha256(
     put_u32(pol.fa_bits);
     put_u32(pol.odds_bits);
     put_u32(pol.looks);
+    put_u32(min_cands);
+    put_u32(min_np_excess_q16);
     put_u32(cal_ref_bits);
+    put_u32(min_ref_bits);
     put_u32(pol.llr_scale_q16);
     put_u32(pol.llr_scale_q16);
     put_u32(static_cast<uint32_t>(es_n0_cdb));
@@ -454,12 +461,25 @@ static CellRawResult run_one_cell(
     pol.odds_bits = spec.odds_bits;
     pol.looks = spec.looks;
     bobcat::verify::set_policy_es_n0_q20(&pol, spec.min_es_n0_q20);
-    pol.calibration_id = bobcat::verify::find_calibrated_cell_id(spec.spec, pol);
-    if (pol.calibration_id == 0u) {
+    const bobcat::verify::CalibratedCellRecord *cell_rec =
+        bobcat::verify::find_calibrated_cell_record(spec.spec, pol);
+    if (cell_rec == nullptr || cell_rec->calibration_id == 0u) {
         std::fprintf(stderr, "Missing bootstrap calibration_id for %s (family=%u)\n",
                      spec.profile, spec.spec.family);
         std::abort();
     }
+    if (cell_rec->min_cands != spec.min_cands ||
+        cell_rec->min_np_excess_q16 != spec.min_np_excess_q16 ||
+        cell_rec->cal_ref_bits != spec.cal_ref_bits ||
+        cell_rec->min_ref_bits != spec.min_ref_bits ||
+        cell_rec->min_ref_bits != cell_rec->cal_ref_bits ||
+        cell_rec->min_llr_scale_q16 != pol.llr_scale_q16 ||
+        cell_rec->max_llr_scale_q16 != pol.llr_scale_q16 ||
+        cell_rec->min_es_n0_q20 != pol.es_n0_q20) {
+        std::fprintf(stderr, "Active CalibratedCellRecord threshold mismatch on %s!\n", spec.profile);
+        std::abort();
+    }
+    pol.calibration_id = cell_rec->calibration_id;
 
     AwgnBoxMullerQ8 chan;
     chan.init(spec.es_n0_cdb);
@@ -978,7 +998,8 @@ static CellRawResult run_one_cell(
 
     const uint64_t forced_er = (!rs_er_mask.empty()) ? (static_cast<uint64_t>(rs_erased_bits) * eff_trials) : 0ULL;
     const std::string exp_sha = compute_runtime_experiment_sha256(
-        cpp_spec, pol, ref_bits, spec.es_n0_cdb, spec.seed, eff_trials, forced_er);
+        cpp_spec, pol, cell_rec->min_cands, cell_rec->min_np_excess_q16,
+        ref_bits, cell_rec->min_ref_bits, spec.es_n0_cdb, spec.seed, eff_trials, forced_er);
     if (max_trials_cap == 0ULL) {
         if (forced_er != spec.expected_forced_erasures || exp_sha != spec.expected_experiment_sha256) {
             std::fprintf(stderr, "Runtime experiment digest mismatch on %s (got %s, expected %s)!\n",
@@ -1052,7 +1073,11 @@ int main(int argc, char **argv) {
         std::snprintf(seed_buf, sizeof(seed_buf), "0x%016llx", static_cast<unsigned long long>(spec.seed));
         f << "    {\"profile\": \"" << spec.profile
           << "\", \"experiment_sha256\": \"" << r.experiment_sha256
-          << "\", \"es_n0_cdb\": " << spec.es_n0_cdb
+          << "\", \"min_cands\": " << spec.min_cands
+          << ", \"min_np_excess_q16\": " << spec.min_np_excess_q16
+          << ", \"cal_ref_bits\": " << spec.cal_ref_bits
+          << ", \"min_ref_bits\": " << spec.min_ref_bits
+          << ", \"es_n0_cdb\": " << spec.es_n0_cdb
           << ", \"seed_hex\": \"" << seed_buf
           << "\", \"n_trials\": " << r.n_trials
           << ", \"n_event_t\": " << r.n_event_t

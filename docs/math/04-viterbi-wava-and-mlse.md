@@ -101,7 +101,7 @@ Bobcat runs **exactly four full circulations** ($`4T`$ trellis steps) of **Wrap-
 M_T^{(p)}(s) = M_0^{(p)}(s) + \lambda \qquad \forall\, s \in \{0, \dots, S - 1\}
 ```
 
-(equivalently, the unconstrained minimum cost over all paths starting from the common equal-cost initialization in Pass 1 is attained by a closed path $`s_0 = s_T`$). Because any circular path $`\gamma`$ of cost $`C(\gamma)`$ from state $`s`$ back to $`s`$ satisfies $`M_0^{(p)}(s) + C(\gamma) \ge M_T^{(p)}(s) = M_0^{(p)}(s) + \lambda`$, canceling the potential $`M_0^{(p)}(s)`$ proves $`C(\gamma) \ge \lambda`$ for **every** circular path in the entire codebook. Any closed survivor attaining cost $`\lambda`$ is therefore **provably globally circular ML**!
+(a distinct sufficient condition is that the unconstrained minimum cost over all paths starting from the common equal-cost initialization in Pass 1 is attained by a closed path $`s_0 = s_T`$, which `wava_fixed_point_sound` certifies alongside cross-state elimination). Because any circular path $`\gamma`$ of cost $`C(\gamma)`$ from state $`s`$ back to $`s`$ satisfies $`M_0^{(p)}(s) + C(\gamma) \ge M_T^{(p)}(s) = M_0^{(p)}(s) + \lambda`$, canceling the potential $`M_0^{(p)}(s)`$ proves $`C(\gamma) \ge \lambda`$ for **every** circular path in the entire codebook. Any closed survivor attaining cost $`\lambda`$ is therefore **provably globally circular ML**!
 
 ---
 

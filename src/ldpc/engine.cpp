@@ -3548,8 +3548,9 @@ bobcat_status_t ldpc_hf_decode_entry(
                                 if (w3_tot_hi < bp_omitted_hi) {
                                     bp_omitted_hi = w3_tot_hi;
                                 }
+                                const int64_t b_tree_hi_3a = b_tree.value();
                                 if ((bp_lo - verify::logadd_hi_q16(null_term, bp_omitted_hi)) < odds_req &&
-                                    (bp_lo - b_tree.value()) >= odds_req) {
+                                    (b_tree_hi_3a == BOBCAT_LOG_ZERO || (bp_lo - b_tree_hi_3a) >= odds_req)) {
                                     for (uint32_t k = m3_cap; k < k_eff; ++k) {
                                         const uint64_t k0 = wd_np[0] ^ b_gnp[0u * 256u + k];
                                         const uint64_t k1 = wd_np[1] ^ b_gnp[1u * 256u + k];
@@ -3573,7 +3574,9 @@ bobcat_status_t ldpc_hf_decode_entry(
                                     uint32_t *b_abs32 = arena.alloc_array<uint32_t>(512u);
                                     uint32_t *b_rem32 = arena.alloc_array<uint32_t>(512u);
                                     int64_t  *b_dpk9  = arena.alloc_array<int64_t>(13u * 512u);
-                                    if ((bp_lo - b_tree.value()) >= odds_req && b_abs32 != nullptr && b_rem32 != nullptr && b_dpk9 != nullptr) {
+                                    const int64_t b_tree_hi_3b = b_tree.value();
+                                    if ((b_tree_hi_3b == BOBCAT_LOG_ZERO || (bp_lo - b_tree_hi_3b) >= odds_req) &&
+                                        b_abs32 != nullptr && b_rem32 != nullptr && b_dpk9 != nullptr) {
                                         for (uint32_t i = 1u; i < k_eff; ++i) {
                                             const uint16_t pc_k = pc[i];
                                             const uint16_t cm_k = chan_abs_q8[pc_k];
@@ -3635,7 +3638,8 @@ bobcat_status_t ldpc_hf_decode_entry(
                                             }
                                         }
                                         flush_b();
-                                        if ((bp_lo - b_tree.value()) >= odds_req) {
+                                        const int64_t b_tree_hi_4 = b_tree.value();
+                                        if (b_tree_hi_4 == BOBCAT_LOG_ZERO || (bp_lo - b_tree_hi_4) >= odds_req) {
                                             int64_t best_u4_hi = int64_t{1} << 60;
                                             static constexpr int32_t kExtQ[4] = { 0, 2, 3, 4 };
                                             for (uint32_t qi = 0u; qi < 4u; ++qi) {

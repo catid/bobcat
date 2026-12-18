@@ -468,7 +468,7 @@ static int generate_all_vectors(const BobcatApi &api, const std::string &dir) {
                 const uint32_t bit = (w15 >> (14u - (i % 15u))) & 1u;
                 llr[i] = clamp_q8(((bit == 0u) ? 1.0 : -1.0) * (1600.0 + 120.0 * rng.normal01()));
             }
-            /* Inject 1 bit error in copy 0 and 1..2 bit errors in copy 1 (satisfying 30-bit fa_bits=20 NP gate!) */
+            /* Inject 1 bit error in copy 0 and 1 bit error in copy 1 (satisfying 30-bit fa_bits=20 NP gate!) */
             uint32_t c0_p0 = rng.uniform(15u);
             uint32_t c1_p0 = rng.uniform(15u);
             llr[c0_p0] = static_cast<int16_t>((llr[c0_p0] > 0) ? -180 : 180);

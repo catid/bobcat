@@ -78,6 +78,7 @@ C_EDGE = "#1F2933"
 PRETTY_LATENCY_LABELS: Dict[str, str] = {
     "A_quantize_128_q12_q8": "Quantize 128 (Q12 -> Q8)",
     "A_verify_64cand_cell": "Verify 64-Cand Posterior",
+    "A_verify_64cand_analytic": "Verify 64-Cand Posterior",
     "A_rs1b_qr_26_19_b1": "QR RS(26,19) Hard (B=1)",
     "A_rs1b_qr_26_19_b64": "QR RS(26,19) Hard (B=64 / word)",
     "A_rs1b_qr_44_28_b1": "QR RS(44,28) Hard (B=1)",
@@ -257,6 +258,7 @@ def plot_latency_overview(
     preferred_paired = [
         "A_quantize_128_q12_q8",
         "A_verify_64cand_cell",
+        "A_verify_64cand_analytic",
         "A_rs1b_qr_44_28_b1",
         "A_rs1b_qr_44_28_b64",
         "A_rs1b_dm_60_36_b64",
