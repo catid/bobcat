@@ -20,6 +20,10 @@ For checks of degree four through eight, the minimum excluding a lane is the min
 
 During rescue, a 32-byte table represents a 256-bit generator row. Sixteen nonpivot indices select bytes and bit positions. Disjoint weights within each group of eight let pairwise sums reconstruct two packed bytes. Any incomplete group uses individual bit extraction.
 
+## QRN pilot median
+
+For nine pilots, sort three triples of widened magnitudes. Sort their minima, middles and maxima separately. The fifth order statistic is the median of the largest minimum, the median middle and the smallest maximum. Comparing against any threshold commutes with each min and max, so checking all 512 binary patterns covers arbitrary ties. Other pilot counts retain the lower median by insertion sort. Integer square root starts at the highest power of four no larger than the variance.
+
 ## VARA control WAVA
 
 The four passes use the same nonnegative branch costs. When all input magnitudes have a common divisor greater than one, dividing by it preserves every comparison, including ties. Final scoring uses the original Q8 observations.

@@ -16,6 +16,7 @@
 #include "core/private.hpp"
 #include "verify/internal.hpp"
 
+#include <bit>
 #include <limits.h>
 #include <stdbool.h>
 #include <stddef.h>
@@ -251,10 +252,9 @@ static inline void encode_control_128(uint32_t control_mode, const uint8_t c64[8
 // Exact integer floor(sqrt(v)) for uint32_t v
 static inline uint32_t isqrt_u32(uint32_t v) noexcept {
     uint32_t res = 0u;
-    uint32_t bit = uint32_t{1} << 30u;
-    while (bit > v) {
-        bit >>= 2u;
-    }
+    if (v == 0u) return 0u;
+    // Start at the highest power of four that fits the variance.
+    uint32_t bit = uint32_t{1} << ((31u - static_cast<uint32_t>(std::countl_zero(v))) & ~1u);
     uint32_t rem = v;
     while (bit != 0u) {
         if (rem >= res + bit) {
@@ -2269,6 +2269,49 @@ bobcat_status_t init_entry(
     return BOBCAT_OK;
 }
 
+// Sort three independent triples. Two of their minima are below the
+// median and two maxima are above it (allowing equal values). Retain
+// the largest minimum, the middle of the middles and the smallest
+// maximum. The median of those three is the fifth order statistic.
+static inline uint32_t median_abs9(const int16_t *rp) noexcept {
+    auto magnitude = [](int32_t x) { return static_cast<uint32_t>(x < 0 ? -x : x); };
+    auto sort3 = [](uint32_t &a, uint32_t &b, uint32_t &c) {
+        const uint32_t lo = a < b ? a : b;
+        const uint32_t hi = a > b ? a : b;
+        const uint32_t mid = hi < c ? hi : c;
+        c = hi > c ? hi : c;
+        a = lo < mid ? lo : mid;
+        b = lo > mid ? lo : mid;
+    };
+    uint32_t a = magnitude(rp[0]), b = magnitude(rp[1]), c = magnitude(rp[2]);
+    uint32_t d = magnitude(rp[3]), e = magnitude(rp[4]), f = magnitude(rp[5]);
+    uint32_t g = magnitude(rp[6]), h = magnitude(rp[7]), i = magnitude(rp[8]);
+    sort3(a, b, c);
+    sort3(d, e, f);
+    sort3(g, h, i);
+    sort3(a, d, g);
+    sort3(b, e, h);
+    sort3(c, f, i);
+    sort3(c, e, g);
+    return e;
+}
+
+static inline uint32_t pilot_median(const int16_t *rp, uint32_t count) noexcept {
+    if (count == 9u) return median_abs9(rp);
+    uint32_t mag[64];
+    for (uint32_t j = 0; j < count; ++j) {
+        const int32_t val = rp[j];
+        const uint32_t m = static_cast<uint32_t>(val < 0 ? -val : val);
+        uint32_t pos = j;
+        while (pos > 0u && mag[pos - 1u] > m) {
+            mag[pos] = mag[pos - 1u];
+            --pos;
+        }
+        mag[pos] = m;
+    }
+    return mag[(count - 1u) >> 1u];
+}
+
 bobcat_status_t qrn_entry(
     const bobcat_context_t *ctx, const bobcat_qrn_params_t *p,
     bobcat_ro_t residuals_q12, bobcat_ro_t matched_q12,
@@ -2335,22 +2378,10 @@ bobcat_status_t qrn_entry(
 
     const uint32_t P = p->pilots;
     const uint32_t T = p->tones;
-    const uint32_t med_idx = (P - 1u) >> 1u;
 
     for (uint32_t sym = 0u; sym < p->symbols; ++sym) {
-        uint32_t mag[64];
         const int16_t *rp = res_in + static_cast<size_t>(sym) * P;
-        for (uint32_t j = 0u; j < P; ++j) {
-            const int32_t val = static_cast<int32_t>(rp[j]);
-            const uint32_t m = static_cast<uint32_t>(val < 0 ? -val : val);
-            uint32_t pos = j;
-            while (pos > 0u && mag[pos - 1u] > m) {
-                mag[pos] = mag[pos - 1u];
-                --pos;
-            }
-            mag[pos] = m;
-        }
-        const uint64_t r_med = static_cast<uint64_t>(mag[med_idx]);
+        const uint64_t r_med = pilot_median(rp, P);
         const uint64_t prod = uint64_t{2304885} * r_med * r_med;
         const uint64_t rne_v = (prod + ((uint64_t{1} << 19u) - 1ULL) + ((prod >> 20u) & 1ULL)) >> 20u;
         uint64_t v64 = (rne_v < static_cast<uint64_t>(p->floor_q24)) ? static_cast<uint64_t>(p->floor_q24) : rne_v;

@@ -174,6 +174,28 @@ int main() {
         }
     }
 
+    // A comparison network selects the median for every input iff it
+    // does so for every binary threshold pattern. Exercise all 2^9,
+    // including the widened magnitude of the most negative residual.
+    {
+        bobcat_qrn_params_t qp{sizeof(qp), BOBCAT_ABI_VERSION, 512u, 1u, 9u, 1u, 65536u, 0u};
+        int16_t residuals[512][9], matched[512]{}, llrs[512];
+        uint32_t variances[512];
+        for (unsigned mask = 0; mask < 512; ++mask) {
+            for (unsigned bit = 0; bit < 9; ++bit) {
+                residuals[mask][bit] = (mask & (1u << bit)) ? -32768 : 0;
+            }
+        }
+        CHECK(bobcat_vara_hf_qrn(&scalar_ctx, &qp, { residuals, sizeof(residuals) },
+                                 { matched, sizeof(matched) }, { variances, sizeof(variances) },
+                                 { llrs, sizeof(llrs) }) == BOBCAT_OK);
+        for (unsigned mask = 0; mask < 512; ++mask) {
+            const uint32_t expected = __builtin_popcount(mask) >= 5 ? 2304885u * 1024u : 1u;
+            CHECK(variances[mask] == expected);
+            CHECK(llrs[mask] == 0);
+        }
+    }
+
     // All 25 (k, rate) QC cells + both control codes across all active ISAs
     {
         static constexpr uint32_t kLifts[5] = { 128u, 256u, 512u, 1024u, 2048u };
