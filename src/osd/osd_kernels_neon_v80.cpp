@@ -166,11 +166,21 @@ struct Backend {
     }
     static inline void store_combined_u32(
         uint32_t *dst, const uint32_t *piv, Vec ev0, Vec od0, Vec ev1, Vec od1) noexcept {
-        for (uint32_t k = 0u; k < 4u; ++k) {
-            vst1q_u32(dst + 4u * k, vld1q_u32(piv + 4u * k));
-        }
-        add_ev_od_u16_to_u32(dst, ev0, od0, 0u);
-        add_ev_od_u16_to_u32(dst, ev1, od1, 8u);
+        // Fuse the pivot cost into each output, avoiding a separate copy.
+        const uint16x8_t l0 = vzip1q_u16(vreinterpretq_u16_u8(ev0), vreinterpretq_u16_u8(od0));
+        const uint16x8_t l1 = vzip2q_u16(vreinterpretq_u16_u8(ev0), vreinterpretq_u16_u8(od0));
+        const uint16x8_t h0 = vzip1q_u16(vreinterpretq_u16_u8(ev1), vreinterpretq_u16_u8(od1));
+        const uint16x8_t h1 = vzip2q_u16(vreinterpretq_u16_u8(ev1), vreinterpretq_u16_u8(od1));
+        store_eight(dst, piv, l0, h0);
+        store_eight(dst + 8, piv + 8, l1, h1);
+    }
+
+    static inline void store_eight(
+        uint32_t *dst, const uint32_t *piv, uint16x8_t lo, uint16x8_t hi) noexcept {
+        const uint32x4_t a = vaddw_u16(vld1q_u32(piv), vget_low_u16(lo));
+        const uint32x4_t b = vaddw_high_u16(vld1q_u32(piv + 4), lo);
+        vst1q_u32(dst, vaddq_u32(a, vshll_n_u16(vget_low_u16(hi), 8)));
+        vst1q_u32(dst + 4, vaddq_u32(b, vshll_high_n_u16(hi, 8)));
     }
 
     static inline void add_ev_od_u16_to_u32(uint32_t *dst, Vec ev, Vec od, uint32_t shift_bits) noexcept {

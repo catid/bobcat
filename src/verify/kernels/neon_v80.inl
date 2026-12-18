@@ -51,7 +51,33 @@ static void normalize_llr_impl(
     const int16x8_t zero_s16 = vdupq_n_s16(0);
     const uint16x8_t zero_u16 = vdupq_n_u16(0);
 
-    if (op_mode == 0u) {
+    // At unit Q16 gain only the asymmetric signed minimum needs clipping.
+    if (op_mode <= 1u && param_u32 == 65536u) {
+        int16_t *out = static_cast<int16_t *>(dst);
+        if (op_mode == 1u) {
+            const int16_t *in = static_cast<const int16_t *>(src);
+            const int16x8_t limit = vdupq_n_s16(-32767);
+            uint16x8_t clipped = zero_u16;
+            for (; i + 8u <= count; i += 8u) {
+                const int16x8_t x = vld1q_s16(in + i);
+                clipped = vorrq_u16(clipped, vcltq_s16(x, limit));
+                vst1q_s16(out + i, vmaxq_s16(x, limit));
+            }
+            clamped = vmaxvq_u16(clipped) != 0u;
+        } else {
+            const int8_t *in = static_cast<const int8_t *>(src);
+            const int8x16_t limit = vdupq_n_s8(-127);
+            uint8x16_t clipped = vdupq_n_u8(0);
+            for (; i + 16u <= count; i += 16u) {
+                const int8x16_t x = vld1q_s8(in + i);
+                clipped = vorrq_u8(clipped, vcltq_s8(x, limit));
+                const int8x16_t v = vmaxq_s8(x, limit);
+                vst1q_s16(out + i, vshll_n_s8(vget_low_s8(v), 5));
+                vst1q_s16(out + i + 8u, vshll_high_n_s8(v, 5));
+            }
+            clamped = vmaxvq_u8(clipped) != 0u;
+        }
+    } else if (op_mode == 0u) {
         const int8_t *in8 = static_cast<const int8_t *>(src);
         int16_t *out16 = static_cast<int16_t *>(dst);
         const int16x8_t min8_16 = vdupq_n_s16(-128);
