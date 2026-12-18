@@ -853,6 +853,12 @@ def evaluate_csv_bundle(
                             f"{tag}/alarms.csv cell {r['cell']}: non-zero false/unverified accepts "
                             f"(attempts={attempts}, accepts={accepts}, ack_accepts={ack_acc}, unverified={unver})"
                         )
+                    if tag == "candidate":
+                        min_attempts = 30_000_000 if "adsb" in r["cell"].lower() else 3_000_000
+                        if attempts < min_attempts:
+                            errors.append(
+                                f"{tag}/alarms.csv cell {r['cell']}: attempts={attempts} < mandatory H0 floor {min_attempts}"
+                            )
                     key = (r["cell"], r["impl"], r["shard"])
                     if key in idx_map:
                         errors.append(f"{tag}/alarms.csv: duplicate row key {key}")
@@ -1132,6 +1138,22 @@ def run_selftest(repo_root: Path) -> None:
     bad_alm_missing["alarms.csv"] = f"{alm_hdr}\n" + alm_row_ok.replace("c1,", "c2,", 1) + "\n"
     expect(bool(evaluate_csv_bundle(good_bundle, bad_alm_missing, floors, decimal.Decimal("5"))),
            "Deleted baseline cell in alarms.csv was not rejected")
+
+    under_alm_500k = dict(good_bundle)
+    under_alm_500k["alarms.csv"] = f"{alm_hdr}\n" + alm_row_ok.replace(",3000000,", ",500000,") + "\n"
+    expect(bool(evaluate_csv_bundle(under_alm_500k, under_alm_500k, floors, decimal.Decimal("5"))),
+           "Under-powered 500k-trial alarms.csv was not rejected by mandatory 3M H0 floor")
+
+    adsb_row_29m = alm_row_ok.replace("c1,", "H0_adsb_df17_repair,", 1).replace(",3000000,", ",29999999,")
+    adsb_row_30m = alm_row_ok.replace("c1,", "H0_adsb_df17_repair,", 1).replace(",3000000,", ",30000000,")
+    adsb_base = dict(good_bundle)
+    adsb_base["alarms.csv"] = f"{alm_hdr}\n{adsb_row_29m}\n"
+    adsb_cand_ok = dict(good_bundle)
+    adsb_cand_ok["alarms.csv"] = f"{alm_hdr}\n{adsb_row_30m}\n"
+    expect(bool(evaluate_csv_bundle(adsb_base, adsb_base, floors, decimal.Decimal("5"))),
+           "Under-powered <30M ADS-B alarms.csv was not rejected by mandatory 30M H0 floor")
+    expect(not evaluate_csv_bundle(adsb_base, adsb_cand_ok, floors, decimal.Decimal("5")),
+           "Valid 30M ADS-B candidate against historical <30M baseline falsely failed")
 
     bad_fack = dict(good_bundle)
     bad_fack["quality.csv"] = f"{qual_hdr}\n" + qual_row_ok.replace(",990,0,", ",990,1,") + "\n"

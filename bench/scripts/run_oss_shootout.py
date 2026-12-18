@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -394,12 +395,28 @@ def main() -> int:
                 ]
 
             rec = run_cmd_json(taskset_prefix, cmd)
+            bin_target = libbobcat if is_bobcat else (bin_dir / bin_name)
+            rec["bin_sha256"] = hashlib.sha256(bin_target.read_bytes()).hexdigest()
 
             # Strict gate assertions
             if rec.get("workload") != workload:
                 raise AssertionError(f"Workload mismatch: expected {workload}, got {rec.get('workload')}")
             if int(rec["frames_verified"]) != 64:
                 raise AssertionError(f"{workload}/{rec['impl']}: frames_verified={rec['frames_verified']} != 64")
+            acc_f = int(rec.get("accepted_frames", rec["frames_verified"]))
+            rej_f = int(rec.get("rejected_frames", 0))
+            wrg_f = int(rec.get("wrong_frames", 0))
+            if acc_f + rej_f + wrg_f != 64 or acc_f <= 0:
+                raise AssertionError(f"{workload}/{rec['impl']}: invalid frame counts {acc_f}/{rej_f}/{wrg_f}")
+            if is_bobcat and wrg_f != 0:
+                raise AssertionError(f"{workload}/{rec['impl']}: Bobcat wrong_frames={wrg_f} != 0!")
+            is_noisy_wl = workload.endswith("_noisy")
+            if not is_noisy_wl and (acc_f != 64 or rej_f != 0 or wrg_f != 0):
+                raise AssertionError(f"{workload}/{rec['impl']}: expected 64/0/0 on clean workload, got {acc_f}/{rej_f}/{wrg_f}")
+            rec["accepted_frames"] = acc_f
+            rec["rejected_frames"] = rej_f
+            rec["wrong_frames"] = wrg_f
+
             if int(rec["samples"]) != 512:
                 raise AssertionError(f"{workload}/{rec['impl']}: samples={rec['samples']} != 512")
 
@@ -415,13 +432,14 @@ def main() -> int:
             dec_sha = str(rec["decoded_sha256"]).lower()
             if len(dec_sha) != 64:
                 raise AssertionError(f"{workload}/{rec['impl']}: invalid decoded_sha256 {dec_sha!r}")
-            if ref_decoded_sha is None:
-                ref_decoded_sha = dec_sha
-            elif dec_sha != ref_decoded_sha:
-                raise AssertionError(
-                    f"DECODED MESSAGE MISMATCH on {workload}: "
-                    f"{rec['impl']} produced {dec_sha}, expected {ref_decoded_sha}"
-                )
+            if acc_f == 64 and wrg_f == 0:
+                if ref_decoded_sha is None:
+                    ref_decoded_sha = dec_sha
+                elif dec_sha != ref_decoded_sha:
+                    raise AssertionError(
+                        f"DECODED MESSAGE MISMATCH on {workload}: "
+                        f"{rec['impl']} produced {dec_sha}, expected {ref_decoded_sha}"
+                    )
 
             if is_primary_b1:
                 bobcat_b1_median = p50
@@ -456,7 +474,11 @@ def main() -> int:
                     "license": rec["license"],
                     "repo": rec["repo"],
                     "sha": str(rec["sha"]).lower(),
+                    "bin_sha256": str(rec["bin_sha256"]).lower(),
                     "frames_verified": int(rec["frames_verified"]),
+                    "accepted_frames": int(rec["accepted_frames"]),
+                    "rejected_frames": int(rec["rejected_frames"]),
+                    "wrong_frames": int(rec["wrong_frames"]),
                     "samples": int(rec["samples"]),
                     "median_ns": f"{p50:.1f}",
                     "p99_ns": f"{p99:.1f}",
@@ -490,7 +512,11 @@ def main() -> int:
         "license",
         "repo",
         "sha",
+        "bin_sha256",
         "frames_verified",
+        "accepted_frames",
+        "rejected_frames",
+        "wrong_frames",
         "samples",
         "median_ns",
         "p99_ns",

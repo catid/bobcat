@@ -138,7 +138,7 @@ static bobcat_verify_result_t ref_evaluate_independent(
         }
         const int64_t margin_req = static_cast<int64_t>(pol.odds_bits + 1u) * 65536;
         const bool margin_ok =
-            (riv_lse == BOBCAT_LOG_ZERO) || ((win.log_mass_lo - riv_lse) >= margin_req);
+            (riv_lse != BOBCAT_LOG_ZERO) && ((win.log_mass_lo - riv_lse) >= margin_req);
         const bool ev_t =
             ((flags & BOBCAT_V_CHECKS_PASS) != 0u) &&
             ((flags & BOBCAT_V_NP_PASS) != 0u) &&

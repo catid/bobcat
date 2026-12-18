@@ -222,8 +222,7 @@ int main() {
 
         bobcat_verify_policy_t cpol = pol_cell;
         cpol.calibration_id = bobcat::verify::find_calibrated_cell_id(
-            bobcat::verify::make_viterbi_wava_cell_tag(
-                p.constraint, p.data_bits, p.termination, p.profile, p.list, (p.period > 1u) ? 1u : 0u), cpol);
+            bobcat::verify::make_viterbi_wava_cell_tag(p), cpol);
         REQUIRE(cpol.calibration_id != 0u);
         bobcat_rx_t rx_cell{ &cpol, { llrs, 128u, 16u, 0u }, { ref_llrs, 32u, 16u, 0u } };
         uint8_t out[8] = { 0 };
@@ -275,8 +274,7 @@ int main() {
 
         bobcat_verify_policy_t cpol = pol_cell;
         cpol.calibration_id = bobcat::verify::find_calibrated_cell_id(
-            bobcat::verify::make_viterbi_wava_cell_tag(
-                p.constraint, p.data_bits, p.termination, p.profile, p.list, (p.period > 1u) ? 1u : 0u), cpol);
+            bobcat::verify::make_viterbi_wava_cell_tag(p), cpol);
         REQUIRE(cpol.calibration_id != 0u);
         bobcat_rx_t rx{ &cpol, { llrs, cbits, 16u, 0u }, { ref_llrs, 32u, 16u, 0u } };
         uint8_t out[18] = { 0 };
@@ -323,8 +321,7 @@ int main() {
 
         bobcat_verify_policy_t cpol = pol_cell;
         cpol.calibration_id = bobcat::verify::find_calibrated_cell_id(
-            bobcat::verify::make_viterbi_wava_cell_tag(
-                p.constraint, p.data_bits, p.termination, p.profile, p.list, (p.period > 1u) ? 1u : 0u), cpol);
+            bobcat::verify::make_viterbi_wava_cell_tag(p), cpol);
         REQUIRE(cpol.calibration_id != 0u);
         bobcat_rx_t rx{ &cpol, { llrs, 368u, 16u, 0u }, { ref_llrs, 32u, 16u, 0u } };
         uint8_t out[28] = { 0 };
@@ -369,8 +366,7 @@ int main() {
 
         bobcat_verify_policy_t cpol = pol_cell;
         cpol.calibration_id = bobcat::verify::find_calibrated_cell_id(
-            bobcat::verify::make_viterbi_wava_cell_tag(
-                p.constraint, p.data_bits, p.termination, p.profile, p.list, (p.period > 1u) ? 1u : 0u), cpol);
+            bobcat::verify::make_viterbi_wava_cell_tag(p), cpol);
         REQUIRE(cpol.calibration_id != 0u);
         bobcat_rx_t rx{ &cpol, { llrs, 2060u, 16u, 0u }, { ref_llrs, 32u, 16u, 0u } };
         uint8_t out[128] = { 0 };

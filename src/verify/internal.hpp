@@ -24,6 +24,11 @@ struct CalibratedCellInfo {
     uint32_t min_np_excess_q16;
     uint64_t l_lo_q48;
     uint64_t u_hi_q48;
+    int32_t  es_n0_cdb;
+    uint32_t cal_ref_bits;
+    uint32_t min_ref_bits;
+    uint32_t min_llr_scale_q16;
+    uint32_t max_llr_scale_q16;
 };
 
 bool lookup_calibrated_cell(
@@ -68,7 +73,8 @@ bobcat_status_t evaluate_candidates(
     size_t count,
     bobcat_rw_t workspace,
     bobcat_verify_result_t *out_staged,
-    uint32_t decoder_tag) noexcept;
+    uint32_t decoder_tag,
+    uint32_t observed_ref_bits = UINT32_MAX) noexcept;
 
 } // namespace bobcat::verify
 

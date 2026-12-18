@@ -824,7 +824,8 @@ static bobcat_status_t decode_one_gmd_chase(
     }
     bobcat_verify_result_t vr{};
     st = verify::evaluate_candidates(
-        core_tbl, pol, ev, ss->cand_list, num_surv, { ss->verify_ws, req_vws }, &vr, rs_cell_tag);
+        core_tbl, pol, ev, ss->cand_list, num_surv, { ss->verify_ws, req_vws }, &vr, rs_cell_tag,
+        static_cast<uint32_t>(rx_w.reference.count));
     if (st != BOBCAT_OK) {
         return st;
     }
@@ -1245,7 +1246,8 @@ static bobcat_status_t decode_one_bit_erasures(
     }
     bobcat_verify_result_t vr{};
     st = verify::evaluate_candidates(
-        core_tbl, pol, ev, ss->cand_list, 1u, { ss->verify_ws, req_vws }, &vr, rs_cell_tag);
+        core_tbl, pol, ev, ss->cand_list, 1u, { ss->verify_ws, req_vws }, &vr, rs_cell_tag,
+        static_cast<uint32_t>(rx_w.reference.count));
     if (st != BOBCAT_OK) {
         return st;
     }
@@ -1448,8 +1450,7 @@ bobcat_status_t rs1b_decode_soft_entry(
     const Gf8Tables &gf = gf8_tables();
     const Rs1bPlan *active_plan = resolve_rs1b_plan(*p, rep_id, plan);
     const uint32_t n = active_plan->n;
-    const uint32_t rs_cell_tag = verify::make_rs1b_cell_tag(
-        p->n, p->k, p->polynomial, p->basis, p->soft_mode);
+    const uint32_t rs_cell_tag = verify::make_rs1b_cell_tag(*p);
 
     for (size_t w = 0u; w < words; ++w) {
         tickets[w] = VerifiedTicket{};

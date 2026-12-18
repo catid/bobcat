@@ -1877,7 +1877,7 @@ __attribute__((noinline)) static int64_t compute_coupled_hsys_osd_unvisited_q16(
     const uint32_t *eff_abs_q8, int64_t base_hi_q16,
     uint32_t m4_cap, uint32_t m5_cap, uint32_t m6_cap,
     uint32_t num_colors, uint32_t cluster_k, int64_t *dp_buf) noexcept {
-    if (sys_r4_4w == nullptr || dp_buf == nullptr || cluster_k == 0u || cluster_k > 10u || num_colors == 0u) return int64_t{1} << 60;
+    if (sys_r4_4w == nullptr || dp_buf == nullptr || cluster_k == 0u || cluster_k > 9u || num_colors == 0u) return int64_t{1} << 60;
     const bool use_w6_full = (m6_cap >= k_eff && m5_cap >= k_eff && m4_cap >= k_eff);
     const bool use_w6_part = (!use_w6_full && m6_cap > 0u && m5_cap >= k_eff && m4_cap >= k_eff);
     const bool use_w5_full = (!use_w6_full && !use_w6_part && m5_cap >= k_eff && m4_cap >= k_eff);
@@ -1925,7 +1925,7 @@ __attribute__((noinline)) static int64_t compute_coupled_hsys_osd_unvisited_q16(
     int64_t sum_rel_q16 = 0;
     const uint32_t stride = uint32_t{1} << cluster_k;
     for (uint32_t color = 0u; color < num_colors; ++color) {
-        uint16_t cl_np[10]; uint32_t cl_epar[10]; uint32_t cl_dpar[10]; uint32_t cl_k = 0u;
+        uint16_t cl_np[9]; uint32_t cl_epar[9]; uint32_t cl_dpar[9]; uint32_t cl_k = 0u;
         for (uint32_t t = 0u; t < cluster_k; ++t) {
             const uint32_t idx = color + t * num_colors;
             if (idx >= n_np) break;
@@ -2926,6 +2926,20 @@ bobcat_status_t ldpc_hf_encode_entry(
     if (p->fold_crc != 0u && !check_ft8_type1_syntax_msb(in_bytes)) {
         return BOBCAT_ERR_INVALID_ARG;
     }
+    if (spec->outer_kind == kOuterCrc14Ft8 ||
+        spec->outer_kind == kOuterCrc13Msk90 ||
+        spec->outer_kind == kOuterCrc24Fst) {
+        bool any_nz = false;
+        for (size_t b = 0u; b < u_bytes; ++b) {
+            if (in_bytes[b] != 0u) {
+                any_nz = true;
+                break;
+            }
+        }
+        if (!any_nz) {
+            return BOBCAT_ERR_INVALID_ARG;
+        }
+    }
 
     LdpcArena arena{};
     if (!LdpcArena::init(&arena, workspace)) {
@@ -3412,7 +3426,8 @@ bobcat_status_t ldpc_hf_decode_entry(
         bobcat_verify_result_t vr1{};
         st = verify::evaluate_candidates(
             *core_tbl, eff_pol, bp_ev, &bp_cand, 1u, { verify_ws, req_vws1 }, &vr1,
-            verify::make_ldpc_hf_cell_tag(p->graph, p->order, p->fold_crc));
+            verify::make_ldpc_hf_cell_tag(*p),
+            static_cast<uint32_t>(rx->reference.count));
         if (st != BOBCAT_OK) {
             return st;
         }
@@ -3467,7 +3482,8 @@ bobcat_status_t ldpc_hf_decode_entry(
             bobcat_verify_result_t vr_fail{};
             st = verify::evaluate_candidates(
                 *core_tbl, eff_pol, fail_ev, &fail_cand, 1u, { verify_ws, req_vws1 }, &vr_fail,
-                verify::make_ldpc_hf_cell_tag(p->graph, p->order, p->fold_crc));
+                verify::make_ldpc_hf_cell_tag(*p),
+                static_cast<uint32_t>(rx->reference.count));
             if (st != BOBCAT_OK) {
                 return st;
             }
@@ -3499,7 +3515,8 @@ bobcat_status_t ldpc_hf_decode_entry(
     uint64_t *batch_words    = arena.alloc_array<uint64_t>(3u * 16u);
     uint32_t *batch_piv_dis  = arena.alloc_array<uint32_t>(16u);
     uint32_t *batch_out_dis  = arena.alloc_array<uint32_t>(16u);
-    uint32_t *batch_meta     = arena.alloc_array<uint32_t>(16u);
+    uint32_t *batch_meta      = arena.alloc_array<uint32_t>(16u);
+    uint64_t *deep_batch_meta = arena.alloc_array<uint64_t>(16u);
     uint8_t  *xpose_scratch  = arena.alloc_array<uint8_t>(128u);
     OsdShortEntry *shortlist = arena.alloc_array<OsdShortEntry>(BOBCAT_MAX_CANDIDATES);
     bobcat_candidate_t *cand_list = arena.alloc_array<bobcat_candidate_t>(BOBCAT_MAX_CANDIDATES);
@@ -3509,6 +3526,7 @@ bobcat_status_t ldpc_hf_decode_entry(
         nonpiv_cols == nullptr || piv_abs == nullptr || piv_delta == nullptr || lut_lo == nullptr ||
         lut_mid == nullptr || lut_top == nullptr || batch_words == nullptr ||
         batch_piv_dis == nullptr || batch_out_dis == nullptr || batch_meta == nullptr ||
+        deep_batch_meta == nullptr ||
         xpose_scratch == nullptr || shortlist == nullptr || cand_list == nullptr) {
         return BOBCAT_ERR_WORKSPACE_TOO_SMALL;
     }
@@ -3945,7 +3963,8 @@ bobcat_status_t ldpc_hf_decode_entry(
         bobcat_verify_result_t vr_fail{};
         st = verify::evaluate_candidates(
             *core_tbl, eff_pol, fail_ev, &fail_cand, 1u, { verify_ws, req_vws1 }, &vr_fail,
-            verify::make_ldpc_hf_cell_tag(p->graph, p->order, p->fold_crc));
+            verify::make_ldpc_hf_cell_tag(*p),
+            static_cast<uint32_t>(rx->reference.count));
         if (st != BOBCAT_OK) {
             return st;
         }
@@ -5168,7 +5187,7 @@ bobcat_status_t ldpc_hf_decode_entry(
                                                 if (item_hi < deep_cutoff_hi) { ++deep_skipped; continue; }
                                                 if (!ref_ready) { cached_sh = vm_tree.value(); ref_ready = true; }
                                                 vm_shells_hi = cached_sh;
-                                                const uint64_t meta = batch_meta[c];
+                                                const uint64_t meta = deep_batch_meta[c];
                                                 const int64_t ref_sh = (vm_shells_hi > (top_win_lo - strict_odds_q16))
                                                     ? vm_shells_hi : (top_win_lo - strict_odds_q16);
                                                 if (item_hi >= (ref_sh - int64_t{23} * int64_t{65536})) {
@@ -5178,6 +5197,8 @@ bobcat_status_t ldpc_hf_decode_entry(
                                                         const uint32_t ri = static_cast<uint32_t>((meta >> (6u * f)) & 0x3FULL);
                                                         diff_c[0] ^= r4_bm[4u * ri + 0u];
                                                         diff_c[1] ^= r4_bm[4u * ri + 1u];
+                                                        diff_c[2] ^= r4_bm[4u * ri + 2u];
+                                                        diff_c[3] ^= r4_bm[4u * ri + 3u];
                                                     }
                                                     bool already_vis = false;
                                                     for (uint32_t pm = 0u; pm < nb_built; ++pm) {
@@ -5187,15 +5208,22 @@ bobcat_status_t ldpc_hf_decode_entry(
                                                         const uint64_t *pm_str6 = str6_mask_all + pm * 4u;
                                                         const uint32_t wt_p = static_cast<uint32_t>(
                                                             __builtin_popcountll(diff_c[0] & pm_piv[0]) +
-                                                            __builtin_popcountll(diff_c[1] & pm_piv[1]));
+                                                            __builtin_popcountll(diff_c[1] & pm_piv[1]) +
+                                                            __builtin_popcountll(diff_c[2] & pm_piv[2]) +
+                                                            __builtin_popcountll(diff_c[3] & pm_piv[3]));
+                                                        const uint64_t str5_any = (diff_c[0] & pm_str5[0]) | (diff_c[1] & pm_str5[1]) | (diff_c[2] & pm_str5[2]) | (diff_c[3] & pm_str5[3]);
+                                                        const uint64_t str6_any = (diff_c[0] & pm_str6[0]) | (diff_c[1] & pm_str6[1]) | (diff_c[2] & pm_str6[2]) | (diff_c[3] & pm_str6[3]);
                                                         if (wt_p <= 4u ||
-                                                            (m5_cap_bm[pm] > 0u && wt_p == 5u && ((diff_c[0] & pm_str5[0]) | (diff_c[1] & pm_str5[1])) == 0ULL) ||
-                                                            (m6_cap_bm[pm] > 0u && wt_p == 6u && ((diff_c[0] & pm_str6[0]) | (diff_c[1] & pm_str6[1])) == 0ULL)) {
+                                                            (m5_cap_bm[pm] > 0u && wt_p == 5u && str5_any == 0ULL) ||
+                                                            (m6_cap_bm[pm] > 0u && wt_p == 6u && str6_any == 0ULL)) {
                                                             already_vis = true; break;
                                                         }
                                                     }
                                                     if (already_vis) continue;
-                                                    const uint64_t cw_c[4] = { top_e.cw_4w[0] ^ diff_c[0], top_e.cw_4w[1] ^ diff_c[1], 0ULL, 0ULL };
+                                                    const uint64_t cw_c[4] = {
+                                                        top_e.cw_4w[0] ^ diff_c[0], top_e.cw_4w[1] ^ diff_c[1],
+                                                        top_e.cw_4w[2] ^ diff_c[2], top_e.cw_4w[3] ^ diff_c[3]
+                                                    };
                                                     if (hs.len > 1u && dis_c <= max_sl_dis) {
                                                         bool in_sl = false;
                                                         for (uint32_t s = 0u; s < hs.len; ++s) if (cw4_equal(shortlist[s].cw_4w, cw_c)) { in_sl = true; break; }
@@ -5211,7 +5239,7 @@ bobcat_status_t ldpc_hf_decode_entry(
                                             batch_words[bm_cnt] = np0;
                                             if (w_np_words >= 2u) batch_words[16u + bm_cnt] = np1;
                                             batch_piv_dis[bm_cnt] = static_cast<uint32_t>(pcost);
-                                            batch_meta[bm_cnt] = meta;
+                                            deep_batch_meta[bm_cnt] = meta;
                                             if (++bm_cnt == 16u) flush_deep();
                                         };
                                         bool all_pdelta_nonneg = true;
@@ -5408,7 +5436,8 @@ bobcat_status_t ldpc_hf_decode_entry(
     bobcat_verify_result_t vr{};
     st = verify::evaluate_candidates(
         *core_tbl, eff_pol, osd_ev, cand_list, hs.len, { verify_ws, req_vws }, &vr,
-        verify::make_ldpc_hf_cell_tag(p->graph, p->order, p->fold_crc));
+        verify::make_ldpc_hf_cell_tag(*p),
+        static_cast<uint32_t>(rx->reference.count));
     if (st != BOBCAT_OK) {
         return st;
     }

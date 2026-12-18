@@ -64,6 +64,8 @@ int main(int argc, char **argv) {
     uint8_t *all_decoded = (uint8_t *)calloc((size_t)F * 10u, 1u);
     uint64_t *cycles = (uint64_t *)calloc(BOBCAT_BENCH_SAMPLES, sizeof(uint64_t));
 
+    const int is_noisy = (strstr(workload, "_noisy") != NULL);
+    uint32_t acc_frames = 0u, rej_frames = 0u, wrg_frames = 0u;
     uint8_t plain[174];
     uint8_t msg10[10];
     for (uint32_t f = 0; f < F; ++f) {
@@ -72,15 +74,15 @@ int main(int argc, char **argv) {
         if (use_ldpc) ldpc_decode(cw, 25, plain, &ok);
         else bp_decode(cw, 25, plain, &ok);
         if (ok != 0 || ft8_pack_and_verify_crc14(plain, msg10) != 0) {
-            fprintf(stderr, "ft8_lib (%s) failed on %s frame %u (ok=%d)\n", impl_name, workload, f, ok);
-            return 1;
+            if (!is_noisy) return 1;
+            ++rej_frames;
+        } else {
+            memcpy(all_decoded + (size_t)f * 10u, msg10, 10u);
+            if (memcmp(msg10, bank.expected_msgs + (size_t)f * 10u, 10u) == 0) ++acc_frames;
+            else ++wrg_frames;
         }
-        memcpy(all_decoded + (size_t)f * 10u, msg10, 10u);
     }
-    if (memcmp(all_decoded, bank.expected_msgs, (size_t)F * 10u) != 0) {
-        fprintf(stderr, "ft8_lib decoded message mismatch!\n");
-        return 1;
-    }
+    if ((!is_noisy && (acc_frames != F || wrg_frames != 0u)) || acc_frames == 0u) return 1;
 
     for (uint32_t i = 0; i < BOBCAT_BENCH_WARMUP; ++i) {
         int ok = 99;
@@ -97,13 +99,13 @@ int main(int argc, char **argv) {
         else bp_decode(cw, 25, plain, &ok);
         const int crc_rc = ft8_pack_and_verify_crc14(plain, msg10);
         const uint64_t c1 = bench_tsc_stop();
-        if (ok != 0 || crc_rc != 0) return 1;
+        if (!is_noisy && (ok != 0 || crc_rc != 0)) return 1;
         cycles[s] = c1 - c0;
     }
 
-    bench_emit_json_result(
+    bench_emit_json_result_ex(
         workload, impl_name, "AVX-512-autovec", "MIT",
-        "kgoba/ft8_lib", FT8_LIB_SHA, F, 1u,
+        "kgoba/ft8_lib", FT8_LIB_SHA, F, acc_frames, rej_frames, wrg_frames, 1u,
         cycles, BOBCAT_BENCH_SAMPLES, tsc_ghz,
         all_decoded, (size_t)F * 10u);
 

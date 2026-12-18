@@ -189,6 +189,8 @@ enum {
     BOBCAT_SHORT_ML = 1u, BOBCAT_SHORT_CHASE = 2u,
     BOBCAT_TC63_IGNORE_FILLER = 1u
 };
+/* uap selects the 8-bit session UAP on BT_HEC, BOBCAT_TC63_IGNORE_FILLER on
+ * TC63 (0 enforces strict 0x05 filler), and must be 0 on all other profiles. */
 typedef struct bobcat_golay_short_params_t {
     uint32_t struct_bytes, abi_version, profile, algorithm;
     uint32_t uap, reserved[3];
@@ -374,6 +376,8 @@ BOBCAT_API bobcat_status_t bobcat_osd_decode(
     bobcat_result_t *report);
 BOBCAT_API bobcat_status_t bobcat_ldpc_hf_workspace_bytes(
     const bobcat_ldpc_hf_params_t *p, size_t *bytes);
+/* Zero-seeded outer-CRC profiles (FT8, MSK90, FST101, FST74) reject all-zero
+ * payloads cleanly with BOBCAT_ERR_INVALID_ARG, matching decode semantics. */
 BOBCAT_API bobcat_status_t bobcat_ldpc_hf_encode(
     const bobcat_context_t *ctx, const bobcat_ldpc_hf_params_t *p,
     bobcat_ro_t data, bobcat_rw_t workspace, bobcat_rw_t codeword);

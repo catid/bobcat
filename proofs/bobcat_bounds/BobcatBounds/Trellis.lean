@@ -1224,6 +1224,156 @@ private theorem exists_last_diff_below :
         · exact hdAfter i hdi (by omega)
       · exact ⟨s, Nat.lt_succ_self s, hAtS, fun i hsi hiLt1 => by omega⟩
 
+/-! ### 2c. Bounded Sorted List-Viterbi Frontier Helpers (`src/viterbi/engine.cpp:850-1015`) -/
+
+private theorem take_length_le_local {α : Type} :
+    ∀ (k : Nat) (xs : List α), (xs.take k).length ≤ k
+  | 0, _ => Nat.zero_le 0
+  | _ + 1, [] => Nat.zero_le _
+  | k + 1, _ :: xr => Nat.succ_le_succ (take_length_le_local k xr)
+
+private theorem mem_of_mem_take_local {α : Type} :
+    ∀ {k : Nat} {xs : List α} {y : α}, y ∈ xs.take k → y ∈ xs
+  | 0, _, _, h => nomatch h
+  | _ + 1, [], _, h => nomatch h
+  | _ + 1, x :: xr, y, h => by
+      rcases List.mem_cons.mp h with rfl | hIn
+      · exact List.mem_cons_self
+      · exact List.mem_cons_of_mem x (mem_of_mem_take_local hIn)
+
+private theorem pairwise_take_local {α : Type} (R : α → α → Prop) :
+    ∀ (k : Nat) (xs : List α), xs.Pairwise R → (xs.take k).Pairwise R
+  | 0, _, _ => List.Pairwise.nil
+  | _ + 1, [], _ => List.Pairwise.nil
+  | k + 1, _ :: xr, hPw => by
+      cases hPw with
+      | cons hHead hTail =>
+          exact List.Pairwise.cons
+            (fun y hy => hHead y (mem_of_mem_take_local hy))
+            (pairwise_take_local R k xr hTail)
+
+private theorem pairwise_append_cross_local {α : Type} (R : α → α → Prop) :
+    ∀ (as bs : List α), (as ++ bs).Pairwise R → ∀ a ∈ as, ∀ b ∈ bs, R a b
+  | [], _, _, _, ha, _, _ => nomatch ha
+  | x :: xr, bs, hPw, a, ha, b, hb => by
+      cases hPw with
+      | cons hHead hTail =>
+          rcases List.mem_cons.mp ha with rfl | hIn
+          · exact hHead b (List.mem_append_right xr hb)
+          · exact pairwise_append_cross_local R xr bs hTail a hIn b hb
+
+private theorem pairwise_snoc_local {α : Type} (R : α → α → Prop) :
+    ∀ (xs : List α) (y : α), xs.Pairwise R → (∀ x ∈ xs, R x y) → (xs ++ [y]).Pairwise R
+  | [], _, _, _ => List.Pairwise.cons (fun _ h => nomatch h) List.Pairwise.nil
+  | x :: xr, y, hPw, hAll => by
+      cases hPw with
+      | cons hHead hTail =>
+          refine List.Pairwise.cons ?_
+            (pairwise_snoc_local R xr y hTail (fun z hz => hAll z (List.mem_cons_of_mem x hz)))
+          intro z hz
+          rcases List.mem_append.mp hz with hIn | hSing
+          · exact hHead z hIn
+          · simp only [List.mem_singleton] at hSing
+            subst hSing
+            exact hAll x List.mem_cons_self
+
+private theorem listFrontierInsertAux_mem {α : Type} (cost : α → Int) (item : α) :
+    ∀ (xs : List α) (y : α),
+      y ∈ listFrontierInsertAux cost item xs ↔ (y = item ∨ y ∈ xs)
+  | [], y => by
+      simp [listFrontierInsertAux]
+  | x :: xr, y => by
+      unfold listFrontierInsertAux
+      by_cases hLt : cost item < cost x
+      · simp [hLt]
+      · simp only [hLt, ↓reduceIte, List.mem_cons]
+        rw [listFrontierInsertAux_mem cost item xr y]
+        constructor
+        · rintro (rfl | rfl | hIn)
+          · exact Or.inr (Or.inl rfl)
+          · exact Or.inl rfl
+          · exact Or.inr (Or.inr hIn)
+        · rintro (rfl | rfl | hIn)
+          · exact Or.inr (Or.inl rfl)
+          · exact Or.inl rfl
+          · exact Or.inr (Or.inr hIn)
+
+private theorem listFrontierInsertAux_pairwise {α : Type} (cost : α → Int) (item : α) :
+    ∀ (xs : List α),
+      xs.Pairwise (fun a b => cost a ≤ cost b) →
+      (listFrontierInsertAux cost item xs).Pairwise (fun a b => cost a ≤ cost b)
+  | [], _ => List.Pairwise.cons (fun _ h => nomatch h) List.Pairwise.nil
+  | x :: xr, hPw => by
+      cases hPw with
+      | cons hHead hTail =>
+          unfold listFrontierInsertAux
+          by_cases hLt : cost item < cost x
+          · simp only [hLt, ↓reduceIte]
+            refine List.Pairwise.cons ?_ (List.Pairwise.cons hHead hTail)
+            intro z hz
+            rcases List.mem_cons.mp hz with rfl | hIn
+            · omega
+            · have hxz := hHead z hIn
+              omega
+          · simp only [hLt, ↓reduceIte]
+            refine List.Pairwise.cons ?_ (listFrontierInsertAux_pairwise cost item xr hTail)
+            intro z hz
+            rcases (listFrontierInsertAux_mem cost item xr z).mp hz with rfl | hIn
+            · omega
+            · exact hHead z hIn
+
+private theorem listFrontierInsert_spec {α : Type} (cost : α → Int) (cap : Nat)
+    (item : α) (frontier : List α)
+    (hPw : frontier.Pairwise (fun n1 n2 => cost n1 ≤ cost n2)) :
+    let ins := listFrontierInsert cost cap item frontier
+    ins.length ≤ cap ∧
+    ins.Pairwise (fun n1 n2 => cost n1 ≤ cost n2) ∧
+    (∀ y ∈ ins, y = item ∨ y ∈ frontier) ∧
+    (∀ kept ∈ ins, ∀ evicted ∈ (listFrontierInsertAux cost item frontier).drop cap,
+      cost kept ≤ cost evicted) := by
+  dsimp only [listFrontierInsert]
+  let aux := listFrontierInsertAux cost item frontier
+  have hAuxPw : aux.Pairwise (fun n1 n2 => cost n1 ≤ cost n2) :=
+    listFrontierInsertAux_pairwise cost item frontier hPw
+  refine ⟨take_length_le_local cap aux,
+          pairwise_take_local (fun n1 n2 => cost n1 ≤ cost n2) cap aux hAuxPw,
+          ?_, ?_⟩
+  · intro y hy
+    exact (listFrontierInsertAux_mem cost item frontier y).mp (mem_of_mem_take_local hy)
+  · intro kept hKept evicted hEvicted
+    have hSplit : (aux.take cap ++ aux.drop cap).Pairwise (fun n1 n2 => cost n1 ≤ cost n2) := by
+      rw [List.take_append_drop]
+      exact hAuxPw
+    exact pairwise_append_cross_local (fun n1 n2 => cost n1 ≤ cost n2)
+      (aux.take cap) (aux.drop cap) hSplit kept hKept evicted hEvicted
+
+private theorem listFrontierInsertMany_preserves {α : Type} (cost : α → Int) (cap : Nat)
+    (P : α → Prop) :
+    ∀ (items : List α) (frontier : List α),
+      frontier.length ≤ cap →
+      frontier.Pairwise (fun n1 n2 => cost n1 ≤ cost n2) →
+      (∀ y ∈ frontier, P y) →
+      (∀ it ∈ items, P it) →
+      let out := listFrontierInsertMany cost cap frontier items
+      out.length ≤ cap ∧
+      out.Pairwise (fun n1 n2 => cost n1 ≤ cost n2) ∧
+      (∀ y ∈ out, P y)
+  | [], frontier, hLen, hPw, hPF, _ => by
+      dsimp only [listFrontierInsertMany]
+      exact ⟨hLen, hPw, hPF⟩
+  | item0 :: rest, frontier, _, hPw, hPF, hPItems => by
+      unfold listFrontierInsertMany
+      simp only [List.foldl_cons]
+      rcases listFrontierInsert_spec cost cap item0 frontier hPw with ⟨hLen1, hPw1, hMem1, _⟩
+      have hPF1 : ∀ y ∈ listFrontierInsert cost cap item0 frontier, P y := by
+        intro y hy
+        rcases hMem1 y hy with rfl | hInF
+        · exact hPItems y List.mem_cons_self
+        · exact hPF y hInF
+      exact listFrontierInsertMany_preserves cost cap P rest
+        (listFrontierInsert cost cap item0 frontier) hLen1 hPw1 hPF1
+        (fun z hz => hPItems z (List.mem_cons_of_mem item0 hz))
+
 /-- Theorem 50 (`viterbi_list_partition`):
     1. **Acyclic ACS Optimality:** On any finite `S`-state acyclic trellis, `trellisAcsRun` returns
        `none` on unreachable states and returns a valid `steps`-bit path attaining the global minimum
@@ -1232,10 +1382,11 @@ private theorem exists_last_diff_below :
        (`freeLen <= base.length`) partitions exhaustively into `{base}` and the `freeLen` child
        subspaces `lastDevChildren base freeLen`, with `{base}` disjoint from every child and all
        child subspaces pairwise disjoint.
-    3. **First-`L` Cheapest Frontier Invariant:** Whenever `popped` (`L` popped valid paths in
-       nondecreasing cost order) and `frontierLbs` (lower-bounding every remaining unpopped path)
-       satisfy `cPop <= lb` for all `cPop` in `popped` and `lb` in `frontierLbs`, every popped path
-       is no costlier than every remaining unpopped path. -/
+    3. **Bounded Sorted List-Viterbi Frontier Step Preservation (`src/viterbi/engine.cpp:850-1015`):**
+       `listFrontierInsert` preserves capacity `<= cap`, `Pairwise` sortedness, and evicted-entry
+       dominance; root batch insertion establishes `ListFrontierInv`; every pop-and-split iteration
+       `listFrontierPopStep` preserves `ListFrontierInv` under cost-monotone child expansion; and
+       every popped entry beats or ties all candidates in remaining frontier subspaces. -/
 theorem viterbi_list_partition {S : Nat}
     (nextSt : Fin S → Bool → Fin S)
     (branchCost : Nat → Fin S → Bool → Int)
@@ -1263,13 +1414,28 @@ theorem viterbi_list_partition {S : Nat}
                             ((lastDevChildren base freeLen)[i]'hi).2 cand →
           ¬inLastDevSubspace ((lastDevChildren base freeLen)[j]'hj).1
                              ((lastDevChildren base freeLen)[j]'hj).2 cand)) ∧
-    (∀ (Path : Type) (cost : Path → Int)
-       (popped : List Path) (frontier : List (Int × (Path → Prop))),
-      popped.Pairwise (fun p1 p2 => cost p1 ≤ cost p2) →
-      (∀ p ∈ popped, ∀ node ∈ frontier, cost p ≤ node.1) →
-      (∀ node ∈ frontier, ∀ q : Path, node.2 q → node.1 ≤ cost q) →
-      ∀ p ∈ popped, ∀ (q : Path) (node : Int × (Path → Prop)),
-        node ∈ frontier → node.2 q → cost p ≤ cost q) := by
+    (∀ (Node Path : Type) (cost : Node → Int) (subspace : Node → Path → Prop)
+       (pathCost : Path → Int) (cap : Nat) (expand : Node → List Node),
+      (∀ (item : Node) (frontier : List Node),
+        frontier.length ≤ cap →
+        frontier.Pairwise (fun n1 n2 => cost n1 ≤ cost n2) →
+        let ins := listFrontierInsert cost cap item frontier
+        ins.length ≤ cap ∧
+        ins.Pairwise (fun n1 n2 => cost n1 ≤ cost n2) ∧
+        (∀ y ∈ ins, y = item ∨ y ∈ frontier) ∧
+        (∀ kept ∈ ins, ∀ evicted ∈ (listFrontierInsertAux cost item frontier).drop cap,
+          cost kept ≤ cost evicted)) ∧
+      (∀ roots : List Node,
+        ListFrontierInv cost cap [] (listFrontierInsertMany cost cap [] roots)) ∧
+      ((∀ cur : Node, ∀ ch ∈ expand cur, cost cur ≤ cost ch) →
+        ∀ (popped frontier : List Node),
+          ListFrontierInv cost cap popped frontier →
+          let (popped', frontier') := listFrontierPopStep cost cap expand popped frontier
+          ListFrontierInv cost cap popped' frontier' ∧
+          ((∀ node ∈ frontier, ∀ q : Path, subspace node q → cost node ≤ pathCost q) →
+            popped.Pairwise (fun n1 n2 => cost n1 ≤ cost n2) ∧
+            ∀ p ∈ popped, ∀ (q : Path) (node : Node),
+              node ∈ frontier → subspace node q → cost p ≤ pathCost q))) := by
   refine ⟨trellisAcsRun_from_init nextSt branchCost initActive t0 steps, ?_, ?_⟩
   · intro base freeLen hFreeLe
     refine ⟨?_, ?_, ?_⟩
@@ -1361,10 +1527,50 @@ theorem viterbi_list_partition {S : Nat}
       by_cases hlt : i < j
       · exact hDisjLt hiFree hjFree hlt hInI hInJ
       · exact hDisjLt hjFree hiFree (by omega) hInJ hInI
-  · intro Path cost popped frontier _ hPopLeLb hLbLePath p hp q node hNode hInNode
-    exact Int.le_trans (hPopLeLb p hp node hNode) (hLbLePath node hNode q hInNode)
+  · intro Node Path cost subspace pathCost cap expand
+    refine ⟨?_, ?_, ?_⟩
+    · intro item frontier _ hPw
+      exact listFrontierInsert_spec cost cap item frontier hPw
+    · intro roots
+      rcases listFrontierInsertMany_preserves cost cap (fun _ => True) roots []
+          (Nat.zero_le cap) List.Pairwise.nil (fun _ h => nomatch h) (fun _ _ => trivial) with
+        ⟨hLenR, hPwR, _⟩
+      exact ⟨hLenR, List.Pairwise.nil, hPwR, fun _ hp _ _ => nomatch hp⟩
+    · intro hMono popped frontier hInv
+      rcases hInv with ⟨hCap, hPopPw, hFrontPw, hPopLeFront⟩
+      refine ⟨?_, ?_⟩
+      · cases frontier with
+        | nil =>
+            dsimp only [listFrontierPopStep]
+            exact ⟨Nat.zero_le cap, hPopPw, List.Pairwise.nil, fun _ _ _ hn => nomatch hn⟩
+        | cons cur rest =>
+            dsimp only [listFrontierPopStep]
+            cases hFrontPw with
+            | cons hCurLeRest hRestPw =>
+                have hRestCap : rest.length ≤ cap := by
+                  simp only [List.length_cons] at hCap
+                  omega
+                rcases listFrontierInsertMany_preserves cost cap (fun y => cost cur ≤ cost y)
+                    (expand cur) rest hRestCap hRestPw hCurLeRest (hMono cur) with
+                  ⟨hLenNext, hPwNext, hCurLeNext⟩
+                have hPopLeCur : ∀ p ∈ popped, cost p ≤ cost cur :=
+                  fun p hp => hPopLeFront p hp cur List.mem_cons_self
+                have hPopNextPw : (popped ++ [cur]).Pairwise (fun p1 p2 => cost p1 ≤ cost p2) :=
+                  pairwise_snoc_local (fun p1 p2 => cost p1 ≤ cost p2) popped cur hPopPw hPopLeCur
+                refine ⟨hLenNext, hPopNextPw, hPwNext, ?_⟩
+                intro p hp node hNode
+                have hCurNode : cost cur ≤ cost node := hCurLeNext node hNode
+                rcases List.mem_append.mp hp with hpOld | hpSing
+                · exact Int.le_trans (hPopLeCur p hpOld) hCurNode
+                · simp only [List.mem_singleton] at hpSing
+                  subst hpSing
+                  exact hCurNode
+      · intro hLb
+        refine ⟨hPopPw, ?_⟩
+        intro p hp q node hNode hSub
+        exact Int.le_trans (hPopLeFront p hp node hNode) (hLb node hNode q hSub)
 
-/-! ### 3. Circular Tail-Biting Survivor Closure & Bounded WAVA Passes (Theorem 51) -/
+/-! ### 3. Circular Tail-Biting Survivor Closure & Early-Exit WAVA Passes (Theorem 51) -/
 
 private def bitsShiftVal : Nat → List Bool → Nat
   | acc, [] => acc
@@ -1410,41 +1616,80 @@ private theorem convRunStates_eq_mod (K : Nat) :
           Nat.mod_mod_of_dvd step1 (Nat.dvd_refl M),
           ← Nat.mul_mod, ← Nat.add_mod]
 
-private theorem wavaBoundedPasses_counts {S : Nat}
+private theorem wavaBoundedPasses_spec {S : Nat}
     (nextSt : Fin S → Bool → Fin S)
     (branchCost : Nat → Fin S → Bool → Int)
     (T : Nat) :
     ∀ (rem : Nat) (initPot : Fin S → Int),
-      let (pExec, sExec, _) := wavaBoundedPasses nextSt branchCost T rem initPot
-      pExec = rem ∧ sExec = rem * T
-  | 0, _ => by simp [wavaBoundedPasses]
-  | 1, _ => by simp [wavaBoundedPasses]
-  | rem + 2, initPot => by
+      let (pExec, sExec, dpFinal) := wavaBoundedPasses nextSt branchCost T rem initPot
+      pExec ≤ rem ∧
+      (1 ≤ rem → 1 ≤ pExec) ∧
+      sExec = pExec * T ∧
+      (pExec < rem → wavaPassUniqueMinClosed dpFinal = true) ∧
+      (1 ≤ rem →
+        wavaPassUniqueMinClosed
+          (trellisAcsRunTie nextSt branchCost 0 T (fun s => some (initPot s, s, [], false))) = true →
+        pExec = 1 ∧ sExec = T)
+  | 0, _ => by
+      simp [wavaBoundedPasses]
+  | 1, _ => by
       unfold wavaBoundedPasses
-      have hNe : (rem + 1 == 0) = false := beq_false_of_ne (by omega)
-      simp only [hNe, Bool.false_eq_true, ↓reduceIte]
-      let dpPass := trellisAcsRun nextSt branchCost 0 T (fun s => some (initPot s, s, []))
+      simp [Nat.one_mul]
+  | rem + 2, initPot => by
+      let dpPass := trellisAcsRunTie nextSt branchCost 0 T (fun s => some (initPot s, s, [], false))
       let nextPot : Fin S → Int := fun s =>
         match dpPass s with
-        | some (c, _, _) => c
+        | some (c, _, _, _) => c
         | none => initPot s
-      have hSub := wavaBoundedPasses_counts nextSt branchCost T (rem + 1) nextPot
-      change 1 + (wavaBoundedPasses nextSt branchCost T (rem + 1) nextPot).1 = rem + 2 ∧
-             T + (wavaBoundedPasses nextSt branchCost T (rem + 1) nextPot).2.1 = (rem + 2) * T
-      rcases hMatch : wavaBoundedPasses nextSt branchCost T (rem + 1) nextPot with ⟨pR, sR, dpF⟩
-      rw [hMatch] at hSub
-      dsimp only at hSub ⊢
-      rw [hSub.1, hSub.2]
-      simp only [Nat.add_mul, Nat.one_mul]
-      omega
+      have hNe : (rem + 1 == 0) = false := beq_false_of_ne (by omega)
+      by_cases hCert : wavaPassUniqueMinClosed dpPass = true
+      · have hStepEq :
+            wavaBoundedPasses nextSt branchCost T (rem + 2) initPot = (1, T, dpPass) := by
+          rw [wavaBoundedPasses]
+          dsimp only
+          change (if ((rem + 1 == 0) || wavaPassUniqueMinClosed dpPass) = true then (1, T, dpPass) else _) = _
+          rw [hNe, hCert]
+          rfl
+        rw [hStepEq]
+        dsimp only
+        exact ⟨by omega, fun _ => Nat.le_refl 1, (Nat.one_mul T).symm,
+               fun _ => hCert, fun _ _ => ⟨rfl, rfl⟩⟩
+      · have hCertF : wavaPassUniqueMinClosed dpPass = false :=
+          Bool.eq_false_iff.mpr hCert
+        have hSub := wavaBoundedPasses_spec nextSt branchCost T (rem + 1) nextPot
+        rcases hMatch : wavaBoundedPasses nextSt branchCost T (rem + 1) nextPot with ⟨pR, sR, dpF⟩
+        rw [hMatch] at hSub
+        dsimp only at hSub
+        rcases hSub with ⟨hLeR, _, hSR, hLtR, _⟩
+        have hStepEq :
+            wavaBoundedPasses nextSt branchCost T (rem + 2) initPot = (1 + pR, T + sR, dpF) := by
+          rw [wavaBoundedPasses]
+          dsimp only
+          change (if ((rem + 1 == 0) || wavaPassUniqueMinClosed dpPass) = true then (1, T, dpPass)
+                  else
+                    let (pRest, sRest, dpFinal) := wavaBoundedPasses nextSt branchCost T (rem + 1) nextPot
+                    (1 + pRest, T + sRest, dpFinal)) = _
+          rw [hNe, hCertF, hMatch]
+          rfl
+        rw [hStepEq]
+        dsimp only
+        refine ⟨by omega, fun _ => by omega, ?_, ?_, ?_⟩
+        · rw [hSR, Nat.add_mul, Nat.one_mul]
+        · intro hLt
+          exact hLtR (by omega)
+        · intro _ hTrue
+          exact False.elim (hCert hTrue)
 
 /-- Theorem 51 (`wava_trace_closed`):
     1. **Closed Survivor Circular Re-Encoding:** Whenever `1 <= K - 1 <= bits.length` (e.g., `K = 9`,
        `8 <= T`), any survivor path `bits` traced from an initial shift-register state `s0` back to
-       the same terminal state `convRunStates K s0 bits = s0` satisfies `s0 = tailBitingInitState K bits`
-       and re-encodes circularly (`convRunStates K (tailBitingInitState K bits) bits = tailBitingInitState K bits`).
-    2. **Four-Pass `4 * T` Complexity Cap:** Every WAVA run with `maxPasses <= 4` (including `K = 9`)
-       executes at most `4` passes of exact length `T` (`steps = passes * T <= 4 * T`). -/
+       `convRunStates K s0 bits = s0` satisfies `s0 = tailBitingInitState K bits` and re-encodes
+       circularly (`convRunStates K (tailBitingInitState K bits) bits = tailBitingInitState K bits`).
+    2. **Tie-Aware Early-Exit WAVA Bounded Complexity (`<= 4 * T`):** `wavaBoundedPasses` executes
+       `passes <= maxPasses` (`steps = passes * T <= 4 * T` for `maxPasses <= 4`), early-exits in
+       `passes = 1` pass whenever Pass 1 certifies a unique tie-free closed survivor
+       (`wavaPassUniqueMinClosed = true`), and never early-exits (`passes < maxPasses`) unless the
+       terminal table satisfies `wavaPassUniqueMinClosed dpFinal = true`. -/
 theorem wava_trace_closed :
     (∀ (K : Nat) (bits : List Bool) (s0 : Nat),
       1 ≤ K - 1 →
@@ -1455,9 +1700,16 @@ theorem wava_trace_closed :
     (∀ {S : Nat} (nextSt : Fin S → Bool → Fin S)
        (branchCost : Nat → Fin S → Bool → Int)
        (T maxPasses : Nat) (initPot : Fin S → Int),
-      maxPasses ≤ 4 →
-      let (passes, steps, _) := wavaBoundedPasses nextSt branchCost T maxPasses initPot
-      passes = maxPasses ∧ passes ≤ 4 ∧ steps = passes * T ∧ steps ≤ 4 * T) := by
+      let (passes, steps, dpFinal) := wavaBoundedPasses nextSt branchCost T maxPasses initPot
+      passes ≤ maxPasses ∧
+      (1 ≤ maxPasses → 1 ≤ passes) ∧
+      steps = passes * T ∧
+      (maxPasses ≤ 4 → passes ≤ 4 ∧ steps ≤ 4 * T) ∧
+      (passes < maxPasses → wavaPassUniqueMinClosed dpFinal = true) ∧
+      (1 ≤ maxPasses →
+        wavaPassUniqueMinClosed
+          (trellisAcsRunTie nextSt branchCost 0 T (fun s => some (initPot s, s, [], false))) = true →
+        passes = 1 ∧ steps = T)) := by
   constructor
   · intro K bits s0 hMemPos hLenGe hClosed
     have hBitsNe : bits ≠ [] := by
@@ -1483,53 +1735,991 @@ theorem wava_trace_closed :
     refine ⟨hs0Eq, ?_⟩
     rw [← hs0Eq]
     exact hClosed
-  · intro S nextSt branchCost T maxPasses initPot hMax4
-    have hCnt := wavaBoundedPasses_counts nextSt branchCost T maxPasses initPot
+  · intro S nextSt branchCost T maxPasses initPot
+    have hSpec := wavaBoundedPasses_spec nextSt branchCost T maxPasses initPot
     rcases hW : wavaBoundedPasses nextSt branchCost T maxPasses initPot with ⟨pExec, sExec, dpF⟩
-    rw [hW] at hCnt
-    dsimp only at hCnt ⊢
-    rcases hCnt with ⟨rfl, rfl⟩
-    exact ⟨rfl, hMax4, rfl, Nat.mul_le_mul_right T hMax4⟩
+    rw [hW] at hSpec
+    dsimp only at hSpec ⊢
+    rcases hSpec with ⟨hLeMax, hGe1, hSteps, hEarlyCert, hPass1Exit⟩
+    refine ⟨hLeMax, hGe1, hSteps, ?_, hEarlyCert, hPass1Exit⟩
+    intro hMax4
+    have hp4 : pExec ≤ 4 := Nat.le_trans hLeMax hMax4
+    exact ⟨hp4, hSteps ▸ Nat.mul_le_mul_right T hp4⟩
 
-/-! ### 4. WAVA Potential Shift Fixed-Point Soundness (Theorem 52) -/
+/-! ### 4. Tie-Aware ACS & Pass-1 / Cross-State Circular ML Certification (Theorem 52, `P2-02` + `BC-P0-02`) -/
 
-/-- Theorem 52 (`wava_fixed_point_sound`):
-    If one `T`-step forward ACS pass from initial state potentials `v : Fin S → Int` maps every
-    state's optimal value to `v s + lambda` (`dpPass s = some (v s + lambda, _, _)` for all `s`)
-    and at some state `sStar : Fin S` a minimizing survivor `pStar` closes (`orig = sStar`),
-    then `pStar` is a valid circular codeword of exact path cost `lambda`, and **no** circular
-    codeword `(s0, bits)` of length `T` has path cost strictly less than `lambda`. -/
-theorem wava_fixed_point_sound {S : Nat}
+private theorem dropAcsTie_optMinOriginPathTie {Orig : Type}
+    (a b : Option (Int × Orig × List Bool × Bool)) :
+    dropAcsTie (optMinOriginPathTie a b) = optMinOriginPath (dropAcsTie a) (dropAcsTie b) := by
+  cases a with
+  | none =>
+      cases b <;> rfl
+  | some ra =>
+      rcases ra with ⟨ca, oa, pa, ta⟩
+      cases b with
+      | none => rfl
+      | some rb =>
+          rcases rb with ⟨cb, ob, pb, tb⟩
+          dsimp only [optMinOriginPathTie, dropAcsTie, optMinOriginPath]
+          by_cases hLt1 : ca < cb
+          · have hLe : ca ≤ cb := Int.le_of_lt hLt1
+            simp [hLt1, hLe]
+          · by_cases hLt2 : cb < ca
+            · have hNotLe : ¬(ca ≤ cb) := by omega
+              simp [hLt1, hLt2, hNotLe]
+            · have hLe : ca ≤ cb := by omega
+              simp [hLt1, hLt2, hLe]
+
+private theorem dropAcsTie_step {S : Nat}
     (nextSt : Fin S → Bool → Fin S)
     (branchCost : Nat → Fin S → Bool → Int)
-    (T : Nat) (v : Fin S → Int) (lambda : Int)
-    (sStar : Fin S) (pStar : List Bool)
-    (hShiftAll : ∀ s : Fin S,
-      ∃ (orig : Fin S) (p : List Bool),
-        trellisAcsRun nextSt branchCost 0 T (fun st => some (v st, st, [])) s =
-          some (v s + lambda, orig, p))
-    (hClosedStar :
-      trellisAcsRun nextSt branchCost 0 T (fun st => some (v st, st, [])) sStar =
-        some (v sStar + lambda, sStar, pStar)) :
-    pStar.length = T ∧
-    trellisEndState nextSt sStar pStar = sStar ∧
-    trellisPathCost nextSt branchCost 0 sStar pStar = lambda ∧
-    (∀ (s0 : Fin S) (bits : List Bool),
+    (t : Nat)
+    (dp : Fin S → Option (Int × Fin S × List Bool × Bool))
+    (dst : Fin S) :
+    dropAcsTie (trellisAcsStepTie nextSt branchCost t dp dst) =
+      trellisAcsStep nextSt branchCost t (fun s => dropAcsTie (dp s)) dst := by
+  unfold trellisAcsStepTie trellisAcsStep
+  have hTry : ∀ (src : Fin S) (b : Bool),
+      dropAcsTie
+        (if nextSt src b == dst then
+           match dp src with
+           | none => none
+           | some (cPrev, orig, pPrev, tiePrev) =>
+               some (cPrev + branchCost t src b, orig, pPrev ++ [b], tiePrev)
+         else none) =
+      (if nextSt src b == dst then
+         match dropAcsTie (dp src) with
+         | none => none
+         | some (cPrev, orig, pPrev) =>
+             some (cPrev + branchCost t src b, orig, pPrev ++ [b])
+       else none) := by
+    intro src b
+    by_cases hNxt : nextSt src b == dst
+    · simp only [hNxt, ↓reduceIte]
+      cases dp src with
+      | none => rfl
+      | some entry =>
+          rcases entry with ⟨_, _, _, _⟩
+          rfl
+    · simp [hNxt, dropAcsTie]
+  have hFold : ∀ (xs : List (Fin S)) (acc : Option (Int × Fin S × List Bool × Bool)),
+      dropAcsTie
+        (xs.foldl
+          (fun best src =>
+            let tryBit (b : Bool) : Option (Int × Fin S × List Bool × Bool) :=
+              if nextSt src b == dst then
+                match dp src with
+                | none => none
+                | some (cPrev, orig, pPrev, tiePrev) =>
+                    some (cPrev + branchCost t src b, orig, pPrev ++ [b], tiePrev)
+              else none
+            optMinOriginPathTie (optMinOriginPathTie best (tryBit false)) (tryBit true))
+          acc) =
+      xs.foldl
+        (fun best src =>
+          let tryBit (b : Bool) : Option (Int × Fin S × List Bool) :=
+            if nextSt src b == dst then
+              match dropAcsTie (dp src) with
+              | none => none
+              | some (cPrev, orig, pPrev) =>
+                  some (cPrev + branchCost t src b, orig, pPrev ++ [b])
+            else none
+          optMinOriginPath (optMinOriginPath best (tryBit false)) (tryBit true))
+        (dropAcsTie acc) := by
+    intro xs
+    induction xs with
+    | nil => intro acc; rfl
+    | cons src rest ih =>
+        intro acc
+        simp only [List.foldl_cons]
+        rw [ih]
+        congr 1
+        rw [dropAcsTie_optMinOriginPathTie, dropAcsTie_optMinOriginPathTie, hTry src false, hTry src true]
+  exact hFold (List.finRange S) none
+
+private theorem dropAcsTie_run {S : Nat}
+    (nextSt : Fin S → Bool → Fin S)
+    (branchCost : Nat → Fin S → Bool → Int) :
+    ∀ (steps t : Nat) (dp : Fin S → Option (Int × Fin S × List Bool × Bool)),
+      (fun dst => dropAcsTie (trellisAcsRunTie nextSt branchCost t steps dp dst)) =
+        trellisAcsRun nextSt branchCost t steps (fun s => dropAcsTie (dp s))
+  | 0, _, _ => rfl
+  | steps + 1, t, dp => by
+      simp only [trellisAcsRunTie, trellisAcsRun]
+      rw [dropAcsTie_run nextSt branchCost steps (t + 1) (trellisAcsStepTie nextSt branchCost t dp)]
+      congr 1
+      funext dst
+      exact dropAcsTie_step nextSt branchCost t dp dst
+
+private theorem list_snoc_inj_local {α : Type} :
+    ∀ {xs ys : List α} {a b : α}, xs ++ [a] = ys ++ [b] → xs = ys ∧ a = b
+  | [], [], a, b, h => by
+      simp only [List.nil_append, List.cons.injEq] at h
+      exact ⟨rfl, h.1⟩
+  | [], _ :: _, _, _, h => by
+      have hL := congrArg List.length h
+      simp at hL
+  | _ :: _, [], _, _, h => by
+      have hL := congrArg List.length h
+      simp at hL
+  | x :: xr, y :: yr, a, b, h => by
+      simp only [List.cons_append, List.cons.injEq] at h
+      rcases list_snoc_inj_local h.2 with ⟨hRest, hLast⟩
+      exact ⟨by rw [h.1, hRest], hLast⟩
+
+private theorem nodup_snoc_inv_local {α : Type} :
+    ∀ {xs : List α} {a : α}, (xs ++ [a]).Nodup → xs.Nodup ∧ ¬(a ∈ xs)
+  | [], _, _ => ⟨List.Pairwise.nil, fun h => nomatch h⟩
+  | x :: xr, a, hNd => by
+      simp only [List.cons_append, List.nodup_cons, List.mem_append, List.mem_singleton] at hNd
+      rcases hNd with ⟨hxNot, hSub⟩
+      rcases nodup_snoc_inv_local hSub with ⟨hXrNd, haNotXr⟩
+      refine ⟨List.nodup_cons.mpr ⟨fun hxIn => hxNot (Or.inl hxIn), hXrNd⟩, ?_⟩
+      intro haIn
+      rcases List.mem_cons.mp haIn with rfl | haXr
+      · exact hxNot (Or.inr rfl)
+      · exact haNotXr haXr
+
+private def SingleSourceTieInv {S : Nat}
+    (nextSt : Fin S → Bool → Fin S)
+    (branchCost : Nat → Fin S → Bool → Int)
+    (sStart : Fin S) (t0 steps : Nat)
+    (dp : Fin S → Option (Int × Fin S × List Bool × Bool)) : Prop :=
+  AcyclicDpValid nextSt branchCost
+    (fun s => if s == sStart then some 0 else none) t0 steps
+    (fun s => dropAcsTie (dp s)) ∧
+  ∀ (dst : Fin S) (cBest : Int) (orig : Fin S) (pBest : List Bool) (tie : Bool),
+    dp dst = some (cBest, orig, pBest, tie) →
+    (tie = false →
+      ∀ bits : List Bool,
+        bits.length = steps →
+        trellisEndState nextSt sStart bits = dst →
+        bits ≠ pBest →
+        cBest < trellisPathCost nextSt branchCost t0 sStart bits) ∧
+    (tie = true →
+      ∃ pTwin : List Bool,
+        pTwin.length = steps ∧
+        trellisEndState nextSt sStart pTwin = dst ∧
+        pTwin ≠ pBest ∧
+        trellisPathCost nextSt branchCost t0 sStart pTwin = cBest)
+
+private theorem trellisAcsStepTie_preserves_singleSource {S : Nat}
+    (nextSt : Fin S → Bool → Fin S)
+    (branchCost : Nat → Fin S → Bool → Int)
+    (sStart : Fin S) (t0 steps : Nat)
+    (dp : Fin S → Option (Int × Fin S × List Bool × Bool))
+    (hInv : SingleSourceTieInv nextSt branchCost sStart t0 steps dp) :
+    SingleSourceTieInv nextSt branchCost sStart t0 (steps + 1)
+      (trellisAcsStepTie nextSt branchCost (t0 + steps) dp) := by
+  rcases hInv with ⟨hDpValid, hTiePrev⟩
+  have hNextValid :
+      AcyclicDpValid nextSt branchCost
+        (fun s => if s == sStart then some 0 else none) t0 (steps + 1)
+        (fun s => dropAcsTie (trellisAcsStepTie nextSt branchCost (t0 + steps) dp s)) := by
+    have hEqFn :
+        (fun s => dropAcsTie (trellisAcsStepTie nextSt branchCost (t0 + steps) dp s)) =
+          trellisAcsStep nextSt branchCost (t0 + steps) (fun s => dropAcsTie (dp s)) := by
+      funext dst
+      exact dropAcsTie_step nextSt branchCost (t0 + steps) dp dst
+    rw [hEqFn]
+    exact trellisAcsStep_preserves nextSt branchCost
+      (fun s => if s == sStart then some 0 else none) t0 steps (fun s => dropAcsTie (dp s)) hDpValid
+  refine ⟨hNextValid, ?_⟩
+  intro dst cBest orig pBest tie hRes
+  let tCur := t0 + steps
+  let tryEdge (src : Fin S) (b : Bool) : Option (Int × Fin S × List Bool × Bool) :=
+    if nextSt src b == dst then
+      match dp src with
+      | none => none
+      | some (cPrev, oPrev, pPrev, tiePrev) =>
+          some (cPrev + branchCost tCur src b, oPrev, pPrev ++ [b], tiePrev)
+    else none
+  have hEdgeMeta : ∀ (src : Fin S) (b : Bool) (c : Int) (o : Fin S) (p : List Bool) (tf : Bool),
+      tryEdge src b = some (c, o, p, tf) →
+      ∃ (cPrev : Int) (pPrev : List Bool),
+        nextSt src b = dst ∧
+        dp src = some (cPrev, sStart, pPrev, tf) ∧
+        o = sStart ∧
+        p = pPrev ++ [b] ∧
+        c = cPrev + branchCost tCur src b ∧
+        pPrev.length = steps ∧
+        trellisEndState nextSt sStart pPrev = src ∧
+        cPrev = trellisPathCost nextSt branchCost t0 sStart pPrev ∧
+        p.length = steps + 1 ∧
+        trellisEndState nextSt sStart p = dst ∧
+        c = trellisPathCost nextSt branchCost t0 sStart p := by
+    intro src b c o p tf hTe
+    dsimp only [tryEdge] at hTe
+    by_cases hNxt : nextSt src b == dst
+    · simp only [hNxt, ↓reduceIte] at hTe
+      have hNxtEq : nextSt src b = dst := beq_iff_eq.mp hNxt
+      cases hSrc : dp src with
+      | none => rw [hSrc] at hTe; nomatch hTe
+      | some entry =>
+          rcases entry with ⟨cPrev, oPrev, pPrev, tPrev⟩
+          rw [hSrc] at hTe
+          injection hTe with hTuple
+          rcases Prod.mk.inj hTuple with ⟨hC, hR1⟩
+          rcases Prod.mk.inj hR1 with ⟨hO, hR2⟩
+          rcases Prod.mk.inj hR2 with ⟨hP, hTf⟩
+          subst hC; subst hO; subst hP; subst hTf
+          have hDropSrc : dropAcsTie (dp src) = some (cPrev, oPrev, pPrev) := by
+            rw [hSrc]; rfl
+          rcases ((hDpValid src).2 cPrev oPrev pPrev hDropSrc).1 with
+            ⟨v0, hInit0, hLenPrev, hEndPrev, hCostPrev⟩
+          have hoEq : oPrev = sStart ∧ v0 = 0 := by
+            by_cases hs : oPrev == sStart
+            · simp only [hs, ↓reduceIte, Option.some.injEq] at hInit0
+              exact ⟨beq_iff_eq.mp hs, hInit0.symm⟩
+            · simp [hs] at hInit0
+          rcases hoEq with ⟨hoPrevEq, hv0Eq⟩
+          rw [hoPrevEq] at hSrc hEndPrev hCostPrev
+          rw [hv0Eq] at hCostPrev
+          simp only [Int.zero_add] at hCostPrev
+          have hLenP : (pPrev ++ [b]).length = steps + 1 := by simp [hLenPrev]
+          have hEndP : trellisEndState nextSt sStart (pPrev ++ [b]) = dst := by
+            rw [trellisEndState_append, hEndPrev]
+            simp [trellisEndState, hNxtEq]
+          have hCostP : cPrev + branchCost tCur src b =
+              trellisPathCost nextSt branchCost t0 sStart (pPrev ++ [b]) := by
+            rw [trellisPathCost_append, hLenPrev, hEndPrev]
+            simp only [trellisPathCost]
+            dsimp only [tCur]
+            omega
+          exact ⟨cPrev, pPrev, hNxtEq, by rw [hoPrevEq], hoPrevEq, rfl, rfl,
+                 hLenPrev, hEndPrev, hCostPrev, hLenP, hEndP, hCostP⟩
+    · simp [hNxt] at hTe
+  have hDistinctEdges : ∀ (e1 e2 : Fin S × Bool)
+      (c1 : Int) (o1 : Fin S) (p1 : List Bool) (t1 : Bool)
+      (c2 : Int) (o2 : Fin S) (p2 : List Bool) (t2 : Bool),
+      e1 ≠ e2 →
+      tryEdge e1.1 e1.2 = some (c1, o1, p1, t1) →
+      tryEdge e2.1 e2.2 = some (c2, o2, p2, t2) →
+      p1 ≠ p2 := by
+    intro e1 e2 c1 o1 p1 t1 c2 o2 p2 t2 hNe hTe1 hTe2 hPEq
+    rcases hEdgeMeta e1.1 e1.2 c1 o1 p1 t1 hTe1 with
+      ⟨_, pPrev1, _, _, _, rfl, _, _, hEnd1, _, _, _, _⟩
+    rcases hEdgeMeta e2.1 e2.2 c2 o2 p2 t2 hTe2 with
+      ⟨_, pPrev2, _, _, _, rfl, _, _, hEnd2, _, _, _, _⟩
+    rcases list_snoc_inj_local hPEq with ⟨hPrefEq, hBitEq⟩
+    have hSrcEq : e1.1 = e2.1 := by
+      rw [← hEnd1, ← hEnd2, hPrefEq]
+    apply hNe
+    cases e1; cases e2
+    dsimp only at hSrcEq hBitEq
+    subst hSrcEq; subst hBitEq; rfl
+  have hEdgeTwin : ∀ (e : Fin S × Bool) (c : Int) (o : Fin S) (p : List Bool),
+      tryEdge e.1 e.2 = some (c, o, p, true) →
+      ∃ pTwin : List Bool,
+        pTwin.length = steps + 1 ∧
+        trellisEndState nextSt sStart pTwin = dst ∧
+        pTwin ≠ p ∧
+        trellisPathCost nextSt branchCost t0 sStart pTwin = c := by
+    intro e c o p hTe
+    rcases hEdgeMeta e.1 e.2 c o p true hTe with
+      ⟨cPrev, pPrev, hNxtEq, hSrc, _, rfl, rfl, hLenPrev, _, _, _, _, _⟩
+    rcases (hTiePrev e.1 cPrev sStart pPrev true hSrc).2 rfl with
+      ⟨twPrev, hTwLen, hTwEnd, hTwNe, hTwCost⟩
+    refine ⟨twPrev ++ [e.2], by simp [hTwLen], ?_, ?_, ?_⟩
+    · rw [trellisEndState_append, hTwEnd]
+      simp [trellisEndState, hNxtEq]
+    · intro hEq
+      exact hTwNe (list_snoc_inj_local hEq).1
+    · rw [trellisPathCost_append, hTwLen, hTwEnd, hTwCost]
+      simp only [trellisPathCost]
+      dsimp only [tCur]
+      omega
+  let EdgeFoldInv (seen : List (Fin S × Bool))
+      (acc : Option (Int × Fin S × List Bool × Bool)) : Prop :=
+    (acc = none → ∀ e ∈ seen, tryEdge e.1 e.2 = none) ∧
+    (∀ (c : Int) (o : Fin S) (p : List Bool) (tf : Bool),
+      acc = some (c, o, p, tf) →
+      o = sStart ∧
+      p.length = steps + 1 ∧
+      trellisEndState nextSt sStart p = dst ∧
+      c = trellisPathCost nextSt branchCost t0 sStart p ∧
+      (∀ e ∈ seen, ∀ (rc : Int) (ro : Fin S) (rp : List Bool) (rt : Bool),
+        tryEdge e.1 e.2 = some (rc, ro, rp, rt) → c ≤ rc) ∧
+      (∃ eWin ∈ seen, ∃ tOrig : Bool,
+        tryEdge eWin.1 eWin.2 = some (c, sStart, p, tOrig) ∧
+        (tf = false →
+          tOrig = false ∧
+          ∀ e ∈ seen, e ≠ eWin → ∀ (rc : Int) (ro : Fin S) (rp : List Bool) (rt : Bool),
+            tryEdge e.1 e.2 = some (rc, ro, rp, rt) → c < rc)) ∧
+      (tf = true →
+        ∃ pTwin : List Bool,
+          pTwin.length = steps + 1 ∧
+          trellisEndState nextSt sStart pTwin = dst ∧
+          pTwin ≠ p ∧
+          trellisPathCost nextSt branchCost t0 sStart pTwin = c))
+  have hStepOneEdge : ∀ (seen : List (Fin S × Bool))
+      (acc : Option (Int × Fin S × List Bool × Bool)) (eNew : Fin S × Bool),
+      ¬(eNew ∈ seen) →
+      EdgeFoldInv seen acc →
+      EdgeFoldInv (seen ++ [eNew]) (optMinOriginPathTie acc (tryEdge eNew.1 eNew.2)) := by
+    intro seen acc eNew hNotSeen hAccInv
+    rcases hAccInv with ⟨hAccNone, hAccSome⟩
+    cases hAcc : acc with
+    | none =>
+        cases hNew : tryEdge eNew.1 eNew.2 with
+        | none =>
+            constructor
+            · intro _ e he
+              rcases List.mem_append.mp he with heOld | heSing
+              · exact hAccNone hAcc e heOld
+              · simp only [List.mem_singleton] at heSing
+                subst heSing; exact hNew
+            · intro _ _ _ _ h
+              nomatch h
+        | some rNew =>
+            rcases rNew with ⟨cb, ob, pb, tb⟩
+            rcases hEdgeMeta eNew.1 eNew.2 cb ob pb tb hNew with
+              ⟨_, _, _, _, hobEq, _, _, _, _, _, hLenB, hEndB, hCostB⟩
+            rw [hobEq] at hNew
+            constructor
+            · intro h; nomatch h
+            · intro c o p tf hEq
+              dsimp only [optMinOriginPathTie] at hEq
+              injection hEq with hTuple
+              rcases Prod.mk.inj hTuple with ⟨hcEq, hR1⟩
+              rcases Prod.mk.inj hR1 with ⟨hoEq2, hR2⟩
+              rcases Prod.mk.inj hR2 with ⟨hpEq, htfEq⟩
+              rw [← hcEq, ← hoEq2, ← hpEq, ← htfEq]
+              refine ⟨hobEq, hLenB, hEndB, hCostB, ?_, ?_, ?_⟩
+              · intro e he rc ro rp rt hTe
+                rcases List.mem_append.mp he with heOld | heSing
+                · rw [hAccNone hAcc e heOld] at hTe; nomatch hTe
+                · simp only [List.mem_singleton] at heSing
+                  rw [heSing, hNew] at hTe
+                  injection hTe with hT
+                  rcases Prod.mk.inj hT with ⟨hrcEq, _⟩
+                  omega
+              · refine ⟨eNew, List.mem_append_right seen (List.mem_singleton.mpr rfl), tb, hNew, ?_⟩
+                intro hTbFalse
+                refine ⟨hTbFalse, ?_⟩
+                intro e he hNe rc ro rp rt hTe
+                rcases List.mem_append.mp he with heOld | heSing
+                · rw [hAccNone hAcc e heOld] at hTe; nomatch hTe
+                · simp only [List.mem_singleton] at heSing
+                  exact False.elim (hNe heSing)
+              · intro hTbTrue
+                rw [hTbTrue] at hNew
+                exact hEdgeTwin eNew cb sStart pb hNew
+    | some rOld =>
+        rcases rOld with ⟨ca, oa, pa, ta⟩
+        rcases hAccSome ca oa pa ta hAcc with
+          ⟨hoaEq, hLenA, hEndA, hCostA, hMinA, ⟨eWinA, hWinAMem, tOrigA, hTeWinA, hStrictA⟩, hTwinA⟩
+        cases hNew : tryEdge eNew.1 eNew.2 with
+        | none =>
+            constructor
+            · intro h; nomatch h
+            · intro c o p tf hEq
+              dsimp only [optMinOriginPathTie] at hEq
+              injection hEq with hTuple
+              rcases Prod.mk.inj hTuple with ⟨hcEq, hR1⟩
+              rcases Prod.mk.inj hR1 with ⟨hoEq2, hR2⟩
+              rcases Prod.mk.inj hR2 with ⟨hpEq, htfEq⟩
+              rw [← hcEq, ← hoEq2, ← hpEq, ← htfEq]
+              refine ⟨hoaEq, hLenA, hEndA, hCostA, ?_, ?_, hTwinA⟩
+              · intro e he rc ro rp rt hTe
+                rcases List.mem_append.mp he with heOld | heSing
+                · exact hMinA e heOld rc ro rp rt hTe
+                · simp only [List.mem_singleton] at heSing
+                  rw [heSing, hNew] at hTe; nomatch hTe
+              · refine ⟨eWinA, List.mem_append_left [eNew] hWinAMem, tOrigA, hTeWinA, ?_⟩
+                intro hTaFalse
+                rcases hStrictA hTaFalse with ⟨hOrigF, hStrOld⟩
+                refine ⟨hOrigF, ?_⟩
+                intro e he hNe rc ro rp rt hTe
+                rcases List.mem_append.mp he with heOld | heSing
+                · exact hStrOld e heOld hNe rc ro rp rt hTe
+                · simp only [List.mem_singleton] at heSing
+                  rw [heSing, hNew] at hTe; nomatch hTe
+        | some rNew =>
+            rcases rNew with ⟨cb, ob, pb, tb⟩
+            rcases hEdgeMeta eNew.1 eNew.2 cb ob pb tb hNew with
+              ⟨_, _, _, _, hobEq, _, _, _, _, _, hLenB, hEndB, hCostB⟩
+            rw [hobEq] at hNew
+            by_cases hLt1 : ca < cb
+            · constructor
+              · intro h
+                dsimp only [optMinOriginPathTie] at h
+                simp [hLt1] at h
+              · intro c o p tf hEq
+                dsimp only [optMinOriginPathTie] at hEq
+                simp only [hLt1, ↓reduceIte, Option.some.injEq] at hEq
+                rcases Prod.mk.inj hEq with ⟨hcEq, hR1⟩
+                rcases Prod.mk.inj hR1 with ⟨hoEq2, hR2⟩
+                rcases Prod.mk.inj hR2 with ⟨hpEq, htfEq⟩
+                rw [← hcEq, ← hoEq2, ← hpEq, ← htfEq]
+                refine ⟨hoaEq, hLenA, hEndA, hCostA, ?_, ?_, hTwinA⟩
+                · intro e he rc ro rp rt hTe
+                  rcases List.mem_append.mp he with heOld | heSing
+                  · exact hMinA e heOld rc ro rp rt hTe
+                  · simp only [List.mem_singleton] at heSing
+                    rw [heSing, hNew] at hTe
+                    injection hTe with hT
+                    rcases Prod.mk.inj hT with ⟨hrcEq, _⟩
+                    omega
+                · refine ⟨eWinA, List.mem_append_left [eNew] hWinAMem, tOrigA, hTeWinA, ?_⟩
+                  intro hTaFalse
+                  rcases hStrictA hTaFalse with ⟨hOrigF, hStrOld⟩
+                  refine ⟨hOrigF, ?_⟩
+                  intro e he hNe rc ro rp rt hTe
+                  rcases List.mem_append.mp he with heOld | heSing
+                  · exact hStrOld e heOld hNe rc ro rp rt hTe
+                  · simp only [List.mem_singleton] at heSing
+                    rw [heSing, hNew] at hTe
+                    injection hTe with hT
+                    rcases Prod.mk.inj hT with ⟨hrcEq, _⟩
+                    omega
+            · by_cases hLt2 : cb < ca
+              · constructor
+                · intro h
+                  dsimp only [optMinOriginPathTie] at h
+                  simp [hLt1, hLt2] at h
+                · intro c o p tf hEq
+                  dsimp only [optMinOriginPathTie] at hEq
+                  simp only [hLt1, hLt2, ↓reduceIte, Option.some.injEq] at hEq
+                  rcases Prod.mk.inj hEq with ⟨hcEq, hR1⟩
+                  rcases Prod.mk.inj hR1 with ⟨hoEq2, hR2⟩
+                  rcases Prod.mk.inj hR2 with ⟨hpEq, htfEq⟩
+                  rw [← hcEq, ← hoEq2, ← hpEq, ← htfEq]
+                  refine ⟨hobEq, hLenB, hEndB, hCostB, ?_, ?_, ?_⟩
+                  · intro e he rc ro rp rt hTe
+                    rcases List.mem_append.mp he with heOld | heSing
+                    · have hCaLe := hMinA e heOld rc ro rp rt hTe
+                      omega
+                    · simp only [List.mem_singleton] at heSing
+                      rw [heSing, hNew] at hTe
+                      injection hTe with hT
+                      rcases Prod.mk.inj hT with ⟨hrcEq, _⟩
+                      omega
+                  · refine ⟨eNew, List.mem_append_right seen (List.mem_singleton.mpr rfl), tb, hNew, ?_⟩
+                    intro hTbFalse
+                    refine ⟨hTbFalse, ?_⟩
+                    intro e he hNe rc ro rp rt hTe
+                    rcases List.mem_append.mp he with heOld | heSing
+                    · have hCaLe := hMinA e heOld rc ro rp rt hTe
+                      omega
+                    · simp only [List.mem_singleton] at heSing
+                      exact False.elim (hNe heSing)
+                  · intro hTbTrue
+                    rw [hTbTrue] at hNew
+                    exact hEdgeTwin eNew cb sStart pb hNew
+              · constructor
+                · intro h
+                  dsimp only [optMinOriginPathTie] at h
+                  simp [hLt1, hLt2] at h
+                · intro c o p tf hEq
+                  dsimp only [optMinOriginPathTie] at hEq
+                  simp only [hLt1, hLt2, ↓reduceIte, Option.some.injEq] at hEq
+                  rcases Prod.mk.inj hEq with ⟨hcEq, hR1⟩
+                  rcases Prod.mk.inj hR1 with ⟨hoEq2, hR2⟩
+                  rcases Prod.mk.inj hR2 with ⟨hpEq, htfEq⟩
+                  rw [← hcEq, ← hoEq2, ← hpEq, ← htfEq]
+                  refine ⟨hoaEq, hLenA, hEndA, hCostA, ?_, ?_, ?_⟩
+                  · intro e he rc ro rp rt hTe
+                    rcases List.mem_append.mp he with heOld | heSing
+                    · exact hMinA e heOld rc ro rp rt hTe
+                    · simp only [List.mem_singleton] at heSing
+                      rw [heSing, hNew] at hTe
+                      injection hTe with hT
+                      rcases Prod.mk.inj hT with ⟨hrcEq, _⟩
+                      omega
+                  · refine ⟨eWinA, List.mem_append_left [eNew] hWinAMem, tOrigA, hTeWinA, ?_⟩
+                    intro hFalse; cases hFalse
+                  · intro _
+                    have hWinNeNew : eNew ≠ eWinA := fun hEqE => hNotSeen (hEqE ▸ hWinAMem)
+                    have hPbNePa : pb ≠ pa :=
+                      hDistinctEdges eNew eWinA cb sStart pb tb ca sStart pa tOrigA
+                        hWinNeNew hNew hTeWinA
+                    exact ⟨pb, hLenB, hEndB, hPbNePa, by omega⟩
+  have hFoldStates : ∀ (xs : List (Fin S)),
+      xs.Nodup →
+      EdgeFoldInv
+        (xs.flatMap (fun s => [(s, false), (s, true)]))
+        (xs.foldl
+          (fun best src => optMinOriginPathTie (optMinOriginPathTie best (tryEdge src false)) (tryEdge src true))
+          none) := by
+    refine list_reverse_ind
+      (fun xs =>
+        xs.Nodup →
+        EdgeFoldInv
+          (xs.flatMap (fun s => [(s, false), (s, true)]))
+          (xs.foldl
+            (fun best src => optMinOriginPathTie (optMinOriginPathTie best (tryEdge src false)) (tryEdge src true))
+            none))
+      ?_ ?_
+    · intro _
+      exact ⟨(fun _ _ h => nomatch h), (fun _ _ _ _ h => nomatch h)⟩
+    · intro xs src ih hNd
+      rcases nodup_snoc_inv_local hNd with ⟨hXsNd, hSrcNotIn⟩
+      have hPrev := ih hXsNd
+      rw [List.flatMap_append, List.foldl_append]
+      simp only [List.flatMap_cons, List.flatMap_nil, List.append_nil,
+                 List.foldl_cons, List.foldl_nil]
+      let seen0 := xs.flatMap (fun s => [(s, false), (s, true)])
+      have hNotFalse : ¬((src, false) ∈ seen0) := by
+        intro hm
+        rw [List.mem_flatMap] at hm
+        rcases hm with ⟨s, hsIn, hsPair⟩
+        simp only [List.mem_cons, List.mem_nil_iff, or_false, Prod.mk.injEq] at hsPair
+        rcases hsPair with ⟨rfl, _⟩ | ⟨rfl, _⟩ <;> exact hSrcNotIn hsIn
+      have hMid := hStepOneEdge seen0 _ (src, false) hNotFalse hPrev
+      have hNotTrue : ¬((src, true) ∈ seen0 ++ [(src, false)]) := by
+        intro hm
+        rcases List.mem_append.mp hm with hm0 | hm1
+        · rw [List.mem_flatMap] at hm0
+          rcases hm0 with ⟨s, hsIn, hsPair⟩
+          simp only [List.mem_cons, List.mem_nil_iff, or_false, Prod.mk.injEq] at hsPair
+          rcases hsPair with ⟨rfl, _⟩ | ⟨rfl, _⟩ <;> exact hSrcNotIn hsIn
+        · simp at hm1
+      have hCur := hStepOneEdge (seen0 ++ [(src, false)]) _ (src, true) hNotTrue hMid
+      have hAssoc : (seen0 ++ [(src, false)]) ++ [(src, true)] =
+          seen0 ++ [(src, false), (src, true)] := by simp
+      rw [← hAssoc]
+      exact hCur
+  have hAll := hFoldStates (List.finRange S) (List.nodup_finRange S)
+  have hResFold :
+      (List.finRange S).foldl
+        (fun best src => optMinOriginPathTie (optMinOriginPathTie best (tryEdge src false)) (tryEdge src true))
+        none = some (cBest, orig, pBest, tie) := hRes
+  rcases hAll.2 cBest orig pBest tie hResFold with
+    ⟨_, _, _, _, _, ⟨eWin, _, tOrig, hTeWin, hStrictTieF⟩, hTwinTieT⟩
+  refine ⟨?_, hTwinTieT⟩
+  intro hTieF bits hBLen hBEnd hBNe
+  rcases hStrictTieF hTieF with ⟨hTOrigF, hStrictOthers⟩
+  rcases list_snoc_bool bits with rfl | ⟨pref, bLast, rfl⟩
+  · simp at hBLen
+  · rw [List.length_append, List.length_singleton] at hBLen
+    have hPrefLen : pref.length = steps := by omega
+    let src := trellisEndState nextSt sStart pref
+    rw [trellisEndState_append] at hBEnd
+    simp only [trellisEndState] at hBEnd
+    have hInitStart : (if sStart == sStart then some (0 : Int) else none) = some 0 := by simp
+    cases hSrcDp : dp src with
+    | none =>
+        have hDropNone : dropAcsTie (dp src) = none := by rw [hSrcDp]; rfl
+        exact False.elim ((hDpValid src).1 hDropNone sStart 0 pref hInitStart hPrefLen rfl)
+    | some entrySrc =>
+        rcases entrySrc with ⟨cSrc, oSrc, pSrc, tSrc⟩
+        have hDropSome : dropAcsTie (dp src) = some (cSrc, oSrc, pSrc) := by rw [hSrcDp]; rfl
+        have hSrcLe := ((hDpValid src).2 cSrc oSrc pSrc hDropSome).2 sStart 0 pref hInitStart hPrefLen rfl
+        simp only [Int.zero_add] at hSrcLe
+        have hTeCand : tryEdge src bLast =
+            some (cSrc + branchCost tCur src bLast, oSrc, pSrc ++ [bLast], tSrc) := by
+          dsimp only [tryEdge]
+          have hNxtB : (nextSt src bLast == dst) = true := beq_iff_eq.mpr hBEnd
+          rw [hNxtB, hSrcDp]
+          simp
+        have hMemSeen : (src, bLast) ∈ (List.finRange S).flatMap (fun s => [(s, false), (s, true)]) := by
+          rw [List.mem_flatMap]
+          refine ⟨src, List.mem_finRange src, ?_⟩
+          cases bLast <;> simp
+        have hBitsCost : trellisPathCost nextSt branchCost t0 sStart (pref ++ [bLast]) =
+            trellisPathCost nextSt branchCost t0 sStart pref + branchCost tCur src bLast := by
+          rw [trellisPathCost_append, hPrefLen]
+          simp only [trellisPathCost]
+          dsimp only [tCur, src]
+          omega
+        by_cases hSameEdge : (src, bLast) = eWin
+        · rw [← hSameEdge] at hTeWin
+          rw [hTeCand] at hTeWin
+          injection hTeWin with hTup
+          rcases Prod.mk.inj hTup with ⟨hCEq, hR1⟩
+          rcases Prod.mk.inj hR1 with ⟨hOEq, hR2⟩
+          rcases Prod.mk.inj hR2 with ⟨hPEq, hTEq⟩
+          rw [hTOrigF] at hTEq
+          have hPrefNe : pref ≠ pSrc := by
+            intro hEqP
+            apply hBNe
+            rw [hEqP, hPEq]
+          rw [hOEq, hTEq] at hSrcDp
+          have hStrictPrev := (hTiePrev src cSrc sStart pSrc false hSrcDp).1 rfl
+            pref hPrefLen rfl hPrefNe
+          rw [hBitsCost, ← hCEq]
+          omega
+        · have hLtEdge := hStrictOthers (src, bLast) hMemSeen hSameEdge
+            (cSrc + branchCost tCur src bLast) oSrc (pSrc ++ [bLast]) tSrc hTeCand
+          rw [hBitsCost]
+          omega
+
+private theorem trellisAcsRunTie_singleSource_valid {S : Nat}
+    (nextSt : Fin S → Bool → Fin S)
+    (branchCost : Nat → Fin S → Bool → Int)
+    (sStart : Fin S) :
+    ∀ (steps t0 : Nat) (dp : Fin S → Option (Int × Fin S × List Bool × Bool)) (pastSteps : Nat),
+      SingleSourceTieInv nextSt branchCost sStart t0 pastSteps dp →
+      SingleSourceTieInv nextSt branchCost sStart t0 (pastSteps + steps)
+        (trellisAcsRunTie nextSt branchCost (t0 + pastSteps) steps dp)
+  | 0, _, dp, pastSteps, hInv => by
+      simp only [Nat.add_zero, trellisAcsRunTie]
+      exact hInv
+  | steps + 1, t0, dp, pastSteps, hInv => by
+      rw [trellisAcsRunTie]
+      have hStep := trellisAcsStepTie_preserves_singleSource
+        nextSt branchCost sStart t0 pastSteps dp hInv
+      have hT : t0 + pastSteps + 1 = t0 + (pastSteps + 1) := by omega
+      rw [hT]
+      have hAdd : pastSteps + (steps + 1) = (pastSteps + 1) + steps := by omega
+      rw [hAdd]
+      exact trellisAcsRunTie_singleSource_valid nextSt branchCost sStart steps t0 _ (pastSteps + 1) hStep
+
+private theorem trellisSingleSourceRunTie_spec {S : Nat}
+    (nextSt : Fin S → Bool → Fin S)
+    (branchCost : Nat → Fin S → Bool → Int)
+    (T : Nat) (sStart dst : Fin S)
+    (cBest : Int) (orig : Fin S) (pBest : List Bool) (tie : Bool)
+    (hSome : trellisSingleSourceRunTie nextSt branchCost T sStart dst =
+      some (cBest, orig, pBest, tie)) :
+    orig = sStart ∧
+    pBest.length = T ∧
+    trellisEndState nextSt sStart pBest = dst ∧
+    cBest = trellisPathCost nextSt branchCost 0 sStart pBest ∧
+    (∀ bits : List Bool,
       bits.length = T →
-      trellisEndState nextSt s0 bits = s0 →
-      lambda ≤ trellisPathCost nextSt branchCost 0 s0 bits) := by
-  have hDpValid := trellisAcsRun_from_init nextSt branchCost (fun s => some (v s)) 0 T
-  dsimp only at hDpValid
-  rcases ((hDpValid sStar).2 (v sStar + lambda) sStar pStar hClosedStar).1 with
-    ⟨v0, hV0Eq, hPLen, hPEnd, hPCost⟩
-  injection hV0Eq with hVEq
-  subst hVEq
-  have hCostEq : trellisPathCost nextSt branchCost 0 sStar pStar = lambda := by omega
-  refine ⟨hPLen, hPEnd, hCostEq, ?_⟩
-  intro s0 bits hBLen hBEnd
-  rcases hShiftAll s0 with ⟨orig0, p0, hS0Some⟩
-  have hLe := ((hDpValid s0).2 (v s0 + lambda) orig0 p0 hS0Some).2 s0 (v s0) bits rfl hBLen hBEnd
-  omega
+      trellisEndState nextSt sStart bits = dst →
+      cBest ≤ trellisPathCost nextSt branchCost 0 sStart bits) ∧
+    (tie = false ↔
+      ∀ bits : List Bool,
+        bits.length = T →
+        trellisEndState nextSt sStart bits = dst →
+        bits ≠ pBest →
+        cBest < trellisPathCost nextSt branchCost 0 sStart bits) ∧
+    (tie = true ↔
+      ∃ pTwin : List Bool,
+        pTwin.length = T ∧
+        trellisEndState nextSt sStart pTwin = dst ∧
+        pTwin ≠ pBest ∧
+        trellisPathCost nextSt branchCost 0 sStart pTwin = cBest) := by
+  let initActive : Fin S → Option Int := fun s => if s == sStart then some 0 else none
+  let dp0Tie : Fin S → Option (Int × Fin S × List Bool × Bool) :=
+    fun s => if s == sStart then some (0, s, [], false) else none
+  have hDrop0 :
+      (fun s => dropAcsTie (dp0Tie s)) =
+        (fun s => match initActive s with | some v => some (v, s, []) | none => none) := by
+    funext s
+    dsimp only [dp0Tie, initActive]
+    by_cases hs : s == sStart <;> simp [hs, dropAcsTie]
+  have hValid0 : AcyclicDpValid nextSt branchCost initActive 0 0 (fun s => dropAcsTie (dp0Tie s)) := by
+    rw [hDrop0]
+    exact trellisAcsRun_from_init nextSt branchCost initActive 0 0
+  have hInv0 : SingleSourceTieInv nextSt branchCost sStart 0 0 dp0Tie := by
+    refine ⟨hValid0, ?_⟩
+    intro d c o p tf hD
+    dsimp only [dp0Tie] at hD
+    by_cases hd : d == sStart
+    · simp only [hd, ↓reduceIte, Option.some.injEq] at hD
+      rcases Prod.mk.inj hD with ⟨hcEq, hR1⟩
+      rcases Prod.mk.inj hR1 with ⟨_, hR2⟩
+      rcases Prod.mk.inj hR2 with ⟨hpEq, htfEq⟩
+      subst hcEq; subst hpEq; subst htfEq
+      refine ⟨?_, fun h => nomatch h⟩
+      intro _ bits hL _ hNe
+      cases bits with
+      | nil => exact False.elim (hNe rfl)
+      | cons _ _ => simp at hL
+    · simp [hd] at hD
+  have hInvT := trellisAcsRunTie_singleSource_valid nextSt branchCost sStart T 0 dp0Tie 0 hInv0
+  simp only [Nat.zero_add] at hInvT
+  rcases hInvT with ⟨hDpT, hTieT⟩
+  have hDropSome : dropAcsTie (trellisSingleSourceRunTie nextSt branchCost T sStart dst) =
+      some (cBest, orig, pBest) := by
+    rw [hSome]; rfl
+  rcases ((hDpT dst).2 cBest orig pBest hDropSome).1 with ⟨v0, hInitOrig, hLenP, hEndP, hCostP⟩
+  have hOrigEq : orig = sStart ∧ v0 = 0 := by
+    dsimp only [initActive] at hInitOrig
+    by_cases ho : orig == sStart
+    · simp only [ho, ↓reduceIte, Option.some.injEq] at hInitOrig
+      exact ⟨beq_iff_eq.mp ho, hInitOrig.symm⟩
+    · simp [ho] at hInitOrig
+  rcases hOrigEq with ⟨hoEqS, hv0Eq⟩
+  rw [hoEqS] at hEndP hCostP hDropSome hSome
+  rw [hv0Eq] at hCostP
+  simp only [Int.zero_add] at hCostP
+  have hMinAll : ∀ bits : List Bool,
+      bits.length = T → trellisEndState nextSt sStart bits = dst →
+      cBest ≤ trellisPathCost nextSt branchCost 0 sStart bits := by
+    intro bits hBLen hBEnd
+    have hInitS : initActive sStart = some 0 := by dsimp only [initActive]; simp
+    have hLe := ((hDpT dst).2 cBest sStart pBest hDropSome).2 sStart 0 bits hInitS hBLen hBEnd
+    omega
+  rcases hTieT dst cBest sStart pBest tie hSome with ⟨hIfFalse, hIfTrue⟩
+  refine ⟨hoEqS, hLenP, hEndP, hCostP, hMinAll, ?_, ?_⟩
+  · constructor
+    · exact hIfFalse
+    · intro hStrict
+      cases hTieVal : tie
+      · rfl
+      · rcases hIfTrue hTieVal with ⟨pTwin, hTwL, hTwE, hTwNe, hTwC⟩
+        have hLt := hStrict pTwin hTwL hTwE hTwNe
+        omega
+  · constructor
+    · exact hIfTrue
+    · rintro ⟨pTwin, hTwL, hTwE, hTwNe, hTwC⟩
+      cases hTieVal : tie
+      · have hLt := hIfFalse hTieVal pTwin hTwL hTwE hTwNe
+        omega
+      · rfl
+
+private theorem trellisSingleSourceRunTie_not_none {S : Nat}
+    (nextSt : Fin S → Bool → Fin S)
+    (branchCost : Nat → Fin S → Bool → Int)
+    (T : Nat) (s0 : Fin S) (bits : List Bool)
+    (hBL : bits.length = T)
+    (hBE : trellisEndState nextSt s0 bits = s0) :
+    trellisSingleSourceRunTie nextSt branchCost T s0 s0 ≠ none := by
+  intro hNone
+  let initActive : Fin S → Option Int := fun s => if s == s0 then some 0 else none
+  let dp0Tie : Fin S → Option (Int × Fin S × List Bool × Bool) :=
+    fun s => if s == s0 then some (0, s, [], false) else none
+  have hSingleValid := trellisAcsRun_from_init nextSt branchCost initActive 0 T
+  have hDropFn :
+      (fun s => dropAcsTie (dp0Tie s)) =
+        (fun s => match initActive s with | some v => some (v, s, []) | none => none) := by
+    funext s
+    dsimp only [dp0Tie, initActive]
+    by_cases hs : s == s0 <;> simp [hs, dropAcsTie]
+  have hFn := congrFun (dropAcsTie_run nextSt branchCost T 0 dp0Tie) s0
+  change dropAcsTie (trellisSingleSourceRunTie nextSt branchCost T s0 s0) = _ at hFn
+  rw [hNone, hDropFn] at hFn
+  dsimp only [dropAcsTie] at hFn
+  have hInitS0 : initActive s0 = some 0 := by dsimp only [initActive]; simp
+  exact (hSingleValid s0).1 hFn.symm s0 0 bits hInitS0 hBL hBE
+
+/-- Theorem 52 (`wava_fixed_point_sound`):
+    1. **Tie-Aware ACS Projection:** `trellisAcsRunTie` projects identically onto `trellisAcsRun`.
+    2. **Single-Source Tie-Flag Exactness (`P2-02`):** `trellisSingleSourceRunTie` sets `tie = false`
+       if and only if `pBest` is the strictly unique minimum-cost path from `sStart` to `dst`, and
+       sets `tie = true` if and only if an equal-cost distinct twin path `pTwin != pBest` exists.
+    3. **C++ Pass-1 Unconstrained-Minimum & Cross-State Circular ML Certification
+       (`src/viterbi/engine.cpp:2138-2346` + `BC-P0-02`):**
+       - When a Pass-0 unconstrained minimum state (`pass1End sMin = 0`) closes and `(topSEnd, topBits)`
+         attains cost `<= cost(sMin, pMin)`, `(topSEnd, topBits)` is a global circular ML codeword
+         of exact cost `pass0Norm`.
+       - When single-source tie-aware ACS from `topSEnd` certifies `tie = false` and every other
+         state `sOther != topSEnd` either satisfies `pass0Norm + pass1End sOther > topDis` or has
+         single-source closed cost `> topDis`, `(topSEnd, topBits)` is the **strictly unique**
+         global circular ML codeword across all states without `BOBCAT_V_TIE`.
+       - Conversely, any distinct closed circular codeword with cost `<= topDis` either triggers
+         `tie = true` (or `< topDis`) on `topSEnd` or satisfies `pass0Norm + pass1End sTwin <= topDis`
+         and `closed_o <= topDis` on `sTwin != topSEnd`. -/
+theorem wava_fixed_point_sound :
+    (∀ {S : Nat}
+       (nextSt : Fin S → Bool → Fin S)
+       (branchCost : Nat → Fin S → Bool → Int)
+       (T : Nat) (dp0 : Fin S → Option (Int × Fin S × List Bool × Bool)) (dst : Fin S),
+      dropAcsTie (trellisAcsRunTie nextSt branchCost 0 T dp0 dst) =
+        trellisAcsRun nextSt branchCost 0 T (fun s => dropAcsTie (dp0 s)) dst) ∧
+    (∀ {S : Nat}
+       (nextSt : Fin S → Bool → Fin S)
+       (branchCost : Nat → Fin S → Bool → Int)
+       (T : Nat) (sStart dst : Fin S)
+       (cBest : Int) (orig : Fin S) (pBest : List Bool) (tie : Bool),
+      trellisSingleSourceRunTie nextSt branchCost T sStart dst = some (cBest, orig, pBest, tie) →
+      orig = sStart ∧
+      pBest.length = T ∧
+      trellisEndState nextSt sStart pBest = dst ∧
+      cBest = trellisPathCost nextSt branchCost 0 sStart pBest ∧
+      (∀ bits : List Bool,
+        bits.length = T →
+        trellisEndState nextSt sStart bits = dst →
+        cBest ≤ trellisPathCost nextSt branchCost 0 sStart bits) ∧
+      (tie = false ↔
+        ∀ bits : List Bool,
+          bits.length = T →
+          trellisEndState nextSt sStart bits = dst →
+          bits ≠ pBest →
+          cBest < trellisPathCost nextSt branchCost 0 sStart bits) ∧
+      (tie = true ↔
+        ∃ pTwin : List Bool,
+          pTwin.length = T ∧
+          trellisEndState nextSt sStart pTwin = dst ∧
+          pTwin ≠ pBest ∧
+          trellisPathCost nextSt branchCost 0 sStart pTwin = cBest)) ∧
+    (∀ {S : Nat}
+       (nextSt : Fin S → Bool → Fin S)
+       (branchCost : Nat → Fin S → Bool → Int)
+       (T : Nat) (pass0Norm topDis : Int) (pass1End : Fin S → Int)
+       (topSEnd : Fin S) (topBits : List Bool),
+      (∀ (s : Fin S) (c : Int) (orig : Fin S) (p : List Bool) (tie : Bool),
+        wavaPass0UnconstrainedTie nextSt branchCost T s = some (c, orig, p, tie) →
+        c = pass0Norm + pass1End s) →
+      (((∀ s : Fin S, 0 ≤ pass1End s) →
+        (∃ (sMin : Fin S) (cMin : Int) (pMin : List Bool) (tieMin : Bool),
+          pass1End sMin = 0 ∧
+          wavaPass0UnconstrainedTie nextSt branchCost T sMin =
+            some (cMin, sMin, pMin, tieMin) ∧
+          trellisPathCost nextSt branchCost 0 topSEnd topBits ≤
+            trellisPathCost nextSt branchCost 0 sMin pMin) →
+        topBits.length = T →
+        trellisEndState nextSt topSEnd topBits = topSEnd →
+        trellisPathCost nextSt branchCost 0 topSEnd topBits = pass0Norm ∧
+        ∀ (s0 : Fin S) (bits : List Bool),
+          bits.length = T →
+          trellisEndState nextSt s0 bits = s0 →
+          trellisPathCost nextSt branchCost 0 topSEnd topBits ≤
+            trellisPathCost nextSt branchCost 0 s0 bits) ∧
+       (trellisSingleSourceRunTie nextSt branchCost T topSEnd topSEnd =
+          some (topDis, topSEnd, topBits, false) →
+        (∀ sOther : Fin S,
+          sOther ≠ topSEnd →
+          (wavaPass0UnconstrainedTie nextSt branchCost T sOther = none ∨
+           topDis < pass0Norm + pass1End sOther) ∨
+          (trellisSingleSourceRunTie nextSt branchCost T sOther sOther = none ∨
+           ∃ (cO : Int) (oO : Fin S) (pO : List Bool) (tO : Bool),
+             trellisSingleSourceRunTie nextSt branchCost T sOther sOther =
+               some (cO, oO, pO, tO) ∧
+             topDis < cO)) →
+        topBits.length = T ∧
+        trellisEndState nextSt topSEnd topBits = topSEnd ∧
+        trellisPathCost nextSt branchCost 0 topSEnd topBits = topDis ∧
+        ∀ (s0 : Fin S) (bits : List Bool),
+          bits.length = T →
+          trellisEndState nextSt s0 bits = s0 →
+          (s0 ≠ topSEnd ∨ bits ≠ topBits) →
+          topDis < trellisPathCost nextSt branchCost 0 s0 bits) ∧
+       (topBits.length = T →
+        trellisEndState nextSt topSEnd topBits = topSEnd →
+        trellisPathCost nextSt branchCost 0 topSEnd topBits = topDis →
+        ∀ (sTwin : Fin S) (bitsTwin : List Bool),
+          bitsTwin.length = T →
+          trellisEndState nextSt sTwin bitsTwin = sTwin →
+          (sTwin ≠ topSEnd ∨ bitsTwin ≠ topBits) →
+          trellisPathCost nextSt branchCost 0 sTwin bitsTwin ≤ topDis →
+          (sTwin = topSEnd ∧
+            ∃ (cBest : Int) (pBest : List Bool) (tie : Bool),
+              trellisSingleSourceRunTie nextSt branchCost T topSEnd topSEnd =
+                some (cBest, topSEnd, pBest, tie) ∧
+              (cBest < topDis ∨ (cBest = topDis ∧ tie = true))) ∨
+          (sTwin ≠ topSEnd ∧
+            pass0Norm + pass1End sTwin ≤ topDis ∧
+            ∃ (cO : Int) (pO : List Bool) (tO : Bool),
+              trellisSingleSourceRunTie nextSt branchCost T sTwin sTwin =
+                some (cO, sTwin, pO, tO) ∧
+              cO ≤ topDis)))) := by
+  refine ⟨?_, ?_, ?_⟩
+  · intro S nextSt branchCost T dp0 dst
+    exact congrFun (dropAcsTie_run nextSt branchCost T 0 dp0) dst
+  · intro S nextSt branchCost T sStart dst cBest orig pBest tie hSome
+    exact trellisSingleSourceRunTie_spec nextSt branchCost T sStart dst cBest orig pBest tie hSome
+  · intro S nextSt branchCost T pass0Norm topDis pass1End topSEnd topBits hPass0Decomp
+    have hPass0Valid :
+        AcyclicDpValid nextSt branchCost (fun _ => some 0) 0 T
+          (fun s => dropAcsTie (wavaPass0UnconstrainedTie nextSt branchCost T s)) := by
+      have hFn :
+          (fun s => dropAcsTie (wavaPass0UnconstrainedTie nextSt branchCost T s)) =
+            trellisAcsRun nextSt branchCost 0 T (fun s => some (0, s, [])) :=
+        dropAcsTie_run nextSt branchCost T 0 (fun s => some (0, s, [], false))
+      rw [hFn]
+      exact trellisAcsRun_from_init nextSt branchCost (fun _ => some 0) 0 T
+    have hPass0Lb : ∀ (s0 : Fin S) (bits : List Bool),
+        bits.length = T →
+        trellisEndState nextSt s0 bits = s0 →
+        ∃ (c0 : Int) (o0 : Fin S) (p0 : List Bool) (t0 : Bool),
+          wavaPass0UnconstrainedTie nextSt branchCost T s0 = some (c0, o0, p0, t0) ∧
+          pass0Norm + pass1End s0 ≤ trellisPathCost nextSt branchCost 0 s0 bits := by
+      intro s0 bits hBLen hBEnd
+      cases hP0 : wavaPass0UnconstrainedTie nextSt branchCost T s0 with
+      | none =>
+          have hDropNone : dropAcsTie (wavaPass0UnconstrainedTie nextSt branchCost T s0) = none := by
+            rw [hP0]; rfl
+          exact False.elim ((hPass0Valid s0).1 hDropNone s0 0 bits rfl hBLen hBEnd)
+      | some entry0 =>
+          rcases entry0 with ⟨c0, o0, p0, t0⟩
+          have hDropSome : dropAcsTie (wavaPass0UnconstrainedTie nextSt branchCost T s0) =
+              some (c0, o0, p0) := by rw [hP0]; rfl
+          have hLe := ((hPass0Valid s0).2 c0 o0 p0 hDropSome).2 s0 0 bits rfl hBLen hBEnd
+          have hC0Eq := hPass0Decomp s0 c0 o0 p0 t0 hP0
+          exact ⟨c0, o0, p0, t0, rfl, by omega⟩
+    refine ⟨?_, ?_, ?_⟩
+    · intro hNonneg ⟨sMin, cMin, pMin, tieMin, hMinZero, hMinSome, hTopLeMin⟩ hTopLen hTopEnd
+      have hDropMin : dropAcsTie (wavaPass0UnconstrainedTie nextSt branchCost T sMin) =
+          some (cMin, sMin, pMin) := by rw [hMinSome]; rfl
+      rcases ((hPass0Valid sMin).2 cMin sMin pMin hDropMin).1 with
+        ⟨v0, hV0, _, _, hCostMin⟩
+      injection hV0 with hV0Zero
+      subst hV0Zero
+      have hCMinDecomp := hPass0Decomp sMin cMin sMin pMin tieMin hMinSome
+      have hMinPathEq : trellisPathCost nextSt branchCost 0 sMin pMin = pass0Norm := by omega
+      rcases hPass0Lb topSEnd topBits hTopLen hTopEnd with ⟨_, _, _, _, _, hTopGe⟩
+      have hEndNonnegTop := hNonneg topSEnd
+      have hTopEq : trellisPathCost nextSt branchCost 0 topSEnd topBits = pass0Norm := by omega
+      refine ⟨hTopEq, ?_⟩
+      intro s0 bits hBLen hBEnd
+      rcases hPass0Lb s0 bits hBLen hBEnd with ⟨_, _, _, _, _, hS0Ge⟩
+      have hEndNonneg0 := hNonneg s0
+      omega
+    · intro hTopSingle hCross
+      rcases trellisSingleSourceRunTie_spec nextSt branchCost T topSEnd topSEnd
+          topDis topSEnd topBits false hTopSingle with
+        ⟨_, hTopLen, hTopEnd, hTopCost, _, hStrictSameIff, _⟩
+      have hStrictSame := hStrictSameIff.mp rfl
+      refine ⟨hTopLen, hTopEnd, hTopCost.symm, ?_⟩
+      intro s0 bits hBLen hBEnd hDiff
+      by_cases hs0 : s0 = topSEnd
+      · subst hs0
+        have hBitsNe : bits ≠ topBits := by
+          rcases hDiff with hNeS | hNeB
+          · exact False.elim (hNeS rfl)
+          · exact hNeB
+        exact hStrictSame bits hBLen hBEnd hBitsNe
+      · rcases hCross s0 hs0 with (hP0None | hP0Gt) | (hSingleNone | ⟨cO, oO, pO, tO, hOSome, hOGt⟩)
+        · rcases hPass0Lb s0 bits hBLen hBEnd with ⟨_, _, _, _, hP0Some, _⟩
+          rw [hP0None] at hP0Some
+          nomatch hP0Some
+        · rcases hPass0Lb s0 bits hBLen hBEnd with ⟨_, _, _, _, _, hLbS0⟩
+          omega
+        · exact False.elim (trellisSingleSourceRunTie_not_none nextSt branchCost T s0 bits hBLen hBEnd hSingleNone)
+        · rcases trellisSingleSourceRunTie_spec nextSt branchCost T s0 s0 cO oO pO tO hOSome with
+            ⟨hoOEq, _, _, _, hMinO, _, _⟩
+          subst hoOEq
+          have hLeO := hMinO bits hBLen hBEnd
+          omega
+    · intro hTopLen hTopEnd hTopCost sTwin bitsTwin hTwLen hTwEnd hTwDiff hTwLe
+      have hSingleReach : ∀ (s0 : Fin S) (bits : List Bool),
+          bits.length = T →
+          trellisEndState nextSt s0 bits = s0 →
+          ∃ (cO : Int) (pO : List Bool) (tO : Bool),
+            trellisSingleSourceRunTie nextSt branchCost T s0 s0 = some (cO, s0, pO, tO) ∧
+            cO ≤ trellisPathCost nextSt branchCost 0 s0 bits := by
+        intro s0 bits hBL hBE
+        cases hSing : trellisSingleSourceRunTie nextSt branchCost T s0 s0 with
+        | none =>
+            exact False.elim (trellisSingleSourceRunTie_not_none nextSt branchCost T s0 bits hBL hBE hSing)
+        | some entryO =>
+            rcases entryO with ⟨cO, oO, pO, tO⟩
+            rcases trellisSingleSourceRunTie_spec nextSt branchCost T s0 s0 cO oO pO tO hSing with
+              ⟨hoOEq, _, _, _, hMinO, _, _⟩
+            subst hoOEq
+            exact ⟨cO, pO, tO, rfl, hMinO bits hBL hBE⟩
+      by_cases hSameS : sTwin = topSEnd
+      · left
+        subst hSameS
+        have hTwNeBits : bitsTwin ≠ topBits := by
+          rcases hTwDiff with hNeS | hNeB
+          · exact False.elim (hNeS rfl)
+          · exact hNeB
+        rcases hSingleReach sTwin topBits hTopLen hTopEnd with ⟨cBest, pBest, tie, hSomeTop, hLeTop⟩
+        rcases trellisSingleSourceRunTie_spec nextSt branchCost T sTwin sTwin
+            cBest sTwin pBest tie hSomeTop with
+          ⟨_, _, _, _, hMinAllTop, _, hTieTrueIff⟩
+        refine ⟨rfl, cBest, pBest, tie, hSomeTop, ?_⟩
+        by_cases hLtTop : cBest < topDis
+        · exact Or.inl hLtTop
+        · right
+          have hEqTop : cBest = topDis := by omega
+          refine ⟨hEqTop, ?_⟩
+          apply hTieTrueIff.mpr
+          by_cases hpEq : pBest = topBits
+          · have hMinTw := hMinAllTop bitsTwin hTwLen hTwEnd
+            exact ⟨bitsTwin, hTwLen, hTwEnd, hpEq ▸ hTwNeBits, by omega⟩
+          · exact ⟨topBits, hTopLen, hTopEnd, Ne.symm hpEq, by omega⟩
+      · right
+        rcases hPass0Lb sTwin bitsTwin hTwLen hTwEnd with ⟨_, _, _, _, _, hLbTw⟩
+        rcases hSingleReach sTwin bitsTwin hTwLen hTwEnd with ⟨cO, pO, tO, hOSome, hOLeTw⟩
+        exact ⟨hSameS, by omega, cO, pO, tO, hOSome, by omega⟩
 
 /-! ### 5. FM0 / Miller Half-Symbol Bijection & Exact Min-Sum Trellis ML (Theorem 53) -/
 

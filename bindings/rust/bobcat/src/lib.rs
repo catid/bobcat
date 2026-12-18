@@ -21,12 +21,16 @@ pub use sys::{
     BOBCAT_CHECK_SESSION, BOBCAT_CHECK_SYNC, BOBCAT_CHECK_SYNDROME, BOBCAT_CHECK_SYNTAX,
     BOBCAT_CHECK_TRACK, BOBCAT_EXPERIMENTAL_ADSB, BOBCAT_LOG_ZERO, BOBCAT_MAX_CANDIDATES,
     BOBCAT_MAX_OBSERVATIONS, BOBCAT_MAX_WORDS, BOBCAT_MODEL_REFERENCE, BOBCAT_MODEL_SIGN,
-    BOBCAT_NO_INDEX, BOBCAT_TAIL_ANALYTIC, BOBCAT_TAIL_CELL, BOBCAT_VERSION_MAJOR,
+    BOBCAT_NO_INDEX, BOBCAT_TAIL_ANALYTIC, BOBCAT_TAIL_CELL, BOBCAT_TC63_IGNORE_FILLER,
+    BOBCAT_VERSION_MAJOR,
     BOBCAT_VERSION_MINOR, BOBCAT_VERSION_PATCH, BOBCAT_V_CALIBRATED, BOBCAT_V_CHECKS_PASS,
     BOBCAT_V_CLAMPED, BOBCAT_V_COMPLETE, BOBCAT_V_ERASURE, BOBCAT_V_EXPERIMENTAL,
     BOBCAT_V_FOLDED, BOBCAT_V_FORNEY_PASS, BOBCAT_V_H0, BOBCAT_V_NP_PASS, BOBCAT_V_TAIL_BOUND,
     BOBCAT_V_TIE, BOBCAT_WORKSPACE_ALIGN,
 };
+
+/// Ignore-filler option for `ShortProfile::Tc63` (`GolayShortParams::with_uap(TC63_IGNORE_FILLER)`).
+pub const TC63_IGNORE_FILLER: u32 = sys::BOBCAT_TC63_IGNORE_FILLER;
 
 /// Typed Bobcat status code mirroring `bobcat_status_t`.
 #[repr(i32)]
@@ -378,25 +382,53 @@ impl Drop for AlignedBuf {
     }
 }
 
+const EMPTY_RAW_RX: sys::bobcat_rx_t = sys::bobcat_rx_t {
+    policy: core::ptr::null(),
+    data: sys::bobcat_llr_t {
+        data: core::ptr::null(),
+        count: 0,
+        width: 0,
+        reserved: 0,
+    },
+    reference: sys::bobcat_llr_t {
+        data: core::ptr::null(),
+        count: 0,
+        width: 0,
+        reserved: 0,
+    },
+};
+
 /// Reusable 64-byte-aligned disposable workspace for zero-allocation steady-state calls.
 ///
 /// Implements [`Send`] and intentionally does **not** implement [`Sync`]; use distinct
 /// workspaces per concurrent thread.
-#[derive(Debug)]
 pub struct Workspace {
     buf: AlignedBuf,
+    rx_scratch: Box<[sys::bobcat_rx_t]>,
     _not_sync: PhantomData<*mut u8>,
 }
 
-// SAFETY: `Workspace` exclusively owns its `AlignedBuf` heap allocation.
+impl fmt::Debug for Workspace {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Workspace")
+            .field("buf", &self.buf)
+            .field("rx_scratch_cap", &self.rx_scratch.len())
+            .finish()
+    }
+}
+
+// SAFETY: `Workspace` exclusively owns its `AlignedBuf` and cleared `rx_scratch` heap allocations.
 unsafe impl Send for Workspace {}
 
 impl Workspace {
-    /// Allocates a zero-initialized 64-byte-aligned workspace of `bytes` bytes.
+    /// Allocates a zero-initialized 64-byte-aligned workspace of `bytes` bytes
+    /// plus reusable multi-word descriptor staging capacity (`BOBCAT_MAX_WORDS`).
     pub fn new(bytes: usize) -> Result<Self> {
         let align = workspace_alignment();
+        let rx_scratch = vec![EMPTY_RAW_RX; BOBCAT_MAX_WORDS as usize].into_boxed_slice();
         Ok(Self {
             buf: AlignedBuf::new(bytes, align)?,
+            rx_scratch,
             _not_sync: PhantomData,
         })
     }
@@ -431,6 +463,14 @@ impl Workspace {
     #[inline]
     fn as_rw(&mut self) -> sys::bobcat_rw_t {
         self.buf.as_rw()
+    }
+
+    #[inline]
+    fn as_rw_and_rx_scratch(
+        &mut self,
+        words: usize,
+    ) -> (sys::bobcat_rw_t, &mut [sys::bobcat_rx_t]) {
+        (self.buf.as_rw(), &mut self.rx_scratch[..words])
     }
 }
 
@@ -1118,36 +1158,60 @@ impl Context {
         })
     }
 
-    #[allow(clippy::too_many_arguments)]
+    /// Soft-decision RS1B batch decoder (`1..=BOBCAT_MAX_WORDS` words).
+    ///
+    /// Stages `rx` into `ws`'s preallocated descriptor array with strictly zero heap allocations.
     pub fn rs1b_decode_soft(
         &self,
         params: &Rs1bParams,
-        rx: &Rx<'_>,
-        words: usize,
+        rx: &[Rx<'_>],
         erased: Option<&[u8]>,
         ws: &mut Workspace,
         corrected_words: &mut [u8],
         reports: &mut [DecodeResult],
     ) -> Result<()> {
-        let raw_rx = rx.to_raw();
-        let rep_ptr = if reports.is_empty() {
-            core::ptr::null_mut()
-        } else {
-            reports.as_mut_ptr().cast::<sys::bobcat_result_t>()
-        };
-        check(unsafe {
+        let words = rx.len();
+        if words == 0 || words > (BOBCAT_MAX_WORDS as usize) {
+            return Err(Error {
+                code: sys::BOBCAT_ERR_INVALID_ARG,
+            });
+        }
+        if reports.is_empty() {
+            return Err(Error {
+                code: sys::BOBCAT_ERR_INVALID_ARG,
+            });
+        }
+        if reports.len() < words {
+            return Err(Error {
+                code: sys::BOBCAT_ERR_BUFFER_TOO_SMALL,
+            });
+        }
+        if reports.len() != words {
+            return Err(Error {
+                code: sys::BOBCAT_ERR_INVALID_ARG,
+            });
+        }
+        let (rw_ws, rx_scratch) = ws.as_rw_and_rx_scratch(words);
+        for (dst, src) in rx_scratch.iter_mut().zip(rx.iter()) {
+            *dst = src.to_raw();
+        }
+        let rx_ptr = rx_scratch.as_ptr();
+        let rep_ptr = reports.as_mut_ptr().cast::<sys::bobcat_result_t>();
+        let st = unsafe {
             sys::bobcat_rs1b_decode_soft(
                 &self.0,
                 params.as_raw(),
-                &raw_rx,
+                rx_ptr,
                 words,
                 ro_opt_slice(erased),
-                ws.as_rw(),
+                rw_ws,
                 rw_slice(corrected_words),
                 rep_ptr,
                 reports.len(),
             )
-        })
+        };
+        rx_scratch.fill(EMPTY_RAW_RX);
+        check(st)
     }
 
     pub fn qr_header_decode_soft(

@@ -778,13 +778,28 @@ def stmt_50_viterbi_list_partition : Prop :=
                             ((lastDevChildren base freeLen)[i]'hi).2 cand →
           ¬inLastDevSubspace ((lastDevChildren base freeLen)[j]'hj).1
                              ((lastDevChildren base freeLen)[j]'hj).2 cand)) ∧
-    (∀ (Path : Type) (cost : Path → Int)
-       (popped : List Path) (frontier : List (Int × (Path → Prop))),
-      popped.Pairwise (fun p1 p2 => cost p1 ≤ cost p2) →
-      (∀ p ∈ popped, ∀ node ∈ frontier, cost p ≤ node.1) →
-      (∀ node ∈ frontier, ∀ q : Path, node.2 q → node.1 ≤ cost q) →
-      ∀ p ∈ popped, ∀ (q : Path) (node : Int × (Path → Prop)),
-        node ∈ frontier → node.2 q → cost p ≤ cost q)
+    (∀ (Node Path : Type) (cost : Node → Int) (subspace : Node → Path → Prop)
+       (pathCost : Path → Int) (cap : Nat) (expand : Node → List Node),
+      (∀ (item : Node) (frontier : List Node),
+        frontier.length ≤ cap →
+        frontier.Pairwise (fun n1 n2 => cost n1 ≤ cost n2) →
+        let ins := listFrontierInsert cost cap item frontier
+        ins.length ≤ cap ∧
+        ins.Pairwise (fun n1 n2 => cost n1 ≤ cost n2) ∧
+        (∀ y ∈ ins, y = item ∨ y ∈ frontier) ∧
+        (∀ kept ∈ ins, ∀ evicted ∈ (listFrontierInsertAux cost item frontier).drop cap,
+          cost kept ≤ cost evicted)) ∧
+      (∀ roots : List Node,
+        ListFrontierInv cost cap [] (listFrontierInsertMany cost cap [] roots)) ∧
+      ((∀ cur : Node, ∀ ch ∈ expand cur, cost cur ≤ cost ch) →
+        ∀ (popped frontier : List Node),
+          ListFrontierInv cost cap popped frontier →
+          let (popped', frontier') := listFrontierPopStep cost cap expand popped frontier
+          ListFrontierInv cost cap popped' frontier' ∧
+          ((∀ node ∈ frontier, ∀ q : Path, subspace node q → cost node ≤ pathCost q) →
+            popped.Pairwise (fun n1 n2 => cost n1 ≤ cost n2) ∧
+            ∀ p ∈ popped, ∀ (q : Path) (node : Node),
+              node ∈ frontier → subspace node q → cost p ≤ pathCost q)))
 
 def stmt_51_wava_trace_closed : Prop :=
   (∀ (K : Nat) (bits : List Bool) (s0 : Nat),
@@ -796,29 +811,111 @@ def stmt_51_wava_trace_closed : Prop :=
   (∀ {S : Nat} (nextSt : Fin S → Bool → Fin S)
      (branchCost : Nat → Fin S → Bool → Int)
      (T maxPasses : Nat) (initPot : Fin S → Int),
-    maxPasses ≤ 4 →
-    let (passes, steps, _) := wavaBoundedPasses nextSt branchCost T maxPasses initPot
-    passes = maxPasses ∧ passes ≤ 4 ∧ steps = passes * T ∧ steps ≤ 4 * T)
+    let (passes, steps, dpFinal) := wavaBoundedPasses nextSt branchCost T maxPasses initPot
+    passes ≤ maxPasses ∧
+    (1 ≤ maxPasses → 1 ≤ passes) ∧
+    steps = passes * T ∧
+    (maxPasses ≤ 4 → passes ≤ 4 ∧ steps ≤ 4 * T) ∧
+    (passes < maxPasses → wavaPassUniqueMinClosed dpFinal = true) ∧
+    (1 ≤ maxPasses →
+      wavaPassUniqueMinClosed
+        (trellisAcsRunTie nextSt branchCost 0 T (fun s => some (initPot s, s, [], false))) = true →
+      passes = 1 ∧ steps = T))
 
 def stmt_52_wava_fixed_point_sound : Prop :=
-  ∀ {S : Nat}
-    (nextSt : Fin S → Bool → Fin S)
-    (branchCost : Nat → Fin S → Bool → Int)
-    (T : Nat) (v : Fin S → Int) (lambda : Int)
-    (sStar : Fin S) (pStar : List Bool),
-    (∀ s : Fin S,
-      ∃ (orig : Fin S) (p : List Bool),
-        trellisAcsRun nextSt branchCost 0 T (fun st => some (v st, st, [])) s =
-          some (v s + lambda, orig, p)) →
-    trellisAcsRun nextSt branchCost 0 T (fun st => some (v st, st, [])) sStar =
-      some (v sStar + lambda, sStar, pStar) →
-    pStar.length = T ∧
-    trellisEndState nextSt sStar pStar = sStar ∧
-    trellisPathCost nextSt branchCost 0 sStar pStar = lambda ∧
-    (∀ (s0 : Fin S) (bits : List Bool),
+  (∀ {S : Nat}
+     (nextSt : Fin S → Bool → Fin S)
+     (branchCost : Nat → Fin S → Bool → Int)
+     (T : Nat) (dp0 : Fin S → Option (Int × Fin S × List Bool × Bool)) (dst : Fin S),
+    dropAcsTie (trellisAcsRunTie nextSt branchCost 0 T dp0 dst) =
+      trellisAcsRun nextSt branchCost 0 T (fun s => dropAcsTie (dp0 s)) dst) ∧
+  (∀ {S : Nat}
+     (nextSt : Fin S → Bool → Fin S)
+     (branchCost : Nat → Fin S → Bool → Int)
+     (T : Nat) (sStart dst : Fin S)
+     (cBest : Int) (orig : Fin S) (pBest : List Bool) (tie : Bool),
+    trellisSingleSourceRunTie nextSt branchCost T sStart dst = some (cBest, orig, pBest, tie) →
+    orig = sStart ∧
+    pBest.length = T ∧
+    trellisEndState nextSt sStart pBest = dst ∧
+    cBest = trellisPathCost nextSt branchCost 0 sStart pBest ∧
+    (∀ bits : List Bool,
       bits.length = T →
-      trellisEndState nextSt s0 bits = s0 →
-      lambda ≤ trellisPathCost nextSt branchCost 0 s0 bits)
+      trellisEndState nextSt sStart bits = dst →
+      cBest ≤ trellisPathCost nextSt branchCost 0 sStart bits) ∧
+    (tie = false ↔
+      ∀ bits : List Bool,
+        bits.length = T →
+        trellisEndState nextSt sStart bits = dst →
+        bits ≠ pBest →
+        cBest < trellisPathCost nextSt branchCost 0 sStart bits) ∧
+    (tie = true ↔
+      ∃ pTwin : List Bool,
+        pTwin.length = T ∧
+        trellisEndState nextSt sStart pTwin = dst ∧
+        pTwin ≠ pBest ∧
+        trellisPathCost nextSt branchCost 0 sStart pTwin = cBest)) ∧
+  (∀ {S : Nat}
+     (nextSt : Fin S → Bool → Fin S)
+     (branchCost : Nat → Fin S → Bool → Int)
+     (T : Nat) (pass0Norm topDis : Int) (pass1End : Fin S → Int)
+     (topSEnd : Fin S) (topBits : List Bool),
+    (∀ (s : Fin S) (c : Int) (orig : Fin S) (p : List Bool) (tie : Bool),
+      wavaPass0UnconstrainedTie nextSt branchCost T s = some (c, orig, p, tie) →
+      c = pass0Norm + pass1End s) →
+    (((∀ s : Fin S, 0 ≤ pass1End s) →
+      (∃ (sMin : Fin S) (cMin : Int) (pMin : List Bool) (tieMin : Bool),
+        pass1End sMin = 0 ∧
+        wavaPass0UnconstrainedTie nextSt branchCost T sMin =
+          some (cMin, sMin, pMin, tieMin) ∧
+        trellisPathCost nextSt branchCost 0 topSEnd topBits ≤
+          trellisPathCost nextSt branchCost 0 sMin pMin) →
+      topBits.length = T →
+      trellisEndState nextSt topSEnd topBits = topSEnd →
+      trellisPathCost nextSt branchCost 0 topSEnd topBits = pass0Norm ∧
+      ∀ (s0 : Fin S) (bits : List Bool),
+        bits.length = T →
+        trellisEndState nextSt s0 bits = s0 →
+        trellisPathCost nextSt branchCost 0 topSEnd topBits ≤
+          trellisPathCost nextSt branchCost 0 s0 bits) ∧
+     (trellisSingleSourceRunTie nextSt branchCost T topSEnd topSEnd =
+        some (topDis, topSEnd, topBits, false) →
+      (∀ sOther : Fin S,
+        sOther ≠ topSEnd →
+        (wavaPass0UnconstrainedTie nextSt branchCost T sOther = none ∨
+         topDis < pass0Norm + pass1End sOther) ∨
+        (trellisSingleSourceRunTie nextSt branchCost T sOther sOther = none ∨
+         ∃ (cO : Int) (oO : Fin S) (pO : List Bool) (tO : Bool),
+           trellisSingleSourceRunTie nextSt branchCost T sOther sOther =
+             some (cO, oO, pO, tO) ∧
+           topDis < cO)) →
+      topBits.length = T ∧
+      trellisEndState nextSt topSEnd topBits = topSEnd ∧
+      trellisPathCost nextSt branchCost 0 topSEnd topBits = topDis ∧
+      ∀ (s0 : Fin S) (bits : List Bool),
+        bits.length = T →
+        trellisEndState nextSt s0 bits = s0 →
+        (s0 ≠ topSEnd ∨ bits ≠ topBits) →
+        topDis < trellisPathCost nextSt branchCost 0 s0 bits) ∧
+     (topBits.length = T →
+      trellisEndState nextSt topSEnd topBits = topSEnd →
+      trellisPathCost nextSt branchCost 0 topSEnd topBits = topDis →
+      ∀ (sTwin : Fin S) (bitsTwin : List Bool),
+        bitsTwin.length = T →
+        trellisEndState nextSt sTwin bitsTwin = sTwin →
+        (sTwin ≠ topSEnd ∨ bitsTwin ≠ topBits) →
+        trellisPathCost nextSt branchCost 0 sTwin bitsTwin ≤ topDis →
+        (sTwin = topSEnd ∧
+          ∃ (cBest : Int) (pBest : List Bool) (tie : Bool),
+            trellisSingleSourceRunTie nextSt branchCost T topSEnd topSEnd =
+              some (cBest, topSEnd, pBest, tie) ∧
+            (cBest < topDis ∨ (cBest = topDis ∧ tie = true))) ∨
+        (sTwin ≠ topSEnd ∧
+          pass0Norm + pass1End sTwin ≤ topDis ∧
+          ∃ (cO : Int) (pO : List Bool) (tO : Bool),
+            trellisSingleSourceRunTie nextSt branchCost T sTwin sTwin =
+              some (cO, sTwin, pO, tO) ∧
+            cO ≤ topDis))))
 
 def stmt_53_line_trellis_ml : Prop :=
   (∀ (l0 : Bool) (bits : List Bool),
@@ -913,22 +1010,33 @@ def stmt_55_minsum_layer_bounded : Prop :=
     minSumTwoMinEdge scaleNum scaleDen extrinsics edge =
       minSumExplicitEdge scaleNum scaleDen extrinsics edge) ∧
   (∀ {d : Nat} (_hd : 2 ≤ d) (scaleNum scaleDen : Nat)
-     (extrinsics : Fin d → Int) (edge : Fin d),
+     (diffs : Fin d → Int) (edge : Fin d),
     scaleNum ≤ scaleDen →
     0 < scaleDen →
-    (∀ j : Fin d, -127 ≤ extrinsics j ∧ extrinsics j ≤ 127) →
-    -127 ≤ minSumTwoMinEdge scaleNum scaleDen extrinsics edge ∧
-    minSumTwoMinEdge scaleNum scaleDen extrinsics edge ≤ 127) ∧
+    (-127 ≤ minSumClampedLayerEdge scaleNum scaleDen diffs edge ∧
+     minSumClampedLayerEdge scaleNum scaleDen diffs edge ≤ 127) ∧
+    ((∀ j : Fin d, -127 ≤ diffs j ∧ diffs j ≤ 127) →
+      minSumClampedLayerEdge scaleNum scaleDen diffs edge =
+        minSumTwoMinEdge scaleNum scaleDen diffs edge ∧
+      -127 ≤ minSumTwoMinEdge scaleNum scaleDen diffs edge ∧
+      minSumTwoMinEdge scaleNum scaleDen diffs edge ≤ 127)) ∧
   (∀ {deg : Nat} (chLlr : Int) (msgs : Fin deg → Int) (e : Fin deg) (newMsg : Int),
-    -127 ≤ chLlr ∧ chLlr ≤ 127 →
     (∀ j : Fin deg, -127 ≤ msgs j ∧ msgs j ≤ 127) →
     -127 ≤ newMsg ∧ newMsg ≤ 127 →
     let total := chLlr + sumFinInt msgs
+    let diff := total - msgs e
     let msgs' : Fin deg → Int := fun j => if j == e then newMsg else msgs j
-    let total' := total - msgs e + newMsg
+    let total' := diff + newMsg
     total' = chLlr + sumFinInt msgs' ∧
-    -(127 * Int.ofNat (deg + 1)) ≤ total' ∧
-    total' ≤ 127 * Int.ofNat (deg + 1)) ∧
+    chLlr - 127 * Int.ofNat deg ≤ total' ∧
+    total' ≤ chLlr + 127 * Int.ofNat deg ∧
+    (ValidLdpcChannelPin chLlr →
+      (deg ≤ 16 → -18416 ≤ diff ∧ diff ≤ 2159 ∧ -18416 ≤ total' ∧ total' ≤ 2159) ∧
+      (deg ≤ 54 → -23242 ≤ diff ∧ diff ≤ 6985 ∧ -23242 ≤ total' ∧ total' ≤ 6985) ∧
+      (deg ≤ 129 → -32768 ≤ diff ∧ diff ≤ 32767 ∧ -32768 ≤ total' ∧ total' ≤ 32767)) ∧
+    ((-16384 ≤ chLlr ∧ chLlr ≤ 16384) →
+      (deg ≤ 16 → -18416 ≤ total' ∧ total' ≤ 18416) ∧
+      (deg ≤ 129 → -32768 ≤ diff ∧ diff ≤ 32767 ∧ -32768 ≤ total' ∧ total' ≤ 32767))) ∧
   (∀ {m n : Nat}
      (H : BinMat m n)
      (llrs : Fin n → Int)
@@ -936,14 +1044,43 @@ def stmt_55_minsum_layer_bounded : Prop :=
     let d : Fin n → Bool := fun j => xor (c' j) (cHat j)
     Int.ofNat (ldpcDualPotential 0 (ldpcDualInitErr llrs cHat) (ldpcDualInitClean llrs cHat) d) =
       llrDisagreeVec llrs c' ∧
+    (∀ (c : Fin n → Bool),
+      (∀ r1 r2 : Fin m,
+        binDot (fun j => H r1 j) c = false →
+        binDot (fun j => H r2 j) c = false →
+        binDot (fun j => xor (H r1 j) (H r2 j)) c = false) ∧
+      (∀ r1 r2 r3 : Fin m,
+        binDot (fun j => H r1 j) c = false →
+        binDot (fun j => H r2 j) c = false →
+        binDot (fun j => H r3 j) c = false →
+        binDot (fun j => xor (xor (H r1 j) (H r2 j)) (H r3 j)) c = false) ∧
+      (∀ rows : List (Fin m),
+        (∀ r ∈ rows, binDot (fun j => H r j) c = false) →
+        binDot (binRowListXor H rows) c = false)) ∧
     (binMatVecMul H cHat = (fun _ => false) →
      binMatVecMul H c' = (fun _ => false) →
      (∀ r : Fin m, binDot (fun j => H r j) d = false) ∧
      (∀ r1 r2 : Fin m, binDot (fun j => xor (H r1 j) (H r2 j)) d = false) ∧
+     (∀ r1 r2 r3 : Fin m, binDot (fun j => xor (xor (H r1 j) (H r2 j)) (H r3 j)) d = false) ∧
+     (∀ rows : List (Fin m), binDot (binRowListXor H rows) d = false) ∧
      (∀ (S txMask : Fin n → Bool),
        binDot S d = false →
        (∀ j : Fin n, txMask j = false → c' j = cHat j) →
-       binDot (fun j => S j && txMask j) d = false)) ∧
+       binDot (fun j => S j && txMask j) d = false) ∧
+     (∀ (r1 r2 r3 : Fin m) (txMask : Fin n → Bool),
+       (∀ j : Fin n, txMask j = false → c' j = cHat j) →
+       let S3 : Fin n → Bool :=
+         fun j => xor (xor (H r1 j && txMask j) (H r2 j && txMask j)) (H r3 j && txMask j)
+       binDot S3 d = false ∧
+       ∀ (e : Fin n) (dualFloor α : Nat) (errRem cleanRem : Fin n → Nat),
+         S3 e = true →
+         (∀ v : Fin n, S3 v = true → v ≠ e → errRem v = 0) →
+         α ≤ errRem e →
+         (∀ v : Fin n, S3 v = true → v ≠ e → α ≤ cleanRem v) →
+         Int.ofNat (ldpcDualPotential dualFloor errRem cleanRem d) ≤ llrDisagreeVec llrs c' →
+         Int.ofNat (dualFloor + α) ≤ llrDisagreeVec llrs c' ∧
+         Int.ofNat (ldpcDualPotential (dualFloor + α) (ldpcDualStepErr e α errRem)
+           (ldpcDualStepClean S3 e α cleanRem) d) ≤ llrDisagreeVec llrs c')) ∧
     (∀ (S : Fin n → Bool) (e : Fin n) (dualFloor α : Nat) (errRem cleanRem : Fin n → Nat),
       S e = true →
       binDot S d = false →
@@ -1093,13 +1230,20 @@ def stmt_62_failure_no_store : Prop :=
      stSoft ≠ OpStatus.ok →
        finalSoft.protectedPayload = memSoft.protectedPayload ∧
        finalSoft.protectedReport = memSoft.protectedReport ∧
-       finalSoft.protectedStoreTrace = memSoft.protectedStoreTrace)
+       finalSoft.protectedStoreTrace = memSoft.protectedStoreTrace) ∧
+    (∀ {B : Nat} (initBatch : BatchCallerState B) (newScratch : List (BitVec 8))
+       (exactBytes profileTag : Nat) (words : Fin B → Rs1bStagedWord),
+      let (stBatch, _, finalBatch) :=
+        rs1bSoftBatchExec initBatch newScratch exactBytes profileTag words
+      stBatch ≠ OpStatus.ok →
+        (∀ j : Fin B, finalBatch.outputs j = initBatch.outputs j) ∧
+        (∀ j : Fin B, finalBatch.reports j = initBatch.reports j))
 
 def stmt_63_batch_commit_atomic : Prop :=
-  ∀ {B : Nat} {HardValid : List (BitVec 8) → Prop}
-    (init : BatchCallerState B)
-    (newScratch : List (BitVec 8))
-    (stagedLanes : Fin B → Option (StagedLaneProof HardValid)),
+  (∀ {B : Nat} {HardValid : List (BitVec 8) → Prop}
+     (init : BatchCallerState B)
+     (newScratch : List (BitVec 8))
+     (stagedLanes : Fin B → Option (StagedLaneProof HardValid)),
     let (st, finalState) := runAtomicBatch init newScratch stagedLanes
     ((∃ i : Fin B, stagedLanes i = none) →
       st ≠ OpStatus.ok ∧
@@ -1119,7 +1263,49 @@ def stmt_63_batch_commit_atomic : Prop :=
            lp.report.forneyPass = true ∧
            lp.report.checksPass = true ∧
            lp.report.tailBound = true ∧
-           lp.report.hasTie = false)))
+           lp.report.hasTie = false)))) ∧
+  (∀ {B : Nat}
+     (init : BatchCallerState B)
+     (newScratch : List (BitVec 8))
+     (exactBytes profileTag : Nat)
+     (words : Fin B → Rs1bStagedWord),
+    let (st, finalTickets, finalState) :=
+      rs1bSoftBatchExec init newScratch exactBytes profileTag words
+    ((∃ i : Fin B,
+        (words i).status ≠ OpStatus.ok ∨
+        (words i).ticketSlot.validateSoft
+          (init.outputs i) (words i).stagedCw exactBytes profileTag (i.val + 1) (words i).stagedRep ≠
+          OpStatus.ok) →
+      st ≠ OpStatus.ok ∧
+      (∀ j : Fin B, finalState.outputs j = init.outputs j) ∧
+      (∀ j : Fin B, finalState.reports j = init.reports j)) ∧
+    ((∀ i : Fin B,
+        (words i).status = OpStatus.ok ∧
+        (words i).ticketSlot.validateSoft
+          (init.outputs i) (words i).stagedCw exactBytes profileTag (i.val + 1) (words i).stagedRep =
+          OpStatus.ok) →
+      st = OpStatus.ok ∧
+      (∃ softLanes : Fin B → Option (StagedLaneProof (fun _ => False)),
+        (∀ j : Fin B, (softLanes j).isSome = true) ∧
+        runAtomicBatch init newScratch softLanes = (OpStatus.ok, finalState)) ∧
+      (∀ j : Fin B,
+        (finalTickets j).consumed = true ∧
+        (finalTickets j).validateSoft
+          (finalState.outputs j) (words j).stagedCw exactBytes profileTag (j.val + 1) (words j).stagedRep ≠
+          OpStatus.ok ∧
+        (words j).stagedCw.length = exactBytes ∧
+        exactBytes ≤ (init.outputs j).length ∧
+        finalState.outputs j = writeDeclaredPrefix (init.outputs j) (words j).stagedCw ∧
+        (finalState.outputs j).take exactBytes = (words j).stagedCw ∧
+        (finalState.outputs j).drop exactBytes = (init.outputs j).drop exactBytes ∧
+        finalState.reports j = (words j).stagedRep ∧
+        (words j).stagedRep.accepted = true ∧
+        (words j).stagedRep.h0Evaluated = true ∧
+        (words j).stagedRep.npPass = true ∧
+        (words j).stagedRep.forneyPass = true ∧
+        (words j).stagedRep.checksPass = true ∧
+        (words j).stagedRep.tailBound = true ∧
+        (words j).stagedRep.hasTie = false)))
 
 /-- Trusted-reference control-flow & VTC gate specification for `bobcat_vara_hf_ack`
     (`src/vara_hf/engine.cpp:ack_entry`): `bobcat_vara_hf_ack` requires an explicit caller-supplied

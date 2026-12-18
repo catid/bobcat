@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import array
 import ctypes
+import threading
 from dataclasses import dataclass
 from typing import Iterable, List, Optional, Sequence, Tuple, Union
 
@@ -138,15 +139,24 @@ def pack_candidates(candidates: Sequence[Candidate]) -> bytes:
     return ctypes.string_at(ctypes.addressof(arr), ctypes.sizeof(arr))
 
 
+_CONTEXT_INIT_LOCK = threading.Lock()
+
+
 class Context:
     """Immutable thread-safe BOBCAT_1.0 execution context."""
 
     __slots__ = ("_native",)
 
     def __init__(self, requested_isa: Union[Isa, int] = Isa.AUTO, flags: int = 0) -> None:
-        if isinstance(requested_isa, bool):
-            raise TypeError("requested_isa must be Isa or int, not bool")
-        self._native = _ext.NativeContext(int(_u32(int(requested_isa), "requested_isa")), _u32(flags, "flags"))
+        with _CONTEXT_INIT_LOCK:
+            if hasattr(self, "_native"):
+                raise RuntimeError("Context is already initialized")
+            if isinstance(requested_isa, bool):
+                raise TypeError("requested_isa must be Isa or int, not bool")
+            self._native = _ext.NativeContext(
+                int(_u32(int(requested_isa), "requested_isa")),
+                _u32(flags, "flags"),
+            )
 
     @property
     def requested_isa(self) -> Isa:
@@ -326,8 +336,8 @@ class Rs1b:
         return Workspace(self.workspace_bytes(words))
 
     def encode_into(self, messages: BufferLike, workspace: BufferLike, codewords_out: BufferLike, words: int = 1) -> None:
-        kb = self._wk_bytes[words] if 0 <= words <= 64 else words * self._k
-        nb = self._wn_bytes[words] if 0 <= words <= 64 else words * self._n
+        kb = self._wk_bytes[words] if 1 <= words <= 64 else 0
+        nb = self._wn_bytes[words] if 1 <= words <= 64 else 0
         _ext.encode_fast(
             1,
             self._ctx._native,
@@ -359,7 +369,7 @@ class Rs1b:
         words: int = 1,
         erased: Optional[BufferLike] = None,
     ) -> None:
-        nb = self._wn_bytes[words] if 0 <= words <= 64 else words * self._n
+        nb = self._wn_bytes[words] if 1 <= words <= 64 else 0
         _ext.decode_hard_fast(
             1,
             self._ctx._native,
@@ -384,7 +394,7 @@ class Rs1b:
         words: int = 1,
         erased: Optional[BufferLike] = None,
     ) -> int:
-        nb = self._wn_bytes[words] if 0 <= words <= 64 else words * self._n
+        nb = self._wn_bytes[words] if 1 <= words <= 64 else 0
         return (
             _ext.decode_hard_fast(
                 1,
@@ -432,8 +442,8 @@ class Rs1b:
         ref_width: int = 16,
     ) -> None:
         pol = policy if policy is not None else self._default_policy
-        nbits = self._wn_bits[words] if 0 <= words <= 64 else words * self._n * 8
-        nb = self._wn_bytes[words] if 0 <= words <= 64 else words * self._n
+        nbits = self._wn_bits[words] if 1 <= words <= 64 else 0
+        nb = self._wn_bytes[words] if 1 <= words <= 64 else 0
         _ext.decode_soft_fast(
             1,
             self._ctx._native,
@@ -467,8 +477,8 @@ class Rs1b:
         ref_width: int = 16,
     ) -> int:
         pol = policy if policy is not None else self._default_policy
-        nbits = self._wn_bits[words] if 0 <= words <= 64 else words * self._n * 8
-        nb = self._wn_bytes[words] if 0 <= words <= 64 else words * self._n
+        nbits = self._wn_bits[words] if 1 <= words <= 64 else 0
+        nb = self._wn_bytes[words] if 1 <= words <= 64 else 0
         return (
             _ext.decode_soft_fast(
                 1,

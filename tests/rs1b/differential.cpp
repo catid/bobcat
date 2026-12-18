@@ -221,7 +221,7 @@ int main() {
         pol.tail_mode = BOBCAT_TAIL_CELL;
         pol.odds_bits = 10u;
         pol.calibration_id = bobcat::verify::find_calibrated_cell_id(
-            bobcat::verify::make_rs1b_cell_tag(p.n, p.k, p.polynomial, p.basis, p.soft_mode), pol);
+            bobcat::verify::make_rs1b_cell_tag(p), pol);
         CHECK(pol.calibration_id != 0u);
 
         size_t sws = 0u;
@@ -421,7 +421,7 @@ int main() {
             pol.fa_bits = 20u;
             pol.odds_bits = 10u;
             pol.calibration_id = bobcat::verify::find_calibrated_cell_id(
-                bobcat::verify::make_rs1b_cell_tag(p.n, p.k, p.polynomial, p.basis, p.soft_mode), pol);
+                bobcat::verify::make_rs1b_cell_tag(p), pol);
             CHECK(pol.calibration_id != 0u);
 
             for (uint32_t f = 0u; f < kFrames; ++f) {

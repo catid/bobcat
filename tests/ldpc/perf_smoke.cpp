@@ -255,7 +255,7 @@ static double measure_api_decode_us(
     pol.looks          = (order >= 1u) ? 2u : 1u;
     pol.odds_bits      = 4u;
     pol.calibration_id = bobcat::verify::find_calibrated_cell_id(
-        bobcat::verify::make_ldpc_hf_cell_tag(p.graph, p.order, p.fold_crc), pol);
+        bobcat::verify::make_ldpc_hf_cell_tag(p), pol);
     CHECK(pol.calibration_id != 0u);
 
     int16_t ref_good[64];

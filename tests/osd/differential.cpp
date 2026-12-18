@@ -292,7 +292,7 @@ int main() {
                 bobcat_verify_policy_t use_pol = (t & 1u) ? pol : cpol;
                 if (use_pol.tail_mode == BOBCAT_TAIL_CELL) {
                     use_pol.calibration_id = bobcat::verify::find_calibrated_cell_id(
-                        bobcat::verify::make_osd_cell_tag(p.profile, p.n, p.k, p.order), use_pol);
+                        bobcat::verify::make_osd_cell_tag(p), use_pol);
                     CHECK(use_pol.calibration_id != 0u);
                 }
                 bobcat_rx_t rx = { &use_pol, { llrs, dc.n, 16u, 0u }, { nullptr, 0u, 0u, 0u } };
@@ -339,7 +339,7 @@ int main() {
         p.k = 72u;
 
         cell_pol.calibration_id = bobcat::verify::find_calibrated_cell_id(
-            bobcat::verify::make_osd_cell_tag(p.profile, p.n, p.k, p.order), cell_pol);
+            bobcat::verify::make_osd_cell_tag(p), cell_pol);
         CHECK(cell_pol.calibration_id != 0u);
         std::vector<double> snrs, fk, fa, fbdd;
         for (double db = 1.5; db <= 8.5; db += 0.5) {
@@ -372,7 +372,7 @@ int main() {
         p.k = 128u;
 
         cell_pol.calibration_id = bobcat::verify::find_calibrated_cell_id(
-            bobcat::verify::make_osd_cell_tag(p.profile, p.n, p.k, p.order), cell_pol);
+            bobcat::verify::make_osd_cell_tag(p), cell_pol);
         CHECK(cell_pol.calibration_id != 0u);
         std::vector<double> snrs, fk, fa, fbdd;
         for (double db = 2.5; db <= 8.0; db += 0.5) {
@@ -404,7 +404,7 @@ int main() {
         p.k = 104u;
 
         cell_pol.calibration_id = bobcat::verify::find_calibrated_cell_id(
-            bobcat::verify::make_osd_cell_tag(p.profile, p.n, p.k, p.order), cell_pol);
+            bobcat::verify::make_osd_cell_tag(p), cell_pol);
         CHECK(cell_pol.calibration_id != 0u);
         std::vector<double> snrs, fk, fa, fbdd;
         for (double db = 4.5; db <= 9.5; db += 0.5) {
@@ -439,11 +439,11 @@ int main() {
 
         bobcat_verify_policy_t cell_pol2 = cell_pol;
         cell_pol2.calibration_id = bobcat::verify::find_calibrated_cell_id(
-            bobcat::verify::make_osd_cell_tag(p2.profile, p2.n, p2.k, p2.order), cell_pol2);
+            bobcat::verify::make_osd_cell_tag(p2), cell_pol2);
         CHECK(cell_pol2.calibration_id != 0u);
         bobcat_verify_policy_t cell_pol3 = cell_pol;
         cell_pol3.calibration_id = bobcat::verify::find_calibrated_cell_id(
-            bobcat::verify::make_osd_cell_tag(p3.profile, p3.n, p3.k, p3.order), cell_pol3);
+            bobcat::verify::make_osd_cell_tag(p3), cell_pol3);
         CHECK(cell_pol3.calibration_id != 0u);
         std::vector<double> snrs, fk2, fa2, fk3, fa3;
         for (double db = 1.0; db <= 3.75; db += 0.25) {

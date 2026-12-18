@@ -13,8 +13,8 @@
        `trustCompiler`), proof hole, or vacuous `True` theorem.
     6. Semantic non-vacuity & constructive premise-satisfiability audit (`verifyAuxiliaryExports` +
        `verifyNonVacuousWitnesses`): verifies `BobcatBounds.validQ16RatLogAddScale_canonical` and
-       `BobcatBounds.dual_check_reweighting_lb`, plus 29 unconditional ground witness theorems across
-       conditional/universal/state-machine obligations (`09, 17, 24, 30, 31, 33..44, 46, 48, 51, 52,
+       `BobcatBounds.dual_check_reweighting_lb`, plus 30 unconditional ground witness theorems across
+       conditional/universal/state-machine obligations (`09, 17, 24, 30, 31, 33..44, 46, 48, 50..52,
        54..56, 60..64`) proving every premise set is jointly inhabited in Lean's kernel.
 -/
 
@@ -354,28 +354,87 @@ theorem witness_48 :
     ⟨fun _ => true, by funext ⟨i, hi⟩; match i with | 0 => rfl | _ + 1 => omega⟩ with ⟨x, hx, _⟩
   exact ⟨x, hx⟩
 
+theorem witness_50 :
+    (listFrontierPopStep id 2 (fun x : Int => [x + 2, x + 5]) []
+      (listFrontierInsertMany id 2 [] [(4 : Int), 1, 7])).2.length ≤ 2 ∧
+    (1 : Int) ≤ (3 : Int) ∧
+    (listFrontierInsert id 2 (3 : Int) [(1 : Int), 4]).length ≤ 2 := by
+  have hPart := (BobcatBounds.viterbi_list_partition
+    (S := 1) (fun s _ => s) (fun _ _ _ => 0) (fun _ => some 0) 0 0).2.2
+    Int Int id (fun n q => n ≤ q) id 2 (fun x => [x + 2, x + 5])
+  have hInit := hPart.2.1 [(4 : Int), 1, 7]
+  have hMono : ∀ cur : Int, ∀ ch ∈ ([cur + 2, cur + 5] : List Int), cur ≤ ch := by
+    intro cur ch hMem
+    simp only [List.mem_cons, List.mem_nil_iff, or_false] at hMem
+    rcases hMem with rfl | rfl <;> omega
+  have hStep1 := hPart.2.2 hMono [] (listFrontierInsertMany id 2 [] [(4 : Int), 1, 7]) hInit
+  let st1 := listFrontierPopStep id 2 (fun x : Int => [x + 2, x + 5]) []
+    (listFrontierInsertMany id 2 [] [(4 : Int), 1, 7])
+  have hInv1 : ListFrontierInv id 2 st1.1 st1.2 := hStep1.1
+  have hStep2 := hPart.2.2 hMono st1.1 st1.2 hInv1
+  have hPop1 : (1 : Int) ∈ st1.1 := by decide
+  have hFront3 : (3 : Int) ∈ st1.2 := by decide
+  have hDom := (hStep2.2 (fun _ _ _ hq => hq)).2 1 hPop1 3 3 hFront3 (Int.le_refl 3)
+  have hIns := (hPart.1 3 [1, 4] (by decide) (by decide)).1
+  exact ⟨hInv1.1, hDom, hIns⟩
+
 theorem witness_51 :
     tailBitingInitState 2 [false] = 0 ∧
-    (wavaBoundedPasses (fun s : Fin 1 => fun _ => s) (fun _ _ _ => 0) 5 3 (fun _ => 0)).2.1 = 15 := by
+    (wavaBoundedPasses (fun s : Fin 1 => fun _ => s)
+      (fun _ _ b => if b then 5 else 0) 2 4 (fun _ => 0)).1 = 1 ∧
+    (wavaBoundedPasses (fun s : Fin 1 => fun _ => s)
+      (fun _ _ b => if b then 5 else 0) 2 4 (fun _ => 0)).2.1 = 2 := by
   have h := BobcatBounds.wava_trace_closed
   have h1 := (h.1 2 [false] 0 (by decide) (by decide) rfl).1.symm
-  have h2 := h.2 (fun s : Fin 1 => fun _ => s) (fun _ _ _ => 0) 5 3 (fun _ => 0) (by decide)
-  refine ⟨h1, ?_⟩
-  rcases h2 with ⟨hp, _, hs, _⟩
-  exact hs.trans (by rw [hp])
+  have h2 := h.2 (fun s : Fin 1 => fun _ => s) (fun _ _ b => if b then 5 else 0) 2 4 (fun _ => 0)
+  have hEarly := h2.2.2.2.2.2 (by decide) (by decide)
+  exact ⟨h1, hEarly.1, hEarly.2⟩
 
 theorem witness_52 :
-    (3 : Int) ≤ trellisPathCost (fun s : Fin 1 => fun _ => s)
-      (fun _ _ b => if b then 7 else 3) 0 ⟨0, by decide⟩ [true] := by
-  have h := BobcatBounds.wava_fixed_point_sound
-    (S := 1) (fun s _ => s) (fun _ _ b => if b then 7 else 3) 1 (fun _ => 0) 3 ⟨0, by decide⟩ [false]
-    (by
-      intro ⟨s, hs⟩
-      match s with
-      | 0 => exact ⟨⟨0, by decide⟩, [false], rfl⟩
-      | _ + 1 => omega)
+    (3 : Int) < trellisPathCost (fun s : Fin 2 => fun _ => s)
+      (fun _ s b => if s.val == 0 then (if b then 7 else 3) else 5) 0 ⟨1, by decide⟩ [false] ∧
+    ∃ pTwin : List Bool,
+      pTwin.length = 1 ∧
+      trellisPathCost (fun s : Fin 2 => fun _ => s)
+        (fun _ s b => if s.val == 0 then (if b then 7 else 3) else 5) 0 ⟨1, by decide⟩ pTwin = 5 := by
+  let nextSt : Fin 2 → Bool → Fin 2 := fun s _ => s
+  let branchCost : Nat → Fin 2 → Bool → Int :=
+    fun _ s b => if s.val == 0 then (if b then 7 else 3) else 5
+  let pass1End : Fin 2 → Int := fun s => if s.val == 0 then 0 else 2
+  have hDecomp : ∀ (s : Fin 2) (c : Int) (orig : Fin 2) (p : List Bool) (tie : Bool),
+      wavaPass0UnconstrainedTie nextSt branchCost 1 s = some (c, orig, p, tie) →
+      c = 3 + pass1End s := by
+    intro ⟨s, hs⟩ c orig p tie hSome
+    match s with
+    | 0 =>
+        have hEval : wavaPass0UnconstrainedTie nextSt branchCost 1 ⟨0, hs⟩ =
+            some (3, ⟨0, by decide⟩, [false], false) := rfl
+        rw [hEval] at hSome
+        injection hSome with hT
+        rcases Prod.mk.inj hT with ⟨rfl, _⟩
+        rfl
+    | 1 =>
+        have hEval : wavaPass0UnconstrainedTie nextSt branchCost 1 ⟨1, hs⟩ =
+            some (5, ⟨1, by decide⟩, [false], true) := rfl
+        rw [hEval] at hSome
+        injection hSome with hT
+        rcases Prod.mk.inj hT with ⟨rfl, _⟩
+        rfl
+    | _ + 2 => omega
+  have hCert := ((BobcatBounds.wava_fixed_point_sound).2.2
+    nextSt branchCost 1 3 3 pass1End ⟨0, by decide⟩ [false] hDecomp).2.1
     rfl
-  exact h.2.2.2 ⟨0, by decide⟩ [true] rfl rfl
+    (by
+      intro ⟨s, hs⟩ hNe
+      match s with
+      | 0 => exact False.elim (hNe rfl)
+      | 1 => exact Or.inl (Or.inr (by change (3 : Int) < 3 + 2; decide))
+      | _ + 2 => omega)
+  have hStrict1 := hCert.2.2.2 ⟨1, by decide⟩ [false] rfl rfl (Or.inl (by decide))
+  have hTie1 := (BobcatBounds.wava_fixed_point_sound).2.1
+    nextSt branchCost 1 ⟨1, by decide⟩ ⟨1, by decide⟩ 5 ⟨1, by decide⟩ [false] true rfl
+  rcases hTie1.2.2.2.2.2.2.mp rfl with ⟨pTwin, hTwL, _, _, hTwC⟩
+  exact ⟨hStrict1, pTwin, hTwL, hTwC⟩
 
 theorem witness_54 :
     binMatMul (sysPermutedG (fun _ _ : Fin 1 => true) (binMatId 1) id)
@@ -391,33 +450,67 @@ theorem witness_54 :
     (fun _ _ : Fin 1 => true) (binMatId 1) (binMatId 1) id id
     hIdMul hIdMul (fun _ => rfl) (fun _ => rfl)).2.2.1
 
+private def kAuditH3 : BinMat 3 4 := fun r j =>
+  match r.val with
+  | 0 => j.val == 0 || j.val == 2
+  | 1 => j.val == 2 || j.val == 3
+  | _ => j.val == 1 || j.val == 3
+
 theorem witness_55 :
-    (-127 : Int) ≤ minSumTwoMinEdge 3 4 (fun j : Fin 2 => if j.val == 0 then -40 else 80) ⟨0, by decide⟩ ∧
+    (-127 : Int) ≤ minSumClampedLayerEdge 7 8
+      (fun j : Fin 2 => if j.val == 0 then -16384 else 80) ⟨1, by decide⟩ ∧
+    (-32768 : Int) ≤ (-16384 + sumFinInt (fun _ : Fin 54 => (-127 : Int)) - (-127)) + (-127) ∧
     Int.ofNat (0 + 5) ≤
-      llrDisagreeVec (fun j : Fin 2 => if j.val == 0 then (-5 : Int) else 9) (fun _ : Fin 2 => true) := by
-  have h1 := ((BobcatBounds.minsum_layer_bounded).2.1 (by decide) 3 4
-    (fun j : Fin 2 => if j.val == 0 then -40 else 80) ⟨0, by decide⟩
-    (by decide) (by decide)
-    (by intro ⟨j, hj⟩; match j with | 0 => decide +revert | 1 => decide +revert | _ + 2 => omega)).1
-  let H : BinMat 1 2 := fun _ _ => true
-  let llrs : Fin 2 → Int := fun j => if j.val == 0 then -5 else 9
-  let cHat : Fin 2 → Bool := fun _ => false
-  let c' : Fin 2 → Bool := fun _ => true
-  have hDual := BobcatBounds.dual_check_reweighting_lb H llrs cHat c'
+      llrDisagreeVec
+        (fun j : Fin 4 => if j.val == 0 then (-5 : Int) else if j.val == 1 then 9 else 0)
+        (fun _ : Fin 4 => true) := by
+  have hClamp := ((BobcatBounds.minsum_layer_bounded).2.1 (by decide) 7 8
+    (fun j : Fin 2 => if j.val == 0 then -16384 else 80) ⟨1, by decide⟩
+    (by decide) (by decide)).1.1
+  have hPinRange := ((BobcatBounds.minsum_layer_bounded).2.2.1
+    (deg := 54) (-16384) (fun _ => -127) ⟨0, by decide⟩ (-127)
+    (fun _ => ⟨by decide, by decide⟩) ⟨by decide, by decide⟩).2.2.2.1
+    (Or.inl rfl)
+  have hInt16Lo := (hPinRange.2.2 (by decide)).2.2.1
+  let llrs : Fin 4 → Int := fun j => if j.val == 0 then -5 else if j.val == 1 then 9 else 0
+  let cHat : Fin 4 → Bool := fun _ => false
+  let c' : Fin 4 → Bool := fun _ => true
+  have hDual := BobcatBounds.dual_check_reweighting_lb kAuditH3 llrs cHat c'
   have hInit : Int.ofNat (ldpcDualPotential 0 (ldpcDualInitErr llrs cHat) (ldpcDualInitClean llrs cHat)
       (fun j => xor (c' j) (cHat j))) ≤ llrDisagreeVec llrs c' := by
     rw [hDual.1]; exact Int.le_refl _
-  have hRow0 : binDot (fun j : Fin 2 => H ⟨0, by decide⟩ j) (fun j => xor (c' j) (cHat j)) = false :=
-    (hDual.2.1 (by funext ⟨r, hr⟩; match r with | 0 => rfl | _ + 1 => omega)
-               (by funext ⟨r, hr⟩; match r with | 0 => rfl | _ + 1 => omega)).1 ⟨0, by decide⟩
-  have hStep := ((BobcatBounds.minsum_layer_bounded).2.2.2 H llrs cHat c').2.2
-    (fun j => H ⟨0, by decide⟩ j) ⟨0, by decide⟩ 0 5
+  have hSynHat : binMatVecMul kAuditH3 cHat = (fun _ => false) := by
+    funext ⟨r, hr⟩
+    match r with | 0 => rfl | 1 => rfl | 2 => rfl | _ + 3 => omega
+  have hSynC' : binMatVecMul kAuditH3 c' = (fun _ => false) := by
+    funext ⟨r, hr⟩
+    match r with | 0 => rfl | 1 => rfl | 2 => rfl | _ + 3 => omega
+  have h3Row := (((BobcatBounds.minsum_layer_bounded).2.2.2 kAuditH3 llrs cHat c').2.2.1
+    hSynHat hSynC').2.2.2.2.2
+    ⟨0, by decide⟩ ⟨1, by decide⟩ ⟨2, by decide⟩ (fun _ => true)
+    (by intro _ h; cases h)
+  have hStep3 := h3Row.2 ⟨0, by decide⟩ 0 5
     (ldpcDualInitErr llrs cHat) (ldpcDualInitClean llrs cHat)
-    rfl hRow0
-    (by intro ⟨v, hv⟩ _ hne; match v with | 0 => exact False.elim (hne rfl) | 1 => rfl | _ + 2 => omega)
+    rfl
+    (by
+      intro ⟨v, hv⟩ hSv hne
+      match v with
+      | 0 => exact False.elim (hne rfl)
+      | 1 => rfl
+      | 2 => cases hSv
+      | 3 => cases hSv
+      | _ + 4 => omega)
     (by decide)
-    (by intro ⟨v, hv⟩ _ hne; match v with | 0 => exact False.elim (hne rfl) | 1 => change 5 ≤ 9; decide | _ + 2 => omega)
-  exact ⟨h1, (hStep.2.2 hInit).1⟩
+    (by
+      intro ⟨v, hv⟩ hSv hne
+      match v with
+      | 0 => exact False.elim (hne rfl)
+      | 1 => change 5 ≤ 9; decide
+      | 2 => cases hSv
+      | 3 => cases hSv
+      | _ + 4 => omega)
+    hInit
+  exact ⟨hClamp, hInt16Lo, hStep3.1⟩
 
 theorem witness_56 :
     qrnToneLlr 1 10 1 (-5) ≤ qrnToneLlr 1 10 1 5 ∧
@@ -463,29 +556,55 @@ theorem witness_61 :
     (harqZeroState 128 7 3 128 0 39) ⟨0, 0, 0, 7, 3, 128, 0, 39, [], 0⟩
   exact h.2.1 (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl (by decide))))))))
 
+private def kAuditBatchInit2 : BatchCallerState 2 :=
+  ⟨fun _ => [0x00#8, 0xFF#8], fun _ => kAuditVrFail, []⟩
+
+private def kAuditWords2Bad : Fin 2 → Rs1bStagedWord := fun j =>
+  if j.val == 0 then
+    ⟨OpStatus.ok, [0x55#8], kAuditVrOk, (VerifiedTicketSlot.issue [0x55#8] 9 1 kAuditVrOk).2⟩
+  else
+    ⟨OpStatus.ok, [0x77#8], kAuditVrFail, (VerifiedTicketSlot.issue [0x77#8] 9 2 kAuditVrFail).2⟩
+
+private def kAuditWords2Good : Fin 2 → Rs1bStagedWord := fun j =>
+  if j.val == 0 then
+    ⟨OpStatus.ok, [0x55#8], kAuditVrOk, (VerifiedTicketSlot.issue [0x55#8] 9 1 kAuditVrOk).2⟩
+  else
+    ⟨OpStatus.ok, [0x77#8], kAuditVrOk, (VerifiedTicketSlot.issue [0x77#8] 9 2 kAuditVrOk).2⟩
+
 theorem witness_62 :
     (softFinishStep ⟨[0xAA#8], kAuditVrFail, [], [[0xAA#8]]⟩ [0xBB#8] 1 1 kAuditVrFail).2.protectedPayload =
-      [0xAA#8] := by
+      [0xAA#8] ∧
+    (rs1bSoftBatchExec kAuditBatchInit2 [] 1 9 kAuditWords2Bad).2.2.outputs ⟨0, by decide⟩ =
+      [0x00#8, 0xFF#8] := by
   let mem : CallerMemoryState VerifyOutcome := ⟨[0xAA#8], kAuditVrFail, [], [[0xAA#8]]⟩
   have h := BobcatBounds.failure_no_store mem
     (fun s => ((softFinishStep mem [0xBB#8] 1 1 kAuditVrFail).1, s, none))
     mem [0xBB#8] 1 1 kAuditVrFail
-  exact (h.2 (by decide)).1
+  have hBatch := h.2.2 kAuditBatchInit2 [] 1 9 kAuditWords2Bad (by decide)
+  exact ⟨(h.2.1 (by decide)).1, hBatch.1 ⟨0, by decide⟩⟩
 
 theorem witness_63 :
-    (runAtomicBatch (B := 1) (HardValid := fun bs => bs = [0x55#8])
-      ⟨fun _ => [0x00#8, 0xFF#8], fun _ => kAuditVrFail, []⟩
-      []
-      (fun _ => some (StagedLaneProof.hardChecked [0x55#8] kAuditVrOk rfl))).2.outputs ⟨0, by decide⟩ =
-    [0x55#8, 0xFF#8] := by
-  let init : BatchCallerState 1 := ⟨fun _ => [0x00#8, 0xFF#8], fun _ => kAuditVrFail, []⟩
-  let lanes : Fin 1 → Option (StagedLaneProof (fun bs => bs = [0x55#8])) :=
-    fun _ => some (StagedLaneProof.hardChecked [0x55#8] kAuditVrOk rfl)
-  have h := BobcatBounds.batch_commit_atomic init [] lanes
-  rcases h.2 rfl ⟨0, by decide⟩ with ⟨lp, hSome, hOut, _⟩
-  injection hSome with hEq
-  rw [← hEq] at hOut
-  exact hOut
+    (rs1bSoftBatchExec kAuditBatchInit2 [] 1 9 kAuditWords2Good).2.2.outputs ⟨0, by decide⟩ =
+      [0x55#8, 0xFF#8] ∧
+    (rs1bSoftBatchExec kAuditBatchInit2 [] 1 9 kAuditWords2Good).2.2.outputs ⟨1, by decide⟩ =
+      [0x77#8, 0xFF#8] ∧
+    ((rs1bSoftBatchExec kAuditBatchInit2 [] 1 9 kAuditWords2Good).2.1 ⟨1, by decide⟩).consumed = true := by
+  have h := (BobcatBounds.batch_commit_atomic).2 kAuditBatchInit2 [] 1 9 kAuditWords2Good
+  have hAllOk : ∀ i : Fin 2,
+      (kAuditWords2Good i).status = OpStatus.ok ∧
+      (kAuditWords2Good i).ticketSlot.validateSoft
+        (kAuditBatchInit2.outputs i) (kAuditWords2Good i).stagedCw 1 9 (i.val + 1)
+        (kAuditWords2Good i).stagedRep = OpStatus.ok := by
+    intro ⟨i, hi⟩
+    match i with
+    | 0 => exact ⟨rfl, rfl⟩
+    | 1 => exact ⟨rfl, rfl⟩
+    | _ + 2 => omega
+  have hOk := (h.2 hAllOk).2.2
+  have h0 := (hOk ⟨0, by decide⟩).2.2.2.2.1
+  have h1 := (hOk ⟨1, by decide⟩).2.2.2.2.1
+  have hC1 := (hOk ⟨1, by decide⟩).1
+  exact ⟨h0, h1, hC1⟩
 
 theorem witness_64 :
     (varaAckStep ⟨[0x11#8], kAuditVrFail, [], []⟩ 7 3 1 1 [0x42#8] kAuditVrOk
@@ -591,7 +710,7 @@ structure AuditedWitness where
 
 def mandatoryWitnessLedgerIds : List Nat := [
   9, 17, 24, 30, 31, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42,
-  43, 44, 46, 48, 51, 52, 54, 55, 56, 60, 61, 62, 63, 64
+  43, 44, 46, 48, 50, 51, 52, 54, 55, 56, 60, 61, 62, 63, 64
 ]
 
 def auditedWitnesses : List AuditedWitness := [
@@ -614,6 +733,7 @@ def auditedWitnesses : List AuditedWitness := [
   ⟨44, `BobcatBounds.mrip_weight_maximal,          `BobcatBounds.AxiomAudit.witness_44⟩,
   ⟨46, `BobcatBounds.osd_ml_stop_sufficient,       `BobcatBounds.AxiomAudit.witness_46⟩,
   ⟨48, `BobcatBounds.restricted_erasure_exact,     `BobcatBounds.AxiomAudit.witness_48⟩,
+  ⟨50, `BobcatBounds.viterbi_list_partition,       `BobcatBounds.AxiomAudit.witness_50⟩,
   ⟨51, `BobcatBounds.wava_trace_closed,            `BobcatBounds.AxiomAudit.witness_51⟩,
   ⟨52, `BobcatBounds.wava_fixed_point_sound,       `BobcatBounds.AxiomAudit.witness_52⟩,
   ⟨54, `BobcatBounds.ldpc_systematic_kernel,       `BobcatBounds.AxiomAudit.witness_54⟩,

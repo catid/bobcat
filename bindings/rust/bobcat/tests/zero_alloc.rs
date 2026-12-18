@@ -44,6 +44,7 @@ fn reset_counters() {
 fn steady_state_hot_paths_perform_zero_heap_allocations() {
     let ctx = Context::new(Isa::Auto).unwrap();
     let rs_p = Rs1bParams::qr(26, 9);
+    let rs_soft_p = Rs1bParams::qr(26, 9).with_soft_mode(Rs1bSoftMode::GmdChase);
     let golay_p = GolayShortParams::new(ShortProfile::M17, ShortAlgorithm::Ml);
     let wava_p = ViterbiWavaParams::k9_wava_64();
     let osd_p = OsdParams::ebch128(2);
@@ -57,6 +58,7 @@ fn steady_state_hot_paths_perform_zero_heap_allocations() {
 
     let ws_bytes = [
         rs1b_workspace_bytes(&rs_p, 1).unwrap(),
+        rs1b_workspace_bytes(&rs_soft_p, 128).unwrap(),
         golay_short_workspace_bytes(&golay_p).unwrap(),
         viterbi_wava_workspace_bytes(&wava_p).unwrap(),
         osd_workspace_bytes(&osd_p).unwrap(),
@@ -82,6 +84,34 @@ fn steady_state_hot_paths_perform_zero_heap_allocations() {
         .unwrap();
     let mut rs_out = [0u8; 26];
     let mut rs_rep = [DecodeResult::default()];
+
+    let rs_batch_msg = [0x42u8; 128 * 9];
+    let mut rs_batch_cw = vec![0u8; 128 * 26];
+    ctx.rs1b_encode(&rs_soft_p, 128, &rs_batch_msg, &mut ws, &mut rs_batch_cw)
+        .unwrap();
+    let mut rs_batch_llrs = vec![0i16; 128 * 26 * 8];
+    for (i, slot) in rs_batch_llrs.iter_mut().enumerate() {
+        let b = (rs_batch_cw[i >> 3] >> (7 - (i & 7))) & 1;
+        *slot = if b == 0 { 4608 } else { -4608 };
+    }
+    let rs_pol1 = VerifyPolicy::new().unwrap().with_odds_bits(8).with_looks(1);
+    let rs_pol2 = VerifyPolicy::new().unwrap().with_odds_bits(8).with_looks(2);
+    let rs_pol64 = VerifyPolicy::new().unwrap().with_odds_bits(8).with_looks(64);
+    let rs_pol128 = VerifyPolicy::new().unwrap().with_odds_bits(8).with_looks(128);
+    let rs_rxs1: Vec<Rx<'_>> = (0..1)
+        .map(|w| Rx::new(&rs_pol1, LlrSlice::I16(&rs_batch_llrs[w * 208..(w + 1) * 208])))
+        .collect();
+    let rs_rxs2: Vec<Rx<'_>> = (0..2)
+        .map(|w| Rx::new(&rs_pol2, LlrSlice::I16(&rs_batch_llrs[w * 208..(w + 1) * 208])))
+        .collect();
+    let rs_rxs64: Vec<Rx<'_>> = (0..64)
+        .map(|w| Rx::new(&rs_pol64, LlrSlice::I16(&rs_batch_llrs[w * 208..(w + 1) * 208])))
+        .collect();
+    let rs_rxs128: Vec<Rx<'_>> = (0..128)
+        .map(|w| Rx::new(&rs_pol128, LlrSlice::I16(&rs_batch_llrs[w * 208..(w + 1) * 208])))
+        .collect();
+    let mut rs_batch_out = vec![0u8; 128 * 26];
+    let mut rs_batch_rep = vec![DecodeResult::default(); 128];
 
     let g_msg = [0x00u8, 0x10u8];
     let mut g_cw = [0u8; 3];
@@ -251,6 +281,42 @@ fn steady_state_hot_paths_perform_zero_heap_allocations() {
             .unwrap();
         ctx.rs1b_decode(&rs_p, 1, &rs_cw, None, &mut ws, &mut rs_out, &mut rs_rep)
             .unwrap();
+        ctx.rs1b_decode_soft(
+            &rs_soft_p,
+            &rs_rxs1,
+            None,
+            &mut ws,
+            &mut rs_batch_out[..26],
+            &mut rs_batch_rep[..1],
+        )
+        .unwrap();
+        ctx.rs1b_decode_soft(
+            &rs_soft_p,
+            &rs_rxs2,
+            None,
+            &mut ws,
+            &mut rs_batch_out[..2 * 26],
+            &mut rs_batch_rep[..2],
+        )
+        .unwrap();
+        ctx.rs1b_decode_soft(
+            &rs_soft_p,
+            &rs_rxs64,
+            None,
+            &mut ws,
+            &mut rs_batch_out[..64 * 26],
+            &mut rs_batch_rep[..64],
+        )
+        .unwrap();
+        ctx.rs1b_decode_soft(
+            &rs_soft_p,
+            &rs_rxs128,
+            None,
+            &mut ws,
+            &mut rs_batch_out[..128 * 26],
+            &mut rs_batch_rep[..128],
+        )
+        .unwrap();
 
         ctx.golay_short_encode(&golay_p, &g_msg, &mut ws, &mut g_cw)
             .unwrap();

@@ -12,6 +12,7 @@ option(BOBCAT_BUILD_BENCH "Build pinned benchmark adapters" OFF)
 option(BOBCAT_BUILD_COMPAT "Build opt-in libcorrect/libfec shim DSOs" OFF)
 option(BOBCAT_ENABLE_PGO "Enable Profile-Guided Optimization (OFF by default per AGENTS.md)" OFF)
 option(BOBCAT_TEST_HOOKS "Enable internal fault-injection test hooks (OFF in production)" OFF)
+option(BOBCAT_BUILD_FUZZERS "Build isolated Clang libFuzzer targets (OFF in production)" OFF)
 
 set(CMAKE_C_STANDARD 99)
 set(CMAKE_C_STANDARD_REQUIRED ON)
@@ -234,4 +235,8 @@ endif()
 
 if(BOBCAT_BUILD_BENCH AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/bench/CMakeLists.txt")
     add_subdirectory(bench)
+endif()
+
+if(BOBCAT_BUILD_FUZZERS)
+    include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/BobcatFuzz.cmake")
 endif()

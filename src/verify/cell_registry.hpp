@@ -14,161 +14,272 @@
 
 namespace bobcat::verify {
 
+namespace detail {
+
+[[maybe_unused]] static constexpr uint64_t mix64_step(uint64_t h, uint64_t x) noexcept {
+    h ^= x + 0x9E3779B97F4A7C15ULL;
+    h = (h ^ (h >> 30u)) * 0xBF58476D1CE4E5B9ULL;
+    h = (h ^ (h >> 27u)) * 0x94D049BB133111EBULL;
+    return h ^ (h >> 31u);
+}
+
+[[maybe_unused]] static constexpr uint32_t finish_family_tag(uint32_t family_nibble, uint64_t h) noexcept {
+    uint32_t body = static_cast<uint32_t>((h ^ (h >> 28u)) & 0x0FFFFFFFULL);
+    if (body == 0u) {
+        body = 1u;
+    }
+    return ((family_nibble & 0xFu) << 28u) | body;
+}
+
+} // namespace detail
+
 static constexpr uint32_t kVerifyStandaloneCellTag = 0x00000000u;
 
-constexpr uint32_t make_verify_cell_tag() noexcept {
+[[maybe_unused]] static constexpr uint32_t make_verify_cell_tag() noexcept {
     return kVerifyStandaloneCellTag;
 }
 
-constexpr uint32_t make_rs1b_cell_tag(
+[[maybe_unused]] static constexpr uint32_t make_rs1b_cell_tag(
     uint32_t n,
     uint32_t k,
     uint32_t poly,
+    uint32_t fcr,
+    uint32_t prim,
     uint32_t basis,
     uint32_t soft_mode) noexcept {
-    return (uint32_t{1} << 28u) |
-           ((n & 0xFFu) << 20u) |
-           ((k & 0xFFu) << 12u) |
-           ((poly & 0xFFu) << 4u) |
-           ((basis & 0x3u) << 2u) |
-           (soft_mode & 0x3u);
+    uint64_t h = 1ULL;
+    h = detail::mix64_step(h, n);
+    h = detail::mix64_step(h, k);
+    h = detail::mix64_step(h, poly);
+    h = detail::mix64_step(h, fcr);
+    h = detail::mix64_step(h, prim);
+    h = detail::mix64_step(h, basis);
+    h = detail::mix64_step(h, soft_mode);
+    return detail::finish_family_tag(1u, h);
 }
 
-constexpr uint32_t make_qr_header_cell_tag(
+[[maybe_unused]] static constexpr uint32_t make_rs1b_cell_tag(const bobcat_rs1b_params_t &p) noexcept {
+    return make_rs1b_cell_tag(p.n, p.k, p.polynomial, p.fcr, p.prim, p.basis, p.soft_mode);
+}
+
+[[maybe_unused]] static constexpr uint32_t make_qr_header_cell_tag(
     uint32_t profile,
     uint32_t copies) noexcept {
-    return (uint32_t{2} << 28u) |
-           ((profile & 0xFu) << 4u) |
-           (copies & 0xFu);
+    uint64_t h = 2ULL;
+    h = detail::mix64_step(h, profile);
+    h = detail::mix64_step(h, copies);
+    return detail::finish_family_tag(2u, h);
 }
 
-constexpr uint32_t make_golay_short_cell_tag(
+[[maybe_unused]] static constexpr uint32_t make_golay_short_cell_tag(
     uint32_t profile,
-    uint32_t algorithm) noexcept {
-    return (uint32_t{3} << 28u) |
-           ((profile & 0xFu) << 4u) |
-           (algorithm & 0xFu);
+    uint32_t algorithm,
+    uint32_t tc63_ignore_filler = 0u) noexcept {
+    uint64_t h = 3ULL;
+    h = detail::mix64_step(h, profile);
+    h = detail::mix64_step(h, algorithm);
+    h = detail::mix64_step(h, (tc63_ignore_filler != 0u) ? 1ULL : 0ULL);
+    return detail::finish_family_tag(3u, h);
 }
 
-constexpr uint32_t make_viterbi_wava_cell_tag(
+[[maybe_unused]] static constexpr uint32_t make_golay_short_cell_tag(const bobcat_golay_short_params_t &p) noexcept {
+    const uint32_t ign =
+        (p.profile == BOBCAT_SHORT_TC63 && (p.uap & BOBCAT_TC63_IGNORE_FILLER) != 0u) ? 1u : 0u;
+    return make_golay_short_cell_tag(p.profile, p.algorithm, ign);
+}
+
+[[maybe_unused]] static constexpr uint32_t make_viterbi_wava_cell_tag(
     uint32_t constraint,
     uint32_t data_bits,
+    uint32_t g0,
+    uint32_t g1,
+    uint32_t invert,
     uint32_t termination,
     uint32_t profile,
     uint32_t list,
-    uint32_t punctured) noexcept {
-    return (uint32_t{4} << 28u) |
-           ((constraint & 0xFu) << 24u) |
-           ((data_bits & 0x1FFFu) << 11u) |
-           ((termination & 0x3u) << 9u) |
-           ((profile & 0x3u) << 7u) |
-           ((punctured != 0u ? 1u : 0u) << 6u) |
-           (((list > 0u ? (list - 1u) : 0u) & 0x3Fu));
+    uint32_t period,
+    uint64_t puncture,
+    uint32_t start_state = 0u) noexcept {
+    uint64_t h = 4ULL;
+    h = detail::mix64_step(h, constraint);
+    h = detail::mix64_step(h, data_bits);
+    h = detail::mix64_step(h, g0);
+    h = detail::mix64_step(h, g1);
+    h = detail::mix64_step(h, invert);
+    h = detail::mix64_step(h, termination);
+    h = detail::mix64_step(h, profile);
+    h = detail::mix64_step(h, list);
+    h = detail::mix64_step(h, period);
+    h = detail::mix64_step(h, puncture);
+    h = detail::mix64_step(h, start_state);
+    return detail::finish_family_tag(4u, h);
 }
 
-constexpr uint32_t make_viterbi_ccsds_cell_tag(
+[[maybe_unused]] static constexpr uint32_t make_viterbi_wava_cell_tag(const bobcat_viterbi_wava_params_t &p) noexcept {
+    return make_viterbi_wava_cell_tag(
+        p.constraint, p.data_bits, p.g0, p.g1, p.invert,
+        p.termination, p.profile, p.list, p.period, p.puncture, p.start_state);
+}
+
+[[maybe_unused]] static constexpr uint32_t make_viterbi_ccsds_cell_tag(
     uint32_t constraint,
     uint32_t data_bits,
+    uint32_t g0,
+    uint32_t g1,
+    uint32_t invert,
+    uint32_t termination,
     uint32_t interleave,
     uint32_t list,
-    uint32_t punctured) noexcept {
-    return (uint32_t{5} << 28u) |
-           ((constraint & 0xFu) << 24u) |
-           ((data_bits & 0x3FFFu) << 10u) |
-           ((interleave & 0x7u) << 7u) |
-           ((punctured != 0u ? 1u : 0u) << 6u) |
-           (((list > 0u ? (list - 1u) : 0u) & 0x3Fu));
+    uint32_t period,
+    uint64_t puncture,
+    uint32_t start_state = 0u) noexcept {
+    uint64_t h = 5ULL;
+    h = detail::mix64_step(h, constraint);
+    h = detail::mix64_step(h, data_bits);
+    h = detail::mix64_step(h, g0);
+    h = detail::mix64_step(h, g1);
+    h = detail::mix64_step(h, invert);
+    h = detail::mix64_step(h, termination);
+    h = detail::mix64_step(h, interleave);
+    h = detail::mix64_step(h, list);
+    h = detail::mix64_step(h, period);
+    h = detail::mix64_step(h, puncture);
+    h = detail::mix64_step(h, start_state);
+    return detail::finish_family_tag(5u, h);
 }
 
-constexpr uint32_t make_mlse_cell_tag(
+[[maybe_unused]] static constexpr uint32_t make_viterbi_ccsds_cell_tag(const bobcat_viterbi_wava_params_t &p) noexcept {
+    return make_viterbi_ccsds_cell_tag(
+        p.constraint, p.data_bits, p.g0, p.g1, p.invert,
+        p.termination, p.interleave, p.list, p.period, p.puncture, p.start_state);
+}
+
+[[maybe_unused]] static constexpr uint32_t make_mlse_cell_tag(
     uint32_t line_code,
     uint32_t data_bits,
     uint32_t m,
     uint32_t list) noexcept {
-    return (uint32_t{6} << 28u) |
-           ((line_code & 0x7u) << 25u) |
-           ((data_bits & 0x1FFFu) << 12u) |
-           ((m & 0xFu) << 8u) |
-           (list & 0xFFu);
+    uint64_t h = 6ULL;
+    h = detail::mix64_step(h, line_code);
+    h = detail::mix64_step(h, data_bits);
+    h = detail::mix64_step(h, m);
+    h = detail::mix64_step(h, list);
+    return detail::finish_family_tag(6u, h);
 }
 
-constexpr uint32_t make_osd_cell_tag(
+[[maybe_unused]] static constexpr uint64_t hash_osd_generator(const uint8_t *bytes, size_t len) noexcept {
+    if (bytes == nullptr || len == 0u) {
+        return 0ULL;
+    }
+    uint64_t h = 0xCBF29CE484222325ULL;
+    for (size_t i = 0u; i < len; ++i) {
+        h ^= static_cast<uint64_t>(bytes[i]);
+        h *= 0x100000001B3ULL;
+    }
+    h = detail::mix64_step(h, static_cast<uint64_t>(len));
+    return (h == 0ULL) ? 1ULL : h;
+}
+
+[[maybe_unused]] static constexpr uint32_t make_osd_cell_tag(
     uint32_t profile,
     uint32_t n,
     uint32_t k,
-    uint32_t order) noexcept {
-    return (uint32_t{7} << 28u) |
-           ((profile & 0x7u) << 25u) |
-           ((n & 0x3FFu) << 15u) |
-           ((k & 0x3FFu) << 5u) |
-           (order & 0x1Fu);
+    uint32_t order,
+    uint64_t custom_gen_hash = 0ULL) noexcept {
+    uint64_t h = 7ULL;
+    h = detail::mix64_step(h, profile);
+    h = detail::mix64_step(h, n);
+    h = detail::mix64_step(h, k);
+    h = detail::mix64_step(h, order);
+    h = detail::mix64_step(h, (profile == BOBCAT_OSD_CUSTOM) ? custom_gen_hash : 0ULL);
+    return detail::finish_family_tag(7u, h);
 }
 
-constexpr uint32_t make_ldpc_hf_cell_tag(
+[[maybe_unused]] static inline uint32_t make_osd_cell_tag(const bobcat_osd_params_t &p) noexcept {
+    const uint64_t gh = (p.profile == BOBCAT_OSD_CUSTOM)
+        ? hash_osd_generator(static_cast<const uint8_t *>(p.generator.data), p.generator.bytes)
+        : 0ULL;
+    return make_osd_cell_tag(p.profile, p.n, p.k, p.order, gh);
+}
+
+[[maybe_unused]] static constexpr uint32_t make_ldpc_hf_cell_tag(
     uint32_t graph,
+    uint32_t iterations,
     uint32_t order,
     uint32_t fold_crc) noexcept {
-    return (uint32_t{8} << 28u) |
-           ((graph & 0xFFu) << 8u) |
-           ((order & 0xFu) << 1u) |
-           (fold_crc != 0u ? 1u : 0u);
+    uint64_t h = 8ULL;
+    h = detail::mix64_step(h, graph);
+    h = detail::mix64_step(h, iterations);
+    h = detail::mix64_step(h, order);
+    h = detail::mix64_step(h, (fold_crc != 0u) ? 1ULL : 0ULL);
+    return detail::finish_family_tag(8u, h);
 }
 
-constexpr uint32_t make_vara_hf_bulk_cell_tag(
+[[maybe_unused]] static constexpr uint32_t make_ldpc_hf_cell_tag(const bobcat_ldpc_hf_params_t &p) noexcept {
+    return make_ldpc_hf_cell_tag(p.graph, p.iterations, p.order, p.fold_crc);
+}
+
+[[maybe_unused]] static constexpr uint32_t make_vara_hf_bulk_cell_tag(
     uint32_t k,
     uint32_t rate) noexcept {
-    return (uint32_t{9} << 28u) |
-           ((k & 0x1FFFu) << 4u) |
-           (rate & 0xFu);
+    uint64_t h = 9ULL;
+    h = detail::mix64_step(h, 0ULL);
+    h = detail::mix64_step(h, k);
+    h = detail::mix64_step(h, rate);
+    return detail::finish_family_tag(9u, h);
 }
 
-constexpr uint32_t make_vara_hf_ctrl_cell_tag(
+[[maybe_unused]] static constexpr uint32_t make_vara_hf_ctrl_cell_tag(
     uint32_t control) noexcept {
-    return (uint32_t{9} << 28u) |
-           (uint32_t{1} << 27u) |
-           (control & 0xFu);
+    uint64_t h = 9ULL;
+    h = detail::mix64_step(h, 1ULL);
+    h = detail::mix64_step(h, control);
+    return detail::finish_family_tag(9u, h);
 }
 
-constexpr uint32_t make_adsb_cell_tag(
+[[maybe_unused]] static constexpr uint32_t make_adsb_cell_tag(
     uint32_t track_confirmed,
     bool has_known_addr,
     bool has_burst) noexcept {
-    return (uint32_t{10} << 28u) |
-           (uint32_t{1} << 25u) |
-           ((track_confirmed != 0u ? 1u : 0u) << 2u) |
-           ((has_known_addr ? 1u : 0u) << 1u) |
-           (has_burst ? 1u : 0u);
+    uint64_t h = 10ULL;
+    h = detail::mix64_step(h, 1ULL);
+    h = detail::mix64_step(h, (track_confirmed != 0u) ? 1ULL : 0ULL);
+    h = detail::mix64_step(h, has_known_addr ? 1ULL : 0ULL);
+    h = detail::mix64_step(h, has_burst ? 1ULL : 0ULL);
+    return detail::finish_family_tag(10u, h);
 }
 
-constexpr uint32_t make_ble_cell_tag(
+[[maybe_unused]] static constexpr uint32_t make_ble_cell_tag(
     uint32_t spreading,
     uint32_t pdu_bits,
     uint32_t list) noexcept {
-    return (uint32_t{10} << 28u) |
-           (uint32_t{2} << 25u) |
-           ((spreading & 0xFu) << 21u) |
-           ((pdu_bits & 0x1FFFu) << 8u) |
-           (list & 0xFFu);
+    uint64_t h = 10ULL;
+    h = detail::mix64_step(h, 2ULL);
+    h = detail::mix64_step(h, spreading);
+    h = detail::mix64_step(h, pdu_bits);
+    h = detail::mix64_step(h, list);
+    return detail::finish_family_tag(10u, h);
 }
 
-constexpr uint32_t make_rfid_cell_tag(
+[[maybe_unused]] static constexpr uint32_t make_rfid_cell_tag(
     uint32_t profile,
     uint32_t line_code,
     uint32_t data_bits,
     uint32_t m,
     uint32_t list) noexcept {
-    return (uint32_t{10} << 28u) |
-           (uint32_t{3} << 25u) |
-           ((profile & 0x3u) << 23u) |
-           ((line_code & 0x3u) << 21u) |
-           ((data_bits & 0x7FFu) << 10u) |
-           ((m & 0xFu) << 6u) |
-           (((list > 0u ? (list - 1u) : 0u) & 0x3Fu));
+    uint64_t h = 10ULL;
+    h = detail::mix64_step(h, 3ULL);
+    h = detail::mix64_step(h, profile);
+    h = detail::mix64_step(h, line_code);
+    h = detail::mix64_step(h, data_bits);
+    h = detail::mix64_step(h, m);
+    h = detail::mix64_step(h, list);
+    return detail::finish_family_tag(10u, h);
 }
 
 #include "../generated/cell_bounds.inc"
 
-constexpr uint32_t find_calibrated_cell_id(
+[[maybe_unused]] static constexpr uint32_t find_calibrated_cell_id(
     uint32_t decoder_tag,
     uint32_t model,
     uint32_t fa_bits,
@@ -187,7 +298,7 @@ constexpr uint32_t find_calibrated_cell_id(
     return 0u;
 }
 
-inline uint32_t find_calibrated_cell_id(
+[[maybe_unused]] static inline uint32_t find_calibrated_cell_id(
     uint32_t decoder_tag,
     const bobcat_verify_policy_t &pol) noexcept {
     return find_calibrated_cell_id(

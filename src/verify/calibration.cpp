@@ -148,7 +148,9 @@ bool lookup_calibrated_cell(
                 rec.model != policy.model ||
                 rec.fa_bits != policy.fa_bits ||
                 rec.odds_bits != policy.odds_bits ||
-                rec.looks != policy.looks) {
+                rec.looks != policy.looks ||
+                policy.llr_scale_q16 < rec.min_llr_scale_q16 ||
+                policy.llr_scale_q16 > rec.max_llr_scale_q16) {
                 return false;
             }
             out_cell->calibration_id = rec.calibration_id;
@@ -161,6 +163,11 @@ bool lookup_calibrated_cell(
             out_cell->min_np_excess_q16 = rec.min_np_excess_q16;
             out_cell->l_lo_q48 = rec.l_lo_q48;
             out_cell->u_hi_q48 = rec.u_hi_q48;
+            out_cell->es_n0_cdb = rec.es_n0_cdb;
+            out_cell->cal_ref_bits = rec.cal_ref_bits;
+            out_cell->min_ref_bits = rec.min_ref_bits;
+            out_cell->min_llr_scale_q16 = rec.min_llr_scale_q16;
+            out_cell->max_llr_scale_q16 = rec.max_llr_scale_q16;
             return true;
         }
     }

@@ -122,7 +122,7 @@ int main() {
             bobcat_verify_policy_t pol_refs[9]{};
             for (uint32_t ci = 0u; ci < 9u; ++ci) {
                 const uint32_t ltag = bobcat::verify::make_ldpc_hf_cell_tag(
-                    cfgs[ci].graph_id, cfgs[ci].order, cfgs[ci].fold_crc);
+                    cfgs[ci].graph_id, cfgs[ci].iterations, cfgs[ci].order, cfgs[ci].fold_crc);
                 pol_cells[ci] = pol_analytic;
                 pol_cells[ci].tail_mode = BOBCAT_TAIL_CELL;
                 pol_cells[ci].calibration_id = bobcat::verify::find_calibrated_cell_id(ltag, pol_cells[ci]);

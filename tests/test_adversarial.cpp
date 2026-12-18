@@ -119,7 +119,7 @@ int main() {
 
         /* Cross-decoder calibration_id (valid RS1B or Golay ID passed to bobcat_verify) must fail closed! */
         const uint32_t rs_cid = bobcat::verify::find_calibrated_cell_id(
-            bobcat::verify::make_rs1b_cell_tag(44u, 28u, 0x11Du, BOBCAT_BASIS_POLY, BOBCAT_RS_GMD_CHASE),
+            bobcat::verify::make_rs1b_cell_tag(44u, 28u, 0x11Du, 0u, 1u, BOBCAT_BASIS_POLY, BOBCAT_RS_GMD_CHASE),
             cell_pol);
         CHECK(rs_cid != 0u && rs_cid != cell_pol.calibration_id);
         bobcat_verify_policy_t cross_pol = cell_pol;

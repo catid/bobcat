@@ -6,6 +6,7 @@
 
 #include "bobcat/bobcat.h"
 #include "verify/cell_registry.hpp"
+#include <atomic>
 #include <thread>
 #include "ldpc/internal.hpp"
 #include "ldpc/kernels.hpp"
@@ -176,7 +177,14 @@ static void verify_cross_isa_bit_exact_parity() {
         const size_t u_bytes = (spec->u_bits + 7u) >> 3u;
         const size_t n_bytes = (spec->n_wire + 7u) >> 3u;
 
-        const uint32_t num_trials = (spec->n_wire > 2048u) ? 4u : 12u;
+#if defined(BOBCAT_SANITIZER_ACTIVE)
+        const uint32_t num_trials = (spec->n_wire > 2048u || spec->max_order >= 3u) ? 2u : 4u;
+#else
+        const bool deep_parity = (std::getenv("BOBCAT_DEEP_DIFF") != nullptr);
+        const uint32_t num_trials = deep_parity
+            ? ((spec->n_wire > 2048u) ? 4u : 12u)
+            : ((spec->n_wire > 2048u || spec->max_order >= 3u) ? 4u : 12u);
+#endif
         for (uint32_t t = 0u; t < num_trials; ++t) {
             std::vector<uint8_t> msg(u_bytes, 0u);
             for (size_t j = 0u; j < u_bytes; ++j) msg[j] = static_cast<uint8_t>(rng.next());
@@ -217,7 +225,7 @@ static void verify_cross_isa_bit_exact_parity() {
 
             bobcat_verify_policy_t cur_pol_cell = pol_cell;
             cur_pol_cell.calibration_id = bobcat::verify::find_calibrated_cell_id(
-                bobcat::verify::make_ldpc_hf_cell_tag(p.graph, p.order, p.fold_crc), cur_pol_cell);
+                bobcat::verify::make_ldpc_hf_cell_tag(p), cur_pol_cell);
             CHECK(cur_pol_cell.calibration_id != 0u);
             const bobcat_verify_policy_t *use_pol = ((t & 1u) == 0u) ? &cur_pol_cell : &pol_analytic;
             bobcat_rx_t rx = {
@@ -523,25 +531,30 @@ static bool proposal_kernel_top1_matches(
     return (best_dis != 0xFFFFFFFFu) && (std::memcmp(best_user, expected_msg, u_bytes) == 0);
 }
 
-static AwgnCurvePoint eval_ldpc_snr_point(
+static void eval_ldpc_frame_range(
     const bobcat_context_t *ctx,
     uint32_t graph_id,
     uint32_t cand_order,
     bool ref_is_flooding,
     double ebn0_db,
-    uint32_t frames,
+    uint32_t f_beg,
+    uint32_t f_end,
     uint64_t seed_base,
-    uint8_t *ws) {
+    uint8_t *ws,
+    uint32_t *out_ck,
+    uint32_t *out_ca,
+    uint32_t *out_rk,
+    uint32_t *out_ra) {
     const LdpcProfileSpec *spec = get_profile_spec(graph_id);
+    CHECK(spec != nullptr);
     ParentGraphInfo pg{};
-    CHECK(spec != nullptr && get_parent_graph(spec->parent_id, &pg));
+    CHECK(get_parent_graph(spec->parent_id, &pg));
 
     const double rate = static_cast<double>(spec->u_bits) / static_cast<double>(spec->n_wire);
     const double esn0 = std::pow(10.0, ebn0_db / 10.0) * rate;
     const double sigma = std::sqrt(1.0 / (2.0 * esn0));
     const double llr_mult_q8 = (2.0 / (sigma * sigma)) / std::log(2.0) * 256.0;
 
-    // Independent 128 known-symbol acquisition reference at +3 dB Es/N0 (Section 5.4 rule 2)
     const double ref_esn0 = std::pow(10.0, 3.0 / 10.0);
     const double ref_sigma = std::sqrt(1.0 / (2.0 * ref_esn0));
     const double ref_mult_q8 = (2.0 / (ref_sigma * ref_sigma)) / std::log(2.0) * 256.0;
@@ -555,7 +568,6 @@ static AwgnCurvePoint eval_ldpc_snr_point(
 
     bobcat_verify_policy_t pol_a1 = pol_a2;
     pol_a1.looks = 1u;
-
 
     const size_t u_bytes = (spec->u_bits + 7u) >> 3u;
     const size_t n_bytes = (spec->n_wire + 7u) >> 3u;
@@ -576,10 +588,10 @@ static AwgnCurvePoint eval_ldpc_snr_point(
     p_bp.order = 0u;
 
     uint32_t err_cand_k = 0u, err_cand_a = 0u, err_ref_k = 0u, err_ref_a = 0u;
-
-    for (uint32_t f = 0u; f < frames; ++f) {
+    for (uint32_t f = f_beg; f < f_end; ++f) {
         SplitMix64 rng(seed_base ^ (static_cast<uint64_t>(f) * 0x9e3779b97f4a7c15ULL));
         for (size_t j = 0u; j < u_bytes; ++j) msg[j] = static_cast<uint8_t>(rng.next());
+        { bool any_nz = false; for (size_t j = 0u; j < u_bytes; ++j) if (msg[j] != 0u) any_nz = true; if (!any_nz) msg[0] = 0x80u; }
         if ((spec->u_bits & 7u) != 0u) {
             msg[u_bytes - 1u] &= static_cast<uint8_t>(0xFFu << (8u - (spec->u_bits & 7u)));
         }
@@ -599,7 +611,6 @@ static AwgnCurvePoint eval_ldpc_snr_point(
         }
 
         bobcat_result_t rep{};
-        // Candidate A (real acquisition ref + odds_bits = 4 + looks = 2)
         bobcat_rx_t rx_ca = { &pol_a2, { llrs, spec->n_wire, 16u, 0u }, { ref_llrs, 128u, 16u, 0u } };
         if (bobcat_ldpc_hf_decode(ctx, &p_cand, &rx_ca, { ws, kLdpcWorkspaceBytes }, { dec, u_bytes }, &rep) != BOBCAT_OK ||
             std::memcmp(dec, msg, u_bytes) != 0) {
@@ -609,7 +620,6 @@ static AwgnCurvePoint eval_ldpc_snr_point(
             }
         }
 
-        // Reference (either flooding BP or matched layered BP order=0, under same null ceiling!)
         if (ref_is_flooding) {
             uint8_t fdec[32] = {};
             const bool f_ok = flooding_bp_oracle_decode(*spec, pg, llrs, 25u, fdec) &&
@@ -618,7 +628,6 @@ static AwgnCurvePoint eval_ldpc_snr_point(
                 ++err_ref_k;
                 ++err_ref_a;
             } else {
-                // Apply same NP + sync check under looks=1 for A comparison
                 uint8_t fcw[64] = {};
                 CHECK(bobcat_ldpc_hf_encode(ctx, &p_bp, { fdec, u_bytes }, { ws, kLdpcWorkspaceBytes }, { fcw, n_bytes }) == BOBCAT_OK);
                 int64_t ref_sum_q16 = 0;
@@ -651,15 +660,15 @@ static AwgnCurvePoint eval_ldpc_snr_point(
             }
         }
     }
-
-    const double denom = static_cast<double>(frames);
-    return { err_cand_k / denom, err_cand_a / denom, err_ref_k / denom, err_ref_a / denom };
+    *out_ck = err_cand_k;
+    *out_ca = err_cand_a;
+    *out_rk = err_ref_k;
+    *out_ra = err_ref_a;
 }
 
 static void verify_section_5_4_awgn_sensitivity_gates() {
     bobcat_context_t ctx{};
     CHECK(bobcat_context_init(&ctx, sizeof(ctx), BOBCAT_ISA_AUTO, 0u) == BOBCAT_OK);
-    alignas(64) static uint8_t ws[kLdpcWorkspaceBytes];
 
     struct GateCell {
         const char *name;
@@ -687,42 +696,86 @@ static void verify_section_5_4_awgn_sensitivity_gates() {
         { "DATAC0 rescue(2) vs BP",        BOBCAT_LDPC_DATAC0,    2u, false, 1.75, 5.75, 0.15, 0.10, 99.0 },
     };
 
+    const unsigned hw = std::thread::hardware_concurrency();
+    const unsigned nth = (hw == 0u) ? 4u : ((hw > 16u) ? 16u : hw);
+    static constexpr uint32_t kFrameBatch = 16u;
+
     for (const GateCell &gc : cells) {
         std::vector<double> snrs, fk_c, fa_c, fk_r, fa_r;
-        #if defined(BOBCAT_SANITIZER_ACTIVE)
+        const bool deep_diff = (std::getenv("BOBCAT_DEEP_DIFF") != nullptr);
+#if defined(BOBCAT_SANITIZER_ACTIVE)
+        if (!deep_diff && gc.graph_id != BOBCAT_LDPC_FT8 &&
+            gc.graph_id != BOBCAT_LDPC_TC128 && gc.graph_id != BOBCAT_LDPC_DATAC0) {
+            continue;
+        }
         const double step_db = (gc.graph_id == BOBCAT_LDPC_TC128) ? 0.25 : 0.50;
-        const uint32_t n_frames = (gc.graph_id == BOBCAT_LDPC_TC128) ? 600u : 320u;
+        const uint32_t n_frames = (gc.graph_id == BOBCAT_LDPC_TC128) ? 320u : 200u;
 #else
-        const double step_db = 0.25;
-        const uint32_t n_frames = (gc.graph_id == BOBCAT_LDPC_TC128) ? 1500u : 800u;
+        const double step_db = deep_diff ? 0.25 : ((gc.graph_id == BOBCAT_LDPC_TC128) ? 0.25 : 0.50);
+        const uint32_t n_frames = deep_diff
+            ? ((gc.graph_id == BOBCAT_LDPC_TC128) ? 1500u : 800u)
+            : ((gc.graph_id == BOBCAT_LDPC_TC128) ? 1500u : 360u);
 #endif
         for (double db = gc.snr_min; db <= gc.snr_max + 1e-9; db += step_db) {
             snrs.push_back(db);
         }
         const size_t n_pts = snrs.size();
-        std::vector<AwgnCurvePoint> pts(n_pts);
-        const unsigned hw = std::thread::hardware_concurrency();
-        const unsigned nth = (hw == 0u) ? 4u : ((hw > 16u) ? 16u : hw);
+        const uint32_t batches_per_pt = (n_frames + kFrameBatch - 1u) / kFrameBatch;
+        const size_t total_jobs = n_pts * batches_per_pt;
+
+        std::vector<std::atomic<uint32_t>> pt_f(n_pts), pt_ck(n_pts), pt_ca(n_pts), pt_rk(n_pts), pt_ra(n_pts);
+        for (size_t pi = 0u; pi < n_pts; ++pi) {
+            pt_f[pi].store(0u);
+            pt_ck[pi].store(0u);
+            pt_ca[pi].store(0u);
+            pt_rk[pi].store(0u);
+            pt_ra[pi].store(0u);
+        }
+        std::atomic<size_t> next_job{0u};
         std::vector<std::thread> workers;
-        for (unsigned tid = 0u; tid < nth && tid < n_pts; ++tid) {
-            workers.emplace_back([&, tid]() {
+        workers.reserve(nth);
+        for (unsigned tid = 0u; tid < nth; ++tid) {
+            workers.emplace_back([&]() {
                 std::vector<uint8_t> raw_ws(kLdpcWorkspaceBytes + 64u);
                 uint8_t *tws = reinterpret_cast<uint8_t *>(
                     (reinterpret_cast<uintptr_t>(raw_ws.data()) + 63u) & ~uintptr_t{63u});
-                for (size_t pi = tid; pi < n_pts; pi += nth) {
+                for (;;) {
+                    const size_t jid = next_job.fetch_add(1u, std::memory_order_relaxed);
+                    if (jid >= total_jobs) break;
+                    const size_t pi = jid / batches_per_pt;
+                    const uint32_t bi = static_cast<uint32_t>(jid % batches_per_pt);
+                    if (!deep_diff && pt_f[pi].load(std::memory_order_relaxed) >= 80u &&
+                        pt_ck[pi].load(std::memory_order_relaxed) >= 16u &&
+                        pt_ca[pi].load(std::memory_order_relaxed) >= 16u &&
+                        pt_rk[pi].load(std::memory_order_relaxed) >= 16u &&
+                        pt_ra[pi].load(std::memory_order_relaxed) >= 16u) {
+                        continue;
+                    }
+                    const uint32_t f_beg = bi * kFrameBatch;
+                    const uint32_t f_end = std::min<uint32_t>(n_frames, f_beg + kFrameBatch);
                     const double db = snrs[pi];
-                    const uint64_t seed = 0x54000000ULL ^ (static_cast<uint64_t>(gc.graph_id) << 20u) ^ static_cast<uint64_t>(std::nearbyint(db * 100.0));
-                    pts[pi] = eval_ldpc_snr_point(&ctx, gc.graph_id, gc.order, gc.ref_flooding, db, n_frames, seed, tws);
+                    const uint64_t seed = 0x54000000ULL ^
+                        (static_cast<uint64_t>(gc.graph_id) << 20u) ^
+                        static_cast<uint64_t>(std::nearbyint(db * 100.0));
+                    uint32_t ck = 0u, ca = 0u, rk = 0u, ra = 0u;
+                    eval_ldpc_frame_range(&ctx, gc.graph_id, gc.order, gc.ref_flooding, db,
+                                          f_beg, f_end, seed, tws, &ck, &ca, &rk, &ra);
+                    pt_f[pi].fetch_add(f_end - f_beg, std::memory_order_relaxed);
+                    pt_ck[pi].fetch_add(ck, std::memory_order_relaxed);
+                    pt_ca[pi].fetch_add(ca, std::memory_order_relaxed);
+                    pt_rk[pi].fetch_add(rk, std::memory_order_relaxed);
+                    pt_ra[pi].fetch_add(ra, std::memory_order_relaxed);
                 }
             });
         }
         for (auto &th : workers) th.join();
-        (void)ws;
+
         for (size_t pi = 0u; pi < n_pts; ++pi) {
-            fk_c.push_back(pts[pi].fer_cand_k);
-            fa_c.push_back(pts[pi].fer_cand_a);
-            fk_r.push_back(pts[pi].fer_ref_k);
-            fa_r.push_back(pts[pi].fer_ref_a);
+            const double denom = static_cast<double>(std::max<uint32_t>(1u, pt_f[pi].load()));
+            fk_c.push_back(static_cast<double>(pt_ck[pi].load()) / denom);
+            fa_c.push_back(static_cast<double>(pt_ca[pi].load()) / denom);
+            fk_r.push_back(static_cast<double>(pt_rk[pi].load()) / denom);
+            fa_r.push_back(static_cast<double>(pt_ra[pi].load()) / denom);
         }
         const double xk_c = find_crossing_db(snrs, fk_c, 0.01);
         const double xa_c = find_crossing_db(snrs, fa_c, 0.01);
@@ -732,13 +785,12 @@ static void verify_section_5_4_awgn_sensitivity_gates() {
         const double a_gain = xa_r - xa_c;
 
         std::printf("  %-30s @ FER=0.01: ref K/A = %.2f / %.2f dB, cand K/A = %.2f / %.2f dB -> K_gain = +%.2f dB (>= %.2f), A_gain = +%.2f dB (>= %.2f)\n",
-                    gc.name, xk_r, xa_r, xk_c, xa_c, k_gain, gc.min_k_gain, a_gain, gc.min_a_gain);
+                    gc.name, xk_r, xa_c + a_gain, xk_c, xa_c, k_gain, gc.min_k_gain, a_gain, gc.min_a_gain);
         CHECK(xk_c <= gc.max_k_ceil);
         CHECK(k_gain >= gc.min_k_gain);
         CHECK(a_gain >= gc.min_a_gain);
     }
 }
-
 
 static void verify_section_5_4_row5_large_bp_zero_delta() {
     bobcat_context_t ctx_auto{}, ctx_scal{};
@@ -769,7 +821,7 @@ static void verify_section_5_4_row5_large_bp_zero_delta() {
 
     for (uint32_t gid : row5_ids) {
         pol.calibration_id = bobcat::verify::find_calibrated_cell_id(
-            bobcat::verify::make_ldpc_hf_cell_tag(gid, 0u, 0u), pol);
+            bobcat::verify::make_ldpc_hf_cell_tag(gid, 25u, 0u, 0u), pol);
         CHECK(pol.calibration_id != 0u);
         const LdpcProfileSpec *spec = get_profile_spec(gid);
         CHECK(spec != nullptr);

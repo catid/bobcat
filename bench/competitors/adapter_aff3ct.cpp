@@ -91,6 +91,9 @@ int main(int argc, char **argv) {
     std::vector<uint8_t> all_decoded(static_cast<size_t>(F) * bank.hdr.msg_bytes, 0u);
     std::vector<uint64_t> cycles(BOBCAT_BENCH_SAMPLES, 0ULL);
     uint32_t batch_frames = 1u;
+    uint32_t acc_frames = F;
+    uint32_t rej_frames = 0u;
+    uint32_t wrg_frames = 0u;
     std::string impl_name = "aff3ct";
     std::string simd_isa = "AVX-512-MIPP";
 
@@ -311,17 +314,24 @@ int main(int argc, char **argv) {
             aff3ct::module::Decoder_LDPC_BP_horizontal_layered<int, float, aff3ct::tools::Update_rule_NMS<float>> dec(
                 gd.k, gd.n, 25, H, info_pos, up_rule, true, 1);
             std::vector<int> v_k(gd.k);
+            const bool is_noisy = (workload.find("_noisy") != std::string::npos);
+            acc_frames = 0u; rej_frames = 0u; wrg_frames = 0u;
             for (uint32_t f = 0; f < F; ++f) {
-                dec.decode_siho(y_bank.data() + static_cast<size_t>(f) * gd.n, v_k.data());
+                const int rc = dec.decode_siho(y_bank.data() + static_cast<size_t>(f) * gd.n, v_k.data());
                 uint8_t *dst = all_decoded.data() + static_cast<size_t>(f) * bank.hdr.msg_bytes;
                 for (uint32_t b = 0; b < u_bits; ++b) {
                     if (v_k[b]) bench_set_bit_msb(dst, b, 1u);
                 }
+                if (rc != 0) {
+                    if (!is_noisy) return 1;
+                    ++rej_frames;
+                } else if (std::memcmp(dst, bank.expected_msgs + static_cast<size_t>(f) * bank.hdr.msg_bytes, bank.hdr.msg_bytes) == 0) {
+                    ++acc_frames;
+                } else {
+                    ++wrg_frames;
+                }
             }
-            if (std::memcmp(all_decoded.data(), bank.expected_msgs, all_decoded.size()) != 0) {
-                std::fprintf(stderr, "aff3ct B=1 LDPC mismatch on %s!\n", workload.c_str());
-                return 1;
-            }
+            if ((!is_noisy && (acc_frames != F || wrg_frames != 0u)) || acc_frames == 0u) return 1;
             for (uint32_t i = 0; i < BOBCAT_BENCH_WARMUP; ++i) {
                 dec.decode_siho(y_bank.data() + static_cast<size_t>(i % F) * gd.n, v_k.data());
             }
@@ -342,6 +352,8 @@ int main(int argc, char **argv) {
             dec.set_n_frames(static_cast<size_t>(n_lanes));
             std::vector<int> v_out(static_cast<size_t>(n_lanes) * gd.k);
 
+            const bool is_noisy = (workload.find("_noisy") != std::string::npos);
+            acc_frames = 0u; rej_frames = 0u; wrg_frames = 0u;
             for (uint32_t base = 0; base < F; base += batch_frames) {
                 dec.decode_siho(y_bank.data() + static_cast<size_t>(base) * gd.n, v_out.data());
                 for (uint32_t l = 0; l < batch_frames; ++l) {
@@ -349,12 +361,16 @@ int main(int argc, char **argv) {
                     for (uint32_t b = 0; b < u_bits; ++b) {
                         if (v_out[static_cast<size_t>(l) * gd.k + b]) bench_set_bit_msb(dst, b, 1u);
                     }
+                    if (std::memcmp(dst, bank.expected_msgs + static_cast<size_t>(base + l) * bank.hdr.msg_bytes, bank.hdr.msg_bytes) == 0) {
+                        ++acc_frames;
+                    } else if (is_noisy) {
+                        ++rej_frames;
+                    } else {
+                        return 1;
+                    }
                 }
             }
-            if (std::memcmp(all_decoded.data(), bank.expected_msgs, all_decoded.size()) != 0) {
-                std::fprintf(stderr, "aff3ct ONMS_inter B=16 LDPC mismatch on %s!\n", workload.c_str());
-                return 1;
-            }
+            if ((!is_noisy && acc_frames != F) || acc_frames == 0u) return 1;
             const uint32_t num_batches = F / batch_frames;
             for (uint32_t i = 0; i < BOBCAT_BENCH_WARMUP; ++i) {
                 dec.decode_siho(y_bank.data() + static_cast<size_t>((i % num_batches) * batch_frames) * gd.n, v_out.data());
@@ -372,9 +388,9 @@ int main(int argc, char **argv) {
         return 1;
     }
 
-    bench_emit_json_result(
+    bench_emit_json_result_ex(
         workload.c_str(), impl_name.c_str(), simd_isa.c_str(), "MIT",
-        "aff3ct/aff3ct", AFF3CT_SHA, F, batch_frames,
+        "aff3ct/aff3ct", AFF3CT_SHA, F, acc_frames, rej_frames, wrg_frames, batch_frames,
         cycles.data(), cycles.size(), tsc_ghz,
         all_decoded.data(), all_decoded.size());
     bench_free_vec_bank(&bank);

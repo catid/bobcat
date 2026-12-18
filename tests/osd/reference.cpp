@@ -280,7 +280,7 @@ int main() {
             int16_t sync24[24];
             for (int si = 0; si < 24; ++si) { sync24[si] = 1024; }
             cell_pol.calibration_id = bobcat::verify::find_calibrated_cell_id(
-                bobcat::verify::make_osd_cell_tag(p.profile, p.n, p.k, p.order), cell_pol);
+                bobcat::verify::make_osd_cell_tag(p), cell_pol);
             CHECK(cell_pol.calibration_id != 0u);
             bobcat_rx_t rx{};
             rx.policy = &cell_pol;

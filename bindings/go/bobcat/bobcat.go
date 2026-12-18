@@ -539,6 +539,8 @@ type workspaceState struct {
 	ptr     unsafe.Pointer
 	bytes   C.size_t
 	cands   *C.bobcat_candidate_t
+	rxs     *C.bobcat_rx_t
+	rxsCap  int
 	reps    *C.bobcat_result_t
 	repsCap int
 	closed  bool
@@ -558,6 +560,11 @@ func (st *workspaceState) close() {
 	if st.cands != nil {
 		C.free(unsafe.Pointer(st.cands))
 		st.cands = nil
+	}
+	if st.rxs != nil {
+		C.free(unsafe.Pointer(st.rxs))
+		st.rxs = nil
+		st.rxsCap = 0
 	}
 	if st.reps != nil {
 		C.free(unsafe.Pointer(st.reps))
@@ -591,11 +598,35 @@ func (st *workspaceState) ensureCandsLocked() (*C.bobcat_candidate_t, error) {
 	return st.cands, nil
 }
 
+func (st *workspaceState) ensureRxsLocked(count int) (*C.bobcat_rx_t, error) {
+	if st.rxs != nil && st.rxsCap >= count {
+		return st.rxs, nil
+	}
+	capWords := MaxWords
+	if count > capWords {
+		capWords = count
+	}
+	mem := C.bobcat_go_alloc_aligned(C.bobcat_workspace_alignment(), C.size_t(capWords)*C.sizeof_bobcat_rx_t)
+	if mem == nil {
+		return nil, ErrInternal
+	}
+	if st.rxs != nil {
+		C.free(unsafe.Pointer(st.rxs))
+	}
+	st.rxs = (*C.bobcat_rx_t)(mem)
+	st.rxsCap = capWords
+	return st.rxs, nil
+}
+
 func (st *workspaceState) ensureRepsLocked(count int) (*C.bobcat_result_t, error) {
 	if st.reps != nil && st.repsCap >= count {
 		return st.reps, nil
 	}
-	mem := C.bobcat_go_alloc_aligned(C.bobcat_workspace_alignment(), C.size_t(count)*C.sizeof_bobcat_result_t)
+	capWords := MaxWords
+	if count > capWords {
+		capWords = count
+	}
+	mem := C.bobcat_go_alloc_aligned(C.bobcat_workspace_alignment(), C.size_t(capWords)*C.sizeof_bobcat_result_t)
 	if mem == nil {
 		return nil, ErrInternal
 	}
@@ -603,7 +634,7 @@ func (st *workspaceState) ensureRepsLocked(count int) (*C.bobcat_result_t, error
 		C.free(unsafe.Pointer(st.reps))
 	}
 	st.reps = (*C.bobcat_result_t)(mem)
-	st.repsCap = count
+	st.repsCap = capWords
 	return st.reps, nil
 }
 
@@ -628,7 +659,25 @@ func NewWorkspace(bytes int) (*Workspace, error) {
 	if ptr == nil {
 		return nil, ErrInternal
 	}
-	st := &workspaceState{ptr: ptr, bytes: C.size_t(bytes)}
+	rxsMem := C.bobcat_go_alloc_aligned(align, C.BOBCAT_MAX_WORDS*C.sizeof_bobcat_rx_t)
+	if rxsMem == nil {
+		C.free(ptr)
+		return nil, ErrInternal
+	}
+	repsMem := C.bobcat_go_alloc_aligned(align, C.BOBCAT_MAX_WORDS*C.sizeof_bobcat_result_t)
+	if repsMem == nil {
+		C.free(rxsMem)
+		C.free(ptr)
+		return nil, ErrInternal
+	}
+	st := &workspaceState{
+		ptr:     ptr,
+		bytes:   C.size_t(bytes),
+		rxs:     (*C.bobcat_rx_t)(rxsMem),
+		rxsCap:  MaxWords,
+		reps:    (*C.bobcat_result_t)(repsMem),
+		repsCap: MaxWords,
+	}
 	runtime.SetFinalizer(st, (*workspaceState).close)
 	return &Workspace{state: st}, nil
 }

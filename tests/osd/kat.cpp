@@ -153,7 +153,7 @@ int main() {
         cpol.tail_mode = BOBCAT_TAIL_CELL;
         cpol.odds_bits = 8u;
         cpol.calibration_id = bobcat::verify::find_calibrated_cell_id(
-            bobcat::verify::make_osd_cell_tag(p.profile, p.n, p.k, p.order), cpol);
+            bobcat::verify::make_osd_cell_tag(p), cpol);
         CHECK(cpol.calibration_id != 0u);
         rx.policy = &cpol;
         memset(dec, 0, 8u);
@@ -194,7 +194,7 @@ int main() {
         cpol.tail_mode = BOBCAT_TAIL_CELL;
         cpol.odds_bits = 8u;
         cpol.calibration_id = bobcat::verify::find_calibrated_cell_id(
-            bobcat::verify::make_osd_cell_tag(p.profile, p.n, p.k, p.order), cpol);
+            bobcat::verify::make_osd_cell_tag(p), cpol);
         CHECK(cpol.calibration_id != 0u);
         int16_t il2p_sync24[24]; for (int si = 0; si < 24; ++si) { il2p_sync24[si] = 1024; }
         bobcat_rx_t rx = { &cpol, { llrs, 120u, 16u, 0u }, { il2p_sync24, 24u, 16u, 0u } };
@@ -270,7 +270,7 @@ int main() {
         cpol.tail_mode = BOBCAT_TAIL_CELL;
         cpol.odds_bits = 2u;
         cpol.calibration_id = bobcat::verify::find_calibrated_cell_id(
-            bobcat::verify::make_osd_cell_tag(p.profile, p.n, p.k, p.order), cpol);
+            bobcat::verify::make_osd_cell_tag(p), cpol);
         CHECK(cpol.calibration_id != 0u);
         rx.policy = &cpol;
         CHECK(bobcat_osd_decode(&ctx, &p, &rx, { ws, sizeof(ws) }, { &dec_in, 1u }, &rep) == BOBCAT_OK);
@@ -282,6 +282,15 @@ int main() {
         CHECK(bobcat_osd_decode(&ctx, &p, &rx, { ws, sizeof(ws) }, { &dec_in, 1u }, &rep) == BOBCAT_OK);
         CHECK(rep.best_metric == 2047);
         CHECK(rep.kind == BOBCAT_SOFT_ML_CONFIRMED);
+        // BC-P0-03: Different full-rank (16,4) custom generator matrix reusing cpol.calibration_id MUST fail closed!
+        {
+            uint8_t alt_gen[4 * 2] = { 0x80, 0x01, 0x40, 0x03, 0x20, 0x05, 0x10, 0x09 };
+            bobcat_osd_params_t p_alt = p;
+            p_alt.generator = { alt_gen, sizeof(alt_gen) };
+            uint8_t guard_b = 0xEEu;
+            CHECK(bobcat_osd_decode(&ctx, &p_alt, &rx, { ws, sizeof(ws) }, { &guard_b, 1u }, &rep) == BOBCAT_ERR_CALIBRATION);
+            CHECK(guard_b == 0xEEu);
+        }
     }
 
     // 4. Hardware mprotect(PROT_READ) failure-no-store guard

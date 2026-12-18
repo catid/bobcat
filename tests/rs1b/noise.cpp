@@ -173,7 +173,7 @@ int main() {
         pol.fa_bits = 20u;
         pol.odds_bits = 10u;
         pol.calibration_id = bobcat::verify::find_calibrated_cell_id(
-            bobcat::verify::make_rs1b_cell_tag(p.n, p.k, p.polynomial, p.basis, p.soft_mode), pol);
+            bobcat::verify::make_rs1b_cell_tag(p), pol);
         CHECK(pol.calibration_id != 0u);
 
         std::atomic<uint64_t> false_accepts{0ULL};

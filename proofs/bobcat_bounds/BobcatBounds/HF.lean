@@ -1110,13 +1110,49 @@ private theorem sumFinNat_drop_at {n : Nat} (fNew fOld : Fin n → Nat) (p : Fin
         omega
   exact hAux (List.finRange n) (List.mem_finRange p)
 
-/-- CSR Dual Parity-Check Reweighting Soundness (`Rank 1 + 17b`, folded into `Theorem 55`):
-    For any reference word `cHat` and candidate `c'` (`d = c' ⊕ cHat`), initial error/clean
-    remainders decompose `llrDisagreeVec llrs c'` exactly; every check row `H r`, 2-row XOR
-    `H r1 ⊕ H r2`, and shortened-coordinate mask `S && txMask` has even overlap with `d`; and
-    subtracting `α` from `errRem[e]` (when `S` has at most one active error coordinate `e`) and
-    from `cleanRem[v]` for `v ∈ S \ {e}` while adding `α` to `dualFloor` preserves the exact
-    lower bound on `llrDisagreeVec llrs c'`. -/
+private theorem binRowListXor_dot {m n : Nat} (H : BinMat m n) (v : Fin n → Bool) :
+    ∀ rows : List (Fin m),
+      binDot (binRowListXor H rows) v =
+        rows.foldl (fun acc r => xor acc (binDot (fun j => H r j) v)) false
+  | [] => by
+      change binDot (fun _ => false) v = false
+      exact binDot_zero_left v
+  | r :: rs => by
+      have hEqRow : binRowListXor H (r :: rs) =
+          (fun j => xor (H r j) (binRowListXor H rs j)) := by
+        funext j
+        unfold binRowListXor
+        simp only [List.foldl_cons, Bool.false_xor]
+        exact foldl_xor_init (fun r' => H r' j) rs (H r j)
+      rw [hEqRow, binDot_xor_left, binRowListXor_dot H v rs]
+      simp only [List.foldl_cons, Bool.false_xor]
+      exact (foldl_xor_init (fun r' => binDot (fun j => H r' j) v) rs
+        (binDot (fun j => H r j) v)).symm
+
+private theorem clampSymInt_127_spec (y : Int) :
+    (-127 ≤ clampSymInt 127 y ∧ clampSymInt 127 y ≤ 127) ∧
+    ((-127 ≤ y ∧ y ≤ 127) → clampSymInt 127 y = y) := by
+  unfold clampSymInt
+  simp only [Int.ofNat_eq_natCast]
+  constructor
+  · split
+    · omega
+    · split <;> omega
+  · intro _
+    split
+    · omega
+    · split <;> omega
+
+/-- CSR Dual Parity-Check Reweighting & Finite Row-XOR Closure (`Rank 1 + 17b + BC-P1-04`,
+    folded into `Theorem 55`, `src/ldpc/engine.cpp:377-637`):
+    1. Initial error/clean remainders around `cHat` decompose `llrDisagreeVec llrs c'` exactly.
+    2. `GF(2)` parity checks are closed under 2-row (`r1 ⊕ r2`), 3-row (`r1 ⊕ r2 ⊕ r3`), and
+       arbitrary finite row-list (`binRowListXor H rows`) XOR combinations on any codeword `c`.
+    3. For any codewords `cHat, c'` (`d = c' ⊕ cHat`), 1-row, 2-row, 3-row, finite-list XORs,
+       shortened-coordinate masks `S && txMask`, and shortened-masked 3-row cancellation checks
+       `S3 = (H r1 && txMask) ⊕ (H r2 && txMask) ⊕ (H r3 && txMask)` (`srows[ra] ^ srows[rb] ^ srows[rc]`)
+       all satisfy `binDot · d = false` and directly preserve the global codeword disagreement
+       lower bound `Int.ofNat (dualFloor + α) ≤ llrDisagreeVec llrs c'`. -/
 theorem dual_check_reweighting_lb :
     (∀ {m n : Nat}
        (H : BinMat m n)
@@ -1125,14 +1161,43 @@ theorem dual_check_reweighting_lb :
       let d : Fin n → Bool := fun j => xor (c' j) (cHat j)
       Int.ofNat (ldpcDualPotential 0 (ldpcDualInitErr llrs cHat) (ldpcDualInitClean llrs cHat) d) =
         llrDisagreeVec llrs c' ∧
+      (∀ (c : Fin n → Bool),
+        (∀ r1 r2 : Fin m,
+          binDot (fun j => H r1 j) c = false →
+          binDot (fun j => H r2 j) c = false →
+          binDot (fun j => xor (H r1 j) (H r2 j)) c = false) ∧
+        (∀ r1 r2 r3 : Fin m,
+          binDot (fun j => H r1 j) c = false →
+          binDot (fun j => H r2 j) c = false →
+          binDot (fun j => H r3 j) c = false →
+          binDot (fun j => xor (xor (H r1 j) (H r2 j)) (H r3 j)) c = false) ∧
+        (∀ rows : List (Fin m),
+          (∀ r ∈ rows, binDot (fun j => H r j) c = false) →
+          binDot (binRowListXor H rows) c = false)) ∧
       (binMatVecMul H cHat = (fun _ => false) →
        binMatVecMul H c' = (fun _ => false) →
        (∀ r : Fin m, binDot (fun j => H r j) d = false) ∧
        (∀ r1 r2 : Fin m, binDot (fun j => xor (H r1 j) (H r2 j)) d = false) ∧
+       (∀ r1 r2 r3 : Fin m, binDot (fun j => xor (xor (H r1 j) (H r2 j)) (H r3 j)) d = false) ∧
+       (∀ rows : List (Fin m), binDot (binRowListXor H rows) d = false) ∧
        (∀ (S txMask : Fin n → Bool),
          binDot S d = false →
          (∀ j : Fin n, txMask j = false → c' j = cHat j) →
-         binDot (fun j => S j && txMask j) d = false)) ∧
+         binDot (fun j => S j && txMask j) d = false) ∧
+       (∀ (r1 r2 r3 : Fin m) (txMask : Fin n → Bool),
+         (∀ j : Fin n, txMask j = false → c' j = cHat j) →
+         let S3 : Fin n → Bool :=
+           fun j => xor (xor (H r1 j && txMask j) (H r2 j && txMask j)) (H r3 j && txMask j)
+         binDot S3 d = false ∧
+         ∀ (e : Fin n) (dualFloor α : Nat) (errRem cleanRem : Fin n → Nat),
+           S3 e = true →
+           (∀ v : Fin n, S3 v = true → v ≠ e → errRem v = 0) →
+           α ≤ errRem e →
+           (∀ v : Fin n, S3 v = true → v ≠ e → α ≤ cleanRem v) →
+           Int.ofNat (ldpcDualPotential dualFloor errRem cleanRem d) ≤ llrDisagreeVec llrs c' →
+           Int.ofNat (dualFloor + α) ≤ llrDisagreeVec llrs c' ∧
+           Int.ofNat (ldpcDualPotential (dualFloor + α) (ldpcDualStepErr e α errRem)
+             (ldpcDualStepClean S3 e α cleanRem) d) ≤ llrDisagreeVec llrs c')) ∧
       (∀ (S : Fin n → Bool) (e : Fin n) (dualFloor α : Nat) (errRem cleanRem : Fin n → Nat),
         S e = true →
         binDot S d = false →
@@ -1150,68 +1215,21 @@ theorem dual_check_reweighting_lb :
   intro m n H llrs cHat c'
   dsimp only
   let d : Fin n → Bool := fun j => xor (c' j) (cHat j)
-  refine ⟨?_, ?_, ?_⟩
-  · -- (a) Initial exact decomposition
-    unfold ldpcDualPotential llrDisagreeVec
-    rw [Nat.zero_add, int_ofNat_sumFinNat]
-    have hTerm : ∀ j : Fin n,
-        Int.ofNat ((if d j then 0 else ldpcDualInitErr llrs cHat j) +
-                   (if d j then ldpcDualInitClean llrs cHat j else 0)) =
-          llrBitDisagree (llrs j) (c' j) := by
-      intro j
-      unfold ldpcDualInitErr ldpcDualInitClean
-      have hBool := bool_dual_init_term (c' j) (cHat j) (llrHardBit (llrs j)) (llrs j).natAbs
-      change Int.ofNat ((if xor (c' j) (cHat j) then 0 else
-                           if cHat j != llrHardBit (llrs j) then (llrs j).natAbs else 0) +
-                        (if xor (c' j) (cHat j) then
-                           if cHat j == llrHardBit (llrs j) then (llrs j).natAbs else 0 else 0)) = _
-      rw [hBool, llrBitDisagree_eq_hardBit]
-      cases (c' j != llrHardBit (llrs j)) <;> rfl
-    have hCongr : ∀ (xs : List (Fin n)) (init : Int),
-        xs.foldl (fun acc j =>
-          acc + Int.ofNat ((if d j then 0 else ldpcDualInitErr llrs cHat j) +
-                           (if d j then ldpcDualInitClean llrs cHat j else 0))) init =
-        xs.foldl (fun acc j => acc + llrBitDisagree (llrs j) (c' j)) init := by
-      intro xs
-      induction xs with
-      | nil => intro _; rfl
-      | cons x xr ih =>
-        intro init
-        simp only [List.foldl_cons, hTerm x]
-        exact ih _
-    exact hCongr (List.finRange n) 0
-  · -- (b) Single-row, 2-row XOR, and shortened-coordinate parity invariance
-    intro hHat hC'
-    have hRow : ∀ r : Fin m, binDot (fun j => H r j) d = false := by
-      intro r
-      have h1 : binDot (fun j => H r j) c' = false := congrFun hC' r
-      have h2 : binDot (fun j => H r j) cHat = false := congrFun hHat r
-      dsimp only [d]
-      rw [binDot_xor_right, h1, h2]
-      rfl
-    refine ⟨hRow, ?_, ?_⟩
-    · intro r1 r2
-      rw [binDot_xor_left, hRow r1, hRow r2]
-      rfl
-    · intro S txMask hSd hPin
-      unfold binDot at hSd ⊢
-      have hCongr :
-          (List.finRange n).foldl (fun acc j => xor acc ((S j && txMask j) && d j)) false =
-            (List.finRange n).foldl (fun acc j => xor acc (S j && d j)) false := by
-        apply foldl_xor_congr
-        intro j _
-        cases htx : txMask j
-        · have hEqC : c' j = cHat j := hPin j htx
-          have hd0 : d j = false := by
-            dsimp only [d]
-            rw [hEqC]
-            cases cHat j <;> rfl
-          rw [hd0]
-          simp
-        · simp
-      rw [hCongr]
-      exact hSd
-  · -- (c) Single dual parity-check reweighting step
+  have hSingleStep :
+      ∀ (S : Fin n → Bool) (e : Fin n) (dualFloor α : Nat) (errRem cleanRem : Fin n → Nat),
+        S e = true →
+        binDot S d = false →
+        (∀ v : Fin n, S v = true → v ≠ e → errRem v = 0) →
+        α ≤ errRem e →
+        (∀ v : Fin n, S v = true → v ≠ e → α ≤ cleanRem v) →
+        (d e = true → ∃ v : Fin n, S v = true ∧ v ≠ e ∧ d v = true) ∧
+        ldpcDualPotential (dualFloor + α) (ldpcDualStepErr e α errRem)
+          (ldpcDualStepClean S e α cleanRem) d ≤
+          ldpcDualPotential dualFloor errRem cleanRem d ∧
+        (Int.ofNat (ldpcDualPotential dualFloor errRem cleanRem d) ≤ llrDisagreeVec llrs c' →
+          Int.ofNat (dualFloor + α) ≤ llrDisagreeVec llrs c' ∧
+          Int.ofNat (ldpcDualPotential (dualFloor + α) (ldpcDualStepErr e α errRem)
+            (ldpcDualStepClean S e α cleanRem) d) ≤ llrDisagreeVec llrs c') := by
     intro S e dualFloor α errRem cleanRem hSe hEven _hUniqueErr hAlphaErr hAlphaClean
     have hPartner : d e = true → ∃ v : Fin n, S v = true ∧ v ≠ e ∧ d v = true := by
       intro hde
@@ -1292,39 +1310,208 @@ theorem dual_check_reweighting_lb :
           (ldpcDualStepClean S e α cleanRem) d) ≤
         Int.ofNat (ldpcDualPotential dualFloor errRem cleanRem d) := Int.ofNat_le.mpr hPotStep
     exact ⟨Int.le_trans h1 (Int.le_trans h2 hPrevLb), Int.le_trans h2 hPrevLb⟩
+  have hRowClosure : ∀ (v : Fin n → Bool),
+      (∀ r1 r2 : Fin m,
+        binDot (fun j => H r1 j) v = false →
+        binDot (fun j => H r2 j) v = false →
+        binDot (fun j => xor (H r1 j) (H r2 j)) v = false) ∧
+      (∀ r1 r2 r3 : Fin m,
+        binDot (fun j => H r1 j) v = false →
+        binDot (fun j => H r2 j) v = false →
+        binDot (fun j => H r3 j) v = false →
+        binDot (fun j => xor (xor (H r1 j) (H r2 j)) (H r3 j)) v = false) ∧
+      (∀ rows : List (Fin m),
+        (∀ r ∈ rows, binDot (fun j => H r j) v = false) →
+        binDot (binRowListXor H rows) v = false) := by
+    intro v
+    refine ⟨?_, ?_, ?_⟩
+    · intro r1 r2 h1 h2
+      rw [binDot_xor_left, h1, h2]
+      rfl
+    · intro r1 r2 r3 h1 h2 h3
+      rw [binDot_xor_left, binDot_xor_left, h1, h2, h3]
+      rfl
+    · intro rows hAllRows
+      rw [binRowListXor_dot]
+      exact foldl_xor_zero (fun r => binDot (fun j => H r j) v) rows hAllRows
+  refine ⟨?_, hRowClosure, ?_, hSingleStep⟩
+  · -- (a) Initial exact decomposition
+    unfold ldpcDualPotential llrDisagreeVec
+    rw [Nat.zero_add, int_ofNat_sumFinNat]
+    have hTerm : ∀ j : Fin n,
+        Int.ofNat ((if d j then 0 else ldpcDualInitErr llrs cHat j) +
+                   (if d j then ldpcDualInitClean llrs cHat j else 0)) =
+          llrBitDisagree (llrs j) (c' j) := by
+      intro j
+      unfold ldpcDualInitErr ldpcDualInitClean
+      have hBool := bool_dual_init_term (c' j) (cHat j) (llrHardBit (llrs j)) (llrs j).natAbs
+      change Int.ofNat ((if xor (c' j) (cHat j) then 0 else
+                           if cHat j != llrHardBit (llrs j) then (llrs j).natAbs else 0) +
+                        (if xor (c' j) (cHat j) then
+                           if cHat j == llrHardBit (llrs j) then (llrs j).natAbs else 0 else 0)) = _
+      rw [hBool, llrBitDisagree_eq_hardBit]
+      cases (c' j != llrHardBit (llrs j)) <;> rfl
+    have hCongr : ∀ (xs : List (Fin n)) (init : Int),
+        xs.foldl (fun acc j =>
+          acc + Int.ofNat ((if d j then 0 else ldpcDualInitErr llrs cHat j) +
+                           (if d j then ldpcDualInitClean llrs cHat j else 0))) init =
+        xs.foldl (fun acc j => acc + llrBitDisagree (llrs j) (c' j)) init := by
+      intro xs
+      induction xs with
+      | nil => intro _; rfl
+      | cons x xr ih =>
+        intro init
+        simp only [List.foldl_cons, hTerm x]
+        exact ih _
+    exact hCongr (List.finRange n) 0
+  · -- (c) 1-row, 2-row, 3-row, finite-list XORs, shortened mask, & 3-row cancelled dual step
+    intro hHat hC'
+    have hRow : ∀ r : Fin m, binDot (fun j => H r j) d = false := by
+      intro r
+      have h1 : binDot (fun j => H r j) c' = false := congrFun hC' r
+      have h2 : binDot (fun j => H r j) cHat = false := congrFun hHat r
+      dsimp only [d]
+      rw [binDot_xor_right, h1, h2]
+      rfl
+    rcases hRowClosure d with ⟨h2Row, h3Row, hListRow⟩
+    have hMask : ∀ (S txMask : Fin n → Bool),
+        binDot S d = false →
+        (∀ j : Fin n, txMask j = false → c' j = cHat j) →
+        binDot (fun j => S j && txMask j) d = false := by
+      intro S txMask hSd hPin
+      unfold binDot at hSd ⊢
+      have hCongr :
+          (List.finRange n).foldl (fun acc j => xor acc ((S j && txMask j) && d j)) false =
+            (List.finRange n).foldl (fun acc j => xor acc (S j && d j)) false := by
+        apply foldl_xor_congr
+        intro j _
+        cases htx : txMask j
+        · have hEqC : c' j = cHat j := hPin j htx
+          have hd0 : d j = false := by
+            dsimp only [d]
+            rw [hEqC]
+            cases cHat j <;> rfl
+          rw [hd0]
+          simp
+        · simp
+      rw [hCongr]
+      exact hSd
+    refine ⟨hRow,
+            fun r1 r2 => h2Row r1 r2 (hRow r1) (hRow r2),
+            fun r1 r2 r3 => h3Row r1 r2 r3 (hRow r1) (hRow r2) (hRow r3),
+            fun rows => hListRow rows (fun r _ => hRow r),
+            hMask,
+            ?_⟩
+    intro r1 r2 r3 txMask hPin
+    let S3 : Fin n → Bool :=
+      fun j => xor (xor (H r1 j && txMask j) (H r2 j && txMask j)) (H r3 j && txMask j)
+    have hS3Fact : S3 = (fun j => (xor (xor (H r1 j) (H r2 j)) (H r3 j)) && txMask j) := by
+      funext j
+      dsimp only [S3]
+      cases H r1 j <;> cases H r2 j <;> cases H r3 j <;> cases txMask j <;> rfl
+    have hDotS3 : binDot S3 d = false := by
+      rw [hS3Fact]
+      exact hMask (fun j => xor (xor (H r1 j) (H r2 j)) (H r3 j)) txMask
+        (h3Row r1 r2 r3 (hRow r1) (hRow r2) (hRow r3)) hPin
+    refine ⟨hDotS3, ?_⟩
+    intro e dualFloor α errRem cleanRem hS3e hUniqErr hAlphaErr hAlphaClean hPrevLb
+    exact (hSingleStep S3 e dualFloor α errRem cleanRem
+      hS3e hDotS3 hUniqErr hAlphaErr hAlphaClean).2.2 hPrevLb
+
+private theorem minSumTwoMinEdge_bounded127 {d : Nat} (hd : 2 ≤ d)
+    (scaleNum scaleDen : Nat) (extrinsics : Fin d → Int) (edge : Fin d)
+    (hScaleLe : scaleNum ≤ scaleDen)
+    (hDenPos : 0 < scaleDen)
+    (hExtBnd : ∀ j : Fin d, -127 ≤ extrinsics j ∧ extrinsics j ≤ 127) :
+    -127 ≤ minSumTwoMinEdge scaleNum scaleDen extrinsics edge ∧
+    minSumTwoMinEdge scaleNum scaleDen extrinsics edge ≤ 127 := by
+  have hScan := twoMin_scan_invariant hd extrinsics
+  dsimp only at hScan
+  unfold minSumTwoMinEdge
+  simp only [hd, ↓reduceDIte]
+  let i0 : Fin d := ⟨0, by omega⟩
+  let i1 : Fin d := ⟨1, by omega⟩
+  let init : Nat × Fin d × Nat :=
+    if (extrinsics i0).natAbs ≤ (extrinsics i1).natAbs then
+      ((extrinsics i0).natAbs, i0, (extrinsics i1).natAbs)
+    else
+      ((extrinsics i1).natAbs, i1, (extrinsics i0).natAbs)
+  rcases hEqScan : ((List.finRange d).drop 2).foldl
+    (fun (a1, id1, a2) j =>
+      let mj := (extrinsics j).natAbs
+      if mj < a1 then (mj, j, a1)
+      else if mj < a2 then (a1, id1, mj)
+      else (a1, id1, a2)) init with ⟨min1, idx1, min2⟩
+  rw [hEqScan] at hScan ⊢
+  dsimp only at hScan ⊢
+  rcases hScan with ⟨hM1Eq, _, ⟨j2, _, hM2Eq⟩, _⟩
+  have hNatAbs127 : ∀ j : Fin d, (extrinsics j).natAbs ≤ 127 := by
+    intro j; rcases hExtBnd j with ⟨h1, h2⟩; omega
+  have hMinOther127 : (if edge == idx1 then min2 else min1) ≤ 127 := by
+    split
+    · rw [hM2Eq]; exact hNatAbs127 j2
+    · rw [hM1Eq]; exact hNatAbs127 idx1
+  let minOther := if edge == idx1 then min2 else min1
+  have hProdLe : scaleNum * minOther ≤ scaleDen * 127 :=
+    Nat.le_trans (Nat.mul_le_mul_left scaleNum hMinOther127)
+                 (Nat.mul_le_mul_right 127 hScaleLe)
+  have hMagLe : (scaleNum * (if edge == idx1 then min2 else min1)) / scaleDen ≤ 127 := by
+    change (scaleNum * minOther) / scaleDen ≤ 127
+    have h1 := Nat.div_le_div_right (c := scaleDen) hProdLe
+    have h2 : (scaleDen * 127) / scaleDen = 127 := by
+      rw [Nat.mul_comm]; exact Nat.mul_div_left 127 hDenPos
+    omega
+  generalize (scaleNum * (if edge == idx1 then min2 else min1)) / scaleDen = mag at hMagLe ⊢
+  simp only [Int.ofNat_eq_natCast]
+  split
+  · omega
+  · split <;> omega
 
 /-- Theorem 55 (`minsum_layer_bounded`):
-    1. **Two-Minimum Equivalence Including Ties:** For every check degree `d >= 2`, scale
-       `scaleNum / scaleDen`, extrinsics `Fin d → Int`, and edge `edge : Fin d`, the single-pass
-       `(min1, idx1, min2, totSign)` update `minSumTwoMinEdge` equals `minSumExplicitEdge`.
-    2. **Edge Message Bound (`+-127`):** Whenever `scaleNum <= scaleDen`, `0 < scaleDen`, and
-       every input extrinsic lies in `[-127, 127]`, the emitted check-to-variable message lies in
-       `[-127, 127]`.
-    3. **Layered Variable Total Invariant (`+-127 * (deg + 1)`):** Updating `total` via
-       `total - msgs e + newMsg` equals the exact sum `chLlr + sumFinInt msgs'` over updated
-       incident messages `msgs'` and stays within `[-(127 * (deg + 1)), 127 * (deg + 1)]`. -/
+    1. **Two-Minimum Equivalence Including Ties:** `minSumTwoMinEdge = minSumExplicitEdge`.
+    2. **Clamp-for-Min-Only `int8` Extrinsic Bound (`+-127`, `src/ldpc/kernels_common.hpp:105-128`):**
+       For **arbitrary unclamped** incoming `diffs` (including `-16,384`-pinned shortened variables),
+       `minSumClampedLayerEdge` clamps solely for the min/sign scan and emits check-to-variable
+       messages in `[-127, 127]`, agreeing with `minSumTwoMinEdge` when `diffs` already lie in `[-127, 127]`.
+    3. **Production `int16` Variable-Total & `row_scratch` Safety (`BC-P1-04`, `kernels_common.hpp:67-131`):**
+       Unclamped updates `diff = total - msgs e` and `total' = diff + newMsg` preserve exact algebraic
+       sum conservation `total' = chLlr + sumFinInt msgs'`, stay within `[-18416, 2159]` (or `[-18416, 18416]`
+       symmetrically) for `deg <= 16`, within `[-23242, 6985]` at `deg <= 54` (exact max column degree across
+       all 16 Bobcat/DATAC parent graphs), and never overflow signed `int16` (`[-32768, 32767]`) up to `deg <= 129`.
+    4. **Finite 2-Row / 3-Row / List-Row Dual Parity Closure & Reweighting LB (`dual_check_reweighting_lb`).** -/
 theorem minsum_layer_bounded :
     (∀ {d : Nat} (_hd : 2 ≤ d) (scaleNum scaleDen : Nat)
        (extrinsics : Fin d → Int) (edge : Fin d),
       minSumTwoMinEdge scaleNum scaleDen extrinsics edge =
         minSumExplicitEdge scaleNum scaleDen extrinsics edge) ∧
     (∀ {d : Nat} (_hd : 2 ≤ d) (scaleNum scaleDen : Nat)
-       (extrinsics : Fin d → Int) (edge : Fin d),
+       (diffs : Fin d → Int) (edge : Fin d),
       scaleNum ≤ scaleDen →
       0 < scaleDen →
-      (∀ j : Fin d, -127 ≤ extrinsics j ∧ extrinsics j ≤ 127) →
-      -127 ≤ minSumTwoMinEdge scaleNum scaleDen extrinsics edge ∧
-      minSumTwoMinEdge scaleNum scaleDen extrinsics edge ≤ 127) ∧
+      (-127 ≤ minSumClampedLayerEdge scaleNum scaleDen diffs edge ∧
+       minSumClampedLayerEdge scaleNum scaleDen diffs edge ≤ 127) ∧
+      ((∀ j : Fin d, -127 ≤ diffs j ∧ diffs j ≤ 127) →
+        minSumClampedLayerEdge scaleNum scaleDen diffs edge =
+          minSumTwoMinEdge scaleNum scaleDen diffs edge ∧
+        -127 ≤ minSumTwoMinEdge scaleNum scaleDen diffs edge ∧
+        minSumTwoMinEdge scaleNum scaleDen diffs edge ≤ 127)) ∧
     (∀ {deg : Nat} (chLlr : Int) (msgs : Fin deg → Int) (e : Fin deg) (newMsg : Int),
-      -127 ≤ chLlr ∧ chLlr ≤ 127 →
       (∀ j : Fin deg, -127 ≤ msgs j ∧ msgs j ≤ 127) →
       -127 ≤ newMsg ∧ newMsg ≤ 127 →
       let total := chLlr + sumFinInt msgs
+      let diff := total - msgs e
       let msgs' : Fin deg → Int := fun j => if j == e then newMsg else msgs j
-      let total' := total - msgs e + newMsg
+      let total' := diff + newMsg
       total' = chLlr + sumFinInt msgs' ∧
-      -(127 * Int.ofNat (deg + 1)) ≤ total' ∧
-      total' ≤ 127 * Int.ofNat (deg + 1)) ∧
+      chLlr - 127 * Int.ofNat deg ≤ total' ∧
+      total' ≤ chLlr + 127 * Int.ofNat deg ∧
+      (ValidLdpcChannelPin chLlr →
+        (deg ≤ 16 → -18416 ≤ diff ∧ diff ≤ 2159 ∧ -18416 ≤ total' ∧ total' ≤ 2159) ∧
+        (deg ≤ 54 → -23242 ≤ diff ∧ diff ≤ 6985 ∧ -23242 ≤ total' ∧ total' ≤ 6985) ∧
+        (deg ≤ 129 → -32768 ≤ diff ∧ diff ≤ 32767 ∧ -32768 ≤ total' ∧ total' ≤ 32767)) ∧
+      ((-16384 ≤ chLlr ∧ chLlr ≤ 16384) →
+        (deg ≤ 16 → -18416 ≤ total' ∧ total' ≤ 18416) ∧
+        (deg ≤ 129 → -32768 ≤ diff ∧ diff ≤ 32767 ∧ -32768 ≤ total' ∧ total' ≤ 32767))) ∧
     (∀ {m n : Nat}
        (H : BinMat m n)
        (llrs : Fin n → Int)
@@ -1332,14 +1519,43 @@ theorem minsum_layer_bounded :
       let d : Fin n → Bool := fun j => xor (c' j) (cHat j)
       Int.ofNat (ldpcDualPotential 0 (ldpcDualInitErr llrs cHat) (ldpcDualInitClean llrs cHat) d) =
         llrDisagreeVec llrs c' ∧
+      (∀ (c : Fin n → Bool),
+        (∀ r1 r2 : Fin m,
+          binDot (fun j => H r1 j) c = false →
+          binDot (fun j => H r2 j) c = false →
+          binDot (fun j => xor (H r1 j) (H r2 j)) c = false) ∧
+        (∀ r1 r2 r3 : Fin m,
+          binDot (fun j => H r1 j) c = false →
+          binDot (fun j => H r2 j) c = false →
+          binDot (fun j => H r3 j) c = false →
+          binDot (fun j => xor (xor (H r1 j) (H r2 j)) (H r3 j)) c = false) ∧
+        (∀ rows : List (Fin m),
+          (∀ r ∈ rows, binDot (fun j => H r j) c = false) →
+          binDot (binRowListXor H rows) c = false)) ∧
       (binMatVecMul H cHat = (fun _ => false) →
        binMatVecMul H c' = (fun _ => false) →
        (∀ r : Fin m, binDot (fun j => H r j) d = false) ∧
        (∀ r1 r2 : Fin m, binDot (fun j => xor (H r1 j) (H r2 j)) d = false) ∧
+       (∀ r1 r2 r3 : Fin m, binDot (fun j => xor (xor (H r1 j) (H r2 j)) (H r3 j)) d = false) ∧
+       (∀ rows : List (Fin m), binDot (binRowListXor H rows) d = false) ∧
        (∀ (S txMask : Fin n → Bool),
          binDot S d = false →
          (∀ j : Fin n, txMask j = false → c' j = cHat j) →
-         binDot (fun j => S j && txMask j) d = false)) ∧
+         binDot (fun j => S j && txMask j) d = false) ∧
+       (∀ (r1 r2 r3 : Fin m) (txMask : Fin n → Bool),
+         (∀ j : Fin n, txMask j = false → c' j = cHat j) →
+         let S3 : Fin n → Bool :=
+           fun j => xor (xor (H r1 j && txMask j) (H r2 j && txMask j)) (H r3 j && txMask j)
+         binDot S3 d = false ∧
+         ∀ (e : Fin n) (dualFloor α : Nat) (errRem cleanRem : Fin n → Nat),
+           S3 e = true →
+           (∀ v : Fin n, S3 v = true → v ≠ e → errRem v = 0) →
+           α ≤ errRem e →
+           (∀ v : Fin n, S3 v = true → v ≠ e → α ≤ cleanRem v) →
+           Int.ofNat (ldpcDualPotential dualFloor errRem cleanRem d) ≤ llrDisagreeVec llrs c' →
+           Int.ofNat (dualFloor + α) ≤ llrDisagreeVec llrs c' ∧
+           Int.ofNat (ldpcDualPotential (dualFloor + α) (ldpcDualStepErr e α errRem)
+             (ldpcDualStepClean S3 e α cleanRem) d) ≤ llrDisagreeVec llrs c')) ∧
       (∀ (S : Fin n → Bool) (e : Fin n) (dualFloor α : Nat) (errRem cleanRem : Fin n → Nat),
         S e = true →
         binDot S d = false →
@@ -1376,7 +1592,6 @@ theorem minsum_layer_bounded :
     rw [hEqScan] at hScan ⊢
     dsimp only at hScan ⊢
     rcases hScan with ⟨hM1Eq, hM1Min, ⟨j2, hj2Ne, hM2Eq⟩, hM2Min⟩
-    -- Non-emptiness of others = (List.finRange d).filter (· != edge)
     let others := (List.finRange d).filter (fun j => j != edge)
     have hOtherWitness : ∃ w : Fin d, w ∈ others := by
       by_cases h0 : i0 = edge
@@ -1432,51 +1647,29 @@ theorem minsum_layer_bounded :
             · intro j _
               exact hM1Min j
         rw [hMinEq, hSignEq]
-  · intro d hd scaleNum scaleDen extrinsics edge hScaleLe hDenPos hExtBnd
-    have hScan := twoMin_scan_invariant hd extrinsics
-    dsimp only at hScan
-    unfold minSumTwoMinEdge
-    simp only [hd, ↓reduceDIte]
-    let i0 : Fin d := ⟨0, by omega⟩
-    let i1 : Fin d := ⟨1, by omega⟩
-    let init : Nat × Fin d × Nat :=
-      if (extrinsics i0).natAbs ≤ (extrinsics i1).natAbs then
-        ((extrinsics i0).natAbs, i0, (extrinsics i1).natAbs)
-      else
-        ((extrinsics i1).natAbs, i1, (extrinsics i0).natAbs)
-    rcases hEqScan : ((List.finRange d).drop 2).foldl
-      (fun (a1, id1, a2) j =>
-        let mj := (extrinsics j).natAbs
-        if mj < a1 then (mj, j, a1)
-        else if mj < a2 then (a1, id1, mj)
-        else (a1, id1, a2)) init with ⟨min1, idx1, min2⟩
-    rw [hEqScan] at hScan ⊢
-    dsimp only at hScan ⊢
-    rcases hScan with ⟨hM1Eq, _, ⟨j2, _, hM2Eq⟩, _⟩
-    have hNatAbs127 : ∀ j : Fin d, (extrinsics j).natAbs ≤ 127 := by
-      intro j; rcases hExtBnd j with ⟨h1, h2⟩; omega
-    have hMinOther127 : (if edge == idx1 then min2 else min1) ≤ 127 := by
-      split
-      · rw [hM2Eq]; exact hNatAbs127 j2
-      · rw [hM1Eq]; exact hNatAbs127 idx1
-    let minOther := if edge == idx1 then min2 else min1
-    have hProdLe : scaleNum * minOther ≤ scaleDen * 127 :=
-      Nat.le_trans (Nat.mul_le_mul_left scaleNum hMinOther127)
-                   (Nat.mul_le_mul_right 127 hScaleLe)
-    have hMagLe : (scaleNum * (if edge == idx1 then min2 else min1)) / scaleDen ≤ 127 := by
-      change (scaleNum * minOther) / scaleDen ≤ 127
-      have h1 := Nat.div_le_div_right (c := scaleDen) hProdLe
-      have h2 : (scaleDen * 127) / scaleDen = 127 := by
-        rw [Nat.mul_comm]; exact Nat.mul_div_left 127 hDenPos
-      omega
-    generalize (scaleNum * (if edge == idx1 then min2 else min1)) / scaleDen = mag at hMagLe ⊢
-    simp only [Int.ofNat_eq_natCast]
-    split
-    · omega
-    · split <;> omega
-  · intro deg chLlr msgs e newMsg hCh hMsgs hNew
+  · intro d hd scaleNum scaleDen diffs edge hScaleLe hDenPos
+    have hClampedBnd :
+        -127 ≤ minSumClampedLayerEdge scaleNum scaleDen diffs edge ∧
+        minSumClampedLayerEdge scaleNum scaleDen diffs edge ≤ 127 := by
+      unfold minSumClampedLayerEdge
+      exact minSumTwoMinEdge_bounded127 hd scaleNum scaleDen
+        (fun j => clampSymInt 127 (diffs j)) edge hScaleLe hDenPos
+        (fun j => (clampSymInt_127_spec (diffs j)).1)
+    refine ⟨hClampedBnd, ?_⟩
+    intro hDiffBnd
+    have hEqClamped : (fun j => clampSymInt 127 (diffs j)) = diffs := by
+      funext j
+      exact (clampSymInt_127_spec (diffs j)).2 (hDiffBnd j)
+    have hEdgeEq :
+        minSumClampedLayerEdge scaleNum scaleDen diffs edge =
+          minSumTwoMinEdge scaleNum scaleDen diffs edge := by
+      unfold minSumClampedLayerEdge
+      rw [hEqClamped]
+    exact ⟨hEdgeEq, hEdgeEq ▸ hClampedBnd.1, hEdgeEq ▸ hClampedBnd.2⟩
+  · intro deg chLlr msgs e newMsg hMsgs hNew
     dsimp only
-    have hRep := sumFinInt_replace msgs e newMsg
+    have hRepNew := sumFinInt_replace msgs e newMsg
+    have hRepZero := sumFinInt_replace msgs e 0
     have hUpdBnd : ∀ j : Fin deg,
         -Int.ofNat 127 ≤ (if j == e then newMsg else msgs j) ∧
         (if j == e then newMsg else msgs j) ≤ Int.ofNat 127 := by
@@ -1485,9 +1678,31 @@ theorem minsum_layer_bounded :
       by_cases hje : j == e
       · simp [hje, hNew.1, hNew.2]
       · simp [hje, (hMsgs j).1, (hMsgs j).2]
-    rcases sumFinInt_bound (fun j => if j == e then newMsg else msgs j) 127 hUpdBnd with ⟨hLo, hHi⟩
-    simp only [Int.ofNat_eq_natCast] at hLo hHi ⊢
-    refine ⟨by omega, by omega, by omega⟩
+    have hZeroBnd : ∀ j : Fin deg,
+        -Int.ofNat 127 ≤ (if j == e then (0 : Int) else msgs j) ∧
+        (if j == e then (0 : Int) else msgs j) ≤ Int.ofNat 127 := by
+      intro j
+      simp only [Int.ofNat_eq_natCast]
+      by_cases hje : j == e
+      · simp [hje]
+      · simp [hje, (hMsgs j).1, (hMsgs j).2]
+    rcases sumFinInt_bound (fun j => if j == e then newMsg else msgs j) 127 hUpdBnd with
+      ⟨hLoNew, hHiNew⟩
+    rcases sumFinInt_bound (fun j => if j == e then (0 : Int) else msgs j) 127 hZeroBnd with
+      ⟨hLoZero, hHiZero⟩
+    simp only [Int.ofNat_eq_natCast] at hLoNew hHiNew hLoZero hHiZero ⊢
+    refine ⟨by omega, by omega, by omega, ?_, ?_⟩
+    · intro hPin
+      rcases hPin with rfl | ⟨hChLo, hChHi⟩
+      · refine ⟨fun _ => ⟨by omega, by omega, by omega, by omega⟩,
+                fun _ => ⟨by omega, by omega, by omega, by omega⟩,
+                fun _ => ⟨by omega, by omega, by omega, by omega⟩⟩
+      · refine ⟨fun _ => ⟨by omega, by omega, by omega, by omega⟩,
+                fun _ => ⟨by omega, by omega, by omega, by omega⟩,
+                fun _ => ⟨by omega, by omega, by omega, by omega⟩⟩
+    · rintro ⟨hChLo, hChHi⟩
+      exact ⟨fun _ => ⟨by omega, by omega⟩,
+             fun _ => ⟨by omega, by omega, by omega, by omega⟩⟩
 
 /-! ### 3. QRN Bounded, Odd, Monotone & Blanked Transform (Theorem 56) -/
 

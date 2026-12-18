@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import array
+import json
 from pathlib import Path
 import sys
 
@@ -33,10 +34,26 @@ def main() -> int:
     with bobcat.Context() as ctx:
         print(f"Active context ISA: {bobcat.isa_name(ctx.active_isa)}")
         policy = bobcat.VerifyPolicy(odds_bits=8)
+        cal_json = _HERE.parent.parent / "data" / "calibration.json"
+        cal_cells = json.loads(cal_json.read_text(encoding="utf-8"))["cells"]
+        rs26_cell = next(
+            c for c in cal_cells
+            if c.get("profile") == "RS1B_26_9_POLY_GMD_B8_L1" or c.get("label") == "RS1B_26_9_POLY_GMD_B8_L1"
+        )
+        scale_q16 = int(rs26_cell.get("llr_scale_q16", 65536))
+        if "min_llr_scale_q16" in rs26_cell and "max_llr_scale_q16" in rs26_cell:
+            lo_s = int(rs26_cell["min_llr_scale_q16"])
+            hi_s = int(rs26_cell["max_llr_scale_q16"])
+            if hi_s >= lo_s > 0:
+                scale_q16 = min(max(scale_q16, lo_s), hi_s)
+        rs_pol_kw = {"llr_scale_q16": scale_q16}
+        if "es_n0_q20" in rs26_cell:
+            rs_pol_kw["es_n0_q20"] = int(rs26_cell["es_n0_q20"])
         rs_gmd_policy = bobcat.VerifyPolicy(
             tail_mode=bobcat.TailMode.CELL,
-            calibration_id=0x47E85F5F,
+            calibration_id=int(rs26_cell["calibration_id"]),
             odds_bits=8,
+            **rs_pol_kw,
         )
         ref_holdout = array.array("h", [2048] * 32)
 

@@ -77,25 +77,31 @@ int main(int argc, char **argv) {
     uint8_t out_char[256];
     uint8_t sys_bytes[16];
 
+    const int is_noisy = (strstr(workload, "_noisy") != NULL);
+    uint32_t acc_frames = 0u, rej_frames = 0u, wrg_frames = 0u;
     for (uint32_t f = 0; f < F; ++f) {
         int pcc = 0;
         run_ldpc_decoder(&ldpc, out_char, llr_bank + (size_t)f * N, &pcc);
-        (void)pcc; /* verified directly via CRC-16 and exact 64-frame expected_msgs memcmp below */
         memset(sys_bytes, 0, sizeof(sys_bytes));
         const uint32_t k_bits = (uint32_t)(ldpc.CodeLength - ldpc.NumberParityBits);
         for (uint32_t b = 0; b < k_bits; ++b) {
             if (out_char[b]) bench_set_bit_msb(sys_bytes, b, 1u);
         }
+        int checks_ok = (pcc == ldpc.NumberParityBits);
         if (check_crc16) {
             const uint16_t rx_crc = ((uint16_t)sys_bytes[14] << 8u) | (uint16_t)sys_bytes[15];
-            if (datac_crc16(sys_bytes, 14u) != rx_crc) return 1;
+            if (datac_crc16(sys_bytes, 14u) != rx_crc) checks_ok = 0;
         }
-        memcpy(all_decoded + (size_t)f * M_BYTES, sys_bytes, M_BYTES);
+        if (!checks_ok) {
+            if (!is_noisy) return 1;
+            ++rej_frames;
+        } else {
+            memcpy(all_decoded + (size_t)f * M_BYTES, sys_bytes, M_BYTES);
+            if (memcmp(sys_bytes, bank.expected_msgs + (size_t)f * M_BYTES, M_BYTES) == 0) ++acc_frames;
+            else ++wrg_frames;
+        }
     }
-    if (memcmp(all_decoded, bank.expected_msgs, (size_t)F * M_BYTES) != 0) {
-        fprintf(stderr, "codec2 decoded message mismatch on %s!\n", workload);
-        return 1;
-    }
+    if ((!is_noisy && (acc_frames != F || wrg_frames != 0u)) || acc_frames == 0u) return 1;
 
     for (uint32_t i = 0; i < BOBCAT_BENCH_WARMUP; ++i) {
         int pcc = 0;
@@ -113,16 +119,17 @@ int main(int argc, char **argv) {
         }
         if (check_crc16) {
             const uint16_t rx_crc = ((uint16_t)sys_bytes[14] << 8u) | (uint16_t)sys_bytes[15];
-            if (datac_crc16(sys_bytes, 14u) != rx_crc) return 1;
+            const int crc_ok = (datac_crc16(sys_bytes, 14u) == rx_crc);
+            if (!is_noisy && !crc_ok) return 1;
         }
         const uint64_t c1 = bench_tsc_stop();
         (void)pcc;
         cycles[s] = c1 - c0;
     }
 
-    bench_emit_json_result(
+    bench_emit_json_result_ex(
         workload, "codec2_mpdecode", "AVX-512-autovec", "LGPL-2.1",
-        "drowe67/codec2", CODEC2_SHA, F, 1u,
+        "drowe67/codec2", CODEC2_SHA, F, acc_frames, rej_frames, wrg_frames, 1u,
         cycles, BOBCAT_BENCH_SAMPLES, tsc_ghz,
         all_decoded, (size_t)F * M_BYTES);
 

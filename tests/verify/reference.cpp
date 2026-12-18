@@ -155,6 +155,36 @@ int main() {
             pol.calibration_id, bobcat::verify::kVerifyStandaloneCellTag, pol, &cell));
         pol.model = models[m];
 
+        // BC-P0-05: Out-of-regime llr_scale_q16 fails closed
+        pol.llr_scale_q16 = 1024u;
+        CHECK(!bobcat::verify::lookup_calibrated_cell(
+            pol.calibration_id, bobcat::verify::kVerifyStandaloneCellTag, pol, &cell));
+        pol.llr_scale_q16 = 250000u;
+        CHECK(!bobcat::verify::lookup_calibrated_cell(
+            pol.calibration_id, bobcat::verify::kVerifyStandaloneCellTag, pol, &cell));
+        pol.llr_scale_q16 = 65536u;
+
+        // BC-P0-04: Standalone BOBCAT_TAIL_CELL MUST reject singleton lists (count == 1)
+        // and 2-candidate lists where all rivals failed deterministic checks (rivals_lse == LOG_ZERO)
+        {
+            bobcat_context_t vctx{};
+            CHECK(bobcat_context_init(&vctx, sizeof(vctx), BOBCAT_ISA_AUTO, 0u) == BOBCAT_OK);
+            alignas(64) uint8_t vws[1024];
+            bobcat_candidate_t sc1[2] = {
+                { 40LL * 65536LL, 40LL * 65536LL, 0u, BOBCAT_CHECK_REENCODE | BOBCAT_CHECK_CRC, 0u, 16u },
+                { 10LL * 65536LL, 10LL * 65536LL, 1u, BOBCAT_CHECK_REENCODE | BOBCAT_CHECK_CRC, BOBCAT_CHECK_CRC, 16u }
+            };
+            bobcat_evidence_t sev{ sizeof(sev), BOBCAT_ABI_VERSION, 0u, 0u, BOBCAT_LOG_ZERO, 32LL * 65536LL };
+            bobcat_verify_result_t svr{};
+            CHECK(bobcat_verify(&vctx, &pol, &sev, sc1, 1u, { vws, sizeof(vws) }, &svr) == BOBCAT_OK);
+            CHECK(svr.accepted == 0u && (svr.flags & BOBCAT_V_CALIBRATED) == 0u);
+            CHECK(bobcat_verify(&vctx, &pol, &sev, sc1, 2u, { vws, sizeof(vws) }, &svr) == BOBCAT_OK);
+            CHECK(svr.accepted == 0u && (svr.flags & BOBCAT_V_CALIBRATED) == 0u);
+            sc1[1].failed = 0u;
+            CHECK(bobcat_verify(&vctx, &pol, &sev, sc1, 2u, { vws, sizeof(vws) }, &svr) == BOBCAT_OK);
+            CHECK(svr.accepted == 1u && (svr.flags & BOBCAT_V_CALIBRATED) != 0u);
+        }
+
         CHECK(bobcat::verify::lookup_calibrated_cell(
             pol.calibration_id, bobcat::verify::kVerifyStandaloneCellTag, pol, &cell));
 

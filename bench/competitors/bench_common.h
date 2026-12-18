@@ -243,7 +243,7 @@ static inline int bench_cmp_double(const void *a, const void *b) {
     return (da < db) ? -1 : ((da > db) ? 1 : 0);
 }
 
-static inline void bench_emit_json_result(
+static inline void bench_emit_json_result_ex(
     const char *workload,
     const char *impl,
     const char *simd_isa,
@@ -251,6 +251,9 @@ static inline void bench_emit_json_result(
     const char *repo,
     const char *sha,
     uint32_t frames_verified,
+    uint32_t accepted_frames,
+    uint32_t rejected_frames,
+    uint32_t wrong_frames,
     uint32_t batch_frames,
     const uint64_t *raw_cycles,
     size_t num_samples,
@@ -304,15 +307,38 @@ static inline void bench_emit_json_result(
     bench_sha256_hex(all_decoded_msgs, all_decoded_bytes, sha256_hex);
 
     printf("{\"workload\":\"%s\",\"impl\":\"%s\",\"simd_isa\":\"%s\",\"license\":\"%s\","
-           "\"repo\":\"%s\",\"sha\":\"%s\",\"frames_verified\":%u,\"samples\":%zu,\"batch\":%u,"
+           "\"repo\":\"%s\",\"sha\":\"%s\",\"frames_verified\":%u,"
+           "\"accepted_frames\":%u,\"rejected_frames\":%u,\"wrong_frames\":%u,"
+           "\"samples\":%zu,\"batch\":%u,"
            "\"median_ns\":%.1f,\"p99_ns\":%.1f,\"cycles_p50\":%.1f,\"tsc_ghz\":%.4f,"
            "\"decoded_sha256\":\"%s\"}\n",
            workload, impl, simd_isa, license, repo, sha,
-           frames_verified, num_samples, batch_frames,
+           frames_verified, accepted_frames, rejected_frames, wrong_frames,
+           num_samples, batch_frames,
            r_p50, r_p99, cyc_p50, tsc_ghz, sha256_hex);
 
     free(ns_arr);
     free(cyc_arr);
+}
+
+static inline void bench_emit_json_result(
+    const char *workload,
+    const char *impl,
+    const char *simd_isa,
+    const char *license,
+    const char *repo,
+    const char *sha,
+    uint32_t frames_verified,
+    uint32_t batch_frames,
+    const uint64_t *raw_cycles,
+    size_t num_samples,
+    double tsc_ghz,
+    const uint8_t *all_decoded_msgs,
+    size_t all_decoded_bytes) {
+    bench_emit_json_result_ex(
+        workload, impl, simd_isa, license, repo, sha,
+        frames_verified, frames_verified, 0u, 0u, batch_frames,
+        raw_cycles, num_samples, tsc_ghz, all_decoded_msgs, all_decoded_bytes);
 }
 
 static inline uint32_t bench_get_bit_msb(const uint8_t *buf, uint32_t bit_idx) {

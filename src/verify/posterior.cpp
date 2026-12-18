@@ -141,7 +141,8 @@ bobcat_status_t evaluate_candidates(
     size_t count,
     bobcat_rw_t workspace,
     bobcat_verify_result_t *out_staged,
-    uint32_t decoder_tag) noexcept {
+    uint32_t decoder_tag,
+    uint32_t observed_ref_bits) noexcept {
     if (count < 1u || count > BOBCAT_MAX_CANDIDATES) {
         return BOBCAT_ERR_INVALID_ARG;
     }
@@ -350,11 +351,15 @@ bobcat_status_t evaluate_candidates(
         }
         const int64_t list_margin_req =
             static_cast<int64_t>(policy.odds_bits + 1u) * int64_t{65536};
+        const bool allow_empty_rivals =
+            (decoder_tag != kVerifyStandaloneCellTag);
         const bool list_margin_ok =
-            (rivals_lse == BOBCAT_LOG_ZERO) ||
-            ((win.log_mass_lo - rivals_lse) >= list_margin_req);
+            (allow_empty_rivals && (rivals_lse == BOBCAT_LOG_ZERO)) ||
+            ((rivals_lse != BOBCAT_LOG_ZERO) && ((win.log_mass_lo - rivals_lse) >= list_margin_req));
 
         const bool min_cands_ok = (count >= static_cast<size_t>(cell.min_cands));
+        const bool ref_bits_ok =
+            (observed_ref_bits == UINT32_MAX) || (observed_ref_bits >= cell.min_ref_bits);
         const bool np_excess_ok =
             (e_np_q16 >= np_thresh_q16) &&
             ((e_np_q16 - np_thresh_q16) >= static_cast<int64_t>(cell.min_np_excess_q16));
@@ -363,6 +368,7 @@ bobcat_status_t evaluate_candidates(
             ((flags & BOBCAT_V_NP_PASS) != 0u) &&
             ((flags & BOBCAT_V_TIE) == 0u) &&
             min_cands_ok &&
+            ref_bits_ok &&
             np_excess_ok &&
             list_margin_ok;
 

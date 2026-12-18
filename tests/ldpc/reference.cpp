@@ -452,7 +452,7 @@ static void verify_adversarial_and_vtc_non_mutation() {
     pol.looks          = 2u;
     pol.odds_bits      = 4u;
     pol.calibration_id = bobcat::verify::find_calibrated_cell_id(
-        bobcat::verify::make_ldpc_hf_cell_tag(BOBCAT_LDPC_FT8, 0u, 0u), pol);
+        bobcat::verify::make_ldpc_hf_cell_tag(BOBCAT_LDPC_FT8, 25u, 0u, 0u), pol);
     CHECK(pol.calibration_id != 0u);
 
     alignas(64) static uint8_t ws[kLdpcWorkspaceBytes];
@@ -607,7 +607,7 @@ static void verify_adversarial_and_vtc_non_mutation() {
         p.order        = 0u;
         bobcat_verify_policy_t pol_d4 = pol;
         pol_d4.calibration_id = bobcat::verify::find_calibrated_cell_id(
-            bobcat::verify::make_ldpc_hf_cell_tag(BOBCAT_LDPC_DATAC4, 0u, 0u), pol_d4);
+            bobcat::verify::make_ldpc_hf_cell_tag(BOBCAT_LDPC_DATAC4, 25u, 0u, 0u), pol_d4);
         CHECK(pol_d4.calibration_id != 0u);
         bobcat_rx_t rx = { &pol_d4, { bad_llrs.data(), 1472u, 16u, 0u }, { ref_good, 64u, 16u, 0u } };
         CHECK(bobcat_ldpc_hf_decode(&ctx, &p, &rx, { ws, sizeof(ws) }, { ro_out, 54u }, ro_rep) == BOBCAT_ERR_UNCORRECTABLE);
@@ -631,7 +631,7 @@ static void verify_adversarial_and_vtc_non_mutation() {
         }
         bobcat_verify_policy_t pol_ft2 = pol;
         pol_ft2.calibration_id = bobcat::verify::find_calibrated_cell_id(
-            bobcat::verify::make_ldpc_hf_cell_tag(BOBCAT_LDPC_FT8, 2u, 0u), pol_ft2);
+            bobcat::verify::make_ldpc_hf_cell_tag(BOBCAT_LDPC_FT8, 25u, 2u, 0u), pol_ft2);
         CHECK(pol_ft2.calibration_id != 0u);
         bobcat_rx_t rx_noref = { &pol_ft2, { llrs, 174u, 16u, 0u }, { nullptr, 0u, 0u, 0u } };
         CHECK(bobcat_ldpc_hf_decode(&ctx, &p, &rx_noref, { ws, sizeof(ws) }, { ro_out, 10u }, ro_rep) == BOBCAT_ERR_REJECTED_UNVERIFIED);
@@ -656,7 +656,7 @@ static void *bounded_stack_worker(void *arg) {
     pol.looks          = 2u;
     pol.odds_bits      = 4u;
     pol.calibration_id = bobcat::verify::find_calibrated_cell_id(
-        bobcat::verify::make_ldpc_hf_cell_tag(BOBCAT_LDPC_DATAC1, 0u, 0u), pol);
+        bobcat::verify::make_ldpc_hf_cell_tag(BOBCAT_LDPC_DATAC1, 25u, 0u, 0u), pol);
     CHECK(pol.calibration_id != 0u);
 
     int16_t ref_good[32];

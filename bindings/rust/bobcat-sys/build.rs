@@ -1,10 +1,22 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-const X86_TAIL_DISABLES: &[&str] = &[
+const FALLBACK_COMMON_CXX_FLAGS: &[&str] = &[
+    "-Wall",
+    "-Wextra",
+    "-Wpedantic",
+    "-Wvla",
+    "-fno-exceptions",
+    "-fno-rtti",
+    "-fno-lto",
+    "-fvisibility=hidden",
+    "-fvisibility-inlines-hidden",
+];
+
+const FALLBACK_X86_TAIL_DISABLES: &[&str] = &[
     "-mno-aes",
     "-mno-pclmul",
     "-mno-vaes",
@@ -17,7 +29,7 @@ const X86_TAIL_DISABLES: &[&str] = &[
     "-mno-adx",
 ];
 
-const X86_BASELINE_PREFIX: &[&str] = &[
+const FALLBACK_X86_BASELINE_PREFIX: &[&str] = &[
     "-march=x86-64",
     "-mno-mmx",
     "-mno-sse",
@@ -33,13 +45,11 @@ const X86_BASELINE_PREFIX: &[&str] = &[
     "-mno-f16c",
 ];
 
-const ARM64_BASELINE_FLAGS: &[&str] = &[
+const FALLBACK_ARM64_BASELINE_FLAGS: &[&str] = &[
     "-march=armv8-a+nosimd+nocrypto",
     "-mgeneral-regs-only",
     "-mno-outline-atomics",
 ];
-
-const ARM64_NEON_FLAGS: &[&str] = &["-march=armv8-a+simd+nocrypto", "-mno-outline-atomics"];
 
 struct SimdTu {
     rel_path: String,
@@ -47,99 +57,10 @@ struct SimdTu {
     flags: Vec<String>,
 }
 
-fn x86_baseline_flags() -> Vec<String> {
-    X86_BASELINE_PREFIX
-        .iter()
-        .chain(X86_TAIL_DISABLES.iter())
-        .map(|s| (*s).to_string())
-        .collect()
-}
-
-fn root_simd_tus(target_arch: &str) -> Vec<SimdTu> {
-    let mut out = Vec::new();
-    let tail = || X86_TAIL_DISABLES.iter().map(|s| (*s).to_string());
-    if target_arch == "x86_64" {
-        let specs: &[(&str, &str, &[&str])] = &[
-            (
-                "src/kernels/bobcat_kernels_ssse3.cpp",
-                "BOBCAT_HAS_KERNEL_SSSE3=1",
-                &[
-                    "-march=x86-64",
-                    "-mssse3",
-                    "-mno-sse4.1",
-                    "-mno-sse4.2",
-                    "-mno-avx",
-                    "-mno-avx2",
-                    "-mno-avx512f",
-                    "-mno-gfni",
-                ],
-            ),
-            (
-                "src/kernels/bobcat_kernels_avx2.cpp",
-                "BOBCAT_HAS_KERNEL_AVX2=1",
-                &[
-                    "-march=x86-64",
-                    "-mavx2",
-                    "-mno-avx512f",
-                    "-mno-gfni",
-                    "-mno-fma",
-                    "-mno-f16c",
-                ],
-            ),
-            (
-                "src/kernels/bobcat_kernels_avx2_gfni.cpp",
-                "BOBCAT_HAS_KERNEL_AVX2_GFNI=1",
-                &[
-                    "-march=x86-64",
-                    "-mavx2",
-                    "-mgfni",
-                    "-mno-avx512f",
-                    "-mno-fma",
-                    "-mno-f16c",
-                ],
-            ),
-            (
-                "src/kernels/bobcat_kernels_avx512.cpp",
-                "BOBCAT_HAS_KERNEL_AVX512=1",
-                &[
-                    "-march=x86-64",
-                    "-mavx512f",
-                    "-mavx512bw",
-                    "-mavx512vl",
-                    "-mno-avx512dq",
-                    "-mno-gfni",
-                ],
-            ),
-            (
-                "src/kernels/bobcat_kernels_avx512_gfni.cpp",
-                "BOBCAT_HAS_KERNEL_AVX512_GFNI=1",
-                &[
-                    "-march=x86-64",
-                    "-mavx512f",
-                    "-mavx512bw",
-                    "-mavx512vl",
-                    "-mno-avx512dq",
-                    "-mgfni",
-                ],
-            ),
-        ];
-        for (rel, def, prefix) in specs {
-            let mut flags: Vec<String> = prefix.iter().map(|s| (*s).to_string()).collect();
-            flags.extend(tail());
-            out.push(SimdTu {
-                rel_path: (*rel).to_string(),
-                define: (*def).to_string(),
-                flags,
-            });
-        }
-    } else if target_arch == "aarch64" {
-        out.push(SimdTu {
-            rel_path: "src/kernels/bobcat_kernels_neon_v80.cpp".to_string(),
-            define: "BOBCAT_HAS_KERNEL_NEON_V80=1".to_string(),
-            flags: ARM64_NEON_FLAGS.iter().map(|s| (*s).to_string()).collect(),
-        });
-    }
-    out
+struct IsaConfig {
+    common_flags: Vec<String>,
+    baseline_flags: Vec<String>,
+    vars: BTreeMap<String, Vec<String>>,
 }
 
 fn strip_cmake_line_comment(line: &str) -> &str {
@@ -149,121 +70,326 @@ fn strip_cmake_line_comment(line: &str) -> &str {
     }
 }
 
-/// Parses `list(APPEND BOBCAT_CORE_SOURCES ...)` entries from `src/<mod>/sources.cmake`.
-fn parse_sources_cmake(path: &Path, out: &mut Vec<String>) {
-    let text = fs::read_to_string(path)
-        .unwrap_or_else(|e| panic!("failed to read {}: {e}", path.display()));
+fn eval_cmake_if_cond(cond: &str, target_arch: &str) -> bool {
+    if cond.contains("CMAKE_SYSTEM_PROCESSOR") {
+        if cond.contains("x86_64") || cond.contains("AMD64") {
+            target_arch == "x86_64"
+        } else if cond.contains("aarch64") || cond.contains("arm64") {
+            target_arch == "aarch64"
+        } else {
+            false
+        }
+    } else {
+        !(cond.contains("BOBCAT_WARNINGS_AS_ERRORS") || cond.contains("BOBCAT_TEST_HOOKS"))
+    }
+}
+
+fn expand_cmake_tokens(raw_tokens: &[&str], vars: &BTreeMap<String, Vec<String>>) -> Vec<String> {
+    let mut out = Vec::new();
+    for tok in raw_tokens {
+        let t = tok.trim_matches('"');
+        if let Some(var_name) = t.strip_prefix("${").and_then(|s| s.strip_suffix('}')) {
+            if let Some(vals) = vars.get(var_name) {
+                out.extend(vals.iter().cloned());
+            }
+        } else if !t.is_empty() {
+            out.push(t.to_string());
+        }
+    }
+    out
+}
+
+struct CmakeStmt {
+    cmd: String,
+    args: String,
+}
+
+/// Tokenizes top-level `cmd(args)` statements while tracking nested parentheses.
+fn parse_cmake_statements(text: &str) -> Vec<CmakeStmt> {
     let mut cleaned = String::with_capacity(text.len());
     for line in text.lines() {
         cleaned.push_str(strip_cmake_line_comment(line));
         cleaned.push('\n');
     }
-    let mut rest = cleaned.as_str();
-    while let Some(pos) = rest.find("list(") {
-        let after = &rest[pos + 5..];
-        let Some(end) = after.find(')') else {
+
+    let mut stmts = Vec::new();
+    let bytes = cleaned.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i >= bytes.len() {
             break;
+        }
+        let cmd_start = i;
+        while i < bytes.len() && !bytes[i].is_ascii_whitespace() && bytes[i] != b'(' {
+            i += 1;
+        }
+        let cmd = cleaned[cmd_start..i].to_ascii_lowercase();
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i >= bytes.len() || bytes[i] != b'(' {
+            while i < bytes.len() && bytes[i] != b'\n' {
+                i += 1;
+            }
+            continue;
+        }
+        i += 1; // consume '('
+        let args_start = i;
+        let mut depth = 1usize;
+        let mut in_quotes = false;
+        while i < bytes.len() && depth > 0 {
+            let b = bytes[i];
+            if b == b'"' {
+                in_quotes = !in_quotes;
+            } else if !in_quotes {
+                if b == b'(' {
+                    depth += 1;
+                } else if b == b')' {
+                    depth -= 1;
+                    if depth == 0 {
+                        break;
+                    }
+                }
+            }
+            i += 1;
+        }
+        let args = cleaned[args_start..i].to_string();
+        if i < bytes.len() && bytes[i] == b')' {
+            i += 1;
+        }
+        if !cmd.is_empty() {
+            stmts.push(CmakeStmt { cmd, args });
+        }
+    }
+    stmts
+}
+
+fn parse_bobcat_isa_cmake(path: &Path, target_arch: &str) -> IsaConfig {
+    let mut vars: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    vars.insert(
+        "BOBCAT_X86_TAIL_DISABLES".to_string(),
+        FALLBACK_X86_TAIL_DISABLES
+            .iter()
+            .map(|s| (*s).to_string())
+            .collect(),
+    );
+    let mut common_flags = Vec::new();
+    let mut baseline_flags = Vec::new();
+
+    if path.is_file() {
+        let text = fs::read_to_string(path)
+            .unwrap_or_else(|e| panic!("failed to read {}: {e}", path.display()));
+        // Stack of (parent_active, branch_taken, current_active)
+        let mut cond_stack: Vec<(bool, bool, bool)> = Vec::new();
+        let is_active = |st: &[(bool, bool, bool)]| match st.last() { Some(x) => x.2, None => true };
+
+        for stmt in parse_cmake_statements(&text) {
+            match stmt.cmd.as_str() {
+                "if" => {
+                    let parent = is_active(&cond_stack);
+                    let c = eval_cmake_if_cond(&stmt.args, target_arch);
+                    cond_stack.push((parent, c, parent && c));
+                }
+                "elseif" => {
+                    if let Some((parent, taken, _)) = cond_stack.pop() {
+                        if taken {
+                            cond_stack.push((parent, true, false));
+                        } else {
+                            let c = eval_cmake_if_cond(&stmt.args, target_arch);
+                            cond_stack.push((parent, c, parent && c));
+                        }
+                    }
+                }
+                "else" => {
+                    if let Some((parent, taken, _)) = cond_stack.pop() {
+                        cond_stack.push((parent, true, parent && !taken));
+                    }
+                }
+                "endif" => {
+                    let _ = cond_stack.pop();
+                }
+                "set" if is_active(&cond_stack) => {
+                    let toks: Vec<&str> = stmt.args.split_whitespace().collect();
+                    if let Some((&var_name, rest)) = toks.split_first() {
+                        let expanded = expand_cmake_tokens(rest, &vars);
+                        vars.insert(var_name.to_string(), expanded);
+                    }
+                }
+                "list" if is_active(&cond_stack) => {
+                    let toks: Vec<&str> = stmt.args.split_whitespace().collect();
+                    if toks.len() >= 3 && toks[0] == "APPEND" {
+                        let expanded = expand_cmake_tokens(&toks[2..], &vars);
+                        if toks[1] == "BOBCAT_COMMON_CXX_FLAGS" {
+                            for f in expanded {
+                                if f != "-Werror" && f != "-fstack-usage" {
+                                    common_flags.push(f);
+                                }
+                            }
+                        } else if toks[1] == "BOBCAT_BASELINE_ISA_FLAGS" {
+                            baseline_flags.extend(expanded);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    if common_flags.is_empty() {
+        common_flags = FALLBACK_COMMON_CXX_FLAGS
+            .iter()
+            .map(|s| (*s).to_string())
+            .collect();
+    }
+    if baseline_flags.is_empty() {
+        baseline_flags = match target_arch {
+            "x86_64" => FALLBACK_X86_BASELINE_PREFIX
+                .iter()
+                .chain(FALLBACK_X86_TAIL_DISABLES.iter())
+                .map(|s| (*s).to_string())
+                .collect(),
+            "aarch64" => FALLBACK_ARM64_BASELINE_FLAGS
+                .iter()
+                .map(|s| (*s).to_string())
+                .collect(),
+            _ => Vec::new(),
         };
-        let body = &after[..end];
-        let tokens: Vec<&str> = body.split_whitespace().collect();
-        if tokens.len() >= 3 && tokens[0] == "APPEND" && tokens[1] == "BOBCAT_CORE_SOURCES" {
-            for tok in &tokens[2..] {
+    }
+
+    IsaConfig {
+        common_flags,
+        baseline_flags,
+        vars,
+    }
+}
+
+/// Parses `set(BOBCAT_CORE_SOURCES ...)` and `list(APPEND BOBCAT_CORE_SOURCES ...)` entries.
+fn parse_sources_cmake(path: &Path, out: &mut Vec<String>) {
+    let text = fs::read_to_string(path)
+        .unwrap_or_else(|e| panic!("failed to read {}: {e}", path.display()));
+    for stmt in parse_cmake_statements(&text) {
+        let toks: Vec<&str> = stmt.args.split_whitespace().collect();
+        if stmt.cmd == "set" && toks.len() >= 2 && toks[0] == "BOBCAT_CORE_SOURCES" {
+            for tok in &toks[1..] {
                 let unq = tok.trim_matches('"');
-                if unq.ends_with(".cpp") || unq.ends_with(".c") {
+                if (unq.ends_with(".cpp") || unq.ends_with(".c")) && !unq.contains("${") {
+                    out.push(unq.to_string());
+                }
+            }
+        } else if stmt.cmd == "list"
+            && toks.len() >= 3
+            && toks[0] == "APPEND"
+            && toks[1] == "BOBCAT_CORE_SOURCES"
+        {
+            for tok in &toks[2..] {
+                let unq = tok.trim_matches('"');
+                if (unq.ends_with(".cpp") || unq.ends_with(".c")) && !unq.contains("${") {
                     out.push(unq.to_string());
                 }
             }
         }
-        rest = &after[end + 1..];
     }
 }
 
-/// Parses `bobcat_add_simd_tu(...)` calls inside arch-guarded blocks from `src/<mod>/simd.cmake`.
-fn parse_simd_cmake(path: &Path, target_arch: &str, out: &mut Vec<SimdTu>) {
+/// Parses `foreach(_mod IN ITEMS ...)` module dispatch list from root `CMakeLists.txt`.
+fn parse_root_modules(path: &Path) -> Vec<String> {
+    let mut mods = Vec::new();
+    if let Ok(text) = fs::read_to_string(path) {
+        for stmt in parse_cmake_statements(&text) {
+            if stmt.cmd == "foreach" {
+                let toks: Vec<&str> = stmt.args.split_whitespace().collect();
+                if toks.len() >= 4 && toks[0] == "_mod" && toks[1] == "IN" && toks[2] == "ITEMS" {
+                    for m in &toks[3..] {
+                        let clean = m.trim_matches('"');
+                        if !clean.is_empty() {
+                            mods.push(clean.to_string());
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if mods.is_empty() {
+        for m in [
+            "rs1b",
+            "qr_header",
+            "golay_short",
+            "viterbi_wava",
+            "mlse",
+            "osd",
+            "ldpc_hf",
+            "vara_hf",
+            "adsb",
+            "ble",
+            "rfid",
+        ] {
+            mods.push(m.to_string());
+        }
+    }
+    mods
+}
+
+/// Parses `bobcat_add_simd_tu(...)` calls inside arch-guarded blocks from `CMakeLists.txt` or `simd.cmake`.
+fn parse_simd_cmake(
+    path: &Path,
+    target_arch: &str,
+    vars: &BTreeMap<String, Vec<String>>,
+    out: &mut Vec<SimdTu>,
+) {
     let text = fs::read_to_string(path)
         .unwrap_or_else(|e| panic!("failed to read {}: {e}", path.display()));
-    let mut active = true;
-    let mut in_call = false;
-    let mut call_buf = String::new();
+    let mut cond_stack: Vec<(bool, bool, bool)> = Vec::new();
+    let is_active = |st: &[(bool, bool, bool)]| match st.last() { Some(x) => x.2, None => true };
 
-    for raw_line in text.lines() {
-        let line = strip_cmake_line_comment(raw_line).trim();
-        if line.is_empty() {
-            continue;
-        }
-        if !in_call {
-            if line.starts_with("if(") || line.starts_with("elseif(") {
-                if line.contains("x86_64") || line.contains("AMD64") {
-                    active = target_arch == "x86_64";
-                } else if line.contains("aarch64") || line.contains("arm64") {
-                    active = target_arch == "aarch64";
-                } else {
-                    active = false;
-                }
-                continue;
+    for stmt in parse_cmake_statements(&text) {
+        match stmt.cmd.as_str() {
+            "if" => {
+                let parent = is_active(&cond_stack);
+                let c = eval_cmake_if_cond(&stmt.args, target_arch);
+                cond_stack.push((parent, c, parent && c));
             }
-            if line.starts_with("else(") {
-                active = false;
-                continue;
-            }
-            if line.starts_with("endif(") {
-                active = true;
-                continue;
-            }
-            if let Some(pos) = line.find("bobcat_add_simd_tu(") {
-                in_call = true;
-                call_buf.clear();
-                call_buf.push_str(&line[pos + "bobcat_add_simd_tu(".len()..]);
-                if let Some(end) = call_buf.find(')') {
-                    let body = call_buf[..end].to_string();
-                    in_call = false;
-                    if active {
-                        push_simd_tu_from_body(&body, out);
+            "elseif" => {
+                if let Some((parent, taken, _)) = cond_stack.pop() {
+                    if taken {
+                        cond_stack.push((parent, true, false));
+                    } else {
+                        let c = eval_cmake_if_cond(&stmt.args, target_arch);
+                        cond_stack.push((parent, c, parent && c));
                     }
-                } else {
-                    call_buf.push(' ');
                 }
             }
-        } else if let Some(end) = line.find(')') {
-            call_buf.push_str(&line[..end]);
-            let body = call_buf.clone();
-            in_call = false;
-            if active {
-                push_simd_tu_from_body(&body, out);
+            "else" => {
+                if let Some((parent, taken, _)) = cond_stack.pop() {
+                    cond_stack.push((parent, true, parent && !taken));
+                }
             }
-        } else {
-            call_buf.push_str(line);
-            call_buf.push(' ');
+            "endif" => {
+                let _ = cond_stack.pop();
+            }
+            "bobcat_add_simd_tu" if is_active(&cond_stack) => {
+                let tokens: Vec<&str> = stmt.args.split_whitespace().collect();
+                if tokens.len() >= 4 {
+                    let rel_path = tokens[1].trim_matches('"').to_string();
+                    let def_name = tokens[2].trim_matches('"');
+                    let define = if def_name.contains('=') {
+                        def_name.to_string()
+                    } else {
+                        format!("{def_name}=1")
+                    };
+                    let flags = expand_cmake_tokens(&tokens[3..], vars);
+                    out.push(SimdTu {
+                        rel_path,
+                        define,
+                        flags,
+                    });
+                }
+            }
+            _ => {}
         }
     }
-}
-
-fn push_simd_tu_from_body(body: &str, out: &mut Vec<SimdTu>) {
-    let tokens: Vec<&str> = body.split_whitespace().collect();
-    if tokens.len() < 4 {
-        return;
-    }
-    let rel_path = tokens[1].trim_matches('"').to_string();
-    let def_name = tokens[2].trim_matches('"');
-    let define = if def_name.contains('=') {
-        def_name.to_string()
-    } else {
-        format!("{def_name}=1")
-    };
-    let mut flags = Vec::new();
-    for tok in &tokens[3..] {
-        let t = tok.trim_matches('"');
-        if t == "${BOBCAT_X86_TAIL_DISABLES}" {
-            flags.extend(X86_TAIL_DISABLES.iter().map(|s| (*s).to_string()));
-        } else if !t.is_empty() {
-            flags.push(t.to_string());
-        }
-    }
-    out.push(SimdTu {
-        rel_path,
-        define,
-        flags,
-    });
 }
 
 fn emit_rerun_tree(dir: &Path) {
@@ -283,8 +409,12 @@ fn emit_rerun_tree(dir: &Path) {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_tu_args(
     cxx: &str,
+    common_flags: &[String],
+    enable_werror: bool,
+    enable_stack_usage: bool,
     src: &Path,
     obj: &Path,
     inc_dir: &Path,
@@ -298,21 +428,17 @@ fn build_tu_args(
         "-O3".to_string(),
         "-DNDEBUG".to_string(),
         "-fPIC".to_string(),
-        "-Wall".to_string(),
-        "-Wextra".to_string(),
-        "-Wpedantic".to_string(),
-        "-Wvla".to_string(),
-        "-Werror".to_string(),
-        "-fno-exceptions".to_string(),
-        "-fno-rtti".to_string(),
-        "-fno-lto".to_string(),
-        "-fvisibility=hidden".to_string(),
-        "-fvisibility-inlines-hidden".to_string(),
-        "-fstack-usage".to_string(),
-        "-DBOBCAT_BUILDING=1".to_string(),
-        "-DBOBCAT_STATIC=1".to_string(),
-        "-DBOBCAT_ENABLE_TEST_HOOKS=0".to_string(),
     ];
+    args.extend(common_flags.iter().cloned());
+    if enable_werror {
+        args.push("-Werror".to_string());
+    }
+    if enable_stack_usage {
+        args.push("-fstack-usage".to_string());
+    }
+    args.push("-DBOBCAT_BUILDING=1".to_string());
+    args.push("-DBOBCAT_STATIC=1".to_string());
+    args.push("-DBOBCAT_ENABLE_TEST_HOOKS=0".to_string());
     for d in extra_defs {
         args.push(format!("-D{d}"));
     }
@@ -328,8 +454,12 @@ fn build_tu_args(
     args
 }
 
+#[allow(clippy::too_many_arguments)]
 fn compile_tu(
     cxx: &str,
+    common_flags: &[String],
+    enable_werror: bool,
+    enable_stack_usage: bool,
     src: &Path,
     obj: &Path,
     inc_dir: &Path,
@@ -337,7 +467,18 @@ fn compile_tu(
     extra_defs: &[String],
     isa_flags: &[String],
 ) {
-    let args = build_tu_args(cxx, src, obj, inc_dir, src_dir, extra_defs, isa_flags);
+    let args = build_tu_args(
+        cxx,
+        common_flags,
+        enable_werror,
+        enable_stack_usage,
+        src,
+        obj,
+        inc_dir,
+        src_dir,
+        extra_defs,
+        isa_flags,
+    );
     let status = Command::new(&args[0])
         .args(&args[1..])
         .status()
@@ -363,16 +504,32 @@ fn json_escape(s: &str) -> String {
     out.push('"');
     out
 }
+
+#[allow(clippy::too_many_arguments)]
 fn write_compile_commands(
     out_dir: &Path,
     cxx: &str,
+    common_flags: &[String],
+    enable_werror: bool,
+    enable_stack_usage: bool,
     inc_dir: &Path,
     src_dir: &Path,
     jobs: &[CompileJob],
 ) {
     let mut json = String::from("[\n");
     for (idx, j) in jobs.iter().enumerate() {
-        let args = build_tu_args(cxx, &j.src, &j.obj, inc_dir, src_dir, &j.defs, &j.flags);
+        let args = build_tu_args(
+            cxx,
+            common_flags,
+            enable_werror,
+            enable_stack_usage,
+            &j.src,
+            &j.obj,
+            inc_dir,
+            src_dir,
+            &j.defs,
+            &j.flags,
+        );
         json.push_str("  {\n");
         json.push_str(&format!(
             "    \"directory\": {},\n",
@@ -402,6 +559,7 @@ fn write_compile_commands(
     json.push_str("]\n");
     fs::write(out_dir.join("compile_commands.json"), json).expect("write compile_commands.json");
 }
+
 struct CompileJob {
     src: PathBuf,
     obj: PathBuf,
@@ -409,124 +567,148 @@ struct CompileJob {
     flags: Vec<String>,
 }
 
-fn run_jobs_parallel(cxx: &str, inc_dir: &Path, src_dir: &Path, jobs: &[CompileJob]) {
+fn run_jobs_parallel(
+    cxx: &str,
+    common_flags: &[String],
+    enable_werror: bool,
+    enable_stack_usage: bool,
+    inc_dir: &Path,
+    src_dir: &Path,
+    jobs: &[CompileJob],
+) {
     let max_threads = env::var("NUM_JOBS")
         .ok()
         .and_then(|s| s.parse::<usize>().ok())
-        .unwrap_or(4)
-        .clamp(1, 8)
+        .filter(|&n| n > 0)
+        .unwrap_or_else(|| {
+            std::thread::available_parallelism()
+                .map(|n| n.get())
+                .unwrap_or(4)
+        })
         .min(jobs.len().max(1));
-
-    if max_threads <= 1 {
-        for j in jobs {
-            compile_tu(cxx, &j.src, &j.obj, inc_dir, src_dir, &j.defs, &j.flags);
-        }
-        return;
-    }
 
     let next_idx = std::sync::atomic::AtomicUsize::new(0);
     std::thread::scope(|s| {
         for _ in 0..max_threads {
-            let next_ref = &next_idx;
-            s.spawn(move || loop {
-                let idx = next_ref.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            s.spawn(|| loop {
+                let idx = next_idx.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 if idx >= jobs.len() {
                     break;
                 }
                 let j = &jobs[idx];
-                compile_tu(cxx, &j.src, &j.obj, inc_dir, src_dir, &j.defs, &j.flags);
+                compile_tu(
+                    cxx,
+                    common_flags,
+                    enable_werror,
+                    enable_stack_usage,
+                    &j.src,
+                    &j.obj,
+                    inc_dir,
+                    src_dir,
+                    &j.defs,
+                    &j.flags,
+                );
             });
         }
     });
 }
 
 fn main() {
+    let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
+    let out_dir = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR"));
+    let target_arch = env::var("CARGO_CFG_TARGET_ARCH").unwrap_or_default();
+    let target_os = env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
+    let target_env = env::var("CARGO_CFG_TARGET_ENV").unwrap_or_default();
+
     println!("cargo:rerun-if-env-changed=BOBCAT_LIB_DIR");
+    println!("cargo:rerun-if-env-changed=BOBCAT_STATIC");
+    println!("cargo:rerun-if-env-changed=BOBCAT_RUST_WERROR");
+    println!("cargo:rerun-if-env-changed=BOBCAT_RUST_STACK_USAGE");
     println!("cargo:rerun-if-env-changed=CXX");
     println!("cargo:rerun-if-env-changed=AR");
 
-    let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
-    let repo_root = manifest_dir
-        .join("../../..")
-        .canonicalize()
-        .expect("locate bobcat repo root");
-    let out_dir = PathBuf::from(env::var("OUT_DIR").unwrap());
-    let target_arch = env::var("CARGO_CFG_TARGET_ARCH").unwrap();
-    let target_os = env::var("CARGO_CFG_TARGET_OS").unwrap();
-
-    // Optional pre-built library override via BOBCAT_LIB_DIR
     if let Ok(lib_dir) = env::var("BOBCAT_LIB_DIR") {
-        let lib_dir_path = Path::new(&lib_dir);
         println!("cargo:rustc-link-search=native={lib_dir}");
-        if lib_dir_path.join("libbobcat_static.a").is_file() {
+        let force_static = env::var("BOBCAT_STATIC").ok().as_deref() == Some("1");
+        if force_static {
             println!("cargo:rustc-link-lib=static=bobcat_static");
-        } else if lib_dir_path.join("libbobcat.a").is_file() {
-            println!("cargo:rustc-link-lib=static=bobcat");
+            if target_os == "macos" {
+                println!("cargo:rustc-link-lib=c++");
+            } else if target_os != "windows" {
+                println!("cargo:rustc-link-lib=stdc++");
+            }
         } else {
             println!("cargo:rustc-link-lib=dylib=bobcat");
-            if target_os == "linux" {
-                println!("cargo:rustc-link-arg=-Wl,-rpath,{lib_dir}");
-            }
-        }
-        if target_os == "macos" {
-            println!("cargo:rustc-link-lib=c++");
-        } else if target_os != "windows" {
-            println!("cargo:rustc-link-lib=stdc++");
         }
         return;
     }
 
+    if target_env == "msvc" {
+        panic!(
+            "MSVC builds require prebuilt Bobcat binaries via BOBCAT_LIB_DIR \
+             (per-TU GCC/Clang SIMD isolation flags require GCC or Clang)."
+        );
+    }
+
+    let repo_root = {
+        let staged = manifest_dir.join("csrc");
+        if staged.join("include/bobcat/bobcat.h").is_file() {
+            staged
+        } else {
+            manifest_dir
+                .join("../../..")
+                .canonicalize()
+                .expect("locate Bobcat repository root")
+        }
+    };
+
     let inc_dir = repo_root.join("include");
     let src_dir = repo_root.join("src");
-    println!(
-        "cargo:rerun-if-changed={}",
-        repo_root.join("CMakeLists.txt").display()
-    );
-    println!(
-        "cargo:rerun-if-changed={}",
-        repo_root.join("cmake/BobcatISA.cmake").display()
-    );
+    let root_cmake = repo_root.join("CMakeLists.txt");
+    let isa_cmake = repo_root.join("cmake/BobcatISA.cmake");
+    println!("cargo:rerun-if-changed={}", root_cmake.display());
+    println!("cargo:rerun-if-changed={}", isa_cmake.display());
     emit_rerun_tree(&inc_dir);
     emit_rerun_tree(&src_dir);
 
     let cxx = env::var("CXX").unwrap_or_else(|_| "c++".to_string());
     let ar = env::var("AR").unwrap_or_else(|_| "ar".to_string());
+    let enable_werror = env::var("BOBCAT_RUST_WERROR").ok().as_deref() == Some("1");
+    let enable_stack_usage = env::var("BOBCAT_RUST_STACK_USAGE").ok().as_deref() == Some("1");
 
     let obj_dir = out_dir.join("bobcat_objs");
     let _ = fs::remove_dir_all(&obj_dir);
     fs::create_dir_all(&obj_dir).expect("create bobcat_objs dir");
 
-    let baseline_flags: Vec<String> = match target_arch.as_str() {
-        "x86_64" => x86_baseline_flags(),
-        "aarch64" => ARM64_BASELINE_FLAGS.iter().map(|s| (*s).to_string()).collect(),
-        _ => Vec::new(),
-    };
+    let isa_cfg = parse_bobcat_isa_cmake(&isa_cmake, &target_arch);
+    if matches!(target_arch.as_str(), "x86_64" | "aarch64") {
+        assert!(
+            !isa_cfg.baseline_flags.is_empty(),
+            "parsed empty baseline ISA flags for {target_arch}"
+        );
+    }
 
-    // 1. Collect all core/baseline TUs matching CMakeLists.txt
-    let mut core_sources: Vec<String> = vec![
-        "src/core/api.cpp".to_string(),
-        "src/core/dispatch.cpp".to_string(),
-        "src/core/commit.cpp".to_string(),
-        "src/verify/api.cpp".to_string(),
-        "src/verify/posterior.cpp".to_string(),
-        "src/verify/calibration.cpp".to_string(),
-        "src/kernels/bobcat_kernels_scalar.cpp".to_string(),
-    ];
+    let mut core_sources: Vec<String> = Vec::new();
+    if root_cmake.is_file() {
+        parse_sources_cmake(&root_cmake, &mut core_sources);
+    }
+    if core_sources.is_empty() {
+        core_sources.extend(
+            [
+                "src/core/api.cpp",
+                "src/core/dispatch.cpp",
+                "src/core/commit.cpp",
+                "src/verify/api.cpp",
+                "src/verify/posterior.cpp",
+                "src/verify/calibration.cpp",
+                "src/kernels/bobcat_kernels_scalar.cpp",
+            ]
+            .into_iter()
+            .map(str::to_string),
+        );
+    }
 
-    const MODULE_ENTRIES: &[&str] = &[
-        "rs1b",
-        "qr_header",
-        "golay_short",
-        "viterbi_wava",
-        "mlse",
-        "osd",
-        "ldpc_hf",
-        "vara_hf",
-        "adsb",
-        "ble",
-        "rfid",
-    ];
-    for m in MODULE_ENTRIES {
+    for m in parse_root_modules(&root_cmake) {
         let live_api = format!("src/{m}/api.cpp");
         if repo_root.join(&live_api).is_file() {
             core_sources.push(live_api);
@@ -535,8 +717,10 @@ fn main() {
         }
     }
 
-    // Auto-discover module sources.cmake and simd.cmake (picks up M1/M2 and future M3 modules!)
-    let mut simd_tus = root_simd_tus(&target_arch);
+    let mut simd_tus: Vec<SimdTu> = Vec::new();
+    if root_cmake.is_file() {
+        parse_simd_cmake(&root_cmake, &target_arch, &isa_cfg.vars, &mut simd_tus);
+    }
     let mut subdirs: Vec<PathBuf> = fs::read_dir(&src_dir)
         .expect("read src/")
         .flatten()
@@ -552,11 +736,17 @@ fn main() {
         }
         let simd_cmake = sub.join("simd.cmake");
         if simd_cmake.is_file() {
-            parse_simd_cmake(&simd_cmake, &target_arch, &mut simd_tus);
+            parse_simd_cmake(&simd_cmake, &target_arch, &isa_cfg.vars, &mut simd_tus);
         }
     }
 
-    // Deduplicate while preserving deterministic order
+    if matches!(target_arch.as_str(), "x86_64" | "aarch64") {
+        assert!(
+            !simd_tus.is_empty(),
+            "parsed zero SIMD TUs from CMakeLists.txt / simd.cmake for {target_arch}"
+        );
+    }
+
     let mut seen_core = BTreeSet::new();
     core_sources.retain(|p| seen_core.insert(p.clone()));
     let mut seen_simd = BTreeSet::new();
@@ -592,13 +782,30 @@ fn main() {
                 src,
                 obj,
                 defs: dispatch_defs.clone(),
-                flags: baseline_flags.clone(),
+                flags: isa_cfg.baseline_flags.clone(),
             });
         }
     }
 
-    write_compile_commands(&out_dir, &cxx, &inc_dir, &src_dir, &jobs);
-    run_jobs_parallel(&cxx, &inc_dir, &src_dir, &jobs);
+    write_compile_commands(
+        &out_dir,
+        &cxx,
+        &isa_cfg.common_flags,
+        enable_werror,
+        enable_stack_usage,
+        &inc_dir,
+        &src_dir,
+        &jobs,
+    );
+    run_jobs_parallel(
+        &cxx,
+        &isa_cfg.common_flags,
+        enable_werror,
+        enable_stack_usage,
+        &inc_dir,
+        &src_dir,
+        &jobs,
+    );
 
     let archive = out_dir.join("libbobcat.a");
     let _ = fs::remove_file(&archive);

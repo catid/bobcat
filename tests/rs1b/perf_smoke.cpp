@@ -126,7 +126,7 @@ int main() {
         pol.tail_mode = BOBCAT_TAIL_CELL;
         pol.odds_bits = 10u;
         pol.calibration_id = bobcat::verify::find_calibrated_cell_id(
-            bobcat::verify::make_rs1b_cell_tag(155u, 125u, 0x11Du, BOBCAT_BASIS_POLY, BOBCAT_RS_GMD_CHASE), pol);
+            bobcat::verify::make_rs1b_cell_tag(155u, 125u, 0x11Du, 1u, 1u, BOBCAT_BASIS_POLY, BOBCAT_RS_GMD_CHASE), pol);
         CHECK(pol.calibration_id != 0u);
 
         // 155/125 GMD+Chase 64-lane
@@ -168,7 +168,7 @@ int main() {
         // 155/125 Glare 160 erasures
         p.soft_mode = BOBCAT_RS_BIT_ERASURES;
         pol.calibration_id = bobcat::verify::find_calibrated_cell_id(
-            bobcat::verify::make_rs1b_cell_tag(155u, 125u, 0x11Du, BOBCAT_BASIS_POLY, BOBCAT_RS_BIT_ERASURES), pol);
+            bobcat::verify::make_rs1b_cell_tag(155u, 125u, 0x11Du, 1u, 1u, BOBCAT_BASIS_POLY, BOBCAT_RS_BIT_ERASURES), pol);
         CHECK(pol.calibration_id != 0u);
         uint8_t er160[155] = {};
         for (uint32_t b = 0u; b < 20u; ++b) er160[b] = 0xFFu;

@@ -229,14 +229,24 @@ int main() {
     const bobcat::KernelTable *tbl = nullptr;
     CHECK(bobcat::validate_context(ctx, &tbl) == BOBCAT_OK);
 
+    // Verify BC-P0-04: standalone BOBCAT_TAIL_CELL strictly rejects singleton (count == 1) candidate lists
+    {
+        const CellSpec singleton_ref{
+            "ref_L1_rejected", BOBCAT_MODEL_REFERENCE, BOBCAT_TAIL_CELL,
+            bobcat::verify::find_calibrated_cell_id(bobcat::verify::kVerifyStandaloneCellTag, BOBCAT_MODEL_REFERENCE, 20u, 18u, 1u),
+            1u, 0u
+        };
+        CHECK(!run_h1_positive_sanity(ctx, *tbl, tmpls, singleton_ref));
+    }
+
     static const CellSpec kCells[6] = {
         { "sign_L1",  BOBCAT_MODEL_SIGN,      BOBCAT_TAIL_ANALYTIC, 0u,          1u,  0u },
         { "sign_L2",  BOBCAT_MODEL_SIGN,      BOBCAT_TAIL_ANALYTIC, 0u,          2u,  1u },
         { "sign_L64", BOBCAT_MODEL_SIGN,      BOBCAT_TAIL_ANALYTIC, 0u,          64u, 6u },
-        { "ref_L1",   BOBCAT_MODEL_REFERENCE, BOBCAT_TAIL_CELL,
-          bobcat::verify::find_calibrated_cell_id(bobcat::verify::kVerifyStandaloneCellTag, BOBCAT_MODEL_REFERENCE, 20u, 18u, 1u), 1u,  0u },
         { "ref_L2",   BOBCAT_MODEL_REFERENCE, BOBCAT_TAIL_CELL,
           bobcat::verify::find_calibrated_cell_id(bobcat::verify::kVerifyStandaloneCellTag, BOBCAT_MODEL_REFERENCE, 20u, 18u, 1u), 2u,  1u },
+        { "ref_L4",   BOBCAT_MODEL_REFERENCE, BOBCAT_TAIL_CELL,
+          bobcat::verify::find_calibrated_cell_id(bobcat::verify::kVerifyStandaloneCellTag, BOBCAT_MODEL_REFERENCE, 20u, 18u, 1u), 4u,  2u },
         { "ref_L64",  BOBCAT_MODEL_REFERENCE, BOBCAT_TAIL_CELL,
           bobcat::verify::find_calibrated_cell_id(bobcat::verify::kVerifyStandaloneCellTag, BOBCAT_MODEL_REFERENCE, 20u, 18u, 1u), 64u, 6u },
     };

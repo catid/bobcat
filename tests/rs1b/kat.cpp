@@ -272,7 +272,7 @@ int main() {
         bobcat_verify_policy_t cell_pol = pol;
         cell_pol.tail_mode = BOBCAT_TAIL_CELL;
         cell_pol.calibration_id = bobcat::verify::find_calibrated_cell_id(
-            bobcat::verify::make_rs1b_cell_tag(gp.n, gp.k, gp.polynomial, gp.basis, gp.soft_mode),
+            bobcat::verify::make_rs1b_cell_tag(gp),
             cell_pol);
         CHECK(cell_pol.calibration_id != 0u);
 

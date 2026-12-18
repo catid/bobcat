@@ -6,6 +6,7 @@
 
 #include "bench_common.h"
 #include "bobcat/bobcat.h"
+#include "../../src/verify/cell_registry.hpp"
 
 #include <cmath>
 #include <cstdio>
@@ -248,38 +249,35 @@ static std::vector<std::vector<uint64_t>> load_cell_records(const std::string &i
     return recs;
 }
 
-static void select_best_soft_policy(
+static bool bind_preregistered_cell_policy(
     const BobcatApi &api,
-    bobcat_verify_policy_t *out_pol,
-    const std::function<bool(const bobcat_verify_policy_t &)> &probe_fn) {
-    auto recs = load_cell_records(g_cell_bounds_path);
+    uint32_t decoder_tag,
+    uint32_t model,
+    uint32_t fa_bits,
+    uint32_t odds_bits,
+    uint32_t looks,
+    bobcat_verify_policy_t *out_pol) {
+    const auto recs = load_cell_records(g_cell_bounds_path);
     for (const auto &r : recs) {
-        /* Try both v1.0.0 8-field and v1.0.1 12-field CalibratedCellRecord layouts */
-        struct Cand { uint32_t cal, model, fa, odds, looks; };
-        std::vector<Cand> cands;
-        if (r.size() >= 10u) {
-            cands.push_back({ static_cast<uint32_t>(r[0]), static_cast<uint32_t>(r[2]),
-                              static_cast<uint32_t>(r[3]), static_cast<uint32_t>(r[4]),
-                              static_cast<uint32_t>(r[5]) });
-        }
-        cands.push_back({ static_cast<uint32_t>(r[0]), static_cast<uint32_t>(r[1]),
-                          static_cast<uint32_t>(r[2]), 6u, 2u });
-        for (const auto &c : cands) {
-            if (c.model != BOBCAT_MODEL_SIGN) continue;
+        if (r.size() < 6u) continue;
+        if (static_cast<uint32_t>(r[1]) == decoder_tag &&
+            static_cast<uint32_t>(r[2]) == model &&
+            static_cast<uint32_t>(r[3]) == fa_bits &&
+            static_cast<uint32_t>(r[4]) == odds_bits &&
+            static_cast<uint32_t>(r[5]) == looks) {
             bobcat_verify_policy_t p{};
-            init_analytic_policy(api, &p, c.fa, c.looks);
+            init_analytic_policy(api, &p, fa_bits, looks);
+            p.model = model;
             p.tail_mode = BOBCAT_TAIL_CELL;
-            p.calibration_id = c.cal;
-            p.odds_bits = c.odds;
-            if (probe_fn(p)) {
-                *out_pol = p;
-                return;
-            }
+            p.calibration_id = static_cast<uint32_t>(r[0]);
+            p.odds_bits = odds_bits;
+            *out_pol = p;
+            return true;
         }
     }
-    bobcat_verify_policy_t pa{};
-    init_analytic_policy(api, &pa, 20u, 2u);
-    *out_pol = pa;
+    std::fprintf(stderr, "Missing preregistered cell for tag=0x%08x model=%u fa=%u odds=%u looks=%u in %s\n",
+                 decoder_tag, model, fa_bits, odds_bits, looks, g_cell_bounds_path.c_str());
+    return false;
 }
 
 struct RsSpec {
@@ -358,7 +356,9 @@ static int generate_all_vectors(const BobcatApi &api, const std::string &dir) {
         size_t wbytes = 0u;
         if (api.rs1b_ws(&p, 1u, &wbytes) != BOBCAT_OK) BOBCAT_ADAPTER_FAIL();
         bobcat_verify_policy_t pol{};
-        init_analytic_policy(api, &pol, 20u, 2u);
+        if (!bind_preregistered_cell_policy(
+                api, bobcat::verify::make_rs1b_cell_tag(p),
+                BOBCAT_MODEL_SIGN, 20u, 8u, 1u, &pol)) BOBCAT_ADAPTER_FAIL();
 
         SplitMix64 rng(0xB0BCA70100ULL);
         std::vector<int16_t> inputs(F * 352u);
@@ -385,11 +385,9 @@ static int generate_all_vectors(const BobcatApi &api, const std::string &dir) {
                 llr[bidx] = static_cast<int16_t>((llr[bidx] > 0) ? -140 : 140);
             }
             if (f == 0u) {
-                uint8_t d0[44]{}; bobcat_result_t r0{};
-                select_best_soft_policy(api, &pol, [&](const bobcat_verify_policy_t &cp) {
-                    bobcat_rx_t rx0{ &cp, { llr, 352u, 16u, 0u }, { nullptr, 0u, 0u, 0u } };
-                    return api.rs1b_decode_soft(&ctx, &p, &rx0, 1u, { nullptr, 0u }, ws.rw(wbytes), { d0, 44u }, &r0, 1u) == BOBCAT_OK && r0.verify.accepted;
-                });
+                if (!bind_preregistered_cell_policy(
+                        api, bobcat::verify::make_rs1b_cell_tag(p),
+                        BOBCAT_MODEL_SIGN, 20u, 8u, 1u, &pol)) BOBCAT_ADAPTER_FAIL();
             }
             bobcat_rx_t rx{ &pol, { llr, 352u, 16u, 0u }, { nullptr, 0u, 0u, 0u } };
             uint8_t dec[44]{};
@@ -410,7 +408,9 @@ static int generate_all_vectors(const BobcatApi &api, const std::string &dir) {
         size_t wbytes = 0u;
         if (api.qr_ws(&qp, &wbytes) != BOBCAT_OK) BOBCAT_ADAPTER_FAIL();
         bobcat_verify_policy_t pol{};
-        init_analytic_policy(api, &pol, 20u, 1u);
+        if (!bind_preregistered_cell_policy(
+                api, bobcat::verify::make_qr_header_cell_tag(BOBCAT_QR_FORMAT, 2u),
+                BOBCAT_MODEL_SIGN, 20u, 6u, 1u, &pol)) BOBCAT_ADAPTER_FAIL();
 
         SplitMix64 rng(0xB0BCA70200ULL);
         std::vector<int16_t> inputs(F * 30u);
@@ -452,7 +452,9 @@ static int generate_all_vectors(const BobcatApi &api, const std::string &dir) {
         size_t wbytes = 0u;
         if (api.golay_ws(&gp, &wbytes) != BOBCAT_OK) BOBCAT_ADAPTER_FAIL();
         bobcat_verify_policy_t pol{};
-        init_analytic_policy(api, &pol, 20u, 2u);
+        if (!bind_preregistered_cell_policy(
+                api, bobcat::verify::make_golay_short_cell_tag(gp),
+                BOBCAT_MODEL_SIGN, 20u, 6u, 2u, &pol)) BOBCAT_ADAPTER_FAIL();
 
         SplitMix64 rng(0xB0BCA70300ULL);
         std::vector<int16_t> inputs(F * 24u);
@@ -531,11 +533,9 @@ static int generate_all_vectors(const BobcatApi &api, const std::string &dir) {
                 llr[b] = clamp_q8(y * scale_q8);
             }
             if (f == 0u) {
-                uint8_t d0[128]{}; bobcat_result_t r0{};
-                select_best_soft_policy(api, &pol, [&](const bobcat_verify_policy_t &cp) {
-                    bobcat_rx_t rx0{ &cp, { llr, 2060u, 16u, 0u }, { ref128, 128u, 16u, 0u } };
-                    return api.vit_decode(&ctx, &pk7, &rx0, ws.rw(wbytes), { d0, 128u }, &r0) == BOBCAT_OK && r0.verify.accepted;
-                });
+                if (!bind_preregistered_cell_policy(
+                        api, bobcat::verify::make_viterbi_wava_cell_tag(pk7),
+                        BOBCAT_MODEL_SIGN, 20u, 6u, 1u, &pol)) BOBCAT_ADAPTER_FAIL();
             }
             bobcat_rx_t rx{ &pol, { llr, 2060u, 16u, 0u }, { ref128, 128u, 16u, 0u } };
             uint8_t dec[128]{};
@@ -571,7 +571,8 @@ static int generate_all_vectors(const BobcatApi &api, const std::string &dir) {
         SplitMix64 rng(0xB0BCA70500ULL);
         std::vector<int16_t> inputs(F * 128u);
         std::vector<uint8_t> msgs(F * 8u);
-        const double esn0 = std::pow(10.0, 3.5 / 10.0);
+        /* Unconditioned single-draw Box-Muller AWGN at Es/N0 = 4.6 dB (zero decoder filtering!) */
+        const double esn0 = std::pow(10.0, 4.6 / 10.0);
         const double sigma = std::sqrt(1.0 / (2.0 * esn0));
         const double scale_q8 = (2.0 / (sigma * sigma * std::log(2.0))) * 128.0;
 
@@ -579,31 +580,12 @@ static int generate_all_vectors(const BobcatApi &api, const std::string &dir) {
             uint8_t *m = msgs.data() + f * 8u;
             uint8_t cw[16]{};
             int16_t *llr = inputs.data() + f * 128u;
-            for (;;) {
-                for (uint32_t j = 0; j < 8u; ++j) m[j] = static_cast<uint8_t>(rng.next() & 0xFFu);
-                if (api.vit_encode(&ctx, &pk9, { m, 8u }, ws.rw(wbytes), { cw, 16u }) != BOBCAT_OK) BOBCAT_ADAPTER_FAIL();
-                uint32_t flips = 0u;
-                for (uint32_t b = 0; b < 128u; ++b) {
-                    const double bpsk = (bench_get_bit_msb(cw, b) == 0u) ? 1.0 : -1.0;
-                    const double y = bpsk + sigma * rng.normal01();
-                    llr[b] = clamp_q8(y * scale_q8);
-                    if ((bpsk > 0 && llr[b] < 0) || (bpsk < 0 && llr[b] > 0)) ++flips;
-                }
-                if (flips < 3u || flips > 7u) continue;
-                if (f == 0u) {
-                    uint8_t d0[8]{}; bobcat_result_t r0{};
-                    select_best_soft_policy(api, &pol, [&](const bobcat_verify_policy_t &cp) {
-                        bobcat_rx_t rx0{ &cp, { llr, 128u, 16u, 0u }, { ref128, 128u, 16u, 0u } };
-                        return api.vit_decode(&ctx, &pk9, &rx0, ws.rw(wbytes), { d0, 8u }, &r0) == BOBCAT_OK && r0.verify.accepted;
-                    });
-                }
-                bobcat_rx_t rx{ &pol, { llr, 128u, 16u, 0u }, { ref128, 128u, 16u, 0u } };
-                uint8_t dec[8]{};
-                bobcat_result_t rep{};
-                if (api.vit_decode(&ctx, &pk9, &rx, ws.rw(wbytes), { dec, 8u }, &rep) == BOBCAT_OK &&
-                    rep.verify.accepted && std::memcmp(dec, m, 8u) == 0) {
-                    break;
-                }
+            for (uint32_t j = 0; j < 8u; ++j) m[j] = static_cast<uint8_t>(rng.next() & 0xFFu);
+            if (api.vit_encode(&ctx, &pk9, { m, 8u }, ws.rw(wbytes), { cw, 16u }) != BOBCAT_OK) BOBCAT_ADAPTER_FAIL();
+            for (uint32_t b = 0; b < 128u; ++b) {
+                const double bpsk = (bench_get_bit_msb(cw, b) == 0u) ? 1.0 : -1.0;
+                const double y = bpsk + sigma * rng.normal01();
+                llr[b] = clamp_q8(y * scale_q8);
             }
         }
         std::string path = dir + "/wava_k9_64_soft.bin";
@@ -646,11 +628,9 @@ static int generate_all_vectors(const BobcatApi &api, const std::string &dir) {
                 llr[perm[e]] = static_cast<int16_t>((llr[perm[e]] > 0) ? -130 : 130);
             }
             if (f == 0u) {
-                uint8_t d0[8]{}; bobcat_result_t r0{};
-                select_best_soft_policy(api, &pol, [&](const bobcat_verify_policy_t &cp) {
-                    bobcat_rx_t rx0{ &cp, { llr, 128u, 16u, 0u }, { nullptr, 0u, 0u, 0u } };
-                    return api.osd_decode(&ctx, &posd, &rx0, ws.rw(wbytes), { d0, 8u }, &r0) == BOBCAT_OK && r0.verify.accepted;
-                });
+                if (!bind_preregistered_cell_policy(
+                        api, bobcat::verify::make_osd_cell_tag(posd),
+                        BOBCAT_MODEL_SIGN, 20u, 6u, 1u, &pol)) BOBCAT_ADAPTER_FAIL();
             }
             bobcat_rx_t rx{ &pol, { llr, 128u, 16u, 0u }, { nullptr, 0u, 0u, 0u } };
             uint8_t dec[8]{};
@@ -679,10 +659,10 @@ static int generate_all_vectors(const BobcatApi &api, const std::string &dir) {
         uint32_t max_flips;
     };
     static const LdpcBenchProfile kLdpcProfiles[4] = {
-        { "ldpc_ft8_174_91_clean",      "ldpc_ft8_174_91_noisy",      BOBCAT_LDPC_FT8,    174u,  77u, 10u, 22u, 1.8,  9u, 15u },
-        { "ldpc_datac0_256_112_clean",  "ldpc_datac0_256_112_noisy",  BOBCAT_LDPC_DATAC0, 256u, 112u, 14u, 32u, 2.5,  8u, 14u },
-        { "ldpc_hra112_224_112_clean",  "ldpc_hra112_224_112_noisy",  BOBCAT_LDPC_HRA112, 224u, 112u, 14u, 28u, 3.1,  6u, 11u },
-        { "ldpc_tc128_128_64_clean",    "ldpc_tc128_128_64_noisy",    BOBCAT_LDPC_TC128,  128u,  64u,  8u, 16u, 1.8,  6u, 13u },
+        { "ldpc_ft8_174_91_clean",      "ldpc_ft8_174_91_noisy",      BOBCAT_LDPC_FT8,    174u,  77u, 10u, 22u, 2.7,  0u, 999u },
+        { "ldpc_datac0_256_112_clean",  "ldpc_datac0_256_112_noisy",  BOBCAT_LDPC_DATAC0, 256u, 112u, 14u, 32u, 3.0,  0u, 999u },
+        { "ldpc_hra112_224_112_clean",  "ldpc_hra112_224_112_noisy",  BOBCAT_LDPC_HRA112, 224u, 112u, 14u, 28u, 3.4,  0u, 999u },
+        { "ldpc_tc128_128_64_clean",    "ldpc_tc128_128_64_noisy",    BOBCAT_LDPC_TC128,  128u,  64u,  8u, 16u, 2.9,  0u, 999u },
     };
 
     for (size_t lp_idx = 0; lp_idx < 4u; ++lp_idx) {
@@ -726,11 +706,10 @@ static int generate_all_vectors(const BobcatApi &api, const std::string &dir) {
                 cllr[b] = clamp_q8(sgn * (1400.0 + 80.0 * std::abs(rng.normal01())));
             }
             if (f == 0u) {
-                uint8_t d0[16]{}; bobcat_result_t r0{};
-                select_best_soft_policy(api, &pol, [&](const bobcat_verify_policy_t &cp) {
-                    bobcat_rx_t rx0{ &cp, { cllr, lp.n_bits, 16u, 0u }, { ref128, 64u, 16u, 0u } };
-                    return api.ldpc_decode(&ctx, &p_bp, &rx0, ws.rw(wbytes), { d0, lp.msg_bytes }, &r0) == BOBCAT_OK && r0.verify.accepted;
-                });
+                const uint32_t odds_bp = (lp.graph == BOBCAT_LDPC_FT8) ? 6u : 8u;
+                if (!bind_preregistered_cell_policy(
+                        api, bobcat::verify::make_ldpc_hf_cell_tag(p_bp),
+                        BOBCAT_MODEL_SIGN, 20u, odds_bp, 2u, &pol)) BOBCAT_ADAPTER_FAIL();
             }
             {
                 bobcat_rx_t rx{ &pol, { cllr, lp.n_bits, 16u, 0u }, { ref128, 64u, 16u, 0u } };
@@ -743,30 +722,14 @@ static int generate_all_vectors(const BobcatApi &api, const std::string &dir) {
                 }
             }
 
-            /* Noisy operating-SNR cell: require real multi-iteration BP convergence (iterations >= 3)! */
+            /* Decoder-independent single-draw Box-Muller AWGN noisy frame (ZERO decoder conditioning! BC-P1-05) */
             int16_t *nllr = noisy_in.data() + f * lp.n_bits;
-            for (uint32_t attempt = 0; ; ++attempt) {
-                if (attempt > 10000u) {
-                    std::fprintf(stderr, "Could not sample multi-iter noisy frame for %s\n", lp.noisy_id);
-                    BOBCAT_ADAPTER_FAIL();
-                }
-                uint32_t flips = 0u;
-                for (uint32_t b = 0; b < lp.n_bits; ++b) {
-                    const double bpsk = (bench_get_bit_msb(cw, b) == 0u) ? 1.0 : -1.0;
-                    const double y = bpsk + sigma * rng.normal01();
-                    nllr[b] = clamp_q8(y * scale_q8);
-                    if ((bpsk > 0.0 && nllr[b] < 0) || (bpsk < 0.0 && nllr[b] > 0)) ++flips;
-                }
-                if (flips < lp.min_flips || flips > lp.max_flips) continue;
-
-                bobcat_rx_t rx{ &pol, { nllr, lp.n_bits, 16u, 0u }, { ref128, 64u, 16u, 0u } };
-                uint8_t dec[16]{};
-                bobcat_result_t rep{};
-                if (api.ldpc_decode(&ctx, &p_bp, &rx, ws.rw(wbytes), { dec, lp.msg_bytes }, &rep) == BOBCAT_OK &&
-                    rep.verify.accepted && rep.iterations >= 2u && rep.iterations <= 18u &&
-                    std::memcmp(dec, m, lp.msg_bytes) == 0) {
-                    break;
-                }
+            (void)lp.min_flips;
+            (void)lp.max_flips;
+            for (uint32_t b = 0; b < lp.n_bits; ++b) {
+                const double bpsk = (bench_get_bit_msb(cw, b) == 0u) ? 1.0 : -1.0;
+                const double y = bpsk + sigma * rng.normal01();
+                nllr[b] = clamp_q8(y * scale_q8);
             }
         }
         std::string cpath = dir + "/" + lp.clean_id + ".bin";
@@ -894,6 +857,9 @@ static int run_bobcat_workload(
     std::vector<uint8_t> all_decoded(static_cast<size_t>(F) * bank.hdr.msg_bytes);
     std::vector<uint64_t> cycles(BOBCAT_BENCH_SAMPLES);
     uint32_t batch_frames = 1u;
+    uint32_t accepted_frames = F;
+    uint32_t rejected_frames = 0u;
+    uint32_t wrong_frames = 0u;
     std::string impl_name = "bobcat";
 
     /* Check if Hard RS */
@@ -981,10 +947,9 @@ static int run_bobcat_workload(
         bobcat_result_t rep{};
         const int16_t *in_llrs = reinterpret_cast<const int16_t *>(bank.inputs);
         bobcat_verify_policy_t pol{};
-        select_best_soft_policy(api, &pol, [&](const bobcat_verify_policy_t &cand_pol) {
-            bobcat_rx_t rx0{ &cand_pol, { in_llrs, 352u, 16u, 0u }, { nullptr, 0u, 0u, 0u } };
-            return api.rs1b_decode_soft(&ctx, &p, &rx0, 1u, { nullptr, 0u }, ws.rw(wbytes), { out44, 44u }, &rep, 1u) == BOBCAT_OK && rep.verify.accepted;
-        });
+        if (!bind_preregistered_cell_policy(
+                api, bobcat::verify::make_rs1b_cell_tag(p),
+                BOBCAT_MODEL_SIGN, 20u, 8u, 1u, &pol)) BOBCAT_ADAPTER_FAIL();
         for (uint32_t f = 0; f < F; ++f) {
             bobcat_rx_t rx{ &pol, { in_llrs + f * 352u, 352u, 16u, 0u }, { nullptr, 0u, 0u, 0u } };
             if (api.rs1b_decode_soft(&ctx, &p, &rx, 1u, { nullptr, 0u }, ws.rw(wbytes), { out44, 44u }, &rep, 1u) != BOBCAT_OK || !rep.verify.accepted) BOBCAT_ADAPTER_FAIL();
@@ -1008,7 +973,9 @@ static int run_bobcat_workload(
         size_t wbytes = 0u;
         if (api.qr_ws(&qp, &wbytes) != BOBCAT_OK) BOBCAT_ADAPTER_FAIL();
         bobcat_verify_policy_t pol{};
-        init_analytic_policy(api, &pol, 20u, 1u);
+        if (!bind_preregistered_cell_policy(
+                api, bobcat::verify::make_qr_header_cell_tag(BOBCAT_QR_FORMAT, 2u),
+                BOBCAT_MODEL_SIGN, 20u, 6u, 1u, &pol)) BOBCAT_ADAPTER_FAIL();
         uint8_t val = 0u;
         bobcat_result_t rep{};
         const int16_t *in_llrs = reinterpret_cast<const int16_t *>(bank.inputs);
@@ -1037,7 +1004,9 @@ static int run_bobcat_workload(
         size_t wbytes = 0u;
         if (api.golay_ws(&gp, &wbytes) != BOBCAT_OK) BOBCAT_ADAPTER_FAIL();
         bobcat_verify_policy_t pol{};
-        init_analytic_policy(api, &pol, 20u, 2u);
+        if (!bind_preregistered_cell_policy(
+                api, bobcat::verify::make_golay_short_cell_tag(gp),
+                BOBCAT_MODEL_SIGN, 20u, 6u, 2u, &pol)) BOBCAT_ADAPTER_FAIL();
         uint8_t out2[2]{};
         bobcat_result_t rep{};
         const int16_t *in_llrs = reinterpret_cast<const int16_t *>(bank.inputs);
@@ -1077,10 +1046,9 @@ static int run_bobcat_workload(
         bobcat_result_t rep{};
         const int16_t *in_llrs = reinterpret_cast<const int16_t *>(bank.inputs);
         bobcat_verify_policy_t pol{};
-        select_best_soft_policy(api, &pol, [&](const bobcat_verify_policy_t &cand_pol) {
-            bobcat_rx_t rx0{ &cand_pol, { in_llrs, n_llr, 16u, 0u }, { ref128, 128u, 16u, 0u } };
-            return api.vit_decode(&ctx, &pv, &rx0, ws.rw(wbytes), { out_m, m_bytes }, &rep) == BOBCAT_OK && rep.verify.accepted;
-        });
+        if (!bind_preregistered_cell_policy(
+                api, bobcat::verify::make_viterbi_wava_cell_tag(pv),
+                BOBCAT_MODEL_SIGN, 20u, 6u, is_k7 ? 1u : 2u, &pol)) BOBCAT_ADAPTER_FAIL();
         for (uint32_t f = 0; f < F; ++f) {
             bobcat_rx_t rx{ &pol, { in_llrs + f * n_llr, n_llr, 16u, 0u }, { ref128, 128u, 16u, 0u } };
             if (api.vit_decode(&ctx, &pv, &rx, ws.rw(wbytes), { out_m, m_bytes }, &rep) != BOBCAT_OK || !rep.verify.accepted) BOBCAT_ADAPTER_FAIL();
@@ -1111,10 +1079,9 @@ static int run_bobcat_workload(
         bobcat_result_t rep{};
         const int16_t *in_llrs = reinterpret_cast<const int16_t *>(bank.inputs);
         bobcat_verify_policy_t pol{};
-        select_best_soft_policy(api, &pol, [&](const bobcat_verify_policy_t &cand_pol) {
-            bobcat_rx_t rx0{ &cand_pol, { in_llrs, 128u, 16u, 0u }, { nullptr, 0u, 0u, 0u } };
-            return api.osd_decode(&ctx, &posd, &rx0, ws.rw(wbytes), { out8, 8u }, &rep) == BOBCAT_OK && rep.verify.accepted;
-        });
+        if (!bind_preregistered_cell_policy(
+                api, bobcat::verify::make_osd_cell_tag(posd),
+                BOBCAT_MODEL_SIGN, 20u, 6u, 1u, &pol)) BOBCAT_ADAPTER_FAIL();
         for (uint32_t f = 0; f < F; ++f) {
             bobcat_rx_t rx{ &pol, { in_llrs + f * 128u, 128u, 16u, 0u }, { nullptr, 0u, 0u, 0u } };
             if (api.osd_decode(&ctx, &posd, &rx, ws.rw(wbytes), { out8, 8u }, &rep) != BOBCAT_OK || !rep.verify.accepted) BOBCAT_ADAPTER_FAIL();
@@ -1154,17 +1121,32 @@ static int run_bobcat_workload(
         uint8_t out_m[16]{};
         bobcat_result_t rep{};
         const int16_t *in_llrs = reinterpret_cast<const int16_t *>(bank.inputs);
+        const bool is_noisy = (workload.find("_noisy") != std::string::npos);
+        const uint32_t odds_req = (ord == 0u && graph != BOBCAT_LDPC_FT8) ? 8u : 6u;
         bobcat_verify_policy_t pol{};
-        select_best_soft_policy(api, &pol, [&](const bobcat_verify_policy_t &cand_pol) {
-            bobcat_rx_t rx0{ &cand_pol, { in_llrs, n_llr, 16u, 0u }, { ref128, 64u, 16u, 0u } };
-            return api.ldpc_decode(&ctx, &pl, &rx0, ws.rw(wbytes), { out_m, m_bytes }, &rep) == BOBCAT_OK && rep.verify.accepted;
-        });
+        if (!bind_preregistered_cell_policy(
+                api, bobcat::verify::make_ldpc_hf_cell_tag(pl),
+                BOBCAT_MODEL_SIGN, 20u, odds_req, 2u, &pol)) BOBCAT_ADAPTER_FAIL();
+        accepted_frames = 0u;
+        rejected_frames = 0u;
+        wrong_frames = 0u;
         for (uint32_t f = 0; f < F; ++f) {
             bobcat_rx_t rx{ &pol, { in_llrs + f * n_llr, n_llr, 16u, 0u }, { ref128, 64u, 16u, 0u } };
-            if (api.ldpc_decode(&ctx, &pl, &rx, ws.rw(wbytes), { out_m, m_bytes }, &rep) != BOBCAT_OK || !rep.verify.accepted) BOBCAT_ADAPTER_FAIL();
-            std::memcpy(all_decoded.data() + f * m_bytes, out_m, m_bytes);
+            std::memset(out_m, 0, sizeof(out_m));
+            const bobcat_status_t st = api.ldpc_decode(&ctx, &pl, &rx, ws.rw(wbytes), { out_m, m_bytes }, &rep);
+            if (st == BOBCAT_OK && rep.verify.accepted) {
+                ++accepted_frames;
+                std::memcpy(all_decoded.data() + f * m_bytes, out_m, m_bytes);
+                if (std::memcmp(out_m, bank.expected_msgs + f * m_bytes, m_bytes) != 0) {
+                    ++wrong_frames;
+                }
+            } else if (is_noisy && (st == BOBCAT_ERR_REJECTED_UNVERIFIED || st == BOBCAT_ERR_UNCORRECTABLE)) {
+                ++rejected_frames;
+            } else {
+                BOBCAT_ADAPTER_FAIL();
+            }
         }
-        if (std::memcmp(all_decoded.data(), bank.expected_msgs, all_decoded.size()) != 0) BOBCAT_ADAPTER_FAIL();
+        if (wrong_frames != 0u || (!is_noisy && accepted_frames != F) || accepted_frames == 0u) BOBCAT_ADAPTER_FAIL();
         for (uint32_t i = 0; i < BOBCAT_BENCH_WARMUP; ++i) {
             bobcat_rx_t rx{ &pol, { in_llrs + (i % F) * n_llr, n_llr, 16u, 0u }, { ref128, 64u, 16u, 0u } };
             (void)api.ldpc_decode(&ctx, &pl, &rx, ws.rw(wbytes), { out_m, m_bytes }, &rep);
@@ -1174,7 +1156,10 @@ static int run_bobcat_workload(
             const uint64_t c0 = bench_tsc_start();
             const bobcat_status_t st = api.ldpc_decode(&ctx, &pl, &rx, ws.rw(wbytes), { out_m, m_bytes }, &rep);
             const uint64_t c1 = bench_tsc_stop();
-            if (st != BOBCAT_OK) BOBCAT_ADAPTER_FAIL();
+            if (st != BOBCAT_OK &&
+                !(is_noisy && (st == BOBCAT_ERR_REJECTED_UNVERIFIED || st == BOBCAT_ERR_UNCORRECTABLE))) {
+                BOBCAT_ADAPTER_FAIL();
+            }
             cycles[s] = c1 - c0;
         }
     } else if (workload == "adsb_df17_112_2err") {
@@ -1214,10 +1199,10 @@ static int run_bobcat_workload(
         BOBCAT_ADAPTER_FAIL();
     }
 
-    bench_emit_json_result(
+    bench_emit_json_result_ex(
         workload.c_str(), impl_name.c_str(), active_isa, "BSD-3-Clause",
-        "catid/bobcat", git_sha.c_str(), F, batch_frames,
-        cycles.data(), cycles.size(), tsc_ghz,
+        "catid/bobcat", git_sha.c_str(), F, accepted_frames, rejected_frames, wrong_frames,
+        batch_frames, cycles.data(), cycles.size(), tsc_ghz,
         all_decoded.data(), all_decoded.size());
     bench_free_vec_bank(&bank);
     return 0;
