@@ -5,6 +5,7 @@
  */
 
 #include "bobcat/bobcat.h"
+#include "vara_hf/kernels.hpp"
 
 #include <math.h>
 #include <stdint.h>
@@ -92,6 +93,45 @@ int main() {
         }
     }
     CHECK(num_ctxs >= 2u);
+
+    // Exercise both sides of the byte and halfword bounds, ties, and
+    // accumulated offsets. Compare all scratch outputs after each pass.
+    struct Pass {
+        int32_t m[2][256];
+        uint8_t origin[2][256];
+        uint8_t pred[64][256];
+    };
+    SplitMix64 branch_rng(0x78e5a63bULL);
+    const uint32_t bounds[] = {0, 1, 4, 10, 11, 2048, 4095, 4096, 5461, 5462, 65534};
+    for (uint32_t bound : bounds) {
+        int32_t bm[64][4];
+        for (auto &row : bm) {
+            for (auto &cost : row) cost = static_cast<int32_t>(branch_rng.next() % (bound + 1u));
+        }
+        bm[0][0] = static_cast<int32_t>(bound);
+        for (uint32_t idx = 0; idx < num_ctxs; ++idx) {
+            const auto *table = bobcat::vara_hf::resolve_vara_kernels(active_ctxs[idx].active_isa);
+            Pass ref{}, got{};
+            // Equal initial metrics exercise the largest admissible bound.
+            // A wide incoming spread stresses the first eight steps.
+            if (bound != 5461) {
+                for (unsigned st = 1; st < 256; ++st) {
+                    ref.m[0][st] = got.m[0][st] = static_cast<int32_t>(8u * bound);
+                }
+            }
+            for (uint32_t pass = 0; pass < 4; ++pass) {
+                for (unsigned st = 0; st < 256; ++st) {
+                    ref.origin[0][st] = got.origin[0][st] = static_cast<uint8_t>(st);
+                }
+                bobcat::vara_hf::kVaraTableScalar.wava_k9_pass_64(
+                    ref.m[0], ref.m[1], ref.origin[0], ref.origin[1], bm, ref.pred);
+                table->wava_k9_pass_64(got.m[0], got.m[1], got.origin[0], got.origin[1], bm, got.pred);
+                CHECK(memcmp(ref.m, got.m, sizeof(ref.m)) == 0);
+                CHECK(memcmp(ref.origin, got.origin, sizeof(ref.origin)) == 0);
+                CHECK(memcmp(ref.pred, got.pred, sizeof(ref.pred)) == 0);
+            }
+        }
+    }
 
     void *ws_s = nullptr, *ws_t = nullptr, *st_s = nullptr, *st_t = nullptr;
     CHECK(posix_memalign(&ws_s, 64u, 2097152u) == 0);

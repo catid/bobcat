@@ -103,78 +103,233 @@ static void qrn_scale_tones_neon(
     }
 }
 
+// Each group of Width indices selects a complete branch metric.
+template<unsigned Width>
+struct WavaIndices {
+    uint8_t bytes[128 * Width]{};
+    constexpr WavaIndices() {
+        for (unsigned i = 0; i < 128 * Width; ++i) {
+            bytes[i] = static_cast<uint8_t>(Width * kWavaK9Br0[i / Width] + i % Width);
+        }
+    }
+};
+
 static void wava_k9_step_256_neon(
     const int32_t *prev_metric, const uint8_t *prev_origin, const int32_t *bm4,
     int32_t *next_metric, uint8_t *next_origin, uint8_t *pred_state_out) noexcept {
-    const int32x4_t bm_s32 = vld1q_s32(bm4);
-    const uint8x16_t bm_bytes = vreinterpretq_u8_s32(bm_s32);
-    const int32x4_t bm_rev64 = vrev64q_s32(bm_s32);
-    const uint8x16_t bm_comp_bytes = vreinterpretq_u8_s32(vextq_s32(bm_rev64, bm_rev64, 2));
-    static const uint8_t kExpandIdx[16] = {
-        0,0,0,0, 1,1,1,1, 2,2,2,2, 3,3,3,3
-    };
-    static const uint8_t kByteOfs[16] = {
-        0,1,2,3, 0,1,2,3, 0,1,2,3, 0,1,2,3
-    };
-    const uint8x16_t v_exp = vld1q_u8(kExpandIdx);
-    const uint8x16_t v_ofs = vld1q_u8(kByteOfs);
-    static const uint32_t kStep4[4] = { 0u, 1u, 2u, 3u };
-    const uint32x4_t v_step4 = vld1q_u32(kStep4);
-    const uint32x4_t c128 = vdupq_n_u32(128u);
-
-    #pragma clang loop unroll(disable)
-    for (uint32_t h = 0u; h < 128u; h += 4u) {
-        uint32_t br_u32 = 0u;
-        __builtin_memcpy(&br_u32, kWavaK9Br0 + h, 4u);
-        const uint8x16_t br_q = vreinterpretq_u8_u32(vdupq_n_u32(br_u32));
-        const uint8x16_t idx = vaddq_u8(vshlq_n_u8(vqtbl1q_u8(br_q, v_exp), 2), v_ofs);
-        const int32x4_t c_even = vreinterpretq_s32_u8(vqtbl1q_u8(bm_bytes, idx));
-        const int32x4_t c_comp = vreinterpretq_s32_u8(vqtbl1q_u8(bm_comp_bytes, idx));
-
+    alignas(16) static constexpr WavaIndices<4> indices;
+    const uint8x16_t bm = vreinterpretq_u8_s32(vld1q_s32(bm4));
+    const uint8x16_t rev = vrev64q_u8(vrev32q_u8(bm));
+    const uint8x16_t comp = vextq_u8(rev, rev, 8);
+    static constexpr uint8_t base[8] = {0, 0, 1, 1, 2, 2, 3, 3};
+    uint8x8_t pred = vld1_u8(base);
+    for (uint32_t h = 0; h < 128u; h += 4u) {
+        const uint8x16_t idx = vld1q_u8(indices.bytes + 4u * h);
+        const int32x4_t a = vreinterpretq_s32_u8(vqtbl1q_u8(bm, idx));
+        const int32x4_t b = vreinterpretq_s32_u8(vqtbl1q_u8(comp, idx));
         const int32x4_t m0 = vld1q_s32(prev_metric + h);
         const int32x4_t m1 = vld1q_s32(prev_metric + h + 128u);
+        const int32x4_t e0 = vaddq_s32(m0, a);
+        const int32x4_t e1 = vaddq_s32(m1, b);
+        const int32x4_t d0 = vaddq_s32(m0, b);
+        const int32x4_t d1 = vaddq_s32(m1, a);
+        const int32x4_t even = vminq_s32(e0, e1);
+        const int32x4_t odd = vminq_s32(d0, d1);
+        vst1q_s32(next_metric + 2u * h, vzip1q_s32(even, odd));
+        vst1q_s32(next_metric + 2u * h + 4u, vzip2q_s32(even, odd));
 
-        uint32_t o0_raw = 0u, o1_raw = 0u;
-        __builtin_memcpy(&o0_raw, prev_origin + h, 4u);
-        __builtin_memcpy(&o1_raw, prev_origin + h + 128u, 4u);
-        const uint32x4_t o0 = vmovl_u16(vget_low_u16(vmovl_u8(vreinterpret_u8_u32(vdup_n_u32(o0_raw)))));
-        const uint32x4_t o1 = vmovl_u16(vget_low_u16(vmovl_u8(vreinterpret_u8_u32(vdup_n_u32(o1_raw)))));
-        const uint32x4_t p0 = vaddq_u32(vdupq_n_u32(h), v_step4);
-        const uint32x4_t p1 = vaddq_u32(p0, c128);
-
-        const int32x4_t e0 = vaddq_s32(m0, c_even);
-        const int32x4_t e1 = vaddq_s32(m1, c_comp);
-        const uint32x4_t pick1_e = vcltq_s32(e1, e0);
-        const int32x4_t best_e = vbslq_s32(pick1_e, e1, e0);
-        const uint32x4_t orig_e = vbslq_u32(pick1_e, o1, o0);
-        const uint32x4_t pred_e = vbslq_u32(pick1_e, p1, p0);
-
-        const int32x4_t d0 = vaddq_s32(m0, c_comp);
-        const int32x4_t d1 = vaddq_s32(m1, c_even);
-        const uint32x4_t pick1_o = vcltq_s32(d1, d0);
-        const int32x4_t best_o = vbslq_s32(pick1_o, d1, d0);
-        const uint32x4_t orig_o = vbslq_u32(pick1_o, o1, o0);
-        const uint32x4_t pred_o = vbslq_u32(pick1_o, p1, p0);
-
-        vst1q_s32(next_metric + 2u * h, vzip1q_s32(best_e, best_o));
-        vst1q_s32(next_metric + 2u * h + 4u, vzip2q_s32(best_e, best_o));
-
-        const uint16x8_t o16 = vcombine_u16(vmovn_u32(vzip1q_u32(orig_e, orig_o)),
-                                            vmovn_u32(vzip2q_u32(orig_e, orig_o)));
-        vst1_u8(next_origin + 2u * h, vmovn_u16(o16));
-
-        const uint16x8_t p16 = vcombine_u16(vmovn_u32(vzip1q_u32(pred_e, pred_o)),
-                                            vmovn_u32(vzip2q_u32(pred_e, pred_o)));
-        vst1_u8(pred_state_out + 2u * h, vmovn_u16(p16));
+        // Narrow strict comparison masks before selecting byte-sized origins.
+        const uint16x4_t me = vmovn_u32(vcltq_s32(e1, e0));
+        const uint16x4_t mo = vmovn_u32(vcltq_s32(d1, d0));
+        const uint8x8_t picks = vmovn_u16(vzip1q_u16(vcombine_u16(me, me), vcombine_u16(mo, mo)));
+        uint32_t lo, hi;
+        __builtin_memcpy(&lo, prev_origin + h, 4);
+        __builtin_memcpy(&hi, prev_origin + h + 128u, 4);
+        const uint8x8_t o0 = vreinterpret_u8_u32(vdup_n_u32(lo));
+        const uint8x8_t o1 = vreinterpret_u8_u32(vdup_n_u32(hi));
+        vst1_u8(next_origin + 2u * h, vbsl_u8(picks, vzip1_u8(o1, o1), vzip1_u8(o0, o0)));
+        vst1_u8(pred_state_out + 2u * h, vorr_u8(pred, vand_u8(picks, vdup_n_u8(128))));
+        pred = vadd_u8(pred, vdup_n_u8(4));
     }
+}
 
+// Small integer alphabets allow 16 butterflies per vector. With a
+// spread of at most eight branch costs, subtract the minimum every
+// sixteen steps to keep each candidate below 24 * max_branch + 1.
+static void wava_byte_pass(
+    int32_t *m0, int32_t *m1, uint8_t *o0, uint8_t *o1,
+    const int32_t (*bm)[4], uint8_t (*pred)[256]) noexcept {
+    uint32_t offset = 0;
+    uint8_t *cur = reinterpret_cast<uint8_t *>(m0);
+    uint8_t *next = reinterpret_cast<uint8_t *>(m1);
+    #if defined(__GNUC__) && !defined(__clang__)
+    #pragma GCC unroll 1
+    #endif
+    for (unsigned s = 0; s < 256; s += 16) {
+        const int16x8_t a = vmovn_high_s32(vmovn_s32(vld1q_s32(m0 + s)), vld1q_s32(m0 + s + 4));
+        const int16x8_t b = vmovn_high_s32(vmovn_s32(vld1q_s32(m0 + s + 8)), vld1q_s32(m0 + s + 12));
+        vst1q_u8(cur + s, vreinterpretq_u8_s8(vmovn_high_s16(vmovn_s16(a), b)));
+    }
+    static constexpr uint8_t base[16] = {0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15};
+    for (unsigned t = 0; t < 64; ++t) {
+        const uint8x16_t table = vreinterpretq_u8_s32(vld1q_s32(bm[t]));
+        const bool normalize = (t % 16 == 15 && t != 63);
+        uint8x16_t floor = vdupq_n_u8(255);
+        // The K=9 polynomials give just two distinct 16-label groups.
+        const uint8x16_t idx = vshlq_n_u8(vld1q_u8(kWavaK9Br0), 2);
+        const uint8x16_t a0 = vqtbl1q_u8(table, idx);
+        const uint8x16_t b0 = vqtbl1q_u8(table, veorq_u8(idx, vdupq_n_u8(12)));
+        const uint8x16_t a1 = vrev16q_u8(a0);
+        const uint8x16_t b1 = vrev16q_u8(b0);
+        auto group = [&](unsigned h, uint8x16_t a, uint8x16_t b) {
+            const uint8x16_t states = vaddq_u8(vld1q_u8(base), vdupq_n_u8(static_cast<uint8_t>(h)));
+            const uint8x16_t x = vld1q_u8(cur + h), y = vld1q_u8(cur + h + 128);
+            const uint8x16_t e0 = vaddq_u8(x, a), e1 = vaddq_u8(y, b);
+            const uint8x16_t d0 = vaddq_u8(x, b), d1 = vaddq_u8(y, a);
+            const uint8x16_t em = vcltq_u8(e1, e0), om = vcltq_u8(d1, d0);
+            const uint8x16_t u = vld1q_u8(o0 + h), v = vld1q_u8(o0 + h + 128);
+            const uint8x16_t upper = vorrq_u8(states, vdupq_n_u8(128));
+            const uint8x16_t even = vminq_u8(e0, e1), odd = vminq_u8(d0, d1);
+            if (normalize) floor = vminq_u8(floor, vminq_u8(even, odd));
+            auto interleave = [](uint8_t *dst, uint8x16_t e, uint8x16_t d) {
+                vst1q_u8(dst, vzip1q_u8(e, d));
+                vst1q_u8(dst + 16, vzip2q_u8(e, d));
+            };
+            interleave(next + 2 * h, even, odd);
+            interleave(o1 + 2 * h, vbslq_u8(em, v, u), vbslq_u8(om, v, u));
+            interleave(pred[t] + 2 * h, vbslq_u8(em, upper, states), vbslq_u8(om, upper, states));
+        };
+        #if defined(__GNUC__) && !defined(__clang__)
+        #pragma GCC unroll 1
+        #endif
+        for (unsigned h = 0; h < 64; h += 32) {
+            group(h, a0, b0);
+            group(h + 16, a1, b1);
+            group(h + 64, a1, b1);
+            group(h + 80, a0, b0);
+        }
+        if (normalize) {
+            const uint8_t shift = vminvq_u8(floor);
+            offset += shift;
+            for (unsigned i = 0; i < 256; i += 16) {
+                vst1q_u8(next + i, vsubq_u8(vld1q_u8(next + i), vdupq_n_u8(shift)));
+            }
+        }
+        uint8_t *tmp = cur; cur = next; next = tmp;
+        tmp = o0; o0 = o1; o1 = tmp;
+    }
+    for (unsigned r = 0; r < 2; ++r) {
+        int32_t *m = r ? m1 : m0;
+        for (int i = 248; i >= 0; i -= 8) {
+            const uint16x8_t v = vmovl_u8(vld1_u8(reinterpret_cast<uint8_t *>(m) + i));
+            const uint32x4_t bias = vdupq_n_u32(offset);
+            vst1q_s32(m + i, vreinterpretq_s32_u32(vaddw_u16(bias, vget_low_u16(v))));
+            vst1q_s32(m + i + 4, vreinterpretq_s32_u32(vaddw_high_u16(bias, v)));
+        }
+    }
+}
 
+// After eight steps every state is reachable from any starting state.
+// Thus the metric spread is at most 8 * max_branch. Subtracting the
+// minimum every four steps bounds all candidate sums by 12 * max_branch.
+// Reject wider inputs before packing either buffer. All branch costs are
+// nonnegative, and the full-width pass remains available for any scale.
+static bool wava_narrow(
+    int32_t *m0, int32_t *m1, uint8_t *o0, uint8_t *o1,
+    const int32_t (*bm)[4], uint8_t (*pred)[256]) noexcept {
+    uint32x4_t max_cost = vdupq_n_u32(0);
+    #if defined(__clang__)
+    #pragma clang loop unroll(disable)
+    #endif
+    for (unsigned t = 0; t < 64; ++t) {
+        const uint32x4_t costs = vreinterpretq_u32_s32(vld1q_s32(bm[t]));
+        max_cost = vmaxq_u32(max_cost, costs);
+    }
+    const uint32_t bound = vmaxvq_u32(max_cost);
+    if (bound > 65535u / 12u) return false;
+    int32x4_t lo = vld1q_s32(m0), hi = lo;
+    for (unsigned i = 4; i < 256; i += 4) {
+        const int32x4_t x = vld1q_s32(m0 + i);
+        lo = vminq_s32(lo, x);
+        hi = vmaxq_s32(hi, x);
+    }
+    int32_t offset = vminvq_s32(lo);
+    const int32_t peak = vmaxvq_s32(hi);
+    if (offset < 0) return false;
+    if (peak - offset > static_cast<int32_t>(8u * bound)) return false;
+    if (bound <= 255u / 24u && peak <= 255 - static_cast<int32_t>(16u * bound)) {
+        wava_byte_pass(m0, m1, o0, o1, bm, pred);
+        return true;
+    }
+    // Until step eight the incoming spread can grow by another eight
+    // branch costs, even with the intermediate subtraction at step four.
+    if (static_cast<uint32_t>(peak - offset) + 8u * bound > 65535u) return false;
+    // Pack two 16-bit costs per scratch word, without type-punning.
+    for (unsigned i = 0; i < 256; i += 8) {
+        const int32x4_t a = vsubq_s32(vld1q_s32(m0 + i), vdupq_n_s32(offset));
+        const int32x4_t b = vsubq_s32(vld1q_s32(m0 + i + 4), vdupq_n_s32(offset));
+        vst1q_s32(m0 + i / 2, vreinterpretq_s32_s16(vmovn_high_s32(vmovn_s32(a), b)));
+    }
+    alignas(16) static constexpr WavaIndices<2> indices;
+    static constexpr uint8_t base[8] = {0,1,2,3,4,5,6,7};
+    int32_t *cur = m0, *next = m1;
+    for (unsigned t = 0; t < 64; ++t) {
+        const uint16x4_t costs = vmovn_u32(vreinterpretq_u32_s32(vld1q_s32(bm[t])));
+        const uint8x16_t tbl = vreinterpretq_u8_u16(vcombine_u16(costs, vrev64_u16(costs)));
+        uint8x8_t states = vld1_u8(base);
+        const bool normalize = (t % 4 == 3 && t != 63);
+        uint16x8_t floor = vdupq_n_u16(65535);
+        for (unsigned h = 0; h < 128; h += 8) {
+            const uint8x16_t idx = vld1q_u8(indices.bytes + 2 * h);
+            const uint16x8_t a = vreinterpretq_u16_u8(vqtbl1q_u8(tbl, idx));
+            const uint16x8_t b = vreinterpretq_u16_u8(vqtbl1q_u8(tbl, vaddq_u8(idx, vdupq_n_u8(8))));
+            const uint16x8_t x = vreinterpretq_u16_s32(vld1q_s32(cur + h / 2));
+            const uint16x8_t y = vreinterpretq_u16_s32(vld1q_s32(cur + h / 2 + 64));
+            const uint16x8_t e0 = vaddq_u16(x, a), e1 = vaddq_u16(y, b);
+            const uint16x8_t d0 = vaddq_u16(x, b), d1 = vaddq_u16(y, a);
+            const uint16x8_t even = vminq_u16(e0, e1), odd = vminq_u16(d0, d1);
+            if (normalize) floor = vminq_u16(floor, vminq_u16(even, odd));
+            vst1q_s32(next + h, vreinterpretq_s32_u16(vzip1q_u16(even, odd)));
+            vst1q_s32(next + h + 4, vreinterpretq_s32_u16(vzip2q_u16(even, odd)));
+            const uint8x8_t em = vmovn_u16(vcltq_u16(e1, e0));
+            const uint8x8_t om = vmovn_u16(vcltq_u16(d1, d0));
+            const uint8x8_t u = vld1_u8(o0 + h), v = vld1_u8(o0 + h + 128);
+            vst2_u8(o1 + 2 * h, (uint8x8x2_t{{vbsl_u8(em, v, u), vbsl_u8(om, v, u)}}));
+            const uint8x8_t upper = vorr_u8(states, vdup_n_u8(128));
+            vst2_u8(pred[t] + 2 * h, (uint8x8x2_t{{vbsl_u8(em, upper, states), vbsl_u8(om, upper, states)}}));
+            states = vadd_u8(states, vdup_n_u8(8));
+        }
+        if (normalize) {
+            const uint16_t shift = vminvq_u16(floor);
+            offset += shift;
+            if (shift) {
+                for (unsigned i = 0; i < 128; i += 4) {
+                    const uint16x8_t v = vreinterpretq_u16_s32(vld1q_s32(next + i));
+                    vst1q_s32(next + i, vreinterpretq_s32_u16(vsubq_u16(v, vdupq_n_u16(shift))));
+                }
+            }
+        }
+        int32_t *tmp = cur; cur = next; next = tmp;
+        uint8_t *orig = o0; o0 = o1; o1 = orig;
+    }
+    // Both final rows have the same offset (last normalization at step 60).
+    for (unsigned r = 0; r < 2; ++r) {
+        int32_t *m = r ? m1 : m0;
+        for (int i = 248; i >= 0; i -= 8) {
+            const uint16x8_t v = vreinterpretq_u16_s32(vld1q_s32(m + i / 2));
+            const uint32x4_t bias = vdupq_n_u32(static_cast<uint32_t>(offset));
+            vst1q_s32(m + i, vreinterpretq_s32_u32(vaddw_u16(bias, vget_low_u16(v))));
+            vst1q_s32(m + i + 4, vreinterpretq_s32_u32(vaddw_high_u16(bias, v)));
+        }
+    }
+    return true;
 }
 
 [[maybe_unused]] __attribute__((noinline))
 static void wava_k9_pass_64_neon(
     int32_t *m_buf0, int32_t *m_buf1, uint8_t *o_buf0, uint8_t *o_buf1,
     const int32_t (*bm4_64)[4], uint8_t (*pred_64)[256]) noexcept {
+    if (wava_narrow(m_buf0, m_buf1, o_buf0, o_buf1, bm4_64, pred_64)) return;
     int32_t *cm = m_buf0;
     int32_t *nm = m_buf1;
     uint8_t *co = o_buf0;
