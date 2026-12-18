@@ -2051,7 +2051,7 @@ __attribute__((noinline)) static int64_t compute_disjoint_check_osd4_unvisited_q
         uint64_t elim_rows[192 * 4];
         __builtin_memset(col_flags, 0, parent.n);
         for (uint32_t i = 0u; i < k_eff; ++i) col_flags[piv_cols[i]] = 1u;
-        if (sys_r4_4w != nullptr && dp_buf != nullptr && (m5_cap > 0u || (spec != nullptr && spec->graph_id == BOBCAT_LDPC_FT8)) && parent.n <= 256u) {
+        if (sys_r4_4w != nullptr && dp_buf != nullptr && (m5_cap > 0u || (spec != nullptr && (spec->graph_id == BOBCAT_LDPC_FT8 || spec->graph_id == BOBCAT_LDPC_DATAC0))) && parent.n <= 256u) {
             static constexpr uint32_t kCoupledColors[5] = { 1u, 2u, 3u, 4u, 6u };
             for (uint32_t ci = 0u; ci < 5u; ++ci) {
                 const int64_t cv = compute_coupled_hsys_osd_unvisited_q16(
@@ -3396,6 +3396,269 @@ bobcat_status_t ldpc_hf_decode_entry(
                         if (mrip_hi < bp_omitted_hi) {
                             bp_omitted_hi = mrip_hi;
                         }
+                        if (p->order == 0u &&
+                            (bp_lo - verify::logadd_hi_q16(null_term, bp_omitted_hi)) < odds_req &&
+                            (parent.n - k_eff) <= 192u && k_eff <= 256u) {
+                            // Reverse (r4, pc) so pc[0] is weakest pivot (matching compute_disjoint_check_osd3_unvisited_q16)
+                            for (uint32_t ia = 0u, ib = k_eff - 1u; ia < ib; ++ia, --ib) {
+                                const uint16_t tc = pc[ia];
+                                pc[ia] = pc[ib];
+                                pc[ib] = tc;
+                                for (uint32_t l = 0u; l < 4u; ++l) {
+                                    const uint64_t tw = r4[4u * ia + l];
+                                    r4[4u * ia + l] = r4[4u * ib + l];
+                                    r4[4u * ib + l] = tw;
+                                }
+                            }
+                            uint64_t *b_gnp  = arena.alloc_array<uint64_t>(3u * 256u);
+                            uint8_t  *b_llo  = arena.alloc_array<uint8_t>(48u * 16u);
+                            uint8_t  *b_lmid = arena.alloc_array<uint8_t>(48u * 16u);
+                            uint8_t  *b_ltop = arena.alloc_array<uint8_t>(48u * 16u);
+                            uint64_t *b_bw   = arena.alloc_array<uint64_t>(3u * 16u);
+                            uint32_t *b_pdis = arena.alloc_array<uint32_t>(16u);
+                            uint32_t *b_odis = arena.alloc_array<uint32_t>(16u);
+                            uint8_t  *b_xp   = arena.alloc_array<uint8_t>(128u);
+                            int32_t  *b_pdlt = arena.alloc_array<int32_t>(k_eff);
+                            uint8_t  *b_prot = arena.alloc_array<uint8_t>(512u);
+                            if (b_gnp != nullptr && b_llo != nullptr && b_lmid != nullptr && b_ltop != nullptr &&
+                                b_bw != nullptr && b_pdis != nullptr && b_odis != nullptr && b_xp != nullptr &&
+                                b_pdlt != nullptr && b_prot != nullptr) {
+                                __builtin_memset(b_prot, 0, 512u);
+                                for (uint32_t i = 0u; i < k_eff; ++i) b_prot[pc[i]] = 1u;
+                                const uint32_t m3_cap = (k_eff < 32u) ? k_eff : 32u;
+                                static constexpr int32_t kKeepQ[3] = { 3, 2, 4 };
+                                int64_t best_u3_hi = int64_t{1} << 60;
+                                for (uint32_t qi = 0u; qi < 3u; ++qi) {
+                                    const int64_t df_q8 = compute_ldpc_dual_reweight_q8(
+                                        parent, spec->s_sent, bp_cw_words, chan_hard_words, chan_abs_q8,
+                                        d_err_rem, d_clean_rem, d_eff_hard, d_eff_abs, b_prot, kKeepQ[qi], spec);
+                                    const int64_t db_hi = common_minus_prior_hi - df_q8 * int64_t{256};
+                                    const int64_t u_hi = compute_disjoint_check_osd3_unvisited_q16(
+                                        parent, spec->s_sent, pc, k_eff, bp_cw_words,
+                                        d_eff_hard, d_eff_abs, db_hi, d_col_flags, d_rem_par, m3_cap);
+                                    if (u_hi < best_u3_hi) best_u3_hi = u_hi;
+                                }
+                                const uint32_t m_np = parent.n - k_eff;
+                                const uint32_t np_w = (m_np == 0u) ? 1u : ((m_np + 63u) >> 6u);
+                                ltbl->osd_prep_gnp_luts(r4, k_eff, nc, m_np, chan_abs_q8, b_gnp, b_llo, b_lmid, b_ltop);
+                                int32_t base_p = 0;
+                                for (uint32_t i = 0u; i < k_eff; ++i) {
+                                    const uint16_t pcol = pc[i];
+                                    const int32_t cm = static_cast<int32_t>(chan_abs_q8[pcol]);
+                                    if (get_bit_le64(bp_cw_words, pcol) == get_bit_le64(chan_hard_words, pcol)) {
+                                        b_pdlt[i] = cm;
+                                    } else {
+                                        base_p += cm;
+                                        b_pdlt[i] = -cm;
+                                    }
+                                }
+                                const uint64_t wd4[4] = {
+                                    bp_cw_words[0] ^ chan_hard_words[0],
+                                    (parent_words > 1u) ? (bp_cw_words[1] ^ chan_hard_words[1]) : 0ULL,
+                                    (parent_words > 2u) ? (bp_cw_words[2] ^ chan_hard_words[2]) : 0ULL,
+                                    (parent_words > 3u) ? (bp_cw_words[3] ^ chan_hard_words[3]) : 0ULL,
+                                };
+                                uint64_t wd_np[3] = { 0ULL, 0ULL, 0ULL };
+                                for (uint32_t b = 0u; b < m_np; ++b) {
+                                    if (get_bit_le64(wd4, nc[b]) != 0u) {
+                                        wd_np[b >> 6u] |= (uint64_t{1} << (b & 63u));
+                                    }
+                                }
+                                const bool check_hash_outer = (spec->outer_kind == kOuterHash8Msk80);
+                                uint32_t b_meta[16];
+                                LogAddHiTree b_tree;
+                                uint32_t bc = 0u;
+                                auto flush_b = [&]() noexcept {
+                                    if (bc == 0u) return;
+                                    for (uint32_t c = bc; c < 16u; ++c) {
+                                        for (uint32_t w = 0u; w < np_w; ++w) b_bw[w * 16u + c] = 0ULL;
+                                        b_pdis[c] = 0u;
+                                    }
+                                    ltbl->tep_score_batch16(b_bw, np_w, b_llo, b_lmid, b_ltop, b_pdis, b_xp, b_odis);
+                                    uint8_t tu8[16];
+                                    for (uint32_t c = 0u; c < bc; ++c) {
+                                        if (check_hash_outer) {
+                                            uint64_t cwc[4] = {
+                                                bp_cw_words[0],
+                                                (parent_words > 1u) ? bp_cw_words[1] : 0ULL,
+                                                (parent_words > 2u) ? bp_cw_words[2] : 0ULL,
+                                                (parent_words > 3u) ? bp_cw_words[3] : 0ULL,
+                                            };
+                                            const uint32_t mt = b_meta[c];
+                                            const uint32_t wt = mt & 0xFu;
+                                            for (uint32_t f = 0u; f < wt; ++f) {
+                                                const uint32_t ri = (wt == 4u) ? ((mt >> (4u + 7u * f)) & 0x7Fu) : ((mt >> (8u * (f + 1u))) & 0xFFu);
+                                                for (uint32_t l = 0u; l < 4u; ++l) cwc[l] ^= r4[4u * ri + l];
+                                            }
+                                            if (!extract_and_verify_outer(*spec, fold_crc, cwc, tu8)) continue;
+                                        }
+                                        b_tree.push(common_minus_prior_hi - static_cast<int64_t>(b_odis[c]) * int64_t{256});
+                                    }
+                                    bc = 0u;
+                                };
+                                auto push_b = [&](uint64_t n0, uint64_t n1, uint64_t n2, int32_t pcost, uint32_t mt) noexcept {
+                                    b_bw[0u * 16u + bc] = n0;
+                                    if (np_w > 1u) b_bw[1u * 16u + bc] = n1;
+                                    if (np_w > 2u) b_bw[2u * 16u + bc] = n2;
+                                    b_pdis[bc] = static_cast<uint32_t>(pcost > 0 ? pcost : 0);
+                                    b_meta[bc] = mt;
+                                    if (++bc == 16u) flush_b();
+                                };
+                                for (uint32_t i = 0u; i < k_eff; ++i) {
+                                    push_b(wd_np[0] ^ b_gnp[0u * 256u + i],
+                                           wd_np[1] ^ b_gnp[1u * 256u + i],
+                                           wd_np[2] ^ b_gnp[2u * 256u + i],
+                                           base_p + b_pdlt[i],
+                                           1u | (i << 8u));
+                                }
+                                for (uint32_t j = 1u; j < k_eff; ++j) {
+                                    const uint64_t j0 = wd_np[0] ^ b_gnp[0u * 256u + j];
+                                    const uint64_t j1 = wd_np[1] ^ b_gnp[1u * 256u + j];
+                                    const uint64_t j2 = wd_np[2] ^ b_gnp[2u * 256u + j];
+                                    const int32_t cj = base_p + b_pdlt[j];
+                                    for (uint32_t i = 0u; i < j; ++i) {
+                                        push_b(j0 ^ b_gnp[0u * 256u + i],
+                                               j1 ^ b_gnp[1u * 256u + i],
+                                               j2 ^ b_gnp[2u * 256u + i],
+                                               cj + b_pdlt[i],
+                                               2u | (i << 8u) | (j << 16u));
+                                    }
+                                }
+                                for (uint32_t k = 2u; k < m3_cap; ++k) {
+                                    const uint64_t k0 = wd_np[0] ^ b_gnp[0u * 256u + k];
+                                    const uint64_t k1 = wd_np[1] ^ b_gnp[1u * 256u + k];
+                                    const uint64_t k2 = wd_np[2] ^ b_gnp[2u * 256u + k];
+                                    const int32_t ck = base_p + b_pdlt[k];
+                                    for (uint32_t j = 1u; j < k; ++j) {
+                                        const uint64_t kj0 = k0 ^ b_gnp[0u * 256u + j];
+                                        const uint64_t kj1 = k1 ^ b_gnp[1u * 256u + j];
+                                        const uint64_t kj2 = k2 ^ b_gnp[2u * 256u + j];
+                                        const int32_t ckj = ck + b_pdlt[j];
+                                        for (uint32_t i = 0u; i < j; ++i) {
+                                            push_b(kj0 ^ b_gnp[0u * 256u + i],
+                                                   kj1 ^ b_gnp[1u * 256u + i],
+                                                   kj2 ^ b_gnp[2u * 256u + i],
+                                                   ckj + b_pdlt[i],
+                                                   3u | (i << 8u) | (j << 16u) | (k << 24u));
+                                        }
+                                    }
+                                }
+                                flush_b();
+                                const int64_t w3_tot_hi = verify::logadd_hi_q16(b_tree.value(), best_u3_hi);
+                                if (w3_tot_hi < bp_omitted_hi) {
+                                    bp_omitted_hi = w3_tot_hi;
+                                }
+                                if ((bp_lo - verify::logadd_hi_q16(null_term, bp_omitted_hi)) < odds_req &&
+                                    (bp_lo - b_tree.value()) >= odds_req) {
+                                    for (uint32_t k = m3_cap; k < k_eff; ++k) {
+                                        const uint64_t k0 = wd_np[0] ^ b_gnp[0u * 256u + k];
+                                        const uint64_t k1 = wd_np[1] ^ b_gnp[1u * 256u + k];
+                                        const uint64_t k2 = wd_np[2] ^ b_gnp[2u * 256u + k];
+                                        const int32_t ck = base_p + b_pdlt[k];
+                                        for (uint32_t j = 1u; j < k; ++j) {
+                                            const uint64_t kj0 = k0 ^ b_gnp[0u * 256u + j];
+                                            const uint64_t kj1 = k1 ^ b_gnp[1u * 256u + j];
+                                            const uint64_t kj2 = k2 ^ b_gnp[2u * 256u + j];
+                                            const int32_t ckj = ck + b_pdlt[j];
+                                            for (uint32_t i = 0u; i < j; ++i) {
+                                                push_b(kj0 ^ b_gnp[0u * 256u + i],
+                                                       kj1 ^ b_gnp[1u * 256u + i],
+                                                       kj2 ^ b_gnp[2u * 256u + i],
+                                                       ckj + b_pdlt[i],
+                                                       3u | (i << 8u) | (j << 16u) | (k << 24u));
+                                            }
+                                        }
+                                    }
+                                    flush_b();
+                                    uint32_t *b_abs32 = arena.alloc_array<uint32_t>(512u);
+                                    uint32_t *b_rem32 = arena.alloc_array<uint32_t>(512u);
+                                    int64_t  *b_dpk9  = arena.alloc_array<int64_t>(13u * 512u);
+                                    if ((bp_lo - b_tree.value()) >= odds_req && b_abs32 != nullptr && b_rem32 != nullptr && b_dpk9 != nullptr) {
+                                        for (uint32_t i = 1u; i < k_eff; ++i) {
+                                            const uint16_t pc_k = pc[i];
+                                            const uint16_t cm_k = chan_abs_q8[pc_k];
+                                            const uint64_t rw0 = r4[4u * i + 0u];
+                                            const uint64_t rw1 = r4[4u * i + 1u];
+                                            const uint64_t rw2 = r4[4u * i + 2u];
+                                            const uint64_t rw3 = r4[4u * i + 3u];
+                                            uint32_t pos = i;
+                                            while (pos > 0u && chan_abs_q8[pc[pos - 1u]] > cm_k) {
+                                                pc[pos] = pc[pos - 1u];
+                                                r4[4u * pos + 0u] = r4[4u * (pos - 1u) + 0u];
+                                                r4[4u * pos + 1u] = r4[4u * (pos - 1u) + 1u];
+                                                r4[4u * pos + 2u] = r4[4u * (pos - 1u) + 2u];
+                                                r4[4u * pos + 3u] = r4[4u * (pos - 1u) + 3u];
+                                                --pos;
+                                            }
+                                            pc[pos] = pc_k;
+                                            r4[4u * pos + 0u] = rw0;
+                                            r4[4u * pos + 1u] = rw1;
+                                            r4[4u * pos + 2u] = rw2;
+                                            r4[4u * pos + 3u] = rw3;
+                                        }
+                                        ltbl->osd_prep_gnp_luts(r4, k_eff, nc, m_np, chan_abs_q8, b_gnp, b_llo, b_lmid, b_ltop);
+                                        base_p = 0;
+                                        for (uint32_t i = 0u; i < k_eff; ++i) {
+                                            const uint16_t pcol = pc[i];
+                                            const int32_t cm = static_cast<int32_t>(chan_abs_q8[pcol]);
+                                            if (get_bit_le64(bp_cw_words, pcol) == get_bit_le64(chan_hard_words, pcol)) {
+                                                b_pdlt[i] = cm;
+                                            } else {
+                                                base_p += cm;
+                                                b_pdlt[i] = -cm;
+                                            }
+                                        }
+                                        const uint32_t m4_b = (k_eff < 36u) ? k_eff : 36u;
+                                        for (uint32_t q = 3u; q < m4_b; ++q) {
+                                            const uint64_t q0 = wd_np[0] ^ b_gnp[0u * 256u + q];
+                                            const uint64_t q1 = wd_np[1] ^ b_gnp[1u * 256u + q];
+                                            const uint64_t q2 = wd_np[2] ^ b_gnp[2u * 256u + q];
+                                            const int32_t cq = base_p + b_pdlt[q];
+                                            for (uint32_t k = 2u; k < q; ++k) {
+                                                const uint64_t qk0 = q0 ^ b_gnp[0u * 256u + k];
+                                                const uint64_t qk1 = q1 ^ b_gnp[1u * 256u + k];
+                                                const uint64_t qk2 = q2 ^ b_gnp[2u * 256u + k];
+                                                const int32_t cqk = cq + b_pdlt[k];
+                                                for (uint32_t j = 1u; j < k; ++j) {
+                                                    const uint64_t qkj0 = qk0 ^ b_gnp[0u * 256u + j];
+                                                    const uint64_t qkj1 = qk1 ^ b_gnp[1u * 256u + j];
+                                                    const uint64_t qkj2 = qk2 ^ b_gnp[2u * 256u + j];
+                                                    const int32_t cqkj = cqk + b_pdlt[j];
+                                                    for (uint32_t i = 0u; i < j; ++i) {
+                                                        push_b(qkj0 ^ b_gnp[0u * 256u + i],
+                                                               qkj1 ^ b_gnp[1u * 256u + i],
+                                                               qkj2 ^ b_gnp[2u * 256u + i],
+                                                               cqkj + b_pdlt[i],
+                                                               4u | (i << 4u) | (j << 11u) | (k << 18u) | (q << 25u));
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        flush_b();
+                                        if ((bp_lo - b_tree.value()) >= odds_req) {
+                                            int64_t best_u4_hi = int64_t{1} << 60;
+                                            static constexpr int32_t kExtQ[4] = { 0, 2, 3, 4 };
+                                            for (uint32_t qi = 0u; qi < 4u; ++qi) {
+                                                const int64_t df_q8 = compute_ldpc_dual_reweight_q8(
+                                                    parent, spec->s_sent, bp_cw_words, chan_hard_words, chan_abs_q8,
+                                                    d_err_rem, d_clean_rem, d_eff_hard, d_eff_abs,
+                                                    (kExtQ[qi] == 0) ? nullptr : b_prot, kExtQ[qi], spec);
+                                                const int64_t db_hi = common_minus_prior_hi - df_q8 * int64_t{256};
+                                                for (uint32_t c = 0u; c < parent.n; ++c) b_abs32[c] = d_eff_abs[c];
+                                                const int64_t u4_hi = compute_disjoint_check_osd4_unvisited_q16(
+                                                    parent, spec->s_sent, pc, k_eff, bp_cw_words,
+                                                    d_eff_hard, b_abs32, db_hi, d_col_flags, b_rem32, m4_b, spec, r4, 0u, 0u, b_dpk9, 7u);
+                                                if (u4_hi < best_u4_hi) best_u4_hi = u4_hi;
+                                            }
+                                            const int64_t w4_tot_hi = verify::logadd_hi_q16(b_tree.value(), best_u4_hi);
+                                            if (w4_tot_hi < bp_omitted_hi) {
+                                                bp_omitted_hi = w4_tot_hi;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -3426,7 +3689,7 @@ bobcat_status_t ldpc_hf_decode_entry(
         bobcat_verify_result_t vr1{};
         st = verify::evaluate_candidates(
             *core_tbl, eff_pol, bp_ev, &bp_cand, 1u, { verify_ws, req_vws1 }, &vr1,
-            verify::make_ldpc_hf_cell_tag(*p),
+            verify::with_rx_widths(verify::make_ldpc_hf_cell_tag(*p), *rx),
             static_cast<uint32_t>(rx->reference.count));
         if (st != BOBCAT_OK) {
             return st;
@@ -3482,7 +3745,7 @@ bobcat_status_t ldpc_hf_decode_entry(
             bobcat_verify_result_t vr_fail{};
             st = verify::evaluate_candidates(
                 *core_tbl, eff_pol, fail_ev, &fail_cand, 1u, { verify_ws, req_vws1 }, &vr_fail,
-                verify::make_ldpc_hf_cell_tag(*p),
+                verify::with_rx_widths(verify::make_ldpc_hf_cell_tag(*p), *rx),
                 static_cast<uint32_t>(rx->reference.count));
             if (st != BOBCAT_OK) {
                 return st;
@@ -3963,7 +4226,7 @@ bobcat_status_t ldpc_hf_decode_entry(
         bobcat_verify_result_t vr_fail{};
         st = verify::evaluate_candidates(
             *core_tbl, eff_pol, fail_ev, &fail_cand, 1u, { verify_ws, req_vws1 }, &vr_fail,
-            verify::make_ldpc_hf_cell_tag(*p),
+            verify::with_rx_widths(verify::make_ldpc_hf_cell_tag(*p), *rx),
             static_cast<uint32_t>(rx->reference.count));
         if (st != BOBCAT_OK) {
             return st;
@@ -5414,7 +5677,7 @@ bobcat_status_t ldpc_hf_decode_entry(
     bobcat_verify_result_t vr{};
     st = verify::evaluate_candidates(
         *core_tbl, eff_pol, osd_ev, cand_list, hs.len, { verify_ws, req_vws }, &vr,
-        verify::make_ldpc_hf_cell_tag(*p),
+        verify::with_rx_widths(verify::make_ldpc_hf_cell_tag(*p), *rx),
         static_cast<uint32_t>(rx->reference.count));
     if (st != BOBCAT_OK) {
         return st;

@@ -41,6 +41,7 @@ struct CalCellRecord {
     min_llr_scale_q16: Option<u32>,
     max_llr_scale_q16: Option<u32>,
     es_n0_q20: Option<u32>,
+    sigma2_q20: Option<u32>,
 }
 
 fn extract_json_u64(obj: &str, key: &str) -> Option<u64> {
@@ -69,19 +70,29 @@ fn extract_json_str<'a>(obj: &'a str, key: &str) -> Option<&'a str> {
     Some(&rest[..end])
 }
 
-fn lookup_calibration_cell(profile_or_label: &str) -> Option<CalCellRecord> {
-    let manifest = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let json_path = manifest.join("../../../data/calibration.json");
-    let text = std::fs::read_to_string(&json_path)
-        .unwrap_or_else(|e| panic!("failed to read {}: {e}", json_path.display()));
+fn parse_calibration_cell_from_json(text: &str, profile_or_label: &str) -> Option<CalCellRecord> {
     let cells_pos = text.find("\"cells\"")?;
     let mut rest = &text[cells_pos..];
     while let Some(open) = rest.find('{') {
         let after_open = &rest[open + 1..];
         let mut depth: i32 = 1;
+        let mut in_str = false;
+        let mut escaped = false;
         let mut close_opt: Option<usize> = None;
         for (idx, ch) in after_open.char_indices() {
-            if ch == '{' {
+            if in_str {
+                if escaped {
+                    escaped = false;
+                } else if ch == '\\' {
+                    escaped = true;
+                } else if ch == '"' {
+                    in_str = false;
+                }
+                continue;
+            }
+            if ch == '"' {
+                in_str = true;
+            } else if ch == '{' {
                 depth += 1;
             } else if ch == '}' {
                 depth -= 1;
@@ -106,7 +117,21 @@ fn lookup_calibration_cell(profile_or_label: &str) -> Option<CalCellRecord> {
             let llr_scale_q16 = extract_json_u64(obj, "llr_scale_q16").map(|v| v as u32);
             let min_llr_scale_q16 = extract_json_u64(obj, "min_llr_scale_q16").map(|v| v as u32);
             let max_llr_scale_q16 = extract_json_u64(obj, "max_llr_scale_q16").map(|v| v as u32);
-            let es_n0_q20 = extract_json_u64(obj, "es_n0_q20").map(|v| v as u32);
+            let es_n0_q20 = extract_json_u64(obj, "es_n0_q20")
+                .or_else(|| extract_json_u64(obj, "min_es_n0_q20"))
+                .map(|v| v as u32);
+            let sigma2_q20 = extract_json_u64(obj, "sigma2_q20")
+                .map(|v| v as u32)
+                .or_else(|| {
+                    es_n0_q20.and_then(|es| {
+                        if es == 0 {
+                            None
+                        } else {
+                            let q = ((1u64 << 39) + ((es as u64) >> 1)) / (es as u64);
+                            Some(q.clamp(1, u32::MAX as u64) as u32)
+                        }
+                    })
+                });
             return Some(CalCellRecord {
                 calibration_id: cal_id,
                 model,
@@ -118,11 +143,20 @@ fn lookup_calibration_cell(profile_or_label: &str) -> Option<CalCellRecord> {
                 min_llr_scale_q16,
                 max_llr_scale_q16,
                 es_n0_q20,
+                sigma2_q20,
             });
         }
         rest = &after_open[close + 1..];
     }
     None
+}
+
+fn lookup_calibration_cell(profile_or_label: &str) -> Option<CalCellRecord> {
+    let manifest = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let json_path = manifest.join("../../../data/calibration.json");
+    let text = std::fs::read_to_string(&json_path)
+        .unwrap_or_else(|e| panic!("failed to read {}: {e}", json_path.display()));
+    parse_calibration_cell_from_json(&text, profile_or_label)
 }
 
 fn apply_cell_policy(mut pol: VerifyPolicy, cell: &CalCellRecord) -> VerifyPolicy {
@@ -142,6 +176,9 @@ fn apply_cell_policy(mut pol: VerifyPolicy, cell: &CalCellRecord) -> VerifyPolic
     pol = pol.with_llr_scale_q16(scale);
     if let Some(es) = cell.es_n0_q20 {
         pol = pol.with_es_n0_q20(es);
+    }
+    if let Some(s2) = cell.sigma2_q20 {
+        pol = pol.with_sigma2_q20(s2);
     }
     pol
 }
@@ -1082,6 +1119,42 @@ fn tc63_strict_vs_ignore_filler_parity_and_singleton_tail_cell_guard() {
             .status(),
         Some(Status::Calibration | Status::InvalidArg)
     ));
+
+    // R3-NIT-03: String-literal-aware JSON brace parser handles embedded '{', '}', and '\"' inside strings
+    let synthetic_json = r#"{"cells":[{"note":"braces { } and \"escaped } {\" inside string","profile":"SYN_TEST","calibration_id":12345,"model":1,"fa_bits":20,"odds_bits":8,"looks":1,"es_n0_q20":2097152,"sigma2_q20":262144}]}"#;
+    let syn_rec = parse_calibration_cell_from_json(synthetic_json, "SYN_TEST").expect("parsed synthetic record");
+    assert_eq!(syn_rec.calibration_id, 12345);
+    assert_eq!(syn_rec.es_n0_q20, Some(2_097_152));
+    assert_eq!(syn_rec.sigma2_q20, Some(262_144));
+
+    // R3-P0-01: Default 0 dB (es_n0_q20 = 1_048_576, sigma2_q20 = 524_288) MUST fail closed under BOBCAT_TAIL_CELL
+    let m17_cell = lookup_calibration_cell("SHORT_M17_ML_B8_L1").expect("SHORT_M17_ML_B8_L1 cell");
+    let m17_p = GolayShortParams::new(ShortProfile::M17, ShortAlgorithm::Ml);
+    let m17_msg = [0xA5u8, 0x70u8];
+    let mut m17_cw = [0u8; 3];
+    ws.ensure_len(golay_short_workspace_bytes(&m17_p).unwrap()).unwrap();
+    ctx.golay_short_encode(&m17_p, &m17_msg, &mut ws, &mut m17_cw).unwrap();
+    let mut m17_q8 = [0i16; 24];
+    for i in 0..24 {
+        let bit = (m17_cw[i >> 3] >> (7 - (i & 7))) & 1;
+        m17_q8[i] = if bit != 0 { -2048 } else { 2048 };
+    }
+    let m17_ref = [2048i16; 32];
+    let pol_m17_ok = apply_cell_policy(VerifyPolicy::new().unwrap(), &m17_cell);
+    let rx_m17_ok = Rx::with_reference(&pol_m17_ok, LlrSlice::I16(&m17_q8), LlrSlice::I16(&m17_ref));
+    let mut m17_out = [0u8; 2];
+    let mut m17_rep = DecodeResult::default();
+    ctx.golay_short_decode_soft(&m17_p, &rx_m17_ok, &mut ws, &mut m17_out, &mut m17_rep).unwrap();
+    assert_eq!(m17_out, m17_msg);
+
+    let pol_m17_0db = pol_m17_ok.with_es_n0_q20(1_048_576).with_sigma2_q20(524_288);
+    let rx_m17_0db = Rx::with_reference(&pol_m17_0db, LlrSlice::I16(&m17_q8), LlrSlice::I16(&m17_ref));
+    assert_eq!(
+        ctx.golay_short_decode_soft(&m17_p, &rx_m17_0db, &mut ws, &mut m17_out, &mut m17_rep)
+            .unwrap_err()
+            .status(),
+        Some(Status::Calibration)
+    );
 
     if let Some(vcell) = lookup_calibration_cell("VERIFY_SIGN_F20_B10_L1") {
         if vcell.min_cands >= 2 || vcell.calibration_id != 3_402_200_036 {

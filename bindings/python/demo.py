@@ -49,6 +49,8 @@ def main() -> int:
         rs_pol_kw = {"llr_scale_q16": scale_q16}
         if "es_n0_q20" in rs26_cell:
             rs_pol_kw["es_n0_q20"] = int(rs26_cell["es_n0_q20"])
+        if "sigma2_q20" in rs26_cell:
+            rs_pol_kw["sigma2_q20"] = int(rs26_cell["sigma2_q20"])
         rs_gmd_policy = bobcat.VerifyPolicy(
             tail_mode=bobcat.TailMode.CELL,
             calibration_id=int(rs26_cell["calibration_id"]),

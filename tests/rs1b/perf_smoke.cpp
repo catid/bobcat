@@ -125,8 +125,7 @@ int main() {
         CHECK(bobcat_verify_policy_init(&pol, sizeof(pol)) == BOBCAT_OK);
         pol.tail_mode = BOBCAT_TAIL_CELL;
         pol.odds_bits = 10u;
-        pol.calibration_id = bobcat::verify::find_calibrated_cell_id(
-            bobcat::verify::make_rs1b_cell_tag(155u, 125u, 0x11Du, 1u, 1u, BOBCAT_BASIS_POLY, BOBCAT_RS_GMD_CHASE), pol);
+        pol.calibration_id = bobcat::verify::bind_calibrated_cell_at_floor(bobcat::verify::make_rs1b_cell_tag(155u, 125u, 0x11Du, 1u, 1u, BOBCAT_BASIS_POLY, BOBCAT_RS_GMD_CHASE), &pol);
         CHECK(pol.calibration_id != 0u);
 
         // 155/125 GMD+Chase 64-lane
@@ -169,8 +168,7 @@ int main() {
         uint8_t er160[155] = {};
         for (uint32_t b = 0u; b < 20u; ++b) er160[b] = 0xFFu;
         p.soft_mode = BOBCAT_RS_BIT_ERASURES;
-        pol.calibration_id = bobcat::verify::find_calibrated_cell_id(
-            bobcat::verify::make_rs1b_cell_tag(155u, 125u, 0x11Du, 1u, 1u, BOBCAT_BASIS_POLY, BOBCAT_RS_BIT_ERASURES, 160u, er160), pol);
+        pol.calibration_id = bobcat::verify::bind_calibrated_cell_at_floor(bobcat::verify::make_rs1b_cell_tag(155u, 125u, 0x11Du, 1u, 1u, BOBCAT_BASIS_POLY, BOBCAT_RS_BIT_ERASURES, 160u, er160), &pol);
         CHECK(pol.calibration_id != 0u);
         const double glare160_us = median_ns(9u, 100u, [&]() {
             (void)bobcat_rs1b_decode_soft(&ctx, &p, &rx, 1u, { er160, 155u }, { ws64, req_ws }, { out_cw, 155u }, &rep, 1u);

@@ -1,16 +1,18 @@
 {
-  "alpha_per_side": 3.26797385620915e-06,
+  "alpha_per_side": 3.1055900621118013e-06,
   "alpha_total": 0.001,
   "campaign_mode": "measured_holdout",
-  "cell_count": 153,
+  "cell_count": 161,
   "cells": [
     {
       "cal_ref_bits": 0,
-      "calibration_id": 1001784804,
+      "calibration_id": 3639054289,
       "es_n0_cdb": 550,
+      "es_n0_q20": 3720488,
+      "experiment_sha256": "29295d8c2b86a9e8cdef890d6ca2cab7d21ee21b85297d4c0b2be3c62f7b038f",
       "fa_bits": 20,
       "family": "rs1b",
-      "l_lo_q48": 281473791577737,
+      "l_lo_q48": 281473786795831,
       "looks": 1,
       "max_llr_scale_q16": 65536,
       "min_cands": 1,
@@ -27,9 +29,10 @@
       "n_trials": 3000000,
       "odds_bits": 8,
       "profile": "RS1B_26_9_POLY_GMD_B8_L1",
-      "q_cell_h0_bits": 17.563,
+      "q_cell_h0_bits": 17.5583,
       "sampler": "box_muller_f64_untruncated",
       "seed_hex": "0xcf3c11f794f8de73",
+      "sigma2_q20": 147764,
       "spec": {
         "digest": [
           0,
@@ -47,15 +50,17 @@
           0
         ]
       },
-      "u_hi_q48": 1185132919
+      "u_hi_q48": 1189914825
     },
     {
       "cal_ref_bits": 0,
-      "calibration_id": 4137171338,
+      "calibration_id": 3132622424,
       "es_n0_cdb": 550,
+      "es_n0_q20": 3720488,
+      "experiment_sha256": "97da0c1857925a753533e6a0a9ec580a5611c975e8f6f06059d9c0d2980e5cdc",
       "fa_bits": 20,
       "family": "rs1b",
-      "l_lo_q48": 281473791577737,
+      "l_lo_q48": 281473786795831,
       "looks": 16,
       "max_llr_scale_q16": 65536,
       "min_cands": 1,
@@ -72,9 +77,10 @@
       "n_trials": 3000000,
       "odds_bits": 8,
       "profile": "RS1B_26_9_POLY_GMD_B8_L16",
-      "q_cell_h0_bits": 17.563,
+      "q_cell_h0_bits": 17.5583,
       "sampler": "box_muller_f64_untruncated",
       "seed_hex": "0x6ad0da8c656513c5",
+      "sigma2_q20": 147764,
       "spec": {
         "digest": [
           0,
@@ -92,34 +98,37 @@
           0
         ]
       },
-      "u_hi_q48": 1185132919
+      "u_hi_q48": 1189914825
     },
     {
       "cal_ref_bits": 0,
-      "calibration_id": 247336153,
-      "es_n0_cdb": 225,
+      "calibration_id": 4072079188,
+      "es_n0_cdb": 150,
+      "es_n0_q20": 1481152,
+      "experiment_sha256": "c283e012629165bd71419294b654f7bbe23c39a233de63b88b41aec4fad041a6",
       "fa_bits": 20,
       "family": "rs1b",
-      "l_lo_q48": 151884718410360,
+      "l_lo_q48": 36723079799147,
       "looks": 1,
       "max_llr_scale_q16": 65536,
       "min_cands": 1,
-      "min_es_n0_q20": 1760353,
+      "min_es_n0_q20": 1481152,
       "min_llr_scale_q16": 65536,
       "min_np_excess_q16": 16384,
       "min_ref_bits": 0,
       "model": 1,
-      "n_corrupted_frames": 2999992,
-      "n_event_t": 1622701,
+      "n_corrupted_frames": 3000000,
+      "n_event_t": 394039,
       "n_false_event_t": 0,
       "n_forced_erasures": 0,
-      "n_total_bit_flips": 35286756,
+      "n_total_bit_flips": 48964232,
       "n_trials": 3000000,
       "odds_bits": 4,
       "profile": "RS1B_44_28_POLY_GMD_B4_L1",
-      "q_cell_h0_bits": 16.6758,
+      "q_cell_h0_bits": 14.6279,
       "sampler": "box_muller_f64_untruncated",
-      "seed_hex": "0x0db2fcac7c632e03",
+      "seed_hex": "0x0740681ad6a596a5",
+      "sigma2_q20": 371168,
       "spec": {
         "digest": [
           0,
@@ -137,15 +146,17 @@
           0
         ]
       },
-      "u_hi_q48": 2191033593
+      "u_hi_q48": 9059241780
     },
     {
       "cal_ref_bits": 0,
-      "calibration_id": 1568846059,
+      "calibration_id": 3939719736,
       "es_n0_cdb": 225,
+      "es_n0_q20": 1760353,
+      "experiment_sha256": "93abcf047578e6fdc0f7a1789bf4b3cc0a8c3c34cac26ba60333b18585df1862",
       "fa_bits": 20,
       "family": "rs1b",
-      "l_lo_q48": 151792750779567,
+      "l_lo_q48": 151791875571409,
       "looks": 1,
       "max_llr_scale_q16": 65536,
       "min_cands": 1,
@@ -162,9 +173,10 @@
       "n_trials": 3000000,
       "odds_bits": 8,
       "profile": "RS1B_44_28_POLY_GMD_B8_L1",
-      "q_cell_h0_bits": 16.675,
+      "q_cell_h0_bits": 16.6702,
       "sampler": "box_muller_f64_untruncated",
       "seed_hex": "0xfecc3b8448ee4a29",
+      "sigma2_q20": 312299,
       "spec": {
         "digest": [
           0,
@@ -182,15 +194,17 @@
           0
         ]
       },
-      "u_hi_q48": 2192357621
+      "u_hi_q48": 2201203574
     },
     {
       "cal_ref_bits": 0,
-      "calibration_id": 394725670,
+      "calibration_id": 1474699920,
       "es_n0_cdb": 225,
+      "es_n0_q20": 1760353,
+      "experiment_sha256": "6b64c251f4db632bcf9d7f1ba4a1164d19c8f69005abbd8a7e89f429ca152c28",
       "fa_bits": 20,
       "family": "rs1b",
-      "l_lo_q48": 151947125106919,
+      "l_lo_q48": 151946249974328,
       "looks": 2,
       "max_llr_scale_q16": 65536,
       "min_cands": 1,
@@ -207,9 +221,10 @@
       "n_trials": 3000000,
       "odds_bits": 8,
       "profile": "RS1B_44_28_POLY_GMD_B8_L2",
-      "q_cell_h0_bits": 16.6764,
+      "q_cell_h0_bits": 16.6717,
       "sampler": "box_muller_f64_untruncated",
       "seed_hex": "0xe1e70534093a2895",
+      "sigma2_q20": 312299,
       "spec": {
         "digest": [
           0,
@@ -227,15 +242,17 @@
           0
         ]
       },
-      "u_hi_q48": 2190136056
+      "u_hi_q48": 2198973044
     },
     {
       "cal_ref_bits": 0,
-      "calibration_id": 2517498879,
+      "calibration_id": 1505773495,
       "es_n0_cdb": 225,
+      "es_n0_q20": 1760353,
+      "experiment_sha256": "2dbb826b75543acfaa5ca24a8e5403ba4272f93387f952b8893ec0443117b1d8",
       "fa_bits": 20,
       "family": "rs1b",
-      "l_lo_q48": 151897105899230,
+      "l_lo_q48": 151896230742037,
       "looks": 1,
       "max_llr_scale_q16": 65536,
       "min_cands": 1,
@@ -252,9 +269,10 @@
       "n_trials": 3000000,
       "odds_bits": 10,
       "profile": "RS1B_44_28_POLY_GMD_B10_L1",
-      "q_cell_h0_bits": 16.6759,
+      "q_cell_h0_bits": 16.6712,
       "sampler": "box_muller_f64_untruncated",
       "seed_hex": "0x1b96202d7bcdf017",
+      "sigma2_q20": 312299,
       "spec": {
         "digest": [
           0,
@@ -272,15 +290,17 @@
           0
         ]
       },
-      "u_hi_q48": 2190855377
+      "u_hi_q48": 2199695268
     },
     {
       "cal_ref_bits": 0,
-      "calibration_id": 2229306216,
+      "calibration_id": 293647793,
       "es_n0_cdb": 680,
+      "es_n0_q20": 5018800,
+      "experiment_sha256": "078699866019b0b357a2b047f8036973bd91a15f28cc8013434621f2c366dae1",
       "fa_bits": 20,
       "family": "rs1b",
-      "l_lo_q48": 281473791577737,
+      "l_lo_q48": 281473786795831,
       "looks": 1,
       "max_llr_scale_q16": 65536,
       "min_cands": 1,
@@ -297,9 +317,10 @@
       "n_trials": 3000000,
       "odds_bits": 10,
       "profile": "RS1B_155_125_POLY_GMD_B10_L1",
-      "q_cell_h0_bits": 17.563,
+      "q_cell_h0_bits": 17.5583,
       "sampler": "box_muller_f64_untruncated",
       "seed_hex": "0xd2ffc5d703d4569d",
+      "sigma2_q20": 109539,
       "spec": {
         "digest": [
           0,
@@ -317,15 +338,17 @@
           0
         ]
       },
-      "u_hi_q48": 1185132919
+      "u_hi_q48": 1189914825
     },
     {
       "cal_ref_bits": 0,
-      "calibration_id": 3442692804,
+      "calibration_id": 3936459879,
       "es_n0_cdb": 840,
+      "es_n0_q20": 7254373,
+      "experiment_sha256": "b270a4d92a577124eec9c40134ead6c6f0a611f5675def759239f2354e28330d",
       "fa_bits": 20,
       "family": "rs1b",
-      "l_lo_q48": 252496195211249,
+      "l_lo_q48": 252495661042536,
       "looks": 1,
       "max_llr_scale_q16": 65536,
       "min_cands": 1,
@@ -334,17 +357,18 @@
       "min_np_excess_q16": 16384,
       "min_ref_bits": 0,
       "model": 1,
-      "n_corrupted_frames": 306489,
+      "n_corrupted_frames": 306291,
       "n_event_t": 2693511,
       "n_false_event_t": 0,
       "n_forced_erasures": 480000000,
-      "n_total_bit_flips": 323225,
+      "n_total_bit_flips": 323003,
       "n_trials": 3000000,
       "odds_bits": 10,
       "profile": "RS1B_155_125_POLY_ERAS_B10_L1",
-      "q_cell_h0_bits": 17.4073,
+      "q_cell_h0_bits": 17.4026,
       "sampler": "box_muller_f64_untruncated",
       "seed_hex": "0x3d35e50c865a6809",
+      "sigma2_q20": 75783,
       "spec": {
         "digest": [
           15637031400945265955,
@@ -362,15 +386,17 @@
           0
         ]
       },
-      "u_hi_q48": 1319986406
+      "u_hi_q48": 1325312433
     },
     {
       "cal_ref_bits": 0,
-      "calibration_id": 3934658213,
+      "calibration_id": 3799156299,
       "es_n0_cdb": 550,
+      "es_n0_q20": 3720488,
+      "experiment_sha256": "e8c69435f9950e3e454072adcc0fdcba69875a70729df8388283fbef02e7ff61",
       "fa_bits": 20,
       "family": "rs1b",
-      "l_lo_q48": 281473791577737,
+      "l_lo_q48": 281473786795831,
       "looks": 1,
       "max_llr_scale_q16": 65536,
       "min_cands": 1,
@@ -387,9 +413,10 @@
       "n_trials": 3000000,
       "odds_bits": 10,
       "profile": "RS1B_60_36_12D_GMD_B10_L1",
-      "q_cell_h0_bits": 17.563,
+      "q_cell_h0_bits": 17.5583,
       "sampler": "box_muller_f64_untruncated",
       "seed_hex": "0xb1f413b658d078ef",
+      "sigma2_q20": 147764,
       "spec": {
         "digest": [
           0,
@@ -407,15 +434,17 @@
           0
         ]
       },
-      "u_hi_q48": 1185132919
+      "u_hi_q48": 1189914825
     },
     {
       "cal_ref_bits": 0,
-      "calibration_id": 3459560845,
+      "calibration_id": 3295687440,
       "es_n0_cdb": 550,
+      "es_n0_q20": 3720488,
+      "experiment_sha256": "ec4afad8a70c215a3cc4e92454421b4ec0c87a05458223d45801eb92c47bf749",
       "fa_bits": 20,
       "family": "rs1b",
-      "l_lo_q48": 281473791577737,
+      "l_lo_q48": 281473786795831,
       "looks": 1,
       "max_llr_scale_q16": 65536,
       "min_cands": 1,
@@ -432,9 +461,10 @@
       "n_trials": 3000000,
       "odds_bits": 10,
       "profile": "RS1B_98_62_12D_GMD_B10_L1",
-      "q_cell_h0_bits": 17.563,
+      "q_cell_h0_bits": 17.5583,
       "sampler": "box_muller_f64_untruncated",
       "seed_hex": "0xf34951d7ed476497",
+      "sigma2_q20": 147764,
       "spec": {
         "digest": [
           0,
@@ -452,15 +482,17 @@
           0
         ]
       },
-      "u_hi_q48": 1185132919
+      "u_hi_q48": 1189914825
     },
     {
       "cal_ref_bits": 0,
-      "calibration_id": 1860368450,
+      "calibration_id": 1594994198,
       "es_n0_cdb": 600,
+      "es_n0_q20": 4174456,
+      "experiment_sha256": "e8c0c6ed01fa37546ed075629354126a29da4daf90c367dc146a7e0cba39c44b",
       "fa_bits": 20,
       "family": "rs1b",
-      "l_lo_q48": 281473791577737,
+      "l_lo_q48": 281473786795831,
       "looks": 1,
       "max_llr_scale_q16": 65536,
       "min_cands": 1,
@@ -477,9 +509,10 @@
       "n_trials": 3000000,
       "odds_bits": 10,
       "profile": "RS1B_255_223_11D_GMD_B10_L1",
-      "q_cell_h0_bits": 17.563,
+      "q_cell_h0_bits": 17.5583,
       "sampler": "box_muller_f64_untruncated",
       "seed_hex": "0xb98c3c2ad608784d",
+      "sigma2_q20": 131695,
       "spec": {
         "digest": [
           0,
@@ -497,15 +530,17 @@
           0
         ]
       },
-      "u_hi_q48": 1185132919
+      "u_hi_q48": 1189914825
     },
     {
       "cal_ref_bits": 0,
-      "calibration_id": 3175997920,
+      "calibration_id": 3431501202,
       "es_n0_cdb": 600,
+      "es_n0_q20": 4174456,
+      "experiment_sha256": "328e684cb1c76c40b7b00c728ecc5a6932821fa2bc2d7205f284b2246a4c7ffe",
       "fa_bits": 20,
       "family": "rs1b",
-      "l_lo_q48": 281473791577737,
+      "l_lo_q48": 281473786795831,
       "looks": 1,
       "max_llr_scale_q16": 65536,
       "min_cands": 1,
@@ -522,9 +557,10 @@
       "n_trials": 3000000,
       "odds_bits": 10,
       "profile": "RS1B_255_223_CCSDS_DUAL_GMD_B10_L1",
-      "q_cell_h0_bits": 17.563,
+      "q_cell_h0_bits": 17.5583,
       "sampler": "box_muller_f64_untruncated",
       "seed_hex": "0x30ea01f17b07bea7",
+      "sigma2_q20": 131695,
       "spec": {
         "digest": [
           0,
@@ -542,15 +578,17 @@
           0
         ]
       },
-      "u_hi_q48": 1185132919
+      "u_hi_q48": 1189914825
     },
     {
       "cal_ref_bits": 0,
-      "calibration_id": 3890598173,
+      "calibration_id": 580942667,
       "es_n0_cdb": 480,
+      "es_n0_q20": 3166648,
+      "experiment_sha256": "9235f0871d80341d5cf75ce7e802d1e2ff1cfad8aa17ff758f8791f11205aa74",
       "fa_bits": 20,
       "family": "qr_header",
-      "l_lo_q48": 271181039964039,
+      "l_lo_q48": 271180709691219,
       "looks": 1,
       "max_llr_scale_q16": 65536,
       "min_cands": 2,
@@ -567,9 +605,10 @@
       "n_trials": 3000000,
       "odds_bits": 6,
       "profile": "QR_HDR_FORMAT_C2_B6_L1",
-      "q_cell_h0_bits": 17.5099,
+      "q_cell_h0_bits": 17.5051,
       "sampler": "box_muller_f64_untruncated",
       "seed_hex": "0x8d10fcd8dbd1dddd",
+      "sigma2_q20": 173608,
       "spec": {
         "digest": [
           0,
@@ -587,15 +626,17 @@
           0
         ]
       },
-      "u_hi_q48": 1229497607
+      "u_hi_q48": 1234458520
     },
     {
       "cal_ref_bits": 0,
-      "calibration_id": 405681436,
+      "calibration_id": 1504856856,
       "es_n0_cdb": 480,
+      "es_n0_q20": 3166648,
+      "experiment_sha256": "2441d8ac590031da032101446864ebaa1f5c53255ee4012f913682a0a53012e3",
       "fa_bits": 20,
       "family": "qr_header",
-      "l_lo_q48": 280509438935578,
+      "l_lo_q48": 280509335513702,
       "looks": 1,
       "max_llr_scale_q16": 65536,
       "min_cands": 2,
@@ -612,9 +653,10 @@
       "n_trials": 3000000,
       "odds_bits": 6,
       "profile": "QR_HDR_VERSION_C2_B6_L1",
-      "q_cell_h0_bits": 17.5583,
+      "q_cell_h0_bits": 17.5535,
       "sampler": "box_muller_f64_untruncated",
       "seed_hex": "0x5233db9807d2780f",
+      "sigma2_q20": 173608,
       "spec": {
         "digest": [
           0,
@@ -632,15 +674,17 @@
           0
         ]
       },
-      "u_hi_q48": 1189031746
+      "u_hi_q48": 1193829383
     },
     {
       "cal_ref_bits": 32,
-      "calibration_id": 2793139077,
+      "calibration_id": 1602069224,
       "es_n0_cdb": 480,
+      "es_n0_q20": 3166648,
+      "experiment_sha256": "81873ab379cb410888e7cd3e35c4979fd7eedfe57f1dfa92e48b64c66c41f3f6",
       "fa_bits": 20,
       "family": "golay_short",
-      "l_lo_q48": 281468177938230,
+      "l_lo_q48": 281468168426959,
       "looks": 1,
       "max_llr_scale_q16": 65536,
       "min_cands": 2,
@@ -657,9 +701,10 @@
       "n_trials": 3000000,
       "odds_bits": 8,
       "profile": "SHORT_M17_ML_B8_L1",
-      "q_cell_h0_bits": 17.563,
+      "q_cell_h0_bits": 17.5583,
       "sampler": "box_muller_f64_untruncated",
       "seed_hex": "0x103fec85a3d38929",
+      "sigma2_q20": 173608,
       "spec": {
         "digest": [
           0,
@@ -677,15 +722,17 @@
           0
         ]
       },
-      "u_hi_q48": 1185147536
+      "u_hi_q48": 1189929500
     },
     {
       "cal_ref_bits": 32,
-      "calibration_id": 3035566298,
+      "calibration_id": 1415543223,
       "es_n0_cdb": 480,
+      "es_n0_q20": 3166648,
+      "experiment_sha256": "a1113f965d42c65dfdd281d1d5da2f17a4f18dfb8f8859eca502ac61ece48248",
       "fa_bits": 20,
       "family": "golay_short",
-      "l_lo_q48": 281466301518356,
+      "l_lo_q48": 281466290904691,
       "looks": 1,
       "max_llr_scale_q16": 65536,
       "min_cands": 2,
@@ -702,9 +749,10 @@
       "n_trials": 3000000,
       "odds_bits": 10,
       "profile": "SHORT_M17_ML_B10_L1",
-      "q_cell_h0_bits": 17.563,
+      "q_cell_h0_bits": 17.5583,
       "sampler": "box_muller_f64_untruncated",
       "seed_hex": "0x219e85cb378c9ad5",
+      "sigma2_q20": 173608,
       "spec": {
         "digest": [
           0,
@@ -722,15 +770,17 @@
           0
         ]
       },
-      "u_hi_q48": 1185153461
+      "u_hi_q48": 1189935450
     },
     {
       "cal_ref_bits": 32,
-      "calibration_id": 2708751208,
+      "calibration_id": 1095445699,
       "es_n0_cdb": 480,
+      "es_n0_q20": 3166648,
+      "experiment_sha256": "97393dffe36b4e3b6dad71b79c88fbabe572d30d4659be3213c47de7dcca8961",
       "fa_bits": 20,
       "family": "golay_short",
-      "l_lo_q48": 281000349262821,
+      "l_lo_q48": 281000276452872,
       "looks": 1,
       "max_llr_scale_q16": 65536,
       "min_cands": 2,
@@ -747,9 +797,10 @@
       "n_trials": 3000000,
       "odds_bits": 8,
       "profile": "SHORT_POCSAG31_ML_B8_L1",
-      "q_cell_h0_bits": 17.3211,
+      "q_cell_h0_bits": 17.3168,
       "sampler": "box_muller_f64_untruncated",
       "seed_hex": "0x085212339d3ba965",
+      "sigma2_q20": 173608,
       "spec": {
         "digest": [
           0,
@@ -767,15 +818,17 @@
           0
         ]
       },
-      "u_hi_q48": 1450052599
+      "u_hi_q48": 1455151916
     },
     {
       "cal_ref_bits": 32,
-      "calibration_id": 2923305298,
+      "calibration_id": 803491327,
       "es_n0_cdb": 480,
+      "es_n0_q20": 3166648,
+      "experiment_sha256": "f44538ed3471948edfaf8522a29d71af7602a4100639b0780165e2865dec4a13",
       "fa_bits": 20,
       "family": "golay_short",
-      "l_lo_q48": 280985722772208,
+      "l_lo_q48": 280985648862900,
       "looks": 1,
       "max_llr_scale_q16": 65536,
       "min_cands": 2,
@@ -792,9 +845,10 @@
       "n_trials": 3000000,
       "odds_bits": 10,
       "profile": "SHORT_POCSAG31_ML_B10_L1",
-      "q_cell_h0_bits": 17.321,
+      "q_cell_h0_bits": 17.3168,
       "sampler": "box_muller_f64_untruncated",
       "seed_hex": "0x59bc44823dc782d9",
+      "sigma2_q20": 173608,
       "spec": {
         "digest": [
           0,
@@ -812,15 +866,17 @@
           0
         ]
       },
-      "u_hi_q48": 1450125704
+      "u_hi_q48": 1455225278
     },
     {
       "cal_ref_bits": 32,
-      "calibration_id": 3058343515,
+      "calibration_id": 3287746756,
       "es_n0_cdb": 480,
+      "es_n0_q20": 3166648,
+      "experiment_sha256": "b53b701db3d85d347e0c8a9adf2011d0cd8be696fde3e6cf433a63ba4655650e",
       "fa_bits": 20,
       "family": "golay_short",
-      "l_lo_q48": 281021575766958,
+      "l_lo_q48": 281021504583173,
       "looks": 1,
       "max_llr_scale_q16": 65536,
       "min_cands": 2,
@@ -837,9 +893,10 @@
       "n_trials": 3000000,
       "odds_bits": 8,
       "profile": "SHORT_POCSAG32_ML_B8_L1",
-      "q_cell_h0_bits": 17.5608,
+      "q_cell_h0_bits": 17.5561,
       "sampler": "box_muller_f64_untruncated",
       "seed_hex": "0x4f972310bff5571f",
+      "sigma2_q20": 173608,
       "spec": {
         "digest": [
           0,
@@ -857,15 +914,17 @@
           0
         ]
       },
-      "u_hi_q48": 1186922002
+      "u_hi_q48": 1191711127
     },
     {
       "cal_ref_bits": 32,
-      "calibration_id": 2127629695,
+      "calibration_id": 3007981695,
       "es_n0_cdb": 480,
+      "es_n0_q20": 3166648,
+      "experiment_sha256": "6ecaf27e7b4f78f2e7387979342f5799fa87d9608a3b98afc2909794a8209f53",
       "fa_bits": 20,
       "family": "golay_short",
-      "l_lo_q48": 281018764017141,
+      "l_lo_q48": 281018692615782,
       "looks": 1,
       "max_llr_scale_q16": 65536,
       "min_cands": 2,
@@ -882,9 +941,10 @@
       "n_trials": 3000000,
       "odds_bits": 10,
       "profile": "SHORT_POCSAG32_ML_B10_L1",
-      "q_cell_h0_bits": 17.5608,
+      "q_cell_h0_bits": 17.5561,
       "sampler": "box_muller_f64_untruncated",
       "seed_hex": "0xb1b39bbc290aef49",
+      "sigma2_q20": 173608,
       "spec": {
         "digest": [
           0,
@@ -902,15 +962,17 @@
           0
         ]
       },
-      "u_hi_q48": 1186933493
+      "u_hi_q48": 1191722664
     },
     {
       "cal_ref_bits": 32,
-      "calibration_id": 2397898641,
+      "calibration_id": 3108800772,
       "es_n0_cdb": 520,
+      "es_n0_q20": 3472161,
+      "experiment_sha256": "730e83372b4d99dda11e321fe6ca53c431dc3f34137fa1fde93eb370ffa91a83",
       "fa_bits": 20,
       "family": "golay_short",
-      "l_lo_q48": 281339541574971,
+      "l_lo_q48": 281339502284469,
       "looks": 1,
       "max_llr_scale_q16": 65536,
       "min_cands": 2,
@@ -927,9 +989,10 @@
       "n_trials": 3000000,
       "odds_bits": 8,
       "profile": "SHORT_BT15_ML_B8_L1",
-      "q_cell_h0_bits": 17.3228,
+      "q_cell_h0_bits": 17.3185,
       "sampler": "box_muller_f64_untruncated",
       "seed_hex": "0xf5e8d81eec4fb22b",
+      "sigma2_q20": 158332,
       "spec": {
         "digest": [
           0,
@@ -947,15 +1010,17 @@
           0
         ]
       },
-      "u_hi_q48": 1448376596
+      "u_hi_q48": 1453470019
     },
     {
       "cal_ref_bits": 32,
-      "calibration_id": 2378266808,
+      "calibration_id": 376463534,
       "es_n0_cdb": 520,
+      "es_n0_q20": 3472161,
+      "experiment_sha256": "fe35ea140db1c03e7d75a5e36f0131300cfbdbb684d9ad021f43418abdd394eb",
       "fa_bits": 20,
       "family": "golay_short",
-      "l_lo_q48": 281276190507896,
+      "l_lo_q48": 281276143083238,
       "looks": 1,
       "max_llr_scale_q16": 65536,
       "min_cands": 2,
@@ -972,9 +1037,10 @@
       "n_trials": 3000000,
       "odds_bits": 10,
       "profile": "SHORT_BT15_ML_B10_L1",
-      "q_cell_h0_bits": 17.1461,
+      "q_cell_h0_bits": 17.1421,
       "sampler": "box_muller_f64_untruncated",
       "seed_hex": "0x79abb2b926b1a689",
+      "sigma2_q20": 158332,
       "spec": {
         "digest": [
           0,
@@ -992,15 +1058,17 @@
           0
         ]
       },
-      "u_hi_q48": 1672063740
+      "u_hi_q48": 1677415249
     },
     {
       "cal_ref_bits": 32,
-      "calibration_id": 3584104409,
+      "calibration_id": 2811505600,
       "es_n0_cdb": 520,
+      "es_n0_q20": 3472161,
+      "experiment_sha256": "ba7f13c4ee0cd17e1f1a04cacb34bb49dce34eb9342d2c9c6a0e17cd01600337",
       "fa_bits": 20,
       "family": "golay_short",
-      "l_lo_q48": 281473791577737,
+      "l_lo_q48": 281473786795831,
       "looks": 1,
       "max_llr_scale_q16": 65536,
       "min_cands": 2,
@@ -1017,9 +1085,10 @@
       "n_trials": 3000000,
       "odds_bits": 8,
       "profile": "SHORT_BT_HEC_ML_B8_L1",
-      "q_cell_h0_bits": 17.563,
+      "q_cell_h0_bits": 17.5583,
       "sampler": "box_muller_f64_untruncated",
       "seed_hex": "0xfdc9f27f1161528f",
+      "sigma2_q20": 158332,
       "spec": {
         "digest": [
           0,
@@ -1037,15 +1106,17 @@
           0
         ]
       },
-      "u_hi_q48": 1185132919
+      "u_hi_q48": 1189914825
     },
     {
       "cal_ref_bits": 32,
-      "calibration_id": 2159790034,
+      "calibration_id": 2008930642,
       "es_n0_cdb": 520,
+      "es_n0_q20": 3472161,
+      "experiment_sha256": "f3a0a16e74adaa857c66b7b6bb53953890afb485354f072df0892a5d5d8e7b25",
       "fa_bits": 20,
       "family": "golay_short",
-      "l_lo_q48": 281473791577737,
+      "l_lo_q48": 281473786795831,
       "looks": 1,
       "max_llr_scale_q16": 65536,
       "min_cands": 2,
@@ -1062,9 +1133,10 @@
       "n_trials": 3000000,
       "odds_bits": 10,
       "profile": "SHORT_BT_HEC_ML_B10_L1",
-      "q_cell_h0_bits": 17.563,
+      "q_cell_h0_bits": 17.5583,
       "sampler": "box_muller_f64_untruncated",
       "seed_hex": "0x6f847bb2df8a154b",
+      "sigma2_q20": 158332,
       "spec": {
         "digest": [
           0,
@@ -1082,15 +1154,17 @@
           0
         ]
       },
-      "u_hi_q48": 1185132919
+      "u_hi_q48": 1189914825
     },
     {
       "cal_ref_bits": 32,
-      "calibration_id": 3946564420,
+      "calibration_id": 2926400515,
       "es_n0_cdb": 520,
+      "es_n0_q20": 3472161,
+      "experiment_sha256": "53212a7c685a8e6e9852476dac2144683d67e88e537afbce40aeec6096b75f40",
       "fa_bits": 20,
       "family": "golay_short",
-      "l_lo_q48": 276346525989173,
+      "l_lo_q48": 276346290427971,
       "looks": 1,
       "max_llr_scale_q16": 65536,
       "min_cands": 2,
@@ -1107,9 +1181,10 @@
       "n_trials": 3000000,
       "odds_bits": 8,
       "profile": "SHORT_TC63_ML_B8_L1",
-      "q_cell_h0_bits": 14.3637,
+      "q_cell_h0_bits": 14.3623,
       "sampler": "box_muller_f64_untruncated",
       "seed_hex": "0xca8ad69e2d9cca2b",
+      "sigma2_q20": 158332,
       "spec": {
         "digest": [
           0,
@@ -1127,15 +1202,17 @@
           0
         ]
       },
-      "u_hi_q48": 13077575755
+      "u_hi_q48": 13090512762
     },
     {
       "cal_ref_bits": 32,
-      "calibration_id": 2374010013,
+      "calibration_id": 386324833,
       "es_n0_cdb": 520,
+      "es_n0_q20": 3472161,
+      "experiment_sha256": "971f5acc6326558b8e33cd9fbc575c5bc39d748e2da9e92451b8706b61c390f0",
       "fa_bits": 20,
       "family": "golay_short",
-      "l_lo_q48": 272795191193984,
+      "l_lo_q48": 272794886952500,
       "looks": 1,
       "max_llr_scale_q16": 65536,
       "min_cands": 2,
@@ -1152,9 +1229,10 @@
       "n_trials": 3000000,
       "odds_bits": 10,
       "profile": "SHORT_TC63_ML_B10_L1",
-      "q_cell_h0_bits": 15.4663,
+      "q_cell_h0_bits": 15.4642,
       "sampler": "box_muller_f64_untruncated",
       "seed_hex": "0x1b50f9277f2d8a91",
+      "sigma2_q20": 158332,
       "spec": {
         "digest": [
           0,
@@ -1172,15 +1250,17 @@
           0
         ]
       },
-      "u_hi_q48": 5940254504
+      "u_hi_q48": 5949368535
     },
     {
       "cal_ref_bits": 32,
-      "calibration_id": 3914835183,
+      "calibration_id": 1259819032,
       "es_n0_cdb": 480,
+      "es_n0_q20": 3166648,
+      "experiment_sha256": "7b95f4d709758f4144fc801712b6c6cd593ab0ed46c243074ab75a5527675600",
       "fa_bits": 20,
       "family": "golay_short",
-      "l_lo_q48": 281473791577737,
+      "l_lo_q48": 281473786795831,
       "looks": 1,
       "max_llr_scale_q16": 65536,
       "min_cands": 2,
@@ -1197,9 +1277,10 @@
       "n_trials": 3000000,
       "odds_bits": 8,
       "profile": "SHORT_P25_NID_ML_B8_L1",
-      "q_cell_h0_bits": 17.563,
+      "q_cell_h0_bits": 17.5583,
       "sampler": "box_muller_f64_untruncated",
       "seed_hex": "0x2bacc7bb52843a2f",
+      "sigma2_q20": 173608,
       "spec": {
         "digest": [
           0,
@@ -1217,15 +1298,17 @@
           0
         ]
       },
-      "u_hi_q48": 1185132919
+      "u_hi_q48": 1189914825
     },
     {
       "cal_ref_bits": 32,
-      "calibration_id": 3180071891,
+      "calibration_id": 3251454749,
       "es_n0_cdb": 480,
+      "es_n0_q20": 3166648,
+      "experiment_sha256": "fc7bb7f99be732e4d89252efe776c926df8406a5db249e0106230514bf963bef",
       "fa_bits": 20,
       "family": "golay_short",
-      "l_lo_q48": 281473791577737,
+      "l_lo_q48": 281473786795831,
       "looks": 1,
       "max_llr_scale_q16": 65536,
       "min_cands": 2,
@@ -1242,9 +1325,10 @@
       "n_trials": 3000000,
       "odds_bits": 10,
       "profile": "SHORT_P25_NID_ML_B10_L1",
-      "q_cell_h0_bits": 17.563,
+      "q_cell_h0_bits": 17.5583,
       "sampler": "box_muller_f64_untruncated",
       "seed_hex": "0xe5f99a213b9e167b",
+      "sigma2_q20": 173608,
       "spec": {
         "digest": [
           0,
@@ -1262,15 +1346,17 @@
           0
         ]
       },
-      "u_hi_q48": 1185132919
+      "u_hi_q48": 1189914825
     },
     {
       "cal_ref_bits": 32,
-      "calibration_id": 1496125883,
+      "calibration_id": 1737959806,
       "es_n0_cdb": 520,
+      "es_n0_q20": 3472161,
+      "experiment_sha256": "9f03b42f86b8b7c4370663dbfdd5880b90622a4e56c8b9907fdfad0ba1a4851e",
       "fa_bits": 20,
       "family": "golay_short",
-      "l_lo_q48": 281465691138082,
+      "l_lo_q48": 281465680191329,
       "looks": 1,
       "max_llr_scale_q16": 65536,
       "min_cands": 2,
@@ -1287,9 +1373,10 @@
       "n_trials": 3000000,
       "odds_bits": 8,
       "profile": "SHORT_DMR_QR16_ML_B8_L1",
-      "q_cell_h0_bits": 17.563,
+      "q_cell_h0_bits": 17.5583,
       "sampler": "box_muller_f64_untruncated",
       "seed_hex": "0x0cdd13b74ccebc9b",
+      "sigma2_q20": 158332,
       "spec": {
         "digest": [
           0,
@@ -1307,15 +1394,17 @@
           0
         ]
       },
-      "u_hi_q48": 1185155437
+      "u_hi_q48": 1189937433
     },
     {
       "cal_ref_bits": 32,
-      "calibration_id": 2388926258,
+      "calibration_id": 3778844888,
       "es_n0_cdb": 520,
+      "es_n0_q20": 3472161,
+      "experiment_sha256": "1629aeef4cac0382eb414830c4ba0f10c06181190d6aea785d453d5d4535065d",
       "fa_bits": 20,
       "family": "golay_short",
-      "l_lo_q48": 281466670934096,
+      "l_lo_q48": 281466660527573,
       "looks": 1,
       "max_llr_scale_q16": 65536,
       "min_cands": 2,
@@ -1332,9 +1421,10 @@
       "n_trials": 3000000,
       "odds_bits": 10,
       "profile": "SHORT_DMR_QR16_ML_B10_L1",
-      "q_cell_h0_bits": 17.563,
+      "q_cell_h0_bits": 17.5583,
       "sampler": "box_muller_f64_untruncated",
       "seed_hex": "0xdcfd86d971e00949",
+      "sigma2_q20": 158332,
       "spec": {
         "digest": [
           0,
@@ -1352,15 +1442,17 @@
           0
         ]
       },
-      "u_hi_q48": 1185152276
+      "u_hi_q48": 1189934260
     },
     {
       "cal_ref_bits": 32,
-      "calibration_id": 480973366,
+      "calibration_id": 276305307,
       "es_n0_cdb": 520,
+      "es_n0_q20": 3472161,
+      "experiment_sha256": "79c2ade0c29bbfc7e17a0b99d6280666378becd078a9f16a35c579391244959c",
       "fa_bits": 20,
       "family": "golay_short",
-      "l_lo_q48": 276323416220542,
+      "l_lo_q48": 276323180140837,
       "looks": 1,
       "max_llr_scale_q16": 65536,
       "min_cands": 2,
@@ -1377,9 +1469,10 @@
       "n_trials": 3000000,
       "odds_bits": 8,
       "profile": "SHORT_TC63_IGN_ML_B8_L1",
-      "q_cell_h0_bits": 14.4158,
+      "q_cell_h0_bits": 14.4144,
       "sampler": "box_muller_f64_untruncated",
       "seed_hex": "0x1892232a0d3025a7",
+      "sigma2_q20": 158332,
       "spec": {
         "digest": [
           0,
@@ -1397,15 +1490,17 @@
           0
         ]
       },
-      "u_hi_q48": 12603926411
+      "u_hi_q48": 12616645052
     },
     {
       "cal_ref_bits": 32,
-      "calibration_id": 2986288828,
+      "calibration_id": 3577098625,
       "es_n0_cdb": 520,
+      "es_n0_q20": 3472161,
+      "experiment_sha256": "f46baaf71a7297b1d0145023c85166b02eec383223b8b3d5e3fe416d5d04f7df",
       "fa_bits": 20,
       "family": "golay_short",
-      "l_lo_q48": 281284481829256,
+      "l_lo_q48": 281284435386534,
       "looks": 1,
       "max_llr_scale_q16": 65536,
       "min_cands": 1,
@@ -1422,9 +1517,10 @@
       "n_trials": 3000000,
       "odds_bits": 8,
       "profile": "SHORT_POCSAG31_CHASE_B8_L1",
-      "q_cell_h0_bits": 17.5621,
+      "q_cell_h0_bits": 17.5574,
       "sampler": "box_muller_f64_untruncated",
       "seed_hex": "0x63398db1630dc52b",
+      "sigma2_q20": 158332,
       "spec": {
         "digest": [
           0,
@@ -1442,15 +1538,17 @@
           0
         ]
       },
-      "u_hi_q48": 1185856290
+      "u_hi_q48": 1190641114
     },
     {
       "cal_ref_bits": 32,
-      "calibration_id": 112468196,
+      "calibration_id": 2418442232,
       "es_n0_cdb": 520,
+      "es_n0_q20": 3472161,
+      "experiment_sha256": "1f046d396721d32cf8edaad1fb644fb393af05d8672acc7eb039b43e9ee02532",
       "fa_bits": 20,
       "family": "golay_short",
-      "l_lo_q48": 281297827430469,
+      "l_lo_q48": 281297782614330,
       "looks": 1,
       "max_llr_scale_q16": 65536,
       "min_cands": 1,
@@ -1467,9 +1565,10 @@
       "n_trials": 3000000,
       "odds_bits": 8,
       "profile": "SHORT_POCSAG32_CHASE_B8_L1",
-      "q_cell_h0_bits": 17.5622,
+      "q_cell_h0_bits": 17.5575,
       "sampler": "box_muller_f64_untruncated",
       "seed_hex": "0x18ed2dd6721399db",
+      "sigma2_q20": 158332,
       "spec": {
         "digest": [
           0,
@@ -1487,15 +1586,17 @@
           0
         ]
       },
-      "u_hi_q48": 1185802896
+      "u_hi_q48": 1190587505
     },
     {
       "cal_ref_bits": 32,
-      "calibration_id": 1563502437,
+      "calibration_id": 816984096,
       "es_n0_cdb": 480,
+      "es_n0_q20": 3166648,
+      "experiment_sha256": "2a3596f52852ca9e5db27d10aeec8024fb7ed413f39400ed46ec20270d64e92f",
       "fa_bits": 20,
       "family": "golay_short",
-      "l_lo_q48": 281463892885087,
+      "l_lo_q48": 281463881014636,
       "looks": 2,
       "max_llr_scale_q16": 65536,
       "min_cands": 2,
@@ -1512,9 +1613,10 @@
       "n_trials": 3000000,
       "odds_bits": 6,
       "profile": "SHORT_M17_ML_B6_L2",
-      "q_cell_h0_bits": 17.563,
+      "q_cell_h0_bits": 17.5583,
       "sampler": "box_muller_f64_untruncated",
       "seed_hex": "0x7eb5c79e96ec6be9",
+      "sigma2_q20": 173608,
       "spec": {
         "digest": [
           0,
@@ -1532,15 +1634,17 @@
           0
         ]
       },
-      "u_hi_q48": 1185161363
+      "u_hi_q48": 1189943383
     },
     {
       "cal_ref_bits": 32,
-      "calibration_id": 204939379,
+      "calibration_id": 394127713,
       "es_n0_cdb": 480,
+      "es_n0_q20": 3166648,
+      "experiment_sha256": "43c569245bd057004fa6fed4e5e2a68800f613acd7a0e167f523344673526711",
       "fa_bits": 20,
       "family": "golay_short",
-      "l_lo_q48": 281464487447268,
+      "l_lo_q48": 281464475873527,
       "looks": 2,
       "max_llr_scale_q16": 65536,
       "min_cands": 2,
@@ -1557,9 +1661,10 @@
       "n_trials": 3000000,
       "odds_bits": 8,
       "profile": "SHORT_M17_ML_B8_L2",
-      "q_cell_h0_bits": 17.563,
+      "q_cell_h0_bits": 17.5583,
       "sampler": "box_muller_f64_untruncated",
       "seed_hex": "0xd67122b9f7471e23",
+      "sigma2_q20": 173608,
       "spec": {
         "digest": [
           0,
@@ -1577,15 +1682,17 @@
           0
         ]
       },
-      "u_hi_q48": 1185159387
+      "u_hi_q48": 1189941400
     },
     {
       "cal_ref_bits": 0,
-      "calibration_id": 3444098300,
+      "calibration_id": 444988007,
       "es_n0_cdb": 460,
+      "es_n0_q20": 3024126,
+      "experiment_sha256": "f751c5947be5e560ea61b5ec1d0bdd16ca9895dc67c56f2ecfae4f799a8e074f",
       "fa_bits": 20,
       "family": "viterbi_wava",
-      "l_lo_q48": 281473791577737,
+      "l_lo_q48": 281473786795831,
       "looks": 1,
       "max_llr_scale_q16": 65536,
       "min_cands": 1,
@@ -1602,9 +1709,10 @@
       "n_trials": 3000000,
       "odds_bits": 10,
       "profile": "WAVA_K9_64_TB_L1_B10_LK1",
-      "q_cell_h0_bits": 17.563,
+      "q_cell_h0_bits": 17.5583,
       "sampler": "box_muller_f64_untruncated",
       "seed_hex": "0x4b8a136aece068a9",
+      "sigma2_q20": 181790,
       "spec": {
         "digest": [
           0,
@@ -1622,15 +1730,17 @@
           1
         ]
       },
-      "u_hi_q48": 1185132919
+      "u_hi_q48": 1189914825
     },
     {
       "cal_ref_bits": 0,
-      "calibration_id": 4006925074,
+      "calibration_id": 761218344,
       "es_n0_cdb": 460,
+      "es_n0_q20": 3024126,
+      "experiment_sha256": "67a4f98d7c1b03eb1e0c1b8deacf0587ab2f6ffc6149e4d13e1424ba4b9b8ae6",
       "fa_bits": 20,
       "family": "viterbi_wava",
-      "l_lo_q48": 281473528949618,
+      "l_lo_q48": 281473523858360,
       "looks": 1,
       "max_llr_scale_q16": 65536,
       "min_cands": 1,
@@ -1647,9 +1757,10 @@
       "n_trials": 3000000,
       "odds_bits": 6,
       "profile": "WAVA_K9_64_TB_L1_B6_LK1",
-      "q_cell_h0_bits": 17.563,
+      "q_cell_h0_bits": 17.5583,
       "sampler": "box_muller_f64_untruncated",
       "seed_hex": "0x511610e96b97fa9f",
+      "sigma2_q20": 181790,
       "spec": {
         "digest": [
           0,
@@ -1667,15 +1778,17 @@
           1
         ]
       },
-      "u_hi_q48": 1185133314
+      "u_hi_q48": 1189915221
     },
     {
       "cal_ref_bits": 0,
-      "calibration_id": 760891176,
+      "calibration_id": 2660039640,
       "es_n0_cdb": 460,
+      "es_n0_q20": 3024126,
+      "experiment_sha256": "a34ba3c8b70aba6c7ac782a235e403896f888b3b21549d1b084e2f2b7530fb69",
       "fa_bits": 20,
       "family": "viterbi_wava",
-      "l_lo_q48": 281473791577737,
+      "l_lo_q48": 281473786795831,
       "looks": 2,
       "max_llr_scale_q16": 65536,
       "min_cands": 1,
@@ -1692,9 +1805,10 @@
       "n_trials": 3000000,
       "odds_bits": 6,
       "profile": "WAVA_K9_64_TB_L1_B6_LK2",
-      "q_cell_h0_bits": 17.563,
+      "q_cell_h0_bits": 17.5583,
       "sampler": "box_muller_f64_untruncated",
       "seed_hex": "0xaaf61ccc47fb1eef",
+      "sigma2_q20": 181790,
       "spec": {
         "digest": [
           0,
@@ -1712,15 +1826,17 @@
           1
         ]
       },
-      "u_hi_q48": 1185132919
+      "u_hi_q48": 1189914825
     },
     {
       "cal_ref_bits": 0,
-      "calibration_id": 778543883,
+      "calibration_id": 4171206359,
       "es_n0_cdb": 460,
+      "es_n0_q20": 3024126,
+      "experiment_sha256": "afb8b824e7e3b6094b81689411e7d219fb3e9a37fad6b57c245b9bb570bbae7b",
       "fa_bits": 20,
       "family": "viterbi_wava",
-      "l_lo_q48": 281473791577737,
+      "l_lo_q48": 281473786795831,
       "looks": 1,
       "max_llr_scale_q16": 65536,
       "min_cands": 1,
@@ -1737,9 +1853,10 @@
       "n_trials": 3000000,
       "odds_bits": 10,
       "profile": "VIT_K4_144_ZT_L1_B10_LK1",
-      "q_cell_h0_bits": 17.147,
+      "q_cell_h0_bits": 17.143,
       "sampler": "box_muller_f64_untruncated",
       "seed_hex": "0x14e1598c54de3aa9",
+      "sigma2_q20": 181790,
       "spec": {
         "digest": [
           0,
@@ -1757,15 +1874,17 @@
           1
         ]
       },
-      "u_hi_q48": 1670996966
+      "u_hi_q48": 1676345061
     },
     {
       "cal_ref_bits": 0,
-      "calibration_id": 1994330335,
+      "calibration_id": 2696082173,
       "es_n0_cdb": 460,
+      "es_n0_q20": 3024126,
+      "experiment_sha256": "a230dfd7c976e77707eebd4d7fbcd23d559a5bc868327d3e7e253b143f7565ce",
       "fa_bits": 20,
       "family": "viterbi_wava",
-      "l_lo_q48": 281473791577737,
+      "l_lo_q48": 281473786795831,
       "looks": 1,
       "max_llr_scale_q16": 65536,
       "min_cands": 1,
@@ -1782,9 +1901,10 @@
       "n_trials": 3000000,
       "odds_bits": 10,
       "profile": "VIT_K5_144_ZT_L1_B10_LK1",
-      "q_cell_h0_bits": 17.563,
+      "q_cell_h0_bits": 17.5583,
       "sampler": "box_muller_f64_untruncated",
       "seed_hex": "0xdb285fc60b8c97fb",
+      "sigma2_q20": 181790,
       "spec": {
         "digest": [
           0,
@@ -1802,15 +1922,17 @@
           1
         ]
       },
-      "u_hi_q48": 1185132919
+      "u_hi_q48": 1189914825
     },
     {
       "cal_ref_bits": 0,
-      "calibration_id": 757976175,
+      "calibration_id": 2669451223,
       "es_n0_cdb": 560,
+      "es_n0_q20": 3807149,
+      "experiment_sha256": "3bb0e845e69a5ba20acda94fd82c3f6075e5b575768952165ba9ae9219522dad",
       "fa_bits": 20,
       "family": "viterbi_wava",
-      "l_lo_q48": 281473791577737,
+      "l_lo_q48": 281473786795831,
       "looks": 1,
       "max_llr_scale_q16": 65536,
       "min_cands": 2,
@@ -1827,9 +1949,10 @@
       "n_trials": 3000000,
       "odds_bits": 10,
       "profile": "VIT_M17_LSF_K5_240_L8_B10_LK1",
-      "q_cell_h0_bits": 17.563,
+      "q_cell_h0_bits": 17.5583,
       "sampler": "box_muller_f64_untruncated",
       "seed_hex": "0xe95d35435c299dcd",
+      "sigma2_q20": 144401,
       "spec": {
         "digest": [
           0,
@@ -1847,34 +1970,37 @@
           1998397274651868091
         ]
       },
-      "u_hi_q48": 1185132919
+      "u_hi_q48": 1189914825
     },
     {
       "cal_ref_bits": 0,
-      "calibration_id": 1675801133,
-      "es_n0_cdb": 460,
+      "calibration_id": 450270179,
+      "es_n0_cdb": 245,
+      "es_n0_q20": 1843316,
+      "experiment_sha256": "b23474b64fa8e31d60c76d2dfbbbe0bd3a6b456cdb7b44016eb42f3a27d49f2f",
       "fa_bits": 20,
       "family": "viterbi_wava",
-      "l_lo_q48": 281473791577737,
+      "l_lo_q48": 281473786795831,
       "looks": 1,
       "max_llr_scale_q16": 65536,
       "min_cands": 1,
-      "min_es_n0_q20": 3024126,
+      "min_es_n0_q20": 1843316,
       "min_llr_scale_q16": 65536,
       "min_np_excess_q16": 16384,
       "min_ref_bits": 0,
       "model": 1,
       "n_corrupted_frames": 3000000,
       "n_event_t": 3000000,
-      "n_false_event_t": 0,
+      "n_false_event_t": 56,
       "n_forced_erasures": 0,
-      "n_total_bit_flips": 50396106,
+      "n_total_bit_flips": 187699583,
       "n_trials": 3000000,
       "odds_bits": 6,
       "profile": "VIT_K7_1024_ZT_L1_B6_LK1",
-      "q_cell_h0_bits": 17.563,
+      "q_cell_h0_bits": 14.8633,
       "sampler": "box_muller_f64_untruncated",
-      "seed_hex": "0x118e374165b4811b",
+      "seed_hex": "0xc8bee0408f09d6c1",
+      "sigma2_q20": 298243,
       "spec": {
         "digest": [
           0,
@@ -1892,15 +2018,17 @@
           1
         ]
       },
-      "u_hi_q48": 1185132919
+      "u_hi_q48": 9174875927
     },
     {
       "cal_ref_bits": 0,
-      "calibration_id": 2411332332,
+      "calibration_id": 1877291817,
       "es_n0_cdb": 460,
+      "es_n0_q20": 3024126,
+      "experiment_sha256": "6608a8231abb422448cf50a4ebaf4f099604c9b106bc7ca8ad06df314564752c",
       "fa_bits": 20,
       "family": "viterbi_wava",
-      "l_lo_q48": 281473791577737,
+      "l_lo_q48": 281473786795831,
       "looks": 1,
       "max_llr_scale_q16": 65536,
       "min_cands": 1,
@@ -1917,9 +2045,10 @@
       "n_trials": 3000000,
       "odds_bits": 10,
       "profile": "VIT_K7_1024_CCSDS_ZT_L1_B10_LK1",
-      "q_cell_h0_bits": 17.563,
+      "q_cell_h0_bits": 17.5583,
       "sampler": "box_muller_f64_untruncated",
       "seed_hex": "0xcf3d9dd0df78288b",
+      "sigma2_q20": 181790,
       "spec": {
         "digest": [
           0,
@@ -1937,15 +2066,17 @@
           1
         ]
       },
-      "u_hi_q48": 1185132919
+      "u_hi_q48": 1189914825
     },
     {
       "cal_ref_bits": 32,
-      "calibration_id": 4039339861,
+      "calibration_id": 1338120112,
       "es_n0_cdb": 540,
+      "es_n0_q20": 3635799,
+      "experiment_sha256": "482ae381207f4d5d1793cbcd8468f411f78c7097a7b2cecff938a0034c13a18d",
       "fa_bits": 20,
       "family": "viterbi_wava",
-      "l_lo_q48": 281219647864335,
+      "l_lo_q48": 281219594228755,
       "looks": 1,
       "max_llr_scale_q16": 65536,
       "min_cands": 1,
@@ -1962,9 +2093,10 @@
       "n_trials": 3000000,
       "odds_bits": 10,
       "profile": "VIT_K7_32_ZT_REF_B10_LK1",
-      "q_cell_h0_bits": 17.5618,
+      "q_cell_h0_bits": 17.5571,
       "sampler": "box_muller_f64_untruncated",
       "seed_hex": "0xfbb31de82d0b7239",
+      "sigma2_q20": 151206,
       "spec": {
         "digest": [
           0,
@@ -1982,15 +2114,17 @@
           1
         ]
       },
-      "u_hi_q48": 1186116998
+      "u_hi_q48": 1190902875
     },
     {
       "cal_ref_bits": 0,
-      "calibration_id": 890446202,
+      "calibration_id": 2131734378,
       "es_n0_cdb": 740,
+      "es_n0_q20": 5762353,
+      "experiment_sha256": "80198e4bc4b7bb0b3b4a981714e07d20010f10180d15e490be47dbcb66154b1f",
       "fa_bits": 20,
       "family": "mlse",
-      "l_lo_q48": 281472911747691,
+      "l_lo_q48": 281472905968579,
       "looks": 1,
       "max_llr_scale_q16": 65536,
       "min_cands": 1,
@@ -2007,9 +2141,10 @@
       "n_trials": 3000000,
       "odds_bits": 6,
       "profile": "MLSE_FM0_128_M1_L1_B6_LK1",
-      "q_cell_h0_bits": 10.487,
+      "q_cell_h0_bits": 10.4866,
       "sampler": "box_muller_f64_untruncated",
       "seed_hex": "0x4a76cb129e27ea09",
+      "sigma2_q20": 95405,
       "spec": {
         "digest": [
           0,
@@ -2027,15 +2162,17 @@
           0
         ]
       },
-      "u_hi_q48": 195727640444
+      "u_hi_q48": 195774705341
     },
     {
       "cal_ref_bits": 0,
-      "calibration_id": 3125961379,
+      "calibration_id": 3056537446,
       "es_n0_cdb": 740,
+      "es_n0_q20": 5762353,
+      "experiment_sha256": "99efd6179aa8e6fa14e5d50ff1a9eaaf95189601b551436d1b414805b2b38d1d",
       "fa_bits": 20,
       "family": "mlse",
-      "l_lo_q48": 281473791577737,
+      "l_lo_q48": 281473786795831,
       "looks": 1,
       "max_llr_scale_q16": 65536,
       "min_cands": 1,
@@ -2052,9 +2189,10 @@
       "n_trials": 3000000,
       "odds_bits": 10,
       "profile": "MLSE_FM0_128_M1_L1_B10_LK1",
-      "q_cell_h0_bits": 10.4972,
+      "q_cell_h0_bits": 10.4968,
       "sampler": "box_muller_f64_untruncated",
       "seed_hex": "0x86e67c0e033decfb",
+      "sigma2_q20": 95405,
       "spec": {
         "digest": [
           0,
@@ -2072,15 +2210,17 @@
           0
         ]
       },
-      "u_hi_q48": 194345569734
+      "u_hi_q48": 194392471098
     },
     {
       "cal_ref_bits": 0,
-      "calibration_id": 2690129102,
+      "calibration_id": 2103849494,
       "es_n0_cdb": 1020,
+      "es_n0_q20": 10979938,
+      "experiment_sha256": "a111988cad07adac339bb111ab5195c63e3c22e02d79636b104167f166e50f10",
       "fa_bits": 20,
       "family": "mlse",
-      "l_lo_q48": 281473528949618,
+      "l_lo_q48": 281473523858360,
       "looks": 1,
       "max_llr_scale_q16": 65536,
       "min_cands": 1,
@@ -2097,9 +2237,10 @@
       "n_trials": 3000000,
       "odds_bits": 10,
       "profile": "MLSE_MILLER_128_M4_L1_B10_LK1",
-      "q_cell_h0_bits": 12.3828,
+      "q_cell_h0_bits": 12.3821,
       "sampler": "box_muller_f64_untruncated",
       "seed_hex": "0xca74739f5f6d8f47",
+      "sigma2_q20": 50069,
       "spec": {
         "digest": [
           0,
@@ -2117,34 +2258,37 @@
           0
         ]
       },
-      "u_hi_q48": 52427226948
+      "u_hi_q48": 52451988681
     },
     {
       "cal_ref_bits": 0,
-      "calibration_id": 2338952095,
-      "es_n0_cdb": 680,
+      "calibration_id": 2638349058,
+      "es_n0_cdb": -312,
+      "es_n0_q20": 511210,
+      "experiment_sha256": "5908160c9cea92b25e7d1e524dedbd0422c0f9a8e0422be837427485d0e47669",
       "fa_bits": 20,
       "family": "osd",
-      "l_lo_q48": 281473791577737,
+      "l_lo_q48": 175821583542848,
       "looks": 1,
       "max_llr_scale_q16": 65536,
       "min_cands": 1,
-      "min_es_n0_q20": 5018800,
+      "min_es_n0_q20": 511210,
       "min_llr_scale_q16": 65536,
       "min_np_excess_q16": 16384,
       "min_ref_bits": 0,
       "model": 1,
-      "n_corrupted_frames": 556101,
-      "n_event_t": 3000000,
+      "n_corrupted_frames": 3000000,
+      "n_event_t": 1877721,
       "n_false_event_t": 0,
       "n_forced_erasures": 0,
-      "n_total_bit_flips": 614975,
+      "n_total_bit_flips": 100783004,
       "n_trials": 3000000,
       "odds_bits": 4,
       "profile": "OSD_QR1H_O2_B4_L1",
-      "q_cell_h0_bits": 17.563,
+      "q_cell_h0_bits": 16.8818,
       "sampler": "box_muller_f64_untruncated",
-      "seed_hex": "0x943770af05d88989",
+      "seed_hex": "0x76c3d4f5bc4a3805",
+      "sigma2_q20": 1075401,
       "spec": {
         "digest": [
           0,
@@ -2162,15 +2306,17 @@
           0
         ]
       },
-      "u_hi_q48": 1185132919
+      "u_hi_q48": 1901102434
     },
     {
       "cal_ref_bits": 0,
-      "calibration_id": 1014079636,
+      "calibration_id": 3324092198,
       "es_n0_cdb": 680,
+      "es_n0_q20": 5018800,
+      "experiment_sha256": "647ed006674ca80ea8e9bd7243c610b8377bdee17c038681f783734bc778eeb6",
       "fa_bits": 20,
       "family": "osd",
-      "l_lo_q48": 281473791577737,
+      "l_lo_q48": 281473786795831,
       "looks": 1,
       "max_llr_scale_q16": 65536,
       "min_cands": 1,
@@ -2187,9 +2333,10 @@
       "n_trials": 3000000,
       "odds_bits": 6,
       "profile": "OSD_QR1H_O2_B6_L1",
-      "q_cell_h0_bits": 17.563,
+      "q_cell_h0_bits": 17.5583,
       "sampler": "box_muller_f64_untruncated",
       "seed_hex": "0xf67953dbbc0605f9",
+      "sigma2_q20": 109539,
       "spec": {
         "digest": [
           0,
@@ -2207,15 +2354,17 @@
           0
         ]
       },
-      "u_hi_q48": 1185132919
+      "u_hi_q48": 1189914825
     },
     {
       "cal_ref_bits": 0,
-      "calibration_id": 3621854539,
+      "calibration_id": 3891831639,
       "es_n0_cdb": 680,
+      "es_n0_q20": 5018800,
+      "experiment_sha256": "009bb39091dd22732b74fab820e5d892b2ff04476d08c6be09687d08ffb84967",
       "fa_bits": 20,
       "family": "osd",
-      "l_lo_q48": 281473791577737,
+      "l_lo_q48": 281473786795831,
       "looks": 1,
       "max_llr_scale_q16": 65536,
       "min_cands": 1,
@@ -2232,9 +2381,10 @@
       "n_trials": 3000000,
       "odds_bits": 8,
       "profile": "OSD_QR1H_O2_B8_L1",
-      "q_cell_h0_bits": 17.563,
+      "q_cell_h0_bits": 17.5583,
       "sampler": "box_muller_f64_untruncated",
       "seed_hex": "0x4090468da29f7773",
+      "sigma2_q20": 109539,
       "spec": {
         "digest": [
           0,
@@ -2252,34 +2402,37 @@
           0
         ]
       },
-      "u_hi_q48": 1185132919
+      "u_hi_q48": 1189914825
     },
     {
       "cal_ref_bits": 0,
-      "calibration_id": 2348399707,
-      "es_n0_cdb": 680,
+      "calibration_id": 4225722827,
+      "es_n0_cdb": -190,
+      "es_n0_q20": 677017,
+      "experiment_sha256": "92b2398a02b27fcfce9542386ea60ffaf4b6b3256a7b2a4355fc7a75bed7fd8d",
       "fa_bits": 20,
       "family": "osd",
-      "l_lo_q48": 281473791577737,
+      "l_lo_q48": 226230510667332,
       "looks": 1,
       "max_llr_scale_q16": 65536,
       "min_cands": 1,
-      "min_es_n0_q20": 5018800,
+      "min_es_n0_q20": 677017,
       "min_llr_scale_q16": 65536,
       "min_np_excess_q16": 16384,
       "min_ref_bits": 0,
       "model": 1,
-      "n_corrupted_frames": 880551,
-      "n_event_t": 3000000,
+      "n_corrupted_frames": 3000000,
+      "n_event_t": 2414304,
       "n_false_event_t": 0,
       "n_forced_erasures": 0,
-      "n_total_bit_flips": 1042325,
+      "n_total_bit_flips": 134928409,
       "n_trials": 3000000,
       "odds_bits": 4,
       "profile": "OSD_QR2H_O2_B4_L1",
-      "q_cell_h0_bits": 17.563,
+      "q_cell_h0_bits": 17.2446,
       "sampler": "box_muller_f64_untruncated",
-      "seed_hex": "0x397e424db923a62b",
+      "seed_hex": "0x4bfbecbfc9574079",
+      "sigma2_q20": 812027,
       "spec": {
         "digest": [
           0,
@@ -2297,15 +2450,17 @@
           0
         ]
       },
-      "u_hi_q48": 1185132919
+      "u_hi_q48": 1478580429
     },
     {
       "cal_ref_bits": 0,
-      "calibration_id": 2139820046,
+      "calibration_id": 3252626384,
       "es_n0_cdb": 680,
+      "es_n0_q20": 5018800,
+      "experiment_sha256": "1ea0da3cda55d9cbf22b28a1952e15623db2bd8f4d6d7b53eb048192a9629c4e",
       "fa_bits": 20,
       "family": "osd",
-      "l_lo_q48": 281473791577737,
+      "l_lo_q48": 281473786795831,
       "looks": 1,
       "max_llr_scale_q16": 65536,
       "min_cands": 1,
@@ -2322,9 +2477,10 @@
       "n_trials": 3000000,
       "odds_bits": 6,
       "profile": "OSD_QR2H_O2_B6_L1",
-      "q_cell_h0_bits": 17.563,
+      "q_cell_h0_bits": 17.5583,
       "sampler": "box_muller_f64_untruncated",
       "seed_hex": "0xc6adb5348890d12d",
+      "sigma2_q20": 109539,
       "spec": {
         "digest": [
           0,
@@ -2342,15 +2498,17 @@
           0
         ]
       },
-      "u_hi_q48": 1185132919
+      "u_hi_q48": 1189914825
     },
     {
       "cal_ref_bits": 0,
-      "calibration_id": 827111573,
+      "calibration_id": 1564783813,
       "es_n0_cdb": 680,
+      "es_n0_q20": 5018800,
+      "experiment_sha256": "79af617361beba800bbe88720a3c2164370e73d025eeb18c3c87350a99c33d78",
       "fa_bits": 20,
       "family": "osd",
-      "l_lo_q48": 281473791577737,
+      "l_lo_q48": 281473786795831,
       "looks": 1,
       "max_llr_scale_q16": 65536,
       "min_cands": 1,
@@ -2367,9 +2525,10 @@
       "n_trials": 3000000,
       "odds_bits": 8,
       "profile": "OSD_QR2H_O2_B8_L1",
-      "q_cell_h0_bits": 17.563,
+      "q_cell_h0_bits": 17.5583,
       "sampler": "box_muller_f64_untruncated",
       "seed_hex": "0xd4817b11f5207795",
+      "sigma2_q20": 109539,
       "spec": {
         "digest": [
           0,
@@ -2387,34 +2546,37 @@
           0
         ]
       },
-      "u_hi_q48": 1185132919
+      "u_hi_q48": 1189914825
     },
     {
       "cal_ref_bits": 0,
-      "calibration_id": 142824277,
-      "es_n0_cdb": 680,
+      "calibration_id": 3414274060,
+      "es_n0_cdb": -205,
+      "es_n0_q20": 654033,
+      "experiment_sha256": "a6d3a703bbcfccb41010edd2c737eba10b8f2d5147bf33ce7d62b5526dd3832f",
       "fa_bits": 20,
       "family": "osd",
-      "l_lo_q48": 281473791577737,
+      "l_lo_q48": 20782882323624,
       "looks": 1,
       "max_llr_scale_q16": 65536,
       "min_cands": 1,
-      "min_es_n0_q20": 5018800,
+      "min_es_n0_q20": 654033,
       "min_llr_scale_q16": 65536,
       "min_np_excess_q16": 16384,
       "min_ref_bits": 0,
       "model": 1,
-      "n_corrupted_frames": 356408,
-      "n_event_t": 3000000,
+      "n_corrupted_frames": 3000000,
+      "n_event_t": 223557,
       "n_false_event_t": 0,
       "n_forced_erasures": 0,
-      "n_total_bit_flips": 379208,
+      "n_total_bit_flips": 50639279,
       "n_trials": 3000000,
       "odds_bits": 4,
       "profile": "OSD_EBCH128_O2_B4_L1",
-      "q_cell_h0_bits": 17.563,
+      "q_cell_h0_bits": 13.8096,
       "sampler": "box_muller_f64_untruncated",
-      "seed_hex": "0xa059054fab9fa54f",
+      "seed_hex": "0xd7205fbf1245f895",
+      "sigma2_q20": 840563,
       "spec": {
         "digest": [
           0,
@@ -2432,15 +2594,17 @@
           0
         ]
       },
-      "u_hi_q48": 1185132919
+      "u_hi_q48": 15967519535
     },
     {
       "cal_ref_bits": 0,
-      "calibration_id": 2579055734,
+      "calibration_id": 2958130087,
       "es_n0_cdb": 680,
+      "es_n0_q20": 5018800,
+      "experiment_sha256": "973aab007bb38e78f6733c6824bf3d8f5b3cbfc63d1d5c74928e78f895b5a850",
       "fa_bits": 20,
       "family": "osd",
-      "l_lo_q48": 281473791577737,
+      "l_lo_q48": 281473786795831,
       "looks": 1,
       "max_llr_scale_q16": 65536,
       "min_cands": 1,
@@ -2457,9 +2621,10 @@
       "n_trials": 3000000,
       "odds_bits": 6,
       "profile": "OSD_EBCH128_O2_B6_L1",
-      "q_cell_h0_bits": 17.563,
+      "q_cell_h0_bits": 17.5583,
       "sampler": "box_muller_f64_untruncated",
       "seed_hex": "0xac07c1edfc95e9f9",
+      "sigma2_q20": 109539,
       "spec": {
         "digest": [
           0,
@@ -2477,15 +2642,17 @@
           0
         ]
       },
-      "u_hi_q48": 1185132919
+      "u_hi_q48": 1189914825
     },
     {
       "cal_ref_bits": 0,
-      "calibration_id": 2151836114,
+      "calibration_id": 2271446211,
       "es_n0_cdb": 680,
+      "es_n0_q20": 5018800,
+      "experiment_sha256": "f58693de8b5a7b01f1619dea9fd7eb59d6978a95d348c3d20aa396a9566c194c",
       "fa_bits": 20,
       "family": "osd",
-      "l_lo_q48": 281473791577737,
+      "l_lo_q48": 281473786795831,
       "looks": 1,
       "max_llr_scale_q16": 65536,
       "min_cands": 1,
@@ -2502,9 +2669,10 @@
       "n_trials": 3000000,
       "odds_bits": 8,
       "profile": "OSD_EBCH128_O2_B8_L1",
-      "q_cell_h0_bits": 17.563,
+      "q_cell_h0_bits": 17.5583,
       "sampler": "box_muller_f64_untruncated",
       "seed_hex": "0xebd54ba520584889",
+      "sigma2_q20": 109539,
       "spec": {
         "digest": [
           0,
@@ -2522,34 +2690,37 @@
           0
         ]
       },
-      "u_hi_q48": 1185132919
+      "u_hi_q48": 1189914825
     },
     {
       "cal_ref_bits": 24,
-      "calibration_id": 2962003131,
-      "es_n0_cdb": 680,
+      "calibration_id": 3852301814,
+      "es_n0_cdb": 385,
+      "es_n0_q20": 2544485,
+      "experiment_sha256": "dc3b3a4b1a487a2a7dd585ae3c9274a9949ed9b3f28bab9d5207e9b30fee6405",
       "fa_bits": 20,
       "family": "osd",
-      "l_lo_q48": 281459033273428,
+      "l_lo_q48": 257787185426457,
       "looks": 1,
       "max_llr_scale_q16": 65536,
       "min_cands": 1,
-      "min_es_n0_q20": 5018800,
+      "min_es_n0_q20": 2544485,
       "min_llr_scale_q16": 65536,
       "min_np_excess_q16": 16384,
       "min_ref_bits": 24,
       "model": 1,
-      "n_corrupted_frames": 334961,
-      "n_event_t": 2999886,
-      "n_false_event_t": 0,
+      "n_corrupted_frames": 2432929,
+      "n_event_t": 2749703,
+      "n_false_event_t": 3862,
       "n_forced_erasures": 0,
-      "n_total_bit_flips": 354699,
+      "n_total_bit_flips": 4967286,
       "n_trials": 3000000,
       "odds_bits": 4,
       "profile": "OSD_IL2P15_O2_B4_L1",
-      "q_cell_h0_bits": 17.563,
+      "q_cell_h0_bits": 9.3687,
       "sampler": "box_muller_f64_untruncated",
-      "seed_hex": "0xbf96243ec32f94c7",
+      "seed_hex": "0x748d0f7ce26f330b",
+      "sigma2_q20": 216058,
       "spec": {
         "digest": [
           0,
@@ -2567,15 +2738,17 @@
           0
         ]
       },
-      "u_hi_q48": 1185177955
+      "u_hi_q48": 424833270274
     },
     {
       "cal_ref_bits": 24,
-      "calibration_id": 3572439081,
+      "calibration_id": 2475160646,
       "es_n0_cdb": 680,
+      "es_n0_q20": 5018800,
+      "experiment_sha256": "9e48bfabde8609188823a7fd56ccfb7b9a5cc4921d2f8686fcb9931d30052aea",
       "fa_bits": 20,
       "family": "osd",
-      "l_lo_q48": 281460975948073,
+      "l_lo_q48": 281460962723553,
       "looks": 1,
       "max_llr_scale_q16": 65536,
       "min_cands": 1,
@@ -2592,9 +2765,10 @@
       "n_trials": 3000000,
       "odds_bits": 6,
       "profile": "OSD_IL2P15_O2_B6_L1",
-      "q_cell_h0_bits": 17.563,
+      "q_cell_h0_bits": 17.5582,
       "sampler": "box_muller_f64_untruncated",
       "seed_hex": "0xbe3dee10c36928e7",
+      "sigma2_q20": 109539,
       "spec": {
         "digest": [
           0,
@@ -2612,15 +2786,17 @@
           0
         ]
       },
-      "u_hi_q48": 1185171239
+      "u_hi_q48": 1189953300
     },
     {
       "cal_ref_bits": 24,
-      "calibration_id": 3450914607,
+      "calibration_id": 109239475,
       "es_n0_cdb": 680,
+      "es_n0_q20": 5018800,
+      "experiment_sha256": "b8f0df9f9fa8196ab69ef799adf52a463e43f38ac3de29f7556aa3df6d73599f",
       "fa_bits": 20,
       "family": "osd",
-      "l_lo_q48": 281457452244644,
+      "l_lo_q48": 281457437558525,
       "looks": 1,
       "max_llr_scale_q16": 65536,
       "min_cands": 1,
@@ -2637,9 +2813,10 @@
       "n_trials": 3000000,
       "odds_bits": 8,
       "profile": "OSD_IL2P15_O2_B8_L1",
-      "q_cell_h0_bits": 17.563,
+      "q_cell_h0_bits": 17.5582,
       "sampler": "box_muller_f64_untruncated",
       "seed_hex": "0xe4d1c47ff5b01697",
+      "sigma2_q20": 109539,
       "spec": {
         "digest": [
           0,
@@ -2657,15 +2834,17 @@
           0
         ]
       },
-      "u_hi_q48": 1185183486
+      "u_hi_q48": 1189965596
     },
     {
       "cal_ref_bits": 0,
-      "calibration_id": 510375113,
+      "calibration_id": 3898224991,
       "es_n0_cdb": 680,
+      "es_n0_q20": 5018800,
+      "experiment_sha256": "e23fc1e04e9253d0c02088b6b8b6b2d7a1f9d261fee50da5f46eee312a19d463",
       "fa_bits": 20,
       "family": "osd",
-      "l_lo_q48": 281473791577737,
+      "l_lo_q48": 281473786795831,
       "looks": 2,
       "max_llr_scale_q16": 65536,
       "min_cands": 1,
@@ -2682,9 +2861,10 @@
       "n_trials": 3000000,
       "odds_bits": 6,
       "profile": "OSD_EBCH128_O2_B6_L2",
-      "q_cell_h0_bits": 17.563,
+      "q_cell_h0_bits": 17.5583,
       "sampler": "box_muller_f64_untruncated",
       "seed_hex": "0xb88ec76fc6e6d967",
+      "sigma2_q20": 109539,
       "spec": {
         "digest": [
           0,
@@ -2702,15 +2882,17 @@
           0
         ]
       },
-      "u_hi_q48": 1185132919
+      "u_hi_q48": 1189914825
     },
     {
       "cal_ref_bits": 0,
-      "calibration_id": 1731348547,
+      "calibration_id": 11168792,
       "es_n0_cdb": 600,
+      "es_n0_q20": 4174456,
+      "experiment_sha256": "795b09a85fcb3f354a01ccd89599a7c9465a4177e37df00fd99dedd301b7cf3a",
       "fa_bits": 20,
       "family": "osd",
-      "l_lo_q48": 281473791577737,
+      "l_lo_q48": 281473786795831,
       "looks": 1,
       "max_llr_scale_q16": 65536,
       "min_cands": 1,
@@ -2727,9 +2909,10 @@
       "n_trials": 3000000,
       "odds_bits": 10,
       "profile": "OSD_EBCH128_O2_SIGN_B10_L1",
-      "q_cell_h0_bits": 17.563,
+      "q_cell_h0_bits": 17.5583,
       "sampler": "box_muller_f64_untruncated",
       "seed_hex": "0xd7c1e01e1f1129e5",
+      "sigma2_q20": 131695,
       "spec": {
         "digest": [
           0,
@@ -2747,15 +2930,17 @@
           0
         ]
       },
-      "u_hi_q48": 1185132919
+      "u_hi_q48": 1189914825
     },
     {
       "cal_ref_bits": 0,
-      "calibration_id": 3737488334,
+      "calibration_id": 1556203612,
       "es_n0_cdb": 620,
+      "es_n0_q20": 4371192,
+      "experiment_sha256": "7fa8b151f34445d84c0f8d2fd97b0f0a85547d4fe3311e9af018561b1eaec0f6",
       "fa_bits": 20,
       "family": "osd",
-      "l_lo_q48": 281473791577737,
+      "l_lo_q48": 281473786795831,
       "looks": 1,
       "max_llr_scale_q16": 65536,
       "min_cands": 1,
@@ -2772,9 +2957,10 @@
       "n_trials": 3000000,
       "odds_bits": 10,
       "profile": "OSD_QR1H_O1_SIGN_B10_L1",
-      "q_cell_h0_bits": 17.563,
+      "q_cell_h0_bits": 17.5583,
       "sampler": "box_muller_f64_untruncated",
       "seed_hex": "0x4f1f76f70dafe5a9",
+      "sigma2_q20": 125768,
       "spec": {
         "digest": [
           0,
@@ -2792,15 +2978,17 @@
           0
         ]
       },
-      "u_hi_q48": 1185132919
+      "u_hi_q48": 1189914825
     },
     {
       "cal_ref_bits": 0,
-      "calibration_id": 3732551267,
+      "calibration_id": 1939349858,
       "es_n0_cdb": 620,
+      "es_n0_q20": 4371192,
+      "experiment_sha256": "199eefb441fe6140f7bd4336acb1c1a95b192419792048699b5823a0ee6375ae",
       "fa_bits": 20,
       "family": "osd",
-      "l_lo_q48": 281473791577737,
+      "l_lo_q48": 281473786795831,
       "looks": 1,
       "max_llr_scale_q16": 65536,
       "min_cands": 1,
@@ -2817,9 +3005,10 @@
       "n_trials": 3000000,
       "odds_bits": 10,
       "profile": "OSD_QR2H_O1_SIGN_B10_L1",
-      "q_cell_h0_bits": 17.563,
+      "q_cell_h0_bits": 17.5583,
       "sampler": "box_muller_f64_untruncated",
       "seed_hex": "0xa9ba7311f4962b39",
+      "sigma2_q20": 125768,
       "spec": {
         "digest": [
           0,
@@ -2837,15 +3026,17 @@
           0
         ]
       },
-      "u_hi_q48": 1185132919
+      "u_hi_q48": 1189914825
     },
     {
       "cal_ref_bits": 24,
-      "calibration_id": 2650248278,
+      "calibration_id": 222105336,
       "es_n0_cdb": 680,
+      "es_n0_q20": 5018800,
+      "experiment_sha256": "4dcd30f5375d6e018d0a35fc716ebf7f2b63b6b935dbcda3d1a8555df1decb82",
       "fa_bits": 20,
       "family": "osd",
-      "l_lo_q48": 281450486621695,
+      "l_lo_q48": 281450469423942,
       "looks": 1,
       "max_llr_scale_q16": 65536,
       "min_cands": 1,
@@ -2862,9 +3053,10 @@
       "n_trials": 3000000,
       "odds_bits": 10,
       "profile": "OSD_IL2P15_O1_SIGN_B10_L1",
-      "q_cell_h0_bits": 17.5629,
+      "q_cell_h0_bits": 17.5582,
       "sampler": "box_muller_f64_untruncated",
       "seed_hex": "0xfdf7c46eea4b09a5",
+      "sigma2_q20": 109539,
       "spec": {
         "digest": [
           0,
@@ -2882,15 +3074,17 @@
           0
         ]
       },
-      "u_hi_q48": 1185208377
+      "u_hi_q48": 1189990587
     },
     {
       "cal_ref_bits": 32,
-      "calibration_id": 4101712884,
+      "calibration_id": 1795224106,
       "es_n0_cdb": 600,
+      "es_n0_q20": 4174456,
+      "experiment_sha256": "2449bf239da239c9187e45c7cacde215d0399bc164b5e276cf1afb385fb94099",
       "fa_bits": 20,
       "family": "osd",
-      "l_lo_q48": 281338145443304,
+      "l_lo_q48": 281338105955081,
       "looks": 1,
       "max_llr_scale_q16": 65536,
       "min_cands": 1,
@@ -2907,9 +3101,10 @@
       "n_trials": 3000000,
       "odds_bits": 10,
       "profile": "OSD_EBCH128_O2_REF_B10_L1",
-      "q_cell_h0_bits": 17.5624,
+      "q_cell_h0_bits": 17.5577,
       "sampler": "box_muller_f64_untruncated",
       "seed_hex": "0x1538603fd0d99aa5",
+      "sigma2_q20": 131695,
       "spec": {
         "digest": [
           0,
@@ -2927,15 +3122,17 @@
           0
         ]
       },
-      "u_hi_q48": 1185642349
+      "u_hi_q48": 1190426310
     },
     {
       "cal_ref_bits": 32,
-      "calibration_id": 2912772432,
+      "calibration_id": 3367756410,
       "es_n0_cdb": 620,
+      "es_n0_q20": 4371192,
+      "experiment_sha256": "0f31a06580a3f4f7d3452e047f50fa2c217590fcda1c40268f166ca4db3eb2f2",
       "fa_bits": 20,
       "family": "osd",
-      "l_lo_q48": 281356232779321,
+      "l_lo_q48": 281356195936624,
       "looks": 1,
       "max_llr_scale_q16": 65536,
       "min_cands": 1,
@@ -2952,9 +3149,10 @@
       "n_trials": 3000000,
       "odds_bits": 10,
       "profile": "OSD_QR1H_O1_REF_B10_L1",
-      "q_cell_h0_bits": 17.5625,
+      "q_cell_h0_bits": 17.5578,
       "sampler": "box_muller_f64_untruncated",
       "seed_hex": "0x53df8ae014daa897",
+      "sigma2_q20": 125768,
       "spec": {
         "digest": [
           0,
@@ -2972,15 +3170,17 @@
           0
         ]
       },
-      "u_hi_q48": 1185570789
+      "u_hi_q48": 1190354461
     },
     {
       "cal_ref_bits": 32,
-      "calibration_id": 1720357153,
+      "calibration_id": 415677779,
       "es_n0_cdb": 620,
+      "es_n0_q20": 4371192,
+      "experiment_sha256": "c59bac3c442d0667b0599c51aa34c50c532e4e155b66218a649d9b736a45048b",
       "fa_bits": 20,
       "family": "osd",
-      "l_lo_q48": 281362147921189,
+      "l_lo_q48": 281362111986897,
       "looks": 1,
       "max_llr_scale_q16": 65536,
       "min_cands": 1,
@@ -2997,9 +3197,10 @@
       "n_trials": 3000000,
       "odds_bits": 10,
       "profile": "OSD_QR2H_O1_REF_B10_L1",
-      "q_cell_h0_bits": 17.5625,
+      "q_cell_h0_bits": 17.5578,
       "sampler": "box_muller_f64_untruncated",
       "seed_hex": "0x50689aab26605b5d",
+      "sigma2_q20": 125768,
       "spec": {
         "digest": [
           0,
@@ -3017,15 +3218,17 @@
           0
         ]
       },
-      "u_hi_q48": 1185547464
+      "u_hi_q48": 1190331043
     },
     {
       "cal_ref_bits": 32,
-      "calibration_id": 2980667661,
+      "calibration_id": 24222624,
       "es_n0_cdb": 680,
+      "es_n0_q20": 5018800,
+      "experiment_sha256": "21882da9fea14ad68f05629d336aa5ee3076a1741eb3b3bb06d7a4d12b3938b2",
       "fa_bits": 20,
       "family": "osd",
-      "l_lo_q48": 281399435035310,
+      "l_lo_q48": 281399405480765,
       "looks": 1,
       "max_llr_scale_q16": 65536,
       "min_cands": 1,
@@ -3042,9 +3245,10 @@
       "n_trials": 3000000,
       "odds_bits": 10,
       "profile": "OSD_IL2P15_O1_REF_B10_L1",
-      "q_cell_h0_bits": 17.5627,
+      "q_cell_h0_bits": 17.558,
       "sampler": "box_muller_f64_untruncated",
       "seed_hex": "0x37989f2e7cc488ed",
+      "sigma2_q20": 109539,
       "spec": {
         "digest": [
           0,
@@ -3062,34 +3266,37 @@
           0
         ]
       },
-      "u_hi_q48": 1185401609
+      "u_hi_q48": 1190184599
     },
     {
       "cal_ref_bits": 0,
-      "calibration_id": 3993008715,
-      "es_n0_cdb": 680,
+      "calibration_id": 1511703601,
+      "es_n0_cdb": -205,
+      "es_n0_q20": 654033,
+      "experiment_sha256": "630676f9b41b0388fa8450325eead60ea21a9824bbb252ee5b0c95930e567c7e",
       "fa_bits": 20,
       "family": "osd",
-      "l_lo_q48": 281473791577737,
+      "l_lo_q48": 20806706485430,
       "looks": 1,
       "max_llr_scale_q16": 65536,
       "min_cands": 1,
-      "min_es_n0_q20": 5018800,
+      "min_es_n0_q20": 654033,
       "min_llr_scale_q16": 65536,
       "min_np_excess_q16": 16384,
       "min_ref_bits": 0,
       "model": 1,
-      "n_corrupted_frames": 356539,
-      "n_event_t": 3000000,
+      "n_corrupted_frames": 3000000,
+      "n_event_t": 223812,
       "n_false_event_t": 0,
       "n_forced_erasures": 0,
-      "n_total_bit_flips": 379481,
+      "n_total_bit_flips": 50637791,
       "n_trials": 3000000,
       "odds_bits": 4,
       "profile": "OSD_EBCH128_O3_B4_L1",
-      "q_cell_h0_bits": 17.563,
+      "q_cell_h0_bits": 13.8112,
       "sampler": "box_muller_f64_untruncated",
-      "seed_hex": "0xafa342cf163f8ba9",
+      "seed_hex": "0x7bd629c213c90425",
+      "sigma2_q20": 840563,
       "spec": {
         "digest": [
           0,
@@ -3107,15 +3314,17 @@
           0
         ]
       },
-      "u_hi_q48": 1185132919
+      "u_hi_q48": 15949327472
     },
     {
       "cal_ref_bits": 0,
-      "calibration_id": 522504810,
+      "calibration_id": 41801489,
       "es_n0_cdb": 680,
+      "es_n0_q20": 5018800,
+      "experiment_sha256": "a54caf697092ca903dc915b8b016e41297e32e912b7b5fe8c659c8f0d9fc88f3",
       "fa_bits": 20,
       "family": "osd",
-      "l_lo_q48": 281473791577737,
+      "l_lo_q48": 281473786795831,
       "looks": 1,
       "max_llr_scale_q16": 65536,
       "min_cands": 1,
@@ -3132,9 +3341,10 @@
       "n_trials": 3000000,
       "odds_bits": 6,
       "profile": "OSD_EBCH128_O3_B6_L1",
-      "q_cell_h0_bits": 17.563,
+      "q_cell_h0_bits": 17.5583,
       "sampler": "box_muller_f64_untruncated",
       "seed_hex": "0x74f4631fad813087",
+      "sigma2_q20": 109539,
       "spec": {
         "digest": [
           0,
@@ -3152,15 +3362,17 @@
           0
         ]
       },
-      "u_hi_q48": 1185132919
+      "u_hi_q48": 1189914825
     },
     {
       "cal_ref_bits": 0,
-      "calibration_id": 894927539,
+      "calibration_id": 1674158663,
       "es_n0_cdb": 680,
+      "es_n0_q20": 5018800,
+      "experiment_sha256": "1725396caa5f5d7f63c5c88f5bc45405b7e91db65c918c4f59c9c85cbc8c3f15",
       "fa_bits": 20,
       "family": "osd",
-      "l_lo_q48": 281473791577737,
+      "l_lo_q48": 281473786795831,
       "looks": 1,
       "max_llr_scale_q16": 65536,
       "min_cands": 1,
@@ -3177,9 +3389,10 @@
       "n_trials": 3000000,
       "odds_bits": 8,
       "profile": "OSD_EBCH128_O3_B8_L1",
-      "q_cell_h0_bits": 17.563,
+      "q_cell_h0_bits": 17.5583,
       "sampler": "box_muller_f64_untruncated",
       "seed_hex": "0x9adc098526cbb161",
+      "sigma2_q20": 109539,
       "spec": {
         "digest": [
           0,
@@ -3197,15 +3410,17 @@
           0
         ]
       },
-      "u_hi_q48": 1185132919
+      "u_hi_q48": 1189914825
     },
     {
       "cal_ref_bits": 0,
-      "calibration_id": 3302031296,
+      "calibration_id": 2220473947,
       "es_n0_cdb": 620,
+      "es_n0_q20": 4371192,
+      "experiment_sha256": "7e596f0d8958d89ef9591754fe597a524d17c64b795eea5ee4d266b970fd464d",
       "fa_bits": 20,
       "family": "osd",
-      "l_lo_q48": 281473791577737,
+      "l_lo_q48": 281473786795831,
       "looks": 2,
       "max_llr_scale_q16": 65536,
       "min_cands": 1,
@@ -3222,9 +3437,10 @@
       "n_trials": 3000000,
       "odds_bits": 8,
       "profile": "OSD_EBCH128_O1_B8_L2",
-      "q_cell_h0_bits": 17.563,
+      "q_cell_h0_bits": 17.5583,
       "sampler": "box_muller_f64_untruncated",
       "seed_hex": "0xcabc2d4de329d3b1",
+      "sigma2_q20": 125768,
       "spec": {
         "digest": [
           0,
@@ -3242,15 +3458,17 @@
           0
         ]
       },
-      "u_hi_q48": 1185132919
+      "u_hi_q48": 1189914825
     },
     {
       "cal_ref_bits": 0,
-      "calibration_id": 2810556334,
+      "calibration_id": 2887229866,
       "es_n0_cdb": 680,
+      "es_n0_q20": 5018800,
+      "experiment_sha256": "350ad0fc45188ab4f884ded80fd8f7b79dbd3e97085345fc1dff8957fd25e593",
       "fa_bits": 20,
       "family": "osd",
-      "l_lo_q48": 281473791577737,
+      "l_lo_q48": 281473786795831,
       "looks": 1,
       "max_llr_scale_q16": 65536,
       "min_cands": 1,
@@ -3267,9 +3485,10 @@
       "n_trials": 3000000,
       "odds_bits": 4,
       "profile": "OSD_CUSTOM_99_37_O2_B4_L1",
-      "q_cell_h0_bits": 17.563,
+      "q_cell_h0_bits": 17.5583,
       "sampler": "box_muller_f64_untruncated",
       "seed_hex": "0xd153a148e80f054f",
+      "sigma2_q20": 109539,
       "spec": {
         "digest": [
           1735100414474718115,
@@ -3287,15 +3506,17 @@
           0
         ]
       },
-      "u_hi_q48": 1185132919
+      "u_hi_q48": 1189914825
     },
     {
       "cal_ref_bits": 24,
-      "calibration_id": 3744949557,
+      "calibration_id": 2122305670,
       "es_n0_cdb": 700,
+      "es_n0_q20": 5255329,
+      "experiment_sha256": "55cfac3b010ff512a5b13fb8ab59d562b025183b77ae40327ad9dc0743772bef",
       "fa_bits": 20,
       "family": "osd",
-      "l_lo_q48": 281458693173057,
+      "l_lo_q48": 281458678983536,
       "looks": 1,
       "max_llr_scale_q16": 65536,
       "min_cands": 1,
@@ -3312,9 +3533,10 @@
       "n_trials": 3000000,
       "odds_bits": 2,
       "profile": "OSD_CUSTOM_16_4_O0_B2_L1",
-      "q_cell_h0_bits": 17.563,
+      "q_cell_h0_bits": 17.5582,
       "sampler": "box_muller_f64_untruncated",
       "seed_hex": "0xed43f441f687384b",
+      "sigma2_q20": 104609,
       "spec": {
         "digest": [
           17069652249768259136,
@@ -3332,15 +3554,17 @@
           0
         ]
       },
-      "u_hi_q48": 1185179141
+      "u_hi_q48": 1189961233
     },
     {
       "cal_ref_bits": 32,
-      "calibration_id": 3347702115,
+      "calibration_id": 1502889573,
       "es_n0_cdb": 520,
+      "es_n0_q20": 3472161,
+      "experiment_sha256": "a7790fb1f3993d364a4d5e0ec8e993fc0a106292edd7b7905a2a9282acd0cb93",
       "fa_bits": 20,
       "family": "ldpc_hf",
-      "l_lo_q48": 281473791577737,
+      "l_lo_q48": 281473786795831,
       "looks": 2,
       "max_llr_scale_q16": 65536,
       "min_cands": 1,
@@ -3357,9 +3581,10 @@
       "n_trials": 3000000,
       "odds_bits": 4,
       "profile": "LDPC_G1_O3_F0_B4_L2",
-      "q_cell_h0_bits": 17.563,
+      "q_cell_h0_bits": 17.5583,
       "sampler": "box_muller_f64_untruncated",
       "seed_hex": "0xd9cb69d088fa9819",
+      "sigma2_q20": 158332,
       "spec": {
         "digest": [
           0,
@@ -3377,15 +3602,17 @@
           0
         ]
       },
-      "u_hi_q48": 1185132919
+      "u_hi_q48": 1189914825
     },
     {
       "cal_ref_bits": 32,
-      "calibration_id": 677725724,
+      "calibration_id": 553850459,
       "es_n0_cdb": 520,
+      "es_n0_q20": 3472161,
+      "experiment_sha256": "b4f0f3c2ff40d9b3620226d0ab63895365b53a9855ac25f2a56fc67b7c1dc973",
       "fa_bits": 20,
       "family": "ldpc_hf",
-      "l_lo_q48": 281473791577737,
+      "l_lo_q48": 281473786795831,
       "looks": 2,
       "max_llr_scale_q16": 65536,
       "min_cands": 1,
@@ -3402,9 +3629,10 @@
       "n_trials": 3000000,
       "odds_bits": 4,
       "profile": "LDPC_G1_O2_F0_B4_L2",
-      "q_cell_h0_bits": 17.563,
+      "q_cell_h0_bits": 17.5583,
       "sampler": "box_muller_f64_untruncated",
       "seed_hex": "0x552652a0499a308d",
+      "sigma2_q20": 158332,
       "spec": {
         "digest": [
           0,
@@ -3422,15 +3650,17 @@
           0
         ]
       },
-      "u_hi_q48": 1185132919
+      "u_hi_q48": 1189914825
     },
     {
       "cal_ref_bits": 32,
-      "calibration_id": 2986662708,
+      "calibration_id": 4071009178,
       "es_n0_cdb": 520,
+      "es_n0_q20": 3472161,
+      "experiment_sha256": "486eda79664f6df9f84fe69983e6d639ce9d0723bcc63f1fdea5194c7921cac7",
       "fa_bits": 20,
       "family": "ldpc_hf",
-      "l_lo_q48": 281473791577737,
+      "l_lo_q48": 281473786795831,
       "looks": 2,
       "max_llr_scale_q16": 65536,
       "min_cands": 1,
@@ -3447,9 +3677,10 @@
       "n_trials": 3000000,
       "odds_bits": 4,
       "profile": "LDPC_G2_O3_F0_B4_L2",
-      "q_cell_h0_bits": 17.563,
+      "q_cell_h0_bits": 17.5583,
       "sampler": "box_muller_f64_untruncated",
       "seed_hex": "0xdc9a08b055f9c159",
+      "sigma2_q20": 158332,
       "spec": {
         "digest": [
           0,
@@ -3467,15 +3698,17 @@
           0
         ]
       },
-      "u_hi_q48": 1185132919
+      "u_hi_q48": 1189914825
     },
     {
       "cal_ref_bits": 32,
-      "calibration_id": 3156045512,
+      "calibration_id": 4203750102,
       "es_n0_cdb": 520,
+      "es_n0_q20": 3472161,
+      "experiment_sha256": "2390395298b9a83a342b8a4b954bd081a60081e9bcf9cc5b77b763b4e08023c5",
       "fa_bits": 20,
       "family": "ldpc_hf",
-      "l_lo_q48": 281473791577737,
+      "l_lo_q48": 281473786795831,
       "looks": 2,
       "max_llr_scale_q16": 65536,
       "min_cands": 1,
@@ -3492,9 +3725,10 @@
       "n_trials": 3000000,
       "odds_bits": 4,
       "profile": "LDPC_G2_O2_F0_B4_L2",
-      "q_cell_h0_bits": 17.563,
+      "q_cell_h0_bits": 17.5583,
       "sampler": "box_muller_f64_untruncated",
       "seed_hex": "0x3e09585d0e8ab921",
+      "sigma2_q20": 158332,
       "spec": {
         "digest": [
           0,
@@ -3512,15 +3746,17 @@
           0
         ]
       },
-      "u_hi_q48": 1185132919
+      "u_hi_q48": 1189914825
     },
     {
       "cal_ref_bits": 32,
-      "calibration_id": 556609364,
+      "calibration_id": 490985852,
       "es_n0_cdb": 520,
+      "es_n0_q20": 3472161,
+      "experiment_sha256": "2bc3ba608da8a03c0e03f0dd80ee96d0efa975f80ab1b45e9a2453e601765025",
       "fa_bits": 20,
       "family": "ldpc_hf",
-      "l_lo_q48": 281473791577737,
+      "l_lo_q48": 281473786795831,
       "looks": 2,
       "max_llr_scale_q16": 65536,
       "min_cands": 1,
@@ -3537,9 +3773,10 @@
       "n_trials": 3000000,
       "odds_bits": 4,
       "profile": "LDPC_G3_O3_F0_B4_L2",
-      "q_cell_h0_bits": 17.563,
+      "q_cell_h0_bits": 17.5583,
       "sampler": "box_muller_f64_untruncated",
       "seed_hex": "0x34d519dd335f71d7",
+      "sigma2_q20": 158332,
       "spec": {
         "digest": [
           0,
@@ -3557,15 +3794,17 @@
           0
         ]
       },
-      "u_hi_q48": 1185132919
+      "u_hi_q48": 1189914825
     },
     {
       "cal_ref_bits": 32,
-      "calibration_id": 660329929,
+      "calibration_id": 1609927621,
       "es_n0_cdb": 520,
+      "es_n0_q20": 3472161,
+      "experiment_sha256": "bdbf047b774a114b982df832b65058fd93f48a3d4700af7ef0f0201c9929c87c",
       "fa_bits": 20,
       "family": "ldpc_hf",
-      "l_lo_q48": 281473791577737,
+      "l_lo_q48": 281473786795831,
       "looks": 2,
       "max_llr_scale_q16": 65536,
       "min_cands": 1,
@@ -3582,9 +3821,10 @@
       "n_trials": 3000000,
       "odds_bits": 4,
       "profile": "LDPC_G3_O2_F0_B4_L2",
-      "q_cell_h0_bits": 17.563,
+      "q_cell_h0_bits": 17.5583,
       "sampler": "box_muller_f64_untruncated",
       "seed_hex": "0x9ecc601ddce6870d",
+      "sigma2_q20": 158332,
       "spec": {
         "digest": [
           0,
@@ -3602,15 +3842,17 @@
           0
         ]
       },
-      "u_hi_q48": 1185132919
+      "u_hi_q48": 1189914825
     },
     {
       "cal_ref_bits": 32,
-      "calibration_id": 178283335,
+      "calibration_id": 1813075783,
       "es_n0_cdb": 520,
+      "es_n0_q20": 3472161,
+      "experiment_sha256": "f0e54330d6f5d3cd93b9151ec61283432118929228f2b082b3eb4a5bf2819b7d",
       "fa_bits": 20,
       "family": "ldpc_hf",
-      "l_lo_q48": 281473791577737,
+      "l_lo_q48": 281473786795831,
       "looks": 2,
       "max_llr_scale_q16": 65536,
       "min_cands": 1,
@@ -3627,9 +3869,10 @@
       "n_trials": 3000000,
       "odds_bits": 4,
       "profile": "LDPC_G4_O3_F0_B4_L2",
-      "q_cell_h0_bits": 17.563,
+      "q_cell_h0_bits": 17.5583,
       "sampler": "box_muller_f64_untruncated",
       "seed_hex": "0xa0d9e3f76b653a43",
+      "sigma2_q20": 158332,
       "spec": {
         "digest": [
           0,
@@ -3647,15 +3890,17 @@
           0
         ]
       },
-      "u_hi_q48": 1185132919
+      "u_hi_q48": 1189914825
     },
     {
       "cal_ref_bits": 32,
-      "calibration_id": 2894460400,
+      "calibration_id": 2702047996,
       "es_n0_cdb": 520,
+      "es_n0_q20": 3472161,
+      "experiment_sha256": "47f405d9e33073e23395807d341b51c71aa72b285e540e076136d339d8472842",
       "fa_bits": 20,
       "family": "ldpc_hf",
-      "l_lo_q48": 281473791577737,
+      "l_lo_q48": 281473786795831,
       "looks": 2,
       "max_llr_scale_q16": 65536,
       "min_cands": 1,
@@ -3672,9 +3917,10 @@
       "n_trials": 3000000,
       "odds_bits": 4,
       "profile": "LDPC_G4_O2_F0_B4_L2",
-      "q_cell_h0_bits": 17.563,
+      "q_cell_h0_bits": 17.5583,
       "sampler": "box_muller_f64_untruncated",
       "seed_hex": "0xaefd5d217bee30cf",
+      "sigma2_q20": 158332,
       "spec": {
         "digest": [
           0,
@@ -3692,15 +3938,17 @@
           0
         ]
       },
-      "u_hi_q48": 1185132919
+      "u_hi_q48": 1189914825
     },
     {
       "cal_ref_bits": 32,
-      "calibration_id": 42720733,
+      "calibration_id": 2530498080,
       "es_n0_cdb": 520,
+      "es_n0_q20": 3472161,
+      "experiment_sha256": "42ce69d1a39b8a1bd6522943a3b0e6e5bb147cd7ff9fa3ffc657842a28198082",
       "fa_bits": 20,
       "family": "ldpc_hf",
-      "l_lo_q48": 281473791577737,
+      "l_lo_q48": 281473786795831,
       "looks": 2,
       "max_llr_scale_q16": 65536,
       "min_cands": 1,
@@ -3717,9 +3965,10 @@
       "n_trials": 3000000,
       "odds_bits": 4,
       "profile": "LDPC_G5_O3_F0_B4_L2",
-      "q_cell_h0_bits": 17.563,
+      "q_cell_h0_bits": 17.5583,
       "sampler": "box_muller_f64_untruncated",
       "seed_hex": "0xed7509cbbb28d583",
+      "sigma2_q20": 158332,
       "spec": {
         "digest": [
           0,
@@ -3737,15 +3986,17 @@
           0
         ]
       },
-      "u_hi_q48": 1185132919
+      "u_hi_q48": 1189914825
     },
     {
       "cal_ref_bits": 32,
-      "calibration_id": 4279036662,
+      "calibration_id": 1814243530,
       "es_n0_cdb": 520,
+      "es_n0_q20": 3472161,
+      "experiment_sha256": "b81f3614ed5b6a5c1c02f3cd97d5eca3309587a73a7a6e242a6b43cc1635fd05",
       "fa_bits": 20,
       "family": "ldpc_hf",
-      "l_lo_q48": 281473791577737,
+      "l_lo_q48": 281473786795831,
       "looks": 2,
       "max_llr_scale_q16": 65536,
       "min_cands": 1,
@@ -3762,9 +4013,10 @@
       "n_trials": 3000000,
       "odds_bits": 4,
       "profile": "LDPC_G5_O2_F0_B4_L2",
-      "q_cell_h0_bits": 17.563,
+      "q_cell_h0_bits": 17.5583,
       "sampler": "box_muller_f64_untruncated",
       "seed_hex": "0x52ab2ab2139ebf47",
+      "sigma2_q20": 158332,
       "spec": {
         "digest": [
           0,
@@ -3782,15 +4034,17 @@
           0
         ]
       },
-      "u_hi_q48": 1185132919
+      "u_hi_q48": 1189914825
     },
     {
       "cal_ref_bits": 0,
-      "calibration_id": 3952812108,
+      "calibration_id": 3569129898,
       "es_n0_cdb": 520,
+      "es_n0_q20": 3472161,
+      "experiment_sha256": "2c340eee615a9883015c6bfdd21b6d93919ed772b66287bb2b3f6c8edb65f221",
       "fa_bits": 20,
       "family": "ldpc_hf",
-      "l_lo_q48": 281473791577737,
+      "l_lo_q48": 281473786795831,
       "looks": 2,
       "max_llr_scale_q16": 65536,
       "min_cands": 1,
@@ -3807,9 +4061,10 @@
       "n_trials": 3000000,
       "odds_bits": 4,
       "profile": "LDPC_G6_O3_F0_B4_L2",
-      "q_cell_h0_bits": 17.563,
+      "q_cell_h0_bits": 17.5583,
       "sampler": "box_muller_f64_untruncated",
       "seed_hex": "0x9eb70b1bbfe512c5",
+      "sigma2_q20": 158332,
       "spec": {
         "digest": [
           0,
@@ -3827,15 +4082,17 @@
           0
         ]
       },
-      "u_hi_q48": 1185132919
+      "u_hi_q48": 1189914825
     },
     {
       "cal_ref_bits": 0,
-      "calibration_id": 1114981117,
+      "calibration_id": 544019732,
       "es_n0_cdb": 520,
+      "es_n0_q20": 3472161,
+      "experiment_sha256": "fd258e42ae2ebc8226f561eb095f1c3cbb689945a959be583e1358544a5487f0",
       "fa_bits": 20,
       "family": "ldpc_hf",
-      "l_lo_q48": 281473791577737,
+      "l_lo_q48": 281473786795831,
       "looks": 2,
       "max_llr_scale_q16": 65536,
       "min_cands": 1,
@@ -3852,9 +4109,10 @@
       "n_trials": 3000000,
       "odds_bits": 4,
       "profile": "LDPC_G6_O2_F0_B4_L2",
-      "q_cell_h0_bits": 17.563,
+      "q_cell_h0_bits": 17.5583,
       "sampler": "box_muller_f64_untruncated",
       "seed_hex": "0x768124013ce3e601",
+      "sigma2_q20": 158332,
       "spec": {
         "digest": [
           0,
@@ -3872,15 +4130,17 @@
           0
         ]
       },
-      "u_hi_q48": 1185132919
+      "u_hi_q48": 1189914825
     },
     {
       "cal_ref_bits": 0,
-      "calibration_id": 918652562,
+      "calibration_id": 4110199818,
       "es_n0_cdb": 520,
+      "es_n0_q20": 3472161,
+      "experiment_sha256": "bbbcdde91195988927caa68de4a31e9081cd430a85873da6832420dafc675b28",
       "fa_bits": 20,
       "family": "ldpc_hf",
-      "l_lo_q48": 281473791577737,
+      "l_lo_q48": 281473786795831,
       "looks": 2,
       "max_llr_scale_q16": 65536,
       "min_cands": 1,
@@ -3897,9 +4157,10 @@
       "n_trials": 3000000,
       "odds_bits": 4,
       "profile": "LDPC_G7_O2_F0_B4_L2",
-      "q_cell_h0_bits": 17.563,
+      "q_cell_h0_bits": 17.5583,
       "sampler": "box_muller_f64_untruncated",
       "seed_hex": "0x5913e5872c8e0067",
+      "sigma2_q20": 158332,
       "spec": {
         "digest": [
           0,
@@ -3917,15 +4178,17 @@
           0
         ]
       },
-      "u_hi_q48": 1185132919
+      "u_hi_q48": 1189914825
     },
     {
       "cal_ref_bits": 0,
-      "calibration_id": 20320067,
+      "calibration_id": 2749444841,
       "es_n0_cdb": 520,
+      "es_n0_q20": 3472161,
+      "experiment_sha256": "7a82252c137a73bd1b170cf93c6f2bf43fa7833a3545fba4f39b12af2547ed95",
       "fa_bits": 20,
       "family": "ldpc_hf",
-      "l_lo_q48": 281473791577737,
+      "l_lo_q48": 281473786795831,
       "looks": 2,
       "max_llr_scale_q16": 65536,
       "min_cands": 1,
@@ -3942,9 +4205,10 @@
       "n_trials": 3000000,
       "odds_bits": 4,
       "profile": "LDPC_G8_O0_F0_B4_L2",
-      "q_cell_h0_bits": 17.563,
+      "q_cell_h0_bits": 17.5583,
       "sampler": "box_muller_f64_untruncated",
       "seed_hex": "0x1d87700d0f6db633",
+      "sigma2_q20": 158332,
       "spec": {
         "digest": [
           0,
@@ -3962,15 +4226,17 @@
           0
         ]
       },
-      "u_hi_q48": 1185132919
+      "u_hi_q48": 1189914825
     },
     {
       "cal_ref_bits": 0,
-      "calibration_id": 1882760301,
+      "calibration_id": 2477347392,
       "es_n0_cdb": 520,
+      "es_n0_q20": 3472161,
+      "experiment_sha256": "d3973426a9a0a047e012deb1891de766ecc91ed483a035bc009baa504cb4afe8",
       "fa_bits": 20,
       "family": "ldpc_hf",
-      "l_lo_q48": 281473791577737,
+      "l_lo_q48": 281473786795831,
       "looks": 1,
       "max_llr_scale_q16": 65536,
       "min_cands": 1,
@@ -3987,9 +4253,10 @@
       "n_trials": 3000000,
       "odds_bits": 4,
       "profile": "LDPC_G8_O0_F0_B4_L1",
-      "q_cell_h0_bits": 17.563,
+      "q_cell_h0_bits": 17.5583,
       "sampler": "box_muller_f64_untruncated",
       "seed_hex": "0xff5ba7e56d493675",
+      "sigma2_q20": 158332,
       "spec": {
         "digest": [
           0,
@@ -4007,15 +4274,17 @@
           0
         ]
       },
-      "u_hi_q48": 1185132919
+      "u_hi_q48": 1189914825
     },
     {
       "cal_ref_bits": 0,
-      "calibration_id": 1337890655,
+      "calibration_id": 3912184909,
       "es_n0_cdb": 520,
+      "es_n0_q20": 3472161,
+      "experiment_sha256": "1f0f519d89f2307e8e501d621d99c3c629a9d8ff3be0b3256828d0d02831a453",
       "fa_bits": 20,
       "family": "ldpc_hf",
-      "l_lo_q48": 281473305713690,
+      "l_lo_q48": 281473300365595,
       "looks": 2,
       "max_llr_scale_q16": 65536,
       "min_cands": 1,
@@ -4032,9 +4301,10 @@
       "n_trials": 3000000,
       "odds_bits": 4,
       "profile": "LDPC_G9_O2_F0_B4_L2",
-      "q_cell_h0_bits": 17.3234,
+      "q_cell_h0_bits": 17.3191,
       "sampler": "box_muller_f64_untruncated",
       "seed_hex": "0xb4b48408584eb4f3",
+      "sigma2_q20": 158332,
       "spec": {
         "digest": [
           0,
@@ -4052,15 +4322,17 @@
           0
         ]
       },
-      "u_hi_q48": 1447762003
+      "u_hi_q48": 1452853265
     },
     {
       "cal_ref_bits": 0,
-      "calibration_id": 2357488198,
+      "calibration_id": 431723449,
       "es_n0_cdb": 520,
+      "es_n0_q20": 3472161,
+      "experiment_sha256": "257320d83967898c74a7550e04fba78ec627971f69f1d714a430bacdd1cdd283",
       "fa_bits": 20,
       "family": "ldpc_hf",
-      "l_lo_q48": 281473791577737,
+      "l_lo_q48": 281473786795831,
       "looks": 2,
       "max_llr_scale_q16": 65536,
       "min_cands": 1,
@@ -4077,9 +4349,10 @@
       "n_trials": 3000000,
       "odds_bits": 4,
       "profile": "LDPC_G10_O2_F0_B4_L2",
-      "q_cell_h0_bits": 17.563,
+      "q_cell_h0_bits": 17.5583,
       "sampler": "box_muller_f64_untruncated",
       "seed_hex": "0x5b14633859714c99",
+      "sigma2_q20": 158332,
       "spec": {
         "digest": [
           0,
@@ -4097,15 +4370,17 @@
           0
         ]
       },
-      "u_hi_q48": 1185132919
+      "u_hi_q48": 1189914825
     },
     {
       "cal_ref_bits": 0,
-      "calibration_id": 3817349201,
+      "calibration_id": 850503170,
       "es_n0_cdb": 520,
+      "es_n0_q20": 3472161,
+      "experiment_sha256": "63b6efa7be787921ec489d3a06324c9040e76255abb7df6fce37c06df666f41e",
       "fa_bits": 20,
       "family": "ldpc_hf",
-      "l_lo_q48": 281473791577737,
+      "l_lo_q48": 281473786795831,
       "looks": 2,
       "max_llr_scale_q16": 65536,
       "min_cands": 1,
@@ -4122,9 +4397,10 @@
       "n_trials": 3000000,
       "odds_bits": 4,
       "profile": "LDPC_G11_O2_F0_B4_L2",
-      "q_cell_h0_bits": 17.563,
+      "q_cell_h0_bits": 17.5583,
       "sampler": "box_muller_f64_untruncated",
       "seed_hex": "0x001d2e6c1194e68d",
+      "sigma2_q20": 158332,
       "spec": {
         "digest": [
           0,
@@ -4142,15 +4418,17 @@
           0
         ]
       },
-      "u_hi_q48": 1185132919
+      "u_hi_q48": 1189914825
     },
     {
       "cal_ref_bits": 0,
-      "calibration_id": 3309138209,
+      "calibration_id": 2293912083,
       "es_n0_cdb": 520,
+      "es_n0_q20": 3472161,
+      "experiment_sha256": "5461f78e833763f0fb55192c0ffa3bf9b4630f0ef99d1608e1c10c81e9b2e548",
       "fa_bits": 20,
       "family": "ldpc_hf",
-      "l_lo_q48": 281471747093910,
+      "l_lo_q48": 281471740193423,
       "looks": 2,
       "max_llr_scale_q16": 65536,
       "min_cands": 1,
@@ -4167,9 +4445,10 @@
       "n_trials": 3000000,
       "odds_bits": 4,
       "profile": "LDPC_G12_O0_F0_B4_L2",
-      "q_cell_h0_bits": 17.563,
+      "q_cell_h0_bits": 17.5583,
       "sampler": "box_muller_f64_untruncated",
       "seed_hex": "0xecfaa7732f352c3b",
+      "sigma2_q20": 158332,
       "spec": {
         "digest": [
           0,
@@ -4187,15 +4466,17 @@
           0
         ]
       },
-      "u_hi_q48": 1185137264
+      "u_hi_q48": 1189919188
     },
     {
       "cal_ref_bits": 0,
-      "calibration_id": 1344951448,
+      "calibration_id": 2751789448,
       "es_n0_cdb": 520,
+      "es_n0_q20": 3472161,
+      "experiment_sha256": "1c8bbf3bbcb1f438ceec524814ed9eceda112be541a622177c018fa4c70cb0d3",
       "fa_bits": 20,
       "family": "ldpc_hf",
-      "l_lo_q48": 281471747093910,
+      "l_lo_q48": 281471740193423,
       "looks": 1,
       "max_llr_scale_q16": 65536,
       "min_cands": 1,
@@ -4212,9 +4493,10 @@
       "n_trials": 3000000,
       "odds_bits": 4,
       "profile": "LDPC_G12_O0_F0_B4_L1",
-      "q_cell_h0_bits": 17.563,
+      "q_cell_h0_bits": 17.5583,
       "sampler": "box_muller_f64_untruncated",
       "seed_hex": "0x07e6cce56e315f15",
+      "sigma2_q20": 158332,
       "spec": {
         "digest": [
           0,
@@ -4232,15 +4514,17 @@
           0
         ]
       },
-      "u_hi_q48": 1185137264
+      "u_hi_q48": 1189919188
     },
     {
       "cal_ref_bits": 0,
-      "calibration_id": 702866843,
+      "calibration_id": 560787075,
       "es_n0_cdb": 620,
+      "es_n0_q20": 4371192,
+      "experiment_sha256": "92dbe9c8f3170e34c95d1660f9a4c92c17126e1ebabf4e282eb269f5e0aafa68",
       "fa_bits": 20,
       "family": "ldpc_hf",
-      "l_lo_q48": 281472555373115,
+      "l_lo_q48": 281472549228585,
       "looks": 2,
       "max_llr_scale_q16": 65536,
       "min_cands": 1,
@@ -4257,9 +4541,10 @@
       "n_trials": 3000000,
       "odds_bits": 4,
       "profile": "LDPC_G13_O0_F0_B4_L2",
-      "q_cell_h0_bits": 16.1762,
+      "q_cell_h0_bits": 16.1734,
       "sampler": "box_muller_f64_untruncated",
       "seed_hex": "0x4d2248a1e1c82bfb",
+      "sigma2_q20": 125768,
       "spec": {
         "digest": [
           0,
@@ -4277,15 +4562,17 @@
           0
         ]
       },
-      "u_hi_q48": 3532789847
+      "u_hi_q48": 3539952276
     },
     {
       "cal_ref_bits": 0,
-      "calibration_id": 2742398955,
+      "calibration_id": 4002927611,
       "es_n0_cdb": 620,
+      "es_n0_q20": 4371192,
+      "experiment_sha256": "29e5a4ea692916d16ec0be0625ec8086a639aa514ec2188d37d01be1f8213e54",
       "fa_bits": 20,
       "family": "ldpc_hf",
-      "l_lo_q48": 281472221210410,
+      "l_lo_q48": 281472214742147,
       "looks": 1,
       "max_llr_scale_q16": 65536,
       "min_cands": 1,
@@ -4302,9 +4589,10 @@
       "n_trials": 3000000,
       "odds_bits": 4,
       "profile": "LDPC_G13_O0_F0_B4_L1",
-      "q_cell_h0_bits": 16.4313,
+      "q_cell_h0_bits": 16.4283,
       "sampler": "box_muller_f64_untruncated",
       "seed_hex": "0xe9af9bed9d38939d",
+      "sigma2_q20": 125768,
       "spec": {
         "digest": [
           0,
@@ -4322,15 +4610,17 @@
           0
         ]
       },
-      "u_hi_q48": 2916610858
+      "u_hi_q48": 2923229345
     },
     {
       "cal_ref_bits": 0,
-      "calibration_id": 558896807,
+      "calibration_id": 2404197710,
       "es_n0_cdb": 620,
+      "es_n0_q20": 4371192,
+      "experiment_sha256": "e13e5103be126bff69e97357b8e05df81b2fb814fdc52eb54a6b85e10484ea2c",
       "fa_bits": 20,
       "family": "ldpc_hf",
-      "l_lo_q48": 281472386060080,
+      "l_lo_q48": 281472379749381,
       "looks": 2,
       "max_llr_scale_q16": 65536,
       "min_cands": 1,
@@ -4347,9 +4637,10 @@
       "n_trials": 3000000,
       "odds_bits": 4,
       "profile": "LDPC_G14_O0_F0_B4_L2",
-      "q_cell_h0_bits": 17.563,
+      "q_cell_h0_bits": 17.5583,
       "sampler": "box_muller_f64_untruncated",
       "seed_hex": "0x429393d4f1c1c10d",
+      "sigma2_q20": 125768,
       "spec": {
         "digest": [
           0,
@@ -4367,15 +4658,17 @@
           0
         ]
       },
-      "u_hi_q48": 1185135684
+      "u_hi_q48": 1189917601
     },
     {
       "cal_ref_bits": 0,
-      "calibration_id": 1432287353,
+      "calibration_id": 1837539981,
       "es_n0_cdb": 620,
+      "es_n0_q20": 4371192,
+      "experiment_sha256": "164db9a107cc80920e894d8c7afe2030053da037e1cf9e9fed6cbf6d0ae73727",
       "fa_bits": 20,
       "family": "ldpc_hf",
-      "l_lo_q48": 281472386060080,
+      "l_lo_q48": 281472379749381,
       "looks": 1,
       "max_llr_scale_q16": 65536,
       "min_cands": 1,
@@ -4392,9 +4685,10 @@
       "n_trials": 3000000,
       "odds_bits": 4,
       "profile": "LDPC_G14_O0_F0_B4_L1",
-      "q_cell_h0_bits": 17.563,
+      "q_cell_h0_bits": 17.5583,
       "sampler": "box_muller_f64_untruncated",
       "seed_hex": "0x2fc1ff590dfebd29",
+      "sigma2_q20": 125768,
       "spec": {
         "digest": [
           0,
@@ -4412,15 +4706,17 @@
           0
         ]
       },
-      "u_hi_q48": 1185135684
+      "u_hi_q48": 1189917601
     },
     {
       "cal_ref_bits": 0,
-      "calibration_id": 3421524349,
+      "calibration_id": 201827820,
       "es_n0_cdb": 520,
+      "es_n0_q20": 3472161,
+      "experiment_sha256": "daf0125a64b0cc56333e3e7fab7e01284f1e85c1632a9207857e6ec03f439a67",
       "fa_bits": 20,
       "family": "ldpc_hf",
-      "l_lo_q48": 281471443927874,
+      "l_lo_q48": 281471436765460,
       "looks": 2,
       "max_llr_scale_q16": 65536,
       "min_cands": 1,
@@ -4437,9 +4733,10 @@
       "n_trials": 3000000,
       "odds_bits": 4,
       "profile": "LDPC_G15_O0_F0_B4_L2",
-      "q_cell_h0_bits": 17.563,
+      "q_cell_h0_bits": 17.5583,
       "sampler": "box_muller_f64_untruncated",
       "seed_hex": "0x9be3fb2dff43dc09",
+      "sigma2_q20": 158332,
       "spec": {
         "digest": [
           0,
@@ -4457,15 +4754,17 @@
           0
         ]
       },
-      "u_hi_q48": 1185138054
+      "u_hi_q48": 1189919981
     },
     {
       "cal_ref_bits": 0,
-      "calibration_id": 2967591602,
+      "calibration_id": 3310305773,
       "es_n0_cdb": 520,
+      "es_n0_q20": 3472161,
+      "experiment_sha256": "17ad8682cb78df22a5cb8ee058dc6839986311e5c51c6a8481b2c6f5ac14a38d",
       "fa_bits": 20,
       "family": "ldpc_hf",
-      "l_lo_q48": 281471443927874,
+      "l_lo_q48": 281471436765460,
       "looks": 1,
       "max_llr_scale_q16": 65536,
       "min_cands": 1,
@@ -4482,9 +4781,10 @@
       "n_trials": 3000000,
       "odds_bits": 4,
       "profile": "LDPC_G15_O0_F0_B4_L1",
-      "q_cell_h0_bits": 17.563,
+      "q_cell_h0_bits": 17.5583,
       "sampler": "box_muller_f64_untruncated",
       "seed_hex": "0xed10097d2b9ce21d",
+      "sigma2_q20": 158332,
       "spec": {
         "digest": [
           0,
@@ -4502,15 +4802,17 @@
           0
         ]
       },
-      "u_hi_q48": 1185138054
+      "u_hi_q48": 1189919981
     },
     {
       "cal_ref_bits": 0,
-      "calibration_id": 1527664678,
+      "calibration_id": 446656698,
       "es_n0_cdb": 520,
+      "es_n0_q20": 3472161,
+      "experiment_sha256": "018e08d1fb86c879c6dd34e94673304049c5df8dd218e221c27e2cf2e11b4490",
       "fa_bits": 20,
       "family": "ldpc_hf",
-      "l_lo_q48": 281470436113130,
+      "l_lo_q48": 281470428145707,
       "looks": 2,
       "max_llr_scale_q16": 65536,
       "min_cands": 1,
@@ -4527,9 +4829,10 @@
       "n_trials": 3000000,
       "odds_bits": 4,
       "profile": "LDPC_G16_O0_F0_B4_L2",
-      "q_cell_h0_bits": 17.563,
+      "q_cell_h0_bits": 17.5583,
       "sampler": "box_muller_f64_untruncated",
       "seed_hex": "0xb26dca344a5124cd",
+      "sigma2_q20": 158332,
       "spec": {
         "digest": [
           0,
@@ -4547,15 +4850,17 @@
           0
         ]
       },
-      "u_hi_q48": 1185140820
+      "u_hi_q48": 1189922758
     },
     {
       "cal_ref_bits": 0,
-      "calibration_id": 3682923193,
+      "calibration_id": 2037648446,
       "es_n0_cdb": 520,
+      "es_n0_q20": 3472161,
+      "experiment_sha256": "dc7fd7ffcd2fce45fb08c5773515e9505d9173fbdee52c5d5b46f7ee6b7b5da2",
       "fa_bits": 20,
       "family": "ldpc_hf",
-      "l_lo_q48": 281471148586677,
+      "l_lo_q48": 281471141178596,
       "looks": 1,
       "max_llr_scale_q16": 65536,
       "min_cands": 1,
@@ -4572,9 +4877,10 @@
       "n_trials": 3000000,
       "odds_bits": 4,
       "profile": "LDPC_G16_O0_F0_B4_L1",
-      "q_cell_h0_bits": 17.563,
+      "q_cell_h0_bits": 17.5583,
       "sampler": "box_muller_f64_untruncated",
       "seed_hex": "0xb8f3ad9045e4ec41",
+      "sigma2_q20": 158332,
       "spec": {
         "digest": [
           0,
@@ -4592,15 +4898,17 @@
           0
         ]
       },
-      "u_hi_q48": 1185138844
+      "u_hi_q48": 1189920774
     },
     {
       "cal_ref_bits": 32,
-      "calibration_id": 985624152,
+      "calibration_id": 186768746,
       "es_n0_cdb": 520,
+      "es_n0_q20": 3472161,
+      "experiment_sha256": "d6db68e36e32f3860426ae4a34915f0984bb6db2752aeba761f561b69179d261",
       "fa_bits": 20,
       "family": "ldpc_hf",
-      "l_lo_q48": 281473791577737,
+      "l_lo_q48": 281473786795831,
       "looks": 2,
       "max_llr_scale_q16": 65536,
       "min_cands": 1,
@@ -4617,9 +4925,10 @@
       "n_trials": 3000000,
       "odds_bits": 4,
       "profile": "LDPC_G17_O2_F0_B4_L2",
-      "q_cell_h0_bits": 17.563,
+      "q_cell_h0_bits": 17.5583,
       "sampler": "box_muller_f64_untruncated",
       "seed_hex": "0x8f72d78f8f9f25e9",
+      "sigma2_q20": 158332,
       "spec": {
         "digest": [
           0,
@@ -4637,15 +4946,17 @@
           0
         ]
       },
-      "u_hi_q48": 1185132919
+      "u_hi_q48": 1189914825
     },
     {
       "cal_ref_bits": 32,
-      "calibration_id": 2458954842,
+      "calibration_id": 3663546492,
       "es_n0_cdb": 620,
+      "es_n0_q20": 4371192,
+      "experiment_sha256": "9509f7d4165b4dc6cbb1ae0f488f04a7657c4905aa7ab30c6067d34f16d3dc04",
       "fa_bits": 20,
       "family": "ldpc_hf",
-      "l_lo_q48": 281472386060080,
+      "l_lo_q48": 281472379749381,
       "looks": 2,
       "max_llr_scale_q16": 65536,
       "min_cands": 1,
@@ -4662,9 +4973,10 @@
       "n_trials": 3000000,
       "odds_bits": 4,
       "profile": "LDPC_G18_O0_F0_B4_L2",
-      "q_cell_h0_bits": 17.563,
+      "q_cell_h0_bits": 17.5583,
       "sampler": "box_muller_f64_untruncated",
       "seed_hex": "0x0492eada43aeca79",
+      "sigma2_q20": 125768,
       "spec": {
         "digest": [
           0,
@@ -4682,15 +4994,17 @@
           0
         ]
       },
-      "u_hi_q48": 1185135684
+      "u_hi_q48": 1189917601
     },
     {
       "cal_ref_bits": 32,
-      "calibration_id": 4081439269,
+      "calibration_id": 2998914100,
       "es_n0_cdb": 620,
+      "es_n0_q20": 4371192,
+      "experiment_sha256": "5dba2a3bfa4cf0bee71c9a47b7ce38ee3e3d68f1f77959d15847057314d6bce7",
       "fa_bits": 20,
       "family": "ldpc_hf",
-      "l_lo_q48": 281471747093910,
+      "l_lo_q48": 281471740193423,
       "looks": 1,
       "max_llr_scale_q16": 65536,
       "min_cands": 1,
@@ -4707,9 +5021,10 @@
       "n_trials": 3000000,
       "odds_bits": 4,
       "profile": "LDPC_G18_O0_F0_B4_L1",
-      "q_cell_h0_bits": 17.563,
+      "q_cell_h0_bits": 17.5583,
       "sampler": "box_muller_f64_untruncated",
       "seed_hex": "0xcf20e7e74ffd0e81",
+      "sigma2_q20": 125768,
       "spec": {
         "digest": [
           0,
@@ -4727,15 +5042,17 @@
           0
         ]
       },
-      "u_hi_q48": 1185137264
+      "u_hi_q48": 1189919188
     },
     {
       "cal_ref_bits": 32,
-      "calibration_id": 249785088,
+      "calibration_id": 714644125,
       "es_n0_cdb": 620,
+      "es_n0_q20": 4371192,
+      "experiment_sha256": "393f14feae5e31aa3567bbda7db3fd149f6c586375b533014f77c81144f6e3e6",
       "fa_bits": 20,
       "family": "ldpc_hf",
-      "l_lo_q48": 281471594424505,
+      "l_lo_q48": 281471587390815,
       "looks": 2,
       "max_llr_scale_q16": 65536,
       "min_cands": 1,
@@ -4752,9 +5069,10 @@
       "n_trials": 3000000,
       "odds_bits": 4,
       "profile": "LDPC_G19_O0_F0_B4_L2",
-      "q_cell_h0_bits": 17.563,
+      "q_cell_h0_bits": 17.5583,
       "sampler": "box_muller_f64_untruncated",
       "seed_hex": "0x484f57b7a8d5a43f",
+      "sigma2_q20": 125768,
       "spec": {
         "digest": [
           0,
@@ -4772,15 +5090,17 @@
           0
         ]
       },
-      "u_hi_q48": 1185137659
+      "u_hi_q48": 1189919584
     },
     {
       "cal_ref_bits": 32,
-      "calibration_id": 3816496723,
+      "calibration_id": 1667397004,
       "es_n0_cdb": 620,
+      "es_n0_q20": 4371192,
+      "experiment_sha256": "305547ade6a3289231e59193d012cef816c8651f44440854604f920cded08633",
       "fa_bits": 20,
       "family": "ldpc_hf",
-      "l_lo_q48": 281471902209453,
+      "l_lo_q48": 281471895447164,
       "looks": 1,
       "max_llr_scale_q16": 65536,
       "min_cands": 1,
@@ -4797,9 +5117,10 @@
       "n_trials": 3000000,
       "odds_bits": 4,
       "profile": "LDPC_G19_O0_F0_B4_L1",
-      "q_cell_h0_bits": 17.563,
+      "q_cell_h0_bits": 17.5583,
       "sampler": "box_muller_f64_untruncated",
       "seed_hex": "0x2222600e2875de2f",
+      "sigma2_q20": 125768,
       "spec": {
         "digest": [
           0,
@@ -4817,15 +5138,17 @@
           0
         ]
       },
-      "u_hi_q48": 1185136869
+      "u_hi_q48": 1189918791
     },
     {
       "cal_ref_bits": 32,
-      "calibration_id": 883511732,
+      "calibration_id": 2171761683,
       "es_n0_cdb": 620,
+      "es_n0_q20": 4371192,
+      "experiment_sha256": "cdf62fb38a2a235697e12de975086b199bf79f98c0b3cb7cbea136f6790d710f",
       "fa_bits": 20,
       "family": "ldpc_hf",
-      "l_lo_q48": 281472555373115,
+      "l_lo_q48": 281472549228585,
       "looks": 2,
       "max_llr_scale_q16": 65536,
       "min_cands": 1,
@@ -4842,9 +5165,10 @@
       "n_trials": 3000000,
       "odds_bits": 4,
       "profile": "LDPC_G20_O0_F0_B4_L2",
-      "q_cell_h0_bits": 17.563,
+      "q_cell_h0_bits": 17.5583,
       "sampler": "box_muller_f64_untruncated",
       "seed_hex": "0x29c1dd03806707a5",
+      "sigma2_q20": 125768,
       "spec": {
         "digest": [
           0,
@@ -4862,15 +5186,17 @@
           0
         ]
       },
-      "u_hi_q48": 1185135289
+      "u_hi_q48": 1189917205
     },
     {
       "cal_ref_bits": 32,
-      "calibration_id": 2372278489,
+      "calibration_id": 2882547248,
       "es_n0_cdb": 620,
+      "es_n0_q20": 4371192,
+      "experiment_sha256": "284c695009ecb6ce02c36d8d62f42c8c4632bcdd7a1b9c87a9f07c08931d1825",
       "fa_bits": 20,
       "family": "ldpc_hf",
-      "l_lo_q48": 281471443927874,
+      "l_lo_q48": 281471436765460,
       "looks": 1,
       "max_llr_scale_q16": 65536,
       "min_cands": 1,
@@ -4887,9 +5213,10 @@
       "n_trials": 3000000,
       "odds_bits": 4,
       "profile": "LDPC_G20_O0_F0_B4_L1",
-      "q_cell_h0_bits": 17.563,
+      "q_cell_h0_bits": 17.5583,
       "sampler": "box_muller_f64_untruncated",
       "seed_hex": "0x2868b247f1e2138d",
+      "sigma2_q20": 125768,
       "spec": {
         "digest": [
           0,
@@ -4907,15 +5234,17 @@
           0
         ]
       },
-      "u_hi_q48": 1185138054
+      "u_hi_q48": 1189919981
     },
     {
       "cal_ref_bits": 32,
-      "calibration_id": 2651505817,
+      "calibration_id": 322083662,
       "es_n0_cdb": 520,
+      "es_n0_q20": 3472161,
+      "experiment_sha256": "a23bcf7ad3d75a3bfc0b56b3e27fdf54f2bce3445a2ee196e176dc450fa56be1",
       "fa_bits": 20,
       "family": "ldpc_hf",
-      "l_lo_q48": 281471747093910,
+      "l_lo_q48": 281471740193423,
       "looks": 2,
       "max_llr_scale_q16": 65536,
       "min_cands": 1,
@@ -4932,9 +5261,10 @@
       "n_trials": 3000000,
       "odds_bits": 4,
       "profile": "LDPC_G21_O0_F0_B4_L2",
-      "q_cell_h0_bits": 17.563,
+      "q_cell_h0_bits": 17.5583,
       "sampler": "box_muller_f64_untruncated",
       "seed_hex": "0x17d246945c538173",
+      "sigma2_q20": 158332,
       "spec": {
         "digest": [
           0,
@@ -4952,15 +5282,17 @@
           0
         ]
       },
-      "u_hi_q48": 1185137264
+      "u_hi_q48": 1189919188
     },
     {
       "cal_ref_bits": 32,
-      "calibration_id": 1403231834,
+      "calibration_id": 4137660261,
       "es_n0_cdb": 520,
+      "es_n0_q20": 3472161,
+      "experiment_sha256": "e2475e4a2c10d1638fe77c72be2356bb0d59430df0132d5567b9c246ac72bc8b",
       "fa_bits": 20,
       "family": "ldpc_hf",
-      "l_lo_q48": 281470576116893,
+      "l_lo_q48": 281470568256001,
       "looks": 1,
       "max_llr_scale_q16": 65536,
       "min_cands": 1,
@@ -4977,9 +5309,10 @@
       "n_trials": 3000000,
       "odds_bits": 4,
       "profile": "LDPC_G21_O0_F0_B4_L1",
-      "q_cell_h0_bits": 17.563,
+      "q_cell_h0_bits": 17.5583,
       "sampler": "box_muller_f64_untruncated",
       "seed_hex": "0x5eb7051a4598da83",
+      "sigma2_q20": 158332,
       "spec": {
         "digest": [
           0,
@@ -4997,15 +5330,17 @@
           0
         ]
       },
-      "u_hi_q48": 1185140425
+      "u_hi_q48": 1189922361
     },
     {
       "cal_ref_bits": 0,
-      "calibration_id": 3031606101,
+      "calibration_id": 3553083749,
       "es_n0_cdb": 620,
+      "es_n0_q20": 4371192,
+      "experiment_sha256": "507b40148dee5ad8c2220a126b30606079b6b937cc842ce8c5fdb485d437ede8",
       "fa_bits": 20,
       "family": "ldpc_hf",
-      "l_lo_q48": 281472386060080,
+      "l_lo_q48": 281472379749381,
       "looks": 2,
       "max_llr_scale_q16": 65536,
       "min_cands": 1,
@@ -5022,9 +5357,10 @@
       "n_trials": 3000000,
       "odds_bits": 4,
       "profile": "LDPC_G22_O0_F0_B4_L2",
-      "q_cell_h0_bits": 17.0032,
+      "q_cell_h0_bits": 16.9994,
       "sampler": "box_muller_f64_untruncated",
       "seed_hex": "0x9f28bc23e02ecd0b",
+      "sigma2_q20": 125768,
       "spec": {
         "digest": [
           0,
@@ -5042,15 +5378,17 @@
           0
         ]
       },
-      "u_hi_q48": 1874326763
+      "u_hi_q48": 1879900987
     },
     {
       "cal_ref_bits": 0,
-      "calibration_id": 4027337935,
+      "calibration_id": 3345783153,
       "es_n0_cdb": 620,
+      "es_n0_q20": 4371192,
+      "experiment_sha256": "903b8dabd6b67280ae66cb122d19600540057ec1e3256c1e30808206d2c2e1c5",
       "fa_bits": 20,
       "family": "ldpc_hf",
-      "l_lo_q48": 281471902209453,
+      "l_lo_q48": 281471895447164,
       "looks": 1,
       "max_llr_scale_q16": 65536,
       "min_cands": 1,
@@ -5067,9 +5405,10 @@
       "n_trials": 3000000,
       "odds_bits": 4,
       "profile": "LDPC_G22_O0_F0_B4_L1",
-      "q_cell_h0_bits": 16.8802,
+      "q_cell_h0_bits": 16.8766,
       "sampler": "box_muller_f64_untruncated",
       "seed_hex": "0xa3777a3c0b389383",
+      "sigma2_q20": 125768,
       "spec": {
         "digest": [
           0,
@@ -5087,15 +5426,17 @@
           0
         ]
       },
-      "u_hi_q48": 2064969848
+      "u_hi_q48": 2070748979
     },
     {
       "cal_ref_bits": 32,
-      "calibration_id": 931742726,
+      "calibration_id": 1405692620,
       "es_n0_cdb": 520,
+      "es_n0_q20": 3472161,
+      "experiment_sha256": "4ab2d2377cb01242e95c388c650bdd3753ec2b41673f5edececa67b6c3e620c1",
       "fa_bits": 20,
       "family": "ldpc_hf",
-      "l_lo_q48": 281473791577737,
+      "l_lo_q48": 281473786795831,
       "looks": 2,
       "max_llr_scale_q16": 65536,
       "min_cands": 1,
@@ -5112,9 +5453,10 @@
       "n_trials": 3000000,
       "odds_bits": 4,
       "profile": "LDPC_FT8_O3_F1_B4_L2",
-      "q_cell_h0_bits": 17.563,
+      "q_cell_h0_bits": 17.5583,
       "sampler": "box_muller_f64_untruncated",
       "seed_hex": "0x1c31c0f032c9a9a1",
+      "sigma2_q20": 158332,
       "spec": {
         "digest": [
           0,
@@ -5132,15 +5474,17 @@
           0
         ]
       },
-      "u_hi_q48": 1185132919
+      "u_hi_q48": 1189914825
     },
     {
       "cal_ref_bits": 32,
-      "calibration_id": 967104059,
+      "calibration_id": 988265415,
       "es_n0_cdb": 580,
+      "es_n0_q20": 3986574,
+      "experiment_sha256": "dee014c032cc894d9860dac29bb8ab951b6e037a799a81623ccbd048c9a11c0a",
       "fa_bits": 20,
       "family": "ldpc_hf",
-      "l_lo_q48": 281473791577737,
+      "l_lo_q48": 281473786795831,
       "looks": 2,
       "max_llr_scale_q16": 65536,
       "min_cands": 1,
@@ -5157,9 +5501,10 @@
       "n_trials": 3000000,
       "odds_bits": 4,
       "profile": "LDPC_FT8_I1_O3_F0_B4_L2",
-      "q_cell_h0_bits": 17.563,
+      "q_cell_h0_bits": 17.5583,
       "sampler": "box_muller_f64_untruncated",
       "seed_hex": "0xff2c01bac8728b27",
+      "sigma2_q20": 137902,
       "spec": {
         "digest": [
           0,
@@ -5177,15 +5522,17 @@
           0
         ]
       },
-      "u_hi_q48": 1185132919
+      "u_hi_q48": 1189914825
     },
     {
       "cal_ref_bits": 32,
-      "calibration_id": 2564364687,
+      "calibration_id": 3883064415,
       "es_n0_cdb": 580,
+      "es_n0_q20": 3986574,
+      "experiment_sha256": "df29bf8f0e041d1da73f4e1e14624883fc1d3225cdd8d12791bb48ed4fedd445",
       "fa_bits": 20,
       "family": "ldpc_hf",
-      "l_lo_q48": 281473791577737,
+      "l_lo_q48": 281473786795831,
       "looks": 2,
       "max_llr_scale_q16": 65536,
       "min_cands": 1,
@@ -5202,9 +5549,10 @@
       "n_trials": 3000000,
       "odds_bits": 4,
       "profile": "LDPC_FT8_I1_O3_F1_B4_L2",
-      "q_cell_h0_bits": 17.563,
+      "q_cell_h0_bits": 17.5583,
       "sampler": "box_muller_f64_untruncated",
       "seed_hex": "0x88f642e4ac39a905",
+      "sigma2_q20": 137902,
       "spec": {
         "digest": [
           0,
@@ -5222,15 +5570,17 @@
           0
         ]
       },
-      "u_hi_q48": 1185132919
+      "u_hi_q48": 1189914825
     },
     {
       "cal_ref_bits": 32,
-      "calibration_id": 1906960501,
+      "calibration_id": 3757806444,
       "es_n0_cdb": 540,
+      "es_n0_q20": 3635799,
+      "experiment_sha256": "3bd458e5fb46ec263274c2129cf2c4ae71833a2fc4bbdc85181c6c00e431b1bd",
       "fa_bits": 20,
       "family": "ldpc_hf",
-      "l_lo_q48": 281473791577737,
+      "l_lo_q48": 281473786795831,
       "looks": 1,
       "max_llr_scale_q16": 65536,
       "min_cands": 1,
@@ -5247,9 +5597,10 @@
       "n_trials": 3000000,
       "odds_bits": 4,
       "profile": "LDPC_FT8_O0_F0_B4_L1",
-      "q_cell_h0_bits": 17.563,
+      "q_cell_h0_bits": 17.5583,
       "sampler": "box_muller_f64_untruncated",
       "seed_hex": "0xd9c128b3cb9ea189",
+      "sigma2_q20": 151206,
       "spec": {
         "digest": [
           0,
@@ -5267,15 +5618,17 @@
           0
         ]
       },
-      "u_hi_q48": 1185132919
+      "u_hi_q48": 1189914825
     },
     {
       "cal_ref_bits": 32,
-      "calibration_id": 3047396597,
+      "calibration_id": 1752244887,
       "es_n0_cdb": 540,
+      "es_n0_q20": 3635799,
+      "experiment_sha256": "a40fae5c80b7b81952de8575b88b2f5f1e788414b89239e2f042c7912fae127c",
       "fa_bits": 20,
       "family": "ldpc_hf",
-      "l_lo_q48": 281473791577737,
+      "l_lo_q48": 281473786795831,
       "looks": 2,
       "max_llr_scale_q16": 65536,
       "min_cands": 1,
@@ -5292,9 +5645,10 @@
       "n_trials": 3000000,
       "odds_bits": 4,
       "profile": "LDPC_FT8_O0_F0_B4_L2",
-      "q_cell_h0_bits": 17.563,
+      "q_cell_h0_bits": 17.5583,
       "sampler": "box_muller_f64_untruncated",
       "seed_hex": "0xe8085ffbb8cc9f85",
+      "sigma2_q20": 151206,
       "spec": {
         "digest": [
           0,
@@ -5312,15 +5666,17 @@
           0
         ]
       },
-      "u_hi_q48": 1185132919
+      "u_hi_q48": 1189914825
     },
     {
       "cal_ref_bits": 32,
-      "calibration_id": 1946579111,
+      "calibration_id": 2344353548,
       "es_n0_cdb": 540,
+      "es_n0_q20": 3635799,
+      "experiment_sha256": "d7decd5f3215a571c87062c6f82741ca74819484ea2d02a239ef3f3f442a20d8",
       "fa_bits": 20,
       "family": "ldpc_hf",
-      "l_lo_q48": 281473791577737,
+      "l_lo_q48": 281473786795831,
       "looks": 2,
       "max_llr_scale_q16": 65536,
       "min_cands": 1,
@@ -5337,9 +5693,10 @@
       "n_trials": 3000000,
       "odds_bits": 8,
       "profile": "LDPC_G1_O2_F0_SIGN_B8_L2",
-      "q_cell_h0_bits": 17.563,
+      "q_cell_h0_bits": 17.5583,
       "sampler": "box_muller_f64_untruncated",
       "seed_hex": "0xf5eb6deb4cff495b",
+      "sigma2_q20": 151206,
       "spec": {
         "digest": [
           0,
@@ -5357,15 +5714,17 @@
           0
         ]
       },
-      "u_hi_q48": 1185132919
+      "u_hi_q48": 1189914825
     },
     {
       "cal_ref_bits": 32,
-      "calibration_id": 1341652841,
+      "calibration_id": 1233497283,
       "es_n0_cdb": 560,
+      "es_n0_q20": 3807149,
+      "experiment_sha256": "8d7c2e9890073a09ff560f73b3146d1d9ef5ac49a11bcecb7007bf273a2730ed",
       "fa_bits": 20,
       "family": "ldpc_hf",
-      "l_lo_q48": 281136856122034,
+      "l_lo_q48": 281136794529447,
       "looks": 2,
       "max_llr_scale_q16": 65536,
       "min_cands": 1,
@@ -5382,9 +5741,10 @@
       "n_trials": 3000000,
       "odds_bits": 8,
       "profile": "LDPC_G1_O2_F0_REF_B8_L2",
-      "q_cell_h0_bits": 17.5614,
+      "q_cell_h0_bits": 17.5567,
       "sampler": "box_muller_f64_untruncated",
       "seed_hex": "0xe6ce34170e4bc6e9",
+      "sigma2_q20": 144401,
       "spec": {
         "digest": [
           0,
@@ -5402,15 +5762,17 @@
           0
         ]
       },
-      "u_hi_q48": 1186452251
+      "u_hi_q48": 1191239480
     },
     {
       "cal_ref_bits": 32,
-      "calibration_id": 1203930688,
+      "calibration_id": 3174209526,
       "es_n0_cdb": 540,
+      "es_n0_q20": 3635799,
+      "experiment_sha256": "20738f08f9526fa190c1bacecd2b269fa197dcc826b05d3ccecf8ad168a917f7",
       "fa_bits": 20,
       "family": "ldpc_hf",
-      "l_lo_q48": 281473791577737,
+      "l_lo_q48": 281473786795831,
       "looks": 2,
       "max_llr_scale_q16": 65536,
       "min_cands": 1,
@@ -5427,9 +5789,10 @@
       "n_trials": 3000000,
       "odds_bits": 8,
       "profile": "LDPC_G1_O2_F1_SIGN_B8_L2",
-      "q_cell_h0_bits": 17.563,
+      "q_cell_h0_bits": 17.5583,
       "sampler": "box_muller_f64_untruncated",
       "seed_hex": "0xd13f1bae8d3e143b",
+      "sigma2_q20": 151206,
       "spec": {
         "digest": [
           0,
@@ -5447,15 +5810,17 @@
           0
         ]
       },
-      "u_hi_q48": 1185132919
+      "u_hi_q48": 1189914825
     },
     {
       "cal_ref_bits": 32,
-      "calibration_id": 1094045549,
+      "calibration_id": 1776180670,
       "es_n0_cdb": 560,
+      "es_n0_q20": 3807149,
+      "experiment_sha256": "a197b945253cda6bb34b823a37238a58702cf04891c8ca822091326085343df4",
       "fa_bits": 20,
       "family": "ldpc_hf",
-      "l_lo_q48": 281153045434505,
+      "l_lo_q48": 281152985313535,
       "looks": 2,
       "max_llr_scale_q16": 65536,
       "min_cands": 1,
@@ -5472,9 +5837,10 @@
       "n_trials": 3000000,
       "odds_bits": 8,
       "profile": "LDPC_G1_O2_F1_REF_B8_L2",
-      "q_cell_h0_bits": 17.5615,
+      "q_cell_h0_bits": 17.5567,
       "sampler": "box_muller_f64_untruncated",
       "seed_hex": "0xfd913b9cb91ec0d5",
+      "sigma2_q20": 144401,
       "spec": {
         "digest": [
           0,
@@ -5492,15 +5858,17 @@
           0
         ]
       },
-      "u_hi_q48": 1186386531
+      "u_hi_q48": 1191173495
     },
     {
       "cal_ref_bits": 32,
-      "calibration_id": 3164638702,
+      "calibration_id": 979270958,
       "es_n0_cdb": 540,
+      "es_n0_q20": 3635799,
+      "experiment_sha256": "159fa318d9d0d054bca65c74e8a7927ebc91a9395ecac6eb9bc1bc5fbf6955b1",
       "fa_bits": 20,
       "family": "ldpc_hf",
-      "l_lo_q48": 281473791577737,
+      "l_lo_q48": 281473786795831,
       "looks": 2,
       "max_llr_scale_q16": 65536,
       "min_cands": 1,
@@ -5517,9 +5885,10 @@
       "n_trials": 3000000,
       "odds_bits": 8,
       "profile": "LDPC_G2_O2_F0_SIGN_B8_L2",
-      "q_cell_h0_bits": 17.563,
+      "q_cell_h0_bits": 17.5583,
       "sampler": "box_muller_f64_untruncated",
       "seed_hex": "0x1b5ef41dafd1812b",
+      "sigma2_q20": 151206,
       "spec": {
         "digest": [
           0,
@@ -5537,15 +5906,17 @@
           0
         ]
       },
-      "u_hi_q48": 1185132919
+      "u_hi_q48": 1189914825
     },
     {
       "cal_ref_bits": 32,
-      "calibration_id": 423360108,
+      "calibration_id": 3974049711,
       "es_n0_cdb": 560,
+      "es_n0_q20": 3807149,
+      "experiment_sha256": "6e337d9e43d289f7d9f1d37381ef45ae7672593bd88fa12baaa2df4d1ac00763",
       "fa_bits": 20,
       "family": "ldpc_hf",
-      "l_lo_q48": 281143290958708,
+      "l_lo_q48": 281143229946726,
       "looks": 2,
       "max_llr_scale_q16": 65536,
       "min_cands": 1,
@@ -5562,9 +5933,10 @@
       "n_trials": 3000000,
       "odds_bits": 8,
       "profile": "LDPC_G2_O2_F0_REF_B8_L2",
-      "q_cell_h0_bits": 17.5614,
+      "q_cell_h0_bits": 17.5567,
       "sampler": "box_muller_f64_untruncated",
       "seed_hex": "0xba0f7d37fd84f32b",
+      "sigma2_q20": 144401,
       "spec": {
         "digest": [
           0,
@@ -5582,15 +5954,17 @@
           0
         ]
       },
-      "u_hi_q48": 1186426120
+      "u_hi_q48": 1191213244
     },
     {
       "cal_ref_bits": 32,
-      "calibration_id": 1814980848,
+      "calibration_id": 3551085817,
       "es_n0_cdb": 540,
+      "es_n0_q20": 3635799,
+      "experiment_sha256": "7a388011680acb64d4c37624ffe850d8fdbb061c661ea6dc2e1f5fa73294abf8",
       "fa_bits": 20,
       "family": "ldpc_hf",
-      "l_lo_q48": 281473791577737,
+      "l_lo_q48": 281473786795831,
       "looks": 2,
       "max_llr_scale_q16": 65536,
       "min_cands": 1,
@@ -5607,9 +5981,10 @@
       "n_trials": 3000000,
       "odds_bits": 8,
       "profile": "LDPC_G3_O2_F0_SIGN_B8_L2",
-      "q_cell_h0_bits": 17.563,
+      "q_cell_h0_bits": 17.5583,
       "sampler": "box_muller_f64_untruncated",
       "seed_hex": "0xbd85a49555ab6c8d",
+      "sigma2_q20": 151206,
       "spec": {
         "digest": [
           0,
@@ -5627,15 +6002,17 @@
           0
         ]
       },
-      "u_hi_q48": 1185132919
+      "u_hi_q48": 1189914825
     },
     {
       "cal_ref_bits": 32,
-      "calibration_id": 1165014341,
+      "calibration_id": 2140349209,
       "es_n0_cdb": 560,
+      "es_n0_q20": 3807149,
+      "experiment_sha256": "44b95d9bae64df1b2567ee07e45dfa0667f2fc5c52b9b45a005ae80d9d0de267",
       "fa_bits": 20,
       "family": "ldpc_hf",
-      "l_lo_q48": 281141145742837,
+      "l_lo_q48": 281141084536672,
       "looks": 2,
       "max_llr_scale_q16": 65536,
       "min_cands": 1,
@@ -5652,9 +6029,10 @@
       "n_trials": 3000000,
       "odds_bits": 8,
       "profile": "LDPC_G3_O2_F0_REF_B8_L2",
-      "q_cell_h0_bits": 17.5614,
+      "q_cell_h0_bits": 17.5567,
       "sampler": "box_muller_f64_untruncated",
       "seed_hex": "0xaa04620633d2b715",
+      "sigma2_q20": 144401,
       "spec": {
         "digest": [
           0,
@@ -5672,15 +6050,17 @@
           0
         ]
       },
-      "u_hi_q48": 1186434830
+      "u_hi_q48": 1191221990
     },
     {
       "cal_ref_bits": 32,
-      "calibration_id": 2357864937,
+      "calibration_id": 997763530,
       "es_n0_cdb": 540,
+      "es_n0_q20": 3635799,
+      "experiment_sha256": "98eeef3455625af1bc059bcbddafcf4a17d0d93a6e691af271e8a82ac80f8851",
       "fa_bits": 20,
       "family": "ldpc_hf",
-      "l_lo_q48": 281473791577737,
+      "l_lo_q48": 281473786795831,
       "looks": 2,
       "max_llr_scale_q16": 65536,
       "min_cands": 1,
@@ -5697,9 +6077,10 @@
       "n_trials": 3000000,
       "odds_bits": 8,
       "profile": "LDPC_G4_O2_F0_SIGN_B8_L2",
-      "q_cell_h0_bits": 17.563,
+      "q_cell_h0_bits": 17.5583,
       "sampler": "box_muller_f64_untruncated",
       "seed_hex": "0x47b3a9b7261976e7",
+      "sigma2_q20": 151206,
       "spec": {
         "digest": [
           0,
@@ -5717,15 +6098,17 @@
           0
         ]
       },
-      "u_hi_q48": 1185132919
+      "u_hi_q48": 1189914825
     },
     {
       "cal_ref_bits": 32,
-      "calibration_id": 2409017745,
+      "calibration_id": 1781257773,
       "es_n0_cdb": 560,
+      "es_n0_q20": 3807149,
+      "experiment_sha256": "0db5dbb16748d62f00e543a1b5b70be36ca1310317b352f0b032c08896066dcb",
       "fa_bits": 20,
       "family": "ldpc_hf",
-      "l_lo_q48": 281146509297035,
+      "l_lo_q48": 281146448577558,
       "looks": 2,
       "max_llr_scale_q16": 65536,
       "min_cands": 1,
@@ -5742,9 +6125,10 @@
       "n_trials": 3000000,
       "odds_bits": 8,
       "profile": "LDPC_G4_O2_F0_REF_B8_L2",
-      "q_cell_h0_bits": 17.5614,
+      "q_cell_h0_bits": 17.5567,
       "sampler": "box_muller_f64_untruncated",
       "seed_hex": "0xefaeb6f96b625805",
+      "sigma2_q20": 144401,
       "spec": {
         "digest": [
           0,
@@ -5762,15 +6146,17 @@
           0
         ]
       },
-      "u_hi_q48": 1186413056
+      "u_hi_q48": 1191200127
     },
     {
       "cal_ref_bits": 0,
-      "calibration_id": 2413758910,
+      "calibration_id": 3290059577,
       "es_n0_cdb": 540,
+      "es_n0_q20": 3635799,
+      "experiment_sha256": "75ad42d746f40fcb2e3ac0f52464fe9434078b423c44a471681d91c98cdc7c87",
       "fa_bits": 20,
       "family": "ldpc_hf",
-      "l_lo_q48": 281473791577737,
+      "l_lo_q48": 281473786795831,
       "looks": 2,
       "max_llr_scale_q16": 65536,
       "min_cands": 1,
@@ -5787,9 +6173,10 @@
       "n_trials": 3000000,
       "odds_bits": 8,
       "profile": "LDPC_G6_O2_F0_SIGN_B8_L2",
-      "q_cell_h0_bits": 17.563,
+      "q_cell_h0_bits": 17.5583,
       "sampler": "box_muller_f64_untruncated",
       "seed_hex": "0x5e04e26aadc7a645",
+      "sigma2_q20": 151206,
       "spec": {
         "digest": [
           0,
@@ -5807,15 +6194,17 @@
           0
         ]
       },
-      "u_hi_q48": 1185132919
+      "u_hi_q48": 1189914825
     },
     {
       "cal_ref_bits": 32,
-      "calibration_id": 3830461282,
+      "calibration_id": 2989173661,
       "es_n0_cdb": 560,
+      "es_n0_q20": 3807149,
+      "experiment_sha256": "240cf21643feb7fdb76785e4200644be922668c396e26fcb7610d4145044be03",
       "fa_bits": 20,
       "family": "ldpc_hf",
-      "l_lo_q48": 281146314228508,
+      "l_lo_q48": 281146253491261,
       "looks": 2,
       "max_llr_scale_q16": 65536,
       "min_cands": 1,
@@ -5832,9 +6221,10 @@
       "n_trials": 3000000,
       "odds_bits": 8,
       "profile": "LDPC_G6_O2_F0_REF_B8_L2",
-      "q_cell_h0_bits": 17.5614,
+      "q_cell_h0_bits": 17.5567,
       "sampler": "box_muller_f64_untruncated",
       "seed_hex": "0xacde174ad7364063",
+      "sigma2_q20": 144401,
       "spec": {
         "digest": [
           0,
@@ -5852,15 +6242,17 @@
           0
         ]
       },
-      "u_hi_q48": 1186413847
+      "u_hi_q48": 1191200922
     },
     {
       "cal_ref_bits": 0,
-      "calibration_id": 2150315629,
+      "calibration_id": 2296417381,
       "es_n0_cdb": 540,
+      "es_n0_q20": 3635799,
+      "experiment_sha256": "f8dcd33849a614cc3f6cf3d1ba323a5577fd91aacfed7be83e62a6276b9b49dd",
       "fa_bits": 20,
       "family": "ldpc_hf",
-      "l_lo_q48": 281473791577737,
+      "l_lo_q48": 281473786795831,
       "looks": 2,
       "max_llr_scale_q16": 65536,
       "min_cands": 1,
@@ -5877,9 +6269,10 @@
       "n_trials": 3000000,
       "odds_bits": 8,
       "profile": "LDPC_G10_O2_F0_SIGN_B8_L2",
-      "q_cell_h0_bits": 17.563,
+      "q_cell_h0_bits": 17.5583,
       "sampler": "box_muller_f64_untruncated",
       "seed_hex": "0xabf8011d5896a3fb",
+      "sigma2_q20": 151206,
       "spec": {
         "digest": [
           0,
@@ -5897,15 +6290,17 @@
           0
         ]
       },
-      "u_hi_q48": 1185132919
+      "u_hi_q48": 1189914825
     },
     {
       "cal_ref_bits": 32,
-      "calibration_id": 2960425939,
+      "calibration_id": 2004324425,
       "es_n0_cdb": 560,
+      "es_n0_q20": 3807149,
+      "experiment_sha256": "5cc7a3643c129046e00119cd5adf83920c6b0dacb16f11e6edda8a5dcccd45f2",
       "fa_bits": 20,
       "family": "ldpc_hf",
-      "l_lo_q48": 281147972384403,
+      "l_lo_q48": 281147911798376,
       "looks": 2,
       "max_llr_scale_q16": 65536,
       "min_cands": 1,
@@ -5922,9 +6317,10 @@
       "n_trials": 3000000,
       "odds_bits": 8,
       "profile": "LDPC_G10_O2_F0_REF_B8_L2",
-      "q_cell_h0_bits": 17.5615,
+      "q_cell_h0_bits": 17.5567,
       "sampler": "box_muller_f64_untruncated",
       "seed_hex": "0x8d265921880be82b",
+      "sigma2_q20": 144401,
       "spec": {
         "digest": [
           0,
@@ -5942,15 +6338,17 @@
           0
         ]
       },
-      "u_hi_q48": 1186407117
+      "u_hi_q48": 1191194165
     },
     {
       "cal_ref_bits": 32,
-      "calibration_id": 3451553171,
+      "calibration_id": 3343162926,
       "es_n0_cdb": 540,
+      "es_n0_q20": 3635799,
+      "experiment_sha256": "c32568ce64472246a0bdda5e5ead6f685d7cc55fa2c80a0cb5e9c27b6e9dd298",
       "fa_bits": 20,
       "family": "ldpc_hf",
-      "l_lo_q48": 281473791577737,
+      "l_lo_q48": 281473786795831,
       "looks": 2,
       "max_llr_scale_q16": 65536,
       "min_cands": 1,
@@ -5967,9 +6365,10 @@
       "n_trials": 3000000,
       "odds_bits": 8,
       "profile": "LDPC_G17_O2_F0_SIGN_B8_L2",
-      "q_cell_h0_bits": 17.563,
+      "q_cell_h0_bits": 17.5583,
       "sampler": "box_muller_f64_untruncated",
       "seed_hex": "0xdba6d71e90d86c6d",
+      "sigma2_q20": 151206,
       "spec": {
         "digest": [
           0,
@@ -5987,15 +6386,17 @@
           0
         ]
       },
-      "u_hi_q48": 1185132919
+      "u_hi_q48": 1189914825
     },
     {
       "cal_ref_bits": 32,
-      "calibration_id": 3139950025,
+      "calibration_id": 24751958,
       "es_n0_cdb": 560,
+      "es_n0_q20": 3807149,
+      "experiment_sha256": "5dd97fde2f9ff333f9ea52dce9ee2eb57b1e03be4fa3b79dcb1982fcf79d9472",
       "fa_bits": 20,
       "family": "ldpc_hf",
-      "l_lo_q48": 281139780746844,
+      "l_lo_q48": 281139719417447,
       "looks": 2,
       "max_llr_scale_q16": 65536,
       "min_cands": 1,
@@ -6012,9 +6413,10 @@
       "n_trials": 3000000,
       "odds_bits": 8,
       "profile": "LDPC_G17_O2_F0_REF_B8_L2",
-      "q_cell_h0_bits": 17.5614,
+      "q_cell_h0_bits": 17.5567,
       "sampler": "box_muller_f64_untruncated",
       "seed_hex": "0x71156d1670d2b389",
+      "sigma2_q20": 144401,
       "spec": {
         "digest": [
           0,
@@ -6032,15 +6434,17 @@
           0
         ]
       },
-      "u_hi_q48": 1186440373
+      "u_hi_q48": 1191227555
     },
     {
       "cal_ref_bits": 32,
-      "calibration_id": 2589645989,
+      "calibration_id": 1628513241,
       "es_n0_cdb": 540,
+      "es_n0_q20": 3635799,
+      "experiment_sha256": "aa65e500ef7e755c46c4045e41fe20349138031a4b783d1154faa2de5c3cad8e",
       "fa_bits": 20,
       "family": "ldpc_hf",
-      "l_lo_q48": 281470022234081,
+      "l_lo_q48": 281470013960353,
       "looks": 2,
       "max_llr_scale_q16": 65536,
       "min_cands": 1,
@@ -6057,9 +6461,10 @@
       "n_trials": 3000000,
       "odds_bits": 8,
       "profile": "LDPC_G21_O0_F0_SIGN_B8_L2",
-      "q_cell_h0_bits": 17.563,
+      "q_cell_h0_bits": 17.5583,
       "sampler": "box_muller_f64_untruncated",
       "seed_hex": "0x61c912d9a65c8e91",
+      "sigma2_q20": 151206,
       "spec": {
         "digest": [
           0,
@@ -6077,15 +6482,17 @@
           0
         ]
       },
-      "u_hi_q48": 1185142005
+      "u_hi_q48": 1189923947
     },
     {
       "cal_ref_bits": 32,
-      "calibration_id": 31130788,
+      "calibration_id": 179852181,
       "es_n0_cdb": 560,
+      "es_n0_q20": 3807149,
+      "experiment_sha256": "788b2c6b06519d9edab0bc2127515a0f4633cfde35961c845f299df6d92ac4a2",
       "fa_bits": 20,
       "family": "ldpc_hf",
-      "l_lo_q48": 281142315826790,
+      "l_lo_q48": 281142254726462,
       "looks": 2,
       "max_llr_scale_q16": 65536,
       "min_cands": 1,
@@ -6102,9 +6509,10 @@
       "n_trials": 3000000,
       "odds_bits": 8,
       "profile": "LDPC_G21_O0_F0_REF_B8_L2",
-      "q_cell_h0_bits": 17.5614,
+      "q_cell_h0_bits": 17.5567,
       "sampler": "box_muller_f64_untruncated",
       "seed_hex": "0xbf98edb532d09383",
+      "sigma2_q20": 144401,
       "spec": {
         "digest": [
           0,
@@ -6122,15 +6530,17 @@
           0
         ]
       },
-      "u_hi_q48": 1186430080
+      "u_hi_q48": 1191217219
     },
     {
       "cal_ref_bits": 32,
-      "calibration_id": 2863602316,
+      "calibration_id": 1388769658,
       "es_n0_cdb": 560,
+      "es_n0_q20": 3807149,
+      "experiment_sha256": "b22dbe531c0f3f1e5c8e9d76b49ecc6fc782b506998aead4023917ec208be8d8",
       "fa_bits": 20,
       "family": "ldpc_hf",
-      "l_lo_q48": 281142608360438,
+      "l_lo_q48": 281142547286599,
       "looks": 2,
       "max_llr_scale_q16": 65536,
       "min_cands": 1,
@@ -6147,9 +6557,10 @@
       "n_trials": 3000000,
       "odds_bits": 8,
       "profile": "LDPC_FT8_I25_O2_F0_REF_B8_L2",
-      "q_cell_h0_bits": 17.5614,
+      "q_cell_h0_bits": 17.5567,
       "sampler": "box_muller_f64_untruncated",
       "seed_hex": "0x660fb11f56fc4d61",
+      "sigma2_q20": 144401,
       "spec": {
         "digest": [
           0,
@@ -6167,15 +6578,17 @@
           0
         ]
       },
-      "u_hi_q48": 1186428892
+      "u_hi_q48": 1191216027
     },
     {
       "cal_ref_bits": 32,
-      "calibration_id": 3364624003,
+      "calibration_id": 925958265,
       "es_n0_cdb": 560,
+      "es_n0_q20": 3807149,
+      "experiment_sha256": "f8ff64800cd3ae15e06311841b728ca38bb2ecf8453441cff1dd0de80bae447c",
       "fa_bits": 20,
       "family": "ldpc_hf",
-      "l_lo_q48": 281470576116893,
+      "l_lo_q48": 281470568256001,
       "looks": 2,
       "max_llr_scale_q16": 65536,
       "min_cands": 1,
@@ -6192,9 +6605,10 @@
       "n_trials": 3000000,
       "odds_bits": 8,
       "profile": "LDPC_G17_I16_O0_F0_B8_L2",
-      "q_cell_h0_bits": 17.563,
+      "q_cell_h0_bits": 17.5583,
       "sampler": "box_muller_f64_untruncated",
       "seed_hex": "0x70f539d506d71cd5",
+      "sigma2_q20": 144401,
       "spec": {
         "digest": [
           0,
@@ -6212,34 +6626,37 @@
           0
         ]
       },
-      "u_hi_q48": 1185140425
+      "u_hi_q48": 1189922361
     },
     {
       "cal_ref_bits": 32,
-      "calibration_id": 389982560,
-      "es_n0_cdb": 540,
+      "calibration_id": 1348849994,
+      "es_n0_cdb": 265,
+      "es_n0_q20": 1930189,
+      "experiment_sha256": "0b9fc9245c6084d19a5e21b5a42437fff9c1e139fcaa9483538d01a714e17a14",
       "fa_bits": 20,
       "family": "ldpc_hf",
-      "l_lo_q48": 281473791577737,
+      "l_lo_q48": 281472053489106,
       "looks": 2,
       "max_llr_scale_q16": 65536,
       "min_cands": 1,
-      "min_es_n0_q20": 3635799,
+      "min_es_n0_q20": 1930189,
       "min_llr_scale_q16": 65536,
       "min_np_excess_q16": 16384,
       "min_ref_bits": 32,
       "model": 1,
-      "n_corrupted_frames": 1564889,
-      "n_event_t": 3000000,
+      "n_corrupted_frames": 2976282,
+      "n_event_t": 2999991,
       "n_false_event_t": 0,
       "n_forced_erasures": 0,
-      "n_total_bit_flips": 2205118,
+      "n_total_bit_flips": 14346934,
       "n_trials": 3000000,
       "odds_bits": 6,
       "profile": "LDPC_G1_O0_F0_B6_L2",
-      "q_cell_h0_bits": 17.563,
+      "q_cell_h0_bits": 17.5583,
       "sampler": "box_muller_f64_untruncated",
-      "seed_hex": "0x5bdbd1a2d0ca9b97",
+      "seed_hex": "0xf3c4cf430851213d",
+      "sigma2_q20": 284820,
       "spec": {
         "digest": [
           0,
@@ -6257,34 +6674,37 @@
           0
         ]
       },
-      "u_hi_q48": 1185132919
+      "u_hi_q48": 1189918394
     },
     {
       "cal_ref_bits": 32,
-      "calibration_id": 456790683,
-      "es_n0_cdb": 540,
+      "calibration_id": 3435523943,
+      "es_n0_cdb": 265,
+      "es_n0_q20": 1930189,
+      "experiment_sha256": "8a311763a4cb7bbc211b470f19acb88c6039f39abdf5ff1025596f8439852503",
       "fa_bits": 20,
       "family": "ldpc_hf",
-      "l_lo_q48": 281473791577737,
+      "l_lo_q48": 281472214742147,
       "looks": 2,
       "max_llr_scale_q16": 65536,
       "min_cands": 1,
-      "min_es_n0_q20": 3635799,
+      "min_es_n0_q20": 1930189,
       "min_llr_scale_q16": 65536,
       "min_np_excess_q16": 16384,
       "min_ref_bits": 32,
       "model": 1,
-      "n_corrupted_frames": 1565222,
-      "n_event_t": 3000000,
+      "n_corrupted_frames": 2976613,
+      "n_event_t": 2999992,
       "n_false_event_t": 0,
       "n_forced_erasures": 0,
-      "n_total_bit_flips": 2207440,
+      "n_total_bit_flips": 14349403,
       "n_trials": 3000000,
       "odds_bits": 6,
       "profile": "LDPC_G1_O2_F0_B6_L2",
-      "q_cell_h0_bits": 17.563,
+      "q_cell_h0_bits": 17.5583,
       "sampler": "box_muller_f64_untruncated",
-      "seed_hex": "0x1485f5a2908d6353",
+      "seed_hex": "0x2c674f427c22eb5b",
+      "sigma2_q20": 284820,
       "spec": {
         "digest": [
           0,
@@ -6302,34 +6722,37 @@
           0
         ]
       },
-      "u_hi_q48": 1185132919
+      "u_hi_q48": 1189917998
     },
     {
       "cal_ref_bits": 0,
-      "calibration_id": 43200518,
-      "es_n0_cdb": 540,
+      "calibration_id": 399381593,
+      "es_n0_cdb": 285,
+      "es_n0_q20": 2021156,
+      "experiment_sha256": "5d09a69b91e45d48945c8cfabce925ac76a19e92ea8ca39de7c694c17c16a6b5",
       "fa_bits": 20,
       "family": "ldpc_hf",
-      "l_lo_q48": 281473791577737,
+      "l_lo_q48": 281443236149041,
       "looks": 2,
       "max_llr_scale_q16": 65536,
       "min_cands": 1,
-      "min_es_n0_q20": 3635799,
+      "min_es_n0_q20": 2021156,
       "min_llr_scale_q16": 65536,
       "min_np_excess_q16": 16384,
       "min_ref_bits": 0,
       "model": 1,
-      "n_corrupted_frames": 1253788,
-      "n_event_t": 3000000,
+      "n_corrupted_frames": 2879456,
+      "n_event_t": 2999742,
       "n_false_event_t": 0,
       "n_forced_erasures": 0,
-      "n_total_bit_flips": 1620039,
+      "n_total_bit_flips": 9519809,
       "n_trials": 3000000,
       "odds_bits": 6,
       "profile": "LDPC_G6_O3_F0_B6_L2",
-      "q_cell_h0_bits": 17.563,
+      "q_cell_h0_bits": 17.5582,
       "sampler": "box_muller_f64_untruncated",
-      "seed_hex": "0x75005c68ee295877",
+      "seed_hex": "0x61bbb75a8efaa833",
+      "sigma2_q20": 272001,
       "spec": {
         "digest": [
           0,
@@ -6347,34 +6770,37 @@
           0
         ]
       },
-      "u_hi_q48": 1185132919
+      "u_hi_q48": 1190017166
     },
     {
       "cal_ref_bits": 32,
-      "calibration_id": 3717993428,
-      "es_n0_cdb": 540,
+      "calibration_id": 1355651232,
+      "es_n0_cdb": 295,
+      "es_n0_q20": 2068235,
+      "experiment_sha256": "008ebf2b52ba5b70cd6d5dc335a36d4d3f42a302bde01a2adc8e8582e32600da",
       "fa_bits": 20,
       "family": "ldpc_hf",
-      "l_lo_q48": 281473791577737,
+      "l_lo_q48": 281473786795831,
       "looks": 2,
       "max_llr_scale_q16": 65536,
       "min_cands": 1,
-      "min_es_n0_q20": 3635799,
+      "min_es_n0_q20": 2068235,
       "min_llr_scale_q16": 65536,
       "min_np_excess_q16": 16384,
       "min_ref_bits": 32,
       "model": 1,
-      "n_corrupted_frames": 1985678,
+      "n_corrupted_frames": 2993104,
       "n_event_t": 3000000,
       "n_false_event_t": 0,
       "n_forced_erasures": 0,
-      "n_total_bit_flips": 3248745,
+      "n_total_bit_flips": 18040554,
       "n_trials": 3000000,
       "odds_bits": 6,
       "profile": "LDPC_G17_O2_F0_B6_L2",
-      "q_cell_h0_bits": 17.563,
+      "q_cell_h0_bits": 17.5583,
       "sampler": "box_muller_f64_untruncated",
-      "seed_hex": "0x3ec362b67f95e347",
+      "seed_hex": "0x6222a5a13b967c55",
+      "sigma2_q20": 265809,
       "spec": {
         "digest": [
           0,
@@ -6392,34 +6818,37 @@
           0
         ]
       },
-      "u_hi_q48": 1185132919
+      "u_hi_q48": 1189914825
     },
     {
       "cal_ref_bits": 0,
-      "calibration_id": 3817635902,
-      "es_n0_cdb": 540,
+      "calibration_id": 3704855513,
+      "es_n0_cdb": 335,
+      "es_n0_q20": 2267774,
+      "experiment_sha256": "58ed2f0086b1752fb0c29be01437491ffda0cc36eec89da600490d5defb39bf5",
       "fa_bits": 20,
       "family": "ldpc_hf",
-      "l_lo_q48": 281473791577737,
+      "l_lo_q48": 281473523858360,
       "looks": 2,
       "max_llr_scale_q16": 65536,
       "min_cands": 1,
-      "min_es_n0_q20": 3635799,
+      "min_es_n0_q20": 2267774,
       "min_llr_scale_q16": 65536,
       "min_np_excess_q16": 16384,
       "min_ref_bits": 0,
       "model": 1,
-      "n_corrupted_frames": 1838752,
-      "n_event_t": 3000000,
-      "n_false_event_t": 0,
+      "n_corrupted_frames": 2956698,
+      "n_event_t": 2999999,
+      "n_false_event_t": 24,
       "n_forced_erasures": 0,
-      "n_total_bit_flips": 2839575,
+      "n_total_bit_flips": 12609032,
       "n_trials": 3000000,
       "odds_bits": 6,
       "profile": "LDPC_G10_O2_F0_B6_L2",
-      "q_cell_h0_bits": 17.563,
+      "q_cell_h0_bits": 15.6784,
       "sampler": "box_muller_f64_untruncated",
-      "seed_hex": "0xa903bcb01a1f206f",
+      "seed_hex": "0xabe08d2a5a688709",
+      "sigma2_q20": 242421,
       "spec": {
         "digest": [
           0,
@@ -6437,15 +6866,17 @@
           0
         ]
       },
-      "u_hi_q48": 1185132919
+      "u_hi_q48": 5098978673
     },
     {
       "cal_ref_bits": 0,
-      "calibration_id": 275104598,
+      "calibration_id": 1537787824,
       "es_n0_cdb": 540,
+      "es_n0_q20": 3635799,
+      "experiment_sha256": "e4a66a3c5aee92f9e35a74bec1c507f802f348ab819aaf02395b0b566fb4b759",
       "fa_bits": 20,
       "family": "ldpc_hf",
-      "l_lo_q48": 281473791577737,
+      "l_lo_q48": 281473786795831,
       "looks": 2,
       "max_llr_scale_q16": 65536,
       "min_cands": 1,
@@ -6462,9 +6893,10 @@
       "n_trials": 3000000,
       "odds_bits": 6,
       "profile": "LDPC_G6_O2_F0_B6_L2",
-      "q_cell_h0_bits": 17.563,
+      "q_cell_h0_bits": 17.5583,
       "sampler": "box_muller_f64_untruncated",
       "seed_hex": "0xd2a0550b0e307813",
+      "sigma2_q20": 151206,
       "spec": {
         "digest": [
           0,
@@ -6482,34 +6914,37 @@
           0
         ]
       },
-      "u_hi_q48": 1185132919
+      "u_hi_q48": 1189914825
     },
     {
       "cal_ref_bits": 32,
-      "calibration_id": 2647451899,
-      "es_n0_cdb": 540,
+      "calibration_id": 1096193210,
+      "es_n0_cdb": 265,
+      "es_n0_q20": 1930189,
+      "experiment_sha256": "2d3cb4e99ca6620b5c538b529941a56df6b7608cdb41ac94fc77dc6132be9164",
       "fa_bits": 20,
       "family": "ldpc_hf",
-      "l_lo_q48": 281473791577737,
+      "l_lo_q48": 281472214742147,
       "looks": 2,
       "max_llr_scale_q16": 65536,
       "min_cands": 1,
-      "min_es_n0_q20": 3635799,
+      "min_es_n0_q20": 1930189,
       "min_llr_scale_q16": 65536,
       "min_np_excess_q16": 16384,
       "min_ref_bits": 32,
       "model": 1,
-      "n_corrupted_frames": 1564254,
-      "n_event_t": 3000000,
+      "n_corrupted_frames": 2976645,
+      "n_event_t": 2999992,
       "n_false_event_t": 0,
       "n_forced_erasures": 0,
-      "n_total_bit_flips": 2204623,
+      "n_total_bit_flips": 14341646,
       "n_trials": 3000000,
       "odds_bits": 8,
       "profile": "LDPC_G1_O0_F0_B8_L2",
-      "q_cell_h0_bits": 17.563,
+      "q_cell_h0_bits": 17.5583,
       "sampler": "box_muller_f64_untruncated",
-      "seed_hex": "0x1b4da02a6859b751",
+      "seed_hex": "0xa44446d4c6c8b155",
+      "sigma2_q20": 284820,
       "spec": {
         "digest": [
           0,
@@ -6527,34 +6962,37 @@
           0
         ]
       },
-      "u_hi_q48": 1185132919
+      "u_hi_q48": 1189917998
     },
     {
       "cal_ref_bits": 0,
-      "calibration_id": 1751329642,
-      "es_n0_cdb": 540,
+      "calibration_id": 3723818567,
+      "es_n0_cdb": 285,
+      "es_n0_q20": 2021156,
+      "experiment_sha256": "f4fbfc1bb96e8f7842d00f18c1b244ad988b3b2750b3aecd31f40ffa64625460",
       "fa_bits": 20,
       "family": "ldpc_hf",
-      "l_lo_q48": 281473791577737,
+      "l_lo_q48": 281441314492278,
       "looks": 2,
       "max_llr_scale_q16": 65536,
       "min_cands": 1,
-      "min_es_n0_q20": 3635799,
+      "min_es_n0_q20": 2021156,
       "min_llr_scale_q16": 65536,
       "min_np_excess_q16": 16384,
       "min_ref_bits": 0,
       "model": 1,
-      "n_corrupted_frames": 1255304,
-      "n_event_t": 3000000,
+      "n_corrupted_frames": 2879517,
+      "n_event_t": 2999724,
       "n_false_event_t": 0,
       "n_forced_erasures": 0,
-      "n_total_bit_flips": 1622210,
+      "n_total_bit_flips": 9514756,
       "n_trials": 3000000,
       "odds_bits": 8,
       "profile": "LDPC_G6_O0_F0_B8_L2",
-      "q_cell_h0_bits": 17.563,
+      "q_cell_h0_bits": 17.5582,
       "sampler": "box_muller_f64_untruncated",
-      "seed_hex": "0x2545f2f9be1509c7",
+      "seed_hex": "0xe0299d2d9908d8a3",
+      "sigma2_q20": 272001,
       "spec": {
         "digest": [
           0,
@@ -6572,34 +7010,37 @@
           0
         ]
       },
-      "u_hi_q48": 1185132919
+      "u_hi_q48": 1190024307
     },
     {
       "cal_ref_bits": 0,
-      "calibration_id": 3820078167,
-      "es_n0_cdb": 540,
+      "calibration_id": 709599885,
+      "es_n0_cdb": 335,
+      "es_n0_q20": 2267774,
+      "experiment_sha256": "e8d31733bf9c70c2094edac7de81f1a616563aa83984903df868d50321053351",
       "fa_bits": 20,
       "family": "ldpc_hf",
-      "l_lo_q48": 281471594424505,
+      "l_lo_q48": 281467157539980,
       "looks": 2,
       "max_llr_scale_q16": 65536,
       "min_cands": 1,
-      "min_es_n0_q20": 3635799,
+      "min_es_n0_q20": 2267774,
       "min_llr_scale_q16": 65536,
       "min_np_excess_q16": 16384,
       "min_ref_bits": 0,
       "model": 1,
-      "n_corrupted_frames": 1837290,
-      "n_event_t": 2999988,
-      "n_false_event_t": 0,
+      "n_corrupted_frames": 2956950,
+      "n_event_t": 2999955,
+      "n_false_event_t": 17,
       "n_forced_erasures": 0,
-      "n_total_bit_flips": 2836213,
+      "n_total_bit_flips": 12603836,
       "n_trials": 3000000,
       "odds_bits": 8,
       "profile": "LDPC_G10_O0_F0_B8_L2",
-      "q_cell_h0_bits": 17.563,
+      "q_cell_h0_bits": 15.9673,
       "sampler": "box_muller_f64_untruncated",
-      "seed_hex": "0x184dc792b5242077",
+      "seed_hex": "0x58bf5656dce26e93",
+      "sigma2_q20": 242421,
       "spec": {
         "digest": [
           0,
@@ -6617,34 +7058,37 @@
           0
         ]
       },
-      "u_hi_q48": 1185137659
+      "u_hi_q48": 4124752914
     },
     {
       "cal_ref_bits": 32,
-      "calibration_id": 1853595719,
-      "es_n0_cdb": 540,
+      "calibration_id": 3890808776,
+      "es_n0_cdb": 295,
+      "es_n0_q20": 2068235,
+      "experiment_sha256": "adce8621faa97d632599b6d4de4589dad2b77211c8a3786237d637ce2d4377b1",
       "fa_bits": 20,
       "family": "ldpc_hf",
-      "l_lo_q48": 281470859659841,
+      "l_lo_q48": 281466168249169,
       "looks": 2,
       "max_llr_scale_q16": 65536,
       "min_cands": 1,
-      "min_es_n0_q20": 3635799,
+      "min_es_n0_q20": 2068235,
       "min_llr_scale_q16": 65536,
       "min_np_excess_q16": 16384,
       "min_ref_bits": 32,
       "model": 1,
-      "n_corrupted_frames": 1985510,
-      "n_event_t": 2999983,
+      "n_corrupted_frames": 2993204,
+      "n_event_t": 2999947,
       "n_false_event_t": 0,
       "n_forced_erasures": 0,
-      "n_total_bit_flips": 3244762,
+      "n_total_bit_flips": 18043568,
       "n_trials": 3000000,
       "odds_bits": 8,
       "profile": "LDPC_G17_O0_F0_B8_L2",
-      "q_cell_h0_bits": 17.563,
+      "q_cell_h0_bits": 17.5583,
       "sampler": "box_muller_f64_untruncated",
-      "seed_hex": "0xc553087c3883a901",
+      "seed_hex": "0x2ad906588ac56e71",
+      "sigma2_q20": 265809,
       "spec": {
         "digest": [
           0,
@@ -6662,15 +7106,17 @@
           0
         ]
       },
-      "u_hi_q48": 1185139634
+      "u_hi_q48": 1189935847
     },
     {
       "cal_ref_bits": 128,
-      "calibration_id": 3707647584,
+      "calibration_id": 3878843122,
       "es_n0_cdb": 640,
+      "es_n0_q20": 4577200,
+      "experiment_sha256": "be3fe709128247496e7346d2f9b7b9187f362774939d2eea96035f193620df6f",
       "fa_bits": 24,
       "family": "vara_bulk",
-      "l_lo_q48": 281474779188156,
+      "l_lo_q48": 281474778391169,
       "looks": 12,
       "max_llr_scale_q16": 65536,
       "min_cands": 1,
@@ -6687,9 +7133,10 @@
       "n_trials": 18000000,
       "odds_bits": 20,
       "profile": "VARA_BULK_K256_R12_F24_B20_L12",
-      "q_cell_h0_bits": 20.3249,
+      "q_cell_h0_bits": 20.3196,
       "sampler": "box_muller_f64_untruncated",
       "seed_hex": "0xe282c886abdab3d5",
+      "sigma2_q20": 120107,
       "spec": {
         "digest": [
           0,
@@ -6707,34 +7154,37 @@
           0
         ]
       },
-      "u_hi_q48": 197522500
+      "u_hi_q48": 198319487
     },
     {
       "cal_ref_bits": 128,
-      "calibration_id": 959609733,
-      "es_n0_cdb": 640,
+      "calibration_id": 541417242,
+      "es_n0_cdb": -80,
+      "es_n0_q20": 872167,
+      "experiment_sha256": "9d886770c072af968d09f82bcb6a0209e3c9d7a976d20192bf0df4aa5f69d5c6",
       "fa_bits": 24,
       "family": "vara_bulk",
-      "l_lo_q48": 281474779188156,
+      "l_lo_q48": 263703825299158,
       "looks": 12,
       "max_llr_scale_q16": 65536,
       "min_cands": 1,
-      "min_es_n0_q20": 4577200,
+      "min_es_n0_q20": 872167,
       "min_llr_scale_q16": 65536,
       "min_np_excess_q16": 16384,
       "min_ref_bits": 128,
       "model": 1,
-      "n_corrupted_frames": 14377848,
-      "n_event_t": 18000000,
+      "n_corrupted_frames": 18000000,
+      "n_event_t": 16868216,
       "n_false_event_t": 0,
       "n_forced_erasures": 0,
-      "n_total_bit_flips": 28829952,
+      "n_total_bit_flips": 1815000278,
       "n_trials": 18000000,
       "odds_bits": 20,
       "profile": "VARA_BULK_K512_R12_F24_B20_L12",
-      "q_cell_h0_bits": 20.3249,
+      "q_cell_h0_bits": 20.2259,
       "sampler": "box_muller_f64_untruncated",
-      "seed_hex": "0x3ff84f9aadcc143b",
+      "seed_hex": "0x896968b8b0fa20c9",
+      "sigma2_q20": 630333,
       "spec": {
         "digest": [
           0,
@@ -6752,34 +7202,37 @@
           0
         ]
       },
-      "u_hi_q48": 197522500
+      "u_hi_q48": 211625858
     },
     {
       "cal_ref_bits": 256,
-      "calibration_id": 3966267271,
-      "es_n0_cdb": 540,
+      "calibration_id": 815981557,
+      "es_n0_cdb": -250,
+      "es_n0_q20": 589657,
+      "experiment_sha256": "66376490d41151260877852b3b5d3755be49b6b297dec4f9297e0fd559a4f852",
       "fa_bits": 24,
       "family": "vara_bulk",
-      "l_lo_q48": 281474779188156,
+      "l_lo_q48": 281474241965357,
       "looks": 16,
       "max_llr_scale_q16": 65536,
       "min_cands": 1,
-      "min_es_n0_q20": 3635799,
+      "min_es_n0_q20": 589657,
       "min_llr_scale_q16": 65536,
       "min_np_excess_q16": 16384,
       "min_ref_bits": 256,
       "model": 1,
-      "n_corrupted_frames": 17984397,
-      "n_event_t": 18000000,
+      "n_corrupted_frames": 18000000,
+      "n_event_t": 17999981,
       "n_false_event_t": 0,
       "n_forced_erasures": 0,
-      "n_total_bit_flips": 126516529,
+      "n_total_bit_flips": 4322530344,
       "n_trials": 18000000,
       "odds_bits": 20,
       "profile": "VARA_BULK_K512_R12_2RV_F24_B20_L16",
-      "q_cell_h0_bits": 20.3249,
+      "q_cell_h0_bits": 20.3196,
       "sampler": "box_muller_f64_untruncated",
-      "seed_hex": "0x67fd43a045c29e7d",
+      "seed_hex": "0x296b8aac0144103f",
+      "sigma2_q20": 932332,
       "spec": {
         "digest": [
           0,
@@ -6797,15 +7250,17 @@
           0
         ]
       },
-      "u_hi_q48": 197522500
+      "u_hi_q48": 198319697
     },
     {
       "cal_ref_bits": 128,
-      "calibration_id": 3907924864,
+      "calibration_id": 2749246377,
       "es_n0_cdb": 680,
+      "es_n0_q20": 5018800,
+      "experiment_sha256": "f3f8216925231aa0ae09663a2cc6a22af9ec5ccca445a321e1a44c285d5338f0",
       "fa_bits": 24,
       "family": "vara_ctrl",
-      "l_lo_q48": 281474779188156,
+      "l_lo_q48": 281474778391169,
       "looks": 12,
       "max_llr_scale_q16": 65536,
       "min_cands": 1,
@@ -6814,17 +7269,18 @@
       "min_np_excess_q16": 16384,
       "min_ref_bits": 128,
       "model": 1,
-      "n_corrupted_frames": 2139251,
+      "n_corrupted_frames": 2135867,
       "n_event_t": 18000000,
       "n_false_event_t": 0,
       "n_forced_erasures": 0,
-      "n_total_bit_flips": 2276435,
+      "n_total_bit_flips": 2272529,
       "n_trials": 18000000,
       "odds_bits": 20,
-      "profile": "VARA_CTRL_WAVA_F24_B20_L12",
-      "q_cell_h0_bits": 20.3249,
+      "profile": "VARA_CTRL_WAVA_R34_F24_B20_L12",
+      "q_cell_h0_bits": 20.3196,
       "sampler": "box_muller_f64_untruncated",
-      "seed_hex": "0x3358f554e3ee06d1",
+      "seed_hex": "0xa84c3794a04281a3",
+      "sigma2_q20": 109539,
       "spec": {
         "digest": [
           0,
@@ -6834,7 +7290,7 @@
         ],
         "family": 10,
         "param": [
-          1,
+          4294967296,
           0,
           0,
           0,
@@ -6842,15 +7298,209 @@
           0
         ]
       },
-      "u_hi_q48": 197522500
+      "u_hi_q48": 198319487
     },
     {
       "cal_ref_bits": 128,
-      "calibration_id": 2823637416,
+      "calibration_id": 1721301636,
       "es_n0_cdb": 680,
+      "es_n0_q20": 5018800,
+      "experiment_sha256": "702b4b31468a941fd05edc4a57132f895571b8646d8d65864644d56ac16c5258",
       "fa_bits": 24,
       "family": "vara_ctrl",
-      "l_lo_q48": 281474779188156,
+      "l_lo_q48": 281474778391169,
+      "looks": 12,
+      "max_llr_scale_q16": 65536,
+      "min_cands": 1,
+      "min_es_n0_q20": 5018800,
+      "min_llr_scale_q16": 65536,
+      "min_np_excess_q16": 16384,
+      "min_ref_bits": 128,
+      "model": 1,
+      "n_corrupted_frames": 2138543,
+      "n_event_t": 18000000,
+      "n_false_event_t": 0,
+      "n_forced_erasures": 0,
+      "n_total_bit_flips": 2275709,
+      "n_trials": 18000000,
+      "odds_bits": 20,
+      "profile": "VARA_CTRL_WAVA_R58_F24_B20_L12",
+      "q_cell_h0_bits": 20.3196,
+      "sampler": "box_muller_f64_untruncated",
+      "seed_hex": "0x2657c47b5397d587",
+      "sigma2_q20": 109539,
+      "spec": {
+        "digest": [
+          0,
+          0,
+          0,
+          0
+        ],
+        "family": 10,
+        "param": [
+          4294967297,
+          0,
+          0,
+          0,
+          0,
+          0
+        ]
+      },
+      "u_hi_q48": 198319487
+    },
+    {
+      "cal_ref_bits": 128,
+      "calibration_id": 2581247345,
+      "es_n0_cdb": 680,
+      "es_n0_q20": 5018800,
+      "experiment_sha256": "10f72c6b13f75ca27bc7bf347261b5a1d5da909a637de64ef9cd9b7a2cb636a2",
+      "fa_bits": 24,
+      "family": "vara_ctrl",
+      "l_lo_q48": 281474778391169,
+      "looks": 12,
+      "max_llr_scale_q16": 65536,
+      "min_cands": 1,
+      "min_es_n0_q20": 5018800,
+      "min_llr_scale_q16": 65536,
+      "min_np_excess_q16": 16384,
+      "min_ref_bits": 128,
+      "model": 1,
+      "n_corrupted_frames": 2136604,
+      "n_event_t": 18000000,
+      "n_false_event_t": 0,
+      "n_forced_erasures": 0,
+      "n_total_bit_flips": 2273151,
+      "n_trials": 18000000,
+      "odds_bits": 20,
+      "profile": "VARA_CTRL_WAVA_F24_B20_L12",
+      "q_cell_h0_bits": 20.3196,
+      "sampler": "box_muller_f64_untruncated",
+      "seed_hex": "0x6e8bb3773b74201f",
+      "sigma2_q20": 109539,
+      "spec": {
+        "digest": [
+          0,
+          0,
+          0,
+          0
+        ],
+        "family": 10,
+        "param": [
+          4294967298,
+          0,
+          0,
+          0,
+          0,
+          0
+        ]
+      },
+      "u_hi_q48": 198319487
+    },
+    {
+      "cal_ref_bits": 128,
+      "calibration_id": 999374052,
+      "es_n0_cdb": 680,
+      "es_n0_q20": 5018800,
+      "experiment_sha256": "bae9b1e922ed5c26c762b9407087d1dc0fb3e7774a48d2b12a0acbdd7f15c47e",
+      "fa_bits": 24,
+      "family": "vara_ctrl",
+      "l_lo_q48": 281474778391169,
+      "looks": 12,
+      "max_llr_scale_q16": 65536,
+      "min_cands": 1,
+      "min_es_n0_q20": 5018800,
+      "min_llr_scale_q16": 65536,
+      "min_np_excess_q16": 16384,
+      "min_ref_bits": 128,
+      "model": 1,
+      "n_corrupted_frames": 2134471,
+      "n_event_t": 18000000,
+      "n_false_event_t": 0,
+      "n_forced_erasures": 0,
+      "n_total_bit_flips": 2271810,
+      "n_trials": 18000000,
+      "odds_bits": 20,
+      "profile": "VARA_CTRL_WAVA_R38_F24_B20_L12",
+      "q_cell_h0_bits": 20.3196,
+      "sampler": "box_muller_f64_untruncated",
+      "seed_hex": "0x018d8fe5ffe14053",
+      "sigma2_q20": 109539,
+      "spec": {
+        "digest": [
+          0,
+          0,
+          0,
+          0
+        ],
+        "family": 10,
+        "param": [
+          4294967299,
+          0,
+          0,
+          0,
+          0,
+          0
+        ]
+      },
+      "u_hi_q48": 198319487
+    },
+    {
+      "cal_ref_bits": 128,
+      "calibration_id": 2182718329,
+      "es_n0_cdb": 680,
+      "es_n0_q20": 5018800,
+      "experiment_sha256": "62e0474e5aaef4c3d2da5b348c765cf8341b8c2ddfdc8f3e33f34ecda98ee92d",
+      "fa_bits": 24,
+      "family": "vara_ctrl",
+      "l_lo_q48": 281474778391169,
+      "looks": 12,
+      "max_llr_scale_q16": 65536,
+      "min_cands": 1,
+      "min_es_n0_q20": 5018800,
+      "min_llr_scale_q16": 65536,
+      "min_np_excess_q16": 16384,
+      "min_ref_bits": 128,
+      "model": 1,
+      "n_corrupted_frames": 2138672,
+      "n_event_t": 18000000,
+      "n_false_event_t": 0,
+      "n_forced_erasures": 0,
+      "n_total_bit_flips": 2275434,
+      "n_trials": 18000000,
+      "odds_bits": 20,
+      "profile": "VARA_CTRL_WAVA_R14_F24_B20_L12",
+      "q_cell_h0_bits": 20.3196,
+      "sampler": "box_muller_f64_untruncated",
+      "seed_hex": "0x987806bcafad5f0b",
+      "sigma2_q20": 109539,
+      "spec": {
+        "digest": [
+          0,
+          0,
+          0,
+          0
+        ],
+        "family": 10,
+        "param": [
+          4294967300,
+          0,
+          0,
+          0,
+          0,
+          0
+        ]
+      },
+      "u_hi_q48": 198319487
+    },
+    {
+      "cal_ref_bits": 128,
+      "calibration_id": 1860295408,
+      "es_n0_cdb": 680,
+      "es_n0_q20": 5018800,
+      "experiment_sha256": "e6a2416e32dbdd73d8d4abc714ead36d264dc77fb055e8f563ac3344ecf55f15",
+      "fa_bits": 24,
+      "family": "vara_ctrl",
+      "l_lo_q48": 281474778391169,
       "looks": 12,
       "max_llr_scale_q16": 65536,
       "min_cands": 2,
@@ -6859,17 +7509,18 @@
       "min_np_excess_q16": 16384,
       "min_ref_bits": 128,
       "model": 1,
-      "n_corrupted_frames": 2137077,
+      "n_corrupted_frames": 2137188,
       "n_event_t": 18000000,
       "n_false_event_t": 0,
       "n_forced_erasures": 0,
-      "n_total_bit_flips": 2273557,
+      "n_total_bit_flips": 2274177,
       "n_trials": 18000000,
       "odds_bits": 20,
-      "profile": "VARA_CTRL_EBCH_F24_B20_L12",
-      "q_cell_h0_bits": 20.3249,
+      "profile": "VARA_CTRL_EBCH_R34_F24_B20_L12",
+      "q_cell_h0_bits": 20.3196,
       "sampler": "box_muller_f64_untruncated",
-      "seed_hex": "0x4e389d3cd72f4019",
+      "seed_hex": "0xd78fb6e3fa08a02f",
+      "sigma2_q20": 109539,
       "spec": {
         "digest": [
           0,
@@ -6879,7 +7530,7 @@
         ],
         "family": 10,
         "param": [
-          2,
+          8589934592,
           0,
           0,
           0,
@@ -6887,12 +7538,204 @@
           0
         ]
       },
-      "u_hi_q48": 197522500
+      "u_hi_q48": 198319487
+    },
+    {
+      "cal_ref_bits": 128,
+      "calibration_id": 3901598864,
+      "es_n0_cdb": 680,
+      "es_n0_q20": 5018800,
+      "experiment_sha256": "2133b32d3a2376d7a986e20ac746cc66cbddd2f0d112eda2d32e3680a08ee185",
+      "fa_bits": 24,
+      "family": "vara_ctrl",
+      "l_lo_q48": 281474778391169,
+      "looks": 12,
+      "max_llr_scale_q16": 65536,
+      "min_cands": 2,
+      "min_es_n0_q20": 5018800,
+      "min_llr_scale_q16": 65536,
+      "min_np_excess_q16": 16384,
+      "min_ref_bits": 128,
+      "model": 1,
+      "n_corrupted_frames": 2136192,
+      "n_event_t": 18000000,
+      "n_false_event_t": 0,
+      "n_forced_erasures": 0,
+      "n_total_bit_flips": 2272516,
+      "n_trials": 18000000,
+      "odds_bits": 20,
+      "profile": "VARA_CTRL_EBCH_R58_F24_B20_L12",
+      "q_cell_h0_bits": 20.3196,
+      "sampler": "box_muller_f64_untruncated",
+      "seed_hex": "0x1dd39db3dc34a4c3",
+      "sigma2_q20": 109539,
+      "spec": {
+        "digest": [
+          0,
+          0,
+          0,
+          0
+        ],
+        "family": 10,
+        "param": [
+          8589934593,
+          0,
+          0,
+          0,
+          0,
+          0
+        ]
+      },
+      "u_hi_q48": 198319487
+    },
+    {
+      "cal_ref_bits": 128,
+      "calibration_id": 2302844328,
+      "es_n0_cdb": 680,
+      "es_n0_q20": 5018800,
+      "experiment_sha256": "cba0eeeeb35d12fd4c376753bfa5bb3c85bb39a34dcad0fc7c9735924fd1c001",
+      "fa_bits": 24,
+      "family": "vara_ctrl",
+      "l_lo_q48": 281474778391169,
+      "looks": 12,
+      "max_llr_scale_q16": 65536,
+      "min_cands": 2,
+      "min_es_n0_q20": 5018800,
+      "min_llr_scale_q16": 65536,
+      "min_np_excess_q16": 16384,
+      "min_ref_bits": 128,
+      "model": 1,
+      "n_corrupted_frames": 2137242,
+      "n_event_t": 18000000,
+      "n_false_event_t": 0,
+      "n_forced_erasures": 0,
+      "n_total_bit_flips": 2274805,
+      "n_trials": 18000000,
+      "odds_bits": 20,
+      "profile": "VARA_CTRL_EBCH_F24_B20_L12",
+      "q_cell_h0_bits": 20.3196,
+      "sampler": "box_muller_f64_untruncated",
+      "seed_hex": "0xe67ef8cda32a5a39",
+      "sigma2_q20": 109539,
+      "spec": {
+        "digest": [
+          0,
+          0,
+          0,
+          0
+        ],
+        "family": 10,
+        "param": [
+          8589934594,
+          0,
+          0,
+          0,
+          0,
+          0
+        ]
+      },
+      "u_hi_q48": 198319487
+    },
+    {
+      "cal_ref_bits": 128,
+      "calibration_id": 3785111158,
+      "es_n0_cdb": 680,
+      "es_n0_q20": 5018800,
+      "experiment_sha256": "f5a5485168b1bfc2feb524c5d62fb9b2990f2555e59fcf41c3af1d2fabdd7701",
+      "fa_bits": 24,
+      "family": "vara_ctrl",
+      "l_lo_q48": 281474778391169,
+      "looks": 12,
+      "max_llr_scale_q16": 65536,
+      "min_cands": 2,
+      "min_es_n0_q20": 5018800,
+      "min_llr_scale_q16": 65536,
+      "min_np_excess_q16": 16384,
+      "min_ref_bits": 128,
+      "model": 1,
+      "n_corrupted_frames": 2140075,
+      "n_event_t": 18000000,
+      "n_false_event_t": 0,
+      "n_forced_erasures": 0,
+      "n_total_bit_flips": 2277054,
+      "n_trials": 18000000,
+      "odds_bits": 20,
+      "profile": "VARA_CTRL_EBCH_R38_F24_B20_L12",
+      "q_cell_h0_bits": 20.3196,
+      "sampler": "box_muller_f64_untruncated",
+      "seed_hex": "0x85c288814b095fb3",
+      "sigma2_q20": 109539,
+      "spec": {
+        "digest": [
+          0,
+          0,
+          0,
+          0
+        ],
+        "family": 10,
+        "param": [
+          8589934595,
+          0,
+          0,
+          0,
+          0,
+          0
+        ]
+      },
+      "u_hi_q48": 198319487
+    },
+    {
+      "cal_ref_bits": 128,
+      "calibration_id": 1810286791,
+      "es_n0_cdb": 680,
+      "es_n0_q20": 5018800,
+      "experiment_sha256": "3a31f70831042875d3a02933c960492088968bdf74493006e56732fe437b6061",
+      "fa_bits": 24,
+      "family": "vara_ctrl",
+      "l_lo_q48": 281474778391169,
+      "looks": 12,
+      "max_llr_scale_q16": 65536,
+      "min_cands": 2,
+      "min_es_n0_q20": 5018800,
+      "min_llr_scale_q16": 65536,
+      "min_np_excess_q16": 16384,
+      "min_ref_bits": 128,
+      "model": 1,
+      "n_corrupted_frames": 2137173,
+      "n_event_t": 18000000,
+      "n_false_event_t": 0,
+      "n_forced_erasures": 0,
+      "n_total_bit_flips": 2273792,
+      "n_trials": 18000000,
+      "odds_bits": 20,
+      "profile": "VARA_CTRL_EBCH_R14_F24_B20_L12",
+      "q_cell_h0_bits": 20.3196,
+      "sampler": "box_muller_f64_untruncated",
+      "seed_hex": "0xebe7b89a82240955",
+      "sigma2_q20": 109539,
+      "spec": {
+        "digest": [
+          0,
+          0,
+          0,
+          0
+        ],
+        "family": 10,
+        "param": [
+          8589934596,
+          0,
+          0,
+          0,
+          0,
+          0
+        ]
+      },
+      "u_hi_q48": 198319487
     }
   ],
   "sampler": "box_muller_f64_untruncated",
-  "total_bit_flips": 1189903724,
-  "total_corrupted_frames": 270074296,
+  "total_bit_flips": 7781785475,
+  "total_corrupted_frames": 314493711,
   "total_forced_erasures": 480000000,
-  "total_trials": 534000000
+  "total_trials": 678000000
 }

@@ -112,8 +112,7 @@ int main() {
         bobcat_vara_hf_params_t p = { sizeof(p), BOBCAT_ABI_VERSION, 512u, BOBCAT_RATE_1_2, BOBCAT_CONTROL_WAVA, 0x2222u, 0x3333u, 0u };
         pol.looks = 12u;
         pol.tail_mode = BOBCAT_TAIL_CELL;
-        pol.calibration_id = bobcat::verify::find_calibrated_cell_id(
-            bobcat::verify::make_vara_hf_bulk_cell_tag(p.k, p.rate), pol);
+        pol.calibration_id = bobcat::verify::bind_calibrated_cell_at_floor(bobcat::verify::make_vara_hf_bulk_cell_tag(p.k, p.rate), &pol);
         CHECK(pol.calibration_id != 0u);
         uint8_t pay[54];
         for (uint32_t i = 0u; i < 54u; ++i) pay[i] = static_cast<uint8_t>(i * 19u + 5u);
@@ -142,8 +141,7 @@ int main() {
 
         bobcat_verify_policy_t pol_2rv = pol;
         pol_2rv.looks = 16u;
-        pol_2rv.calibration_id = bobcat::verify::find_calibrated_cell_id(
-            bobcat::verify::make_vara_hf_bulk_cell_tag(p.k, p.rate, 17u, 2u), pol_2rv);
+        pol_2rv.calibration_id = bobcat::verify::bind_calibrated_cell_at_floor(bobcat::verify::make_vara_hf_bulk_cell_tag(p.k, p.rate, 17u, 2u), &pol_2rv);
         CHECK(pol_2rv.calibration_id != 0u);
         bobcat_rx_t rx0_2rv = { &pol_2rv, { l0, 1024u, 16u, 0u }, { ref_llrs, 128u, 16u, 0u } };
         bobcat_rx_t rx1_2rv = { &pol_2rv, { l1, 640u, 16u, 0u }, { ref_llrs, 128u, 16u, 0u } };

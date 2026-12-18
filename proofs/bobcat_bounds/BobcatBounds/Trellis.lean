@@ -1570,7 +1570,7 @@ theorem viterbi_list_partition {S : Nat}
         intro p hp q node hNode hSub
         exact Int.le_trans (hPopLeFront p hp node hNode) (hLb node hNode q hSub)
 
-/-! ### 3. Circular Tail-Biting Survivor Closure & Early-Exit WAVA Passes (Theorem 51) -/
+/-! ### 3. Circular Tail-Biting Survivor Closure & Unconditional 4-Pass WAVA (Theorem 51) -/
 
 private def bitsShiftVal : Nat → List Bool → Nat
   | acc, [] => acc
@@ -3446,7 +3446,13 @@ theorem wava_fixed_point_sound :
           trellisEndState (convNextFin m) sTwin bitsTwin = sTwin →
           (sTwin ≠ topSEnd ∨ bitsTwin ≠ topBits) →
           trellisPathCost (convNextFin m) branchCost 0 sTwin bitsTwin ≤ topDis →
-          wavaDetectCircularTie m branchCost T pass0Norm topDis pass1End topSEnd = true) ∧
+          (∀ (initCert : Bool),
+            wavaPostPassCertified m branchCost T pass0Norm topDis pass1End topSEnd initCert = false) ∧
+          ((∀ (bits : List Bool),
+              bits.length = T →
+              trellisEndState (convNextFin m) topSEnd bits = topSEnd →
+              topDis ≤ trellisPathCost (convNextFin m) branchCost 0 topSEnd bits) →
+            wavaDetectCircularTie m branchCost T pass0Norm topDis pass1End topSEnd = true)) ∧
          ((∀ (s0 : Fin (2 ^ m)) (bits : List Bool),
             bits.length = T →
             trellisEndState (convNextFin m) s0 bits = s0 →
@@ -3660,13 +3666,12 @@ theorem wava_fixed_point_sound :
         topSEnd topBits hPass0Decomp).2.2 hTopLen hTopEnd hTopCost sTwin bitsTwin
         hTwLen hTwEnd hTwDiff hTwLe
       have hFwdTop := convNativeForwardWin_spec m hPos branchCost T topSEnd topSEnd
-      unfold wavaDetectCircularTie
       rcases hFT : convNativeForwardWin m branchCost T topSEnd with ⟨endTop, winTop⟩
       try rw [hFT] at hFwdTop
-      dsimp only at hFwdTop ⊢
+      dsimp only at hFwdTop
       rcases hTbT : convNativeTraceback m winTop topSEnd with ⟨origTb, bitsTb, tieTb⟩
       try rw [hTbT] at hFwdTop
-      dsimp only at hFwdTop ⊢
+      dsimp only at hFwdTop
       rcases hTwinCases with ⟨_, cBest, pBest, tie, hSomeTop, hTieCond⟩ |
                              ⟨hNeTwin, hLbTwin, cO, pO, tO, hOSome, hOLe⟩
       · cases hEndTop : endTop topSEnd with
@@ -3681,13 +3686,34 @@ theorem wava_fixed_point_sound :
             rcases Prod.mk.inj hTup with ⟨hCEq, hR1⟩
             rcases Prod.mk.inj hR1 with ⟨_, hR2⟩
             rcases Prod.mk.inj hR2 with ⟨_, hTieEq⟩
-            dsimp only
-            rw [← hCEq, ← hTieEq]
-            have hSameTrue : (decide (cBest < topDis) || (decide (cBest = topDis) && tie)) = true := by
+            rcases trellisSingleSourceRunTie_spec (convNextFin m) branchCost T topSEnd topSEnd
+                cBest topSEnd pBest tie hSomeTop with
+              ⟨_, hBestLen, hBestEnd, hBestCost, _, _, _⟩
+            refine ⟨?_, ?_⟩
+            · intro initCert
+              unfold wavaPostPassCertified wavaDetectCircularTie
+              rw [hFT]
+              dsimp only
+              rw [hTbT, hEndTop]
+              dsimp only
+              rw [← hCEq, ← hTieEq]
               rcases hTieCond with hLt | ⟨hEq, hTTrue⟩
               · simp [hLt]
               · simp [hEq, hTTrue]
-            simp only [hSameTrue, ↓reduceIte]
+            · intro hOptSame
+              have hGeBest := hOptSame pBest hBestLen hBestEnd
+              have hNotLtBest : ¬(cBest < topDis) := by omega
+              rcases hTieCond with hLt | ⟨hEq, hTTrue⟩
+              · exact False.elim (hNotLtBest hLt)
+              · unfold wavaDetectCircularTie
+                rw [hFT]
+                dsimp only
+                rw [hTbT, hEndTop]
+                dsimp only
+                rw [← hCEq, ← hTieEq]
+                have hSameTrue : (decide (cBest = topDis) && tie) = true := by
+                  simp [hEq, hTTrue]
+                simp only [hSameTrue, ↓reduceIte]
       · have hAnyTrue :
             ((List.finRange (2 ^ m)).any fun sOther =>
               if sOther == topSEnd then false
@@ -3721,16 +3747,28 @@ theorem wava_fixed_point_sound :
               rcases Prod.mk.inj hTupO with ⟨hCEqO, _⟩
               subst hCEqO
               exact decide_eq_true hOLe
-        cases hEndTop : endTop topSEnd with
-        | none =>
-            dsimp only
-            exact hAnyTrue
-        | some cTop =>
-            dsimp only
-            by_cases hCond : (decide (cTop < topDis) || (decide (cTop = topDis) && tieTb)) = true
-            · simp only [hCond, ↓reduceIte]
-            · simp only [hCond]
+        have hDetCross :
+            wavaDetectCircularTie m branchCost T pass0Norm topDis pass1End topSEnd = true := by
+          unfold wavaDetectCircularTie
+          rw [hFT]
+          dsimp only
+          rw [hTbT]
+          dsimp only
+          cases hEndTop : endTop topSEnd with
+          | none =>
+              dsimp only
               exact hAnyTrue
+          | some cTop =>
+              dsimp only
+              by_cases hCond : (decide (cTop = topDis) && tieTb) = true
+              · simp only [hCond, ↓reduceIte]
+              · simp only [hCond]
+                exact hAnyTrue
+        refine ⟨?_, fun _ => hDetCross⟩
+        intro initCert
+        unfold wavaPostPassCertified
+        rw [hDetCross]
+        simp
     · intro hOptAll hDetectTrue
       refine ⟨?_, ?_⟩
       · have hFwdTop := convNativeForwardWin_spec m hPos branchCost T topSEnd topSEnd
@@ -3817,16 +3855,14 @@ theorem wava_fixed_point_sound :
         | some cTop =>
             rw [hEndTop] at hDetectTrue
             dsimp only at hDetectTrue
-            cases hSameFlag : decide (cTop < topDis) || (decide (cTop = topDis) && tieTb)
+            cases hSameFlag : decide (cTop = topDis) && tieTb
             · simp only [hSameFlag, Bool.false_eq_true, ↓reduceIte] at hDetectTrue
               exact hCrossExtract hDetectTrue
             · have hSomeSing := (hFwdTop.2.2 cTop hEndTop).2
               rcases trellisSingleSourceRunTie_spec (convNextFin m) branchCost T topSEnd topSEnd
                   cTop topSEnd bitsTb tieTb hSomeSing with
                 ⟨_, hTbLen, hTbEnd, hTbCost, _, _, hTieTrueIff⟩
-              have hOptTb := hOptAll topSEnd bitsTb hTbLen hTbEnd
-              have hNotLt : ¬(cTop < topDis) := by omega
-              simp only [hNotLt, decide_false, Bool.false_or, Bool.and_eq_true, decide_eq_true_eq] at hSameFlag
+              simp only [Bool.and_eq_true, decide_eq_true_eq] at hSameFlag
               rcases hSameFlag with ⟨hCTopEq, hTieTbTrue⟩
               rcases hTieTrueIff.mp hTieTbTrue with ⟨pTwin, hTwLen, hTwEnd, hTwNe, hTwCost⟩
               exact ⟨topSEnd, topSEnd, bitsTb, pTwin, Ne.symm hTwNe, hTbLen, hTwLen,

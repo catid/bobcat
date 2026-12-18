@@ -108,8 +108,7 @@ static double measure_osd_api_us(
     CHECK(bobcat_verify_policy_init(&pol, sizeof(pol)) == BOBCAT_OK);
     pol.tail_mode = BOBCAT_TAIL_CELL;
     pol.odds_bits = 6u;
-    pol.calibration_id = bobcat::verify::find_calibrated_cell_id(
-        bobcat::verify::make_osd_cell_tag(profile, n, k, order), pol);
+    pol.calibration_id = bobcat::verify::bind_calibrated_cell_at_floor(bobcat::verify::make_osd_cell_tag(profile, n, k, order), &pol);
     CHECK(pol.calibration_id != 0u);
 
     bobcat_osd_params_t p{};

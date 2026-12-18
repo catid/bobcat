@@ -1331,8 +1331,11 @@ bobcat_status_t adsb_decode_entry(
     st = verify::evaluate_candidates(
         *core_tbl, pol_eff, ev, ws->verify_list, ws->num_cands,
         { ws->verify_ws, sizeof(ws->verify_ws) }, &vr,
-        verify::make_adsb_cell_tag(
-            p->track_confirmed, p->known_address != BOBCAT_NO_INDEX, p->burst_bits),
+        verify::with_rx_widths(
+            verify::make_adsb_cell_tag(
+                p->track_confirmed, p->known_address != BOBCAT_NO_INDEX,
+                p->known_address, p->burst_bits, p->burst_start),
+            *rx),
         static_cast<uint32_t>(rx->reference.count));
     if (st != BOBCAT_OK) {
         return st;
@@ -2001,7 +2004,10 @@ bobcat_status_t ble_decode_entry(
     bobcat_verify_result_t vr{};
     st = verify::evaluate_candidates(
         *core_tbl, pol_eff, ev, verify_list, num_cands, { verify_ws, 8192u }, &vr,
-        verify::make_ble_cell_tag(p->spreading, p->pdu_bits, p->list),
+        verify::with_rx_widths(
+            verify::make_ble_cell_tag(
+                p->spreading, p->pdu_bits, p->list, p->channel, p->access_address, p->crc_init),
+            *rx),
         static_cast<uint32_t>(rx->reference.count));
     if (st != BOBCAT_OK) {
         return st;
@@ -2350,9 +2356,11 @@ bobcat_status_t rfid_decode_entry(
         bobcat_verify_result_t vr{};
         st = verify::evaluate_candidates(
             *core_tbl, pol_eff, ev, &cand, 1u, { verify_ws, 1024u }, &vr,
-            verify::make_rfid_cell_tag(
-                p->profile, p->line.line_code, p->line.data_bits, p->line.m, p->line.list,
-                p->line.last_level, p->line.last_bit),
+            verify::with_rx_widths(
+                verify::make_rfid_cell_tag(
+                    p->profile, p->line.line_code, p->line.data_bits, p->line.m, p->line.list,
+                    p->line.last_level, p->line.last_bit),
+                *rx),
             static_cast<uint32_t>(rx->reference.count));
         if (st != BOBCAT_OK) {
             return st;
@@ -2837,9 +2845,11 @@ bobcat_status_t rfid_decode_entry(
     st = verify::evaluate_candidates(
         *core_tbl, pol_eff, ev, ws->verify_list, num_cands,
         { ws->verify_ws, sizeof(ws->verify_ws) }, &vr,
-        verify::make_rfid_cell_tag(
-            p->profile, p->line.line_code, p->line.data_bits, p->line.m, p->line.list,
-            p->line.last_level, p->line.last_bit),
+        verify::with_rx_widths(
+            verify::make_rfid_cell_tag(
+                p->profile, p->line.line_code, p->line.data_bits, p->line.m, p->line.list,
+                p->line.last_level, p->line.last_bit),
+            *rx),
         static_cast<uint32_t>(rx->reference.count));
     if (st != BOBCAT_OK) {
         return st;

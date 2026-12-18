@@ -3,11 +3,11 @@
  * Copyright (c) 2026 Christopher A. Taylor.  All rights reserved.
  * SPDX-License-Identifier: BSD-3-Clause
  *
- * Runs N >= 10,000,000 (18,000,000 for F=24 VARA_HF) independent holdout BPSK AWGN H1
- * trials per registered observation cell using an untruncated double-precision Box-Muller
- * Gaussian sampler (53-bit IEEE-754 uniform mantissas -> +-8.65 sigma tail reach) and the
- * real BOBCAT_1.0 decoder entry points, emitting raw empirical counts (n_trials, n_event_t,
- * n_false_event_t, n_corrupted_frames, n_total_bit_flips) for tools/gen_cells.py --ingest.
+ * Runs N >= 3,000,000 (10,000,000 for B > 10, 18,000,000 for F >= 24 VARA_HF) independent
+ * holdout BPSK AWGN H1 trials per registered observation cell using an untruncated
+ * double-precision Box-Muller Gaussian sampler (53-bit IEEE-754 uniform mantissas -> +-8.65 sigma
+ * tail reach) and the real BOBCAT_1.0 decoder entry points, emitting raw empirical counts and
+ * runtime-verified canonical experiment_sha256 digests for tools/gen_cells.py --ingest.
  */
 
 #include "bobcat/bobcat.h"
@@ -184,7 +184,7 @@ struct AwgnBoxMullerQ8 {
     }
 };
 
-static void score_template_q8_local(
+[[maybe_unused]] static void score_template_q8_local(
     const int16_t *llrs_q8,
     const uint8_t *tmpl_msb,
     uint32_t n_bits,
@@ -337,7 +337,107 @@ struct CellRawResult {
     uint64_t n_corrupted_frames = 0ULL;
     uint64_t n_total_bit_flips = 0ULL;
     uint64_t n_forced_erasures = 0ULL;
+    std::string experiment_sha256;
 };
+
+static std::string compute_runtime_experiment_sha256(
+    const bobcat::verify::DecoderCellSpec &cpp_spec,
+    const bobcat_verify_policy_t &pol,
+    uint32_t cal_ref_bits,
+    int32_t es_n0_cdb,
+    uint64_t seed,
+    uint64_t n_trials,
+    uint64_t forced_erasures) {
+    uint8_t msg[18u + 148u]{};
+    std::memcpy(msg, "BOBCAT-CAL-EXP-V1", 17u);
+    msg[17] = 0u;
+    size_t off = 18u;
+    auto put_u32 = [&](uint32_t v) {
+        msg[off + 0u] = static_cast<uint8_t>(v & 0xFFu);
+        msg[off + 1u] = static_cast<uint8_t>((v >> 8u) & 0xFFu);
+        msg[off + 2u] = static_cast<uint8_t>((v >> 16u) & 0xFFu);
+        msg[off + 3u] = static_cast<uint8_t>((v >> 24u) & 0xFFu);
+        off += 4u;
+    };
+    auto put_u64 = [&](uint64_t v) {
+        for (size_t b = 0u; b < 8u; ++b) {
+            msg[off + b] = static_cast<uint8_t>((v >> (8u * b)) & 0xFFULL);
+        }
+        off += 8u;
+    };
+    put_u32(cpp_spec.family);
+    put_u32(cpp_spec.llr_widths);
+    for (size_t i = 0u; i < 6u; ++i) put_u64(cpp_spec.param[i]);
+    for (size_t i = 0u; i < 4u; ++i) put_u64(cpp_spec.digest[i]);
+    put_u32(pol.model);
+    put_u32(pol.fa_bits);
+    put_u32(pol.odds_bits);
+    put_u32(pol.looks);
+    put_u32(cal_ref_bits);
+    put_u32(pol.llr_scale_q16);
+    put_u32(pol.llr_scale_q16);
+    put_u32(static_cast<uint32_t>(es_n0_cdb));
+    put_u32(pol.es_n0_q20);
+    put_u64(seed);
+    put_u64(n_trials);
+    put_u64(forced_erasures);
+    if (off != sizeof(msg)) std::abort();
+
+    static constexpr uint32_t kK[64] = {
+        0x428a2f98u, 0x71374491u, 0xb5c0fbcfu, 0xe9b5dba5u, 0x3956c25bu, 0x59f111f1u, 0x923f82a4u, 0xab1c5ed5u,
+        0xd807aa98u, 0x12835b01u, 0x243185beu, 0x550c7dc3u, 0x72be5d74u, 0x80deb1feu, 0x9bdc06a7u, 0xc19bf174u,
+        0xe49b69c1u, 0xefbe4786u, 0x0fc19dc6u, 0x240ca1ccu, 0x2de92c6fu, 0x4a7484aau, 0x5cb0a9dcu, 0x76f988dau,
+        0x983e5152u, 0xa831c66du, 0xb00327c8u, 0xbf597fc7u, 0xc6e00bf3u, 0xd5a79147u, 0x06ca6351u, 0x14292967u,
+        0x27b70a85u, 0x2e1b2138u, 0x4d2c6dfcu, 0x53380d13u, 0x650a7354u, 0x766a0abbu, 0x81c2c92eu, 0x92722c85u,
+        0xa2bfe8a1u, 0xa81a664bu, 0xc24b8b70, 0xc76c51a3u, 0xd192e819u, 0xd6990624u, 0xf40e3585u, 0x106aa070u,
+        0x19a4c116u, 0x1e376c08u, 0x2748774cu, 0x34b0bcb5u, 0x391c0cb3u, 0x4ed8aa4au, 0x5b9cca4fu, 0x682e6ff3u,
+        0x748f82eeu, 0x78a5636fu, 0x84c87814u, 0x8cc70208u, 0x90befffau, 0xa4506cebu, 0xbef9a3f7u, 0xc67178f2u
+    };
+    auto rotr = [](uint32_t x, uint32_t n) noexcept -> uint32_t { return (x >> n) | (x << (32u - n)); };
+    uint8_t pad[192]{};
+    std::memcpy(pad, msg, sizeof(msg));
+    pad[sizeof(msg)] = 0x80u;
+    const uint64_t bit_len = static_cast<uint64_t>(sizeof(msg)) * 8ULL;
+    for (size_t b = 0u; b < 8u; ++b) {
+        pad[191u - b] = static_cast<uint8_t>((bit_len >> (8u * b)) & 0xFFULL);
+    }
+    uint32_t h[8] = {
+        0x6a09e667u, 0xbb67ae85u, 0x3c6ef372u, 0xa54ff53au,
+        0x510e527fu, 0x9b05688cu, 0x1f83d9abu, 0x5be0cd19u
+    };
+    for (size_t blk = 0u; blk < 192u; blk += 64u) {
+        uint32_t w[64]{};
+        for (size_t i = 0u; i < 16u; ++i) {
+            const size_t j = blk + 4u * i;
+            w[i] = (static_cast<uint32_t>(pad[j]) << 24u) |
+                   (static_cast<uint32_t>(pad[j + 1u]) << 16u) |
+                   (static_cast<uint32_t>(pad[j + 2u]) << 8u) |
+                   static_cast<uint32_t>(pad[j + 3u]);
+        }
+        for (size_t i = 16u; i < 64u; ++i) {
+            const uint32_t s0 = rotr(w[i - 15u], 7u) ^ rotr(w[i - 15u], 18u) ^ (w[i - 15u] >> 3u);
+            const uint32_t s1 = rotr(w[i - 2u], 17u) ^ rotr(w[i - 2u], 19u) ^ (w[i - 2u] >> 10u);
+            w[i] = w[i - 16u] + s0 + w[i - 7u] + s1;
+        }
+        uint32_t a = h[0], b = h[1], c = h[2], d = h[3], e = h[4], f = h[5], g = h[6], hh = h[7];
+        for (size_t i = 0u; i < 64u; ++i) {
+            const uint32_t S1 = rotr(e, 6u) ^ rotr(e, 11u) ^ rotr(e, 25u);
+            const uint32_t ch = (e & f) ^ ((~e) & g);
+            const uint32_t t1 = hh + S1 + ch + kK[i] + w[i];
+            const uint32_t S0 = rotr(a, 2u) ^ rotr(a, 13u) ^ rotr(a, 22u);
+            const uint32_t maj = (a & b) ^ (a & c) ^ (b & c);
+            const uint32_t t2 = S0 + maj;
+            hh = g; g = f; f = e; e = d + t1; d = c; c = b; b = a; a = t1 + t2;
+        }
+        h[0] += a; h[1] += b; h[2] += c; h[3] += d; h[4] += e; h[5] += f; h[6] += g; h[7] += hh;
+    }
+    char hex[65];
+    for (size_t i = 0u; i < 8u; ++i) {
+        std::snprintf(hex + 8u * i, 9u, "%08x", h[i]);
+    }
+    hex[64] = '\0';
+    return std::string(hex);
+}
 
 static CellRawResult run_one_cell(
     const bobcat_context_t &ctx,
@@ -353,6 +453,7 @@ static CellRawResult run_one_cell(
     pol.fa_bits = spec.fa_bits;
     pol.odds_bits = spec.odds_bits;
     pol.looks = spec.looks;
+    bobcat::verify::set_policy_es_n0_q20(&pol, spec.min_es_n0_q20);
     pol.calibration_id = bobcat::verify::find_calibrated_cell_id(spec.spec, pol);
     if (pol.calibration_id == 0u) {
         std::fprintf(stderr, "Missing bootstrap calibration_id for %s (family=%u)\n",
@@ -647,19 +748,34 @@ static CellRawResult run_one_cell(
             }
         }
     } else if (spec.family_id == 10u) {
+        const uint32_t ctrl_alg = spec.p[0];
+        const uint32_t ctrl_rate = spec.p[1];
+        const uint32_t num_rvs = 5u - ctrl_rate;
         p_vara = {
-            sizeof(p_vara), BOBCAT_ABI_VERSION, 512u, BOBCAT_RATE_1_2,
-            spec.p[0], 0x2468u, 0x1357u, 0u
+            sizeof(p_vara), BOBCAT_ABI_VERSION, 512u, ctrl_rate,
+            ctrl_alg, 0x2468u, 0x1357u, 0u
         };
-        cpp_spec = bobcat::verify::make_vara_hf_ctrl_cell_tag(p_vara.control);
+        cpp_spec = bobcat::verify::make_vara_hf_ctrl_cell_tag(p_vara.control, p_vara.rate);
         if (bobcat_vara_hf_workspace_bytes(&p_vara, &ws_bytes) != BOBCAT_OK) std::abort();
+        size_t ack_st_bytes = 0u;
+        if (bobcat_vara_hf_state_bytes(&p_vara, &ack_st_bytes) != BOBCAT_OK) std::abort();
+        AlignedBuf ack_st_buf(ack_st_bytes);
+        bobcat_verify_policy_t ack_pol{};
+        if (bobcat_verify_policy_init(&ack_pol, sizeof(ack_pol)) != BOBCAT_OK) std::abort();
+        ack_pol.tail_mode = BOBCAT_TAIL_ANALYTIC;
+        ack_pol.fa_bits = 24u;
+        ack_pol.odds_bits = 20u;
+        ack_pol.looks = 32u;
+        const size_t ack_pay_bytes = (p_vara.k - 80u) >> 3u;
+        std::vector<uint8_t> ack_pay(ack_pay_bytes, 0x5Au);
+        std::vector<int16_t> ack_ref(128u, int16_t{3200});
         cw_bits = 128u;
         msg_bytes = sizeof(bobcat_round_t);
         for (uint32_t b = 0u; b < kBank; ++b) {
             bobcat_round_t rnd{};
-            rnd.kind = ((b & 1u) == 0u) ? BOBCAT_HF_DATA : BOBCAT_HF_NAK;
-            rnd.rv = (b / 2u) % 3u;
-            rnd.repeat = (b / 6u) % 4u;
+            rnd.kind = b % 3u;
+            rnd.rv = (b / 3u) % num_rvs;
+            rnd.repeat = (b / (3u * num_rvs)) % 4u;
             rnd.session = p_vara.session;
             rnd.sequence = p_vara.sequence;
             rnd.k = p_vara.k;
@@ -667,8 +783,42 @@ static CellRawResult run_one_cell(
             msg_bank[b].resize(sizeof(rnd));
             std::memcpy(msg_bank[b].data(), &rnd, sizeof(rnd));
             cw_bank[b].assign(16u, 0u);
-            if (bobcat_vara_hf_control_encode(&ctx, &p_vara, &rnd, setup_ws.rw(ws_bytes),
-                                              { cw_bank[b].data(), 16u }) != BOBCAT_OK) std::abort();
+            if (rnd.kind == BOBCAT_HF_ACK) {
+                bobcat_vara_state_t *avs = nullptr;
+                if (bobcat_vara_hf_init(&ctx, &p_vara, ack_st_buf.rw(ack_st_bytes), &avs) != BOBCAT_OK) std::abort();
+                auto combine_clean_rv = [&](uint32_t rv_i, uint32_t rep_i) {
+                    bobcat_round_t br{ BOBCAT_HF_DATA, rv_i, rep_i, 0u, p_vara.session, p_vara.sequence, p_vara.k, p_vara.rate };
+                    std::vector<uint8_t> tx_buf(1024u, 0u);
+                    if (bobcat_vara_hf_encode(&ctx, &p_vara, &br, { ack_pay.data(), ack_pay.size() },
+                                              setup_ws.rw(ws_bytes), { tx_buf.data(), tx_buf.size() }) != BOBCAT_OK) std::abort();
+                    uint32_t D[5];
+                    D[0] = (p_vara.k + 6u) / 7u;
+                    D[1] = (p_vara.k + 2u) / 3u;
+                    D[2] = p_vara.k;
+                    D[3] = 2u * p_vara.k;
+                    D[4] = 3u * p_vara.k;
+                    const uint32_t tx_bits = (rv_i == 0u)
+                        ? (p_vara.k + D[p_vara.rate])
+                        : ((p_vara.k >> 2u) + (D[p_vara.rate + rv_i] - D[p_vara.rate + rv_i - 1u]));
+                    std::vector<int16_t> clean_tx(tx_bits);
+                    for (uint32_t i = 0u; i < tx_bits; ++i) {
+                        clean_tx[i] = get_bit_msb(tx_buf.data(), i) ? int16_t{-8192} : int16_t{8192};
+                    }
+                    bobcat_rx_t arx{ &ack_pol, { clean_tx.data(), tx_bits, 16u, 0u }, { ack_ref.data(), 128u, 16u, 0u } };
+                    if (bobcat_vara_hf_combine(&ctx, avs, &br, &arx, setup_ws.rw(ws_bytes)) != BOBCAT_OK) std::abort();
+                };
+                for (uint32_t rv_i = 0u; rv_i <= rnd.rv; ++rv_i) {
+                    combine_clean_rv(rv_i, 0u);
+                }
+                for (uint32_t rep_i = 1u; rep_i <= rnd.repeat; ++rep_i) {
+                    combine_clean_rv(rnd.rv, rep_i);
+                }
+                if (bobcat_vara_hf_ack(&ctx, avs, { ack_pay.data(), ack_pay.size() },
+                                       setup_ws.rw(ws_bytes), { cw_bank[b].data(), 16u }) != BOBCAT_OK) std::abort();
+            } else {
+                if (bobcat_vara_hf_control_encode(&ctx, &p_vara, &rnd, setup_ws.rw(ws_bytes),
+                                                  { cw_bank[b].data(), 16u }) != BOBCAT_OK) std::abort();
+            }
         }
     } else {
         std::fprintf(stderr, "Unknown family_id %u\n", spec.family_id);
@@ -756,7 +906,7 @@ static CellRawResult run_one_cell(
         std::vector<uint8_t> out_buf(msg_bytes > 0u ? msg_bytes : 1u);
         for (uint32_t b = 0u; b < kBank; ++b) {
             for (uint32_t i = 0u; i < cw_bits; ++i) {
-                clean_llr[i] = get_bit_msb(cw_bank[b].data(), i) ? int16_t{-3200} : int16_t{3200};
+                clean_llr[i] = get_bit_msb(cw_bank[b].data(), i) ? int16_t{-8192} : int16_t{8192};
             }
             if (!rs_er_mask.empty()) {
                 for (uint32_t u = 0u; u < rs_erased_bits; ++u) clean_llr[u] = static_cast<int16_t>(-clean_llr[u]);
@@ -799,8 +949,8 @@ static CellRawResult run_one_cell(
                     uint32_t awgn_non_erased_flips = 0u;
                     for (uint32_t i = rs_erased_bits; i < cw_bits; ++i) {
                         const uint32_t tx_b = get_bit_msb(cw_bank[b_idx].data(), i);
-                        const uint32_t rx_b = (llrs[i] < 0) ? 1u : 0u;
-                        if (tx_b != rx_b) ++awgn_non_erased_flips;
+                        const int16_t lv = llrs[i];
+                        if ((tx_b == 0u && lv < 0) || (tx_b != 0u && lv > 0)) ++awgn_non_erased_flips;
                     }
                     for (uint32_t u = 0u; u < rs_erased_bits; ++u) llrs[u] = static_cast<int16_t>(-llrs[u]);
                     flips = awgn_non_erased_flips;
@@ -827,7 +977,16 @@ static CellRawResult run_one_cell(
     for (auto &th : workers) th.join();
 
     const uint64_t forced_er = (!rs_er_mask.empty()) ? (static_cast<uint64_t>(rs_erased_bits) * eff_trials) : 0ULL;
-    return { eff_trials, tot_ev.load(), tot_fa.load(), tot_cf.load(), tot_bf.load(), forced_er };
+    const std::string exp_sha = compute_runtime_experiment_sha256(
+        cpp_spec, pol, ref_bits, spec.es_n0_cdb, spec.seed, eff_trials, forced_er);
+    if (max_trials_cap == 0ULL) {
+        if (forced_er != spec.expected_forced_erasures || exp_sha != spec.expected_experiment_sha256) {
+            std::fprintf(stderr, "Runtime experiment digest mismatch on %s (got %s, expected %s)!\n",
+                         spec.profile, exp_sha.c_str(), spec.expected_experiment_sha256);
+            std::abort();
+        }
+    }
+    return { eff_trials, tot_ev.load(), tot_fa.load(), tot_cf.load(), tot_bf.load(), forced_er, exp_sha };
 }
 
 } // namespace
@@ -889,7 +1048,12 @@ int main(int argc, char **argv) {
                     static_cast<unsigned long long>(r.n_total_bit_flips));
         std::fflush(stdout);
 
+        char seed_buf[32];
+        std::snprintf(seed_buf, sizeof(seed_buf), "0x%016llx", static_cast<unsigned long long>(spec.seed));
         f << "    {\"profile\": \"" << spec.profile
+          << "\", \"experiment_sha256\": \"" << r.experiment_sha256
+          << "\", \"es_n0_cdb\": " << spec.es_n0_cdb
+          << ", \"seed_hex\": \"" << seed_buf
           << "\", \"n_trials\": " << r.n_trials
           << ", \"n_event_t\": " << r.n_event_t
           << ", \"n_false_event_t\": " << r.n_false_event_t

@@ -127,9 +127,8 @@ static void *thread_worker(void *arg_ptr) {
     p.k = 256u;
     p.rate = BOBCAT_RATE_1_2;
     if ((ta->tid & 1u) != 0u) {
-        pol.tail_mode = BOBCAT_TAIL_CELL;
-        pol.calibration_id = bobcat::verify::find_calibrated_cell_id(
-            bobcat::verify::make_vara_hf_bulk_cell_tag(p.k, p.rate), pol);
+        pol.calibration_id = bobcat::verify::bind_calibrated_cell_at_floor(
+            bobcat::verify::make_vara_hf_bulk_cell_tag(p.k, p.rate), &pol);
         if (pol.calibration_id == 0u) return nullptr;
     }
     p.control = (ta->tid & 1u) ? BOBCAT_CONTROL_EBCH : BOBCAT_CONTROL_WAVA;
@@ -505,8 +504,8 @@ int main() {
             pol_ctrl.fa_bits = 24u;
             pol_ctrl.odds_bits = 20u;
             pol_ctrl.looks = 12u;
-            pol_ctrl.calibration_id = bobcat::verify::find_calibrated_cell_id(
-                bobcat::verify::make_vara_hf_ctrl_cell_tag(BOBCAT_CONTROL_WAVA), pol_ctrl);
+            pol_ctrl.calibration_id = bobcat::verify::bind_calibrated_cell_at_floor(
+                bobcat::verify::make_vara_hf_ctrl_cell_tag(BOBCAT_CONTROL_WAVA, vp.rate), &pol_ctrl);
             CHECK(pol_ctrl.calibration_id != 0u);
 
             uint8_t ctrl_tx[16] = {};
@@ -528,6 +527,40 @@ int main() {
             bobcat_rx_t crx128{ &pol_ctrl, { ctrl_llrs, 128u, 16u, 0u }, { ref128, 128u, 16u, 0u } };
             CHECK(bobcat_vara_hf_control_decode(&ctx, &vp, &crx128, ws, &out_rnd, &crep) == BOBCAT_OK);
             CHECK(crep.verify.accepted == 1u && (crep.verify.flags & BOBCAT_V_CALIBRATED) != 0u);
+
+            // R3-P0-02: All 5 VARA control rate regimes (0..4) have distinct calibrated IDs & cross-rate mismatches fail closed!
+            static constexpr uint32_t kCtrlRates[5] = { 0u, 1u, 2u, 3u, 4u };
+            static constexpr uint32_t kCtrlAlgs[2] = { BOBCAT_CONTROL_WAVA, BOBCAT_CONTROL_EBCH };
+            for (uint32_t ctrl_alg : kCtrlAlgs) {
+                uint32_t cids[5]{};
+                for (size_t ri = 0u; ri < 5u; ++ri) {
+                    bobcat_verify_policy_t pr = pol_ctrl;
+                    cids[ri] = bobcat::verify::bind_calibrated_cell_at_floor(
+                        bobcat::verify::make_vara_hf_ctrl_cell_tag(ctrl_alg, kCtrlRates[ri]), &pr);
+                    CHECK(cids[ri] != 0u);
+                    for (size_t pj = 0u; pj < ri; ++pj) {
+                        CHECK(cids[ri] != cids[pj]);
+                    }
+                    bobcat_vara_hf_params_t vpr = vp;
+                    vpr.control = ctrl_alg;
+                    vpr.rate = kCtrlRates[ri];
+                    bobcat_round_t rr{ BOBCAT_HF_DATA, 0u, 0u, 0u, vpr.session, vpr.sequence, vpr.k, vpr.rate };
+                    uint8_t cw16[16]{};
+                    CHECK(bobcat_vara_hf_control_encode(&ctx, &vpr, &rr, ws, { cw16, 16u }) == BOBCAT_OK);
+                    int16_t cl128[128];
+                    bits_to_llrs_i16(cw16, 128u, 4608, cl128);
+                    bobcat_rx_t rx_ok{ &pr, { cl128, 128u, 16u, 0u }, { ref128, 128u, 16u, 0u } };
+                    bobcat_round_t dec_ok{};
+                    bobcat_result_t rep_ok{};
+                    CHECK(bobcat_vara_hf_control_decode(&ctx, &vpr, &rx_ok, ws, &dec_ok, &rep_ok) == BOBCAT_OK);
+                    CHECK(rep_ok.verify.accepted == 1u && (rep_ok.verify.flags & BOBCAT_V_CALIBRATED) != 0u);
+                    // Cross-rate reuse MUST fail closed with BOBCAT_ERR_CALIBRATION!
+                    bobcat_vara_hf_params_t vp_wrong_rate = vpr;
+                    vp_wrong_rate.rate = kCtrlRates[(ri + 1u) % 5u];
+                    memset(&dec_ok, 0xA5, sizeof(dec_ok));
+                    CHECK(bobcat_vara_hf_control_decode(&ctx, &vp_wrong_rate, &rx_ok, ws, &dec_ok, &rep_ok) == BOBCAT_ERR_CALIBRATION);
+                }
+            }
         }
 
         // (2) VARA_BULK_K256_R12_F24_B20_L12 (1-RV, cal_ref_bits == min_ref_bits == 128):
@@ -540,8 +573,8 @@ int main() {
             pol_bcell.fa_bits = 24u;
             pol_bcell.odds_bits = 20u;
             pol_bcell.looks = 12u;
-            pol_bcell.calibration_id = bobcat::verify::find_calibrated_cell_id(
-                bobcat::verify::make_vara_hf_bulk_cell_tag(vp.k, vp.rate, 1u, 1u), pol_bcell);
+            pol_bcell.calibration_id = bobcat::verify::bind_calibrated_cell_at_floor(
+                bobcat::verify::make_vara_hf_bulk_cell_tag(vp.k, vp.rate, 1u, 1u), &pol_bcell);
             CHECK(pol_bcell.calibration_id != 0u);
 
             int16_t ref128[128];
@@ -552,6 +585,13 @@ int main() {
             bobcat_rx_t brx64{ &pol_bcell, { dllrs, 512u, 16u, 0u }, { ref128, 64u, 16u, 0u } };
             CHECK(bobcat_vara_hf_combine(&ctx, st_c, &rnd, &brx64, ws) == BOBCAT_OK);
             CHECK(bobcat_vara_hf_decode(&ctx, st_c, ws, { guard, 22u }, &rep) == BOBCAT_ERR_REJECTED_UNVERIFIED);
+            // R3-P0-03: 8-bit Q3 round combined into HARQ state MUST fail closed on BOBCAT_TAIL_CELL decode!
+            CHECK(bobcat_vara_hf_init(&ctx, &vp, { st_mem, st_sz }, &st_c) == BOBCAT_OK);
+            int8_t dllrs_q3[512];
+            for (int i = 0; i < 512; ++i) dllrs_q3[i] = (dllrs[i] < 0) ? int8_t{-100} : int8_t{100};
+            bobcat_rx_t brx_q3{ &pol_bcell, { dllrs_q3, 512u, 8u, 0u }, { ref128, 128u, 16u, 0u } };
+            CHECK(bobcat_vara_hf_combine(&ctx, st_c, &rnd, &brx_q3, ws) == BOBCAT_OK);
+            CHECK(bobcat_vara_hf_decode(&ctx, st_c, ws, { guard, 22u }, &rep) == BOBCAT_ERR_CALIBRATION);
 
             CHECK(bobcat_vara_hf_init(&ctx, &vp, { st_mem, st_sz }, &st_c) == BOBCAT_OK);
             bobcat_rx_t brx128{ &pol_bcell, { dllrs, 512u, 16u, 0u }, { ref128, 128u, 16u, 0u } };

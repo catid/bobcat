@@ -508,8 +508,7 @@ static inline uint64_t measure_tsc_overhead_cycles() noexcept {
 }
 
 static inline uint32_t bind_cal_cell(const bobcat::verify::DecoderCellSpec &decoder_spec, bobcat_verify_policy_t &pol) noexcept {
-    pol.tail_mode = BOBCAT_TAIL_CELL;
-    pol.calibration_id = bobcat::verify::find_calibrated_cell_id(decoder_spec, pol);
+    pol.calibration_id = bobcat::verify::bind_calibrated_cell_at_floor(decoder_spec, &pol);
     BENCH_CHECK(pol.calibration_id != 0u);
     return pol.calibration_id;
 }
@@ -2402,15 +2401,15 @@ int main(int argc, char **argv) {
         size_t vws = 0u;
         BENCH_CHECK(bobcat_verify_workspace_bytes(64u, &vws) == BOBCAT_OK);
 
-        run_latency_cell(cfg, latency_rows, "A_verify_64cand_cell", "L_verify_64",
-                         "bobcat", "Auto", active_auto_name, "A", "verify_64cand", 1u,
+        run_latency_cell(cfg, latency_rows, "A_verify_64cand_analytic", "L_verify_64_analytic",
+                         "bobcat", "Auto", active_auto_name, "A", "verify_64cand_analytic", 1u,
                          64u * 64u, sizeof(vr), reps, 600u * scale,
                          cands64, sizeof(cands64), &vr, sizeof(vr), true, [&]() {
             BENCH_CHECK(bobcat_verify(&ctx_auto, &pol, &ev64, cands64, 64u, ws.rw(vws), &vr) == BOBCAT_OK);
         });
         int64_t ref_odds = 0;
-        run_latency_cell(cfg, latency_rows, "A_verify_64cand_cell", "L_verify_64",
-                         "ref_verifier_scalar", "Scalar", "Scalar", "A", "verify_64cand", 1u,
+        run_latency_cell(cfg, latency_rows, "A_verify_64cand_analytic", "L_verify_64_analytic",
+                         "ref_verifier_scalar", "Scalar", "Scalar", "A", "verify_64cand_analytic", 1u,
                          64u * 64u, sizeof(ref_odds), reps, 300u * scale,
                          cands64, sizeof(cands64), &ref_odds, sizeof(ref_odds), false, [&]() {
             (void)ref_verifier_lse_scalar(&pol, &ev64, cands64, 64u, &ref_odds);
@@ -3184,14 +3183,31 @@ int main(int argc, char **argv) {
         bobcat_verify_policy_t pol_q2 = pol_q1;
         pol_q2.looks = 2u;
 
-        bobcat_verify_policy_t pol_q_rs44 = pol_q1;
-        (void)bind_cal_cell(
-            bobcat::verify::make_rs1b_cell_tag(44u, 28u, 0x11Du, 0u, 1u, BOBCAT_BASIS_POLY, BOBCAT_RS_GMD_CHASE),
-            pol_q_rs44);
-        bobcat_verify_policy_t pol_q_qr1h = pol_q1;
-        (void)bind_cal_cell(bobcat::verify::make_osd_cell_tag(BOBCAT_OSD_QR1H, 208u, 72u, 2u), pol_q_qr1h);
-        bobcat_verify_policy_t pol_q_ebch3 = pol_q1;
-        (void)bind_cal_cell(bobcat::verify::make_osd_cell_tag(BOBCAT_OSD_EBCH128, 128u, 64u, 3u), pol_q_ebch3);
+        const auto spec_q_rs44 =
+            bobcat::verify::make_rs1b_cell_tag(44u, 28u, 0x11Du, 0u, 1u, BOBCAT_BASIS_POLY, BOBCAT_RS_GMD_CHASE);
+        const auto spec_q_qr1h = bobcat::verify::make_osd_cell_tag(BOBCAT_OSD_QR1H, 208u, 72u, 2u);
+        const auto spec_q_ebch3 = bobcat::verify::make_osd_cell_tag(BOBCAT_OSD_EBCH128, 128u, 64u, 3u);
+        auto make_phase2_cell_policy = [&](const bobcat::verify::DecoderCellSpec &spec,
+                                           double code_rate,
+                                           int32_t ebn0_cdb) noexcept -> bobcat_verify_policy_t {
+            const double esn0 = std::pow(10.0, static_cast<double>(ebn0_cdb) / 1000.0) * code_rate;
+            const double q20_f = std::clamp(std::floor(esn0 * 1048576.0), 1.0, 4294967295.0);
+            const uint32_t true_es_n0_q20 = static_cast<uint32_t>(q20_f);
+            bobcat_verify_policy_t p = pol_q1;
+            bobcat::verify::set_policy_es_n0_q20(&p, true_es_n0_q20);
+            bobcat_verify_policy_t probe = p;
+            probe.tail_mode = BOBCAT_TAIL_CELL;
+            const auto *rec = bobcat::verify::find_calibrated_cell_record(spec, probe);
+            BENCH_CHECK(rec != nullptr);
+            if (true_es_n0_q20 >= rec->min_es_n0_q20) {
+                p.tail_mode = BOBCAT_TAIL_CELL;
+                p.calibration_id = rec->calibration_id;
+            } else {
+                p.tail_mode = BOBCAT_TAIL_ANALYTIC;
+                p.calibration_id = 0u;
+            }
+            return p;
+        };
 
         RefRs256 ref_rs_qr1h(0x11Du, 0u, 1u, 26u, 9u);
         RefRs256 ref_rs_qr44(0x11Du, 0u, 1u, 44u, 28u);
@@ -3219,7 +3235,8 @@ int main(int argc, char **argv) {
                 gen_q8_channel(rng, cw, 352u, 28.0 / 44.0, snr_cdb, llrs, ref128);
                 in_sha.update(llrs, sizeof(llrs));
 
-                bobcat_rx_t rx{ &pol_q_rs44, { llrs, 352u, 16u, 0u }, { nullptr, 0u, 0u, 0u } };
+                const bobcat_verify_policy_t pol_pt = make_phase2_cell_policy(spec_q_rs44, 28.0 / 44.0, snr_cdb);
+                bobcat_rx_t rx{ &pol_pt, { llrs, 352u, 16u, 0u }, { nullptr, 0u, 0u, 0u } };
                 bobcat_result_t rep{};
                 const bobcat_status_t st = bobcat_rs1b_decode_soft(&ctx_auto, &p_rs, &rx, 1u,
                                                                    { nullptr, 0u }, ws.rw(),
@@ -3476,7 +3493,8 @@ int main(int argc, char **argv) {
                 gen_q8_channel(rng, cw, 208u, 72.0 / 208.0, snr_cdb, llrs, ref128);
                 in_sha.update(llrs, sizeof(llrs));
 
-                bobcat_rx_t rx{ &pol_q_qr1h, { llrs, 208u, 16u, 0u }, { ref128, 128u, 16u, 0u } };
+                const bobcat_verify_policy_t pol_pt = make_phase2_cell_policy(spec_q_qr1h, 72.0 / 208.0, snr_cdb);
+                bobcat_rx_t rx{ &pol_pt, { llrs, 208u, 16u, 0u }, { ref128, 128u, 16u, 0u } };
                 uint8_t dec[9]{};
                 bobcat_result_t rep{};
                 const bobcat_status_t st = bobcat_osd_decode(&ctx_auto, &p_qr1h, &rx, ws.rw(), { dec, 9u }, &rep);
@@ -3503,7 +3521,8 @@ int main(int argc, char **argv) {
                 gen_q8_channel(rng, cw, 128u, 0.5, snr_cdb, llrs, ref128);
                 in_sha.update(llrs, sizeof(llrs));
 
-                bobcat_rx_t rx{ &pol_q_ebch3, { llrs, 128u, 16u, 0u }, { ref128, 128u, 16u, 0u } };
+                const bobcat_verify_policy_t pol_pt = make_phase2_cell_policy(spec_q_ebch3, 0.5, snr_cdb);
+                bobcat_rx_t rx{ &pol_pt, { llrs, 128u, 16u, 0u }, { ref128, 128u, 16u, 0u } };
                 uint8_t dec[8]{};
                 bobcat_result_t rep{};
                 const bobcat_status_t st = bobcat_osd_decode(&ctx_auto, &p_ebch3, &rx, ws.rw(), { dec, 8u }, &rep);
@@ -3839,10 +3858,8 @@ int main(int argc, char **argv) {
                 qr.decisions_hash = r_dec_sha.hex();
                 quality_rows.push_back(std::move(qr));
             }
-            const uint64_t min_r_pct =
-                (cfg.legacy_v100_bench && qs.pair == "P_ldpc_datac0") ? 60ULL : 98ULL;
             if (sweep_b_corr == 0u || sweep_r_corr == 0u || sweep_b_corr <= sweep_r_corr ||
-                last_b_corr * 100u < frames_per_pt * 98u || last_r_corr * 100u < frames_per_pt * min_r_pct) {
+                last_b_corr * 100u < frames_per_pt * 98u || last_r_corr * 100u < frames_per_pt * 98u) {
                 std::fprintf(stderr,
                              "FATAL: Phase 2 %s degenerate sweep (sweep_b=%llu, sweep_r=%llu, last_b=%llu/%u, last_r=%llu/%u)\n",
                              qs.pair.c_str(),
@@ -4139,7 +4156,7 @@ int main(int argc, char **argv) {
         });
 
         nsuites.push_back({
-            "H0_ldpc_ft8_ref_dcbias", "dc_biased_ref_null", 2u, 20u, cal_h0_ft8_ref, 174u,
+            "H0_ldpc_ft8_ref_dcbias", "dc_biased_data_unbiased_ref_null", 2u, 20u, cal_h0_ft8_ref, 174u,
             [&](const int16_t *nl, const int16_t *nref, uint32_t, uint8_t *sent, size_t slen,
                 Sha256 &inh, AlignedWorkspace &use_ws, AlignedWorkspace &) {
                 int16_t biased[174];
@@ -4163,7 +4180,7 @@ int main(int argc, char **argv) {
             // R2-P1-02: 4 distinct, non-overwriting H0 rows for VARA control WAVA, control eBCH, bulk combine+decode, and ACK,
             // each hashing strictly the exact LLR/reference/trusted-payload slice consumed by that operation!
             nsuites.push_back({
-                "H0_vara_ctrl_wava", "gaussian_q8_null", 16u, 24u, 0u, 128u,
+                "H0_vara_ctrl_wava", "gaussian_q8_50pct_sync2800_ref_null", 16u, 24u, 0u, 128u,
                 [&](const int16_t *nl, const int16_t *nref, uint32_t tidx,
                     uint8_t *, size_t, Sha256 &inh,
                     AlignedWorkspace &use_ws, AlignedWorkspace &) {
@@ -4192,7 +4209,7 @@ int main(int argc, char **argv) {
             });
 
             nsuites.push_back({
-                "H0_vara_ctrl_ebch", "gaussian_q8_null", 16u, 24u, 0u, 128u,
+                "H0_vara_ctrl_ebch", "gaussian_q8_50pct_sync2800_ref_null", 16u, 24u, 0u, 128u,
                 [&](const int16_t *nl, const int16_t *nref, uint32_t tidx,
                     uint8_t *, size_t, Sha256 &inh,
                     AlignedWorkspace &use_ws, AlignedWorkspace &) {
@@ -4221,7 +4238,7 @@ int main(int argc, char **argv) {
             });
 
             nsuites.push_back({
-                "H0_vara_bulk_combine_decode", "gaussian_q8_null", 40u, 24u, 0u, 147u,
+                "H0_vara_bulk_combine_decode", "gaussian_q8_50pct_sync2800_ref_null", 40u, 24u, 0u, 147u,
                 [&](const int16_t *nl, const int16_t *nref, uint32_t tidx,
                     uint8_t *sent, size_t, Sha256 &inh,
                     AlignedWorkspace &use_ws, AlignedWorkspace &use_vara_st) {
@@ -4264,7 +4281,7 @@ int main(int argc, char **argv) {
             });
 
             nsuites.push_back({
-                "H0_vara_ack", "gaussian_q8_null", 40u, 24u, 0u, 147u,
+                "H0_vara_ack", "gaussian_q8_50pct_sync2800_ref_null", 40u, 24u, 0u, 147u,
                 [&](const int16_t *nl, const int16_t *nref, uint32_t tidx,
                     uint8_t *sent, size_t, Sha256 &inh,
                     AlignedWorkspace &use_ws, AlignedWorkspace &use_vara_st) {
@@ -4321,7 +4338,7 @@ int main(int argc, char **argv) {
 
         if (m3b.adsb) {
             nsuites.push_back({
-                "H0_adsb_df17_repair", "gaussian_q8_null", 1u, 24u, 0u, 112u,
+                "H0_adsb_df17_repair", "gaussian_q8_50pct_trig3200_ref_null", 1u, 24u, 0u, 112u,
                 [&](const int16_t *nl, const int16_t *nref, uint32_t tidx,
                     uint8_t *sent, size_t, Sha256 &inh,
                     AlignedWorkspace &use_ws, AlignedWorkspace &) {

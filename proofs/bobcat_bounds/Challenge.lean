@@ -977,7 +977,13 @@ def stmt_52_wava_fixed_point_sound : Prop :=
         trellisEndState (convNextFin m) sTwin bitsTwin = sTwin →
         (sTwin ≠ topSEnd ∨ bitsTwin ≠ topBits) →
         trellisPathCost (convNextFin m) branchCost 0 sTwin bitsTwin ≤ topDis →
-        wavaDetectCircularTie m branchCost T pass0Norm topDis pass1End topSEnd = true) ∧
+        (∀ (initCert : Bool),
+          wavaPostPassCertified m branchCost T pass0Norm topDis pass1End topSEnd initCert = false) ∧
+        ((∀ (bits : List Bool),
+            bits.length = T →
+            trellisEndState (convNextFin m) topSEnd bits = topSEnd →
+            topDis ≤ trellisPathCost (convNextFin m) branchCost 0 topSEnd bits) →
+          wavaDetectCircularTie m branchCost T pass0Norm topDis pass1End topSEnd = true)) ∧
        ((∀ (s0 : Fin (2 ^ m)) (bits : List Bool),
           bits.length = T →
           trellisEndState (convNextFin m) s0 bits = s0 →

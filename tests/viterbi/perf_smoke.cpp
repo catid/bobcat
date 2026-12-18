@@ -221,8 +221,7 @@ int main() {
         llrs[19] = static_cast<int16_t>(-llrs[19]);
 
         bobcat_verify_policy_t cpol = pol_cell;
-        cpol.calibration_id = bobcat::verify::find_calibrated_cell_id(
-            bobcat::verify::make_viterbi_wava_cell_tag(p), cpol);
+        cpol.calibration_id = bobcat::verify::bind_calibrated_cell_at_floor(bobcat::verify::make_viterbi_wava_cell_tag(p), &cpol);
         REQUIRE(cpol.calibration_id != 0u);
         bobcat_rx_t rx_cell{ &cpol, { llrs, 128u, 16u, 0u }, { ref_llrs, 32u, 16u, 0u } };
         uint8_t out[8] = { 0 };
@@ -273,8 +272,7 @@ int main() {
         llrs[15] = static_cast<int16_t>(-llrs[15]);
 
         bobcat_verify_policy_t cpol = pol_cell;
-        cpol.calibration_id = bobcat::verify::find_calibrated_cell_id(
-            bobcat::verify::make_viterbi_wava_cell_tag(p), cpol);
+        cpol.calibration_id = bobcat::verify::bind_calibrated_cell_at_floor(bobcat::verify::make_viterbi_wava_cell_tag(p), &cpol);
         REQUIRE(cpol.calibration_id != 0u);
         bobcat_rx_t rx{ &cpol, { llrs, cbits, 16u, 0u }, { ref_llrs, 32u, 16u, 0u } };
         uint8_t out[18] = { 0 };
@@ -320,8 +318,7 @@ int main() {
         llrs[43] = static_cast<int16_t>(-llrs[43]);
 
         bobcat_verify_policy_t cpol = pol_cell;
-        cpol.calibration_id = bobcat::verify::find_calibrated_cell_id(
-            bobcat::verify::make_viterbi_wava_cell_tag(p), cpol);
+        cpol.calibration_id = bobcat::verify::bind_calibrated_cell_at_floor(bobcat::verify::make_viterbi_wava_cell_tag(p), &cpol);
         REQUIRE(cpol.calibration_id != 0u);
         bobcat_rx_t rx{ &cpol, { llrs, 368u, 16u, 0u }, { ref_llrs, 32u, 16u, 0u } };
         uint8_t out[28] = { 0 };
@@ -365,8 +362,7 @@ int main() {
         llrs[333] = static_cast<int16_t>(-llrs[333]);
 
         bobcat_verify_policy_t cpol = pol_cell;
-        cpol.calibration_id = bobcat::verify::find_calibrated_cell_id(
-            bobcat::verify::make_viterbi_wava_cell_tag(p), cpol);
+        cpol.calibration_id = bobcat::verify::bind_calibrated_cell_at_floor(bobcat::verify::make_viterbi_wava_cell_tag(p), &cpol);
         REQUIRE(cpol.calibration_id != 0u);
         bobcat_rx_t rx{ &cpol, { llrs, 2060u, 16u, 0u }, { ref_llrs, 32u, 16u, 0u } };
         uint8_t out[128] = { 0 };
@@ -424,8 +420,7 @@ int main() {
         llrs[31] = static_cast<int16_t>(-llrs[31] / 3);
 
         bobcat_verify_policy_t cpol = pol_cell;
-        cpol.calibration_id = bobcat::verify::find_calibrated_cell_id(
-            bobcat::verify::make_mlse_cell_tag(p), cpol);
+        cpol.calibration_id = bobcat::verify::bind_calibrated_cell_at_floor(bobcat::verify::make_mlse_cell_tag(p), &cpol);
         REQUIRE(cpol.calibration_id != 0u);
         bobcat_rx_t rx{ &cpol, { llrs, 256u, 16u, 0u }, { ref_llrs, 32u, 16u, 0u } };
         uint8_t out[16] = { 0 };

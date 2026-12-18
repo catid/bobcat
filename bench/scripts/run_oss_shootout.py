@@ -355,6 +355,23 @@ def main() -> int:
         raise AssertionError(
             f"bobcat-bench-bobcat binary drift vs build_manifest.json ({act_bobcat_adapter_sha} != {exp_bobcat_adapter_sha})"
         )
+    ka9q_so_path = sandbox / "build/ka9q/libfec.so"
+    if not ka9q_so_path.is_file():
+        raise FileNotFoundError(f"Missing KA9Q shared library {ka9q_so_path}")
+    act_ka9q_so_sha = hashlib.sha256(ka9q_so_path.read_bytes()).hexdigest()
+    exp_ka9q_so_sha = build_manifest.get("ka9q_libfec_so_sha256", "")
+    if not exp_ka9q_so_sha or act_ka9q_so_sha != exp_ka9q_so_sha:
+        raise AssertionError(
+            f"KA9Q libfec.so drift vs build_manifest.json ({act_ka9q_so_sha} != {exp_ka9q_so_sha})"
+        )
+    exp_libbobcat_path = build_manifest.get("libbobcat_so_path", "")
+    exp_libbobcat_sha = build_manifest.get("libbobcat_so_sha256", "")
+    if exp_libbobcat_path and Path(exp_libbobcat_path).resolve() == libbobcat.resolve():
+        act_libbobcat_sha = hashlib.sha256(libbobcat.read_bytes()).hexdigest()
+        if not exp_libbobcat_sha or act_libbobcat_sha != exp_libbobcat_sha:
+            raise AssertionError(
+                f"libbobcat.so drift vs build_manifest.json ({act_libbobcat_sha} != {exp_libbobcat_sha})"
+            )
     for bname, meta in manifest_adapters.items():
         bpath = bin_dir / bname
         if not bpath.is_file():
@@ -362,6 +379,16 @@ def main() -> int:
         act_bsha = hashlib.sha256(bpath.read_bytes()).hexdigest()
         if act_bsha != meta["bin_sha256"]:
             raise AssertionError(f"{bname}: bin_sha256 {act_bsha} != build_manifest.json {meta['bin_sha256']}")
+        lib_rel = meta.get("lib_relpath", "")
+        exp_lsha = meta.get("lib_sha256", "")
+        if not lib_rel or not exp_lsha:
+            raise AssertionError(f"{bname}: missing lib_relpath/lib_sha256 in build_manifest.json")
+        lpath = sandbox / lib_rel
+        if not lpath.is_file():
+            raise FileNotFoundError(f"{bname}: missing bound library artifact {lpath}")
+        act_lsha = hashlib.sha256(lpath.read_bytes()).hexdigest()
+        if act_lsha != exp_lsha:
+            raise AssertionError(f"{bname}: {lib_rel} sha256 {act_lsha} != build_manifest.json {exp_lsha}")
         live_repo_sha = resolve_git_sha(sandbox / "deps" / meta["repo"])
         if live_repo_sha != meta["git_sha"]:
             raise AssertionError(f"{bname}: deps/{meta['repo']} HEAD {live_repo_sha} != build_manifest.json {meta['git_sha']}")
@@ -420,8 +447,15 @@ def main() -> int:
                 ]
 
             rec = run_cmd_json(taskset_prefix, cmd)
-            bin_target = libbobcat if is_bobcat else (bin_dir / bin_name)
-            rec["bin_sha256"] = hashlib.sha256(bin_target.read_bytes()).hexdigest()
+            if is_bobcat:
+                rec["bin_sha256"] = hashlib.sha256(libbobcat.read_bytes()).hexdigest()
+            elif bin_name == "bobcat-bench-ka9q":
+                h_ka9q = hashlib.sha256((bin_dir / bin_name).read_bytes())
+                h_ka9q.update(b"\0libfec.so\0")
+                h_ka9q.update(ka9q_so_path.read_bytes())
+                rec["bin_sha256"] = h_ka9q.hexdigest()
+            else:
+                rec["bin_sha256"] = hashlib.sha256((bin_dir / bin_name).read_bytes()).hexdigest()
 
             # Strict gate assertions
             if rec.get("workload") != workload:

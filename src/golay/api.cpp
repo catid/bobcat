@@ -441,7 +441,7 @@ bobcat_status_t golay_short_decode_soft_entry(
     bobcat_verify_result_t vr{};
     st = bobcat::verify::evaluate_candidates(
         *tbl, pol_eff, ev, cand_list, prop->cand_count, { verify_ws, 4352u }, &vr,
-        bobcat::verify::make_golay_short_cell_tag(*p),
+        bobcat::verify::with_rx_widths(bobcat::verify::make_golay_short_cell_tag(*p), *rx),
         static_cast<uint32_t>(rx->reference.count));
     if (st != BOBCAT_OK) {
         return st;

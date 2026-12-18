@@ -348,23 +348,38 @@ int main() {
         pol_cell.tail_mode = BOBCAT_TAIL_CELL;
         pol_cell.fa_bits = 20u;
         pol_cell.odds_bits = 10u;
-        pol_cell.calibration_id = bobcat::verify::find_calibrated_cell_id(
-            bobcat::verify::make_golay_short_cell_tag(p.profile, p.algorithm), pol_cell);
+        pol_cell.calibration_id = bobcat::verify::bind_calibrated_cell_at_floor(
+            bobcat::verify::make_golay_short_cell_tag(p.profile, p.algorithm), &pol_cell);
         CHECK(pol_cell.calibration_id != 0u);
-        int8_t clean_m17[24];
+        int16_t clean_m17[24];
+        int8_t clean_m17_q3[24];
+        int16_t strong_ref16[32];
         for (uint32_t i = 0u; i < 24u; ++i) {
-            clean_m17[i] = (((cw_valid[i >> 3u] >> (7u - (i & 7u))) & 1u) != 0u) ? int8_t{-100} : int8_t{100};
+            const bool one = (((cw_valid[i >> 3u] >> (7u - (i & 7u))) & 1u) != 0u);
+            clean_m17[i] = one ? int16_t{-2400} : int16_t{2400};
+            clean_m17_q3[i] = one ? int8_t{-100} : int8_t{100};
         }
+        for (uint32_t i = 0u; i < 32u; ++i) strong_ref16[i] = 2800;
         rx.policy = &pol_cell;
-        rx.data = { clean_m17, 24u, 8u, 0u };
+        // R3-P0-03: 8-bit Q3 LLRs MUST fail closed with BOBCAT_ERR_CALIBRATION under BOBCAT_TAIL_CELL!
+        rx.data = { clean_m17_q3, 24u, 8u, 0u };
+        rx.reference = { strong_ref16, 32u, 16u, 0u };
+        CHECK(bobcat_golay_short_decode_soft(&ctx, &p, &rx, ws, { ro_page, 16u },
+                                             ro_rep) == BOBCAT_ERR_CALIBRATION);
+        rx.data = { clean_m17, 24u, 16u, 0u };
         rx.reference = { strong_ref, 32u, 8u, 0u };
+        CHECK(bobcat_golay_short_decode_soft(&ctx, &p, &rx, ws, { ro_page, 16u },
+                                             ro_rep) == BOBCAT_ERR_CALIBRATION);
+        // Calibrated 16-bit Q8 data + 16-bit Q8 reference at >= min_es_n0_q20 succeeds:
+        rx.data = { clean_m17, 24u, 16u, 0u };
+        rx.reference = { strong_ref16, 32u, 16u, 0u };
         uint8_t dec_m17[2]{};
         bobcat_result_t rep_m17{};
         CHECK(bobcat_golay_short_decode_soft(&ctx, &p, &rx, ws, { dec_m17, 2u }, &rep_m17) == BOBCAT_OK);
         CHECK(dec_m17[0] == d_valid[0] && dec_m17[1] == d_valid[1]);
         CHECK((rep_m17.verify.flags & BOBCAT_V_CALIBRATED) != 0u);
-        int8_t clean_poc32_neg[32]{};
-        rx.data = { clean_poc32_neg, 32u, 8u, 0u };
+        int16_t clean_poc32_neg[32]{};
+        rx.data = { clean_poc32_neg, 32u, 16u, 0u };
         CHECK(bobcat_golay_short_decode_soft(&ctx, &p_poc32, &rx, ws, { ro_page, 16u },
                                              ro_rep) == BOBCAT_ERR_CALIBRATION);
         // R2-P0-01: BT_HEC calibrated at uap=0x47 MUST reject uap=0x48 under BOBCAT_TAIL_CELL!
@@ -372,13 +387,13 @@ int main() {
         bobcat_golay_short_params_t p_bt48 = p_bt47;
         p_bt48.uap = 0x48u;
         bobcat_verify_policy_t pol_bt = pol_cell;
-        pol_bt.calibration_id = bobcat::verify::find_calibrated_cell_id(
-            bobcat::verify::make_golay_short_cell_tag(p_bt47), pol_bt);
+        pol_bt.calibration_id = bobcat::verify::bind_calibrated_cell_at_floor(
+            bobcat::verify::make_golay_short_cell_tag(p_bt47), &pol_bt);
         CHECK(pol_bt.calibration_id != 0u);
-        int8_t clean_bt[54];
-        memset(clean_bt, 100, sizeof(clean_bt));
+        int16_t clean_bt[54];
+        for (int i = 0; i < 54; ++i) clean_bt[i] = 2400;
         rx.policy = &pol_bt;
-        rx.data = { clean_bt, 54u, 8u, 0u };
+        rx.data = { clean_bt, 54u, 16u, 0u };
         CHECK(bobcat_golay_short_decode_soft(&ctx, &p_bt48, &rx, ws, { ro_page, 16u },
                                              ro_rep) == BOBCAT_ERR_CALIBRATION);
 

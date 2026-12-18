@@ -93,15 +93,20 @@ int main() {
     // 4. Verify lossless structural DecoderCellSpec lookup, R2-P0-01..03 regime invariants & Q_cell enclosure
     {
         // Global table audit across 100% of registered cells (R2-P0-02 & R2-P0-03)
-        CHECK(bobcat::verify::kCalibratedCellCount == 153u);
+        CHECK(bobcat::verify::kCalibratedCellCount == 161u);
+        size_t above_0db_cells = 0u;
         for (size_t i = 0u; i < bobcat::verify::kCalibratedCellCount; ++i) {
             const auto &rec = bobcat::verify::kCalibratedCells[i];
             CHECK(rec.spec.family != bobcat::verify::kFamilyStandalone);
+            CHECK(rec.spec.llr_widths == 0u);
             CHECK(rec.cal_ref_bits == rec.min_ref_bits);
             CHECK(rec.min_llr_scale_q16 == 65536u && rec.max_llr_scale_q16 == 65536u);
             CHECK(rec.min_np_excess_q16 > 0u);
-            CHECK(rec.min_es_n0_q20 > 1048576u);
+            CHECK(rec.min_es_n0_q20 > 0u);
+            if (rec.min_es_n0_q20 > 1048576u) ++above_0db_cells;
         }
+
+        CHECK(above_0db_cells == 155u);
 
         // R2-P0-02: Standalone kVerifyStandaloneCellTag is forbidden in both registry & external bobcat_verify()
         CHECK(bobcat::verify::find_calibrated_cell_id(
@@ -130,7 +135,16 @@ int main() {
             pol.looks = 1u;
 
             bobcat::verify::CalibratedCellInfo cell{};
+            // R3-P0-01: Unmodified default es_n0_q20 == 1048576u (0 dB) and es_n0_q20 == 0u MUST fail closed!
+            CHECK(!bobcat::verify::lookup_calibrated_cell(pol.calibration_id, specs[m], pol, &cell));
+            pol.es_n0_q20 = 0u;
+            CHECK(!bobcat::verify::lookup_calibrated_cell(pol.calibration_id, specs[m], pol, &cell));
+            (void)bobcat::verify::bind_calibrated_cell_at_floor(specs[m], &pol);
+            CHECK(pol.calibration_id == cid);
             CHECK(bobcat::verify::lookup_calibrated_cell(pol.calibration_id, specs[m], pol, &cell));
+            // R3-P0-03: Non-Q8 8-bit data or reference width MUST fail closed!
+            CHECK(!bobcat::verify::lookup_calibrated_cell(pol.calibration_id, bobcat::verify::with_llr_widths(specs[m], 8u, 16u), pol, &cell));
+            CHECK(!bobcat::verify::lookup_calibrated_cell(pol.calibration_id, bobcat::verify::with_llr_widths(specs[m], 16u, 8u), pol, &cell));
 
             // Standalone tag or cross-decoder tag MUST fail closed
             CHECK(!bobcat::verify::lookup_calibrated_cell(pol.calibration_id, bobcat::verify::kVerifyStandaloneCellTag, pol, &cell));
@@ -172,9 +186,12 @@ int main() {
             // R2-P0-03: Explicit es_n0_q20 below calibrated SNR floor fails closed
             pol.es_n0_q20 = cell.min_es_n0_q20 - 1u;
             CHECK(!bobcat::verify::lookup_calibrated_cell(pol.calibration_id, specs[m], pol, &cell));
+            pol.es_n0_q20 = 0u;
+            CHECK(!bobcat::verify::lookup_calibrated_cell(pol.calibration_id, specs[m], pol, &cell));
+            pol.es_n0_q20 = 1048576u;
+            CHECK(!bobcat::verify::lookup_calibrated_cell(pol.calibration_id, specs[m], pol, &cell));
             pol.es_n0_q20 = cell.min_es_n0_q20;
             CHECK(bobcat::verify::lookup_calibrated_cell(pol.calibration_id, specs[m], pol, &cell));
-            pol.es_n0_q20 = 1048576u;
 
             // R2-P0-02: Standalone external bobcat_verify() MUST reject BOBCAT_TAIL_CELL with BOBCAT_ERR_CALIBRATION
             {
@@ -230,7 +247,7 @@ int main() {
             // (a) BT_HEC uap = 0x47 vs 0x48
             const auto bt47 = bobcat::verify::make_golay_short_cell_tag(BOBCAT_SHORT_BT_HEC, BOBCAT_SHORT_ML, 0x47u);
             const auto bt48 = bobcat::verify::make_golay_short_cell_tag(BOBCAT_SHORT_BT_HEC, BOBCAT_SHORT_ML, 0x48u);
-            pol.calibration_id = bobcat::verify::find_calibrated_cell_id(bt47, pol);
+            pol.calibration_id = bobcat::verify::bind_calibrated_cell_at_floor(bt47, &pol);
             CHECK(pol.calibration_id != 0u);
             CHECK(bobcat::verify::lookup_calibrated_cell(pol.calibration_id, bt47, pol, &cell));
             CHECK(!bobcat::verify::lookup_calibrated_cell(pol.calibration_id, bt48, pol, &cell));
@@ -240,7 +257,7 @@ int main() {
             const auto ml_ok = bobcat::verify::make_mlse_cell_tag(BOBCAT_FM0, 128u, 1u, 1u, 1u, 0u);
             const auto ml_bad_lvl = bobcat::verify::make_mlse_cell_tag(BOBCAT_FM0, 128u, 1u, 1u, 0u, 0u);
             const auto ml_bad_bit = bobcat::verify::make_mlse_cell_tag(BOBCAT_FM0, 128u, 1u, 1u, 1u, 1u);
-            pol.calibration_id = bobcat::verify::find_calibrated_cell_id(ml_ok, pol);
+            pol.calibration_id = bobcat::verify::bind_calibrated_cell_at_floor(ml_ok, &pol);
             CHECK(pol.calibration_id != 0u);
             CHECK(bobcat::verify::lookup_calibrated_cell(pol.calibration_id, ml_ok, pol, &cell));
             CHECK(!bobcat::verify::lookup_calibrated_cell(pol.calibration_id, ml_bad_lvl, pol, &cell));
@@ -254,14 +271,14 @@ int main() {
             for (uint32_t b = 0u; b < 20u; ++b) er160_bad[b * 2u] = 0xFFu;
             const auto rs_gmd0 = bobcat::verify::make_rs1b_cell_tag(155u, 125u, 0x11Du, 1u, 1u, BOBCAT_BASIS_POLY, BOBCAT_RS_GMD_CHASE, 0u, nullptr);
             const auto rs_gmd8 = bobcat::verify::make_rs1b_cell_tag(155u, 125u, 0x11Du, 1u, 1u, BOBCAT_BASIS_POLY, BOBCAT_RS_GMD_CHASE, 8u, er160_ok);
-            pol.calibration_id = bobcat::verify::find_calibrated_cell_id(rs_gmd0, pol);
+            pol.calibration_id = bobcat::verify::bind_calibrated_cell_at_floor(rs_gmd0, &pol);
             CHECK(pol.calibration_id != 0u);
             CHECK(bobcat::verify::lookup_calibrated_cell(pol.calibration_id, rs_gmd0, pol, &cell));
             CHECK(!bobcat::verify::lookup_calibrated_cell(pol.calibration_id, rs_gmd8, pol, &cell));
 
             const auto rs_er_ok = bobcat::verify::make_rs1b_cell_tag(155u, 125u, 0x11Du, 1u, 1u, BOBCAT_BASIS_POLY, BOBCAT_RS_BIT_ERASURES, 160u, er160_ok);
             const auto rs_er_bad = bobcat::verify::make_rs1b_cell_tag(155u, 125u, 0x11Du, 1u, 1u, BOBCAT_BASIS_POLY, BOBCAT_RS_BIT_ERASURES, 160u, er160_bad);
-            pol.calibration_id = bobcat::verify::find_calibrated_cell_id(rs_er_ok, pol);
+            pol.calibration_id = bobcat::verify::bind_calibrated_cell_at_floor(rs_er_ok, &pol);
             CHECK(pol.calibration_id != 0u);
             CHECK(bobcat::verify::lookup_calibrated_cell(pol.calibration_id, rs_er_ok, pol, &cell));
             CHECK(!bobcat::verify::lookup_calibrated_cell(pol.calibration_id, rs_er_bad, pol, &cell));
@@ -273,7 +290,7 @@ int main() {
             const auto vb_2rv = bobcat::verify::make_vara_hf_bulk_cell_tag(512u, BOBCAT_RATE_1_2, 17u, 2u);
             const auto vb_rep = bobcat::verify::make_vara_hf_bulk_cell_tag(512u, BOBCAT_RATE_1_2, 3u, 2u);
             const auto vb_3rv = bobcat::verify::make_vara_hf_bulk_cell_tag(512u, BOBCAT_RATE_1_2, 273u, 3u);
-            pol.calibration_id = bobcat::verify::find_calibrated_cell_id(vb_2rv, pol);
+            pol.calibration_id = bobcat::verify::bind_calibrated_cell_at_floor(vb_2rv, &pol);
             CHECK(pol.calibration_id != 0u);
             CHECK(bobcat::verify::lookup_calibrated_cell(pol.calibration_id, vb_2rv, pol, &cell));
             CHECK(!bobcat::verify::lookup_calibrated_cell(pol.calibration_id, vb_rep, pol, &cell));
@@ -287,7 +304,7 @@ int main() {
             uint8_t g16_bad[8] = { 0xFFu, 0x81u, 0x00u, 0x43u, 0x00u, 0x25u, 0x00u, 0x18u };
             const auto osd_ok = bobcat::verify::make_osd_cell_tag(BOBCAT_OSD_CUSTOM, 16u, 4u, 0u, g16_ok, 8u);
             const auto osd_bad = bobcat::verify::make_osd_cell_tag(BOBCAT_OSD_CUSTOM, 16u, 4u, 0u, g16_bad, 8u);
-            pol.calibration_id = bobcat::verify::find_calibrated_cell_id(osd_ok, pol);
+            pol.calibration_id = bobcat::verify::bind_calibrated_cell_at_floor(osd_ok, &pol);
             CHECK(pol.calibration_id != 0u);
             CHECK(bobcat::verify::lookup_calibrated_cell(pol.calibration_id, osd_ok, pol, &cell));
             CHECK(!bobcat::verify::lookup_calibrated_cell(pol.calibration_id, osd_bad, pol, &cell));

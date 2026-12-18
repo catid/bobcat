@@ -94,11 +94,19 @@ int main() {
     }
     CHECK(num_ctxs >= 2u);
 
+    struct AlignedFreeGuard {
+        void *p = nullptr;
+        ~AlignedFreeGuard() { free(p); }
+    };
     void *ws_s = nullptr, *ws_t = nullptr, *st_s = nullptr, *st_t = nullptr;
     CHECK(posix_memalign(&ws_s, 64u, 2097152u) == 0);
+    AlignedFreeGuard g_ws_s{ws_s};
     CHECK(posix_memalign(&ws_t, 64u, 2097152u) == 0);
+    AlignedFreeGuard g_ws_t{ws_t};
     CHECK(posix_memalign(&st_s, 64u, 66048u) == 0);
+    AlignedFreeGuard g_st_s{st_s};
     CHECK(posix_memalign(&st_t, 64u, 66048u) == 0);
+    AlignedFreeGuard g_st_t{st_t};
 
     // 1. Cross-ISA bit-exact differential parity across QRN, WAVA/eBCH control, and all 25 (k, rate) QC cells!
     SplitMix64 rng(0xB137D1FF2026ULL);
@@ -331,13 +339,13 @@ int main() {
         bobcat_verify_policy_t pol{};
         CHECK(bobcat_verify_policy_init(&pol, sizeof(pol)) == BOBCAT_OK);
         bobcat_vara_hf_params_t p = { sizeof(p), BOBCAT_ABI_VERSION, 512u, BOBCAT_RATE_1_2, BOBCAT_CONTROL_WAVA, 0x1111u, 0x2222u, 0u };
-        pol.tail_mode = BOBCAT_TAIL_CELL;
         pol.fa_bits = 24u;
         pol.odds_bits = 20u;
         pol.looks = 12u;
-        pol.calibration_id = bobcat::verify::find_calibrated_cell_id(
-            bobcat::verify::make_vara_hf_bulk_cell_tag(p.k, p.rate), pol);
-        CHECK(pol.calibration_id != 0u);
+        const auto vspec_1rv = bobcat::verify::make_vara_hf_bulk_cell_tag(p.k, p.rate);
+        const auto *vrec_1rv = bobcat::verify::find_calibrated_cell_record(
+            vspec_1rv, BOBCAT_MODEL_SIGN, pol.fa_bits, pol.odds_bits, pol.looks);
+        CHECK(vrec_1rv != nullptr);
         uint8_t pay[54];
         for (uint32_t i = 0u; i < 54u; ++i) pay[i] = static_cast<uint8_t>(i * 7u + 3u);
         bobcat_round_t rnd = { BOBCAT_HF_DATA, 0u, 0u, 0u, p.session, p.sequence, 512u, BOBCAT_RATE_1_2 };
@@ -353,6 +361,15 @@ int main() {
         for (int si = 0; si < 9; ++si) {
             const double ebn0 = pow(10.0, snrs[si] / 10.0);
             const double sigma2 = 1.0 / (2.0 * 0.5 * ebn0); // R = 512/1024 = 0.5
+            const uint32_t pt_es_q20 = static_cast<uint32_t>(floor((0.5 * ebn0) * 1048576.0));
+            bobcat::verify::set_policy_es_n0_q20(&pol, pt_es_q20);
+            if (pt_es_q20 >= vrec_1rv->min_es_n0_q20) {
+                pol.tail_mode = BOBCAT_TAIL_CELL;
+                pol.calibration_id = vrec_1rv->calibration_id;
+            } else {
+                pol.tail_mode = BOBCAT_TAIL_ANALYTIC;
+                pol.calibration_id = 0u;
+            }
             const double sigma = sqrt(sigma2);
             SplitMix64 srng(0xB01C512ULL + static_cast<uint64_t>(si));
             uint32_t err_qc = 0u, err_rs = 0u;
@@ -411,13 +428,13 @@ int main() {
         bobcat_verify_policy_t pol{};
         CHECK(bobcat_verify_policy_init(&pol, sizeof(pol)) == BOBCAT_OK);
         bobcat_vara_hf_params_t p = { sizeof(p), BOBCAT_ABI_VERSION, 512u, BOBCAT_RATE_1_2, BOBCAT_CONTROL_WAVA, 0x3333u, 0x4444u, 0u };
-        pol.tail_mode = BOBCAT_TAIL_CELL;
         pol.fa_bits = 24u;
         pol.odds_bits = 20u;
         pol.looks = 16u;
-        pol.calibration_id = bobcat::verify::find_calibrated_cell_id(
-            bobcat::verify::make_vara_hf_bulk_cell_tag(p.k, p.rate, 17u, 2u), pol);
-        CHECK(pol.calibration_id != 0u);
+        const auto vspec_2rv = bobcat::verify::make_vara_hf_bulk_cell_tag(p.k, p.rate, 17u, 2u);
+        const auto *vrec_2rv = bobcat::verify::find_calibrated_cell_record(
+            vspec_2rv, BOBCAT_MODEL_SIGN, pol.fa_bits, pol.odds_bits, pol.looks);
+        CHECK(vrec_2rv != nullptr);
         uint8_t pay[54];
         for (uint32_t i = 0u; i < 54u; ++i) pay[i] = static_cast<uint8_t>(0xA5u ^ i);
         bobcat_round_t rnd0 = { BOBCAT_HF_DATA, 0u, 0u, 0u, p.session, p.sequence, 512u, BOBCAT_RATE_1_2 };
@@ -435,6 +452,15 @@ int main() {
         for (int si = 0; si < 8; ++si) {
             const double ebn0 = pow(10.0, snrs[si] / 10.0);
             const double sigma2 = 1.0 / (2.0 * (512.0 / 1664.0) * ebn0);
+            const uint32_t pt_es_q20 = static_cast<uint32_t>(floor(((512.0 / 1664.0) * ebn0) * 1048576.0));
+            bobcat::verify::set_policy_es_n0_q20(&pol, pt_es_q20);
+            if (pt_es_q20 >= vrec_2rv->min_es_n0_q20) {
+                pol.tail_mode = BOBCAT_TAIL_CELL;
+                pol.calibration_id = vrec_2rv->calibration_id;
+            } else {
+                pol.tail_mode = BOBCAT_TAIL_ANALYTIC;
+                pol.calibration_id = 0u;
+            }
             const double sigma = sqrt(sigma2);
             const uint32_t nom_q24 = static_cast<uint32_t>(floor(sigma2 * 16777216.0 + 0.5));
             SplitMix64 srng(0x77770000ULL + static_cast<uint64_t>(si));
@@ -527,10 +553,6 @@ int main() {
         CHECK(fer_uni[3] >= 2.0 * (fer_qrn[3] > 1e-4 ? fer_qrn[3] : 1e-4));
     }
 
-    free(st_t);
-    free(st_s);
-    free(ws_t);
-    free(ws_s);
     printf("PASS: test_vara_hf_differential (7-ISA bit-exactness across all 25 QC cells + all 3 Section 5.4 dB gates)\n");
     return 0;
 }

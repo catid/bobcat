@@ -273,9 +273,7 @@ int main() {
         for (uint32_t b = 0u; b < 20u; ++b) er160_cal[b] = 0xFFu;
         bobcat_verify_policy_t cell_pol = pol;
         cell_pol.tail_mode = BOBCAT_TAIL_CELL;
-        cell_pol.calibration_id = bobcat::verify::find_calibrated_cell_id(
-            bobcat::verify::make_rs1b_cell_tag(gp, 160u, er160_cal),
-            cell_pol);
+        cell_pol.calibration_id = bobcat::verify::bind_calibrated_cell_at_floor(bobcat::verify::make_rs1b_cell_tag(gp, 160u, er160_cal), &cell_pol);
         CHECK(cell_pol.calibration_id != 0u);
 
         // (a) Calibrated 160-bit contiguous burst erasure mask succeeds under BOBCAT_TAIL_CELL

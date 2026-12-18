@@ -2171,9 +2171,13 @@ def convNativeTraceback (m : Nat)
     Fin (2 ^ m) × List Bool × Bool :=
   convNativeTracebackRev m winRows.reverse dst [] false
 
-/-- Native circular WAVA tie detector (`src/viterbi/engine.cpp:2312-2355`):
+/-- Native circular WAVA tie detector (`src/viterbi/engine.cpp:2322-2355`, corresponding to
+    `preprune_tie`):
     1. Runs single-source native forward ACS + backward survivor traceback from `topSEnd`,
-       flagging a tie if `closedTop < topDis` or `(closedTop = topDis && tieTb)` (`(wb & 2u) != 0u`);
+       flagging a tie iff `closedTop = topDis && tieTb` (`(wb & 2u) != 0u`); when
+       `closedTop < topDis`, production clears `circular_ml_certified` without raising
+       `preprune_tie` (`src/viterbi/engine.cpp:2320-2322`, modeled separately by
+       `wavaPostPassCertified` below);
     2. Otherwise checks every `sOther != topSEnd` with `pass0Norm + pass1End sOther <= topDis`
        via single-source native forward ACS, flagging a tie whenever `closedO <= topDis`. -/
 def wavaDetectCircularTie (m : Nat)
@@ -2184,7 +2188,7 @@ def wavaDetectCircularTie (m : Nat)
   let (_, _, tieTb) := convNativeTraceback m winTop topSEnd
   let sameStateTie : Bool :=
     match endTop topSEnd with
-    | some cTop => decide (cTop < topDis) || (decide (cTop = topDis) && tieTb)
+    | some cTop => decide (cTop = topDis) && tieTb
     | none => false
   if sameStateTie then
     true
@@ -2199,6 +2203,21 @@ def wavaDetectCircularTie (m : Nat)
         | none => false
       else
         false)
+
+/-- Native post-pass circular ML certification flag (`src/viterbi/engine.cpp:2320-2355`,
+    corresponding to `circular_ml_certified`): retains `initCertified` iff `closedTop >= topDis`
+    (so `!(cTop < topDis)`) and `!wavaDetectCircularTie`. -/
+def wavaPostPassCertified (m : Nat)
+    (branchCost : Nat → Fin (2 ^ m) → Bool → Int)
+    (T : Nat) (pass0Norm topDis : Int) (pass1End : Fin (2 ^ m) → Int)
+    (topSEnd : Fin (2 ^ m)) (initCertified : Bool) : Bool :=
+  let (endTop, _) := convNativeForwardWin m branchCost T topSEnd
+  let sameStateSubopt : Bool :=
+    match endTop topSEnd with
+    | some cTop => decide (cTop < topDis)
+    | none => false
+  initCertified && !sameStateSubopt &&
+    !wavaDetectCircularTie m branchCost T pass0Norm topDis pass1End topSEnd
 
 /-- Apply circular WAVA `BOBCAT_V_TIE` (`preprune_tie`) evidence gate to a verification outcome
     (`src/viterbi/engine.cpp:2420, 2431-2440`): raising `prepruneTie = true` sets `hasTie = true`

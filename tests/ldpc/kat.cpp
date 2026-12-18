@@ -198,8 +198,7 @@ static void verify_ft8_folded_crc_and_type1_grammar() {
 
     uint8_t dec[10] = {};
     bobcat_result_t rep{};
-    pol.calibration_id = bobcat::verify::find_calibrated_cell_id(
-        bobcat::verify::make_ldpc_hf_cell_tag(p_fold), pol);
+    pol.calibration_id = bobcat::verify::bind_calibrated_cell_at_floor(bobcat::verify::make_ldpc_hf_cell_tag(p_fold), &pol);
     CHECK(pol.calibration_id != 0u);
     bobcat_rx_t rx = { &pol, { llrs, 174u, 16u, 0u }, { ref_good, 64u, 16u, 0u } };
     CHECK(bobcat_ldpc_hf_decode(&ctx, &p_fold, &rx, { ws, sizeof(ws) }, { dec, 10u }, &rep) == BOBCAT_OK);
@@ -214,8 +213,7 @@ static void verify_ft8_folded_crc_and_type1_grammar() {
     p_unfold.iterations = 1u;
     // Folded calibration_id passed to unfolded p_unfold MUST fail closed with BOBCAT_ERR_CALIBRATION!
     CHECK(bobcat_ldpc_hf_decode(&ctx, &p_unfold, &rx, { ws, sizeof(ws) }, { dec, 10u }, &rep_unf) == BOBCAT_ERR_CALIBRATION);
-    pol.calibration_id = bobcat::verify::find_calibrated_cell_id(
-        bobcat::verify::make_ldpc_hf_cell_tag(p_unfold), pol);
+    pol.calibration_id = bobcat::verify::bind_calibrated_cell_at_floor(bobcat::verify::make_ldpc_hf_cell_tag(p_unfold), &pol);
     CHECK(pol.calibration_id != 0u);
     CHECK(bobcat_ldpc_hf_decode(&ctx, &p_unfold, &rx, { ws, sizeof(ws) }, { dec, 10u }, &rep_unf) == BOBCAT_OK);
     // BC-P0-03: Mismatched iterations budget (2 vs calibrated 1) MUST fail closed with BOBCAT_ERR_CALIBRATION!
@@ -346,8 +344,7 @@ static void verify_all_22_profiles_analytic_and_cell() {
                 const uint32_t pos = (f * 17u + 5u) % spec->n_wire;
                 llrs16[pos] = (llrs16[pos] < 0) ? int16_t{120} : int16_t{-120};
             }
-            pol_cell.calibration_id = bobcat::verify::find_calibrated_cell_id(
-                bobcat::verify::make_ldpc_hf_cell_tag(p), pol_cell);
+            pol_cell.calibration_id = bobcat::verify::bind_calibrated_cell_at_floor(bobcat::verify::make_ldpc_hf_cell_tag(p), &pol_cell);
             CHECK(pol_cell.calibration_id != 0u);
             bobcat_rx_t rx16 = {
                 &pol_cell,
@@ -380,8 +377,7 @@ static void verify_concurrent_threads_shared_immutable_context() {
     bobcat_verify_policy_t shared_pols[4]{};
     for (uint32_t i = 0u; i < 4u; ++i) {
         shared_pols[i] = shared_pol_base;
-        shared_pols[i].calibration_id = bobcat::verify::find_calibrated_cell_id(
-            bobcat::verify::make_ldpc_hf_cell_tag(kSharedGids[i], 25u, kSharedOrds[i], 0u), shared_pols[i]);
+        shared_pols[i].calibration_id = bobcat::verify::bind_calibrated_cell_at_floor(bobcat::verify::make_ldpc_hf_cell_tag(kSharedGids[i], 25u, kSharedOrds[i], 0u), &shared_pols[i]);
         CHECK(shared_pols[i].calibration_id != 0u);
     }
 
@@ -666,9 +662,20 @@ static void verify_v101_hardening_regressions() {
 
         // Exhaustively sweep W=6 shells across s6 in [31..39] (straddling 32 and m6_cap_bm[0]=38) in basis m_new = 2
         // and verify production `deep_batch_meta[16]` batching + `unpack_and_dedup_deep_batch_meta` matches the oracle!
+        // R3-P2-01: Compute expected codeword XOR independently from the requested row indices (NEVER from production diff_c!)
         uint64_t deep_batch_meta[16] = {};
+        uint64_t indep_expected_diff[16][4] = {};
         uint32_t bcnt = 0u;
         uint32_t seen_vis = 0u, seen_unvis = 0u;
+        auto xor_rows_indep = [&](const uint32_t *idxs, uint32_t n_idxs, uint64_t out4[4]) {
+            out4[0] = out4[1] = out4[2] = out4[3] = 0ULL;
+            for (uint32_t k = 0u; k < n_idxs; ++k) {
+                const uint32_t r = idxs[k];
+                for (uint32_t w = 0u; w < 4u; ++w) {
+                    out4[w] ^= r4_b[2][4u * r + w];
+                }
+            }
+        };
         auto verify_batch = [&]() {
             for (uint32_t c = 0u; c < bcnt; ++c) {
                 uint64_t diff_c[4] = {};
@@ -676,7 +683,11 @@ static void verify_v101_hardening_regressions() {
                     deep_batch_meta[c], r4_b[2], 2u, 2u,
                     piv_mask_all, str5_mask_all, str6_mask_all,
                     m5_cap_bm, m6_cap_bm, diff_c);
-                const bool ref_vis = oracle_in_earlier_bases(diff_c, 2u);
+                CHECK(diff_c[0] == indep_expected_diff[c][0] &&
+                      diff_c[1] == indep_expected_diff[c][1] &&
+                      diff_c[2] == indep_expected_diff[c][2] &&
+                      diff_c[3] == indep_expected_diff[c][3]);
+                const bool ref_vis = oracle_in_earlier_bases(indep_expected_diff[c], 2u);
                 CHECK(prod_vis == ref_vis);
                 if (prod_vis) ++seen_vis;
                 else ++seen_unvis;
@@ -689,6 +700,8 @@ static void verify_v101_hardening_regressions() {
                     for (uint32_t l = 2u; l < q; ++l) {
                         for (uint32_t j = 1u; j < l; ++j) {
                             for (uint32_t i = 0u; i < j; ++i) {
+                                const uint32_t rows6[6] = { s6, r5, q, l, j, i };
+                                xor_rows_indep(rows6, 6u, indep_expected_diff[bcnt]);
                                 deep_batch_meta[bcnt++] = bobcat::ldpc::pack_deep_w6_meta(s6, r5, q, l, j, i);
                                 if (bcnt == 16u) verify_batch();
                             }
@@ -703,6 +716,8 @@ static void verify_v101_hardening_regressions() {
                 for (uint32_t l = 2u; l < q; ++l) {
                     for (uint32_t j = 1u; j < l; ++j) {
                         for (uint32_t i = 0u; i < j; ++i) {
+                            const uint32_t rows5[5] = { r5, q, l, j, i };
+                            xor_rows_indep(rows5, 5u, indep_expected_diff[bcnt]);
                             deep_batch_meta[bcnt++] = bobcat::ldpc::pack_deep_w5_meta(r5, q, l, j, i);
                             if (bcnt == 16u) verify_batch();
                         }

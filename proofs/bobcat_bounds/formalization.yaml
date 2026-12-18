@@ -20,9 +20,10 @@ project:
     CRC conditioning, and Q_cell cell posteriors, MRIP invertible basis selection,
     reflected-Gray OSD shells, ML early-stop thresholds, eBCH(128,64) distance 22,
     and restricted erasures, syndrome-cut ML trellises, last-deviation list-Viterbi
-    partitions and bounded sorted frontier step invariants, tail-biting early-exit
-    WAVA closure, tie-aware ACS exactness, and Pass-0 unconstrained-minimum plus
-    cross-state circular ML certification, and FM0/Miller line-code trellises, HF
+    partitions and bounded sorted frontier step invariants, unconditional four-pass
+    tail-biting WAVA closure (1-bit pass survivor origins), separate post-pass 2-bit
+    tie-aware ACS verification, and Pass-0 unconstrained-minimum plus cross-state
+    circular ML certification, and FM0/Miller line-code trellises, HF
     systematic LDPC kernels (incl. TC128 and FreeDV shortening), clamp-for-min-only
     layered normalized min-sum with -16,384 shortened variable pins, signed int16
     accumulator bounds up to column degree <= 129, and finite 2-row/3-row/list-row

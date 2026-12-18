@@ -35,7 +35,7 @@ struct alignas(64) bobcat_vara_state_t {
     uint32_t clamped_any;
     uint32_t ref_nonzero_all;
     uint32_t ref_total_obs;
-    uint32_t pad_u32;
+    uint32_t non_q8_any;
     int64_t common_lo_sum_q16;
     int64_t common_hi_sum_q16;
     int64_t abs_llr_sum_q8;

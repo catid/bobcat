@@ -1396,7 +1396,7 @@ bobcat_status_t osd_decode_entry(
     bobcat_verify_result_t vr{};
     st = verify::evaluate_candidates(
         *core_tbl, pol, ev, ws->cands, tr.list_len, { ws->verify_ws, sizeof(ws->verify_ws) }, &vr,
-        verify::make_osd_cell_tag(*p),
+        verify::with_rx_widths(verify::make_osd_cell_tag(*p), *rx),
         static_cast<uint32_t>(rx->reference.count));
     if (st != BOBCAT_OK) {
         return st;

@@ -67,10 +67,10 @@ static void *noise_worker(void *raw) {
         profiles[i].k = p_ks[i];
         const bobcat::verify::DecoderCellSpec otag = bobcat::verify::make_osd_cell_tag(p_ids[i], p_ns[i], p_ks[i], p_ord[i]);
         pol_cells[i] = pol_cell;
-        pol_cells[i].calibration_id = bobcat::verify::find_calibrated_cell_id(otag, pol_cells[i]);
+        pol_cells[i].calibration_id = bobcat::verify::bind_calibrated_cell_at_floor(otag, &pol_cells[i]);
         CHECK(pol_cells[i].calibration_id != 0u);
         pol_refs[i] = pol_ref;
-        pol_refs[i].calibration_id = bobcat::verify::find_calibrated_cell_id(otag, pol_refs[i]);
+        pol_refs[i].calibration_id = bobcat::verify::bind_calibrated_cell_at_floor(otag, &pol_refs[i]);
         CHECK(pol_refs[i].calibration_id != 0u);
     }
 

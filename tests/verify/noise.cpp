@@ -119,6 +119,9 @@ static bool run_h1_positive_sanity(
     pol.fa_bits = 20u;
     pol.odds_bits = spec.odds_bits;
     pol.looks = 1u;
+    if (spec.tail_mode == BOBCAT_TAIL_CELL && spec.decoder_spec.family != bobcat::verify::kFamilyStandalone) {
+        (void)bobcat::verify::bind_calibrated_cell_at_floor(spec.decoder_spec, &pol);
+    }
 
     size_t ws_req = 0u;
     if (bobcat_verify_workspace_bytes(spec.l_cands, &ws_req) != BOBCAT_OK) {
@@ -129,7 +132,9 @@ static bool run_h1_positive_sanity(
     std::memset(ref_zero, 0, sizeof(ref_zero));
 
     uint32_t accepted_ok = 0u;
-    const double sigma = std::sqrt(0.5);
+    const double sigma = (spec.tail_mode == BOBCAT_TAIL_CELL && spec.decoder_spec.family != bobcat::verify::kFamilyStandalone)
+        ? std::sqrt(static_cast<double>(pol.sigma2_q20) / 1048576.0)
+        : std::sqrt(0.5);
 
     for (uint64_t t = 0u; t < 64u; ++t) {
         const uint64_t seed = bobcat::test_util::b1_trial_seed("m0_h1_sanity", spec.name, 0, "train", t);
@@ -273,6 +278,10 @@ int main() {
         pol.fa_bits = 20u;
         pol.odds_bits = spec.odds_bits;
         pol.looks = 1u;
+        if (spec.tail_mode == BOBCAT_TAIL_CELL) {
+            pol.calibration_id = bobcat::verify::bind_calibrated_cell_at_floor(spec.decoder_spec, &pol);
+            CHECK(pol.calibration_id != 0u);
+        }
 
         size_t ws_req = 0u;
         CHECK(bobcat_verify_workspace_bytes(spec.l_cands, &ws_req) == BOBCAT_OK);

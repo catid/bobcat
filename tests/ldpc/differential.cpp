@@ -224,8 +224,8 @@ static void verify_cross_isa_bit_exact_parity() {
             }
 
             bobcat_verify_policy_t cur_pol_cell = pol_cell;
-            cur_pol_cell.calibration_id = bobcat::verify::find_calibrated_cell_id(
-                bobcat::verify::make_ldpc_hf_cell_tag(p), cur_pol_cell);
+            cur_pol_cell.calibration_id = bobcat::verify::bind_calibrated_cell_at_floor(
+                bobcat::verify::make_ldpc_hf_cell_tag(p), &cur_pol_cell);
             CHECK(cur_pol_cell.calibration_id != 0u);
             const bobcat_verify_policy_t *use_pol = ((t & 1u) == 0u) ? &cur_pol_cell : &pol_analytic;
             bobcat_rx_t rx = {
@@ -831,9 +831,10 @@ static void verify_section_5_4_row5_large_bp_zero_delta() {
     pol.odds_bits      = 4u;
 
     for (uint32_t gid : row5_ids) {
-        pol.calibration_id = bobcat::verify::find_calibrated_cell_id(
-            bobcat::verify::make_ldpc_hf_cell_tag(gid, 25u, 0u, 0u), pol);
-        CHECK(pol.calibration_id != 0u);
+        const auto *rec_r5 = bobcat::verify::find_calibrated_cell_record(
+            bobcat::verify::make_ldpc_hf_cell_tag(gid, 25u, 0u, 0u),
+            BOBCAT_MODEL_SIGN, pol.fa_bits, pol.odds_bits, pol.looks);
+        CHECK(rec_r5 != nullptr);
         const LdpcProfileSpec *spec = get_profile_spec(gid);
         CHECK(spec != nullptr);
         const size_t u_bytes = (spec->u_bits + 7u) >> 3u;
@@ -841,6 +842,15 @@ static void verify_section_5_4_row5_large_bp_zero_delta() {
         const double rate = static_cast<double>(spec->u_bits) / static_cast<double>(spec->n_wire);
         const double ebn0_db = (rate > 0.70) ? 3.50 : 2.00;
         const double esn0 = std::pow(10.0, ebn0_db / 10.0) * rate;
+        const uint32_t true_es_q20 = static_cast<uint32_t>(std::floor(esn0 * 1048576.0));
+        bobcat::verify::set_policy_es_n0_q20(&pol, true_es_q20 > 0u ? true_es_q20 : 1u);
+        if (true_es_q20 >= rec_r5->min_es_n0_q20) {
+            pol.tail_mode = BOBCAT_TAIL_CELL;
+            pol.calibration_id = rec_r5->calibration_id;
+        } else {
+            pol.tail_mode = BOBCAT_TAIL_ANALYTIC;
+            pol.calibration_id = 0u;
+        }
         const double sigma = std::sqrt(1.0 / (2.0 * esn0));
         const double llr_mult_q8 = (2.0 / (sigma * sigma)) / std::log(2.0) * 256.0;
 

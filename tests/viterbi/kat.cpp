@@ -567,9 +567,7 @@ int main() {
         for (int i = 0; i < 8; ++i) REQUIRE(out[i] == 0xEEu);
         bobcat_verify_policy_t pol_c = pol_a;
         pol_c.tail_mode = BOBCAT_TAIL_CELL;
-        pol_c.calibration_id = bobcat::verify::find_calibrated_cell_id(
-            bobcat::verify::make_viterbi_wava_cell_tag(pk9),
-            pol_c);
+        pol_c.calibration_id = bobcat::verify::bind_calibrated_cell_at_floor(bobcat::verify::make_viterbi_wava_cell_tag(pk9), &pol_c);
         REQUIRE(pol_c.calibration_id != 0u);
         bobcat_rx_t rx_c{ &pol_c, { llrs, 128u, 16u, 0u }, { ref32, 32u, 16u, 0u } };
         REQUIRE(bobcat_viterbi_wava_decode(&ctx, &pk9, &rx_c, { wsk9, wk9 }, { out, 8u }, &rep) == BOBCAT_ERR_REJECTED_UNVERIFIED);
@@ -592,8 +590,7 @@ int main() {
         pol_ml.fa_bits = 20u;
         pol_ml.odds_bits = 10u;
         pol_ml.looks = 1u;
-        pol_ml.calibration_id = bobcat::verify::find_calibrated_cell_id(
-            bobcat::verify::make_mlse_cell_tag(pml_ok), pol_ml);
+        pol_ml.calibration_id = bobcat::verify::bind_calibrated_cell_at_floor(bobcat::verify::make_mlse_cell_tag(pml_ok), &pol_ml);
         REQUIRE(pol_ml.calibration_id != 0u);
         bobcat_mlse_params_t pml_bad = pml_ok;
         pml_bad.last_level = 0u;
@@ -604,6 +601,30 @@ int main() {
         bobcat_rx_t rx_ml{ &pol_ml, { ml_llrs, 256u, 16u, 0u }, { ref32, 32u, 16u, 0u } };
         REQUIRE(bobcat_mlse_decode(&ctx, &pml_bad, &rx_ml, { wsk9, wk9 }, { out_ml, 16u }, &rep) == BOBCAT_ERR_CALIBRATION);
         for (int i = 0; i < 16; ++i) REQUIRE(out_ml[i] == 0xEEu);
+        // R3-P0-01: Default 0.00 dB (es_n0_q20 == 1048576u) and es_n0_q20 == 0u MUST fail closed on FM0!
+        // Encode a valid FM0 codeword from last_level = 1 so valid SNR accepts while 0 dB / Q3 reject:
+        for (int t = 0; t < 128; ++t) {
+            // FM0 all-zero data from l = 1: a = l ^ 1, d = a ^ 1 = l => alternating (0,1), (0,1), ...
+            ml_llrs[2 * t]     =  2400; // a = 0
+            ml_llrs[2 * t + 1] = -2400; // d = 1
+        }
+        bobcat_verify_policy_t pol_ml_0db = pol_ml;
+        pol_ml_0db.es_n0_q20 = 1048576u; // 0.00 dB default from bobcat_verify_policy_init
+        bobcat_rx_t rx_ml_0db{ &pol_ml_0db, { ml_llrs, 256u, 16u, 0u }, { ref32, 32u, 16u, 0u } };
+        REQUIRE(bobcat_mlse_decode(&ctx, &pml_ok, &rx_ml_0db, { wsk9, wk9 }, { out_ml, 16u }, &rep) == BOBCAT_ERR_CALIBRATION);
+        for (int i = 0; i < 16; ++i) REQUIRE(out_ml[i] == 0xEEu);
+        pol_ml_0db.es_n0_q20 = 0u;
+        REQUIRE(bobcat_mlse_decode(&ctx, &pml_ok, &rx_ml_0db, { wsk9, wk9 }, { out_ml, 16u }, &rep) == BOBCAT_ERR_CALIBRATION);
+        for (int i = 0; i < 16; ++i) REQUIRE(out_ml[i] == 0xEEu);
+        // R3-P0-03: 8-bit Q3 LLRs under valid >= floor SNR MUST fail closed on FM0 under BOBCAT_TAIL_CELL!
+        int8_t fm0_q3[256];
+        for (int i = 0; i < 256; ++i) fm0_q3[i] = (ml_llrs[i] < 0) ? int8_t{-96} : int8_t{96};
+        bobcat_rx_t rx_ml_q3{ &pol_ml, { fm0_q3, 256u, 8u, 0u }, { ref32, 32u, 16u, 0u } };
+        REQUIRE(bobcat_mlse_decode(&ctx, &pml_ok, &rx_ml_q3, { wsk9, wk9 }, { out_ml, 16u }, &rep) == BOBCAT_ERR_CALIBRATION);
+        for (int i = 0; i < 16; ++i) REQUIRE(out_ml[i] == 0xEEu);
+        // Positive control: 16-bit Q8 at calibrated >= floor SNR succeeds with BOBCAT_V_CALIBRATED!
+        REQUIRE(bobcat_mlse_decode(&ctx, &pml_ok, &rx_ml, { wsk9, wk9 }, { out_ml, 16u }, &rep) == BOBCAT_OK);
+        REQUIRE(rep.verify.accepted == 1u && (rep.verify.flags & BOBCAT_V_CALIBRATED) != 0u);
         for (int i = 0; i < 8; ++i) REQUIRE(out[i] == 0xEEu);
         free(wsk9);
     }

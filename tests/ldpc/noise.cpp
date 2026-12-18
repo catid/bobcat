@@ -125,11 +125,11 @@ int main() {
                     cfgs[ci].graph_id, cfgs[ci].iterations, cfgs[ci].order, cfgs[ci].fold_crc);
                 pol_cells[ci] = pol_analytic;
                 pol_cells[ci].tail_mode = BOBCAT_TAIL_CELL;
-                pol_cells[ci].calibration_id = bobcat::verify::find_calibrated_cell_id(ltag, pol_cells[ci]);
+                pol_cells[ci].calibration_id = bobcat::verify::bind_calibrated_cell_at_floor(ltag, &pol_cells[ci]);
                 CHECK(pol_cells[ci].calibration_id != 0u);
                 pol_refs[ci] = pol_cells[ci];
                 pol_refs[ci].model = BOBCAT_MODEL_REFERENCE;
-                pol_refs[ci].calibration_id = bobcat::verify::find_calibrated_cell_id(ltag, pol_refs[ci]);
+                pol_refs[ci].calibration_id = bobcat::verify::bind_calibrated_cell_at_floor(ltag, &pol_refs[ci]);
                 CHECK(pol_refs[ci].calibration_id != 0u);
             }
 

@@ -418,6 +418,9 @@ private def kAuditTieCost : Nat → Fin (2 ^ 1) → Bool → Int :=
   fun t _ b =>
     if t == 0 then 3 else (if b then 9 else 2)
 
+private def kAuditSuboptCost : Nat → Fin (2 ^ 1) → Bool → Int :=
+  fun t s b => if t == 0 then (if s.val == 0 && !b then 1 else 5) else (if b then 9 else 2)
+
 theorem witness_52 :
     (convNativeTraceback 1 (convNativeForwardWin 1 kAuditTieCost 2 ⟨0, by decide⟩).2 ⟨0, by decide⟩).2.2 = true ∧
     (∃ (s1 s2 : Fin (2 ^ 1)) (p1 p2 : List Bool),
@@ -436,7 +439,11 @@ theorem witness_52 :
       (wavaApplyTieGate
         (wavaDetectCircularTie 1 kAuditTieCost 2 5 5
           (fun s => if s.val == 0 then 0 else 7) ⟨0, by decide⟩)
-        kAuditVrOk)).1 = OpStatus.errRejectedUnverified := by
+        kAuditVrOk)).1 = OpStatus.errRejectedUnverified ∧
+    (wavaDetectCircularTie 1 kAuditSuboptCost 2 3 7
+      (fun s => if s.val == 0 then 0 else 7) ⟨0, by decide⟩ = false ∧
+     wavaPostPassCertified 1 kAuditSuboptCost 2 3 7
+      (fun s => if s.val == 0 then 0 else 7) ⟨0, by decide⟩ true = false) := by
   let pass1End : Fin (2 ^ 1) → Int := fun s => if s.val == 0 then 0 else 7
   have hDecomp : ∀ (s : Fin (2 ^ 1)) (c : Int) (orig : Fin (2 ^ 1)) (p : List Bool) (tie : Bool),
       wavaPass0UnconstrainedTie (convNextFin 1) kAuditTieCost 2 s = some (c, orig, p, tie) →
@@ -482,6 +489,11 @@ theorem witness_52 :
                     rw [hS1]
                     cases b0 <;> cases b1 <;> decide
                 | _ + 2 => omega
+  have hOptSame0 : ∀ (bits : List Bool),
+      bits.length = 2 →
+      trellisEndState (convNextFin 1) ⟨0, by decide⟩ bits = ⟨0, by decide⟩ →
+      (5 : Int) ≤ trellisPathCost (convNextFin 1) kAuditTieCost 0 ⟨0, by decide⟩ bits :=
+    hOptAll ⟨0, by decide⟩
   have hNatSpec := (BobcatBounds.wava_fixed_point_sound).2.2.2 1 kAuditTieCost 2 (by decide)
   have hSync := (hNatSpec.1 ⟨0, by decide⟩ ⟨0, by decide⟩).2.2 5 rfl
   have hTbTrue :
@@ -500,10 +512,40 @@ theorem witness_52 :
     (by decide) rfl rfl rfl hDecomp
   have hDetTrue :
       wavaDetectCircularTie 1 kAuditTieCost 2 5 5 pass1End ⟨0, by decide⟩ = true :=
-    hCirc.1 ⟨0, by decide⟩ [true, false] rfl rfl (Or.inr (by decide)) (by decide)
+    (hCirc.1 ⟨0, by decide⟩ [true, false] rfl rfl (Or.inr (by decide)) (by decide)).2 hOptSame0
   have hSound := hCirc.2 hOptAll hDetTrue
   have hRej := hSound.2 ⟨[0xAA#8], kAuditVrFail, [], []⟩ [0xBB#8] 1 1 kAuditVrOk
-  exact ⟨hTbTrue, hSound.1, hRej.2.1, hRej.2.2.2⟩
+  let pass1Sub : Fin (2 ^ 1) → Int := fun s => if s.val == 0 then 0 else 7
+  have hDecompSub : ∀ (s : Fin (2 ^ 1)) (c : Int) (orig : Fin (2 ^ 1)) (p : List Bool) (tie : Bool),
+      wavaPass0UnconstrainedTie (convNextFin 1) kAuditSuboptCost 2 s = some (c, orig, p, tie) →
+      c = 3 + pass1Sub s := by
+    intro ⟨s, hs⟩ c orig p tie hSome
+    match s with
+    | 0 =>
+        have hE : wavaPass0UnconstrainedTie (convNextFin 1) kAuditSuboptCost 2 ⟨0, hs⟩ =
+            some (3, ⟨0, by decide⟩, [false, false], false) := rfl
+        rw [hE] at hSome
+        injection hSome with hT
+        rcases Prod.mk.inj hT with ⟨rfl, _⟩
+        rfl
+    | 1 =>
+        have hE : wavaPass0UnconstrainedTie (convNextFin 1) kAuditSuboptCost 2 ⟨1, hs⟩ =
+            some (10, ⟨0, by decide⟩, [false, true], false) := rfl
+        rw [hE] at hSome
+        injection hSome with hT
+        rcases Prod.mk.inj hT with ⟨rfl, _⟩
+        rfl
+    | _ + 2 => omega
+  have hNatSub := (BobcatBounds.wava_fixed_point_sound).2.2.2 1 kAuditSuboptCost 2 (by decide)
+  have hCircSub := hNatSub.2 3 7 pass1Sub ⟨0, by decide⟩ [true, false]
+    (by decide) rfl rfl rfl hDecompSub
+  have hCertDrop :
+      wavaPostPassCertified 1 kAuditSuboptCost 2 3 7 pass1Sub ⟨0, by decide⟩ true = false :=
+    (hCircSub.1 ⟨0, by decide⟩ [false, false] rfl rfl (Or.inr (by decide)) (by decide)).1 true
+  have hNoTieSub :
+      wavaDetectCircularTie 1 kAuditSuboptCost 2 3 7 pass1Sub ⟨0, by decide⟩ = false := by
+    decide
+  exact ⟨hTbTrue, hSound.1, hRej.2.1, hRej.2.2.2, hNoTieSub, hCertDrop⟩
 
 theorem witness_54 :
     binMatMul (sysPermutedG (fun _ _ : Fin 1 => true) (binMatId 1) id)
@@ -880,8 +922,9 @@ private def isVacuousTrueType : Expr → Bool
   | _ => false
 
 /-- Rejects any witness type that is `True`, retains uninstantiated universal quantifiers or
-    implication hypotheses (`Expr.forallE`), contains a trivial conjunct/disjunct, or states a
-    syntactically reflexive `x = x` / `x <= x` tautology. -/
+    implication hypotheses (`Expr.forallE`), wraps an existential (`Exists`) around a trivial body
+    (e.g. `∃ x : Nat, x = x`), contains a trivial conjunct/disjunct, or states a syntactically
+    reflexive `x = x` / `x <= x` / `x < x` / `x ↔ x` / `(x == x)` / `¬False` tautology. -/
 private def isTrivialWitnessPropAux : Nat → Expr → Bool
   | 0, _ => true
   | fuel + 1, e =>
@@ -889,24 +932,106 @@ private def isTrivialWitnessPropAux : Nat → Expr → Bool
     | .const n _ => n == ``True
     | .forallE _ _ _ _ => true
     | .mdata _ inner => isTrivialWitnessPropAux fuel inner
+    | .letE _ _ val body _ =>
+      if body.hasLooseBVars then
+        isTrivialWitnessPropAux fuel (body.instantiate1 val)
+      else
+        isTrivialWitnessPropAux fuel body
     | _ =>
       let fn := e.getAppFn
       let args := e.getAppArgs
       if fn.isConstOf ``True then
         true
+      else if fn.isConstOf ``Exists && args.size == 2 then
+        match args[1]! with
+        | .lam _ _ body _ => isTrivialWitnessPropAux fuel body
+        | .mdata _ (.lam _ _ body _) => isTrivialWitnessPropAux fuel body
+        | _ => true
+      else if fn.isConstOf ``Not && args.size == 1 then
+        args[0]!.isConstOf ``False
+      else if fn.isConstOf ``Iff && args.size == 2 then
+        args[0]! == args[1]!
       else if fn.isConstOf ``And && args.size == 2 then
         isTrivialWitnessPropAux fuel args[0]! || isTrivialWitnessPropAux fuel args[1]!
       else if fn.isConstOf ``Or && args.size == 2 then
         isTrivialWitnessPropAux fuel args[0]! || isTrivialWitnessPropAux fuel args[1]!
       else if fn.isConstOf ``Eq && args.size == 3 then
         args[1]! == args[2]!
+      else if fn.isConstOf ``BEq.beq && args.size == 4 then
+        args[2]! == args[3]!
       else if fn.isConstOf ``LE.le && args.size == 4 then
+        args[2]! == args[3]!
+      else if fn.isConstOf ``LT.lt && args.size == 4 then
         args[2]! == args[3]!
       else
         false
 
 private def isTrivialWitnessProp (e : Expr) : Bool :=
   isTrivialWitnessPropAux 32 e
+
+/-- Collects live constant references in `e`, discarding unused `let _ := dead; body` bindings and
+    unused beta-redexes `(fun _ => body) dead` so vacuous theorem citations cannot spoof usage. -/
+private def collectLiveUsedConstants (e : Expr) : NameSet :=
+  match e with
+  | .const n _ => NameSet.empty.insert n
+  | .app (.lam _ _ body _) arg =>
+    if body.hasLooseBVars then
+      collectLiveUsedConstants body ∪ collectLiveUsedConstants arg
+    else
+      collectLiveUsedConstants body
+  | .app f a => collectLiveUsedConstants f ∪ collectLiveUsedConstants a
+  | .lam _ ty body _ => collectLiveUsedConstants ty ∪ collectLiveUsedConstants body
+  | .forallE _ ty body _ => collectLiveUsedConstants ty ∪ collectLiveUsedConstants body
+  | .letE _ ty val body _ =>
+    if body.hasLooseBVars then
+      collectLiveUsedConstants ty ∪ collectLiveUsedConstants val ∪ collectLiveUsedConstants body
+    else
+      collectLiveUsedConstants body
+  | .mdata _ inner => collectLiveUsedConstants inner
+  | .proj _ _ inner => collectLiveUsedConstants inner
+  | _ => NameSet.empty
+
+private def isBobcatDomainSymbol (n : Name) : Bool :=
+  (`BobcatBounds).isPrefixOf n && !(`BobcatBounds.AxiomAudit).isPrefixOf n
+
+/-- Collects `BobcatBounds.*` specification symbols appearing in `e` (unfolding local `AxiomAudit`
+    helper definitions up to bounded depth so witness propositions must share concrete domain
+    vocabulary with their target `Challenge.stmt_<id>` obligation). -/
+private def collectDomainSymbolsAux (env : Environment) : Nat → Expr → NameSet
+  | 0, _ => NameSet.empty
+  | fuel + 1, e =>
+    let direct := e.getUsedConstants.foldl (init := NameSet.empty) fun acc n =>
+      if isBobcatDomainSymbol n then
+        acc.insert n
+      else if (`BobcatBounds.AxiomAudit).isPrefixOf n then
+        match env.find? n with
+        | some ci =>
+          match ci.value? with
+          | some v => acc ∪ collectDomainSymbolsAux env fuel v
+          | none => acc
+        | none => acc
+      else
+        acc
+    direct
+
+private def verifyWitnessAuditSelfTests : CommandElabM Unit := do
+  -- Negative control 1 (R3-P2-07): `∃ x : Nat, x = x` MUST be rejected as trivial
+  let natTy := mkConst ``Nat
+  let eqReflBody := Expr.lam `x natTy (mkApp3 (mkConst ``Eq [Level.one]) natTy (.bvar 0) (.bvar 0)) .default
+  let vacExists := mkApp2 (mkConst ``Exists [Level.one]) natTy eqReflBody
+  if !isTrivialWitnessProp vacExists then
+    throwError "AxiomAudit self-test failed: `∃ x : Nat, x = x` was not rejected by isTrivialWitnessProp"
+
+  -- Negative control 2 (R3-P2-07): dead `let _ := thm; body` MUST strip unused theorem reference
+  let fakeThm := `BobcatBounds.wava_trace_closed
+  let deadLet := Expr.letE `_ natTy (mkConst fakeThm) (mkConst ``Nat.zero) false
+  if (collectLiveUsedConstants deadLet).contains fakeThm then
+    throwError "AxiomAudit self-test failed: dead `let _ := thm` leaked into collectLiveUsedConstants"
+
+  -- Negative control 3: dead beta-redex `(fun _ => body) thm` MUST strip unused theorem reference
+  let deadBeta := Expr.app (Expr.lam `_ natTy (mkConst ``Nat.zero) .default) (mkConst fakeThm)
+  if (collectLiveUsedConstants deadBeta).contains fakeThm then
+    throwError "AxiomAudit self-test failed: dead `(fun _ => body) thm` leaked into collectLiveUsedConstants"
 
 private def isProjectModule (modName : Name) : Bool :=
   modName == `BobcatBounds ||
@@ -1019,6 +1144,7 @@ def verifyNonVacuousWitnesses
     (obligations : List AuditedObligation)
     (witnesses : List AuditedWitness)
     (mandatoryIds : List Nat) : CommandElabM Unit := do
+  verifyWitnessAuditSelfTests
   let env ← getEnv
   for reqId in mandatoryIds do
     if !(witnesses.any (fun w => w.ledgerId == reqId)) then
@@ -1033,12 +1159,13 @@ def verifyNonVacuousWitnesses
     seenWIds := aw.ledgerId :: seenWIds
     seenWNames := aw.witnessName :: seenWNames
 
-    match obligations.find? (fun ob => ob.ledgerId == aw.ledgerId) with
-    | some ob =>
-      if ob.thmName != aw.thmName then
-        throwError "AxiomAudit: witness ledger ID {aw.ledgerId} targets '{aw.thmName}', expected '{ob.thmName}'"
-    | none =>
-      throwError "AxiomAudit: witness references unknown ledger ID {aw.ledgerId}"
+    let ob ← match obligations.find? (fun ob => ob.ledgerId == aw.ledgerId) with
+      | some ob =>
+        if ob.thmName != aw.thmName then
+          throwError "AxiomAudit: witness ledger ID {aw.ledgerId} targets '{aw.thmName}', expected '{ob.thmName}'"
+        pure ob
+      | none =>
+        throwError "AxiomAudit: witness references unknown ledger ID {aw.ledgerId}"
 
     let wv ← match env.find? aw.witnessName with
       | some (ConstantInfo.thmInfo wv) => pure wv
@@ -1048,9 +1175,19 @@ def verifyNonVacuousWitnesses
     if isTrivialWitnessProp wv.type then
       throwError "AxiomAudit: witness '{aw.witnessName}' has trivial, implicational, or uninstantiated type"
 
+    let stmtExpr ← match env.find? ob.stmtName with
+      | some (ConstantInfo.defnInfo dv) => pure dv.value
+      | _ => throwError "AxiomAudit: missing Challenge definition '{ob.stmtName}'"
+    let stmtSyms := collectDomainSymbolsAux env 4 stmtExpr
+    let witSyms := collectDomainSymbolsAux env 4 wv.type
+    let sharesObligationDomain := witSyms.toList.any (fun s => stmtSyms.contains s)
+    if !sharesObligationDomain then
+      throwError "AxiomAudit: witness '{aw.witnessName}' type shares 0 BobcatBounds domain definitions with '{ob.stmtName}'"
+
+    let liveUsed := collectLiveUsedConstants wv.value
+    if !liveUsed.contains aw.thmName then
+      throwError "AxiomAudit: witness '{aw.witnessName}' proof term does not live-invoke '{aw.thmName}'"
     let used := wv.value.getUsedConstants
-    if !used.contains aw.thmName then
-      throwError "AxiomAudit: witness '{aw.witnessName}' proof term does not invoke '{aw.thmName}'"
 
     for bad in forbiddenKernelRefs do
       if wv.type.getUsedConstants.contains bad || used.contains bad then

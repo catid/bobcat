@@ -825,7 +825,7 @@ static bobcat_status_t decode_one_gmd_chase(
     bobcat_verify_result_t vr{};
     st = verify::evaluate_candidates(
         core_tbl, pol, ev, ss->cand_list, num_surv, { ss->verify_ws, req_vws }, &vr,
-        verify::make_rs1b_cell_tag(rs_params, e_pre, (e_pre != 0u) ? er_w : nullptr),
+        verify::with_rx_widths(verify::make_rs1b_cell_tag(rs_params, e_pre, (e_pre != 0u) ? er_w : nullptr), rx_w),
         static_cast<uint32_t>(rx_w.reference.count));
     if (st != BOBCAT_OK) {
         return st;
@@ -1248,7 +1248,7 @@ static bobcat_status_t decode_one_bit_erasures(
     bobcat_verify_result_t vr{};
     st = verify::evaluate_candidates(
         core_tbl, pol, ev, ss->cand_list, 1u, { ss->verify_ws, req_vws }, &vr,
-        verify::make_rs1b_cell_tag(rs_params, e_bit, er_bits_msb),
+        verify::with_rx_widths(verify::make_rs1b_cell_tag(rs_params, e_bit, er_bits_msb), rx_w),
         static_cast<uint32_t>(rx_w.reference.count));
     if (st != BOBCAT_OK) {
         return st;

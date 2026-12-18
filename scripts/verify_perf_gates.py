@@ -350,7 +350,6 @@ def verify_lean_logadd_fixture_parity(logadd_inc_raw: str, fixtures_lean_raw: st
     return errs
 
 
-SELF_TEST_COUNT = 46
 
 
 def check_source_map(files: Dict[str, str]) -> List[str]:
@@ -768,15 +767,60 @@ def _parse_csv_strict(text: str, expected_cols: Sequence[str], label: str) -> Tu
     return out, errs
 
 
+
+@functools.lru_cache(maxsize=4)
+def load_registered_cells_from_inc(inc_text: str) -> Dict[int, Tuple[int, int, int, int, int]]:
+    """Parse src/generated/cell_bounds.inc -> {calibration_id: (family, model, fa_bits, odds_bits, looks)}."""
+    reg: Dict[int, Tuple[int, int, int, int, int]] = {}
+    num_re = re.compile(r"0x[0-9a-fA-F]+|\b\d+\b")
+    in_table = False
+    for line in inc_text.splitlines():
+        if "kCalibratedCells[]" in line:
+            in_table = True
+            continue
+        if not in_table:
+            continue
+        if "};" in line:
+            break
+        if "DecoderCellSpec" not in line:
+            continue
+        clean = line.replace("DecoderCellSpec", " ").replace("ULL", "").replace("u", "")
+        vals = [int(m.group(0), 0) for m in num_re.finditer(clean)]
+        if len(vals) >= 17:
+            cal_id = vals[0]
+            family = vals[1]
+            model = vals[13]
+            fa_bits = vals[14]
+            odds_bits = vals[15]
+            looks = vals[16]
+            reg[cal_id] = (family, model, fa_bits, odds_bits, looks)
+    return reg
+
+
+def _default_registered_cells() -> Dict[int, Tuple[int, int, int, int, int]]:
+    inc_path = Path(__file__).resolve().parent.parent / "src/generated/cell_bounds.inc"
+    if inc_path.is_file():
+        return load_registered_cells_from_inc(inc_path.read_text(encoding="utf-8"))
+    return {}
+
+
+def deterministic_h0_seed_hash(cell: str, shard: str = "0", split: str = "release") -> str:
+    return hashlib.sha256(f"B1/alarms/{cell}/{shard}/{split}/0".encode("ascii")).hexdigest()
+
 def evaluate_csv_bundle(
     base_csvs: Dict[str, str],
     cand_csvs: Dict[str, str],
     floors: Dict[str, Any],
     max_reg_pct: decimal.Decimal,
+    cell_registry: Optional[Dict[int, Tuple[int, int, int, int, int]]] = None,
 ) -> List[str]:
     errors: List[str] = []
     if not max_reg_pct.is_finite() or max_reg_pct < decimal.Decimal("0") or max_reg_pct > decimal.Decimal("5"):
         return [f"--max-regression-pct {max_reg_pct} outside finite [0, 5]"]
+
+    active_registry = _default_registered_cells() if cell_registry is None else cell_registry
+    base_file_shas: Dict[str, Set[str]] = {}
+    cand_file_shas: Dict[str, Set[str]] = {}
 
     for req_name, cols in (
         ("latency.csv", LATENCY_COLS),
@@ -793,6 +837,14 @@ def evaluate_csv_bundle(
         errors.extend(c_err)
         if b_err or c_err:
             continue
+        b_shas = {r["sha"] for r in b_rows if "sha" in r}
+        c_shas = {r["sha"] for r in c_rows if "sha" in r}
+        base_file_shas[req_name] = b_shas
+        cand_file_shas[req_name] = c_shas
+        if len(c_shas) > 1:
+            errors.append(
+                f"candidate/{req_name}: mixed revision SHAs across rows ({sorted(c_shas)})"
+            )
 
         if req_name == "quality.csv":
             def _index_quality(rows: Sequence[Dict[str, str]], tag: str) -> Dict[Tuple[str, str, str, str], Dict[str, str]]:
@@ -841,25 +893,27 @@ def evaluate_csv_bundle(
                     errors.append(f"quality.csv pair '{pair_id}': 0 correct frames across entire {len(corrs)}-point SNR sweep")
 
         elif req_name == "alarms.csv":
-            # R2-P1-03: Independent pinned mandatory H0 suite inventory (law, min_attempts, min_fa_bits, looks, requires_cal_id)
-            mandatory_h0_inventory: Dict[str, Tuple[str, int, int, int, bool]] = {
-                "H0_rs1b_soft_qr44":          ("gaussian_q8_null",        3_000_000, 20,  2, True),
-                "H0_qr_header_format":        ("gaussian_q8_null",        3_000_000, 20,  2, False),
-                "H0_golay_m17_cell":          ("gaussian_q8_null",        3_000_000, 20,  2, True),
-                "H0_wava_k9_128":             ("gaussian_q8_null",        3_000_000, 20,  2, False),
-                "H0_mlse_fm0_128":            ("gaussian_q8_null",        3_000_000, 20,  2, False),
-                "H0_osd_ebch128_ord1":        ("gaussian_q8_null",        3_000_000, 20,  2, True),
-                "H0_ldpc_ft8_folded":         ("gaussian_q8_null",        3_000_000, 20,  2, False),
-                "H0_ldpc_datac0_bp":          ("gaussian_q8_null",        3_000_000, 20,  2, True),
-                "H0_ldpc_ft8_impulsive_qrn":  ("impulsive_5pct_12x_null", 3_000_000, 20,  2, False),
-                "H0_ldpc_ft8_ref_dcbias":     ("dc_biased_ref_null",      3_000_000, 20,  2, True),
-                "H0_vara_ctrl_wava":          ("gaussian_q8_null",       30_000_000, 24, 16, False),
-                "H0_vara_ctrl_ebch":          ("gaussian_q8_null",        3_000_000, 24, 16, False),
-                "H0_vara_bulk_combine_decode":("gaussian_q8_null",        3_000_000, 24, 40, False),
-                "H0_vara_ack":               ("gaussian_q8_null",        3_000_000, 24, 40, False),
-                "H0_adsb_df17_repair":        ("gaussian_q8_null",       30_000_000, 24,  1, False),
-                "H0_ble_s2_128":              ("gaussian_q8_null",        3_000_000, 20,  2, False),
-                "H0_rfid_epc_fm0":            ("gaussian_q8_null",        3_000_000, 20,  2, False),
+            # R2-P1-03 + R3-P1-02 + R3-P1-03: Independent pinned mandatory H0 suite inventory:
+            #   cell -> (law, min_attempts, min_fa_bits, looks, expected_cal_family_and_model_or_None)
+            # Family IDs match src/verify/cell_registry.hpp (1=RS1B, 3=GOLAY_SHORT, 6=OSD, 7=LDPC_HF; model 1=SIGN, 2=REF).
+            mandatory_h0_inventory: Dict[str, Tuple[str, int, int, int, Optional[Tuple[int, int]]]] = {
+                "H0_rs1b_soft_qr44":          ("gaussian_q8_null",                   3_000_000, 20,  2, (1, 1)),
+                "H0_qr_header_format":        ("gaussian_q8_null",                   3_000_000, 20,  2, None),
+                "H0_golay_m17_cell":          ("gaussian_q8_null",                   3_000_000, 20,  2, (3, 1)),
+                "H0_wava_k9_128":             ("gaussian_q8_null",                   3_000_000, 20,  2, None),
+                "H0_mlse_fm0_128":            ("gaussian_q8_null",                   3_000_000, 20,  2, None),
+                "H0_osd_ebch128_ord1":        ("gaussian_q8_null",                   3_000_000, 20,  2, (6, 1)),
+                "H0_ldpc_ft8_folded":         ("gaussian_q8_null",                   3_000_000, 20,  2, None),
+                "H0_ldpc_datac0_bp":          ("gaussian_q8_null",                   3_000_000, 20,  2, (7, 1)),
+                "H0_ldpc_ft8_impulsive_qrn":  ("impulsive_5pct_12x_null",            3_000_000, 20,  2, None),
+                "H0_ldpc_ft8_ref_dcbias":     ("dc_biased_data_unbiased_ref_null",   3_000_000, 20,  2, (7, 2)),
+                "H0_vara_ctrl_wava":          ("gaussian_q8_50pct_sync2800_ref_null", 30_000_000, 24, 16, None),
+                "H0_vara_ctrl_ebch":          ("gaussian_q8_50pct_sync2800_ref_null",  3_000_000, 24, 16, None),
+                "H0_vara_bulk_combine_decode":("gaussian_q8_50pct_sync2800_ref_null",  3_000_000, 24, 40, None),
+                "H0_vara_ack":                ("gaussian_q8_50pct_sync2800_ref_null",  3_000_000, 24, 40, None),
+                "H0_adsb_df17_repair":        ("gaussian_q8_50pct_trig3200_ref_null", 30_000_000, 24,  1, None),
+                "H0_ble_s2_128":              ("gaussian_q8_null",                   3_000_000, 20,  2, None),
+                "H0_rfid_epc_fm0":            ("gaussian_q8_null",                   3_000_000, 20,  2, None),
             }
             hex64_re = re.compile(r"^[0-9a-f]{64}$")
 
@@ -876,15 +930,37 @@ def evaluate_csv_bundle(
                             f"(attempts={attempts}, accepts={accepts}, ack_accepts={ack_acc}, unverified={unver})"
                         )
                     if tag == "candidate":
-                        # Provenance & SHA-256 schema verification
+                        # Provenance & SHA-256 schema verification (R3-P1-02)
                         if r["impl"] != "bobcat" or r["split"] != "release":
                             errors.append(f"{tag}/alarms.csv cell {r['cell']}: invalid impl='{r['impl']}' or split='{r['split']}'")
                         for hfield in ("sha", "seed_hash", "input_hash", "decisions_hash"):
                             hv = r.get(hfield, "")
                             if not hex64_re.match(hv) or hv[:40] == ("0" * 40):
                                 errors.append(f"{tag}/alarms.csv cell {r['cell']}: invalid/zero 64-hex {hfield}='{hv}'")
+                        exp_seed = deterministic_h0_seed_hash(r["cell"], r["shard"], r["split"])
+                        if r.get("seed_hash", "") != exp_seed:
+                            errors.append(
+                                f"{tag}/alarms.csv cell {r['cell']}: seed_hash='{r.get('seed_hash')}' != "
+                                f"deterministic sha256('B1/alarms/{r['cell']}/{r['shard']}/{r['split']}/0')='{exp_seed}'"
+                            )
                         if r.get("input_hash") == r.get("decisions_hash") or r.get("seed_hash") == r.get("input_hash"):
                             errors.append(f"{tag}/alarms.csv cell {r['cell']}: non-distinct provenance hashes")
+                        fa_val = int(r["fa_bits"])
+                        looks_val = int(r["looks"])
+                        cal_val = int(r["calibration_id"])
+                        # Production policy field bounds (src/core/private.hpp:109-112 & uint32_t calibration_id)
+                        if not (20 <= fa_val <= 60):
+                            errors.append(
+                                f"{tag}/alarms.csv cell {r['cell']}: fa_bits={fa_val} outside valid H0 range [20, 60]"
+                            )
+                        if not (1 <= looks_val <= 65536):
+                            errors.append(
+                                f"{tag}/alarms.csv cell {r['cell']}: looks={looks_val} outside valid range [1, 65536]"
+                            )
+                        if not (0 <= cal_val <= 0xFFFFFFFF):
+                            errors.append(
+                                f"{tag}/alarms.csv cell {r['cell']}: calibration_id={cal_val} outside uint32 [0, 4294967295]"
+                            )
                         inv = mandatory_h0_inventory.get(r["cell"])
                         min_attempts = inv[1] if inv is not None else (30_000_000 if "adsb" in r["cell"].lower() else 3_000_000)
                         if attempts < min_attempts:
@@ -892,18 +968,35 @@ def evaluate_csv_bundle(
                                 f"{tag}/alarms.csv cell {r['cell']}: attempts={attempts} < mandatory H0 floor {min_attempts}"
                             )
                         if inv is not None:
-                            req_law, _, req_fa, req_looks, req_cal = inv
+                            req_law, _, req_fa, req_looks, req_cal_meta = inv
                             if r["law"] != req_law:
                                 errors.append(f"{tag}/alarms.csv cell {r['cell']}: law='{r['law']}' != required '{req_law}'")
-                            if int(r["fa_bits"]) < req_fa:
-                                errors.append(f"{tag}/alarms.csv cell {r['cell']}: fa_bits={r['fa_bits']} < required {req_fa}")
-                            if int(r["looks"]) != req_looks:
-                                errors.append(f"{tag}/alarms.csv cell {r['cell']}: looks={r['looks']} != required {req_looks}")
-                            cal_val = int(r["calibration_id"])
-                            if req_cal and cal_val <= 0:
-                                errors.append(f"{tag}/alarms.csv cell {r['cell']}: missing calibration_id on TAIL_CELL suite")
-                            if (not req_cal) and cal_val != 0:
+                            if fa_val < req_fa:
+                                errors.append(f"{tag}/alarms.csv cell {r['cell']}: fa_bits={fa_val} < required {req_fa}")
+                            if looks_val != req_looks:
+                                errors.append(f"{tag}/alarms.csv cell {r['cell']}: looks={looks_val} != required {req_looks}")
+                            if req_cal_meta is not None:
+                                req_fam, req_mod = req_cal_meta
+                                if cal_val <= 0:
+                                    errors.append(f"{tag}/alarms.csv cell {r['cell']}: missing calibration_id on TAIL_CELL suite")
+                                elif cal_val not in active_registry:
+                                    errors.append(
+                                        f"{tag}/alarms.csv cell {r['cell']}: unregistered calibration_id={cal_val} (0x{cal_val:08x})"
+                                    )
+                                else:
+                                    reg_fam, reg_mod, reg_fa, _, reg_looks = active_registry[cal_val]
+                                    if (reg_fam, reg_mod, reg_fa, reg_looks) != (req_fam, req_mod, fa_val, looks_val):
+                                        errors.append(
+                                            f"{tag}/alarms.csv cell {r['cell']}: calibration_id=0x{cal_val:08x} tuple "
+                                            f"(family={reg_fam}, model={reg_mod}, fa={reg_fa}, looks={reg_looks}) != "
+                                            f"expected (family={req_fam}, model={req_mod}, fa={fa_val}, looks={looks_val})"
+                                        )
+                            elif cal_val != 0:
                                 errors.append(f"{tag}/alarms.csv cell {r['cell']}: unexpected calibration_id={cal_val} on TAIL_ANALYTIC suite")
+                        elif cal_val > 0 and cal_val not in active_registry:
+                            errors.append(
+                                f"{tag}/alarms.csv cell {r['cell']}: unregistered calibration_id={cal_val}"
+                            )
                     key = (r["cell"], r["impl"], r["shard"])
                     if key in idx_map:
                         errors.append(f"{tag}/alarms.csv: duplicate row key {key}")
@@ -915,9 +1008,35 @@ def evaluate_csv_bundle(
             for req_cell in mandatory_h0_inventory:
                 if (req_cell, "bobcat", "0") not in c_a:
                     errors.append(f"candidate/alarms.csv: missing mandatory H0 suite '{req_cell}'")
+            split_vara_cells = (
+                "H0_vara_ctrl_wava",
+                "H0_vara_ctrl_ebch",
+                "H0_vara_bulk_combine_decode",
+                "H0_vara_ack",
+            )
             for ak, br in b_a.items():
-                # Historical combined H0_vara_ctrl_and_ack was split into 4 canonical rows in R3 (R2-P1-02)
+                # R3-P0-05: Explicit migration ratchet for historical combined H0_vara_ctrl_and_ack -> 4 split VARA rows!
                 if ak[0] == "H0_vara_ctrl_and_ack":
+                    b_att = int(br["attempts"])
+                    b_fa = int(br["fa_bits"])
+                    wava_key = ("H0_vara_ctrl_wava", ak[1], ak[2])
+                    if wava_key not in c_a:
+                        errors.append(
+                            f"alarms.csv: missing migrated H0_vara_ctrl_wava row for historical {ak}"
+                        )
+                    elif int(c_a[wava_key]["attempts"]) < b_att:
+                        errors.append(
+                            f"alarms.csv {wava_key}: migrated WAVA attempts {c_a[wava_key]['attempts']} "
+                            f"< historical H0_vara_ctrl_and_ack baseline {b_att}"
+                        )
+                    for sc in split_vara_cells:
+                        sk = (sc, ak[1], ak[2])
+                        if sk not in c_a:
+                            errors.append(f"alarms.csv: missing split VARA cell {sk} for historical {ak}")
+                        elif int(c_a[sk]["fa_bits"]) < b_fa:
+                            errors.append(
+                                f"alarms.csv {sk}: candidate fa_bits {c_a[sk]['fa_bits']} < historical baseline {b_fa}"
+                            )
                     continue
                 if ak not in c_a:
                     errors.append(f"alarms.csv: missing baseline cell {ak} in candidate")
@@ -1006,11 +1125,22 @@ def evaluate_csv_bundle(
                 if r["impl"] != "bobcat" and cache_mode in ("warm", "cold"):
                     inc_by_key.setdefault((r["cell"], cache_mode), []).append((int(r["ns"]), int(r["jobs"])))
 
+            # R3-P1-04: Standalone bobcat_verify rejected BOBCAT_TAIL_CELL in v1.0.1 (R2-P0-02),
+            # so v1.0.1 emits the standalone 64-candidate analytic verifier under distinct cell ID
+            # 'A_verify_64cand_analytic' rather than silently reusing historical 'A_verify_64cand_cell'.
+            legacy_latency_cell_migrations: Dict[str, str] = {
+                "A_verify_64cand_cell": "A_verify_64cand_analytic",
+            }
             for (cid, cache_mode), (b_ns, b_jobs) in base_med.items():
-                if (cid, cache_mode) not in cand_med:
+                target_cid = cid
+                if (target_cid, cache_mode) not in cand_med and cid in legacy_latency_cell_migrations:
+                    migrated_cid = legacy_latency_cell_migrations[cid]
+                    if (migrated_cid, cache_mode) in cand_med:
+                        target_cid = migrated_cid
+                if (target_cid, cache_mode) not in cand_med:
                     errors.append(f"latency.csv: missing baseline (cell='{cid}', cache='{cache_mode}') in candidate")
                     continue
-                c_ns, c_jobs = cand_med[(cid, cache_mode)]
+                c_ns, c_jobs = cand_med[(target_cid, cache_mode)]
                 scale_num = int((decimal.Decimal("100") + max_reg_pct) * decimal.Decimal("1000"))
                 if c_ns * b_jobs * 100000 > b_ns * c_jobs * scale_num:
                     errors.append(f"latency.csv cell {cid} ({cache_mode}): candidate regressed > {max_reg_pct}% vs baseline")
@@ -1029,13 +1159,36 @@ def evaluate_csv_bundle(
                                 f"({c_ns/c_jobs:.1f} > {inc_ns/inc_jobs:.1f} ns)"
                             )
 
+    # R3-P1-02: Cross-file revision SHA consistency across candidate CSVs:
+    # 1) latency.csv, quality.csv, and golden.csv are produced by a single full matrix run and must share 1 SHA;
+    # 2) whenever latency.csv is freshly generated vs baseline (cand_sha != base_sha), alarms.csv must match it too.
+    core3 = ("latency.csv", "quality.csv", "golden.csv")
+    if all(len(cand_file_shas.get(k, set())) == 1 for k in core3):
+        core3_shas = {next(iter(cand_file_shas[k])) for k in core3}
+        if len(core3_shas) > 1:
+            errors.append(
+                f"candidate/{core3}: mismatched revision SHAs across core matrix CSVs ({sorted(core3_shas)})"
+            )
+        elif (
+            len(cand_file_shas.get("alarms.csv", set())) == 1
+            and cand_file_shas["latency.csv"] != base_file_shas.get("latency.csv", set())
+            and cand_file_shas["alarms.csv"] != cand_file_shas["latency.csv"]
+        ):
+            errors.append(
+                f"candidate/alarms.csv: revision SHA {sorted(cand_file_shas['alarms.csv'])} != "
+                f"freshly generated candidate/latency.csv SHA {sorted(cand_file_shas['latency.csv'])}"
+            )
+
     return errors
 
 
-def run_selftest(repo_root: Path) -> None:
+def run_selftest(repo_root: Path) -> int:
     failures: List[str] = []
+    checks_run = 0
 
     def expect(cond: bool, msg: str) -> None:
+        nonlocal checks_run
+        checks_run += 1
         if not cond:
             failures.append(msg)
 
@@ -1131,30 +1284,37 @@ def run_selftest(repo_root: Path) -> None:
     qual_row_ok = f"c1,p1,bobcat,{h64},release,{h64},300,0,1000,990,10,0,990,0,128000,1000,{h64},{h64}"
     h64_c = "c" * 64
     h64_d = "d" * 64
+    mock_reg: Dict[int, Tuple[int, int, int, int, int]] = {
+        101: (1, 1, 20, 8, 2),
+        102: (3, 1, 20, 8, 2),
+        103: (6, 1, 20, 8, 2),
+        104: (7, 1, 20, 8, 2),
+        105: (7, 2, 20, 8, 2),
+    }
     mandatory_specs = [
-        ("H0_rs1b_soft_qr44",           "gaussian_q8_null",        3145728,  2, 20, 101),
-        ("H0_qr_header_format",         "gaussian_q8_null",        3145728,  2, 20, 0),
-        ("H0_golay_m17_cell",           "gaussian_q8_null",        3145728,  2, 20, 102),
-        ("H0_wava_k9_128",              "gaussian_q8_null",        3145728,  2, 20, 0),
-        ("H0_mlse_fm0_128",             "gaussian_q8_null",        3145728,  2, 20, 0),
-        ("H0_osd_ebch128_ord1",         "gaussian_q8_null",        3145728,  2, 20, 103),
-        ("H0_ldpc_ft8_folded",          "gaussian_q8_null",        3145728,  2, 20, 0),
-        ("H0_ldpc_datac0_bp",           "gaussian_q8_null",        3145728,  2, 20, 104),
-        ("H0_ldpc_ft8_impulsive_qrn",   "impulsive_5pct_12x_null", 3145728,  2, 20, 0),
-        ("H0_ldpc_ft8_ref_dcbias",      "dc_biased_ref_null",      3145728,  2, 20, 105),
-        ("H0_vara_ctrl_wava",           "gaussian_q8_null",       50331648, 16, 24, 0),
-        ("H0_vara_ctrl_ebch",           "gaussian_q8_null",        3145728, 16, 24, 0),
-        ("H0_vara_bulk_combine_decode", "gaussian_q8_null",        3145728, 40, 24, 0),
-        ("H0_vara_ack",                 "gaussian_q8_null",        3145728, 40, 24, 0),
-        ("H0_adsb_df17_repair",         "gaussian_q8_null",       50331648,  1, 24, 0),
-        ("H0_ble_s2_128",               "gaussian_q8_null",        3145728,  2, 20, 0),
-        ("H0_rfid_epc_fm0",             "gaussian_q8_null",        3145728,  2, 20, 0),
+        ("H0_rs1b_soft_qr44",           "gaussian_q8_null",                     3145728,  2, 20, 101),
+        ("H0_qr_header_format",         "gaussian_q8_null",                     3145728,  2, 20, 0),
+        ("H0_golay_m17_cell",           "gaussian_q8_null",                     3145728,  2, 20, 102),
+        ("H0_wava_k9_128",              "gaussian_q8_null",                     3145728,  2, 20, 0),
+        ("H0_mlse_fm0_128",             "gaussian_q8_null",                     3145728,  2, 20, 0),
+        ("H0_osd_ebch128_ord1",         "gaussian_q8_null",                     3145728,  2, 20, 103),
+        ("H0_ldpc_ft8_folded",          "gaussian_q8_null",                     3145728,  2, 20, 0),
+        ("H0_ldpc_datac0_bp",           "gaussian_q8_null",                     3145728,  2, 20, 104),
+        ("H0_ldpc_ft8_impulsive_qrn",   "impulsive_5pct_12x_null",              3145728,  2, 20, 0),
+        ("H0_ldpc_ft8_ref_dcbias",      "dc_biased_data_unbiased_ref_null",     3145728,  2, 20, 105),
+        ("H0_vara_ctrl_wava",           "gaussian_q8_50pct_sync2800_ref_null", 50331648, 16, 24, 0),
+        ("H0_vara_ctrl_ebch",           "gaussian_q8_50pct_sync2800_ref_null",  3145728, 16, 24, 0),
+        ("H0_vara_bulk_combine_decode", "gaussian_q8_50pct_sync2800_ref_null",  3145728, 40, 24, 0),
+        ("H0_vara_ack",                 "gaussian_q8_50pct_sync2800_ref_null",  3145728, 40, 24, 0),
+        ("H0_adsb_df17_repair",         "gaussian_q8_50pct_trig3200_ref_null", 50331648,  1, 24, 0),
+        ("H0_ble_s2_128",               "gaussian_q8_null",                     3145728,  2, 20, 0),
+        ("H0_rfid_epc_fm0",             "gaussian_q8_null",                     3145728,  2, 20, 0),
     ]
     alm_rows_ok_list = [
-        f"{cn},bobcat,{h64},release,{lw},{h64_b},0,{att},{lk},0,0,0,{fa},{cid},{h64_c},{h64_d}"
+        f"{cn},bobcat,{h64},release,{lw},{deterministic_h0_seed_hash(cn)},0,{att},{lk},0,0,0,{fa},{cid},{h64_c},{h64_d}"
         for (cn, lw, att, lk, fa, cid) in mandatory_specs
     ]
-    alm_row_ok = f"c1,bobcat,{h64},release,gaussian_q8_null,{h64_b},0,3000000,1,0,0,0,20,0,{h64_c},{h64_d}"
+    alm_row_ok = f"c1,bobcat,{h64},release,gaussian_q8_null,{deterministic_h0_seed_hash('c1')},0,3000000,1,0,0,0,20,0,{h64_c},{h64_d}"
     alm_full_ok = "\n".join(alm_rows_ok_list + [alm_row_ok])
     gld_row_ok = f"c1,bobcat,{h64},Auto,AVX512_GFNI,native,m0,70656,60000,10000,656,0,0,0,{h64},{h64},{h64}"
 
@@ -1165,30 +1325,31 @@ def run_selftest(repo_root: Path) -> None:
         "golden.csv": f"{gld_hdr}\n{gld_row_ok}\n",
     }
     floors = {"max_ns_per_job": {"c1": 300}}
-    expect(not evaluate_csv_bundle(good_bundle, good_bundle, floors, decimal.Decimal("5")),
+    eval_mock = lambda b, c, fl, mr: evaluate_csv_bundle(b, c, fl, mr, mock_reg)
+    expect(not eval_mock(good_bundle, good_bundle, floors, decimal.Decimal("5")),
            "Valid CSV bundle falsely failed")
 
     # Negative CSV mutations (18 checks)
-    expect(bool(evaluate_csv_bundle(good_bundle, good_bundle, floors, decimal.Decimal("5.1"))),
+    expect(bool(eval_mock(good_bundle, good_bundle, floors, decimal.Decimal("5.1"))),
            "max-regression-pct > 5 was not rejected")
-    expect(bool(evaluate_csv_bundle(good_bundle, good_bundle, floors, decimal.Decimal("NaN"))),
+    expect(bool(eval_mock(good_bundle, good_bundle, floors, decimal.Decimal("NaN"))),
            "max-regression-pct NaN was not rejected cleanly")
-    expect(bool(evaluate_csv_bundle(good_bundle, good_bundle, floors, decimal.Decimal("Infinity"))),
+    expect(bool(eval_mock(good_bundle, good_bundle, floors, decimal.Decimal("Infinity"))),
            "max-regression-pct Infinity was not rejected cleanly")
 
     bad_reg = dict(good_bundle)
     bad_reg["latency.csv"] = f"{lat_hdr}\n" + lat_row_ok.replace(",200000,", ",215000,") + f"\n{lat_inc_ok}\n"
-    expect(bool(evaluate_csv_bundle(good_bundle, bad_reg, floors, decimal.Decimal("5"))),
+    expect(bool(eval_mock(good_bundle, bad_reg, floors, decimal.Decimal("5"))),
            "7.5% latency regression was not rejected")
 
     bad_inc = dict(good_bundle)
     bad_inc["latency.csv"] = f"{lat_hdr}\n{lat_row_ok}\n" + lat_inc_ok.replace(",300000,", ",180000,") + "\n"
-    expect(bool(evaluate_csv_bundle(good_bundle, bad_inc, floors, decimal.Decimal("5"))),
+    expect(bool(eval_mock(good_bundle, bad_inc, floors, decimal.Decimal("5"))),
            "Slower-than-incumbent cell was not rejected")
 
     bad_cache_swap = dict(good_bundle)
     bad_cache_swap["latency.csv"] = f"{lat_hdr}\n" + lat_row_ok.replace(",warm,", ",cold,") + f"\n{lat_inc_ok.replace(',warm,', ',cold,')}\n"
-    expect(bool(evaluate_csv_bundle(good_bundle, bad_cache_swap, floors, decimal.Decimal("5"))),
+    expect(bool(eval_mock(good_bundle, bad_cache_swap, floors, decimal.Decimal("5"))),
            "Re-pairing warm baseline with cold candidate in latency.csv was not rejected")
 
     lat_cold_base = lat_row_ok.replace(",warm,", ",cold,").replace(",200000,", ",250000,")
@@ -1198,37 +1359,37 @@ def run_selftest(repo_root: Path) -> None:
     both_cache_bad_cold["latency.csv"] = (
         f"{lat_hdr}\n{lat_row_ok}\n" + lat_cold_base.replace(",250000,", ",280000,") + f"\n{lat_inc_ok}\n"
     )
-    expect(bool(evaluate_csv_bundle(both_cache_base, both_cache_bad_cold, {"max_ns_per_job": {"c1:warm": 300, "c1:cold": 300}}, decimal.Decimal("5"))),
+    expect(bool(eval_mock(both_cache_base, both_cache_bad_cold, {"max_ns_per_job": {"c1:warm": 300, "c1:cold": 300}}, decimal.Decimal("5"))),
            "12% cold-cache latency regression masked by warm-cache row was not rejected")
 
     bad_alm = dict(good_bundle)
     bad_alm["alarms.csv"] = good_bundle["alarms.csv"].replace(",3000000,1,0,0,0,", ",3000000,1,1,0,0,")
-    expect(bool(evaluate_csv_bundle(good_bundle, bad_alm, floors, decimal.Decimal("5"))),
+    expect(bool(eval_mock(good_bundle, bad_alm, floors, decimal.Decimal("5"))),
            "1 false alarm in alarms.csv was not rejected")
 
     bad_alm_shrunk = dict(good_bundle)
     bad_alm_shrunk["alarms.csv"] = good_bundle["alarms.csv"].replace(",3000000,", ",1000000,")
-    expect(bool(evaluate_csv_bundle(good_bundle, bad_alm_shrunk, floors, decimal.Decimal("5"))),
+    expect(bool(eval_mock(good_bundle, bad_alm_shrunk, floors, decimal.Decimal("5"))),
            "Shrunk attempts vs baseline in alarms.csv was not rejected")
 
     bad_alm_missing = dict(good_bundle)
     bad_alm_missing["alarms.csv"] = good_bundle["alarms.csv"].replace("c1,bobcat,", "c2,bobcat,", 1)
-    expect(bool(evaluate_csv_bundle(good_bundle, bad_alm_missing, floors, decimal.Decimal("5"))),
+    expect(bool(eval_mock(good_bundle, bad_alm_missing, floors, decimal.Decimal("5"))),
            "Deleted baseline cell in alarms.csv was not rejected")
 
     under_alm_500k = dict(good_bundle)
     under_alm_500k["alarms.csv"] = good_bundle["alarms.csv"].replace(",3000000,", ",500000,")
-    expect(bool(evaluate_csv_bundle(under_alm_500k, under_alm_500k, floors, decimal.Decimal("5"))),
+    expect(bool(eval_mock(under_alm_500k, under_alm_500k, floors, decimal.Decimal("5"))),
            "Under-powered 500k-trial alarms.csv was not rejected by mandatory 3M H0 floor")
 
     adsb_base = dict(good_bundle)
     adsb_base["alarms.csv"] = good_bundle["alarms.csv"].replace(
-        "H0_adsb_df17_repair,bobcat," + h64 + ",release,gaussian_q8_null," + h64_b + ",0,50331648,",
-        "H0_adsb_df17_repair,bobcat," + h64 + ",release,gaussian_q8_null," + h64_b + ",0,29999999,",
+        f"H0_adsb_df17_repair,bobcat,{h64},release,gaussian_q8_50pct_trig3200_ref_null,{deterministic_h0_seed_hash('H0_adsb_df17_repair')},0,50331648,",
+        f"H0_adsb_df17_repair,bobcat,{h64},release,gaussian_q8_50pct_trig3200_ref_null,{deterministic_h0_seed_hash('H0_adsb_df17_repair')},0,29999999,",
     )
-    expect(bool(evaluate_csv_bundle(adsb_base, adsb_base, floors, decimal.Decimal("5"))),
+    expect(bool(eval_mock(adsb_base, adsb_base, floors, decimal.Decimal("5"))),
            "Under-powered <30M ADS-B alarms.csv was not rejected by mandatory 30M H0 floor")
-    expect(not evaluate_csv_bundle(adsb_base, good_bundle, floors, decimal.Decimal("5")),
+    expect(not eval_mock(adsb_base, good_bundle, floors, decimal.Decimal("5")),
            "Valid >=30M ADS-B candidate against historical <30M baseline falsely failed")
 
     # R2-P1-03 self-tests: missing mandatory H0 suite, zero/bad provenance SHA, wrong law/looks, missing cal_id
@@ -1236,43 +1397,43 @@ def run_selftest(repo_root: Path) -> None:
     bad_missing_mandatory["alarms.csv"] = "\n".join(
         ln for ln in good_bundle["alarms.csv"].splitlines() if not ln.startswith("H0_vara_ack,")
     ) + "\n"
-    expect(bool(evaluate_csv_bundle(bad_missing_mandatory, bad_missing_mandatory, floors, decimal.Decimal("5"))),
+    expect(bool(eval_mock(bad_missing_mandatory, bad_missing_mandatory, floors, decimal.Decimal("5"))),
            "Missing mandatory H0_vara_ack suite was not rejected")
 
     bad_zero_sha = dict(good_bundle)
     bad_zero_sha["alarms.csv"] = good_bundle["alarms.csv"].replace(f"H0_ble_s2_128,bobcat,{h64},", f"H0_ble_s2_128,bobcat,{'0'*64},")
-    expect(bool(evaluate_csv_bundle(good_bundle, bad_zero_sha, floors, decimal.Decimal("5"))),
+    expect(bool(eval_mock(good_bundle, bad_zero_sha, floors, decimal.Decimal("5"))),
            "All-zero SHA provenance in alarms.csv was not rejected")
 
     bad_looks = dict(good_bundle)
-    bad_looks["alarms.csv"] = good_bundle["alarms.csv"].replace("H0_vara_bulk_combine_decode,bobcat," + h64 + ",release,gaussian_q8_null," + h64_b + ",0,3145728,40,",
-                                                                 "H0_vara_bulk_combine_decode,bobcat," + h64 + ",release,gaussian_q8_null," + h64_b + ",0,3145728,16,")
-    expect(bool(evaluate_csv_bundle(good_bundle, bad_looks, floors, decimal.Decimal("5"))),
+    bad_looks["alarms.csv"] = good_bundle["alarms.csv"].replace(f"H0_vara_bulk_combine_decode,bobcat,{h64},release,gaussian_q8_50pct_sync2800_ref_null,{deterministic_h0_seed_hash('H0_vara_bulk_combine_decode')},0,3145728,40,",
+                                                                 f"H0_vara_bulk_combine_decode,bobcat,{h64},release,gaussian_q8_50pct_sync2800_ref_null,{deterministic_h0_seed_hash('H0_vara_bulk_combine_decode')},0,3145728,16,")
+    expect(bool(eval_mock(good_bundle, bad_looks, floors, decimal.Decimal("5"))),
            "Wrong looks policy on mandatory H0 suite was not rejected")
 
     bad_cal0 = dict(good_bundle)
     bad_cal0["alarms.csv"] = good_bundle["alarms.csv"].replace(",20,101,", ",20,0,")
-    expect(bool(evaluate_csv_bundle(good_bundle, bad_cal0, floors, decimal.Decimal("5"))),
+    expect(bool(eval_mock(good_bundle, bad_cal0, floors, decimal.Decimal("5"))),
            "Missing calibration_id on mandatory TAIL_CELL H0 suite was not rejected")
 
     bad_fack = dict(good_bundle)
     bad_fack["quality.csv"] = f"{qual_hdr}\n" + qual_row_ok.replace(",990,0,", ",990,1,") + "\n"
-    expect(bool(evaluate_csv_bundle(good_bundle, bad_fack, floors, decimal.Decimal("5"))),
+    expect(bool(eval_mock(good_bundle, bad_fack, floors, decimal.Decimal("5"))),
            "1 false ACK in quality.csv was not rejected")
 
     bad_qual_reg = dict(good_bundle)
     bad_qual_reg["quality.csv"] = f"{qual_hdr}\n" + qual_row_ok.replace(",1000,990,10,0,990,0,", ",1000,950,50,0,950,0,") + "\n"
-    expect(bool(evaluate_csv_bundle(good_bundle, bad_qual_reg, floors, decimal.Decimal("5"))),
+    expect(bool(eval_mock(good_bundle, bad_qual_reg, floors, decimal.Decimal("5"))),
            "Correct-frame sensitivity regression vs baseline in quality.csv was not rejected")
 
     bad_qual_wrong = dict(good_bundle)
     bad_qual_wrong["quality.csv"] = f"{qual_hdr}\n" + qual_row_ok.replace(",1000,990,10,0,990,0,", ",1000,990,9,1,990,0,") + "\n"
-    expect(bool(evaluate_csv_bundle(good_bundle, bad_qual_wrong, floors, decimal.Decimal("5"))),
+    expect(bool(eval_mock(good_bundle, bad_qual_wrong, floors, decimal.Decimal("5"))),
            "Undetected wrong-frame increase vs baseline in quality.csv was not rejected")
 
     bad_qual_missing = dict(good_bundle)
     bad_qual_missing["quality.csv"] = f"{qual_hdr}\n" + qual_row_ok.replace("c1,", "c_other,", 1) + "\n"
-    expect(bool(evaluate_csv_bundle(good_bundle, bad_qual_missing, floors, decimal.Decimal("5"))),
+    expect(bool(eval_mock(good_bundle, bad_qual_missing, floors, decimal.Decimal("5"))),
            "Deleted baseline row in quality.csv was not rejected")
 
     zero_sweep_rows = "\n".join(
@@ -1281,32 +1442,106 @@ def run_selftest(repo_root: Path) -> None:
     )
     bad_zero_sweep = dict(good_bundle)
     bad_zero_sweep["quality.csv"] = f"{qual_hdr}\n{qual_row_ok}\n{zero_sweep_rows}\n"
-    expect(bool(evaluate_csv_bundle(bad_zero_sweep, bad_zero_sweep, floors, decimal.Decimal("5"))),
+    expect(bool(eval_mock(bad_zero_sweep, bad_zero_sweep, floors, decimal.Decimal("5"))),
            "All-zero-correct 3-point broken quality sweep was not rejected")
 
     bad_store = dict(good_bundle)
     bad_store["golden.csv"] = f"{gld_hdr}\n" + gld_row_ok.replace(",0,0,0,", ",0,1,0,") + "\n"
-    expect(bool(evaluate_csv_bundle(good_bundle, bad_store, floors, decimal.Decimal("5"))),
+    expect(bool(eval_mock(good_bundle, bad_store, floors, decimal.Decimal("5"))),
            "stores_on_error=1 in golden.csv was not rejected")
 
     bad_gld_missing = dict(good_bundle)
     bad_gld_missing["golden.csv"] = f"{gld_hdr}\n" + gld_row_ok.replace("c1,", "c2,", 1) + "\n"
-    expect(bool(evaluate_csv_bundle(good_bundle, bad_gld_missing, floors, decimal.Decimal("5"))),
+    expect(bool(eval_mock(good_bundle, bad_gld_missing, floors, decimal.Decimal("5"))),
            "Deleted baseline cell in golden.csv was not rejected")
 
     bad_gld_hash = dict(good_bundle)
     bad_gld_hash["golden.csv"] = f"{gld_hdr}\n" + gld_row_ok[:-64] + h64_b + "\n"
-    expect(bool(evaluate_csv_bundle(good_bundle, bad_gld_hash, floors, decimal.Decimal("5"))),
+    expect(bool(eval_mock(good_bundle, bad_gld_hash, floors, decimal.Decimal("5"))),
            "Drifted observed_hash vs baseline in golden.csv was not rejected")
 
+
+    # R3-P0-05 self-test: historical combined H0_vara_ctrl_and_ack (50,331,648) vs shrunk H0_vara_ctrl_wava (30,000,000) MUST fail!
+    hist_vara_base = dict(good_bundle)
+    hist_vara_row = (
+        f"H0_vara_ctrl_and_ack,bobcat,{h64},release,gaussian_q8_null,"
+        f"{deterministic_h0_seed_hash('H0_vara_ctrl_and_ack')},0,50331648,40,0,0,0,24,0,{h64_c},{h64_d}"
+    )
+    hist_vara_base["alarms.csv"] = "\n".join(
+        [ln for ln in good_bundle["alarms.csv"].splitlines() if not ln.startswith("H0_vara_")] + [hist_vara_row]
+    ) + "\n"
+    expect(not eval_mock(hist_vara_base, good_bundle, floors, decimal.Decimal("5")),
+           "Valid 4-way split VARA candidate (>=50.33M WAVA) against historical H0_vara_ctrl_and_ack falsely failed")
+    shrunk_vara_cand = dict(good_bundle)
+    shrunk_vara_cand["alarms.csv"] = good_bundle["alarms.csv"].replace(
+        f"H0_vara_ctrl_wava,bobcat,{h64},release,gaussian_q8_50pct_sync2800_ref_null,{deterministic_h0_seed_hash('H0_vara_ctrl_wava')},0,50331648,",
+        f"H0_vara_ctrl_wava,bobcat,{h64},release,gaussian_q8_50pct_sync2800_ref_null,{deterministic_h0_seed_hash('H0_vara_ctrl_wava')},0,30000000,",
+    )
+    expect(bool(eval_mock(hist_vara_base, shrunk_vara_cand, floors, decimal.Decimal("5"))),
+           "R3-P0-05 regression: H0_vara_ctrl_wava shrunk from 50,331,648 to 30,000,000 vs historical H0_vara_ctrl_and_ack was not rejected")
+
+    # R3-P1-02 & R3-P2-03 self-tests: mismatched SHAs, swapped seed_hash, cross-family cal_id, cal_id>UINT32_MAX, fa_bits=61,
+    # malformed hex hash, H0 ack_accepts=1, H0 unverified=1, and R3-P1-04 A_verify_64cand_cell -> A_verify_64cand_analytic migration
+    bad_mixed_sha = dict(good_bundle)
+    bad_mixed_sha["alarms.csv"] = good_bundle["alarms.csv"].replace(
+        f"H0_ble_s2_128,bobcat,{h64},", f"H0_ble_s2_128,bobcat,{'e'*64},", 1
+    )
+    expect(bool(eval_mock(good_bundle, bad_mixed_sha, floors, decimal.Decimal("5"))),
+           "Mixed revision SHAs across alarms.csv rows were not rejected")
+
+    bad_swapped_seed = dict(good_bundle)
+    bad_swapped_seed["alarms.csv"] = good_bundle["alarms.csv"].replace(
+        deterministic_h0_seed_hash("H0_ble_s2_128"),
+        deterministic_h0_seed_hash("H0_rfid_epc_fm0"),
+    )
+    expect(bool(eval_mock(good_bundle, bad_swapped_seed, floors, decimal.Decimal("5"))),
+           "Swapped suite seed_hash in alarms.csv was not rejected")
+
+    bad_cross_fam_cal = dict(good_bundle)
+    bad_cross_fam_cal["alarms.csv"] = good_bundle["alarms.csv"].replace(",20,101,", ",20,102,", 1)
+    expect(bool(eval_mock(good_bundle, bad_cross_fam_cal, floors, decimal.Decimal("5"))),
+           "Cross-family calibration_id swap (Golay ID on RS1B suite) was not rejected")
+
+    bad_cal_u32 = dict(good_bundle)
+    bad_cal_u32["alarms.csv"] = good_bundle["alarms.csv"].replace(",20,101,", ",20,4294967296,", 1)
+    expect(bool(eval_mock(good_bundle, bad_cal_u32, floors, decimal.Decimal("5"))),
+           "Out-of-range calibration_id=4294967296 (> UINT32_MAX) was not rejected")
+
+    bad_fa61 = dict(good_bundle)
+    bad_fa61["alarms.csv"] = good_bundle["alarms.csv"].replace(",0,0,0,24,0,", ",0,0,0,61,0,", 1)
+    expect(bool(eval_mock(good_bundle, bad_fa61, floors, decimal.Decimal("5"))),
+           "Out-of-range fa_bits=61 (> 60) in alarms.csv was not rejected")
+
+    bad_malformed_hex = dict(good_bundle)
+    bad_malformed_hex["alarms.csv"] = good_bundle["alarms.csv"].replace(h64_c, "g" * 64, 1)
+    expect(bool(eval_mock(good_bundle, bad_malformed_hex, floors, decimal.Decimal("5"))),
+           "Malformed non-hex 64-char input_hash in alarms.csv was not rejected")
+
+    bad_h0_ack = dict(good_bundle)
+    bad_h0_ack["alarms.csv"] = good_bundle["alarms.csv"].replace(",3000000,1,0,0,0,", ",3000000,1,0,1,0,")
+    expect(bool(eval_mock(good_bundle, bad_h0_ack, floors, decimal.Decimal("5"))),
+           "1 false ack_accepts in alarms.csv was not rejected")
+
+    bad_h0_unver = dict(good_bundle)
+    bad_h0_unver["alarms.csv"] = good_bundle["alarms.csv"].replace(",3000000,1,0,0,0,", ",3000000,1,0,0,1,")
+    expect(bool(eval_mock(good_bundle, bad_h0_unver, floors, decimal.Decimal("5"))),
+           "1 unverified accept in alarms.csv was not rejected")
+
+    leg_ver_base = dict(good_bundle)
+    leg_ver_base["latency.csv"] = good_bundle["latency.csv"].replace("c1,", "A_verify_64cand_cell,")
+    mig_ver_cand = dict(good_bundle)
+    mig_ver_cand["latency.csv"] = good_bundle["latency.csv"].replace("c1,", "A_verify_64cand_analytic,")
+    expect(not eval_mock(leg_ver_base, mig_ver_cand, {}, decimal.Decimal("5")),
+           "Documented A_verify_64cand_cell -> A_verify_64cand_analytic latency migration falsely failed")
     if failures:
         raise RuntimeError("verify_perf_gates.py self-test failed:\n  - " + "\n  - ".join(failures))
+    return checks_run
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
     repo_root = Path(__file__).resolve().parent.parent
     try:
-        run_selftest(repo_root)
+        selftest_count = run_selftest(repo_root)
     except Exception as exc:
         print(f"SELF-TEST FAILURE: {exc}", file=sys.stderr)
         return 1
@@ -1331,7 +1566,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         and args.candidate_dir is None
     ):
         print(
-            f"PASS: verify_perf_gates.py self-tests ({SELF_TEST_COUNT} in-memory Spec-Anchor, "
+            f"PASS: verify_perf_gates.py self-tests ({selftest_count} in-memory Spec-Anchor, "
             "8-table/40-slot dead-slot, VTC & CSV ratchet checks) passed."
         )
         return 0
@@ -1396,7 +1631,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         return 1
 
     if args.self_test:
-        summaries.insert(0, f"{SELF_TEST_COUNT}/{SELF_TEST_COUNT} self-tests passed")
+        summaries.insert(0, f"{selftest_count}/{selftest_count} self-tests passed")
     print("PASS: " + "; ".join(summaries) + ".")
     return 0
 

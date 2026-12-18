@@ -110,11 +110,10 @@ int main() {
         CHECK(bobcat_verify(&ctx, &cell_pol, &ev, cands, 2u, { ws, 384u }, &vr) == BOBCAT_ERR_CALIBRATION);
         CHECK(bobcat::verify::find_calibrated_cell_id(bobcat::verify::kVerifyStandaloneCellTag, cell_pol) == 0u);
 
-        const uint32_t m17_cid = bobcat::verify::find_calibrated_cell_id(
+        const uint32_t m17_cid = bobcat::verify::bind_calibrated_cell_at_floor(
             bobcat::verify::make_golay_short_cell_tag(BOBCAT_SHORT_M17, BOBCAT_SHORT_ML, 0u),
-            cell_pol);
+            &cell_pol);
         CHECK(m17_cid != 0u);
-        cell_pol.calibration_id = m17_cid;
         CHECK(bobcat_verify(&ctx, &cell_pol, &ev, cands, 2u, { ws, 384u }, &vr) == BOBCAT_ERR_CALIBRATION);
 
         /* Decoder-bound TAIL_CELL policy mismatch (odds_bits, fa_bits, looks, llr_scale_q16 != 65536) MUST fail closed! */
@@ -138,6 +137,16 @@ int main() {
             CHECK(bobcat_golay_short_decode_soft(&ctx, &gp, &grx, { g_ws, sizeof(g_ws) }, { g_out, 2u }, &g_rep) == BOBCAT_ERR_CALIBRATION);
             bobcat_verify_policy_t bad_sc = cell_pol; bad_sc.llr_scale_q16 = 49152u; grx.policy = &bad_sc;
             CHECK(bobcat_golay_short_decode_soft(&ctx, &gp, &grx, { g_ws, sizeof(g_ws) }, { g_out, 2u }, &g_rep) == BOBCAT_ERR_CALIBRATION);
+            /* R3-P0-01: Default 0 dB es_n0_q20 == 1048576u and es_n0_q20 == 0u MUST fail closed! */
+            bobcat_verify_policy_t bad_0db = cell_pol; bad_0db.es_n0_q20 = 1048576u; grx.policy = &bad_0db;
+            CHECK(bobcat_golay_short_decode_soft(&ctx, &gp, &grx, { g_ws, sizeof(g_ws) }, { g_out, 2u }, &g_rep) == BOBCAT_ERR_CALIBRATION);
+            bobcat_verify_policy_t bad_z = cell_pol; bad_z.es_n0_q20 = 0u; grx.policy = &bad_z;
+            CHECK(bobcat_golay_short_decode_soft(&ctx, &gp, &grx, { g_ws, sizeof(g_ws) }, { g_out, 2u }, &g_rep) == BOBCAT_ERR_CALIBRATION);
+            /* R3-P0-03: 8-bit Q3 LLRs MUST fail closed under BOBCAT_TAIL_CELL! */
+            int8_t g_llr8[24];
+            for (int i = 0; i < 24; ++i) g_llr8[i] = 100;
+            bobcat_rx_t grx8{ &cell_pol, { g_llr8, 24u, 8u, 0u }, { g_ref, 32u, 16u, 0u } };
+            CHECK(bobcat_golay_short_decode_soft(&ctx, &gp, &grx8, { g_ws, sizeof(g_ws) }, { g_out, 2u }, &g_rep) == BOBCAT_ERR_CALIBRATION);
         }
 
         /* Obtain a valid BOBCAT_TAIL_ANALYTIC accepted result before testing single-use VerifiedTicket */

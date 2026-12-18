@@ -247,10 +247,8 @@ bool lookup_calibrated_cell(
                 policy.llr_scale_q16 > rec.max_llr_scale_q16) {
                 return false;
             }
-            // Enforce calibrated SNR floor whenever caller specifies an explicit channel es_n0_q20
-            // (1048576u == 1.0 in Q20 is bobcat_verify_policy_init's default placeholder).
-            if (policy.es_n0_q20 != 0u && policy.es_n0_q20 != 1048576u &&
-                policy.es_n0_q20 < rec.min_es_n0_q20) {
+            // Enforce calibrated SNR floor unconditionally (zero 0u or 0 dB placeholder exemptions; R3-P0-01).
+            if (policy.es_n0_q20 == 0u || policy.es_n0_q20 < rec.min_es_n0_q20) {
                 return false;
             }
             out_cell->calibration_id = rec.calibration_id;

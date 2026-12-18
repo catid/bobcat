@@ -16,12 +16,13 @@ namespace bobcat::verify {
 
 struct DecoderCellSpec {
     uint32_t family;
-    uint32_t reserved;
+    uint32_t llr_widths;
     uint64_t param[6];
     uint64_t digest[4];
 
     [[maybe_unused]] constexpr bool equals(const DecoderCellSpec &o) const noexcept {
         return family == o.family &&
+               llr_widths == o.llr_widths &&
                param[0] == o.param[0] && param[1] == o.param[1] &&
                param[2] == o.param[2] && param[3] == o.param[3] &&
                param[4] == o.param[4] && param[5] == o.param[5] &&
@@ -29,6 +30,44 @@ struct DecoderCellSpec {
                digest[2] == o.digest[2] && digest[3] == o.digest[3];
     }
 };
+
+// Canonical LLR width encoding (R3-P0-03):
+//   0u == calibrated 16-bit Q8 data + 16-bit Q8 reference (or absent reference when count == 0);
+//   nonzero == any non-Q8 data or reference quantization (e.g. 8-bit Q3), failing closed unless explicitly calibrated.
+[[maybe_unused]] static constexpr uint32_t encode_llr_widths(
+    uint32_t data_width,
+    uint32_t ref_width = 16u) noexcept {
+    return (data_width == 16u && ref_width == 16u)
+               ? 0u
+               : (0x80000000u | (data_width & 0x7FFFu) | ((ref_width & 0x7FFFu) << 16u));
+}
+
+[[maybe_unused]] static constexpr uint32_t encode_rx_widths(const bobcat_rx_t &rx) noexcept {
+    const uint32_t ref_w = (rx.reference.count > 0u) ? rx.reference.width : 16u;
+    return encode_llr_widths(rx.data.width, ref_w);
+}
+
+[[maybe_unused]] static constexpr DecoderCellSpec with_encoded_llr_widths(
+    DecoderCellSpec spec,
+    uint32_t encoded_widths) noexcept {
+    spec.llr_widths = encoded_widths;
+    return spec;
+}
+
+[[maybe_unused]] static constexpr DecoderCellSpec with_llr_widths(
+    DecoderCellSpec spec,
+    uint32_t data_width,
+    uint32_t ref_width = 16u) noexcept {
+    spec.llr_widths = encode_llr_widths(data_width, ref_width);
+    return spec;
+}
+
+[[maybe_unused]] static constexpr DecoderCellSpec with_rx_widths(
+    DecoderCellSpec spec,
+    const bobcat_rx_t &rx) noexcept {
+    spec.llr_widths = encode_rx_widths(rx);
+    return spec;
+}
 
 namespace detail {
 
@@ -407,11 +446,12 @@ static constexpr DecoderCellSpec kVerifyStandaloneCellTag = {
 }
 
 [[maybe_unused]] static constexpr DecoderCellSpec make_vara_hf_ctrl_cell_tag(
-    uint32_t control) noexcept {
+    uint32_t control,
+    uint32_t rate) noexcept {
     return DecoderCellSpec{
         kFamilyVaraCtrl,
         0u,
-        { static_cast<uint64_t>(control), 0ULL, 0ULL, 0ULL, 0ULL, 0ULL },
+        { detail::pack_u32_pair(control, rate), 0ULL, 0ULL, 0ULL, 0ULL, 0ULL },
         { 0ULL, 0ULL, 0ULL, 0ULL }
     };
 }
@@ -419,14 +459,16 @@ static constexpr DecoderCellSpec kVerifyStandaloneCellTag = {
 [[maybe_unused]] static constexpr DecoderCellSpec make_adsb_cell_tag(
     uint32_t track_confirmed,
     bool has_known_addr,
-    uint32_t burst_bits) noexcept {
+    uint32_t known_address,
+    uint32_t burst_bits,
+    uint32_t burst_start = BOBCAT_NO_INDEX) noexcept {
     return DecoderCellSpec{
         kFamilyAdsb,
         0u,
         {
             detail::pack_u32_pair((track_confirmed != 0u) ? 1u : 0u, has_known_addr ? 1u : 0u),
-            static_cast<uint64_t>(burst_bits),
-            0ULL,
+            detail::pack_u32_pair(has_known_addr ? known_address : BOBCAT_NO_INDEX, burst_bits),
+            static_cast<uint64_t>(burst_start),
             0ULL,
             0ULL,
             0ULL
@@ -438,14 +480,17 @@ static constexpr DecoderCellSpec kVerifyStandaloneCellTag = {
 [[maybe_unused]] static constexpr DecoderCellSpec make_ble_cell_tag(
     uint32_t spreading,
     uint32_t pdu_bits,
-    uint32_t list) noexcept {
+    uint32_t list,
+    uint32_t channel,
+    uint32_t access_address,
+    uint32_t crc_init) noexcept {
     return DecoderCellSpec{
         kFamilyBle,
         0u,
         {
             detail::pack_u32_pair(spreading, pdu_bits),
-            static_cast<uint64_t>(list),
-            0ULL,
+            detail::pack_u32_pair(list, channel),
+            detail::pack_u32_pair(access_address, crc_init),
             0ULL,
             0ULL,
             0ULL
@@ -506,6 +551,71 @@ static constexpr DecoderCellSpec kVerifyStandaloneCellTag = {
     const bobcat_verify_policy_t &pol) noexcept {
     return find_calibrated_cell_id(
         spec, pol.model, pol.fa_bits, pol.odds_bits, pol.looks);
+}
+
+[[maybe_unused]] static constexpr const CalibratedCellRecord *find_calibrated_cell_record(
+    const DecoderCellSpec &spec,
+    uint32_t model,
+    uint32_t fa_bits,
+    uint32_t odds_bits,
+    uint32_t looks) noexcept {
+    if (spec.family == kFamilyStandalone) {
+        return nullptr;
+    }
+    for (size_t i = 0u; i < kCalibratedCellCount; ++i) {
+        const CalibratedCellRecord &rec = kCalibratedCells[i];
+        if (rec.spec.equals(spec) &&
+            rec.model == model &&
+            rec.fa_bits == fa_bits &&
+            rec.odds_bits == odds_bits &&
+            rec.looks == looks) {
+            return &rec;
+        }
+    }
+    return nullptr;
+}
+
+[[maybe_unused]] static inline const CalibratedCellRecord *find_calibrated_cell_record(
+    const DecoderCellSpec &spec,
+    const bobcat_verify_policy_t &pol) noexcept {
+    return find_calibrated_cell_record(
+        spec, pol.model, pol.fa_bits, pol.odds_bits, pol.looks);
+}
+
+// Exact Q20 partner sigma^2 = 1 / (2 * Es/N0) satisfying |2 * sigma2_q20 * es_n0_q20 - 2^40| <= sigma2_q20 + es_n0_q20 + 1
+[[maybe_unused]] static constexpr uint32_t matched_sigma2_q20(uint32_t es_n0_q20) noexcept {
+    if (es_n0_q20 == 0u) {
+        return 0u;
+    }
+    const uint64_t num = (uint64_t{1} << 39u) + static_cast<uint64_t>(es_n0_q20 >> 1u);
+    const uint64_t q = num / static_cast<uint64_t>(es_n0_q20);
+    return (q == 0ULL) ? 1u : ((q > 0xFFFFFFFFULL) ? 0xFFFFFFFFu : static_cast<uint32_t>(q));
+}
+
+[[maybe_unused]] static inline void set_policy_es_n0_q20(
+    bobcat_verify_policy_t *pol,
+    uint32_t es_n0_q20) noexcept {
+    if (pol != nullptr) {
+        pol->es_n0_q20 = es_n0_q20;
+        pol->sigma2_q20 = matched_sigma2_q20(es_n0_q20);
+    }
+}
+
+[[maybe_unused]] static inline uint32_t bind_calibrated_cell_at_floor(
+    const DecoderCellSpec &spec,
+    bobcat_verify_policy_t *pol) noexcept {
+    if (pol == nullptr) {
+        return 0u;
+    }
+    const CalibratedCellRecord *rec = find_calibrated_cell_record(spec, *pol);
+    if (rec == nullptr) {
+        pol->calibration_id = 0u;
+        return 0u;
+    }
+    pol->tail_mode = BOBCAT_TAIL_CELL;
+    pol->calibration_id = rec->calibration_id;
+    set_policy_es_n0_q20(pol, rec->min_es_n0_q20);
+    return rec->calibration_id;
 }
 
 } // namespace bobcat::verify

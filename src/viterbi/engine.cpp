@@ -2430,7 +2430,7 @@ bobcat_status_t viterbi_wava_decode_entry(
     bobcat_verify_result_t vr{};
     st = verify::evaluate_candidates(
         *core_tbl, pol, ev, hs->cand_list, num_distinct, { hs->verify_ws, req_vws }, &vr,
-        verify::make_viterbi_wava_cell_tag(*p),
+        verify::with_rx_widths(verify::make_viterbi_wava_cell_tag(*p), *rx),
         static_cast<uint32_t>(rx->reference.count));
     if (st != BOBCAT_OK) {
         return st;
@@ -2949,7 +2949,7 @@ bobcat_status_t viterbi_wava_decode_ccsds_entry(
     bobcat_verify_result_t vr{};
     st = verify::evaluate_candidates(
         *core_tbl, pol, ev, hs->cand_list, num_surv, { hs->verify_ws, req_vws }, &vr,
-        verify::make_viterbi_ccsds_cell_tag(*p),
+        verify::with_rx_widths(verify::make_viterbi_ccsds_cell_tag(*p), *rx),
         static_cast<uint32_t>(rx->reference.count));
     if (st != BOBCAT_OK) {
         return st;
@@ -3206,7 +3206,7 @@ bobcat_status_t mlse_decode_entry(
     bobcat_verify_result_t vr{};
     st = verify::evaluate_candidates(
         *core_tbl, pol, ev, hs->cand_list, num_popped, { hs->verify_ws, req_vws }, &vr,
-        verify::make_mlse_cell_tag(*p),
+        verify::with_rx_widths(verify::make_mlse_cell_tag(*p), *rx),
         static_cast<uint32_t>(rx->reference.count));
     if (st != BOBCAT_OK) {
         return st;

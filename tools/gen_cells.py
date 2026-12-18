@@ -71,20 +71,70 @@ def sha256_tagged_words4(tag_a: int, tag_b: int, data: bytes) -> Tuple[int, int,
     return struct.unpack(">QQQQ", dig)
 
 
+def encode_llr_widths(data_width: int = 16, ref_width: int = 16) -> int:
+    if int(data_width) == 16 and int(ref_width) == 16:
+        return 0
+    return 0x80000000 | (int(data_width) & 0x7FFF) | ((int(ref_width) & 0x7FFF) << 16)
+
+
+def matched_sigma2_q20(es_n0_q20: int) -> int:
+    if es_n0_q20 <= 0:
+        return 0
+    q = ((1 << 39) + (es_n0_q20 >> 1)) // es_n0_q20
+    return max(1, min(0xFFFFFFFF, int(q)))
+
+
 def _make_spec(
     family: int,
     params6: Tuple[int, int, int, int, int, int],
     digest4: Tuple[int, int, int, int] = (0, 0, 0, 0),
+    llr_widths: int = 0,
 ) -> Dict[str, Any]:
-    return {
+    out = {
         "family": int(family),
         "param": [int(x) for x in params6],
         "digest": [int(x) for x in digest4],
     }
+    if int(llr_widths) != 0:
+        out["llr_widths"] = int(llr_widths)
+    return out
 
 
 def _spec_key(spec: Dict[str, Any]) -> Tuple[Any, ...]:
-    return (int(spec["family"]), tuple(int(x) for x in spec["param"]), tuple(int(x) for x in spec["digest"]))
+    return (
+        int(spec["family"]),
+        int(spec.get("llr_widths", 0)),
+        tuple(int(x) for x in spec["param"]),
+        tuple(int(x) for x in spec["digest"]),
+    )
+
+
+def canonical_experiment_sha256(s: Dict[str, Any], n_trials_override: int | None = None) -> str:
+    spec = s["spec"]
+    n_tr = int(s["n_trials"]) if n_trials_override is None else int(n_trials_override)
+    exp_fe = int(s.get("expected_forced_erasures", 0))
+    if n_trials_override is not None and int(s.get("erased_bits_per_trial", 0)) > 0:
+        exp_fe = int(s["erased_bits_per_trial"]) * n_tr
+    preimage = b"BOBCAT-CAL-EXP-V1\x00" + struct.pack(
+        "<II6Q4QIIIIIIIiIQ2Q",
+        int(spec["family"]) & 0xFFFFFFFF,
+        int(spec.get("llr_widths", 0)) & 0xFFFFFFFF,
+        *(int(x) & 0xFFFFFFFFFFFFFFFF for x in spec["param"]),
+        *(int(x) & 0xFFFFFFFFFFFFFFFF for x in spec["digest"]),
+        int(s["model"]) & 0xFFFFFFFF,
+        int(s["fa_bits"]) & 0xFFFFFFFF,
+        int(s["odds_bits"]) & 0xFFFFFFFF,
+        int(s["looks"]) & 0xFFFFFFFF,
+        int(s["cal_ref_bits"]) & 0xFFFFFFFF,
+        int(s["min_llr_scale_q16"]) & 0xFFFFFFFF,
+        int(s["max_llr_scale_q16"]) & 0xFFFFFFFF,
+        int(s["es_n0_cdb"]),
+        int(s["min_es_n0_q20"]) & 0xFFFFFFFF,
+        int(s["seed_hex"], 16) & 0xFFFFFFFFFFFFFFFF,
+        n_tr & 0xFFFFFFFFFFFFFFFF,
+        exp_fe & 0xFFFFFFFFFFFFFFFF,
+    )
+    return hashlib.sha256(preimage).hexdigest()
 
 
 # --- Lossless structural DecoderCellSpec constructors (mirror src/verify/cell_registry.hpp) ---
@@ -232,8 +282,8 @@ def spec_vara_bulk(k: int, rate: int, seen_mask: int = 1, combine_count: int = 1
     )
 
 
-def spec_vara_ctrl(control: int) -> Dict[str, Any]:
-    return _make_spec(FAMILY_VARA_CTRL, (control, 0, 0, 0, 0, 0))
+def spec_vara_ctrl(control: int, rate: int) -> Dict[str, Any]:
+    return _make_spec(FAMILY_VARA_CTRL, (_pack_u32_pair(control, rate), 0, 0, 0, 0, 0))
 
 
 def es_n0_cdb_to_min_q20(es_n0_cdb: int) -> int:
@@ -283,29 +333,40 @@ def build_cell_specs() -> List[Dict[str, Any]]:
             f"BOBCAT_V101_R3_CELL:{canon_spec}:{model}:{fa_bits}:{odds_bits}:{looks}:{es_n0_cdb}:{cal_ref_bits}".encode("utf-8")
         ).digest()[:8]
         seed_u64 = int.from_bytes(seed_bytes, "big") | 1
-        # Exact regime equality: min_ref_bits == cal_ref_bits and [min,max]_llr_scale_q16 == 65536 (R2-P0-03)
-        specs.append(
-            {
-                "profile": name,
-                "family": family,
-                "params": list(runner_params),
-                "spec": spec_obj,
-                "model": model,
-                "fa_bits": fa_bits,
-                "odds_bits": odds_bits,
-                "looks": looks,
-                "min_cands": min_cands,
-                "min_np_excess_q16": min_np_excess_q16,
-                "cal_ref_bits": cal_ref_bits,
-                "min_ref_bits": cal_ref_bits,
-                "min_llr_scale_q16": CALIBRATED_LLR_SCALE_Q16,
-                "max_llr_scale_q16": CALIBRATED_LLR_SCALE_Q16,
-                "n_trials": n_trials,
-                "es_n0_cdb": es_n0_cdb,
-                "min_es_n0_q20": es_n0_cdb_to_min_q20(es_n0_cdb),
-                "seed_hex": f"0x{seed_u64:016x}",
-            }
+        min_q20 = es_n0_cdb_to_min_q20(es_n0_cdb)
+        erased_bits_per_trial = (
+            int(runner_params[7])
+            if (family == "rs1b" and len(runner_params) >= 8 and int(runner_params[6]) == 2)
+            else 0
         )
+        expected_forced_erasures = erased_bits_per_trial * n_trials
+        # Exact regime equality: min_ref_bits == cal_ref_bits and [min,max]_llr_scale_q16 == 65536 (R2-P0-03)
+        entry = {
+            "profile": name,
+            "family": family,
+            "params": list(runner_params),
+            "spec": spec_obj,
+            "model": model,
+            "fa_bits": fa_bits,
+            "odds_bits": odds_bits,
+            "looks": looks,
+            "min_cands": min_cands,
+            "min_np_excess_q16": min_np_excess_q16,
+            "cal_ref_bits": cal_ref_bits,
+            "min_ref_bits": cal_ref_bits,
+            "min_llr_scale_q16": CALIBRATED_LLR_SCALE_Q16,
+            "max_llr_scale_q16": CALIBRATED_LLR_SCALE_Q16,
+            "n_trials": n_trials,
+            "es_n0_cdb": es_n0_cdb,
+            "min_es_n0_q20": min_q20,
+            "es_n0_q20": min_q20,
+            "sigma2_q20": matched_sigma2_q20(min_q20),
+            "seed_hex": f"0x{seed_u64:016x}",
+            "erased_bits_per_trial": erased_bits_per_trial,
+            "expected_forced_erasures": expected_forced_erasures,
+        }
+        entry["experiment_sha256"] = canonical_experiment_sha256(entry)
+        specs.append(entry)
 
     # 1. RS1B soft GMD-Chase (0 byte erasures) & Bit-Erasures (exact 160-bit mask SHA-256)
     for b, looks in [(8, 1), (8, 16)]:
@@ -324,7 +385,7 @@ def build_cell_specs() -> List[Dict[str, Any]]:
             (44, 28, 0x11D, 0, 1, 0, 1, 0),
             spec_rs1b(44, 28, 0x11D, 0, 1, 0, 1, 0),
             1, 20, b, looks,
-            es_n0_cdb=225, cal_ref_bits=0,
+            es_n0_cdb=(150 if (b == 4 and looks == 1) else 225), cal_ref_bits=0,
         )
     add(
         "RS1B_155_125_POLY_GMD_B10_L1",
@@ -476,7 +537,7 @@ def build_cell_specs() -> List[Dict[str, Any]]:
         (7, 1024, 0x6D, 0x4F, 0, 1, 0, 1, 0),
         spec_viterbi_wava(7, 1024, 0x6D, 0x4F, 0, 1, 0, 1, 1, 1, 0),
         1, 20, 6, 1,
-        es_n0_cdb=460, cal_ref_bits=0,
+        es_n0_cdb=245, cal_ref_bits=0,
     )
     add(
         "VIT_K7_1024_CCSDS_ZT_L1_B10_LK1",
@@ -527,7 +588,7 @@ def build_cell_specs() -> List[Dict[str, Any]]:
                 (prof, n, k, 2),
                 spec_osd(prof, n, k, 2),
                 1, 20, b, 1,
-                es_n0_cdb=680,
+                es_n0_cdb=({1: -312, 2: -190, 3: -205, 4: 385}[prof] if b == 4 else 680),
                 cal_ref_bits=crefb,
             )
     add(
@@ -570,7 +631,7 @@ def build_cell_specs() -> List[Dict[str, Any]]:
             (3, 128, 64, 3),
             spec_osd(3, 128, 64, 3),
             1, 20, b, 1,
-            es_n0_cdb=680, cal_ref_bits=0,
+            es_n0_cdb=(-205 if b == 4 else 680), cal_ref_bits=0,
         )
     add(
         "OSD_EBCH128_O1_B8_L2",
@@ -708,15 +769,17 @@ def build_cell_specs() -> List[Dict[str, Any]]:
         es_n0_cdb=560, cal_ref_bits=32,
     )
 
+    oss_ldpc_cdb = {1: 265, 6: 285, 10: 335, 17: 295}
     for gid, ord_v in [(1, 0), (1, 2), (6, 3), (17, 2), (10, 2), (6, 2)]:
         crb = ldpc_ref_exact(gid, 1)
+        snr_oss = oss_ldpc_cdb[gid] if (gid, ord_v) != (6, 2) else 540
         add(
             f"LDPC_G{gid}_O{ord_v}_F0_B6_L2",
             "ldpc_hf",
             (gid, 25, ord_v, 0),
             spec_ldpc_hf(gid, 25, ord_v, 0),
             1, 20, 6, 2,
-            es_n0_cdb=540, cal_ref_bits=crb,
+            es_n0_cdb=snr_oss, cal_ref_bits=crb,
         )
     for gid in (1, 6, 10, 17):
         crb = ldpc_ref_exact(gid, 1)
@@ -726,7 +789,7 @@ def build_cell_specs() -> List[Dict[str, Any]]:
             (gid, 25, 0, 0),
             spec_ldpc_hf(gid, 25, 0, 0),
             1, 20, 8, 2,
-            es_n0_cdb=540, cal_ref_bits=crb,
+            es_n0_cdb=oss_ldpc_cdb[gid], cal_ref_bits=crb,
         )
 
     # 9. VARA_HF Bulk (exact HARQ seen_mask & combine_count bound!) & Control
@@ -744,7 +807,7 @@ def build_cell_specs() -> List[Dict[str, Any]]:
         (512, 2, 1, 1),
         spec_vara_bulk(512, 2, 1, 1),
         1, 24, 20, 12,
-        es_n0_cdb=640, cal_ref_bits=128,
+        es_n0_cdb=-80, cal_ref_bits=128,
     )
     add(
         "VARA_BULK_K512_R12_2RV_F24_B20_L16",
@@ -752,17 +815,24 @@ def build_cell_specs() -> List[Dict[str, Any]]:
         (512, 2, 17, 2),
         spec_vara_bulk(512, 2, 17, 2),
         1, 24, 20, 16,
-        es_n0_cdb=540, cal_ref_bits=256,
+        es_n0_cdb=-250, cal_ref_bits=256,
     )
+    vara_rate_tags = [(0, "R34"), (1, "R58"), (2, "R12"), (3, "R38"), (4, "R14")]
     for ctrl, cname in [(1, "WAVA"), (2, "EBCH")]:
-        add(
-            f"VARA_CTRL_{cname}_F24_B20_L12",
-            "vara_ctrl",
-            (ctrl,),
-            spec_vara_ctrl(ctrl),
-            1, 24, 20, 12,
-            es_n0_cdb=680, cal_ref_bits=128, min_cands=(1 if ctrl == 1 else 2),
-        )
+        for rate_id, rtag in vara_rate_tags:
+            prof_name = (
+                f"VARA_CTRL_{cname}_F24_B20_L12"
+                if rate_id == 2
+                else f"VARA_CTRL_{cname}_{rtag}_F24_B20_L12"
+            )
+            add(
+                prof_name,
+                "vara_ctrl",
+                (ctrl, rate_id),
+                spec_vara_ctrl(ctrl, rate_id),
+                1, 24, 20, 12,
+                es_n0_cdb=680, cal_ref_bits=128, min_cands=(1 if ctrl == 1 else 2),
+            )
 
     return specs
 
@@ -992,7 +1062,8 @@ def canonical_calibration_id(rec_no_id: Dict[str, Any]) -> int:
 def _format_cpp_spec(spec: Dict[str, Any]) -> str:
     p_str = ", ".join(f"0x{int(x):016x}ULL" for x in spec["param"])
     d_str = ", ".join(f"0x{int(x):016x}ULL" for x in spec["digest"])
-    return f"DecoderCellSpec{{ {int(spec['family'])}u, 0u, {{ {p_str} }}, {{ {d_str} }} }}"
+    lw = int(spec.get("llr_widths", 0))
+    return f"DecoderCellSpec{{ {int(spec['family'])}u, 0x{lw:08x}u, {{ {p_str} }}, {{ {d_str} }} }}"
 
 
 def emit_cell_bounds_inc(cells: List[Dict[str, Any]], out_path: Path) -> None:
@@ -1044,6 +1115,7 @@ def emit_runner_table(specs: List[Dict[str, Any]], out_path: Path) -> None:
         "// Auto-generated runner table for tools/calibrate_cells_runner.cpp",
         "struct RunnerCellSpec {",
         "    const char *profile;",
+        "    const char *expected_experiment_sha256;",
         "    uint32_t family_id;",
         "    bobcat::verify::DecoderCellSpec spec;",
         "    uint32_t model;",
@@ -1052,8 +1124,10 @@ def emit_runner_table(specs: List[Dict[str, Any]], out_path: Path) -> None:
         "    uint32_t looks;",
         "    uint32_t n_trials;",
         "    int32_t es_n0_cdb;",
+        "    uint32_t min_es_n0_q20;",
         "    uint32_t cal_ref_bits;",
         "    uint64_t seed;",
+        "    uint64_t expected_forced_erasures;",
         "    uint32_t p[9];",
         "};",
         f"static constexpr size_t kRunnerCellCount = {len(specs)}u;",
@@ -1063,16 +1137,110 @@ def emit_runner_table(specs: List[Dict[str, Any]], out_path: Path) -> None:
         ps = list(s["params"]) + [0] * (9 - len(s["params"]))
         p_str = ", ".join(f"{int(v)}u" for v in ps)
         prof_q = json.dumps(s["profile"])
+        exp_q = json.dumps(s["experiment_sha256"])
         spec_cpp = "bobcat::verify::" + _format_cpp_spec(s["spec"])
         fam_id = int(s["spec"]["family"])
         lines.append(
-            f"    {{ {prof_q}, {fam_id}u, {spec_cpp}, "
+            f"    {{ {prof_q}, {exp_q}, {fam_id}u, {spec_cpp}, "
             f"{s['model']}u, {s['fa_bits']}u, {s['odds_bits']}u, {s['looks']}u, "
-            f"{s['n_trials']}u, {s['es_n0_cdb']}, {s['cal_ref_bits']}u, "
-            f"{s['seed_hex']}ULL, {{ {p_str} }} }},"
+            f"{s['n_trials']}u, {s['es_n0_cdb']}, {s['min_es_n0_q20']}u, {s['cal_ref_bits']}u, "
+            f"{s['seed_hex']}ULL, {s['expected_forced_erasures']}ULL, {{ {p_str} }} }},"
         )
     lines.append("};")
     out_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def validate_and_enrich_raw_doc(specs: List[Dict[str, Any]], raw_doc: Dict[str, Any]) -> List[Dict[str, Any]]:
+    if raw_doc.get("sampler") != SAMPLER_ID:
+        raise RuntimeError(f"Expected sampler={SAMPLER_ID}, got {raw_doc.get('sampler')}")
+    results = raw_doc.get("results")
+    if not isinstance(results, list):
+        raise RuntimeError("Missing results list in raw calibration JSON")
+    by_prof: Dict[str, Dict[str, Any]] = {}
+    seen_exp_digests: set[str] = set()
+    for r in results:
+        prof = str(r.get("profile", ""))
+        exp_dig = str(r.get("experiment_sha256", ""))
+        if not prof or prof in by_prof:
+            raise RuntimeError(f"Duplicate or empty raw calibration profile row: {prof!r}")
+        if len(exp_dig) != 64 or exp_dig in seen_exp_digests:
+            raise RuntimeError(f"{prof}: missing/duplicate 64-hex experiment_sha256 ({exp_dig!r})")
+        by_prof[prof] = r
+        seen_exp_digests.add(exp_dig)
+
+    if len(by_prof) != len(specs):
+        raise RuntimeError(f"Expected {len(specs)} unique raw result rows, got {len(by_prof)}")
+
+    m_cells = len(specs)
+    enriched: List[Dict[str, Any]] = []
+    for s in specs:
+        if s["profile"] not in by_prof:
+            raise RuntimeError(f"Missing raw calibration result for {s['profile']}")
+        r = by_prof[s["profile"]]
+        if r.get("experiment_sha256") != s["experiment_sha256"]:
+            raise RuntimeError(
+                f"{s['profile']}: experiment_sha256 mismatch "
+                f"(got {r.get('experiment_sha256')}, expected {s['experiment_sha256']})"
+            )
+        if int(r.get("es_n0_cdb", -999999)) != s["es_n0_cdb"]:
+            raise RuntimeError(f"{s['profile']}: es_n0_cdb mismatch ({r.get('es_n0_cdb')} != {s['es_n0_cdb']})")
+        if str(r.get("seed_hex", "")).lower() != s["seed_hex"].lower():
+            raise RuntimeError(f"{s['profile']}: seed_hex mismatch ({r.get('seed_hex')} != {s['seed_hex']})")
+        n_tr = int(r["n_trials"])
+        n_ev = int(r["n_event_t"])
+        n_fa = int(r["n_false_event_t"])
+        n_cf = int(r["n_corrupted_frames"])
+        n_bf = int(r["n_total_bit_flips"])
+        n_fe = int(r.get("n_forced_erasures", -1))
+        if not (n_tr == s["n_trials"] and n_tr >= 3_000_000):
+            raise RuntimeError(f"{s['profile']}: expected n_tr={s['n_trials']}, got {n_tr}")
+        if n_fe != s["expected_forced_erasures"]:
+            raise RuntimeError(
+                f"{s['profile']}: n_forced_erasures mismatch ({n_fe} != {s['expected_forced_erasures']})"
+            )
+        if n_cf <= 0 or n_bf <= 0:
+            raise RuntimeError(f"{s['profile']}: zero noisy AWGN bit flips ({n_cf}, {n_bf})")
+        l_lo, u_hi = clopper_pearson_q48(n_tr, n_ev, n_fa, m_cells)
+        q_cell = compute_cell_posterior_q16(l_lo, u_hi, s["fa_bits"], 0)
+        if q_cell < s["odds_bits"] * 65536:
+            raise RuntimeError(
+                f"Cell {s['profile']} Q_cell={q_cell/65536:.3f} < odds_bits={s['odds_bits']} "
+                f"(n_ev={n_ev}/{n_tr}, n_fa={n_fa})"
+            )
+        rec = {
+            "profile": s["profile"],
+            "family": s["family"],
+            "spec": s["spec"],
+            "model": s["model"],
+            "fa_bits": s["fa_bits"],
+            "odds_bits": s["odds_bits"],
+            "looks": s["looks"],
+            "min_cands": s["min_cands"],
+            "min_np_excess_q16": s["min_np_excess_q16"],
+            "cal_ref_bits": s["cal_ref_bits"],
+            "min_ref_bits": s["min_ref_bits"],
+            "min_llr_scale_q16": s["min_llr_scale_q16"],
+            "max_llr_scale_q16": s["max_llr_scale_q16"],
+            "es_n0_cdb": s["es_n0_cdb"],
+            "min_es_n0_q20": s["min_es_n0_q20"],
+            "es_n0_q20": s["es_n0_q20"],
+            "sigma2_q20": s["sigma2_q20"],
+            "sampler": SAMPLER_ID,
+            "seed_hex": s["seed_hex"],
+            "experiment_sha256": s["experiment_sha256"],
+            "n_trials": n_tr,
+            "n_event_t": n_ev,
+            "n_false_event_t": n_fa,
+            "n_corrupted_frames": n_cf,
+            "n_total_bit_flips": n_bf,
+            "n_forced_erasures": n_fe,
+            "l_lo_q48": l_lo,
+            "u_hi_q48": u_hi,
+            "q_cell_h0_bits": round(q_cell / 65536.0, 4),
+        }
+        rec["calibration_id"] = canonical_calibration_id(rec)
+        enriched.append(rec)
+    return enriched
 
 
 def run_self_test() -> None:
@@ -1106,11 +1274,66 @@ def run_self_test() -> None:
         0, 16, 4, 0, bytes([0x80, 0x01, 0x40, 0x03, 0x20, 0x05, 0x10, 0x09])
     )
     assert spec_ldpc_hf(1, 1, 3, 0) != spec_ldpc_hf(1, 25, 3, 0)
+    # R3-P0-02: VARA control binds all 5 rate regimes (0..4) distinctly
+    for r_a in range(5):
+        for r_b in range(r_a + 1, 5):
+            assert spec_vara_ctrl(1, r_a) != spec_vara_ctrl(1, r_b)
+            assert spec_vara_ctrl(2, r_a) != spec_vara_ctrl(2, r_b)
+    # R3-P0-03: LLR width encoding distinguishes 16-bit Q8/Q8 from any 8-bit Q3 width
+    assert encode_llr_widths(16, 16) == 0
+    assert encode_llr_widths(8, 16) != 0 and encode_llr_widths(16, 8) != 0 and encode_llr_widths(8, 8) != 0
+    assert _spec_key(_make_spec(FAMILY_MLSE, (1, 0, 0, 0, 0, 0), llr_widths=0)) != _spec_key(
+        _make_spec(FAMILY_MLSE, (1, 0, 0, 0, 0, 0), llr_widths=encode_llr_widths(8, 16))
+    )
+    # R3-P0-01: 100% of calibrated cells enforce min_es_n0_q20 > 0, and all 159 non-waterfall-B4 cells > 1048576 (0 dB)
+    neg_esn0_waterfall_b4 = {"OSD_QR1H_O2_B4_L1", "OSD_QR2H_O2_B4_L1", "OSD_EBCH128_O2_B4_L1", "OSD_EBCH128_O3_B4_L1", "VARA_BULK_K512_R12_F24_B20_L12", "VARA_BULK_K512_R12_2RV_F24_B20_L16"}
+    for s in specs:
+        if s["min_es_n0_q20"] <= 0:
+            raise RuntimeError(f"{s['profile']}: min_es_n0_q20={s['min_es_n0_q20']} <= 0")
+        if s["profile"] not in neg_esn0_waterfall_b4 and s["min_es_n0_q20"] <= 1048576:
+            raise RuntimeError(f"{s['profile']}: min_es_n0_q20={s['min_es_n0_q20']} <= 1048576")
+    # R3-P1-01: Negative tamper tests for validate_and_enrich_raw_doc (stale/relabeled experiment rejection)
+    valid_raw = {
+        "sampler": SAMPLER_ID,
+        "results": [
+            {
+                "profile": s["profile"],
+                "experiment_sha256": s["experiment_sha256"],
+                "es_n0_cdb": s["es_n0_cdb"],
+                "seed_hex": s["seed_hex"],
+                "n_trials": s["n_trials"],
+                "n_event_t": s["n_trials"],
+                "n_false_event_t": 0,
+                "n_corrupted_frames": 1000,
+                "n_total_bit_flips": 2000,
+                "n_forced_erasures": s["expected_forced_erasures"],
+            }
+            for s in specs
+        ],
+    }
+    assert len(validate_and_enrich_raw_doc(specs, valid_raw)) == m
+
+    def _expect_ingest_fail(mut_fn) -> None:
+        bad = json.loads(json.dumps(valid_raw))
+        mut_fn(bad)
+        try:
+            validate_and_enrich_raw_doc(specs, bad)
+        except RuntimeError:
+            return
+        raise RuntimeError("Expected validate_and_enrich_raw_doc to reject tampered raw calibration input!")
+
+    er_idx = next(i for i, s in enumerate(specs) if s["profile"] == "RS1B_155_125_POLY_ERAS_B10_L1")
+    _expect_ingest_fail(lambda d: d["results"][er_idx].__setitem__("n_forced_erasures", 0))
+    _expect_ingest_fail(lambda d: d["results"][er_idx].__setitem__("es_n0_cdb", 820))
+    _expect_ingest_fail(lambda d: d["results"][er_idx].__setitem__("experiment_sha256", "0" * 64))
+    _expect_ingest_fail(lambda d: d["results"][er_idx].__setitem__("seed_hex", "0x0000000000000001"))
+    _expect_ingest_fail(lambda d: d["results"].append(dict(d["results"][0])))
+
     # Clopper-Pearson outward monotonicity spot check
     l0, u0 = clopper_pearson_q48(3_000_000, 2_900_000, 0, m)
     l1, u1 = clopper_pearson_q48(3_000_000, 2_900_000, 5, m)
     assert l0 == l1 and u1 > u0
-    print(f"PASS: tools/gen_cells.py --self-test ({m} lossless structural cells verified)")
+    print(f"PASS: tools/gen_cells.py --self-test ({m} lossless structural cells + R3-P1-01 tamper checks verified)")
 
 
 def main() -> None:
@@ -1153,61 +1376,7 @@ def main() -> None:
 
     if args.ingest is not None:
         raw_doc = json.loads(args.ingest.read_text(encoding="utf-8"))
-        if raw_doc.get("sampler") != SAMPLER_ID:
-            raise RuntimeError(f"Expected sampler={SAMPLER_ID}, got {raw_doc.get('sampler')}")
-        by_prof = {r["profile"]: r for r in raw_doc["results"]}
-        enriched = []
-        for s in specs:
-            if s["profile"] not in by_prof:
-                raise RuntimeError(f"Missing raw calibration result for {s['profile']}")
-            r = by_prof[s["profile"]]
-            n_tr = int(r["n_trials"])
-            n_ev = int(r["n_event_t"])
-            n_fa = int(r["n_false_event_t"])
-            n_cf = int(r["n_corrupted_frames"])
-            n_bf = int(r["n_total_bit_flips"])
-            n_fe = int(r.get("n_forced_erasures", 0))
-            if not (n_tr == s["n_trials"] and n_tr >= 3_000_000):
-                raise RuntimeError(f"{s['profile']}: expected n_tr={s['n_trials']}, got {n_tr}")
-            if n_cf <= 0 or n_bf <= 0:
-                raise RuntimeError(f"{s['profile']}: zero noisy AWGN bit flips ({n_cf}, {n_bf})")
-            l_lo, u_hi = clopper_pearson_q48(n_tr, n_ev, n_fa, m_cells)
-            q_cell = compute_cell_posterior_q16(l_lo, u_hi, s["fa_bits"], 0)
-            if q_cell < s["odds_bits"] * 65536:
-                raise RuntimeError(
-                    f"Cell {s['profile']} Q_cell={q_cell/65536:.3f} < odds_bits={s['odds_bits']} "
-                    f"(n_ev={n_ev}/{n_tr}, n_fa={n_fa})"
-                )
-            rec = {
-                "profile": s["profile"],
-                "family": s["family"],
-                "spec": s["spec"],
-                "model": s["model"],
-                "fa_bits": s["fa_bits"],
-                "odds_bits": s["odds_bits"],
-                "looks": s["looks"],
-                "min_cands": s["min_cands"],
-                "min_np_excess_q16": s["min_np_excess_q16"],
-                "cal_ref_bits": s["cal_ref_bits"],
-                "min_ref_bits": s["min_ref_bits"],
-                "min_llr_scale_q16": s["min_llr_scale_q16"],
-                "max_llr_scale_q16": s["max_llr_scale_q16"],
-                "es_n0_cdb": s["es_n0_cdb"],
-                "min_es_n0_q20": s["min_es_n0_q20"],
-                "sampler": SAMPLER_ID,
-                "seed_hex": s["seed_hex"],
-                "n_trials": n_tr,
-                "n_event_t": n_ev,
-                "n_false_event_t": n_fa,
-                "n_corrupted_frames": n_cf,
-                "n_total_bit_flips": n_bf,
-                "n_forced_erasures": n_fe,
-                "l_lo_q48": l_lo,
-                "u_hi_q48": u_hi,
-                "q_cell_h0_bits": round(q_cell / 65536.0, 4),
-            }
-            rec["calibration_id"] = canonical_calibration_id(rec)
-            enriched.append(rec)
+        enriched = validate_and_enrich_raw_doc(specs, raw_doc)
 
         cal_doc = {
             "campaign_mode": "measured_holdout",
@@ -1249,10 +1418,12 @@ def main() -> None:
             "spec", "model", "fa_bits", "odds_bits", "looks",
             "min_cands", "min_np_excess_q16", "cal_ref_bits", "min_ref_bits",
             "min_llr_scale_q16", "max_llr_scale_q16", "es_n0_cdb", "min_es_n0_q20",
-            "seed_hex", "n_trials",
+            "es_n0_q20", "sigma2_q20", "experiment_sha256", "seed_hex", "n_trials",
         ):
             if c[k] != s[k]:
                 raise RuntimeError(f"{s['profile']}: field {k} mismatch ({c[k]} != {s[k]})")
+        if int(c.get("n_forced_erasures", -1)) != s["expected_forced_erasures"]:
+            raise RuntimeError(f"{s['profile']}: n_forced_erasures mismatch in calibration.json")
         if c["cal_ref_bits"] != c["min_ref_bits"] or c["min_np_excess_q16"] <= 0:
             raise RuntimeError(f"{s['profile']}: invalid ref/np_excess regime")
         if int(c.get("n_corrupted_frames", 0)) <= 0 or int(c.get("n_total_bit_flips", 0)) <= 0:

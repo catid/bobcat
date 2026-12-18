@@ -121,8 +121,29 @@ fetch_pinned "quirc"      "https://github.com/dlbeer/quirc.git"              "${
 fetch_pinned "libdmtx"    "https://github.com/dmtx/libdmtx.git"              "${SHA_LIBDMTX}"
 fetch_pinned "dump1090"   "https://github.com/flightaware/dump1090.git"      "${SHA_DUMP1090}"
 
+# R3-P1-05: Invalidate cached archive/object builds whenever dependency git SHA or compiler/flags change!
+needs_dep_rebuild() {
+  local dep_id="$1"
+  local dep_sha="$2"
+  local artifact="$3"
+  local clean_target="$4"
+  local stamp_file="${BUILD}/.${dep_id}.stamp"
+  local expected="${dep_sha}|${CC}|${CXX}|${OPT_FLAGS}"
+  if [[ -f "${artifact}" && -f "${stamp_file}" && "$(cat "${stamp_file}")" == "${expected}" ]]; then
+    return 1
+  fi
+  rm -rf "${clean_target}" "${artifact}" "${stamp_file}"
+  return 0
+}
+
+write_dep_stamp() {
+  local dep_id="$1"
+  local dep_sha="$2"
+  printf '%s' "${dep_sha}|${CC}|${CXX}|${OPT_FLAGS}" > "${BUILD}/.${dep_id}.stamp"
+}
+
 # 1. aff3ct static library (MIT)
-if [[ ! -f "${BUILD}/aff3ct/lib/libaff3ct-3.0.2.a" ]]; then
+if needs_dep_rebuild "aff3ct" "${SHA_AFF3CT}" "${BUILD}/aff3ct/lib/libaff3ct-3.0.2.a" "${BUILD}/aff3ct"; then
   echo "[build] aff3ct"
   cmake -S "${DEPS}/aff3ct" -B "${BUILD}/aff3ct" \
     -DCMAKE_BUILD_TYPE=Release \
@@ -135,10 +156,11 @@ if [[ ! -f "${BUILD}/aff3ct/lib/libaff3ct-3.0.2.a" ]]; then
     -DCMAKE_CXX_FLAGS="${OPT_FLAGS}" \
     -DCMAKE_CXX_FLAGS_RELEASE="${OPT_FLAGS}"
   cmake --build "${BUILD}/aff3ct" -j "${JOBS}"
+  write_dep_stamp "aff3ct" "${SHA_AFF3CT}"
 fi
 
 # 2. ka9q-fec shared library (LGPL-2.1+)
-if [[ ! -f "${BUILD}/ka9q/libfec.so" ]]; then
+if needs_dep_rebuild "ka9q" "${SHA_KA9Q}" "${BUILD}/ka9q/libfec.so" "${BUILD}/ka9q"; then
   echo "[build] ka9q-fec"
   cmake -S "${DEPS}/ka9q-fec" -B "${BUILD}/ka9q" \
     -DCMAKE_BUILD_TYPE=Release \
@@ -146,10 +168,11 @@ if [[ ! -f "${BUILD}/ka9q/libfec.so" ]]; then
     -DCMAKE_C_FLAGS="${OPT_FLAGS}" \
     -DCMAKE_C_FLAGS_RELEASE="${OPT_FLAGS}"
   cmake --build "${BUILD}/ka9q" -j "${JOBS}"
+  write_dep_stamp "ka9q" "${SHA_KA9Q}"
 fi
 
 # 3. libcorrect static library (BSD-3-Clause)
-if [[ ! -f "${BUILD}/libcorrect/lib/libcorrect.a" ]]; then
+if needs_dep_rebuild "libcorrect" "${SHA_LIBCORRECT}" "${BUILD}/libcorrect/lib/libcorrect.a" "${BUILD}/libcorrect"; then
   echo "[build] libcorrect"
   cmake -S "${DEPS}/libcorrect" -B "${BUILD}/libcorrect" \
     -DCMAKE_BUILD_TYPE=Release \
@@ -157,37 +180,39 @@ if [[ ! -f "${BUILD}/libcorrect/lib/libcorrect.a" ]]; then
     -DCMAKE_C_FLAGS="${OPT_FLAGS}" \
     -DCMAKE_C_FLAGS_RELEASE="${OPT_FLAGS}"
   cmake --build "${BUILD}/libcorrect" -j "${JOBS}"
+  write_dep_stamp "libcorrect" "${SHA_LIBCORRECT}"
 fi
 
 # 4. ft8_lib standalone LDPC + CRC-14 archive (MIT)
-if [[ ! -f "${BUILD}/libft8_core.a" ]]; then
+if needs_dep_rebuild "ft8_lib" "${SHA_FT8_LIB}" "${BUILD}/libft8_core.a" "${OBJ}/ft8"; then
   echo "[build] ft8_lib"
   mkdir -p "${OBJ}/ft8"
   "${CC}" ${OPT_FLAGS} -I"${DEPS}/ft8_lib" -c "${DEPS}/ft8_lib/ft8/ldpc.c"      -o "${OBJ}/ft8/ldpc.o"
   "${CC}" ${OPT_FLAGS} -I"${DEPS}/ft8_lib" -c "${DEPS}/ft8_lib/ft8/constants.c" -o "${OBJ}/ft8/constants.o"
   "${CC}" ${OPT_FLAGS} -I"${DEPS}/ft8_lib" -c "${DEPS}/ft8_lib/ft8/crc.c"       -o "${OBJ}/ft8/crc.o"
   ar rcs "${BUILD}/libft8_core.a" "${OBJ}/ft8/ldpc.o" "${OBJ}/ft8/constants.o" "${OBJ}/ft8/crc.o"
+  write_dep_stamp "ft8_lib" "${SHA_FT8_LIB}"
 fi
 
 # 5. codec2 standalone LDPC archive (LGPL-2.1, zero audio/speex deps)
-if [[ ! -f "${BUILD}/libcodec2_ldpc.a" ]]; then
+if needs_dep_rebuild "codec2" "${SHA_CODEC2}" "${BUILD}/libcodec2_ldpc.a" "${OBJ}/codec2"; then
   echo "[build] codec2 standalone LDPC"
   mkdir -p "${OBJ}/codec2"
   for src_file in \
       mpdecode_core.c ldpc_codes.c phi0.c interldpc.c \
       H_128_256_5.c HRA_112_112.c HRA_56_56.c H_256_512_4.c \
-      H_1024_2048_4f.c H_4096_8192_3d.c H2064_516_sparse.c \
-      HRA_504_396.c HRAb_396_504.c; do
+      H_1024_2048_4f.c H_4096_8192_3d.c; do
     "${CC}" ${OPT_FLAGS} -ffunction-sections -fdata-sections \
       -I"${DEPS}/codec2/src" \
       -c "${DEPS}/codec2/src/${src_file}" \
       -o "${OBJ}/codec2/${src_file%.c}.o"
   done
   ar rcs "${BUILD}/libcodec2_ldpc.a" "${OBJ}/codec2/"*.o
+  write_dep_stamp "codec2" "${SHA_CODEC2}"
 fi
 
 # 6. libm17 static library (GPL-2.0 — strictly process-isolated CLI)
-if [[ ! -f "${BUILD}/libm17/libm17.a" ]]; then
+if needs_dep_rebuild "libm17" "${SHA_LIBM17}" "${BUILD}/libm17/libm17.a" "${BUILD}/libm17"; then
   echo "[build] libm17"
   cmake -S "${DEPS}/libm17" -B "${BUILD}/libm17" \
     -DCMAKE_BUILD_TYPE=Release \
@@ -197,10 +222,11 @@ if [[ ! -f "${BUILD}/libm17/libm17.a" ]]; then
     -DCMAKE_C_FLAGS="${OPT_FLAGS}" \
     -DCMAKE_C_FLAGS_RELEASE="${OPT_FLAGS}"
   cmake --build "${BUILD}/libm17" -j "${JOBS}"
+  write_dep_stamp "libm17" "${SHA_LIBM17}"
 fi
 
 # 7. zxing-cpp core library (Apache-2.0)
-if [[ ! -f "${BUILD}/zxing/core/libZXing.a" ]]; then
+if needs_dep_rebuild "zxing" "${SHA_ZXING}" "${BUILD}/zxing/core/libZXing.a" "${BUILD}/zxing"; then
   echo "[build] zxing-cpp"
   cmake -S "${DEPS}/zxing-cpp" -B "${BUILD}/zxing" \
     -DCMAKE_BUILD_TYPE=Release \
@@ -214,10 +240,11 @@ if [[ ! -f "${BUILD}/zxing/core/libZXing.a" ]]; then
     -DCMAKE_CXX_FLAGS="${OPT_FLAGS}" \
     -DCMAKE_CXX_FLAGS_RELEASE="${OPT_FLAGS}"
   cmake --build "${BUILD}/zxing" -j "${JOBS}"
+  write_dep_stamp "zxing" "${SHA_ZXING}"
 fi
 
 # 8. quirc static library (ISC)
-if [[ ! -f "${BUILD}/libquirc.a" ]]; then
+if needs_dep_rebuild "quirc" "${SHA_QUIRC}" "${BUILD}/libquirc.a" "${OBJ}/quirc"; then
   echo "[build] quirc"
   mkdir -p "${OBJ}/quirc"
   for src_file in decode.c identify.c quirc.c version_db.c; do
@@ -226,20 +253,23 @@ if [[ ! -f "${BUILD}/libquirc.a" ]]; then
       -o "${OBJ}/quirc/${src_file%.c}.o"
   done
   ar rcs "${BUILD}/libquirc.a" "${OBJ}/quirc/"*.o
+  write_dep_stamp "quirc" "${SHA_QUIRC}"
 fi
 
 # 9. libdmtx single-TU object (BSD-2-Clause)
-if [[ ! -f "${OBJ}/dmtx.o" ]]; then
+if needs_dep_rebuild "libdmtx" "${SHA_LIBDMTX}" "${OBJ}/dmtx.o" "${OBJ}/dmtx.o"; then
   echo "[build] libdmtx"
   "${CC}" ${OPT_FLAGS} -DVERSION='"0.7.7"' -I"${DEPS}/libdmtx" \
     -c "${DEPS}/libdmtx/dmtx.c" -o "${OBJ}/dmtx.o"
+  write_dep_stamp "libdmtx" "${SHA_LIBDMTX}"
 fi
 
 # 10. dump1090 Mode-S / ADS-B CRC-24 object (GPL-2.0+ — strictly process-isolated CLI)
-if [[ ! -f "${OBJ}/dump1090_crc.o" ]]; then
+if needs_dep_rebuild "dump1090" "${SHA_DUMP1090}" "${OBJ}/dump1090_crc.o" "${OBJ}/dump1090_crc.o"; then
   echo "[build] dump1090 crc.o"
   "${CC}" ${OPT_FLAGS} -I"${DEPS}/dump1090" \
     -c "${DEPS}/dump1090/crc.c" -o "${OBJ}/dump1090_crc.o"
+  write_dep_stamp "dump1090" "${SHA_DUMP1090}"
 fi
 
 # 11. Out-of-tree Release build of libbobcat.so (optional --skip-bobcat when using --bobcat-build-dir)
@@ -341,52 +371,70 @@ ADAPTER_DIR="${REPO_ROOT}/bench/competitors"
   -o "${BIN}/bobcat-bench-dump1090"
 
 # 13. Emit build-time binary provenance manifest binding each compiled adapter SHA-256 to its exact dependency checkout SHA (R2-P1-08)
-python3 -B - "${SANDBOX}" "${CC}" "${CXX}" "${OPT_FLAGS}" << 'PY'
+python3 -B - "${SANDBOX}" "${CC}" "${CXX}" "${OPT_FLAGS}" "${BOBCAT_BUILD}" "${REPO_ROOT}" << 'PY'
 import hashlib, json, subprocess, sys
 from pathlib import Path
 
 comp_dir = Path(sys.argv[1]).resolve()
 cc_bin, cxx_bin, opt_flags = sys.argv[2], sys.argv[3], sys.argv[4]
+bobcat_build_dir = Path(sys.argv[5]).resolve()
+repo_root = Path(sys.argv[6]).resolve()
 bin_dir = comp_dir / "bin"
 deps_dir = comp_dir / "deps"
 
 ADAPTER_REPOS = {
-    "bobcat-bench-aff3ct":     "aff3ct",
-    "bobcat-bench-ka9q":       "ka9q-fec",
-    "bobcat-bench-libcorrect": "libcorrect",
-    "bobcat-bench-ft8-lib":    "ft8_lib",
-    "bobcat-bench-codec2":     "codec2",
-    "bobcat-bench-libm17":     "libm17",
-    "bobcat-bench-zxing":      "zxing-cpp",
-    "bobcat-bench-quirc":      "quirc",
-    "bobcat-bench-libdmtx":    "libdmtx",
-    "bobcat-bench-dump1090":   "dump1090",
+    "bobcat-bench-aff3ct":     ("aff3ct",     "build/aff3ct/lib/libaff3ct-3.0.2.a"),
+    "bobcat-bench-ka9q":       ("ka9q-fec",   "build/ka9q/libfec.so"),
+    "bobcat-bench-libcorrect": ("libcorrect", "build/libcorrect/lib/libcorrect.a"),
+    "bobcat-bench-ft8-lib":    ("ft8_lib",    "build/libft8_core.a"),
+    "bobcat-bench-codec2":     ("codec2",     "build/libcodec2_ldpc.a"),
+    "bobcat-bench-libm17":     ("libm17",     "build/libm17/libm17.a"),
+    "bobcat-bench-zxing":      ("zxing-cpp",  "build/zxing/core/libZXing.a"),
+    "bobcat-bench-quirc":      ("quirc",      "build/libquirc.a"),
+    "bobcat-bench-libdmtx":    ("libdmtx",    "build/obj/dmtx.o"),
+    "bobcat-bench-dump1090":   ("dump1090",   "build/obj/dump1090_crc.o"),
 }
 
 adapters = {}
-for bname, rname in sorted(ADAPTER_REPOS.items()):
+for bname, (rname, lib_rel) in sorted(ADAPTER_REPOS.items()):
     bpath = bin_dir / bname
     rpath = deps_dir / rname
+    lpath = comp_dir / lib_rel
     if not bpath.is_file():
         raise SystemExit(f"Missing compiled adapter binary: {bpath}")
+    if not lpath.is_file():
+        raise SystemExit(f"Missing compiled library/object artifact: {lpath}")
     git_sha = subprocess.check_output(["git", "-C", str(rpath), "rev-parse", "HEAD"], text=True).strip()
     bsha = hashlib.sha256(bpath.read_bytes()).hexdigest()
+    lsha = hashlib.sha256(lpath.read_bytes()).hexdigest()
     adapters[bname] = {
         "repo": rname,
         "git_sha": git_sha,
         "bin_sha256": bsha,
+        "lib_relpath": lib_rel,
+        "lib_sha256": lsha,
     }
 
+ka9q_so = comp_dir / "build/ka9q/libfec.so"
+ka9q_so_sha = hashlib.sha256(ka9q_so.read_bytes()).hexdigest()
+libbobcat_so = bobcat_build_dir / "libbobcat.so"
+libbobcat_so_sha = hashlib.sha256(libbobcat_so.read_bytes()).hexdigest() if libbobcat_so.is_file() else ""
+bobcat_git_sha = subprocess.check_output(["git", "-C", str(repo_root), "rev-parse", "HEAD"], text=True).strip()
+
 manifest = {
-    "schema_version": 1,
+    "schema_version": 2,
     "cc": cc_bin,
     "cxx": cxx_bin,
     "opt_flags": opt_flags,
+    "bobcat_git_sha": bobcat_git_sha,
     "bobcat_adapter_bin_sha256": hashlib.sha256((bin_dir / "bobcat-bench-bobcat").read_bytes()).hexdigest(),
+    "libbobcat_so_path": str(libbobcat_so) if libbobcat_so.is_file() else "",
+    "libbobcat_so_sha256": libbobcat_so_sha,
+    "ka9q_libfec_so_sha256": ka9q_so_sha,
     "competitor_adapters": adapters,
 }
 (comp_dir / "build_manifest.json").write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-print(f"[bobcat-oss] Wrote build_manifest.json ({len(adapters)} bound competitor binaries)")
+print(f"[bobcat-oss] Wrote build_manifest.json ({len(adapters)} bound competitor binaries + shared libraries)")
 PY
 
 echo "[bobcat-oss] All 10 competitor libraries + 11 CLI adapters ready in ${BIN}" 

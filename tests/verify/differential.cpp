@@ -250,8 +250,7 @@ int main() {
                 pol.model = BOBCAT_MODEL_REFERENCE;
                 pol.fa_bits = 20u; pol.odds_bits = 10u; pol.looks = 1u;
             }
-            pol.tail_mode = BOBCAT_TAIL_CELL;
-            pol.calibration_id = bobcat::verify::find_calibrated_cell_id(cell_spec, pol);
+            pol.calibration_id = bobcat::verify::bind_calibrated_cell_at_floor(cell_spec, &pol);
             CHECK(pol.calibration_id != 0u);
             pol.log_h0_h1_q16 = 0;
             pol.llr_scale_q16 = 65536u;

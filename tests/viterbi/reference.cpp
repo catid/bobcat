@@ -480,9 +480,7 @@ static void test_vtc_prot_read_and_validation() {
     pol_ref.model = BOBCAT_MODEL_REFERENCE;
     pol_ref.tail_mode = BOBCAT_TAIL_CELL;
     pol_ref.odds_bits = 10u;
-    pol_ref.calibration_id = bobcat::verify::find_calibrated_cell_id(
-        bobcat::verify::make_viterbi_wava_cell_tag(p),
-        pol_ref);
+    pol_ref.calibration_id = bobcat::verify::bind_calibrated_cell_at_floor(bobcat::verify::make_viterbi_wava_cell_tag(p), &pol_ref);
     REQUIRE(pol_ref.calibration_id != 0u);
 
     bobcat_rx_t rx_ref{};
