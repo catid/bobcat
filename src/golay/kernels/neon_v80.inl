@@ -56,8 +56,9 @@ static void turyn_ml_impl(
         }
     }
 
-    // 2. Register-resident 512-triple Top-1 scan in two 4-lane halves (<= 19 Q-regs, 0 [sp] spills)
+    // 2. Register-resident 512-triple Top-1 scan in two 4-lane halves with independent maxima
     int32x4_t best1 = vdupq_n_s32(-1);
+    int32x4_t best2 = best1;
 
     #if defined(__clang__)
     #pragma clang loop unroll(disable)
@@ -84,10 +85,10 @@ static void turyn_ml_impl(
         const int32x4_t c6 = vshlq_n_s32(vabsq_s32(vld1q_s32(out_w3x64 + 2u * 64u + 6u * 8u + t_off)), 10);
         const int32x4_t c7 = vshlq_n_s32(vabsq_s32(vld1q_s32(out_w3x64 + 2u * 64u + 7u * 8u + t_off)), 10);
 
-        #define NEON_STEP(VA, VB, VC)                                                                       \
+        #define NEON_STEP(ACC, VA, VB, VC)                                                                  \
             do {                                                                                            \
                 const int32x4_t k = vaddq_s32(vaddq_s32((VA), (VB)), (VC));                                 \
-                best1 = vmaxq_s32(best1, k);                                                                \
+                ACC = vmaxq_s32(ACC, k);                                                                    \
             } while (0)
 
         #define NEON_A_ROW(A_IDX, CP0, CP1, CP2, CP3, CP4, CP5, CP6, CP7)                                   \
@@ -96,14 +97,14 @@ static void turyn_ml_impl(
                 const int32x4_t va = vaddq_s32(                                                             \
                     vshlq_n_s32(aw, 10),                                                                    \
                     vsubq_s32(t_vec, vdupq_n_s32(static_cast<int32_t>((A_IDX) << 1u))));                    \
-                NEON_STEP(va, b0, CP0);                                                                     \
-                NEON_STEP(va, b1, CP1);                                                                     \
-                NEON_STEP(va, b2, CP2);                                                                     \
-                NEON_STEP(va, b3, CP3);                                                                     \
-                NEON_STEP(va, b4, CP4);                                                                     \
-                NEON_STEP(va, b5, CP5);                                                                     \
-                NEON_STEP(va, b6, CP6);                                                                     \
-                NEON_STEP(va, b7, CP7);                                                                     \
+                NEON_STEP(best1, va, b0, CP0);                                                              \
+                NEON_STEP(best2, va, b1, CP1);                                                              \
+                NEON_STEP(best1, va, b2, CP2);                                                              \
+                NEON_STEP(best2, va, b3, CP3);                                                              \
+                NEON_STEP(best1, va, b4, CP4);                                                              \
+                NEON_STEP(best2, va, b5, CP5);                                                              \
+                NEON_STEP(best1, va, b6, CP6);                                                              \
+                NEON_STEP(best2, va, b7, CP7);                                                              \
             } while (0)
 
         NEON_A_ROW(0u, c0, c1, c2, c3, c4, c5, c6, c7);
@@ -119,9 +120,7 @@ static void turyn_ml_impl(
         #undef NEON_STEP
     }
 
-    best1 = vmaxq_s32(best1, vextq_s32(best1, best1, 2));
-    best1 = vmaxq_s32(best1, vrev64q_s32(best1));
-    const int32_t top1_key = vgetq_lane_s32(best1, 0);
+    const int32_t top1_key = vmaxvq_s32(vmaxq_s32(best1, best2));
     finalize_turyn_top1_w32(out_w3x64, top1_key, 0u, 0u, 0u, false, out_summary_u32, out_metrics_s32);
 }
 

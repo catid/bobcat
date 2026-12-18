@@ -126,6 +126,73 @@ void init_var_totals_q8(
         llrs_q8, s_sent, n_wire - s_sent, k_parent - s_sent, var_tot, chan_hard_words, chan_abs_q8);
 }
 
+// The short checks need the minimum over all lanes except their own.
+// Combine the sibling, opposite pair and opposite half independently.
+// This also handles ties without tracking a distinguished minimum index.
+template<unsigned Degree>
+static inline void short_check(const uint16_t *__restrict__ cols, int16_t *__restrict__ totals,
+                               int8_t *__restrict__ messages, uint32_t scale) noexcept {
+    // Gather the two halves independently to shorten the lane-load chain.
+    int16x4_t first = vdup_n_s16(0), last = vdup_n_s16(0);
+    #if defined(__GNUC__) && !defined(__clang__)
+    #pragma GCC unroll 4
+    #endif
+    for (unsigned i = 0; i < 4; ++i) {
+        first[i] = totals[cols[i]];
+        if (i + 4 < Degree) last[i] = totals[cols[i + 4]];
+    }
+    const int16x8_t values = vcombine_s16(first, last);
+    // Read only the active edges, including the last row of the graph.
+    int8x8_t previous;
+    if constexpr (Degree == 8) {
+        previous = vld1_s8(messages);
+    } else {
+        uint32_t low;
+        __builtin_memcpy(&low, messages, 4);
+        previous = vreinterpret_s8_u32(vset_lane_u32(low, vdup_n_u32(0), 0));
+        if constexpr (Degree >= 6) {
+            uint16_t high;
+            __builtin_memcpy(&high, messages + 4, 2);
+            previous = vreinterpret_s8_u16(vset_lane_u16(high, vreinterpret_u16_s8(previous), 2));
+        }
+        if constexpr (Degree % 2) previous = vld1_lane_s8(messages + Degree - 1, previous, Degree - 1);
+    }
+    const int16x8_t diff = vsubw_s8(values, previous);
+    const int16x8_t pair_sign = veorq_s16(diff, vrev32q_s16(diff));
+    const int16x8_t half_sign = veorq_s16(pair_sign, vrev64q_s16(pair_sign));
+    const int16x8_t other_sign = vshrq_n_s16(veorq_s16(
+        veorq_s16(diff, half_sign), vextq_s16(half_sign, half_sign, 4)), 15);
+    const uint16x8_t mag = vminq_u16(vreinterpretq_u16_s16(vabsq_s16(diff)), vdupq_n_u16(127));
+    const uint16x8_t x = vornq_u16(mag, vld1q_u16(kActiveMask16[Degree]));
+    const uint16x8_t sibling = vrev32q_u16(x);
+    const uint16x8_t pair = vminq_u16(x, sibling);
+    const uint16x8_t other_pair = vrev64q_u16(pair);
+    const uint16x8_t half = vminq_u16(pair, other_pair);
+    const uint16x8_t other = vminq_u16(vminq_u16(sibling, other_pair), vextq_u16(half, half, 4));
+    const int16x8_t scaled = vreinterpretq_s16_u16(vshrq_n_u16(
+        vmulq_n_u16(other, static_cast<uint16_t>(scale)), 3));
+    const int16x8_t update = vsubq_s16(veorq_s16(scaled, other_sign), other_sign);
+    const int16x8_t result = vaddq_s16(diff, update);
+    const int8x8_t packed = vmovn_s16(update);
+    if constexpr (Degree == 8) {
+        vst1_s8(messages, packed);
+    } else {
+        const uint32_t low = vget_lane_u32(vreinterpret_u32_s8(packed), 0);
+        __builtin_memcpy(messages, &low, 4);
+        if constexpr (Degree >= 6) {
+            const uint16_t high = vget_lane_u16(vreinterpret_u16_s8(packed), 2);
+            __builtin_memcpy(messages + 4, &high, 2);
+        }
+        if constexpr (Degree % 2) vst1_lane_s8(messages + Degree - 1, packed, Degree - 1);
+    }
+    #if defined(__GNUC__) && !defined(__clang__)
+    #pragma GCC unroll 8
+    #endif
+    for (unsigned i = 0; i < Degree; ++i) {
+        totals[cols[i]] = result[i];
+    }
+}
+
 void bp_layered_sweep(
     uint32_t m_rows,
     const uint32_t *row_offsets,
@@ -150,6 +217,13 @@ void bp_layered_sweep(
         const uint32_t e0 = row_offsets[r];
         const uint32_t e1 = row_offsets[r + 1u];
         const uint32_t deg = e1 - e0;
+        switch (deg) {
+            case 6: short_check<6>(check_cols + e0, var_tot, edge_msg + e0, scale_num); continue;
+            case 7: short_check<7>(check_cols + e0, var_tot, edge_msg + e0, scale_num); continue;
+            case 8: short_check<8>(check_cols + e0, var_tot, edge_msg + e0, scale_num); continue;
+            case 4: short_check<4>(check_cols + e0, var_tot, edge_msg + e0, scale_num); continue;
+            case 5: short_check<5>(check_cols + e0, var_tot, edge_msg + e0, scale_num); continue;
+        }
 
         for (uint32_t i = 0u; i < deg; ++i) {
             const uint32_t col = check_cols[e0 + i];
@@ -486,7 +560,37 @@ void pack_le64_to_msb(
 void osd_prep_gnp_luts(
     const uint64_t *rows_4w, uint32_t k_eff, const uint16_t *nonpiv_cols, uint32_t m_np,
     const uint16_t *chan_abs_q8, uint64_t *g_np_wm, uint8_t *lut_lo, uint8_t *lut_mid, uint8_t *lut_top) noexcept {
-    scalar_osd_prep_gnp_luts(rows_4w, k_eff, nonpiv_cols, m_np, chan_abs_q8, g_np_wm, lut_lo, lut_mid, lut_top);
+    // Gather 16 nonpivot bits from a 256-bit generator row. The bit weights
+    // are disjoint in each half, so pairwise addition packs them exactly.
+    const uint8x16_t weights = vld1q_u8(kBitWeights16);
+    for (uint32_t i = 0; i < k_eff; ++i) {
+        const uint64_t *row = rows_4w + 4u * i;
+        const uint8x16x2_t bytes = vld1q_u8_x2(reinterpret_cast<const uint8_t *>(row));
+        for (uint32_t w = 0; w < 3u; ++w) {
+            uint64_t packed = 0;
+            const uint32_t start = w * 64u;
+            const uint32_t end = m_np < start + 64u ? m_np : start + 64u;
+            uint32_t b = start;
+            for (; b + 16u <= end; b += 16u) {
+                const uint8x16_t col = vmovn_high_u16(vmovn_u16(vld1q_u16(nonpiv_cols + b)),
+                                                       vld1q_u16(nonpiv_cols + b + 8));
+                const uint8x16_t data = vqtbl2q_u8(bytes, vshrq_n_u8(col, 3));
+                const uint8x16_t bit = vshlq_u8(vdupq_n_u8(1),
+                    vreinterpretq_s8_u8(vandq_u8(col, vdupq_n_u8(7))));
+                const uint8x16_t bits = vandq_u8(vtstq_u8(data, bit), weights);
+                const uint8x8_t pairs = vpadd_u8(vget_low_u8(bits), vget_high_u8(bits));
+                const uint8x8_t quads = vpadd_u8(pairs, pairs);
+                const uint16_t pair = vget_lane_u16(vreinterpret_u16_u8(vpadd_u8(quads, quads)), 0);
+                packed |= static_cast<uint64_t>(pair) << (b - start);
+            }
+            for (; b < end; ++b) {
+                const uint32_t col = nonpiv_cols[b];
+                packed |= ((row[col >> 6u] >> (col & 63u)) & 1u) << (b - start);
+            }
+            g_np_wm[w * 256u + i] = packed;
+        }
+    }
+    build_osd_cost_luts(nonpiv_cols, m_np, chan_abs_q8, lut_lo, lut_mid, lut_top);
 }
 
 uint32_t osd_feed_prefix(const OsdFeedArgs *args, uint32_t *io_i, uint32_t *io_slot) noexcept {

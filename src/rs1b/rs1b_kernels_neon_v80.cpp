@@ -55,30 +55,28 @@ struct Backend {
         return nibble_map(x, loadu(gf.mul_lo16[c]), loadu(gf.mul_hi16[c]));
     }
 
-    static inline Vec mul_var(const Gf8Tables &, Vec a, Vec b) noexcept {
-        const int8x16_t z_s8 = vdupq_n_s8(0);
-        const Vec p1b = vdupq_n_u8(0x1Bu);
-        Vec res = zero();
-        Vec by = b;
-        #if defined(__clang__)
-        #pragma clang loop unroll(disable)
-        #endif
-        for (uint32_t k = 0u; k < 8u; ++k) {
-            if (k > 0u) {
-                const Vec hi = clt_zero(res, z_s8);
-                res = veorq_u8(vaddq_u8(res, res), vandq_u8(p1b, hi));
-            }
-            const Vec bm = clt_zero(by, z_s8);
-            res = veorq_u8(res, vandq_u8(a, bm));
-            if (k < 7u) {
-                by = vaddq_u8(by, by);
-            }
-        }
-        return res;
+    // ARMv8.0 polynomial byte products. Keep the two halves unreduced
+    // across XORs, then fold the high byte by x^8 = 0x1b modulo 0x11b.
+    struct Product { Vec lo, hi; };
+
+    static inline Product product(Vec a, Vec b) noexcept {
+        const poly8x16_t x = vreinterpretq_p8_u8(a);
+        const poly8x16_t y = vreinterpretq_p8_u8(b);
+        return {vreinterpretq_u8_p16(vmull_p8(vget_low_p8(x), vget_low_p8(y))),
+                vreinterpretq_u8_p16(vmull_high_p8(x, y))};
     }
 
-    static inline Vec clt_zero(Vec v, int8x16_t z_s8) noexcept {
-        return vcltq_s8(vreinterpretq_s8_u8(v), z_s8);
+    static inline Product sum(Product x, Product y) noexcept {
+        return {veorq_u8(x.lo, y.lo), veorq_u8(x.hi, y.hi)};
+    }
+
+    static inline Vec reduce(const Gf8Tables &gf, Product p) noexcept {
+        return veorq_u8(vuzp1q_u8(p.lo, p.hi),
+                        mul_const(gf, vuzp2q_u8(p.lo, p.hi), 0x1bu));
+    }
+
+    static inline Vec mul_var(const Gf8Tables &gf, Vec a, Vec b) noexcept {
+        return reduce(gf, product(a, b));
     }
 
     static inline Vec inv_aes(const Gf8Tables &gf, Vec x) noexcept {
@@ -207,25 +205,29 @@ struct Backend {
 
     static inline void syndromes_r32_fast(
         const Gf8Tables &gf, const Rs1bPlan &plan, const uint8_t *word_aes, uint8_t *out_syn_aes) noexcept {
-        const Vec rt_lo = loadu(plan.roots1_aes);
-        const Vec rt_hi = loadu(plan.roots1_aes + 16u);
-        Vec slo = set1(word_aes[0]);
-        Vec shi = slo;
-        #if defined(__clang__)
-        #pragma clang loop unroll(disable)
-        #endif
-        for (uint32_t j = 1u; j < plan.n; ++j) {
-            const Vec y = set1(word_aes[j]);
-            slo = veorq_u8(mul_var(gf, slo, rt_lo), y);
-            if (plan.r > 16u) {
-                shi = veorq_u8(mul_var(gf, shi, rt_hi), y);
+        for (uint32_t off = 0; off < plan.r; off += 16u) {
+            const Vec r1 = loadu(plan.roots1_aes + off);
+            const Vec r2 = loadu(plan.roots2_aes + off);
+            const Vec r3 = loadu(plan.roots3_aes + off);
+            const Vec r4 = loadu(plan.roots4_aes + off);
+            Vec acc = set1(word_aes[0]);
+            uint32_t j = 1u;
+            for (; j + 4u <= plan.n; j += 4u) {
+                const Product a = sum(product(acc, r4), product(set1(word_aes[j]), r3));
+                const Product b = sum(product(set1(word_aes[j + 1u]), r2),
+                                      product(set1(word_aes[j + 2u]), r1));
+                acc = veorq_u8(reduce(gf, sum(a, b)), set1(word_aes[j + 3u]));
             }
-        }
-        #if defined(__clang__)
-        #pragma clang loop vectorize(disable) unroll(disable)
-        #endif
-        for (uint32_t i = 0u; i < plan.r; ++i) {
-            out_syn_aes[i] = extract_byte16((i < 16u) ? slo : shi, i);
+            for (; j < plan.n; ++j) {
+                acc = veorq_u8(mul_var(gf, acc, r1), set1(word_aes[j]));
+            }
+            if (off + 16u <= plan.r) {
+                storeu(out_syn_aes + off, acc);
+            } else {
+                for (uint32_t i = off; i < plan.r; ++i) {
+                    out_syn_aes[i] = extract_byte16(acc, i);
+                }
+            }
         }
     }
 
@@ -235,19 +237,14 @@ struct Backend {
         __builtin_memcpy(sc->v_ribm, s_gamma, r);
         sc->v_ribm[32] = 1u;
 
-        // Build r mask inside sc->ev_chunk (caller workspace, 0 stack Q stores!)
-        #if defined(__clang__)
-        #pragma clang loop vectorize(disable) unroll(disable)
-        #endif
-        for (uint32_t k = 0u; k < 32u; ++k) {
-            sc->ev_chunk[k] = (k < r) ? 0xFFu : 0x00u;
-        }
-        __builtin_memset(sc->ev_chunk + 32u, 0, 16u);
-        sc->ev_chunk[32] = 0xFFu;
-
-        const Vec m_om0 = loadu(sc->ev_chunk);
-        const Vec m_om1 = loadu(sc->ev_chunk + 16u);
-        const Vec m_hi1 = loadu(sc->ev_chunk + 32u);
+        static constexpr uint8_t indices[16] = {
+            0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15
+        };
+        const Vec idx = loadu(indices);
+        const Vec len = set1(static_cast<uint8_t>(r));
+        const Vec m_om0 = vcltq_u8(idx, len);
+        const Vec m_om1 = vcltq_u8(vaddq_u8(idx, set1(16)), len);
+        const Vec m_hi1 = vceqzq_u8(idx);
         const Vec z = zero();
 
         Vec v0 = loadu(sc->v_ribm);
@@ -269,21 +266,12 @@ struct Backend {
             const uint32_t idx = e + i;
             const uint8_t d = extract_byte16((idx < 16u) ? v0 : v1, idx);
 
-            const Vec blo = loadu(gf.mul_lo16[b]);
-            const Vec bhi = loadu(gf.mul_hi16[b]);
-            Vec n0 = nibble_map(v0, blo, bhi);
-            Vec n1 = nibble_map(v1, blo, bhi);
-            Vec n2 = nibble_map(v2, blo, bhi);
-            Vec n3 = nibble_map(v3, blo, bhi);
-
-            if (d != 0u) {
-                const Vec dlo = loadu(gf.mul_lo16[d]);
-                const Vec dhi = loadu(gf.mul_hi16[d]);
-                n0 = veorq_u8(n0, nibble_map(w0, dlo, dhi));
-                n1 = veorq_u8(n1, nibble_map(w1, dlo, dhi));
-                n2 = veorq_u8(n2, nibble_map(w2, dlo, dhi));
-                n3 = veorq_u8(n3, nibble_map(w3, dlo, dhi));
-            }
+            const Vec bv = set1(b);
+            const Vec dv = set1(d);
+            const Vec n0 = reduce(gf, sum(product(v0, bv), product(w0, dv)));
+            const Vec n1 = reduce(gf, sum(product(v1, bv), product(w1, dv)));
+            const Vec n2 = reduce(gf, sum(product(v2, bv), product(w2, dv)));
+            const Vec n3 = reduce(gf, sum(product(v3, bv), product(w3, dv)));
 
             const bool swap = (d != 0u) && (2u * L <= i);
             const Vec b0 = swap ? v0 : w0;

@@ -642,7 +642,7 @@ static void encode_batch64_aes_impl(
 
     BOBCAT_NO_AUTOVEC_LOOP
     for (size_t l = 0u; l < 64u; ++l) {
-        sc->active_mask[l] = (l < lanes) ? 0xFFu : 0x00u;
+        sc->active_mask[l] = (static_cast<uint8_t>(l) < static_cast<uint8_t>(lanes)) ? 0xFFu : 0x00u;
     }
     __builtin_memset(sc->par_T, 0, static_cast<size_t>(n) * 64u);
 
@@ -1276,7 +1276,7 @@ static bool decode_batch64_aes_impl(
 
     BOBCAT_NO_AUTOVEC_LOOP
     for (size_t l = 0u; l < 64u; ++l) {
-        sc->active_mask[l] = (l < lanes) ? 0xFFu : 0x00u;
+        sc->active_mask[l] = (static_cast<uint8_t>(l) < static_cast<uint8_t>(lanes)) ? 0xFFu : 0x00u;
         sc->e_cnt[l] = 0u;
     }
 
@@ -1314,7 +1314,7 @@ static bool decode_batch64_aes_impl(
         for (size_t l = 0u; l < 64u; ++l) {
             sc->chg_out_cnt[l] = 0u;
             sc->tot_chg_cnt[l] = 0u;
-            sc->lane_ok[l] = (l < lanes) ? 0xFFu : 0x00u;
+            sc->lane_ok[l] = sc->active_mask[l];
         }
         return true;
     }
