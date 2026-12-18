@@ -895,18 +895,18 @@ def evaluate_csv_bundle(
         elif req_name == "alarms.csv":
             # R2-P1-03 + R3-P1-02 + R3-P1-03: Independent pinned mandatory H0 suite inventory:
             #   cell -> (law, min_attempts, min_fa_bits, looks, expected_cal_family_and_model_or_None)
-            # Family IDs match src/verify/cell_registry.hpp (1=RS1B, 3=GOLAY_SHORT, 6=OSD, 7=LDPC_HF; model 1=SIGN, 2=REF).
+            # Family IDs match src/verify/cell_registry.hpp (1=RS1B, 3=GOLAY_SHORT, 7=OSD, 8=LDPC_HF; model 1=SIGN, 2=REF).
             mandatory_h0_inventory: Dict[str, Tuple[str, int, int, int, Optional[Tuple[int, int]]]] = {
                 "H0_rs1b_soft_qr44":          ("gaussian_q8_null",                   3_000_000, 20,  2, (1, 1)),
                 "H0_qr_header_format":        ("gaussian_q8_null",                   3_000_000, 20,  2, None),
                 "H0_golay_m17_cell":          ("gaussian_q8_null",                   3_000_000, 20,  2, (3, 1)),
                 "H0_wava_k9_128":             ("gaussian_q8_null",                   3_000_000, 20,  2, None),
                 "H0_mlse_fm0_128":            ("gaussian_q8_null",                   3_000_000, 20,  2, None),
-                "H0_osd_ebch128_ord1":        ("gaussian_q8_null",                   3_000_000, 20,  2, (6, 1)),
+                "H0_osd_ebch128_ord1":        ("gaussian_q8_null",                   3_000_000, 20,  2, (7, 1)),
                 "H0_ldpc_ft8_folded":         ("gaussian_q8_null",                   3_000_000, 20,  2, None),
-                "H0_ldpc_datac0_bp":          ("gaussian_q8_null",                   3_000_000, 20,  2, (7, 1)),
+                "H0_ldpc_datac0_bp":          ("gaussian_q8_null",                   3_000_000, 20,  2, (8, 1)),
                 "H0_ldpc_ft8_impulsive_qrn":  ("impulsive_5pct_12x_null",            3_000_000, 20,  2, None),
-                "H0_ldpc_ft8_ref_dcbias":     ("dc_biased_data_unbiased_ref_null",   3_000_000, 20,  2, (7, 2)),
+                "H0_ldpc_ft8_ref_dcbias":     ("dc_biased_data_unbiased_ref_null",   3_000_000, 20,  2, (8, 2)),
                 "H0_vara_ctrl_wava":          ("gaussian_q8_50pct_sync2800_ref_null", 30_000_000, 24, 16, None),
                 "H0_vara_ctrl_ebch":          ("gaussian_q8_50pct_sync2800_ref_null",  3_000_000, 24, 16, None),
                 "H0_vara_bulk_combine_decode":("gaussian_q8_50pct_sync2800_ref_null",  3_000_000, 24, 40, None),
@@ -1287,9 +1287,9 @@ def run_selftest(repo_root: Path) -> int:
     mock_reg: Dict[int, Tuple[int, int, int, int, int]] = {
         101: (1, 1, 20, 8, 2),
         102: (3, 1, 20, 8, 2),
-        103: (6, 1, 20, 8, 2),
-        104: (7, 1, 20, 8, 2),
-        105: (7, 2, 20, 8, 2),
+        103: (7, 1, 20, 8, 2),
+        104: (8, 1, 20, 8, 2),
+        105: (8, 2, 20, 8, 2),
     }
     mandatory_specs = [
         ("H0_rs1b_soft_qr44",           "gaussian_q8_null",                     3145728,  2, 20, 101),
