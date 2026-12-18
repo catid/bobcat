@@ -51,7 +51,29 @@ static void normalize_llr_impl(
     const int16x8_t zero_s16 = vdupq_n_s16(0);
     const uint16x8_t zero_u16 = vdupq_n_u16(0);
 
-    if (op_mode == 0u) {
+    // At unit Q16 scale the multiply and rounding are exact identities.
+    // Preserve the reserved minimum-value clamp and accumulate it once.
+    if (param_u32 == 65536u && op_mode == 0u) {
+        const int8_t *in = static_cast<const int8_t *>(src);
+        int16_t *out = static_cast<int16_t *>(dst);
+        int8x8_t lowest = vdup_n_s8(0);
+        for (; i + 8u <= count; i += 8u) {
+            const int8x8_t raw = vld1_s8(in + i);
+            lowest = vmin_s8(lowest, raw);
+            vst1q_s16(out + i, vshll_n_s8(vmax_s8(raw, vdup_n_s8(-127)), 5));
+        }
+        clamped = vminv_s8(lowest) == -128;
+    } else if (param_u32 == 65536u && op_mode == 1u) {
+        const int16_t *in = static_cast<const int16_t *>(src);
+        int16_t *out = static_cast<int16_t *>(dst);
+        int16x8_t lowest = zero_s16;
+        for (; i + 8u <= count; i += 8u) {
+            const int16x8_t raw = vld1q_s16(in + i);
+            lowest = vminq_s16(lowest, raw);
+            vst1q_s16(out + i, vmaxq_s16(raw, vdupq_n_s16(-32767)));
+        }
+        clamped = vminvq_s16(lowest) == -32768;
+    } else if (op_mode == 0u) {
         const int8_t *in8 = static_cast<const int8_t *>(src);
         int16_t *out16 = static_cast<int16_t *>(dst);
         const int16x8_t min8_16 = vdupq_n_s16(-128);

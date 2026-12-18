@@ -117,7 +117,7 @@ def build_shared_lib(
     ]
     subprocess.run(cfg_cmd, env=env, check=True)
 
-    jobs = str(max(1, os.cpu_count() or 4))
+    jobs = env.get("CMAKE_BUILD_PARALLEL_LEVEL") or str(max(1, os.cpu_count() or 4))
     bld_cmd = [
         "cmake",
         "--build",

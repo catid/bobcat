@@ -55,30 +55,17 @@ struct Backend {
         return nibble_map(x, loadu(gf.mul_lo16[c]), loadu(gf.mul_hi16[c]));
     }
 
-    static inline Vec mul_var(const Gf8Tables &, Vec a, Vec b) noexcept {
-        const int8x16_t z_s8 = vdupq_n_s8(0);
-        const Vec p1b = vdupq_n_u8(0x1Bu);
-        Vec res = zero();
-        Vec by = b;
-        #if defined(__clang__)
-        #pragma clang loop unroll(disable)
-        #endif
-        for (uint32_t k = 0u; k < 8u; ++k) {
-            if (k > 0u) {
-                const Vec hi = clt_zero(res, z_s8);
-                res = veorq_u8(vaddq_u8(res, res), vandq_u8(p1b, hi));
-            }
-            const Vec bm = clt_zero(by, z_s8);
-            res = veorq_u8(res, vandq_u8(a, bm));
-            if (k < 7u) {
-                by = vaddq_u8(by, by);
-            }
-        }
-        return res;
-    }
-
-    static inline Vec clt_zero(Vec v, int8x16_t z_s8) noexcept {
-        return vcltq_s8(vreinterpretq_s8_u8(v), z_s8);
+    static inline Vec mul_var(const Gf8Tables &gf, Vec a, Vec b) noexcept {
+        // ARMv8.0 AdvSIMD polynomial byte products, low and high lanes.
+        // In the internal 0x11B field x^8 reduces to 0x1B. Fold the high
+        // product bytes with the existing constant-multiply nibble tables.
+        const poly8x16_t x = vreinterpretq_p8_u8(a);
+        const poly8x16_t y = vreinterpretq_p8_u8(b);
+        const Vec p = vreinterpretq_u8_p16(vmull_p8(vget_low_p8(x), vget_low_p8(y)));
+        const Vec q = vreinterpretq_u8_p16(vmull_high_p8(x, y));
+        const Vec lo = vuzp1q_u8(p, q);
+        const Vec hi = vuzp2q_u8(p, q);
+        return veorq_u8(lo, mul_const(gf, hi, 0x1Bu));
     }
 
     static inline Vec inv_aes(const Gf8Tables &gf, Vec x) noexcept {

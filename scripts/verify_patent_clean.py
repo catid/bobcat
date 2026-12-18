@@ -338,6 +338,9 @@ def scan_text_content(rel_path: str, text: str) -> Tuple[List[Finding], List[str
     return findings, errors
 
 
+MACHO64_LE = b"\xcf\xfa\xed\xfe"
+
+
 def scan_elf_artifact(elf_path: Path) -> List[str]:
     errors: List[str] = []
     if not elf_path.is_file():
@@ -345,23 +348,29 @@ def scan_elf_artifact(elf_path: Path) -> List[str]:
 
     nm_bin = shutil.which("nm") or shutil.which("llvm-nm-20") or shutil.which("llvm-nm")
     readelf_bin = shutil.which("readelf")
-    if not nm_bin or not readelf_bin:
-        return ["missing nm or readelf required for --require-elf audit"]
-
     raw_head = elf_path.read_bytes()[:8]
     is_archive = (raw_head == b"!<arch>\n")
     is_elf = (raw_head[:4] == b"\x7fELF")
-    if not is_archive and not is_elf:
+    is_macho = raw_head[:4] == MACHO64_LE
+    if not is_archive and not is_elf and not is_macho:
         return [f"{elf_path}: unrecognized binary artifact magic"]
+    if not nm_bin or (is_elf and not readelf_bin):
+        return ["missing nm or readelf required for --require-elf audit"]
 
-    for extra_flags in (["-a"], ["-a", "-C"], ["-D"], ["-D", "-C"]):
-        if is_archive and "-D" in extra_flags:
-            continue
-        proc = subprocess.run([nm_bin, *extra_flags, str(elf_path)], capture_output=True, text=True, encoding="utf-8", errors="replace")
+    commands = [[nm_bin, "-a"], [nm_bin, "-a", "-C"]]
+    if is_elf:
+        commands.extend([[nm_bin, "-D"], [nm_bin, "-D", "-C"]])
+    if is_macho:
+        strings_bin = shutil.which("strings")
+        if not strings_bin:
+            return [f"{elf_path}: missing strings for Mach-O audit"]
+        commands.append([strings_bin, "-a"])
+    for cmd in commands:
+        proc = subprocess.run([*cmd, str(elf_path)], capture_output=True, text=True, encoding="utf-8", errors="replace")
         if proc.returncode != 0:
-            if "-D" in extra_flags:
+            if "-D" in cmd:
                 continue
-            return [f"{elf_path}: nm {extra_flags} failed: {proc.stderr.strip()}"]
+            return [f"{elf_path}: {cmd} failed: {proc.stderr.strip()}"]
         for ln in proc.stdout.splitlines():
             for m in WORD_SPAN_RE.finditer(ln):
                 fam = classify_subtokens(
@@ -370,7 +379,7 @@ def scan_elf_artifact(elf_path: Path) -> List[str]:
                     sentence_folded_words=set(),
                 )
                 if fam is not None:
-                    errors.append(f"{elf_path.name}: forbidden {fam} symbol/token '{m.group(0)}' in nm output: {ln.strip()}")
+                    errors.append(f"{elf_path.name}: forbidden {fam} symbol/token '{m.group(0)}' in {Path(cmd[0]).name} output: {ln.strip()}")
                     if len(errors) >= 10:
                         return errors
 
@@ -513,12 +522,12 @@ def audit_tree(
             for cand in sorted(b_res.rglob("*")):
                 if not cand.is_file():
                     continue
-                if cand.suffix in (".o", ".a", ".so") or ".so." in cand.name:
+                if cand.suffix in (".o", ".a", ".so", ".dylib") or ".so." in cand.name:
                     if "CompilerIdC" in cand.parts or "CompilerIdCXX" in cand.parts:
                         continue
-                    elf_targets.append(cand)
-                elif cand.name.startswith(("test_", "bobcat")) and (cand.stat().st_mode & 0o111):
-                    if cand.read_bytes()[:4] == b"\x7fELF":
+                    elf_targets.append(cand.resolve())
+                elif cand.name.startswith(("test_", "bobcat", "bench_bobcat")) and (cand.stat().st_mode & 0o111):
+                    if cand.read_bytes()[:4] in (b"\x7fELF", MACHO64_LE):
                         elf_targets.append(cand)
     for xelf in extra_elfs:
         elf_targets.append(xelf.resolve())
@@ -637,7 +646,7 @@ def run_selftest() -> None:
             )
             subprocess.run([cxx, "-O2", "-c", str(bad_cpp), "-o", str(bad_obj)], check=True)
             elf_errs = scan_elf_artifact(bad_obj)
-            expect(bool(elf_errs), "Compiled ELF with mangled denied template symbol was NOT rejected!")
+            expect(any("forbidden" in err for err in elf_errs), "Denied template symbol was not detected!")
 
     if failures:
         raise RuntimeError("verify_patent_clean.py self-test failed:\n  - " + "\n  - ".join(failures))
@@ -681,8 +690,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         return 1
 
     print(
-        f"PASS: verify_patent_clean.py verified {n_files} source/doc file(s) and {n_elfs} ELF/archive artifact(s) "
-        f"(0 unpinned patent/lookalike tokens, 0 ELF symbol/string leaks)."
+        f"PASS: verify_patent_clean.py verified {n_files} source/doc file(s) and {n_elfs} ELF/Mach-O/archive artifact(s) "
+        f"(0 unpinned patent/lookalike tokens, 0 binary symbol/string leaks)."
     )
     return 0
 

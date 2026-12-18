@@ -134,6 +134,33 @@ int main() {
         }
     }
 
+    // Check the nine-pilot median against all binary inputs. The median
+    // changes exactly at five large magnitudes. Include both a saturated
+    // block and a single unsaturated lane in every vector position.
+    {
+        bobcat_qrn_params_t qp = {sizeof(qp), BOBCAT_ABI_VERSION, 1u, 32u, 9u, 4096u, 65536u, 0u};
+        int16_t res[9], mat[32], expected[32], got[32];
+        for (unsigned mask = 0; mask < 512; ++mask) {
+            unsigned high = 0;
+            for (unsigned i = 0; i < 9; ++i) {
+                high += (mask >> i) & 1u;
+                res[i] = (mask & (1u << i)) ? -128 : 1;
+            }
+            for (unsigned i = 0; i < 32; ++i) mat[i] = i & 1u ? -32768 : 3900;
+            if (mask & 32u) mat[mask & 31u] = 1;
+            uint32_t variance = 0;
+            CHECK(bobcat_vara_hf_qrn(&scalar_ctx, &qp, {res, sizeof(res)}, {mat, sizeof(mat)},
+                    {&variance, sizeof(variance)}, {expected, sizeof(expected)}) == BOBCAT_OK);
+            CHECK(variance == (high >= 5 ? 36014u : 4096u));
+            for (uint32_t ci = 0; ci < num_ctxs; ++ci) {
+                uint32_t v = 0;
+                CHECK(bobcat_vara_hf_qrn(&active_ctxs[ci], &qp, {res, sizeof(res)}, {mat, sizeof(mat)},
+                        {&v, sizeof(v)}, {got, sizeof(got)}) == BOBCAT_OK);
+                CHECK(v == variance && memcmp(got, expected, sizeof(got)) == 0);
+            }
+        }
+    }
+
     // All 25 (k, rate) QC cells + both control codes across all active ISAs
     {
         static constexpr uint32_t kLifts[5] = { 128u, 256u, 512u, 1024u, 2048u };

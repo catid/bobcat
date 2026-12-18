@@ -6,6 +6,8 @@ This specification splits Bobcat's complete mathematical, algorithmic, wire-form
 
 ---
 
+[ARM64 implementation notes](code_math.md) cover lane layouts and the conditions for reusing control trellis paths.
+
 ## 1. Chapter Directory
 
 | Chapter | Document | Primary Scope | Lean 4 Theorems |

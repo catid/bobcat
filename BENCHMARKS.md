@@ -6,6 +6,8 @@ All numbers in this document are generated verbatim from the five certified CSV 
 
 ---
 
+For Apple Silicon smoke runs, use elapsed nanoseconds per job. Darwin does not pin the benchmark to a core. The ARM counter measures timer ticks, and the reported CPU number, temperature, frequency and migration count are placeholders. Keep these runs separate from the pinned results.
+
 ## 1. Single-Core Latency & Tail Profile (`results/latency.csv`)
 
 Every Bobcat soft-decision call below measures the **full end-to-end verified API** (ingest, proposal search, wire re-encoding, `bobcat_verify` gating, and staged commit) against matched single-core scalar/float baselines (`690` rows across `27` cells, `15` timed blocks per cell, `0` heap allocations).

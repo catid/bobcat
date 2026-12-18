@@ -248,6 +248,37 @@ static inline void encode_control_128(uint32_t control_mode, const uint8_t c64[8
     }
 }
 
+static inline uint32_t pilot_median(const int16_t *residuals, uint32_t count) noexcept {
+    const auto magnitude = [](int32_t v) { return static_cast<uint32_t>(v < 0 ? -v : v); };
+    if (count == 9u) {
+        // Sort three triples. In the sorted columns only the largest low,
+        // middle median and smallest high can occupy the fifth position.
+        struct Triple { uint32_t lo, mid, hi; };
+        const auto sorted = [](uint32_t a, uint32_t b, uint32_t c) {
+            const uint32_t lo = a < b ? a : b;
+            const uint32_t hi = a > b ? a : b;
+            return Triple{lo < c ? lo : c, c < lo ? lo : (c > hi ? hi : c), hi > c ? hi : c};
+        };
+        const auto group = [&](unsigned i) {
+            return sorted(magnitude(residuals[i]), magnitude(residuals[i + 1]), magnitude(residuals[i + 2]));
+        };
+        const Triple a = group(0), b = group(3), c = group(6);
+        return sorted(sorted(a.lo, b.lo, c.lo).hi, sorted(a.mid, b.mid, c.mid).mid,
+                      sorted(a.hi, b.hi, c.hi).lo).mid;
+    }
+    uint32_t mag[64];
+    for (uint32_t j = 0; j < count; ++j) {
+        const uint32_t m = magnitude(residuals[j]);
+        uint32_t pos = j;
+        while (pos > 0u && mag[pos - 1u] > m) {
+            mag[pos] = mag[pos - 1u];
+            --pos;
+        }
+        mag[pos] = m;
+    }
+    return mag[(count - 1u) >> 1u];
+}
+
 // Exact integer floor(sqrt(v)) for uint32_t v
 static inline uint32_t isqrt_u32(uint32_t v) noexcept {
     uint32_t res = 0u;
@@ -359,7 +390,10 @@ struct CtrlWorkspace {
     alignas(64) uint64_t ebch_g_sys[64][2];
     alignas(64) uint64_t ebch_u_mat[64];
     alignas(64) uint64_t ebch_p_rows[64];
-    uint32_t ebch_byte_lut[8][256];
+    union {
+        uint32_t ebch_byte_lut[8][256];
+        int32_t wava_start[256];
+    };
     uint32_t ctrl_nib_dis_lut[32][16];
     uint16_t ebch_piv_mag[64];
     uint16_t ebch_np_mag[64];
@@ -447,13 +481,33 @@ static void run_wava_k9_proposals(
         bm4_seq[t][3] = d01 + d11;
     }
 
+    bool reuse_paths = false;
     for (uint32_t pass = 0u; pass < 4u; ++pass) {
-        for (uint32_t s = 0u; s < 256u; ++s) {
-            ws->wava_o0[s] = static_cast<uint8_t>(s);
+        if (!reuse_paths) {
+            if (pass == 1u) {
+                __builtin_memcpy(ws->wava_start, ws->wava_m0, sizeof(ws->wava_m0));
+            }
+            for (uint32_t s = 0u; s < 256u; ++s) {
+                ws->wava_o0[s] = static_cast<uint8_t>(s);
+            }
+            vk.wava_k9_pass_64(ws->wava_m0, ws->wava_m1, ws->wava_o0, ws->wava_o1,
+                               bm4_seq, ws->wava_pred);
+            if (pass == 1u) {
+                // Adding one constant to every input metric preserves every
+                // comparison (including ties) and translates every output by
+                // that constant. Four passes cost at most 512 * 32767.
+                const int32_t delta = ws->wava_m0[0] - ws->wava_start[0];
+                reuse_paths = true;
+                for (uint32_t s = 1u; s < 256u; ++s) {
+                    if (ws->wava_m0[s] - ws->wava_start[s] != delta) {
+                        reuse_paths = false;
+                        break;
+                    }
+                }
+            }
         }
-        // 64 even steps ping-ponging m0<->m1 and o0<->o1 leave final state back in wava_m0 and wava_o0!
-        vk.wava_k9_pass_64(ws->wava_m0, ws->wava_m1, ws->wava_o0, ws->wava_o1, bm4_seq, ws->wava_pred);
 
+        // Trace all four passes in order, including repeated closed paths.
         for (uint32_t s = 0u; s < 256u; ++s) {
             if (ws->wava_o0[s] != static_cast<uint8_t>(s)) {
                 continue;
@@ -2311,22 +2365,9 @@ bobcat_status_t qrn_entry(
 
     const uint32_t P = p->pilots;
     const uint32_t T = p->tones;
-    const uint32_t med_idx = (P - 1u) >> 1u;
 
     for (uint32_t sym = 0u; sym < p->symbols; ++sym) {
-        uint32_t mag[64];
-        const int16_t *rp = res_in + static_cast<size_t>(sym) * P;
-        for (uint32_t j = 0u; j < P; ++j) {
-            const int32_t val = static_cast<int32_t>(rp[j]);
-            const uint32_t m = static_cast<uint32_t>(val < 0 ? -val : val);
-            uint32_t pos = j;
-            while (pos > 0u && mag[pos - 1u] > m) {
-                mag[pos] = mag[pos - 1u];
-                --pos;
-            }
-            mag[pos] = m;
-        }
-        const uint64_t r_med = static_cast<uint64_t>(mag[med_idx]);
+        const uint64_t r_med = pilot_median(res_in + static_cast<size_t>(sym) * P, P);
         const uint64_t prod = uint64_t{2304885} * r_med * r_med;
         const uint64_t rne_v = (prod + ((uint64_t{1} << 19u) - 1ULL) + ((prod >> 20u) & 1ULL)) >> 20u;
         uint64_t v64 = (rne_v < static_cast<uint64_t>(p->floor_q24)) ? static_cast<uint64_t>(p->floor_q24) : rne_v;
@@ -2341,7 +2382,10 @@ bobcat_status_t qrn_entry(
         if (uint64_t{4} * static_cast<uint64_t>(v) > uint64_t{81} * static_cast<uint64_t>(p->nominal_q24)) {
             vk->qrn_scale_tones(src_t, T, 0, 0u, dst_t);
         } else {
-            const int32_t a = 4096 + 3 * static_cast<int32_t>(isqrt_u32(v));
+            // When the multiplier is at least one, magnitudes above 4096
+            // saturate even at the smallest possible winsorization limit.
+            const int32_t a = v <= (1549082005u >> 9u) ? 4096
+                : 4096 + 3 * static_cast<int32_t>(isqrt_u32(v));
             vk->qrn_scale_tones(src_t, T, a, v, dst_t);
         }
     }

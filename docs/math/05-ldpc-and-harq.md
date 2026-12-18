@@ -115,6 +115,8 @@ Parity blocks serialize in the involutive row order `7, 3, 5, 1, 6, 2, 4, 0, 8, 
 | `1024` | `128` | `147` | `342` | `1024` | `2048` | `3072` |
 | `2048` | `256` | `293` | `683` | `2048` | `4096` | `6144` |
 
+The [control trellis implementation](../../code_math.md#vara-hf-control) can reuse survivor paths when the second pass translates every state metric by the same constant. It preserves all four tracebacks and the complete legal-set check.
+
 Starting from rate index $`q \in \{0..4\}`$, redundancy version `rv = 0` sends the full systematic block $`U_k = \texttt{H48(DATA,0,0)} \mathbin{\Vert} \texttt{payload}(k - 80) \mathbin{\Vert} \texttt{CRC32}`$ (`0x1EDC6F41`) followed by $`P[0 : D[q]]`$. Each subsequent `rv` $`= j \in \{1 .. 4 - q\}`$ sends the systematic quarter $`U_k[(j-1)k/4 : j k / 4]`$ followed by the next disjoint parity increment $`P[D[q + j - 1] : D[q + j]]`$, forming nested contiguous partitions (`BobcatBounds.ir_prefix_nested`). Control frames encode `C64 = H48 || CRC16(0x1021)` into `128` bits via either `CONTROL_WAVA` (`K = 9`, `0x1AF, 0x11D`) or `CONTROL_EBCH` (`eBCH(128, 64)` order 2 then order 3), with exact analytic enumeration over all $`3 \cdot 4 \cdot (5 - q)`$ legal tuples.
 
 ### 3.3 Transactional HARQ Combining & Deterministic Zero-False-ACK (Theorems `60–61`, `64`)

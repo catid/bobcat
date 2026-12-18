@@ -102,6 +102,7 @@ int main(void) {
 ## Documentation & Formal Proofs
 
 - **[`BENCHMARKS.md`](BENCHMARKS.md)** — Full certified 9980X latency, AWGN coding-gain, 6M $`H_0`$ false-accept, 43K golden parity, and 6-tier SIMD scaling tables.
+- [ARM64 kernel implementation notes](code_math.md) explain NEON dispatch, fixed-point arithmetic and survivor packing.
 - **[`math.md`](math.md)** — 5-minute mathematical overview of Bobcat's integer verification gate and five patent-free decoder families.
 - **[`math_details.md`](math_details.md)** & **[`docs/math/`](docs/math/01-verification-and-vtc.md)** — Six split specification chapters covering `bobcat_verify`/`VTC`, `GFNI` RS transport, Turyn Golay & MRIP OSD, List Viterbi/WAVA/MLSE, HF LDPC/QRN/IR-HARQ/Wireless, and the full 64-theorem proof map ([`06-formal-proofs-map.md`](docs/math/06-formal-proofs-map.md)).
 - **[`proofs/bobcat_bounds/README.md`](proofs/bobcat_bounds/README.md)** — Self-contained zero-Mathlib **Lean 4** suite closing all **`64 / 64`** public theorems (`0` custom axioms, automated `AxiomAudit.lean` kernel verification).

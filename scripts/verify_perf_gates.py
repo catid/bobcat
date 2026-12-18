@@ -535,6 +535,16 @@ def check_build_dir_artifacts(source_dir: Path, build_dir: Path) -> List[str]:
             expected = {ln.strip() for ln in (source_dir / "abi/exports.txt").read_text(encoding="utf-8").splitlines() if ln.strip()}
             if found != expected:
                 errors.append(f"{so_cands[0]}: dynamic @@BOBCAT_1.0 exports {len(found)} != expected {len(expected)}")
+    for dylib in sorted({p.resolve() for p in build_dir.glob("libbobcat*.dylib")}):
+        nm = shutil.which("llvm-nm") or shutil.which("nm")
+        if not nm:
+            errors.append(f"{dylib}: missing nm for Mach-O ABI check")
+            continue
+        proc = subprocess.run([nm, "-gU", str(dylib)], capture_output=True, text=True)
+        expected = (source_dir / "abi/exports.txt").read_text(encoding="utf-8").split()
+        found = re.findall(r"^[0-9a-fA-F]+\s+T\s+_(\w+)$", proc.stdout, re.MULTILINE)
+        if proc.returncode or len(found) != len(proc.stdout.splitlines()) or sorted(found) != sorted(expected):
+            errors.append(f"{dylib}: Mach-O exports do not match abi/exports.txt")
     return errors
 
 

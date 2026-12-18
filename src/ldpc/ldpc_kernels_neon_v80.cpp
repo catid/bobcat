@@ -126,6 +126,49 @@ void init_var_totals_q8(
         llrs_q8, s_sent, n_wire - s_sent, k_parent - s_sent, var_tot, chan_hard_words, chan_abs_q8);
 }
 
+// Common short checks fit in one vector. Read and write exactly Degree
+// edges, including the final row, without staging a padded row in scratch.
+template<unsigned Degree>
+static inline void bp_short_row(
+    const uint16_t *cols, int16_t *totals, int8_t *messages, uint32_t scale) noexcept {
+    int16x8_t values = vdupq_n_s16(0);
+    values = vsetq_lane_s16(totals[cols[0]], values, 0);
+    values = vsetq_lane_s16(totals[cols[1]], values, 1);
+    values = vsetq_lane_s16(totals[cols[2]], values, 2);
+    values = vsetq_lane_s16(totals[cols[3]], values, 3);
+    values = vsetq_lane_s16(totals[cols[4]], values, 4);
+    values = vsetq_lane_s16(totals[cols[5]], values, 5);
+    if constexpr (Degree == 7) values = vsetq_lane_s16(totals[cols[6]], values, 6);
+    uint64_t packed = 0;
+    __builtin_memcpy(&packed, messages, Degree);
+    const int16x8_t diff = vsubw_s8(values, vreinterpret_s8_u64(vcreate_u64(packed)));
+
+    // For each lane, the other seven are its partner, the opposite pair,
+    // and the opposite half. This also handles repeated minima exactly.
+    const uint16x8_t mag = vminq_u16(vreinterpretq_u16_s16(vabsq_s16(diff)), vdupq_n_u16(127));
+    const uint16x8_t x = vorrq_u16(mag, vmvnq_u16(vld1q_u16(kActiveMask16[Degree])));
+    const uint16x8_t partner = vrev32q_u16(x);
+    const uint16x8_t pair = vminq_u16(x, partner);
+    const uint16x8_t other_pair = vreinterpretq_u16_u32(vrev64q_u32(vreinterpretq_u32_u16(pair)));
+    const uint16x8_t half = vminq_u16(pair, other_pair);
+    const uint16x8_t excluded = vminq_u16(vminq_u16(partner, other_pair), vextq_u16(half, half, 4));
+    const int16x8_t scaled = vreinterpretq_s16_u16(vshrq_n_u16(vmulq_n_u16(excluded, scale), 3));
+    const int16x8_t signs = vshrq_n_s16(diff, 15);
+    const int16x8_t parity = vdupq_n_s16(-(vaddvq_s16(signs) & 1));
+    const int16x8_t neg = veorq_s16(signs, parity);
+    const int16x8_t out = vsubq_s16(veorq_s16(scaled, neg), neg);
+    const int16x8_t updated = vaddq_s16(diff, out);
+    packed = vget_lane_u64(vreinterpret_u64_s8(vmovn_s16(out)), 0);
+    __builtin_memcpy(messages, &packed, Degree);
+    totals[cols[0]] = vgetq_lane_s16(updated, 0);
+    totals[cols[1]] = vgetq_lane_s16(updated, 1);
+    totals[cols[2]] = vgetq_lane_s16(updated, 2);
+    totals[cols[3]] = vgetq_lane_s16(updated, 3);
+    totals[cols[4]] = vgetq_lane_s16(updated, 4);
+    totals[cols[5]] = vgetq_lane_s16(updated, 5);
+    if constexpr (Degree == 7) totals[cols[6]] = vgetq_lane_s16(updated, 6);
+}
+
 void bp_layered_sweep(
     uint32_t m_rows,
     const uint32_t *row_offsets,
@@ -150,6 +193,15 @@ void bp_layered_sweep(
         const uint32_t e0 = row_offsets[r];
         const uint32_t e1 = row_offsets[r + 1u];
         const uint32_t deg = e1 - e0;
+
+        if (deg == 6u) {
+            bp_short_row<6>(check_cols + e0, var_tot, edge_msg + e0, scale_num);
+            continue;
+        }
+        if (deg == 7u) {
+            bp_short_row<7>(check_cols + e0, var_tot, edge_msg + e0, scale_num);
+            continue;
+        }
 
         for (uint32_t i = 0u; i < deg; ++i) {
             const uint32_t col = check_cols[e0 + i];

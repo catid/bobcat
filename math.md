@@ -2,6 +2,8 @@
 
 *Five-minute architectural overview · Full derivations: [`math_details.md`](math_details.md) · Formal proofs (`64 / 64` Lean 4 theorems): [`proofs/bobcat_bounds/README.md`](proofs/bobcat_bounds/README.md)*
 
+[ARM64 kernel notes](code_math.md) connect the fixed-point operations below to their SIMD implementations.
+
 **Bobcat** is a patent-free, BSD-3-Clause C++20 short-frame soft-decision forward error correction (FEC) library exposed through exactly **50** C99 functions (`BOBCAT_1.0`) across **8** bit-identical ISA tiers (`Auto`, `Scalar`, `SSSE3`, `AVX2`, `AVX2+GFNI`, `AVX-512`, `AVX-512+GFNI`, `ARMv8.0-A NEON`). Every hot path runs with zero dynamic heap allocations inside caller-owned 64-byte-aligned workspaces.
 
 Where conventional short-frame decoders return whichever candidate happens to clear a CRC or converge in belief propagation, Bobcat enforces a single mathematical safety invariant across every soft decoder: **Verify-Then-Commit (`VTC`)**. No syndrome zero, CRC pass, or iterative fixed point can authorize output on its own. Every candidate must be re-encoded into exact transmitted wire coordinates, scored in fixed-point integer arithmetic against both the no-signal hypothesis $`H_0`$ and all unsearched rival mass, and approved by `bobcat_verify` before a single byte is written to caller buffers.
