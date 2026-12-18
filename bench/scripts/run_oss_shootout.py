@@ -283,7 +283,7 @@ def verify_build_manifest(
     libbobcat: Path,
     bobcat_sha: str,
     git_sha_resolver=resolve_git_sha,
-) -> Path:
+) -> tuple[Path, dict[str, Any]]:
     """R2-P1-08 + R4-P1-03: Unconditionally verify schema-v2 manifest, libbobcat.so SHA-256,
     bobcat_git_sha, KA9Q libfec.so, and every competitor binary/archive/checkout."""
     bin_dir = sandbox / "bin"
@@ -351,7 +351,7 @@ def verify_build_manifest(
         live_repo_sha = git_sha_resolver(sandbox / "deps" / meta["repo"])
         if live_repo_sha != meta["git_sha"]:
             raise AssertionError(f"{bname}: deps/{meta['repo']} HEAD {live_repo_sha} != build_manifest.json {meta['git_sha']}")
-    return ka9q_so_path
+    return ka9q_so_path, manifest_adapters
 
 
 def run_manifest_self_test() -> None:
@@ -497,7 +497,7 @@ def main() -> int:
 
     bobcat_src_root = resolve_bobcat_source_root(libbobcat, repo_root)
     bobcat_sha = resolve_git_sha(bobcat_src_root)
-    ka9q_so_path = verify_build_manifest(sandbox, libbobcat, bobcat_sha)
+    ka9q_so_path, manifest_adapters = verify_build_manifest(sandbox, libbobcat, bobcat_sha)
     cell_bounds = bobcat_src_root / "src/generated/cell_bounds.inc"
     if not cell_bounds.is_file():
         cell_bounds = repo_root / "src/generated/cell_bounds.inc"
