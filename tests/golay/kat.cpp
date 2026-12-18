@@ -5,6 +5,7 @@
  */
 
 #include "bobcat/bobcat.h"
+#include "verify/cell_registry.hpp"
 #include "core/dispatch.hpp"
 #include "golay/internal.hpp"
 #include "golay/kernels.hpp"
@@ -341,13 +342,15 @@ int main() {
         CHECK(bobcat_golay_short_decode_soft(&ctx, &p_poc32, &rx, ws, { ro_page, 16u },
                                              ro_rep) == BOBCAT_ERR_REJECTED_UNVERIFIED);
 
-        // (d) Valid M0 TAIL_CELL calibration ID (3848625332u) succeeds on clean M17 soft decode
+        // (d) Valid M17 TAIL_CELL calibration ID succeeds on M17 and rejects on POCSAG32
         bobcat_verify_policy_t pol_cell = pol;
         pol_cell.model = BOBCAT_MODEL_SIGN;
         pol_cell.tail_mode = BOBCAT_TAIL_CELL;
-        pol_cell.calibration_id = 3848625332u;
         pol_cell.fa_bits = 20u;
         pol_cell.odds_bits = 10u;
+        pol_cell.calibration_id = bobcat::verify::find_calibrated_cell_id(
+            bobcat::verify::make_golay_short_cell_tag(p.profile, p.algorithm), pol_cell);
+        CHECK(pol_cell.calibration_id != 0u);
         int8_t clean_m17[24];
         for (uint32_t i = 0u; i < 24u; ++i) {
             clean_m17[i] = (((cw_valid[i >> 3u] >> (7u - (i & 7u))) & 1u) != 0u) ? int8_t{-100} : int8_t{100};
@@ -360,6 +363,57 @@ int main() {
         CHECK(bobcat_golay_short_decode_soft(&ctx, &p, &rx, ws, { dec_m17, 2u }, &rep_m17) == BOBCAT_OK);
         CHECK(dec_m17[0] == d_valid[0] && dec_m17[1] == d_valid[1]);
         CHECK((rep_m17.verify.flags & BOBCAT_V_CALIBRATED) != 0u);
+        int8_t clean_poc32_neg[32]{};
+        rx.data = { clean_poc32_neg, 32u, 8u, 0u };
+        CHECK(bobcat_golay_short_decode_soft(&ctx, &p_poc32, &rx, ws, { ro_page, 16u },
+                                             ro_rep) == BOBCAT_ERR_CALIBRATION);
+
+        // (e) Rank 11: BOBCAT_SHORT_TC63 dirty 64th filler bit ignored iff p.uap == BOBCAT_TC63_IGNORE_FILLER
+        {
+            const uint8_t tc_msg[7] = { 0xDEu, 0xADu, 0xBEu, 0xEFu, 0xCAu, 0xFEu, 0x42u };
+            uint8_t tc_cw[8] = {};
+            const bobcat_golay_short_params_t p_tc_strict = make_params(BOBCAT_SHORT_TC63, BOBCAT_SHORT_ML, 0u);
+            const bobcat_golay_short_params_t p_tc_ignore = make_params(BOBCAT_SHORT_TC63, BOBCAT_SHORT_ML, BOBCAT_TC63_IGNORE_FILLER);
+            CHECK(bobcat_golay_short_encode(&ctx, &p_tc_strict, { tc_msg, 7u }, ws, { tc_cw, 8u }) == BOBCAT_OK);
+            CHECK((tc_cw[7] & 0x01u) == 0u);
+
+            // Corrupt 64th filler bit (bit 63 = LSB of byte 7)
+            uint8_t tc_dirty[8];
+            std::memcpy(tc_dirty, tc_cw, 8u);
+            tc_dirty[7] |= 0x01u;
+
+            uint8_t tc_dec[7] = {};
+            bobcat_result_t tc_rep{};
+            // Strict mode (uap = 0) rejects dirty 64th filler bit on hard decode!
+            CHECK(bobcat_golay_short_decode(&ctx, &p_tc_strict, { tc_dirty, 8u }, ws, { tc_dec, 7u }, &tc_rep) == BOBCAT_ERR_UNCORRECTABLE);
+            // Ignore-filler mode (uap = BOBCAT_TC63_IGNORE_FILLER) accepts cleanly with corrected == 0!
+            CHECK(bobcat_golay_short_decode(&ctx, &p_tc_ignore, { tc_dirty, 8u }, ws, { tc_dec, 7u }, &tc_rep) == BOBCAT_OK);
+            CHECK(std::memcmp(tc_dec, tc_msg, 7u) == 0 && tc_rep.corrected == 0u);
+
+            // Soft decode with extreme adversarial LLR (-32000) on 64th filler bit under TAIL_ANALYTIC:
+            int16_t tc_llrs[64];
+            for (uint32_t i = 0u; i < 63u; ++i) {
+                const uint32_t b = (tc_cw[i >> 3u] >> (7u - (i & 7u))) & 1u;
+                tc_llrs[i] = (b != 0u) ? int16_t{-1600} : int16_t{1600};
+            }
+            tc_llrs[63] = int16_t{-32000}; // dirty bit-63 filler strongly asserting '1'
+            bobcat_verify_policy_t tc_pol{};
+            CHECK(bobcat_verify_policy_init(&tc_pol, sizeof(tc_pol)) == BOBCAT_OK);
+            tc_pol.tail_mode = BOBCAT_TAIL_ANALYTIC;
+            tc_pol.odds_bits = 8u;
+            bobcat_rx_t tc_rx = { &tc_pol, { tc_llrs, 64u, 16u, 0u }, { strong_ref, 32u, 8u, 0u } };
+
+            // Strict uap = 0 rejects because bit 63 contributes 125 bits of disagreement against '0'
+            CHECK(bobcat_golay_short_decode_soft(&ctx, &p_tc_strict, &tc_rx, ws, { ro_page, 7u }, ro_rep) == BOBCAT_ERR_REJECTED_UNVERIFIED);
+            // uap = BOBCAT_TC63_IGNORE_FILLER ignores bit 63 and recovers tc_msg with 0 corrected bits!
+            std::memset(tc_dec, 0, sizeof(tc_dec));
+            CHECK(bobcat_golay_short_decode_soft(&ctx, &p_tc_ignore, &tc_rx, ws, { tc_dec, 7u }, &tc_rep) == BOBCAT_OK);
+            CHECK(std::memcmp(tc_dec, tc_msg, 7u) == 0 && tc_rep.corrected == 0u);
+
+            // Invalid uap == 2 on TC63 fails closed with BOBCAT_ERR_INVALID_ARG
+            const bobcat_golay_short_params_t p_tc_bad = make_params(BOBCAT_SHORT_TC63, BOBCAT_SHORT_ML, 2u);
+            CHECK(bobcat_golay_short_decode(&ctx, &p_tc_bad, { tc_cw, 8u }, ws, { ro_page, 7u }, ro_rep) == BOBCAT_ERR_INVALID_ARG);
+        }
 
         CHECK(munmap(ro_page, page_sz) == 0);
     }

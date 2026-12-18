@@ -7,6 +7,9 @@
 #if defined(__clang__)
 #define BOBCAT_NO_AUTOVEC_LOOP _Pragma("clang loop vectorize(disable) unroll(disable)")
 #define BOBCAT_NO_UNROLL_LOOP  _Pragma("clang loop unroll(disable)")
+#elif defined(__GNUC__)
+#define BOBCAT_NO_AUTOVEC_LOOP _Pragma("GCC unroll 1")
+#define BOBCAT_NO_UNROLL_LOOP  _Pragma("GCC unroll 1")
 #else
 #define BOBCAT_NO_AUTOVEC_LOOP
 #define BOBCAT_NO_UNROLL_LOOP

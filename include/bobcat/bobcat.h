@@ -186,7 +186,8 @@ enum {
     BOBCAT_SHORT_POCSAG32 = 3u, BOBCAT_SHORT_BT15 = 4u,
     BOBCAT_SHORT_BT_HEC = 5u, BOBCAT_SHORT_TC63 = 6u,
     BOBCAT_SHORT_P25_NID = 7u, BOBCAT_SHORT_DMR_QR16 = 8u,
-    BOBCAT_SHORT_ML = 1u, BOBCAT_SHORT_CHASE = 2u
+    BOBCAT_SHORT_ML = 1u, BOBCAT_SHORT_CHASE = 2u,
+    BOBCAT_TC63_IGNORE_FILLER = 1u
 };
 typedef struct bobcat_golay_short_params_t {
     uint32_t struct_bytes, abi_version, profile, algorithm;

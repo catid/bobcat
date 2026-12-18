@@ -778,6 +778,9 @@ def modeSWord112Syndrome (w : BitVec 112) : Nat :=
 def modeSSupportToWord112 (supp : List Nat) : BitVec 112 :=
   supp.foldl (fun acc i => acc ^^^ ((1#112) <<< i)) 0#112
 
+abbrev popcount112 (v : BitVec 112) : Nat :=
+  bitVecPopcount v
+
 def hammingDist112 (u v : BitVec 112) : Nat :=
   bitVecPopcount (u ^^^ v)
 
@@ -827,29 +830,50 @@ def lseFoldHiWith (ceilTable : Nat → Nat) (xs : List (Option Int)) : Option In
 def lseFoldLoWith (floorTable : Nat → Nat) (xs : List (Option Int)) : Option Int :=
   xs.foldl (logaddLoWith floorTable) none
 
-/-- Enclosure of a nonnegative integer mass `w : Nat` by Q16 log bounds `(lo, hi)` with respect
-    to a monotone Q16 base-2 scale `exp2 : Int → Nat`. -/
-def q16MassEnclosed (exp2 : Int → Nat) (w : Nat) (lo hi : Option Int) : Prop :=
-  (match lo with
-   | none => True
-   | some q => exp2 q ≤ w) ∧
-  (match hi with
-   | none => w = 0
-   | some q => w ≤ exp2 q)
+/-- Positive rational Q16 base-2 scale `num q / den q > 0` (`0` collapse to zero at negative `q`). -/
+structure Q16RatScale where
+  num : Int → Nat
+  den : Int → Nat
+  num_pos : ∀ q : Int, 0 < num q
+  den_pos : ∀ q : Int, 0 < den q
 
-/-- Monotone Q16 base-2 scale compatible with outward `floorTable`/`ceilTable` bounds (`Section 3.1`). -/
-def ValidQ16LogAddScaleWith (floorTable ceilTable : Nat → Nat) (exp2 : Int → Nat) : Prop :=
-  (∀ q1 q2 : Int, q1 ≤ q2 → exp2 q1 ≤ exp2 q2) ∧
+def q16RatLe (s : Q16RatScale) (q1 q2 : Int) : Prop :=
+  s.num q1 * s.den q2 ≤ s.num q2 * s.den q1
+
+def q16RatAddLe (s : Q16RatScale) (a b c : Int) : Prop :=
+  (s.num a * s.den b + s.num b * s.den a) * s.den c ≤ s.num c * (s.den a * s.den b)
+
+def q16RatLeAdd (s : Q16RatScale) (c a b : Int) : Prop :=
+  s.num c * (s.den a * s.den b) ≤ (s.num a * s.den b + s.num b * s.den a) * s.den c
+
+/-- Monotone positive rational Q16 base-2 scale compatible with outward `floorTable`/`ceilTable`
+    bounds and integer octave shifts (`Section 3.1`). -/
+def ValidQ16RatLogAddScaleWith (floorTable ceilTable : Nat → Nat) (s : Q16RatScale) : Prop :=
+  (∀ q1 q2 : Int, q1 ≤ q2 → q16RatLe s q1 q2) ∧
   (∀ hi lo : Int, lo ≤ hi →
     let gap := (hi - lo).toNat
     let jFloor := gap / 256
     let corrHi : Int := if jFloor ≤ 8192 then Int.ofNat (ceilTable jFloor) else 1
-    exp2 hi + exp2 lo ≤ exp2 (hi + corrHi)) ∧
+    q16RatAddLe s hi lo (hi + corrHi)) ∧
   (∀ hi lo : Int, lo ≤ hi →
     let gap := (hi - lo).toNat
     let jCeil := (gap + 255) / 256
     let corrLo : Int := if jCeil ≤ 8192 then Int.ofNat (floorTable jCeil) else 0
-    exp2 (hi + corrLo) ≤ exp2 hi + exp2 lo)
+    q16RatLeAdd s (hi + corrLo) hi lo) ∧
+  (∀ (b : Nat) (q : Int),
+    2 ^ b * s.num q * s.den (q + Int.ofNat b * 65536) ≤
+      s.num (q + Int.ofNat b * 65536) * s.den q)
+
+/-- Cleared-denominator enclosure of a nonnegative integer mass `w : Nat` (in units of
+    `1 / unitDen`, `0 < unitDen`) by Q16 log bounds `(lo, hi)` under positive rational scale `s`. -/
+def q16RatMassEnclosed (s : Q16RatScale) (unitDen : Nat) (w : Nat) (lo hi : Option Int) : Prop :=
+  0 < unitDen ∧
+  (match lo with
+   | none => True
+   | some q => s.num q * unitDen ≤ w * s.den q) ∧
+  (match hi with
+   | none => w = 0
+   | some q => w * s.den q ≤ s.num q * unitDen)
 
 /-- Neyman-Pearson likelihood-ratio test `cNum * p0(w) <= cDen * p1(w)` (`Theorem 37`). -/
 def npLrTest {N : Nat} (p0 p1 : Fin N → Nat) (cNum cDen : Nat) (ω : Fin N) : Bool :=
@@ -1179,6 +1203,32 @@ def freeDvProjectEncode (fixedOnes : Nat) (parityFn : List Bool → List Bool) (
 def freeDvRestoreOnes (fixedOnes : Nat) (rxSys rxParity : List Bool) : List Bool × List Bool :=
   (rxSys ++ List.replicate fixedOnes true, rxParity)
 
+/-- Initial active error remainder `err_rem[j]` around reference codeword `cHat` (`Section 3.6`):
+    `|llrs[j]|` where `cHat[j] != llrHardBit(llrs[j])`, and `0` elsewhere. -/
+def ldpcDualInitErr {n : Nat} (llrs : Fin n → Int) (cHat : Fin n → Bool) : Fin n → Nat :=
+  fun j => if cHat j != llrHardBit (llrs j) then (llrs j).natAbs else 0
+
+/-- Initial clean agreement remainder `clean_rem[j]` around reference codeword `cHat` (`Section 3.6`):
+    `|llrs[j]|` where `cHat[j] == llrHardBit(llrs[j])`, and `0` elsewhere. -/
+def ldpcDualInitClean {n : Nat} (llrs : Fin n → Int) (cHat : Fin n → Bool) : Fin n → Nat :=
+  fun j => if cHat j == llrHardBit (llrs j) then (llrs j).natAbs else 0
+
+/-- Dual parity-check reweighting lower-bound potential (`Section 3.6`, Rank 1 + 17b):
+    `dualFloor + \sum_j ((1 - d_j) * errRem_j + d_j * cleanRem_j)`. -/
+def ldpcDualPotential {n : Nat} (dualFloor : Nat) (errRem cleanRem : Fin n → Nat)
+    (d : Fin n → Bool) : Nat :=
+  dualFloor +
+  sumFinNat (fun j => (if d j then 0 else errRem j) + (if d j then cleanRem j else 0))
+
+/-- Subtract `α` from the active error coordinate `e` in `S` (`Section 3.6`). -/
+def ldpcDualStepErr {n : Nat} (e : Fin n) (α : Nat) (errRem : Fin n → Nat) : Fin n → Nat :=
+  fun j => if j == e then errRem j - α else errRem j
+
+/-- Subtract `α` from `cleanRem[v]` across all `v ∈ S \ {e}` (`Section 3.6`). -/
+def ldpcDualStepClean {n : Nat} (S : Fin n → Bool) (e : Fin n) (α : Nat)
+    (cleanRem : Fin n → Nat) : Fin n → Nat :=
+  fun j => if S j && (j != e) then cleanRem j - α else cleanRem j
+
 /-- Sign of an extrinsic in layered normalized min-sum (`Section 3.6`: `0` has positive sign `false`). -/
 def minSumNegSign (x : Int) : Bool :=
   decide (x < 0)
@@ -1382,7 +1432,7 @@ def harqCombineStep {motherLen : Nat}
        inp.k == st.k &&
        inp.rate == st.rate &&
        decide (st.rate ≤ 4) &&
-       decide (4 * (5 - st.rate) ≤ inp.looks) &&
+       decide (((if st.k == 128 then 8 else 4) * (5 - st.rate)) ≤ inp.looks) &&
        inp.looks == st.looksBudget &&
        decide ((inp.obs.map Prod.fst).Nodup) &&
        inp.obs.all (fun (idx, x) =>
@@ -1738,7 +1788,7 @@ inductive HarqReachable {motherLen : Nat} (session sequence k rate looksBudget :
     HarqCombineState motherLen → List (Fin motherLen × Int) → List Int → Prop where
   | init :
       rate ≤ 4 →
-      4 * (5 - rate) ≤ looksBudget →
+      ((if k == 128 then 8 else 4) * (5 - rate)) ≤ looksBudget →
       HarqReachable session sequence k rate looksBudget
         (harqZeroState motherLen session sequence k rate looksBudget) [] []
   | step {st st' : HarqCombineState motherLen}

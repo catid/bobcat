@@ -1,16 +1,21 @@
 /-
   AxiomAudit.lean
   Compile-time metaprogramming audit for `bobcat_bounds` (Section 6.1, Milestone M0-M4 64/64 Closure).
-  Enforces:
-    1. Presence, uniqueness, `ConstantInfo.thmInfo`, and non-vacuity (`type != True`) for all
-       64 closed public theorems (`01..64` across all 9 proof modules).
+  Enforces six fail-closed kernel invariants:
+    1. Presence, uniqueness, `ConstantInfo.thmInfo`, and syntactic non-vacuity (`type != True`) for
+       all 64 closed public theorems (`01..64` across all 9 proof modules).
     2. Strict `Challenge` import isolation (`Init`, `BobcatBounds.Defs`, `BobcatBounds.Fixtures` only).
     3. Kernel/Meta definitional equality (`isDefEq`) between every `BobcatBounds.<thm>` type,
        `Challenge.stmt_<id>_<thm>` value, and `Solution.sol_<id>_<thm>` theorem binding.
     4. Transitive `Lean.collectAxioms` subset of `{propext, Quot.sound, Classical.choice}` ONLY.
-    5. Full-module scan across `BobcatBounds*`, `Challenge`, and `Solution` rejecting any custom
-       axiomInfo, opaqueInfo, unsafe declaration, compiler-trust reduction (`ofReduceBool`,
+    5. Full-module scan across `BobcatBounds*`, `Challenge`, `Solution`, and `AxiomAudit` rejecting
+       any custom axiomInfo, opaqueInfo, unsafe declaration, compiler-trust reduction (`ofReduceBool`,
        `trustCompiler`), proof hole, or vacuous `True` theorem.
+    6. Semantic non-vacuity & constructive premise-satisfiability audit (`verifyAuxiliaryExports` +
+       `verifyNonVacuousWitnesses`): verifies `BobcatBounds.validQ16RatLogAddScale_canonical` and
+       `BobcatBounds.dual_check_reweighting_lb`, plus 29 unconditional ground witness theorems across
+       conditional/universal/state-machine obligations (`09, 17, 24, 30, 31, 33..44, 46, 48, 51, 52,
+       54..56, 60..64`) proving every premise set is jointly inhabited in Lean's kernel.
 -/
 
 import Lean
@@ -21,6 +26,490 @@ import Solution
 namespace BobcatBounds.AxiomAudit
 
 open Lean Meta Elab Command
+open BobcatBounds
+
+/-! ### Constructive Premise-Satisfiability & Semantic Non-Vacuity Witnesses (Invariant 6) -/
+
+theorem witness_09 :
+    rsWireLoc kMod11D 255 1 0 ≠ rsWireLoc kMod11D 255 1 1 := by
+  have hValid : ValidRSParams kMod11D 255 223 1 1 :=
+    ⟨Or.inl rfl, by decide, by decide, by decide, by decide, by decide, by decide, by decide⟩
+  exact (BobcatBounds.rs_roots_distinct hValid).2.1 0 (by decide) 1 (by decide) (by decide)
+
+theorem witness_17 :
+    rsDecodeHard kMod11D 4 2 1 1 [1#8, 0#8, 0#8, 0#8] [] =
+      some [0#8, 0#8, 0#8, 0#8] := by
+  have hValid : ValidRSParams kMod11D 4 2 1 1 :=
+    ⟨Or.inl rfl, by decide, by decide, by decide, by decide, by decide, by decide, by decide⟩
+  have hSyn : ∀ i, i < 4 - 2 → rsSyndrome kMod11D 1 1 [0#8, 0#8, 0#8, 0#8] i = 0#8 := by
+    intro i hi
+    match i with
+    | 0 => decide
+    | 1 => decide
+    | _ + 2 => omega
+  have hRes := (BobcatBounds.rs_decode_radius hValid
+    [0#8, 0#8, 0#8, 0#8] [1#8, 0#8, 0#8, 0#8] rfl rfl hSyn []
+    (by decide) (by intro _ h; cases h) (by decide)).1
+  simpa using hRes
+
+theorem witness_24 :
+    (((m17GolayEncode 0x001#12 ^^^ 0x000007#24) ^^^ 0x000007#24).extractLsb' 12 12) = 0x001#12 := by
+  have h := BobcatBounds.golay_bdd_exact 0x001#12 0x000007#24 0x000007#24 (by decide) (by decide)
+  exact (h.2.2 h.2.1.symm).2
+
+theorem witness_30 :
+    hammingDist112 (modeSSupportToWord112 kModeSHalfA) 0#112 = 3 ∧
+    hammingDist112 (modeSSupportToWord112 kModeSHalfA) (modeSSupportToWord112 kModeSWitness6) = 3 ∧
+    ¬(∃ dec : BitVec 112 → Option (BitVec 112),
+        ∀ c e : BitVec 112, modeSWord112Syndrome c = 0 → popcount112 e ≤ 3 → dec (c ^^^ e) = some c) := by
+  have h := BobcatBounds.mode_s_three_error_ambiguity
+  refine ⟨h.2.2.2.1, h.2.2.2.2.1, ?_⟩
+  rintro ⟨dec, hDec⟩
+  exact h.2.2.2.2.2.2 dec hDec
+
+theorem witness_31 :
+    (-32767 : Int) ≤ normalizeOneLlrQ8 (-128) 8 65536 ∧
+    normalizeOneLlrQ8 (-128) 8 65536 ≤ 0 := by
+  have h := BobcatBounds.llr_clamp_safe (-128) 8 65536
+    (by decide) (by decide) 1 1 (by decide) (by decide)
+    (fun _ => 100) (fun _ => ⟨by decide, by decide⟩)
+  exact ⟨h.1.1, h.2.2.2.1 (by decide)⟩
+
+theorem witness_33 :
+    ∃ (s : Q16RatScale) (u W : Nat),
+      ValidQ16RatLogAddScale s ∧
+      3 ≤ W ∧
+      q16RatMassEnclosed s u W
+        (lseFoldLoWith kLogAddFloorQ16 [some 0, some 0, some 0])
+        (lseFoldHiWith kLogAddCeilQ16 [some 0, some 0, some 0]) := by
+  rcases (BobcatBounds.lse_fold_sound).1 with ⟨s, u, w1, w2, hValid, hw1, hw2, hE1, hE2, _⟩
+  have hFold3 := ((BobcatBounds.lse_fold_sound).2 s hValid u hE1.1
+    [(w1, some 0, some 0), (w2, some 0, some 0), (w1, some 0, some 0)]
+    (by
+      intro it hit
+      simp only [List.mem_cons, List.mem_nil_iff, or_false] at hit
+      rcases hit with rfl | rfl | rfl
+      · exact hE1
+      · exact hE2
+      · exact hE1)).1
+  exact ⟨s, u, ((0 + w1) + w2) + w1, hValid, by omega, hFold3⟩
+
+theorem witness_34 :
+    acceptOddsBits 2 9 1 ∧ (1 + 2 ^ 2) * 2 ≤ 8 + 2 := by
+  have h := BobcatBounds.posterior_odds_monotone 2 8 9 2 1 (by decide) (by decide) (by decide) (by decide)
+  have hAcc : acceptOddsBits 2 8 2 := by unfold acceptOddsBits; decide
+  exact ⟨h.2.1 hAcc, h.2.2 hAcc⟩
+
+theorem witness_35 :
+    acceptOddsBits 0 4 2 ∧ (1 + 2 ^ 0) * 2 ≤ 4 + 2 := by
+  rcases (BobcatBounds.posterior_tail_conservative).1 with ⟨s, _, hValid, h0Eq, _⟩
+  let cm : Fin 2 → Nat := fun j => if j.val == 0 then 4 else 1
+  let w0 : Fin 2 := ⟨0, by decide⟩
+  have hWin : s.num 65536 * 1 ≤ cm w0 * s.den 65536 := by
+    have hLeAdd := hValid.2.2.1 0 0 (Int.le_refl 0)
+    dsimp only at hLeAdd
+    have hFl0 : (0 + (if ((0 - 0 : Int).toNat + 255) / 256 ≤ 8192 then
+      Int.ofNat (kLogAddFloorQ16 (((0 - 0 : Int).toNat + 255) / 256)) else 0)) = 65536 := rfl
+    rw [hFl0] at hLeAdd
+    unfold q16RatLeAdd at hLeAdd
+    have hD0Pos : 0 < s.den 0 * s.den 0 := Nat.mul_pos (s.den_pos 0) (s.den_pos 0)
+    have h2 : s.num 65536 ≤ 2 * s.den 65536 := by
+      have hSc : s.num 65536 * (s.den 0 * s.den 0) ≤ (2 * s.den 65536) * (s.den 0 * s.den 0) := by
+        calc
+          s.num 65536 * (s.den 0 * s.den 0)
+              ≤ (s.num 0 * s.den 0 + s.num 0 * s.den 0) * s.den 65536 := hLeAdd
+          _ = (2 * s.den 65536) * (s.den 0 * s.den 0) := by
+                rw [h0Eq]; simp only [Nat.two_mul, Nat.add_mul]; congr 1 <;> ac_rfl
+      exact Nat.le_of_mul_le_mul_right hSc hD0Pos
+    have hCm0 : cm w0 = 4 := rfl
+    rw [hCm0]
+    omega
+  have hNull : 1 * s.den 0 ≤ s.num 0 * 1 := by omega
+  have hRiv : ∀ j : Fin 2, j ≠ w0 → q16RatMassEnclosed s 1 (cm j) none (some 0) := by
+    intro j hj
+    have hj1 : j.val = 1 := by
+      have : j.val < 2 := j.isLt
+      have : j.val ≠ 0 := fun h => hj (Fin.ext h)
+      omega
+    have hCm1 : cm j = 1 := by dsimp only [cm]; rw [hj1]; rfl
+    rw [hCm1]
+    exact ⟨Nat.zero_lt_one, trivial, hNull⟩
+  rcases (BobcatBounds.posterior_tail_conservative).2 s hValid
+      1 0 1 0 cm w0 Nat.zero_lt_one (by decide) 65536 0 (fun _ => some 0) none
+      hWin hNull hRiv ⟨Nat.zero_lt_one, trivial, rfl⟩ with ⟨acc, hFoldAcc, _, _, hImp⟩
+  have hAcc : acc = 65536 := by
+    have hEval : lseFoldHiWith kLogAddCeilQ16
+        ((some (0 : Int)) :: ((((List.finRange 2).filter (· != w0)).map (fun _ => some 0)) ++ [none])) =
+        some 65536 := rfl
+    rw [hEval] at hFoldAcc
+    injection hFoldAcc with hEq
+    exact hEq.symm
+  have hD : (1 + ((List.finRange 2).filter (· != w0)).foldl (fun a j => a + cm j) 0 + 0) = 2 := rfl
+  have hW : cm w0 = 4 := rfl
+  rw [hD, hW] at hImp
+  exact hImp (by rw [hAcc]; decide)
+
+theorem witness_36 :
+    forneyScaledLoss 1 6 (fun j : Fin 2 => if j.val == 0 then 5 else 1) (some ⟨0, by decide⟩) <
+      forneyScaledLoss 1 6 (fun j : Fin 2 => if j.val == 0 then 5 else 1) none := by
+  let cm : Fin 2 → Nat := fun j => if j.val == 0 then 5 else 1
+  have hMap : ∀ c : Fin 2, cm c ≤ cm ⟨0, by decide⟩ := by
+    intro ⟨c, hc⟩
+    match c with
+    | 0 => decide +revert
+    | 1 => decide +revert
+    | _ + 2 => omega
+  have h := BobcatBounds.forney_erasure_optimal 1 0 cm ⟨0, by decide⟩ hMap (by decide)
+  exact h.2.1 (by decide)
+
+theorem witness_37 :
+    npTestMass (fun j : Fin 2 => if j.val == 0 then 4 else 1) (fun j : Fin 2 => j.val == 1) ≤
+      npTestMass (fun j : Fin 2 => if j.val == 0 then 4 else 1)
+        (npLrTest (fun _ : Fin 2 => 1) (fun j : Fin 2 => if j.val == 0 then 4 else 1) 2 1) := by
+  exact BobcatBounds.np_likelihood_optimal
+    (fun _ : Fin 2 => 1)
+    (fun j : Fin 2 => if j.val == 0 then 4 else 1)
+    2 1 (by decide) (fun j : Fin 2 => j.val == 1) (by decide)
+
+theorem witness_38 :
+    sumFinNat (fun ω : Fin (2 ^ 2) =>
+      signWordLrNum (fun _ : Fin 2 => 1) (fun _ : Fin 2 => 3) (BitVec.ofNat 2 ω.val) 0#2) =
+    2 ^ 2 * signWordLrDen (fun _ : Fin 2 => 1) (fun _ : Fin 2 => 3) := by
+  have h := BobcatBounds.sign_mixture_null_mean (n := 2) (M := 1)
+    (fun _ => 1) (fun _ => 3) (fun _ => by decide)
+    (fun _ => 0#2) (fun _ => 1) 1 (by decide)
+  exact h.1 0#2
+
+theorem witness_39 :
+    2 ^ 2 * npFalseAlarmMass (fun _ : Fin 2 => 4)
+      (fun _ : Fin 2 => fun ω : Fin 2 => if ω.val == 0 then 2 else 0)
+      (fun _ _ => true) 2 1 1 ≤ sumFinNat (fun _ : Fin 2 => 4) ∧
+    pfaBoundLog2 2 = -2 := by
+  exact BobcatBounds.np_pfa_bound_log2 (L := 2) (N := 2) 2 1 1
+    (by decide) (by decide) (fun _ => 4) (by decide)
+    (fun _ ω => if ω.val == 0 then 2 else 0)
+    (fun _ ω => if ω.val == 0 then 2 else 0)
+    (fun _ _ => true)
+    (fun _ _ => Nat.le_refl _)
+    (fun _ => by decide)
+
+theorem witness_40 :
+    sumFinNat (condCheckOnce (fun _ : Fin 2 => 1) (fun j : Fin 2 => j.val == 0)) = 1 := by
+  have h := BobcatBounds.joint_check_no_double_credit (U := 1) (K := 2)
+    (fun j => if j.val == 0 then 5 else 3)
+    (fun j => j.val == 0)
+    (fun _ => ⟨0, by decide⟩)
+    (by intro ⟨u1, h1⟩ ⟨u2, h2⟩ _; exact Fin.ext (by omega))
+    (fun _ => rfl)
+    (by
+      intro ⟨x, hx⟩ hValid
+      match x with
+      | 0 => exact ⟨⟨0, by decide⟩, rfl⟩
+      | 1 => cases hValid
+      | _ + 2 => omega)
+    ⟨0, by decide⟩
+  exact h.2.2.2.1
+
+private def kAuditCell0 : CellDecisionMasses where
+  pi0 := 1
+  pi1 := 1
+  h0Accept := 1
+  h0Total := 8
+  mCorrect := 6
+  mOmitted := 1
+  mListedLost := 1
+  h1Total := 16
+  h_pi1_pos := by decide
+  h_h0_pos := by decide
+  h_h1_pos := by decide
+
+theorem witness_41 :
+    kAuditCell0.wrongJointScaled * (2 ^ 3 * (8 - (1 + 1)) * 4) ≤
+      kAuditCell0.correctJointScaled * (2 ^ 3 * (1 + 1) * 4 + 2 ^ 0 * 8 * 8) := by
+  exact BobcatBounds.decision_cell_posterior kAuditCell0 8 4 1 1 0 3
+    (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide)
+
+private def kAuditVrOk : VerifyOutcome where
+  logPostRatio := some 65536
+  accepted := true
+  candidateCount := 2
+  winner := some 0
+  h0Evaluated := true
+  npPass := true
+  forneyPass := true
+  checksPass := true
+  tailBound := true
+  hasTie := false
+
+private def kAuditVrFail : VerifyOutcome :=
+  { kAuditVrOk with accepted := false }
+
+theorem witness_42 :
+    ∃ ticket : VerifiedTicket,
+      VerifiedTicket.issue? [0x42#8] 1 1 kAuditVrOk = some ticket ∧
+      ticket.stagedBytes = [0x42#8] := by
+  let mem0 : CallerMemoryState VerifyOutcome := ⟨[], kAuditVrFail, [], []⟩
+  let finalMem := (softFinishStep mem0 [0x42#8] 1 1 kAuditVrOk).2
+  have hStep : softFinishStep mem0 [0x42#8] 1 1 kAuditVrOk = (OpStatus.ok, finalMem) := rfl
+  rcases BobcatBounds.verified_commit_required mem0 [0x42#8] 1 1 kAuditVrOk finalMem hStep
+    with ⟨ticket, _, _, hIss, _, _, hBytes, _⟩
+  exact ⟨ticket, hIss, hBytes⟩
+
+theorem witness_43 :
+    ∃ G' U Uinv sel,
+      mripTransform (k := 1) (n := 2) (fun _ j => j.val == 1) [⟨0, by decide⟩, ⟨1, by decide⟩] =
+        some (G', U, Uinv, sel) := by
+  let G : BinMat 1 2 := fun _ j => j.val == 1
+  let basis : Fin 1 → Fin 2 := fun _ => ⟨1, by decide⟩
+  have hIndep : binColsIndep G basis := by
+    intro u hu ⟨j, hj⟩
+    match j with
+    | 0 =>
+      have h0 : xor false (true && u ⟨0, by decide⟩) = false := hu ⟨0, by decide⟩
+      simpa using h0
+    | _ + 1 => omega
+  have hMem : ∀ a : Fin 1, basis a ∈ ([⟨0, by decide⟩, ⟨1, by decide⟩] : List (Fin 2)) := by
+    intro ⟨a, ha⟩
+    match a with
+    | 0 => decide
+    | _ + 1 => omega
+  exact (BobcatBounds.mrip_transform_invertible G [⟨0, by decide⟩, ⟨1, by decide⟩]).1 ⟨basis, hIndep, hMem⟩
+
+theorem witness_44 :
+    ∃ (G' : BinMat 1 2) (U Uinv : BinMat 1 1) (sel : List (Fin 2)) (hLen : sel.length = 1),
+      mripTransform (k := 1) (n := 2) (fun _ _ => true) [⟨0, by decide⟩, ⟨1, by decide⟩] =
+        some (G', U, Uinv, sel) ∧
+      sumFinInt (fun _ : Fin 1 => (3 : Int)) ≤
+        sumFinInt (fun m : Fin 1 =>
+          (if (sel[m.val]'(by rw [hLen]; exact m.isLt)).val == 0 then (10 : Int) else 3)) := by
+  let G : BinMat 1 2 := fun _ _ => true
+  let colOrder : List (Fin 2) := [⟨0, by decide⟩, ⟨1, by decide⟩]
+  let w : Fin 2 → Int := fun j => if j.val == 0 then 10 else 3
+  let alt : Fin 1 → Fin 2 := fun _ => ⟨1, by decide⟩
+  have hSorted : ∀ (i j : Fin colOrder.length), i.val ≤ j.val → w (colOrder[j]) ≤ w (colOrder[i]) := by
+    intro ⟨i, hi⟩ ⟨j, hj⟩ hij
+    have hi2 : i < 2 := hi
+    have hj2 : j < 2 := hj
+    have hij' : i ≤ j := hij
+    match i, j with
+    | 0, 0 => decide +revert
+    | 0, 1 => decide +revert
+    | 1, 0 => omega
+    | 1, 1 => decide +revert
+    | _ + 2, _ => omega
+    | _, _ + 2 => omega
+  have hAltIndep : binColsIndep G alt := by
+    intro u hu ⟨j, hj⟩
+    match j with
+    | 0 =>
+      have h0 : xor false (true && u ⟨0, by decide⟩) = false := hu ⟨0, by decide⟩
+      simpa using h0
+    | _ + 1 => omega
+  have hAltMem : ∀ a : Fin 1, alt a ∈ colOrder := by
+    intro ⟨a, ha⟩
+    match a with
+    | 0 => decide
+    | _ + 1 => omega
+  rcases (BobcatBounds.mrip_transform_invertible G colOrder).1 ⟨alt, hAltIndep, hAltMem⟩
+    with ⟨G', U, Uinv, sel, hMrip⟩
+  rcases BobcatBounds.mrip_weight_maximal G colOrder w hSorted G' U Uinv sel hMrip
+    alt hAltIndep hAltMem with ⟨hLen, hLe⟩
+  exact ⟨G', U, Uinv, sel, hLen, hMrip, hLe⟩
+
+theorem witness_46 :
+    osdStopThreshold (fun j : Fin 2 => if j.val == 0 then (5 : Int) else 10) id 0 (by decide) ≤
+      llrDisagreeVec (fun j : Fin 2 => if j.val == 0 then (5 : Int) else 10)
+        (binVecMatMul (fun _ : Fin 2 => true) (binMatId 2)) := by
+  let llrs : Fin 2 → Int := fun j => if j.val == 0 then 5 else 10
+  have hMono : ∀ m1 m2 : Fin 2, m1.val ≤ m2.val → (llrs m1).natAbs ≤ (llrs m2).natAbs := by
+    intro ⟨m1, h1⟩ ⟨m2, h2⟩ hle
+    have hle' : m1 ≤ m2 := hle
+    match m1, m2 with
+    | 0, 0 => decide +revert
+    | 0, 1 => decide +revert
+    | 1, 0 => omega
+    | 1, 1 => decide +revert
+    | _ + 2, _ => omega
+    | _, _ + 2 => omega
+  have hId : ∀ i m : Fin 2, binMatId 2 i m = (i == m) := by
+    intro ⟨i, hi⟩ ⟨m, hm⟩
+    match i, m with
+    | 0, 0 => rfl | 0, 1 => rfl | 1, 0 => rfl | 1, 1 => rfl
+    | _ + 2, _ => omega | _, _ + 2 => omega
+  have hOsd := BobcatBounds.osd_ml_stop_sufficient (binMatId 2) llrs id
+    (fun _ _ h => h) hId hMono 0 (by decide)
+  exact hOsd.1 (fun _ => true) (by decide)
+
+theorem witness_48 :
+    ∃ x : Fin 1 → Bool,
+      binMatVecMul (binMatId 1) x = (fun _ : Fin 1 => true) := by
+  have hIndep : binColsIndep (binMatId 1) id := by
+    intro u hu ⟨j, hj⟩
+    match j with
+    | 0 =>
+      have h0 : xor false (true && u ⟨0, by decide⟩) = false := hu ⟨0, by decide⟩
+      simpa using h0
+    | _ + 1 => omega
+  rcases (BobcatBounds.restricted_erasure_exact).1 (binMatId 1) id (fun _ => true) hIndep
+    ⟨fun _ => true, by funext ⟨i, hi⟩; match i with | 0 => rfl | _ + 1 => omega⟩ with ⟨x, hx, _⟩
+  exact ⟨x, hx⟩
+
+theorem witness_51 :
+    tailBitingInitState 2 [false] = 0 ∧
+    (wavaBoundedPasses (fun s : Fin 1 => fun _ => s) (fun _ _ _ => 0) 5 3 (fun _ => 0)).2.1 = 15 := by
+  have h := BobcatBounds.wava_trace_closed
+  have h1 := (h.1 2 [false] 0 (by decide) (by decide) rfl).1.symm
+  have h2 := h.2 (fun s : Fin 1 => fun _ => s) (fun _ _ _ => 0) 5 3 (fun _ => 0) (by decide)
+  refine ⟨h1, ?_⟩
+  rcases h2 with ⟨hp, _, hs, _⟩
+  exact hs.trans (by rw [hp])
+
+theorem witness_52 :
+    (3 : Int) ≤ trellisPathCost (fun s : Fin 1 => fun _ => s)
+      (fun _ _ b => if b then 7 else 3) 0 ⟨0, by decide⟩ [true] := by
+  have h := BobcatBounds.wava_fixed_point_sound
+    (S := 1) (fun s _ => s) (fun _ _ b => if b then 7 else 3) 1 (fun _ => 0) 3 ⟨0, by decide⟩ [false]
+    (by
+      intro ⟨s, hs⟩
+      match s with
+      | 0 => exact ⟨⟨0, by decide⟩, [false], rfl⟩
+      | _ + 1 => omega)
+    rfl
+  exact h.2.2.2 ⟨0, by decide⟩ [true] rfl rfl
+
+theorem witness_54 :
+    binMatMul (sysPermutedG (fun _ _ : Fin 1 => true) (binMatId 1) id)
+      (binMatTranspose (sysPermutedH (fun _ _ : Fin 1 => true) (binMatId 1) id)) =
+      (fun _ _ => false) := by
+  have hIdMul : binMatMul (binMatId 1) (binMatId 1) = binMatId 1 := by
+    funext ⟨i, hi⟩ ⟨j, hj⟩
+    match i, j with
+    | 0, 0 => rfl
+    | _ + 1, _ => omega
+    | _, _ + 1 => omega
+  exact ((BobcatBounds.ldpc_systematic_kernel).1
+    (fun _ _ : Fin 1 => true) (binMatId 1) (binMatId 1) id id
+    hIdMul hIdMul (fun _ => rfl) (fun _ => rfl)).2.2.1
+
+theorem witness_55 :
+    (-127 : Int) ≤ minSumTwoMinEdge 3 4 (fun j : Fin 2 => if j.val == 0 then -40 else 80) ⟨0, by decide⟩ ∧
+    Int.ofNat (0 + 5) ≤
+      llrDisagreeVec (fun j : Fin 2 => if j.val == 0 then (-5 : Int) else 9) (fun _ : Fin 2 => true) := by
+  have h1 := ((BobcatBounds.minsum_layer_bounded).2.1 (by decide) 3 4
+    (fun j : Fin 2 => if j.val == 0 then -40 else 80) ⟨0, by decide⟩
+    (by decide) (by decide)
+    (by intro ⟨j, hj⟩; match j with | 0 => decide +revert | 1 => decide +revert | _ + 2 => omega)).1
+  let H : BinMat 1 2 := fun _ _ => true
+  let llrs : Fin 2 → Int := fun j => if j.val == 0 then -5 else 9
+  let cHat : Fin 2 → Bool := fun _ => false
+  let c' : Fin 2 → Bool := fun _ => true
+  have hDual := BobcatBounds.dual_check_reweighting_lb H llrs cHat c'
+  have hInit : Int.ofNat (ldpcDualPotential 0 (ldpcDualInitErr llrs cHat) (ldpcDualInitClean llrs cHat)
+      (fun j => xor (c' j) (cHat j))) ≤ llrDisagreeVec llrs c' := by
+    rw [hDual.1]; exact Int.le_refl _
+  have hRow0 : binDot (fun j : Fin 2 => H ⟨0, by decide⟩ j) (fun j => xor (c' j) (cHat j)) = false :=
+    (hDual.2.1 (by funext ⟨r, hr⟩; match r with | 0 => rfl | _ + 1 => omega)
+               (by funext ⟨r, hr⟩; match r with | 0 => rfl | _ + 1 => omega)).1 ⟨0, by decide⟩
+  have hStep := ((BobcatBounds.minsum_layer_bounded).2.2.2 H llrs cHat c').2.2
+    (fun j => H ⟨0, by decide⟩ j) ⟨0, by decide⟩ 0 5
+    (ldpcDualInitErr llrs cHat) (ldpcDualInitClean llrs cHat)
+    rfl hRow0
+    (by intro ⟨v, hv⟩ _ hne; match v with | 0 => exact False.elim (hne rfl) | 1 => rfl | _ + 2 => omega)
+    (by decide)
+    (by intro ⟨v, hv⟩ _ hne; match v with | 0 => exact False.elim (hne rfl) | 1 => change 5 ≤ 9; decide | _ + 2 => omega)
+  exact ⟨h1, (hStep.2.2 hInit).1⟩
+
+theorem witness_56 :
+    qrnToneLlr 1 10 1 (-5) ≤ qrnToneLlr 1 10 1 5 ∧
+    (-4096 : Int) ≤ qrnToneLlr 1 10 1 (-5) := by
+  have h := BobcatBounds.qrn_bounded_odd_monotone 1 10 1 (by decide)
+  exact ⟨h.2.2.2 (-5) 5 (by decide), (h.2.1 (-5)).1⟩
+
+private def kAuditHarqSt0 : HarqCombineState 128 :=
+  harqZeroState 128 7 3 128 0 40
+
+private def kAuditHarqInp0 : HarqRoundInput 128 where
+  kind := 0
+  rv := 0
+  rep := 0
+  session := 7
+  sequence := 3
+  k := 128
+  rate := 0
+  looks := 40
+  obs := [(⟨0, by decide⟩, 100)]
+  roundNormQ16 := 256
+
+private def kAuditHarqSt1 : HarqCombineState 128 :=
+  (harqCombineStep kAuditHarqSt0 kAuditHarqInp0).2
+
+theorem witness_60 :
+    kAuditHarqSt1.sumQ8 ⟨0, by decide⟩ = 100 ∧
+    kAuditHarqSt1.visits ⟨0, by decide⟩ = 1 ∧
+    kAuditHarqSt1.normOffsetQ16 = 256 := by
+  have hInit : HarqReachable 7 3 128 0 40 kAuditHarqSt0 [] [] :=
+    HarqReachable.init (by decide) (by decide)
+  have hStepOk : harqCombineStep kAuditHarqSt0 kAuditHarqInp0 = (HarqStatus.ok, kAuditHarqSt1) := rfl
+  have hReach1 := HarqReachable.step kAuditHarqInp0 hInit hStepOk
+  have h := BobcatBounds.harq_merge_likelihood 7 3 128 0 40 kAuditHarqSt1
+    [(⟨0, by decide⟩, 100)] [256] hReach1
+  exact ⟨h.2.2.2.1 ⟨0, by decide⟩, h.2.2.2.2.1 ⟨0, by decide⟩, h.2.2.2.2.2.2.1⟩
+
+theorem witness_61 :
+    harqCombineStep (harqZeroState 128 7 3 128 0 39)
+      ⟨0, 0, 0, 7, 3, 128, 0, 39, [], 0⟩ =
+    (HarqStatus.errInvalidArg, harqZeroState 128 7 3 128 0 39) := by
+  have h := BobcatBounds.harq_replay_no_change
+    (harqZeroState 128 7 3 128 0 39) ⟨0, 0, 0, 7, 3, 128, 0, 39, [], 0⟩
+  exact h.2.1 (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl (by decide))))))))
+
+theorem witness_62 :
+    (softFinishStep ⟨[0xAA#8], kAuditVrFail, [], [[0xAA#8]]⟩ [0xBB#8] 1 1 kAuditVrFail).2.protectedPayload =
+      [0xAA#8] := by
+  let mem : CallerMemoryState VerifyOutcome := ⟨[0xAA#8], kAuditVrFail, [], [[0xAA#8]]⟩
+  have h := BobcatBounds.failure_no_store mem
+    (fun s => ((softFinishStep mem [0xBB#8] 1 1 kAuditVrFail).1, s, none))
+    mem [0xBB#8] 1 1 kAuditVrFail
+  exact (h.2 (by decide)).1
+
+theorem witness_63 :
+    (runAtomicBatch (B := 1) (HardValid := fun bs => bs = [0x55#8])
+      ⟨fun _ => [0x00#8, 0xFF#8], fun _ => kAuditVrFail, []⟩
+      []
+      (fun _ => some (StagedLaneProof.hardChecked [0x55#8] kAuditVrOk rfl))).2.outputs ⟨0, by decide⟩ =
+    [0x55#8, 0xFF#8] := by
+  let init : BatchCallerState 1 := ⟨fun _ => [0x00#8, 0xFF#8], fun _ => kAuditVrFail, []⟩
+  let lanes : Fin 1 → Option (StagedLaneProof (fun bs => bs = [0x55#8])) :=
+    fun _ => some (StagedLaneProof.hardChecked [0x55#8] kAuditVrOk rfl)
+  have h := BobcatBounds.batch_commit_atomic init [] lanes
+  rcases h.2 rfl ⟨0, by decide⟩ with ⟨lp, hSome, hOut, _⟩
+  injection hSome with hEq
+  rw [← hEq] at hOut
+  exact hOut
+
+theorem witness_64 :
+    (varaAckStep ⟨[0x11#8], kAuditVrFail, [], []⟩ 7 3 1 1 [0x42#8] kAuditVrOk
+      (some ⟨7, 3, [0x42#8]⟩) (List.replicate 16 0xAC#8)).2.protectedPayload =
+      List.replicate 16 0xAC#8 ∧
+    (varaAckStep ⟨[0x11#8], kAuditVrFail, [], []⟩ 7 3 1 1 [0x99#8] kAuditVrOk
+      (some ⟨7, 3, [0x42#8]⟩) (List.replicate 16 0xAC#8)).2.protectedPayload =
+      [0x11#8] := by
+  let mem0 : CallerMemoryState VerifyOutcome := ⟨[0x11#8], kAuditVrFail, [], []⟩
+  let ref0 : Option TrustedAckReference := some ⟨7, 3, [0x42#8]⟩
+  let ack16 : List (BitVec 8) := List.replicate 16 0xAC#8
+  have hAuth : ∀ ref : TrustedAckReference, ref0 = some ref → ref.session = 7 → ref.sequence = 3 →
+      ref.payloadBytes = [0x42#8] := by
+    intro ref hSome _ _
+    injection hSome with hEq
+    rw [← hEq]
+  have hPos := (BobcatBounds.ack_reference_sound mem0 7 3 1 1 [0x42#8] [0x42#8] kAuditVrOk ref0 ack16 hAuth).1
+    (Or.inl rfl)
+  rcases hPos with ⟨_, _, _, _, _, _, _, _, _, _, _, hPayPos, _⟩
+  have hNeg := (BobcatBounds.ack_reference_sound mem0 7 3 1 1 [0x99#8] [0x42#8] kAuditVrOk ref0 ack16 hAuth).2
+    (by decide)
+  exact ⟨hPayPos, hNeg.2.1⟩
+
+/-! ### Compile-Time Metaprogramming Audit Ledger & Verifiers -/
 
 structure AuditedObligation where
   ledgerId : Nat
@@ -95,6 +584,48 @@ def allMilestoneObligations : List AuditedObligation := [
   ⟨64, `BobcatBounds.ack_reference_sound,          `Challenge.stmt_64_ack_reference_sound,          `Solution.sol_64_ack_reference_sound⟩
 ]
 
+structure AuditedWitness where
+  ledgerId : Nat
+  thmName : Name
+  witnessName : Name
+
+def mandatoryWitnessLedgerIds : List Nat := [
+  9, 17, 24, 30, 31, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42,
+  43, 44, 46, 48, 51, 52, 54, 55, 56, 60, 61, 62, 63, 64
+]
+
+def auditedWitnesses : List AuditedWitness := [
+  ⟨9,  `BobcatBounds.rs_roots_distinct,            `BobcatBounds.AxiomAudit.witness_09⟩,
+  ⟨17, `BobcatBounds.rs_decode_radius,             `BobcatBounds.AxiomAudit.witness_17⟩,
+  ⟨24, `BobcatBounds.golay_bdd_exact,              `BobcatBounds.AxiomAudit.witness_24⟩,
+  ⟨30, `BobcatBounds.mode_s_three_error_ambiguity, `BobcatBounds.AxiomAudit.witness_30⟩,
+  ⟨31, `BobcatBounds.llr_clamp_safe,               `BobcatBounds.AxiomAudit.witness_31⟩,
+  ⟨33, `BobcatBounds.lse_fold_sound,               `BobcatBounds.AxiomAudit.witness_33⟩,
+  ⟨34, `BobcatBounds.posterior_odds_monotone,      `BobcatBounds.AxiomAudit.witness_34⟩,
+  ⟨35, `BobcatBounds.posterior_tail_conservative,  `BobcatBounds.AxiomAudit.witness_35⟩,
+  ⟨36, `BobcatBounds.forney_erasure_optimal,       `BobcatBounds.AxiomAudit.witness_36⟩,
+  ⟨37, `BobcatBounds.np_likelihood_optimal,        `BobcatBounds.AxiomAudit.witness_37⟩,
+  ⟨38, `BobcatBounds.sign_mixture_null_mean,       `BobcatBounds.AxiomAudit.witness_38⟩,
+  ⟨39, `BobcatBounds.np_pfa_bound_log2,            `BobcatBounds.AxiomAudit.witness_39⟩,
+  ⟨40, `BobcatBounds.joint_check_no_double_credit, `BobcatBounds.AxiomAudit.witness_40⟩,
+  ⟨41, `BobcatBounds.decision_cell_posterior,      `BobcatBounds.AxiomAudit.witness_41⟩,
+  ⟨42, `BobcatBounds.verified_commit_required,     `BobcatBounds.AxiomAudit.witness_42⟩,
+  ⟨43, `BobcatBounds.mrip_transform_invertible,    `BobcatBounds.AxiomAudit.witness_43⟩,
+  ⟨44, `BobcatBounds.mrip_weight_maximal,          `BobcatBounds.AxiomAudit.witness_44⟩,
+  ⟨46, `BobcatBounds.osd_ml_stop_sufficient,       `BobcatBounds.AxiomAudit.witness_46⟩,
+  ⟨48, `BobcatBounds.restricted_erasure_exact,     `BobcatBounds.AxiomAudit.witness_48⟩,
+  ⟨51, `BobcatBounds.wava_trace_closed,            `BobcatBounds.AxiomAudit.witness_51⟩,
+  ⟨52, `BobcatBounds.wava_fixed_point_sound,       `BobcatBounds.AxiomAudit.witness_52⟩,
+  ⟨54, `BobcatBounds.ldpc_systematic_kernel,       `BobcatBounds.AxiomAudit.witness_54⟩,
+  ⟨55, `BobcatBounds.minsum_layer_bounded,         `BobcatBounds.AxiomAudit.witness_55⟩,
+  ⟨56, `BobcatBounds.qrn_bounded_odd_monotone,     `BobcatBounds.AxiomAudit.witness_56⟩,
+  ⟨60, `BobcatBounds.harq_merge_likelihood,        `BobcatBounds.AxiomAudit.witness_60⟩,
+  ⟨61, `BobcatBounds.harq_replay_no_change,        `BobcatBounds.AxiomAudit.witness_61⟩,
+  ⟨62, `BobcatBounds.failure_no_store,             `BobcatBounds.AxiomAudit.witness_62⟩,
+  ⟨63, `BobcatBounds.batch_commit_atomic,          `BobcatBounds.AxiomAudit.witness_63⟩,
+  ⟨64, `BobcatBounds.ack_reference_sound,          `BobcatBounds.AxiomAudit.witness_64⟩
+]
+
 def permittedStandardFoundations : List Name := [
   `propext,
   `Quot.sound,
@@ -115,11 +646,41 @@ private def isVacuousTrueType : Expr → Bool
   | .forallE _ _ body _ => isVacuousTrueType body
   | _ => false
 
+/-- Rejects any witness type that is `True`, retains uninstantiated universal quantifiers or
+    implication hypotheses (`Expr.forallE`), contains a trivial conjunct/disjunct, or states a
+    syntactically reflexive `x = x` / `x <= x` tautology. -/
+private def isTrivialWitnessPropAux : Nat → Expr → Bool
+  | 0, _ => true
+  | fuel + 1, e =>
+    match e with
+    | .const n _ => n == ``True
+    | .forallE _ _ _ _ => true
+    | .mdata _ inner => isTrivialWitnessPropAux fuel inner
+    | _ =>
+      let fn := e.getAppFn
+      let args := e.getAppArgs
+      if fn.isConstOf ``True then
+        true
+      else if fn.isConstOf ``And && args.size == 2 then
+        isTrivialWitnessPropAux fuel args[0]! || isTrivialWitnessPropAux fuel args[1]!
+      else if fn.isConstOf ``Or && args.size == 2 then
+        isTrivialWitnessPropAux fuel args[0]! || isTrivialWitnessPropAux fuel args[1]!
+      else if fn.isConstOf ``Eq && args.size == 3 then
+        args[1]! == args[2]!
+      else if fn.isConstOf ``LE.le && args.size == 4 then
+        args[2]! == args[3]!
+      else
+        false
+
+private def isTrivialWitnessProp (e : Expr) : Bool :=
+  isTrivialWitnessPropAux 32 e
+
 private def isProjectModule (modName : Name) : Bool :=
   modName == `BobcatBounds ||
   (`BobcatBounds).isPrefixOf modName ||
   modName == `Challenge ||
-  modName == `Solution
+  modName == `Solution ||
+  modName == `AxiomAudit
 
 private def allowedChallengeImports : List Name := [
   `Init,
@@ -198,6 +759,95 @@ def verifyObligations (items : List AuditedObligation) (expectedCount : Nat) : C
         if !permittedStandardFoundations.contains ax then
           throwError "AxiomAudit: forbidden foundation '{ax}' in transitive closure of '{checkName}'"
 
+def verifyAuxiliaryExports : CommandElabM Unit := do
+  let env ← getEnv
+  for auxName in [`BobcatBounds.validQ16RatLogAddScale_canonical,
+                  `BobcatBounds.dual_check_reweighting_lb] do
+    let tv ← match env.find? auxName with
+      | some (ConstantInfo.thmInfo tv) => pure tv
+      | some _ => throwError "AxiomAudit: auxiliary export '{auxName}' is not ConstantInfo.thmInfo"
+      | none => throwError "AxiomAudit: missing required auxiliary theorem '{auxName}'"
+    if isVacuousTrueType tv.type then
+      throwError "AxiomAudit: auxiliary theorem '{auxName}' has vacuous True conclusion"
+    let axs ← liftCoreM (Lean.collectAxioms auxName)
+    for ax in axs do
+      if !permittedStandardFoundations.contains ax then
+        throwError "AxiomAudit: forbidden foundation '{ax}' in auxiliary theorem '{auxName}'"
+
+  let scaleThm ← match env.find? `BobcatBounds.validQ16RatLogAddScale_canonical with
+    | some (ConstantInfo.thmInfo tv) => pure tv
+    | _ => throwError "AxiomAudit: missing validQ16RatLogAddScale_canonical"
+  let expectedScaleTy := mkApp (mkConst ``ValidQ16RatLogAddScale) (mkConst ``canonicalQ16RatScale)
+  let scaleMatches ← liftTermElabM (Meta.isDefEq scaleThm.type expectedScaleTy)
+  if !scaleMatches then
+    throwError "AxiomAudit: validQ16RatLogAddScale_canonical does not prove ValidQ16RatLogAddScale canonicalQ16RatScale"
+
+def verifyNonVacuousWitnesses
+    (obligations : List AuditedObligation)
+    (witnesses : List AuditedWitness)
+    (mandatoryIds : List Nat) : CommandElabM Unit := do
+  let env ← getEnv
+  for reqId in mandatoryIds do
+    if !(witnesses.any (fun w => w.ledgerId == reqId)) then
+      throwError "AxiomAudit: missing mandatory semantic non-vacuity witness for ledger ID {reqId}"
+  let mut seenWIds : List Nat := []
+  let mut seenWNames : List Name := []
+  for aw in witnesses do
+    if seenWIds.contains aw.ledgerId then
+      throwError "AxiomAudit: duplicate semantic witness for ledger ID {aw.ledgerId}"
+    if seenWNames.contains aw.witnessName then
+      throwError "AxiomAudit: duplicate witness theorem name '{aw.witnessName}'"
+    seenWIds := aw.ledgerId :: seenWIds
+    seenWNames := aw.witnessName :: seenWNames
+
+    match obligations.find? (fun ob => ob.ledgerId == aw.ledgerId) with
+    | some ob =>
+      if ob.thmName != aw.thmName then
+        throwError "AxiomAudit: witness ledger ID {aw.ledgerId} targets '{aw.thmName}', expected '{ob.thmName}'"
+    | none =>
+      throwError "AxiomAudit: witness references unknown ledger ID {aw.ledgerId}"
+
+    let wv ← match env.find? aw.witnessName with
+      | some (ConstantInfo.thmInfo wv) => pure wv
+      | some _ => throwError "AxiomAudit: witness '{aw.witnessName}' is not ConstantInfo.thmInfo"
+      | none => throwError "AxiomAudit: missing witness theorem '{aw.witnessName}'"
+
+    if isTrivialWitnessProp wv.type then
+      throwError "AxiomAudit: witness '{aw.witnessName}' has trivial, implicational, or uninstantiated type"
+
+    let used := wv.value.getUsedConstants
+    if !used.contains aw.thmName then
+      throwError "AxiomAudit: witness '{aw.witnessName}' proof term does not invoke '{aw.thmName}'"
+
+    for bad in forbiddenKernelRefs do
+      if wv.type.getUsedConstants.contains bad || used.contains bad then
+        throwError "AxiomAudit: forbidden reference '{bad}' in witness '{aw.witnessName}'"
+
+    let axs ← liftCoreM (Lean.collectAxioms aw.witnessName)
+    for ax in axs do
+      if !permittedStandardFoundations.contains ax then
+        throwError "AxiomAudit: forbidden foundation '{ax}' in witness '{aw.witnessName}'"
+
+private def auditSingleConstant (mName : Name) (ci : ConstantInfo) : CommandElabM Unit := do
+  match ci with
+  | .axiomInfo _ =>
+    throwError "AxiomAudit: custom declaration '{ci.name}' in '{mName}' uses forbidden axiomInfo"
+  | .opaqueInfo _ =>
+    throwError "AxiomAudit: declaration '{ci.name}' in '{mName}' uses forbidden opaqueInfo"
+  | .thmInfo tv =>
+    if tv.type.isConstOf ``True then
+      throwError "AxiomAudit: vacuous True theorem '{ci.name}' in '{mName}'"
+  | _ => pure ()
+  if ci.isUnsafe then
+    throwError "AxiomAudit: unsafe declaration '{ci.name}' in '{mName}'"
+  for used in ci.type.getUsedConstants do
+    if forbiddenKernelRefs.contains used then
+      throwError "AxiomAudit: forbidden reference '{used}' in type of '{ci.name}' ('{mName}')"
+  if let some val := ci.value? then
+    for used in val.getUsedConstants do
+      if forbiddenKernelRefs.contains used then
+        throwError "AxiomAudit: forbidden reference '{used}' in body of '{ci.name}' ('{mName}')"
+
 def scanAllProjectModules : CommandElabM Unit := do
   let env ← getEnv
   let modNames := env.header.moduleNames
@@ -208,30 +858,17 @@ def scanAllProjectModules : CommandElabM Unit := do
     if isProjectModule mName then
       scannedModules := scannedModules + 1
       for ci in modData[idx]!.constants do
-        match ci with
-        | .axiomInfo _ =>
-          throwError "AxiomAudit: custom declaration '{ci.name}' in '{mName}' uses forbidden axiomInfo"
-        | .opaqueInfo _ =>
-          throwError "AxiomAudit: declaration '{ci.name}' in '{mName}' uses forbidden opaqueInfo"
-        | .thmInfo tv =>
-          if tv.type.isConstOf ``True then
-            throwError "AxiomAudit: vacuous True theorem '{ci.name}' in '{mName}'"
-        | _ => pure ()
-        if ci.isUnsafe then
-          throwError "AxiomAudit: unsafe declaration '{ci.name}' in '{mName}'"
-        for used in ci.type.getUsedConstants do
-          if forbiddenKernelRefs.contains used then
-            throwError "AxiomAudit: forbidden reference '{used}' in type of '{ci.name}' ('{mName}')"
-        if let some val := ci.value? then
-          for used in val.getUsedConstants do
-            if forbiddenKernelRefs.contains used then
-              throwError "AxiomAudit: forbidden reference '{used}' in body of '{ci.name}' ('{mName}')"
+        auditSingleConstant mName ci
+  for (_, ci) in env.constants.map₂.toList do
+    auditSingleConstant `AxiomAudit ci
   if scannedModules < 14 then
     throwError "AxiomAudit: expected at least 14 project modules scanned, got {scannedModules}"
 
 elab "#run_bobcat_axiom_audit" : command => do
   verifyChallengeImports
   verifyObligations allMilestoneObligations 64
+  verifyAuxiliaryExports
+  verifyNonVacuousWitnesses allMilestoneObligations auditedWitnesses mandatoryWitnessLedgerIds
   scanAllProjectModules
 
 #run_bobcat_axiom_audit

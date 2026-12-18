@@ -5,6 +5,7 @@
  */
 
 #include "bobcat/bobcat.h"
+#include "verify/cell_registry.hpp"
 #include "osd/kernels.hpp"
 
 #include <algorithm>
@@ -106,8 +107,10 @@ static double measure_osd_api_us(
     bobcat_verify_policy_t pol{};
     CHECK(bobcat_verify_policy_init(&pol, sizeof(pol)) == BOBCAT_OK);
     pol.tail_mode = BOBCAT_TAIL_CELL;
-    pol.calibration_id = 0xe5655cb4u;
     pol.odds_bits = 6u;
+    pol.calibration_id = bobcat::verify::find_calibrated_cell_id(
+        bobcat::verify::make_osd_cell_tag(profile, n, k, order), pol);
+    CHECK(pol.calibration_id != 0u);
 
     bobcat_osd_params_t p{};
     p.struct_bytes = sizeof(p);

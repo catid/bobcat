@@ -981,10 +981,10 @@ bobcat_status_t short_decode_hard_profile(
         }
 
         case BOBCAT_SHORT_TC63: {
-            if ((rx_msb[7] & 1u) != 0u) {
+            if (p.uap != BOBCAT_TC63_IGNORE_FILLER && (rx_msb[7] & 1u) != 0u) {
                 return BOBCAT_ERR_UNCORRECTABLE;
             }
-            const uint64_t r64 = read_be64(rx_msb);
+            const uint64_t r64 = read_be64(rx_msb) & ~1ULL;
             const uint64_t u64_msb = r64 ^ (0x7FULL << 1u);
             const uint8_t syn = tc63_syndrome_u64msb(u64_msb);
             const uint64_t ldr = kTc63Leader[syn & 0x7Fu];

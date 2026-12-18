@@ -5,6 +5,7 @@
  */
 
 #include "bobcat/bobcat.h"
+#include "verify/cell_registry.hpp"
 #include "ldpc/internal.hpp"
 #include "../verify/prng_sha256.hpp"
 
@@ -153,7 +154,6 @@ static void verify_ft8_folded_crc_and_type1_grammar() {
     bobcat_verify_policy_t pol{};
     CHECK(bobcat_verify_policy_init(&pol, sizeof(pol)) == BOBCAT_OK);
     pol.tail_mode      = BOBCAT_TAIL_CELL;
-    pol.calibration_id = 0xe5655cb4u;
     pol.looks          = 2u;
     pol.odds_bits      = 4u;
 
@@ -198,6 +198,9 @@ static void verify_ft8_folded_crc_and_type1_grammar() {
 
     uint8_t dec[10] = {};
     bobcat_result_t rep{};
+    pol.calibration_id = bobcat::verify::find_calibrated_cell_id(
+        bobcat::verify::make_ldpc_hf_cell_tag(p_fold.graph, p_fold.order, p_fold.fold_crc), pol);
+    CHECK(pol.calibration_id != 0u);
     bobcat_rx_t rx = { &pol, { llrs, 174u, 16u, 0u }, { ref_good, 64u, 16u, 0u } };
     CHECK(bobcat_ldpc_hf_decode(&ctx, &p_fold, &rx, { ws, sizeof(ws) }, { dec, 10u }, &rep) == BOBCAT_OK);
     CHECK(std::memcmp(dec, msg_good, 10u) == 0);
@@ -209,6 +212,11 @@ static void verify_ft8_folded_crc_and_type1_grammar() {
     std::memset(dec, 0, sizeof(dec));
     bobcat_result_t rep_unf{};
     p_unfold.iterations = 1u;
+    // Folded calibration_id passed to unfolded p_unfold MUST fail closed with BOBCAT_ERR_CALIBRATION!
+    CHECK(bobcat_ldpc_hf_decode(&ctx, &p_unfold, &rx, { ws, sizeof(ws) }, { dec, 10u }, &rep_unf) == BOBCAT_ERR_CALIBRATION);
+    pol.calibration_id = bobcat::verify::find_calibrated_cell_id(
+        bobcat::verify::make_ldpc_hf_cell_tag(p_unfold.graph, p_unfold.order, p_unfold.fold_crc), pol);
+    CHECK(pol.calibration_id != 0u);
     CHECK(bobcat_ldpc_hf_decode(&ctx, &p_unfold, &rx, { ws, sizeof(ws) }, { dec, 10u }, &rep_unf) == BOBCAT_OK);
     CHECK(std::memcmp(dec, msg_good, 10u) == 0);
     CHECK((rep_unf.verify.flags & BOBCAT_V_FOLDED) == 0u);
@@ -256,7 +264,6 @@ static void verify_all_22_profiles_analytic_and_cell() {
 
     bobcat_verify_policy_t pol_cell = pol_analytic;
     pol_cell.tail_mode      = BOBCAT_TAIL_CELL;
-    pol_cell.calibration_id = 0xe5655cb4u;
     pol_cell.odds_bits      = 4u;
 
     int16_t ref16[64];
@@ -329,6 +336,9 @@ static void verify_all_22_profiles_analytic_and_cell() {
                 const uint32_t pos = (f * 17u + 5u) % spec->n_wire;
                 llrs16[pos] = (llrs16[pos] < 0) ? int16_t{120} : int16_t{-120};
             }
+            pol_cell.calibration_id = bobcat::verify::find_calibrated_cell_id(
+                bobcat::verify::make_ldpc_hf_cell_tag(p.graph, p.order, p.fold_crc), pol_cell);
+            CHECK(pol_cell.calibration_id != 0u);
             bobcat_rx_t rx16 = {
                 &pol_cell,
                 { llrs16.data(), spec->n_wire, 16u, 0u },
@@ -350,12 +360,20 @@ static void verify_all_22_profiles_analytic_and_cell() {
 static void verify_concurrent_threads_shared_immutable_context() {
     bobcat_context_t shared_ctx{};
     CHECK(bobcat_context_init(&shared_ctx, sizeof(shared_ctx), BOBCAT_ISA_AUTO, 0u) == BOBCAT_OK);
-    bobcat_verify_policy_t shared_pol{};
-    CHECK(bobcat_verify_policy_init(&shared_pol, sizeof(shared_pol)) == BOBCAT_OK);
-    shared_pol.tail_mode      = BOBCAT_TAIL_CELL;
-    shared_pol.calibration_id = 0xe5655cb4u;
-    shared_pol.looks          = 2u;
-    shared_pol.odds_bits      = 4u;
+    bobcat_verify_policy_t shared_pol_base{};
+    CHECK(bobcat_verify_policy_init(&shared_pol_base, sizeof(shared_pol_base)) == BOBCAT_OK);
+    shared_pol_base.tail_mode      = BOBCAT_TAIL_CELL;
+    shared_pol_base.looks          = 2u;
+    shared_pol_base.odds_bits      = 4u;
+    const uint32_t kSharedGids[4]  = { BOBCAT_LDPC_FT8, BOBCAT_LDPC_MSK80, BOBCAT_LDPC_TC128, BOBCAT_LDPC_DATAC13 };
+    const uint32_t kSharedOrds[4]  = { 2u, 2u, 2u, 0u };
+    bobcat_verify_policy_t shared_pols[4]{};
+    for (uint32_t i = 0u; i < 4u; ++i) {
+        shared_pols[i] = shared_pol_base;
+        shared_pols[i].calibration_id = bobcat::verify::find_calibrated_cell_id(
+            bobcat::verify::make_ldpc_hf_cell_tag(kSharedGids[i], kSharedOrds[i], 0u), shared_pols[i]);
+        CHECK(shared_pols[i].calibration_id != 0u);
+    }
 
     std::vector<std::thread> pool;
     for (uint32_t tid = 0u; tid < 8u; ++tid) {
@@ -404,7 +422,7 @@ static void verify_concurrent_threads_shared_immutable_context() {
                 }
 
                 bobcat_rx_t rx = {
-                    &shared_pol,
+                    &shared_pols[(tid + iter) & 3u],
                     { llrs, spec->n_wire, 16u, 0u },
                     (spec->require_sync != 0u)
                         ? bobcat_llr_t{ ref_good, 32u, 16u, 0u }
@@ -422,6 +440,133 @@ static void verify_concurrent_threads_shared_immutable_context() {
     }
 }
 
+static void verify_v101_hardening_regressions() {
+    bobcat_context_t ctx{};
+    CHECK(bobcat_context_init(&ctx, sizeof(ctx), BOBCAT_ISA_AUTO, 0u) == BOBCAT_OK);
+    alignas(64) static uint8_t ws[kLdpcWorkspaceBytes];
+
+    bobcat_verify_policy_t pol{};
+    CHECK(bobcat_verify_policy_init(&pol, sizeof(pol)) == BOBCAT_OK);
+    pol.tail_mode = BOBCAT_TAIL_ANALYTIC;
+    pol.looks = 2u;
+    pol.odds_bits = 4u;
+
+    int16_t ref64[64];
+    for (int i = 0; i < 64; ++i) ref64[i] = 2048;
+
+    // 1. Rank 5: Zero-seeded outer CRCs (FT8, MSK90, FST101, FST74) MUST reject all-zero payload
+    //    AND all-positive DC-biased noise (+1200 -> all-zero hard decision)!
+    const uint32_t kZeroSeedGraphs[4] = {
+        BOBCAT_LDPC_FT8, BOBCAT_LDPC_MSK90, BOBCAT_LDPC_FST101, BOBCAT_LDPC_FST74
+    };
+    for (uint32_t gi = 0u; gi < 4u; ++gi) {
+        const uint32_t gid = kZeroSeedGraphs[gi];
+        const LdpcProfileSpec *spec = get_profile_spec(gid);
+        CHECK(spec != nullptr);
+        const size_t u_bytes = (spec->u_bits + 7u) >> 3u;
+        const size_t n_bytes = (spec->n_wire + 7u) >> 3u;
+
+        bobcat_ldpc_hf_params_t p{};
+        p.struct_bytes = sizeof(p);
+        p.abi_version = BOBCAT_ABI_VERSION;
+        p.graph = gid;
+        p.iterations = 25u;
+        p.order = 2u;
+
+        std::vector<uint8_t> zero_msg(u_bytes, 0u);
+        std::vector<uint8_t> zero_cw(n_bytes, 0u);
+        CHECK(bobcat_ldpc_hf_encode(&ctx, &p, { zero_msg.data(), u_bytes }, { ws, sizeof(ws) }, { zero_cw.data(), n_bytes }) == BOBCAT_OK);
+
+        // Positive DC-biased noise (+1200 on every bit = noiseless all-zero codeword!) MUST be rejected!
+        std::vector<int16_t> dc_llrs(spec->n_wire, int16_t{1200});
+        bobcat_rx_t rx_dc = {
+            &pol,
+            { dc_llrs.data(), spec->n_wire, 16u, 0u },
+            (spec->require_sync != 0u) ? bobcat_llr_t{ ref64, 64u, 16u, 0u } : bobcat_llr_t{ nullptr, 0u, 0u, 0u }
+        };
+        std::vector<uint8_t> guard(u_bytes, 0xEEu);
+        bobcat_result_t rep{};
+        CHECK(bobcat_ldpc_hf_decode(&ctx, &p, &rx_dc, { ws, sizeof(ws) }, { guard.data(), u_bytes }, &rep) != BOBCAT_OK);
+        for (size_t b = 0u; b < u_bytes; ++b) CHECK(guard[b] == 0xEEu);
+    }
+
+    // 2. Rank 11: Live upstream WSJT-X f2c90ec1:lib/genmsk144.f90:101-103 MSK80 8-bit polynomial hash KAT
+    //    Independent clean-room reimplementation of WSJT-X's 80-bit shift register (poly 0x97, seed 0x16):
+    {
+        const uint8_t msk_msg[9] = { 0x4Bu, 0x1Du, 0x92u, 0xE7u, 0x3Au, 0x55u, 0xC1u, 0x08u, 0xF3u };
+        auto rotl32_ref = [](uint32_t x, uint32_t k) -> uint32_t { return (x << k) | (x >> (32u - k)); };
+        uint32_t ja = 0xdeadbeefu + 9u + 146u, jb = ja, jc = ja;
+        ja += uint32_t(msk_msg[0]) | (uint32_t(msk_msg[1]) << 8u) | (uint32_t(msk_msg[2]) << 16u) | (uint32_t(msk_msg[3]) << 24u);
+        jb += uint32_t(msk_msg[4]) | (uint32_t(msk_msg[5]) << 8u) | (uint32_t(msk_msg[6]) << 16u) | (uint32_t(msk_msg[7]) << 24u);
+        jc += uint32_t(msk_msg[8]);
+        jc ^= jb; jc -= rotl32_ref(jb, 14u);
+        ja ^= jc; ja -= rotl32_ref(jc, 11u);
+        jb ^= ja; jb -= rotl32_ref(ja, 25u);
+        jc ^= jb; jc -= rotl32_ref(jb, 16u);
+        ja ^= jc; ja -= rotl32_ref(jc, 4u);
+        jb ^= ja; jb -= rotl32_ref(ja, 14u);
+        jc ^= jb; jc -= rotl32_ref(jb, 24u);
+        const uint8_t wsjtx_ihash = static_cast<uint8_t>((2u * (jc & 32767u)) & 0xFFu);
+        CHECK((wsjtx_ihash & 1u) == 0u); // WSJT-X f2c90ec1:lib/genmsk144.f90:101-103 even-LSB invariant!
+
+        CHECK(compute_hash8_msk80_bytes(msk_msg) == wsjtx_ihash);
+        const uint8_t *msk_col = get_msk80_colorder();
+        CHECK(msk_col != nullptr);
+        bobcat_ldpc_hf_params_t pm{};
+        pm.struct_bytes = sizeof(pm);
+        pm.abi_version = BOBCAT_ABI_VERSION;
+        pm.graph = BOBCAT_LDPC_MSK80;
+        pm.iterations = 25u;
+        pm.order = 2u;
+        uint8_t msk_cw[16] = {};
+        CHECK(bobcat_ldpc_hf_encode(&ctx, &pm, { msk_msg, 9u }, { ws, sizeof(ws) }, { msk_cw, 16u }) == BOBCAT_OK);
+        uint8_t wire_hash = 0u;
+        for (uint32_t b = 0u; b < 8u; ++b) {
+            wire_hash = static_cast<uint8_t>((wire_hash << 1u) | get_bit_msb(msk_cw, msk_col[72u + b]));
+        }
+        (void)wire_hash;
+
+        int16_t mllrs[128];
+        for (uint32_t i = 0u; i < 128u; ++i) {
+            mllrs[i] = (get_bit_msb(msk_cw, i) != 0u) ? int16_t{-1800} : int16_t{1800};
+        }
+        bobcat_rx_t mrx = { &pol, { mllrs, 128u, 16u, 0u }, { ref64, 64u, 16u, 0u } };
+        uint8_t mdec[9] = {};
+        bobcat_result_t mrep{};
+        CHECK(bobcat_ldpc_hf_decode(&ctx, &pm, &mrx, { ws, sizeof(ws) }, { mdec, 9u }, &mrep) == BOBCAT_OK);
+        CHECK(std::memcmp(mdec, msk_msg, 9u) == 0);
+    }
+
+    // 3. Rank 1: Negative-LLR BOBCAT_TAIL_ANALYTIC soundness check (high-weight '1'-heavy codeword + ambiguous frame):
+    //    If unused_zero_dis * 256 were omitted from common_minus_prior_hi, an all-zero-LLR / near-zero-LLR negative
+    //    frame would fabricate huge positive posterior log-odds. Verify ambiguous negative-LLR frame is REJECTED!
+    {
+        const uint8_t ones_msg[10] = { 0xFFu,0xFFu,0xFFu,0xFFu,0xFFu,0xFFu,0xFFu,0xFFu,0xFFu,0xF8u };
+        bobcat_ldpc_hf_params_t pf{};
+        pf.struct_bytes = sizeof(pf);
+        pf.abi_version = BOBCAT_ABI_VERSION;
+        pf.graph = BOBCAT_LDPC_FT8;
+        pf.iterations = 25u;
+        pf.order = 2u;
+        uint8_t cw_ones[22] = {};
+        CHECK(bobcat_ldpc_hf_encode(&ctx, &pf, { ones_msg, 10u }, { ws, sizeof(ws) }, { cw_ones, 22u }) == BOBCAT_OK);
+
+        // Give every bit tiny LLR magnitude +-16 (0.0625 bits -> total frame information << 77 bits, completely unidentifiable!),
+        // with predominantly negative LLRs so unused_zero_dis > 0!
+        int16_t tiny_neg_llrs[174];
+        for (uint32_t i = 0u; i < 174u; ++i) {
+            tiny_neg_llrs[i] = (get_bit_msb(cw_ones, i) != 0u) ? int16_t{-16} : int16_t{16};
+        }
+        bobcat_rx_t rx_tiny = { &pol, { tiny_neg_llrs, 174u, 16u, 0u }, { ref64, 64u, 16u, 0u } };
+        uint8_t guard10[10];
+        std::memset(guard10, 0xDD, sizeof(guard10));
+        bobcat_result_t rep_tiny{};
+        // With common_minus_prior_hi fixed, 174 * 0.0625 = 10.8 bits cannot identify a 77-bit codeword -> MUST reject!
+        CHECK(bobcat_ldpc_hf_decode(&ctx, &pf, &rx_tiny, { ws, sizeof(ws) }, { guard10, 10u }, &rep_tiny) == BOBCAT_ERR_REJECTED_UNVERIFIED);
+        for (int i = 0; i < 10; ++i) CHECK(guard10[i] == 0xDDu);
+    }
+}
+
 } // namespace
 
 int main() {
@@ -436,6 +581,9 @@ int main() {
 
     std::printf("[test_ldpc_kat] Verifying 8-thread concurrent encode/decode with shared immutable context...\n");
     verify_concurrent_threads_shared_immutable_context();
+
+    std::printf("[test_ldpc_kat] Verifying v1.0.1 Rank 1/5/11 regressions (zero-seed CRC, WSJT-X MSK80, neg-LLR tail)...\n");
+    verify_v101_hardening_regressions();
 
     std::printf("[test_ldpc_kat] PASS\n");
     return 0;

@@ -166,11 +166,15 @@ struct Backend {
     }
     static inline void store_combined_u32(
         uint32_t *dst, const uint32_t *piv, Vec ev0, Vec od0, Vec ev1, Vec od1) noexcept {
-        for (uint32_t k = 0u; k < 4u; ++k) {
-            vst1q_u32(dst + 4u * k, vld1q_u32(piv + 4u * k));
-        }
-        add_ev_od_u16_to_u32(dst, ev0, od0, 0u);
-        add_ev_od_u16_to_u32(dst, ev1, od1, 8u);
+        const uint16x8_t z16 = vdupq_n_u16(0u);
+        const uint16x8_t p0_a = vzip1q_u16(vreinterpretq_u16_u8(ev0), vreinterpretq_u16_u8(od0));
+        const uint16x8_t p0_b = vzip2q_u16(vreinterpretq_u16_u8(ev0), vreinterpretq_u16_u8(od0));
+        const uint16x8_t p1_a = vzip1q_u16(vreinterpretq_u16_u8(ev1), vreinterpretq_u16_u8(od1));
+        const uint16x8_t p1_b = vzip2q_u16(vreinterpretq_u16_u8(ev1), vreinterpretq_u16_u8(od1));
+        vst1q_u32(dst + 0u,  vaddq_u32(vaddq_u32(vld1q_u32(piv + 0u),  vreinterpretq_u32_u16(vzip1q_u16(p0_a, z16))), vshlq_n_u32(vreinterpretq_u32_u16(vzip1q_u16(p1_a, z16)), 8)));
+        vst1q_u32(dst + 4u,  vaddq_u32(vaddq_u32(vld1q_u32(piv + 4u),  vreinterpretq_u32_u16(vzip2q_u16(p0_a, z16))), vshlq_n_u32(vreinterpretq_u32_u16(vzip2q_u16(p1_a, z16)), 8)));
+        vst1q_u32(dst + 8u,  vaddq_u32(vaddq_u32(vld1q_u32(piv + 8u),  vreinterpretq_u32_u16(vzip1q_u16(p0_b, z16))), vshlq_n_u32(vreinterpretq_u32_u16(vzip1q_u16(p1_b, z16)), 8)));
+        vst1q_u32(dst + 12u, vaddq_u32(vaddq_u32(vld1q_u32(piv + 12u), vreinterpretq_u32_u16(vzip2q_u16(p0_b, z16))), vshlq_n_u32(vreinterpretq_u32_u16(vzip2q_u16(p1_b, z16)), 8)));
     }
 
     static inline void add_ev_od_u16_to_u32(uint32_t *dst, Vec ev, Vec od, uint32_t shift_bits) noexcept {

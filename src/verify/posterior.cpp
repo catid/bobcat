@@ -140,7 +140,8 @@ bobcat_status_t evaluate_candidates(
     const bobcat_candidate_t *list,
     size_t count,
     bobcat_rw_t workspace,
-    bobcat_verify_result_t *out_staged) noexcept {
+    bobcat_verify_result_t *out_staged,
+    uint32_t decoder_tag) noexcept {
     if (count < 1u || count > BOBCAT_MAX_CANDIDATES) {
         return BOBCAT_ERR_INVALID_ARG;
     }
@@ -166,7 +167,7 @@ bobcat_status_t evaluate_candidates(
             evidence.omitted_hi != BOBCAT_LOG_ZERO) {
             return BOBCAT_ERR_CALIBRATION;
         }
-        if (!lookup_calibrated_cell(policy.calibration_id, policy, &cell)) {
+        if (!lookup_calibrated_cell(policy.calibration_id, decoder_tag, policy, &cell)) {
             return BOBCAT_ERR_CALIBRATION;
         }
     } else {
@@ -353,10 +354,16 @@ bobcat_status_t evaluate_candidates(
             (rivals_lse == BOBCAT_LOG_ZERO) ||
             ((win.log_mass_lo - rivals_lse) >= list_margin_req);
 
+        const bool min_cands_ok = (count >= static_cast<size_t>(cell.min_cands));
+        const bool np_excess_ok =
+            (e_np_q16 >= np_thresh_q16) &&
+            ((e_np_q16 - np_thresh_q16) >= static_cast<int64_t>(cell.min_np_excess_q16));
         const bool event_t =
             ((flags & BOBCAT_V_CHECKS_PASS) != 0u) &&
             ((flags & BOBCAT_V_NP_PASS) != 0u) &&
             ((flags & BOBCAT_V_TIE) == 0u) &&
+            min_cands_ok &&
+            np_excess_ok &&
             list_margin_ok;
 
         if (event_t) {

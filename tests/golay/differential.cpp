@@ -5,6 +5,7 @@
  */
 
 #include "bobcat/bobcat.h"
+#include "verify/cell_registry.hpp"
 #include "core/dispatch.hpp"
 #include "golay/internal.hpp"
 #include "golay/kernels.hpp"
@@ -139,8 +140,10 @@ int main() {
             bobcat_verify_policy_t pol = pol_base;
             if ((tc & 4u) != 0u) {
                 pol.tail_mode = BOBCAT_TAIL_CELL;
-                pol.calibration_id = 3848625332u;
                 pol.odds_bits = 8u;
+                pol.calibration_id = bobcat::verify::find_calibrated_cell_id(
+                    bobcat::verify::make_golay_short_cell_tag(p.profile, p.algorithm), pol);
+                CHECK(pol.calibration_id != 0u);
             }
             if ((tc & 8u) != 0u) {
                 pol.llr_scale_q16 = 49152u;

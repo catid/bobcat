@@ -5,6 +5,7 @@
  */
 
 #include "bobcat/bobcat.h"
+#include "verify/cell_registry.hpp"
 #include "../verify/prng_sha256.hpp"
 
 #include <cstdio>
@@ -270,7 +271,10 @@ int main() {
 
         bobcat_verify_policy_t cell_pol = pol;
         cell_pol.tail_mode = BOBCAT_TAIL_CELL;
-        cell_pol.calibration_id = 0xe5655cb4u;
+        cell_pol.calibration_id = bobcat::verify::find_calibrated_cell_id(
+            bobcat::verify::make_rs1b_cell_tag(gp.n, gp.k, gp.polynomial, gp.basis, gp.soft_mode),
+            cell_pol);
+        CHECK(cell_pol.calibration_id != 0u);
 
         static const uint32_t kGlareCounts[3] = { 1u, 160u, 192u };
         for (size_t gi = 0u; gi < 3u; ++gi) {

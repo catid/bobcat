@@ -2398,7 +2398,8 @@ theorem mode_s_dmin_six :
 /-- Theorem 30 (`mode_s_three_error_ambiguity`):
     Zero (`0#112`) and the weight-6 witness codeword `c1 = modeSSupportToWord112 [0,1,34,57,81,107]`
     are distinct valid Mode S codewords both at Hamming distance `3` from
-    `rx = modeSSupportToWord112 [0, 1, 34]`, so no blind single-word decoder can recover both. -/
+    `rx = modeSSupportToWord112 [0, 1, 34]`, so no blind single-word decoder can recover both and
+    true 3-error unique bounded-distance decoding over Mode S `[112, 88, 6]` is impossible. -/
 theorem mode_s_three_error_ambiguity :
     let c0 : BitVec 112 := 0#112
     let c1 : BitVec 112 := modeSSupportToWord112 kModeSWitness6
@@ -2408,7 +2409,10 @@ theorem mode_s_three_error_ambiguity :
     modeSWord112Syndrome c1 = 0 ∧
     hammingDist112 rx c0 = 3 ∧
     hammingDist112 rx c1 = 3 ∧
-    ∀ dec : BitVec 112 → Option (BitVec 112), ¬ (dec rx = some c0 ∧ dec rx = some c1) := by
+    (∀ dec : BitVec 112 → Option (BitVec 112), ¬ (dec rx = some c0 ∧ dec rx = some c1)) ∧
+    (∀ dec : BitVec 112 → Option (BitVec 112),
+      (∀ c e : BitVec 112, modeSWord112Syndrome c = 0 → popcount112 e ≤ 3 → dec (c ^^^ e) = some c) →
+      False) := by
   dsimp only
   have hIsA : IsModeSSupport 3 kModeSHalfA := ⟨rfl, by decide, by decide⟩
   have hIsB : IsModeSSupport 3 kModeSHalfB := ⟨rfl, by decide, by decide⟩
@@ -2443,11 +2447,29 @@ theorem mode_s_three_error_ambiguity :
     unfold hammingDist112
     rw [hSplitW, ← BitVec.xor_assoc, BitVec.xor_self, BitVec.zero_xor]
     exact hPopB
-  refine ⟨hC0NeC1, hSyn0, mode_s_weight_six.2.2.2, hDist0, hDist1, ?_⟩
-  intro dec ⟨h0, h1⟩
-  rw [h0] at h1
-  injection h1 with hEq
-  exact hC0NeC1 hEq
+  refine ⟨hC0NeC1, hSyn0, mode_s_weight_six.2.2.2, hDist0, hDist1, ?_, ?_⟩
+  · intro dec ⟨h0, h1⟩
+    rw [h0] at h1
+    injection h1 with hEq
+    exact hC0NeC1 hEq
+  · intro dec hBdd
+    have hDec0 : dec (modeSSupportToWord112 kModeSHalfA) = some (0#112) := by
+      have h0 := hBdd (0#112) (modeSSupportToWord112 kModeSHalfA) hSyn0
+        (by unfold popcount112; omega)
+      rw [BitVec.zero_xor] at h0
+      exact h0
+    have hDec1 : dec (modeSSupportToWord112 kModeSHalfA) =
+        some (modeSSupportToWord112 kModeSWitness6) := by
+      have h1 := hBdd (modeSSupportToWord112 kModeSWitness6) (modeSSupportToWord112 kModeSHalfB)
+        mode_s_weight_six.2.2.2 (by unfold popcount112; omega)
+      have hXor : modeSSupportToWord112 kModeSWitness6 ^^^ modeSSupportToWord112 kModeSHalfB =
+          modeSSupportToWord112 kModeSHalfA := by
+        rw [hSplitW, BitVec.xor_assoc, BitVec.xor_self, BitVec.xor_zero]
+      rw [hXor] at h1
+      exact h1
+    rw [hDec0] at hDec1
+    injection hDec1 with hEq
+    exact hC0NeC1 hEq
 
 end BobcatBounds
 

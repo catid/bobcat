@@ -5,6 +5,7 @@
  */
 
 #include "bobcat/bobcat.h"
+#include "verify/cell_registry.hpp"
 #include "core/commit.hpp"
 #include "core/private.hpp"
 #include "verify/internal.hpp"
@@ -232,9 +233,12 @@ int main() {
         { "sign_L1",  BOBCAT_MODEL_SIGN,      BOBCAT_TAIL_ANALYTIC, 0u,          1u,  0u },
         { "sign_L2",  BOBCAT_MODEL_SIGN,      BOBCAT_TAIL_ANALYTIC, 0u,          2u,  1u },
         { "sign_L64", BOBCAT_MODEL_SIGN,      BOBCAT_TAIL_ANALYTIC, 0u,          64u, 6u },
-        { "ref_L1",   BOBCAT_MODEL_REFERENCE, BOBCAT_TAIL_CELL,     0x64648602u, 1u,  0u },
-        { "ref_L2",   BOBCAT_MODEL_REFERENCE, BOBCAT_TAIL_CELL,     0x64648602u, 2u,  1u },
-        { "ref_L64",  BOBCAT_MODEL_REFERENCE, BOBCAT_TAIL_CELL,     0x64648602u, 64u, 6u },
+        { "ref_L1",   BOBCAT_MODEL_REFERENCE, BOBCAT_TAIL_CELL,
+          bobcat::verify::find_calibrated_cell_id(bobcat::verify::kVerifyStandaloneCellTag, BOBCAT_MODEL_REFERENCE, 20u, 18u, 1u), 1u,  0u },
+        { "ref_L2",   BOBCAT_MODEL_REFERENCE, BOBCAT_TAIL_CELL,
+          bobcat::verify::find_calibrated_cell_id(bobcat::verify::kVerifyStandaloneCellTag, BOBCAT_MODEL_REFERENCE, 20u, 18u, 1u), 2u,  1u },
+        { "ref_L64",  BOBCAT_MODEL_REFERENCE, BOBCAT_TAIL_CELL,
+          bobcat::verify::find_calibrated_cell_id(bobcat::verify::kVerifyStandaloneCellTag, BOBCAT_MODEL_REFERENCE, 20u, 18u, 1u), 64u, 6u },
     };
 
     const unsigned hw = std::thread::hardware_concurrency();

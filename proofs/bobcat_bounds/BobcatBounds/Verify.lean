@@ -1257,94 +1257,1605 @@ theorem logadd_table_encloses :
     rw [hPow16] at hRes
     exact hRes
 
+
+/-! ### Constructive `Q16RatScale` Witness (`canonicalQ16RatScale`) & Kernel Proof -/
+
+/-- Pinned 16-factor RNE Q60 dyadic roots `round(2^60 * 2^(2^b / 65536))` (`b = 0..15`). -/
+def kQ16DyadicRootQ60 : Nat → Nat
+  | 0  => 1152933698645489088
+  | 1  => 1152945892813103188
+  | 2  => 1152970281535252809
+  | 3  => 1153019060527275927
+  | 4  => 1153116624702523244
+  | 5  => 1153311777820267002
+  | 6  => 1153702183144312518
+  | 7  => 1154483390303177194
+  | 8  => 1156047391917129431
+  | 9  => 1159181754367685997
+  | 10 => 1165475996665667822
+  | 11 => 1178167198179750971
+  | 12 => 1203965700457697122
+  | 13 => 1257269815929830109
+  | 14 => 1371062456318104877
+  | 15 => 1630477228166597777
+  | _  => 1 <<< 60
+
+def q16DyadicFactor (b : Nat) (bit : Bool) : Nat :=
+  if bit then kQ16DyadicRootQ60 b else (1 <<< 60)
+
+def q16DyadicMantissaAux : Nat → Nat → Nat → Nat
+  | 0, _, _ => 1
+  | n + 1, b, v =>
+      q16DyadicFactor b (v % 2 == 1) * q16DyadicMantissaAux n (b + 1) (v / 2)
+
+/-- 16-factor Q60 dyadic mantissa `M(r) ∈ [2^960, 2^961)` for `r ∈ {0, ..., 65535}`. -/
+def q16DyadicMantissa (r : Nat) : Nat :=
+  q16DyadicMantissaAux 16 0 r
+
+/-- Exact Q960 denominator `(2^60)^16` written with exponents `≤ 256`. -/
+def kQ16BaseDen : Nat := (1 <<< 60) ^ 16
+
+private theorem kQ16BaseDen_pos : 0 < kQ16BaseDen := Nat.pow_pos (by decide)
+
+private theorem kQ16DyadicRootQ60_pos (b : Nat) : 0 < kQ16DyadicRootQ60 b := by
+  match b with
+  | 0 => decide | 1 => decide | 2 => decide | 3 => decide
+  | 4 => decide | 5 => decide | 6 => decide | 7 => decide
+  | 8 => decide | 9 => decide | 10 => decide | 11 => decide
+  | 12 => decide | 13 => decide | 14 => decide | 15 => decide
+  | _ + 16 => simp [kQ16DyadicRootQ60]
+
+private theorem q16DyadicFactor_pos (b : Nat) (bit : Bool) : 0 < q16DyadicFactor b bit := by
+  unfold q16DyadicFactor
+  cases bit
+  · simp only [Bool.false_eq_true, ↓reduceIte]; decide
+  · simp only [↓reduceIte]; exact kQ16DyadicRootQ60_pos b
+
+private theorem q16DyadicMantissaAux_pos (n b v : Nat) : 0 < q16DyadicMantissaAux n b v := by
+  induction n generalizing b v with
+  | zero => exact Nat.zero_lt_one
+  | succ k ih =>
+    unfold q16DyadicMantissaAux
+    exact Nat.mul_pos (q16DyadicFactor_pos b (v % 2 == 1)) (ih (b + 1) (v / 2))
+
+private theorem q16DyadicMantissa_pos (r : Nat) : 0 < q16DyadicMantissa r :=
+  q16DyadicMantissaAux_pos 16 0 r
+
+def canonicalQ16RatNum (q : Int) : Nat :=
+  let k := q / 65536
+  let r := (q % 65536).toNat
+  if 0 ≤ k then q16DyadicMantissa r * 2 ^ k.toNat
+  else q16DyadicMantissa r
+
+def canonicalQ16RatDen (q : Int) : Nat :=
+  let k := q / 65536
+  if 0 ≤ k then kQ16BaseDen
+  else kQ16BaseDen * 2 ^ (-k).toNat
+
+/-- Constructive zero-Mathlib rational Q16 base-2 scale witness (`Rank 3`). -/
+def canonicalQ16RatScale : Q16RatScale where
+  num := canonicalQ16RatNum
+  den := canonicalQ16RatDen
+  num_pos := by
+    intro q
+    unfold canonicalQ16RatNum
+    dsimp only
+    split
+    · exact Nat.mul_pos (q16DyadicMantissa_pos _) (Nat.pow_pos (by decide))
+    · exact q16DyadicMantissa_pos _
+  den_pos := by
+    intro q
+    unfold canonicalQ16RatDen
+    dsimp only
+    split
+    · exact kQ16BaseDen_pos
+    · exact Nat.mul_pos kQ16BaseDen_pos (Nat.pow_pos (by decide))
+
+private theorem q16DyadicMantissa_zero : q16DyadicMantissa 0 = kQ16BaseDen := by
+  have hAux : ∀ n b, q16DyadicMantissaAux n b 0 = (1 <<< 60) ^ n := by
+    intro n
+    induction n with
+    | zero => intro _; rfl
+    | succ k ih =>
+      intro b
+      unfold q16DyadicMantissaAux q16DyadicFactor
+      have h0 : (0 % 2 == 1) = false := rfl
+      have hd : 0 / 2 = 0 := rfl
+      rw [h0, hd]
+      simp only [Bool.false_eq_true, ↓reduceIte]
+      rw [ih (b + 1), Nat.pow_succ (1 <<< 60) k, Nat.mul_comm]
+  exact hAux 16 0
+
+private def dyadicOnesProd : Nat → Nat → Nat
+  | _, 0 => 1
+  | b, m + 1 => kQ16DyadicRootQ60 b * dyadicOnesProd (b + 1) m
+
+private theorem q16DyadicMantissa_65535 : q16DyadicMantissa 65535 = dyadicOnesProd 0 16 := rfl
+
+private def checkDyadicCarryM (m : Nat) : Bool :=
+  decide (((1 <<< 32) + 1) * (dyadicOnesProd 0 m * (1 <<< 60)) ≤
+          (1 <<< 32) * (((1 <<< 60) ^ m) * kQ16DyadicRootQ60 m))
+
+private def checkAllDyadicCarries : Bool :=
+  (List.range 16).all checkDyadicCarryM &&
+  decide (((1 <<< 32) + 1) * dyadicOnesProd 0 16 ≤ (1 <<< 32) * (2 * kQ16BaseDen))
+
+private theorem cert_dyadicCarries : checkAllDyadicCarries = true :=
+  @Eq.refl Bool true
+
+private theorem dyadicCarry_step_m (m : Nat) (hm : m < 16) :
+    (2 ^ 32 + 1) * (dyadicOnesProd 0 m * 2 ^ 60) ≤
+      2 ^ 32 * ((2 ^ 60) ^ m * kQ16DyadicRootQ60 m) := by
+  have hc := cert_dyadicCarries
+  unfold checkAllDyadicCarries at hc
+  rcases Bool.and_eq_true_iff.mp hc with ⟨hAll, _⟩
+  rw [List.all_eq_true] at hAll
+  have hmMem : m ∈ List.range 16 := List.mem_range.mpr hm
+  have hM := hAll m hmMem
+  unfold checkDyadicCarryM at hM
+  have hDec := of_decide_eq_true hM
+  have h32 : (1 <<< 32 : Nat) = 2 ^ 32 := one_shiftLeft_eq_pow2 32
+  have h60 : (1 <<< 60 : Nat) = 2 ^ 60 := one_shiftLeft_eq_pow2 60
+  simpa only [h32, h60] using hDec
+
+private theorem dyadicCarry_wrap16 :
+    (2 ^ 32 + 1) * q16DyadicMantissa 65535 ≤ 2 ^ 32 * (2 * q16DyadicMantissa 0) := by
+  have hc := cert_dyadicCarries
+  unfold checkAllDyadicCarries at hc
+  rcases Bool.and_eq_true_iff.mp hc with ⟨_, hWrap⟩
+  have hDec := of_decide_eq_true hWrap
+  have h32 : (1 <<< 32 : Nat) = 2 ^ 32 := one_shiftLeft_eq_pow2 32
+  rw [h32] at hDec
+  rw [q16DyadicMantissa_65535, q16DyadicMantissa_zero]
+  exact hDec
+
+private theorem kQ16BaseDen_eq_pow60_16 : kQ16BaseDen = (2 ^ 60) ^ 16 := by
+  unfold kQ16BaseDen
+  rw [one_shiftLeft_eq_pow2 60]
+
+attribute [irreducible] kQ16BaseDen
+
+private theorem q16DyadicMantissaAux_carry_decomp (n b v : Nat) (hLt : v + 1 < 2 ^ n) :
+    ∃ (m tail : Nat),
+      m < n ∧
+      0 < tail ∧
+      q16DyadicMantissaAux n b v = dyadicOnesProd b m * (2 ^ 60) * tail ∧
+      q16DyadicMantissaAux n b (v + 1) = ((2 ^ 60) ^ m) * kQ16DyadicRootQ60 (b + m) * tail := by
+  induction n generalizing b v with
+  | zero =>
+    have : 2 ^ 0 = 1 := rfl
+    omega
+  | succ k ih =>
+    have hPow : 2 ^ (k + 1) = 2 ^ k * 2 := Nat.pow_succ 2 k
+    have h60 : (1 <<< 60 : Nat) = 2 ^ 60 := one_shiftLeft_eq_pow2 60
+    by_cases hEven : v % 2 = 0
+    · have hB0 : (v % 2 == 1) = false := by
+        rw [hEven]; rfl
+      have hMod1 : (v + 1) % 2 = 1 := by omega
+      have hB1 : ((v + 1) % 2 == 1) = true := by
+        rw [hMod1]; rfl
+      have hDivEq : (v + 1) / 2 = v / 2 := by omega
+      let tail := q16DyadicMantissaAux k (b + 1) (v / 2)
+      refine ⟨0, tail, Nat.zero_lt_succ k, q16DyadicMantissaAux_pos k (b + 1) (v / 2), ?_, ?_⟩
+      · change q16DyadicFactor b (v % 2 == 1) * tail = 1 * 2 ^ 60 * tail
+        unfold q16DyadicFactor
+        rw [hB0, h60]
+        simp only [Bool.false_eq_true, ↓reduceIte, Nat.one_mul]
+      · change q16DyadicFactor b ((v + 1) % 2 == 1) * q16DyadicMantissaAux k (b + 1) ((v + 1) / 2) =
+               ((2 ^ 60) ^ 0) * kQ16DyadicRootQ60 (b + 0) * tail
+        unfold q16DyadicFactor
+        rw [hB1, hDivEq]
+        simp only [↓reduceIte, Nat.add_zero, Nat.pow_zero, Nat.one_mul]
+        rfl
+    · have hOdd : v % 2 = 1 := by omega
+      have hB0 : (v % 2 == 1) = true := by
+        rw [hOdd]; rfl
+      have hMod1 : (v + 1) % 2 = 0 := by omega
+      have hB1 : ((v + 1) % 2 == 1) = false := by
+        rw [hMod1]; rfl
+      have hDiv1 : (v + 1) / 2 = v / 2 + 1 := by omega
+      have hSubLt : v / 2 + 1 < 2 ^ k := by omega
+      rcases ih (b + 1) (v / 2) hSubLt with ⟨m1, tail, hm1Lt, hTailPos, hEq0, hEq1⟩
+      refine ⟨m1 + 1, tail, Nat.succ_lt_succ hm1Lt, hTailPos, ?_, ?_⟩
+      · unfold q16DyadicMantissaAux q16DyadicFactor dyadicOnesProd
+        rw [hB0]
+        simp only [↓reduceIte]
+        rw [hEq0]
+        ac_rfl
+      · unfold q16DyadicMantissaAux q16DyadicFactor
+        rw [hB1, hDiv1, h60]
+        simp only [Bool.false_eq_true, ↓reduceIte]
+        rw [hEq1, Nat.pow_succ (2 ^ 60) m1]
+        have hIdx : b + 1 + m1 = b + (m1 + 1) := by omega
+        rw [hIdx]
+        ac_rfl
+
+private theorem q16DyadicMantissa_step_lt (r : Nat) (hr : r < 65535) :
+    (2 ^ 32 + 1) * q16DyadicMantissa r ≤ 2 ^ 32 * q16DyadicMantissa (r + 1) := by
+  have hLt : r + 1 < 2 ^ 16 := by
+    have : (2 : Nat) ^ 16 = 65536 := rfl
+    omega
+  rcases q16DyadicMantissaAux_carry_decomp 16 0 r hLt with ⟨m, tail, hmLt, _, hEq0, hEq1⟩
+  unfold q16DyadicMantissa
+  rw [hEq0, hEq1, Nat.zero_add]
+  have hBase := dyadicCarry_step_m m hmLt
+  calc
+    (2 ^ 32 + 1) * (dyadicOnesProd 0 m * 2 ^ 60 * tail)
+        = ((2 ^ 32 + 1) * (dyadicOnesProd 0 m * 2 ^ 60)) * tail := by ac_rfl
+    _ ≤ (2 ^ 32 * ((2 ^ 60) ^ m * kQ16DyadicRootQ60 m)) * tail := Nat.mul_le_mul_right tail hBase
+    _ = 2 ^ 32 * ((2 ^ 60) ^ m * kQ16DyadicRootQ60 m * tail) := by ac_rfl
+
+private theorem q16DyadicMantissa_def (r : Nat) :
+    q16DyadicMantissa r = q16DyadicMantissaAux 16 0 r := rfl
+
+private theorem canonical_num_zero_eq_den_zero :
+    canonicalQ16RatScale.num 0 = canonicalQ16RatScale.den 0 := by
+  change canonicalQ16RatNum 0 = canonicalQ16RatDen 0
+  unfold canonicalQ16RatNum canonicalQ16RatDen
+  have hDiv0 : (0 : Int) / 65536 = 0 := rfl
+  have hMod0 : ((0 : Int) % 65536).toNat = 0 := rfl
+  have hGe0 : (0 : Int) ≤ 0 := Int.le_refl 0
+  rw [hDiv0, hMod0]
+  simp only [hGe0, ↓reduceIte, Int.toNat_zero, Nat.pow_zero, Nat.mul_one]
+  exact q16DyadicMantissa_zero
+
+attribute [irreducible] q16DyadicMantissa
+
+private theorem canonical_base_shift (q : Int) (K0 : Nat) (hK0 : 0 ≤ q / 65536 + Int.ofNat K0) :
+    let r := (q % 65536).toNat
+    let e := (q / 65536 + Int.ofNat K0).toNat
+    65536 * e + r = (q + Int.ofNat K0 * 65536).toNat ∧
+    canonicalQ16RatScale.num q * (kQ16BaseDen * 2 ^ K0) =
+      q16DyadicMantissa r * 2 ^ e * canonicalQ16RatScale.den q := by
+  dsimp only
+  have hArith :
+      65536 * (q / 65536 + Int.ofNat K0).toNat + (q % 65536).toNat =
+        (q + Int.ofNat K0 * 65536).toNat := by
+    simp only [Int.ofNat_eq_natCast] at hK0 ⊢
+    omega
+  refine ⟨hArith, ?_⟩
+  change canonicalQ16RatNum q * (kQ16BaseDen * 2 ^ K0) =
+         q16DyadicMantissa (q % 65536).toNat * 2 ^ (q / 65536 + Int.ofNat K0).toNat * canonicalQ16RatDen q
+  unfold canonicalQ16RatNum canonicalQ16RatDen
+  dsimp only
+  by_cases hk : 0 ≤ q / 65536
+  · simp only [hk, ↓reduceIte]
+    have hExp : (q / 65536).toNat + K0 = (q / 65536 + Int.ofNat K0).toNat := by
+      simp only [Int.ofNat_eq_natCast] at hK0 ⊢
+      omega
+    calc
+      q16DyadicMantissa (q % 65536).toNat * 2 ^ (q / 65536).toNat * (kQ16BaseDen * 2 ^ K0)
+          = q16DyadicMantissa (q % 65536).toNat * (2 ^ (q / 65536).toNat * 2 ^ K0) * kQ16BaseDen := by ac_rfl
+      _ = q16DyadicMantissa (q % 65536).toNat * 2 ^ ((q / 65536).toNat + K0) * kQ16BaseDen := by
+            rw [← Nat.pow_add]
+      _ = q16DyadicMantissa (q % 65536).toNat * 2 ^ (q / 65536 + Int.ofNat K0).toNat * kQ16BaseDen := by
+            rw [hExp]
+  · simp only [hk, ↓reduceIte]
+    have hExp : K0 = (q / 65536 + Int.ofNat K0).toNat + (-(q / 65536)).toNat := by
+      simp only [Int.ofNat_eq_natCast] at hK0 ⊢
+      omega
+    calc
+      q16DyadicMantissa (q % 65536).toNat * (kQ16BaseDen * 2 ^ K0)
+          = q16DyadicMantissa (q % 65536).toNat *
+              (kQ16BaseDen * 2 ^ ((q / 65536 + Int.ofNat K0).toNat + (-(q / 65536)).toNat)) := by
+              conv => lhs; rhs; rhs; rw [hExp]
+      _ = q16DyadicMantissa (q % 65536).toNat *
+            (kQ16BaseDen * (2 ^ (q / 65536 + Int.ofNat K0).toNat * 2 ^ (-(q / 65536)).toNat)) := by
+            rw [Nat.pow_add]
+      _ = q16DyadicMantissa (q % 65536).toNat * 2 ^ (q / 65536 + Int.ofNat K0).toNat *
+            (kQ16BaseDen * 2 ^ (-(q / 65536)).toNat) := by ac_rfl
+
+private theorem canonical_cross_proportional (q1 q2 : Int) :
+    let K0 := (-(q1 / 65536)).toNat + (-(q2 / 65536)).toNat
+    let r1 := (q1 % 65536).toNat
+    let e1 := (q1 / 65536 + Int.ofNat K0).toNat
+    let r2 := (q2 % 65536).toNat
+    let e2 := (q2 / 65536 + Int.ofNat K0).toNat
+    (65536 * e1 + r1 = (q1 + Int.ofNat K0 * 65536).toNat) ∧
+    (65536 * e2 + r2 = (q2 + Int.ofNat K0 * 65536).toNat) ∧
+    ((canonicalQ16RatScale.num q1 * canonicalQ16RatScale.den q2) * (kQ16BaseDen * 2 ^ K0) =
+      (q16DyadicMantissa r1 * 2 ^ e1) * (canonicalQ16RatScale.den q1 * canonicalQ16RatScale.den q2)) ∧
+    ((canonicalQ16RatScale.num q2 * canonicalQ16RatScale.den q1) * (kQ16BaseDen * 2 ^ K0) =
+      (q16DyadicMantissa r2 * 2 ^ e2) * (canonicalQ16RatScale.den q1 * canonicalQ16RatScale.den q2)) := by
+  dsimp only
+  let K0 := (-(q1 / 65536)).toNat + (-(q2 / 65536)).toNat
+  have hK1 : 0 ≤ q1 / 65536 + Int.ofNat K0 := by
+    dsimp only [K0]; simp only [Int.ofNat_eq_natCast]; omega
+  have hK2 : 0 ≤ q2 / 65536 + Int.ofNat K0 := by
+    dsimp only [K0]; simp only [Int.ofNat_eq_natCast]; omega
+  rcases canonical_base_shift q1 K0 hK1 with ⟨hA1, hB1⟩
+  rcases canonical_base_shift q2 K0 hK2 with ⟨hA2, hB2⟩
+  refine ⟨hA1, hA2, ?_, ?_⟩
+  · calc
+      (canonicalQ16RatScale.num q1 * canonicalQ16RatScale.den q2) * (kQ16BaseDen * 2 ^ K0)
+          = (canonicalQ16RatScale.num q1 * (kQ16BaseDen * 2 ^ K0)) * canonicalQ16RatScale.den q2 := by ac_rfl
+      _ = (q16DyadicMantissa (q1 % 65536).toNat * 2 ^ (q1 / 65536 + Int.ofNat K0).toNat *
+            canonicalQ16RatScale.den q1) * canonicalQ16RatScale.den q2 := by rw [hB1]
+      _ = (q16DyadicMantissa (q1 % 65536).toNat * 2 ^ (q1 / 65536 + Int.ofNat K0).toNat) *
+            (canonicalQ16RatScale.den q1 * canonicalQ16RatScale.den q2) := by ac_rfl
+  · calc
+      (canonicalQ16RatScale.num q2 * canonicalQ16RatScale.den q1) * (kQ16BaseDen * 2 ^ K0)
+          = (canonicalQ16RatScale.num q2 * (kQ16BaseDen * 2 ^ K0)) * canonicalQ16RatScale.den q1 := by ac_rfl
+      _ = (q16DyadicMantissa (q2 % 65536).toNat * 2 ^ (q2 / 65536 + Int.ofNat K0).toNat *
+            canonicalQ16RatScale.den q2) * canonicalQ16RatScale.den q1 := by rw [hB2]
+      _ = (q16DyadicMantissa (q2 % 65536).toNat * 2 ^ (q2 / 65536 + Int.ofNat K0).toNat) *
+            (canonicalQ16RatScale.den q1 * canonicalQ16RatScale.den q2) := by ac_rfl
+
+private def kMul32 : Nat := 1 <<< 32
+private theorem kMul32_pos : 0 < kMul32 := by decide
+private theorem kMul32_eq : kMul32 = 2 ^ 32 := one_shiftLeft_eq_pow2 32
+attribute [irreducible] kMul32
+
+private theorem canonical_step_growth (q : Int) :
+    (kMul32 + 1) * (canonicalQ16RatScale.num q * canonicalQ16RatScale.den (q + 1)) ≤
+      kMul32 * (canonicalQ16RatScale.num (q + 1) * canonicalQ16RatScale.den q) := by
+  have hProp := canonical_cross_proportional q (q + 1)
+  dsimp only at hProp
+  rcases hProp with ⟨_, _, hEq1, hEq2⟩
+  let K0 := (-(q / 65536)).toNat + (-((q + 1) / 65536)).toNat
+  let r1 := (q % 65536).toNat
+  let e1 := (q / 65536 + Int.ofNat K0).toNat
+  let r2 := ((q + 1) % 65536).toNat
+  let e2 := ((q + 1) / 65536 + Int.ofNat K0).toNat
+  let D := canonicalQ16RatScale.den q * canonicalQ16RatScale.den (q + 1)
+  let B := kQ16BaseDen * 2 ^ K0
+  have hBPos : 0 < B := Nat.mul_pos kQ16BaseDen_pos (Nat.pow_pos (by decide))
+  have hCore : (kMul32 + 1) * (q16DyadicMantissa r1 * 2 ^ e1) ≤
+      kMul32 * (q16DyadicMantissa r2 * 2 ^ e2) := by
+    by_cases hRem : q % 65536 < 65535
+    · have heEq : e2 = e1 := by
+        dsimp only [e1, e2, K0]; simp only [Int.ofNat_eq_natCast]; omega
+      have hrEq : r2 = r1 + 1 := by dsimp only [r1, r2]; omega
+      have hrLt : r1 < 65535 := by dsimp only [r1]; omega
+      rw [heEq, hrEq]
+      have hStep := q16DyadicMantissa_step_lt r1 hrLt
+      rw [← kMul32_eq] at hStep
+      calc
+        (kMul32 + 1) * (q16DyadicMantissa r1 * 2 ^ e1)
+            = ((kMul32 + 1) * q16DyadicMantissa r1) * 2 ^ e1 := by ac_rfl
+        _ ≤ (kMul32 * q16DyadicMantissa (r1 + 1)) * 2 ^ e1 := Nat.mul_le_mul_right _ hStep
+        _ = kMul32 * (q16DyadicMantissa (r1 + 1) * 2 ^ e1) := by ac_rfl
+    · have hr1 : r1 = 65535 := by dsimp only [r1]; omega
+      have hr2 : r2 = 0 := by dsimp only [r2]; omega
+      have he2 : e2 = e1 + 1 := by
+        dsimp only [e1, e2, K0]; simp only [Int.ofNat_eq_natCast]; omega
+      rw [hr1, hr2, he2, Nat.pow_succ 2 e1]
+      have hWrap := dyadicCarry_wrap16
+      rw [← kMul32_eq] at hWrap
+      calc
+        (kMul32 + 1) * (q16DyadicMantissa 65535 * 2 ^ e1)
+            = ((kMul32 + 1) * q16DyadicMantissa 65535) * 2 ^ e1 := by ac_rfl
+        _ ≤ (kMul32 * (2 * q16DyadicMantissa 0)) * 2 ^ e1 := Nat.mul_le_mul_right _ hWrap
+        _ = kMul32 * (q16DyadicMantissa 0 * (2 ^ e1 * 2)) := by ac_rfl
+  let L := canonicalQ16RatScale.num q * canonicalQ16RatScale.den (q + 1)
+  let R := canonicalQ16RatScale.num (q + 1) * canonicalQ16RatScale.den q
+  let M1 := q16DyadicMantissa r1 * 2 ^ e1
+  let M2 := q16DyadicMantissa r2 * 2 ^ e2
+  have hEq1' : L * B = M1 * D := hEq1
+  have hEq2' : R * B = M2 * D := hEq2
+  have hCore' : (kMul32 + 1) * M1 ≤ kMul32 * M2 := hCore
+  have hScaled : ((kMul32 + 1) * L) * B ≤ (kMul32 * R) * B := by
+    calc
+      ((kMul32 + 1) * L) * B = (kMul32 + 1) * (L * B) := by ac_rfl
+      _ = ((kMul32 + 1) * M1) * D := by rw [hEq1']; ac_rfl
+      _ ≤ (kMul32 * M2) * D := Nat.mul_le_mul_right D hCore'
+      _ = kMul32 * (M2 * D) := by ac_rfl
+      _ = kMul32 * (R * B) := by rw [← hEq2']
+      _ = (kMul32 * R) * B := by ac_rfl
+  exact Nat.le_of_mul_le_mul_right hScaled hBPos
+
+private theorem q16RatLe_trans (s : Q16RatScale) {q1 q2 q3 : Int}
+    (h12 : q16RatLe s q1 q2) (h23 : q16RatLe s q2 q3) : q16RatLe s q1 q3 := by
+  unfold q16RatLe at *
+  have hScaled : (s.num q1 * s.den q3) * s.den q2 ≤ (s.num q3 * s.den q1) * s.den q2 := by
+    calc
+      (s.num q1 * s.den q3) * s.den q2 = (s.num q1 * s.den q2) * s.den q3 := by ac_rfl
+      _ ≤ (s.num q2 * s.den q1) * s.den q3 := Nat.mul_le_mul_right _ h12
+      _ = (s.num q2 * s.den q3) * s.den q1 := by ac_rfl
+      _ ≤ (s.num q3 * s.den q2) * s.den q1 := Nat.mul_le_mul_right _ h23
+      _ = (s.num q3 * s.den q1) * s.den q2 := by ac_rfl
+  exact Nat.le_of_mul_le_mul_right hScaled (s.den_pos q2)
+
+private theorem canonical_monotone (q1 q2 : Int) (hle : q1 ≤ q2) :
+    q16RatLe canonicalQ16RatScale q1 q2 := by
+  have hStep1 : ∀ q : Int, q16RatLe canonicalQ16RatScale q (q + 1) := by
+    intro q
+    unfold q16RatLe
+    have h := canonical_step_growth q
+    have hMul : kMul32 * (canonicalQ16RatScale.num q * canonicalQ16RatScale.den (q + 1)) ≤
+        kMul32 * (canonicalQ16RatScale.num (q + 1) * canonicalQ16RatScale.den q) := by
+      calc
+        kMul32 * (canonicalQ16RatScale.num q * canonicalQ16RatScale.den (q + 1))
+            ≤ (kMul32 + 1) * (canonicalQ16RatScale.num q * canonicalQ16RatScale.den (q + 1)) :=
+              Nat.mul_le_mul_right _ (Nat.le_succ _)
+        _ ≤ kMul32 * (canonicalQ16RatScale.num (q + 1) * canonicalQ16RatScale.den q) := h
+    exact Nat.le_of_mul_le_mul_left hMul kMul32_pos
+  have hAddNat : ∀ d : Nat, q16RatLe canonicalQ16RatScale q1 (q1 + Int.ofNat d) := by
+    intro d
+    induction d with
+    | zero =>
+      have h0 : q1 + Int.ofNat 0 = q1 := by simp
+      rw [h0]
+      exact Nat.le_refl _
+    | succ k ih =>
+      have hEq : q1 + Int.ofNat (k + 1) = (q1 + Int.ofNat k) + 1 := by
+        simp only [Int.ofNat_eq_natCast]; omega
+      rw [hEq]
+      exact q16RatLe_trans canonicalQ16RatScale ih (hStep1 (q1 + Int.ofNat k))
+  have hTarget : q1 + Int.ofNat (q2 - q1).toNat = q2 := by
+    simp only [Int.ofNat_eq_natCast]; omega
+  rw [← hTarget]
+  exact hAddNat (q2 - q1).toNat
+
+private theorem canonical_octave_shift (b : Nat) (q : Int) :
+    2 ^ b * canonicalQ16RatScale.num q * canonicalQ16RatScale.den (q + Int.ofNat b * 65536) =
+      canonicalQ16RatScale.num (q + Int.ofNat b * 65536) * canonicalQ16RatScale.den q := by
+  let q2 := q + Int.ofNat b * 65536
+  have hProp := canonical_cross_proportional q q2
+  dsimp only at hProp
+  rcases hProp with ⟨_, _, hEq1, hEq2⟩
+  let K0 := (-(q / 65536)).toNat + (-(q2 / 65536)).toNat
+  let B := kQ16BaseDen * 2 ^ K0
+  let D := canonicalQ16RatScale.den q * canonicalQ16RatScale.den q2
+  have hBPos : 0 < B := Nat.mul_pos kQ16BaseDen_pos (Nat.pow_pos (by decide))
+  have hrEq : (q2 % 65536).toNat = (q % 65536).toNat := by
+    dsimp only [q2]; simp only [Int.ofNat_eq_natCast]; omega
+  have heEq : (q2 / 65536 + Int.ofNat K0).toNat = (q / 65536 + Int.ofNat K0).toNat + b := by
+    dsimp only [q2, K0]; simp only [Int.ofNat_eq_natCast]; omega
+  let L := canonicalQ16RatScale.num q * canonicalQ16RatScale.den q2
+  let R := canonicalQ16RatScale.num q2 * canonicalQ16RatScale.den q
+  let r1 := (q % 65536).toNat
+  let e1 := (q / 65536 + Int.ofNat K0).toNat
+  let r2 := (q2 % 65536).toNat
+  let e2 := (q2 / 65536 + Int.ofNat K0).toNat
+  have hEq1' : L * B = (q16DyadicMantissa r1 * 2 ^ e1) * D := hEq1
+  have hEq2' : R * B = (q16DyadicMantissa r2 * 2 ^ e2) * D := hEq2
+  have hr2Eq : r2 = r1 := hrEq
+  have he2Eq : e2 = e1 + b := heEq
+  have hScaled : (2 ^ b * L) * B = R * B := by
+    calc
+      (2 ^ b * L) * B = 2 ^ b * (L * B) := by ac_rfl
+      _ = 2 ^ b * ((q16DyadicMantissa r1 * 2 ^ e1) * D) := by rw [hEq1']
+      _ = (q16DyadicMantissa r1 * (2 ^ e1 * 2 ^ b)) * D := by ac_rfl
+      _ = (q16DyadicMantissa r2 * 2 ^ e2) * D := by rw [hr2Eq, he2Eq, Nat.pow_add]
+      _ = R * B := hEq2'.symm
+  have hAssoc : 2 ^ b * canonicalQ16RatScale.num q * canonicalQ16RatScale.den q2 = 2 ^ b * L := by
+    dsimp only [L]; ac_rfl
+  rw [hAssoc]
+  exact Nat.eq_of_mul_eq_mul_right hBPos hScaled
+
+private def pow16Fast (x : Nat) : Nat :=
+  let x2 := x * x
+  let x4 := x2 * x2
+  let x8 := x4 * x4
+  x8 * x8
+
+private theorem pow16Fast_eq_pow (x : Nat) : pow16Fast x = x ^ 16 := by
+  unfold pow16Fast
+  dsimp only
+  have hsq : ∀ u n : Nat, (u ^ n) * (u ^ n) = u ^ (n + n) := fun u n => (Nat.pow_add u n n).symm
+  have h1 : x * x = x ^ 2 := by rw [Nat.pow_succ, Nat.pow_one]
+  rw [h1, hsq, hsq, hsq]
+
+private def kRatBFac  : Nat := 1 <<< 42
+private def kRatALo   : Nat := (kRatBFac - 1) ^ 16
+private def kRatAHi   : Nat := (kRatBFac + 1) ^ 16
+private def kRatSLo   : Nat := 1 <<< 36
+private def kRatSHi   : Nat := (1 <<< 36) + 1
+private def kRatCLo64 : Nat := (1 <<< 64) - (1 <<< 12)
+private def kRatCHi64 : Nat := (1 <<< 64) + (1 <<< 12)
+
+private theorem kRatALo_pos : 0 < kRatALo := Nat.pow_pos (by decide)
+private theorem kRatAHi_pos : 0 < kRatAHi := Nat.pow_pos (by decide)
+
+private def checkOneDyadicRootSqK (k b : Nat) : Bool :=
+  let m0 := kQ16DyadicRootQ60 b * 16
+  let (mlo, elo) := iterSqLo64 k m0 64
+  let (mhi, ehi) := iterSqHi64 k m0 64
+  let sh_lo := Int.ofNat (1 <<< b) + elo
+  let sh_hi := Int.ofNat (1 <<< b) + ehi
+  decide (0 ≤ sh_lo) &&
+  decide ((kRatBFac - 1) * (1 <<< sh_lo.toNat) ≤ kRatBFac * mlo) &&
+  decide (0 ≤ sh_hi) &&
+  decide (kRatBFac * mhi ≤ (kRatBFac + 1) * (1 <<< sh_hi.toNat))
+
+private theorem cert_ratRoots16 : (List.range 16).all (checkOneDyadicRootSqK 16) = true :=
+  @Eq.refl Bool true
+
+private def checkRatCLo : Bool :=
+  let aLo := pow16Fast (kRatBFac - 1)
+  let aHi := pow16Fast (kRatBFac + 1)
+  let (mhi_c, ehi_c) := iterSqHi64 16 kRatCLo64 64
+  decide (0 ≤ ehi_c) && decide (mhi_c * aHi ≤ (1 <<< ehi_c.toNat) * aLo)
+
+private theorem cert_ratCLo : checkRatCLo = true := @Eq.refl Bool true
+
+private def checkRatCHi : Bool :=
+  let aLo := pow16Fast (kRatBFac - 1)
+  let aHi := pow16Fast (kRatBFac + 1)
+  let (mlo_c, elo_c) := iterSqLo64 16 kRatCHi64 64
+  decide (0 ≤ elo_c) && decide ((1 <<< elo_c.toNat) * aHi ≤ mlo_c * aLo)
+
+private theorem cert_ratCHi : checkRatCHi = true := @Eq.refl Bool true
+
+private theorem cert_ratTail :
+    decide (pow16Fast (kRatBFac + 1) ≤ pow16Fast (kRatBFac - 1) * (1 <<< 256)) = true :=
+  @Eq.refl Bool true
+
+private theorem cert_ratS :
+    decide (kRatSLo * pow16Fast (kRatBFac + 1) ≤ kRatSHi * pow16Fast (kRatBFac - 1)) = true :=
+  @Eq.refl Bool true
+
+private def checkOneRatLogAddJK (k : Nat) (j : Nat) : Bool :=
+  if j == 0 then
+    (kLogAddFloorQ16 0 == 65536) && (kLogAddCeilQ16 0 == 65536)
+  else if decide (8192 < j) then
+    true
+  else
+    let fl := kLogAddFloorQ16 j
+    let cl := kLogAddCeilQ16 j
+    let q := j / 256
+    let rem := j % 256
+    let rlo := natTreeGetAt 8 kLogAddRootLo64Tree rem
+    let rhi := natTreeGetAt 8 kLogAddRootHi64Tree rem
+    let rloAdj := (kRatCLo64 * (rlo >>> q)) >>> 64
+    let m0_lo := (1 <<< 64) + rloAdj
+    let (m16_lo, e16_lo) := iterSqLo64 k m0_lo 64
+    let sh_lo := Int.ofNat fl + e16_lo
+    let ok_lo := decide (0 ≤ sh_lo) && decide (kRatSHi * (1 <<< sh_lo.toNat) ≤ kRatSLo * m16_lo)
+    let rhiSh := (rhi + ((1 <<< q) - 1)) >>> q
+    let rhiAdj := (kRatCHi64 * rhiSh + ((1 <<< 64) - 1)) >>> 64
+    let m0_hi := (1 <<< 64) + rhiAdj
+    let (m16_hi, e16_hi) := iterSqHi64 k m0_hi 64
+    let sh_hi := Int.ofNat cl + e16_hi
+    let ok_hi := decide (0 ≤ sh_hi) && decide (kRatSHi * m16_hi ≤ kRatSLo * (1 <<< sh_hi.toNat))
+    ok_lo && ok_hi
+
+private abbrev checkOneRatLogAddJ (j : Nat) : Bool := checkOneRatLogAddJK 16 j
+
+private def checkRatLogAddPow2 : Nat → Nat → Bool
+  | 0, j => checkOneRatLogAddJ j
+  | d + 1, base => checkRatLogAddPow2 d base && checkRatLogAddPow2 d (base + (1 <<< d))
+
+private theorem rat_logadd_blk_0 : checkRatLogAddPow2 10 0    = true := @Eq.refl Bool true
+private theorem rat_logadd_blk_1 : checkRatLogAddPow2 10 1024 = true := @Eq.refl Bool true
+private theorem rat_logadd_blk_2 : checkRatLogAddPow2 10 2048 = true := @Eq.refl Bool true
+private theorem rat_logadd_blk_3 : checkRatLogAddPow2 10 3072 = true := @Eq.refl Bool true
+private theorem rat_logadd_blk_4 : checkRatLogAddPow2 10 4096 = true := @Eq.refl Bool true
+private theorem rat_logadd_blk_5 : checkRatLogAddPow2 10 5120 = true := @Eq.refl Bool true
+private theorem rat_logadd_blk_6 : checkRatLogAddPow2 10 6144 = true := @Eq.refl Bool true
+private theorem rat_logadd_blk_7 : checkRatLogAddPow2 10 7168 = true := @Eq.refl Bool true
+private theorem rat_logadd_8192  : checkOneRatLogAddJ 8192    = true := @Eq.refl Bool true
+
+private theorem of_checkRatLogAddPow2 :
+    ∀ d base j, checkRatLogAddPow2 d base = true → base ≤ j → j < base + (1 <<< d) →
+      checkOneRatLogAddJ j = true := by
+  intro d
+  induction d with
+  | zero =>
+    intro base j h hlo hhi
+    have heq : j = base := by
+      have h1 : 1 <<< 0 = 1 := rfl
+      omega
+    subst heq; exact h
+  | succ k ih =>
+    intro base j h hlo hhi
+    have hsplit : 1 <<< (k + 1) = (1 <<< k) + (1 <<< k) := by
+      simp only [Nat.shiftLeft_eq]; rw [Nat.pow_succ]; omega
+    have hand := Bool.and_eq_true_iff.mp h
+    by_cases hmid : j < base + (1 <<< k)
+    · exact ih base j hand.1 hlo hmid
+    · exact ih (base + (1 <<< k)) j hand.2 (by omega) (by omega)
+
+private theorem checkOneRatLogAddJ_all (j : Nat) (hj : j ≤ 8192) :
+    checkOneRatLogAddJ j = true := by
+  have h10 : 1 <<< 10 = 1024 := rfl
+  by_cases h0 : j < 1024
+  · exact of_checkRatLogAddPow2 10 0 j rat_logadd_blk_0 (Nat.zero_le j) (by omega)
+  · by_cases h1 : j < 2048
+    · exact of_checkRatLogAddPow2 10 1024 j rat_logadd_blk_1 (by omega) (by omega)
+    · by_cases h2 : j < 3072
+      · exact of_checkRatLogAddPow2 10 2048 j rat_logadd_blk_2 (by omega) (by omega)
+      · by_cases h3 : j < 4096
+        · exact of_checkRatLogAddPow2 10 3072 j rat_logadd_blk_3 (by omega) (by omega)
+        · by_cases h4 : j < 5120
+          · exact of_checkRatLogAddPow2 10 4096 j rat_logadd_blk_4 (by omega) (by omega)
+          · by_cases h5 : j < 6144
+            · exact of_checkRatLogAddPow2 10 5120 j rat_logadd_blk_5 (by omega) (by omega)
+            · by_cases h6 : j < 7168
+              · exact of_checkRatLogAddPow2 10 6144 j rat_logadd_blk_6 (by omega) (by omega)
+              · by_cases h7 : j < 8192
+                · exact of_checkRatLogAddPow2 10 7168 j rat_logadd_blk_7 (by omega) (by omega)
+                · have heq : j = 8192 := by omega
+                  subst heq
+                  exact rat_logadd_8192
+
+private theorem kRatSLo_pos : 0 < kRatSLo := by decide
+private theorem kRatSHi_pos : 0 < kRatSHi := by decide
+private theorem kRatBFac_pos : 0 < kRatBFac := by decide
+private theorem kRatBFac_sub_le : kRatBFac - 1 ≤ kRatBFac := Nat.sub_le kRatBFac 1
+private theorem kRatBFac_le_add : kRatBFac ≤ kRatBFac + 1 := Nat.le_succ kRatBFac
+private theorem kRatBFac16_lo : (kRatBFac - 1) ^ 16 = kRatALo := rfl
+private theorem kRatBFac16_hi : (kRatBFac + 1) ^ 16 = kRatAHi := rfl
+
+private theorem ratAHi_le_ratALo_256 : kRatAHi ≤ kRatALo * 2 ^ 256 := by
+  have hDec := of_decide_eq_true cert_ratTail
+  rw [pow16Fast_eq_pow, pow16Fast_eq_pow, one_shiftLeft_eq_pow2] at hDec
+  exact hDec
+
+private theorem ratSLo_AHi_le_ratSHi_ALo : kRatSLo * kRatAHi ≤ kRatSHi * kRatALo := by
+  have hDec := of_decide_eq_true cert_ratS
+  rw [pow16Fast_eq_pow, pow16Fast_eq_pow] at hDec
+  exact hDec
+
+private theorem toNat_zero_drop_eq {e : Int} {drop total : Nat}
+    (he : 0 ≤ e) (h : e + Int.ofNat drop = Int.ofNat total) :
+    e.toNat + drop = total := by
+  simp only [Int.ofNat_eq_natCast] at h
+  omega
+
+private theorem powE_pow2 (E e : Nat) : (2 ^ e) ^ E = 2 ^ (E * e) := by
+  rw [← Nat.pow_mul, Nat.mul_comm e E]
+
+private theorem pow_add_powE (E fl a : Nat) :
+    2 ^ fl * (2 ^ a) ^ E = 2 ^ (fl + E * a) := by
+  rw [powE_pow2 E a, ← Nat.pow_add]
+
+private theorem pow2_powE_mul_le {E e b g : Nat} (h : E * e + b ≤ g) :
+    (2 ^ e) ^ E * 2 ^ b ≤ 2 ^ g := by
+  rw [powE_pow2 E e, ← Nat.pow_add]
+  exact Nat.pow_le_pow_right (by decide) h
+
+private theorem pow_16384_K2_to_powE {K2 E : Nat} (hE256 : 256 * K2 = E) :
+    (2 ^ (256 * 64)) ^ K2 = (2 ^ 64) ^ E := by
+  have h64 : (2 ^ 64) ^ 256 = 2 ^ (256 * 64) := by
+    rw [← Nat.pow_mul, Nat.mul_comm 64 256]
+  rw [← h64, ← Nat.pow_mul, hE256]
+
+private theorem pow_256_j_K2_to_powE {K2 E : Nat} (hE256 : 256 * K2 = E) (hK2 : K2 = 256) (r j : Nat) :
+    (r ^ 256 * 2 ^ j) ^ K2 = r ^ E * 2 ^ (256 * j) := by
+  rw [Nat.mul_pow, ← Nat.pow_mul, hE256, ← Nat.pow_mul]
+  congr 2
+  rw [hK2, Nat.mul_comm j 256]
+
+private theorem iterSqLo64_sound_E {k E : Nat} (hEK : 2 ^ k = E) (m0 : Nat) :
+    ∃ drop : Nat,
+      (iterSqLo64 k m0 64).2 + Int.ofNat drop = Int.ofNat (E * 64) ∧
+      (iterSqLo64 k m0 64).1 * (2 ^ drop) ≤ m0 ^ E := by
+  rcases iterSqLo64_sound k m0 with ⟨drop, hEq, hLe⟩
+  rw [hEK] at hEq hLe
+  exact ⟨drop, hEq, hLe⟩
+
+private theorem iterSqHi64_sound_E {k E : Nat} (hEK : 2 ^ k = E) (m0 : Nat) :
+    ∃ drop : Nat,
+      (iterSqHi64 k m0 64).2 + Int.ofNat drop = Int.ofNat (E * 64) ∧
+      m0 ^ E ≤ (iterSqHi64 k m0 64).1 * (2 ^ drop) := by
+  rcases iterSqHi64_sound k m0 with ⟨drop, hEq, hGe⟩
+  rw [hEK] at hEq hGe
+  exact ⟨drop, hEq, hGe⟩
+
+attribute [irreducible] kRatBFac kRatALo kRatAHi kRatSLo kRatSHi kRatCLo64 kRatCHi64
+
+private theorem cLo64_powE_bound {k E : Nat} (hEK : 2 ^ k = E)
+    (hSh0 : 0 ≤ (iterSqHi64 k kRatCLo64 64).2)
+    (hLe : (iterSqHi64 k kRatCLo64 64).1 * kRatAHi ≤ (1 <<< (iterSqHi64 k kRatCLo64 64).2.toNat) * kRatALo) :
+    kRatCLo64 ^ E * kRatAHi ≤ (2 ^ 64) ^ E * kRatALo := by
+  rcases iterSqHi64_sound_E hEK kRatCLo64 with ⟨drop, hDropEq, hDropGe⟩
+  have hShEq := toNat_zero_drop_eq hSh0 hDropEq
+  rw [one_shiftLeft_eq_pow2 (iterSqHi64 k kRatCLo64 64).2.toNat] at hLe
+  calc
+    kRatCLo64 ^ E * kRatAHi
+        ≤ ((iterSqHi64 k kRatCLo64 64).1 * 2 ^ drop) * kRatAHi := Nat.mul_le_mul_right _ hDropGe
+    _ = ((iterSqHi64 k kRatCLo64 64).1 * kRatAHi) * 2 ^ drop := by ac_rfl
+    _ ≤ (2 ^ (iterSqHi64 k kRatCLo64 64).2.toNat * kRatALo) * 2 ^ drop := Nat.mul_le_mul_right _ hLe
+    _ = (2 ^ (iterSqHi64 k kRatCLo64 64).2.toNat * 2 ^ drop) * kRatALo := by ac_rfl
+    _ = 2 ^ (E * 64) * kRatALo := by rw [← Nat.pow_add, hShEq]
+    _ = (2 ^ 64) ^ E * kRatALo := by rw [← powE_pow2 E 64]
+
+private theorem cHi64_powE_bound {k E : Nat} (hEK : 2 ^ k = E)
+    (hSh0 : 0 ≤ (iterSqLo64 k kRatCHi64 64).2)
+    (hLe : (1 <<< (iterSqLo64 k kRatCHi64 64).2.toNat) * kRatAHi ≤ (iterSqLo64 k kRatCHi64 64).1 * kRatALo) :
+    (2 ^ 64) ^ E * kRatAHi ≤ kRatCHi64 ^ E * kRatALo := by
+  rcases iterSqLo64_sound_E hEK kRatCHi64 with ⟨drop, hDropEq, hDropLe⟩
+  have hShEq := toNat_zero_drop_eq hSh0 hDropEq
+  rw [one_shiftLeft_eq_pow2 (iterSqLo64 k kRatCHi64 64).2.toNat] at hLe
+  calc
+    (2 ^ 64) ^ E * kRatAHi
+        = 2 ^ (E * 64) * kRatAHi := by rw [powE_pow2 E 64]
+    _ = (2 ^ (iterSqLo64 k kRatCHi64 64).2.toNat * kRatAHi) * 2 ^ drop := by
+          rw [← hShEq, Nat.pow_add]; ac_rfl
+    _ ≤ ((iterSqLo64 k kRatCHi64 64).1 * kRatALo) * 2 ^ drop := Nat.mul_le_mul_right _ hLe
+    _ = ((iterSqLo64 k kRatCHi64 64).1 * 2 ^ drop) * kRatALo := by ac_rfl
+    _ ≤ kRatCHi64 ^ E * kRatALo := Nat.mul_le_mul_right _ hDropLe
+
+private theorem dyadicFactor_powE_bounds {k E : Nat} (hEK : 2 ^ k = E)
+    (hRoots : ∀ b < 16, checkOneDyadicRootSqK k b = true)
+    (b : Nat) (hb : b < 16) (bit : Bool) :
+    let bitVal := if bit then 1 else 0
+    (kRatBFac - 1) * 2 ^ (bitVal * 2 ^ b) * (2 ^ 60) ^ E ≤
+      kRatBFac * (q16DyadicFactor b bit) ^ E ∧
+    kRatBFac * (q16DyadicFactor b bit) ^ E ≤
+      (kRatBFac + 1) * 2 ^ (bitVal * 2 ^ b) * (2 ^ 60) ^ E := by
+  dsimp only
+  cases bit
+  · unfold q16DyadicFactor
+    have h60 : (1 <<< 60 : Nat) = 2 ^ 60 := one_shiftLeft_eq_pow2 60
+    simp only [Bool.false_eq_true, ↓reduceIte, Nat.zero_mul, Nat.pow_zero, Nat.mul_one, h60]
+    exact ⟨Nat.mul_le_mul_right _ kRatBFac_sub_le,
+           Nat.mul_le_mul_right _ kRatBFac_le_add⟩
+  · unfold q16DyadicFactor
+    simp only [↓reduceIte, Nat.one_mul]
+    have hB := hRoots b hb
+    unfold checkOneDyadicRootSqK at hB
+    simp only [Bool.and_eq_true, decide_eq_true_eq] at hB
+    rcases hB with ⟨⟨⟨hShLo0, hLo⟩, hShHi0⟩, hHi⟩
+    let m0 := kQ16DyadicRootQ60 b * 16
+    have hbShift : (1 <<< b : Nat) = 2 ^ b := one_shiftLeft_eq_pow2 b
+    have hSplit64 : (2 ^ 64) ^ E = (2 ^ 60) ^ E * 16 ^ E := by
+      have : (2 ^ 64 : Nat) = 2 ^ 60 * 16 := rfl
+      rw [this, Nat.mul_pow]
+    have hm0Pow : m0 ^ E = (kQ16DyadicRootQ60 b) ^ E * 16 ^ E :=
+      Nat.mul_pow (kQ16DyadicRootQ60 b) 16 E
+    have h16Pos : 0 < 16 ^ E := Nat.pow_pos (by decide)
+    constructor
+    · rcases iterSqLo64_sound_E hEK m0 with ⟨drop, hDropEq, hDropLe⟩
+      rw [hbShift] at hShLo0 hLo
+      have hShEq : (Int.ofNat (2 ^ b) + (iterSqLo64 k m0 64).2).toNat + drop = 2 ^ b + E * 64 :=
+        toNat_add_drop_eq hShLo0 hDropEq
+      rw [one_shiftLeft_eq_pow2 (Int.ofNat (2 ^ b) + (iterSqLo64 k m0 64).2).toNat] at hLo
+      have hScaled16 :
+          ((kRatBFac - 1) * 2 ^ (2 ^ b) * (2 ^ 60) ^ E) * 16 ^ E ≤
+            (kRatBFac * (kQ16DyadicRootQ60 b) ^ E) * 16 ^ E := by
+        calc
+          ((kRatBFac - 1) * 2 ^ (2 ^ b) * (2 ^ 60) ^ E) * 16 ^ E
+              = (kRatBFac - 1) * (2 ^ (2 ^ b) * (2 ^ 64) ^ E) := by rw [hSplit64]; ac_rfl
+          _ = (kRatBFac - 1) * 2 ^ (2 ^ b + E * 64) := by
+                rw [pow_add_powE E (2 ^ b) 64]
+          _ = ((kRatBFac - 1) * 2 ^ (Int.ofNat (2 ^ b) + (iterSqLo64 k m0 64).2).toNat) * 2 ^ drop := by
+                rw [← hShEq, Nat.pow_add]; ac_rfl
+          _ ≤ (kRatBFac * (iterSqLo64 k m0 64).1) * 2 ^ drop := Nat.mul_le_mul_right _ hLo
+          _ = kRatBFac * ((iterSqLo64 k m0 64).1 * 2 ^ drop) := by ac_rfl
+          _ ≤ kRatBFac * m0 ^ E := Nat.mul_le_mul_left _ hDropLe
+          _ = (kRatBFac * (kQ16DyadicRootQ60 b) ^ E) * 16 ^ E := by rw [hm0Pow]; ac_rfl
+      exact Nat.le_of_mul_le_mul_right hScaled16 h16Pos
+    · rcases iterSqHi64_sound_E hEK m0 with ⟨drop, hDropEq, hDropGe⟩
+      rw [hbShift] at hShHi0 hHi
+      have hShEq : (Int.ofNat (2 ^ b) + (iterSqHi64 k m0 64).2).toNat + drop = 2 ^ b + E * 64 :=
+        toNat_add_drop_eq hShHi0 hDropEq
+      rw [one_shiftLeft_eq_pow2 (Int.ofNat (2 ^ b) + (iterSqHi64 k m0 64).2).toNat] at hHi
+      have hScaled16 :
+          (kRatBFac * (kQ16DyadicRootQ60 b) ^ E) * 16 ^ E ≤
+            ((kRatBFac + 1) * 2 ^ (2 ^ b) * (2 ^ 60) ^ E) * 16 ^ E := by
+        calc
+          (kRatBFac * (kQ16DyadicRootQ60 b) ^ E) * 16 ^ E
+              = kRatBFac * m0 ^ E := by rw [hm0Pow]; ac_rfl
+          _ ≤ kRatBFac * ((iterSqHi64 k m0 64).1 * 2 ^ drop) := Nat.mul_le_mul_left _ hDropGe
+          _ = (kRatBFac * (iterSqHi64 k m0 64).1) * 2 ^ drop := by ac_rfl
+          _ ≤ ((kRatBFac + 1) * 2 ^ (Int.ofNat (2 ^ b) + (iterSqHi64 k m0 64).2).toNat) * 2 ^ drop :=
+                Nat.mul_le_mul_right _ hHi
+          _ = (kRatBFac + 1) * 2 ^ (2 ^ b + E * 64) := by
+                rw [Nat.mul_assoc, ← Nat.pow_add, hShEq]
+          _ = (kRatBFac + 1) * (2 ^ (2 ^ b) * (2 ^ 64) ^ E) := by
+                rw [pow_add_powE E (2 ^ b) 64]
+          _ = ((kRatBFac + 1) * 2 ^ (2 ^ b) * (2 ^ 60) ^ E) * 16 ^ E := by rw [hSplit64]; ac_rfl
+      exact Nat.le_of_mul_le_mul_right hScaled16 h16Pos
+
+private theorem q16DyadicMantissa_powE_bounds {k E : Nat} (hEK : 2 ^ k = E)
+    (hRoots : ∀ b < 16, checkOneDyadicRootSqK k b = true)
+    (r : Nat) (hr : r < 65536) :
+    kRatALo * 2 ^ r * kQ16BaseDen ^ E ≤ (kRatBFac ^ 16) * (q16DyadicMantissa r) ^ E ∧
+    (kRatBFac ^ 16) * (q16DyadicMantissa r) ^ E ≤ kRatAHi * 2 ^ r * kQ16BaseDen ^ E := by
+  have hAux : ∀ (n b v : Nat), b + n ≤ 16 → v < 2 ^ n →
+      (kRatBFac - 1) ^ n * 2 ^ (v * 2 ^ b) * ((2 ^ 60) ^ n) ^ E ≤
+        (kRatBFac ^ n) * (q16DyadicMantissaAux n b v) ^ E ∧
+      (kRatBFac ^ n) * (q16DyadicMantissaAux n b v) ^ E ≤
+        (kRatBFac + 1) ^ n * 2 ^ (v * 2 ^ b) * ((2 ^ 60) ^ n) ^ E := by
+    intro n
+    induction n with
+    | zero =>
+      intro b v _ hv
+      have hv0 : v = 0 := by
+        have : 2 ^ 0 = 1 := rfl
+        omega
+      subst hv0
+      simp only [q16DyadicMantissaAux, Nat.pow_zero, Nat.zero_mul, Nat.one_mul, Nat.one_pow]
+      exact ⟨Nat.le_refl 1, Nat.le_refl 1⟩
+    | succ m ih =>
+      intro b v hbn hv
+      have hbLt : b < 16 := by omega
+      have hDivLt : v / 2 < 2 ^ m := by
+        have : 2 ^ (m + 1) = 2 ^ m * 2 := Nat.pow_succ 2 m
+        omega
+      rcases dyadicFactor_powE_bounds hEK hRoots b hbLt (v % 2 == 1) with ⟨hFLo, hFHi⟩
+      rcases ih (b + 1) (v / 2) (by omega) hDivLt with ⟨hTLo, hTHi⟩
+      have hBitVal : (if (v % 2 == 1) = true then 1 else 0) = v % 2 := by
+        have hMod2 : v % 2 = 0 ∨ v % 2 = 1 := by omega
+        rcases hMod2 with h0 | h1
+        · simp [h0]
+        · simp [h1]
+      rw [hBitVal] at hFLo hFHi
+      have hExpSplit : (v % 2) * 2 ^ b + (v / 2) * 2 ^ (b + 1) = v * 2 ^ b := by
+        rw [Nat.pow_succ 2 b]
+        have hDivMod : v % 2 + 2 * (v / 2) = v := Nat.mod_add_div v 2
+        calc
+          (v % 2) * 2 ^ b + (v / 2) * (2 ^ b * 2)
+              = (v % 2 + 2 * (v / 2)) * 2 ^ b := by
+                rw [Nat.add_mul]
+                congr 1
+                ac_rfl
+          _ = v * 2 ^ b := by rw [hDivMod]
+      have hPowSplit : 2 ^ (v * 2 ^ b) = 2 ^ ((v % 2) * 2 ^ b) * 2 ^ ((v / 2) * 2 ^ (b + 1)) := by
+        rw [← hExpSplit, Nat.pow_add]
+      have hDenSplit : ((2 ^ 60) ^ (m + 1)) ^ E = (2 ^ 60) ^ E * ((2 ^ 60) ^ m) ^ E := by
+        rw [Nat.pow_succ (2 ^ 60) m, Nat.mul_pow]
+        ac_rfl
+      unfold q16DyadicMantissaAux
+      rw [Nat.mul_pow, hDenSplit]
+      constructor
+      · calc
+          (kRatBFac - 1) ^ (m + 1) * 2 ^ (v * 2 ^ b) * ((2 ^ 60) ^ E * ((2 ^ 60) ^ m) ^ E)
+              = ((kRatBFac - 1) * 2 ^ ((v % 2) * 2 ^ b) * (2 ^ 60) ^ E) *
+                ((kRatBFac - 1) ^ m * 2 ^ ((v / 2) * 2 ^ (b + 1)) * ((2 ^ 60) ^ m) ^ E) := by
+                rw [hPowSplit, Nat.pow_succ (kRatBFac - 1) m]
+                ac_rfl
+          _ ≤ (kRatBFac * (q16DyadicFactor b (v % 2 == 1)) ^ E) *
+              ((kRatBFac ^ m) * (q16DyadicMantissaAux m (b + 1) (v / 2)) ^ E) :=
+                Nat.mul_le_mul hFLo hTLo
+          _ = kRatBFac ^ (m + 1) *
+              ((q16DyadicFactor b (v % 2 == 1)) ^ E * (q16DyadicMantissaAux m (b + 1) (v / 2)) ^ E) := by
+                rw [Nat.pow_succ kRatBFac m]
+                ac_rfl
+      · calc
+          kRatBFac ^ (m + 1) *
+              ((q16DyadicFactor b (v % 2 == 1)) ^ E * (q16DyadicMantissaAux m (b + 1) (v / 2)) ^ E)
+              = (kRatBFac * (q16DyadicFactor b (v % 2 == 1)) ^ E) *
+                ((kRatBFac ^ m) * (q16DyadicMantissaAux m (b + 1) (v / 2)) ^ E) := by
+                rw [Nat.pow_succ kRatBFac m]
+                ac_rfl
+          _ ≤ ((kRatBFac + 1) * 2 ^ ((v % 2) * 2 ^ b) * (2 ^ 60) ^ E) *
+              ((kRatBFac + 1) ^ m * 2 ^ ((v / 2) * 2 ^ (b + 1)) * ((2 ^ 60) ^ m) ^ E) :=
+                Nat.mul_le_mul hFHi hTHi
+          _ = (kRatBFac + 1) ^ (m + 1) * 2 ^ (v * 2 ^ b) * ((2 ^ 60) ^ E * ((2 ^ 60) ^ m) ^ E) := by
+                rw [hPowSplit, Nat.pow_succ (kRatBFac + 1) m]
+                ac_rfl
+  have hrLt : r < 2 ^ 16 := by
+    have : (2 : Nat) ^ 16 = 65536 := rfl
+    omega
+  have h16 := hAux 16 0 r (Nat.le_refl 16) hrLt
+  simp only [Nat.pow_zero, Nat.mul_one] at h16
+  rw [← kQ16BaseDen_eq_pow60_16, kRatBFac16_lo, kRatBFac16_hi, ← q16DyadicMantissa_def r] at h16
+  exact h16
+
+private theorem canonical_rel_powE {k E : Nat} (hEK : 2 ^ k = E) (hEVal : E = 65536)
+    (hRoots : ∀ b < 16, checkOneDyadicRootSqK k b = true)
+    (q1 q2 : Int) (_hle : q1 ≤ q2) :
+    let d := (q2 - q1).toNat
+    let U1 := canonicalQ16RatScale.num q1 * canonicalQ16RatScale.den q2
+    let U2 := canonicalQ16RatScale.num q2 * canonicalQ16RatScale.den q1
+    kRatALo * 2 ^ d * U1 ^ E ≤ kRatAHi * U2 ^ E ∧
+    kRatALo * U2 ^ E ≤ kRatAHi * 2 ^ d * U1 ^ E := by
+  dsimp only
+  let K0 := (-(q1 / 65536)).toNat + (-(q2 / 65536)).toNat
+  let r1 := (q1 % 65536).toNat
+  let e1 := (q1 / 65536 + Int.ofNat K0).toNat
+  let r2 := (q2 % 65536).toNat
+  let e2 := (q2 / 65536 + Int.ofNat K0).toNat
+  let d := (q2 - q1).toNat
+  have hProp := canonical_cross_proportional q1 q2
+  dsimp only at hProp
+  rcases hProp with ⟨hN1, hN2, hEq1, hEq2⟩
+  have hr1Lt : r1 < 65536 := by dsimp only [r1]; omega
+  have hr2Lt : r2 < 65536 := by dsimp only [r2]; omega
+  rcases q16DyadicMantissa_powE_bounds hEK hRoots r1 hr1Lt with ⟨hM1Lo, hM1Hi⟩
+  rcases q16DyadicMantissa_powE_bounds hEK hRoots r2 hr2Lt with ⟨hM2Lo, hM2Hi⟩
+  let N1 := 65536 * e1 + r1
+  let N2 := 65536 * e2 + r2
+  have hNDiff : N2 = N1 + d := by
+    dsimp only [N1, N2, d]
+    rw [hN1, hN2]
+    have hqArith :
+        (q2 + Int.ofNat K0 * 65536).toNat = (q1 + Int.ofNat K0 * 65536).toNat + (q2 - q1).toNat := by
+      dsimp only [K0]; simp only [Int.ofNat_eq_natCast]; omega
+    exact hqArith
+  let V1 := q16DyadicMantissa r1 * 2 ^ e1
+  let V2 := q16DyadicMantissa r2 * 2 ^ e2
+  have hV1Pow : V1 ^ E = (q16DyadicMantissa r1) ^ E * 2 ^ (65536 * e1) := by
+    dsimp only [V1]
+    rw [Nat.mul_pow, powE_pow2 E e1]
+    congr 2
+    rw [hEVal]
+  have hV2Pow : V2 ^ E = (q16DyadicMantissa r2) ^ E * 2 ^ (65536 * e2) := by
+    dsimp only [V2]
+    rw [Nat.mul_pow, powE_pow2 E e2]
+    congr 2
+    rw [hEVal]
+  have hV1Bounds :
+      kRatALo * 2 ^ N1 * kQ16BaseDen ^ E ≤ (kRatBFac ^ 16) * V1 ^ E ∧
+      (kRatBFac ^ 16) * V1 ^ E ≤ kRatAHi * 2 ^ N1 * kQ16BaseDen ^ E := by
+    dsimp only [N1]
+    rw [hV1Pow, Nat.pow_add]
+    constructor
+    · calc
+        kRatALo * (2 ^ (65536 * e1) * 2 ^ r1) * kQ16BaseDen ^ E
+            = (kRatALo * 2 ^ r1 * kQ16BaseDen ^ E) * 2 ^ (65536 * e1) := by ac_rfl
+        _ ≤ ((kRatBFac ^ 16) * (q16DyadicMantissa r1) ^ E) * 2 ^ (65536 * e1) :=
+              Nat.mul_le_mul_right _ hM1Lo
+        _ = (kRatBFac ^ 16) * ((q16DyadicMantissa r1) ^ E * 2 ^ (65536 * e1)) := by ac_rfl
+    · calc
+        (kRatBFac ^ 16) * ((q16DyadicMantissa r1) ^ E * 2 ^ (65536 * e1))
+            = ((kRatBFac ^ 16) * (q16DyadicMantissa r1) ^ E) * 2 ^ (65536 * e1) := by ac_rfl
+        _ ≤ (kRatAHi * 2 ^ r1 * kQ16BaseDen ^ E) * 2 ^ (65536 * e1) :=
+              Nat.mul_le_mul_right _ hM1Hi
+        _ = kRatAHi * (2 ^ (65536 * e1) * 2 ^ r1) * kQ16BaseDen ^ E := by ac_rfl
+  have hV2Bounds :
+      kRatALo * (2 ^ N1 * 2 ^ d) * kQ16BaseDen ^ E ≤ (kRatBFac ^ 16) * V2 ^ E ∧
+      (kRatBFac ^ 16) * V2 ^ E ≤ kRatAHi * (2 ^ N1 * 2 ^ d) * kQ16BaseDen ^ E := by
+    rw [← Nat.pow_add, ← hNDiff]
+    dsimp only [N2]
+    rw [hV2Pow, Nat.pow_add]
+    constructor
+    · calc
+        kRatALo * (2 ^ (65536 * e2) * 2 ^ r2) * kQ16BaseDen ^ E
+            = (kRatALo * 2 ^ r2 * kQ16BaseDen ^ E) * 2 ^ (65536 * e2) := by ac_rfl
+        _ ≤ ((kRatBFac ^ 16) * (q16DyadicMantissa r2) ^ E) * 2 ^ (65536 * e2) :=
+              Nat.mul_le_mul_right _ hM2Lo
+        _ = (kRatBFac ^ 16) * ((q16DyadicMantissa r2) ^ E * 2 ^ (65536 * e2)) := by ac_rfl
+    · calc
+        (kRatBFac ^ 16) * ((q16DyadicMantissa r2) ^ E * 2 ^ (65536 * e2))
+            = ((kRatBFac ^ 16) * (q16DyadicMantissa r2) ^ E) * 2 ^ (65536 * e2) := by ac_rfl
+        _ ≤ (kRatAHi * 2 ^ r2 * kQ16BaseDen ^ E) * 2 ^ (65536 * e2) :=
+              Nat.mul_le_mul_right _ hM2Hi
+        _ = kRatAHi * (2 ^ (65536 * e2) * 2 ^ r2) * kQ16BaseDen ^ E := by ac_rfl
+  let Cpos := (kRatBFac ^ 16) * 2 ^ N1 * kQ16BaseDen ^ E
+  have hCpos : 0 < Cpos :=
+    Nat.mul_pos (Nat.mul_pos (Nat.pow_pos kRatBFac_pos) (Nat.pow_pos (by decide)))
+                (Nat.pow_pos kQ16BaseDen_pos)
+  have hVRelLo : kRatALo * 2 ^ d * V1 ^ E ≤ kRatAHi * V2 ^ E := by
+    have hSc : (kRatALo * 2 ^ d * V1 ^ E) * Cpos ≤ (kRatAHi * V2 ^ E) * Cpos := by
+      calc
+        (kRatALo * 2 ^ d * V1 ^ E) * Cpos
+            = ((kRatBFac ^ 16) * V1 ^ E) * (kRatALo * (2 ^ N1 * 2 ^ d) * kQ16BaseDen ^ E) := by
+              dsimp only [Cpos]; ac_rfl
+        _ ≤ (kRatAHi * 2 ^ N1 * kQ16BaseDen ^ E) * ((kRatBFac ^ 16) * V2 ^ E) :=
+              Nat.mul_le_mul hV1Bounds.2 hV2Bounds.1
+        _ = (kRatAHi * V2 ^ E) * Cpos := by dsimp only [Cpos]; ac_rfl
+    exact Nat.le_of_mul_le_mul_right hSc hCpos
+  have hVRelHi : kRatALo * V2 ^ E ≤ kRatAHi * 2 ^ d * V1 ^ E := by
+    have hSc : (kRatALo * V2 ^ E) * Cpos ≤ (kRatAHi * 2 ^ d * V1 ^ E) * Cpos := by
+      calc
+        (kRatALo * V2 ^ E) * Cpos
+            = ((kRatBFac ^ 16) * V2 ^ E) * (kRatALo * 2 ^ N1 * kQ16BaseDen ^ E) := by
+              dsimp only [Cpos]; ac_rfl
+        _ ≤ (kRatAHi * (2 ^ N1 * 2 ^ d) * kQ16BaseDen ^ E) * ((kRatBFac ^ 16) * V1 ^ E) :=
+              Nat.mul_le_mul hV2Bounds.2 hV1Bounds.1
+        _ = (kRatAHi * 2 ^ d * V1 ^ E) * Cpos := by dsimp only [Cpos]; ac_rfl
+    exact Nat.le_of_mul_le_mul_right hSc hCpos
+  let U1 := canonicalQ16RatScale.num q1 * canonicalQ16RatScale.den q2
+  let U2 := canonicalQ16RatScale.num q2 * canonicalQ16RatScale.den q1
+  let D := canonicalQ16RatScale.den q1 * canonicalQ16RatScale.den q2
+  let P := (kQ16BaseDen * 2 ^ K0) ^ E
+  have hPPos : 0 < P := Nat.pow_pos (Nat.mul_pos kQ16BaseDen_pos (Nat.pow_pos (by decide)))
+  have hUP1 : U1 ^ E * P = V1 ^ E * D ^ E := by
+    dsimp only [U1, V1, D, P]
+    rw [← Nat.mul_pow, hEq1, Nat.mul_pow]
+  have hUP2 : U2 ^ E * P = V2 ^ E * D ^ E := by
+    dsimp only [U2, V2, D, P]
+    rw [← Nat.mul_pow, hEq2, Nat.mul_pow]
+  constructor
+  · have h1 : (kRatALo * 2 ^ d * U1 ^ E) * P ≤ (kRatAHi * U2 ^ E) * P := by
+      calc
+        (kRatALo * 2 ^ d * U1 ^ E) * P
+            = kRatALo * 2 ^ d * (U1 ^ E * P) := by ac_rfl
+        _ = (kRatALo * 2 ^ d * V1 ^ E) * D ^ E := by rw [hUP1]; ac_rfl
+        _ ≤ (kRatAHi * V2 ^ E) * D ^ E := Nat.mul_le_mul_right _ hVRelLo
+        _ = kRatAHi * (V2 ^ E * D ^ E) := by ac_rfl
+        _ = kRatAHi * (U2 ^ E * P) := by rw [← hUP2]
+        _ = (kRatAHi * U2 ^ E) * P := by ac_rfl
+    exact Nat.le_of_mul_le_mul_right h1 hPPos
+  · have h2 : (kRatALo * U2 ^ E) * P ≤ (kRatAHi * 2 ^ d * U1 ^ E) * P := by
+      calc
+        (kRatALo * U2 ^ E) * P
+            = kRatALo * (U2 ^ E * P) := by ac_rfl
+        _ = (kRatALo * V2 ^ E) * D ^ E := by rw [hUP2]; ac_rfl
+        _ ≤ (kRatAHi * 2 ^ d * V1 ^ E) * D ^ E := Nat.mul_le_mul_right _ hVRelHi
+        _ = (kRatAHi * 2 ^ d) * (V1 ^ E * D ^ E) := by ac_rfl
+        _ = (kRatAHi * 2 ^ d) * (U1 ^ E * P) := by rw [← hUP1]
+        _ = (kRatAHi * 2 ^ d * U1 ^ E) * P := by ac_rfl
+    exact Nat.le_of_mul_le_mul_right h2 hPPos
+
+private theorem validQ16RatLogAddScale_canonical_core
+    (k E K2 : Nat)
+    (hEK : 2 ^ k = E)
+    (hEVal : E = 65536)
+    (hEPos : 0 < E)
+    (hE256 : 256 * K2 = E)
+    (hK2 : K2 = 256)
+    (hRoots : ∀ b < 16, checkOneDyadicRootSqK k b = true)
+    (hCLoSh : 0 ≤ (iterSqHi64 k kRatCLo64 64).2)
+    (hCLoLe : (iterSqHi64 k kRatCLo64 64).1 * kRatAHi ≤ (1 <<< (iterSqHi64 k kRatCLo64 64).2.toNat) * kRatALo)
+    (hCHiSh : 0 ≤ (iterSqLo64 k kRatCHi64 64).2)
+    (hCHiLe : (1 <<< (iterSqLo64 k kRatCHi64 64).2.toNat) * kRatAHi ≤ (iterSqLo64 k kRatCHi64 64).1 * kRatALo)
+    (hCertAll : ∀ (j : Nat), j ≤ 8192 → checkOneRatLogAddJK k j = true) :
+    ValidQ16RatLogAddScale canonicalQ16RatScale := by
+  let s := canonicalQ16RatScale
+  have hCLoB := cLo64_powE_bound hEK hCLoSh hCLoLe
+  have hCHiB := cHi64_powE_bound hEK hCHiSh hCHiLe
+  refine ⟨canonical_monotone, ?_, ?_, ?_⟩
+  · -- Upper logadd enclosure
+    intro hi lo hLe
+    dsimp only
+    let gap := (hi - lo).toNat
+    let jf := gap / 256
+    let corrHi : Int := if jf ≤ 8192 then Int.ofNat (kLogAddCeilQ16 jf) else 1
+    let c := hi + corrHi
+    unfold q16RatAddLe
+    let X := s.num hi * (s.den lo * s.den c)
+    let Y := s.num lo * (s.den hi * s.den c)
+    let Z := s.num c * (s.den hi * s.den lo)
+    have hLhsEq : (s.num hi * s.den lo + s.num lo * s.den hi) * s.den c = X + Y := by
+      dsimp only [X, Y]; rw [Nat.add_mul]; ac_rfl
+    rw [hLhsEq]
+    change X + Y ≤ Z
+    by_cases hjf8192 : jf ≤ 8192
+    · by_cases hjf0 : jf = 0
+      · have hCorr65 : corrHi = Int.ofNat 1 * 65536 := by
+          dsimp only [corrHi]; simp [hjf0]; rfl
+        have hcEq : c = hi + Int.ofNat 1 * 65536 := by dsimp only [c]; rw [hCorr65]
+        have hOct := canonical_octave_shift 1 hi
+        rw [← hcEq, Nat.pow_one] at hOct
+        have hZ2X : Z = X + X := by
+          dsimp only [Z, X]
+          calc
+            s.num c * (s.den hi * s.den lo)
+                = (s.num c * s.den hi) * s.den lo := by ac_rfl
+            _ = (2 * s.num hi * s.den c) * s.den lo := by rw [← hOct]
+            _ = s.num hi * (s.den lo * s.den c) + s.num hi * (s.den lo * s.den c) := by
+                  rw [Nat.two_mul, Nat.add_mul, Nat.add_mul]; ac_rfl
+        have hMono := canonical_monotone lo hi hLe
+        unfold q16RatLe at hMono
+        have hYX : Y ≤ X := by
+          dsimp only [Y, X]
+          calc
+            s.num lo * (s.den hi * s.den c) = (s.num lo * s.den hi) * s.den c := by ac_rfl
+            _ ≤ (s.num hi * s.den lo) * s.den c := Nat.mul_le_mul_right _ hMono
+            _ = s.num hi * (s.den lo * s.den c) := by ac_rfl
+        rw [hZ2X]
+        exact Nat.add_le_add_left hYX X
+      · have hClPos : corrHi = Int.ofNat (kLogAddCeilQ16 jf) := by
+          dsimp only [corrHi]; simp [hjf8192]
+        let cl := kLogAddCeilQ16 jf
+        have hJfLeGap : 256 * jf ≤ gap := Nat.mul_div_le gap 256
+        have hRelLoHi := (canonical_rel_powE hEK hEVal hRoots lo hi hLe).1
+        have hXYPow : kRatALo * 2 ^ (256 * jf) * Y ^ E ≤ kRatAHi * X ^ E := by
+          calc
+            kRatALo * 2 ^ (256 * jf) * Y ^ E
+                ≤ kRatALo * 2 ^ gap * Y ^ E :=
+                  Nat.mul_le_mul_right _ (Nat.mul_le_mul_left _ (Nat.pow_le_pow_right (by decide) hJfLeGap))
+            _ = (kRatALo * 2 ^ gap * (s.num lo * s.den hi) ^ E) * (s.den c) ^ E := by
+                  dsimp only [Y]; simp only [Nat.mul_pow]; ac_rfl
+            _ ≤ (kRatAHi * (s.num hi * s.den lo) ^ E) * (s.den c) ^ E :=
+                  Nat.mul_le_mul_right _ hRelLoHi
+            _ = kRatAHi * X ^ E := by dsimp only [X]; simp only [Nat.mul_pow]; ac_rfl
+        have hcGe : hi ≤ c := by dsimp only [c]; rw [hClPos]; simp only [Int.ofNat_eq_natCast]; omega
+        have hcDiff : (c - hi).toNat = cl := by dsimp only [c, cl]; rw [hClPos]; simp only [Int.ofNat_eq_natCast]; omega
+        have hRelHiC := (canonical_rel_powE hEK hEVal hRoots hi c hcGe).1
+        change kRatALo * 2 ^ (c - hi).toNat * (s.num hi * s.den c) ^ E ≤
+               kRatAHi * (s.num c * s.den hi) ^ E at hRelHiC
+        rw [hcDiff] at hRelHiC
+        have hXZPow : kRatALo * 2 ^ cl * X ^ E ≤ kRatAHi * Z ^ E := by
+          calc
+            kRatALo * 2 ^ cl * X ^ E
+                = (kRatALo * 2 ^ cl * (s.num hi * s.den c) ^ E) * (s.den lo) ^ E := by
+                  dsimp only [X]; simp only [Nat.mul_pow]; ac_rfl
+            _ ≤ (kRatAHi * (s.num c * s.den hi) ^ E) * (s.den lo) ^ E :=
+                  Nat.mul_le_mul_right _ hRelHiC
+            _ = kRatAHi * Z ^ E := by dsimp only [Z]; simp only [Nat.mul_pow]; ac_rfl
+        have hjchk := hCertAll jf hjf8192
+        unfold checkOneRatLogAddJK at hjchk
+        have hbeq0 : (jf == 0) = false := beq_false_of_ne hjf0
+        have hgt : decide (8192 < jf) = false := decide_eq_false (by omega)
+        simp only [hbeq0, hgt, Bool.false_eq_true, ↓reduceIte, Bool.and_eq_true,
+                   decide_eq_true_eq] at hjchk
+        rcases hjchk with ⟨_, hShHi0, hm16Hi⟩
+        let qDiv := jf / 256
+        let rem := jf % 256
+        have hjfSplit : jf = 256 * qDiv + rem := (Nat.div_add_mod jf 256).symm
+        have hremLt : rem < 256 := Nat.mod_lt jf (by decide)
+        have hRoot := checkOneRoot256_all rem hremLt
+        unfold checkOneRoot256 at hRoot
+        simp only [Bool.and_eq_true, decide_eq_true_eq] at hRoot
+        rcases hRoot with ⟨_, hRootHi⟩
+        rw [one_shiftLeft_eq_pow2, Nat.shiftLeft_eq, pow256Fast_eq_pow] at hRootHi
+        let rhi := natTreeGetAt 8 kLogAddRootHi64Tree rem
+        let rhiSh := (rhi + ((1 <<< qDiv) - 1)) >>> qDiv
+        have hrhiSh_ge : rhi ≤ rhiSh * 2 ^ qDiv := ceil_shr_mul_ge rhi qDiv
+        have hRhiE : (2 ^ 64) ^ E ≤ rhiSh ^ E * 2 ^ (256 * jf) := by
+          have h256 : 2 ^ (256 * 64) ≤ rhiSh ^ 256 * 2 ^ jf := by
+            calc
+              2 ^ (256 * 64) ≤ rhi ^ 256 * 2 ^ rem := hRootHi
+              _ ≤ (rhiSh * 2 ^ qDiv) ^ 256 * 2 ^ rem :=
+                    Nat.mul_le_mul_right _ (nat_pow_mono_le hrhiSh_ge 256)
+              _ = rhiSh ^ 256 * 2 ^ jf := by
+                    rw [hjfSplit, Nat.pow_add, Nat.mul_pow, ← Nat.pow_mul]; ac_rfl
+          have hK := nat_pow_mono_le h256 K2
+          rw [pow_16384_K2_to_powE hE256, pow_256_j_K2_to_powE hE256 hK2 rhiSh jf] at hK
+          exact hK
+        let rhiAdj := (kRatCHi64 * rhiSh + ((1 <<< 64) - 1)) >>> 64
+        have hAdjGe : kRatCHi64 * rhiSh ≤ rhiAdj * 2 ^ 64 := ceil_shr_mul_ge (kRatCHi64 * rhiSh) 64
+        have hAdjE : kRatCHi64 ^ E * rhiSh ^ E ≤ rhiAdj ^ E * (2 ^ 64) ^ E := by
+          rw [← Nat.mul_pow kRatCHi64 rhiSh E, ← Nat.mul_pow rhiAdj (2 ^ 64) E]
+          exact nat_pow_mono_le hAdjGe E
+        have hYLinear : Y * 2 ^ 64 ≤ X * rhiAdj := by
+          let F := kRatALo * kRatAHi * 2 ^ (256 * jf) * (2 ^ 64) ^ E
+          have hFPos : 0 < F :=
+            Nat.mul_pos (Nat.mul_pos (Nat.mul_pos kRatALo_pos kRatAHi_pos) (Nat.pow_pos (by decide)))
+                        (Nat.pow_pos (Nat.pow_pos (by decide)))
+          have hSc : (Y * 2 ^ 64) ^ E * F ≤ (X * rhiAdj) ^ E * F := by
+            rw [Nat.mul_pow Y (2 ^ 64) E, Nat.mul_pow X rhiAdj E]
+            calc
+              (Y ^ E * (2 ^ 64) ^ E) * F
+                  = (kRatALo * 2 ^ (256 * jf) * Y ^ E) * ((2 ^ 64) ^ E * kRatAHi) * (2 ^ 64) ^ E := by
+                    dsimp only [F]; ac_rfl
+              _ ≤ (kRatAHi * X ^ E) * (kRatCHi64 ^ E * kRatALo) * (rhiSh ^ E * 2 ^ (256 * jf)) :=
+                    Nat.mul_le_mul (Nat.mul_le_mul hXYPow hCHiB) hRhiE
+              _ = X ^ E * (kRatCHi64 ^ E * rhiSh ^ E) * (kRatALo * kRatAHi * 2 ^ (256 * jf)) := by ac_rfl
+              _ ≤ X ^ E * (rhiAdj ^ E * (2 ^ 64) ^ E) * (kRatALo * kRatAHi * 2 ^ (256 * jf)) :=
+                    Nat.mul_le_mul_right _ (Nat.mul_le_mul_left _ hAdjE)
+              _ = (X ^ E * rhiAdj ^ E) * F := by dsimp only [F]; ac_rfl
+          exact nat_le_of_pow_le_pow hEPos (Nat.le_of_mul_le_mul_right hSc hFPos)
+        let m0_hi := (1 <<< 64) + rhiAdj
+        have hm0_ge : (X + Y) * 2 ^ 64 ≤ X * m0_hi := by
+          dsimp only [m0_hi]
+          rw [one_shiftLeft_eq_pow2 64, Nat.add_mul, Nat.mul_add]
+          exact Nat.add_le_add_left hYLinear (X * 2 ^ 64)
+        rcases iterSqHi64_sound_E hEK m0_hi with ⟨drop, hDropEq, hDropGe⟩
+        have hShEq : (Int.ofNat cl + (iterSqHi64 k m0_hi 64).2).toNat + drop = cl + E * 64 :=
+          toNat_add_drop_eq hShHi0 hDropEq
+        change kRatSHi * (iterSqHi64 k m0_hi 64).1 ≤
+               kRatSLo * (1 <<< (Int.ofNat cl + (iterSqHi64 k m0_hi 64).2).toNat) at hm16Hi
+        rw [one_shiftLeft_eq_pow2 (Int.ofNat cl + (iterSqHi64 k m0_hi 64).2).toNat] at hm16Hi
+        have hm16HiA : kRatAHi * (iterSqHi64 k m0_hi 64).1 ≤
+            kRatALo * 2 ^ (Int.ofNat cl + (iterSqHi64 k m0_hi 64).2).toNat := by
+          have hScS : (kRatAHi * (iterSqHi64 k m0_hi 64).1) * (kRatSLo * kRatSHi) ≤
+              (kRatALo * 2 ^ (Int.ofNat cl + (iterSqHi64 k m0_hi 64).2).toNat) * (kRatSLo * kRatSHi) := by
+            calc
+              (kRatAHi * (iterSqHi64 k m0_hi 64).1) * (kRatSLo * kRatSHi)
+                  = (kRatSLo * kRatAHi) * (kRatSHi * (iterSqHi64 k m0_hi 64).1) := by ac_rfl
+              _ ≤ (kRatSHi * kRatALo) * (kRatSLo * 2 ^ (Int.ofNat cl + (iterSqHi64 k m0_hi 64).2).toNat) :=
+                    Nat.mul_le_mul ratSLo_AHi_le_ratSHi_ALo hm16Hi
+              _ = (kRatALo * 2 ^ (Int.ofNat cl + (iterSqHi64 k m0_hi 64).2).toNat) * (kRatSLo * kRatSHi) := by
+                    ac_rfl
+          exact Nat.le_of_mul_le_mul_right hScS (Nat.mul_pos kRatSLo_pos kRatSHi_pos)
+        have hM0Bound : kRatAHi * m0_hi ^ E ≤ kRatALo * 2 ^ cl * (2 ^ 64) ^ E := by
+          calc
+            kRatAHi * m0_hi ^ E
+                ≤ kRatAHi * ((iterSqHi64 k m0_hi 64).1 * 2 ^ drop) := Nat.mul_le_mul_left _ hDropGe
+            _ = (kRatAHi * (iterSqHi64 k m0_hi 64).1) * 2 ^ drop := by ac_rfl
+            _ ≤ (kRatALo * 2 ^ (Int.ofNat cl + (iterSqHi64 k m0_hi 64).2).toNat) * 2 ^ drop :=
+                  Nat.mul_le_mul_right _ hm16HiA
+            _ = kRatALo * 2 ^ (cl + E * 64) := by
+                  rw [Nat.mul_assoc, ← Nat.pow_add, hShEq]
+            _ = kRatALo * 2 ^ cl * (2 ^ 64) ^ E := by
+                  rw [← pow_add_powE E cl 64]; ac_rfl
+        let G := kRatAHi * (2 ^ 64) ^ E
+        have hGPos : 0 < G := Nat.mul_pos kRatAHi_pos (Nat.pow_pos (Nat.pow_pos (by decide)))
+        have hFinalE : (X + Y) ^ E * G ≤ Z ^ E * G := by
+          calc
+            (X + Y) ^ E * G
+                = kRatAHi * ((X + Y) * 2 ^ 64) ^ E := by
+                  dsimp only [G]; rw [Nat.mul_pow (X + Y) (2 ^ 64) E]; ac_rfl
+            _ ≤ kRatAHi * (X * m0_hi) ^ E := Nat.mul_le_mul_left _ (nat_pow_mono_le hm0_ge E)
+            _ = X ^ E * (kRatAHi * m0_hi ^ E) := by rw [Nat.mul_pow X m0_hi E]; ac_rfl
+            _ ≤ X ^ E * (kRatALo * 2 ^ cl * (2 ^ 64) ^ E) := Nat.mul_le_mul_left _ hM0Bound
+            _ = (kRatALo * 2 ^ cl * X ^ E) * (2 ^ 64) ^ E := by ac_rfl
+            _ ≤ (kRatAHi * Z ^ E) * (2 ^ 64) ^ E := Nat.mul_le_mul_right _ hXZPow
+            _ = Z ^ E * G := by dsimp only [G]; ac_rfl
+        exact nat_le_of_pow_le_pow hEPos (Nat.le_of_mul_le_mul_right hFinalE hGPos)
+    · have hCorr1 : corrHi = 1 := by dsimp only [corrHi]; simp [hjf8192]
+      have hc1 : c = hi + 1 := by dsimp only [c]; rw [hCorr1]
+      have hGapGe : E * 32 + 256 ≤ gap := by
+        rw [hEVal]
+        have : 8193 ≤ gap / 256 := by dsimp only [jf] at hjf8192; omega
+        omega
+      have hPowGap : (2 ^ 32) ^ E * 2 ^ 256 ≤ 2 ^ gap :=
+        pow2_powE_mul_le hGapGe
+      have hRelLoHi := (canonical_rel_powE hEK hEVal hRoots lo hi hLe).1
+      have hXYPow : kRatALo * ((2 ^ 32) ^ E * 2 ^ 256) * Y ^ E ≤ kRatAHi * X ^ E := by
+        calc
+          kRatALo * ((2 ^ 32) ^ E * 2 ^ 256) * Y ^ E
+              ≤ kRatALo * 2 ^ gap * Y ^ E :=
+                Nat.mul_le_mul_right _ (Nat.mul_le_mul_left _ hPowGap)
+          _ = (kRatALo * 2 ^ gap * (s.num lo * s.den hi) ^ E) * (s.den c) ^ E := by
+                dsimp only [Y]; simp only [Nat.mul_pow]; ac_rfl
+          _ ≤ (kRatAHi * (s.num hi * s.den lo) ^ E) * (s.den c) ^ E :=
+                Nat.mul_le_mul_right _ hRelLoHi
+          _ = kRatAHi * X ^ E := by dsimp only [X]; simp only [Nat.mul_pow]; ac_rfl
+      have h2_32 : kMul32 * Y ≤ X := by
+        have hE_cmp : (kMul32 * Y) ^ E * kRatAHi ≤ X ^ E * kRatAHi := by
+          calc
+            (kMul32 * Y) ^ E * kRatAHi
+                = kRatAHi * ((2 ^ 32) ^ E * Y ^ E) := by
+                  rw [Nat.mul_pow kMul32 Y E, kMul32_eq]; ac_rfl
+            _ ≤ (kRatALo * 2 ^ 256) * ((2 ^ 32) ^ E * Y ^ E) :=
+                  Nat.mul_le_mul_right _ ratAHi_le_ratALo_256
+            _ = kRatALo * ((2 ^ 32) ^ E * 2 ^ 256) * Y ^ E := by ac_rfl
+            _ ≤ kRatAHi * X ^ E := hXYPow
+            _ = X ^ E * kRatAHi := Nat.mul_comm _ _
+        exact nat_le_of_pow_le_pow hEPos (Nat.le_of_mul_le_mul_right hE_cmp kRatAHi_pos)
+      have hStepZ : (kMul32 + 1) * X ≤ kMul32 * Z := by
+        have hStep := canonical_step_growth hi
+        dsimp only [X, Z]
+        rw [hc1]
+        calc
+          (kMul32 + 1) * (s.num hi * (s.den lo * s.den (hi + 1)))
+              = ((kMul32 + 1) * (s.num hi * s.den (hi + 1))) * s.den lo := by ac_rfl
+          _ ≤ (kMul32 * (s.num (hi + 1) * s.den hi)) * s.den lo := Nat.mul_le_mul_right _ hStep
+          _ = kMul32 * (s.num (hi + 1) * (s.den hi * s.den lo)) := by ac_rfl
+      have hMul32 : kMul32 * (X + Y) ≤ kMul32 * Z := by
+        calc
+          kMul32 * (X + Y) = kMul32 * X + kMul32 * Y := Nat.mul_add _ _ _
+          _ ≤ kMul32 * X + X := Nat.add_le_add_left h2_32 _
+          _ = (kMul32 + 1) * X := by rw [Nat.add_mul, Nat.one_mul]
+          _ ≤ kMul32 * Z := hStepZ
+      exact Nat.le_of_mul_le_mul_left hMul32 kMul32_pos
+  · -- Lower logadd enclosure
+    intro hi lo hLe
+    dsimp only
+    let gap := (hi - lo).toNat
+    let jc := (gap + 255) / 256
+    let corrLo : Int := if jc ≤ 8192 then Int.ofNat (kLogAddFloorQ16 jc) else 0
+    let c := hi + corrLo
+    unfold q16RatLeAdd
+    let X := s.num hi * (s.den lo * s.den c)
+    let Y := s.num lo * (s.den hi * s.den c)
+    let Z := s.num c * (s.den hi * s.den lo)
+    have hRhsEq : (s.num hi * s.den lo + s.num lo * s.den hi) * s.den c = X + Y := by
+      dsimp only [X, Y]; rw [Nat.add_mul]; ac_rfl
+    rw [hRhsEq]
+    change Z ≤ X + Y
+    by_cases hjc8192 : jc ≤ 8192
+    · by_cases hjc0 : jc = 0
+      · have hGap0 : gap = 0 := by dsimp only [jc] at hjc0; omega
+        have hLoEqHi : lo = hi := by dsimp only [gap] at hGap0; omega
+        have hCorr65 : corrLo = Int.ofNat 1 * 65536 := by
+          dsimp only [corrLo]; simp [hjc0]; rfl
+        have hcEq : c = hi + Int.ofNat 1 * 65536 := by dsimp only [c]; rw [hCorr65]
+        have hOct := canonical_octave_shift 1 hi
+        rw [← hcEq, Nat.pow_one] at hOct
+        have hYX : Y = X := by dsimp only [X, Y]; rw [hLoEqHi]
+        rw [hYX]
+        dsimp only [Z, X]
+        rw [hLoEqHi]
+        have hEqZ : s.num c * (s.den hi * s.den hi) =
+            s.num hi * (s.den hi * s.den c) + s.num hi * (s.den hi * s.den c) := by
+          calc
+            s.num c * (s.den hi * s.den hi)
+                = (s.num c * s.den hi) * s.den hi := by ac_rfl
+            _ = (2 * s.num hi * s.den c) * s.den hi := by rw [← hOct]
+            _ = s.num hi * (s.den hi * s.den c) + s.num hi * (s.den hi * s.den c) := by
+                  rw [Nat.two_mul, Nat.add_mul, Nat.add_mul]; ac_rfl
+        rw [hEqZ]
+        exact Nat.le_refl _
+      · have hFlPos : corrLo = Int.ofNat (kLogAddFloorQ16 jc) := by
+          dsimp only [corrLo]; simp [hjc8192]
+        let fl := kLogAddFloorQ16 jc
+        have hGapLeJc : gap ≤ 256 * jc := gap_le_mul_ceil256 gap
+        have hRelLoHi := (canonical_rel_powE hEK hEVal hRoots lo hi hLe).2
+        have hXYPow : kRatALo * X ^ E ≤ kRatAHi * 2 ^ (256 * jc) * Y ^ E := by
+          calc
+            kRatALo * X ^ E
+                = (kRatALo * (s.num hi * s.den lo) ^ E) * (s.den c) ^ E := by
+                  dsimp only [X]; simp only [Nat.mul_pow]; ac_rfl
+            _ ≤ (kRatAHi * 2 ^ gap * (s.num lo * s.den hi) ^ E) * (s.den c) ^ E :=
+                  Nat.mul_le_mul_right _ hRelLoHi
+            _ = kRatAHi * 2 ^ gap * Y ^ E := by dsimp only [Y]; simp only [Nat.mul_pow]; ac_rfl
+            _ ≤ kRatAHi * 2 ^ (256 * jc) * Y ^ E :=
+                  Nat.mul_le_mul_right _ (Nat.mul_le_mul_left _ (Nat.pow_le_pow_right (by decide) hGapLeJc))
+        have hcGe : hi ≤ c := by dsimp only [c]; rw [hFlPos]; simp only [Int.ofNat_eq_natCast]; omega
+        have hcDiff : (c - hi).toNat = fl := by dsimp only [c, fl]; rw [hFlPos]; simp only [Int.ofNat_eq_natCast]; omega
+        have hRelHiC := (canonical_rel_powE hEK hEVal hRoots hi c hcGe).2
+        change kRatALo * (s.num c * s.den hi) ^ E ≤
+               kRatAHi * 2 ^ (c - hi).toNat * (s.num hi * s.den c) ^ E at hRelHiC
+        rw [hcDiff] at hRelHiC
+        have hZXPow : kRatALo * Z ^ E ≤ kRatAHi * 2 ^ fl * X ^ E := by
+          calc
+            kRatALo * Z ^ E
+                = (kRatALo * (s.num c * s.den hi) ^ E) * (s.den lo) ^ E := by
+                  dsimp only [Z]; simp only [Nat.mul_pow]; ac_rfl
+            _ ≤ (kRatAHi * 2 ^ fl * (s.num hi * s.den c) ^ E) * (s.den lo) ^ E :=
+                  Nat.mul_le_mul_right _ hRelHiC
+            _ = kRatAHi * 2 ^ fl * X ^ E := by dsimp only [X]; simp only [Nat.mul_pow]; ac_rfl
+        have hjchk := hCertAll jc hjc8192
+        unfold checkOneRatLogAddJK at hjchk
+        have hbeq0 : (jc == 0) = false := beq_false_of_ne hjc0
+        have hgt : decide (8192 < jc) = false := decide_eq_false (by omega)
+        simp only [hbeq0, hgt, Bool.false_eq_true, ↓reduceIte, Bool.and_eq_true,
+                   decide_eq_true_eq] at hjchk
+        rcases hjchk with ⟨⟨hShLo0, hm16Lo⟩, _⟩
+        let qDiv := jc / 256
+        let rem := jc % 256
+        have hjcSplit : jc = 256 * qDiv + rem := (Nat.div_add_mod jc 256).symm
+        have hremLt : rem < 256 := Nat.mod_lt jc (by decide)
+        have hRoot := checkOneRoot256_all rem hremLt
+        unfold checkOneRoot256 at hRoot
+        simp only [Bool.and_eq_true, decide_eq_true_eq] at hRoot
+        rcases hRoot with ⟨hRootLo, _⟩
+        rw [Nat.shiftLeft_eq, one_shiftLeft_eq_pow2, pow256Fast_eq_pow] at hRootLo
+        let rlo := natTreeGetAt 8 kLogAddRootLo64Tree rem
+        let rloSh := rlo >>> qDiv
+        have hrloSh_le : rloSh * 2 ^ qDiv ≤ rlo := by
+          dsimp only [rloSh]
+          rw [Nat.shiftRight_eq_div_pow]
+          exact Nat.div_mul_le_self rlo (2 ^ qDiv)
+        have hRloE : rloSh ^ E * 2 ^ (256 * jc) ≤ (2 ^ 64) ^ E := by
+          have h256 : rloSh ^ 256 * 2 ^ jc ≤ 2 ^ (256 * 64) := by
+            calc
+              rloSh ^ 256 * 2 ^ jc
+                  = (rloSh * 2 ^ qDiv) ^ 256 * 2 ^ rem := by
+                    rw [hjcSplit, Nat.pow_add, Nat.mul_pow, ← Nat.pow_mul]; ac_rfl
+              _ ≤ rlo ^ 256 * 2 ^ rem :=
+                    Nat.mul_le_mul_right _ (nat_pow_mono_le hrloSh_le 256)
+              _ ≤ 2 ^ (256 * 64) := hRootLo
+          have hK := nat_pow_mono_le h256 K2
+          rw [pow_256_j_K2_to_powE hE256 hK2 rloSh jc, pow_16384_K2_to_powE hE256] at hK
+          exact hK
+        let rloAdj := (kRatCLo64 * rloSh) >>> 64
+        have hAdjLe : rloAdj * 2 ^ 64 ≤ kRatCLo64 * rloSh := by
+          dsimp only [rloAdj]
+          rw [Nat.shiftRight_eq_div_pow]
+          exact Nat.div_mul_le_self (kRatCLo64 * rloSh) (2 ^ 64)
+        have hAdjE : rloAdj ^ E * (2 ^ 64) ^ E ≤ kRatCLo64 ^ E * rloSh ^ E := by
+          rw [← Nat.mul_pow rloAdj (2 ^ 64) E, ← Nat.mul_pow kRatCLo64 rloSh E]
+          exact nat_pow_mono_le hAdjLe E
+        have hXLinear : X * rloAdj ≤ Y * 2 ^ 64 := by
+          let F := kRatALo * kRatAHi * 2 ^ (256 * jc) * (2 ^ 64) ^ E
+          have hFPos : 0 < F :=
+            Nat.mul_pos (Nat.mul_pos (Nat.mul_pos kRatALo_pos kRatAHi_pos) (Nat.pow_pos (by decide)))
+                        (Nat.pow_pos (Nat.pow_pos (by decide)))
+          have hSc : (X * rloAdj) ^ E * F ≤ (Y * 2 ^ 64) ^ E * F := by
+            rw [Nat.mul_pow X rloAdj E, Nat.mul_pow Y (2 ^ 64) E]
+            calc
+              (X ^ E * rloAdj ^ E) * F
+                  = X ^ E * (rloAdj ^ E * (2 ^ 64) ^ E) * (kRatALo * kRatAHi * 2 ^ (256 * jc)) := by
+                    dsimp only [F]; ac_rfl
+              _ ≤ X ^ E * (kRatCLo64 ^ E * rloSh ^ E) * (kRatALo * kRatAHi * 2 ^ (256 * jc)) :=
+                    Nat.mul_le_mul_right _ (Nat.mul_le_mul_left _ hAdjE)
+              _ = (kRatALo * X ^ E) * (kRatCLo64 ^ E * kRatAHi) * rloSh ^ E * 2 ^ (256 * jc) := by ac_rfl
+              _ ≤ (kRatAHi * 2 ^ (256 * jc) * Y ^ E) * ((2 ^ 64) ^ E * kRatALo) * rloSh ^ E * 2 ^ (256 * jc) :=
+                    Nat.mul_le_mul_right _ (Nat.mul_le_mul_right _ (Nat.mul_le_mul hXYPow hCLoB))
+              _ = Y ^ E * (rloSh ^ E * 2 ^ (256 * jc)) * (kRatALo * kRatAHi * 2 ^ (256 * jc) * (2 ^ 64) ^ E) := by
+                    ac_rfl
+              _ ≤ Y ^ E * (2 ^ 64) ^ E * (kRatALo * kRatAHi * 2 ^ (256 * jc) * (2 ^ 64) ^ E) :=
+                    Nat.mul_le_mul_right _ (Nat.mul_le_mul_left _ hRloE)
+              _ = (Y ^ E * (2 ^ 64) ^ E) * F := rfl
+          exact nat_le_of_pow_le_pow hEPos (Nat.le_of_mul_le_mul_right hSc hFPos)
+        let m0_lo := (1 <<< 64) + rloAdj
+        have hm0_le : X * m0_lo ≤ (X + Y) * 2 ^ 64 := by
+          dsimp only [m0_lo]
+          rw [one_shiftLeft_eq_pow2 64, Nat.mul_add, Nat.add_mul]
+          exact Nat.add_le_add_left hXLinear (X * 2 ^ 64)
+        rcases iterSqLo64_sound_E hEK m0_lo with ⟨drop, hDropEq, hDropLe⟩
+        have hShEq : (Int.ofNat fl + (iterSqLo64 k m0_lo 64).2).toNat + drop = fl + E * 64 :=
+          toNat_add_drop_eq hShLo0 hDropEq
+        change kRatSHi * (1 <<< (Int.ofNat fl + (iterSqLo64 k m0_lo 64).2).toNat) ≤
+               kRatSLo * (iterSqLo64 k m0_lo 64).1 at hm16Lo
+        rw [one_shiftLeft_eq_pow2 (Int.ofNat fl + (iterSqLo64 k m0_lo 64).2).toNat] at hm16Lo
+        have hm16LoA : kRatAHi * 2 ^ (Int.ofNat fl + (iterSqLo64 k m0_lo 64).2).toNat ≤
+            kRatALo * (iterSqLo64 k m0_lo 64).1 := by
+          have hScS : (kRatAHi * 2 ^ (Int.ofNat fl + (iterSqLo64 k m0_lo 64).2).toNat) * (kRatSLo * kRatSHi) ≤
+              (kRatALo * (iterSqLo64 k m0_lo 64).1) * (kRatSLo * kRatSHi) := by
+            calc
+              (kRatAHi * 2 ^ (Int.ofNat fl + (iterSqLo64 k m0_lo 64).2).toNat) * (kRatSLo * kRatSHi)
+                  = (kRatSLo * kRatAHi) * (kRatSHi * 2 ^ (Int.ofNat fl + (iterSqLo64 k m0_lo 64).2).toNat) := by
+                    ac_rfl
+              _ ≤ (kRatSHi * kRatALo) * (kRatSLo * (iterSqLo64 k m0_lo 64).1) :=
+                    Nat.mul_le_mul ratSLo_AHi_le_ratSHi_ALo hm16Lo
+              _ = (kRatALo * (iterSqLo64 k m0_lo 64).1) * (kRatSLo * kRatSHi) := by ac_rfl
+          exact Nat.le_of_mul_le_mul_right hScS (Nat.mul_pos kRatSLo_pos kRatSHi_pos)
+        have hM0Bound : kRatAHi * 2 ^ fl * (2 ^ 64) ^ E ≤ kRatALo * m0_lo ^ E := by
+          calc
+            kRatAHi * 2 ^ fl * (2 ^ 64) ^ E
+                = kRatAHi * 2 ^ (fl + E * 64) := by
+                  rw [← pow_add_powE E fl 64]; ac_rfl
+            _ = (kRatAHi * 2 ^ (Int.ofNat fl + (iterSqLo64 k m0_lo 64).2).toNat) * 2 ^ drop := by
+                  rw [← hShEq, Nat.pow_add]; ac_rfl
+            _ ≤ (kRatALo * (iterSqLo64 k m0_lo 64).1) * 2 ^ drop := Nat.mul_le_mul_right _ hm16LoA
+            _ = kRatALo * ((iterSqLo64 k m0_lo 64).1 * 2 ^ drop) := by ac_rfl
+            _ ≤ kRatALo * m0_lo ^ E := Nat.mul_le_mul_left _ hDropLe
+        let G := kRatALo * (2 ^ 64) ^ E
+        have hGPos : 0 < G := Nat.mul_pos kRatALo_pos (Nat.pow_pos (Nat.pow_pos (by decide)))
+        have hFinalE : Z ^ E * G ≤ (X + Y) ^ E * G := by
+          calc
+            Z ^ E * G
+                = (kRatALo * Z ^ E) * (2 ^ 64) ^ E := by dsimp only [G]; ac_rfl
+            _ ≤ (kRatAHi * 2 ^ fl * X ^ E) * (2 ^ 64) ^ E := Nat.mul_le_mul_right _ hZXPow
+            _ = X ^ E * (kRatAHi * 2 ^ fl * (2 ^ 64) ^ E) := by ac_rfl
+            _ ≤ X ^ E * (kRatALo * m0_lo ^ E) := Nat.mul_le_mul_left _ hM0Bound
+            _ = kRatALo * (X * m0_lo) ^ E := by rw [Nat.mul_pow X m0_lo E]; ac_rfl
+            _ ≤ kRatALo * ((X + Y) * 2 ^ 64) ^ E := Nat.mul_le_mul_left _ (nat_pow_mono_le hm0_le E)
+            _ = (X + Y) ^ E * G := by
+                  dsimp only [G]; rw [Nat.mul_pow (X + Y) (2 ^ 64) E]; ac_rfl
+        exact nat_le_of_pow_le_pow hEPos (Nat.le_of_mul_le_mul_right hFinalE hGPos)
+    · have hCorr0 : corrLo = 0 := by dsimp only [corrLo]; simp [hjc8192]
+      have hc0 : c = hi := by dsimp only [c]; rw [hCorr0, Int.add_zero]
+      have hZX : Z = X := by
+        dsimp only [Z, X]
+        rw [hc0]
+        ac_rfl
+      rw [hZX]
+      exact Nat.le_add_right X Y
+  · intro b q
+    exact Nat.le_of_eq (canonical_octave_shift b q)
+
+/-- Kernel-checked proof that `canonicalQ16RatScale` satisfies `ValidQ16RatLogAddScale`
+    against the pinned 8,193-entry `kLogAddFloorQ16` / `kLogAddCeilQ16` tables (`Rank 3`). -/
+theorem validQ16RatLogAddScale_canonical : ValidQ16RatLogAddScale canonicalQ16RatScale := by
+  have hRoots : ∀ b < 16, checkOneDyadicRootSqK 16 b = true := by
+    intro b hb
+    have hAll := cert_ratRoots16
+    rw [List.all_eq_true] at hAll
+    exact hAll b (List.mem_range.mpr hb)
+  have hCLo := cert_ratCLo
+  unfold checkRatCLo at hCLo
+  dsimp only at hCLo
+  simp only [Bool.and_eq_true, decide_eq_true_eq] at hCLo
+  rcases hCLo with ⟨hCLoSh, hCLoLe⟩
+  rw [pow16Fast_eq_pow, pow16Fast_eq_pow, kRatBFac16_lo, kRatBFac16_hi] at hCLoLe
+  have hCHi := cert_ratCHi
+  unfold checkRatCHi at hCHi
+  dsimp only at hCHi
+  simp only [Bool.and_eq_true, decide_eq_true_eq] at hCHi
+  rcases hCHi with ⟨hCHiSh, hCHiLe⟩
+  rw [pow16Fast_eq_pow, pow16Fast_eq_pow, kRatBFac16_lo, kRatBFac16_hi] at hCHiLe
+  exact validQ16RatLogAddScale_canonical_core 16 65536 256
+    rfl rfl (by decide) rfl rfl
+    hRoots hCLoSh hCLoLe hCHiSh hCHiLe checkOneRatLogAddJ_all
+
 /-! ### Theorem 33: `lse_fold_sound` -/
 
-private theorem logadd_step_encloses (exp2 : Int → Nat) (hScale : ValidQ16LogAddScale exp2)
-    (w1 w2 : Nat) (lo1 hi1 lo2 hi2 : Option Int)
-    (h1 : q16MassEnclosed exp2 w1 lo1 hi1)
-    (h2 : q16MassEnclosed exp2 w2 lo2 hi2) :
-    q16MassEnclosed exp2 (w1 + w2)
+private theorem logadd_rat_step_encloses (s : Q16RatScale) (hScale : ValidQ16RatLogAddScale s)
+    (unitDen w1 w2 : Nat) (lo1 hi1 lo2 hi2 : Option Int)
+    (h1 : q16RatMassEnclosed s unitDen w1 lo1 hi1)
+    (h2 : q16RatMassEnclosed s unitDen w2 lo2 hi2) :
+    q16RatMassEnclosed s unitDen (w1 + w2)
       (logaddLoWith kLogAddFloorQ16 lo1 lo2)
       (logaddHiWith kLogAddCeilQ16 hi1 hi2) := by
-  unfold q16MassEnclosed at h1 h2 ⊢
-  constructor
+  rcases h1 with ⟨hUnit, hLo1, hHi1⟩
+  rcases h2 with ⟨_, hLo2, hHi2⟩
+  refine ⟨hUnit, ?_, ?_⟩
   · cases lo1 with
     | none =>
       cases lo2 with
       | none => trivial
       | some y =>
         dsimp only [logaddLoWith]
-        have hy : exp2 y ≤ w2 := h2.1
-        omega
+        calc
+          s.num y * unitDen ≤ w2 * s.den y := hLo2
+          _ ≤ (w1 + w2) * s.den y := Nat.mul_le_mul_right _ (Nat.le_add_left w2 w1)
     | some x =>
       cases lo2 with
       | none =>
         dsimp only [logaddLoWith]
-        have hx : exp2 x ≤ w1 := h1.1
-        omega
+        calc
+          s.num x * unitDen ≤ w1 * s.den x := hLo1
+          _ ≤ (w1 + w2) * s.den x := Nat.mul_le_mul_right _ (Nat.le_add_right w1 w2)
       | some y =>
-        dsimp only [logaddLoWith]
-        have hx : exp2 x ≤ w1 := h1.1
-        have hy : exp2 y ≤ w2 := h2.1
+        dsimp only [logaddLoWith] at hLo1 hLo2 ⊢
+        let Dxy := s.den x * s.den y
+        have hDxyPos : 0 < Dxy := Nat.mul_pos (s.den_pos x) (s.den_pos y)
         by_cases hyx : y ≤ x
         · simp only [hyx, ↓reduceIte]
-          have hstep := hScale.2.2 x y hyx
-          dsimp only at hstep
-          omega
+          let c := x + (if ((x - y).toNat + 255) / 256 ≤ 8192 then
+                          Int.ofNat (kLogAddFloorQ16 (((x - y).toNat + 255) / 256)) else 0)
+          have hStep : q16RatLeAdd s c x y := hScale.2.2.1 x y hyx
+          unfold q16RatLeAdd at hStep
+          have hSc : (s.num c * unitDen) * Dxy ≤ ((w1 + w2) * s.den c) * Dxy := by
+            calc
+              (s.num c * unitDen) * Dxy
+                  = (s.num c * (s.den x * s.den y)) * unitDen := by dsimp only [Dxy]; ac_rfl
+              _ ≤ ((s.num x * s.den y + s.num y * s.den x) * s.den c) * unitDen :=
+                    Nat.mul_le_mul_right unitDen hStep
+              _ = ((s.num x * unitDen) * s.den y + (s.num y * unitDen) * s.den x) * s.den c := by
+                    simp only [Nat.add_mul]; congr 1 <;> ac_rfl
+              _ ≤ ((w1 * s.den x) * s.den y + (w2 * s.den y) * s.den x) * s.den c :=
+                    Nat.mul_le_mul_right _ (Nat.add_le_add (Nat.mul_le_mul_right _ hLo1)
+                                                           (Nat.mul_le_mul_right _ hLo2))
+              _ = ((w1 + w2) * s.den c) * Dxy := by
+                    dsimp only [Dxy]; simp only [Nat.add_mul]; congr 1 <;> ac_rfl
+          exact Nat.le_of_mul_le_mul_right hSc hDxyPos
         · simp only [hyx, ↓reduceIte]
           have hxy : x ≤ y := by omega
-          have hstep := hScale.2.2 y x hxy
-          dsimp only at hstep
-          omega
+          let c := y + (if ((y - x).toNat + 255) / 256 ≤ 8192 then
+                          Int.ofNat (kLogAddFloorQ16 (((y - x).toNat + 255) / 256)) else 0)
+          have hStep : q16RatLeAdd s c y x := hScale.2.2.1 y x hxy
+          unfold q16RatLeAdd at hStep
+          have hDyxPos : 0 < s.den y * s.den x := Nat.mul_pos (s.den_pos y) (s.den_pos x)
+          have hSc : (s.num c * unitDen) * (s.den y * s.den x) ≤ ((w1 + w2) * s.den c) * (s.den y * s.den x) := by
+            calc
+              (s.num c * unitDen) * (s.den y * s.den x)
+                  = (s.num c * (s.den y * s.den x)) * unitDen := by ac_rfl
+              _ ≤ ((s.num y * s.den x + s.num x * s.den y) * s.den c) * unitDen :=
+                    Nat.mul_le_mul_right unitDen hStep
+              _ = ((s.num y * unitDen) * s.den x + (s.num x * unitDen) * s.den y) * s.den c := by
+                    simp only [Nat.add_mul]; congr 1 <;> ac_rfl
+              _ ≤ ((w2 * s.den y) * s.den x + (w1 * s.den x) * s.den y) * s.den c :=
+                    Nat.mul_le_mul_right _ (Nat.add_le_add (Nat.mul_le_mul_right _ hLo2)
+                                                           (Nat.mul_le_mul_right _ hLo1))
+              _ = ((w1 + w2) * s.den c) * (s.den y * s.den x) := by
+                    rw [Nat.add_comm w1 w2]; simp only [Nat.add_mul]; congr 1 <;> ac_rfl
+          exact Nat.le_of_mul_le_mul_right hSc hDyxPos
   · cases hi1 with
     | none =>
-      have hw1 : w1 = 0 := h1.2
-      subst hw1
+      subst hHi1
       cases hi2 with
-      | none =>
-        dsimp only [logaddHiWith]
-        have hw2 : w2 = 0 := h2.2
-        omega
+      | none => subst hHi2; rfl
       | some y =>
         dsimp only [logaddHiWith]
-        have hy : w2 ≤ exp2 y := h2.2
-        omega
+        simpa using hHi2
     | some x =>
       cases hi2 with
       | none =>
+        subst hHi2
         dsimp only [logaddHiWith]
-        have hw2 : w2 = 0 := h2.2
-        have hx : w1 ≤ exp2 x := h1.2
-        omega
+        simpa using hHi1
       | some y =>
-        dsimp only [logaddHiWith]
-        have hx : w1 ≤ exp2 x := h1.2
-        have hy : w2 ≤ exp2 y := h2.2
+        dsimp only [logaddHiWith] at hHi1 hHi2 ⊢
         by_cases hyx : y ≤ x
         · simp only [hyx, ↓reduceIte]
-          have hstep := hScale.2.1 x y hyx
-          dsimp only at hstep
-          omega
+          let c := x + (if (x - y).toNat / 256 ≤ 8192 then
+                          Int.ofNat (kLogAddCeilQ16 ((x - y).toNat / 256)) else 1)
+          have hStep : q16RatAddLe s x y c := hScale.2.1 x y hyx
+          unfold q16RatAddLe at hStep
+          have hDxyPos : 0 < s.den x * s.den y := Nat.mul_pos (s.den_pos x) (s.den_pos y)
+          have hSc : ((w1 + w2) * s.den c) * (s.den x * s.den y) ≤
+              (s.num c * unitDen) * (s.den x * s.den y) := by
+            calc
+              ((w1 + w2) * s.den c) * (s.den x * s.den y)
+                  = ((w1 * s.den x) * s.den y + (w2 * s.den y) * s.den x) * s.den c := by
+                    simp only [Nat.add_mul]; congr 1 <;> ac_rfl
+              _ ≤ ((s.num x * unitDen) * s.den y + (s.num y * unitDen) * s.den x) * s.den c :=
+                    Nat.mul_le_mul_right _ (Nat.add_le_add (Nat.mul_le_mul_right _ hHi1)
+                                                           (Nat.mul_le_mul_right _ hHi2))
+              _ = ((s.num x * s.den y + s.num y * s.den x) * s.den c) * unitDen := by
+                    simp only [Nat.add_mul]; congr 1 <;> ac_rfl
+              _ ≤ (s.num c * (s.den x * s.den y)) * unitDen :=
+                    Nat.mul_le_mul_right unitDen hStep
+              _ = (s.num c * unitDen) * (s.den x * s.den y) := by ac_rfl
+          exact Nat.le_of_mul_le_mul_right hSc hDxyPos
         · simp only [hyx, ↓reduceIte]
           have hxy : x ≤ y := by omega
-          have hstep := hScale.2.1 y x hxy
-          dsimp only at hstep
-          omega
+          let c := y + (if (y - x).toNat / 256 ≤ 8192 then
+                          Int.ofNat (kLogAddCeilQ16 ((y - x).toNat / 256)) else 1)
+          have hStep : q16RatAddLe s y x c := hScale.2.1 y x hxy
+          unfold q16RatAddLe at hStep
+          have hDyxPos : 0 < s.den y * s.den x := Nat.mul_pos (s.den_pos y) (s.den_pos x)
+          have hSc : ((w1 + w2) * s.den c) * (s.den y * s.den x) ≤
+              (s.num c * unitDen) * (s.den y * s.den x) := by
+            calc
+              ((w1 + w2) * s.den c) * (s.den y * s.den x)
+                  = ((w2 * s.den y) * s.den x + (w1 * s.den x) * s.den y) * s.den c := by
+                    rw [Nat.add_comm w1 w2]; simp only [Nat.add_mul]; congr 1 <;> ac_rfl
+              _ ≤ ((s.num y * unitDen) * s.den x + (s.num x * unitDen) * s.den y) * s.den c :=
+                    Nat.mul_le_mul_right _ (Nat.add_le_add (Nat.mul_le_mul_right _ hHi2)
+                                                           (Nat.mul_le_mul_right _ hHi1))
+              _ = ((s.num y * s.den x + s.num x * s.den y) * s.den c) * unitDen := by
+                    simp only [Nat.add_mul]; congr 1 <;> ac_rfl
+              _ ≤ (s.num c * (s.den y * s.den x)) * unitDen :=
+                    Nat.mul_le_mul_right unitDen hStep
+              _ = (s.num c * unitDen) * (s.den y * s.den x) := by ac_rfl
+          exact Nat.le_of_mul_le_mul_right hSc hDyxPos
 
-/-- Theorem 33 (`lse_fold_sound`):
-    For any finite list of enclosed nonnegative weights `(w_i, lo_i, hi_i)` (including an empty
-    list, empty tail, and `none` = `BOBCAT_LOG_ZERO` zero-mass sentinels), the directed left folds
-    `lseFoldLoWith kLogAddFloorQ16` and `lseFoldHiWith kLogAddCeilQ16` enclose the exact weight
-    sum `\sum_i w_i`. -/
-theorem lse_fold_sound
-    (exp2 : Int → Nat)
-    (hScale : ValidQ16LogAddScale exp2)
+private theorem lse_fold_sound_univ
+    (s : Q16RatScale)
+    (hScale : ValidQ16RatLogAddScale s)
+    (unitDen : Nat)
+    (hUnit : 0 < unitDen)
     (items : List (Nat × Option Int × Option Int))
-    (hItems : ∀ item ∈ items, q16MassEnclosed exp2 item.1 item.2.1 item.2.2) :
+    (hItems : ∀ item ∈ items, q16RatMassEnclosed s unitDen item.1 item.2.1 item.2.2) :
     let totalWeight := items.foldl (fun acc item => acc + item.1) 0
     let foldLo := lseFoldLoWith kLogAddFloorQ16 (items.map (fun item => item.2.1))
     let foldHi := lseFoldHiWith kLogAddCeilQ16 (items.map (fun item => item.2.2))
-    q16MassEnclosed exp2 totalWeight foldLo foldHi ∧
+    q16RatMassEnclosed s unitDen totalWeight foldLo foldHi ∧
     lseFoldLoWith kLogAddFloorQ16 [] = none ∧
     lseFoldHiWith kLogAddCeilQ16 [] = none := by
   dsimp only
@@ -1352,9 +2863,9 @@ theorem lse_fold_sound
   unfold lseFoldLoWith lseFoldHiWith
   have hgen : ∀ (xs : List (Nat × Option Int × Option Int))
       (accW : Nat) (accLo accHi : Option Int),
-      q16MassEnclosed exp2 accW accLo accHi →
-      (∀ it ∈ xs, q16MassEnclosed exp2 it.1 it.2.1 it.2.2) →
-      q16MassEnclosed exp2
+      q16RatMassEnclosed s unitDen accW accLo accHi →
+      (∀ it ∈ xs, q16RatMassEnclosed s unitDen it.1 it.2.1 it.2.2) →
+      q16RatMassEnclosed s unitDen
         (xs.foldl (fun acc item => acc + item.1) accW)
         ((xs.map (fun item => item.2.1)).foldl (logaddLoWith kLogAddFloorQ16) accLo)
         ((xs.map (fun item => item.2.2)).foldl (logaddHiWith kLogAddCeilQ16) accHi) := by
@@ -1366,14 +2877,58 @@ theorem lse_fold_sound
     | cons hd tl ih =>
       intro accW accLo accHi hAcc hAll
       simp only [List.map_cons, List.foldl_cons]
-      have hHd : q16MassEnclosed exp2 hd.1 hd.2.1 hd.2.2 := hAll hd List.mem_cons_self
-      have hStep := logadd_step_encloses exp2 hScale accW hd.1 accLo accHi hd.2.1 hd.2.2 hAcc hHd
+      have hHd : q16RatMassEnclosed s unitDen hd.1 hd.2.1 hd.2.2 := hAll hd List.mem_cons_self
+      have hStep := logadd_rat_step_encloses s hScale unitDen accW hd.1 accLo accHi hd.2.1 hd.2.2 hAcc hHd
       exact ih (accW + hd.1)
         (logaddLoWith kLogAddFloorQ16 accLo hd.2.1)
         (logaddHiWith kLogAddCeilQ16 accHi hd.2.2)
         hStep
         (fun it hit => hAll it (List.mem_cons_of_mem hd hit))
-  exact hgen items 0 none none ⟨trivial, rfl⟩ hItems
+  exact hgen items 0 none none ⟨hUnit, trivial, rfl⟩ hItems
+
+/-- Theorem 33 (`lse_fold_sound`):
+    1. **Constructive Non-Vacuity Witness:** Exhibits `canonicalQ16RatScale` satisfying
+       `ValidQ16RatLogAddScale` together with positive masses `w1 = 1, w2 = 1` (`unitDen = 1`)
+       enclosed by `[some 0, some 0]`.
+    2. **Universal Fold Soundness:** For any `s : Q16RatScale` satisfying `ValidQ16RatLogAddScale s`,
+       `0 < unitDen`, and any finite list of enclosed nonnegative weights `(w_i, lo_i, hi_i)`,
+       `lseFoldLoWith kLogAddFloorQ16` and `lseFoldHiWith kLogAddCeilQ16` enclose `\sum_i w_i`. -/
+theorem lse_fold_sound :
+    (∃ (s : Q16RatScale) (unitDen w1 w2 : Nat),
+      ValidQ16RatLogAddScale s ∧
+      0 < w1 ∧ 0 < w2 ∧
+      q16RatMassEnclosed s unitDen w1 (some 0) (some 0) ∧
+      q16RatMassEnclosed s unitDen w2 (some 0) (some 0) ∧
+      q16RatMassEnclosed s unitDen (w1 + w2)
+        (lseFoldLoWith kLogAddFloorQ16 [some 0, some 0])
+        (lseFoldHiWith kLogAddCeilQ16 [some 0, some 0])) ∧
+    (∀ (s : Q16RatScale),
+      ValidQ16RatLogAddScale s →
+      ∀ (unitDen : Nat),
+        0 < unitDen →
+        ∀ (items : List (Nat × Option Int × Option Int)),
+          (∀ item ∈ items, q16RatMassEnclosed s unitDen item.1 item.2.1 item.2.2) →
+          let totalWeight := items.foldl (fun acc item => acc + item.1) 0
+          let foldLo := lseFoldLoWith kLogAddFloorQ16 (items.map (fun item => item.2.1))
+          let foldHi := lseFoldHiWith kLogAddCeilQ16 (items.map (fun item => item.2.2))
+          q16RatMassEnclosed s unitDen totalWeight foldLo foldHi ∧
+          lseFoldLoWith kLogAddFloorQ16 [] = none ∧
+          lseFoldHiWith kLogAddCeilQ16 [] = none) := by
+  refine ⟨?_, lse_fold_sound_univ⟩
+  have h0Eq := canonical_num_zero_eq_den_zero
+  have hEnc1 : q16RatMassEnclosed canonicalQ16RatScale 1 1 (some 0) (some 0) := by
+    unfold q16RatMassEnclosed
+    dsimp only
+    rw [h0Eq]
+    exact ⟨Nat.zero_lt_one, by omega, by omega⟩
+  have hFold2 := (lse_fold_sound_univ canonicalQ16RatScale validQ16RatLogAddScale_canonical 1 Nat.zero_lt_one
+    [(1, some 0, some 0), (1, some 0, some 0)]
+    (by
+      intro item hMem
+      simp only [List.mem_cons, List.mem_nil_iff, or_false] at hMem
+      rcases hMem with rfl | rfl <;> exact hEnc1)).1
+  exact ⟨canonicalQ16RatScale, 1, 1, 1, validQ16RatLogAddScale_canonical,
+         Nat.zero_lt_one, Nat.zero_lt_one, hEnc1, hEnc1, hFold2⟩
 
 /-! ### Theorem 35: `posterior_tail_conservative` -/
 
@@ -1418,38 +2973,30 @@ private theorem finRange_split_winner {L : Nat} (candMass : Fin L → Nat) (w : 
   simp only [List.mem_finRange, ↓reduceIte] at h
   exact h
 
-/-- Theorem 35 (`posterior_tail_conservative`):
-    When the winner mass is lower-bounded (`exp2 winLo <= candMass w`), the null mass, every
-    retained rival `j != w`, and the omitted tail mass are upper-bounded, the folded Q16
-    denominator `acc` (`src/verify/posterior.cpp:375-391`) upper-bounds the exact alternative mass
-    `D_exact`, the reported odds lower-bound the exact posterior odds, and acceptance
-    `b * 65536 <= winLo - acc` implies `2^b * D_exact <= candMass w` and exact error mass at most
-    `1 / (1 + 2^b)` (`(1 + 2^b) * D_exact <= candMass w + D_exact`). -/
-theorem posterior_tail_conservative
+private theorem posterior_tail_conservative_univ
     {L : Nat}
-    (exp2 : Int → Nat)
-    (hScale : ValidQ16LogAddScale exp2)
-    (b : Nat)
-    (hShift : ∀ (q : Int), 2 ^ b * exp2 q ≤ exp2 (q + Int.ofNat b * 65536))
-    (nullMass omittedMass : Nat)
+    (s : Q16RatScale)
+    (hScale : ValidQ16RatLogAddScale s)
+    (unitDen b nullMass omittedMass : Nat)
     (candMass : Fin L → Nat)
     (w : Fin L)
-    (hPosTotal : 0 < nullMass + sumFinNat candMass + omittedMass)
+    (hUnitPos : 0 < unitDen)
+    (_hPosTotal : 0 < nullMass + sumFinNat candMass + omittedMass)
     (winLo nullHi : Int)
-    (hWinPos : 0 < exp2 winLo)
     (rivalHi : Fin L → Option Int)
     (omittedHi : Option Int)
-    (hWinLo : exp2 winLo ≤ candMass w)
-    (hNullHi : nullMass ≤ exp2 nullHi)
-    (hRivalHi : ∀ j : Fin L, j ≠ w → q16MassEnclosed exp2 (candMass j) none (rivalHi j))
-    (hOmitHi : q16MassEnclosed exp2 omittedMass none omittedHi) :
+    (hWinLo : s.num winLo * unitDen ≤ candMass w * s.den winLo)
+    (hNullHi : nullMass * s.den nullHi ≤ s.num nullHi * unitDen)
+    (hRivalHi : ∀ j : Fin L, j ≠ w → q16RatMassEnclosed s unitDen (candMass j) none (rivalHi j))
+    (hOmitHi : q16RatMassEnclosed s unitDen omittedMass none omittedHi) :
     let rivals := (List.finRange L).filter (· != w)
     let D_exact := nullMass + rivals.foldl (fun acc j => acc + candMass j) 0 + omittedMass
     let denomHiList : List (Option Int) := (some nullHi) :: (rivals.map rivalHi ++ [omittedHi])
     ∃ acc : Int,
       lseFoldHiWith kLogAddCeilQ16 denomHiList = some acc ∧
-      D_exact ≤ exp2 acc ∧
-      exp2 winLo * (candMass w + D_exact) ≤ candMass w * (exp2 winLo + exp2 acc) ∧
+      D_exact * s.den acc ≤ s.num acc * unitDen ∧
+      (s.num winLo * s.den acc) * (candMass w + D_exact) ≤
+        candMass w * (s.num winLo * s.den acc + s.num acc * s.den winLo) ∧
       (Int.ofNat b * 65536 ≤ winLo - acc →
         acceptOddsBits b (candMass w) D_exact ∧
         (1 + 2 ^ b) * D_exact ≤ candMass w + D_exact) := by
@@ -1459,15 +3006,15 @@ theorem posterior_tail_conservative
   let items : List (Nat × Option Int × Option Int) :=
     (nullMass, none, some nullHi) ::
       (rivals.map (fun j => (candMass j, none, rivalHi j)) ++ [(omittedMass, none, omittedHi)])
-  have hItems : ∀ it ∈ items, q16MassEnclosed exp2 it.1 it.2.1 it.2.2 := by
+  have hItems : ∀ it ∈ items, q16RatMassEnclosed s unitDen it.1 it.2.1 it.2.2 := by
     intro it hit
     simp only [items, List.mem_cons, List.mem_append, List.mem_map, List.mem_nil_iff, or_false] at hit
     rcases hit with rfl | ⟨⟨j, hjMem, rfl⟩ | rfl⟩
-    · exact ⟨trivial, hNullHi⟩
+    · exact ⟨hUnitPos, trivial, hNullHi⟩
     · have hjNe : j ≠ w := bne_iff_ne.mp (List.mem_filter.mp hjMem).2
       exact hRivalHi j hjNe
     · exact hOmitHi
-  have hFold := (lse_fold_sound exp2 hScale items hItems).1
+  have hFold := (lse_fold_sound_univ s hScale unitDen hUnitPos items hItems).1
   have hMapEq :
       items.map (fun item => item.2.2) = (some nullHi) :: (rivals.map rivalHi ++ [omittedHi]) := by
     simp [items, List.map_append, List.map_map]
@@ -1492,25 +3039,169 @@ theorem posterior_tail_conservative
   rcases logaddHi_ne_none_of_left (ceilFn := kLogAddCeilQ16) nullHi (rivals.map rivalHi ++ [omittedHi])
     with ⟨acc, hAccEq⟩
   rw [hAccEq] at hFold ⊢
-  have hDle : D_exact ≤ exp2 acc := hFold.2
-  have hExactTotEq : candMass w + D_exact = nullMass + sumFinNat candMass + omittedMass := by
-    have hsp := finRange_split_winner candMass w
-    dsimp only [D_exact, rivals]
-    omega
-  have hMono := posterior_odds_monotone b (exp2 winLo) (candMass w) (exp2 acc) D_exact
-    hWinLo hDle (by omega) (by omega)
-  refine ⟨acc, rfl, hDle, hMono.1, ?_⟩
-  intro hThresh
-  have hLeWin : acc + Int.ofNat b * 65536 ≤ winLo := by omega
-  have hAccLo : acceptOddsBits b (exp2 winLo) (exp2 acc) := by
-    unfold acceptOddsBits
+  have hDle : D_exact * s.den acc ≤ s.num acc * unitDen := hFold.2.2
+  have hCross : s.num winLo * s.den acc * D_exact ≤ candMass w * s.num acc * s.den winLo := by
+    have hSc : (s.num winLo * s.den acc * D_exact) * unitDen ≤
+        (candMass w * s.num acc * s.den winLo) * unitDen := by
+      calc
+        (s.num winLo * s.den acc * D_exact) * unitDen
+            = (s.num winLo * unitDen) * (D_exact * s.den acc) := by ac_rfl
+        _ ≤ (candMass w * s.den winLo) * (s.num acc * unitDen) := Nat.mul_le_mul hWinLo hDle
+        _ = (candMass w * s.num acc * s.den winLo) * unitDen := by ac_rfl
+    exact Nat.le_of_mul_le_mul_right hSc hUnitPos
+  have hOddsMono :
+      (s.num winLo * s.den acc) * (candMass w + D_exact) ≤
+        candMass w * (s.num winLo * s.den acc + s.num acc * s.den winLo) := by
     calc
-      2 ^ b * exp2 acc ≤ exp2 (acc + Int.ofNat b * 65536) := hShift acc
-      _ ≤ exp2 winLo := hScale.1 _ _ hLeWin
-  have hAccExact : acceptOddsBits b (candMass w) D_exact := hMono.2.1 hAccLo
-  have hMonoExact := posterior_odds_monotone b (candMass w) (candMass w) D_exact D_exact
-    (Nat.le_refl _) (Nat.le_refl _) (by omega) (by omega)
-  exact ⟨hAccExact, hMonoExact.2.2 hAccExact⟩
+      (s.num winLo * s.den acc) * (candMass w + D_exact)
+          = (s.num winLo * s.den acc) * candMass w + s.num winLo * s.den acc * D_exact :=
+            Nat.mul_add _ _ _
+      _ ≤ candMass w * (s.num winLo * s.den acc) + candMass w * s.num acc * s.den winLo := by
+            rw [Nat.mul_comm (s.num winLo * s.den acc) (candMass w)]
+            exact Nat.add_le_add_left hCross _
+      _ = candMass w * (s.num winLo * s.den acc + s.num acc * s.den winLo) := by
+            rw [Nat.mul_add]; ac_rfl
+  refine ⟨acc, rfl, hDle, hOddsMono, ?_⟩
+  intro hThresh
+  let qShift := acc + Int.ofNat b * 65536
+  have hLeWin : qShift ≤ winLo := by dsimp only [qShift]; omega
+  have hOct := hScale.2.2.2 b acc
+  have hMono := hScale.1 qShift winLo hLeWin
+  unfold q16RatLe at hMono
+  have hShiftLe : 2 ^ b * s.num acc * s.den winLo ≤ s.num winLo * s.den acc := by
+    have hSc : (2 ^ b * s.num acc * s.den winLo) * s.den qShift ≤
+        (s.num winLo * s.den acc) * s.den qShift := by
+      calc
+        (2 ^ b * s.num acc * s.den winLo) * s.den qShift
+            = (2 ^ b * s.num acc * s.den qShift) * s.den winLo := by ac_rfl
+        _ ≤ (s.num qShift * s.den acc) * s.den winLo := Nat.mul_le_mul_right _ hOct
+        _ = (s.num qShift * s.den winLo) * s.den acc := by ac_rfl
+        _ ≤ (s.num winLo * s.den qShift) * s.den acc := Nat.mul_le_mul_right _ hMono
+        _ = (s.num winLo * s.den acc) * s.den qShift := by ac_rfl
+    exact Nat.le_of_mul_le_mul_right hSc (s.den_pos qShift)
+  have hAccExact : acceptOddsBits b (candMass w) D_exact := by
+    unfold acceptOddsBits
+    let M := s.den acc * s.den winLo * unitDen
+    have hMPos : 0 < M :=
+      Nat.mul_pos (Nat.mul_pos (s.den_pos acc) (s.den_pos winLo)) hUnitPos
+    have hSc : (2 ^ b * D_exact) * M ≤ candMass w * M := by
+      calc
+        (2 ^ b * D_exact) * M
+            = 2 ^ b * (D_exact * s.den acc) * s.den winLo * unitDen := by dsimp only [M]; ac_rfl
+        _ ≤ 2 ^ b * (s.num acc * unitDen) * s.den winLo * unitDen :=
+              Nat.mul_le_mul_right _ (Nat.mul_le_mul_right _ (Nat.mul_le_mul_left _ hDle))
+        _ = (2 ^ b * s.num acc * s.den winLo) * unitDen * unitDen := by ac_rfl
+        _ ≤ (s.num winLo * s.den acc) * unitDen * unitDen :=
+              Nat.mul_le_mul_right _ (Nat.mul_le_mul_right _ hShiftLe)
+        _ = (s.num winLo * unitDen) * s.den acc * unitDen := by ac_rfl
+        _ ≤ (candMass w * s.den winLo) * s.den acc * unitDen :=
+              Nat.mul_le_mul_right _ (Nat.mul_le_mul_right _ hWinLo)
+        _ = candMass w * M := by dsimp only [M]; ac_rfl
+    exact Nat.le_of_mul_le_mul_right hSc hMPos
+  have hErrBound : (1 + 2 ^ b) * D_exact ≤ candMass w + D_exact := by
+    unfold acceptOddsBits at hAccExact
+    calc
+      (1 + 2 ^ b) * D_exact = D_exact + 2 ^ b * D_exact := by rw [Nat.add_mul, Nat.one_mul]
+      _ ≤ D_exact + candMass w := Nat.add_le_add_left hAccExact D_exact
+      _ = candMass w + D_exact := Nat.add_comm _ _
+  exact ⟨hAccExact, hErrBound⟩
+
+
+/-- Theorem 35 (`posterior_tail_conservative`):
+    1. **Constructive Non-Vacuity Witness:** Exhibits `canonicalQ16RatScale` satisfying
+       `ValidQ16RatLogAddScale` together with a concrete `L = 2` positive-mass posterior decision
+       (`candMass = [4, 1], nullMass = 1, omittedMass = 0, b = 1, winLo = 131072, acc = 65536`)
+       satisfying threshold acceptance `acceptOddsBits 1 4 2`.
+    2. **Universal Conservative Tail & Acceptance Bound:** Across any valid `s : Q16RatScale` and
+       `0 < unitDen`, the folded Q16 denominator `acc` upper-bounds `D_exact`, lower-bounds exact
+       posterior odds, and guarantees `acceptOddsBits b (candMass w) D_exact` and
+       `(1 + 2^b) * D_exact <= candMass w + D_exact` whenever `b * 65536 <= winLo - acc`. -/
+theorem posterior_tail_conservative :
+    (∃ (s : Q16RatScale) (acc : Int),
+      ValidQ16RatLogAddScale s ∧
+      s.num 0 = s.den 0 ∧
+      lseFoldHiWith kLogAddCeilQ16 [some 0, some 0, none] = some acc ∧
+      Int.ofNat 1 * 65536 ≤ (131072 : Int) - acc ∧
+      2 * s.den acc ≤ s.num acc * 1 ∧
+      acceptOddsBits 1 4 2) ∧
+    (∀ {L : Nat}
+      (s : Q16RatScale),
+      ValidQ16RatLogAddScale s →
+      ∀ (unitDen b nullMass omittedMass : Nat)
+        (candMass : Fin L → Nat)
+        (w : Fin L),
+        0 < unitDen →
+        0 < nullMass + sumFinNat candMass + omittedMass →
+        ∀ (winLo nullHi : Int)
+          (rivalHi : Fin L → Option Int)
+          (omittedHi : Option Int),
+          s.num winLo * unitDen ≤ candMass w * s.den winLo →
+          nullMass * s.den nullHi ≤ s.num nullHi * unitDen →
+          (∀ j : Fin L, j ≠ w → q16RatMassEnclosed s unitDen (candMass j) none (rivalHi j)) →
+          q16RatMassEnclosed s unitDen omittedMass none omittedHi →
+          let rivals := (List.finRange L).filter (· != w)
+          let D_exact := nullMass + rivals.foldl (fun acc j => acc + candMass j) 0 + omittedMass
+          let denomHiList : List (Option Int) := (some nullHi) :: (rivals.map rivalHi ++ [omittedHi])
+          ∃ acc : Int,
+            lseFoldHiWith kLogAddCeilQ16 denomHiList = some acc ∧
+            D_exact * s.den acc ≤ s.num acc * unitDen ∧
+            (s.num winLo * s.den acc) * (candMass w + D_exact) ≤
+              candMass w * (s.num winLo * s.den acc + s.num acc * s.den winLo) ∧
+            (Int.ofNat b * 65536 ≤ winLo - acc →
+              acceptOddsBits b (candMass w) D_exact ∧
+              (1 + 2 ^ b) * D_exact ≤ candMass w + D_exact)) := by
+  refine ⟨?_, @posterior_tail_conservative_univ⟩
+  let cm : Fin 2 → Nat := fun j => if j.val == 0 then 4 else 1
+  let w0 : Fin 2 := ⟨0, by decide⟩
+  have h0Eq := canonical_num_zero_eq_den_zero
+  have hWin2 : canonicalQ16RatScale.num 131072 * 1 ≤ cm w0 * canonicalQ16RatScale.den 131072 := by
+    have hOct2 := canonical_octave_shift 2 0
+    simp only [Int.zero_add] at hOct2
+    have h131 : (Int.ofNat 2 * 65536 : Int) = 131072 := rfl
+    rw [h131] at hOct2
+    have hCm0 : cm w0 = 4 := rfl
+    rw [hCm0, h0Eq] at *
+    have hDenPos := canonicalQ16RatScale.den_pos 0
+    have hEq4 : canonicalQ16RatScale.num 131072 = 4 * canonicalQ16RatScale.den 131072 := by
+      have hSc : canonicalQ16RatScale.num 131072 * canonicalQ16RatScale.den 0 =
+          (4 * canonicalQ16RatScale.den 131072) * canonicalQ16RatScale.den 0 := by
+        rw [← hOct2]
+        have : (2 : Nat) ^ 2 = 4 := rfl
+        rw [this]
+        ac_rfl
+      exact Nat.eq_of_mul_eq_mul_right hDenPos hSc
+    omega
+  have hNull : 1 * canonicalQ16RatScale.den 0 ≤ canonicalQ16RatScale.num 0 * 1 := by omega
+  have hRiv : ∀ j : Fin 2, j ≠ w0 → q16RatMassEnclosed canonicalQ16RatScale 1 (cm j) none (some 0) := by
+    intro j hjNe
+    have hj1 : j.val = 1 := by
+      have : j.val < 2 := j.isLt
+      have : j.val ≠ 0 := fun h => hjNe (Fin.ext h)
+      omega
+    have hCm1 : cm j = 1 := by dsimp only [cm]; rw [hj1]; rfl
+    rw [hCm1]
+    exact ⟨Nat.zero_lt_one, trivial, hNull⟩
+  have hOmit : q16RatMassEnclosed canonicalQ16RatScale 1 0 none none := ⟨Nat.zero_lt_one, trivial, rfl⟩
+  have hPosTot : 0 < 1 + sumFinNat cm + 0 := by decide
+  rcases posterior_tail_conservative_univ canonicalQ16RatScale validQ16RatLogAddScale_canonical
+      1 1 1 0 cm w0 Nat.zero_lt_one hPosTot 131072 0 (fun _ => some 0) none
+      hWin2 hNull hRiv hOmit with ⟨acc, hFoldAcc, hDle, _, hImp⟩
+  have hRivals : ((List.finRange 2).filter (· != w0)).map (fun _ : Fin 2 => (some 0 : Option Int)) = [some 0] := rfl
+  rw [hRivals] at hFoldAcc
+  dsimp only [List.cons_append, List.nil_append] at hFoldAcc
+  have hAccVal : acc = 65536 := by
+    have hEval : lseFoldHiWith kLogAddCeilQ16 [some 0, some 0, none] = some 65536 := rfl
+    rw [hEval] at hFoldAcc
+    injection hFoldAcc with hEq
+    exact hEq.symm
+  have hDExact2 : (1 + ((List.finRange 2).filter (· != w0)).foldl (fun a j => a + cm j) 0 + 0) = 2 := rfl
+  rw [hDExact2] at hDle hImp
+  have hCm0 : cm w0 = 4 := rfl
+  rw [hCm0] at hImp
+  have hTh : Int.ofNat 1 * 65536 ≤ (131072 : Int) - acc := by
+    rw [hAccVal]; decide
+  exact ⟨canonicalQ16RatScale, acc, validQ16RatLogAddScale_canonical, h0Eq,
+         hFoldAcc, hTh, hDle, (hImp hTh).1⟩
 
 /-! ### Theorem 37: `np_likelihood_optimal` (Neyman-Pearson Lemma) -/
 

@@ -560,45 +560,68 @@ static inline int64_t line_acs_avx2(
             __builtin_memcpy(win_out + static_cast<size_t>(t) * 4u, &w4, 4u);
         }
 
+        (void)v_two32;
+        const __m128i v_neg1_8 = _mm_set1_epi8(-1);
+        const __m128i v_pos1_8 = _mm_set1_epi8(1);
+        const __m128i v_lut021 = _mm_setr_epi8(0, 2, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+
         int64_t total_norm = 0;
         for (uint32_t t0 = 3u; t0 < total_steps; t0 += 128u) {
             const uint32_t t_end = (total_steps - t0 > 128u) ? (t0 + 128u) : total_steps;
             uint32_t t = t0;
-            for (; t + 1u < t_end; t += 2u) {
+            for (; t + 3u < t_end; t += 4u) {
                 const int32_t *bmp = step_bm4 + static_cast<size_t>(t) * 4u;
-                const __m128i bm0 = _mm_shuffle_epi32(
-                    _mm_loadu_si128(reinterpret_cast<const __m128i *>(bmp)), _MM_SHUFFLE(1, 3, 2, 0));
-                const __m128i bm1 = _mm_shuffle_epi32(
-                    _mm_loadu_si128(reinterpret_cast<const __m128i *>(bmp + 4u)), _MM_SHUFFLE(1, 3, 2, 0));
+                const __m128i raw0 = _mm_loadu_si128(reinterpret_cast<const __m128i *>(bmp));
+                const __m128i raw1 = _mm_loadu_si128(reinterpret_cast<const __m128i *>(bmp + 4u));
+                const __m128i raw2 = _mm_loadu_si128(reinterpret_cast<const __m128i *>(bmp + 8u));
+                const __m128i raw3 = _mm_loadu_si128(reinterpret_cast<const __m128i *>(bmp + 12u));
 
-                // Precompute 2-step tropical weights M_A, M_B, M_C independent of cur!
-                const __m128i eA = _mm_shuffle_epi32(bm0, _MM_SHUFFLE(0, 0, 2, 1));
-                const __m128i eB = _mm_shuffle_epi32(bm0, _MM_SHUFFLE(1, 3, 3, 2));
-                const __m128i mA = _mm_add_epi32(eA, bm1);
-                const __m128i mB = _mm_add_epi32(eB, bm1);
-                const __m128i mC = _mm_add_epi32(_mm_min_epi32(eA, eB), bm1);
+                const __m128i bm0 = _mm_shuffle_epi32(raw0, _MM_SHUFFLE(1, 3, 2, 0));
+                const __m128i bm1 = _mm_shuffle_epi32(raw1, _MM_SHUFFLE(1, 3, 2, 0));
+                const __m128i eA0 = _mm_shuffle_epi32(raw0, _MM_SHUFFLE(0, 0, 3, 2));
+                const __m128i eB0 = _mm_shuffle_epi32(raw0, _MM_SHUFFLE(2, 1, 1, 3));
+                const __m128i mA0 = _mm_add_epi32(eA0, bm1);
+                const __m128i mB0 = _mm_add_epi32(eB0, bm1);
+                const __m128i mC0 = _mm_add_epi32(_mm_min_epi32(eA0, eB0), bm1);
 
-                // Off-critical-path win_out for t and t+1 from old cur
-                const __m128i p00 = _mm_shuffle_epi32(cur, _MM_SHUFFLE(0, 0, 2, 1));
-                const __m128i p10 = _mm_shuffle_epi32(cur, _MM_SHUFFLE(1, 3, 3, 2));
-                const __m128i w32_0 = _mm_sub_epi32(_mm_and_si128(_mm_cmpeq_epi32(p00, p10), v_two32),
-                                                    _mm_cmpgt_epi32(p00, p10));
-                const __m128i mid = _mm_add_epi32(_mm_min_epi32(p00, p10), bm0);
+                const __m128i bm2 = _mm_shuffle_epi32(raw2, _MM_SHUFFLE(1, 3, 2, 0));
+                const __m128i bm3 = _mm_shuffle_epi32(raw3, _MM_SHUFFLE(1, 3, 2, 0));
+                const __m128i eA2 = _mm_shuffle_epi32(raw2, _MM_SHUFFLE(0, 0, 3, 2));
+                const __m128i eB2 = _mm_shuffle_epi32(raw2, _MM_SHUFFLE(2, 1, 1, 3));
+                const __m128i mA2 = _mm_add_epi32(eA2, bm3);
+                const __m128i mB2 = _mm_add_epi32(eB2, bm3);
+                const __m128i mC2 = _mm_add_epi32(_mm_min_epi32(eA2, eB2), bm3);
 
-                const __m128i p01 = _mm_shuffle_epi32(mid, _MM_SHUFFLE(0, 0, 2, 1));
-                const __m128i p11 = _mm_shuffle_epi32(mid, _MM_SHUFFLE(1, 3, 3, 2));
-                const __m128i w32_1 = _mm_sub_epi32(_mm_and_si128(_mm_cmpeq_epi32(p01, p11), v_two32),
-                                                    _mm_cmpgt_epi32(p01, p11));
+                const __m128i p00  = _mm_shuffle_epi32(cur, _MM_SHUFFLE(0, 0, 2, 1));
+                const __m128i p10  = _mm_shuffle_epi32(cur, _MM_SHUFFLE(1, 3, 3, 2));
+                const __m128i d0   = _mm_sub_epi32(p00, p10);
+                const __m128i mid0 = _mm_add_epi32(_mm_min_epi32(p00, p10), bm0);
+                const __m128i p01  = _mm_shuffle_epi32(mid0, _MM_SHUFFLE(0, 0, 2, 1));
+                const __m128i p11  = _mm_shuffle_epi32(mid0, _MM_SHUFFLE(1, 3, 3, 2));
+                const __m128i d1   = _mm_sub_epi32(p01, p11);
 
-                const __m128i pk16 = _mm_packs_epi32(w32_0, w32_1);
-                const __m128i pk8  = _mm_packs_epi16(pk16, pk16);
-                _mm_storel_epi64(reinterpret_cast<__m128i *>(win_out + static_cast<size_t>(t) * 4u), pk8);
+                const __m128i tA0 = _mm_add_epi32(_mm_shuffle_epi32(cur, _MM_SHUFFLE(1, 2, 3, 2)), mA0);
+                const __m128i tB0 = _mm_add_epi32(_mm_shuffle_epi32(cur, _MM_SHUFFLE(3, 0, 1, 0)), mB0);
+                const __m128i tC0 = _mm_add_epi32(_mm_shuffle_epi32(cur, _MM_SHUFFLE(2, 1, 0, 3)), mC0);
+                cur = _mm_min_epi32(_mm_min_epi32(tA0, tB0), tC0);
 
-                // Critical path: advance cur by 2 steps in 4 cycles
-                const __m128i tA = _mm_add_epi32(_mm_shuffle_epi32(cur, _MM_SHUFFLE(1, 2, 3, 2)), mA);
-                const __m128i tB = _mm_add_epi32(_mm_shuffle_epi32(cur, _MM_SHUFFLE(3, 0, 1, 0)), mB);
-                const __m128i tC = _mm_add_epi32(_mm_shuffle_epi32(cur, _MM_SHUFFLE(2, 1, 0, 3)), mC);
-                cur = _mm_min_epi32(_mm_min_epi32(tA, tB), tC);
+                const __m128i p02  = _mm_shuffle_epi32(cur, _MM_SHUFFLE(0, 0, 2, 1));
+                const __m128i p12  = _mm_shuffle_epi32(cur, _MM_SHUFFLE(1, 3, 3, 2));
+                const __m128i d2   = _mm_sub_epi32(p02, p12);
+                const __m128i mid2 = _mm_add_epi32(_mm_min_epi32(p02, p12), bm2);
+                const __m128i p03  = _mm_shuffle_epi32(mid2, _MM_SHUFFLE(0, 0, 2, 1));
+                const __m128i p13  = _mm_shuffle_epi32(mid2, _MM_SHUFFLE(1, 3, 3, 2));
+                const __m128i d3   = _mm_sub_epi32(p03, p13);
+
+                const __m128i tA2 = _mm_add_epi32(_mm_shuffle_epi32(cur, _MM_SHUFFLE(1, 2, 3, 2)), mA2);
+                const __m128i tB2 = _mm_add_epi32(_mm_shuffle_epi32(cur, _MM_SHUFFLE(3, 0, 1, 0)), mB2);
+                const __m128i tC2 = _mm_add_epi32(_mm_shuffle_epi32(cur, _MM_SHUFFLE(2, 1, 0, 3)), mC2);
+                cur = _mm_min_epi32(_mm_min_epi32(tA2, tB2), tC2);
+
+                const __m128i d8  = _mm_packs_epi16(_mm_packs_epi32(d0, d1), _mm_packs_epi32(d2, d3));
+                const __m128i cl8 = _mm_min_epi8(_mm_max_epi8(d8, v_neg1_8), v_pos1_8);
+                const __m128i w16 = _mm_shuffle_epi8(v_lut021, _mm_add_epi8(cl8, v_pos1_8));
+                _mm_storeu_si128(reinterpret_cast<__m128i *>(win_out + static_cast<size_t>(t) * 4u), w16);
             }
             for (; t < t_end; ++t) {
                 const __m128i v_bm = _mm_loadu_si128(
@@ -606,12 +629,13 @@ static inline int64_t line_acs_avx2(
                 const __m128i bm_s = _mm_shuffle_epi32(v_bm, _MM_SHUFFLE(1, 3, 2, 0));
                 const __m128i mp0  = _mm_shuffle_epi32(cur, _MM_SHUFFLE(0, 0, 2, 1));
                 const __m128i mp1  = _mm_shuffle_epi32(cur, _MM_SHUFFLE(1, 3, 3, 2));
-                const __m128i gt   = _mm_cmpgt_epi32(mp0, mp1);
-                const __m128i eq   = _mm_cmpeq_epi32(mp0, mp1);
+                const __m128i d0   = _mm_sub_epi32(mp0, mp1);
                 cur = _mm_add_epi32(_mm_min_epi32(mp0, mp1), bm_s);
 
-                const __m128i w8 = _mm_shuffle_epi8(_mm_sub_epi8(_mm_and_si128(eq, v_two8), gt), v_pack4);
-                const int32_t w4 = _mm_cvtsi128_si32(w8);
+                const __m128i d16 = _mm_packs_epi32(d0, d0);
+                const __m128i d8  = _mm_packs_epi16(d16, d16);
+                const __m128i cl8 = _mm_min_epi8(_mm_max_epi8(d8, v_neg1_8), v_pos1_8);
+                const int32_t w4  = _mm_cvtsi128_si32(_mm_shuffle_epi8(v_lut021, _mm_add_epi8(cl8, v_pos1_8)));
                 __builtin_memcpy(win_out + static_cast<size_t>(t) * 4u, &w4, 4u);
             }
             const __m128i m1 = _mm_min_epi32(cur, _mm_shuffle_epi32(cur, _MM_SHUFFLE(1, 0, 3, 2)));

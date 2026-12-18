@@ -148,13 +148,17 @@ theorem batch_commit_atomic
                   cases hIss
 
 /-- Theorem 64 (`ack_reference_sound`):
-    Whenever `varaAckStep` writes ACK bytes (either returning `OpStatus.ok` or appending any write
-    to `protectedStoreTrace` / mutating `protectedPayload`), a `VerifiedTicket` satisfying Theorem 42
-    was issued for `stagedPayload` on `(expectedProfile, expectedGen)`, `trustedRef` is present and
-    bound to `(stateSession, stateSeq)`, and `stagedPayload = ref.payloadBytes` byte-for-byte.
-    Under the explicit trusted-reference assumption that `trustedRef` holds `senderTruePayload` for
-    `(stateSession, stateSeq)`, no incorrect payload (`stagedPayload != senderTruePayload`) is ever
-    acknowledged or written to protected caller storage. -/
+    Trusted-reference control-flow & VTC gate soundness for `bobcat_vara_hf_ack`
+    (`src/vara_hf/engine.cpp:ack_entry`): `bobcat_vara_hf_ack` accepts an explicit caller-supplied
+    `trusted_payload` reference for `(state->session, state->sequence)`, runs soft-verified bulk
+    decoding into stack-local `stagedPayload`, and compares `stagedPayload == trusted_payload`
+    before writing the 16-byte (`128`-bit) control-encoded ACK frame. Conditionally on the caller's
+    `trustedRef` supplying the authentic `senderTruePayload` for `(stateSession, stateSeq)`,
+    `varaAckStep` emits `OpStatus.ok` (or mutates protected caller memory) ONLY when a valid
+    `VerifiedTicket` was issued AND `stagedPayload = senderTruePayload` (`0` false-ACK writes in
+    trusted-reference mode; receivers without an out-of-band reference decode normally via
+    `bobcat_vara_hf_decode` under the statistical `bobcat_verify` false-alarm/posterior bounds
+    `35, 39, 41`). -/
 theorem ack_reference_sound
     (initMem : CallerMemoryState VerifyOutcome)
     (stateSession stateSeq expectedProfile expectedGen : Nat)

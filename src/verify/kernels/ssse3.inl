@@ -19,34 +19,23 @@ static inline __m128i ssse3_scale8_u16_to_s16(
     const __m128i u32_lo = _mm_unpacklo_epi16(abs_u16, zero); // 0, 1, 2, 3
     const __m128i u32_hi = _mm_unpackhi_epi16(abs_u16, zero); // 4, 5, 6, 7
 
-    const __m128i p02 = ssse3_rne_shr_u64(_mm_mul_epu32(u32_lo, mult64), shift);
-    const __m128i p13 = ssse3_rne_shr_u64(_mm_mul_epu32(_mm_srli_si128(u32_lo, 4), mult64), shift);
-    const __m128i p46 = ssse3_rne_shr_u64(_mm_mul_epu32(u32_hi, mult64), shift);
-    const __m128i p57 = ssse3_rne_shr_u64(_mm_mul_epu32(_mm_srli_si128(u32_hi, 4), mult64), shift);
-
-    // Clamp > 65535 in 64-bit before narrowing to 32-bit so huge scales never wrap
     const __m128i hi_mask = _mm_set1_epi64x(static_cast<int64_t>(0xFFFFFFFFFFFF0000ULL));
-    const __m128i ov_any = _mm_or_si128(
-        _mm_or_si128(_mm_and_si128(p02, hi_mask), _mm_and_si128(p13, hi_mask)),
-        _mm_or_si128(_mm_and_si128(p46, hi_mask), _mm_and_si128(p57, hi_mask)));
+    const __m128i cap64 = _mm_set1_epi64x(65536);
+    auto cap_lane64 = [&](__m128i p) noexcept -> __m128i {
+        const __m128i z32 = _mm_cmpeq_epi32(_mm_and_si128(p, hi_mask), zero);
+        const __m128i z64 = _mm_and_si128(z32, _mm_shuffle_epi32(z32, 0xB1));
+        return _mm_or_si128(_mm_and_si128(z64, p), _mm_andnot_si128(z64, cap64));
+    };
+
+    const __m128i p02 = cap_lane64(ssse3_rne_shr_u64(_mm_mul_epu32(u32_lo, mult64), shift));
+    const __m128i p13 = cap_lane64(ssse3_rne_shr_u64(_mm_mul_epu32(_mm_srli_si128(u32_lo, 4), mult64), shift));
+    const __m128i p46 = cap_lane64(ssse3_rne_shr_u64(_mm_mul_epu32(u32_hi, mult64), shift));
+    const __m128i p57 = cap_lane64(ssse3_rne_shr_u64(_mm_mul_epu32(_mm_srli_si128(u32_hi, 4), mult64), shift));
 
     __m128i q0123 = _mm_unpacklo_epi32(
         _mm_shuffle_epi8(p02, shuf_pack32), _mm_shuffle_epi8(p13, shuf_pack32));
     __m128i q4567 = _mm_unpacklo_epi32(
         _mm_shuffle_epi8(p46, shuf_pack32), _mm_shuffle_epi8(p57, shuf_pack32));
-
-    if (_mm_movemask_epi8(ov_any) != 0) {
-        // Rare extreme overflow fallback handled lane-by-lane cleanly
-        const __m128i big = _mm_set1_epi32(65536);
-        if (_mm_movemask_epi8(_mm_and_si128(p02, hi_mask)) != 0 ||
-            _mm_movemask_epi8(_mm_and_si128(p13, hi_mask)) != 0) {
-            q0123 = _mm_or_si128(q0123, big);
-        }
-        if (_mm_movemask_epi8(_mm_and_si128(p46, hi_mask)) != 0 ||
-            _mm_movemask_epi8(_mm_and_si128(p57, hi_mask)) != 0) {
-            q4567 = _mm_or_si128(q4567, big);
-        }
-    }
 
     const __m128i gt_lo = _mm_cmpgt_epi32(q0123, lim32);
     const __m128i gt_hi = _mm_cmpgt_epi32(q4567, lim32);

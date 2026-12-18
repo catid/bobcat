@@ -85,17 +85,13 @@ struct Backend {
         Vec acc = zero();
         #if defined(__clang__)
         #pragma clang loop unroll(disable)
+        #elif defined(__GNUC__)
+        #pragma GCC unroll 1
         #endif
-        for (uint32_t c = 0u; c < 4u; ++c) {
-            const uint8_t *base = gf.inv_tbl + (c << 6u);
-            const uint8x16x4_t tbl = {{
-                vld1q_u8(base + 0u),
-                vld1q_u8(base + 16u),
-                vld1q_u8(base + 32u),
-                vld1q_u8(base + 48u)
-            }};
-            const Vec idx = veorq_u8(x, vdupq_n_u8(static_cast<uint8_t>(c << 6u)));
-            acc = veorq_u8(acc, vqtbl4q_u8(tbl, idx));
+        for (uint32_t c = 0u; c < 16u; ++c) {
+            const Vec tbl = vld1q_u8(gf.inv_tbl + (c << 4u));
+            const Vec idx = veorq_u8(x, vdupq_n_u8(static_cast<uint8_t>(c << 4u)));
+            acc = veorq_u8(acc, vqtbl1q_u8(tbl, idx));
         }
         return acc;
     }
@@ -238,16 +234,18 @@ struct Backend {
         // Build r mask inside sc->ev_chunk (caller workspace, 0 stack Q stores!)
         #if defined(__clang__)
         #pragma clang loop vectorize(disable) unroll(disable)
+        #elif defined(__GNUC__)
+        #pragma GCC unroll 1
         #endif
         for (uint32_t k = 0u; k < 32u; ++k) {
+            #if defined(__GNUC__) && !defined(__clang__)
+            __asm__ volatile("" : "+r"(k));
+            #endif
             sc->ev_chunk[k] = (k < r) ? 0xFFu : 0x00u;
         }
         __builtin_memset(sc->ev_chunk + 32u, 0, 16u);
         sc->ev_chunk[32] = 0xFFu;
 
-        const Vec m_om0 = loadu(sc->ev_chunk);
-        const Vec m_om1 = loadu(sc->ev_chunk + 16u);
-        const Vec m_hi1 = loadu(sc->ev_chunk + 32u);
         const Vec z = zero();
 
         Vec v0 = loadu(sc->v_ribm);
@@ -255,54 +253,61 @@ struct Backend {
         Vec v2 = loadu(sc->v_ribm + 32u);
         Vec v3 = loadu(sc->v_ribm + 48u);
 
-        Vec w0 = vandq_u8(m_om0, vextq_u8(z, v0, 15));
-        Vec w1 = vandq_u8(m_om1, vextq_u8(v0, v1, 15));
+        Vec w0 = vandq_u8(loadu(sc->ev_chunk), vextq_u8(z, v0, 15));
+        Vec w1 = vandq_u8(loadu(sc->ev_chunk + 16u), vextq_u8(v0, v1, 15));
         Vec w2 = vextq_u8(z, v2, 15);
-        Vec w3 = vandq_u8(m_hi1, vextq_u8(v2, v3, 15));
+        Vec w3 = vandq_u8(loadu(sc->ev_chunk + 32u), vextq_u8(v2, v3, 15));
 
         uint8_t b = 1u;
         uint32_t L = 0u;
         #if defined(__clang__)
         #pragma clang loop unroll(disable)
+        #elif defined(__GNUC__)
+        #pragma GCC unroll 1
         #endif
         for (uint32_t i = 0u; i < r - e; ++i) {
             const uint32_t idx = e + i;
             const uint8_t d = extract_byte16((idx < 16u) ? v0 : v1, idx);
 
+            const bool swap = (d != 0u) && (2u * L <= i);
             const Vec blo = loadu(gf.mul_lo16[b]);
             const Vec bhi = loadu(gf.mul_hi16[b]);
-            Vec n0 = nibble_map(v0, blo, bhi);
-            Vec n1 = nibble_map(v1, blo, bhi);
-            Vec n2 = nibble_map(v2, blo, bhi);
-            Vec n3 = nibble_map(v3, blo, bhi);
+            const Vec dlo = (d != 0u) ? loadu(gf.mul_lo16[d]) : z;
+            const Vec dhi = (d != 0u) ? loadu(gf.mul_hi16[d]) : z;
 
-            if (d != 0u) {
-                const Vec dlo = loadu(gf.mul_lo16[d]);
-                const Vec dhi = loadu(gf.mul_hi16[d]);
-                n0 = veorq_u8(n0, nibble_map(w0, dlo, dhi));
-                n1 = veorq_u8(n1, nibble_map(w1, dlo, dhi));
-                n2 = veorq_u8(n2, nibble_map(w2, dlo, dhi));
-                n3 = veorq_u8(n3, nibble_map(w3, dlo, dhi));
+            {
+                Vec n0 = nibble_map(v0, blo, bhi);
+                Vec n1 = nibble_map(v1, blo, bhi);
+                if (d != 0u) {
+                    n0 = veorq_u8(n0, nibble_map(w0, dlo, dhi));
+                    n1 = veorq_u8(n1, nibble_map(w1, dlo, dhi));
+                }
+                const Vec b0 = swap ? v0 : w0;
+                const Vec b1 = swap ? v1 : w1;
+                w0 = vandq_u8(loadu(sc->ev_chunk), vextq_u8(z, b0, 15));
+                w1 = vandq_u8(loadu(sc->ev_chunk + 16u), vextq_u8(b0, b1, 15));
+                v0 = n0;
+                v1 = n1;
             }
-
-            const bool swap = (d != 0u) && (2u * L <= i);
-            const Vec b0 = swap ? v0 : w0;
-            const Vec b1 = swap ? v1 : w1;
-            const Vec b2 = swap ? v2 : w2;
-            const Vec b3 = swap ? v3 : w3;
+            {
+                Vec n2 = nibble_map(v2, blo, bhi);
+                Vec n3 = nibble_map(v3, blo, bhi);
+                if (d != 0u) {
+                    n2 = veorq_u8(n2, nibble_map(w2, dlo, dhi));
+                    n3 = veorq_u8(n3, nibble_map(w3, dlo, dhi));
+                }
+                const Vec b2 = swap ? v2 : w2;
+                const Vec b3 = swap ? v3 : w3;
+                const Vec m_hi1 = loadu(sc->ev_chunk + 32u);
+                w2 = vextq_u8(z, b2, 15);
+                w3 = vandq_u8(m_hi1, vextq_u8(b2, b3, 15));
+                v2 = n2;
+                v3 = vandq_u8(m_hi1, n3);
+            }
             if (swap) {
                 L = i + 1u - L;
                 b = d;
             }
-            w0 = vandq_u8(m_om0, vextq_u8(z, b0, 15));
-            w1 = vandq_u8(m_om1, vextq_u8(b0, b1, 15));
-            w2 = vextq_u8(z, b2, 15);
-            w3 = vandq_u8(m_hi1, vextq_u8(b2, b3, 15));
-
-            v0 = n0;
-            v1 = n1;
-            v2 = n2;
-            v3 = vandq_u8(m_hi1, n3);
         }
 
         storeu(sc->v_ribm, v0);

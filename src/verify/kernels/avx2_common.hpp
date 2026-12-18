@@ -29,10 +29,19 @@ namespace bobcat::verify_avx2 {
     const __m256i u32_lo = _mm256_unpacklo_epi16(abs_u16, zero);
     const __m256i u32_hi = _mm256_unpackhi_epi16(abs_u16, zero);
 
-    const __m256i p_lo_ev = rne_shr_u64(_mm256_mul_epu32(u32_lo, mult64), shift);
-    const __m256i p_lo_od = rne_shr_u64(_mm256_mul_epu32(_mm256_srli_si256(u32_lo, 4), mult64), shift);
-    const __m256i p_hi_ev = rne_shr_u64(_mm256_mul_epu32(u32_hi, mult64), shift);
-    const __m256i p_hi_od = rne_shr_u64(_mm256_mul_epu32(_mm256_srli_si256(u32_hi, 4), mult64), shift);
+    (void)hi_mask;
+    const __m256i cap64 = _mm256_set1_epi64x(65536);
+    __m256i p_lo_ev = rne_shr_u64(_mm256_mul_epu32(u32_lo, mult64), shift);
+    __m256i p_lo_od = rne_shr_u64(_mm256_mul_epu32(_mm256_srli_si256(u32_lo, 4), mult64), shift);
+    __m256i p_hi_ev = rne_shr_u64(_mm256_mul_epu32(u32_hi, mult64), shift);
+    __m256i p_hi_od = rne_shr_u64(_mm256_mul_epu32(_mm256_srli_si256(u32_hi, 4), mult64), shift);
+
+    // Clamp each 64-bit lane independently to 65536 before 32-bit pack so an overflowing lane
+    // never wraps modulo 2^32 and never corrupts neighboring lanes in the same vector.
+    p_lo_ev = _mm256_blendv_epi8(p_lo_ev, cap64, _mm256_cmpgt_epi64(p_lo_ev, cap64));
+    p_lo_od = _mm256_blendv_epi8(p_lo_od, cap64, _mm256_cmpgt_epi64(p_lo_od, cap64));
+    p_hi_ev = _mm256_blendv_epi8(p_hi_ev, cap64, _mm256_cmpgt_epi64(p_hi_ev, cap64));
+    p_hi_od = _mm256_blendv_epi8(p_hi_od, cap64, _mm256_cmpgt_epi64(p_hi_od, cap64));
 
     __m256i q_lo = _mm256_unpacklo_epi32(
         _mm256_shuffle_epi8(p_lo_ev, shuf_pack32),
@@ -40,15 +49,6 @@ namespace bobcat::verify_avx2 {
     __m256i q_hi = _mm256_unpacklo_epi32(
         _mm256_shuffle_epi8(p_hi_ev, shuf_pack32),
         _mm256_shuffle_epi8(p_hi_od, shuf_pack32));
-
-    const __m256i ov_lo = _mm256_or_si256(_mm256_and_si256(p_lo_ev, hi_mask), _mm256_and_si256(p_lo_od, hi_mask));
-    const __m256i ov_hi = _mm256_or_si256(_mm256_and_si256(p_hi_ev, hi_mask), _mm256_and_si256(p_hi_od, hi_mask));
-    if (!_mm256_testz_si256(ov_lo, ov_lo)) {
-        q_lo = _mm256_or_si256(q_lo, _mm256_set1_epi32(65536));
-    }
-    if (!_mm256_testz_si256(ov_hi, ov_hi)) {
-        q_hi = _mm256_or_si256(q_hi, _mm256_set1_epi32(65536));
-    }
 
     const __m256i gt_lo = _mm256_cmpgt_epi32(q_lo, lim32);
     const __m256i gt_hi = _mm256_cmpgt_epi32(q_hi, lim32);

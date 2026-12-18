@@ -147,7 +147,10 @@ static bobcat_verify_result_t ref_evaluate_independent(
         if (ev_t) {
             bobcat::verify::CalibratedCellInfo cell{};
             int64_t q_cell = BOBCAT_LOG_ZERO;
-            if (bobcat::verify::lookup_calibrated_cell(pol.calibration_id, pol, &cell) &&
+            if (bobcat::verify::lookup_calibrated_cell(
+                    pol.calibration_id, bobcat::verify::kVerifyStandaloneCellTag, pol, &cell) &&
+                count >= static_cast<size_t>(cell.min_cands) &&
+                (e_np - np_req) >= static_cast<int64_t>(cell.min_np_excess_q16) &&
                 bobcat::verify::compute_cell_posterior_q16(cell, pol, &q_cell)) {
                 flags |= (BOBCAT_V_CALIBRATED | BOBCAT_V_TAIL_BOUND);
                 res.log_post_ratio = q_cell;
@@ -225,12 +228,25 @@ int main() {
             pol.looks = 1u + static_cast<uint32_t>(rng.next() % 64u);
             pol.log_h0_h1_q16 = static_cast<int32_t>(rng.next() % (16u * 65536u));
         } else {
-            pol.model = ((tc & 1u) == 0u) ? BOBCAT_MODEL_SIGN : BOBCAT_MODEL_REFERENCE;
+            struct StandaloneSpec { uint32_t model, fa, odds, looks; };
+            static constexpr StandaloneSpec kStandalone[7] = {
+                { BOBCAT_MODEL_SIGN,      20u,  6u,  2u },
+                { BOBCAT_MODEL_SIGN,      20u,  8u,  2u },
+                { BOBCAT_MODEL_SIGN,      20u, 10u,  1u },
+                { BOBCAT_MODEL_SIGN,      20u, 18u,  1u },
+                { BOBCAT_MODEL_SIGN,      20u, 18u, 16u },
+                { BOBCAT_MODEL_REFERENCE, 20u, 18u,  1u },
+                { BOBCAT_MODEL_REFERENCE, 20u, 18u, 16u },
+            };
+            const StandaloneSpec &ss = kStandalone[rng.next() % 7u];
+            pol.model = ss.model;
             pol.tail_mode = BOBCAT_TAIL_CELL;
-            pol.calibration_id = (pol.model == BOBCAT_MODEL_SIGN) ? 0xe5655cb4u : 0x64648602u;
-            pol.fa_bits = 20u;
-            pol.odds_bits = static_cast<uint32_t>(rng.next() % 28u);
-            pol.looks = 1u + static_cast<uint32_t>(rng.next() % 16u);
+            pol.fa_bits = ss.fa;
+            pol.odds_bits = ss.odds;
+            pol.looks = ss.looks;
+            pol.calibration_id = bobcat::verify::find_calibrated_cell_id(
+                bobcat::verify::kVerifyStandaloneCellTag, pol);
+            CHECK(pol.calibration_id != 0u);
             pol.log_h0_h1_q16 = 0;
         }
         pol.llr_scale_q16 = 16384u + static_cast<uint32_t>(rng.next() % 196608u);

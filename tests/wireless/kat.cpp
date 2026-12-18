@@ -837,6 +837,75 @@ int main() {
         CHECK(tctx[t].err == 0);
     }
 
+    // Rank 4 Regression KAT: Unperformed required_checks bits (e.g. BOBCAT_CHECK_SESSION)
+    // must NEVER be auto-claimed by ADS-B, BLE, RFID Query, or RFID EPC decoders!
+    {
+        size_t ws_sz = 0u, b_sz = 0u, r_sz = 0u;
+        bobcat_adsb_params_t pa{};
+        pa.struct_bytes = sizeof(pa); pa.abi_version = BOBCAT_ABI_VERSION; pa.flags = BOBCAT_EXPERIMENTAL_ADSB; pa.known_address = BOBCAT_NO_INDEX; pa.track_confirmed = 0u; pa.burst_start = BOBCAT_NO_INDEX;
+        bobcat_ble_params_t  pb = { sizeof(pb), BOBCAT_ABI_VERSION, 2u, 88u, 0x8e89bed6u, 0x555555u, 0u, 8u };
+        bobcat_rfid_params_t pq{};
+        pq.struct_bytes = sizeof(pq); pq.abi_version = BOBCAT_ABI_VERSION; pq.profile = BOBCAT_RFID_QUERY;
+        
+        bobcat_rfid_params_t pe{};
+        pe.struct_bytes = sizeof(pe); pe.abi_version = BOBCAT_ABI_VERSION; pe.profile = BOBCAT_RFID_EPC;
+        pe.line.struct_bytes = sizeof(pe.line); pe.line.abi_version = BOBCAT_ABI_VERSION;
+        pe.line.line_code = BOBCAT_FM0; pe.line.data_bits = 128u; pe.line.m = 1u; pe.line.list = 8u;
+        CHECK(bobcat_adsb_workspace_bytes(&pa, &ws_sz) == BOBCAT_OK);
+        CHECK(bobcat_ble_workspace_bytes(&pb, &b_sz) == BOBCAT_OK);
+        CHECK(bobcat_rfid_workspace_bytes(&pe, &r_sz) == BOBCAT_OK);
+        if (b_sz > ws_sz) ws_sz = b_sz;
+        if (r_sz > ws_sz) ws_sz = r_sz;
+        void *w_mem = nullptr;
+        CHECK(posix_memalign(&w_mem, 64u, ws_sz) == 0);
+        bobcat_rw_t w_span = { w_mem, ws_sz };
+
+        bobcat_verify_policy_t pol_sess{};
+        CHECK(bobcat_verify_policy_init(&pol_sess, sizeof(pol_sess)) == BOBCAT_OK);
+        pol_sess.required_checks |= BOBCAT_CHECK_SESSION; // unperformed by all 4 wireless decoders!
+
+        int16_t ref32[32];
+        for (int i = 0; i < 32; ++i) ref32[i] = 3200;
+        bobcat_result_t rep{};
+
+        // 1) BLE S=2
+        const uint8_t pdu[11] = { 0x42, 0x09, 1, 2, 3, 4, 5, 6, 7, 8, 9 };
+        uint8_t chips[66] = {}, guard[16];
+        memset(guard, 0xAA, sizeof(guard));
+        CHECK(bobcat_ble_encode(&shared_ctx, &pb, { pdu, 11u }, w_span, { chips, 66u }) == BOBCAT_OK);
+        int16_t l_ble[526];
+        for (size_t i = 0u; i < 526u; ++i) l_ble[i] = bit_get_msb(chips, i) ? -2400 : 2400;
+        bobcat_rx_t rx_ble = { &pol_sess, { l_ble, 526u, 16u, 0u }, { ref32, 32u, 16u, 0u } };
+        CHECK(bobcat_ble_decode(&shared_ctx, &pb, &rx_ble, w_span, { guard, 11u }, &rep) == BOBCAT_ERR_REJECTED_UNVERIFIED);
+        for (int i = 0; i < 11; ++i) CHECK(guard[i] == 0xAAu);
+
+        // 2) RFID Query (22b: valid command 1000 + ... + CRC-5 -> 0x80, 0x00, 0x40)
+        const uint8_t q_cw[3] = { 0x80u, 0x00u, 0x40u };
+        int16_t l_q[22];
+        for (size_t i = 0u; i < 22u; ++i) l_q[i] = bit_get_msb(q_cw, i) ? -3200 : 3200;
+        bobcat_rx_t rx_q = { &pol_sess, { l_q, 22u, 16u, 0u }, { ref32, 16u, 16u, 0u } };
+        CHECK(bobcat_rfid_decode(&shared_ctx, &pq, &rx_q, w_span, { guard, 3u }, &rep) == BOBCAT_ERR_REJECTED_UNVERIFIED);
+        for (int i = 0; i < 3; ++i) CHECK(guard[i] == 0xAAu);
+
+        // 3) RFID EPC FM0 (128b packet 3000000102030405060708090a0bff27)
+        const uint8_t pkt16[16] = { 0x30,0x00,0x00,0x01,0x02,0x03,0x04,0x05,0x06,0x07,0x08,0x09,0x0a,0x0b,0xff,0x27 };
+        int16_t l_epc[256];
+        uint32_t lvl = 0u;
+        for (uint32_t i = 0u; i < 128u; ++i) {
+            const uint32_t b = bit_get_msb(pkt16, i);
+            const uint32_t a = lvl ^ 1u;
+            const uint32_t d = a ^ (1u - b);
+            lvl = d;
+            l_epc[2u * i]     = a ? -3200 : 3200;
+            l_epc[2u * i + 1] = d ? -3200 : 3200;
+        }
+        bobcat_rx_t rx_epc = { &pol_sess, { l_epc, 256u, 16u, 0u }, { ref32, 16u, 16u, 0u } };
+        CHECK(bobcat_rfid_decode(&shared_ctx, &pe, &rx_epc, w_span, { guard, 14u }, &rep) == BOBCAT_ERR_REJECTED_UNVERIFIED);
+        for (int i = 0; i < 14; ++i) CHECK(guard[i] == 0xAAu);
+
+        free(w_mem);
+    }
+
     printf("PASS: test_wireless_kat (ADS-B opt-in/track/burst, BLE S=2/S=8 SHA-256 KATs, RFID Query/EPC KATs, PROT_READ, 8T stress)\n");
     return 0;
 }

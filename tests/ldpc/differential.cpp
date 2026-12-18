@@ -5,6 +5,8 @@
  */
 
 #include "bobcat/bobcat.h"
+#include "verify/cell_registry.hpp"
+#include <thread>
 #include "ldpc/internal.hpp"
 #include "ldpc/kernels.hpp"
 #include "../verify/prng_sha256.hpp"
@@ -156,7 +158,6 @@ static void verify_cross_isa_bit_exact_parity() {
     bobcat_verify_policy_t pol_cell{};
     CHECK(bobcat_verify_policy_init(&pol_cell, sizeof(pol_cell)) == BOBCAT_OK);
     pol_cell.tail_mode      = BOBCAT_TAIL_CELL;
-    pol_cell.calibration_id = 0xe5655cb4u;
     pol_cell.looks          = 2u;
     pol_cell.odds_bits      = 4u;
 
@@ -214,7 +215,11 @@ static void verify_cross_isa_bit_exact_parity() {
                 }
             }
 
-            const bobcat_verify_policy_t *use_pol = ((t & 1u) == 0u) ? &pol_cell : &pol_analytic;
+            bobcat_verify_policy_t cur_pol_cell = pol_cell;
+            cur_pol_cell.calibration_id = bobcat::verify::find_calibrated_cell_id(
+                bobcat::verify::make_ldpc_hf_cell_tag(p.graph, p.order, p.fold_crc), cur_pol_cell);
+            CHECK(cur_pol_cell.calibration_id != 0u);
+            const bobcat_verify_policy_t *use_pol = ((t & 1u) == 0u) ? &cur_pol_cell : &pol_analytic;
             bobcat_rx_t rx = {
                 use_pol,
                 { llrs.data(), spec->n_wire, 16u, 0u },
@@ -692,13 +697,32 @@ static void verify_section_5_4_awgn_sensitivity_gates() {
         const uint32_t n_frames = (gc.graph_id == BOBCAT_LDPC_TC128) ? 1500u : 800u;
 #endif
         for (double db = gc.snr_min; db <= gc.snr_max + 1e-9; db += step_db) {
-            const uint64_t seed = 0x54000000ULL ^ (static_cast<uint64_t>(gc.graph_id) << 20u) ^ static_cast<uint64_t>(std::nearbyint(db * 100.0));
-            const AwgnCurvePoint pt = eval_ldpc_snr_point(&ctx, gc.graph_id, gc.order, gc.ref_flooding, db, n_frames, seed, ws);
             snrs.push_back(db);
-            fk_c.push_back(pt.fer_cand_k);
-            fa_c.push_back(pt.fer_cand_a);
-            fk_r.push_back(pt.fer_ref_k);
-            fa_r.push_back(pt.fer_ref_a);
+        }
+        const size_t n_pts = snrs.size();
+        std::vector<AwgnCurvePoint> pts(n_pts);
+        const unsigned hw = std::thread::hardware_concurrency();
+        const unsigned nth = (hw == 0u) ? 4u : ((hw > 16u) ? 16u : hw);
+        std::vector<std::thread> workers;
+        for (unsigned tid = 0u; tid < nth && tid < n_pts; ++tid) {
+            workers.emplace_back([&, tid]() {
+                std::vector<uint8_t> raw_ws(kLdpcWorkspaceBytes + 64u);
+                uint8_t *tws = reinterpret_cast<uint8_t *>(
+                    (reinterpret_cast<uintptr_t>(raw_ws.data()) + 63u) & ~uintptr_t{63u});
+                for (size_t pi = tid; pi < n_pts; pi += nth) {
+                    const double db = snrs[pi];
+                    const uint64_t seed = 0x54000000ULL ^ (static_cast<uint64_t>(gc.graph_id) << 20u) ^ static_cast<uint64_t>(std::nearbyint(db * 100.0));
+                    pts[pi] = eval_ldpc_snr_point(&ctx, gc.graph_id, gc.order, gc.ref_flooding, db, n_frames, seed, tws);
+                }
+            });
+        }
+        for (auto &th : workers) th.join();
+        (void)ws;
+        for (size_t pi = 0u; pi < n_pts; ++pi) {
+            fk_c.push_back(pts[pi].fer_cand_k);
+            fa_c.push_back(pts[pi].fer_cand_a);
+            fk_r.push_back(pts[pi].fer_ref_k);
+            fa_r.push_back(pts[pi].fer_ref_a);
         }
         const double xk_c = find_crossing_db(snrs, fk_c, 0.01);
         const double xa_c = find_crossing_db(snrs, fa_c, 0.01);
@@ -740,11 +764,13 @@ static void verify_section_5_4_row5_large_bp_zero_delta() {
     bobcat_verify_policy_t pol{};
     CHECK(bobcat_verify_policy_init(&pol, sizeof(pol)) == BOBCAT_OK);
     pol.tail_mode      = BOBCAT_TAIL_CELL;
-    pol.calibration_id = 0xe5655cb4u;
     pol.looks          = 1u;
     pol.odds_bits      = 4u;
 
     for (uint32_t gid : row5_ids) {
+        pol.calibration_id = bobcat::verify::find_calibrated_cell_id(
+            bobcat::verify::make_ldpc_hf_cell_tag(gid, 0u, 0u), pol);
+        CHECK(pol.calibration_id != 0u);
         const LdpcProfileSpec *spec = get_profile_spec(gid);
         CHECK(spec != nullptr);
         const size_t u_bytes = (spec->u_bits + 7u) >> 3u;

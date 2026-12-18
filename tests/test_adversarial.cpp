@@ -5,6 +5,7 @@
  */
 
 #include "bobcat/bobcat.h"
+#include "verify/cell_registry.hpp"
 #include "core/commit.hpp"
 
 #include <limits.h>
@@ -107,12 +108,38 @@ int main() {
         cell_pol.calibration_id = 0xDEADBEEFu;
         CHECK(bobcat_verify(&ctx, &cell_pol, &ev, cands, 2u, { ws, 384u }, &vr) == BOBCAT_ERR_CALIBRATION);
 
-        /* Valid registered M0 TAIL_CELL ID (0xe5657894 from data/calibration.json) must succeed */
-        cell_pol.calibration_id = 3848625332u;
+        /* Valid registered standalone TAIL_CELL ID must succeed */
         cell_pol.odds_bits = 10u;
+        cell_pol.calibration_id = bobcat::verify::find_calibrated_cell_id(
+            bobcat::verify::kVerifyStandaloneCellTag, cell_pol);
+        CHECK(cell_pol.calibration_id != 0u);
         CHECK(bobcat_verify(&ctx, &cell_pol, &ev, cands, 2u, { ws, 384u }, &vr) == BOBCAT_OK);
         CHECK((vr.flags & BOBCAT_V_CALIBRATED) != 0u);
         CHECK((vr.flags & BOBCAT_V_TAIL_BOUND) != 0u);
+
+        /* Cross-decoder calibration_id (valid RS1B or Golay ID passed to bobcat_verify) must fail closed! */
+        const uint32_t rs_cid = bobcat::verify::find_calibrated_cell_id(
+            bobcat::verify::make_rs1b_cell_tag(44u, 28u, 0x11Du, BOBCAT_BASIS_POLY, BOBCAT_RS_GMD_CHASE),
+            cell_pol);
+        CHECK(rs_cid != 0u && rs_cid != cell_pol.calibration_id);
+        bobcat_verify_policy_t cross_pol = cell_pol;
+        cross_pol.calibration_id = rs_cid;
+        CHECK(bobcat_verify(&ctx, &cross_pol, &ev, cands, 2u, { ws, 384u }, &vr) == BOBCAT_ERR_CALIBRATION);
+
+        /* Policy mismatch on odds_bits, fa_bits, or looks in either direction must fail closed! */
+        bobcat_verify_policy_t bad_b = cell_pol;
+        bad_b.odds_bits = 9u;
+        CHECK(bobcat_verify(&ctx, &bad_b, &ev, cands, 2u, { ws, 384u }, &vr) == BOBCAT_ERR_CALIBRATION);
+        bad_b.odds_bits = 11u;
+        CHECK(bobcat_verify(&ctx, &bad_b, &ev, cands, 2u, { ws, 384u }, &vr) == BOBCAT_ERR_CALIBRATION);
+
+        bobcat_verify_policy_t bad_f = cell_pol;
+        bad_f.fa_bits = 24u;
+        CHECK(bobcat_verify(&ctx, &bad_f, &ev, cands, 2u, { ws, 384u }, &vr) == BOBCAT_ERR_CALIBRATION);
+
+        bobcat_verify_policy_t bad_lk = cell_pol;
+        bad_lk.looks = 2u;
+        CHECK(bobcat_verify(&ctx, &bad_lk, &ev, cands, 2u, { ws, 384u }, &vr) == BOBCAT_ERR_CALIBRATION);
         CHECK(vr.accepted == 1u);
 
         /* Double-consuming a single-use VerifiedTicket must fail with BOBCAT_ERR_INTERNAL */

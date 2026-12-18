@@ -35,7 +35,7 @@ def main() -> int:
         policy = bobcat.VerifyPolicy(odds_bits=8)
         rs_gmd_policy = bobcat.VerifyPolicy(
             tail_mode=bobcat.TailMode.CELL,
-            calibration_id=0xE5655CB4,
+            calibration_id=0x47E85F5F,
             odds_bits=8,
         )
         ref_holdout = array.array("h", [2048] * 32)

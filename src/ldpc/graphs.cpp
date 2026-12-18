@@ -47,6 +47,25 @@ const LdpcProfileSpec *get_profile_spec(uint32_t graph_id) noexcept {
     return &kProfileSpecs[graph_id];
 }
 
+
+constexpr bool verify_all_ldpc_row_degrees() noexcept {
+    for (uint32_t g = 1u; g <= 16u; ++g) {
+        const ParentGraphDesc &d = kParentGraphs[g];
+        if (d.max_row_deg < 2u || d.max_row_deg > 16u) {
+            return false;
+        }
+        for (uint32_t r = 0u; r < d.m; ++r) {
+            const uint32_t e0 = kLdpcRowOffsets[d.row_off_start + r];
+            const uint32_t e1 = kLdpcRowOffsets[d.row_off_start + r + 1u];
+            if (e1 <= e0 || (e1 - e0) < 2u || (e1 - e0) > 16u || (e1 - e0) > d.max_row_deg) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+static_assert(verify_all_ldpc_row_degrees(), "All LDPC check rows must satisfy 2 <= deg <= 16");
+
 bool get_parent_graph(uint32_t parent_id, ParentGraphInfo *out_info) noexcept {
     if (parent_id < 1u || parent_id > 16u || out_info == nullptr) {
         return false;

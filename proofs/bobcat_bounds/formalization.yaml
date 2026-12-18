@@ -103,8 +103,10 @@ review:
     Compile-time AxiomAudit checks Challenge import isolation, uniqueness and
     ConstantInfo.thmInfo across all 64 public theorems, exact Meta.isDefEq
     against Challenge propositions, transitive Lean.collectAxioms subset of
-    {propext, Quot.sound, Classical.choice}, and scans all 14 project modules
-    for forbidden declarations or compiler-trust primitives.
+    {propext, Quot.sound, Classical.choice}, and scans all 15 project modules
+    for forbidden declarations or compiler-trust primitives, and verifies
+    29 unconditional constructive semantic non-vacuity witnesses plus
+    BobcatBounds.validQ16RatLogAddScale_canonical and BobcatBounds.dual_check_reweighting_lb.
 
 alignment:
   namespace: "BobcatBounds"
@@ -225,7 +227,7 @@ alignment:
       lean: "BobcatBounds.mode_s_dmin_six"
       module: "BobcatBounds.ADSB"
       status: "proved"
-    - source: "Ledger 30 (M3): Mode S Weight-3 Blind Single-Word Ambiguity Counterexample"
+    - source: "Ledger 30 (M3): Mode S Weight-3 Ambiguity and Universal Radius-3 Unique-BDD Impossibility"
       lean: "BobcatBounds.mode_s_three_error_ambiguity"
       module: "BobcatBounds.ADSB"
       status: "proved"
@@ -237,7 +239,7 @@ alignment:
       lean: "BobcatBounds.logadd_table_encloses"
       module: "BobcatBounds.Verify"
       status: "proved"
-    - source: "Ledger 33 (M3): Directed Q16 Log-Sum-Exp Left-Fold Mass Enclosure"
+    - source: "Ledger 33 (M3): Constructive Positive-Rational Q16RatScale Witness and Directed Q16 LSE Fold Enclosure"
       lean: "BobcatBounds.lse_fold_sound"
       module: "BobcatBounds.Verify"
       status: "proved"
@@ -245,7 +247,7 @@ alignment:
       lean: "BobcatBounds.posterior_odds_monotone"
       module: "BobcatBounds.Verify"
       status: "proved"
-    - source: "Ledger 35 (M3): Conservative Q16 Alternative-Mass Fold and Posterior Tail Guarantee"
+    - source: "Ledger 35 (M3): Non-Vacuous Positive-Mass Q16RatScale Witness and Conservative Q16 Posterior Tail Bound"
       lean: "BobcatBounds.posterior_tail_conservative"
       module: "BobcatBounds.Verify"
       status: "proved"
@@ -325,7 +327,7 @@ alignment:
       lean: "BobcatBounds.ldpc_systematic_kernel"
       module: "BobcatBounds.HF"
       status: "proved"
-    - source: "Ledger 55 (M4): Layered Normalized Min-Sum Two-Min Equivalence and +-127 Bounds"
+    - source: "Ledger 55 (M4): Layered Min-Sum +-127 Bounds and CSR Single/2-Row/Shortened Dual Check Reweighting LB"
       lean: "BobcatBounds.minsum_layer_bounded"
       module: "BobcatBounds.HF"
       status: "proved"
@@ -349,7 +351,7 @@ alignment:
       lean: "BobcatBounds.harq_merge_likelihood"
       module: "BobcatBounds.HF"
       status: "proved"
-    - source: "Ledger 61 (M4): HARQ Validate-Before-Write Non-Mutation and Replay Immunity"
+    - source: "Ledger 61 (M4): HARQ Validate-Before-Write Non-Mutation, k=128/k!=128 Look Budget, and Replay Immunity"
       lean: "BobcatBounds.harq_replay_no_change"
       module: "BobcatBounds.HF"
       status: "proved"
@@ -361,7 +363,7 @@ alignment:
       lean: "BobcatBounds.batch_commit_atomic"
       module: "BobcatBounds.Commit"
       status: "proved"
-    - source: "Ledger 64 (M4): Trusted-Reference VARA ACK Gate and Zero False-ACK Soundness"
+    - source: "Ledger 64 (M4): Trusted-Reference bobcat_vara_hf_ack (ack_entry) Gate and Zero False-ACK Soundness"
       lean: "BobcatBounds.ack_reference_sound"
       module: "BobcatBounds.Commit"
       status: "proved"

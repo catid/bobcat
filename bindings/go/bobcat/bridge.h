@@ -9,6 +9,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <stdlib.h>
+#include <string.h>
 
 typedef struct {
     bobcat_status_t status;
@@ -48,6 +49,7 @@ static inline void *bobcat_go_alloc_aligned(size_t align, size_t bytes) {
     if (posix_memalign(&ptr, align, bytes) != 0) {
         return NULL;
     }
+    memset(ptr, 0, bytes);
     return ptr;
 }
 

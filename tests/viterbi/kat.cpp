@@ -446,6 +446,56 @@ static void test_fm0_miller_128_kat(const bobcat_context_t *ctx) {
     }
 }
 
+static void test_wava_same_state_tie_rejection(const bobcat_context_t *ctx) {
+    bobcat_viterbi_wava_params_t p{};
+    p.struct_bytes = sizeof(p);
+    p.abi_version = BOBCAT_ABI_VERSION;
+    p.profile = BOBCAT_TRELLIS_RAW;
+    p.constraint = 7u;
+    p.g0 = 0171u;
+    p.g1 = 0133u;
+    p.termination = BOBCAT_TAIL_BITING;
+    p.data_bits = 32u;
+    p.period = 1u;
+    p.puncture = 1ULL;
+    p.list = 1u;
+
+    size_t ws_bytes = 0u;
+    REQUIRE(bobcat_viterbi_wava_workspace_bytes(&p, &ws_bytes) == BOBCAT_OK);
+    void *ws = nullptr;
+    REQUIRE(posix_memalign(&ws, 64u, ws_bytes) == 0);
+
+    const uint8_t msg0[4] = { 0x00u, 0x00u, 0x00u, 0x00u };
+    const uint8_t msg1[4] = { 0x80u, 0x00u, 0x00u, 0x00u };
+    uint8_t cw0[8] = {}, cw1[8] = {};
+    REQUIRE(bobcat_viterbi_wava_encode(ctx, &p, { msg0, 4u }, { ws, ws_bytes }, { cw0, 8u }) == BOBCAT_OK);
+    REQUIRE(bobcat_viterbi_wava_encode(ctx, &p, { msg1, 4u }, { ws, ws_bytes }, { cw1, 8u }) == BOBCAT_OK);
+    REQUIRE(memcmp(cw0, cw1, 8u) != 0);
+
+    int16_t llrs[64];
+    for (uint32_t i = 0u; i < 64u; ++i) {
+        const uint32_t b0 = (cw0[i >> 3u] >> (7u - (i & 7u))) & 1u;
+        const uint32_t b1 = (cw1[i >> 3u] >> (7u - (i & 7u))) & 1u;
+        llrs[i] = (b0 != b1) ? int16_t{0} : (b0 ? int16_t{-2400} : int16_t{2400});
+    }
+    int16_t ref32[32];
+    for (int i = 0; i < 32; ++i) ref32[i] = 2400;
+
+    bobcat_verify_policy_t pol_a{};
+    REQUIRE(bobcat_verify_policy_init(&pol_a, sizeof(pol_a)) == BOBCAT_OK);
+    pol_a.tail_mode = BOBCAT_TAIL_ANALYTIC;
+    pol_a.odds_bits = 4u;
+
+    uint8_t dec[4];
+    memset(dec, 0xCC, sizeof(dec));
+    bobcat_result_t rep{};
+    bobcat_rx_t rx_a = { &pol_a, { llrs, 64u, 16u, 0u }, { ref32, 32u, 16u, 0u } };
+    REQUIRE(bobcat_viterbi_wava_decode(ctx, &p, &rx_a, { ws, ws_bytes }, { dec, 4u }, &rep) == BOBCAT_ERR_REJECTED_UNVERIFIED);
+    for (int i = 0; i < 4; ++i) REQUIRE(dec[i] == 0xCCu);
+
+    free(ws);
+}
+
 } // namespace
 
 int main() {
@@ -457,6 +507,7 @@ int main() {
     test_all_presets_roundtrip(&ctx);
     test_ccsds_concatenated_fixtures(&ctx);
     test_fm0_miller_128_kat(&ctx);
+    test_wava_same_state_tie_rejection(&ctx);
 
     printf("test_viterbi_kat: ALL PASSED\n");
     return 0;

@@ -10,7 +10,6 @@ namespace bobcat::verify {
 
 namespace {
 
-#include "generated/cell_bounds.inc"
 
 // Pure-integer upward-rounded Q64 enclosure of 2^(frac_q16 / 65536) for frac_q16 in 0..65535.
 static uint64_t exp2_frac_ceil_q60(uint32_t frac_q16) noexcept {
@@ -129,25 +128,37 @@ static int64_t log2_ratio_floor_q16(__uint128_t num, __uint128_t den) noexcept {
 
 bool lookup_calibrated_cell(
     uint32_t calibration_id,
+    uint32_t decoder_tag,
     const bobcat_verify_policy_t &policy,
     CalibratedCellInfo *out_cell) noexcept {
     if (calibration_id == 0u || out_cell == nullptr) {
         return false;
     }
-    for (size_t i = 0u; i < kCalibratedCellCount; ++i) {
-        const CalibratedCellRecord &rec = kCalibratedCells[i];
-        if (rec.calibration_id == calibration_id) {
-            if (rec.model != policy.model ||
-                policy.fa_bits < rec.fa_bits ||
-                policy.odds_bits > rec.odds_bits_max ||
-                policy.looks > rec.looks_max) {
+    size_t lo = 0u;
+    size_t hi = kCalibratedCellCount;
+    while (lo < hi) {
+        const size_t mid = lo + ((hi - lo) >> 1u);
+        const CalibratedCellRecord &rec = kCalibratedCells[mid];
+        if (rec.calibration_id < calibration_id) {
+            lo = mid + 1u;
+        } else if (rec.calibration_id > calibration_id) {
+            hi = mid;
+        } else {
+            if (rec.decoder_tag != decoder_tag ||
+                rec.model != policy.model ||
+                rec.fa_bits != policy.fa_bits ||
+                rec.odds_bits != policy.odds_bits ||
+                rec.looks != policy.looks) {
                 return false;
             }
             out_cell->calibration_id = rec.calibration_id;
+            out_cell->decoder_tag = rec.decoder_tag;
             out_cell->model = rec.model;
             out_cell->fa_bits = rec.fa_bits;
-            out_cell->odds_bits_max = rec.odds_bits_max;
-            out_cell->looks_max = rec.looks_max;
+            out_cell->odds_bits = rec.odds_bits;
+            out_cell->looks = rec.looks;
+            out_cell->min_cands = rec.min_cands;
+            out_cell->min_np_excess_q16 = rec.min_np_excess_q16;
             out_cell->l_lo_q48 = rec.l_lo_q48;
             out_cell->u_hi_q48 = rec.u_hi_q48;
             return true;
@@ -181,8 +192,14 @@ bool compute_cell_posterior_q16(
         static_cast<__uint128_t>(cell.u_hi_q48) *
         static_cast<__uint128_t>(cell.l_lo_q48);
 
+    if (policy.log_h0_h1_q16 < 0 || policy.fa_bits < 20u || policy.fa_bits > 60u) {
+        return false;
+    }
     const uint32_t h_u32 = static_cast<uint32_t>(policy.log_h0_h1_q16);
     const int32_t h_int = static_cast<int32_t>(h_u32 >> 16u);
+    if (h_int > 32) {
+        return false;
+    }
     const uint32_t h_frac = h_u32 & 0xFFFFu;
     const uint64_t frac_q60 = exp2_frac_ceil_q60(h_frac); // in [2^60, 2^61]
 

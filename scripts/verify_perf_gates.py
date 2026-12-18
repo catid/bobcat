@@ -155,7 +155,202 @@ def _is_kernel_tu_path(pk: str) -> bool:
     return "_kernels_" in bn
 
 
-SELF_TEST_COUNT = 38
+
+def strip_lean_comments(text: str) -> str:
+    """Strip nested Lean 4 block comments `/- ... -/` and line comments `-- ...`."""
+    out: List[str] = []
+    i = 0
+    n = len(text)
+    depth = 0
+    in_str = False
+    while i < n:
+        ch = text[i]
+        nxt = text[i + 1] if i + 1 < n else ""
+        if depth == 0 and in_str:
+            out.append(ch)
+            if ch == "\\" and i + 1 < n:
+                out.append(text[i + 1])
+                i += 2
+                continue
+            if ch == '"':
+                in_str = False
+            i += 1
+            continue
+        if depth == 0 and ch == '"':
+            in_str = True
+            out.append(ch)
+            i += 1
+            continue
+        if ch == "/" and nxt == "-":
+            depth += 1
+            out.append("  ")
+            i += 2
+            continue
+        if depth > 0 and ch == "-" and nxt == "/":
+            depth -= 1
+            out.append("  ")
+            i += 2
+            continue
+        if depth > 0:
+            out.append("\n" if ch == "\n" else " ")
+            i += 1
+            continue
+        if ch == "-" and nxt == "-":
+            while i < n and text[i] != "\n":
+                i += 1
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def _parse_c_u32_array(clean_inc: str, sym_name: str, expected_len: int, errors: List[str]) -> Optional[List[int]]:
+    m = re.search(
+        rf"\b{re.escape(sym_name)}\s*\[\s*(\d+)\s*\]\s*=\s*\{{([^}}]+)\}}\s*;",
+        clean_inc,
+        re.DOTALL,
+    )
+    if not m:
+        errors.append(f"src/generated/logadd.inc: missing uint32_t array '{sym_name}[{expected_len}]'")
+        return None
+    decl_len = int(m.group(1))
+    if decl_len != expected_len:
+        errors.append(
+            f"src/generated/logadd.inc: '{sym_name}' declared length {decl_len} != {expected_len}"
+        )
+        return None
+    raw_items = [tok.strip() for tok in m.group(2).split(",") if tok.strip()]
+    if len(raw_items) != expected_len:
+        errors.append(
+            f"src/generated/logadd.inc: '{sym_name}' initializer count {len(raw_items)} != {expected_len}"
+        )
+        return None
+    vals: List[int] = []
+    for idx, tok in enumerate(raw_items):
+        cleaned = tok.rstrip("uUlL")
+        try:
+            vals.append(int(cleaned, 0))
+        except ValueError:
+            errors.append(f"src/generated/logadd.inc: invalid integer '{tok}' at {sym_name}[{idx}]")
+            return None
+    return vals
+
+
+def verify_lean_logadd_fixture_parity(logadd_inc_raw: str, fixtures_lean_raw: str) -> List[str]:
+    """Verify exact 8,193-entry integer equality between Fixtures.lean and src/generated/logadd.inc."""
+    errs: List[str] = []
+    clean_inc = strip_c_comments_and_strings(logadd_inc_raw)
+    c_floor = _parse_c_u32_array(clean_inc, "kLogAddFloorQ16", 8193, errs)
+    c_ceil = _parse_c_u32_array(clean_inc, "kLogAddCeilQ16", 8193, errs)
+    if c_floor is None or c_ceil is None:
+        return errs
+
+    clean_lean = strip_lean_comments(fixtures_lean_raw)
+
+    # Parse all `def <name> : NatTree := <expr>` definitions in declaration order.
+    tree_env: Dict[str, Tuple[int, Tuple[int, ...]]] = {}
+    def_re = re.compile(
+        r"(?m)^\s*def\s+([A-Za-z0-9_']+)\s*:\s*NatTree\s*:=\s*(.+?)(?=^\s*(?:def|theorem|private|end)\b|\Z)",
+        re.DOTALL,
+    )
+    tok_re = re.compile(r"\(|\)|[A-Za-z0-9_.']+")
+
+    for dm in def_re.finditer(clean_lean):
+        tname = dm.group(1)
+        tokens = tok_re.findall(dm.group(2))
+        pos = 0
+
+        def parse_tree_expr() -> Tuple[int, Tuple[int, ...]]:
+            nonlocal pos
+            if pos >= len(tokens):
+                raise ValueError(f"unexpected EOF in NatTree '{tname}'")
+            tk = tokens[pos]
+            if tk == "(":
+                pos += 1
+                val = parse_tree_expr()
+                if pos >= len(tokens) or tokens[pos] != ")":
+                    raise ValueError(f"unclosed '(' in NatTree '{tname}'")
+                pos += 1
+                return val
+            if tk in ("NatTree.leaf", "leaf"):
+                pos += 1
+                if pos >= len(tokens):
+                    raise ValueError(f"missing literal after NatTree.leaf in '{tname}'")
+                lit_tk = tokens[pos]
+                if lit_tk == "(":
+                    lit_val_tree = parse_tree_expr()
+                    return lit_val_tree
+                pos += 1
+                return (0, (int(lit_tk, 0),))
+            if tk in ("NatTree.node", "node"):
+                pos += 1
+                left_d, left_v = parse_tree_expr()
+                right_d, right_v = parse_tree_expr()
+                if left_d != right_d:
+                    raise ValueError(
+                        f"unbalanced NatTree.node in '{tname}': left depth {left_d} != right depth {right_d}"
+                    )
+                return (left_d + 1, left_v + right_v)
+            if tk in tree_env:
+                pos += 1
+                return tree_env[tk]
+            raise ValueError(f"unexpected token '{tk}' in NatTree '{tname}'")
+
+        try:
+            parsed = parse_tree_expr()
+            if pos != len(tokens):
+                errs.append(f"Fixtures.lean: trailing tokens in NatTree '{tname}': {tokens[pos:pos+4]}")
+                return errs
+            tree_env[tname] = parsed
+        except ValueError as exc:
+            errs.append(f"Fixtures.lean: failed parsing NatTree '{tname}': {exc}")
+            return errs
+
+    if "kLogAddFloorTree" not in tree_env:
+        errs.append("Fixtures.lean: missing 'def kLogAddFloorTree : NatTree'")
+        return errs
+
+    fl_depth, fl_leaves = tree_env["kLogAddFloorTree"]
+    if fl_depth != 14 or len(fl_leaves) != 16384:
+        errs.append(
+            f"Fixtures.lean: kLogAddFloorTree has depth={fl_depth} (leaves={len(fl_leaves)}), expected depth=14 (16384 leaves)"
+        )
+        return errs
+
+    ws_norm = re.sub(r"\s+", " ", clean_lean)
+    expected_floor_fn = (
+        "def kLogAddFloorQ16 (j : Nat) : Nat := "
+        "if j ≤ 8192 then natTreeGetAt 14 kLogAddFloorTree j else 0"
+    )
+    expected_ceil_fn = (
+        "def kLogAddCeilQ16 (j : Nat) : Nat := "
+        "if j == 0 then 65536 else if j ≤ 8192 then kLogAddFloorQ16 j + 1 else 1"
+    )
+    if expected_floor_fn not in ws_norm:
+        errs.append("Fixtures.lean: 'kLogAddFloorQ16' definition drifted from canonical depth-14 natTreeGetAt Lookup")
+    if expected_ceil_fn not in ws_norm:
+        errs.append("Fixtures.lean: 'kLogAddCeilQ16' definition drifted from canonical outward +1 Q16 formula")
+
+    for j in range(8193):
+        lean_fl = fl_leaves[j]
+        lean_cl = 65536 if j == 0 else (lean_fl + 1)
+        if lean_fl != c_floor[j]:
+            errs.append(
+                f"Fixtures.lean vs src/generated/logadd.inc mismatch at kLogAddFloorQ16[{j}]: "
+                f"Lean={lean_fl} != C++={c_floor[j]}"
+            )
+            break
+        if lean_cl != c_ceil[j]:
+            errs.append(
+                f"Fixtures.lean vs src/generated/logadd.inc mismatch at kLogAddCeilQ16[{j}]: "
+                f"Lean={lean_cl} != C++={c_ceil[j]}"
+            )
+            break
+
+    return errs
+
+
+SELF_TEST_COUNT = 42
 
 
 def check_source_map(files: Dict[str, str]) -> List[str]:
@@ -175,6 +370,8 @@ def check_source_map(files: Dict[str, str]) -> List[str]:
         "src/kernels/table.hpp",
         "src/core/dispatch.cpp",
         "src/core/commit.cpp",
+        "src/generated/logadd.inc",
+        "proofs/bobcat_bounds/BobcatBounds/Fixtures.lean",
     )
     for rf in required_files:
         if rf not in files:
@@ -474,13 +671,22 @@ def check_source_map(files: Dict[str, str]) -> List[str]:
         if req_vtc not in commit_clean:
             errors.append(f"src/core/commit.cpp missing mandatory VTC guard '{req_vtc}'")
 
+    # 7. Formal Proof Fixture Binding: Fixtures.lean == src/generated/logadd.inc (8,193 entries)
+    errors.extend(
+        verify_lean_logadd_fixture_parity(
+            files["src/generated/logadd.inc"],
+            files["proofs/bobcat_bounds/BobcatBounds/Fixtures.lean"],
+        )
+    )
+
     return errors
 
 
 def load_repo_files_for_source_check(source_dir: Path) -> Dict[str, str]:
     out: Dict[str, str] = {}
     for rel in ("AGENTS.md", "CMakeLists.txt", "src/bobcat.map", "abi/exports.txt", "abi/layout.json",
-                "scripts/anchor.json", "scripts/reachability.json"):
+                "scripts/anchor.json", "scripts/reachability.json",
+                "proofs/bobcat_bounds/BobcatBounds/Fixtures.lean"):
         p = source_dir / rel
         if p.is_file():
             out[rel] = p.read_text(encoding="utf-8")
@@ -830,6 +1036,23 @@ def run_selftest(repo_root: Path) -> None:
         ("unregistered 9th RogueKernelTable in src/", lambda m: m.__setitem__(
             "src/core/api.cpp",
             m["src/core/api.cpp"] + "\nstruct RogueKernelTable { void (*fn)(void) noexcept; };\n")),
+        ("Fixtures.lean kLogAddFloorTree leaf j=1 drift vs logadd.inc", lambda m: m.__setitem__(
+            "proofs/bobcat_bounds/BobcatBounds/Fixtures.lean",
+            m["proofs/bobcat_bounds/BobcatBounds/Fixtures.lean"].replace(
+                "(NatTree.leaf 65408)", "(NatTree.leaf 65407)", 1))),
+        ("Fixtures.lean kLogAddFlBlk128 leaf j=8192 drift vs logadd.inc", lambda m: m.__setitem__(
+            "proofs/bobcat_bounds/BobcatBounds/Fixtures.lean",
+            m["proofs/bobcat_bounds/BobcatBounds/Fixtures.lean"].replace(
+                "def kLogAddFlBlk128 : NatTree := (NatTree.node ((NatTree.node ((NatTree.node ((NatTree.node ((NatTree.node ((NatTree.node (NatTree.leaf 0)",
+                "def kLogAddFlBlk128 : NatTree := (NatTree.node ((NatTree.node ((NatTree.node ((NatTree.node ((NatTree.node ((NatTree.node (NatTree.leaf 2)",
+                1))),
+        ("src/generated/logadd.inc kLogAddFloorQ16 drift vs Fixtures.lean", lambda m: m.__setitem__(
+            "src/generated/logadd.inc",
+            m["src/generated/logadd.inc"].replace("65408u,", "65407u,", 1))),
+        ("Fixtures.lean kLogAddCeilQ16 formula drift vs logadd.inc", lambda m: m.__setitem__(
+            "proofs/bobcat_bounds/BobcatBounds/Fixtures.lean",
+            m["proofs/bobcat_bounds/BobcatBounds/Fixtures.lean"].replace(
+                "kLogAddFloorQ16 j + 1", "kLogAddFloorQ16 j + 2", 1))),
     ]
 
     for label, mut_fn in mutations:
@@ -1012,7 +1235,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 return 2
             errors.extend(check_build_dir_artifacts(sdir, bdir))
         summaries.append(
-            "Spec Anchor, 50-symbol 4-way ABI, zero-alloc/zero-float source, VTC & "
+            "Spec Anchor, 50-symbol 4-way ABI, zero-alloc/zero-float source, VTC, "
+            "8193-entry Fixtures.lean==logadd.inc parity & "
             "40/40 KernelTable reachability across 8 tables (56/56 ISA TUs) verified"
         )
 

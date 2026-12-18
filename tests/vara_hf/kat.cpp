@@ -5,6 +5,7 @@
  */
 
 #include "bobcat/bobcat.h"
+#include "verify/cell_registry.hpp"
 
 #include <pthread.h>
 #include <stdint.h>
@@ -120,16 +121,17 @@ static void *thread_worker(void *arg_ptr) {
     pol.fa_bits = 24u;
     pol.odds_bits = 20u;
     pol.looks = 12u;
-    if ((ta->tid & 1u) != 0u) {
-        pol.tail_mode = BOBCAT_TAIL_CELL;
-        pol.calibration_id = 0xe5655cb4u;
-    }
-
     bobcat_vara_hf_params_t p{};
     p.struct_bytes = sizeof(p);
     p.abi_version = BOBCAT_ABI_VERSION;
     p.k = 256u;
     p.rate = BOBCAT_RATE_1_2;
+    if ((ta->tid & 1u) != 0u) {
+        pol.tail_mode = BOBCAT_TAIL_CELL;
+        pol.calibration_id = bobcat::verify::find_calibrated_cell_id(
+            bobcat::verify::make_vara_hf_bulk_cell_tag(p.k, p.rate), pol);
+        if (pol.calibration_id == 0u) return nullptr;
+    }
     p.control = (ta->tid & 1u) ? BOBCAT_CONTROL_EBCH : BOBCAT_CONTROL_WAVA;
     p.session = static_cast<uint32_t>(0x2000u + ta->tid);
     p.sequence = static_cast<uint32_t>(0x3000u + ta->tid);
@@ -435,6 +437,64 @@ int main() {
             CHECK(pthread_join(th[t], nullptr) == 0);
             CHECK(args[t].rc == 0);
         }
+    }
+
+    // 4. Rank 4 (unperformed BOBCAT_CHECK_PARITY rejected) & Rank 9 (odd/even finite-sample QRN pilot counts)
+    {
+        bobcat_vara_hf_params_t vp{};
+        vp.struct_bytes = sizeof(vp);
+        vp.abi_version = BOBCAT_ABI_VERSION;
+        vp.k = 256u;
+        vp.rate = BOBCAT_RATE_1_2;
+        vp.control = BOBCAT_CONTROL_WAVA;
+        vp.session = 0x4321u;
+        vp.sequence = 0x8765u;
+
+        size_t st_sz = 0u;
+        CHECK(bobcat_vara_hf_state_bytes(&vp, &st_sz) == BOBCAT_OK);
+        void *st_mem = nullptr;
+        CHECK(posix_memalign(&st_mem, 64u, st_sz) == 0);
+
+        uint8_t pay[22];
+        for (uint32_t i = 0u; i < 22u; ++i) pay[i] = static_cast<uint8_t>(0x30u + i);
+        bobcat_round_t rnd = { BOBCAT_HF_DATA, 0u, 0u, 0u, vp.session, vp.sequence, vp.k, vp.rate };
+        uint8_t tx[64] = {};
+        CHECK(bobcat_vara_hf_encode(&ctx, &vp, &rnd, { pay, 22u }, ws, { tx, sizeof(tx) }) == BOBCAT_OK);
+
+        int16_t dllrs[512], rllrs[64];
+        bits_to_llrs_i16(tx, 512u, 3200, dllrs);
+        for (int i = 0; i < 64; ++i) rllrs[i] = 3200;
+
+        // Test unperformed BOBCAT_CHECK_PARITY fails closed with BOBCAT_ERR_REJECTED_UNVERIFIED
+        bobcat_verify_policy_t pol_bad = pol;
+        pol_bad.required_checks |= BOBCAT_CHECK_PARITY;
+        bobcat_vara_state_t *st_bad = nullptr;
+        CHECK(bobcat_vara_hf_init(&ctx, &vp, { st_mem, st_sz }, &st_bad) == BOBCAT_OK);
+        bobcat_rx_t rx_bad = { &pol_bad, { dllrs, 512u, 16u, 0u }, { rllrs, 64u, 16u, 0u } };
+        CHECK(bobcat_vara_hf_combine(&ctx, st_bad, &rnd, &rx_bad, ws) == BOBCAT_OK);
+        uint8_t guard[22];
+        memset(guard, 0xEE, sizeof(guard));
+        bobcat_result_t rep{};
+        CHECK(bobcat_vara_hf_decode(&ctx, st_bad, ws, { guard, 22u }, &rep) == BOBCAT_ERR_REJECTED_UNVERIFIED);
+        for (int i = 0; i < 22; ++i) CHECK(guard[i] == 0xEEu);
+
+        // Test odd & even pilot counts P in {5, 6, 9, 16, 31, 64} with positive channel policy (Rank 9 QRN P-table)
+        const uint32_t kPilots[6] = { 5u, 6u, 9u, 16u, 31u, 64u };
+        bobcat_verify_policy_t pol_qrn = pol;
+        pol_qrn.sigma2_q20 = (1u << 19u);
+        pol_qrn.es_n0_q20  = (1u << 20u);
+        for (uint32_t pi = 0u; pi < 6u; ++pi) {
+            bobcat_vara_state_t *st_q = nullptr;
+            CHECK(bobcat_vara_hf_init(&ctx, &vp, { st_mem, st_sz }, &st_q) == BOBCAT_OK);
+            bobcat_rx_t rx_q = { &pol_qrn, { dllrs, 512u, 16u, 0u }, { rllrs, kPilots[pi], 16u, 0u } };
+            // For small P=5..9 at +3200 LLR, NP needs >= fa_bits; use MODEL_SIGN (pol_qrn default) so data+ref >> 24 bits!
+            CHECK(bobcat_vara_hf_combine(&ctx, st_q, &rnd, &rx_q, ws) == BOBCAT_OK);
+            uint8_t dec_q[22] = {};
+            CHECK(bobcat_vara_hf_decode(&ctx, st_q, ws, { dec_q, 22u }, &rep) == BOBCAT_OK);
+            CHECK(memcmp(dec_q, pay, 22u) == 0);
+        }
+
+        free(st_mem);
     }
 
     free(ws_mem);

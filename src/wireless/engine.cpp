@@ -1265,8 +1265,7 @@ bobcat_status_t adsb_decode_entry(
         cand.nonburst_changes = nb_chg;
 
         uint32_t chk = BOBCAT_CHECK_CRC | BOBCAT_CHECK_SYNTAX | BOBCAT_CHECK_SYNC |
-                       BOBCAT_CHECK_TRACK | BOBCAT_CHECK_REENCODE |
-                       (rx->policy->required_checks);
+                       BOBCAT_CHECK_TRACK | BOBCAT_CHECK_REENCODE;
         uint32_t fld = 0u;
         if (!crc_ok) fld |= (BOBCAT_CHECK_CRC | BOBCAT_CHECK_REENCODE);
         if (!syntax_ok) fld |= BOBCAT_CHECK_SYNTAX;
@@ -1331,7 +1330,9 @@ bobcat_status_t adsb_decode_entry(
     bobcat_verify_result_t vr{};
     st = verify::evaluate_candidates(
         *core_tbl, pol_eff, ev, ws->verify_list, ws->num_cands,
-        { ws->verify_ws, sizeof(ws->verify_ws) }, &vr);
+        { ws->verify_ws, sizeof(ws->verify_ws) }, &vr,
+        verify::make_adsb_cell_tag(
+            p->track_confirmed, p->known_address != BOBCAT_NO_INDEX, p->burst_bits > 0u));
     if (st != BOBCAT_OK) {
         return st;
     }
@@ -1563,17 +1564,14 @@ bobcat_status_t ble_decode_entry(
     uint8_t *pred_b2 = arena.alloc_array<uint8_t>(8u * T2);
     int32_t *delta_b2 = arena.alloc_array<int32_t>(8u * T2);
     int32_t *end_m = arena.alloc_array<int32_t>(8u);
-    ListEntry *frontier = arena.alloc_array<ListEntry>(33u);
     ListEntry *popped = arena.alloc_array<ListEntry>(32u);
     BleCand *cands = arena.alloc_array<BleCand>(32u);
-    int64_t *step_log_hi = arena.alloc_array<int64_t>(4u * T2);
+    int32_t *step_dis_q8 = arena.alloc_array<int32_t>(4u * T2);
     int64_t *beta_buf = arena.alloc_array<int64_t>(8u * (T2 + 1u));
     BleAcyclicGroup *ag0 = arena.alloc_array<BleAcyclicGroup>(32u);
     BleAcyclicGroup *ag1 = arena.alloc_array<BleAcyclicGroup>(32u);
     uint8_t *chron_tmp = arena.alloc_array<uint8_t>(320u);
     uint8_t *cand_pdu = arena.alloc_array<uint8_t>(264u);
-    ListEntry *sw_entry = arena.alloc_array<ListEntry>(1u);
-    BleCand *sw_cand = arena.alloc_array<BleCand>(1u);
     bobcat_candidate_t *verify_list = arena.alloc_array<bobcat_candidate_t>(32u);
     uint8_t *verify_ws = arena.alloc_array<uint8_t>(8192u);
     if (verify_ws == nullptr) {
@@ -1673,7 +1671,6 @@ bobcat_status_t ble_decode_entry(
     }
 
     // Relative branch disagreement (d_y1 - d_y0 == coded_llr identically for both S=2 and S=8!)
-    int32_t *step_dis_q8 = reinterpret_cast<int32_t *>(frontier);
     for (size_t t = 0u; t < T2; ++t) {
         const int32_t ca = coded_llrs[2u * t];
         const int32_t cb = coded_llrs[2u * t + 1u];
@@ -1812,7 +1809,7 @@ bobcat_status_t ble_decode_entry(
             bc.changed_chips = 0u;
 
             const uint32_t chk = BOBCAT_CHECK_CRC | BOBCAT_CHECK_SYNTAX | BOBCAT_CHECK_SYNC |
-                                 BOBCAT_CHECK_REENCODE | rx->policy->required_checks;
+                                 BOBCAT_CHECK_REENCODE;
             uint32_t fld = 0u;
             if (!crc_ok) fld |= BOBCAT_CHECK_CRC;
             if (!block1_ok || !len_syntax_ok) fld |= BOBCAT_CHECK_SYNTAX;
@@ -1889,7 +1886,6 @@ bobcat_status_t ble_decode_entry(
         vc.residual_rank = 24u;
     }
 
-    (void)step_log_hi;
     int64_t omitted_hi = BOBCAT_LOG_ZERO;
     if (rx->policy->tail_mode == BOBCAT_TAIL_ANALYTIC) {
         const size_t data_end = static_cast<size_t>(p->pdu_bits) + 24u;
@@ -1951,7 +1947,7 @@ bobcat_status_t ble_decode_entry(
             for (uint32_t c = 0u; c < num_cands; ++c) {
                 cand_trajs[c] = popped[cands[cand_ord[c]].list_slot].traj;
             }
-            ag0[0].mask = (num_cands == 64u) ? ~uint64_t{0} : ((uint64_t{1} << num_cands) - 1ULL);
+            ag0[0].mask = (uint64_t{1} << num_cands) - 1ULL;
             ag0[0].alpha_q16 = 0;
             ag0[0].state = 0u;
             uint32_t ng = 1u;
@@ -1988,8 +1984,6 @@ bobcat_status_t ble_decode_entry(
         }
     }
 
-    (void)sw_entry;
-    (void)sw_cand;
     const bool tied = (num_cands >= 2u && cands[cand_ord[0]].disagree_q8 == cands[cand_ord[1]].disagree_q8);
     bobcat_verify_policy_t pol_eff = *rx->policy;
     pol_eff.required_checks |= (BOBCAT_CHECK_CRC | BOBCAT_CHECK_SYNTAX | BOBCAT_CHECK_SYNC | BOBCAT_CHECK_REENCODE);
@@ -2005,7 +1999,8 @@ bobcat_status_t ble_decode_entry(
 
     bobcat_verify_result_t vr{};
     st = verify::evaluate_candidates(
-        *core_tbl, pol_eff, ev, verify_list, num_cands, { verify_ws, 8192u }, &vr);
+        *core_tbl, pol_eff, ev, verify_list, num_cands, { verify_ws, 8192u }, &vr,
+        verify::make_ble_cell_tag(p->spreading, p->pdu_bits, p->list));
     if (st != BOBCAT_OK) {
         return st;
     }
@@ -2247,7 +2242,7 @@ bobcat_status_t rfid_decode_entry(
         verify::score_template_q8(*core_tbl, llrs_q8, q22_msb, 22u, 13u, &lo, &hi, &dis_q8);
 
         const uint32_t chk = BOBCAT_CHECK_CRC | BOBCAT_CHECK_SYNTAX | BOBCAT_CHECK_SYNC |
-                             BOBCAT_CHECK_REENCODE | rx->policy->required_checks;
+                             BOBCAT_CHECK_REENCODE;
         uint32_t fld = 0u;
         if (!crc_ok) fld |= (BOBCAT_CHECK_CRC | BOBCAT_CHECK_REENCODE);
         if (!cmd_ok) fld |= BOBCAT_CHECK_SYNTAX;
@@ -2351,7 +2346,10 @@ bobcat_status_t rfid_decode_entry(
         ev.reference_lo = ref_lo;
 
         bobcat_verify_result_t vr{};
-        st = verify::evaluate_candidates(*core_tbl, pol_eff, ev, &cand, 1u, { verify_ws, 1024u }, &vr);
+        st = verify::evaluate_candidates(
+            *core_tbl, pol_eff, ev, &cand, 1u, { verify_ws, 1024u }, &vr,
+            verify::make_rfid_cell_tag(
+                p->profile, p->line.line_code, p->line.data_bits, p->line.m, p->line.list));
         if (st != BOBCAT_OK) {
             return st;
         }
@@ -2649,7 +2647,7 @@ bobcat_status_t rfid_decode_entry(
         rc.changed_half = chg_acc;
 
         const uint32_t chk = BOBCAT_CHECK_CRC | BOBCAT_CHECK_SYNTAX | BOBCAT_CHECK_SYNC |
-                             BOBCAT_CHECK_REENCODE | rx->policy->required_checks;
+                             BOBCAT_CHECK_REENCODE;
         uint32_t fld = 0u;
         if (!crc_ok) fld |= BOBCAT_CHECK_CRC;
         if (!pc_ok) fld |= BOBCAT_CHECK_SYNTAX;
@@ -2834,7 +2832,9 @@ bobcat_status_t rfid_decode_entry(
     bobcat_verify_result_t vr{};
     st = verify::evaluate_candidates(
         *core_tbl, pol_eff, ev, ws->verify_list, num_cands,
-        { ws->verify_ws, sizeof(ws->verify_ws) }, &vr);
+        { ws->verify_ws, sizeof(ws->verify_ws) }, &vr,
+        verify::make_rfid_cell_tag(
+            p->profile, p->line.line_code, p->line.data_bits, p->line.m, p->line.list));
     if (st != BOBCAT_OK) {
         return st;
     }

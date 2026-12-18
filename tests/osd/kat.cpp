@@ -5,6 +5,7 @@
  */
 
 #include "bobcat/bobcat.h"
+#include "verify/cell_registry.hpp"
 
 #include <pthread.h>
 #include <stdint.h>
@@ -150,8 +151,10 @@ int main() {
         // TAIL_CELL
         bobcat_verify_policy_t cpol = pol;
         cpol.tail_mode = BOBCAT_TAIL_CELL;
-        cpol.calibration_id = 0xe5655cb4u;
         cpol.odds_bits = 8u;
+        cpol.calibration_id = bobcat::verify::find_calibrated_cell_id(
+            bobcat::verify::make_osd_cell_tag(p.profile, p.n, p.k, p.order), cpol);
+        CHECK(cpol.calibration_id != 0u);
         rx.policy = &cpol;
         memset(dec, 0, 8u);
         CHECK(bobcat_osd_decode(&ctx, &p, &rx, { ws, sizeof(ws) }, { dec, sizeof(dec) }, &rep) == BOBCAT_OK);
@@ -189,8 +192,10 @@ int main() {
 
         bobcat_verify_policy_t cpol = pol;
         cpol.tail_mode = BOBCAT_TAIL_CELL;
-        cpol.calibration_id = 0xe5655cb4u;
         cpol.odds_bits = 8u;
+        cpol.calibration_id = bobcat::verify::find_calibrated_cell_id(
+            bobcat::verify::make_osd_cell_tag(p.profile, p.n, p.k, p.order), cpol);
+        CHECK(cpol.calibration_id != 0u);
         int16_t il2p_sync24[24]; for (int si = 0; si < 24; ++si) { il2p_sync24[si] = 1024; }
         bobcat_rx_t rx = { &cpol, { llrs, 120u, 16u, 0u }, { il2p_sync24, 24u, 16u, 0u } };
 
@@ -263,8 +268,10 @@ int main() {
         llrs[1] = static_cast<int16_t>((llrs[1] > 0) ? -2048 : 2048);
         bobcat_verify_policy_t cpol = pol;
         cpol.tail_mode = BOBCAT_TAIL_CELL;
-        cpol.calibration_id = 0xe5655cb4u;
         cpol.odds_bits = 2u;
+        cpol.calibration_id = bobcat::verify::find_calibrated_cell_id(
+            bobcat::verify::make_osd_cell_tag(p.profile, p.n, p.k, p.order), cpol);
+        CHECK(cpol.calibration_id != 0u);
         rx.policy = &cpol;
         CHECK(bobcat_osd_decode(&ctx, &p, &rx, { ws, sizeof(ws) }, { &dec_in, 1u }, &rep) == BOBCAT_OK);
         CHECK(rep.best_metric == 2048);
@@ -309,15 +316,22 @@ int main() {
 
     // 5. 8-thread shared-immutable-context concurrent OSD decode stress test
     {
-        bobcat_verify_policy_t cpol = pol;
-        cpol.tail_mode = BOBCAT_TAIL_CELL;
-        cpol.calibration_id = 0xe5655cb4u;
-        cpol.odds_bits = 8u;
+        bobcat_verify_policy_t cpol_qr = pol;
+        cpol_qr.tail_mode = BOBCAT_TAIL_CELL;
+        cpol_qr.odds_bits = 8u;
+        cpol_qr.calibration_id = bobcat::verify::find_calibrated_cell_id(
+            bobcat::verify::make_osd_cell_tag(BOBCAT_OSD_QR1H, 208u, 72u, 2u), cpol_qr);
+        CHECK(cpol_qr.calibration_id != 0u);
+
+        bobcat_verify_policy_t cpol_eb = cpol_qr;
+        cpol_eb.calibration_id = bobcat::verify::find_calibrated_cell_id(
+            bobcat::verify::make_osd_cell_tag(BOBCAT_OSD_EBCH128, 128u, 64u, 2u), cpol_eb);
+        CHECK(cpol_eb.calibration_id != 0u);
 
         pthread_t threads[8];
         ThreadCtx tcs[8];
         for (uint32_t t = 0u; t < 8u; ++t) {
-            tcs[t] = { &ctx, &cpol, t };
+            tcs[t] = { &ctx, (t & 1u) ? &cpol_eb : &cpol_qr, t };
             CHECK(pthread_create(&threads[t], nullptr, &osd_thread_worker, &tcs[t]) == 0);
         }
         for (uint32_t t = 0u; t < 8u; ++t) {

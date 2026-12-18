@@ -90,39 +90,73 @@ int main() {
     CHECK(bobcat::verify::logadd_hi_q16(0, -3000000) == 1);
     CHECK(bobcat::verify::logadd_lo_q16(0, -3000000) == 0);
 
-    // 4. Verify calibrated cell lookup and downward-rounded Q_cell enclosure
-    const uint32_t cal_ids[2] = { 0xe5655cb4u, 0x64648602u };
+    // 4. Verify exact-match DecoderCellTag calibrated cell lookup and downward-rounded Q_cell enclosure
     const uint32_t models[2] = { BOBCAT_MODEL_SIGN, BOBCAT_MODEL_REFERENCE };
 
     for (size_t m = 0u; m < 2u; ++m) {
+        const uint32_t cid = bobcat::verify::find_calibrated_cell_id(
+            bobcat::verify::kVerifyStandaloneCellTag, models[m], 20u, 18u, 16u);
+        CHECK(cid != 0u);
+
         bobcat_verify_policy_t pol{};
         CHECK(bobcat_verify_policy_init(&pol, sizeof(pol)) == BOBCAT_OK);
         pol.model = models[m];
         pol.tail_mode = BOBCAT_TAIL_CELL;
-        pol.calibration_id = cal_ids[m];
+        pol.calibration_id = cid;
         pol.fa_bits = 20u;
+        pol.odds_bits = 18u;
+        pol.looks = 16u;
 
-        // Wrong calibration ID or out-of-envelope looks/fa_bits must fail closed
         bobcat::verify::CalibratedCellInfo cell{};
+        // Exact match succeeds
+        CHECK(bobcat::verify::lookup_calibrated_cell(
+            pol.calibration_id, bobcat::verify::kVerifyStandaloneCellTag, pol, &cell));
+
+        // Wrong decoder_tag (cross-decoder reuse!) MUST fail closed
+        CHECK(!bobcat::verify::lookup_calibrated_cell(
+            pol.calibration_id, bobcat::verify::make_golay_short_cell_tag(1u, 1u), pol, &cell));
+
+        // Unknown calibration ID fails closed
         pol.calibration_id = 0xdeadbeefu;
-        CHECK(!bobcat::verify::lookup_calibrated_cell(pol.calibration_id, pol, &cell));
+        CHECK(!bobcat::verify::lookup_calibrated_cell(
+            pol.calibration_id, bobcat::verify::kVerifyStandaloneCellTag, pol, &cell));
+        pol.calibration_id = cid;
 
-        pol.calibration_id = cal_ids[m];
+        // Mismatched fa_bits in EITHER direction fails closed
         pol.fa_bits = 19u;
-        CHECK(!bobcat::verify::lookup_calibrated_cell(pol.calibration_id, pol, &cell));
-
+        CHECK(!bobcat::verify::lookup_calibrated_cell(
+            pol.calibration_id, bobcat::verify::kVerifyStandaloneCellTag, pol, &cell));
+        pol.fa_bits = 24u;
+        CHECK(!bobcat::verify::lookup_calibrated_cell(
+            pol.calibration_id, bobcat::verify::kVerifyStandaloneCellTag, pol, &cell));
         pol.fa_bits = 20u;
-        pol.odds_bits = 31u;
-        CHECK(!bobcat::verify::lookup_calibrated_cell(pol.calibration_id, pol, &cell));
 
-        pol.odds_bits = 20u;
+        // Mismatched odds_bits in EITHER direction fails closed
+        pol.odds_bits = 17u;
+        CHECK(!bobcat::verify::lookup_calibrated_cell(
+            pol.calibration_id, bobcat::verify::kVerifyStandaloneCellTag, pol, &cell));
+        pol.odds_bits = 19u;
+        CHECK(!bobcat::verify::lookup_calibrated_cell(
+            pol.calibration_id, bobcat::verify::kVerifyStandaloneCellTag, pol, &cell));
+        pol.odds_bits = 18u;
+
+        // Mismatched looks in EITHER direction fails closed
+        pol.looks = 15u;
+        CHECK(!bobcat::verify::lookup_calibrated_cell(
+            pol.calibration_id, bobcat::verify::kVerifyStandaloneCellTag, pol, &cell));
         pol.looks = 17u;
-        CHECK(!bobcat::verify::lookup_calibrated_cell(pol.calibration_id, pol, &cell));
+        CHECK(!bobcat::verify::lookup_calibrated_cell(
+            pol.calibration_id, bobcat::verify::kVerifyStandaloneCellTag, pol, &cell));
+        pol.looks = 16u;
 
-        pol.looks = 1u;
+        // Mismatched model fails closed
         pol.model = (models[m] == BOBCAT_MODEL_SIGN) ? BOBCAT_MODEL_REFERENCE : BOBCAT_MODEL_SIGN;
-        CHECK(!bobcat::verify::lookup_calibrated_cell(pol.calibration_id, pol, &cell));
+        CHECK(!bobcat::verify::lookup_calibrated_cell(
+            pol.calibration_id, bobcat::verify::kVerifyStandaloneCellTag, pol, &cell));
         pol.model = models[m];
+
+        CHECK(bobcat::verify::lookup_calibrated_cell(
+            pol.calibration_id, bobcat::verify::kVerifyStandaloneCellTag, pol, &cell));
 
         static const uint32_t kFaSweep[5] = { 20u, 24u, 32u, 48u, 60u };
         static const int32_t kPriorSweep[6] = {
@@ -135,7 +169,6 @@ int main() {
                 pol.log_h0_h1_q16 = kPriorSweep[hi];
                 pol.odds_bits = 18u;
                 pol.looks = 16u;
-                CHECK(bobcat::verify::lookup_calibrated_cell(pol.calibration_id, pol, &cell));
 
                 int64_t q_cell_q16 = BOBCAT_LOG_ZERO;
                 CHECK(bobcat::verify::compute_cell_posterior_q16(cell, pol, &q_cell_q16));

@@ -17,7 +17,9 @@ import pytest
 import bobcat
 from bobcat import _ffi
 
-_CAL_ID_SIGN = 0xE5655CB4
+_CAL_ID_SIGN = 0x47E85F5F
+_CAL_ID_RS26_L16 = 0xF6C3F5CD
+_CAL_ID_OSD_EBCH128_O2_B8_L1 = 0xF1AB2994
 
 
 def _make_modes_df17(df_byte: int, icao24: int, me7: bytes) -> bytes:
@@ -357,7 +359,7 @@ def test_zero_tracemalloc_steady_state_hot_paths() -> None:
         ws_ver = bobcat.Workspace(ctx.verify_workspace_bytes(1))
 
         rs_b16_pol = bobcat.VerifyPolicy(
-            tail_mode=bobcat.TailMode.CELL, calibration_id=_CAL_ID_SIGN, odds_bits=8, looks=16
+            tail_mode=bobcat.TailMode.CELL, calibration_id=_CAL_ID_RS26_L16, odds_bits=8, looks=16
         )
         rs_b64_pol = bobcat.VerifyPolicy(odds_bits=8, looks=64)
         rs = bobcat.Rs1b.qr_v1h(ctx, policy=rs_pol)
@@ -919,3 +921,110 @@ def test_m3_hooks_and_adsb_experimental_gate() -> None:
             epc_rep = bobcat.Result()
             rfid_epc.decode_into(epc_llrs, ws_epc, epc_out, epc_rep, 16, rfid_pol, epc_ref, 16)
             assert bytes(epc_out) == pkt16[:14] and epc_rep.accepted
+
+
+def test_v101_multithreaded_shared_result_and_raw_ws_guard():
+    import threading
+
+    ctx = bobcat.Context()
+    gol = bobcat.GolayShort(ctx, bobcat.ShortProfile.M17)
+    msg = b"\xab\xc0"
+    cw = gol.encode(msg)
+    llrs = array.array("h", [-1800 if ((cw[i >> 3] >> (7 - (i & 7))) & 1) else 1800 for i in range(24)])
+    ref = array.array("h", [1800] * 32)
+    pol = bobcat.VerifyPolicy(tail_mode=bobcat.TailMode.ANALYTIC, fa_bits=20, odds_bits=8, looks=1)
+
+    # 1. 8 concurrent threads writing into a SINGLE shared Result object (Rank 6 stack-local staging + GIL copy)
+    shared_res = bobcat.Result()
+    errs = []
+
+    def worker_shared_res(tid: int):
+        try:
+            out = bytearray(2)
+            with gol.new_workspace() as tws:
+                for _ in range(120):
+                    gol.decode_soft_into(llrs, tws, out, shared_res, 16, pol, ref, 16)
+                    if bytes(out) != msg:
+                        errs.append(f"payload mismatch on thread {tid}")
+                        break
+        except Exception as exc:  # pragma: no cover
+            errs.append(repr(exc))
+
+    threads = [threading.Thread(target=worker_shared_res, args=(t,)) for t in range(8)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert not errs, f"Shared-Result thread errors: {errs}"
+    assert shared_res.accepted
+
+    # 2. Overlapping raw memoryview workspace guard: bobcat.Workspace enforces per-instance lock,
+    #    and raw aligned buffer registry rejects concurrent overlapping claims with OverlapError / BobcatError.
+    with gol.new_workspace() as raw_owner:
+        raw_mv = memoryview(raw_owner)
+        # While raw_owner is NOT locked by Python Workspace lock, two threads hammering the exact same raw_mv
+        # must NEVER crash; any concurrent collision raises OverlapError cleanly!
+        overlap_hits = []
+        unexpected = []
+        barrier = threading.Barrier(4)
+
+        def worker_same_raw():
+            out = bytearray(2)
+            loc_res = bobcat.Result()
+            barrier.wait()
+            for _ in range(150):
+                try:
+                    gol.decode_soft_into(llrs, raw_mv, out, loc_res, 16, pol, ref, 16)
+                except bobcat.BobcatError as exc:
+                    if getattr(exc, "status", None) == -11 or "BOBCAT_ERR_OVERLAP" in str(exc):
+                        overlap_hits.append(1)
+                    else:
+                        unexpected.append(repr(exc))
+                except Exception as exc:  # pragma: no cover
+                    unexpected.append(repr(exc))
+
+        rthreads = [threading.Thread(target=worker_same_raw) for _ in range(4)]
+        for t in rthreads:
+            t.start()
+        for t in rthreads:
+            t.join()
+        raw_mv.release()
+        assert not unexpected, f"Unexpected errors on concurrent raw workspace: {unexpected}"
+
+
+def test_calibrated_cell_exact_decoder_and_budget_binding() -> None:
+    with bobcat.Context() as ctx:
+        rs_pol = bobcat.VerifyPolicy(
+            tail_mode=bobcat.TailMode.CELL, calibration_id=_CAL_ID_SIGN, odds_bits=8, looks=1
+        )
+        # Passing RS(26,9) calibration_id to eBCH(128,64) OSD-2 must fail closed with ERR_CALIBRATION
+        osd = bobcat.Osd.ebch128(ctx, order=2, policy=rs_pol)
+        cw = osd.encode(b"EBCH-CAL")
+        llrs = _bits_to_llrs(cw, 128, mag=1600)
+        out = bytearray(b"\xAA" * 8)
+        rep = bobcat.Result()
+        with osd.new_workspace() as ws:
+            with pytest.raises(bobcat.BobcatStateError) as exc1:
+                osd.try_decode_soft_into(llrs, ws, out, rep, policy=rs_pol)
+            assert exc1.value.status == bobcat.Status.ERR_CALIBRATION
+            assert out == b"\xAA" * 8
+            # Correct OSD cell succeeds, but loosening odds_bits or changing looks fails closed
+            osd_ok_pol = bobcat.VerifyPolicy(
+                tail_mode=bobcat.TailMode.CELL,
+                calibration_id=_CAL_ID_OSD_EBCH128_O2_B8_L1,
+                odds_bits=8,
+                looks=1,
+            )
+            assert osd.try_decode_soft_into(llrs, ws, out, rep, policy=osd_ok_pol) == bobcat.Status.OK
+            assert bytes(out) == b"EBCH-CAL"
+            osd_bad_b = bobcat.VerifyPolicy(
+                tail_mode=bobcat.TailMode.CELL,
+                calibration_id=_CAL_ID_OSD_EBCH128_O2_B8_L1,
+                odds_bits=4,
+                looks=1,
+            )
+            sentinel = bytearray(b"\x55" * 8)
+            with pytest.raises(bobcat.BobcatStateError) as exc2:
+                osd.try_decode_soft_into(llrs, ws, sentinel, rep, policy=osd_bad_b)
+            assert exc2.value.status == bobcat.Status.ERR_CALIBRATION
+            assert sentinel == b"\x55" * 8

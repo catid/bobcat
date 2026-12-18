@@ -482,7 +482,7 @@ fn multithreaded_shared_context_and_m3_surface_link_cleanly() {
             let pol = VerifyPolicy::new()
                 .unwrap()
                 .with_tail_mode(BOBCAT_TAIL_CELL)
-                .with_calibration_id(0xe565_5cb4)
+                .with_calibration_id(0xf1ab2994)
                 .with_odds_bits(8);
             for iter in 0..8usize {
                 let mut msg = [0u8; 8];
@@ -507,6 +507,26 @@ fn multithreaded_shared_context_and_m3_surface_link_cleanly() {
     }
     for h in handles {
         h.join().unwrap();
+    }
+
+    // Negative check: RS(26,9) calibration_id must fail closed on eBCH(128,64) OSD-2
+    {
+        let osd_p = OsdParams::ebch128(2);
+        let mut ws = Workspace::new(osd_workspace_bytes(&osd_p).unwrap()).unwrap();
+        let mut cw = [0u8; 16];
+        ctx.osd_encode(&osd_p, &[1, 2, 3, 4, 5, 6, 7, 8], &mut ws, &mut cw).unwrap();
+        let llrs = bits_to_llrs_q8(&cw, 128, 1280);
+        let wrong_pol = VerifyPolicy::new()
+            .unwrap()
+            .with_tail_mode(BOBCAT_TAIL_CELL)
+            .with_calibration_id(0x47e85f5f)
+            .with_odds_bits(8);
+        let rx = Rx::new(&wrong_pol, LlrSlice::I16(&llrs));
+        let mut out = [0xEEu8; 8];
+        let mut rep = DecodeResult::default();
+        let err = ctx.osd_decode(&osd_p, &rx, &mut ws, &mut out, &mut rep).unwrap_err();
+        assert_eq!(err.code(), bobcat_sys::BOBCAT_ERR_CALIBRATION);
+        assert_eq!(out, [0xEEu8; 8]);
     }
 
     // Exercise live M3-A HF LDPC (FreeDV DATAC0 256-bit / 112-bit round-trip)

@@ -42,14 +42,14 @@ bool VerifiedTicket::issue(
     return true;
 }
 
-bobcat_status_t VerifiedTicket::commit_soft(
+bobcat_status_t VerifiedTicket::validate_soft(
     bobcat_rw_t dst_payload,
     const void *expected_staged_bytes,
     size_t exact_bytes,
     uint32_t expected_profile_tag,
     uint32_t expected_generation,
     const bobcat_result_t &staged_report,
-    bobcat_result_t *dst_report) noexcept {
+    const bobcat_result_t *dst_report) const noexcept {
     if (!issued_ || consumed_ ||
         dst_report == nullptr ||
         (exact_bytes > 0u && (dst_payload.data == nullptr || dst_payload.bytes < exact_bytes)) ||
@@ -62,6 +62,23 @@ bobcat_status_t VerifiedTicket::commit_soft(
         (staged_report.verify.flags & BOBCAT_V_TIE) != 0u ||
         (staged_report.verify.flags & kMandatoryAcceptFlags) != kMandatoryAcceptFlags) {
         return BOBCAT_ERR_INTERNAL;
+    }
+    return BOBCAT_OK;
+}
+
+bobcat_status_t VerifiedTicket::commit_soft(
+    bobcat_rw_t dst_payload,
+    const void *expected_staged_bytes,
+    size_t exact_bytes,
+    uint32_t expected_profile_tag,
+    uint32_t expected_generation,
+    const bobcat_result_t &staged_report,
+    bobcat_result_t *dst_report) noexcept {
+    const bobcat_status_t vst = validate_soft(
+        dst_payload, expected_staged_bytes, exact_bytes,
+        expected_profile_tag, expected_generation, staged_report, dst_report);
+    if (vst != BOBCAT_OK) {
+        return vst;
     }
     consumed_ = true;
     if (exact_bytes > 0u) {

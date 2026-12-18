@@ -1340,6 +1340,9 @@ def parse_shared_readelf(
                 bad_undef.append(undef_base)
             continue
 
+        if sym_type == "SECTION" and bind == "LOCAL":
+            continue
+
         if sym_type in LINKER_DATA_READELF_TYPES and raw_name in IGNORED_LINKER_DATA_DYNSYMS:
             continue
 

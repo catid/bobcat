@@ -5,6 +5,7 @@
  */
 
 #include "bobcat/bobcat.h"
+#include "verify/cell_registry.hpp"
 #include "core/dispatch.hpp"
 #include "golay/internal.hpp"
 #include "golay/kernels.hpp"
@@ -272,7 +273,6 @@ int main() {
     bobcat_verify_policy_t pol_a{};
     CHECK(bobcat_verify_policy_init(&pol_a, sizeof(pol_a)) == BOBCAT_OK);
     pol_a.tail_mode = BOBCAT_TAIL_CELL;
-    pol_a.calibration_id = 0xe5655cb4u;
     pol_a.odds_bits = 10u;
     int8_t held_ref[48];
     std::memset(held_ref, 110, sizeof(held_ref));
@@ -284,6 +284,10 @@ int main() {
         bobcat::golay::get_profile_geometry(prof, &g);
         const bobcat_golay_short_params_t pp = make_params(
             prof, BOBCAT_SHORT_ML, (prof == BOBCAT_SHORT_BT_HEC) ? 0x47u : 0u);
+        bobcat_verify_policy_t pol_prof = pol_a;
+        pol_prof.calibration_id = bobcat::verify::find_calibrated_cell_id(
+            bobcat::verify::make_golay_short_cell_tag(pp.profile, pp.algorithm), pol_prof);
+        CHECK(pol_prof.calibration_id != 0u);
         int8_t llr_jobs[64][64]{};
         for (uint32_t j = 0u; j < 64u; ++j) {
             uint8_t din[8]{};
@@ -321,7 +325,7 @@ int main() {
         }
 
         for (uint32_t w = 0u; w < burst * 2u; ++w) {
-            bobcat_rx_t rx = { &pol_a, { llr_jobs[w & 63u], g.obs_bits, 8u, 0u }, { held_ref, 40u, 8u, 0u } };
+            bobcat_rx_t rx = { &pol_prof, { llr_jobs[w & 63u], g.obs_bits, 8u, 0u }, { held_ref, 40u, 8u, 0u } };
             CHECK(bobcat_golay_short_decode_soft(&ctx, &pp, &rx, ws, { a_out, g.data_bytes }, &a_rep) == BOBCAT_OK);
             sink ^= a_out[0];
         }
@@ -329,7 +333,7 @@ int main() {
         for (uint32_t rep = 0u; rep < 9u; ++rep) {
             const auto t0 = std::chrono::steady_clock::now();
             for (uint32_t it = 0u; it < burst; ++it) {
-                bobcat_rx_t rx = { &pol_a, { llr_jobs[it & 63u], g.obs_bits, 8u, 0u }, { held_ref, 40u, 8u, 0u } };
+                bobcat_rx_t rx = { &pol_prof, { llr_jobs[it & 63u], g.obs_bits, 8u, 0u }, { held_ref, 40u, 8u, 0u } };
                 (void)bobcat_golay_short_decode_soft(&ctx, &pp, &rx, ws, { a_out, g.data_bytes }, &a_rep);
                 sink += a_rep.verify.accepted;
             }

@@ -109,7 +109,7 @@ If the prefix including column $`\pi(i)`$ has rank $`a_i`$ and the suffix includ
 - **`BT15` (`220` total edges vs `960` naive):**
   `13, 14, 5, 0, 10, 1, 8, 7, 11, 6, 12, 9, 3, 2, 4`.
 
-`POCSAG31` and `TC63` run in natural order; `TC63` partitions its $`128`$ syndrome states by the high 4 bits into 16 cosets of 8 states using low-3-bit SIMD XOR shuffles. Running outward-rounded sum-product on the exact same reduced graph alongside min-sum traceback produces the exact total partition function for analytic omitted-mass certification. For latency-constrained POCSAG links, `BOBCAT_SHORT_CHASE` alternatively flips the 6 least reliable coordinates via 64 reflected-Gray subsets, runs radius-2 BDD, deduplicates, and passes the list through `bobcat_verify`.
+`POCSAG31` and `TC63` run in natural order; `TC63` partitions its $`128`$ syndrome states by the high 4 bits into 16 cosets of 8 states using low-3-bit SIMD XOR shuffles (when `uap = BOBCAT_TC63_IGNORE_FILLER`, ignoring trailing CLTU filler bit `63` on decode per CCSDS 231.0-B-4 §3.2 so both `0`- and `1`-filled codeblocks verify identically). Running outward-rounded sum-product on the exact same reduced graph alongside min-sum traceback produces the exact total partition function for analytic omitted-mass certification. For latency-constrained POCSAG links, `BOBCAT_SHORT_CHASE` alternatively flips the 6 least reliable coordinates via 64 reflected-Gray subsets, runs radius-2 BDD, deduplicates, and passes the list through `bobcat_verify`.
 
 ---
 

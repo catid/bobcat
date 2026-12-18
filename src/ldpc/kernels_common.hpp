@@ -10,6 +10,8 @@
 #include "ldpc/kernels.hpp"
 #if defined(__clang__)
 #define BOBCAT_NO_AUTOVEC _Pragma("clang loop vectorize(disable) unroll(disable)")
+#elif defined(__GNUC__)
+#define BOBCAT_NO_AUTOVEC _Pragma("GCC unroll 1")
 #else
 #define BOBCAT_NO_AUTOVEC
 #endif
@@ -302,14 +304,6 @@ __attribute__((always_inline)) static inline void scalar_osd_prep_gnp_luts(
     uint8_t * __restrict__ lut_lo,
     uint8_t * __restrict__ lut_mid,
     uint8_t * __restrict__ lut_top) noexcept {
-    uint8_t np_cw[256];
-    uint8_t np_cb[256];
-    BOBCAT_NO_AUTOVEC
-    for (uint32_t b = 0u; b < m_np; ++b) {
-        const uint32_t np_col = nonpiv_cols[b];
-        np_cw[b] = static_cast<uint8_t>(np_col >> 6u);
-        np_cb[b] = static_cast<uint8_t>(np_col & 63u);
-    }
     const uint32_t b_end0 = (m_np < 64u)  ? m_np : 64u;
     const uint32_t b_end1 = (m_np < 128u) ? m_np : 128u;
     BOBCAT_NO_AUTOVEC
@@ -318,17 +312,20 @@ __attribute__((always_inline)) static inline void scalar_osd_prep_gnp_luts(
         uint64_t w0 = 0ULL;
         BOBCAT_NO_AUTOVEC
         for (uint32_t b = 0u; b < b_end0; ++b) {
-            w0 |= (((gr[np_cw[b]] >> np_cb[b]) & 1ULL) << b);
+            const uint32_t np_col = nonpiv_cols[b];
+            w0 |= (((gr[np_col >> 6u] >> (np_col & 63u)) & 1ULL) << b);
         }
         uint64_t w1 = 0ULL;
         BOBCAT_NO_AUTOVEC
         for (uint32_t b = 64u; b < b_end1; ++b) {
-            w1 |= (((gr[np_cw[b]] >> np_cb[b]) & 1ULL) << (b - 64u));
+            const uint32_t np_col = nonpiv_cols[b];
+            w1 |= (((gr[np_col >> 6u] >> (np_col & 63u)) & 1ULL) << (b - 64u));
         }
         uint64_t w2 = 0ULL;
         BOBCAT_NO_AUTOVEC
         for (uint32_t b = 128u; b < m_np; ++b) {
-            w2 |= (((gr[np_cw[b]] >> np_cb[b]) & 1ULL) << (b - 128u));
+            const uint32_t np_col = nonpiv_cols[b];
+            w2 |= (((gr[np_col >> 6u] >> (np_col & 63u)) & 1ULL) << (b - 128u));
         }
         g_np_wm[0u * 256u + i] = w0;
         g_np_wm[1u * 256u + i] = w1;
@@ -341,24 +338,24 @@ __attribute__((always_inline)) static inline void scalar_osd_prep_gnp_luts(
     const uint32_t active_nibs = (m_np + 3u) >> 2u;
     BOBCAT_NO_AUTOVEC
     for (uint32_t g = 0u; g < active_nibs; ++g) {
-        uint32_t w4[4] = { 0u, 0u, 0u, 0u };
-        BOBCAT_NO_AUTOVEC
-        for (uint32_t bit = 0u; bit < 4u; ++bit) {
-            const uint32_t idx = 4u * g + bit;
-            if (idx < m_np) {
-                w4[bit] = chan_abs_q8[nonpiv_cols[idx]];
-            }
-        }
+        const uint32_t i0 = 4u * g + 0u;
+        const uint32_t i1 = 4u * g + 1u;
+        const uint32_t i2 = 4u * g + 2u;
+        const uint32_t i3 = 4u * g + 3u;
+        const uint32_t w0_abs = (i0 < m_np) ? chan_abs_q8[nonpiv_cols[i0]] : 0u;
+        const uint32_t w1_abs = (i1 < m_np) ? chan_abs_q8[nonpiv_cols[i1]] : 0u;
+        const uint32_t w2_abs = (i2 < m_np) ? chan_abs_q8[nonpiv_cols[i2]] : 0u;
+        const uint32_t w3_abs = (i3 < m_np) ? chan_abs_q8[nonpiv_cols[i3]] : 0u;
         uint8_t * __restrict__ llo  = lut_lo  + 16u * g;
         uint8_t * __restrict__ lmid = lut_mid + 16u * g;
         uint8_t * __restrict__ ltop = lut_top + 16u * g;
         BOBCAT_NO_AUTOVEC
         for (uint32_t m = 1u; m < 16u; ++m) {
             uint32_t s = 0u;
-            if ((m & 1u) != 0u) s += w4[0];
-            if ((m & 2u) != 0u) s += w4[1];
-            if ((m & 4u) != 0u) s += w4[2];
-            if ((m & 8u) != 0u) s += w4[3];
+            if ((m & 1u) != 0u) s += w0_abs;
+            if ((m & 2u) != 0u) s += w1_abs;
+            if ((m & 4u) != 0u) s += w2_abs;
+            if ((m & 8u) != 0u) s += w3_abs;
             llo[m]  = static_cast<uint8_t>(s & 0xFFu);
             lmid[m] = static_cast<uint8_t>((s >> 8u) & 0xFFu);
             ltop[m] = static_cast<uint8_t>((s >> 16u) & 0xFFu);

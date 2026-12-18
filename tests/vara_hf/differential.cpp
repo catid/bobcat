@@ -5,6 +5,7 @@
  */
 
 #include "bobcat/bobcat.h"
+#include "verify/cell_registry.hpp"
 
 #include <math.h>
 #include <stdint.h>
@@ -329,13 +330,14 @@ int main() {
         CHECK(bobcat_context_init(&ctx, sizeof(ctx), BOBCAT_ISA_AUTO, 0u) == BOBCAT_OK);
         bobcat_verify_policy_t pol{};
         CHECK(bobcat_verify_policy_init(&pol, sizeof(pol)) == BOBCAT_OK);
+        bobcat_vara_hf_params_t p = { sizeof(p), BOBCAT_ABI_VERSION, 512u, BOBCAT_RATE_1_2, BOBCAT_CONTROL_WAVA, 0x1111u, 0x2222u, 0u };
         pol.tail_mode = BOBCAT_TAIL_CELL;
-        pol.calibration_id = 0xe5655cb4u;
         pol.fa_bits = 24u;
         pol.odds_bits = 20u;
         pol.looks = 12u;
-
-        bobcat_vara_hf_params_t p = { sizeof(p), BOBCAT_ABI_VERSION, 512u, BOBCAT_RATE_1_2, BOBCAT_CONTROL_WAVA, 0x1111u, 0x2222u, 0u };
+        pol.calibration_id = bobcat::verify::find_calibrated_cell_id(
+            bobcat::verify::make_vara_hf_bulk_cell_tag(p.k, p.rate), pol);
+        CHECK(pol.calibration_id != 0u);
         uint8_t pay[54];
         for (uint32_t i = 0u; i < 54u; ++i) pay[i] = static_cast<uint8_t>(i * 7u + 3u);
         bobcat_round_t rnd = { BOBCAT_HF_DATA, 0u, 0u, 0u, p.session, p.sequence, 512u, BOBCAT_RATE_1_2 };
@@ -408,13 +410,14 @@ int main() {
         CHECK(bobcat_context_init(&ctx, sizeof(ctx), BOBCAT_ISA_AUTO, 0u) == BOBCAT_OK);
         bobcat_verify_policy_t pol{};
         CHECK(bobcat_verify_policy_init(&pol, sizeof(pol)) == BOBCAT_OK);
+        bobcat_vara_hf_params_t p = { sizeof(p), BOBCAT_ABI_VERSION, 512u, BOBCAT_RATE_1_2, BOBCAT_CONTROL_WAVA, 0x3333u, 0x4444u, 0u };
         pol.tail_mode = BOBCAT_TAIL_CELL;
-        pol.calibration_id = 0xe5655cb4u;
         pol.fa_bits = 24u;
         pol.odds_bits = 20u;
         pol.looks = 12u;
-
-        bobcat_vara_hf_params_t p = { sizeof(p), BOBCAT_ABI_VERSION, 512u, BOBCAT_RATE_1_2, BOBCAT_CONTROL_WAVA, 0x3333u, 0x4444u, 0u };
+        pol.calibration_id = bobcat::verify::find_calibrated_cell_id(
+            bobcat::verify::make_vara_hf_bulk_cell_tag(p.k, p.rate), pol);
+        CHECK(pol.calibration_id != 0u);
         uint8_t pay[54];
         for (uint32_t i = 0u; i < 54u; ++i) pay[i] = static_cast<uint8_t>(0xA5u ^ i);
         bobcat_round_t rnd0 = { BOBCAT_HF_DATA, 0u, 0u, 0u, p.session, p.sequence, 512u, BOBCAT_RATE_1_2 };

@@ -14,13 +14,14 @@ lake env lean AxiomAudit.lean
 lake env lean Solution.lean
 ```
 
-`AxiomAudit.lean` executes automatically during `lake build` and fails closed unless all five invariants hold:
+`AxiomAudit.lean` executes automatically during `lake build` and fails closed unless all six invariants hold:
 
 1. **Definition-Only `Challenge` Isolation:** `Challenge.lean` imports `Init`, `BobcatBounds.Defs`, and `BobcatBounds.Fixtures` **only** (`0` implementation module imports).
 2. **Complete `64 / 64` Theorem Ledger (`01..64`):** Every advertised `BobcatBounds.*` constant exists, is unique, is a genuine `ConstantInfo.thmInfo`, and has a non-vacuous conclusion ($`\text{type} \ne \mathrm{True}`$).
 3. **Kernel Definitional Equality (`isDefEq`):** Every `BobcatBounds.<thm>` type is definitionally equal to its specification `Challenge.stmt_<id>_<thm>`, and `Solution.sol_<id>_<thm>` binds the exact proof term without intermediate wrappers.
 4. **Minimal Standard Foundations:** Transitive `Lean.collectAxioms` across all 64 theorems uses at most `{propext, Quot.sound, Classical.choice}`.
-5. **Full-Project AST Scan (`14` Modules):** Scans every constant across `BobcatBounds`, `BobcatBounds.*`, `Challenge`, and `Solution` to reject any `axiomInfo`, `opaqueInfo`, `unsafe` declaration, vacuous `True` theorem, or compiler-trust reduction (`Lean.ofReduceBool`, `Lean.trustCompiler`).
+5. **Full-Project AST Scan (`15` Modules):** Scans every constant across `BobcatBounds`, `BobcatBounds.*`, `Challenge`, `Solution`, and `AxiomAudit` to reject any `axiomInfo`, `opaqueInfo`, `unsafe` declaration, vacuous `True` theorem, proof hole, or compiler-trust reduction (`Lean.ofReduceBool`, `Lean.trustCompiler`).
+6. **Semantic Non-Vacuity & Constructive Premise-Satisfiability Audit:** Verifies exported `BobcatBounds.validQ16RatLogAddScale_canonical` and `BobcatBounds.dual_check_reweighting_lb` together with **29 unconditional ground witness theorems** (`09, 17, 24, 30, 31, 33..44, 46, 48, 51, 52, 54..56, 60..64`) rejecting `True`, uninstantiated `∀`/`→`, and syntactically reflexive `x = x` / `x <= x` types, paired with mechanical 8,193-entry `Fixtures.lean == src/generated/logadd.inc` parity in `scripts/verify_perf_gates.py --check-source`.
 
 ## 2. Formalized Mathematical Models
 
@@ -49,18 +50,18 @@ For valid RS parameters $`(n, k, \mathrm{fcr}, \mathrm{prim})`$ with $`1 \le k \
 2 \min_{c \in \mathcal{C}} D(\ell, c) = \sum_{i=0}^{23} \lvert \ell_i \rvert - \max_{(\bar{t}, \bar{a}, \bar{b}) \in (T/\mathbf{1}) \times (H/\mathbf{1})^2} \Bigl(\lvert S_{A_0}(\bar{t} \oplus \bar{a}) \rvert + \lvert S_{A_1}(\bar{t} \oplus \bar{b}) \rvert + \lvert S_{A_2}(\bar{t} \oplus \bar{a} \oplus \bar{b}) \rvert\Bigr).
 ```
 
-- **Mode S CRC-24 (`25..30`):** Every divisible support has even weight; all $`112`$ singletons and all $`\binom{112}{2} = 6216`$ pairs have distinct nonzero syndromes; weights $`1..5`$ are excluded; exact minimum distance is $`d_{\min} = 6`$ with $`A_6 = 224`$ weight-6 codewords, $`2240`$ unordered triple collisions, $`225685`$ occupied triple residues out of $`\binom{112}{3} = 227920`$, and provable blind single-word 3-error ambiguity (`30`).
+- **Mode S CRC-24 (`25..30`):** Every divisible support has even weight; all $`112`$ singletons and all $`\binom{112}{2} = 6216`$ pairs have distinct nonzero syndromes; weights $`1..5`$ are excluded; exact minimum distance is $`d_{\min} = 6`$ with $`A_6 = 224`$ weight-6 codewords, $`2240`$ unordered triple collisions, $`225685`$ occupied triple residues out of $`\binom{112}{3} = 227920`$, and provable blind single-word 3-error ambiguity plus universal radius-3 unique-BDD impossibility (`30`).
 
 ### 2.4 `bobcat_verify` Q16 Enclosure, Statistical Calibration & `VTC` (`Verify.lean`, `31..42`; `Commit.lean`, `62..64`)
 
-- **Q8 Ingest & Q16 Log-Sum-Exp Enclosure (`31..35`):** Clamped ties-to-even ingest prevents `Int64` overflow up to $`32768`$ observations and $`8`$ HARQ visits; the 8193-entry `logadd` table encloses $`65536 \log_2(1 + 2^{-j/256})`$, and directed left folds conservatively upper-bound exact alternative mass $`D_{\mathrm{exact}}`$.
+- **Q8 Ingest & Q16 Log-Sum-Exp Enclosure (`31..35`):** Clamped ties-to-even ingest prevents `Int64` overflow up to $`32768`$ observations and $`8`$ HARQ visits; the 8193-entry `logadd` table encloses $`65536 \log_2(1 + 2^{-j/256})`$ (bound byte-for-byte to `src/generated/logadd.inc` by `verify_perf_gates.py`), and constructive positive-rational `Q16RatScale` (`canonicalQ16RatScale`, `validQ16RatLogAddScale_canonical`) certifies non-vacuous directed LSE folds and conservative alternative-mass bounds $`D_{\mathrm{exact}}`$.
 - **Forney, Neyman–Pearson, No-Double-Credit & `Q_cell` (`36..41`):** Threshold $`W \ge 2^b D`$ minimizes posterior Bayes risk; finite LR tests maximize detection power; fair-coin sign mixtures satisfy $`\mathbb{E}_0[\mathrm{LR}] \le 1`$, multi-look union bounds yield $`2^F P_0(\text{any accept}) \le 1`$, deterministic CRC folding is idempotent (`0` extra credit), and calibrated cell masses satisfy:
 
 ```math
 M_{\mathrm{wrong}}(T) \cdot 2^F (Q - u)\,l \le M_{\mathrm{correct}}(T) \cdot \bigl(2^F u\,l + 2^h Q^2\bigr).
 ```
 
-- **Verify-Then-Commit & Trusted ACK (`42, 62..64`):** Soft commits require a valid single-use `VerifiedTicket`; non-`OK` returns and failed batch lanes perform **zero** caller output/report stores; `varaAckStep` emits a 16-byte ACK only when `VerifiedTicket` passes and `stagedPayload` matches the session-bound trusted reference byte-for-byte.
+- **Verify-Then-Commit & Trusted ACK (`42, 62..64`):** Soft commits require a valid single-use `VerifiedTicket`; non-`OK` returns and failed batch lanes perform **zero** caller output/report stores; in trusted-reference mode (`bobcat_vara_hf_ack` / `src/vara_hf/engine.cpp:ack_entry`), `varaAckStep` emits a 16-byte ACK only when `VerifiedTicket` passes and `stagedPayload` matches the caller-supplied session-bound `trusted_payload` reference byte-for-byte (reference-free receivers decode via `bobcat_vara_hf_decode` under `35, 39, 41`).
 
 ### 2.5 MRIP / OSD, `eBCH(128, 64)` & Trellis / WAVA Decoding (`OSD.lean`, `43..48`; `Trellis.lean`, `49..53`)
 
@@ -69,7 +70,7 @@ M_{\mathrm{wrong}}(T) \cdot 2^F (Q - u)\,l \le M_{\mathrm{correct}}(T) \cdot \bi
 
 ### 2.6 HF LDPC, Min-Sum, QRN, VARA QC-LDPC & Incremental HARQ (`HF.lean`, `54..61`)
 
-- **Systematic LDPC, Min-Sum & QRN (`54..56`):** Invertible parity submatrices yield $`\mathrm{Im}(G) = \ker(H)`$ across permuted systematic layouts (certified on `TC128` row `0x0e69166bef4c0bc2` and 6 shortened FreeDV profiles); two-minimum layered scans match explicit exclusions within $`[-127, 127]`$; QRN tone LLRs blank above $`81 v_{\mathrm{nom}} / 4`$ and are odd, monotone, and bounded in $`[-4096, 4096]`$.
+- **Systematic LDPC, Min-Sum & QRN (`54..56`):** Invertible parity submatrices yield $`\mathrm{Im}(G) = \ker(H)`$ across permuted systematic layouts (certified on `TC128` row `0x0e69166bef4c0bc2` and 6 shortened FreeDV profiles); two-minimum layered scans match explicit exclusions within $`[-127, 127]`$ and CSR single/2-row/shortened dual check reweighting (`BobcatBounds.dual_check_reweighting_lb`) lower-bounds every candidate codeword's LLR disagreement; QRN tone LLRs blank above $`81 v_{\mathrm{nom}} / 4`$ and are odd, monotone, and bounded in $`[-4096, 4096]`$.
 - **VARA QC-LDPC & IR-HARQ (`57..61`):** Lower-bidiagonal parity encoding is the unique zero-syndrome solution (`57`); across all five lifts $`Z \in \{16, 32, 64, 128, 256\}`$, the Tanner graph is 4-cycle-free and punctured RV0 achieves distance $`\ge 4`$ via distinct weight-3 `p[7]` columns (`58`); IR parity/systematic RV slices form nested contiguous partitions (`59`), incremental HARQ Q8 accumulators stay within $`[-262136, 262136]`$ while preserving exact observation-fold mismatch likelihood (`60`), and validate-before-write rejects replays and malformed rounds with zero state mutation (`61`).
 
 ## 3. Public Theorem Ledger (`64 / 64` Closed Theorems)
@@ -105,12 +106,12 @@ M_{\mathrm{wrong}}(T) \cdot 2^F (Q - u)\,l \le M_{\mathrm{correct}}(T) \cdot \bi
 | `27` | `BobcatBounds.mode_s_no_weight_one_to_five` | `ADSB.lean` | `M3` | Nonzero Mode S CRC-24 syndrome for all words of weight `1..5` |
 | `28` | `BobcatBounds.mode_s_weight_six` | `ADSB.lean` | `M3` | Explicit weight-6 zero-syndrome Mode S witness `[0, 1, 34, 57, 81, 107]` |
 | `29` | `BobcatBounds.mode_s_dmin_six` | `ADSB.lean` | `M3` | Exact $`d_{\min} = 6`$, $`A_6 = 224`$, `2240` collisions, and `225685` triple residues |
-| `30` | `BobcatBounds.mode_s_three_error_ambiguity` | `ADSB.lean` | `M3` | Equidistant weight-3 ambiguity between `0` and a weight-6 codeword |
+| `30` | `BobcatBounds.mode_s_three_error_ambiguity` | `ADSB.lean` | `M3` | Equidistant weight-3 ambiguity and universal radius-3 unique-BDD impossibility |
 | `31` | `BobcatBounds.llr_clamp_safe` | `Verify.lean` | `M0` | Q8 LLR promotion, ties-to-even `rneShr16`, `±32767` clamp, and `Int64` safety |
 | `32` | `BobcatBounds.logadd_table_encloses` | `Verify.lean` | `M3` | Outward 1-ULP Q16 enclosure across all 8193 `logadd` table entries |
-| `33` | `BobcatBounds.lse_fold_sound` | `Verify.lean` | `M3` | Directed Q16 log-sum-exp left-fold lower/upper mass enclosure |
+| `33` | `BobcatBounds.lse_fold_sound` | `Verify.lean` | `M3` | Constructive `Q16RatScale` witness and directed Q16 LSE left-fold mass enclosure |
 | `34` | `BobcatBounds.posterior_odds_monotone` | `Verify.lean` | `M0` | Monotonicity of $`W / (W + D)`$ and $`(1 + 2^b) D \le W + D`$ error bound |
-| `35` | `BobcatBounds.posterior_tail_conservative` | `Verify.lean` | `M3` | Conservative Q16 alternative-mass fold and accepted error bound |
+| `35` | `BobcatBounds.posterior_tail_conservative` | `Verify.lean` | `M3` | Non-vacuous positive-mass `Q16RatScale` witness and conservative Q16 tail fold |
 | `36` | `BobcatBounds.forney_erasure_optimal` | `Verify.lean` | `M0` | Posterior Bayes risk optimality of MAP-or-erase threshold $`W \ge 2^b D`$ |
 | `37` | `BobcatBounds.np_likelihood_optimal` | `Verify.lean` | `M3` | Finite Neyman–Pearson likelihood-ratio test power optimality |
 | `38` | `BobcatBounds.sign_mixture_null_mean` | `Verify.lean` | `M3` | Fair-coin sign-mixture null mean likelihood ratio $`\le 1`$ |
@@ -130,16 +131,16 @@ M_{\mathrm{wrong}}(T) \cdot 2^F (Q - u)\,l \le M_{\mathrm{correct}}(T) \cdot \bi
 | `52` | `BobcatBounds.wava_fixed_point_sound` | `Trellis.lean` | `M4` | WAVA potential-shift fixed-point global circular ML optimality |
 | `53` | `BobcatBounds.line_trellis_ml` | `Trellis.lean` | `M4` | FM0 (2-state) and Miller (4-state) half-symbol bijection and trellis ML |
 | `54` | `BobcatBounds.ldpc_systematic_kernel` | `HF.lean` | `M4` | Permuted systematic $`\mathrm{Im}(G) = \ker(H)`$, `TC128`, and FreeDV shortening |
-| `55` | `BobcatBounds.minsum_layer_bounded` | `HF.lean` | `M4` | Two-minimum layered min-sum equivalence and $`[-127, 127]`$ bounds |
+| `55` | `BobcatBounds.minsum_layer_bounded` | `HF.lean` | `M4` | Two-min layered min-sum bounds and CSR single/2-row/shortened dual reweighting LB |
 | `56` | `BobcatBounds.qrn_bounded_odd_monotone` | `HF.lean` | `M4` | QRN variance blanking, $`[-4096, 4096]`$ clamp, oddness, and monotonicity |
 | `57` | `BobcatBounds.qc_systematic_unique` | `HF.lean` | `M4` | Lower-bidiagonal VARA QC-LDPC zero-syndrome parity uniqueness |
 | `58` | `BobcatBounds.qc_lifts_no_four_cycles` | `HF.lean` | `M4` | 4-cycle freedom and punctured RV0 distance $`\ge 4`$ across all 5 lifts |
 | `59` | `BobcatBounds.ir_prefix_nested` | `HF.lean` | `M4` | Row-order involution and nested contiguous IR-HARQ parity/sys intervals |
-| `60` | `BobcatBounds.harq_merge_likelihood` | `HF.lean` | `M4` | HARQ `8`/`4` visit caps, `±262136` Q8 bounds, and observation-fold identity |
-| `61` | `BobcatBounds.harq_replay_no_change` | `HF.lean` | `M4` | Validate-before-write non-mutation and replay / out-of-order rejection |
+| `60` | `BobcatBounds.harq_merge_likelihood` | `HF.lean` | `M4` | HARQ `8`/`4` visit caps, `(k == 128 ? 8 : 4) * (5 - rate)` budget, `±262136` Q8 & fold identity |
+| `61` | `BobcatBounds.harq_replay_no_change` | `HF.lean` | `M4` | Validate-before-write non-mutation, `k = 128` vs `k != 128` look budget, and replay rejection |
 | `62` | `BobcatBounds.failure_no_store` | `Commit.lean` | `M4` | Zero protected caller stores and byte preservation on any non-`OK` status |
 | `63` | `BobcatBounds.batch_commit_atomic` | `Commit.lean` | `M4` | All-or-nothing $`B`$-lane atomic batch commit and declared-prefix bounds |
-| `64` | `BobcatBounds.ack_reference_sound` | `Commit.lean` | `M4` | Session-bound trusted-reference VARA ACK gate and zero false-ACK writes |
+| `64` | `BobcatBounds.ack_reference_sound` | `Commit.lean` | `M4` | Trusted-reference `bobcat_vara_hf_ack` (`ack_entry`) VTC gate and zero false-ACK writes |
 
 ## 4. Module Layout
 

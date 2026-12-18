@@ -9,21 +9,26 @@
 
 #include "bobcat/bobcat.h"
 #include "kernels/table.hpp"
+#include "verify/cell_registry.hpp"
 
 namespace bobcat::verify {
 
 struct CalibratedCellInfo {
     uint32_t calibration_id;
+    uint32_t decoder_tag;
     uint32_t model;
     uint32_t fa_bits;
-    uint32_t odds_bits_max;
-    uint32_t looks_max;
+    uint32_t odds_bits;
+    uint32_t looks;
+    uint32_t min_cands;
+    uint32_t min_np_excess_q16;
     uint64_t l_lo_q48;
     uint64_t u_hi_q48;
 };
 
 bool lookup_calibrated_cell(
     uint32_t calibration_id,
+    uint32_t decoder_tag,
     const bobcat_verify_policy_t &policy,
     CalibratedCellInfo *out_cell) noexcept;
 
@@ -62,7 +67,8 @@ bobcat_status_t evaluate_candidates(
     const bobcat_candidate_t *list,
     size_t count,
     bobcat_rw_t workspace,
-    bobcat_verify_result_t *out_staged) noexcept;
+    bobcat_verify_result_t *out_staged,
+    uint32_t decoder_tag) noexcept;
 
 } // namespace bobcat::verify
 

@@ -1,0 +1,519 @@
+#!/usr/bin/env python3
+# Bobcat (BOBCAT_1.0) — Out-of-Tree License-Isolated Real SIMD & OSS Competitor Shootout Runner
+# Copyright (c) 2026 Christopher A. Taylor.  All rights reserved.
+# SPDX-License-Identifier: BSD-3-Clause
+
+"""
+Executes all 20 Bobcat vs. OSS competitor benchmark workloads on a pinned CPU core
+(default: ripper core 58), verifies 100% bit-exact decoded payload SHA-256 parity
+across all 64 frames per workload, enforces p99_ns >= median_ns over 512 single-call
+rdtscp samples, and writes results/oss_competitors.csv.
+
+Supports --bobcat-build-dir so libbobcat.so can be re-evaluated in ~5 seconds
+without rebuilding out-of-tree competitors.
+"""
+
+from __future__ import annotations
+
+import argparse
+import csv
+import json
+import os
+from pathlib import Path
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+from typing import Any
+
+
+HEX40_RE = re.compile(r"^[0-9a-f]{40}$")
+
+# Ordered benchmark plan:
+# Each entry is (workload, [(adapter_bin, variant_or_none, is_primary_bobcat_b1), ...])
+WORKLOAD_PLAN: list[tuple[str, list[tuple[str, str | None, bool]]]] = [
+    (
+        "viterbi_k7_1024_soft",
+        [
+            ("bobcat-bench-bobcat", "default", True),
+            ("bobcat-bench-aff3ct", "b1", False),
+            ("bobcat-bench-ka9q", None, False),
+            ("bobcat-bench-libcorrect", None, False),
+        ],
+    ),
+    (
+        "wava_k9_64_soft",
+        [
+            ("bobcat-bench-bobcat", "default", True),
+            ("bobcat-bench-libcorrect", None, False),
+            ("bobcat-bench-ka9q", None, False),
+            ("bobcat-bench-aff3ct", "b1", False),
+        ],
+    ),
+    (
+        "ldpc_ft8_174_91_clean",
+        [
+            ("bobcat-bench-bobcat", "bp25", True),
+            ("bobcat-bench-bobcat", "osd", False),
+            ("bobcat-bench-ft8-lib", "bp", False),
+            ("bobcat-bench-ft8-lib", "ldpc", False),
+            ("bobcat-bench-aff3ct", "b1", False),
+            ("bobcat-bench-aff3ct", "inter", False),
+        ],
+    ),
+    (
+        "ldpc_ft8_174_91_noisy",
+        [
+            ("bobcat-bench-bobcat", "bp25", True),
+            ("bobcat-bench-bobcat", "osd", False),
+            ("bobcat-bench-ft8-lib", "bp", False),
+            ("bobcat-bench-ft8-lib", "ldpc", False),
+            ("bobcat-bench-aff3ct", "b1", False),
+            ("bobcat-bench-aff3ct", "inter", False),
+        ],
+    ),
+    (
+        "ldpc_datac0_256_112_clean",
+        [
+            ("bobcat-bench-bobcat", "bp25", True),
+            ("bobcat-bench-bobcat", "osd", False),
+            ("bobcat-bench-codec2", None, False),
+            ("bobcat-bench-aff3ct", "b1", False),
+            ("bobcat-bench-aff3ct", "inter", False),
+        ],
+    ),
+    (
+        "ldpc_datac0_256_112_noisy",
+        [
+            ("bobcat-bench-bobcat", "bp25", True),
+            ("bobcat-bench-bobcat", "osd", False),
+            ("bobcat-bench-codec2", None, False),
+            ("bobcat-bench-aff3ct", "b1", False),
+            ("bobcat-bench-aff3ct", "inter", False),
+        ],
+    ),
+    (
+        "ldpc_hra112_224_112_clean",
+        [
+            ("bobcat-bench-bobcat", "bp25", True),
+            ("bobcat-bench-bobcat", "osd", False),
+            ("bobcat-bench-codec2", None, False),
+            ("bobcat-bench-aff3ct", "b1", False),
+            ("bobcat-bench-aff3ct", "inter", False),
+        ],
+    ),
+    (
+        "ldpc_hra112_224_112_noisy",
+        [
+            ("bobcat-bench-bobcat", "bp25", True),
+            ("bobcat-bench-bobcat", "osd", False),
+            ("bobcat-bench-codec2", None, False),
+            ("bobcat-bench-aff3ct", "b1", False),
+            ("bobcat-bench-aff3ct", "inter", False),
+        ],
+    ),
+    (
+        "ldpc_tc128_128_64_clean",
+        [
+            ("bobcat-bench-bobcat", "bp25", True),
+            ("bobcat-bench-bobcat", "osd", False),
+            ("bobcat-bench-aff3ct", "b1", False),
+            ("bobcat-bench-aff3ct", "inter", False),
+        ],
+    ),
+    (
+        "ldpc_tc128_128_64_noisy",
+        [
+            ("bobcat-bench-bobcat", "bp25", True),
+            ("bobcat-bench-bobcat", "osd", False),
+            ("bobcat-bench-aff3ct", "b1", False),
+            ("bobcat-bench-aff3ct", "inter", False),
+        ],
+    ),
+    (
+        "golay_m17_24_12_soft",
+        [
+            ("bobcat-bench-bobcat", "default", True),
+            ("bobcat-bench-libm17", None, False),
+            ("bobcat-bench-aff3ct", None, False),
+        ],
+    ),
+    (
+        "ebch_128_64_soft",
+        [
+            ("bobcat-bench-bobcat", "osd2", True),
+            ("bobcat-bench-bobcat", "osd3", False),
+            ("bobcat-bench-aff3ct", "chase", False),
+            ("bobcat-bench-aff3ct", "inter", False),
+        ],
+    ),
+    (
+        "qr_format_30_5",
+        [
+            ("bobcat-bench-bobcat", "default", True),
+            ("bobcat-bench-zxing", None, False),
+            ("bobcat-bench-quirc", None, False),
+        ],
+    ),
+    (
+        "rs_qr_26_19_hard",
+        [
+            ("bobcat-bench-bobcat", "default", True),
+            ("bobcat-bench-bobcat", "b64", False),
+            ("bobcat-bench-zxing", None, False),
+            ("bobcat-bench-quirc", None, False),
+            ("bobcat-bench-ka9q", None, False),
+            ("bobcat-bench-libcorrect", None, False),
+        ],
+    ),
+    (
+        "rs_qr_44_28_hard",
+        [
+            ("bobcat-bench-bobcat", "default", True),
+            ("bobcat-bench-bobcat", "b64", False),
+            ("bobcat-bench-zxing", None, False),
+            ("bobcat-bench-quirc", None, False),
+            ("bobcat-bench-ka9q", None, False),
+            ("bobcat-bench-libcorrect", None, False),
+        ],
+    ),
+    (
+        "rs_qr_44_28_soft",
+        [
+            ("bobcat-bench-bobcat", "default", True),
+            ("bobcat-bench-zxing", None, False),
+            ("bobcat-bench-quirc", None, False),
+            ("bobcat-bench-ka9q", None, False),
+            ("bobcat-bench-libcorrect", None, False),
+        ],
+    ),
+    (
+        "rs_dm_60_36_hard",
+        [
+            ("bobcat-bench-bobcat", "default", True),
+            ("bobcat-bench-bobcat", "b64", False),
+            ("bobcat-bench-libdmtx", None, False),
+            ("bobcat-bench-zxing", None, False),
+            ("bobcat-bench-ka9q", None, False),
+            ("bobcat-bench-libcorrect", None, False),
+        ],
+    ),
+    (
+        "rs_cimbar_155_125_hard",
+        [
+            ("bobcat-bench-bobcat", "default", True),
+            ("bobcat-bench-bobcat", "b64", False),
+            ("bobcat-bench-libcorrect", None, False),
+            ("bobcat-bench-ka9q", None, False),
+        ],
+    ),
+    (
+        "rs_ccsds_255_223_hard",
+        [
+            ("bobcat-bench-bobcat", "default", True),
+            ("bobcat-bench-bobcat", "b64", False),
+            ("bobcat-bench-ka9q", None, False),
+        ],
+    ),
+    (
+        "adsb_df17_112_2err",
+        [
+            ("bobcat-bench-bobcat", "default", True),
+            ("bobcat-bench-dump1090", None, False),
+        ],
+    ),
+]
+
+
+def resolve_git_sha(repo_dir: Path) -> str:
+    proc = subprocess.run(
+        ["git", "-C", str(repo_dir), "rev-parse", "HEAD"],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    sha = proc.stdout.strip()
+    if not HEX40_RE.match(sha):
+        raise RuntimeError(f"Invalid 40-hex git SHA in {repo_dir}: {sha!r}")
+    return sha
+
+
+def detect_taskset_prefix(cpu: int) -> list[str]:
+    if cpu < 0 or shutil.which("taskset") is None:
+        return []
+    online = os.cpu_count() or 1
+    if cpu >= online:
+        return []
+    return ["taskset", "-c", str(cpu)]
+
+
+def resolve_bobcat_source_root(libbobcat: Path, fallback_repo: Path) -> Path:
+    build_dir = libbobcat.parent.resolve()
+    cache_file = build_dir / "CMakeCache.txt"
+    if cache_file.is_file():
+        for line in cache_file.read_text(errors="replace").splitlines():
+            if line.startswith("CMAKE_HOME_DIRECTORY:INTERNAL="):
+                cand = Path(line.split("=", 1)[1].strip())
+                if (cand / "include/bobcat/bobcat.h").is_file():
+                    return cand
+    parent_cand = build_dir.parent
+    if (parent_cand / "include/bobcat/bobcat.h").is_file():
+        return parent_cand
+    return fallback_repo
+
+
+def run_cmd_json(prefix: list[str], cmd: list[str]) -> dict[str, Any]:
+    full = prefix + cmd
+    proc = subprocess.run(full, capture_output=True, text=True)
+    if proc.returncode != 0:
+        raise RuntimeError(
+            f"Command failed (rc={proc.returncode}): {shlex.join(full)}\n"
+            f"STDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
+        )
+    lines = [ln.strip() for ln in proc.stdout.splitlines() if ln.strip().startswith("{")]
+    if not lines:
+        raise RuntimeError(f"No JSON output from: {shlex.join(full)}\nSTDOUT:\n{proc.stdout}")
+    return json.loads(lines[-1])
+
+
+def main() -> int:
+    repo_root = Path(__file__).resolve().parents[2]
+    default_sandbox = Path(os.environ.get("BOBCAT_COMPETITORS_DIR", "/tmp/bobcat_competitors"))
+
+    ap = argparse.ArgumentParser(description="Run Bobcat vs. OSS SIMD/Domain Competitor Shootout")
+    ap.add_argument(
+        "--bobcat-build-dir",
+        type=Path,
+        default=None,
+        help="Directory containing libbobcat.so (default: <competitors-dir>/build_bobcat)",
+    )
+    ap.add_argument(
+        "--libbobcat",
+        type=Path,
+        default=None,
+        help="Explicit path to libbobcat.so (overrides --bobcat-build-dir)",
+    )
+    ap.add_argument(
+        "--competitors-dir",
+        type=Path,
+        default=default_sandbox,
+        help="Out-of-tree competitor build/vector sandbox (default: /tmp/bobcat_competitors)",
+    )
+    ap.add_argument(
+        "--cpu",
+        type=int,
+        default=58,
+        help="CPU core index for taskset pinning (default: 58; -1 to disable)",
+    )
+    ap.add_argument(
+        "--out",
+        type=Path,
+        default=repo_root / "results/oss_competitors.csv",
+        help="Output CSV path (default: results/oss_competitors.csv)",
+    )
+    ap.add_argument(
+        "--skip-gen-vectors",
+        action="store_true",
+        help="Reuse existing vector banks in <competitors-dir>/vectors without regenerating",
+    )
+    args = ap.parse_args()
+
+    sandbox = args.competitors_dir.resolve()
+    bin_dir = sandbox / "bin"
+    vec_dir = sandbox / "vectors"
+
+    if args.libbobcat is not None:
+        libbobcat = args.libbobcat.resolve()
+    elif args.bobcat_build_dir is not None:
+        libbobcat = (args.bobcat_build_dir / "libbobcat.so").resolve()
+    else:
+        libbobcat = (sandbox / "build_bobcat/libbobcat.so").resolve()
+
+    if not (bin_dir / "bobcat-bench-bobcat").is_file():
+        fetch_script = repo_root / "bench/scripts/fetch_and_build_competitors.sh"
+        cmd = [str(fetch_script), "--competitors-dir", str(sandbox)]
+        if args.bobcat_build_dir is not None or args.libbobcat is not None:
+            cmd.append("--skip-bobcat")
+        subprocess.run(cmd, check=True)
+
+    if not libbobcat.is_file():
+        raise FileNotFoundError(f"libbobcat.so not found at {libbobcat}")
+
+    bobcat_src_root = resolve_bobcat_source_root(libbobcat, repo_root)
+    bobcat_sha = resolve_git_sha(bobcat_src_root)
+    cell_bounds = bobcat_src_root / "src/generated/cell_bounds.inc"
+    if not cell_bounds.is_file():
+        cell_bounds = repo_root / "src/generated/cell_bounds.inc"
+
+    taskset_prefix = detect_taskset_prefix(args.cpu)
+    pin_desc = shlex.join(taskset_prefix) if taskset_prefix else "unpinned"
+    print(f"[shootout] libbobcat:   {libbobcat}")
+    print(f"[shootout] bobcat SHA:  {bobcat_sha} (source: {bobcat_src_root})")
+    print(f"[shootout] cell_bounds: {cell_bounds}")
+    print(f"[shootout] CPU pin:     {pin_desc}")
+
+    vec_dir.mkdir(parents=True, exist_ok=True)
+    if not args.skip_gen_vectors:
+        gen_cmd = [
+            str(bin_dir / "bobcat-bench-bobcat"),
+            "--libbobcat",
+            str(libbobcat),
+            "--cell-bounds",
+            str(cell_bounds),
+            "--gen-vectors",
+            str(vec_dir),
+        ]
+        subprocess.run(taskset_prefix + gen_cmd, check=True)
+
+    csv_rows: list[dict[str, Any]] = []
+    summary_rows: list[tuple[str, str, float, float, str, float, float, float]] = []
+
+    for workload, targets in WORKLOAD_PLAN:
+        vec_file = vec_dir / f"{workload}.bin"
+        if not vec_file.is_file():
+            raise FileNotFoundError(f"Missing vector bank: {vec_file}")
+
+        wl_records: list[tuple[dict[str, Any], bool, bool]] = []
+        ref_decoded_sha: str | None = None
+        bobcat_b1_median: float | None = None
+
+        for bin_name, variant, is_primary_b1 in targets:
+            is_bobcat = bin_name == "bobcat-bench-bobcat"
+            cmd = [str(bin_dir / bin_name), "--workload", workload, "--vec", str(vec_file)]
+            if variant is not None:
+                cmd += ["--variant", variant]
+            if is_bobcat:
+                cmd += [
+                    "--libbobcat",
+                    str(libbobcat),
+                    "--cell-bounds",
+                    str(cell_bounds),
+                    "--sha",
+                    bobcat_sha,
+                ]
+
+            rec = run_cmd_json(taskset_prefix, cmd)
+
+            # Strict gate assertions
+            if rec.get("workload") != workload:
+                raise AssertionError(f"Workload mismatch: expected {workload}, got {rec.get('workload')}")
+            if int(rec["frames_verified"]) != 64:
+                raise AssertionError(f"{workload}/{rec['impl']}: frames_verified={rec['frames_verified']} != 64")
+            if int(rec["samples"]) != 512:
+                raise AssertionError(f"{workload}/{rec['impl']}: samples={rec['samples']} != 512")
+
+            p50 = float(rec["median_ns"])
+            p99 = float(rec["p99_ns"])
+            if not (p50 > 0.0 and p99 >= p50):
+                raise AssertionError(f"{workload}/{rec['impl']}: invalid percentiles p50={p50}, p99={p99}")
+
+            sha = str(rec["sha"]).lower()
+            if not HEX40_RE.match(sha):
+                raise AssertionError(f"{workload}/{rec['impl']}: invalid 40-hex SHA {sha!r}")
+
+            dec_sha = str(rec["decoded_sha256"]).lower()
+            if len(dec_sha) != 64:
+                raise AssertionError(f"{workload}/{rec['impl']}: invalid decoded_sha256 {dec_sha!r}")
+            if ref_decoded_sha is None:
+                ref_decoded_sha = dec_sha
+            elif dec_sha != ref_decoded_sha:
+                raise AssertionError(
+                    f"DECODED MESSAGE MISMATCH on {workload}: "
+                    f"{rec['impl']} produced {dec_sha}, expected {ref_decoded_sha}"
+                )
+
+            if is_primary_b1:
+                bobcat_b1_median = p50
+
+            wl_records.append((rec, is_bobcat, is_primary_b1))
+
+        assert bobcat_b1_median is not None and bobcat_b1_median > 0.0
+
+        best_oss_b1: tuple[str, float, float] | None = None
+        bobcat_p99 = 0.0
+        bobcat_impl = ""
+        for rec, is_bobcat, is_primary_b1 in wl_records:
+            p50 = float(rec["median_ns"])
+            p99 = float(rec["p99_ns"])
+            batch = int(rec["batch"])
+            speedup = round(p50 / bobcat_b1_median, 3)
+
+            if is_primary_b1:
+                bobcat_p99 = p99
+                bobcat_impl = str(rec["impl"])
+            if not is_bobcat and batch == 1:
+                if best_oss_b1 is None or p50 < best_oss_b1[1]:
+                    best_oss_b1 = (str(rec["impl"]), p50, p99)
+
+            csv_rows.append(
+                {
+                    "workload": workload,
+                    "impl": rec["impl"],
+                    "is_bobcat": 1 if is_bobcat else 0,
+                    "batch": batch,
+                    "simd_isa": rec["simd_isa"],
+                    "license": rec["license"],
+                    "repo": rec["repo"],
+                    "sha": str(rec["sha"]).lower(),
+                    "frames_verified": int(rec["frames_verified"]),
+                    "samples": int(rec["samples"]),
+                    "median_ns": f"{p50:.1f}",
+                    "p99_ns": f"{p99:.1f}",
+                    "cycles_p50": f"{float(rec['cycles_p50']):.1f}",
+                    "bobcat_b1_speedup_x": f"{speedup:.3f}",
+                    "decoded_sha256": str(rec["decoded_sha256"]).lower(),
+                }
+            )
+
+        if best_oss_b1 is not None:
+            summary_rows.append(
+                (
+                    workload,
+                    bobcat_impl,
+                    bobcat_b1_median,
+                    bobcat_p99,
+                    best_oss_b1[0],
+                    best_oss_b1[1],
+                    best_oss_b1[2],
+                    best_oss_b1[1] / bobcat_b1_median,
+                )
+            )
+
+    args.out.parent.mkdir(parents=True, exist_ok=True)
+    fieldnames = [
+        "workload",
+        "impl",
+        "is_bobcat",
+        "batch",
+        "simd_isa",
+        "license",
+        "repo",
+        "sha",
+        "frames_verified",
+        "samples",
+        "median_ns",
+        "p99_ns",
+        "cycles_p50",
+        "bobcat_b1_speedup_x",
+        "decoded_sha256",
+    ]
+    with args.out.open("w", newline="", encoding="utf-8") as f:
+        writer = csv.DictWriter(f, fieldnames=fieldnames, lineterminator="\n")
+        writer.writeheader()
+        writer.writerows(csv_rows)
+
+    print(f"\n[shootout] Wrote {len(csv_rows)} verified rows across {len(WORKLOAD_PLAN)} workloads -> {args.out}\n")
+    print("| Workload | Bobcat (B=1) | Bobcat p50 / p99 (ns) | Fastest B=1 OSS Competitor | OSS p50 / p99 (ns) | Bobcat B=1 Speedup |")
+    print("| :--- | :--- | ---: | :--- | :--- | ---: |")
+    for wl, b_impl, b_p50, b_p99, o_impl, o_p50, o_p99, sp in summary_rows:
+        print(
+            f"| `{wl}` | `{b_impl}` | `{b_p50:.1f}` / `{b_p99:.1f}` | "
+            f"`{o_impl}` | `{o_p50:.1f}` / `{o_p99:.1f}` | **`{sp:.2f}x`** |"
+        )
+
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

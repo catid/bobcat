@@ -5,6 +5,7 @@
  */
 
 #include "bobcat/bobcat.h"
+#include "verify/cell_registry.hpp"
 #include "../verify/prng_sha256.hpp"
 
 #include <cmath>
@@ -218,8 +219,10 @@ int main() {
         bobcat_verify_policy_t pol{};
         CHECK(bobcat_verify_policy_init(&pol, sizeof(pol)) == BOBCAT_OK);
         pol.tail_mode = BOBCAT_TAIL_CELL;
-        pol.calibration_id = 0xe5655cb4u;
         pol.odds_bits = 10u;
+        pol.calibration_id = bobcat::verify::find_calibrated_cell_id(
+            bobcat::verify::make_rs1b_cell_tag(p.n, p.k, p.polynomial, p.basis, p.soft_mode), pol);
+        CHECK(pol.calibration_id != 0u);
 
         size_t sws = 0u;
         CHECK(bobcat_rs1b_workspace_bytes(&p, 1u, &sws) == BOBCAT_OK);
@@ -413,11 +416,13 @@ int main() {
             bobcat_verify_policy_t pol{};
             CHECK(bobcat_verify_policy_init(&pol, sizeof(pol)) == BOBCAT_OK);
             pol.tail_mode = BOBCAT_TAIL_CELL;
-            pol.calibration_id = 0xe5655cb4u;
             pol.sigma2_q20 = static_cast<uint32_t>(std::nearbyint(sigma2 * 1048576.0));
             pol.es_n0_q20 = static_cast<uint32_t>(std::nearbyint((1.0 / (2.0 * sigma2)) * 1048576.0));
             pol.fa_bits = 20u;
             pol.odds_bits = 10u;
+            pol.calibration_id = bobcat::verify::find_calibrated_cell_id(
+                bobcat::verify::make_rs1b_cell_tag(p.n, p.k, p.polynomial, p.basis, p.soft_mode), pol);
+            CHECK(pol.calibration_id != 0u);
 
             for (uint32_t f = 0u; f < kFrames; ++f) {
                 const uint64_t seed = bobcat::test_util::b1_trial_seed(

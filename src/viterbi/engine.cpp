@@ -2279,6 +2279,71 @@ bobcat_status_t viterbi_wava_decode_entry(
         hs->cand_failed[hs->cand_order[1]] == 0u &&
         hs->cand_dis_q8[hs->cand_order[0]] == hs->cand_dis_q8[hs->cand_order[1]]) {
         preprune_tie = true;
+        circular_ml_certified = false;
+    }
+
+    // P2-02: WAVA single-survivor-per-state ACS can silently drop an equal-cost closed tail-biting
+    // twin sharing the winning end-state (or an unextracted Pass-0 minimum state). Run a single-source
+    // SIMD forward ACS lap from top_s_end (recording bit-1 edge ties) to detect same-state twins!
+    if (p->termination == BOBCAT_TAIL_BITING && !preprune_tie && num_distinct >= 1u &&
+        hs->cand_failed[hs->cand_order[0]] == 0u) {
+        const size_t tie_mark = arena.mark();
+        uint8_t *single_win = arena.alloc_array<uint8_t>(static_cast<size_t>(geom.T) * geom.S);
+        if (single_win != nullptr) {
+            const uint32_t top_orig = hs->cand_order[0];
+            const int64_t top_dis = hs->cand_dis_q8[top_orig];
+            const uint32_t top_s_end = traj_states[static_cast<size_t>(top_orig) * traj_stride + geom.T];
+
+            const int64_t norm_top = vtbl->conv_acs_forward(
+                step_bm4, geom.T, geom.data_steps, geom.S, top_s_end,
+                active_aplan, hs->metric_a, hs->metric_b, single_win, nullptr);
+            const int64_t closed_top = norm_top + static_cast<int64_t>(hs->metric_a[top_s_end]);
+            if (closed_top < top_dis) {
+                circular_ml_certified = false;
+            } else if (closed_top == top_dis) {
+                uint32_t cur_s = top_s_end;
+                for (uint32_t t = geom.T; t > 0u; --t) {
+                    const uint8_t wb = single_win[static_cast<size_t>(t - 1u) * geom.S + cur_s];
+                    if ((wb & 2u) != 0u) {
+                        preprune_tie = true;
+                        circular_ml_certified = false;
+                        break;
+                    }
+                    cur_s = trellis_pred_state(0u, geom.S, cur_s, wb & 1u);
+                }
+            }
+
+            // Also verify any unextracted Pass-0 global unconstrained-minimum state s_other != top_s_end
+            if (!preprune_tie) {
+                for (uint32_t s_other = 0u; s_other < geom.S; ++s_other) {
+                    if (s_other == top_s_end || hs->pass1_end[s_other] != 0) {
+                        continue;
+                    }
+                    bool already_have = false;
+                    for (uint32_t k = 0u; k < num_distinct; ++k) {
+                        if (traj_states[static_cast<size_t>(k) * traj_stride + geom.T] == s_other) {
+                            already_have = true;
+                            break;
+                        }
+                    }
+                    if (already_have) {
+                        continue;
+                    }
+                    const int64_t norm_o = vtbl->conv_acs_forward(
+                        step_bm4, geom.T, geom.data_steps, geom.S, s_other,
+                        active_aplan, hs->metric_a, hs->metric_b, single_win, nullptr);
+                    const int64_t closed_o = norm_o + static_cast<int64_t>(hs->metric_a[s_other]);
+                    if (closed_o < top_dis) {
+                        circular_ml_certified = false;
+                    } else if (closed_o == top_dis) {
+                        preprune_tie = true;
+                        circular_ml_certified = false;
+                        break;
+                    }
+                }
+            }
+        }
+        arena.rewind(tie_mark);
     }
 
     int64_t omitted_hi = BOBCAT_LOG_ZERO;
@@ -2353,7 +2418,10 @@ bobcat_status_t viterbi_wava_decode_entry(
     }
     bobcat_verify_result_t vr{};
     st = verify::evaluate_candidates(
-        *core_tbl, pol, ev, hs->cand_list, num_distinct, { hs->verify_ws, req_vws }, &vr);
+        *core_tbl, pol, ev, hs->cand_list, num_distinct, { hs->verify_ws, req_vws }, &vr,
+        verify::make_viterbi_wava_cell_tag(
+            p->constraint, p->data_bits, p->termination, p->profile, p->list,
+            (p->period > 1u) ? 1u : 0u));
     if (st != BOBCAT_OK) {
         return st;
     }
@@ -2870,7 +2938,10 @@ bobcat_status_t viterbi_wava_decode_ccsds_entry(
     }
     bobcat_verify_result_t vr{};
     st = verify::evaluate_candidates(
-        *core_tbl, pol, ev, hs->cand_list, num_surv, { hs->verify_ws, req_vws }, &vr);
+        *core_tbl, pol, ev, hs->cand_list, num_surv, { hs->verify_ws, req_vws }, &vr,
+        verify::make_viterbi_ccsds_cell_tag(
+            p->constraint, p->data_bits, p->interleave, p->list,
+            (p->period > 1u) ? 1u : 0u));
     if (st != BOBCAT_OK) {
         return st;
     }
@@ -3125,7 +3196,8 @@ bobcat_status_t mlse_decode_entry(
     }
     bobcat_verify_result_t vr{};
     st = verify::evaluate_candidates(
-        *core_tbl, pol, ev, hs->cand_list, num_popped, { hs->verify_ws, req_vws }, &vr);
+        *core_tbl, pol, ev, hs->cand_list, num_popped, { hs->verify_ws, req_vws }, &vr,
+        verify::make_mlse_cell_tag(p->line_code, p->data_bits, p->m, p->list));
     if (st != BOBCAT_OK) {
         return st;
     }

@@ -552,9 +552,10 @@ def kVaraPinnedParityTable : Fin 5 → Fin 5 → Nat
   | ⟨3, _⟩, ⟨0, _⟩ => 147  | ⟨3, _⟩, ⟨1, _⟩ => 342  | ⟨3, _⟩, ⟨2, _⟩ => 1024 | ⟨3, _⟩, ⟨3, _⟩ => 2048 | ⟨3, _⟩, ⟨4, _⟩ => 3072
   | ⟨4, _⟩, ⟨0, _⟩ => 293  | ⟨4, _⟩, ⟨1, _⟩ => 683  | ⟨4, _⟩, ⟨2, _⟩ => 2048 | ⟨4, _⟩, ⟨3, _⟩ => 4096 | ⟨4, _⟩, ⟨4, _⟩ => 6144
 
-/-- Monotone Q16 base-2 scale compatible with pinned `kLogAddFloorQ16`/`kLogAddCeilQ16`. -/
-abbrev ValidQ16LogAddScale (exp2 : Int → Nat) : Prop :=
-  ValidQ16LogAddScaleWith kLogAddFloorQ16 kLogAddCeilQ16 exp2
+/-- Monotone positive rational Q16 base-2 scale compatible with pinned
+    `kLogAddFloorQ16`/`kLogAddCeilQ16`. -/
+abbrev ValidQ16RatLogAddScale (s : Q16RatScale) : Prop :=
+  ValidQ16RatLogAddScaleWith kLogAddFloorQ16 kLogAddCeilQ16 s
 
 /-- Pinned `Section 3.6` `z = 16` (`128, 64`) CCSDS `TC128` circulant shift list per `(rowBlk, colBlk)`. -/
 def kTc128CellShifts (br : Nat) (bc : Nat) : List Nat :=

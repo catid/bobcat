@@ -16,7 +16,9 @@ static uint32_t adsb_count_valid_sums_neon(
     const int16x8_t lo = vdupq_n_s16(2048);
     const int16x8_t hi = vdupq_n_s16(6144);
     uint16x8_t acc = vdupq_n_u16(0);
+    #if defined(__clang__)
     #pragma clang loop unroll(disable)
+    #endif
     for (uint32_t i = 0u; i < 112u; i += 8u) {
         const int16x8_t v = vld1q_s16(sums_q12 + i);
         const uint16x8_t m = vandq_u16(vcgeq_s16(v, lo), vcleq_s16(v, hi));
@@ -37,7 +39,9 @@ static void ble_demap_p4_q8_neon(
     static const int16_t kW[8] = { 1, 1, -1, -1, 1, 1, -1, -1 };
     const int16x8_t w = vld1q_s16(kW);
     size_t i = 0u;
+    #if defined(__clang__)
     #pragma clang loop unroll(disable)
+    #endif
     for (; i + 4u <= coded_count; i += 4u) {
         const int32x4_t s0 = vpaddlq_s16(vmulq_s16(vld1q_s16(chip_llrs_q8 + (i << 2u)), w));
         const int32x4_t s1 = vpaddlq_s16(vmulq_s16(vld1q_s16(chip_llrs_q8 + (i << 2u) + 8u), w));
@@ -62,7 +66,9 @@ static void ble_k4_forward_acs_8_neon(
     int32x4_t m_lo = vsetq_lane_s32(0, vinf, 0);
     int32x4_t m_hi = vinf;
 
+    #if defined(__clang__)
     #pragma clang loop unroll(disable)
+    #endif
     for (uint32_t t = 0u; t < total_steps; ++t) {
         const int32_t l0 = coded_llrs[2u * t];
         const int32_t l1 = coded_llrs[2u * t + 1u];
@@ -130,7 +136,9 @@ static void reverse_bytes_lsb_msb_neon(
     const uint8_t *src, uint8_t *dst, size_t byte_count) noexcept {
     // ARMv8.0-A baseline NEON has hardware 1-cycle per-byte bit-reversal instruction: vrbitq_u8!
     size_t i = 0u;
+    #if defined(__clang__)
     #pragma clang loop unroll(disable)
+    #endif
     for (; i + 16u <= byte_count; i += 16u) {
         vst1q_u8(dst + i, vrbitq_u8(vld1q_u8(src + i)));
     }

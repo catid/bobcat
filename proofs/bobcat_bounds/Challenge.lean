@@ -402,7 +402,10 @@ def stmt_30_mode_s_three_error_ambiguity : Prop :=
   modeSWord112Syndrome c1 = 0 ∧
   hammingDist112 rx c0 = 3 ∧
   hammingDist112 rx c1 = 3 ∧
-  ∀ dec : BitVec 112 → Option (BitVec 112), ¬ (dec rx = some c0 ∧ dec rx = some c1)
+  (∀ dec : BitVec 112 → Option (BitVec 112), ¬ (dec rx = some c0 ∧ dec rx = some c1)) ∧
+  (∀ dec : BitVec 112 → Option (BitVec 112),
+    (∀ c e : BitVec 112, modeSWord112Syndrome c = 0 → popcount112 e ≤ 3 → dec (c ^^^ e) = some c) →
+    False)
 
 /-! ### 5. `BobcatBounds/Verify.lean` (IDs `31..42`) -/
 
@@ -441,16 +444,26 @@ def stmt_32_logadd_table_encloses : Prop :=
     q ^ 65536 ≤ (q + p) ^ 65536 ∧ (q + p) ^ 65536 < 2 * q ^ 65536)
 
 def stmt_33_lse_fold_sound : Prop :=
-  ∀ (exp2 : Int → Nat),
-    ValidQ16LogAddScale exp2 →
-    ∀ (items : List (Nat × Option Int × Option Int)),
-      (∀ item ∈ items, q16MassEnclosed exp2 item.1 item.2.1 item.2.2) →
-      let totalWeight := items.foldl (fun acc item => acc + item.1) 0
-      let foldLo := lseFoldLoWith kLogAddFloorQ16 (items.map (fun item => item.2.1))
-      let foldHi := lseFoldHiWith kLogAddCeilQ16 (items.map (fun item => item.2.2))
-      q16MassEnclosed exp2 totalWeight foldLo foldHi ∧
-      lseFoldLoWith kLogAddFloorQ16 [] = none ∧
-      lseFoldHiWith kLogAddCeilQ16 [] = none
+  (∃ (s : Q16RatScale) (unitDen w1 w2 : Nat),
+    ValidQ16RatLogAddScale s ∧
+    0 < w1 ∧ 0 < w2 ∧
+    q16RatMassEnclosed s unitDen w1 (some 0) (some 0) ∧
+    q16RatMassEnclosed s unitDen w2 (some 0) (some 0) ∧
+    q16RatMassEnclosed s unitDen (w1 + w2)
+      (lseFoldLoWith kLogAddFloorQ16 [some 0, some 0])
+      (lseFoldHiWith kLogAddCeilQ16 [some 0, some 0])) ∧
+  (∀ (s : Q16RatScale),
+    ValidQ16RatLogAddScale s →
+    ∀ (unitDen : Nat),
+      0 < unitDen →
+      ∀ (items : List (Nat × Option Int × Option Int)),
+        (∀ item ∈ items, q16RatMassEnclosed s unitDen item.1 item.2.1 item.2.2) →
+        let totalWeight := items.foldl (fun acc item => acc + item.1) 0
+        let foldLo := lseFoldLoWith kLogAddFloorQ16 (items.map (fun item => item.2.1))
+        let foldHi := lseFoldHiWith kLogAddCeilQ16 (items.map (fun item => item.2.2))
+        q16RatMassEnclosed s unitDen totalWeight foldLo foldHi ∧
+        lseFoldLoWith kLogAddFloorQ16 [] = none ∧
+        lseFoldHiWith kLogAddCeilQ16 [] = none)
 
 def stmt_34_posterior_odds_monotone : Prop :=
   ∀ (b W W' D D' : Nat),
@@ -461,33 +474,39 @@ def stmt_34_posterior_odds_monotone : Prop :=
     (acceptOddsBits b W D → (1 + 2 ^ b) * D ≤ W + D)
 
 def stmt_35_posterior_tail_conservative : Prop :=
-  ∀ {L : Nat}
-    (exp2 : Int → Nat),
-    ValidQ16LogAddScale exp2 →
-    ∀ (b : Nat),
-      (∀ (q : Int), 2 ^ b * exp2 q ≤ exp2 (q + Int.ofNat b * 65536)) →
-      ∀ (nullMass omittedMass : Nat)
-        (candMass : Fin L → Nat)
-        (w : Fin L),
-        0 < nullMass + sumFinNat candMass + omittedMass →
-        ∀ (winLo nullHi : Int),
-          0 < exp2 winLo →
-          ∀ (rivalHi : Fin L → Option Int)
-            (omittedHi : Option Int),
-            exp2 winLo ≤ candMass w →
-            nullMass ≤ exp2 nullHi →
-            (∀ j : Fin L, j ≠ w → q16MassEnclosed exp2 (candMass j) none (rivalHi j)) →
-            q16MassEnclosed exp2 omittedMass none omittedHi →
-            let rivals := (List.finRange L).filter (· != w)
-            let D_exact := nullMass + rivals.foldl (fun acc j => acc + candMass j) 0 + omittedMass
-            let denomHiList : List (Option Int) := (some nullHi) :: (rivals.map rivalHi ++ [omittedHi])
-            ∃ acc : Int,
-              lseFoldHiWith kLogAddCeilQ16 denomHiList = some acc ∧
-              D_exact ≤ exp2 acc ∧
-              exp2 winLo * (candMass w + D_exact) ≤ candMass w * (exp2 winLo + exp2 acc) ∧
-              (Int.ofNat b * 65536 ≤ winLo - acc →
-                acceptOddsBits b (candMass w) D_exact ∧
-                (1 + 2 ^ b) * D_exact ≤ candMass w + D_exact)
+  (∃ (s : Q16RatScale) (acc : Int),
+    ValidQ16RatLogAddScale s ∧
+    s.num 0 = s.den 0 ∧
+    lseFoldHiWith kLogAddCeilQ16 [some 0, some 0, none] = some acc ∧
+    Int.ofNat 1 * 65536 ≤ (131072 : Int) - acc ∧
+    2 * s.den acc ≤ s.num acc * 1 ∧
+    acceptOddsBits 1 4 2) ∧
+  (∀ {L : Nat}
+    (s : Q16RatScale),
+    ValidQ16RatLogAddScale s →
+    ∀ (unitDen b nullMass omittedMass : Nat)
+      (candMass : Fin L → Nat)
+      (w : Fin L),
+      0 < unitDen →
+      0 < nullMass + sumFinNat candMass + omittedMass →
+      ∀ (winLo nullHi : Int)
+        (rivalHi : Fin L → Option Int)
+        (omittedHi : Option Int),
+        s.num winLo * unitDen ≤ candMass w * s.den winLo →
+        nullMass * s.den nullHi ≤ s.num nullHi * unitDen →
+        (∀ j : Fin L, j ≠ w → q16RatMassEnclosed s unitDen (candMass j) none (rivalHi j)) →
+        q16RatMassEnclosed s unitDen omittedMass none omittedHi →
+        let rivals := (List.finRange L).filter (· != w)
+        let D_exact := nullMass + rivals.foldl (fun acc j => acc + candMass j) 0 + omittedMass
+        let denomHiList : List (Option Int) := (some nullHi) :: (rivals.map rivalHi ++ [omittedHi])
+        ∃ acc : Int,
+          lseFoldHiWith kLogAddCeilQ16 denomHiList = some acc ∧
+          D_exact * s.den acc ≤ s.num acc * unitDen ∧
+          (s.num winLo * s.den acc) * (candMass w + D_exact) ≤
+            candMass w * (s.num winLo * s.den acc + s.num acc * s.den winLo) ∧
+          (Int.ofNat b * 65536 ≤ winLo - acc →
+            acceptOddsBits b (candMass w) D_exact ∧
+            (1 + 2 ^ b) * D_exact ≤ candMass w + D_exact))
 
 def stmt_36_forney_erasure_optimal : Prop :=
   ∀ {M : Nat} (b omittedMass : Nat)
@@ -909,7 +928,36 @@ def stmt_55_minsum_layer_bounded : Prop :=
     let total' := total - msgs e + newMsg
     total' = chLlr + sumFinInt msgs' ∧
     -(127 * Int.ofNat (deg + 1)) ≤ total' ∧
-    total' ≤ 127 * Int.ofNat (deg + 1))
+    total' ≤ 127 * Int.ofNat (deg + 1)) ∧
+  (∀ {m n : Nat}
+     (H : BinMat m n)
+     (llrs : Fin n → Int)
+     (cHat c' : Fin n → Bool),
+    let d : Fin n → Bool := fun j => xor (c' j) (cHat j)
+    Int.ofNat (ldpcDualPotential 0 (ldpcDualInitErr llrs cHat) (ldpcDualInitClean llrs cHat) d) =
+      llrDisagreeVec llrs c' ∧
+    (binMatVecMul H cHat = (fun _ => false) →
+     binMatVecMul H c' = (fun _ => false) →
+     (∀ r : Fin m, binDot (fun j => H r j) d = false) ∧
+     (∀ r1 r2 : Fin m, binDot (fun j => xor (H r1 j) (H r2 j)) d = false) ∧
+     (∀ (S txMask : Fin n → Bool),
+       binDot S d = false →
+       (∀ j : Fin n, txMask j = false → c' j = cHat j) →
+       binDot (fun j => S j && txMask j) d = false)) ∧
+    (∀ (S : Fin n → Bool) (e : Fin n) (dualFloor α : Nat) (errRem cleanRem : Fin n → Nat),
+      S e = true →
+      binDot S d = false →
+      (∀ v : Fin n, S v = true → v ≠ e → errRem v = 0) →
+      α ≤ errRem e →
+      (∀ v : Fin n, S v = true → v ≠ e → α ≤ cleanRem v) →
+      (d e = true → ∃ v : Fin n, S v = true ∧ v ≠ e ∧ d v = true) ∧
+      ldpcDualPotential (dualFloor + α) (ldpcDualStepErr e α errRem)
+        (ldpcDualStepClean S e α cleanRem) d ≤
+        ldpcDualPotential dualFloor errRem cleanRem d ∧
+      (Int.ofNat (ldpcDualPotential dualFloor errRem cleanRem d) ≤ llrDisagreeVec llrs c' →
+        Int.ofNat (dualFloor + α) ≤ llrDisagreeVec llrs c' ∧
+        Int.ofNat (ldpcDualPotential (dualFloor + α) (ldpcDualStepErr e α errRem)
+          (ldpcDualStepClean S e α cleanRem) d) ≤ llrDisagreeVec llrs c')))
 
 def stmt_56_qrn_bounded_odd_monotone : Prop :=
   ∀ (vFloor vNom rMed : Nat),
@@ -1012,7 +1060,7 @@ def stmt_61_harq_replay_no_change : Prop :=
     ((harqCombineStep st inp).1 ≠ HarqStatus.ok → (harqCombineStep st inp).2 = st) ∧
     ((inp.kind ≠ 0 ∨ inp.session ≠ st.session ∨ inp.sequence ≠ st.sequence ∨
       inp.k ≠ st.k ∨ inp.rate ≠ st.rate ∨ ¬(st.rate ≤ 4) ∨
-      ¬(4 * (5 - st.rate) ≤ inp.looks) ∨ inp.looks ≠ st.looksBudget ∨
+      ¬(((if st.k == 128 then 8 else 4) * (5 - st.rate)) ≤ inp.looks) ∨ inp.looks ≠ st.looksBudget ∨
       ¬(inp.obs.map Prod.fst).Nodup ∨
       ¬(inp.rv ≤ 4 - st.rate ∧ inp.rep ≤ 3)) →
      harqCombineStep st inp = (HarqStatus.errInvalidArg, st)) ∧
@@ -1073,6 +1121,15 @@ def stmt_63_batch_commit_atomic : Prop :=
            lp.report.tailBound = true ∧
            lp.report.hasTie = false)))
 
+/-- Trusted-reference control-flow & VTC gate specification for `bobcat_vara_hf_ack`
+    (`src/vara_hf/engine.cpp:ack_entry`): `bobcat_vara_hf_ack` requires an explicit caller-supplied
+    `trusted_payload` reference for `(state->session, state->sequence)`, stages soft-verified bulk
+    decoding, and enforces both `VerifiedTicket` acceptance AND bytewise equality
+    `stagedPayload = trustedRef.payloadBytes` before emitting the 16-byte control-encoded ACK.
+    Conditionally on `trustedRef` holding the authentic `senderTruePayload` for
+    `(stateSession, stateSeq)`, this certifies deterministic zero false-ACK writes in
+    trusted-reference mode (receivers without an independent reference decode via
+    `bobcat_vara_hf_decode` under the statistical `bobcat_verify` guarantees `35, 39, 41`). -/
 def stmt_64_ack_reference_sound : Prop :=
   ∀ (initMem : CallerMemoryState VerifyOutcome)
     (stateSession stateSeq expectedProfile expectedGen : Nat)

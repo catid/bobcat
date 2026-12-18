@@ -5,6 +5,7 @@
  */
 
 #include "bobcat/bobcat.h"
+#include "verify/cell_registry.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -123,8 +124,10 @@ int main() {
         bobcat_verify_policy_t pol{};
         CHECK(bobcat_verify_policy_init(&pol, sizeof(pol)) == BOBCAT_OK);
         pol.tail_mode = BOBCAT_TAIL_CELL;
-        pol.calibration_id = 0xe5655cb4u;
         pol.odds_bits = 10u;
+        pol.calibration_id = bobcat::verify::find_calibrated_cell_id(
+            bobcat::verify::make_rs1b_cell_tag(155u, 125u, 0x11Du, BOBCAT_BASIS_POLY, BOBCAT_RS_GMD_CHASE), pol);
+        CHECK(pol.calibration_id != 0u);
 
         // 155/125 GMD+Chase 64-lane
         bobcat_rs1b_params_t p{};
@@ -164,6 +167,9 @@ int main() {
 
         // 155/125 Glare 160 erasures
         p.soft_mode = BOBCAT_RS_BIT_ERASURES;
+        pol.calibration_id = bobcat::verify::find_calibrated_cell_id(
+            bobcat::verify::make_rs1b_cell_tag(155u, 125u, 0x11Du, BOBCAT_BASIS_POLY, BOBCAT_RS_BIT_ERASURES), pol);
+        CHECK(pol.calibration_id != 0u);
         uint8_t er160[155] = {};
         for (uint32_t b = 0u; b < 20u; ++b) er160[b] = 0xFFu;
         const double glare160_us = median_ns(9u, 100u, [&]() {

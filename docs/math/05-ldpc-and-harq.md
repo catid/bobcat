@@ -49,7 +49,7 @@ Every native graph (`IDs 1..16`) satisfies $`\mathrm{rank}(H) = n - k`$, $`\math
 | IDs | Profile Family | $`(n, k, u)`$ | Edges | Scale $`\alpha`$ | Max OSD | Outer Check / Framing |
 |---|---|---|---:|---|---:|---|
 | `1` | `FT8` / `FT4` | `(174, 91, 77)` | `522` | `7/8` | `3` | CRC-14 `0x2757` (5 zero pad) + `SYNC` |
-| `2` | `MSK80` (legacy MSK144) | `(128, 80, 72)` | `384` | `7/8` | `3` | 8-bit Jenkins-mix hash (`SYNTAX`, 0 extra credit) |
+| `2` | `MSK80` (legacy MSK144) | `(128, 80, 72)` | `384` | `7/8` | `3` | 8-bit WSJT-X Jenkins `nhash` (`genmsk144.f90`, `SYNTAX`, 0 extra credit; no `CRC-12` profile) |
 | `3` | `MSK90` (modern MSK144) | `(128, 90, 77)` | `384` | `7/8` | `3` | CRC-13 `0x15D7` (6 zero pad) + `SYNC` |
 | `4, 5` | `FST101` / `FST74` | `(240, 101, 77)` / `(240, 74, 50)` | `720` | `7/8` | `3` | CRC-24 `0x00065B` + `SYNC` |
 | `6–8` | CCSDS `TC128 / 256 / 512` | `(128,64)`, `(256,128)`, `(512,256)` | `512`–`2048` | `3/4` | `3 / 2 / 0` | $`4 \times 8`$ circulant ($`z = n/8`$, systematic) |

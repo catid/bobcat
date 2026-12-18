@@ -1182,15 +1182,75 @@ static int acquire_llr_buf(
     return -1;
 }
 
+#define RAW_WS_REGISTRY_SLOTS 32
+
+typedef struct {
+    uintptr_t lo;
+    uintptr_t hi;
+    int active;
+} RawWsClaim;
+
+static pthread_mutex_t g_raw_ws_mu = PTHREAD_MUTEX_INITIALIZER;
+static RawWsClaim g_raw_ws_claims[RAW_WS_REGISTRY_SLOTS];
+
+static int raw_ws_try_claim(const void *buf, size_t len, int *out_slot) {
+    *out_slot = -1;
+    if (len == 0u) {
+        return 0;
+    }
+    const uintptr_t lo = (uintptr_t)buf;
+    const uintptr_t hi = lo + len;
+    if (hi < lo) {
+        raise_bobcat_status(BOBCAT_ERR_OVERFLOW, "workspace address range overflow");
+        return -1;
+    }
+    pthread_mutex_lock(&g_raw_ws_mu);
+    int free_slot = -1;
+    for (int i = 0; i < RAW_WS_REGISTRY_SLOTS; ++i) {
+        if (g_raw_ws_claims[i].active) {
+            if (lo < g_raw_ws_claims[i].hi && g_raw_ws_claims[i].lo < hi) {
+                pthread_mutex_unlock(&g_raw_ws_mu);
+                raise_bobcat_status(BOBCAT_ERR_OVERLAP, "concurrent raw workspace buffers overlap");
+                return -1;
+            }
+        } else if (free_slot < 0) {
+            free_slot = i;
+        }
+    }
+    if (free_slot < 0) {
+        pthread_mutex_unlock(&g_raw_ws_mu);
+        raise_bobcat_status(BOBCAT_ERR_BAD_STATE, "too many concurrent raw workspace buffers");
+        return -1;
+    }
+    g_raw_ws_claims[free_slot].lo = lo;
+    g_raw_ws_claims[free_slot].hi = hi;
+    g_raw_ws_claims[free_slot].active = 1;
+    pthread_mutex_unlock(&g_raw_ws_mu);
+    *out_slot = free_slot;
+    return 0;
+}
+
+static void raw_ws_release(int slot) {
+    if (slot >= 0 && slot < RAW_WS_REGISTRY_SLOTS) {
+        pthread_mutex_lock(&g_raw_ws_mu);
+        g_raw_ws_claims[slot].active = 0;
+        g_raw_ws_claims[slot].lo = 0u;
+        g_raw_ws_claims[slot].hi = 0u;
+        pthread_mutex_unlock(&g_raw_ws_mu);
+    }
+}
+
 typedef struct {
     NativeWorkspaceObj *ws_obj;
     Py_buffer raw_view;
     int has_raw_view;
+    int raw_claim_slot;
 } WsHandle;
 
 static int acquire_ws_arg(PyObject *obj, WsHandle *out) {
     out->ws_obj = NULL;
     out->has_raw_view = 0;
+    out->raw_claim_slot = -1;
     memset(&out->raw_view, 0, sizeof(out->raw_view));
     if (PyObject_TypeCheck(obj, &NativeWorkspaceType)) {
         out->ws_obj = (NativeWorkspaceObj *)obj;
@@ -1210,10 +1270,19 @@ static int acquire_ws_arg(PyObject *obj, WsHandle *out) {
         raise_bobcat_status(BOBCAT_ERR_UNALIGNED_WORKSPACE, "workspace buffer is not 64-byte aligned");
         return -1;
     }
+    if (raw_ws_try_claim(out->raw_view.buf, (size_t)out->raw_view.len, &out->raw_claim_slot) < 0) {
+        PyBuffer_Release(&out->raw_view);
+        out->has_raw_view = 0;
+        return -1;
+    }
     return 0;
 }
 
 static void release_ws_arg(WsHandle *h) {
+    if (h->raw_claim_slot >= 0) {
+        raw_ws_release(h->raw_claim_slot);
+        h->raw_claim_slot = -1;
+    }
     if (h->has_raw_view) {
         PyBuffer_Release(&h->raw_view);
         h->has_raw_view = 0;
@@ -1395,13 +1464,13 @@ static PyObject *py_verify_fast(PyObject *Py_UNUSED(self), PyObject *const *args
 
     size_t count = 0u;
     if (parse_size_strict(args[4], &count, "count") < 0) return NULL;
+    if (count > SIZE_MAX / sizeof(bobcat_candidate_t)) {
+        return raise_bobcat_status(BOBCAT_ERR_INVALID_ARG, "count exceeds BOBCAT_MAX_CANDIDATES");
+    }
 
     Py_buffer cand_buf;
     if (acquire_byte_buf(args[3], 0, count * sizeof(bobcat_candidate_t), 1, "candidates", &cand_buf) < 0) {
         return NULL;
-    }
-    if (count > 0u && (((uintptr_t)cand_buf.buf) % _Alignof(bobcat_candidate_t)) != 0u) {
-        /* Copy to stack for <= BOBCAT_MAX_CANDIDATES (64 * 32 = 2048 B) so bytes objects with arbitrary offset are always aligned */
     }
     bobcat_candidate_t stack_cands[BOBCAT_MAX_CANDIDATES];
     const bobcat_candidate_t *cand_ptr = NULL;
@@ -1424,6 +1493,7 @@ static PyObject *py_verify_fast(PyObject *Py_UNUSED(self), PyObject *const *args
     }
 
     bobcat_verify_policy_t pol = pol_obj->pol;
+    bobcat_verify_result_t local_vr = vr_obj->v;
     int lock_err = LOCK_OK;
     bobcat_status_t st = BOBCAT_OK;
 
@@ -1437,15 +1507,19 @@ static PyObject *py_verify_fast(PyObject *Py_UNUSED(self), PyObject *const *args
             lock_err = LOCK_WS_CLOSED;
         } else {
             bobcat_rw_t rw_ws = { wsh.ws_obj->buf, wsh.ws_obj->nbytes };
-            st = g_fn.verify(ctx_obj->ctx, &pol, &ev, cand_ptr, count, rw_ws, &vr_obj->v);
+            st = g_fn.verify(ctx_obj->ctx, &pol, &ev, cand_ptr, count, rw_ws, &local_vr);
         }
         pthread_mutex_unlock(&wsh.ws_obj->lock);
     } else {
         bobcat_rw_t rw_ws = { wsh.raw_view.buf, (size_t)wsh.raw_view.len };
-        st = g_fn.verify(ctx_obj->ctx, &pol, &ev, cand_ptr, count, rw_ws, &vr_obj->v);
+        st = g_fn.verify(ctx_obj->ctx, &pol, &ev, cand_ptr, count, rw_ws, &local_vr);
     }
     pthread_rwlock_unlock(&ctx_obj->rwlock);
     Py_END_ALLOW_THREADS
+
+    if (lock_err == LOCK_OK) {
+        vr_obj->v = local_vr;
+    }
 
     release_ws_arg(&wsh);
     PyBuffer_Release(&cand_buf);
@@ -1709,7 +1783,13 @@ static PyObject *py_decode_hard_fast(PyObject *Py_UNUSED(self), PyObject *const 
     bobcat_ro_t ro_rx = { rx_buf.buf, (size_t)rx_buf.len };
     bobcat_ro_t ro_er = has_er ? (bobcat_ro_t){ er_buf.buf, (size_t)er_buf.len } : (bobcat_ro_t){ NULL, 0u };
     bobcat_rw_t rw_out = { out_buf.buf, (size_t)out_buf.len };
-    bobcat_result_t *rep_ptr = (single_rep != NULL) ? &single_rep->r : batch_reps;
+    bobcat_result_t local_single_rep;
+    if (single_rep != NULL) {
+        local_single_rep = single_rep->r;
+    } else {
+        memset(&local_single_rep, 0, sizeof(local_single_rep));
+    }
+    bobcat_result_t *rep_ptr = (single_rep != NULL) ? &local_single_rep : batch_reps;
     int lock_err = LOCK_OK;
     bobcat_status_t st = BOBCAT_OK;
 
@@ -1745,6 +1825,9 @@ static PyObject *py_decode_hard_fast(PyObject *Py_UNUSED(self), PyObject *const 
     pthread_rwlock_unlock(&ctx_obj->rwlock);
     Py_END_ALLOW_THREADS
 
+    if (lock_err == LOCK_OK && single_rep != NULL) {
+        single_rep->r = local_single_rep;
+    }
     if (batch_reps != NULL) {
         if (st == BOBCAT_OK) {
             PyObject **items = PySequence_Fast_ITEMS(args[10]);
@@ -2016,7 +2099,13 @@ static PyObject *py_decode_soft_fast(PyObject *Py_UNUSED(self), PyObject *const 
     }
 
     bobcat_rw_t rw_out = { out_buf.buf, (size_t)out_buf.len };
-    bobcat_result_t *rep_ptr = (single_rep != NULL) ? &single_rep->r : batch_reps;
+    bobcat_result_t local_single_rep;
+    if (single_rep != NULL) {
+        local_single_rep = single_rep->r;
+    } else {
+        memset(&local_single_rep, 0, sizeof(local_single_rep));
+    }
+    bobcat_result_t *rep_ptr = (single_rep != NULL) ? &local_single_rep : batch_reps;
     int lock_err = LOCK_OK;
     bobcat_status_t st = BOBCAT_OK;
 
@@ -2089,6 +2178,9 @@ static PyObject *py_decode_soft_fast(PyObject *Py_UNUSED(self), PyObject *const 
     pthread_rwlock_unlock(&ctx_obj->rwlock);
     Py_END_ALLOW_THREADS
 
+    if (lock_err == LOCK_OK && single_rep != NULL) {
+        single_rep->r = local_single_rep;
+    }
     if (batch_reps != NULL) {
         if (st == BOBCAT_OK) {
             PyObject **items = PySequence_Fast_ITEMS(args[14]);
@@ -2337,6 +2429,12 @@ static PyObject *py_vara_op_fast(PyObject *Py_UNUSED(self), PyObject *const *arg
     }
 
     bobcat_rx_t rx = { &pol, llr_data, llr_ref };
+    bobcat_result_t local_vara_rep;
+    if (rep_obj != NULL) {
+        local_vara_rep = rep_obj->r;
+    } else {
+        memset(&local_vara_rep, 0, sizeof(local_vara_rep));
+    }
     int lock_err = LOCK_OK;
     bobcat_status_t st = BOBCAT_OK;
 
@@ -2374,7 +2472,7 @@ static PyObject *py_vara_op_fast(PyObject *Py_UNUSED(self), PyObject *const *arg
                     case 2u: {
                         bobcat_round_t out_rnd;
                         memset(&out_rnd, 0, sizeof(out_rnd));
-                        st = g_fn.vara_hf_control_decode(ctx_obj->ctx, &p, &rx, rw_ws, &out_rnd, &rep_obj->r);
+                        st = g_fn.vara_hf_control_decode(ctx_obj->ctx, &p, &rx, rw_ws, &out_rnd, &local_vara_rep);
                         if (st == BOBCAT_OK) {
                             memcpy(out_buf.buf, &out_rnd, sizeof(out_rnd));
                         }
@@ -2387,7 +2485,7 @@ static PyObject *py_vara_op_fast(PyObject *Py_UNUSED(self), PyObject *const *arg
                         st = g_fn.vara_hf_combine(ctx_obj->ctx, st_obj->state, &rnd, &rx, rw_ws);
                         break;
                     case 5u:
-                        st = g_fn.vara_hf_decode(ctx_obj->ctx, st_obj->state, rw_ws, (bobcat_rw_t){ out_buf.buf, (size_t)out_buf.len }, &rep_obj->r);
+                        st = g_fn.vara_hf_decode(ctx_obj->ctx, st_obj->state, rw_ws, (bobcat_rw_t){ out_buf.buf, (size_t)out_buf.len }, &local_vara_rep);
                         break;
                     case 6u:
                         st = g_fn.vara_hf_ack(ctx_obj->ctx, st_obj->state, (bobcat_ro_t){ in_buf.buf, (size_t)in_buf.len }, rw_ws, (bobcat_rw_t){ out_buf.buf, (size_t)out_buf.len });
@@ -2407,6 +2505,10 @@ static PyObject *py_vara_op_fast(PyObject *Py_UNUSED(self), PyObject *const *arg
     }
     pthread_rwlock_unlock(&ctx_obj->rwlock);
     Py_END_ALLOW_THREADS
+
+    if (lock_err == LOCK_OK && rep_obj != NULL) {
+        rep_obj->r = local_vara_rep;
+    }
 
     if (has_out) PyBuffer_Release(&out_buf);
     release_ws_arg(&wsh);

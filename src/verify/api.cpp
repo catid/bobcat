@@ -173,7 +173,9 @@ bobcat_status_t bobcat_verify(
     }
 
     bobcat_verify_result_t staged{};
-    st = bobcat::verify::evaluate_candidates(*tbl, *policy, *evidence, list, count, workspace, &staged);
+    st = bobcat::verify::evaluate_candidates(
+        *tbl, *policy, *evidence, list, count, workspace, &staged,
+        bobcat::verify::kVerifyStandaloneCellTag);
     if (st != BOBCAT_OK) {
         return st;
     }

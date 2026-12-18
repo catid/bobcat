@@ -5,6 +5,7 @@
  */
 
 #include "bobcat/bobcat.h"
+#include "verify/cell_registry.hpp"
 #include "viterbi/kernels.hpp"
 
 #include <algorithm>
@@ -127,7 +128,6 @@ int main() {
     REQUIRE(bobcat_verify_policy_init(&pol_cell, sizeof(pol_cell)) == BOBCAT_OK);
     pol_cell.model = BOBCAT_MODEL_SIGN;
     pol_cell.tail_mode = BOBCAT_TAIL_CELL;
-    pol_cell.calibration_id = 0xe5655cb4u;
     pol_cell.fa_bits = 20u;
     pol_cell.odds_bits = 10u;
 
@@ -220,7 +220,12 @@ int main() {
         for (uint32_t i = 0u; i < 128u; ++i) llrs[i] = (get_bit_msb(coded, i) == 0u) ? 1400 : -1400;
         llrs[19] = static_cast<int16_t>(-llrs[19]);
 
-        bobcat_rx_t rx_cell{ &pol_cell, { llrs, 128u, 16u, 0u }, { ref_llrs, 32u, 16u, 0u } };
+        bobcat_verify_policy_t cpol = pol_cell;
+        cpol.calibration_id = bobcat::verify::find_calibrated_cell_id(
+            bobcat::verify::make_viterbi_wava_cell_tag(
+                p.constraint, p.data_bits, p.termination, p.profile, p.list, (p.period > 1u) ? 1u : 0u), cpol);
+        REQUIRE(cpol.calibration_id != 0u);
+        bobcat_rx_t rx_cell{ &cpol, { llrs, 128u, 16u, 0u }, { ref_llrs, 32u, 16u, 0u } };
         uint8_t out[8] = { 0 };
         bobcat_result_t rep{};
         const double a_k9_cell_us = measure_median_us(32u, kFastReps, [&](size_t) {
@@ -268,7 +273,12 @@ int main() {
         for (uint32_t i = 0u; i < cbits; ++i) llrs[i] = (get_bit_msb(coded, i) == 0u) ? 1400 : -1400;
         llrs[15] = static_cast<int16_t>(-llrs[15]);
 
-        bobcat_rx_t rx{ &pol_cell, { llrs, cbits, 16u, 0u }, { ref_llrs, 32u, 16u, 0u } };
+        bobcat_verify_policy_t cpol = pol_cell;
+        cpol.calibration_id = bobcat::verify::find_calibrated_cell_id(
+            bobcat::verify::make_viterbi_wava_cell_tag(
+                p.constraint, p.data_bits, p.termination, p.profile, p.list, (p.period > 1u) ? 1u : 0u), cpol);
+        REQUIRE(cpol.calibration_id != 0u);
+        bobcat_rx_t rx{ &cpol, { llrs, cbits, 16u, 0u }, { ref_llrs, 32u, 16u, 0u } };
         uint8_t out[18] = { 0 };
         bobcat_result_t rep{};
         const double us = measure_median_us(64u, kFastReps, [&](size_t) {
@@ -311,7 +321,12 @@ int main() {
         llrs[41] = static_cast<int16_t>(-llrs[41]);
         llrs[43] = static_cast<int16_t>(-llrs[43]);
 
-        bobcat_rx_t rx{ &pol_cell, { llrs, 368u, 16u, 0u }, { ref_llrs, 32u, 16u, 0u } };
+        bobcat_verify_policy_t cpol = pol_cell;
+        cpol.calibration_id = bobcat::verify::find_calibrated_cell_id(
+            bobcat::verify::make_viterbi_wava_cell_tag(
+                p.constraint, p.data_bits, p.termination, p.profile, p.list, (p.period > 1u) ? 1u : 0u), cpol);
+        REQUIRE(cpol.calibration_id != 0u);
+        bobcat_rx_t rx{ &cpol, { llrs, 368u, 16u, 0u }, { ref_llrs, 32u, 16u, 0u } };
         uint8_t out[28] = { 0 };
         bobcat_result_t rep{};
         const double us = measure_median_us(32u, kFastReps, [&](size_t) {
@@ -352,7 +367,12 @@ int main() {
         for (uint32_t i = 0u; i < 2060u; ++i) llrs[i] = (get_bit_msb(coded, i) == 0u) ? 1400 : -1400;
         llrs[333] = static_cast<int16_t>(-llrs[333]);
 
-        bobcat_rx_t rx{ &pol_cell, { llrs, 2060u, 16u, 0u }, { ref_llrs, 32u, 16u, 0u } };
+        bobcat_verify_policy_t cpol = pol_cell;
+        cpol.calibration_id = bobcat::verify::find_calibrated_cell_id(
+            bobcat::verify::make_viterbi_wava_cell_tag(
+                p.constraint, p.data_bits, p.termination, p.profile, p.list, (p.period > 1u) ? 1u : 0u), cpol);
+        REQUIRE(cpol.calibration_id != 0u);
+        bobcat_rx_t rx{ &cpol, { llrs, 2060u, 16u, 0u }, { ref_llrs, 32u, 16u, 0u } };
         uint8_t out[128] = { 0 };
         bobcat_result_t rep{};
         const double us = measure_median_us(32u, kFastReps, [&](size_t) {
@@ -407,7 +427,11 @@ int main() {
         }
         llrs[31] = static_cast<int16_t>(-llrs[31] / 3);
 
-        bobcat_rx_t rx{ &pol_cell, { llrs, 256u, 16u, 0u }, { ref_llrs, 32u, 16u, 0u } };
+        bobcat_verify_policy_t cpol = pol_cell;
+        cpol.calibration_id = bobcat::verify::find_calibrated_cell_id(
+            bobcat::verify::make_mlse_cell_tag(p.line_code, p.data_bits, p.m, p.list), cpol);
+        REQUIRE(cpol.calibration_id != 0u);
+        bobcat_rx_t rx{ &cpol, { llrs, 256u, 16u, 0u }, { ref_llrs, 32u, 16u, 0u } };
         uint8_t out[16] = { 0 };
         bobcat_result_t rep{};
         const double a_us = measure_median_us(64u, kFastReps, [&](size_t) {
