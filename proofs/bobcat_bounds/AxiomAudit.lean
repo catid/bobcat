@@ -378,63 +378,132 @@ theorem witness_50 :
   have hIns := (hPart.1 3 [1, 4] (by decide) (by decide)).1
   exact ⟨hInv1.1, hDom, hIns⟩
 
+private def kAuditWavaCost4 : Nat → Fin (2 ^ 1) → Bool → Int :=
+  fun t s b =>
+    if t == 0 then
+      if s.val == 0 then (if b then 0 else 3) else (if b then 10 else 1)
+    else
+      if s.val == 0 then (if b then 10 else 0) else (if b then 5 else 2)
+
+private def kAuditWavaPot2 : Fin (2 ^ 1) → Int :=
+  fun s => if s.val == 0 then 3 else 6
+
 theorem witness_51 :
-    tailBitingInitState 2 [false] = 0 ∧
-    (wavaBoundedPasses (fun s : Fin 1 => fun _ => s)
-      (fun _ _ b => if b then 5 else 0) 2 4 (fun _ => 0)).1 = 1 ∧
-    (wavaBoundedPasses (fun s : Fin 1 => fun _ => s)
-      (fun _ _ b => if b then 5 else 0) 2 4 (fun _ => 0)).2.1 = 2 := by
+    tailBitingInitState 2 [true, false] = 0 ∧
+    (wavaRun4Passes (convNextFin 1) kAuditWavaCost4 2 (fun _ => 0)).1 = 4 ∧
+    (wavaRun4Passes (convNextFin 1) kAuditWavaCost4 2 (fun _ => 0)).2.1 = 8 ∧
+    wavaStateClosed (wavaPassRunTie (convNextFin 1) kAuditWavaCost4 2 (fun _ => 0)) ⟨0, by decide⟩ = false ∧
+    wavaStateClosed (wavaPassRunTie (convNextFin 1) kAuditWavaCost4 2 (fun _ => 0)) ⟨1, by decide⟩ = false ∧
+    trellisPathCost (convNextFin 1) kAuditWavaCost4 0 ⟨0, by decide⟩ [true, false] = 2 ∧
+    (2 : Int) ≤ trellisPathCost (convNextFin 1) kAuditWavaCost4 0 ⟨1, by decide⟩ [true, true] ∧
+    (wavaUnwrappedPasses (convNextFin 1) kAuditWavaCost4 2 2 kAuditWavaPot2).2.2.2 ⟨0, by decide⟩ = 7 := by
   have h := BobcatBounds.wava_trace_closed
-  have h1 := (h.1 2 [false] 0 (by decide) (by decide) rfl).1.symm
-  have h2 := h.2 (fun s : Fin 1 => fun _ => s) (fun _ _ b => if b then 5 else 0) 2 4 (fun _ => 0)
-  have hEarly := h2.2.2.2.2.2 (by decide) (by decide)
-  exact ⟨h1, hEarly.1, hEarly.2⟩
+  have hTb := (h.1 2 [true, false] 0 (by decide) (by decide) rfl).1.symm
+  have hRun4 := h.2.1 (convNextFin 1) kAuditWavaCost4 2 (fun _ => 0)
+  have hFix : ∀ s : Fin (2 ^ 1), ∃ (orig : Fin (2 ^ 1)) (bits : List Bool) (tie : Bool),
+      wavaPassRunTie (convNextFin 1) kAuditWavaCost4 2 kAuditWavaPot2 s =
+        some (kAuditWavaPot2 s + 2, orig, bits, tie) := by
+    intro ⟨s, hs⟩
+    match s with
+    | 0 => exact ⟨⟨0, by decide⟩, [true, false], false, rfl⟩
+    | 1 => exact ⟨⟨0, by decide⟩, [true, true], false, rfl⟩
+    | _ + 2 => omega
+  have hFp := h.2.2.2 (convNextFin 1) kAuditWavaCost4 2 kAuditWavaPot2 2 hFix
+  have hOpt := (hFp.2.1 ⟨0, by decide⟩ [true, false] false rfl).2.2
+  have hLb := hFp.1 ⟨1, by decide⟩ [true, true] rfl rfl
+  have hPres := (hFp.2.2 2).2.2.1 ⟨0, by decide⟩
+  exact ⟨hTb, hRun4.2.1, hRun4.2.2.1, rfl, rfl, hOpt, hLb, hPres⟩
+
+private def kAuditTieCost : Nat → Fin (2 ^ 1) → Bool → Int :=
+  fun t _ b =>
+    if t == 0 then 3 else (if b then 9 else 2)
 
 theorem witness_52 :
-    (3 : Int) < trellisPathCost (fun s : Fin 2 => fun _ => s)
-      (fun _ s b => if s.val == 0 then (if b then 7 else 3) else 5) 0 ⟨1, by decide⟩ [false] ∧
-    ∃ pTwin : List Bool,
-      pTwin.length = 1 ∧
-      trellisPathCost (fun s : Fin 2 => fun _ => s)
-        (fun _ s b => if s.val == 0 then (if b then 7 else 3) else 5) 0 ⟨1, by decide⟩ pTwin = 5 := by
-  let nextSt : Fin 2 → Bool → Fin 2 := fun s _ => s
-  let branchCost : Nat → Fin 2 → Bool → Int :=
-    fun _ s b => if s.val == 0 then (if b then 7 else 3) else 5
-  let pass1End : Fin 2 → Int := fun s => if s.val == 0 then 0 else 2
-  have hDecomp : ∀ (s : Fin 2) (c : Int) (orig : Fin 2) (p : List Bool) (tie : Bool),
-      wavaPass0UnconstrainedTie nextSt branchCost 1 s = some (c, orig, p, tie) →
-      c = 3 + pass1End s := by
+    (convNativeTraceback 1 (convNativeForwardWin 1 kAuditTieCost 2 ⟨0, by decide⟩).2 ⟨0, by decide⟩).2.2 = true ∧
+    (∃ (s1 s2 : Fin (2 ^ 1)) (p1 p2 : List Bool),
+      p1 ≠ p2 ∧
+      p1.length = 2 ∧
+      p2.length = 2 ∧
+      trellisEndState (convNextFin 1) s1 p1 = s1 ∧
+      trellisEndState (convNextFin 1) s2 p2 = s2 ∧
+      trellisPathCost (convNextFin 1) kAuditTieCost 0 s1 p1 = 5 ∧
+      trellisPathCost (convNextFin 1) kAuditTieCost 0 s2 p2 = 5) ∧
+    (wavaApplyTieGate
+      (wavaDetectCircularTie 1 kAuditTieCost 2 5 5
+        (fun s => if s.val == 0 then 0 else 7) ⟨0, by decide⟩)
+      kAuditVrOk).accepted = false ∧
+    (softFinishStep ⟨[0xAA#8], kAuditVrFail, [], []⟩ [0xBB#8] 1 1
+      (wavaApplyTieGate
+        (wavaDetectCircularTie 1 kAuditTieCost 2 5 5
+          (fun s => if s.val == 0 then 0 else 7) ⟨0, by decide⟩)
+        kAuditVrOk)).1 = OpStatus.errRejectedUnverified := by
+  let pass1End : Fin (2 ^ 1) → Int := fun s => if s.val == 0 then 0 else 7
+  have hDecomp : ∀ (s : Fin (2 ^ 1)) (c : Int) (orig : Fin (2 ^ 1)) (p : List Bool) (tie : Bool),
+      wavaPass0UnconstrainedTie (convNextFin 1) kAuditTieCost 2 s = some (c, orig, p, tie) →
+      c = 5 + pass1End s := by
     intro ⟨s, hs⟩ c orig p tie hSome
     match s with
     | 0 =>
-        have hEval : wavaPass0UnconstrainedTie nextSt branchCost 1 ⟨0, hs⟩ =
-            some (3, ⟨0, by decide⟩, [false], false) := rfl
-        rw [hEval] at hSome
+        have hE : wavaPass0UnconstrainedTie (convNextFin 1) kAuditTieCost 2 ⟨0, hs⟩ =
+            some (5, ⟨0, by decide⟩, [false, false], true) := rfl
+        rw [hE] at hSome
         injection hSome with hT
         rcases Prod.mk.inj hT with ⟨rfl, _⟩
         rfl
     | 1 =>
-        have hEval : wavaPass0UnconstrainedTie nextSt branchCost 1 ⟨1, hs⟩ =
-            some (5, ⟨1, by decide⟩, [false], true) := rfl
-        rw [hEval] at hSome
+        have hE : wavaPass0UnconstrainedTie (convNextFin 1) kAuditTieCost 2 ⟨1, hs⟩ =
+            some (12, ⟨0, by decide⟩, [false, true], true) := rfl
+        rw [hE] at hSome
         injection hSome with hT
         rcases Prod.mk.inj hT with ⟨rfl, _⟩
         rfl
     | _ + 2 => omega
-  have hCert := ((BobcatBounds.wava_fixed_point_sound).2.2
-    nextSt branchCost 1 3 3 pass1End ⟨0, by decide⟩ [false] hDecomp).2.1
-    rfl
-    (by
-      intro ⟨s, hs⟩ hNe
-      match s with
-      | 0 => exact False.elim (hNe rfl)
-      | 1 => exact Or.inl (Or.inr (by change (3 : Int) < 3 + 2; decide))
-      | _ + 2 => omega)
-  have hStrict1 := hCert.2.2.2 ⟨1, by decide⟩ [false] rfl rfl (Or.inl (by decide))
-  have hTie1 := (BobcatBounds.wava_fixed_point_sound).2.1
-    nextSt branchCost 1 ⟨1, by decide⟩ ⟨1, by decide⟩ 5 ⟨1, by decide⟩ [false] true rfl
-  rcases hTie1.2.2.2.2.2.2.mp rfl with ⟨pTwin, hTwL, _, _, hTwC⟩
-  exact ⟨hStrict1, pTwin, hTwL, hTwC⟩
+  have hOptAll : ∀ (s0 : Fin (2 ^ 1)) (bits : List Bool),
+      bits.length = 2 →
+      trellisEndState (convNextFin 1) s0 bits = s0 →
+      (5 : Int) ≤ trellisPathCost (convNextFin 1) kAuditTieCost 0 s0 bits := by
+    intro ⟨s, hs⟩ bits hLen hEnd
+    cases bits with
+    | nil => nomatch hLen
+    | cons b0 rest =>
+        cases rest with
+        | nil => nomatch hLen
+        | cons b1 tail =>
+            cases tail with
+            | cons _ _ => nomatch hLen
+            | nil =>
+                match s with
+                | 0 =>
+                    have hS0 : (⟨0, hs⟩ : Fin (2 ^ 1)) = ⟨0, by decide⟩ := rfl
+                    rw [hS0]
+                    cases b0 <;> cases b1 <;> decide
+                | 1 =>
+                    have hS1 : (⟨1, hs⟩ : Fin (2 ^ 1)) = ⟨1, by decide⟩ := rfl
+                    rw [hS1]
+                    cases b0 <;> cases b1 <;> decide
+                | _ + 2 => omega
+  have hNatSpec := (BobcatBounds.wava_fixed_point_sound).2.2.2 1 kAuditTieCost 2 (by decide)
+  have hSync := (hNatSpec.1 ⟨0, by decide⟩ ⟨0, by decide⟩).2.2 5 rfl
+  have hTbTrue :
+      (convNativeTraceback 1 (convNativeForwardWin 1 kAuditTieCost 2 ⟨0, by decide⟩).2 ⟨0, by decide⟩).2.2 =
+        true := by
+    have hSing :
+        trellisSingleSourceRunTie (convNextFin 1) kAuditTieCost 2 ⟨0, by decide⟩ ⟨0, by decide⟩ =
+          some (5, ⟨0, by decide⟩, [false, false], true) := rfl
+    have hEq := hSync.2
+    rw [hSing] at hEq
+    injection hEq with hT
+    rcases Prod.mk.inj hT with ⟨_, hR1⟩
+    rcases Prod.mk.inj hR1 with ⟨_, hR2⟩
+    exact (Prod.mk.inj hR2).2.symm
+  have hCirc := hNatSpec.2 5 5 pass1End ⟨0, by decide⟩ [false, false]
+    (by decide) rfl rfl rfl hDecomp
+  have hDetTrue :
+      wavaDetectCircularTie 1 kAuditTieCost 2 5 5 pass1End ⟨0, by decide⟩ = true :=
+    hCirc.1 ⟨0, by decide⟩ [true, false] rfl rfl (Or.inr (by decide)) (by decide)
+  have hSound := hCirc.2 hOptAll hDetTrue
+  have hRej := hSound.2 ⟨[0xAA#8], kAuditVrFail, [], []⟩ [0xBB#8] 1 1 kAuditVrOk
+  exact ⟨hTbTrue, hSound.1, hRej.2.1, hRej.2.2.2⟩
 
 theorem witness_54 :
     binMatMul (sysPermutedG (fun _ _ : Fin 1 => true) (binMatId 1) id)
@@ -559,52 +628,96 @@ theorem witness_61 :
 private def kAuditBatchInit2 : BatchCallerState 2 :=
   ⟨fun _ => [0x00#8, 0xFF#8], fun _ => kAuditVrFail, []⟩
 
-private def kAuditWords2Bad : Fin 2 → Rs1bStagedWord := fun j =>
-  if j.val == 0 then
-    ⟨OpStatus.ok, [0x55#8], kAuditVrOk, (VerifiedTicketSlot.issue [0x55#8] 9 1 kAuditVrOk).2⟩
-  else
-    ⟨OpStatus.ok, [0x77#8], kAuditVrFail, (VerifiedTicketSlot.issue [0x77#8] 9 2 kAuditVrFail).2⟩
+private def kAuditLayout2 : BatchBufferLayout 2 :=
+  { dstPayloadPtr := fun j => if j.val == 0 then some 0x8000 else some 0x8100,
+    dstReportPtr  := fun j => if j.val == 0 then some 0x9000 else some 0x9100,
+    stagedPtr     := fun j => if j.val == 0 then some 0x4000 else some 0x4100 }
 
-private def kAuditWords2Good : Fin 2 → Rs1bStagedWord := fun j =>
+private def kAuditWords2BadIssue : Fin 2 → Rs1bStagedWord := fun j =>
   if j.val == 0 then
-    ⟨OpStatus.ok, [0x55#8], kAuditVrOk, (VerifiedTicketSlot.issue [0x55#8] 9 1 kAuditVrOk).2⟩
+    ⟨OpStatus.ok, [0x55#8], kAuditVrOk, (VerifiedTicketSlot.issue (some 0x4000) 1 9 1 kAuditVrOk).2⟩
   else
-    ⟨OpStatus.ok, [0x77#8], kAuditVrOk, (VerifiedTicketSlot.issue [0x77#8] 9 2 kAuditVrOk).2⟩
+    ⟨OpStatus.ok, [0x77#8], kAuditVrFail, (VerifiedTicketSlot.issue (some 0x4100) 1 9 2 kAuditVrFail).2⟩
+
+private def kAuditWords2BadPtr : Fin 2 → Rs1bStagedWord := fun j =>
+  if j.val == 0 then
+    ⟨OpStatus.ok, [0x55#8], kAuditVrOk, (VerifiedTicketSlot.issue (some 0x4000) 1 9 1 kAuditVrOk).2⟩
+  else
+    ⟨OpStatus.ok, [0x77#8], kAuditVrOk, (VerifiedTicketSlot.issue (some 0x4999) 1 9 2 kAuditVrOk).2⟩
+
+private def kAuditRawWords2Good : Fin 2 → Rs1bRawWord := fun j =>
+  if j.val == 0 then
+    ⟨OpStatus.ok, [0x55#8], kAuditVrOk⟩
+  else
+    ⟨OpStatus.ok, [0x77#8], kAuditVrOk⟩
 
 theorem witness_62 :
     (softFinishStep ⟨[0xAA#8], kAuditVrFail, [], [[0xAA#8]]⟩ [0xBB#8] 1 1 kAuditVrFail).2.protectedPayload =
       [0xAA#8] ∧
-    (rs1bSoftBatchExec kAuditBatchInit2 [] 1 9 kAuditWords2Bad).2.2.outputs ⟨0, by decide⟩ =
-      [0x00#8, 0xFF#8] := by
+    (rs1bSoftBatchExec kAuditLayout2 kAuditBatchInit2 [] 1 9 kAuditWords2BadIssue).2.2.outputs ⟨0, by decide⟩ =
+      [0x00#8, 0xFF#8] ∧
+    (rs1bSoftBatchExec kAuditLayout2 kAuditBatchInit2 [] 1 9 kAuditWords2BadPtr).2.2.outputs ⟨0, by decide⟩ =
+      [0x00#8, 0xFF#8] ∧
+    ((rs1bSoftBatchExec kAuditLayout2 kAuditBatchInit2 [] 1 9 kAuditWords2BadPtr).2.1 ⟨0, by decide⟩).consumed =
+      false := by
   let mem : CallerMemoryState VerifyOutcome := ⟨[0xAA#8], kAuditVrFail, [], [[0xAA#8]]⟩
   have h := BobcatBounds.failure_no_store mem
     (fun s => ((softFinishStep mem [0xBB#8] 1 1 kAuditVrFail).1, s, none))
     mem [0xBB#8] 1 1 kAuditVrFail
-  have hBatch := h.2.2 kAuditBatchInit2 [] 1 9 kAuditWords2Bad (by decide)
-  exact ⟨(h.2.1 (by decide)).1, hBatch.1 ⟨0, by decide⟩⟩
+  have hBatchIss := h.2.2.2 kAuditLayout2 kAuditBatchInit2 [] 1 9 kAuditWords2BadIssue (by decide)
+  have hBatchPtr := h.2.2.2 kAuditLayout2 kAuditBatchInit2 [] 1 9 kAuditWords2BadPtr (by decide)
+  have hUncons0 :
+      ((rs1bSoftBatchExec kAuditLayout2 kAuditBatchInit2 [] 1 9 kAuditWords2BadPtr).2.1
+        ⟨0, by decide⟩).consumed = false :=
+    congrArg VerifiedTicketSlot.consumed (hBatchPtr.1 ⟨0, by decide⟩)
+  exact ⟨(h.2.1 (by decide)).1, hBatchIss.2.1 ⟨0, by decide⟩, hBatchPtr.2.1 ⟨0, by decide⟩, hUncons0⟩
 
 theorem witness_63 :
-    (rs1bSoftBatchExec kAuditBatchInit2 [] 1 9 kAuditWords2Good).2.2.outputs ⟨0, by decide⟩ =
-      [0x55#8, 0xFF#8] ∧
-    (rs1bSoftBatchExec kAuditBatchInit2 [] 1 9 kAuditWords2Good).2.2.outputs ⟨1, by decide⟩ =
-      [0x77#8, 0xFF#8] ∧
-    ((rs1bSoftBatchExec kAuditBatchInit2 [] 1 9 kAuditWords2Good).2.1 ⟨1, by decide⟩).consumed = true := by
-  have h := (BobcatBounds.batch_commit_atomic).2 kAuditBatchInit2 [] 1 9 kAuditWords2Good
-  have hAllOk : ∀ i : Fin 2,
-      (kAuditWords2Good i).status = OpStatus.ok ∧
-      (kAuditWords2Good i).ticketSlot.validateSoft
-        (kAuditBatchInit2.outputs i) (kAuditWords2Good i).stagedCw 1 9 (i.val + 1)
-        (kAuditWords2Good i).stagedRep = OpStatus.ok := by
-    intro ⟨i, hi⟩
-    match i with
-    | 0 => exact ⟨rfl, rfl⟩
-    | 1 => exact ⟨rfl, rfl⟩
-    | _ + 2 => omega
-  have hOk := (h.2 hAllOk).2.2
-  have h0 := (hOk ⟨0, by decide⟩).2.2.2.2.1
-  have h1 := (hOk ⟨1, by decide⟩).2.2.2.2.1
-  have hC1 := (hOk ⟨1, by decide⟩).1
-  exact ⟨h0, h1, hC1⟩
+    (VerifiedTicketSlot.issue (some 0x4000) 1 9 1
+      { kAuditVrOk with winner := some 1, candidateCount := 1 }).1 = false ∧
+    ((VerifiedTicketSlot.issue (some 0x4000) 1 9 1 kAuditVrOk).2).validateSoft
+      (some 0x8000) 2 (some 0x4100) 1 9 1 kAuditVrOk (some 0x9000) ≠ OpStatus.ok ∧
+    kAuditLayout2.dstPayloadPtr ⟨0, by decide⟩ ≠ kAuditLayout2.dstPayloadPtr ⟨1, by decide⟩ ∧
+    (rs1bSoftBatchExec kAuditLayout2 kAuditBatchInit2 [] 1 9
+      (rs1bPrepareBatchCommits kAuditLayout2 kAuditBatchInit2 1 9 kAuditRawWords2Good).2).2.2.outputs
+      ⟨0, by decide⟩ = [0x55#8, 0xFF#8] ∧
+    (rs1bSoftBatchExec kAuditLayout2 kAuditBatchInit2 [] 1 9
+      (rs1bPrepareBatchCommits kAuditLayout2 kAuditBatchInit2 1 9 kAuditRawWords2Good).2).2.2.outputs
+      ⟨1, by decide⟩ = [0x77#8, 0xFF#8] ∧
+    ((rs1bSoftBatchExec kAuditLayout2 kAuditBatchInit2 [] 1 9
+      (rs1bPrepareBatchCommits kAuditLayout2 kAuditBatchInit2 1 9 kAuditRawWords2Good).2).2.1
+      ⟨1, by decide⟩).consumed = true := by
+  have hAt := BobcatBounds.batch_commit_atomic
+  have hIssBad :
+      (VerifiedTicketSlot.issue (some 0x4000) 1 9 1
+        { kAuditVrOk with winner := some 1, candidateCount := 1 }).1 = false := by
+    cases hB : (VerifiedTicketSlot.issue (some 0x4000) 1 9 1
+        { kAuditVrOk with winner := some 1, candidateCount := 1 }).1
+    · rfl
+    · rcases (hAt.2.1 (some 0x4000) 1 9 1
+        { kAuditVrOk with winner := some 1, candidateCount := 1 }).1.mp hB with
+        ⟨_, ⟨w, hwEq, hwLt⟩, _⟩
+      dsimp only at hwEq hwLt
+      injection hwEq with hw1
+      omega
+  have hValPtrBad :
+      ((VerifiedTicketSlot.issue (some 0x4000) 1 9 1 kAuditVrOk).2).validateSoft
+        (some 0x8000) 2 (some 0x4100) 1 9 1 kAuditVrOk (some 0x9000) ≠ OpStatus.ok := by
+    intro hOk
+    rcases (hAt.2.2.1 _ _ _ _ _ _ _ _ _).mp hOk with ⟨_, _, _, _, hPtrEq, _⟩
+    change some 0x4000 = some 0x4100 at hPtrEq
+    nomatch hPtrEq
+  let prepWords := (rs1bPrepareBatchCommits kAuditLayout2 kAuditBatchInit2 1 9 kAuditRawWords2Good).2
+  have hPrepOk :
+      rs1bPrepareBatchCommits kAuditLayout2 kAuditBatchInit2 1 9 kAuditRawWords2Good =
+        (OpStatus.ok, prepWords) := rfl
+  have hEnd := (hAt.2.2.2 kAuditLayout2 kAuditBatchInit2 [] 1 9).2 kAuditRawWords2Good prepWords hPrepOk
+  have hDisj01 := ((hEnd.1 ⟨0, by decide⟩).2.2.2 (by decide)).2.2 ⟨1, by decide⟩ |>.2 (by decide)
+  have hPer := hEnd.2.2.2
+  have h0 := (hPer ⟨0, by decide⟩).2.2.2.2.1
+  have h1 := (hPer ⟨1, by decide⟩).2.2.2.2.1
+  have hC1 := (hPer ⟨1, by decide⟩).1
+  exact ⟨hIssBad, hValPtrBad, hDisj01, h0, h1, hC1⟩
 
 theorem witness_64 :
     (varaAckStep ⟨[0x11#8], kAuditVrFail, [], []⟩ 7 3 1 1 [0x42#8] kAuditVrOk

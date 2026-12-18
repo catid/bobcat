@@ -810,17 +810,49 @@ def stmt_51_wava_trace_closed : Prop :=
     convRunStates K (tailBitingInitState K bits) bits = tailBitingInitState K bits) ∧
   (∀ {S : Nat} (nextSt : Fin S → Bool → Fin S)
      (branchCost : Nat → Fin S → Bool → Int)
-     (T maxPasses : Nat) (initPot : Fin S → Int),
-    let (passes, steps, dpFinal) := wavaBoundedPasses nextSt branchCost T maxPasses initPot
-    passes ≤ maxPasses ∧
-    (1 ≤ maxPasses → 1 ≤ passes) ∧
-    steps = passes * T ∧
-    (maxPasses ≤ 4 → passes ≤ 4 ∧ steps ≤ 4 * T) ∧
-    (passes < maxPasses → wavaPassUniqueMinClosed dpFinal = true) ∧
-    (1 ≤ maxPasses →
-      wavaPassUniqueMinClosed
-        (trellisAcsRunTie nextSt branchCost 0 T (fun s => some (initPot s, s, [], false))) = true →
-      passes = 1 ∧ steps = T))
+     (T : Nat) (initPot : Fin S → Int),
+    let (passes, steps, passTables, _) := wavaRun4Passes nextSt branchCost T initPot
+    kWavaMaxPasses = 4 ∧
+    passes = 4 ∧
+    steps = 4 * T ∧
+    passTables.length = 4 ∧
+    (∀ dpPass ∈ passTables, ∀ (s : Fin S) (c : Int) (orig : Fin S) (bits : List Bool) (tie : Bool),
+      dpPass s = some (c, orig, bits, tie) →
+      wavaStateClosed dpPass s = true →
+      orig = s ∧ bits.length = T ∧ trellisEndState nextSt s bits = s)) ∧
+  (∀ {S : Nat} (nextSt : Fin S → Bool → Fin S)
+     (branchCost : Nat → Fin S → Bool → Int)
+     (T : Nat) (pot : Fin S → Int) (shift : Int) (dst : Fin S),
+    wavaPassRunTie nextSt branchCost T (fun s => pot s - shift) dst =
+      match wavaPassRunTie nextSt branchCost T pot dst with
+      | none => none
+      | some (c, orig, bits, tie) => some (c - shift, orig, bits, tie)) ∧
+  (∀ {S : Nat} (nextSt : Fin S → Bool → Fin S)
+     (branchCost : Nat → Fin S → Bool → Int)
+     (T : Nat) (pot : Fin S → Int) (mu : Int),
+    (∀ s : Fin S, ∃ (orig : Fin S) (bits : List Bool) (tie : Bool),
+      wavaPassRunTie nextSt branchCost T pot s = some (pot s + mu, orig, bits, tie)) →
+    (∀ (s0 : Fin S) (bits : List Bool),
+      bits.length = T →
+      trellisEndState nextSt s0 bits = s0 →
+      mu ≤ trellisPathCost nextSt branchCost 0 s0 bits) ∧
+    (∀ (sStar : Fin S) (pStar : List Bool) (tieStar : Bool),
+      wavaPassRunTie nextSt branchCost T pot sStar = some (pot sStar + mu, sStar, pStar, tieStar) →
+      pStar.length = T ∧
+      trellisEndState nextSt sStar pStar = sStar ∧
+      trellisPathCost nextSt branchCost 0 sStar pStar = mu) ∧
+    (∀ (rem : Nat),
+      let (pExec, sExec, tables, finalPot) := wavaUnwrappedPasses nextSt branchCost T rem pot
+      pExec = rem ∧
+      sExec = rem * T ∧
+      (∀ s : Fin S, finalPot s = pot s + Int.ofNat rem * mu) ∧
+      (∀ dpPass ∈ tables, ∀ dst : Fin S,
+        wavaStateClosed dpPass dst = wavaStateClosed (wavaPassRunTie nextSt branchCost T pot) dst ∧
+        ∃ k : Nat,
+          dpPass dst =
+            match wavaPassRunTie nextSt branchCost T pot dst with
+            | none => none
+            | some (c, orig, bits, tie) => some (c + Int.ofNat k * mu, orig, bits, tie))))
 
 def stmt_52_wava_fixed_point_sound : Prop :=
   (∀ {S : Nat}
@@ -915,7 +947,58 @@ def stmt_52_wava_fixed_point_sound : Prop :=
           ∃ (cO : Int) (pO : List Bool) (tO : Bool),
             trellisSingleSourceRunTie nextSt branchCost T sTwin sTwin =
               some (cO, sTwin, pO, tO) ∧
-            cO ≤ topDis))))
+            cO ≤ topDis)))) ∧
+  (∀ (m : Nat)
+     (branchCost : Nat → Fin (2 ^ m) → Bool → Int)
+     (T : Nat),
+    1 ≤ m →
+    (∀ (sStart dst : Fin (2 ^ m)),
+      let (endMetric, winRows) := convNativeForwardWin m branchCost T sStart
+      let (origTb, bitsTb, tieTb) := convNativeTraceback m winRows dst
+      winRows.length = T ∧
+      (endMetric dst = none →
+        trellisSingleSourceRunTie (convNextFin m) branchCost T sStart dst = none) ∧
+      (∀ cBest : Int,
+        endMetric dst = some cBest →
+        origTb = sStart ∧
+        trellisSingleSourceRunTie (convNextFin m) branchCost T sStart dst =
+          some (cBest, sStart, bitsTb, tieTb))) ∧
+    (∀ (pass0Norm topDis : Int) (pass1End : Fin (2 ^ m) → Int)
+       (topSEnd : Fin (2 ^ m)) (topBits : List Bool),
+      m ≤ T →
+      topBits.length = T →
+      trellisEndState (convNextFin m) topSEnd topBits = topSEnd →
+      trellisPathCost (convNextFin m) branchCost 0 topSEnd topBits = topDis →
+      (∀ (s : Fin (2 ^ m)) (c : Int) (orig : Fin (2 ^ m)) (p : List Bool) (tie : Bool),
+        wavaPass0UnconstrainedTie (convNextFin m) branchCost T s = some (c, orig, p, tie) →
+        c = pass0Norm + pass1End s) →
+      ((∀ (sTwin : Fin (2 ^ m)) (bitsTwin : List Bool),
+        bitsTwin.length = T →
+        trellisEndState (convNextFin m) sTwin bitsTwin = sTwin →
+        (sTwin ≠ topSEnd ∨ bitsTwin ≠ topBits) →
+        trellisPathCost (convNextFin m) branchCost 0 sTwin bitsTwin ≤ topDis →
+        wavaDetectCircularTie m branchCost T pass0Norm topDis pass1End topSEnd = true) ∧
+       ((∀ (s0 : Fin (2 ^ m)) (bits : List Bool),
+          bits.length = T →
+          trellisEndState (convNextFin m) s0 bits = s0 →
+          topDis ≤ trellisPathCost (convNextFin m) branchCost 0 s0 bits) →
+        wavaDetectCircularTie m branchCost T pass0Norm topDis pass1End topSEnd = true →
+        (∃ (s1 s2 : Fin (2 ^ m)) (p1 p2 : List Bool),
+          p1 ≠ p2 ∧
+          p1.length = T ∧
+          p2.length = T ∧
+          trellisEndState (convNextFin m) s1 p1 = s1 ∧
+          trellisEndState (convNextFin m) s2 p2 = s2 ∧
+          trellisPathCost (convNextFin m) branchCost 0 s1 p1 = topDis ∧
+          trellisPathCost (convNextFin m) branchCost 0 s2 p2 = topDis) ∧
+        (∀ (mem : CallerMemoryState VerifyOutcome)
+           (staged : List (BitVec 8)) (prof gen : Nat) (vr : VerifyOutcome),
+          let vrTie := wavaApplyTieGate
+            (wavaDetectCircularTie m branchCost T pass0Norm topDis pass1End topSEnd) vr
+          vrTie.hasTie = true ∧
+          vrTie.accepted = false ∧
+          VerifiedTicket.issue? staged prof gen vrTie = none ∧
+          (softFinishStep mem staged prof gen vrTie).1 = OpStatus.errRejectedUnverified)))))
 
 def stmt_53_line_trellis_ml : Prop :=
   (∀ (l0 : Bool) (bits : List Bool),
@@ -1231,11 +1314,23 @@ def stmt_62_failure_no_store : Prop :=
        finalSoft.protectedPayload = memSoft.protectedPayload ∧
        finalSoft.protectedReport = memSoft.protectedReport ∧
        finalSoft.protectedStoreTrace = memSoft.protectedStoreTrace) ∧
-    (∀ {B : Nat} (initBatch : BatchCallerState B) (newScratch : List (BitVec 8))
+    (∀ (slot : VerifiedTicketSlot)
+       (dstPayloadPtr : Option Nat) (dstBuf : List (BitVec 8))
+       (dstReportPtr : Option Nat) (dstRep : VerifyOutcome)
+       (expectedStagedPtr : Option Nat) (stagedBytesAtPtr : List (BitVec 8))
+       (exactBytes expectedProfile expectedGen : Nat) (stagedRep : VerifyOutcome),
+      let (cst, slotOut, dstBufOut, dstRepOut) :=
+        slot.commitSoft dstPayloadPtr dstBuf dstReportPtr dstRep
+          expectedStagedPtr stagedBytesAtPtr exactBytes expectedProfile expectedGen stagedRep
+      cst ≠ OpStatus.ok →
+        slotOut = slot ∧ dstBufOut = dstBuf ∧ dstRepOut = dstRep) ∧
+    (∀ {B : Nat} (layout : BatchBufferLayout B)
+       (initBatch : BatchCallerState B) (newScratch : List (BitVec 8))
        (exactBytes profileTag : Nat) (words : Fin B → Rs1bStagedWord),
-      let (stBatch, _, finalBatch) :=
-        rs1bSoftBatchExec initBatch newScratch exactBytes profileTag words
+      let (stBatch, ticketsOut, finalBatch) :=
+        rs1bSoftBatchExec layout initBatch newScratch exactBytes profileTag words
       stBatch ≠ OpStatus.ok →
+        (∀ j : Fin B, ticketsOut j = (words j).ticketSlot) ∧
         (∀ j : Fin B, finalBatch.outputs j = initBatch.outputs j) ∧
         (∀ j : Fin B, finalBatch.reports j = initBatch.reports j))
 
@@ -1264,48 +1359,133 @@ def stmt_63_batch_commit_atomic : Prop :=
            lp.report.checksPass = true ∧
            lp.report.tailBound = true ∧
            lp.report.hasTie = false)))) ∧
+  (∀ (stagedPtr : Option Nat) (exactBytes profileTag generation : Nat) (vr : VerifyOutcome),
+    ((VerifiedTicketSlot.issue stagedPtr exactBytes profileTag generation vr).1 = true ↔
+      (vr.accepted = true ∧
+       (∃ w : Nat, vr.winner = some w ∧ w < vr.candidateCount) ∧
+       vr.logPostRatio.isSome = true ∧
+       vr.hasTie = false ∧
+       vr.h0Evaluated = true ∧
+       vr.npPass = true ∧
+       vr.forneyPass = true ∧
+       vr.checksPass = true ∧
+       vr.tailBound = true ∧
+       (0 < exactBytes → stagedPtr.isSome = true))) ∧
+    (∀ slot : VerifiedTicketSlot,
+      VerifiedTicketSlot.issue stagedPtr exactBytes profileTag generation vr = (true, slot) →
+      slot.issued = true ∧
+      slot.consumed = false ∧
+      slot.stagedPtr = stagedPtr ∧
+      slot.stagedByteLen = exactBytes ∧
+      slot.profileTag = profileTag ∧
+      slot.generation = generation ∧
+      vr.winner = some slot.winnerIdx) ∧
+    (∀ slot : VerifiedTicketSlot,
+      VerifiedTicketSlot.issue stagedPtr exactBytes profileTag generation vr = (false, slot) →
+      slot.issued = false ∧ slot.consumed = false)) ∧
+  (∀ (slot : VerifiedTicketSlot)
+     (dstPayloadPtr : Option Nat) (dstBufLen : Nat)
+     (expectedStagedPtr : Option Nat)
+     (exactBytes expectedProfile expectedGen : Nat)
+     (stagedRep : VerifyOutcome) (dstReportPtr : Option Nat),
+    slot.validateSoft dstPayloadPtr dstBufLen expectedStagedPtr exactBytes
+      expectedProfile expectedGen stagedRep dstReportPtr = OpStatus.ok ↔
+    (slot.issued = true ∧
+     slot.consumed = false ∧
+     dstReportPtr.isSome = true ∧
+     (0 < exactBytes → dstPayloadPtr.isSome = true ∧ exactBytes ≤ dstBufLen) ∧
+     slot.stagedPtr = expectedStagedPtr ∧
+     slot.stagedByteLen = exactBytes ∧
+     slot.profileTag = expectedProfile ∧
+     slot.generation = expectedGen ∧
+     stagedRep.accepted = true ∧
+     stagedRep.winner = some slot.winnerIdx ∧
+     stagedRep.hasTie = false ∧
+     stagedRep.h0Evaluated = true ∧
+     stagedRep.npPass = true ∧
+     stagedRep.forneyPass = true ∧
+     stagedRep.checksPass = true ∧
+     stagedRep.tailBound = true)) ∧
   (∀ {B : Nat}
+     (layout : BatchBufferLayout B)
      (init : BatchCallerState B)
      (newScratch : List (BitVec 8))
-     (exactBytes profileTag : Nat)
-     (words : Fin B → Rs1bStagedWord),
-    let (st, finalTickets, finalState) :=
-      rs1bSoftBatchExec init newScratch exactBytes profileTag words
-    ((∃ i : Fin B,
-        (words i).status ≠ OpStatus.ok ∨
-        (words i).ticketSlot.validateSoft
-          (init.outputs i) (words i).stagedCw exactBytes profileTag (i.val + 1) (words i).stagedRep ≠
-          OpStatus.ok) →
-      st ≠ OpStatus.ok ∧
-      (∀ j : Fin B, finalState.outputs j = init.outputs j) ∧
-      (∀ j : Fin B, finalState.reports j = init.reports j)) ∧
-    ((∀ i : Fin B,
-        (words i).status = OpStatus.ok ∧
-        (words i).ticketSlot.validateSoft
-          (init.outputs i) (words i).stagedCw exactBytes profileTag (i.val + 1) (words i).stagedRep =
-          OpStatus.ok) →
-      st = OpStatus.ok ∧
-      (∃ softLanes : Fin B → Option (StagedLaneProof (fun _ => False)),
-        (∀ j : Fin B, (softLanes j).isSome = true) ∧
-        runAtomicBatch init newScratch softLanes = (OpStatus.ok, finalState)) ∧
-      (∀ j : Fin B,
-        (finalTickets j).consumed = true ∧
-        (finalTickets j).validateSoft
-          (finalState.outputs j) (words j).stagedCw exactBytes profileTag (j.val + 1) (words j).stagedRep ≠
-          OpStatus.ok ∧
-        (words j).stagedCw.length = exactBytes ∧
-        exactBytes ≤ (init.outputs j).length ∧
-        finalState.outputs j = writeDeclaredPrefix (init.outputs j) (words j).stagedCw ∧
-        (finalState.outputs j).take exactBytes = (words j).stagedCw ∧
-        (finalState.outputs j).drop exactBytes = (init.outputs j).drop exactBytes ∧
-        finalState.reports j = (words j).stagedRep ∧
-        (words j).stagedRep.accepted = true ∧
-        (words j).stagedRep.h0Evaluated = true ∧
-        (words j).stagedRep.npPass = true ∧
-        (words j).stagedRep.forneyPass = true ∧
-        (words j).stagedRep.checksPass = true ∧
-        (words j).stagedRep.tailBound = true ∧
-        (words j).stagedRep.hasTie = false)))
+     (exactBytes profileTag : Nat),
+    (∀ (words : Fin B → Rs1bStagedWord),
+      let (st, finalTickets, finalState) :=
+        rs1bSoftBatchExec layout init newScratch exactBytes profileTag words
+      ((∃ i : Fin B,
+          (words i).status ≠ OpStatus.ok ∨
+          (words i).ticketSlot.validateSoft
+            (layout.dstPayloadPtr i) (init.outputs i).length
+            (layout.stagedPtr i) exactBytes profileTag (i.val + 1)
+            (words i).stagedRep (layout.dstReportPtr i) ≠
+            OpStatus.ok) →
+        st ≠ OpStatus.ok ∧
+        (∀ j : Fin B, finalState.outputs j = init.outputs j) ∧
+        (∀ j : Fin B, finalState.reports j = init.reports j)) ∧
+      ((∀ i : Fin B,
+          (words i).status = OpStatus.ok ∧
+          (words i).ticketSlot.validateSoft
+            (layout.dstPayloadPtr i) (init.outputs i).length
+            (layout.stagedPtr i) exactBytes profileTag (i.val + 1)
+            (words i).stagedRep (layout.dstReportPtr i) =
+            OpStatus.ok) →
+        st = OpStatus.ok ∧
+        (∀ j : Fin B,
+          (finalTickets j).consumed = true ∧
+          (finalTickets j).validateSoft
+            (layout.dstPayloadPtr j) (finalState.outputs j).length
+            (layout.stagedPtr j) exactBytes profileTag (j.val + 1)
+            (words j).stagedRep (layout.dstReportPtr j) ≠
+            OpStatus.ok ∧
+          (words j).ticketSlot.stagedPtr = layout.stagedPtr j ∧
+          (words j).ticketSlot.stagedByteLen = exactBytes ∧
+          (words j).ticketSlot.profileTag = profileTag ∧
+          (words j).ticketSlot.generation = j.val + 1 ∧
+          finalState.outputs j =
+            writeDeclaredPrefix (init.outputs j) ((words j).stagedCw.take exactBytes) ∧
+          finalState.reports j = (words j).stagedRep))) ∧
+    (∀ (rawWords : Fin B → Rs1bRawWord) (words : Fin B → Rs1bStagedWord),
+      rs1bPrepareBatchCommits layout init exactBytes profileTag rawWords = (OpStatus.ok, words) →
+      (∀ i : Fin B,
+        (layout.dstReportPtr i).isSome = true ∧
+        (∀ j : Fin B, i ≠ j → layout.dstReportPtr i ≠ layout.dstReportPtr j) ∧
+        exactBytes ≤ (init.outputs i).length ∧
+        (0 < exactBytes →
+          (layout.dstPayloadPtr i).isSome = true ∧
+          (layout.stagedPtr i).isSome = true ∧
+          ∀ j : Fin B,
+            layout.dstPayloadPtr i ≠ layout.stagedPtr j ∧
+            (i ≠ j → layout.dstPayloadPtr i ≠ layout.dstPayloadPtr j))) ∧
+      (let (stExec, finalTickets, finalState) :=
+         rs1bSoftBatchExec layout init newScratch exactBytes profileTag words
+       stExec = OpStatus.ok ∧
+       (∃ softLanes : Fin B → Option (StagedLaneProof (fun _ => False)),
+         (∀ j : Fin B, (softLanes j).isSome = true) ∧
+         runAtomicBatch init newScratch softLanes = (OpStatus.ok, finalState)) ∧
+       (∀ j : Fin B,
+         (finalTickets j).consumed = true ∧
+         (finalTickets j).validateSoft
+           (layout.dstPayloadPtr j) (finalState.outputs j).length
+           (layout.stagedPtr j) exactBytes profileTag (j.val + 1)
+           (words j).stagedRep (layout.dstReportPtr j) ≠
+           OpStatus.ok ∧
+         (words j).stagedCw.length = exactBytes ∧
+         exactBytes ≤ (init.outputs j).length ∧
+         finalState.outputs j = writeDeclaredPrefix (init.outputs j) (words j).stagedCw ∧
+         (finalState.outputs j).take exactBytes = (words j).stagedCw ∧
+         (finalState.outputs j).drop exactBytes = (init.outputs j).drop exactBytes ∧
+         finalState.reports j = (words j).stagedRep ∧
+         (∃ w : Nat, (words j).stagedRep.winner = some w ∧ w < (words j).stagedRep.candidateCount) ∧
+         (words j).stagedRep.logPostRatio.isSome = true ∧
+         (words j).stagedRep.accepted = true ∧
+         (words j).stagedRep.h0Evaluated = true ∧
+         (words j).stagedRep.npPass = true ∧
+         (words j).stagedRep.forneyPass = true ∧
+         (words j).stagedRep.checksPass = true ∧
+         (words j).stagedRep.tailBound = true ∧
+         (words j).stagedRep.hasTie = false))))
 
 /-- Trusted-reference control-flow & VTC gate specification for `bobcat_vara_hf_ack`
     (`src/vara_hf/engine.cpp:ack_entry`): `bobcat_vara_hf_ack` requires an explicit caller-supplied

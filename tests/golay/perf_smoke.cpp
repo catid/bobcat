@@ -286,7 +286,7 @@ int main() {
             prof, BOBCAT_SHORT_ML, (prof == BOBCAT_SHORT_BT_HEC) ? 0x47u : 0u);
         bobcat_verify_policy_t pol_prof = pol_a;
         pol_prof.calibration_id = bobcat::verify::find_calibrated_cell_id(
-            bobcat::verify::make_golay_short_cell_tag(pp.profile, pp.algorithm), pol_prof);
+            bobcat::verify::make_golay_short_cell_tag(pp), pol_prof);
         CHECK(pol_prof.calibration_id != 0u);
         int8_t llr_jobs[64][64]{};
         for (uint32_t j = 0u; j < 64u; ++j) {

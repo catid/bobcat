@@ -165,13 +165,13 @@ int main() {
             (void)bobcat_rs1b_decode_soft(&ctx, &p, &rx, 1u, { nullptr, 0u }, { ws64, req_ws }, { out_cw, 155u }, &rep, 1u);
         }) / 1000.0;
 
-        // 155/125 Glare 160 erasures
-        p.soft_mode = BOBCAT_RS_BIT_ERASURES;
-        pol.calibration_id = bobcat::verify::find_calibrated_cell_id(
-            bobcat::verify::make_rs1b_cell_tag(155u, 125u, 0x11Du, 1u, 1u, BOBCAT_BASIS_POLY, BOBCAT_RS_BIT_ERASURES), pol);
-        CHECK(pol.calibration_id != 0u);
+        // 155/125 Glare 160 erasures (bound to exact 160-bit mask SHA-256, R2-P0-01)
         uint8_t er160[155] = {};
         for (uint32_t b = 0u; b < 20u; ++b) er160[b] = 0xFFu;
+        p.soft_mode = BOBCAT_RS_BIT_ERASURES;
+        pol.calibration_id = bobcat::verify::find_calibrated_cell_id(
+            bobcat::verify::make_rs1b_cell_tag(155u, 125u, 0x11Du, 1u, 1u, BOBCAT_BASIS_POLY, BOBCAT_RS_BIT_ERASURES, 160u, er160), pol);
+        CHECK(pol.calibration_id != 0u);
         const double glare160_us = median_ns(9u, 100u, [&]() {
             (void)bobcat_rs1b_decode_soft(&ctx, &p, &rx, 1u, { er160, 155u }, { ws64, req_ws }, { out_cw, 155u }, &rep, 1u);
         }) / 1000.0;

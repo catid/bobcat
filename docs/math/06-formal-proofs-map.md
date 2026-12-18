@@ -24,7 +24,7 @@ cd ../.. && python3 -B scripts/verify_perf_gates.py --self-test --check-source .
 3. **Kernel Definitional Equality (`isDefEq`):** Every `BobcatBounds.<thm>` type is kernel-checked definitionally equal to `Challenge.stmt_<id>_<thm>`, and `Solution.sol_<id>_<thm>` binds the exact proof term directly.
 4. **Minimal Standard Foundations:** Transitive `Lean.collectAxioms` over all 64 public theorems, exported auxiliary lemmas, and semantic witnesses depends on at most `{propext, Quot.sound, Classical.choice}` (`0` custom axioms).
 5. **Full-Project AST Scan (`15` Modules):** Every declaration across `BobcatBounds`, all 9 submodule files, `Defs`, `Fixtures`, `Challenge`, `Solution`, and `AxiomAudit` is inspected to reject any `axiomInfo`, `opaqueInfo`, `unsafe` declaration, vacuous `True` theorem, proof hole, or compiler-trust reduction (`Lean.ofReduceBool`, `Lean.trustCompiler`).
-6. **Semantic Non-Vacuity & Constructive Premise-Satisfiability Audit:** `verifyAuxiliaryExports` and `verifyNonVacuousWitnesses` verify `BobcatBounds.validQ16RatLogAddScale_canonical` and `BobcatBounds.dual_check_reweighting_lb` alongside **29 unconditional ground witness theorems** (`09, 17, 24, 30, 31, 33–44, 46, 48, 51, 52, 54–56, 60–64`). Every witness type is mechanically checked to reject `True`, uninstantiated quantifiers or implications (`Expr.forallE`), and syntactically reflexive `x = x` or `x <= x` tautologies while confirming its kernel proof term invokes the target `BobcatBounds.<thm>`.
+6. **Semantic Non-Vacuity & Constructive Premise-Satisfiability Audit:** `verifyAuxiliaryExports` and `verifyNonVacuousWitnesses` verify `BobcatBounds.validQ16RatLogAddScale_canonical` and `BobcatBounds.dual_check_reweighting_lb` alongside **30 unconditional ground witness theorems** (`09, 17, 24, 30, 31, 33–44, 46, 48, 50–52, 54–56, 60–64`). Every witness type is mechanically checked to reject `True`, uninstantiated quantifiers or implications (`Expr.forallE`), and syntactically reflexive `x = x` or `x <= x` tautologies while confirming its kernel proof term invokes the target `BobcatBounds.<thm>`.
 
 ---
 
@@ -114,20 +114,20 @@ cd ../.. && python3 -B scripts/verify_perf_gates.py --self-test --check-source .
 | `47` | `ebch128_distance_22` | `OSD.lean` | `eBCH(128, 64)` $`\mathbb{F}_{2^7}`$ cyclotomic closure and exact $`d_{\min} = 22`$ |
 | `48` | `restricted_erasure_exact` | `OSD.lean` | Restricted erasure uniqueness, residual rank, and Mode S / glare burst bounds |
 | `49` | `syndrome_cut_ml` | `Trellis.lean` | Reduced syndrome-cut trellis ML equivalence (`14,972` `POCSAG32`, `220` `BT15` edges) |
-| `50` | `viterbi_list_partition` | `Trellis.lean` | Acyclic ACS optimality and disjoint last-deviation serial list-Viterbi split |
-| `51` | `wava_trace_closed` | `Trellis.lean` | Circular tail-biting re-encoding closure and $`\le 4T`$ bounded pass cap |
-| `52` | `wava_fixed_point_sound` | `Trellis.lean` | WAVA potential-shift fixed point $`V'(s) = V(s) + \lambda`$ certifies global circular ML |
+| `50` | `viterbi_list_partition` | `Trellis.lean` | Acyclic ACS optimality, disjoint last-deviation split, and sorted frontier step invariants |
+| `51` | `wava_trace_closed` | `Trellis.lean` | Circular tail-biting re-encoding, unconditional 4-pass ($`4T`$) WAVA, and periodic fixed-point preservation |
+| `52` | `wava_fixed_point_sound` | `Trellis.lean` | Native survivor traceback tie-bit correspondence, equal-distance witness, `BOBCAT_V_TIE` rejection & circular ML |
 | `53` | `line_trellis_ml` | `Trellis.lean` | 2-state FM0 and 4-state Miller half-symbol bijection and exact trellis ML |
 | `54` | `ldpc_systematic_kernel` | `HF.lean` | Permuted systematic $`\mathrm{Im}(G) = \ker(H)`$, `TC128`, and 6 shortened FreeDV profiles |
-| `55` | `minsum_layer_bounded` | `HF.lean` | Two-min layered min-sum bounds and CSR single/2-row/shortened dual check reweighting LB |
+| `55` | `minsum_layer_bounded` | `HF.lean` | Clamp-for-min-only min-sum, `-16384`-pinned `[-23242, 6985]` `int16` bounds, and 2/3/list-row dual parity LB |
 | `56` | `qrn_bounded_odd_monotone` | `HF.lean` | QRN $`81 v_{\mathrm{nom}} / 4`$ blanking, oddness, monotonicity, and `[-4096, 4096]` cap |
 | `57` | `qc_systematic_unique` | `HF.lean` | Lower-bidiagonal VARA QC-LDPC recurrence yields unique zero-syndrome parity |
 | `58` | `qc_lifts_no_four_cycles` | `HF.lean` | 4-cycle freedom and punctured RV0 distance $`\ge 4`$ across all 5 lifts $`Z = 16..256`$ |
 | `59` | `ir_prefix_nested` | `HF.lean` | Involutive row serialization and nested contiguous IR-HARQ RV intervals |
 | `60` | `harq_merge_likelihood` | `HF.lean` | HARQ `8`/`4` visit caps, `(k == 128 ? 8 : 4) * (5 - rate)` budget, `±262136` Q8 & mismatch identity |
 | `61` | `harq_replay_no_change` | `HF.lean` | Validate-before-write non-mutation, `k = 128` vs `k != 128` look budget, and replay rejection |
-| `62` | `failure_no_store` | `Commit.lean` | Zero protected caller stores and byte-for-byte preservation on any non-`OK` status |
-| `63` | `batch_commit_atomic` | `Commit.lean` | All-or-nothing $`B`$-lane atomic batch commit and declared-prefix bounds |
+| `62` | `failure_no_store` | `Commit.lean` | Zero protected caller stores and unconsumed tokens on any non-`OK` public, `commitSoft`, or RS1B batch status |
+| `63` | `batch_commit_atomic` | `Commit.lean` | Issuance vs pointer/cookie/epoch validation split and atomic $`B`$-lane RS1B sequential commit-loop refinement |
 | `64` | `ack_reference_sound` | `Commit.lean` | Trusted-reference `bobcat_vara_hf_ack` (`ack_entry`) VTC gate and zero false-ACK writes |
 
 ---

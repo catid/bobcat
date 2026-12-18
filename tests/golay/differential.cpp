@@ -82,7 +82,7 @@ int main() {
             p.profile = prof;
             p.algorithm = ((prof == BOBCAT_SHORT_POCSAG31 || prof == BOBCAT_SHORT_POCSAG32) && (tc & 1u) != 0u)
                 ? BOBCAT_SHORT_CHASE : BOBCAT_SHORT_ML;
-            p.uap = (prof == BOBCAT_SHORT_BT_HEC) ? static_cast<uint32_t>(rng.next() & 0xFFULL) : 0u;
+            p.uap = (prof == BOBCAT_SHORT_BT_HEC) ? (((tc & 4u) != 0u) ? 0x47u : static_cast<uint32_t>(rng.next() & 0xFFULL)) : 0u;
 
             uint8_t d_in[8]{};
             for (uint32_t b = 0u; b < geom.data_bytes; ++b) {
@@ -142,7 +142,7 @@ int main() {
                 pol.tail_mode = BOBCAT_TAIL_CELL;
                 pol.odds_bits = 8u;
                 pol.calibration_id = bobcat::verify::find_calibrated_cell_id(
-                    bobcat::verify::make_golay_short_cell_tag(p.profile, p.algorithm), pol);
+                    bobcat::verify::make_golay_short_cell_tag(p), pol);
                 CHECK(pol.calibration_id != 0u);
             }
             if ((tc & 8u) != 0u) {

@@ -42,7 +42,9 @@ static bobcat_verify_result_t ref_evaluate_independent(
     const bobcat_verify_policy_t &pol,
     const bobcat_evidence_t &ev,
     const bobcat_candidate_t *list,
-    size_t count) noexcept {
+    size_t count,
+    const bobcat::verify::DecoderCellSpec &cell_spec,
+    uint32_t observed_ref_bits) noexcept {
     static constexpr uint32_t kAllowedEv =
         BOBCAT_V_CLAMPED | BOBCAT_V_FOLDED | BOBCAT_V_EXPERIMENTAL |
         BOBCAT_V_ERASURE | BOBCAT_V_COMPLETE | BOBCAT_V_TIE;
@@ -138,7 +140,8 @@ static bobcat_verify_result_t ref_evaluate_independent(
         }
         const int64_t margin_req = static_cast<int64_t>(pol.odds_bits + 1u) * 65536;
         const bool margin_ok =
-            (riv_lse != BOBCAT_LOG_ZERO) && ((win.log_mass_lo - riv_lse) >= margin_req);
+            ((cell_spec.family != bobcat::verify::kFamilyStandalone) && (riv_lse == BOBCAT_LOG_ZERO)) ||
+            ((riv_lse != BOBCAT_LOG_ZERO) && ((win.log_mass_lo - riv_lse) >= margin_req));
         const bool ev_t =
             ((flags & BOBCAT_V_CHECKS_PASS) != 0u) &&
             ((flags & BOBCAT_V_NP_PASS) != 0u) &&
@@ -148,8 +151,10 @@ static bobcat_verify_result_t ref_evaluate_independent(
             bobcat::verify::CalibratedCellInfo cell{};
             int64_t q_cell = BOBCAT_LOG_ZERO;
             if (bobcat::verify::lookup_calibrated_cell(
-                    pol.calibration_id, bobcat::verify::kVerifyStandaloneCellTag, pol, &cell) &&
+                    pol.calibration_id, cell_spec, pol, &cell) &&
                 count >= static_cast<size_t>(cell.min_cands) &&
+                observed_ref_bits >= cell.cal_ref_bits &&
+                observed_ref_bits >= cell.min_ref_bits &&
                 (e_np - np_req) >= static_cast<int64_t>(cell.min_np_excess_q16) &&
                 bobcat::verify::compute_cell_posterior_q16(cell, pol, &q_cell)) {
                 flags |= (BOBCAT_V_CALIBRATED | BOBCAT_V_TAIL_BOUND);
@@ -220,6 +225,8 @@ int main() {
         CHECK(bobcat_verify_policy_init(&pol, sizeof(pol)) == BOBCAT_OK);
 
         const bool cell_mode = ((tc % 3u) == 2u);
+        bobcat::verify::DecoderCellSpec cell_spec = bobcat::verify::kVerifyStandaloneCellTag;
+        uint32_t observed_ref_bits = 32u;
         if (!cell_mode) {
             pol.model = BOBCAT_MODEL_SIGN;
             pol.tail_mode = BOBCAT_TAIL_ANALYTIC;
@@ -227,29 +234,29 @@ int main() {
             pol.odds_bits = static_cast<uint32_t>(rng.next() % 25u);
             pol.looks = 1u + static_cast<uint32_t>(rng.next() % 64u);
             pol.log_h0_h1_q16 = static_cast<int32_t>(rng.next() % (16u * 65536u));
+            pol.llr_scale_q16 = 16384u + static_cast<uint32_t>(rng.next() % 196608u);
         } else {
-            struct StandaloneSpec { uint32_t model, fa, odds, looks; };
-            static constexpr StandaloneSpec kStandalone[7] = {
-                { BOBCAT_MODEL_SIGN,      20u,  6u,  2u },
-                { BOBCAT_MODEL_SIGN,      20u,  8u,  2u },
-                { BOBCAT_MODEL_SIGN,      20u, 10u,  1u },
-                { BOBCAT_MODEL_SIGN,      20u, 18u,  1u },
-                { BOBCAT_MODEL_SIGN,      20u, 18u, 16u },
-                { BOBCAT_MODEL_REFERENCE, 20u, 18u,  1u },
-                { BOBCAT_MODEL_REFERENCE, 20u, 18u, 16u },
-            };
-            const StandaloneSpec &ss = kStandalone[rng.next() % 7u];
-            pol.model = ss.model;
+            const uint32_t pick = static_cast<uint32_t>(rng.next() % 3u);
+            if (pick == 0u) {
+                cell_spec = bobcat::verify::make_golay_short_cell_tag(BOBCAT_SHORT_M17, BOBCAT_SHORT_ML, 0u);
+                pol.model = BOBCAT_MODEL_SIGN;
+                pol.fa_bits = 20u; pol.odds_bits = 10u; pol.looks = 1u;
+            } else if (pick == 1u) {
+                cell_spec = bobcat::verify::make_rs1b_cell_tag(44u, 28u, 0x11Du, 0u, 1u, BOBCAT_BASIS_POLY, BOBCAT_RS_GMD_CHASE, 0u, nullptr);
+                pol.model = BOBCAT_MODEL_SIGN;
+                pol.fa_bits = 20u; pol.odds_bits = 10u; pol.looks = 1u;
+            } else {
+                cell_spec = bobcat::verify::make_viterbi_wava_cell_tag(7u, 32u, 0x4Fu, 0x6Du, 2u, BOBCAT_ZERO_TAIL, 0u, 1u, 1u, 1ULL, 0u);
+                pol.model = BOBCAT_MODEL_REFERENCE;
+                pol.fa_bits = 20u; pol.odds_bits = 10u; pol.looks = 1u;
+            }
             pol.tail_mode = BOBCAT_TAIL_CELL;
-            pol.fa_bits = ss.fa;
-            pol.odds_bits = ss.odds;
-            pol.looks = ss.looks;
-            pol.calibration_id = bobcat::verify::find_calibrated_cell_id(
-                bobcat::verify::kVerifyStandaloneCellTag, pol);
+            pol.calibration_id = bobcat::verify::find_calibrated_cell_id(cell_spec, pol);
             CHECK(pol.calibration_id != 0u);
             pol.log_h0_h1_q16 = 0;
+            pol.llr_scale_q16 = 65536u;
+            observed_ref_bits = ((tc % 11u) == 0u) ? 1u : 32u; // exercise R2-P0-03 observed_ref_bits rejection too!
         }
-        pol.llr_scale_q16 = 16384u + static_cast<uint32_t>(rng.next() % 196608u);
         if ((tc % 5u) == 0u) {
             pol.required_checks |= BOBCAT_CHECK_SYNC | BOBCAT_CHECK_CRC;
         }
@@ -385,10 +392,19 @@ int main() {
             }
 
             bobcat_verify_result_t res{};
-            CHECK(bobcat_verify(
-                active[a].ctx, &pol, &ev, list.data(), l_cands, { ws_buf, ws_req }, &res) == BOBCAT_OK);
+            if (cell_mode) {
+                // R2-P0-02: Standalone external bobcat_verify() MUST reject BOBCAT_TAIL_CELL with BOBCAT_ERR_CALIBRATION
+                CHECK(bobcat_verify(
+                    active[a].ctx, &pol, &ev, list.data(), l_cands, { ws_buf, ws_req }, &res) == BOBCAT_ERR_CALIBRATION);
+                CHECK(bobcat::verify::evaluate_candidates(
+                    *active[a].tbl, pol, ev, list.data(), l_cands, { ws_buf, ws_req }, &res,
+                    cell_spec, observed_ref_bits) == BOBCAT_OK);
+            } else {
+                CHECK(bobcat_verify(
+                    active[a].ctx, &pol, &ev, list.data(), l_cands, { ws_buf, ws_req }, &res) == BOBCAT_OK);
+            }
 
-            const bobcat_verify_result_t indep = ref_evaluate_independent(pol, ev, list.data(), l_cands);
+            const bobcat_verify_result_t indep = ref_evaluate_independent(pol, ev, list.data(), l_cands, cell_spec, observed_ref_bits);
             CHECK(res.log_post_ratio == indep.log_post_ratio);
             CHECK(res.accepted == indep.accepted);
             CHECK(res.candidate_count == indep.candidate_count);

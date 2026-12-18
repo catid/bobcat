@@ -6,6 +6,7 @@
 
 #include "bench_common.h"
 #include "bobcat/bobcat.h"
+#define BOBCAT_STANDALONE_ADAPTER 1
 #include "../../src/verify/cell_registry.hpp"
 
 #include <cmath>
@@ -214,8 +215,17 @@ static void init_analytic_policy(const BobcatApi &api, bobcat_verify_policy_t *p
     pol->required_checks = BOBCAT_CHECK_REENCODE;
 }
 
-static std::vector<std::vector<uint64_t>> load_cell_records(const std::string &inc_path) {
-    std::vector<std::vector<uint64_t>> recs;
+struct ParsedCellRecord {
+    uint32_t calibration_id;
+    bobcat::verify::DecoderCellSpec spec;
+    uint32_t model;
+    uint32_t fa_bits;
+    uint32_t odds_bits;
+    uint32_t looks;
+};
+
+static std::vector<ParsedCellRecord> load_cell_records(const std::string &inc_path) {
+    std::vector<ParsedCellRecord> recs;
     if (inc_path.empty()) return recs;
     std::ifstream ifs(inc_path);
     if (!ifs) return recs;
@@ -227,31 +237,49 @@ static std::vector<std::vector<uint64_t>> load_cell_records(const std::string &i
             continue;
         }
         if (!in_table) continue;
-        auto lb = line.find("{");
-        auto rb = line.find("}");
-        if (lb == std::string::npos || rb == std::string::npos || rb <= lb) {
-            if (line.find("};") != std::string::npos) break;
-            continue;
+        if (line.find("};") != std::string::npos) break;
+        if (line.find("DecoderCellSpec") == std::string::npos) continue;
+        // Extract all comma-separated integer literals on this record line
+        for (char &ch : line) {
+            if (ch == '{' || ch == '}') ch = ' ';
         }
-        std::string body = line.substr(lb + 1u, rb - lb - 1u);
+        const auto pos_dcs = line.find("DecoderCellSpec");
+        if (pos_dcs != std::string::npos) {
+            line.replace(pos_dcs, std::strlen("DecoderCellSpec"), " ");
+        }
         std::vector<uint64_t> nums;
-        std::stringstream ss(body);
+        std::stringstream ss(line);
         std::string tok;
         while (std::getline(ss, tok, static_cast<char>(44))) {
             size_t s = tok.find_first_not_of(" \t");
             if (s == std::string::npos) continue;
             char *endp = nullptr;
             unsigned long long val = std::strtoull(tok.c_str() + s, &endp, 0);
-            nums.push_back(static_cast<uint64_t>(val));
+            if (endp != tok.c_str() + s) {
+                nums.push_back(static_cast<uint64_t>(val));
+            }
         }
-        if (nums.size() >= 6u) recs.push_back(std::move(nums));
+        // Layout: [0]=cal_id, [1]=family, [2]=reserved, [3..8]=param[6], [9..12]=digest[4], [13]=model, [14]=fa, [15]=odds, [16]=looks
+        if (nums.size() >= 17u) {
+            ParsedCellRecord pr{};
+            pr.calibration_id = static_cast<uint32_t>(nums[0]);
+            pr.spec.family = static_cast<uint32_t>(nums[1]);
+            pr.spec.reserved = static_cast<uint32_t>(nums[2]);
+            for (size_t i = 0u; i < 6u; ++i) pr.spec.param[i] = nums[3u + i];
+            for (size_t i = 0u; i < 4u; ++i) pr.spec.digest[i] = nums[9u + i];
+            pr.model = static_cast<uint32_t>(nums[13]);
+            pr.fa_bits = static_cast<uint32_t>(nums[14]);
+            pr.odds_bits = static_cast<uint32_t>(nums[15]);
+            pr.looks = static_cast<uint32_t>(nums[16]);
+            recs.push_back(pr);
+        }
     }
     return recs;
 }
 
 static bool bind_preregistered_cell_policy(
     const BobcatApi &api,
-    uint32_t decoder_tag,
+    const bobcat::verify::DecoderCellSpec &decoder_spec,
     uint32_t model,
     uint32_t fa_bits,
     uint32_t odds_bits,
@@ -259,24 +287,23 @@ static bool bind_preregistered_cell_policy(
     bobcat_verify_policy_t *out_pol) {
     const auto recs = load_cell_records(g_cell_bounds_path);
     for (const auto &r : recs) {
-        if (r.size() < 6u) continue;
-        if (static_cast<uint32_t>(r[1]) == decoder_tag &&
-            static_cast<uint32_t>(r[2]) == model &&
-            static_cast<uint32_t>(r[3]) == fa_bits &&
-            static_cast<uint32_t>(r[4]) == odds_bits &&
-            static_cast<uint32_t>(r[5]) == looks) {
+        if (r.spec.equals(decoder_spec) &&
+            r.model == model &&
+            r.fa_bits == fa_bits &&
+            r.odds_bits == odds_bits &&
+            r.looks == looks) {
             bobcat_verify_policy_t p{};
             init_analytic_policy(api, &p, fa_bits, looks);
             p.model = model;
             p.tail_mode = BOBCAT_TAIL_CELL;
-            p.calibration_id = static_cast<uint32_t>(r[0]);
+            p.calibration_id = r.calibration_id;
             p.odds_bits = odds_bits;
             *out_pol = p;
             return true;
         }
     }
-    std::fprintf(stderr, "Missing preregistered cell for tag=0x%08x model=%u fa=%u odds=%u looks=%u in %s\n",
-                 decoder_tag, model, fa_bits, odds_bits, looks, g_cell_bounds_path.c_str());
+    std::fprintf(stderr, "Missing preregistered cell for family=%u model=%u fa=%u odds=%u looks=%u in %s\n",
+                 decoder_spec.family, model, fa_bits, odds_bits, looks, g_cell_bounds_path.c_str());
     return false;
 }
 

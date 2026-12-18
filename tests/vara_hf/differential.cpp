@@ -414,9 +414,9 @@ int main() {
         pol.tail_mode = BOBCAT_TAIL_CELL;
         pol.fa_bits = 24u;
         pol.odds_bits = 20u;
-        pol.looks = 12u;
+        pol.looks = 16u;
         pol.calibration_id = bobcat::verify::find_calibrated_cell_id(
-            bobcat::verify::make_vara_hf_bulk_cell_tag(p.k, p.rate), pol);
+            bobcat::verify::make_vara_hf_bulk_cell_tag(p.k, p.rate, 17u, 2u), pol);
         CHECK(pol.calibration_id != 0u);
         uint8_t pay[54];
         for (uint32_t i = 0u; i < 54u; ++i) pay[i] = static_cast<uint8_t>(0xA5u ^ i);

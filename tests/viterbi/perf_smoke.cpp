@@ -425,7 +425,7 @@ int main() {
 
         bobcat_verify_policy_t cpol = pol_cell;
         cpol.calibration_id = bobcat::verify::find_calibrated_cell_id(
-            bobcat::verify::make_mlse_cell_tag(p.line_code, p.data_bits, p.m, p.list), cpol);
+            bobcat::verify::make_mlse_cell_tag(p), cpol);
         REQUIRE(cpol.calibration_id != 0u);
         bobcat_rx_t rx{ &cpol, { llrs, 256u, 16u, 0u }, { ref_llrs, 32u, 16u, 0u } };
         uint8_t out[16] = { 0 };

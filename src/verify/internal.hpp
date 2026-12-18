@@ -15,7 +15,7 @@ namespace bobcat::verify {
 
 struct CalibratedCellInfo {
     uint32_t calibration_id;
-    uint32_t decoder_tag;
+    DecoderCellSpec spec;
     uint32_t model;
     uint32_t fa_bits;
     uint32_t odds_bits;
@@ -25,6 +25,7 @@ struct CalibratedCellInfo {
     uint64_t l_lo_q48;
     uint64_t u_hi_q48;
     int32_t  es_n0_cdb;
+    uint32_t min_es_n0_q20;
     uint32_t cal_ref_bits;
     uint32_t min_ref_bits;
     uint32_t min_llr_scale_q16;
@@ -33,7 +34,7 @@ struct CalibratedCellInfo {
 
 bool lookup_calibrated_cell(
     uint32_t calibration_id,
-    uint32_t decoder_tag,
+    const DecoderCellSpec &decoder_spec,
     const bobcat_verify_policy_t &policy,
     CalibratedCellInfo *out_cell) noexcept;
 
@@ -65,6 +66,7 @@ void score_template_q8(
     int64_t *out_log_mass_hi_q16,
     int64_t *out_disagreement_q8) noexcept;
 
+// No default observed_ref_bits parameter: every caller MUST pass exact observed reference bits (R2-P0-03).
 bobcat_status_t evaluate_candidates(
     const KernelTable &tbl,
     const bobcat_verify_policy_t &policy,
@@ -73,8 +75,8 @@ bobcat_status_t evaluate_candidates(
     size_t count,
     bobcat_rw_t workspace,
     bobcat_verify_result_t *out_staged,
-    uint32_t decoder_tag,
-    uint32_t observed_ref_bits = UINT32_MAX) noexcept;
+    const DecoderCellSpec &decoder_spec,
+    uint32_t observed_ref_bits) noexcept;
 
 } // namespace bobcat::verify
 

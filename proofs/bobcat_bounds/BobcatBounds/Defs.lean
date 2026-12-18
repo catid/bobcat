@@ -1539,137 +1539,148 @@ def runAtomicBatch {B : Nat} {HardValid : List (BitVec 8) → Prop}
   else
     (OpStatus.errUncorrectable, { init with scratch := newScratch })
 
-/-- Single-use stateful ticket slot mirroring `bobcat::VerifiedTicket` (`issued_`, `consumed_`)
-    in `src/core/commit.cpp:15-89`. -/
+/-- Single-use stateful VTC commit token mirroring `bobcat::VerifiedTicket`
+    (`staged_ptr_`, `staged_bytes_`, `winner_`, `profile_tag_`, `generation_`,
+    `issued_`, `consumed_`) in `src/core/commit.hpp:43-50` and `src/core/commit.cpp:15-89`.
+    Nullable buffer pointers (`const void *` / `void *`) are modeled as `Option Nat`
+    (`none` = `nullptr`, `some addr` = non-null buffer address `addr`). -/
 structure VerifiedTicketSlot where
-  ticket? : Option VerifiedTicket
-  consumed : Bool
+  stagedPtr : Option Nat := none
+  stagedByteLen : Nat := 0
+  winnerIdx : Nat := 0
+  profileTag : Nat := 0
+  generation : Nat := 0
+  issued : Bool := false
+  consumed : Bool := false
   deriving DecidableEq, Repr
 
-/-- Issue a fresh unconsumed ticket slot (`src/core/commit.cpp:15-43`). -/
+/-- Token issuance predicate and constructor mirroring `VerifiedTicket::issue`
+    (`src/core/commit.cpp:15-43`): enforces `vr.accepted == 1`, `vr.winner != NO_INDEX`,
+    `vr.winner < vr.candidate_count`, `(vr.flags & BOBCAT_V_TIE) == 0`,
+    all five mandatory verification flags (`H0, NP, Forney, Checks, TailBound`),
+    `vr.log_post_ratio != BOBCAT_LOG_ZERO`, and `!(exact_bytes > 0 && staged_bytes == nullptr)`
+    at issuance. Resets to an unissued default slot `{}` on failure. -/
 def VerifiedTicketSlot.issue
-    (staged : List (BitVec 8)) (profileTag generation : Nat) (vr : VerifyOutcome) :
-    Bool × VerifiedTicketSlot :=
-  match VerifiedTicket.issue? staged profileTag generation vr with
-  | some tk => (true, { ticket? := some tk, consumed := false })
-  | none    => (false, { ticket? := none, consumed := false })
+    (stagedPtr : Option Nat)
+    (exactBytes : Nat)
+    (profileTag generation : Nat)
+    (vr : VerifyOutcome) : Bool × VerifiedTicketSlot :=
+  match vr.winner, vr.logPostRatio with
+  | some w, some _ =>
+      if vr.accepted &&
+         decide (w < vr.candidateCount) &&
+         (!vr.hasTie) &&
+         vr.h0Evaluated &&
+         vr.npPass &&
+         vr.forneyPass &&
+         vr.checksPass &&
+         vr.tailBound &&
+         !(decide (0 < exactBytes) && stagedPtr.isNone) then
+        (true,
+         { stagedPtr := stagedPtr,
+           stagedByteLen := exactBytes,
+           winnerIdx := w,
+           profileTag := profileTag,
+           generation := generation,
+           issued := true,
+           consumed := false })
+      else
+        (false, {})
+  | _, _ => (false, {})
 
-/-- Read-only pre-validation check mirroring `VerifiedTicket::validate_soft`
-    (`src/core/commit.cpp:45-67`). Performs zero caller stores and does not consume the ticket. -/
+/-- Read-only commit-time validation mirroring `VerifiedTicket::validate_soft`
+    (`src/core/commit.cpp:45-67`). Verifies active unconsumed state (`issued && !consumed`),
+    non-null destination report pointer, non-null destination payload pointer with sufficient
+    capacity when `exactBytes > 0`, staged pointer / byte-length / profile-cookie /
+    generation-epoch identity, and staged-report header consistency (`accepted`,
+    `winner = some winnerIdx`, `!hasTie`, mandatory flags) — without re-checking issuance-only
+    `winner < candidateCount` or `logPostRatio != BOBCAT_LOG_ZERO`. -/
 def VerifiedTicketSlot.validateSoft
     (slot : VerifiedTicketSlot)
-    (dstBuf : List (BitVec 8))
-    (expectedStaged : List (BitVec 8))
+    (dstPayloadPtr : Option Nat)
+    (dstBufLen : Nat)
+    (expectedStagedPtr : Option Nat)
     (exactBytes : Nat)
     (expectedProfile expectedGen : Nat)
-    (stagedRep : VerifyOutcome) : OpStatus :=
-  match slot.ticket? with
-  | none => OpStatus.errInternal
-  | some tk =>
-      if (!slot.consumed) &&
-         decide (exactBytes ≤ dstBuf.length) &&
-         decide (tk.stagedBytes = expectedStaged) &&
-         decide (tk.stagedBytes.length = exactBytes) &&
-         decide (tk.profileTag = expectedProfile) &&
-         decide (tk.generation = expectedGen) &&
-         stagedRep.accepted &&
-         decide (stagedRep.winner = some tk.winnerIdx) &&
-         decide (tk.winnerIdx < stagedRep.candidateCount) &&
-         stagedRep.logPostRatio.isSome &&
-         (!stagedRep.hasTie) &&
-         stagedRep.h0Evaluated &&
-         stagedRep.npPass &&
-         stagedRep.forneyPass &&
-         stagedRep.checksPass &&
-         stagedRep.tailBound then
-        OpStatus.ok
-      else
-        OpStatus.errInternal
-
-/-- Any ticket slot passing `validateSoft` carries an unconsumed `VerifiedTicket` whose fields match
-    `(expectedStaged, exactBytes, expectedProfile, expectedGen)` and re-satisfy `VerifiedTicket.issue?`. -/
-theorem VerifiedTicketSlot.validateSoft_ok_iff
-    (slot : VerifiedTicketSlot)
-    (dstBuf : List (BitVec 8))
-    (expectedStaged : List (BitVec 8))
-    (exactBytes : Nat)
-    (expectedProfile expectedGen : Nat)
-    (stagedRep : VerifyOutcome) :
-    slot.validateSoft dstBuf expectedStaged exactBytes expectedProfile expectedGen stagedRep = OpStatus.ok →
-    ∃ tk : VerifiedTicket,
-      slot.ticket? = some tk ∧
-      slot.consumed = false ∧
-      exactBytes ≤ dstBuf.length ∧
-      tk.stagedBytes = expectedStaged ∧
-      expectedStaged.length = exactBytes ∧
-      tk.profileTag = expectedProfile ∧
-      tk.generation = expectedGen ∧
-      VerifiedTicket.issue? tk.stagedBytes tk.profileTag tk.generation stagedRep = some tk ∧
-      stagedRep.accepted = true ∧
-      stagedRep.h0Evaluated = true ∧
-      stagedRep.npPass = true ∧
-      stagedRep.forneyPass = true ∧
-      stagedRep.checksPass = true ∧
-      stagedRep.tailBound = true ∧
-      stagedRep.hasTie = false := by
-  unfold VerifiedTicketSlot.validateSoft
-  cases hSlot : slot.ticket? with
-  | none =>
-      intro h; cases h
-  | some tk =>
-      dsimp only
-      split
-      case isTrue hCond =>
-        intro _
-        simp only [Bool.and_eq_true, Bool.not_eq_true', decide_eq_true_eq] at hCond
-        rcases hCond with
-          ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨hNotCons, hCap⟩, hBytes⟩, hLen⟩, hProf⟩, hGen⟩, hAcc⟩, hWin⟩, hWinLt⟩,
-            hLogSome⟩, hNoTie⟩, hH0⟩, hNp⟩, hFor⟩, hChk⟩, hTail⟩
-        have hIss : VerifiedTicket.issue? tk.stagedBytes tk.profileTag tk.generation stagedRep = some tk := by
-          unfold VerifiedTicket.issue?
-          cases hLog : stagedRep.logPostRatio with
-          | none => rw [hLog] at hLogSome; cases hLogSome
-          | some q =>
-              rw [hWin]
-              dsimp only
-              have hIf :
-                  (stagedRep.accepted &&
-                   decide (tk.winnerIdx < stagedRep.candidateCount) &&
-                   !stagedRep.hasTie &&
-                   stagedRep.h0Evaluated &&
-                   stagedRep.npPass &&
-                   stagedRep.forneyPass &&
-                   stagedRep.checksPass &&
-                   stagedRep.tailBound) = true := by
-                simp [hAcc, hWinLt, hNoTie, hH0, hNp, hFor, hChk, hTail]
-              rw [hIf]
-              simp only [↓reduceIte]
-        rw [hBytes] at hLen
-        exact ⟨tk, rfl, hNotCons, hCap, hBytes, hLen, hProf, hGen, hIss,
-               hAcc, hH0, hNp, hFor, hChk, hTail, hNoTie⟩
-      case isFalse =>
-        intro h; cases h
+    (stagedRep : VerifyOutcome)
+    (dstReportPtr : Option Nat) : OpStatus :=
+  if slot.issued &&
+     (!slot.consumed) &&
+     dstReportPtr.isSome &&
+     !(decide (0 < exactBytes) && (dstPayloadPtr.isNone || decide (dstBufLen < exactBytes))) &&
+     decide (slot.stagedPtr = expectedStagedPtr) &&
+     decide (slot.stagedByteLen = exactBytes) &&
+     decide (slot.profileTag = expectedProfile) &&
+     decide (slot.generation = expectedGen) &&
+     stagedRep.accepted &&
+     decide (stagedRep.winner = some slot.winnerIdx) &&
+     (!stagedRep.hasTie) &&
+     stagedRep.h0Evaluated &&
+     stagedRep.npPass &&
+     stagedRep.forneyPass &&
+     stagedRep.checksPass &&
+     stagedRep.tailBound then
+    OpStatus.ok
+  else
+    OpStatus.errInternal
 
 /-- Single-word consume-and-store step mirroring `VerifiedTicket::commit_soft`
-    (`src/core/commit.cpp:69-89`). Re-runs `validateSoft`, marks `consumed := true`,
-    writes the `exactBytes` prefix into `dstBuf`, and writes `stagedRep`. -/
+    (`src/core/commit.cpp:69-89`): runs `validateSoft`, marks `consumed := true`,
+    writes the `exactBytes` staged prefix into `dstBuf`, and writes `stagedRep`. -/
 def VerifiedTicketSlot.commitSoft
     (slot : VerifiedTicketSlot)
+    (dstPayloadPtr : Option Nat)
     (dstBuf : List (BitVec 8))
+    (dstReportPtr : Option Nat)
     (dstRep : VerifyOutcome)
-    (expectedStaged : List (BitVec 8))
+    (expectedStagedPtr : Option Nat)
+    (stagedBytesAtPtr : List (BitVec 8))
     (exactBytes : Nat)
     (expectedProfile expectedGen : Nat)
     (stagedRep : VerifyOutcome) :
     OpStatus × VerifiedTicketSlot × List (BitVec 8) × VerifyOutcome :=
-  let vst := slot.validateSoft dstBuf expectedStaged exactBytes expectedProfile expectedGen stagedRep
+  let vst := slot.validateSoft
+    dstPayloadPtr dstBuf.length expectedStagedPtr exactBytes
+    expectedProfile expectedGen stagedRep dstReportPtr
   if vst == OpStatus.ok then
     (OpStatus.ok,
      { slot with consumed := true },
-     writeDeclaredPrefix dstBuf expectedStaged,
+     writeDeclaredPrefix dstBuf (stagedBytesAtPtr.take exactBytes),
      stagedRep)
   else
     (vst, slot, dstBuf, dstRep)
+
+/-- Per-lane caller & arena-scratch pointer layout for `B`-word RS1B soft batch execution
+    (`src/rs1b/soft.cpp:1365-1417, 1455-1505`). -/
+structure BatchBufferLayout (B : Nat) where
+  dstPayloadPtr : Fin B → Option Nat
+  dstReportPtr : Fin B → Option Nat
+  stagedPtr : Fin B → Option Nat
+
+/-- Pre-issuance batch output/report non-null, capacity, and pairwise non-overlap predicate
+    (`src/rs1b/soft.cpp:1365-1417`, `check_no_writable_overlaps`). -/
+def rs1bBatchBuffersValid {B : Nat}
+    (layout : BatchBufferLayout B) (init : BatchCallerState B) (exactBytes : Nat) : Bool :=
+  (List.finRange B).all (fun i =>
+    (layout.dstReportPtr i).isSome &&
+    (List.finRange B).all (fun j =>
+      if i == j then true else layout.dstReportPtr i != layout.dstReportPtr j) &&
+    (if 0 < exactBytes then
+       (layout.dstPayloadPtr i).isSome &&
+       (layout.stagedPtr i).isSome &&
+       decide (exactBytes ≤ (init.outputs i).length) &&
+       (List.finRange B).all (fun j =>
+         (layout.dstPayloadPtr i != layout.stagedPtr j) &&
+         (if i == j then true else layout.dstPayloadPtr i != layout.dstPayloadPtr j))
+     else
+       true))
+
+/-- Per-word candidate outcome entering batch token issuance (`src/rs1b/soft.cpp:855, 1275, 1462-1468`). -/
+structure Rs1bRawWord where
+  decodeStatus : OpStatus
+  stagedCw : List (BitVec 8)
+  verifyRes : VerifyOutcome
+  deriving DecidableEq, Repr
 
 /-- Per-word staged RS1B soft decode output in scratch (`status, stagedCw, stagedRep, ticketSlot`). -/
 structure Rs1bStagedWord where
@@ -1690,25 +1701,79 @@ def rs1bCheckDecodeLoop {B : Nat} (words : Fin B → Rs1bStagedWord) :
       else
         rs1bCheckDecodeLoop words ws
 
+/-- Batch buffer validation and per-lane commit-token issuance stage
+    (`src/rs1b/soft.cpp:1365-1417, 1455-1473` and `VerifiedTicket::issue` in
+    `src/core/commit.cpp:15-43`). Enforces non-null/distinct output & report buffers and full
+    `VerifyOutcome` acceptance predicates at token issuance (`gen_w = w.val + 1`). -/
+def rs1bPrepareBatchCommits {B : Nat}
+    (layout : BatchBufferLayout B)
+    (init : BatchCallerState B)
+    (exactBytes profileTag : Nat)
+    (rawWords : Fin B → Rs1bRawWord) :
+    OpStatus × (Fin B → Rs1bStagedWord) :=
+  if !rs1bBatchBuffersValid layout init exactBytes then
+    (OpStatus.errInvalidArg,
+     fun w =>
+       let rw := rawWords w
+       { status := OpStatus.errInvalidArg,
+         stagedCw := rw.stagedCw,
+         stagedRep := rw.verifyRes,
+         ticketSlot := {} })
+  else
+    let stagedWords : Fin B → Rs1bStagedWord := fun w =>
+      let rw := rawWords w
+      if rw.decodeStatus != OpStatus.ok then
+        { status := rw.decodeStatus,
+          stagedCw := rw.stagedCw,
+          stagedRep := rw.verifyRes,
+          ticketSlot := {} }
+      else if rw.stagedCw.length != exactBytes then
+        { status := OpStatus.errInternal,
+          stagedCw := rw.stagedCw,
+          stagedRep := rw.verifyRes,
+          ticketSlot := {} }
+      else
+        let (issuedOk, slot) :=
+          VerifiedTicketSlot.issue (layout.stagedPtr w) exactBytes profileTag (w.val + 1) rw.verifyRes
+        if issuedOk then
+          { status := OpStatus.ok,
+            stagedCw := rw.stagedCw,
+            stagedRep := rw.verifyRes,
+            ticketSlot := slot }
+        else
+          { status := OpStatus.errRejectedUnverified,
+            stagedCw := rw.stagedCw,
+            stagedRep := rw.verifyRes,
+            ticketSlot := {} }
+    (rs1bCheckDecodeLoop stagedWords (List.finRange B), stagedWords)
+
 /-- Phase 2 (`src/rs1b/soft.cpp:1477-1490`): sequentially pre-validate all `B` tickets via
-    `VerifiedTicketSlot.validateSoft` (`gen_w = w.val + 1`) before the first caller store. -/
-def rs1bPreValidateLoop {B : Nat} (init : BatchCallerState B)
-    (exactBytes profileTag : Nat) (words : Fin B → Rs1bStagedWord) :
+    `VerifiedTicketSlot.validateSoft` (`gen_w = w.val + 1`) verifying pointer, byte-length,
+    profile-cookie, and generation-epoch identity before the first caller store. -/
+def rs1bPreValidateLoop {B : Nat}
+    (layout : BatchBufferLayout B)
+    (init : BatchCallerState B)
+    (exactBytes profileTag : Nat)
+    (words : Fin B → Rs1bStagedWord) :
     List (Fin B) → OpStatus
   | [] => OpStatus.ok
   | w :: ws =>
       let sw := words w
       let vst := sw.ticketSlot.validateSoft
-        (init.outputs w) sw.stagedCw exactBytes profileTag (w.val + 1) sw.stagedRep
+        (layout.dstPayloadPtr w) (init.outputs w).length
+        (layout.stagedPtr w) exactBytes profileTag (w.val + 1)
+        sw.stagedRep (layout.dstReportPtr w)
       if vst != OpStatus.ok then
         vst
       else
-        rs1bPreValidateLoop init exactBytes profileTag words ws
+        rs1bPreValidateLoop layout init exactBytes profileTag words ws
 
 /-- Phase 3 (`src/rs1b/soft.cpp:1491-1505`): sequential word-by-word `commitSoft` store loop,
     mutating `(tickets w, state.outputs w, state.reports w)` one word at a time and aborting
     immediately if `commitSoft` returns non-`ok`. -/
-def rs1bCommitSoftLoop {B : Nat} (exactBytes profileTag : Nat)
+def rs1bCommitSoftLoop {B : Nat}
+    (layout : BatchBufferLayout B)
+    (exactBytes profileTag : Nat)
     (words : Fin B → Rs1bStagedWord) :
     List (Fin B) → (Fin B → VerifiedTicketSlot) → BatchCallerState B →
       OpStatus × (Fin B → VerifiedTicketSlot) × BatchCallerState B
@@ -1716,8 +1781,11 @@ def rs1bCommitSoftLoop {B : Nat} (exactBytes profileTag : Nat)
   | w :: ws, tickets, st =>
       let sw := words w
       let (cst, slot', out', rep') :=
-        (tickets w).commitSoft (st.outputs w) (st.reports w)
-          sw.stagedCw exactBytes profileTag (w.val + 1) sw.stagedRep
+        (tickets w).commitSoft
+          (layout.dstPayloadPtr w) (st.outputs w)
+          (layout.dstReportPtr w) (st.reports w)
+          (layout.stagedPtr w) sw.stagedCw
+          exactBytes profileTag (w.val + 1) sw.stagedRep
       if cst != OpStatus.ok then
         (cst, tickets, st)
       else
@@ -1727,11 +1795,12 @@ def rs1bCommitSoftLoop {B : Nat} (exactBytes profileTag : Nat)
           { st with
             outputs := fun j => if j == w then out' else st.outputs j,
             reports := fun j => if j == w then rep' else st.reports j }
-        rs1bCommitSoftLoop exactBytes profileTag words ws tickets' st'
+        rs1bCommitSoftLoop layout exactBytes profileTag words ws tickets' st'
 
-/-- Full 3-phase RS1B multi-word staged soft-decode & commit transaction
+/-- Full 3-phase RS1B multi-word staged soft-decode validation & commit transaction
     (`src/rs1b/soft.cpp:1456-1505`). -/
 def rs1bSoftBatchExec {B : Nat}
+    (layout : BatchBufferLayout B)
     (init : BatchCallerState B)
     (newScratch : List (BitVec 8))
     (exactBytes profileTag : Nat)
@@ -1743,11 +1812,11 @@ def rs1bSoftBatchExec {B : Nat}
   if dst != OpStatus.ok then
     (dst, initTickets, afterScratch)
   else
-    let vst := rs1bPreValidateLoop afterScratch exactBytes profileTag words (List.finRange B)
+    let vst := rs1bPreValidateLoop layout afterScratch exactBytes profileTag words (List.finRange B)
     if vst != OpStatus.ok then
       (vst, initTickets, afterScratch)
     else
-      rs1bCommitSoftLoop exactBytes profileTag words (List.finRange B) initTickets afterScratch
+      rs1bCommitSoftLoop layout exactBytes profileTag words (List.finRange B) initTickets afterScratch
 
 /-! ### 13. Combinatorial, OSD Basis, Acyclic/Circular Trellis DP & Systematic Kernel Primitives -/
 
@@ -1946,41 +2015,199 @@ def wavaPass0UnconstrainedTie {S : Nat} (nextSt : Fin S → Bool → Fin S)
     Fin S → Option (Int × Fin S × List Bool × Bool) :=
   trellisAcsRunTie nextSt branchCost 0 T (fun s => some (0, s, [], false))
 
-/-- Early-exit certification predicate for tie-aware WAVA (`Theorem 51`):
-    holds when some state `s` closes (`orig == s`) with `tie == false` and strictly lower
-    accumulated metric than every other reachable state `s' != s`. -/
-def wavaPassUniqueMinClosed {S : Nat}
-    (dpPass : Fin S → Option (Int × Fin S × List Bool × Bool)) : Bool :=
-  (List.finRange S).any (fun s =>
-    match dpPass s with
-    | some (c, orig, _, tie) =>
-        (orig == s) && (!tie) &&
-        (List.finRange S).all (fun s' =>
-          if s' == s then true
-          else match dpPass s' with
-               | some (c', _, _, _) => decide (c < c')
-               | none => true)
-    | none => false)
+/-- Production circular WAVA pass count (`iterations_done = 4u` in `src/viterbi/engine.cpp:2121`,
+    `pass < 4u` in `src/viterbi/kernels_common.hpp:220, 406` and `src/viterbi/engine.cpp:2161`). -/
+def kWavaMaxPasses : Nat := 4
 
-/-- Tie-aware bounded WAVA multi-pass runner with early exit (`maxPasses` upper cap of `T` ACS
-    steps per pass, halting early as soon as `wavaPassUniqueMinClosed dpPass` holds; returns
-    `(passesExecuted, totalStepsExecuted, finalDp)`). -/
-def wavaBoundedPasses {S : Nat} (nextSt : Fin S → Bool → Fin S)
+/-- One `T`-step circular WAVA pass starting from potential vector `pot : Fin S -> Int` with fresh
+    per-pass origin tracking (`cur[s] = s` in `scalar_wava_closed_origins`,
+    `src/viterbi/kernels_common.hpp:220-254, 406-430`). -/
+def wavaPassRunTie {S : Nat} (nextSt : Fin S → Bool → Fin S)
+    (branchCost : Nat → Fin S → Bool → Int) (T : Nat) (pot : Fin S → Int) :
+    Fin S → Option (Int × Fin S × List Bool × Bool) :=
+  trellisAcsRunTie nextSt branchCost 0 T (fun s => some (pot s, s, [], false))
+
+/-- Extract the terminal per-state metric vector `cur[s]` at the end of a `T`-step WAVA pass
+    to carry forward into the next unwrapped pass (`src/viterbi/kernels_common.hpp:250-261`). -/
+def wavaExtractPot {S : Nat} (prevPot : Fin S → Int)
+    (dpPass : Fin S → Option (Int × Fin S × List Bool × Bool)) : Fin S → Int :=
+  fun s =>
+    match dpPass s with
+    | some (c, _, _, _) => c
+    | none => prevPot s
+
+/-- Per-pass closed-origin flag (`closed_flags[pass * S + s]` in `scalar_wava_closed_origins`,
+    `src/viterbi/kernels_common.hpp:428` and `src/viterbi/engine.cpp:2163-2177`). -/
+def wavaStateClosed {S : Nat}
+    (dpPass : Fin S → Option (Int × Fin S × List Bool × Bool)) (s : Fin S) : Bool :=
+  match dpPass s with
+  | some (_, orig, _, _) => orig == s
+  | none => false
+
+/-- Unconditional `numPasses`-pass unwrapped circular WAVA runner without early exit
+    (`src/viterbi/kernels_common.hpp:202-269, 397-431` and `src/viterbi/engine.cpp:2121-2255`),
+    returning `(passesExecuted, totalStepsExecuted, passTables, finalPot)`. -/
+def wavaUnwrappedPasses {S : Nat} (nextSt : Fin S → Bool → Fin S)
     (branchCost : Nat → Fin S → Bool → Int) (T : Nat) :
-    Nat → (Fin S → Int) → Nat × Nat × (Fin S → Option (Int × Fin S × List Bool × Bool))
-  | 0, initPot =>
-      (0, 0, fun s => some (initPot s, s, [], false))
-  | rem + 1, initPot =>
-      let dpPass := trellisAcsRunTie nextSt branchCost 0 T (fun s => some (initPot s, s, [], false))
-      if rem == 0 || wavaPassUniqueMinClosed dpPass then
-        (1, T, dpPass)
+    Nat → (Fin S → Int) →
+      Nat × Nat × List (Fin S → Option (Int × Fin S × List Bool × Bool)) × (Fin S → Int)
+  | 0, pot => (0, 0, [], pot)
+  | rem + 1, pot =>
+      let dpPass := wavaPassRunTie nextSt branchCost T pot
+      let nextPot := wavaExtractPot pot dpPass
+      let (pRest, sRest, tablesRest, finalPot) :=
+        wavaUnwrappedPasses nextSt branchCost T rem nextPot
+      (1 + pRest, T + sRest, dpPass :: tablesRest, finalPot)
+
+/-- Production unconditional 4-pass (`kWavaMaxPasses = 4`, `4 * T` sections) unwrapped circular
+    WAVA runner (`circular_acs_wava4` + 4-pass closed-survivor sweep in
+    `src/viterbi/engine.cpp:2121, 2134-2165`). -/
+def wavaRun4Passes {S : Nat} (nextSt : Fin S → Bool → Fin S)
+    (branchCost : Nat → Fin S → Bool → Int) (T : Nat) (initPot : Fin S → Int) :
+    Nat × Nat × List (Fin S → Option (Int × Fin S × List Bool × Bool)) × (Fin S → Int) :=
+  wavaUnwrappedPasses nextSt branchCost T kWavaMaxPasses initPot
+
+/-- Shift-register trellis transition on `Fin (2 ^ m)` (`m = K - 1`, `S = 2 ^ m` states),
+    matching `convNextState (m + 1)` (`src/viterbi/kernels_common.hpp:138-139`). -/
+def convNextFin (m : Nat) (st : Fin (2 ^ m)) (b : Bool) : Fin (2 ^ m) :=
+  ⟨(2 * st.val + (if b then 1 else 0)) % (2 ^ m), Nat.mod_lt _ (Nat.two_pow_pos m)⟩
+
+/-- Chronological input bit entering shift-register state `s` (`s & 1u`, `src/viterbi/engine.cpp:794`). -/
+def convStateBit {S : Nat} (s : Fin S) : Bool :=
+  s.val % 2 == 1
+
+/-- Shift-register predecessor state `trellis_pred_state(0u, 2^m, s, winBit)`
+    (`src/viterbi/engine.cpp:779-780`, `src/viterbi/kernels_common.hpp:138-139`):
+    `p0 = s >> 1` when `winBit = false`, `p1 = (s >> 1) + 2^(m - 1)` when `winBit = true` (`1 <= m`). -/
+def convPredFin (m : Nat) (s : Fin (2 ^ m)) (winBit : Bool) : Fin (2 ^ m) :=
+  if hPos : 1 ≤ m then
+    let half := 2 ^ (m - 1)
+    have hPow : 2 ^ m = 2 * half := by
+      have hm : m = (m - 1) + 1 := (Nat.sub_add_cancel hPos).symm
+      rw [hm, Nat.pow_succ]
+      omega
+    have hDivLt : s.val / 2 < half := by
+      have hs : s.val < 2 * half := hPow ▸ s.isLt
+      omega
+    if winBit then
+      ⟨s.val / 2 + half, by omega⟩
+    else
+      ⟨s.val / 2, by omega⟩
+  else
+    s
+
+/-- One forward section of native 2-bit winner/tie ACS (`scalar_conv_acs_forward`,
+    `src/viterbi/kernels_common.hpp:137-162`): evaluates incoming predecessors `p0 = s >> 1`
+    and `p1 = (s >> 1) + 2^(m - 1)` for bit `b = s & 1`, storing only the per-state accumulated
+    metric (`none` = `kInfMetric`) and 2-bit decision `(winBit, edgeTieBit)`
+    (`bit 0`: `c0 > c1`; `bit 1`: `c0 == c1` when both predecessors are finite). -/
+def convNativeAcsStepWin (m : Nat)
+    (branchCost : Nat → Fin (2 ^ m) → Bool → Int)
+    (t : Nat)
+    (curMetric : Fin (2 ^ m) → Option Int) :
+    (Fin (2 ^ m) → Option Int) × (Fin (2 ^ m) → Bool × Bool) :=
+  let stepState (s : Fin (2 ^ m)) : Option Int × (Bool × Bool) :=
+    let b := convStateBit s
+    let p0 := convPredFin m s false
+    let p1 := convPredFin m s true
+    let c0? : Option Int :=
+      match curMetric p0 with
+      | none => none
+      | some u0 => some (u0 + branchCost t p0 b)
+    let c1? : Option Int :=
+      match curMetric p1 with
+      | none => none
+      | some u1 => some (u1 + branchCost t p1 b)
+    match c0?, c1? with
+    | none, none => (none, (false, false))
+    | some c0, none => (some c0, (false, false))
+    | none, some c1 => (some c1, (true, false))
+    | some c0, some c1 =>
+        if c1 < c0 then
+          (some c1, (true, false))
+        else if c0 < c1 then
+          (some c0, (false, false))
+        else
+          (some c0, (false, true))
+  (fun s => (stepState s).1, fun s => (stepState s).2)
+
+/-- Multi-step native forward ACS run (`t .. t + steps - 1`) recording `(endMetric, winRows)`
+    without forward path or tie-flag propagation in the metric array
+    (`src/viterbi/kernels_common.hpp:127-199`). -/
+def convNativeAcsRunWin (m : Nat)
+    (branchCost : Nat → Fin (2 ^ m) → Bool → Int) :
+    Nat → Nat → (Fin (2 ^ m) → Option Int) →
+      (Fin (2 ^ m) → Option Int) × List (Fin (2 ^ m) → Bool × Bool)
+  | _, 0, curMetric => (curMetric, [])
+  | t, steps + 1, curMetric =>
+      let (nxtMetric, wRow) := convNativeAcsStepWin m branchCost t curMetric
+      let (endMetric, restRows) := convNativeAcsRunWin m branchCost (t + 1) steps nxtMetric
+      (endMetric, wRow :: restRows)
+
+/-- Native single-source `T`-step forward ACS producing `(endMetric, single_win)`
+    initialized solely at `sStart` with cost `0` (`src/viterbi/engine.cpp:2316-2318, 2345-2347`). -/
+def convNativeForwardWin (m : Nat)
+    (branchCost : Nat → Fin (2 ^ m) → Bool → Int)
+    (T : Nat) (sStart : Fin (2 ^ m)) :
+    (Fin (2 ^ m) → Option Int) × List (Fin (2 ^ m) → Bool × Bool) :=
+  convNativeAcsRunWin m branchCost 0 T (fun s => if s == sStart then some 0 else none)
+
+/-- Backward survivor traceback scanning 2-bit `(winBit, edgeTieBit)` rows from `t = T` down to `1`
+    (`src/viterbi/engine.cpp:2323-2332`), reconstructing `(originState, survivorBits, hasTieAlongPath)`
+    where `hasTieAlongPath` is `true` iff any visited survivor state had `(wb & 2u) != 0u`. -/
+def convNativeTracebackRev (m : Nat) :
+    List (Fin (2 ^ m) → Bool × Bool) → Fin (2 ^ m) → List Bool → Bool →
+      Fin (2 ^ m) × List Bool × Bool
+  | [], curS, accBits, accTie => (curS, accBits, accTie)
+  | row :: olderRows, curS, accBits, accTie =>
+      let (winBit, edgeTie) := row curS
+      let prevS := convPredFin m curS winBit
+      convNativeTracebackRev m olderRows prevS (convStateBit curS :: accBits) (accTie || edgeTie)
+
+/-- Full backward survivor traceback over `winRows` from terminal state `dst`
+    (`src/viterbi/engine.cpp:2323-2332`). -/
+def convNativeTraceback (m : Nat)
+    (winRows : List (Fin (2 ^ m) → Bool × Bool)) (dst : Fin (2 ^ m)) :
+    Fin (2 ^ m) × List Bool × Bool :=
+  convNativeTracebackRev m winRows.reverse dst [] false
+
+/-- Native circular WAVA tie detector (`src/viterbi/engine.cpp:2312-2355`):
+    1. Runs single-source native forward ACS + backward survivor traceback from `topSEnd`,
+       flagging a tie if `closedTop < topDis` or `(closedTop = topDis && tieTb)` (`(wb & 2u) != 0u`);
+    2. Otherwise checks every `sOther != topSEnd` with `pass0Norm + pass1End sOther <= topDis`
+       via single-source native forward ACS, flagging a tie whenever `closedO <= topDis`. -/
+def wavaDetectCircularTie (m : Nat)
+    (branchCost : Nat → Fin (2 ^ m) → Bool → Int)
+    (T : Nat) (pass0Norm topDis : Int) (pass1End : Fin (2 ^ m) → Int)
+    (topSEnd : Fin (2 ^ m)) : Bool :=
+  let (endTop, winTop) := convNativeForwardWin m branchCost T topSEnd
+  let (_, _, tieTb) := convNativeTraceback m winTop topSEnd
+  let sameStateTie : Bool :=
+    match endTop topSEnd with
+    | some cTop => decide (cTop < topDis) || (decide (cTop = topDis) && tieTb)
+    | none => false
+  if sameStateTie then
+    true
+  else
+    (List.finRange (2 ^ m)).any (fun sOther =>
+      if sOther == topSEnd then
+        false
+      else if decide (pass0Norm + pass1End sOther ≤ topDis) then
+        let (endO, _) := convNativeForwardWin m branchCost T sOther
+        match endO sOther with
+        | some cO => decide (cO ≤ topDis)
+        | none => false
       else
-        let nextPot : Fin S → Int := fun s =>
-          match dpPass s with
-          | some (c, _, _, _) => c
-          | none => initPot s
-        let (pRest, sRest, dpFinal) := wavaBoundedPasses nextSt branchCost T rem nextPot
-        (1 + pRest, T + sRest, dpFinal)
+        false)
+
+/-- Apply circular WAVA `BOBCAT_V_TIE` (`preprune_tie`) evidence gate to a verification outcome
+    (`src/viterbi/engine.cpp:2420, 2431-2440`): raising `prepruneTie = true` sets `hasTie = true`
+    (`BOBCAT_V_TIE`) and forces `accepted = false`. -/
+def wavaApplyTieGate (prepruneTie : Bool) (vr : VerifyOutcome) : VerifyOutcome :=
+  if prepruneTie then
+    { vr with accepted := false, hasTie := true }
+  else
+    vr
 
 /-- Number of systematic pivot disagreements between `u : Fin k → Bool` and the channel hard slice
     on `piv : Fin k → Fin n` (`Theorem 46`). -/

@@ -3206,7 +3206,7 @@ bobcat_status_t mlse_decode_entry(
     bobcat_verify_result_t vr{};
     st = verify::evaluate_candidates(
         *core_tbl, pol, ev, hs->cand_list, num_popped, { hs->verify_ws, req_vws }, &vr,
-        verify::make_mlse_cell_tag(p->line_code, p->data_bits, p->m, p->list),
+        verify::make_mlse_cell_tag(*p),
         static_cast<uint32_t>(rx->reference.count));
     if (st != BOBCAT_OK) {
         return st;

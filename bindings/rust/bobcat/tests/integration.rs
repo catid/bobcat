@@ -78,7 +78,20 @@ fn lookup_calibration_cell(profile_or_label: &str) -> Option<CalCellRecord> {
     let mut rest = &text[cells_pos..];
     while let Some(open) = rest.find('{') {
         let after_open = &rest[open + 1..];
-        let close = after_open.find('}')?;
+        let mut depth: i32 = 1;
+        let mut close_opt: Option<usize> = None;
+        for (idx, ch) in after_open.char_indices() {
+            if ch == '{' {
+                depth += 1;
+            } else if ch == '}' {
+                depth -= 1;
+                if depth == 0 {
+                    close_opt = Some(idx);
+                    break;
+                }
+            }
+        }
+        let close = close_opt?;
         let obj = &after_open[..close];
         let prof = extract_json_str(obj, "profile")
             .or_else(|| extract_json_str(obj, "label"))

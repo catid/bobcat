@@ -341,6 +341,31 @@ def main() -> int:
     if not libbobcat.is_file():
         raise FileNotFoundError(f"libbobcat.so not found at {libbobcat}")
 
+    # R2-P1-08: Verify build-time binary manifest binding every competitor binary SHA-256 to its checkout git SHA
+    manifest_path = sandbox / "build_manifest.json"
+    if not manifest_path.is_file():
+        raise FileNotFoundError(
+            f"Missing {manifest_path}; re-run bench/scripts/fetch_and_build_competitors.sh to emit build_manifest.json"
+        )
+    build_manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest_adapters = build_manifest.get("competitor_adapters", {})
+    exp_bobcat_adapter_sha = build_manifest.get("bobcat_adapter_bin_sha256", "")
+    act_bobcat_adapter_sha = hashlib.sha256((bin_dir / "bobcat-bench-bobcat").read_bytes()).hexdigest()
+    if exp_bobcat_adapter_sha != act_bobcat_adapter_sha:
+        raise AssertionError(
+            f"bobcat-bench-bobcat binary drift vs build_manifest.json ({act_bobcat_adapter_sha} != {exp_bobcat_adapter_sha})"
+        )
+    for bname, meta in manifest_adapters.items():
+        bpath = bin_dir / bname
+        if not bpath.is_file():
+            raise FileNotFoundError(f"Missing competitor adapter binary {bpath}")
+        act_bsha = hashlib.sha256(bpath.read_bytes()).hexdigest()
+        if act_bsha != meta["bin_sha256"]:
+            raise AssertionError(f"{bname}: bin_sha256 {act_bsha} != build_manifest.json {meta['bin_sha256']}")
+        live_repo_sha = resolve_git_sha(sandbox / "deps" / meta["repo"])
+        if live_repo_sha != meta["git_sha"]:
+            raise AssertionError(f"{bname}: deps/{meta['repo']} HEAD {live_repo_sha} != build_manifest.json {meta['git_sha']}")
+
     bobcat_src_root = resolve_bobcat_source_root(libbobcat, repo_root)
     bobcat_sha = resolve_git_sha(bobcat_src_root)
     cell_bounds = bobcat_src_root / "src/generated/cell_bounds.inc"
@@ -428,6 +453,15 @@ def main() -> int:
             sha = str(rec["sha"]).lower()
             if not HEX40_RE.match(sha):
                 raise AssertionError(f"{workload}/{rec['impl']}: invalid 40-hex SHA {sha!r}")
+            if is_bobcat:
+                if sha != bobcat_sha:
+                    raise AssertionError(f"{workload}/{rec['impl']}: bobcat SHA {sha} != {bobcat_sha}")
+            else:
+                exp_comp_sha = manifest_adapters[bin_name]["git_sha"].lower()
+                if sha != exp_comp_sha:
+                    raise AssertionError(
+                        f"{workload}/{rec['impl']}: adapter SHA {sha} != build_manifest.json {exp_comp_sha}"
+                    )
 
             dec_sha = str(rec["decoded_sha256"]).lower()
             if len(dec_sha) != 64:

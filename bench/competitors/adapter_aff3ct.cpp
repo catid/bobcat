@@ -351,26 +351,29 @@ int main(int argc, char **argv) {
                 gd.k, gd.n, 25, H, info_pos, norm_factor, 0.0f, true, 1);
             dec.set_n_frames(static_cast<size_t>(n_lanes));
             std::vector<int> v_out(static_cast<size_t>(n_lanes) * gd.k);
+            std::vector<int8_t> cwd(static_cast<size_t>(n_lanes), 0);
 
             const bool is_noisy = (workload.find("_noisy") != std::string::npos);
             acc_frames = 0u; rej_frames = 0u; wrg_frames = 0u;
             for (uint32_t base = 0; base < F; base += batch_frames) {
-                dec.decode_siho(y_bank.data() + static_cast<size_t>(base) * gd.n, v_out.data());
+                dec.decode_siho(y_bank.data() + static_cast<size_t>(base) * gd.n, cwd.data(), v_out.data());
                 for (uint32_t l = 0; l < batch_frames; ++l) {
                     uint8_t *dst = all_decoded.data() + static_cast<size_t>(base + l) * bank.hdr.msg_bytes;
                     for (uint32_t b = 0; b < u_bits; ++b) {
                         if (v_out[static_cast<size_t>(l) * gd.k + b]) bench_set_bit_msb(dst, b, 1u);
                     }
-                    if (std::memcmp(dst, bank.expected_msgs + static_cast<size_t>(base + l) * bank.hdr.msg_bytes, bank.hdr.msg_bytes) == 0) {
-                        ++acc_frames;
-                    } else if (is_noisy) {
+                    // R2-P1-08: Check per-frame decoder syndrome status cwd[l] (1 = syndrome satisfied, 0 = rejected)
+                    if (cwd[l] == 0) {
+                        if (!is_noisy) return 1;
                         ++rej_frames;
+                    } else if (std::memcmp(dst, bank.expected_msgs + static_cast<size_t>(base + l) * bank.hdr.msg_bytes, bank.hdr.msg_bytes) == 0) {
+                        ++acc_frames;
                     } else {
-                        return 1;
+                        ++wrg_frames;
                     }
                 }
             }
-            if ((!is_noisy && acc_frames != F) || acc_frames == 0u) return 1;
+            if ((!is_noisy && (acc_frames != F || wrg_frames != 0u)) || acc_frames == 0u) return 1;
             const uint32_t num_batches = F / batch_frames;
             for (uint32_t i = 0; i < BOBCAT_BENCH_WARMUP; ++i) {
                 dec.decode_siho(y_bank.data() + static_cast<size_t>((i % num_batches) * batch_frames) * gd.n, v_out.data());

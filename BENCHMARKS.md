@@ -8,7 +8,7 @@ All numbers in this document are generated verbatim from the six certified CSV a
 
 ## 1. Single-Core Latency & Tail Profile (`results/latency.csv`)
 
-Every Bobcat soft-decision call below measures the **full end-to-end verified API** (ingest, proposal search, wire re-encoding, `bobcat_verify` gating, and staged commit) against matched single-core scalar/float baselines (`690` rows across `27` cells, `15` timed blocks per cell, `0` heap allocations). *(Note: four sub-microsecond microkernel/`B=64` rows in this pinned 9980X baseline CSV reflect the legacy sub-batch-mean `p99` estimator `--legacy-v100-bench`, where integer-nanosecond rounding yields `p99 <= p50` by `0.3–1.0 ns`; `v1.0.1` `bench_bobcat` defaults to per-call `rdtscp` `p99` as shown in §5.)*
+Every Bobcat soft-decision call below measures the **full end-to-end verified API** (ingest, proposal search, wire re-encoding, `bobcat_verify` gating, and staged commit) against matched single-core scalar/float baselines (`690` rows across `27` cells, `15` timed blocks per cell, `0` heap allocations). *(Note: seven unrounded rows in this pinned 9980X baseline CSV — five visible after display rounding: Quantize 128, QR26 `B=64`, QR44 `B=1`/`B=64`, and DataMatrix60 `B=1`, plus WAVA `K=9` and `TC128` rounding to equality — reflect the legacy sub-batch-mean `p99` estimator `--legacy-v100-bench` pending Slot-4 9980X regeneration; `v1.0.1` `bench_bobcat` defaults to per-call `rdtscp` `p99` as shown in §5.)*
 
 ![Bobcat Single-Core Latency and Tail Profile](docs/charts/bobcat_latency_overview.png)
 
@@ -119,7 +119,7 @@ Each SIMD backend compiles as an isolated translation unit with strict ISA flags
 
 ## 5. Out-of-Tree Real Open-Source Competitor Shootout (`results/oss_competitors.csv`)
 
-To complement the matched internal scalar/float baselines above, `bench/scripts/run_oss_shootout.py` benchmarks **`libbobcat.so`** (`ee42450d25e3`) out-of-process against **10 pinned open-source FEC and domain libraries** compiled at `-O3 -march=native` in an isolated `/tmp/bobcat_competitors` sandbox (zero GPL/LGPL linkage into Bobcat; strictly classic patent-clean codes only): `aff3ct/aff3ct` (`MIT`, `89800611`), `Opendigitalradio/ka9q-fec` (`LGPL-2.1+`, `8b843ea0`), `quiet/libcorrect` (`BSD-3-Clause`, `ee82e667`), `kgoba/ft8_lib` (`MIT`, `9fec6ca3`), `drowe67/codec2` (`LGPL-2.1`, `e04e2e5a`), `M17-Project/libm17` (`GPL-2.0`, `c749bb40`), `zxing-cpp/zxing-cpp` (`Apache-2.0`, `e6498184`), `dlbeer/quirc` (`ISC`, `92ebeb54`), `dmtx/libdmtx` (`BSD-2-Clause`, `55720382`), and `flightaware/dump1090` (`GPL-2.0+`, `465e0633`). Every vector bank uses decoder-independent seeded AWGN draws (`64` frames per workload, `512` single-call `rdtscp` samples on pinned Threadripper core `40`, `AVX512_GFNI`, preregistered `DecoderCellTag` policies, `0` wrong frames across all Bobcat rows, and bit-exact `decoded_sha256` parity across all `64/64`-accepted rows).
+To complement the matched internal scalar/float baselines above, `bench/scripts/run_oss_shootout.py` benchmarks **`libbobcat.so`** (`ee42450d25e3`) out-of-process against **10 pinned open-source FEC and domain libraries** compiled at `-O3 -march=native` in an isolated `/tmp/bobcat_competitors` sandbox (zero GPL/LGPL linkage into Bobcat; strictly classic patent-clean codes only): `aff3ct/aff3ct` (`MIT`, `89800611`), `Opendigitalradio/ka9q-fec` (`LGPL-2.1+`, `8b843ea0`), `quiet/libcorrect` (`BSD-3-Clause`, `ee82e667`), `kgoba/ft8_lib` (`MIT`, `9fec6ca3`), `drowe67/codec2` (`LGPL-2.1`, `e04e2e5a`), `M17-Project/libm17` (`GPL-2.0`, `c749bb40`), `zxing-cpp/zxing-cpp` (`Apache-2.0`, `e6498184`), `dlbeer/quirc` (`ISC`, `92ebeb54`), `dmtx/libdmtx` (`BSD-2-Clause`, `55720382`), and `flightaware/dump1090` (`GPL-2.0+`, `465e0633`). Each 64-frame vector bank uses deterministic decoder-independent seeded synthesis matched to the workload class (single-draw Box–Muller AWGN on noisy LDPC, Viterbi/WAVA, and QR Format banks; uniform $`t`$-symbol / bounded soft-reliability perturbations on hard RS, soft RS/Golay/eBCH, and clean LDPC banks; and `dump1090`-compatible 2-bit error pairs on ADS-B DF17), measured over `512` single-call `rdtscp` samples on pinned Threadripper core `40` (`AVX512_GFNI`) with build-time `build_manifest.json` binary-to-checkout SHA verification, lossless preregistered `DecoderCellSpec` policies, `0` wrong frames across all Bobcat rows, and bit-exact `decoded_sha256` parity across all `64/64`-accepted rows.
 
 | Workload (`64` Seeded Frames) | Bobcat (`B=1` / `B=64`) | Bobcat `p50` (`p99`) | Fastest `B=1` OSS Competitor (Repo & ISA) | OSS `p50` (`p99`) | `B=1` Speedup, Acceptance & Scope Note |
 | :--- | :--- | ---: | :--- | :--- | :--- |
@@ -161,9 +161,11 @@ ctest --test-dir build --output-on-failure
 # (pass --alarms-only to refresh results/alarms.csv alone, or --legacy-v100-bench for v1.0.0 parity mode)
 ./build/bench/bench_bobcat --full --certify-h0 --cpu 16 --out-dir results
 
-# Enforce all latency, AWGN coding-gain, H0 alarm (>= 3M/30M), golden, Lean-fixture, and ABI gates
+# Enforce non-regression against an immutable pinned baseline directory on Slot-4 hardware
+# (passing --baseline-dir results --candidate-dir results in CI performs artifact schema,
+# mandatory 17-suite H0 floor/inventory, and internal self-consistency validation)
 python3 -B scripts/verify_perf_gates.py --self-test --check-source . --build-dir build \
-  --baseline-dir results --candidate-dir results
+  --baseline-dir results_pinned_main --candidate-dir results
 
 # Regenerate all 3 publication charts (zero warnings)
 python3 -B -W error::UserWarning bench/scripts/plot_bobcat_benchmarks.py \

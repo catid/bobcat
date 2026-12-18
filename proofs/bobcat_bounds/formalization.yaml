@@ -111,12 +111,15 @@ fidelity:
     (data/calibration.json) is audited externally outside Lean.
     (2) Trellis and WAVA theorems (50..53) model bounded sorted frontier
     insertion and pop-and-split step preservation (listFrontierInsert,
-    listFrontierPopStep matching src/viterbi/engine.cpp:850-1015), explicit
-    single-source ACS tie-flag propagation (optMinOriginPathTie,
-    trellisSingleSourceRunTie), tie-aware early-exit WAVA pass termination
-    (passes <= maxPasses), and the production Pass-0 unconstrained-minimum plus
-    cross-state (pass0Norm + pass1End[s_other] > topDis) tie-free circular ML
-    certification (src/viterbi/engine.cpp:2138-2346). Forward metrics are
+    listFrontierPopStep matching src/viterbi/engine.cpp:850-1015), unconditional
+    4-pass unwrapped WAVA execution (kWavaMaxPasses = 4, wavaRun4Passes matching
+    src/viterbi/engine.cpp:2121, 2134-2177) with uniform step-min shift
+    invariance and periodic Bellman fixed-point preservation across all 4 passes,
+    and native 2-bit forward ACS plus backward survivor traceback tie-bit
+    scanning (convNativeForwardWin, convNativeTraceback, wavaDetectCircularTie,
+    wavaApplyTieGate matching src/viterbi/kernels_common.hpp:137-162 and
+    src/viterbi/engine.cpp:2312-2355, 2420) together with Pass-0 / cross-state
+    circular tie-free ML certification and BOBCAT_V_TIE rejection. Forward metrics are
     modeled over unbounded Int with abstract (pass0Norm, pass1End) Pass-0
     decomposition rather than periodic 16-step saturating uint16/int32 SIMD
     lane rescaling in circular_acs_wava4 or the 64-slot candidate array cap.
@@ -131,12 +134,16 @@ fidelity:
     feeding dual_check_reweighting_lb (src/ldpc/engine.cpp:377-637). Heuristic
     row-selection order and the progressive 13-state H_sys complementary-shell
     DP are outside the Lean formalization.
-    (4) VTC and batch commit theorems (42, 62..64) model single-use stateful
-    ticket slots (VerifiedTicketSlot.validateSoft and commitSoft matching
-    src/core/commit.cpp:15-89) and prove that the 3-phase RS1B multi-word
-    decode, ticket pre-validation loop, and sequential word-by-word commitSoft
-    store loop (rs1bSoftBatchExec, src/rs1b/soft.cpp:1456-1505) performs zero
-    partial stores on any failure and refines runAtomicBatch. Raw C99 pointer
+    (4) VTC and batch commit theorems (42, 62..64) separate token-issuance
+    acceptance and non-null/distinct output-buffer checks
+    (VerifiedTicketSlot.issue and rs1bPrepareBatchCommits matching
+    src/core/commit.cpp:15-43 and src/rs1b/soft.cpp:1365-1473) from commit-time
+    pointer, byte-length, profile-cookie, and generation-epoch identity
+    validation (VerifiedTicketSlot.validateSoft and commitSoft matching
+    src/core/commit.cpp:45-89), proving that the 3-phase RS1B multi-word
+    validation and sequential commitSoft store loop (rs1bSoftBatchExec,
+    src/rs1b/soft.cpp:1456-1505) performs zero partial stores on any failure,
+    marks committed tokens consumed = true, and refines runAtomicBatch. Raw C99 pointer
     aliasing (check_no_writable_overlaps), 64-byte scratch arena alignment,
     multi-thread synchronization, and per-ISA SSSE3/AVX2/AVX-512/GFNI/NEON
     vector kernels are outside the Lean model and verified by CTest,
@@ -358,11 +365,11 @@ alignment:
       lean: "BobcatBounds.viterbi_list_partition"
       module: "BobcatBounds.Trellis"
       status: "proved"
-    - source: "Ledger 51 (M4): Tail-Biting Closed Survivor Circular Re-Encoding and Early-Exit 4T WAVA Pass Bound"
+    - source: "Ledger 51 (M4): Tail-Biting Closed Survivor Circular Re-Encoding, Unconditional 4-Pass WAVA Execution, and Periodic Fixed-Point Preservation"
       lean: "BobcatBounds.wava_trace_closed"
       module: "BobcatBounds.Trellis"
       status: "proved"
-    - source: "Ledger 52 (M4): Tie-Aware ACS Exactness and Pass-0 / Cross-State Circular Tie-Free ML Certification"
+    - source: "Ledger 52 (M4): Native Survivor Traceback Tie-Bit Correspondence, Competing Equal-Distance Witness, BOBCAT_V_TIE Rejection, and Circular ML Certification"
       lean: "BobcatBounds.wava_fixed_point_sound"
       module: "BobcatBounds.Trellis"
       status: "proved"
@@ -402,11 +409,11 @@ alignment:
       lean: "BobcatBounds.harq_replay_no_change"
       module: "BobcatBounds.HF"
       status: "proved"
-    - source: "Ledger 62 (M4): Public Operation, Soft-Finish, and RS1B Multi-Word Non-OK Zero-Caller-Mutation Guarantee"
+    - source: "Ledger 62 (M4): Public Operation, Soft-Finish, Single-Word CommitSoft, and RS1B Multi-Word Non-OK Zero-Caller-Mutation Guarantee"
       lean: "BobcatBounds.failure_no_store"
       module: "BobcatBounds.Commit"
       status: "proved"
-    - source: "Ledger 63 (M4): Atomic B-Lane Batch Commit and RS1B Pre-Validated Sequential Commit-Loop Refinement"
+    - source: "Ledger 63 (M4): Commit-Token Issuance vs Pointer/Cookie/Epoch Validation Split and Atomic RS1B Sequential Commit-Loop Refinement"
       lean: "BobcatBounds.batch_commit_atomic"
       module: "BobcatBounds.Commit"
       status: "proved"

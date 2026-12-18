@@ -340,4 +340,53 @@ ADAPTER_DIR="${REPO_ROOT}/bench/competitors"
   "${OBJ}/dump1090_crc.o" -lm \
   -o "${BIN}/bobcat-bench-dump1090"
 
-echo "[bobcat-oss] All 10 competitor libraries + 11 CLI adapters ready in ${BIN}"
+# 13. Emit build-time binary provenance manifest binding each compiled adapter SHA-256 to its exact dependency checkout SHA (R2-P1-08)
+python3 -B - "${SANDBOX}" "${CC}" "${CXX}" "${OPT_FLAGS}" << 'PY'
+import hashlib, json, subprocess, sys
+from pathlib import Path
+
+comp_dir = Path(sys.argv[1]).resolve()
+cc_bin, cxx_bin, opt_flags = sys.argv[2], sys.argv[3], sys.argv[4]
+bin_dir = comp_dir / "bin"
+deps_dir = comp_dir / "deps"
+
+ADAPTER_REPOS = {
+    "bobcat-bench-aff3ct":     "aff3ct",
+    "bobcat-bench-ka9q":       "ka9q-fec",
+    "bobcat-bench-libcorrect": "libcorrect",
+    "bobcat-bench-ft8-lib":    "ft8_lib",
+    "bobcat-bench-codec2":     "codec2",
+    "bobcat-bench-libm17":     "libm17",
+    "bobcat-bench-zxing":      "zxing-cpp",
+    "bobcat-bench-quirc":      "quirc",
+    "bobcat-bench-libdmtx":    "libdmtx",
+    "bobcat-bench-dump1090":   "dump1090",
+}
+
+adapters = {}
+for bname, rname in sorted(ADAPTER_REPOS.items()):
+    bpath = bin_dir / bname
+    rpath = deps_dir / rname
+    if not bpath.is_file():
+        raise SystemExit(f"Missing compiled adapter binary: {bpath}")
+    git_sha = subprocess.check_output(["git", "-C", str(rpath), "rev-parse", "HEAD"], text=True).strip()
+    bsha = hashlib.sha256(bpath.read_bytes()).hexdigest()
+    adapters[bname] = {
+        "repo": rname,
+        "git_sha": git_sha,
+        "bin_sha256": bsha,
+    }
+
+manifest = {
+    "schema_version": 1,
+    "cc": cc_bin,
+    "cxx": cxx_bin,
+    "opt_flags": opt_flags,
+    "bobcat_adapter_bin_sha256": hashlib.sha256((bin_dir / "bobcat-bench-bobcat").read_bytes()).hexdigest(),
+    "competitor_adapters": adapters,
+}
+(comp_dir / "build_manifest.json").write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+print(f"[bobcat-oss] Wrote build_manifest.json ({len(adapters)} bound competitor binaries)")
+PY
+
+echo "[bobcat-oss] All 10 competitor libraries + 11 CLI adapters ready in ${BIN}" 

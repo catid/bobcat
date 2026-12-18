@@ -368,7 +368,7 @@ static int64_t compute_bit_erasure_analytic_omitted_hi_q16(
 }
 
 static bobcat_status_t decode_one_gmd_chase(
-    uint32_t rs_cell_tag,
+    const bobcat_rs1b_params_t &rs_params,
     const KernelTable &core_tbl,
     const Rs1bKernelTable &kt,
     const Gf8Tables &gf,
@@ -824,7 +824,8 @@ static bobcat_status_t decode_one_gmd_chase(
     }
     bobcat_verify_result_t vr{};
     st = verify::evaluate_candidates(
-        core_tbl, pol, ev, ss->cand_list, num_surv, { ss->verify_ws, req_vws }, &vr, rs_cell_tag,
+        core_tbl, pol, ev, ss->cand_list, num_surv, { ss->verify_ws, req_vws }, &vr,
+        verify::make_rs1b_cell_tag(rs_params, e_pre, (e_pre != 0u) ? er_w : nullptr),
         static_cast<uint32_t>(rx_w.reference.count));
     if (st != BOBCAT_OK) {
         return st;
@@ -859,7 +860,7 @@ static bobcat_status_t decode_one_gmd_chase(
 }
 
 static bobcat_status_t decode_one_bit_erasures(
-    uint32_t rs_cell_tag,
+    const bobcat_rs1b_params_t &rs_params,
     const KernelTable &core_tbl,
     const Rs1bKernelTable &kt,
     const Gf8Tables &gf,
@@ -1246,7 +1247,8 @@ static bobcat_status_t decode_one_bit_erasures(
     }
     bobcat_verify_result_t vr{};
     st = verify::evaluate_candidates(
-        core_tbl, pol, ev, ss->cand_list, 1u, { ss->verify_ws, req_vws }, &vr, rs_cell_tag,
+        core_tbl, pol, ev, ss->cand_list, 1u, { ss->verify_ws, req_vws }, &vr,
+        verify::make_rs1b_cell_tag(rs_params, e_bit, er_bits_msb),
         static_cast<uint32_t>(rx_w.reference.count));
     if (st != BOBCAT_OK) {
         return st;
@@ -1450,7 +1452,6 @@ bobcat_status_t rs1b_decode_soft_entry(
     const Gf8Tables &gf = gf8_tables();
     const Rs1bPlan *active_plan = resolve_rs1b_plan(*p, rep_id, plan);
     const uint32_t n = active_plan->n;
-    const uint32_t rs_cell_tag = verify::make_rs1b_cell_tag(*p);
 
     for (size_t w = 0u; w < words; ++w) {
         tickets[w] = VerifiedTicket{};
@@ -1461,10 +1462,10 @@ bobcat_status_t rs1b_decode_soft_entry(
 
         if (p->soft_mode == BOBCAT_RS_GMD_CHASE) {
             st = decode_one_gmd_chase(
-                rs_cell_tag, *core_tbl, *kt, gf, *active_plan, rx[w], er_w, sc, b64, ss, cw_w, rep_w, &tickets[w], gen_w);
+                *p, *core_tbl, *kt, gf, *active_plan, rx[w], er_w, sc, b64, ss, cw_w, rep_w, &tickets[w], gen_w);
         } else {
             st = decode_one_bit_erasures(
-                rs_cell_tag, *core_tbl, *kt, gf, *active_plan, rx[w], er_w, sc, ss, cw_w, rep_w, &tickets[w], gen_w);
+                *p, *core_tbl, *kt, gf, *active_plan, rx[w], er_w, sc, ss, cw_w, rep_w, &tickets[w], gen_w);
         }
         if (st != BOBCAT_OK) {
             // Zero partial batch commits: neither corrected_words nor reports touched!

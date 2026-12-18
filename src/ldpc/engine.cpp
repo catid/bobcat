@@ -5192,34 +5192,12 @@ bobcat_status_t ldpc_hf_decode_entry(
                                                     ? vm_shells_hi : (top_win_lo - strict_odds_q16);
                                                 if (item_hi >= (ref_sh - int64_t{23} * int64_t{65536})) {
                                                     uint64_t diff_c[4] = { 0ULL, 0ULL, 0ULL, 0ULL };
-                                                    const uint32_t nf = ((meta & (uint64_t{1} << 63u)) != 0ULL) ? 6u : 5u;
-                                                    for (uint32_t f = 0u; f < nf; ++f) {
-                                                        const uint32_t ri = static_cast<uint32_t>((meta >> (6u * f)) & 0x3FULL);
-                                                        diff_c[0] ^= r4_bm[4u * ri + 0u];
-                                                        diff_c[1] ^= r4_bm[4u * ri + 1u];
-                                                        diff_c[2] ^= r4_bm[4u * ri + 2u];
-                                                        diff_c[3] ^= r4_bm[4u * ri + 3u];
+                                                    if (unpack_and_dedup_deep_batch_meta(
+                                                            meta, r4_bm, m_new, nb_built,
+                                                            piv_mask_all, str5_mask_all, str6_mask_all,
+                                                            m5_cap_bm, m6_cap_bm, diff_c)) {
+                                                        continue;
                                                     }
-                                                    bool already_vis = false;
-                                                    for (uint32_t pm = 0u; pm < nb_built; ++pm) {
-                                                        if (pm == m_new) continue;
-                                                        const uint64_t *pm_piv  = piv_mask_all  + pm * 4u;
-                                                        const uint64_t *pm_str5 = str5_mask_all + pm * 4u;
-                                                        const uint64_t *pm_str6 = str6_mask_all + pm * 4u;
-                                                        const uint32_t wt_p = static_cast<uint32_t>(
-                                                            __builtin_popcountll(diff_c[0] & pm_piv[0]) +
-                                                            __builtin_popcountll(diff_c[1] & pm_piv[1]) +
-                                                            __builtin_popcountll(diff_c[2] & pm_piv[2]) +
-                                                            __builtin_popcountll(diff_c[3] & pm_piv[3]));
-                                                        const uint64_t str5_any = (diff_c[0] & pm_str5[0]) | (diff_c[1] & pm_str5[1]) | (diff_c[2] & pm_str5[2]) | (diff_c[3] & pm_str5[3]);
-                                                        const uint64_t str6_any = (diff_c[0] & pm_str6[0]) | (diff_c[1] & pm_str6[1]) | (diff_c[2] & pm_str6[2]) | (diff_c[3] & pm_str6[3]);
-                                                        if (wt_p <= 4u ||
-                                                            (m5_cap_bm[pm] > 0u && wt_p == 5u && str5_any == 0ULL) ||
-                                                            (m6_cap_bm[pm] > 0u && wt_p == 6u && str6_any == 0ULL)) {
-                                                            already_vis = true; break;
-                                                        }
-                                                    }
-                                                    if (already_vis) continue;
                                                     const uint64_t cw_c[4] = {
                                                         top_e.cw_4w[0] ^ diff_c[0], top_e.cw_4w[1] ^ diff_c[1],
                                                         top_e.cw_4w[2] ^ diff_c[2], top_e.cw_4w[3] ^ diff_c[3]

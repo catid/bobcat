@@ -709,19 +709,38 @@ static void verify_section_5_4_awgn_sensitivity_gates() {
             continue;
         }
         const double step_db = (gc.graph_id == BOBCAT_LDPC_TC128) ? 0.25 : 0.50;
-        const uint32_t n_frames = (gc.graph_id == BOBCAT_LDPC_TC128) ? 320u : 200u;
+        const bool is_san_mode = true;
 #else
         const double step_db = deep_diff ? 0.25 : ((gc.graph_id == BOBCAT_LDPC_TC128) ? 0.25 : 0.50);
-        const uint32_t n_frames = deep_diff
-            ? ((gc.graph_id == BOBCAT_LDPC_TC128) ? 1500u : 800u)
-            : ((gc.graph_id == BOBCAT_LDPC_TC128) ? 1500u : 360u);
+        const bool is_san_mode = false;
 #endif
         for (double db = gc.snr_min; db <= gc.snr_max + 1e-9; db += step_db) {
             snrs.push_back(db);
         }
         const size_t n_pts = snrs.size();
-        const uint32_t batches_per_pt = (n_frames + kFrameBatch - 1u) / kFrameBatch;
-        const size_t total_jobs = n_pts * batches_per_pt;
+        // R2-P2-02: 100% deterministic, thread-schedule-independent frame count per (graph, SNR) point
+        // (BOBCAT_DEEP_DIFF=1 runs the full uniform 1500/800 deep sweep across all points).
+        struct BatchJob { size_t pi; uint32_t f_beg; uint32_t f_end; };
+        std::vector<BatchJob> jobs;
+        for (size_t pi = 0u; pi < n_pts; ++pi) {
+            const double db = snrs[pi];
+            uint32_t pt_frames = 0u;
+            if (is_san_mode) {
+                pt_frames = (gc.graph_id == BOBCAT_LDPC_TC128)
+                    ? ((db < 2.00 - 1e-9) ? 80u : 320u)
+                    : ((db < gc.snr_min + 1.00 - 1e-9) ? 80u : 200u);
+            } else if (deep_diff) {
+                pt_frames = (gc.graph_id == BOBCAT_LDPC_TC128) ? 1500u : 800u;
+            } else if (gc.graph_id == BOBCAT_LDPC_TC128) {
+                pt_frames = (db < 2.00 - 1e-9) ? 128u : 1500u;
+            } else {
+                pt_frames = (db < gc.snr_min + 1.00 - 1e-9) ? 128u : 360u;
+            }
+            for (uint32_t fb = 0u; fb < pt_frames; fb += kFrameBatch) {
+                jobs.push_back({ pi, fb, std::min<uint32_t>(pt_frames, fb + kFrameBatch) });
+            }
+        }
+        const size_t total_jobs = jobs.size();
 
         std::vector<std::atomic<uint32_t>> pt_f(n_pts), pt_ck(n_pts), pt_ca(n_pts), pt_rk(n_pts), pt_ra(n_pts);
         for (size_t pi = 0u; pi < n_pts; ++pi) {
@@ -742,17 +761,9 @@ static void verify_section_5_4_awgn_sensitivity_gates() {
                 for (;;) {
                     const size_t jid = next_job.fetch_add(1u, std::memory_order_relaxed);
                     if (jid >= total_jobs) break;
-                    const size_t pi = jid / batches_per_pt;
-                    const uint32_t bi = static_cast<uint32_t>(jid % batches_per_pt);
-                    if (!deep_diff && pt_f[pi].load(std::memory_order_relaxed) >= 80u &&
-                        pt_ck[pi].load(std::memory_order_relaxed) >= 16u &&
-                        pt_ca[pi].load(std::memory_order_relaxed) >= 16u &&
-                        pt_rk[pi].load(std::memory_order_relaxed) >= 16u &&
-                        pt_ra[pi].load(std::memory_order_relaxed) >= 16u) {
-                        continue;
-                    }
-                    const uint32_t f_beg = bi * kFrameBatch;
-                    const uint32_t f_end = std::min<uint32_t>(n_frames, f_beg + kFrameBatch);
+                    const size_t pi = jobs[jid].pi;
+                    const uint32_t f_beg = jobs[jid].f_beg;
+                    const uint32_t f_end = jobs[jid].f_end;
                     const double db = snrs[pi];
                     const uint64_t seed = 0x54000000ULL ^
                         (static_cast<uint64_t>(gc.graph_id) << 20u) ^

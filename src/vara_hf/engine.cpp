@@ -729,6 +729,7 @@ static bobcat_status_t evaluate_ctrl_complete_set(
     int64_t ref_lo,
     bool sync_ok,
     uint32_t clamped,
+    uint32_t observed_ref_bits,
     bobcat_verify_result_t *out_vr,
     uint32_t *out_win_legal_idx,
     int64_t *out_best_dis,
@@ -905,7 +906,8 @@ static bobcat_status_t evaluate_ctrl_complete_set(
 
     const bobcat_status_t st = verify::evaluate_candidates(
         core_tbl, pol_eff, ev, ws->cand_list, M, { ws->verify_ws, sizeof(ws->verify_ws) }, out_vr,
-        verify::make_vara_hf_ctrl_cell_tag(p.control));
+        verify::make_vara_hf_ctrl_cell_tag(p.control),
+        observed_ref_bits);
     if (st != BOBCAT_OK) {
         return st;
     }
@@ -2104,7 +2106,8 @@ static bobcat_status_t run_bulk_decode_internal(
         bobcat_status_t vst = verify::evaluate_candidates(
             core_tbl, pol_eff, ev, ws->verify_list, ws->num_cands,
             { ws->verify_ws, sizeof(ws->verify_ws) }, out_vr,
-            verify::make_vara_hf_bulk_cell_tag(st.k, st.rate));
+            verify::make_vara_hf_bulk_cell_tag(st.k, st.rate, st.seen_mask, st.combine_count),
+            st.ref_total_obs);
         if (vst != BOBCAT_OK) {
             return vst;
         }
@@ -2546,7 +2549,7 @@ bobcat_status_t control_decode_entry(
         }
         const bobcat_status_t cst = evaluate_ctrl_complete_set(
             ws, *core_tbl, *vk, abs_sum_q8, common_lo_q16, common_hi_q16,
-            *p, lift, *rx->policy, ref_lo, sync_ok, clamped,
+            *p, lift, *rx->policy, ref_lo, sync_ok, clamped, static_cast<uint32_t>(rx->reference.count),
             &vr, &win_idx, &best_dis, &second_dis);
         if (cst != BOBCAT_OK) {
             return cst;
@@ -2579,13 +2582,13 @@ bobcat_status_t control_decode_entry(
         run_ebch128_osd_shell_range(ws, 0u, 2u, base_v, delta0_np, &trials);
         bobcat_status_t cst = evaluate_ctrl_complete_set(
             ws, *core_tbl, *vk, abs_sum_q8, common_lo_q16, common_hi_q16,
-            *p, lift, *rx->policy, ref_lo, sync_ok, clamped,
+            *p, lift, *rx->policy, ref_lo, sync_ok, clamped, static_cast<uint32_t>(rx->reference.count),
             &vr, &win_idx, &best_dis, &second_dis);
         if (cst == BOBCAT_ERR_REJECTED_UNVERIFIED) {
             run_ebch128_osd_shell_range(ws, 3u, 3u, base_v, delta0_np, &trials);
             cst = evaluate_ctrl_complete_set(
                 ws, *core_tbl, *vk, abs_sum_q8, common_lo_q16, common_hi_q16,
-                *p, lift, *rx->policy, ref_lo, sync_ok, clamped,
+                *p, lift, *rx->policy, ref_lo, sync_ok, clamped, static_cast<uint32_t>(rx->reference.count),
                 &vr, &win_idx, &best_dis, &second_dis);
         }
         if (cst != BOBCAT_OK) {

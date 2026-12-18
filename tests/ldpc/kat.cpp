@@ -576,14 +576,142 @@ static void verify_v101_hardening_regressions() {
         CHECK(bobcat_ldpc_hf_decode(&ctx, &pf, &rx_tiny, { ws, sizeof(ws) }, { guard10, 10u }, &rep_tiny) == BOBCAT_ERR_REJECTED_UNVERIFIED);
         for (int i = 0; i < 10; ++i) CHECK(guard10[i] == 0xDDu);
     }
-    // 4. BC-P0-01: 64-bit W=6 metadata round-trip & TC128 deep multi-basis rescue cross-ISA equivalence
+    // 4. BC-P0-01 / R2-P2-01: Production deep_batch_meta (pack_deep_w{5,6}_meta + unpack_and_dedup_deep_batch_meta)
+    // verified exhaustively against an exact GF(2) multi-basis visited-union set oracle (incl. s6 >= 32 up to 39)
     {
-        for (uint32_t s6 = 5u; s6 < 64u; ++s6) {
-            const uint64_t meta = (uint64_t{1} << 63u) | (static_cast<uint64_t>(s6) << 30u) |
-                (uint64_t{4} << 24u) | (uint64_t{3} << 18u) | (uint64_t{2} << 12u) | (uint64_t{1} << 6u) | 0ULL;
-            CHECK(((meta & (uint64_t{1} << 63u)) != 0ULL));
-            CHECK(static_cast<uint32_t>((meta >> 30u) & 0x3FULL) == s6);
+        // Build a deterministic full-rank k=40, n=80 systematic binary code and 3 distinct information-set bases
+        static constexpr uint32_t kK = 40u;
+        static constexpr uint32_t kN = 80u;
+        static constexpr uint32_t kNb = 3u;
+        uint64_t g_sys[kK * 4u] = {};
+        SplitMix64 grng(0x57364F5241434C45ULL);
+        for (uint32_t r = 0u; r < kK; ++r) {
+            bobcat::ldpc::set_bit_le64(&g_sys[4u * r], r, 1u);
+            for (uint32_t c = kK; c < kN; ++c) {
+                if ((grng.next() & 1ULL) != 0ULL) {
+                    bobcat::ldpc::set_bit_le64(&g_sys[4u * r], c, 1u);
+                }
+            }
+            // Ensure parity weight >= 1 so pivot swaps exist
+            bobcat::ldpc::set_bit_le64(&g_sys[4u * r], kK + r, 1u);
         }
+
+        uint16_t piv_b[kNb][kK]{};
+        uint64_t r4_b[kNb][kK * 4u]{};
+        uint64_t piv_mask_all[kNb * 4u] = {};
+        uint64_t str5_mask_all[kNb * 4u] = {};
+        uint64_t str6_mask_all[kNb * 4u] = {};
+        const uint32_t m5_cap_bm[kNb] = { kK, 20u, 0u };
+        const uint32_t m6_cap_bm[kNb] = { 38u, 0u, 0u }; // Basis 0 has W=6 up to s6 < 38 (exercises s6 >= 32!)
+
+        // Construct 3 distinct full-rank bases via Gaussian elimination on deterministic column permutations
+        for (uint32_t bm = 0u; bm < kNb; ++bm) {
+            uint32_t perm[kN];
+            for (uint32_t c = 0u; c < kN; ++c) perm[c] = (c * (bm * 6u + 1u) + bm * 17u) % kN;
+            uint64_t mat[kK * 4u];
+            std::memcpy(mat, g_sys, sizeof(g_sys));
+            uint32_t rank = 0u;
+            for (uint32_t ci = 0u; ci < kN && rank < kK; ++ci) {
+                const uint32_t col = perm[ci];
+                uint32_t pr = kK;
+                for (uint32_t r = rank; r < kK; ++r) {
+                    if (bobcat::ldpc::get_bit_le64(&mat[4u * r], col) != 0u) { pr = r; break; }
+                }
+                if (pr == kK) continue;
+                if (pr != rank) {
+                    for (uint32_t w = 0u; w < 4u; ++w) std::swap(mat[4u * pr + w], mat[4u * rank + w]);
+                }
+                for (uint32_t r = 0u; r < kK; ++r) {
+                    if (r != rank && bobcat::ldpc::get_bit_le64(&mat[4u * r], col) != 0u) {
+                        for (uint32_t w = 0u; w < 4u; ++w) mat[4u * r + w] ^= mat[4u * rank + w];
+                    }
+                }
+                piv_b[bm][rank] = static_cast<uint16_t>(col);
+                piv_mask_all[bm * 4u + (col >> 6u)] |= (uint64_t{1} << (col & 63u));
+                ++rank;
+            }
+            CHECK(rank == kK);
+            std::memcpy(r4_b[bm], mat, sizeof(mat));
+            for (uint32_t i = m5_cap_bm[bm]; i < kK; ++i) {
+                const uint16_t pc = piv_b[bm][i];
+                str5_mask_all[bm * 4u + (pc >> 6u)] |= (uint64_t{1} << (pc & 63u));
+            }
+            for (uint32_t i = m6_cap_bm[bm]; i < kK; ++i) {
+                const uint16_t pc = piv_b[bm][i];
+                str6_mask_all[bm * 4u + (pc >> 6u)] |= (uint64_t{1} << (pc & 63u));
+            }
+        }
+
+        // Oracle: exact set-membership predicate for whether codeword difference `diff[0..3]` is in V_0 U V_1
+        auto oracle_in_earlier_bases = [&](const uint64_t diff[4], uint32_t m_new) -> bool {
+            for (uint32_t pm = 0u; pm < m_new; ++pm) {
+                // Extract exact information vector u[0..kK-1] in basis pm and verify reconstruction == diff!
+                uint64_t recon[4] = {};
+                uint32_t wt = 0u;
+                uint32_t max_idx = 0u;
+                for (uint32_t i = 0u; i < kK; ++i) {
+                    if (bobcat::ldpc::get_bit_le64(diff, piv_b[pm][i]) != 0u) {
+                        ++wt;
+                        max_idx = i;
+                        for (uint32_t w = 0u; w < 4u; ++w) recon[w] ^= r4_b[pm][4u * i + w];
+                    }
+                }
+                CHECK(recon[0] == diff[0] && recon[1] == diff[1]);
+                if (wt <= 4u) return true;
+                if (wt == 5u && m5_cap_bm[pm] > 0u && max_idx < m5_cap_bm[pm]) return true;
+                if (wt == 6u && m6_cap_bm[pm] > 0u && max_idx < m6_cap_bm[pm]) return true;
+            }
+            return false;
+        };
+
+        // Exhaustively sweep W=6 shells across s6 in [31..39] (straddling 32 and m6_cap_bm[0]=38) in basis m_new = 2
+        // and verify production `deep_batch_meta[16]` batching + `unpack_and_dedup_deep_batch_meta` matches the oracle!
+        uint64_t deep_batch_meta[16] = {};
+        uint32_t bcnt = 0u;
+        uint32_t seen_vis = 0u, seen_unvis = 0u;
+        auto verify_batch = [&]() {
+            for (uint32_t c = 0u; c < bcnt; ++c) {
+                uint64_t diff_c[4] = {};
+                const bool prod_vis = bobcat::ldpc::unpack_and_dedup_deep_batch_meta(
+                    deep_batch_meta[c], r4_b[2], 2u, 2u,
+                    piv_mask_all, str5_mask_all, str6_mask_all,
+                    m5_cap_bm, m6_cap_bm, diff_c);
+                const bool ref_vis = oracle_in_earlier_bases(diff_c, 2u);
+                CHECK(prod_vis == ref_vis);
+                if (prod_vis) ++seen_vis;
+                else ++seen_unvis;
+            }
+            bcnt = 0u;
+        };
+        for (uint32_t s6 = 31u; s6 < kK; ++s6) {
+            for (uint32_t r5 = (s6 > 8u ? s6 - 4u : 4u); r5 < s6; ++r5) {
+                for (uint32_t q = 3u; q < 7u && q < r5; ++q) {
+                    for (uint32_t l = 2u; l < q; ++l) {
+                        for (uint32_t j = 1u; j < l; ++j) {
+                            for (uint32_t i = 0u; i < j; ++i) {
+                                deep_batch_meta[bcnt++] = bobcat::ldpc::pack_deep_w6_meta(s6, r5, q, l, j, i);
+                                if (bcnt == 16u) verify_batch();
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        // Also sweep W=5 metadata entries through the same production helper
+        for (uint32_t r5 = 18u; r5 < 24u; ++r5) {
+            for (uint32_t q = 3u; q < 7u; ++q) {
+                for (uint32_t l = 2u; l < q; ++l) {
+                    for (uint32_t j = 1u; j < l; ++j) {
+                        for (uint32_t i = 0u; i < j; ++i) {
+                            deep_batch_meta[bcnt++] = bobcat::ldpc::pack_deep_w5_meta(r5, q, l, j, i);
+                            if (bcnt == 16u) verify_batch();
+                        }
+                    }
+                }
+            }
+        }
+        if (bcnt > 0u) verify_batch();
+        CHECK(seen_vis > 0u && seen_unvis > 0u);
         bobcat_context_t ctx_sc{};
         CHECK(bobcat_context_init(&ctx_sc, sizeof(ctx_sc), BOBCAT_ISA_SCALAR, 0u) == BOBCAT_OK);
         bobcat_ldpc_hf_params_t ptc{};

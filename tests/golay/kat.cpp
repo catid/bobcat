@@ -367,6 +367,20 @@ int main() {
         rx.data = { clean_poc32_neg, 32u, 8u, 0u };
         CHECK(bobcat_golay_short_decode_soft(&ctx, &p_poc32, &rx, ws, { ro_page, 16u },
                                              ro_rep) == BOBCAT_ERR_CALIBRATION);
+        // R2-P0-01: BT_HEC calibrated at uap=0x47 MUST reject uap=0x48 under BOBCAT_TAIL_CELL!
+        bobcat_golay_short_params_t p_bt47{ sizeof(p_bt47), BOBCAT_ABI_VERSION, BOBCAT_SHORT_BT_HEC, BOBCAT_SHORT_ML, 0x47u, { 0u, 0u, 0u } };
+        bobcat_golay_short_params_t p_bt48 = p_bt47;
+        p_bt48.uap = 0x48u;
+        bobcat_verify_policy_t pol_bt = pol_cell;
+        pol_bt.calibration_id = bobcat::verify::find_calibrated_cell_id(
+            bobcat::verify::make_golay_short_cell_tag(p_bt47), pol_bt);
+        CHECK(pol_bt.calibration_id != 0u);
+        int8_t clean_bt[54];
+        memset(clean_bt, 100, sizeof(clean_bt));
+        rx.policy = &pol_bt;
+        rx.data = { clean_bt, 54u, 8u, 0u };
+        CHECK(bobcat_golay_short_decode_soft(&ctx, &p_bt48, &rx, ws, { ro_page, 16u },
+                                             ro_rep) == BOBCAT_ERR_CALIBRATION);
 
         // (e) Rank 11: BOBCAT_SHORT_TC63 dirty 64th filler bit ignored iff p.uap == BOBCAT_TC63_IGNORE_FILLER
         {

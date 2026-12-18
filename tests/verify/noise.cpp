@@ -98,6 +98,8 @@ struct CellSpec {
     uint32_t model;
     uint32_t tail_mode;
     uint32_t calibration_id;
+    uint32_t odds_bits;
+    bobcat::verify::DecoderCellSpec decoder_spec;
     size_t l_cands;
     uint32_t log2_m;
 };
@@ -115,7 +117,7 @@ static bool run_h1_positive_sanity(
     pol.tail_mode = spec.tail_mode;
     pol.calibration_id = spec.calibration_id;
     pol.fa_bits = 20u;
-    pol.odds_bits = 18u;
+    pol.odds_bits = spec.odds_bits;
     pol.looks = 1u;
 
     size_t ws_req = 0u;
@@ -201,7 +203,10 @@ static bool run_h1_positive_sanity(
         ev.omitted_hi = BOBCAT_LOG_ZERO;
 
         bobcat_verify_result_t res{};
-        if (bobcat_verify(ctx, &pol, &ev, list, spec.l_cands, { ws_buf, ws_req }, &res) != BOBCAT_OK) {
+        const bobcat_status_t vst = (spec.tail_mode == BOBCAT_TAIL_CELL && spec.decoder_spec.family != bobcat::verify::kFamilyStandalone)
+            ? bobcat::verify::evaluate_candidates(tbl, pol, ev, list, spec.l_cands, { ws_buf, ws_req }, &res, spec.decoder_spec, static_cast<uint32_t>(kObsBits))
+            : bobcat_verify(ctx, &pol, &ev, list, spec.l_cands, { ws_buf, ws_req }, &res);
+        if (vst != BOBCAT_OK) {
             return false;
         }
         if (res.accepted == 1u && sc[res.winner].orig == tx_idx) {
@@ -229,26 +234,27 @@ int main() {
     const bobcat::KernelTable *tbl = nullptr;
     CHECK(bobcat::validate_context(ctx, &tbl) == BOBCAT_OK);
 
-    // Verify BC-P0-04: standalone BOBCAT_TAIL_CELL strictly rejects singleton (count == 1) candidate lists
+    const bobcat::verify::DecoderCellSpec ref_vit_spec =
+        bobcat::verify::make_viterbi_wava_cell_tag(7u, 32u, 0x4Fu, 0x6Du, 2u, BOBCAT_ZERO_TAIL, 0u, 1u, 1u, 1ULL, 0u);
+    const uint32_t ref_vit_cid = bobcat::verify::find_calibrated_cell_id(
+        ref_vit_spec, BOBCAT_MODEL_REFERENCE, 20u, 10u, 1u);
+    CHECK(ref_vit_cid != 0u);
+
+    // Verify R2-P0-02: standalone external bobcat_verify() strictly rejects BOBCAT_TAIL_CELL (for any list size 1..64)
     {
-        const CellSpec singleton_ref{
-            "ref_L1_rejected", BOBCAT_MODEL_REFERENCE, BOBCAT_TAIL_CELL,
-            bobcat::verify::find_calibrated_cell_id(bobcat::verify::kVerifyStandaloneCellTag, BOBCAT_MODEL_REFERENCE, 20u, 18u, 1u),
-            1u, 0u
-        };
-        CHECK(!run_h1_positive_sanity(ctx, *tbl, tmpls, singleton_ref));
+        const CellSpec ext_cell_l1{ "ext_cell_L1_rejected", BOBCAT_MODEL_SIGN, BOBCAT_TAIL_CELL, ref_vit_cid, 10u, bobcat::verify::kVerifyStandaloneCellTag, 1u, 0u };
+        const CellSpec ext_cell_l64{ "ext_cell_L64_rejected", BOBCAT_MODEL_REFERENCE, BOBCAT_TAIL_CELL, ref_vit_cid, 10u, bobcat::verify::kVerifyStandaloneCellTag, 64u, 6u };
+        CHECK(!run_h1_positive_sanity(ctx, *tbl, tmpls, ext_cell_l1));
+        CHECK(!run_h1_positive_sanity(ctx, *tbl, tmpls, ext_cell_l64));
     }
 
-    static const CellSpec kCells[6] = {
-        { "sign_L1",  BOBCAT_MODEL_SIGN,      BOBCAT_TAIL_ANALYTIC, 0u,          1u,  0u },
-        { "sign_L2",  BOBCAT_MODEL_SIGN,      BOBCAT_TAIL_ANALYTIC, 0u,          2u,  1u },
-        { "sign_L64", BOBCAT_MODEL_SIGN,      BOBCAT_TAIL_ANALYTIC, 0u,          64u, 6u },
-        { "ref_L2",   BOBCAT_MODEL_REFERENCE, BOBCAT_TAIL_CELL,
-          bobcat::verify::find_calibrated_cell_id(bobcat::verify::kVerifyStandaloneCellTag, BOBCAT_MODEL_REFERENCE, 20u, 18u, 1u), 2u,  1u },
-        { "ref_L4",   BOBCAT_MODEL_REFERENCE, BOBCAT_TAIL_CELL,
-          bobcat::verify::find_calibrated_cell_id(bobcat::verify::kVerifyStandaloneCellTag, BOBCAT_MODEL_REFERENCE, 20u, 18u, 1u), 4u,  2u },
-        { "ref_L64",  BOBCAT_MODEL_REFERENCE, BOBCAT_TAIL_CELL,
-          bobcat::verify::find_calibrated_cell_id(bobcat::verify::kVerifyStandaloneCellTag, BOBCAT_MODEL_REFERENCE, 20u, 18u, 1u), 64u, 6u },
+    const CellSpec kCells[6] = {
+        { "sign_L1",  BOBCAT_MODEL_SIGN,      BOBCAT_TAIL_ANALYTIC, 0u,          18u, bobcat::verify::kVerifyStandaloneCellTag, 1u,  0u },
+        { "sign_L2",  BOBCAT_MODEL_SIGN,      BOBCAT_TAIL_ANALYTIC, 0u,          18u, bobcat::verify::kVerifyStandaloneCellTag, 2u,  1u },
+        { "sign_L64", BOBCAT_MODEL_SIGN,      BOBCAT_TAIL_ANALYTIC, 0u,          18u, bobcat::verify::kVerifyStandaloneCellTag, 64u, 6u },
+        { "ref_L2",   BOBCAT_MODEL_REFERENCE, BOBCAT_TAIL_CELL,     ref_vit_cid, 10u, ref_vit_spec,                             2u,  1u },
+        { "ref_L4",   BOBCAT_MODEL_REFERENCE, BOBCAT_TAIL_CELL,     ref_vit_cid, 10u, ref_vit_spec,                             4u,  2u },
+        { "ref_L64",  BOBCAT_MODEL_REFERENCE, BOBCAT_TAIL_CELL,     ref_vit_cid, 10u, ref_vit_spec,                             64u, 6u },
     };
 
     const unsigned hw = std::thread::hardware_concurrency();
@@ -265,7 +271,7 @@ int main() {
         pol.tail_mode = spec.tail_mode;
         pol.calibration_id = spec.calibration_id;
         pol.fa_bits = 20u;
-        pol.odds_bits = 18u;
+        pol.odds_bits = spec.odds_bits;
         pol.looks = 1u;
 
         size_t ws_req = 0u;
@@ -382,8 +388,12 @@ int main() {
                     ev.omitted_hi = BOBCAT_LOG_ZERO;
 
                     bobcat_verify_result_t res{};
-                    if (bobcat_verify(
-                            ctx, &pol, &ev, list, spec.l_cands, { ws_buf, ws_req }, &res) != BOBCAT_OK) {
+                    const bobcat_status_t vst = (spec.tail_mode == BOBCAT_TAIL_CELL)
+                        ? bobcat::verify::evaluate_candidates(
+                              *tbl, pol, ev, list, spec.l_cands, { ws_buf, ws_req }, &res,
+                              spec.decoder_spec, static_cast<uint32_t>(kObsBits))
+                        : bobcat_verify(ctx, &pol, &ev, list, spec.l_cands, { ws_buf, ws_req }, &res);
+                    if (vst != BOBCAT_OK) {
                         ++local_err;
                         continue;
                     }

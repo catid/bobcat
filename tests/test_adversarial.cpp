@@ -102,44 +102,49 @@ int main() {
         CHECK((vr.flags & BOBCAT_V_TAIL_BOUND) == 0u);
         CHECK(vr.log_post_ratio == BOBCAT_LOG_ZERO);
 
-        /* Stale/unknown calibration_id in TAIL_CELL must fail closed with BOBCAT_ERR_CALIBRATION */
+        /* R2-P0-02: Standalone external bobcat_verify() MUST reject ALL BOBCAT_TAIL_CELL calls with BOBCAT_ERR_CALIBRATION */
         bobcat_verify_policy_t cell_pol = pol;
         cell_pol.tail_mode = BOBCAT_TAIL_CELL;
+        cell_pol.odds_bits = 10u;
         cell_pol.calibration_id = 0xDEADBEEFu;
         CHECK(bobcat_verify(&ctx, &cell_pol, &ev, cands, 2u, { ws, 384u }, &vr) == BOBCAT_ERR_CALIBRATION);
+        CHECK(bobcat::verify::find_calibrated_cell_id(bobcat::verify::kVerifyStandaloneCellTag, cell_pol) == 0u);
 
-        /* Valid registered standalone TAIL_CELL ID must succeed */
-        cell_pol.odds_bits = 10u;
-        cell_pol.calibration_id = bobcat::verify::find_calibrated_cell_id(
-            bobcat::verify::kVerifyStandaloneCellTag, cell_pol);
-        CHECK(cell_pol.calibration_id != 0u);
-        CHECK(bobcat_verify(&ctx, &cell_pol, &ev, cands, 2u, { ws, 384u }, &vr) == BOBCAT_OK);
-        CHECK((vr.flags & BOBCAT_V_CALIBRATED) != 0u);
-        CHECK((vr.flags & BOBCAT_V_TAIL_BOUND) != 0u);
-
-        /* Cross-decoder calibration_id (valid RS1B or Golay ID passed to bobcat_verify) must fail closed! */
-        const uint32_t rs_cid = bobcat::verify::find_calibrated_cell_id(
-            bobcat::verify::make_rs1b_cell_tag(44u, 28u, 0x11Du, 0u, 1u, BOBCAT_BASIS_POLY, BOBCAT_RS_GMD_CHASE),
+        const uint32_t m17_cid = bobcat::verify::find_calibrated_cell_id(
+            bobcat::verify::make_golay_short_cell_tag(BOBCAT_SHORT_M17, BOBCAT_SHORT_ML, 0u),
             cell_pol);
-        CHECK(rs_cid != 0u && rs_cid != cell_pol.calibration_id);
-        bobcat_verify_policy_t cross_pol = cell_pol;
-        cross_pol.calibration_id = rs_cid;
-        CHECK(bobcat_verify(&ctx, &cross_pol, &ev, cands, 2u, { ws, 384u }, &vr) == BOBCAT_ERR_CALIBRATION);
+        CHECK(m17_cid != 0u);
+        cell_pol.calibration_id = m17_cid;
+        CHECK(bobcat_verify(&ctx, &cell_pol, &ev, cands, 2u, { ws, 384u }, &vr) == BOBCAT_ERR_CALIBRATION);
 
-        /* Policy mismatch on odds_bits, fa_bits, or looks in either direction must fail closed! */
-        bobcat_verify_policy_t bad_b = cell_pol;
-        bad_b.odds_bits = 9u;
-        CHECK(bobcat_verify(&ctx, &bad_b, &ev, cands, 2u, { ws, 384u }, &vr) == BOBCAT_ERR_CALIBRATION);
-        bad_b.odds_bits = 11u;
-        CHECK(bobcat_verify(&ctx, &bad_b, &ev, cands, 2u, { ws, 384u }, &vr) == BOBCAT_ERR_CALIBRATION);
+        /* Decoder-bound TAIL_CELL policy mismatch (odds_bits, fa_bits, looks, llr_scale_q16 != 65536) MUST fail closed! */
+        {
+            bobcat_golay_short_params_t gp{ sizeof(gp), BOBCAT_ABI_VERSION, BOBCAT_SHORT_M17, BOBCAT_SHORT_ML, 0u, { 0u, 0u, 0u } };
+            int16_t g_llr[24], g_ref[32];
+            for (int i = 0; i < 24; ++i) g_llr[i] = 2400;
+            for (int i = 0; i < 32; ++i) g_ref[i] = 2400;
+            uint8_t g_out[2] = { 0xAAu, 0xBBu };
+            bobcat_result_t g_rep{};
+            alignas(64) static uint8_t g_ws[524288];
+            bobcat_rx_t grx{ &cell_pol, { g_llr, 24u, 16u, 0u }, { g_ref, 32u, 16u, 0u } };
+            CHECK(bobcat_golay_short_decode_soft(&ctx, &gp, &grx, { g_ws, sizeof(g_ws) }, { g_out, 2u }, &g_rep) == BOBCAT_OK);
+            CHECK(g_rep.verify.accepted == 1u && (g_rep.verify.flags & BOBCAT_V_CALIBRATED) != 0u);
 
-        bobcat_verify_policy_t bad_f = cell_pol;
-        bad_f.fa_bits = 24u;
-        CHECK(bobcat_verify(&ctx, &bad_f, &ev, cands, 2u, { ws, 384u }, &vr) == BOBCAT_ERR_CALIBRATION);
+            bobcat_verify_policy_t bad_b = cell_pol; bad_b.odds_bits = 11u; grx.policy = &bad_b;
+            CHECK(bobcat_golay_short_decode_soft(&ctx, &gp, &grx, { g_ws, sizeof(g_ws) }, { g_out, 2u }, &g_rep) == BOBCAT_ERR_CALIBRATION);
+            bobcat_verify_policy_t bad_f = cell_pol; bad_f.fa_bits = 24u; grx.policy = &bad_f;
+            CHECK(bobcat_golay_short_decode_soft(&ctx, &gp, &grx, { g_ws, sizeof(g_ws) }, { g_out, 2u }, &g_rep) == BOBCAT_ERR_CALIBRATION);
+            bobcat_verify_policy_t bad_lk = cell_pol; bad_lk.looks = 2u; grx.policy = &bad_lk;
+            CHECK(bobcat_golay_short_decode_soft(&ctx, &gp, &grx, { g_ws, sizeof(g_ws) }, { g_out, 2u }, &g_rep) == BOBCAT_ERR_CALIBRATION);
+            bobcat_verify_policy_t bad_sc = cell_pol; bad_sc.llr_scale_q16 = 49152u; grx.policy = &bad_sc;
+            CHECK(bobcat_golay_short_decode_soft(&ctx, &gp, &grx, { g_ws, sizeof(g_ws) }, { g_out, 2u }, &g_rep) == BOBCAT_ERR_CALIBRATION);
+        }
 
-        bobcat_verify_policy_t bad_lk = cell_pol;
-        bad_lk.looks = 2u;
-        CHECK(bobcat_verify(&ctx, &bad_lk, &ev, cands, 2u, { ws, 384u }, &vr) == BOBCAT_ERR_CALIBRATION);
+        /* Obtain a valid BOBCAT_TAIL_ANALYTIC accepted result before testing single-use VerifiedTicket */
+        ev.flags = BOBCAT_V_COMPLETE;
+        cands[0].log_mass_lo = 48LL * 65536LL;
+        cands[0].log_mass_hi = 48LL * 65536LL;
+        CHECK(bobcat_verify(&ctx, &pol, &ev, cands, 2u, { ws, 384u }, &vr) == BOBCAT_OK);
         CHECK(vr.accepted == 1u);
 
         /* Double-consuming a single-use VerifiedTicket must fail with BOBCAT_ERR_INTERNAL */

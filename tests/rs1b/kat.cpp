@@ -269,33 +269,49 @@ int main() {
             }
         }
 
+        uint8_t er160_cal[155] = {};
+        for (uint32_t b = 0u; b < 20u; ++b) er160_cal[b] = 0xFFu;
         bobcat_verify_policy_t cell_pol = pol;
         cell_pol.tail_mode = BOBCAT_TAIL_CELL;
         cell_pol.calibration_id = bobcat::verify::find_calibrated_cell_id(
-            bobcat::verify::make_rs1b_cell_tag(gp),
+            bobcat::verify::make_rs1b_cell_tag(gp, 160u, er160_cal),
             cell_pol);
         CHECK(cell_pol.calibration_id != 0u);
 
+        // (a) Calibrated 160-bit contiguous burst erasure mask succeeds under BOBCAT_TAIL_CELL
+        {
+            alignas(64) int16_t rx_cell_llrs[155 * 8];
+            for (size_t bi = 0u; bi < 155u * 8u; ++bi) {
+                rx_cell_llrs[bi] = (llrs[bi] > 0) ? static_cast<int16_t>(1536) : static_cast<int16_t>(-1536);
+            }
+            for (uint32_t u = 0u; u < 160u; ++u) rx_cell_llrs[u] = static_cast<int16_t>(-rx_cell_llrs[u]);
+            bobcat_rx_t rx{};
+            rx.policy = &cell_pol;
+            rx.data = { rx_cell_llrs, 155u * 8u, 16u, 0u };
+            uint8_t rec_cw[155] = {};
+            bobcat_result_t rep{};
+            CHECK(bobcat_rs1b_decode_soft(
+                &ctx, &gp, &rx, 1u, { er160_cal, 155u },
+                { ws64, gws }, { rec_cw, 155u }, &rep, 1u) == BOBCAT_OK);
+            CHECK(std::memcmp(rec_cw, cw, 155u) == 0);
+            CHECK(rep.verify.accepted == 1u);
+            CHECK(rep.verify.residual_rank == 240u - 160u);
+            CHECK((rep.verify.flags & (BOBCAT_V_ERASURE | BOBCAT_V_CALIBRATED)) == (BOBCAT_V_ERASURE | BOBCAT_V_CALIBRATED));
+        }
+
+        // (b) Arbitrary strided glare counts {1, 160, 192} recover under BOBCAT_TAIL_ANALYTIC and
+        // MUST fail closed with BOBCAT_ERR_CALIBRATION under BOBCAT_TAIL_CELL (R2-P0-01)!
         static const uint32_t kGlareCounts[3] = { 1u, 160u, 192u };
         for (size_t gi = 0u; gi < 3u; ++gi) {
             const uint32_t e_bits = kGlareCounts[gi];
             uint8_t er_mask[155] = {};
             alignas(64) int16_t rx_llrs[155 * 8];
-            alignas(64) int16_t rx_cell_llrs[155 * 8];
             std::memcpy(rx_llrs, llrs, sizeof(llrs));
-            for (size_t bi = 0u; bi < 155u * 8u; ++bi) {
-                rx_cell_llrs[bi] = (llrs[bi] > 0) ? static_cast<int16_t>(1536) : static_cast<int16_t>(-1536);
-            }
-
-            // Localize glare across consecutive & strided symbols, flipping underlying glare LLRs completely wrong!
             for (uint32_t u = 0u; u < e_bits; ++u) {
                 const uint32_t bit_pos = (u * 5u + 11u) % (155u * 8u);
                 er_mask[bit_pos >> 3u] |= static_cast<uint8_t>(1u << (7u - (bit_pos & 7u)));
                 rx_llrs[bit_pos] = static_cast<int16_t>(-rx_llrs[bit_pos]);
-                rx_cell_llrs[bit_pos] = static_cast<int16_t>(-rx_cell_llrs[bit_pos]);
             }
-
-            // (a) BOBCAT_TAIL_ANALYTIC
             {
                 bobcat_rx_t rx{};
                 rx.policy = &pol;
@@ -310,21 +326,15 @@ int main() {
                 CHECK(rep.verify.residual_rank == 240u - e_bits);
                 CHECK((rep.verify.flags & BOBCAT_V_ERASURE) != 0u);
             }
-
-            // (b) BOBCAT_TAIL_CELL
             {
                 bobcat_rx_t rx{};
                 rx.policy = &cell_pol;
-                rx.data = { rx_cell_llrs, 155u * 8u, 16u, 0u };
+                rx.data = { rx_llrs, 155u * 8u, 16u, 0u };
                 uint8_t rec_cw[155] = {};
                 bobcat_result_t rep{};
                 CHECK(bobcat_rs1b_decode_soft(
                     &ctx, &gp, &rx, 1u, { er_mask, 155u },
-                    { ws64, gws }, { rec_cw, 155u }, &rep, 1u) == BOBCAT_OK);
-                CHECK(std::memcmp(rec_cw, cw, 155u) == 0);
-                CHECK(rep.verify.accepted == 1u);
-                CHECK(rep.verify.residual_rank == 240u - e_bits);
-                CHECK((rep.verify.flags & (BOBCAT_V_ERASURE | BOBCAT_V_CALIBRATED)) == (BOBCAT_V_ERASURE | BOBCAT_V_CALIBRATED));
+                    { ws64, gws }, { rec_cw, 155u }, &rep, 1u) == BOBCAT_ERR_CALIBRATION);
             }
         }
 

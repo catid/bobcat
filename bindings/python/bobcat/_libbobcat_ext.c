@@ -366,6 +366,207 @@ static void *alloc_aligned_64(size_t nbytes) {
 }
 
 /* --------------------------------------------------------------------------
+ * Overflow-checked size arithmetic & intrinsic BOBCAT_1.0 buffer dimensions
+ * (Never trust caller-supplied length hints; derive exact requirements from params)
+ * -------------------------------------------------------------------------- */
+
+static int checked_mul_sz(size_t a, size_t b, size_t *out) {
+    if (a != 0u && b > SIZE_MAX / a) {
+        return 0;
+    }
+    *out = a * b;
+    return 1;
+}
+
+static uint32_t popcount_u64_swar(uint64_t x) {
+    x = x - ((x >> 1u) & 0x5555555555555555ULL);
+    x = (x & 0x3333333333333333ULL) + ((x >> 2u) & 0x3333333333333333ULL);
+    x = (x + (x >> 4u)) & 0x0F0F0F0F0F0F0F0FULL;
+    return (uint32_t)((x * 0x0101010101010101ULL) >> 56u);
+}
+
+static size_t count_kept_coded_bits_c(uint32_t total_steps, uint32_t period, uint64_t puncture) {
+    const uint64_t raw_bits = 2ULL * (uint64_t)total_steps;
+    const uint64_t full_periods = raw_bits / (uint64_t)period;
+    const uint32_t rem_bits = (uint32_t)(raw_bits % (uint64_t)period);
+    const uint64_t period_mask = (period == 64u) ? ~0ULL : ((1ULL << period) - 1ULL);
+    const uint64_t ones_per = (uint64_t)popcount_u64_swar(puncture & period_mask);
+    const uint64_t rem_mask = (rem_bits == 0u) ? 0ULL : (puncture & ((1ULL << rem_bits) - 1ULL));
+    return (size_t)(full_periods * ones_per + (uint64_t)popcount_u64_swar(rem_mask));
+}
+
+static int golay_short_dims(uint32_t profile, size_t *out_data_bytes, size_t *out_cw_bytes, size_t *out_cw_bits) {
+    static const uint8_t kDBytes[9] = { 0u, 2u, 3u, 3u, 2u, 2u, 7u, 2u, 1u };
+    static const uint8_t kOBytes[9] = { 0u, 3u, 4u, 4u, 2u, 7u, 8u, 8u, 2u };
+    static const uint8_t kOBits[9]  = { 0u, 24u, 31u, 32u, 15u, 54u, 64u, 64u, 16u };
+    if (profile < 1u || profile > 8u) {
+        return 0;
+    }
+    *out_data_bytes = (size_t)kDBytes[profile];
+    *out_cw_bytes = (size_t)kOBytes[profile];
+    *out_cw_bits = (size_t)kOBits[profile];
+    return 1;
+}
+
+static int viterbi_dims(
+    const bobcat_viterbi_wava_params_t *p,
+    int require_ccsds,
+    size_t *out_user_bytes,
+    size_t *out_coded_bytes,
+    size_t *out_coded_bits) {
+    if (p->constraint < 3u || p->constraint > 9u ||
+        p->period < 1u || p->period > 64u ||
+        p->data_bits < 1u || p->data_bits > BOBCAT_MAX_OBSERVATIONS) {
+        return 0;
+    }
+    if (require_ccsds && p->profile != BOBCAT_TRELLIS_CCSDS_RS) {
+        return 0;
+    }
+    size_t user_bytes = 0u;
+    if (p->profile == BOBCAT_TRELLIS_RAW) {
+        user_bytes = ((size_t)p->data_bits + 7u) / 8u;
+    } else if (p->profile == BOBCAT_TRELLIS_M17_LSF) {
+        if (p->data_bits != 240u) {
+            return 0;
+        }
+        user_bytes = 28u;
+    } else if (p->profile == BOBCAT_TRELLIS_CCSDS_RS) {
+        if (p->interleave < 1u || p->interleave > 5u ||
+            p->data_bits != 2040u * p->interleave) {
+            return 0;
+        }
+        user_bytes = 223u * (size_t)p->interleave;
+    } else {
+        return 0;
+    }
+    const uint32_t total_steps = (p->termination == BOBCAT_ZERO_TAIL)
+        ? (p->data_bits + (p->constraint - 1u))
+        : p->data_bits;
+    const size_t coded_bits = count_kept_coded_bits_c(total_steps, p->period, p->puncture);
+    if (coded_bits == 0u || coded_bits > BOBCAT_MAX_OBSERVATIONS) {
+        return 0;
+    }
+    *out_user_bytes = user_bytes;
+    *out_coded_bits = coded_bits;
+    *out_coded_bytes = (coded_bits + 7u) / 8u;
+    return 1;
+}
+
+static int mlse_dims(const bobcat_mlse_params_t *p, size_t *out_data_bytes, size_t *out_coded_obs) {
+    if ((p->line_code != BOBCAT_FM0 && p->line_code != BOBCAT_MILLER) ||
+        p->data_bits < 1u || p->data_bits > 2048u) {
+        return 0;
+    }
+    *out_data_bytes = ((size_t)p->data_bits + 7u) / 8u;
+    *out_coded_obs = 2u * (size_t)p->data_bits;
+    return 1;
+}
+
+static int osd_dims(
+    const bobcat_osd_params_t *p,
+    size_t *out_data_bytes,
+    size_t *out_cw_bytes,
+    size_t *out_n_bits,
+    size_t *out_gen_bytes,
+    int *out_need_gen) {
+    if (p->profile > BOBCAT_OSD_IL2P15) {
+        return 0;
+    }
+    if (p->k < 1u || p->k >= p->n || p->n > 512u) {
+        return -1;
+    }
+    if (p->profile == BOBCAT_OSD_QR1H && (p->n != 208u || p->k != 72u)) return -1;
+    if (p->profile == BOBCAT_OSD_QR2H && (p->n != 352u || p->k != 128u)) return -1;
+    if (p->profile == BOBCAT_OSD_EBCH128 && (p->n != 128u || p->k != 64u)) return -1;
+    if (p->profile == BOBCAT_OSD_IL2P15 && (p->n != 120u || p->k != 104u)) return -1;
+    const size_t cw_bytes = ((size_t)p->n + 7u) / 8u;
+    *out_data_bytes = ((size_t)p->k + 7u) / 8u;
+    *out_cw_bytes = cw_bytes;
+    *out_n_bits = (size_t)p->n;
+    *out_need_gen = (p->profile == BOBCAT_OSD_CUSTOM) ? 1 : 0;
+    *out_gen_bytes = (p->profile == BOBCAT_OSD_CUSTOM) ? ((size_t)p->k * cw_bytes) : 0u;
+    return 1;
+}
+
+static int ldpc_dims(
+    const bobcat_ldpc_hf_params_t *p,
+    size_t *out_data_bytes,
+    size_t *out_cw_bytes,
+    size_t *out_n_wire) {
+    static const uint16_t kNWire[23] = {
+        0u, 174u, 128u, 128u, 240u, 240u, 128u, 256u, 512u, 112u, 224u, 256u,
+        512u, 504u, 2580u, 2048u, 8192u, 256u, 8192u, 2048u, 1472u, 384u, 420u
+    };
+    static const uint16_t kUBits[23] = {
+        0u, 77u, 72u, 77u, 77u, 50u, 64u, 128u, 256u, 56u, 112u, 128u,
+        256u, 396u, 2064u, 1024u, 4096u, 112u, 4080u, 1008u, 432u, 112u, 312u
+    };
+    if (p->graph < 1u || p->graph > 22u) {
+        return 0;
+    }
+    const size_t n_wire = (size_t)kNWire[p->graph];
+    const size_t u_bits = (size_t)kUBits[p->graph];
+    *out_n_wire = n_wire;
+    *out_cw_bytes = (n_wire + 7u) / 8u;
+    *out_data_bytes = (u_bits + 7u) / 8u;
+    return 1;
+}
+
+static int vara_valid_k(uint32_t k) {
+    return (k == 128u || k == 256u || k == 512u || k == 1024u || k == 2048u);
+}
+
+static int vara_rv_tx_bits_c(uint32_t k, uint32_t rate, uint32_t rv, size_t *out_tx_bits) {
+    if (!vara_valid_k(k) || rate > BOBCAT_RATE_1_4 || rv > (4u - rate)) {
+        return 0;
+    }
+    uint32_t d[5];
+    d[0] = (k + 6u) / 7u;
+    d[1] = (k + 2u) / 3u;
+    d[2] = k;
+    d[3] = 2u * k;
+    d[4] = 3u * k;
+    if (rv == 0u) {
+        *out_tx_bits = (size_t)k + (size_t)d[rate];
+    } else {
+        *out_tx_bits = (size_t)(k >> 2u) + (size_t)(d[rate + rv] - d[rate + rv - 1u]);
+    }
+    return 1;
+}
+
+static int ble_dims(
+    const bobcat_ble_params_t *p,
+    size_t *out_pdu_bytes,
+    size_t *out_chip_bytes,
+    size_t *out_chips) {
+    if (p->spreading != 2u && p->spreading != 8u) {
+        return 0;
+    }
+    if (p->pdu_bits < 16u || p->pdu_bits > 2056u || (p->pdu_bits & 7u) != 0u) {
+        return -1;
+    }
+    const size_t chips = 296u + (size_t)p->spreading * ((size_t)p->pdu_bits + 27u);
+    *out_pdu_bytes = (size_t)(p->pdu_bits >> 3u);
+    *out_chips = chips;
+    *out_chip_bytes = (chips + 7u) / 8u;
+    return 1;
+}
+
+static int rfid_dims(const bobcat_rfid_params_t *p, size_t *out_data_bytes, size_t *out_obs_llrs) {
+    if (p->profile == BOBCAT_RFID_QUERY) {
+        *out_data_bytes = 3u;
+        *out_obs_llrs = 22u;
+        return 1;
+    }
+    if (p->profile == BOBCAT_RFID_EPC) {
+        *out_data_bytes = 14u;
+        *out_obs_llrs = 256u;
+        return 1;
+    }
+    return 0;
+}
+
+/* --------------------------------------------------------------------------
  * NativeContext
  * -------------------------------------------------------------------------- */
 
@@ -555,14 +756,25 @@ static PyGetSetDef NativeContext_getset[] = {
 typedef struct NativeResultObj NativeResultObj;
 
 typedef struct {
-    int in_use;
     NativeResultObj *rep_objs[BOBCAT_MAX_WORDS];
-    bobcat_result_t reps[BOBCAT_MAX_WORDS];
-    bobcat_rx_t rxs[BOBCAT_MAX_WORDS];
+    _Alignas(64) bobcat_result_t reps[BOBCAT_MAX_WORDS];
+    _Alignas(64) bobcat_rx_t rxs[BOBCAT_MAX_WORDS];
 } BatchScratch;
 
-#define MODULE_SCRATCH_POOL_SLOTS 4
-static BatchScratch *g_pool_scratch[MODULE_SCRATCH_POOL_SLOTS];
+#define RAW_BATCH_POOL_SLOTS 16
+static _Alignas(64) BatchScratch g_raw_batch_pool[RAW_BATCH_POOL_SLOTS];
+static pthread_mutex_t g_raw_batch_mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t g_raw_batch_cv = PTHREAD_COND_INITIALIZER;
+static uint32_t g_raw_batch_free_mask = (1u << RAW_BATCH_POOL_SLOTS) - 1u;
+
+static int first_free_raw_pool_slot(uint32_t mask) {
+    for (int i = 0; i < RAW_BATCH_POOL_SLOTS; ++i) {
+        if ((mask & (1u << (unsigned)i)) != 0u) {
+            return i;
+        }
+    }
+    return -1;
+}
 
 /* --------------------------------------------------------------------------
  * Unified workspace address-range exclusion registry (native + raw memoryview)
@@ -663,7 +875,12 @@ typedef struct {
     size_t nbytes;
     BatchScratch *scratch;
     pthread_mutex_t lock;
+    pthread_mutex_t scratch_mu;
+    pthread_cond_t scratch_cv;
     int lock_init;
+    int scratch_mu_init;
+    int scratch_cv_init;
+    int scratch_in_use;
     int initialized;
     int closed;
     Py_ssize_t exports;
@@ -680,6 +897,9 @@ static PyObject *NativeWorkspace_new(PyTypeObject *type, PyObject *Py_UNUSED(arg
     self->nbytes = 0u;
     self->scratch = NULL;
     self->lock_init = 0;
+    self->scratch_mu_init = 0;
+    self->scratch_cv_init = 0;
+    self->scratch_in_use = 0;
     self->initialized = 0;
     self->closed = 1;
     self->exports = 0;
@@ -689,10 +909,23 @@ static PyObject *NativeWorkspace_new(PyTypeObject *type, PyObject *Py_UNUSED(arg
         return NULL;
     }
     self->lock_init = 1;
+    if (pthread_mutex_init(&self->scratch_mu, NULL) != 0) {
+        Py_DECREF(self);
+        PyErr_SetString(PyExc_RuntimeError, "pthread_mutex_init(scratch_mu) failed");
+        return NULL;
+    }
+    self->scratch_mu_init = 1;
+    if (pthread_cond_init(&self->scratch_cv, NULL) != 0) {
+        Py_DECREF(self);
+        PyErr_SetString(PyExc_RuntimeError, "pthread_cond_init(scratch_cv) failed");
+        return NULL;
+    }
+    self->scratch_cv_init = 1;
     return (PyObject *)self;
 }
 
 static void NativeWorkspace_dealloc(NativeWorkspaceObj *self) {
+    BatchScratch *stg = NULL;
     if (self->lock_init) {
         pthread_mutex_lock(&self->lock);
         self->closed = 1;
@@ -701,10 +934,26 @@ static void NativeWorkspace_dealloc(NativeWorkspaceObj *self) {
             self->buf = NULL;
         }
         self->nbytes = 0u;
-        BatchScratch *stg = self->scratch;
-        self->scratch = NULL;
+        if (self->scratch_mu_init) {
+            pthread_mutex_lock(&self->scratch_mu);
+            stg = self->scratch;
+            self->scratch = NULL;
+            self->scratch_in_use = 0;
+            pthread_mutex_unlock(&self->scratch_mu);
+        } else {
+            stg = self->scratch;
+            self->scratch = NULL;
+        }
         pthread_mutex_unlock(&self->lock);
         free(stg);
+        if (self->scratch_cv_init) {
+            pthread_cond_destroy(&self->scratch_cv);
+            self->scratch_cv_init = 0;
+        }
+        if (self->scratch_mu_init) {
+            pthread_mutex_destroy(&self->scratch_mu);
+            self->scratch_mu_init = 0;
+        }
         pthread_mutex_destroy(&self->lock);
         self->lock_init = 0;
     } else {
@@ -712,12 +961,20 @@ static void NativeWorkspace_dealloc(NativeWorkspaceObj *self) {
         self->buf = NULL;
         free(self->scratch);
         self->scratch = NULL;
+        if (self->scratch_cv_init) {
+            pthread_cond_destroy(&self->scratch_cv);
+            self->scratch_cv_init = 0;
+        }
+        if (self->scratch_mu_init) {
+            pthread_mutex_destroy(&self->scratch_mu);
+            self->scratch_mu_init = 0;
+        }
     }
     Py_TYPE(self)->tp_free((PyObject *)self);
 }
 
 static int NativeWorkspace_init(NativeWorkspaceObj *self, PyObject *args, PyObject *kwds) {
-    if (!self->lock_init) {
+    if (!self->lock_init || !self->scratch_mu_init || !self->scratch_cv_init) {
         PyErr_SetString(PyExc_RuntimeError, "Workspace mutex uninitialized");
         return -1;
     }
@@ -743,19 +1000,25 @@ static int NativeWorkspace_init(NativeWorkspaceObj *self, PyObject *args, PyObje
         already_init = 1;
     } else {
         size_t sz = (nbytes == 0u) ? 64u : ((nbytes + 63u) & ~(size_t)63u);
+        size_t stg_sz = (sizeof(BatchScratch) + 63u) & ~(size_t)63u;
         void *p = NULL;
-        BatchScratch *stg = (BatchScratch *)calloc(1u, sizeof(BatchScratch));
-        if (stg == NULL || posix_memalign(&p, 64u, sz) != 0 || p == NULL) {
+        void *stg_mem = NULL;
+        if (posix_memalign(&stg_mem, 64u, stg_sz) != 0 || stg_mem == NULL ||
+            posix_memalign(&p, 64u, sz) != 0 || p == NULL) {
             free(p);
-            free(stg);
+            free(stg_mem);
             oom = 1;
         } else {
+            memset(stg_mem, 0, stg_sz);
             memset(p, 0, sz);
+            pthread_mutex_lock(&self->scratch_mu);
             self->buf = (uint8_t *)p;
             self->nbytes = nbytes;
-            self->scratch = stg;
-            __atomic_store_n(&self->initialized, 1, __ATOMIC_RELEASE);
+            self->scratch = (BatchScratch *)stg_mem;
+            self->scratch_in_use = 0;
             self->closed = 0;
+            __atomic_store_n(&self->initialized, 1, __ATOMIC_RELEASE);
+            pthread_mutex_unlock(&self->scratch_mu);
         }
     }
     pthread_mutex_unlock(&self->lock);
@@ -1156,47 +1419,91 @@ static PyGetSetDef NativeResult_getset[] = {
 
 typedef struct {
     BatchScratch *scr;
-    PyObject *ws_owner;
-    int is_heap_fallback;
+    NativeWorkspaceObj *ws_owner;
+    int raw_pool_slot;
 } ScratchHandle;
 
 static int acquire_batch_scratch(PyObject *ws_arg, ScratchHandle *out) {
     out->scr = NULL;
     out->ws_owner = NULL;
-    out->is_heap_fallback = 0;
+    out->raw_pool_slot = -1;
 
     if (ws_arg != NULL && PyObject_TypeCheck(ws_arg, &NativeWorkspaceType)) {
         NativeWorkspaceObj *ws = (NativeWorkspaceObj *)ws_arg;
-        BatchScratch *stg = ws->scratch;
-        if (stg != NULL) {
-            int expected = 0;
-            if (__atomic_compare_exchange_n(&stg->in_use, &expected, 1, 0, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) {
-                Py_INCREF(ws);
-                out->scr = stg;
-                out->ws_owner = (PyObject *)ws;
-                return 0;
+        if (!ws->lock_init || !ws->scratch_mu_init || !ws->scratch_cv_init) {
+            raise_bobcat_status(BOBCAT_ERR_BAD_STATE, "Workspace uninitialized");
+            return -1;
+        }
+        int bad_state = 0;
+        int need_wait = 0;
+        BatchScratch *stg = NULL;
+        pthread_mutex_lock(&ws->scratch_mu);
+        if (__atomic_load_n(&ws->initialized, __ATOMIC_ACQUIRE) == 0 || ws->scratch == NULL) {
+            bad_state = 1;
+        } else if (!ws->scratch_in_use) {
+            ws->scratch_in_use = 1;
+            stg = ws->scratch;
+        } else {
+            need_wait = 1;
+        }
+        pthread_mutex_unlock(&ws->scratch_mu);
+
+        if (bad_state) {
+            raise_bobcat_status(BOBCAT_ERR_BAD_STATE, "Workspace uninitialized");
+            return -1;
+        }
+        Py_INCREF(ws);
+        if (need_wait) {
+            Py_BEGIN_ALLOW_THREADS
+            pthread_mutex_lock(&ws->scratch_mu);
+            while (ws->scratch_in_use &&
+                   __atomic_load_n(&ws->initialized, __ATOMIC_ACQUIRE) != 0 &&
+                   ws->scratch != NULL) {
+                pthread_cond_wait(&ws->scratch_cv, &ws->scratch_mu);
+            }
+            if (__atomic_load_n(&ws->initialized, __ATOMIC_ACQUIRE) == 0 || ws->scratch == NULL) {
+                bad_state = 1;
+            } else {
+                ws->scratch_in_use = 1;
+                stg = ws->scratch;
+            }
+            pthread_mutex_unlock(&ws->scratch_mu);
+            Py_END_ALLOW_THREADS
+            if (bad_state) {
+                Py_DECREF(ws);
+                raise_bobcat_status(BOBCAT_ERR_BAD_STATE, "Workspace uninitialized");
+                return -1;
             }
         }
+        out->scr = stg;
+        out->ws_owner = ws;
+        out->raw_pool_slot = -1;
+        return 0;
     }
 
-    for (int i = 0; i < MODULE_SCRATCH_POOL_SLOTS; ++i) {
-        BatchScratch *stg = g_pool_scratch[i];
-        if (stg != NULL) {
-            int expected = 0;
-            if (__atomic_compare_exchange_n(&stg->in_use, &expected, 1, 0, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) {
-                out->scr = stg;
-                return 0;
-            }
+    int slot = -1;
+    pthread_mutex_lock(&g_raw_batch_mu);
+    if (g_raw_batch_free_mask != 0u) {
+        slot = first_free_raw_pool_slot(g_raw_batch_free_mask);
+        g_raw_batch_free_mask &= ~(1u << (unsigned)slot);
+    }
+    pthread_mutex_unlock(&g_raw_batch_mu);
+
+    if (slot < 0) {
+        Py_BEGIN_ALLOW_THREADS
+        pthread_mutex_lock(&g_raw_batch_mu);
+        while (g_raw_batch_free_mask == 0u) {
+            pthread_cond_wait(&g_raw_batch_cv, &g_raw_batch_mu);
         }
+        slot = first_free_raw_pool_slot(g_raw_batch_free_mask);
+        g_raw_batch_free_mask &= ~(1u << (unsigned)slot);
+        pthread_mutex_unlock(&g_raw_batch_mu);
+        Py_END_ALLOW_THREADS
     }
 
-    BatchScratch *heap_stg = (BatchScratch *)calloc(1u, sizeof(BatchScratch));
-    if (heap_stg == NULL) {
-        PyErr_NoMemory();
-        return -1;
-    }
-    out->scr = heap_stg;
-    out->is_heap_fallback = 1;
+    out->scr = &g_raw_batch_pool[slot];
+    out->ws_owner = NULL;
+    out->raw_pool_slot = slot;
     return 0;
 }
 
@@ -1209,15 +1516,22 @@ static void release_batch_scratch(ScratchHandle *h, size_t retained_reps) {
         h->scr->rep_objs[i] = NULL;
         Py_XDECREF(obj);
     }
-    if (h->is_heap_fallback) {
-        free(h->scr);
-    } else {
-        __atomic_store_n(&h->scr->in_use, 0, __ATOMIC_RELEASE);
-        Py_XDECREF(h->ws_owner);
+    if (h->ws_owner != NULL) {
+        NativeWorkspaceObj *ws = h->ws_owner;
+        pthread_mutex_lock(&ws->scratch_mu);
+        ws->scratch_in_use = 0;
+        pthread_cond_signal(&ws->scratch_cv);
+        pthread_mutex_unlock(&ws->scratch_mu);
+        Py_DECREF(ws);
+    } else if (h->raw_pool_slot >= 0 && h->raw_pool_slot < RAW_BATCH_POOL_SLOTS) {
+        pthread_mutex_lock(&g_raw_batch_mu);
+        g_raw_batch_free_mask |= (1u << (unsigned)h->raw_pool_slot);
+        pthread_cond_signal(&g_raw_batch_cv);
+        pthread_mutex_unlock(&g_raw_batch_mu);
     }
     h->scr = NULL;
     h->ws_owner = NULL;
-    h->is_heap_fallback = 0;
+    h->raw_pool_slot = -1;
 }
 
 /* --------------------------------------------------------------------------
@@ -1228,6 +1542,7 @@ typedef struct {
     PyObject_HEAD
     uint8_t *storage;
     size_t storage_bytes;
+    uint32_t k;
     bobcat_vara_state_t *state;
     pthread_mutex_t lock;
     int lock_init;
@@ -1349,7 +1664,8 @@ static int acquire_byte_buf(
     if (PyObject_GetBuffer(obj, out, flags) < 0) {
         return -1;
     }
-    if (has_negative_stride(out) || !PyBuffer_IsContiguous(out, 'C')) {
+    if (out->len < 0 || (out->len > 0 && out->buf == NULL) ||
+        has_negative_stride(out) || !PyBuffer_IsContiguous(out, 'C')) {
         PyBuffer_Release(out);
         PyErr_Format(PyExc_ValueError, "%s must be C-contiguous with non-negative strides", label);
         return -1;
@@ -1392,12 +1708,14 @@ static int acquire_typed_buf(
     if (PyObject_GetBuffer(obj, out, flags) < 0) {
         return -1;
     }
-    if (has_negative_stride(out) || !PyBuffer_IsContiguous(out, 'C')) {
+    if (out->len < 0 || (out->len > 0 && out->buf == NULL) ||
+        has_negative_stride(out) || !PyBuffer_IsContiguous(out, 'C')) {
         PyBuffer_Release(out);
         PyErr_Format(PyExc_ValueError, "%s must be C-contiguous with non-negative strides", label);
         return -1;
     }
     if ((size_t)out->itemsize != item_bytes ||
+        ((size_t)out->len % item_bytes) != 0u ||
         out->format == NULL || out->format[0] != req_fmt || out->format[1] != 0) {
         PyBuffer_Release(out);
         PyErr_Format(PyExc_TypeError, "%s requires buffer format %c (%zu-byte items)", label, req_fmt, item_bytes);
@@ -1469,7 +1787,8 @@ static int acquire_ws_arg(PyObject *obj, WsHandle *out) {
     memset(&out->raw_view, 0, sizeof(out->raw_view));
     if (PyObject_TypeCheck(obj, &NativeWorkspaceType)) {
         out->ws_obj = (NativeWorkspaceObj *)obj;
-        if (!out->ws_obj->lock_init) {
+        if (!out->ws_obj->lock_init ||
+            __atomic_load_n(&out->ws_obj->initialized, __ATOMIC_ACQUIRE) == 0) {
             raise_bobcat_status(BOBCAT_ERR_BAD_STATE, "Workspace uninitialized");
             return -1;
         }
@@ -1800,6 +2119,13 @@ static PyObject *py_encode_fast(PyObject *Py_UNUSED(self), PyObject *const *args
     if (parse_size_strict(args[6], &exp_in, "exp_in") < 0) return NULL;
     if (parse_size_strict(args[9], &exp_out, "exp_out") < 0) return NULL;
 
+    if (kind != 1u && words != 1u) {
+        return raise_bobcat_status(BOBCAT_ERR_INVALID_ARG, "words must be 1 for non-RS1B codecs");
+    }
+    if (kind != 4u && args[3] != Py_None) {
+        return raise_bobcat_status(BOBCAT_ERR_INVALID_ARG, "unexpected auxiliary buffer");
+    }
+
     union {
         bobcat_rs1b_params_t rs1b;
         bobcat_golay_short_params_t golay;
@@ -1812,55 +2138,98 @@ static PyObject *py_encode_fast(PyObject *Py_UNUSED(self), PyObject *const *args
 
     Py_buffer gen_buf;
     int has_gen = 0;
-    int req_exact_in = (exp_in > 0u) ? 1 : 0;
-    int req_exact_out = (exp_out > 0u) ? 1 : 0;
+    size_t req_in = 0u, req_out = 0u;
+    int has_req_dims = 0;
 
     switch (kind) {
-        case 1u:
+        case 1u: {
             if (extract_params_bytes(args[2], &p.rs1b, sizeof(p.rs1b), "rs1b_params") < 0) return NULL;
             if (words < 1u || words > BOBCAT_MAX_WORDS) {
                 return raise_bobcat_status(BOBCAT_ERR_INVALID_ARG, "words must be in 1..BOBCAT_MAX_WORDS");
             }
-            if (exp_in == 0u) {
-                exp_in = words * (size_t)p.rs1b.k;
-                req_exact_in = 1;
+            if (p.rs1b.n < 2u || p.rs1b.n > 255u || p.rs1b.k < 1u || p.rs1b.k >= p.rs1b.n) {
+                return raise_bobcat_status(BOBCAT_ERR_INVALID_ARG, "invalid RS1B (n, k) dimensions");
             }
-            if (exp_out == 0u) {
-                exp_out = words * (size_t)p.rs1b.n;
-                req_exact_out = 1;
+            if (!checked_mul_sz(words, (size_t)p.rs1b.k, &req_in) ||
+                !checked_mul_sz(words, (size_t)p.rs1b.n, &req_out)) {
+                return raise_bobcat_status(BOBCAT_ERR_OVERFLOW, "RS1B batch byte length overflow");
             }
+            has_req_dims = 1;
             break;
-        case 2u:
+        }
+        case 2u: {
             if (extract_params_bytes(args[2], &p.golay, sizeof(p.golay), "golay_params") < 0) return NULL;
+            size_t cw_bits = 0u;
+            has_req_dims = golay_short_dims(p.golay.profile, &req_in, &req_out, &cw_bits);
             break;
-        case 3u:
+        }
+        case 3u: {
             if (extract_params_bytes(args[2], &p.vit, sizeof(p.vit), "viterbi_params") < 0) return NULL;
+            size_t coded_bits = 0u;
+            has_req_dims = viterbi_dims(&p.vit, 0, &req_in, &req_out, &coded_bits);
             break;
-        case 4u:
+        }
+        case 4u: {
             if (extract_params_bytes(args[2], &p.osd, sizeof(p.osd), "osd_params") < 0) return NULL;
+            size_t n_bits = 0u, gen_bytes = 0u;
+            int need_gen = 0;
+            int od_rc = osd_dims(&p.osd, &req_in, &req_out, &n_bits, &gen_bytes, &need_gen);
+            if (od_rc < 0) {
+                return raise_bobcat_status(BOBCAT_ERR_INVALID_ARG, "invalid OSD (n, k) dimensions");
+            }
+            has_req_dims = od_rc;
             if (args[3] != Py_None) {
-                if (acquire_byte_buf(args[3], 0, 0u, 0, "generator", &gen_buf) < 0) return NULL;
+                if (has_req_dims && !need_gen) {
+                    return raise_bobcat_status(BOBCAT_ERR_INVALID_ARG, "preset OSD forbids custom generator");
+                }
+                if (acquire_byte_buf(args[3], 0, gen_bytes, has_req_dims ? 1 : 0, "generator", &gen_buf) < 0) {
+                    return NULL;
+                }
                 has_gen = 1;
                 p.osd.generator.data = gen_buf.buf;
                 p.osd.generator.bytes = (size_t)gen_buf.len;
             } else {
+                if (has_req_dims && need_gen) {
+                    return raise_bobcat_status(BOBCAT_ERR_INVALID_ARG, "custom OSD requires generator");
+                }
                 p.osd.generator.data = NULL;
                 p.osd.generator.bytes = 0u;
             }
             break;
-        case 5u:
+        }
+        case 5u: {
             if (extract_params_bytes(args[2], &p.ldpc, sizeof(p.ldpc), "ldpc_params") < 0) return NULL;
+            size_t n_wire = 0u;
+            has_req_dims = ldpc_dims(&p.ldpc, &req_in, &req_out, &n_wire);
             break;
-        case 6u:
+        }
+        case 6u: {
             if (extract_params_bytes(args[2], &p.ble, sizeof(p.ble), "ble_params") < 0) return NULL;
+            size_t chips = 0u;
+            int ble_rc = ble_dims(&p.ble, &req_in, &req_out, &chips);
+            if (ble_rc < 0) {
+                return raise_bobcat_status(BOBCAT_ERR_INVALID_ARG, "invalid BLE pdu_bits");
+            }
+            has_req_dims = ble_rc;
             break;
+        }
         default:
             PyErr_SetString(PyExc_ValueError, "Unknown encode kind");
             return NULL;
     }
 
+    if (has_req_dims) {
+        if ((exp_in != 0u && exp_in != req_in) || (exp_out != 0u && exp_out != req_out)) {
+            if (has_gen) PyBuffer_Release(&gen_buf);
+            return raise_bobcat_status(BOBCAT_ERR_INVALID_ARG, "encode buffer length hint mismatches codec parameters");
+        }
+    } else if (exp_in != 0u || exp_out != 0u) {
+        if (has_gen) PyBuffer_Release(&gen_buf);
+        return raise_bobcat_status(BOBCAT_ERR_INVALID_ARG, "nonzero encode length hint on unrecognized profile");
+    }
+
     Py_buffer in_buf;
-    if (acquire_byte_buf(args[5], 0, exp_in, req_exact_in, "data", &in_buf) < 0) {
+    if (acquire_byte_buf(args[5], 0, req_in, has_req_dims, "data", &in_buf) < 0) {
         if (has_gen) PyBuffer_Release(&gen_buf);
         return NULL;
     }
@@ -1871,7 +2240,7 @@ static PyObject *py_encode_fast(PyObject *Py_UNUSED(self), PyObject *const *args
         return NULL;
     }
     Py_buffer out_buf;
-    if (acquire_byte_buf(args[8], 1, exp_out, req_exact_out, "codeword", &out_buf) < 0) {
+    if (acquire_byte_buf(args[8], 1, req_out, has_req_dims, "codeword", &out_buf) < 0) {
         release_ws_arg(&wsh);
         PyBuffer_Release(&in_buf);
         if (has_gen) PyBuffer_Release(&gen_buf);
@@ -1942,24 +2311,58 @@ static PyObject *py_decode_hard_fast(PyObject *Py_UNUSED(self), PyObject *const 
         bobcat_golay_short_params_t golay;
     } p;
     memset(&p, 0, sizeof(p));
+
+    size_t req_rx = 0u, req_out = 0u;
+    int has_req_dims = 0;
+
     if (kind == 1u) {
         if (extract_params_bytes(args[2], &p.rs1b, sizeof(p.rs1b), "rs1b_params") < 0) return NULL;
         if (words < 1u || words > BOBCAT_MAX_WORDS) {
             return raise_bobcat_status(BOBCAT_ERR_INVALID_ARG, "words must be in 1..BOBCAT_MAX_WORDS");
         }
-        if (exp_rx == 0u) exp_rx = words * (size_t)p.rs1b.n;
-        if (exp_out == 0u) exp_out = exp_rx;
+        if (p.rs1b.n < 2u || p.rs1b.n > 255u || p.rs1b.k < 1u || p.rs1b.k >= p.rs1b.n) {
+            return raise_bobcat_status(BOBCAT_ERR_INVALID_ARG, "invalid RS1B (n, k) dimensions");
+        }
+        size_t req_data_bytes = 0u;
+        if (!checked_mul_sz(words, (size_t)p.rs1b.k, &req_data_bytes) ||
+            !checked_mul_sz(words, (size_t)p.rs1b.n, &req_rx)) {
+            return raise_bobcat_status(BOBCAT_ERR_OVERFLOW, "RS1B batch byte length overflow");
+        }
+        (void)req_data_bytes;
+        req_out = req_rx;
+        has_req_dims = 1;
     } else if (kind == 2u) {
+        if (words != 1u) {
+            return raise_bobcat_status(BOBCAT_ERR_INVALID_ARG, "words must be 1 for GolayShort");
+        }
+        if (args[6] != Py_None) {
+            return raise_bobcat_status(BOBCAT_ERR_INVALID_ARG, "GolayShort hard decode does not accept erasure mask");
+        }
         if (extract_params_bytes(args[2], &p.golay, sizeof(p.golay), "golay_params") < 0) return NULL;
+        size_t cw_bits = 0u;
+        has_req_dims = golay_short_dims(p.golay.profile, &req_out, &req_rx, &cw_bits);
     } else {
         PyErr_SetString(PyExc_ValueError, "Unknown hard decode kind");
         return NULL;
     }
 
-    ScratchHandle sh = { NULL, NULL, 0 };
+    if (has_req_dims) {
+        if ((exp_rx != 0u && exp_rx != req_rx) || (exp_out != 0u && exp_out != req_out)) {
+            return raise_bobcat_status(BOBCAT_ERR_INVALID_ARG, "hard decode buffer length hint mismatches codec parameters");
+        }
+    } else if (exp_rx != 0u || exp_out != 0u) {
+        return raise_bobcat_status(BOBCAT_ERR_INVALID_ARG, "nonzero hard decode length hint on unrecognized profile");
+    }
+
+    ScratchHandle sh = { NULL, NULL, -1 };
     size_t retained_reps = 0u;
     NativeResultObj *single_rep = NULL;
     bobcat_result_t *batch_reps = NULL;
+
+    Py_buffer rx_buf, er_buf, out_buf;
+    int has_rx = 0, has_er = 0, has_ws = 0, has_out = 0;
+    WsHandle wsh;
+    PyObject *ret_obj = NULL;
 
     if (kind == 2u || words == 1u) {
         if (!PyObject_TypeCheck(args[10], &NativeResultType)) {
@@ -1969,19 +2372,23 @@ static PyObject *py_decode_hard_fast(PyObject *Py_UNUSED(self), PyObject *const 
         single_rep = (NativeResultObj *)args[10];
         Py_INCREF(single_rep);
     } else {
-        if ((!PyTuple_Check(args[10]) && !PyList_Check(args[10])) ||
-            (size_t)PySequence_Fast_GET_SIZE(args[10]) != words) {
+        if (!PyTuple_Check(args[10]) && !PyList_Check(args[10])) {
             return raise_bobcat_status(BOBCAT_ERR_INVALID_ARG, "reports sequence length must equal words");
+        }
+        if (acquire_batch_scratch(args[7], &sh) < 0) {
+            return NULL;
+        }
+        /* Re-validate sequence length & items uninterruptedly under GIL after acquire_batch_scratch */
+        if ((size_t)PySequence_Fast_GET_SIZE(args[10]) != words) {
+            ret_obj = raise_bobcat_status(BOBCAT_ERR_INVALID_ARG, "reports sequence length must equal words");
+            goto cleanup;
         }
         PyObject **items = PySequence_Fast_ITEMS(args[10]);
         for (size_t i = 0u; i < words; ++i) {
             if (!PyObject_TypeCheck(items[i], &NativeResultType)) {
                 PyErr_SetString(PyExc_TypeError, "every element of reports must be a Result instance");
-                return NULL;
+                goto cleanup;
             }
-        }
-        if (acquire_batch_scratch(args[7], &sh) < 0) {
-            return NULL;
         }
         batch_reps = sh.scr->reps;
         for (size_t i = 0u; i < words; ++i) {
@@ -1993,18 +2400,13 @@ static PyObject *py_decode_hard_fast(PyObject *Py_UNUSED(self), PyObject *const 
         retained_reps = words;
     }
 
-    Py_buffer rx_buf, er_buf, out_buf;
-    int has_rx = 0, has_er = 0, has_ws = 0, has_out = 0;
-    WsHandle wsh;
-    PyObject *ret_obj = NULL;
-
-    if (acquire_byte_buf(args[4], 0, exp_rx, 1, "received", &rx_buf) < 0) {
+    if (acquire_byte_buf(args[4], 0, req_rx, has_req_dims, "received", &rx_buf) < 0) {
         goto cleanup;
     }
     has_rx = 1;
 
     if (args[6] != Py_None) {
-        if (acquire_byte_buf(args[6], 0, exp_rx, 1, "erased", &er_buf) < 0) {
+        if (acquire_byte_buf(args[6], 0, req_rx, has_req_dims, "erased", &er_buf) < 0) {
             goto cleanup;
         }
         has_er = 1;
@@ -2015,10 +2417,19 @@ static PyObject *py_decode_hard_fast(PyObject *Py_UNUSED(self), PyObject *const 
     }
     has_ws = 1;
 
-    if (acquire_byte_buf(args[8], 1, exp_out, 1, "output", &out_buf) < 0) {
+    if (acquire_byte_buf(args[8], 1, req_out, has_req_dims, "output", &out_buf) < 0) {
         goto cleanup;
     }
     has_out = 1;
+
+    if (kind == 1u) {
+        if ((size_t)rx_buf.len != req_rx ||
+            (size_t)out_buf.len != req_out ||
+            (has_er && (size_t)er_buf.len != req_rx)) {
+            ret_obj = raise_bobcat_status(BOBCAT_ERR_INVALID_ARG, "RS1B hard buffer byte count mismatch");
+            goto cleanup;
+        }
+    }
 
     {
         bobcat_ro_t ro_rx = { rx_buf.buf, (size_t)rx_buf.len };
@@ -2104,6 +2515,13 @@ static PyObject *py_decode_soft_fast(PyObject *Py_UNUSED(self), PyObject *const 
     if (parse_size_strict(args[13], &exp_out, "exp_out_bytes") < 0) return NULL;
     if (parse_u32_strict(args[15], &raise_flag, "raise_on_err") < 0) return NULL;
 
+    if (kind != 1u && words != 1u) {
+        return raise_bobcat_status(BOBCAT_ERR_INVALID_ARG, "words must be 1 for non-RS1B codecs");
+    }
+    if (kind != 1u && kind != 7u && kind != 9u && args[3] != Py_None) {
+        return raise_bobcat_status(BOBCAT_ERR_INVALID_ARG, "unexpected auxiliary buffer");
+    }
+
     union {
         bobcat_rs1b_params_t rs1b;
         bobcat_qr_header_params_t qr;
@@ -2120,67 +2538,158 @@ static PyObject *py_decode_soft_fast(PyObject *Py_UNUSED(self), PyObject *const 
 
     Py_buffer aux_buf;
     int has_aux = 0;
+    size_t req_llrs = 0u, req_out_bytes = 0u;
+    int has_req_llr = 0, has_req_out = 0;
 
     switch (kind) {
-        case 1u:
+        case 1u: {
             if (extract_params_bytes(args[2], &p.rs1b, sizeof(p.rs1b), "rs1b_params") < 0) return NULL;
             if (words < 1u || words > BOBCAT_MAX_WORDS) {
                 return raise_bobcat_status(BOBCAT_ERR_INVALID_ARG, "words must be in 1..BOBCAT_MAX_WORDS");
             }
-            if (exp_out == 0u) exp_out = words * (size_t)p.rs1b.n;
-            if (exp_llr == 0u) exp_llr = exp_out * 8u;
+            if (p.rs1b.n < 2u || p.rs1b.n > 255u || p.rs1b.k < 1u || p.rs1b.k >= p.rs1b.n) {
+                return raise_bobcat_status(BOBCAT_ERR_INVALID_ARG, "invalid RS1B (n, k) dimensions");
+            }
+            size_t req_data_bytes = 0u;
+            if (!checked_mul_sz(words, (size_t)p.rs1b.k, &req_data_bytes) ||
+                !checked_mul_sz(words, (size_t)p.rs1b.n, &req_out_bytes) ||
+                !checked_mul_sz(req_out_bytes, 8u, &req_llrs)) {
+                return raise_bobcat_status(BOBCAT_ERR_OVERFLOW, "RS1B soft batch dimension overflow");
+            }
+            (void)req_data_bytes;
+            has_req_llr = 1;
+            has_req_out = 1;
+            if ((exp_llr != 0u && exp_llr != req_llrs) || (exp_out != 0u && exp_out != req_out_bytes)) {
+                return raise_bobcat_status(BOBCAT_ERR_INVALID_ARG, "RS1B soft length hint mismatches codec parameters");
+            }
             if (args[3] != Py_None) {
-                if (acquire_byte_buf(args[3], 0, exp_out, 1, "erased", &aux_buf) < 0) return NULL;
+                if (acquire_byte_buf(args[3], 0, req_out_bytes, 1, "erased", &aux_buf) < 0) return NULL;
                 has_aux = 1;
             }
             break;
-        case 2u:
+        }
+        case 2u: {
             if (extract_params_bytes(args[2], &p.qr, sizeof(p.qr), "qr_header_params") < 0) return NULL;
+            /* bobcat_qr_header_decode_soft writes 1 byte via raw uint8_t* value: unconditionally require 1B! */
+            req_out_bytes = 1u;
+            has_req_out = 1;
+            if ((p.qr.profile == BOBCAT_QR_FORMAT || p.qr.profile == BOBCAT_QR_VERSION) &&
+                (p.qr.copies == 1u || p.qr.copies == 2u)) {
+                const size_t wbits = (p.qr.profile == BOBCAT_QR_FORMAT) ? 15u : 18u;
+                req_llrs = (size_t)p.qr.copies * wbits;
+                has_req_llr = 1;
+            }
             break;
-        case 3u:
+        }
+        case 3u: {
             if (extract_params_bytes(args[2], &p.golay, sizeof(p.golay), "golay_params") < 0) return NULL;
+            size_t cw_bytes = 0u;
+            if (golay_short_dims(p.golay.profile, &req_out_bytes, &cw_bytes, &req_llrs)) {
+                has_req_llr = 1;
+                has_req_out = 1;
+            }
             break;
+        }
         case 4u:
-        case 5u:
+        case 5u: {
             if (extract_params_bytes(args[2], &p.vit, sizeof(p.vit), "viterbi_params") < 0) return NULL;
+            size_t coded_bytes = 0u;
+            if (viterbi_dims(&p.vit, (kind == 5u) ? 1 : 0, &req_out_bytes, &coded_bytes, &req_llrs)) {
+                has_req_llr = 1;
+                has_req_out = 1;
+            }
             break;
-        case 6u:
+        }
+        case 6u: {
             if (extract_params_bytes(args[2], &p.mlse, sizeof(p.mlse), "mlse_params") < 0) return NULL;
+            if (mlse_dims(&p.mlse, &req_out_bytes, &req_llrs)) {
+                has_req_llr = 1;
+                has_req_out = 1;
+            }
             break;
-        case 7u:
+        }
+        case 7u: {
             if (extract_params_bytes(args[2], &p.osd, sizeof(p.osd), "osd_params") < 0) return NULL;
+            size_t cw_bytes = 0u, gen_bytes = 0u;
+            int need_gen = 0;
+            int od_rc = osd_dims(&p.osd, &req_out_bytes, &cw_bytes, &req_llrs, &gen_bytes, &need_gen);
+            if (od_rc < 0) {
+                return raise_bobcat_status(BOBCAT_ERR_INVALID_ARG, "invalid OSD (n, k) dimensions");
+            }
+            has_req_llr = od_rc;
+            has_req_out = od_rc;
             if (args[3] != Py_None) {
-                if (acquire_byte_buf(args[3], 0, 0u, 0, "generator", &aux_buf) < 0) return NULL;
+                if (od_rc && !need_gen) {
+                    return raise_bobcat_status(BOBCAT_ERR_INVALID_ARG, "preset OSD forbids custom generator");
+                }
+                if (acquire_byte_buf(args[3], 0, gen_bytes, od_rc ? 1 : 0, "generator", &aux_buf) < 0) return NULL;
                 has_aux = 1;
                 p.osd.generator.data = aux_buf.buf;
                 p.osd.generator.bytes = (size_t)aux_buf.len;
             } else {
+                if (od_rc && need_gen) {
+                    return raise_bobcat_status(BOBCAT_ERR_INVALID_ARG, "custom OSD requires generator");
+                }
                 p.osd.generator.data = NULL;
                 p.osd.generator.bytes = 0u;
             }
             break;
-        case 8u:
+        }
+        case 8u: {
             if (extract_params_bytes(args[2], &p.ldpc, sizeof(p.ldpc), "ldpc_params") < 0) return NULL;
-            break;
-        case 9u:
-            if (extract_params_bytes(args[2], &p.adsb, sizeof(p.adsb), "adsb_params") < 0) return NULL;
-            if (args[3] != Py_None) {
-                if (acquire_typed_buf(args[3], 0, 'h', 2u, 0u, 0, "sums_q12", &aux_buf) < 0) return NULL;
-                has_aux = 1;
+            size_t cw_bytes = 0u;
+            if (ldpc_dims(&p.ldpc, &req_out_bytes, &cw_bytes, &req_llrs)) {
+                has_req_llr = 1;
+                has_req_out = 1;
             }
             break;
-        case 10u:
+        }
+        case 9u: {
+            if (extract_params_bytes(args[2], &p.adsb, sizeof(p.adsb), "adsb_params") < 0) return NULL;
+            req_llrs = 112u;
+            req_out_bytes = 14u;
+            has_req_llr = 1;
+            has_req_out = 1;
+            if (args[3] == Py_None) {
+                return raise_bobcat_status(BOBCAT_ERR_INVALID_ARG, "ADSB decode requires 112-element sums_q12 buffer");
+            }
+            if (acquire_typed_buf(args[3], 0, 'h', 2u, 112u, 1, "sums_q12", &aux_buf) < 0) return NULL;
+            has_aux = 1;
+            break;
+        }
+        case 10u: {
             if (extract_params_bytes(args[2], &p.ble, sizeof(p.ble), "ble_params") < 0) return NULL;
+            size_t chip_bytes = 0u;
+            int ble_rc = ble_dims(&p.ble, &req_out_bytes, &chip_bytes, &req_llrs);
+            if (ble_rc < 0) {
+                return raise_bobcat_status(BOBCAT_ERR_INVALID_ARG, "invalid BLE pdu_bits");
+            }
+            has_req_llr = ble_rc;
+            has_req_out = ble_rc;
             break;
-        case 11u:
+        }
+        case 11u: {
             if (extract_params_bytes(args[2], &p.rfid, sizeof(p.rfid), "rfid_params") < 0) return NULL;
+            if (rfid_dims(&p.rfid, &req_out_bytes, &req_llrs)) {
+                has_req_llr = 1;
+                has_req_out = 1;
+            }
             break;
+        }
         default:
             PyErr_SetString(PyExc_ValueError, "Unknown soft decode kind");
             return NULL;
     }
 
-    ScratchHandle sh = { NULL, NULL, 0 };
+    if ((has_req_llr && exp_llr != 0u && exp_llr != req_llrs) ||
+        (!has_req_llr && exp_llr != 0u) ||
+        (has_req_out && exp_out != 0u && exp_out != req_out_bytes) ||
+        (!has_req_out && exp_out != 0u)) {
+        if (has_aux) PyBuffer_Release(&aux_buf);
+        return raise_bobcat_status(BOBCAT_ERR_INVALID_ARG, "soft decode buffer length hint mismatches codec parameters");
+    }
+
+    ScratchHandle sh = { NULL, NULL, -1 };
     size_t retained_reps = 0u;
     NativeResultObj *single_rep = NULL;
     bobcat_result_t *batch_reps = NULL;
@@ -2198,8 +2707,15 @@ static PyObject *py_decode_soft_fast(PyObject *Py_UNUSED(self), PyObject *const 
         single_rep = (NativeResultObj *)args[14];
         Py_INCREF(single_rep);
     } else {
-        if ((!PyTuple_Check(args[14]) && !PyList_Check(args[14])) ||
-            (size_t)PySequence_Fast_GET_SIZE(args[14]) != words) {
+        if (!PyTuple_Check(args[14]) && !PyList_Check(args[14])) {
+            ret_obj = raise_bobcat_status(BOBCAT_ERR_INVALID_ARG, "reports sequence length must equal words");
+            goto cleanup;
+        }
+        if (acquire_batch_scratch(args[11], &sh) < 0) {
+            goto cleanup;
+        }
+        /* Re-validate sequence length & items uninterruptedly under GIL after acquire_batch_scratch */
+        if ((size_t)PySequence_Fast_GET_SIZE(args[14]) != words) {
             ret_obj = raise_bobcat_status(BOBCAT_ERR_INVALID_ARG, "reports sequence length must equal words");
             goto cleanup;
         }
@@ -2209,9 +2725,6 @@ static PyObject *py_decode_soft_fast(PyObject *Py_UNUSED(self), PyObject *const 
                 PyErr_SetString(PyExc_TypeError, "every element of reports must be a Result instance");
                 goto cleanup;
             }
-        }
-        if (acquire_batch_scratch(args[11], &sh) < 0) {
-            goto cleanup;
         }
         batch_reps = sh.scr->reps;
         for (size_t i = 0u; i < words; ++i) {
@@ -2224,7 +2737,7 @@ static PyObject *py_decode_soft_fast(PyObject *Py_UNUSED(self), PyObject *const 
     }
 
     bobcat_llr_t llr_data;
-    if (acquire_llr_buf(args[5], llr_w, exp_llr, exp_llr > 0u ? 1 : 0, "llrs", &llr_buf, &llr_data) < 0) {
+    if (acquire_llr_buf(args[5], llr_w, req_llrs, has_req_llr, "llrs", &llr_buf, &llr_data) < 0) {
         goto cleanup;
     }
     has_llr = 1;
@@ -2235,6 +2748,10 @@ static PyObject *py_decode_soft_fast(PyObject *Py_UNUSED(self), PyObject *const 
             goto cleanup;
         }
         has_ref = 1;
+        if (llr_ref.count == 0u) {
+            ret_obj = raise_bobcat_status(BOBCAT_ERR_INVALID_ARG, "reference_llrs must be None or non-empty");
+            goto cleanup;
+        }
     }
 
     if (acquire_ws_arg(args[11], &wsh) < 0) {
@@ -2242,10 +2759,28 @@ static PyObject *py_decode_soft_fast(PyObject *Py_UNUSED(self), PyObject *const 
     }
     has_ws = 1;
 
-    if (acquire_byte_buf(args[12], 1, exp_out, exp_out > 0u ? 1 : 0, "output", &out_buf) < 0) {
+    if (acquire_byte_buf(args[12], 1, req_out_bytes, has_req_out, "output", &out_buf) < 0) {
         goto cleanup;
     }
     has_out = 1;
+
+    if (kind == 1u) {
+        const size_t elem_bytes = (llr_data.width == 8u) ? 1u : 2u;
+        size_t req_llr_bytes = 0u;
+        if (!checked_mul_sz(req_llrs, elem_bytes, &req_llr_bytes) ||
+            llr_data.count != req_llrs ||
+            (size_t)llr_buf.len != req_llr_bytes ||
+            (size_t)out_buf.len != req_out_bytes ||
+            (has_aux && (size_t)aux_buf.len != req_out_bytes)) {
+            ret_obj = raise_bobcat_status(BOBCAT_ERR_INVALID_ARG, "RS1B soft buffer count mismatch");
+            goto cleanup;
+        }
+    } else if (kind == 2u) {
+        if ((size_t)out_buf.len != 1u || out_buf.buf == NULL) {
+            ret_obj = raise_bobcat_status(BOBCAT_ERR_INVALID_ARG, "QrHeader output buffer must be 1 byte");
+            goto cleanup;
+        }
+    }
 
     {
         bobcat_verify_policy_t pol = pol_obj->pol;
@@ -2387,6 +2922,7 @@ static PyObject *py_vara_state_create(PyObject *Py_UNUSED(self), PyObject *const
     if (obj == NULL) return NULL;
     obj->storage = NULL;
     obj->storage_bytes = 0u;
+    obj->k = 0u;
     obj->state = NULL;
     obj->lock_init = 0;
     obj->closed = 1;
@@ -2429,6 +2965,7 @@ static PyObject *py_vara_state_create(PyObject *Py_UNUSED(self), PyObject *const
     }
     obj->storage = mem;
     obj->storage_bytes = st_bytes;
+    obj->k = p.k;
     obj->state = out_state;
     obj->closed = 0;
     return (PyObject *)obj;
@@ -2445,18 +2982,30 @@ static PyObject *py_vara_qrn_fast(PyObject *Py_UNUSED(self), PyObject *const *ar
     bobcat_qrn_params_t p;
     if (extract_params_bytes(args[1], &p, sizeof(p), "qrn_params") < 0) return NULL;
 
+    size_t req_res = 0u, req_mat = 0u, req_var = 0u;
+    int has_req = 0;
+    if (p.symbols >= 1u && p.symbols <= 512u &&
+        p.tones >= 1u && p.tones <= 256u &&
+        (size_t)p.symbols * (size_t)p.tones <= 32768u &&
+        p.pilots >= 5u && p.pilots <= 64u) {
+        req_res = (size_t)p.symbols * (size_t)p.pilots;
+        req_mat = (size_t)p.symbols * (size_t)p.tones;
+        req_var = (size_t)p.symbols;
+        has_req = 1;
+    }
+
     Py_buffer res_b, mat_b, var_b, llr_b;
-    if (acquire_typed_buf(args[2], 0, 'h', 2u, 0u, 0, "residuals_q12", &res_b) < 0) return NULL;
-    if (acquire_typed_buf(args[3], 0, 'h', 2u, 0u, 0, "matched_q12", &mat_b) < 0) {
+    if (acquire_typed_buf(args[2], 0, 'h', 2u, req_res, has_req, "residuals_q12", &res_b) < 0) return NULL;
+    if (acquire_typed_buf(args[3], 0, 'h', 2u, req_mat, has_req, "matched_q12", &mat_b) < 0) {
         PyBuffer_Release(&res_b);
         return NULL;
     }
-    if (acquire_typed_buf(args[4], 1, 'I', 4u, 0u, 0, "variance_q24", &var_b) < 0) {
+    if (acquire_typed_buf(args[4], 1, 'I', 4u, req_var, has_req, "variance_q24", &var_b) < 0) {
         PyBuffer_Release(&mat_b);
         PyBuffer_Release(&res_b);
         return NULL;
     }
-    if (acquire_typed_buf(args[5], 1, 'h', 2u, 0u, 0, "llrs_q8", &llr_b) < 0) {
+    if (acquire_typed_buf(args[5], 1, 'h', 2u, req_mat, has_req, "llrs_q8", &llr_b) < 0) {
         PyBuffer_Release(&var_b);
         PyBuffer_Release(&mat_b);
         PyBuffer_Release(&res_b);
@@ -2544,21 +3093,64 @@ static PyObject *py_vara_op_fast(PyObject *Py_UNUSED(self), PyObject *const *arg
         rep_obj = (NativeResultObj *)args[11];
     }
 
+    size_t req_in_bytes = 0u, req_llr_cnt = 0u, req_out_bytes = 0u;
+    int has_req_in = 0, has_req_llr = 0, has_req_out = 0;
+    if (op == 1u) {
+        req_out_bytes = 16u;
+        has_req_out = 1;
+    } else if (op == 2u) {
+        req_llr_cnt = 128u;
+        has_req_llr = 1;
+        req_out_bytes = sizeof(bobcat_round_t);
+        has_req_out = 1;
+    } else if (op == 3u) {
+        size_t tx_bits = 0u;
+        if (vara_rv_tx_bits_c(p.k, p.rate, rnd.rv, &tx_bits)) {
+            req_in_bytes = (size_t)((p.k - 80u) >> 3u);
+            req_out_bytes = (tx_bits + 7u) / 8u;
+            has_req_in = 1;
+            has_req_out = 1;
+        }
+    } else if (op == 4u) {
+        size_t tx_bits = 0u;
+        if (vara_rv_tx_bits_c(rnd.k, rnd.rate, rnd.rv, &tx_bits)) {
+            req_llr_cnt = tx_bits;
+            has_req_llr = 1;
+        }
+    } else if (op == 5u) {
+        if (vara_valid_k(st_obj->k)) {
+            req_out_bytes = (size_t)((st_obj->k - 80u) >> 3u);
+            has_req_out = 1;
+        }
+    } else if (op == 6u) {
+        req_out_bytes = 16u;
+        has_req_out = 1;
+        if (vara_valid_k(st_obj->k)) {
+            req_in_bytes = (size_t)((st_obj->k - 80u) >> 3u);
+            has_req_in = 1;
+        }
+    }
+
     Py_buffer in_buf, ref_buf, out_buf;
     int has_in = 0, has_ref = 0, has_out = 0;
     bobcat_llr_t llr_data = { NULL, 0u, 0u, 0u };
     bobcat_llr_t llr_ref = { NULL, 0u, 0u, 0u };
 
     if (op == 3u || op == 6u) {
-        if (acquire_byte_buf(args[5], 0, 0u, 0, "data", &in_buf) < 0) return NULL;
+        if (acquire_byte_buf(args[5], 0, req_in_bytes, has_req_in, "data", &in_buf) < 0) return NULL;
         has_in = 1;
     } else if (op == 2u || op == 4u) {
-        if (acquire_llr_buf(args[5], llr_w, 0u, 0, "llrs", &in_buf, &llr_data) < 0) return NULL;
+        if (acquire_llr_buf(args[5], llr_w, req_llr_cnt, has_req_llr, "llrs", &in_buf, &llr_data) < 0) return NULL;
         has_in = 1;
         if (args[7] != Py_None) {
             if (acquire_llr_buf(args[7], ref_w, 0u, 0, "reference_llrs", &ref_buf, &llr_ref) < 0) {
                 PyBuffer_Release(&in_buf);
                 return NULL;
+            }
+            if (llr_ref.count == 0u) {
+                PyBuffer_Release(&ref_buf);
+                PyBuffer_Release(&in_buf);
+                return raise_bobcat_status(BOBCAT_ERR_INVALID_ARG, "reference_llrs must be None or non-empty");
             }
             has_ref = 1;
         }
@@ -2572,8 +3164,7 @@ static PyObject *py_vara_op_fast(PyObject *Py_UNUSED(self), PyObject *const *arg
     }
 
     if (op != 4u) {
-        size_t req_sz = (op == 2u) ? sizeof(bobcat_round_t) : 0u;
-        if (acquire_byte_buf(args[10], 1, req_sz, (op == 2u) ? 1 : 0, "output", &out_buf) < 0) {
+        if (acquire_byte_buf(args[10], 1, req_out_bytes, has_req_out, "output", &out_buf) < 0) {
             release_ws_arg(&wsh);
             if (has_ref) PyBuffer_Release(&ref_buf);
             if (has_in) PyBuffer_Release(&in_buf);
@@ -2781,14 +3372,7 @@ PyMODINIT_FUNC PyInit__libbobcat_ext(void) {
             return NULL;
         }
     }
-    for (int i = 0; i < MODULE_SCRATCH_POOL_SLOTS; ++i) {
-        if (g_pool_scratch[i] == NULL) {
-            g_pool_scratch[i] = (BatchScratch *)calloc(1u, sizeof(BatchScratch));
-            if (g_pool_scratch[i] == NULL) {
-                return PyErr_NoMemory();
-            }
-        }
-    }
+
     PyObject *m = PyModule_Create(&ext_module);
     if (m == NULL) {
         return NULL;

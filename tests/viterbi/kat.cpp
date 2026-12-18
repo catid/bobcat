@@ -583,6 +583,28 @@ int main() {
         bobcat_rx_t rx_weak{ &pol_c, { clean_k9, 128u, 16u, 0u }, { ref32, 32u, 16u, 0u } };
         REQUIRE(bobcat_viterbi_wava_decode(&ctx, &pweak, &rx_weak, { wsk9, wk9 }, { out, 8u }, &rep) == BOBCAT_ERR_CALIBRATION);
         for (int i = 0; i < 8; ++i) REQUIRE(out[i] == 0xEEu);
+
+        // R2-P0-01: MLSE last_level / last_bit mismatch MUST fail closed under BOBCAT_TAIL_CELL!
+        bobcat_mlse_params_t pml_ok{ sizeof(pml_ok), BOBCAT_ABI_VERSION, BOBCAT_FM0, 128u, 1u, 1u, 1u, 0u };
+        bobcat_verify_policy_t pol_ml{};
+        REQUIRE(bobcat_verify_policy_init(&pol_ml, sizeof(pol_ml)) == BOBCAT_OK);
+        pol_ml.tail_mode = BOBCAT_TAIL_CELL;
+        pol_ml.fa_bits = 20u;
+        pol_ml.odds_bits = 10u;
+        pol_ml.looks = 1u;
+        pol_ml.calibration_id = bobcat::verify::find_calibrated_cell_id(
+            bobcat::verify::make_mlse_cell_tag(pml_ok), pol_ml);
+        REQUIRE(pol_ml.calibration_id != 0u);
+        bobcat_mlse_params_t pml_bad = pml_ok;
+        pml_bad.last_level = 0u;
+        int16_t ml_llrs[256];
+        for (int i = 0; i < 256; ++i) ml_llrs[i] = 2000;
+        uint8_t out_ml[16];
+        memset(out_ml, 0xEE, sizeof(out_ml));
+        bobcat_rx_t rx_ml{ &pol_ml, { ml_llrs, 256u, 16u, 0u }, { ref32, 32u, 16u, 0u } };
+        REQUIRE(bobcat_mlse_decode(&ctx, &pml_bad, &rx_ml, { wsk9, wk9 }, { out_ml, 16u }, &rep) == BOBCAT_ERR_CALIBRATION);
+        for (int i = 0; i < 16; ++i) REQUIRE(out_ml[i] == 0xEEu);
+        for (int i = 0; i < 8; ++i) REQUIRE(out[i] == 0xEEu);
         free(wsk9);
     }
 

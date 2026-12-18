@@ -336,6 +336,7 @@ struct CellRawResult {
     uint64_t n_false_event_t = 0ULL;
     uint64_t n_corrupted_frames = 0ULL;
     uint64_t n_total_bit_flips = 0ULL;
+    uint64_t n_forced_erasures = 0ULL;
 };
 
 static CellRawResult run_one_cell(
@@ -352,10 +353,10 @@ static CellRawResult run_one_cell(
     pol.fa_bits = spec.fa_bits;
     pol.odds_bits = spec.odds_bits;
     pol.looks = spec.looks;
-    pol.calibration_id = bobcat::verify::find_calibrated_cell_id(spec.decoder_tag, pol);
+    pol.calibration_id = bobcat::verify::find_calibrated_cell_id(spec.spec, pol);
     if (pol.calibration_id == 0u) {
-        std::fprintf(stderr, "Missing bootstrap calibration_id for %s (tag=0x%08x)\n",
-                     spec.profile, spec.decoder_tag);
+        std::fprintf(stderr, "Missing bootstrap calibration_id for %s (family=%u)\n",
+                     spec.profile, spec.spec.family);
         std::abort();
     }
 
@@ -382,25 +383,16 @@ static CellRawResult run_one_cell(
     bobcat_ldpc_hf_params_t p_ldpc{};
     bobcat_vara_hf_params_t p_vara{};
     bobcat_round_t vara_r0{};
+    bobcat_round_t vara_r1{};
+    uint32_t vara_rv0_bits = 0u;
+    uint32_t vara_rv1_bits = 0u;
+    uint32_t rs_erased_bits = 0u;
 
     SplitMix64 setup_rng(spec.seed ^ 0xA5A55A5AF0F00F0FULL);
     AlignedBuf setup_ws(2097152u);
-    uint32_t cpp_tag = 0u;
+    bobcat::verify::DecoderCellSpec cpp_spec = bobcat::verify::kVerifyStandaloneCellTag;
 
-    if (spec.family_id == 0u) {
-        cpp_tag = bobcat::verify::make_verify_cell_tag();
-        cw_bits = 128u;
-        msg_bytes = 16u;
-        if (bobcat_verify_workspace_bytes(64u, &ws_bytes) != BOBCAT_OK) std::abort();
-        for (uint32_t b = 0u; b < kBank; ++b) {
-            msg_bank[b].resize(16u);
-            for (uint32_t j = 0u; j < 16u; ++j) {
-                msg_bank[b][j] = static_cast<uint8_t>(setup_rng.next() & 0xFFu);
-            }
-            msg_bank[b][0] = static_cast<uint8_t>(b);
-            cw_bank[b] = msg_bank[b];
-        }
-    } else if (spec.family_id == 1u) {
+    if (spec.family_id == 1u) {
         p_rs.struct_bytes = sizeof(p_rs);
         p_rs.abi_version = BOBCAT_ABI_VERSION;
         p_rs.n = spec.p[0];
@@ -410,13 +402,17 @@ static CellRawResult run_one_cell(
         p_rs.prim = spec.p[4];
         p_rs.basis = spec.p[5];
         p_rs.soft_mode = spec.p[6];
-        cpp_tag = bobcat::verify::make_rs1b_cell_tag(p_rs);
+        rs_erased_bits = spec.p[7];
         if (bobcat_rs1b_workspace_bytes(&p_rs, 1u, &ws_bytes) != BOBCAT_OK) std::abort();
         cw_bits = p_rs.n * 8u;
         msg_bytes = p_rs.n;
         if (p_rs.soft_mode == BOBCAT_RS_BIT_ERASURES) {
             rs_er_mask.assign(p_rs.n, 0u);
-            for (uint32_t u = 0u; u < 16u; ++u) rs_er_mask[u] = 0xFFu;
+            const uint32_t full_bytes = rs_erased_bits / 8u;
+            for (uint32_t u = 0u; u < full_bytes && u < p_rs.n; ++u) rs_er_mask[u] = 0xFFu;
+            cpp_spec = bobcat::verify::make_rs1b_cell_tag(p_rs, rs_erased_bits, rs_er_mask.data());
+        } else {
+            cpp_spec = bobcat::verify::make_rs1b_cell_tag(p_rs, 0u, nullptr);
         }
         for (uint32_t b = 0u; b < kBank; ++b) {
             std::vector<uint8_t> m(p_rs.k);
@@ -428,7 +424,7 @@ static CellRawResult run_one_cell(
         }
     } else if (spec.family_id == 2u) {
         p_qr = { sizeof(p_qr), BOBCAT_ABI_VERSION, spec.p[0], spec.p[1] };
-        cpp_tag = bobcat::verify::make_qr_header_cell_tag(p_qr.profile, p_qr.copies);
+        cpp_spec = bobcat::verify::make_qr_header_cell_tag(p_qr.profile, p_qr.copies);
         if (bobcat_qr_header_workspace_bytes(&p_qr, &ws_bytes) != BOBCAT_OK) std::abort();
         const uint32_t wlen = (p_qr.profile == BOBCAT_QR_FORMAT) ? 15u : 18u;
         cw_bits = wlen * p_qr.copies;
@@ -452,13 +448,13 @@ static CellRawResult run_one_cell(
         p_sh.profile = spec.p[0];
         p_sh.algorithm = spec.p[1];
         if (p_sh.profile == BOBCAT_SHORT_BT_HEC) {
-            p_sh.uap = 0x47u;
+            p_sh.uap = spec.p[2];
         } else if (p_sh.profile == BOBCAT_SHORT_TC63 && spec.p[2] != 0u) {
             p_sh.uap = BOBCAT_TC63_IGNORE_FILLER;
         } else {
             p_sh.uap = 0u;
         }
-        cpp_tag = bobcat::verify::make_golay_short_cell_tag(p_sh);
+        cpp_spec = bobcat::verify::make_golay_short_cell_tag(p_sh);
         if (bobcat_golay_short_workspace_bytes(&p_sh, &ws_bytes) != BOBCAT_OK) std::abort();
         const ShortDim d = kShortDims[p_sh.profile];
         cw_bits = d.obs_bits;
@@ -499,7 +495,7 @@ static CellRawResult run_one_cell(
             p_vit.puncture = 1ULL;
             p_vit.period = 1u;
         }
-        cpp_tag = bobcat::verify::make_viterbi_wava_cell_tag(p_vit);
+        cpp_spec = bobcat::verify::make_viterbi_wava_cell_tag(p_vit);
         if (bobcat_viterbi_wava_workspace_bytes(&p_vit, &ws_bytes) != BOBCAT_OK) std::abort();
         const uint32_t user_bits = (p_vit.profile == BOBCAT_TRELLIS_M17_LSF) ? 224u : p_vit.data_bits;
         msg_bytes = (user_bits + 7u) / 8u;
@@ -529,9 +525,9 @@ static CellRawResult run_one_cell(
         p_ml.data_bits = spec.p[1];
         p_ml.m = spec.p[2];
         p_ml.list = spec.p[3];
-        p_ml.last_level = 1u;
-        p_ml.last_bit = (p_ml.line_code == BOBCAT_FM0) ? 0u : 1u;
-        cpp_tag = bobcat::verify::make_mlse_cell_tag(p_ml.line_code, p_ml.data_bits, p_ml.m, p_ml.list);
+        p_ml.last_level = spec.p[4];
+        p_ml.last_bit = spec.p[5];
+        cpp_spec = bobcat::verify::make_mlse_cell_tag(p_ml);
         if (bobcat_mlse_workspace_bytes(&p_ml, &ws_bytes) != BOBCAT_OK) std::abort();
         msg_bytes = (p_ml.data_bits + 7u) / 8u;
         cw_bits = 2u * p_ml.data_bits;
@@ -569,7 +565,7 @@ static CellRawResult run_one_cell(
             fill_custom_osd_generator(p_osd.n, p_osd.k, custom_osd_gen);
             p_osd.generator = { custom_osd_gen.data(), custom_osd_gen.size() };
         }
-        cpp_tag = bobcat::verify::make_osd_cell_tag(p_osd);
+        cpp_spec = bobcat::verify::make_osd_cell_tag(p_osd);
         if (bobcat_osd_workspace_bytes(&p_osd, &ws_bytes) != BOBCAT_OK) std::abort();
         cw_bits = p_osd.n;
         msg_bytes = (p_osd.k + 7u) / 8u;
@@ -595,7 +591,7 @@ static CellRawResult run_one_cell(
         p_ldpc.iterations = spec.p[1];
         p_ldpc.order = spec.p[2];
         p_ldpc.fold_crc = spec.p[3];
-        cpp_tag = bobcat::verify::make_ldpc_hf_cell_tag(p_ldpc);
+        cpp_spec = bobcat::verify::make_ldpc_hf_cell_tag(p_ldpc);
         if (bobcat_ldpc_hf_workspace_bytes(&p_ldpc, &ws_bytes) != BOBCAT_OK) std::abort();
         const LdpcDim d = kLdpcDims[p_ldpc.graph];
         cw_bits = d.n_wire;
@@ -622,12 +618,19 @@ static CellRawResult run_one_cell(
             sizeof(p_vara), BOBCAT_ABI_VERSION, spec.p[0], spec.p[1],
             BOBCAT_CONTROL_WAVA, 0x1234u, 0x5678u, 0u
         };
-        cpp_tag = bobcat::verify::make_vara_hf_bulk_cell_tag(p_vara.k, p_vara.rate);
+        const uint32_t seen_mask = spec.p[2];
+        const uint32_t comb_cnt = spec.p[3];
+        cpp_spec = bobcat::verify::make_vara_hf_bulk_cell_tag(p_vara.k, p_vara.rate, seen_mask, comb_cnt);
         if (bobcat_vara_hf_workspace_bytes(&p_vara, &ws_bytes) != BOBCAT_OK) std::abort();
         if (bobcat_vara_hf_state_bytes(&p_vara, &vara_st_bytes) != BOBCAT_OK) std::abort();
         vara_r0 = { BOBCAT_HF_DATA, 0u, 0u, 0u, p_vara.session, p_vara.sequence, p_vara.k, p_vara.rate };
+        vara_r1 = { BOBCAT_HF_DATA, 1u, 0u, 0u, p_vara.session, p_vara.sequence, p_vara.k, p_vara.rate };
         msg_bytes = (p_vara.k - 80u) / 8u;
-        cw_bits = 2u * p_vara.k;
+        vara_rv0_bits = 2u * p_vara.k;
+        vara_rv1_bits = (comb_cnt == 2u) ? ((p_vara.k >> 2u) + p_vara.k) : 0u;
+        cw_bits = vara_rv0_bits + vara_rv1_bits;
+        const uint32_t rv0_bytes = vara_rv0_bits / 8u;
+        const uint32_t rv1_bytes = vara_rv1_bits / 8u;
         const uint32_t cw_bytes = cw_bits / 8u;
         for (uint32_t b = 0u; b < kBank; ++b) {
             msg_bank[b].assign(msg_bytes, 0u);
@@ -636,14 +639,19 @@ static CellRawResult run_one_cell(
             cw_bank[b].assign(cw_bytes, 0u);
             if (bobcat_vara_hf_encode(&ctx, &p_vara, &vara_r0, { msg_bank[b].data(), msg_bytes },
                                       setup_ws.rw(ws_bytes),
-                                      { cw_bank[b].data(), cw_bytes }) != BOBCAT_OK) std::abort();
+                                      { cw_bank[b].data(), rv0_bytes }) != BOBCAT_OK) std::abort();
+            if (comb_cnt == 2u) {
+                if (bobcat_vara_hf_encode(&ctx, &p_vara, &vara_r1, { msg_bank[b].data(), msg_bytes },
+                                          setup_ws.rw(ws_bytes),
+                                          { cw_bank[b].data() + rv0_bytes, rv1_bytes }) != BOBCAT_OK) std::abort();
+            }
         }
     } else if (spec.family_id == 10u) {
         p_vara = {
             sizeof(p_vara), BOBCAT_ABI_VERSION, 512u, BOBCAT_RATE_1_2,
             spec.p[0], 0x2468u, 0x1357u, 0u
         };
-        cpp_tag = bobcat::verify::make_vara_hf_ctrl_cell_tag(p_vara.control);
+        cpp_spec = bobcat::verify::make_vara_hf_ctrl_cell_tag(p_vara.control);
         if (bobcat_vara_hf_workspace_bytes(&p_vara, &ws_bytes) != BOBCAT_OK) std::abort();
         cw_bits = 128u;
         msg_bytes = sizeof(bobcat_round_t);
@@ -667,10 +675,9 @@ static CellRawResult run_one_cell(
         std::abort();
     }
 
-    // Machine-verify C++ DecoderCellTag == Python gen_cells.py DecoderCellTag!
-    if (cpp_tag != spec.decoder_tag) {
-        std::fprintf(stderr, "C++ vs Python DecoderCellTag mismatch on %s: cpp=0x%08x py=0x%08x\n",
-                     spec.profile, cpp_tag, spec.decoder_tag);
+    // Machine-verify lossless C++ DecoderCellSpec == Python gen_cells.py DecoderCellSpec!
+    if (!cpp_spec.equals(spec.spec)) {
+        std::fprintf(stderr, "C++ vs Python DecoderCellSpec mismatch on %s!\n", spec.profile);
         std::abort();
     }
 
@@ -689,54 +696,7 @@ static CellRawResult run_one_cell(
         bobcat_result_t rep{};
         bobcat_status_t st = BOBCAT_OK;
 
-        if (spec.family_id == 0u) {
-            struct RawCand { int64_t lo; int64_t hi; uint32_t orig; };
-            RawCand raw[64];
-            int64_t base_lo = -int64_t{6} * int64_t{65536};
-            int64_t base_hi = -int64_t{6} * int64_t{65536};
-            uint16_t abs_m[128];
-            uint8_t sgn_b[128];
-            for (uint32_t i = 0u; i < cw_bits; ++i) {
-                const int32_t ell = llrs_q8[i];
-                const uint32_t mag = static_cast<uint32_t>(ell < 0 ? -ell : ell);
-                abs_m[i] = static_cast<uint16_t>(mag);
-                sgn_b[i] = (ell < 0) ? 1u : 0u;
-                if (pol.model != BOBCAT_MODEL_REFERENCE) {
-                    const int64_t clo = (mag <= 8192u) ? static_cast<int64_t>(kLogAddCeilQ16[mag]) : int64_t{1};
-                    const int64_t chi = (mag <= 8192u) ? static_cast<int64_t>(kLogAddFloorQ16[mag]) : int64_t{0};
-                    base_lo += int64_t{65536} - clo;
-                    base_hi += int64_t{65536} - chi;
-                }
-            }
-            for (uint32_t j = 0u; j < 64u; ++j) {
-                const uint8_t *cb = cw_bank[j].data();
-                int64_t dis = 0;
-                for (uint32_t i = 0u; i < cw_bits; ++i) {
-                    if (get_bit_msb(cb, i) != sgn_b[i]) {
-                        dis += abs_m[i];
-                    }
-                }
-                const int64_t d16 = dis * int64_t{256};
-                raw[j] = { base_lo - d16, base_hi - d16, j };
-            }
-            std::sort(raw, raw + 64u, [](const RawCand &a, const RawCand &b) {
-                if (a.hi != b.hi) return a.hi > b.hi;
-                if (a.lo != b.lo) return a.lo > b.lo;
-                return a.orig < b.orig;
-            });
-            bobcat_candidate_t cands[64];
-            for (uint32_t j = 0u; j < 64u; ++j) {
-                cands[j] = { raw[j].lo, raw[j].hi, j,
-                             BOBCAT_CHECK_SYNDROME | BOBCAT_CHECK_REENCODE, 0u, 16u };
-            }
-            int64_t ref_lo = 0, ref_hi = 0;
-            score_template_q8_local(ref_q8, nullptr, ref_bits, 0u, &ref_lo, &ref_hi);
-            bobcat_evidence_t ev{ sizeof(ev), BOBCAT_ABI_VERSION, 0u, 0u, BOBCAT_LOG_ZERO, ref_lo };
-            bobcat_verify_result_t vr{};
-            st = bobcat_verify(&ctx, &pol, &ev, cands, 64u, ws_buf.rw(ws_bytes), &vr);
-            if (st != BOBCAT_OK || vr.accepted != 1u || vr.winner >= 64u) return 0;
-            return (raw[vr.winner].orig == b_idx) ? 1 : -1;
-        } else if (spec.family_id == 1u) {
+        if (spec.family_id == 1u) {
             const bobcat_ro_t er = rs_er_mask.empty()
                 ? bobcat_ro_t{ nullptr, 0u }
                 : bobcat_ro_t{ rs_er_mask.data(), rs_er_mask.size() };
@@ -762,7 +722,14 @@ static CellRawResult run_one_cell(
         } else if (spec.family_id == 9u) {
             bobcat_vara_state_t *vs = nullptr;
             if (bobcat_vara_hf_init(&ctx, &p_vara, st_buf.rw(vara_st_bytes), &vs) != BOBCAT_OK) std::abort();
-            if (bobcat_vara_hf_combine(&ctx, vs, &vara_r0, &rx, ws_buf.rw(ws_bytes)) != BOBCAT_OK) std::abort();
+            if (spec.p[3] == 2u) {
+                bobcat_rx_t rx0{ &pol, { llrs_q8, vara_rv0_bits, 16u, 0u }, { ref_q8, 128u, 16u, 0u } };
+                bobcat_rx_t rx1{ &pol, { llrs_q8 + vara_rv0_bits, vara_rv1_bits, 16u, 0u }, { ref_q8 + 128u, 128u, 16u, 0u } };
+                if (bobcat_vara_hf_combine(&ctx, vs, &vara_r0, &rx0, ws_buf.rw(ws_bytes)) != BOBCAT_OK) std::abort();
+                if (bobcat_vara_hf_combine(&ctx, vs, &vara_r1, &rx1, ws_buf.rw(ws_bytes)) != BOBCAT_OK) std::abort();
+            } else {
+                if (bobcat_vara_hf_combine(&ctx, vs, &vara_r0, &rx, ws_buf.rw(ws_bytes)) != BOBCAT_OK) std::abort();
+            }
             st = bobcat_vara_hf_decode(&ctx, vs, ws_buf.rw(ws_bytes), { out_buf, msg_bytes }, &rep);
         } else if (spec.family_id == 10u) {
             bobcat_round_t dec_rnd{};
@@ -792,7 +759,7 @@ static CellRawResult run_one_cell(
                 clean_llr[i] = get_bit_msb(cw_bank[b].data(), i) ? int16_t{-3200} : int16_t{3200};
             }
             if (!rs_er_mask.empty()) {
-                for (uint32_t u = 0u; u < 128u; ++u) clean_llr[u] = static_cast<int16_t>(-clean_llr[u]);
+                for (uint32_t u = 0u; u < rs_erased_bits; ++u) clean_llr[u] = static_cast<int16_t>(-clean_llr[u]);
             }
             if (eval_single(b, clean_llr.data(), clean_ref.data(), setup_ws, st_buf, out_buf.data()) != 1) {
                 std::fprintf(stderr, "Clean bank self-verify failed for %s bank=%u\n", spec.profile, b);
@@ -828,8 +795,15 @@ static CellRawResult run_one_cell(
                 const uint32_t b_idx = static_cast<uint32_t>(tr & (kBank - 1u));
                 uint32_t flips = chan.sample_bpsk_bits_q8(rng, cw_bank[b_idx].data(), cw_bits, llrs.data());
                 if (!rs_er_mask.empty()) {
-                    for (uint32_t u = 0u; u < 128u; ++u) llrs[u] = static_cast<int16_t>(-llrs[u]);
-                    flips += 128u;
+                    // Exclude forced erasure positions from AWGN bit-flip count (R2-P2-03)
+                    uint32_t awgn_non_erased_flips = 0u;
+                    for (uint32_t i = rs_erased_bits; i < cw_bits; ++i) {
+                        const uint32_t tx_b = get_bit_msb(cw_bank[b_idx].data(), i);
+                        const uint32_t rx_b = (llrs[i] < 0) ? 1u : 0u;
+                        if (tx_b != rx_b) ++awgn_non_erased_flips;
+                    }
+                    for (uint32_t u = 0u; u < rs_erased_bits; ++u) llrs[u] = static_cast<int16_t>(-llrs[u]);
+                    flips = awgn_non_erased_flips;
                 }
                 if (flips > 0u) {
                     ++loc_cf;
@@ -852,7 +826,8 @@ static CellRawResult run_one_cell(
     }
     for (auto &th : workers) th.join();
 
-    return { eff_trials, tot_ev.load(), tot_fa.load(), tot_cf.load(), tot_bf.load() };
+    const uint64_t forced_er = (!rs_er_mask.empty()) ? (static_cast<uint64_t>(rs_erased_bits) * eff_trials) : 0ULL;
+    return { eff_trials, tot_ev.load(), tot_fa.load(), tot_cf.load(), tot_bf.load(), forced_er };
 }
 
 } // namespace
@@ -919,7 +894,8 @@ int main(int argc, char **argv) {
           << ", \"n_event_t\": " << r.n_event_t
           << ", \"n_false_event_t\": " << r.n_false_event_t
           << ", \"n_corrupted_frames\": " << r.n_corrupted_frames
-          << ", \"n_total_bit_flips\": " << r.n_total_bit_flips << "}"
+          << ", \"n_total_bit_flips\": " << r.n_total_bit_flips
+          << ", \"n_forced_erasures\": " << r.n_forced_erasures << "}"
           << ((idx + 1u < end_idx) ? ",\n" : "\n");
         f.flush();
     }
