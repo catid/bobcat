@@ -848,6 +848,10 @@ def check_arm64_disassembly_rules(
         base_m = raw_m if raw_m.startswith(".") else raw_m.split(".")[0]
         ops = toks[1] if len(toks) > 1 else ""
 
+        # GNU objdump prints direct branch targets in bare hex, e.g. "cbz x4, d4".
+        # Exclude only the address, never the tested register or a memory operand.
+        if base_m in ("b", "bl", "cbz", "cbnz", "tbz", "tbnz"):
+            ops = re.sub(r"(?:^|,\s*)[0-9a-f]+$", "", ops)
         if forbid_all_simd and ARM_SIMD_FP_REG_RE.search(ops):
             errors.append(f"{label}: forbidden SIMD/FP register in -mgeneral-regs-only ARM64 baseline TU: '{raw_line}'")
             break
@@ -1340,6 +1344,10 @@ def parse_shared_readelf(
                 bad_undef.append(undef_base)
             continue
 
+        # AArch64 GNU ld emits local section descriptors in .dynsym.
+        if sym_type == "SECTION" and bind == "LOCAL" and ndx.isdecimal():
+            continue
+
         if sym_type in LINKER_DATA_READELF_TYPES and raw_name in IGNORED_LINKER_DATA_DYNSYMS:
             continue
 
@@ -1591,7 +1599,7 @@ def build_symbol_tier_map(objs_by_tier: Dict[str, List[Path]], errors: List[str]
     norm_to_tier: Dict[str, str] = {}
     nm_bin = pick_tool("nm", "llvm-nm-20", "llvm-nm")
     for tier, objs in objs_by_tier.items():
-        if tier in ("NEON_V80", "NEON_PMULL", "WASM_SIMD128"):
+        if tier == "WASM_SIMD128":
             continue
         for obj in objs:
             nm_out = subprocess.run([nm_bin, "-C", "--defined-only", str(obj)], check=True, capture_output=True, text=True).stdout
@@ -1615,7 +1623,7 @@ def build_symbol_tier_map(objs_by_tier: Dict[str, List[Path]], errors: List[str]
     return sym_to_tier
 
 
-def verify_x86_64_linked_elf(elf_path: Path) -> Optional[str]:
+def verify_linked_elf(elf_path: Path) -> Optional[str]:
     if not elf_path.is_file():
         return f"linked ELF does not exist: {elf_path}"
     raw = elf_path.read_bytes()[:20]
@@ -1626,8 +1634,8 @@ def verify_x86_64_linked_elf(elf_path: Path) -> Optional[str]:
     e_type, e_machine = struct.unpack_from("<HH", raw, 16)
     if e_type not in (2, 3):  # ET_EXEC=2, ET_DYN=3
         return f"expected ET_EXEC/ET_DYN linked ELF, got e_type={e_type} (ET_REL rejected)"
-    if e_machine != 62:  # EM_X86_64=62
-        return f"expected x86-64 linked ELF (EM_X86_64=62), got e_machine={e_machine}"
+    if e_machine not in (62, 183):  # EM_X86_64, EM_AARCH64
+        return f"expected x86-64 or AArch64 linked ELF, got e_machine={e_machine}"
     return None
 
 
@@ -1712,6 +1720,28 @@ def audit_disassembly_by_symbol_tier(
     return insn_count, leaks
 
 
+def audit_arm64_linked_disassembly(
+    label: str, dis: str, sym_to_tier: Dict[str, str], errors: List[str], *, is_library_so: bool,
+) -> int:
+    """Check linked code with the same ISA rules as the originating objects."""
+    normalized = {normalize_clone_name(k): v for k, v in sym_to_tier.items()}
+    count = 0
+    # Unmapped test harness code may use ordinary ASIMD and save vectors.
+    default = "BASELINE" if is_library_so else "HOST_BASELINE"
+    parts = re.split(r"(?m)^[0-9a-fA-F]+ <(.+)>:$", dis)
+    for sym, body in zip(parts[1::2], parts[2::2]):
+        tier = resolve_symbol_tier(sym, sym_to_tier, normalized, set(), default)
+        mnemonics, asm, _ = parse_disassembly_text(body)
+        count += len(mnemonics)
+        errors.extend(check_arm64_disassembly_rules(
+            f"{label}: <{sym}>", mnemonics, asm,
+            allow_crypto_pmull_aes=tier == "NEON_PMULL",
+            check_q_spills=tier != "HOST_BASELINE",
+            forbid_all_simd=tier in ("BASELINE", "SCALAR"),
+        ))
+    return count
+
+
 def audit_linked_elf(
     elf_path: Path,
     sym_to_tier: Dict[str, str],
@@ -1720,7 +1750,7 @@ def audit_linked_elf(
     *,
     is_library_so: bool,
 ) -> int:
-    elf_err = verify_x86_64_linked_elf(elf_path)
+    elf_err = verify_linked_elf(elf_path)
     if elf_err is not None:
         errors.append(f"{elf_path.name}: {elf_err}")
         return 0
@@ -1731,6 +1761,13 @@ def audit_linked_elf(
         capture_output=True,
         text=True,
     ).stdout
+    if struct.unpack_from("<H", elf_path.read_bytes(), 18)[0] == 183:
+        count = audit_arm64_linked_disassembly(
+            elf_path.name, dis, sym_to_tier, errors, is_library_so=is_library_so,
+        )
+        if not count:
+            errors.append(f"{elf_path.name}: decoded 0 AArch64 instructions in linked ELF")
+        return count
     default_tier = "BASELINE" if is_library_so else "HOST_BASELINE"
     insn_count, _ = audit_disassembly_by_symbol_tier(
         elf_path.name,
@@ -1832,6 +1869,17 @@ def run_selftest() -> None:
     m_ao, a_ao, _ = parse_disassembly_text(arm_base_ok)
     expect(not check_arm64_disassembly_rules("arm_base_ok", m_ao, a_ao, forbid_all_simd=True),
            "ARM64 baseline falsely rejected pure GPR eor/b/ret")
+
+    linked = (
+        "00000000 <core>:\n   0:\tb40006a4\tcbz\tx4, d4 <core+0xd4>\n"
+        "   4:\t54000560\tb.eq\tb0 <core+0xb0>\n" + arm_base_bad
+    )
+    arm_errors: List[str] = []
+    count = audit_arm64_linked_disassembly(
+        "linked", linked, {"f": "NEON_V80"}, arm_errors, is_library_so=True)
+    expect(count == 3 and not arm_errors, f"bad ARM64 symbol ownership: {arm_errors}")
+    audit_arm64_linked_disassembly("linked", linked, {"f": "SCALAR"}, arm_errors, is_library_so=False)
+    expect(len(arm_errors) == 1 and "<f>" in arm_errors[0], "linked ARM64 scalar SIMD leak missed")
 
     # 2. x86-64 per-tier isolation (BASELINE, SCALAR, SSSE3, AVX2, AVX2_GFNI, AVX512, AVX512_GFNI)
     expect(check_x86_single_insn("BASELINE", "pxor", "pxor %xmm0, %xmm0", "66 0f ef c0") is not None,
@@ -1993,6 +2041,7 @@ def run_selftest() -> None:
         "  000000: Rev: 1  Flags: BASE  Index: 1  Cnt: 1  Name: libbobcat.so.1",
         "  0x001c: Rev: 1  Flags: none  Index: 2  Cnt: 1  Name: BOBCAT_1.0",
     ])
+    dynsym_lines.append("  52: 0000000000001000     0 SECTION LOCAL DEFAULT   10 .init")
     got, non_oc, bad_u, ok_vd, v_errs = parse_shared_readelf("\n".join(dynsym_lines), "\n".join(ver_lines))
     expect(got == FROZEN_BOBCAT_1_0_EXPORTS and not non_oc and not bad_u and ok_vd and not v_errs,
            f"valid 50-export ELF fixture failed: non_oc={non_oc}, bad_u={bad_u}, ok_vd={ok_vd}, v_errs={v_errs}")

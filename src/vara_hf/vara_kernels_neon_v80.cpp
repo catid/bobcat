@@ -17,7 +17,9 @@ static void qrn_scale_tones_neon(
     size_t i = 0u;
     if (variance_q24 == 0u) {
         const int16x8_t z = vdupq_n_s16(0);
+        #if defined(__clang__)
         #pragma clang loop unroll(disable)
+        #endif
         for (; i + 8u <= tones; i += 8u) {
             vst1q_s16(out_llrs_q8 + i, z);
         }
@@ -30,7 +32,9 @@ static void qrn_scale_tones_neon(
         const int16x8_t cpos = vdupq_n_s16(4096);
         const int16x8_t cneg = vdupq_n_s16(-4096);
         const int16x8_t z = vdupq_n_s16(0);
+        #if defined(__clang__)
         #pragma clang loop unroll(disable)
+        #endif
         for (; i + 8u <= tones; i += 8u) {
             const int16x8_t y = vld1q_s16(matched_q12 + i);
             int16x8_t r = vbslq_s16(vcgtq_s16(y, z), cpos, z);
@@ -56,7 +60,9 @@ static void qrn_scale_tones_neon(
     const int32x4_t va_neg = vdupq_n_s32(-winsor_a);
     const uint32x2_t vrecip = vdup_n_u32(recip);
 
+    #if defined(__clang__)
     #pragma clang loop unroll(disable)
+    #endif
     for (; i + 4u <= tones; i += 4u) {
         const int32x4_t yw = vminq_s32(va_pos, vmaxq_s32(va_neg, vmovl_s16(vld1_s16(matched_q12 + i))));
         const uint32x4_t mag = vreinterpretq_u32_s32(vabsq_s32(yw));
@@ -187,7 +193,9 @@ static void qc_ldpc_row_deg4_neon(
     const int16x8_t c7 = vdupq_n_s16(7);
     const int16x8_t z = vdupq_n_s16(0);
 
+    #if defined(__clang__)
     #pragma clang loop unroll(disable)
+    #endif
     for (uint32_t t = 0u; t < Z; t += 8u) {
         const int16x8_t u0 = vsubq_s16(vld1q_s16(v0 + t), vmovl_s8(vld1_s8(m0 + t)));
         const int16x8_t u1 = vsubq_s16(vld1q_s16(v1 + t), vmovl_s8(vld1_s8(m1 + t)));
@@ -233,7 +241,9 @@ static void qc_ldpc_row_deg5_neon(
     const int16x8_t c7 = vdupq_n_s16(7);
     const int16x8_t z = vdupq_n_s16(0);
 
+    #if defined(__clang__)
     #pragma clang loop unroll(disable)
+    #endif
     for (uint32_t t = 0u; t < Z; t += 8u) {
         const int16x8_t u0 = vsubq_s16(vld1q_s16(v0 + t), vmovl_s8(vld1_s8(m0 + t)));
         const int16x8_t u1 = vsubq_s16(vld1q_s16(v1 + t), vmovl_s8(vld1_s8(m1 + t)));
@@ -303,7 +313,9 @@ static int64_t dot_codeword_llr_q8_neon(
     int64x2_t acc = vdupq_n_s64(0);
     const size_t full_bytes = bit_count >> 3u;
 
+    #if defined(__clang__)
     #pragma clang loop unroll(disable)
+    #endif
     for (size_t bi = 0u; bi < full_bytes; ++bi) {
         const uint32x4_t bv = vdupq_n_u32(static_cast<uint32_t>(codeword_msb[bi]));
         const int32x4_t l0 = vld1q_s32(llr_sums_q8 + (bi << 3u));
