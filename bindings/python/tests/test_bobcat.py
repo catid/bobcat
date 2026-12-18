@@ -2609,3 +2609,320 @@ def test_r4_p1_04_05_06_and_boundary_hardening() -> None:
                     over_obs_ref, 16, 1, vws, bytearray(8), 8, bobcat.Result(), 1,
                 )
             assert exc_32k.value.status == bobcat.Status.ERR_INVALID_ARG
+
+
+def test_r4_p1_06_error_exit_scratch_release_ordering() -> None:
+    """R4-P1-06: Hard and soft batch error exits MUST detach & release scratch (and raw pool/ws claims)
+    and release caller buffers STRICTLY BEFORE Python exception construction runs."""
+
+    def _bits_to_llrs_q8(packed: bytes, n_bits: int, mag: int = 4096) -> array.array:
+        return array.array("h", [-mag if ((packed[i >> 3] >> (7 - (i & 7))) & 1) else mag for i in range(n_bits)])
+
+    def _aligned_raw(req_bytes: int) -> tuple[bytearray, memoryview]:
+        backing = bytearray(req_bytes + 128)
+        addr = _ffi.ctypes.addressof((_ffi.ctypes.c_char * len(backing)).from_buffer(backing))
+        off = (64 - (addr % 64)) % 64
+        return backing, memoryview(backing)[off : off + req_bytes]
+
+    with bobcat.Context() as ctx:
+        pol2 = bobcat.VerifyPolicy(odds_bits=8, looks=2)
+        rs = bobcat.Rs1b.qr_v1h(ctx, policy=pol2)
+        msgs2 = (b"BOBCAT-QR" * 2)[: 2 * rs.k]
+        cws2 = rs.encode(msgs2, words=2)
+        llrs2 = _bits_to_llrs_q8(cws2, 2 * rs.n * 8, mag=4096)
+
+        bad_cws2 = bytearray(cws2)
+        for i in range(12):
+            bad_cws2[i] ^= 0xFF
+        bad_cws2_bytes = bytes(bad_cws2)
+        zero_llrs2 = array.array("h", [0] * (2 * rs.n * 8))
+
+        closed_ctx = bobcat.Context()
+        rs_closed = bobcat.Rs1b.qr_v1h(closed_ctx, policy=pol2)
+        closed_ctx.close()
+
+        order_errs: list[str] = []
+        events: list[str] = []
+        active_case: dict[str, object] = {"tag": "", "ws": None, "in_hook": False}
+
+        def _probe_ws_free(tag: str, target_ws: object) -> None:
+            # 1) Same-thread decode: immediately fails with reentrant scratch / ERR_OVERLAP if still held!
+            st_out = bytearray(2 * rs.n)
+            st_reps = (bobcat.Result(), bobcat.Result())
+            try:
+                rs.decode_into(cws2, target_ws, st_out, st_reps, words=2)
+                if bytes(st_out) != bytes(cws2):
+                    order_errs.append(f"{tag}: same-thread probe output mismatch")
+            except BaseException as exc:  # pragma: no cover
+                order_errs.append(f"{tag}: same-thread probe failed: {exc!r}")
+
+            # 2) Bounded cross-thread decode: deadlocks (times out) if ws->scratch_in_use is still held!
+            def _worker() -> None:
+                try:
+                    w_out = bytearray(2 * rs.n)
+                    w_reps = (bobcat.Result(), bobcat.Result())
+                    rs.decode_into(cws2, target_ws, w_out, w_reps, words=2)
+                    if bytes(w_out) != bytes(cws2):
+                        order_errs.append(f"{tag}: cross-thread probe output mismatch")
+                except BaseException as exc:  # pragma: no cover
+                    order_errs.append(f"{tag}: cross-thread probe failed: {exc!r}")
+
+            th = threading.Thread(target=_worker)
+            th.start()
+            th.join(timeout=5.0)
+            if th.is_alive():
+                order_errs.append(f"{tag}: cross-thread probe DEADLOCKED waiting on scratch!")
+
+        hook_classes = (
+            bobcat.BobcatInvalidArgError,
+            bobcat.BobcatUncorrectableError,
+            bobcat.BobcatRejectedError,
+            bobcat.BobcatStateError,
+        )
+        saved_inits: dict[type, object] = {}
+
+        def _make_hook(orig_init: object):
+            def _hooked_init(self: BaseException, *args: object, **kwargs: object) -> None:
+                if orig_init is not None:
+                    orig_init(self, *args, **kwargs)  # type: ignore[misc]
+                else:
+                    BaseException.__init__(self, *args, **kwargs)
+                tag = str(active_case["tag"])
+                target_ws = active_case["ws"]
+                if tag and target_ws is not None and not active_case["in_hook"]:
+                    active_case["in_hook"] = True
+                    try:
+                        events.append(f"exc_init:{tag}")
+                        _probe_ws_free(f"exc_init:{tag}", target_ws)
+                    finally:
+                        active_case["in_hook"] = False
+
+            return _hooked_init
+
+        for cls in hook_classes:
+            saved_inits[cls] = cls.__dict__.get("__init__", None)
+            cls.__init__ = _make_hook(saved_inits[cls])  # type: ignore[method-assign]
+
+        try:
+            with rs.new_workspace(2) as rel_ws:
+                def _wrap_input(payload: object, tag: str, target_ws: object, clear_list: list[bobcat.Result] | None = None) -> object:
+                    if sys.version_info < (3, 12):
+                        return payload
+
+                    class OrderingExporter:
+                        def __buffer__(self, flags: int) -> memoryview:
+                            return memoryview(payload)  # type: ignore[arg-type]
+
+                        def __release_buffer__(self, view: memoryview) -> None:
+                            view.release()
+                            if clear_list is not None:
+                                clear_list.clear()
+                            events.append(f"release_buffer:{tag}")
+                            _probe_ws_free(f"release_buffer:{tag}", target_ws)
+
+                    return OrderingExporter()
+
+                class OrderingTrackedResult(bobcat.Result):
+                    def __init__(self, tag: str, target_ws: object) -> None:
+                        super().__init__()
+                        self._tag = tag
+                        self._target_ws = target_ws
+
+                    def __del__(self) -> None:
+                        events.append(f"result_finalizer:{self._tag}")
+                        _probe_ws_free(f"result_finalizer:{self._tag}", self._target_ws)
+
+                # 1. Hard duplicate Result (retained_reps == 0 error after scratch acquisition)
+                r_dup = bobcat.Result()
+                events.clear()
+                active_case.update(tag="hard_dup", ws=rel_ws)
+                with pytest.raises(bobcat.BobcatInvalidArgError) as exc_hd:
+                    rs.decode_into(_wrap_input(cws2, "hard_dup", rel_ws), rel_ws, bytearray(2 * rs.n), [r_dup, r_dup], words=2)
+                assert exc_hd.value.status == bobcat.Status.ERR_OVERLAP
+                assert "exc_init:hard_dup" in events
+                if sys.version_info >= (3, 12):
+                    assert events.index("release_buffer:hard_dup") < events.index("exc_init:hard_dup")
+
+                # 2. Hard native uncorrectable error (retained_reps == 2 error via noinline batch cleanup)
+                events.clear()
+                active_case.update(tag="hard_uncorr", ws=rel_ws)
+                h_reps: list[bobcat.Result] = [
+                    OrderingTrackedResult("hard_uncorr", rel_ws),
+                    OrderingTrackedResult("hard_uncorr", rel_ws),
+                ]
+                try:
+                    with pytest.raises(bobcat.BobcatUncorrectableError) as exc_hu:
+                        rs.decode_into(
+                            _wrap_input(bad_cws2_bytes, "hard_uncorr", rel_ws, h_reps),
+                            rel_ws,
+                            bytearray(2 * rs.n),
+                            h_reps,
+                            words=2,
+                        )
+                    assert exc_hu.value.status == bobcat.Status.ERR_UNCORRECTABLE
+                    assert "exc_init:hard_uncorr" in events
+                    if sys.version_info >= (3, 12):
+                        idx_rel = events.index("release_buffer:hard_uncorr")
+                        idx_exc = events.index("exc_init:hard_uncorr")
+                        assert idx_rel < idx_exc
+                        fin_indices = [i for i, ev in enumerate(events) if ev == "result_finalizer:hard_uncorr"]
+                        assert len(fin_indices) == 2 and all(idx_rel < fi < idx_exc for fi in fin_indices)
+                finally:
+                    h_reps.clear()
+
+                # 3. Hard closed Context lock error (retained_reps == 2)
+                events.clear()
+                active_case.update(tag="hard_closed", ws=rel_ws)
+                with pytest.raises(bobcat.BobcatStateError) as exc_hc:
+                    rs_closed.decode_into(
+                        _wrap_input(cws2, "hard_closed", rel_ws),
+                        rel_ws,
+                        bytearray(2 * rs.n),
+                        (bobcat.Result(), bobcat.Result()),
+                        words=2,
+                    )
+                assert exc_hc.value.status == bobcat.Status.ERR_BAD_STATE
+                assert "exc_init:hard_closed" in events
+                if sys.version_info >= (3, 12):
+                    assert events.index("release_buffer:hard_closed") < events.index("exc_init:hard_closed")
+
+                # 4. Hard TypeError in reports sequence (retained_reps == 0)
+                events.clear()
+                active_case.update(tag="hard_type", ws=rel_ws)
+                with pytest.raises(TypeError):
+                    rs.decode_into(
+                        _wrap_input(cws2, "hard_type", rel_ws),
+                        rel_ws,
+                        bytearray(2 * rs.n),
+                        [bobcat.Result(), "bad-rep"],  # type: ignore[list-item]
+                        words=2,
+                    )
+                if sys.version_info >= (3, 12):
+                    assert "release_buffer:hard_type" in events
+
+                # 5. Soft duplicate Result (retained_reps == 0 error after scratch acquisition)
+                events.clear()
+                active_case.update(tag="soft_dup", ws=rel_ws)
+                with pytest.raises(bobcat.BobcatInvalidArgError) as exc_sd:
+                    rs.decode_soft_into(
+                        _wrap_input(llrs2, "soft_dup", rel_ws),
+                        rel_ws,
+                        bytearray(2 * rs.n),
+                        [r_dup, r_dup],
+                        2,
+                        16,
+                        pol2,
+                    )
+                assert exc_sd.value.status == bobcat.Status.ERR_OVERLAP
+                assert "exc_init:soft_dup" in events
+                if sys.version_info >= (3, 12):
+                    assert events.index("release_buffer:soft_dup") < events.index("exc_init:soft_dup")
+
+                # 6. Soft native error exit (retained_reps == 2 via noinline batch cleanup)
+                events.clear()
+                active_case.update(tag="soft_fail", ws=rel_ws)
+                s_reps: list[bobcat.Result] = [
+                    OrderingTrackedResult("soft_fail", rel_ws),
+                    OrderingTrackedResult("soft_fail", rel_ws),
+                ]
+                try:
+                    with pytest.raises((bobcat.BobcatRejectedError, bobcat.BobcatUncorrectableError)):
+                        rs.decode_soft_into(
+                            _wrap_input(zero_llrs2, "soft_fail", rel_ws, s_reps),
+                            rel_ws,
+                            bytearray(2 * rs.n),
+                            s_reps,
+                            2,
+                            16,
+                            pol2,
+                        )
+                    assert "exc_init:soft_fail" in events
+                    if sys.version_info >= (3, 12):
+                        idx_rel = events.index("release_buffer:soft_fail")
+                        idx_exc = events.index("exc_init:soft_fail")
+                        assert idx_rel < idx_exc
+                        fin_indices = [i for i, ev in enumerate(events) if ev == "result_finalizer:soft_fail"]
+                        assert len(fin_indices) == 2 and all(idx_rel < fi < idx_exc for fi in fin_indices)
+                finally:
+                    s_reps.clear()
+
+                # 7. Soft closed Context lock error (retained_reps == 2)
+                events.clear()
+                active_case.update(tag="soft_closed", ws=rel_ws)
+                with pytest.raises(bobcat.BobcatStateError) as exc_sc:
+                    rs_closed.decode_soft_into(
+                        _wrap_input(llrs2, "soft_closed", rel_ws),
+                        rel_ws,
+                        bytearray(2 * rs.n),
+                        (bobcat.Result(), bobcat.Result()),
+                        2,
+                        16,
+                        pol2,
+                    )
+                assert exc_sc.value.status == bobcat.Status.ERR_BAD_STATE
+                assert "exc_init:soft_closed" in events
+                if sys.version_info >= (3, 12):
+                    assert events.index("release_buffer:soft_closed") < events.index("exc_init:soft_closed")
+
+                # 8. Soft TypeError in reports sequence (retained_reps == 0)
+                events.clear()
+                active_case.update(tag="soft_type", ws=rel_ws)
+                with pytest.raises(TypeError):
+                    rs.decode_soft_into(
+                        _wrap_input(llrs2, "soft_type", rel_ws),
+                        rel_ws,
+                        bytearray(2 * rs.n),
+                        [bobcat.Result(), "bad-rep"],  # type: ignore[list-item]
+                        2,
+                        16,
+                        pol2,
+                    )
+                if sys.version_info >= (3, 12):
+                    assert "release_buffer:soft_type" in events
+
+                # 9. Raw aligned memoryview workspace hard & soft duplicate exits:
+                #    proves BOTH raw scratch pool slot AND g_raw_ws_claims slot are released before exc_init!
+                _raw_bk, raw_mv = _aligned_raw(rs.workspace_bytes(2))
+                try:
+                    events.clear()
+                    active_case.update(tag="raw_hard_dup", ws=raw_mv)
+                    with pytest.raises(bobcat.BobcatInvalidArgError) as exc_rhd:
+                        rs.decode_into(
+                            _wrap_input(cws2, "raw_hard_dup", raw_mv),
+                            raw_mv,
+                            bytearray(2 * rs.n),
+                            [r_dup, r_dup],
+                            words=2,
+                        )
+                    assert exc_rhd.value.status == bobcat.Status.ERR_OVERLAP
+                    assert "exc_init:raw_hard_dup" in events
+                    if sys.version_info >= (3, 12):
+                        assert events.index("release_buffer:raw_hard_dup") < events.index("exc_init:raw_hard_dup")
+
+                    events.clear()
+                    active_case.update(tag="raw_soft_dup", ws=raw_mv)
+                    with pytest.raises(bobcat.BobcatInvalidArgError) as exc_rsd:
+                        rs.decode_soft_into(
+                            _wrap_input(llrs2, "raw_soft_dup", raw_mv),
+                            raw_mv,
+                            bytearray(2 * rs.n),
+                            [r_dup, r_dup],
+                            2,
+                            16,
+                            pol2,
+                        )
+                    assert exc_rsd.value.status == bobcat.Status.ERR_OVERLAP
+                    assert "exc_init:raw_soft_dup" in events
+                    if sys.version_info >= (3, 12):
+                        assert events.index("release_buffer:raw_soft_dup") < events.index("exc_init:raw_soft_dup")
+                finally:
+                    raw_mv.release()
+
+            assert not order_errs, f"R4-P1-06 error-exit ordering violations: {order_errs}"
+        finally:
+            active_case.update(tag="", ws=None, in_hook=False)
+            for cls, orig in saved_inits.items():
+                if orig is None:
+                    delattr(cls, "__init__")
+                else:
+                    cls.__init__ = orig  # type: ignore[method-assign]

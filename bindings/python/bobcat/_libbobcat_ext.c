@@ -30,6 +30,12 @@
 #include <stdlib.h>
 #include <string.h>
 
+#if defined(__GNUC__) || defined(__clang__)
+#define BOBCAT_NOINLINE __attribute__((noinline))
+#else
+#define BOBCAT_NOINLINE
+#endif
+
 /* --------------------------------------------------------------------------
  * Compile-time struct & 50-symbol ABI verification against bobcat/bobcat.h
  * -------------------------------------------------------------------------- */
@@ -1457,7 +1463,16 @@ typedef struct {
     int raw_pool_slot;
 } ScratchHandle;
 
-static int acquire_batch_scratch(PyObject *ws_arg, ScratchHandle *out, int raise_on_busy) {
+typedef enum {
+    SCRATCH_ACQ_OK = 0,
+    SCRATCH_ACQ_UNINIT = -1,
+    SCRATCH_ACQ_REENTRANT = -2,
+    SCRATCH_ACQ_RAW_BUSY = -3
+} ScratchAcquireRc;
+
+/* R4-P1-06: Pure C acquisition returning ScratchAcquireRc (never constructs Python
+ * exceptions while caller buffers or raw workspace claims are still held). */
+static int acquire_batch_scratch(PyObject *ws_arg, ScratchHandle *out) {
     out->scr = NULL;
     out->ws_owner = NULL;
     out->raw_pool_slot = -1;
@@ -1465,8 +1480,7 @@ static int acquire_batch_scratch(PyObject *ws_arg, ScratchHandle *out, int raise
     if (ws_arg != NULL && PyObject_TypeCheck(ws_arg, &NativeWorkspaceType)) {
         NativeWorkspaceObj *ws = (NativeWorkspaceObj *)ws_arg;
         if (!ws->lock_init || !ws->scratch_mu_init || !ws->scratch_cv_init) {
-            raise_bobcat_status(BOBCAT_ERR_BAD_STATE, "Workspace uninitialized");
-            return -1;
+            return SCRATCH_ACQ_UNINIT;
         }
         const pthread_t self_tid = pthread_self();
         int bad_state = 0;
@@ -1488,12 +1502,10 @@ static int acquire_batch_scratch(PyObject *ws_arg, ScratchHandle *out, int raise
         pthread_mutex_unlock(&ws->scratch_mu);
 
         if (bad_state) {
-            raise_bobcat_status(BOBCAT_ERR_BAD_STATE, "Workspace uninitialized");
-            return -1;
+            return SCRATCH_ACQ_UNINIT;
         }
         if (reentrant) {
-            raise_bobcat_status(BOBCAT_ERR_BAD_STATE, "reentrant Workspace batch scratch acquisition on same thread");
-            return -1;
+            return SCRATCH_ACQ_REENTRANT;
         }
         Py_INCREF(ws);
         if (need_wait) {
@@ -1518,16 +1530,13 @@ static int acquire_batch_scratch(PyObject *ws_arg, ScratchHandle *out, int raise
             Py_END_ALLOW_THREADS
             if (bad_state || reentrant) {
                 Py_DECREF(ws);
-                raise_bobcat_status(
-                    BOBCAT_ERR_BAD_STATE,
-                    reentrant ? "reentrant Workspace batch scratch acquisition on same thread" : "Workspace uninitialized");
-                return -1;
+                return reentrant ? SCRATCH_ACQ_REENTRANT : SCRATCH_ACQ_UNINIT;
             }
         }
         out->scr = stg;
         out->ws_owner = ws;
         out->raw_pool_slot = -1;
-        return 0;
+        return SCRATCH_ACQ_OK;
     }
 
     int slot = -1;
@@ -1539,39 +1548,20 @@ static int acquire_batch_scratch(PyObject *ws_arg, ScratchHandle *out, int raise
     pthread_mutex_unlock(&g_raw_batch_mu);
 
     if (slot < 0) {
-        /* R3-P0-08 + R4-P2-07: Fail deterministically without blocking indefinitely or allocating on non-raising paths */
-        if (!raise_on_busy) {
-            return -2;
-        }
-        raise_bobcat_status(
-            BOBCAT_ERR_BAD_STATE,
-            "raw workspace batch scratch pool busy (16/16 static slots active); pass bobcat.Workspace for dedicated scratch");
-        return -1;
+        /* R3-P0-08 + R4-P2-07: Fail deterministically without blocking indefinitely or allocating */
+        return SCRATCH_ACQ_RAW_BUSY;
     }
 
     out->scr = &g_raw_batch_pool[slot];
     out->ws_owner = NULL;
     out->raw_pool_slot = slot;
-    return 0;
+    return SCRATCH_ACQ_OK;
 }
 
-/* R4-P1-06: Detach retained report pointers and release ws->scratch_in_use + signal ws->scratch_cv
- * strictly BEFORE any PyBuffer_Release or Py_XDECREF callback executes! */
-static size_t detach_and_release_batch_scratch(
-    ScratchHandle *h,
-    size_t retained_reps,
-    NativeResultObj **out_reps,
-    NativeWorkspaceObj **out_ws) {
+static void release_batch_scratch_empty(ScratchHandle *h, NativeWorkspaceObj **out_ws) {
     *out_ws = NULL;
     if (h->scr == NULL) {
-        return 0u;
-    }
-    if (retained_reps > BOBCAT_MAX_WORDS) {
-        retained_reps = BOBCAT_MAX_WORDS;
-    }
-    for (size_t i = 0u; i < retained_reps; ++i) {
-        out_reps[i] = h->scr->rep_objs[i];
-        h->scr->rep_objs[i] = NULL;
+        return;
     }
     if (h->ws_owner != NULL) {
         NativeWorkspaceObj *ws = h->ws_owner;
@@ -1590,6 +1580,27 @@ static size_t detach_and_release_batch_scratch(
     h->scr = NULL;
     h->ws_owner = NULL;
     h->raw_pool_slot = -1;
+}
+
+/* R4-P1-06: Detach retained report pointers and release ws->scratch_in_use + signal ws->scratch_cv
+ * strictly BEFORE any PyBuffer_Release, Py_XDECREF, or Python exception construction executes! */
+static size_t detach_and_release_batch_scratch(
+    ScratchHandle *h,
+    size_t retained_reps,
+    NativeResultObj **out_reps,
+    NativeWorkspaceObj **out_ws) {
+    *out_ws = NULL;
+    if (h->scr == NULL) {
+        return 0u;
+    }
+    if (retained_reps > BOBCAT_MAX_WORDS) {
+        retained_reps = BOBCAT_MAX_WORDS;
+    }
+    for (size_t i = 0u; i < retained_reps; ++i) {
+        out_reps[i] = h->scr->rep_objs[i];
+        h->scr->rep_objs[i] = NULL;
+    }
+    release_batch_scratch_empty(h, out_ws);
     return retained_reps;
 }
 
@@ -1961,6 +1972,77 @@ static PyObject *finish_status(bobcat_status_t st, int raise_on_err) {
     return raise_bobcat_status(st, NULL);
 }
 
+typedef enum {
+    DEFER_NONE = 0,
+    DEFER_FINISH_STATUS = 1,
+    DEFER_LOCK_ERROR = 2,
+    DEFER_STATUS = 3,
+    DEFER_TYPE_ERROR = 4,
+    DEFER_CACHED_BAD_STATE = 5
+} DeferredKind;
+
+static const char *scratch_acq_detail(int scr_rc) {
+    if (scr_rc == SCRATCH_ACQ_REENTRANT) {
+        return "reentrant Workspace batch scratch acquisition on same thread";
+    }
+    if (scr_rc == SCRATCH_ACQ_RAW_BUSY) {
+        return "raw workspace batch scratch pool busy (16/16 static slots active); pass bobcat.Workspace for dedicated scratch";
+    }
+    return "Workspace uninitialized";
+}
+
+static PyObject *materialize_deferred_outcome(
+    DeferredKind kind,
+    bobcat_status_t st,
+    int lock_err,
+    const char *detail,
+    int raise_flag) {
+    switch (kind) {
+        case DEFER_FINISH_STATUS:
+            return finish_status(st, raise_flag);
+        case DEFER_LOCK_ERROR:
+            return raise_lock_error(lock_err);
+        case DEFER_STATUS:
+            return raise_bobcat_status(st, detail);
+        case DEFER_TYPE_ERROR:
+            PyErr_SetString(PyExc_TypeError, (detail != NULL) ? detail : "invalid argument type");
+            return NULL;
+        case DEFER_CACHED_BAD_STATE:
+            Py_INCREF(g_int_bad_state);
+            return g_int_bad_state;
+        case DEFER_NONE:
+        default:
+            return NULL;
+    }
+}
+
+/* R4-P1-06 + R5-P2-01: Keep the 4,096-pointer (~32 KiB) detachment array inside a
+ * noinline batch-only helper invoked solely when retained_reps > 0 (where single_rep
+ * is always NULL) so single-word py_decode_hard_fast / py_decode_soft_fast stack
+ * frames stay < 1 KiB. */
+static BOBCAT_NOINLINE void cleanup_batch_with_retained_reps(
+    ScratchHandle *sh,
+    size_t retained_reps,
+    WsHandle *wsh,
+    Py_buffer *b0,
+    Py_buffer *b1,
+    Py_buffer *b2,
+    Py_buffer *b3) {
+    NativeResultObj *detached_reps[BOBCAT_MAX_WORDS];
+    NativeWorkspaceObj *detached_ws = NULL;
+    const size_t n_detached = detach_and_release_batch_scratch(
+        sh, retained_reps, detached_reps, &detached_ws);
+    if (wsh != NULL) release_ws_arg(wsh);
+    if (b0 != NULL) PyBuffer_Release(b0);
+    if (b1 != NULL) PyBuffer_Release(b1);
+    if (b2 != NULL) PyBuffer_Release(b2);
+    if (b3 != NULL) PyBuffer_Release(b3);
+    for (size_t i = 0u; i < n_detached; ++i) {
+        Py_XDECREF(detached_reps[i]);
+    }
+    Py_XDECREF(detached_ws);
+}
+
 /* --------------------------------------------------------------------------
  * Fastcall hot-path entrypoints (0 B / 0 B tracemalloc & 0 C malloc)
  * -------------------------------------------------------------------------- */
@@ -2190,10 +2272,10 @@ static PyObject *py_verify_fast(PyObject *Py_UNUSED(self), PyObject *const *args
     if (lock_err == LOCK_OK && st == BOBCAT_OK) {
         vr_obj->v = local_vr;
     }
-    Py_DECREF(vr_obj);
 
     release_ws_arg(&wsh);
     PyBuffer_Release(&cand_buf);
+    Py_DECREF(vr_obj);
 
     if (lock_err != LOCK_OK) return raise_lock_error(lock_err);
     return finish_status(st, 1);
@@ -2334,15 +2416,15 @@ static PyObject *py_encode_fast(PyObject *Py_UNUSED(self), PyObject *const *args
         if (has_gen) PyBuffer_Release(&gen_buf);
         return NULL;
     }
-    WsHandle wsh;
-    if (acquire_ws_arg(args[7], &wsh) < 0) {
+    Py_buffer out_buf;
+    if (acquire_byte_buf(args[8], 1, req_out, has_req_dims, "codeword", &out_buf) < 0) {
         PyBuffer_Release(&in_buf);
         if (has_gen) PyBuffer_Release(&gen_buf);
         return NULL;
     }
-    Py_buffer out_buf;
-    if (acquire_byte_buf(args[8], 1, req_out, has_req_dims, "codeword", &out_buf) < 0) {
-        release_ws_arg(&wsh);
+    WsHandle wsh;
+    if (acquire_ws_arg(args[7], &wsh) < 0) {
+        PyBuffer_Release(&out_buf);
         PyBuffer_Release(&in_buf);
         if (has_gen) PyBuffer_Release(&gen_buf);
         return NULL;
@@ -2376,8 +2458,8 @@ static PyObject *py_encode_fast(PyObject *Py_UNUSED(self), PyObject *const *args
     pthread_rwlock_unlock(&ctx_obj->rwlock);
     Py_END_ALLOW_THREADS
 
-    PyBuffer_Release(&out_buf);
     release_ws_arg(&wsh);
+    PyBuffer_Release(&out_buf);
     PyBuffer_Release(&in_buf);
     if (has_gen) PyBuffer_Release(&gen_buf);
 
@@ -2461,9 +2543,13 @@ static PyObject *py_decode_hard_fast(PyObject *Py_UNUSED(self), PyObject *const 
     bobcat_result_t *batch_reps = NULL;
 
     Py_buffer rx_buf, er_buf, out_buf;
-    int has_rx = 0, has_er = 0, has_ws = 0, has_out = 0;
+    int has_rx = 0, has_er = 0, has_out = 0, has_ws = 0;
     WsHandle wsh;
-    PyObject *ret_obj = NULL;
+    memset(&wsh, 0, sizeof(wsh));
+    DeferredKind deferred_kind = DEFER_NONE;
+    bobcat_status_t deferred_st = BOBCAT_OK;
+    int deferred_lock_err = LOCK_OK;
+    const char *deferred_detail = NULL;
 
     if (kind == 2u || words == 1u) {
         if (!PyObject_TypeCheck(args[10], &NativeResultType)) {
@@ -2476,8 +2562,9 @@ static PyObject *py_decode_hard_fast(PyObject *Py_UNUSED(self), PyObject *const 
         return raise_bobcat_status(BOBCAT_ERR_INVALID_ARG, "reports sequence length must equal words");
     }
 
-    /* R3-P1-08: Acquire ALL caller Py_buffers BEFORE reserving batch scratch so custom __buffer__
-     * exporters cannot self-deadlock on ws->scratch_in_use! */
+    /* R3-P1-08 + R4-P1-06: Acquire ALL caller Py_buffers BEFORE claiming workspace
+     * or reserving batch scratch so custom __buffer__ exporters cannot deadlock or
+     * observe held workspace/scratch reservations! */
     if (acquire_byte_buf(args[4], 0, req_rx, has_req_dims, "received", &rx_buf) < 0) {
         goto cleanup;
     }
@@ -2490,38 +2577,46 @@ static PyObject *py_decode_hard_fast(PyObject *Py_UNUSED(self), PyObject *const 
         has_er = 1;
     }
 
-    if (acquire_ws_arg(args[7], &wsh) < 0) {
-        goto cleanup;
-    }
-    has_ws = 1;
-
     if (acquire_byte_buf(args[8], 1, req_out, has_req_dims, "output", &out_buf) < 0) {
         goto cleanup;
     }
     has_out = 1;
 
+    if (acquire_ws_arg(args[7], &wsh) < 0) {
+        goto cleanup;
+    }
+    has_ws = 1;
+
     if (single_rep == NULL) {
-        const int scr_rc = acquire_batch_scratch(args[7], &sh, (int)raise_flag);
-        if (scr_rc < 0) {
-            if (scr_rc == -2) {
-                Py_INCREF(g_int_bad_state);
-                ret_obj = g_int_bad_state;
+        const int scr_rc = acquire_batch_scratch(args[7], &sh);
+        if (scr_rc != SCRATCH_ACQ_OK) {
+            if (scr_rc == SCRATCH_ACQ_RAW_BUSY && !raise_flag) {
+                deferred_kind = DEFER_CACHED_BAD_STATE;
+            } else {
+                deferred_kind = DEFER_STATUS;
+                deferred_st = BOBCAT_ERR_BAD_STATE;
+                deferred_detail = scratch_acq_detail(scr_rc);
             }
             goto cleanup;
         }
         if ((size_t)PySequence_Fast_GET_SIZE(args[10]) != words) {
-            ret_obj = raise_bobcat_status(BOBCAT_ERR_INVALID_ARG, "reports sequence length must equal words");
+            deferred_kind = DEFER_STATUS;
+            deferred_st = BOBCAT_ERR_INVALID_ARG;
+            deferred_detail = "reports sequence length must equal words";
             goto cleanup;
         }
         PyObject **items = PySequence_Fast_ITEMS(args[10]);
         for (size_t i = 0u; i < words; ++i) {
             if (!PyObject_TypeCheck(items[i], &NativeResultType)) {
-                PyErr_SetString(PyExc_TypeError, "every element of reports must be a Result instance");
+                deferred_kind = DEFER_TYPE_ERROR;
+                deferred_detail = "every element of reports must be a Result instance";
                 goto cleanup;
             }
         }
         if (batch_scratch_has_dup_results(sh.scr, items, words)) {
-            ret_obj = raise_bobcat_status(BOBCAT_ERR_OVERLAP, "duplicate Result object in reports");
+            deferred_kind = DEFER_STATUS;
+            deferred_st = BOBCAT_ERR_OVERLAP;
+            deferred_detail = "duplicate Result object in reports";
             goto cleanup;
         }
         batch_reps = sh.scr->reps;
@@ -2538,7 +2633,9 @@ static PyObject *py_decode_hard_fast(PyObject *Py_UNUSED(self), PyObject *const 
         if ((size_t)rx_buf.len != req_rx ||
             (size_t)out_buf.len != req_out ||
             (has_er && (size_t)er_buf.len != req_rx)) {
-            ret_obj = raise_bobcat_status(BOBCAT_ERR_INVALID_ARG, "RS1B hard buffer byte count mismatch");
+            deferred_kind = DEFER_STATUS;
+            deferred_st = BOBCAT_ERR_INVALID_ARG;
+            deferred_detail = "RS1B hard buffer byte count mismatch";
             goto cleanup;
         }
     }
@@ -2596,27 +2693,36 @@ static PyObject *py_decode_hard_fast(PyObject *Py_UNUSED(self), PyObject *const 
         }
 
         if (lock_err != LOCK_OK) {
-            ret_obj = raise_lock_error(lock_err);
+            deferred_kind = DEFER_LOCK_ERROR;
+            deferred_lock_err = lock_err;
         } else {
-            ret_obj = finish_status(st, (int)raise_flag);
+            deferred_kind = DEFER_FINISH_STATUS;
+            deferred_st = st;
         }
     }
 
-cleanup: {
-    NativeResultObj *detached_reps[BOBCAT_MAX_WORDS];
-    NativeWorkspaceObj *detached_ws = NULL;
-    const size_t n_detached = detach_and_release_batch_scratch(&sh, retained_reps, detached_reps, &detached_ws);
-    if (has_out) PyBuffer_Release(&out_buf);
-    if (has_ws) release_ws_arg(&wsh);
-    if (has_er) PyBuffer_Release(&er_buf);
-    if (has_rx) PyBuffer_Release(&rx_buf);
-    Py_XDECREF(single_rep);
-    for (size_t i = 0u; i < n_detached; ++i) {
-        Py_XDECREF(detached_reps[i]);
+cleanup:
+    if (retained_reps > 0u) {
+        cleanup_batch_with_retained_reps(
+            &sh,
+            retained_reps,
+            has_ws ? &wsh : NULL,
+            has_out ? &out_buf : NULL,
+            has_er ? &er_buf : NULL,
+            has_rx ? &rx_buf : NULL,
+            NULL);
+    } else {
+        NativeWorkspaceObj *detached_ws = NULL;
+        release_batch_scratch_empty(&sh, &detached_ws);
+        if (has_ws) release_ws_arg(&wsh);
+        if (has_out) PyBuffer_Release(&out_buf);
+        if (has_er) PyBuffer_Release(&er_buf);
+        if (has_rx) PyBuffer_Release(&rx_buf);
+        Py_XDECREF(single_rep);
+        Py_XDECREF(detached_ws);
     }
-    Py_XDECREF(detached_ws);
-    return ret_obj;
-}
+    return materialize_deferred_outcome(
+        deferred_kind, deferred_st, deferred_lock_err, deferred_detail, (int)raise_flag);
 }
 
 /* Soft decode dispatcher (covers all soft decoders with 0 B / 0 B tracemalloc & 0 C malloc) */
@@ -2830,23 +2936,31 @@ static PyObject *py_decode_soft_fast(PyObject *Py_UNUSED(self), PyObject *const 
     bobcat_result_t *batch_reps = NULL;
 
     Py_buffer llr_buf, ref_buf, out_buf;
-    int has_llr = 0, has_ref = 0, has_ws = 0, has_out = 0;
+    int has_llr = 0, has_ref = 0, has_out = 0, has_ws = 0;
     WsHandle wsh;
-    PyObject *ret_obj = NULL;
+    memset(&wsh, 0, sizeof(wsh));
+    DeferredKind deferred_kind = DEFER_NONE;
+    bobcat_status_t deferred_st = BOBCAT_OK;
+    int deferred_lock_err = LOCK_OK;
+    const char *deferred_detail = NULL;
 
     if (kind != 1u || words == 1u) {
         if (!PyObject_TypeCheck(args[14], &NativeResultType)) {
-            PyErr_SetString(PyExc_TypeError, "report must be a Result instance");
+            deferred_kind = DEFER_TYPE_ERROR;
+            deferred_detail = "report must be a Result instance";
             goto cleanup;
         }
         single_rep = (NativeResultObj *)args[14];
         Py_INCREF(single_rep);
     } else if (!PyTuple_Check(args[14]) && !PyList_Check(args[14])) {
-        ret_obj = raise_bobcat_status(BOBCAT_ERR_INVALID_ARG, "reports sequence length must equal words");
+        deferred_kind = DEFER_STATUS;
+        deferred_st = BOBCAT_ERR_INVALID_ARG;
+        deferred_detail = "reports sequence length must equal words";
         goto cleanup;
     }
 
-    /* R3-P1-08: Acquire ALL caller Py_buffers BEFORE reserving batch scratch */
+    /* R3-P1-08 + R4-P1-06: Acquire ALL caller Py_buffers BEFORE claiming workspace
+     * or reserving batch scratch! */
     bobcat_llr_t llr_data;
     if (acquire_llr_buf(args[5], llr_w, req_llrs, has_req_llr, "llrs", &llr_buf, &llr_data) < 0) {
         goto cleanup;
@@ -2862,43 +2976,53 @@ static PyObject *py_decode_soft_fast(PyObject *Py_UNUSED(self), PyObject *const 
         }
         has_ref = 1;
         if (llr_ref.count == 0u || llr_ref.count > max_ref_cnt) {
-            ret_obj = raise_bobcat_status(BOBCAT_ERR_INVALID_ARG, "reference_llrs element count out of valid decoder range");
+            deferred_kind = DEFER_STATUS;
+            deferred_st = BOBCAT_ERR_INVALID_ARG;
+            deferred_detail = "reference_llrs element count out of valid decoder range";
             goto cleanup;
         }
     }
-
-    if (acquire_ws_arg(args[11], &wsh) < 0) {
-        goto cleanup;
-    }
-    has_ws = 1;
 
     if (acquire_byte_buf(args[12], 1, req_out_bytes, has_req_out, "output", &out_buf) < 0) {
         goto cleanup;
     }
     has_out = 1;
 
+    if (acquire_ws_arg(args[11], &wsh) < 0) {
+        goto cleanup;
+    }
+    has_ws = 1;
+
     if (single_rep == NULL) {
-        const int scr_rc = acquire_batch_scratch(args[11], &sh, (int)raise_flag);
-        if (scr_rc < 0) {
-            if (scr_rc == -2) {
-                Py_INCREF(g_int_bad_state);
-                ret_obj = g_int_bad_state;
+        const int scr_rc = acquire_batch_scratch(args[11], &sh);
+        if (scr_rc != SCRATCH_ACQ_OK) {
+            if (scr_rc == SCRATCH_ACQ_RAW_BUSY && !raise_flag) {
+                deferred_kind = DEFER_CACHED_BAD_STATE;
+            } else {
+                deferred_kind = DEFER_STATUS;
+                deferred_st = BOBCAT_ERR_BAD_STATE;
+                deferred_detail = scratch_acq_detail(scr_rc);
             }
             goto cleanup;
         }
         if ((size_t)PySequence_Fast_GET_SIZE(args[14]) != words) {
-            ret_obj = raise_bobcat_status(BOBCAT_ERR_INVALID_ARG, "reports sequence length must equal words");
+            deferred_kind = DEFER_STATUS;
+            deferred_st = BOBCAT_ERR_INVALID_ARG;
+            deferred_detail = "reports sequence length must equal words";
             goto cleanup;
         }
         PyObject **items = PySequence_Fast_ITEMS(args[14]);
         for (size_t i = 0u; i < words; ++i) {
             if (!PyObject_TypeCheck(items[i], &NativeResultType)) {
-                PyErr_SetString(PyExc_TypeError, "every element of reports must be a Result instance");
+                deferred_kind = DEFER_TYPE_ERROR;
+                deferred_detail = "every element of reports must be a Result instance";
                 goto cleanup;
             }
         }
         if (batch_scratch_has_dup_results(sh.scr, items, words)) {
-            ret_obj = raise_bobcat_status(BOBCAT_ERR_OVERLAP, "duplicate Result object in reports");
+            deferred_kind = DEFER_STATUS;
+            deferred_st = BOBCAT_ERR_OVERLAP;
+            deferred_detail = "duplicate Result object in reports";
             goto cleanup;
         }
         batch_reps = sh.scr->reps;
@@ -2919,12 +3043,16 @@ static PyObject *py_decode_soft_fast(PyObject *Py_UNUSED(self), PyObject *const 
             (size_t)llr_buf.len != req_llr_bytes ||
             (size_t)out_buf.len != req_out_bytes ||
             (has_aux && (size_t)aux_buf.len != req_out_bytes)) {
-            ret_obj = raise_bobcat_status(BOBCAT_ERR_INVALID_ARG, "RS1B soft buffer count mismatch");
+            deferred_kind = DEFER_STATUS;
+            deferred_st = BOBCAT_ERR_INVALID_ARG;
+            deferred_detail = "RS1B soft buffer count mismatch";
             goto cleanup;
         }
     } else if (kind == 2u) {
         if ((size_t)out_buf.len != 1u || out_buf.buf == NULL) {
-            ret_obj = raise_bobcat_status(BOBCAT_ERR_INVALID_ARG, "QrHeader output buffer must be 1 byte");
+            deferred_kind = DEFER_STATUS;
+            deferred_st = BOBCAT_ERR_INVALID_ARG;
+            deferred_detail = "QrHeader output buffer must be 1 byte";
             goto cleanup;
         }
     }
@@ -3040,28 +3168,37 @@ static PyObject *py_decode_soft_fast(PyObject *Py_UNUSED(self), PyObject *const 
         }
 
         if (lock_err != LOCK_OK) {
-            ret_obj = raise_lock_error(lock_err);
+            deferred_kind = DEFER_LOCK_ERROR;
+            deferred_lock_err = lock_err;
         } else {
-            ret_obj = finish_status(st, (int)raise_flag);
+            deferred_kind = DEFER_FINISH_STATUS;
+            deferred_st = st;
         }
     }
 
-cleanup: {
-    NativeResultObj *detached_reps[BOBCAT_MAX_WORDS];
-    NativeWorkspaceObj *detached_ws = NULL;
-    const size_t n_detached = detach_and_release_batch_scratch(&sh, retained_reps, detached_reps, &detached_ws);
-    if (has_out) PyBuffer_Release(&out_buf);
-    if (has_ws) release_ws_arg(&wsh);
-    if (has_ref) PyBuffer_Release(&ref_buf);
-    if (has_llr) PyBuffer_Release(&llr_buf);
-    if (has_aux) PyBuffer_Release(&aux_buf);
-    Py_XDECREF(single_rep);
-    for (size_t i = 0u; i < n_detached; ++i) {
-        Py_XDECREF(detached_reps[i]);
+cleanup:
+    if (retained_reps > 0u) {
+        cleanup_batch_with_retained_reps(
+            &sh,
+            retained_reps,
+            has_ws ? &wsh : NULL,
+            has_out ? &out_buf : NULL,
+            has_ref ? &ref_buf : NULL,
+            has_llr ? &llr_buf : NULL,
+            has_aux ? &aux_buf : NULL);
+    } else {
+        NativeWorkspaceObj *detached_ws = NULL;
+        release_batch_scratch_empty(&sh, &detached_ws);
+        if (has_ws) release_ws_arg(&wsh);
+        if (has_out) PyBuffer_Release(&out_buf);
+        if (has_ref) PyBuffer_Release(&ref_buf);
+        if (has_llr) PyBuffer_Release(&llr_buf);
+        if (has_aux) PyBuffer_Release(&aux_buf);
+        Py_XDECREF(single_rep);
+        Py_XDECREF(detached_ws);
     }
-    Py_XDECREF(detached_ws);
-    return ret_obj;
-}
+    return materialize_deferred_outcome(
+        deferred_kind, deferred_st, deferred_lock_err, deferred_detail, (int)raise_flag);
 }
 
 /* M3 VARA-HF state creation & operations (exports 34..43) */
@@ -3319,28 +3456,27 @@ static PyObject *py_vara_op_fast(PyObject *Py_UNUSED(self), PyObject *const *arg
         }
     }
 
-    WsHandle wsh;
-    if (acquire_ws_arg(args[9], &wsh) < 0) {
-        if (has_ref) PyBuffer_Release(&ref_buf);
-        if (has_in) PyBuffer_Release(&in_buf);
-        return NULL;
-    }
-
     if (op != 4u) {
         if (acquire_byte_buf(args[10], 1, req_out_bytes, has_req_out, "output", &out_buf) < 0) {
-            release_ws_arg(&wsh);
             if (has_ref) PyBuffer_Release(&ref_buf);
             if (has_in) PyBuffer_Release(&in_buf);
             return NULL;
         }
         if (op == 2u && (size_t)out_buf.len < sizeof(bobcat_round_t)) {
             PyBuffer_Release(&out_buf);
-            release_ws_arg(&wsh);
             if (has_ref) PyBuffer_Release(&ref_buf);
             if (has_in) PyBuffer_Release(&in_buf);
             return raise_bobcat_status(BOBCAT_ERR_BUFFER_TOO_SMALL, "control_decode output buffer must be >= 32 bytes");
         }
         has_out = 1;
+    }
+
+    WsHandle wsh;
+    if (acquire_ws_arg(args[9], &wsh) < 0) {
+        if (has_out) PyBuffer_Release(&out_buf);
+        if (has_ref) PyBuffer_Release(&ref_buf);
+        if (has_in) PyBuffer_Release(&in_buf);
+        return NULL;
     }
 
     if (rep_obj != NULL) {
@@ -3422,12 +3558,12 @@ static PyObject *py_vara_op_fast(PyObject *Py_UNUSED(self), PyObject *const *arg
     if (lock_err == LOCK_OK && st == BOBCAT_OK && rep_obj != NULL) {
         rep_obj->r = local_vara_rep;
     }
-    Py_XDECREF(rep_obj);
 
-    if (has_out) PyBuffer_Release(&out_buf);
     release_ws_arg(&wsh);
+    if (has_out) PyBuffer_Release(&out_buf);
     if (has_ref) PyBuffer_Release(&ref_buf);
     if (has_in) PyBuffer_Release(&in_buf);
+    Py_XDECREF(rep_obj);
 
     if (lock_err != LOCK_OK) return raise_lock_error(lock_err);
     return finish_status(st, (int)raise_flag);
