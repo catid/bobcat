@@ -914,7 +914,7 @@ def compute_latency_trace_hash(
 
 
 # Independently pinned canonical (jobs, bytes_out, output_hash) execution & output identities across all
-# 59 release/release_v2 (cell, impl) latency pairs at full release scale=6 (R4 P0-02).
+# 60 release/release_v2 (cell, impl) latency pairs at full release scale=6 (R4 P0-02 & R6 Nit-01).
 PINNED_RELEASE_LATENCY_EXECUTIONS: Dict[Tuple[str, str], Tuple[int, str, str]] = {
     ("A_quantize_128_q12_q8", "bobcat"): (4800, "256", "cfbdad0732273763e44184dd81fcd0ff7b00522323804ee8a0cbf341d2e9e63c"),
     ("A_quantize_128_q12_q8", "ref_quantize_scalar"): (2400, "256", "8001da22af08bb2e9791bdfa162b6cfd3833bc89e04a721f7f3f5ec71ed7624b"),
@@ -1914,39 +1914,68 @@ def evaluate_csv_bundle(
 
             b_a = _index_alarms(b_rows, "baseline")
             c_a = _index_alarms(c_rows, "candidate")
+            c_shards_by_cell: Dict[str, Set[str]] = {}
+            for a_cell, _a_im, a_sh in c_a:
+                c_shards_by_cell.setdefault(a_cell, set()).add(a_sh)
+            if require_release_inventory:
+                b_shards_by_cell: Dict[str, Set[str]] = {}
+                for a_cell, _a_im, a_sh in b_a:
+                    b_shards_by_cell.setdefault(a_cell, set()).add(a_sh)
+                for tag_lbl, sh_map in (("baseline", b_shards_by_cell), ("candidate", c_shards_by_cell)):
+                    for a_cell, sh_set in sorted(sh_map.items()):
+                        if sh_set != {"0"}:
+                            errors.append(
+                                f"{tag_lbl}/alarms.csv {a_cell}: shard set {sorted(sh_set)} != ['0'] "
+                                f"(extra or non-zero H0 shards forbidden)"
+                            )
             for req_cell in mandatory_h0_inventory:
                 if (req_cell, "bobcat", "0") not in c_a:
                     errors.append(f"candidate/alarms.csv: missing mandatory H0 suite '{req_cell}'")
-            if ("H0_golay_m17_public_np", "bobcat", "0") in c_a:
-                r_pub = c_a[("H0_golay_m17_public_np", "bobcat", "0")]
-                bad_pub_attempts = (
-                    int(r_pub["attempts"]) != 3_145_728
-                    if require_release_inventory
-                    else int(r_pub["attempts"]) < 3_000_000
-                )
-                if (
-                    r_pub["law"] != "gaussian_q8_null"
-                    or bad_pub_attempts
-                    or int(r_pub["fa_bits"]) != 20
-                    or int(r_pub["looks"]) != 1
-                    or int(r_pub["calibration_id"]) != 0
-                ):
+                elif c_shards_by_cell.get(req_cell) != {"0"}:
                     errors.append(
-                        f"candidate/alarms.csv H0_golay_m17_public_np: invalid policy/attempts "
-                        f"(law={r_pub['law']}, attempts={r_pub['attempts']}, fa={r_pub['fa_bits']}, "
-                        f"looks={r_pub['looks']}, cal={r_pub['calibration_id']})"
+                        f"candidate/alarms.csv {req_cell}: shard set {sorted(c_shards_by_cell.get(req_cell, set()))} != ['0']"
                     )
-                if require_release_inventory:
-                    if r_pub["input_hash"] != PINNED_H0_M17_PUBLIC_NP_3M_INPUT_HASH:
+            pub_np_rows = [
+                (ak, ar) for ak, ar in sorted(c_a.items()) if ak[0] == "H0_golay_m17_public_np"
+            ]
+            if pub_np_rows:
+                pub_sh_set = {ak[2] for ak, _ in pub_np_rows}
+                if pub_sh_set != {"0"} or len(pub_np_rows) != 1:
+                    errors.append(
+                        f"candidate/alarms.csv H0_golay_m17_public_np: shard set {sorted(pub_sh_set)} "
+                        f"(count={len(pub_np_rows)}) != exact single shard ['0']"
+                    )
+                for ak, r_pub in pub_np_rows:
+                    bad_pub_attempts = (
+                        int(r_pub["attempts"]) != 3_145_728
+                        if require_release_inventory
+                        else int(r_pub["attempts"]) < 3_000_000
+                    )
+                    if (
+                        ak[1] != "bobcat"
+                        or ak[2] != "0"
+                        or r_pub["law"] != "gaussian_q8_null"
+                        or bad_pub_attempts
+                        or int(r_pub["fa_bits"]) != 20
+                        or int(r_pub["looks"]) != 1
+                        or int(r_pub["calibration_id"]) != 0
+                    ):
                         errors.append(
-                            f"candidate/alarms.csv H0_golay_m17_public_np: input_hash {r_pub['input_hash']} != "
-                            f"pinned 128-ref-bit fixture {PINNED_H0_M17_PUBLIC_NP_3M_INPUT_HASH}"
+                            f"candidate/alarms.csv H0_golay_m17_public_np ({ak}): invalid policy/attempts/shard "
+                            f"(law={r_pub['law']}, attempts={r_pub['attempts']}, fa={r_pub['fa_bits']}, "
+                            f"looks={r_pub['looks']}, cal={r_pub['calibration_id']})"
                         )
-                    if r_pub["decisions_hash"] != PINNED_H0_M17_PUBLIC_NP_3M_DECISIONS_HASH:
-                        errors.append(
-                            f"candidate/alarms.csv H0_golay_m17_public_np: decisions_hash {r_pub['decisions_hash']} != "
-                            f"pinned 0-accept digest {PINNED_H0_M17_PUBLIC_NP_3M_DECISIONS_HASH}"
-                        )
+                    if require_release_inventory:
+                        if r_pub["input_hash"] != PINNED_H0_M17_PUBLIC_NP_3M_INPUT_HASH:
+                            errors.append(
+                                f"candidate/alarms.csv H0_golay_m17_public_np ({ak}): input_hash {r_pub['input_hash']} != "
+                                f"pinned 128-ref-bit fixture {PINNED_H0_M17_PUBLIC_NP_3M_INPUT_HASH}"
+                            )
+                        if r_pub["decisions_hash"] != PINNED_H0_M17_PUBLIC_NP_3M_DECISIONS_HASH:
+                            errors.append(
+                                f"candidate/alarms.csv H0_golay_m17_public_np ({ak}): decisions_hash {r_pub['decisions_hash']} != "
+                                f"pinned 0-accept digest {PINNED_H0_M17_PUBLIC_NP_3M_DECISIONS_HASH}"
+                            )
             split_vara_cells = (
                 "H0_vara_ctrl_wava",
                 "H0_vara_ctrl_ebch",
@@ -4178,6 +4207,44 @@ def run_selftest(repo_root: Path) -> int:
             bool(evaluate_csv_bundle(mut_att_pub_h0, mut_att_pub_h0, {}, decimal.Decimal("5"))),
             "R5-01: H0_golay_m17_public_np with attempts=3145729 and fake digests bypassed exact 3,145,728 pin",
         )
+
+        # R6 Nit-01: Verify exact 60-tuple PINNED_RELEASE_LATENCY_EXECUTIONS cardinality matches documented count!
+        expect(
+            len(PINNED_RELEASE_LATENCY_EXECUTIONS) == 60,
+            f"R6 Nit-01: expected 60 PINNED_RELEASE_LATENCY_EXECUTIONS tuples, got {len(PINNED_RELEASE_LATENCY_EXECUTIONS)}",
+        )
+
+        # R6 P0-01: Canonical shard 0 PLUS extra shard 1 on H0_golay_m17_public_np (both with 3,145,729 + altered
+        # digests AND replaying 3,145,728 + pinned digests, tested self-compared, vs clean rel_v2, and with
+        # --expected-h0-sha) -> MUST fail closed!
+        pub_sh1_seed = deterministic_h0_seed_hash("H0_golay_m17_public_np", "1", "release")
+        extra_sh1_altered_row = (
+            f"H0_golay_m17_public_np,bobcat,{'7'*64},release,gaussian_q8_null,"
+            f"{pub_sh1_seed},1,3145729,1,0,0,0,20,0,{'2'*64},{'3'*64}\n"
+        )
+        extra_sh1_replay_row = (
+            f"H0_golay_m17_public_np,bobcat,{'7'*64},release,gaussian_q8_null,"
+            f"{pub_sh1_seed},1,3145728,1,0,0,0,20,0,"
+            f"{PINNED_H0_M17_PUBLIC_NP_3M_INPUT_HASH},{PINNED_H0_M17_PUBLIC_NP_3M_DECISIONS_HASH}\n"
+        )
+        for sh1_label, sh1_row in (
+            ("shard 1 with 3,145,729 attempts and altered digests", extra_sh1_altered_row),
+            ("shard 1 replaying 3,145,728 attempts and pinned digests", extra_sh1_replay_row),
+        ):
+            mut_extra_h0_sh1 = dict(rel_v2)
+            mut_extra_h0_sh1["alarms.csv"] = rel_v2["alarms.csv"] + sh1_row
+            expect(
+                bool(evaluate_csv_bundle(rel_v2, mut_extra_h0_sh1, {}, decimal.Decimal("5"), expected_h0_sha="7" * 64)),
+                f"R6 P0-01: canonical shard 0 + {sh1_label} vs baseline was not rejected",
+            )
+            expect(
+                bool(
+                    evaluate_csv_bundle(
+                        mut_extra_h0_sh1, mut_extra_h0_sh1, {}, decimal.Decimal("5"), expected_h0_sha="7" * 64
+                    )
+                ),
+                f"R6 P0-01: self-compared canonical shard 0 + {sh1_label} was not rejected",
+            )
 
         # R3 P2-03 & R4 P1-03: Standalone plotting script must reject orphan quality shards WITHOUT importing matplotlib/numpy!
         plot_script_dir = repo_root / "bench" / "scripts"
