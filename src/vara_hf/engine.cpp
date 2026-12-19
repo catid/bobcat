@@ -542,27 +542,55 @@ static void run_wava_k9_proposals(
     *out_trials = trials;
 }
 
-static void prepare_ebch128_mrip(CtrlWorkspace *ws) noexcept {
+struct alignas(64) Ebch128GenTable {
+    uint64_t rows[64][2];
+};
+
+consteval Ebch128GenTable build_ebch128_gen_table() noexcept {
+    Ebch128GenTable t{};
+    constexpr uint64_t kGenMask63 = 0xA1AB815BC7EC8025ULL & ((uint64_t{1} << 63u) - 1ULL);
+    constexpr uint64_t kMask63 = (uint64_t{1} << 63u) - 1ULL;
     for (uint32_t r = 0u; r < 64u; ++r) {
-        uint8_t msg[8] = {};
-        uint8_t cw[16] = {};
-        bit_set_msb(msg, r, 1u);
-        encode_ebch128_c64(msg, cw);
-        uint64_t l0 = 0ULL, l1 = 0ULL;
+        uint64_t reg = 0ULL;
+        uint32_t weight = 1u;
+        for (uint32_t i = 0u; i < 64u; ++i) {
+            const uint64_t b = (i == r) ? 1ULL : 0ULL;
+            const uint64_t fb = ((reg >> 62u) & 1ULL) ^ b;
+            reg = ((reg << 1u) & kMask63) ^ (fb != 0ULL ? kGenMask63 : 0ULL);
+        }
+        uint32_t pop = 0u;
+        uint64_t tmp = reg;
+        while (tmp != 0ULL) {
+            pop ^= static_cast<uint32_t>(tmp & 1ULL);
+            tmp >>= 1u;
+        }
+        weight ^= pop;
+        const uint64_t par64 = (reg << 1u) | static_cast<uint64_t>(weight & 1u);
+        const uint64_t l0 = uint64_t{1} << r;
+        uint64_t l1 = 0ULL;
         for (uint32_t j = 0u; j < 64u; ++j) {
-            if (bit_get_msb(cw, j) != 0u) {
-                l0 |= (uint64_t{1} << j);
-            }
-            if (bit_get_msb(cw, 64u + j) != 0u) {
+            if (((par64 >> (63u - j)) & 1ULL) != 0ULL) {
                 l1 |= (uint64_t{1} << j);
             }
         }
-        ws->ebch_g_orig[r][0] = l0;
-        ws->ebch_g_orig[r][1] = l1;
-        ws->ebch_g_sys[r][0] = l0;
-        ws->ebch_g_sys[r][1] = l1;
-        ws->ebch_u_mat[r] = (uint64_t{1} << r);
+        t.rows[r][0] = l0;
+        t.rows[r][1] = l1;
     }
+    return t;
+}
+
+alignas(64) static constexpr Ebch128GenTable kEbch128Gen = build_ebch128_gen_table();
+
+static inline constexpr uint64_t bitrev64(uint64_t x) noexcept {
+    x = __builtin_bswap64(x);
+    x = ((x & 0xF0F0F0F0F0F0F0F0ULL) >> 4u) | ((x & 0x0F0F0F0F0F0F0F0FULL) << 4u);
+    x = ((x & 0xCCCCCCCCCCCCCCCCULL) >> 2u) | ((x & 0x3333333333333333ULL) << 2u);
+    x = ((x & 0xAAAAAAAAAAAAAAAAULL) >> 1u) | ((x & 0x5555555555555555ULL) << 1u);
+    return x;
+}
+
+static void prepare_ebch128_mrip(CtrlWorkspace *ws) noexcept {
+    __builtin_memcpy(ws->ebch_g_sys, kEbch128Gen.rows, sizeof(kEbch128Gen.rows));
 
     for (uint32_t j = 0u; j < 128u; ++j) {
         ws->ebch_col_order[j] = static_cast<uint8_t>(j);
@@ -605,13 +633,11 @@ static void prepare_ebch128_mrip(CtrlWorkspace *ws) noexcept {
         if (piv_row != rank) {
             uint64_t t0 = ws->ebch_g_sys[rank][0]; ws->ebch_g_sys[rank][0] = ws->ebch_g_sys[piv_row][0]; ws->ebch_g_sys[piv_row][0] = t0;
             uint64_t t1 = ws->ebch_g_sys[rank][1]; ws->ebch_g_sys[rank][1] = ws->ebch_g_sys[piv_row][1]; ws->ebch_g_sys[piv_row][1] = t1;
-            uint64_t tu = ws->ebch_u_mat[rank]; ws->ebch_u_mat[rank] = ws->ebch_u_mat[piv_row]; ws->ebch_u_mat[piv_row] = tu;
         }
         for (uint32_t r = 0u; r < 64u; ++r) {
             if (r != rank && (ws->ebch_g_sys[r][limb] & bit) != 0ULL) {
                 ws->ebch_g_sys[r][0] ^= ws->ebch_g_sys[rank][0];
                 ws->ebch_g_sys[r][1] ^= ws->ebch_g_sys[rank][1];
-                ws->ebch_u_mat[r] ^= ws->ebch_u_mat[rank];
             }
         }
         sel_piv[rank] = static_cast<uint8_t>(col);
@@ -624,7 +650,6 @@ static void prepare_ebch128_mrip(CtrlWorkspace *ws) noexcept {
         uint8_t tc = sel_piv[r]; sel_piv[r] = sel_piv[o]; sel_piv[o] = tc;
         uint64_t t0 = ws->ebch_g_sys[r][0]; ws->ebch_g_sys[r][0] = ws->ebch_g_sys[o][0]; ws->ebch_g_sys[o][0] = t0;
         uint64_t t1 = ws->ebch_g_sys[r][1]; ws->ebch_g_sys[r][1] = ws->ebch_g_sys[o][1]; ws->ebch_g_sys[o][1] = t1;
-        uint64_t tu = ws->ebch_u_mat[r]; ws->ebch_u_mat[r] = ws->ebch_u_mat[o]; ws->ebch_u_mat[o] = tu;
     }
     uint32_t np_cnt = 0u;
     for (uint32_t j = 0u; j < 128u; ++j) {
@@ -648,23 +673,66 @@ static void prepare_ebch128_mrip(CtrlWorkspace *ws) noexcept {
     }
 }
 
-static void run_ebch128_osd_shell_range(
+static bobcat_status_t verify_ebch128_winner_mrip_membership(
     CtrlWorkspace *ws,
-    uint32_t min_shell,
-    uint32_t max_shell,
-    uint64_t base_v_bits,
-    uint64_t delta0_np,
-    uint32_t *inout_trials) noexcept {
-    if (min_shell == 0u) {
-        for (uint32_t blk = 0u; blk < 8u; ++blk) {
-            for (uint32_t m = 0u; m < 256u; ++m) {
-                uint32_t s = 0u;
-                for (uint32_t b = 0u; b < 8u; ++b) {
-                    if (((m >> b) & 1u) != 0u) {
-                        s += ws->ebch_np_mag[blk * 8u + b];
-                    }
-                }
-                ws->ebch_byte_lut[blk][m] = s;
+    uint32_t win_orig,
+    uint32_t *out_trials) noexcept {
+    prepare_ebch128_mrip(ws);
+
+    const uint64_t H_w = ws->legal_cw_hi[win_orig];
+    const uint64_t L_w = ws->legal_cw_lo[win_orig];
+    const int64_t D_w = ws->legal_dis[win_orig];
+
+    uint64_t base_v = 0ULL;
+    uint64_t win_v = 0ULL;
+    for (uint32_t r = 0u; r < 64u; ++r) {
+        const uint32_t col = ws->ebch_piv_col[r];
+        if (ws->data_q8[col] < 0) {
+            base_v |= (uint64_t{1} << r);
+        }
+        const uint64_t wb = (col < 64u)
+            ? ((H_w >> (63u - col)) & 1ULL)
+            : ((L_w >> (127u - col)) & 1ULL);
+        win_v |= (wb << r);
+    }
+
+    const uint64_t win_flip = base_v ^ win_v;
+    const uint32_t t_w = static_cast<uint32_t>(__builtin_popcountll(win_flip));
+    if (t_w > 3u) {
+        return BOBCAT_ERR_REJECTED_UNVERIFIED;
+    }
+
+    // Zero-LUT fast accept when winner has 0 pivot flips and strictly beats every >= 1-flip pivot lower bound!
+    if (t_w == 0u && static_cast<int64_t>(ws->ebch_piv_mag[0]) > D_w) {
+        *out_trials = 2081u;
+        return BOBCAT_OK;
+    }
+
+    uint64_t base_np_cw = 0ULL;
+    for (uint32_t r = 0u; r < 64u; ++r) {
+        if (((base_v >> r) & 1ULL) != 0ULL) {
+            base_np_cw ^= ws->ebch_p_rows[r];
+        }
+    }
+    uint64_t hard_np = 0ULL;
+    for (uint32_t s = 0u; s < 64u; ++s) {
+        const int32_t lv = ws->data_q8[ws->ebch_nonpiv_col[s]];
+        if (lv < 0) {
+            hard_np |= (uint64_t{1} << s);
+        }
+        ws->ebch_np_mag[s] = static_cast<uint16_t>(lv < 0 ? -lv : lv);
+    }
+    const uint64_t delta0_np = base_np_cw ^ hard_np;
+
+    for (uint32_t blk = 0u; blk < 8u; ++blk) {
+        const uint16_t *mags = ws->ebch_np_mag + blk * 8u;
+        uint32_t *lut = ws->ebch_byte_lut[blk];
+        lut[0] = 0u;
+        for (uint32_t b = 0u; b < 8u; ++b) {
+            const uint32_t step = 1u << b;
+            const uint32_t mv = mags[b];
+            for (uint32_t m = 0u; m < step; ++m) {
+                lut[step + m] = lut[m] + mv;
             }
         }
     }
@@ -681,90 +749,133 @@ static void run_ebch128_osd_shell_range(
             ws->ebch_byte_lut[7][(d_np >> 56u) & 0xFFu]);
     };
 
-    int64_t thresh_dis = INT64_MAX;
-    if (ws->num_proposals == 64u) {
-        int64_t mx = ws->proposals[0].disagree_q8;
-        for (uint32_t k = 1u; k < 64u; ++k) {
-            if (ws->proposals[k].disagree_q8 > mx) {
-                mx = ws->proposals[k].disagree_q8;
-            }
-        }
-        thresh_dis = mx;
-    }
-
-    auto consider = [&](uint64_t flip_mask, int64_t dis_q8) noexcept {
-        ++(*inout_trials);
-        if (ws->num_proposals == 64u && dis_q8 > thresh_dis) {
-            return;
-        }
-        const uint64_t v_bits = base_v_bits ^ flip_mask;
-        uint64_t u_bits = 0ULL;
-        for (uint32_t r = 0u; r < 64u; ++r) {
-            if (((v_bits >> r) & 1ULL) != 0ULL) {
-                u_bits ^= ws->ebch_u_mat[r];
-            }
-        }
-        uint8_t c64[8] = {};
-        for (uint32_t i = 0u; i < 64u; ++i) {
-            if (((u_bits >> i) & 1ULL) != 0ULL) {
-                bit_set_msb(c64, i, 1u);
-            }
-        }
-        uint8_t cw16[16];
-        encode_ebch128_c64(c64, cw16);
-        insert_ctrl_proposal(ws, c64, cw16, dis_q8);
-        if (ws->num_proposals == 64u) {
-            int64_t mx = ws->proposals[0].disagree_q8;
-            for (uint32_t k = 1u; k < 64u; ++k) {
-                if (ws->proposals[k].disagree_q8 > mx) {
-                    mx = ws->proposals[k].disagree_q8;
+    bool have_base_g = false;
+    uint64_t base_g0 = 0ULL;
+    uint64_t base_g1 = 0ULL;
+    auto ensure_base_g = [&]() noexcept {
+        if (!have_base_g) {
+            uint64_t g0 = 0ULL, g1 = 0ULL;
+            for (uint32_t r = 0u; r < 64u; ++r) {
+                if (((base_v >> r) & 1ULL) != 0ULL) {
+                    g0 ^= ws->ebch_g_sys[r][0];
+                    g1 ^= ws->ebch_g_sys[r][1];
                 }
             }
-            thresh_dis = mx;
+            base_g0 = g0;
+            base_g1 = g1;
+            have_base_g = true;
         }
     };
 
-    for (uint32_t w = min_shell; w <= max_shell; ++w) {
-        if (w == 0u) {
-            consider(0ULL, score_np(delta0_np));
-        } else if (w == 1u) {
-            for (uint32_t i = 0u; i < 64u; ++i) {
-                const int64_t d = static_cast<int64_t>(ws->ebch_piv_mag[i]) +
-                                  score_np(delta0_np ^ ws->ebch_p_rows[i]);
-                consider(uint64_t{1} << i, d);
+    uint32_t pred_cnt = 0u;
+    auto precedes_on_tie = [&](uint64_t xor_g0, uint64_t xor_g1) noexcept -> bool {
+        ensure_base_g();
+        const uint64_t ch = bitrev64(base_g0 ^ xor_g0);
+        if (ch != H_w) {
+            return ch < H_w;
+        }
+        const uint64_t cl = bitrev64(base_g1 ^ xor_g1);
+        return cl < L_w;
+    };
+
+    // Shell 0
+    if (win_flip != 0ULL) {
+        const int64_t d0 = score_np(delta0_np);
+        if (d0 < D_w || (d0 == D_w && precedes_on_tie(0ULL, 0ULL))) {
+            ++pred_cnt;
+        }
+    }
+
+    // Shell 1 (ebch_piv_mag is sorted non-decreasing!)
+    for (uint32_t i = 0u; i < 64u; ++i) {
+        const int64_t ci = static_cast<int64_t>(ws->ebch_piv_mag[i]);
+        if (ci > D_w) {
+            break;
+        }
+        const uint64_t fm = uint64_t{1} << i;
+        if (fm == win_flip) {
+            continue;
+        }
+        const int64_t d = ci + score_np(delta0_np ^ ws->ebch_p_rows[i]);
+        if (d < D_w || (d == D_w && precedes_on_tie(ws->ebch_g_sys[i][0], ws->ebch_g_sys[i][1]))) {
+            if (++pred_cnt >= 64u) {
+                return BOBCAT_ERR_REJECTED_UNVERIFIED;
             }
-        } else if (w == 2u) {
-            for (uint32_t i = 1u; i < 64u; ++i) {
-                const uint64_t di = delta0_np ^ ws->ebch_p_rows[i];
-                const int64_t ci = static_cast<int64_t>(ws->ebch_piv_mag[i]);
-                for (uint32_t j = 0u; j < i; ++j) {
-                    const int64_t d = ci + static_cast<int64_t>(ws->ebch_piv_mag[j]) +
-                                      score_np(di ^ ws->ebch_p_rows[j]);
-                    consider((uint64_t{1} << i) | (uint64_t{1} << j), d);
+        }
+    }
+
+    // Shell 2
+    const int64_t m0 = static_cast<int64_t>(ws->ebch_piv_mag[0]);
+    for (uint32_t i = 1u; i < 64u; ++i) {
+        const int64_t ci = static_cast<int64_t>(ws->ebch_piv_mag[i]);
+        if (ci + m0 > D_w) {
+            break;
+        }
+        const uint64_t di = delta0_np ^ ws->ebch_p_rows[i];
+        const uint64_t gi0 = ws->ebch_g_sys[i][0];
+        const uint64_t gi1 = ws->ebch_g_sys[i][1];
+        for (uint32_t j = 0u; j < i; ++j) {
+            const int64_t cij = ci + static_cast<int64_t>(ws->ebch_piv_mag[j]);
+            if (cij > D_w) {
+                break;
+            }
+            const uint64_t fm = (uint64_t{1} << i) | (uint64_t{1} << j);
+            if (fm == win_flip) {
+                continue;
+            }
+            const int64_t d = cij + score_np(di ^ ws->ebch_p_rows[j]);
+            if (d < D_w || (d == D_w && precedes_on_tie(gi0 ^ ws->ebch_g_sys[j][0], gi1 ^ ws->ebch_g_sys[j][1]))) {
+                if (++pred_cnt >= 64u) {
+                    return BOBCAT_ERR_REJECTED_UNVERIFIED;
                 }
             }
-        } else if (w == 3u) {
-            for (uint32_t i = 2u; i < 64u; ++i) {
-                const uint64_t di = delta0_np ^ ws->ebch_p_rows[i];
-                const int64_t ci = static_cast<int64_t>(ws->ebch_piv_mag[i]);
-                if (ws->num_proposals == 64u && ci > thresh_dis) {
+        }
+    }
+
+    if (t_w <= 2u) {
+        *out_trials = 2081u;
+        return BOBCAT_OK;
+    }
+
+    // Shell 3 (only reached when t_w == 3 and pred_cnt < 64!)
+    const int64_t m01 = m0 + static_cast<int64_t>(ws->ebch_piv_mag[1]);
+    for (uint32_t i = 2u; i < 64u; ++i) {
+        const int64_t ci = static_cast<int64_t>(ws->ebch_piv_mag[i]);
+        if (ci + m01 > D_w) {
+            break;
+        }
+        const uint64_t di = delta0_np ^ ws->ebch_p_rows[i];
+        const uint64_t gi0 = ws->ebch_g_sys[i][0];
+        const uint64_t gi1 = ws->ebch_g_sys[i][1];
+        for (uint32_t j = 1u; j < i; ++j) {
+            const int64_t cij = ci + static_cast<int64_t>(ws->ebch_piv_mag[j]);
+            if (cij + m0 > D_w) {
+                break;
+            }
+            const uint64_t dij = di ^ ws->ebch_p_rows[j];
+            const uint64_t gij0 = gi0 ^ ws->ebch_g_sys[j][0];
+            const uint64_t gij1 = gi1 ^ ws->ebch_g_sys[j][1];
+            for (uint32_t u = 0u; u < j; ++u) {
+                const int64_t ciju = cij + static_cast<int64_t>(ws->ebch_piv_mag[u]);
+                if (ciju > D_w) {
                     break;
                 }
-                for (uint32_t j = 1u; j < i; ++j) {
-                    const uint64_t dij = di ^ ws->ebch_p_rows[j];
-                    const int64_t cij = ci + static_cast<int64_t>(ws->ebch_piv_mag[j]);
-                    for (uint32_t u = 0u; u < j; ++u) {
-                        const int64_t d = cij + static_cast<int64_t>(ws->ebch_piv_mag[u]) +
-                                          score_np(dij ^ ws->ebch_p_rows[u]);
-                        consider((uint64_t{1} << i) | (uint64_t{1} << j) | (uint64_t{1} << u), d);
+                const uint64_t fm = (uint64_t{1} << i) | (uint64_t{1} << j) | (uint64_t{1} << u);
+                if (fm == win_flip) {
+                    continue;
+                }
+                const int64_t d = ciju + score_np(dij ^ ws->ebch_p_rows[u]);
+                if (d < D_w || (d == D_w && precedes_on_tie(gij0 ^ ws->ebch_g_sys[u][0], gij1 ^ ws->ebch_g_sys[u][1]))) {
+                    if (++pred_cnt >= 64u) {
+                        return BOBCAT_ERR_REJECTED_UNVERIFIED;
                     }
                 }
             }
         }
     }
-    if (max_shell == 3u) {
-        *inout_trials = 43745u;
-    }
+
+    *out_trials = 43745u;
+    return BOBCAT_OK;
 }
 
 static bobcat_status_t evaluate_ctrl_complete_set(
@@ -782,6 +893,7 @@ static bobcat_status_t evaluate_ctrl_complete_set(
     uint32_t clamped,
     uint32_t observed_ref_bits,
     uint32_t encoded_llr_widths,
+    bool require_proposal,
     bobcat_verify_result_t *out_vr,
     uint32_t *out_win_legal_idx,
     int64_t *out_best_dis,
@@ -891,11 +1003,13 @@ static bobcat_status_t evaluate_ctrl_complete_set(
                 ws->legal_hi[M] = base_hi_prior - dist_q16;
                 ws->legal_dis[M] = dis_q8;
 
-                bool prop = false;
-                for (uint32_t pi = 0u; pi < ws->num_proposals; ++pi) {
-                    if (ws->proposals[pi].cw_hi == fh && ws->proposals[pi].cw_lo == fl) {
-                        prop = true;
-                        break;
+                bool prop = !require_proposal;
+                if (require_proposal) {
+                    for (uint32_t pi = 0u; pi < ws->num_proposals; ++pi) {
+                        if (ws->proposals[pi].cw_hi == fh && ws->proposals[pi].cw_lo == fl) {
+                            prop = true;
+                            break;
+                        }
                     }
                 }
                 ws->legal_was_proposed[M] = prop;
@@ -2641,48 +2755,21 @@ bobcat_status_t control_decode_entry(
         const bobcat_status_t cst = evaluate_ctrl_complete_set(
             ws, *core_tbl, *vk, abs_sum_q8, common_lo_q16, common_hi_q16,
             *p, lift, *rx->policy, ref_lo, sync_ok, clamped, static_cast<uint32_t>(rx->reference.count),
-            enc_widths, &vr, &win_idx, &best_dis, &second_dis);
+            enc_widths, /*require_proposal=*/true, &vr, &win_idx, &best_dis, &second_dis);
         if (cst != BOBCAT_OK) {
             return cst;
         }
     } else {
         ws->num_proposals = 0u;
-        prepare_ebch128_mrip(ws);
-        uint64_t base_v = 0ULL;
-        for (uint32_t r = 0u; r < 64u; ++r) {
-            if (ws->data_q8[ws->ebch_piv_col[r]] < 0) {
-                base_v |= (uint64_t{1} << r);
-            }
-        }
-        uint64_t base_np_cw = 0ULL;
-        for (uint32_t r = 0u; r < 64u; ++r) {
-            if (((base_v >> r) & 1ULL) != 0ULL) {
-                base_np_cw ^= ws->ebch_p_rows[r];
-            }
-        }
-        uint64_t hard_np = 0ULL;
-        for (uint32_t s = 0u; s < 64u; ++s) {
-            const int32_t lv = ws->data_q8[ws->ebch_nonpiv_col[s]];
-            if (lv < 0) {
-                hard_np |= (uint64_t{1} << s);
-            }
-            ws->ebch_np_mag[s] = static_cast<uint16_t>(lv < 0 ? -lv : lv);
-        }
-        const uint64_t delta0_np = base_np_cw ^ hard_np;
-
         const uint32_t enc_widths = verify::encode_rx_widths(*rx);
-        run_ebch128_osd_shell_range(ws, 0u, 2u, base_v, delta0_np, &trials);
         bobcat_status_t cst = evaluate_ctrl_complete_set(
             ws, *core_tbl, *vk, abs_sum_q8, common_lo_q16, common_hi_q16,
             *p, lift, *rx->policy, ref_lo, sync_ok, clamped, static_cast<uint32_t>(rx->reference.count),
-            enc_widths, &vr, &win_idx, &best_dis, &second_dis);
-        if (cst == BOBCAT_ERR_REJECTED_UNVERIFIED) {
-            run_ebch128_osd_shell_range(ws, 3u, 3u, base_v, delta0_np, &trials);
-            cst = evaluate_ctrl_complete_set(
-                ws, *core_tbl, *vk, abs_sum_q8, common_lo_q16, common_hi_q16,
-                *p, lift, *rx->policy, ref_lo, sync_ok, clamped, static_cast<uint32_t>(rx->reference.count),
-                enc_widths, &vr, &win_idx, &best_dis, &second_dis);
+            enc_widths, /*require_proposal=*/false, &vr, &win_idx, &best_dis, &second_dis);
+        if (cst != BOBCAT_OK) {
+            return cst;
         }
+        cst = verify_ebch128_winner_mrip_membership(ws, win_idx, &trials);
         if (cst != BOBCAT_OK) {
             return cst;
         }
