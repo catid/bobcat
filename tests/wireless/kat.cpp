@@ -846,7 +846,7 @@ int main() {
         bobcat_ble_params_t  pb = { sizeof(pb), BOBCAT_ABI_VERSION, 2u, 88u, 0x8e89bed6u, 0x555555u, 0u, 8u };
         bobcat_rfid_params_t pq{};
         pq.struct_bytes = sizeof(pq); pq.abi_version = BOBCAT_ABI_VERSION; pq.profile = BOBCAT_RFID_QUERY;
-        
+
         bobcat_rfid_params_t pe{};
         pe.struct_bytes = sizeof(pe); pe.abi_version = BOBCAT_ABI_VERSION; pe.profile = BOBCAT_RFID_EPC;
         pe.line.struct_bytes = sizeof(pe.line); pe.line.abi_version = BOBCAT_ABI_VERSION;

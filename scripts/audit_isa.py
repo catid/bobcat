@@ -1598,6 +1598,8 @@ ANY_MACHO_MAGICS = (
     b"\xfe\xed\xfa\xce",
     b"\xca\xfe\xba\xbe",
     b"\xbe\xba\xfe\xca",
+    b"\xca\xfe\xba\xbf",
+    b"\xbf\xba\xfe\xca",
 )
 
 
@@ -2225,6 +2227,22 @@ def run_selftest() -> None:
                 elf_p.write_bytes(ehdr + text_bytes + shstrtab_pad + strtab_pad + symtab + shdrs)
                 errs_elf = audit_arm64_obj(elf_p, allow_crypto_pmull_aes=False, require_su=False)
                 expect(bool(errs_elf), f"Encoded AArch64 ELF negative fixture #{idx_op} (0x{word:08x}) was NOT caught!")
+
+    # P2-01: Verify 64-bit universal Mach-O magics (CAFEBABF & BFBAFECA) are discovered and rejected fail-closed
+    with tempfile.TemporaryDirectory() as td_fat64:
+        for tag, mag in (("be", b"\xca\xfe\xba\xbf"), ("le", b"\xbf\xba\xfe\xca")):
+            expect(mag in ANY_MACHO_MAGICS, f"64-bit fat Mach-O magic {mag.hex()} missing from ANY_MACHO_MAGICS")
+            fp = Path(td_fat64) / f"test_fat64_{tag}"
+            fp.write_bytes(mag + (b"\x00" * 28))
+            fp.chmod(0o755)
+            fat_errs: List[str] = []
+            cnt = audit_linked_macho(fp, {}, fat_errs, False)
+            expect(cnt == 0 and bool(fat_errs), f"64-bit fat Mach-O {fp.name} was not rejected fail-closed!")
+        disc = [
+            c for c in sorted(Path(td_fat64).glob("test_*"))
+            if c.is_file() and (c.stat().st_mode & 0o111) and c.read_bytes()[:4] in (b"\x7fELF", *ANY_MACHO_MAGICS)
+        ]
+        expect(len(disc) == 2, f"Expected both CAFEBABF and BFBAFECA executables to be discovered, got {len(disc)}")
 
     if failures:
         raise RuntimeError("audit_isa.py selftest failed:\n  - " + "\n  - ".join(failures))

@@ -346,6 +346,8 @@ ANY_MACHO_MAGICS = (
     b"\xfe\xed\xfa\xce",
     b"\xca\xfe\xba\xbe",
     b"\xbe\xba\xfe\xca",
+    b"\xca\xfe\xba\xbf",
+    b"\xbf\xba\xfe\xca",
 )
 
 
@@ -360,6 +362,8 @@ def scan_elf_artifact(elf_path: Path) -> List[str]:
     is_archive = (raw_head == b"!<arch>\n")
     is_elf = (raw_head[:4] == b"\x7fELF")
     is_macho = raw_head[:4] == MACHO64_LE
+    if raw_head[:4] in ANY_MACHO_MAGICS and not is_macho:
+        return [f"{elf_path}: unsupported universal/fat or non-arm64-LE Mach-O binary ({raw_head[:4].hex()})"]
     if not is_archive and not is_elf and not is_macho:
         return [f"{elf_path}: unrecognized binary artifact magic"]
     if is_macho or is_archive:
@@ -670,6 +674,27 @@ def run_selftest() -> None:
                                 "-c", "-", "-o", str(obj)], input=source, text=True, check=True)
                 expect(any("forbidden" in e for e in scan_elf_artifact(obj)),
                        "Mach-O denied symbol or string missed")
+
+        # P2-01: 64-bit universal Mach-O executables (CAFEBABF & BFBAFECA) in build_dir must be discovered & rejected
+        fat_bdir = troot / "fat64_build"
+        fat_bdir.mkdir(parents=True, exist_ok=True)
+        for tag, mag in (("be", b"\xca\xfe\xba\xbf"), ("le", b"\xbf\xba\xfe\xca")):
+            expect(mag in ANY_MACHO_MAGICS, f"64-bit fat Mach-O magic {mag.hex()} missing from ANY_MACHO_MAGICS")
+            fp = fat_bdir / f"test_fat64_{tag}"
+            fp.write_bytes(mag + (b"\x00" * 28))
+            fp.chmod(0o755)
+        clean_src = troot / "fat64_src"
+        (clean_src / "scripts").mkdir(parents=True, exist_ok=True)
+        (clean_src / "scripts" / "patent_policy.json").write_text(
+            json.dumps({"version": 1, "entries_sha256": hashlib.sha256(b"[]").hexdigest(), "pinned_mentions": []}),
+            encoding="utf-8",
+        )
+        _, n_fat_elfs, fat_audit_errs = audit_tree(clean_src, fat_bdir, True, [])
+        expect(n_fat_elfs == 2, f"Expected 2 fat64 executables discovered in build_dir, got {n_fat_elfs}")
+        expect(
+            sum(1 for e in fat_audit_errs if "unsupported universal/fat" in e) == 2,
+            f"Expected both CAFEBABF and BFBAFECA fat64 binaries rejected fail-closed, got {fat_audit_errs}",
+        )
 
     if failures:
         raise RuntimeError("verify_patent_clean.py self-test failed:\n  - " + "\n  - ".join(failures))

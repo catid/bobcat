@@ -494,4 +494,4 @@ manifest = {
 print(f"[bobcat-oss] Wrote build_manifest.json ({len(adapters)} bound competitor binaries + shared libraries)")
 PY
 
-echo "[bobcat-oss] All 10 competitor libraries + 11 CLI adapters ready in ${BIN}" 
+echo "[bobcat-oss] All 10 competitor libraries + 11 CLI adapters ready in ${BIN}"

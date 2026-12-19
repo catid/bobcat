@@ -2049,7 +2049,7 @@ bobcat_status_t viterbi_wava_decode_entry(
     uint32_t iterations_done = 1u;
     bool preprune_tie = false;
     bool circular_ml_certified = false;
-    uint8_t cand_p0_min_tiefree[64]{};
+    uint8_t cand_closed_tiefree[64]{};
     int64_t pass0_norm = 0;
     uint32_t tb_bm_unit = 1u;
 
@@ -2255,7 +2255,7 @@ bobcat_status_t viterbi_wava_decode_entry(
                             }
                         }
                         if (wava_has_tie_bits && tie_acc == 0u) {
-                            cand_p0_min_tiefree[k] = 1u;
+                            cand_closed_tiefree[k] = 1u;
                         }
                         dup_traj = true;
                         break;
@@ -2326,7 +2326,7 @@ bobcat_status_t viterbi_wava_decode_entry(
                 hs->cand_res_rank[slot] = (geom.coded_bits > geom.u_prior_bits)
                     ? (geom.coded_bits - geom.u_prior_bits)
                     : 0u;
-                cand_p0_min_tiefree[slot] = (wava_has_tie_bits && tie_acc == 0u) ? 1u : 0u;
+                cand_closed_tiefree[slot] = (wava_has_tie_bits && tie_acc == 0u) ? 1u : 0u;
             }
         }
         if (wava_converged_p1) {
@@ -2392,12 +2392,14 @@ bobcat_status_t viterbi_wava_decode_entry(
             const int64_t top_dis = hs->cand_dis_q8[top_orig];
             const uint32_t top_s_end = traj_states[static_cast<size_t>(top_orig) * traj_stride + geom.T];
 
-            // Exact Pass-0 tie-free theorem: if top_orig already closed on Pass 0 at a Pass-0
-            // global minimum (M_0(0, s) == 0 for all s) with zero c0 == c1 edge ties along its
-            // trajectory, no distinct closed trajectory from top_s_end to top_s_end can achieve
-            // cost <= top_dis (since M_0(t, v) <= cost(top_s_end -> v) everywhere, any twin
-            // would force c_other <= c_win at their final re-merge step).
-            if (cand_p0_min_tiefree[top_orig] == 0u) {
+            // Exact arbitrary-pass tie-free closed-trajectory lemma: if top_orig closed on any
+            // WAVA pass p (from top_s_end back to top_s_end) with zero c0 == c1 edge ties along
+            // its trajectory, then every closed rival trajectory gamma' from top_s_end to
+            // top_s_end shares the same pass-p initial state metric E[top_s_end], so forward DP
+            // optimality yields M_p^unnorm(t, gamma'(t)) <= E[top_s_end] + cost(gamma'[0..t])
+            // while M_p^unnorm(T, top_s_end) = E[top_s_end] + top_dis; any distinct closed twin
+            // with cost <= top_dis would force c_other <= c_win at its final re-merge step.
+            if (cand_closed_tiefree[top_orig] == 0u) {
                 const int64_t norm_top = vtbl->conv_acs_forward(
                     step_bm4, geom.T, geom.data_steps, geom.S, top_s_end,
                     active_aplan, hs->metric_a, hs->metric_b, single_win, nullptr);
