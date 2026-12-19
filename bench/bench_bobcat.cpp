@@ -3584,12 +3584,20 @@ int main(int argc, char **argv) {
                     BENCH_CHECK(bobcat_ldpc_hf_encode(&ctx_auto, &p_cand, { msg, u_bytes }, ws.rw(),
                                                       { cw, n_bytes }) == BOBCAT_OK);
                     int16_t llrs[256], ref128[128];
-                    gen_q8_channel(rng, cw, lq.n_wire, lq.rate_num / static_cast<double>(lq.n_wire),
-                                   snr_cdb, llrs, ref128);
+                    const double lq_rate = lq.rate_num / static_cast<double>(lq.n_wire);
+                    gen_q8_channel(rng, cw, lq.n_wire, lq_rate, snr_cdb, llrs, ref128);
                     in_sha.update(llrs, lq.n_wire * sizeof(int16_t));
 
-                    bobcat_rx_t rx_c{ &pol_q2, { llrs, lq.n_wire, 16u, 0u }, { ref128, 64u, 16u, 0u } };
-                    bobcat_rx_t rx_b{ &pol_q1, { llrs, lq.n_wire, 16u, 0u }, { ref128, 64u, 16u, 0u } };
+                    const double lq_esn0 = std::pow(10.0, static_cast<double>(snr_cdb) / 1000.0) * lq_rate;
+                    const uint32_t lq_esn0_q20 = static_cast<uint32_t>(
+                        std::clamp(std::floor(lq_esn0 * 1048576.0), 1.0, 4294967295.0));
+                    bobcat_verify_policy_t pol_c_snr = pol_q2;
+                    bobcat_verify_policy_t pol_b_snr = pol_q1;
+                    bobcat::verify::set_policy_es_n0_q20(&pol_c_snr, lq_esn0_q20);
+                    bobcat::verify::set_policy_es_n0_q20(&pol_b_snr, lq_esn0_q20);
+
+                    bobcat_rx_t rx_c{ &pol_c_snr, { llrs, lq.n_wire, 16u, 0u }, { ref128, 64u, 16u, 0u } };
+                    bobcat_rx_t rx_b{ &pol_b_snr, { llrs, lq.n_wire, 16u, 0u }, { ref128, 64u, 16u, 0u } };
                     bobcat_result_t rep{};
                     const bobcat_status_t sc = bobcat_ldpc_hf_decode(&ctx_auto, &p_cand, &rx_c, ws.rw(),
                                                                      { dec, u_bytes }, &rep);

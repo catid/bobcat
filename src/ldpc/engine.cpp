@@ -2052,6 +2052,17 @@ __attribute__((noinline)) static int64_t compute_disjoint_check_osd4_unvisited_q
         __builtin_memset(col_flags, 0, parent.n);
         for (uint32_t i = 0u; i < k_eff; ++i) col_flags[piv_cols[i]] = 1u;
         if (sys_r4_4w != nullptr && dp_buf != nullptr && (m5_cap > 0u || (spec != nullptr && (spec->graph_id == BOBCAT_LDPC_FT8 || spec->graph_id == BOBCAT_LDPC_DATAC0))) && parent.n <= 256u) {
+            if (spec != nullptr && spec->graph_id == BOBCAT_LDPC_DATAC0) {
+                static constexpr uint32_t kDc0Colors[3] = { 1u, 2u, 4u };
+                for (uint32_t ci = 0u; ci < 3u; ++ci) {
+                    const int64_t cv = compute_coupled_hsys_osd_unvisited_q16(
+                        parent.n, parent.k, s_sent, piv_cols, k_eff, sys_r4_4w,
+                        cstar_parent_words, eff_hard_words, eff_abs_q8, base_hi_q16,
+                        m4_cap, m5_cap, m6_cap, kDc0Colors[ci], 9u, dp_buf);
+                    if (cv < best) best = cv;
+                }
+                return best;
+            }
             static constexpr uint32_t kCoupledColors[5] = { 1u, 2u, 3u, 4u, 6u };
             for (uint32_t ci = 0u; ci < 5u; ++ci) {
                 const int64_t cv = compute_coupled_hsys_osd_unvisited_q16(
@@ -4696,16 +4707,17 @@ bobcat_status_t ldpc_hf_decode_entry(
                         ((top_win_lo - fixed_denom_p3) >= strict_odds_q16) &&
                         ((top_win_lo - v1_shells_hi) >= strict_odds_q16);
 
-                    const int64_t p3_entry_Slack = (p->order >= 3u)
-                        ? ((spec->outer_kind == kOuterNone) ? (int64_t{48} * int64_t{65536}) : (int64_t{18} * int64_t{65536}))
+                    const bool is_datac0_o2 = (p->order >= 2u && spec->graph_id == BOBCAT_LDPC_DATAC0 && use_k <= 112u);
+                    const int64_t p3_entry_Slack = (p->order >= 3u || is_datac0_o2)
+                        ? ((spec->outer_kind == kOuterNone || is_datac0_o2) ? (int64_t{48} * int64_t{65536}) : (int64_t{18} * int64_t{65536}))
                         : (int64_t{16} * int64_t{65536});
                     if (can_possibly_accept &&
                         (top_win_lo - final_osd_omitted_hi) < need_odds_q16 &&
                         (top_win_lo - final_osd_omitted_hi) >= (strict_odds_q16 - p3_entry_Slack) &&
                         parent.n <= 512u) {
-                        const bool do_w4 = (p->order >= 3u && use_k <= 96u);
+                        const bool do_w4 = (p->order >= 3u && use_k <= 96u) || is_datac0_o2;
                         const uint32_t m3_cap = do_w4 ? use_k : ((use_k < 48u) ? use_k : 48u);
-                        const uint32_t w4_target = (use_k <= 64u) ? 64u : 42u;
+                        const uint32_t w4_target = is_datac0_o2 ? 32u : ((use_k <= 64u) ? 64u : 42u);
                         const uint32_t m4_cap = do_w4 ? ((use_k < w4_target) ? use_k : w4_target) : 0u;
                         const uint32_t m5_cap = (do_w4 && spec->graph_id == BOBCAT_LDPC_TC128 && m4_cap == use_k)
                             ? ((use_k < 38u) ? use_k : 38u)
@@ -4904,7 +4916,7 @@ bobcat_status_t ldpc_hf_decode_entry(
                         }
                         if ((top_win_lo - v1_ext_hi) >= strict_odds_q16 &&
                             (top_win_lo - final_osd_omitted_hi) < need_odds_q16 &&
-                            (top_win_lo - final_osd_omitted_hi) >= (strict_odds_q16 - ((spec->outer_kind == kOuterNone) ? int64_t{36} : int64_t{16}) * int64_t{65536})) {
+                            (top_win_lo - final_osd_omitted_hi) >= (strict_odds_q16 - ((spec->outer_kind == kOuterNone || is_datac0_o2) ? int64_t{36} : int64_t{16}) * int64_t{65536})) {
                             static constexpr uint32_t kMaxBases = 24u;
                             uint64_t *r4_bm      = arena.alloc_array<uint64_t>(static_cast<size_t>(use_k) * 4u);
                             uint16_t *ord_bm     = arena.alloc_array<uint16_t>(n_cols);
@@ -4961,15 +4973,15 @@ bobcat_status_t ldpc_hf_decode_entry(
 
                                 const uint32_t eff_max_bases = (do_w4 && spec->graph_id == BOBCAT_LDPC_FT8)
                                     ? 12u
-                                    : ((do_w4 && spec->graph_id == BOBCAT_LDPC_TC128) ? 8u : 3u);
+                                    : ((do_w4 && (spec->graph_id == BOBCAT_LDPC_TC128 || is_datac0_o2)) ? 6u : 3u);
                                 const int64_t pre_mb_omitted_hi = final_osd_omitted_hi;
                                 for (uint32_t nb = 2u;
                                      nb <= eff_max_bases &&
                                      (top_win_lo - v_union_hi) >= strict_odds_q16 &&
                                      (top_win_lo - final_osd_omitted_hi) < need_odds_q16 &&
                                      (nb <= 2u ||
-                                      ((top_win_lo - final_osd_omitted_hi) >= (strict_odds_q16 - ((spec->outer_kind == kOuterNone) ? int64_t{30} : int64_t{11}) * int64_t{65536}) &&
-                                       (pre_mb_omitted_hi - final_osd_omitted_hi) >= ((spec->outer_kind == kOuterNone) ? int64_t{0} : int64_t{20000}))) &&
+                                      ((top_win_lo - final_osd_omitted_hi) >= (strict_odds_q16 - ((spec->outer_kind == kOuterNone || is_datac0_o2) ? int64_t{30} : int64_t{11}) * int64_t{65536}) &&
+                                       (pre_mb_omitted_hi - final_osd_omitted_hi) >= ((spec->outer_kind == kOuterNone || is_datac0_o2) ? int64_t{0} : int64_t{20000}))) &&
                                      (nb <= 12u ||
                                       (top_win_lo - final_osd_omitted_hi) >= (strict_odds_q16 - int64_t{5} * int64_t{65536}));
                                      ++nb) {
@@ -5326,7 +5338,7 @@ bobcat_status_t ldpc_hf_decode_entry(
                                     }
                                     static constexpr int32_t kMbQuarters[4] = { 0, 2, 3, 4 };
                                     const uint32_t n_mb_q = (spec->outer_kind == kOuterNone) ? 4u : 1u;
-                                    const uint32_t n_mb_s = (spec->outer_kind == kOuterNone) ? 2u : 1u;
+                                    const uint32_t n_mb_s = (spec->outer_kind == kOuterNone || is_datac0_o2) ? 2u : 1u;
                                     int64_t best_unvis_nb_hi = int64_t{1} << 60;
                                     for (uint32_t qi = 0u; qi < n_mb_q; ++qi) {
                                         const int64_t mb_dual_q8 = compute_ldpc_dual_reweight_q8(
