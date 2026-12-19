@@ -22,6 +22,7 @@
 
 #include "bobcat/bobcat.h"
 #include "../src/verify/cell_registry.hpp"
+#include "../src/golay/kernels.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -191,6 +192,54 @@ static volatile uint64_t g_alloc_trap_armed = 0u;
 static volatile uint64_t g_alloc_trap_hits = 0u;
 } // namespace
 #endif
+
+namespace bobcat::osd {
+static constexpr uint32_t kOsdMaxN = 512u;
+static constexpr uint32_t kOsdMaxK = 128u;
+static constexpr uint32_t kOsdMaxLimbs = 8u;
+
+struct alignas(64) OsdPresetTables {
+    alignas(64) uint64_t qr1h_g[72][4];
+    alignas(64) uint64_t qr2h_g[128][6];
+    alignas(64) uint64_t ebch128_g[64][2];
+    alignas(64) uint64_t il2p15_g[104][2];
+};
+const OsdPresetTables &osd_preset_tables() noexcept;
+
+struct alignas(64) OsdNibbleWorkspace {
+    alignas(64) uint8_t b0[128][16];
+    alignas(64) uint8_t b1[128][16];
+    alignas(64) uint8_t b2[128][16];
+    alignas(64) uint8_t byte_T[64][64];
+    alignas(64) uint8_t tile_bytes[64 * 64];
+    alignas(64) uint32_t piv_costs[64];
+    alignas(64) uint32_t out_costs[64];
+    uint32_t has_b2;
+};
+
+struct OsdKernelSet {
+    uint32_t isa_id;
+    bool (*mrip_reduce)(
+        uint64_t (*gu_rows)[10],
+        uint32_t n,
+        uint32_t k,
+        const uint16_t *sorted_cols,
+        uint16_t *out_piv_cols,
+        uint8_t *out_is_piv) noexcept;
+    void (*encode_uG)(
+        const uint64_t *bits,
+        uint32_t num_rows,
+        const uint64_t (*mat)[kOsdMaxLimbs],
+        uint32_t out_limbs,
+        uint64_t *out_vec) noexcept;
+    uint32_t (*tep_score_batch64)(
+        OsdNibbleWorkspace *nw,
+        uint32_t count,
+        uint32_t p_bytes,
+        uint32_t p_stride) noexcept;
+};
+const OsdKernelSet *resolve_osd_kernels(uint32_t active_isa) noexcept;
+} // namespace bobcat::osd
 
 namespace {
 
@@ -1684,98 +1733,153 @@ BOBCAT_NO_AUTOVEC static void ref_mlse_fm0_scalar(
     (void)ref_verifier_lse_scalar(pol, &ev, &cand, 1u, &odds);
 }
 
-// 4.8 Textbook Float Tanh/Atanh Sparse Belief-Propagation Reference (ft8_lib / codec2 style)
+// 4.8 Authentic FT8 (174, 91) Float Sum-Product Belief-Propagation Reference (ft8_lib-matched graph & CRC-14)
 struct RefFloatTannerBp {
-    uint32_t n_vars = 0u;
-    uint32_t m_checks = 0u;
-    uint32_t deg = 6u;
-    std::vector<uint32_t> check_vars;
-    std::vector<uint8_t> check_rhs;
+    static constexpr uint32_t kNumVars = 174u;
+    static constexpr uint32_t kNumChecks = 83u;
+    static constexpr uint32_t kNumEdges = 522u;
 
-    void init_for_codeword(uint32_t n, uint32_t m, uint32_t d, const uint8_t *packed_cw) {
-        n_vars = n;
-        m_checks = m;
-        deg = d;
-        check_vars.resize(static_cast<size_t>(m) * d);
-        check_rhs.resize(m);
-        SplitMix64 rng(0x519B0BCA7FULL ^ (static_cast<uint64_t>(n) << 16u) ^ m);
-        for (uint32_t c = 0u; c < m; ++c) {
-            uint8_t par = 0u;
-            for (uint32_t j = 0u; j < d; ++j) {
-                uint32_t v = 0u;
-                bool dup = true;
-                while (dup) {
-                    v = static_cast<uint32_t>(rng.next() % n);
-                    dup = false;
-                    for (uint32_t k = 0u; k < j; ++k) {
-                        if (check_vars[static_cast<size_t>(c) * d + k] == v) {
-                            dup = true;
-                            break;
-                        }
-                    }
-                }
-                check_vars[static_cast<size_t>(c) * d + j] = v;
-                par ^= static_cast<uint8_t>(get_bit_msb(packed_cw, v));
+    static bool check_ft8_crc14_msb(const uint8_t *cw) noexcept {
+        uint32_t rem = 0u;
+        for (uint32_t i = 0u; i < 82u; ++i) {
+            const uint32_t bit = (i < 77u) ? get_bit_msb(cw, i) : 0u;
+            const uint32_t fb = ((rem >> 13u) & 1u) ^ bit;
+            rem = (rem << 1u) & 0x3FFFu;
+            if (fb != 0u) {
+                rem ^= 0x2757u;
             }
-            check_rhs[c] = par;
         }
+        uint32_t rx_crc = 0u;
+        for (uint32_t i = 77u; i < 91u; ++i) {
+            rx_crc = (rx_crc << 1u) | get_bit_msb(cw, i);
+        }
+        return rem == rx_crc;
     }
 
     BOBCAT_NO_AUTOVEC uint32_t decode_bp(
         const int16_t *llrs_q8,
         uint32_t max_iters,
-        uint8_t *out_packed) const noexcept {
-        static thread_local std::vector<double> ch_llr;
-        static thread_local std::vector<double> post;
-        static thread_local std::vector<double> c2v;
-        static thread_local std::vector<double> v2c;
+        uint8_t *out_packed,
+        bool *out_ok = nullptr) const noexcept {
+        static constexpr uint16_t kRowOffsets[84] = {
+          0u,   7u,  13u,  19u,  25u,  32u,  38u,  45u,  51u,  57u,  64u,  70u,  76u,  83u,
+         90u,  96u, 102u, 108u, 115u, 121u, 128u, 134u, 141u, 147u, 153u, 159u, 166u, 172u,
+        178u, 184u, 191u, 197u, 203u, 209u, 215u, 222u, 228u, 234u, 240u, 247u, 254u, 260u,
+        266u, 272u, 278u, 285u, 292u, 298u, 304u, 310u, 316u, 323u, 329u, 335u, 341u, 348u,
+        354u, 360u, 366u, 372u, 379u, 385u, 391u, 397u, 404u, 410u, 416u, 422u, 429u, 436u,
+        442u, 448u, 455u, 461u, 467u, 473u, 479u, 485u, 491u, 497u, 504u, 510u, 516u, 522u,
+        };
+        static constexpr uint8_t kCheckCols[522] = {
+          3u,  30u,  58u,  90u,  91u,  95u, 152u,   4u,  31u,  59u,  92u, 114u, 145u,   5u,
+         23u,  60u,  93u, 121u, 150u,   6u,  32u,  61u,  94u,  95u, 142u,   7u,  24u,  62u,
+         82u,  92u,  95u, 147u,   5u,  31u,  63u,  96u, 125u, 137u,   4u,  33u,  64u,  77u,
+         97u, 106u, 153u,   8u,  34u,  65u,  98u, 138u, 145u,   9u,  35u,  66u,  99u, 106u,
+        125u,  10u,  36u,  66u,  86u, 100u, 138u, 157u,  11u,  37u,  67u, 101u, 104u, 154u,
+         12u,  38u,  68u, 102u, 148u, 161u,   7u,  39u,  69u,  81u, 103u, 113u, 144u,  13u,
+         40u,  70u,  87u, 101u, 122u, 155u,  14u,  41u,  58u, 105u, 122u, 158u,   0u,  32u,
+         71u, 105u, 106u, 156u,  15u,  42u,  72u, 107u, 140u, 159u,  16u,  36u,  73u,  80u,
+        108u, 130u, 153u,  10u,  43u,  74u, 109u, 120u, 165u,  44u,  54u,  63u, 110u, 129u,
+        160u, 172u,   7u,  45u,  70u, 111u, 118u, 165u,  17u,  35u,  75u,  88u, 112u, 113u,
+        142u,  18u,  37u,  76u, 103u, 115u, 162u,  19u,  46u,  69u,  91u, 137u, 164u,   1u,
+         47u,  73u, 112u, 127u, 159u,  20u,  44u,  77u,  82u, 116u, 120u, 150u,  21u,  46u,
+         57u, 117u, 126u, 163u,  15u,  38u,  61u, 111u, 133u, 157u,  22u,  42u,  78u, 119u,
+        130u, 144u,  18u,  34u,  58u,  72u, 109u, 124u, 160u,  19u,  35u,  62u,  93u, 135u,
+        160u,  13u,  30u,  78u,  97u, 131u, 163u,   2u,  43u,  79u, 123u, 126u, 168u,  18u,
+         45u,  80u, 116u, 134u, 166u,   6u,  48u,  57u,  89u,  99u, 104u, 167u,  11u,  49u,
+         60u, 117u, 118u, 143u,  12u,  50u,  63u, 113u, 117u, 156u,  23u,  51u,  75u, 128u,
+        147u, 148u,  24u,  52u,  68u,  89u, 100u, 129u, 155u,  19u,  45u,  64u,  79u, 119u,
+        139u, 169u,  20u,  53u,  76u,  99u, 139u, 170u,  34u,  81u, 132u, 141u, 170u, 173u,
+         13u,  29u,  82u, 112u, 124u, 169u,   3u,  28u,  67u, 119u, 133u, 172u,   0u,   3u,
+         51u,  56u,  85u, 135u, 151u,  25u,  50u,  55u,  90u, 121u, 136u, 167u,  51u,  83u,
+        109u, 114u, 144u, 167u,   6u,  49u,  80u,  98u, 131u, 172u,  22u,  54u,  66u,  94u,
+        171u, 173u,  25u,  40u,  76u, 108u, 140u, 147u,   1u,  26u,  40u,  60u,  61u, 114u,
+        132u,  26u,  39u,  55u, 123u, 124u, 125u,  17u,  48u,  54u, 123u, 140u, 166u,   5u,
+         32u,  84u, 107u, 115u, 155u,  27u,  47u,  69u,  84u, 104u, 128u, 157u,   8u,  53u,
+         62u, 130u, 146u, 154u,  21u,  52u,  67u, 108u, 120u, 173u,   2u,  12u,  47u,  77u,
+         94u, 122u,  30u,  68u, 132u, 149u, 154u, 168u,  11u,  42u,  65u,  88u,  96u, 134u,
+        158u,   4u,  38u,  74u, 101u, 135u, 166u,   1u,  53u,  85u, 100u, 134u, 163u,  14u,
+         55u,  86u, 107u, 118u, 170u,   9u,  43u,  81u,  90u, 110u, 143u, 148u,  22u,  33u,
+         70u,  93u, 126u, 152u,  10u,  48u,  87u,  91u, 141u, 156u,  28u,  33u,  86u,  96u,
+        146u, 161u,  29u,  49u,  59u,  85u, 136u, 141u, 161u,   9u,  52u,  65u,  83u, 111u,
+        127u, 164u,  21u,  56u,  84u,  92u, 139u, 158u,  27u,  31u,  71u, 102u, 131u, 165u,
+         27u,  28u,  83u,  87u, 116u, 142u, 149u,   0u,  25u,  44u,  79u, 127u, 146u,  16u,
+         26u,  88u, 102u, 115u, 152u,  50u,  56u,  97u, 162u, 164u, 171u,  20u,  36u,  72u,
+        137u, 151u, 168u,  15u,  46u,  75u, 129u, 136u, 153u,   2u,  23u,  29u,  71u, 103u,
+        138u,   8u,  39u,  89u, 105u, 133u, 150u,  14u,  57u,  59u,  73u, 110u, 149u, 162u,
+         17u,  41u,  78u, 143u, 145u, 151u,  24u,  37u,  64u,  98u, 121u, 159u,  16u,  41u,
+         74u, 128u, 169u, 171u,
+        };
 
-        const size_t edges = static_cast<size_t>(m_checks) * deg;
-        ch_llr.resize(n_vars);
-        post.resize(n_vars);
-        c2v.assign(edges, 0.0);
-        v2c.assign(edges, 0.0);
+        double ch_llr[kNumVars];
+        double post[kNumVars];
+        double next_post[kNumVars];
+        double c2v[kNumEdges];
+        std::memset(c2v, 0, sizeof(c2v));
 
-        for (uint32_t v = 0u; v < n_vars; ++v) {
+        for (uint32_t v = 0u; v < kNumVars; ++v) {
             ch_llr[v] = (static_cast<double>(llrs_q8[v]) / 256.0) * 0.6931471805599453;
             post[v] = ch_llr[v];
         }
 
+        bool valid = false;
         uint32_t sweeps_done = 0u;
+        const size_t n_bytes = (kNumVars + 7u) >> 3u;
+
         for (uint32_t it = 0u; it < max_iters; ++it) {
             ++sweeps_done;
-            for (uint32_t c = 0u; c < m_checks; ++c) {
-                const size_t base = static_cast<size_t>(c) * deg;
-                double t_prod[12];
-                for (uint32_t j = 0u; j < deg; ++j) {
-                    const uint32_t v = check_vars[base + j];
-                    const double ext = post[v] - c2v[base + j];
-                    v2c[base + j] = ext;
-                    double th = std::tanh(0.5 * ext);
+            std::memcpy(next_post, ch_llr, sizeof(ch_llr));
+            for (uint32_t c = 0u; c < kNumChecks; ++c) {
+                const uint32_t e0 = kRowOffsets[c];
+                const uint32_t e1 = kRowOffsets[c + 1u];
+                const uint32_t d = e1 - e0;
+                double t_prod[8];
+                for (uint32_t j = 0u; j < d; ++j) {
+                    const uint32_t e = e0 + j;
+                    const uint32_t v = kCheckCols[e];
+                    double th = std::tanh(0.5 * (post[v] - c2v[e]));
                     if (th > 0.999999) th = 0.999999;
                     if (th < -0.999999) th = -0.999999;
                     t_prod[j] = th;
                 }
-                const double sign_rhs = (check_rhs[c] != 0u) ? -1.0 : 1.0;
-                for (uint32_t j = 0u; j < deg; ++j) {
-                    double p = sign_rhs;
-                    for (uint32_t k = 0u; k < deg; ++k) {
+                for (uint32_t j = 0u; j < d; ++j) {
+                    double p = 1.0;
+                    for (uint32_t k = 0u; k < d; ++k) {
                         if (k != j) p *= t_prod[k];
                     }
                     if (p > 0.999999) p = 0.999999;
                     if (p < -0.999999) p = -0.999999;
                     const double msg = 2.0 * std::atanh(p);
-                    const uint32_t v = check_vars[base + j];
-                    post[v] = v2c[base + j] + msg;
-                    c2v[base + j] = msg;
+                    const uint32_t e = e0 + j;
+                    const uint32_t v = kCheckCols[e];
+                    c2v[e] = msg;
+                    next_post[v] += msg;
                 }
+            }
+            std::memcpy(post, next_post, sizeof(post));
+
+            std::memset(out_packed, 0, n_bytes);
+            for (uint32_t v = 0u; v < kNumVars; ++v) {
+                if (post[v] < 0.0) set_bit_msb(out_packed, v, 1u);
+            }
+            bool syn_ok = true;
+            for (uint32_t c = 0u; c < kNumChecks; ++c) {
+                uint32_t par = 0u;
+                for (uint32_t e = kRowOffsets[c]; e < kRowOffsets[c + 1u]; ++e) {
+                    par ^= get_bit_msb(out_packed, kCheckCols[e]);
+                }
+                if (par != 0u) {
+                    syn_ok = false;
+                    break;
+                }
+            }
+            if (syn_ok && check_ft8_crc14_msb(out_packed)) {
+                valid = true;
+                break;
             }
         }
 
-        const size_t n_bytes = (n_vars + 7u) >> 3u;
-        std::memset(out_packed, 0, n_bytes);
-        for (uint32_t v = 0u; v < n_vars; ++v) {
-            if (post[v] < 0.0) set_bit_msb(out_packed, v, 1u);
+        if (out_ok != nullptr) {
+            *out_ok = valid;
         }
         return sweeps_done;
     }
@@ -2535,6 +2639,103 @@ int main(int argc, char **argv) {
             });
         }
 
+        if (!cfg.legacy_v100_bench) {
+            bobcat_rs1b_params_t p155{};
+            p155.struct_bytes = sizeof(p155);
+            p155.abi_version = BOBCAT_ABI_VERSION;
+            p155.n = 155u;
+            p155.k = 125u;
+            p155.polynomial = 0x11Du;
+            p155.fcr = 1u;
+            p155.prim = 1u;
+            p155.basis = BOBCAT_BASIS_POLY;
+            size_t ws155_1 = 0u, ws155_64 = 0u;
+            BENCH_CHECK(bobcat_rs1b_workspace_bytes(&p155, 1u, &ws155_1) == BOBCAT_OK);
+            BENCH_CHECK(bobcat_rs1b_workspace_bytes(&p155, 64u, &ws155_64) == BOBCAT_OK);
+            std::vector<uint8_t> m155_64(64u * 125u), cw155_64(64u * 155u), out155_64(64u * 155u), ref155_64(64u * 155u);
+            for (size_t j = 0u; j < m155_64.size(); ++j) {
+                m155_64[j] = static_cast<uint8_t>((j * 37u + 11u) & 0xFFu);
+            }
+            BENCH_CHECK(bobcat_rs1b_encode(&ctx_auto, &p155, 64u, { m155_64.data(), m155_64.size() },
+                                           ws.rw(ws155_64), { cw155_64.data(), cw155_64.size() }) == BOBCAT_OK);
+            std::vector<bobcat_result_t> rep155_64(64u);
+            RefRs256 ref_rs155(0x11Du, 1u, 1u, 155u, 125u);
+            BENCH_CHECK(ref_rs155.decode_hard(cw155_64.data(), ref155_64.data()));
+            BENCH_CHECK(std::memcmp(ref155_64.data(), cw155_64.data(), 155u) == 0);
+
+            run_latency_cell(cfg, latency_rows, "A_rs1b_cimbar_155_125_clean_b1", "L_rs_155_clean_b1",
+                             "bobcat", "Auto", active_auto_name, "A", "rs_155_125_clean", 1u,
+                             155u * 8u, 155u, reps, 800u * scale,
+                             cw155_64.data(), 155u, out155_64.data(), 155u, true, [&]() {
+                BENCH_CHECK(bobcat_rs1b_decode(&ctx_auto, &p155, 1u, { cw155_64.data(), 155u },
+                                               { nullptr, 0u }, ws.rw(ws155_1), { out155_64.data(), 155u },
+                                               rep155_64.data(), 1u) == BOBCAT_OK);
+            });
+            run_latency_cell(cfg, latency_rows, "A_rs1b_cimbar_155_125_clean_b1", "L_rs_155_clean_b1",
+                             "ref_rs_bm_scalar", "Scalar", "Scalar", "A", "rs_155_125_clean", 1u,
+                             155u * 8u, 155u, reps, 120u * scale,
+                             cw155_64.data(), 155u, ref155_64.data(), 155u, false, [&]() {
+                BENCH_CHECK(ref_rs155.decode_hard(cw155_64.data(), ref155_64.data()));
+            });
+
+            run_latency_cell(cfg, latency_rows, "A_rs1b_cimbar_155_125_clean_b64", "L_rs_155_clean_b64",
+                             "bobcat", "Auto", active_auto_name, "A", "rs_155_125_clean", 64u,
+                             155u * 8u, 155u, reps, 200u * scale,
+                             cw155_64.data(), cw155_64.size(), out155_64.data(), out155_64.size(), true, [&]() {
+                BENCH_CHECK(bobcat_rs1b_decode(&ctx_auto, &p155, 64u, { cw155_64.data(), cw155_64.size() },
+                                               { nullptr, 0u }, ws.rw(ws155_64),
+                                               { out155_64.data(), out155_64.size() },
+                                               rep155_64.data(), 64u) == BOBCAT_OK);
+            });
+            run_latency_cell(cfg, latency_rows, "A_rs1b_cimbar_155_125_clean_b64", "L_rs_155_clean_b64",
+                             "ref_rs_bm_scalar", "Scalar", "Scalar", "A", "rs_155_125_clean", 64u,
+                             155u * 8u, 155u, reps, 8u * scale,
+                             cw155_64.data(), cw155_64.size(), ref155_64.data(), ref155_64.size(), false, [&]() {
+                for (uint32_t w = 0u; w < 64u; ++w) {
+                    BENCH_CHECK(ref_rs155.decode_hard(cw155_64.data() + static_cast<size_t>(w) * 155u,
+                                                      ref155_64.data() + static_cast<size_t>(w) * 155u));
+                }
+            });
+
+            bobcat_verify_policy_t pol_s155{};
+            BENCH_CHECK(bobcat_verify_policy_init(&pol_s155, sizeof(pol_s155)) == BOBCAT_OK);
+            pol_s155.odds_bits = 10u;
+            (void)bind_cal_cell(
+                bobcat::verify::make_rs1b_cell_tag(155u, 125u, 0x11Du, 1u, 1u, BOBCAT_BASIS_POLY, BOBCAT_RS_GMD_CHASE),
+                pol_s155);
+            p155.soft_mode = BOBCAT_RS_GMD_CHASE;
+            size_t ws_s155 = 0u;
+            BENCH_CHECK(bobcat_rs1b_workspace_bytes(&p155, 1u, &ws_s155) == BOBCAT_OK);
+            alignas(64) int16_t llrs155[155 * 8];
+            encode_bits_to_q8_llrs(cw155_64.data(), 155u * 8u, 1536, llrs155);
+            for (uint32_t e = 0u; e < 12u; ++e) {
+                const uint32_t idx = e * 80u + 3u;
+                llrs155[idx] = static_cast<int16_t>(-(llrs155[idx] / 10));
+            }
+            bobcat_rx_t rx_s155{ &pol_s155, { llrs155, 155u * 8u, 16u, 0u }, { nullptr, 0u, 0u, 0u } };
+            uint8_t out_s155[155]{}, ref_s155[155]{};
+            bobcat_result_t rep_s155{};
+            BENCH_CHECK(bobcat_rs1b_decode_soft(&ctx_auto, &p155, &rx_s155, 1u, { nullptr, 0u },
+                                                ws.rw(ws_s155), { out_s155, 155u }, &rep_s155, 1u) == BOBCAT_OK);
+            BENCH_CHECK(std::memcmp(out_s155, cw155_64.data(), 155u) == 0);
+            BENCH_CHECK(ref_rs155.decode_chase64(llrs155, ref_s155));
+            BENCH_CHECK(std::memcmp(ref_s155, cw155_64.data(), 155u) == 0);
+
+            run_latency_cell(cfg, latency_rows, "A_rs1b_soft_cimbar_155_125", "L_rs_soft_155",
+                             "bobcat", "Auto", active_auto_name, "A", "rs_chase64_155_125", 1u,
+                             155u * 8u, 155u, reps, 80u * scale,
+                             llrs155, sizeof(llrs155), out_s155, sizeof(out_s155), true, [&]() {
+                BENCH_CHECK(bobcat_rs1b_decode_soft(&ctx_auto, &p155, &rx_s155, 1u, { nullptr, 0u },
+                                                    ws.rw(ws_s155), { out_s155, 155u }, &rep_s155, 1u) == BOBCAT_OK);
+            });
+            run_latency_cell(cfg, latency_rows, "A_rs1b_soft_cimbar_155_125", "L_rs_soft_155",
+                             "ref_rs_chase64_scalar", "Scalar", "Scalar", "A", "rs_chase64_155_125", 1u,
+                             155u * 8u, 155u, reps, 4u * scale,
+                             llrs155, sizeof(llrs155), ref_s155, sizeof(ref_s155), false, [&]() {
+                BENCH_CHECK(ref_rs155.decode_chase64(llrs155, ref_s155));
+            });
+        }
+
         bobcat_verify_policy_t pol_cell{};
         BENCH_CHECK(bobcat_verify_policy_init(&pol_cell, sizeof(pol_cell)) == BOBCAT_OK);
         pol_cell.odds_bits = 8u;
@@ -2645,6 +2846,29 @@ int main(int argc, char **argv) {
                          gllrs, sizeof(gllrs), gout_ref, sizeof(gout_ref), false, [&]() {
             code_m17.decode_exhaustive_ml(gllrs, gout_ref);
         });
+
+        if (!cfg.legacy_v100_bench) {
+            const bobcat::golay::GolayKernelTable *gk_auto =
+                bobcat::golay::select_golay_kernels(ctx_auto.active_isa);
+            BENCH_CHECK(gk_auto != nullptr);
+            alignas(64) int32_t kw3x64[192]{};
+            alignas(64) uint32_t ksum_u32[16]{};
+            alignas(64) int32_t kmet_s32[16]{};
+            gk_auto->turyn_ml(gllrs, kw3x64, ksum_u32, kmet_s32);
+
+            run_latency_cell(cfg, latency_rows, "K_golay_turyn_ml", "L_k_golay_turyn",
+                             "bobcat", "Auto", active_auto_name, "K", "k_turyn_ml_24_12", 1u,
+                             24u, 2u, reps, 4000u * scale,
+                             gllrs, sizeof(gllrs), ksum_u32, 2u, true, [&]() {
+                gk_auto->turyn_ml(gllrs, kw3x64, ksum_u32, kmet_s32);
+            });
+            run_latency_cell(cfg, latency_rows, "K_golay_turyn_ml", "L_k_golay_turyn",
+                             "ref_golay_ml4096_scalar", "Scalar", "Scalar", "K", "k_turyn_ml_24_12", 1u,
+                             24u, 2u, reps, 20u * scale,
+                             gllrs, sizeof(gllrs), gout_ref, sizeof(gout_ref), false, [&]() {
+                code_m17.decode_exhaustive_ml(gllrs, gout_ref);
+            });
+        }
     }
 
     // 1.3 M2: Viterbi K=7 (1024b), K=9 4-pass WAVA (64b), FM0 MLSE (128b), eBCH128 OSD-2 & OSD-3
@@ -2827,6 +3051,53 @@ int main(int argc, char **argv) {
             BENCH_CHECK(bobcat_osd_decode(&ctx_auto, &p_ebch3, &rx_ebch3, ws.rw(wosd),
                                           { o_ebch, 8u }, &rep) == BOBCAT_OK);
         });
+
+        if (!cfg.legacy_v100_bench) {
+            const bobcat::osd::OsdKernelSet *ok_auto = bobcat::osd::resolve_osd_kernels(ctx_auto.active_isa);
+            const bobcat::osd::OsdKernelSet *ok_scal = bobcat::osd::resolve_osd_kernels(BOBCAT_ISA_SCALAR);
+            BENCH_CHECK(ok_auto != nullptr && ok_scal != nullptr);
+            alignas(64) bobcat::osd::OsdNibbleWorkspace qr_nw{};
+            alignas(64) uint64_t qr_gu_init[bobcat::osd::kOsdMaxK][10]{};
+            alignas(64) uint64_t qr_gu[bobcat::osd::kOsdMaxK][10]{};
+            uint16_t qr_scols[bobcat::osd::kOsdMaxN]{};
+            uint16_t qr_pcols[bobcat::osd::kOsdMaxK]{};
+            uint8_t qr_ispiv[bobcat::osd::kOsdMaxN]{};
+            for (uint32_t j = 0u; j < 208u; ++j) {
+                qr_scols[j] = static_cast<uint16_t>(j);
+            }
+            const bobcat::osd::OsdPresetTables &qr_pt = bobcat::osd::osd_preset_tables();
+            for (uint32_t r = 0u; r < 72u; ++r) {
+                for (uint32_t l = 0u; l < 4u; ++l) qr_gu_init[r][l] = qr_pt.qr1h_g[r][l];
+                qr_gu_init[r][6u] = (r < 64u) ? (uint64_t{1} << r) : 0ULL;
+                qr_gu_init[r][7u] = (r >= 64u) ? (uint64_t{1} << (r - 64u)) : 0ULL;
+            }
+            uint32_t qr_sink_auto = 0u, qr_sink_scal = 0u;
+
+            run_latency_cell(cfg, latency_rows, "K_osd_qr1h_ord2", "L_k_osd_qr1h_o2",
+                             "bobcat", "Auto", active_auto_name, "K", "k_qr1h_208_72_osd2", 1u,
+                             208u, 4u, reps, 80u * scale,
+                             qr_gu_init, 72u * sizeof(qr_gu_init[0]), &qr_sink_auto, sizeof(qr_sink_auto), true, [&]() {
+                std::memcpy(qr_gu, qr_gu_init, 72u * sizeof(qr_gu[0]));
+                BENCH_CHECK(ok_auto->mrip_reduce(qr_gu, 208u, 72u, qr_scols, qr_pcols, qr_ispiv));
+                uint32_t acc = 0u;
+                for (uint32_t t = 0u; t < 42u; ++t) {
+                    acc ^= ok_auto->tep_score_batch64(&qr_nw, 64u, 17u, 24u);
+                }
+                qr_sink_auto = acc;
+            });
+            run_latency_cell(cfg, latency_rows, "K_osd_qr1h_ord2", "L_k_osd_qr1h_o2",
+                             "ref_osd_qr1h_scalar", "Scalar", "Scalar", "K", "k_qr1h_208_72_osd2", 1u,
+                             208u, 4u, reps, 6u * scale,
+                             qr_gu_init, 72u * sizeof(qr_gu_init[0]), &qr_sink_scal, sizeof(qr_sink_scal), false, [&]() {
+                std::memcpy(qr_gu, qr_gu_init, 72u * sizeof(qr_gu[0]));
+                BENCH_CHECK(ok_scal->mrip_reduce(qr_gu, 208u, 72u, qr_scols, qr_pcols, qr_ispiv));
+                uint32_t acc = 0u;
+                for (uint32_t t = 0u; t < 42u; ++t) {
+                    acc ^= ok_scal->tep_score_batch64(&qr_nw, 64u, 17u, 24u);
+                }
+                qr_sink_scal = acc;
+            });
+        }
     }
 
     // 1.4 M3-A: LDPC_HF (FT8 BP-25, FT8 OSD-2, CCSDS TC128 OSD-3, FreeDV DATAC0 OSD-2)
@@ -2870,10 +3141,20 @@ int main(int argc, char **argv) {
             l_ft8_deep[idx] = (l_ft8_deep[idx] > 0) ? -220 : 220;
         }
         alignas(64) int16_t l_ft8_multi[174];
-        encode_bits_to_q8_llrs(c_ft8, 174u, 480, l_ft8_multi);
-        for (uint32_t e = 0u; e < 26u; ++e) {
-            const uint32_t idx = (e * 7u + 5u) % 174u;
-            l_ft8_multi[idx] = (l_ft8_multi[idx] > 0) ? -220 : 220;
+        {
+            SplitMix64 rng_ft8(0xF78B0010ULL);
+            for (uint32_t i = 0u; i < 174u; ++i) {
+                int32_t noise = 0;
+                const uint64_t r0 = rng_ft8.next();
+                const uint64_t r1 = rng_ft8.next();
+                for (uint32_t k = 0u; k < 6u; ++k) {
+                    noise += static_cast<int32_t>((r0 >> (k * 10u)) & 255u) - 128;
+                    noise += static_cast<int32_t>((r1 >> (k * 10u)) & 255u) - 128;
+                }
+                const int32_t sig = (get_bit_msb(c_ft8, i) == 0u) ? 1472 : -1472;
+                const int32_t q = std::clamp(sig + noise * 4, -4096, 4096);
+                l_ft8_multi[i] = static_cast<int16_t>(q);
+            }
         }
         bobcat_rx_t rx_ft8_bp{ &pol_ft8_bp, { l_ft8_clean, 174u, 16u, 0u }, { ref64, 64u, 16u, 0u } };
         bobcat_rx_t rx_ft8_multi{ &pol_ft8_bp, { l_ft8_multi, 174u, 16u, 0u }, { ref64, 64u, 16u, 0u } };
@@ -2881,7 +3162,15 @@ int main(int argc, char **argv) {
         uint8_t o_ft8[10]{}, o_ft8_ref[22]{};
 
         RefFloatTannerBp ref_ft8_bp;
-        ref_ft8_bp.init_for_codeword(174u, 83u, 6u, c_ft8);
+        auto ft8_cw174_equal = [&](const uint8_t *got22) noexcept -> bool {
+            return std::memcmp(got22, c_ft8, 21u) == 0 &&
+                   ((got22[21] ^ c_ft8[21]) & 0xFCu) == 0u;
+        };
+        {
+            bool ref_clean_ok = false;
+            const uint32_t ref_clean_sw = ref_ft8_bp.decode_bp(l_ft8_clean, 25u, o_ft8_ref, &ref_clean_ok);
+            BENCH_CHECK(ref_clean_ok && ref_clean_sw >= 1u && ref_clean_sw <= 25u && ft8_cw174_equal(o_ft8_ref));
+        }
 
         run_latency_cell(cfg, latency_rows, "A_ldpc_ft8_bp25", "L_ldpc_ft8_bp",
                          "bobcat", "Auto", active_auto_name, "A", "ldpc_ft8_bp25", 1u,
@@ -2894,7 +3183,9 @@ int main(int argc, char **argv) {
                          "ref_ft8_bp25_float", "Scalar", "Scalar", "A", "ldpc_ft8_bp25", 1u,
                          174u, 22u, reps, 6u * scale,
                          l_ft8_clean, sizeof(l_ft8_clean), o_ft8_ref, sizeof(o_ft8_ref), false, [&]() {
-            (void)ref_ft8_bp.decode_bp(l_ft8_clean, 25u, o_ft8_ref);
+            bool ok_ref = false;
+            (void)ref_ft8_bp.decode_bp(l_ft8_clean, 25u, o_ft8_ref, &ok_ref);
+            BENCH_CHECK(ok_ref);
         });
 
         if (!cfg.legacy_v100_bench) {
@@ -2907,6 +3198,13 @@ int main(int argc, char **argv) {
                         r_chk.iterations >= 2u &&
                         r_chk.iterations <= 25u &&
                         std::memcmp(o_chk, m_ft8, 10u) == 0);
+            bool ref_multi_ok = false;
+            const uint32_t ref_multi_sw = ref_ft8_bp.decode_bp(l_ft8_multi, 25u, o_ft8_ref, &ref_multi_ok);
+            BENCH_CHECK(ref_multi_ok &&
+                        ref_multi_sw >= 2u &&
+                        ref_multi_sw <= 25u &&
+                        ft8_cw174_equal(o_ft8_ref));
+
             run_latency_cell(cfg, latency_rows, "A_ldpc_ft8_bp25_multi", "L_ldpc_ft8_bp_multi",
                              "bobcat", "Auto", active_auto_name, "A", "ldpc_ft8_bp25_multi", 1u,
                              174u, 10u, reps, 50u * scale,
@@ -2920,7 +3218,9 @@ int main(int argc, char **argv) {
                              "ref_ft8_bp25_float", "Scalar", "Scalar", "A", "ldpc_ft8_bp25_multi", 1u,
                              174u, 22u, reps, 6u * scale,
                              l_ft8_multi, sizeof(l_ft8_multi), o_ft8_ref, sizeof(o_ft8_ref), false, [&]() {
-                (void)ref_ft8_bp.decode_bp(l_ft8_multi, 25u, o_ft8_ref);
+                bool ok_ref = false;
+                const uint32_t sw = ref_ft8_bp.decode_bp(l_ft8_multi, 25u, o_ft8_ref, &ok_ref);
+                BENCH_CHECK(ok_ref && sw >= 2u);
             });
         }
 
@@ -3389,6 +3689,80 @@ int main(int argc, char **argv) {
                     ? ((std::memcmp(rdec, msg, 2u) == 0) ? 0 : 2) : 1;
             }
         });
+
+        if (!cfg.legacy_v100_bench) {
+            const bobcat::golay::GolayKernelTable *gk_q_auto =
+                bobcat::golay::select_golay_kernels(ctx_auto.active_isa);
+            BENCH_CHECK(gk_q_auto != nullptr);
+
+            qspecs.push_back({
+                "P_golay_m17_search", "ref_golay_hard_t3", 150, 750, 50, 24u, 12.0 / 24.0,
+                [&, gk_q_auto](SplitMix64 &rng, int32_t snr_cdb, Sha256 &in_sha, int &st_b, int &st_r) {
+                    uint8_t msg[2] = {
+                        static_cast<uint8_t>(rng.next() & 0xFFu),
+                        static_cast<uint8_t>(rng.next() & 0xF0u)
+                    };
+                    uint8_t cw[3]{};
+                    BENCH_CHECK(bobcat_golay_short_encode(&ctx_auto, &p_m17, { msg, 2u }, ws.rw(), { cw, 3u }) == BOBCAT_OK);
+                    int16_t llrs[24], ref128[128];
+                    gen_q8_channel(rng, cw, 24u, 0.5, snr_cdb, llrs, ref128);
+
+                    bobcat_rx_t rx{ &pol_q1, { llrs, 24u, 16u, 0u }, { ref128, 128u, 16u, 0u } };
+                    hash_rx_inputs(in_sha, rx);
+
+                    alignas(64) int32_t w3x64[192]{};
+                    uint32_t summary_u32[4] = { 0u, 0u, 0u, 0u };
+                    int32_t metrics_s32[2] = { 0, 0 };
+                    gk_q_auto->turyn_ml(llrs, w3x64, summary_u32, metrics_s32);
+                    const int32_t corr0 = metrics_s32[0];
+                    const uint32_t tr_win = summary_u32[1] & 511u;
+                    uint32_t cw0 = 0u, cw1 = 0u;
+                    int32_t corr1 = 0;
+                    gk_q_auto->turyn_runner_up(w3x64, summary_u32[3], summary_u32[0], tr_win, corr0, &cw0, &cw1, &corr1);
+                    const uint32_t m12 = (cw0 >> 12u) & 0xFFFu;
+                    const uint8_t kdec[2] = {
+                        static_cast<uint8_t>((m12 >> 4u) & 0xFFu),
+                        static_cast<uint8_t>((m12 & 0x0Fu) << 4u)
+                    };
+                    st_b = (cw0 != cw1 && corr0 > corr1)
+                        ? ((std::memcmp(kdec, msg, 2u) == 0) ? 0 : 2) : 1;
+
+                    uint8_t rdec[2]{};
+                    st_r = code_m17.decode_hard_bdd(llrs, 3u, rdec)
+                        ? ((std::memcmp(rdec, msg, 2u) == 0) ? 0 : 2) : 1;
+                }
+            });
+
+            qspecs.push_back({
+                "P_golay_m17_public_np", "ref_golay_hard_t3", 150, 750, 50, 24u, 12.0 / 24.0,
+                [&](SplitMix64 &rng, int32_t snr_cdb, Sha256 &in_sha, int &st_b, int &st_r) {
+                    uint8_t msg[2] = {
+                        static_cast<uint8_t>(rng.next() & 0xFFu),
+                        static_cast<uint8_t>(rng.next() & 0xF0u)
+                    };
+                    uint8_t cw[3]{};
+                    BENCH_CHECK(bobcat_golay_short_encode(&ctx_auto, &p_m17, { msg, 2u }, ws.rw(), { cw, 3u }) == BOBCAT_OK);
+                    int16_t llrs[24], ref128[128];
+                    gen_q8_channel(rng, cw, 24u, 0.5, snr_cdb, llrs, ref128);
+
+                    bobcat_verify_policy_t pol_np = pol_q1;
+                    pol_np.odds_bits = 0u;
+                    bobcat_rx_t rx{ &pol_np, { llrs, 24u, 16u, 0u }, { ref128, 128u, 16u, 0u } };
+                    hash_rx_inputs(in_sha, rx);
+                    uint8_t dec[2]{};
+                    bobcat_result_t rep{};
+                    const bobcat_status_t st =
+                        bobcat_golay_short_decode_soft(&ctx_auto, &p_m17, &rx, ws.rw(), { dec, 2u }, &rep);
+                    check_noisy_status("P_golay_m17_public_np", st);
+                    st_b = (st == BOBCAT_OK && rep.verify.accepted)
+                        ? ((std::memcmp(dec, msg, 2u) == 0) ? 0 : 2) : 1;
+
+                    uint8_t rdec[2]{};
+                    st_r = code_m17.decode_hard_bdd(llrs, 3u, rdec)
+                        ? ((std::memcmp(rdec, msg, 2u) == 0) ? 0 : 2) : 1;
+                }
+            });
+        }
 
         qspecs.push_back({
             "P_pocsag32", "ref_pocsag32_hard_t2", 250, 800, 50, 32u, 21.0 / 32.0,
@@ -5076,7 +5450,17 @@ int main(int argc, char **argv) {
                     encode_bits_to_q8_llrs(tx1, 160u, 2600, l1);
                     for (uint32_t e = 0u; e < (idx % 6u); ++e) l0[(e * 37u + idx) % 256u] = -140;
                 }
-                in_h.update(l0, sizeof(l0));
+                if (cfg.legacy_v100_bench) {
+                    in_h.update(l0, sizeof(l0));
+                } else {
+                    in_h.update(res_q12, sizeof(res_q12));
+                    in_h.update(mat_q12, sizeof(mat_q12));
+                    in_h.update(pay6, sizeof(pay6));
+                    in_h.update(cllrs, sizeof(cllrs));
+                    in_h.update(l0, sizeof(l0));
+                    in_h.update(l1, sizeof(l1));
+                    in_h.update(ref128, sizeof(ref128));
+                }
 
                 bobcat_verify_policy_t vpol_c{};
                 BENCH_CHECK(bobcat_verify_policy_init(&vpol_c, sizeof(vpol_c)) == BOBCAT_OK);

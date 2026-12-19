@@ -498,7 +498,7 @@ def scan_avx512_hot_loop_zmm_spills(
     func_insns: Sequence[Tuple[str, Sequence[Tuple[int, str, str, str, str, str]]]],
 ) -> List[Tuple[str, str]]:
     """Detect 64-byte %zmm stack spills/reloads (%rsp and frame-pointer %rbp) BOTH:
-      1. Inside innermost backward-branch SIMD/call-bearing loops (0 tolerance for %zmm vmov*
+      1. Inside all natural backward-branch SIMD/call-bearing loops, both innermost and enclosing (0 tolerance for %zmm vmov*
          stack moves OR fused EVEX stack-slot memory operands like `vpaddw 0x40(%rsp), %zmm1, %zmm2`), AND
       2. Across whole AVX-512 functions (catching manually macro-unrolled straight-line kernel blocks):
          flags any redzone `-(%rsp)` %zmm access, any fused non-move EVEX fixed stack-slot reload,
@@ -516,7 +516,7 @@ def scan_avx512_hot_loop_zmm_spills(
         fn_hi = insns[-1][0]
         addr_set = {ins[0] for ins in insns}
 
-        # 1. Innermost backward-branch loop scan (0 tolerance for vmov* or fused EVEX %zmm stack ops)
+        # 1. Natural backward-branch loop scan across innermost and enclosing loops (0 tolerance for vmov* or fused EVEX %zmm stack ops)
         loops: List[Tuple[int, int]] = []
         for ins in insns:
             addr, mnem, _code, raw_code = ins[0], ins[1], ins[2], ins[3]

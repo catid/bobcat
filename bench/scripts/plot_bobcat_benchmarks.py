@@ -87,6 +87,11 @@ PRETTY_LATENCY_LABELS: Dict[str, str] = {
     "A_rs1b_dm_60_36_b64": "DataMatrix RS(60,36) (B=64 / word)",
     "A_rs1b_cimbar_155_125_b1": "Cimbar RS(155,125) (B=1)",
     "A_rs1b_cimbar_155_125_b64": "Cimbar RS(155,125) (B=64 / word)",
+    "A_rs1b_cimbar_155_125_clean_b1": "Cimbar RS(155,125) Clean (B=1)",
+    "A_rs1b_cimbar_155_125_clean_b64": "Cimbar RS(155,125) Clean (B=64 / word)",
+    "A_rs1b_soft_cimbar_155_125": "Cimbar RS(155,125) 64-Lane GMD-Chase",
+    "K_golay_turyn_ml": "M17 Golay (24,12) Turyn ML Kernel",
+    "K_osd_qr1h_ord2": "QR 1-H (208,72) Bit OSD-2 Kernel",
     "A_rs1b_soft_qr_44_28": "QR RS(44,28) 64-Lane GMD-Chase",
     "A_qr_header_format_2copy": "QR Format (30,5) 2-Copy ML",
     "A_golay_m17_soft_ml": "M17 Golay (24,12) Turyn ML",
@@ -111,7 +116,7 @@ PRETTY_QUALITY_LABELS: Dict[str, Tuple[str, str]] = {
     "P_rs1b_qr44": ("QR RS(44,28) GMD-Chase vs Hard t=8", "Optical & Short"),
     "P_qr_format_2copy": ("QR Format (30,5) 2-Copy ML vs Hard", "Optical & Short"),
     "P_qr_version_2copy": ("QR Version (36,6) 2-Copy ML vs Hard", "Optical & Short"),
-    "P_golay_m17": ("M17 Golay (24,12) Turyn ML vs Hard t=3", "Optical & Short"),
+    "P_golay_m17": ("M17 Golay (24,12) 16:1-Odds vs Hard t=3", "Optical & Short"),
     "P_pocsag32": ("POCSAG (32,21) Soft ML vs Hard t=2", "Optical & Short"),
     "P_viterbi_k7": ("Viterbi K=7 (144b) Soft vs Hard-Input", "Trellis & MLSE"),
     "P_wava_k9": ("WAVA K=9 (128,64) Soft vs Hard Circular", "Trellis & MLSE"),
@@ -126,6 +131,11 @@ PRETTY_QUALITY_LABELS: Dict[str, Tuple[str, str]] = {
     "P_ble_s2_l8": ("BLE Coded S=2 List-16 vs Hard", "HF & Wireless"),
     "P_rfid_epc_l16": ("RFID Gen2 EPC List-16 vs Pair Slicer", "HF & Wireless"),
     "P_adsb_df17": ("ADS-B DF17 Soft Repair vs Hard CRC24", "HF & Wireless"),
+}
+
+RELEASE_V2_QUALITY_LABELS: Dict[str, Tuple[str, str]] = {
+    "P_golay_m17_search": ("M17 Golay (24,12) Turyn Search vs Hard t=3", "Optical & Short"),
+    "P_golay_m17_public_np": ("M17 Golay (24,12) Public NP vs Hard t=3", "Optical & Short"),
 }
 
 
@@ -410,42 +420,70 @@ def plot_coding_gains(
     out_path: pathlib.Path,
     host_tag: str,
 ) -> None:
-    # Organize (pair, impl) -> sorted list of (snr_db, errors, frames)
-    curves: Dict[Tuple[str, str], List[Tuple[float, int, int]]] = defaultdict(list)
+    # Organize (pair, impl) -> shard-aggregated sorted list of (snr_db, errors, frames)
+    agg_pts: Dict[Tuple[str, str, int], List[int]] = {}
     pair_order: List[str] = []
     rival_for_pair: Dict[str, str] = {}
+    splits_seen = set()
 
     for r in qual_rows:
         pair = r["pair"]
         impl = r["impl"]
+        splits_seen.add(r.get("split", ""))
         if pair not in pair_order:
             pair_order.append(pair)
         if impl != "bobcat":
             rival_for_pair[pair] = impl
-        snr_db = float(r["snr_cdb"]) / 100.0
+        snr_cdb = int(r["snr_cdb"])
         frames = int(r["frames"])
         errs = int(r["rejected"]) + int(r["wrong"])
-        curves[(pair, impl)].append((snr_db, errs, frames))
+        if frames <= 0 or int(r["correct"]) < 0 or int(r["rejected"]) < 0 or int(r["wrong"]) < 0:
+            raise ValueError(f"quality.csv {pair}/{impl}/{snr_cdb}: invalid negative or zero frame counter")
+        acc = agg_pts.setdefault((pair, impl, snr_cdb), [0, 0])
+        acc[0] += errs
+        acc[1] += frames
 
-    for k in curves:
-        curves[k].sort(key=lambda t: t[0])
+    curves: Dict[Tuple[str, str], List[Tuple[float, int, int]]] = defaultdict(list)
+    for (pair, impl, snr_cdb), (tot_errs, tot_frames) in sorted(agg_pts.items(), key=lambda kv: kv[0][2]):
+        curves[(pair, impl)].append((float(snr_cdb) / 100.0, tot_errs, tot_frames))
 
-    # QA-owned mandatory minimum coding gains @ FER = 0.01 (P0-05):
-    # - P_osd_qr1h >= 4.0 dB (Spec Anchor QR-H OSD-2 search gain)
-    # - P_qr_version_2copy >= 1.8 dB (Spec Anchor Golay/BCH 2-copy ML search gain)
-    # - P_golay_m17 >= 1.15 dB (pol_q1 odds_bits=4 posterior-gated (24,12,8) Golay vs ungated
-    #   56.76%-H0-false-accept t=3 BDD; exact 4,096-codeword Bayes ceiling is +1.34 dB)
-    # - P_ldpc_ft8 >= 0.5 dB (Spec Anchor FT8 BP+OSD rescue gain)
+    # QA-owned mandatory minimum coding gains @ FER = 0.01 (R2 P0-01 & P0-05):
+    # - P_osd_qr1h >= 4.00 dB (Spec Anchor QR-H OSD-2 search gain)
+    # - P_golay_m17_search >= 1.80 dB (Spec Anchor M17 4,096-codeword Turyn ML search gain; ~+1.99 dB)
+    # - P_golay_m17_public_np >= 1.50 dB (Roadmap §5.4 M17 public H0 <= 2^-20 NP-gated gain; ~+1.91 dB)
+    # - P_golay_m17 >= 1.15 dB (supplemental pol_q1 odds_bits=4 16:1 posterior-odds delivery vs ungated
+    #   56.76%-H0-accept t=3 BDD; 2M-frame Q8 asymptotic gain is ~+1.273 dB, 4.5k-frame ~+1.22..1.25 dB)
+    # - P_ldpc_ft8 >= 0.50 dB (Spec Anchor FT8 BP+OSD rescue gain)
+    # - P_ldpc_msk80 >= 0.20 dB (Roadmap §5.4 MSK80 public rescue gain vs matched BP; ~+0.25 dB)
     required_min_gains_db: Dict[str, float] = {
-        "P_osd_qr1h": 4.0,
-        "P_qr_version_2copy": 1.8,
-        "P_qr_format_2copy": 1.8,
+        "P_rs1b_qr44": 0.25,
+        "P_qr_format_2copy": 1.80,
+        "P_qr_version_2copy": 1.80,
+        "P_golay_m17_search": 1.80,
+        "P_golay_m17_public_np": 1.50,
         "P_golay_m17": 1.15,
-        "P_ldpc_ft8": 0.5,
+        "P_pocsag32": 0.25,
+        "P_viterbi_k7": 1.00,
+        "P_wava_k9": 2.50,
+        "P_mlse_fm0": 1.50,
+        "P_osd_qr1h": 4.00,
+        "P_osd_ebch128": 2.00,
+        "P_ldpc_ft8": 0.50,
+        "P_ldpc_msk80": 0.20,
+        "P_ldpc_tc128": 0.50,
+        "P_ldpc_datac0": 0.25,
+        "P_vara_ctrl_wava": 1.00,
+        "P_ble_s2_l8": 2.00,
+        "P_rfid_epc_l16": 3.00,
+        "P_adsb_df17": 2.00,
     }
     for req_pair in PRETTY_QUALITY_LABELS:
         if req_pair not in pair_order:
             raise ValueError(f"quality.csv missing mandatory release pair '{req_pair}'")
+    if "release_v2" in splits_seen:
+        for req_pair in RELEASE_V2_QUALITY_LABELS:
+            if req_pair not in pair_order:
+                raise ValueError(f"quality.csv (release_v2) missing mandatory M17 pair '{req_pair}'")
 
     gain_entries: List[Tuple[str, str, float, float, float]] = []
     for pair in pair_order:
@@ -471,7 +509,7 @@ def plot_coding_gains(
                 f"AWGN coding gain for {pair} ({gain_db:+.2f} dB; bobcat={bc_x:.2f} dB vs "
                 f"{riv}={rv_x:.2f} dB) failed required threshold {min_gain:+.2f} dB"
             )
-        lbl, fam = PRETTY_QUALITY_LABELS.get(pair, (pair, "FEC"))
+        lbl, fam = PRETTY_QUALITY_LABELS.get(pair, RELEASE_V2_QUALITY_LABELS.get(pair, (pair, "FEC")))
         gain_entries.append((lbl, fam, gain_db, bc_x, rv_x))
 
     fam_colors = {

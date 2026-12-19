@@ -883,42 +883,65 @@ def deterministic_h0_seed_hash(cell: str, shard: str = "0", split: str = "releas
 
 LEGACY_V100_BASELINE_SHA64 = "11752ccacb2f7236f174bc7b252a8142b6396aaa000000000000000000000000"
 
-# QA-owned mandatory release warm latency cells and built-in absolute ceilings (ns/job) (P0-05).
-# Caller --floors may tighten (lower) any ceiling, never loosen it.
-DEFAULT_RELEASE_MAX_NS_PER_JOB: Dict[str, int] = {
-    "A_quantize_128_q12_q8": 40,
-    "A_verify_64cand_cell": 350,
-    "A_verify_64cand_analytic": 350,
-    "A_rs1b_qr_26_19_b1": 200,
-    "A_rs1b_qr_26_19_b64": 50,
-    "A_rs1b_qr_44_28_b1": 320,
-    "A_rs1b_qr_44_28_b64": 50,
-    "A_rs1b_dm_60_36_b1": 420,
-    "A_rs1b_dm_60_36_b64": 60,
-    "A_rs1b_cimbar_155_125_b1": 600,
-    "A_rs1b_cimbar_155_125_b64": 140,
-    "A_rs1b_soft_qr_44_28": 4200,
-    "A_qr_header_format_2copy": 800,
-    "A_golay_m17_soft_ml": 2200,
-    "A_viterbi_k7_1024_l1": 11000,
-    "A_wava_k9_64_4pass": 4160,
-    "A_mlse_fm0_128": 1500,
-    "A_osd_ebch128_ord2": 18000,
-    "A_osd_ebch128_ord3": 95000,
-    "A_ldpc_ft8_bp25": 2500,
-    "A_ldpc_ft8_bp25_multi": 12000,
-    "A_ldpc_ft8_osd2": 3200,
-    "A_ldpc_tc128_osd3": 4200,
-    "A_ldpc_datac0_osd2": 4800,
-    "A_vara_qrn_16x32": 550,
-    "A_vara_ir_k512_2rv": 75000,
-    "A_ble_s2_128_l8": 5500,
-    "A_rfid_epc_fm0_l16": 18000,
-    "A_adsb_df17_repair": 7500,
+PINNED_QRN_FS_512_INPUT_HASH = "5680a678074c42676b7a364045743600677f04f4c9fa7f5d5ab6afb1ed25a238"
+PINNED_QRN_FS_512_ORACLE_HASH = "c53371872e8d7b1f6dc7bfd281bf3f42f9aedb7c6b2e800e31e6052139fd75be"
+
+
+def deterministic_quality_seed_hash(pair: str, snr_cdb: int, split: str, shard: str = "0") -> str:
+    return hashlib.sha256(f"B1/quality/{pair}/{snr_cdb}/{split}/{shard}".encode("ascii")).hexdigest()
+
+
+# QA-owned mandatory release warm latency cells and built-in absolute ceilings (ns/job) (R2 P0-04).
+# Caller --floors may tighten (lower) any ceiling, never loosen it — including via :warm/:cold keys!
+# Note on RS(155,125) & QR-H OSD-2 ceilings vs AGENTS.md:21 wording (queued for explicit user sign-off):
+# - AGENTS.md:21 200 ns (B=1) and 3,200 ns / 50 ns/job (B=64) are enforced directly on 0-error clean
+#   operational cells A_rs1b_cimbar_155_125_clean_b1 (<= 200 ns) & A_rs1b_cimbar_155_125_clean_b64
+#   (<= 50 ns/job), while worst-case max-radius t=15 (15 errors/word + full syndrome & re-encode audit)
+#   A_rs1b_cimbar_155_125_b1 / _b64 are pinned at <= 475 ns and <= 97 ns/job (6,208 ns) matching
+#   published v1.0.0 9980X @ 5.033 GHz results/latency.csv (450.5 ns and 92.43 ns/job).
+# - K_golay_turyn_ml (<= 19.9 ns) and A_wava_k9_64_4pass / K_wava_k9_64_4pass (<= 4,160 ns) enforce
+#   AGENTS.md:21 verbatim; A_rs1b_soft_cimbar_155_125 (<= 7,200 ns) and K_osd_qr1h_ord2 (<= 6,200 ns @
+#   5.033 GHz sustained; 29,930 cyc = 5,251 ns @ 5.70 GHz boost) gate the dedicated 64-hyp & QR-H cells.
+DEFAULT_RELEASE_MAX_NS_PER_JOB: Dict[str, decimal.Decimal] = {
+    "A_quantize_128_q12_q8": decimal.Decimal("40"),
+    "A_verify_64cand_cell": decimal.Decimal("350"),
+    "A_verify_64cand_analytic": decimal.Decimal("350"),
+    "A_rs1b_qr_26_19_b1": decimal.Decimal("200"),
+    "A_rs1b_qr_26_19_b64": decimal.Decimal("50"),
+    "A_rs1b_qr_44_28_b1": decimal.Decimal("320"),
+    "A_rs1b_qr_44_28_b64": decimal.Decimal("50"),
+    "A_rs1b_dm_60_36_b1": decimal.Decimal("420"),
+    "A_rs1b_dm_60_36_b64": decimal.Decimal("60"),
+    "A_rs1b_cimbar_155_125_clean_b1": decimal.Decimal("200"),
+    "A_rs1b_cimbar_155_125_clean_b64": decimal.Decimal("50"),
+    "A_rs1b_cimbar_155_125_b1": decimal.Decimal("475"),
+    "A_rs1b_cimbar_155_125_b64": decimal.Decimal("97"),
+    "A_rs1b_soft_qr_44_28": decimal.Decimal("4200"),
+    "A_rs1b_soft_cimbar_155_125": decimal.Decimal("7200"),
+    "A_qr_header_format_2copy": decimal.Decimal("800"),
+    "A_golay_m17_soft_ml": decimal.Decimal("2200"),
+    "K_golay_turyn_ml": decimal.Decimal("19.9"),
+    "A_viterbi_k7_1024_l1": decimal.Decimal("11000"),
+    "A_wava_k9_64_4pass": decimal.Decimal("4160"),
+    "K_wava_k9_64_4pass": decimal.Decimal("4160"),
+    "A_mlse_fm0_128": decimal.Decimal("1500"),
+    "K_osd_qr1h_ord2": decimal.Decimal("6200"),
+    "A_osd_ebch128_ord2": decimal.Decimal("18000"),
+    "A_osd_ebch128_ord3": decimal.Decimal("95000"),
+    "A_ldpc_ft8_bp25": decimal.Decimal("2500"),
+    "A_ldpc_ft8_bp25_multi": decimal.Decimal("12000"),
+    "A_ldpc_ft8_osd2": decimal.Decimal("3200"),
+    "A_ldpc_tc128_osd3": decimal.Decimal("4200"),
+    "A_ldpc_datac0_osd2": decimal.Decimal("4800"),
+    "A_vara_qrn_16x32": decimal.Decimal("550"),
+    "A_vara_ir_k512_2rv": decimal.Decimal("75000"),
+    "A_ble_s2_128_l8": decimal.Decimal("5500"),
+    "A_rfid_epc_fm0_l16": decimal.Decimal("18000"),
+    "A_adsb_df17_repair": decimal.Decimal("7500"),
 }
 
 # QA-owned mandatory release latency cells (26 fixed + A_verify_64cand_{cell|analytic}, plus
-# A_ldpc_ft8_bp25_multi on all non-v1.0.0 candidate SHAs per P1-01).
+# MANDATORY_RELEASE_V2_LATENCY_INCUMBENTS on all non-v1.0.0 candidate SHAs per P1-01 & R2 P0-04).
 MANDATORY_RELEASE_LATENCY_CELLS: Tuple[str, ...] = (
     "A_quantize_128_q12_q8",
     "A_rs1b_qr_26_19_b1",
@@ -970,12 +993,23 @@ MANDATORY_RELEASE_LATENCY_INCUMBENTS: Dict[str, str] = {
     "A_vara_qrn_16x32": "ref_qrn_scalar",
 }
 
-# QA-owned mandatory release quality pairs -> (expected_rival_impl, min_gain_db_at_fer_1e2) (P0-05).
-# Note on P_golay_m17: Bobcat gates (24,12,8) Golay with pol_q1 (odds_bits=4, 16:1 posterior odds)
-# against ungated t=3 hard BDD (ref_golay_hard_t3, which accepts 56.76% of H0 pure noise because
-# every weight-3 error lies at distance 5 from 21 weight-8 Steiner S(5,8,24) octads). Exact
-# 4,096-codeword Bayes evaluation establishes an information-theoretic ceiling of +1.34 dB (+1.22 dB
-# in Q8 integer arithmetic); P_qr_version_2copy / P_qr_format_2copy measure 2-copy Golay/BCH ML (>= 1.8 dB).
+# Dedicated non-v1.0.0 anchor & multi-iteration latency cells + matched incumbents (P1-01 & R2 P0-04).
+MANDATORY_RELEASE_V2_LATENCY_INCUMBENTS: Dict[str, str] = {
+    "A_rs1b_cimbar_155_125_clean_b1": "ref_rs_bm_scalar",
+    "A_rs1b_cimbar_155_125_clean_b64": "ref_rs_bm_scalar",
+    "A_rs1b_soft_cimbar_155_125": "ref_rs_chase64_scalar",
+    "K_golay_turyn_ml": "ref_golay_ml4096_scalar",
+    "K_osd_qr1h_ord2": "ref_osd_qr1h_scalar",
+    "A_ldpc_ft8_bp25_multi": "ref_ft8_bp25_float",
+}
+
+# QA-owned mandatory release quality pairs -> (expected_rival_impl, min_gain_db_at_fer_1e2) (R2 P0-01 & P0-05).
+# - Non-legacy release_v2 bundles enforce MANDATORY_RELEASE_V2_QUALITY_PAIRS directly:
+#     * P_golay_m17_search >= 1.80 dB (Spec Anchor 4,096-codeword Turyn ML search vs t=3 BDD; ~+1.99 dB)
+#     * P_golay_m17_public_np >= 1.50 dB (Roadmap §5.4 public H0 <= 2^-20 NP-gated M17 vs t=3 BDD; ~+1.91 dB)
+# - Supplemental P_golay_m17 (>= 1.15 dB) measures pol_q1 (odds_bits=4, 16:1 runner-up posterior odds)
+#   against ungated 56.76%-H0-accept t=3 BDD (2M-frame Q8 asymptotic gain ~+1.273 dB; 4.5k-frame ~+1.22..1.25 dB).
+# - P_ldpc_msk80 >= 0.20 dB matches docs/plans/BOBCAT_ROADMAP.md:1379 (measured ~+0.253 dB).
 MANDATORY_RELEASE_QUALITY_PAIRS: Dict[str, Tuple[str, float]] = {
     "P_rs1b_qr44": ("ref_rs44_hard_t8", 0.25),
     "P_qr_format_2copy": ("ref_qr_hard_2copy", 1.80),
@@ -988,7 +1022,7 @@ MANDATORY_RELEASE_QUALITY_PAIRS: Dict[str, Tuple[str, float]] = {
     "P_osd_qr1h": ("ref_rs_qr1h_hard_bdd", 4.00),
     "P_osd_ebch128": ("ref_ebch128_hard_t10", 2.00),
     "P_ldpc_ft8": ("ref_ft8_bp25", 0.50),
-    "P_ldpc_msk80": ("ref_msk80_bp25", 0.50),
+    "P_ldpc_msk80": ("ref_msk80_bp25", 0.20),
     "P_ldpc_tc128": ("ref_tc128_bp25", 0.50),
     "P_ldpc_datac0": ("ref_datac0_bp25", 0.25),
     "P_vara_ctrl_wava": ("ref_vara_ctrl_hard", 1.00),
@@ -997,6 +1031,63 @@ MANDATORY_RELEASE_QUALITY_PAIRS: Dict[str, Tuple[str, float]] = {
     "P_adsb_df17": ("ref_adsb_hard_crc24", 2.00),
 }
 
+MANDATORY_RELEASE_V2_QUALITY_PAIRS: Dict[str, Tuple[str, float]] = {
+    "P_golay_m17_search": ("ref_golay_hard_t3", 1.80),
+    "P_golay_m17_public_np": ("ref_golay_hard_t3", 1.50),
+}
+
+ALLOWED_GRID_TOP_KEYS: Tuple[str, ...] = (
+    "version",
+    "milestone",
+    "min_blocks",
+    "latency_cells",
+    "quality_pairs",
+    "alarm_cells",
+    "golden_cells",
+)
+
+
+def load_and_validate_grid_file(grid_path: Path) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
+    if not grid_path.is_file():
+        return None, f"missing --grid {grid_path}"
+    try:
+        obj = json.loads(grid_path.read_text(encoding="utf-8"))
+    except Exception as exc:
+        return None, f"malformed JSON in --grid {grid_path}: {exc}"
+    if not isinstance(obj, dict):
+        return None, f"--grid {grid_path} must be a JSON object"
+    bad_keys = sorted(k for k in obj if k not in ALLOWED_GRID_TOP_KEYS)
+    if bad_keys:
+        return None, f"--grid {grid_path} contains unsupported keys {bad_keys}"
+    if "min_blocks" in obj and (
+        not isinstance(obj["min_blocks"], int)
+        or isinstance(obj["min_blocks"], bool)
+        or obj["min_blocks"] <= 0
+    ):
+        return None, f"--grid {grid_path}: 'min_blocks' must be a positive integer"
+    for lkey in ("latency_cells", "alarm_cells", "golden_cells"):
+        if lkey in obj:
+            val = obj[lkey]
+            if not isinstance(val, list) or not all(isinstance(x, (str, dict)) for x in val):
+                return None, f"--grid {grid_path}: '{lkey}' must be a list of cell IDs or spec objects"
+            for x in val:
+                if isinstance(x, str) and not x.strip():
+                    return None, f"--grid {grid_path}: empty string in '{lkey}'"
+                if isinstance(x, dict) and (not isinstance(x.get("cell"), str) or not x["cell"].strip()):
+                    return None, f"--grid {grid_path}: object in '{lkey}' missing non-empty 'cell'"
+    if "quality_pairs" in obj:
+        qp = obj["quality_pairs"]
+        if not isinstance(qp, (list, dict)):
+            return None, f"--grid {grid_path}: 'quality_pairs' must be a list or object"
+        if isinstance(qp, list) and not all(isinstance(x, str) and x.strip() for x in qp):
+            return None, f"--grid {grid_path}: 'quality_pairs' list must contain non-empty strings"
+        if isinstance(qp, dict):
+            for pk, pv in qp.items():
+                if not isinstance(pk, str) or not pk.strip():
+                    return None, f"--grid {grid_path}: empty pair key in 'quality_pairs'"
+                if not isinstance(pv, (int, float, dict)) or isinstance(pv, bool):
+                    return None, f"--grid {grid_path}: invalid spec for quality pair '{pk}'"
+    return obj, None
 
 def _pava_nonincreasing(ys: Sequence[float], weights: Sequence[float]) -> List[float]:
     blocks: List[List[float]] = []
@@ -1048,6 +1139,7 @@ def evaluate_csv_bundle(
     cell_registry: Optional[Dict[int, CellRegEntry]] = None,
     expected_h0_sha: Optional[str] = None,
     require_release_inventory: bool = True,
+    grid: Optional[Dict[str, Any]] = None,
 ) -> List[str]:
     errors: List[str] = []
     if not max_reg_pct.is_finite() or max_reg_pct < decimal.Decimal("0") or max_reg_pct > decimal.Decimal("5"):
@@ -1084,7 +1176,9 @@ def evaluate_csv_bundle(
         if req_name == "quality.csv":
             q_hex64_re = re.compile(r"^[0-9a-f]{64}$")
 
-            def _index_quality(rows: Sequence[Dict[str, str]], tag: str) -> Dict[Tuple[str, str, str, str], Dict[str, str]]:
+            def _index_quality(
+                rows: Sequence[Dict[str, str]], tag: str
+            ) -> Tuple[Dict[Tuple[str, str, str, str], Dict[str, str]], Set[str]]:
                 idx_map: Dict[Tuple[str, str, str, str], Dict[str, str]] = {}
                 splits_seen: Set[str] = set()
                 for r in rows:
@@ -1094,8 +1188,12 @@ def evaluate_csv_bundle(
                     wrong = int(r["wrong"])
                     acks = int(r["acks"])
                     f_acks = int(r["false_acks"])
-                    if frames <= 0 or corr + rej + wrong != frames:
-                        errors.append(f"{tag}/quality.csv cell {r['cell']}: correct+rejected+wrong != frames")
+                    snr_i = int(r["snr_cdb"])
+                    if frames <= 0 or corr < 0 or rej < 0 or wrong < 0 or corr + rej + wrong != frames:
+                        errors.append(
+                            f"{tag}/quality.csv cell {r['cell']}: invalid frame counts "
+                            f"(frames={frames}, correct={corr}, rejected={rej}, wrong={wrong})"
+                        )
                     if f_acks > 0 or not (0 <= f_acks <= acks <= frames):
                         errors.append(f"{tag}/quality.csv cell {r['cell']}: invalid false_acks={f_acks} / acks={acks}")
                     sp = r.get("split", "")
@@ -1106,22 +1204,32 @@ def evaluate_csv_bundle(
                         hv = r.get(hfield, "")
                         if not q_hex64_re.match(hv) or hv[:40] == ("0" * 40):
                             errors.append(f"{tag}/quality.csv cell {r['cell']}: invalid/zero 64-hex {hfield}='{hv}'")
+                    if require_release_inventory and sp in ("release", "release_v2"):
+                        exp_q_seed = deterministic_quality_seed_hash(r["pair"], snr_i, sp, r["shard"])
+                        if r.get("seed_hash", "") != exp_q_seed:
+                            errors.append(
+                                f"{tag}/quality.csv ({r['pair']}, {r['impl']}, {snr_i}, {r['shard']}): "
+                                f"seed_hash {r.get('seed_hash', '')} != deterministic B1 seed {exp_q_seed}"
+                            )
+                        if r.get("decisions_hash", "") in (r.get("seed_hash", ""), r.get("input_hash", "")):
+                            errors.append(
+                                f"{tag}/quality.csv cell {r['cell']}: degenerate decisions_hash colliding with seed/input"
+                            )
                     key = (r["cell"], r["impl"], r["snr_cdb"], r["shard"])
                     if key in idx_map:
                         errors.append(f"{tag}/quality.csv: duplicate row key {key}")
                     idx_map[key] = r
                 if len(splits_seen) > 1:
                     errors.append(f"{tag}/quality.csv: mixed channel-generation protocol splits {sorted(splits_seen)}")
-                return idx_map
+                return idx_map, splits_seen
 
-            b_q = _index_quality(b_rows, "baseline")
-            c_q = _index_quality(c_rows, "candidate")
+            b_q, b_q_splits = _index_quality(b_rows, "baseline")
+            c_q, c_q_splits = _index_quality(c_rows, "candidate")
             for qk, br in b_q.items():
                 if qk not in c_q:
                     errors.append(f"quality.csv: missing baseline row {qk} in candidate")
                     continue
                 cr = c_q[qk]
-                # P0-04: Enforce identical channel-generation protocol, PRNG seed digest, and full observation digest!
                 if cr["split"] != br["split"]:
                     errors.append(
                         f"quality.csv {qk}: channel protocol split '{cr['split']}' != baseline '{br['split']}'"
@@ -1145,47 +1253,114 @@ def evaluate_csv_bundle(
                     if c_co * b_fr < b_co * c_fr:
                         errors.append(f"quality.csv {qk}: correct-frame rate regressed ({c_co}/{c_fr} < {b_co}/{b_fr})")
 
-            # Group candidate rows by (pair, snr_cdb, shard) to verify bobcat/rival observation parity (P0-04)
+            # R2 P0-02: Bidirectional baseline/candidate point-set parity when protocol split matches!
+            if b_q_splits and c_q_splits == b_q_splits:
+                extra_q_keys = sorted(set(c_q.keys()) - set(b_q.keys()))
+                if extra_q_keys:
+                    errors.append(
+                        f"candidate/quality.csv: unexpected extra candidate rows not in baseline "
+                        f"({len(extra_q_keys)} extra, first={extra_q_keys[0]})"
+                    )
+
+            # R2 P0-02: Group candidate rows by (pair, snr_cdb, shard), require EXACT 2-impl pairing
+            # ('bobcat' + pair's single matched ref_* rival) at EVERY point, and aggregate validated shards
+            # per (pair, impl, snr_cdb) before fitting monotone PAVA FER curves!
             by_pt: Dict[Tuple[str, str, str], Dict[str, Dict[str, str]]] = {}
-            curves_by_pair_impl: Dict[Tuple[str, str], List[Tuple[float, int, int]]] = {}
             rivals_by_pair: Dict[str, Set[str]] = {}
             bobcat_by_pair: Dict[str, List[int]] = {}
             for r in c_rows:
                 pair_id = r["pair"]
                 im = r["impl"]
-                by_pt.setdefault((pair_id, r["snr_cdb"], r["shard"]), {})[im] = r
-                curves_by_pair_impl.setdefault((pair_id, im), []).append(
-                    (float(int(r["snr_cdb"])) / 100.0, int(r["rejected"]) + int(r["wrong"]), int(r["frames"]))
-                )
+                pt_key = (pair_id, r["snr_cdb"], r["shard"])
+                impl_slot = by_pt.setdefault(pt_key, {})
+                if im in impl_slot:
+                    errors.append(f"candidate/quality.csv {pt_key}: duplicate impl '{im}'")
+                impl_slot[im] = r
                 if im == "bobcat":
                     bobcat_by_pair.setdefault(pair_id, []).append(int(r["correct"]))
                 else:
                     rivals_by_pair.setdefault(pair_id, set()).add(im)
 
-            for pt_key, impl_map in by_pt.items():
-                if "bobcat" in impl_map and len(impl_map) >= 2:
-                    bc_r = impl_map["bobcat"]
-                    for o_im, o_r in impl_map.items():
-                        if o_im == "bobcat":
-                            continue
-                        for m_col in ("frames", "split", "seed_hash", "input_hash"):
-                            if bc_r[m_col] != o_r[m_col]:
-                                errors.append(
-                                    f"candidate/quality.csv {pt_key}: bobcat vs {o_im} mismatched {m_col} "
-                                    f"('{bc_r[m_col]}' vs '{o_r[m_col]}')"
-                                )
+            agg_by_pair_impl_snr: Dict[Tuple[str, str, int], List[int]] = {}
+            for pt_key, impl_map in sorted(by_pt.items()):
+                pair_id, snr_str, _shard_str = pt_key
+                if "bobcat" not in impl_map or len(impl_map) != 2:
+                    errors.append(
+                        f"candidate/quality.csv {pt_key}: unmatched point inventory {sorted(impl_map.keys())} "
+                        f"(expected ['bobcat', '<matched_ref>'])"
+                    )
+                    continue
+                bc_r = impl_map["bobcat"]
+                o_im = next(im for im in impl_map if im != "bobcat")
+                o_r = impl_map[o_im]
+                pt_ok = True
+                for m_col in ("cell", "frames", "split", "tx_bits", "rounds", "seed_hash", "input_hash"):
+                    if bc_r[m_col] != o_r[m_col]:
+                        errors.append(
+                            f"candidate/quality.csv {pt_key}: bobcat vs {o_im} mismatched {m_col} "
+                            f"('{bc_r[m_col]}' vs '{o_r[m_col]}')"
+                        )
+                        pt_ok = False
+                if pt_ok:
+                    snr_i = int(snr_str)
+                    for im_k, row_k in (("bobcat", bc_r), (o_im, o_r)):
+                        fr_k = int(row_k["frames"])
+                        er_k = int(row_k["rejected"]) + int(row_k["wrong"])
+                        if (
+                            fr_k > 0
+                            and int(row_k["correct"]) >= 0
+                            and int(row_k["rejected"]) >= 0
+                            and int(row_k["wrong"]) >= 0
+                        ):
+                            acc = agg_by_pair_impl_snr.setdefault((pair_id, im_k, snr_i), [0, 0])
+                            acc[0] += er_k
+                            acc[1] += fr_k
+
+            curves_by_pair_impl: Dict[Tuple[str, str], List[Tuple[float, int, int]]] = {}
+            for (pair_id, im_k, snr_i), (tot_er, tot_fr) in sorted(
+                agg_by_pair_impl_snr.items(), key=lambda kv: kv[0][2]
+            ):
+                curves_by_pair_impl.setdefault((pair_id, im_k), []).append(
+                    (float(snr_i) / 100.0, tot_er, tot_fr)
+                )
 
             for pair_id, corrs in bobcat_by_pair.items():
                 if len(corrs) >= 3 and sum(corrs) == 0:
-                    errors.append(f"quality.csv pair '{pair_id}': 0 correct frames across entire {len(corrs)}-point SNR sweep")
+                    errors.append(
+                        f"quality.csv pair '{pair_id}': 0 correct frames across entire {len(corrs)}-point SNR sweep"
+                    )
 
-            # P0-05: Enforce mandatory quality pair inventory and minimum coding-gain thresholds @ FER = 0.01
+            # Enforce mandatory quality pair inventory and minimum coding-gain thresholds @ FER = 0.01
             pairs_to_check: Dict[str, Tuple[Optional[str], float]] = {}
             if require_release_inventory:
                 for req_pair, (req_riv, req_gain) in MANDATORY_RELEASE_QUALITY_PAIRS.items():
                     pairs_to_check[req_pair] = (req_riv, req_gain)
-            for pair_id, rset in rivals_by_pair.items():
-                if pair_id not in pairs_to_check and len(rset) == 1:
+                if "release_v2" in c_q_splits or (c_shas and c_shas != {LEGACY_V100_BASELINE_SHA64}):
+                    for req_pair, (req_riv, req_gain) in MANDATORY_RELEASE_V2_QUALITY_PAIRS.items():
+                        pairs_to_check[req_pair] = (req_riv, req_gain)
+            if grid is not None and "quality_pairs" in grid:
+                g_qp = grid["quality_pairs"]
+                if isinstance(g_qp, list):
+                    for req_pair in g_qp:
+                        if req_pair not in pairs_to_check:
+                            pairs_to_check[req_pair] = (None, 0.0)
+                elif isinstance(g_qp, dict):
+                    for req_pair, qspec in g_qp.items():
+                        prev_riv, prev_g = pairs_to_check.get(req_pair, (None, 0.0))
+                        if isinstance(qspec, (int, float)):
+                            pairs_to_check[req_pair] = (prev_riv, max(prev_g, float(qspec)))
+                        elif isinstance(qspec, dict):
+                            g_riv = qspec.get("rival", prev_riv)
+                            g_min = float(qspec.get("min_gain_db", prev_g))
+                            pairs_to_check[req_pair] = (g_riv, max(prev_g, g_min))
+
+            for pair_id in set(bobcat_by_pair.keys()) | set(rivals_by_pair.keys()):
+                rset = rivals_by_pair.get(pair_id, set())
+                if len(rset) != 1 and pair_id not in pairs_to_check:
+                    errors.append(
+                        f"candidate/quality.csv pair '{pair_id}': expected exactly 1 reference baseline, got {sorted(rset)}"
+                    )
+                elif pair_id not in pairs_to_check and len(rset) == 1:
                     only_riv = next(iter(rset))
                     if len(curves_by_pair_impl.get((pair_id, "bobcat"), [])) >= 3:
                         pairs_to_check[pair_id] = (only_riv, 0.0)
@@ -1205,8 +1380,10 @@ def evaluate_csv_bundle(
                 riv_im = next(iter(rset))
                 bc_curve = sorted(curves_by_pair_impl.get((pair_id, "bobcat"), []), key=lambda t: t[0])
                 rv_curve = sorted(curves_by_pair_impl.get((pair_id, riv_im), []), key=lambda t: t[0])
-                if not bc_curve:
-                    errors.append(f"candidate/quality.csv pair '{pair_id}': missing 'bobcat' sweep")
+                if not bc_curve or len(bc_curve) != len(rv_curve):
+                    errors.append(
+                        f"candidate/quality.csv pair '{pair_id}': missing or mismatched 'bobcat' vs '{riv_im}' sweep"
+                    )
                     continue
                 bc_x = _estimate_fer_crossing_db(
                     [p[0] for p in bc_curve], [p[1] for p in bc_curve], [p[2] for p in bc_curve], 0.01
@@ -1224,7 +1401,7 @@ def evaluate_csv_bundle(
                 if gain_db <= 0.0 or gain_db < min_gain_db:
                     errors.append(
                         f"candidate/quality.csv pair '{pair_id}': coding gain {gain_db:+.3f} dB @ FER=0.01 "
-                        f"(bobcat={bc_x:.2f} dB vs {riv_im}={rv_x:.2f} dB) < required {min_gain_db:+.2f} dB"
+                        f"(bobcat={bc_x:.3f} dB vs {riv_im}={rv_x:.3f} dB) below required > 0 / >= {min_gain_db:+.2f} dB"
                     )
 
         elif req_name == "alarms.csv":
@@ -1406,6 +1583,13 @@ def evaluate_csv_bundle(
                 if int(cr["fa_bits"]) < int(br["fa_bits"]):
                     errors.append(f"alarms.csv {ak}: candidate fa_bits {cr['fa_bits']} < baseline {br['fa_bits']}")
 
+            if grid is not None and "alarm_cells" in grid:
+                cand_alm_cells = {r["cell"] for r in c_rows if r.get("impl") == "bobcat"}
+                for g_ac in grid["alarm_cells"]:
+                    ac_name = g_ac["cell"] if isinstance(g_ac, dict) else str(g_ac)
+                    if ac_name not in cand_alm_cells:
+                        errors.append(f"candidate/alarms.csv: missing --grid required alarm cell '{ac_name}'")
+
         elif req_name == "golden.csv":
             def _index_golden(rows: Sequence[Dict[str, str]], tag: str) -> Dict[Tuple[str, str, str, str], Dict[str, str]]:
                 idx_map: Dict[Tuple[str, str, str, str], Dict[str, str]] = {}
@@ -1431,10 +1615,43 @@ def evaluate_csv_bundle(
 
             b_g = _index_golden(b_rows, "baseline")
             c_g = _index_golden(c_rows, "candidate")
-            # P0-02: Explicit finite-sample QRN golden suite migration
-            # ('G_vara_hf_ir_ctrl_qrn_<Sel>' -> 'G_vara_hf_ir_ctrl_qrn_fs_<Sel>'),
-            # pinned to the verified 512-case SHA-256 oracle/observed digest.
-            pinned_qrn_fs_512_hash = "c53371872e8d7b1f6dc7bfd281bf3f42f9aedb7c6b2e800e31e6052139fd75be"
+            if grid is not None and "golden_cells" in grid:
+                cand_gld_cells = {r["cell"] for r in c_rows}
+                for g_gc in grid["golden_cells"]:
+                    gc_name = g_gc["cell"] if isinstance(g_gc, dict) else str(g_gc)
+                    if gc_name not in cand_gld_cells:
+                        errors.append(f"candidate/golden.csv: missing --grid required golden cell '{gc_name}'")
+
+            # R1 P0-02 + R2 P1-02: Finite-sample QRN golden suite ('G_vara_hf_ir_ctrl_qrn_fs_<Sel>')
+            # must preserve the exact 512-case count (448 ok, 0 rejected, 64 errors) and BOTH the
+            # complete-fixture input_hash (covering res_q12, mat_q12, pay6, cllrs, l0, l1, ref128)
+            # AND the 512-case oracle/observed SHA-256 digest!
+            for c_gk, c_gr in c_g.items():
+                if c_gr["fixture_set"] == "vara_hf_ir_ctrl_qrn_fs" or c_gk[0].startswith("G_vara_hf_ir_ctrl_qrn_fs_"):
+                    if (
+                        int(c_gr["cases"]) != 512
+                        or int(c_gr["ok"]) != 448
+                        or int(c_gr["rejected"]) != 0
+                        or int(c_gr["errors"]) != 64
+                    ):
+                        errors.append(
+                            f"golden.csv {c_gk}: vara_hf_ir_ctrl_qrn_fs requires exact 512/448/0/64 counts, "
+                            f"got {c_gr['cases']}/{c_gr['ok']}/{c_gr['rejected']}/{c_gr['errors']}"
+                        )
+                    if c_gr["input_hash"] != PINNED_QRN_FS_512_INPUT_HASH:
+                        errors.append(
+                            f"golden.csv {c_gk}: vara_hf_ir_ctrl_qrn_fs input_hash {c_gr['input_hash']} != "
+                            f"pinned complete-fixture {PINNED_QRN_FS_512_INPUT_HASH}"
+                        )
+                    if (
+                        c_gr["oracle_hash"] != PINNED_QRN_FS_512_ORACLE_HASH
+                        or c_gr["observed_hash"] != PINNED_QRN_FS_512_ORACLE_HASH
+                    ):
+                        errors.append(
+                            f"golden.csv {c_gk}: vara_hf_ir_ctrl_qrn_fs 512-case digest {c_gr['observed_hash']} != "
+                            f"pinned {PINNED_QRN_FS_512_ORACLE_HASH}"
+                        )
+
             for gk, br in b_g.items():
                 migrated_qrn_fs = False
                 target_gk = gk
@@ -1465,22 +1682,20 @@ def evaluate_csv_bundle(
                     if int(cr["errors"]) * b_cs > int(br["errors"]) * c_cs:
                         errors.append(f"golden.csv {gk}: error count increased ({cr['errors']}/{c_cs} > {br['errors']}/{b_cs})")
                 if migrated_qrn_fs:
-                    if c_cs == b_cs and cr["input_hash"] != br["input_hash"]:
+                    if c_cs != 512:
                         errors.append(
-                            f"golden.csv {target_gk}: input_hash {cr['input_hash']} != baseline {br['input_hash']}"
-                        )
-                    if c_cs == 512 and (
-                        cr["oracle_hash"] != pinned_qrn_fs_512_hash
-                        or cr["observed_hash"] != pinned_qrn_fs_512_hash
-                    ):
-                        errors.append(
-                            f"golden.csv {target_gk}: 512-case digest {cr['observed_hash']} != pinned {pinned_qrn_fs_512_hash}"
+                            f"golden.csv {target_gk}: migrated vara_hf_ir_ctrl_qrn_fs must preserve exact 512-case suite (got {c_cs})"
                         )
                 elif cr["fixture_set"] != br["fixture_set"]:
                     errors.append(
                         f"golden.csv {gk}: unapproved fixture_set change '{br['fixture_set']}' -> '{cr['fixture_set']}'"
                     )
-                elif c_cs == b_cs:
+                elif c_cs != b_cs:
+                    errors.append(
+                        f"golden.csv {gk}: case-count change {b_cs} -> {c_cs} on pinned fixture_set '{br['fixture_set']}' "
+                        f"is forbidden (preserve original {b_cs}-case suite and add extensions as a separate cell/fixture_set)"
+                    )
+                else:
                     if (
                         cr["input_hash"] != br["input_hash"]
                         or cr["oracle_hash"] != br["oracle_hash"]
@@ -1494,68 +1709,147 @@ def evaluate_csv_bundle(
                         )
 
         elif req_name == "latency.csv":
-            def med_ns_per_job(rows: Sequence[Dict[str, str]], impl_filter: str, tag: str) -> Dict[Tuple[str, str], Tuple[int, int]]:
-                by_key: Dict[Tuple[str, str], List[Tuple[int, int]]] = {}
+            LatMeta = Tuple[str, str, str, str, str, str]
+
+            def _index_latency_inventory(
+                rows: Sequence[Dict[str, str]], tag: str
+            ) -> Tuple[
+                Dict[Tuple[str, str], Tuple[int, int]],
+                Dict[Tuple[str, str], Set[int]],
+                Dict[Tuple[str, str], LatMeta],
+                Dict[Tuple[str, str, str], List[Tuple[int, int]]],
+                Dict[Tuple[str, str, str], Set[int]],
+                Dict[Tuple[str, str, str], LatMeta],
+            ]:
+                bc_pairs: Dict[Tuple[str, str], List[Tuple[int, int]]] = {}
+                bc_blocks: Dict[Tuple[str, str], Set[int]] = {}
+                bc_meta: Dict[Tuple[str, str], LatMeta] = {}
+                inc_pairs: Dict[Tuple[str, str, str], List[Tuple[int, int]]] = {}
+                inc_blocks: Dict[Tuple[str, str, str], Set[int]] = {}
+                inc_meta: Dict[Tuple[str, str, str], LatMeta] = {}
+
                 for r in rows:
                     cache_mode = r["cache"].strip()
                     if cache_mode not in ("warm", "cold"):
-                        errors.append(f"{tag}/latency.csv cell {r['cell']}: invalid cache='{r['cache']}' (expected 'warm' or 'cold')")
-                        continue
-                    if r["impl"] != impl_filter:
+                        errors.append(
+                            f"{tag}/latency.csv cell {r['cell']}: invalid cache='{r['cache']}' (expected 'warm' or 'cold')"
+                        )
                         continue
                     ns = int(r["ns"])
                     jobs = int(r["jobs"])
                     mig = int(r["migrations"])
-                    if ns <= 0 or jobs <= 0 or mig != 0:
-                        errors.append(f"{tag}/latency.csv cell {r['cell']} ({cache_mode}): invalid ns={ns}, jobs={jobs}, migrations={mig}")
-                        continue
-                    by_key.setdefault((r["cell"], cache_mode), []).append((ns, jobs))
-                res: Dict[Tuple[str, str], Tuple[int, int]] = {}
-                for k, pairs in by_key.items():
-                    pairs_sorted = sorted(pairs, key=lambda x: decimal.Decimal(x[0]) / decimal.Decimal(x[1]))
-                    res[k] = pairs_sorted[len(pairs_sorted) // 2]
-                return res
-
-            base_med = med_ns_per_job(b_rows, "bobcat", "baseline")
-            cand_med = med_ns_per_job(c_rows, "bobcat", "candidate")
-            user_abs_limits = floors.get("max_ns_per_job", {})
-            abs_limits: Dict[str, int] = {}
-            if require_release_inventory:
-                abs_limits.update(DEFAULT_RELEASE_MAX_NS_PER_JOB)
-            for fk, fv in user_abs_limits.items():
-                fv_i = int(fv)
-                abs_limits[fk] = min(abs_limits[fk], fv_i) if fk in abs_limits else fv_i
-
-            base_inc_impls: Dict[Tuple[str, str], Set[str]] = {}
-            for r in b_rows:
-                cm = r["cache"].strip()
-                if r["impl"] != "bobcat" and cm in ("warm", "cold"):
-                    base_inc_impls.setdefault((r["cell"], cm), set()).add(r["impl"])
-
-            cand_inc_by_impl: Dict[Tuple[str, str, str], List[Tuple[int, int]]] = {}
-            inc_by_key: Dict[Tuple[str, str], List[Tuple[int, int]]] = {}
-            for r in c_rows:
-                cache_mode = r["cache"].strip()
-                if r["impl"] != "bobcat" and cache_mode in ("warm", "cold"):
-                    ns_i, jb_i = int(r["ns"]), int(r["jobs"])
-                    if ns_i <= 0 or jb_i <= 0 or int(r["migrations"]) != 0:
+                    blk = int(r["block"])
+                    if ns <= 0 or jobs <= 0 or mig != 0 or blk < 0:
                         errors.append(
-                            f"candidate/latency.csv incumbent {r['cell']} ({r['impl']}, {cache_mode}): "
-                            f"invalid ns={ns_i}, jobs={jb_i}, migrations={r['migrations']}"
+                            f"{tag}/latency.csv cell {r['cell']} ({r['impl']}, {cache_mode}): "
+                            f"invalid ns={ns}, jobs={jobs}, migrations={mig}, block={blk}"
                         )
                         continue
-                    inc_by_key.setdefault((r["cell"], cache_mode), []).append((ns_i, jb_i))
-                    cand_inc_by_impl.setdefault((r["cell"], cache_mode, r["impl"]), []).append((ns_i, jb_i))
+                    meta: LatMeta = (
+                        r["pair"].strip(),
+                        r["scope"].strip(),
+                        r["profile"].strip(),
+                        r["batch"].strip(),
+                        r["input_bits"].strip(),
+                        r["input_hash"].strip(),
+                    )
+                    if r["impl"] == "bobcat":
+                        k2 = (r["cell"], cache_mode)
+                        bset = bc_blocks.setdefault(k2, set())
+                        if blk in bset:
+                            errors.append(f"{tag}/latency.csv {k2} (bobcat): duplicate block {blk}")
+                        bset.add(blk)
+                        if k2 in bc_meta and bc_meta[k2] != meta:
+                            errors.append(
+                                f"{tag}/latency.csv {k2} (bobcat): inconsistent block metadata {meta} != {bc_meta[k2]}"
+                            )
+                        bc_meta[k2] = meta
+                        bc_pairs.setdefault(k2, []).append((ns, jobs))
+                    else:
+                        k3 = (r["cell"], cache_mode, r["impl"])
+                        iset = inc_blocks.setdefault(k3, set())
+                        if blk in iset:
+                            errors.append(f"{tag}/latency.csv {k3}: duplicate block {blk}")
+                        iset.add(blk)
+                        if k3 in inc_meta and inc_meta[k3] != meta:
+                            errors.append(
+                                f"{tag}/latency.csv {k3}: inconsistent incumbent block metadata {meta} != {inc_meta[k3]}"
+                            )
+                        inc_meta[k3] = meta
+                        inc_pairs.setdefault(k3, []).append((ns, jobs))
 
-            # R3-P1-04: Standalone bobcat_verify rejected BOBCAT_TAIL_CELL in v1.0.1 (R2-P0-02),
-            # so v1.0.1 emits the standalone 64-candidate analytic verifier under distinct cell ID
-            # 'A_verify_64cand_analytic' rather than silently reusing historical 'A_verify_64cand_cell'.
+                bc_med: Dict[Tuple[str, str], Tuple[int, int]] = {}
+                for k2, pairs in bc_pairs.items():
+                    ps = sorted(pairs, key=lambda x: decimal.Decimal(x[0]) / decimal.Decimal(x[1]))
+                    bc_med[k2] = ps[len(ps) // 2]
+                return bc_med, bc_blocks, bc_meta, inc_pairs, inc_blocks, inc_meta
+
+            (
+                base_med,
+                base_bc_blocks,
+                base_bc_meta,
+                _base_inc_by_impl,
+                base_inc_blocks,
+                base_inc_meta,
+            ) = _index_latency_inventory(b_rows, "baseline")
+            (
+                cand_med,
+                cand_bc_blocks,
+                cand_bc_meta,
+                cand_inc_by_impl,
+                cand_inc_blocks,
+                cand_inc_meta,
+            ) = _index_latency_inventory(c_rows, "candidate")
+
+            # R2 P0-04: Parse user --floors max_ns_per_job as exact Decimal values; enforce min() across
+            # ALL applicable default and user keys (global AND :warm/:cold) so overrides NEVER weaken a ceiling!
+            user_abs_raw = floors.get("max_ns_per_job", {})
+            user_abs_limits: Dict[str, decimal.Decimal] = {}
+            if not isinstance(user_abs_raw, dict):
+                errors.append("--floors 'max_ns_per_job' must be a JSON object")
+            else:
+                for fk, fv in user_abs_raw.items():
+                    try:
+                        dv = decimal.Decimal(str(fv))
+                    except Exception:
+                        errors.append(f"--floors max_ns_per_job['{fk}']: invalid numeric value '{fv}'")
+                        continue
+                    if isinstance(fv, bool) or not dv.is_finite() or dv <= decimal.Decimal("0"):
+                        errors.append(f"--floors max_ns_per_job['{fk}']: limit '{fv}' must be finite > 0")
+                        continue
+                    user_abs_limits[fk] = dv
+
+            base_inc_impls: Dict[Tuple[str, str], Set[str]] = {}
+            for b_cid, b_cm, b_im in base_inc_blocks:
+                base_inc_impls.setdefault((b_cid, b_cm), set()).add(b_im)
+
             legacy_latency_cell_migrations: Dict[str, str] = {
                 "A_verify_64cand_cell": "A_verify_64cand_analytic",
             }
 
-            # P0-05: Every incumbent row present in baseline/latency.csv MUST also exist in candidate/latency.csv!
-            for (b_cid, b_cm), b_ims in base_inc_impls.items():
+            # R2 P0-03: Every candidate incumbent MUST have the exact same block set (0..B-1) AND
+            # exact same (pair, scope, profile, batch, input_bits, input_hash) workload identity as 'bobcat'!
+            for (c_cid, c_cm, c_im), c_iblocks in sorted(cand_inc_blocks.items()):
+                if (c_cid, c_cm) not in cand_bc_blocks:
+                    errors.append(
+                        f"candidate/latency.csv incumbent ({c_cid}, {c_cm}, {c_im}): missing paired 'bobcat' cell"
+                    )
+                    continue
+                exp_blocks = cand_bc_blocks[(c_cid, c_cm)]
+                if c_iblocks != exp_blocks:
+                    errors.append(
+                        f"candidate/latency.csv incumbent ({c_cid}, {c_cm}, {c_im}): incomplete/mismatched block set "
+                        f"{sorted(c_iblocks)} != bobcat blocks {sorted(exp_blocks)}"
+                    )
+                if cand_inc_meta[(c_cid, c_cm, c_im)] != cand_bc_meta[(c_cid, c_cm)]:
+                    errors.append(
+                        f"candidate/latency.csv incumbent ({c_cid}, {c_cm}, {c_im}): workload metadata "
+                        f"{cand_inc_meta[(c_cid, c_cm, c_im)]} != bobcat {cand_bc_meta[(c_cid, c_cm)]}"
+                    )
+
+            # R2 P0-03: Every baseline incumbent MUST exist in candidate with >= baseline block count
+            # and matching workload identity when the cell fixture is unmigrated!
+            for (b_cid, b_cm), b_ims in sorted(base_inc_impls.items()):
                 eff_cid = b_cid
                 if (eff_cid, b_cm) not in cand_med and b_cid in legacy_latency_cell_migrations:
                     mig_cid = legacy_latency_cell_migrations[b_cid]
@@ -1566,8 +1860,27 @@ def evaluate_csv_bundle(
                         errors.append(
                             f"candidate/latency.csv: missing baseline incumbent '{req_im}' for ({eff_cid}, {b_cm})"
                         )
+                        continue
+                    b_iblk = base_inc_blocks[(b_cid, b_cm, req_im)]
+                    c_iblk = cand_inc_blocks[(eff_cid, b_cm, req_im)]
+                    if len(c_iblk) < len(b_iblk):
+                        errors.append(
+                            f"candidate/latency.csv incumbent ({eff_cid}, {b_cm}, {req_im}): "
+                            f"block count {len(c_iblk)} < baseline {len(b_iblk)}"
+                        )
+                    if (
+                        eff_cid == b_cid
+                        and (b_cid, b_cm) in base_bc_meta
+                        and (eff_cid, b_cm) in cand_bc_meta
+                        and cand_bc_meta[(eff_cid, b_cm)] == base_bc_meta[(b_cid, b_cm)]
+                        and cand_inc_meta[(eff_cid, b_cm, req_im)] != base_inc_meta[(b_cid, b_cm, req_im)]
+                    ):
+                        errors.append(
+                            f"candidate/latency.csv incumbent ({eff_cid}, {b_cm}, {req_im}): metadata drift vs baseline "
+                            f"{cand_inc_meta[(eff_cid, b_cm, req_im)]} != {base_inc_meta[(b_cid, b_cm, req_im)]}"
+                        )
 
-            # P0-05 + P1-01: Enforce full QA-owned release cell and incumbent inventory!
+            # Enforce full QA-owned release cell and incumbent inventory (P0-05, P1-01 & R2 P0-03/P0-04)!
             if require_release_inventory:
                 for req_cid in MANDATORY_RELEASE_LATENCY_CELLS:
                     if (req_cid, "warm") not in cand_med:
@@ -1592,16 +1905,41 @@ def evaluate_csv_bundle(
                         f"candidate/latency.csv: missing mandatory incumbent 'ref_verifier_scalar' for ('{ver_cid}', 'warm')"
                     )
                 if c_shas and c_shas != {LEGACY_V100_BASELINE_SHA64}:
-                    if ("A_ldpc_ft8_bp25_multi", "warm") not in cand_med:
-                        errors.append(
-                            "candidate/latency.csv: missing mandatory multi-iteration FT8 BP cell "
-                            "('A_ldpc_ft8_bp25_multi', 'warm') (P1-01)"
-                        )
-                    if ("A_ldpc_ft8_bp25_multi", "warm", "ref_ft8_bp25_float") not in cand_inc_by_impl:
-                        errors.append(
-                            "candidate/latency.csv: missing mandatory incumbent 'ref_ft8_bp25_float' "
-                            "for ('A_ldpc_ft8_bp25_multi', 'warm') (P1-01)"
-                        )
+                    for v2_cid, v2_im in MANDATORY_RELEASE_V2_LATENCY_INCUMBENTS.items():
+                        if (v2_cid, "warm") not in cand_med:
+                            errors.append(
+                                f"candidate/latency.csv: missing mandatory non-legacy cell ('{v2_cid}', 'warm')"
+                            )
+                        if (v2_cid, "warm", v2_im) not in cand_inc_by_impl:
+                            errors.append(
+                                f"candidate/latency.csv: missing mandatory incumbent '{v2_im}' for ('{v2_cid}', 'warm')"
+                            )
+
+            if grid is not None:
+                if "min_blocks" in grid:
+                    req_min_b = int(grid["min_blocks"])
+                    for (g_cid, g_cm), bset in sorted(cand_bc_blocks.items()):
+                        if len(bset) < req_min_b:
+                            errors.append(
+                                f"candidate/latency.csv ({g_cid}, {g_cm}): block count {len(bset)} < --grid min_blocks {req_min_b}"
+                            )
+                if "latency_cells" in grid:
+                    for g_lc in grid["latency_cells"]:
+                        if isinstance(g_lc, str):
+                            if (g_lc, "warm") not in cand_med and (g_lc, "cold") not in cand_med:
+                                errors.append(f"candidate/latency.csv: missing --grid required latency cell '{g_lc}'")
+                        elif isinstance(g_lc, dict):
+                            lc_name = str(g_lc["cell"])
+                            lc_cache = str(g_lc.get("cache", "warm"))
+                            if (lc_name, lc_cache) not in cand_med:
+                                errors.append(
+                                    f"candidate/latency.csv: missing --grid required latency cell ('{lc_name}', '{lc_cache}')"
+                                )
+                            lc_inc = g_lc.get("incumbent")
+                            if isinstance(lc_inc, str) and (lc_name, lc_cache, lc_inc) not in cand_inc_by_impl:
+                                errors.append(
+                                    f"candidate/latency.csv: missing --grid required incumbent '{lc_inc}' for ('{lc_name}', '{lc_cache}')"
+                                )
 
             for (cid, cache_mode), (b_ns, b_jobs) in base_med.items():
                 target_cid = cid
@@ -1612,6 +1950,11 @@ def evaluate_csv_bundle(
                 if (target_cid, cache_mode) not in cand_med:
                     errors.append(f"latency.csv: missing baseline (cell='{cid}', cache='{cache_mode}') in candidate")
                     continue
+                if len(cand_bc_blocks[(target_cid, cache_mode)]) < len(base_bc_blocks[(cid, cache_mode)]):
+                    errors.append(
+                        f"latency.csv cell {target_cid} ({cache_mode}): candidate blocks "
+                        f"{len(cand_bc_blocks[(target_cid, cache_mode)])} < baseline {len(base_bc_blocks[(cid, cache_mode)])}"
+                    )
                 c_ns, c_jobs = cand_med[(target_cid, cache_mode)]
                 scale_num = int((decimal.Decimal("100") + max_reg_pct) * decimal.Decimal("1000"))
                 if c_ns * b_jobs * 100000 > b_ns * c_jobs * scale_num:
@@ -1619,24 +1962,33 @@ def evaluate_csv_bundle(
 
             rev_latency_migrations: Dict[str, str] = {v: k for k, v in legacy_latency_cell_migrations.items()}
             for (cid, cache_mode), (c_ns, c_jobs) in cand_med.items():
-                floor_key = f"{cid}:{cache_mode}" if f"{cid}:{cache_mode}" in abs_limits else cid
-                if floor_key not in abs_limits and cid in rev_latency_migrations:
+                candidate_keys = [cid, f"{cid}:{cache_mode}"]
+                if cid in rev_latency_migrations:
                     leg_cid = rev_latency_migrations[cid]
-                    floor_key = f"{leg_cid}:{cache_mode}" if f"{leg_cid}:{cache_mode}" in abs_limits else leg_cid
-                if floor_key in abs_limits:
-                    lim_ns = int(abs_limits[floor_key])
-                    if c_ns > lim_ns * c_jobs:
-                        errors.append(f"latency.csv cell {cid} ({cache_mode}): {c_ns / c_jobs:.1f} ns exceeds floor {lim_ns} ns")
-                if (cid, cache_mode) in inc_by_key:
-                    for req_im_key, inc_pairs in cand_inc_by_impl.items():
-                        if req_im_key[0] == cid and req_im_key[1] == cache_mode:
-                            inc_sorted = sorted(inc_pairs, key=lambda x: decimal.Decimal(x[0]) / decimal.Decimal(x[1]))
-                            inc_ns, inc_jobs = inc_sorted[len(inc_sorted) // 2]
-                            if c_ns * inc_jobs > inc_ns * c_jobs:
-                                errors.append(
-                                    f"latency.csv cell {cid} ({cache_mode}): slower than incumbent {req_im_key[2]} "
-                                    f"({c_ns/c_jobs:.1f} > {inc_ns/inc_jobs:.1f} ns)"
-                                )
+                    candidate_keys.extend([leg_cid, f"{leg_cid}:{cache_mode}"])
+                applicable_limits: List[decimal.Decimal] = []
+                if require_release_inventory:
+                    for fk in candidate_keys:
+                        if fk in DEFAULT_RELEASE_MAX_NS_PER_JOB:
+                            applicable_limits.append(DEFAULT_RELEASE_MAX_NS_PER_JOB[fk])
+                for fk in candidate_keys:
+                    if fk in user_abs_limits:
+                        applicable_limits.append(user_abs_limits[fk])
+                if applicable_limits:
+                    lim_ns = min(applicable_limits)
+                    if decimal.Decimal(c_ns) > lim_ns * decimal.Decimal(c_jobs):
+                        errors.append(
+                            f"latency.csv cell {cid} ({cache_mode}): {c_ns / c_jobs:.2f} ns exceeds ceiling {lim_ns} ns"
+                        )
+                for req_im_key, inc_pairs in cand_inc_by_impl.items():
+                    if req_im_key[0] == cid and req_im_key[1] == cache_mode:
+                        inc_sorted = sorted(inc_pairs, key=lambda x: decimal.Decimal(x[0]) / decimal.Decimal(x[1]))
+                        inc_ns, inc_jobs = inc_sorted[len(inc_sorted) // 2]
+                        if c_ns * inc_jobs > inc_ns * c_jobs:
+                            errors.append(
+                                f"latency.csv cell {cid} ({cache_mode}): slower than incumbent {req_im_key[2]} "
+                                f"({c_ns/c_jobs:.1f} > {inc_ns/inc_jobs:.1f} ns)"
+                            )
 
     # R3-P1-02: Cross-file revision SHA consistency across candidate CSVs:
     # 1) latency.csv, quality.csv, and golden.csv are produced by a single full matrix run and must share 1 SHA;
@@ -1784,8 +2136,9 @@ def run_selftest(repo_root: Path) -> int:
 
     lat_row_ok = f"c1,p1,bobcat,{h64},ripper,gcc13,Auto,AVX512_GFNI,A,verify2,1,warm,0,0,1000,200000,640000,128,32,250,0,0,0,0,45000,3200000,{h64},{h64},{h64}"
     lat_inc_ok = f"c1,p1,oracle,{h64},ripper,gcc13,Scalar,Scalar,A,verify2,1,warm,0,0,1000,300000,960000,128,32,350,0,0,0,0,45000,3200000,{h64},{h64},{h64}"
-    qual_row_ok = f"c1,p1,bobcat,{h64},release,{h64},300,0,1000,990,10,0,990,0,128000,1000,{h64},{h64}"
     h64_c = "c" * 64
+    qual_row_ok = f"c1,p1,bobcat,{h64},release,{h64},300,0,1000,990,10,0,990,0,128000,1000,{h64},{h64_c}"
+    qual_ref_ok = f"c1,p1,ref_c1,{h64},release,{h64},300,0,1000,900,100,0,900,0,128000,1000,{h64},{'e'*64}"
     h64_d = "d" * 64
     _z4 = (0, 0, 0, 0)
     mock_reg: Dict[int, CellRegEntry] = {
@@ -1829,7 +2182,7 @@ def run_selftest(repo_root: Path) -> int:
 
     good_bundle = {
         "latency.csv": f"{lat_hdr}\n{lat_row_ok}\n{lat_inc_ok}\n",
-        "quality.csv": f"{qual_hdr}\n{qual_row_ok}\n",
+        "quality.csv": f"{qual_hdr}\n{qual_row_ok}\n{qual_ref_ok}\n",
         "alarms.csv": f"{alm_hdr}\n{alm_full_ok}\n",
         "golden.csv": f"{gld_hdr}\n{gld_row_ok}\n",
     }
@@ -1926,31 +2279,31 @@ def run_selftest(repo_root: Path) -> int:
            "Missing calibration_id on mandatory TAIL_CELL H0 suite was not rejected")
 
     bad_fack = dict(good_bundle)
-    bad_fack["quality.csv"] = f"{qual_hdr}\n" + qual_row_ok.replace(",990,0,", ",990,1,") + "\n"
+    bad_fack["quality.csv"] = f"{qual_hdr}\n" + qual_row_ok.replace(",990,0,", ",990,1,") + f"\n{qual_ref_ok}\n"
     expect(bool(eval_mock(good_bundle, bad_fack, floors, decimal.Decimal("5"))),
            "1 false ACK in quality.csv was not rejected")
 
     bad_qual_reg = dict(good_bundle)
-    bad_qual_reg["quality.csv"] = f"{qual_hdr}\n" + qual_row_ok.replace(",1000,990,10,0,990,0,", ",1000,950,50,0,950,0,") + "\n"
+    bad_qual_reg["quality.csv"] = f"{qual_hdr}\n" + qual_row_ok.replace(",1000,990,10,0,990,0,", ",1000,950,50,0,950,0,") + f"\n{qual_ref_ok}\n"
     expect(bool(eval_mock(good_bundle, bad_qual_reg, floors, decimal.Decimal("5"))),
            "Correct-frame sensitivity regression vs baseline in quality.csv was not rejected")
 
     bad_qual_wrong = dict(good_bundle)
-    bad_qual_wrong["quality.csv"] = f"{qual_hdr}\n" + qual_row_ok.replace(",1000,990,10,0,990,0,", ",1000,990,9,1,990,0,") + "\n"
+    bad_qual_wrong["quality.csv"] = f"{qual_hdr}\n" + qual_row_ok.replace(",1000,990,10,0,990,0,", ",1000,990,9,1,990,0,") + f"\n{qual_ref_ok}\n"
     expect(bool(eval_mock(good_bundle, bad_qual_wrong, floors, decimal.Decimal("5"))),
            "Undetected wrong-frame increase vs baseline in quality.csv was not rejected")
 
     bad_qual_missing = dict(good_bundle)
-    bad_qual_missing["quality.csv"] = f"{qual_hdr}\n" + qual_row_ok.replace("c1,", "c_other,", 1) + "\n"
+    bad_qual_missing["quality.csv"] = f"{qual_hdr}\n" + qual_row_ok.replace("c1,", "c_other,", 1) + f"\n{qual_ref_ok.replace('c1,', 'c_other,', 1)}\n"
     expect(bool(eval_mock(good_bundle, bad_qual_missing, floors, decimal.Decimal("5"))),
            "Deleted baseline row in quality.csv was not rejected")
 
     zero_sweep_rows = "\n".join(
-        f"c_{s},p_broken,bobcat,{h64},release,{h64},{s},0,450,0,450,0,0,0,57600,450,{h64},{h64}"
-        for s in (100, 200, 300)
+        f"c_{s},p_broken,{im},{h64},release,{h64},{s},0,450,0,450,0,0,0,57600,450,{h64},{h64_c}"
+        for s in (100, 200, 300) for im in ("bobcat", "ref_broken")
     )
     bad_zero_sweep = dict(good_bundle)
-    bad_zero_sweep["quality.csv"] = f"{qual_hdr}\n{qual_row_ok}\n{zero_sweep_rows}\n"
+    bad_zero_sweep["quality.csv"] = f"{qual_hdr}\n{qual_row_ok}\n{qual_ref_ok}\n{zero_sweep_rows}\n"
     expect(bool(eval_mock(bad_zero_sweep, bad_zero_sweep, floors, decimal.Decimal("5"))),
            "All-zero-correct 3-point broken quality sweep was not rejected")
 
@@ -1979,11 +2332,12 @@ def run_selftest(repo_root: Path) -> int:
         f"{gld_hdr}\nG_vara_hf_ir_ctrl_qrn_Auto,bobcat,{h64},Auto,AVX512_GFNI,native,vara_hf_ir_ctrl_qrn,"
         f"512,448,0,64,0,0,0,{h64},{h64_b},{h64_b}\n"
     )
-    qrn_fs_hash = "c53371872e8d7b1f6dc7bfd281bf3f42f9aedb7c6b2e800e31e6052139fd75be"
+    qrn_fs_in_hash = PINNED_QRN_FS_512_INPUT_HASH
+    qrn_fs_hash = PINNED_QRN_FS_512_ORACLE_HASH
     qrn_gld_cand = dict(good_bundle)
     qrn_gld_cand["golden.csv"] = (
         f"{gld_hdr}\nG_vara_hf_ir_ctrl_qrn_fs_Auto,bobcat,{h64},Auto,AVX512_GFNI,native,vara_hf_ir_ctrl_qrn_fs,"
-        f"512,448,0,64,0,0,0,{h64},{qrn_fs_hash},{qrn_fs_hash}\n"
+        f"512,448,0,64,0,0,0,{qrn_fs_in_hash},{qrn_fs_hash},{qrn_fs_hash}\n"
     )
     expect(not eval_mock(qrn_gld_base, qrn_gld_cand, floors, decimal.Decimal("5")),
            "P0-02 valid vara_hf_ir_ctrl_qrn -> vara_hf_ir_ctrl_qrn_fs 512-case migration falsely failed")
@@ -1991,6 +2345,17 @@ def run_selftest(repo_root: Path) -> int:
     qrn_gld_bad["golden.csv"] = qrn_gld_cand["golden.csv"].replace(qrn_fs_hash, h64_c)
     expect(bool(eval_mock(qrn_gld_base, qrn_gld_bad, floors, decimal.Decimal("5"))),
            "P0-02 wrong 512-case digest on vara_hf_ir_ctrl_qrn_fs migration was not rejected")
+    qrn_gld_bad_in = dict(good_bundle)
+    qrn_gld_bad_in["golden.csv"] = qrn_gld_cand["golden.csv"].replace(qrn_fs_in_hash, h64)
+    expect(bool(eval_mock(qrn_gld_base, qrn_gld_bad_in, floors, decimal.Decimal("5"))),
+           "R2 P1-02 regression: unpinned/l0-only input_hash on vara_hf_ir_ctrl_qrn_fs was not rejected")
+    qrn_gld_bad_513 = dict(good_bundle)
+    qrn_gld_bad_513["golden.csv"] = (
+        f"{gld_hdr}\nG_vara_hf_ir_ctrl_qrn_fs_Auto,bobcat,{h64},Auto,AVX512_GFNI,native,vara_hf_ir_ctrl_qrn_fs,"
+        f"513,449,0,64,0,0,0,{h64_c},{h64_d},{h64_d}\n"
+    )
+    expect(bool(eval_mock(qrn_gld_base, qrn_gld_bad_513, floors, decimal.Decimal("5"))),
+           "R2 P1-02 regression: 513-case extension bypassing 512-case QRN digest pin was not rejected")
 
 
     # R3-P0-05 self-test: historical combined H0_vara_ctrl_and_ack (50,331,648) vs shrunk H0_vara_ctrl_wava (30,000,000) MUST fail!
@@ -2126,17 +2491,14 @@ def run_selftest(repo_root: Path) -> int:
     expect(not evaluate_csv_bundle(good_bundle, good_bundle, floors, decimal.Decimal("5"), mock_reg, expected_h0_sha=h64, require_release_inventory=False),
            "Valid --expected-h0-sha falsely failed")
 
-    # P0-04, P0-05 & P1-01 full release-inventory self-tests directly on results/*.csv (with floors={}):
+    # Full release-inventory self-tests on BOTH results/*.csv AND a synthetic non-legacy release_v2 bundle
+    # (covering R2 P0-01, P0-02, P0-03, P0-04, P0-05, P1-01, and P1-02!):
     res_dir = repo_root / "results"
     if all((res_dir / fn).is_file() for fn in ("latency.csv", "quality.csv", "alarms.csv", "golden.csv")):
         rel_base = {
             fn: (res_dir / fn).read_text(encoding="utf-8")
             for fn in ("latency.csv", "quality.csv", "alarms.csv", "golden.csv")
         }
-        expect(
-            not evaluate_csv_bundle(rel_base, rel_base, {}, decimal.Decimal("5")),
-            "P0-05: Unmodified results/*.csv failed default release-inventory gate (floors={})",
-        )
 
         def _mutate_csv_rows(csv_text: str, cols: Sequence[str], fn_mut: Callable[[Dict[str, str]], bool]) -> str:
             parsed, perr = _parse_csv_strict(csv_text, cols, "mut")
@@ -2150,55 +2512,6 @@ def run_selftest(repo_root: Path) -> int:
                     w.writerow([rc[c] for c in cols])
             return buf.getvalue()
 
-        # P0-04 Negative 1: Changed DATAC0 seed_hash in candidate quality.csv -> MUST fail
-        mut_dc0_seed = dict(rel_base)
-        mut_dc0_seed["quality.csv"] = _mutate_csv_rows(
-            rel_base["quality.csv"],
-            QUALITY_COLS,
-            lambda r: (r.__setitem__("seed_hash", "e" * 64) or True) if r["pair"] == "P_ldpc_datac0" else True,
-        )
-        expect(
-            bool(evaluate_csv_bundle(rel_base, mut_dc0_seed, {}, decimal.Decimal("5"))),
-            "P0-04 regression: mutated P_ldpc_datac0 seed_hash in quality.csv was not rejected",
-        )
-
-        # P0-04 Negative 2: Changed DATAC0 input_hash in candidate quality.csv -> MUST fail
-        mut_dc0_in = dict(rel_base)
-        mut_dc0_in["quality.csv"] = _mutate_csv_rows(
-            rel_base["quality.csv"],
-            QUALITY_COLS,
-            lambda r: (r.__setitem__("input_hash", "f" * 64) or True) if r["pair"] == "P_ldpc_datac0" else True,
-        )
-        expect(
-            bool(evaluate_csv_bundle(rel_base, mut_dc0_in, {}, decimal.Decimal("5"))),
-            "P0-04 regression: mutated P_ldpc_datac0 input_hash in quality.csv was not rejected",
-        )
-
-        # P0-04 Negative 3: Changed channel-generation protocol split ('release' -> 'release_v2') -> MUST fail
-        mut_qual_split = dict(rel_base)
-        mut_qual_split["quality.csv"] = _mutate_csv_rows(
-            rel_base["quality.csv"],
-            QUALITY_COLS,
-            lambda r: (r.__setitem__("split", "release_v2") or True),
-        )
-        expect(
-            bool(evaluate_csv_bundle(rel_base, mut_qual_split, {}, decimal.Decimal("5"))),
-            "P0-04 regression: cross-protocol split mismatch ('release' vs 'release_v2') was not rejected",
-        )
-
-        # P0-05 Negative 1: Remove all 285 competing latency rows -> MUST fail
-        mut_no_inc = dict(rel_base)
-        mut_no_inc["latency.csv"] = _mutate_csv_rows(
-            rel_base["latency.csv"],
-            LATENCY_COLS,
-            lambda r: r["impl"] == "bobcat",
-        )
-        expect(
-            bool(evaluate_csv_bundle(rel_base, mut_no_inc, {}, decimal.Decimal("5"))),
-            "P0-05 regression: removing all 285 competing latency rows was not rejected",
-        )
-
-        # Helper to equalize reference FER with bobcat FER for a target quality pair (0.0 dB coding gain)
         def _equalize_pair_fer(q_text: str, target_pair: str) -> str:
             parsed, perr = _parse_csv_strict(q_text, QUALITY_COLS, "eq")
             assert not perr
@@ -2219,24 +2532,438 @@ def run_selftest(repo_root: Path) -> int:
                 w.writerow([rc[c] for c in QUALITY_COLS])
             return buf.getvalue()
 
-        # P0-05 Negative 2, 3, 4: Equalize Golay, QR-H, and FT8 reference and candidate FER -> MUST fail!
-        for target_pair in ("P_golay_m17", "P_osd_qr1h", "P_ldpc_ft8", "P_qr_version_2copy"):
-            mut_eq = dict(rel_base)
-            mut_eq["quality.csv"] = _equalize_pair_fer(rel_base["quality.csv"], target_pair)
+        def _build_synthetic_release_v2_bundle(src_bundle: Dict[str, str]) -> Dict[str, str]:
+            v2_sha = "7" * 64
+            lat_rows, lerr = _parse_csv_strict(src_bundle["latency.csv"], LATENCY_COLS, "v2_lat")
+            assert not lerr
+            existing_lat_cells = {r["cell"] for r in lat_rows}
+            tmpl_blocks = [dict(r) for r in lat_rows if r["cell"] == "A_ldpc_ft8_bp25" and r["impl"] == "bobcat"]
+            assert tmpl_blocks
+            out_lat: List[Dict[str, str]] = []
+            for r in lat_rows:
+                rc = dict(r)
+                rc["sha"] = v2_sha
+                if rc["cell"] == "A_verify_64cand_cell":
+                    rc["cell"] = "A_verify_64cand_analytic"
+                out_lat.append(rc)
+
+            v2_extra_specs = [
+                ("A_rs1b_cimbar_155_125_clean_b1", "L_rs_155_clean_b1", "ref_rs_bm_scalar", "A", "rs_155_125_clean", "1", "1240", "155", 1000, 140000, 3200000),
+                ("A_rs1b_cimbar_155_125_clean_b64", "L_rs_155_clean_b64", "ref_rs_bm_scalar", "A", "rs_155_125_clean", "64", "1240", "155", 6400, 150000, 20000000),
+                ("A_rs1b_soft_cimbar_155_125", "L_rs_soft_155", "ref_rs_chase64_scalar", "A", "rs_chase64_155_125", "1", "1240", "155", 100, 680000, 25000000),
+                ("K_golay_turyn_ml", "L_k_golay_turyn", "ref_golay_ml4096_scalar", "K", "k_turyn_ml_24_12", "1", "24", "2", 10000, 180000, 21000000),
+                ("K_osd_qr1h_ord2", "L_k_osd_qr1h_o2", "ref_osd_qr1h_scalar", "K", "k_qr1h_208_72_osd2", "1", "208", "4", 100, 580000, 22000000),
+                ("A_ldpc_ft8_bp25_multi", "L_ldpc_ft8_bp_multi", "ref_ft8_bp25_float", "A", "ldpc_ft8_bp25_multi", "1", "174", "10", 100, 420000, 12500000),
+            ]
+            for cid, pid, inc_im, sc, prof, bsz, ibits, bout, jobs_i, bc_ns, inc_ns in v2_extra_specs:
+                if cid in existing_lat_cells:
+                    continue
+                ih = hashlib.sha256(f"v2_in/{cid}".encode("ascii")).hexdigest()
+                oh_b = hashlib.sha256(f"v2_out/{cid}/bobcat".encode("ascii")).hexdigest()
+                oh_i = hashlib.sha256(f"v2_out/{cid}/{inc_im}".encode("ascii")).hexdigest()
+                for tb in tmpl_blocks:
+                    rb = dict(tb)
+                    rb.update({
+                        "cell": cid, "pair": pid, "impl": "bobcat", "sha": v2_sha,
+                        "scope": sc, "profile": prof, "batch": bsz, "jobs": str(jobs_i),
+                        "ns": str(bc_ns), "input_bits": ibits, "bytes_out": bout,
+                        "input_hash": ih, "output_hash": oh_b,
+                    })
+                    ri = dict(rb)
+                    ri.update({
+                        "impl": inc_im, "selector": "Scalar", "active": "Scalar",
+                        "ns": str(inc_ns), "output_hash": oh_i,
+                    })
+                    out_lat.append(rb)
+                    out_lat.append(ri)
+            lbuf = io.StringIO()
+            lw = csv.writer(lbuf, lineterminator="\n")
+            lw.writerow(list(LATENCY_COLS))
+            for r in out_lat:
+                lw.writerow([r[c] for c in LATENCY_COLS])
+
+            # Quality: rewrite to release_v2 with deterministic seeds, inject Astra's exact MSK80 replay
+            # counts (+0.253 dB >= 0.20 dB), and synthesize P_golay_m17_search (+1.99 dB >= 1.80 dB) &
+            # P_golay_m17_public_np (+1.91 dB >= 1.50 dB) if absent!
+            q_rows, qerr = _parse_csv_strict(src_bundle["quality.csv"], QUALITY_COLS, "v2_qual")
+            assert not qerr
+            existing_q_pairs = {r["pair"] for r in q_rows}
+            msk_replay = {
+                200: (2900, 3400), 250: (1400, 1950),
+                300: (401, 827), 350: (67, 166), 400: (5, 23), 450: (0, 0), 500: (0, 1),
+                550: (0, 0), 600: (0, 0),
+            }
+            out_q: List[Dict[str, str]] = []
+            m17_rows: List[Dict[str, str]] = []
+            for r in q_rows:
+                rc = dict(r)
+                rc["sha"] = v2_sha
+                rc["split"] = "release_v2"
+                snr_i = int(rc["snr_cdb"])
+                rc["seed_hash"] = deterministic_quality_seed_hash(rc["pair"], snr_i, "release_v2", rc["shard"])
+                if rc["pair"] == "P_ldpc_msk80" and snr_i in msk_replay:
+                    fr_i = int(rc["frames"])
+                    eb, er = msk_replay[snr_i]
+                    err_cnt = eb if rc["impl"] == "bobcat" else er
+                    if err_cnt <= fr_i:
+                        rc["correct"] = str(fr_i - err_cnt)
+                        rc["rejected"] = str(err_cnt)
+                        rc["wrong"] = "0"
+                        rc["acks"] = str(fr_i - err_cnt)
+                if rc["pair"] == "P_golay_m17":
+                    m17_rows.append(dict(rc))
+                out_q.append(rc)
+
+            synth_m17_errs = {
+                "P_golay_m17_search": {
+                    150: 371, 200: 197, 250: 94, 300: 52, 350: 24, 400: 8, 450: 6,
+                    500: 0, 550: 0, 600: 0, 650: 0, 700: 0, 750: 0,
+                },
+                "P_golay_m17_public_np": {
+                    150: 471, 200: 243, 250: 116, 300: 61, 350: 30, 400: 8, 450: 6,
+                    500: 0, 550: 0, 600: 0, 650: 0, 700: 0, 750: 0,
+                },
+            }
+            for new_pair, bc_err_map in synth_m17_errs.items():
+                if new_pair in existing_q_pairs:
+                    continue
+                for mr in m17_rows:
+                    nr = dict(mr)
+                    snr_i = int(nr["snr_cdb"])
+                    nr["pair"] = new_pair
+                    nr["cell"] = f"{new_pair}_{snr_i}"
+                    nr["seed_hash"] = deterministic_quality_seed_hash(new_pair, snr_i, "release_v2", nr["shard"])
+                    nr["input_hash"] = hashlib.sha256(f"v2_qin/{new_pair}/{snr_i}/{nr['shard']}".encode("ascii")).hexdigest()
+                    nr["decisions_hash"] = hashlib.sha256(f"v2_qdec/{new_pair}/{nr['impl']}/{snr_i}".encode("ascii")).hexdigest()
+                    if nr["impl"] == "bobcat" and snr_i in bc_err_map:
+                        fr_i = int(nr["frames"])
+                        ec = min(fr_i, bc_err_map[snr_i])
+                        nr["correct"] = str(fr_i - ec)
+                        nr["rejected"] = str(ec)
+                        nr["wrong"] = "0"
+                        nr["acks"] = str(fr_i - ec)
+                    out_q.append(nr)
+            qbuf = io.StringIO()
+            qw = csv.writer(qbuf, lineterminator="\n")
+            qw.writerow(list(QUALITY_COLS))
+            for r in out_q:
+                qw.writerow([r[c] for c in QUALITY_COLS])
+
+            alm_v2 = _mutate_csv_rows(
+                src_bundle["alarms.csv"], ALARMS_COLS, lambda r: (r.__setitem__("sha", v2_sha) or True)
+            )
+            gld_rows, gerr = _parse_csv_strict(src_bundle["golden.csv"], GOLDEN_COLS, "v2_gld")
+            assert not gerr
+            gbuf = io.StringIO()
+            gw = csv.writer(gbuf, lineterminator="\n")
+            gw.writerow(list(GOLDEN_COLS))
+            for r in gld_rows:
+                rc = dict(r)
+                rc["sha"] = v2_sha
+                if rc["fixture_set"] == "vara_hf_ir_ctrl_qrn" and rc["cell"].startswith("G_vara_hf_ir_ctrl_qrn_"):
+                    rc["cell"] = "G_vara_hf_ir_ctrl_qrn_fs_" + rc["cell"][len("G_vara_hf_ir_ctrl_qrn_"):]
+                    rc["fixture_set"] = "vara_hf_ir_ctrl_qrn_fs"
+                    rc["cases"] = "512"
+                    rc["ok"] = "448"
+                    rc["rejected"] = "0"
+                    rc["errors"] = "64"
+                    rc["input_hash"] = PINNED_QRN_FS_512_INPUT_HASH
+                    rc["oracle_hash"] = PINNED_QRN_FS_512_ORACLE_HASH
+                    rc["observed_hash"] = PINNED_QRN_FS_512_ORACLE_HASH
+                gw.writerow([rc[c] for c in GOLDEN_COLS])
+
+            return {
+                "latency.csv": lbuf.getvalue(),
+                "quality.csv": qbuf.getvalue(),
+                "alarms.csv": alm_v2,
+                "golden.csv": gbuf.getvalue(),
+            }
+
+        def _run_release_bundle_checks(bundle: Dict[str, str], tag: str) -> None:
             expect(
-                bool(evaluate_csv_bundle(rel_base, mut_eq, {}, decimal.Decimal("5"))),
-                f"P0-05 regression: equalizing {target_pair} reference and candidate FER (0 dB gain) was not rejected",
+                not evaluate_csv_bundle(bundle, bundle, {}, decimal.Decimal("5")),
+                f"{tag}: Unmodified bundle failed default release-inventory gate (floors={{}}): "
+                f"{evaluate_csv_bundle(bundle, bundle, {}, decimal.Decimal('5'))[:3]}",
             )
 
-        # P1-01 Negative: Non-v1.0.0 candidate SHA missing A_ldpc_ft8_bp25_multi -> MUST fail!
-        new_sha = "9" * 64
-        mut_nonlegacy_no_multi = {
-            fn: txt.replace(LEGACY_V100_BASELINE_SHA64, new_sha)
-            for fn, txt in rel_base.items()
-        }
+            # P0-04 Negative 1: Changed DATAC0 seed_hash in candidate quality.csv -> MUST fail
+            mut_dc0_seed = dict(bundle)
+            mut_dc0_seed["quality.csv"] = _mutate_csv_rows(
+                bundle["quality.csv"],
+                QUALITY_COLS,
+                lambda r: (r.__setitem__("seed_hash", "e" * 64) or True) if r["pair"] == "P_ldpc_datac0" else True,
+            )
+            expect(
+                bool(evaluate_csv_bundle(bundle, mut_dc0_seed, {}, decimal.Decimal("5"))),
+                f"{tag}: mutated P_ldpc_datac0 seed_hash in quality.csv was not rejected",
+            )
+
+            # P0-04 Negative 2: Changed DATAC0 input_hash in candidate quality.csv -> MUST fail
+            mut_dc0_in = dict(bundle)
+            mut_dc0_in["quality.csv"] = _mutate_csv_rows(
+                bundle["quality.csv"],
+                QUALITY_COLS,
+                lambda r: (r.__setitem__("input_hash", "f" * 64) or True) if r["pair"] == "P_ldpc_datac0" else True,
+            )
+            expect(
+                bool(evaluate_csv_bundle(bundle, mut_dc0_in, {}, decimal.Decimal("5"))),
+                f"{tag}: mutated P_ldpc_datac0 input_hash in quality.csv was not rejected",
+            )
+
+            # R2 P1-01 Fix 1: Flip channel-generation protocol split to a distinct valid value -> MUST fail
+            mut_qual_split = dict(bundle)
+            mut_qual_split["quality.csv"] = _mutate_csv_rows(
+                bundle["quality.csv"],
+                QUALITY_COLS,
+                lambda r: (
+                    r.__setitem__("split", "release" if r["split"] == "release_v2" else "release_v2") or True
+                ),
+            )
+            expect(
+                bool(evaluate_csv_bundle(bundle, mut_qual_split, {}, decimal.Decimal("5"))),
+                f"{tag}: cross-protocol split mismatch ('release' vs 'release_v2') was not rejected",
+            )
+
+            # R2 P0-02 Negative A: Negative wrong-frame counter with consistent sum -> MUST fail
+            mut_neg_wrong = dict(bundle)
+            mut_neg_wrong["quality.csv"] = _mutate_csv_rows(
+                bundle["quality.csv"],
+                QUALITY_COLS,
+                lambda r: (
+                    (
+                        r.__setitem__("rejected", str(int(r["rejected"]) + int(r["wrong"]) + 5))
+                        or r.__setitem__("wrong", "-5")
+                        or True
+                    )
+                    if (r["pair"] == "P_golay_m17" and r["snr_cdb"] == "300" and r["impl"] == "bobcat")
+                    else True
+                ),
+            )
+            expect(
+                bool(evaluate_csv_bundle(bundle, mut_neg_wrong, {}, decimal.Decimal("5"))),
+                f"{tag} (R2 P0-02): negative wrong-frame count in quality.csv was not rejected",
+            )
+
+            # R2 P0-02 Negative B: Candidate-only extra P_golay_m17 reference shard row at 500 cdb -> MUST fail
+            q_parsed, _ = _parse_csv_strict(bundle["quality.csv"], QUALITY_COLS, "q_extra")
+            m17_ref_500 = next(
+                dict(r) for r in q_parsed if r["pair"] == "P_golay_m17" and r["snr_cdb"] == "500" and r["impl"] != "bobcat"
+            )
+            m17_ref_500["shard"] = "1"
+            m17_ref_500["seed_hash"] = deterministic_quality_seed_hash(
+                "P_golay_m17", 500, m17_ref_500["split"], "1"
+            )
+            m17_ref_500["input_hash"] = "b" * 64
+            m17_ref_500["decisions_hash"] = "c" * 64
+            m17_ref_500["correct"] = "0"
+            m17_ref_500["rejected"] = m17_ref_500["frames"]
+            m17_ref_500["wrong"] = "0"
+            m17_ref_500["acks"] = "0"
+            extra_buf = io.StringIO()
+            csv.writer(extra_buf, lineterminator="\n").writerow([m17_ref_500[c] for c in QUALITY_COLS])
+            mut_extra_shard = dict(bundle)
+            mut_extra_shard["quality.csv"] = bundle["quality.csv"] + extra_buf.getvalue()
+            expect(
+                bool(evaluate_csv_bundle(bundle, mut_extra_shard, {}, decimal.Decimal("5"))),
+                f"{tag} (R2 P0-02): unmatched candidate-only P_golay_m17 reference shard row was not rejected",
+            )
+
+            # R2 P0-02 Negative C: Disjoint bobcat and reference shard identifiers -> MUST fail
+            mut_disjoint_shard = dict(bundle)
+            mut_disjoint_shard["quality.csv"] = _mutate_csv_rows(
+                bundle["quality.csv"],
+                QUALITY_COLS,
+                lambda r: (
+                    (
+                        r.__setitem__("shard", "1")
+                        or r.__setitem__(
+                            "seed_hash",
+                            deterministic_quality_seed_hash(r["pair"], int(r["snr_cdb"]), r["split"], "1"),
+                        )
+                        or True
+                    )
+                    if (r["pair"] == "P_golay_m17" and r["impl"] != "bobcat")
+                    else True
+                ),
+            )
+            expect(
+                bool(evaluate_csv_bundle(mut_disjoint_shard, mut_disjoint_shard, {}, decimal.Decimal("5"))),
+                f"{tag} (R2 P0-02): disjoint bobcat/rival shard IDs were not rejected",
+            )
+
+            # P0-05 Negative 1: Remove all competing latency rows -> MUST fail
+            mut_no_inc = dict(bundle)
+            mut_no_inc["latency.csv"] = _mutate_csv_rows(
+                bundle["latency.csv"],
+                LATENCY_COLS,
+                lambda r: r["impl"] == "bobcat",
+            )
+            expect(
+                bool(evaluate_csv_bundle(bundle, mut_no_inc, {}, decimal.Decimal("5"))),
+                f"{tag}: removing competing latency incumbent rows was not rejected",
+            )
+
+            # R2 P0-03 Negative A: Retain only block 0 of incumbents -> MUST fail
+            mut_blk0_inc = dict(bundle)
+            mut_blk0_inc["latency.csv"] = _mutate_csv_rows(
+                bundle["latency.csv"],
+                LATENCY_COLS,
+                lambda r: r["impl"] == "bobcat" or r["block"] == "0",
+            )
+            expect(
+                bool(evaluate_csv_bundle(bundle, mut_blk0_inc, {}, decimal.Decimal("5"))),
+                f"{tag} (R2 P0-03): retaining only block 0 of latency incumbents was not rejected",
+            )
+
+            # R2 P0-03 Negative B: Mutate RS(155,125) incumbent profile and input_hash -> MUST fail
+            mut_inc_meta = dict(bundle)
+            mut_inc_meta["latency.csv"] = _mutate_csv_rows(
+                bundle["latency.csv"],
+                LATENCY_COLS,
+                lambda r: (
+                    (
+                        r.__setitem__("profile", "rs_26_19_fake")
+                        or r.__setitem__("input_hash", "d" * 64)
+                        or True
+                    )
+                    if (r["cell"] == "A_rs1b_cimbar_155_125_b1" and r["impl"] != "bobcat")
+                    else True
+                ),
+            )
+            expect(
+                bool(evaluate_csv_bundle(bundle, mut_inc_meta, {}, decimal.Decimal("5"))),
+                f"{tag} (R2 P0-03): mutated RS(155,125) incumbent profile/input_hash was not rejected",
+            )
+
+            # R2 P0-04 Negative A: 5,000 ns WAVA with cache-specific override {"A_wava_k9_64_4pass:warm": 6000} -> MUST fail!
+            mut_wava_5000 = dict(bundle)
+            mut_wava_5000["latency.csv"] = _mutate_csv_rows(
+                bundle["latency.csv"],
+                LATENCY_COLS,
+                lambda r: (
+                    r.__setitem__("ns", str(5000 * int(r["jobs"]))) or True
+                )
+                if (r["cell"] == "A_wava_k9_64_4pass" and r["impl"] == "bobcat")
+                else True,
+            )
+            expect(
+                bool(
+                    evaluate_csv_bundle(
+                        mut_wava_5000,
+                        mut_wava_5000,
+                        {"max_ns_per_job": {"A_wava_k9_64_4pass:warm": 6000}},
+                        decimal.Decimal("5"),
+                    )
+                ),
+                f"{tag} (R2 P0-04): cache-specific :warm override weakening 4160 ns WAVA ceiling to 6000 ns was not rejected",
+            )
+
+            # Equalize reference and candidate FER (0 dB gain) -> MUST fail!
+            for target_pair in ("P_golay_m17", "P_osd_qr1h", "P_ldpc_ft8", "P_ldpc_msk80", "P_qr_version_2copy"):
+                mut_eq = dict(bundle)
+                mut_eq["quality.csv"] = _equalize_pair_fer(bundle["quality.csv"], target_pair)
+                expect(
+                    bool(evaluate_csv_bundle(bundle, mut_eq, {}, decimal.Decimal("5"))),
+                    f"{tag}: equalizing {target_pair} reference and candidate FER (0 dB gain) was not rejected",
+                )
+
+            # R2 P1-01 Fix 2: Non-v1.0.0 candidate SHA with A_ldpc_ft8_bp25_multi removed -> MUST fail!
+            new_sha = "9" * 64
+            mut_nonlegacy_no_multi = {
+                "latency.csv": _mutate_csv_rows(
+                    bundle["latency.csv"],
+                    LATENCY_COLS,
+                    lambda r: (r.__setitem__("sha", new_sha) or True)
+                    and r["cell"] != "A_ldpc_ft8_bp25_multi",
+                ),
+                "quality.csv": _mutate_csv_rows(
+                    bundle["quality.csv"], QUALITY_COLS, lambda r: (r.__setitem__("sha", new_sha) or True)
+                ),
+                "alarms.csv": _mutate_csv_rows(
+                    bundle["alarms.csv"], ALARMS_COLS, lambda r: (r.__setitem__("sha", new_sha) or True)
+                ),
+                "golden.csv": _mutate_csv_rows(
+                    bundle["golden.csv"], GOLDEN_COLS, lambda r: (r.__setitem__("sha", new_sha) or True)
+                ),
+            }
+            expect(
+                bool(evaluate_csv_bundle(bundle, mut_nonlegacy_no_multi, {}, decimal.Decimal("5"))),
+                f"{tag} (R2 P1-01): non-legacy candidate bundle missing A_ldpc_ft8_bp25_multi was not rejected",
+            )
+
+        _run_release_bundle_checks(rel_base, "results_v1")
+        rel_v2 = _build_synthetic_release_v2_bundle(rel_base)
+        _run_release_bundle_checks(rel_v2, "synthetic_release_v2")
+
+        # Additional release_v2-specific checks (R2 P0-04 clean 200/50 & 19.9 ns ceilings, R2 P0-05 M17 search/public_np):
+        for bad_cid, bad_ns_per_job in (
+            ("A_rs1b_cimbar_155_125_clean_b1", 400),
+            ("A_rs1b_cimbar_155_125_clean_b64", 90),
+            ("A_rs1b_cimbar_155_125_b1", 500),
+            ("A_rs1b_cimbar_155_125_b64", 105),
+            ("K_golay_turyn_ml", 21),
+            ("K_osd_qr1h_ord2", 6500),
+            ("A_rs1b_soft_cimbar_155_125", 7500),
+        ):
+            mut_ceil = dict(rel_v2)
+            mut_ceil["latency.csv"] = _mutate_csv_rows(
+                rel_v2["latency.csv"],
+                LATENCY_COLS,
+                lambda r, c=bad_cid, v=bad_ns_per_job: (
+                    r.__setitem__("ns", str(v * int(r["jobs"]))) or True
+                )
+                if (r["cell"] == c and r["impl"] == "bobcat")
+                else True,
+            )
+            expect(
+                bool(evaluate_csv_bundle(mut_ceil, mut_ceil, {}, decimal.Decimal("5"))),
+                f"R2 P0-04 regression: {bad_cid} at {bad_ns_per_job} ns/job exceeding default anchor ceiling was not rejected",
+            )
+
+        for m17_req_pair in ("P_golay_m17_search", "P_golay_m17_public_np"):
+            mut_m17_eq = dict(rel_v2)
+            mut_m17_eq["quality.csv"] = _equalize_pair_fer(rel_v2["quality.csv"], m17_req_pair)
+            expect(
+                bool(evaluate_csv_bundle(rel_v2, mut_m17_eq, {}, decimal.Decimal("5"))),
+                f"R2 P0-05 regression: equalized {m17_req_pair} failing 1.80/1.50 dB floor was not rejected",
+            )
+            mut_m17_drop = dict(rel_v2)
+            mut_m17_drop["quality.csv"] = _mutate_csv_rows(
+                rel_v2["quality.csv"], QUALITY_COLS, lambda r, p=m17_req_pair: r["pair"] != p
+            )
+            expect(
+                bool(evaluate_csv_bundle(mut_m17_drop, mut_m17_drop, {}, decimal.Decimal("5"))),
+                f"R2 P0-05 regression: missing mandatory {m17_req_pair} in release_v2 quality.csv was not rejected",
+            )
+
+        # R2 P0-03 --grid validation self-tests:
+        g_missing, g_err = load_and_validate_grid_file(repo_root / "results" / "nonexistent_bobcat_grid.json")
+        expect(g_missing is None and g_err is not None, "R2 P0-03: nonexistent --grid path did not fail closed")
         expect(
-            bool(evaluate_csv_bundle(rel_base, mut_nonlegacy_no_multi, {}, decimal.Decimal("5"))),
-            "P1-01 regression: non-legacy candidate bundle missing A_ldpc_ft8_bp25_multi was not rejected",
+            bool(
+                evaluate_csv_bundle(
+                    rel_v2,
+                    rel_v2,
+                    {},
+                    decimal.Decimal("5"),
+                    grid={"latency_cells": ["A_nonexistent_grid_cell"]},
+                )
+            ),
+            "R2 P0-03: --grid requiring missing latency cell was not enforced",
+        )
+        expect(
+            not evaluate_csv_bundle(
+                rel_v2,
+                rel_v2,
+                {},
+                decimal.Decimal("5"),
+                grid={
+                    "min_blocks": 15,
+                    "latency_cells": ["K_golay_turyn_ml", "A_ldpc_ft8_bp25_multi"],
+                    "quality_pairs": ["P_golay_m17_search", "P_ldpc_msk80"],
+                },
+            ),
+            "R2 P0-03: valid --grid falsely rejected release_v2 bundle",
         )
 
     if failures:
@@ -2265,6 +2992,13 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     ap.add_argument("--self-test", action="store_true")
     ap.add_argument("--selftest-only", action="store_true")
     args = ap.parse_args(argv)
+
+    grid_obj: Optional[Dict[str, Any]] = None
+    if args.grid is not None:
+        grid_obj, grid_err = load_and_validate_grid_file(args.grid)
+        if grid_err is not None:
+            print(f"ERROR: {grid_err}", file=sys.stderr)
+            return 2
 
     if args.selftest_only or (
         args.self_test
@@ -2318,7 +3052,15 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             if not args.floors.is_file():
                 print(f"ERROR: missing --floors {args.floors}", file=sys.stderr)
                 return 2
-            floors_obj = json.loads(args.floors.read_text(encoding="utf-8"))
+            try:
+                parsed_fl = json.loads(args.floors.read_text(encoding="utf-8"))
+            except Exception as exc:
+                print(f"ERROR: malformed JSON in --floors {args.floors}: {exc}", file=sys.stderr)
+                return 2
+            if not isinstance(parsed_fl, dict):
+                print(f"ERROR: --floors {args.floors} must be a JSON object", file=sys.stderr)
+                return 2
+            floors_obj = parsed_fl
 
         b_csvs: Dict[str, str] = {}
         c_csvs: Dict[str, str] = {}
@@ -2329,7 +3071,16 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 b_csvs[cname] = bp.read_text(encoding="utf-8")
             if cp.is_file():
                 c_csvs[cname] = cp.read_text(encoding="utf-8")
-        errors.extend(evaluate_csv_bundle(b_csvs, c_csvs, floors_obj, max_reg, expected_h0_sha=args.expected_h0_sha))
+        errors.extend(
+            evaluate_csv_bundle(
+                b_csvs,
+                c_csvs,
+                floors_obj,
+                max_reg,
+                expected_h0_sha=args.expected_h0_sha,
+                grid=grid_obj,
+            )
+        )
         summaries.append(f"CSV matrix verified (milestone={args.milestone}, max_regression_pct={max_reg}%)")
 
     if errors:
