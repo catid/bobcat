@@ -2232,18 +2232,25 @@ def evaluate_csv_bundle(
                         errors.append(
                             f"{tag}/golden.csv: expected single resolved Auto active ISA across Auto rows, got {sorted(auto_acts)}"
                         )
-                    if side_lat_auto_isas and auto_acts and auto_acts != side_lat_auto_isas:
+                    if len(side_lat_auto_isas) != 1 or next(iter(side_lat_auto_isas)) not in IMPLIED_GOLDEN_ISA_LADDER:
+                        errors.append(
+                            f"{tag}/golden.csv: missing single valid bobcat Auto active ISA in "
+                            f"{tag}/latency.csv (got {sorted(side_lat_auto_isas)})"
+                        )
+                    if auto_acts != side_lat_auto_isas:
                         errors.append(
                             f"{tag}/golden.csv: Auto active ISA {sorted(auto_acts)} != "
                             f"{tag}/latency.csv bobcat Auto active ISA {sorted(side_lat_auto_isas)}"
                         )
                     resolved_auto_isa: Optional[str] = None
-                    if len(auto_acts) == 1 and next(iter(auto_acts)) in IMPLIED_GOLDEN_ISA_LADDER:
-                        resolved_auto_isa = next(iter(auto_acts))
-                    elif len(side_lat_auto_isas) == 1 and next(iter(side_lat_auto_isas)) in IMPLIED_GOLDEN_ISA_LADDER:
+                    if len(side_lat_auto_isas) == 1 and next(iter(side_lat_auto_isas)) in IMPLIED_GOLDEN_ISA_LADDER:
                         resolved_auto_isa = next(iter(side_lat_auto_isas))
+                    elif len(auto_acts) == 1 and next(iter(auto_acts)) in IMPLIED_GOLDEN_ISA_LADDER:
+                        resolved_auto_isa = next(iter(auto_acts))
                     if resolved_auto_isa is not None:
                         exp_sels = set(IMPLIED_GOLDEN_ISA_LADDER[resolved_auto_isa])
+                        if len(auto_acts) == 1 and next(iter(auto_acts)) in IMPLIED_GOLDEN_ISA_LADDER:
+                            exp_sels |= set(IMPLIED_GOLDEN_ISA_LADDER[next(iter(auto_acts))])
                         missing_sels = sorted(exp_sels - sels_seen)
                         extra_sels = sorted(sels_seen - exp_sels)
                         if missing_sels:
@@ -2259,25 +2266,91 @@ def evaluate_csv_bundle(
                         sels_to_verify = sorted(exp_sels & sels_seen)
                     else:
                         sels_to_verify = sorted(sels_seen)
-                    fsets_by_sel: Dict[str, Set[str]] = {}
-                    for gr_s in g_map.values():
-                        fsets_by_sel.setdefault(gr_s["selector"].strip(), set()).add(gr_s["fixture_set"])
-                    req_qrn_fsets = {"vara_hf_ir_ctrl_qrn_fs"} if side_is_v2 else {"vara_hf_ir_ctrl_qrn", "vara_hf_ir_ctrl_qrn_fs"}
+
+                    # R9 P0-02: Verify fixture_set directly on each exact canonical native row key
+                    # (cell='G_<fs>_<sel>', impl='bobcat', selector=<sel>, binding='native') plus
+                    # cross-selector bit-exact parity against Scalar!
+                    req_qrn_fsets = ("vara_hf_ir_ctrl_qrn_fs",) if side_is_v2 else ("vara_hf_ir_ctrl_qrn", "vara_hf_ir_ctrl_qrn_fs")
+                    scalar_sigs_by_fs: Dict[str, Tuple[str, str, str, str, str, str, str]] = {}
+                    for check_fs in (*mandatory_fixed_gld_fsets, *req_qrn_fsets):
+                        sc_row = g_map.get((f"G_{check_fs}_Scalar", "bobcat", "Scalar", "native"))
+                        if sc_row is not None and sc_row["fixture_set"].strip() == check_fs:
+                            scalar_sigs_by_fs[check_fs] = (
+                                sc_row["cases"],
+                                sc_row["ok"],
+                                sc_row["rejected"],
+                                sc_row["errors"],
+                                sc_row["input_hash"],
+                                sc_row["oracle_hash"],
+                                sc_row["observed_hash"],
+                            )
+                    if len(scalar_sigs_by_fs) >= 12 and len({sig[4] for sig in scalar_sigs_by_fs.values()}) < 12:
+                        errors.append(
+                            f"{tag}/golden.csv: duplicate input_hash across distinct mandatory Scalar fixture_sets"
+                        )
                     for sel_k in sels_to_verify:
-                        got_fsets = fsets_by_sel.get(sel_k, set())
                         for req_fs in mandatory_fixed_gld_fsets:
-                            if req_fs not in got_fsets or (f"G_{req_fs}_{sel_k}", "bobcat", sel_k, "native") not in g_map:
+                            canon_gk = (f"G_{req_fs}_{sel_k}", "bobcat", sel_k, "native")
+                            canon_row = g_map.get(canon_gk)
+                            if (
+                                canon_row is None
+                                or canon_row["fixture_set"].strip() != req_fs
+                                or canon_row["cell"].strip() != f"G_{req_fs}_{sel_k}"
+                                or canon_row["impl"].strip() != "bobcat"
+                                or canon_row["selector"].strip() != sel_k
+                                or canon_row["binding"].strip() != "native"
+                            ):
                                 errors.append(
-                                    f"{tag}/golden.csv (selector='{sel_k}'): missing mandatory canonical fixture_set '{req_fs}'"
+                                    f"{tag}/golden.csv (selector='{sel_k}'): missing or mismatched mandatory "
+                                    f"canonical native row {canon_gk} with fixture_set='{req_fs}'"
                                 )
-                        matched_qrn = [
-                            qfs
-                            for qfs in sorted(req_qrn_fsets)
-                            if qfs in got_fsets and (f"G_{qfs}_{sel_k}", "bobcat", sel_k, "native") in g_map
-                        ]
-                        if not matched_qrn:
+                            elif req_fs in scalar_sigs_by_fs:
+                                got_sig = (
+                                    canon_row["cases"],
+                                    canon_row["ok"],
+                                    canon_row["rejected"],
+                                    canon_row["errors"],
+                                    canon_row["input_hash"],
+                                    canon_row["oracle_hash"],
+                                    canon_row["observed_hash"],
+                                )
+                                if got_sig != scalar_sigs_by_fs[req_fs]:
+                                    errors.append(
+                                        f"{tag}/golden.csv {canon_gk}: cross-ISA signature mismatch vs Scalar "
+                                        f"for fixture_set='{req_fs}'"
+                                    )
+                        matched_qrn: List[str] = []
+                        for qfs in req_qrn_fsets:
+                            q_gk = (f"G_{qfs}_{sel_k}", "bobcat", sel_k, "native")
+                            q_row = g_map.get(q_gk)
+                            if (
+                                q_row is not None
+                                and q_row["fixture_set"].strip() == qfs
+                                and q_row["cell"].strip() == f"G_{qfs}_{sel_k}"
+                                and q_row["impl"].strip() == "bobcat"
+                                and q_row["selector"].strip() == sel_k
+                                and q_row["binding"].strip() == "native"
+                            ):
+                                matched_qrn.append(qfs)
+                                if qfs in scalar_sigs_by_fs:
+                                    got_q_sig = (
+                                        q_row["cases"],
+                                        q_row["ok"],
+                                        q_row["rejected"],
+                                        q_row["errors"],
+                                        q_row["input_hash"],
+                                        q_row["oracle_hash"],
+                                        q_row["observed_hash"],
+                                    )
+                                    if got_q_sig != scalar_sigs_by_fs[qfs]:
+                                        errors.append(
+                                            f"{tag}/golden.csv {q_gk}: cross-ISA QRN signature mismatch vs Scalar "
+                                            f"for fixture_set='{qfs}'"
+                                        )
+                        if len(matched_qrn) != 1:
                             errors.append(
-                                f"{tag}/golden.csv (selector='{sel_k}'): missing mandatory canonical QRN fixture_set {sorted(req_qrn_fsets)}"
+                                f"{tag}/golden.csv (selector='{sel_k}'): expected exactly 1 canonical native QRN "
+                                f"fixture_set in {list(req_qrn_fsets)}, got {matched_qrn}"
                             )
 
             if require_release_inventory:
@@ -2396,12 +2469,22 @@ def evaluate_csv_bundle(
                 bc_meta: Dict[Tuple[str, str], LatMeta] = {}
                 bc_out: Dict[Tuple[str, str], Tuple[str, str]] = {}
                 bc_env: Dict[Tuple[str, str], LatEnv] = {}
+                bc_isa: Dict[Tuple[str, str], Tuple[str, str]] = {}
                 inc_pairs: Dict[Tuple[str, str, str], List[Tuple[int, int]]] = {}
                 inc_blocks: Dict[Tuple[str, str, str], Set[int]] = {}
                 inc_jobs: Dict[Tuple[str, str, str], int] = {}
                 inc_meta: Dict[Tuple[str, str, str], LatMeta] = {}
                 inc_out: Dict[Tuple[str, str, str], Tuple[str, str]] = {}
                 inc_env: Dict[Tuple[str, str, str], LatEnv] = {}
+                inc_isa: Dict[Tuple[str, str, str], Tuple[str, str]] = {}
+                lat_bc_auto_acts: Set[str] = set()
+                lat_bc_row_isas: List[Tuple[str, str, int, str, str]] = []
+                mandatory_lat_cell_universe: Set[str] = (
+                    set(PINNED_RELEASE_LATENCY_WORKLOADS.keys())
+                    | set(MANDATORY_RELEASE_LATENCY_CELLS)
+                    | set(MANDATORY_RELEASE_V2_LATENCY_INCUMBENTS.keys())
+                    | {"A_verify_64cand_cell", "A_verify_64cand_analytic"}
+                )
                 global_hcc: Set[Tuple[str, str, int]] = set()
                 global_clks: List[int] = []
 
@@ -2478,6 +2561,9 @@ def evaluate_csv_bundle(
                     )
                     out_sig = (r["bytes_out"].strip(), r["output_hash"].strip())
                     env_sig: LatEnv = (host_s, comp_s, cpu_i, clk_i)
+                    sel_s = r["selector"].strip()
+                    act_s = r["active"].strip()
+                    isa_sig = (sel_s, act_s)
                     if impl_s == "bobcat":
                         k2 = (cell_s, cache_mode)
                         bset = bc_blocks.setdefault(k2, set())
@@ -2500,10 +2586,42 @@ def evaluate_csv_bundle(
                             errors.append(
                                 f"{tag}/latency.csv {k2} (bobcat): inconsistent block environment {env_sig} != {bc_env[k2]}"
                             )
+                        if k2 in bc_isa and bc_isa[k2] != isa_sig:
+                            errors.append(
+                                f"{tag}/latency.csv {k2} (bobcat): inconsistent block (selector, active) "
+                                f"{isa_sig} != {bc_isa[k2]}"
+                            )
+                        if require_release_inventory:
+                            if act_s not in IMPLIED_GOLDEN_ISA_LADDER:
+                                errors.append(
+                                    f"{tag}/latency.csv ({cell_s}, {cache_mode}, block={blk}): "
+                                    f"invalid bobcat active ISA '{act_s}'"
+                                )
+                            if cell_s in mandatory_lat_cell_universe:
+                                if sel_s != "Auto":
+                                    errors.append(
+                                        f"{tag}/latency.csv ({cell_s}, {cache_mode}, block={blk}): "
+                                        f"mandatory bobcat row must have selector='Auto', got '{sel_s}'"
+                                    )
+                            elif sel_s != "Auto":
+                                if sel_s not in IMPLIED_GOLDEN_ISA_LADDER:
+                                    errors.append(
+                                        f"{tag}/latency.csv ({cell_s}, {cache_mode}, block={blk}): "
+                                        f"unknown bobcat selector '{sel_s}'"
+                                    )
+                                elif act_s != sel_s:
+                                    errors.append(
+                                        f"{tag}/latency.csv ({cell_s}, {cache_mode}, block={blk}): "
+                                        f"explicit bobcat selector '{sel_s}' != active ISA '{act_s}'"
+                                    )
+                            if sel_s == "Auto":
+                                lat_bc_auto_acts.add(act_s)
+                            lat_bc_row_isas.append((cell_s, cache_mode, blk, sel_s, act_s))
                         bc_jobs[k2] = jobs
                         bc_meta[k2] = meta
                         bc_out[k2] = out_sig
                         bc_env[k2] = env_sig
+                        bc_isa[k2] = isa_sig
                         bc_pairs.setdefault(k2, []).append((ns, jobs))
                     else:
                         k3 = (cell_s, cache_mode, impl_s)
@@ -2527,11 +2645,34 @@ def evaluate_csv_bundle(
                             errors.append(
                                 f"{tag}/latency.csv {k3}: inconsistent incumbent block environment {env_sig} != {inc_env[k3]}"
                             )
+                        if k3 in inc_isa and inc_isa[k3] != isa_sig:
+                            errors.append(
+                                f"{tag}/latency.csv {k3}: inconsistent incumbent block (selector, active) "
+                                f"{isa_sig} != {inc_isa[k3]}"
+                            )
                         inc_jobs[k3] = jobs
                         inc_meta[k3] = meta
                         inc_out[k3] = out_sig
                         inc_env[k3] = env_sig
+                        inc_isa[k3] = isa_sig
                         inc_pairs.setdefault(k3, []).append((ns, jobs))
+
+                if require_release_inventory:
+                    if len(lat_bc_auto_acts) != 1 or next(iter(lat_bc_auto_acts)) not in IMPLIED_GOLDEN_ISA_LADDER:
+                        errors.append(
+                            f"{tag}/latency.csv: expected exactly 1 valid bobcat Auto active ISA across mandatory rows, "
+                            f"got {sorted(lat_bc_auto_acts)}"
+                        )
+                    else:
+                        resolved_lat_isa = next(iter(lat_bc_auto_acts))
+                        allowed_host_isas = set(IMPLIED_GOLDEN_ISA_LADDER[resolved_lat_isa]) - {"Auto"}
+                        for rc_cell, rc_cm, rc_blk, rc_sel, rc_act in lat_bc_row_isas:
+                            if rc_act not in allowed_host_isas:
+                                errors.append(
+                                    f"{tag}/latency.csv ({rc_cell}, {rc_cm}, block={rc_blk}): "
+                                    f"bobcat active ISA '{rc_act}' (selector='{rc_sel}') incompatible with "
+                                    f"resolved host Auto='{resolved_lat_isa}'"
+                                )
 
                 if len(global_hcc) > 1:
                     errors.append(
@@ -2603,6 +2744,11 @@ def evaluate_csv_bundle(
                 cand_inc_out,
                 cand_inc_env,
             ) = _index_latency_inventory(c_rows, "candidate")
+            if require_release_inventory and not allow_cross_host and base_lat_auto_isas != cand_lat_auto_isas:
+                errors.append(
+                    f"latency.csv: bobcat Auto active ISA changed across baseline ({sorted(base_lat_auto_isas)}) "
+                    f"and candidate ({sorted(cand_lat_auto_isas)}) without --allow-cross-host"
+                )
 
             # R2 P0-04: Parse user --floors max_ns_per_job as exact Decimal values; enforce min() across
             # ALL applicable default and user keys (global AND :warm/:cold) so overrides NEVER weaken a ceiling!
@@ -4613,26 +4759,44 @@ def run_selftest(repo_root: Path) -> int:
         #    (c) Additive same-protocol (split="release") v1.0.0 -> v2-inventory migration adding ONLY exact
         #        canonical shard-0 MANDATORY_RELEASE_V2_QUALITY_PAIRS rows MUST pass, while unauthorized extra
         #        pairs (including prefix lookalikes P_golay_m17_search_extra / P_golay_m17_public_np_extra) MUST fail!
-        def _build_canonical_legacy_v1_bundle() -> Dict[str, str]:
-            base_q_chk, _ = _parse_csv_strict(rel_base["quality.csv"], QUALITY_COLS, "r8_base_q")
-            base_q_pairs = {r["pair"] for r in base_q_chk}
-            base_l_chk, _ = _parse_csv_strict(rel_base["latency.csv"], LATENCY_COLS, "r8_base_l")
-            base_a_chk, _ = _parse_csv_strict(rel_base["alarms.csv"], ALARMS_COLS, "r8_base_a")
-            base_g_chk, _ = _parse_csv_strict(rel_base["golden.csv"], GOLDEN_COLS, "r8_base_g")
-            is_true_v1 = (
-                {r["sha"] for r in base_l_chk} == {LEGACY_V100_BASELINE_SHA64}
-                and {r["sha"] for r in base_q_chk} == {LEGACY_V100_BASELINE_SHA64}
-                and {r["sha"] for r in base_g_chk} == {LEGACY_V100_BASELINE_SHA64}
-                and {r["sha"] for r in base_a_chk}.issubset(set(LEGACY_BASELINE_ALARM_SHAS))
-                and {r["split"] for r in base_q_chk} == {"release"}
-                and not (base_q_pairs & set(MANDATORY_RELEASE_V2_QUALITY_PAIRS.keys()))
-                and all(r["cell"] != "H0_golay_m17_public_np" for r in base_a_chk)
-            )
-            if is_true_v1:
-                return dict(rel_base)
+        # Authentic pinned v1.0.0 split="release" P_ldpc_datac0 counters across 100..450 cdb (4,500 frames/pt;
+        # bobcat crosses FER=0.01 @ 2.345 dB vs ref_datac0_bp25 @ 2.773 dB, +0.428 dB >= 0.25 dB) so
+        # reconstructing a legacy v1.0.0 fixture from any valid release_v2 results/ (where real release_v2
+        # ref_datac0_bp25 crosses FER=0.01 at ~4.733 dB > 4.50 dB) never leaves DATAC0 unbracketed (R9 P1-01)!
+        legacy_v1_datac0_counts: Dict[int, Dict[str, Tuple[int, int, int]]] = {
+            100: {"bobcat": (2890, 1504, 106), "ref_datac0_bp25": (1710, 2790, 0)},
+            150: {"bobcat": (3811, 670, 19), "ref_datac0_bp25": (2942, 1558, 0)},
+            200: {"bobcat": (4305, 190, 5), "ref_datac0_bp25": (3938, 562, 0)},
+            250: {"bobcat": (4481, 19, 0), "ref_datac0_bp25": (4380, 120, 0)},
+            300: {"bobcat": (4498, 2, 0), "ref_datac0_bp25": (4480, 20, 0)},
+            350: {"bobcat": (4500, 0, 0), "ref_datac0_bp25": (4498, 2, 0)},
+            400: {"bobcat": (4500, 0, 0), "ref_datac0_bp25": (4498, 2, 0)},
+            450: {"bobcat": (4500, 0, 0), "ref_datac0_bp25": (4500, 0, 0)},
+        }
 
-            # Derive a clean 17-suite / 458-row split="release" legacy v1.0.0 bundle from rel_v2:
-            l_v2_rows, _ = _parse_csv_strict(rel_v2["latency.csv"], LATENCY_COLS, "r8_leg_l")
+        def _build_canonical_legacy_v1_bundle(src_v2_override: Optional[Dict[str, str]] = None) -> Dict[str, str]:
+            if src_v2_override is None:
+                base_q_chk, _ = _parse_csv_strict(rel_base["quality.csv"], QUALITY_COLS, "r8_base_q")
+                base_q_pairs = {r["pair"] for r in base_q_chk}
+                base_l_chk, _ = _parse_csv_strict(rel_base["latency.csv"], LATENCY_COLS, "r8_base_l")
+                base_a_chk, _ = _parse_csv_strict(rel_base["alarms.csv"], ALARMS_COLS, "r8_base_a")
+                base_g_chk, _ = _parse_csv_strict(rel_base["golden.csv"], GOLDEN_COLS, "r8_base_g")
+                is_true_v1 = (
+                    {r["sha"] for r in base_l_chk} == {LEGACY_V100_BASELINE_SHA64}
+                    and {r["sha"] for r in base_q_chk} == {LEGACY_V100_BASELINE_SHA64}
+                    and {r["sha"] for r in base_g_chk} == {LEGACY_V100_BASELINE_SHA64}
+                    and {r["sha"] for r in base_a_chk}.issubset(set(LEGACY_BASELINE_ALARM_SHAS))
+                    and {r["split"] for r in base_q_chk} == {"release"}
+                    and not (base_q_pairs & set(MANDATORY_RELEASE_V2_QUALITY_PAIRS.keys()))
+                    and all(r["cell"] != "H0_golay_m17_public_np" for r in base_a_chk)
+                )
+                if is_true_v1:
+                    return dict(rel_base)
+
+            v2_src = rel_v2 if src_v2_override is None else src_v2_override
+
+            # Derive a clean 17-suite / 458-row split="release" legacy v1.0.0 bundle from v2_src:
+            l_v2_rows, _ = _parse_csv_strict(v2_src["latency.csv"], LATENCY_COLS, "r8_leg_l")
             l_leg_buf = io.StringIO()
             l_leg_w = csv.writer(l_leg_buf, lineterminator="\n")
             l_leg_w.writerow(list(LATENCY_COLS))
@@ -4649,25 +4813,42 @@ def run_selftest(repo_root: Path) -> int:
                 _sync_lat_trace_hash(rc)
                 l_leg_w.writerow([rc[c] for c in LATENCY_COLS])
 
-            q_v2_rows_src, _ = _parse_csv_strict(rel_v2["quality.csv"], QUALITY_COLS, "r8_leg_q")
+            q_v2_rows_src, _ = _parse_csv_strict(v2_src["quality.csv"], QUALITY_COLS, "r8_leg_q")
             q_leg_buf = io.StringIO()
             q_leg_w = csv.writer(q_leg_buf, lineterminator="\n")
             q_leg_w.writerow(list(QUALITY_COLS))
             for r in q_v2_rows_src:
                 if r["pair"] in MANDATORY_RELEASE_V2_QUALITY_PAIRS:
                     continue
-                if r["pair"] == "P_ldpc_datac0" and int(r["snr_cdb"]) > 450:
+                snr_i = int(r["snr_cdb"])
+                if r["pair"] == "P_ldpc_datac0" and snr_i > 450:
                     continue
                 rc = dict(r)
                 rc["sha"] = LEGACY_V100_BASELINE_SHA64
                 rc["split"] = "release"
                 rc["seed_hash"] = deterministic_quality_seed_hash(
-                    rc["pair"], int(rc["snr_cdb"]), "release", rc["shard"]
+                    rc["pair"], snr_i, "release", rc["shard"]
                 )
+                if r["pair"] == "P_ldpc_datac0" and snr_i in legacy_v1_datac0_counts and rc["impl"] in legacy_v1_datac0_counts[snr_i]:
+                    corr_v, rej_v, wr_v = legacy_v1_datac0_counts[snr_i][rc["impl"]]
+                    rc["frames"] = "4500"
+                    rc["correct"] = str(corr_v)
+                    rc["rejected"] = str(rej_v)
+                    rc["wrong"] = str(wr_v)
+                    rc["acks"] = str(corr_v)
+                    rc["false_acks"] = "0"
+                    rc["tx_bits"] = "1152000"
+                    rc["rounds"] = "4500"
+                    rc["input_hash"] = hashlib.sha256(
+                        f"leg_v1_qin/P_ldpc_datac0/{snr_i}/{rc['shard']}".encode("ascii")
+                    ).hexdigest()
+                    rc["decisions_hash"] = hashlib.sha256(
+                        f"leg_v1_qdec/P_ldpc_datac0/{rc['impl']}/{snr_i}/{rc['shard']}".encode("ascii")
+                    ).hexdigest()
                 q_leg_w.writerow([rc[c] for c in QUALITY_COLS])
 
             a_leg = _mutate_csv_rows(
-                rel_v2["alarms.csv"],
+                v2_src["alarms.csv"],
                 ALARMS_COLS,
                 lambda r: (
                     (r.__setitem__("sha", LEGACY_V101_ALARMS_BASELINE_SHA64) or True)
@@ -4675,7 +4856,7 @@ def run_selftest(repo_root: Path) -> int:
                     else False
                 ),
             )
-            g_v2_rows, _ = _parse_csv_strict(rel_v2["golden.csv"], GOLDEN_COLS, "r8_leg_g")
+            g_v2_rows, _ = _parse_csv_strict(v2_src["golden.csv"], GOLDEN_COLS, "r8_leg_g")
             g_leg_buf = io.StringIO()
             g_leg_w = csv.writer(g_leg_buf, lineterminator="\n")
             g_leg_w.writerow(list(GOLDEN_COLS))
@@ -5021,6 +5202,240 @@ def run_selftest(repo_root: Path) -> int:
                 )
             ),
             "R8 P1-02: unapproved extra H0 suite without --grid was not rejected on self-comparison",
+        )
+
+        # 8) R9 P0-01: Relabeling Bobcat latency selectors to 'AVX512_GFNI' (removing Auto evidence while
+        #    shrinking golden.csv to 24 Scalar+Auto rows) OR relabeling a single x86 latency block to NEON/NEON
+        #    MUST fail closed on BOTH legacy v1.0.0 and canonical release_v2!
+        for r9_tag, r9_bundle, r9_sha in (
+            ("v1", leg_v1_bundle, None),
+            ("v2", rel_v2, "7" * 64),
+        ):
+            r9_g_rows, _ = _parse_csv_strict(r9_bundle["golden.csv"], GOLDEN_COLS, f"r9_g_{r9_tag}")
+            if {r["active"] for r in r9_g_rows if r["selector"] == "Auto"} == {"AVX512_GFNI"}:
+                mut_no_lat_auto = dict(r9_bundle)
+                mut_no_lat_auto["latency.csv"] = _mutate_csv_rows(
+                    r9_bundle["latency.csv"],
+                    LATENCY_COLS,
+                    lambda r: (r.__setitem__("selector", "AVX512_GFNI") or True) if r["impl"] == "bobcat" else True,
+                )
+                mut_no_lat_auto["golden.csv"] = _mutate_csv_rows(
+                    r9_bundle["golden.csv"],
+                    GOLDEN_COLS,
+                    lambda r: (
+                        (r.__setitem__("active", "Scalar") or True)
+                        if r["selector"] == "Auto"
+                        else (r["selector"] == "Scalar")
+                    ),
+                )
+                expect(
+                    bool(
+                        evaluate_csv_bundle(
+                            mut_no_lat_auto, mut_no_lat_auto, {}, decimal.Decimal("5"), expected_h0_sha=r9_sha
+                        )
+                    ),
+                    f"R9 P0-01 ({r9_tag}): relabeled latency selector='AVX512_GFNI' + 24-row Scalar golden escaped",
+                )
+
+                mut_one_neon_blk = dict(r9_bundle)
+                mut_one_neon_blk["latency.csv"] = _mutate_csv_rows(
+                    r9_bundle["latency.csv"],
+                    LATENCY_COLS,
+                    lambda r: (
+                        (r.__setitem__("selector", "NEON") or r.__setitem__("active", "NEON") or True)
+                        if (r["cell"] == "A_ldpc_ft8_bp25" and r["impl"] == "bobcat" and r["block"] == "0")
+                        else True
+                    ),
+                )
+                expect(
+                    bool(
+                        evaluate_csv_bundle(
+                            r9_bundle, mut_one_neon_blk, {}, decimal.Decimal("5"), expected_h0_sha=r9_sha
+                        )
+                    ),
+                    f"R9 P0-01 ({r9_tag}): single candidate x86 latency block relabeled NEON/NEON was not rejected",
+                )
+                expect(
+                    bool(
+                        evaluate_csv_bundle(
+                            mut_one_neon_blk, mut_one_neon_blk, {}, decimal.Decimal("5"), expected_h0_sha=r9_sha
+                        )
+                    ),
+                    f"R9 P0-01 ({r9_tag}): self-compared x86 latency block relabeled NEON/NEON was not rejected",
+                )
+
+            # 9) R9 P0-02: Moving native rs1b_qr_44_28 (or QRN) AVX512_GFNI fixture under binding='python' while
+            #    placing a different fixture under the canonical native cell key MUST fail closed!
+            if {r["active"] for r in r9_g_rows if r["selector"] == "Auto"} == {"AVX512_GFNI"}:
+                qr44_row = next(
+                    dict(r)
+                    for r in r9_g_rows
+                    if r["cell"] == "G_rs1b_qr_44_28_AVX512_GFNI" and r["binding"] == "native"
+                )
+                qr_hdr_row = next(
+                    dict(r)
+                    for r in r9_g_rows
+                    if r["cell"] == "G_qr_header_format_AVX512_GFNI" and r["binding"] == "native"
+                )
+                py_qr44 = dict(qr44_row)
+                py_qr44["cell"] = "G_rs1b_qr_44_28_py_AVX512_GFNI"
+                py_qr44["binding"] = "python"
+                fake_nat_qr44 = dict(qr_hdr_row)
+                fake_nat_qr44["cell"] = "G_rs1b_qr_44_28_AVX512_GFNI"
+                swapped_g_buf = io.StringIO()
+                swapped_g_w = csv.writer(swapped_g_buf, lineterminator="\n")
+                swapped_g_w.writerow(list(GOLDEN_COLS))
+                for r in r9_g_rows:
+                    if r["cell"] == "G_rs1b_qr_44_28_AVX512_GFNI" and r["binding"] == "native":
+                        swapped_g_w.writerow([fake_nat_qr44[c] for c in GOLDEN_COLS])
+                        swapped_g_w.writerow([py_qr44[c] for c in GOLDEN_COLS])
+                    else:
+                        swapped_g_w.writerow([r[c] for c in GOLDEN_COLS])
+                mut_split_gld = dict(r9_bundle)
+                mut_split_gld["golden.csv"] = swapped_g_buf.getvalue()
+                expect(
+                    bool(
+                        evaluate_csv_bundle(
+                            mut_split_gld, mut_split_gld, {}, decimal.Decimal("5"), expected_h0_sha=r9_sha
+                        )
+                    ),
+                    f"R9 P0-02 ({r9_tag}): split python+native golden fixture assembly for rs1b_qr_44_28 escaped",
+                )
+
+                # Also verify QRN python+native split assembly is rejected:
+                qrn_fs_name = "vara_hf_ir_ctrl_qrn_fs" if r9_tag == "v2" else "vara_hf_ir_ctrl_qrn"
+                qrn_cell_name = f"G_{qrn_fs_name}_AVX512_GFNI"
+                qrn_row = next(
+                    dict(r)
+                    for r in r9_g_rows
+                    if r["cell"] == qrn_cell_name and r["binding"] == "native"
+                )
+                py_qrn = dict(qrn_row)
+                py_qrn["cell"] = f"G_{qrn_fs_name}_py_AVX512_GFNI"
+                py_qrn["binding"] = "python"
+                fake_nat_qrn = dict(qr_hdr_row)
+                fake_nat_qrn["cell"] = qrn_cell_name
+                swapped_qrn_buf = io.StringIO()
+                swapped_qrn_w = csv.writer(swapped_qrn_buf, lineterminator="\n")
+                swapped_qrn_w.writerow(list(GOLDEN_COLS))
+                for r in r9_g_rows:
+                    if r["cell"] == qrn_cell_name and r["binding"] == "native":
+                        swapped_qrn_w.writerow([fake_nat_qrn[c] for c in GOLDEN_COLS])
+                        swapped_qrn_w.writerow([py_qrn[c] for c in GOLDEN_COLS])
+                    else:
+                        swapped_qrn_w.writerow([r[c] for c in GOLDEN_COLS])
+                mut_split_qrn = dict(r9_bundle)
+                mut_split_qrn["golden.csv"] = swapped_qrn_buf.getvalue()
+                expect(
+                    bool(
+                        evaluate_csv_bundle(
+                            mut_split_qrn, mut_split_qrn, {}, decimal.Decimal("5"), expected_h0_sha=r9_sha
+                        )
+                    ),
+                    f"R9 P0-02 ({r9_tag}): split python+native golden fixture assembly for {qrn_fs_name} escaped",
+                )
+
+                # Also verify cross-ISA digest/count tampering under matching fixture_set='rs1b_qr_44_28' is rejected:
+                fake_same_fs = dict(fake_nat_qr44)
+                fake_same_fs["fixture_set"] = "rs1b_qr_44_28"
+                tampered_g_buf = io.StringIO()
+                tampered_g_w = csv.writer(tampered_g_buf, lineterminator="\n")
+                tampered_g_w.writerow(list(GOLDEN_COLS))
+                for r in r9_g_rows:
+                    if r["cell"] == "G_rs1b_qr_44_28_AVX512_GFNI" and r["binding"] == "native":
+                        tampered_g_w.writerow([fake_same_fs[c] for c in GOLDEN_COLS])
+                    else:
+                        tampered_g_w.writerow([r[c] for c in GOLDEN_COLS])
+                mut_tampered_sig = dict(r9_bundle)
+                mut_tampered_sig["golden.csv"] = tampered_g_buf.getvalue()
+                expect(
+                    bool(
+                        evaluate_csv_bundle(
+                            mut_tampered_sig, mut_tampered_sig, {}, decimal.Decimal("5"), expected_h0_sha=r9_sha
+                        )
+                    ),
+                    f"R9 P0-02 ({r9_tag}): cross-ISA digest substitution under rs1b_qr_44_28 was not rejected",
+                )
+
+        # 10) R9 P1-01: Realistic 514-row release_v2 DATAC0 sweep where Bobcat crosses FER=0.01 @ ~3.576 dB
+        #     and ref_datac0_bp25 crosses FER=0.01 @ ~4.733 dB (> 4.50 dB, unbracketed on 100..450 cdb!) MUST
+        #     pass both direct evaluation AND legacy reconstruction / migration self-tests!
+        real_v2_dc0_errs: Dict[int, Tuple[int, int]] = {
+            100: (4495, 4500),
+            150: (4180, 4490),
+            200: (2421, 4410),
+            250: (820, 3920),
+            300: (195, 2550),
+            350: (56, 1180),
+            400: (10, 410),
+            450: (0, 96),
+            500: (0, 18),
+            550: (0, 2),
+        }
+        real_dc0_473_v2 = dict(rel_v2)
+        real_dc0_473_v2["quality.csv"] = _mutate_csv_rows(
+            rel_v2["quality.csv"],
+            QUALITY_COLS,
+            lambda r: (
+                (
+                    r.__setitem__(
+                        "correct",
+                        str(
+                            4500
+                            - (
+                                real_v2_dc0_errs[int(r["snr_cdb"])][0]
+                                if r["impl"] == "bobcat"
+                                else real_v2_dc0_errs[int(r["snr_cdb"])][1]
+                            )
+                        ),
+                    )
+                    or r.__setitem__(
+                        "rejected",
+                        str(
+                            real_v2_dc0_errs[int(r["snr_cdb"])][0]
+                            if r["impl"] == "bobcat"
+                            else real_v2_dc0_errs[int(r["snr_cdb"])][1]
+                        ),
+                    )
+                    or r.__setitem__("wrong", "0")
+                    or r.__setitem__("acks", r["correct"])
+                    or r.__setitem__(
+                        "decisions_hash",
+                        hashlib.sha256(
+                            f"r9_real_dc0/{r['impl']}/{r['snr_cdb']}".encode("ascii")
+                        ).hexdigest(),
+                    )
+                    or True
+                )
+                if r["pair"] == "P_ldpc_datac0"
+                else True
+            ),
+        )
+        expect(
+            not evaluate_csv_bundle(
+                real_dc0_473_v2, real_dc0_473_v2, {}, decimal.Decimal("5"), expected_h0_sha="7" * 64
+            ),
+            "R9 P1-01: valid 4.733 dB BP25 crossing release_v2 bundle failed direct evaluation",
+        )
+        reconstructed_leg_from_473 = _build_canonical_legacy_v1_bundle(real_dc0_473_v2)
+        expect(
+            not evaluate_csv_bundle(
+                reconstructed_leg_from_473, reconstructed_leg_from_473, {}, decimal.Decimal("5")
+            ),
+            "R9 P1-01: legacy reconstruction from 4.733 dB BP25 crossing release_v2 left DATAC0 unbracketed: "
+            f"{evaluate_csv_bundle(reconstructed_leg_from_473, reconstructed_leg_from_473, {}, decimal.Decimal('5'))[:3]}",
+        )
+        expect(
+            bool(
+                evaluate_csv_bundle(
+                    reconstructed_leg_from_473,
+                    real_dc0_473_v2,
+                    {},
+                    decimal.Decimal("5"),
+                    expected_h0_sha="7" * 64,
+                )
+            ),
+            "R9 P1-01: cross-protocol reconstructed legacy -> 4.733 dB release_v2 was not rejected",
         )
 
         # R3 P2-03 & R4 P1-03: Standalone plotting script must reject orphan quality shards WITHOUT importing matplotlib/numpy!
