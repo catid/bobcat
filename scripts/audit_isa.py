@@ -535,11 +535,7 @@ def scan_avx512_hot_loop_zmm_spills(
                 if lo not in max_hi_by_hdr or hi > max_hi_by_hdr[lo]:
                     max_hi_by_hdr[lo] = hi
             natural_loops = sorted(max_hi_by_hdr.items())
-            innermost = [
-                (lo, hi) for lo, hi in natural_loops
-                if not any((lo < lo2 and hi2 <= hi) for lo2, hi2 in natural_loops)
-            ]
-            for lo, hi in innermost:
+            for lo, hi in natural_loops:
                 body = [ins for ins in insns if lo <= ins[0] <= hi]
                 has_call = any(ins[1] in ("call", "callq") for ins in body)
                 zmm_compute_ops = sum(
@@ -2005,6 +2001,22 @@ def run_selftest() -> None:
     expect(len(pf_tmpl) == 1 and pf_tmpl[0][0] == "ocelot::detail::gf64_mul_batch<8u>(unsigned long*)",
            f"template header truncated: {pf_tmpl[0][0] if pf_tmpl else None}")
     expect(len(scan_avx512_hot_loop_zmm_spills(pf_tmpl)) == 1, "missed ZMM stack spill in template function")
+
+    enclosing_call_loop_dis = (
+        "0000000000000000 <outer_call_loop_spill>:\n"
+        "       0:\t48 83 ec 88\tsub $0x88,%rsp\n"
+        "      10:\t62 f2 7d 48 78 d8\tvpbroadcastb %eax,%zmm3\n"
+        "      20:\t62 f1 7d 48 ef c3\tvpxorq %zmm3,%zmm0,%zmm0\n"
+        "      28:\t75 f6\tjne 20 <outer_call_loop_spill+0x20>\n"
+        "      30:\t62 f1 fe 48 7f 9c 24 b0 00 00 00\tvmovdqu64 %zmm3,0xb0(%rsp)\n"
+        "      40:\te8 00 00 00 00\tcallq 45 <outer_call_loop_spill+0x45>\n"
+        "      48:\t62 f1 fe 48 6f 9c 24 b0 00 00 00\tvmovdqu64 0xb0(%rsp),%zmm3\n"
+        "      58:\t75 b6\tjne 10 <outer_call_loop_spill+0x10>\n"
+    )
+    expect(
+        len(scan_avx512_hot_loop_zmm_spills(parse_x86_disassembly_funcs(enclosing_call_loop_dis))) == 2,
+        "missed ZMM spill/reload inside enclosing call-bearing outer loop",
+    )
 
     non_fp_rbp_dis = (
         "0000000000000000 <clang_rbp_ptr>:\n"

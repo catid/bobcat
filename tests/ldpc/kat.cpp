@@ -764,6 +764,64 @@ static void verify_v101_hardening_regressions() {
     }
 }
 
+
+static void verify_tc128_order3_8basis_regression() {
+    static const int16_t kTc128Llrs[128] = { -2300, 2143, -2959, 1663, 1436, -385, -1415, -1703, 117, 723, -224, -420, -2082, -586, 505, 1888, 1146, 1667, 1100, -1580, 1021, -2968, -288, 2157, 27, -1649, 2065, -2516, -728, 320, -2762, 2334, -276, -1189, 1058, 1936, 1277, 2665, -667, -567, 3447, -300, -170, 1440, -1747, 1686, -225, -2203, 3105, 1649, 2254, -2829, -623, -1472, -936, -1140, -151, -1980, 14, -493, 2056, 418, -2095, -142, 1322, -1403, 170, 570, -488, 2496, -780, 2016, -684, -1641, -1515, -1210, 797, 323, -2831, 1288, 1781, -733, 321, 892, 2654, -698, 2583, 1149, 1374, -415, -68, 2725, 1075, 310, -821, -1073, -3, 2781, -1383, -1401, -1483, 1880, 1767, 3245, -182, 572, 1523, 2349, -1912, -1253, 2653, -3245, -200, 919, 3340, 1602, -1399, 1668, 444, -2531, 838, 1664, 233, -147, -1780, 1469, 3200, -1176 };
+    static const uint8_t kExpPayload[8] = { 0xa5u, 0x3cu, 0x96u, 0x5au, 0xc3u, 0x69u, 0x1fu, 0xe2u };
+    static const uint8_t kExpCw[16] = {
+        0xa5u, 0x3cu, 0x96u, 0x5au, 0xc3u, 0x69u, 0x1fu, 0xe2u,
+        0xdau, 0x7au, 0x44u, 0x41u, 0x38u, 0x0du, 0x09u, 0x19u
+    };
+
+    int16_t ref64[64];
+    for (int i = 0; i < 64; ++i) ref64[i] = 150;
+
+    bobcat_verify_policy_t pol{};
+    CHECK(bobcat_verify_policy_init(&pol, sizeof(pol)) == BOBCAT_OK);
+    pol.tail_mode = BOBCAT_TAIL_ANALYTIC;
+    pol.looks = 2u;
+    pol.odds_bits = 4u;
+    pol.log_h0_h1_q16 = 1376474;
+
+    bobcat_ldpc_hf_params_t ptc{ sizeof(ptc), BOBCAT_ABI_VERSION, BOBCAT_LDPC_TC128, 25u, 3u, 0u, { 0u, 0u } };
+    size_t ws_bytes = 0u;
+    CHECK(bobcat_ldpc_hf_workspace_bytes(&ptc, &ws_bytes) == BOBCAT_OK);
+    alignas(64) static uint8_t ws_tc[524288];
+    CHECK(ws_bytes <= sizeof(ws_tc));
+
+    static const uint32_t kSels[8] = {
+        BOBCAT_ISA_AUTO, BOBCAT_ISA_SCALAR, BOBCAT_ISA_SSSE3, BOBCAT_ISA_AVX2,
+        BOBCAT_ISA_AVX2_GFNI, BOBCAT_ISA_AVX512, BOBCAT_ISA_AVX512_GFNI, BOBCAT_ISA_NEON
+    };
+    uint32_t tested = 0u;
+    for (uint32_t sel : kSels) {
+        bobcat_context_t ctx{};
+        const bobcat_status_t st_i = bobcat_context_init(
+            &ctx, sizeof(ctx), static_cast<bobcat_isa_t>(sel), 0u);
+        if (st_i == BOBCAT_ERR_UNSUPPORTED_ISA) continue;
+        CHECK(st_i == BOBCAT_OK);
+        ++tested;
+
+        uint8_t cw[16]{};
+        std::memset(ws_tc, 0xA5, ws_bytes);
+        CHECK(bobcat_ldpc_hf_encode(&ctx, &ptc, { kExpPayload, 8u }, { ws_tc, ws_bytes }, { cw, 16u }) == BOBCAT_OK);
+        CHECK(std::memcmp(cw, kExpCw, 16u) == 0);
+
+        bobcat_rx_t rx{ &pol, { kTc128Llrs, 128u, 16u, 0u }, { ref64, 64u, 16u, 0u } };
+        uint8_t dec[8];
+        std::memset(dec, 0x5A, sizeof(dec));
+        bobcat_result_t rep{};
+        std::memset(&rep, 0x5A, sizeof(rep));
+        std::memset(ws_tc, 0xA5, ws_bytes);
+        const bobcat_status_t st = bobcat_ldpc_hf_decode(&ctx, &ptc, &rx, { ws_tc, ws_bytes }, { dec, 8u }, &rep);
+        CHECK(st == BOBCAT_OK);
+        CHECK(rep.verify.accepted == 1u);
+        CHECK(rep.verify.log_post_ratio == 267909);
+        CHECK(std::memcmp(dec, kExpPayload, 8u) == 0);
+    }
+    CHECK(tested >= 2u);
+}
+
 } // namespace
 
 int main() {
@@ -782,6 +840,7 @@ int main() {
     std::printf("[test_ldpc_kat] Verifying v1.0.1 Rank 1/5/11 regressions (zero-seed CRC, WSJT-X MSK80, neg-LLR tail)...\n");
     verify_v101_hardening_regressions();
 
+    verify_tc128_order3_8basis_regression();
     std::printf("[test_ldpc_kat] PASS\n");
     return 0;
 }

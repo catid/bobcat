@@ -4973,7 +4973,9 @@ bobcat_status_t ldpc_hf_decode_entry(
 
                                 const uint32_t eff_max_bases = (do_w4 && spec->graph_id == BOBCAT_LDPC_FT8)
                                     ? 12u
-                                    : ((do_w4 && (spec->graph_id == BOBCAT_LDPC_TC128 || is_datac0_o2)) ? 6u : 3u);
+                                    : ((do_w4 && spec->graph_id == BOBCAT_LDPC_TC128)
+                                        ? 8u
+                                        : (is_datac0_o2 ? 6u : 3u));
                                 const int64_t pre_mb_omitted_hi = final_osd_omitted_hi;
                                 for (uint32_t nb = 2u;
                                      nb <= eff_max_bases &&

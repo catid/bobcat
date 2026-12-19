@@ -487,6 +487,50 @@ int main() {
         CHECK(gain_db >= 0.50);
     }
 
+    // P0-03 regression: RS(255,126) r=129 parity general RiBM fallback across all active ISAs with poisoned scratch
+    {
+        bobcat_rs1b_params_t p129{};
+        p129.struct_bytes = sizeof(p129);
+        p129.abi_version = BOBCAT_ABI_VERSION;
+        p129.n = 255u;
+        p129.k = 126u;
+        p129.polynomial = 0x11Du;
+        p129.fcr = 1u;
+        p129.prim = 1u;
+        p129.basis = BOBCAT_BASIS_POLY;
+        size_t req129 = 0u;
+        CHECK(bobcat_rs1b_workspace_bytes(&p129, 1u, &req129) == BOBCAT_OK);
+        alignas(64) static uint8_t ws129[1048576];
+        CHECK(req129 <= sizeof(ws129));
+        uint8_t msg129[126], cw129[255];
+        for (uint32_t i = 0u; i < 126u; ++i) msg129[i] = static_cast<uint8_t>((i * 73u + 19u) & 0xFFu);
+        std::memset(ws129, 0xA5, req129);
+        CHECK(bobcat_rs1b_encode(&ctxs[0], &p129, 1u, { msg129, 126u }, { ws129, req129 }, { cw129, 255u }) == BOBCAT_OK);
+
+        uint8_t rx129[255], er129[255]{};
+        std::memcpy(rx129, cw129, 255u);
+        for (uint32_t e = 0u; e < 28u; ++e) {
+            const uint32_t pos = (e * 9u + 2u) % 255u;
+            er129[pos] = 0xFFu;
+            rx129[pos] ^= static_cast<uint8_t>(0x55u + e);
+        }
+        uint32_t err_added = 0u;
+        for (uint32_t pos = 0u; pos < 255u && err_added < 50u; pos += 3u) {
+            if (er129[pos] == 0u) {
+                rx129[pos] ^= static_cast<uint8_t>(0xA3u ^ pos);
+                ++err_added;
+            }
+        }
+        for (size_t ci = 0u; ci < num_isas; ++ci) {
+            uint8_t out129[255]{};
+            bobcat_result_t rep129{};
+            std::memset(ws129, 0xA5, req129);
+            CHECK(bobcat_rs1b_decode(&ctxs[ci], &p129, 1u, { rx129, 255u }, { er129, 255u },
+                                     { ws129, req129 }, { out129, 255u }, &rep129, 1u) == BOBCAT_OK);
+            CHECK(std::memcmp(out129, cw129, 255u) == 0);
+        }
+    }
+
     std::printf("test_rs1b_differential: PASS (%zu active ISAs bit-exact + Section 5.4 QR-header & QR-44/28 dB gains verified)\n", num_isas);
     return 0;
 }

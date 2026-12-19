@@ -421,7 +421,7 @@ static void syndromes_1cw_aes_impl(
     }
 }
 
-static uint32_t ribm_general_workspace(
+[[gnu::noinline]] static uint32_t ribm_general_workspace(
     const Gf8Tables &gf,
     uint32_t r,
     uint32_t e,
@@ -455,20 +455,29 @@ static uint32_t ribm_general_workspace(
         const bool swap = (d != 0u) && (2u * L <= i);
 
         if constexpr (Backend::kVecBytes > 1u) {
+            uint8_t b_om = b;
+            uint8_t d_om = d;
+            __asm__ volatile("" : "+r"(b_om), "+r"(d_om));
             BOBCAT_NO_UNROLL_LOOP
             for (uint32_t off = 0u; off < r; off += static_cast<uint32_t>(Backend::kVecBytes)) {
                 const typename Backend::Vec vo = Backend::loadu(v_om + off);
                 const typename Backend::Vec wo = Backend::loadu(w_om + off);
                 const typename Backend::Vec vn = Backend::bit_xor(
-                    Backend::mul_const(gf, vo, b),
-                    Backend::mul_const(gf, wo, d));
+                    Backend::mul_const(gf, vo, b_om),
+                    Backend::mul_const(gf, wo, d_om));
                 Backend::storeu(v_tmp + off, vn);
             }
-            if (r > 1u) {
-                __builtin_memmove(w_om + 1u, swap ? v_om : w_om, r - 1u);
+            const uint8_t *src_w_om = swap ? v_om : w_om;
+            BOBCAT_NO_AUTOVEC_LOOP
+            for (uint32_t k = r; k > 1u; --k) {
+                w_om[k - 1u] = src_w_om[k - 2u];
+                __asm__ volatile("" ::: "memory");
             }
             w_om[0] = 0u;
-            __builtin_memcpy(v_om, v_tmp, r);
+            BOBCAT_NO_UNROLL_LOOP
+            for (uint32_t off = 0u; off < r; off += static_cast<uint32_t>(Backend::kVecBytes)) {
+                Backend::storeu(v_om + off, Backend::loadu(v_tmp + off));
+            }
         } else {
             BOBCAT_NO_AUTOVEC_LOOP
             for (uint32_t k = r; k > 0u; --k) {
@@ -485,20 +494,29 @@ static uint32_t ribm_general_workspace(
 
         const uint32_t loc_len = ((i + 3u) < loc_cap) ? (i + 3u) : loc_cap;
         if constexpr (Backend::kVecBytes > 1u) {
+            uint8_t b_lc = b;
+            uint8_t d_lc = d;
+            __asm__ volatile("" : "+r"(b_lc), "+r"(d_lc));
             BOBCAT_NO_UNROLL_LOOP
             for (uint32_t off = 0u; off < loc_len; off += static_cast<uint32_t>(Backend::kVecBytes)) {
                 const typename Backend::Vec vl = Backend::loadu(v_loc + off);
                 const typename Backend::Vec wl = Backend::loadu(w_loc + off);
                 const typename Backend::Vec vn = Backend::bit_xor(
-                    Backend::mul_const(gf, vl, b),
-                    Backend::mul_const(gf, wl, d));
+                    Backend::mul_const(gf, vl, b_lc),
+                    Backend::mul_const(gf, wl, d_lc));
                 Backend::storeu(v_tmp + off, vn);
             }
-            if (loc_len > 1u) {
-                __builtin_memmove(w_loc + 1u, swap ? v_loc : w_loc, loc_len - 1u);
+            const uint8_t *src_w_lc = swap ? v_loc : w_loc;
+            BOBCAT_NO_AUTOVEC_LOOP
+            for (uint32_t k = loc_len; k > 1u; --k) {
+                w_loc[k - 1u] = src_w_lc[k - 2u];
+                __asm__ volatile("" ::: "memory");
             }
             w_loc[0] = 0u;
-            __builtin_memcpy(v_loc, v_tmp, loc_len);
+            BOBCAT_NO_UNROLL_LOOP
+            for (uint32_t off = 0u; off < loc_len; off += static_cast<uint32_t>(Backend::kVecBytes)) {
+                Backend::storeu(v_loc + off, Backend::loadu(v_tmp + off));
+            }
         } else {
             BOBCAT_NO_AUTOVEC_LOOP
             for (uint32_t k = loc_len; k > 0u; --k) {
