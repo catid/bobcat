@@ -69,53 +69,15 @@ struct Backend {
 #endif
     }
 
-    static inline Vec mul_var(const Gf8Tables &gf, Vec a, Vec b) noexcept {
-#if 0
-        (void)gf;
-        return _mm256_gf2p8mul_epi8(a, b);
-#else
-        (void)gf;
-        const Vec z = zero();
-        const Vec p1b = _mm256_set1_epi8(0x1B);
-        Vec res = z;
-        Vec by = b;
-        #if defined(__clang__)
-        #pragma clang loop unroll(disable)
-        #endif
-        for (uint32_t k = 0u; k < 8u; ++k) {
-            if (k > 0u) {
-                const Vec hi = _mm256_cmpgt_epi8(z, res);
-                res = _mm256_xor_si256(_mm256_add_epi8(res, res), _mm256_and_si256(p1b, hi));
-            }
-            const Vec bm = _mm256_cmpgt_epi8(z, by);
-            res = _mm256_xor_si256(res, _mm256_and_si256(a, bm));
-            if (k < 7u) {
-                by = _mm256_add_epi8(by, by);
-            }
-        }
-        return res;
-#endif
-    }
-
-    static inline Vec inv_aes(const Gf8Tables &gf, Vec x) noexcept {
-#if 0
-        const Vec ident = _mm256_set1_epi64x(static_cast<long long>(gf.affine_ident_u64));
-        return _mm256_gf2p8affineinv_epi64_epi8(x, ident, 0);
-#else
-        const Vec x2 = mul_var(gf, x, x);
-        const Vec x3 = mul_var(gf, x2, x);
-        const Vec x6 = mul_var(gf, x3, x3);
-        const Vec x7 = mul_var(gf, x6, x);
-        const Vec x14 = mul_var(gf, x7, x7);
-        const Vec x15 = mul_var(gf, x14, x);
-        const Vec x30 = mul_var(gf, x15, x15);
-        const Vec x60 = mul_var(gf, x30, x30);
-        const Vec x63 = mul_var(gf, x60, x3);
-        const Vec x126 = mul_var(gf, x63, x63);
-        const Vec x127 = mul_var(gf, x126, x);
-        return mul_var(gf, x127, x127);
-#endif
-    }
+    static inline Vec adds_u8(Vec a, Vec b) noexcept { return _mm256_adds_epu8(a, b); }
+    static inline Vec min_u8(Vec a, Vec b) noexcept { return _mm256_min_epu8(a, b); }
+    static inline Vec srli4_nib(Vec x, Vec m0f) noexcept { return _mm256_and_si256(_mm256_srli_epi16(x, 4), m0f); }
+    static inline Vec shuf16(const uint8_t *tbl16, Vec idx) noexcept { return _mm256_shuffle_epi8(bcast128(tbl16), idx); }
+    using MulPrep = TowerMulPrep<Backend>;
+    static inline MulPrep prep_mul_var(Vec b) noexcept { return tower_prep_mul<Backend>(b); }
+    static inline Vec mul_var_prepped(Vec a, const MulPrep &pb) noexcept { return tower_mul_prepped<Backend>(a, pb); }
+    static inline Vec mul_var(const Gf8Tables &, Vec a, Vec b) noexcept { return tower_mul_var<Backend>(a, b); }
+    static inline Vec inv_aes(const Gf8Tables &, Vec x) noexcept { return tower_inv_aes<Backend>(x); }
 
     static inline Vec map_basis_vec(const Gf8Tables &gf, Vec x, uint32_t rep_id, bool to_aes) noexcept {
 #if 0
@@ -302,11 +264,11 @@ struct Backend {
         const Vec r1 = loadu(plan.roots1_aes);
         const Vec r2 = loadu(plan.roots2_aes);
         const Vec r3 = loadu(plan.roots3_aes);
-        const Vec r4 = loadu(plan.roots4_aes);
+        const MulPrep r4p = prep_mul_var(loadu(plan.roots4_aes));
         Vec acc = set1(word_aes[0]);
         uint32_t j = 1u;
         for (; j + 4u <= plan.n; j += 4u) {
-            const Vec t0 = mul_var(gf, acc, r4);
+            const Vec t0 = mul_var_prepped(acc, r4p);
             const Vec t1 = mul_const(gf, r3, word_aes[j]);
             const Vec t2 = mul_const(gf, r2, word_aes[j + 1u]);
             const Vec t3 = mul_const(gf, r1, word_aes[j + 2u]);
@@ -371,7 +333,9 @@ struct Backend {
     }
 };
 
+#define BOBCAT_RS1B_HAS_TOWER16 1
 #include "rs1b/kernels/engine_common.inl"
+#undef BOBCAT_RS1B_HAS_TOWER16
 
 } // namespace
 } // namespace k_avx2

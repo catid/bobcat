@@ -8,6 +8,8 @@
 #define BOBCAT_RS1B_KERNELS_HPP
 
 #include "rs1b/field.hpp"
+#include "rs1b/cantor11b.hpp"
+#include "rs1b/tower16_11b.hpp"
 
 namespace bobcat::rs1b {
 

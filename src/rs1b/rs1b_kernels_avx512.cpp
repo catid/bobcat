@@ -193,54 +193,15 @@ struct Backend {
 #endif
     }
 
-    static inline Vec mul_var(const Gf8Tables &gf, Vec a, Vec b) noexcept {
-#if 0
-        (void)gf;
-        return _mm512_gf2p8mul_epi8(a, b);
-#else
-        (void)gf;
-        const Vec z = zero();
-        const Vec p1b = _mm512_set1_epi8(0x1B);
-        Vec res = z;
-        Vec by = b;
-        #if defined(__clang__)
-        #pragma clang loop unroll(disable)
-        #endif
-        for (uint32_t k = 0u; k < 8u; ++k) {
-            if (k > 0u) {
-                const __mmask64 hi = _mm512_cmpgt_epi8_mask(z, res);
-                const Vec sh = _mm512_add_epi8(res, res);
-                res = _mm512_xor_si512(sh, _mm512_maskz_mov_epi8(hi, p1b));
-            }
-            const __mmask64 bm = _mm512_cmpgt_epi8_mask(z, by);
-            res = _mm512_xor_si512(res, _mm512_maskz_mov_epi8(bm, a));
-            if (k < 7u) {
-                by = _mm512_add_epi8(by, by);
-            }
-        }
-        return res;
-#endif
-    }
-
-    static inline Vec inv_aes(const Gf8Tables &gf, Vec x) noexcept {
-#if 0
-        const Vec ident = _mm512_set1_epi64(static_cast<long long>(gf.affine_ident_u64));
-        return _mm512_gf2p8affineinv_epi64_epi8(x, ident, 0);
-#else
-        const Vec x2 = mul_var(gf, x, x);
-        const Vec x3 = mul_var(gf, x2, x);
-        const Vec x6 = mul_var(gf, x3, x3);
-        const Vec x7 = mul_var(gf, x6, x);
-        const Vec x14 = mul_var(gf, x7, x7);
-        const Vec x15 = mul_var(gf, x14, x);
-        const Vec x30 = mul_var(gf, x15, x15);
-        const Vec x60 = mul_var(gf, x30, x30);
-        const Vec x63 = mul_var(gf, x60, x3);
-        const Vec x126 = mul_var(gf, x63, x63);
-        const Vec x127 = mul_var(gf, x126, x);
-        return mul_var(gf, x127, x127);
-#endif
-    }
+    static inline Vec adds_u8(Vec a, Vec b) noexcept { return _mm512_adds_epu8(a, b); }
+    static inline Vec min_u8(Vec a, Vec b) noexcept { return _mm512_min_epu8(a, b); }
+    static inline Vec srli4_nib(Vec x, Vec m0f) noexcept { return _mm512_and_si512(_mm512_srli_epi16(x, 4), m0f); }
+    static inline Vec shuf16(const uint8_t *tbl16, Vec idx) noexcept { return _mm512_shuffle_epi8(bcast128_512(tbl16), idx); }
+    using MulPrep = TowerMulPrep<Backend>;
+    static inline MulPrep prep_mul_var(Vec b) noexcept { return tower_prep_mul<Backend>(b); }
+    static inline Vec mul_var_prepped(Vec a, const MulPrep &pb) noexcept { return tower_mul_prepped<Backend>(a, pb); }
+    static inline Vec mul_var(const Gf8Tables &, Vec a, Vec b) noexcept { return tower_mul_var<Backend>(a, b); }
+    static inline Vec inv_aes(const Gf8Tables &, Vec x) noexcept { return tower_inv_aes<Backend>(x); }
 
     static inline Vec map_basis_vec(const Gf8Tables &gf, Vec x, uint32_t rep_id, bool to_aes) noexcept {
 #if 0
@@ -278,33 +239,20 @@ struct Backend {
 #endif
     }
 
-    static inline __m256i mul_var_256(const Gf8Tables &gf, __m256i a, __m256i b) noexcept {
-#if 0
-        (void)gf;
-        return _mm256_gf2p8mul_epi8(a, b);
-#else
-        (void)gf;
-        const __m256i z = _mm256_setzero_si256();
-        const __m256i p1b = _mm256_set1_epi8(0x1B);
-        __m256i res = z;
-        __m256i by = b;
-        #if defined(__clang__)
-        #pragma clang loop unroll(disable)
-        #endif
-        for (uint32_t k = 0u; k < 8u; ++k) {
-            if (k > 0u) {
-                const __m256i hi = _mm256_cmpgt_epi8(z, res);
-                res = _mm256_xor_si256(_mm256_add_epi8(res, res), _mm256_and_si256(p1b, hi));
-            }
-            const __m256i bm = _mm256_cmpgt_epi8(z, by);
-            res = _mm256_xor_si256(res, _mm256_and_si256(a, bm));
-            if (k < 7u) {
-                by = _mm256_add_epi8(by, by);
-            }
+    struct Sub256 {
+        using Vec = __m256i;
+        static inline Vec set1(uint8_t b) noexcept { return _mm256_set1_epi8(static_cast<char>(b)); }
+        static inline Vec bit_and(Vec a, Vec b) noexcept { return _mm256_and_si256(a, b); }
+        static inline Vec bit_xor(Vec a, Vec b) noexcept { return _mm256_xor_si256(a, b); }
+        static inline Vec sub_u8(Vec a, Vec b) noexcept { return _mm256_sub_epi8(a, b); }
+        static inline Vec adds_u8(Vec a, Vec b) noexcept { return _mm256_adds_epu8(a, b); }
+        static inline Vec min_u8(Vec a, Vec b) noexcept { return _mm256_min_epu8(a, b); }
+        static inline Vec srli4_nib(Vec x, Vec m0f) noexcept { return _mm256_and_si256(_mm256_srli_epi16(x, 4), m0f); }
+        static inline Vec shuf16(const uint8_t *tbl16, Vec idx) noexcept {
+            const __m256i t = _mm256_broadcastsi128_si256(_mm_loadu_si128(reinterpret_cast<const __m128i *>(tbl16)));
+            return _mm256_shuffle_epi8(t, idx);
         }
-        return res;
-#endif
-    }
+    };
 
     static inline void transpose8x8(
         const uint8_t *src, size_t src_stride, uint8_t *dst, size_t dst_stride) noexcept {
@@ -788,11 +736,12 @@ struct Backend {
         const __m256i r1 = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(plan.roots1_aes));
         const __m256i r2 = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(plan.roots2_aes));
         const __m256i r3 = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(plan.roots3_aes));
-        const __m256i r4 = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(plan.roots4_aes));
+        const TowerMulPrep<Sub256> r4p = tower_prep_mul<Sub256>(
+            _mm256_loadu_si256(reinterpret_cast<const __m256i *>(plan.roots4_aes)));
         __m256i acc = _mm256_set1_epi8(static_cast<char>(word_aes[0]));
         uint32_t j = 1u;
         for (; j + 4u <= plan.n; j += 4u) {
-            const __m256i t0 = mul_var_256(gf, acc, r4);
+            const __m256i t0 = tower_mul_prepped<Sub256>(acc, r4p);
             const __m256i t1 = mul_const_256(gf, r3, word_aes[j]);
             const __m256i t2 = mul_const_256(gf, r2, word_aes[j + 1u]);
             const __m256i t3 = mul_const_256(gf, r1, word_aes[j + 2u]);
@@ -800,7 +749,7 @@ struct Backend {
             acc = _mm256_xor_si256(_mm256_xor_si256(t0, t1), _mm256_xor_si256(_mm256_xor_si256(t2, t3), t4));
         }
         for (; j < plan.n; ++j) {
-            acc = _mm256_xor_si256(mul_var_256(gf, acc, r1), _mm256_set1_epi8(static_cast<char>(word_aes[j])));
+            acc = _mm256_xor_si256(tower_mul_var<Sub256>(acc, r1), _mm256_set1_epi8(static_cast<char>(word_aes[j])));
         }
         const __mmask32 r_mask = (plan.r == 32u) ? 0xFFFFFFFFu : ((uint32_t{1} << plan.r) - 1u);
         _mm256_mask_storeu_epi8(out_syn_aes, r_mask, acc);
@@ -851,7 +800,9 @@ struct Backend {
     }
 };
 
+#define BOBCAT_RS1B_HAS_TOWER16 1
 #include "rs1b/kernels/engine_common.inl"
+#undef BOBCAT_RS1B_HAS_TOWER16
 
 } // namespace
 } // namespace k_avx512

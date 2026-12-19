@@ -65,42 +65,15 @@ struct Backend {
         return nibble_map(x, tlo, thi);
     }
 
-    static inline Vec mul_var(const Gf8Tables &, Vec a, Vec b) noexcept {
-        const Vec z = _mm_setzero_si128();
-        const Vec p1b = _mm_set1_epi8(0x1B);
-        Vec res = z;
-        Vec by = b;
-        #if defined(__clang__)
-        #pragma clang loop unroll(disable)
-        #endif
-        for (uint32_t k = 0u; k < 8u; ++k) {
-            if (k > 0u) {
-                const Vec hi = _mm_cmpgt_epi8(z, res);
-                res = _mm_xor_si128(_mm_add_epi8(res, res), _mm_and_si128(p1b, hi));
-            }
-            const Vec bm = _mm_cmpgt_epi8(z, by);
-            res = _mm_xor_si128(res, _mm_and_si128(a, bm));
-            if (k < 7u) {
-                by = _mm_add_epi8(by, by);
-            }
-        }
-        return res;
-    }
-
-    static inline Vec inv_aes(const Gf8Tables &gf, Vec x) noexcept {
-        const Vec x2 = mul_var(gf, x, x);
-        const Vec x3 = mul_var(gf, x2, x);
-        const Vec x6 = mul_var(gf, x3, x3);
-        const Vec x7 = mul_var(gf, x6, x);
-        const Vec x14 = mul_var(gf, x7, x7);
-        const Vec x15 = mul_var(gf, x14, x);
-        const Vec x30 = mul_var(gf, x15, x15);
-        const Vec x60 = mul_var(gf, x30, x30);
-        const Vec x63 = mul_var(gf, x60, x3);
-        const Vec x126 = mul_var(gf, x63, x63);
-        const Vec x127 = mul_var(gf, x126, x);
-        return mul_var(gf, x127, x127);
-    }
+    static inline Vec adds_u8(Vec a, Vec b) noexcept { return _mm_adds_epu8(a, b); }
+    static inline Vec min_u8(Vec a, Vec b) noexcept { return _mm_min_epu8(a, b); }
+    static inline Vec srli4_nib(Vec x, Vec m0f) noexcept { return _mm_and_si128(_mm_srli_epi16(x, 4), m0f); }
+    static inline Vec shuf16(const uint8_t *tbl16, Vec idx) noexcept { return _mm_shuffle_epi8(loadu(tbl16), idx); }
+    using MulPrep = TowerMulPrep<Backend>;
+    static inline MulPrep prep_mul_var(Vec b) noexcept { return tower_prep_mul<Backend>(b); }
+    static inline Vec mul_var_prepped(Vec a, const MulPrep &pb) noexcept { return tower_mul_prepped<Backend>(a, pb); }
+    static inline Vec mul_var(const Gf8Tables &, Vec a, Vec b) noexcept { return tower_mul_var<Backend>(a, b); }
+    static inline Vec inv_aes(const Gf8Tables &, Vec x) noexcept { return tower_inv_aes<Backend>(x); }
 
     static inline Vec map_basis_vec(const Gf8Tables &gf, Vec x, uint32_t rep_id, bool to_aes) noexcept {
         const Vec tlo = loadu(to_aes ? gf.to_aes_lo16[rep_id] : gf.from_aes_lo16[rep_id]);
@@ -351,15 +324,41 @@ struct Backend {
 
     static inline void syndromes_r32_fast(
         const Gf8Tables &gf, const Rs1bPlan &plan, const uint8_t *word_aes, uint8_t *out_syn_aes) noexcept {
-        const Vec rt_lo = loadu(plan.roots1_aes);
-        const Vec rt_hi = loadu(plan.roots1_aes + 16u);
+        const Vec r1_lo = loadu(plan.roots1_aes);
+        const Vec r2_lo = loadu(plan.roots2_aes);
+        const Vec r3_lo = loadu(plan.roots3_aes);
+        const MulPrep r4p_lo = prep_mul_var(loadu(plan.roots4_aes));
         Vec slo = set1(word_aes[0]);
         Vec shi = slo;
-        for (uint32_t j = 1u; j < plan.n; ++j) {
-            const Vec y = set1(word_aes[j]);
-            slo = _mm_xor_si128(mul_var(gf, slo, rt_lo), y);
-            if (plan.r > 16u) {
-                shi = _mm_xor_si128(mul_var(gf, shi, rt_hi), y);
+        uint32_t j = 1u;
+        if (plan.r <= 16u) {
+            for (; j + 4u <= plan.n; j += 4u) {
+                const Vec t0 = mul_var_prepped(slo, r4p_lo);
+                const Vec t1 = mul_const(gf, r3_lo, word_aes[j]);
+                const Vec t2 = mul_const(gf, r2_lo, word_aes[j + 1u]);
+                const Vec t3 = mul_const(gf, r1_lo, word_aes[j + 2u]);
+                slo = _mm_xor_si128(_mm_xor_si128(t0, t1), _mm_xor_si128(_mm_xor_si128(t2, t3), set1(word_aes[j + 3u])));
+            }
+            for (; j < plan.n; ++j) {
+                slo = _mm_xor_si128(mul_var(gf, slo, r1_lo), set1(word_aes[j]));
+            }
+        } else {
+            const Vec r1_hi = loadu(plan.roots1_aes + 16u);
+            const Vec r2_hi = loadu(plan.roots2_aes + 16u);
+            const Vec r3_hi = loadu(plan.roots3_aes + 16u);
+            const MulPrep r4p_hi = prep_mul_var(loadu(plan.roots4_aes + 16u));
+            for (; j + 4u <= plan.n; j += 4u) {
+                const uint8_t w0 = word_aes[j], w1 = word_aes[j + 1u], w2 = word_aes[j + 2u];
+                const Vec t4 = set1(word_aes[j + 3u]);
+                slo = _mm_xor_si128(_mm_xor_si128(mul_var_prepped(slo, r4p_lo), mul_const(gf, r3_lo, w0)),
+                    _mm_xor_si128(_mm_xor_si128(mul_const(gf, r2_lo, w1), mul_const(gf, r1_lo, w2)), t4));
+                shi = _mm_xor_si128(_mm_xor_si128(mul_var_prepped(shi, r4p_hi), mul_const(gf, r3_hi, w0)),
+                    _mm_xor_si128(_mm_xor_si128(mul_const(gf, r2_hi, w1), mul_const(gf, r1_hi, w2)), t4));
+            }
+            for (; j < plan.n; ++j) {
+                const Vec y = set1(word_aes[j]);
+                slo = _mm_xor_si128(mul_var(gf, slo, r1_lo), y);
+                shi = _mm_xor_si128(mul_var(gf, shi, r1_hi), y);
             }
         }
         for (uint32_t i = 0u; i < plan.r; ++i) {
@@ -446,7 +445,9 @@ struct Backend {
     }
 };
 
+#define BOBCAT_RS1B_HAS_TOWER16 1
 #include "rs1b/kernels/engine_common.inl"
+#undef BOBCAT_RS1B_HAS_TOWER16
 
 } // namespace
 } // namespace k_ssse3

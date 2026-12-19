@@ -344,11 +344,18 @@ static void syndromes_1cw_aes_impl(
             const typename Backend::Vec r2 = Backend::loadu(plan.roots2_aes + s);
             const typename Backend::Vec r3 = Backend::loadu(plan.roots3_aes + s);
             const typename Backend::Vec r4 = Backend::loadu(plan.roots4_aes + s);
+#if defined(BOBCAT_RS1B_HAS_TOWER16)
+            const auto r4_prep = Backend::prep_mul_var(r4);
+#endif
             typename Backend::Vec acc = Backend::set1(word_aes[0]);
             uint32_t j = 1u;
             BOBCAT_NO_UNROLL_LOOP
             for (; j + 4u <= n; j += 4u) {
+#if defined(BOBCAT_RS1B_HAS_TOWER16)
+                const typename Backend::Vec t0 = Backend::mul_var_prepped(acc, r4_prep);
+#else
                 const typename Backend::Vec t0 = Backend::mul_var(gf, acc, r4);
+#endif
                 const typename Backend::Vec t1 = Backend::mul_const(gf, r3, word_aes[j]);
                 const typename Backend::Vec t2 = Backend::mul_const(gf, r2, word_aes[j + 1u]);
                 const typename Backend::Vec t3 = Backend::mul_const(gf, r1, word_aes[j + 2u]);
@@ -370,11 +377,18 @@ static void syndromes_1cw_aes_impl(
             const typename Backend::Vec r2 = Backend::loadu(plan.roots2_aes + tail_s);
             const typename Backend::Vec r3 = Backend::loadu(plan.roots3_aes + tail_s);
             const typename Backend::Vec r4 = Backend::loadu(plan.roots4_aes + tail_s);
+#if defined(BOBCAT_RS1B_HAS_TOWER16)
+            const auto r4_prep = Backend::prep_mul_var(r4);
+#endif
             typename Backend::Vec acc = Backend::set1(word_aes[0]);
             uint32_t j = 1u;
             BOBCAT_NO_UNROLL_LOOP
             for (; j + 4u <= n; j += 4u) {
+#if defined(BOBCAT_RS1B_HAS_TOWER16)
+                const typename Backend::Vec t0 = Backend::mul_var_prepped(acc, r4_prep);
+#else
                 const typename Backend::Vec t0 = Backend::mul_var(gf, acc, r4);
+#endif
                 const typename Backend::Vec t1 = Backend::mul_const(gf, r3, word_aes[j]);
                 const typename Backend::Vec t2 = Backend::mul_const(gf, r2, word_aes[j + 1u]);
                 const typename Backend::Vec t3 = Backend::mul_const(gf, r1, word_aes[j + 2u]);
@@ -651,9 +665,69 @@ static bool decode_1cw_aes_impl(
 
     uint32_t pos = 0u;
     if constexpr (Backend::kVecBytes > 1u) {
+#if defined(BOBCAT_RS1B_HAS_TOWER16)
+        constexpr uint32_t kW = static_cast<uint32_t>(Backend::kVecBytes);
+        const uint32_t max_u = (num_ev > num_od) ? (num_ev - 1u) : (num_od - 1u);
+        if (max_u >= 1u) {
+            const typename Backend::Vec ev_init = Backend::set1(sc->lam_ev[0]);
+            const typename Backend::Vec od_init = Backend::set1(sc->lam_od[0]);
+            BOBCAT_NO_UNROLL_LOOP
+            for (uint32_t p = 0u; p < n; p += kW) {
+                Backend::storeu(sc->ev_chunk + p, ev_init);
+                Backend::storeu(sc->od_chunk + p, od_init);
+            }
+            const typename Backend::Vec xinv2_0 = Backend::loadu(plan.xj_inv2_aes);
+            const auto xinv2_0_prep = Backend::prep_mul_var(xinv2_0);
+            typename Backend::Vec p0 = xinv2_0;
+            const uint8_t step_w2 = (n > kW)
+                ? aes_div_scalar(gf, plan.xj_inv2_aes[kW], plan.xj_inv2_aes[0])
+                : 1u;
+            uint8_t gamma_u = 1u;
+            BOBCAT_NO_UNROLL_LOOP
+            for (uint32_t u = 1u; u <= max_u; ++u) {
+                if (u > 1u) {
+                    p0 = Backend::mul_var_prepped(p0, xinv2_0_prep);
+                }
+                gamma_u = aes_mul_scalar(gf, gamma_u, step_w2);
+                const uint8_t cev = (u < num_ev) ? sc->lam_ev[u] : 0u;
+                const uint8_t cod = (u < num_od) ? sc->lam_od[u] : 0u;
+                if (cev == 0u && cod == 0u) {
+                    continue;
+                }
+                typename Backend::Vec pv = p0;
+                BOBCAT_NO_UNROLL_LOOP
+                for (uint32_t pc = 0u; pc < n; pc += kW) {
+                    if (pc > 0u) {
+                        pv = Backend::mul_const(gf, pv, gamma_u);
+                    }
+                    if (cev != 0u) {
+                        Backend::storeu(sc->ev_chunk + pc,
+                            Backend::bit_xor(Backend::loadu(sc->ev_chunk + pc),
+                                             Backend::mul_const(gf, pv, cev)));
+                    }
+                    if (cod != 0u) {
+                        Backend::storeu(sc->od_chunk + pc,
+                            Backend::bit_xor(Backend::loadu(sc->od_chunk + pc),
+                                             Backend::mul_const(gf, pv, cod)));
+                    }
+                }
+            }
+        }
+#endif
         BOBCAT_NO_UNROLL_LOOP
         for (; pos < n; pos += static_cast<uint32_t>(Backend::kVecBytes)) {
             const typename Backend::Vec xinv = Backend::loadu(plan.xj_inv_aes + pos);
+#if defined(BOBCAT_RS1B_HAS_TOWER16)
+            typename Backend::Vec ev;
+            typename Backend::Vec od;
+            if (max_u == 0u) {
+                ev = Backend::set1(sc->lam_ev[0]);
+                od = Backend::mul_const(gf, xinv, sc->lam_od[0]);
+            } else {
+                ev = Backend::loadu(sc->ev_chunk + pos);
+                od = Backend::mul_var(gf, Backend::loadu(sc->od_chunk + pos), xinv);
+            }
+#else
             const typename Backend::Vec xinv2 = Backend::loadu(plan.xj_inv2_aes + pos);
 
             typename Backend::Vec ev = Backend::set1(sc->lam_ev[num_ev - 1u]);
@@ -668,25 +742,35 @@ static bool decode_1cw_aes_impl(
                 od = Backend::bit_xor(Backend::mul_var(gf, od, xinv2), Backend::set1(sc->lam_od[u - 1u]));
             }
             od = Backend::mul_var(gf, od, xinv);
+#endif
 
             const typename Backend::Vec root_m = Backend::cmpeq_mask(ev, od);
             if (!Backend::any_nonzero(root_m)) {
                 continue;
             }
 
+#if defined(BOBCAT_RS1B_HAS_TOWER16)
+            const auto xinv_prep = Backend::prep_mul_var(xinv);
+            typename Backend::Vec om = Backend::set1(om_ptr[om_top]);
+            BOBCAT_NO_UNROLL_LOOP
+            for (uint32_t u = om_top; u > 0u; --u) {
+                om = Backend::bit_xor(Backend::mul_var_prepped(om, xinv_prep), Backend::set1(om_ptr[u - 1u]));
+            }
+#else
             typename Backend::Vec om = Backend::set1(om_ptr[om_top]);
             BOBCAT_NO_UNROLL_LOOP
             for (uint32_t u = om_top; u > 0u; --u) {
                 om = Backend::bit_xor(Backend::mul_var(gf, om, xinv), Backend::set1(om_ptr[u - 1u]));
             }
+#endif
 
             const typename Backend::Vec pref = Backend::loadu(plan.forney_pref_aes + pos);
             const typename Backend::Vec inv_od = Backend::inv_aes(gf, od);
             const typename Backend::Vec delta = Backend::bit_and(
                 root_m, Backend::mul_var(gf, Backend::mul_var(gf, pref, om), inv_od));
 
-            Backend::storeu(sc->ev_chunk, root_m);
-            Backend::storeu(sc->od_chunk, od);
+            Backend::storeu(sc->om_chunk, root_m);
+            Backend::storeu(sc->om_chunk + 64u, od);
             Backend::storeu(sc->delta_chunk, delta);
 
             const uint32_t lim = (pos + Backend::kVecBytes <= n)
@@ -694,10 +778,10 @@ static bool decode_1cw_aes_impl(
                 : (n - pos);
             BOBCAT_NO_AUTOVEC_LOOP
             for (uint32_t lane = 0u; lane < lim; ++lane) {
-                if (sc->ev_chunk[lane] == 0u) {
+                if (sc->om_chunk[lane] == 0u) {
                     continue;
                 }
-                if (sc->od_chunk[lane] == 0u) {
+                if (sc->om_chunk[64u + lane] == 0u) {
                     return false;
                 }
                 ++roots_found;
@@ -1019,6 +1103,59 @@ static inline void copy64_vec(uint8_t dst[64], const uint8_t src[64]) noexcept {
     }
 }
 
+#if defined(BOBCAT_RS1B_HAS_TOWER16)
+__attribute__((noinline))
+static void ribm_update_rows_tower16_ptr(
+    uint8_t (*v_T)[64],
+    uint8_t (*w_T)[64],
+    uint32_t top_idx,
+    size_t off,
+    bool full_stripe,
+    const uint8_t *step_act_ptr,
+    const uint8_t *swap_m_ptr,
+    const uint8_t *b_ptr,
+    const uint8_t *d_ptr) noexcept {
+    const auto bp = Backend::prep_mul_var(Backend::loadu(b_ptr));
+    const auto dp = Backend::prep_mul_var(Backend::loadu(d_ptr));
+    const typename Backend::Vec swap_m = Backend::loadu(swap_m_ptr);
+    typename Backend::Vec vo = Backend::loadu(v_T[top_idx] + off);
+    typename Backend::Vec wo = Backend::loadu(w_T[top_idx] + off);
+    if (full_stripe) {
+        BOBCAT_NO_UNROLL_LOOP
+        for (uint32_t row = top_idx + 1u; row > 1u; --row) {
+            const uint32_t idx = row - 1u;
+            const typename Backend::Vec vp = Backend::loadu(v_T[idx - 1u] + off);
+            const typename Backend::Vec wp = Backend::loadu(w_T[idx - 1u] + off);
+            Backend::storeu(v_T[idx] + off, Backend::bit_xor(
+                Backend::mul_var_prepped(vo, bp), Backend::mul_var_prepped(wo, dp)));
+            Backend::storeu(w_T[idx] + off, Backend::blend(swap_m, wp, vp));
+            vo = vp;
+            wo = wp;
+        }
+        Backend::storeu(v_T[0] + off, Backend::bit_xor(
+            Backend::mul_var_prepped(vo, bp), Backend::mul_var_prepped(wo, dp)));
+        Backend::storeu(w_T[0] + off, Backend::zero());
+        return;
+    }
+    const typename Backend::Vec step_act = Backend::loadu(step_act_ptr);
+    BOBCAT_NO_UNROLL_LOOP
+    for (uint32_t row = top_idx + 1u; row > 1u; --row) {
+        const uint32_t idx = row - 1u;
+        const typename Backend::Vec vp = Backend::loadu(v_T[idx - 1u] + off);
+        const typename Backend::Vec wp = Backend::loadu(w_T[idx - 1u] + off);
+        const typename Backend::Vec v_upd = Backend::bit_xor(
+            Backend::mul_var_prepped(vo, bp), Backend::mul_var_prepped(wo, dp));
+        Backend::storeu(v_T[idx] + off, Backend::blend(step_act, vo, v_upd));
+        Backend::storeu(w_T[idx] + off, Backend::blend(step_act, wo, Backend::blend(swap_m, wp, vp)));
+        vo = vp;
+        wo = wp;
+    }
+    const typename Backend::Vec v_upd0 = Backend::bit_xor(
+        Backend::mul_var_prepped(vo, bp), Backend::mul_var_prepped(wo, dp));
+    Backend::storeu(v_T[0] + off, Backend::blend(step_act, vo, v_upd0));
+    Backend::storeu(w_T[0] + off, Backend::blend(step_act, wo, Backend::zero()));
+}
+#else
 static inline void ribm_update_rows_stripe(
     const Gf8Tables &gf,
     uint8_t (*v_T)[64],
@@ -1070,10 +1207,9 @@ static inline void ribm_update_rows_stripe(
     Backend::storeu(v_T[0] + off, Backend::blend(step_act, vo, v_upd0));
     Backend::storeu(w_T[0] + off, Backend::blend(step_act, wo, Backend::zero()));
 }
-
-#if defined(__aarch64__) || defined(_M_ARM64)
-__attribute__((noinline))
 #endif
+
+__attribute__((noinline))
 static void ribm_batch64_stripe_step(
     const Gf8Tables &gf,
     uint32_t r,
@@ -1106,6 +1242,27 @@ static void ribm_batch64_stripe_step(
 
     const bool full_stripe = (e_min == e_max) && !Backend::any_nonzero(
         Backend::cmpeq_mask(step_act, Backend::zero()));
+#if defined(BOBCAT_RS1B_HAS_TOWER16)
+    (void)gf; (void)b_vec;
+    // Stage step_act, swap_m, d_vec in unused scratch rows so zero ZMMs live across noinline calls!
+    Backend::storeu(sc->roots_cnt + off, step_act);
+    Backend::storeu(sc->er_roots_cnt + off, swap_m);
+    Backend::storeu(sc->chg_out_cnt + off, d_vec);
+    Backend::storeu(sc->tot_chg_cnt + off, Backend::add_u8(i_loc, Backend::set1(1u)));
+    ribm_update_rows_tower16_ptr(
+        sc->v_om_T, sc->w_om_T, r - 1u, off, full_stripe,
+        sc->roots_cnt + off, sc->er_roots_cnt + off, sc->b_val + off, sc->chg_out_cnt + off);
+    ribm_update_rows_tower16_ptr(
+        sc->v_loc_T, sc->w_loc_T, loc_bound, off, full_stripe,
+        sc->roots_cnt + off, sc->er_roots_cnt + off, sc->b_val + off, sc->chg_out_cnt + off);
+    const typename Backend::Vec swap_m2 = Backend::loadu(sc->er_roots_cnt + off);
+    const typename Backend::Vec d_vec2 = Backend::loadu(sc->chg_out_cnt + off);
+    const typename Backend::Vec b_vec2 = Backend::loadu(sc->b_val + off);
+    const typename Backend::Vec l_vec2 = Backend::loadu(sc->l_deg + off);
+    const typename Backend::Vec new_l = Backend::sub_u8(Backend::loadu(sc->tot_chg_cnt + off), l_vec2);
+    Backend::storeu(sc->l_deg + off, Backend::blend(swap_m2, l_vec2, new_l));
+    Backend::storeu(sc->b_val + off, Backend::blend(swap_m2, b_vec2, d_vec2));
+#else
     ribm_update_rows_stripe(gf, sc->v_om_T, sc->w_om_T, r - 1u, off, full_stripe, step_act, swap_m, b_vec, d_vec);
     ribm_update_rows_stripe(gf, sc->v_loc_T, sc->w_loc_T, loc_bound, off, full_stripe, step_act, swap_m, b_vec, d_vec);
 
@@ -1113,11 +1270,10 @@ static void ribm_batch64_stripe_step(
     const typename Backend::Vec new_l = Backend::sub_u8(Backend::add_u8(i_loc, one_u8), l_vec);
     Backend::storeu(sc->l_deg + off, Backend::blend(swap_m, l_vec, new_l));
     Backend::storeu(sc->b_val + off, Backend::blend(swap_m, b_vec, d_vec));
+#endif
 }
 
-#if defined(__aarch64__) || defined(_M_ARM64)
 __attribute__((noinline))
-#endif
 static void ribm_batch64_phase(
     const Gf8Tables &gf,
     const Rs1bPlan &plan,
@@ -1152,9 +1308,7 @@ static void ribm_batch64_phase(
     }
 }
 
-#if defined(__aarch64__) || defined(_M_ARM64)
 __attribute__((noinline))
-#endif
 static uint32_t gamma_mul_c_batch64_phase(
     const Gf8Tables &gf,
     const Rs1bPlan &plan,
@@ -1239,7 +1393,8 @@ static uint32_t gamma_mul_c_batch64_phase(
     return deg_lam_max;
 }
 
-static inline void apply_forney_batch64_hit(
+__attribute__((noinline))
+static void apply_forney_batch64_hit(
     const Gf8Tables &gf,
     Rs1bBatch64Scratch *sc,
     uint32_t j,
@@ -1298,6 +1453,595 @@ static inline void apply_forney_batch64_hit(
     Backend::storeu(sc->lane_ok + off, Backend::bit_andnot(bad_m, ok_m));
 }
 
+
+#if (defined(__GNUC__) || defined(__clang__)) && (defined(__SSE2__) || defined(__AVX__))
+#define BOBCAT_CANTOR_FENCE8(x0, x1, x2, x3, x4, x5, x6, x7) \
+    __asm__ volatile("" : "+x"(x0), "+x"(x1), "+x"(x2), "+x"(x3), "+x"(x4), "+x"(x5), "+x"(x6), "+x"(x7))
+#elif (defined(__GNUC__) || defined(__clang__)) && defined(__aarch64__)
+#define BOBCAT_CANTOR_FENCE8(x0, x1, x2, x3, x4, x5, x6, x7) \
+    __asm__ volatile("" : "+w"(x0), "+w"(x1), "+w"(x2), "+w"(x3), "+w"(x4), "+w"(x5), "+w"(x6), "+w"(x7))
+#else
+#define BOBCAT_CANTOR_FENCE8(x0, x1, x2, x3, x4, x5, x6, x7) ((void)0)
+#endif
+
+__attribute__((always_inline)) static inline void cantor_radix8_fwd(
+    const Gf8Tables &gf,
+    typename Backend::Vec &x0, typename Backend::Vec &x1,
+    typename Backend::Vec &x2, typename Backend::Vec &x3,
+    typename Backend::Vec &x4, typename Backend::Vec &x5,
+    typename Backend::Vec &x6, typename Backend::Vec &x7,
+    uint8_t t2, uint8_t t1a, uint8_t t1b,
+    uint8_t t00, uint8_t t01, uint8_t t02, uint8_t t03) noexcept {
+    if (t2 != 0u) {
+        x0 = Backend::bit_xor(x0, Backend::mul_const(gf, x4, t2));
+        x1 = Backend::bit_xor(x1, Backend::mul_const(gf, x5, t2));
+        x2 = Backend::bit_xor(x2, Backend::mul_const(gf, x6, t2));
+        x3 = Backend::bit_xor(x3, Backend::mul_const(gf, x7, t2));
+    }
+    x4 = Backend::bit_xor(x4, x0);
+    x5 = Backend::bit_xor(x5, x1);
+    x6 = Backend::bit_xor(x6, x2);
+    x7 = Backend::bit_xor(x7, x3);
+    BOBCAT_CANTOR_FENCE8(x0, x1, x2, x3, x4, x5, x6, x7);
+
+    if (t1a != 0u) {
+        x0 = Backend::bit_xor(x0, Backend::mul_const(gf, x2, t1a));
+        x1 = Backend::bit_xor(x1, Backend::mul_const(gf, x3, t1a));
+    }
+    x2 = Backend::bit_xor(x2, x0);
+    x3 = Backend::bit_xor(x3, x1);
+    if (t1b != 0u) {
+        x4 = Backend::bit_xor(x4, Backend::mul_const(gf, x6, t1b));
+        x5 = Backend::bit_xor(x5, Backend::mul_const(gf, x7, t1b));
+    }
+    x6 = Backend::bit_xor(x6, x4);
+    x7 = Backend::bit_xor(x7, x5);
+    BOBCAT_CANTOR_FENCE8(x0, x1, x2, x3, x4, x5, x6, x7);
+
+    if (t00 != 0u) { x0 = Backend::bit_xor(x0, Backend::mul_const(gf, x1, t00)); }
+    x1 = Backend::bit_xor(x1, x0);
+    if (t01 != 0u) { x2 = Backend::bit_xor(x2, Backend::mul_const(gf, x3, t01)); }
+    x3 = Backend::bit_xor(x3, x2);
+    BOBCAT_CANTOR_FENCE8(x0, x1, x2, x3, x4, x5, x6, x7);
+    if (t02 != 0u) { x4 = Backend::bit_xor(x4, Backend::mul_const(gf, x5, t02)); }
+    x5 = Backend::bit_xor(x5, x4);
+    if (t03 != 0u) { x6 = Backend::bit_xor(x6, Backend::mul_const(gf, x7, t03)); }
+    x7 = Backend::bit_xor(x7, x6);
+}
+
+__attribute__((always_inline)) static inline void cantor_radix4_fwd(
+    const Gf8Tables &gf,
+    typename Backend::Vec &x0, typename Backend::Vec &x1,
+    typename Backend::Vec &x2, typename Backend::Vec &x3,
+    uint8_t t1, uint8_t t00, uint8_t t01) noexcept {
+    if (t1 != 0u) {
+        x0 = Backend::bit_xor(x0, Backend::mul_const(gf, x2, t1));
+        x1 = Backend::bit_xor(x1, Backend::mul_const(gf, x3, t1));
+    }
+    x2 = Backend::bit_xor(x2, x0);
+    x3 = Backend::bit_xor(x3, x1);
+    if (t00 != 0u) { x0 = Backend::bit_xor(x0, Backend::mul_const(gf, x1, t00)); }
+    x1 = Backend::bit_xor(x1, x0);
+    if (t01 != 0u) { x2 = Backend::bit_xor(x2, Backend::mul_const(gf, x3, t01)); }
+    x3 = Backend::bit_xor(x3, x2);
+}
+
+__attribute__((always_inline)) static inline void cantor_basis_cvt_4_strided(
+    uint8_t (*buf)[64], uint32_t base, uint32_t stride, size_t off) noexcept {
+    const uint32_t i1 = base + stride;
+    const uint32_t i2 = base + 2u * stride;
+    const uint32_t i3 = base + 3u * stride;
+    const typename Backend::Vec v2 =
+        Backend::bit_xor(Backend::loadu(buf[i2] + off), Backend::loadu(buf[i3] + off));
+    Backend::storeu(buf[i2] + off, v2);
+    Backend::storeu(buf[i1] + off, Backend::bit_xor(Backend::loadu(buf[i1] + off), v2));
+}
+
+__attribute__((always_inline)) static inline void cantor_basis_cvt_16_regs(
+    typename Backend::Vec &v1, typename Backend::Vec &v2, typename Backend::Vec &v3,
+    typename Backend::Vec &v4, typename Backend::Vec &v5, typename Backend::Vec &v6,
+    typename Backend::Vec &v7, typename Backend::Vec &v8, typename Backend::Vec &v9,
+    typename Backend::Vec &v10, typename Backend::Vec &v11, typename Backend::Vec &v12,
+    typename Backend::Vec &v13, typename Backend::Vec &v14, typename Backend::Vec &v15) noexcept {
+    v9 = Backend::bit_xor(v9, v15);
+    v8 = Backend::bit_xor(v8, v14);
+    v7 = Backend::bit_xor(v7, v13);
+    v6 = Backend::bit_xor(v6, v12);
+    v5 = Backend::bit_xor(v5, v11);
+    v4 = Backend::bit_xor(v4, v10);
+    v3 = Backend::bit_xor(v3, v9);
+    v2 = Backend::bit_xor(v2, v8);
+
+    v4 = Backend::bit_xor(v4, v7);
+    v3 = Backend::bit_xor(v3, v6);
+    v2 = Backend::bit_xor(v2, v5);
+    v1 = Backend::bit_xor(v1, v4);
+
+    v12 = Backend::bit_xor(v12, v15);
+    v11 = Backend::bit_xor(v11, v14);
+    v10 = Backend::bit_xor(v10, v13);
+    v9 = Backend::bit_xor(v9, v12);
+
+    v2 = Backend::bit_xor(v2, v3);
+    v1 = Backend::bit_xor(v1, v2);
+    v6 = Backend::bit_xor(v6, v7);
+    v5 = Backend::bit_xor(v5, v6);
+    v10 = Backend::bit_xor(v10, v11);
+    v9 = Backend::bit_xor(v9, v10);
+    v14 = Backend::bit_xor(v14, v15);
+    v13 = Backend::bit_xor(v13, v14);
+
+    v8 = Backend::bit_xor(v8, v12);
+    v4 = Backend::bit_xor(v4, v8);
+    v9 = Backend::bit_xor(v9, v13);
+    v5 = Backend::bit_xor(v5, v9);
+    v10 = Backend::bit_xor(v10, v14);
+    v6 = Backend::bit_xor(v6, v10);
+    v11 = Backend::bit_xor(v11, v15);
+    v7 = Backend::bit_xor(v7, v11);
+}
+
+static void cantor_basis_cvt_16_strided(
+    uint8_t (*buf)[64], uint32_t base, uint32_t stride, size_t off) noexcept {
+#if defined(__aarch64__) || defined(_M_ARM64)
+    constexpr bool kHas32VecRegs = true;
+#else
+    constexpr bool kHas32VecRegs = (Backend::kVecBytes == 64u) || (Backend::kVecBytes == 1u);
+#endif
+    if constexpr (kHas32VecRegs) {
+        typename Backend::Vec v1 = Backend::loadu(buf[base + 1u * stride] + off);
+        typename Backend::Vec v2 = Backend::loadu(buf[base + 2u * stride] + off);
+        typename Backend::Vec v3 = Backend::loadu(buf[base + 3u * stride] + off);
+        typename Backend::Vec v4 = Backend::loadu(buf[base + 4u * stride] + off);
+        typename Backend::Vec v5 = Backend::loadu(buf[base + 5u * stride] + off);
+        typename Backend::Vec v6 = Backend::loadu(buf[base + 6u * stride] + off);
+        typename Backend::Vec v7 = Backend::loadu(buf[base + 7u * stride] + off);
+        typename Backend::Vec v8 = Backend::loadu(buf[base + 8u * stride] + off);
+        typename Backend::Vec v9 = Backend::loadu(buf[base + 9u * stride] + off);
+        typename Backend::Vec v10 = Backend::loadu(buf[base + 10u * stride] + off);
+        typename Backend::Vec v11 = Backend::loadu(buf[base + 11u * stride] + off);
+        typename Backend::Vec v12 = Backend::loadu(buf[base + 12u * stride] + off);
+        typename Backend::Vec v13 = Backend::loadu(buf[base + 13u * stride] + off);
+        typename Backend::Vec v14 = Backend::loadu(buf[base + 14u * stride] + off);
+        typename Backend::Vec v15 = Backend::loadu(buf[base + 15u * stride] + off);
+
+        cantor_basis_cvt_16_regs(v1, v2, v3, v4, v5, v6, v7, v8, v9, v10, v11, v12, v13, v14, v15);
+
+        Backend::storeu(buf[base + 1u * stride] + off, v1);
+        Backend::storeu(buf[base + 2u * stride] + off, v2);
+        Backend::storeu(buf[base + 3u * stride] + off, v3);
+        Backend::storeu(buf[base + 4u * stride] + off, v4);
+        Backend::storeu(buf[base + 5u * stride] + off, v5);
+        Backend::storeu(buf[base + 6u * stride] + off, v6);
+        Backend::storeu(buf[base + 7u * stride] + off, v7);
+        Backend::storeu(buf[base + 8u * stride] + off, v8);
+        Backend::storeu(buf[base + 9u * stride] + off, v9);
+        Backend::storeu(buf[base + 10u * stride] + off, v10);
+        Backend::storeu(buf[base + 11u * stride] + off, v11);
+        Backend::storeu(buf[base + 12u * stride] + off, v12);
+        Backend::storeu(buf[base + 13u * stride] + off, v13);
+        Backend::storeu(buf[base + 14u * stride] + off, v14);
+        Backend::storeu(buf[base + 15u * stride] + off, v15);
+    } else {
+        // 16-register x86-64 (AVX2 / SSSE3): 2-phase 8-register split (zero YMM/XMM spills)
+        typename Backend::Vec v8 = Backend::loadu(buf[base + 8u * stride] + off);
+        typename Backend::Vec v9 = Backend::loadu(buf[base + 9u * stride] + off);
+        typename Backend::Vec v10 = Backend::loadu(buf[base + 10u * stride] + off);
+        typename Backend::Vec v11 = Backend::loadu(buf[base + 11u * stride] + off);
+        typename Backend::Vec v12 = Backend::loadu(buf[base + 12u * stride] + off);
+        typename Backend::Vec v13 = Backend::loadu(buf[base + 13u * stride] + off);
+        typename Backend::Vec v14 = Backend::loadu(buf[base + 14u * stride] + off);
+        typename Backend::Vec v15 = Backend::loadu(buf[base + 15u * stride] + off);
+
+        v9 = Backend::bit_xor(v9, v15);
+        v8 = Backend::bit_xor(v8, v14);
+
+        Backend::storeu(buf[base + 7u * stride] + off,
+            Backend::bit_xor(Backend::loadu(buf[base + 7u * stride] + off), v13));
+        Backend::storeu(buf[base + 6u * stride] + off,
+            Backend::bit_xor(Backend::loadu(buf[base + 6u * stride] + off), v12));
+        Backend::storeu(buf[base + 5u * stride] + off,
+            Backend::bit_xor(Backend::loadu(buf[base + 5u * stride] + off), v11));
+        Backend::storeu(buf[base + 4u * stride] + off,
+            Backend::bit_xor(Backend::loadu(buf[base + 4u * stride] + off), v10));
+        Backend::storeu(buf[base + 3u * stride] + off,
+            Backend::bit_xor(Backend::loadu(buf[base + 3u * stride] + off), v9));
+        Backend::storeu(buf[base + 2u * stride] + off,
+            Backend::bit_xor(Backend::loadu(buf[base + 2u * stride] + off), v8));
+
+        v12 = Backend::bit_xor(v12, v15);
+        v11 = Backend::bit_xor(v11, v14);
+        v10 = Backend::bit_xor(v10, v13);
+        v9 = Backend::bit_xor(v9, v12);
+
+        v10 = Backend::bit_xor(v10, v11);
+        v9 = Backend::bit_xor(v9, v10);
+        v14 = Backend::bit_xor(v14, v15);
+        v13 = Backend::bit_xor(v13, v14);
+
+        v8 = Backend::bit_xor(v8, v12);
+        v9 = Backend::bit_xor(v9, v13);
+        v10 = Backend::bit_xor(v10, v14);
+        v11 = Backend::bit_xor(v11, v15);
+
+        Backend::storeu(buf[base + 8u * stride] + off, v8);
+        Backend::storeu(buf[base + 9u * stride] + off, v9);
+        Backend::storeu(buf[base + 10u * stride] + off, v10);
+        Backend::storeu(buf[base + 11u * stride] + off, v11);
+        Backend::storeu(buf[base + 12u * stride] + off, v12);
+        Backend::storeu(buf[base + 13u * stride] + off, v13);
+        Backend::storeu(buf[base + 14u * stride] + off, v14);
+        Backend::storeu(buf[base + 15u * stride] + off, v15);
+
+        typename Backend::Vec v1 = Backend::loadu(buf[base + 1u * stride] + off);
+        typename Backend::Vec v2 = Backend::loadu(buf[base + 2u * stride] + off);
+        typename Backend::Vec v3 = Backend::loadu(buf[base + 3u * stride] + off);
+        typename Backend::Vec v4 = Backend::loadu(buf[base + 4u * stride] + off);
+        typename Backend::Vec v5 = Backend::loadu(buf[base + 5u * stride] + off);
+        typename Backend::Vec v6 = Backend::loadu(buf[base + 6u * stride] + off);
+        typename Backend::Vec v7 = Backend::loadu(buf[base + 7u * stride] + off);
+
+        v4 = Backend::bit_xor(v4, v7);
+        v3 = Backend::bit_xor(v3, v6);
+        v2 = Backend::bit_xor(v2, v5);
+        v1 = Backend::bit_xor(v1, v4);
+
+        v2 = Backend::bit_xor(v2, v3);
+        v1 = Backend::bit_xor(v1, v2);
+        v6 = Backend::bit_xor(v6, v7);
+        v5 = Backend::bit_xor(v5, v6);
+
+        v4 = Backend::bit_xor(v4, Backend::loadu(buf[base + 8u * stride] + off));
+        v5 = Backend::bit_xor(v5, Backend::loadu(buf[base + 9u * stride] + off));
+        v6 = Backend::bit_xor(v6, Backend::loadu(buf[base + 10u * stride] + off));
+        v7 = Backend::bit_xor(v7, Backend::loadu(buf[base + 11u * stride] + off));
+
+        Backend::storeu(buf[base + 1u * stride] + off, v1);
+        Backend::storeu(buf[base + 2u * stride] + off, v2);
+        Backend::storeu(buf[base + 3u * stride] + off, v3);
+        Backend::storeu(buf[base + 4u * stride] + off, v4);
+        Backend::storeu(buf[base + 5u * stride] + off, v5);
+        Backend::storeu(buf[base + 6u * stride] + off, v6);
+        Backend::storeu(buf[base + 7u * stride] + off, v7);
+    }
+}
+
+__attribute__((noinline))
+static void cantor_basis_cvt_and_afft256_fwd_stripe(
+    const Gf8Tables &gf, uint8_t (*buf)[64], size_t off) noexcept {
+    // Top 4 basis-conversion stages (blk = 256, 128, 64, 32)
+    for (uint32_t blk = 256u; blk >= 32u; blk >>= 1u) {
+        const uint32_t half = blk >> 1u;
+        const uint32_t half_r = half >> 4u;
+        for (uint32_t o = 0u; o < 256u; o += blk) {
+            BOBCAT_NO_UNROLL_LOOP
+            for (uint32_t jj = o + blk; jj > o + half; --jj) {
+                const uint32_t j = jj - 1u;
+                const uint32_t dst = j - half + half_r;
+                Backend::storeu(buf[dst] + off,
+                    Backend::bit_xor(Backend::loadu(buf[dst] + off), Backend::loadu(buf[j] + off)));
+            }
+        }
+    }
+    // Row BasisCvt(16) in registers
+    BOBCAT_NO_UNROLL_LOOP
+    for (uint32_t r = 0u; r < 16u; ++r) {
+        cantor_basis_cvt_16_strided(buf, 16u * r, 1u, off);
+    }
+
+    // Fused Column BasisCvt(16) + Pass-1 Radix-8 (stages 7, 6, 5; stride 32)
+    if constexpr (Backend::kVecBytes == 64u) {
+        BOBCAT_NO_UNROLL_LOOP
+        for (uint32_t p = 0u; p < 16u; ++p) {
+            typename Backend::Vec v0 = Backend::loadu(buf[p + 16u * 0u] + off);
+            typename Backend::Vec v1 = Backend::loadu(buf[p + 16u * 1u] + off);
+            typename Backend::Vec v2 = Backend::loadu(buf[p + 16u * 2u] + off);
+            typename Backend::Vec v3 = Backend::loadu(buf[p + 16u * 3u] + off);
+            typename Backend::Vec v4 = Backend::loadu(buf[p + 16u * 4u] + off);
+            typename Backend::Vec v5 = Backend::loadu(buf[p + 16u * 5u] + off);
+            typename Backend::Vec v6 = Backend::loadu(buf[p + 16u * 6u] + off);
+            typename Backend::Vec v7 = Backend::loadu(buf[p + 16u * 7u] + off);
+            typename Backend::Vec v8 = Backend::loadu(buf[p + 16u * 8u] + off);
+            typename Backend::Vec v9 = Backend::loadu(buf[p + 16u * 9u] + off);
+            typename Backend::Vec v10 = Backend::loadu(buf[p + 16u * 10u] + off);
+            typename Backend::Vec v11 = Backend::loadu(buf[p + 16u * 11u] + off);
+            typename Backend::Vec v12 = Backend::loadu(buf[p + 16u * 12u] + off);
+            typename Backend::Vec v13 = Backend::loadu(buf[p + 16u * 13u] + off);
+            typename Backend::Vec v14 = Backend::loadu(buf[p + 16u * 14u] + off);
+            typename Backend::Vec v15 = Backend::loadu(buf[p + 16u * 15u] + off);
+
+            cantor_basis_cvt_16_regs(v1, v2, v3, v4, v5, v6, v7, v8, v9, v10, v11, v12, v13, v14, v15);
+
+            cantor_radix8_fwd(
+                gf, v0, v2, v4, v6, v8, v10, v12, v14,
+                kCantor11B.tw7[0], kCantor11B.tw6[0], kCantor11B.tw6[1],
+                kCantor11B.tw5[0], kCantor11B.tw5[1], kCantor11B.tw5[2], kCantor11B.tw5[3]);
+            Backend::storeu(buf[p + 32u * 0u] + off, v0);
+            Backend::storeu(buf[p + 32u * 1u] + off, v2);
+            Backend::storeu(buf[p + 32u * 2u] + off, v4);
+            Backend::storeu(buf[p + 32u * 3u] + off, v6);
+            Backend::storeu(buf[p + 32u * 4u] + off, v8);
+            Backend::storeu(buf[p + 32u * 5u] + off, v10);
+            Backend::storeu(buf[p + 32u * 6u] + off, v12);
+            Backend::storeu(buf[p + 32u * 7u] + off, v14);
+
+            cantor_radix8_fwd(
+                gf, v1, v3, v5, v7, v9, v11, v13, v15,
+                kCantor11B.tw7[0], kCantor11B.tw6[0], kCantor11B.tw6[1],
+                kCantor11B.tw5[0], kCantor11B.tw5[1], kCantor11B.tw5[2], kCantor11B.tw5[3]);
+            Backend::storeu(buf[p + 16u + 32u * 0u] + off, v1);
+            Backend::storeu(buf[p + 16u + 32u * 1u] + off, v3);
+            Backend::storeu(buf[p + 16u + 32u * 2u] + off, v5);
+            Backend::storeu(buf[p + 16u + 32u * 3u] + off, v7);
+            Backend::storeu(buf[p + 16u + 32u * 4u] + off, v9);
+            Backend::storeu(buf[p + 16u + 32u * 5u] + off, v11);
+            Backend::storeu(buf[p + 16u + 32u * 6u] + off, v13);
+            Backend::storeu(buf[p + 16u + 32u * 7u] + off, v15);
+        }
+    } else {
+        BOBCAT_NO_UNROLL_LOOP
+        for (uint32_t p = 0u; p < 16u; ++p) {
+            cantor_basis_cvt_16_strided(buf, p, 16u, off);
+            BOBCAT_NO_UNROLL_LOOP
+            for (uint32_t sub = 0u; sub < 2u; ++sub) {
+                const uint32_t i = p + 16u * sub;
+                typename Backend::Vec x0 = Backend::loadu(buf[i + 32u * 0u] + off);
+                typename Backend::Vec x1 = Backend::loadu(buf[i + 32u * 1u] + off);
+                typename Backend::Vec x2 = Backend::loadu(buf[i + 32u * 2u] + off);
+                typename Backend::Vec x3 = Backend::loadu(buf[i + 32u * 3u] + off);
+                typename Backend::Vec x4 = Backend::loadu(buf[i + 32u * 4u] + off);
+                typename Backend::Vec x5 = Backend::loadu(buf[i + 32u * 5u] + off);
+                typename Backend::Vec x6 = Backend::loadu(buf[i + 32u * 6u] + off);
+                typename Backend::Vec x7 = Backend::loadu(buf[i + 32u * 7u] + off);
+                cantor_radix8_fwd(
+                    gf, x0, x1, x2, x3, x4, x5, x6, x7,
+                    kCantor11B.tw7[0], kCantor11B.tw6[0], kCantor11B.tw6[1],
+                    kCantor11B.tw5[0], kCantor11B.tw5[1], kCantor11B.tw5[2], kCantor11B.tw5[3]);
+                Backend::storeu(buf[i + 32u * 0u] + off, x0);
+                Backend::storeu(buf[i + 32u * 1u] + off, x1);
+                Backend::storeu(buf[i + 32u * 2u] + off, x2);
+                Backend::storeu(buf[i + 32u * 3u] + off, x3);
+                Backend::storeu(buf[i + 32u * 4u] + off, x4);
+                Backend::storeu(buf[i + 32u * 5u] + off, x5);
+                Backend::storeu(buf[i + 32u * 6u] + off, x6);
+                Backend::storeu(buf[i + 32u * 7u] + off, x7);
+            }
+        }
+    }
+
+    // L1-tiled Pass 2 (stages 4, 3, 2; stride 4) + Pass 3 (stages 1, 0; stride 1) per 32-row block
+    BOBCAT_NO_UNROLL_LOOP
+    for (uint32_t b5 = 0u; b5 < 8u; ++b5) {
+        const uint32_t base = 32u * b5;
+        const uint8_t t4 = kCantor11B.tw4[b5];
+        const uint8_t t3a = kCantor11B.tw3[2u * b5];
+        const uint8_t t3b = kCantor11B.tw3[2u * b5 + 1u];
+        const uint8_t t20 = kCantor11B.tw2[4u * b5 + 0u];
+        const uint8_t t21 = kCantor11B.tw2[4u * b5 + 1u];
+        const uint8_t t22 = kCantor11B.tw2[4u * b5 + 2u];
+        const uint8_t t23 = kCantor11B.tw2[4u * b5 + 3u];
+        BOBCAT_NO_UNROLL_LOOP
+        for (uint32_t i = 0u; i < 4u; ++i) {
+            typename Backend::Vec x0 = Backend::loadu(buf[base + i + 4u * 0u] + off);
+            typename Backend::Vec x1 = Backend::loadu(buf[base + i + 4u * 1u] + off);
+            typename Backend::Vec x2 = Backend::loadu(buf[base + i + 4u * 2u] + off);
+            typename Backend::Vec x3 = Backend::loadu(buf[base + i + 4u * 3u] + off);
+            typename Backend::Vec x4 = Backend::loadu(buf[base + i + 4u * 4u] + off);
+            typename Backend::Vec x5 = Backend::loadu(buf[base + i + 4u * 5u] + off);
+            typename Backend::Vec x6 = Backend::loadu(buf[base + i + 4u * 6u] + off);
+            typename Backend::Vec x7 = Backend::loadu(buf[base + i + 4u * 7u] + off);
+            cantor_radix8_fwd(gf, x0, x1, x2, x3, x4, x5, x6, x7, t4, t3a, t3b, t20, t21, t22, t23);
+            Backend::storeu(buf[base + i + 4u * 0u] + off, x0);
+            Backend::storeu(buf[base + i + 4u * 1u] + off, x1);
+            Backend::storeu(buf[base + i + 4u * 2u] + off, x2);
+            Backend::storeu(buf[base + i + 4u * 3u] + off, x3);
+            Backend::storeu(buf[base + i + 4u * 4u] + off, x4);
+            Backend::storeu(buf[base + i + 4u * 5u] + off, x5);
+            Backend::storeu(buf[base + i + 4u * 6u] + off, x6);
+            Backend::storeu(buf[base + i + 4u * 7u] + off, x7);
+        }
+        BOBCAT_NO_UNROLL_LOOP
+        for (uint32_t k = 0u; k < 8u; ++k) {
+            const uint32_t b2 = 8u * b5 + k;
+            const uint32_t rbase = 4u * b2;
+            typename Backend::Vec x0 = Backend::loadu(buf[rbase + 0u] + off);
+            typename Backend::Vec x1 = Backend::loadu(buf[rbase + 1u] + off);
+            typename Backend::Vec x2 = Backend::loadu(buf[rbase + 2u] + off);
+            typename Backend::Vec x3 = Backend::loadu(buf[rbase + 3u] + off);
+            cantor_radix4_fwd(
+                gf, x0, x1, x2, x3,
+                kCantor11B.tw1[b2], kCantor11B.tw0[2u * b2], kCantor11B.tw0[2u * b2 + 1u]);
+            Backend::storeu(buf[rbase + 0u] + off, x0);
+            Backend::storeu(buf[rbase + 1u] + off, x1);
+            Backend::storeu(buf[rbase + 2u] + off, x2);
+            Backend::storeu(buf[rbase + 3u] + off, x3);
+        }
+    }
+}
+
+__attribute__((noinline))
+static void cantor_radix8_bottom_block(
+    const Gf8Tables &gf,
+    uint8_t (*buf)[64],
+    uint32_t blk2,
+    bool has_top,
+    const uint8_t (*lam_T)[64],
+    uint32_t top_row,
+    const uint8_t *pow_tbl,
+    size_t off) noexcept {
+    const uint32_t base = 8u * blk2;
+    typename Backend::Vec x0 = Backend::loadu(buf[base + 0u] + off);
+    typename Backend::Vec x1 = Backend::loadu(buf[base + 1u] + off);
+    typename Backend::Vec x2 = Backend::loadu(buf[base + 2u] + off);
+    typename Backend::Vec x3 = Backend::loadu(buf[base + 3u] + off);
+    typename Backend::Vec x4 = Backend::loadu(buf[base + 4u] + off);
+    typename Backend::Vec x5 = Backend::loadu(buf[base + 5u] + off);
+    typename Backend::Vec x6 = Backend::loadu(buf[base + 6u] + off);
+    typename Backend::Vec x7 = Backend::loadu(buf[base + 7u] + off);
+    cantor_radix8_fwd(
+        gf, x0, x1, x2, x3, x4, x5, x6, x7,
+        kCantor11B.tw2[blk2], kCantor11B.tw1[2u * blk2], kCantor11B.tw1[2u * blk2 + 1u],
+        kCantor11B.tw0[4u * blk2 + 0u], kCantor11B.tw0[4u * blk2 + 1u],
+        kCantor11B.tw0[4u * blk2 + 2u], kCantor11B.tw0[4u * blk2 + 3u]);
+    Backend::storeu(buf[base + 0u] + off, x0);
+    Backend::storeu(buf[base + 1u] + off, x1);
+    Backend::storeu(buf[base + 2u] + off, x2);
+    Backend::storeu(buf[base + 3u] + off, x3);
+    Backend::storeu(buf[base + 4u] + off, x4);
+    Backend::storeu(buf[base + 5u] + off, x5);
+    Backend::storeu(buf[base + 6u] + off, x6);
+    Backend::storeu(buf[base + 7u] + off, x7);
+    if (has_top) {
+        const typename Backend::Vec tv = Backend::loadu(lam_T[top_row] + off);
+        BOBCAT_NO_UNROLL_LOOP
+        for (uint32_t u = 0u; u < 8u; ++u) {
+            const typename Backend::Vec cur = Backend::loadu(buf[base + u] + off);
+            Backend::storeu(buf[base + u] + off,
+                Backend::bit_xor(cur, Backend::mul_const(gf, tv, pow_tbl[base + u])));
+        }
+    }
+}
+
+__attribute__((noinline))
+static void cantor_eval_poly_strided2_stripe(
+    const Gf8Tables &gf,
+    const uint8_t (*lam_T)[64],
+    uint32_t base_row,
+    uint32_t num,
+    uint8_t (*out_T)[64],
+    size_t off) noexcept {
+    const typename Backend::Vec z = Backend::zero();
+    if (num <= 9u) {
+        // Pruned M = 8 (8-XOR in-register BasisCvt + 32 single-pass Radix-8 blocks)
+        auto ld = [&](uint32_t u) noexcept -> typename Backend::Vec {
+            return (u < num) ? Backend::loadu(lam_T[base_row + 2u * u] + off) : z;
+        };
+        typename Backend::Vec c0 = ld(0u), c1 = ld(1u), c2 = ld(2u), c3 = ld(3u);
+        typename Backend::Vec c4 = ld(4u), c5 = ld(5u), c6 = ld(6u), c7 = ld(7u);
+        c4 = Backend::bit_xor(c4, c7);
+        c3 = Backend::bit_xor(c3, c6);
+        c2 = Backend::bit_xor(c2, c5);
+        c1 = Backend::bit_xor(c1, c4);
+        c2 = Backend::bit_xor(c2, c3);
+        c1 = Backend::bit_xor(c1, c2);
+        c6 = Backend::bit_xor(c6, c7);
+        c5 = Backend::bit_xor(c5, c6);
+
+        Backend::storeu(out_T[248u] + off, c0);
+        Backend::storeu(out_T[249u] + off, c1);
+        Backend::storeu(out_T[250u] + off, c2);
+        Backend::storeu(out_T[251u] + off, c3);
+        Backend::storeu(out_T[252u] + off, c4);
+        Backend::storeu(out_T[253u] + off, c5);
+        Backend::storeu(out_T[254u] + off, c6);
+        Backend::storeu(out_T[255u] + off, c7);
+
+        const bool has_top8 = (num == 9u);
+        const uint32_t top_row = base_row + 16u;
+        BOBCAT_NO_UNROLL_LOOP
+        for (uint32_t blk2 = 0u; blk2 < 32u; ++blk2) {
+            if (blk2 < 31u) {
+                BOBCAT_NO_UNROLL_LOOP
+                for (uint32_t r = 0u; r < 8u; ++r) {
+                    Backend::storeu(out_T[8u * blk2 + r] + off, Backend::loadu(out_T[248u + r] + off));
+                }
+            }
+            cantor_radix8_bottom_block(
+                gf, out_T, blk2, has_top8, lam_T, top_row, kCantor11B.omega_pow8, off);
+        }
+        return;
+    }
+
+    if (num <= 17u) {
+        // Pruned M = 16 (32-XOR BasisCvt in out_T[240..255] + 16 Stage-3 + Radix-8 groups)
+        BOBCAT_NO_UNROLL_LOOP
+        for (uint32_t u = 0u; u < 16u; ++u) {
+            Backend::storeu(out_T[240u + u] + off,
+                (u < num) ? Backend::loadu(lam_T[base_row + 2u * u] + off) : z);
+        }
+        cantor_basis_cvt_16_strided(out_T, 240u, 1u, off);
+        const bool has_top16 = (num == 17u);
+        const uint32_t top_row = base_row + 32u;
+
+        BOBCAT_NO_UNROLL_LOOP
+        for (uint32_t grp = 0u; grp < 16u; ++grp) {
+            const uint8_t t3 = kCantor11B.tw3[grp];
+            const uint32_t gbase = 16u * grp;
+            BOBCAT_NO_UNROLL_LOOP
+            for (uint32_t r = 0u; r < 8u; ++r) {
+                const typename Backend::Vec vlo = Backend::loadu(out_T[240u + r] + off);
+                const typename Backend::Vec vhi = Backend::loadu(out_T[248u + r] + off);
+                const typename Backend::Vec lo = (t3 != 0u)
+                    ? Backend::bit_xor(vlo, Backend::mul_const(gf, vhi, t3))
+                    : vlo;
+                const typename Backend::Vec hi = Backend::bit_xor(lo, vhi);
+                Backend::storeu(out_T[gbase + r] + off, lo);
+                Backend::storeu(out_T[gbase + 8u + r] + off, hi);
+            }
+            cantor_radix8_bottom_block(
+                gf, out_T, 2u * grp, has_top16, lam_T, top_row, kCantor11B.omega_pow16, off);
+            cantor_radix8_bottom_block(
+                gf, out_T, 2u * grp + 1u, has_top16, lam_T, top_row, kCantor11B.omega_pow16, off);
+        }
+        return;
+    }
+
+    if (num <= 33u) {
+        // Pruned M = 32 (80-XOR BasisCvt in out_T[224..255] + 8 Radix-4(s=4,3) + Radix-8 groups)
+        BOBCAT_NO_UNROLL_LOOP
+        for (uint32_t u = 0u; u < 32u; ++u) {
+            Backend::storeu(out_T[224u + u] + off,
+                (u < num) ? Backend::loadu(lam_T[base_row + 2u * u] + off) : z);
+        }
+        BOBCAT_NO_UNROLL_LOOP
+        for (uint32_t jj = 32u; jj > 16u; --jj) {
+            const uint32_t j = jj - 1u;
+            const uint32_t dst = 224u + (j - 15u);
+            const uint32_t src = 224u + j;
+            Backend::storeu(out_T[dst] + off,
+                Backend::bit_xor(Backend::loadu(out_T[dst] + off), Backend::loadu(out_T[src] + off)));
+        }
+        cantor_basis_cvt_16_strided(out_T, 224u, 1u, off);
+        cantor_basis_cvt_16_strided(out_T, 240u, 1u, off);
+
+        const bool has_top32 = (num == 33u);
+        const uint32_t top_row = base_row + 64u;
+
+        BOBCAT_NO_UNROLL_LOOP
+        for (uint32_t grp = 0u; grp < 8u; ++grp) {
+            const uint32_t gbase = 32u * grp;
+            const uint8_t t4 = kCantor11B.tw4[grp];
+            const uint8_t t3a = kCantor11B.tw3[2u * grp];
+            const uint8_t t3b = kCantor11B.tw3[2u * grp + 1u];
+            BOBCAT_NO_UNROLL_LOOP
+            for (uint32_t r = 0u; r < 8u; ++r) {
+                typename Backend::Vec q0 = Backend::loadu(out_T[224u + r + 0u] + off);
+                typename Backend::Vec q1 = Backend::loadu(out_T[224u + r + 8u] + off);
+                typename Backend::Vec q2 = Backend::loadu(out_T[224u + r + 16u] + off);
+                typename Backend::Vec q3 = Backend::loadu(out_T[224u + r + 24u] + off);
+                cantor_radix4_fwd(gf, q0, q1, q2, q3, t4, t3a, t3b);
+                Backend::storeu(out_T[gbase + r + 0u] + off, q0);
+                Backend::storeu(out_T[gbase + r + 8u] + off, q1);
+                Backend::storeu(out_T[gbase + r + 16u] + off, q2);
+                Backend::storeu(out_T[gbase + r + 24u] + off, q3);
+            }
+            for (uint32_t sub = 0u; sub < 4u; ++sub) {
+                cantor_radix8_bottom_block(
+                    gf, out_T, 4u * grp + sub, has_top32, lam_T, top_row, kCantor11B.omega_pow32, off);
+            }
+        }
+        return;
+    }
+
+    // General M = 256 (num > 33)
+    BOBCAT_NO_UNROLL_LOOP
+    for (uint32_t u = 0u; u < 256u; ++u) {
+        Backend::storeu(out_T[u] + off,
+            (u < num) ? Backend::loadu(lam_T[base_row + 2u * u] + off) : z);
+    }
+    cantor_basis_cvt_and_afft256_fwd_stripe(gf, out_T, off);
+}
+
 #if defined(__aarch64__) || defined(_M_ARM64)
 __attribute__((noinline))
 #endif
@@ -1343,9 +2087,50 @@ static void chien_forney_batch64_stripe_step(
     apply_forney_batch64_hit(gf, sc, j, off, xi, pref, e_max, om_top, ok_m, root_m, od);
 }
 
-#if defined(__aarch64__) || defined(_M_ARM64)
+#if !defined(__GFNI__)
 __attribute__((noinline))
 #endif
+static void chien_forney_batch64_cantor_run(
+    const Gf8Tables &gf,
+    const Rs1bPlan &plan,
+    uint32_t e_max,
+    uint32_t num_ev,
+    uint32_t num_od,
+    uint32_t om_top,
+    Rs1bBatch64Scratch *sc) noexcept {
+    const uint32_t n = plan.n;
+    // Zero extra workspace bytes: sc->par_T holds eval_ev and sc->w_om_T holds eval_od!
+    BOBCAT_NO_UNROLL_LOOP
+    for (size_t off = 0u; off < 64u; off += Backend::kVecBytes) {
+        if (!Backend::any_nonzero(Backend::loadu(sc->lane_ok + off))) {
+            continue;
+        }
+        cantor_eval_poly_strided2_stripe(gf, sc->lam_T, 0u, num_ev, sc->par_T, off);
+        cantor_eval_poly_strided2_stripe(gf, sc->lam_T, 1u, num_od, sc->w_om_T, off);
+
+        BOBCAT_NO_UNROLL_LOOP
+        for (uint32_t j = 0u; j < n; ++j) {
+            const typename Backend::Vec ok_m = Backend::loadu(sc->lane_ok + off);
+            if (!Backend::any_nonzero(ok_m)) {
+                break;
+            }
+            const uint8_t xi = plan.xj_inv_aes[j];
+            const uint8_t xi2 = plan.xj_inv2_aes[j];
+            const uint32_t q = kCantor11B.inv_omega[xi2];
+            const typename Backend::Vec ev = Backend::loadu(sc->par_T[q] + off);
+            const typename Backend::Vec od = Backend::mul_const(
+                gf, Backend::loadu(sc->w_om_T[q] + off), xi);
+            const typename Backend::Vec root_m = Backend::bit_and(ok_m, Backend::cmpeq_mask(ev, od));
+            if (!Backend::any_nonzero(root_m)) {
+                continue;
+            }
+            apply_forney_batch64_hit(
+                gf, sc, j, off, xi, plan.forney_pref_aes[j], e_max, om_top, ok_m, root_m, od);
+        }
+    }
+}
+
+__attribute__((noinline))
 static void chien_forney_batch64_phase(
     const Gf8Tables &gf,
     const Rs1bPlan &plan,
@@ -1361,15 +2146,159 @@ static void chien_forney_batch64_phase(
     }
     const uint32_t om_top = deg_lam_max - 1u;
 
-    for (uint32_t j = 0u; j < n; ++j) {
-        const uint8_t xi = plan.xj_inv_aes[j];
-        const uint8_t xi2 = plan.xj_inv2_aes[j];
-        const uint8_t pref = plan.forney_pref_aes[j];
+    bool use_cantor_chien = false;
+#if defined(__GFNI__)
+    use_cantor_chien = (Backend::kVecBytes >= 32u) && (deg_lam_max >= 15u) && (deg_lam_max * n >= 2200u);
+#else
+    use_cantor_chien = (Backend::kVecBytes >= 16u) &&
+        ((Backend::kVecBytes <= 32u)
+            ? ((deg_lam_max >= 8u) && (deg_lam_max * n >= 1500u))
+            : ((deg_lam_max >= 15u) && (deg_lam_max * n >= 2200u)));
+#endif
 
+    if (use_cantor_chien) {
+        chien_forney_batch64_cantor_run(gf, plan, e_max, num_ev, num_od, om_top, sc);
+    } else {
+#if defined(__GFNI__) || defined(__aarch64__) || defined(_M_ARM64)
+        constexpr bool kHornerStep4 = true;
+#else
+        constexpr bool kHornerStep4 = (Backend::kVecBytes == 64u) || (Backend::kVecBytes == 1u);
+#endif
         BOBCAT_NO_UNROLL_LOOP
         for (size_t off = 0u; off < 64u; off += Backend::kVecBytes) {
-            chien_forney_batch64_stripe_step(
-                gf, j, xi, xi2, pref, e_max, num_ev, num_od, om_top, off, sc);
+            if (!Backend::any_nonzero(Backend::loadu(sc->lane_ok + off))) {
+                continue;
+            }
+            uint32_t j = 0u;
+            if constexpr (kHornerStep4) {
+                BOBCAT_NO_UNROLL_LOOP
+                for (; j + 4u <= n; j += 4u) {
+                    const typename Backend::Vec ok_m = Backend::loadu(sc->lane_ok + off);
+                    if (!Backend::any_nonzero(ok_m)) {
+                        j = n;
+                        break;
+                    }
+                    const uint8_t xi0 = plan.xj_inv_aes[j + 0u], xi1 = plan.xj_inv_aes[j + 1u];
+                    const uint8_t xi2 = plan.xj_inv_aes[j + 2u], xi3 = plan.xj_inv_aes[j + 3u];
+                    const uint8_t xi2_0 = plan.xj_inv2_aes[j + 0u], xi2_1 = plan.xj_inv2_aes[j + 1u];
+                    const uint8_t xi2_2 = plan.xj_inv2_aes[j + 2u], xi2_3 = plan.xj_inv2_aes[j + 3u];
+
+                    const typename Backend::Vec ev_top = Backend::loadu(sc->lam_T[2u * (num_ev - 1u)] + off);
+                    typename Backend::Vec ev0 = ev_top, ev1 = ev_top, ev2 = ev_top, ev3 = ev_top;
+                    BOBCAT_NO_UNROLL_LOOP
+                    for (uint32_t u = num_ev - 1u; u > 0u; --u) {
+                        const typename Backend::Vec cu = Backend::loadu(sc->lam_T[2u * (u - 1u)] + off);
+                        ev0 = Backend::bit_xor(Backend::mul_const(gf, ev0, xi2_0), cu);
+                        ev1 = Backend::bit_xor(Backend::mul_const(gf, ev1, xi2_1), cu);
+                        ev2 = Backend::bit_xor(Backend::mul_const(gf, ev2, xi2_2), cu);
+                        ev3 = Backend::bit_xor(Backend::mul_const(gf, ev3, xi2_3), cu);
+                    }
+
+                    const typename Backend::Vec od_top = Backend::loadu(sc->lam_T[2u * (num_od - 1u) + 1u] + off);
+                    typename Backend::Vec od0 = od_top, od1 = od_top, od2 = od_top, od3 = od_top;
+                    BOBCAT_NO_UNROLL_LOOP
+                    for (uint32_t u = num_od - 1u; u > 0u; --u) {
+                        const typename Backend::Vec cu = Backend::loadu(sc->lam_T[2u * (u - 1u) + 1u] + off);
+                        od0 = Backend::bit_xor(Backend::mul_const(gf, od0, xi2_0), cu);
+                        od1 = Backend::bit_xor(Backend::mul_const(gf, od1, xi2_1), cu);
+                        od2 = Backend::bit_xor(Backend::mul_const(gf, od2, xi2_2), cu);
+                        od3 = Backend::bit_xor(Backend::mul_const(gf, od3, xi2_3), cu);
+                    }
+                    od0 = Backend::mul_const(gf, od0, xi0);
+                    od1 = Backend::mul_const(gf, od1, xi1);
+                    od2 = Backend::mul_const(gf, od2, xi2);
+                    od3 = Backend::mul_const(gf, od3, xi3);
+
+                    const typename Backend::Vec m0 = Backend::cmpeq_mask(ev0, od0);
+                    const typename Backend::Vec m1 = Backend::cmpeq_mask(ev1, od1);
+                    const typename Backend::Vec m2 = Backend::cmpeq_mask(ev2, od2);
+                    const typename Backend::Vec m3 = Backend::cmpeq_mask(ev3, od3);
+                    const typename Backend::Vec any_m = Backend::bit_and(
+                        ok_m, Backend::bit_or(Backend::bit_or(m0, m1), Backend::bit_or(m2, m3)));
+                    if (!Backend::any_nonzero(any_m)) {
+                        continue;
+                    }
+                    // Stage hit masks and odd evaluations in dead caller scratch sc->par_T[0..7] (zero stack spills)
+                    Backend::storeu(sc->par_T[0] + off, m0);
+                    Backend::storeu(sc->par_T[1] + off, m1);
+                    Backend::storeu(sc->par_T[2] + off, m2);
+                    Backend::storeu(sc->par_T[3] + off, m3);
+                    Backend::storeu(sc->par_T[4] + off, od0);
+                    Backend::storeu(sc->par_T[5] + off, od1);
+                    Backend::storeu(sc->par_T[6] + off, od2);
+                    Backend::storeu(sc->par_T[7] + off, od3);
+                    BOBCAT_NO_UNROLL_LOOP
+                    for (uint32_t k = 0u; k < 4u; ++k) {
+                        const typename Backend::Vec cur_ok = Backend::loadu(sc->lane_ok + off);
+                        const typename Backend::Vec rk = Backend::bit_and(cur_ok, Backend::loadu(sc->par_T[k] + off));
+                        if (Backend::any_nonzero(rk)) {
+                            apply_forney_batch64_hit(
+                                gf, sc, j + k, off,
+                                plan.xj_inv_aes[j + k], plan.forney_pref_aes[j + k],
+                                e_max, om_top, cur_ok, rk, Backend::loadu(sc->par_T[4u + k] + off));
+                        }
+                    }
+                }
+            } else {
+                // 2-position Horner for 16-register non-GFNI x86-64 (AVX2 / SSSE3)
+                BOBCAT_NO_UNROLL_LOOP
+                for (; j + 2u <= n; j += 2u) {
+                    const typename Backend::Vec ok_m = Backend::loadu(sc->lane_ok + off);
+                    if (!Backend::any_nonzero(ok_m)) {
+                        j = n;
+                        break;
+                    }
+                    const uint8_t xi0 = plan.xj_inv_aes[j + 0u], xi1 = plan.xj_inv_aes[j + 1u];
+                    const uint8_t xi2_0 = plan.xj_inv2_aes[j + 0u], xi2_1 = plan.xj_inv2_aes[j + 1u];
+
+                    const typename Backend::Vec ev_top = Backend::loadu(sc->lam_T[2u * (num_ev - 1u)] + off);
+                    typename Backend::Vec ev0 = ev_top, ev1 = ev_top;
+                    BOBCAT_NO_UNROLL_LOOP
+                    for (uint32_t u = num_ev - 1u; u > 0u; --u) {
+                        const typename Backend::Vec cu = Backend::loadu(sc->lam_T[2u * (u - 1u)] + off);
+                        ev0 = Backend::bit_xor(Backend::mul_const(gf, ev0, xi2_0), cu);
+                        ev1 = Backend::bit_xor(Backend::mul_const(gf, ev1, xi2_1), cu);
+                    }
+
+                    const typename Backend::Vec od_top = Backend::loadu(sc->lam_T[2u * (num_od - 1u) + 1u] + off);
+                    typename Backend::Vec od0 = od_top, od1 = od_top;
+                    BOBCAT_NO_UNROLL_LOOP
+                    for (uint32_t u = num_od - 1u; u > 0u; --u) {
+                        const typename Backend::Vec cu = Backend::loadu(sc->lam_T[2u * (u - 1u) + 1u] + off);
+                        od0 = Backend::bit_xor(Backend::mul_const(gf, od0, xi2_0), cu);
+                        od1 = Backend::bit_xor(Backend::mul_const(gf, od1, xi2_1), cu);
+                    }
+                    od0 = Backend::mul_const(gf, od0, xi0);
+                    od1 = Backend::mul_const(gf, od1, xi1);
+
+                    const typename Backend::Vec m0 = Backend::cmpeq_mask(ev0, od0);
+                    const typename Backend::Vec m1 = Backend::cmpeq_mask(ev1, od1);
+                    if (!Backend::any_nonzero(Backend::bit_and(ok_m, Backend::bit_or(m0, m1)))) {
+                        continue;
+                    }
+                    Backend::storeu(sc->par_T[0] + off, m0);
+                    Backend::storeu(sc->par_T[1] + off, m1);
+                    Backend::storeu(sc->par_T[4] + off, od0);
+                    Backend::storeu(sc->par_T[5] + off, od1);
+                    BOBCAT_NO_UNROLL_LOOP
+                    for (uint32_t k = 0u; k < 2u; ++k) {
+                        const typename Backend::Vec cur_ok = Backend::loadu(sc->lane_ok + off);
+                        const typename Backend::Vec rk = Backend::bit_and(cur_ok, Backend::loadu(sc->par_T[k] + off));
+                        if (Backend::any_nonzero(rk)) {
+                            apply_forney_batch64_hit(
+                                gf, sc, j + k, off,
+                                plan.xj_inv_aes[j + k], plan.forney_pref_aes[j + k],
+                                e_max, om_top, cur_ok, rk, Backend::loadu(sc->par_T[4u + k] + off));
+                        }
+                    }
+                }
+            }
+            BOBCAT_NO_UNROLL_LOOP
+            for (; j < n; ++j) {
+                chien_forney_batch64_stripe_step(
+                    gf, j, plan.xj_inv_aes[j], plan.xj_inv2_aes[j], plan.forney_pref_aes[j],
+                    e_max, num_ev, num_od, om_top, off, sc);
+            }
         }
     }
 
@@ -1400,6 +2329,59 @@ static void decode_batch64_core_from_sgamma(
 }
 
 // Multi-root-parallel 64-lane transposed Horner syndrome calculator (8-way on AVX-512, 4/2/1-way elsewhere)
+__attribute__((noinline))
+static bool compute_batch64_syndromes_cantor_run(
+    const Gf8Tables &gf,
+    const Rs1bPlan &plan,
+    Rs1bBatch64Scratch *sc,
+    bool store_syn) noexcept {
+    const uint32_t n = plan.n;
+    const uint32_t r = plan.r;
+    bool any_nz = false;
+    const typename Backend::Vec z = Backend::zero();
+    BOBCAT_NO_UNROLL_LOOP
+    for (size_t off = 0u; off < 64u; off += Backend::kVecBytes) {
+        const typename Backend::Vec act = Backend::loadu(sc->active_mask + off);
+        if (!Backend::any_nonzero(act)) {
+            if (store_syn) {
+                BOBCAT_NO_UNROLL_LOOP
+                for (uint32_t i = 0u; i < r; ++i) {
+                    Backend::storeu(sc->syn_T[i] + off, z);
+                }
+            }
+            continue;
+        }
+        BOBCAT_NO_UNROLL_LOOP
+        for (uint32_t d = 0u; d < n; ++d) {
+            Backend::storeu(sc->par_T[d] + off,
+                Backend::bit_and(act, Backend::loadu(sc->rx_T[n - 1u - d] + off)));
+        }
+        BOBCAT_NO_UNROLL_LOOP
+        for (uint32_t d = n; d < 256u; ++d) {
+            Backend::storeu(sc->par_T[d] + off, z);
+        }
+        cantor_basis_cvt_and_afft256_fwd_stripe(gf, sc->par_T, off);
+
+        typename Backend::Vec acc_or = z;
+        BOBCAT_NO_UNROLL_LOOP
+        for (uint32_t i = 0u; i < r; ++i) {
+            const uint32_t u = kCantor11B.inv_omega[plan.roots1_aes[i]];
+            const typename Backend::Vec sv = Backend::loadu(sc->par_T[u] + off);
+            if (store_syn) {
+                Backend::storeu(sc->syn_T[i] + off, sv);
+            }
+            acc_or = Backend::bit_or(acc_or, sv);
+        }
+        if (Backend::any_nonzero(acc_or)) {
+            any_nz = true;
+            if (!store_syn) {
+                return true;
+            }
+        }
+    }
+    return any_nz;
+}
+
 static bool compute_batch64_syndromes(
     const Gf8Tables &gf,
     const Rs1bPlan &plan,
@@ -1408,6 +2390,17 @@ static bool compute_batch64_syndromes(
     const uint32_t n = plan.n;
     const uint32_t r = plan.r;
     bool any_nz = false;
+
+    bool use_cantor_syn = false;
+#if defined(__GFNI__)
+    use_cantor_syn = (Backend::kVecBytes >= 32u) && (r >= 20u) && (n >= 128u);
+#else
+    use_cantor_syn = (Backend::kVecBytes >= 16u) && (r * n >= 3600u);
+#endif
+
+    if (use_cantor_syn) {
+        return compute_batch64_syndromes_cantor_run(gf, plan, sc, store_syn);
+    }
 
     BOBCAT_NO_UNROLL_LOOP
     for (size_t off = 0u; off < 64u; off += Backend::kVecBytes) {
