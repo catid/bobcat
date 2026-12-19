@@ -4,6 +4,7 @@ foreach(_osd_test IN ITEMS
     differential
     noise
     perf_smoke
+    ebch_d22_optin
 )
     if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/osd/${_osd_test}.cpp")
         add_executable(test_osd_${_osd_test} "tests/osd/${_osd_test}.cpp")

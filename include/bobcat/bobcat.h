@@ -215,7 +215,8 @@ typedef struct bobcat_mlse_params_t {
 
 enum {
     BOBCAT_OSD_CUSTOM = 0u, BOBCAT_OSD_QR1H = 1u, BOBCAT_OSD_QR2H = 2u,
-    BOBCAT_OSD_EBCH128 = 3u, BOBCAT_OSD_IL2P15 = 4u
+    BOBCAT_OSD_EBCH128 = 3u, BOBCAT_OSD_IL2P15 = 4u,
+    BOBCAT_OSD_EBCH128_D22_OPTIN = 0x8003u
 };
 typedef struct bobcat_osd_params_t {
     uint32_t struct_bytes, abi_version, profile, order;

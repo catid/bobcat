@@ -218,6 +218,111 @@ static inline int64_t obs_term_hi_q16(uint16_t mag_q8, const uint32_t *floor_tbl
     return int64_t{65536} - f_floor;
 }
 
+static constexpr uint64_t kEbchD22FloorsQ64[256] = {
+#include "generated/ebch_d22_powers.inc"
+};
+
+static inline uint64_t ebch_d22_factor_q64(uint32_t cost) noexcept {
+    const uint32_t k_int = cost >> 8u;
+    const uint32_t j_rem = cost & 255u;
+    if (k_int >= 64u) {
+        return 1ULL;
+    }
+    if (j_rem == 0u) {
+        return (k_int == 0u) ? 0ULL : (uint64_t{1} << (64u - k_int));
+    }
+    return (kEbchD22FloorsQ64[j_rem] >> k_int) + 1ULL;
+}
+
+static inline uint64_t ebch_d22_upmul_q64(uint64_t x, uint64_t factor) noexcept {
+    if (factor == 0ULL) {
+        return x;
+    }
+    const __uint128_t y = static_cast<__uint128_t>(x) * static_cast<__uint128_t>(factor);
+    return static_cast<uint64_t>(y >> 64u) + (static_cast<uint64_t>(y) != 0ULL ? 1ULL : 0ULL);
+}
+
+// Conservative unvisited-shell upper bound for proven BOBCAT_OSD_EBCH128 (n=128, k=64, d_min=22).
+// Uses a fixed 192-byte stack array (dp[24]) and falls back to stock_hi_q16 on carry overflow.
+static int64_t compute_ebch128_d22_unvisited_hi_q16(
+    const OsdDecodeWorkspace *ws,
+    const uint64_t *win_limbs,
+    uint32_t q,
+    int64_t orig_common_hi_q16,
+    int64_t stock_hi_q16) noexcept {
+    if (q > 3u) {
+        return stock_hi_q16;
+    }
+    constexpr uint32_t kUnitBit = 60u;
+    auto disagree_at = [&](uint32_t col) -> uint64_t {
+        return ((win_limbs[col >> 6u] ^ ws->hard_limbs[col >> 6u]) >> (col & 63u)) & 1ULL;
+    };
+
+    uint32_t wp = 0u;
+    int d_rem = 22;
+    uint16_t agree_mags[64];
+    uint32_t n_avail = 0u;
+    for (uint32_t i = 0u; i < 64u; ++i) {
+        wp += static_cast<uint32_t>(disagree_at(ws->piv_cols[i]));
+        const uint32_t np_col = ws->nonpiv_cols[i];
+        if (disagree_at(np_col) != 0ULL) {
+            --d_rem;
+        } else {
+            agree_mags[n_avail++] = ws->mag_q8[np_col];
+        }
+    }
+    if (wp > q) {
+        return stock_hi_q16;
+    }
+    d_rem -= static_cast<int>(wp);
+    insertion_sort_u16(agree_mags, n_avail);
+
+    uint32_t need_q8[23] = {};
+    const uint32_t max_need = (n_avail < 22u) ? n_avail : 22u;
+    for (uint32_t t = 0u; t < max_need; ++t) {
+        need_q8[t + 1u] = need_q8[t] + static_cast<uint32_t>(agree_mags[t]);
+    }
+
+    const uint32_t cap = (d_rem > static_cast<int>(q + 1u)) ? static_cast<uint32_t>(d_rem) : (q + 1u);
+    uint64_t dp[24] = {};
+    dp[0] = (uint64_t{1} << kUnitBit);
+    bool overflow = false;
+    for (uint32_t i = 0u; i < 64u; ++i) {
+        const uint64_t a = ebch_d22_factor_q64(ws->piv_mag[i]);
+        if (i >= cap) {
+            const uint64_t t0 = ebch_d22_upmul_q64(dp[cap], a);
+            const uint64_t prev = dp[cap];
+            dp[cap] = prev + t0;
+            overflow |= (dp[cap] < prev);
+        }
+        const uint32_t hi_w = ((i + 1u) < cap) ? (i + 1u) : cap;
+        for (uint32_t w = hi_w; w > 0u; --w) {
+            const uint64_t prev = dp[w];
+            dp[w] = prev + ebch_d22_upmul_q64(dp[w - 1u], a);
+            overflow |= (dp[w] < prev);
+        }
+    }
+    if (overflow) {
+        return stock_hi_q16;
+    }
+
+    __uint128_t total = 0u;
+    for (uint32_t w = q + 1u; w <= cap; ++w) {
+        const int req = d_rem - static_cast<int>(w);
+        if (req > static_cast<int>(max_need)) {
+            return stock_hi_q16;
+        }
+        const uint32_t extra_cost = (req > 0) ? need_q8[req] : 0u;
+        total += ebch_d22_upmul_q64(dp[w], ebch_d22_factor_q64(extra_cost));
+    }
+    if (total == 0u) {
+        return stock_hi_q16;
+    }
+    const int64_t upper_q16 =
+        orig_common_hi_q16 - static_cast<int64_t>(64u + kUnitBit) * int64_t{65536} + ceil_log2_u128_q16(total);
+    return (upper_q16 < stock_hi_q16) ? upper_q16 : stock_hi_q16;
+}
+
 static int64_t compute_unvisited_tail_hi_q16(
     const OsdDecodeWorkspace *ws,
     uint32_t n,
@@ -496,7 +601,7 @@ static void materialize_one_shortlist_entry(
 
     uint32_t checked = BOBCAT_CHECK_REENCODE | BOBCAT_CHECK_SYNDROME | sync_check_flag;
     uint32_t failed = syn_ok ? 0u : (BOBCAT_CHECK_REENCODE | BOBCAT_CHECK_SYNDROME);
-    if (p.profile == BOBCAT_OSD_EBCH128) {
+    if (p.profile == BOBCAT_OSD_EBCH128 || p.profile == BOBCAT_OSD_EBCH128_D22_OPTIN) {
         checked |= BOBCAT_CHECK_PARITY;
         const uint32_t cwt = static_cast<uint32_t>(
             __builtin_popcountll(cw_reenc_limbs[0]) + __builtin_popcountll(cw_reenc_limbs[1]));
@@ -878,7 +983,16 @@ bobcat_status_t osd_decode_entry(
     const uint32_t n = p->n;
     const uint32_t k = p->k;
     const uint32_t m = n - k;
-    const bobcat_verify_policy_t &pol = *rx->policy;
+    const bool optin_ebch_d22 =
+        (p->profile == BOBCAT_OSD_EBCH128_D22_OPTIN && n == 128u && k == 64u);
+    bobcat_verify_policy_t pol_eff = *rx->policy;
+    if (optin_ebch_d22) {
+        if (pol_eff.tail_mode != BOBCAT_TAIL_ANALYTIC || pol_eff.model != BOBCAT_MODEL_SIGN) {
+            return BOBCAT_ERR_INVALID_ARG;
+        }
+        pol_eff.required_checks |= BOBCAT_CHECK_SYNC;
+    }
+    const bobcat_verify_policy_t &pol = pol_eff;
 
     uint32_t clamped = 0u;
     st = verify::ingest_llr_span_q8(*core_tbl, rx->data, pol.llr_scale_q16, ws->llrs_q8, &clamped);
@@ -903,6 +1017,9 @@ bobcat_status_t osd_decode_entry(
         int64_t ref_dis = 0;
         verify::score_template_q8(
             *core_tbl, ws->ref_q8, nullptr, rx->reference.count, 0u, &ref_lo, &ref_hi, &ref_dis);
+    }
+    if (optin_ebch_d22 && (rx->reference.count < 32u || !has_nonzero_ref || ref_lo < 0)) {
+        return BOBCAT_ERR_REJECTED_UNVERIFIED;
     }
 
     int64_t orig_common_lo = 0;
@@ -952,7 +1069,7 @@ bobcat_status_t osd_decode_entry(
             ws->gu_rows[r][6] = (r < 64u) ? (uint64_t{1} << r) : 0ULL;
             ws->gu_rows[r][7] = (r >= 64u) ? (uint64_t{1} << (r - 64u)) : 0ULL;
         }
-    } else if (p->profile == BOBCAT_OSD_EBCH128) {
+    } else if (p->profile == BOBCAT_OSD_EBCH128 || p->profile == BOBCAT_OSD_EBCH128_D22_OPTIN) {
         for (uint32_t r = 0u; r < 64u; ++r) {
             ws->gu_rows[r][0] = pt.ebch128_g[r][0];
             ws->gu_rows[r][1] = pt.ebch128_g[r][1];
@@ -977,6 +1094,14 @@ bobcat_status_t osd_decode_entry(
             ws->gu_rows[r][u_off + (r >> 6u)] = (uint64_t{1} << (r & 63u));
         }
     }
+    const uint32_t gu_active_limbs = u_off + 2u;
+    if (gu_active_limbs < 10u) {
+        for (uint32_t r = 0u; r < k; ++r) {
+            for (uint32_t l = gu_active_limbs; l < 10u; ++l) {
+                ws->gu_rows[r][l] = 0ULL;
+            }
+        }
+    }
 
     if (!osd_k->mrip_reduce(ws->gu_rows, n, k, ws->sorted_cols, ws->piv_cols, ws->is_piv)) {
         return BOBCAT_ERR_INVALID_ARG;
@@ -988,7 +1113,7 @@ bobcat_status_t osd_decode_entry(
         const uint16_t tc = ws->piv_cols[lo];
         ws->piv_cols[lo] = ws->piv_cols[hi];
         ws->piv_cols[hi] = tc;
-        for (uint32_t l = 0u; l < 10u; ++l) {
+        for (uint32_t l = 0u; l < gu_active_limbs; ++l) {
             const uint64_t trw = ws->gu_rows[lo][l];
             ws->gu_rows[lo][l] = ws->gu_rows[hi][l];
             ws->gu_rows[hi][l] = trw;
@@ -1337,11 +1462,41 @@ bobcat_status_t osd_decode_entry(
         }
         if (unique_best && tr.best_dis_q8 < bw_q8) {
             is_certified_ml = true;
-            if (w < max_w && pol.tail_mode == BOBCAT_TAIL_ANALYTIC) {
+            if (!optin_ebch_d22 && w < max_w && pol.tail_mode == BOBCAT_TAIL_ANALYTIC) {
                 const int64_t unvis_hi = compute_unvisited_tail_hi_q16(
                     ws, n, k, w, visited_count, orig_common_hi);
                 if (analytic_early_stop_ready(
                         ws, pol, ref_lo, orig_common_lo, orig_common_hi, prior_q16, tr, unvis_hi)) {
+                    break;
+                }
+            }
+        }
+        if (optin_ebch_d22 && unique_best && w < max_w &&
+            pol.tail_mode == BOBCAT_TAIL_ANALYTIC && pol.model == BOBCAT_MODEL_SIGN &&
+            pol.odds_bits < 30u &&
+            (ref_lo + orig_common_lo - tr.best_dis_q8 * int64_t{256} - prior_q16) >=
+                static_cast<int64_t>(pol.fa_bits + ceil_log2_u32(pol.looks)) * int64_t{65536}) {
+            uint32_t loc = 0u;
+            while (loc < tr.list_len && ws->light_list[loc].disagree_q8 != tr.best_dis_q8) {
+                ++loc;
+            }
+            if (loc < tr.list_len) {
+                uint64_t cw_prov[2] = { ws->cw0_limbs[0], ws->cw0_limbs[1] };
+                const uint32_t meta = ws->light_list[loc].meta;
+                const uint32_t wt = meta & 255u;
+                for (uint32_t fi = 0u; fi < wt; ++fi) {
+                    const uint32_t r_idx = (meta >> (8u + fi * 8u)) & 255u;
+                    cw_prov[0] ^= ws->gu_rows[r_idx][0];
+                    cw_prov[1] ^= ws->gu_rows[r_idx][1];
+                }
+                const int64_t stock_hi = compute_unvisited_tail_hi_q16(
+                    ws, n, k, w, visited_count, orig_common_hi);
+                const int64_t d22_hi = compute_ebch128_d22_unvisited_hi_q16(
+                    ws, cw_prov, w, orig_common_hi, stock_hi);
+                bobcat_verify_policy_t stricter = pol;
+                stricter.odds_bits += 1u;
+                if (analytic_early_stop_ready(
+                        ws, stricter, ref_lo, orig_common_lo, orig_common_hi, prior_q16, tr, d22_hi)) {
                     break;
                 }
             }
@@ -1378,13 +1533,20 @@ bobcat_status_t osd_decode_entry(
     ev.struct_bytes = static_cast<uint32_t>(sizeof(ev));
     ev.abi_version = BOBCAT_ABI_VERSION;
     ev.flags = (clamped != 0u ? static_cast<uint32_t>(BOBCAT_V_CLAMPED) : 0u) |
-               (equal_best_tie ? static_cast<uint32_t>(BOBCAT_V_TIE) : 0u);
+               (equal_best_tie ? static_cast<uint32_t>(BOBCAT_V_TIE) : 0u) |
+               (optin_ebch_d22 ? static_cast<uint32_t>(BOBCAT_V_EXPERIMENTAL) : 0u);
     ev.reserved = 0u;
     ev.reference_lo = ref_lo;
 
     if (pol.tail_mode == BOBCAT_TAIL_ANALYTIC) {
-        const int64_t unvisited_hi = compute_unvisited_tail_hi_q16(
+        int64_t unvisited_hi = compute_unvisited_tail_hi_q16(
             ws, n, k, completed_shell, visited_count, orig_common_hi);
+        if (optin_ebch_d22 && pol.model == BOBCAT_MODEL_SIGN && completed_shell <= 3u &&
+            (ref_lo + orig_common_lo - tr.best_dis_q8 * int64_t{256} - prior_q16) >=
+                static_cast<int64_t>(pol.fa_bits + ceil_log2_u32(pol.looks)) * int64_t{65536}) {
+            unvisited_hi = compute_ebch128_d22_unvisited_hi_q16(
+                ws, win_cw_limbs, completed_shell, orig_common_hi, unvisited_hi);
+        }
         ev.omitted_hi = verify::logadd_hi_q16(tr.omitted_visited_hi, unvisited_hi);
         if (completed_shell >= k && tr.omitted_visited_hi == BOBCAT_LOG_ZERO && ev.omitted_hi == BOBCAT_LOG_ZERO) {
             ev.flags |= BOBCAT_V_COMPLETE;
@@ -1429,7 +1591,8 @@ bobcat_status_t osd_decode_entry(
     staged_rep.iterations = 0u;
     staged_rep.trials = tr.producer_ord;
 
-    const uint32_t profile_tag = 0x05D00000u ^ ((p->profile & 0xFFu) << 8u) ^ (p->order & 0xFFu);
+    const uint32_t prof_id8 = optin_ebch_d22 ? 0x83u : (p->profile & 0xFFu);
+    const uint32_t profile_tag = 0x05D00000u ^ (prof_id8 << 8u) ^ (p->order & 0xFFu);
     VerifiedTicket ticket{};
     if (!VerifiedTicket::issue(
             &ticket, win_entry.msg_msb, req_data_bytes, profile_tag, kOsdVtcGeneration, vr)) {

@@ -265,7 +265,7 @@ bobcat_status_t validate_osd_params(const bobcat_osd_params_t *p) noexcept {
         exp_n = 208u; exp_k = 72u;
     } else if (p->profile == BOBCAT_OSD_QR2H) {
         exp_n = 352u; exp_k = 128u;
-    } else if (p->profile == BOBCAT_OSD_EBCH128) {
+    } else if (p->profile == BOBCAT_OSD_EBCH128 || p->profile == BOBCAT_OSD_EBCH128_D22_OPTIN) {
         exp_n = 128u; exp_k = 64u;
     } else if (p->profile == BOBCAT_OSD_IL2P15) {
         exp_n = 120u; exp_k = 104u;
@@ -306,7 +306,7 @@ void load_validated_osd_generator(
                 dst_g[r][w] = kOsdPresets.qr2h_g[r][w];
             }
         }
-    } else if (p->profile == BOBCAT_OSD_EBCH128) {
+    } else if (p->profile == BOBCAT_OSD_EBCH128 || p->profile == BOBCAT_OSD_EBCH128_D22_OPTIN) {
         for (uint32_t r = 0u; r < 64u; ++r) {
             dst_g[r][0] = kOsdPresets.ebch128_g[r][0];
             dst_g[r][1] = kOsdPresets.ebch128_g[r][1];

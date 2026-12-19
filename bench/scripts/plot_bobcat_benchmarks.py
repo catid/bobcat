@@ -217,10 +217,12 @@ def estimate_fer_crossing_db(
             frac = (log_t - l0) / (l1 - l0)
             return snrs_db[i] + frac * (snrs_db[i + 1] - snrs_db[i])
 
-    if smooth[0] < target_fer:
-        return snrs_db[0]
-    if smooth[-1] > target_fer:
-        return snrs_db[-1]
+    if not (smooth[0] >= target_fer >= smooth[-1]):
+        raise ValueError(
+            f"Unbracketed target_fer={target_fer:g}: smoothed FER range "
+            f"[{smooth[-1]:.6g}, {smooth[0]:.6g}] over SNRs "
+            f"[{snrs_db[0]:.2f}, {snrs_db[-1]:.2f}] dB"
+        )
     return None
 
 
