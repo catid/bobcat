@@ -1452,7 +1452,7 @@ def audit_shared_lib(so_path: Path, source_dir: Path) -> Tuple[int, List[str]]:
     raw_magic = so_path.read_bytes()[:4]
     is_macho = raw_magic in (b"\xcf\xfa\xed\xfe", b"\xfe\xed\xfa\xcf", b"\xca\xfe\xba\xbe")
     if is_macho:
-        nm_bin = pick_tool("llvm-nm-20", "llvm-nm", "nm")
+        nm_bin = pick_tool("llvm-nm-20", "llvm-nm", "llvm-nm-18", "nm")
         res = subprocess.run([nm_bin, "-gU", str(so_path)], check=True, capture_output=True, text=True)
         got_all, mo_errs = parse_macho_nm_exports(res.stdout)
         errors.extend(f"{so_path}: {e}" for e in mo_errs)
@@ -1594,6 +1594,9 @@ def audit_objects(
     return len(objs), objs_by_tier, tier_flags, errors
 
 
+MACHO64_LE = b"\xcf\xfa\xed\xfe"
+
+
 def build_symbol_tier_map(objs_by_tier: Dict[str, List[Path]], errors: List[str]) -> Dict[str, str]:
     sym_to_tier: Dict[str, str] = {}
     norm_to_tier: Dict[str, str] = {}
@@ -1602,12 +1605,16 @@ def build_symbol_tier_map(objs_by_tier: Dict[str, List[Path]], errors: List[str]
         if tier == "WASM_SIMD128":
             continue
         for obj in objs:
-            nm_out = subprocess.run([nm_bin, "-C", "--defined-only", str(obj)], check=True, capture_output=True, text=True).stdout
+            macho = obj.read_bytes()[:4] == MACHO64_LE
+            # Match llvm-objdump's raw Mach-O labels, excluding section markers.
+            cmd = ([pick_tool("llvm-nm-20", "llvm-nm", "llvm-nm-18", "nm"), "-U"]
+                   if macho else [nm_bin, "-C", "--defined-only"])
+            nm_out = subprocess.run([*cmd, str(obj)], check=True, capture_output=True, text=True).stdout
             for line in nm_out.splitlines():
                 parts = line.split(None, 2)
                 if len(parts) == 3 and parts[1] in ("T", "t", "W", "w"):
                     sym = parts[2]
-                    if sym.startswith(".L"):
+                    if sym.startswith(".L") or (macho and re.fullmatch(r"ltmp\d+", sym)):
                         continue
                     prev = sym_to_tier.get(sym)
                     if prev is not None and prev != tier:
@@ -1721,7 +1728,7 @@ def audit_disassembly_by_symbol_tier(
 
 
 def audit_arm64_linked_disassembly(
-    label: str, dis: str, sym_to_tier: Dict[str, str], errors: List[str], *, is_library_so: bool,
+    label: str, dis: str, sym_to_tier: Dict[str, str], errors: List[str], *, is_library_so: bool, macho: bool = False,
 ) -> int:
     """Check linked code with the same ISA rules as the originating objects."""
     normalized = {normalize_clone_name(k): v for k, v in sym_to_tier.items()}
@@ -1729,9 +1736,16 @@ def audit_arm64_linked_disassembly(
     # Unmapped test harness code may use ordinary ASIMD and save vectors.
     default = "BASELINE" if is_library_so else "HOST_BASELINE"
     parts = re.split(r"(?m)^[0-9a-fA-F]+ <(.+)>:$", dis)
+    seen_neon = False
     for sym, body in zip(parts[1::2], parts[2::2]):
         tier = resolve_symbol_tier(sym, sym_to_tier, normalized, set(), default)
+        # Apple test harnesses may use host-only instructions. Count only
+        # linked Bobcat bodies in them. Audit all unmapped library text.
+        if macho and tier == "HOST_BASELINE":
+            continue
         mnemonics, asm, _ = parse_disassembly_text(body)
+        if tier == "NEON_V80" and mnemonics:
+            seen_neon = True
         count += len(mnemonics)
         errors.extend(check_arm64_disassembly_rules(
             f"{label}: <{sym}>", mnemonics, asm,
@@ -1739,6 +1753,27 @@ def audit_arm64_linked_disassembly(
             check_q_spills=tier != "HOST_BASELINE",
             forbid_all_simd=tier in ("BASELINE", "SCALAR"),
         ))
+    if is_library_so and "NEON_V80" in sym_to_tier.values() and not seen_neon:
+        errors.append(f"{label}: missing linked NEON instructions")
+    return count
+
+
+def audit_linked_macho(path: Path, tiers: Dict[str, str], errors: List[str], library: bool) -> int:
+    header = path.read_bytes()[:16]
+    # Thin little-endian CPU_TYPE_ARM64, MH_DYLIB or MH_EXECUTE.
+    if (len(header) != 16 or header[:4] != MACHO64_LE
+            or struct.unpack_from("<I", header, 4)[0] != 0x0100000c
+            or struct.unpack_from("<I", header, 12)[0] != (6 if library else 2)):
+        errors.append(f"{path}: expected a linked arm64 Mach-O {'dylib' if library else 'executable'}")
+        return 0
+    objdump = pick_tool("llvm-objdump-20", "llvm-objdump", "llvm-objdump-18", "objdump")
+    dis = subprocess.run([objdump, "-d", "--section=__text", str(path)],
+                         check=True, capture_output=True, text=True).stdout
+    count = audit_arm64_linked_disassembly(
+        path.name, dis, tiers, errors, is_library_so=library, macho=True)
+    # Pure layout tests or dynamic consumers may contain no library bodies.
+    if (library and not count) or not re.search(r"(?m)^[0-9a-fA-F]+ <.+>:$", dis):
+        errors.append(f"{path}: missing linked Bobcat code or ISA symbols")
     return count
 
 
@@ -1880,6 +1915,24 @@ def run_selftest() -> None:
     expect(count == 3 and not arm_errors, f"bad ARM64 symbol ownership: {arm_errors}")
     audit_arm64_linked_disassembly("linked", linked, {"f": "SCALAR"}, arm_errors, is_library_so=False)
     expect(len(arm_errors) == 1 and "<f>" in arm_errors[0], "linked ARM64 scalar SIMD leak missed")
+
+    # The Mach-O symbol map uses raw names, including the external prefix.
+    mo_dis = ("00000000 <_core>:\n  0:\td65f03c0\tret\n"
+              "00000004 <_leaf>:\n  4:\t4e221c20\tand.16b\tv0, v1, v2\n")
+    mo_errors: List[str] = []
+    count = audit_arm64_linked_disassembly(
+        "dylib", mo_dis, {"_leaf": "NEON_V80"}, mo_errors, is_library_so=True, macho=True)
+    expect(count == 2 and not mo_errors, f"bad Mach-O symbol ownership: {mo_errors}")
+    for library in (True, False):
+        mo_errors = []
+        audit_arm64_linked_disassembly(
+            "macho", mo_dis, {"_leaf": "SCALAR"}, mo_errors, is_library_so=library, macho=True)
+        expect(any("<_leaf>" in e for e in mo_errors), "linked Mach-O scalar SIMD leak missed")
+        mo_errors = []
+        audit_arm64_linked_disassembly(
+            "macho", mo_dis + "  8:\t3d8003e0\tstr\tq0, [sp]\n",
+            {"_leaf": "NEON_V80"}, mo_errors, is_library_so=library, macho=True)
+        expect(any("<_leaf>" in e for e in mo_errors), "linked Mach-O stack spill missed")
 
     # 2. x86-64 per-tier isolation (BASELINE, SCALAR, SSSE3, AVX2, AVX2_GFNI, AVX512, AVX512_GFNI)
     expect(check_x86_single_insn("BASELINE", "pxor", "pxor %xmm0, %xmm0", "66 0f ef c0") is not None,
@@ -2168,7 +2221,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     ap.add_argument("--shared-lib", default=None, type=Path, help="Explicit libbobcat.so / .dylib path.")
     ap.add_argument("--require-shared", action="store_true", help="Fail if shared library is missing.")
     ap.add_argument("--hooks-off", action="store_true", help="Fail if any test-hook symbol exists in library artifacts.")
-    ap.add_argument("--check-linked-elfs", action="store_true", help="Disassemble libbobcat.so & linked test ELFs per symbol tier.")
+    ap.add_argument("--check-linked-elfs", action="store_true", help="Audit library and test symbols in x86-64/AArch64 ELF or arm64 Mach-O.")
     ap.add_argument("--linked-elf", action="append", default=[], type=Path, help="Extra linked ELF to audit (implies --check-linked-elfs).")
     ap.add_argument("--arm64-obj", action="append", default=[], type=Path, help="Baseline ARMv8.0-A NEON .o to audit.")
     ap.add_argument("--arm64-baseline-obj", action="append", default=[], type=Path, help="Baseline ARMv8.0-A core/scalar .o to audit.")
@@ -2262,16 +2315,16 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     if args.check_linked_elfs or args.linked_elf:
         sym_to_tier = build_symbol_tier_map(objs_by_tier, errs)
         linked_targets: List[Tuple[Path, bool]] = []
-        if so_path is not None and so_path.exists() and so_path.read_bytes()[:4] == b"\x7fELF":
+        if so_path is not None and so_path.exists() and so_path.read_bytes()[:4] in (b"\x7fELF", MACHO64_LE):
             linked_targets.append((so_path, True))
         if build_dir is not None:
             for cand in sorted(build_dir.glob("test_*")):
-                if cand.is_file() and cand.stat().st_mode & 0o111 and cand.read_bytes()[:4] == b"\x7fELF":
+                if cand.is_file() and cand.stat().st_mode & 0o111 and cand.read_bytes()[:4] in (b"\x7fELF", MACHO64_LE):
                     linked_targets.append((cand, False))
         for extra in args.linked_elf:
-            linked_targets.append((extra, extra.suffix == ".so" or ".so." in extra.name))
+            linked_targets.append((extra, extra.suffix in (".so", ".dylib") or ".so." in extra.name))
         if not linked_targets:
-            errs.append("--check-linked-elfs specified, but 0 linked ELF binaries were discovered")
+            errs.append("--check-linked-elfs specified, but 0 linked ELF or Mach-O binaries were discovered")
         else:
             seen_lnk: Set[Path] = set()
             for lp, is_so in linked_targets:
@@ -2279,8 +2332,15 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 if rlp in seen_lnk:
                     continue
                 seen_lnk.add(rlp)
-                audit_linked_elf(lp, sym_to_tier, tier_flags, errs, is_library_so=is_so)
+                if lp.is_file() and lp.read_bytes()[:4] == MACHO64_LE:
+                    if not audit_linked_macho(lp, sym_to_tier, errs, is_so):
+                        continue
+                else:
+                    if not audit_linked_elf(lp, sym_to_tier, tier_flags, errs, is_library_so=is_so):
+                        continue
                 verified_linked += 1
+            if not verified_linked:
+                errs.append("No linked Bobcat instructions verified")
 
     for arm_obj in args.arm64_obj:
         n_objs += 1
@@ -2355,9 +2415,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     if verified_hooks > 0:
         parts.append(f"hooks-off verified ({verified_hooks} artifact(s))")
     if verified_shared:
-        parts.append(f"shared-lib ABI verified ({n_exports}/50 @@BOBCAT_1.0 exports)")
+        abi = "Mach-O" if so_path.read_bytes()[:4] == MACHO64_LE else "@@BOBCAT_1.0"
+        parts.append(f"shared-lib ABI verified ({n_exports}/50 {abi} exports)")
     if verified_linked > 0:
-        parts.append(f"linked-ELF per-symbol ISA verified ({verified_linked} binary/binaries)")
+        parts.append(f"linked per-symbol ISA verified ({verified_linked} binary/binaries)")
 
     print("PASS: " + "; ".join(parts) + ".")
     return 0

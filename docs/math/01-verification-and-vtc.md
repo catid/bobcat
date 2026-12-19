@@ -10,7 +10,7 @@ This chapter derives the exact fixed-point LLR arithmetic, null-hypothesis tail 
 
 ## 1. Sign Convention, Quantization & Overflow-Safe `Q8` Ingest
 
-At unit gain the [NEON ingest path](../../code_math.md) clips the signed minimum before widening and accumulates clipping flags across vectors.
+At unit gain the [NEON ingest path](../../code_math.md) clips the signed minimum before widening and detects clipping from the minimum input across vectors and any clipped tail sample.
 
 ### 1.1 Canonical LLR Units and Symmetric Clamping
 

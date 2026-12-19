@@ -158,10 +158,9 @@ static inline void short_check(const uint16_t *__restrict__ cols, int16_t *__res
         if constexpr (Degree % 2) previous = vld1_lane_s8(messages + Degree - 1, previous, Degree - 1);
     }
     const int16x8_t diff = vsubw_s8(values, previous);
-    const int16x8_t pair_sign = veorq_s16(diff, vrev32q_s16(diff));
-    const int16x8_t half_sign = veorq_s16(pair_sign, vrev64q_s16(pair_sign));
-    const int16x8_t other_sign = vshrq_n_s16(veorq_s16(
-        veorq_s16(diff, half_sign), vextq_s16(half_sign, half_sign, 4)), 15);
+    const int16x8_t signs = vshrq_n_s16(diff, 15);
+    const int16x8_t parity = vdupq_n_s16(-(vaddvq_s16(signs) & 1));
+    const int16x8_t other_sign = veorq_s16(signs, parity);
     const uint16x8_t mag = vminq_u16(vreinterpretq_u16_s16(vabsq_s16(diff)), vdupq_n_u16(127));
     const uint16x8_t x = vornq_u16(mag, vld1q_u16(kActiveMask16[Degree]));
     const uint16x8_t sibling = vrev32q_u16(x);

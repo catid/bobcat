@@ -14,7 +14,11 @@
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
+#if defined(__linux__)
 #include <sched.h>
+#elif defined(__APPLE__)
+#include <pthread.h>
+#endif
 #include <vector>
 
 #define CHECK(cond)                                                            \
@@ -98,6 +102,9 @@ static void pin_to_single_core() noexcept {
     CPU_ZERO(&mask);
     CPU_SET(best_c, &mask);
     (void)::sched_setaffinity(0, sizeof(mask), &mask);
+#elif defined(__APPLE__)
+    // A scheduling preference only. Darwin offers no Linux-style core pin.
+    (void)pthread_set_qos_class_self_np(QOS_CLASS_USER_INITIATED, 0);
 #endif
 }
 
@@ -132,7 +139,16 @@ static double measure_k_ft8_bp25_us(uint32_t active_isa) {
         }
     };
 
+#if defined(__APPLE__)
+    // Allow the scheduler to ramp up before the first warm measurement.
+    // The 32-call warmup can finish in less than one millisecond.
+    const uint64_t warm_start = now_ns();
+    do {
+        for (int w = 0; w < 32; ++w) run_once();
+    } while (now_ns() - warm_start < 20000000u);
+#else
     for (int w = 0; w < 32; ++w) run_once();
+#endif
 
     std::vector<double> samples;
     for (int r = 0; r < 15; ++r) {

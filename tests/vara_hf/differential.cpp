@@ -133,6 +133,38 @@ int main() {
         }
     }
 
+    // A repeated zero-symbol path gives the same end-state costs after
+    // the first pass, apart from the mandatory bias on every branch.
+    // Recompute all four passes independently of the decoder shortcut.
+    const int32_t biases[] = {1, 8, 9, 4093, 5460, 65532};
+    for (int32_t bias : biases) {
+        int32_t bm[64][4];
+        for (auto &row : bm) {
+            row[0] = bias;
+            row[1] = row[2] = bias + 1;
+            row[3] = bias + 2;
+        }
+        for (uint32_t idx = 0; idx < num_ctxs; ++idx) {
+            const auto *table = bobcat::vara_hf::resolve_vara_kernels(active_ctxs[idx].active_isa);
+            Pass current{}, previous{};
+            for (unsigned pass = 0; pass < 4; ++pass) {
+                for (unsigned st = 0; st < 256; ++st) current.origin[0][st] = static_cast<uint8_t>(st);
+                table->wava_k9_pass_64(current.m[0], current.m[1], current.origin[0],
+                                      current.origin[1], bm, current.pred);
+                if (pass >= 1) {
+                    for (unsigned st = 0; st < 256; ++st) {
+                        CHECK(current.m[0][st] - previous.m[0][st] == 64 * bias);
+                    }
+                }
+                if (pass >= 2) {
+                    CHECK(memcmp(current.origin, previous.origin, sizeof(current.origin)) == 0);
+                    CHECK(memcmp(current.pred, previous.pred, sizeof(current.pred)) == 0);
+                }
+                previous = current;
+            }
+        }
+    }
+
     void *ws_s = nullptr, *ws_t = nullptr, *st_s = nullptr, *st_t = nullptr;
     CHECK(posix_memalign(&ws_s, 64u, 2097152u) == 0);
     CHECK(posix_memalign(&ws_t, 64u, 2097152u) == 0);
@@ -193,6 +225,55 @@ int main() {
             const uint32_t expected = __builtin_popcount(mask) >= 5 ? 2304885u * 1024u : 1u;
             CHECK(variances[mask] == expected);
             CHECK(llrs[mask] == 0);
+        }
+    }
+
+    // Check the nine-pilot median against all binary inputs. The median
+    // changes exactly at five large magnitudes. Include both a saturated
+    // block and a single unsaturated lane in every vector position.
+    {
+        bobcat_qrn_params_t qp = {sizeof(qp), BOBCAT_ABI_VERSION, 1u, 32u, 9u, 4096u, 65536u, 0u};
+        int16_t res[9], mat[32], expected[32], got[32];
+        for (unsigned mask = 0; mask < 512; ++mask) {
+            unsigned high = 0;
+            for (unsigned i = 0; i < 9; ++i) {
+                high += (mask >> i) & 1u;
+                res[i] = (mask & (1u << i)) ? -128 : 1;
+            }
+            for (unsigned i = 0; i < 32; ++i) mat[i] = i & 1u ? -32768 : 3900;
+            if (mask & 32u) mat[mask & 31u] = 1;
+            uint32_t variance = 0;
+            CHECK(bobcat_vara_hf_qrn(&scalar_ctx, &qp, {res, sizeof(res)}, {mat, sizeof(mat)},
+                    {&variance, sizeof(variance)}, {expected, sizeof(expected)}) == BOBCAT_OK);
+            CHECK(variance == (high >= 5 ? 36014u : 4096u));
+            for (uint32_t ci = 0; ci < num_ctxs; ++ci) {
+                uint32_t v = 0;
+                CHECK(bobcat_vara_hf_qrn(&active_ctxs[ci], &qp, {res, sizeof(res)}, {mat, sizeof(mat)},
+                        {&v, sizeof(v)}, {got, sizeof(got)}) == BOBCAT_OK);
+                CHECK(v == variance && memcmp(got, expected, sizeof(got)) == 0);
+            }
+        }
+    }
+
+    // Probe both saturation cutoffs, the unit multiplier and vector tails.
+    // A zero in any lane must prevent a nonzero all-saturated result.
+    constexpr uint32_t unit = 1549082005u >> 9;
+    const uint32_t variances[] = {0, 738, 739, 4096, 2097151, 2097152, 2097153,
+                                  unit - 1, unit, unit + 1, UINT32_MAX};
+    for (uint32_t v : variances) {
+        for (unsigned n = 7; n <= 17; ++n) {
+            int16_t in[17], ref[17]{};
+            for (unsigned j = 0; j <= n; ++j) {
+                for (unsigned i = 0; i < n; ++i) in[i] = (i & 1) ? -32768 : 4096;
+                if (j < n) in[j] = static_cast<int16_t>(j % 3 == 0 ? 0 : j % 3 == 1 ? 1 : -4095);
+                bobcat::vara_hf::kVaraTableScalar.qrn_scale_tones(in, n, 4096, v, ref);
+                for (uint32_t ci = 0; ci < num_ctxs; ++ci) {
+                    const auto *table = bobcat::vara_hf::resolve_vara_kernels(active_ctxs[ci].active_isa);
+                    int16_t got[17]{};
+                    table->qrn_scale_tones(in, n, 4096, v, got);
+                    CHECK(memcmp(got, ref, sizeof(ref)) == 0);
+                }
+            }
         }
     }
 

@@ -57,25 +57,25 @@ static void normalize_llr_impl(
         if (op_mode == 1u) {
             const int16_t *in = static_cast<const int16_t *>(src);
             const int16x8_t limit = vdupq_n_s16(-32767);
-            uint16x8_t clipped = zero_u16;
+            int16x8_t lowest = zero_s16;
             for (; i + 8u <= count; i += 8u) {
                 const int16x8_t x = vld1q_s16(in + i);
-                clipped = vorrq_u16(clipped, vcltq_s16(x, limit));
+                lowest = vminq_s16(lowest, x);
                 vst1q_s16(out + i, vmaxq_s16(x, limit));
             }
-            clamped = vmaxvq_u16(clipped) != 0u;
+            clamped = vminvq_s16(lowest) == -32768;
         } else {
             const int8_t *in = static_cast<const int8_t *>(src);
             const int8x16_t limit = vdupq_n_s8(-127);
-            uint8x16_t clipped = vdupq_n_u8(0);
+            int8x16_t lowest = vdupq_n_s8(0);
             for (; i + 16u <= count; i += 16u) {
                 const int8x16_t x = vld1q_s8(in + i);
-                clipped = vorrq_u8(clipped, vcltq_s8(x, limit));
+                lowest = vminq_s8(lowest, x);
                 const int8x16_t v = vmaxq_s8(x, limit);
                 vst1q_s16(out + i, vshll_n_s8(vget_low_s8(v), 5));
                 vst1q_s16(out + i + 8u, vshll_high_n_s8(v, 5));
             }
-            clamped = vmaxvq_u8(clipped) != 0u;
+            clamped = vminvq_s8(lowest) == -128;
         }
     } else if (op_mode == 0u) {
         const int8_t *in8 = static_cast<const int8_t *>(src);

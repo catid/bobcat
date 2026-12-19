@@ -359,7 +359,12 @@ struct CtrlWorkspace {
     alignas(64) uint64_t ebch_g_sys[64][2];
     alignas(64) uint64_t ebch_u_mat[64];
     alignas(64) uint64_t ebch_p_rows[64];
-    uint32_t ebch_byte_lut[8][256];
+    // Only one control decoder runs per call. Neither member overlaps
+    // the survivor rows, proposals or the verification workspace.
+    union {
+        uint32_t ebch_byte_lut[8][256];
+        int32_t wava_start[256];
+    };
     uint32_t ctrl_nib_dis_lut[32][16];
     uint16_t ebch_piv_mag[64];
     uint16_t ebch_np_mag[64];
@@ -471,13 +476,35 @@ static void run_wava_k9_proposals(
     }
 #endif
 
+    bool reuse_paths = false;
     for (uint32_t pass = 0u; pass < 4u; ++pass) {
-        for (uint32_t s = 0u; s < 256u; ++s) {
-            ws->wava_o0[s] = static_cast<uint8_t>(s);
+        if (!reuse_paths) {
+            if (pass == 1u) {
+                __builtin_memcpy(ws->wava_start, ws->wava_m0, sizeof(ws->wava_m0));
+            }
+            for (uint32_t s = 0u; s < 256u; ++s) {
+                ws->wava_o0[s] = static_cast<uint8_t>(s);
+            }
+            vk.wava_k9_pass_64(ws->wava_m0, ws->wava_m1, ws->wava_o0, ws->wava_o1,
+                               bm4_seq, ws->wava_pred);
+            if (pass == 1u) {
+                // Packed passes have restored the full metrics and their
+                // common offset. Both rows use the same branch-cost unit.
+                // Adding one constant to every input metric preserves every
+                // comparison (including ties) and translates every output by
+                // that constant. Four passes cost at most 512 * 32767.
+                const int32_t delta = ws->wava_m0[0] - ws->wava_start[0];
+                reuse_paths = true;
+                for (uint32_t s = 1u; s < 256u; ++s) {
+                    if (ws->wava_m0[s] - ws->wava_start[s] != delta) {
+                        reuse_paths = false;
+                        break;
+                    }
+                }
+            }
         }
-        // 64 even steps ping-ponging m0<->m1 and o0<->o1 leave final state back in wava_m0 and wava_o0!
-        vk.wava_k9_pass_64(ws->wava_m0, ws->wava_m1, ws->wava_o0, ws->wava_o1, bm4_seq, ws->wava_pred);
 
+        // Trace all four passes in order, including repeated closed paths.
         for (uint32_t s = 0u; s < 256u; ++s) {
             if (ws->wava_o0[s] != static_cast<uint8_t>(s)) {
                 continue;
@@ -2396,7 +2423,10 @@ bobcat_status_t qrn_entry(
         if (uint64_t{4} * static_cast<uint64_t>(v) > uint64_t{81} * static_cast<uint64_t>(p->nominal_q24)) {
             vk->qrn_scale_tones(src_t, T, 0, 0u, dst_t);
         } else {
-            const int32_t a = 4096 + 3 * static_cast<int32_t>(isqrt_u32(v));
+            // When the multiplier is at least one, magnitudes above 4096
+            // saturate even at the smallest possible winsorization limit.
+            const int32_t a = v <= (1549082005u >> 9u) ? 4096
+                : 4096 + 3 * static_cast<int32_t>(isqrt_u32(v));
             vk->qrn_scale_tones(src_t, T, a, v, dst_t);
         }
     }

@@ -5,6 +5,7 @@
  */
 
 #include "bobcat/bobcat.h"
+#include "viterbi/kernels.hpp"
 
 #include <stdint.h>
 #include <initializer_list>
@@ -83,6 +84,21 @@ int main() {
     }
     REQUIRE(num_ctx >= 2u);
     REQUIRE(ctxs[0].active_isa == BOBCAT_ISA_SCALAR);
+
+    // Widen before negating the signed minimum. Include every tail length
+    // and check that stores stop after the last four-cost record.
+    const int16_t pairs[] = {-32768, -32768, 1, 0, 32767, -1, 0, -32768,
+                             32767, 32767, -1, 1, -32768, 32767, 0, 0};
+    for (uint32_t steps = 1; steps <= 8; ++steps) {
+        int32_t ref[32]{};
+        bobcat::viterbi::kViterbiScalar.build_step_bm4_unp(pairs, steps, ref);
+        for (size_t i = 0; i < num_ctx; ++i) {
+            int32_t got[32]{};
+            const auto *table = bobcat::viterbi::resolve_viterbi_kernels(ctxs[i].active_isa);
+            table->build_step_bm4_unp(pairs, steps, got);
+            REQUIRE(memcmp(ref, got, sizeof(ref)) == 0);
+        }
+    }
 
     bobcat_verify_policy_t pol{};
     REQUIRE(bobcat_verify_policy_init(&pol, sizeof(pol)) == BOBCAT_OK);

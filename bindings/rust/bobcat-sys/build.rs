@@ -496,7 +496,7 @@ fn main() {
     let _ = fs::remove_dir_all(&obj_dir);
     fs::create_dir_all(&obj_dir).expect("create bobcat_objs dir");
 
-    let baseline_flags: Vec<String> = match target_arch.as_str() {
+    let mut baseline_flags: Vec<String> = match target_arch.as_str() {
         "x86_64" => x86_baseline_flags(),
         "aarch64" => ARM64_BASELINE_FLAGS.iter().map(|s| (*s).to_string()).collect(),
         _ => Vec::new(),
@@ -561,6 +561,15 @@ fn main() {
     core_sources.retain(|p| seen_core.insert(p.clone()));
     let mut seen_simd = BTreeSet::new();
     simd_tus.retain(|t| seen_simd.insert(t.rel_path.clone()));
+
+    // Match BobcatISA.cmake: Darwin's default CPU can enable post-v8.0
+    // instructions even when -march is specified.
+    if target_arch == "aarch64" && target_os == "macos" {
+        baseline_flags.insert(0, "-mcpu=generic".to_string());
+        for tu in &mut simd_tus {
+            tu.flags.insert(0, "-mcpu=generic".to_string());
+        }
+    }
 
     let mut dispatch_defs: Vec<String> = Vec::new();
     let mut jobs: Vec<CompileJob> = Vec::new();

@@ -47,6 +47,25 @@ static void qrn_scale_tones_neon(
         return;
     }
 
+    // A tone with magnitude m saturates if m * 1549082005 >= v * 2^21.
+    // m * 512 >= v is a conservative sufficient condition. Only skip the
+    // exact scaling loop if the entire block, including clipping, qualifies.
+    if ((tones & 7u) == 0u && variance_q24 <= 4096u * 512u && winsor_a >= 4096) {
+        uint16x8_t least = vdupq_n_u16(32768);
+        for (size_t j = 0; j < tones; j += 8) {
+            const int16x8_t y = vld1q_s16(matched_q12 + j);
+            least = vminq_u16(least, vreinterpretq_u16_s16(vabsq_s16(y)));
+        }
+        if (static_cast<uint32_t>(vminvq_u16(least)) * 512u >= variance_q24) {
+            for (size_t j = 0; j < tones; j += 8) {
+                const int16x8_t y = vld1q_s16(matched_q12 + j);
+                vst1q_s16(out_llrs_q8 + j, vbslq_s16(vcltzq_s16(y), vdupq_n_s16(-4096),
+                                                      vdupq_n_s16(4096)));
+            }
+            return;
+        }
+    }
+
     const uint64_t den = static_cast<uint64_t>(variance_q24) << 9u;
     uint32_t sh = 20u;
     while (sh < 31u && ((uint64_t{1549082005} << (sh + 1u)) / den) < (uint64_t{1} << 32u)) {
@@ -114,42 +133,54 @@ struct WavaIndices {
     }
 };
 
+// The second four butterflies exchange the two branch costs. Build the
+// byte selectors once and keep both origin and predecessor data in bytes.
+static_assert([] {
+    for (unsigned h = 0; h < 128; ++h) {
+        if (kWavaK9Br0[h ^ 4] != (kWavaK9Br0[h] ^ 3) ||
+            kWavaK9Br0[h ^ 2] != (kWavaK9Br0[h] ^ 3)) return false;
+    }
+    return true;
+}());
+
+static inline uint16x8_t wava_four(
+    const int32_t *prev, int32_t *next, int32x4_t cost, int32x4_t comp) noexcept {
+    const int32x4_t a = vld1q_s32(prev);
+    const int32x4_t b = vld1q_s32(prev + 128);
+    const int32x4_t e0 = vaddq_s32(a, cost), e1 = vaddq_s32(b, comp);
+    const int32x4_t o0 = vaddq_s32(a, comp), o1 = vaddq_s32(b, cost);
+    const int32x4_t even = vminq_s32(e0, e1), odd = vminq_s32(o0, o1);
+    vst1q_s32(next, vzip1q_s32(even, odd));
+    vst1q_s32(next + 4, vzip2q_s32(even, odd));
+    // Strict comparisons keep the lower predecessor on a tie.
+    return vcombine_u16(vmovn_u32(vcltq_s32(e1, e0)), vmovn_u32(vcltq_s32(o1, o0)));
+}
+
 static void wava_k9_step_256_neon(
     const int32_t *prev_metric, const uint8_t *prev_origin, const int32_t *bm4,
     int32_t *next_metric, uint8_t *next_origin, uint8_t *pred_state_out) noexcept {
     alignas(16) static constexpr WavaIndices<4> indices;
     const uint8x16_t bm = vreinterpretq_u8_s32(vld1q_s32(bm4));
-    const uint8x16_t rev = vrev64q_u8(vrev32q_u8(bm));
-    const uint8x16_t comp = vextq_u8(rev, rev, 8);
-    static constexpr uint8_t base[8] = {0, 0, 1, 1, 2, 2, 3, 3};
-    uint8x8_t pred = vld1_u8(base);
-    for (uint32_t h = 0; h < 128u; h += 4u) {
-        const uint8x16_t idx = vld1q_u8(indices.bytes + 4u * h);
-        const int32x4_t a = vreinterpretq_s32_u8(vqtbl1q_u8(bm, idx));
-        const int32x4_t b = vreinterpretq_s32_u8(vqtbl1q_u8(comp, idx));
-        const int32x4_t m0 = vld1q_s32(prev_metric + h);
-        const int32x4_t m1 = vld1q_s32(prev_metric + h + 128u);
-        const int32x4_t e0 = vaddq_s32(m0, a);
-        const int32x4_t e1 = vaddq_s32(m1, b);
-        const int32x4_t d0 = vaddq_s32(m0, b);
-        const int32x4_t d1 = vaddq_s32(m1, a);
-        const int32x4_t even = vminq_s32(e0, e1);
-        const int32x4_t odd = vminq_s32(d0, d1);
-        vst1q_s32(next_metric + 2u * h, vzip1q_s32(even, odd));
-        vst1q_s32(next_metric + 2u * h + 4u, vzip2q_s32(even, odd));
-
-        // Narrow strict comparison masks before selecting byte-sized origins.
-        const uint16x4_t me = vmovn_u32(vcltq_s32(e1, e0));
-        const uint16x4_t mo = vmovn_u32(vcltq_s32(d1, d0));
-        const uint8x8_t picks = vmovn_u16(vzip1q_u16(vcombine_u16(me, me), vcombine_u16(mo, mo)));
-        uint32_t lo, hi;
-        __builtin_memcpy(&lo, prev_origin + h, 4);
-        __builtin_memcpy(&hi, prev_origin + h + 128u, 4);
-        const uint8x8_t o0 = vreinterpret_u8_u32(vdup_n_u32(lo));
-        const uint8x8_t o1 = vreinterpret_u8_u32(vdup_n_u32(hi));
-        vst1_u8(next_origin + 2u * h, vbsl_u8(picks, vzip1_u8(o1, o1), vzip1_u8(o0, o0)));
-        vst1_u8(pred_state_out + 2u * h, vorr_u8(pred, vand_u8(picks, vdup_n_u8(128))));
-        pred = vadd_u8(pred, vdup_n_u8(4));
+    const uint8x16_t base = {0,0,1,1,2,2,3,3,4,4,5,5,6,6,7,7};
+    #if defined(__clang__)
+    #pragma clang loop unroll(disable)
+    #endif
+    for (uint32_t h = 0; h < 128; h += 8) {
+        const int32x4_t cost = vreinterpretq_s32_u8(
+            vqtbl1q_u8(bm, vld1q_u8(indices.bytes + 4 * h)));
+        const int32x4_t comp = vextq_s32(cost, cost, 2);
+        const uint16x8_t lo = wava_four(prev_metric + h, next_metric + 2 * h, cost, comp);
+        const uint16x8_t hi = wava_four(prev_metric + h + 4, next_metric + 2 * h + 8, comp, cost);
+        const uint8x16_t masks = vuzp1q_u8(vreinterpretq_u8_u16(lo), vreinterpretq_u8_u16(hi));
+        const uint8x16_t order = {0,4,1,5,2,6,3,7,8,12,9,13,10,14,11,15};
+        const uint8x16_t pick = vqtbl1q_u8(masks, order);
+        const uint8x16_t origins = vcombine_u8(vld1_u8(prev_origin + h),
+                                              vld1_u8(prev_origin + h + 128));
+        const uint8x16_t pred = vorrq_u8(vaddq_u8(base, vdupq_n_u8(static_cast<uint8_t>(h))),
+                                        vandq_u8(pick, vdupq_n_u8(128)));
+        vst1q_u8(next_origin + 2 * h, vbslq_u8(pick, vzip2q_u8(origins, origins),
+                                                   vzip1q_u8(origins, origins)));
+        vst1q_u8(pred_state_out + 2 * h, pred);
     }
 }
 

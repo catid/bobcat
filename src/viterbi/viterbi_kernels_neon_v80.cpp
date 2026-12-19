@@ -379,7 +379,20 @@ static void wava_closed_origins_impl(
 
 static void build_step_bm4_unp_impl(
     const int16_t *llrs_q8, uint32_t total_steps, int32_t *step_bm4) noexcept {
-    kern::scalar_build_step_bm4_unp_range(llrs_q8, 0u, total_steps, step_bm4);
+    uint32_t t = 0;
+    for (; t + 4u <= total_steps; t += 4u) {
+        const int16x4x2_t input = vld2_s16(llrs_q8 + 2u * t);
+        const int32x4_t a = vmovl_s16(input.val[0]);
+        const int32x4_t b = vmovl_s16(input.val[1]);
+        const int32x4_t zero = vdupq_n_s32(0);
+        const int32x4_t base = vaddq_s32(vmaxq_s32(vnegq_s32(a), zero),
+                                          vmaxq_s32(vnegq_s32(b), zero));
+        // Selecting bit one adds the signed LLR to the zero-bit cost.
+        const int32x4x4_t costs = {{base, vaddq_s32(base, b), vaddq_s32(base, a),
+                                    vaddq_s32(base, vaddq_s32(a, b))}};
+        vst4q_s32(step_bm4 + 4u * t, costs);
+    }
+    kern::scalar_build_step_bm4_unp_range(llrs_q8, t, total_steps, step_bm4);
 }
 
 } // namespace
