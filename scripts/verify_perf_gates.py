@@ -1207,6 +1207,18 @@ MANDATORY_RELEASE_V2_QUALITY_PAIRS: Dict[str, Tuple[str, float]] = {
     "P_golay_m17_public_np": ("ref_golay_hard_t3_np", 1.50),
 }
 
+# Complete implied golden.csv ISA selector ladders from Auto's resolved active ISA (R8 P0-02),
+# matching include/bobcat/bobcat.h, src/core/dispatch.cpp:compute_isa_bitmask, and bench_bobcat.cpp:kAllTiers.
+IMPLIED_GOLDEN_ISA_LADDER: Dict[str, Tuple[str, ...]] = {
+    "Scalar": ("Auto", "Scalar"),
+    "SSSE3": ("Auto", "Scalar", "SSSE3"),
+    "AVX2": ("Auto", "Scalar", "SSSE3", "AVX2"),
+    "AVX2_GFNI": ("Auto", "Scalar", "SSSE3", "AVX2", "AVX2_GFNI"),
+    "AVX512": ("Auto", "Scalar", "SSSE3", "AVX2", "AVX512"),
+    "AVX512_GFNI": ("Auto", "Scalar", "SSSE3", "AVX2", "AVX2_GFNI", "AVX512", "AVX512_GFNI"),
+    "NEON": ("Auto", "Scalar", "NEON"),
+}
+
 ALLOWED_GRID_TOP_KEYS: Tuple[str, ...] = (
     "version",
     "milestone",
@@ -1437,6 +1449,21 @@ def evaluate_csv_bundle(
     base_is_release_v2 = _bundle_is_release_v2(base_csvs, "baseline") if require_release_inventory else False
     cand_is_release_v2 = _bundle_is_release_v2(cand_csvs, "candidate") if require_release_inventory else False
 
+    def _extract_latency_auto_isas(bundle_map: Dict[str, str], side_tag: str) -> Set[str]:
+        if "latency.csv" not in bundle_map:
+            return set()
+        l_rows, l_err = _parse_csv_strict(bundle_map["latency.csv"], LATENCY_COLS, f"{side_tag}/latency.csv")
+        if l_err:
+            return set()
+        return {
+            r["active"].strip()
+            for r in l_rows
+            if r.get("impl", "").strip() == "bobcat" and r.get("selector", "").strip() == "Auto"
+        }
+
+    base_lat_auto_isas = _extract_latency_auto_isas(base_csvs, "baseline") if require_release_inventory else set()
+    cand_lat_auto_isas = _extract_latency_auto_isas(cand_csvs, "candidate") if require_release_inventory else set()
+
     for req_name, cols in (
         ("latency.csv", LATENCY_COLS),
         ("quality.csv", QUALITY_COLS),
@@ -1513,6 +1540,14 @@ def evaluate_csv_bundle(
                         if r.get("decisions_hash", "") in (r.get("seed_hash", ""), r.get("input_hash", "")):
                             errors.append(
                                 f"{tag}/quality.csv cell {r['cell']}: degenerate decisions_hash colliding with seed/input"
+                            )
+                        if r["pair"] in PINNED_RELEASE_QUALITY_EXPOSURE and (
+                            r["snr_cdb"] != str(snr_i) or r["cell"] != f"{r['pair']}_{snr_i}"
+                        ):
+                            errors.append(
+                                f"{tag}/quality.csv ({r['pair']}, {r['impl']}, {r['snr_cdb']}, {r['shard']}): "
+                                f"non-canonical (cell, snr_cdb)=('{r['cell']}', '{r['snr_cdb']}') != "
+                                f"('{r['pair']}_{snr_i}', '{snr_i}')"
                             )
                     key = (r["cell"], r["impl"], r["snr_cdb"], r["shard"])
                     if key in idx_map:
@@ -1610,21 +1645,46 @@ def evaluate_csv_bundle(
                     if c_co * b_fr < b_co * c_fr:
                         errors.append(f"quality.csv {qk}: correct-frame rate regressed ({c_co}/{c_fr} < {b_co}/{b_fr})")
 
-            # R2 P0-02: Bidirectional baseline/candidate point-set parity when protocol split matches
-            # (permitting newly added MANDATORY_RELEASE_V2_QUALITY_PAIRS shard-0 rows on v1.0.0 -> release_v2 migration)!
+            # R2 P0-02 & R8 P0-01: Bidirectional baseline/candidate point-set parity when protocol split matches
+            # (permitting ONLY exact approved MANDATORY_RELEASE_V2_QUALITY_PAIRS shard-0 rows with canonical
+            # cell, SNR grid point, and implementation identities on additive v1.0.0 -> release_v2 migration)!
             if b_q_splits and c_q_splits == b_q_splits:
                 allowed_mig_q_pairs = (
-                    set(MANDATORY_RELEASE_V2_QUALITY_PAIRS.keys())
+                    dict(MANDATORY_RELEASE_V2_QUALITY_PAIRS)
                     if (require_release_inventory and not base_is_release_v2 and cand_is_release_v2)
-                    else set()
+                    else {}
                 )
+                is_cand_v2_split = "release_v2" in c_q_splits
+
+                def _is_exempt_v2_mig_q_key(qk_cand: Tuple[str, str, str, str]) -> bool:
+                    cr_cand = c_q[qk_cand]
+                    p_id = cr_cand["pair"]
+                    if p_id not in allowed_mig_q_pairs:
+                        return False
+                    if qk_cand[3] != "0" or cr_cand["shard"] != "0":
+                        return False
+                    if p_id not in PINNED_RELEASE_QUALITY_EXPOSURE:
+                        return False
+                    s_min, s_max1, s_max2, s_step, _efr, _etx, _ern = PINNED_RELEASE_QUALITY_EXPOSURE[p_id]
+                    try:
+                        snr_i = int(cr_cand["snr_cdb"])
+                    except ValueError:
+                        return False
+                    if cr_cand["snr_cdb"] != str(snr_i) or qk_cand[2] != str(snr_i):
+                        return False
+                    exp_snrs = range(s_min, (s_max2 if is_cand_v2_split else s_max1) + 1, s_step)
+                    if snr_i not in exp_snrs:
+                        return False
+                    exp_cell = f"{p_id}_{snr_i}"
+                    if cr_cand["cell"] != exp_cell or qk_cand[0] != exp_cell:
+                        return False
+                    exp_riv, _min_g = allowed_mig_q_pairs[p_id]
+                    if cr_cand["impl"] not in ("bobcat", exp_riv) or qk_cand[1] != cr_cand["impl"]:
+                        return False
+                    return True
+
                 extra_q_keys = sorted(
-                    k
-                    for k in (set(c_q.keys()) - set(b_q.keys()))
-                    if not (
-                        k[3] == "0"
-                        and any(k[0].startswith(f"{mp}_") for mp in allowed_mig_q_pairs)
-                    )
+                    k for k in (set(c_q.keys()) - set(b_q.keys())) if not _is_exempt_v2_mig_q_key(k)
                 )
                 if extra_q_keys:
                     errors.append(
@@ -2024,7 +2084,7 @@ def evaluate_csv_bundle(
             b_a = _index_alarms(b_rows, "baseline", base_h0_inventory)
             c_a = _index_alarms(c_rows, "candidate", cand_h0_inventory)
             if require_release_inventory:
-                _validate_alarms_side(b_a, "baseline", base_h0_inventory, allow_grid_extras=False)
+                _validate_alarms_side(b_a, "baseline", base_h0_inventory, allow_grid_extras=True)
             _validate_alarms_side(c_a, "candidate", cand_h0_inventory, allow_grid_extras=True)
             split_vara_cells = (
                 "H0_vara_ctrl_wava",
@@ -2114,6 +2174,7 @@ def evaluate_csv_bundle(
             def _validate_golden_side(
                 g_map: Dict[Tuple[str, str, str, str], Dict[str, str]],
                 side_is_v2: bool,
+                side_lat_auto_isas: Set[str],
                 tag: str,
             ) -> None:
                 for gk_s, gr_s in g_map.items():
@@ -2145,30 +2206,106 @@ def evaluate_csv_bundle(
                                 f"{tag}/golden.csv {gk_s}: vara_hf_ir_ctrl_qrn_fs 512-case digest {gr_s['observed_hash']} != "
                                 f"pinned {PINNED_QRN_FS_512_ORACLE_HASH}"
                             )
+                    if require_release_inventory:
+                        sel_s = gr_s["selector"].strip()
+                        act_s = gr_s["active"].strip()
+                        if act_s not in IMPLIED_GOLDEN_ISA_LADDER:
+                            errors.append(f"{tag}/golden.csv {gk_s}: invalid active ISA '{act_s}'")
+                        if sel_s != "Auto":
+                            if sel_s not in IMPLIED_GOLDEN_ISA_LADDER:
+                                errors.append(f"{tag}/golden.csv {gk_s}: unknown ISA selector '{sel_s}'")
+                            elif act_s != sel_s:
+                                errors.append(
+                                    f"{tag}/golden.csv {gk_s}: explicit selector '{sel_s}' resolved to mismatched active ISA '{act_s}'"
+                                )
                 if require_release_inventory:
-                    sels_seen = {gr_s["selector"] for gr_s in g_map.values()}
+                    sels_seen = {gr_s["selector"].strip() for gr_s in g_map.values()}
                     for req_sel in ("Auto", "Scalar"):
                         if req_sel not in sels_seen:
                             errors.append(f"{tag}/golden.csv: missing mandatory ISA selector '{req_sel}'")
+                    auto_acts = {
+                        gr_s["active"].strip()
+                        for gr_s in g_map.values()
+                        if gr_s["selector"].strip() == "Auto"
+                    }
+                    if len(auto_acts) != 1:
+                        errors.append(
+                            f"{tag}/golden.csv: expected single resolved Auto active ISA across Auto rows, got {sorted(auto_acts)}"
+                        )
+                    if side_lat_auto_isas and auto_acts and auto_acts != side_lat_auto_isas:
+                        errors.append(
+                            f"{tag}/golden.csv: Auto active ISA {sorted(auto_acts)} != "
+                            f"{tag}/latency.csv bobcat Auto active ISA {sorted(side_lat_auto_isas)}"
+                        )
+                    resolved_auto_isa: Optional[str] = None
+                    if len(auto_acts) == 1 and next(iter(auto_acts)) in IMPLIED_GOLDEN_ISA_LADDER:
+                        resolved_auto_isa = next(iter(auto_acts))
+                    elif len(side_lat_auto_isas) == 1 and next(iter(side_lat_auto_isas)) in IMPLIED_GOLDEN_ISA_LADDER:
+                        resolved_auto_isa = next(iter(side_lat_auto_isas))
+                    if resolved_auto_isa is not None:
+                        exp_sels = set(IMPLIED_GOLDEN_ISA_LADDER[resolved_auto_isa])
+                        missing_sels = sorted(exp_sels - sels_seen)
+                        extra_sels = sorted(sels_seen - exp_sels)
+                        if missing_sels:
+                            errors.append(
+                                f"{tag}/golden.csv: missing mandatory ISA selectors {missing_sels} "
+                                f"implied by Auto='{resolved_auto_isa}'"
+                            )
+                        if extra_sels:
+                            errors.append(
+                                f"{tag}/golden.csv: unexpected ISA selectors {extra_sels} "
+                                f"outside implied Auto='{resolved_auto_isa}' ladder"
+                            )
+                        sels_to_verify = sorted(exp_sels & sels_seen)
+                    else:
+                        sels_to_verify = sorted(sels_seen)
                     fsets_by_sel: Dict[str, Set[str]] = {}
                     for gr_s in g_map.values():
-                        fsets_by_sel.setdefault(gr_s["selector"], set()).add(gr_s["fixture_set"])
+                        fsets_by_sel.setdefault(gr_s["selector"].strip(), set()).add(gr_s["fixture_set"])
                     req_qrn_fsets = {"vara_hf_ir_ctrl_qrn_fs"} if side_is_v2 else {"vara_hf_ir_ctrl_qrn", "vara_hf_ir_ctrl_qrn_fs"}
-                    for sel_k in sorted(sels_seen):
+                    for sel_k in sels_to_verify:
                         got_fsets = fsets_by_sel.get(sel_k, set())
                         for req_fs in mandatory_fixed_gld_fsets:
-                            if req_fs not in got_fsets:
+                            if req_fs not in got_fsets or (f"G_{req_fs}_{sel_k}", "bobcat", sel_k, "native") not in g_map:
                                 errors.append(
-                                    f"{tag}/golden.csv (selector='{sel_k}'): missing mandatory fixture_set '{req_fs}'"
+                                    f"{tag}/golden.csv (selector='{sel_k}'): missing mandatory canonical fixture_set '{req_fs}'"
                                 )
-                        if not (got_fsets & req_qrn_fsets):
+                        matched_qrn = [
+                            qfs
+                            for qfs in sorted(req_qrn_fsets)
+                            if qfs in got_fsets and (f"G_{qfs}_{sel_k}", "bobcat", sel_k, "native") in g_map
+                        ]
+                        if not matched_qrn:
                             errors.append(
-                                f"{tag}/golden.csv (selector='{sel_k}'): missing mandatory QRN fixture_set {sorted(req_qrn_fsets)}"
+                                f"{tag}/golden.csv (selector='{sel_k}'): missing mandatory canonical QRN fixture_set {sorted(req_qrn_fsets)}"
                             )
 
             if require_release_inventory:
-                _validate_golden_side(b_g, base_is_release_v2, "baseline")
-            _validate_golden_side(c_g, cand_is_release_v2, "candidate")
+                _validate_golden_side(b_g, base_is_release_v2, base_lat_auto_isas, "baseline")
+            _validate_golden_side(c_g, cand_is_release_v2, cand_lat_auto_isas, "candidate")
+            if not allow_cross_host:
+                b_g_sels = {gr_s["selector"].strip() for gr_s in b_g.values()}
+                c_g_sels = {gr_s["selector"].strip() for gr_s in c_g.values()}
+                if b_g_sels != c_g_sels:
+                    errors.append(
+                        f"golden.csv: ISA selector set mismatch across baseline ({sorted(b_g_sels)}) "
+                        f"and candidate ({sorted(c_g_sels)}) without --allow-cross-host"
+                    )
+                b_g_auto = {
+                    gr_s["active"].strip()
+                    for gr_s in b_g.values()
+                    if gr_s["selector"].strip() == "Auto"
+                }
+                c_g_auto = {
+                    gr_s["active"].strip()
+                    for gr_s in c_g.values()
+                    if gr_s["selector"].strip() == "Auto"
+                }
+                if b_g_auto and c_g_auto and b_g_auto != c_g_auto:
+                    errors.append(
+                        f"golden.csv: Auto active ISA changed ({sorted(b_g_auto)} -> {sorted(c_g_auto)}) "
+                        f"without --allow-cross-host"
+                    )
             if grid is not None and "golden_cells" in grid:
                 cand_gld_cells = {r["cell"] for r in c_rows}
                 for g_gc in grid["golden_cells"]:
@@ -4468,59 +4605,423 @@ def run_selftest(repo_root: Path) -> int:
                 f"R7 P0-01: release_v2 baseline H0_golay_m17_public_np with {base_tamper_lbl} was not rejected",
             )
 
-        # 4) Canonical legacy v1.0.0 baseline -> canonical release_v2 candidate migration MUST still pass cleanly!
-        v1_q_rows_chk, _ = _parse_csv_strict(rel_base["quality.csv"], QUALITY_COLS, "r7_v1_q")
-        if {r["split"] for r in v1_q_rows_chk} == {"release"}:
-            v2_mig_q_rows = []
-            v1_m17_tmpl = []
-            for r in v1_q_rows_chk:
+        # 4) R8 P1-01 & P0-01: Explicit three-part migration contract (100% idempotent even if results/ is
+        #    already canonical release_v2 or the same-split migration fixture, never duplicating M17 rows):
+        #    (a) Cross-protocol split="release" legacy v1.0.0 -> canonical split="release_v2" v2 MUST fail closed
+        #        (preserving P0-04 / R2 P1-01 cross-protocol provenance protection);
+        #    (b) Canonical split="release_v2" baseline -> canonical split="release_v2" candidate MUST pass;
+        #    (c) Additive same-protocol (split="release") v1.0.0 -> v2-inventory migration adding ONLY exact
+        #        canonical shard-0 MANDATORY_RELEASE_V2_QUALITY_PAIRS rows MUST pass, while unauthorized extra
+        #        pairs (including prefix lookalikes P_golay_m17_search_extra / P_golay_m17_public_np_extra) MUST fail!
+        def _build_canonical_legacy_v1_bundle() -> Dict[str, str]:
+            base_q_chk, _ = _parse_csv_strict(rel_base["quality.csv"], QUALITY_COLS, "r8_base_q")
+            base_q_pairs = {r["pair"] for r in base_q_chk}
+            base_l_chk, _ = _parse_csv_strict(rel_base["latency.csv"], LATENCY_COLS, "r8_base_l")
+            base_a_chk, _ = _parse_csv_strict(rel_base["alarms.csv"], ALARMS_COLS, "r8_base_a")
+            base_g_chk, _ = _parse_csv_strict(rel_base["golden.csv"], GOLDEN_COLS, "r8_base_g")
+            is_true_v1 = (
+                {r["sha"] for r in base_l_chk} == {LEGACY_V100_BASELINE_SHA64}
+                and {r["sha"] for r in base_q_chk} == {LEGACY_V100_BASELINE_SHA64}
+                and {r["sha"] for r in base_g_chk} == {LEGACY_V100_BASELINE_SHA64}
+                and {r["sha"] for r in base_a_chk}.issubset(set(LEGACY_BASELINE_ALARM_SHAS))
+                and {r["split"] for r in base_q_chk} == {"release"}
+                and not (base_q_pairs & set(MANDATORY_RELEASE_V2_QUALITY_PAIRS.keys()))
+                and all(r["cell"] != "H0_golay_m17_public_np" for r in base_a_chk)
+            )
+            if is_true_v1:
+                return dict(rel_base)
+
+            # Derive a clean 17-suite / 458-row split="release" legacy v1.0.0 bundle from rel_v2:
+            l_v2_rows, _ = _parse_csv_strict(rel_v2["latency.csv"], LATENCY_COLS, "r8_leg_l")
+            l_leg_buf = io.StringIO()
+            l_leg_w = csv.writer(l_leg_buf, lineterminator="\n")
+            l_leg_w.writerow(list(LATENCY_COLS))
+            for r in l_v2_rows:
+                if r["cell"] in MANDATORY_RELEASE_V2_LATENCY_INCUMBENTS:
+                    continue
                 rc = dict(r)
-                rc["sha"] = "7" * 64
-                if rc["pair"] == "P_golay_m17":
-                    v1_m17_tmpl.append(dict(rc))
-                v2_mig_q_rows.append(rc)
-            for npair, bmap in (
-                ("P_golay_m17_search", {150: 371, 200: 197, 250: 94, 300: 52, 350: 24, 400: 8, 450: 6}),
-                ("P_golay_m17_public_np", {150: 471, 200: 243, 250: 116, 300: 61, 350: 30, 400: 8, 450: 6}),
-            ):
-                for mr in v1_m17_tmpl:
-                    nr = dict(mr)
-                    snr_i = int(nr["snr_cdb"])
-                    nr["pair"] = npair
-                    nr["cell"] = f"{npair}_{snr_i}"
-                    if npair == "P_golay_m17_public_np" and nr["impl"] != "bobcat":
-                        nr["impl"] = "ref_golay_hard_t3_np"
-                    nr["seed_hash"] = deterministic_quality_seed_hash(npair, snr_i, "release", nr["shard"])
-                    nr["input_hash"] = hashlib.sha256(f"mig_qin/{npair}/{snr_i}".encode("ascii")).hexdigest()
-                    nr["decisions_hash"] = hashlib.sha256(
-                        f"mig_qdec/{npair}/{nr['impl']}/{snr_i}".encode("ascii")
-                    ).hexdigest()
-                    if nr["impl"] == "bobcat":
-                        ec = bmap.get(snr_i, 0)
-                        fr_i = int(nr["frames"])
-                        nr["correct"] = str(fr_i - ec)
-                        nr["rejected"] = str(ec)
-                        nr["wrong"] = "0"
-                        nr["acks"] = str(fr_i - ec)
-                    v2_mig_q_rows.append(nr)
-            mq_buf = io.StringIO()
-            mq_w = csv.writer(mq_buf, lineterminator="\n")
-            mq_w.writerow(list(QUALITY_COLS))
-            for r in v2_mig_q_rows:
-                mq_w.writerow([r[c] for c in QUALITY_COLS])
-            mig_v1_to_v2_cand = {
-                "latency.csv": rel_v2["latency.csv"],
-                "quality.csv": mq_buf.getvalue(),
-                "alarms.csv": rel_v2["alarms.csv"],
-                "golden.csv": rel_v2["golden.csv"],
+                rc["sha"] = LEGACY_V100_BASELINE_SHA64
+                if rc["cell"] == "A_verify_64cand_analytic":
+                    rc["cell"] = "A_verify_64cand_cell"
+                    rc["pair"] = "L_verify_64"
+                    rc["profile"] = "verify_64cand"
+                    rc["output_hash"] = PINNED_RELEASE_LATENCY_EXECUTIONS[("A_verify_64cand_cell", rc["impl"])][2]
+                _sync_lat_trace_hash(rc)
+                l_leg_w.writerow([rc[c] for c in LATENCY_COLS])
+
+            q_v2_rows_src, _ = _parse_csv_strict(rel_v2["quality.csv"], QUALITY_COLS, "r8_leg_q")
+            q_leg_buf = io.StringIO()
+            q_leg_w = csv.writer(q_leg_buf, lineterminator="\n")
+            q_leg_w.writerow(list(QUALITY_COLS))
+            for r in q_v2_rows_src:
+                if r["pair"] in MANDATORY_RELEASE_V2_QUALITY_PAIRS:
+                    continue
+                if r["pair"] == "P_ldpc_datac0" and int(r["snr_cdb"]) > 450:
+                    continue
+                rc = dict(r)
+                rc["sha"] = LEGACY_V100_BASELINE_SHA64
+                rc["split"] = "release"
+                rc["seed_hash"] = deterministic_quality_seed_hash(
+                    rc["pair"], int(rc["snr_cdb"]), "release", rc["shard"]
+                )
+                q_leg_w.writerow([rc[c] for c in QUALITY_COLS])
+
+            a_leg = _mutate_csv_rows(
+                rel_v2["alarms.csv"],
+                ALARMS_COLS,
+                lambda r: (
+                    (r.__setitem__("sha", LEGACY_V101_ALARMS_BASELINE_SHA64) or True)
+                    if r["cell"] != "H0_golay_m17_public_np"
+                    else False
+                ),
+            )
+            g_v2_rows, _ = _parse_csv_strict(rel_v2["golden.csv"], GOLDEN_COLS, "r8_leg_g")
+            g_leg_buf = io.StringIO()
+            g_leg_w = csv.writer(g_leg_buf, lineterminator="\n")
+            g_leg_w.writerow(list(GOLDEN_COLS))
+            for r in g_v2_rows:
+                rc = dict(r)
+                rc["sha"] = LEGACY_V100_BASELINE_SHA64
+                if rc["fixture_set"] == "vara_hf_ir_ctrl_qrn_fs" and rc["cell"].startswith("G_vara_hf_ir_ctrl_qrn_fs_"):
+                    rc["cell"] = "G_vara_hf_ir_ctrl_qrn_" + rc["cell"][len("G_vara_hf_ir_ctrl_qrn_fs_"):]
+                    rc["fixture_set"] = "vara_hf_ir_ctrl_qrn"
+                g_leg_w.writerow([rc[c] for c in GOLDEN_COLS])
+            return {
+                "latency.csv": l_leg_buf.getvalue(),
+                "quality.csv": q_leg_buf.getvalue(),
+                "alarms.csv": a_leg,
+                "golden.csv": g_leg_buf.getvalue(),
             }
+
+        leg_v1_bundle = _build_canonical_legacy_v1_bundle()
+        expect(
+            not evaluate_csv_bundle(leg_v1_bundle, leg_v1_bundle, {}, decimal.Decimal("5")),
+            "R8 P1-01: canonical legacy v1.0.0 bundle failed self-comparison",
+        )
+
+        # (a) Cross-protocol split="release" legacy v1.0.0 -> canonical split="release_v2" v2 MUST fail closed!
+        cross_proto_errs = evaluate_csv_bundle(
+            leg_v1_bundle, rel_v2, {}, decimal.Decimal("5"), expected_h0_sha="7" * 64
+        )
+        expect(
+            bool(cross_proto_errs)
+            and any("channel protocol split 'release_v2' != baseline 'release'" in e for e in cross_proto_errs),
+            f"R8 P1-01: cross-protocol legacy 'release' -> canonical 'release_v2' did not reject split mismatch: {cross_proto_errs[:3]}",
+        )
+
+        # (b) Canonical split="release_v2" baseline -> canonical split="release_v2" candidate (514 quality rows) MUST pass!
+        v2_next_sha = "8" * 64
+        rel_v2_next = {
+            "latency.csv": _mutate_csv_rows(
+                rel_v2["latency.csv"],
+                LATENCY_COLS,
+                lambda r: (r.__setitem__("sha", v2_next_sha) or _sync_lat_trace_hash(r)),
+            ),
+            "quality.csv": _mutate_csv_rows(
+                rel_v2["quality.csv"],
+                QUALITY_COLS,
+                lambda r: (r.__setitem__("sha", v2_next_sha) or True),
+            ),
+            "alarms.csv": _mutate_csv_rows(
+                rel_v2["alarms.csv"],
+                ALARMS_COLS,
+                lambda r: (r.__setitem__("sha", v2_next_sha) or True),
+            ),
+            "golden.csv": _mutate_csv_rows(
+                rel_v2["golden.csv"],
+                GOLDEN_COLS,
+                lambda r: (r.__setitem__("sha", v2_next_sha) or True),
+            ),
+        }
+        expect(
+            not evaluate_csv_bundle(
+                rel_v2, rel_v2_next, {}, decimal.Decimal("5"), expected_h0_sha=v2_next_sha
+            ),
+            "R8 P1-01: canonical release_v2 baseline -> canonical release_v2 candidate falsely failed: "
+            f"{evaluate_csv_bundle(rel_v2, rel_v2_next, {}, decimal.Decimal('5'), expected_h0_sha=v2_next_sha)[:3]}",
+        )
+
+        # (c) Same-protocol (split="release") additive pair migration (458 -> 510 rows, deduplicated) MUST pass!
+        leg_q_rows, _ = _parse_csv_strict(leg_v1_bundle["quality.csv"], QUALITY_COLS, "r8_mig_q")
+        existing_leg_pairs = {r["pair"] for r in leg_q_rows}
+        v2_mig_q_rows: List[Dict[str, str]] = []
+        v1_m17_tmpl: List[Dict[str, str]] = []
+        for r in leg_q_rows:
+            rc = dict(r)
+            rc["sha"] = "7" * 64
+            if rc["pair"] == "P_golay_m17":
+                v1_m17_tmpl.append(dict(rc))
+            v2_mig_q_rows.append(rc)
+        for npair, bmap in (
+            ("P_golay_m17_search", {150: 371, 200: 197, 250: 94, 300: 52, 350: 24, 400: 8, 450: 6}),
+            ("P_golay_m17_public_np", {150: 471, 200: 243, 250: 116, 300: 61, 350: 30, 400: 8, 450: 6}),
+        ):
+            if npair in existing_leg_pairs:
+                continue
+            for mr in v1_m17_tmpl:
+                nr = dict(mr)
+                snr_i = int(nr["snr_cdb"])
+                nr["pair"] = npair
+                nr["cell"] = f"{npair}_{snr_i}"
+                if npair == "P_golay_m17_public_np" and nr["impl"] != "bobcat":
+                    nr["impl"] = "ref_golay_hard_t3_np"
+                nr["seed_hash"] = deterministic_quality_seed_hash(npair, snr_i, "release", nr["shard"])
+                nr["input_hash"] = hashlib.sha256(f"mig_qin/{npair}/{snr_i}".encode("ascii")).hexdigest()
+                nr["decisions_hash"] = hashlib.sha256(
+                    f"mig_qdec/{npair}/{nr['impl']}/{snr_i}".encode("ascii")
+                ).hexdigest()
+                if nr["impl"] == "bobcat":
+                    ec = bmap.get(snr_i, 0)
+                    fr_i = int(nr["frames"])
+                    nr["correct"] = str(fr_i - ec)
+                    nr["rejected"] = str(ec)
+                    nr["wrong"] = "0"
+                    nr["acks"] = str(fr_i - ec)
+                v2_mig_q_rows.append(nr)
+        expect(len(v2_mig_q_rows) == 510, f"R8 P1-01: expected 510 same-split migration quality rows, got {len(v2_mig_q_rows)}")
+        mq_buf = io.StringIO()
+        mq_w = csv.writer(mq_buf, lineterminator="\n")
+        mq_w.writerow(list(QUALITY_COLS))
+        for r in v2_mig_q_rows:
+            mq_w.writerow([r[c] for c in QUALITY_COLS])
+        mig_same_split_v2 = {
+            "latency.csv": rel_v2["latency.csv"],
+            "quality.csv": mq_buf.getvalue(),
+            "alarms.csv": rel_v2["alarms.csv"],
+            "golden.csv": rel_v2["golden.csv"],
+        }
+        expect(
+            not evaluate_csv_bundle(
+                leg_v1_bundle, mig_same_split_v2, {}, decimal.Decimal("5"), expected_h0_sha="7" * 64
+            ),
+            "R8 P1-01: additive same-split legacy -> v2-inventory migration falsely failed: "
+            f"{evaluate_csv_bundle(leg_v1_bundle, mig_same_split_v2, {}, decimal.Decimal('5'), expected_h0_sha='7' * 64)[:3]}",
+        )
+        expect(
+            not evaluate_csv_bundle(
+                mig_same_split_v2, mig_same_split_v2, {}, decimal.Decimal("5"), expected_h0_sha="7" * 64
+            ),
+            "R8 P1-01: self-compared same-split v2-inventory fixture falsely failed",
+        )
+
+        # 5) R8 P0-01: Unauthorized extra quality pairs & non-canonical cell/SNR/impl rows on migration MUST fail closed!
+        m17_mig_150 = [dict(r) for r in v1_m17_tmpl if r["snr_cdb"] == "150"]
+        for bad_extra_pair, bad_extra_riv in (
+            ("P_unrelated_extra", "ref_golay_hard_t3"),
+            ("P_golay_m17_search_extra", "ref_golay_hard_t3"),
+            ("P_golay_m17_public_np_extra", "ref_golay_hard_t3_np"),
+        ):
+            ex_buf = io.StringIO()
+            ex_w = csv.writer(ex_buf, lineterminator="\n")
+            for mr in m17_mig_150:
+                nr = dict(mr)
+                nr["pair"] = bad_extra_pair
+                nr["cell"] = f"{bad_extra_pair}_150"
+                if nr["impl"] != "bobcat":
+                    nr["impl"] = bad_extra_riv
+                nr["seed_hash"] = deterministic_quality_seed_hash(bad_extra_pair, 150, "release", "0")
+                nr["input_hash"] = hashlib.sha256(f"bad_ex_in/{bad_extra_pair}".encode("ascii")).hexdigest()
+                nr["decisions_hash"] = hashlib.sha256(
+                    f"bad_ex_dec/{bad_extra_pair}/{nr['impl']}".encode("ascii")
+                ).hexdigest()
+                ex_w.writerow([nr[c] for c in QUALITY_COLS])
+            mut_mig_extra_pair = dict(mig_same_split_v2)
+            mut_mig_extra_pair["quality.csv"] = mig_same_split_v2["quality.csv"] + ex_buf.getvalue()
+            expect(
+                bool(
+                    evaluate_csv_bundle(
+                        leg_v1_bundle, mut_mig_extra_pair, {}, decimal.Decimal("5"), expected_h0_sha="7" * 64
+                    )
+                ),
+                f"R8 P0-01: unauthorized extra pair '{bad_extra_pair}' escaped quality migration check",
+            )
+
+        # Also test non-canonical cell name or wrong rival impl under approved pair='P_golay_m17_search':
+        mut_mig_bad_cell = dict(mig_same_split_v2)
+        mut_mig_bad_cell["quality.csv"] = _mutate_csv_rows(
+            mig_same_split_v2["quality.csv"],
+            QUALITY_COLS,
+            lambda r: (
+                r.__setitem__("cell", "P_golay_m17_search_extra_150") or True
+            )
+            if (r["pair"] == "P_golay_m17_search" and r["snr_cdb"] == "150")
+            else True,
+        )
+        expect(
+            bool(
+                evaluate_csv_bundle(
+                    leg_v1_bundle, mut_mig_bad_cell, {}, decimal.Decimal("5"), expected_h0_sha="7" * 64
+                )
+            ),
+            "R8 P0-01: non-canonical cell 'P_golay_m17_search_extra_150' under P_golay_m17_search was not rejected",
+        )
+        mut_mig_bad_riv = dict(mig_same_split_v2)
+        mut_mig_bad_riv["quality.csv"] = _mutate_csv_rows(
+            mig_same_split_v2["quality.csv"],
+            QUALITY_COLS,
+            lambda r: (
+                r.__setitem__("impl", "ref_golay_hard_t3_np") or True
+            )
+            if (r["pair"] == "P_golay_m17_search" and r["impl"] != "bobcat")
+            else True,
+        )
+        expect(
+            bool(
+                evaluate_csv_bundle(
+                    leg_v1_bundle, mut_mig_bad_riv, {}, decimal.Decimal("5"), expected_h0_sha="7" * 64
+                )
+            ),
+            "R8 P0-01: wrong rival impl 'ref_golay_hard_t3_np' on migrated P_golay_m17_search was not rejected",
+        )
+
+        # 6) R8 P0-02: Deleting all rows of an implied golden ISA selector (e.g., AVX512_GFNI) from baseline-only,
+        #    candidate-only, or BOTH bundles MUST fail closed; ARM64 NEON implied ladder MUST pass and reject NEON deletion!
+        v2_gld_chk, _ = _parse_csv_strict(rel_v2["golden.csv"], GOLDEN_COLS, "r8_v2_g")
+        v2_auto_isas = {r["active"] for r in v2_gld_chk if r["selector"] == "Auto"}
+        if v2_auto_isas == {"AVX512_GFNI"}:
+            for drop_sel in ("SSSE3", "AVX2", "AVX2_GFNI", "AVX512", "AVX512_GFNI"):
+                mut_drop_gld_v2 = dict(rel_v2)
+                mut_drop_gld_v2["golden.csv"] = _mutate_csv_rows(
+                    rel_v2["golden.csv"], GOLDEN_COLS, lambda r, ds=drop_sel: r["selector"] != ds
+                )
+                expect(
+                    bool(
+                        evaluate_csv_bundle(
+                            mut_drop_gld_v2, rel_v2, {}, decimal.Decimal("5"), expected_h0_sha="7" * 64
+                        )
+                    ),
+                    f"R8 P0-02: deleting all '{drop_sel}' golden rows from baseline-only was not rejected",
+                )
+                expect(
+                    bool(
+                        evaluate_csv_bundle(
+                            rel_v2, mut_drop_gld_v2, {}, decimal.Decimal("5"), expected_h0_sha="7" * 64
+                        )
+                    ),
+                    f"R8 P0-02: deleting all '{drop_sel}' golden rows from candidate-only was not rejected",
+                )
+                expect(
+                    bool(
+                        evaluate_csv_bundle(
+                            mut_drop_gld_v2, mut_drop_gld_v2, {}, decimal.Decimal("5"), expected_h0_sha="7" * 64
+                        )
+                    ),
+                    f"R8 P0-02: deleting all '{drop_sel}' golden rows from BOTH bundles was not rejected",
+                )
+
+            # Spoofing golden.csv Auto active='Scalar' while latency.csv bobcat Auto active='AVX512_GFNI' MUST fail!
+            mut_spoof_auto_scalar = dict(rel_v2)
+            mut_spoof_auto_scalar["golden.csv"] = _mutate_csv_rows(
+                rel_v2["golden.csv"],
+                GOLDEN_COLS,
+                lambda r: (
+                    (r.__setitem__("active", "Scalar") or True)
+                    if r["selector"] == "Auto"
+                    else (r["selector"] == "Scalar")
+                ),
+            )
+            expect(
+                bool(
+                    evaluate_csv_bundle(
+                        mut_spoof_auto_scalar,
+                        mut_spoof_auto_scalar,
+                        {},
+                        decimal.Decimal("5"),
+                        expected_h0_sha="7" * 64,
+                    )
+                ),
+                "R8 P0-02: spoofing golden.csv Auto active='Scalar' against AVX512_GFNI latency.csv was not rejected",
+            )
+
+            # ARM64 NEON ladder positive check ({Auto, Scalar, NEON} x 12 = 36 rows) + NEON deletion negative check:
+            neon_gld_buf = io.StringIO()
+            neon_gld_w = csv.writer(neon_gld_buf, lineterminator="\n")
+            neon_gld_w.writerow(list(GOLDEN_COLS))
+            for r in v2_gld_chk:
+                if r["selector"] == "Scalar":
+                    neon_gld_w.writerow([r[c] for c in GOLDEN_COLS])
+                elif r["selector"] == "Auto":
+                    ra = dict(r)
+                    ra["active"] = "NEON"
+                    neon_gld_w.writerow([ra[c] for c in GOLDEN_COLS])
+                    rn = dict(r)
+                    rn["cell"] = f"G_{r['fixture_set']}_NEON"
+                    rn["selector"] = "NEON"
+                    rn["active"] = "NEON"
+                    neon_gld_w.writerow([rn[c] for c in GOLDEN_COLS])
+            neon_v2 = dict(rel_v2)
+            neon_v2["latency.csv"] = _mutate_csv_rows(
+                rel_v2["latency.csv"],
+                LATENCY_COLS,
+                lambda r: (r.__setitem__("active", "NEON") or True)
+                if (r["impl"] == "bobcat" and r["selector"] == "Auto")
+                else True,
+            )
+            neon_v2["golden.csv"] = neon_gld_buf.getvalue()
             expect(
                 not evaluate_csv_bundle(
-                    rel_base, mig_v1_to_v2_cand, {}, decimal.Decimal("5"), expected_h0_sha="7" * 64
+                    neon_v2, neon_v2, {}, decimal.Decimal("5"), expected_h0_sha="7" * 64
                 ),
-                "R7 P0-01: canonical legacy v1.0.0 baseline -> canonical release_v2 candidate migration falsely failed: "
-                f"{evaluate_csv_bundle(rel_base, mig_v1_to_v2_cand, {}, decimal.Decimal('5'), expected_h0_sha='7' * 64)[:3]}",
+                f"R8 P0-02: valid ARM64 NEON 36-row golden ladder falsely failed: {evaluate_csv_bundle(neon_v2, neon_v2, {}, decimal.Decimal('5'), expected_h0_sha='7' * 64)[:3]}",
             )
+            expect(
+                bool(
+                    evaluate_csv_bundle(
+                        rel_v2, neon_v2, {}, decimal.Decimal("5"), expected_h0_sha="7" * 64
+                    )
+                ),
+                "R8 P0-02: x86-64 -> ARM64 NEON golden selector mismatch without --allow-cross-host was not rejected",
+            )
+            neon_drop = dict(neon_v2)
+            neon_drop["golden.csv"] = _mutate_csv_rows(
+                neon_v2["golden.csv"], GOLDEN_COLS, lambda r: r["selector"] != "NEON"
+            )
+            expect(
+                bool(
+                    evaluate_csv_bundle(
+                        neon_drop, neon_drop, {}, decimal.Decimal("5"), expected_h0_sha="7" * 64
+                    )
+                ),
+                "R8 P0-02: deleting all 'NEON' golden rows from ARM64 NEON bundle was not rejected",
+            )
+
+        # 7) R8 P1-02: Valid --grid-listed extra H0 suite MUST pass both baseline->candidate AND self-comparison,
+        #    and MUST still fail closed when --grid does not approve it!
+        ext_h0_cell = "H0_extra_grid_suite"
+        ext_h0_seed = deterministic_h0_seed_hash(ext_h0_cell, "0", "release")
+        ext_h0_in = hashlib.sha256(b"r8_p1_02/ext_h0_in").hexdigest()
+        ext_h0_dec = hashlib.sha256(b"r8_p1_02/ext_h0_dec").hexdigest()
+        ext_h0_row = (
+            f"{ext_h0_cell},bobcat,{'7'*64},release,gaussian_q8_null,"
+            f"{ext_h0_seed},0,3145728,2,0,0,0,20,0,{ext_h0_in},{ext_h0_dec}\n"
+        )
+        ext_h0_v2 = dict(rel_v2)
+        ext_h0_v2["alarms.csv"] = rel_v2["alarms.csv"] + ext_h0_row
+        for g_ext_spec in (
+            {"alarm_cells": [ext_h0_cell]},
+            {"alarm_cells": [{"cell": ext_h0_cell}]},
+        ):
+            expect(
+                not evaluate_csv_bundle(
+                    rel_v2, ext_h0_v2, {}, decimal.Decimal("5"), expected_h0_sha="7" * 64, grid=g_ext_spec
+                ),
+                f"R8 P1-02: --grid-approved extra H0 suite failed baseline->candidate comparison under {g_ext_spec}",
+            )
+            expect(
+                not evaluate_csv_bundle(
+                    ext_h0_v2, ext_h0_v2, {}, decimal.Decimal("5"), expected_h0_sha="7" * 64, grid=g_ext_spec
+                ),
+                f"R8 P1-02: --grid-approved extra H0 suite failed self-comparison under {g_ext_spec}: "
+                f"{evaluate_csv_bundle(ext_h0_v2, ext_h0_v2, {}, decimal.Decimal('5'), expected_h0_sha='7' * 64, grid=g_ext_spec)[:3]}",
+            )
+        expect(
+            bool(
+                evaluate_csv_bundle(
+                    ext_h0_v2, ext_h0_v2, {}, decimal.Decimal("5"), expected_h0_sha="7" * 64
+                )
+            ),
+            "R8 P1-02: unapproved extra H0 suite without --grid was not rejected on self-comparison",
+        )
 
         # R3 P2-03 & R4 P1-03: Standalone plotting script must reject orphan quality shards WITHOUT importing matplotlib/numpy!
         plot_script_dir = repo_root / "bench" / "scripts"
