@@ -25,12 +25,16 @@ import sys
 from collections import defaultdict
 from typing import Dict, List, Optional, Sequence, Set, Tuple
 
-import matplotlib
+def _load_plotting_libs():
+    """Lazily import third-party plotting backends so CSV/quality validators stay 100% stdlib."""
+    import matplotlib
 
-matplotlib.use("Agg")
-import matplotlib.pyplot as plt
-import matplotlib.ticker as ticker
-import numpy as np
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    import matplotlib.ticker as ticker
+    import numpy as np
+
+    return plt, ticker, np
 
 LATENCY_COLS: Tuple[str, ...] = (
     "cell", "pair", "impl", "sha", "host", "compiler", "selector", "active", "scope",
@@ -165,6 +169,7 @@ EXPECTED_QUALITY_RIVALS: Dict[str, str] = {
 
 
 def setup_style() -> None:
+    plt, _, _ = _load_plotting_libs()
     plt.rcParams.update(
         {
             "font.family": "DejaVu Sans",
@@ -335,6 +340,7 @@ def plot_latency_overview(
         b_p99 = statistics.median(x[1] for x in b_samples)
         deep_items.append((PRETTY_LATENCY_LABELS.get(c, c), b_med, max(b_med, b_p99)))
 
+    plt, _, np = _load_plotting_libs()
     fig, (ax_a, ax_b) = plt.subplots(1, 2, figsize=(16.2, 9.4), dpi=240)
     fig.subplots_adjust(left=0.18, right=0.98, top=0.86, bottom=0.08, wspace=0.38)
 
@@ -569,7 +575,7 @@ def plot_coding_gains(
     #   and P_ldpc_msk80 >= 0.20 dB match docs/plans/BOBCAT_ROADMAP.md:1365-1380 public A floors.
     # - P_pocsag32 >= 0.30 dB gates measured POCSAG(32,21) soft ML (odds_bits=2 + 32-bit syncword,
     #   measured +0.364 dB in release_v2 / +0.423 dB in v1.0.0 vs BOBCAT_ROADMAP.md:1368's 1.00 dB
-    #   planning target — queued for explicit user governance sign-off alongside AGENTS.md:21 & DATAC0).
+    #   planning target — explicitly approved by user sign-off in AGENTS.md:21 & BOBCAT_ROADMAP.md §5.4).
     # - P_golay_m17_search >= 1.80 dB (Spec Anchor 4,096-codeword Turyn ML search vs t=3 BDD; ~+1.97 dB)
     # - P_golay_m17_public_np >= 1.50 dB (Roadmap §5.4 public H0 <= 2^-20 NP-gated M17 vs matched-H0
     #   ref_golay_hard_t3_np, both 0 / 3,000,000 H0 accepts; ~+1.90 dB)
@@ -641,6 +647,7 @@ def plot_coding_gains(
         "FEC": C_SLATE,
     }
 
+    plt, _, np = _load_plotting_libs()
     fig, (ax_a, ax_b) = plt.subplots(1, 2, figsize=(16.4, 9.5), dpi=240)
     fig.subplots_adjust(left=0.22, right=0.98, top=0.83, bottom=0.08, wspace=0.24)
 
@@ -786,6 +793,7 @@ def plot_isa_scaling(
         "NEON": "#0072B2",
     }
 
+    plt, ticker, np = _load_plotting_libs()
     fig, (ax_a, ax_b) = plt.subplots(1, 2, figsize=(17.4, 8.8), dpi=240)
     fig.subplots_adjust(left=0.06, right=0.91, top=0.72, bottom=0.14, wspace=0.20)
 

@@ -7,6 +7,7 @@ from __future__ import annotations
 import argparse
 import csv
 import decimal
+import fractions
 import functools
 import hashlib
 import io
@@ -14,6 +15,7 @@ import json
 import math
 import re
 import shutil
+import struct
 import subprocess
 import sys
 from pathlib import Path
@@ -882,6 +884,125 @@ def deterministic_h0_seed_hash(cell: str, shard: str = "0", split: str = "releas
 
 
 LEGACY_V100_BASELINE_SHA64 = "11752ccacb2f7236f174bc7b252a8142b6396aaa000000000000000000000000"
+LEGACY_V101_ALARMS_BASELINE_SHA64 = "c8f1606de4b0b0a86cb02fa9b40b0175b5c4f4a8000000000000000000000000"
+LEGACY_BASELINE_ALARM_SHAS: Tuple[str, ...] = (
+    LEGACY_V100_BASELINE_SHA64,
+    LEGACY_V101_ALARMS_BASELINE_SHA64,
+)
+
+# Canonical 3,145,728-trial H0_golay_m17_public_np digests binding 24 data + 128 ref LLRs & 0 accepts (R4 P0-04).
+PINNED_H0_M17_PUBLIC_NP_3M_INPUT_HASH = "43a4b81946907ea1abca9977eb7c56891b5bee2fef2f52e144dceb10ef6c0008"
+PINNED_H0_M17_PUBLIC_NP_3M_DECISIONS_HASH = "c84271e9d288f50b3d4c7be66c609fe9f97cf0995f2b09f7ab20ed733f6cb6ac"
+
+
+def compute_latency_trace_hash(
+    cell: str,
+    impl: str,
+    block: int,
+    jobs: int,
+    ns: int,
+    cycles: int,
+    legacy_v100: bool = False,
+) -> str:
+    """Recompute bench_bobcat.cpp per-block latency trace_hash (big-endian u64 serialization)."""
+    payload = (
+        struct.pack(">QQQ", block, ns, cycles)
+        if legacy_v100
+        else struct.pack(">QQQQ", block, jobs, ns, cycles)
+    )
+    return hashlib.sha256(cell.encode("ascii") + impl.encode("ascii") + payload).hexdigest()
+
+
+# Independently pinned canonical (jobs, bytes_out, output_hash) execution & output identities across all
+# 59 release/release_v2 (cell, impl) latency pairs at full release scale=6 (R4 P0-02).
+PINNED_RELEASE_LATENCY_EXECUTIONS: Dict[Tuple[str, str], Tuple[int, str, str]] = {
+    ("A_quantize_128_q12_q8", "bobcat"): (4800, "256", "cfbdad0732273763e44184dd81fcd0ff7b00522323804ee8a0cbf341d2e9e63c"),
+    ("A_quantize_128_q12_q8", "ref_quantize_scalar"): (2400, "256", "8001da22af08bb2e9791bdfa162b6cfd3833bc89e04a721f7f3f5ec71ed7624b"),
+    ("A_verify_64cand_cell", "bobcat"): (3600, "32", "c498d1c4053daee783e5ef4f6de976ad76d8b57a25632796614e3e11ac51a9c0"),
+    ("A_verify_64cand_cell", "ref_verifier_scalar"): (1800, "8", "014b45fdf44172e9e8d4bbad8ac57824f9ed724680b6d82f8db5df17c3b678eb"),
+    ("A_verify_64cand_analytic", "bobcat"): (3600, "32", "054a4728ee5626c643a35a0b7cb7e078847ef15d1fcbe718595085422db2184e"),
+    ("A_verify_64cand_analytic", "ref_verifier_scalar"): (1800, "8", "014b45fdf44172e9e8d4bbad8ac57824f9ed724680b6d82f8db5df17c3b678eb"),
+    ("A_rs1b_qr_26_19_b1", "bobcat"): (3000, "26", "008fa47b3f81886e1243de75e59d2822ea477c70a087b283bebb6989456db4a4"),
+    ("A_rs1b_qr_26_19_b1", "ref_rs_bm_scalar"): (480, "26", "008fa47b3f81886e1243de75e59d2822ea477c70a087b283bebb6989456db4a4"),
+    ("A_rs1b_qr_26_19_b64", "bobcat"): (46080, "26", "d002af9244f19b075fd35c7eb5f0d2cf58d7e7ebecaee7722673aef4ef190c6a"),
+    ("A_rs1b_qr_26_19_b64", "ref_rs_bm_scalar"): (1536, "26", "d002af9244f19b075fd35c7eb5f0d2cf58d7e7ebecaee7722673aef4ef190c6a"),
+    ("A_rs1b_qr_44_28_b1", "bobcat"): (3000, "44", "a5ea12e498b26caae08041ce9404f89caa5b881681090c7cbeb94697d470001a"),
+    ("A_rs1b_qr_44_28_b1", "ref_rs_bm_scalar"): (480, "44", "a5ea12e498b26caae08041ce9404f89caa5b881681090c7cbeb94697d470001a"),
+    ("A_rs1b_qr_44_28_b64", "bobcat"): (46080, "44", "d1602ba25a5067e41fb968df8aa7fbdbd7659fad9fb921a3edfaa1e2e7050895"),
+    ("A_rs1b_qr_44_28_b64", "ref_rs_bm_scalar"): (1536, "44", "d1602ba25a5067e41fb968df8aa7fbdbd7659fad9fb921a3edfaa1e2e7050895"),
+    ("A_rs1b_dm_60_36_b1", "bobcat"): (3000, "60", "ee4b2df73ead3321f597f0bb74b5f54fa5ba8a7af3ee53a2c6ffe91049c67238"),
+    ("A_rs1b_dm_60_36_b1", "ref_rs_bm_scalar"): (480, "60", "ee4b2df73ead3321f597f0bb74b5f54fa5ba8a7af3ee53a2c6ffe91049c67238"),
+    ("A_rs1b_dm_60_36_b64", "bobcat"): (46080, "60", "871201e9e55761d9fb48e1e3f7eb7e9d88c2c1bcedb0babb303d7e86ed3ab65e"),
+    ("A_rs1b_dm_60_36_b64", "ref_rs_bm_scalar"): (1536, "60", "871201e9e55761d9fb48e1e3f7eb7e9d88c2c1bcedb0babb303d7e86ed3ab65e"),
+    ("A_rs1b_cimbar_155_125_b1", "bobcat"): (3000, "155", "dd15ed8c0396dc6cf27ee301e7f5f413f20c79e2ddc73b429b2fe1e7168ea38f"),
+    ("A_rs1b_cimbar_155_125_b1", "ref_rs_bm_scalar"): (480, "155", "dd15ed8c0396dc6cf27ee301e7f5f413f20c79e2ddc73b429b2fe1e7168ea38f"),
+    ("A_rs1b_cimbar_155_125_b64", "bobcat"): (46080, "155", "151a1e8e17000e3d7941552daec0732575d4c77d7c857c47090a6986c45f9aa5"),
+    ("A_rs1b_cimbar_155_125_b64", "ref_rs_bm_scalar"): (1536, "155", "151a1e8e17000e3d7941552daec0732575d4c77d7c857c47090a6986c45f9aa5"),
+    ("A_rs1b_cimbar_155_125_clean_b1", "bobcat"): (4800, "155", "dd15ed8c0396dc6cf27ee301e7f5f413f20c79e2ddc73b429b2fe1e7168ea38f"),
+    ("A_rs1b_cimbar_155_125_clean_b1", "ref_rs_bm_scalar"): (720, "155", "dd15ed8c0396dc6cf27ee301e7f5f413f20c79e2ddc73b429b2fe1e7168ea38f"),
+    ("A_rs1b_cimbar_155_125_clean_b64", "bobcat"): (76800, "155", "151a1e8e17000e3d7941552daec0732575d4c77d7c857c47090a6986c45f9aa5"),
+    ("A_rs1b_cimbar_155_125_clean_b64", "ref_rs_bm_scalar"): (3072, "155", "151a1e8e17000e3d7941552daec0732575d4c77d7c857c47090a6986c45f9aa5"),
+    ("A_rs1b_soft_cimbar_155_125", "bobcat"): (480, "155", "dd15ed8c0396dc6cf27ee301e7f5f413f20c79e2ddc73b429b2fe1e7168ea38f"),
+    ("A_rs1b_soft_cimbar_155_125", "ref_rs_chase64_scalar"): (24, "155", "dd15ed8c0396dc6cf27ee301e7f5f413f20c79e2ddc73b429b2fe1e7168ea38f"),
+    ("A_rs1b_soft_qr_44_28", "bobcat"): (720, "44", "a6c095132d213a75c45413cfca9ba24daa8418572d55cc171e3e4cc0deb5ce48"),
+    ("A_rs1b_soft_qr_44_28", "ref_rs_chase64_scalar"): (48, "44", "a6c095132d213a75c45413cfca9ba24daa8418572d55cc171e3e4cc0deb5ce48"),
+    ("A_qr_header_format_2copy", "bobcat"): (3600, "1", "2b4c342f5433ebe591a1da77e013d1b72475562d48578dca8b84bac6651c3cb9"),
+    ("A_qr_header_format_2copy", "ref_qr_ml_scalar"): (1200, "1", "2b4c342f5433ebe591a1da77e013d1b72475562d48578dca8b84bac6651c3cb9"),
+    ("A_golay_m17_soft_ml", "bobcat"): (4800, "2", "c04f8ce33a1a8eb12c5b6da4a1c7f527db746003b4cc81ed7adb7e23197d47ca"),
+    ("A_golay_m17_soft_ml", "ref_golay_ml4096_scalar"): (120, "2", "c04f8ce33a1a8eb12c5b6da4a1c7f527db746003b4cc81ed7adb7e23197d47ca"),
+    ("K_golay_turyn_ml", "bobcat"): (24000, "2", "4ba4cc2309083f697d1f1095dc54774379f660c90cc2acdd836c4f78bdd7ebe3"),
+    ("K_golay_turyn_ml", "ref_golay_ml4096_scalar"): (120, "2", "c04f8ce33a1a8eb12c5b6da4a1c7f527db746003b4cc81ed7adb7e23197d47ca"),
+    ("A_viterbi_k7_1024_l1", "bobcat"): (480, "128", "44b64efbfdbb8cb1ad12a470b2b464da90e9bcb51106e2e44fe72f54df5cea1b"),
+    ("A_viterbi_k7_1024_l1", "ref_viterbi_k7_scalar"): (36, "128", "44b64efbfdbb8cb1ad12a470b2b464da90e9bcb51106e2e44fe72f54df5cea1b"),
+    ("A_wava_k9_64_4pass", "bobcat"): (720, "8", "55c53f5d490297900cefa825d0c8e8e9532ee8a118abe7d8570762cd38be9818"),
+    ("A_wava_k9_64_4pass", "ref_wava_k9_scalar"): (48, "8", "55c53f5d490297900cefa825d0c8e8e9532ee8a118abe7d8570762cd38be9818"),
+    ("A_mlse_fm0_128", "bobcat"): (1800, "16", "58bfaec6ef295090caffa9cabd7f754bf74bd4fb74b8fc2aadc78a918b745b1e"),
+    ("A_mlse_fm0_128", "ref_mlse_fm0_scalar"): (360, "16", "58bfaec6ef295090caffa9cabd7f754bf74bd4fb74b8fc2aadc78a918b745b1e"),
+    ("A_osd_ebch128_ord2", "bobcat"): (600, "8", "af77ffdab817c17e7c062c04cf8280b18058778209630ea28912213bf1cbd03c"),
+    ("A_osd_ebch128_ord2", "ref_osd_ebch128_scalar"): (24, "8", "af77ffdab817c17e7c062c04cf8280b18058778209630ea28912213bf1cbd03c"),
+    ("A_osd_ebch128_ord3", "bobcat"): (72, "8", "af77ffdab817c17e7c062c04cf8280b18058778209630ea28912213bf1cbd03c"),
+    ("K_osd_qr1h_ord2", "bobcat"): (480, "9", "cd85590a95b09fdbc12a6d5aae3c488bd98f9dbc3c48821193d978194db050cf"),
+    ("K_osd_qr1h_ord2", "ref_osd_qr1h_scalar"): (36, "9", "cd85590a95b09fdbc12a6d5aae3c488bd98f9dbc3c48821193d978194db050cf"),
+    ("A_ldpc_ft8_bp25", "bobcat"): (480, "10", "b1a37b57b6af468197b3cd1b9a308ceeafa3046398163d096869028edd9871d0"),
+    ("A_ldpc_ft8_bp25", "ref_ft8_bp25_float"): (36, "22", "09d459a9f6cbeb76b7db2ac9d570cf51c2da4228dca3b36082eff18e3adbbb66"),
+    ("A_ldpc_ft8_bp25_multi", "bobcat"): (300, "10", "b1a37b57b6af468197b3cd1b9a308ceeafa3046398163d096869028edd9871d0"),
+    ("A_ldpc_ft8_bp25_multi", "ref_ft8_bp25_float"): (36, "22", "09d459a9f6cbeb76b7db2ac9d570cf51c2da4228dca3b36082eff18e3adbbb66"),
+    ("A_ldpc_ft8_osd2", "bobcat"): (180, "10", "b1a37b57b6af468197b3cd1b9a308ceeafa3046398163d096869028edd9871d0"),
+    ("A_ldpc_tc128_osd3", "bobcat"): (72, "8", "116c3649ea95b8a60fb1e6d37abeb468bb9ba7a8fe70575485f2f5d83b6c7e81"),
+    ("A_ldpc_datac0_osd2", "bobcat"): (120, "14", "ab107f1bd632d3c3f5c724a99d024f7faa033f33c07696384b604bfe78ac352d"),
+    ("A_vara_qrn_16x32", "bobcat"): (1800, "1024", "305f488dcc961d4cb86cb5386b380296be1b53f64a7328d0e43bafec58eea217"),
+    ("A_vara_qrn_16x32", "ref_qrn_scalar"): (480, "1024", "305f488dcc961d4cb86cb5386b380296be1b53f64a7328d0e43bafec58eea217"),
+    ("A_vara_ir_k512_2rv", "bobcat"): (120, "54", "b32836e84c01365ab4d5dbd82a49e2f413ba5b831426345e5df39cb64e598df0"),
+    ("A_ble_s2_128_l8", "bobcat"): (240, "16", "ec39dee324f36a5f78c98bda146c52e53b8699c9d0fe02240cd6fcf31a23f4af"),
+    ("A_rfid_epc_fm0_l16", "bobcat"): (240, "14", "f8d7dc6bcb1fc483f31fffbdde249ab3ccff74478b9623e2458ecda2a8ca9fb0"),
+    ("A_adsb_df17_repair", "bobcat"): (360, "14", "ec4b9fc05b74f8f917d766a18940e56fff55c9ab9ef2219910d6c53daf6da135"),
+}
+
+# Independently pinned quality SNR grid & aggregated per-point exposure inventory across all 20 release pairs:
+#   pair -> (snr_min_cdb, snr_max_v1_cdb, snr_max_v2_cdb, snr_step_cdb, frames_per_pt, tx_bits_per_pt, rounds_per_pt)
+# Defeats self-compared frame-doubling or SNR-point deletion (R4 P0-01).
+PINNED_RELEASE_QUALITY_EXPOSURE: Dict[str, Tuple[int, int, int, int, int, int, int]] = {
+    "P_adsb_df17":           (400, 1150, 1150, 50, 4500,  504000, 4500),
+    "P_ble_s2_l8":           (300, 1200, 1200, 75, 4500, 2727000, 4500),
+    "P_golay_m17":           (150,  750,  750, 50, 4500,  108000, 4500),
+    "P_golay_m17_search":    (150,  750,  750, 50, 4500,  108000, 4500),
+    "P_golay_m17_public_np": (150,  750,  750, 50, 4500,  108000, 4500),
+    "P_ldpc_datac0":         (100,  450,  550, 50, 4500, 1152000, 4500),
+    "P_ldpc_ft8":            (100,  500,  500, 50, 4500,  783000, 4500),
+    "P_ldpc_msk80":          (200,  600,  600, 50, 4500,  576000, 4500),
+    "P_ldpc_tc128":          (100,  550,  550, 50, 4500,  576000, 4500),
+    "P_mlse_fm0":            (500, 1250, 1250, 50, 4500, 1152000, 4500),
+    "P_osd_ebch128":         (100,  600,  600, 50, 4500,  576000, 4500),
+    "P_osd_qr1h":            (150,  850,  850, 50, 4500,  936000, 4500),
+    "P_pocsag32":            (250,  800,  800, 50, 4500,  144000, 4500),
+    "P_qr_format_2copy":     (100,  850,  850, 50, 4500,  135000, 4500),
+    "P_qr_version_2copy":    (100,  750,  750, 50, 4500,  162000, 4500),
+    "P_rfid_epc_l16":        (550, 1375, 1375, 75, 4500, 1152000, 4500),
+    "P_rs1b_qr44":           (350,  900,  900, 50, 4500, 1584000, 4500),
+    "P_vara_ctrl_wava":      (150,  850,  850, 50, 4500,  576000, 4500),
+    "P_viterbi_k7":          (150,  750,  750, 50, 4500, 1350000, 4500),
+    "P_wava_k9":             (100,  800,  800, 50, 4500,  576000, 4500),
+}
 
 # Canonical 512-case vara_hf_ir_ctrl_qrn_fs digests (R3 P1-01):
 # input_hash serializes QRN geometry + floor_q24 + nominal_q24 + VARA frame config + all 7 signal arrays.
@@ -948,7 +1069,7 @@ def deterministic_quality_seed_hash(pair: str, snr_cdb: int, split: str, shard: 
 #   K_osd_qr1h_ord2 (<= 10,000 ns for full reliability sort + MRIP + reduced-matrix transpose + 34 nibble
 #   tables + 2,629 real order-2 proposals + encode_uG winner reconstruction: ~9,312 ns @ 5.033 GHz /
 #   ~8,220 ns @ 5.70 GHz vs ~51,900 ns scalar; perf_smoke's 5.49 us omitted table/tile generation) are
-#   queued for explicit user governance sign-off alongside AGENTS.md:21, DATAC0, and POCSAG32.
+#   explicitly approved by user sign-off in AGENTS.md:21 and docs/plans/BOBCAT_ROADMAP.md §5.2.
 DEFAULT_RELEASE_MAX_NS_PER_JOB: Dict[str, decimal.Decimal] = {
     "A_quantize_128_q12_q8": decimal.Decimal("40"),
     "A_verify_64cand_cell": decimal.Decimal("350"),
@@ -1059,7 +1180,7 @@ MANDATORY_RELEASE_V2_LATENCY_INCUMBENTS: Dict[str, str] = {
 # - P_ldpc_msk80 >= 0.20 dB matches docs/plans/BOBCAT_ROADMAP.md:1379 (measured ~+0.253 dB).
 # R3 P0-05 Note on P_pocsag32: measured gain under odds_bits=2 + 32-bit syncword is +0.364 dB in
 # release_v2 (+0.423 dB in v1.0.0) vs BOBCAT_ROADMAP.md:1368's 1.00 dB planning target; gated at
-# >= 0.30 dB and queued for explicit user governance sign-off alongside AGENTS.md:21 and DATAC0.
+# >= 0.30 dB per explicit user sign-off in AGENTS.md:21 and docs/plans/BOBCAT_ROADMAP.md §5.4.
 MANDATORY_RELEASE_QUALITY_PAIRS: Dict[str, Tuple[str, float]] = {
     "P_rs1b_qr44": ("ref_rs44_hard_t8", 0.35),
     "P_qr_format_2copy": ("ref_qr_hard_2copy", 1.80),
@@ -1156,7 +1277,8 @@ def validate_grid_object(obj: Any, label: str = "--grid") -> Optional[str]:
                 if "incumbent" in x and (not isinstance(x["incumbent"], str) or not x["incumbent"].strip()):
                     return f"{label}: 'latency_cells' entry '{x['cell']}' has non-string or empty 'incumbent'"
                 if "max_ns_per_job" in x:
-                    if not _is_valid_json_number(x["max_ns_per_job"]) or decimal.Decimal(str(x["max_ns_per_job"])) <= 0:
+                    mx_v = x["max_ns_per_job"]
+                    if not _is_valid_json_number(mx_v) or (mx_v if isinstance(mx_v, decimal.Decimal) else decimal.Decimal(str(mx_v))) <= 0:
                         return f"{label}: 'latency_cells' entry '{x['cell']}' has invalid 'max_ns_per_job'"
     for lkey in ("alarm_cells", "golden_cells"):
         if lkey in obj:
@@ -1259,6 +1381,7 @@ def evaluate_csv_bundle(
     expected_h0_sha: Optional[str] = None,
     require_release_inventory: bool = True,
     grid: Optional[Dict[str, Any]] = None,
+    allow_cross_host: bool = False,
 ) -> List[str]:
     errors: List[str] = []
     if not max_reg_pct.is_finite() or max_reg_pct < decimal.Decimal("0") or max_reg_pct > decimal.Decimal("5"):
@@ -1271,6 +1394,45 @@ def evaluate_csv_bundle(
     active_registry = _default_registered_cells() if cell_registry is None else cell_registry
     base_file_shas: Dict[str, Set[str]] = {}
     cand_file_shas: Dict[str, Set[str]] = {}
+
+    # Bundle-level release_v2 detection (R4 P0-04): ensures alarms.csv, quality.csv, latency.csv, and
+    # golden.csv cannot independently evade release_v2 mandatory suites by omitting rows or backdating one file.
+    cand_is_release_v2 = False
+    if require_release_inventory:
+        for pre_name, pre_cols in (
+            ("latency.csv", LATENCY_COLS),
+            ("quality.csv", QUALITY_COLS),
+            ("alarms.csv", ALARMS_COLS),
+            ("golden.csv", GOLDEN_COLS),
+        ):
+            if pre_name not in cand_csvs:
+                continue
+            pre_rows, pre_err = _parse_csv_strict(cand_csvs[pre_name], pre_cols, f"candidate/{pre_name}")
+            if pre_err:
+                continue
+            pre_shas = {r["sha"].strip() for r in pre_rows if "sha" in r}
+            if pre_name == "latency.csv":
+                if (pre_shas and pre_shas != {LEGACY_V100_BASELINE_SHA64}) or any(
+                    r["cell"] in MANDATORY_RELEASE_V2_LATENCY_INCUMBENTS or r["cell"] == "A_verify_64cand_analytic"
+                    for r in pre_rows
+                ):
+                    cand_is_release_v2 = True
+            elif pre_name == "quality.csv":
+                if (pre_shas and pre_shas != {LEGACY_V100_BASELINE_SHA64}) or any(
+                    r.get("split") == "release_v2" or r.get("pair") in MANDATORY_RELEASE_V2_QUALITY_PAIRS
+                    for r in pre_rows
+                ):
+                    cand_is_release_v2 = True
+            elif pre_name == "alarms.csv":
+                if (pre_shas and not pre_shas.issubset(set(LEGACY_BASELINE_ALARM_SHAS))) or any(
+                    r.get("cell") == "H0_golay_m17_public_np" for r in pre_rows
+                ):
+                    cand_is_release_v2 = True
+            elif pre_name == "golden.csv":
+                if (pre_shas and pre_shas != {LEGACY_V100_BASELINE_SHA64}) or any(
+                    r.get("fixture_set") == "vara_hf_ir_ctrl_qrn_fs" for r in pre_rows
+                ):
+                    cand_is_release_v2 = True
 
     for req_name, cols in (
         ("latency.csv", LATENCY_COLS),
@@ -1351,6 +1513,44 @@ def evaluate_csv_bundle(
                     idx_map[key] = r
                 if len(splits_seen) > 1:
                     errors.append(f"{tag}/quality.csv: mixed channel-generation protocol splits {sorted(splits_seen)}")
+                if require_release_inventory:
+                    is_v2_split = "release_v2" in splits_seen
+                    exp_agg: Dict[Tuple[str, str, int], List[int]] = {}
+                    shards_by_pt: Dict[Tuple[str, str, int], Set[str]] = {}
+                    snrs_by_pair_impl: Dict[Tuple[str, str], Set[int]] = {}
+                    for r in rows:
+                        p_id = r["pair"]
+                        im_id = r["impl"]
+                        s_i = int(r["snr_cdb"])
+                        snrs_by_pair_impl.setdefault((p_id, im_id), set()).add(s_i)
+                        shards_by_pt.setdefault((p_id, im_id, s_i), set()).add(r["shard"].strip())
+                        acc_e = exp_agg.setdefault((p_id, im_id, s_i), [0, 0, 0])
+                        acc_e[0] += int(r["frames"])
+                        acc_e[1] += int(r["tx_bits"])
+                        acc_e[2] += int(r["rounds"])
+                    for (p_id, im_id), obs_snrs in sorted(snrs_by_pair_impl.items()):
+                        if p_id not in PINNED_RELEASE_QUALITY_EXPOSURE:
+                            continue
+                        s_min, s_max1, s_max2, s_step, exp_fr, exp_tx, exp_rn = PINNED_RELEASE_QUALITY_EXPOSURE[p_id]
+                        exp_snrs = set(range(s_min, (s_max2 if is_v2_split else s_max1) + 1, s_step))
+                        if obs_snrs != exp_snrs:
+                            errors.append(
+                                f"{tag}/quality.csv ({p_id}, {im_id}): SNR grid {sorted(obs_snrs)} != "
+                                f"pinned release SNR grid {sorted(exp_snrs)}"
+                            )
+                        for s_i in sorted(obs_snrs):
+                            sh_set = shards_by_pt[(p_id, im_id, s_i)]
+                            exp_sh_set = {str(k) for k in range(len(sh_set))}
+                            if sh_set != exp_sh_set:
+                                errors.append(
+                                    f"{tag}/quality.csv ({p_id}, {im_id}, {s_i}): non-contiguous shard IDs {sorted(sh_set)}"
+                                )
+                            got_tot = tuple(exp_agg[(p_id, im_id, s_i)])
+                            if got_tot != (exp_fr, exp_tx, exp_rn):
+                                errors.append(
+                                    f"{tag}/quality.csv ({p_id}, {im_id}, {s_i}): aggregated exposure "
+                                    f"(frames, tx_bits, rounds)={got_tot} != pinned {(exp_fr, exp_tx, exp_rn)}"
+                                )
                 return idx_map, splits_seen
 
             b_q, b_q_splits = _index_quality(b_rows, "baseline")
@@ -1389,6 +1589,14 @@ def evaluate_csv_bundle(
                             f"quality.csv {qk}: immutable shard exposure changed under matching provenance/split "
                             f"(frames {b_fr}->{c_fr}, tx_bits {b_tx}->{c_tx}, rounds {b_rn}->{c_rn})"
                         )
+                # R4 P0-01: Unchanged per-frame decisions_hash strictly binds all reported outcome counters!
+                if cr["decisions_hash"] == br["decisions_hash"]:
+                    for out_col in ("frames", "correct", "rejected", "wrong", "acks", "false_acks"):
+                        if int(cr[out_col]) != int(br[out_col]):
+                            errors.append(
+                                f"quality.csv {qk}: outcome counter '{out_col}' changed ({br[out_col]}->{cr[out_col]}) "
+                                f"under unchanged decisions_hash '{cr['decisions_hash']}'"
+                            )
                 if b_fr > 0 and c_fr > 0:
                     if c_wr * b_fr > b_wr * c_fr:
                         errors.append(f"quality.csv {qk}: wrong-frame rate regressed ({c_wr}/{c_fr} > {b_wr}/{b_fr})")
@@ -1443,6 +1651,14 @@ def evaluate_csv_bundle(
                             f"('{bc_r[m_col]}' vs '{o_r[m_col]}')"
                         )
                         pt_ok = False
+                if bc_r["decisions_hash"] == o_r["decisions_hash"]:
+                    for out_col in ("frames", "correct", "rejected", "wrong", "acks", "false_acks"):
+                        if int(bc_r[out_col]) != int(o_r[out_col]):
+                            errors.append(
+                                f"candidate/quality.csv {pt_key}: bobcat vs {o_im} mismatched {out_col} "
+                                f"under identical decisions_hash"
+                            )
+                            pt_ok = False
                 if pt_ok:
                     snr_i = int(snr_str)
                     for im_k, row_k in (("bobcat", bc_r), (o_im, o_r)):
@@ -1477,7 +1693,7 @@ def evaluate_csv_bundle(
             if require_release_inventory:
                 for req_pair, (req_riv, req_gain) in MANDATORY_RELEASE_QUALITY_PAIRS.items():
                     pairs_to_check[req_pair] = (req_riv, req_gain)
-                if "release_v2" in c_q_splits or (c_shas and c_shas != {LEGACY_V100_BASELINE_SHA64}):
+                if "release_v2" in c_q_splits or cand_is_release_v2:
                     for req_pair, (req_riv, req_gain) in MANDATORY_RELEASE_V2_QUALITY_PAIRS.items():
                         pairs_to_check[req_pair] = (req_riv, req_gain)
             if grid is not None and "quality_pairs" in grid:
@@ -1594,6 +1810,10 @@ def evaluate_csv_bundle(
                 "H0_ble_s2_128":              ("gaussian_q8_null",                   3_000_000, 20,  2, None),
                 "H0_rfid_epc_fm0":            ("gaussian_q8_null",                   3_000_000, 20,  2, None),
             }
+            if require_release_inventory and cand_is_release_v2:
+                mandatory_h0_inventory["H0_golay_m17_public_np"] = (
+                    "gaussian_q8_null", 3_000_000, 20, 1, None
+                )
             hex64_re = re.compile(r"^[0-9a-f]{64}$")
 
             def _index_alarms(rows: Sequence[Dict[str, str]], tag: str) -> Dict[Tuple[str, str, str], Dict[str, str]]:
@@ -1654,8 +1874,10 @@ def evaluate_csv_bundle(
                             req_law, _, req_fa, req_looks, req_cal_meta = inv
                             if r["law"] != req_law:
                                 errors.append(f"{tag}/alarms.csv cell {r['cell']}: law='{r['law']}' != required '{req_law}'")
-                            if fa_val < req_fa:
-                                errors.append(f"{tag}/alarms.csv cell {r['cell']}: fa_bits={fa_val} < required {req_fa}")
+                            if fa_val != req_fa:
+                                errors.append(
+                                    f"{tag}/alarms.csv cell {r['cell']}: fa_bits={fa_val} != required policy {req_fa}"
+                                )
                             if looks_val != req_looks:
                                 errors.append(f"{tag}/alarms.csv cell {r['cell']}: looks={looks_val} != required {req_looks}")
                             if req_cal_meta is not None:
@@ -1700,7 +1922,7 @@ def evaluate_csv_bundle(
                 if (
                     r_pub["law"] != "gaussian_q8_null"
                     or int(r_pub["attempts"]) < 3_000_000
-                    or int(r_pub["fa_bits"]) < 20
+                    or int(r_pub["fa_bits"]) != 20
                     or int(r_pub["looks"]) != 1
                     or int(r_pub["calibration_id"]) != 0
                 ):
@@ -1709,6 +1931,17 @@ def evaluate_csv_bundle(
                         f"(law={r_pub['law']}, attempts={r_pub['attempts']}, fa={r_pub['fa_bits']}, "
                         f"looks={r_pub['looks']}, cal={r_pub['calibration_id']})"
                     )
+                if require_release_inventory and int(r_pub["attempts"]) == 3_145_728:
+                    if r_pub["input_hash"] != PINNED_H0_M17_PUBLIC_NP_3M_INPUT_HASH:
+                        errors.append(
+                            f"candidate/alarms.csv H0_golay_m17_public_np: input_hash {r_pub['input_hash']} != "
+                            f"pinned 128-ref-bit fixture {PINNED_H0_M17_PUBLIC_NP_3M_INPUT_HASH}"
+                        )
+                    if r_pub["decisions_hash"] != PINNED_H0_M17_PUBLIC_NP_3M_DECISIONS_HASH:
+                        errors.append(
+                            f"candidate/alarms.csv H0_golay_m17_public_np: decisions_hash {r_pub['decisions_hash']} != "
+                            f"pinned 0-accept digest {PINNED_H0_M17_PUBLIC_NP_3M_DECISIONS_HASH}"
+                        )
             split_vara_cells = (
                 "H0_vara_ctrl_wava",
                 "H0_vara_ctrl_ebch",
@@ -1745,8 +1978,8 @@ def evaluate_csv_bundle(
                 cr = c_a[ak]
                 if int(cr["attempts"]) < int(br["attempts"]):
                     errors.append(f"alarms.csv {ak}: candidate attempts {cr['attempts']} < baseline {br['attempts']}")
-                if int(cr["fa_bits"]) < int(br["fa_bits"]):
-                    errors.append(f"alarms.csv {ak}: candidate fa_bits {cr['fa_bits']} < baseline {br['fa_bits']}")
+                if int(cr["fa_bits"]) != int(br["fa_bits"]):
+                    errors.append(f"alarms.csv {ak}: candidate fa_bits {cr['fa_bits']} != baseline {br['fa_bits']}")
 
             if grid is not None and "alarm_cells" in grid:
                 cand_alm_cells = {r["cell"] for r in c_rows if r.get("impl") == "bobcat"}
@@ -1780,6 +2013,9 @@ def evaluate_csv_bundle(
 
             b_g = _index_golden(b_rows, "baseline")
             c_g = _index_golden(c_rows, "candidate")
+            if require_release_inventory and cand_is_release_v2:
+                if not any(r["fixture_set"] == "vara_hf_ir_ctrl_qrn_fs" for r in c_rows):
+                    errors.append("candidate/golden.csv: release_v2 bundle missing mandatory vara_hf_ir_ctrl_qrn_fs suite")
             if grid is not None and "golden_cells" in grid:
                 cand_gld_cells = {r["cell"] for r in c_rows}
                 for g_gc in grid["golden_cells"]:
@@ -1883,26 +2119,31 @@ def evaluate_csv_bundle(
             ) -> Tuple[
                 Dict[Tuple[str, str], Tuple[int, int]],
                 Dict[Tuple[str, str], Set[int]],
+                Dict[Tuple[str, str], int],
                 Dict[Tuple[str, str], LatMeta],
                 Dict[Tuple[str, str], Tuple[str, str]],
                 Dict[Tuple[str, str], LatEnv],
                 Dict[Tuple[str, str, str], List[Tuple[int, int]]],
                 Dict[Tuple[str, str, str], Set[int]],
+                Dict[Tuple[str, str, str], int],
                 Dict[Tuple[str, str, str], LatMeta],
                 Dict[Tuple[str, str, str], Tuple[str, str]],
                 Dict[Tuple[str, str, str], LatEnv],
             ]:
                 bc_pairs: Dict[Tuple[str, str], List[Tuple[int, int]]] = {}
                 bc_blocks: Dict[Tuple[str, str], Set[int]] = {}
+                bc_jobs: Dict[Tuple[str, str], int] = {}
                 bc_meta: Dict[Tuple[str, str], LatMeta] = {}
                 bc_out: Dict[Tuple[str, str], Tuple[str, str]] = {}
                 bc_env: Dict[Tuple[str, str], LatEnv] = {}
                 inc_pairs: Dict[Tuple[str, str, str], List[Tuple[int, int]]] = {}
                 inc_blocks: Dict[Tuple[str, str, str], Set[int]] = {}
+                inc_jobs: Dict[Tuple[str, str, str], int] = {}
                 inc_meta: Dict[Tuple[str, str, str], LatMeta] = {}
                 inc_out: Dict[Tuple[str, str, str], Tuple[str, str]] = {}
                 inc_env: Dict[Tuple[str, str, str], LatEnv] = {}
                 global_hcc: Set[Tuple[str, str, int]] = set()
+                global_clks: List[int] = []
 
                 for r in rows:
                     cache_mode = r["cache"].strip()
@@ -1912,6 +2153,7 @@ def evaluate_csv_bundle(
                         )
                         continue
                     ns = int(r["ns"])
+                    cyc = int(r["cycles"])
                     jobs = int(r["jobs"])
                     mig = int(r["migrations"])
                     blk = int(r["block"])
@@ -1919,8 +2161,11 @@ def evaluate_csv_bundle(
                     clk_i = int(r["clock_khz"])
                     host_s = r["host"].strip()
                     comp_s = r["compiler"].strip()
+                    cell_s = r["cell"].strip()
+                    impl_s = r["impl"].strip()
                     if (
                         ns <= 0
+                        or cyc <= 0
                         or jobs <= 0
                         or mig != 0
                         or blk < 0
@@ -1930,16 +2175,39 @@ def evaluate_csv_bundle(
                         or not comp_s
                     ):
                         errors.append(
-                            f"{tag}/latency.csv cell {r['cell']} ({r['impl']}, {cache_mode}): "
-                            f"invalid telemetry ns={ns}, jobs={jobs}, migrations={mig}, block={blk}, "
+                            f"{tag}/latency.csv cell {cell_s} ({impl_s}, {cache_mode}): "
+                            f"invalid telemetry ns={ns}, cycles={cyc}, jobs={jobs}, migrations={mig}, block={blk}, "
                             f"host='{host_s}', compiler='{comp_s}', cpu={cpu_i}, clock_khz={clk_i}"
                         )
                         continue
                     for hfield in ("sha", "input_hash", "output_hash", "trace_hash"):
                         hv = r.get(hfield, "").strip()
                         if not lat_hex64_re.match(hv) or hv[:40] == ("0" * 40):
-                            errors.append(f"{tag}/latency.csv cell {r['cell']}: invalid/zero 64-hex {hfield}='{hv}'")
+                            errors.append(f"{tag}/latency.csv cell {cell_s}: invalid/zero 64-hex {hfield}='{hv}'")
+                    if require_release_inventory:
+                        row_legacy = r["sha"].strip() == LEGACY_V100_BASELINE_SHA64
+                        exp_th = compute_latency_trace_hash(
+                            cell_s, impl_s, blk, jobs, ns, cyc, legacy_v100=row_legacy
+                        )
+                        if r["trace_hash"].strip() != exp_th:
+                            errors.append(
+                                f"{tag}/latency.csv ({cell_s}, {impl_s}, block={blk}): "
+                                f"trace_hash {r['trace_hash'].strip()} != expected {exp_th}"
+                            )
+                        if (cell_s, impl_s) in PINNED_RELEASE_LATENCY_EXECUTIONS:
+                            exp_jobs, exp_bout, exp_ohash = PINNED_RELEASE_LATENCY_EXECUTIONS[(cell_s, impl_s)]
+                            if (jobs, r["bytes_out"].strip(), r["output_hash"].strip()) != (
+                                exp_jobs,
+                                exp_bout,
+                                exp_ohash,
+                            ):
+                                errors.append(
+                                    f"{tag}/latency.csv ({cell_s}, {impl_s}, {cache_mode}): execution/output "
+                                    f"(jobs={jobs}, bytes_out={r['bytes_out'].strip()}, output_hash={r['output_hash'].strip()}) != "
+                                    f"pinned {(exp_jobs, exp_bout, exp_ohash)}"
+                                )
                     global_hcc.add((host_s, comp_s, cpu_i))
+                    global_clks.append(clk_i)
                     meta: LatMeta = (
                         r["pair"].strip(),
                         r["scope"].strip(),
@@ -1950,12 +2218,16 @@ def evaluate_csv_bundle(
                     )
                     out_sig = (r["bytes_out"].strip(), r["output_hash"].strip())
                     env_sig: LatEnv = (host_s, comp_s, cpu_i, clk_i)
-                    if r["impl"] == "bobcat":
-                        k2 = (r["cell"], cache_mode)
+                    if impl_s == "bobcat":
+                        k2 = (cell_s, cache_mode)
                         bset = bc_blocks.setdefault(k2, set())
                         if blk in bset:
                             errors.append(f"{tag}/latency.csv {k2} (bobcat): duplicate block {blk}")
                         bset.add(blk)
+                        if k2 in bc_jobs and bc_jobs[k2] != jobs:
+                            errors.append(
+                                f"{tag}/latency.csv {k2} (bobcat): inconsistent block jobs {jobs} != {bc_jobs[k2]}"
+                            )
                         if k2 in bc_meta and bc_meta[k2] != meta:
                             errors.append(
                                 f"{tag}/latency.csv {k2} (bobcat): inconsistent block metadata {meta} != {bc_meta[k2]}"
@@ -1968,16 +2240,21 @@ def evaluate_csv_bundle(
                             errors.append(
                                 f"{tag}/latency.csv {k2} (bobcat): inconsistent block environment {env_sig} != {bc_env[k2]}"
                             )
+                        bc_jobs[k2] = jobs
                         bc_meta[k2] = meta
                         bc_out[k2] = out_sig
                         bc_env[k2] = env_sig
                         bc_pairs.setdefault(k2, []).append((ns, jobs))
                     else:
-                        k3 = (r["cell"], cache_mode, r["impl"])
+                        k3 = (cell_s, cache_mode, impl_s)
                         iset = inc_blocks.setdefault(k3, set())
                         if blk in iset:
                             errors.append(f"{tag}/latency.csv {k3}: duplicate block {blk}")
                         iset.add(blk)
+                        if k3 in inc_jobs and inc_jobs[k3] != jobs:
+                            errors.append(
+                                f"{tag}/latency.csv {k3}: inconsistent incumbent block jobs {jobs} != {inc_jobs[k3]}"
+                            )
                         if k3 in inc_meta and inc_meta[k3] != meta:
                             errors.append(
                                 f"{tag}/latency.csv {k3}: inconsistent incumbent block metadata {meta} != {inc_meta[k3]}"
@@ -1990,6 +2267,7 @@ def evaluate_csv_bundle(
                             errors.append(
                                 f"{tag}/latency.csv {k3}: inconsistent incumbent block environment {env_sig} != {inc_env[k3]}"
                             )
+                        inc_jobs[k3] = jobs
                         inc_meta[k3] = meta
                         inc_out[k3] = out_sig
                         inc_env[k3] = env_sig
@@ -1999,6 +2277,12 @@ def evaluate_csv_bundle(
                     errors.append(
                         f"{tag}/latency.csv: mixed measurement environment (host, compiler, cpu) across rows: {sorted(global_hcc)}"
                     )
+                if global_clks:
+                    min_clk, max_clk = min(global_clks), max(global_clks)
+                    if (max_clk - min_clk) * 50 > min_clk:
+                        errors.append(
+                            f"{tag}/latency.csv: >2% clock_khz spread across rows ({min_clk}..{max_clk} kHz)"
+                        )
                 for k2, bset in sorted(bc_blocks.items()):
                     if bset != set(range(len(bset))):
                         errors.append(
@@ -2014,30 +2298,47 @@ def evaluate_csv_bundle(
 
                 bc_med: Dict[Tuple[str, str], Tuple[int, int]] = {}
                 for k2, pairs in bc_pairs.items():
-                    ps = sorted(pairs, key=lambda x: decimal.Decimal(x[0]) / decimal.Decimal(x[1]))
+                    ps = sorted(pairs, key=lambda x: fractions.Fraction(x[0], x[1]))
                     bc_med[k2] = ps[len(ps) // 2]
-                return bc_med, bc_blocks, bc_meta, bc_out, bc_env, inc_pairs, inc_blocks, inc_meta, inc_out, inc_env
+                return (
+                    bc_med,
+                    bc_blocks,
+                    bc_jobs,
+                    bc_meta,
+                    bc_out,
+                    bc_env,
+                    inc_pairs,
+                    inc_blocks,
+                    inc_jobs,
+                    inc_meta,
+                    inc_out,
+                    inc_env,
+                )
 
             (
                 base_med,
                 base_bc_blocks,
+                base_bc_jobs,
                 base_bc_meta,
                 base_bc_out,
-                _base_bc_env,
+                base_bc_env,
                 _base_inc_by_impl,
                 base_inc_blocks,
+                base_inc_jobs,
                 base_inc_meta,
                 base_inc_out,
-                _base_inc_env,
+                base_inc_env,
             ) = _index_latency_inventory(b_rows, "baseline")
             (
                 cand_med,
                 cand_bc_blocks,
+                cand_bc_jobs,
                 cand_bc_meta,
                 cand_bc_out,
                 cand_bc_env,
                 cand_inc_by_impl,
                 cand_inc_blocks,
+                cand_inc_jobs,
                 cand_inc_meta,
                 cand_inc_out,
                 cand_inc_env,
@@ -2097,7 +2398,8 @@ def evaluate_csv_bundle(
                             f"environment {(ih, icomp, icpu, iclk)} vs bobcat {(bh, bcomp, bcpu, bclk)}"
                         )
 
-            # R3 P0-02: Unconditional baseline incumbent presence, block count, and workload metadata parity!
+            # R3 P0-02 & R4 P0-02: Unconditional baseline incumbent presence, block count, jobs, output_hash,
+            # workload metadata, and cross-revision environment/clock parity!
             for (b_cid, b_cm), b_ims in sorted(base_inc_impls.items()):
                 eff_cid = b_cid
                 if (eff_cid, b_cm) not in cand_med and b_cid in legacy_latency_cell_migrations:
@@ -2117,18 +2419,32 @@ def evaluate_csv_bundle(
                             f"candidate/latency.csv incumbent ({eff_cid}, {b_cm}, {req_im}): "
                             f"block count {len(c_iblk)} < baseline {len(b_iblk)}"
                         )
+                    if cand_inc_jobs[(eff_cid, b_cm, req_im)] != base_inc_jobs[(b_cid, b_cm, req_im)]:
+                        errors.append(
+                            f"candidate/latency.csv incumbent ({eff_cid}, {b_cm}, {req_im}): jobs "
+                            f"{cand_inc_jobs[(eff_cid, b_cm, req_im)]} != baseline {base_inc_jobs[(b_cid, b_cm, req_im)]}"
+                        )
+                    if cand_inc_out[(eff_cid, b_cm, req_im)] != base_inc_out[(b_cid, b_cm, req_im)]:
+                        errors.append(
+                            f"candidate/latency.csv incumbent ({eff_cid}, {b_cm}, {req_im}): deterministic output drift vs baseline "
+                            f"{cand_inc_out[(eff_cid, b_cm, req_im)]} != {base_inc_out[(b_cid, b_cm, req_im)]}"
+                        )
+                    if not allow_cross_host and (b_cid, b_cm, req_im) in base_inc_env and (eff_cid, b_cm, req_im) in cand_inc_env:
+                        bih, bicomp, bicpu, biclk = base_inc_env[(b_cid, b_cm, req_im)]
+                        cih, cicomp, cicpu, ciclk = cand_inc_env[(eff_cid, b_cm, req_im)]
+                        if (cih, cicomp, cicpu) != (bih, bicomp, bicpu) or abs(ciclk - biclk) * 50 > biclk:
+                            errors.append(
+                                f"candidate/latency.csv incumbent ({eff_cid}, {b_cm}, {req_im}): cross-revision environment/clock "
+                                f"drift {(cih, cicomp, cicpu, ciclk)} vs baseline {(bih, bicomp, bicpu, biclk)}"
+                            )
                     if eff_cid == b_cid:
                         if cand_inc_meta[(eff_cid, b_cm, req_im)] != base_inc_meta[(b_cid, b_cm, req_im)]:
                             errors.append(
                                 f"candidate/latency.csv incumbent ({eff_cid}, {b_cm}, {req_im}): metadata drift vs baseline "
                                 f"{cand_inc_meta[(eff_cid, b_cm, req_im)]} != {base_inc_meta[(b_cid, b_cm, req_im)]}"
                             )
-                        if cand_inc_out[(eff_cid, b_cm, req_im)][0] != base_inc_out[(b_cid, b_cm, req_im)][0]:
-                            errors.append(
-                                f"candidate/latency.csv incumbent ({eff_cid}, {b_cm}, {req_im}): bytes_out drift vs baseline"
-                            )
 
-            # Enforce full QA-owned release cell, incumbent, and pinned workload inventory (R2 P0-03/04 & R3 P0-02/03)!
+            # Enforce full QA-owned release cell, incumbent, and pinned workload inventory (R2 P0-03/04 & R3 P0-02/03 & R4 P0-02)!
             mandatory_inc_lookup: Dict[str, str] = dict(MANDATORY_RELEASE_LATENCY_INCUMBENTS)
             mandatory_inc_lookup.update(MANDATORY_RELEASE_V2_LATENCY_INCUMBENTS)
             mandatory_inc_lookup["A_verify_64cand_cell"] = "ref_verifier_scalar"
@@ -2176,7 +2492,7 @@ def evaluate_csv_bundle(
                     errors.append(
                         f"candidate/latency.csv: missing mandatory incumbent 'ref_verifier_scalar' for ('{ver_cid}', 'warm')"
                     )
-                if c_shas and c_shas != {LEGACY_V100_BASELINE_SHA64}:
+                if cand_is_release_v2 or (c_shas and c_shas != {LEGACY_V100_BASELINE_SHA64}):
                     for v2_cid, v2_im in MANDATORY_RELEASE_V2_LATENCY_INCUMBENTS.items():
                         if (v2_cid, "warm") not in cand_med:
                             errors.append(
@@ -2219,12 +2535,14 @@ def evaluate_csv_bundle(
                                         f"candidate/latency.csv: missing --grid required incumbent '{lc_inc}' for ('{lc_name}', '{lc_cache}')"
                                     )
                             if "max_ns_per_job" in g_lc:
-                                g_lim = decimal.Decimal(str(g_lc["max_ns_per_job"]))
+                                raw_gl = g_lc["max_ns_per_job"]
+                                g_lim = raw_gl if isinstance(raw_gl, decimal.Decimal) else decimal.Decimal(str(raw_gl))
                                 k_lim = f"{lc_name}:{lc_cache}" if "cache" in g_lc else lc_name
                                 user_abs_limits[k_lim] = (
                                     min(user_abs_limits[k_lim], g_lim) if k_lim in user_abs_limits else g_lim
                                 )
 
+            mr_num, mr_den = max_reg_pct.as_integer_ratio()
             for (cid, cache_mode), (b_ns, b_jobs) in base_med.items():
                 target_cid = cid
                 if (target_cid, cache_mode) not in cand_med and cid in legacy_latency_cell_migrations:
@@ -2239,15 +2557,29 @@ def evaluate_csv_bundle(
                         f"latency.csv cell {target_cid} ({cache_mode}): candidate blocks "
                         f"{len(cand_bc_blocks[(target_cid, cache_mode)])} < baseline {len(base_bc_blocks[(cid, cache_mode)])}"
                     )
+                if cand_bc_jobs[(target_cid, cache_mode)] != base_bc_jobs[(cid, cache_mode)]:
+                    errors.append(
+                        f"latency.csv cell {target_cid} ({cache_mode}): bobcat jobs "
+                        f"{cand_bc_jobs[(target_cid, cache_mode)]} != baseline {base_bc_jobs[(cid, cache_mode)]}"
+                    )
+                if not allow_cross_host and (cid, cache_mode) in base_bc_env and (target_cid, cache_mode) in cand_bc_env:
+                    bh, bcomp, bcpu, bclk = base_bc_env[(cid, cache_mode)]
+                    ch, ccomp, ccpu, cclk = cand_bc_env[(target_cid, cache_mode)]
+                    if (ch, ccomp, ccpu) != (bh, bcomp, bcpu) or abs(cclk - bclk) * 50 > bclk:
+                        errors.append(
+                            f"latency.csv cell {target_cid} ({cache_mode}): cross-revision environment/clock drift "
+                            f"{(ch, ccomp, ccpu, cclk)} vs baseline {(bh, bcomp, bcpu, bclk)}"
+                        )
                 if target_cid == cid:
                     if cand_bc_meta[(target_cid, cache_mode)] != base_bc_meta[(cid, cache_mode)]:
                         errors.append(
                             f"latency.csv cell {cid} ({cache_mode}): bobcat workload metadata drift vs baseline "
                             f"{cand_bc_meta[(target_cid, cache_mode)]} != {base_bc_meta[(cid, cache_mode)]}"
                         )
-                    if cand_bc_out[(target_cid, cache_mode)][0] != base_bc_out[(cid, cache_mode)][0]:
+                    if cand_bc_out[(target_cid, cache_mode)] != base_bc_out[(cid, cache_mode)]:
                         errors.append(
-                            f"latency.csv cell {cid} ({cache_mode}): bobcat bytes_out drift vs baseline"
+                            f"latency.csv cell {cid} ({cache_mode}): bobcat deterministic output drift vs baseline "
+                            f"{cand_bc_out[(target_cid, cache_mode)]} != {base_bc_out[(cid, cache_mode)]}"
                         )
                 else:
                     bm = base_bc_meta[(cid, cache_mode)]
@@ -2257,9 +2589,12 @@ def evaluate_csv_bundle(
                             f"latency.csv migrated cell {cid}->{target_cid} ({cache_mode}): fixture input/batch drift "
                             f"{cm} vs {bm}"
                         )
+                    if cand_bc_out[(target_cid, cache_mode)][0] != base_bc_out[(cid, cache_mode)][0]:
+                        errors.append(
+                            f"latency.csv migrated cell {cid}->{target_cid} ({cache_mode}): bobcat bytes_out drift vs baseline"
+                        )
                 c_ns, c_jobs = cand_med[(target_cid, cache_mode)]
-                scale_num = int((decimal.Decimal("100") + max_reg_pct) * decimal.Decimal("1000"))
-                if c_ns * b_jobs * 100000 > b_ns * c_jobs * scale_num:
+                if c_ns * b_jobs * (100 * mr_den) > b_ns * c_jobs * (100 * mr_den + mr_num):
                     errors.append(f"latency.csv cell {cid} ({cache_mode}): candidate regressed > {max_reg_pct}% vs baseline")
 
             rev_latency_migrations: Dict[str, str] = {v: k for k, v in legacy_latency_cell_migrations.items()}
@@ -2278,13 +2613,14 @@ def evaluate_csv_bundle(
                         applicable_limits.append(user_abs_limits[fk])
                 if applicable_limits:
                     lim_ns = min(applicable_limits)
-                    if decimal.Decimal(c_ns) > lim_ns * decimal.Decimal(c_jobs):
+                    lim_num, lim_den = lim_ns.as_integer_ratio()
+                    if c_ns * lim_den > lim_num * c_jobs:
                         errors.append(
-                            f"latency.csv cell {cid} ({cache_mode}): {c_ns / c_jobs:.2f} ns exceeds ceiling {lim_ns} ns"
+                            f"latency.csv cell {cid} ({cache_mode}): {c_ns / c_jobs:.4f} ns exceeds ceiling {lim_ns} ns"
                         )
                 for req_im_key, inc_pairs in cand_inc_by_impl.items():
                     if req_im_key[0] == cid and req_im_key[1] == cache_mode:
-                        inc_sorted = sorted(inc_pairs, key=lambda x: decimal.Decimal(x[0]) / decimal.Decimal(x[1]))
+                        inc_sorted = sorted(inc_pairs, key=lambda x: fractions.Fraction(x[0], x[1]))
                         inc_ns, inc_jobs = inc_sorted[len(inc_sorted) // 2]
                         if c_ns * inc_jobs > inc_ns * c_jobs:
                             errors.append(
@@ -2831,8 +3167,23 @@ def run_selftest(repo_root: Path) -> int:
                     src = bc_map[(rc["snr_cdb"], rc["shard"])]
                     for fld in ("correct", "rejected", "wrong", "acks"):
                         rc[fld] = src[fld]
+                    rc["decisions_hash"] = hashlib.sha256(
+                        f"eq_fer/{target_pair}/{rc['impl']}/{rc['snr_cdb']}/{rc['shard']}".encode("ascii")
+                    ).hexdigest()
                 w.writerow([rc[c] for c in QUALITY_COLS])
             return buf.getvalue()
+
+        def _sync_lat_trace_hash(r: Dict[str, str]) -> bool:
+            r["trace_hash"] = compute_latency_trace_hash(
+                r["cell"].strip(),
+                r["impl"].strip(),
+                int(r["block"]),
+                int(r["jobs"]),
+                int(r["ns"]),
+                int(r["cycles"]),
+                legacy_v100=(r["sha"].strip() == LEGACY_V100_BASELINE_SHA64),
+            )
+            return True
 
         def _build_synthetic_release_v2_bundle(src_bundle: Dict[str, str]) -> Dict[str, str]:
             v2_sha = "7" * 64
@@ -2849,39 +3200,43 @@ def run_selftest(repo_root: Path) -> int:
                     rc["cell"] = "A_verify_64cand_analytic"
                     rc["pair"] = "L_verify_64_analytic"
                     rc["profile"] = "verify_64cand_analytic"
+                    if rc["impl"] == "bobcat":
+                        rc["output_hash"] = PINNED_RELEASE_LATENCY_EXECUTIONS[
+                            ("A_verify_64cand_analytic", "bobcat")
+                        ][2]
+                _sync_lat_trace_hash(rc)
                 out_lat.append(rc)
 
             v2_extra_specs = [
-                ("A_rs1b_cimbar_155_125_clean_b1", "L_rs_155_clean_b1", "ref_rs_bm_scalar", "A", "rs_155_125_clean", "1", "1240", "155", 1000, 140000, 3200000),
-                ("A_rs1b_cimbar_155_125_clean_b64", "L_rs_155_clean_b64", "ref_rs_bm_scalar", "A", "rs_155_125_clean", "64", "1240", "155", 6400, 150000, 20000000),
-                ("A_rs1b_soft_cimbar_155_125", "L_rs_soft_155", "ref_rs_chase64_scalar", "A", "rs_chase64_155_125_12weakbits", "1", "1240", "155", 100, 680000, 25000000),
-                ("K_golay_turyn_ml", "L_k_golay_turyn", "ref_golay_ml4096_scalar", "K", "k_turyn_ml_24_12", "1", "24", "2", 10000, 180000, 21000000),
-                ("K_osd_qr1h_ord2", "L_k_osd_qr1h_o2", "ref_osd_qr1h_scalar", "K", "k_qr1h_208_72_osd2", "1", "208", "9", 100, 930000, 5100000),
-                ("A_ldpc_ft8_bp25_multi", "L_ldpc_ft8_bp_multi", "ref_ft8_bp25_float", "A", "ldpc_ft8_bp25_multi", "1", "174", "10", 100, 420000, 12500000),
+                ("A_rs1b_cimbar_155_125_clean_b1", "L_rs_155_clean_b1", "ref_rs_bm_scalar", "A", "rs_155_125_clean", "1", "1240", 672000, 2300000),
+                ("A_rs1b_cimbar_155_125_clean_b64", "L_rs_155_clean_b64", "ref_rs_bm_scalar", "A", "rs_155_125_clean", "64", "1240", 1800000, 9600000),
+                ("A_rs1b_soft_cimbar_155_125", "L_rs_soft_155", "ref_rs_chase64_scalar", "A", "rs_chase64_155_125_12weakbits", "1", "1240", 3260000, 6000000),
+                ("K_golay_turyn_ml", "L_k_golay_turyn", "ref_golay_ml4096_scalar", "K", "k_turyn_ml_24_12", "1", "24", 432000, 2500000),
+                ("K_osd_qr1h_ord2", "L_k_osd_qr1h_o2", "ref_osd_qr1h_scalar", "K", "k_qr1h_208_72_osd2", "1", "208", 4464000, 1840000),
+                ("A_ldpc_ft8_bp25_multi", "L_ldpc_ft8_bp_multi", "ref_ft8_bp25_float", "A", "ldpc_ft8_bp25_multi", "1", "174", 1260000, 4500000),
             ]
-            for cid, pid, inc_im, sc, prof, bsz, ibits, bout, jobs_i, bc_ns, inc_ns in v2_extra_specs:
+            for cid, pid, inc_im, sc, prof, bsz, ibits, bc_ns, inc_ns in v2_extra_specs:
                 if cid in existing_lat_cells:
                     continue
                 ih = PINNED_RELEASE_LATENCY_WORKLOADS[cid][5]
-                if cid == "K_osd_qr1h_ord2":
-                    oh_b = PINNED_K_OSD_QR1H_ORD2_OUTPUT_HASH
-                    oh_i = PINNED_K_OSD_QR1H_ORD2_OUTPUT_HASH
-                else:
-                    oh_b = hashlib.sha256(f"v2_out/{cid}/bobcat".encode("ascii")).hexdigest()
-                    oh_i = hashlib.sha256(f"v2_out/{cid}/{inc_im}".encode("ascii")).hexdigest()
+                bc_jobs, bc_bout, oh_b = PINNED_RELEASE_LATENCY_EXECUTIONS[(cid, "bobcat")]
+                inc_jobs, inc_bout, oh_i = PINNED_RELEASE_LATENCY_EXECUTIONS[(cid, inc_im)]
                 for tb in tmpl_blocks:
                     rb = dict(tb)
                     rb.update({
                         "cell": cid, "pair": pid, "impl": "bobcat", "sha": v2_sha,
-                        "scope": sc, "profile": prof, "batch": bsz, "jobs": str(jobs_i),
-                        "ns": str(bc_ns), "input_bits": ibits, "bytes_out": bout,
+                        "scope": sc, "profile": prof, "batch": bsz, "jobs": str(bc_jobs),
+                        "ns": str(bc_ns), "input_bits": ibits, "bytes_out": bc_bout,
                         "input_hash": ih, "output_hash": oh_b,
                     })
+                    _sync_lat_trace_hash(rb)
                     ri = dict(rb)
                     ri.update({
                         "impl": inc_im, "selector": "Scalar", "active": "Scalar",
-                        "ns": str(inc_ns), "output_hash": oh_i,
+                        "jobs": str(inc_jobs), "ns": str(inc_ns), "bytes_out": inc_bout,
+                        "output_hash": oh_i,
                     })
+                    _sync_lat_trace_hash(ri)
                     out_lat.append(rb)
                     out_lat.append(ri)
             lbuf = io.StringIO()
@@ -2891,11 +3246,12 @@ def run_selftest(repo_root: Path) -> int:
                 lw.writerow([r[c] for c in LATENCY_COLS])
 
             # Quality: rewrite to release_v2 with deterministic seeds, inject Astra's exact MSK80 replay
-            # counts (+0.253 dB >= 0.20 dB), and synthesize P_golay_m17_search (+1.99 dB >= 1.80 dB) &
-            # P_golay_m17_public_np (+1.91 dB >= 1.50 dB) if absent!
+            # counts (+0.253 dB >= 0.20 dB), extend P_ldpc_datac0 to 500..550 cdb (matching non-legacy
+            # bench_bobcat.cpp:4415), and synthesize P_golay_m17_search & P_golay_m17_public_np if absent!
             q_rows, qerr = _parse_csv_strict(src_bundle["quality.csv"], QUALITY_COLS, "v2_qual")
             assert not qerr
             existing_q_pairs = {r["pair"] for r in q_rows}
+            existing_dc0_snrs = {int(r["snr_cdb"]) for r in q_rows if r["pair"] == "P_ldpc_datac0"}
             msk_replay = {
                 200: (2900, 3400), 250: (1400, 1950),
                 300: (401, 827), 350: (67, 166), 400: (5, 23), 450: (0, 0), 500: (0, 1),
@@ -2903,6 +3259,7 @@ def run_selftest(repo_root: Path) -> int:
             }
             out_q: List[Dict[str, str]] = []
             m17_rows: List[Dict[str, str]] = []
+            dc0_450_rows: List[Dict[str, str]] = []
             for r in q_rows:
                 rc = dict(r)
                 rc["sha"] = v2_sha
@@ -2918,9 +3275,37 @@ def run_selftest(repo_root: Path) -> int:
                         rc["rejected"] = str(err_cnt)
                         rc["wrong"] = "0"
                         rc["acks"] = str(fr_i - err_cnt)
+                        rc["decisions_hash"] = hashlib.sha256(
+                            f"v2_qdec/P_ldpc_msk80/{rc['impl']}/{snr_i}".encode("ascii")
+                        ).hexdigest()
                 if rc["pair"] == "P_golay_m17":
                     m17_rows.append(dict(rc))
+                if rc["pair"] == "P_ldpc_datac0" and snr_i == 450:
+                    dc0_450_rows.append(dict(rc))
                 out_q.append(rc)
+
+            for extra_dc0_snr in (500, 550):
+                if extra_dc0_snr in existing_dc0_snrs:
+                    continue
+                for dr in dc0_450_rows:
+                    ndr = dict(dr)
+                    ndr["snr_cdb"] = str(extra_dc0_snr)
+                    ndr["cell"] = f"P_ldpc_datac0_{extra_dc0_snr}"
+                    ndr["seed_hash"] = deterministic_quality_seed_hash(
+                        "P_ldpc_datac0", extra_dc0_snr, "release_v2", ndr["shard"]
+                    )
+                    ndr["input_hash"] = hashlib.sha256(
+                        f"v2_qin/P_ldpc_datac0/{extra_dc0_snr}/{ndr['shard']}".encode("ascii")
+                    ).hexdigest()
+                    ndr["decisions_hash"] = hashlib.sha256(
+                        f"v2_qdec/P_ldpc_datac0/{ndr['impl']}/{extra_dc0_snr}".encode("ascii")
+                    ).hexdigest()
+                    ndr["correct"] = ndr["frames"]
+                    ndr["rejected"] = "0"
+                    ndr["wrong"] = "0"
+                    ndr["acks"] = ndr["frames"]
+                    ndr["false_acks"] = "0"
+                    out_q.append(ndr)
 
             synth_m17_errs = {
                 "P_golay_m17_search": {
@@ -2964,11 +3349,10 @@ def run_selftest(repo_root: Path) -> int:
             )
             if "H0_golay_m17_public_np," not in alm_v2:
                 pub_seed = deterministic_h0_seed_hash("H0_golay_m17_public_np")
-                pub_ih = hashlib.sha256(b"v2_h0_in/H0_golay_m17_public_np").hexdigest()
-                pub_dh = hashlib.sha256(b"v2_h0_dec/H0_golay_m17_public_np").hexdigest()
                 alm_v2 += (
                     f"H0_golay_m17_public_np,bobcat,{v2_sha},release,gaussian_q8_null,"
-                    f"{pub_seed},0,3145728,1,0,0,0,20,0,{pub_ih},{pub_dh}\n"
+                    f"{pub_seed},0,3145728,1,0,0,0,20,0,"
+                    f"{PINNED_H0_M17_PUBLIC_NP_3M_INPUT_HASH},{PINNED_H0_M17_PUBLIC_NP_3M_DECISIONS_HASH}\n"
                 )
             gld_rows, gerr = _parse_csv_strict(src_bundle["golden.csv"], GOLDEN_COLS, "v2_gld")
             assert not gerr
@@ -3159,10 +3543,10 @@ def run_selftest(repo_root: Path) -> int:
                 bundle["latency.csv"],
                 LATENCY_COLS,
                 lambda r: (
-                    r.__setitem__("ns", str(5000 * int(r["jobs"]))) or True
-                )
-                if (r["cell"] == "A_wava_k9_64_4pass" and r["impl"] == "bobcat")
-                else True,
+                    (r.__setitem__("ns", str(5000 * int(r["jobs"]))) or _sync_lat_trace_hash(r))
+                    if (r["cell"] == "A_wava_k9_64_4pass" and r["impl"] == "bobcat")
+                    else True
+                ),
             )
             expect(
                 bool(
@@ -3228,10 +3612,10 @@ def run_selftest(repo_root: Path) -> int:
                 rel_v2["latency.csv"],
                 LATENCY_COLS,
                 lambda r, c=bad_cid, v=bad_ns_per_job: (
-                    r.__setitem__("ns", str(v * int(r["jobs"]))) or True
-                )
-                if (r["cell"] == c and r["impl"] == "bobcat")
-                else True,
+                    (r.__setitem__("ns", str(v * int(r["jobs"]))) or _sync_lat_trace_hash(r))
+                    if (r["cell"] == c and r["impl"] == "bobcat")
+                    else True
+                ),
             )
             expect(
                 bool(evaluate_csv_bundle(mut_ceil, mut_ceil, {}, decimal.Decimal("5"))),
@@ -3524,25 +3908,259 @@ def run_selftest(repo_root: Path) -> int:
             "R3 P1-02: --grid was allowed to replace mandatory M17 rival identity with ref_unrelated",
         )
 
-        # R3 P2-02: Exact Decimal JSON parsing of fractional --floors (3656.4999999999999 < 3656.5 ns WAVA median) -> MUST fail!
-        exact_json_floors = json.loads(
-            '{"max_ns_per_job": {"A_wava_k9_64_4pass": 3656.4999999999999}}',
-            parse_float=decimal.Decimal,
+        # R4 P1-04 & P2-02: Self-contained synthetic 3656.5 ns (jobs=720, ns=2632680) rational/Decimal fixture
+        # (100% decoupled from published results/latency.csv) + arbitrary-precision 25-nine cross-multiplication
+        # + faster-WAVA (3600 ns and 2048 ns) release_v2 regression check!
+        lat_3656_bc = (
+            f"c1,p1,bobcat,{h64},ripper,gcc13,Auto,AVX512_GFNI,A,verify2,1,warm,0,0,"
+            f"720,2632680,8424576,128,32,3700,0,0,0,0,45000,3200000,{h64},{h64},{h64}"
+        )
+        lat_3656_inc = (
+            f"c1,p1,oracle,{h64},ripper,gcc13,Scalar,Scalar,A,verify2,1,warm,0,0,"
+            f"48,900000,2880000,128,32,19000,0,0,0,0,45000,3200000,{h64},{h64},{h64}"
+        )
+        frac_3656_bundle = dict(good_bundle)
+        frac_3656_bundle["latency.csv"] = f"{lat_hdr}\n{lat_3656_bc}\n{lat_3656_inc}\n"
+        fl_3656_exact = json.loads('{"max_ns_per_job": {"c1": 3656.5}}', parse_float=decimal.Decimal)
+        fl_3656_13n = json.loads('{"max_ns_per_job": {"c1": 3656.4999999999999}}', parse_float=decimal.Decimal)
+        fl_3656_25n = json.loads(
+            '{"max_ns_per_job": {"c1": 3656.4999999999999999999999999}}', parse_float=decimal.Decimal
         )
         expect(
-            bool(evaluate_csv_bundle(rel_base, rel_base, exact_json_floors, decimal.Decimal("5"))),
-            "R3 P2-02: JSON float 3656.4999999999999 rounded to 3656.5 and failed to reject 3656.5 ns WAVA median",
+            not eval_mock(frac_3656_bundle, frac_3656_bundle, fl_3656_exact, decimal.Decimal("5")),
+            "R4 P1-04/P2-02: exact 3656.5 ns ceiling falsely rejected synthetic 2632680/720 fixture",
+        )
+        expect(
+            bool(eval_mock(frac_3656_bundle, frac_3656_bundle, fl_3656_13n, decimal.Decimal("5"))),
+            "R3/R4 P2-02: JSON float 3656.4999999999999 failed to reject synthetic 3656.5 ns fixture",
+        )
+        expect(
+            bool(eval_mock(frac_3656_bundle, frac_3656_bundle, fl_3656_25n, decimal.Decimal("5"))),
+            "R4 P2-02: 28-digit Decimal multiplication rounded 3656.4999999999999999999999999 upward and failed to reject 3656.5 ns",
         )
 
-        # R3 P2-03: Standalone plotting script must reject orphan quality shards!
+        for fast_wava_ns_per_job in (3600, 2048):
+            fast_wava_v2 = dict(rel_v2)
+            fast_wava_v2["latency.csv"] = _mutate_csv_rows(
+                rel_v2["latency.csv"],
+                LATENCY_COLS,
+                lambda r, v=fast_wava_ns_per_job: (
+                    (r.__setitem__("ns", str(v * int(r["jobs"]))) or _sync_lat_trace_hash(r))
+                    if (r["cell"] == "A_wava_k9_64_4pass" and r["impl"] == "bobcat")
+                    else True
+                ),
+            )
+            expect(
+                not evaluate_csv_bundle(fast_wava_v2, fast_wava_v2, {}, decimal.Decimal("5")),
+                f"R4 P1-04: faster refreshed WAVA ({fast_wava_ns_per_job} ns/job) release_v2 bundle falsely failed",
+            )
+            expect(
+                not evaluate_csv_bundle(rel_v2, fast_wava_v2, {}, decimal.Decimal("5")),
+                f"R4 P1-04: faster WAVA ({fast_wava_ns_per_job} ns/job) vs release_v2 baseline falsely failed",
+            )
+
+        # R4 P0-01: (a) Contradictory outcome counters under unchanged decisions_hash -> MUST fail!
+        #           (b) Self-compared frame-doubling (4500 -> 9000) or deleted SNR point -> MUST fail!
+        for r4_b, r4_tag in ((rel_base, "v1"), (rel_v2, "v2")):
+            mut_outcome_same_dec = dict(r4_b)
+            mut_outcome_same_dec["quality.csv"] = _mutate_csv_rows(
+                r4_b["quality.csv"],
+                QUALITY_COLS,
+                lambda r: (
+                    (
+                        r.__setitem__("correct", str(int(r["correct"]) + int(r["rejected"])))
+                        or r.__setitem__("acks", str(int(r["acks"]) + int(r["rejected"])))
+                        or r.__setitem__("rejected", "0")
+                        or True
+                    )
+                    if (r["pair"] == "P_golay_m17" and r["snr_cdb"] == "350" and r["impl"] == "bobcat")
+                    else True
+                ),
+            )
+            expect(
+                bool(evaluate_csv_bundle(r4_b, mut_outcome_same_dec, {}, decimal.Decimal("5"))),
+                f"R4 P0-01 ({r4_tag}): altered correct/rejected counters under unchanged decisions_hash were not rejected",
+            )
+
+            mut_self_dbl = dict(r4_b)
+            mut_self_dbl["quality.csv"] = _mutate_csv_rows(
+                r4_b["quality.csv"],
+                QUALITY_COLS,
+                lambda r: (
+                    (
+                        r.__setitem__("frames", str(int(r["frames"]) * 2))
+                        or r.__setitem__("correct", str(int(r["correct"]) * 2))
+                        or r.__setitem__("rejected", str(int(r["rejected"]) * 2))
+                        or r.__setitem__("wrong", str(int(r["wrong"]) * 2))
+                        or r.__setitem__("acks", str(int(r["acks"]) * 2))
+                        or r.__setitem__("tx_bits", str(int(r["tx_bits"]) * 2))
+                        or r.__setitem__("rounds", str(int(r["rounds"]) * 2))
+                        or True
+                    )
+                    if (r["pair"] == "P_golay_m17" and r["snr_cdb"] == "350")
+                    else True
+                ),
+            )
+            expect(
+                bool(evaluate_csv_bundle(mut_self_dbl, mut_self_dbl, {}, decimal.Decimal("5"))),
+                f"R4 P0-01 ({r4_tag}): self-compared frame-doubling (4500->9000) escaped pinned quality exposure inventory",
+            )
+
+            mut_drop_snr = dict(r4_b)
+            mut_drop_snr["quality.csv"] = _mutate_csv_rows(
+                r4_b["quality.csv"],
+                QUALITY_COLS,
+                lambda r: not (r["pair"] == "P_golay_m17" and r["snr_cdb"] == "150"),
+            )
+            expect(
+                bool(evaluate_csv_bundle(mut_drop_snr, mut_drop_snr, {}, decimal.Decimal("5"))),
+                f"R4 P0-01 ({r4_tag}): self-compared SNR-point deletion (150 cdb) escaped pinned quality exposure inventory",
+            )
+
+            # R4 P0-02: (a) Stale trace_hash on ns mutation -> MUST fail!
+            #           (b) Doubled jobs (3000 -> 6000) WITH recomputed valid trace_hash -> MUST fail (cross & self)!
+            #           (c) Replace ALL candidate host/compiler/cpu/clock_khz=2000000 -> MUST fail vs baseline!
+            #           (d) Replace RS155 output_hash with SHA-256 of 155 zero bytes -> MUST fail (cross & self)!
+            mut_stale_th = dict(r4_b)
+            mut_stale_th["latency.csv"] = _mutate_csv_rows(
+                r4_b["latency.csv"],
+                LATENCY_COLS,
+                lambda r: (r.__setitem__("ns", str(int(r["ns"]) + 7)) or True)
+                if (r["cell"] == "A_rs1b_cimbar_155_125_b1" and r["impl"] == "bobcat" and r["block"] == "0")
+                else True,
+            )
+            expect(
+                bool(evaluate_csv_bundle(r4_b, mut_stale_th, {}, decimal.Decimal("5"))),
+                f"R4 P0-02 ({r4_tag}): tampered ns without trace_hash update was not rejected",
+            )
+
+            mut_dbl_jobs = dict(r4_b)
+            mut_dbl_jobs["latency.csv"] = _mutate_csv_rows(
+                r4_b["latency.csv"],
+                LATENCY_COLS,
+                lambda r: (
+                    (
+                        r.__setitem__("ns", "1530000")
+                        or r.__setitem__("jobs", "6000")
+                        or _sync_lat_trace_hash(r)
+                    )
+                    if (r["cell"] == "A_rs1b_cimbar_155_125_b1" and r["impl"] == "bobcat")
+                    else True
+                ),
+            )
+            expect(
+                bool(evaluate_csv_bundle(r4_b, mut_dbl_jobs, {}, decimal.Decimal("5"))),
+                f"R4 P0-02 ({r4_tag}): doubled RS155 jobs (3000->6000, 1530000 ns) with recomputed trace_hash was not rejected",
+            )
+            expect(
+                bool(evaluate_csv_bundle(mut_dbl_jobs, mut_dbl_jobs, {}, decimal.Decimal("5"))),
+                f"R4 P0-02 ({r4_tag}): self-compared doubled RS155 jobs (6000) escaped pinned execution inventory",
+            )
+
+            for all_env_col, all_env_val in (
+                ("host", "spoof_host_all"),
+                ("compiler", "clang99.9"),
+                ("cpu", "99"),
+                ("clock_khz", "2000000"),
+            ):
+                mut_all_env = dict(r4_b)
+                mut_all_env["latency.csv"] = _mutate_csv_rows(
+                    r4_b["latency.csv"],
+                    LATENCY_COLS,
+                    lambda r, c=all_env_col, v=all_env_val: (r.__setitem__(c, v) or True),
+                )
+                expect(
+                    bool(evaluate_csv_bundle(r4_b, mut_all_env, {}, decimal.Decimal("5"))),
+                    f"R4 P0-02 ({r4_tag}): replacing all candidate latency {all_env_col}='{all_env_val}' vs baseline was not rejected",
+                )
+
+            zero155_sha = hashlib.sha256(b"\x00" * 155).hexdigest()
+            mut_zero155_out = dict(r4_b)
+            mut_zero155_out["latency.csv"] = _mutate_csv_rows(
+                r4_b["latency.csv"],
+                LATENCY_COLS,
+                lambda r, zh=zero155_sha: (
+                    (r.__setitem__("output_hash", zh) or True)
+                    if (r["cell"] == "A_rs1b_cimbar_155_125_b1" and r["impl"] == "bobcat")
+                    else True
+                ),
+            )
+            expect(
+                bool(evaluate_csv_bundle(r4_b, mut_zero155_out, {}, decimal.Decimal("5"))),
+                f"R4 P0-02 ({r4_tag}): RS155 output_hash replaced with 155 zero bytes was not rejected vs baseline",
+            )
+            expect(
+                bool(evaluate_csv_bundle(mut_zero155_out, mut_zero155_out, {}, decimal.Decimal("5"))),
+                f"R4 P0-02 ({r4_tag}): self-compared RS155 zero-byte output_hash escaped pinned output digest",
+            )
+
+        # R4 P0-04: Deleting H0_golay_m17_public_np from release_v2, setting fa_bits=60, or altering 128-ref-bit input_hash -> MUST fail!
+        mut_del_pub_h0 = dict(rel_v2)
+        mut_del_pub_h0["alarms.csv"] = _mutate_csv_rows(
+            rel_v2["alarms.csv"],
+            ALARMS_COLS,
+            lambda r: r["cell"] != "H0_golay_m17_public_np",
+        )
+        expect(
+            bool(evaluate_csv_bundle(mut_del_pub_h0, mut_del_pub_h0, {}, decimal.Decimal("5"))),
+            "R4 P0-04: self-compared release_v2 bundle with H0_golay_m17_public_np deleted was not rejected",
+        )
+        expect(
+            bool(
+                evaluate_csv_bundle(
+                    mut_del_pub_h0, mut_del_pub_h0, {}, decimal.Decimal("5"), expected_h0_sha="7" * 64
+                )
+            ),
+            "R4 P0-04: release_v2 bundle with --expected-h0-sha and deleted H0_golay_m17_public_np was not rejected",
+        )
+
+        mut_fa60_pub_h0 = dict(rel_v2)
+        mut_fa60_pub_h0["alarms.csv"] = _mutate_csv_rows(
+            rel_v2["alarms.csv"],
+            ALARMS_COLS,
+            lambda r: (r.__setitem__("fa_bits", "60") or True)
+            if r["cell"] == "H0_golay_m17_public_np"
+            else True,
+        )
+        expect(
+            bool(evaluate_csv_bundle(mut_fa60_pub_h0, mut_fa60_pub_h0, {}, decimal.Decimal("5"))),
+            "R4 P0-04: H0_golay_m17_public_np with mismatched fa_bits=60 (vs 20-bit quality policy) was not rejected",
+        )
+
+        mut_ref32_pub_h0 = dict(rel_v2)
+        mut_ref32_pub_h0["alarms.csv"] = _mutate_csv_rows(
+            rel_v2["alarms.csv"],
+            ALARMS_COLS,
+            lambda r: (r.__setitem__("input_hash", "1" * 64) or True)
+            if r["cell"] == "H0_golay_m17_public_np"
+            else True,
+        )
+        expect(
+            bool(evaluate_csv_bundle(mut_ref32_pub_h0, mut_ref32_pub_h0, {}, decimal.Decimal("5"))),
+            "R4 P0-04: H0_golay_m17_public_np with non-canonical input_hash (ref_bits!=128) was not rejected",
+        )
+
+        # R3 P2-03 & R4 P1-03: Standalone plotting script must reject orphan quality shards WITHOUT importing matplotlib/numpy!
         plot_script_dir = repo_root / "bench" / "scripts"
         if (plot_script_dir / "plot_bobcat_benchmarks.py").is_file():
             if str(plot_script_dir) not in sys.path:
                 sys.path.insert(0, str(plot_script_dir))
+            had_mpl_before = "matplotlib" in sys.modules
+            had_np_before = "numpy" in sys.modules
             import plot_bobcat_benchmarks as pbb
 
             q_v2_rows, _ = _parse_csv_strict(rel_v2["quality.csv"], QUALITY_COLS, "pbb_ok")
             pbb.validate_and_aggregate_quality_rows(q_v2_rows)
+            if not had_mpl_before:
+                expect(
+                    "matplotlib" not in sys.modules,
+                    "R4 P1-03: importing/validating plot_bobcat_benchmarks loaded third-party matplotlib",
+                )
+            if not had_np_before:
+                expect(
+                    "numpy" not in sys.modules,
+                    "R4 P1-03: importing/validating plot_bobcat_benchmarks loaded third-party numpy",
+                )
             orphan_sh = dict(
                 next(r for r in q_v2_rows if r["pair"] == "P_golay_m17" and r["snr_cdb"] == "500" and r["impl"] != "bobcat")
             )
@@ -3584,6 +4202,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     ap.add_argument("--milestone", type=str, default="BOBCAT_1.0")
     ap.add_argument("--max-regression-pct", type=str, default="5")
     ap.add_argument("--expected-h0-sha", type=str, default=None, help="Optional expected 40-hex or 64-hex revision SHA for candidate alarms.csv.")
+    ap.add_argument("--allow-cross-host", action="store_true", help="Explicitly permit cross-host/compiler/CPU/clock latency comparison (fail-closed OFF by default).")
     ap.add_argument("--self-test", action="store_true")
     ap.add_argument("--selftest-only", action="store_true")
     args = ap.parse_args(argv)
@@ -3674,6 +4293,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 max_reg,
                 expected_h0_sha=args.expected_h0_sha,
                 grid=grid_obj,
+                allow_cross_host=args.allow_cross_host,
             )
         )
         summaries.append(f"CSV matrix verified (milestone={args.milestone}, max_regression_pct={max_reg}%)")

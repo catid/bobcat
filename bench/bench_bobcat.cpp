@@ -2186,6 +2186,9 @@ static void run_latency_cell(
         th.update(cell.data(), cell.size());
         th.update(impl.data(), impl.size());
         th.update_u64(r);
+        if (!cfg.legacy_v100_bench) {
+            th.update_u64(total_jobs);
+        }
         th.update_u64(dt_ns);
         th.update_u64(dc_cyc);
 
@@ -4167,7 +4170,8 @@ int main(int argc, char **argv) {
                     // Hard-input reference under matched H0 <= 2^-20 false-acceptance ceiling:
                     // Requiring >= 94 strictly positive reference sign matches out of 128 guarantees
                     // P_H0(sync_pass) <= sum_{j=94}^{128} C(128,j) 2^-128 = 5.4355e-8 = 2^-24.13 < 2^-20
-                    // under any symmetric zero-mean null law (and <= 3.086e-8 = 2^-24.95 jointly with t=3 BDD).
+                    // under any independent (i.i.d.) symmetric zero-mean null law (as satisfied by the
+                    // Gaussian null/channel fixtures, and <= 3.086e-8 = 2^-24.95 jointly with t=3 BDD).
                     uint32_t pos_ref = 0u;
                     for (uint32_t i = 0u; i < 128u; ++i) {
                         if (ref128[i] > 0) {

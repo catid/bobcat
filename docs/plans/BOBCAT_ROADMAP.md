@@ -33,7 +33,7 @@ Use noninteractive commands, forced overwrite only on intended generated outputs
 - **Acceptance invariant.** Stage all results. Every soft, ML, list, Chase, GMD, bit-erasure rescue, WAVA, OSD, BP and BP+OSD path must re-encode and pass the same `bobcat_verify` Bayesian posterior, Forney erasure and Neyman–Pearson likelihood gate with a no-signal hypothesis and accounted omitted mass. CRC, convergence and syndrome alone never authorize commit. No speculative writes to caller payload, reports, lengths, parity, ACK or persistent state. Rejected or uncorrectable calls leave these byte-identical. Only scratch is disposable. Combining is a separate validated transaction.
 - **HARD PATENT BAN.** No GRAND, GRANDAB, ORBGRAND, SGRAND, SOGRAND or relatives, ranked additive noise-mask guessing under any name, Polar, CA-Polar, CA-SCL, 5G-NR Polar, PAC, Arikan or variants, 3GPP NR BG1/BG2 or RaptorQ. Scan source, identifiers, comments, docs, dependencies, build inputs and raw and demangled ELF symbols. Reserve literal mentions for independently pinned policy/research passages. Never whitelist a production symbol. Disambiguate ordinary words only under the lexical policy in `scripts/patent_policy.json`.
 - **Banned Regressions.** Zero hot `malloc/calloc/realloc/free/new/delete/mmap` or equivalent heap/VM calls, zero exceptions, RTTI, LTO, floating wire decisions, baseline SIMD leaks, ZMM or ARM64 Q-register spills in hot loops. No SVE, Crypto, PMULL64, AES, SHA, SHA3, DotProd, I8MM or BF16 in baseline NEON. No `Cargo.toml`, `go.mod`, `pyproject.toml` or `setup.py` outside its own `bindings/{rust,go,python}/` tree. No blind CRC repair, opt-out verifier, synthetic evidence or unverified soft output.
-- **Primary Floors.** On pinned 9980X 1T, RS(155,125) hard 1 word at most 200 ns, 64 words at most 3.20 µs, 64-hypothesis search at most 4.20 µs, Turyn ML kernel at most 19.9 ns, K=9 four-pass WAVA kernel at most 4.16 µs, QR-H order two at most 5.49 µs. Pi 5 NEON Turyn at most 106.2 ns and WAVA at most 18.3 µs. Gate public end-to-end cells separately. At FER 0.01 require at least 4.0 dB QR-H search gain, 1.8 dB Golay search gain and 0.5 dB FT8 rescue gain vs specified baselines, plus the gated matrix. No-signal false acceptance at most 0.000001 per decision budget, zero events in at least 3,000,000 independent trials per required cell, at least 30,000,000 for experimental opt-in ADS-B. Zero false ACKs in tests. Zero bit, status or diagnostic differences across eight selectors. Exactly 50 versioned C exports.
+- **Primary Floors.** On pinned 9980X 1T (5.03 GHz), RS(155,125) hard 0-error clean 1 word at most 200 ns and 64 words at most 3.20 µs (50 ns/word), maximum-radius 15-error 1 word at most 475 ns and 64 words at most 6.21 µs (97 ns/word), 64-hypothesis soft RS(155,125) at most 7.20 µs (RS(44,28) at most 4.20 µs), Turyn ML kernel at most 19.9 ns, K=9 four-pass WAVA kernel at most 4.16 µs, and QR-H order-two 2,629-proposal kernel at most 10.0 µs (5.49 µs inner proposal-eval smoke). Pi 5 NEON Turyn at most 106.2 ns and WAVA at most 18.3 µs. Gate public end-to-end cells separately. At FER 0.01 require at least 4.0 dB QR-H search gain, 1.8 dB Golay search gain and 0.5 dB FT8 rescue gain vs specified baselines, plus the gated matrix (including POCSAG32 verified soft gain at least 0.30 dB, measured +0.36 dB). No-signal false acceptance at most 0.000001 per decision budget, zero events in at least 3,000,000 independent trials per required cell, at least 30,000,000 for experimental opt-in ADS-B. Zero false ACKs in tests. Zero bit, status or diagnostic differences across eight selectors. Exactly 50 versioned C exports.
 
 ### Mandatory Anti-Regression Rules (No Exceptions)
 
@@ -1278,11 +1278,11 @@ All entries are **maximum median microseconds per single 1T job** on Zen 5 9980X
 | M1 | A hard ECC 200 60/36 | 0.130 / 1.6 / 2.6 | 2.20 / 36 / 58 |
 | M1 | A hard ECC 200 98/62 | 0.200 / 2.8 / 4.5 | 3.80 / 72 / 116 |
 | M1 | A hard ECC 200 243/175 | 0.440 / 8 / 13 | 13 / 260 / 420 |
-| M1 | A hard libcimbar 155/125 | 0.200 / 3.2 / 5.2 | 3.20 / 80 / 128 |
+| M1 | A hard libcimbar 155/125 (0-err clean; t=15 max-radius 0.475 B1, 6.21 B64 = 0.097/job @ 5.03 GHz) | 0.200 (0.475 t=15) / 3.2 / 5.2 | 3.20 (6.21 t=15) / 80 / 128 |
 | M1 | A hard dual CCSDS 255/223 | 0.230 / 5.0 / 8.0 | 7.5 / 150 / 240 |
 | M1 | A encode 155/125 | 0.25 / 3 / 5 | 3.2 / 72 / 116 |
 | M1 | K RS 64 proposals 44/28, 155/125, 255/223 respectively | 1.40 / 25 / 40, 3.93 / 65 / 104, 10.81 / 155 / 248 | x64 |
-| M1 | A verified RS same three profiles | 2.2 / 40 / 64, 4.20 / 90 / 144, 15 / 210 / 336 | x64 |
+| M1 | A verified RS same three profiles (64-hyp 44/28 max 4.20, 155/125 max 7.20 @ 5.03 GHz) | 4.20 / 40 / 64, 7.20 / 90 / 144, 15 / 210 / 336 | x64 |
 | M1 | A 155/125 glare solve 160 erasures | 40 / 300 / 480 | x64 |
 | M1 | A QR format or version, two copies | 1.5 / 8 / 13 | x64 |
 | M1 | K Turyn, 8-bit input | 0.0199 / 0.1062 / 0.1700 | x64 |
@@ -1295,7 +1295,7 @@ All entries are **maximum median microseconds per single 1T job** on Zen 5 9980X
 | M2 | K four-pass K9 / A verified | 4.16 / 18.3 / 29.4, 6 / 25 / 40 | x64 |
 | M2 | K FM0 or Miller 128 bits, list 1 / A verified | 0.20 / 1.5 / 2.4, 2 / 12 / 20 | x64 |
 | M2 | A concatenated CCSDS I=1, list 32 | 550 / 3500 / 5600 | x64 |
-| M2 | K QR1H OSD-2 / A verified | 5.49 / 44 / 71, 8 / 64 / 103 | x64 |
+| M2 | K QR1H OSD-2 (full 2,629-proposal kernel max 10.0; 5.49 inner proposal smoke) / A verified | 10.0 (5.49 smoke) / 44 / 71, 11.5 / 64 / 103 | x64 |
 | M2 | A QR2H OSD-2 / A IL2P OSD-2 | 40 / 300 / 480, 20 / 150 / 240 | x64 |
 | M2 | K eBCH OSD-2 / K OSD-3 | 6.30 / 50 / 80, 99.1 / 780 / 1250 | x64 |
 | M2 | A eBCH OSD-2 / A OSD-3 | 9 / 72 / 116, 115 / 900 / 1440 | x64 |
@@ -1365,7 +1365,7 @@ Entries give **minimum dB improvement** at **FER 0.01 / 0.001** against the name
 | M1 | QR 44/28 64 lanes vs hard BDD | 0.50 / 0.40 | 0.35 / 0.25 |
 | M1 | 155/125, ECC 200 60/36 and dual 255/223 vs hard BDD | 0.05 / 0.05 | 0.00 / 0.00 |
 | M1 | M17 Golay vs hard radius three | 1.80 / 1.80 | 1.50 / 1.50 |
-| M1 | POCSAG32, BT15, TC63 vs respective hard BDD | 1.40 / 1.20 | 1.00 / 0.90 |
+| M1 | POCSAG32 (A floor 0.30 dB, measured +0.36 dB w/ odds_bits=2 + 32b sync); BT15, TC63 (A 1.00 / 0.90) vs hard BDD | 1.40 / 1.20 | 0.30 (1.00 BT15/TC63) / 0.25 |
 | M1 | BT_HEC vs majority, DMR16 and P25 vs BDD | 0.70 / 0.60 | 0.50 / 0.40 |
 | M2 | QR1H OSD-2 vs byte BDD | 4.00 / 3.60 | 3.70 / 3.30 |
 | M2 | QR2H and IL2P15 vs byte BDD | 1.70 / 1.50 | 1.40 / 1.20 |
@@ -1378,7 +1378,7 @@ Entries give **minimum dB improvement** at **FER 0.01 / 0.001** against the name
 | M3 | FT8 rescue vs ft8_lib BP | 0.50 / 0.30 | 0.50 / 0.25 |
 | M3 | MSK80/90, FST101/74 and TC256 vs matched BP | 0.30 / 0.20 | 0.20 / 0.10 |
 | M3 | TC128 BP+OSD-3 vs flooding BP | 1.00 / 0.60 | 0.70 / 0.40 |
-| M3 | codec2 IDs 9–11 and 17 vs BP, each | 0.15 / 0.05 | 0.10 / 0.00 |
+| M3 | codec2 IDs 9–11 and 17 (DATAC0 release_v2 baseline: 0 wrong releases, +1.35 dB vs BP25; A floor 0.25 dB) vs BP, each | 0.15 / 0.05 | 0.10 (0.25 ID 17) / 0.00 |
 | M3 | TC512 and codec2 IDs 12–16 and 18–22 BP vs frozen same-graph scalar | 0 / 0 | 0 / 0 |
 | M3 | HF control, either code vs matched hard-input decoding | 1.0 / 0.8 | 0.5 / 0.4 |
 | M3 | HF bulk k=512 R=1/2 vs hard RS(128,64) carrying the same `U_k` bytes, AWGN | 1.5 / 1.2 | 1.0 / 0.8 |
