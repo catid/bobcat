@@ -394,6 +394,65 @@ int main() {
         }
     }
 
+    // P2-01 Regression KAT: Per-lane overflow clamping parity across all active ISAs
+    // (one extreme overflowing lane in an 8/16-lane vector must NEVER saturate non-zero neighbors!)
+    {
+        bobcat_context_t ctx_scal{};
+        CHECK(bobcat_context_init(&ctx_scal, sizeof(ctx_scal), BOBCAT_ISA_SCALAR, 0u) == BOBCAT_OK);
+        const bobcat::KernelTable *tbl_scal = nullptr;
+        CHECK(bobcat::validate_context(&ctx_scal, &tbl_scal) == BOBCAT_OK);
+
+        alignas(64) int16_t raw_q12[37] = {
+            30000,    3,   -5,   17,   -1,    0,  120, -240,
+               19,  -33, -32768,  7,  -11,   42,   -2,    9,
+                4,   -8,   15,  -21,   64,  -64,    1, 29500,
+              -13,   27,   -4,    6,  -18,   31,   -9, -31000,
+               12,  -14,    5,   -3, 28000
+        };
+
+        int16_t ref_q16[37] = {}, ref_ing16[37] = {};
+        int8_t  ref_q8[37]  = {};
+        uint32_t ref_clamp_ing = 0u;
+        bobcat_verify_policy_t qpol16{}, qpol8{};
+        CHECK(bobcat_verify_policy_init(&qpol16, sizeof(qpol16)) == BOBCAT_OK);
+        qpol16.sigma2_q20 = (1u << 12u); // 2^-8 -> triggers 64-bit >65535 on |y| >= 1420!
+        qpol16.es_n0_q20  = (1u << 27u);
+        qpol8 = qpol16;
+        qpol8.sigma2_q20  = (1u << 10u);
+        qpol8.es_n0_q20   = (1u << 29u);
+
+        CHECK(bobcat_quantize(&ctx_scal, &qpol16, { raw_q12, sizeof(raw_q12) }, 16u, { ref_q16, sizeof(ref_q16) }) == BOBCAT_OK);
+        CHECK(bobcat_quantize(&ctx_scal, &qpol8,  { raw_q12, sizeof(raw_q12) },  8u, { ref_q8,  sizeof(ref_q8) }) == BOBCAT_OK);
+        // Verify neighbor lanes next to saturating lane 0 were NOT clamped to +-32767 / +-127
+        CHECK(ref_q16[0] == 32767 && ref_q16[1] > 0 && ref_q16[1] < 500 && ref_q16[2] < 0 && ref_q16[2] > -500);
+        CHECK(ref_q8[0] == 127 && ref_q8[1] > 0 && ref_q8[1] < 50 && ref_q8[2] < 0 && ref_q8[2] > -50);
+
+        bobcat_llr_t span_in16 = { raw_q12, 37u, 16u, 0u };
+        CHECK(bobcat::verify::ingest_llr_span_q8(*tbl_scal, span_in16, 262144u /* 4.0x */, ref_ing16, &ref_clamp_ing) == BOBCAT_OK);
+        CHECK(ref_clamp_ing == 1u && ref_ing16[0] == 32767 && ref_ing16[1] == 12 && ref_ing16[2] == -20);
+
+        for (uint32_t isa = BOBCAT_ISA_SSSE3; isa <= BOBCAT_ISA_NEON; ++isa) {
+            bobcat_context_t ctx_isa{};
+            if (bobcat_context_init(&ctx_isa, sizeof(ctx_isa), static_cast<bobcat_isa_t>(isa), 0u) != BOBCAT_OK) {
+                continue;
+            }
+            const bobcat::KernelTable *tbl_isa = nullptr;
+            CHECK(bobcat::validate_context(&ctx_isa, &tbl_isa) == BOBCAT_OK);
+
+            int16_t got_q16[37] = {}, got_ing16[37] = {};
+            int8_t  got_q8[37]  = {};
+            uint32_t got_clamp_ing = 0u;
+            CHECK(bobcat_quantize(&ctx_isa, &qpol16, { raw_q12, sizeof(raw_q12) }, 16u, { got_q16, sizeof(got_q16) }) == BOBCAT_OK);
+            CHECK(bobcat_quantize(&ctx_isa, &qpol8,  { raw_q12, sizeof(raw_q12) },  8u, { got_q8,  sizeof(got_q8) }) == BOBCAT_OK);
+            CHECK(std::memcmp(got_q16, ref_q16, sizeof(ref_q16)) == 0);
+            CHECK(std::memcmp(got_q8,  ref_q8,  sizeof(ref_q8)) == 0);
+
+            CHECK(bobcat::verify::ingest_llr_span_q8(*tbl_isa, span_in16, 262144u, got_ing16, &got_clamp_ing) == BOBCAT_OK);
+            CHECK(got_clamp_ing == ref_clamp_ing);
+            CHECK(std::memcmp(got_ing16, ref_ing16, sizeof(ref_ing16)) == 0);
+        }
+    }
+
     std::printf("test_verify_kat: PASS (0.00 / 0.00 dB oracle parity across 10,000 antipodal128 frames)\n");
     return 0;
 }

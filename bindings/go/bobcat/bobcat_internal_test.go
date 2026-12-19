@@ -112,6 +112,44 @@ func TestAlignedStorageAndZeroAllocHotPath(t *testing.T) {
 		t.Fatalf("expected 0 Go allocs/run for Rs1bDecode, got %v", allocs)
 	}
 
+	rsSoftP := Rs1bParams{N: 26, K: 9, Polynomial: 0x11D, FCR: 0, Prim: 1, Basis: BasisPoly, SoftMode: RsGmdChase}
+	rsSoftWS64, err := Rs1bWorkspaceBytes(rsSoftP, 64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ws.Ensure(rsSoftWS64); err != nil {
+		t.Fatal(err)
+	}
+	rsMsg64 := make([]byte, 64*9)
+	for i := range rsMsg64 {
+		rsMsg64[i] = byte(i*19 + 5)
+	}
+	rsCW64 := make([]byte, 64*26)
+	if err := ctx.Rs1bEncode(rsSoftP, 64, rsMsg64, ws, rsCW64); err != nil {
+		t.Fatal(err)
+	}
+	rsLLR64 := make([]int16, 64*26*8)
+	for i := 0; i < len(rsLLR64); i++ {
+		if ((rsCW64[i>>3] >> uint(7-(i&7))) & 1) == 0 {
+			rsLLR64[i] = 4608
+		} else {
+			rsLLR64[i] = -4608
+		}
+	}
+	rsPol64 := NewVerifyPolicy()
+	rsPol64.OddsBits = 8
+	rsPol64.Looks = 64
+	rsRx64 := Rx{Policy: rsPol64, Data: LLRInt16(rsLLR64)}
+	rsOut64 := make([]byte, 64*26)
+	rsReps64 := make([]Result, 64)
+	if allocs := testing.AllocsPerRun(20, func() {
+		if err := ctx.Rs1bDecodeSoft(rsSoftP, rsRx64, 64, nil, ws, rsOut64, rsReps64); err != nil {
+			panic(err)
+		}
+	}); allocs != 0 {
+		t.Fatalf("expected 0 Go allocs/run for Rs1bDecodeSoft(words=64), got %v", allocs)
+	}
+
 	// 3. eBCH(128,64) OSD-2 decode: 0 Go allocations/run
 	op := OsdParams{Profile: OsdEBCH128, Order: 2, N: 128, K: 64}
 	oWS, err := OsdWorkspaceBytes(op)

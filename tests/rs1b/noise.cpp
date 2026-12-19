@@ -5,6 +5,7 @@
  */
 
 #include "bobcat/bobcat.h"
+#include "verify/cell_registry.hpp"
 #include "../verify/prng_sha256.hpp"
 
 #include <atomic>
@@ -169,9 +170,10 @@ int main() {
         bobcat_verify_policy_t pol{};
         CHECK(bobcat_verify_policy_init(&pol, sizeof(pol)) == BOBCAT_OK);
         pol.tail_mode = BOBCAT_TAIL_CELL;
-        pol.calibration_id = 0xe5655cb4u;
         pol.fa_bits = 20u;
         pol.odds_bits = 10u;
+        pol.calibration_id = bobcat::verify::bind_calibrated_cell_at_floor(bobcat::verify::make_rs1b_cell_tag(p), &pol);
+        CHECK(pol.calibration_id != 0u);
 
         std::atomic<uint64_t> false_accepts{0ULL};
         std::atomic<uint64_t> mutations{0ULL};

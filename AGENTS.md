@@ -2,7 +2,7 @@
 
 ## 1. Documentation, Benchmarks & Math Update Policy
 
-Refresh `README.md`, `BENCHMARKS.md`, `results/*.csv`, `docs/charts/*.png`, `math.md`, `math_details.md`, `code_math.md` and affected `docs/math/*.md` together before landing a milestone or changing an algorithm or performance claim. Run `python3 -B -W error::UserWarning bench/scripts/plot_benchmarks.py` on verified data and visually inspect every changed chart. Keep the product README free of internal tickets and workflow labels. Keep the overview below 18 KiB, each split chapter below 22 KiB and proof counts synchronized with `proofs/bobcat_bounds/README.md`. Record packing and kernel changes in `code_math.md`.
+Refresh `README.md`, `BENCHMARKS.md`, `results/*.csv`, `docs/charts/*.png`, `math.md`, `math_details.md`, and affected `docs/math/*.md` together before landing a milestone or changing an algorithm or performance claim. Run `python3 -B -W error::UserWarning bench/scripts/plot_bobcat_benchmarks.py` on verified data and visually inspect every changed chart. Keep the product README free of internal tickets and workflow labels. Keep the overview below 18 KiB, each split chapter below 22 KiB and proof counts synchronized with `proofs/bobcat_bounds/README.md`. Record packing and kernel changes in `math_details.md` and the affected chapter under `docs/math/`.
 
 Use GitHub backtick-protected inline math with no touching single italic star, no raw angle brackets and no raw vertical bars in table math. Use column-zero math fences for displays. Use GitHub MathJax v3 packages only. Escape ampersands in math and keep local paths in code spans. Require the live GitHub GFM, strict MathJax and local link checks on all changed Markdown and the complete product math set.
 

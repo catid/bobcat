@@ -5,6 +5,7 @@
  */
 
 #include "bobcat/bobcat.h"
+#include "verify/cell_registry.hpp"
 #include "verify/internal.hpp"
 
 #include <stdint.h>
@@ -241,7 +242,6 @@ int main() {
     {
         bobcat_verify_policy_t cell_pol = pol;
         cell_pol.tail_mode = BOBCAT_TAIL_CELL;
-        cell_pol.calibration_id = 0xe5655cb4u;
         cell_pol.odds_bits = 4u;
 
         struct CountCase {
@@ -279,6 +279,8 @@ int main() {
 
             int16_t sync24[24];
             for (int si = 0; si < 24; ++si) { sync24[si] = 1024; }
+            cell_pol.calibration_id = bobcat::verify::bind_calibrated_cell_at_floor(bobcat::verify::make_osd_cell_tag(p), &cell_pol);
+            CHECK(cell_pol.calibration_id != 0u);
             bobcat_rx_t rx{};
             rx.policy = &cell_pol;
             rx.data = { llrs, cc.n, 16u, 0u };

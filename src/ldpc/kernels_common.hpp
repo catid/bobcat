@@ -10,6 +10,8 @@
 #include "ldpc/kernels.hpp"
 #if defined(__clang__)
 #define BOBCAT_NO_AUTOVEC _Pragma("clang loop vectorize(disable) unroll(disable)")
+#elif defined(__GNUC__)
+#define BOBCAT_NO_AUTOVEC _Pragma("GCC unroll 1")
 #else
 #define BOBCAT_NO_AUTOVEC
 #endif
@@ -302,7 +304,7 @@ __attribute__((always_inline)) static inline void build_osd_cost_luts(
     BOBCAT_NO_AUTOVEC
     for (uint32_t g = 0u; g < active_nibs; ++g) {
         const uint32_t b = 4u * g;
-        const uint32_t w0 = chan_abs_q8[nonpiv_cols[b]];
+        const uint32_t w0 = (b < m_np) ? chan_abs_q8[nonpiv_cols[b]] : 0u;
         const uint32_t w1 = b + 1u < m_np ? chan_abs_q8[nonpiv_cols[b + 1u]] : 0u;
         const uint32_t w2 = b + 2u < m_np ? chan_abs_q8[nonpiv_cols[b + 2u]] : 0u;
         const uint32_t w3 = b + 3u < m_np ? chan_abs_q8[nonpiv_cols[b + 3u]] : 0u;
@@ -333,14 +335,6 @@ __attribute__((always_inline)) static inline void scalar_osd_prep_gnp_luts(
     uint8_t * __restrict__ lut_lo,
     uint8_t * __restrict__ lut_mid,
     uint8_t * __restrict__ lut_top) noexcept {
-    uint8_t np_cw[256];
-    uint8_t np_cb[256];
-    BOBCAT_NO_AUTOVEC
-    for (uint32_t b = 0u; b < m_np; ++b) {
-        const uint32_t np_col = nonpiv_cols[b];
-        np_cw[b] = static_cast<uint8_t>(np_col >> 6u);
-        np_cb[b] = static_cast<uint8_t>(np_col & 63u);
-    }
     const uint32_t b_end0 = (m_np < 64u)  ? m_np : 64u;
     const uint32_t b_end1 = (m_np < 128u) ? m_np : 128u;
     BOBCAT_NO_AUTOVEC
@@ -349,17 +343,20 @@ __attribute__((always_inline)) static inline void scalar_osd_prep_gnp_luts(
         uint64_t w0 = 0ULL;
         BOBCAT_NO_AUTOVEC
         for (uint32_t b = 0u; b < b_end0; ++b) {
-            w0 |= (((gr[np_cw[b]] >> np_cb[b]) & 1ULL) << b);
+            const uint32_t np_col = nonpiv_cols[b];
+            w0 |= (((gr[np_col >> 6u] >> (np_col & 63u)) & 1ULL) << b);
         }
         uint64_t w1 = 0ULL;
         BOBCAT_NO_AUTOVEC
         for (uint32_t b = 64u; b < b_end1; ++b) {
-            w1 |= (((gr[np_cw[b]] >> np_cb[b]) & 1ULL) << (b - 64u));
+            const uint32_t np_col = nonpiv_cols[b];
+            w1 |= (((gr[np_col >> 6u] >> (np_col & 63u)) & 1ULL) << (b - 64u));
         }
         uint64_t w2 = 0ULL;
         BOBCAT_NO_AUTOVEC
         for (uint32_t b = 128u; b < m_np; ++b) {
-            w2 |= (((gr[np_cw[b]] >> np_cb[b]) & 1ULL) << (b - 128u));
+            const uint32_t np_col = nonpiv_cols[b];
+            w2 |= (((gr[np_col >> 6u] >> (np_col & 63u)) & 1ULL) << (b - 128u));
         }
         g_np_wm[0u * 256u + i] = w0;
         g_np_wm[1u * 256u + i] = w1;

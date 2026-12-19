@@ -105,6 +105,7 @@ pub const BOBCAT_SHORT_P25_NID: u32 = 7;
 pub const BOBCAT_SHORT_DMR_QR16: u32 = 8;
 pub const BOBCAT_SHORT_ML: u32 = 1;
 pub const BOBCAT_SHORT_CHASE: u32 = 2;
+pub const BOBCAT_TC63_IGNORE_FILLER: u32 = 1;
 
 // Convolutional, concatenated & line code constants
 pub const BOBCAT_ZERO_TAIL: u32 = 1;

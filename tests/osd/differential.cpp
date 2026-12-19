@@ -5,6 +5,7 @@
  */
 
 #include "bobcat/bobcat.h"
+#include "verify/cell_registry.hpp"
 
 #include <math.h>
 #include <stdint.h>
@@ -123,9 +124,15 @@ static AwgnEval eval_osd_snr_point(
             ref_llrs[r + 1u] = clamp_q8((1.0 + ref_sigma * z1) * ref_mult_q8);
         }
 
-        // To measure both K (unfiltered top proposal) and A (verified API decision):
-        // First run A with real policy (odds_bits = 4), and for K run with permissive odds_bits = 0 + huge ref!
-        bobcat_rx_t rx_a = { cell_pol, { llrs, p->n, 16u, 0u }, { ref_llrs, 128u, 16u, 0u } };
+        // R3-P0-01: Bind true physical channel Es/N0 (TAIL_CELL at/above calibrated floor, TAIL_ANALYTIC below floor)
+        bobcat_verify_policy_t pol_a_pt = *cell_pol;
+        const uint32_t true_es_q20 = static_cast<uint32_t>(floor((rate * eb_n0_lin) * 1048576.0));
+        bobcat::verify::set_policy_es_n0_q20(&pol_a_pt, true_es_q20 > 0u ? true_es_q20 : 1u);
+        if (cell_pol->tail_mode == BOBCAT_TAIL_CELL && true_es_q20 < cell_pol->es_n0_q20) {
+            pol_a_pt.tail_mode = BOBCAT_TAIL_ANALYTIC;
+            pol_a_pt.calibration_id = 0u;
+        }
+        bobcat_rx_t rx_a = { &pol_a_pt, { llrs, p->n, 16u, 0u }, { ref_llrs, 128u, 16u, 0u } };
         bobcat_result_t rep_a{};
         const bobcat_status_t st_a = bobcat_osd_decode(ctx, p, &rx_a, { ws, 131072u }, { dec, k_bytes }, &rep_a);
         if (st_a != BOBCAT_OK || memcmp(dec, msg, k_bytes) != 0) {
@@ -222,7 +229,6 @@ int main() {
     {
         bobcat_verify_policy_t cpol = pol;
         cpol.tail_mode = BOBCAT_TAIL_CELL;
-        cpol.calibration_id = 0xe5655cb4u;
         cpol.odds_bits = 4u;
 
         // Build full-rank CUSTOM (99, 37) matrix
@@ -290,6 +296,10 @@ int main() {
                 }
 
                 bobcat_verify_policy_t use_pol = (t & 1u) ? pol : cpol;
+                if (use_pol.tail_mode == BOBCAT_TAIL_CELL) {
+                    use_pol.calibration_id = bobcat::verify::bind_calibrated_cell_at_floor(bobcat::verify::make_osd_cell_tag(p), &use_pol);
+                    CHECK(use_pol.calibration_id != 0u);
+                }
                 bobcat_rx_t rx = { &use_pol, { llrs, dc.n, 16u, 0u }, { nullptr, 0u, 0u, 0u } };
 
                 uint8_t dec_ref[16] = {};
@@ -321,7 +331,6 @@ int main() {
     CHECK(bobcat_context_init(&fast_ctx, sizeof(fast_ctx), BOBCAT_ISA_AUTO, 0u) == BOBCAT_OK);
     bobcat_verify_policy_t cell_pol = pol;
     cell_pol.tail_mode = BOBCAT_TAIL_CELL;
-    cell_pol.calibration_id = 0xe5655cb4u;
     cell_pol.odds_bits = 4u;
 
     // 2a. QR1H (208, 72) OSD-2 vs Byte-RS(26,9) BDD (t = 8): K_gain >= 4.00 dB, A_gain >= 3.70 dB, K <= 3.80 dB
@@ -334,6 +343,8 @@ int main() {
         p.n = 208u;
         p.k = 72u;
 
+        cell_pol.calibration_id = bobcat::verify::bind_calibrated_cell_at_floor(bobcat::verify::make_osd_cell_tag(p), &cell_pol);
+        CHECK(cell_pol.calibration_id != 0u);
         std::vector<double> snrs, fk, fa, fbdd;
         for (double db = 1.5; db <= 8.5; db += 0.5) {
             const AwgnEval ev = eval_osd_snr_point(&fast_ctx, &p, &cell_pol, ws_ref, db, 600u, 8u, 0x11110000ULL + uint64_t(db * 100));
@@ -364,6 +375,8 @@ int main() {
         p.n = 352u;
         p.k = 128u;
 
+        cell_pol.calibration_id = bobcat::verify::bind_calibrated_cell_at_floor(bobcat::verify::make_osd_cell_tag(p), &cell_pol);
+        CHECK(cell_pol.calibration_id != 0u);
         std::vector<double> snrs, fk, fa, fbdd;
         for (double db = 2.5; db <= 8.0; db += 0.5) {
             const AwgnEval ev = eval_osd_snr_point(&fast_ctx, &p, &cell_pol, ws_ref, db, 400u, 14u, 0x1A2B0000ULL + uint64_t(db * 100));
@@ -393,6 +406,8 @@ int main() {
         p.n = 120u;
         p.k = 104u;
 
+        cell_pol.calibration_id = bobcat::verify::bind_calibrated_cell_at_floor(bobcat::verify::make_osd_cell_tag(p), &cell_pol);
+        CHECK(cell_pol.calibration_id != 0u);
         std::vector<double> snrs, fk, fa, fbdd;
         for (double db = 4.5; db <= 9.5; db += 0.5) {
             const AwgnEval ev = eval_osd_snr_point(&fast_ctx, &p, &cell_pol, ws_ref, db, 600u, 1u, 0x22220000ULL + uint64_t(db * 100));
@@ -424,11 +439,17 @@ int main() {
         bobcat_osd_params_t p3 = p2;
         p3.order = 3u;
 
+        bobcat_verify_policy_t cell_pol2 = cell_pol;
+        cell_pol2.calibration_id = bobcat::verify::bind_calibrated_cell_at_floor(bobcat::verify::make_osd_cell_tag(p2), &cell_pol2);
+        CHECK(cell_pol2.calibration_id != 0u);
+        bobcat_verify_policy_t cell_pol3 = cell_pol;
+        cell_pol3.calibration_id = bobcat::verify::bind_calibrated_cell_at_floor(bobcat::verify::make_osd_cell_tag(p3), &cell_pol3);
+        CHECK(cell_pol3.calibration_id != 0u);
         std::vector<double> snrs, fk2, fa2, fk3, fa3;
         for (double db = 1.0; db <= 3.75; db += 0.25) {
             const uint64_t seed = 0x33330000ULL + uint64_t(db * 100);
-            const AwgnEval ev2 = eval_osd_snr_point(&fast_ctx, &p2, &cell_pol, ws_ref, db, 800u, 0u, seed);
-            const AwgnEval ev3 = eval_osd_snr_point(&fast_ctx, &p3, &cell_pol, ws_ref, db, 800u, 0u, seed);
+            const AwgnEval ev2 = eval_osd_snr_point(&fast_ctx, &p2, &cell_pol2, ws_ref, db, 800u, 0u, seed);
+            const AwgnEval ev3 = eval_osd_snr_point(&fast_ctx, &p3, &cell_pol3, ws_ref, db, 800u, 0u, seed);
             snrs.push_back(db);
             fk2.push_back(ev2.fer_k);
             fa2.push_back(ev2.fer_a);

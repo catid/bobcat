@@ -47,6 +47,10 @@ static bobcat_status_t validate_params_header_and_profile(
         if (p->uap > 0xFFu) {
             return BOBCAT_ERR_INVALID_ARG;
         }
+    } else if (p->profile == BOBCAT_SHORT_TC63) {
+        if (p->uap > BOBCAT_TC63_IGNORE_FILLER) {
+            return BOBCAT_ERR_INVALID_ARG;
+        }
     } else {
         if (p->uap != 0u) {
             return BOBCAT_ERR_INVALID_ARG;
@@ -362,8 +366,15 @@ bobcat_status_t golay_short_decode_soft_entry(
             *tbl, llr_ref_q8, zero_ref, rx->reference.count, 0u, &ref_lo, &ref_hi, &ref_dis);
     }
 
+    const bool ignore_tc63_filler =
+        (p->profile == BOBCAT_SHORT_TC63) && (p->uap == BOBCAT_TC63_IGNORE_FILLER);
+    const uint32_t eff_obs_bits = ignore_tc63_filler ? 63u : geom.obs_bits;
+    if (ignore_tc63_filler) {
+        llr_data_q8[63] = 0;
+    }
+
     bool saw_erasure = false;
-    for (uint32_t i = 0u; i < geom.obs_bits; ++i) {
+    for (uint32_t i = 0u; i < eff_obs_bits; ++i) {
         if (llr_data_q8[i] == 0) {
             saw_erasure = true;
             break;
@@ -374,7 +385,7 @@ bobcat_status_t golay_short_decode_soft_entry(
     int64_t z_hi = 0;
     int64_t z_dis = 0;
     bobcat::verify::score_template_q8(
-        *tbl, llr_data_q8, nullptr, geom.obs_bits, 0u, &z_lo, &z_hi, &z_dis);
+        *tbl, llr_data_q8, nullptr, eff_obs_bits, 0u, &z_lo, &z_hi, &z_dis);
     const int64_t common_lo = z_lo + z_dis * int64_t{256};
     const int64_t common_hi = z_hi + z_dis * int64_t{256};
 
@@ -429,7 +440,9 @@ bobcat_status_t golay_short_decode_soft_entry(
 
     bobcat_verify_result_t vr{};
     st = bobcat::verify::evaluate_candidates(
-        *tbl, pol_eff, ev, cand_list, prop->cand_count, { verify_ws, 4352u }, &vr);
+        *tbl, pol_eff, ev, cand_list, prop->cand_count, { verify_ws, 4352u }, &vr,
+        bobcat::verify::with_rx_widths(bobcat::verify::make_golay_short_cell_tag(*p), *rx),
+        static_cast<uint32_t>(rx->reference.count));
     if (st != BOBCAT_OK) {
         return st;
     }

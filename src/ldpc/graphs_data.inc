@@ -12,7 +12,7 @@ static constexpr uint8_t kMsk80ColOrder[128] = {
     112u, 113u, 114u, 115u, 116u, 117u, 118u, 119u, 120u, 121u, 122u,  41u, 124u, 125u, 126u, 127u,
 };
 
-static constexpr uint16_t kLdpcCheckCols[52623] = {
+static constexpr uint16_t kLdpcCheckCols[52623 + 8] = {
        3u,   30u,   58u,   90u,   91u,   95u,  152u,    4u,   31u,   59u,   92u,  114u,  145u,    5u,   23u,   60u,
       93u,  121u,  150u,    6u,   32u,   61u,   94u,   95u,  142u,    7u,   24u,   62u,   82u,   92u,   95u,  147u,
        5u,   31u,   63u,   96u,  125u,  137u,    4u,   33u,   64u,   77u,   97u,  106u,  153u,    8u,   34u,   65u,

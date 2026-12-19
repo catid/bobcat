@@ -216,6 +216,8 @@ uint8_t compute_hash8_msk80_bytes(const uint8_t *msg9_bytes) noexcept {
     b ^= a; b -= rotl32(a, 14u);
     c ^= b; c -= rotl32(b, 24u);
 
+    // Exact upstream WSJT-X MSK144 8-bit hash wire compatibility:
+    // matches live WSJT-X git f2c90ec1:lib/genmsk144.f90:101-103 (`ihash = 2 * iand(ihash, 32767)`).
     return static_cast<uint8_t>((2u * (c & 32767u)) & 0xFFu);
 }
 
@@ -329,6 +331,16 @@ bool extract_and_verify_outer(
         case kOuterNone:
             break;
         case kOuterCrc14Ft8: {
+            bool any_nz = false;
+            for (size_t b = 0u; b < u_bytes; ++b) {
+                if (out_user_msb[b] != 0u) {
+                    any_nz = true;
+                    break;
+                }
+            }
+            if (!any_nz) {
+                return false;
+            }
             const uint16_t exp14 = compute_crc14_ft8_msb(out_user_msb);
             uint32_t got14 = 0u;
             for (uint32_t b = 0u; b < 14u; ++b) {
@@ -343,6 +355,16 @@ bool extract_and_verify_outer(
             break;
         }
         case kOuterCrc13Msk90: {
+            bool any_nz = false;
+            for (size_t b = 0u; b < u_bytes; ++b) {
+                if (out_user_msb[b] != 0u) {
+                    any_nz = true;
+                    break;
+                }
+            }
+            if (!any_nz) {
+                return false;
+            }
             const uint16_t exp13 = compute_crc13_msk90_msb(out_user_msb);
             uint32_t got13 = 0u;
             for (uint32_t b = 0u; b < 13u; ++b) {
@@ -354,6 +376,16 @@ bool extract_and_verify_outer(
             break;
         }
         case kOuterCrc24Fst: {
+            bool any_nz = false;
+            for (size_t b = 0u; b < u_bytes; ++b) {
+                if (out_user_msb[b] != 0u) {
+                    any_nz = true;
+                    break;
+                }
+            }
+            if (!any_nz) {
+                return false;
+            }
             const uint32_t exp24 = compute_crc24_fst_msb(out_user_msb, spec.u_bits);
             uint32_t got24 = 0u;
             for (uint32_t b = 0u; b < 24u; ++b) {

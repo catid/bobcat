@@ -5,6 +5,7 @@
  */
 
 #include "bobcat/bobcat.h"
+#include "verify/cell_registry.hpp"
 
 #include <stdint.h>
 #include <stdio.h>
@@ -446,6 +447,56 @@ static void test_fm0_miller_128_kat(const bobcat_context_t *ctx) {
     }
 }
 
+static void test_wava_same_state_tie_rejection(const bobcat_context_t *ctx) {
+    bobcat_viterbi_wava_params_t p{};
+    p.struct_bytes = sizeof(p);
+    p.abi_version = BOBCAT_ABI_VERSION;
+    p.profile = BOBCAT_TRELLIS_RAW;
+    p.constraint = 7u;
+    p.g0 = 0171u;
+    p.g1 = 0133u;
+    p.termination = BOBCAT_TAIL_BITING;
+    p.data_bits = 32u;
+    p.period = 1u;
+    p.puncture = 1ULL;
+    p.list = 1u;
+
+    size_t ws_bytes = 0u;
+    REQUIRE(bobcat_viterbi_wava_workspace_bytes(&p, &ws_bytes) == BOBCAT_OK);
+    void *ws = nullptr;
+    REQUIRE(posix_memalign(&ws, 64u, ws_bytes) == 0);
+
+    const uint8_t msg0[4] = { 0x00u, 0x00u, 0x00u, 0x00u };
+    const uint8_t msg1[4] = { 0x80u, 0x00u, 0x00u, 0x00u };
+    uint8_t cw0[8] = {}, cw1[8] = {};
+    REQUIRE(bobcat_viterbi_wava_encode(ctx, &p, { msg0, 4u }, { ws, ws_bytes }, { cw0, 8u }) == BOBCAT_OK);
+    REQUIRE(bobcat_viterbi_wava_encode(ctx, &p, { msg1, 4u }, { ws, ws_bytes }, { cw1, 8u }) == BOBCAT_OK);
+    REQUIRE(memcmp(cw0, cw1, 8u) != 0);
+
+    int16_t llrs[64];
+    for (uint32_t i = 0u; i < 64u; ++i) {
+        const uint32_t b0 = (cw0[i >> 3u] >> (7u - (i & 7u))) & 1u;
+        const uint32_t b1 = (cw1[i >> 3u] >> (7u - (i & 7u))) & 1u;
+        llrs[i] = (b0 != b1) ? int16_t{0} : (b0 ? int16_t{-2400} : int16_t{2400});
+    }
+    int16_t ref32[32];
+    for (int i = 0; i < 32; ++i) ref32[i] = 2400;
+
+    bobcat_verify_policy_t pol_a{};
+    REQUIRE(bobcat_verify_policy_init(&pol_a, sizeof(pol_a)) == BOBCAT_OK);
+    pol_a.tail_mode = BOBCAT_TAIL_ANALYTIC;
+    pol_a.odds_bits = 4u;
+
+    uint8_t dec[4];
+    memset(dec, 0xCC, sizeof(dec));
+    bobcat_result_t rep{};
+    bobcat_rx_t rx_a = { &pol_a, { llrs, 64u, 16u, 0u }, { ref32, 32u, 16u, 0u } };
+    REQUIRE(bobcat_viterbi_wava_decode(ctx, &p, &rx_a, { ws, ws_bytes }, { dec, 4u }, &rep) == BOBCAT_ERR_REJECTED_UNVERIFIED);
+    for (int i = 0; i < 4; ++i) REQUIRE(dec[i] == 0xCCu);
+
+    free(ws);
+}
+
 } // namespace
 
 int main() {
@@ -457,6 +508,126 @@ int main() {
     test_all_presets_roundtrip(&ctx);
     test_ccsds_concatenated_fixtures(&ctx);
     test_fm0_miller_128_kat(&ctx);
+    test_wava_same_state_tie_rejection(&ctx);
+    {
+        // BC-P0-02 regression: K=9, 64-bit tail-biting exact circular tie where
+        // pass-0 unconstrained minimum states (states 2, 3) differ from equal-cost
+        // closed circular minima (states 0, 1 both at dis=1600).
+        bobcat_viterbi_wava_params_t pk9{};
+        pk9.struct_bytes = sizeof(pk9);
+        pk9.abi_version = BOBCAT_ABI_VERSION;
+        pk9.constraint = 9u;
+        pk9.data_bits = 64u;
+        pk9.g0 = 0x1AFu;
+        pk9.g1 = 0x11Du;
+        pk9.invert = 0u;
+        pk9.termination = BOBCAT_TAIL_BITING;
+        pk9.period = 1u;
+        pk9.puncture = 1ULL;
+        pk9.list = 1u;
+        pk9.profile = BOBCAT_TRELLIS_RAW;
+        size_t wk9 = 0u;
+        REQUIRE(bobcat_viterbi_wava_workspace_bytes(&pk9, &wk9) == BOBCAT_OK);
+        void *wsk9 = nullptr;
+        REQUIRE(posix_memalign(&wsk9, 64u, wk9) == 0);
+        const uint8_t m0[8] = { 0, 0, 0, 0, 0, 0, 0, 0 };
+        const uint8_t m1[8] = { 0, 0, 0, 0, 0, 0, 0, 1 };
+        uint8_t c0[16] = {}, c1[16] = {};
+        REQUIRE(bobcat_viterbi_wava_encode(&ctx, &pk9, { m0, 8u }, { wsk9, wk9 }, { c0, 16u }) == BOBCAT_OK);
+        REQUIRE(bobcat_viterbi_wava_encode(&ctx, &pk9, { m1, 8u }, { wsk9, wk9 }, { c1, 16u }) == BOBCAT_OK);
+        int16_t llrs[128];
+        for (int i = 0; i < 128; ++i) llrs[i] = 2400;
+        const int16_t head16[16] = {
+            100, 2400, 100, 100,  100, 100, 2400, 100,
+            100, 2400, 2400, 2400,  100, 2400, 100, 100
+        };
+        for (int i = 0; i < 16; ++i) llrs[i] = head16[i];
+        llrs[124] = -300; llrs[125] = -300; llrs[126] = -500; llrs[127] = -500;
+        auto cw_dis = [&](const uint8_t *cw) {
+            int64_t d = 0;
+            for (uint32_t i = 0u; i < 128u; ++i) {
+                const uint32_t b = (cw[i >> 3u] >> (7u - (i & 7u))) & 1u;
+                const int16_t v = llrs[i];
+                if ((b == 0u && v < 0) || (b == 1u && v > 0)) d += (v < 0 ? -v : v);
+            }
+            return d;
+        };
+        REQUIRE(cw_dis(c0) == 1600 && cw_dis(c1) == 1600);
+        int16_t ref32[32];
+        for (int i = 0; i < 32; ++i) ref32[i] = 2400;
+        bobcat_verify_policy_t pol_a{};
+        REQUIRE(bobcat_verify_policy_init(&pol_a, sizeof(pol_a)) == BOBCAT_OK);
+        pol_a.tail_mode = BOBCAT_TAIL_ANALYTIC;
+        pol_a.odds_bits = 6u;
+        uint8_t out[8];
+        memset(out, 0xEE, sizeof(out));
+        bobcat_result_t rep{};
+        bobcat_rx_t rx_a{ &pol_a, { llrs, 128u, 16u, 0u }, { ref32, 32u, 16u, 0u } };
+        REQUIRE(bobcat_viterbi_wava_decode(&ctx, &pk9, &rx_a, { wsk9, wk9 }, { out, 8u }, &rep) == BOBCAT_ERR_REJECTED_UNVERIFIED);
+        for (int i = 0; i < 8; ++i) REQUIRE(out[i] == 0xEEu);
+        bobcat_verify_policy_t pol_c = pol_a;
+        pol_c.tail_mode = BOBCAT_TAIL_CELL;
+        pol_c.calibration_id = bobcat::verify::bind_calibrated_cell_at_floor(bobcat::verify::make_viterbi_wava_cell_tag(pk9), &pol_c);
+        REQUIRE(pol_c.calibration_id != 0u);
+        bobcat_rx_t rx_c{ &pol_c, { llrs, 128u, 16u, 0u }, { ref32, 32u, 16u, 0u } };
+        REQUIRE(bobcat_viterbi_wava_decode(&ctx, &pk9, &rx_c, { wsk9, wk9 }, { out, 8u }, &rep) == BOBCAT_ERR_REJECTED_UNVERIFIED);
+        for (int i = 0; i < 8; ++i) REQUIRE(out[i] == 0xEEu);
+        // BC-P0-03 regression: weak d_min=2 trellis (g0=0x100, g1=0x001) reusing (0x1AF, 0x11D) cal_id MUST fail closed!
+        bobcat_viterbi_wava_params_t pweak = pk9;
+        pweak.g0 = 0x100u;
+        pweak.g1 = 0x001u;
+        int16_t clean_k9[128];
+        for (int i = 0; i < 128; ++i) clean_k9[i] = 2400;
+        bobcat_rx_t rx_weak{ &pol_c, { clean_k9, 128u, 16u, 0u }, { ref32, 32u, 16u, 0u } };
+        REQUIRE(bobcat_viterbi_wava_decode(&ctx, &pweak, &rx_weak, { wsk9, wk9 }, { out, 8u }, &rep) == BOBCAT_ERR_CALIBRATION);
+        for (int i = 0; i < 8; ++i) REQUIRE(out[i] == 0xEEu);
+
+        // R2-P0-01: MLSE last_level / last_bit mismatch MUST fail closed under BOBCAT_TAIL_CELL!
+        bobcat_mlse_params_t pml_ok{ sizeof(pml_ok), BOBCAT_ABI_VERSION, BOBCAT_FM0, 128u, 1u, 1u, 1u, 0u };
+        bobcat_verify_policy_t pol_ml{};
+        REQUIRE(bobcat_verify_policy_init(&pol_ml, sizeof(pol_ml)) == BOBCAT_OK);
+        pol_ml.tail_mode = BOBCAT_TAIL_CELL;
+        pol_ml.fa_bits = 20u;
+        pol_ml.odds_bits = 10u;
+        pol_ml.looks = 1u;
+        pol_ml.calibration_id = bobcat::verify::bind_calibrated_cell_at_floor(bobcat::verify::make_mlse_cell_tag(pml_ok), &pol_ml);
+        REQUIRE(pol_ml.calibration_id != 0u);
+        bobcat_mlse_params_t pml_bad = pml_ok;
+        pml_bad.last_level = 0u;
+        int16_t ml_llrs[256];
+        for (int i = 0; i < 256; ++i) ml_llrs[i] = 2000;
+        uint8_t out_ml[16];
+        memset(out_ml, 0xEE, sizeof(out_ml));
+        bobcat_rx_t rx_ml{ &pol_ml, { ml_llrs, 256u, 16u, 0u }, { ref32, 32u, 16u, 0u } };
+        REQUIRE(bobcat_mlse_decode(&ctx, &pml_bad, &rx_ml, { wsk9, wk9 }, { out_ml, 16u }, &rep) == BOBCAT_ERR_CALIBRATION);
+        for (int i = 0; i < 16; ++i) REQUIRE(out_ml[i] == 0xEEu);
+        // R3-P0-01: Default 0.00 dB (es_n0_q20 == 1048576u) and es_n0_q20 == 0u MUST fail closed on FM0!
+        // Encode a valid FM0 codeword from last_level = 1 so valid SNR accepts while 0 dB / Q3 reject:
+        for (int t = 0; t < 128; ++t) {
+            // FM0 all-zero data from l = 1: a = l ^ 1, d = a ^ 1 = l => alternating (0,1), (0,1), ...
+            ml_llrs[2 * t]     =  2400; // a = 0
+            ml_llrs[2 * t + 1] = -2400; // d = 1
+        }
+        bobcat_verify_policy_t pol_ml_0db = pol_ml;
+        pol_ml_0db.es_n0_q20 = 1048576u; // 0.00 dB default from bobcat_verify_policy_init
+        bobcat_rx_t rx_ml_0db{ &pol_ml_0db, { ml_llrs, 256u, 16u, 0u }, { ref32, 32u, 16u, 0u } };
+        REQUIRE(bobcat_mlse_decode(&ctx, &pml_ok, &rx_ml_0db, { wsk9, wk9 }, { out_ml, 16u }, &rep) == BOBCAT_ERR_CALIBRATION);
+        for (int i = 0; i < 16; ++i) REQUIRE(out_ml[i] == 0xEEu);
+        pol_ml_0db.es_n0_q20 = 0u;
+        REQUIRE(bobcat_mlse_decode(&ctx, &pml_ok, &rx_ml_0db, { wsk9, wk9 }, { out_ml, 16u }, &rep) == BOBCAT_ERR_CALIBRATION);
+        for (int i = 0; i < 16; ++i) REQUIRE(out_ml[i] == 0xEEu);
+        // R3-P0-03: 8-bit Q3 LLRs under valid >= floor SNR MUST fail closed on FM0 under BOBCAT_TAIL_CELL!
+        int8_t fm0_q3[256];
+        for (int i = 0; i < 256; ++i) fm0_q3[i] = (ml_llrs[i] < 0) ? int8_t{-96} : int8_t{96};
+        bobcat_rx_t rx_ml_q3{ &pol_ml, { fm0_q3, 256u, 8u, 0u }, { ref32, 32u, 16u, 0u } };
+        REQUIRE(bobcat_mlse_decode(&ctx, &pml_ok, &rx_ml_q3, { wsk9, wk9 }, { out_ml, 16u }, &rep) == BOBCAT_ERR_CALIBRATION);
+        for (int i = 0; i < 16; ++i) REQUIRE(out_ml[i] == 0xEEu);
+        // Positive control: 16-bit Q8 at calibrated >= floor SNR succeeds with BOBCAT_V_CALIBRATED!
+        REQUIRE(bobcat_mlse_decode(&ctx, &pml_ok, &rx_ml, { wsk9, wk9 }, { out_ml, 16u }, &rep) == BOBCAT_OK);
+        REQUIRE(rep.verify.accepted == 1u && (rep.verify.flags & BOBCAT_V_CALIBRATED) != 0u);
+        for (int i = 0; i < 8; ++i) REQUIRE(out[i] == 0xEEu);
+        free(wsk9);
+    }
 
     printf("test_viterbi_kat: ALL PASSED\n");
     return 0;

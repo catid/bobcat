@@ -121,6 +121,76 @@ bobcat_status_t ldpc_hf_encode_entry(
     const bobcat_context_t *ctx, const bobcat_ldpc_hf_params_t *p,
     bobcat_ro_t data, bobcat_rw_t workspace, bobcat_rw_t codeword) noexcept;
 
+// Production W=5 / W=6 deep multi-basis metadata packing & visited-union deduplication (R2-P2-01)
+[[maybe_unused]] static inline constexpr uint64_t pack_deep_w5_meta(
+    uint32_t r5, uint32_t q, uint32_t l, uint32_t j, uint32_t i) noexcept {
+    return 0x80000000ULL |
+        (static_cast<uint64_t>(r5 & 0x3Fu) << 24u) |
+        (static_cast<uint64_t>(q  & 0x3Fu) << 18u) |
+        (static_cast<uint64_t>(l  & 0x3Fu) << 12u) |
+        (static_cast<uint64_t>(j  & 0x3Fu) << 6u)  |
+        static_cast<uint64_t>(i & 0x3Fu);
+}
+
+[[maybe_unused]] static inline constexpr uint64_t pack_deep_w6_meta(
+    uint32_t s6, uint32_t r5, uint32_t q, uint32_t l, uint32_t j, uint32_t i) noexcept {
+    return (uint64_t{1} << 63u) |
+        (static_cast<uint64_t>(s6 & 0x3Fu) << 30u) |
+        (static_cast<uint64_t>(r5 & 0x3Fu) << 24u) |
+        (static_cast<uint64_t>(q  & 0x3Fu) << 18u) |
+        (static_cast<uint64_t>(l  & 0x3Fu) << 12u) |
+        (static_cast<uint64_t>(j  & 0x3Fu) << 6u)  |
+        static_cast<uint64_t>(i & 0x3Fu);
+}
+
+[[maybe_unused]] static inline bool unpack_and_dedup_deep_batch_meta(
+    uint64_t meta,
+    const uint64_t *r4_bm,
+    uint32_t m_new,
+    uint32_t nb_built,
+    const uint64_t *piv_mask_all,
+    const uint64_t *str5_mask_all,
+    const uint64_t *str6_mask_all,
+    const uint32_t *m5_cap_bm,
+    const uint32_t *m6_cap_bm,
+    uint64_t out_diff_c[4]) noexcept {
+    out_diff_c[0] = 0ULL;
+    out_diff_c[1] = 0ULL;
+    out_diff_c[2] = 0ULL;
+    out_diff_c[3] = 0ULL;
+    const uint32_t nf = ((meta & (uint64_t{1} << 63u)) != 0ULL) ? 6u : 5u;
+    for (uint32_t f = 0u; f < nf; ++f) {
+        const uint32_t ri = static_cast<uint32_t>((meta >> (6u * f)) & 0x3FULL);
+        out_diff_c[0] ^= r4_bm[4u * ri + 0u];
+        out_diff_c[1] ^= r4_bm[4u * ri + 1u];
+        out_diff_c[2] ^= r4_bm[4u * ri + 2u];
+        out_diff_c[3] ^= r4_bm[4u * ri + 3u];
+    }
+    for (uint32_t pm = 0u; pm < nb_built; ++pm) {
+        if (pm == m_new) continue;
+        const uint64_t *pm_piv  = piv_mask_all  + pm * 4u;
+        const uint64_t *pm_str5 = str5_mask_all + pm * 4u;
+        const uint64_t *pm_str6 = str6_mask_all + pm * 4u;
+        const uint32_t wt_p = static_cast<uint32_t>(
+            __builtin_popcountll(out_diff_c[0] & pm_piv[0]) +
+            __builtin_popcountll(out_diff_c[1] & pm_piv[1]) +
+            __builtin_popcountll(out_diff_c[2] & pm_piv[2]) +
+            __builtin_popcountll(out_diff_c[3] & pm_piv[3]));
+        const uint64_t str5_any =
+            (out_diff_c[0] & pm_str5[0]) | (out_diff_c[1] & pm_str5[1]) |
+            (out_diff_c[2] & pm_str5[2]) | (out_diff_c[3] & pm_str5[3]);
+        const uint64_t str6_any =
+            (out_diff_c[0] & pm_str6[0]) | (out_diff_c[1] & pm_str6[1]) |
+            (out_diff_c[2] & pm_str6[2]) | (out_diff_c[3] & pm_str6[3]);
+        if (wt_p <= 4u ||
+            (m5_cap_bm[pm] > 0u && wt_p == 5u && str5_any == 0ULL) ||
+            (m6_cap_bm[pm] > 0u && wt_p == 6u && str6_any == 0ULL)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 bobcat_status_t ldpc_hf_decode_entry(
     const bobcat_context_t *ctx, const bobcat_ldpc_hf_params_t *p,
     const bobcat_rx_t *rx, bobcat_rw_t workspace, bobcat_rw_t data,

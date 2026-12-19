@@ -5,6 +5,7 @@
  */
 
 #include "bobcat/bobcat.h"
+#include "verify/cell_registry.hpp"
 #include "ldpc/internal.hpp"
 #include "../verify/prng_sha256.hpp"
 
@@ -117,13 +118,20 @@ int main() {
             pol_analytic.odds_bits      = 8u;
             pol_analytic.looks          = 2u;
 
-            bobcat_verify_policy_t pol_cell = pol_analytic;
-            pol_cell.tail_mode      = BOBCAT_TAIL_CELL;
-            pol_cell.calibration_id = 0xe5655cb4u;
-
-            bobcat_verify_policy_t pol_ref = pol_cell;
-            pol_ref.model          = BOBCAT_MODEL_REFERENCE;
-            pol_ref.calibration_id = 0x64648602u;
+            bobcat_verify_policy_t pol_cells[9]{};
+            bobcat_verify_policy_t pol_refs[9]{};
+            for (uint32_t ci = 0u; ci < 9u; ++ci) {
+                const bobcat::verify::DecoderCellSpec ltag = bobcat::verify::make_ldpc_hf_cell_tag(
+                    cfgs[ci].graph_id, cfgs[ci].iterations, cfgs[ci].order, cfgs[ci].fold_crc);
+                pol_cells[ci] = pol_analytic;
+                pol_cells[ci].tail_mode = BOBCAT_TAIL_CELL;
+                pol_cells[ci].calibration_id = bobcat::verify::bind_calibrated_cell_at_floor(ltag, &pol_cells[ci]);
+                CHECK(pol_cells[ci].calibration_id != 0u);
+                pol_refs[ci] = pol_cells[ci];
+                pol_refs[ci].model = BOBCAT_MODEL_REFERENCE;
+                pol_refs[ci].calibration_id = bobcat::verify::bind_calibrated_cell_at_floor(ltag, &pol_refs[ci]);
+                CHECK(pol_refs[ci].calibration_id != 0u);
+            }
 
             SplitMix64 rng(0x48304C4450430000ULL ^ (static_cast<uint64_t>(tid + 1u) * 0x9e3779b97f4a7c15ULL));
 
@@ -158,9 +166,10 @@ int main() {
                     }
                 }
 
+                const uint32_t cfg_idx = (tid + tr) % 9u;
                 const uint32_t pol_sel = tr % 3u;
                 const bobcat_verify_policy_t *use_pol =
-                    (pol_sel == 0u) ? &pol_cell : ((pol_sel == 1u) ? &pol_analytic : &pol_ref);
+                    (pol_sel == 0u) ? &pol_cells[cfg_idx] : ((pol_sel == 1u) ? &pol_analytic : &pol_refs[cfg_idx]);
 
                 const bool gen_ref = c.need_ref || (pol_sel == 2u);
                 if (gen_ref) {

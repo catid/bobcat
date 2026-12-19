@@ -5,6 +5,7 @@
  */
 
 #include "bobcat/bobcat.h"
+#include "verify/cell_registry.hpp"
 #include "ldpc/internal.hpp"
 #include "ldpc/kernels.hpp"
 #include "../verify/prng_sha256.hpp"
@@ -267,9 +268,10 @@ static double measure_api_decode_us(
     bobcat_verify_policy_t pol{};
     CHECK(bobcat_verify_policy_init(&pol, sizeof(pol)) == BOBCAT_OK);
     pol.tail_mode      = BOBCAT_TAIL_CELL;
-    pol.calibration_id = 0xe5655cb4u;
     pol.looks          = (order >= 1u) ? 2u : 1u;
     pol.odds_bits      = 4u;
+    pol.calibration_id = bobcat::verify::bind_calibrated_cell_at_floor(bobcat::verify::make_ldpc_hf_cell_tag(p), &pol);
+    CHECK(pol.calibration_id != 0u);
 
     int16_t ref_good[64];
     for (int i = 0; i < 64; ++i) ref_good[i] = 1024;
@@ -288,13 +290,18 @@ static double measure_api_decode_us(
     if (force_osd_rescue) {
         bobcat_ldpc_hf_params_t p_bp = p;
         p_bp.order = 0u;
+        bobcat_verify_policy_t pol_bp = pol;
+        pol_bp.tail_mode = BOBCAT_TAIL_ANALYTIC;
+        pol_bp.calibration_id = 0u;
+        bobcat_rx_t rx_bp = rx;
+        rx_bp.policy = &pol_bp;
         uint32_t chosen_flips = spec->n_wire / 12u + 4u;
         for (uint32_t fl = chosen_flips; fl <= spec->n_wire / 2u; fl += 2u) {
             build_llrs(llrs, fl);
-            rx.data.data = llrs.data();
+            rx_bp.data.data = llrs.data();
             bobcat_result_t rep_bp{};
             const bobcat_status_t st_bp = bobcat_ldpc_hf_decode(
-                ctx, &p_bp, &rx, { ws, kLdpcWorkspaceBytes }, { dec.data(), u_bytes }, &rep_bp);
+                ctx, &p_bp, &rx_bp, { ws, kLdpcWorkspaceBytes }, { dec.data(), u_bytes }, &rep_bp);
             if (st_bp != BOBCAT_OK) {
                 chosen_flips = fl;
                 break;

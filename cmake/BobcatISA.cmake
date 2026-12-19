@@ -1,5 +1,6 @@
 set(BOBCAT_COMMON_CXX_FLAGS "")
 set(BOBCAT_BASELINE_ISA_FLAGS "")
+set(BOBCAT_SIMD_TU_SPECS "")
 
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     list(APPEND BOBCAT_COMMON_CXX_FLAGS
@@ -56,4 +57,6 @@ macro(bobcat_add_simd_tu _name _src_rel _def_name)
     target_compile_options(${_name} PRIVATE ${BOBCAT_COMMON_CXX_FLAGS} ${ARGN})
     list(APPEND BOBCAT_OBJ_TARGETS $<TARGET_OBJECTS:${_name}>)
     list(APPEND BOBCAT_DISPATCH_DEFS "${_def_name}=1")
+    string(JOIN "|" _bobcat_simd_spec "${_name}" "${_src_rel}" ${ARGN})
+    list(APPEND BOBCAT_SIMD_TU_SPECS "${_bobcat_simd_spec}")
 endmacro()

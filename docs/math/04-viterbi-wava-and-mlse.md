@@ -97,7 +97,7 @@ Bobcat runs **exactly four full circulations** ($`4T`$ trellis steps) of **Wrap-
 
 1. **Pass 1:** Initialize all $`S`$ state metrics to $`0`$ and set every state's origin label to itself: $`\mathrm{orig}_0(s) = s`$. Run $`T`$ ACS steps.
 2. **Passes 2–4:** Copy the previous pass's normalized terminal vector $`M_T^{(p-1)}(s)`$ directly as the starting metric vector $`M_0^{(p)}(s)`$, reset origin labels to $`\mathrm{orig}_0(s) = s`$, and run $`T`$ steps.
-3. **Closure Extraction & Single-Pass Rescoring:** At the end of each pass $`p \in \{1..4\}`$, inspect every state $`s`$ whose surviving origin satisfies $`\mathrm{orig}_T(s) = s`$. Trace back exactly $`T`$ steps, verify $`s_0 = s_T = s`$, re-encode all $`T`$ circular transitions (`BobcatBounds.wava_trace_closed`), and rescore purely on the single pass's channel observations. Merge up to 64 distinct circular survivors across all four passes (rejecting if no circular survivor exists).
+3. **Unconditional 4-Pass Closure Extraction & Post-Pass 2-Bit Tie Verification:** All four unwrapped passes ($`4T`$ sections, invariant under uniform per-step `step_min` subtraction) always execute (`BobcatBounds.wava_trace_closed`): after each pass $`p \in \{1..4\}`$, every closed state $`\mathrm{orig}_T(s) = s`$ is traced back $`T`$ steps via 1-bit survivor decisions, re-encoded circularly, and rescored on the single pass's LLRs. After Pass 4, a separate single-source ACS lap from $`s_{\mathrm{top}}`$ checks $`c_{\mathrm{top}} \lt d_{\mathrm{top}}`$ (clearing circular-ML certification), scans 2-bit tie flags `(wb & 2) != 0`, and checks cross-state terminals $`\text{pass0\_norm} + \text{pass1\_end}[s] \le d_{\mathrm{top}}`$ (`BobcatBounds.wava_fixed_point_sound`, raising `BOBCAT_V_TIE` on ties).
 
 **Theorem (WAVA Potential-Shift Fixed-Point ML Optimality, `BobcatBounds.wava_fixed_point_sound`).** A repeated normalized state vector across passes does *not* by itself certify optimality. However, suppose two consecutive passes converge to a potential-shift fixed point:
 
@@ -105,7 +105,7 @@ Bobcat runs **exactly four full circulations** ($`4T`$ trellis steps) of **Wrap-
 M_T^{(p)}(s) = M_0^{(p)}(s) + \lambda \qquad \forall\, s \in \{0, \dots, S - 1\}
 ```
 
-(equivalently, the unconstrained minimum cost over all paths starting from the common equal-cost initialization in Pass 1 is attained by a closed path $`s_0 = s_T`$). Because any circular path $`\gamma`$ of cost $`C(\gamma)`$ from state $`s`$ back to $`s`$ satisfies $`M_0^{(p)}(s) + C(\gamma) \ge M_T^{(p)}(s) = M_0^{(p)}(s) + \lambda`$, canceling the potential $`M_0^{(p)}(s)`$ proves $`C(\gamma) \ge \lambda`$ for **every** circular path in the entire codebook. Any closed survivor attaining cost $`\lambda`$ is therefore **provably globally circular ML**!
+(a distinct sufficient condition is that the unconstrained minimum cost over all paths starting from the common equal-cost initialization in Pass 1 is attained by a closed path $`s_0 = s_T`$, which `wava_fixed_point_sound` certifies alongside cross-state elimination). Because any circular path $`\gamma`$ of cost $`C(\gamma)`$ from state $`s`$ back to $`s`$ satisfies $`M_0^{(p)}(s) + C(\gamma) \ge M_T^{(p)}(s) = M_0^{(p)}(s) + \lambda`$, canceling the potential $`M_0^{(p)}(s)`$ proves $`C(\gamma) \ge \lambda`$ for **every** circular path in the entire codebook. Any closed survivor attaining cost $`\lambda`$ is therefore **provably globally circular ML**!
 
 ---
 

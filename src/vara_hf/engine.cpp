@@ -767,7 +767,7 @@ static void run_ebch128_osd_shell_range(
     }
 }
 
-static bool evaluate_ctrl_complete_set(
+static bobcat_status_t evaluate_ctrl_complete_set(
     CtrlWorkspace *ws,
     const KernelTable &core_tbl,
     const VaraKernelTable &vk,
@@ -780,6 +780,8 @@ static bool evaluate_ctrl_complete_set(
     int64_t ref_lo,
     bool sync_ok,
     uint32_t clamped,
+    uint32_t observed_ref_bits,
+    uint32_t encoded_llr_widths,
     bobcat_verify_result_t *out_vr,
     uint32_t *out_win_legal_idx,
     int64_t *out_best_dis,
@@ -932,7 +934,7 @@ static bool evaluate_ctrl_complete_set(
         c.log_mass_lo = ws->legal_lo[idx];
         c.log_mass_hi = ws->legal_hi[idx];
         c.index = i;
-        c.checked = req_chk | (pol.required_checks & ~req_chk);
+        c.checked = req_chk;
         c.failed = sync_fail;
         c.residual_rank = 56u;
     }
@@ -955,18 +957,25 @@ static bool evaluate_ctrl_complete_set(
     ev.reference_lo = ref_lo;
 
     const bobcat_status_t st = verify::evaluate_candidates(
-        core_tbl, pol_eff, ev, ws->cand_list, M, { ws->verify_ws, sizeof(ws->verify_ws) }, out_vr);
-    if (st != BOBCAT_OK || out_vr->accepted != 1u || out_vr->winner >= M) {
-        return false;
+        core_tbl, pol_eff, ev, ws->cand_list, M, { ws->verify_ws, sizeof(ws->verify_ws) }, out_vr,
+        verify::with_encoded_llr_widths(
+            verify::make_vara_hf_ctrl_cell_tag(p.control, p.rate),
+            encoded_llr_widths),
+        observed_ref_bits);
+    if (st != BOBCAT_OK) {
+        return st;
+    }
+    if (out_vr->accepted != 1u || out_vr->winner >= M) {
+        return BOBCAT_ERR_REJECTED_UNVERIFIED;
     }
     const uint32_t win_orig = ws->legal_order[out_vr->winner];
     if (!ws->legal_was_proposed[win_orig]) {
-        return false;
+        return BOBCAT_ERR_REJECTED_UNVERIFIED;
     }
     store_be64_bytes(ws->legal_cw_hi[win_orig], ws->legal_cw16[win_orig]);
     store_be64_bytes(ws->legal_cw_lo[win_orig], ws->legal_cw16[win_orig] + 8u);
     *out_win_legal_idx = win_orig;
-    return true;
+    return BOBCAT_OK;
 }
 
 // ============================================================================
@@ -986,6 +995,15 @@ struct BulkPrefixGroup {
     uint64_t mask;
     int64_t dis_q8;
     uint32_t wt;
+};
+
+struct DisjointSuperCoord {
+    uint16_t cols[3];
+    uint8_t n_cols;
+    uint8_t fixed_parity;
+    uint16_t p_col0;
+    uint16_t p_col1;
+    uint8_t has_p_pair;
 };
 
 struct BulkDecodeWorkspace {
@@ -1019,6 +1037,7 @@ struct BulkDecodeWorkspace {
     uint8_t payload_grouped[2048];
     BulkPrefixGroup pfx_groups[64];
     BulkPrefixGroup pfx_nxt_groups[64];
+    DisjointSuperCoord super_coords[2048];
     alignas(64) uint64_t mrip_rows[512][32];
     uint16_t mrip_piv_cols[2048];
     uint16_t mrip_col_ord[2048];
@@ -1324,15 +1343,6 @@ static int64_t eval_bulk_prefix_tree(
     return omitted_hi;
 }
 
-struct DisjointSuperCoord {
-    uint16_t cols[3];
-    uint8_t n_cols;
-    uint8_t fixed_parity;
-    uint16_t p_col0;
-    uint16_t p_col1;
-    uint8_t has_p_pair;
-};
-
 static int64_t eval_disjoint_super_tree_hi(
     BulkDecodeWorkspace *ws,
     const bobcat_vara_state_t &st,
@@ -1354,8 +1364,7 @@ static int64_t eval_disjoint_super_tree_hi(
     }
 
     __builtin_memset(ws->payload_grouped, 0, k);
-    // Store super-coordinates in mrip_rows scratch (plenty of room: 512 * 256 B = 128 KiB >= 2048 * 12 B)
-    DisjointSuperCoord *groups = reinterpret_cast<DisjointSuperCoord *>(ws->mrip_rows);
+    DisjointSuperCoord *groups = ws->super_coords;
     uint32_t n_groups = 0u;
 
     auto try_add_check_row = [&](uint32_t r) noexcept {
@@ -2126,7 +2135,7 @@ static bobcat_status_t run_bulk_decode_internal(
             c.log_mass_lo = ws->cands[i].log_mass_lo;
             c.log_mass_hi = ws->cands[i].log_mass_hi;
             c.index = i;
-            c.checked = req_chk | (st.pinned_policy.required_checks & ~req_chk);
+            c.checked = req_chk;
             c.failed = sync_ok ? 0u : static_cast<uint32_t>(BOBCAT_CHECK_SYNC);
             c.residual_rank = 80u;
         }
@@ -2150,7 +2159,12 @@ static bobcat_status_t run_bulk_decode_internal(
 
         bobcat_status_t vst = verify::evaluate_candidates(
             core_tbl, pol_eff, ev, ws->verify_list, ws->num_cands,
-            { ws->verify_ws, sizeof(ws->verify_ws) }, out_vr);
+            { ws->verify_ws, sizeof(ws->verify_ws) }, out_vr,
+            verify::with_llr_widths(
+                verify::make_vara_hf_bulk_cell_tag(st.k, st.rate, st.seen_mask, st.combine_count),
+                (st.non_q8_any != 0u) ? 8u : 16u,
+                16u),
+            st.ref_total_obs);
         if (vst != BOBCAT_OK) {
             return vst;
         }
@@ -2161,7 +2175,7 @@ static bobcat_status_t run_bulk_decode_internal(
 
     bobcat_verify_result_t vr{};
     bobcat_status_t dec_st = evaluate_current_cands(&vr);
-    if (dec_st != BOBCAT_OK && k == 128u) {
+    if (dec_st == BOBCAT_ERR_REJECTED_UNVERIFIED && k == 128u) {
         run_k128_osd2_rescue(ws, vk, st, exp_h48, &best_dis, &second_dis, &trials);
         dec_st = evaluate_current_cands(&vr);
     }
@@ -2402,13 +2416,28 @@ bobcat_status_t qrn_entry(
     uint32_t *var_out = static_cast<uint32_t *>(variance_q24.data);
     int16_t *llr_out = static_cast<int16_t *>(llrs_q8.data);
 
+    // Finite-sample unbiased Gaussian folded-normal order-statistic Q20 variance scale table:
+    // kQrnPilotScaleQ20[P] = round(2^20 / E[|Z|_{(k:P)}^2]) for k = ((P - 1) >> 1) + 1, P in [5..64].
+    static constexpr uint32_t kQrnPilotScaleQ20[65] = {
+        2304885u, 2304885u, 2304885u, 2304885u, 2304885u, 1702465u, 2467092u, 1828004u,
+        2422233u, 1910338u, 2396537u, 1968461u, 2379967u, 2011671u, 2368423u, 2045050u,
+        2359932u, 2071610u, 2353430u, 2093246u, 2348294u, 2111210u, 2344136u, 2126363u,
+        2340702u, 2139318u, 2337818u, 2150520u, 2335363u, 2160303u, 2333248u, 2168919u,
+        2331406u, 2176567u, 2329789u, 2183400u, 2328357u, 2189542u, 2327080u, 2195093u,
+        2325935u, 2200135u, 2324903u, 2204733u, 2323966u, 2208945u, 2323113u, 2212817u,
+        2322333u, 2216389u, 2321617u, 2219694u, 2320958u, 2222761u, 2320348u, 2225614u,
+        2319783u, 2228276u, 2319258u, 2230766u, 2318768u, 2233098u, 2318311u, 2235288u,
+        2317883u,
+    };
+
     const uint32_t P = p->pilots;
     const uint32_t T = p->tones;
+    const uint64_t scale_q20 = static_cast<uint64_t>(kQrnPilotScaleQ20[P]);
 
     for (uint32_t sym = 0u; sym < p->symbols; ++sym) {
         const int16_t *rp = res_in + static_cast<size_t>(sym) * P;
         const uint64_t r_med = pilot_median(rp, P);
-        const uint64_t prod = uint64_t{2304885} * r_med * r_med;
+        const uint64_t prod = scale_q20 * r_med * r_med;
         const uint64_t rne_v = (prod + ((uint64_t{1} << 19u) - 1ULL) + ((prod >> 20u) & 1ULL)) >> 20u;
         uint64_t v64 = (rne_v < static_cast<uint64_t>(p->floor_q24)) ? static_cast<uint64_t>(p->floor_q24) : rne_v;
         if (v64 > 0xFFFFFFFFULL) {
@@ -2608,11 +2637,13 @@ bobcat_status_t control_decode_entry(
         if (ws->num_proposals == 0u) {
             return BOBCAT_ERR_UNCORRECTABLE;
         }
-        if (!evaluate_ctrl_complete_set(
-                ws, *core_tbl, *vk, abs_sum_q8, common_lo_q16, common_hi_q16,
-                *p, lift, *rx->policy, ref_lo, sync_ok, clamped,
-                &vr, &win_idx, &best_dis, &second_dis)) {
-            return BOBCAT_ERR_REJECTED_UNVERIFIED;
+        const uint32_t enc_widths = verify::encode_rx_widths(*rx);
+        const bobcat_status_t cst = evaluate_ctrl_complete_set(
+            ws, *core_tbl, *vk, abs_sum_q8, common_lo_q16, common_hi_q16,
+            *p, lift, *rx->policy, ref_lo, sync_ok, clamped, static_cast<uint32_t>(rx->reference.count),
+            enc_widths, &vr, &win_idx, &best_dis, &second_dis);
+        if (cst != BOBCAT_OK) {
+            return cst;
         }
     } else {
         ws->num_proposals = 0u;
@@ -2639,20 +2670,21 @@ bobcat_status_t control_decode_entry(
         }
         const uint64_t delta0_np = base_np_cw ^ hard_np;
 
+        const uint32_t enc_widths = verify::encode_rx_widths(*rx);
         run_ebch128_osd_shell_range(ws, 0u, 2u, base_v, delta0_np, &trials);
-        bool ok = evaluate_ctrl_complete_set(
+        bobcat_status_t cst = evaluate_ctrl_complete_set(
             ws, *core_tbl, *vk, abs_sum_q8, common_lo_q16, common_hi_q16,
-            *p, lift, *rx->policy, ref_lo, sync_ok, clamped,
-            &vr, &win_idx, &best_dis, &second_dis);
-        if (!ok) {
+            *p, lift, *rx->policy, ref_lo, sync_ok, clamped, static_cast<uint32_t>(rx->reference.count),
+            enc_widths, &vr, &win_idx, &best_dis, &second_dis);
+        if (cst == BOBCAT_ERR_REJECTED_UNVERIFIED) {
             run_ebch128_osd_shell_range(ws, 3u, 3u, base_v, delta0_np, &trials);
-            ok = evaluate_ctrl_complete_set(
+            cst = evaluate_ctrl_complete_set(
                 ws, *core_tbl, *vk, abs_sum_q8, common_lo_q16, common_hi_q16,
-                *p, lift, *rx->policy, ref_lo, sync_ok, clamped,
-                &vr, &win_idx, &best_dis, &second_dis);
+                *p, lift, *rx->policy, ref_lo, sync_ok, clamped, static_cast<uint32_t>(rx->reference.count),
+                enc_widths, &vr, &win_idx, &best_dis, &second_dis);
         }
-        if (!ok) {
-            return BOBCAT_ERR_REJECTED_UNVERIFIED;
+        if (cst != BOBCAT_OK) {
+            return cst;
         }
     }
 
@@ -3015,6 +3047,9 @@ bobcat_status_t combine_entry(
     state->ref_total_obs += static_cast<uint32_t>(rx->reference.count);
     if (clamped != 0u) {
         state->clamped_any = 1u;
+    }
+    if (rx->data.width != 16u || (rx->reference.count > 0u && rx->reference.width != 16u)) {
+        state->non_q8_any = 1u;
     }
     state->max_parity_len = new_max_par;
     state->total_obs_count += exp_tx_bits;

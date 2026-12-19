@@ -21,6 +21,15 @@ public:
         uint32_t generation,
         const bobcat_verify_result_t &vr) noexcept;
 
+    bobcat_status_t validate_soft(
+        bobcat_rw_t dst_payload,
+        const void *expected_staged_bytes,
+        size_t exact_bytes,
+        uint32_t expected_profile_tag,
+        uint32_t expected_generation,
+        const bobcat_result_t &staged_report,
+        const bobcat_result_t *dst_report) const noexcept;
+
     bobcat_status_t commit_soft(
         bobcat_rw_t dst_payload,
         const void *expected_staged_bytes,

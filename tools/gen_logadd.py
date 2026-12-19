@@ -7,22 +7,25 @@ from pathlib import Path
 
 def generate_tables() -> tuple[list[int], list[int]]:
     ctx = decimal.Context(prec=100, rounding=decimal.ROUND_HALF_EVEN)
-    ln2 = ctx.ln(decimal.Decimal(2))
-    two = decimal.Decimal(2)
-    scale = decimal.Decimal(65536)
-    floors: list[int] = [65536]
-    ceils: list[int] = [65536]
-    for j in range(1, 8193):
-        exp_val = ctx.divide(decimal.Decimal(-j), decimal.Decimal(256))
-        p = ctx.power(two, exp_val)
-        val = ctx.multiply(scale, ctx.divide(ctx.ln(decimal.Decimal(1) + p), ln2))
-        fl = int(val.to_integral_value(rounding=decimal.ROUND_FLOOR))
-        frac = val - decimal.Decimal(fl)
-        # Guard against near-integer boundary ambiguity within 1e-60
-        if frac < decimal.Decimal("1e-60") or (decimal.Decimal(1) - frac) < decimal.Decimal("1e-60"):
-            raise RuntimeError(f"Ambiguous rounding boundary at j={j}: {val}")
-        floors.append(fl)
-        ceils.append(fl + 1)
+    with decimal.localcontext(ctx):
+        ln2 = ctx.ln(decimal.Decimal(2))
+        two = decimal.Decimal(2)
+        one = decimal.Decimal(1)
+        scale = decimal.Decimal(65536)
+        guard = decimal.Decimal("1e-60")
+        floors: list[int] = [65536]
+        ceils: list[int] = [65536]
+        for j in range(1, 8193):
+            exp_val = ctx.divide(decimal.Decimal(-j), decimal.Decimal(256))
+            p = ctx.power(two, exp_val)
+            val = ctx.multiply(scale, ctx.divide(ctx.ln(ctx.add(one, p)), ln2))
+            fl = int(val.to_integral_value(rounding=decimal.ROUND_FLOOR))
+            frac = ctx.subtract(val, decimal.Decimal(fl))
+            # Guard against near-integer boundary ambiguity within 1e-60 (true 100-digit check)
+            if frac < guard or ctx.subtract(one, frac) < guard:
+                raise RuntimeError(f"Ambiguous rounding boundary at j={j}: {val}")
+            floors.append(fl)
+            ceils.append(fl + 1)
     return floors, ceils
 
 def main() -> None:

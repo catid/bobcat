@@ -242,6 +242,10 @@ func (c *Context) Rs1bDecodeSoft(
 		return err
 	}
 
+	cRxsPtr, err := wst.ensureRxsLocked(words)
+	if err != nil {
+		return err
+	}
 	cRepsPtr, err := wst.ensureRepsLocked(words)
 	if err != nil {
 		return err
@@ -255,6 +259,7 @@ func (c *Context) Rs1bDecodeSoft(
 		refPtr, refCount, refWidth,
 		C.size_t(words), erPtr, erBytes,
 		wst.ptr, wst.bytes, outPtr, outBytes,
+		cRxsPtr,
 		cRepsPtr, C.size_t(words),
 	))
 	rx.Data.keepAlive()

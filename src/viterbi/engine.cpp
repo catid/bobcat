@@ -2049,6 +2049,7 @@ bobcat_status_t viterbi_wava_decode_entry(
     uint32_t iterations_done = 1u;
     bool preprune_tie = false;
     bool circular_ml_certified = false;
+    int64_t pass0_norm = 0;
 
     if (p->termination != BOBCAT_TAIL_BITING) {
         const size_t acs_mark = arena.mark();
@@ -2133,6 +2134,24 @@ bobcat_status_t viterbi_wava_decode_entry(
         vtbl->circular_acs_wava4(
             step_bm4, geom.T, geom.S, active_aplan,
             hs->metric_a, hs->metric_b, pass_win, hs->pass1_end);
+        {
+            uint32_t p0_cur = 0u;
+            for (uint32_t s = 0u; s < geom.S; ++s) {
+                if (hs->pass1_end[s] == 0) {
+                    p0_cur = s;
+                    break;
+                }
+            }
+            const int32_t p0_end_rel = hs->pass1_end[p0_cur];
+            int64_t p0_unnorm = 0;
+            for (uint32_t t = geom.T; t > 0u; --t) {
+                const uint32_t w = pass_win[static_cast<size_t>(t - 1u) * geom.S + p0_cur] & 1u;
+                const uint32_t br = (w == 0u) ? active_aplan->br_p0[p0_cur] : active_aplan->br_p1[p0_cur];
+                p0_unnorm += static_cast<int64_t>(step_bm4[static_cast<size_t>(t - 1u) * 4u + br]);
+                p0_cur = trellis_pred_state(0u, geom.S, p0_cur, w);
+            }
+            pass0_norm = p0_unnorm - static_cast<int64_t>(p0_end_rel);
+        }
         vtbl->wava_closed_origins(pass_win, geom.T, geom.S, orig_scratch, closed_flags);
 
         // Pass 1 unconstrained minimum check for circular ML certification (§3.4 WAVA)
@@ -2279,6 +2298,63 @@ bobcat_status_t viterbi_wava_decode_entry(
         hs->cand_failed[hs->cand_order[1]] == 0u &&
         hs->cand_dis_q8[hs->cand_order[0]] == hs->cand_dis_q8[hs->cand_order[1]]) {
         preprune_tie = true;
+        circular_ml_certified = false;
+    }
+
+    // P2-02: WAVA single-survivor-per-state ACS can silently drop an equal-cost closed tail-biting
+    // twin sharing the winning end-state (or an unextracted Pass-0 minimum state). Run a single-source
+    // SIMD forward ACS lap from top_s_end (recording bit-1 edge ties) to detect same-state twins!
+    if (p->termination == BOBCAT_TAIL_BITING && !preprune_tie && num_distinct >= 1u &&
+        hs->cand_failed[hs->cand_order[0]] == 0u) {
+        const size_t tie_mark = arena.mark();
+        uint8_t *single_win = arena.alloc_array<uint8_t>(static_cast<size_t>(geom.T) * geom.S);
+        if (single_win != nullptr) {
+            const uint32_t top_orig = hs->cand_order[0];
+            const int64_t top_dis = hs->cand_dis_q8[top_orig];
+            const uint32_t top_s_end = traj_states[static_cast<size_t>(top_orig) * traj_stride + geom.T];
+
+            const int64_t norm_top = vtbl->conv_acs_forward(
+                step_bm4, geom.T, geom.data_steps, geom.S, top_s_end,
+                active_aplan, hs->metric_a, hs->metric_b, single_win, nullptr);
+            const int64_t closed_top = norm_top + static_cast<int64_t>(hs->metric_a[top_s_end]);
+            if (closed_top < top_dis) {
+                circular_ml_certified = false;
+            } else if (closed_top == top_dis) {
+                uint32_t cur_s = top_s_end;
+                for (uint32_t t = geom.T; t > 0u; --t) {
+                    const uint8_t wb = single_win[static_cast<size_t>(t - 1u) * geom.S + cur_s];
+                    if ((wb & 2u) != 0u) {
+                        preprune_tie = true;
+                        circular_ml_certified = false;
+                        break;
+                    }
+                    cur_s = trellis_pred_state(0u, geom.S, cur_s, wb & 1u);
+                }
+            }
+
+            // Verify every circular state s_other != top_s_end whose unconstrained Pass-0 lower bound
+            // (pass0_norm + pass1_end[s_other]) permits a closed cost <= top_dis.
+            if (!preprune_tie) {
+                for (uint32_t s_other = 0u; s_other < geom.S; ++s_other) {
+                    if (s_other == top_s_end) {
+                        continue;
+                    }
+                    if (pass0_norm + static_cast<int64_t>(hs->pass1_end[s_other]) > top_dis) {
+                        continue;
+                    }
+                    const int64_t norm_o = vtbl->conv_acs_forward(
+                        step_bm4, geom.T, geom.data_steps, geom.S, s_other,
+                        active_aplan, hs->metric_a, hs->metric_b, single_win, nullptr);
+                    const int64_t closed_o = norm_o + static_cast<int64_t>(hs->metric_a[s_other]);
+                    if (closed_o <= top_dis) {
+                        preprune_tie = true;
+                        circular_ml_certified = false;
+                        break;
+                    }
+                }
+            }
+        }
+        arena.rewind(tie_mark);
     }
 
     int64_t omitted_hi = BOBCAT_LOG_ZERO;
@@ -2353,7 +2429,9 @@ bobcat_status_t viterbi_wava_decode_entry(
     }
     bobcat_verify_result_t vr{};
     st = verify::evaluate_candidates(
-        *core_tbl, pol, ev, hs->cand_list, num_distinct, { hs->verify_ws, req_vws }, &vr);
+        *core_tbl, pol, ev, hs->cand_list, num_distinct, { hs->verify_ws, req_vws }, &vr,
+        verify::with_rx_widths(verify::make_viterbi_wava_cell_tag(*p), *rx),
+        static_cast<uint32_t>(rx->reference.count));
     if (st != BOBCAT_OK) {
         return st;
     }
@@ -2870,7 +2948,9 @@ bobcat_status_t viterbi_wava_decode_ccsds_entry(
     }
     bobcat_verify_result_t vr{};
     st = verify::evaluate_candidates(
-        *core_tbl, pol, ev, hs->cand_list, num_surv, { hs->verify_ws, req_vws }, &vr);
+        *core_tbl, pol, ev, hs->cand_list, num_surv, { hs->verify_ws, req_vws }, &vr,
+        verify::with_rx_widths(verify::make_viterbi_ccsds_cell_tag(*p), *rx),
+        static_cast<uint32_t>(rx->reference.count));
     if (st != BOBCAT_OK) {
         return st;
     }
@@ -3125,7 +3205,9 @@ bobcat_status_t mlse_decode_entry(
     }
     bobcat_verify_result_t vr{};
     st = verify::evaluate_candidates(
-        *core_tbl, pol, ev, hs->cand_list, num_popped, { hs->verify_ws, req_vws }, &vr);
+        *core_tbl, pol, ev, hs->cand_list, num_popped, { hs->verify_ws, req_vws }, &vr,
+        verify::with_rx_widths(verify::make_mlse_cell_tag(*p), *rx),
+        static_cast<uint32_t>(rx->reference.count));
     if (st != BOBCAT_OK) {
         return st;
     }

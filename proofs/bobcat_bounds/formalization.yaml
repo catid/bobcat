@@ -20,12 +20,18 @@ project:
     CRC conditioning, and Q_cell cell posteriors, MRIP invertible basis selection,
     reflected-Gray OSD shells, ML early-stop thresholds, eBCH(128,64) distance 22,
     and restricted erasures, syndrome-cut ML trellises, last-deviation list-Viterbi
-    partitions, tail-biting WAVA closure and fixed-point optimality, and FM0/Miller
-    line-code trellises, HF systematic LDPC kernels (incl. TC128 and FreeDV
-    shortening), layered normalized min-sum bounds, QRN odd monotone clipping,
-    VARA QC-LDPC uniqueness, 4-cycle freedom, RV0 distance, nested IR-HARQ
-    prefixes, incremental LLR combining, and replay immunity, and Verify-Then-Commit
-    (VTC) non-mutation, atomic batch commits, and trusted-reference ACK soundness.
+    partitions and bounded sorted frontier step invariants, unconditional four-pass
+    tail-biting WAVA closure (1-bit pass survivor origins), separate post-pass 2-bit
+    tie-aware ACS verification, and Pass-0 unconstrained-minimum plus cross-state
+    circular ML certification, and FM0/Miller line-code trellises, HF
+    systematic LDPC kernels (incl. TC128 and FreeDV shortening), clamp-for-min-only
+    layered normalized min-sum with -16,384 shortened variable pins, signed int16
+    accumulator bounds up to column degree <= 129, and finite 2-row/3-row/list-row
+    GF(2) dual parity closure, QRN odd monotone clipping, VARA QC-LDPC uniqueness,
+    4-cycle freedom, RV0 distance, nested IR-HARQ prefixes, incremental LLR
+    combining, and replay immunity, and Verify-Then-Commit (VTC) non-mutation,
+    RS1B multi-word pre-validated sequential commit-loop refinement, and
+    trusted-reference ACK soundness.
   authors:
     - "Christopher A. Taylor"
   license: "BSD-3-Clause"
@@ -38,13 +44,18 @@ classification:
 
 sources:
   - title: "Bobcat: Calibrated Short-Block FEC, GFNI Field Transport, and Verify-Then-Commit Decoding"
-    type: "original-proof"
-    relationship: "complete-formalization"
+    type: "other"
+    relationship: "adapts"
     authors:
       - "Christopher A. Taylor"
+    id: "https://github.com/catid/bobcat"
+    location: "math_details.md, docs/math/*.md, and src/{gf,rs1b,golay,verify,osd,viterbi,ldpc,vara_hf,wireless,core}/"
+    license: "BSD-3-Clause"
+    author_endorsement: "participated"
     note: >-
-      Zero-Mathlib kernel-verified formalization of the complete 64-theorem
-      BOBCAT_1.0 Milestone M0-M4 specification ledger across
+      Zero-Mathlib kernel-verified Lean 4 adaptation and formalization of the
+      64-theorem BOBCAT_1.0 algebraic, combinatorial, statistical, and
+      functional state-machine specification ledger across
       BobcatBounds/{GF8,CyclicRS,Golay,ADSB,Verify,OSD,Trellis,HF,Commit}.lean.
 
 related_formalizations: []
@@ -90,10 +101,54 @@ automation:
 
 fidelity:
   divergences: >-
-    Matches the complete 64-theorem Section 6 specification ledger (01..64).
-    Statistical verification theorems (32..41) express exact rational and
-    logarithmic probability inequalities in denominator-cleared natural-number
-    and Q16 integer-enclosure form as specified in Section 6.1.
+    Adapts the 64-theorem BOBCAT_1.0 mathematical and operational specification
+    ledger (01..64) into pure zero-Mathlib functional Lean 4 definitions and
+    documents exact C++ correspondences and abstraction boundaries:
+    (1) Statistical verification theorems (32..41) express rational and
+    logarithmic probability bounds in denominator-cleared natural-number and
+    constructive positive-rational Q16 interval-enclosure form (Q16RatScale),
+    with Fixtures.lean verified byte-for-byte against the 8,193-entry
+    src/generated/logadd.inc table; offline Clopper-Pearson trial generation
+    (data/calibration.json) is audited externally outside Lean.
+    (2) Trellis and WAVA theorems (50..53) model bounded sorted frontier
+    insertion and pop-and-split step preservation (listFrontierInsert,
+    listFrontierPopStep matching src/viterbi/engine.cpp:850-1015), unconditional
+    4-pass unwrapped WAVA execution (kWavaMaxPasses = 4, wavaRun4Passes matching
+    src/viterbi/engine.cpp:2121, 2134-2177) with uniform step-min shift
+    invariance and periodic Bellman fixed-point preservation across all 4 passes,
+    and native 2-bit forward ACS plus backward survivor traceback tie-bit
+    scanning (convNativeForwardWin, convNativeTraceback, wavaDetectCircularTie,
+    wavaApplyTieGate matching src/viterbi/kernels_common.hpp:137-162 and
+    src/viterbi/engine.cpp:2312-2355, 2420) together with Pass-0 / cross-state
+    circular tie-free ML certification and BOBCAT_V_TIE rejection. Forward metrics are
+    modeled over unbounded Int with abstract (pass0Norm, pass1End) Pass-0
+    decomposition rather than periodic 16-step saturating uint16/int32 SIMD
+    lane rescaling in circular_acs_wava4 or the 64-slot candidate array cap.
+    (3) HF LDPC theorems (54..56) model clamp-for-min-only [-127, 127] check
+    extrinsics (minSumClampedLayerEdge), -16,384 shortened fixed-one variable
+    pins, and unclamped row_scratch/var_tot updates (src/ldpc/kernels_common.hpp:66-131),
+    proving exact sum conservation and signed int16 non-overflow across column
+    degrees deg <= 16 ([-18416, 2159] / [-18416, 18416]), deg <= 54
+    ([-23242, 6985], covering the maximum column degree 54 across all 16 parent
+    graphs on C2_1024_2048 / DATAC3 / DATAC4), and deg <= 129 ([-32768, 32767]),
+    together with finite 2-row, 3-row, and list-row GF(2) parity closure
+    feeding dual_check_reweighting_lb (src/ldpc/engine.cpp:377-637). Heuristic
+    row-selection order and the progressive 13-state H_sys complementary-shell
+    DP are outside the Lean formalization.
+    (4) VTC and batch commit theorems (42, 62..64) separate token-issuance
+    acceptance and non-null/distinct output-buffer checks
+    (VerifiedTicketSlot.issue and rs1bPrepareBatchCommits matching
+    src/core/commit.cpp:15-43 and src/rs1b/soft.cpp:1365-1473) from commit-time
+    pointer, byte-length, profile-cookie, and generation-epoch identity
+    validation (VerifiedTicketSlot.validateSoft and commitSoft matching
+    src/core/commit.cpp:45-89), proving that the 3-phase RS1B multi-word
+    validation and sequential commitSoft store loop (rs1bSoftBatchExec,
+    src/rs1b/soft.cpp:1456-1505) performs zero partial stores on any failure,
+    marks committed tokens consumed = true, and refines runAtomicBatch. Raw C99 pointer
+    aliasing (check_no_writable_overlaps), 64-byte scratch arena alignment,
+    multi-thread synchronization, and per-ISA SSSE3/AVX2/AVX-512/GFNI/NEON
+    vector kernels are outside the Lean model and verified by CTest,
+    audit_isa.py, verify_patent_clean.py, and verify_perf_gates.py.
 
 review:
   status: "self-assessed"
@@ -103,8 +158,10 @@ review:
     Compile-time AxiomAudit checks Challenge import isolation, uniqueness and
     ConstantInfo.thmInfo across all 64 public theorems, exact Meta.isDefEq
     against Challenge propositions, transitive Lean.collectAxioms subset of
-    {propext, Quot.sound, Classical.choice}, and scans all 14 project modules
-    for forbidden declarations or compiler-trust primitives.
+    {propext, Quot.sound, Classical.choice}, and scans all 15 project modules
+    for forbidden declarations or compiler-trust primitives, and verifies
+    30 unconditional constructive semantic non-vacuity witnesses plus
+    BobcatBounds.validQ16RatLogAddScale_canonical and BobcatBounds.dual_check_reweighting_lb.
 
 alignment:
   namespace: "BobcatBounds"
@@ -225,7 +282,7 @@ alignment:
       lean: "BobcatBounds.mode_s_dmin_six"
       module: "BobcatBounds.ADSB"
       status: "proved"
-    - source: "Ledger 30 (M3): Mode S Weight-3 Blind Single-Word Ambiguity Counterexample"
+    - source: "Ledger 30 (M3): Mode S Weight-3 Ambiguity and Universal Radius-3 Unique-BDD Impossibility"
       lean: "BobcatBounds.mode_s_three_error_ambiguity"
       module: "BobcatBounds.ADSB"
       status: "proved"
@@ -237,7 +294,7 @@ alignment:
       lean: "BobcatBounds.logadd_table_encloses"
       module: "BobcatBounds.Verify"
       status: "proved"
-    - source: "Ledger 33 (M3): Directed Q16 Log-Sum-Exp Left-Fold Mass Enclosure"
+    - source: "Ledger 33 (M3): Constructive Positive-Rational Q16RatScale Witness and Directed Q16 LSE Fold Enclosure"
       lean: "BobcatBounds.lse_fold_sound"
       module: "BobcatBounds.Verify"
       status: "proved"
@@ -245,7 +302,7 @@ alignment:
       lean: "BobcatBounds.posterior_odds_monotone"
       module: "BobcatBounds.Verify"
       status: "proved"
-    - source: "Ledger 35 (M3): Conservative Q16 Alternative-Mass Fold and Posterior Tail Guarantee"
+    - source: "Ledger 35 (M3): Non-Vacuous Positive-Mass Q16RatScale Witness and Conservative Q16 Posterior Tail Bound"
       lean: "BobcatBounds.posterior_tail_conservative"
       module: "BobcatBounds.Verify"
       status: "proved"
@@ -305,15 +362,15 @@ alignment:
       lean: "BobcatBounds.syndrome_cut_ml"
       module: "BobcatBounds.Trellis"
       status: "proved"
-    - source: "Ledger 50 (M4): Acyclic Viterbi ACS Optimality and Last-Deviation List Partition"
+    - source: "Ledger 50 (M4): Acyclic Viterbi ACS Optimality, Last-Deviation Split, and Bounded Sorted Frontier Step Invariants"
       lean: "BobcatBounds.viterbi_list_partition"
       module: "BobcatBounds.Trellis"
       status: "proved"
-    - source: "Ledger 51 (M4): Tail-Biting Closed Survivor Circular Re-Encoding and 4T Pass Cap"
+    - source: "Ledger 51 (M4): Tail-Biting Closed Survivor Circular Re-Encoding, Unconditional 4-Pass WAVA Execution, and Periodic Fixed-Point Preservation"
       lean: "BobcatBounds.wava_trace_closed"
       module: "BobcatBounds.Trellis"
       status: "proved"
-    - source: "Ledger 52 (M4): WAVA Potential-Shift Fixed-Point Global Circular ML Soundness"
+    - source: "Ledger 52 (M4): Native Survivor Traceback Tie-Bit Correspondence, Competing Equal-Distance Witness, BOBCAT_V_TIE Rejection, and Circular ML Certification"
       lean: "BobcatBounds.wava_fixed_point_sound"
       module: "BobcatBounds.Trellis"
       status: "proved"
@@ -325,7 +382,7 @@ alignment:
       lean: "BobcatBounds.ldpc_systematic_kernel"
       module: "BobcatBounds.HF"
       status: "proved"
-    - source: "Ledger 55 (M4): Layered Normalized Min-Sum Two-Min Equivalence and +-127 Bounds"
+    - source: "Ledger 55 (M4): Clamp-for-Min-Only Layered Min-Sum, -16384 Pinned Int16 Bounds, and 2/3/List-Row Dual Parity Closure"
       lean: "BobcatBounds.minsum_layer_bounded"
       module: "BobcatBounds.HF"
       status: "proved"
@@ -349,19 +406,19 @@ alignment:
       lean: "BobcatBounds.harq_merge_likelihood"
       module: "BobcatBounds.HF"
       status: "proved"
-    - source: "Ledger 61 (M4): HARQ Validate-Before-Write Non-Mutation and Replay Immunity"
+    - source: "Ledger 61 (M4): HARQ Validate-Before-Write Non-Mutation, k=128/k!=128 Look Budget, and Replay Immunity"
       lean: "BobcatBounds.harq_replay_no_change"
       module: "BobcatBounds.HF"
       status: "proved"
-    - source: "Ledger 62 (M4): Public Operation Non-OK Zero-Caller-Mutation Guarantee"
+    - source: "Ledger 62 (M4): Public Operation, Soft-Finish, Single-Word CommitSoft, and RS1B Multi-Word Non-OK Zero-Caller-Mutation Guarantee"
       lean: "BobcatBounds.failure_no_store"
       module: "BobcatBounds.Commit"
       status: "proved"
-    - source: "Ledger 63 (M4): Atomic B-Lane Batch Commit and Prefix Preservation"
+    - source: "Ledger 63 (M4): Commit-Token Issuance vs Pointer/Cookie/Epoch Validation Split and Atomic RS1B Sequential Commit-Loop Refinement"
       lean: "BobcatBounds.batch_commit_atomic"
       module: "BobcatBounds.Commit"
       status: "proved"
-    - source: "Ledger 64 (M4): Trusted-Reference VARA ACK Gate and Zero False-ACK Soundness"
+    - source: "Ledger 64 (M4): Trusted-Reference bobcat_vara_hf_ack (ack_entry) Gate and Zero False-ACK Soundness"
       lean: "BobcatBounds.ack_reference_sound"
       module: "BobcatBounds.Commit"
       status: "proved"

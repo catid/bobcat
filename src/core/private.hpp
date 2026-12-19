@@ -131,7 +131,7 @@ struct SpanRef {
         return BOBCAT_ERR_CALIBRATION;
     }
     if (p->sigma2_q20 == 0u && p->es_n0_q20 == 0u) {
-        if (require_positive_channel) {
+        if (require_positive_channel || p->tail_mode == BOBCAT_TAIL_CELL) {
             return BOBCAT_ERR_CALIBRATION;
         }
     } else if (p->sigma2_q20 == 0u || p->es_n0_q20 == 0u) {

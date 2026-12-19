@@ -42,7 +42,7 @@ e_{c,v}^{\mathrm{new}}
 m_{\mathrm{other}}(v) = \begin{cases} m_2, & v = v^\star, \\ m_1, & v \ne v^\star. \end{cases}
 ```
 
-3. **Unclipped Total Update:** Update every neighbor total in signed 16-bit integers using the unclipped delta $`T_v \leftarrow T_v - e_{c,v}^{\mathrm{old}} + e_{c,v}^{\mathrm{new}}`$. Across all 22 graphs, the maximum variable degree is $`54`$ (in `H_1024_2048_4f`), so $`\lvert T_v \rvert \le 127 + 54 \cdot 127 = 6985 \ll 32767`$ never overflows `int16_t` (`BobcatBounds.minsum_layer_bounded`). Full syndrome and outer CRC/syntax checks run after every iteration (`iterations` $`\in [1, 32]`$, default `25`).
+3. **Unclipped Total Update:** Update every neighbor total in signed 16-bit integers using the unclipped delta $`T_v \leftarrow T_v - e_{c,v}^{\mathrm{old}} + e_{c,v}^{\mathrm{new}}`$. Across all 22 graphs, the maximum variable degree is $`54`$ (in `H_1024_2048_4f`), so unshortened totals satisfy $`\lvert T_v \rvert \le 127 + 54 \cdot 127 = 6985`$ and `-16384`-pinned shortened FreeDV variables stay inside $`[-16384 - 54 \cdot 127,\; 6985] = [-23242,\; 6985] \subset [-32768,\; 32767]`$ without `int16_t` overflow (`BobcatBounds.minsum_layer_bounded`). Full syndrome and outer CRC/syntax checks run after every iteration (`iterations` $`\in [1, 32]`$, default `25`).
 
 ### 1.2 The 22 Pinned LDPC Profiles & FreeDV Shortening (Theorem `54`)
 
@@ -51,7 +51,7 @@ Every native graph (`IDs 1..16`) satisfies $`\mathrm{rank}(H) = n - k`$, $`\math
 | IDs | Profile Family | $`(n, k, u)`$ | Edges | Scale $`\alpha`$ | Max OSD | Outer Check / Framing |
 |---|---|---|---:|---|---:|---|
 | `1` | `FT8` / `FT4` | `(174, 91, 77)` | `522` | `7/8` | `3` | CRC-14 `0x2757` (5 zero pad) + `SYNC` |
-| `2` | `MSK80` (legacy MSK144) | `(128, 80, 72)` | `384` | `7/8` | `3` | 8-bit Jenkins-mix hash (`SYNTAX`, 0 extra credit) |
+| `2` | `MSK80` (legacy MSK144) | `(128, 80, 72)` | `384` | `7/8` | `3` | 8-bit WSJT-X Jenkins `nhash` (`genmsk144.f90`, `SYNTAX`, 0 extra credit; no `CRC-12` profile) |
 | `3` | `MSK90` (modern MSK144) | `(128, 90, 77)` | `384` | `7/8` | `3` | CRC-13 `0x15D7` (6 zero pad) + `SYNC` |
 | `4, 5` | `FST101` / `FST74` | `(240, 101, 77)` / `(240, 74, 50)` | `720` | `7/8` | `3` | CRC-24 `0x00065B` + `SYNC` |
 | `6–8` | CCSDS `TC128 / 256 / 512` | `(128,64)`, `(256,128)`, `(512,256)` | `512`–`2048` | `3/4` | `3 / 2 / 0` | $`4 \times 8`$ circulant ($`z = n/8`$, systematic) |
@@ -59,7 +59,7 @@ Every native graph (`IDs 1..16`) satisfies $`\mathrm{rank}(H) = n - k`$, $`\math
 | `17–21` | FreeDV `DATAC0/1/3/4/13` | `n = 256..8192`, `u = 112..4080` | parent | `7/8` | `2` (`17`), `0` (`18–21`) | CRC-16 `0x1021` (seed `0xFFFF`), fixed-`1` shortening |
 | `22` | FreeDV `C2_2020` | `(420, 312, 312)` (`84` fixed `1`s) | parent `13` | `7/8` | `0` | Fixed-`1` shortened `HRAB396` (no outer CRC) |
 
-For shortened FreeDV modes (`DATAC4`: `576` fixed ones; `DATAC13`: `128`; `C2_2020`: `84`), the encoder appends $`k - s`$ constant `1` bits before parity generation and transmits only the $`s`$ sent systematic bits plus parity. During BP, shortened variables receive constant `−127` extrinsics and forced hard bit `1`, while `bobcat_verify` scores **only transmitted wire coordinates** under prior $`2^{-u}`$.
+For shortened FreeDV modes (`DATAC4`: `576` fixed ones; `DATAC13`: `128`; `C2_2020`: `84`), the encoder appends $`k - s`$ constant `1` bits before parity generation and transmits only the $`s`$ sent systematic bits plus parity. During BP, shortened variables are pinned to `-16384` in `int16_t` (clamped to `-127` when forming check-row two-minimum extrinsics) with forced hard bit `1`, while `bobcat_verify` scores **only transmitted wire coordinates** under prior $`2^{-u}`$.
 
 ### 1.3 Hybrid BP + OSD Rescue & CRC Folding
 

@@ -99,10 +99,7 @@ static inline uint32_t popcount_u8(uint8_t v) noexcept {
 }
 
 static inline void fill_aligned64(uint8_t dst[64], uint8_t val) noexcept {
-    const uint64_t v = static_cast<uint64_t>(val) * 0x0101010101010101ULL;
-    uint64_t *p = reinterpret_cast<uint64_t *>(dst);
-    p[0] = v; p[1] = v; p[2] = v; p[3] = v;
-    p[4] = v; p[5] = v; p[6] = v; p[7] = v;
+    __builtin_memset(dst, val, 64u);
 }
 
 static inline uint32_t gray5_bit_index(uint32_t diff) noexcept {
@@ -327,7 +324,7 @@ static int64_t compute_bit_erasure_analytic_omitted_hi_q16(
         }
     }
     if (info_pos != kInfoBits) {
-        return 0;
+        return p_dep_common_hi;
     }
 
     // Sort info_bits[0..999] descending by |llrs_q8[bit]|
@@ -371,7 +368,7 @@ static int64_t compute_bit_erasure_analytic_omitted_hi_q16(
 }
 
 static bobcat_status_t decode_one_gmd_chase(
-    const bobcat_context_t *ctx,
+    const bobcat_rs1b_params_t &rs_params,
     const KernelTable &core_tbl,
     const Rs1bKernelTable &kt,
     const Gf8Tables &gf,
@@ -612,9 +609,10 @@ static bobcat_status_t decode_one_gmd_chase(
         if (diff != 0u) {
             const uint32_t bit_v = gray5_bit_index(diff);
             if (bit_v < n_chase5) {
-                const uint64_t *ds64 = reinterpret_cast<const uint64_t *>(ss->chase5_dsgam[bit_v]);
                 for (uint32_t w = 0u; w < r_words64; ++w) {
-                    cur_sgam64[w] ^= ds64[w];
+                    uint64_t dsw = 0ULL;
+                    __builtin_memcpy(&dsw, ss->chase5_dsgam[bit_v] + 8u * w, sizeof(uint64_t));
+                    cur_sgam64[w] ^= dsw;
                 }
             }
         }
@@ -661,9 +659,10 @@ static bobcat_status_t decode_one_gmd_chase(
         if (diff != 0u) {
             const uint32_t bit_v = gray5_bit_index(diff);
             if (bit_v < n_chase4) {
-                const uint64_t *ds64 = reinterpret_cast<const uint64_t *>(ss->chase4_dsgam[bit_v]);
                 for (uint32_t w = 0u; w < r_words64; ++w) {
-                    cur_sgam64[w] ^= ds64[w];
+                    uint64_t dsw = 0ULL;
+                    __builtin_memcpy(&dsw, ss->chase4_dsgam[bit_v] + 8u * w, sizeof(uint64_t));
+                    cur_sgam64[w] ^= dsw;
                 }
             }
         }
@@ -824,7 +823,10 @@ static bobcat_status_t decode_one_gmd_chase(
         return st;
     }
     bobcat_verify_result_t vr{};
-    st = bobcat_verify(ctx, &pol, &ev, ss->cand_list, num_surv, { ss->verify_ws, req_vws }, &vr);
+    st = verify::evaluate_candidates(
+        core_tbl, pol, ev, ss->cand_list, num_surv, { ss->verify_ws, req_vws }, &vr,
+        verify::with_rx_widths(verify::make_rs1b_cell_tag(rs_params, e_pre, (e_pre != 0u) ? er_w : nullptr), rx_w),
+        static_cast<uint32_t>(rx_w.reference.count));
     if (st != BOBCAT_OK) {
         return st;
     }
@@ -858,7 +860,7 @@ static bobcat_status_t decode_one_gmd_chase(
 }
 
 static bobcat_status_t decode_one_bit_erasures(
-    const bobcat_context_t *ctx,
+    const bobcat_rs1b_params_t &rs_params,
     const KernelTable &core_tbl,
     const Rs1bKernelTable &kt,
     const Gf8Tables &gf,
@@ -1244,7 +1246,10 @@ static bobcat_status_t decode_one_bit_erasures(
         return st;
     }
     bobcat_verify_result_t vr{};
-    st = bobcat_verify(ctx, &pol, &ev, ss->cand_list, 1u, { ss->verify_ws, req_vws }, &vr);
+    st = verify::evaluate_candidates(
+        core_tbl, pol, ev, ss->cand_list, 1u, { ss->verify_ws, req_vws }, &vr,
+        verify::with_rx_widths(verify::make_rs1b_cell_tag(rs_params, e_bit, er_bits_msb), rx_w),
+        static_cast<uint32_t>(rx_w.reference.count));
     if (st != BOBCAT_OK) {
         return st;
     }
@@ -1457,10 +1462,10 @@ bobcat_status_t rs1b_decode_soft_entry(
 
         if (p->soft_mode == BOBCAT_RS_GMD_CHASE) {
             st = decode_one_gmd_chase(
-                ctx, *core_tbl, *kt, gf, *active_plan, rx[w], er_w, sc, b64, ss, cw_w, rep_w, &tickets[w], gen_w);
+                *p, *core_tbl, *kt, gf, *active_plan, rx[w], er_w, sc, b64, ss, cw_w, rep_w, &tickets[w], gen_w);
         } else {
             st = decode_one_bit_erasures(
-                ctx, *core_tbl, *kt, gf, *active_plan, rx[w], er_w, sc, ss, cw_w, rep_w, &tickets[w], gen_w);
+                *p, *core_tbl, *kt, gf, *active_plan, rx[w], er_w, sc, ss, cw_w, rep_w, &tickets[w], gen_w);
         }
         if (st != BOBCAT_OK) {
             // Zero partial batch commits: neither corrected_words nor reports touched!
@@ -1468,8 +1473,23 @@ bobcat_status_t rs1b_decode_soft_entry(
         }
     }
 
-    // All B words passed algebra, re-encoding, and bobcat_verify: commit atomically via single-use tickets
+    // All B words passed algebra, re-encoding, and bobcat_verify: pre-validate every ticket before any store
+    // so multi-word commit is strictly all-or-nothing even under an internal fault.
     uint8_t *dst_base = static_cast<uint8_t *>(corrected_words.data);
+    for (size_t w = 0u; w < words; ++w) {
+        const uint32_t gen_w = static_cast<uint32_t>(w + 1u);
+        st = tickets[w].validate_soft(
+            { dst_base + w * n, n },
+            staged_cw + w * n,
+            n,
+            kProfileTagRs1bSoft,
+            gen_w,
+            staged_reps[w],
+            &reports[w]);
+        if (st != BOBCAT_OK) {
+            return st;
+        }
+    }
     for (size_t w = 0u; w < words; ++w) {
         const uint32_t gen_w = static_cast<uint32_t>(w + 1u);
         st = tickets[w].commit_soft(

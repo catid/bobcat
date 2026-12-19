@@ -329,7 +329,10 @@ bobcat_status_t qr_header_decode_soft_entry(
         return st;
     }
     bobcat_verify_result_t vr{};
-    st = bobcat_verify(ctx, &pol, &ev, qs->cands, m_count, { qs->verify_ws, req_vws }, &vr);
+    st = verify::evaluate_candidates(
+        core_tbl[0], pol, ev, qs->cands, m_count, { qs->verify_ws, req_vws }, &vr,
+        verify::with_rx_widths(verify::make_qr_header_cell_tag(p->profile, p->copies), *rx),
+        static_cast<uint32_t>(rx->reference.count));
     if (st != BOBCAT_OK) {
         return st;
     }

@@ -5,6 +5,7 @@
  */
 
 #include "bobcat/bobcat.h"
+#include "verify/cell_registry.hpp"
 #include "ldpc/internal.hpp"
 #include "ldpc/kernels.hpp"
 #include "../verify/prng_sha256.hpp"
@@ -448,9 +449,10 @@ static void verify_adversarial_and_vtc_non_mutation() {
     bobcat_verify_policy_t pol{};
     CHECK(bobcat_verify_policy_init(&pol, sizeof(pol)) == BOBCAT_OK);
     pol.tail_mode      = BOBCAT_TAIL_CELL;
-    pol.calibration_id = 0xe5655cb4u;
     pol.looks          = 2u;
     pol.odds_bits      = 4u;
+    pol.calibration_id = bobcat::verify::bind_calibrated_cell_at_floor(bobcat::verify::make_ldpc_hf_cell_tag(BOBCAT_LDPC_FT8, 25u, 0u, 0u), &pol);
+    CHECK(pol.calibration_id != 0u);
 
     alignas(64) static uint8_t ws[kLdpcWorkspaceBytes];
 
@@ -510,8 +512,11 @@ static void verify_adversarial_and_vtc_non_mutation() {
             const uint32_t bit = (wire_cw[wcol >> 3u] >> (7u - (wcol & 7u))) & 1u;
             bad_llrs[i] = (bit != 0u) ? int16_t{-2048} : int16_t{2048};
         }
-        bobcat_rx_t rx = { &pol, { bad_llrs, 128u, 16u, 0u }, { ref_good, 64u, 16u, 0u } };
-        CHECK(bobcat_ldpc_hf_decode(&ctx, &p, &rx, { ws, sizeof(ws) }, { ro_out, 9u }, ro_rep) != BOBCAT_OK);
+        bobcat_verify_policy_t pol_an = pol;
+        pol_an.tail_mode = BOBCAT_TAIL_ANALYTIC;
+        pol_an.calibration_id = 0u;
+        bobcat_rx_t rx = { &pol_an, { bad_llrs, 128u, 16u, 0u }, { ref_good, 64u, 16u, 0u } };
+        CHECK(bobcat_ldpc_hf_decode(&ctx, &p, &rx, { ws, sizeof(ws) }, { ro_out, 9u }, ro_rep) == BOBCAT_ERR_UNCORRECTABLE);
     }
 
     // 3. Invalid fold_crc, order out of range, iterations out of range, looks < 2 with order >= 1
@@ -599,8 +604,11 @@ static void verify_adversarial_and_vtc_non_mutation() {
         p.graph        = BOBCAT_LDPC_DATAC4;
         p.iterations   = 25u;
         p.order        = 0u;
-        bobcat_rx_t rx = { &pol, { bad_llrs.data(), 1472u, 16u, 0u }, { ref_good, 64u, 16u, 0u } };
-        CHECK(bobcat_ldpc_hf_decode(&ctx, &p, &rx, { ws, sizeof(ws) }, { ro_out, 54u }, ro_rep) != BOBCAT_OK);
+        bobcat_verify_policy_t pol_d4 = pol;
+        pol_d4.calibration_id = bobcat::verify::bind_calibrated_cell_at_floor(bobcat::verify::make_ldpc_hf_cell_tag(BOBCAT_LDPC_DATAC4, 25u, 0u, 0u), &pol_d4);
+        CHECK(pol_d4.calibration_id != 0u);
+        bobcat_rx_t rx = { &pol_d4, { bad_llrs.data(), 1472u, 16u, 0u }, { ref_good, 64u, 16u, 0u } };
+        CHECK(bobcat_ldpc_hf_decode(&ctx, &p, &rx, { ws, sizeof(ws) }, { ro_out, 54u }, ro_rep) == BOBCAT_ERR_UNCORRECTABLE);
     }
 
     // 6. Missing SYNC reference on SYNC-mandatory profile (FT8 & DATAC0) -> REJECTED_UNVERIFIED, 0 writes
@@ -619,7 +627,10 @@ static void verify_adversarial_and_vtc_non_mutation() {
             const uint32_t b = (cw[i >> 3u] >> (7u - (i & 7u))) & 1u;
             llrs[i] = (b != 0u) ? int16_t{-2048} : int16_t{2048};
         }
-        bobcat_rx_t rx_noref = { &pol, { llrs, 174u, 16u, 0u }, { nullptr, 0u, 0u, 0u } };
+        bobcat_verify_policy_t pol_ft2 = pol;
+        pol_ft2.calibration_id = bobcat::verify::bind_calibrated_cell_at_floor(bobcat::verify::make_ldpc_hf_cell_tag(BOBCAT_LDPC_FT8, 25u, 2u, 0u), &pol_ft2);
+        CHECK(pol_ft2.calibration_id != 0u);
+        bobcat_rx_t rx_noref = { &pol_ft2, { llrs, 174u, 16u, 0u }, { nullptr, 0u, 0u, 0u } };
         CHECK(bobcat_ldpc_hf_decode(&ctx, &p, &rx_noref, { ws, sizeof(ws) }, { ro_out, 10u }, ro_rep) == BOBCAT_ERR_REJECTED_UNVERIFIED);
     }
 }
@@ -639,9 +650,10 @@ static void *bounded_stack_worker(void *arg) {
     bobcat_verify_policy_t pol{};
     CHECK(bobcat_verify_policy_init(&pol, sizeof(pol)) == BOBCAT_OK);
     pol.tail_mode      = BOBCAT_TAIL_CELL;
-    pol.calibration_id = 0xe5655cb4u;
     pol.looks          = 2u;
     pol.odds_bits      = 4u;
+    pol.calibration_id = bobcat::verify::bind_calibrated_cell_at_floor(bobcat::verify::make_ldpc_hf_cell_tag(BOBCAT_LDPC_DATAC1, 25u, 0u, 0u), &pol);
+    CHECK(pol.calibration_id != 0u);
 
     int16_t ref_good[32];
     for (int i = 0; i < 32; ++i) ref_good[i] = 1024;

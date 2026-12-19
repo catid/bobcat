@@ -2,7 +2,7 @@
 
 **Patent-free, zero-allocation soft-decision error correction for radio, wireless, and 2D optical links (`BSD-3-Clause`).**
 
-Most decoders throw away signal-strength measurements by slicing every received symbol into a hard `0` or `1` before decoding. **Bobcat** keeps that per-bit confidence (signed integer log-likelihood ratios) and runs SIMD-accelerated soft-decision decoding behind a clean **50-function C99 ABI** (`include/bobcat/bobcat.h`) — delivering **`+0.4` to `+5.1 dB`** better weak-signal sensitivity, **`3×` to `290×`** faster execution than matched scalar/float baselines, **`0`** false accepts across **`6,000,000`** pure-noise trials, **`0`** hot-path heap allocations, and **`0`** floating-point or `libm` calls.
+Most decoders throw away signal-strength measurements by slicing every received symbol into a hard `0` or `1` before decoding. **Bobcat** keeps that per-bit confidence (signed integer log-likelihood ratios) and runs SIMD-accelerated soft-decision decoding behind a clean **50-function C99 ABI** (`include/bobcat/bobcat.h`) — delivering **`+0.4` to `+5.1 dB`** better weak-signal sensitivity, **`3×` to `290×`** faster execution than matched scalar/float baselines, **`0`** false accepts across **`147,849,216`** null-data trials, **`0`** hot-path heap allocations, and **`0`** floating-point or `libm` calls.
 
 ---
 
@@ -11,7 +11,7 @@ Most decoders throw away signal-strength measurements by slicing every received 
 - **Recover weaker signals without changing the transmitter:** Using per-bit confidence instead of hard bit slicing recovers QR codes under glare, weak-signal FT8/FreeDV/HF radio frames, satellite telemetry, and noisy BLE/RFID frames at **`+0.4` to `+5.1 dB`** lower SNR while staying 100% wire-compatible with existing standards.
 - **No ghost packets from noise (`bobcat_verify`):** Aggressive soft decoders can easily invent a passing CRC out of pure static. Every soft decoder in Bobcat re-encodes its candidate back into exact wire bits and passes a pure-integer Bayesian posterior and no-signal ($`H_0`$) likelihood gate (`bobcat_verify`) accounting for both declared search looks and unsearched rival codewords.
 - **Safe on failure (Verify-Then-Commit):** All work happens inside a caller-supplied 64-byte-aligned scratch buffer. If a frame is uncorrectable, ambiguous, or fails verification, **zero bytes** are written to caller output buffers, reports, ACKs, or persistent HARQ state.
-- **Bit-identical across 8 CPU tiers & formally checked:** Auto-dispatches at runtime across `Scalar`, `SSSE3`, `AVX2`, `AVX2+GFNI`, `AVX-512`, `AVX-512+GFNI`, and baseline `ARMv8.0-A NEON` with **`0`** bit mismatches (`43,008` golden cases) and **`64 / 64`** machine-checked zero-Mathlib Lean 4 theorems ([`proofs/bobcat_bounds/README.md`](proofs/bobcat_bounds/README.md)).
+- **Bit-identical across 8 CPU tiers & formally checked:** Auto-dispatches at runtime across `Scalar`, `SSSE3`, `AVX2`, `AVX2+GFNI`, `AVX-512`, `AVX-512+GFNI`, and baseline `ARMv8.0-A NEON` with **`0`** bit mismatches (`43,008` x86-64 golden cases + `ARMv8.0-A NEON` CTest parity) and **`64 / 64`** machine-checked zero-Mathlib Lean 4 theorems ([`proofs/bobcat_bounds/README.md`](proofs/bobcat_bounds/README.md)).
 
 ---
 
@@ -28,7 +28,7 @@ Measured on an idle pinned **AMD Ryzen Threadripper 9980X** (`GCC 13.3 -O3`, `AV
 | **Digital Voice & Pagers (`M17`, `POCSAG`, `P25`, `DMR`, `BT`)** | `bobcat_golay_short` (`8` profiles) | **`+1.22 dB`** M17 Golay Turyn ML<br>**`+0.42 dB`** POCSAG `(32,21)` ML | **`1.49 µs`** M17 Turyn ML (`141×`)<br>Reduced syndrome trellises (`220` / `14,972` edges) |
 | **Wireless & IoT (`BLE Coded PHY`, `RFID Gen2`, Opt-In `ADS-B`)** | `bobcat_ble`, `bobcat_rfid`, `bobcat_mlse`, `bobcat_adsb` | **`+5.11 dB`** RFID EPC List-16<br>**`+3.36 dB`** BLE `S=2` List-16<br>**`+3.34 dB`** ADS-B DF17 (opt-in) | **`3.76 µs`** BLE `S=2` `128b` List-8<br>**`12.9 µs`** RFID EPC FM0 List-16<br>**`4.99 µs`** ADS-B DF17 (`1.04 µs` FM0) |
 
-*Note:* Mode S `ADS-B` (`bobcat_adsb_decode`) is **default-disabled** and requires explicit opt-in on both context and parameters (`BOBCAT_EXPERIMENTAL_ADSB`), independent track confirmation for multi-bit repair, and is intended strictly for offline evaluation.
+*Standards & OSS Shootout Highlights:* Against 10 pinned open-source implementations in [`BENCHMARKS.md` §5](BENCHMARKS.md#5-out-of-tree-real-open-source-competitor-shootout-resultsoss_competitorscsv) (`aff3ct`, `ka9q-fec`, `libcorrect`, `ft8_lib`, `codec2`, `libm17`, `zxing-cpp`, `quirc`, `libdmtx`, `dump1090`), Bobcat delivers **`5.00×–14.8×`** (`B=1`) and **`70.5×–121.3×`** (`B=64`) faster hard-decision Reed–Solomon decoding (while 64-hypothesis soft GMD-Chase `RS(44,28)` adds `+0.66 dB` sensitivity at `0.56×` vs unverified hard-only `t=8` BDD), **`1.17×–1.59×`** faster noisy single-frame HF/CCSDS LDPC than `aff3ct` (**`1.92×–15.8×`** vs `ft8_lib` / `codec2`), **`478.5×`** faster M17 Golay soft ML and **`2.21×`** faster `eBCH(128,64)` soft decoding than `aff3ct`, and **`1.18×–33.9×`** faster `K=9` tail-biting WAVA than `libcorrect` / `ka9q-fec` / `aff3ct`—while adding full `bobcat_verify` $`H_0`$ false-acceptance gating. Wire profiles preserve exact upstream WSJT-X `MSK144` (`MSK80` Jenkins `nhash` and `MSK90` `CRC-13`) and CCSDS 231.0-B-4 `TC63` CLTU decoding (set `uap = BOBCAT_TC63_IGNORE_FILLER` to accept arbitrary trailing filler bit `63`). Mode S `ADS-B` (`bobcat_adsb_decode`) is **default-disabled** and requires explicit opt-in (`BOBCAT_EXPERIMENTAL_ADSB`) plus independent track confirmation for offline evaluation.
 
 ---
 
@@ -103,7 +103,7 @@ int main(void) {
 
 [ARMv8.0-A implementation notes](code_math.md) explain field arithmetic, metric packing and tie handling.
 
-- **[`BENCHMARKS.md`](BENCHMARKS.md)** — Full certified 9980X latency, AWGN coding-gain, 6M $`H_0`$ false-accept, 43K golden parity, and 6-tier SIMD scaling tables.
+- **[`BENCHMARKS.md`](BENCHMARKS.md)** — Full certified 9980X latency, AWGN coding-gain, 147,849,216-trial $`H_0`$ false-accept, 43K golden parity, and 6-tier SIMD scaling tables.
 - **[`math.md`](math.md)** — 5-minute mathematical overview of Bobcat's integer verification gate and five patent-free decoder families.
 - **[`math_details.md`](math_details.md)** & **[`docs/math/`](docs/math/01-verification-and-vtc.md)** — Six split specification chapters covering `bobcat_verify`/`VTC`, `GFNI` RS transport, Turyn Golay & MRIP OSD, List Viterbi/WAVA/MLSE, HF LDPC/QRN/IR-HARQ/Wireless, and the full 64-theorem proof map ([`06-formal-proofs-map.md`](docs/math/06-formal-proofs-map.md)).
 - **[`proofs/bobcat_bounds/README.md`](proofs/bobcat_bounds/README.md)** — Self-contained zero-Mathlib **Lean 4** suite closing all **`64 / 64`** public theorems (`0` custom axioms, automated `AxiomAudit.lean` kernel verification).

@@ -9,6 +9,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <stdlib.h>
+#include <string.h>
 
 typedef struct {
     bobcat_status_t status;
@@ -48,6 +49,7 @@ static inline void *bobcat_go_alloc_aligned(size_t align, size_t bytes) {
     if (posix_memalign(&ptr, align, bytes) != 0) {
         return NULL;
     }
+    memset(ptr, 0, bytes);
     return ptr;
 }
 
@@ -150,15 +152,30 @@ static inline bobcat_status_t bobcat_go_rs1b_decode_soft(
     const void *er_ptr, size_t er_bytes,
     void *ws_ptr, size_t ws_bytes,
     void *out_ptr, size_t out_bytes,
+    bobcat_rx_t *rxs_scratch,
     bobcat_result_t *reports, size_t report_count
 ) {
-    bobcat_rx_t rx = bobcat_go_make_rx(
-        &policy, rx_data_ptr, rx_data_count, rx_data_width,
-        rx_ref_ptr, rx_ref_count, rx_ref_width);
+    (void)rx_data_count;
+    const size_t word_bits = (size_t)p.n * 8u;
+    const size_t elem_bytes = (rx_data_width == 8u) ? 1u : 2u;
+    const uint8_t *base_data = (const uint8_t *)rx_data_ptr;
+    for (size_t w = 0u; w < words; ++w) {
+        rxs_scratch[w] = bobcat_go_make_rx(
+            &policy,
+            (const void *)(base_data + w * word_bits * elem_bytes),
+            word_bits,
+            rx_data_width,
+            rx_ref_ptr,
+            rx_ref_count,
+            rx_ref_width);
+    }
     bobcat_ro_t er = { er_ptr, er_bytes };
     bobcat_rw_t ws = { ws_ptr, ws_bytes };
     bobcat_rw_t out = { out_ptr, out_bytes };
-    return bobcat_rs1b_decode_soft(ctx, &p, &rx, words, er, ws, out, reports, report_count);
+    bobcat_status_t st = bobcat_rs1b_decode_soft(
+        ctx, &p, rxs_scratch, words, er, ws, out, reports, report_count);
+    memset(rxs_scratch, 0, words * sizeof(bobcat_rx_t));
+    return st;
 }
 
 static inline bobcat_go_size_res_t bobcat_go_qr_header_workspace_bytes(bobcat_qr_header_params_t p) {

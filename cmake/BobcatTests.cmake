@@ -89,6 +89,19 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/wireless/tests.cmake")
     include("${CMAKE_CURRENT_SOURCE_DIR}/src/wireless/tests.cmake")
 endif()
 
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/fuzz/fuzz_bobcat_c_api.cpp")
+    add_executable(test_fuzz_c_api "fuzz/fuzz_bobcat_c_api.cpp")
+    if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+        target_compile_options(test_fuzz_c_api PRIVATE
+            -Wall -Wextra -Wpedantic -fno-exceptions -fno-rtti -fno-lto
+            $<$<BOOL:${BOBCAT_WARNINGS_AS_ERRORS}>:-Werror>
+        )
+    endif()
+    target_include_directories(test_fuzz_c_api PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+    target_link_libraries(test_fuzz_c_api PRIVATE bobcat::bobcat Threads::Threads)
+    add_test(NAME test_fuzz_c_api COMMAND test_fuzz_c_api)
+endif()
+
 # Keep libgcc's runtime-selected LSE helpers out of the linked ARMv8.0 tests.
 if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64)$" AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     get_property(_bobcat_tests DIRECTORY PROPERTY TESTS)

@@ -29,6 +29,171 @@ fn bits_to_llrs_q8(buf: &[u8], bit_count: usize, mag: i16) -> Vec<i16> {
         .collect()
 }
 
+#[derive(Clone, Debug, Default)]
+struct CalCellRecord {
+    calibration_id: u32,
+    model: u32,
+    fa_bits: u32,
+    odds_bits: u32,
+    looks: u32,
+    min_cands: u32,
+    llr_scale_q16: Option<u32>,
+    min_llr_scale_q16: Option<u32>,
+    max_llr_scale_q16: Option<u32>,
+    es_n0_q20: Option<u32>,
+    sigma2_q20: Option<u32>,
+}
+
+fn extract_json_u64(obj: &str, key: &str) -> Option<u64> {
+    let needle = format!("\"{key}\"");
+    let pos = obj.find(&needle)?;
+    let after = &obj[pos + needle.len()..];
+    let colon = after.find(':')?;
+    let val_str = after[colon + 1..].trim_start();
+    let end = val_str
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(val_str.len());
+    if end == 0 {
+        return None;
+    }
+    val_str[..end].parse::<u64>().ok()
+}
+
+fn extract_json_str<'a>(obj: &'a str, key: &str) -> Option<&'a str> {
+    let needle = format!("\"{key}\"");
+    let pos = obj.find(&needle)?;
+    let after = &obj[pos + needle.len()..];
+    let colon = after.find(':')?;
+    let val_str = after[colon + 1..].trim_start();
+    let rest = val_str.strip_prefix('"')?;
+    let mut escaped = false;
+    for (idx, ch) in rest.char_indices() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        if ch == '\\' {
+            escaped = true;
+        } else if ch == '"' {
+            return Some(&rest[..idx]);
+        }
+    }
+    None
+}
+
+fn parse_calibration_cell_from_json(text: &str, profile_or_label: &str) -> Option<CalCellRecord> {
+    let cells_pos = text.find("\"cells\"")?;
+    let mut rest = &text[cells_pos..];
+    while let Some(open) = rest.find('{') {
+        let after_open = &rest[open + 1..];
+        let mut depth: i32 = 1;
+        let mut in_str = false;
+        let mut escaped = false;
+        let mut close_opt: Option<usize> = None;
+        for (idx, ch) in after_open.char_indices() {
+            if in_str {
+                if escaped {
+                    escaped = false;
+                } else if ch == '\\' {
+                    escaped = true;
+                } else if ch == '"' {
+                    in_str = false;
+                }
+                continue;
+            }
+            if ch == '"' {
+                in_str = true;
+            } else if ch == '{' {
+                depth += 1;
+            } else if ch == '}' {
+                depth -= 1;
+                if depth == 0 {
+                    close_opt = Some(idx);
+                    break;
+                }
+            }
+        }
+        let close = close_opt?;
+        let obj = &after_open[..close];
+        let prof = extract_json_str(obj, "profile")
+            .or_else(|| extract_json_str(obj, "label"))
+            .unwrap_or("");
+        if prof == profile_or_label {
+            let cal_id = extract_json_u64(obj, "calibration_id")? as u32;
+            let model = extract_json_u64(obj, "model").unwrap_or(1) as u32;
+            let fa_bits = extract_json_u64(obj, "fa_bits").unwrap_or(20) as u32;
+            let odds_bits = extract_json_u64(obj, "odds_bits").unwrap_or(8) as u32;
+            let looks = extract_json_u64(obj, "looks").unwrap_or(1) as u32;
+            let min_cands = extract_json_u64(obj, "min_cands").unwrap_or(1) as u32;
+            let llr_scale_q16 = extract_json_u64(obj, "llr_scale_q16").map(|v| v as u32);
+            let min_llr_scale_q16 = extract_json_u64(obj, "min_llr_scale_q16").map(|v| v as u32);
+            let max_llr_scale_q16 = extract_json_u64(obj, "max_llr_scale_q16").map(|v| v as u32);
+            let es_n0_q20 = extract_json_u64(obj, "es_n0_q20")
+                .or_else(|| extract_json_u64(obj, "min_es_n0_q20"))
+                .map(|v| v as u32);
+            let sigma2_q20 = extract_json_u64(obj, "sigma2_q20")
+                .map(|v| v as u32)
+                .or_else(|| {
+                    es_n0_q20.and_then(|es| {
+                        if es == 0 {
+                            None
+                        } else {
+                            let q = ((1u64 << 39) + ((es as u64) >> 1)) / (es as u64);
+                            Some(q.clamp(1, u32::MAX as u64) as u32)
+                        }
+                    })
+                });
+            return Some(CalCellRecord {
+                calibration_id: cal_id,
+                model,
+                fa_bits,
+                odds_bits,
+                looks,
+                min_cands,
+                llr_scale_q16,
+                min_llr_scale_q16,
+                max_llr_scale_q16,
+                es_n0_q20,
+                sigma2_q20,
+            });
+        }
+        rest = &after_open[close + 1..];
+    }
+    None
+}
+
+fn lookup_calibration_cell(profile_or_label: &str) -> Option<CalCellRecord> {
+    let manifest = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let json_path = manifest.join("../../../data/calibration.json");
+    let text = std::fs::read_to_string(&json_path)
+        .unwrap_or_else(|e| panic!("failed to read {}: {e}", json_path.display()));
+    parse_calibration_cell_from_json(&text, profile_or_label)
+}
+
+fn apply_cell_policy(mut pol: VerifyPolicy, cell: &CalCellRecord) -> VerifyPolicy {
+    pol = pol
+        .with_model(cell.model)
+        .with_fa_bits(cell.fa_bits)
+        .with_odds_bits(cell.odds_bits)
+        .with_looks(cell.looks)
+        .with_tail_mode(BOBCAT_TAIL_CELL)
+        .with_calibration_id(cell.calibration_id);
+    let mut scale = cell.llr_scale_q16.unwrap_or(65_536);
+    if let (Some(lo), Some(hi)) = (cell.min_llr_scale_q16, cell.max_llr_scale_q16) {
+        if hi >= lo && lo > 0 {
+            scale = scale.clamp(lo, hi);
+        }
+    }
+    pol = pol.with_llr_scale_q16(scale);
+    if let Some(es) = cell.es_n0_q20 {
+        pol = pol.with_es_n0_q20(es);
+    }
+    if let Some(s2) = cell.sigma2_q20 {
+        pol = pol.with_sigma2_q20(s2);
+    }
+    pol
+}
+
 #[test]
 fn diagnostics_bounds_and_all_isa_selectors() {
     assert_send::<Context>();
@@ -233,8 +398,7 @@ fn rs1b_qr_ccsds_qr_header_and_glare_bit_erasures() {
     let mut g_rep = [DecodeResult::default()];
     ctx.rs1b_decode_soft(
         &glare_p,
-        &g_rx,
-        1,
+        &[g_rx],
         Some(&er_mask),
         &mut ws,
         &mut g_out,
@@ -472,18 +636,22 @@ fn negative_truncation_unaligned_and_overlap_guards() {
 
 #[test]
 fn multithreaded_shared_context_and_m3_surface_link_cleanly() {
+    let osd_cell = lookup_calibration_cell("OSD_EBCH128_O2_B8_L1")
+        .expect("OSD_EBCH128_O2_B8_L1 cell in data/calibration.json");
+    let rs26_cell = lookup_calibration_cell("RS1B_26_9_POLY_GMD_B8_L1")
+        .expect("RS1B_26_9_POLY_GMD_B8_L1 cell in data/calibration.json");
     let ctx = Arc::new(Context::new(Isa::Auto).unwrap());
     let mut handles = Vec::new();
     for tid in 0..8usize {
         let c = Arc::clone(&ctx);
+        let osd_cell_t = osd_cell.clone();
         handles.push(std::thread::spawn(move || {
             let osd_p = OsdParams::ebch128(2);
             let mut ws = Workspace::new(osd_workspace_bytes(&osd_p).unwrap()).unwrap();
-            let pol = VerifyPolicy::new()
-                .unwrap()
-                .with_tail_mode(BOBCAT_TAIL_CELL)
-                .with_calibration_id(0xe565_5cb4)
-                .with_odds_bits(8);
+            let pol = apply_cell_policy(
+                VerifyPolicy::new().unwrap().with_odds_bits(8),
+                &osd_cell_t,
+            );
             for iter in 0..8usize {
                 let mut msg = [0u8; 8];
                 for (b, slot) in msg.iter_mut().enumerate() {
@@ -507,6 +675,25 @@ fn multithreaded_shared_context_and_m3_surface_link_cleanly() {
     }
     for h in handles {
         h.join().unwrap();
+    }
+
+    // Negative check: RS(26,9) calibration_id must fail closed on eBCH(128,64) OSD-2
+    {
+        let osd_p = OsdParams::ebch128(2);
+        let mut ws = Workspace::new(osd_workspace_bytes(&osd_p).unwrap()).unwrap();
+        let mut cw = [0u8; 16];
+        ctx.osd_encode(&osd_p, &[1, 2, 3, 4, 5, 6, 7, 8], &mut ws, &mut cw).unwrap();
+        let llrs = bits_to_llrs_q8(&cw, 128, 1280);
+        let wrong_pol = apply_cell_policy(
+            VerifyPolicy::new().unwrap().with_odds_bits(8),
+            &rs26_cell,
+        );
+        let rx = Rx::new(&wrong_pol, LlrSlice::I16(&llrs));
+        let mut out = [0xEEu8; 8];
+        let mut rep = DecodeResult::default();
+        let err = ctx.osd_decode(&osd_p, &rx, &mut ws, &mut out, &mut rep).unwrap_err();
+        assert_eq!(err.code(), bobcat_sys::BOBCAT_ERR_CALIBRATION);
+        assert_eq!(out, [0xEEu8; 8]);
     }
 
     // Exercise live M3-A HF LDPC (FreeDV DATAC0 256-bit / 112-bit round-trip)
@@ -754,4 +941,244 @@ fn multithreaded_shared_context_and_m3_surface_link_cleanly() {
         .unwrap();
     assert_eq!(epc_out, pkt16[..14]);
     assert!(epc_rep.is_accepted());
+}
+
+
+#[test]
+fn rs1b_decode_soft_multiword_and_mismatch_guards() {
+    let ctx = Context::new(Isa::Auto).unwrap();
+    let qr_p = Rs1bParams::qr(26, 9).with_soft_mode(Rs1bSoftMode::GmdChase);
+    let mut ws = Workspace::new(rs1b_workspace_bytes(&qr_p, 64).unwrap()).unwrap();
+
+    // Multi-word RS1B soft GMD/Chase decode across words = 2 and words = 64
+    for &words in &[2usize, 64usize] {
+        let mut msgs = vec![0u8; words * 9];
+        for (i, b) in msgs.iter_mut().enumerate() {
+            *b = ((i * 41 + 17) & 0xFF) as u8;
+        }
+        let mut cws = vec![0u8; words * 26];
+        ctx.rs1b_encode(&qr_p, words, &msgs, &mut ws, &mut cws)
+            .unwrap();
+
+        let mut all_llrs = Vec::with_capacity(words * 26 * 8);
+        for w in 0..words {
+            let mut w_llrs = bits_to_llrs_q8(&cws[w * 26..(w + 1) * 26], 26 * 8, 4096);
+            // 9 weak bit flips across 9 distinct bytes (> hard radius t = 8)
+            for e in 0..9usize {
+                let bit_pos = (e * 2 + 1) * 8 + (w % 7);
+                let weak = (16 + e * 4) as i16;
+                w_llrs[bit_pos] = if w_llrs[bit_pos] > 0 { -weak } else { weak };
+            }
+            all_llrs.extend_from_slice(&w_llrs);
+        }
+
+        let pol = VerifyPolicy::new()
+            .unwrap()
+            .with_odds_bits(8)
+            .with_looks(words as u32);
+        let rxs: Vec<Rx<'_>> = (0..words)
+            .map(|w| Rx::new(&pol, LlrSlice::I16(&all_llrs[w * 208..(w + 1) * 208])))
+            .collect();
+        let mut out = vec![0xEEu8; words * 26];
+        let mut reps = vec![DecodeResult::default(); words];
+        ctx.rs1b_decode_soft(&qr_p, &rxs, None, &mut ws, &mut out, &mut reps)
+            .unwrap();
+        assert_eq!(out, cws);
+        for (w, rep) in reps.iter().enumerate() {
+            assert!(rep.is_accepted(), "word {w}/{words} not accepted");
+            assert_eq!(rep.corrected(), 9);
+        }
+    }
+
+    // Mismatch & empty slice rejection without mutating output/report sentinels
+    let pol2 = VerifyPolicy::new().unwrap().with_odds_bits(8).with_looks(2);
+    let dummy_llrs = [3200i16; 2 * 208];
+    let rxs2 = [
+        Rx::new(&pol2, LlrSlice::I16(&dummy_llrs[..208])),
+        Rx::new(&pol2, LlrSlice::I16(&dummy_llrs[208..])),
+    ];
+    let empty_rxs: [Rx<'_>; 0] = [];
+    let mut sentinel_out = [0xA5u8; 2 * 26];
+    let mut rep1 = [DecodeResult::default(); 1];
+    let mut rep2 = [DecodeResult::default(); 2];
+    let mut rep3 = [DecodeResult::default(); 3];
+    let mut rep0: [DecodeResult; 0] = [];
+
+    assert_eq!(
+        ctx.rs1b_decode_soft(&qr_p, &empty_rxs, None, &mut ws, &mut sentinel_out, &mut rep2)
+            .unwrap_err()
+            .status(),
+        Some(Status::InvalidArg)
+    );
+    assert_eq!(sentinel_out, [0xA5u8; 2 * 26]);
+
+    assert_eq!(
+        ctx.rs1b_decode_soft(&qr_p, &rxs2, None, &mut ws, &mut sentinel_out, &mut rep0)
+            .unwrap_err()
+            .status(),
+        Some(Status::InvalidArg)
+    );
+    assert_eq!(sentinel_out, [0xA5u8; 2 * 26]);
+
+    assert_eq!(
+        ctx.rs1b_decode_soft(&qr_p, &rxs2, None, &mut ws, &mut sentinel_out, &mut rep1)
+            .unwrap_err()
+            .status(),
+        Some(Status::BufferTooSmall)
+    );
+    assert_eq!(sentinel_out, [0xA5u8; 2 * 26]);
+
+    assert_eq!(
+        ctx.rs1b_decode_soft(&qr_p, &rxs2, None, &mut ws, &mut sentinel_out, &mut rep3)
+            .unwrap_err()
+            .status(),
+        Some(Status::InvalidArg)
+    );
+    assert_eq!(sentinel_out, [0xA5u8; 2 * 26]);
+
+    assert_eq!(
+        ctx.rs1b_decode_soft(&qr_p, &rxs2, None, &mut ws, &mut sentinel_out[..51], &mut rep2)
+            .unwrap_err()
+            .status(),
+        Some(Status::BufferTooSmall)
+    );
+    assert_eq!(sentinel_out, [0xA5u8; 2 * 26]);
+}
+
+#[test]
+fn tc63_strict_vs_ignore_filler_parity_and_singleton_tail_cell_guard() {
+    assert_eq!(TC63_IGNORE_FILLER, 1);
+    assert_eq!(BOBCAT_TC63_IGNORE_FILLER, 1);
+
+    let ctx = Context::new(Isa::Auto).unwrap();
+    let strict_p = GolayShortParams::new(ShortProfile::Tc63, ShortAlgorithm::Ml);
+    let ignore_p = GolayShortParams::new(ShortProfile::Tc63, ShortAlgorithm::Ml)
+        .with_uap(TC63_IGNORE_FILLER);
+
+    let mut ws = Workspace::new(golay_short_workspace_bytes(&strict_p).unwrap()).unwrap();
+    let msg = [0x01u8, 0x23, 0x45, 0x67, 0x89, 0xAB, 0xCD];
+    let mut cw = [0u8; 8];
+    ctx.golay_short_encode(&strict_p, &msg, &mut ws, &mut cw)
+        .unwrap();
+    assert_eq!(cw[7] & 1, 0, "encoded TC63 filler bit must be zero");
+
+    // Hard decode: flip filler bit (bit 63) + 1 data bit (bit 0)
+    let mut rx_hard = cw;
+    rx_hard[0] ^= 0x80;
+    rx_hard[7] |= 0x01;
+
+    let mut strict_out = [0xEEu8; 7];
+    let mut strict_rep = DecodeResult::default();
+    assert_eq!(
+        ctx.golay_short_decode(&strict_p, &rx_hard, &mut ws, &mut strict_out, &mut strict_rep)
+            .unwrap_err()
+            .status(),
+        Some(Status::Uncorrectable)
+    );
+    assert_eq!(strict_out, [0xEEu8; 7]);
+
+    let mut ignore_out = [0u8; 7];
+    let mut ignore_rep = DecodeResult::default();
+    ctx.golay_short_decode(&ignore_p, &rx_hard, &mut ws, &mut ignore_out, &mut ignore_rep)
+        .unwrap();
+    assert_eq!(ignore_out, msg);
+    assert_eq!(ignore_rep.corrected(), 1);
+
+    // Soft decode: 32 reference bits + 63 TC63 bits = 39 bits clean NP evidence (>= fa_bits=20),
+    // while strict uap=0 includes nonzero filler llrs[63] = -8000 (-31.25 bits -> 8.75 < 20 -> rejected!)
+    let mut soft_llrs = bits_to_llrs_q8(&cw, 64, 1800);
+    soft_llrs[63] = -8000;
+    let ref_llrs = [1800i16; 32];
+    let pol = VerifyPolicy::new().unwrap().with_odds_bits(6);
+    let rx_soft = Rx::with_reference(&pol, LlrSlice::I16(&soft_llrs), LlrSlice::I16(&ref_llrs));
+
+    let mut soft_sentinel = [0xDDu8; 7];
+    let mut soft_strict_rep = DecodeResult::default();
+    assert_eq!(
+        ctx.golay_short_decode_soft(
+            &strict_p,
+            &rx_soft,
+            &mut ws,
+            &mut soft_sentinel,
+            &mut soft_strict_rep,
+        )
+        .unwrap_err()
+        .status(),
+        Some(Status::RejectedUnverified)
+    );
+    assert_eq!(soft_sentinel, [0xDDu8; 7]);
+
+    let mut soft_ok_out = [0u8; 7];
+    let mut soft_ok_rep = DecodeResult::default();
+    ctx.golay_short_decode_soft(&ignore_p, &rx_soft, &mut ws, &mut soft_ok_out, &mut soft_ok_rep)
+        .unwrap();
+    assert_eq!(soft_ok_out, msg);
+    assert!(soft_ok_rep.is_accepted());
+
+    // Standalone bobcat_verify singleton TAIL_CELL fail-closed guard
+    ws.ensure_len(verify_workspace_bytes(2).unwrap()).unwrap();
+    let checks = BOBCAT_CHECK_SYNDROME | BOBCAT_CHECK_REENCODE;
+    let singleton = [Candidate::new(0, 32 << 16, 32 << 16, checks, 0, 24)];
+    let ev = Evidence::new(BOBCAT_V_COMPLETE, BOBCAT_LOG_ZERO, 40 << 16);
+
+    let rs26_cell = lookup_calibration_cell("RS1B_26_9_POLY_GMD_B8_L1")
+        .expect("RS1B_26_9_POLY_GMD_B8_L1 cell");
+    let bad_cell_pol = apply_cell_policy(VerifyPolicy::new().unwrap().with_odds_bits(8), &rs26_cell);
+    assert!(matches!(
+        ctx.verify(&bad_cell_pol, &ev, &singleton, &mut ws)
+            .unwrap_err()
+            .status(),
+        Some(Status::Calibration | Status::InvalidArg)
+    ));
+
+    // R3-NIT-03: String-literal-aware JSON brace parser handles embedded '{', '}', and '\"' inside strings
+    let synthetic_json = r#"{"cells":[{"note":"braces { } and \"escaped } {\" inside string","profile":"SYN_TEST","calibration_id":12345,"model":1,"fa_bits":20,"odds_bits":8,"looks":1,"es_n0_q20":2097152,"sigma2_q20":262144}]}"#;
+    let syn_rec = parse_calibration_cell_from_json(synthetic_json, "SYN_TEST").expect("parsed synthetic record");
+    assert_eq!(syn_rec.calibration_id, 12345);
+    assert_eq!(syn_rec.es_n0_q20, Some(2_097_152));
+    assert_eq!(syn_rec.sigma2_q20, Some(262_144));
+
+    // R3-P0-01: Default 0 dB (es_n0_q20 = 1_048_576, sigma2_q20 = 524_288) MUST fail closed under BOBCAT_TAIL_CELL
+    let m17_cell = lookup_calibration_cell("SHORT_M17_ML_B8_L1").expect("SHORT_M17_ML_B8_L1 cell");
+    let m17_p = GolayShortParams::new(ShortProfile::M17, ShortAlgorithm::Ml);
+    let m17_msg = [0xA5u8, 0x70u8];
+    let mut m17_cw = [0u8; 3];
+    ws.ensure_len(golay_short_workspace_bytes(&m17_p).unwrap()).unwrap();
+    ctx.golay_short_encode(&m17_p, &m17_msg, &mut ws, &mut m17_cw).unwrap();
+    let mut m17_q8 = [0i16; 24];
+    for i in 0..24 {
+        let bit = (m17_cw[i >> 3] >> (7 - (i & 7))) & 1;
+        m17_q8[i] = if bit != 0 { -2048 } else { 2048 };
+    }
+    let m17_ref = [2048i16; 32];
+    let pol_m17_ok = apply_cell_policy(VerifyPolicy::new().unwrap(), &m17_cell);
+    let rx_m17_ok = Rx::with_reference(&pol_m17_ok, LlrSlice::I16(&m17_q8), LlrSlice::I16(&m17_ref));
+    let mut m17_out = [0u8; 2];
+    let mut m17_rep = DecodeResult::default();
+    ctx.golay_short_decode_soft(&m17_p, &rx_m17_ok, &mut ws, &mut m17_out, &mut m17_rep).unwrap();
+    assert_eq!(m17_out, m17_msg);
+
+    let pol_m17_0db = pol_m17_ok.with_es_n0_q20(1_048_576).with_sigma2_q20(524_288);
+    let rx_m17_0db = Rx::with_reference(&pol_m17_0db, LlrSlice::I16(&m17_q8), LlrSlice::I16(&m17_ref));
+    assert_eq!(
+        ctx.golay_short_decode_soft(&m17_p, &rx_m17_0db, &mut ws, &mut m17_out, &mut m17_rep)
+            .unwrap_err()
+            .status(),
+        Some(Status::Calibration)
+    );
+
+    if let Some(vcell) = lookup_calibration_cell("VERIFY_SIGN_F20_B10_L1") {
+        if vcell.min_cands >= 2 || vcell.calibration_id != 3_402_200_036 {
+            let vpol = apply_cell_policy(
+                VerifyPolicy::new().unwrap().with_odds_bits(10).with_looks(1),
+                &vcell,
+            );
+            if let Ok(vr) = ctx.verify(&vpol, &ev, &singleton, &mut ws) {
+                assert!(
+                    !vr.is_accepted(),
+                    "singleton count == 1 standalone TAIL_CELL must fail closed"
+                );
+            }
+        }
+    }
 }

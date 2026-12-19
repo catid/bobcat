@@ -5,6 +5,7 @@
  */
 
 #include "bobcat/bobcat.h"
+#include "verify/cell_registry.hpp"
 #include "../verify/prng_sha256.hpp"
 
 #include <cmath>
@@ -217,9 +218,10 @@ int main() {
         // Cross-ISA soft RS_GMD_CHASE parity (20 noisy frames per profile)
         bobcat_verify_policy_t pol{};
         CHECK(bobcat_verify_policy_init(&pol, sizeof(pol)) == BOBCAT_OK);
-        pol.tail_mode = BOBCAT_TAIL_CELL;
-        pol.calibration_id = 0xe5655cb4u;
         pol.odds_bits = 10u;
+        pol.calibration_id = bobcat::verify::bind_calibrated_cell_at_floor(
+            bobcat::verify::make_rs1b_cell_tag(p), &pol);
+        CHECK(pol.calibration_id != 0u);
 
         size_t sws = 0u;
         CHECK(bobcat_rs1b_workspace_bytes(&p, 1u, &sws) == BOBCAT_OK);
@@ -413,11 +415,29 @@ int main() {
             bobcat_verify_policy_t pol{};
             CHECK(bobcat_verify_policy_init(&pol, sizeof(pol)) == BOBCAT_OK);
             pol.tail_mode = BOBCAT_TAIL_CELL;
-            pol.calibration_id = 0xe5655cb4u;
             pol.sigma2_q20 = static_cast<uint32_t>(std::nearbyint(sigma2 * 1048576.0));
             pol.es_n0_q20 = static_cast<uint32_t>(std::nearbyint((1.0 / (2.0 * sigma2)) * 1048576.0));
             pol.fa_bits = 20u;
             pol.odds_bits = 10u;
+            pol.calibration_id = bobcat::verify::find_calibrated_cell_id(
+                bobcat::verify::make_rs1b_cell_tag(p), pol);
+            CHECK(pol.calibration_id != 0u);
+            if (si == 0u) {
+                // R2-P0-03: BOBCAT_TAIL_CELL with explicit es_n0_q20 below calibrated 2.25 dB floor (e.g. 1.50 dB) MUST fail closed!
+                bobcat_verify_policy_t low_snr_cell = pol;
+                low_snr_cell.es_n0_q20 = 1481120u; // ~1.50 dB < 2.25 dB calibrated floor
+                alignas(64) int16_t dummy_q8[44 * 8] = {};
+                for (int i = 0; i < 44 * 8; ++i) dummy_q8[i] = 1024;
+                bobcat_rx_t drx{ &low_snr_cell, { dummy_q8, 44u * 8u, 16u, 0u }, { nullptr, 0u, 0u, 0u } };
+                uint8_t dout[44] = {};
+                bobcat_result_t drep{};
+                CHECK(bobcat_rs1b_decode_soft(&ctx, &p, &drx, 1u, { nullptr, 0u }, { ws64, req_ws }, { dout, 44u }, &drep, 1u) == BOBCAT_ERR_CALIBRATION);
+                // R3-P0-01: Default 0 dB (1048576u) and 0u MUST also fail closed!
+                low_snr_cell.es_n0_q20 = 1048576u;
+                CHECK(bobcat_rs1b_decode_soft(&ctx, &p, &drx, 1u, { nullptr, 0u }, { ws64, req_ws }, { dout, 44u }, &drep, 1u) == BOBCAT_ERR_CALIBRATION);
+                low_snr_cell.es_n0_q20 = 0u;
+                CHECK(bobcat_rs1b_decode_soft(&ctx, &p, &drx, 1u, { nullptr, 0u }, { ws64, req_ws }, { dout, 44u }, &drep, 1u) == BOBCAT_ERR_CALIBRATION);
+            }
 
             for (uint32_t f = 0u; f < kFrames; ++f) {
                 const uint64_t seed = bobcat::test_util::b1_trial_seed(

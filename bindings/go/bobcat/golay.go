@@ -22,6 +22,8 @@ const (
 
 	ShortML    uint32 = C.BOBCAT_SHORT_ML
 	ShortChase uint32 = C.BOBCAT_SHORT_CHASE
+
+	TC63IgnoreFiller uint32 = C.BOBCAT_TC63_IGNORE_FILLER
 )
 
 // GolayShortParams mirrors bobcat_golay_short_params_t.

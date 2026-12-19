@@ -172,8 +172,17 @@ bobcat_status_t bobcat_verify(
         return st;
     }
 
+    // R2-P0-02: Public bobcat_verify() receives pre-scored candidate masses without wire
+    // codewords or a verifiable decoder codebook, so empirical BOBCAT_TAIL_CELL certification
+    // is disabled on standalone external lists (callers must use BOBCAT_TAIL_ANALYTIC).
+    if (policy->tail_mode == BOBCAT_TAIL_CELL) {
+        return BOBCAT_ERR_CALIBRATION;
+    }
+
     bobcat_verify_result_t staged{};
-    st = bobcat::verify::evaluate_candidates(*tbl, *policy, *evidence, list, count, workspace, &staged);
+    st = bobcat::verify::evaluate_candidates(
+        *tbl, *policy, *evidence, list, count, workspace, &staged,
+        bobcat::verify::kVerifyStandaloneCellTag, 0u);
     if (st != BOBCAT_OK) {
         return st;
     }

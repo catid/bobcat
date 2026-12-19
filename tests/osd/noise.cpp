@@ -5,6 +5,7 @@
  */
 
 #include "bobcat/bobcat.h"
+#include "verify/cell_registry.hpp"
 
 #include <atomic>
 #include <pthread.h>
@@ -45,11 +46,9 @@ static void *noise_worker(void *raw) {
 
     bobcat_verify_policy_t pol_cell = pol_analytic;
     pol_cell.tail_mode = BOBCAT_TAIL_CELL;
-    pol_cell.calibration_id = 0xe5655cb4u;
 
     bobcat_verify_policy_t pol_ref = pol_cell;
     pol_ref.model = BOBCAT_MODEL_REFERENCE;
-    pol_ref.calibration_id = 0x64648602u;
 
     // Rotate across all 4 named OSD profiles (orders 1 & 2 so 3,000,000 complete decision trials run fast!)
     bobcat_osd_params_t profiles[4]{};
@@ -57,6 +56,8 @@ static void *noise_worker(void *raw) {
     const uint32_t p_ns[4]  = { 208u, 352u, 128u, 120u };
     const uint32_t p_ks[4]  = {  72u, 128u,  64u, 104u };
     const uint32_t p_ord[4] = {   1u,   1u,   2u,   1u };
+    bobcat_verify_policy_t pol_cells[4]{};
+    bobcat_verify_policy_t pol_refs[4]{};
     for (uint32_t i = 0u; i < 4u; ++i) {
         profiles[i].struct_bytes = sizeof(bobcat_osd_params_t);
         profiles[i].abi_version = BOBCAT_ABI_VERSION;
@@ -64,6 +65,13 @@ static void *noise_worker(void *raw) {
         profiles[i].order = p_ord[i];
         profiles[i].n = p_ns[i];
         profiles[i].k = p_ks[i];
+        const bobcat::verify::DecoderCellSpec otag = bobcat::verify::make_osd_cell_tag(p_ids[i], p_ns[i], p_ks[i], p_ord[i]);
+        pol_cells[i] = pol_cell;
+        pol_cells[i].calibration_id = bobcat::verify::bind_calibrated_cell_at_floor(otag, &pol_cells[i]);
+        CHECK(pol_cells[i].calibration_id != 0u);
+        pol_refs[i] = pol_ref;
+        pol_refs[i].calibration_id = bobcat::verify::bind_calibrated_cell_at_floor(otag, &pol_refs[i]);
+        CHECK(pol_refs[i].calibration_id != 0u);
     }
 
     uint64_t rng = 0x4E554C4C05D00000ULL ^ (static_cast<uint64_t>(arg->tid + 1u) * 0x9e3779b97f4a7c15ULL);
@@ -93,9 +101,9 @@ static void *noise_worker(void *raw) {
         if (mode_sel == 0u) {
             rx.policy = &pol_analytic;
         } else if (mode_sel == 1u) {
-            rx.policy = &pol_cell;
+            rx.policy = &pol_cells[t & 3u];
         } else {
-            rx.policy = &pol_ref;
+            rx.policy = &pol_refs[t & 3u];
             const uint64_t ref_signs = splitmix64(&rng);
             for (uint32_t r = 0u; r < 32u; ++r) {
                 const int16_t rmag = 1024;

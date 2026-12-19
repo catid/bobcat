@@ -2,7 +2,10 @@ package bobcat_test
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
 	"runtime"
 	"sync"
 	"testing"
@@ -1007,5 +1010,262 @@ func TestConcurrentCloseAndValueCopySafety(t *testing.T) {
 			sharedWS.Close()
 		}()
 		wg.Wait()
+	}
+}
+
+
+func TestRs1bDecodeSoftMultiWordAndTC63IgnoreFiller(t *testing.T) {
+	if bobcat.TC63IgnoreFiller != 1 {
+		t.Fatalf("TC63IgnoreFiller = %d, want 1", bobcat.TC63IgnoreFiller)
+	}
+
+	ctx, err := bobcat.NewContext(bobcat.ISAAuto, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ctx.Close()
+
+	// 1. BC-P2-01: RS1B multi-word soft GMD/Chase batch decoding for words = 2 and words = 64
+	p := bobcat.Rs1bParams{
+		N:          26,
+		K:          9,
+		Polynomial: 0x11D,
+		FCR:        0,
+		Prim:       1,
+		Basis:      bobcat.BasisPoly,
+		SoftMode:   bobcat.RsGmdChase,
+	}
+	wsBytes64, err := bobcat.Rs1bWorkspaceBytes(p, 64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ws, err := bobcat.NewWorkspace(wsBytes64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ws.Close()
+
+	for _, words := range []int{2, 64} {
+		msgs := make([]byte, words*9)
+		for i := range msgs {
+			msgs[i] = byte((i*41 + 17) & 0xFF)
+		}
+		cws := make([]byte, words*26)
+		if err := ctx.Rs1bEncode(p, words, msgs, ws, cws); err != nil {
+			t.Fatalf("Rs1bEncode(words=%d): %v", words, err)
+		}
+
+		llrs := encodeBitsToLLR16(cws, words*26*8, 4096)
+		// Inject 9 weak single-bit flips across 9 distinct bytes (> hard radius t=8) in every word
+		for w := 0; w < words; w++ {
+			base := w * 26 * 8
+			for e := 0; e < 9; e++ {
+				bitPos := base + (e*2+1)*8 + (w % 7)
+				weak := int16(16 + e*4)
+				if llrs[bitPos] > 0 {
+					llrs[bitPos] = -weak
+				} else {
+					llrs[bitPos] = weak
+				}
+			}
+		}
+
+		pol := bobcat.NewVerifyPolicy()
+		pol.OddsBits = 8
+		pol.Looks = uint32(words)
+
+		out := make([]byte, words*26)
+		fillSentinel(out, 0xEE)
+		reps := make([]bobcat.Result, words)
+		if err := ctx.Rs1bDecodeSoft(
+			p,
+			bobcat.Rx{Policy: pol, Data: bobcat.LLRInt16(llrs)},
+			words,
+			nil,
+			ws,
+			out,
+			reps,
+		); err != nil {
+			t.Fatalf("Rs1bDecodeSoft(words=%d) failed: %v", words, err)
+		}
+		if !bytes.Equal(out, cws) {
+			t.Fatalf("Rs1bDecodeSoft(words=%d) output mismatch", words)
+		}
+		for w := 0; w < words; w++ {
+			if !reps[w].Verify.Accepted || reps[w].Corrected != 9 {
+				t.Fatalf("words=%d word=%d unexpected report: %+v", words, w, reps[w])
+			}
+		}
+	}
+
+	// 2. BC-P2-06: TC63 strict (UAP=0) vs ignore-filler (UAP=TC63IgnoreFiller) hard & soft parity
+	strictP := bobcat.GolayShortParams{
+		Profile:   bobcat.ShortTc63,
+		Algorithm: bobcat.ShortML,
+		UAP:       0,
+	}
+	ignoreP := bobcat.GolayShortParams{
+		Profile:   bobcat.ShortTc63,
+		Algorithm: bobcat.ShortML,
+		UAP:       bobcat.TC63IgnoreFiller,
+	}
+	tcWS, err := bobcat.GolayShortWorkspaceBytes(strictP)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ws.Ensure(tcWS); err != nil {
+		t.Fatal(err)
+	}
+
+	tcMsg := []byte{0x01, 0x23, 0x45, 0x67, 0x89, 0xAB, 0xCD}
+	tcCW := make([]byte, 8)
+	if err := ctx.GolayShortEncode(strictP, tcMsg, ws, tcCW); err != nil {
+		t.Fatal(err)
+	}
+	if (tcCW[7] & 1) != 0 {
+		t.Fatalf("encoded TC63 filler bit must be 0, got %#02x", tcCW[7])
+	}
+
+	// Hard decode with nonzero filler bit + 1 data bit error
+	rxHard := append([]byte(nil), tcCW...)
+	rxHard[0] ^= 0x80
+	rxHard[7] |= 0x01
+
+	hardSentinel := make([]byte, 7)
+	fillSentinel(hardSentinel, 0xEE)
+	if _, err := ctx.GolayShortDecode(strictP, rxHard, ws, hardSentinel); !errors.Is(err, bobcat.ErrUncorrectable) {
+		t.Fatalf("expected ErrUncorrectable on strict TC63 nonzero filler, got %v", err)
+	}
+	if !allBytesEqual(hardSentinel, 0xEE) {
+		t.Fatalf("strict TC63 hard failure mutated output buffer")
+	}
+
+	hardOut := make([]byte, 7)
+	hardRep, err := ctx.GolayShortDecode(ignoreP, rxHard, ws, hardOut)
+	if err != nil {
+		t.Fatalf("TC63IgnoreFiller hard decode failed: %v", err)
+	}
+	if !bytes.Equal(hardOut, tcMsg) || hardRep.Corrected != 1 {
+		t.Fatalf("TC63IgnoreFiller hard decode mismatch: out=%x rep=%+v", hardOut, hardRep)
+	}
+
+	// Soft decode with nonzero filler observation llrs[63] = -8000 + 32-bit reference channel
+	softLLRs := encodeBitsToLLR16(tcCW, 64, 1800)
+	softLLRs[63] = -8000
+	refLLRs := make([]int16, 32)
+	for i := range refLLRs {
+		refLLRs[i] = 1800
+	}
+	tcPol := bobcat.NewVerifyPolicy()
+	tcPol.OddsBits = 6
+	tcRx := bobcat.Rx{
+		Policy:    tcPol,
+		Data:      bobcat.LLRInt16(softLLRs),
+		Reference: bobcat.LLRInt16(refLLRs),
+	}
+
+	softSentinel := make([]byte, 7)
+	fillSentinel(softSentinel, 0xDD)
+	if _, err := ctx.GolayShortDecodeSoft(strictP, tcRx, ws, softSentinel); !errors.Is(err, bobcat.ErrRejectedUnverified) {
+		t.Fatalf("expected ErrRejectedUnverified on strict soft TC63 nonzero filler, got %v", err)
+	}
+	if !allBytesEqual(softSentinel, 0xDD) {
+		t.Fatalf("strict TC63 soft failure mutated output buffer")
+	}
+
+	softOut := make([]byte, 7)
+	softRep, err := ctx.GolayShortDecodeSoft(ignoreP, tcRx, ws, softOut)
+	if err != nil {
+		t.Fatalf("TC63IgnoreFiller soft decode failed: %v", err)
+	}
+	if !bytes.Equal(softOut, tcMsg) || !softRep.Verify.Accepted {
+		t.Fatalf("TC63IgnoreFiller soft decode mismatch: out=%x rep=%+v", softOut, softRep)
+	}
+
+	// 3. Standalone bobcat_verify singleton TAIL_CELL fail-closed guard (dynamic calibration.json lookup)
+	calBytes, err := os.ReadFile(filepath.Join("..", "..", "..", "data", "calibration.json"))
+	if err != nil {
+		t.Fatalf("failed to read data/calibration.json: %v", err)
+	}
+	var calDoc struct {
+		Cells []struct {
+			Profile       string `json:"profile"`
+			Label         string `json:"label"`
+			CalibrationID uint32 `json:"calibration_id"`
+			Model         uint32 `json:"model"`
+			FaBits        uint32 `json:"fa_bits"`
+			OddsBits      uint32 `json:"odds_bits"`
+			Looks         uint32 `json:"looks"`
+			MinCands      uint32 `json:"min_cands"`
+			MinScaleQ16   uint32 `json:"min_llr_scale_q16"`
+			MaxScaleQ16   uint32 `json:"max_llr_scale_q16"`
+		} `json:"cells"`
+	}
+	if err := json.Unmarshal(calBytes, &calDoc); err != nil {
+		t.Fatalf("failed to parse data/calibration.json: %v", err)
+	}
+	verWS, err := bobcat.VerifyWorkspaceBytes(2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ws.Ensure(verWS); err != nil {
+		t.Fatal(err)
+	}
+	ev := bobcat.Evidence{
+		Flags:       bobcat.VerifyFlagComplete,
+		OmittedHi:   bobcat.LogZero,
+		ReferenceLo: 40 << 16,
+	}
+	singleton := []bobcat.Candidate{{
+		LogMassLo:    32 << 16,
+		LogMassHi:    32 << 16,
+		Index:        0,
+		Checked:      bobcat.CheckSyndrome | bobcat.CheckReencode,
+		Failed:       0,
+		ResidualRank: 24,
+	}}
+	for _, c := range calDoc.Cells {
+		name := c.Profile
+		if name == "" {
+			name = c.Label
+		}
+		if name == "RS1B_26_9_POLY_GMD_B8_L1" {
+			badPol := bobcat.NewVerifyPolicy()
+			badPol.TailMode = bobcat.TailCell
+			badPol.CalibrationID = c.CalibrationID
+			badPol.Model = c.Model
+			badPol.FaBits = c.FaBits
+			badPol.OddsBits = c.OddsBits
+			badPol.Looks = c.Looks
+			if c.MaxScaleQ16 >= c.MinScaleQ16 && c.MinScaleQ16 > 0 {
+				if badPol.LLRScaleQ16 < c.MinScaleQ16 {
+					badPol.LLRScaleQ16 = c.MinScaleQ16
+				} else if badPol.LLRScaleQ16 > c.MaxScaleQ16 {
+					badPol.LLRScaleQ16 = c.MaxScaleQ16
+				}
+			}
+			if _, err := ctx.Verify(badPol, ev, singleton, ws); !errors.Is(err, bobcat.ErrCalibration) {
+				t.Fatalf("expected ErrCalibration on mismatched decoder cell tag, got %v", err)
+			}
+		}
+		if name == "VERIFY_SIGN_F20_B10_L1" && (c.MinCands >= 2 || c.CalibrationID != 3402200036) {
+			vPol := bobcat.NewVerifyPolicy()
+			vPol.TailMode = bobcat.TailCell
+			vPol.CalibrationID = c.CalibrationID
+			vPol.Model = c.Model
+			vPol.FaBits = c.FaBits
+			vPol.OddsBits = c.OddsBits
+			vPol.Looks = c.Looks
+			if c.MaxScaleQ16 >= c.MinScaleQ16 && c.MinScaleQ16 > 0 {
+				if vPol.LLRScaleQ16 < c.MinScaleQ16 {
+					vPol.LLRScaleQ16 = c.MinScaleQ16
+				} else if vPol.LLRScaleQ16 > c.MaxScaleQ16 {
+					vPol.LLRScaleQ16 = c.MaxScaleQ16
+				}
+			}
+			if vr, err := ctx.Verify(vPol, ev, singleton, ws); err == nil && vr.Accepted {
+				t.Fatalf("singleton count == 1 standalone TAIL_CELL must fail closed, got %+v", vr)
+			}
+		}
 	}
 }

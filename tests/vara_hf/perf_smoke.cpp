@@ -5,6 +5,7 @@
  */
 
 #include "bobcat/bobcat.h"
+#include "verify/cell_registry.hpp"
 
 #include <stdint.h>
 #include <stdio.h>
@@ -127,7 +128,8 @@ int main() {
         bobcat_vara_hf_params_t p = { sizeof(p), BOBCAT_ABI_VERSION, 512u, BOBCAT_RATE_1_2, BOBCAT_CONTROL_WAVA, 0x2222u, 0x3333u, 0u };
         pol.looks = 12u;
         pol.tail_mode = BOBCAT_TAIL_CELL;
-        pol.calibration_id = 0xe5655cb4u;
+        pol.calibration_id = bobcat::verify::bind_calibrated_cell_at_floor(bobcat::verify::make_vara_hf_bulk_cell_tag(p.k, p.rate), &pol);
+        CHECK(pol.calibration_id != 0u);
         uint8_t pay[54];
         for (uint32_t i = 0u; i < 54u; ++i) pay[i] = static_cast<uint8_t>(i * 19u + 5u);
         bobcat_round_t r0 = { BOBCAT_HF_DATA, 0u, 0u, 0u, p.session, p.sequence, 512u, BOBCAT_RATE_1_2 };
@@ -142,7 +144,6 @@ int main() {
         for (uint32_t e = 0u; e < 8u; ++e) l0[e * 127u] = static_cast<int16_t>(-l0[e * 127u] / 2);
 
         bobcat_rx_t rx0 = { &pol, { l0, 1024u, 16u, 0u }, { ref_llrs, 128u, 16u, 0u } };
-        bobcat_rx_t rx1 = { &pol, { l1, 640u, 16u, 0u }, { ref_llrs, 128u, 16u, 0u } };
 
         bobcat_vara_state_t *vs = nullptr;
         const uint32_t ec_iters = 1000u;
@@ -154,9 +155,15 @@ int main() {
         }
         us_enc_comb = static_cast<double>(now_ns() - t0) / (1000.0 * ec_iters);
 
+        bobcat_verify_policy_t pol_2rv = pol;
+        pol_2rv.looks = 16u;
+        pol_2rv.calibration_id = bobcat::verify::bind_calibrated_cell_at_floor(bobcat::verify::make_vara_hf_bulk_cell_tag(p.k, p.rate, 17u, 2u), &pol_2rv);
+        CHECK(pol_2rv.calibration_id != 0u);
+        bobcat_rx_t rx0_2rv = { &pol_2rv, { l0, 1024u, 16u, 0u }, { ref_llrs, 128u, 16u, 0u } };
+        bobcat_rx_t rx1_2rv = { &pol_2rv, { l1, 640u, 16u, 0u }, { ref_llrs, 128u, 16u, 0u } };
         CHECK(bobcat_vara_hf_init(&ctx, &p, { st_mem, 16896u }, &vs) == BOBCAT_OK);
-        CHECK(bobcat_vara_hf_combine(&ctx, vs, &r0, &rx0, ws) == BOBCAT_OK);
-        CHECK(bobcat_vara_hf_combine(&ctx, vs, &r1, &rx1, ws) == BOBCAT_OK);
+        CHECK(bobcat_vara_hf_combine(&ctx, vs, &r0, &rx0_2rv, ws) == BOBCAT_OK);
+        CHECK(bobcat_vara_hf_combine(&ctx, vs, &r1, &rx1_2rv, ws) == BOBCAT_OK);
 
         uint8_t dec[54] = {};
         bobcat_result_t rep{};

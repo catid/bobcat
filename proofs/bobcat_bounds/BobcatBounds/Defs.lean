@@ -778,6 +778,9 @@ def modeSWord112Syndrome (w : BitVec 112) : Nat :=
 def modeSSupportToWord112 (supp : List Nat) : BitVec 112 :=
   supp.foldl (fun acc i => acc ^^^ ((1#112) <<< i)) 0#112
 
+abbrev popcount112 (v : BitVec 112) : Nat :=
+  bitVecPopcount v
+
 def hammingDist112 (u v : BitVec 112) : Nat :=
   bitVecPopcount (u ^^^ v)
 
@@ -827,29 +830,50 @@ def lseFoldHiWith (ceilTable : Nat → Nat) (xs : List (Option Int)) : Option In
 def lseFoldLoWith (floorTable : Nat → Nat) (xs : List (Option Int)) : Option Int :=
   xs.foldl (logaddLoWith floorTable) none
 
-/-- Enclosure of a nonnegative integer mass `w : Nat` by Q16 log bounds `(lo, hi)` with respect
-    to a monotone Q16 base-2 scale `exp2 : Int → Nat`. -/
-def q16MassEnclosed (exp2 : Int → Nat) (w : Nat) (lo hi : Option Int) : Prop :=
-  (match lo with
-   | none => True
-   | some q => exp2 q ≤ w) ∧
-  (match hi with
-   | none => w = 0
-   | some q => w ≤ exp2 q)
+/-- Positive rational Q16 base-2 scale `num q / den q > 0` (`0` collapse to zero at negative `q`). -/
+structure Q16RatScale where
+  num : Int → Nat
+  den : Int → Nat
+  num_pos : ∀ q : Int, 0 < num q
+  den_pos : ∀ q : Int, 0 < den q
 
-/-- Monotone Q16 base-2 scale compatible with outward `floorTable`/`ceilTable` bounds (`Section 3.1`). -/
-def ValidQ16LogAddScaleWith (floorTable ceilTable : Nat → Nat) (exp2 : Int → Nat) : Prop :=
-  (∀ q1 q2 : Int, q1 ≤ q2 → exp2 q1 ≤ exp2 q2) ∧
+def q16RatLe (s : Q16RatScale) (q1 q2 : Int) : Prop :=
+  s.num q1 * s.den q2 ≤ s.num q2 * s.den q1
+
+def q16RatAddLe (s : Q16RatScale) (a b c : Int) : Prop :=
+  (s.num a * s.den b + s.num b * s.den a) * s.den c ≤ s.num c * (s.den a * s.den b)
+
+def q16RatLeAdd (s : Q16RatScale) (c a b : Int) : Prop :=
+  s.num c * (s.den a * s.den b) ≤ (s.num a * s.den b + s.num b * s.den a) * s.den c
+
+/-- Monotone positive rational Q16 base-2 scale compatible with outward `floorTable`/`ceilTable`
+    bounds and integer octave shifts (`Section 3.1`). -/
+def ValidQ16RatLogAddScaleWith (floorTable ceilTable : Nat → Nat) (s : Q16RatScale) : Prop :=
+  (∀ q1 q2 : Int, q1 ≤ q2 → q16RatLe s q1 q2) ∧
   (∀ hi lo : Int, lo ≤ hi →
     let gap := (hi - lo).toNat
     let jFloor := gap / 256
     let corrHi : Int := if jFloor ≤ 8192 then Int.ofNat (ceilTable jFloor) else 1
-    exp2 hi + exp2 lo ≤ exp2 (hi + corrHi)) ∧
+    q16RatAddLe s hi lo (hi + corrHi)) ∧
   (∀ hi lo : Int, lo ≤ hi →
     let gap := (hi - lo).toNat
     let jCeil := (gap + 255) / 256
     let corrLo : Int := if jCeil ≤ 8192 then Int.ofNat (floorTable jCeil) else 0
-    exp2 (hi + corrLo) ≤ exp2 hi + exp2 lo)
+    q16RatLeAdd s (hi + corrLo) hi lo) ∧
+  (∀ (b : Nat) (q : Int),
+    2 ^ b * s.num q * s.den (q + Int.ofNat b * 65536) ≤
+      s.num (q + Int.ofNat b * 65536) * s.den q)
+
+/-- Cleared-denominator enclosure of a nonnegative integer mass `w : Nat` (in units of
+    `1 / unitDen`, `0 < unitDen`) by Q16 log bounds `(lo, hi)` under positive rational scale `s`. -/
+def q16RatMassEnclosed (s : Q16RatScale) (unitDen : Nat) (w : Nat) (lo hi : Option Int) : Prop :=
+  0 < unitDen ∧
+  (match lo with
+   | none => True
+   | some q => s.num q * unitDen ≤ w * s.den q) ∧
+  (match hi with
+   | none => w = 0
+   | some q => w * s.den q ≤ s.num q * unitDen)
 
 /-- Neyman-Pearson likelihood-ratio test `cNum * p0(w) <= cDen * p1(w)` (`Theorem 37`). -/
 def npLrTest {N : Nat} (p0 p1 : Fin N → Nat) (cNum cDen : Nat) (ω : Fin N) : Bool :=
@@ -1179,6 +1203,32 @@ def freeDvProjectEncode (fixedOnes : Nat) (parityFn : List Bool → List Bool) (
 def freeDvRestoreOnes (fixedOnes : Nat) (rxSys rxParity : List Bool) : List Bool × List Bool :=
   (rxSys ++ List.replicate fixedOnes true, rxParity)
 
+/-- Initial active error remainder `err_rem[j]` around reference codeword `cHat` (`Section 3.6`):
+    `|llrs[j]|` where `cHat[j] != llrHardBit(llrs[j])`, and `0` elsewhere. -/
+def ldpcDualInitErr {n : Nat} (llrs : Fin n → Int) (cHat : Fin n → Bool) : Fin n → Nat :=
+  fun j => if cHat j != llrHardBit (llrs j) then (llrs j).natAbs else 0
+
+/-- Initial clean agreement remainder `clean_rem[j]` around reference codeword `cHat` (`Section 3.6`):
+    `|llrs[j]|` where `cHat[j] == llrHardBit(llrs[j])`, and `0` elsewhere. -/
+def ldpcDualInitClean {n : Nat} (llrs : Fin n → Int) (cHat : Fin n → Bool) : Fin n → Nat :=
+  fun j => if cHat j == llrHardBit (llrs j) then (llrs j).natAbs else 0
+
+/-- Dual parity-check reweighting lower-bound potential (`Section 3.6`, Rank 1 + 17b):
+    `dualFloor + \sum_j ((1 - d_j) * errRem_j + d_j * cleanRem_j)`. -/
+def ldpcDualPotential {n : Nat} (dualFloor : Nat) (errRem cleanRem : Fin n → Nat)
+    (d : Fin n → Bool) : Nat :=
+  dualFloor +
+  sumFinNat (fun j => (if d j then 0 else errRem j) + (if d j then cleanRem j else 0))
+
+/-- Subtract `α` from the active error coordinate `e` in `S` (`Section 3.6`). -/
+def ldpcDualStepErr {n : Nat} (e : Fin n) (α : Nat) (errRem : Fin n → Nat) : Fin n → Nat :=
+  fun j => if j == e then errRem j - α else errRem j
+
+/-- Subtract `α` from `cleanRem[v]` across all `v ∈ S \ {e}` (`Section 3.6`). -/
+def ldpcDualStepClean {n : Nat} (S : Fin n → Bool) (e : Fin n) (α : Nat)
+    (cleanRem : Fin n → Nat) : Fin n → Nat :=
+  fun j => if S j && (j != e) then cleanRem j - α else cleanRem j
+
 /-- Sign of an extrinsic in layered normalized min-sum (`Section 3.6`: `0` has positive sign `false`). -/
 def minSumNegSign (x : Int) : Bool :=
   decide (x < 0)
@@ -1236,6 +1286,20 @@ def rneDivNat (num den : Nat) : Nat :=
 def clampSymInt (bound : Nat) (y : Int) : Int :=
   let b := Int.ofNat bound
   if y < -b then -b else if b < y then b else y
+
+/-- Production layered normalized min-sum edge update (`src/ldpc/kernels_common.hpp:101-128`):
+    clamps each incoming unclamped variable-to-check difference `diffs j` to `[-127, 127]`
+    solely for the two-minimum/sign scan (`clampSymInt 127`), leaving the variable accumulator
+    `diffs j` unclamped. -/
+def minSumClampedLayerEdge {d : Nat} (scaleNum scaleDen : Nat)
+    (diffs : Fin d → Int) (edge : Fin d) : Int :=
+  minSumTwoMinEdge scaleNum scaleDen (fun j => clampSymInt 127 (diffs j)) edge
+
+/-- Valid initial channel/pinned variable-total domain in `BOBCAT_1.0`
+    (`src/ldpc/kernels_common.hpp:41-70`): either an active wire bit normalized to `[-127, 127]`
+    or a shortened fixed-one variable pinned at `-16384`. -/
+def ValidLdpcChannelPin (chLlr : Int) : Prop :=
+  chLlr = -16384 ∨ (-127 ≤ chLlr ∧ chLlr ≤ 127)
 
 /-- QRN symbol variance `v = min(2^32 - 1, max(vFloor, RNE(2304885 * r^2 / 2^20)))` (`Section 3.7`). -/
 def qrnVarianceFromMedian (vFloor : Nat) (rMed : Nat) : Nat :=
@@ -1382,7 +1446,7 @@ def harqCombineStep {motherLen : Nat}
        inp.k == st.k &&
        inp.rate == st.rate &&
        decide (st.rate ≤ 4) &&
-       decide (4 * (5 - st.rate) ≤ inp.looks) &&
+       decide (((if st.k == 128 then 8 else 4) * (5 - st.rate)) ≤ inp.looks) &&
        inp.looks == st.looksBudget &&
        decide ((inp.obs.map Prod.fst).Nodup) &&
        inp.obs.all (fun (idx, x) =>
@@ -1475,6 +1539,285 @@ def runAtomicBatch {B : Nat} {HardValid : List (BitVec 8) → Prop}
   else
     (OpStatus.errUncorrectable, { init with scratch := newScratch })
 
+/-- Single-use stateful VTC commit token mirroring `bobcat::VerifiedTicket`
+    (`staged_ptr_`, `staged_bytes_`, `winner_`, `profile_tag_`, `generation_`,
+    `issued_`, `consumed_`) in `src/core/commit.hpp:43-50` and `src/core/commit.cpp:15-89`.
+    Nullable buffer pointers (`const void *` / `void *`) are modeled as `Option Nat`
+    (`none` = `nullptr`, `some addr` = non-null buffer address `addr`). -/
+structure VerifiedTicketSlot where
+  stagedPtr : Option Nat := none
+  stagedByteLen : Nat := 0
+  winnerIdx : Nat := 0
+  profileTag : Nat := 0
+  generation : Nat := 0
+  issued : Bool := false
+  consumed : Bool := false
+  deriving DecidableEq, Repr
+
+/-- Token issuance predicate and constructor mirroring `VerifiedTicket::issue`
+    (`src/core/commit.cpp:15-43`): enforces `vr.accepted == 1`, `vr.winner != NO_INDEX`,
+    `vr.winner < vr.candidate_count`, `(vr.flags & BOBCAT_V_TIE) == 0`,
+    all five mandatory verification flags (`H0, NP, Forney, Checks, TailBound`),
+    `vr.log_post_ratio != BOBCAT_LOG_ZERO`, and `!(exact_bytes > 0 && staged_bytes == nullptr)`
+    at issuance. Resets to an unissued default slot `{}` on failure. -/
+def VerifiedTicketSlot.issue
+    (stagedPtr : Option Nat)
+    (exactBytes : Nat)
+    (profileTag generation : Nat)
+    (vr : VerifyOutcome) : Bool × VerifiedTicketSlot :=
+  match vr.winner, vr.logPostRatio with
+  | some w, some _ =>
+      if vr.accepted &&
+         decide (w < vr.candidateCount) &&
+         (!vr.hasTie) &&
+         vr.h0Evaluated &&
+         vr.npPass &&
+         vr.forneyPass &&
+         vr.checksPass &&
+         vr.tailBound &&
+         !(decide (0 < exactBytes) && stagedPtr.isNone) then
+        (true,
+         { stagedPtr := stagedPtr,
+           stagedByteLen := exactBytes,
+           winnerIdx := w,
+           profileTag := profileTag,
+           generation := generation,
+           issued := true,
+           consumed := false })
+      else
+        (false, {})
+  | _, _ => (false, {})
+
+/-- Read-only commit-time validation mirroring `VerifiedTicket::validate_soft`
+    (`src/core/commit.cpp:45-67`). Verifies active unconsumed state (`issued && !consumed`),
+    non-null destination report pointer, non-null destination payload pointer with sufficient
+    capacity when `exactBytes > 0`, staged pointer / byte-length / profile-cookie /
+    generation-epoch identity, and staged-report header consistency (`accepted`,
+    `winner = some winnerIdx`, `!hasTie`, mandatory flags) — without re-checking issuance-only
+    `winner < candidateCount` or `logPostRatio != BOBCAT_LOG_ZERO`. -/
+def VerifiedTicketSlot.validateSoft
+    (slot : VerifiedTicketSlot)
+    (dstPayloadPtr : Option Nat)
+    (dstBufLen : Nat)
+    (expectedStagedPtr : Option Nat)
+    (exactBytes : Nat)
+    (expectedProfile expectedGen : Nat)
+    (stagedRep : VerifyOutcome)
+    (dstReportPtr : Option Nat) : OpStatus :=
+  if slot.issued &&
+     (!slot.consumed) &&
+     dstReportPtr.isSome &&
+     !(decide (0 < exactBytes) && (dstPayloadPtr.isNone || decide (dstBufLen < exactBytes))) &&
+     decide (slot.stagedPtr = expectedStagedPtr) &&
+     decide (slot.stagedByteLen = exactBytes) &&
+     decide (slot.profileTag = expectedProfile) &&
+     decide (slot.generation = expectedGen) &&
+     stagedRep.accepted &&
+     decide (stagedRep.winner = some slot.winnerIdx) &&
+     (!stagedRep.hasTie) &&
+     stagedRep.h0Evaluated &&
+     stagedRep.npPass &&
+     stagedRep.forneyPass &&
+     stagedRep.checksPass &&
+     stagedRep.tailBound then
+    OpStatus.ok
+  else
+    OpStatus.errInternal
+
+/-- Single-word consume-and-store step mirroring `VerifiedTicket::commit_soft`
+    (`src/core/commit.cpp:69-89`): runs `validateSoft`, marks `consumed := true`,
+    writes the `exactBytes` staged prefix into `dstBuf`, and writes `stagedRep`. -/
+def VerifiedTicketSlot.commitSoft
+    (slot : VerifiedTicketSlot)
+    (dstPayloadPtr : Option Nat)
+    (dstBuf : List (BitVec 8))
+    (dstReportPtr : Option Nat)
+    (dstRep : VerifyOutcome)
+    (expectedStagedPtr : Option Nat)
+    (stagedBytesAtPtr : List (BitVec 8))
+    (exactBytes : Nat)
+    (expectedProfile expectedGen : Nat)
+    (stagedRep : VerifyOutcome) :
+    OpStatus × VerifiedTicketSlot × List (BitVec 8) × VerifyOutcome :=
+  let vst := slot.validateSoft
+    dstPayloadPtr dstBuf.length expectedStagedPtr exactBytes
+    expectedProfile expectedGen stagedRep dstReportPtr
+  if vst == OpStatus.ok then
+    (OpStatus.ok,
+     { slot with consumed := true },
+     writeDeclaredPrefix dstBuf (stagedBytesAtPtr.take exactBytes),
+     stagedRep)
+  else
+    (vst, slot, dstBuf, dstRep)
+
+/-- Per-lane caller & arena-scratch pointer layout for `B`-word RS1B soft batch execution
+    (`src/rs1b/soft.cpp:1365-1417, 1455-1505`). -/
+structure BatchBufferLayout (B : Nat) where
+  dstPayloadPtr : Fin B → Option Nat
+  dstReportPtr : Fin B → Option Nat
+  stagedPtr : Fin B → Option Nat
+
+/-- Pre-issuance batch output/report non-null, capacity, and pairwise non-overlap predicate
+    (`src/rs1b/soft.cpp:1365-1417`, `check_no_writable_overlaps`). -/
+def rs1bBatchBuffersValid {B : Nat}
+    (layout : BatchBufferLayout B) (init : BatchCallerState B) (exactBytes : Nat) : Bool :=
+  (List.finRange B).all (fun i =>
+    (layout.dstReportPtr i).isSome &&
+    (List.finRange B).all (fun j =>
+      if i == j then true else layout.dstReportPtr i != layout.dstReportPtr j) &&
+    (if 0 < exactBytes then
+       (layout.dstPayloadPtr i).isSome &&
+       (layout.stagedPtr i).isSome &&
+       decide (exactBytes ≤ (init.outputs i).length) &&
+       (List.finRange B).all (fun j =>
+         (layout.dstPayloadPtr i != layout.stagedPtr j) &&
+         (if i == j then true else layout.dstPayloadPtr i != layout.dstPayloadPtr j))
+     else
+       true))
+
+/-- Per-word candidate outcome entering batch token issuance (`src/rs1b/soft.cpp:855, 1275, 1462-1468`). -/
+structure Rs1bRawWord where
+  decodeStatus : OpStatus
+  stagedCw : List (BitVec 8)
+  verifyRes : VerifyOutcome
+  deriving DecidableEq, Repr
+
+/-- Per-word staged RS1B soft decode output in scratch (`status, stagedCw, stagedRep, ticketSlot`). -/
+structure Rs1bStagedWord where
+  status : OpStatus
+  stagedCw : List (BitVec 8)
+  stagedRep : VerifyOutcome
+  ticketSlot : VerifiedTicketSlot
+  deriving DecidableEq, Repr
+
+/-- Phase 1 (`src/rs1b/soft.cpp:1456-1472`): sequentially check per-word staged decode status
+    before touching any caller output or report buffer. -/
+def rs1bCheckDecodeLoop {B : Nat} (words : Fin B → Rs1bStagedWord) :
+    List (Fin B) → OpStatus
+  | [] => OpStatus.ok
+  | w :: ws =>
+      if (words w).status != OpStatus.ok then
+        (words w).status
+      else
+        rs1bCheckDecodeLoop words ws
+
+/-- Batch buffer validation and per-lane commit-token issuance stage
+    (`src/rs1b/soft.cpp:1365-1417, 1455-1473` and `VerifiedTicket::issue` in
+    `src/core/commit.cpp:15-43`). Enforces non-null/distinct output & report buffers and full
+    `VerifyOutcome` acceptance predicates at token issuance (`gen_w = w.val + 1`). -/
+def rs1bPrepareBatchCommits {B : Nat}
+    (layout : BatchBufferLayout B)
+    (init : BatchCallerState B)
+    (exactBytes profileTag : Nat)
+    (rawWords : Fin B → Rs1bRawWord) :
+    OpStatus × (Fin B → Rs1bStagedWord) :=
+  if !rs1bBatchBuffersValid layout init exactBytes then
+    (OpStatus.errInvalidArg,
+     fun w =>
+       let rw := rawWords w
+       { status := OpStatus.errInvalidArg,
+         stagedCw := rw.stagedCw,
+         stagedRep := rw.verifyRes,
+         ticketSlot := {} })
+  else
+    let stagedWords : Fin B → Rs1bStagedWord := fun w =>
+      let rw := rawWords w
+      if rw.decodeStatus != OpStatus.ok then
+        { status := rw.decodeStatus,
+          stagedCw := rw.stagedCw,
+          stagedRep := rw.verifyRes,
+          ticketSlot := {} }
+      else if rw.stagedCw.length != exactBytes then
+        { status := OpStatus.errInternal,
+          stagedCw := rw.stagedCw,
+          stagedRep := rw.verifyRes,
+          ticketSlot := {} }
+      else
+        let (issuedOk, slot) :=
+          VerifiedTicketSlot.issue (layout.stagedPtr w) exactBytes profileTag (w.val + 1) rw.verifyRes
+        if issuedOk then
+          { status := OpStatus.ok,
+            stagedCw := rw.stagedCw,
+            stagedRep := rw.verifyRes,
+            ticketSlot := slot }
+        else
+          { status := OpStatus.errRejectedUnverified,
+            stagedCw := rw.stagedCw,
+            stagedRep := rw.verifyRes,
+            ticketSlot := {} }
+    (rs1bCheckDecodeLoop stagedWords (List.finRange B), stagedWords)
+
+/-- Phase 2 (`src/rs1b/soft.cpp:1477-1490`): sequentially pre-validate all `B` tickets via
+    `VerifiedTicketSlot.validateSoft` (`gen_w = w.val + 1`) verifying pointer, byte-length,
+    profile-cookie, and generation-epoch identity before the first caller store. -/
+def rs1bPreValidateLoop {B : Nat}
+    (layout : BatchBufferLayout B)
+    (init : BatchCallerState B)
+    (exactBytes profileTag : Nat)
+    (words : Fin B → Rs1bStagedWord) :
+    List (Fin B) → OpStatus
+  | [] => OpStatus.ok
+  | w :: ws =>
+      let sw := words w
+      let vst := sw.ticketSlot.validateSoft
+        (layout.dstPayloadPtr w) (init.outputs w).length
+        (layout.stagedPtr w) exactBytes profileTag (w.val + 1)
+        sw.stagedRep (layout.dstReportPtr w)
+      if vst != OpStatus.ok then
+        vst
+      else
+        rs1bPreValidateLoop layout init exactBytes profileTag words ws
+
+/-- Phase 3 (`src/rs1b/soft.cpp:1491-1505`): sequential word-by-word `commitSoft` store loop,
+    mutating `(tickets w, state.outputs w, state.reports w)` one word at a time and aborting
+    immediately if `commitSoft` returns non-`ok`. -/
+def rs1bCommitSoftLoop {B : Nat}
+    (layout : BatchBufferLayout B)
+    (exactBytes profileTag : Nat)
+    (words : Fin B → Rs1bStagedWord) :
+    List (Fin B) → (Fin B → VerifiedTicketSlot) → BatchCallerState B →
+      OpStatus × (Fin B → VerifiedTicketSlot) × BatchCallerState B
+  | [], tickets, st => (OpStatus.ok, tickets, st)
+  | w :: ws, tickets, st =>
+      let sw := words w
+      let (cst, slot', out', rep') :=
+        (tickets w).commitSoft
+          (layout.dstPayloadPtr w) (st.outputs w)
+          (layout.dstReportPtr w) (st.reports w)
+          (layout.stagedPtr w) sw.stagedCw
+          exactBytes profileTag (w.val + 1) sw.stagedRep
+      if cst != OpStatus.ok then
+        (cst, tickets, st)
+      else
+        let tickets' : Fin B → VerifiedTicketSlot :=
+          fun j => if j == w then slot' else tickets j
+        let st' : BatchCallerState B :=
+          { st with
+            outputs := fun j => if j == w then out' else st.outputs j,
+            reports := fun j => if j == w then rep' else st.reports j }
+        rs1bCommitSoftLoop layout exactBytes profileTag words ws tickets' st'
+
+/-- Full 3-phase RS1B multi-word staged soft-decode validation & commit transaction
+    (`src/rs1b/soft.cpp:1456-1505`). -/
+def rs1bSoftBatchExec {B : Nat}
+    (layout : BatchBufferLayout B)
+    (init : BatchCallerState B)
+    (newScratch : List (BitVec 8))
+    (exactBytes profileTag : Nat)
+    (words : Fin B → Rs1bStagedWord) :
+    OpStatus × (Fin B → VerifiedTicketSlot) × BatchCallerState B :=
+  let initTickets : Fin B → VerifiedTicketSlot := fun w => (words w).ticketSlot
+  let afterScratch : BatchCallerState B := { init with scratch := newScratch }
+  let dst := rs1bCheckDecodeLoop words (List.finRange B)
+  if dst != OpStatus.ok then
+    (dst, initTickets, afterScratch)
+  else
+    let vst := rs1bPreValidateLoop layout afterScratch exactBytes profileTag words (List.finRange B)
+    if vst != OpStatus.ok then
+      (vst, initTickets, afterScratch)
+    else
+      rs1bCommitSoftLoop layout exactBytes profileTag words (List.finRange B) initTickets afterScratch
+
 /-! ### 13. Combinatorial, OSD Basis, Acyclic/Circular Trellis DP & Systematic Kernel Primitives -/
 
 /-- Binomial coefficient `\binom{n}{k}` in zero-Mathlib Lean 4 core. -/
@@ -1496,6 +1839,11 @@ def binColsIndep {r c m : Nat} (M : BinMat r c) (cols : Fin m → Fin c) : Prop 
   ∀ coeff : Fin m → Bool,
     (∀ i : Fin r, binDot (fun j => M i (cols j)) coeff = false) →
     ∀ j : Fin m, coeff j = false
+
+/-- Pointwise `GF(2)` XOR sum of an arbitrary finite list of rows of `H : BinMat m n`
+    (`src/ldpc/engine.cpp:483-634`). -/
+def binRowListXor {m n : Nat} (H : BinMat m n) (rows : List (Fin m)) : Fin n → Bool :=
+  fun j => rows.foldl (fun acc r => xor acc (H r j)) false
 
 /-- Deterministic binary-input trellis terminal state after driving `bits` from `s0`. -/
 def trellisEndState {S : Nat} (nextSt : Fin S → Bool → Fin S) (s0 : Fin S) : List Bool → Fin S
@@ -1561,24 +1909,324 @@ def flipBoolListAt (bs : List Bool) (idx : Nat) : List Bool :=
 def lastDevChildren (baseBits : List Bool) (freePrefixLen : Nat) : List (List Bool × Nat) :=
   (List.range freePrefixLen).map (fun d => (flipBoolListAt baseBits d, d))
 
-/-- Bounded WAVA multi-pass execution counter (`maxPasses` passes of `T` ACS steps each,
-    returning `(passesExecuted, totalStepsExecuted, finalDp)`). -/
-def wavaBoundedPasses {S : Nat} (nextSt : Fin S → Bool → Fin S)
-    (branchCost : Nat → Fin S → Bool → Int) (T : Nat) :
-    Nat → (Fin S → Int) → Nat × Nat × (Fin S → Option (Int × Fin S × List Bool))
-  | 0, initPot =>
-      (0, 0, fun s => some (initPot s, s, []))
-  | rem + 1, initPot =>
-      let dpPass := trellisAcsRun nextSt branchCost 0 T (fun s => some (initPot s, s, []))
-      if rem == 0 then
-        (1, T, dpPass)
+/-- Insert `item` into `xs` before the first element `x` with `cost item < cost x`
+    (preserving stable order among equal-cost entries, `src/viterbi/engine.cpp:850-871`). -/
+def listFrontierInsertAux {α : Type} (cost : α → Int) (item : α) : List α → List α
+  | [] => [item]
+  | x :: xs =>
+      if cost item < cost x then
+        item :: x :: xs
       else
-        let nextPot : Fin S → Int := fun s =>
-          match dpPass s with
-          | some (c, _, _) => c
-          | none => initPot s
-        let (pRest, sRest, dpFinal) := wavaBoundedPasses nextSt branchCost T rem nextPot
-        (1 + pRest, T + sRest, dpFinal)
+        x :: listFrontierInsertAux cost item xs
+
+/-- Bounded-capacity sorted frontier insertion (`src/viterbi/engine.cpp:frontier_insert`):
+    inserts `item` in nondecreasing `cost` order and retains at most `cap` cheapest entries. -/
+def listFrontierInsert {α : Type} (cost : α → Int) (cap : Nat) (item : α)
+    (frontier : List α) : List α :=
+  (listFrontierInsertAux cost item frontier).take cap
+
+/-- Fold `listFrontierInsert` across a batch of candidate frontier entries. -/
+def listFrontierInsertMany {α : Type} (cost : α → Int) (cap : Nat)
+    (frontier : List α) (items : List α) : List α :=
+  items.foldl (fun acc it => listFrontierInsert cost cap it acc) frontier
+
+/-- One pop-and-split iteration of serial list-Viterbi (`src/viterbi/engine.cpp:946-1015`):
+    pops the minimum-cost head `cur` of `frontier`, appends `cur` to `popped`, and inserts
+    all deviation children `expand cur` into the bounded sorted frontier. -/
+def listFrontierPopStep {α : Type} (cost : α → Int) (cap : Nat)
+    (expand : α → List α) (popped frontier : List α) : List α × List α :=
+  match frontier with
+  | [] => (popped, [])
+  | cur :: rest =>
+      (popped ++ [cur], listFrontierInsertMany cost cap rest (expand cur))
+
+/-- Sorted/capacity invariant maintained across serial list-Viterbi frontier steps (`Theorem 50`). -/
+def ListFrontierInv {α : Type} (cost : α → Int) (cap : Nat)
+    (popped frontier : List α) : Prop :=
+  frontier.length ≤ cap ∧
+  popped.Pairwise (fun p1 p2 => cost p1 ≤ cost p2) ∧
+  frontier.Pairwise (fun n1 n2 => cost n1 ≤ cost n2) ∧
+  (∀ p ∈ popped, ∀ node ∈ frontier, cost p ≤ cost node)
+
+/-- Tie-aware minimum-cost selector (`P2-02`, `src/viterbi/kernels_common.hpp:302`):
+    tracks `(cost, originState, survivorBits, hasTie)`. Keeps the left survivor on `ca <= cb`,
+    propagates any upstream `hasTie` along a strictly winning branch, and raises `hasTie = true`
+    whenever two competing candidates have equal metric `ca = cb`. -/
+def optMinOriginPathTie {Orig : Type}
+    (a b : Option (Int × Orig × List Bool × Bool)) :
+    Option (Int × Orig × List Bool × Bool) :=
+  match a, b with
+  | none, y => y
+  | x, none => x
+  | some (ca, oa, pa, ta), some (cb, ob, pb, tb) =>
+      if ca < cb then
+        some (ca, oa, pa, ta)
+      else if cb < ca then
+        some (cb, ob, pb, tb)
+      else
+        some (ca, oa, pa, true)
+
+/-- Forget the `hasTie` flag of a tie-aware ACS entry, projecting onto `(cost, orig, path)`. -/
+def dropAcsTie {Orig : Type} :
+    Option (Int × Orig × List Bool × Bool) → Option (Int × Orig × List Bool)
+  | none => none
+  | some (c, o, p, _) => some (c, o, p)
+
+/-- One forward tie-aware ACS step tracking `(cost, originState, survivorBits, hasTie)`. -/
+def trellisAcsStepTie {S : Nat} (nextSt : Fin S → Bool → Fin S)
+    (branchCost : Nat → Fin S → Bool → Int) (t : Nat)
+    (dp : Fin S → Option (Int × Fin S × List Bool × Bool)) :
+    Fin S → Option (Int × Fin S × List Bool × Bool) :=
+  fun dst =>
+    (List.finRange S).foldl
+      (fun best src =>
+        let tryBit (b : Bool) : Option (Int × Fin S × List Bool × Bool) :=
+          if nextSt src b == dst then
+            match dp src with
+            | none => none
+            | some (cPrev, orig, pPrev, tiePrev) =>
+                some (cPrev + branchCost t src b, orig, pPrev ++ [b], tiePrev)
+          else
+            none
+        optMinOriginPathTie (optMinOriginPathTie best (tryBit false)) (tryBit true))
+      none
+
+/-- Multi-step tie-aware forward ACS recurrence across `steps` sections starting at time `t`. -/
+def trellisAcsRunTie {S : Nat} (nextSt : Fin S → Bool → Fin S)
+    (branchCost : Nat → Fin S → Bool → Int) :
+    Nat → Nat → (Fin S → Option (Int × Fin S × List Bool × Bool)) →
+      (Fin S → Option (Int × Fin S × List Bool × Bool))
+  | _, 0, dp => dp
+  | t, steps + 1, dp =>
+      trellisAcsRunTie nextSt branchCost (t + 1) steps (trellisAcsStepTie nextSt branchCost t dp)
+
+/-- Single-source tie-aware `T`-step forward ACS table initialized solely at `sStart` with cost `0`
+    (`src/viterbi/engine.cpp:2297-2300, 2332-2335`). -/
+def trellisSingleSourceRunTie {S : Nat} (nextSt : Fin S → Bool → Fin S)
+    (branchCost : Nat → Fin S → Bool → Int) (T : Nat) (sStart : Fin S) :
+    Fin S → Option (Int × Fin S × List Bool × Bool) :=
+  trellisAcsRunTie nextSt branchCost 0 T
+    (fun s => if s == sStart then some (0, s, [], false) else none)
+
+/-- Unconstrained Pass-0 tie-aware `T`-step forward ACS table initialized at `0` on all states
+    (`src/viterbi/kernels_common.hpp:216-260`). -/
+def wavaPass0UnconstrainedTie {S : Nat} (nextSt : Fin S → Bool → Fin S)
+    (branchCost : Nat → Fin S → Bool → Int) (T : Nat) :
+    Fin S → Option (Int × Fin S × List Bool × Bool) :=
+  trellisAcsRunTie nextSt branchCost 0 T (fun s => some (0, s, [], false))
+
+/-- Production circular WAVA pass count (`iterations_done = 4u` in `src/viterbi/engine.cpp:2121`,
+    `pass < 4u` in `src/viterbi/kernels_common.hpp:220, 406` and `src/viterbi/engine.cpp:2161`). -/
+def kWavaMaxPasses : Nat := 4
+
+/-- One `T`-step circular WAVA pass starting from potential vector `pot : Fin S -> Int` with fresh
+    per-pass origin tracking (`cur[s] = s` in `scalar_wava_closed_origins`,
+    `src/viterbi/kernels_common.hpp:220-254, 406-430`). -/
+def wavaPassRunTie {S : Nat} (nextSt : Fin S → Bool → Fin S)
+    (branchCost : Nat → Fin S → Bool → Int) (T : Nat) (pot : Fin S → Int) :
+    Fin S → Option (Int × Fin S × List Bool × Bool) :=
+  trellisAcsRunTie nextSt branchCost 0 T (fun s => some (pot s, s, [], false))
+
+/-- Extract the terminal per-state metric vector `cur[s]` at the end of a `T`-step WAVA pass
+    to carry forward into the next unwrapped pass (`src/viterbi/kernels_common.hpp:250-261`). -/
+def wavaExtractPot {S : Nat} (prevPot : Fin S → Int)
+    (dpPass : Fin S → Option (Int × Fin S × List Bool × Bool)) : Fin S → Int :=
+  fun s =>
+    match dpPass s with
+    | some (c, _, _, _) => c
+    | none => prevPot s
+
+/-- Per-pass closed-origin flag (`closed_flags[pass * S + s]` in `scalar_wava_closed_origins`,
+    `src/viterbi/kernels_common.hpp:428` and `src/viterbi/engine.cpp:2163-2177`). -/
+def wavaStateClosed {S : Nat}
+    (dpPass : Fin S → Option (Int × Fin S × List Bool × Bool)) (s : Fin S) : Bool :=
+  match dpPass s with
+  | some (_, orig, _, _) => orig == s
+  | none => false
+
+/-- Unconditional `numPasses`-pass unwrapped circular WAVA runner without early exit
+    (`src/viterbi/kernels_common.hpp:202-269, 397-431` and `src/viterbi/engine.cpp:2121-2255`),
+    returning `(passesExecuted, totalStepsExecuted, passTables, finalPot)`. -/
+def wavaUnwrappedPasses {S : Nat} (nextSt : Fin S → Bool → Fin S)
+    (branchCost : Nat → Fin S → Bool → Int) (T : Nat) :
+    Nat → (Fin S → Int) →
+      Nat × Nat × List (Fin S → Option (Int × Fin S × List Bool × Bool)) × (Fin S → Int)
+  | 0, pot => (0, 0, [], pot)
+  | rem + 1, pot =>
+      let dpPass := wavaPassRunTie nextSt branchCost T pot
+      let nextPot := wavaExtractPot pot dpPass
+      let (pRest, sRest, tablesRest, finalPot) :=
+        wavaUnwrappedPasses nextSt branchCost T rem nextPot
+      (1 + pRest, T + sRest, dpPass :: tablesRest, finalPot)
+
+/-- Production unconditional 4-pass (`kWavaMaxPasses = 4`, `4 * T` sections) unwrapped circular
+    WAVA runner (`circular_acs_wava4` + 4-pass closed-survivor sweep in
+    `src/viterbi/engine.cpp:2121, 2134-2165`). -/
+def wavaRun4Passes {S : Nat} (nextSt : Fin S → Bool → Fin S)
+    (branchCost : Nat → Fin S → Bool → Int) (T : Nat) (initPot : Fin S → Int) :
+    Nat × Nat × List (Fin S → Option (Int × Fin S × List Bool × Bool)) × (Fin S → Int) :=
+  wavaUnwrappedPasses nextSt branchCost T kWavaMaxPasses initPot
+
+/-- Shift-register trellis transition on `Fin (2 ^ m)` (`m = K - 1`, `S = 2 ^ m` states),
+    matching `convNextState (m + 1)` (`src/viterbi/kernels_common.hpp:138-139`). -/
+def convNextFin (m : Nat) (st : Fin (2 ^ m)) (b : Bool) : Fin (2 ^ m) :=
+  ⟨(2 * st.val + (if b then 1 else 0)) % (2 ^ m), Nat.mod_lt _ (Nat.two_pow_pos m)⟩
+
+/-- Chronological input bit entering shift-register state `s` (`s & 1u`, `src/viterbi/engine.cpp:794`). -/
+def convStateBit {S : Nat} (s : Fin S) : Bool :=
+  s.val % 2 == 1
+
+/-- Shift-register predecessor state `trellis_pred_state(0u, 2^m, s, winBit)`
+    (`src/viterbi/engine.cpp:779-780`, `src/viterbi/kernels_common.hpp:138-139`):
+    `p0 = s >> 1` when `winBit = false`, `p1 = (s >> 1) + 2^(m - 1)` when `winBit = true` (`1 <= m`). -/
+def convPredFin (m : Nat) (s : Fin (2 ^ m)) (winBit : Bool) : Fin (2 ^ m) :=
+  if hPos : 1 ≤ m then
+    let half := 2 ^ (m - 1)
+    have hPow : 2 ^ m = 2 * half := by
+      have hm : m = (m - 1) + 1 := (Nat.sub_add_cancel hPos).symm
+      rw [hm, Nat.pow_succ]
+      omega
+    have hDivLt : s.val / 2 < half := by
+      have hs : s.val < 2 * half := hPow ▸ s.isLt
+      omega
+    if winBit then
+      ⟨s.val / 2 + half, by omega⟩
+    else
+      ⟨s.val / 2, by omega⟩
+  else
+    s
+
+/-- One forward section of native 2-bit winner/tie ACS (`scalar_conv_acs_forward`,
+    `src/viterbi/kernels_common.hpp:137-162`): evaluates incoming predecessors `p0 = s >> 1`
+    and `p1 = (s >> 1) + 2^(m - 1)` for bit `b = s & 1`, storing only the per-state accumulated
+    metric (`none` = `kInfMetric`) and 2-bit decision `(winBit, edgeTieBit)`
+    (`bit 0`: `c0 > c1`; `bit 1`: `c0 == c1` when both predecessors are finite). -/
+def convNativeAcsStepWin (m : Nat)
+    (branchCost : Nat → Fin (2 ^ m) → Bool → Int)
+    (t : Nat)
+    (curMetric : Fin (2 ^ m) → Option Int) :
+    (Fin (2 ^ m) → Option Int) × (Fin (2 ^ m) → Bool × Bool) :=
+  let stepState (s : Fin (2 ^ m)) : Option Int × (Bool × Bool) :=
+    let b := convStateBit s
+    let p0 := convPredFin m s false
+    let p1 := convPredFin m s true
+    let c0? : Option Int :=
+      match curMetric p0 with
+      | none => none
+      | some u0 => some (u0 + branchCost t p0 b)
+    let c1? : Option Int :=
+      match curMetric p1 with
+      | none => none
+      | some u1 => some (u1 + branchCost t p1 b)
+    match c0?, c1? with
+    | none, none => (none, (false, false))
+    | some c0, none => (some c0, (false, false))
+    | none, some c1 => (some c1, (true, false))
+    | some c0, some c1 =>
+        if c1 < c0 then
+          (some c1, (true, false))
+        else if c0 < c1 then
+          (some c0, (false, false))
+        else
+          (some c0, (false, true))
+  (fun s => (stepState s).1, fun s => (stepState s).2)
+
+/-- Multi-step native forward ACS run (`t .. t + steps - 1`) recording `(endMetric, winRows)`
+    without forward path or tie-flag propagation in the metric array
+    (`src/viterbi/kernels_common.hpp:127-199`). -/
+def convNativeAcsRunWin (m : Nat)
+    (branchCost : Nat → Fin (2 ^ m) → Bool → Int) :
+    Nat → Nat → (Fin (2 ^ m) → Option Int) →
+      (Fin (2 ^ m) → Option Int) × List (Fin (2 ^ m) → Bool × Bool)
+  | _, 0, curMetric => (curMetric, [])
+  | t, steps + 1, curMetric =>
+      let (nxtMetric, wRow) := convNativeAcsStepWin m branchCost t curMetric
+      let (endMetric, restRows) := convNativeAcsRunWin m branchCost (t + 1) steps nxtMetric
+      (endMetric, wRow :: restRows)
+
+/-- Native single-source `T`-step forward ACS producing `(endMetric, single_win)`
+    initialized solely at `sStart` with cost `0` (`src/viterbi/engine.cpp:2316-2318, 2345-2347`). -/
+def convNativeForwardWin (m : Nat)
+    (branchCost : Nat → Fin (2 ^ m) → Bool → Int)
+    (T : Nat) (sStart : Fin (2 ^ m)) :
+    (Fin (2 ^ m) → Option Int) × List (Fin (2 ^ m) → Bool × Bool) :=
+  convNativeAcsRunWin m branchCost 0 T (fun s => if s == sStart then some 0 else none)
+
+/-- Backward survivor traceback scanning 2-bit `(winBit, edgeTieBit)` rows from `t = T` down to `1`
+    (`src/viterbi/engine.cpp:2323-2332`), reconstructing `(originState, survivorBits, hasTieAlongPath)`
+    where `hasTieAlongPath` is `true` iff any visited survivor state had `(wb & 2u) != 0u`. -/
+def convNativeTracebackRev (m : Nat) :
+    List (Fin (2 ^ m) → Bool × Bool) → Fin (2 ^ m) → List Bool → Bool →
+      Fin (2 ^ m) × List Bool × Bool
+  | [], curS, accBits, accTie => (curS, accBits, accTie)
+  | row :: olderRows, curS, accBits, accTie =>
+      let (winBit, edgeTie) := row curS
+      let prevS := convPredFin m curS winBit
+      convNativeTracebackRev m olderRows prevS (convStateBit curS :: accBits) (accTie || edgeTie)
+
+/-- Full backward survivor traceback over `winRows` from terminal state `dst`
+    (`src/viterbi/engine.cpp:2323-2332`). -/
+def convNativeTraceback (m : Nat)
+    (winRows : List (Fin (2 ^ m) → Bool × Bool)) (dst : Fin (2 ^ m)) :
+    Fin (2 ^ m) × List Bool × Bool :=
+  convNativeTracebackRev m winRows.reverse dst [] false
+
+/-- Native circular WAVA tie detector (`src/viterbi/engine.cpp:2322-2355`, corresponding to
+    `preprune_tie`):
+    1. Runs single-source native forward ACS + backward survivor traceback from `topSEnd`,
+       flagging a tie iff `closedTop = topDis && tieTb` (`(wb & 2u) != 0u`); when
+       `closedTop < topDis`, production clears `circular_ml_certified` without raising
+       `preprune_tie` (`src/viterbi/engine.cpp:2320-2322`, modeled separately by
+       `wavaPostPassCertified` below);
+    2. Otherwise checks every `sOther != topSEnd` with `pass0Norm + pass1End sOther <= topDis`
+       via single-source native forward ACS, flagging a tie whenever `closedO <= topDis`. -/
+def wavaDetectCircularTie (m : Nat)
+    (branchCost : Nat → Fin (2 ^ m) → Bool → Int)
+    (T : Nat) (pass0Norm topDis : Int) (pass1End : Fin (2 ^ m) → Int)
+    (topSEnd : Fin (2 ^ m)) : Bool :=
+  let (endTop, winTop) := convNativeForwardWin m branchCost T topSEnd
+  let (_, _, tieTb) := convNativeTraceback m winTop topSEnd
+  let sameStateTie : Bool :=
+    match endTop topSEnd with
+    | some cTop => decide (cTop = topDis) && tieTb
+    | none => false
+  if sameStateTie then
+    true
+  else
+    (List.finRange (2 ^ m)).any (fun sOther =>
+      if sOther == topSEnd then
+        false
+      else if decide (pass0Norm + pass1End sOther ≤ topDis) then
+        let (endO, _) := convNativeForwardWin m branchCost T sOther
+        match endO sOther with
+        | some cO => decide (cO ≤ topDis)
+        | none => false
+      else
+        false)
+
+/-- Native post-pass circular ML certification flag (`src/viterbi/engine.cpp:2320-2355`,
+    corresponding to `circular_ml_certified`): retains `initCertified` iff `closedTop >= topDis`
+    (so `!(cTop < topDis)`) and `!wavaDetectCircularTie`. -/
+def wavaPostPassCertified (m : Nat)
+    (branchCost : Nat → Fin (2 ^ m) → Bool → Int)
+    (T : Nat) (pass0Norm topDis : Int) (pass1End : Fin (2 ^ m) → Int)
+    (topSEnd : Fin (2 ^ m)) (initCertified : Bool) : Bool :=
+  let (endTop, _) := convNativeForwardWin m branchCost T topSEnd
+  let sameStateSubopt : Bool :=
+    match endTop topSEnd with
+    | some cTop => decide (cTop < topDis)
+    | none => false
+  initCertified && !sameStateSubopt &&
+    !wavaDetectCircularTie m branchCost T pass0Norm topDis pass1End topSEnd
+
+/-- Apply circular WAVA `BOBCAT_V_TIE` (`preprune_tie`) evidence gate to a verification outcome
+    (`src/viterbi/engine.cpp:2420, 2431-2440`): raising `prepruneTie = true` sets `hasTie = true`
+    (`BOBCAT_V_TIE`) and forces `accepted = false`. -/
+def wavaApplyTieGate (prepruneTie : Bool) (vr : VerifyOutcome) : VerifyOutcome :=
+  if prepruneTie then
+    { vr with accepted := false, hasTie := true }
+  else
+    vr
 
 /-- Number of systematic pivot disagreements between `u : Fin k → Bool` and the channel hard slice
     on `piv : Fin k → Fin n` (`Theorem 46`). -/
@@ -1738,7 +2386,7 @@ inductive HarqReachable {motherLen : Nat} (session sequence k rate looksBudget :
     HarqCombineState motherLen → List (Fin motherLen × Int) → List Int → Prop where
   | init :
       rate ≤ 4 →
-      4 * (5 - rate) ≤ looksBudget →
+      ((if k == 128 then 8 else 4) * (5 - rate)) ≤ looksBudget →
       HarqReachable session sequence k rate looksBudget
         (harqZeroState motherLen session sequence k rate looksBudget) [] []
   | step {st st' : HarqCombineState motherLen}
