@@ -709,9 +709,9 @@ namespace BOBCAT_VIT_AVX512_TIER_NS {
                 _mm512_xor_si512(st2, _mm512_loadu_si512(saved_p0 + 2u)),
                 _mm512_xor_si512(st3, _mm512_loadu_si512(saved_p0 + 3u)));
             const __m512i d512 = _mm512_or_si512(d01, d23);
-            const __m256i d256 = _mm256_or_si256(_mm512_castsi512_si256(d512), _mm512_extracti64x4_epi64(d512, 1));
-            const __m128i d128 = _mm_or_si128(_mm256_castsi256_si128(d256), _mm256_extracti128_si256(d256, 1));
-            if ((_mm_cvtsi128_si64(d128) | _mm_extract_epi64(d128, 1)) == 0) {
+            __m256i d256 = _mm256_or_si256(_mm512_castsi512_si256(d512), _mm512_extracti64x4_epi64(d512, 1));
+            __asm__ volatile("" : "+x"(d256));
+            if (_mm256_testz_si256(d256, d256) != 0) {
                 pass_win_out[2u * pass_bytes] = 0xFFu;
                 converged_p1 = true;
                 break;
@@ -863,9 +863,9 @@ namespace BOBCAT_VIT_AVX512_TIER_NS {
                     _mm512_xor_si512(st6, _mm512_loadu_si512(saved_p0 + 6u)),
                     _mm512_xor_si512(st7, _mm512_loadu_si512(saved_p0 + 7u))));
             const __m512i d512 = _mm512_or_si512(d03, d47);
-            const __m256i d256 = _mm256_or_si256(_mm512_castsi512_si256(d512), _mm512_extracti64x4_epi64(d512, 1));
-            const __m128i d128 = _mm_or_si128(_mm256_castsi256_si128(d256), _mm256_extracti128_si256(d256, 1));
-            if ((_mm_cvtsi128_si64(d128) | _mm_extract_epi64(d128, 1)) == 0) {
+            __m256i d256 = _mm256_or_si256(_mm512_castsi512_si256(d512), _mm512_extracti64x4_epi64(d512, 1));
+            __asm__ volatile("" : "+x"(d256));
+            if (_mm256_testz_si256(d256, d256) != 0) {
                 pass_win_out[2u * pass_bytes] = 0xFFu;
                 converged_p1 = true;
                 break;

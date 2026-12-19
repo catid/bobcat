@@ -1729,11 +1729,11 @@ static void cantor_basis_cvt_and_afft256_fwd_stripe(
         cantor_basis_cvt_16_strided(buf, 16u * r, 1u, off);
     }
 
-    // Fused Column BasisCvt(16) + Pass-1 Radix-8 (stages 7, 6, 5; stride 32) on 32-reg ISAs (AVX-512 & ARM64 NEON)
-#if defined(__aarch64__) || defined(_M_ARM64)
-    constexpr bool kFuseColPass1 = true;
+    // Fused Column BasisCvt(16) + Pass-1 Radix-8 (stages 7, 6, 5; stride 32) on 32-reg GFNI (<= 23 ZMMs; non-GFNI split-nibble keeps 2-pass L1 to avoid 14-LUT + 16-data spill)
+#if defined(__GFNI__)
+    constexpr bool kFuseColPass1 = (Backend::kVecBytes == 64u);
 #else
-    constexpr bool kFuseColPass1 = (Backend::kVecBytes == 64u) || (Backend::kVecBytes == 1u);
+    constexpr bool kFuseColPass1 = (Backend::kVecBytes == 1u);
 #endif
     if constexpr (kFuseColPass1) {
         BOBCAT_NO_UNROLL_LOOP
