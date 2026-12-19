@@ -22,6 +22,7 @@ struct Backend {
     static inline void encode_r128_fast(const Gf8Tables &, const Rs1bPlan &, const uint8_t *, uint8_t *) noexcept {}
     static inline void store_prefix(uint8_t *, Vec, uint32_t) noexcept {}
     static constexpr bool has_r32_fast = true;
+    static constexpr bool has_batch64_sr_fast = true;
 
     static inline Vec loadu(const uint8_t *p) noexcept {
         return _mm256_loadu_si256(reinterpret_cast<const __m256i *>(p));
@@ -178,6 +179,88 @@ struct Backend {
         _mm_storel_epi64(reinterpret_cast<__m128i *>(dst + 5u * dst_stride), _mm_unpackhi_epi64(c45, c45));
         _mm_storel_epi64(reinterpret_cast<__m128i *>(dst + 6u * dst_stride), c67);
         _mm_storel_epi64(reinterpret_cast<__m128i *>(dst + 7u * dst_stride), _mm_unpackhi_epi64(c67, c67));
+    }
+
+    // Self-reciprocal polynomial constant-sharing & 64 B paired-YMM circular ring LFSR:
+    // Correspondence with Jeff Reid <jeffareid@jeffareid.net>
+    template <uint32_t R, bool Full64>
+    __attribute__((noinline)) static void encode_batch64_sr_ring(
+        const Gf8Tables &gf, const Rs1bPlan &plan, Rs1bBatch64Scratch *sc) noexcept {
+        constexpr uint32_t H = R >> 1u;
+        constexpr uint32_t MASK = R - 1u;
+        const uint32_t k = plan.k;
+        const Vec z = zero();
+        uint8_t (*ring)[64] = sc->par_T + 32u;
+        for (uint32_t i = 0u; i < R; ++i) {
+            storeu(ring[i], z);
+            storeu(ring[i] + 32u, z);
+        }
+        const Vec m0f = _mm256_set1_epi8(0x0F);
+        const Vec act0 = Full64 ? z : loadu(sc->active_mask);
+        const Vec act1 = Full64 ? z : loadu(sc->active_mask + 32u);
+        uint32_t w = 0u;
+        for (uint32_t j = 0u; j < k; ++j) {
+            Vec msg0 = loadu(sc->rx_T[j]);
+            Vec msg1 = loadu(sc->rx_T[j] + 32u);
+            if constexpr (!Full64) {
+                msg0 = _mm256_and_si256(msg0, act0);
+                msg1 = _mm256_and_si256(msg1, act1);
+            }
+            const Vec fb0 = _mm256_xor_si256(msg0, loadu(ring[w]));
+            const Vec fb1 = _mm256_xor_si256(msg1, loadu(ring[w] + 32u));
+            storeu(ring[w], fb0);
+            storeu(ring[w] + 32u, fb1);
+            const Vec lo0 = _mm256_and_si256(fb0, m0f);
+            const Vec hi0 = _mm256_and_si256(_mm256_srli_epi16(fb0, 4), m0f);
+            const Vec lo1 = _mm256_and_si256(fb1, m0f);
+            const Vec hi1 = _mm256_and_si256(_mm256_srli_epi16(fb1, 4), m0f);
+            for (uint32_t i = 0u; i + 1u < H; ++i) {
+                const uint8_t c = plan.gen_aes[i];
+                const Vec tlo = bcast128(gf.mul_lo16[c]);
+                const Vec thi = bcast128(gf.mul_hi16[c]);
+                const Vec m0 = _mm256_xor_si256(_mm256_shuffle_epi8(tlo, lo0), _mm256_shuffle_epi8(thi, hi0));
+                const Vec m1 = _mm256_xor_si256(_mm256_shuffle_epi8(tlo, lo1), _mm256_shuffle_epi8(thi, hi1));
+                const uint32_t a = (w + 1u + i) & MASK;
+                const uint32_t b = (w + R - 1u - i) & MASK;
+                storeu(ring[a],       _mm256_xor_si256(loadu(ring[a]),       m0));
+                storeu(ring[a] + 32u, _mm256_xor_si256(loadu(ring[a] + 32u), m1));
+                storeu(ring[b],       _mm256_xor_si256(loadu(ring[b]),       m0));
+                storeu(ring[b] + 32u, _mm256_xor_si256(loadu(ring[b] + 32u), m1));
+            }
+            {
+                const uint8_t c = plan.gen_aes[H - 1u];
+                const Vec tlo = bcast128(gf.mul_lo16[c]);
+                const Vec thi = bcast128(gf.mul_hi16[c]);
+                const Vec m0 = _mm256_xor_si256(_mm256_shuffle_epi8(tlo, lo0), _mm256_shuffle_epi8(thi, hi0));
+                const Vec m1 = _mm256_xor_si256(_mm256_shuffle_epi8(tlo, lo1), _mm256_shuffle_epi8(thi, hi1));
+                const uint32_t mid = (w + H) & MASK;
+                storeu(ring[mid],       _mm256_xor_si256(loadu(ring[mid]),       m0));
+                storeu(ring[mid] + 32u, _mm256_xor_si256(loadu(ring[mid] + 32u), m1));
+            }
+            w = (w + 1u) & MASK;
+        }
+        for (uint32_t i = 0u; i < R; ++i) {
+            const uint32_t idx = (w + i) & MASK;
+            storeu(sc->par_T[i],       loadu(ring[idx]));
+            storeu(sc->par_T[i] + 32u, loadu(ring[idx] + 32u));
+        }
+    }
+
+    static inline void encode_batch64_sr_fast(
+        const Gf8Tables &gf, const Rs1bPlan &plan, size_t lanes, Rs1bBatch64Scratch *sc) noexcept {
+        if (plan.r == 16u) {
+            if (lanes == 64u) {
+                encode_batch64_sr_ring<16u, true>(gf, plan, sc);
+            } else {
+                encode_batch64_sr_ring<16u, false>(gf, plan, sc);
+            }
+        } else {
+            if (lanes == 64u) {
+                encode_batch64_sr_ring<32u, true>(gf, plan, sc);
+            } else {
+                encode_batch64_sr_ring<32u, false>(gf, plan, sc);
+            }
+        }
     }
 
     static inline void encode_r32_fast(

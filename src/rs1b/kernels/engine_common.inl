@@ -104,6 +104,149 @@ static void transpose_b64_to_rows_impl(
     }
 }
 
+__attribute__((noinline)) static inline void encode_1cw_sr_scalar(
+    const Gf8Tables &gf, const Rs1bPlan &plan, const uint8_t *msg_aes, uint8_t *parity_aes) noexcept {
+    const uint32_t k = plan.k;
+    const uint32_t r = plan.r;
+    if (r == 16u || r == 32u) {
+        // 4-step streaming self-reciprocal circular-ring scalar encoder (r=16 & r=32):
+        // Correspondence with Jeff Reid <jeffareid@jeffareid.net>
+        const uint32_t H = r >> 1u;
+        const uint32_t M = r - 1u;
+        uint8_t ring[32] = {};
+        const uint8_t *gen = plan.gen_aes;
+        const uint8_t *tlo0 = gf.mul_lo16[gen[0]], *thi0 = gf.mul_hi16[gen[0]];
+        const uint8_t *tlo1 = gf.mul_lo16[gen[1]], *thi1 = gf.mul_hi16[gen[1]];
+        const uint8_t *tlo2 = gf.mul_lo16[gen[2]], *thi2 = gf.mul_hi16[gen[2]];
+        auto mul_b = [](uint8_t lo, uint8_t hi, const uint8_t *tl, const uint8_t *th) noexcept -> uint8_t {
+            return static_cast<uint8_t>(tl[lo] ^ th[hi]);
+        };
+        uint32_t w = 0u;
+        uint32_t j_sr = 0u;
+        for (; j_sr + 4u <= k; j_sr += 4u) {
+            const uint8_t fb0 = static_cast<uint8_t>(msg_aes[j_sr + 0u] ^ ring[w + 0u]);
+            const uint8_t lo0 = fb0 & 0x0Fu, hi0 = fb0 >> 4u;
+            const uint8_t m0_0 = mul_b(lo0, hi0, tlo0, thi0);
+            const uint8_t fb1 = static_cast<uint8_t>(msg_aes[j_sr + 1u] ^ ring[w + 1u] ^ m0_0);
+            const uint8_t lo1 = fb1 & 0x0Fu, hi1 = fb1 >> 4u;
+            const uint8_t m0_1 = mul_b(lo0, hi0, tlo1, thi1);
+            const uint8_t m1_0 = mul_b(lo1, hi1, tlo0, thi0);
+            const uint8_t fb2 = static_cast<uint8_t>(msg_aes[j_sr + 2u] ^ ring[w + 2u] ^ m0_1 ^ m1_0);
+            const uint8_t lo2 = fb2 & 0x0Fu, hi2 = fb2 >> 4u;
+            const uint8_t m0_2 = mul_b(lo0, hi0, tlo2, thi2);
+            const uint8_t m1_1 = mul_b(lo1, hi1, tlo1, thi1);
+            const uint8_t m2_0 = mul_b(lo2, hi2, tlo0, thi0);
+            const uint8_t fb3 = static_cast<uint8_t>(msg_aes[j_sr + 3u] ^ ring[w + 3u] ^ m0_2 ^ m1_1 ^ m2_0);
+            const uint8_t lo3 = fb3 & 0x0Fu, hi3 = fb3 >> 4u;
+
+            const uint8_t m3_0 = mul_b(lo3, hi3, tlo0, thi0);
+            ring[w + 3u] = fb3;
+            ring[w + 2u] = static_cast<uint8_t>(fb2 ^ m3_0);
+            uint8_t L0 = m3_0;
+            uint8_t R2 = static_cast<uint8_t>(fb1 ^ m2_0);
+            uint8_t R1 = static_cast<uint8_t>(fb0 ^ m1_0);
+            uint8_t R0 = m0_0;
+
+            const uint8_t m2_1 = mul_b(lo2, hi2, tlo1, thi1);
+            const uint8_t m3_1 = mul_b(lo3, hi3, tlo1, thi1);
+            ring[w + 1u] = static_cast<uint8_t>(R2 ^ m3_1);
+            uint8_t L1 = static_cast<uint8_t>(L0 ^ m2_1);
+            L0 = m3_1;
+            R2 = static_cast<uint8_t>(R1 ^ m2_1);
+            R1 = static_cast<uint8_t>(R0 ^ m1_1);
+            R0 = m0_1;
+
+            const uint8_t m1_2 = mul_b(lo1, hi1, tlo2, thi2);
+            const uint8_t m2_2 = mul_b(lo2, hi2, tlo2, thi2);
+            const uint8_t m3_2 = mul_b(lo3, hi3, tlo2, thi2);
+            ring[w + 0u] = static_cast<uint8_t>(R2 ^ m3_2);
+            uint8_t L2 = static_cast<uint8_t>(L1 ^ m1_2);
+            L1 = static_cast<uint8_t>(L0 ^ m2_2);
+            L0 = m3_2;
+            R2 = static_cast<uint8_t>(R1 ^ m2_2);
+            R1 = static_cast<uint8_t>(R0 ^ m1_2);
+            R0 = m0_2;
+
+            w = (w + 4u) & M;
+            BOBCAT_NO_AUTOVEC_LOOP
+            for (uint32_t i = 3u; i < H - 1u; ++i) {
+                const uint8_t c = gen[i];
+                const uint8_t *tl = gf.mul_lo16[c], *th = gf.mul_hi16[c];
+                const uint8_t m0 = mul_b(lo0, hi0, tl, th);
+                const uint8_t m1 = mul_b(lo1, hi1, tl, th);
+                const uint8_t m2 = mul_b(lo2, hi2, tl, th);
+                const uint8_t m3 = mul_b(lo3, hi3, tl, th);
+                ring[(w + (i - 3u)) & M] ^= static_cast<uint8_t>(L2 ^ m0);
+                L2 = static_cast<uint8_t>(L1 ^ m1);
+                L1 = static_cast<uint8_t>(L0 ^ m2);
+                L0 = m3;
+                ring[(w + (r - 2u) - i) & M] ^= static_cast<uint8_t>(R2 ^ m3);
+                R2 = static_cast<uint8_t>(R1 ^ m2);
+                R1 = static_cast<uint8_t>(R0 ^ m1);
+                R0 = m0;
+            }
+            {
+                const uint8_t c = gen[H - 1u];
+                const uint8_t *tl = gf.mul_lo16[c], *th = gf.mul_hi16[c];
+                const uint8_t m0 = mul_b(lo0, hi0, tl, th);
+                const uint8_t m1 = mul_b(lo1, hi1, tl, th);
+                const uint8_t m2 = mul_b(lo2, hi2, tl, th);
+                const uint8_t m3 = mul_b(lo3, hi3, tl, th);
+                ring[(w + H - 4u) & M] ^= static_cast<uint8_t>(L2 ^ m0);
+                ring[(w + H - 3u) & M] ^= static_cast<uint8_t>(L1 ^ m1 ^ R0);
+                ring[(w + H - 2u) & M] ^= static_cast<uint8_t>(L0 ^ m2 ^ R1);
+                ring[(w + H - 1u) & M] ^= static_cast<uint8_t>(R2 ^ m3);
+            }
+        }
+        for (; j_sr < k; ++j_sr) {
+            const uint8_t fb = static_cast<uint8_t>(msg_aes[j_sr] ^ ring[w]);
+            ring[w] = fb;
+            const uint8_t lo = fb & 0x0Fu, hi = fb >> 4u;
+            BOBCAT_NO_AUTOVEC_LOOP
+            for (uint32_t i = 0u; i < H - 1u; ++i) {
+                const uint8_t c = gen[i];
+                const uint8_t m = mul_b(lo, hi, gf.mul_lo16[c], gf.mul_hi16[c]);
+                ring[(w + 1u + i) & M] ^= m;
+                ring[(w + M - i) & M] ^= m;
+            }
+            const uint8_t c = gen[H - 1u];
+            ring[(w + H) & M] ^= mul_b(lo, hi, gf.mul_lo16[c], gf.mul_hi16[c]);
+            w = (w + 1u) & M;
+        }
+        for (uint32_t i = 0u; i < r; ++i) {
+            parity_aes[i] = ring[(w + i) & M];
+        }
+        return;
+    }
+    const uint32_t half_pairs = (r - 1u) >> 1u;
+    const bool has_center = ((r & 1u) == 0u);
+    BOBCAT_NO_AUTOVEC_LOOP
+    for (uint32_t j_sr = 0u; j_sr < k; ++j_sr) {
+        const uint8_t fb = static_cast<uint8_t>(msg_aes[j_sr] ^ parity_aes[0]);
+        const uint8_t *tlo = gf.mul_lo16[fb];
+        const uint8_t *thi = gf.mul_hi16[fb];
+        uint8_t q = fb;
+        BOBCAT_NO_AUTOVEC_LOOP
+        for (uint32_t i = 0u; i < half_pairs; ++i) {
+            const uint8_t gc = plan.gen_aes[i];
+            const uint8_t m = static_cast<uint8_t>(tlo[gc & 0x0Fu] ^ thi[gc >> 4u]);
+            const uint32_t right = (r - 1u) - i;
+            const uint8_t qn = static_cast<uint8_t>(parity_aes[right] ^ m);
+            parity_aes[i] = static_cast<uint8_t>(parity_aes[i + 1u] ^ m);
+            parity_aes[right] = q;
+            q = qn;
+        }
+        if (has_center) {
+            const uint8_t gc = plan.gen_aes[half_pairs];
+            const uint8_t mc = static_cast<uint8_t>(tlo[gc & 0x0Fu] ^ thi[gc >> 4u]);
+            parity_aes[half_pairs] = static_cast<uint8_t>(parity_aes[half_pairs + 1u] ^ mc);
+            parity_aes[half_pairs + 1u] = q;
+        } else {
+            parity_aes[half_pairs] = q;
+        }
+    }
+}
+
 static void encode_1cw_aes_impl(
     const Gf8Tables &gf,
     const Rs1bPlan &plan,
@@ -122,6 +265,12 @@ static void encode_1cw_aes_impl(
 
     // Zero-stack-vector in-place encoder on caller parity_aes[0..r-1]
     __builtin_memset(parity_aes, 0, r);
+    if constexpr (Backend::kVecBytes == 1u) {
+        if (plan.is_self_reciprocal != 0u && r >= 4u) {
+            encode_1cw_sr_scalar(gf, plan, msg_aes, parity_aes);
+            return;
+        }
+    }
     uint32_t j = 0u;
     if constexpr (Backend::kVecBytes > 1u) {
         if (r >= 4u) {
@@ -634,6 +783,126 @@ static bool decode_1cw_aes_impl(
     return true;
 }
 
+__attribute__((noinline)) static inline void encode_batch64_sr4_scalar(
+    const Gf8Tables &gf, const Rs1bPlan &plan, size_t lanes, Rs1bBatch64Scratch *sc) noexcept {
+    // 4-step streaming self-reciprocal circular-ring scalar batch encoder (r=16 & r=32):
+    // Correspondence with Jeff Reid <jeffareid@jeffareid.net>
+    const uint32_t k = plan.k;
+    const uint32_t r = plan.r;
+    const uint32_t H = r >> 1u;
+    const uint32_t M = r - 1u;
+    uint8_t (*ring)[64] = sc->par_T + 32u;
+    __builtin_memset(ring, 0, static_cast<size_t>(r) * 64u);
+    const uint8_t *gen = plan.gen_aes;
+    const uint8_t *tlo0 = gf.mul_lo16[gen[0]], *thi0 = gf.mul_hi16[gen[0]];
+    const uint8_t *tlo1 = gf.mul_lo16[gen[1]], *thi1 = gf.mul_hi16[gen[1]];
+    const uint8_t *tlo2 = gf.mul_lo16[gen[2]], *thi2 = gf.mul_hi16[gen[2]];
+    auto mul_b = [](uint8_t lo, uint8_t hi, const uint8_t *tl, const uint8_t *th) noexcept -> uint8_t {
+        return static_cast<uint8_t>(tl[lo] ^ th[hi]);
+    };
+    BOBCAT_NO_AUTOVEC_LOOP
+    for (size_t l = 0u; l < lanes; ++l) {
+        uint32_t w = 0u;
+        uint32_t j = 0u;
+        for (; j + 4u <= k; j += 4u) {
+            const uint8_t fb0 = static_cast<uint8_t>(sc->rx_T[j + 0u][l] ^ ring[w + 0u][l]);
+            const uint8_t lo0 = fb0 & 0x0Fu, hi0 = fb0 >> 4u;
+            const uint8_t m0_0 = mul_b(lo0, hi0, tlo0, thi0);
+            const uint8_t fb1 = static_cast<uint8_t>(sc->rx_T[j + 1u][l] ^ ring[w + 1u][l] ^ m0_0);
+            const uint8_t lo1 = fb1 & 0x0Fu, hi1 = fb1 >> 4u;
+            const uint8_t m0_1 = mul_b(lo0, hi0, tlo1, thi1);
+            const uint8_t m1_0 = mul_b(lo1, hi1, tlo0, thi0);
+            const uint8_t fb2 = static_cast<uint8_t>(sc->rx_T[j + 2u][l] ^ ring[w + 2u][l] ^ m0_1 ^ m1_0);
+            const uint8_t lo2 = fb2 & 0x0Fu, hi2 = fb2 >> 4u;
+            const uint8_t m0_2 = mul_b(lo0, hi0, tlo2, thi2);
+            const uint8_t m1_1 = mul_b(lo1, hi1, tlo1, thi1);
+            const uint8_t m2_0 = mul_b(lo2, hi2, tlo0, thi0);
+            const uint8_t fb3 = static_cast<uint8_t>(sc->rx_T[j + 3u][l] ^ ring[w + 3u][l] ^ m0_2 ^ m1_1 ^ m2_0);
+            const uint8_t lo3 = fb3 & 0x0Fu, hi3 = fb3 >> 4u;
+
+            const uint8_t m3_0 = mul_b(lo3, hi3, tlo0, thi0);
+            ring[w + 3u][l] = fb3;
+            ring[w + 2u][l] = static_cast<uint8_t>(fb2 ^ m3_0);
+            uint8_t L0 = m3_0;
+            uint8_t R2 = static_cast<uint8_t>(fb1 ^ m2_0);
+            uint8_t R1 = static_cast<uint8_t>(fb0 ^ m1_0);
+            uint8_t R0 = m0_0;
+
+            const uint8_t m2_1 = mul_b(lo2, hi2, tlo1, thi1);
+            const uint8_t m3_1 = mul_b(lo3, hi3, tlo1, thi1);
+            ring[w + 1u][l] = static_cast<uint8_t>(R2 ^ m3_1);
+            uint8_t L1 = static_cast<uint8_t>(L0 ^ m2_1);
+            L0 = m3_1;
+            R2 = static_cast<uint8_t>(R1 ^ m2_1);
+            R1 = static_cast<uint8_t>(R0 ^ m1_1);
+            R0 = m0_1;
+
+            const uint8_t m1_2 = mul_b(lo1, hi1, tlo2, thi2);
+            const uint8_t m2_2 = mul_b(lo2, hi2, tlo2, thi2);
+            const uint8_t m3_2 = mul_b(lo3, hi3, tlo2, thi2);
+            ring[w + 0u][l] = static_cast<uint8_t>(R2 ^ m3_2);
+            uint8_t L2 = static_cast<uint8_t>(L1 ^ m1_2);
+            L1 = static_cast<uint8_t>(L0 ^ m2_2);
+            L0 = m3_2;
+            R2 = static_cast<uint8_t>(R1 ^ m2_2);
+            R1 = static_cast<uint8_t>(R0 ^ m1_2);
+            R0 = m0_2;
+
+            w = (w + 4u) & M;
+            BOBCAT_NO_AUTOVEC_LOOP
+            for (uint32_t i = 3u; i < H - 1u; ++i) {
+                const uint8_t c = gen[i];
+                const uint8_t *tl = gf.mul_lo16[c], *th = gf.mul_hi16[c];
+                const uint8_t m0 = mul_b(lo0, hi0, tl, th);
+                const uint8_t m1 = mul_b(lo1, hi1, tl, th);
+                const uint8_t m2 = mul_b(lo2, hi2, tl, th);
+                const uint8_t m3 = mul_b(lo3, hi3, tl, th);
+                const uint32_t il = (w + (i - 3u)) & M;
+                ring[il][l] ^= static_cast<uint8_t>(L2 ^ m0);
+                L2 = static_cast<uint8_t>(L1 ^ m1);
+                L1 = static_cast<uint8_t>(L0 ^ m2);
+                L0 = m3;
+                const uint32_t ir = (w + (r - 2u) - i) & M;
+                ring[ir][l] ^= static_cast<uint8_t>(R2 ^ m3);
+                R2 = static_cast<uint8_t>(R1 ^ m2);
+                R1 = static_cast<uint8_t>(R0 ^ m1);
+                R0 = m0;
+            }
+            {
+                const uint8_t c = gen[H - 1u];
+                const uint8_t *tl = gf.mul_lo16[c], *th = gf.mul_hi16[c];
+                const uint8_t m0 = mul_b(lo0, hi0, tl, th);
+                const uint8_t m1 = mul_b(lo1, hi1, tl, th);
+                const uint8_t m2 = mul_b(lo2, hi2, tl, th);
+                const uint8_t m3 = mul_b(lo3, hi3, tl, th);
+                ring[(w + H - 4u) & M][l] ^= static_cast<uint8_t>(L2 ^ m0);
+                ring[(w + H - 3u) & M][l] ^= static_cast<uint8_t>(L1 ^ m1 ^ R0);
+                ring[(w + H - 2u) & M][l] ^= static_cast<uint8_t>(L0 ^ m2 ^ R1);
+                ring[(w + H - 1u) & M][l] ^= static_cast<uint8_t>(R2 ^ m3);
+            }
+        }
+        for (; j < k; ++j) {
+            const uint8_t fb = static_cast<uint8_t>(sc->rx_T[j][l] ^ ring[w][l]);
+            ring[w][l] = fb;
+            const uint8_t lo = fb & 0x0Fu, hi = fb >> 4u;
+            BOBCAT_NO_AUTOVEC_LOOP
+            for (uint32_t i = 0u; i < H - 1u; ++i) {
+                const uint8_t c = gen[i];
+                const uint8_t m = mul_b(lo, hi, gf.mul_lo16[c], gf.mul_hi16[c]);
+                ring[(w + 1u + i) & M][l] ^= m;
+                ring[(w + M - i) & M][l] ^= m;
+            }
+            const uint8_t c = gen[H - 1u];
+            ring[(w + H) & M][l] ^= mul_b(lo, hi, gf.mul_lo16[c], gf.mul_hi16[c]);
+            w = (w + 1u) & M;
+        }
+    }
+    const uint32_t w_end = k & M;
+    for (uint32_t i = 0u; i < r; ++i) {
+        __builtin_memcpy(sc->par_T[i], ring[(w_end + i) & M], 64u);
+    }
+}
+
 static void encode_batch64_aes_impl(
     const Gf8Tables &gf,
     const Rs1bPlan &plan,
@@ -647,6 +916,24 @@ static void encode_batch64_aes_impl(
     for (size_t l = 0u; l < 64u; ++l) {
         sc->active_mask[l] = (static_cast<uint8_t>(l) < static_cast<uint8_t>(lanes)) ? 0xFFu : 0x00u;
     }
+
+    // Self-reciprocal polynomial constant-sharing & 4-step streaming ring LFSR:
+    // Correspondence with Jeff Reid <jeffareid@jeffareid.net>
+    if (plan.is_self_reciprocal != 0u) {
+        if constexpr (Backend::has_batch64_sr_fast) {
+            if (r == 16u || r == 32u) {
+                Backend::encode_batch64_sr_fast(gf, plan, lanes, sc);
+                return;
+            }
+        }
+        if constexpr (Backend::kVecBytes == 1u) {
+            if (r == 16u || r == 32u) {
+                encode_batch64_sr4_scalar(gf, plan, lanes, sc);
+                return;
+            }
+        }
+    }
+
     __builtin_memset(sc->par_T, 0, static_cast<size_t>(n) * 64u);
 
     // 4-byte Radix-256^4 sliding-window transposed LFSR over par_T[0..n-1] (zero serial feedback chain!)

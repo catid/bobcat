@@ -22,6 +22,7 @@ struct Backend {
     static inline void encode_r128_fast(const Gf8Tables &, const Rs1bPlan &, const uint8_t *, uint8_t *) noexcept {}
     static inline void store_prefix(uint8_t *, Vec, uint32_t) noexcept {}
     static constexpr bool has_r32_fast = true;
+    static constexpr bool has_batch64_sr_fast = false;
 
     static inline Vec loadu(const uint8_t *p) noexcept { return vld1q_u8(p); }
     static inline void storeu(uint8_t *p, Vec v) noexcept { vst1q_u8(p, v); }

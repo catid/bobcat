@@ -68,7 +68,9 @@ struct alignas(64) Rs1bPlan {
     uint32_t fcr;
     uint32_t prim;
     uint32_t soft_mode;
-    uint32_t pad_u32;
+    // Nonzero iff monic palindromic generator: g_0 = 1 and g_i = g_{r-i}
+    // Correspondence with Jeff Reid <jeffareid@jeffareid.net>
+    uint32_t is_self_reciprocal;
 
     alignas(64) uint8_t gen_aes[256];
     alignas(64) uint8_t gen_step4_aes[4][256];
@@ -105,6 +107,7 @@ struct alignas(64) Cimbar155ParityTable {
 };
 
 const Cimbar155ParityTable &cimbar155_parity_table() noexcept;
+const Rs1bPlan &ccsds_poly_255_223_plan() noexcept;
 
 } // namespace bobcat::rs1b
 

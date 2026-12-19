@@ -142,6 +142,7 @@ struct Backend {
         }
     }
     static constexpr bool has_r32_fast = true;
+    static constexpr bool has_batch64_sr_fast = true;
 
     static inline Vec loadu(const uint8_t *p) noexcept {
         return _mm512_loadu_si512(reinterpret_cast<const void *>(p));
@@ -339,8 +340,372 @@ struct Backend {
         _mm_storel_epi64(reinterpret_cast<__m128i *>(dst + 7u * dst_stride), _mm_unpackhi_epi64(c67, c67));
     }
 
+    // Self-reciprocal 27/32-ZMM pinned, retimed vpternlogq & statically-rotated r=16 LFSR:
+    // Correspondence with Jeff Reid <jeffareid@jeffareid.net>
+    // Pins all 8 symmetric GFNI constants (vc0..vc7) + 16 parity state vectors (x0..x15) in ZMMs
+    // across the 16-way statically rotated main loop (27/32 ZMMs peak, 0 spills, 0 vmovdqa64 shift
+    // copies), retimes rx_T[j+1] into vpternlogq(x1, m0, d_next, 0x96) (5c -> 4c critical path,
+    // hidden load latency), and finishes the <=15-byte tail with memory-folded cv[0..7] (18/32 ZMMs).
+    __attribute__((noinline)) static void encode_batch64_sr_r16(
+        const Rs1bPlan &plan, size_t lanes, Rs1bBatch64Scratch *sc) noexcept {
+        const __mmask64 lane_mask = (lanes >= 64u) ? ~__mmask64{0} : ((__mmask64{1} << lanes) - 1ULL);
+        const uint32_t k = plan.k;
+        const Vec z = zero();
+        if (k == 0u) {
+            for (uint32_t i = 0u; i < 16u; ++i) {
+                storeu(sc->par_T[i], z);
+            }
+            return;
+        }
+
+        uint8_t (*cv)[64] = sc->par_T + 32u;
+        for (uint32_t i = 0u; i < 8u; ++i) {
+            storeu(cv[i], set1(plan.gen_aes[i]));
+        }
+        __asm__ volatile("" : "+r"(cv) :: "memory");
+
+        Vec x0 = _mm512_maskz_loadu_epi8(lane_mask, sc->rx_T[0]);
+        Vec x1 = z, x2 = z, x3 = z, x4 = z, x5 = z, x6 = z, x7 = z;
+        Vec x8 = z, x9 = z, x10 = z, x11 = z, x12 = z, x13 = z, x14 = z, x15 = z;
+
+        uint32_t j = 0u;
+        if (k > 16u) {
+            const Vec vc0 = loadu(cv[0]);
+            const Vec vc1 = loadu(cv[1]);
+            const Vec vc2 = loadu(cv[2]);
+            const Vec vc3 = loadu(cv[3]);
+            const Vec vc4 = loadu(cv[4]);
+            const Vec vc5 = loadu(cv[5]);
+            const Vec vc6 = loadu(cv[6]);
+            const Vec vc7 = loadu(cv[7]);
+
+            #define BOBCAT_SR16_STEP_LOAD(A0,A1,A2,A3,A4,A5,A6,A7,A8,A9,A10,A11,A12,A13,A14,A15, NEXT_IDX) \
+                do {                                                                                       \
+                    const uint8_t *rxp_ = sc->rx_T[(NEXT_IDX)];                                            \
+                    __asm__ volatile("" : "+v"(A0), "+r"(rxp_));                                           \
+                    const Vec dn_ = _mm512_maskz_loadu_epi8(lane_mask, rxp_);                              \
+                    const Vec p0_ = _mm512_gf2p8mul_epi8(A0, vc0);                                         \
+                    A1  = _mm512_ternarylogic_epi64(A1, p0_, dn_, 0x96);                                   \
+                    A15 = _mm512_xor_si512(A15, p0_);                                                      \
+                    const Vec p1_ = _mm512_gf2p8mul_epi8(A0, vc1);                                         \
+                    A2  = _mm512_xor_si512(A2,  p1_);                                                      \
+                    A14 = _mm512_xor_si512(A14, p1_);                                                      \
+                    const Vec p2_ = _mm512_gf2p8mul_epi8(A0, vc2);                                         \
+                    A3  = _mm512_xor_si512(A3,  p2_);                                                      \
+                    A13 = _mm512_xor_si512(A13, p2_);                                                      \
+                    const Vec p3_ = _mm512_gf2p8mul_epi8(A0, vc3);                                         \
+                    A4  = _mm512_xor_si512(A4,  p3_);                                                      \
+                    A12 = _mm512_xor_si512(A12, p3_);                                                      \
+                    __asm__ volatile("" : "+v"(A1), "+v"(A2), "+v"(A3), "+v"(A4),                          \
+                                          "+v"(A12), "+v"(A13), "+v"(A14), "+v"(A15));                     \
+                    const Vec p4_ = _mm512_gf2p8mul_epi8(A0, vc4);                                         \
+                    A5  = _mm512_xor_si512(A5,  p4_);                                                      \
+                    A11 = _mm512_xor_si512(A11, p4_);                                                      \
+                    const Vec p5_ = _mm512_gf2p8mul_epi8(A0, vc5);                                         \
+                    A6  = _mm512_xor_si512(A6,  p5_);                                                      \
+                    A10 = _mm512_xor_si512(A10, p5_);                                                      \
+                    const Vec p6_ = _mm512_gf2p8mul_epi8(A0, vc6);                                         \
+                    A7  = _mm512_xor_si512(A7,  p6_);                                                      \
+                    A9  = _mm512_xor_si512(A9,  p6_);                                                      \
+                    const Vec p7_ = _mm512_gf2p8mul_epi8(A0, vc7);                                         \
+                    A8  = _mm512_xor_si512(A8,  p7_);                                                      \
+                    __asm__ volatile("" : "+v"(A1), "+v"(A2), "+v"(A3), "+v"(A4), "+v"(A5),                \
+                                          "+v"(A6), "+v"(A7), "+v"(A8), "+v"(A9), "+v"(A10),               \
+                                          "+v"(A11), "+v"(A12), "+v"(A13), "+v"(A14), "+v"(A15));          \
+                } while (0)
+
+            #if defined(__clang__)
+            #pragma clang loop unroll(disable)
+            #elif defined(__GNUC__)
+            #pragma GCC unroll 1
+            #endif
+            for (; j + 16u < k; j += 16u) {
+                BOBCAT_SR16_STEP_LOAD(x0, x1, x2, x3, x4, x5, x6, x7, x8, x9, x10, x11, x12, x13, x14, x15, j + 1u);
+                BOBCAT_SR16_STEP_LOAD(x1, x2, x3, x4, x5, x6, x7, x8, x9, x10, x11, x12, x13, x14, x15, x0, j + 2u);
+                BOBCAT_SR16_STEP_LOAD(x2, x3, x4, x5, x6, x7, x8, x9, x10, x11, x12, x13, x14, x15, x0, x1, j + 3u);
+                BOBCAT_SR16_STEP_LOAD(x3, x4, x5, x6, x7, x8, x9, x10, x11, x12, x13, x14, x15, x0, x1, x2, j + 4u);
+                BOBCAT_SR16_STEP_LOAD(x4, x5, x6, x7, x8, x9, x10, x11, x12, x13, x14, x15, x0, x1, x2, x3, j + 5u);
+                BOBCAT_SR16_STEP_LOAD(x5, x6, x7, x8, x9, x10, x11, x12, x13, x14, x15, x0, x1, x2, x3, x4, j + 6u);
+                BOBCAT_SR16_STEP_LOAD(x6, x7, x8, x9, x10, x11, x12, x13, x14, x15, x0, x1, x2, x3, x4, x5, j + 7u);
+                BOBCAT_SR16_STEP_LOAD(x7, x8, x9, x10, x11, x12, x13, x14, x15, x0, x1, x2, x3, x4, x5, x6, j + 8u);
+                BOBCAT_SR16_STEP_LOAD(x8, x9, x10, x11, x12, x13, x14, x15, x0, x1, x2, x3, x4, x5, x6, x7, j + 9u);
+                BOBCAT_SR16_STEP_LOAD(x9, x10, x11, x12, x13, x14, x15, x0, x1, x2, x3, x4, x5, x6, x7, x8, j + 10u);
+                BOBCAT_SR16_STEP_LOAD(x10, x11, x12, x13, x14, x15, x0, x1, x2, x3, x4, x5, x6, x7, x8, x9, j + 11u);
+                BOBCAT_SR16_STEP_LOAD(x11, x12, x13, x14, x15, x0, x1, x2, x3, x4, x5, x6, x7, x8, x9, x10, j + 12u);
+                BOBCAT_SR16_STEP_LOAD(x12, x13, x14, x15, x0, x1, x2, x3, x4, x5, x6, x7, x8, x9, x10, x11, j + 13u);
+                BOBCAT_SR16_STEP_LOAD(x13, x14, x15, x0, x1, x2, x3, x4, x5, x6, x7, x8, x9, x10, x11, x12, j + 14u);
+                BOBCAT_SR16_STEP_LOAD(x14, x15, x0, x1, x2, x3, x4, x5, x6, x7, x8, x9, x10, x11, x12, x13, j + 15u);
+                BOBCAT_SR16_STEP_LOAD(x15, x0, x1, x2, x3, x4, x5, x6, x7, x8, x9, x10, x11, x12, x13, x14, j + 16u);
+            }
+            #undef BOBCAT_SR16_STEP_LOAD
+        }
+
+        #if defined(__clang__)
+        #pragma clang loop unroll(disable)
+        #elif defined(__GNUC__)
+        #pragma GCC unroll 1
+        #endif
+        for (; j + 1u < k; ++j) {
+            __asm__ volatile("" : "+r"(cv));
+            const Vec dn = _mm512_maskz_loadu_epi8(lane_mask, sc->rx_T[j + 1u]);
+            const Vec fb = x0;
+            Vec m, q, qn;
+            m = _mm512_gf2p8mul_epi8(fb, loadu(cv[0])); x0 = _mm512_ternarylogic_epi64(x1, m, dn, 0x96); q  = _mm512_xor_si512(x15, m); x15 = fb; __asm__ volatile("" : "+v"(x0), "+v"(q));
+            m = _mm512_gf2p8mul_epi8(fb, loadu(cv[1])); x1 = _mm512_xor_si512(x2, m); qn = _mm512_xor_si512(x14, m); x14 = q; q = qn; __asm__ volatile("" : "+v"(x1), "+v"(q));
+            m = _mm512_gf2p8mul_epi8(fb, loadu(cv[2])); x2 = _mm512_xor_si512(x3, m); qn = _mm512_xor_si512(x13, m); x13 = q; q = qn; __asm__ volatile("" : "+v"(x2), "+v"(q));
+            m = _mm512_gf2p8mul_epi8(fb, loadu(cv[3])); x3 = _mm512_xor_si512(x4, m); qn = _mm512_xor_si512(x12, m); x12 = q; q = qn; __asm__ volatile("" : "+v"(x3), "+v"(q));
+            m = _mm512_gf2p8mul_epi8(fb, loadu(cv[4])); x4 = _mm512_xor_si512(x5, m); qn = _mm512_xor_si512(x11, m); x11 = q; q = qn; __asm__ volatile("" : "+v"(x4), "+v"(q));
+            m = _mm512_gf2p8mul_epi8(fb, loadu(cv[5])); x5 = _mm512_xor_si512(x6, m); qn = _mm512_xor_si512(x10, m); x10 = q; q = qn; __asm__ volatile("" : "+v"(x5), "+v"(q));
+            m = _mm512_gf2p8mul_epi8(fb, loadu(cv[6])); x6 = _mm512_xor_si512(x7, m); qn = _mm512_xor_si512(x9,  m); x9  = q; q = qn; __asm__ volatile("" : "+v"(x6), "+v"(q));
+            m = _mm512_gf2p8mul_epi8(fb, loadu(cv[7])); x7 = _mm512_xor_si512(x8, m); x8 = q;
+            __asm__ volatile("" : "+v"(x0));
+        }
+
+        {
+            __asm__ volatile("" : "+r"(cv));
+            const Vec fb = x0;
+            Vec m;
+            m = _mm512_gf2p8mul_epi8(fb, loadu(cv[0])); storeu(sc->par_T[0],  _mm512_xor_si512(x1,  m)); storeu(sc->par_T[14], _mm512_xor_si512(x15, m));
+            m = _mm512_gf2p8mul_epi8(fb, loadu(cv[1])); storeu(sc->par_T[1],  _mm512_xor_si512(x2,  m)); storeu(sc->par_T[13], _mm512_xor_si512(x14, m));
+            m = _mm512_gf2p8mul_epi8(fb, loadu(cv[2])); storeu(sc->par_T[2],  _mm512_xor_si512(x3,  m)); storeu(sc->par_T[12], _mm512_xor_si512(x13, m));
+            m = _mm512_gf2p8mul_epi8(fb, loadu(cv[3])); storeu(sc->par_T[3],  _mm512_xor_si512(x4,  m)); storeu(sc->par_T[11], _mm512_xor_si512(x12, m));
+            m = _mm512_gf2p8mul_epi8(fb, loadu(cv[4])); storeu(sc->par_T[4],  _mm512_xor_si512(x5,  m)); storeu(sc->par_T[10], _mm512_xor_si512(x11, m));
+            m = _mm512_gf2p8mul_epi8(fb, loadu(cv[5])); storeu(sc->par_T[5],  _mm512_xor_si512(x6,  m)); storeu(sc->par_T[9],  _mm512_xor_si512(x10, m));
+            m = _mm512_gf2p8mul_epi8(fb, loadu(cv[6])); storeu(sc->par_T[6],  _mm512_xor_si512(x7,  m)); storeu(sc->par_T[8],  _mm512_xor_si512(x9,  m));
+            m = _mm512_gf2p8mul_epi8(fb, loadu(cv[7])); storeu(sc->par_T[7],  _mm512_xor_si512(x8,  m));
+            storeu(sc->par_T[15], fb);
+        }
+    }
+
+    // 4-step streaming self-reciprocal circular-ring LFSR (r=32):
+    // Correspondence with Jeff Reid <jeffareid@jeffareid.net>
+    // Reuses all 6 cross-step feedback multiplies, halves vgf2p8mulb vs baseline 4-step
+    // (64 vs 128 per 4 message bytes), cuts vpbroadcastb 8x (16 vs 128), keeps a 2 KiB
+    // hot L1D ring, and uses ~15 ZMMs -> 0 ZMM spills on both GCC-13 and Clang-20.
+    __attribute__((noinline)) static void encode_batch64_sr_r32(
+        const Rs1bPlan &plan, size_t lanes, Rs1bBatch64Scratch *sc) noexcept {
+        constexpr uint32_t R = 32u;
+        constexpr uint32_t H = 16u;
+        constexpr uint32_t M = 31u;
+        const uint32_t k = plan.k;
+        const __mmask64 lane_mask = (lanes >= 64u)
+            ? ~uint64_t{0}
+            : static_cast<__mmask64>((uint64_t{1} << lanes) - 1u);
+        const Vec z = zero();
+        uint8_t (*ring)[64] = sc->par_T + 32u;
+        #if defined(__clang__)
+        #pragma clang loop unroll(disable)
+        #endif
+        for (uint32_t i = 0u; i < R; ++i) {
+            storeu(ring[i], z);
+        }
+        const uint8_t *gen = plan.gen_aes;
+        uint8_t (*cv)[64] = sc->par_T + 64u;
+        #if defined(__clang__)
+        #pragma clang loop unroll(disable)
+        #elif defined(__GNUC__)
+        #pragma GCC unroll 1
+        #endif
+        for (uint32_t i = 0u; i < H; ++i) {
+            storeu(cv[i], set1(gen[i]));
+        }
+        __asm__ volatile("" : "+r"(cv) :: "memory");
+        const Vec vc0 = loadu(cv[0]);
+        const Vec vc1 = loadu(cv[1]);
+        const Vec vc2 = loadu(cv[2]);
+
+        uint32_t w = 0u;
+        uint32_t j = 0u;
+        #if defined(__clang__)
+        #pragma clang loop unroll(disable)
+        #elif defined(__GNUC__)
+        #pragma GCC unroll 1
+        #endif
+        for (; j + 4u <= k; j += 4u) {
+            const Vec fb0 = _mm512_xor_si512(_mm512_maskz_loadu_epi8(lane_mask, sc->rx_T[j + 0u]), loadu(ring[w + 0u]));
+            const Vec m0_0 = _mm512_gf2p8mul_epi8(fb0, vc0);
+            const Vec fb1 = _mm512_ternarylogic_epi64(
+                _mm512_maskz_loadu_epi8(lane_mask, sc->rx_T[j + 1u]), m0_0, loadu(ring[w + 1u]), 0x96);
+            const Vec m0_1 = _mm512_gf2p8mul_epi8(fb0, vc1);
+            const Vec m1_0 = _mm512_gf2p8mul_epi8(fb1, vc0);
+            const Vec fb2 = _mm512_ternarylogic_epi64(
+                _mm512_xor_si512(_mm512_maskz_loadu_epi8(lane_mask, sc->rx_T[j + 2u]), loadu(ring[w + 2u])),
+                m0_1, m1_0, 0x96);
+            const Vec m0_2 = _mm512_gf2p8mul_epi8(fb0, vc2);
+            const Vec m1_1 = _mm512_gf2p8mul_epi8(fb1, vc1);
+            const Vec m2_0 = _mm512_gf2p8mul_epi8(fb2, vc0);
+            const Vec fb3 = _mm512_ternarylogic_epi64(
+                _mm512_ternarylogic_epi64(_mm512_maskz_loadu_epi8(lane_mask, sc->rx_T[j + 3u]), m0_2, loadu(ring[w + 3u]), 0x96),
+                m1_1, m2_0, 0x96);
+
+            const Vec m3_0 = _mm512_gf2p8mul_epi8(fb3, vc0);
+            storeu(ring[w + 3u], fb3);
+            storeu(ring[w + 2u], _mm512_xor_si512(fb2, m3_0));
+            Vec L0 = m3_0;
+            Vec R2 = _mm512_xor_si512(fb1, m2_0);
+            Vec R1 = _mm512_xor_si512(fb0, m1_0);
+            Vec R0 = m0_0;
+
+            const Vec m2_1 = _mm512_gf2p8mul_epi8(fb2, vc1);
+            const Vec m3_1 = _mm512_gf2p8mul_epi8(fb3, vc1);
+            storeu(ring[w + 1u], _mm512_xor_si512(R2, m3_1));
+            Vec L1 = _mm512_xor_si512(L0, m2_1);
+            L0 = m3_1;
+            R2 = _mm512_xor_si512(R1, m2_1);
+            R1 = _mm512_xor_si512(R0, m1_1);
+            R0 = m0_1;
+
+            const Vec m1_2 = _mm512_gf2p8mul_epi8(fb1, vc2);
+            const Vec m2_2 = _mm512_gf2p8mul_epi8(fb2, vc2);
+            const Vec m3_2 = _mm512_gf2p8mul_epi8(fb3, vc2);
+            storeu(ring[w + 0u], _mm512_xor_si512(R2, m3_2));
+            Vec L2 = _mm512_xor_si512(L1, m1_2);
+            L1 = _mm512_xor_si512(L0, m2_2);
+            L0 = m3_2;
+            R2 = _mm512_xor_si512(R1, m2_2);
+            R1 = _mm512_xor_si512(R0, m1_2);
+            R0 = m0_2;
+
+            w = (w + 4u) & M;
+            #define BOBCAT_SR32_STEP_MID(IDX)                                                            \
+                do {                                                                                     \
+                    const Vec vc_ = loadu(cv[(IDX)]);                                                    \
+                    const Vec m0_ = _mm512_gf2p8mul_epi8(fb0, vc_);                                      \
+                    const Vec m1_ = _mm512_gf2p8mul_epi8(fb1, vc_);                                      \
+                    const Vec m2_ = _mm512_gf2p8mul_epi8(fb2, vc_);                                      \
+                    const Vec m3_ = _mm512_gf2p8mul_epi8(fb3, vc_);                                      \
+                    const uint32_t il_ = (w + ((IDX) - 3u)) & M;                                         \
+                    storeu(ring[il_], _mm512_ternarylogic_epi64(L2, m0_, loadu(ring[il_]), 0x96));       \
+                    L2 = _mm512_xor_si512(L1, m1_);                                                      \
+                    L1 = _mm512_xor_si512(L0, m2_);                                                      \
+                    L0 = m3_;                                                                            \
+                    const uint32_t ir_ = (w + (R - 2u) - (IDX)) & M;                                     \
+                    storeu(ring[ir_], _mm512_ternarylogic_epi64(R2, m3_, loadu(ring[ir_]), 0x96));       \
+                    R2 = _mm512_xor_si512(R1, m2_);                                                      \
+                    R1 = _mm512_xor_si512(R0, m1_);                                                      \
+                    R0 = m0_;                                                                            \
+                } while (0)
+
+            #if !defined(__clang__)
+            BOBCAT_SR32_STEP_MID(3u);
+            BOBCAT_SR32_STEP_MID(4u);
+            BOBCAT_SR32_STEP_MID(5u);
+            BOBCAT_SR32_STEP_MID(6u);
+            BOBCAT_SR32_STEP_MID(7u);
+            BOBCAT_SR32_STEP_MID(8u);
+            BOBCAT_SR32_STEP_MID(9u);
+            BOBCAT_SR32_STEP_MID(10u);
+            BOBCAT_SR32_STEP_MID(11u);
+            BOBCAT_SR32_STEP_MID(12u);
+            BOBCAT_SR32_STEP_MID(13u);
+            BOBCAT_SR32_STEP_MID(14u);
+            #else
+            #pragma clang loop unroll(disable)
+            for (uint32_t i = 3u; i < H - 1u; ++i) {
+                BOBCAT_SR32_STEP_MID(i);
+            }
+            #endif
+            #undef BOBCAT_SR32_STEP_MID
+
+            {
+                const Vec vc = loadu(cv[H - 1u]);
+                const Vec m0 = _mm512_gf2p8mul_epi8(fb0, vc);
+                const Vec m1 = _mm512_gf2p8mul_epi8(fb1, vc);
+                const Vec m2 = _mm512_gf2p8mul_epi8(fb2, vc);
+                const Vec m3 = _mm512_gf2p8mul_epi8(fb3, vc);
+                const uint32_t s0 = (w + H - 4u) & M;
+                const uint32_t s1 = (w + H - 3u) & M;
+                const uint32_t s2 = (w + H - 2u) & M;
+                const uint32_t s3 = (w + H - 1u) & M;
+                storeu(ring[s0], _mm512_ternarylogic_epi64(L2, m0, loadu(ring[s0]), 0x96));
+                storeu(ring[s1], _mm512_ternarylogic_epi64(_mm512_xor_si512(L1, m1), R0, loadu(ring[s1]), 0x96));
+                storeu(ring[s2], _mm512_ternarylogic_epi64(_mm512_xor_si512(L0, m2), R1, loadu(ring[s2]), 0x96));
+                storeu(ring[s3], _mm512_ternarylogic_epi64(R2, m3, loadu(ring[s3]), 0x96));
+            }
+        }
+        #if defined(__clang__)
+        #pragma clang loop unroll(disable)
+        #elif defined(__GNUC__)
+        #pragma GCC unroll 1
+        #endif
+        for (; j < k; ++j) {
+            const Vec fb = _mm512_xor_si512(_mm512_maskz_loadu_epi8(lane_mask, sc->rx_T[j]), loadu(ring[w]));
+            storeu(ring[w], fb);
+            #if defined(__clang__)
+            #pragma clang loop unroll(disable)
+            #elif defined(__GNUC__)
+            #pragma GCC unroll 1
+            #endif
+            for (uint32_t i = 0u; i < H - 1u; ++i) {
+                const Vec m = _mm512_gf2p8mul_epi8(fb, loadu(cv[i]));
+                const uint32_t a = (w + 1u + i) & M;
+                const uint32_t b = (w + M - i) & M;
+                storeu(ring[a], _mm512_xor_si512(loadu(ring[a]), m));
+                storeu(ring[b], _mm512_xor_si512(loadu(ring[b]), m));
+            }
+            const Vec m = _mm512_gf2p8mul_epi8(fb, loadu(cv[H - 1u]));
+            const uint32_t mid = (w + H) & M;
+            storeu(ring[mid], _mm512_xor_si512(loadu(ring[mid]), m));
+            w = (w + 1u) & M;
+        }
+        #if defined(__clang__)
+        #pragma clang loop unroll(disable)
+        #endif
+        for (uint32_t i = 0u; i < R; ++i) {
+            storeu(sc->par_T[i], loadu(ring[(w + i) & M]));
+        }
+    }
+
+    static inline void encode_batch64_sr_fast(
+        const Gf8Tables &, const Rs1bPlan &plan, size_t lanes, Rs1bBatch64Scratch *sc) noexcept {
+        if (plan.r == 16u) {
+            encode_batch64_sr_r16(plan, lanes, sc);
+        } else {
+            encode_batch64_sr_r32(plan, lanes, sc);
+        }
+    }
+
     static inline void encode_r32_fast(
         const Gf8Tables &gf, const Rs1bPlan &plan, const uint8_t *msg_aes, uint8_t *parity_aes) noexcept {
+        if (plan.r <= 16u) {
+            const __m128i g3 = _mm_loadu_si128(reinterpret_cast<const __m128i *>(plan.gen_aes));
+            __m128i rem = _mm_setzero_si128();
+            uint32_t j = 0u;
+            if (plan.r >= 4u) {
+                const __m128i g0 = _mm_loadu_si128(reinterpret_cast<const __m128i *>(plan.gen_step4_aes[0]));
+                const __m128i g1 = _mm_loadu_si128(reinterpret_cast<const __m128i *>(plan.gen_step4_aes[1]));
+                const __m128i g2 = _mm_loadu_si128(reinterpret_cast<const __m128i *>(plan.gen_step4_aes[2]));
+                const __m128i sh0 = _mm_setzero_si128();
+                const __m128i sh1 = _mm_set1_epi8(1);
+                const __m128i sh2 = _mm_set1_epi8(2);
+                const __m128i sh3 = _mm_set1_epi8(3);
+                for (; j + 4u <= plan.k; j += 4u) {
+                    uint32_t m4 = 0u;
+                    __builtin_memcpy(&m4, msg_aes + j, 4u);
+                    const __m128i u128 = _mm_xor_si128(rem, _mm_cvtsi32_si128(static_cast<int>(m4)));
+                    const __m128i b0 = _mm_shuffle_epi8(u128, sh0);
+                    const __m128i b1 = _mm_shuffle_epi8(u128, sh1);
+                    const __m128i b2 = _mm_shuffle_epi8(u128, sh2);
+                    const __m128i b3 = _mm_shuffle_epi8(u128, sh3);
+                    const __m128i rem_sh4 = _mm_srli_si128(rem, 4);
+                    const __m128i p01 = _mm_xor_si128(_mm_gf2p8mul_epi8(g0, b0), _mm_gf2p8mul_epi8(g1, b1));
+                    const __m128i p23 = _mm_xor_si128(_mm_gf2p8mul_epi8(g2, b2), _mm_gf2p8mul_epi8(g3, b3));
+                    #if !defined(__clang__)
+                    rem = _mm_ternarylogic_epi64(rem_sh4, p01, p23, 0x96);
+                    #else
+                    rem = _mm_xor_si128(rem_sh4, _mm_xor_si128(p01, p23));
+                    #endif
+                }
+            }
+            for (; j < plan.k; ++j) {
+                const uint8_t r0 = static_cast<uint8_t>(_mm_cvtsi128_si32(rem) & 0xFF);
+                const uint8_t fb = static_cast<uint8_t>(msg_aes[j] ^ r0);
+                rem = _mm_xor_si128(_mm_srli_si128(rem, 1), _mm_gf2p8mul_epi8(g3, _mm_set1_epi8(static_cast<char>(fb))));
+            }
+            const __mmask16 r_mask = (plan.r == 16u) ? 0xFFFFu : static_cast<__mmask16>((uint32_t{1} << plan.r) - 1u);
+            _mm_mask_storeu_epi8(parity_aes, r_mask, rem);
+            return;
+        }
         const __m256i g3 = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(plan.gen_aes));
         __m256i rem = _mm256_setzero_si256();
         uint32_t j = 0u;
@@ -365,7 +730,11 @@ struct Backend {
                 const __m256i rem_sh4 = _mm256_alignr_epi8(hi_to_lo, rem, 4);
                 const __m256i p01 = _mm256_xor_si256(_mm256_gf2p8mul_epi8(g0, b0), _mm256_gf2p8mul_epi8(g1, b1));
                 const __m256i p23 = _mm256_xor_si256(_mm256_gf2p8mul_epi8(g2, b2), _mm256_gf2p8mul_epi8(g3, b3));
+                #if !defined(__clang__)
+                rem = _mm256_ternarylogic_epi64(rem_sh4, p01, p23, 0x96);
+                #else
                 rem = _mm256_xor_si256(rem_sh4, _mm256_xor_si256(p01, p23));
+                #endif
             }
         }
         for (; j < plan.k; ++j) {

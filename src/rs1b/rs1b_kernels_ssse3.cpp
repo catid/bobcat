@@ -22,6 +22,7 @@ struct Backend {
     static inline void encode_r128_fast(const Gf8Tables &, const Rs1bPlan &, const uint8_t *, uint8_t *) noexcept {}
     static inline void store_prefix(uint8_t *, Vec, uint32_t) noexcept {}
     static constexpr bool has_r32_fast = true;
+    static constexpr bool has_batch64_sr_fast = true;
 
     static inline Vec loadu(const uint8_t *p) noexcept {
         return _mm_loadu_si128(reinterpret_cast<const __m128i *>(p));
@@ -142,36 +143,209 @@ struct Backend {
         _mm_storel_epi64(reinterpret_cast<__m128i *>(dst + 7u * dst_stride), _mm_unpackhi_epi64(c67, c67));
     }
 
+    // Self-reciprocal polynomial constant-sharing & paired-XMM ring LFSR + 128-bit palindromic B=1:
+    // Correspondence with Jeff Reid <jeffareid@jeffareid.net>
+    template <uint32_t R, bool Full64>
+    __attribute__((noinline)) static void encode_batch64_sr_ring(
+        const Gf8Tables &gf, const Rs1bPlan &plan, Rs1bBatch64Scratch *sc) noexcept {
+        constexpr uint32_t H = R >> 1u;
+        constexpr uint32_t MASK = R - 1u;
+        const uint32_t k = plan.k;
+        const Vec z = zero();
+        uint8_t (*ring)[64] = sc->par_T + 32u;
+        const Vec m0f = _mm_set1_epi8(0x0F);
+        for (size_t off = 0u; off < 64u; off += 32u) {
+            for (uint32_t i = 0u; i < R; ++i) {
+                storeu(ring[i] + off, z);
+                storeu(ring[i] + off + 16u, z);
+            }
+            const Vec act0 = Full64 ? z : loadu(sc->active_mask + off);
+            const Vec act1 = Full64 ? z : loadu(sc->active_mask + off + 16u);
+            uint32_t w = 0u;
+            for (uint32_t j = 0u; j < k; ++j) {
+                Vec msg0 = loadu(sc->rx_T[j] + off);
+                Vec msg1 = loadu(sc->rx_T[j] + off + 16u);
+                if constexpr (!Full64) {
+                    msg0 = _mm_and_si128(msg0, act0);
+                    msg1 = _mm_and_si128(msg1, act1);
+                }
+                const Vec fb0 = _mm_xor_si128(msg0, loadu(ring[w] + off));
+                const Vec fb1 = _mm_xor_si128(msg1, loadu(ring[w] + off + 16u));
+                storeu(ring[w] + off, fb0);
+                storeu(ring[w] + off + 16u, fb1);
+                const Vec lo0 = _mm_and_si128(fb0, m0f);
+                const Vec hi0 = _mm_and_si128(_mm_srli_epi16(fb0, 4), m0f);
+                const Vec lo1 = _mm_and_si128(fb1, m0f);
+                const Vec hi1 = _mm_and_si128(_mm_srli_epi16(fb1, 4), m0f);
+                for (uint32_t i = 0u; i + 1u < H; ++i) {
+                    const uint8_t c = plan.gen_aes[i];
+                    const Vec tlo = loadu(gf.mul_lo16[c]);
+                    const Vec thi = loadu(gf.mul_hi16[c]);
+                    const Vec m0 = _mm_xor_si128(_mm_shuffle_epi8(tlo, lo0), _mm_shuffle_epi8(thi, hi0));
+                    const Vec m1 = _mm_xor_si128(_mm_shuffle_epi8(tlo, lo1), _mm_shuffle_epi8(thi, hi1));
+                    const uint32_t a = (w + 1u + i) & MASK;
+                    const uint32_t b = (w + R - 1u - i) & MASK;
+                    storeu(ring[a] + off,       _mm_xor_si128(loadu(ring[a] + off),       m0));
+                    storeu(ring[a] + off + 16u, _mm_xor_si128(loadu(ring[a] + off + 16u), m1));
+                    storeu(ring[b] + off,       _mm_xor_si128(loadu(ring[b] + off),       m0));
+                    storeu(ring[b] + off + 16u, _mm_xor_si128(loadu(ring[b] + off + 16u), m1));
+                }
+                {
+                    const uint8_t c = plan.gen_aes[H - 1u];
+                    const Vec tlo = loadu(gf.mul_lo16[c]);
+                    const Vec thi = loadu(gf.mul_hi16[c]);
+                    const Vec m0 = _mm_xor_si128(_mm_shuffle_epi8(tlo, lo0), _mm_shuffle_epi8(thi, hi0));
+                    const Vec m1 = _mm_xor_si128(_mm_shuffle_epi8(tlo, lo1), _mm_shuffle_epi8(thi, hi1));
+                    const uint32_t mid = (w + H) & MASK;
+                    storeu(ring[mid] + off,       _mm_xor_si128(loadu(ring[mid] + off),       m0));
+                    storeu(ring[mid] + off + 16u, _mm_xor_si128(loadu(ring[mid] + off + 16u), m1));
+                }
+                w = (w + 1u) & MASK;
+            }
+            for (uint32_t i = 0u; i < R; ++i) {
+                const uint32_t idx = (w + i) & MASK;
+                storeu(sc->par_T[i] + off,       loadu(ring[idx] + off));
+                storeu(sc->par_T[i] + off + 16u, loadu(ring[idx] + off + 16u));
+            }
+        }
+    }
+
+    static inline void encode_batch64_sr_fast(
+        const Gf8Tables &gf, const Rs1bPlan &plan, size_t lanes, Rs1bBatch64Scratch *sc) noexcept {
+        if (plan.r == 16u) {
+            if (lanes == 64u) {
+                encode_batch64_sr_ring<16u, true>(gf, plan, sc);
+            } else {
+                encode_batch64_sr_ring<16u, false>(gf, plan, sc);
+            }
+        } else {
+            if (lanes == 64u) {
+                encode_batch64_sr_ring<32u, true>(gf, plan, sc);
+            } else {
+                encode_batch64_sr_ring<32u, false>(gf, plan, sc);
+            }
+        }
+    }
+
     static inline void encode_r32_fast(
         const Gf8Tables &gf, const Rs1bPlan &plan, const uint8_t *msg_aes, uint8_t *parity_aes) noexcept {
-        const Vec glo = loadu(plan.gen_aes);
-        const Vec ghi = loadu(plan.gen_aes + 16u);
+        const Vec m0f = _mm_set1_epi8(0x0F);
+        const Vec g3_lo = loadu(plan.gen_aes);
+        const Vec g3_lo_l = _mm_and_si128(g3_lo, m0f);
+        const Vec g3_lo_h = _mm_and_si128(_mm_srli_epi16(g3_lo, 4), m0f);
+        auto mul_spl = [&](Vec xlo, Vec xhi, uint8_t c) noexcept -> Vec {
+            const Vec tlo = loadu(gf.mul_lo16[c]);
+            const Vec thi = loadu(gf.mul_hi16[c]);
+            return _mm_xor_si128(_mm_shuffle_epi8(tlo, xlo), _mm_shuffle_epi8(thi, xhi));
+        };
+        if (plan.r <= 16u) {
+            Vec rlo = zero();
+            uint32_t j = 0u;
+            if (plan.r >= 4u) {
+                const Vec g0 = loadu(plan.gen_step4_aes[0]);
+                const Vec g1 = loadu(plan.gen_step4_aes[1]);
+                const Vec g2 = loadu(plan.gen_step4_aes[2]);
+                const Vec g0_l = _mm_and_si128(g0, m0f), g0_h = _mm_and_si128(_mm_srli_epi16(g0, 4), m0f);
+                const Vec g1_l = _mm_and_si128(g1, m0f), g1_h = _mm_and_si128(_mm_srli_epi16(g1, 4), m0f);
+                const Vec g2_l = _mm_and_si128(g2, m0f), g2_h = _mm_and_si128(_mm_srli_epi16(g2, 4), m0f);
+                for (; j + 4u <= plan.k; j += 4u) {
+                    uint32_t m4 = 0u;
+                    __builtin_memcpy(&m4, msg_aes + j, 4u);
+                    const uint32_t u4 = static_cast<uint32_t>(_mm_cvtsi128_si32(rlo)) ^ m4;
+                    const Vec s = _mm_srli_si128(rlo, 4);
+                    const Vec p01 = _mm_xor_si128(
+                        mul_spl(g0_l, g0_h, static_cast<uint8_t>(u4 & 0xFFu)),
+                        mul_spl(g1_l, g1_h, static_cast<uint8_t>((u4 >> 8u) & 0xFFu)));
+                    const Vec p23 = _mm_xor_si128(
+                        mul_spl(g2_l, g2_h, static_cast<uint8_t>((u4 >> 16u) & 0xFFu)),
+                        mul_spl(g3_lo_l, g3_lo_h, static_cast<uint8_t>((u4 >> 24u) & 0xFFu)));
+                    rlo = _mm_xor_si128(s, _mm_xor_si128(p01, p23));
+                }
+            }
+            for (; j < plan.k; ++j) {
+                const uint8_t r0 = static_cast<uint8_t>(_mm_cvtsi128_si32(rlo) & 0xFF);
+                const uint8_t fb = static_cast<uint8_t>(msg_aes[j] ^ r0);
+                rlo = _mm_xor_si128(_mm_srli_si128(rlo, 1), mul_spl(g3_lo_l, g3_lo_h, fb));
+            }
+            if (plan.r == 16u) {
+                storeu(parity_aes, rlo);
+            } else {
+                alignas(16) uint8_t tmp[16];
+                storeu(tmp, rlo);
+                __builtin_memcpy(parity_aes, tmp, plan.r);
+            }
+            return;
+        }
+        const Vec g3_hi = loadu(plan.gen_aes + 16u);
+        const Vec g3_hi_l = _mm_and_si128(g3_hi, m0f);
+        const Vec g3_hi_h = _mm_and_si128(_mm_srli_epi16(g3_hi, 4), m0f);
         Vec rlo = zero();
         Vec rhi = zero();
-        for (uint32_t j = 0u; j < plan.k; ++j) {
+        uint32_t j = 0u;
+        if (plan.r >= 4u) {
+            // 4-byte-step branchless SSSE3 LFSR (breaks serial movd dependency 4x);
+            // when r==32 & self-reciprocal, u3*g3_hi reuses palindromic reverse of u3*g3_lo:
+            // Correspondence with Jeff Reid <jeffareid@jeffareid.net>
+            alignas(16) static constexpr uint8_t kRev15[16] = {
+                14u, 13u, 12u, 11u, 10u, 9u, 8u, 7u, 6u, 5u, 4u, 3u, 2u, 1u, 0u, 0x80u
+            };
+            const Vec rev15 = loadu(kRev15);
+            const bool sr32 = (plan.is_self_reciprocal != 0u && plan.r == 32u);
+            for (; j + 4u <= plan.k; j += 4u) {
+                uint32_t m4 = 0u;
+                __builtin_memcpy(&m4, msg_aes + j, 4u);
+                const uint32_t u4 = static_cast<uint32_t>(_mm_cvtsi128_si32(rlo)) ^ m4;
+                const uint8_t u0 = static_cast<uint8_t>(u4 & 0xFFu);
+                const uint8_t u1 = static_cast<uint8_t>((u4 >> 8u) & 0xFFu);
+                const uint8_t u2 = static_cast<uint8_t>((u4 >> 16u) & 0xFFu);
+                const uint8_t u3 = static_cast<uint8_t>((u4 >> 24u) & 0xFFu);
+                Vec nlo = _mm_alignr_epi8(rhi, rlo, 4);
+                Vec nhi = _mm_srli_si128(rhi, 4);
+                {
+                    const Vec tlo = loadu(gf.mul_lo16[u0]), thi = loadu(gf.mul_hi16[u0]);
+                    nlo = _mm_xor_si128(nlo, nibble_map(loadu(plan.gen_step4_aes[0]), tlo, thi));
+                    nhi = _mm_xor_si128(nhi, nibble_map(loadu(plan.gen_step4_aes[0] + 16u), tlo, thi));
+                }
+                {
+                    const Vec tlo = loadu(gf.mul_lo16[u1]), thi = loadu(gf.mul_hi16[u1]);
+                    nlo = _mm_xor_si128(nlo, nibble_map(loadu(plan.gen_step4_aes[1]), tlo, thi));
+                    nhi = _mm_xor_si128(nhi, nibble_map(loadu(plan.gen_step4_aes[1] + 16u), tlo, thi));
+                }
+                {
+                    const Vec tlo = loadu(gf.mul_lo16[u2]), thi = loadu(gf.mul_hi16[u2]);
+                    nlo = _mm_xor_si128(nlo, nibble_map(loadu(plan.gen_step4_aes[2]), tlo, thi));
+                    nhi = _mm_xor_si128(nhi, nibble_map(loadu(plan.gen_step4_aes[2] + 16u), tlo, thi));
+                }
+                {
+                    const Vec tlo = loadu(gf.mul_lo16[u3]), thi = loadu(gf.mul_hi16[u3]);
+                    const Vec p3_lo = _mm_xor_si128(_mm_shuffle_epi8(tlo, g3_lo_l), _mm_shuffle_epi8(thi, g3_lo_h));
+                    const Vec p3_hi = sr32
+                        ? _mm_or_si128(_mm_shuffle_epi8(p3_lo, rev15), _mm_slli_si128(_mm_cvtsi32_si128(static_cast<int>(u3)), 15))
+                        : _mm_xor_si128(_mm_shuffle_epi8(tlo, g3_hi_l), _mm_shuffle_epi8(thi, g3_hi_h));
+                    nlo = _mm_xor_si128(nlo, p3_lo);
+                    nhi = _mm_xor_si128(nhi, p3_hi);
+                }
+                rlo = nlo;
+                rhi = nhi;
+            }
+        }
+        for (; j < plan.k; ++j) {
             const uint8_t r0 = static_cast<uint8_t>(_mm_cvtsi128_si32(rlo) & 0xFF);
             const uint8_t fb = static_cast<uint8_t>(msg_aes[j] ^ r0);
             const Vec s_lo = _mm_alignr_epi8(rhi, rlo, 1);
             const Vec s_hi = _mm_srli_si128(rhi, 1);
-            if (fb != 0u) {
-                const Vec tlo = loadu(gf.mul_lo16[fb]);
-                const Vec thi = loadu(gf.mul_hi16[fb]);
-                rlo = _mm_xor_si128(s_lo, nibble_map(glo, tlo, thi));
-                rhi = _mm_xor_si128(s_hi, nibble_map(ghi, tlo, thi));
-            } else {
-                rlo = s_lo;
-                rhi = s_hi;
-            }
+            const Vec tlo = loadu(gf.mul_lo16[fb]), thi = loadu(gf.mul_hi16[fb]);
+            rlo = _mm_xor_si128(s_lo, _mm_xor_si128(_mm_shuffle_epi8(tlo, g3_lo_l), _mm_shuffle_epi8(thi, g3_lo_h)));
+            rhi = _mm_xor_si128(s_hi, _mm_xor_si128(_mm_shuffle_epi8(tlo, g3_hi_l), _mm_shuffle_epi8(thi, g3_hi_h)));
         }
         if (plan.r == 32u) {
             storeu(parity_aes, rlo);
             storeu(parity_aes + 16u, rhi);
         } else {
-            for (uint32_t i = 0u; i < plan.r; ++i) {
-                const Vec src = (i < 16u) ? rlo : rhi;
-                const Vec shf = _mm_shuffle_epi8(src, _mm_cvtsi32_si128(static_cast<int>(i & 15u)));
-                parity_aes[i] = static_cast<uint8_t>(_mm_cvtsi128_si32(shf) & 0xFF);
-            }
+            alignas(16) uint8_t tmp[32];
+            storeu(tmp, rlo);
+            storeu(tmp + 16u, rhi);
+            __builtin_memcpy(parity_aes, tmp, plan.r);
         }
     }
 

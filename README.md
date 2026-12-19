@@ -109,6 +109,10 @@ int main(void) {
 - **[`proofs/bobcat_bounds/README.md`](proofs/bobcat_bounds/README.md)** — Self-contained zero-Mathlib **Lean 4** suite closing all **`64 / 64`** public theorems (`0` custom axioms, automated `AxiomAudit.lean` kernel verification).
 - **[`include/bobcat/bobcat.h`](include/bobcat/bobcat.h)** — Frozen 50-symbol `BOBCAT_1.0` C99 public API header.
 
+## Acknowledgments
+
+- **Self-Reciprocal CCSDS Reed-Solomon Kernels:** Constant-sharing palindromic LFSR schedules and register-resident ring layouts — Correspondence with Jeff Reid <jeffareid@jeffareid.net>.
+
 ## License
 
 `BSD-3-Clause` — see [`LICENSE`](LICENSE).

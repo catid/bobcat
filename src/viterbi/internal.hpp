@@ -15,6 +15,7 @@ namespace bobcat::viterbi {
 // Dual-basis CCSDS RS(255, 223) over GF(2^8)/0x187, fcr=112, prim=11
 void ccsds_rs255_223_encode_dual(
     const ViterbiKernelTable &vtbl,
+    uint32_t active_isa,
     const uint8_t *msg_dual_223,
     uint8_t *cw_dual_255) noexcept;
 
@@ -23,6 +24,7 @@ void ccsds_rs255_223_encode_dual(
 // Outputs surviving field check rank = 32 - (2 * locator_err_deg + eras_count).
 bool ccsds_rs255_223_decode_dual(
     const ViterbiKernelTable &vtbl,
+    uint32_t active_isa,
     const uint8_t *rx_dual_255,
     const uint8_t *eras_positions,
     uint32_t eras_count,

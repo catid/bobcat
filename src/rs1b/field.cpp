@@ -153,6 +153,19 @@ constexpr void populate_plan_constexpr(
         out_plan->gen_aes[i] = poly[i + 1u];
         out_plan->gen_step4_aes[3][i] = poly[i + 1u];
     }
+    // Self-reciprocal polynomial detection (g_0 = 1 and g_i = g_{r-i} in descending gen_aes[0..r-1]):
+    // Correspondence with Jeff Reid <jeffareid@jeffareid.net>
+    uint32_t self_recip = (r >= 2u && out_plan->gen_aes[r - 1u] == 1u) ? 1u : 0u;
+    if (self_recip != 0u) {
+        const uint32_t half_pairs = (r - 1u) >> 1u;
+        for (uint32_t i = 0u; i < half_pairs; ++i) {
+            if (out_plan->gen_aes[i] != out_plan->gen_aes[r - 2u - i]) {
+                self_recip = 0u;
+                break;
+            }
+        }
+    }
+    out_plan->is_self_reciprocal = self_recip;
     for (int step = 2; step >= 0; --step) {
         const uint8_t *prv = out_plan->gen_step4_aes[step + 1];
         uint8_t *cur = out_plan->gen_step4_aes[step];
@@ -189,7 +202,7 @@ consteval Rs1bPlan make_static_plan(
     return pl;
 }
 
-static constexpr size_t kNumCachedPlans = 14u;
+static constexpr size_t kNumCachedPlans = 15u;
 alignas(64) static constexpr Rs1bPlan kCachedPlans[kNumCachedPlans] = {
     make_static_plan(kRep11DPoly, 15u,  13u,  0u,   1u),  // IL2P 15/13
     make_static_plan(kRep11DPoly, 26u,  19u,  0u,   1u),  // QR 26/19
@@ -204,6 +217,7 @@ alignas(64) static constexpr Rs1bPlan kCachedPlans[kNumCachedPlans] = {
     make_static_plan(kRep12DPoly, 243u, 175u, 1u,   1u),  // ECC 200 / Aztec-8 243/175
     make_static_plan(kRep187Poly, 255u, 223u, 112u, 11u), // CCSDS 255/223 poly
     make_static_plan(kRep187Dual, 255u, 223u, 112u, 11u), // CCSDS 255/223 dual
+    make_static_plan(kRep187Poly, 255u, 239u, 120u, 11u), // CCSDS 255/239 poly
     make_static_plan(kRep187Dual, 255u, 239u, 120u, 11u), // CCSDS 255/239 dual
 };
 
@@ -261,6 +275,10 @@ static inline bool is_coprime_255(uint32_t prim) noexcept {
 
 const Cimbar155ParityTable &cimbar155_parity_table() noexcept {
     return kCimbar155ParityTable;
+}
+
+const Rs1bPlan &ccsds_poly_255_223_plan() noexcept {
+    return kCachedPlans[11];
 }
 
 const Gf8Tables &gf8_tables() noexcept {
@@ -362,6 +380,7 @@ alignas(64) static constexpr uint64_t kCachedPlanKeys[kNumCachedPlans] = {
     pack_rs1b_plan_key(kRep12DPoly, 243u, 175u, 1u,   1u),
     pack_rs1b_plan_key(kRep187Poly, 255u, 223u, 112u, 11u),
     pack_rs1b_plan_key(kRep187Dual, 255u, 223u, 112u, 11u),
+    pack_rs1b_plan_key(kRep187Poly, 255u, 239u, 120u, 11u),
     pack_rs1b_plan_key(kRep187Dual, 255u, 239u, 120u, 11u),
 };
 

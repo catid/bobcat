@@ -22,6 +22,7 @@ struct Backend {
     static inline void encode_r128_fast(const Gf8Tables &, const Rs1bPlan &, const uint8_t *, uint8_t *) noexcept {}
     static inline void store_prefix(uint8_t *, Vec, uint32_t) noexcept {}
     static constexpr bool has_r32_fast = true;
+    static constexpr bool has_batch64_sr_fast = true;
 
     static inline Vec loadu(const uint8_t *p) noexcept {
         return _mm256_loadu_si256(reinterpret_cast<const __m256i *>(p));
@@ -178,8 +179,219 @@ struct Backend {
         _mm_storel_epi64(reinterpret_cast<__m128i *>(dst + 7u * dst_stride), _mm_unpackhi_epi64(c67, c67));
     }
 
+    // 4-step streaming self-reciprocal circular-ring LFSR (r=16 & r=32, AVX2+GFNI):
+    // Correspondence with Jeff Reid <jeffareid@jeffareid.net>
+    // Halves vgf2p8mulb vs baseline 4-step, cuts vpbroadcastb 8x, keeps a 1-2 KiB hot L1D ring,
+    // and fits in 13 YMM registers with 0 spills on both GCC-13 and Clang-20.
+    template <uint32_t R, bool Full64>
+    __attribute__((noinline)) static void encode_batch64_sr4_ring(
+        const Rs1bPlan &plan, Rs1bBatch64Scratch *sc) noexcept {
+        static_assert(R == 16u || R == 32u);
+        constexpr uint32_t H = R / 2u;
+        constexpr uint32_t M = R - 1u;
+        const uint32_t k = plan.k;
+        const Vec z = zero();
+        uint8_t (*ring)[64] = sc->par_T + 32u;
+        const uint8_t *gen = plan.gen_aes;
+        for (size_t off = 0u; off < 64u; off += 32u) {
+            #if defined(__clang__)
+            #pragma clang loop unroll(disable)
+            #endif
+            for (uint32_t i = 0u; i < R; ++i) {
+                storeu(ring[i] + off, z);
+            }
+            const Vec act = Full64 ? z : loadu(sc->active_mask + off);
+            auto load_msg = [&](uint32_t row) noexcept -> Vec {
+                Vec v = loadu(sc->rx_T[row] + off);
+                if constexpr (!Full64) {
+                    v = _mm256_and_si256(v, act);
+                }
+                return v;
+            };
+            uint32_t w = 0u;
+            uint32_t j = 0u;
+            #if defined(__clang__)
+            #pragma clang loop unroll(disable)
+            #endif
+            for (; j + 4u <= k; j += 4u) {
+                const Vec vc0 = set1(gen[0]);
+                const Vec vc1 = set1(gen[1]);
+                const Vec vc2 = set1(gen[2]);
+                const Vec fb0 = _mm256_xor_si256(load_msg(j + 0u), loadu(ring[w + 0u] + off));
+                const Vec m0_0 = _mm256_gf2p8mul_epi8(fb0, vc0);
+                const Vec fb1 = _mm256_xor_si256(_mm256_xor_si256(load_msg(j + 1u), loadu(ring[w + 1u] + off)), m0_0);
+                const Vec m0_1 = _mm256_gf2p8mul_epi8(fb0, vc1);
+                const Vec m1_0 = _mm256_gf2p8mul_epi8(fb1, vc0);
+                const Vec fb2 = _mm256_xor_si256(
+                    _mm256_xor_si256(load_msg(j + 2u), loadu(ring[w + 2u] + off)),
+                    _mm256_xor_si256(m0_1, m1_0));
+                const Vec m0_2 = _mm256_gf2p8mul_epi8(fb0, vc2);
+                const Vec m1_1 = _mm256_gf2p8mul_epi8(fb1, vc1);
+                const Vec m2_0 = _mm256_gf2p8mul_epi8(fb2, vc0);
+                const Vec fb3 = _mm256_xor_si256(
+                    _mm256_xor_si256(load_msg(j + 3u), loadu(ring[w + 3u] + off)),
+                    _mm256_xor_si256(m0_2, _mm256_xor_si256(m1_1, m2_0)));
+
+                const Vec m3_0 = _mm256_gf2p8mul_epi8(fb3, vc0);
+                storeu(ring[w + 3u] + off, fb3);
+                storeu(ring[w + 2u] + off, _mm256_xor_si256(fb2, m3_0));
+                Vec L0 = m3_0;
+                Vec R2 = _mm256_xor_si256(fb1, m2_0);
+                Vec R1 = _mm256_xor_si256(fb0, m1_0);
+                Vec R0 = m0_0;
+
+                const Vec m2_1 = _mm256_gf2p8mul_epi8(fb2, vc1);
+                const Vec m3_1 = _mm256_gf2p8mul_epi8(fb3, vc1);
+                storeu(ring[w + 1u] + off, _mm256_xor_si256(R2, m3_1));
+                Vec L1 = _mm256_xor_si256(L0, m2_1);
+                L0 = m3_1;
+                R2 = _mm256_xor_si256(R1, m2_1);
+                R1 = _mm256_xor_si256(R0, m1_1);
+                R0 = m0_1;
+
+                const Vec m1_2 = _mm256_gf2p8mul_epi8(fb1, vc2);
+                const Vec m2_2 = _mm256_gf2p8mul_epi8(fb2, vc2);
+                const Vec m3_2 = _mm256_gf2p8mul_epi8(fb3, vc2);
+                storeu(ring[w + 0u] + off, _mm256_xor_si256(R2, m3_2));
+                Vec L2 = _mm256_xor_si256(L1, m1_2);
+                L1 = _mm256_xor_si256(L0, m2_2);
+                L0 = m3_2;
+                R2 = _mm256_xor_si256(R1, m2_2);
+                R1 = _mm256_xor_si256(R0, m1_2);
+                R0 = m0_2;
+
+                w = (w + 4u) & M;
+                #if defined(__clang__)
+                #pragma clang loop unroll(disable)
+                #endif
+                for (uint32_t i = 3u; i < H - 1u; ++i) {
+                    const Vec vc = set1(gen[i]);
+                    const Vec m0 = _mm256_gf2p8mul_epi8(fb0, vc);
+                    const Vec m1 = _mm256_gf2p8mul_epi8(fb1, vc);
+                    const Vec m2 = _mm256_gf2p8mul_epi8(fb2, vc);
+                    const Vec m3 = _mm256_gf2p8mul_epi8(fb3, vc);
+
+                    const uint32_t il = (w + (i - 3u)) & M;
+                    storeu(ring[il] + off, _mm256_xor_si256(loadu(ring[il] + off), _mm256_xor_si256(L2, m0)));
+                    L2 = _mm256_xor_si256(L1, m1);
+                    L1 = _mm256_xor_si256(L0, m2);
+                    L0 = m3;
+
+                    const uint32_t ir = (w + (R - 2u) - i) & M;
+                    storeu(ring[ir] + off, _mm256_xor_si256(loadu(ring[ir] + off), _mm256_xor_si256(R2, m3)));
+                    R2 = _mm256_xor_si256(R1, m2);
+                    R1 = _mm256_xor_si256(R0, m1);
+                    R0 = m0;
+                }
+                {
+                    const Vec vc = set1(gen[H - 1u]);
+                    const Vec m0 = _mm256_gf2p8mul_epi8(fb0, vc);
+                    const Vec m1 = _mm256_gf2p8mul_epi8(fb1, vc);
+                    const Vec m2 = _mm256_gf2p8mul_epi8(fb2, vc);
+                    const Vec m3 = _mm256_gf2p8mul_epi8(fb3, vc);
+                    const uint32_t s0 = (w + H - 4u) & M;
+                    const uint32_t s1 = (w + H - 3u) & M;
+                    const uint32_t s2 = (w + H - 2u) & M;
+                    const uint32_t s3 = (w + H - 1u) & M;
+                    storeu(ring[s0] + off, _mm256_xor_si256(loadu(ring[s0] + off), _mm256_xor_si256(L2, m0)));
+                    storeu(ring[s1] + off, _mm256_xor_si256(loadu(ring[s1] + off), _mm256_xor_si256(_mm256_xor_si256(L1, m1), R0)));
+                    storeu(ring[s2] + off, _mm256_xor_si256(loadu(ring[s2] + off), _mm256_xor_si256(_mm256_xor_si256(L0, m2), R1)));
+                    storeu(ring[s3] + off, _mm256_xor_si256(loadu(ring[s3] + off), _mm256_xor_si256(R2, m3)));
+                }
+            }
+            #if defined(__clang__)
+            #pragma clang loop unroll(disable)
+            #endif
+            for (; j < k; ++j) {
+                const Vec fb = _mm256_xor_si256(load_msg(j), loadu(ring[w] + off));
+                storeu(ring[w] + off, fb);
+                #if defined(__clang__)
+                #pragma clang loop unroll(disable)
+                #endif
+                for (uint32_t i = 0u; i < H - 1u; ++i) {
+                    const Vec m = _mm256_gf2p8mul_epi8(fb, set1(gen[i]));
+                    const uint32_t a = (w + 1u + i) & M;
+                    const uint32_t b = (w + M - i) & M;
+                    storeu(ring[a] + off, _mm256_xor_si256(loadu(ring[a] + off), m));
+                    storeu(ring[b] + off, _mm256_xor_si256(loadu(ring[b] + off), m));
+                }
+                const Vec m = _mm256_gf2p8mul_epi8(fb, set1(gen[H - 1u]));
+                const uint32_t mid = (w + H) & M;
+                storeu(ring[mid] + off, _mm256_xor_si256(loadu(ring[mid] + off), m));
+                w = (w + 1u) & M;
+            }
+            #if defined(__clang__)
+            #pragma clang loop unroll(disable)
+            #endif
+            for (uint32_t i = 0u; i < R; ++i) {
+                storeu(sc->par_T[i] + off, loadu(ring[(w + i) & M] + off));
+            }
+        }
+    }
+
+    static inline void encode_batch64_sr_fast(
+        const Gf8Tables &gf, const Rs1bPlan &plan, size_t lanes, Rs1bBatch64Scratch *sc) noexcept {
+        (void)gf;
+        if (plan.r == 16u) {
+            if (lanes == 64u) {
+                encode_batch64_sr4_ring<16u, true>(plan, sc);
+            } else {
+                encode_batch64_sr4_ring<16u, false>(plan, sc);
+            }
+        } else {
+            if (lanes == 64u) {
+                encode_batch64_sr4_ring<32u, true>(plan, sc);
+            } else {
+                encode_batch64_sr4_ring<32u, false>(plan, sc);
+            }
+        }
+    }
+
+    __attribute__((noinline)) static void encode_r16_fast(
+        const Gf8Tables &gf, const Rs1bPlan &plan, const uint8_t *msg_aes, uint8_t *parity_aes) noexcept {
+        (void)gf;
+
+            const __m128i g3 = _mm_loadu_si128(reinterpret_cast<const __m128i *>(plan.gen_aes));
+            __m128i rem = _mm_setzero_si128();
+            uint32_t j = 0u;
+            if (plan.r >= 4u) {
+                const __m128i g0 = _mm_loadu_si128(reinterpret_cast<const __m128i *>(plan.gen_step4_aes[0]));
+                const __m128i g1 = _mm_loadu_si128(reinterpret_cast<const __m128i *>(plan.gen_step4_aes[1]));
+                const __m128i g2 = _mm_loadu_si128(reinterpret_cast<const __m128i *>(plan.gen_step4_aes[2]));
+                const __m128i sh0 = _mm_setzero_si128();
+                const __m128i sh1 = _mm_set1_epi8(1);
+                const __m128i sh2 = _mm_set1_epi8(2);
+                const __m128i sh3 = _mm_set1_epi8(3);
+                for (; j + 4u <= plan.k; j += 4u) {
+                    uint32_t m4 = 0u;
+                    __builtin_memcpy(&m4, msg_aes + j, 4u);
+                    const __m128i u128 = _mm_xor_si128(rem, _mm_cvtsi32_si128(static_cast<int>(m4)));
+                    const __m128i b0 = _mm_shuffle_epi8(u128, sh0);
+                    const __m128i b1 = _mm_shuffle_epi8(u128, sh1);
+                    const __m128i b2 = _mm_shuffle_epi8(u128, sh2);
+                    const __m128i b3 = _mm_shuffle_epi8(u128, sh3);
+                    const __m128i rem_sh4 = _mm_srli_si128(rem, 4);
+                    const __m128i p01 = _mm_xor_si128(_mm_gf2p8mul_epi8(g0, b0), _mm_gf2p8mul_epi8(g1, b1));
+                    const __m128i p23 = _mm_xor_si128(_mm_gf2p8mul_epi8(g2, b2), _mm_gf2p8mul_epi8(g3, b3));
+                    rem = _mm_xor_si128(rem_sh4, _mm_xor_si128(p01, p23));
+                }
+            }
+            for (; j < plan.k; ++j) {
+                const uint8_t r0 = static_cast<uint8_t>(_mm_cvtsi128_si32(rem) & 0xFF);
+                const uint8_t fb = static_cast<uint8_t>(msg_aes[j] ^ r0);
+                rem = _mm_xor_si128(_mm_srli_si128(rem, 1), _mm_gf2p8mul_epi8(g3, _mm_set1_epi8(static_cast<char>(fb))));
+            }
+            alignas(16) uint8_t tmp[16];
+            _mm_storeu_si128(reinterpret_cast<__m128i *>(tmp), rem);
+            __builtin_memcpy(parity_aes, tmp, plan.r);
+    }
+
     static inline void encode_r32_fast(
         const Gf8Tables &gf, const Rs1bPlan &plan, const uint8_t *msg_aes, uint8_t *parity_aes) noexcept {
+        if (plan.r <= 16u) {
+            encode_r16_fast(gf, plan, msg_aes, parity_aes);
+            return;
+        }
         const Vec g3 = loadu(plan.gen_aes);
         Vec rem = zero();
         uint32_t j = 0u;

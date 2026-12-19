@@ -1931,7 +1931,7 @@ bobcat_status_t viterbi_wava_encode_entry(
             for (uint32_t j = 0u; j < 223u; ++j) {
                 lane_msg[j] = in_bytes[j * I + lane];
             }
-            ccsds_rs255_223_encode_dual(*vtbl, lane_msg, lane_cw);
+            ccsds_rs255_223_encode_dual(*vtbl, ctx->active_isa, lane_msg, lane_cw);
             for (uint32_t j = 0u; j < 255u; ++j) {
                 trellis_in[j * I + lane] = lane_cw[j];
             }
@@ -2665,7 +2665,7 @@ bobcat_status_t viterbi_wava_decode_ccsds_entry(
             }
             uint32_t lane_byte_rank = 0u;
             const uint8_t *ep = (eras_cnt > 0u) ? lane_eras[lane] : nullptr;
-            if (!ccsds_rs255_223_decode_dual(*vtbl, lane_in, ep, eras_cnt, corr_lanes[lane], &lane_byte_rank)) {
+            if (!ccsds_rs255_223_decode_dual(*vtbl, ctx->active_isa, lane_in, ep, eras_cnt, corr_lanes[lane], &lane_byte_rank)) {
                 return;
             }
             total_res_bits += 8u * lane_byte_rank;
