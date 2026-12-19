@@ -12,7 +12,11 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#if defined(__linux__)
 #include <sched.h>
+#elif defined(__APPLE__)
+#include <pthread.h>
+#endif
 #include <vector>
 
 #if defined(__SANITIZE_THREAD__) || defined(__SANITIZE_ADDRESS__)
@@ -44,6 +48,7 @@ static void *alloc_ws(size_t bytes) {
 }
 
 static void pin_to_single_core() {
+#if defined(__linux__)
     cpu_set_t set;
     CPU_ZERO(&set);
     // Prefer core 2 (avoiding core 0 IRQ jitter) if available in current mask
@@ -70,6 +75,10 @@ static void pin_to_single_core() {
             (void)sched_setaffinity(0, sizeof(set), &set);
         }
     }
+#elif defined(__APPLE__)
+    // A scheduling preference only. Darwin offers no Linux-style core pin.
+    (void)pthread_set_qos_class_self_np(QOS_CLASS_USER_INITIATED, 0);
+#endif
 }
 
 template <typename Fn>

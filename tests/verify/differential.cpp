@@ -195,6 +195,27 @@ int main() {
     }
     CHECK(num_active >= 2u); // At least AUTO and SCALAR
 
+    // Unit scaling must still flag the reserved minimum in any SIMD lane
+    // or in the scalar tail. A minimum-free input must clear the flag.
+    for (size_t a = 0; a < num_active; ++a) {
+        for (size_t pos = 0; pos <= 17; ++pos) {
+            int8_t raw8[17]{};
+            int16_t raw16[17]{}, out[17]{};
+            for (size_t i = 0; i < 17; ++i) {
+                raw8[i] = i == pos ? -128 : static_cast<int>(i) - 8;
+                raw16[i] = i == pos ? -32768 : (static_cast<int>(i) - 8) * 4095;
+            }
+            uint32_t clamped = 99u;
+            active[a].tbl->normalize_llr(raw8, 17, 0, 65536, out, &clamped);
+            CHECK(clamped == (pos < 17));
+            for (size_t i = 0; i < 17; ++i) CHECK(out[i] == 32 * std::max<int>(-127, raw8[i]));
+            clamped = 99u;
+            active[a].tbl->normalize_llr(raw16, 17, 1, 65536, out, &clamped);
+            CHECK(clamped == (pos < 17));
+            for (size_t i = 0; i < 17; ++i) CHECK(out[i] == std::max<int>(-32767, raw16[i]));
+        }
+    }
+
     static const size_t kLengths[14] = {
         1u, 7u, 15u, 16u, 31u, 32u, 63u, 64u, 65u, 127u, 128u, 255u, 257u, 513u
     };

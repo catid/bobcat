@@ -155,7 +155,7 @@ def _is_kernel_tu_path(pk: str) -> bool:
     return "_kernels_" in bn
 
 
-SELF_TEST_COUNT = 38
+SELF_TEST_COUNT = 40
 
 
 def check_source_map(files: Dict[str, str]) -> List[str]:
@@ -494,6 +494,11 @@ def load_repo_files_for_source_check(source_dir: Path) -> Dict[str, str]:
     return out
 
 
+def macho_exports_match(output: str, expected: List[str]) -> bool:
+    found = re.findall(r"^[0-9a-fA-F]+\s+T\s+_(\w+)$", output, re.MULTILINE)
+    return len(found) == len(output.splitlines()) and sorted(found) == sorted(expected)
+
+
 def check_build_dir_artifacts(source_dir: Path, build_dir: Path) -> List[str]:
     errors: List[str] = []
     cc_path = build_dir / "compile_commands.json"
@@ -535,6 +540,15 @@ def check_build_dir_artifacts(source_dir: Path, build_dir: Path) -> List[str]:
             expected = {ln.strip() for ln in (source_dir / "abi/exports.txt").read_text(encoding="utf-8").splitlines() if ln.strip()}
             if found != expected:
                 errors.append(f"{so_cands[0]}: dynamic @@BOBCAT_1.0 exports {len(found)} != expected {len(expected)}")
+    for dylib in sorted({p.resolve() for p in build_dir.glob("libbobcat*.dylib")}):
+        nm = shutil.which("llvm-nm") or shutil.which("llvm-nm-18") or shutil.which("nm")
+        if not nm:
+            errors.append(f"{dylib}: missing nm for Mach-O ABI check")
+            continue
+        proc = subprocess.run([nm, "-gU", str(dylib)], capture_output=True, text=True)
+        expected = (source_dir / "abi/exports.txt").read_text(encoding="utf-8").split()
+        if proc.returncode or not macho_exports_match(proc.stdout, expected):
+            errors.append(f"{dylib}: Mach-O exports do not match abi/exports.txt")
     return errors
 
 
@@ -777,6 +791,11 @@ def run_selftest(repo_root: Path) -> None:
             failures.append(msg)
 
     base_files = load_repo_files_for_source_check(repo_root)
+    exports = base_files["abi/exports.txt"].split()
+    macho = "".join(f"0000000000001000 T _{name}\n" for name in exports)
+    expect(macho_exports_match(macho, exports), "valid Mach-O export set rejected")
+    expect(not macho_exports_match(macho + "0000000000001010 D _extra\n", exports),
+           "unexpected Mach-O data export accepted")
     clean_errs = check_source_map(base_files)
     expect(not clean_errs, f"Clean BOBCAT_1.0 repository failed check_source_map: {clean_errs}")
 

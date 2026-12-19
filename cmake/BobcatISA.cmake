@@ -30,6 +30,11 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
             ${BOBCAT_X86_TAIL_DISABLES}
         )
     elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64)$")
+        # Darwin Clang otherwise retains Apple CPU features (e.g. EOR3 and
+        # RCpc) in code generation even with an explicit ARMv8-A -march.
+        if(APPLE AND CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+            list(APPEND BOBCAT_COMMON_CXX_FLAGS -mcpu=generic)
+        endif()
         list(APPEND BOBCAT_BASELINE_ISA_FLAGS
             -march=armv8-a+nosimd+nocrypto
             -mgeneral-regs-only

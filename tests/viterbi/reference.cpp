@@ -6,6 +6,7 @@
 
 #include "bobcat/bobcat.h"
 
+#include <climits>
 #include <math.h>
 #include <initializer_list>
 #include <pthread.h>

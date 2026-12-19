@@ -41,6 +41,8 @@ Bit `0` of each mask multiplies the current input bit $`b`$; masks must have col
 
 ## 2. Overflow-Free Minimum-Subtracted ACS & SIMD Butterflies
 
+For unpunctured pairs the [NEON branch kernel](../../code_math.md#viterbi-branch-costs) computes four records at once and preserves the scalar wire order.
+
 At every trellis step $`t`$, punctured coded outputs contribute exact zero branch cost, while kept bits add their canonical `Q8` disagreement weight:
 
 ```math

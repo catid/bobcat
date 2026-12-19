@@ -15,6 +15,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#if defined(__APPLE__)
+#include <pthread.h>
+#endif
 
 #define CHECK(cond)                                                            \
     do {                                                                       \
@@ -88,6 +91,9 @@ static void rfid_encode_half_symbols(uint32_t line_code, const uint8_t bits128[1
 } // namespace
 
 int main() {
+#if defined(__APPLE__)
+    (void)pthread_set_qos_class_self_np(QOS_CLASS_USER_INITIATED, 0);
+#endif
     bobcat_context_t ctx{};
     CHECK(bobcat_context_init(&ctx, sizeof(ctx), BOBCAT_ISA_AUTO, BOBCAT_EXPERIMENTAL_ADSB) == BOBCAT_OK);
 
@@ -303,7 +309,7 @@ int main() {
 #else
     const bool enforce_perf = false;
 #endif
-    const double slack = (std::getenv("BOBCAT_ENFORCE_PERF") != nullptr) ? 1.0 : 1.5;
+    const double slack = (getenv("BOBCAT_ENFORCE_PERF") != nullptr) ? 1.0 : 1.5;
     if (enforce_perf) {
         CHECK(us_adsb <= 6.0 * slack);
         CHECK(us_ble_s2_l1 <= 5.0 * slack && us_ble_s8_l1 <= 5.0 * slack);

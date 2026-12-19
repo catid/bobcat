@@ -11,6 +11,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#if defined(__APPLE__)
+#include <pthread.h>
+#endif
 
 #define CHECK(cond)                                                            \
     do {                                                                       \
@@ -27,6 +30,9 @@ static inline uint64_t now_ns() {
 }
 
 int main() {
+#if defined(__APPLE__)
+    (void)pthread_set_qos_class_self_np(QOS_CLASS_USER_INITIATED, 0);
+#endif
     bobcat_context_t ctx{};
     CHECK(bobcat_context_init(&ctx, sizeof(ctx), BOBCAT_ISA_AUTO, 0u) == BOBCAT_OK);
 
@@ -50,9 +56,19 @@ int main() {
         for (uint32_t i = 0u; i < 144u; ++i) res[i] = static_cast<int16_t>((i * 173u) % 900u - 450);
         for (uint32_t i = 0u; i < 512u; ++i) mat[i] = static_cast<int16_t>((i & 1u) ? -3800 : 3800);
 
+#if defined(__APPLE__)
+        // Let the scheduler ramp up before the first warm measurement.
+        const uint64_t warm_start = now_ns();
+        do {
+            for (uint32_t w = 0u; w < 200u; ++w) {
+                CHECK(bobcat_vara_hf_qrn(&ctx, &qp, { res, sizeof(res) }, { mat, sizeof(mat) }, { var, sizeof(var) }, { llrs, sizeof(llrs) }) == BOBCAT_OK);
+            }
+        } while (now_ns() - warm_start < 20000000u);
+#else
         for (uint32_t w = 0u; w < 200u; ++w) {
             CHECK(bobcat_vara_hf_qrn(&ctx, &qp, { res, sizeof(res) }, { mat, sizeof(mat) }, { var, sizeof(var) }, { llrs, sizeof(llrs) }) == BOBCAT_OK);
         }
+#endif
         const uint32_t iters = 4000u;
         const uint64_t t0 = now_ns();
         for (uint32_t it = 0u; it < iters; ++it) {
@@ -175,7 +191,7 @@ int main() {
 #else
     const bool enforce_perf = false;
 #endif
-    const double slack = (std::getenv("BOBCAT_ENFORCE_PERF") != nullptr) ? 1.0 : 1.5;
+    const double slack = (getenv("BOBCAT_ENFORCE_PERF") != nullptr) ? 1.0 : 1.5;
     if (enforce_perf) {
         CHECK(us_qrn <= 6.0 * slack);
         CHECK(us_wava <= 7.0 * slack);

@@ -69,7 +69,7 @@ When BP fails to converge or its candidate is rejected by `bobcat_verify` and re
 
 ## 2. QRN Impulse-Noise Robust Transform (`bobcat_vara_hf_qrn`, Theorem `56`)
 
-For nine pilots the [median network](../../code_math.md) finds the same order statistic using fixed comparisons.
+For nine pilots the [median network](../../code_math.md) finds the same order statistic using fixed comparisons. A whole symbol can use signed saturation when its smallest clipped magnitude guarantees saturation in every lane.
 
 Atmospheric HF lightning impulses (`QRN`) inject extreme amplitude spikes that corrupt Gaussian LLR scaling if left unmitigated. For each OFDM symbol (`symbols` $`\in [1, 512]`$, `tones` $`\in [1, 256]`$, `pilots` $`\in [5, 64]`$), let $`r`$ be the lower median of widened absolute Q12 pilot residuals (after subtracting known pilots). With caller bounds $`1 \le v_{\mathrm{floor}} \le v_{\mathrm{nom}} \le 2^{28}`$ in Q24 variance units, `bobcat_vara_hf_qrn` computes:
 
@@ -108,6 +108,8 @@ with block-column offsets $`(d_0, d_1, d_2) = (0, 1, 3)`$ for $`r \in [0, 7]`$, 
 Across **all five lifts**, the parity submatrix is lower-bidiagonal of full rank $`3k`$, every lifted Tanner graph is **4-cycle-free**, simple 6-cycle counts drop monotonically as `18, 8, 2, 1, 0` with increasing $`Z`$, and the weight-3 columns of $`p_7`$ are pairwise distinct across all $`k`$ systematic unit vectors, proving punctured RV0 minimum distance $`d_{\min} \ge 4`$ (`BobcatBounds.qc_lifts_no_four_cycles`).
 
 ### 3.2 Nested IR-HARQ Slicing & Control Framing (Theorem `59`)
+
+The [control decoder](../../code_math.md#vara-control-wava) reuses pass-two survivors only if every state metric changes by the same amount. It still traces all four passes and verifies the complete legal set.
 
 Parity blocks serialize in the involutive row order `7, 3, 5, 1, 6, 2, 4, 0, 8, 9, ..., 23` (maximizing early-prefix check coverage). Cumulative distinct parity counts $`D = [\lceil k/7 \rceil, \lceil k/3 \rceil, k, 2k, 3k]`$ define five nominal rates (`7/8, 3/4, 1/2, 1/3, 1/4`):
 
