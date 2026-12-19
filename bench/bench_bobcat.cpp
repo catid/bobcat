@@ -194,8 +194,6 @@ static volatile uint64_t g_alloc_trap_hits = 0u;
 #endif
 
 namespace bobcat::osd {
-static constexpr uint32_t kOsdMaxN = 512u;
-static constexpr uint32_t kOsdMaxK = 128u;
 static constexpr uint32_t kOsdMaxLimbs = 8u;
 
 struct alignas(64) OsdPresetTables {
@@ -2706,6 +2704,9 @@ int main(int argc, char **argv) {
             p155.soft_mode = BOBCAT_RS_GMD_CHASE;
             size_t ws_s155 = 0u;
             BENCH_CHECK(bobcat_rs1b_workspace_bytes(&p155, 1u, &ws_s155) == BOBCAT_OK);
+            // Deterministic Cimbar RS(155, 125) 64-hypothesis GMD+Chase soft fixture:
+            // 12 weakened erroneous bits across 12 distinct byte symbols (idx = e * 80 + 3 for e = 0..11,
+            // inverted to 10% residual magnitude), exercising full 64-hypothesis Chase evaluation.
             alignas(64) int16_t llrs155[155 * 8];
             encode_bits_to_q8_llrs(cw155_64.data(), 155u * 8u, 1536, llrs155);
             for (uint32_t e = 0u; e < 12u; ++e) {
@@ -2722,14 +2723,14 @@ int main(int argc, char **argv) {
             BENCH_CHECK(std::memcmp(ref_s155, cw155_64.data(), 155u) == 0);
 
             run_latency_cell(cfg, latency_rows, "A_rs1b_soft_cimbar_155_125", "L_rs_soft_155",
-                             "bobcat", "Auto", active_auto_name, "A", "rs_chase64_155_125", 1u,
+                             "bobcat", "Auto", active_auto_name, "A", "rs_chase64_155_125_12weakbits", 1u,
                              155u * 8u, 155u, reps, 80u * scale,
                              llrs155, sizeof(llrs155), out_s155, sizeof(out_s155), true, [&]() {
                 BENCH_CHECK(bobcat_rs1b_decode_soft(&ctx_auto, &p155, &rx_s155, 1u, { nullptr, 0u },
                                                     ws.rw(ws_s155), { out_s155, 155u }, &rep_s155, 1u) == BOBCAT_OK);
             });
             run_latency_cell(cfg, latency_rows, "A_rs1b_soft_cimbar_155_125", "L_rs_soft_155",
-                             "ref_rs_chase64_scalar", "Scalar", "Scalar", "A", "rs_chase64_155_125", 1u,
+                             "ref_rs_chase64_scalar", "Scalar", "Scalar", "A", "rs_chase64_155_125_12weakbits", 1u,
                              155u * 8u, 155u, reps, 4u * scale,
                              llrs155, sizeof(llrs155), ref_s155, sizeof(ref_s155), false, [&]() {
                 BENCH_CHECK(ref_rs155.decode_chase64(llrs155, ref_s155));
@@ -3056,46 +3057,452 @@ int main(int argc, char **argv) {
             const bobcat::osd::OsdKernelSet *ok_auto = bobcat::osd::resolve_osd_kernels(ctx_auto.active_isa);
             const bobcat::osd::OsdKernelSet *ok_scal = bobcat::osd::resolve_osd_kernels(BOBCAT_ISA_SCALAR);
             BENCH_CHECK(ok_auto != nullptr && ok_scal != nullptr);
-            alignas(64) bobcat::osd::OsdNibbleWorkspace qr_nw{};
-            alignas(64) uint64_t qr_gu_init[bobcat::osd::kOsdMaxK][10]{};
-            alignas(64) uint64_t qr_gu[bobcat::osd::kOsdMaxK][10]{};
-            uint16_t qr_scols[bobcat::osd::kOsdMaxN]{};
-            uint16_t qr_pcols[bobcat::osd::kOsdMaxK]{};
-            uint8_t qr_ispiv[bobcat::osd::kOsdMaxN]{};
-            for (uint32_t j = 0u; j < 208u; ++j) {
-                qr_scols[j] = static_cast<uint16_t>(j);
-            }
             const bobcat::osd::OsdPresetTables &qr_pt = bobcat::osd::osd_preset_tables();
-            for (uint32_t r = 0u; r < 72u; ++r) {
-                for (uint32_t l = 0u; l < 4u; ++l) qr_gu_init[r][l] = qr_pt.qr1h_g[r][l];
-                qr_gu_init[r][6u] = (r < 64u) ? (uint64_t{1} << r) : 0ULL;
-                qr_gu_init[r][7u] = (r >= 64u) ? (uint64_t{1} << (r - 64u)) : 0ULL;
+
+            // Non-zero 9-byte QR-1H (208, 72) payload with 12 flipped bits across 12 distinct byte
+            // symbols (uncorrectable by byte-RS hard t=8 BDD): 2 moderate-reliability flips land in the
+            // 72-bit MRB basis so recovery genuinely requires the w=2 shell of the 1+72+2556 = 2,629
+            // order-2 proposal search.
+            const uint8_t m_qr1h[9] = { 0x51, 0x52, 0x31, 0x48, 0x4F, 0x53, 0x44, 0x32, 0x21 };
+            uint8_t c_qr1h[26]{};
+            BENCH_CHECK(bobcat_osd_encode(&ctx_auto, &p_qr1h, { m_qr1h, 9u }, ws.rw(wosd),
+                                          { c_qr1h, 26u }) == BOBCAT_OK);
+            alignas(64) int16_t l_qr1h[208];
+            encode_bits_to_q8_llrs(c_qr1h, 208u, 1800, l_qr1h);
+            for (uint32_t piv_err : { 11u, 99u }) {
+                l_qr1h[piv_err] = (l_qr1h[piv_err] > 0) ? -2200 : 2200;
             }
-            uint32_t qr_sink_auto = 0u, qr_sink_scal = 0u;
+            for (uint32_t np_err : { 3u, 19u, 35u, 51u, 67u, 83u, 115u, 131u, 147u, 163u }) {
+                l_qr1h[np_err] = (l_qr1h[np_err] > 0) ? -110 : 110;
+            }
+            {
+                RefRs256 ref_rs_qr1h_lat(0x11Du, 0u, 1u, 26u, 9u);
+                uint8_t hard_rx_qr[26]{}, hard_out_qr[26]{};
+                for (uint32_t b = 0u; b < 208u; ++b) {
+                    if (l_qr1h[b] < 0) set_bit_msb(hard_rx_qr, b, 1u);
+                }
+                const bool hard_ok = ref_rs_qr1h_lat.decode_hard(hard_rx_qr, hard_out_qr) &&
+                                     (std::memcmp(hard_out_qr, c_qr1h, 26u) == 0);
+                BENCH_CHECK(!hard_ok);
+
+                bobcat_verify_policy_t pol_qr_chk{};
+                BENCH_CHECK(bobcat_verify_policy_init(&pol_qr_chk, sizeof(pol_qr_chk)) == BOBCAT_OK);
+                pol_qr_chk.odds_bits = 4u;
+                (void)bind_cal_cell(bobcat::verify::make_osd_cell_tag(BOBCAT_OSD_QR1H, 208u, 72u, 2u), pol_qr_chk);
+                bobcat_rx_t rx_qr_chk{ &pol_qr_chk, { l_qr1h, 208u, 16u, 0u }, { ref_hold, 128u, 16u, 0u } };
+                uint8_t api_qr_out[9]{};
+                bobcat_result_t rep_qr_chk{};
+                BENCH_CHECK(bobcat_osd_decode(&ctx_auto, &p_qr1h, &rx_qr_chk, ws.rw(),
+                                              { api_qr_out, 9u }, &rep_qr_chk) == BOBCAT_OK);
+                BENCH_CHECK(std::memcmp(api_qr_out, m_qr1h, 9u) == 0);
+            }
+
+            auto qr_transpose64x64_inplace = [](uint64_t x[64]) noexcept {
+                static constexpr uint64_t kMasks[6] = {
+                    0x00000000FFFFFFFFULL, 0x0000FFFF0000FFFFULL, 0x00FF00FF00FF00FFULL,
+                    0x0F0F0F0F0F0F0F0FULL, 0x3333333333333333ULL, 0x5555555555555555ULL,
+                };
+                static constexpr uint32_t kSteps[6] = { 32u, 16u, 8u, 4u, 2u, 1u };
+                for (uint32_t s = 0u; s < 6u; ++s) {
+                    const uint32_t step = kSteps[s];
+                    const uint64_t mask = kMasks[s];
+                    for (uint32_t base = 0u; base < 64u; base += (step << 1u)) {
+                        for (uint32_t j = 0u; j < step; ++j) {
+                            const uint64_t a = x[base + j];
+                            const uint64_t b = x[base + step + j];
+                            const uint64_t t = ((a >> step) ^ b) & mask;
+                            x[base + j] = a ^ (t << step);
+                            x[base + step + j] = b ^ t;
+                        }
+                    }
+                }
+            };
+
+            auto qr_tr8x8_u64 = [](uint64_t x) noexcept -> uint64_t {
+                uint64_t t = (x ^ (x >> 7u)) & 0x00AA00AA00AA00AAULL;
+                x = x ^ t ^ (t << 7u);
+                t = (x ^ (x >> 14u)) & 0x0000CCCC0000CCCCULL;
+                x = x ^ t ^ (t << 14u);
+                t = (x ^ (x >> 28u)) & 0x00000000F0F0F0F0ULL;
+                return x ^ t ^ (t << 28u);
+            };
+
+            auto qr_bitrev8 = [](uint8_t b) noexcept -> uint8_t {
+                b = static_cast<uint8_t>(((b & 0xF0u) >> 4u) | ((b & 0x0Fu) << 4u));
+                b = static_cast<uint8_t>(((b & 0xCCu) >> 2u) | ((b & 0x33u) << 2u));
+                b = static_cast<uint8_t>(((b & 0xAAu) >> 1u) | ((b & 0x55u) << 1u));
+                return b;
+            };
+
+            auto run_qr1h_osd2_kernel = [&](const bobcat::osd::OsdKernelSet *osd_k,
+                                            bobcat::osd::OsdNibbleWorkspace *nw,
+                                            const int16_t *llrs_in,
+                                            uint8_t out_msg9[9],
+                                            uint32_t *out_best_cost,
+                                            uint32_t *out_best_meta,
+                                            uint32_t *out_scored) noexcept {
+                static constexpr uint32_t kN = 208u;
+                static constexpr uint32_t kK = 72u;
+                static constexpr uint32_t kM = 136u;
+                static constexpr uint32_t kPBytes = 17u;
+                static constexpr uint32_t kPWords = 3u;
+                static constexpr uint32_t kPStride = 24u;
+
+                uint64_t hard_limbs[4] = { 0ULL, 0ULL, 0ULL, 0ULL };
+                uint16_t mag_q8[kN];
+                uint32_t b_cnt[66] = {};
+                uint32_t keys[kN];
+                for (uint32_t j = 0u; j < kN; ++j) {
+                    const int32_t ell = static_cast<int32_t>(llrs_in[j]);
+                    uint16_t mag = static_cast<uint16_t>(ell < 0 ? -ell : ell);
+                    if (mag > 4096u) mag = 4096u;
+                    mag_q8[j] = mag;
+                    if (ell < 0) {
+                        hard_limbs[j >> 6u] |= (uint64_t{1} << (j & 63u));
+                    }
+                    const uint32_t inv = 4096u - static_cast<uint32_t>(mag);
+                    keys[j] = (inv << 16u) | j;
+                    ++b_cnt[(inv >> 6u) + 1u];
+                }
+                for (uint32_t b = 1u; b <= 65u; ++b) {
+                    b_cnt[b] += b_cnt[b - 1u];
+                }
+                uint32_t sk[kN];
+                for (uint32_t j = 0u; j < kN; ++j) {
+                    const uint32_t bk = keys[j] >> 22u;
+                    sk[b_cnt[bk]++] = keys[j];
+                }
+                for (uint32_t i = 1u; i < kN; ++i) {
+                    const uint32_t val = sk[i];
+                    uint32_t j = i;
+                    while (j > 0u && sk[j - 1u] > val) {
+                        sk[j] = sk[j - 1u];
+                        --j;
+                    }
+                    sk[j] = val;
+                }
+                uint16_t sorted_cols[kN];
+                for (uint32_t j = 0u; j < kN; ++j) {
+                    sorted_cols[j] = static_cast<uint16_t>(sk[j] & 0xFFFFu);
+                }
+
+                alignas(64) uint64_t gu[kK][10];
+                for (uint32_t r = 0u; r < kK; ++r) {
+                    gu[r][0] = qr_pt.qr1h_g[r][0];
+                    gu[r][1] = qr_pt.qr1h_g[r][1];
+                    gu[r][2] = qr_pt.qr1h_g[r][2];
+                    gu[r][3] = qr_pt.qr1h_g[r][3];
+                    gu[r][4] = 0ULL;
+                    gu[r][5] = 0ULL;
+                    gu[r][6] = (r < 64u) ? (uint64_t{1} << r) : 0ULL;
+                    gu[r][7] = (r >= 64u) ? (uint64_t{1} << (r - 64u)) : 0ULL;
+                    gu[r][8] = 0ULL;
+                    gu[r][9] = 0ULL;
+                }
+                uint16_t piv_cols[kK];
+                uint8_t is_piv[kN];
+                BENCH_CHECK(osd_k->mrip_reduce(gu, kN, kK, sorted_cols, piv_cols, is_piv));
+
+                for (uint32_t lo = 0u, hi = kK - 1u; lo < hi; ++lo, --hi) {
+                    const uint16_t tc = piv_cols[lo];
+                    piv_cols[lo] = piv_cols[hi];
+                    piv_cols[hi] = tc;
+                    for (uint32_t l = 0u; l < 8u; ++l) {
+                        const uint64_t trw = gu[lo][l];
+                        gu[lo][l] = gu[hi][l];
+                        gu[hi][l] = trw;
+                    }
+                }
+
+                alignas(64) uint64_t u_mat[kK][bobcat::osd::kOsdMaxLimbs]{};
+                for (uint32_t r = 0u; r < kK; ++r) {
+                    u_mat[r][0] = gu[r][6];
+                    u_mat[r][1] = gu[r][7];
+                    gu[r][6] = 0ULL;
+                    gu[r][7] = 0ULL;
+                }
+
+                uint16_t nonpiv_cols[kM];
+                uint32_t np_idx = 0u;
+                for (uint32_t j = 0u; j < kN; ++j) {
+                    if (is_piv[j] == 0u) {
+                        nonpiv_cols[np_idx++] = static_cast<uint16_t>(j);
+                    }
+                }
+                BENCH_CHECK(np_idx == kM);
+
+                uint64_t delta0[kPWords] = { 0ULL, 0ULL, 0ULL };
+                for (uint32_t s = 0u; s < kM; ++s) {
+                    const uint32_t col = nonpiv_cols[s];
+                    const uint64_t hb = (hard_limbs[col >> 6u] >> (col & 63u)) & 1ULL;
+                    delta0[s >> 6u] |= (hb << (s & 63u));
+                }
+
+                uint64_t p_rows[kK][kPWords]{};
+                {
+                    uint64_t col_blk0[256];
+                    for (uint32_t cw = 0u; cw < 4u; ++cw) {
+                        uint64_t *blk = &col_blk0[cw << 6u];
+                        for (uint32_t ri = 0u; ri < 64u; ++ri) {
+                            blk[ri] = gu[ri][cw];
+                        }
+                        qr_transpose64x64_inplace(blk);
+                    }
+                    uint64_t np_blk0[192]{};
+                    for (uint32_t s = 0u; s < kM; ++s) {
+                        np_blk0[s] = col_blk0[nonpiv_cols[s]];
+                    }
+                    for (uint32_t pw = 0u; pw < kPWords; ++pw) {
+                        uint64_t *blk = &np_blk0[pw << 6u];
+                        qr_transpose64x64_inplace(blk);
+                        for (uint32_t ri = 0u; ri < 64u; ++ri) {
+                            p_rows[ri][pw] = blk[ri];
+                        }
+                    }
+
+                    uint8_t col_hi8[256]{};
+                    for (uint32_t cb = 0u; cb < 26u; ++cb) {
+                        uint64_t pack8 = 0ULL;
+                        const uint32_t limb = cb >> 3u;
+                        const uint32_t sh = (cb & 7u) * 8u;
+                        for (uint32_t r = 0u; r < 8u; ++r) {
+                            pack8 |= (((gu[64u + r][limb] >> sh) & 0xFFULL) << (r * 8u));
+                        }
+                        const uint64_t tr8 = qr_tr8x8_u64(pack8);
+                        std::memcpy(&col_hi8[cb * 8u], &tr8, 8u);
+                    }
+                    uint8_t np_hi8[192]{};
+                    for (uint32_t s = 0u; s < kM; ++s) {
+                        np_hi8[s] = col_hi8[nonpiv_cols[s]];
+                    }
+                    for (uint32_t sb = 0u; sb < kPBytes; ++sb) {
+                        uint64_t pack8 = 0ULL;
+                        std::memcpy(&pack8, &np_hi8[sb * 8u], 8u);
+                        const uint64_t tr8 = qr_tr8x8_u64(pack8);
+                        const uint32_t pw = sb >> 3u;
+                        const uint32_t sh = (sb & 7u) * 8u;
+                        for (uint32_t r = 0u; r < 8u; ++r) {
+                            p_rows[64u + r][pw] |= (((tr8 >> (r * 8u)) & 0xFFULL) << sh);
+                        }
+                    }
+                }
+
+                uint16_t piv_mag[kK];
+                uint64_t p_adj[kK][kPWords]{};
+                uint64_t h_piv_limbs[2] = { 0ULL, 0ULL };
+                for (uint32_t r = 0u; r < kK; ++r) {
+                    const uint32_t pcol = piv_cols[r];
+                    piv_mag[r] = mag_q8[pcol];
+                    if (r > 0u) {
+                        p_adj[r][0] = p_rows[r - 1u][0] ^ p_rows[r][0];
+                        p_adj[r][1] = p_rows[r - 1u][1] ^ p_rows[r][1];
+                        p_adj[r][2] = p_rows[r - 1u][2] ^ p_rows[r][2];
+                    }
+                    const uint64_t h_piv_b = (hard_limbs[pcol >> 6u] >> (pcol & 63u)) & 1ULL;
+                    if (h_piv_b != 0ULL) {
+                        h_piv_limbs[r >> 6u] |= (uint64_t{1} << (r & 63u));
+                        delta0[0] ^= p_rows[r][0];
+                        delta0[1] ^= p_rows[r][1];
+                        delta0[2] ^= p_rows[r][2];
+                    }
+                }
+
+                nw->has_b2 = 0u;
+                for (uint32_t g = 0u; g < 2u * kPBytes; ++g) {
+                    const uint32_t s = 4u * g;
+                    const uint32_t w0 = mag_q8[nonpiv_cols[s + 0u]];
+                    const uint32_t w1 = mag_q8[nonpiv_cols[s + 1u]];
+                    const uint32_t w2 = mag_q8[nonpiv_cols[s + 2u]];
+                    const uint32_t w3 = mag_q8[nonpiv_cols[s + 3u]];
+                    const uint32_t tbl32[16] = {
+                        0u, w0, w1, w0 + w1,
+                        w2, w0 + w2, w1 + w2, w0 + w1 + w2,
+                        w3, w0 + w3, w1 + w3, w0 + w1 + w3,
+                        w2 + w3, w0 + w2 + w3, w1 + w2 + w3, w0 + w1 + w2 + w3
+                    };
+                    if ((tbl32[15] >> 16u) != 0u) {
+                        if (nw->has_b2 == 0u) {
+                            std::memset(nw->b2, 0, (2u * kPBytes) * 16u);
+                            nw->has_b2 = 1u;
+                        }
+                        for (uint32_t nu = 0u; nu < 16u; ++nu) {
+                            nw->b2[g][nu] = static_cast<uint8_t>((tbl32[nu] >> 16u) & 0xFFu);
+                        }
+                    }
+                    for (uint32_t nu = 0u; nu < 16u; ++nu) {
+                        nw->b0[g][nu] = static_cast<uint8_t>(tbl32[nu] & 0xFFu);
+                        nw->b1[g][nu] = static_cast<uint8_t>((tbl32[nu] >> 8u) & 0xFFu);
+                    }
+                }
+
+                uint64_t *tile64 = reinterpret_cast<uint64_t *>(nw->tile_bytes);
+                uint32_t tile_cnt = 0u;
+                uint32_t best_cost = UINT32_MAX;
+                uint32_t best_prop_idx = 0u;
+                uint32_t total_scored = 0u;
+
+                auto flush_qr_tile = [&](uint32_t cnt) noexcept {
+                    if (cnt == 0u) return;
+                    if (cnt < 64u) {
+                        const uint32_t pad_end = (cnt + 7u) & ~7u;
+                        for (uint32_t z = cnt; z < pad_end && z < 64u; ++z) {
+                            uint64_t *zdst = tile64 + static_cast<size_t>(z) * kPWords;
+                            zdst[0] = 0ULL;
+                            zdst[1] = 0ULL;
+                            zdst[2] = 0ULL;
+                            nw->piv_costs[z] = 0u;
+                        }
+                    }
+                    const uint32_t batch_min = osd_k->tep_score_batch64(nw, cnt, kPBytes, kPStride);
+                    if (batch_min < best_cost) {
+                        for (uint32_t i = 0u; i < cnt; ++i) {
+                            if (nw->out_costs[i] < best_cost) {
+                                best_cost = nw->out_costs[i];
+                                best_prop_idx = total_scored + i;
+                            }
+                        }
+                    }
+                    total_scored += cnt;
+                };
+
+                // w = 0 (1 proposal) + w = 1 (72 proposals)
+                tile64[0] = delta0[0];
+                tile64[1] = delta0[1];
+                tile64[2] = delta0[2];
+                nw->piv_costs[0] = 0u;
+                uint64_t cur1_0 = delta0[0] ^ p_rows[0][0];
+                uint64_t cur1_1 = delta0[1] ^ p_rows[0][1];
+                uint64_t cur1_2 = delta0[2] ^ p_rows[0][2];
+                tile64[3] = cur1_0;
+                tile64[4] = cur1_1;
+                tile64[5] = cur1_2;
+                nw->piv_costs[1] = piv_mag[0];
+                tile_cnt = 2u;
+                for (uint32_t i = 1u; i < kK; ++i) {
+                    cur1_0 ^= p_adj[i][0];
+                    cur1_1 ^= p_adj[i][1];
+                    cur1_2 ^= p_adj[i][2];
+                    uint64_t *dst = tile64 + static_cast<size_t>(tile_cnt) * kPWords;
+                    dst[0] = cur1_0;
+                    dst[1] = cur1_1;
+                    dst[2] = cur1_2;
+                    nw->piv_costs[tile_cnt] = piv_mag[i];
+                    if (++tile_cnt == 64u) {
+                        flush_qr_tile(64u);
+                        tile_cnt = 0u;
+                    }
+                }
+
+                // w = 2 (72 * 71 / 2 = 2,556 proposals via reflected Gray transitions)
+                uint64_t d0 = delta0[0] ^ p_rows[0][0] ^ p_rows[1][0];
+                uint64_t d1 = delta0[1] ^ p_rows[0][1] ^ p_rows[1][1];
+                uint64_t d2 = delta0[2] ^ p_rows[0][2] ^ p_rows[1][2];
+                for (uint32_t i = 1u; i < kK; ++i) {
+                    if (i > 1u) {
+                        d0 ^= p_rows[0][0] ^ p_rows[i][0];
+                        d1 ^= p_rows[0][1] ^ p_rows[i][1];
+                        d2 ^= p_rows[0][2] ^ p_rows[i][2];
+                    }
+                    const uint32_t ci = piv_mag[i];
+                    {
+                        uint64_t *dst = tile64 + static_cast<size_t>(tile_cnt) * kPWords;
+                        dst[0] = d0;
+                        dst[1] = d1;
+                        dst[2] = d2;
+                        nw->piv_costs[tile_cnt] = ci + piv_mag[i - 1u];
+                        if (++tile_cnt == 64u) {
+                            flush_qr_tile(64u);
+                            tile_cnt = 0u;
+                        }
+                    }
+                    for (uint32_t j = i - 1u; j > 0u; ) {
+                        --j;
+                        const uint64_t *adj = p_adj[j + 1u];
+                        d0 ^= adj[0];
+                        d1 ^= adj[1];
+                        d2 ^= adj[2];
+                        uint64_t *dst = tile64 + static_cast<size_t>(tile_cnt) * kPWords;
+                        dst[0] = d0;
+                        dst[1] = d1;
+                        dst[2] = d2;
+                        nw->piv_costs[tile_cnt] = ci + piv_mag[j];
+                        if (++tile_cnt == 64u) {
+                            flush_qr_tile(64u);
+                            tile_cnt = 0u;
+                        }
+                    }
+                }
+                flush_qr_tile(tile_cnt);
+
+                uint32_t best_meta = 0u;
+                uint64_t v_limbs[2] = { h_piv_limbs[0], h_piv_limbs[1] };
+                if (best_prop_idx >= 1u && best_prop_idx <= kK) {
+                    const uint32_t pi = best_prop_idx - 1u;
+                    best_meta = 1u | (pi << 8u);
+                    v_limbs[pi >> 6u] ^= (uint64_t{1} << (pi & 63u));
+                } else if (best_prop_idx > kK) {
+                    uint32_t rem = best_prop_idx - (1u + kK);
+                    uint32_t i = 1u;
+                    while (rem >= i) {
+                        rem -= i;
+                        ++i;
+                    }
+                    const uint32_t j = i - 1u - rem;
+                    best_meta = 2u | (i << 8u) | (j << 16u);
+                    v_limbs[i >> 6u] ^= (uint64_t{1} << (i & 63u));
+                    v_limbs[j >> 6u] ^= (uint64_t{1} << (j & 63u));
+                }
+                uint64_t u_limbs[bobcat::osd::kOsdMaxLimbs]{};
+                osd_k->encode_uG(v_limbs, kK, u_mat, 2u, u_limbs);
+                for (uint32_t B = 0u; B < 9u; ++B) {
+                    const uint8_t raw = static_cast<uint8_t>((u_limbs[B >> 3u] >> ((B & 7u) * 8u)) & 0xFFu);
+                    out_msg9[B] = qr_bitrev8(raw);
+                }
+                *out_best_cost = best_cost;
+                *out_best_meta = best_meta;
+                *out_scored = total_scored;
+            };
+
+            alignas(64) bobcat::osd::OsdNibbleWorkspace qr_nw_auto{};
+            alignas(64) bobcat::osd::OsdNibbleWorkspace qr_nw_scal{};
+            uint8_t out_qr1h_auto[9]{}, out_qr1h_scal[9]{};
+            uint32_t qr_cost_auto = 0u, qr_cost_scal = 0u;
+            uint32_t qr_meta_auto = 0u, qr_meta_scal = 0u;
+            uint32_t qr_scored_auto = 0u, qr_scored_scal = 0u;
+
+            run_qr1h_osd2_kernel(ok_auto, &qr_nw_auto, l_qr1h, out_qr1h_auto,
+                                 &qr_cost_auto, &qr_meta_auto, &qr_scored_auto);
+            run_qr1h_osd2_kernel(ok_scal, &qr_nw_scal, l_qr1h, out_qr1h_scal,
+                                 &qr_cost_scal, &qr_meta_scal, &qr_scored_scal);
+            BENCH_CHECK(qr_scored_auto == 2629u && qr_scored_scal == 2629u);
+            BENCH_CHECK(qr_cost_auto > 0u && qr_cost_auto < UINT32_MAX && qr_cost_auto == qr_cost_scal);
+            BENCH_CHECK((qr_meta_auto & 0xFFu) == 2u && qr_meta_auto == qr_meta_scal);
+            BENCH_CHECK(std::memcmp(out_qr1h_auto, m_qr1h, 9u) == 0);
+            BENCH_CHECK(std::memcmp(out_qr1h_scal, m_qr1h, 9u) == 0);
+            {
+                const uint8_t *ws_bytes = reinterpret_cast<const uint8_t *>(&qr_nw_auto);
+                size_t nz_ws = 0u;
+                for (size_t bi = 0u; bi < sizeof(qr_nw_auto); ++bi) {
+                    nz_ws += (ws_bytes[bi] != 0u) ? 1u : 0u;
+                }
+                BENCH_CHECK(nz_ws > 512u);
+            }
 
             run_latency_cell(cfg, latency_rows, "K_osd_qr1h_ord2", "L_k_osd_qr1h_o2",
                              "bobcat", "Auto", active_auto_name, "K", "k_qr1h_208_72_osd2", 1u,
-                             208u, 4u, reps, 80u * scale,
-                             qr_gu_init, 72u * sizeof(qr_gu_init[0]), &qr_sink_auto, sizeof(qr_sink_auto), true, [&]() {
-                std::memcpy(qr_gu, qr_gu_init, 72u * sizeof(qr_gu[0]));
-                BENCH_CHECK(ok_auto->mrip_reduce(qr_gu, 208u, 72u, qr_scols, qr_pcols, qr_ispiv));
-                uint32_t acc = 0u;
-                for (uint32_t t = 0u; t < 42u; ++t) {
-                    acc ^= ok_auto->tep_score_batch64(&qr_nw, 64u, 17u, 24u);
-                }
-                qr_sink_auto = acc;
+                             208u, 9u, reps, 80u * scale,
+                             l_qr1h, sizeof(l_qr1h), out_qr1h_auto, sizeof(out_qr1h_auto), true, [&]() {
+                run_qr1h_osd2_kernel(ok_auto, &qr_nw_auto, l_qr1h, out_qr1h_auto,
+                                     &qr_cost_auto, &qr_meta_auto, &qr_scored_auto);
+                BENCH_CHECK(qr_cost_auto > 0u && out_qr1h_auto[0] == m_qr1h[0]);
             });
             run_latency_cell(cfg, latency_rows, "K_osd_qr1h_ord2", "L_k_osd_qr1h_o2",
                              "ref_osd_qr1h_scalar", "Scalar", "Scalar", "K", "k_qr1h_208_72_osd2", 1u,
-                             208u, 4u, reps, 6u * scale,
-                             qr_gu_init, 72u * sizeof(qr_gu_init[0]), &qr_sink_scal, sizeof(qr_sink_scal), false, [&]() {
-                std::memcpy(qr_gu, qr_gu_init, 72u * sizeof(qr_gu[0]));
-                BENCH_CHECK(ok_scal->mrip_reduce(qr_gu, 208u, 72u, qr_scols, qr_pcols, qr_ispiv));
-                uint32_t acc = 0u;
-                for (uint32_t t = 0u; t < 42u; ++t) {
-                    acc ^= ok_scal->tep_score_batch64(&qr_nw, 64u, 17u, 24u);
-                }
-                qr_sink_scal = acc;
+                             208u, 9u, reps, 6u * scale,
+                             l_qr1h, sizeof(l_qr1h), out_qr1h_scal, sizeof(out_qr1h_scal), false, [&]() {
+                run_qr1h_osd2_kernel(ok_scal, &qr_nw_scal, l_qr1h, out_qr1h_scal,
+                                     &qr_cost_scal, &qr_meta_scal, &qr_scored_scal);
+                BENCH_CHECK(qr_cost_scal == qr_cost_auto && out_qr1h_scal[0] == m_qr1h[0]);
             });
         }
     }
@@ -3734,7 +4141,7 @@ int main(int argc, char **argv) {
             });
 
             qspecs.push_back({
-                "P_golay_m17_public_np", "ref_golay_hard_t3", 150, 750, 50, 24u, 12.0 / 24.0,
+                "P_golay_m17_public_np", "ref_golay_hard_t3_np", 150, 750, 50, 24u, 12.0 / 24.0,
                 [&](SplitMix64 &rng, int32_t snr_cdb, Sha256 &in_sha, int &st_b, int &st_r) {
                     uint8_t msg[2] = {
                         static_cast<uint8_t>(rng.next() & 0xFFu),
@@ -3757,9 +4164,23 @@ int main(int argc, char **argv) {
                     st_b = (st == BOBCAT_OK && rep.verify.accepted)
                         ? ((std::memcmp(dec, msg, 2u) == 0) ? 0 : 2) : 1;
 
+                    // Hard-input reference under matched H0 <= 2^-20 false-acceptance ceiling:
+                    // Requiring >= 94 strictly positive reference sign matches out of 128 guarantees
+                    // P_H0(sync_pass) <= sum_{j=94}^{128} C(128,j) 2^-128 = 5.4355e-8 = 2^-24.13 < 2^-20
+                    // under any symmetric zero-mean null law (and <= 3.086e-8 = 2^-24.95 jointly with t=3 BDD).
+                    uint32_t pos_ref = 0u;
+                    for (uint32_t i = 0u; i < 128u; ++i) {
+                        if (ref128[i] > 0) {
+                            ++pos_ref;
+                        }
+                    }
                     uint8_t rdec[2]{};
-                    st_r = code_m17.decode_hard_bdd(llrs, 3u, rdec)
-                        ? ((std::memcmp(rdec, msg, 2u) == 0) ? 0 : 2) : 1;
+                    if (pos_ref < 94u) {
+                        st_r = 1;
+                    } else {
+                        st_r = code_m17.decode_hard_bdd(llrs, 3u, rdec)
+                            ? ((std::memcmp(rdec, msg, 2u) == 0) ? 0 : 2) : 1;
+                    }
                 }
             });
         }
@@ -4475,6 +4896,36 @@ int main(int argc, char **argv) {
                 return validate_null_call("H0_golay_m17_cell", st, rep);
             }
         });
+
+        if (!cfg.legacy_v100_bench) {
+            nsuites.push_back({
+                "H0_golay_m17_public_np", "gaussian_q8_null", 1u, 20u, 0u, 24u,
+                [&](const int16_t *nl, const int16_t *nref, uint32_t, uint8_t *sent, size_t slen,
+                    Sha256 &inh, AlignedWorkspace &use_ws, AlignedWorkspace &) {
+                    inh.update(nl, 24u * sizeof(int16_t));
+                    inh.update(nref, 128u * sizeof(int16_t));
+                    bobcat_verify_policy_t pol_pub_np = pol_an;
+                    pol_pub_np.odds_bits = 0u;
+                    pol_pub_np.looks = 1u;
+                    bobcat_rx_t rx{ &pol_pub_np, { nl, 24u, 16u, 0u }, { nref, 128u, 16u, 0u } };
+                    bobcat_result_t rep{};
+                    const bobcat_status_t st = bobcat_golay_short_decode_soft(
+                        &ctx_auto, &p_m17, &rx, use_ws.rw(), { sent, slen }, &rep);
+                    NullTrialOutcome out = validate_null_call("H0_golay_m17_public_np", st, rep);
+                    uint32_t pos_ref = 0u;
+                    for (uint32_t i = 0u; i < 128u; ++i) {
+                        if (nref[i] > 0) {
+                            ++pos_ref;
+                        }
+                    }
+                    uint8_t rdec[2]{};
+                    if (pos_ref >= 94u && code_m17.decode_hard_bdd(nl, 3u, rdec)) {
+                        out.unverified += 1u;
+                    }
+                    return out;
+                }
+            });
+        }
 
         nsuites.push_back({
             "H0_wava_k9_128", "gaussian_q8_null", 2u, 20u, 0u, 128u,
@@ -5453,6 +5904,21 @@ int main(int argc, char **argv) {
                 if (cfg.legacy_v100_bench) {
                     in_h.update(l0, sizeof(l0));
                 } else {
+                    const uint32_t qrn_cfg_words[14] = {
+                        qp.struct_bytes, qp.abi_version, qp.symbols, qp.tones,
+                        qp.pilots, qp.floor_q24, qp.nominal_q24, qp.reserved,
+                        vp.k, vp.rate, vp.control, vp.session,
+                        vp.sequence, vp.reserved
+                    };
+                    uint8_t qrn_cfg_le[sizeof(qrn_cfg_words)];
+                    for (size_t wi = 0u; wi < 14u; ++wi) {
+                        const uint32_t w = qrn_cfg_words[wi];
+                        qrn_cfg_le[4u * wi + 0u] = static_cast<uint8_t>(w & 0xFFu);
+                        qrn_cfg_le[4u * wi + 1u] = static_cast<uint8_t>((w >> 8u) & 0xFFu);
+                        qrn_cfg_le[4u * wi + 2u] = static_cast<uint8_t>((w >> 16u) & 0xFFu);
+                        qrn_cfg_le[4u * wi + 3u] = static_cast<uint8_t>((w >> 24u) & 0xFFu);
+                    }
+                    in_h.update(qrn_cfg_le, sizeof(qrn_cfg_le));
                     in_h.update(res_q12, sizeof(res_q12));
                     in_h.update(mat_q12, sizeof(mat_q12));
                     in_h.update(pay6, sizeof(pay6));

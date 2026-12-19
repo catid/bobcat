@@ -16,12 +16,14 @@ from __future__ import annotations
 
 import argparse
 import csv
+import hashlib
 import math
 import pathlib
+import re
 import statistics
 import sys
 from collections import defaultdict
-from typing import Dict, List, Optional, Sequence, Tuple
+from typing import Dict, List, Optional, Sequence, Set, Tuple
 
 import matplotlib
 
@@ -135,7 +137,30 @@ PRETTY_QUALITY_LABELS: Dict[str, Tuple[str, str]] = {
 
 RELEASE_V2_QUALITY_LABELS: Dict[str, Tuple[str, str]] = {
     "P_golay_m17_search": ("M17 Golay (24,12) Turyn Search vs Hard t=3", "Optical & Short"),
-    "P_golay_m17_public_np": ("M17 Golay (24,12) Public NP vs Hard t=3", "Optical & Short"),
+    "P_golay_m17_public_np": ("M17 Golay (24,12) Public NP vs Hard t=3 NP", "Optical & Short"),
+}
+
+EXPECTED_QUALITY_RIVALS: Dict[str, str] = {
+    "P_rs1b_qr44": "ref_rs44_hard_t8",
+    "P_qr_format_2copy": "ref_qr_hard_2copy",
+    "P_qr_version_2copy": "ref_qr_ver_hard_2copy",
+    "P_golay_m17": "ref_golay_hard_t3",
+    "P_golay_m17_search": "ref_golay_hard_t3",
+    "P_golay_m17_public_np": "ref_golay_hard_t3_np",
+    "P_pocsag32": "ref_pocsag32_hard_t2",
+    "P_viterbi_k7": "ref_viterbi_k7_hard",
+    "P_wava_k9": "ref_wava_k9_hard",
+    "P_mlse_fm0": "ref_fm0_halfslice",
+    "P_osd_qr1h": "ref_rs_qr1h_hard_bdd",
+    "P_osd_ebch128": "ref_ebch128_hard_t10",
+    "P_ldpc_ft8": "ref_ft8_bp25",
+    "P_ldpc_msk80": "ref_msk80_bp25",
+    "P_ldpc_tc128": "ref_tc128_bp25",
+    "P_ldpc_datac0": "ref_datac0_bp25",
+    "P_vara_ctrl_wava": "ref_vara_ctrl_hard",
+    "P_ble_s2_l8": "ref_ble_s2_hard_l1",
+    "P_rfid_epc_l16": "ref_rfid_fm0_slicer",
+    "P_adsb_df17": "ref_adsb_hard_crc24",
 }
 
 
@@ -415,62 +440,157 @@ def plot_latency_overview(
     plt.close(fig)
 
 
-def plot_coding_gains(
+def deterministic_quality_seed_hash(pair: str, snr_cdb: int, split: str, shard: str = "0") -> str:
+    return hashlib.sha256(f"B1/quality/{pair}/{snr_cdb}/{split}/{shard}".encode("ascii")).hexdigest()
+
+
+def validate_and_aggregate_quality_rows(
     qual_rows: Sequence[Dict[str, str]],
-    out_path: pathlib.Path,
-    host_tag: str,
-) -> None:
-    # Organize (pair, impl) -> shard-aggregated sorted list of (snr_db, errors, frames)
-    agg_pts: Dict[Tuple[str, str, int], List[int]] = {}
+) -> Tuple[
+    Dict[Tuple[str, str], List[Tuple[float, int, int]]],
+    List[str],
+    Dict[str, str],
+    Set[str],
+]:
+    q_hex64_re = re.compile(r"^[0-9a-f]{64}$")
+    seen_keys: Set[Tuple[str, str, str, str]] = set()
+    by_pt: Dict[Tuple[str, str, str], Dict[str, Dict[str, str]]] = {}
+    rivals_by_pair: Dict[str, Set[str]] = defaultdict(set)
     pair_order: List[str] = []
-    rival_for_pair: Dict[str, str] = {}
-    splits_seen = set()
+    splits_seen: Set[str] = set()
 
     for r in qual_rows:
         pair = r["pair"]
         impl = r["impl"]
-        splits_seen.add(r.get("split", ""))
+        sp = r.get("split", "")
+        if sp not in ("release", "release_v2"):
+            raise ValueError(f"quality.csv {r['cell']}: invalid split='{sp}'")
+        splits_seen.add(sp)
         if pair not in pair_order:
             pair_order.append(pair)
-        if impl != "bobcat":
-            rival_for_pair[pair] = impl
         snr_cdb = int(r["snr_cdb"])
         frames = int(r["frames"])
-        errs = int(r["rejected"]) + int(r["wrong"])
-        if frames <= 0 or int(r["correct"]) < 0 or int(r["rejected"]) < 0 or int(r["wrong"]) < 0:
-            raise ValueError(f"quality.csv {pair}/{impl}/{snr_cdb}: invalid negative or zero frame counter")
-        acc = agg_pts.setdefault((pair, impl, snr_cdb), [0, 0])
-        acc[0] += errs
-        acc[1] += frames
+        corr = int(r["correct"])
+        rej = int(r["rejected"])
+        wrong = int(r["wrong"])
+        acks = int(r["acks"])
+        f_acks = int(r["false_acks"])
+        tx_bits = int(r["tx_bits"])
+        rounds = int(r["rounds"])
+        if (
+            frames <= 0
+            or corr < 0
+            or rej < 0
+            or wrong < 0
+            or corr + rej + wrong != frames
+            or tx_bits < frames
+            or rounds < frames
+            or f_acks > 0
+            or not (0 <= f_acks <= acks <= frames)
+        ):
+            raise ValueError(f"quality.csv {pair}/{impl}/{snr_cdb}: invalid frame or exposure counters")
+        for hfield in ("sha", "seed_hash", "input_hash", "decisions_hash"):
+            hv = r.get(hfield, "")
+            if not q_hex64_re.match(hv) or hv[:40] == ("0" * 40):
+                raise ValueError(f"quality.csv {r['cell']}: invalid 64-hex {hfield}")
+        exp_seed = deterministic_quality_seed_hash(pair, snr_cdb, sp, r["shard"])
+        if r["seed_hash"] != exp_seed:
+            raise ValueError(
+                f"quality.csv ({pair}, {impl}, {snr_cdb}, {r['shard']}): seed_hash != deterministic B1 seed"
+            )
+        if r["decisions_hash"] in (r["seed_hash"], r["input_hash"]):
+            raise ValueError(f"quality.csv {r['cell']}: degenerate decisions_hash colliding with seed/input")
+        rkey = (r["cell"], impl, r["snr_cdb"], r["shard"])
+        if rkey in seen_keys:
+            raise ValueError(f"quality.csv: duplicate row key {rkey}")
+        seen_keys.add(rkey)
+        pt_key = (pair, r["snr_cdb"], r["shard"])
+        impl_slot = by_pt.setdefault(pt_key, {})
+        if impl in impl_slot:
+            raise ValueError(f"quality.csv {pt_key}: duplicate impl '{impl}'")
+        impl_slot[impl] = r
+        if impl != "bobcat":
+            rivals_by_pair[pair].add(impl)
+
+    if len(splits_seen) > 1:
+        raise ValueError(f"quality.csv: mixed channel protocol splits {sorted(splits_seen)}")
+
+    rival_for_pair: Dict[str, str] = {}
+    for pair in pair_order:
+        rset = rivals_by_pair.get(pair, set())
+        if len(rset) != 1:
+            raise ValueError(f"quality.csv pair '{pair}': expected exactly 1 matched rival, got {sorted(rset)}")
+        riv = next(iter(rset))
+        exp_riv = EXPECTED_QUALITY_RIVALS.get(pair)
+        if exp_riv is not None and riv != exp_riv:
+            raise ValueError(f"quality.csv pair '{pair}': rival '{riv}' != mandatory QA rival '{exp_riv}'")
+        rival_for_pair[pair] = riv
+
+    agg_pts: Dict[Tuple[str, str, int], List[int]] = {}
+    for pt_key, impl_map in sorted(by_pt.items()):
+        pair, snr_str, _shard = pt_key
+        if "bobcat" not in impl_map or len(impl_map) != 2:
+            raise ValueError(
+                f"quality.csv {pt_key}: orphan/unmatched shard inventory {sorted(impl_map.keys())}"
+            )
+        bc_r = impl_map["bobcat"]
+        riv = rival_for_pair[pair]
+        if riv not in impl_map:
+            raise ValueError(f"quality.csv {pt_key}: missing expected rival '{riv}'")
+        o_r = impl_map[riv]
+        for m_col in ("cell", "frames", "split", "tx_bits", "rounds", "seed_hash", "input_hash"):
+            if bc_r[m_col] != o_r[m_col]:
+                raise ValueError(
+                    f"quality.csv {pt_key}: bobcat vs {riv} mismatched {m_col} "
+                    f"('{bc_r[m_col]}' vs '{o_r[m_col]}')"
+                )
+        snr_i = int(snr_str)
+        for im_k, row_k in (("bobcat", bc_r), (riv, o_r)):
+            acc = agg_pts.setdefault((pair, im_k, snr_i), [0, 0])
+            acc[0] += int(row_k["rejected"]) + int(row_k["wrong"])
+            acc[1] += int(row_k["frames"])
 
     curves: Dict[Tuple[str, str], List[Tuple[float, int, int]]] = defaultdict(list)
     for (pair, impl, snr_cdb), (tot_errs, tot_frames) in sorted(agg_pts.items(), key=lambda kv: kv[0][2]):
         curves[(pair, impl)].append((float(snr_cdb) / 100.0, tot_errs, tot_frames))
 
-    # QA-owned mandatory minimum coding gains @ FER = 0.01 (R2 P0-01 & P0-05):
-    # - P_osd_qr1h >= 4.00 dB (Spec Anchor QR-H OSD-2 search gain)
-    # - P_golay_m17_search >= 1.80 dB (Spec Anchor M17 4,096-codeword Turyn ML search gain; ~+1.99 dB)
-    # - P_golay_m17_public_np >= 1.50 dB (Roadmap §5.4 M17 public H0 <= 2^-20 NP-gated gain; ~+1.91 dB)
+    return curves, pair_order, rival_for_pair, splits_seen
+
+
+def plot_coding_gains(
+    qual_rows: Sequence[Dict[str, str]],
+    out_path: pathlib.Path,
+    host_tag: str,
+) -> None:
+    curves, pair_order, rival_for_pair, splits_seen = validate_and_aggregate_quality_rows(qual_rows)
+
+    # QA-owned mandatory minimum coding gains @ FER = 0.01 (R2 P0-01/P0-05 & R3 P0-04/P0-05):
+    # - P_rs1b_qr44 >= 0.35 dB, P_viterbi_k7 >= 1.10 dB, P_mlse_fm0 >= 2.00 dB, P_ldpc_tc128 >= 0.70 dB,
+    #   and P_ldpc_msk80 >= 0.20 dB match docs/plans/BOBCAT_ROADMAP.md:1365-1380 public A floors.
+    # - P_pocsag32 >= 0.30 dB gates measured POCSAG(32,21) soft ML (odds_bits=2 + 32-bit syncword,
+    #   measured +0.364 dB in release_v2 / +0.423 dB in v1.0.0 vs BOBCAT_ROADMAP.md:1368's 1.00 dB
+    #   planning target — queued for explicit user governance sign-off alongside AGENTS.md:21 & DATAC0).
+    # - P_golay_m17_search >= 1.80 dB (Spec Anchor 4,096-codeword Turyn ML search vs t=3 BDD; ~+1.97 dB)
+    # - P_golay_m17_public_np >= 1.50 dB (Roadmap §5.4 public H0 <= 2^-20 NP-gated M17 vs matched-H0
+    #   ref_golay_hard_t3_np, both 0 / 3,000,000 H0 accepts; ~+1.90 dB)
     # - P_golay_m17 >= 1.15 dB (supplemental pol_q1 odds_bits=4 16:1 posterior-odds delivery vs ungated
-    #   56.76%-H0-accept t=3 BDD; 2M-frame Q8 asymptotic gain is ~+1.273 dB, 4.5k-frame ~+1.22..1.25 dB)
-    # - P_ldpc_ft8 >= 0.50 dB (Spec Anchor FT8 BP+OSD rescue gain)
-    # - P_ldpc_msk80 >= 0.20 dB (Roadmap §5.4 MSK80 public rescue gain vs matched BP; ~+0.25 dB)
+    #   56.78%-H0-accept t=3 BDD; 2M-frame Q8 asymptotic gain ~+1.273 dB, 4.5k-frame ~+1.22..1.25 dB)
     required_min_gains_db: Dict[str, float] = {
-        "P_rs1b_qr44": 0.25,
+        "P_rs1b_qr44": 0.35,
         "P_qr_format_2copy": 1.80,
         "P_qr_version_2copy": 1.80,
         "P_golay_m17_search": 1.80,
         "P_golay_m17_public_np": 1.50,
         "P_golay_m17": 1.15,
-        "P_pocsag32": 0.25,
-        "P_viterbi_k7": 1.00,
+        "P_pocsag32": 0.30,
+        "P_viterbi_k7": 1.10,
         "P_wava_k9": 2.50,
-        "P_mlse_fm0": 1.50,
+        "P_mlse_fm0": 2.00,
         "P_osd_qr1h": 4.00,
         "P_osd_ebch128": 2.00,
         "P_ldpc_ft8": 0.50,
         "P_ldpc_msk80": 0.20,
-        "P_ldpc_tc128": 0.50,
+        "P_ldpc_tc128": 0.70,
         "P_ldpc_datac0": 0.25,
         "P_vara_ctrl_wava": 1.00,
         "P_ble_s2_l8": 2.00,
