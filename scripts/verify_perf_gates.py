@@ -1395,19 +1395,18 @@ def evaluate_csv_bundle(
     base_file_shas: Dict[str, Set[str]] = {}
     cand_file_shas: Dict[str, Set[str]] = {}
 
-    # Bundle-level release_v2 detection (R4 P0-04): ensures alarms.csv, quality.csv, latency.csv, and
-    # golden.csv cannot independently evade release_v2 mandatory suites by omitting rows or backdating one file.
-    cand_is_release_v2 = False
-    if require_release_inventory:
+    # Two-sided bundle-level release_v2 detection (R4 P0-04 & R7 P0-01): independently classifies both
+    # baseline and candidate bundles so neither side can evade release_v2 mandatory suites by omitting rows.
+    def _bundle_is_release_v2(bundle_map: Dict[str, str], side_tag: str) -> bool:
         for pre_name, pre_cols in (
             ("latency.csv", LATENCY_COLS),
             ("quality.csv", QUALITY_COLS),
             ("alarms.csv", ALARMS_COLS),
             ("golden.csv", GOLDEN_COLS),
         ):
-            if pre_name not in cand_csvs:
+            if pre_name not in bundle_map:
                 continue
-            pre_rows, pre_err = _parse_csv_strict(cand_csvs[pre_name], pre_cols, f"candidate/{pre_name}")
+            pre_rows, pre_err = _parse_csv_strict(bundle_map[pre_name], pre_cols, f"{side_tag}/{pre_name}")
             if pre_err:
                 continue
             pre_shas = {r["sha"].strip() for r in pre_rows if "sha" in r}
@@ -1416,23 +1415,27 @@ def evaluate_csv_bundle(
                     r["cell"] in MANDATORY_RELEASE_V2_LATENCY_INCUMBENTS or r["cell"] == "A_verify_64cand_analytic"
                     for r in pre_rows
                 ):
-                    cand_is_release_v2 = True
+                    return True
             elif pre_name == "quality.csv":
                 if (pre_shas and pre_shas != {LEGACY_V100_BASELINE_SHA64}) or any(
                     r.get("split") == "release_v2" or r.get("pair") in MANDATORY_RELEASE_V2_QUALITY_PAIRS
                     for r in pre_rows
                 ):
-                    cand_is_release_v2 = True
+                    return True
             elif pre_name == "alarms.csv":
                 if (pre_shas and not pre_shas.issubset(set(LEGACY_BASELINE_ALARM_SHAS))) or any(
                     r.get("cell") == "H0_golay_m17_public_np" for r in pre_rows
                 ):
-                    cand_is_release_v2 = True
+                    return True
             elif pre_name == "golden.csv":
                 if (pre_shas and pre_shas != {LEGACY_V100_BASELINE_SHA64}) or any(
                     r.get("fixture_set") == "vara_hf_ir_ctrl_qrn_fs" for r in pre_rows
                 ):
-                    cand_is_release_v2 = True
+                    return True
+        return False
+
+    base_is_release_v2 = _bundle_is_release_v2(base_csvs, "baseline") if require_release_inventory else False
+    cand_is_release_v2 = _bundle_is_release_v2(cand_csvs, "candidate") if require_release_inventory else False
 
     for req_name, cols in (
         ("latency.csv", LATENCY_COLS),
@@ -1453,6 +1456,10 @@ def evaluate_csv_bundle(
         c_shas = {r["sha"] for r in c_rows if "sha" in r}
         base_file_shas[req_name] = b_shas
         cand_file_shas[req_name] = c_shas
+        if len(b_shas) > 1:
+            errors.append(
+                f"baseline/{req_name}: mixed revision SHAs across rows ({sorted(b_shas)})"
+            )
         if len(c_shas) > 1:
             errors.append(
                 f"candidate/{req_name}: mixed revision SHAs across rows ({sorted(c_shas)})"
@@ -1603,173 +1610,193 @@ def evaluate_csv_bundle(
                     if c_co * b_fr < b_co * c_fr:
                         errors.append(f"quality.csv {qk}: correct-frame rate regressed ({c_co}/{c_fr} < {b_co}/{b_fr})")
 
-            # R2 P0-02: Bidirectional baseline/candidate point-set parity when protocol split matches!
+            # R2 P0-02: Bidirectional baseline/candidate point-set parity when protocol split matches
+            # (permitting newly added MANDATORY_RELEASE_V2_QUALITY_PAIRS shard-0 rows on v1.0.0 -> release_v2 migration)!
             if b_q_splits and c_q_splits == b_q_splits:
-                extra_q_keys = sorted(set(c_q.keys()) - set(b_q.keys()))
+                allowed_mig_q_pairs = (
+                    set(MANDATORY_RELEASE_V2_QUALITY_PAIRS.keys())
+                    if (require_release_inventory and not base_is_release_v2 and cand_is_release_v2)
+                    else set()
+                )
+                extra_q_keys = sorted(
+                    k
+                    for k in (set(c_q.keys()) - set(b_q.keys()))
+                    if not (
+                        k[3] == "0"
+                        and any(k[0].startswith(f"{mp}_") for mp in allowed_mig_q_pairs)
+                    )
+                )
                 if extra_q_keys:
                     errors.append(
                         f"candidate/quality.csv: unexpected extra candidate rows not in baseline "
                         f"({len(extra_q_keys)} extra, first={extra_q_keys[0]})"
                     )
 
-            # R2 P0-02: Group candidate rows by (pair, snr_cdb, shard), require EXACT 2-impl pairing
-            # ('bobcat' + pair's single matched ref_* rival) at EVERY point, and aggregate validated shards
-            # per (pair, impl, snr_cdb) before fitting monotone PAVA FER curves!
-            by_pt: Dict[Tuple[str, str, str], Dict[str, Dict[str, str]]] = {}
-            rivals_by_pair: Dict[str, Set[str]] = {}
-            bobcat_by_pair: Dict[str, List[int]] = {}
-            for r in c_rows:
-                pair_id = r["pair"]
-                im = r["impl"]
-                pt_key = (pair_id, r["snr_cdb"], r["shard"])
-                impl_slot = by_pt.setdefault(pt_key, {})
-                if im in impl_slot:
-                    errors.append(f"candidate/quality.csv {pt_key}: duplicate impl '{im}'")
-                impl_slot[im] = r
-                if im == "bobcat":
-                    bobcat_by_pair.setdefault(pair_id, []).append(int(r["correct"]))
-                else:
-                    rivals_by_pair.setdefault(pair_id, set()).add(im)
+            def _validate_quality_side(
+                side_rows: Sequence[Dict[str, str]],
+                side_splits: Set[str],
+                side_is_v2: bool,
+                tag: str,
+                apply_grid: bool,
+            ) -> None:
+                by_pt: Dict[Tuple[str, str, str], Dict[str, Dict[str, str]]] = {}
+                rivals_by_pair: Dict[str, Set[str]] = {}
+                bobcat_by_pair: Dict[str, List[int]] = {}
+                for r in side_rows:
+                    pair_id = r["pair"]
+                    im = r["impl"]
+                    pt_key = (pair_id, r["snr_cdb"], r["shard"])
+                    impl_slot = by_pt.setdefault(pt_key, {})
+                    if im in impl_slot:
+                        errors.append(f"{tag}/quality.csv {pt_key}: duplicate impl '{im}'")
+                    impl_slot[im] = r
+                    if im == "bobcat":
+                        bobcat_by_pair.setdefault(pair_id, []).append(int(r["correct"]))
+                    else:
+                        rivals_by_pair.setdefault(pair_id, set()).add(im)
 
-            agg_by_pair_impl_snr: Dict[Tuple[str, str, int], List[int]] = {}
-            for pt_key, impl_map in sorted(by_pt.items()):
-                pair_id, snr_str, _shard_str = pt_key
-                if "bobcat" not in impl_map or len(impl_map) != 2:
-                    errors.append(
-                        f"candidate/quality.csv {pt_key}: unmatched point inventory {sorted(impl_map.keys())} "
-                        f"(expected ['bobcat', '<matched_ref>'])"
-                    )
-                    continue
-                bc_r = impl_map["bobcat"]
-                o_im = next(im for im in impl_map if im != "bobcat")
-                o_r = impl_map[o_im]
-                pt_ok = True
-                for m_col in ("cell", "frames", "split", "tx_bits", "rounds", "seed_hash", "input_hash"):
-                    if bc_r[m_col] != o_r[m_col]:
+                agg_by_pair_impl_snr: Dict[Tuple[str, str, int], List[int]] = {}
+                for pt_key, impl_map in sorted(by_pt.items()):
+                    pair_id, snr_str, _shard_str = pt_key
+                    if "bobcat" not in impl_map or len(impl_map) != 2:
                         errors.append(
-                            f"candidate/quality.csv {pt_key}: bobcat vs {o_im} mismatched {m_col} "
-                            f"('{bc_r[m_col]}' vs '{o_r[m_col]}')"
+                            f"{tag}/quality.csv {pt_key}: unmatched point inventory {sorted(impl_map.keys())} "
+                            f"(expected ['bobcat', '<matched_ref>'])"
                         )
-                        pt_ok = False
-                if bc_r["decisions_hash"] == o_r["decisions_hash"]:
-                    for out_col in ("frames", "correct", "rejected", "wrong", "acks", "false_acks"):
-                        if int(bc_r[out_col]) != int(o_r[out_col]):
+                        continue
+                    bc_r = impl_map["bobcat"]
+                    o_im = next(im for im in impl_map if im != "bobcat")
+                    o_r = impl_map[o_im]
+                    pt_ok = True
+                    for m_col in ("cell", "frames", "split", "tx_bits", "rounds", "seed_hash", "input_hash"):
+                        if bc_r[m_col] != o_r[m_col]:
                             errors.append(
-                                f"candidate/quality.csv {pt_key}: bobcat vs {o_im} mismatched {out_col} "
-                                f"under identical decisions_hash"
+                                f"{tag}/quality.csv {pt_key}: bobcat vs {o_im} mismatched {m_col} "
+                                f"('{bc_r[m_col]}' vs '{o_r[m_col]}')"
                             )
                             pt_ok = False
-                if pt_ok:
-                    snr_i = int(snr_str)
-                    for im_k, row_k in (("bobcat", bc_r), (o_im, o_r)):
-                        fr_k = int(row_k["frames"])
-                        er_k = int(row_k["rejected"]) + int(row_k["wrong"])
-                        if (
-                            fr_k > 0
-                            and int(row_k["correct"]) >= 0
-                            and int(row_k["rejected"]) >= 0
-                            and int(row_k["wrong"]) >= 0
-                        ):
-                            acc = agg_by_pair_impl_snr.setdefault((pair_id, im_k, snr_i), [0, 0])
-                            acc[0] += er_k
-                            acc[1] += fr_k
+                    if bc_r["decisions_hash"] == o_r["decisions_hash"]:
+                        for out_col in ("frames", "correct", "rejected", "wrong", "acks", "false_acks"):
+                            if int(bc_r[out_col]) != int(o_r[out_col]):
+                                errors.append(
+                                    f"{tag}/quality.csv {pt_key}: bobcat vs {o_im} mismatched {out_col} "
+                                    f"under identical decisions_hash"
+                                )
+                                pt_ok = False
+                    if pt_ok:
+                        snr_i = int(snr_str)
+                        for im_k, row_k in (("bobcat", bc_r), (o_im, o_r)):
+                            fr_k = int(row_k["frames"])
+                            er_k = int(row_k["rejected"]) + int(row_k["wrong"])
+                            if (
+                                fr_k > 0
+                                and int(row_k["correct"]) >= 0
+                                and int(row_k["rejected"]) >= 0
+                                and int(row_k["wrong"]) >= 0
+                            ):
+                                acc = agg_by_pair_impl_snr.setdefault((pair_id, im_k, snr_i), [0, 0])
+                                acc[0] += er_k
+                                acc[1] += fr_k
 
-            curves_by_pair_impl: Dict[Tuple[str, str], List[Tuple[float, int, int]]] = {}
-            for (pair_id, im_k, snr_i), (tot_er, tot_fr) in sorted(
-                agg_by_pair_impl_snr.items(), key=lambda kv: kv[0][2]
-            ):
-                curves_by_pair_impl.setdefault((pair_id, im_k), []).append(
-                    (float(snr_i) / 100.0, tot_er, tot_fr)
-                )
-
-            for pair_id, corrs in bobcat_by_pair.items():
-                if len(corrs) >= 3 and sum(corrs) == 0:
-                    errors.append(
-                        f"quality.csv pair '{pair_id}': 0 correct frames across entire {len(corrs)}-point SNR sweep"
+                curves_by_pair_impl: Dict[Tuple[str, str], List[Tuple[float, int, int]]] = {}
+                for (pair_id, im_k, snr_i), (tot_er, tot_fr) in sorted(
+                    agg_by_pair_impl_snr.items(), key=lambda kv: kv[0][2]
+                ):
+                    curves_by_pair_impl.setdefault((pair_id, im_k), []).append(
+                        (float(snr_i) / 100.0, tot_er, tot_fr)
                     )
 
-            # Enforce mandatory quality pair inventory and minimum coding-gain thresholds @ FER = 0.01
-            pairs_to_check: Dict[str, Tuple[Optional[str], float]] = {}
-            if require_release_inventory:
-                for req_pair, (req_riv, req_gain) in MANDATORY_RELEASE_QUALITY_PAIRS.items():
-                    pairs_to_check[req_pair] = (req_riv, req_gain)
-                if "release_v2" in c_q_splits or cand_is_release_v2:
-                    for req_pair, (req_riv, req_gain) in MANDATORY_RELEASE_V2_QUALITY_PAIRS.items():
+                for pair_id, corrs in bobcat_by_pair.items():
+                    if len(corrs) >= 3 and sum(corrs) == 0:
+                        errors.append(
+                            f"{tag}/quality.csv pair '{pair_id}': 0 correct frames across entire {len(corrs)}-point SNR sweep"
+                        )
+
+                pairs_to_check: Dict[str, Tuple[Optional[str], float]] = {}
+                if require_release_inventory:
+                    for req_pair, (req_riv, req_gain) in MANDATORY_RELEASE_QUALITY_PAIRS.items():
                         pairs_to_check[req_pair] = (req_riv, req_gain)
-            if grid is not None and "quality_pairs" in grid:
-                g_qp = grid["quality_pairs"]
-                if isinstance(g_qp, list):
-                    for req_pair in g_qp:
-                        if req_pair not in pairs_to_check:
-                            pairs_to_check[req_pair] = (None, 0.0)
-                elif isinstance(g_qp, dict):
-                    for req_pair, qspec in g_qp.items():
-                        prev_riv, prev_g = pairs_to_check.get(req_pair, (None, 0.0))
-                        if isinstance(qspec, (int, float, decimal.Decimal)):
-                            pairs_to_check[req_pair] = (prev_riv, max(prev_g, float(qspec)))
-                        elif isinstance(qspec, dict):
-                            eff_riv = prev_riv
-                            if "rival" in qspec:
-                                supplied_riv = str(qspec["rival"])
-                                if prev_riv is not None and supplied_riv != prev_riv:
-                                    errors.append(
-                                        f"quality.csv --grid pair '{req_pair}': rival '{supplied_riv}' "
-                                        f"conflicts with mandatory QA rival '{prev_riv}'"
-                                    )
-                                elif prev_riv is None:
-                                    eff_riv = supplied_riv
-                            g_min = float(qspec.get("min_gain_db", prev_g))
-                            pairs_to_check[req_pair] = (eff_riv, max(prev_g, g_min))
+                    if "release_v2" in side_splits or side_is_v2:
+                        for req_pair, (req_riv, req_gain) in MANDATORY_RELEASE_V2_QUALITY_PAIRS.items():
+                            pairs_to_check[req_pair] = (req_riv, req_gain)
+                if apply_grid and grid is not None and "quality_pairs" in grid:
+                    g_qp = grid["quality_pairs"]
+                    if isinstance(g_qp, list):
+                        for req_pair in g_qp:
+                            if req_pair not in pairs_to_check:
+                                pairs_to_check[req_pair] = (None, 0.0)
+                    elif isinstance(g_qp, dict):
+                        for req_pair, qspec in g_qp.items():
+                            prev_riv, prev_g = pairs_to_check.get(req_pair, (None, 0.0))
+                            if isinstance(qspec, (int, float, decimal.Decimal)):
+                                pairs_to_check[req_pair] = (prev_riv, max(prev_g, float(qspec)))
+                            elif isinstance(qspec, dict):
+                                eff_riv = prev_riv
+                                if "rival" in qspec:
+                                    supplied_riv = str(qspec["rival"])
+                                    if prev_riv is not None and supplied_riv != prev_riv:
+                                        errors.append(
+                                            f"quality.csv --grid pair '{req_pair}': rival '{supplied_riv}' "
+                                            f"conflicts with mandatory QA rival '{prev_riv}'"
+                                        )
+                                    elif prev_riv is None:
+                                        eff_riv = supplied_riv
+                                g_min = float(qspec.get("min_gain_db", prev_g))
+                                pairs_to_check[req_pair] = (eff_riv, max(prev_g, g_min))
 
-            for pair_id in set(bobcat_by_pair.keys()) | set(rivals_by_pair.keys()):
-                rset = rivals_by_pair.get(pair_id, set())
-                if len(rset) != 1 and pair_id not in pairs_to_check:
-                    errors.append(
-                        f"candidate/quality.csv pair '{pair_id}': expected exactly 1 reference baseline, got {sorted(rset)}"
-                    )
-                elif pair_id not in pairs_to_check and len(rset) == 1:
-                    only_riv = next(iter(rset))
-                    if len(curves_by_pair_impl.get((pair_id, "bobcat"), [])) >= 3:
-                        pairs_to_check[pair_id] = (only_riv, 0.0)
+                for pair_id in set(bobcat_by_pair.keys()) | set(rivals_by_pair.keys()):
+                    rset = rivals_by_pair.get(pair_id, set())
+                    if len(rset) != 1 and pair_id not in pairs_to_check:
+                        errors.append(
+                            f"{tag}/quality.csv pair '{pair_id}': expected exactly 1 reference baseline, got {sorted(rset)}"
+                        )
+                    elif pair_id not in pairs_to_check and len(rset) == 1:
+                        only_riv = next(iter(rset))
+                        if len(curves_by_pair_impl.get((pair_id, "bobcat"), [])) >= 3:
+                            pairs_to_check[pair_id] = (only_riv, 0.0)
 
-            for pair_id, (exp_riv, min_gain_db) in pairs_to_check.items():
-                rset = rivals_by_pair.get(pair_id, set())
-                if exp_riv is not None and exp_riv not in rset:
-                    errors.append(
-                        f"candidate/quality.csv pair '{pair_id}': missing mandatory reference baseline '{exp_riv}'"
+                for pair_id, (exp_riv, min_gain_db) in pairs_to_check.items():
+                    rset = rivals_by_pair.get(pair_id, set())
+                    if exp_riv is not None and exp_riv not in rset:
+                        errors.append(
+                            f"{tag}/quality.csv pair '{pair_id}': missing mandatory reference baseline '{exp_riv}'"
+                        )
+                        continue
+                    if len(rset) != 1:
+                        errors.append(
+                            f"{tag}/quality.csv pair '{pair_id}': expected exactly 1 reference baseline, got {sorted(rset)}"
+                        )
+                        continue
+                    riv_im = next(iter(rset))
+                    bc_curve = sorted(curves_by_pair_impl.get((pair_id, "bobcat"), []), key=lambda t: t[0])
+                    rv_curve = sorted(curves_by_pair_impl.get((pair_id, riv_im), []), key=lambda t: t[0])
+                    if not bc_curve or len(bc_curve) != len(rv_curve):
+                        errors.append(
+                            f"{tag}/quality.csv pair '{pair_id}': missing or mismatched 'bobcat' vs '{riv_im}' sweep"
+                        )
+                        continue
+                    bc_x = _estimate_fer_crossing_db(
+                        [p[0] for p in bc_curve], [p[1] for p in bc_curve], [p[2] for p in bc_curve], 0.01
                     )
-                    continue
-                if len(rset) != 1:
-                    errors.append(
-                        f"candidate/quality.csv pair '{pair_id}': expected exactly 1 reference baseline, got {sorted(rset)}"
+                    rv_x = _estimate_fer_crossing_db(
+                        [p[0] for p in rv_curve], [p[1] for p in rv_curve], [p[2] for p in rv_curve], 0.01
                     )
-                    continue
-                riv_im = next(iter(rset))
-                bc_curve = sorted(curves_by_pair_impl.get((pair_id, "bobcat"), []), key=lambda t: t[0])
-                rv_curve = sorted(curves_by_pair_impl.get((pair_id, riv_im), []), key=lambda t: t[0])
-                if not bc_curve or len(bc_curve) != len(rv_curve):
-                    errors.append(
-                        f"candidate/quality.csv pair '{pair_id}': missing or mismatched 'bobcat' vs '{riv_im}' sweep"
-                    )
-                    continue
-                bc_x = _estimate_fer_crossing_db(
-                    [p[0] for p in bc_curve], [p[1] for p in bc_curve], [p[2] for p in bc_curve], 0.01
-                )
-                rv_x = _estimate_fer_crossing_db(
-                    [p[0] for p in rv_curve], [p[1] for p in rv_curve], [p[2] for p in rv_curve], 0.01
-                )
-                if bc_x is None or rv_x is None:
-                    errors.append(
-                        f"candidate/quality.csv pair '{pair_id}': unbracketed FER=0.01 crossing "
-                        f"(bobcat={bc_x}, {riv_im}={rv_x})"
-                    )
-                    continue
-                gain_db = rv_x - bc_x
-                if gain_db <= 0.0 or gain_db < min_gain_db:
-                    errors.append(
-                        f"candidate/quality.csv pair '{pair_id}': coding gain {gain_db:+.3f} dB @ FER=0.01 "
-                        f"(bobcat={bc_x:.3f} dB vs {riv_im}={rv_x:.3f} dB) below required > 0 / >= {min_gain_db:+.2f} dB"
-                    )
+                    if bc_x is None or rv_x is None:
+                        errors.append(
+                            f"{tag}/quality.csv pair '{pair_id}': unbracketed FER=0.01 crossing "
+                            f"(bobcat={bc_x}, {riv_im}={rv_x})"
+                        )
+                        continue
+                    gain_db = rv_x - bc_x
+                    if gain_db <= 0.0 or gain_db < min_gain_db:
+                        errors.append(
+                            f"{tag}/quality.csv pair '{pair_id}': coding gain {gain_db:+.3f} dB @ FER=0.01 "
+                            f"(bobcat={bc_x:.3f} dB vs {riv_im}={rv_x:.3f} dB) below required > 0 / >= {min_gain_db:+.2f} dB"
+                        )
+
+            if require_release_inventory:
+                _validate_quality_side(b_rows, b_q_splits, base_is_release_v2, "baseline", apply_grid=False)
+            _validate_quality_side(c_rows, c_q_splits, cand_is_release_v2, "candidate", apply_grid=True)
 
         elif req_name == "alarms.csv":
             # R2-P1-03 + R3-P1-02 + R3-P1-03 + R4-P1-02: Independent pinned mandatory H0 suite inventory:
@@ -1810,13 +1837,23 @@ def evaluate_csv_bundle(
                 "H0_ble_s2_128":              ("gaussian_q8_null",                   3_000_000, 20,  2, None),
                 "H0_rfid_epc_fm0":            ("gaussian_q8_null",                   3_000_000, 20,  2, None),
             }
+            base_h0_inventory = dict(mandatory_h0_inventory)
+            cand_h0_inventory = dict(mandatory_h0_inventory)
+            if require_release_inventory and base_is_release_v2:
+                base_h0_inventory["H0_golay_m17_public_np"] = (
+                    "gaussian_q8_null", 3_145_728, 20, 1, None
+                )
             if require_release_inventory and cand_is_release_v2:
-                mandatory_h0_inventory["H0_golay_m17_public_np"] = (
+                cand_h0_inventory["H0_golay_m17_public_np"] = (
                     "gaussian_q8_null", 3_145_728, 20, 1, None
                 )
             hex64_re = re.compile(r"^[0-9a-f]{64}$")
 
-            def _index_alarms(rows: Sequence[Dict[str, str]], tag: str) -> Dict[Tuple[str, str, str], Dict[str, str]]:
+            def _index_alarms(
+                rows: Sequence[Dict[str, str]],
+                tag: str,
+                side_inv: Dict[str, Tuple[str, int, int, int, Optional[CellSpecExpected]]],
+            ) -> Dict[Tuple[str, str, str], Dict[str, str]]:
                 idx_map: Dict[Tuple[str, str, str], Dict[str, str]] = {}
                 for r in rows:
                     attempts = int(r["attempts"])
@@ -1828,8 +1865,8 @@ def evaluate_csv_bundle(
                             f"{tag}/alarms.csv cell {r['cell']}: non-zero false/unverified accepts "
                             f"(attempts={attempts}, accepts={accepts}, ack_accepts={ack_acc}, unverified={unver})"
                         )
-                    if tag == "candidate":
-                        # Provenance & SHA-256 schema verification (R3-P1-02)
+                    if tag == "candidate" or require_release_inventory:
+                        # Two-sided provenance, policy & SHA-256 schema verification (R3-P1-02 & R7-P0-01)
                         if r["impl"] != "bobcat" or r["split"] != "release":
                             errors.append(f"{tag}/alarms.csv cell {r['cell']}: invalid impl='{r['impl']}' or split='{r['split']}'")
                         for hfield in ("sha", "seed_hash", "input_hash", "decisions_hash"):
@@ -1851,7 +1888,6 @@ def evaluate_csv_bundle(
                         fa_val = int(r["fa_bits"])
                         looks_val = int(r["looks"])
                         cal_val = int(r["calibration_id"])
-                        # Production policy field bounds (src/core/private.hpp:109-112 & uint32_t calibration_id)
                         if not (20 <= fa_val <= 60):
                             errors.append(
                                 f"{tag}/alarms.csv cell {r['cell']}: fa_bits={fa_val} outside valid H0 range [20, 60]"
@@ -1864,7 +1900,7 @@ def evaluate_csv_bundle(
                             errors.append(
                                 f"{tag}/alarms.csv cell {r['cell']}: calibration_id={cal_val} outside uint32 [0, 4294967295]"
                             )
-                        inv = mandatory_h0_inventory.get(r["cell"])
+                        inv = side_inv.get(r["cell"])
                         min_attempts = inv[1] if inv is not None else (30_000_000 if "adsb" in r["cell"].lower() else 3_000_000)
                         if attempts < min_attempts:
                             errors.append(
@@ -1912,70 +1948,84 @@ def evaluate_csv_bundle(
                     idx_map[key] = r
                 return idx_map
 
-            b_a = _index_alarms(b_rows, "baseline")
-            c_a = _index_alarms(c_rows, "candidate")
-            c_shards_by_cell: Dict[str, Set[str]] = {}
-            for a_cell, _a_im, a_sh in c_a:
-                c_shards_by_cell.setdefault(a_cell, set()).add(a_sh)
-            if require_release_inventory:
-                b_shards_by_cell: Dict[str, Set[str]] = {}
-                for a_cell, _a_im, a_sh in b_a:
-                    b_shards_by_cell.setdefault(a_cell, set()).add(a_sh)
-                for tag_lbl, sh_map in (("baseline", b_shards_by_cell), ("candidate", c_shards_by_cell)):
-                    for a_cell, sh_set in sorted(sh_map.items()):
+            def _validate_alarms_side(
+                idx_map: Dict[Tuple[str, str, str], Dict[str, str]],
+                tag: str,
+                side_inv: Dict[str, Tuple[str, int, int, int, Optional[CellSpecExpected]]],
+                allow_grid_extras: bool,
+            ) -> None:
+                shards_by_cell: Dict[str, Set[str]] = {}
+                for a_cell, _a_im, a_sh in idx_map:
+                    shards_by_cell.setdefault(a_cell, set()).add(a_sh)
+                for req_cell in side_inv:
+                    if (req_cell, "bobcat", "0") not in idx_map:
+                        errors.append(f"{tag}/alarms.csv: missing mandatory H0 suite '{req_cell}'")
+                    elif shards_by_cell.get(req_cell) != {"0"}:
+                        errors.append(
+                            f"{tag}/alarms.csv {req_cell}: shard set {sorted(shards_by_cell.get(req_cell, set()))} != ['0']"
+                        )
+                if require_release_inventory:
+                    allowed_cells = set(side_inv.keys()) | {"H0_golay_m17_public_np"}
+                    if allow_grid_extras and grid is not None and "alarm_cells" in grid:
+                        for g_ac in grid["alarm_cells"]:
+                            allowed_cells.add(g_ac["cell"] if isinstance(g_ac, dict) else str(g_ac))
+                    for a_cell, sh_set in sorted(shards_by_cell.items()):
                         if sh_set != {"0"}:
                             errors.append(
-                                f"{tag_lbl}/alarms.csv {a_cell}: shard set {sorted(sh_set)} != ['0'] "
+                                f"{tag}/alarms.csv {a_cell}: shard set {sorted(sh_set)} != ['0'] "
                                 f"(extra or non-zero H0 shards forbidden)"
                             )
-            for req_cell in mandatory_h0_inventory:
-                if (req_cell, "bobcat", "0") not in c_a:
-                    errors.append(f"candidate/alarms.csv: missing mandatory H0 suite '{req_cell}'")
-                elif c_shards_by_cell.get(req_cell) != {"0"}:
-                    errors.append(
-                        f"candidate/alarms.csv {req_cell}: shard set {sorted(c_shards_by_cell.get(req_cell, set()))} != ['0']"
-                    )
-            pub_np_rows = [
-                (ak, ar) for ak, ar in sorted(c_a.items()) if ak[0] == "H0_golay_m17_public_np"
-            ]
-            if pub_np_rows:
-                pub_sh_set = {ak[2] for ak, _ in pub_np_rows}
-                if pub_sh_set != {"0"} or len(pub_np_rows) != 1:
-                    errors.append(
-                        f"candidate/alarms.csv H0_golay_m17_public_np: shard set {sorted(pub_sh_set)} "
-                        f"(count={len(pub_np_rows)}) != exact single shard ['0']"
-                    )
-                for ak, r_pub in pub_np_rows:
-                    bad_pub_attempts = (
-                        int(r_pub["attempts"]) != 3_145_728
-                        if require_release_inventory
-                        else int(r_pub["attempts"]) < 3_000_000
-                    )
-                    if (
-                        ak[1] != "bobcat"
-                        or ak[2] != "0"
-                        or r_pub["law"] != "gaussian_q8_null"
-                        or bad_pub_attempts
-                        or int(r_pub["fa_bits"]) != 20
-                        or int(r_pub["looks"]) != 1
-                        or int(r_pub["calibration_id"]) != 0
-                    ):
+                        if a_cell not in allowed_cells:
+                            errors.append(
+                                f"{tag}/alarms.csv: unexpected unapproved H0 suite '{a_cell}' outside mandatory release inventory"
+                            )
+                pub_np_rows = [
+                    (ak, ar) for ak, ar in sorted(idx_map.items()) if ak[0] == "H0_golay_m17_public_np"
+                ]
+                if pub_np_rows:
+                    pub_sh_set = {ak[2] for ak, _ in pub_np_rows}
+                    if pub_sh_set != {"0"} or len(pub_np_rows) != 1:
                         errors.append(
-                            f"candidate/alarms.csv H0_golay_m17_public_np ({ak}): invalid policy/attempts/shard "
-                            f"(law={r_pub['law']}, attempts={r_pub['attempts']}, fa={r_pub['fa_bits']}, "
-                            f"looks={r_pub['looks']}, cal={r_pub['calibration_id']})"
+                            f"{tag}/alarms.csv H0_golay_m17_public_np: shard set {sorted(pub_sh_set)} "
+                            f"(count={len(pub_np_rows)}) != exact single shard ['0']"
                         )
-                    if require_release_inventory:
-                        if r_pub["input_hash"] != PINNED_H0_M17_PUBLIC_NP_3M_INPUT_HASH:
+                    for ak, r_pub in pub_np_rows:
+                        bad_pub_attempts = (
+                            int(r_pub["attempts"]) != 3_145_728
+                            if require_release_inventory
+                            else int(r_pub["attempts"]) < 3_000_000
+                        )
+                        if (
+                            ak[1] != "bobcat"
+                            or ak[2] != "0"
+                            or r_pub["law"] != "gaussian_q8_null"
+                            or bad_pub_attempts
+                            or int(r_pub["fa_bits"]) != 20
+                            or int(r_pub["looks"]) != 1
+                            or int(r_pub["calibration_id"]) != 0
+                        ):
                             errors.append(
-                                f"candidate/alarms.csv H0_golay_m17_public_np ({ak}): input_hash {r_pub['input_hash']} != "
-                                f"pinned 128-ref-bit fixture {PINNED_H0_M17_PUBLIC_NP_3M_INPUT_HASH}"
+                                f"{tag}/alarms.csv H0_golay_m17_public_np ({ak}): invalid policy/attempts/shard "
+                                f"(law={r_pub['law']}, attempts={r_pub['attempts']}, fa={r_pub['fa_bits']}, "
+                                f"looks={r_pub['looks']}, cal={r_pub['calibration_id']})"
                             )
-                        if r_pub["decisions_hash"] != PINNED_H0_M17_PUBLIC_NP_3M_DECISIONS_HASH:
-                            errors.append(
-                                f"candidate/alarms.csv H0_golay_m17_public_np ({ak}): decisions_hash {r_pub['decisions_hash']} != "
-                                f"pinned 0-accept digest {PINNED_H0_M17_PUBLIC_NP_3M_DECISIONS_HASH}"
-                            )
+                        if require_release_inventory:
+                            if r_pub["input_hash"] != PINNED_H0_M17_PUBLIC_NP_3M_INPUT_HASH:
+                                errors.append(
+                                    f"{tag}/alarms.csv H0_golay_m17_public_np ({ak}): input_hash {r_pub['input_hash']} != "
+                                    f"pinned 128-ref-bit fixture {PINNED_H0_M17_PUBLIC_NP_3M_INPUT_HASH}"
+                                )
+                            if r_pub["decisions_hash"] != PINNED_H0_M17_PUBLIC_NP_3M_DECISIONS_HASH:
+                                errors.append(
+                                    f"{tag}/alarms.csv H0_golay_m17_public_np ({ak}): decisions_hash {r_pub['decisions_hash']} != "
+                                    f"pinned 0-accept digest {PINNED_H0_M17_PUBLIC_NP_3M_DECISIONS_HASH}"
+                                )
+
+            b_a = _index_alarms(b_rows, "baseline", base_h0_inventory)
+            c_a = _index_alarms(c_rows, "candidate", cand_h0_inventory)
+            if require_release_inventory:
+                _validate_alarms_side(b_a, "baseline", base_h0_inventory, allow_grid_extras=False)
+            _validate_alarms_side(c_a, "candidate", cand_h0_inventory, allow_grid_extras=True)
             split_vara_cells = (
                 "H0_vara_ctrl_wava",
                 "H0_vara_ctrl_ebch",
@@ -2047,45 +2097,84 @@ def evaluate_csv_bundle(
 
             b_g = _index_golden(b_rows, "baseline")
             c_g = _index_golden(c_rows, "candidate")
-            if require_release_inventory and cand_is_release_v2:
-                if not any(r["fixture_set"] == "vara_hf_ir_ctrl_qrn_fs" for r in c_rows):
-                    errors.append("candidate/golden.csv: release_v2 bundle missing mandatory vara_hf_ir_ctrl_qrn_fs suite")
+            mandatory_fixed_gld_fsets = (
+                "adsb_df17_repair",
+                "ble_coded_s2_s8",
+                "golay_m17_turyn",
+                "ldpc_datac0_osd2",
+                "mlse_fm0_128",
+                "osd_ebch128_ord2",
+                "qr_header_format",
+                "rfid_query_epc",
+                "rs1b_qr_44_28",
+                "verify_quantize_posterior",
+                "viterbi_wava_k9",
+            )
+
+            def _validate_golden_side(
+                g_map: Dict[Tuple[str, str, str, str], Dict[str, str]],
+                side_is_v2: bool,
+                tag: str,
+            ) -> None:
+                for gk_s, gr_s in g_map.items():
+                    if gr_s["oracle_hash"] != gr_s["observed_hash"]:
+                        errors.append(
+                            f"{tag}/golden.csv {gk_s}: observed_hash {gr_s['observed_hash']} != oracle_hash {gr_s['oracle_hash']}"
+                        )
+                    if gr_s["fixture_set"] == "vara_hf_ir_ctrl_qrn_fs" or gk_s[0].startswith("G_vara_hf_ir_ctrl_qrn_fs_"):
+                        if (
+                            int(gr_s["cases"]) != 512
+                            or int(gr_s["ok"]) != 448
+                            or int(gr_s["rejected"]) != 0
+                            or int(gr_s["errors"]) != 64
+                        ):
+                            errors.append(
+                                f"{tag}/golden.csv {gk_s}: vara_hf_ir_ctrl_qrn_fs requires exact 512/448/0/64 counts, "
+                                f"got {gr_s['cases']}/{gr_s['ok']}/{gr_s['rejected']}/{gr_s['errors']}"
+                            )
+                        if gr_s["input_hash"] != PINNED_QRN_FS_512_INPUT_HASH:
+                            errors.append(
+                                f"{tag}/golden.csv {gk_s}: vara_hf_ir_ctrl_qrn_fs input_hash {gr_s['input_hash']} != "
+                                f"pinned complete-fixture {PINNED_QRN_FS_512_INPUT_HASH}"
+                            )
+                        if (
+                            gr_s["oracle_hash"] != PINNED_QRN_FS_512_ORACLE_HASH
+                            or gr_s["observed_hash"] != PINNED_QRN_FS_512_ORACLE_HASH
+                        ):
+                            errors.append(
+                                f"{tag}/golden.csv {gk_s}: vara_hf_ir_ctrl_qrn_fs 512-case digest {gr_s['observed_hash']} != "
+                                f"pinned {PINNED_QRN_FS_512_ORACLE_HASH}"
+                            )
+                if require_release_inventory:
+                    sels_seen = {gr_s["selector"] for gr_s in g_map.values()}
+                    for req_sel in ("Auto", "Scalar"):
+                        if req_sel not in sels_seen:
+                            errors.append(f"{tag}/golden.csv: missing mandatory ISA selector '{req_sel}'")
+                    fsets_by_sel: Dict[str, Set[str]] = {}
+                    for gr_s in g_map.values():
+                        fsets_by_sel.setdefault(gr_s["selector"], set()).add(gr_s["fixture_set"])
+                    req_qrn_fsets = {"vara_hf_ir_ctrl_qrn_fs"} if side_is_v2 else {"vara_hf_ir_ctrl_qrn", "vara_hf_ir_ctrl_qrn_fs"}
+                    for sel_k in sorted(sels_seen):
+                        got_fsets = fsets_by_sel.get(sel_k, set())
+                        for req_fs in mandatory_fixed_gld_fsets:
+                            if req_fs not in got_fsets:
+                                errors.append(
+                                    f"{tag}/golden.csv (selector='{sel_k}'): missing mandatory fixture_set '{req_fs}'"
+                                )
+                        if not (got_fsets & req_qrn_fsets):
+                            errors.append(
+                                f"{tag}/golden.csv (selector='{sel_k}'): missing mandatory QRN fixture_set {sorted(req_qrn_fsets)}"
+                            )
+
+            if require_release_inventory:
+                _validate_golden_side(b_g, base_is_release_v2, "baseline")
+            _validate_golden_side(c_g, cand_is_release_v2, "candidate")
             if grid is not None and "golden_cells" in grid:
                 cand_gld_cells = {r["cell"] for r in c_rows}
                 for g_gc in grid["golden_cells"]:
                     gc_name = g_gc["cell"] if isinstance(g_gc, dict) else str(g_gc)
                     if gc_name not in cand_gld_cells:
                         errors.append(f"candidate/golden.csv: missing --grid required golden cell '{gc_name}'")
-
-            # R1 P0-02 + R2 P1-02: Finite-sample QRN golden suite ('G_vara_hf_ir_ctrl_qrn_fs_<Sel>')
-            # must preserve the exact 512-case count (448 ok, 0 rejected, 64 errors) and BOTH the
-            # complete-fixture input_hash (covering res_q12, mat_q12, pay6, cllrs, l0, l1, ref128)
-            # AND the 512-case oracle/observed SHA-256 digest!
-            for c_gk, c_gr in c_g.items():
-                if c_gr["fixture_set"] == "vara_hf_ir_ctrl_qrn_fs" or c_gk[0].startswith("G_vara_hf_ir_ctrl_qrn_fs_"):
-                    if (
-                        int(c_gr["cases"]) != 512
-                        or int(c_gr["ok"]) != 448
-                        or int(c_gr["rejected"]) != 0
-                        or int(c_gr["errors"]) != 64
-                    ):
-                        errors.append(
-                            f"golden.csv {c_gk}: vara_hf_ir_ctrl_qrn_fs requires exact 512/448/0/64 counts, "
-                            f"got {c_gr['cases']}/{c_gr['ok']}/{c_gr['rejected']}/{c_gr['errors']}"
-                        )
-                    if c_gr["input_hash"] != PINNED_QRN_FS_512_INPUT_HASH:
-                        errors.append(
-                            f"golden.csv {c_gk}: vara_hf_ir_ctrl_qrn_fs input_hash {c_gr['input_hash']} != "
-                            f"pinned complete-fixture {PINNED_QRN_FS_512_INPUT_HASH}"
-                        )
-                    if (
-                        c_gr["oracle_hash"] != PINNED_QRN_FS_512_ORACLE_HASH
-                        or c_gr["observed_hash"] != PINNED_QRN_FS_512_ORACLE_HASH
-                    ):
-                        errors.append(
-                            f"golden.csv {c_gk}: vara_hf_ir_ctrl_qrn_fs 512-case digest {c_gr['observed_hash']} != "
-                            f"pinned {PINNED_QRN_FS_512_ORACLE_HASH}"
-                        )
 
             for gk, br in b_g.items():
                 migrated_qrn_fs = False
@@ -2404,33 +2493,131 @@ def evaluate_csv_bundle(
                 "A_verify_64cand_cell": "A_verify_64cand_analytic",
             }
 
-            # R2 P0-03 & R3 P0-02: Every candidate incumbent MUST have contiguous blocks 0..B-1 matching 'bobcat',
-            # identical workload identity, and matched host/compiler/CPU/clock measurement environment!
-            for (c_cid, c_cm, c_im), c_iblocks in sorted(cand_inc_blocks.items()):
-                if (c_cid, c_cm) not in cand_bc_blocks:
-                    errors.append(
-                        f"candidate/latency.csv incumbent ({c_cid}, {c_cm}, {c_im}): missing paired 'bobcat' cell"
-                    )
-                    continue
-                exp_blocks = cand_bc_blocks[(c_cid, c_cm)]
-                if c_iblocks != exp_blocks or exp_blocks != set(range(len(exp_blocks))):
-                    errors.append(
-                        f"candidate/latency.csv incumbent ({c_cid}, {c_cm}, {c_im}): incomplete/mismatched block set "
-                        f"{sorted(c_iblocks)} != bobcat blocks {sorted(exp_blocks)}"
-                    )
-                if cand_inc_meta[(c_cid, c_cm, c_im)] != cand_bc_meta[(c_cid, c_cm)]:
-                    errors.append(
-                        f"candidate/latency.csv incumbent ({c_cid}, {c_cm}, {c_im}): workload metadata "
-                        f"{cand_inc_meta[(c_cid, c_cm, c_im)]} != bobcat {cand_bc_meta[(c_cid, c_cm)]}"
-                    )
-                if (c_cid, c_cm) in cand_bc_env and (c_cid, c_cm, c_im) in cand_inc_env:
-                    bh, bcomp, bcpu, bclk = cand_bc_env[(c_cid, c_cm)]
-                    ih, icomp, icpu, iclk = cand_inc_env[(c_cid, c_cm, c_im)]
-                    if (bh, bcomp, bcpu) != (ih, icomp, icpu) or abs(iclk - bclk) * 50 > bclk:
+            def _validate_latency_side_pairing_and_inventory(
+                s_med: Dict[Tuple[str, str], Tuple[int, int]],
+                s_bc_blocks: Dict[Tuple[str, str], Set[int]],
+                s_bc_meta: Dict[Tuple[str, str], LatMeta],
+                s_bc_out: Dict[Tuple[str, str], Tuple[str, str]],
+                s_bc_env: Dict[Tuple[str, str], LatEnv],
+                s_inc_by_impl: Dict[Tuple[str, str, str], List[Tuple[int, int]]],
+                s_inc_blocks: Dict[Tuple[str, str, str], Set[int]],
+                s_inc_meta: Dict[Tuple[str, str, str], LatMeta],
+                s_inc_out: Dict[Tuple[str, str, str], Tuple[str, str]],
+                s_inc_env: Dict[Tuple[str, str, str], LatEnv],
+                s_shas: Set[str],
+                side_is_v2: bool,
+                tag: str,
+            ) -> None:
+                for (s_cid, s_cm, s_im), s_iblocks in sorted(s_inc_blocks.items()):
+                    if (s_cid, s_cm) not in s_bc_blocks:
                         errors.append(
-                            f"candidate/latency.csv incumbent ({c_cid}, {c_cm}, {c_im}): mismatched measurement "
-                            f"environment {(ih, icomp, icpu, iclk)} vs bobcat {(bh, bcomp, bcpu, bclk)}"
+                            f"{tag}/latency.csv incumbent ({s_cid}, {s_cm}, {s_im}): missing paired 'bobcat' cell"
                         )
+                        continue
+                    exp_blocks = s_bc_blocks[(s_cid, s_cm)]
+                    if s_iblocks != exp_blocks or exp_blocks != set(range(len(exp_blocks))):
+                        errors.append(
+                            f"{tag}/latency.csv incumbent ({s_cid}, {s_cm}, {s_im}): incomplete/mismatched block set "
+                            f"{sorted(s_iblocks)} != bobcat blocks {sorted(exp_blocks)}"
+                        )
+                    if s_inc_meta[(s_cid, s_cm, s_im)] != s_bc_meta[(s_cid, s_cm)]:
+                        errors.append(
+                            f"{tag}/latency.csv incumbent ({s_cid}, {s_cm}, {s_im}): workload metadata "
+                            f"{s_inc_meta[(s_cid, s_cm, s_im)]} != bobcat {s_bc_meta[(s_cid, s_cm)]}"
+                        )
+                    if (s_cid, s_cm) in s_bc_env and (s_cid, s_cm, s_im) in s_inc_env:
+                        bh, bcomp, bcpu, bclk = s_bc_env[(s_cid, s_cm)]
+                        ih, icomp, icpu, iclk = s_inc_env[(s_cid, s_cm, s_im)]
+                        if (bh, bcomp, bcpu) != (ih, icomp, icpu) or abs(iclk - bclk) * 50 > bclk:
+                            errors.append(
+                                f"{tag}/latency.csv incumbent ({s_cid}, {s_cm}, {s_im}): mismatched measurement "
+                                f"environment {(ih, icomp, icpu, iclk)} vs bobcat {(bh, bcomp, bcpu, bclk)}"
+                            )
+                if require_release_inventory:
+                    for (s_cid, s_cm), s_meta in sorted(s_bc_meta.items()):
+                        if s_cid in PINNED_RELEASE_LATENCY_WORKLOADS:
+                            exp_w = PINNED_RELEASE_LATENCY_WORKLOADS[s_cid]
+                            if s_meta != exp_w:
+                                errors.append(
+                                    f"{tag}/latency.csv ({s_cid}, {s_cm}): workload {s_meta} != pinned QA fixture {exp_w}"
+                                )
+                        if s_cid == "K_osd_qr1h_ord2":
+                            b_out, o_hash = s_bc_out[(s_cid, s_cm)]
+                            if b_out != "9" or o_hash != PINNED_K_OSD_QR1H_ORD2_OUTPUT_HASH:
+                                errors.append(
+                                    f"{tag}/latency.csv ({s_cid}, {s_cm}): invalid QR-1H OSD-2 output "
+                                    f"(bytes_out={b_out}, output_hash={o_hash}; expected 9B {PINNED_K_OSD_QR1H_ORD2_OUTPUT_HASH})"
+                                )
+                            if (s_cid, s_cm, "ref_osd_qr1h_scalar") in s_inc_out:
+                                ib_out, io_hash = s_inc_out[(s_cid, s_cm, "ref_osd_qr1h_scalar")]
+                                if ib_out != "9" or io_hash != PINNED_K_OSD_QR1H_ORD2_OUTPUT_HASH:
+                                    errors.append(
+                                        f"{tag}/latency.csv ({s_cid}, {s_cm}, ref_osd_qr1h_scalar): invalid QR-1H OSD-2 output"
+                                    )
+                    for req_cid in MANDATORY_RELEASE_LATENCY_CELLS:
+                        if (req_cid, "warm") not in s_med:
+                            errors.append(f"{tag}/latency.csv: missing mandatory release cell ('{req_cid}', 'warm')")
+                    ver_cid_s: Optional[str] = None
+                    if ("A_verify_64cand_analytic", "warm") in s_med:
+                        ver_cid_s = "A_verify_64cand_analytic"
+                    elif ("A_verify_64cand_cell", "warm") in s_med:
+                        ver_cid_s = "A_verify_64cand_cell"
+                    else:
+                        errors.append(
+                            f"{tag}/latency.csv: missing mandatory verifier cell "
+                            "('A_verify_64cand_analytic' or 'A_verify_64cand_cell', 'warm')"
+                        )
+                    for req_cid, req_im in MANDATORY_RELEASE_LATENCY_INCUMBENTS.items():
+                        if (req_cid, "warm", req_im) not in s_inc_by_impl:
+                            errors.append(
+                                f"{tag}/latency.csv: missing mandatory incumbent '{req_im}' for ('{req_cid}', 'warm')"
+                            )
+                    if ver_cid_s is not None and (ver_cid_s, "warm", "ref_verifier_scalar") not in s_inc_by_impl:
+                        errors.append(
+                            f"{tag}/latency.csv: missing mandatory incumbent 'ref_verifier_scalar' for ('{ver_cid_s}', 'warm')"
+                        )
+                    if side_is_v2 or (s_shas and s_shas != {LEGACY_V100_BASELINE_SHA64}):
+                        for v2_cid, v2_im in MANDATORY_RELEASE_V2_LATENCY_INCUMBENTS.items():
+                            if (v2_cid, "warm") not in s_med:
+                                errors.append(
+                                    f"{tag}/latency.csv: missing mandatory non-legacy cell ('{v2_cid}', 'warm')"
+                                )
+                            if (v2_cid, "warm", v2_im) not in s_inc_by_impl:
+                                errors.append(
+                                    f"{tag}/latency.csv: missing mandatory incumbent '{v2_im}' for ('{v2_cid}', 'warm')"
+                                )
+
+            if require_release_inventory:
+                _validate_latency_side_pairing_and_inventory(
+                    base_med,
+                    base_bc_blocks,
+                    base_bc_meta,
+                    base_bc_out,
+                    base_bc_env,
+                    _base_inc_by_impl,
+                    base_inc_blocks,
+                    base_inc_meta,
+                    base_inc_out,
+                    base_inc_env,
+                    b_shas,
+                    base_is_release_v2,
+                    "baseline",
+                )
+            _validate_latency_side_pairing_and_inventory(
+                cand_med,
+                cand_bc_blocks,
+                cand_bc_meta,
+                cand_bc_out,
+                cand_bc_env,
+                cand_inc_by_impl,
+                cand_inc_blocks,
+                cand_inc_meta,
+                cand_inc_out,
+                cand_inc_env,
+                c_shas,
+                cand_is_release_v2,
+                "candidate",
+            )
 
             # R3 P0-02 & R4 P0-02: Unconditional baseline incumbent presence, block count, jobs, output_hash,
             # workload metadata, and cross-revision environment/clock parity!
@@ -2483,59 +2670,7 @@ def evaluate_csv_bundle(
             mandatory_inc_lookup.update(MANDATORY_RELEASE_V2_LATENCY_INCUMBENTS)
             mandatory_inc_lookup["A_verify_64cand_cell"] = "ref_verifier_scalar"
             mandatory_inc_lookup["A_verify_64cand_analytic"] = "ref_verifier_scalar"
-            if require_release_inventory:
-                for (c_cid, c_cm), c_meta in sorted(cand_bc_meta.items()):
-                    if c_cid in PINNED_RELEASE_LATENCY_WORKLOADS:
-                        exp_w = PINNED_RELEASE_LATENCY_WORKLOADS[c_cid]
-                        if c_meta != exp_w:
-                            errors.append(
-                                f"candidate/latency.csv ({c_cid}, {c_cm}): workload {c_meta} != pinned QA fixture {exp_w}"
-                            )
-                    if c_cid == "K_osd_qr1h_ord2":
-                        b_out, o_hash = cand_bc_out[(c_cid, c_cm)]
-                        if b_out != "9" or o_hash != PINNED_K_OSD_QR1H_ORD2_OUTPUT_HASH:
-                            errors.append(
-                                f"candidate/latency.csv ({c_cid}, {c_cm}): invalid QR-1H OSD-2 output "
-                                f"(bytes_out={b_out}, output_hash={o_hash}; expected 9B {PINNED_K_OSD_QR1H_ORD2_OUTPUT_HASH})"
-                            )
-                        if (c_cid, c_cm, "ref_osd_qr1h_scalar") in cand_inc_out:
-                            ib_out, io_hash = cand_inc_out[(c_cid, c_cm, "ref_osd_qr1h_scalar")]
-                            if ib_out != "9" or io_hash != PINNED_K_OSD_QR1H_ORD2_OUTPUT_HASH:
-                                errors.append(
-                                    f"candidate/latency.csv ({c_cid}, {c_cm}, ref_osd_qr1h_scalar): invalid QR-1H OSD-2 output"
-                                )
-                for req_cid in MANDATORY_RELEASE_LATENCY_CELLS:
-                    if (req_cid, "warm") not in cand_med:
-                        errors.append(f"candidate/latency.csv: missing mandatory release cell ('{req_cid}', 'warm')")
-                ver_cid: Optional[str] = None
-                if ("A_verify_64cand_analytic", "warm") in cand_med:
-                    ver_cid = "A_verify_64cand_analytic"
-                elif ("A_verify_64cand_cell", "warm") in cand_med:
-                    ver_cid = "A_verify_64cand_cell"
-                else:
-                    errors.append(
-                        "candidate/latency.csv: missing mandatory verifier cell "
-                        "('A_verify_64cand_analytic' or 'A_verify_64cand_cell', 'warm')"
-                    )
-                for req_cid, req_im in MANDATORY_RELEASE_LATENCY_INCUMBENTS.items():
-                    if (req_cid, "warm", req_im) not in cand_inc_by_impl:
-                        errors.append(
-                            f"candidate/latency.csv: missing mandatory incumbent '{req_im}' for ('{req_cid}', 'warm')"
-                        )
-                if ver_cid is not None and (ver_cid, "warm", "ref_verifier_scalar") not in cand_inc_by_impl:
-                    errors.append(
-                        f"candidate/latency.csv: missing mandatory incumbent 'ref_verifier_scalar' for ('{ver_cid}', 'warm')"
-                    )
-                if cand_is_release_v2 or (c_shas and c_shas != {LEGACY_V100_BASELINE_SHA64}):
-                    for v2_cid, v2_im in MANDATORY_RELEASE_V2_LATENCY_INCUMBENTS.items():
-                        if (v2_cid, "warm") not in cand_med:
-                            errors.append(
-                                f"candidate/latency.csv: missing mandatory non-legacy cell ('{v2_cid}', 'warm')"
-                            )
-                        if (v2_cid, "warm", v2_im) not in cand_inc_by_impl:
-                            errors.append(
-                                f"candidate/latency.csv: missing mandatory incumbent '{v2_im}' for ('{v2_cid}', 'warm')"
-                            )
+
 
             if grid is not None:
                 if "min_blocks" in grid:
@@ -2666,6 +2801,21 @@ def evaluate_csv_bundle(
     # 1) latency.csv, quality.csv, and golden.csv are produced by a single full matrix run and must share 1 SHA;
     # 2) whenever latency.csv is freshly generated vs baseline (cand_sha != base_sha), alarms.csv must match it too.
     core3 = ("latency.csv", "quality.csv", "golden.csv")
+    if require_release_inventory and all(len(base_file_shas.get(k, set())) == 1 for k in core3):
+        b_core3_shas = {next(iter(base_file_shas[k])) for k in core3}
+        if len(b_core3_shas) > 1:
+            errors.append(
+                f"baseline/{core3}: mismatched revision SHAs across core matrix CSVs ({sorted(b_core3_shas)})"
+            )
+        elif (
+            base_is_release_v2
+            and len(base_file_shas.get("alarms.csv", set())) == 1
+            and base_file_shas["alarms.csv"] != base_file_shas["latency.csv"]
+        ):
+            errors.append(
+                f"baseline/alarms.csv: release_v2 revision SHA {sorted(base_file_shas['alarms.csv'])} != "
+                f"baseline/latency.csv SHA {sorted(base_file_shas['latency.csv'])}"
+            )
     if all(len(cand_file_shas.get(k, set())) == 1 for k in core3):
         core3_shas = {next(iter(cand_file_shas[k])) for k in core3}
         if len(core3_shas) > 1:
@@ -2674,7 +2824,7 @@ def evaluate_csv_bundle(
             )
         elif (
             len(cand_file_shas.get("alarms.csv", set())) == 1
-            and cand_file_shas["latency.csv"] != base_file_shas.get("latency.csv", set())
+            and (cand_is_release_v2 or cand_file_shas["latency.csv"] != base_file_shas.get("latency.csv", set()))
             and cand_file_shas["alarms.csv"] != cand_file_shas["latency.csv"]
         ):
             errors.append(
@@ -4244,6 +4394,132 @@ def run_selftest(repo_root: Path) -> int:
                     )
                 ),
                 f"R6 P0-01: self-compared canonical shard 0 + {sh1_label} was not rejected",
+            )
+
+        # R7 P0-01: Two-sided baseline H0 inventory & public-NP validation against canonical candidates!
+        # 1) Every individual deletion of the 18 mandatory suites from a release_v2 baseline/alarms.csv MUST fail!
+        v2_alm_rows, _ = _parse_csv_strict(rel_v2["alarms.csv"], ALARMS_COLS, "r7_v2_a")
+        v2_alm_cells = [r["cell"] for r in v2_alm_rows]
+        expect(len(v2_alm_cells) == 18, f"R7 P0-01: expected 18 release_v2 H0 suites, got {len(v2_alm_cells)}")
+        for drop_v2_cell in v2_alm_cells:
+            mut_v2_base_del = dict(rel_v2)
+            mut_v2_base_del["alarms.csv"] = _mutate_csv_rows(
+                rel_v2["alarms.csv"],
+                ALARMS_COLS,
+                lambda r, dc=drop_v2_cell: r["cell"] != dc,
+            )
+            expect(
+                bool(
+                    evaluate_csv_bundle(
+                        mut_v2_base_del, rel_v2, {}, decimal.Decimal("5"), expected_h0_sha="7" * 64
+                    )
+                ),
+                f"R7 P0-01: deleting mandatory '{drop_v2_cell}' from release_v2 baseline/alarms.csv was not rejected",
+            )
+
+        # 2) Every individual deletion of the 17 mandatory suites from legacy v1.0.0 baseline/alarms.csv MUST fail!
+        v1_alm_rows, _ = _parse_csv_strict(rel_base["alarms.csv"], ALARMS_COLS, "r7_v1_a")
+        v1_alm_cells = [r["cell"] for r in v1_alm_rows]
+        if len(v1_alm_cells) in (17, 18):
+            for drop_v1_cell in v1_alm_cells:
+                mut_v1_base_del = dict(rel_base)
+                mut_v1_base_del["alarms.csv"] = _mutate_csv_rows(
+                    rel_base["alarms.csv"],
+                    ALARMS_COLS,
+                    lambda r, dc=drop_v1_cell: r["cell"] != dc,
+                )
+                expect(
+                    bool(evaluate_csv_bundle(mut_v1_base_del, rel_base, {}, decimal.Decimal("5"))),
+                    f"R7 P0-01: deleting mandatory '{drop_v1_cell}' from baseline/alarms.csv was not rejected",
+                )
+
+        # 3) Altering H0_golay_m17_public_np attempts (3,145,727), digests, or fa_bits=60 in release_v2 baseline/alarms.csv MUST fail!
+        for base_tamper_lbl, base_tamper_fn in (
+            (
+                "3,145,727 attempts and altered digests",
+                lambda r: (
+                    r.__setitem__("attempts", "3145727")
+                    or r.__setitem__("input_hash", "4" * 64)
+                    or r.__setitem__("decisions_hash", "5" * 64)
+                    or True
+                ),
+            ),
+            (
+                "altered input_hash at 3,145,728 attempts",
+                lambda r: (r.__setitem__("input_hash", "4" * 64) or True),
+            ),
+            (
+                "mismatched fa_bits=60",
+                lambda r: (r.__setitem__("fa_bits", "60") or True),
+            ),
+        ):
+            mut_v2_base_pub = dict(rel_v2)
+            mut_v2_base_pub["alarms.csv"] = _mutate_csv_rows(
+                rel_v2["alarms.csv"],
+                ALARMS_COLS,
+                lambda r, fn=base_tamper_fn: fn(r) if r["cell"] == "H0_golay_m17_public_np" else True,
+            )
+            expect(
+                bool(
+                    evaluate_csv_bundle(
+                        mut_v2_base_pub, rel_v2, {}, decimal.Decimal("5"), expected_h0_sha="7" * 64
+                    )
+                ),
+                f"R7 P0-01: release_v2 baseline H0_golay_m17_public_np with {base_tamper_lbl} was not rejected",
+            )
+
+        # 4) Canonical legacy v1.0.0 baseline -> canonical release_v2 candidate migration MUST still pass cleanly!
+        v1_q_rows_chk, _ = _parse_csv_strict(rel_base["quality.csv"], QUALITY_COLS, "r7_v1_q")
+        if {r["split"] for r in v1_q_rows_chk} == {"release"}:
+            v2_mig_q_rows = []
+            v1_m17_tmpl = []
+            for r in v1_q_rows_chk:
+                rc = dict(r)
+                rc["sha"] = "7" * 64
+                if rc["pair"] == "P_golay_m17":
+                    v1_m17_tmpl.append(dict(rc))
+                v2_mig_q_rows.append(rc)
+            for npair, bmap in (
+                ("P_golay_m17_search", {150: 371, 200: 197, 250: 94, 300: 52, 350: 24, 400: 8, 450: 6}),
+                ("P_golay_m17_public_np", {150: 471, 200: 243, 250: 116, 300: 61, 350: 30, 400: 8, 450: 6}),
+            ):
+                for mr in v1_m17_tmpl:
+                    nr = dict(mr)
+                    snr_i = int(nr["snr_cdb"])
+                    nr["pair"] = npair
+                    nr["cell"] = f"{npair}_{snr_i}"
+                    if npair == "P_golay_m17_public_np" and nr["impl"] != "bobcat":
+                        nr["impl"] = "ref_golay_hard_t3_np"
+                    nr["seed_hash"] = deterministic_quality_seed_hash(npair, snr_i, "release", nr["shard"])
+                    nr["input_hash"] = hashlib.sha256(f"mig_qin/{npair}/{snr_i}".encode("ascii")).hexdigest()
+                    nr["decisions_hash"] = hashlib.sha256(
+                        f"mig_qdec/{npair}/{nr['impl']}/{snr_i}".encode("ascii")
+                    ).hexdigest()
+                    if nr["impl"] == "bobcat":
+                        ec = bmap.get(snr_i, 0)
+                        fr_i = int(nr["frames"])
+                        nr["correct"] = str(fr_i - ec)
+                        nr["rejected"] = str(ec)
+                        nr["wrong"] = "0"
+                        nr["acks"] = str(fr_i - ec)
+                    v2_mig_q_rows.append(nr)
+            mq_buf = io.StringIO()
+            mq_w = csv.writer(mq_buf, lineterminator="\n")
+            mq_w.writerow(list(QUALITY_COLS))
+            for r in v2_mig_q_rows:
+                mq_w.writerow([r[c] for c in QUALITY_COLS])
+            mig_v1_to_v2_cand = {
+                "latency.csv": rel_v2["latency.csv"],
+                "quality.csv": mq_buf.getvalue(),
+                "alarms.csv": rel_v2["alarms.csv"],
+                "golden.csv": rel_v2["golden.csv"],
+            }
+            expect(
+                not evaluate_csv_bundle(
+                    rel_base, mig_v1_to_v2_cand, {}, decimal.Decimal("5"), expected_h0_sha="7" * 64
+                ),
+                "R7 P0-01: canonical legacy v1.0.0 baseline -> canonical release_v2 candidate migration falsely failed: "
+                f"{evaluate_csv_bundle(rel_base, mig_v1_to_v2_cand, {}, decimal.Decimal('5'), expected_h0_sha='7' * 64)[:3]}",
             )
 
         # R3 P2-03 & R4 P1-03: Standalone plotting script must reject orphan quality shards WITHOUT importing matplotlib/numpy!
