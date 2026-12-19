@@ -814,8 +814,12 @@ def check_build_dir_artifacts(source_dir: Path, build_dir: Path) -> List[str]:
 CANONICAL_HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
 
 
-def _is_valid_nonzero_hex64(val: str) -> bool:
+def _is_valid_revision_sha64(val: str) -> bool:
     return bool(CANONICAL_HEX64_RE.fullmatch(val)) and val[:40] != ("0" * 40)
+
+
+def _is_valid_digest_hex64(val: str) -> bool:
+    return bool(CANONICAL_HEX64_RE.fullmatch(val)) and val != ("0" * 64)
 
 
 def _parse_csv_strict(text: str, expected_cols: Sequence[str], label: str) -> Tuple[List[Dict[str, str]], List[str]]:
@@ -829,8 +833,8 @@ def _parse_csv_strict(text: str, expected_cols: Sequence[str], label: str) -> Tu
         return [], [f"{label}: empty CSV"]
     hdr = rows_raw[0]
     for h_idx, h_val in enumerate(hdr):
-        if h_val != h_val.strip():
-            return [], [f"{label}:1: forbidden leading/trailing whitespace in header column #{h_idx + 1}: {h_val!r}"]
+        if any(ch.isspace() for ch in h_val):
+            return [], [f"{label}:1: forbidden whitespace in header column #{h_idx + 1}: {h_val!r}"]
     if tuple(hdr) != tuple(expected_cols):
         return [], [f"{label}: header {hdr} != expected {list(expected_cols)}"]
     if len(rows_raw) < 2:
@@ -841,10 +845,10 @@ def _parse_csv_strict(text: str, expected_cols: Sequence[str], label: str) -> Tu
         if len(r) != len(expected_cols):
             errs.append(f"{label}:{idx}: column count {len(r)} != {len(expected_cols)}")
             continue
-        padded_cols = [cn for cn, cv in zip(expected_cols, r) if cv != cv.strip()]
-        if padded_cols:
-            for cn in padded_cols:
-                errs.append(f"{label}:{idx}: forbidden leading/trailing whitespace in column '{cn}'")
+        ws_cols = [cn for cn, cv in zip(expected_cols, r) if any(ch.isspace() for ch in cv)]
+        if ws_cols:
+            for cn in ws_cols:
+                errs.append(f"{label}:{idx}: forbidden whitespace in column '{cn}'")
             continue
         out.append(dict(zip(expected_cols, r)))
     return out, errs
@@ -1508,8 +1512,6 @@ def evaluate_csv_bundle(
             )
 
         if req_name == "quality.csv":
-            q_hex64_re = re.compile(r"^[0-9a-f]{64}$")
-
             def _index_quality(
                 rows: Sequence[Dict[str, str]], tag: str
             ) -> Tuple[Dict[Tuple[str, str, str, str], Dict[str, str]], Set[str]]:
@@ -1541,9 +1543,11 @@ def evaluate_csv_bundle(
                     if sp not in ("release", "release_v2"):
                         errors.append(f"{tag}/quality.csv cell {r['cell']}: invalid protocol split='{sp}'")
                     splits_seen.add(sp)
-                    for hfield in ("sha", "seed_hash", "input_hash", "decisions_hash"):
+                    if not _is_valid_revision_sha64(r.get("sha", "")):
+                        errors.append(f"{tag}/quality.csv cell {r['cell']}: invalid/zero 64-hex sha='{r.get('sha', '')}'")
+                    for hfield in ("seed_hash", "input_hash", "decisions_hash"):
                         hv = r.get(hfield, "")
-                        if not q_hex64_re.match(hv) or hv[:40] == ("0" * 40):
+                        if not _is_valid_digest_hex64(hv):
                             errors.append(f"{tag}/quality.csv cell {r['cell']}: invalid/zero 64-hex {hfield}='{hv}'")
                     if require_release_inventory and sp in ("release", "release_v2"):
                         exp_q_seed = deterministic_quality_seed_hash(r["pair"], snr_i, sp, r["shard"])
@@ -1922,7 +1926,6 @@ def evaluate_csv_bundle(
                 cand_h0_inventory["H0_golay_m17_public_np"] = (
                     "gaussian_q8_null", 3_145_728, 20, 1, None
                 )
-            hex64_re = re.compile(r"^[0-9a-f]{64}$")
 
             def _index_alarms(
                 rows: Sequence[Dict[str, str]],
@@ -1940,9 +1943,11 @@ def evaluate_csv_bundle(
                             f"{tag}/alarms.csv cell {r['cell']}: non-zero false/unverified accepts "
                             f"(attempts={attempts}, accepts={accepts}, ack_accepts={ack_acc}, unverified={unver})"
                         )
-                    for hfield in ("sha", "seed_hash", "input_hash", "decisions_hash"):
+                    if not _is_valid_revision_sha64(r.get("sha", "")):
+                        errors.append(f"{tag}/alarms.csv cell {r['cell']}: invalid/zero 64-hex sha='{r.get('sha', '')}'")
+                    for hfield in ("seed_hash", "input_hash", "decisions_hash"):
                         hv = r.get(hfield, "")
-                        if not _is_valid_nonzero_hex64(hv):
+                        if not _is_valid_digest_hex64(hv):
                             errors.append(f"{tag}/alarms.csv cell {r['cell']}: invalid/zero 64-hex {hfield}='{hv}'")
                     if tag == "candidate" or require_release_inventory:
                         # Two-sided provenance, policy & SHA-256 schema verification (R3-P1-02 & R7-P0-01)
@@ -2151,9 +2156,11 @@ def evaluate_csv_bundle(
             def _index_golden(rows: Sequence[Dict[str, str]], tag: str) -> Dict[Tuple[str, str, str, str], Dict[str, str]]:
                 idx_map: Dict[Tuple[str, str, str, str], Dict[str, str]] = {}
                 for r in rows:
-                    for hfield in ("sha", "input_hash", "oracle_hash", "observed_hash"):
+                    if not _is_valid_revision_sha64(r.get("sha", "")):
+                        errors.append(f"{tag}/golden.csv cell {r['cell']}: invalid/zero 64-hex sha='{r.get('sha', '')}'")
+                    for hfield in ("input_hash", "oracle_hash", "observed_hash"):
                         hv = r.get(hfield, "")
-                        if not _is_valid_nonzero_hex64(hv):
+                        if not _is_valid_digest_hex64(hv):
                             errors.append(f"{tag}/golden.csv cell {r['cell']}: invalid/zero 64-hex {hfield}='{hv}'")
                     cases = int(r["cases"])
                     ok_c = int(r["ok"])
@@ -2413,6 +2420,57 @@ def evaluate_csv_bundle(
                                     f"for fixture_set='{bundle_qrn_fs}'"
                                 )
 
+                    # R11 P0-01: Enforce exact 12 canonical native rows per selector (zero extra/conflicting QRN
+                    # cells or unexpected rows outside --grid golden_cells)!
+                    grid_allowed_gld_cells: Set[str] = (
+                        {g_gc["cell"] if isinstance(g_gc, dict) else str(g_gc) for g_gc in grid["golden_cells"]}
+                        if (grid is not None and "golden_cells" in grid)
+                        else set()
+                    )
+                    all_exp_native_keys: Set[Tuple[str, str, str, str]] = set()
+                    for sel_k in sels_to_verify:
+                        exp_sel_keys: Set[Tuple[str, str, str, str]] = {
+                            (f"G_{req_fs}_{sel_k}", "bobcat", sel_k, "native")
+                            for req_fs in mandatory_fixed_gld_fsets
+                        }
+                        if bundle_qrn_fs is not None:
+                            exp_sel_keys.add((f"G_{bundle_qrn_fs}_{sel_k}", "bobcat", sel_k, "native"))
+                        all_exp_native_keys |= exp_sel_keys
+                        obs_sel_native = {
+                            gk_s
+                            for gk_s, gr_s in g_map.items()
+                            if gr_s["selector"] == sel_k and gr_s["binding"] == "native"
+                        }
+                        extra_sel_native = sorted(
+                            gk_s
+                            for gk_s in (obs_sel_native - exp_sel_keys)
+                            if gk_s[0] not in grid_allowed_gld_cells
+                            or gk_s[0].startswith("G_vara_hf_ir_ctrl_qrn")
+                            or g_map[gk_s]["fixture_set"].startswith("vara_hf_ir_ctrl_qrn")
+                            or g_map[gk_s]["fixture_set"] in mandatory_fixed_gld_fsets
+                        )
+                        if extra_sel_native:
+                            errors.append(
+                                f"{tag}/golden.csv (selector='{sel_k}'): unexpected/conflicting native rows "
+                                f"{extra_sel_native} outside exact 12 canonical native rows"
+                            )
+                    unexpected_other_gld = sorted(
+                        gk_s
+                        for gk_s, gr_s in g_map.items()
+                        if gk_s not in all_exp_native_keys
+                        and (
+                            gk_s[0] not in grid_allowed_gld_cells
+                            or gk_s[0].startswith("G_vara_hf_ir_ctrl_qrn")
+                            or gr_s["fixture_set"].startswith("vara_hf_ir_ctrl_qrn")
+                            or gr_s["fixture_set"] in mandatory_fixed_gld_fsets
+                        )
+                    )
+                    if unexpected_other_gld:
+                        errors.append(
+                            f"{tag}/golden.csv: unexpected/conflicting golden rows {unexpected_other_gld} "
+                            f"outside exact canonical native inventory"
+                        )
+
             if require_release_inventory:
                 _validate_golden_side(b_g, base_is_release_v2, base_lat_auto_isas, "baseline")
             _validate_golden_side(c_g, cand_is_release_v2, cand_lat_auto_isas, "candidate")
@@ -2505,7 +2563,6 @@ def evaluate_csv_bundle(
         elif req_name == "latency.csv":
             LatMeta = Tuple[str, str, str, str, str, str]
             LatEnv = Tuple[str, str, int, int]
-            lat_hex64_re = re.compile(r"^[0-9a-f]{64}$")
 
             def _index_latency_inventory(
                 rows: Sequence[Dict[str, str]], tag: str
@@ -2566,9 +2623,11 @@ def evaluate_csv_bundle(
                     comp_s = r["compiler"].strip()
                     cell_s = r["cell"].strip()
                     impl_s = r["impl"].strip()
-                    for hfield in ("sha", "input_hash", "output_hash", "trace_hash"):
+                    if not _is_valid_revision_sha64(r.get("sha", "")):
+                        errors.append(f"{tag}/latency.csv cell {cell_s}: invalid/zero 64-hex sha='{r.get('sha', '')}'")
+                    for hfield in ("input_hash", "output_hash", "trace_hash"):
                         hv = r.get(hfield, "")
-                        if not _is_valid_nonzero_hex64(hv):
+                        if not _is_valid_digest_hex64(hv):
                             errors.append(f"{tag}/latency.csv cell {cell_s}: invalid/zero 64-hex {hfield}='{hv}'")
                     if (
                         ns <= 0
@@ -5607,6 +5666,127 @@ def run_selftest(repo_root: Path) -> int:
                     bool(evaluate_csv_bundle(mut_mix_qrn, mut_mix_qrn, {}, decimal.Decimal("5"))),
                     f"R10 P0-01: mixed QRN fixture_set (pad={pad_suffix!r}) + altered AVX512_GFNI digest escaped",
                 )
+
+        # 12) R11 P0-01, P1-01, P2-01:
+        #     (a) Conflicting extra native QRN row (G_vara_hf_ir_ctrl_qrn_fs_AVX512_GFNI appended alongside
+        #         canonical G_vara_hf_ir_ctrl_qrn_AVX512_GFNI while retaining legacy fixture_set) MUST fail!
+        if any(r["selector"] == "AVX512_GFNI" for r in leg_g_parsed):
+            orig_gfni_qrn = next(
+                dict(r) for r in leg_g_parsed if r["cell"] == "G_vara_hf_ir_ctrl_qrn_AVX512_GFNI"
+            )
+            extra_conflicting_qrn = dict(orig_gfni_qrn)
+            extra_conflicting_qrn["cell"] = "G_vara_hf_ir_ctrl_qrn_fs_AVX512_GFNI"
+            extra_conflicting_qrn["fixture_set"] = "vara_hf_ir_ctrl_qrn"
+            extra_conflicting_qrn["cases"] = "512"
+            extra_conflicting_qrn["ok"] = "448"
+            extra_conflicting_qrn["rejected"] = "0"
+            extra_conflicting_qrn["errors"] = "64"
+            extra_conflicting_qrn["input_hash"] = PINNED_QRN_FS_512_INPUT_HASH
+            extra_conflicting_qrn["oracle_hash"] = PINNED_QRN_FS_512_ORACLE_HASH
+            extra_conflicting_qrn["observed_hash"] = PINNED_QRN_FS_512_ORACLE_HASH
+            ex_qrn_buf = io.StringIO()
+            csv.writer(ex_qrn_buf, lineterminator="\n").writerow([extra_conflicting_qrn[c] for c in GOLDEN_COLS])
+            mut_conflicting_qrn = dict(leg_v1_bundle)
+            mut_conflicting_qrn["golden.csv"] = leg_v1_bundle["golden.csv"] + ex_qrn_buf.getvalue()
+            expect(
+                bool(evaluate_csv_bundle(leg_v1_bundle, mut_conflicting_qrn, {}, decimal.Decimal("5"))),
+                "R11 P0-01: conflicting extra native G_vara_hf_ir_ctrl_qrn_fs_AVX512_GFNI row vs clean baseline escaped",
+            )
+            expect(
+                bool(evaluate_csv_bundle(mut_conflicting_qrn, mut_conflicting_qrn, {}, decimal.Decimal("5"))),
+                "R11 P0-01: self-compared conflicting extra native G_vara_hf_ir_ctrl_qrn_fs_AVX512_GFNI row escaped",
+            )
+
+        #     (b) R11 P1-01: Embedded whitespace ('0 0' in irq_ns, embedded tab, embedded quoted newline) MUST fail!
+        l_v2_first, _ = _parse_csv_strict(rel_v2["latency.csv"], LATENCY_COLS, "r11_ws_l")
+        for ws_lbl, ws_col, ws_val in (
+            ("embedded space '0 0' in irq_ns", "irq_ns", "0 0"),
+            ("embedded tab in compiler", "compiler", "gcc\t13"),
+            ("embedded quoted newline in host", "host", "rip\nper"),
+        ):
+            ws_buf = io.StringIO()
+            ws_w = csv.writer(ws_buf, lineterminator="\n")
+            ws_w.writerow(list(LATENCY_COLS))
+            for idx_w, rw in enumerate(l_v2_first):
+                rwc = dict(rw)
+                if idx_w == 0:
+                    rwc[ws_col] = ws_val
+                ws_w.writerow([rwc[c] for c in LATENCY_COLS])
+            mut_emb_ws = dict(rel_v2)
+            mut_emb_ws["latency.csv"] = ws_buf.getvalue()
+            expect(
+                bool(evaluate_csv_bundle(rel_v2, mut_emb_ws, {}, decimal.Decimal("5"), expected_h0_sha="7" * 64)),
+                f"R11 P1-01: {ws_lbl} in candidate latency.csv was not rejected",
+            )
+
+        #     (c) R11 P2-01: Non-zero 64-hex digest with 40 leading zeros ('0'*40 + '1'*24) MUST be accepted on
+        #         full-width SHA-256 digest columns across all 4 CSVs, while still rejected on revision 'sha'!
+        lead40_nonzero_dig = ("0" * 40) + ("1" * 24)
+        for p2_tag, p2_bundle, p2_sha in (
+            ("v1", leg_v1_bundle, None),
+            ("v2", rel_v2, "7" * 64),
+        ):
+            mut_lead40_ok = dict(p2_bundle)
+            mut_lead40_ok["golden.csv"] = _mutate_csv_rows(
+                p2_bundle["golden.csv"],
+                GOLDEN_COLS,
+                lambda r: (
+                    r.__setitem__("input_hash", lead40_nonzero_dig)
+                    or r.__setitem__("oracle_hash", lead40_nonzero_dig)
+                    or r.__setitem__("observed_hash", lead40_nonzero_dig)
+                    or True
+                )
+                if r["fixture_set"] == "rs1b_qr_44_28"
+                else True,
+            )
+            expect(
+                not evaluate_csv_bundle(
+                    mut_lead40_ok, mut_lead40_ok, {}, decimal.Decimal("5"), expected_h0_sha=p2_sha
+                ),
+                f"R11 P2-01 ({p2_tag}): valid non-zero digest '0'*40 + '1'*24 was falsely rejected on golden.csv",
+            )
+            mut_lead40_bad_sha = dict(p2_bundle)
+            mut_lead40_bad_sha["golden.csv"] = _mutate_csv_rows(
+                p2_bundle["golden.csv"],
+                GOLDEN_COLS,
+                lambda r: (r.__setitem__("sha", lead40_nonzero_dig) or True),
+            )
+            expect(
+                bool(evaluate_csv_bundle(mut_lead40_bad_sha, mut_lead40_bad_sha, {}, decimal.Decimal("5"))),
+                f"R11 P2-01 ({p2_tag}): all-zero 40-char revision sha prefix '0'*40 + '1'*24 was not rejected",
+            )
+
+        #     (d) Also verify --grid-approved extra golden cell passes base->cand & self-comparison and fails without --grid:
+        ext_gld_cell = "G_custom_grid_extra_Auto"
+        ext_gld_in = hashlib.sha256(b"r11/ext_gld_in").hexdigest()
+        ext_gld_obs = hashlib.sha256(b"r11/ext_gld_obs").hexdigest()
+        v2_auto_act = next(
+            r["active"]
+            for r in _parse_csv_strict(rel_v2["golden.csv"], GOLDEN_COLS, "r11_ga")[0]
+            if r["selector"] == "Auto"
+        )
+        ext_gld_row = (
+            f"{ext_gld_cell},bobcat,{'7'*64},Auto,{v2_auto_act},native,custom_grid_extra,"
+            f"64,64,0,0,0,0,0,{ext_gld_in},{ext_gld_obs},{ext_gld_obs}\n"
+        )
+        ext_gld_v2 = dict(rel_v2)
+        ext_gld_v2["golden.csv"] = rel_v2["golden.csv"] + ext_gld_row
+        expect(
+            not evaluate_csv_bundle(
+                rel_v2, ext_gld_v2, {}, decimal.Decimal("5"), expected_h0_sha="7" * 64, grid={"golden_cells": [ext_gld_cell]}
+            ),
+            "R11 P0-01: --grid-approved extra golden cell failed baseline->candidate comparison",
+        )
+        expect(
+            not evaluate_csv_bundle(
+                ext_gld_v2, ext_gld_v2, {}, decimal.Decimal("5"), expected_h0_sha="7" * 64, grid={"golden_cells": [ext_gld_cell]}
+            ),
+            "R11 P0-01: --grid-approved extra golden cell failed self-comparison",
+        )
+        expect(
+            bool(evaluate_csv_bundle(ext_gld_v2, ext_gld_v2, {}, decimal.Decimal("5"), expected_h0_sha="7" * 64)),
+            "R11 P0-01: unapproved extra golden cell without --grid was not rejected",
+        )
 
         # R3 P2-03 & R4 P1-03: Standalone plotting script must reject orphan quality shards WITHOUT importing matplotlib/numpy!
         plot_script_dir = repo_root / "bench" / "scripts"
