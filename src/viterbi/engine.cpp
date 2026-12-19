@@ -2049,7 +2049,9 @@ bobcat_status_t viterbi_wava_decode_entry(
     uint32_t iterations_done = 1u;
     bool preprune_tie = false;
     bool circular_ml_certified = false;
+    uint8_t cand_p0_min_tiefree[64]{};
     int64_t pass0_norm = 0;
+    uint32_t tb_bm_unit = 1u;
 
     if (p->termination != BOBCAT_TAIL_BITING) {
         const size_t acs_mark = arena.mark();
@@ -2085,14 +2087,23 @@ bobcat_status_t viterbi_wava_decode_entry(
             unpack_trajectory_bits_msb(0u, tr, geom.data_steps, tin);
             encode_conv_stream(*vtbl, (*active_bplan), *p, geom, p->start_state, tin, raw_unp, ccw);
 
-            int64_t lo = 0, hi = 0, dis = 0;
-            verify::score_template_q8(*core_tbl, llrs_q8, ccw, geom.coded_bits, geom.u_prior_bits, &lo, &hi, &dis);
+            int64_t dis = 0;
             if (!common_ready) {
-                orig_common_lo = lo + dis * int64_t{256} + prior_q16;
-                orig_common_hi = hi + dis * int64_t{256} + prior_q16;
-                c0_lo_q16 = (pol.model == BOBCAT_MODEL_REFERENCE) ? -prior_q16 : (orig_common_lo - prior_q16);
-                c0_hi_q16 = (pol.model == BOBCAT_MODEL_REFERENCE) ? -prior_q16 : (orig_common_hi - prior_q16);
+                if (pol.model == BOBCAT_MODEL_REFERENCE && pol.tail_mode != BOBCAT_TAIL_ANALYTIC) {
+                    verify::score_disagreement_q8(*core_tbl, llrs_q8, ccw, geom.coded_bits, &dis);
+                    c0_lo_q16 = -prior_q16;
+                    c0_hi_q16 = -prior_q16;
+                } else {
+                    int64_t lo = 0, hi = 0;
+                    verify::score_template_q8(*core_tbl, llrs_q8, ccw, geom.coded_bits, geom.u_prior_bits, &lo, &hi, &dis);
+                    orig_common_lo = lo + dis * int64_t{256} + prior_q16;
+                    orig_common_hi = hi + dis * int64_t{256} + prior_q16;
+                    c0_lo_q16 = (pol.model == BOBCAT_MODEL_REFERENCE) ? -prior_q16 : (orig_common_lo - prior_q16);
+                    c0_hi_q16 = (pol.model == BOBCAT_MODEL_REFERENCE) ? -prior_q16 : (orig_common_hi - prior_q16);
+                }
                 common_ready = true;
+            } else {
+                verify::score_disagreement_q8(*core_tbl, llrs_q8, ccw, geom.coded_bits, &dis);
             }
             hs->cand_dis_q8[c] = dis;
             hs->cand_lo_q16[c] = c0_lo_q16 - dis * int64_t{256};
@@ -2131,9 +2142,54 @@ bobcat_status_t viterbi_wava_decode_entry(
             return BOBCAT_ERR_WORKSPACE_TOO_SMALL;
         }
 
+        {
+            // Only compute/apply GCD factoring when dividing can actually upgrade SIMD lane width
+            // (int32 -> u16 at <= 5000, or u16 -> u8 at <= 16); zero div/idiv on normal frames!
+            uint32_t max_bm = 0u;
+            uint32_t min_nz = ~uint32_t{0};
+            const uint32_t n_bm = 4u * geom.T;
+            for (uint32_t i = 0u; i < n_bm; ++i) {
+                const uint32_t v = static_cast<uint32_t>(step_bm4[i]);
+                if (v > max_bm) {
+                    max_bm = v;
+                }
+                if (v != 0u && v < min_nz) {
+                    min_nz = v;
+                }
+            }
+            const uint64_t target_cap = (max_bm > 5000u) ? 5000ULL : 16ULL;
+            if (max_bm > 16u && min_nz != ~uint32_t{0} &&
+                static_cast<uint64_t>(min_nz) * target_cap >= static_cast<uint64_t>(max_bm)) {
+                uint32_t unit = min_nz;
+                for (uint32_t i = 0u; i < n_bm; ++i) {
+                    uint32_t v = static_cast<uint32_t>(step_bm4[i]);
+                    while (v != 0u) {
+                        const uint32_t rem = unit % v;
+                        unit = v;
+                        v = rem;
+                    }
+                    if (static_cast<uint64_t>(unit) * target_cap < static_cast<uint64_t>(max_bm)) {
+                        unit = 1u;
+                        break;
+                    }
+                }
+                if (unit > 1u) {
+                    tb_bm_unit = unit;
+                    const uint64_t recip = ((uint64_t{1} << 32u) + unit - 1u) / unit;
+                    for (uint32_t i = 0u; i < n_bm; ++i) {
+                        step_bm4[i] = static_cast<int32_t>(
+                            (static_cast<uint64_t>(static_cast<uint32_t>(step_bm4[i])) * recip) >> 32u);
+                    }
+                }
+            }
+        }
+        hs->metric_b[0] = 0;
+        pass_win[2u * static_cast<size_t>(geom.T) * geom.S] = 0u;
         vtbl->circular_acs_wava4(
             step_bm4, geom.T, geom.S, active_aplan,
             hs->metric_a, hs->metric_b, pass_win, hs->pass1_end);
+        const bool wava_has_tie_bits = (hs->metric_b[0] < 0);
+        const bool wava_converged_p1 = (hs->metric_b[0] == -1);
         {
             uint32_t p0_cur = 0u;
             for (uint32_t s = 0u; s < geom.S; ++s) {
@@ -2158,7 +2214,9 @@ bobcat_status_t viterbi_wava_decode_entry(
         bool pass1_min_closed = false;
         int64_t pass1_closed_dis = INT64_MAX;
 
-        for (uint32_t pass = 0u; pass < 4u; ++pass) {
+        const uint32_t active_passes = wava_converged_p1 ? 2u : 4u;
+        uint32_t pass1_closed_traces = 0u;
+        for (uint32_t pass = 0u; pass < active_passes; ++pass) {
             const uint8_t *pw = pass_win + static_cast<size_t>(pass) * geom.T * geom.S;
             const uint8_t *pclosed = closed_flags + static_cast<size_t>(pass) * geom.S;
             for (uint32_t s_end = 0u; s_end < geom.S; ++s_end) {
@@ -2167,9 +2225,11 @@ bobcat_status_t viterbi_wava_decode_entry(
                 }
                 temp_traj[geom.T] = static_cast<uint8_t>(s_end);
                 uint32_t cur_s = s_end;
+                uint8_t tie_acc = 0u;
                 for (uint32_t t = geom.T; t > 0u; --t) {
-                    const uint32_t w = pw[static_cast<size_t>(t - 1u) * geom.S + cur_s];
-                    cur_s = trellis_pred_state(0u, geom.S, cur_s, w);
+                    const uint8_t raw_w = pw[static_cast<size_t>(t - 1u) * geom.S + cur_s];
+                    tie_acc |= static_cast<uint8_t>(raw_w & 2u);
+                    cur_s = trellis_pred_state(0u, geom.S, cur_s, static_cast<uint32_t>(raw_w & 1u));
                     temp_traj[t - 1u] = static_cast<uint8_t>(cur_s);
                 }
                 if (cur_s != s_end) {
@@ -2177,6 +2237,9 @@ bobcat_status_t viterbi_wava_decode_entry(
                 }
 
                 ++trials_done;
+                if (pass == 1u) {
+                    ++pass1_closed_traces;
+                }
 
                 // Fast trajectory deduplication before re-encoding & rescoring identical passes!
                 bool dup_traj = false;
@@ -2190,6 +2253,9 @@ bobcat_status_t viterbi_wava_decode_entry(
                             if (hs->cand_dis_q8[k] < pass1_closed_dis) {
                                 pass1_closed_dis = hs->cand_dis_q8[k];
                             }
+                        }
+                        if (wava_has_tie_bits && tie_acc == 0u) {
+                            cand_p0_min_tiefree[k] = 1u;
                         }
                         dup_traj = true;
                         break;
@@ -2207,14 +2273,23 @@ bobcat_status_t viterbi_wava_decode_entry(
                 }
                 encode_conv_stream(*vtbl, (*active_bplan), *p, geom, s_end, temp_tin, raw_unp, temp_ccw);
 
-                int64_t lo = 0, hi = 0, dis = 0;
-                verify::score_template_q8(*core_tbl, llrs_q8, temp_ccw, geom.coded_bits, geom.u_prior_bits, &lo, &hi, &dis);
+                int64_t dis = 0;
                 if (!common_ready) {
-                    orig_common_lo = lo + dis * int64_t{256} + prior_q16;
-                    orig_common_hi = hi + dis * int64_t{256} + prior_q16;
-                    c0_lo_q16 = (pol.model == BOBCAT_MODEL_REFERENCE) ? -prior_q16 : (orig_common_lo - prior_q16);
-                    c0_hi_q16 = (pol.model == BOBCAT_MODEL_REFERENCE) ? -prior_q16 : (orig_common_hi - prior_q16);
+                    if (pol.model == BOBCAT_MODEL_REFERENCE && pol.tail_mode != BOBCAT_TAIL_ANALYTIC) {
+                        verify::score_disagreement_q8(*core_tbl, llrs_q8, temp_ccw, geom.coded_bits, &dis);
+                        c0_lo_q16 = -prior_q16;
+                        c0_hi_q16 = -prior_q16;
+                    } else {
+                        int64_t lo = 0, hi = 0;
+                        verify::score_template_q8(*core_tbl, llrs_q8, temp_ccw, geom.coded_bits, geom.u_prior_bits, &lo, &hi, &dis);
+                        orig_common_lo = lo + dis * int64_t{256} + prior_q16;
+                        orig_common_hi = hi + dis * int64_t{256} + prior_q16;
+                        c0_lo_q16 = (pol.model == BOBCAT_MODEL_REFERENCE) ? -prior_q16 : (orig_common_lo - prior_q16);
+                        c0_hi_q16 = (pol.model == BOBCAT_MODEL_REFERENCE) ? -prior_q16 : (orig_common_hi - prior_q16);
+                    }
                     common_ready = true;
+                } else {
+                    verify::score_disagreement_q8(*core_tbl, llrs_q8, temp_ccw, geom.coded_bits, &dis);
                 }
 
                 if (pass == 0u && hs->pass1_end[s_end] == 0) {
@@ -2251,7 +2326,11 @@ bobcat_status_t viterbi_wava_decode_entry(
                 hs->cand_res_rank[slot] = (geom.coded_bits > geom.u_prior_bits)
                     ? (geom.coded_bits - geom.u_prior_bits)
                     : 0u;
+                cand_p0_min_tiefree[slot] = (wava_has_tie_bits && tie_acc == 0u) ? 1u : 0u;
             }
+        }
+        if (wava_converged_p1) {
+            trials_done += 2u * pass1_closed_traces;
         }
         arena.rewind(wava_mark);
 
@@ -2313,22 +2392,31 @@ bobcat_status_t viterbi_wava_decode_entry(
             const int64_t top_dis = hs->cand_dis_q8[top_orig];
             const uint32_t top_s_end = traj_states[static_cast<size_t>(top_orig) * traj_stride + geom.T];
 
-            const int64_t norm_top = vtbl->conv_acs_forward(
-                step_bm4, geom.T, geom.data_steps, geom.S, top_s_end,
-                active_aplan, hs->metric_a, hs->metric_b, single_win, nullptr);
-            const int64_t closed_top = norm_top + static_cast<int64_t>(hs->metric_a[top_s_end]);
-            if (closed_top < top_dis) {
-                circular_ml_certified = false;
-            } else if (closed_top == top_dis) {
-                uint32_t cur_s = top_s_end;
-                for (uint32_t t = geom.T; t > 0u; --t) {
-                    const uint8_t wb = single_win[static_cast<size_t>(t - 1u) * geom.S + cur_s];
-                    if ((wb & 2u) != 0u) {
-                        preprune_tie = true;
-                        circular_ml_certified = false;
-                        break;
+            // Exact Pass-0 tie-free theorem: if top_orig already closed on Pass 0 at a Pass-0
+            // global minimum (M_0(0, s) == 0 for all s) with zero c0 == c1 edge ties along its
+            // trajectory, no distinct closed trajectory from top_s_end to top_s_end can achieve
+            // cost <= top_dis (since M_0(t, v) <= cost(top_s_end -> v) everywhere, any twin
+            // would force c_other <= c_win at their final re-merge step).
+            if (cand_p0_min_tiefree[top_orig] == 0u) {
+                const int64_t norm_top = vtbl->conv_acs_forward(
+                    step_bm4, geom.T, geom.data_steps, geom.S, top_s_end,
+                    active_aplan, hs->metric_a, hs->metric_b, single_win, nullptr);
+                const int64_t closed_top = (hs->metric_a[top_s_end] >= kInfMetric)
+                    ? (int64_t{1} << 60)
+                    : ((norm_top + static_cast<int64_t>(hs->metric_a[top_s_end])) * static_cast<int64_t>(tb_bm_unit));
+                if (closed_top < top_dis) {
+                    circular_ml_certified = false;
+                } else if (closed_top == top_dis) {
+                    uint32_t cur_s = top_s_end;
+                    for (uint32_t t = geom.T; t > 0u; --t) {
+                        const uint8_t wb = single_win[static_cast<size_t>(t - 1u) * geom.S + cur_s];
+                        if ((wb & 2u) != 0u) {
+                            preprune_tie = true;
+                            circular_ml_certified = false;
+                            break;
+                        }
+                        cur_s = trellis_pred_state(0u, geom.S, cur_s, wb & 1u);
                     }
-                    cur_s = trellis_pred_state(0u, geom.S, cur_s, wb & 1u);
                 }
             }
 
@@ -2339,13 +2427,15 @@ bobcat_status_t viterbi_wava_decode_entry(
                     if (s_other == top_s_end) {
                         continue;
                     }
-                    if (pass0_norm + static_cast<int64_t>(hs->pass1_end[s_other]) > top_dis) {
+                    if ((pass0_norm + static_cast<int64_t>(hs->pass1_end[s_other])) * static_cast<int64_t>(tb_bm_unit) > top_dis) {
                         continue;
                     }
                     const int64_t norm_o = vtbl->conv_acs_forward(
                         step_bm4, geom.T, geom.data_steps, geom.S, s_other,
                         active_aplan, hs->metric_a, hs->metric_b, single_win, nullptr);
-                    const int64_t closed_o = norm_o + static_cast<int64_t>(hs->metric_a[s_other]);
+                    const int64_t closed_o = (hs->metric_a[s_other] >= kInfMetric)
+                        ? (int64_t{1} << 60)
+                        : ((norm_o + static_cast<int64_t>(hs->metric_a[s_other])) * static_cast<int64_t>(tb_bm_unit));
                     if (closed_o <= top_dis) {
                         preprune_tie = true;
                         circular_ml_certified = false;
@@ -2404,6 +2494,11 @@ bobcat_status_t viterbi_wava_decode_entry(
                 }
             }
         } else {
+            if (tb_bm_unit > 1u) {
+                for (uint32_t i = 0u; i < 4u * geom.T; ++i) {
+                    step_bm4[i] *= static_cast<int32_t>(tb_bm_unit);
+                }
+            }
             omitted_hi = compute_circular_omitted_hi_q16(
                 geom.K, geom.T, geom.S, (*active_aplan), step_bm4,
                 orig_common_hi - prior_q16, traj_states, hs->cand_order, num_distinct,
@@ -2690,8 +2785,8 @@ bobcat_status_t viterbi_wava_decode_ccsds_entry(
             uint8_t *dst_coded = surv_coded + static_cast<size_t>(slot) * geom.coded_bytes;
             encode_conv_stream(*vtbl, (*active_bplan), *p, geom, p->start_state, temp_tin, raw_unp, dst_coded);
 
-            int64_t lo = 0, hi = 0, dis = 0;
-            verify::score_template_q8(*core_tbl, llrs_q8, dst_coded, geom.coded_bits, geom.u_prior_bits, &lo, &hi, &dis);
+            int64_t dis = 0;
+            verify::score_disagreement_q8(*core_tbl, llrs_q8, dst_coded, geom.coded_bits, &dis);
             hs->cand_dis_q8[slot] = dis;
             hs->cand_lo_q16[slot] = c0_lo_q16 - dis * int64_t{256};
             hs->cand_hi_q16[slot] = c0_hi_q16 - dis * int64_t{256};
@@ -3312,14 +3407,23 @@ bobcat_status_t mlse_decode_entry(
         unpack_trajectory_bits_msb(trellis_kind, tr, geom.T, cd);
         encode_mlse_stream(*p, cd, cw);
 
-        int64_t lo = 0, hi = 0, dis = 0;
-        verify::score_template_q8(*core_tbl, llrs_q8, cw, geom.coded_obs, geom.T, &lo, &hi, &dis);
+        int64_t dis = 0;
         if (!common_ready) {
-            orig_common_lo = lo + dis * int64_t{256} + prior_q16;
-            orig_common_hi = hi + dis * int64_t{256} + prior_q16;
-            c0_lo_q16 = (pol.model == BOBCAT_MODEL_REFERENCE) ? -prior_q16 : (orig_common_lo - prior_q16);
-            c0_hi_q16 = (pol.model == BOBCAT_MODEL_REFERENCE) ? -prior_q16 : (orig_common_hi - prior_q16);
+            if (pol.model == BOBCAT_MODEL_REFERENCE && pol.tail_mode != BOBCAT_TAIL_ANALYTIC) {
+                verify::score_disagreement_q8(*core_tbl, llrs_q8, cw, geom.coded_obs, &dis);
+                c0_lo_q16 = -prior_q16;
+                c0_hi_q16 = -prior_q16;
+            } else {
+                int64_t lo = 0, hi = 0;
+                verify::score_template_q8(*core_tbl, llrs_q8, cw, geom.coded_obs, geom.T, &lo, &hi, &dis);
+                orig_common_lo = lo + dis * int64_t{256} + prior_q16;
+                orig_common_hi = hi + dis * int64_t{256} + prior_q16;
+                c0_lo_q16 = (pol.model == BOBCAT_MODEL_REFERENCE) ? -prior_q16 : (orig_common_lo - prior_q16);
+                c0_hi_q16 = (pol.model == BOBCAT_MODEL_REFERENCE) ? -prior_q16 : (orig_common_hi - prior_q16);
+            }
             common_ready = true;
+        } else {
+            verify::score_disagreement_q8(*core_tbl, llrs_q8, cw, geom.coded_obs, &dis);
         }
         hs->cand_dis_q8[c] = dis;
         hs->cand_lo_q16[c] = c0_lo_q16 - dis * int64_t{256};

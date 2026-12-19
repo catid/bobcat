@@ -210,6 +210,141 @@ struct Backend {
         _mm512_storeu_si512(dst + 32u, _mm512_add_epi32(_mm512_loadu_si512(dst + 32u), c2));
         _mm512_storeu_si512(dst + 48u, _mm512_add_epi32(_mm512_loadu_si512(dst + 48u), c3));
     }
+
+    [[gnu::noinline]] static uint32_t score_batch64_p8_fast(OsdNibbleWorkspace *nw) noexcept {
+        alignas(64) static constexpr uint8_t kPairShuf[64] = {
+            0, 8, 1, 9, 2, 10, 3, 11, 4, 12, 5, 13, 6, 14, 7, 15,
+            0, 8, 1, 9, 2, 10, 3, 11, 4, 12, 5, 13, 6, 14, 7, 15,
+            0, 8, 1, 9, 2, 10, 3, 11, 4, 12, 5, 13, 6, 14, 7, 15,
+            0, 8, 1, 9, 2, 10, 3, 11, 4, 12, 5, 13, 6, 14, 7, 15
+        };
+        const __m512i v_ps = _mm512_load_si512(kPairShuf);
+        const uint8_t *tb = nw->tile_bytes;
+
+        const __m512i z0 = _mm512_shuffle_epi8(_mm512_loadu_si512(tb + 0u * 64u), v_ps);
+        const __m512i z2 = _mm512_shuffle_epi8(_mm512_loadu_si512(tb + 2u * 64u), v_ps);
+        const __m512i z4 = _mm512_shuffle_epi8(_mm512_loadu_si512(tb + 4u * 64u), v_ps);
+        const __m512i z6 = _mm512_shuffle_epi8(_mm512_loadu_si512(tb + 6u * 64u), v_ps);
+
+        const __m512i u02_ab = _mm512_shuffle_i64x2(z0, z2, 0x44);
+        const __m512i u46_ab = _mm512_shuffle_i64x2(z4, z6, 0x44);
+        const __m512i t0 = _mm512_shuffle_i64x2(u02_ab, u46_ab, 0x88);
+        const __m512i t1 = _mm512_shuffle_i64x2(u02_ab, u46_ab, 0xDD);
+
+        const __m512i u02_cd = _mm512_shuffle_i64x2(z0, z2, 0xEE);
+        const __m512i u46_cd = _mm512_shuffle_i64x2(z4, z6, 0xEE);
+        const __m512i t2 = _mm512_shuffle_i64x2(u02_cd, u46_cd, 0x88);
+        const __m512i t3 = _mm512_shuffle_i64x2(u02_cd, u46_cd, 0xDD);
+
+        const __m512i p01_lo = _mm512_unpacklo_epi16(t0, t1);
+        const __m512i p01_hi = _mm512_unpackhi_epi16(t0, t1);
+        const __m512i p23_lo = _mm512_unpacklo_epi16(t2, t3);
+        const __m512i p23_hi = _mm512_unpackhi_epi16(t2, t3);
+
+        const __m512i q03_01 = _mm512_unpacklo_epi32(p01_lo, p23_lo);
+        const __m512i q03_23 = _mm512_unpackhi_epi32(p01_lo, p23_lo);
+        const __m512i q03_45 = _mm512_unpacklo_epi32(p01_hi, p23_hi);
+        const __m512i q03_67 = _mm512_unpackhi_epi32(p01_hi, p23_hi);
+
+        const __m512i z1 = _mm512_shuffle_epi8(_mm512_loadu_si512(tb + 1u * 64u), v_ps);
+        const __m512i z3 = _mm512_shuffle_epi8(_mm512_loadu_si512(tb + 3u * 64u), v_ps);
+        const __m512i z5 = _mm512_shuffle_epi8(_mm512_loadu_si512(tb + 5u * 64u), v_ps);
+        const __m512i z7 = _mm512_shuffle_epi8(_mm512_loadu_si512(tb + 7u * 64u), v_ps);
+
+        const __m512i u13_ab = _mm512_shuffle_i64x2(z1, z3, 0x44);
+        const __m512i u57_ab = _mm512_shuffle_i64x2(z5, z7, 0x44);
+        const __m512i t4 = _mm512_shuffle_i64x2(u13_ab, u57_ab, 0x88);
+        const __m512i t5 = _mm512_shuffle_i64x2(u13_ab, u57_ab, 0xDD);
+
+        const __m512i u13_cd = _mm512_shuffle_i64x2(z1, z3, 0xEE);
+        const __m512i u57_cd = _mm512_shuffle_i64x2(z5, z7, 0xEE);
+        const __m512i t6 = _mm512_shuffle_i64x2(u13_cd, u57_cd, 0x88);
+        const __m512i t7 = _mm512_shuffle_i64x2(u13_cd, u57_cd, 0xDD);
+
+        const __m512i p45_lo = _mm512_unpacklo_epi16(t4, t5);
+        const __m512i p45_hi = _mm512_unpackhi_epi16(t4, t5);
+        const __m512i p67_lo = _mm512_unpacklo_epi16(t6, t7);
+        const __m512i p67_hi = _mm512_unpackhi_epi16(t6, t7);
+
+        const __m512i q47_01 = _mm512_unpacklo_epi32(p45_lo, p67_lo);
+        const __m512i q47_23 = _mm512_unpackhi_epi32(p45_lo, p67_lo);
+        const __m512i q47_45 = _mm512_unpacklo_epi32(p45_hi, p67_hi);
+        const __m512i q47_67 = _mm512_unpackhi_epi32(p45_hi, p67_hi);
+
+        _mm512_store_si512(nw->byte_T[0], _mm512_unpacklo_epi64(q03_01, q47_01));
+        _mm512_store_si512(nw->byte_T[1], _mm512_unpackhi_epi64(q03_01, q47_01));
+        _mm512_store_si512(nw->byte_T[2], _mm512_unpacklo_epi64(q03_23, q47_23));
+        _mm512_store_si512(nw->byte_T[3], _mm512_unpackhi_epi64(q03_23, q47_23));
+        _mm512_store_si512(nw->byte_T[4], _mm512_unpacklo_epi64(q03_45, q47_45));
+        _mm512_store_si512(nw->byte_T[5], _mm512_unpackhi_epi64(q03_45, q47_45));
+        _mm512_store_si512(nw->byte_T[6], _mm512_unpacklo_epi64(q03_67, q47_67));
+        _mm512_store_si512(nw->byte_T[7], _mm512_unpackhi_epi64(q03_67, q47_67));
+        __asm__ volatile("" ::: "memory");
+
+        const __m512i m0f = set1_u8(0x0Fu);
+        const __m512i m00ff = set1_u16(0x00FFu);
+        __m512i acc0_ev = zero();
+        __m512i acc0_od = zero();
+        __m512i acc1_ev = zero();
+        __m512i acc1_od = zero();
+
+#if defined(__clang__)
+#pragma clang loop unroll(disable)
+#elif defined(__GNUC__)
+#pragma GCC unroll 1
+#endif
+        for (uint32_t b = 0u; b < 8u; ++b) {
+            const __m512i raw = _mm512_load_si512(nw->byte_T[b]);
+            const __m512i lo_nib = bit_and(raw, m0f);
+            const __m512i hi_nib = srli_byte4(raw, m0f);
+            const uint32_t g0 = 2u * b;
+            const uint32_t g1 = g0 + 1u;
+            const __m512i v0_lo = lut16(nw->b0[g0], lo_nib);
+            const __m512i v0_hi = lut16(nw->b0[g1], hi_nib);
+            acc0_ev = add_u16(acc0_ev, add_u16(bit_and(v0_lo, m00ff), bit_and(v0_hi, m00ff)));
+            acc0_od = add_u16(acc0_od, add_u16(srli_u16_8(v0_lo), srli_u16_8(v0_hi)));
+            const __m512i v1_lo = lut16(nw->b1[g0], lo_nib);
+            const __m512i v1_hi = lut16(nw->b1[g1], hi_nib);
+            acc1_ev = add_u16(acc1_ev, add_u16(bit_and(v1_lo, m00ff), bit_and(v1_hi, m00ff)));
+            acc1_od = add_u16(acc1_od, add_u16(srli_u16_8(v1_lo), srli_u16_8(v1_hi)));
+        }
+
+        const __m512i z = _mm512_setzero_si512();
+        const __m512i p0_lo = _mm512_unpacklo_epi16(acc0_ev, acc0_od);
+        const __m512i p0_hi = _mm512_unpackhi_epi16(acc0_ev, acc0_od);
+        const __m512i p1_lo = _mm512_unpacklo_epi16(acc1_ev, acc1_od);
+        const __m512i p1_hi = _mm512_unpackhi_epi16(acc1_ev, acc1_od);
+
+        const __m512i u0 = _mm512_add_epi32(_mm512_unpacklo_epi16(p0_lo, z), _mm512_slli_epi32(_mm512_unpacklo_epi16(p1_lo, z), 8));
+        const __m512i u1 = _mm512_add_epi32(_mm512_unpackhi_epi16(p0_lo, z), _mm512_slli_epi32(_mm512_unpackhi_epi16(p1_lo, z), 8));
+        const __m512i u2 = _mm512_add_epi32(_mm512_unpacklo_epi16(p0_hi, z), _mm512_slli_epi32(_mm512_unpacklo_epi16(p1_hi, z), 8));
+        const __m512i u3 = _mm512_add_epi32(_mm512_unpackhi_epi16(p0_hi, z), _mm512_slli_epi32(_mm512_unpackhi_epi16(p1_hi, z), 8));
+
+        const __m512i t01_lo = _mm512_shuffle_i32x4(u0, u1, 0x44);
+        const __m512i t23_lo = _mm512_shuffle_i32x4(u2, u3, 0x44);
+        const __m512i t01_hi = _mm512_shuffle_i32x4(u0, u1, 0xEE);
+        const __m512i t23_hi = _mm512_shuffle_i32x4(u2, u3, 0xEE);
+
+        const __m512i r0 = _mm512_add_epi32(_mm512_loadu_si512(nw->piv_costs + 0u),  _mm512_shuffle_i32x4(t01_lo, t23_lo, 0x88));
+        const __m512i r1 = _mm512_add_epi32(_mm512_loadu_si512(nw->piv_costs + 16u), _mm512_shuffle_i32x4(t01_lo, t23_lo, 0xDD));
+        const __m512i r2 = _mm512_add_epi32(_mm512_loadu_si512(nw->piv_costs + 32u), _mm512_shuffle_i32x4(t01_hi, t23_hi, 0x88));
+        const __m512i r3 = _mm512_add_epi32(_mm512_loadu_si512(nw->piv_costs + 48u), _mm512_shuffle_i32x4(t01_hi, t23_hi, 0xDD));
+
+        _mm512_storeu_si512(nw->out_costs + 0u,  r0);
+        _mm512_storeu_si512(nw->out_costs + 16u, r1);
+        _mm512_storeu_si512(nw->out_costs + 32u, r2);
+        _mm512_storeu_si512(nw->out_costs + 48u, r3);
+
+        const __m512i m = _mm512_min_epu32(_mm512_min_epu32(r0, r1), _mm512_min_epu32(r2, r3));
+        const __m256i m256 = _mm256_min_epu32(_mm512_castsi512_si256(m), _mm512_extracti64x4_epi64(m, 1));
+        const __m128i m128 = _mm_min_epu32(_mm256_castsi256_si128(m256), _mm256_extracti128_si256(m256, 1));
+        uint32_t tmp[4];
+        _mm_storeu_si128(reinterpret_cast<__m128i *>(tmp), m128);
+        uint32_t b = (tmp[0] < tmp[1]) ? tmp[0] : tmp[1];
+        if (tmp[2] < b) b = tmp[2];
+        if (tmp[3] < b) b = tmp[3];
+        return b;
+    }
 };
 
 #include "osd/kernels/osd_common.inl"

@@ -262,6 +262,19 @@ static uint32_t tep_score_batch64_impl(
         }
         return best;
     } else {
+        const auto try_fast_p8 = []<typename B>(OsdNibbleWorkspace *w) noexcept -> uint32_t {
+            if constexpr (B::kVecBytes == 64u) {
+                return B::score_batch64_p8_fast(w);
+            } else {
+                (void)w;
+                return 0u;
+            }
+        };
+        if constexpr (Backend::kVecBytes == 64u) {
+            if (count == 64u && p_bytes == 8u && p_stride == 8u && nw->has_b2 == 0u) {
+                return try_fast_p8.template operator()<Backend>(nw);
+            }
+        }
         const uint32_t p_bytes8 = (p_bytes + 7u) & ~7u;
         for (uint32_t rb = 0u; rb < count; rb += 8u) {
             const uint8_t *src_base = nw->tile_bytes + static_cast<size_t>(rb) * p_stride;

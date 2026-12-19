@@ -134,7 +134,7 @@ static void ccsds_dual_xform_impl(
 static void wava_closed_origins_impl(
     const uint8_t *pass_win_out, uint32_t total_steps, uint32_t num_states,
     uint8_t *orig_scratch, uint8_t *closed_out) noexcept {
-    avx2_core::wava_closed_origins_avx2(pass_win_out, total_steps, num_states, orig_scratch, closed_out);
+    avx512_core::wava_closed_origins_avx512(pass_win_out, total_steps, num_states, orig_scratch, closed_out);
 }
 
 static void build_step_bm4_unp_impl(

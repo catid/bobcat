@@ -46,8 +46,13 @@ static void qrn_scale_tones_avx512_gfni(
 
     const uint64_t den = static_cast<uint64_t>(variance_q24) << 9u;
     uint32_t sh = 20u;
-    while (sh < 31u && ((uint64_t{1549082005} << (sh + 1u)) / den) < (uint64_t{1} << 32u)) {
-        ++sh;
+    const __uint128_t lim128 = static_cast<__uint128_t>(den) << 32u;
+    if ((static_cast<__uint128_t>(1549082005ULL) << 31u) < lim128) {
+        sh = 31u;
+    } else {
+        while (sh < 31u && (static_cast<__uint128_t>(1549082005ULL) << (sh + 1u)) < lim128) {
+            ++sh;
+        }
     }
     const uint32_t recip = static_cast<uint32_t>((uint64_t{1549082005} << sh) / den);
     const uint64_t half = uint64_t{1} << (sh - 1u);
@@ -60,6 +65,13 @@ static void qrn_scale_tones_avx512_gfni(
     const __m256i va_neg = _mm256_set1_epi16(static_cast<int16_t>(-a_clamp));
     const __m512i vrecip = _mm512_set1_epi32(static_cast<int32_t>(recip));
     const __m256i v4096 = _mm256_set1_epi16(4096);
+    const __m512i v4096_32 = v4096_32;
+    const __m512i vmask_f = _mm512_set1_epi64(static_cast<long long>(mask_f));
+    const __m512i vguard_lo = _mm512_set1_epi64(static_cast<long long>(guard_lo));
+    const __m512i v32768 = _mm512_set1_epi64(32768LL);
+    const __m512i vhalf = _mm512_set1_epi64(static_cast<long long>(half));
+    const __m512i vone = _mm512_set1_epi64(1LL);
+    const __m128i vsh_cnt = _mm_cvtsi32_si128(static_cast<int32_t>(sh));
 
     #pragma GCC unroll 1
     for (; i + 16u <= tones; i += 16u) {
@@ -75,13 +87,6 @@ static void qrn_scale_tones_avx512_gfni(
         const __m512i mag32 = _mm512_cvtepu16_epi32(mag16);
         const __m512i p_even = _mm512_mul_epu32(mag32, vrecip);
         const __m512i p_odd = _mm512_mul_epu32(_mm512_srli_epi64(mag32, 32), vrecip);
-
-        const __m512i vmask_f = _mm512_set1_epi64(static_cast<long long>(mask_f));
-        const __m512i vguard_lo = _mm512_set1_epi64(static_cast<long long>(guard_lo));
-        const __m512i v32768 = _mm512_set1_epi64(32768LL);
-        const __m512i vhalf = _mm512_set1_epi64(static_cast<long long>(half));
-        const __m512i vone = _mm512_set1_epi64(1LL);
-        const __m128i vsh_cnt = _mm_cvtsi32_si128(static_cast<int32_t>(sh));
 
         const __m512i fe = _mm512_and_si512(p_even, vmask_f);
         const __m512i fo = _mm512_and_si512(p_odd, vmask_f);
@@ -155,8 +160,8 @@ static void wava_k9_pass_64_avx512_gfni(
             const __m512i c_even = _mm512_permutexvar_epi32(br32, bm_vec);
             const __m512i c_comp = _mm512_permutexvar_epi32(br32, bm_comp_lut);
 
-            const __m512i m0 = _mm512_load_si512(cm + h);
-            const __m512i m1 = _mm512_load_si512(cm + h + 128u);
+            const __m512i m0 = _mm512_loadu_si512(cm + h);
+            const __m512i m1 = _mm512_loadu_si512(cm + h + 128u);
 
             const __m512i e0 = _mm512_add_epi32(m0, c_even);
             const __m512i e1 = _mm512_add_epi32(m1, c_comp);
@@ -168,22 +173,22 @@ static void wava_k9_pass_64_avx512_gfni(
             const __mmask16 pick1_o = _mm512_cmplt_epi32_mask(d1, d0);
             const __m512i best_o = _mm512_mask_blend_epi32(pick1_o, d0, d1);
 
-            _mm512_store_si512(nm + 2u * h, _mm512_permutex2var_epi32(best_e, perm_lo, best_o));
-            _mm512_store_si512(nm + 2u * h + 16u, _mm512_permutex2var_epi32(best_e, perm_hi, best_o));
+            _mm512_storeu_si512(nm + 2u * h, _mm512_permutex2var_epi32(best_e, perm_lo, best_o));
+            _mm512_storeu_si512(nm + 2u * h + 16u, _mm512_permutex2var_epi32(best_e, perm_hi, best_o));
 
-            const __m128i o0_8 = _mm_load_si128(reinterpret_cast<const __m128i *>(co + h));
-            const __m128i o1_8 = _mm_load_si128(reinterpret_cast<const __m128i *>(co + h + 128u));
+            const __m128i o0_8 = _mm_loadu_si128(reinterpret_cast<const __m128i *>(co + h));
+            const __m128i o1_8 = _mm_loadu_si128(reinterpret_cast<const __m128i *>(co + h + 128u));
             const __m128i orig_e8 = _mm_mask_blend_epi8(pick1_e, o0_8, o1_8);
             const __m128i orig_o8 = _mm_mask_blend_epi8(pick1_o, o0_8, o1_8);
-            _mm_store_si128(reinterpret_cast<__m128i *>(no + 2u * h), _mm_unpacklo_epi8(orig_e8, orig_o8));
-            _mm_store_si128(reinterpret_cast<__m128i *>(no + 2u * h + 16u), _mm_unpackhi_epi8(orig_e8, orig_o8));
+            _mm_storeu_si128(reinterpret_cast<__m128i *>(no + 2u * h), _mm_unpacklo_epi8(orig_e8, orig_o8));
+            _mm_storeu_si128(reinterpret_cast<__m128i *>(no + 2u * h + 16u), _mm_unpackhi_epi8(orig_e8, orig_o8));
 
             const __m128i p0_8 = _mm_add_epi8(_mm_set1_epi8(static_cast<char>(h)), step_b);
             const __m128i p1_8 = _mm_or_si128(p0_8, c128_b);
             const __m128i pred_e8 = _mm_mask_blend_epi8(pick1_e, p0_8, p1_8);
             const __m128i pred_o8 = _mm_mask_blend_epi8(pick1_o, p0_8, p1_8);
-            _mm_store_si128(reinterpret_cast<__m128i *>(pred_out + 2u * h), _mm_unpacklo_epi8(pred_e8, pred_o8));
-            _mm_store_si128(reinterpret_cast<__m128i *>(pred_out + 2u * h + 16u), _mm_unpackhi_epi8(pred_e8, pred_o8));
+            _mm_storeu_si128(reinterpret_cast<__m128i *>(pred_out + 2u * h), _mm_unpacklo_epi8(pred_e8, pred_o8));
+            _mm_storeu_si128(reinterpret_cast<__m128i *>(pred_out + 2u * h + 16u), _mm_unpackhi_epi8(pred_e8, pred_o8));
         }
 
         int32_t *tm = cm; cm = nm; nm = tm;

@@ -52,6 +52,41 @@ namespace bobcat::verify_avx512 {
         int16_t *out16 = static_cast<int16_t *>(dst);
         const __m512i min8_16 = _mm512_set1_epi16(-128);
         const __m512i min_rep = _mm512_set1_epi16(-127);
+        if (param_u32 == 65536u) {
+            __m512i diff512 = _mm512_setzero_si512();
+            for (; i + 32u <= count; i += 32u) {
+                const __m256i raw8 = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(in8 + i));
+                const __m512i v16 = _mm512_cvtepi8_epi16(raw8);
+                const __m512i cv16 = _mm512_max_epi16(v16, min_rep);
+                diff512 = _mm512_or_si512(diff512, _mm512_xor_si512(v16, cv16));
+                _mm512_storeu_si512(reinterpret_cast<__m512i *>(out16 + i), _mm512_slli_epi16(cv16, 5));
+            }
+            __m256i diff256 = _mm256_or_si256(
+                _mm512_castsi512_si256(diff512), _mm512_extracti64x4_epi64(diff512, 1));
+            if (i + 16u <= count) {
+                const __m128i raw8 = _mm_loadu_si128(reinterpret_cast<const __m128i *>(in8 + i));
+                const __m256i v16 = _mm256_cvtepi8_epi16(raw8);
+                const __m256i cv16 = _mm256_max_epi16(v16, _mm256_set1_epi16(-127));
+                diff256 = _mm256_or_si256(diff256, _mm256_xor_si256(v16, cv16));
+                _mm256_storeu_si256(reinterpret_cast<__m256i *>(out16 + i), _mm256_slli_epi16(cv16, 5));
+                i += 16u;
+            }
+            const __m128i diff128 = _mm_or_si128(
+                _mm256_castsi256_si128(diff256), _mm256_extracti128_si256(diff256, 1));
+            if ((_mm_cvtsi128_si64(diff128) | _mm_extract_epi64(diff128, 1)) != 0) {
+                clamped = 1u;
+            }
+            for (; i < count; ++i) {
+                int32_t v = static_cast<int32_t>(in8[i]);
+                if (v <= -128) {
+                    v = -127;
+                    clamped = 1u;
+                }
+                out16[i] = static_cast<int16_t>(v * 32);
+            }
+            *out_clamped = clamped;
+            return;
+        }
         const __m512i zero = _mm512_setzero_si512();
         for (; i + 32u <= count; i += 32u) {
             const __m256i raw8 = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(in8 + i));
@@ -78,6 +113,46 @@ namespace bobcat::verify_avx512 {
         int16_t *out16 = static_cast<int16_t *>(dst);
         const __m512i min16 = _mm512_set1_epi16(-32768);
         const __m512i min_rep = _mm512_set1_epi16(-32767);
+        if (param_u32 == 65536u) {
+            __m512i diff512 = _mm512_setzero_si512();
+            for (; i + 32u <= count; i += 32u) {
+                const __m512i v16 = _mm512_loadu_si512(reinterpret_cast<const __m512i *>(in16 + i));
+                const __m512i cv16 = _mm512_max_epi16(v16, min_rep);
+                diff512 = _mm512_or_si512(diff512, _mm512_xor_si512(v16, cv16));
+                _mm512_storeu_si512(reinterpret_cast<__m512i *>(out16 + i), cv16);
+            }
+            __m256i diff256 = _mm256_or_si256(
+                _mm512_castsi512_si256(diff512), _mm512_extracti64x4_epi64(diff512, 1));
+            if (i + 16u <= count) {
+                const __m256i v16 = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(in16 + i));
+                const __m256i cv16 = _mm256_max_epi16(v16, _mm256_set1_epi16(-32767));
+                diff256 = _mm256_or_si256(diff256, _mm256_xor_si256(v16, cv16));
+                _mm256_storeu_si256(reinterpret_cast<__m256i *>(out16 + i), cv16);
+                i += 16u;
+            }
+            __m128i diff128 = _mm_or_si128(
+                _mm256_castsi256_si128(diff256), _mm256_extracti128_si256(diff256, 1));
+            if (i + 8u <= count) {
+                const __m128i v16 = _mm_loadu_si128(reinterpret_cast<const __m128i *>(in16 + i));
+                const __m128i cv16 = _mm_max_epi16(v16, _mm_set1_epi16(-32767));
+                diff128 = _mm_or_si128(diff128, _mm_xor_si128(v16, cv16));
+                _mm_storeu_si128(reinterpret_cast<__m128i *>(out16 + i), cv16);
+                i += 8u;
+            }
+            if ((_mm_cvtsi128_si64(diff128) | _mm_extract_epi64(diff128, 1)) != 0) {
+                clamped = 1u;
+            }
+            for (; i < count; ++i) {
+                int16_t v = in16[i];
+                if (v == static_cast<int16_t>(-32768)) {
+                    v = static_cast<int16_t>(-32767);
+                    clamped = 1u;
+                }
+                out16[i] = v;
+            }
+            *out_clamped = clamped;
+            return;
+        }
         const __m512i zero = _mm512_setzero_si512();
         for (; i + 32u <= count; i += 32u) {
             __m512i v16 = _mm512_loadu_si512(reinterpret_cast<const __m512i *>(in16 + i));

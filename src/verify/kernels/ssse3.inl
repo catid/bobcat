@@ -175,15 +175,17 @@ static void score_terms_impl(
         const __m128i dis32 = _mm_add_epi32(_mm_unpacklo_epi16(dis16, zero), _mm_unpackhi_epi16(dis16, zero));
         dis_acc64 = _mm_add_epi64(dis_acc64, _mm_add_epi64(_mm_unpacklo_epi32(dis32, zero), _mm_unpackhi_epi32(dis32, zero)));
 
-        alignas(16) uint16_t mags[8];
-        _mm_store_si128(reinterpret_cast<__m128i *>(mags), mag16);
-        for (size_t k = 0u; k < 8u; ++k) {
-            const uint32_t m = mags[k];
-            if (m != 0u) {
-                const int64_t fc = (m <= 8192u) ? static_cast<int64_t>(logadd_ceil_q16[m]) : int64_t{1};
-                const int64_t ff = (m <= 8192u) ? static_cast<int64_t>(logadd_floor_q16[m]) : int64_t{0};
-                lo += (int64_t{65536} - fc);
-                hi += (int64_t{65536} - ff);
+        if (skip_idx != ~size_t{0}) {
+            alignas(16) uint16_t mags[8];
+            _mm_store_si128(reinterpret_cast<__m128i *>(mags), mag16);
+            for (size_t k = 0u; k < 8u; ++k) {
+                const uint32_t m = mags[k];
+                if (m != 0u) {
+                    const int64_t fc = (m <= 8192u) ? static_cast<int64_t>(logadd_ceil_q16[m]) : int64_t{1};
+                    const int64_t ff = (m <= 8192u) ? static_cast<int64_t>(logadd_floor_q16[m]) : int64_t{0};
+                    lo += (int64_t{65536} - fc);
+                    hi += (int64_t{65536} - ff);
+                }
             }
         }
     }
@@ -193,7 +195,7 @@ static void score_terms_impl(
     int64_t dis = dis_lanes[0] + dis_lanes[1];
 
     bobcat::verify_kern::scalar_score_obs_range(
-        llrs_q8, template_bits_msb, i, count, logadd_floor_q16, logadd_ceil_q16, &lo, &hi, &dis);
+        llrs_q8, template_bits_msb, i, count, logadd_floor_q16, logadd_ceil_q16, &lo, &hi, &dis, skip_idx != ~size_t{0});
     *out_lo_q16 = lo;
     *out_hi_q16 = hi;
     *out_aux_q8 = dis;

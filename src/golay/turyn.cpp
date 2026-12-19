@@ -151,20 +151,27 @@ bobcat_status_t m17_propose_soft_turyn(
         return BOBCAT_ERR_INTERNAL;
     }
 
+    (void)&exact_disagree24_q8;
     int64_t sum_abs_q8 = 0;
+    int64_t dis0 = 0;
+    int64_t dis1 = 0;
     uint32_t changed_bits = 0u;
     for (uint32_t i = 0u; i < 24u; ++i) {
         const int32_t ell = static_cast<int32_t>(llr_q8_24[i]);
-        sum_abs_q8 += static_cast<int64_t>(ell < 0 ? -ell : ell);
+        const uint32_t mag = static_cast<uint32_t>(ell < 0 ? -ell : ell);
+        sum_abs_q8 += static_cast<int64_t>(mag);
         const uint32_t hard_bit = (ell < 0) ? 1u : 0u;
-        const uint32_t win_bit = (cw0 >> (23u - i)) & 1u;
-        if (win_bit != hard_bit) {
-            ++changed_bits;
+        const uint32_t sh = 23u - i;
+        const uint32_t b0 = (cw0 >> sh) & 1u;
+        const uint32_t b1 = (cw1 >> sh) & 1u;
+        changed_bits += (b0 ^ hard_bit);
+        if ((b0 == 0u && ell < 0) || (b0 != 0u && ell > 0)) {
+            dis0 += static_cast<int64_t>(mag);
+        }
+        if ((b1 == 0u && ell < 0) || (b1 != 0u && ell > 0)) {
+            dis1 += static_cast<int64_t>(mag);
         }
     }
-
-    const int64_t dis0 = exact_disagree24_q8(llr_q8_24, cw0);
-    const int64_t dis1 = exact_disagree24_q8(llr_q8_24, cw1);
     if (dis0 * 2 != (sum_abs_q8 - static_cast<int64_t>(corr0)) ||
         dis1 * 2 != (sum_abs_q8 - static_cast<int64_t>(corr1)) ||
         dis0 > dis1) {
@@ -205,43 +212,63 @@ bobcat_status_t m17_propose_soft_turyn(
         invert_turyn_cw24(cw0, &tr0, &s0);
         invert_turyn_cw24(cw1, &tr1, &s1);
 
-        int64_t *l_blk = arena.alloc_array<int64_t>(192u);
-        if (l_blk == nullptr) {
+        auto fast_lse_hi_nz = [ceil_tbl](int64_t a, int64_t b) noexcept -> int64_t {
+            const int64_t hi = (a >= b) ? a : b;
+            const int64_t lo = (a >= b) ? b : a;
+            const uint64_t j = static_cast<uint64_t>(hi - lo) >> 8u;
+            return hi + static_cast<int64_t>(j <= 8192u ? ceil_tbl[j] : 1u);
+        };
+
+        int64_t *l_blk_cap = arena.alloc_array<int64_t>(192u);
+        if (l_blk_cap == nullptr) {
             (void)arena.rewind(saved);
             return BOBCAT_ERR_WORKSPACE_TOO_SMALL;
         }
+        int32_t *l_blk = reinterpret_cast<int32_t *>(l_blk_cap);
         for (uint32_t idx = 0u; idx < 192u; ++idx) {
             const int32_t w = w3x64[idx];
             const uint32_t abs_w = static_cast<uint32_t>(w < 0 ? -w : w);
-            const int64_t u = static_cast<int64_t>(abs_w) * int64_t{128};
-            l_blk[idx] = u + static_cast<int64_t>(abs_w <= 8192u ? ceil_tbl[abs_w] : 1u);
+            l_blk[idx] = static_cast<int32_t>((abs_w << 7u) + (abs_w <= 8192u ? ceil_tbl[abs_w] : 1u));
         }
 
+        const uint32_t tr0_base = tr0 & ~7u;
+        const uint32_t tr1_base = tr1 & ~7u;
         int64_t acc_rel = BOBCAT_LOG_ZERO;
         for (uint32_t a = 0u; a < 8u; ++a) {
-            const int64_t *la = l_blk + 0u * 64u + a * 8u;
+            const int32_t *la = l_blk + 0u * 64u + a * 8u;
             for (uint32_t b = 0u; b < 8u; ++b) {
                 const uint32_t c = a ^ b;
-                const int64_t *lb = l_blk + 1u * 64u + b * 8u;
-                const int64_t *lc = l_blk + 2u * 64u + c * 8u;
+                const int32_t *lb = l_blk + 1u * 64u + b * 8u;
+                const int32_t *lc = l_blk + 2u * 64u + c * 8u;
                 const uint32_t tr_base = (a << 6u) | (b << 3u);
-                for (uint32_t t = 0u; t < 8u; ++t) {
-                    const uint32_t tr = tr_base | t;
-                    if (tr != tr0 && tr != tr1) {
-                        acc_rel = fast_lse_hi(acc_rel, la[t] + lb[t] + lc[t]);
-                    } else {
-                        const int64_t w0 = static_cast<int64_t>(w3x64[0u * 64u + a * 8u + t]);
-                        const int64_t w1 = static_cast<int64_t>(w3x64[1u * 64u + b * 8u + t]);
-                        const int64_t w2 = static_cast<int64_t>(w3x64[2u * 64u + c * 8u + t]);
-                        for (uint32_t s = 0u; s < 8u; ++s) {
-                            if ((tr == tr0 && s == s0) || (tr == tr1 && s == s1)) {
-                                continue;
+                if (tr_base != tr0_base && tr_base != tr1_base && acc_rel != BOBCAT_LOG_ZERO) {
+                    acc_rel = fast_lse_hi_nz(acc_rel, static_cast<int64_t>(la[0] + lb[0] + lc[0]));
+                    acc_rel = fast_lse_hi_nz(acc_rel, static_cast<int64_t>(la[1] + lb[1] + lc[1]));
+                    acc_rel = fast_lse_hi_nz(acc_rel, static_cast<int64_t>(la[2] + lb[2] + lc[2]));
+                    acc_rel = fast_lse_hi_nz(acc_rel, static_cast<int64_t>(la[3] + lb[3] + lc[3]));
+                    acc_rel = fast_lse_hi_nz(acc_rel, static_cast<int64_t>(la[4] + lb[4] + lc[4]));
+                    acc_rel = fast_lse_hi_nz(acc_rel, static_cast<int64_t>(la[5] + lb[5] + lc[5]));
+                    acc_rel = fast_lse_hi_nz(acc_rel, static_cast<int64_t>(la[6] + lb[6] + lc[6]));
+                    acc_rel = fast_lse_hi_nz(acc_rel, static_cast<int64_t>(la[7] + lb[7] + lc[7]));
+                } else {
+                    for (uint32_t t = 0u; t < 8u; ++t) {
+                        const uint32_t tr = tr_base | t;
+                        if (tr != tr0 && tr != tr1) {
+                            acc_rel = fast_lse_hi(acc_rel, static_cast<int64_t>(la[t] + lb[t] + lc[t]));
+                        } else {
+                            const int64_t w0 = static_cast<int64_t>(w3x64[0u * 64u + a * 8u + t]);
+                            const int64_t w1 = static_cast<int64_t>(w3x64[1u * 64u + b * 8u + t]);
+                            const int64_t w2 = static_cast<int64_t>(w3x64[2u * 64u + c * 8u + t]);
+                            for (uint32_t s = 0u; s < 8u; ++s) {
+                                if ((tr == tr0 && s == s0) || (tr == tr1 && s == s1)) {
+                                    continue;
+                                }
+                                const int64_t c_val =
+                                    ((s & 1u) != 0u ? -w0 : w0) +
+                                    ((s & 2u) != 0u ? -w1 : w1) +
+                                    ((s & 4u) != 0u ? -w2 : w2);
+                                acc_rel = fast_lse_hi(acc_rel, c_val * int64_t{128});
                             }
-                            const int64_t c_val =
-                                ((s & 1u) != 0u ? -w0 : w0) +
-                                ((s & 2u) != 0u ? -w1 : w1) +
-                                ((s & 4u) != 0u ? -w2 : w2);
-                            acc_rel = fast_lse_hi(acc_rel, c_val * int64_t{128});
                         }
                     }
                 }

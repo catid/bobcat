@@ -452,11 +452,10 @@ static void run_wava_k9_proposals(
         bm4_seq[t][3] = d01 + d11;
     }
 
-#if defined(BOBCAT_HAS_VARA_NEON_V80)
     // Quantized soft inputs can share a common unit. Dividing every
     // branch by that unit preserves all path comparisons and ties over
     // all four passes. Rescoring still uses the original Q8 observations.
-    if (&vk == &kVaraTableNeonV80) {
+    if (&vk != &kVaraTableScalar) {
         uint32_t unit = 0;
         for (uint32_t i = 0; i < 128 && unit != 1; ++i) {
             const int32_t x = ws->data_i32[i];
@@ -474,7 +473,6 @@ static void run_wava_k9_proposals(
             }
         }
     }
-#endif
 
     bool reuse_paths = false;
     for (uint32_t pass = 0u; pass < 4u; ++pass) {

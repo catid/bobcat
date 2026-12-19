@@ -414,7 +414,7 @@ int main() {
                 CHECK(memcmp(dec, canary, 8u) == 0);
 
                 bobcat_verify_policy_t pol_none = pol;
-                pol_none.tail_mode = BOBCAT_TAIL_NONE;
+                pol_none.tail_mode = 99u;
                 bobcat_rx_t rx_none = { &pol_none, { raw_burst + 32, 128u, 16u, 0u }, { ref_llr, 32u, 16u, 0u } };
                 CHECK(bobcat_osd_decode(&ctx, &p_optin, &rx_none, { ws, sizeof(ws) }, { dec, 8u }, &rep) ==
                       BOBCAT_ERR_INVALID_ARG);
@@ -424,6 +424,15 @@ int main() {
                 pol_refm.model = BOBCAT_MODEL_REFERENCE;
                 bobcat_rx_t rx_refm = { &pol_refm, { raw_burst + 32, 128u, 16u, 0u }, { ref_llr, 32u, 16u, 0u } };
                 CHECK(bobcat_osd_decode(&ctx, &p_optin, &rx_refm, { ws, sizeof(ws) }, { dec, 8u }, &rep) ==
+                      BOBCAT_ERR_CALIBRATION);
+                CHECK(memcmp(dec, canary, 8u) == 0);
+
+                bobcat_verify_policy_t pol_refm_cell = pol;
+                pol_refm_cell.model = BOBCAT_MODEL_REFERENCE;
+                pol_refm_cell.tail_mode = BOBCAT_TAIL_CELL;
+                pol_refm_cell.calibration_id = 1u;
+                bobcat_rx_t rx_refm_cell = { &pol_refm_cell, { raw_burst + 32, 128u, 16u, 0u }, { ref_llr, 32u, 16u, 0u } };
+                CHECK(bobcat_osd_decode(&ctx, &p_optin, &rx_refm_cell, { ws, sizeof(ws) }, { dec, 8u }, &rep) ==
                       BOBCAT_ERR_INVALID_ARG);
                 CHECK(memcmp(dec, canary, 8u) == 0);
             }

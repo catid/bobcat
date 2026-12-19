@@ -1729,8 +1729,13 @@ static void cantor_basis_cvt_and_afft256_fwd_stripe(
         cantor_basis_cvt_16_strided(buf, 16u * r, 1u, off);
     }
 
-    // Fused Column BasisCvt(16) + Pass-1 Radix-8 (stages 7, 6, 5; stride 32)
-    if constexpr (Backend::kVecBytes == 64u) {
+    // Fused Column BasisCvt(16) + Pass-1 Radix-8 (stages 7, 6, 5; stride 32) on 32-reg ISAs (AVX-512 & ARM64 NEON)
+#if defined(__aarch64__) || defined(_M_ARM64)
+    constexpr bool kFuseColPass1 = true;
+#else
+    constexpr bool kFuseColPass1 = (Backend::kVecBytes == 64u) || (Backend::kVecBytes == 1u);
+#endif
+    if constexpr (kFuseColPass1) {
         BOBCAT_NO_UNROLL_LOOP
         for (uint32_t p = 0u; p < 16u; ++p) {
             typename Backend::Vec v0 = Backend::loadu(buf[p + 16u * 0u] + off);
@@ -2159,7 +2164,7 @@ static void chien_forney_batch64_phase(
     if (use_cantor_chien) {
         chien_forney_batch64_cantor_run(gf, plan, e_max, num_ev, num_od, om_top, sc);
     } else {
-#if defined(__GFNI__) || defined(__aarch64__) || defined(_M_ARM64)
+#if defined(__aarch64__) || defined(_M_ARM64)
         constexpr bool kHornerStep4 = true;
 #else
         constexpr bool kHornerStep4 = (Backend::kVecBytes == 64u) || (Backend::kVecBytes == 1u);

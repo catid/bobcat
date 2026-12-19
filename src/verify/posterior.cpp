@@ -34,6 +34,10 @@ const uint32_t *logadd_ceil_table() noexcept {
     return kLogAddCeilQ16;
 }
 
+// Sound directed upper bound on log2(2^(a/2^16) + 2^(b/2^16)) in Q16.
+// Note: step-binning floor(|a - b| / 256) makes f(a, b) conservative everywhere and >= max(a, b),
+// though non-monotone across 256-Q16 bin boundaries (e.g. f(255, 0) = 65791 > f(256, 0) = 65665);
+// never assume componentwise monotonicity when pruning, only accumulator >= max(accumulator, term).
 int64_t logadd_hi_q16(int64_t a, int64_t b) noexcept {
     if (a == BOBCAT_LOG_ZERO) {
         return b;
@@ -133,6 +137,32 @@ void score_template_q8(
     *out_disagreement_q8 = disagree_q8;
 }
 
+void score_disagreement_q8(
+    const KernelTable &tbl,
+    const int16_t *llrs_q8,
+    const uint8_t *template_bits_msb,
+    size_t bit_count,
+    int64_t *out_disagreement_q8) noexcept {
+    int64_t dummy_lo = 0;
+    int64_t dummy_hi = 0;
+    int64_t disagree_q8 = 0;
+    if (bit_count > 0u) {
+        tbl.score_terms(
+            llrs_q8,
+            template_bits_msb,
+            bit_count,
+            kLogAddFloorQ16,
+            kLogAddCeilQ16,
+            nullptr,
+            ~size_t{0},
+            0,
+            &dummy_lo,
+            &dummy_hi,
+            &disagree_q8);
+    }
+    *out_disagreement_q8 = disagree_q8;
+}
+
 bobcat_status_t evaluate_candidates(
     const KernelTable &tbl,
     const bobcat_verify_policy_t &policy,
@@ -178,8 +208,25 @@ bobcat_status_t evaluate_candidates(
         }
     }
 
+    (void)tbl;
+    ArenaCursor arena{};
+    const bool arena_ok = ArenaCursor::init(&arena, workspace);
+    bobcat_candidate_t *staged_cap_check = arena_ok ? arena.alloc_array<bobcat_candidate_t>(count) : nullptr;
+    int64_t *rival_hi = arena_ok ? arena.alloc_array<int64_t>(count) : nullptr;
+    const bool ws_ok = (staged_cap_check != nullptr && rival_hi != nullptr);
+
+    const uint32_t req_checks = policy.required_checks | BOBCAT_CHECK_REENCODE;
+    const bool sync_ok = ((req_checks & BOBCAT_CHECK_SYNC) == 0u) || (evidence.reference_lo >= 0);
+
+    size_t winner_idx = BOBCAT_NO_INDEX;
+    bobcat_candidate_t win{};
+    bool has_admissible_tie = false;
+    int64_t prev_lo = 0;
+    int64_t prev_hi = 0;
+
+    // Single-pass register snapshot of list[0..count-1] (zero TOCTOU, zero 2 KiB staged_list copy)
     for (size_t i = 0u; i < count; ++i) {
-        const bobcat_candidate_t &c = list[i];
+        const bobcat_candidate_t c = list[i];
         if (c.index != static_cast<uint32_t>(i)) {
             return BOBCAT_ERR_INVALID_ARG;
         }
@@ -193,43 +240,36 @@ bobcat_status_t evaluate_candidates(
             c.log_mass_lo > c.log_mass_hi) {
             return BOBCAT_ERR_INVALID_ARG;
         }
-        if (i > 0u) {
-            if (list[i - 1u].log_mass_hi < c.log_mass_hi ||
-                list[i - 1u].log_mass_lo < c.log_mass_lo) {
-                return BOBCAT_ERR_INVALID_ARG;
-            }
+        if (i > 0u && (prev_hi < c.log_mass_hi || prev_lo < c.log_mass_lo)) {
+            return BOBCAT_ERR_INVALID_ARG;
         }
-    }
+        prev_lo = c.log_mass_lo;
+        prev_hi = c.log_mass_hi;
 
-    ArenaCursor arena{};
-    if (!ArenaCursor::init(&arena, workspace)) {
-        return BOBCAT_ERR_INTERNAL;
-    }
-    bobcat_candidate_t *staged_list = arena.alloc_array<bobcat_candidate_t>(count);
-    int64_t *rival_hi = arena.alloc_array<int64_t>(count);
-    if (staged_list == nullptr || rival_hi == nullptr) {
-        return BOBCAT_ERR_WORKSPACE_TOO_SMALL;
-    }
-
-    const uint32_t req_checks = policy.required_checks | BOBCAT_CHECK_REENCODE;
-    const bool sync_ok = ((req_checks & BOBCAT_CHECK_SYNC) == 0u) || (evidence.reference_lo >= 0);
-
-    size_t winner_idx = BOBCAT_NO_INDEX;
-    for (size_t i = 0u; i < count; ++i) {
-        staged_list[i] = list[i];
         const bool admissible =
             sync_ok &&
-            ((staged_list[i].checked & req_checks) == req_checks) &&
-            (staged_list[i].failed == 0u);
-        if (admissible && winner_idx == BOBCAT_NO_INDEX) {
-            winner_idx = i;
+            ((c.checked & req_checks) == req_checks) &&
+            (c.failed == 0u);
+        if (admissible) {
+            if (winner_idx == BOBCAT_NO_INDEX) {
+                winner_idx = i;
+                win = c;
+            } else if (c.log_mass_hi >= win.log_mass_lo) {
+                has_admissible_tie = true;
+            }
         }
-        // Rivals excluded by an exact deterministic membership failure carry zero valid signal mass.
-        if ((staged_list[i].failed & kExactMembershipChecks) != 0u) {
-            rival_hi[i] = BOBCAT_LOG_ZERO;
-        } else {
-            rival_hi[i] = staged_list[i].log_mass_hi;
+        if (ws_ok) {
+            rival_hi[i] = ((c.failed & kExactMembershipChecks) != 0u)
+                ? BOBCAT_LOG_ZERO
+                : c.log_mass_hi;
         }
+    }
+
+    if (!arena_ok) {
+        return BOBCAT_ERR_INTERNAL;
+    }
+    if (!ws_ok) {
+        return BOBCAT_ERR_WORKSPACE_TOO_SMALL;
     }
 
     uint32_t flags = BOBCAT_V_H0 | (evidence.flags & kAllowedEvidenceFlags);
@@ -257,53 +297,11 @@ bobcat_status_t evaluate_candidates(
         return BOBCAT_OK;
     }
 
-    const bobcat_candidate_t &win = staged_list[winner_idx];
     res.winner = static_cast<uint32_t>(winner_idx);
     res.residual_rank = win.residual_rank;
     flags |= BOBCAT_V_CHECKS_PASS;
-
-    // Scan rivals via active SIMD slot for max rival score & tie detection against win.log_mass_lo
-    int64_t unused_lo = 0;
-    int64_t max_rival_hi = BOBCAT_LOG_ZERO;
-    int64_t tie_rival_hits = 0;
-    tbl.score_terms(
-        nullptr,
-        nullptr,
-        count,
-        kLogAddFloorQ16,
-        kLogAddCeilQ16,
-        rival_hi,
-        winner_idx,
-        win.log_mass_lo,
-        &unused_lo,
-        &max_rival_hi,
-        &tie_rival_hits);
-
-    for (size_t i = 0u; i < count; ++i) {
-        if (i == winner_idx) {
-            continue;
-        }
-        const bool admissible =
-            sync_ok &&
-            ((staged_list[i].checked & req_checks) == req_checks) &&
-            (staged_list[i].failed == 0u);
-        if (admissible && staged_list[i].log_mass_hi >= win.log_mass_lo) {
-            flags |= BOBCAT_V_TIE;
-            break;
-        }
-    }
-    if (tie_rival_hits > 0 && max_rival_hi == win.log_mass_hi && win.log_mass_lo == win.log_mass_hi) {
-        // An exact equal-cost unexcluded rival is also treated as a tie before pruning.
-        for (size_t i = 0u; i < count; ++i) {
-            if (i != winner_idx && rival_hi[i] == win.log_mass_lo) {
-                const bool adm_i = sync_ok &&
-                    ((staged_list[i].checked & req_checks) == req_checks) &&
-                    (staged_list[i].failed == 0u);
-                if (adm_i) {
-                    flags |= BOBCAT_V_TIE;
-                }
-            }
-        }
+    if (has_admissible_tie) {
+        flags |= BOBCAT_V_TIE;
     }
 
     // Neyman-Pearson null hypothesis test: E >= (F + J) * 65536

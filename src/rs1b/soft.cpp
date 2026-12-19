@@ -164,8 +164,28 @@ static void sort_info_bits_desc_q8(
     if (count <= 1u) {
         return;
     }
-    __builtin_memset(ss->radix_cnt0, 0, 256u * sizeof(uint16_t));
-    __builtin_memset(ss->radix_cnt1, 0, 256u * sizeof(uint16_t));
+    if (count <= 256u) {
+        for (uint32_t i = 1u; i < count; ++i) {
+            const uint16_t key = bits_asc[i];
+            const int32_t ek = llrs_q8[key];
+            const uint32_t mk = static_cast<uint32_t>(ek < 0 ? -ek : ek);
+            uint32_t pos = i;
+            while (pos > 0u) {
+                const uint16_t prev = bits_asc[pos - 1u];
+                const int32_t ep = llrs_q8[prev];
+                const uint32_t mp = static_cast<uint32_t>(ep < 0 ? -ep : ep);
+                if (mp > mk || (mp == mk && prev < key)) {
+                    break;
+                }
+                bits_asc[pos] = prev;
+                --pos;
+            }
+            bits_asc[pos] = key;
+        }
+        return;
+    }
+    __builtin_memset(ss->radix_cnt0, 0, sizeof(ss->radix_cnt0));
+    __builtin_memset(ss->radix_cnt1, 0, sizeof(ss->radix_cnt1));
     for (uint32_t i = 0u; i < count; ++i) {
         const int32_t ell = llrs_q8[bits_asc[i]];
         const uint32_t mag = static_cast<uint32_t>(ell < 0 ? -ell : ell);
@@ -211,8 +231,8 @@ static int64_t compute_rs_analytic_omitted_hi_q16(
     Rs1bSoftScratch *ss) noexcept {
     const uint32_t *fl_tbl = verify::logadd_floor_table();
 
-    __builtin_memset(ss->radix_cnt0, 0, 512u * sizeof(uint16_t));
-    __builtin_memset(ss->radix_cnt1, 0, 512u * sizeof(uint16_t));
+    __builtin_memset(ss->radix_cnt0, 0, sizeof(ss->radix_cnt0));
+    __builtin_memset(ss->radix_cnt1, 0, sizeof(ss->radix_cnt1));
     for (uint32_t j = 0u; j < n; ++j) {
         uint32_t s = 0u;
         for (uint32_t b = 0u; b < 8u; ++b) {
@@ -771,16 +791,23 @@ static bobcat_status_t decode_one_gmd_chase(
         kt.map_basis(gf, cand_aes, ss->surv_wire[num_surv], n, rep_id, /*to_aes=*/false);
         ss->surv_res_rank[num_surv] = bin_res_rank;
 
-        int64_t lo = 0, hi = 0, dis = 0;
-        verify::score_template_q8(
-            core_tbl, ss->llrs_q8, ss->surv_wire[num_surv], 8u * n, 8u * k, &lo, &hi, &dis);
+        int64_t dis = 0;
         if (pol.model == BOBCAT_MODEL_REFERENCE) {
+            verify::score_disagreement_q8(core_tbl, ss->llrs_q8, ss->surv_wire[num_surv], 8u * n, &dis);
             const int64_t rel = -dis * int64_t{256} - static_cast<int64_t>(8u * k) * int64_t{65536};
             ss->surv_lo_q16[num_surv] = rel;
             ss->surv_hi_q16[num_surv] = rel;
+        } else if (num_surv == 0u) {
+            int64_t lo = 0, hi = 0;
+            verify::score_template_q8(
+                core_tbl, ss->llrs_q8, ss->surv_wire[0], 8u * n, 8u * k, &lo, &hi, &dis);
+            ss->surv_lo_q16[0] = lo;
+            ss->surv_hi_q16[0] = hi;
         } else {
-            ss->surv_lo_q16[num_surv] = lo;
-            ss->surv_hi_q16[num_surv] = hi;
+            verify::score_disagreement_q8(core_tbl, ss->llrs_q8, ss->surv_wire[num_surv], 8u * n, &dis);
+            const int64_t delta_q16 = (ss->surv_dis_q8[0] - dis) * int64_t{256};
+            ss->surv_lo_q16[num_surv] = ss->surv_lo_q16[0] + delta_q16;
+            ss->surv_hi_q16[num_surv] = ss->surv_hi_q16[0] + delta_q16;
         }
         ss->surv_dis_q8[num_surv] = dis;
         ss->surv_order[num_surv] = static_cast<uint32_t>(num_surv);

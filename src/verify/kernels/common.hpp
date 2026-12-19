@@ -100,7 +100,8 @@ static constexpr uint64_t kInvLn2Q30 = 1549082005ULL;
     const uint32_t *logadd_ceil_q16,
     int64_t *acc_lo_q16,
     int64_t *acc_hi_q16,
-    int64_t *acc_disagree_q8) noexcept {
+    int64_t *acc_disagree_q8,
+    bool need_common = true) noexcept {
     int64_t lo = *acc_lo_q16;
     int64_t hi = *acc_hi_q16;
     int64_t dis = *acc_disagree_q8;
@@ -113,10 +114,12 @@ static constexpr uint64_t kInvLn2Q30 = 1549082005ULL;
             continue;
         }
         const uint32_t mag = static_cast<uint32_t>(ell < 0 ? -ell : ell);
-        const int64_t f_ceil = (mag <= 8192u) ? static_cast<int64_t>(logadd_ceil_q16[mag]) : int64_t{1};
-        const int64_t f_floor = (mag <= 8192u) ? static_cast<int64_t>(logadd_floor_q16[mag]) : int64_t{0};
-        lo += (int64_t{65536} - f_ceil);
-        hi += (int64_t{65536} - f_floor);
+        if (need_common) {
+            const int64_t f_ceil = (mag <= 8192u) ? static_cast<int64_t>(logadd_ceil_q16[mag]) : int64_t{1};
+            const int64_t f_floor = (mag <= 8192u) ? static_cast<int64_t>(logadd_floor_q16[mag]) : int64_t{0};
+            lo += (int64_t{65536} - f_ceil);
+            hi += (int64_t{65536} - f_floor);
+        }
         const uint32_t bit = (template_bits_msb != nullptr) ? bit_get_msb(template_bits_msb, i) : 0u;
         if ((bit == 0u && ell < 0) || (bit != 0u && ell > 0)) {
             dis += static_cast<int64_t>(mag);

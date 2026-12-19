@@ -97,10 +97,10 @@ int main() {
 
     // Exercise both sides of the byte and halfword bounds, ties, and
     // accumulated offsets. Compare all scratch outputs after each pass.
-    struct Pass {
-        int32_t m[2][256];
-        uint8_t origin[2][256];
-        uint8_t pred[64][256];
+    struct alignas(64) Pass {
+        alignas(64) int32_t m[2][256];
+        alignas(64) uint8_t origin[2][256];
+        alignas(64) uint8_t pred[64][256];
     };
     SplitMix64 branch_rng(0x78e5a63bULL);
     const uint32_t bounds[] = {0, 1, 4, 10, 11, 2048, 4095, 4096, 5461, 5462, 65534};
@@ -231,7 +231,7 @@ int main() {
                                  { matched, sizeof(matched) }, { variances, sizeof(variances) },
                                  { llrs, sizeof(llrs) }) == BOBCAT_OK);
         for (unsigned mask = 0; mask < 512; ++mask) {
-            const uint32_t expected = __builtin_popcount(mask) >= 5 ? 2304885u * 1024u : 1u;
+            const uint32_t expected = __builtin_popcount(mask) >= 5 ? 1910338u * 1024u : 1u;
             CHECK(variances[mask] == expected);
             CHECK(llrs[mask] == 0);
         }
@@ -254,7 +254,7 @@ int main() {
             uint32_t variance = 0;
             CHECK(bobcat_vara_hf_qrn(&scalar_ctx, &qp, {res, sizeof(res)}, {mat, sizeof(mat)},
                     {&variance, sizeof(variance)}, {expected, sizeof(expected)}) == BOBCAT_OK);
-            CHECK(variance == (high >= 5 ? 36014u : 4096u));
+            CHECK(variance == (high >= 5 ? 29849u : 4096u));
             for (uint32_t ci = 0; ci < num_ctxs; ++ci) {
                 uint32_t v = 0;
                 CHECK(bobcat_vara_hf_qrn(&active_ctxs[ci], &qp, {res, sizeof(res)}, {mat, sizeof(mat)},

@@ -91,6 +91,27 @@ namespace bobcat::verify_avx2 {
         const int16_t *in16 = static_cast<const int16_t *>(src);
         int16_t *out16 = static_cast<int16_t *>(dst);
         const __m256i min16 = _mm256_set1_epi16(-32768);
+        if (param_u32 == 65536u) {
+            for (; i + 16u <= count; i += 16u) {
+                __m256i v16 = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(in16 + i));
+                const __m256i is_min = _mm256_cmpeq_epi16(v16, min16);
+                if (_mm256_movemask_epi8(is_min) != 0) {
+                    clamped = 1u;
+                    v16 = _mm256_sub_epi16(v16, is_min);
+                }
+                _mm256_storeu_si256(reinterpret_cast<__m256i *>(out16 + i), v16);
+            }
+            for (; i < count; ++i) {
+                int16_t v = in16[i];
+                if (v == static_cast<int16_t>(-32768)) {
+                    v = static_cast<int16_t>(-32767);
+                    clamped = 1u;
+                }
+                out16[i] = v;
+            }
+            *out_clamped = clamped;
+            return;
+        }
         for (; i + 16u <= count; i += 16u) {
             __m256i v16 = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(in16 + i));
             const __m256i is_min = _mm256_cmpeq_epi16(v16, min16);

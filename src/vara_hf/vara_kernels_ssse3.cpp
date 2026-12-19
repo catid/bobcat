@@ -49,8 +49,13 @@ static void qrn_scale_tones_ssse3(
 
     const uint64_t den = static_cast<uint64_t>(variance_q24) << 9u;
     uint32_t sh = 20u;
-    while (sh < 31u && ((uint64_t{1549082005} << (sh + 1u)) / den) < (uint64_t{1} << 32u)) {
-        ++sh;
+    const __uint128_t lim128 = static_cast<__uint128_t>(den) << 32u;
+    if ((static_cast<__uint128_t>(1549082005ULL) << 31u) < lim128) {
+        sh = 31u;
+    } else {
+        while (sh < 31u && (static_cast<__uint128_t>(1549082005ULL) << (sh + 1u)) < lim128) {
+            ++sh;
+        }
     }
     const uint32_t recip = static_cast<uint32_t>((uint64_t{1549082005} << sh) / den);
     const uint64_t half = uint64_t{1} << (sh - 1u);

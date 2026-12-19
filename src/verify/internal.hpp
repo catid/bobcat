@@ -66,6 +66,13 @@ void score_template_q8(
     int64_t *out_log_mass_hi_q16,
     int64_t *out_disagreement_q8) noexcept;
 
+void score_disagreement_q8(
+    const KernelTable &tbl,
+    const int16_t *llrs_q8,
+    const uint8_t *template_bits_msb,
+    size_t bit_count,
+    int64_t *out_disagreement_q8) noexcept;
+
 // No default observed_ref_bits parameter: every caller MUST pass exact observed reference bits (R2-P0-03).
 bobcat_status_t evaluate_candidates(
     const KernelTable &tbl,

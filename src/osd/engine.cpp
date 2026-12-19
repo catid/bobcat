@@ -647,11 +647,21 @@ static void flush_tile(
         static_cast<int64_t>(batch_min) > ws->light_list[0].disagree_q8 &&
         static_cast<int64_t>(batch_min) >= tr->second_dis_q8) {
         if (tr->tail_analytic) {
+            const uint32_t *ceil_tbl = verify::logadd_ceil_table();
+            const int64_t base_hi = tr->orig_common_hi_q16 - tr->prior_q16;
+            int64_t acc = tr->omitted_visited_hi;
             for (uint32_t i = 0u; i < tile_cnt; ++i) {
-                const int64_t c = static_cast<int64_t>(ws->nib.out_costs[i]);
-                const int64_t hi = tr->orig_common_hi_q16 - c * int64_t{256} - tr->prior_q16;
-                tr->omitted_visited_hi = verify::logadd_hi_q16(tr->omitted_visited_hi, hi);
+                const int64_t hi = base_hi - static_cast<int64_t>(ws->nib.out_costs[i]) * int64_t{256};
+                if (acc == BOBCAT_LOG_ZERO) {
+                    acc = hi;
+                } else {
+                    const int64_t mx = (acc >= hi) ? acc : hi;
+                    const int64_t mn = (acc >= hi) ? hi : acc;
+                    const uint64_t j = static_cast<uint64_t>(mx - mn) >> 8u;
+                    acc = mx + static_cast<int64_t>(j <= 8192u ? ceil_tbl[j] : 1u);
+                }
             }
+            tr->omitted_visited_hi = acc;
         }
         tr->producer_ord += tile_cnt;
         return;

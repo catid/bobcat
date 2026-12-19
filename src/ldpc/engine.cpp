@@ -3210,9 +3210,9 @@ bobcat_status_t ldpc_hf_decode_entry(
 
     if (bp_found) {
         ltbl->pack_le64_to_msb(bp_wire_words, spec->n_wire, bp_wire_msb);
-        verify::score_template_q8(
-            *core_tbl, llrs_q8, bp_wire_msb, spec->n_wire, spec->u_bits,
-            &bp_lo, &bp_hi, &bp_dis_q8);
+        verify::score_disagreement_q8(*core_tbl, llrs_q8, bp_wire_msb, spec->n_wire, &bp_dis_q8);
+        bp_lo = true_c_minus_p_lo - bp_dis_q8 * int64_t{256};
+        bp_hi = true_c_minus_p_hi - bp_dis_q8 * int64_t{256};
 
         int64_t bp_omitted_hi = BOBCAT_LOG_ZERO;
         if (eff_pol.tail_mode == BOBCAT_TAIL_ANALYTIC) {

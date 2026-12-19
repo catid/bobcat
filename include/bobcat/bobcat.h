@@ -216,6 +216,9 @@ typedef struct bobcat_mlse_params_t {
 enum {
     BOBCAT_OSD_CUSTOM = 0u, BOBCAT_OSD_QR1H = 1u, BOBCAT_OSD_QR2H = 2u,
     BOBCAT_OSD_EBCH128 = 3u, BOBCAT_OSD_IL2P15 = 4u,
+    /* Opt-in sync-gated (>= 32 ref bits) eBCH(128,64) d_min=22 analytic tail bound under MODEL_SIGN:
+     * improves p50 while raising worst-case p99; requires conditionally independent post-sync noise
+     * signs (e.g. whitened/randomized payload — unwhitened stuck-rail payloads after sync violate MODEL_SIGN). */
     BOBCAT_OSD_EBCH128_D22_OPTIN = 0x8003u
 };
 typedef struct bobcat_osd_params_t {

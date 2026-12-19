@@ -32,7 +32,7 @@ static void score_terms_impl(
     int64_t hi = 0;
     int64_t dis = 0;
     bobcat::verify_kern::scalar_score_obs_range(
-        llrs_q8, template_bits_msb, 0u, count, logadd_floor_q16, logadd_ceil_q16, &lo, &hi, &dis);
+        llrs_q8, template_bits_msb, 0u, count, logadd_floor_q16, logadd_ceil_q16, &lo, &hi, &dis, skip_idx != ~size_t{0});
     *out_lo_q16 = lo;
     *out_hi_q16 = hi;
     *out_aux_q8 = dis;

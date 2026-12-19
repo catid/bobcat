@@ -246,21 +246,41 @@ bobcat_status_t qr_header_decode_soft_entry(
     const int64_t prior_hi_q16 = (p->profile == BOBCAT_QR_FORMAT) ? kLog2_32_Q16 : kLog2_34_FloorQ16;
     const uint32_t res_rank = (p->profile == BOBCAT_QR_FORMAT) ? 10u : 12u;
 
+    int32_t w_by_bit[20] = { 0 };
+    for (uint32_t b = 0u; b < word_len; ++b) {
+        w_by_bit[b] = qs->sum_llr32[word_len - 1u - b];
+    }
+    int32_t nib_lut[5][16];
+    const uint32_t n_nib_groups = (word_len + 3u) >> 2u;
+    for (uint32_t g = 0u; g < n_nib_groups; ++g) {
+        const int32_t b0 = w_by_bit[4u * g + 0u];
+        const int32_t b1 = w_by_bit[4u * g + 1u];
+        const int32_t b2 = w_by_bit[4u * g + 2u];
+        const int32_t b3 = w_by_bit[4u * g + 3u];
+        int32_t *t = nib_lut[g];
+        t[0] = 0;          t[1] = b0;          t[2] = b1;          t[3] = b0 + b1;
+        t[4] = b2;         t[5] = b0 + b2;     t[6] = b1 + b2;     t[7] = t[3] + b2;
+        t[8] = b3;         t[9] = b0 + b3;     t[10] = b1 + b3;    t[11] = t[3] + b3;
+        t[12] = t[4] + b3; t[13] = t[5] + b3;  t[14] = t[6] + b3;  t[15] = t[7] + b3;
+    }
+
+    const bool is_fmt15 = (p->profile == BOBCAT_QR_FORMAT);
     for (size_t idx = 0u; idx < m_count; ++idx) {
-        const uint32_t wbits = (p->profile == BOBCAT_QR_FORMAT)
+        const uint32_t wbits = is_fmt15
             ? static_cast<uint32_t>(kQrCodebooks.format15[idx])
             : kQrCodebooks.version18[idx];
-        const uint8_t sval = (p->profile == BOBCAT_QR_FORMAT)
+        const uint8_t sval = is_fmt15
             ? static_cast<uint8_t>(idx)
             : static_cast<uint8_t>(7u + idx);
 
-        // Descending polynomial order: sample j in 0..word_len-1 corresponds to bit (word_len - 1 - j)
-        int64_t delta_sum = 0;
-        for (uint32_t j = 0u; j < word_len; ++j) {
-            if (((wbits >> (word_len - 1u - j)) & 1u) != 0u) {
-                delta_sum += static_cast<int64_t>(qs->sum_llr32[j]);
-            }
+        int32_t d32 = nib_lut[0][wbits & 15u] +
+                      nib_lut[1][(wbits >> 4u) & 15u] +
+                      nib_lut[2][(wbits >> 8u) & 15u] +
+                      nib_lut[3][(wbits >> 12u) & 15u];
+        if (!is_fmt15) {
+            d32 += nib_lut[4][(wbits >> 16u) & 3u];
         }
+        const int64_t delta_sum = static_cast<int64_t>(d32);
         const int64_t dis_q8 = zero_dis + delta_sum;
         qs->dis_q8[idx] = dis_q8;
         qs->word_bits[idx] = wbits;
