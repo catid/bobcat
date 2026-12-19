@@ -2623,22 +2623,136 @@ bobcat_status_t viterbi_wava_decode_ccsds_entry(
     uint32_t num_surv = 0u;
     uint32_t trials_done = 0u;
 
-    auto try_whole_frame_rs = [&](const uint8_t *rx_ilv, uint32_t eras_cnt, const uint8_t (*lane_eras)[16]) noexcept {
-        ++trials_done;
+    {
+        const size_t rs_cache_mark = arena.mark();
+        CcsdsLaneGmdState *lane_st = arena.alloc_array<CcsdsLaneGmdState>(I);
+        if (lane_st == nullptr) {
+            return BOBCAT_ERR_WORKSPACE_TOO_SMALL;
+        }
+        for (uint32_t lane = 0u; lane < I; ++lane) {
+            lane_st[lane].inited = 0u;
+        }
+        bool path0_surv_slot0 = false;
 
-        // Exact RS(255, 223) unique-decoding ball shortcut (d_min = 33 => radius t = 16):
-        if (eras_cnt == 0u) {
+        auto ensure_path0_lane = [&](uint32_t lane) noexcept {
+            if (lane_st[lane].inited == 0u) {
+                uint8_t lane0_in[255];
+                for (uint32_t j = 0u; j < 255u; ++j) {
+                    lane0_in[j] = vit_ilv[j * I + lane];
+                }
+                ccsds_rs_init_path0_lane(*vtbl, lane0_in, &lane_st[lane]);
+            }
+        };
+
+        auto commit_whole_frame_proposal = [&](
+            const uint8_t *const corr_ptrs[5],
+            uint32_t total_res_bits,
+            bool all_reused_path0) noexcept {
+            if (all_reused_path0 && path0_surv_slot0) {
+                if (total_res_bits > hs->cand_res_rank[0]) {
+                    hs->cand_res_rank[0] = total_res_bits;
+                }
+                return;
+            }
+
+            // Reassemble whole-frame corrected interleave (never splicing across trials!)
+            __builtin_memset(temp_tin, 0, trellis_in_bytes);
+            for (uint32_t lane = 0u; lane < I; ++lane) {
+                const uint8_t *src_lane = corr_ptrs[lane];
+                for (uint32_t j = 0u; j < 255u; ++j) {
+                    temp_tin[j * I + lane] = src_lane[j];
+                }
+            }
+
+            // Deduplicate whole-frame proposal before K=7 re-encoding
+            for (uint32_t s = 0u; s < num_surv; ++s) {
+                if (__builtin_memcmp(surv_ilv + static_cast<size_t>(s) * ilv_bytes, temp_tin, ilv_bytes) == 0) {
+                    if (total_res_bits > hs->cand_res_rank[s]) {
+                        hs->cand_res_rank[s] = total_res_bits;
+                    }
+                    return;
+                }
+            }
+            if (num_surv >= 40u) {
+                return;
+            }
+
+            const uint32_t slot = num_surv++;
+            __builtin_memcpy(surv_ilv + static_cast<size_t>(slot) * ilv_bytes, temp_tin, ilv_bytes);
+
+            uint8_t *dst_user = surv_user + static_cast<size_t>(slot) * geom.user_data_bytes;
+            for (uint32_t j = 0u; j < 223u; ++j) {
+                for (uint32_t lane = 0u; lane < I; ++lane) {
+                    dst_user[j * I + lane] = corr_ptrs[lane][j];
+                }
+            }
+
+            uint8_t *dst_coded = surv_coded + static_cast<size_t>(slot) * geom.coded_bytes;
+            encode_conv_stream(*vtbl, (*active_bplan), *p, geom, p->start_state, temp_tin, raw_unp, dst_coded);
+
+            int64_t lo = 0, hi = 0, dis = 0;
+            verify::score_template_q8(*core_tbl, llrs_q8, dst_coded, geom.coded_bits, geom.u_prior_bits, &lo, &hi, &dis);
+            hs->cand_dis_q8[slot] = dis;
+            hs->cand_lo_q16[slot] = c0_lo_q16 - dis * int64_t{256};
+            hs->cand_hi_q16[slot] = c0_hi_q16 - dis * int64_t{256};
+            hs->cand_failed[slot] = 0u;
+            hs->cand_res_rank[slot] = total_res_bits;
+        };
+
+        // 1a. Path-0 (k = 0) hard dual-basis RS(255, 223) per lane + syndrome/ball cache seed
+        {
+            ++trials_done;
+            const uint8_t *corr_ptrs[5];
+            uint32_t total_res_bits = 0u;
+            bool ok_all = true;
+            for (uint32_t lane = 0u; lane < I; ++lane) {
+                ensure_path0_lane(lane);
+                if (lane_st[lane].ok0 == 0u) {
+                    ok_all = false;
+                    break;
+                }
+                corr_ptrs[lane] = lane_st[lane].corr0_dual;
+                total_res_bits += 8u * static_cast<uint32_t>(lane_st[lane].rank0);
+            }
+            if (ok_all) {
+                commit_whole_frame_proposal(corr_ptrs, total_res_bits, false);
+                path0_surv_slot0 = (num_surv == 1u);
+            }
+        }
+
+        // 1b. List members k = 1 .. num_popped - 1 with 8-byte whole-frame ball & sparse Delta-S
+        for (uint32_t k = 1u; k < num_popped; ++k) {
+            const uint8_t *rx_ilv = vit_ilv + static_cast<size_t>(k) * ilv_bytes;
+            ++trials_done;
+
+            bool covered_by_surv = false;
             for (uint32_t s_idx = 0u; s_idx < num_surv; ++s_idx) {
                 const uint8_t *sv = surv_ilv + static_cast<size_t>(s_idx) * ilv_bytes;
                 uint32_t w_lane[5] = { 0u, 0u, 0u, 0u, 0u };
+                size_t pos = 0u;
+                for (; pos + 8u <= ilv_bytes; pos += 8u) {
+                    uint64_t a64 = 0u;
+                    uint64_t b64 = 0u;
+                    __builtin_memcpy(&a64, rx_ilv + pos, 8u);
+                    __builtin_memcpy(&b64, sv + pos, 8u);
+                    if (a64 != b64) {
+                        for (size_t b = 0u; b < 8u; ++b) {
+                            if (rx_ilv[pos + b] != sv[pos + b]) {
+                                const uint32_t lane = (I == 1u) ? 0u : static_cast<uint32_t>((pos + b) % I);
+                                ++w_lane[lane];
+                            }
+                        }
+                    }
+                }
+                for (; pos < ilv_bytes; ++pos) {
+                    if (rx_ilv[pos] != sv[pos]) {
+                        const uint32_t lane = (I == 1u) ? 0u : static_cast<uint32_t>(pos % I);
+                        ++w_lane[lane];
+                    }
+                }
                 bool all_le16 = true;
                 for (uint32_t lane = 0u; lane < I; ++lane) {
-                    uint32_t w = 0u;
-                    for (uint32_t j = 0u; j < 255u; ++j) {
-                        w += static_cast<uint32_t>(rx_ilv[j * I + lane] != sv[j * I + lane]);
-                    }
-                    w_lane[lane] = w;
-                    if (w > 16u) {
+                    if (w_lane[lane] > 16u) {
                         all_le16 = false;
                         break;
                     }
@@ -2651,160 +2765,214 @@ bobcat_status_t viterbi_wava_decode_ccsds_entry(
                     if (total_res_bits > hs->cand_res_rank[s_idx]) {
                         hs->cand_res_rank[s_idx] = total_res_bits;
                     }
-                    return;
+                    covered_by_surv = true;
+                    break;
                 }
             }
-        }
-        uint8_t corr_lanes[5][255];
-        uint32_t total_res_bits = 0u;
-
-        for (uint32_t lane = 0u; lane < I; ++lane) {
-            uint8_t lane_in[255];
-            for (uint32_t j = 0u; j < 255u; ++j) {
-                lane_in[j] = rx_ilv[j * I + lane];
+            if (covered_by_surv) {
+                continue;
             }
-            uint32_t lane_byte_rank = 0u;
-            const uint8_t *ep = (eras_cnt > 0u) ? lane_eras[lane] : nullptr;
-            if (!ccsds_rs255_223_decode_dual(*vtbl, ctx->active_isa, lane_in, ep, eras_cnt, corr_lanes[lane], &lane_byte_rank)) {
-                return;
-            }
-            total_res_bits += 8u * lane_byte_rank;
-        }
 
-        // Reassemble whole-frame corrected interleave (never splicing across trials!)
-        __builtin_memset(temp_tin, 0, trellis_in_bytes);
-        for (uint32_t lane = 0u; lane < I; ++lane) {
-            for (uint32_t j = 0u; j < 255u; ++j) {
-                temp_tin[j * I + lane] = corr_lanes[lane][j];
-            }
-        }
-
-        // Deduplicate whole-frame proposal before K=7 re-encoding
-        for (uint32_t s = 0u; s < num_surv; ++s) {
-            if (__builtin_memcmp(surv_ilv + static_cast<size_t>(s) * ilv_bytes, temp_tin, ilv_bytes) == 0) {
-                if (total_res_bits > hs->cand_res_rank[s]) {
-                    hs->cand_res_rank[s] = total_res_bits;
-                }
-                return;
-            }
-        }
-        if (num_surv >= 40u) {
-            return;
-        }
-
-        const uint32_t slot = num_surv++;
-        __builtin_memcpy(surv_ilv + static_cast<size_t>(slot) * ilv_bytes, temp_tin, ilv_bytes);
-
-        uint8_t *dst_user = surv_user + static_cast<size_t>(slot) * geom.user_data_bytes;
-        for (uint32_t j = 0u; j < 223u; ++j) {
+            const uint8_t *corr_ptrs[5];
+            uint32_t total_res_bits = 0u;
+            bool ok_all = true;
+            bool all_reused_path0 = true;
             for (uint32_t lane = 0u; lane < I; ++lane) {
-                dst_user[j * I + lane] = corr_lanes[lane][j];
+                ensure_path0_lane(lane);
+                uint8_t lane_in[255];
+                for (uint32_t j = 0u; j < 255u; ++j) {
+                    lane_in[j] = rx_ilv[j * I + lane];
+                }
+                uint32_t lane_byte_rank = 0u;
+                if (!ccsds_rs_decode_list_lane(*vtbl, ctx->active_isa, lane_in, &lane_st[lane], &corr_ptrs[lane], &lane_byte_rank)) {
+                    ok_all = false;
+                    break;
+                }
+                if (corr_ptrs[lane] != lane_st[lane].corr0_dual) {
+                    all_reused_path0 = false;
+                }
+                total_res_bits += 8u * lane_byte_rank;
+            }
+            if (ok_all) {
+                commit_whole_frame_proposal(corr_ptrs, total_res_bits, all_reused_path0);
             }
         }
 
-        uint8_t *dst_coded = surv_coded + static_cast<size_t>(slot) * geom.coded_bytes;
-        encode_conv_stream(*vtbl, (*active_bplan), *p, geom, p->start_state, temp_tin, raw_unp, dst_coded);
-
-        int64_t lo = 0, hi = 0, dis = 0;
-        verify::score_template_q8(*core_tbl, llrs_q8, dst_coded, geom.coded_bits, geom.u_prior_bits, &lo, &hi, &dis);
-        hs->cand_dis_q8[slot] = dis;
-        hs->cand_lo_q16[slot] = c0_lo_q16 - dis * int64_t{256};
-        hs->cand_hi_q16[slot] = c0_hi_q16 - dis * int64_t{256};
-        hs->cand_failed[slot] = 0u;
-        hs->cand_res_rank[slot] = total_res_bits;
-    };
-
-    // 1. Test each Viterbi list member through hard dual-basis RS(255,223) per lane
-    for (uint32_t k = 0u; k < num_popped; ++k) {
-        try_whole_frame_rs(vit_ilv + static_cast<size_t>(k) * ilv_bytes, 0u, nullptr);
-    }
-
-    // 2. Path-0 GMD erasure trials e = 2, 4, 6, 8, 10, 12, 14, 16:
-    const bool path0_exact_rs =
-        (num_surv >= 1u) &&
-        (__builtin_memcmp(surv_ilv, vit_ilv, ilv_bytes) == 0);
-    if (path0_exact_rs) {
-        trials_done += 8u;
-    } else {
-        const size_t gmd_mark = arena.mark();
-        int32_t *fwd_alpha = arena.alloc_array<int32_t>(traj_stride * 64u);
-        if (fwd_alpha == nullptr) {
-            return BOBCAT_ERR_WORKSPACE_TOO_SMALL;
+        // 2. Path-0 GMD erasure trials e = 2, 4, 6, 8, 10, 12, 14, 16:
+        bool path0_exact_rs = path0_surv_slot0;
+        if (path0_exact_rs) {
+            for (uint32_t lane = 0u; lane < I; ++lane) {
+                if (lane_st[lane].err0_cnt != 0u) {
+                    path0_exact_rs = false;
+                    break;
+                }
+            }
         }
-        const uint8_t *br0 = (*active_aplan).br_p0;
-        const uint8_t *br1 = (*active_aplan).br_p1;
+        if (path0_exact_rs) {
+            trials_done += 8u;
+        } else {
+            const size_t gmd_mark = arena.mark();
+            int32_t *fwd_alpha = arena.alloc_array<int32_t>(traj_stride * 64u);
+            if (fwd_alpha == nullptr) {
+                return BOBCAT_ERR_WORKSPACE_TOO_SMALL;
+            }
+            const uint8_t *br0 = (*active_aplan).br_p0;
+            const uint8_t *br1 = (*active_aplan).br_p1;
 
-        for (uint32_t s = 0u; s < 64u; ++s) {
-            fwd_alpha[s] = (s == p->start_state) ? 0 : kInfMetric;
-        }
-        for (uint32_t t = 0u; t < geom.T; ++t) {
-            const int32_t *cur = fwd_alpha + static_cast<size_t>(t) * 64u;
-            int32_t *nxt = fwd_alpha + static_cast<size_t>(t + 1u) * 64u;
-            const int32_t *bm = step_bm4 + static_cast<size_t>(t) * 4u;
-            const bool is_tail = (t >= geom.data_steps);
-            int32_t smin = kInfMetric;
             for (uint32_t s = 0u; s < 64u; ++s) {
-                if (is_tail && ((s & 1u) != 0u)) {
-                    nxt[s] = kInfMetric;
-                    continue;
-                }
-                const uint32_t p0 = s >> 1u;
-                const uint32_t p1 = p0 + 32u;
-                const int32_t c0 = (cur[p0] >= kInfMetric) ? kInfMetric : (cur[p0] + bm[br0[s]]);
-                const int32_t c1 = (cur[p1] >= kInfMetric) ? kInfMetric : (cur[p1] + bm[br1[s]]);
-                const int32_t best = (c0 <= c1) ? c0 : c1;
-                nxt[s] = (best > kInfMetric) ? kInfMetric : best;
-                if (nxt[s] < smin) {
-                    smin = nxt[s];
-                }
+                fwd_alpha[s] = (s == p->start_state) ? 0 : kInfMetric;
             }
-            if ((((t + 1u) & 7u) == 0u || is_tail || (t + 1u) == geom.T) && smin > 0 && smin < kInfMetric) {
-                for (uint32_t s = 0u; s < 64u; ++s) {
-                    if (nxt[s] < kInfMetric) {
-                        nxt[s] -= smin;
+            // Data steps (is_tail == false): paired predecessor loads over u = 0..31
+            for (uint32_t t = 0u; t < geom.data_steps; ++t) {
+                const int32_t *cur = fwd_alpha + static_cast<size_t>(t) * 64u;
+                int32_t *nxt = fwd_alpha + static_cast<size_t>(t + 1u) * 64u;
+                const int32_t *bm = step_bm4 + static_cast<size_t>(t) * 4u;
+                int32_t smin = kInfMetric;
+                for (uint32_t u = 0u; u < 32u; ++u) {
+                    const int32_t a0 = cur[u];
+                    const int32_t a1 = cur[u + 32u];
+                    const uint32_t s0 = 2u * u;
+                    const uint32_t s1 = s0 + 1u;
+
+                    const int32_t c00 = (a0 >= kInfMetric) ? kInfMetric : (a0 + bm[br0[s0]]);
+                    const int32_t c10 = (a1 >= kInfMetric) ? kInfMetric : (a1 + bm[br1[s0]]);
+                    int32_t best0 = (c00 <= c10) ? c00 : c10;
+                    if (best0 > kInfMetric) best0 = kInfMetric;
+                    nxt[s0] = best0;
+                    if (best0 < smin) smin = best0;
+
+                    const int32_t c01 = (a0 >= kInfMetric) ? kInfMetric : (a0 + bm[br0[s1]]);
+                    const int32_t c11 = (a1 >= kInfMetric) ? kInfMetric : (a1 + bm[br1[s1]]);
+                    int32_t best1 = (c01 <= c11) ? c01 : c11;
+                    if (best1 > kInfMetric) best1 = kInfMetric;
+                    nxt[s1] = best1;
+                    if (best1 < smin) smin = best1;
+                }
+                if ((((t + 1u) & 7u) == 0u || (t + 1u) == geom.T) && smin > 0 && smin < kInfMetric) {
+                    for (uint32_t s = 0u; s < 64u; ++s) {
+                        if (nxt[s] < kInfMetric) {
+                            nxt[s] -= smin;
+                        }
                     }
                 }
             }
-        }
+            // Tail steps (t >= geom.data_steps)
+            for (uint32_t t = geom.data_steps; t < geom.T; ++t) {
+                const int32_t *cur = fwd_alpha + static_cast<size_t>(t) * 64u;
+                int32_t *nxt = fwd_alpha + static_cast<size_t>(t + 1u) * 64u;
+                const int32_t *bm = step_bm4 + static_cast<size_t>(t) * 4u;
+                int32_t smin = kInfMetric;
+                for (uint32_t u = 0u; u < 32u; ++u) {
+                    const uint32_t s0 = 2u * u;
+                    const int32_t c0 = (cur[u] >= kInfMetric) ? kInfMetric : (cur[u] + bm[br0[s0]]);
+                    const int32_t c1 = (cur[u + 32u] >= kInfMetric) ? kInfMetric : (cur[u + 32u] + bm[br1[s0]]);
+                    int32_t best = (c0 <= c1) ? c0 : c1;
+                    if (best > kInfMetric) best = kInfMetric;
+                    nxt[s0] = best;
+                    nxt[s0 + 1u] = kInfMetric;
+                    if (best < smin) smin = best;
+                }
+                if (smin > 0 && smin < kInfMetric) {
+                    for (uint32_t s = 0u; s < 64u; s += 2u) {
+                        if (nxt[s] < kInfMetric) {
+                            nxt[s] -= smin;
+                        }
+                    }
+                }
+            }
 
-        for (size_t bi = 0u; bi < ilv_bytes; ++bi) {
-            byte_margin[bi] = kInfMetric;
-        }
+            for (size_t bi = 0u; bi < ilv_bytes; ++bi) {
+                byte_margin[bi] = kInfMetric;
+            }
 
-        int32_t beta_cur[64];
-        int32_t beta_nxt[64];
-        for (uint32_t s = 0u; s < 64u; ++s) {
-            beta_cur[s] = ((p->termination == BOBCAT_ZERO_TAIL) && (s != 0u)) ? kInfMetric : 0;
-        }
+            int32_t beta_buf_a[64];
+            int32_t beta_buf_b[64];
+            int32_t *b_cur = beta_buf_a;
+            int32_t *b_nxt = beta_buf_b;
+            for (uint32_t s = 0u; s < 64u; ++s) {
+                b_cur[s] = ((p->termination == BOBCAT_ZERO_TAIL) && (s != 0u)) ? kInfMetric : 0;
+            }
 
-        for (uint32_t t = geom.T; t > 0u; ) {
-            --t;
-            const int32_t *bm = step_bm4 + static_cast<size_t>(t) * 4u;
-            const bool is_tail = (t >= geom.data_steps);
+            // Tail backward steps
+            for (uint32_t t = geom.T; t > geom.data_steps; ) {
+                --t;
+                const int32_t *bm = step_bm4 + static_cast<size_t>(t) * 4u;
+                int32_t smin = kInfMetric;
+                for (uint32_t u = 0u; u < 32u; ++u) {
+                    const uint32_t ns0 = 2u * u;
+                    const int32_t bv0 = b_cur[ns0];
+                    const int32_t best0 = (bv0 < kInfMetric) ? (bv0 + bm[br0[ns0]]) : kInfMetric;
+                    const int32_t best1 = (bv0 < kInfMetric) ? (bv0 + bm[br1[ns0]]) : kInfMetric;
+                    b_nxt[u] = best0;
+                    b_nxt[u + 32u] = best1;
+                    if (best0 < smin) smin = best0;
+                    if (best1 < smin) smin = best1;
+                }
+                if (smin > 0 && smin < kInfMetric) {
+                    for (uint32_t s = 0u; s < 64u; ++s) {
+                        if (b_nxt[s] < kInfMetric) {
+                            b_nxt[s] -= smin;
+                        }
+                    }
+                }
+                int32_t *tmp_b = b_cur;
+                b_cur = b_nxt;
+                b_nxt = tmp_b;
+            }
 
-            if (!is_tail) {
+            // Data backward steps: fused single-pass margin + beta update with pointer ping-pong
+            for (uint32_t t = geom.data_steps; t > 0u; ) {
+                --t;
+                const int32_t *bm = step_bm4 + static_cast<size_t>(t) * 4u;
                 const int32_t *a_row = fwd_alpha + static_cast<size_t>(t) * 64u;
                 int32_t min_b0 = kInfMetric;
                 int32_t min_b1 = kInfMetric;
-                for (uint32_t s = 0u; s < 64u; ++s) {
-                    const uint32_t b = s & 1u;
-                    const int32_t b_val = beta_cur[s];
-                    if (b_val >= kInfMetric) {
-                        continue;
+                int32_t smin = kInfMetric;
+
+                for (uint32_t u = 0u; u < 32u; ++u) {
+                    const uint32_t ns0 = 2u * u;
+                    const uint32_t ns1 = ns0 + 1u;
+                    const int32_t au0 = a_row[u];
+                    const int32_t au1 = a_row[u + 32u];
+                    const int32_t bv0 = b_cur[ns0];
+                    const int32_t bv1 = b_cur[ns1];
+
+                    int32_t best0 = kInfMetric;
+                    int32_t best1 = kInfMetric;
+                    if (bv0 < kInfMetric) {
+                        const int32_t e00 = bv0 + bm[br0[ns0]];
+                        const int32_t e10 = bv0 + bm[br1[ns0]];
+                        best0 = e00;
+                        best1 = e10;
+                        if (au0 < kInfMetric) {
+                            const int32_t c = au0 + e00;
+                            if (c < min_b0) min_b0 = c;
+                        }
+                        if (au1 < kInfMetric) {
+                            const int32_t c = au1 + e10;
+                            if (c < min_b0) min_b0 = c;
+                        }
                     }
-                    const uint32_t p0 = s >> 1u;
-                    const uint32_t p1 = p0 + 32u;
-                    if (a_row[p0] < kInfMetric) {
-                        const int32_t c = a_row[p0] + bm[br0[s]] + b_val;
-                        if (b == 0u) { if (c < min_b0) min_b0 = c; }
-                        else         { if (c < min_b1) min_b1 = c; }
+                    if (bv1 < kInfMetric) {
+                        const int32_t e01 = bv1 + bm[br0[ns1]];
+                        const int32_t e11 = bv1 + bm[br1[ns1]];
+                        if (e01 < best0) best0 = e01;
+                        if (e11 < best1) best1 = e11;
+                        if (au0 < kInfMetric) {
+                            const int32_t c = au0 + e01;
+                            if (c < min_b1) min_b1 = c;
+                        }
+                        if (au1 < kInfMetric) {
+                            const int32_t c = au1 + e11;
+                            if (c < min_b1) min_b1 = c;
+                        }
                     }
-                    if (a_row[p1] < kInfMetric) {
-                        const int32_t c = a_row[p1] + bm[br1[s]] + b_val;
-                        if (b == 0u) { if (c < min_b0) min_b0 = c; }
-                        else         { if (c < min_b1) min_b1 = c; }
-                    }
+                    b_nxt[u] = best0;
+                    b_nxt[u + 32u] = best1;
+                    if (best0 < smin) smin = best0;
+                    if (best1 < smin) smin = best1;
                 }
+
                 const int32_t margin = (min_b0 >= kInfMetric || min_b1 >= kInfMetric)
                     ? kInfMetric
                     : ((min_b0 >= min_b1) ? (min_b0 - min_b1) : (min_b1 - min_b0));
@@ -2812,70 +2980,88 @@ bobcat_status_t viterbi_wava_decode_ccsds_entry(
                 if (margin < byte_margin[byte_idx]) {
                     byte_margin[byte_idx] = margin;
                 }
-            }
 
-            int32_t smin = kInfMetric;
-            for (uint32_t u = 0u; u < 32u; ++u) {
-                const uint32_t ns0 = 2u * u;
-                const uint32_t ns1 = ns0 + 1u;
-                const int32_t bv0 = beta_cur[ns0];
-                const int32_t bv1 = beta_cur[ns1];
-                int32_t best0 = (bv0 < kInfMetric) ? (bv0 + bm[br0[ns0]]) : kInfMetric;
-                int32_t best1 = (bv0 < kInfMetric) ? (bv0 + bm[br1[ns0]]) : kInfMetric;
-                if (!is_tail && bv1 < kInfMetric) {
-                    const int32_t c0 = bv1 + bm[br0[ns1]];
-                    const int32_t c1 = bv1 + bm[br1[ns1]];
-                    if (c0 < best0) best0 = c0;
-                    if (c1 < best1) best1 = c1;
-                }
-                beta_nxt[u] = best0;
-                beta_nxt[u + 32u] = best1;
-                if (best0 < smin) smin = best0;
-                if (best1 < smin) smin = best1;
-            }
-            if (((t & 7u) == 0u || is_tail || t == 0u) && smin > 0 && smin < kInfMetric) {
-                for (uint32_t s = 0u; s < 64u; ++s) {
-                    if (beta_nxt[s] < kInfMetric) {
-                        beta_nxt[s] -= smin;
+                if (((t & 7u) == 0u || t == 0u) && smin > 0 && smin < kInfMetric) {
+                    for (uint32_t s = 0u; s < 64u; ++s) {
+                        if (b_nxt[s] < kInfMetric) {
+                            b_nxt[s] -= smin;
+                        }
                     }
                 }
+                int32_t *tmp_b = b_cur;
+                b_cur = b_nxt;
+                b_nxt = tmp_b;
             }
-            for (uint32_t s = 0u; s < 64u; ++s) {
-                beta_cur[s] = beta_nxt[s];
-            }
-        }
-        arena.rewind(gmd_mark);
+            arena.rewind(gmd_mark);
 
-        uint8_t lane_eras16[5][16];
-        for (uint32_t lane = 0u; lane < I; ++lane) {
-            uint8_t order255[255];
-            int32_t l_margin[255];
-            for (uint32_t j = 0u; j < 255u; ++j) {
-                order255[j] = static_cast<uint8_t>(j);
-                l_margin[j] = byte_margin[j * I + lane];
+            // Palomar PALOMAR-2026-12-09-000054 v1: CayleyTopL.avx512_2x16_exact_optimal
+            // Palomar PALOMAR-2026-12-11-000011 v1: CornerstoneSort.exists_sort16_60
+            // Top-16 partial selection per lane (exact lexicographic (margin, index) tie-breaking)
+            uint8_t lane_eras16[5][16];
+            for (uint32_t lane = 0u; lane < I; ++lane) {
+                int32_t l_margin[255];
+                for (uint32_t j = 0u; j < 255u; ++j) {
+                    l_margin[j] = byte_margin[j * I + lane];
+                }
+                uint8_t top16[16];
+                for (uint32_t j = 0u; j < 16u; ++j) {
+                    top16[j] = static_cast<uint8_t>(j);
+                    uint32_t pos = j;
+                    while (pos > 0u) {
+                        const uint8_t prv = top16[pos - 1u];
+                        if (l_margin[prv] <= l_margin[j]) {
+                            break;
+                        }
+                        top16[pos] = prv;
+                        --pos;
+                    }
+                    top16[pos] = static_cast<uint8_t>(j);
+                }
+                int32_t kth_margin = l_margin[top16[15]];
+                for (uint32_t j = 16u; j < 255u; ++j) {
+                    const int32_t mj = l_margin[j];
+                    if (mj >= kth_margin) {
+                        continue; // j > top16[15], so (mj, j) is strictly after top16[15]
+                    }
+                    uint32_t pos = 15u;
+                    while (pos > 0u && l_margin[top16[pos - 1u]] > mj) {
+                        top16[pos] = top16[pos - 1u];
+                        --pos;
+                    }
+                    top16[pos] = static_cast<uint8_t>(j);
+                    kth_margin = l_margin[top16[15]];
+                }
+                for (uint32_t e = 0u; e < 16u; ++e) {
+                    lane_eras16[lane][e] = top16[e];
+                }
             }
-            for (uint32_t j = 1u; j < 255u; ++j) {
-                const uint8_t key = order255[j];
-                uint32_t pos = j;
-                while (pos > 0u) {
-                    const uint8_t prv = order255[pos - 1u];
-                    if (l_margin[prv] < l_margin[key] ||
-                        (l_margin[prv] == l_margin[key] && prv < key)) {
+
+            for (uint32_t e = 2u; e <= 16u; e += 2u) {
+                ++trials_done;
+                const uint8_t *corr_ptrs[5];
+                uint32_t total_res_bits = 0u;
+                bool ok_all = true;
+                bool all_reused_path0 = true;
+                for (uint32_t lane = 0u; lane < I; ++lane) {
+                    ensure_path0_lane(lane);
+                    uint32_t lane_byte_rank = 0u;
+                    if (!ccsds_rs_decode_path0_gmd_step(
+                            *vtbl, &lane_st[lane], lane_eras16[lane], e, &corr_ptrs[lane], &lane_byte_rank)) {
+                        ok_all = false;
                         break;
                     }
-                    order255[pos] = prv;
-                    --pos;
+                    if (corr_ptrs[lane] != lane_st[lane].corr0_dual) {
+                        all_reused_path0 = false;
+                    }
+                    total_res_bits += 8u * lane_byte_rank;
                 }
-                order255[pos] = key;
-            }
-            for (uint32_t e = 0u; e < 16u; ++e) {
-                lane_eras16[lane][e] = order255[e];
+                if (ok_all) {
+                    commit_whole_frame_proposal(corr_ptrs, total_res_bits, all_reused_path0);
+                }
             }
         }
 
-        for (uint32_t e = 2u; e <= 16u; e += 2u) {
-            try_whole_frame_rs(vit_ilv, e, lane_eras16);
-        }
+        arena.rewind(rs_cache_mark);
     }
 
     if (num_surv == 0u) {

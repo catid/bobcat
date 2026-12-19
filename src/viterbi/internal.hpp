@@ -31,6 +31,47 @@ bool ccsds_rs255_223_decode_dual(
     uint8_t *out_cw_dual_255,
     uint32_t *out_residual_byte_rank) noexcept;
 
+// Per-lane Path-0 syndrome, unique-decoding ball, and incremental GMD (Gamma_e, Xi_e) cache
+// allocated in caller workspace arena (+0 B workspace delta, +0 B stack delta).
+struct CcsdsLaneGmdState {
+    uint8_t rx0_dual[255];
+    uint8_t y0_conv[255];
+    uint8_t corr0_dual[255];
+    uint8_t corr_scratch[255];
+    uint8_t is_erased[255];
+    uint8_t syn0[32];
+    uint8_t xi[32];
+    uint8_t gamma[33];
+    uint8_t err0_pos[16];
+    uint8_t err0_cnt;
+    uint8_t rank0;
+    uint8_t cur_e;
+    uint8_t inited;
+    uint8_t ok0;
+    uint8_t gmd_invalid;
+};
+
+void ccsds_rs_init_path0_lane(
+    const ViterbiKernelTable &vtbl,
+    const uint8_t *rx0_dual_255,
+    CcsdsLaneGmdState *st) noexcept;
+
+bool ccsds_rs_decode_list_lane(
+    const ViterbiKernelTable &vtbl,
+    uint32_t active_isa,
+    const uint8_t *rxk_dual_255,
+    CcsdsLaneGmdState *st,
+    const uint8_t **out_cw_dual_ptr,
+    uint32_t *out_residual_byte_rank) noexcept;
+
+bool ccsds_rs_decode_path0_gmd_step(
+    const ViterbiKernelTable &vtbl,
+    CcsdsLaneGmdState *st,
+    const uint8_t *eras_positions_16,
+    uint32_t target_e,
+    const uint8_t **out_cw_dual_ptr,
+    uint32_t *out_residual_byte_rank) noexcept;
+
 // Public C99 entry points (functions 22–27)
 bobcat_status_t viterbi_wava_workspace_bytes_entry(
     const bobcat_viterbi_wava_params_t *p,

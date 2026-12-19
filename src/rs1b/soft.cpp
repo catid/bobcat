@@ -57,6 +57,9 @@ struct alignas(64) Rs1bSoftScratch {
     uint16_t byte_order[256];
     uint32_t byte_mag_sum[256];
     uint16_t info_bits[2048];
+    uint16_t radix_tmp[2048];
+    uint16_t radix_cnt0[512];
+    uint16_t radix_cnt1[512];
     uint64_t trie_mask_cur[64];
     int64_t trie_pref_cur[64];
     uint64_t trie_mask_nxt[64];
@@ -149,6 +152,53 @@ static inline bool policies_match_for_batch(
            a.log_h0_h1_q16 == b.log_h0_h1_q16;
 }
 
+// Palomar PALOMAR-2026-12-09-000054 v1: CayleyTopL.avx512_2x16_exact_optimal
+// Palomar PALOMAR-2026-12-11-000011 v1: CornerstoneSort.exists_sort16_60
+// Stable 2-pass Q8 counting/radix sort over strictly ascending bit indices [0..count-1],
+// ordering descending by |llrs_q8[bit]| with exact ascending bit-index tie-breaking.
+static void sort_info_bits_desc_q8(
+    uint16_t *bits_asc,
+    uint32_t count,
+    const int16_t *llrs_q8,
+    Rs1bSoftScratch *ss) noexcept {
+    if (count <= 1u) {
+        return;
+    }
+    __builtin_memset(ss->radix_cnt0, 0, 256u * sizeof(uint16_t));
+    __builtin_memset(ss->radix_cnt1, 0, 256u * sizeof(uint16_t));
+    for (uint32_t i = 0u; i < count; ++i) {
+        const int32_t ell = llrs_q8[bits_asc[i]];
+        const uint32_t mag = static_cast<uint32_t>(ell < 0 ? -ell : ell);
+        const uint32_t inv = 65535u - ((mag <= 65535u) ? mag : 65535u);
+        ++ss->radix_cnt0[inv & 0xFFu];
+        ++ss->radix_cnt1[(inv >> 8u) & 0xFFu];
+    }
+    uint16_t acc0 = 0u;
+    uint16_t acc1 = 0u;
+    for (uint32_t b = 0u; b < 256u; ++b) {
+        const uint16_t c0 = ss->radix_cnt0[b];
+        const uint16_t c1 = ss->radix_cnt1[b];
+        ss->radix_cnt0[b] = acc0;
+        ss->radix_cnt1[b] = acc1;
+        acc0 = static_cast<uint16_t>(acc0 + c0);
+        acc1 = static_cast<uint16_t>(acc1 + c1);
+    }
+    for (uint32_t i = 0u; i < count; ++i) {
+        const uint16_t bit = bits_asc[i];
+        const int32_t ell = llrs_q8[bit];
+        const uint32_t mag = static_cast<uint32_t>(ell < 0 ? -ell : ell);
+        const uint32_t inv = 65535u - ((mag <= 65535u) ? mag : 65535u);
+        ss->radix_tmp[ss->radix_cnt0[inv & 0xFFu]++] = bit;
+    }
+    for (uint32_t i = 0u; i < count; ++i) {
+        const uint16_t bit = ss->radix_tmp[i];
+        const int32_t ell = llrs_q8[bit];
+        const uint32_t mag = static_cast<uint32_t>(ell < 0 ? -ell : ell);
+        const uint32_t inv = 65535u - ((mag <= 65535u) ? mag : 65535u);
+        bits_asc[ss->radix_cnt1[(inv >> 8u) & 0xFFu]++] = bit;
+    }
+}
+
 // Outward-rounded Q16 analytic upper bound U_hi on omitted RS codebook mass C \ L
 // via level-synchronous binary trie over the k strongest MDS invertible byte columns.
 static int64_t compute_rs_analytic_omitted_hi_q16(
@@ -161,76 +211,72 @@ static int64_t compute_rs_analytic_omitted_hi_q16(
     Rs1bSoftScratch *ss) noexcept {
     const uint32_t *fl_tbl = verify::logadd_floor_table();
 
+    __builtin_memset(ss->radix_cnt0, 0, 512u * sizeof(uint16_t));
+    __builtin_memset(ss->radix_cnt1, 0, 512u * sizeof(uint16_t));
     for (uint32_t j = 0u; j < n; ++j) {
         uint32_t s = 0u;
         for (uint32_t b = 0u; b < 8u; ++b) {
             const int32_t ell = llrs_q8[8u * j + b];
             s += static_cast<uint32_t>(ell < 0 ? -ell : ell);
         }
-        ss->byte_order[j] = static_cast<uint16_t>(j);
         ss->byte_mag_sum[j] = s;
+        const uint32_t inv_s = 262143u - ((s <= 262143u) ? s : 262143u);
+        ++ss->radix_cnt0[inv_s & 0x1FFu];
+        ++ss->radix_cnt1[(inv_s >> 9u) & 0x1FFu];
     }
-
-    // Insertion sort byte_order descending by byte_mag_sum (tie-break ascending byte index)
-    for (uint32_t i = 1u; i < n; ++i) {
-        const uint16_t key_j = ss->byte_order[i];
-        const uint32_t key_s = ss->byte_mag_sum[key_j];
-        uint32_t pos = i;
-        while (pos > 0u) {
-            const uint16_t prv_j = ss->byte_order[pos - 1u];
-            const uint32_t prv_s = ss->byte_mag_sum[prv_j];
-            if (prv_s > key_s || (prv_s == key_s && prv_j < key_j)) {
-                break;
-            }
-            ss->byte_order[pos] = prv_j;
-            --pos;
+    {
+        uint16_t acc0 = 0u;
+        uint16_t acc1 = 0u;
+        for (uint32_t b = 0u; b < 512u; ++b) {
+            const uint16_t c0 = ss->radix_cnt0[b];
+            const uint16_t c1 = ss->radix_cnt1[b];
+            ss->radix_cnt0[b] = acc0;
+            ss->radix_cnt1[b] = acc1;
+            acc0 = static_cast<uint16_t>(acc0 + c0);
+            acc1 = static_cast<uint16_t>(acc1 + c1);
         }
-        ss->byte_order[pos] = key_j;
+        for (uint32_t j = 0u; j < n; ++j) {
+            const uint32_t s = ss->byte_mag_sum[j];
+            const uint32_t inv_s = 262143u - ((s <= 262143u) ? s : 262143u);
+            ss->radix_tmp[ss->radix_cnt0[inv_s & 0x1FFu]++] = static_cast<uint16_t>(j);
+        }
+        for (uint32_t i = 0u; i < n; ++i) {
+            const uint16_t j = ss->radix_tmp[i];
+            const uint32_t s = ss->byte_mag_sum[j];
+            const uint32_t inv_s = 262143u - ((s <= 262143u) ? s : 262143u);
+            ss->byte_order[ss->radix_cnt1[(inv_s >> 9u) & 0x1FFu]++] = j;
+        }
     }
 
     // Strongest k bytes -> invertible MDS information set I_info (8*k bits);
     // weakest r = n - k bytes -> dependent parity set P_dep.
+    uint8_t is_info_byte[256] = { 0u };
+    for (uint32_t idx = 0u; idx < k; ++idx) {
+        is_info_byte[ss->byte_order[idx]] = 1u;
+    }
+
     const uint32_t u_bits = 8u * k;
     uint32_t info_pos = 0u;
-    for (uint32_t idx = 0u; idx < k; ++idx) {
-        const uint32_t bj = ss->byte_order[idx];
-        for (uint32_t b = 0u; b < 8u; ++b) {
-            ss->info_bits[info_pos++] = static_cast<uint16_t>(8u * bj + b);
-        }
-    }
-
     int64_t p_dep_common_hi = 0;
-    for (uint32_t idx = k; idx < n; ++idx) {
-        const uint32_t bj = ss->byte_order[idx];
-        for (uint32_t b = 0u; b < 8u; ++b) {
-            const int32_t ell = llrs_q8[8u * bj + b];
-            if (ell == 0) {
-                continue;
+    for (uint32_t bj = 0u; bj < n; ++bj) {
+        if (is_info_byte[bj] != 0u) {
+            for (uint32_t b = 0u; b < 8u; ++b) {
+                ss->info_bits[info_pos++] = static_cast<uint16_t>(8u * bj + b);
             }
-            const uint32_t mag = static_cast<uint32_t>(ell < 0 ? -ell : ell);
-            const int64_t ff = (mag <= 8192u) ? static_cast<int64_t>(fl_tbl[mag]) : int64_t{0};
-            p_dep_common_hi += (int64_t{65536} - ff);
+        } else {
+            for (uint32_t b = 0u; b < 8u; ++b) {
+                const int32_t ell = llrs_q8[8u * bj + b];
+                if (ell == 0) {
+                    continue;
+                }
+                const uint32_t mag = static_cast<uint32_t>(ell < 0 ? -ell : ell);
+                const int64_t ff = (mag <= 8192u) ? static_cast<int64_t>(fl_tbl[mag]) : int64_t{0};
+                p_dep_common_hi += (int64_t{65536} - ff);
+            }
         }
     }
 
-    // Insertion sort info_bits[0..u_bits-1] descending by |llrs_q8[bit]|
-    for (uint32_t i = 1u; i < u_bits; ++i) {
-        const uint16_t key_bit = ss->info_bits[i];
-        const int32_t ke = llrs_q8[key_bit];
-        const uint32_t km = static_cast<uint32_t>(ke < 0 ? -ke : ke);
-        uint32_t pos = i;
-        while (pos > 0u) {
-            const uint16_t prv_bit = ss->info_bits[pos - 1u];
-            const int32_t pe = llrs_q8[prv_bit];
-            const uint32_t pm = static_cast<uint32_t>(pe < 0 ? -pe : pe);
-            if (pm > km || (pm == km && prv_bit < key_bit)) {
-                break;
-            }
-            ss->info_bits[pos] = prv_bit;
-            --pos;
-        }
-        ss->info_bits[pos] = key_bit;
-    }
+    sort_info_bits_desc_q8(ss->info_bits, u_bits, llrs_q8, ss);
 
     const uint64_t all_mask = (num_surv == 64u) ? ~uint64_t{0} : ((uint64_t{1} << num_surv) - 1ULL);
     size_t num_groups = 1u;
@@ -327,24 +373,7 @@ static int64_t compute_bit_erasure_analytic_omitted_hi_q16(
         return p_dep_common_hi;
     }
 
-    // Sort info_bits[0..999] descending by |llrs_q8[bit]|
-    for (uint32_t i = 1u; i < kInfoBits; ++i) {
-        const uint16_t key_b = ss->info_bits[i];
-        const int32_t ke = llrs_q8[key_b];
-        const uint32_t km = static_cast<uint32_t>(ke < 0 ? -ke : ke);
-        uint32_t pos = i;
-        while (pos > 0u) {
-            const uint16_t prv_b = ss->info_bits[pos - 1u];
-            const int32_t pe = llrs_q8[prv_b];
-            const uint32_t pm = static_cast<uint32_t>(pe < 0 ? -pe : pe);
-            if (pm > km || (pm == km && prv_b < key_b)) {
-                break;
-            }
-            ss->info_bits[pos] = prv_b;
-            --pos;
-        }
-        ss->info_bits[pos] = key_b;
-    }
+    sort_info_bits_desc_q8(ss->info_bits, kInfoBits, llrs_q8, ss);
 
     int64_t pref = 0;
     int64_t omitted_hi = BOBCAT_LOG_ZERO;
