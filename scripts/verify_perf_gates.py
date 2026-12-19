@@ -2155,7 +2155,11 @@ def evaluate_csv_bundle(
         elif req_name == "golden.csv":
             def _index_golden(rows: Sequence[Dict[str, str]], tag: str) -> Dict[Tuple[str, str, str, str], Dict[str, str]]:
                 idx_map: Dict[Tuple[str, str, str, str], Dict[str, str]] = {}
+                seen_cells: Set[str] = set()
                 for r in rows:
+                    if r["cell"] in seen_cells:
+                        errors.append(f"{tag}/golden.csv: duplicate cell ID '{r['cell']}'")
+                    seen_cells.add(r["cell"])
                     if not _is_valid_revision_sha64(r.get("sha", "")):
                         errors.append(f"{tag}/golden.csv cell {r['cell']}: invalid/zero 64-hex sha='{r.get('sha', '')}'")
                     for hfield in ("input_hash", "oracle_hash", "observed_hash"):
@@ -2420,13 +2424,33 @@ def evaluate_csv_bundle(
                                     f"for fixture_set='{bundle_qrn_fs}'"
                                 )
 
-                    # R11 P0-01: Enforce exact 12 canonical native rows per selector (zero extra/conflicting QRN
-                    # cells or unexpected rows outside --grid golden_cells)!
-                    grid_allowed_gld_cells: Set[str] = (
+                    # R11 P0-01 & R12: Enforce exact 12 canonical native rows per selector, and ban any
+                    # --grid golden_cells extra row from colliding with ANY canonical G_<fs>_<sel> cell ID
+                    # across all known selectors (or carrying a mismatched _<selector> cell suffix)!
+                    all_known_gld_sels: Tuple[str, ...] = tuple(
+                        sorted(("Auto", *IMPLIED_GOLDEN_ISA_LADDER.keys()), key=len, reverse=True)
+                    )
+                    reserved_canonical_gld_cells: Set[str] = {
+                        f"G_{rfs}_{rsel}"
+                        for rfs in (*mandatory_fixed_gld_fsets, *all_qrn_fsets)
+                        for rsel in all_known_gld_sels
+                    }
+                    raw_grid_gld_cells: Set[str] = (
                         {g_gc["cell"] if isinstance(g_gc, dict) else str(g_gc) for g_gc in grid["golden_cells"]}
                         if (grid is not None and "golden_cells" in grid)
                         else set()
                     )
+                    grid_allowed_gld_cells: Set[str] = raw_grid_gld_cells - reserved_canonical_gld_cells
+                    for gk_s, gr_s in g_map.items():
+                        if gk_s[0] in grid_allowed_gld_cells:
+                            for ksel in all_known_gld_sels:
+                                if gk_s[0].endswith(f"_{ksel}"):
+                                    if gr_s["selector"] != ksel:
+                                        errors.append(
+                                            f"{tag}/golden.csv {gk_s}: cell suffix '_{ksel}' conflicts with "
+                                            f"row selector '{gr_s['selector']}'"
+                                        )
+                                    break
                     all_exp_native_keys: Set[Tuple[str, str, str, str]] = set()
                     for sel_k in sels_to_verify:
                         exp_sel_keys: Set[Tuple[str, str, str, str]] = {
@@ -5787,6 +5811,94 @@ def run_selftest(repo_root: Path) -> int:
             bool(evaluate_csv_bundle(ext_gld_v2, ext_gld_v2, {}, decimal.Decimal("5"), expected_h0_sha="7" * 64)),
             "R11 P0-01: unapproved extra golden cell without --grid was not rejected",
         )
+
+        #     (e) R12: --grid golden_cells collisions & duplicate golden cell IDs across selectors MUST fail closed:
+        #         1) --grid '{"golden_cells": ["G_rs1b_qr_44_28_Auto"]}' + extra row cell='G_rs1b_qr_44_28_Auto' on AVX512_GFNI
+        #         2) --grid '{"golden_cells": ["G_rs1b_qr_44_28_NEON"]}' + extra row cell='G_rs1b_qr_44_28_NEON' on AVX512_GFNI
+        #         3) --grid '{"golden_cells": ["G_review_extra_Auto"]}' + two rows sharing cell='G_review_extra_Auto' on Auto & AVX512_GFNI
+        #         4) --grid '{"golden_cells": ["G_review_extra_Auto"]}' + single row cell='G_review_extra_Auto' on AVX512_GFNI
+        if v2_auto_act == "AVX512_GFNI":
+            collide_canon_row = (
+                f"G_rs1b_qr_44_28_Auto,bobcat,{'7'*64},AVX512_GFNI,AVX512_GFNI,native,review_extra,"
+                f"64,64,0,0,0,0,0,{ext_gld_in},{ext_gld_obs},{ext_gld_obs}\n"
+            )
+            mut_collide_canon = dict(rel_v2)
+            mut_collide_canon["golden.csv"] = rel_v2["golden.csv"] + collide_canon_row
+            expect(
+                bool(
+                    evaluate_csv_bundle(
+                        rel_v2,
+                        mut_collide_canon,
+                        {},
+                        decimal.Decimal("5"),
+                        expected_h0_sha="7" * 64,
+                        grid={"golden_cells": ["G_rs1b_qr_44_28_Auto"]},
+                    )
+                ),
+                "R12: --grid golden_cells allowed extra row colliding with canonical G_rs1b_qr_44_28_Auto on AVX512_GFNI",
+            )
+
+            collide_neon_canon_row = (
+                f"G_rs1b_qr_44_28_NEON,bobcat,{'7'*64},AVX512_GFNI,AVX512_GFNI,native,review_extra,"
+                f"64,64,0,0,0,0,0,{ext_gld_in},{ext_gld_obs},{ext_gld_obs}\n"
+            )
+            mut_collide_neon_canon = dict(rel_v2)
+            mut_collide_neon_canon["golden.csv"] = rel_v2["golden.csv"] + collide_neon_canon_row
+            expect(
+                bool(
+                    evaluate_csv_bundle(
+                        rel_v2,
+                        mut_collide_neon_canon,
+                        {},
+                        decimal.Decimal("5"),
+                        expected_h0_sha="7" * 64,
+                        grid={"golden_cells": ["G_rs1b_qr_44_28_NEON"]},
+                    )
+                ),
+                "R12: --grid golden_cells allowed extra row colliding with reserved canonical G_rs1b_qr_44_28_NEON",
+            )
+
+            dup_review_rows = (
+                f"G_review_extra_Auto,bobcat,{'7'*64},Auto,AVX512_GFNI,native,review_extra,"
+                f"64,64,0,0,0,0,0,{ext_gld_in},{ext_gld_obs},{ext_gld_obs}\n"
+                f"G_review_extra_Auto,bobcat,{'7'*64},AVX512_GFNI,AVX512_GFNI,native,review_extra,"
+                f"64,64,0,0,0,0,0,{ext_gld_in},{ext_gld_obs},{ext_gld_obs}\n"
+            )
+            mut_dup_review = dict(rel_v2)
+            mut_dup_review["golden.csv"] = rel_v2["golden.csv"] + dup_review_rows
+            expect(
+                bool(
+                    evaluate_csv_bundle(
+                        rel_v2,
+                        mut_dup_review,
+                        {},
+                        decimal.Decimal("5"),
+                        expected_h0_sha="7" * 64,
+                        grid={"golden_cells": ["G_review_extra_Auto"]},
+                    )
+                ),
+                "R12: --grid golden_cells allowed two rows sharing cell='G_review_extra_Auto' across Auto & AVX512_GFNI",
+            )
+
+            mism_sfx_row = (
+                f"G_review_extra_Auto,bobcat,{'7'*64},AVX512_GFNI,AVX512_GFNI,native,review_extra,"
+                f"64,64,0,0,0,0,0,{ext_gld_in},{ext_gld_obs},{ext_gld_obs}\n"
+            )
+            mut_mism_sfx = dict(rel_v2)
+            mut_mism_sfx["golden.csv"] = rel_v2["golden.csv"] + mism_sfx_row
+            expect(
+                bool(
+                    evaluate_csv_bundle(
+                        rel_v2,
+                        mut_mism_sfx,
+                        {},
+                        decimal.Decimal("5"),
+                        expected_h0_sha="7" * 64,
+                        grid={"golden_cells": ["G_review_extra_Auto"]},
+                    )
+                ),
+                "R12: --grid golden_cells allowed cell='G_review_extra_Auto' with mismatched selector='AVX512_GFNI'",
+            )
 
         # R3 P2-03 & R4 P1-03: Standalone plotting script must reject orphan quality shards WITHOUT importing matplotlib/numpy!
         plot_script_dir = repo_root / "bench" / "scripts"
