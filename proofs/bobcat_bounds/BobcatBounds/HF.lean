@@ -1789,21 +1789,28 @@ private theorem min_mono_right_local (C x y : Nat) (h : x ≤ y) :
   rw [Nat.min_def, Nat.min_def]
   split <;> split <;> omega
 
+theorem qrnPilotScaleQ20_pos (pilots : Nat) : 0 < qrnPilotScaleQ20 pilots := by
+  unfold qrnPilotScaleQ20
+  split <;> decide
+
 /-- Theorem 56 (`qrn_bounded_odd_monotone`):
-    For fixed `vFloor vNom rMed : Nat` with `0 < vFloor`:
-    1. **Blanking:** Whenever `4 * qrnVarianceFromMedian vFloor rMed > 81 * vNom`, `qrnToneLlr` is
+    For pilot count `pilots : Nat` and fixed `vFloor vNom rMed : Nat` with `0 < vFloor`:
+    0. **Positive Finite-Sample Scale:** `0 < qrnPilotScaleQ20 pilots`.
+    1. **Blanking:** Whenever `4 * qrnVarianceFromMedian pilots vFloor rMed > 81 * vNom`, `qrnToneLlr` is
        identically zero on all `y : Int`.
     2. **Magnitude Bound:** Every tone LLR lies in `[-4096, 4096]`.
-    3. **Odd Symmetry:** `qrnToneLlr vFloor vNom rMed (-y) = -(qrnToneLlr vFloor vNom rMed y)`.
-    4. **Monotone Nondecreasing:** `y1 <= y2 → qrnToneLlr vFloor vNom rMed y1 <= qrnToneLlr vFloor vNom rMed y2`. -/
-theorem qrn_bounded_odd_monotone (vFloor vNom rMed : Nat) (hFloorPos : 0 < vFloor) :
-    let v := qrnVarianceFromMedian vFloor rMed
-    let f := qrnToneLlr vFloor vNom rMed
+    3. **Odd Symmetry:** `qrnToneLlr pilots vFloor vNom rMed (-y) = -(qrnToneLlr pilots vFloor vNom rMed y)`.
+    4. **Monotone Nondecreasing:** `y1 <= y2 → qrnToneLlr pilots vFloor vNom rMed y1 <= qrnToneLlr pilots vFloor vNom rMed y2`. -/
+theorem qrn_bounded_odd_monotone (pilots vFloor vNom rMed : Nat) (hFloorPos : 0 < vFloor) :
+    let v := qrnVarianceFromMedian pilots vFloor rMed
+    let f := qrnToneLlr pilots vFloor vNom rMed
+    0 < qrnPilotScaleQ20 pilots ∧
     (4 * v > 81 * vNom → ∀ y : Int, f y = 0) ∧
     (∀ y : Int, -4096 ≤ f y ∧ f y ≤ 4096) ∧
     (∀ y : Int, f (-y) = -(f y)) ∧
     (∀ y1 y2 : Int, y1 ≤ y2 → f y1 ≤ f y2) := by
   intro v f
+  have hScalePos : 0 < qrnPilotScaleQ20 pilots := qrnPilotScaleQ20_pos pilots
   have hvPos : 0 < v := by
     dsimp only [v, qrnVarianceFromMedian]
     rw [Nat.min_def, Nat.max_def]
@@ -1854,7 +1861,7 @@ theorem qrn_bounded_odd_monotone (vFloor vNom rMed : Nat) (hFloorPos : 0 < vFloo
             omega
           · have hNeg2 : -c < 0 := by omega
             simp only [hNeg, hNeg2, ↓reduceIte]
-  refine ⟨hBlank, hBound, hOdd, ?_⟩
+  refine ⟨hScalePos, hBlank, hBound, hOdd, ?_⟩
   intro y1 y2 hy
   dsimp only [f, qrnToneLlr]
   change (if 4 * v > 81 * vNom then 0 else _) ≤ (if 4 * v > 81 * vNom then 0 else _)

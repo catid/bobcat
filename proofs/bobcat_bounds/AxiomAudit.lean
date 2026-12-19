@@ -623,11 +623,38 @@ theorem witness_55 :
     hInit
   exact ⟨hClamp, hInt16Lo, hStep3.1⟩
 
+private theorem qrnToneLlr_p9_unblanked (vNom : Nat) (hNb : ¬ (4 * 1165978 > 81 * vNom)) :
+    qrnToneLlr 9 4096 vNom 800 1000 = 2595 := by
+  have hv : qrnVarianceFromMedian 9 4096 800 = 1165978 := by decide
+  have hc : clampSymInt (4096 + 3 * Nat.sqrt 1165978) 1000 = 1000 := by
+    have hb : (4096 : Int) ≤ Int.ofNat (4096 + 3 * Nat.sqrt 1165978) :=
+      Int.ofNat_le.mpr (Nat.le_add_right 4096 _)
+    dsimp only [clampSymInt]
+    split
+    · omega
+    · split
+      · omega
+      · rfl
+  dsimp only [qrnToneLlr]
+  rw [hv]
+  simp only [hNb, ite_false, hc]
+  decide
+
 theorem witness_56 :
-    qrnToneLlr 1 10 1 (-5) ≤ qrnToneLlr 1 10 1 5 ∧
-    (-4096 : Int) ≤ qrnToneLlr 1 10 1 (-5) := by
-  have h := BobcatBounds.qrn_bounded_odd_monotone 1 10 1 (by decide)
-  exact ⟨h.2.2.2 (-5) 5 (by decide), (h.2.1 (-5)).1⟩
+    0 < qrnPilotScaleQ20 9 ∧
+    qrnPilotScaleQ20 9 = 1910338 ∧
+    qrnVarianceFromMedian 9 4096 800 = 1165978 ∧
+    qrnToneLlr 9 4096 65536 800 1000 = 2595 ∧
+    qrnToneLlr 9 4096 57580 800 1000 = 2595 ∧
+    qrnToneLlr 9 4096 57579 800 1000 = 0 ∧
+    qrnToneLlr 9 1 10 1 (-5) ≤ qrnToneLlr 9 1 10 1 5 ∧
+    (-4096 : Int) ≤ qrnToneLlr 9 1 10 1 (-5) := by
+  have h := BobcatBounds.qrn_bounded_odd_monotone 9 1 10 1 (by decide)
+  exact ⟨h.1, by decide, by decide,
+         qrnToneLlr_p9_unblanked 65536 (by decide),
+         qrnToneLlr_p9_unblanked 57580 (by decide),
+         by decide,
+         h.2.2.2.2 (-5) 5 (by decide), (h.2.2.1 (-5)).1⟩
 
 private def kAuditHarqSt0 : HarqCombineState 128 :=
   harqZeroState 128 7 3 128 0 40

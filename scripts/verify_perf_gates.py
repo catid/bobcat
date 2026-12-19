@@ -350,6 +350,47 @@ def verify_lean_logadd_fixture_parity(logadd_inc_raw: str, fixtures_lean_raw: st
     return errs
 
 
+def verify_lean_qrn_scale_parity(vara_engine_raw: str, defs_lean_raw: str) -> List[str]:
+    """Verify exact 65-entry integer equality between kQrnPilotScaleQ20[65] in src/vara_hf/engine.cpp
+    and qrnPilotScaleQ20 (0..64) in proofs/bobcat_bounds/BobcatBounds/Defs.lean (P0-02)."""
+    errs: List[str] = []
+    clean_cpp = strip_c_comments_and_strings(vara_engine_raw)
+    c_scale = _parse_c_u32_array(clean_cpp, "kQrnPilotScaleQ20", 65, errs)
+    if c_scale is None:
+        return [e.replace("src/generated/logadd.inc", "src/vara_hf/engine.cpp") for e in errs]
+
+    clean_lean = strip_lean_comments(defs_lean_raw)
+    m_def = re.search(
+        r"(?m)^\s*def\s+qrnPilotScaleQ20\s*\(\s*[A-Za-z_][A-Za-z0-9_']*\s*:\s*Nat\s*\)\s*:\s*Nat\s*:=\s*"
+        r"match\s+[A-Za-z_][A-Za-z0-9_']*\s+with\s*\n((?:\s*\|\s*(?:\d+|_)\s*=>\s*\d+\s*\n?)+)",
+        clean_lean,
+    )
+    if m_def is None:
+        return ["proofs/bobcat_bounds/BobcatBounds/Defs.lean: missing canonical `def qrnPilotScaleQ20` match table"]
+
+    arm_map: Dict[int, int] = {}
+    default_val: Optional[int] = None
+    for tok_lhs, tok_rhs in re.findall(r"\|\s*(\d+|_)\s*=>\s*(\d+)", m_def.group(1)):
+        if tok_lhs == "_":
+            default_val = int(tok_rhs)
+        else:
+            p_idx = int(tok_lhs)
+            if p_idx in arm_map:
+                errs.append(f"Defs.lean: duplicate qrnPilotScaleQ20 arm for pilots={p_idx}")
+            arm_map[p_idx] = int(tok_rhs)
+    if default_val is None:
+        errs.append("Defs.lean: qrnPilotScaleQ20 missing `| _ => <asymptotic_scale>` wildcard arm")
+        return errs
+
+    for p_idx in range(65):
+        lean_val = arm_map.get(p_idx, default_val)
+        if lean_val != c_scale[p_idx]:
+            errs.append(
+                f"Defs.lean vs src/vara_hf/engine.cpp mismatch at kQrnPilotScaleQ20[{p_idx}]: "
+                f"Lean={lean_val} != C++={c_scale[p_idx]}"
+            )
+            break
+    return errs
 
 
 def check_source_map(files: Dict[str, str]) -> List[str]:
@@ -370,7 +411,9 @@ def check_source_map(files: Dict[str, str]) -> List[str]:
         "src/core/dispatch.cpp",
         "src/core/commit.cpp",
         "src/generated/logadd.inc",
+        "src/vara_hf/engine.cpp",
         "proofs/bobcat_bounds/BobcatBounds/Fixtures.lean",
+        "proofs/bobcat_bounds/BobcatBounds/Defs.lean",
     )
     for rf in required_files:
         if rf not in files:
@@ -671,10 +714,17 @@ def check_source_map(files: Dict[str, str]) -> List[str]:
             errors.append(f"src/core/commit.cpp missing mandatory VTC guard '{req_vtc}'")
 
     # 7. Formal Proof Fixture Binding: Fixtures.lean == src/generated/logadd.inc (8,193 entries)
+    #    and Defs.lean qrnPilotScaleQ20 == src/vara_hf/engine.cpp kQrnPilotScaleQ20 (65 entries)
     errors.extend(
         verify_lean_logadd_fixture_parity(
             files["src/generated/logadd.inc"],
             files["proofs/bobcat_bounds/BobcatBounds/Fixtures.lean"],
+        )
+    )
+    errors.extend(
+        verify_lean_qrn_scale_parity(
+            files["src/vara_hf/engine.cpp"],
+            files["proofs/bobcat_bounds/BobcatBounds/Defs.lean"],
         )
     )
 
@@ -685,7 +735,8 @@ def load_repo_files_for_source_check(source_dir: Path) -> Dict[str, str]:
     out: Dict[str, str] = {}
     for rel in ("AGENTS.md", "CMakeLists.txt", "src/bobcat.map", "abi/exports.txt", "abi/layout.json",
                 "scripts/anchor.json", "scripts/reachability.json",
-                "proofs/bobcat_bounds/BobcatBounds/Fixtures.lean"):
+                "proofs/bobcat_bounds/BobcatBounds/Fixtures.lean",
+                "proofs/bobcat_bounds/BobcatBounds/Defs.lean"):
         p = source_dir / rel
         if p.is_file():
             out[rel] = p.read_text(encoding="utf-8")
@@ -1118,11 +1169,31 @@ def evaluate_csv_bundle(
 
             b_g = _index_golden(b_rows, "baseline")
             c_g = _index_golden(c_rows, "candidate")
+            # P0-02: Explicit finite-sample QRN golden suite migration
+            # ('G_vara_hf_ir_ctrl_qrn_<Sel>' -> 'G_vara_hf_ir_ctrl_qrn_fs_<Sel>'),
+            # pinned to the verified 512-case SHA-256 oracle/observed digest.
+            pinned_qrn_fs_512_hash = "c53371872e8d7b1f6dc7bfd281bf3f42f9aedb7c6b2e800e31e6052139fd75be"
             for gk, br in b_g.items():
-                if gk not in c_g:
+                migrated_qrn_fs = False
+                target_gk = gk
+                if (
+                    target_gk not in c_g
+                    and br["fixture_set"] == "vara_hf_ir_ctrl_qrn"
+                    and gk[0].startswith("G_vara_hf_ir_ctrl_qrn_")
+                ):
+                    fs_cell = "G_vara_hf_ir_ctrl_qrn_fs_" + gk[0][len("G_vara_hf_ir_ctrl_qrn_"):]
+                    cand_gk = (fs_cell, gk[1], gk[2], gk[3])
+                    if cand_gk in c_g and c_g[cand_gk]["fixture_set"] == "vara_hf_ir_ctrl_qrn_fs":
+                        target_gk = cand_gk
+                        migrated_qrn_fs = True
+                if target_gk not in c_g:
                     errors.append(f"golden.csv: missing baseline cell {gk} in candidate")
                     continue
-                cr = c_g[gk]
+                cr = c_g[target_gk]
+                if cr["oracle_hash"] != cr["observed_hash"]:
+                    errors.append(
+                        f"golden.csv {target_gk}: observed_hash {cr['observed_hash']} != oracle_hash {cr['oracle_hash']}"
+                    )
                 b_cs, c_cs = int(br["cases"]), int(cr["cases"])
                 if c_cs < b_cs:
                     errors.append(f"golden.csv {gk}: candidate cases {c_cs} < baseline {b_cs}")
@@ -1131,11 +1202,33 @@ def evaluate_csv_bundle(
                         errors.append(f"golden.csv {gk}: accepted ok rate regressed ({cr['ok']}/{c_cs} < {br['ok']}/{b_cs})")
                     if int(cr["errors"]) * b_cs > int(br["errors"]) * c_cs:
                         errors.append(f"golden.csv {gk}: error count increased ({cr['errors']}/{c_cs} > {br['errors']}/{b_cs})")
-                if cr["fixture_set"] == br["fixture_set"] and c_cs == b_cs:
-                    if cr["oracle_hash"] != br["oracle_hash"] or cr["observed_hash"] != br["observed_hash"]:
+                if migrated_qrn_fs:
+                    if c_cs == b_cs and cr["input_hash"] != br["input_hash"]:
+                        errors.append(
+                            f"golden.csv {target_gk}: input_hash {cr['input_hash']} != baseline {br['input_hash']}"
+                        )
+                    if c_cs == 512 and (
+                        cr["oracle_hash"] != pinned_qrn_fs_512_hash
+                        or cr["observed_hash"] != pinned_qrn_fs_512_hash
+                    ):
+                        errors.append(
+                            f"golden.csv {target_gk}: 512-case digest {cr['observed_hash']} != pinned {pinned_qrn_fs_512_hash}"
+                        )
+                elif cr["fixture_set"] != br["fixture_set"]:
+                    errors.append(
+                        f"golden.csv {gk}: unapproved fixture_set change '{br['fixture_set']}' -> '{cr['fixture_set']}'"
+                    )
+                elif c_cs == b_cs:
+                    if (
+                        cr["input_hash"] != br["input_hash"]
+                        or cr["oracle_hash"] != br["oracle_hash"]
+                        or cr["observed_hash"] != br["observed_hash"]
+                    ):
                         errors.append(
                             f"golden.csv {gk}: digest drift vs baseline "
-                            f"(oracle {cr['oracle_hash']} vs {br['oracle_hash']}, observed {cr['observed_hash']} vs {br['observed_hash']})"
+                            f"(input {cr['input_hash']} vs {br['input_hash']}, "
+                            f"oracle {cr['oracle_hash']} vs {br['oracle_hash']}, "
+                            f"observed {cr['observed_hash']} vs {br['observed_hash']})"
                         )
 
         elif req_name == "latency.csv":
@@ -1330,6 +1423,13 @@ def run_selftest(repo_root: Path) -> int:
             "proofs/bobcat_bounds/BobcatBounds/Fixtures.lean",
             m["proofs/bobcat_bounds/BobcatBounds/Fixtures.lean"].replace(
                 "kLogAddFloorQ16 j + 1", "kLogAddFloorQ16 j + 2", 1))),
+        ("P0-02: Defs.lean qrnPilotScaleQ20 P=9 drift vs src/vara_hf/engine.cpp", lambda m: m.__setitem__(
+            "proofs/bobcat_bounds/BobcatBounds/Defs.lean",
+            m["proofs/bobcat_bounds/BobcatBounds/Defs.lean"].replace(
+                "| 9 => 1910338", "| 9 => 2304885", 1))),
+        ("P0-02: src/vara_hf/engine.cpp kQrnPilotScaleQ20[9] drift vs Defs.lean", lambda m: m.__setitem__(
+            "src/vara_hf/engine.cpp",
+            m["src/vara_hf/engine.cpp"].replace("1910338u,", "2304885u,", 1))),
     ]
 
     for label, mut_fn in mutations:
@@ -1532,6 +1632,29 @@ def run_selftest(repo_root: Path) -> int:
     bad_gld_hash["golden.csv"] = f"{gld_hdr}\n" + gld_row_ok[:-64] + h64_b + "\n"
     expect(bool(eval_mock(good_bundle, bad_gld_hash, floors, decimal.Decimal("5"))),
            "Drifted observed_hash vs baseline in golden.csv was not rejected")
+
+    bad_gld_fset = dict(good_bundle)
+    bad_gld_fset["golden.csv"] = f"{gld_hdr}\n" + gld_row_ok.replace(",native,m0,", ",native,m1,", 1)[:-64] + h64_b + "\n"
+    expect(bool(eval_mock(good_bundle, bad_gld_fset, floors, decimal.Decimal("5"))),
+           "Unapproved fixture_set change masking digest drift in golden.csv was not rejected")
+
+    qrn_gld_base = dict(good_bundle)
+    qrn_gld_base["golden.csv"] = (
+        f"{gld_hdr}\nG_vara_hf_ir_ctrl_qrn_Auto,bobcat,{h64},Auto,AVX512_GFNI,native,vara_hf_ir_ctrl_qrn,"
+        f"512,448,0,64,0,0,0,{h64},{h64_b},{h64_b}\n"
+    )
+    qrn_fs_hash = "c53371872e8d7b1f6dc7bfd281bf3f42f9aedb7c6b2e800e31e6052139fd75be"
+    qrn_gld_cand = dict(good_bundle)
+    qrn_gld_cand["golden.csv"] = (
+        f"{gld_hdr}\nG_vara_hf_ir_ctrl_qrn_fs_Auto,bobcat,{h64},Auto,AVX512_GFNI,native,vara_hf_ir_ctrl_qrn_fs,"
+        f"512,448,0,64,0,0,0,{h64},{qrn_fs_hash},{qrn_fs_hash}\n"
+    )
+    expect(not eval_mock(qrn_gld_base, qrn_gld_cand, floors, decimal.Decimal("5")),
+           "P0-02 valid vara_hf_ir_ctrl_qrn -> vara_hf_ir_ctrl_qrn_fs 512-case migration falsely failed")
+    qrn_gld_bad = dict(good_bundle)
+    qrn_gld_bad["golden.csv"] = qrn_gld_cand["golden.csv"].replace(qrn_fs_hash, h64_c)
+    expect(bool(eval_mock(qrn_gld_base, qrn_gld_bad, floors, decimal.Decimal("5"))),
+           "P0-02 wrong 512-case digest on vara_hf_ir_ctrl_qrn_fs migration was not rejected")
 
 
     # R3-P0-05 self-test: historical combined H0_vara_ctrl_and_ack (50,331,648) vs shrunk H0_vara_ctrl_wava (30,000,000) MUST fail!

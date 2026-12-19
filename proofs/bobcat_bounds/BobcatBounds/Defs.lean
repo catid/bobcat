@@ -1301,14 +1301,81 @@ def minSumClampedLayerEdge {d : Nat} (scaleNum scaleDen : Nat)
 def ValidLdpcChannelPin (chLlr : Int) : Prop :=
   chLlr = -16384 ∨ (-127 ≤ chLlr ∧ chLlr ≤ 127)
 
-/-- QRN symbol variance `v = min(2^32 - 1, max(vFloor, RNE(2304885 * r^2 / 2^20)))` (`Section 3.7`). -/
-def qrnVarianceFromMedian (vFloor : Nat) (rMed : Nat) : Nat :=
-  let est := rneDivNat (2304885 * rMed * rMed) 1048576
+/-- Finite-sample unbiased Gaussian folded-normal order-statistic Q20 variance scale
+    `kQrnPilotScaleQ20[P]` (`src/vara_hf/engine.cpp:2533-2542`), defaulting to asymptotic
+    `2304885` outside `5..64`. -/
+def qrnPilotScaleQ20 (pilots : Nat) : Nat :=
+  match pilots with
+  | 5 => 1702465
+  | 6 => 2467092
+  | 7 => 1828004
+  | 8 => 2422233
+  | 9 => 1910338
+  | 10 => 2396537
+  | 11 => 1968461
+  | 12 => 2379967
+  | 13 => 2011671
+  | 14 => 2368423
+  | 15 => 2045050
+  | 16 => 2359932
+  | 17 => 2071610
+  | 18 => 2353430
+  | 19 => 2093246
+  | 20 => 2348294
+  | 21 => 2111210
+  | 22 => 2344136
+  | 23 => 2126363
+  | 24 => 2340702
+  | 25 => 2139318
+  | 26 => 2337818
+  | 27 => 2150520
+  | 28 => 2335363
+  | 29 => 2160303
+  | 30 => 2333248
+  | 31 => 2168919
+  | 32 => 2331406
+  | 33 => 2176567
+  | 34 => 2329789
+  | 35 => 2183400
+  | 36 => 2328357
+  | 37 => 2189542
+  | 38 => 2327080
+  | 39 => 2195093
+  | 40 => 2325935
+  | 41 => 2200135
+  | 42 => 2324903
+  | 43 => 2204733
+  | 44 => 2323966
+  | 45 => 2208945
+  | 46 => 2323113
+  | 47 => 2212817
+  | 48 => 2322333
+  | 49 => 2216389
+  | 50 => 2321617
+  | 51 => 2219694
+  | 52 => 2320958
+  | 53 => 2222761
+  | 54 => 2320348
+  | 55 => 2225614
+  | 56 => 2319783
+  | 57 => 2228276
+  | 58 => 2319258
+  | 59 => 2230766
+  | 60 => 2318768
+  | 61 => 2233098
+  | 62 => 2318311
+  | 63 => 2235288
+  | 64 => 2317883
+  | _ => 2304885
+
+/-- QRN symbol variance `v = min(2^32 - 1, max(vFloor, RNE(qrnPilotScaleQ20(P) * r^2 / 2^20)))` (`Section 3.7`). -/
+def qrnVarianceFromMedian (pilots vFloor rMed : Nat) : Nat :=
+  let est := rneDivNat (qrnPilotScaleQ20 pilots * rMed * rMed) 1048576
   min 4294967295 (max vFloor est)
 
-/-- QRN tone LLR transform for fixed pilot median `rMed`, `vFloor`, and `vNom` (`Section 3.7`). -/
-def qrnToneLlr (vFloor vNom rMed : Nat) (y : Int) : Int :=
-  let v := qrnVarianceFromMedian vFloor rMed
+/-- QRN tone LLR transform for pilot count `pilots`, pilot median `rMed`, `vFloor`, and `vNom` (`Section 3.7`). -/
+def qrnToneLlr (pilots vFloor vNom rMed : Nat) (y : Int) : Int :=
+  let v := qrnVarianceFromMedian pilots vFloor rMed
   if 4 * v > 81 * vNom then
     0
   else

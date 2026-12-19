@@ -1186,10 +1186,11 @@ def stmt_55_minsum_layer_bounded : Prop :=
           (ldpcDualStepClean S e α cleanRem) d) ≤ llrDisagreeVec llrs c')))
 
 def stmt_56_qrn_bounded_odd_monotone : Prop :=
-  ∀ (vFloor vNom rMed : Nat),
+  ∀ (pilots vFloor vNom rMed : Nat),
     0 < vFloor →
-    let v := qrnVarianceFromMedian vFloor rMed
-    let f := qrnToneLlr vFloor vNom rMed
+    let v := qrnVarianceFromMedian pilots vFloor rMed
+    let f := qrnToneLlr pilots vFloor vNom rMed
+    0 < qrnPilotScaleQ20 pilots ∧
     (4 * v > 81 * vNom → ∀ y : Int, f y = 0) ∧
     (∀ y : Int, -4096 ≤ f y ∧ f y ≤ 4096) ∧
     (∀ y : Int, f (-y) = -(f y)) ∧

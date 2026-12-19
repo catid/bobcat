@@ -1782,6 +1782,23 @@ struct RefFloatTannerBp {
 };
 
 // 4.9 Scalar QRN Variance & Blanking Reference (for M3-B forward-compatibility)
+BOBCAT_NO_AUTOVEC static uint32_t ref_isqrt_u32(uint32_t n) noexcept {
+    uint32_t x = n;
+    uint32_t y = 0u;
+    uint32_t bit = 1u << 30u;
+    while (bit > x) bit >>= 2u;
+    while (bit != 0u) {
+        if (x >= y + bit) {
+            x -= y + bit;
+            y = (y >> 1u) + bit;
+        } else {
+            y >>= 1u;
+        }
+        bit >>= 2u;
+    }
+    return y;
+}
+
 BOBCAT_NO_AUTOVEC static void ref_qrn_scalar(
     uint32_t symbols,
     uint32_t tones,
@@ -1792,6 +1809,8 @@ BOBCAT_NO_AUTOVEC static void ref_qrn_scalar(
     const int16_t *matched_q12,
     uint32_t *variance_q24,
     int16_t *llrs_q8) noexcept {
+    static constexpr uint32_t kQrnPilotScaleQ20[65] = { 2304885u, 2304885u, 2304885u, 2304885u, 2304885u, 1702465u, 2467092u, 1828004u, 2422233u, 1910338u, 2396537u, 1968461u, 2379967u, 2011671u, 2368423u, 2045050u, 2359932u, 2071610u, 2353430u, 2093246u, 2348294u, 2111210u, 2344136u, 2126363u, 2340702u, 2139318u, 2337818u, 2150520u, 2335363u, 2160303u, 2333248u, 2168919u, 2331406u, 2176567u, 2329789u, 2183400u, 2328357u, 2189542u, 2327080u, 2195093u, 2325935u, 2200135u, 2324903u, 2204733u, 2323966u, 2208945u, 2323113u, 2212817u, 2322333u, 2216389u, 2321617u, 2219694u, 2320958u, 2222761u, 2320348u, 2225614u, 2319783u, 2228276u, 2319258u, 2230766u, 2318768u, 2233098u, 2318311u, 2235288u, 2317883u };
+    const uint64_t scale_q20 = (pilots <= 64u) ? static_cast<uint64_t>(kQrnPilotScaleQ20[pilots]) : 2304885ULL;
     uint32_t abs_p[64];
     for (uint32_t s = 0u; s < symbols; ++s) {
         for (uint32_t p = 0u; p < pilots; ++p) {
@@ -1800,8 +1819,8 @@ BOBCAT_NO_AUTOVEC static void ref_qrn_scalar(
         }
         std::sort(abs_p, abs_p + pilots);
         const uint64_t med = abs_p[(pilots - 1u) / 2u];
-        const uint64_t r2 = med * med;
-        uint64_t v = ((2304885ULL * r2) + (1ULL << 19)) >> 20u;
+        const uint64_t prod = scale_q20 * med * med;
+        uint64_t v = (prod + ((1ULL << 19u) - 1ULL) + ((prod >> 20u) & 1ULL)) >> 20u;
         if (v < floor_q24) v = floor_q24;
         if (v > 0xFFFFFFFFULL) v = 0xFFFFFFFFULL;
         variance_q24[s] = static_cast<uint32_t>(v);
@@ -1809,16 +1828,23 @@ BOBCAT_NO_AUTOVEC static void ref_qrn_scalar(
         if (4ULL * v > 81ULL * static_cast<uint64_t>(nominal_q24)) {
             for (uint32_t t = 0u; t < tones; ++t) llrs_q8[s * tones + t] = 0;
         } else {
-            const int32_t a = static_cast<int32_t>(4096.0 + 3.0 * std::sqrt(static_cast<double>(v)));
+            const int32_t a = 4096 + 3 * static_cast<int32_t>(ref_isqrt_u32(static_cast<uint32_t>(v)));
+            const uint64_t den = 512ULL * v;
             for (uint32_t t = 0u; t < tones; ++t) {
                 int32_t y = matched_q12[s * tones + t];
                 if (y > a) y = a;
                 if (y < -a) y = -a;
-                const double num = static_cast<double>(y) * 1549082005.0 * static_cast<double>(1 << 21);
-                const double den = static_cast<double>(1ULL << 30) * static_cast<double>(v);
-                int32_t ell = static_cast<int32_t>(std::nearbyint(num / den));
-                if (ell > 4096) ell = 4096;
-                if (ell < -4096) ell = -4096;
+                if (y == 0) {
+                    llrs_q8[s * tones + t] = 0;
+                    continue;
+                }
+                const uint64_t mag = static_cast<uint64_t>(y < 0 ? -y : y);
+                const uint64_t num = mag * 1549082005ULL;
+                const uint64_t q = num / den;
+                const uint64_t rem = num % den;
+                uint64_t rne = q + ((2ULL * rem > den || (2ULL * rem == den && (q & 1ULL) != 0ULL)) ? 1ULL : 0ULL);
+                if (rne > 4096ULL) rne = 4096ULL;
+                const int32_t ell = (rne == 0ULL) ? 0 : (y < 0 ? -static_cast<int32_t>(rne) : static_cast<int32_t>(rne));
                 llrs_q8[s * tones + t] = static_cast<int16_t>(ell);
             }
         }
@@ -2958,6 +2984,8 @@ int main(int argc, char **argv) {
                          mat_q12, sizeof(mat_q12), llr_ref, sizeof(llr_ref), false, [&]() {
             ref_qrn_scalar(16u, 32u, 9u, 4096u, 65536u, res_q12, mat_q12, var_ref, llr_ref);
         });
+        BENCH_CHECK(std::memcmp(var_q24, var_ref, sizeof(var_q24)) == 0);
+        BENCH_CHECK(std::memcmp(llr_q8, llr_ref, sizeof(llr_q8)) == 0);
 
         bobcat_vara_hf_params_t vp{
             sizeof(vp), BOBCAT_ABI_VERSION, 512u, BOBCAT_RATE_1_2, BOBCAT_CONTROL_WAVA, 0x1234u, 1u, 0u
@@ -4974,7 +5002,7 @@ int main(int argc, char **argv) {
         });
 
         if (m3b.vara_hf) {
-            run_golden_suite("vara_hf_ir_ctrl_qrn", [&](const bobcat_context_t &ctx,
+            run_golden_suite(cfg.legacy_v100_bench ? "vara_hf_ir_ctrl_qrn" : "vara_hf_ir_ctrl_qrn_fs", [&](const bobcat_context_t &ctx,
                                                         const bobcat_context_t &,
                                                         uint32_t idx, Sha256 &in_h, Sha256 &obs_h,
                                                         uint64_t &ok_c, uint64_t &rej_c,

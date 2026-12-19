@@ -264,6 +264,29 @@ int main() {
         }
     }
 
+    // Exact P=9 finite-sample QRN blanking-boundary differential check across all active ISAs (P0-02)
+    {
+        const int16_t res9[9] = { 800, -800, 800, -800, 800, 800, -800, 800, -800 };
+        int16_t mat32[32];
+        for (unsigned i = 0u; i < 32u; ++i) mat32[i] = (i & 1u) ? -1000 : 1000;
+        static const uint32_t kNoms[3] = { 65536u, 57580u, 57579u };
+        for (uint32_t nom : kNoms) {
+            const int16_t exp_mag = (nom >= 57580u) ? 2595 : 0;
+            bobcat_qrn_params_t qp{ sizeof(qp), BOBCAT_ABI_VERSION, 1u, 32u, 9u, 4096u, nom, 0u };
+            for (uint32_t ci = 0u; ci < num_ctxs; ++ci) {
+                uint32_t v = 0u;
+                int16_t got[32]{};
+                CHECK(bobcat_vara_hf_qrn(&active_ctxs[ci], &qp, { res9, sizeof(res9) },
+                                         { mat32, sizeof(mat32) }, { &v, sizeof(v) },
+                                         { got, sizeof(got) }) == BOBCAT_OK);
+                CHECK(v == 1165978u);
+                for (unsigned i = 0u; i < 32u; ++i) {
+                    CHECK(got[i] == ((i & 1u) ? static_cast<int16_t>(-exp_mag) : exp_mag));
+                }
+            }
+        }
+    }
+
     // Probe both saturation cutoffs, the unit multiplier and vector tails.
     // A zero in any lane must prevent a nonzero all-saturated result.
     constexpr uint32_t unit = 1549082005u >> 9;

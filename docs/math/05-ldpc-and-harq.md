@@ -74,12 +74,12 @@ For nine pilots the [median network](../../code_math.md) finds the same order st
 Atmospheric HF lightning impulses (`QRN`) inject extreme amplitude spikes that corrupt Gaussian LLR scaling if left unmitigated. For each OFDM symbol (`symbols` $`\in [1, 512]`$, `tones` $`\in [1, 256]`$, `pilots` $`\in [5, 64]`$), let $`r`$ be the lower median of widened absolute Q12 pilot residuals (after subtracting known pilots). With caller bounds $`1 \le v_{\mathrm{floor}} \le v_{\mathrm{nom}} \le 2^{28}`$ in Q24 variance units, `bobcat_vara_hf_qrn` computes:
 
 ```math
-v = \min\!\Bigl(2^{32} - 1,\; \max\!\bigl(v_{\mathrm{floor}},\, \mathrm{RNE}(2304885\, r^2 / 2^{20})\bigr)\Bigr),
+v = \min\!\Bigl(2^{32} - 1,\; \max\!\bigl(v_{\mathrm{floor}},\, \mathrm{RNE}(s_{\mathrm{Q20}}(P)\, r^2 / 2^{20})\bigr)\Bigr),
 \qquad
 a = 4096 + 3\,\lfloor \sqrt{v} \rfloor.
 ```
 
-The factor $`2304885 / 2^{20} \approx (1 / \Phi^{-1}(3/4))^2 \approx 2.1981`$ converts the zero-centered Gaussian median absolute deviation squared into an unbiased variance estimate. Two nonlinear safeguards then bound impulse influence:
+Here $`s_{\mathrm{Q20}}(P) = \mathrm{round}\!\bigl(2^{20} / \mathbb{E}[\lvert Z \rvert_{(k:P)}^2]\bigr)`$ for $`k = \lfloor (P - 1) / 2 \rfloor + 1`$ (`kQrnPilotScaleQ20[P]`, e.g., $`s_{\mathrm{Q20}}(9) = 1910338`$, approaching $`2304885 / 2^{20} \approx (1 / \Phi^{-1}(3/4))^2 \approx 2.1981`$ as $`P \to \infty`$) converts the zero-centered Gaussian sample median squared into a finite-sample unbiased variance estimate for each pilot count $`P \in [5, 64]`$. Two nonlinear safeguards then bound impulse influence:
 
 1. **Whole-Symbol Blanking:** If $`4 v \gt 81 v_{\mathrm{nom}}`$ (i.e., $`\sqrt{v} \gt 4.5 \sqrt{v_{\mathrm{nom}}}`$), every tone in the symbol is blanked to exact `0` LLR (while still returning $`v`$ in `variance_q24`).
 2. **Winsorized Integer LLR Clipping:** Otherwise, each equalized Q12 tone sample $`y`$ is winsorized to $`[-a, a]`$ and mapped via exact two-limb integer rounding to:

@@ -196,7 +196,7 @@ int main() {
         qp.floor_q24 = 65536u;
         qp.nominal_q24 = 16777216u; // 1.0 in Q24
 
-        // Symbol 0: clean pilots (r = 512 -> v ~ 576221 < 20.25 * nominal)
+        // Symbol 0: clean pilots (r = 512 -> v = 477584 < 20.25 * nominal)
         // Symbol 1: extreme QRN impulse on >=5 pilots (r = 20000 -> v > 20.25 * nominal -> blanked!)
         int16_t pilots[18] = {
             -512, 300, 512, -400, 512, 600, -700, 200, -512,
@@ -246,6 +246,34 @@ int main() {
         for (uint32_t i = 0u; i < 128u; ++i) {
             CHECK(out_neg[i] == -out_pos[i]);
         }
+    }
+
+    // 4. Exact finite-sample P=9 QRN scale (1910338) & blanking-boundary vectors (P0-02)
+    {
+        bobcat_context_t ctx{};
+        CHECK(bobcat_context_init(&ctx, sizeof(ctx), BOBCAT_ISA_SCALAR, 0u) == BOBCAT_OK);
+        const int16_t res9[9] = { 800, -800, 800, 800, -800, 800, 800, -800, 800 };
+        const int16_t mat1[1] = { 1000 };
+        uint32_t v = 0u;
+        int16_t llr = -1;
+
+        // Nominal 65536 -> 4 * 1165978 = 4663912 <= 81 * 65536 = 5308416 (unblanked, LLR = 2595)
+        bobcat_qrn_params_t qp{ sizeof(qp), BOBCAT_ABI_VERSION, 1u, 1u, 9u, 4096u, 65536u, 0u };
+        CHECK(bobcat_vara_hf_qrn(&ctx, &qp, { res9, sizeof(res9) }, { mat1, sizeof(mat1) },
+                                 { &v, sizeof(v) }, { &llr, sizeof(llr) }) == BOBCAT_OK);
+        CHECK(v == 1165978u && llr == 2595);
+
+        // Exact boundary non-blanked: 81 * 57580 = 4663980 >= 4663912
+        qp.nominal_q24 = 57580u;
+        CHECK(bobcat_vara_hf_qrn(&ctx, &qp, { res9, sizeof(res9) }, { mat1, sizeof(mat1) },
+                                 { &v, sizeof(v) }, { &llr, sizeof(llr) }) == BOBCAT_OK);
+        CHECK(v == 1165978u && llr == 2595);
+
+        // Exact boundary blanked: 81 * 57579 = 4663899 < 4663912
+        qp.nominal_q24 = 57579u;
+        CHECK(bobcat_vara_hf_qrn(&ctx, &qp, { res9, sizeof(res9) }, { mat1, sizeof(mat1) },
+                                 { &v, sizeof(v) }, { &llr, sizeof(llr) }) == BOBCAT_OK);
+        CHECK(v == 1165978u && llr == 0);
     }
 
     printf("PASS: test_vara_hf_reference (BHF1 LFSR, 0 4-cycles, 18/8/2/1/0 6-cycles, QRN Theorem 56)\n");
