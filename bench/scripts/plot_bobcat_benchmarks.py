@@ -96,6 +96,7 @@ PRETTY_LATENCY_LABELS: Dict[str, str] = {
     "A_osd_ebch128_ord2": "eBCH(128,64) MRB OSD-2",
     "A_osd_ebch128_ord3": "eBCH(128,64) MRB OSD-3",
     "A_ldpc_ft8_bp25": "FT8 (174,91) Layered BP-25",
+    "A_ldpc_ft8_bp25_multi": "FT8 (174,91) Multi-Iter BP-25",
     "A_ldpc_ft8_osd2": "FT8 (174,91) Hybrid BP+OSD-2",
     "A_ldpc_tc128_osd3": "CCSDS TC128 (128,64) BP+OSD-3",
     "A_ldpc_datac0_osd2": "FreeDV DATAC0 (256,112) OSD-2",
@@ -429,10 +430,29 @@ def plot_coding_gains(
     for k in curves:
         curves[k].sort(key=lambda t: t[0])
 
+    # QA-owned mandatory minimum coding gains @ FER = 0.01 (P0-05):
+    # - P_osd_qr1h >= 4.0 dB (Spec Anchor QR-H OSD-2 search gain)
+    # - P_qr_version_2copy >= 1.8 dB (Spec Anchor Golay/BCH 2-copy ML search gain)
+    # - P_golay_m17 >= 1.15 dB (pol_q1 odds_bits=4 posterior-gated (24,12,8) Golay vs ungated
+    #   56.76%-H0-false-accept t=3 BDD; exact 4,096-codeword Bayes ceiling is +1.34 dB)
+    # - P_ldpc_ft8 >= 0.5 dB (Spec Anchor FT8 BP+OSD rescue gain)
+    required_min_gains_db: Dict[str, float] = {
+        "P_osd_qr1h": 4.0,
+        "P_qr_version_2copy": 1.8,
+        "P_qr_format_2copy": 1.8,
+        "P_golay_m17": 1.15,
+        "P_ldpc_ft8": 0.5,
+    }
+    for req_pair in PRETTY_QUALITY_LABELS:
+        if req_pair not in pair_order:
+            raise ValueError(f"quality.csv missing mandatory release pair '{req_pair}'")
+
     gain_entries: List[Tuple[str, str, float, float, float]] = []
     for pair in pair_order:
         if pair not in rival_for_pair:
-            continue
+            raise ValueError(f"quality.csv pair '{pair}' missing required matched reference baseline")
+        if (pair, "bobcat") not in curves:
+            raise ValueError(f"quality.csv pair '{pair}' missing 'bobcat' rows")
         riv = rival_for_pair[pair]
         bc_pts = curves[(pair, "bobcat")]
         rv_pts = curves[(pair, riv)]
@@ -442,15 +462,17 @@ def plot_coding_gains(
         rv_x = estimate_fer_crossing_db(
             [p[0] for p in rv_pts], [p[1] for p in rv_pts], [p[2] for p in rv_pts], 0.01
         )
-        if bc_x is not None and rv_x is not None:
-            gain_db = rv_x - bc_x
-            if gain_db <= 0.0:
-                raise ValueError(
-                    f"Non-positive AWGN coding gain for {pair}: {gain_db:+.2f} dB "
-                    f"(bobcat={bc_x:.2f} dB vs {riv}={rv_x:.2f} dB)"
-                )
-            lbl, fam = PRETTY_QUALITY_LABELS.get(pair, (pair, "FEC"))
-            gain_entries.append((lbl, fam, gain_db, bc_x, rv_x))
+        if bc_x is None or rv_x is None:
+            raise ValueError(f"quality.csv pair '{pair}' failed to cross FER = 0.01")
+        gain_db = rv_x - bc_x
+        min_gain = required_min_gains_db.get(pair, 0.0)
+        if gain_db <= 0.0 or gain_db < min_gain:
+            raise ValueError(
+                f"AWGN coding gain for {pair} ({gain_db:+.2f} dB; bobcat={bc_x:.2f} dB vs "
+                f"{riv}={rv_x:.2f} dB) failed required threshold {min_gain:+.2f} dB"
+            )
+        lbl, fam = PRETTY_QUALITY_LABELS.get(pair, (pair, "FEC"))
+        gain_entries.append((lbl, fam, gain_db, bc_x, rv_x))
 
     fam_colors = {
         "Optical & Short": C_BOBCAT,

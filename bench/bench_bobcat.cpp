@@ -2870,10 +2870,10 @@ int main(int argc, char **argv) {
             l_ft8_deep[idx] = (l_ft8_deep[idx] > 0) ? -220 : 220;
         }
         alignas(64) int16_t l_ft8_multi[174];
-        encode_bits_to_q8_llrs(c_ft8, 174u, 640, l_ft8_multi);
-        for (uint32_t e = 0u; e < 18u; ++e) {
-            const uint32_t idx = (e * 9u + 5u) % 174u;
-            l_ft8_multi[idx] = (l_ft8_multi[idx] > 0) ? -140 : 140;
+        encode_bits_to_q8_llrs(c_ft8, 174u, 480, l_ft8_multi);
+        for (uint32_t e = 0u; e < 26u; ++e) {
+            const uint32_t idx = (e * 7u + 5u) % 174u;
+            l_ft8_multi[idx] = (l_ft8_multi[idx] > 0) ? -220 : 220;
         }
         bobcat_rx_t rx_ft8_bp{ &pol_ft8_bp, { l_ft8_clean, 174u, 16u, 0u }, { ref64, 64u, 16u, 0u } };
         bobcat_rx_t rx_ft8_multi{ &pol_ft8_bp, { l_ft8_multi, 174u, 16u, 0u }, { ref64, 64u, 16u, 0u } };
@@ -2900,16 +2900,28 @@ int main(int argc, char **argv) {
         if (!cfg.legacy_v100_bench) {
             uint8_t o_chk[10]{};
             bobcat_result_t r_chk{};
-            if (bobcat_ldpc_hf_decode(&ctx_auto, &p_ft8_bp, &rx_ft8_multi, ws.rw(wldpc),
-                                      { o_chk, 10u }, &r_chk) == BOBCAT_OK) {
-                run_latency_cell(cfg, latency_rows, "A_ldpc_ft8_bp25_multi", "L_ldpc_ft8_bp_multi",
-                                 "bobcat", "Auto", active_auto_name, "A", "ldpc_ft8_bp25_multi", 1u,
-                                 174u, 10u, reps, 50u * scale,
-                                 l_ft8_multi, sizeof(l_ft8_multi), o_ft8, sizeof(o_ft8), true, [&]() {
-                    BENCH_CHECK(bobcat_ldpc_hf_decode(&ctx_auto, &p_ft8_bp, &rx_ft8_multi, ws.rw(wldpc),
-                                                      { o_ft8, 10u }, &rep) == BOBCAT_OK);
-                });
-            }
+            const bobcat_status_t st_multi = bobcat_ldpc_hf_decode(
+                &ctx_auto, &p_ft8_bp, &rx_ft8_multi, ws.rw(wldpc), { o_chk, 10u }, &r_chk);
+            BENCH_CHECK(st_multi == BOBCAT_OK &&
+                        r_chk.verify.accepted == 1u &&
+                        r_chk.iterations >= 2u &&
+                        r_chk.iterations <= 25u &&
+                        std::memcmp(o_chk, m_ft8, 10u) == 0);
+            run_latency_cell(cfg, latency_rows, "A_ldpc_ft8_bp25_multi", "L_ldpc_ft8_bp_multi",
+                             "bobcat", "Auto", active_auto_name, "A", "ldpc_ft8_bp25_multi", 1u,
+                             174u, 10u, reps, 50u * scale,
+                             l_ft8_multi, sizeof(l_ft8_multi), o_ft8, sizeof(o_ft8), true, [&]() {
+                BENCH_CHECK(bobcat_ldpc_hf_decode(&ctx_auto, &p_ft8_bp, &rx_ft8_multi, ws.rw(wldpc),
+                                                  { o_ft8, 10u }, &rep) == BOBCAT_OK &&
+                            rep.verify.accepted == 1u &&
+                            rep.iterations >= 2u);
+            });
+            run_latency_cell(cfg, latency_rows, "A_ldpc_ft8_bp25_multi", "L_ldpc_ft8_bp_multi",
+                             "ref_ft8_bp25_float", "Scalar", "Scalar", "A", "ldpc_ft8_bp25_multi", 1u,
+                             174u, 22u, reps, 6u * scale,
+                             l_ft8_multi, sizeof(l_ft8_multi), o_ft8_ref, sizeof(o_ft8_ref), false, [&]() {
+                (void)ref_ft8_bp.decode_bp(l_ft8_multi, 25u, o_ft8_ref);
+            });
         }
 
         run_latency_cell(cfg, latency_rows, "A_ldpc_ft8_osd2", "L_ldpc_ft8_o2",
@@ -3240,6 +3252,23 @@ int main(int argc, char **argv) {
         RefRs256 ref_rs_qr1h(0x11Du, 0u, 1u, 26u, 9u);
         RefRs256 ref_rs_qr44(0x11Du, 0u, 1u, 44u, 28u);
 
+        auto hash_rx_inputs = [&](Sha256 &h, const bobcat_rx_t &rx,
+                                  const void *aux_ptr = nullptr, size_t aux_bytes = 0u) noexcept {
+            if (rx.data.data != nullptr && rx.data.count > 0u) {
+                h.update(rx.data.data,
+                         static_cast<size_t>(rx.data.count) * (rx.data.width >> 3u));
+            }
+            if (!cfg.legacy_v100_bench) {
+                if (rx.reference.data != nullptr && rx.reference.count > 0u) {
+                    h.update(rx.reference.data,
+                             static_cast<size_t>(rx.reference.count) * (rx.reference.width >> 3u));
+                }
+                if (aux_ptr != nullptr && aux_bytes > 0u) {
+                    h.update(aux_ptr, aux_bytes);
+                }
+            }
+        };
+
         std::vector<QualityPairSpec> qspecs;
 
         qspecs.push_back({
@@ -3293,10 +3322,10 @@ int main(int argc, char **argv) {
                 }
                 int16_t llrs[30], ref128[128];
                 gen_q8_channel(rng, tx, 30u, 5.0 / 30.0, snr_cdb, llrs, ref128);
-                in_sha.update(llrs, sizeof(llrs));
 
                 bobcat_qr_header_params_t qp{ sizeof(qp), BOBCAT_ABI_VERSION, BOBCAT_QR_FORMAT, 2u };
                 bobcat_rx_t rx{ &pol_q1, { llrs, 30u, 16u, 0u }, { ref128, 128u, 16u, 0u } };
+                hash_rx_inputs(in_sha, rx);
                 uint8_t dec = 0xFFu;
                 bobcat_result_t rep{};
                 const bobcat_status_t st = bobcat_qr_header_decode_soft(&ctx_auto, &qp, &rx, ws.rw(), &dec, &rep);
@@ -3319,10 +3348,10 @@ int main(int argc, char **argv) {
                 }
                 int16_t llrs[36], ref128[128];
                 gen_q8_channel(rng, tx, 36u, 6.0 / 36.0, snr_cdb, llrs, ref128);
-                in_sha.update(llrs, sizeof(llrs));
 
                 bobcat_qr_header_params_t qp{ sizeof(qp), BOBCAT_ABI_VERSION, BOBCAT_QR_VERSION, 2u };
                 bobcat_rx_t rx{ &pol_q1, { llrs, 36u, 16u, 0u }, { ref128, 128u, 16u, 0u } };
+                hash_rx_inputs(in_sha, rx);
                 uint8_t dec = 0xFFu;
                 bobcat_result_t rep{};
                 const bobcat_status_t st = bobcat_qr_header_decode_soft(&ctx_auto, &qp, &rx, ws.rw(), &dec, &rep);
@@ -3345,9 +3374,9 @@ int main(int argc, char **argv) {
                 BENCH_CHECK(bobcat_golay_short_encode(&ctx_auto, &p_m17, { msg, 2u }, ws.rw(), { cw, 3u }) == BOBCAT_OK);
                 int16_t llrs[24], ref128[128];
                 gen_q8_channel(rng, cw, 24u, 0.5, snr_cdb, llrs, ref128);
-                in_sha.update(llrs, sizeof(llrs));
 
                 bobcat_rx_t rx{ &pol_q1, { llrs, 24u, 16u, 0u }, { ref128, 128u, 16u, 0u } };
+                hash_rx_inputs(in_sha, rx);
                 uint8_t dec[2]{};
                 bobcat_result_t rep{};
                 const bobcat_status_t st = bobcat_golay_short_decode_soft(&ctx_auto, &p_m17, &rx, ws.rw(), { dec, 2u }, &rep);
@@ -3377,7 +3406,6 @@ int main(int argc, char **argv) {
                 int16_t llrs64[64], ref128[128];
                 gen_q8_channel(rng, tx64, 64u, 21.0 / 32.0, snr_cdb, llrs64, ref128);
                 std::memcpy(ref128, llrs64 + 32, 32u * sizeof(int16_t));
-                in_sha.update(llrs64, 32u * sizeof(int16_t));
 
                 uint32_t neg_sync = 0u;
                 for (uint32_t i = 0u; i < 32u; ++i) {
@@ -3387,6 +3415,7 @@ int main(int argc, char **argv) {
                 bobcat_verify_policy_t pol_poc = pol_q1;
                 pol_poc.odds_bits = 2u;
                 bobcat_rx_t rx{ &pol_poc, { llrs64, 32u, 16u, 0u }, { ref128, 128u, 16u, 0u } };
+                hash_rx_inputs(in_sha, rx);
                 uint8_t dec[3]{};
                 bobcat_result_t rep{};
                 const bobcat_status_t st = bobcat_golay_short_decode_soft(&ctx_auto, &p_poc32, &rx, ws.rw(), { dec, 3u }, &rep);
@@ -3423,9 +3452,9 @@ int main(int argc, char **argv) {
                 BENCH_CHECK(bobcat_viterbi_wava_encode(&ctx_auto, &pk7, { msg, 18u }, ws.rw(), { cw, 38u }) == BOBCAT_OK);
                 int16_t llrs[300], ref128[128];
                 gen_q8_channel(rng, cw, 300u, 144.0 / 300.0, snr_cdb, llrs, ref128);
-                in_sha.update(llrs, sizeof(llrs));
 
                 bobcat_rx_t rx{ &pol_q1, { llrs, 300u, 16u, 0u }, { ref128, 128u, 16u, 0u } };
+                hash_rx_inputs(in_sha, rx);
                 uint8_t dec[18]{}, rdec[18]{};
                 bobcat_result_t rep{};
                 const bobcat_status_t st = bobcat_viterbi_wava_decode(&ctx_auto, &pk7, &rx, ws.rw(), { dec, 18u }, &rep);
@@ -3457,9 +3486,9 @@ int main(int argc, char **argv) {
                 BENCH_CHECK(bobcat_viterbi_wava_encode(&ctx_auto, &pk9, { msg, 8u }, ws.rw(), { cw, 16u }) == BOBCAT_OK);
                 int16_t llrs[128], ref128[128];
                 gen_q8_channel(rng, cw, 128u, 0.5, snr_cdb, llrs, ref128);
-                in_sha.update(llrs, sizeof(llrs));
 
                 bobcat_rx_t rx{ &pol_q1, { llrs, 128u, 16u, 0u }, { ref128, 128u, 16u, 0u } };
+                hash_rx_inputs(in_sha, rx);
                 uint8_t dec[8]{}, rdec[8]{};
                 bobcat_result_t rep{};
                 const bobcat_status_t st = bobcat_viterbi_wava_decode(&ctx_auto, &pk9, &rx, ws.rw(), { dec, 8u }, &rep);
@@ -3496,9 +3525,9 @@ int main(int argc, char **argv) {
                 }
                 int16_t llrs[256], ref128[128];
                 gen_q8_channel(rng, chips, 256u, 0.5, snr_cdb, llrs, ref128);
-                in_sha.update(llrs, sizeof(llrs));
 
                 bobcat_rx_t rx{ &pol_q1, { llrs, 256u, 16u, 0u }, { ref128, 128u, 16u, 0u } };
+                hash_rx_inputs(in_sha, rx);
                 uint8_t dec[16]{}, rdec[16]{};
                 bobcat_result_t rep{};
                 const bobcat_status_t st = bobcat_mlse_decode(&ctx_auto, &pml, &rx, ws.rw(), { dec, 16u }, &rep);
@@ -3519,10 +3548,10 @@ int main(int argc, char **argv) {
                 BENCH_CHECK(bobcat_osd_encode(&ctx_auto, &p_qr1h, { msg, 9u }, ws.rw(), { cw, 26u }) == BOBCAT_OK);
                 int16_t llrs[208], ref128[128];
                 gen_q8_channel(rng, cw, 208u, 72.0 / 208.0, snr_cdb, llrs, ref128);
-                in_sha.update(llrs, sizeof(llrs));
 
                 const bobcat_verify_policy_t pol_pt = make_phase2_cell_policy(spec_q_qr1h, 72.0 / 208.0, snr_cdb);
                 bobcat_rx_t rx{ &pol_pt, { llrs, 208u, 16u, 0u }, { ref128, 128u, 16u, 0u } };
+                hash_rx_inputs(in_sha, rx);
                 uint8_t dec[9]{};
                 bobcat_result_t rep{};
                 const bobcat_status_t st = bobcat_osd_decode(&ctx_auto, &p_qr1h, &rx, ws.rw(), { dec, 9u }, &rep);
@@ -3547,10 +3576,10 @@ int main(int argc, char **argv) {
                 BENCH_CHECK(bobcat_osd_encode(&ctx_auto, &p_ebch3, { msg, 8u }, ws.rw(), { cw, 16u }) == BOBCAT_OK);
                 int16_t llrs[128], ref128[128];
                 gen_q8_channel(rng, cw, 128u, 0.5, snr_cdb, llrs, ref128);
-                in_sha.update(llrs, sizeof(llrs));
 
                 const bobcat_verify_policy_t pol_pt = make_phase2_cell_policy(spec_q_ebch3, 0.5, snr_cdb);
                 bobcat_rx_t rx{ &pol_pt, { llrs, 128u, 16u, 0u }, { ref128, 128u, 16u, 0u } };
+                hash_rx_inputs(in_sha, rx);
                 uint8_t dec[8]{};
                 bobcat_result_t rep{};
                 const bobcat_status_t st = bobcat_osd_decode(&ctx_auto, &p_ebch3, &rx, ws.rw(), { dec, 8u }, &rep);
@@ -3614,7 +3643,6 @@ int main(int argc, char **argv) {
                     int16_t llrs[256], ref128[128];
                     const double lq_rate = lq.rate_num / static_cast<double>(lq.n_wire);
                     gen_q8_channel(rng, cw, lq.n_wire, lq_rate, snr_cdb, llrs, ref128);
-                    in_sha.update(llrs, lq.n_wire * sizeof(int16_t));
 
                     const double lq_esn0 = std::pow(10.0, static_cast<double>(snr_cdb) / 1000.0) * lq_rate;
                     const uint32_t lq_esn0_q20 = static_cast<uint32_t>(
@@ -3625,6 +3653,7 @@ int main(int argc, char **argv) {
                     bobcat::verify::set_policy_es_n0_q20(&pol_b_snr, lq_esn0_q20);
 
                     bobcat_rx_t rx_c{ &pol_c_snr, { llrs, lq.n_wire, 16u, 0u }, { ref128, 64u, 16u, 0u } };
+                    hash_rx_inputs(in_sha, rx_c);
                     bobcat_rx_t rx_b{ &pol_b_snr, { llrs, lq.n_wire, 16u, 0u }, { ref128, 64u, 16u, 0u } };
                     bobcat_result_t rep{};
                     const bobcat_status_t sc = bobcat_ldpc_hf_decode(&ctx_auto, &p_cand, &rx_c, ws.rw(),
@@ -3665,9 +3694,9 @@ int main(int argc, char **argv) {
                     int16_t llrs[128], ref128[128], sync_ref128[128];
                     gen_q8_channel(rng, coded16, 128u, 0.5, snr_cdb, llrs, ref128);
                     for (int i = 0; i < 128; ++i) sync_ref128[i] = 3200;
-                    in_sha.update(llrs, sizeof(llrs));
 
                     bobcat_rx_t rx{ &pol_vara_ctrl, { llrs, 128u, 16u, 0u }, { sync_ref128, 128u, 16u, 0u } };
+                    hash_rx_inputs(in_sha, rx);
                     bobcat_round_t dec_rnd{};
                     bobcat_result_t rep{};
                     const bobcat_status_t st = bobcat_vara_hf_control_decode(&ctx_auto, &vp, &rx, ws.rw(),
@@ -3711,9 +3740,9 @@ int main(int argc, char **argv) {
                     int16_t llrs[606], ref128[128], sync_ref64[64];
                     gen_q8_channel(rng, chips76, 606u, 128.0 / 606.0, snr_cdb, llrs, ref128);
                     for (int i = 0; i < 64; ++i) sync_ref64[i] = 3200;
-                    in_sha.update(llrs, sizeof(llrs));
 
                     bobcat_rx_t rx_s{ &pol_q1, { llrs, 606u, 16u, 0u }, { sync_ref64, 64u, 16u, 0u } };
+                    hash_rx_inputs(in_sha, rx_s);
                     bobcat_result_t rep{};
                     const bobcat_status_t st = bobcat_ble_decode(&ctx_auto, &bp_soft, &rx_s, ws.rw(),
                                                                  { out_s, 16u }, &rep);
@@ -3750,7 +3779,6 @@ int main(int argc, char **argv) {
                     int16_t llrs[256], ref128[128], sync_ref64[64];
                     gen_q8_channel(rng, clean_chips32, 256u, 112.0 / 256.0, snr_cdb, llrs, ref128);
                     for (int i = 0; i < 64; ++i) sync_ref64[i] = 3200;
-                    in_sha.update(llrs, sizeof(llrs));
 
                     bobcat_rfid_params_t rp{};
                     rp.struct_bytes = sizeof(rp);
@@ -3758,6 +3786,7 @@ int main(int argc, char **argv) {
                     rp.profile = BOBCAT_RFID_EPC;
                     rp.line = { sizeof(rp.line), BOBCAT_ABI_VERSION, BOBCAT_FM0, 128u, 1u, 16u, 0u, 0u };
                     bobcat_rx_t rx{ &pol_q1, { llrs, 256u, 16u, 0u }, { sync_ref64, 64u, 16u, 0u } };
+                    hash_rx_inputs(in_sha, rx);
                     uint8_t out14[14]{};
                     bobcat_result_t rep{};
                     const bobcat_status_t st = bobcat_rfid_decode(&ctx_auto, &rp, &rx, ws.rw(),
@@ -3788,7 +3817,6 @@ int main(int argc, char **argv) {
                     gen_q8_channel(rng, df17, 112u, 88.0 / 112.0, snr_cdb, llrs, ref128);
                     for (int i = 0; i < 112; ++i) sums[i] = 4096;
                     for (int i = 0; i < 16; ++i) pre16[i] = 3200;
-                    in_sha.update(llrs, sizeof(llrs));
 
                     bobcat_adsb_params_t ap{
                         sizeof(ap), BOBCAT_ABI_VERSION, BOBCAT_EXPERIMENTAL_ADSB,
@@ -3800,6 +3828,7 @@ int main(int argc, char **argv) {
                     apol.odds_bits = 10u;
                     apol.looks = 1u;
                     bobcat_rx_t rx{ &apol, { llrs, 112u, 16u, 0u }, { pre16, 16u, 16u, 0u } };
+                    hash_rx_inputs(in_sha, rx, sums, sizeof(sums));
                     uint8_t out14[14]{};
                     bobcat_result_t rep{};
                     const bobcat_status_t st = bobcat_adsb_decode(&ctx_adsb_q, &ap, &rx,
@@ -3828,11 +3857,13 @@ int main(int argc, char **argv) {
             });
         }
 
+        const std::string qual_protocol_split = cfg.legacy_v100_bench ? "release" : "release_v2";
         for (const QualityPairSpec &qs : qspecs) {
             uint64_t sweep_b_corr = 0u, sweep_r_corr = 0u, last_b_corr = 0u, last_r_corr = 0u;
             for (int32_t snr = qs.snr_min_cdb; snr <= qs.snr_max_cdb; snr += qs.snr_step_cdb) {
                 std::string seed_hex;
-                const std::string tag = "B1/quality/" + qs.pair + "/" + std::to_string(snr) + "/release/0";
+                const std::string tag =
+                    "B1/quality/" + qs.pair + "/" + std::to_string(snr) + "/" + qual_protocol_split + "/0";
                 const uint64_t seed0 = sha256_seed64_ascii(tag, &seed_hex);
 
                 uint64_t b_corr = 0u, b_rej = 0u, b_wrong = 0u;
@@ -3862,6 +3893,7 @@ int main(int argc, char **argv) {
                 qb.cell = cell_id;
                 qb.pair = qs.pair;
                 qb.impl = "bobcat";
+                qb.split = qual_protocol_split;
                 qb.seed_hash = seed_hex;
                 qb.snr_cdb = snr;
                 qb.frames = frames_per_pt;
@@ -3880,6 +3912,7 @@ int main(int argc, char **argv) {
                 qr.cell = cell_id;
                 qr.pair = qs.pair;
                 qr.impl = qs.ref_impl;
+                qr.split = qual_protocol_split;
                 qr.seed_hash = seed_hex;
                 qr.snr_cdb = snr;
                 qr.frames = frames_per_pt;
