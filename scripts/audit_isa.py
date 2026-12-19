@@ -1595,6 +1595,14 @@ def audit_objects(
 
 
 MACHO64_LE = b"\xcf\xfa\xed\xfe"
+ANY_MACHO_MAGICS = (
+    b"\xcf\xfa\xed\xfe",
+    b"\xfe\xed\xfa\xcf",
+    b"\xce\xfa\xed\xfe",
+    b"\xfe\xed\xfa\xce",
+    b"\xca\xfe\xba\xbe",
+    b"\xbe\xba\xfe\xca",
+)
 
 
 def build_symbol_tier_map(objs_by_tier: Dict[str, List[Path]], errors: List[str]) -> Dict[str, str]:
@@ -1933,6 +1941,16 @@ def run_selftest() -> None:
             "macho", mo_dis + "  8:\t3d8003e0\tstr\tq0, [sp]\n",
             {"_leaf": "NEON_V80"}, mo_errors, is_library_so=library, macho=True)
         expect(any("<_leaf>" in e for e in mo_errors), "linked Mach-O stack spill missed")
+    with tempfile.TemporaryDirectory() as td:
+        for bad_hdr in (
+            MACHO64_LE + struct.pack("<III", 0x01000007, 3, 2),
+            b"\xca\xfe\xba\xbe" + b"\x00" * 12,
+        ):
+            bad_p = Path(td) / "test_bad_macho"
+            bad_p.write_bytes(bad_hdr)
+            bad_e: List[str] = []
+            expect(audit_linked_macho(bad_p, {}, bad_e, False) == 0 and bool(bad_e),
+                   "non-arm64/universal Mach-O failed to fail closed")
 
     # 2. x86-64 per-tier isolation (BASELINE, SCALAR, SSSE3, AVX2, AVX2_GFNI, AVX512, AVX512_GFNI)
     expect(check_x86_single_insn("BASELINE", "pxor", "pxor %xmm0, %xmm0", "66 0f ef c0") is not None,
@@ -2315,11 +2333,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     if args.check_linked_elfs or args.linked_elf:
         sym_to_tier = build_symbol_tier_map(objs_by_tier, errs)
         linked_targets: List[Tuple[Path, bool]] = []
-        if so_path is not None and so_path.exists() and so_path.read_bytes()[:4] in (b"\x7fELF", MACHO64_LE):
+        if so_path is not None and so_path.exists() and so_path.read_bytes()[:4] in (b"\x7fELF", *ANY_MACHO_MAGICS):
             linked_targets.append((so_path, True))
         if build_dir is not None:
             for cand in sorted(build_dir.glob("test_*")):
-                if cand.is_file() and cand.stat().st_mode & 0o111 and cand.read_bytes()[:4] in (b"\x7fELF", MACHO64_LE):
+                if cand.is_file() and cand.stat().st_mode & 0o111 and cand.read_bytes()[:4] in (b"\x7fELF", *ANY_MACHO_MAGICS):
                     linked_targets.append((cand, False))
         for extra in args.linked_elf:
             linked_targets.append((extra, extra.suffix in (".so", ".dylib") or ".so." in extra.name))
@@ -2332,7 +2350,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 if rlp in seen_lnk:
                     continue
                 seen_lnk.add(rlp)
-                if lp.is_file() and lp.read_bytes()[:4] == MACHO64_LE:
+                if lp.is_file() and lp.read_bytes()[:4] in ANY_MACHO_MAGICS:
                     if not audit_linked_macho(lp, sym_to_tier, errs, is_so):
                         continue
                 else:

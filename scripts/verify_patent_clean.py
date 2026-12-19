@@ -339,6 +339,14 @@ def scan_text_content(rel_path: str, text: str) -> Tuple[List[Finding], List[str
 
 
 MACHO64_LE = b"\xcf\xfa\xed\xfe"
+ANY_MACHO_MAGICS = (
+    b"\xcf\xfa\xed\xfe",
+    b"\xfe\xed\xfa\xcf",
+    b"\xce\xfa\xed\xfe",
+    b"\xfe\xed\xfa\xce",
+    b"\xca\xfe\xba\xbe",
+    b"\xbe\xba\xfe\xca",
+)
 
 
 def scan_elf_artifact(elf_path: Path) -> List[str]:
@@ -530,7 +538,7 @@ def audit_tree(
                         continue
                     elf_targets.append(cand.resolve())
                 elif cand.name.startswith(("test_", "bobcat", "bench_bobcat")) and (cand.stat().st_mode & 0o111):
-                    if cand.read_bytes()[:4] in (b"\x7fELF", MACHO64_LE):
+                    if cand.read_bytes()[:4] in (b"\x7fELF", *ANY_MACHO_MAGICS):
                         elf_targets.append(cand)
     for xelf in extra_elfs:
         elf_targets.append(xelf.resolve())
