@@ -261,15 +261,16 @@ int main() {
     const uint32_t variances[] = {0, 738, 739, 4096, 2097151, 2097152, 2097153,
                                   unit - 1, unit, unit + 1, UINT32_MAX};
     for (uint32_t v : variances) {
-        for (unsigned n = 7; n <= 17; ++n) {
-            int16_t in[17], ref[17]{};
+        const unsigned counts[] = {7, 8, 9, 15, 16, 17, 24, 31, 32, 33, 40, 56, 64, 65};
+        for (unsigned n : counts) {
+            int16_t in[65], ref[65]{};
             for (unsigned j = 0; j <= n; ++j) {
                 for (unsigned i = 0; i < n; ++i) in[i] = (i & 1) ? -32768 : 4096;
                 if (j < n) in[j] = static_cast<int16_t>(j % 3 == 0 ? 0 : j % 3 == 1 ? 1 : -4095);
                 bobcat::vara_hf::kVaraTableScalar.qrn_scale_tones(in, n, 4096, v, ref);
                 for (uint32_t ci = 0; ci < num_ctxs; ++ci) {
                     const auto *table = bobcat::vara_hf::resolve_vara_kernels(active_ctxs[ci].active_isa);
-                    int16_t got[17]{};
+                    int16_t got[65]{};
                     table->qrn_scale_tones(in, n, 4096, v, got);
                     CHECK(memcmp(got, ref, sizeof(ref)) == 0);
                 }

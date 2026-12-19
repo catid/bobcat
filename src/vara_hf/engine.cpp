@@ -2305,10 +2305,9 @@ static inline uint32_t median_abs9(const int16_t *rp) noexcept {
     auto sort3 = [](uint32_t &a, uint32_t &b, uint32_t &c) {
         const uint32_t lo = a < b ? a : b;
         const uint32_t hi = a > b ? a : b;
-        const uint32_t mid = hi < c ? hi : c;
+        a = lo < c ? lo : c;
+        b = c < lo ? lo : (c > hi ? hi : c);
         c = hi > c ? hi : c;
-        a = lo < mid ? lo : mid;
-        b = lo > mid ? lo : mid;
     };
     uint32_t a = magnitude(rp[0]), b = magnitude(rp[1]), c = magnitude(rp[2]);
     uint32_t d = magnitude(rp[3]), e = magnitude(rp[4]), f = magnitude(rp[5]);

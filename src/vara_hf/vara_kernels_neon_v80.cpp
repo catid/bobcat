@@ -48,21 +48,38 @@ static void qrn_scale_tones_neon(
     }
 
     // A tone with magnitude m saturates if m * 1549082005 >= v * 2^21.
-    // m * 512 >= v is a conservative sufficient condition. Only skip the
-    // exact scaling loop if the entire block, including clipping, qualifies.
+    // m * 512 >= v suffices even after clipping under the guard below.
+    // Keep four vectors live until the minimum proves the whole block
+    // saturates. On the first miss, scale the remaining suffix exactly.
     if ((tones & 7u) == 0u && variance_q24 <= 4096u * 512u && winsor_a >= 4096) {
-        uint16x8_t least = vdupq_n_u16(32768);
-        for (size_t j = 0; j < tones; j += 8) {
-            const int16x8_t y = vld1q_s16(matched_q12 + j);
-            least = vminq_u16(least, vreinterpretq_u16_s16(vabsq_s16(y)));
-        }
-        if (static_cast<uint32_t>(vminvq_u16(least)) * 512u >= variance_q24) {
-            for (size_t j = 0; j < tones; j += 8) {
-                const int16x8_t y = vld1q_s16(matched_q12 + j);
-                vst1q_s16(out_llrs_q8 + j, vbslq_s16(vcltzq_s16(y), vdupq_n_s16(-4096),
-                                                      vdupq_n_s16(4096)));
+        const auto magnitude = [](int16x8_t x) {
+            return vreinterpretq_u16_s16(vabsq_s16(x));
+        };
+        const auto saturated = [](int16x8_t x) {
+            return vbslq_s16(vcltzq_s16(x), vdupq_n_s16(-4096), vdupq_n_s16(4096));
+        };
+        for (; i + 32 <= tones; i += 32) {
+            const int16x8x4_t y = vld1q_s16_x4(matched_q12 + i);
+            const uint16x8_t a = vminq_u16(magnitude(y.val[0]), magnitude(y.val[1]));
+            const uint16x8_t b = vminq_u16(magnitude(y.val[2]), magnitude(y.val[3]));
+            if (vminvq_u16(vminq_u16(a, b)) * 512u < variance_q24) break;
+            for (unsigned k = 0; k < 4; ++k) {
+                vst1q_s16(out_llrs_q8 + i + 8 * k, saturated(y.val[k]));
             }
-            return;
+        }
+        if (i == tones) return;
+        // A short remainder has one to three complete vectors.
+        if (i + 32 > tones) {
+            uint16x8_t least = vdupq_n_u16(32768);
+            for (size_t j = i; j < tones; j += 8) {
+                least = vminq_u16(least, magnitude(vld1q_s16(matched_q12 + j)));
+            }
+            if (vminvq_u16(least) * 512u >= variance_q24) {
+                for (; i < tones; i += 8) {
+                    vst1q_s16(out_llrs_q8 + i, saturated(vld1q_s16(matched_q12 + i)));
+                }
+                return;
+            }
         }
     }
 
