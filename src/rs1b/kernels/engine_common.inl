@@ -987,6 +987,14 @@ __attribute__((noinline)) static inline void encode_batch64_sr4_scalar(
     }
 }
 
+template <typename B>
+static inline void dispatch_encode_batch64_sr_fast(
+    const Gf8Tables &gf, const Rs1bPlan &plan, size_t lanes, Rs1bBatch64Scratch *sc) noexcept {
+    if constexpr (B::has_batch64_sr_fast) {
+        B::encode_batch64_sr_fast(gf, plan, lanes, sc);
+    }
+}
+
 static void encode_batch64_aes_impl(
     const Gf8Tables &gf,
     const Rs1bPlan &plan,
@@ -1006,7 +1014,7 @@ static void encode_batch64_aes_impl(
     if (plan.is_self_reciprocal != 0u) {
         if constexpr (Backend::has_batch64_sr_fast) {
             if (r == 16u || r == 32u) {
-                Backend::encode_batch64_sr_fast(gf, plan, lanes, sc);
+                dispatch_encode_batch64_sr_fast<Backend>(gf, plan, lanes, sc);
                 return;
             }
         }
