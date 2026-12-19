@@ -1812,7 +1812,7 @@ def evaluate_csv_bundle(
             }
             if require_release_inventory and cand_is_release_v2:
                 mandatory_h0_inventory["H0_golay_m17_public_np"] = (
-                    "gaussian_q8_null", 3_000_000, 20, 1, None
+                    "gaussian_q8_null", 3_145_728, 20, 1, None
                 )
             hex64_re = re.compile(r"^[0-9a-f]{64}$")
 
@@ -1919,9 +1919,14 @@ def evaluate_csv_bundle(
                     errors.append(f"candidate/alarms.csv: missing mandatory H0 suite '{req_cell}'")
             if ("H0_golay_m17_public_np", "bobcat", "0") in c_a:
                 r_pub = c_a[("H0_golay_m17_public_np", "bobcat", "0")]
+                bad_pub_attempts = (
+                    int(r_pub["attempts"]) != 3_145_728
+                    if require_release_inventory
+                    else int(r_pub["attempts"]) < 3_000_000
+                )
                 if (
                     r_pub["law"] != "gaussian_q8_null"
-                    or int(r_pub["attempts"]) < 3_000_000
+                    or bad_pub_attempts
                     or int(r_pub["fa_bits"]) != 20
                     or int(r_pub["looks"]) != 1
                     or int(r_pub["calibration_id"]) != 0
@@ -1931,7 +1936,7 @@ def evaluate_csv_bundle(
                         f"(law={r_pub['law']}, attempts={r_pub['attempts']}, fa={r_pub['fa_bits']}, "
                         f"looks={r_pub['looks']}, cal={r_pub['calibration_id']})"
                     )
-                if require_release_inventory and int(r_pub["attempts"]) == 3_145_728:
+                if require_release_inventory:
                     if r_pub["input_hash"] != PINNED_H0_M17_PUBLIC_NP_3M_INPUT_HASH:
                         errors.append(
                             f"candidate/alarms.csv H0_golay_m17_public_np: input_hash {r_pub['input_hash']} != "
@@ -3939,10 +3944,23 @@ def run_selftest(repo_root: Path) -> int:
             "R4 P2-02: 28-digit Decimal multiplication rounded 3656.4999999999999999999999999 upward and failed to reject 3656.5 ns",
         )
 
-        for fast_wava_ns_per_job in (3600, 2048):
-            fast_wava_v2 = dict(rel_v2)
+        # R5-02: Anchor the synthetic WAVA baseline at a fixed 3656.5 ns/job (2632680/720) independent of
+        # repo_root/results/latency.csv so a refreshed Step-2 2048 ns WAVA results/*.csv never triggers a false
+        # 2048 -> 3600 (+75.8%) regression inside --self-test!
+        fixed_3656_wava_v2 = dict(rel_v2)
+        fixed_3656_wava_v2["latency.csv"] = _mutate_csv_rows(
+            rel_v2["latency.csv"],
+            LATENCY_COLS,
+            lambda r: (
+                (r.__setitem__("ns", "2632680") or _sync_lat_trace_hash(r))
+                if (r["cell"] == "A_wava_k9_64_4pass" and r["impl"] == "bobcat")
+                else True
+            ),
+        )
+        for fast_wava_ns_per_job in (3600, 2048, 1500):
+            fast_wava_v2 = dict(fixed_3656_wava_v2)
             fast_wava_v2["latency.csv"] = _mutate_csv_rows(
-                rel_v2["latency.csv"],
+                fixed_3656_wava_v2["latency.csv"],
                 LATENCY_COLS,
                 lambda r, v=fast_wava_ns_per_job: (
                     (r.__setitem__("ns", str(v * int(r["jobs"]))) or _sync_lat_trace_hash(r))
@@ -3955,8 +3973,8 @@ def run_selftest(repo_root: Path) -> int:
                 f"R4 P1-04: faster refreshed WAVA ({fast_wava_ns_per_job} ns/job) release_v2 bundle falsely failed",
             )
             expect(
-                not evaluate_csv_bundle(rel_v2, fast_wava_v2, {}, decimal.Decimal("5")),
-                f"R4 P1-04: faster WAVA ({fast_wava_ns_per_job} ns/job) vs release_v2 baseline falsely failed",
+                not evaluate_csv_bundle(fixed_3656_wava_v2, fast_wava_v2, {}, decimal.Decimal("5")),
+                f"R4 P1-04: faster WAVA ({fast_wava_ns_per_job} ns/job) vs fixed 3656.5 ns baseline falsely failed",
             )
 
         # R4 P0-01: (a) Contradictory outcome counters under unchanged decisions_hash -> MUST fail!
@@ -4138,6 +4156,27 @@ def run_selftest(repo_root: Path) -> int:
         expect(
             bool(evaluate_csv_bundle(mut_ref32_pub_h0, mut_ref32_pub_h0, {}, decimal.Decimal("5"))),
             "R4 P0-04: H0_golay_m17_public_np with non-canonical input_hash (ref_bits!=128) was not rejected",
+        )
+
+        # R5-01: attempts=3145729 with fake digests on H0_golay_m17_public_np -> MUST fail!
+        mut_att_pub_h0 = dict(rel_v2)
+        mut_att_pub_h0["alarms.csv"] = _mutate_csv_rows(
+            rel_v2["alarms.csv"],
+            ALARMS_COLS,
+            lambda r: (
+                (
+                    r.__setitem__("attempts", "3145729")
+                    or r.__setitem__("input_hash", "2" * 64)
+                    or r.__setitem__("decisions_hash", "3" * 64)
+                    or True
+                )
+                if r["cell"] == "H0_golay_m17_public_np"
+                else True
+            ),
+        )
+        expect(
+            bool(evaluate_csv_bundle(mut_att_pub_h0, mut_att_pub_h0, {}, decimal.Decimal("5"))),
+            "R5-01: H0_golay_m17_public_np with attempts=3145729 and fake digests bypassed exact 3,145,728 pin",
         )
 
         # R3 P2-03 & R4 P1-03: Standalone plotting script must reject orphan quality shards WITHOUT importing matplotlib/numpy!

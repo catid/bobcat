@@ -1378,7 +1378,7 @@ Entries give **minimum dB improvement** at **FER 0.01 / 0.001** against the name
 | M3 | FT8 rescue vs ft8_lib BP | 0.50 / 0.30 | 0.50 / 0.25 |
 | M3 | MSK80/90, FST101/74 and TC256 vs matched BP | 0.30 / 0.20 | 0.20 / 0.10 |
 | M3 | TC128 BP+OSD-3 vs flooding BP | 1.00 / 0.60 | 0.70 / 0.40 |
-| M3 | codec2 IDs 9–11 and 17 (DATAC0 release_v2 baseline: 0 wrong releases, +1.35 dB vs BP25; A floor 0.25 dB) vs BP, each | 0.15 / 0.05 | 0.10 (0.25 ID 17) / 0.00 |
+| M3 | codec2 IDs 9–11 and 17 (DATAC0 release_v2 baseline: 0 wrong releases, +1.14 dB vs BP25; A floor 0.25 dB) vs BP, each | 0.15 / 0.05 | 0.10 (0.25 ID 17) / 0.00 |
 | M3 | TC512 and codec2 IDs 12–16 and 18–22 BP vs frozen same-graph scalar | 0 / 0 | 0 / 0 |
 | M3 | HF control, either code vs matched hard-input decoding | 1.0 / 0.8 | 0.5 / 0.4 |
 | M3 | HF bulk k=512 R=1/2 vs hard RS(128,64) carrying the same `U_k` bytes, AWGN | 1.5 / 1.2 | 1.0 / 0.8 |
