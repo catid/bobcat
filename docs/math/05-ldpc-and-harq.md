@@ -69,7 +69,7 @@ When BP fails to converge or its candidate is rejected by `bobcat_verify` and re
 
 ## 2. QRN Impulse-Noise Robust Transform (`bobcat_vara_hf_qrn`, Theorem `56`)
 
-For nine pilots the [median network](../../code_math.md) finds the same order statistic using fixed comparisons. A whole symbol can use signed saturation when its smallest clipped magnitude guarantees saturation in every lane.
+For nine pilots the [median network](../../code_math.md) finds the same order statistic using fixed comparisons. Each group of full vectors can use signed saturation if its smallest clipped magnitude guarantees saturation in every lane.
 
 Atmospheric HF lightning impulses (`QRN`) inject extreme amplitude spikes that corrupt Gaussian LLR scaling if left unmitigated. For each OFDM symbol (`symbols` $`\in [1, 512]`$, `tones` $`\in [1, 256]`$, `pilots` $`\in [5, 64]`$), let $`r`$ be the lower median of widened absolute Q12 pilot residuals (after subtracting known pilots). With caller bounds $`1 \le v_{\mathrm{floor}} \le v_{\mathrm{nom}} \le 2^{28}`$ in Q24 variance units, `bobcat_vara_hf_qrn` computes:
 
