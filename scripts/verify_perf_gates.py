@@ -77,92 +77,506 @@ GOLDEN_COLS: Tuple[str, ...] = (
 )
 
 
-@functools.lru_cache(maxsize=512)
-def strip_c_comments_and_strings(text: str) -> str:
-    """Remove C/C++ comments, string/char literals, and #if 0 ... #endif dead blocks."""
-    out: List[str] = []
-    i = 0
-    n = len(text)
-    while i < n:
-        if text.startswith("//", i):
-            nl = text.find("\n", i + 2)
-            if nl == -1:
-                break
-            out.append("\n")
-            i = nl + 1
-        elif text.startswith("/*", i):
-            end = text.find("*/", i + 2)
-            if end == -1:
-                break
-            newlines = text.count("\n", i, end + 2)
-            out.append("\n" * newlines)
-            i = end + 2
-        elif text[i] in ('"', "'"):
-            q = text[i]
-            out.append(" ")
-            i += 1
-            while i < n and text[i] != q:
-                if text[i] == "\\" and i + 1 < n:
-                    i += 2
-                else:
-                    if text[i] == "\n":
-                        out.append("\n")
-                    i += 1
-            i += 1
-        else:
-            out.append(text[i])
-            i += 1
-    cleaned = "".join(out)
-
-    return _strip_dead_if0_blocks(cleaned)
-
-
 DEAD_IF_ELIF_SENTINEL = "#__BOBCAT_INVALID_DEAD_IF_ELIF__"
 UNCLOSED_DEAD_IF_SENTINEL = "#__BOBCAT_UNCLOSED_DEAD_IF__"
+UNSUPPORTED_PP_COND_SENTINEL = "#__BOBCAT_UNSUPPORTED_PP_COND__"
+
+ALLOWED_FIXED_PP_MACROS: Set[str] = {
+    "__x86_64__",
+    "_M_X64",
+    "__aarch64__",
+    "_M_ARM64",
+    "__linux__",
+    "__APPLE__",
+    "_WIN32",
+    "__STDC_HOSTED__",
+    "__GNUC__",
+    "__clang__",
+    "__cplusplus",
+    "__BYTE_ORDER__",
+    "__ORDER_LITTLE_ENDIAN__",
+    "__GFNI__",
+    "__SSE2__",
+    "__AVX__",
+    "HWCAP_ASIMD",
+    "BOBCAT_STATIC",
+    "BOBCAT_DLL",
+    "BOBCAT_BUILDING",
+    "BOBCAT_RS1B_HAS_TOWER16",
+    "BOBCAT_LDPC_USE_ZMM_GAUSS",
+    "BOBCAT_VARA_USE_GFNI",
+    "BOBCAT_WL_USE_GFNI",
+    "BOBCAT_GOLAY_AVX2_NS",
+    "BOBCAT_GOLAY_AVX512_NS",
+    "BOBCAT_GOLAY_KERN_NS",
+    "BOBCAT_STANDALONE_ADAPTER",
+}
 
 
-def _strip_dead_if0_blocks(cleaned: str) -> str:
-    """Strip exact `#if 0` / `#if defined(BOBCAT_STANDALONE_ADAPTER)` blocks; fail closed on `#elif`."""
-    lines_out: List[str] = []
-    if0_depth = 0
-    nested_if = 0
-    dead_if_re = re.compile(
-        r"^#\s*(?:if\s+0|if\s+defined\s*\(\s*BOBCAT_STANDALONE_ADAPTER\s*\)|ifdef\s+BOBCAT_STANDALONE_ADAPTER)\s*$"
-    )
-    for ln in cleaned.splitlines():
-        s = ln.strip()
-        if if0_depth == 0:
-            if dead_if_re.match(s):
-                if0_depth = 1
-                nested_if = 0
-                lines_out.append("")
-                continue
-            lines_out.append(ln)
-        else:
-            if re.match(r"^#\s*if(?:def|ndef)?\b", s):
-                nested_if += 1
-                lines_out.append("")
-            elif re.match(r"^#\s*endif\b", s):
-                if nested_if > 0:
-                    nested_if -= 1
+def _is_allowed_pp_macro(name: str) -> bool:
+    if name in ALLOWED_FIXED_PP_MACROS:
+        return True
+    if re.fullmatch(r"BOBCAT_HAS_[A-Z0-9_]+", name):
+        return True
+    if re.fullmatch(r"BOBCAT(?:_[A-Z0-9_]+)?_H(?:PP)?", name):
+        return True
+    return False
+
+
+def _tokenize_pp_expr(expr: str) -> Optional[List[Tuple[str, Any]]]:
+    tokens: List[Tuple[str, Any]] = []
+    i = 0
+    n = len(expr)
+    two_char_ops = ("&&", "||", "==", "!=", "<=", ">=", "<<", ">>")
+    one_char_ops = set("()!~+-*/%<>|&^?:")
+    while i < n:
+        if expr[i].isspace():
+            i += 1
+            continue
+        matched_two = False
+        for op2 in two_char_ops:
+            if expr.startswith(op2, i):
+                tokens.append(("OP", op2))
+                i += 2
+                matched_two = True
+                break
+        if matched_two:
+            continue
+        if expr[i] in one_char_ops:
+            tokens.append(("OP", expr[i]))
+            i += 1
+            continue
+        m_num = re.match(r"(?:0[xX][0-9A-Fa-f]+|\d+)[uUlL]*", expr[i:])
+        if m_num:
+            raw_num = m_num.group(0)
+            end_num = i + len(raw_num)
+            if end_num < n and (expr[end_num].isalnum() or expr[end_num] == "_"):
+                return None
+            val = int(raw_num.rstrip("uUlL"), 0)
+            tokens.append(("INT", val))
+            i = end_num
+            continue
+        m_id = re.match(r"[A-Za-z_][A-Za-z0-9_]*", expr[i:])
+        if m_id:
+            ident = m_id.group(0)
+            i += len(ident)
+            if ident == "true":
+                tokens.append(("INT", 1))
+            elif ident == "false":
+                tokens.append(("INT", 0))
+            elif ident == "defined":
+                while i < n and expr[i].isspace():
+                    i += 1
+                if i < n and expr[i] == "(":
+                    i += 1
+                    while i < n and expr[i].isspace():
+                        i += 1
+                    m_arg = re.match(r"[A-Za-z_][A-Za-z0-9_]*", expr[i:])
+                    if not m_arg:
+                        return None
+                    arg_name = m_arg.group(0)
+                    i += len(arg_name)
+                    while i < n and expr[i].isspace():
+                        i += 1
+                    if i >= n or expr[i] != ")":
+                        return None
+                    i += 1
                 else:
-                    if0_depth = 0
-                lines_out.append("")
-            elif re.match(r"^#\s*else\b", s) and nested_if == 0:
-                if0_depth = 0
-                lines_out.append("")
-            elif re.match(r"^#\s*elif\b", s) and nested_if == 0:
-                # Never silently discard an `#elif` branch: emit fail-closed sentinel and keep body live.
-                if0_depth = 0
-                lines_out.append(DEAD_IF_ELIF_SENTINEL)
+                    m_arg = re.match(r"[A-Za-z_][A-Za-z0-9_]*", expr[i:])
+                    if not m_arg:
+                        return None
+                    arg_name = m_arg.group(0)
+                    i += len(arg_name)
+                if not _is_allowed_pp_macro(arg_name):
+                    return None
+                tokens.append(("DEFINED", arg_name))
+            else:
+                if i < n and expr[i] == "(":
+                    return None
+                if not _is_allowed_pp_macro(ident):
+                    return None
+                tokens.append(("IDENT", ident))
+            continue
+        return None
+    return tokens if tokens else None
+
+
+def _eval_pp_tokens(tokens: List[Tuple[str, Any]], env: Dict[str, Optional[int]]) -> Optional[int]:
+    pos = 0
+    n = len(tokens)
+
+    def peek() -> Optional[Tuple[str, Any]]:
+        return tokens[pos] if pos < n else None
+
+    def parse_ternary() -> int:
+        nonlocal pos
+        cond = parse_lor()
+        if peek() == ("OP", "?"):
+            pos += 1
+            t_val = parse_ternary()
+            if peek() != ("OP", ":"):
+                raise ValueError("missing ':' in ternary")
+            pos += 1
+            f_val = parse_ternary()
+            return t_val if cond != 0 else f_val
+        return cond
+
+    def parse_lor() -> int:
+        nonlocal pos
+        v = parse_land()
+        while peek() == ("OP", "||"):
+            pos += 1
+            rhs = parse_land()
+            v = 1 if (v != 0 or rhs != 0) else 0
+        return v
+
+    def parse_land() -> int:
+        nonlocal pos
+        v = parse_bor()
+        while peek() == ("OP", "&&"):
+            pos += 1
+            rhs = parse_bor()
+            v = 1 if (v != 0 and rhs != 0) else 0
+        return v
+
+    def parse_bor() -> int:
+        nonlocal pos
+        v = parse_bxor()
+        while peek() == ("OP", "|"):
+            pos += 1
+            v = v | parse_bxor()
+        return v
+
+    def parse_bxor() -> int:
+        nonlocal pos
+        v = parse_band()
+        while peek() == ("OP", "^"):
+            pos += 1
+            v = v ^ parse_band()
+        return v
+
+    def parse_band() -> int:
+        nonlocal pos
+        v = parse_eq()
+        while peek() == ("OP", "&"):
+            pos += 1
+            v = v & parse_eq()
+        return v
+
+    def parse_eq() -> int:
+        nonlocal pos
+        v = parse_rel()
+        while peek() in (("OP", "=="), ("OP", "!=")):
+            op = tokens[pos][1]
+            pos += 1
+            rhs = parse_rel()
+            v = int(v == rhs) if op == "==" else int(v != rhs)
+        return v
+
+    def parse_rel() -> int:
+        nonlocal pos
+        v = parse_shift()
+        while peek() in (("OP", "<"), ("OP", "<="), ("OP", ">"), ("OP", ">=")):
+            op = tokens[pos][1]
+            pos += 1
+            rhs = parse_shift()
+            if op == "<":
+                v = int(v < rhs)
+            elif op == "<=":
+                v = int(v <= rhs)
+            elif op == ">":
+                v = int(v > rhs)
+            else:
+                v = int(v >= rhs)
+        return v
+
+    def parse_shift() -> int:
+        nonlocal pos
+        v = parse_add()
+        while peek() in (("OP", "<<"), ("OP", ">>")):
+            op = tokens[pos][1]
+            pos += 1
+            rhs = parse_add()
+            if rhs < 0 or rhs > 63:
+                raise ValueError("shift out of range")
+            v = (v << rhs) if op == "<<" else (v >> rhs)
+        return v
+
+    def parse_add() -> int:
+        nonlocal pos
+        v = parse_mul()
+        while peek() in (("OP", "+"), ("OP", "-")):
+            op = tokens[pos][1]
+            pos += 1
+            rhs = parse_mul()
+            v = (v + rhs) if op == "+" else (v - rhs)
+        return v
+
+    def parse_mul() -> int:
+        nonlocal pos
+        v = parse_unary()
+        while peek() in (("OP", "*"), ("OP", "/"), ("OP", "%")):
+            op = tokens[pos][1]
+            pos += 1
+            rhs = parse_unary()
+            if op == "*":
+                v = v * rhs
+            else:
+                if rhs == 0:
+                    raise ValueError("div by zero")
+                v = int(v / rhs) if op == "/" else (v - int(v / rhs) * rhs)
+        return v
+
+    def parse_unary() -> int:
+        nonlocal pos
+        tk = peek()
+        if tk in (("OP", "+"), ("OP", "-"), ("OP", "!"), ("OP", "~")):
+            op = tk[1]
+            pos += 1
+            u = parse_unary()
+            if op == "+":
+                return +u
+            if op == "-":
+                return -u
+            if op == "!":
+                return 1 if u == 0 else 0
+            return ~u
+        return parse_primary()
+
+    def parse_primary() -> int:
+        nonlocal pos
+        tk = peek()
+        if tk is None:
+            raise ValueError("unexpected EOF")
+        if tk == ("OP", "("):
+            pos += 1
+            v = parse_ternary()
+            if peek() != ("OP", ")"):
+                raise ValueError("unclosed '('")
+            pos += 1
+            return v
+        if tk[0] == "INT":
+            pos += 1
+            return int(tk[1])
+        if tk[0] == "DEFINED":
+            pos += 1
+            return 1 if env.get(str(tk[1])) is not None else 0
+        if tk[0] == "IDENT":
+            pos += 1
+            mv = env.get(str(tk[1]))
+            return 0 if mv is None else int(mv)
+        raise ValueError(f"unexpected token {tk}")
+
+    try:
+        res = parse_ternary()
+    except ValueError:
+        return None
+    if pos != n:
+        return None
+    return res
+
+
+@functools.lru_cache(maxsize=1024)
+def _classify_pp_conditional(directive: str, expr: str, is_cpp_tu: bool) -> str:
+    """Classify `#if`/`#elif`/`#ifdef`/`#ifndef` into 'DEAD' | 'ALWAYS_LIVE' | 'MAYBE_LIVE' | 'UNSUPPORTED'."""
+    s = expr.strip()
+    if not s:
+        return "UNSUPPORTED"
+    if directive in ("ifdef", "ifndef"):
+        if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", s) or not _is_allowed_pp_macro(s):
+            return "UNSUPPORTED"
+        if s == "BOBCAT_STANDALONE_ADAPTER":
+            return "DEAD" if directive == "ifdef" else "ALWAYS_LIVE"
+        if s == "__cplusplus" and is_cpp_tu:
+            return "ALWAYS_LIVE" if directive == "ifdef" else "DEAD"
+        return "MAYBE_LIVE"
+
+    toks = _tokenize_pp_expr(s)
+    if toks is None:
+        return "UNSUPPORTED"
+    free_vars = sorted({str(v) for kind, v in toks if kind in ("DEFINED", "IDENT") and v != "BOBCAT_STANDALONE_ADAPTER"})
+    if is_cpp_tu and "__cplusplus" in free_vars:
+        free_vars.remove("__cplusplus")
+    if len(free_vars) > 8:
+        return "UNSUPPORTED"
+
+    domains: List[Tuple[Optional[int], ...]] = []
+    for fv in free_vars:
+        if fv == "__GNUC__":
+            domains.append((None, 13, 14))
+        elif fv in ("__BYTE_ORDER__", "__ORDER_LITTLE_ENDIAN__"):
+            domains.append((None, 1234))
+        elif fv == "__cplusplus":
+            domains.append((None, 202002))
+        else:
+            domains.append((None, 1))
+
+    seen_true = False
+    seen_false = False
+
+    def _rec(idx: int, cur_env: Dict[str, Optional[int]]) -> bool:
+        nonlocal seen_true, seen_false
+        if idx == len(free_vars):
+            is_x86 = (cur_env.get("__x86_64__") is not None) or (cur_env.get("_M_X64") is not None)
+            is_arm = (cur_env.get("__aarch64__") is not None) or (cur_env.get("_M_ARM64") is not None)
+            if is_x86 and is_arm:
+                return True
+            os_cnt = sum(1 for k in ("__linux__", "__APPLE__", "_WIN32") if cur_env.get(k) is not None)
+            if os_cnt > 1:
+                return True
+            val = _eval_pp_tokens(toks, cur_env)
+            if val is None:
+                return False
+            if val != 0:
+                seen_true = True
+            else:
+                seen_false = True
+            return True
+        fv = free_vars[idx]
+        for dv in domains[idx]:
+            cur_env[fv] = dv
+            if not _rec(idx + 1, cur_env):
+                return False
+        return True
+
+    init_env: Dict[str, Optional[int]] = {"BOBCAT_STANDALONE_ADAPTER": None}
+    if is_cpp_tu:
+        init_env["__cplusplus"] = 202002
+    if not _rec(0, init_env):
+        return "UNSUPPORTED"
+    if not seen_true and not seen_false:
+        return "UNSUPPORTED"
+    if not seen_true:
+        return "DEAD"
+    if not seen_false:
+        return "ALWAYS_LIVE"
+    return "MAYBE_LIVE"
+
+
+def _join_pp_backslash_continuations(no_comments_text: str) -> str:
+    """Join physical backslash-continued `#...` directive lines while preserving total newline count."""
+    raw_lines = no_comments_text.splitlines()
+    out_lines: List[str] = []
+    i = 0
+    n = len(raw_lines)
+    while i < n:
+        ln = raw_lines[i]
+        if ln.lstrip().startswith("#") and ln.endswith("\\"):
+            acc = [ln[:-1]]
+            pad_blank = 0
+            i += 1
+            while i < n:
+                nxt = raw_lines[i]
+                pad_blank += 1
+                if nxt.endswith("\\"):
+                    acc.append(nxt[:-1])
+                    i += 1
+                else:
+                    acc.append(nxt)
+                    i += 1
+                    break
+            out_lines.append(" ".join(acc))
+            out_lines.extend([""] * pad_blank)
+        else:
+            out_lines.append(ln)
+            i += 1
+    return "\n".join(out_lines)
+
+
+def _strip_dead_if0_blocks(cleaned: str, is_cpp_tu: bool = False) -> str:
+    """Evaluate `#if`/`#ifdef`/`#ifndef`/`#elif`/`#else`/`#endif` stack; strip dead branches & fail closed on `#elif` after dead `#if` or unsupported conditionals."""
+    joined = _join_pp_backslash_continuations(cleaned)
+    lines_out: List[str] = []
+    stack: List[List[bool]] = []
+    pp_re = re.compile(r"^#\s*(if|ifdef|ifndef|elif|else|endif)\b(.*)$")
+    for ln in joined.splitlines():
+        s = ln.strip()
+        m_pp = pp_re.match(s)
+        if not m_pp:
+            if not stack or stack[-1][4]:
+                lines_out.append(ln)
             else:
                 lines_out.append("")
-    if if0_depth != 0:
+            continue
+        kw, rest = m_pp.group(1), m_pp.group(2).strip()
+        parent_active = True if not stack else stack[-1][4]
+        if kw in ("if", "ifdef", "ifndef"):
+            if not parent_active:
+                stack.append([False, False, False, False, False])
+                lines_out.append("")
+            else:
+                cls = _classify_pp_conditional(kw, rest, is_cpp_tu)
+                if cls == "UNSUPPORTED":
+                    stack.append([True, False, False, False, True])
+                    lines_out.append(UNSUPPORTED_PP_COND_SENTINEL)
+                elif cls == "DEAD":
+                    stack.append([True, True, False, False, False])
+                    lines_out.append("")
+                elif cls == "ALWAYS_LIVE":
+                    stack.append([True, False, True, False, True])
+                    lines_out.append("")
+                else:
+                    stack.append([True, False, False, False, True])
+                    lines_out.append(ln)
+        elif kw == "elif":
+            if not stack or stack[-1][3]:
+                lines_out.append(UNSUPPORTED_PP_COND_SENTINEL)
+                continue
+            fr = stack[-1]
+            if not fr[0]:
+                lines_out.append("")
+                continue
+            if fr[1]:
+                fr[4] = True
+                lines_out.append(DEAD_IF_ELIF_SENTINEL)
+                continue
+            cls = _classify_pp_conditional("elif", rest, is_cpp_tu)
+            if cls == "UNSUPPORTED":
+                fr[4] = True
+                lines_out.append(UNSUPPORTED_PP_COND_SENTINEL)
+            elif fr[2] or cls == "DEAD":
+                fr[4] = False
+                lines_out.append("")
+            elif cls == "ALWAYS_LIVE":
+                fr[2] = True
+                fr[4] = True
+                lines_out.append(ln)
+            else:
+                fr[4] = True
+                lines_out.append(ln)
+        elif kw == "else":
+            if not stack or stack[-1][3] or rest != "":
+                lines_out.append(UNSUPPORTED_PP_COND_SENTINEL)
+                continue
+            fr = stack[-1]
+            fr[3] = True
+            if not fr[0]:
+                fr[4] = False
+                lines_out.append("")
+            elif fr[2]:
+                fr[4] = False
+                lines_out.append("")
+            elif fr[1]:
+                fr[4] = True
+                lines_out.append("")
+            else:
+                fr[4] = True
+                lines_out.append(ln)
+        elif kw == "endif":
+            if not stack or rest != "":
+                lines_out.append(UNSUPPORTED_PP_COND_SENTINEL)
+                continue
+            fr = stack.pop()
+            if fr[0] and not fr[1] and not fr[2]:
+                lines_out.append(ln)
+            else:
+                lines_out.append("")
+    if stack:
         lines_out.append(UNCLOSED_DEAD_IF_SENTINEL)
     return "\n".join(lines_out)
 
 
-@functools.lru_cache(maxsize=256)
+@functools.lru_cache(maxsize=512)
 def strip_c_comments_only_keep_strings(text: str) -> str:
     """Remove C/C++ comments ONLY (preserving all preprocessor directives and string/char literals)."""
     out: List[str] = []
@@ -202,10 +616,18 @@ def strip_c_comments_only_keep_strings(text: str) -> str:
     return "".join(out)
 
 
-@functools.lru_cache(maxsize=256)
-def strip_c_comments_keep_strings(text: str) -> str:
-    """Remove C/C++ comments and dead `#if 0` blocks while preserving string/char literals."""
-    return _strip_dead_if0_blocks(strip_c_comments_only_keep_strings(text))
+@functools.lru_cache(maxsize=512)
+def strip_c_comments_keep_strings(text: str, is_cpp_tu: bool = False) -> str:
+    """Remove C/C++ comments and dead `#if` blocks while preserving string/char literals."""
+    return _strip_dead_if0_blocks(strip_c_comments_only_keep_strings(text), is_cpp_tu=is_cpp_tu)
+
+
+@functools.lru_cache(maxsize=512)
+def strip_c_comments_and_strings(text: str, is_cpp_tu: bool = False) -> str:
+    """Remove C/C++ comments, string/char literals, and dead `#if` blocks."""
+    no_comments = strip_c_comments_only_keep_strings(text)
+    no_strings = _strip_c_string_literals_only(no_comments)
+    return _strip_dead_if0_blocks(no_strings, is_cpp_tu=is_cpp_tu)
 
 
 def _strip_c_string_literals_only(no_comments_text: str) -> str:
@@ -726,15 +1148,110 @@ def compute_kernel_table_slot_offsets_lp64(full_struct_body_clean: str) -> Tuple
 
 
 EXTERN_C_MARKER = "__bobcat_extern_c_linkage__"
+EXTERN_NON_C_MARKER = "__bobcat_extern_non_c_linkage__"
 
 
-def prepare_cpp_for_callgraph(raw_text: str) -> Tuple[str, List[str]]:
-    """Strip comments & dead `#if 0` blocks, tag exact `extern "C"` linkage before stripping string literals."""
+def _strip_balanced_angles_and_attrs(s: str) -> str:
+    """Strip balanced `[[...]]` attributes and `<...>` template argument/parameter lists (respecting nested parens)."""
+    out: List[str] = []
+    i = 0
+    n = len(s)
+    while i < n:
+        if s.startswith("[[", i):
+            b_depth = 2
+            i += 2
+            while i < n and b_depth > 0:
+                if s[i] == "[":
+                    b_depth += 1
+                elif s[i] == "]":
+                    b_depth -= 1
+                i += 1
+            out.append(" ")
+            continue
+        if s[i] == "<" and not s.startswith("<<", i) and not s.startswith("<=", i):
+            a_depth = 1
+            p_depth = 0
+            i += 1
+            while i < n and a_depth > 0:
+                ch = s[i]
+                if ch in "([":
+                    p_depth += 1
+                elif ch in ")]" and p_depth > 0:
+                    p_depth -= 1
+                elif p_depth == 0:
+                    if ch == "<" and not s.startswith("<<", i) and not s.startswith("<=", i):
+                        a_depth += 1
+                    elif ch == ">" and not s.startswith(">=", i):
+                        a_depth -= 1
+                i += 1
+            out.append(" ")
+            continue
+        out.append(s[i])
+        i += 1
+    return "".join(out)
+
+
+def _truncate_top_level_trailing_return(s: str) -> str:
+    """Truncate C++11/20 top-level `-> RetType` after the parameter list."""
+    p_depth = 0
+    b_depth = 0
+    a_depth = 0
+    seen_top_close_paren = False
+    i = 0
+    n = len(s)
+    while i < n:
+        ch = s[i]
+        if ch == "(":
+            p_depth += 1
+        elif ch == ")":
+            if p_depth > 0:
+                p_depth -= 1
+                if p_depth == 0 and b_depth == 0 and a_depth == 0:
+                    seen_top_close_paren = True
+        elif ch == "[":
+            b_depth += 1
+        elif ch == "]" and b_depth > 0:
+            b_depth -= 1
+        elif p_depth == 0 and b_depth == 0:
+            if seen_top_close_paren and a_depth == 0 and s.startswith("->", i):
+                return s[:i].rstrip()
+            if ch == "<" and not s.startswith("<<", i) and not s.startswith("<=", i):
+                a_depth += 1
+            elif ch == ">" and a_depth > 0 and not s.startswith(">=", i):
+                a_depth -= 1
+        i += 1
+    return s
+
+
+def prepare_cpp_for_callgraph(raw_text: str, file_kind: str = "cpp") -> Tuple[str, List[str]]:
+    """Strip comments, dead `#if` blocks & all preprocessor lines, then tag `extern "C"` vs `extern "C++"`."""
     errs: List[str] = []
-    if EXTERN_C_MARKER in raw_text:
-        errs.append(f"Reserved internal token '{EXTERN_C_MARKER}' found in source")
-    no_comments = strip_c_comments_keep_strings(raw_text)
-    tagged = re.sub(r'\bextern\s+"C"(?!\s*")', EXTERN_C_MARKER, no_comments)
+    if EXTERN_C_MARKER in raw_text or EXTERN_NON_C_MARKER in raw_text:
+        errs.append("Reserved internal extern-linkage marker token found in source")
+    is_cpp_mode = file_kind != "c"
+    no_comments = strip_c_comments_keep_strings(raw_text, is_cpp_tu=is_cpp_mode)
+
+    non_pp_lines: List[str] = []
+    for ln in _join_pp_backslash_continuations(no_comments).splitlines():
+        s_ln = ln.strip()
+        if s_ln.startswith("#"):
+            if s_ln not in (DEAD_IF_ELIF_SENTINEL, UNCLOSED_DEAD_IF_SENTINEL, UNSUPPORTED_PP_COND_SENTINEL):
+                m_def = re.match(r"^#\s*define\s+([A-Za-z_][A-Za-z0-9_]*)\b(.*)$", s_ln)
+                if m_def and re.search(r"\bextern\b", m_def.group(2)):
+                    errs.append(f"Macro '{m_def.group(1)}' aliasing 'extern' linkage is forbidden in production source")
+            non_pp_lines.append("")
+        else:
+            non_pp_lines.append(ln)
+    no_pp = "\n".join(non_pp_lines)
+
+    def _tag_extern_spec(m_ext: re.Match[str]) -> str:
+        parts = re.findall(r'"([^"]*)"', m_ext.group(1))
+        if len(parts) > 1:
+            errs.append("Adjacent concatenated string literals in extern linkage specification are forbidden")
+            return EXTERN_NON_C_MARKER
+        return EXTERN_C_MARKER if parts == ["C"] else EXTERN_NON_C_MARKER
+
+    tagged = re.sub(r'\bextern\s+("[^"]*"(?:\s*"[^"]*")*)', _tag_extern_spec, no_pp)
     return _strip_c_string_literals_only(tagged), errs
 
 
@@ -760,12 +1277,13 @@ def _visible_ns_variants(ns_tup: Tuple[str, ...]) -> List[Tuple[str, ...]]:
 
 def extract_cpp_functions_for_callgraph(
     prepared_text: str,
-    is_cpp_tu: bool = True,
+    file_kind: str = "cpp",
 ) -> Tuple[List[Tuple[Tuple[str, ...], str, bool, bool, str]], List[str]]:
-    """Extract (enclosing_ns_tuple, fn_name, is_tu_local, is_global_extern_c, fn_body) across C++ scopes."""
+    """Extract (enclosing_ns_tuple, fn_name, is_tu_local, is_global_extern_c, fn_body) across C/C++ scopes."""
     funcs: List[Tuple[Tuple[str, ...], str, bool, bool, str]] = []
     errs: List[str] = []
     anon_counter = 0
+    is_compiled_tu = file_kind in ("cpp", "c")
 
     def _walk_scope(
         region: str,
@@ -806,18 +1324,20 @@ def extract_cpp_functions_for_callgraph(
                 i = j
                 continue
 
-            # 1b. Non-C linkage block (e.g. extern "C++" { ... })
-            if re.search(r"\bextern\b\s*$", hdr):
+            # 1b. Explicit non-C linkage block (e.g. extern "C++" { ... })
+            if re.search(rf"\b(?:{EXTERN_NON_C_MARKER}|extern)\s*$", hdr):
                 _walk_scope(inner, ns_prefix, in_anon_ns, False)
                 i = j
                 continue
 
-            # 2. [inline] namespace [a::b] { ... } (always C++ namespace scope, never global C ABI root)
+            # 2. [inline] namespace [a::b] { ... }
             m_ns = re.search(r"\b(inline\s+)?namespace(?:\s+([A-Za-z_][A-Za-z0-9_:]*))?\s*$", hdr)
             if m_ns and "(" not in hdr:
                 is_inl_ns = bool(m_ns.group(1))
                 raw_ns = m_ns.group(2)
                 if not raw_ns:
+                    if file_kind == "header":
+                        errs.append("Anonymous namespace inside header file is forbidden")
                     aid = anon_counter
                     anon_counter += 1
                     _walk_scope(inner, ns_prefix + (f"<anon#{aid}>",), True, False)
@@ -838,18 +1358,23 @@ def extract_cpp_functions_for_callgraph(
                 continue
 
             # 4a. Namespace/type-scope callable lambda variable `auto invoke = [...](...) { ... }`
-            if "=" in hdr and "[" in hdr:
-                m_lam_var = re.search(r"\b([A-Za-z_][A-Za-z0-9_]*)\s*=\s*\[", hdr)
+            hdr_clean_top = _strip_balanced_angles_and_attrs(hdr)
+            if "=" in hdr_clean_top and "[" in hdr_clean_top:
+                m_lam_var = re.search(r"\b([A-Za-z_][A-Za-z0-9_]*)\s*=\s*\[", hdr_clean_top)
                 if m_lam_var and m_lam_var.group(1) not in CPP_CALLGRAPH_KEYWORDS:
                     lam_name = m_lam_var.group(1)
-                    is_static_l = bool(re.search(r"\bstatic\b", hdr[: m_lam_var.start()]))
-                    tu_local_l = is_cpp_tu and (in_anon_ns or is_static_l or not bool(re.search(r"\binline\b", hdr[: m_lam_var.start()])))
+                    is_static_l = bool(re.search(r"\bstatic\b", hdr_clean_top[: m_lam_var.start()]))
+                    tu_local_l = is_compiled_tu and (
+                        in_anon_ns
+                        or is_static_l
+                        or not bool(re.search(r"\binline\b", hdr_clean_top[: m_lam_var.start()]))
+                    )
                     funcs.append((ns_prefix, lam_name, tu_local_l, False, inner))
                     i = j
                     continue
 
-            # 4b. Function/method definition (peel trailing noexcept(...) / __attribute__((...)) first)
-            scan_hdr = hdr
+            # 4b. Function/method/template-function definition
+            scan_hdr = _truncate_top_level_trailing_return(hdr)
             while True:
                 cp_tmp = scan_hdr.rfind(")")
                 if cp_tmp == -1:
@@ -866,7 +1391,7 @@ def extract_cpp_functions_for_callgraph(
                     break
                 op_tmp = kt + 1
                 pref_tmp = scan_hdr[:op_tmp].rstrip()
-                m_spec = re.search(r"\b(noexcept|__attribute__|__attribute|throw|alignas)\s*$", pref_tmp)
+                m_spec = re.search(r"\b(noexcept|__attribute__|__attribute|throw|alignas|requires)\s*$", pref_tmp)
                 if m_spec:
                     scan_hdr = pref_tmp[: m_spec.start()].rstrip() + " " + scan_hdr[cp_tmp + 1 :].lstrip()
                     continue
@@ -885,30 +1410,41 @@ def extract_cpp_functions_for_callgraph(
                 if pdepth == 0:
                     open_p = k + 1
                     before_p = scan_hdr[:open_p].rstrip()
+                    before_p_clean = _strip_balanced_angles_and_attrs(before_p).rstrip()
                     m_fn = re.search(
                         r"(?:\(\s*)?((?:[A-Za-z_][A-Za-z0-9_]*::)*)([A-Za-z_][A-Za-z0-9_]*)(?:\s*\))?\s*$",
-                        before_p,
+                        before_p_clean,
                     )
                     if (
                         m_fn
                         and m_fn.group(2) not in CPP_CALLGRAPH_KEYWORDS
-                        and not re.search(r"\b(?:namespace|typedef|using)\b", before_p)
-                        and "=" not in before_p
+                        and not re.search(r"\b(?:namespace|typedef|using)\b", before_p_clean)
+                        and "=" not in before_p_clean
                     ):
                         extra_q = tuple(seg for seg in m_fn.group(1).split("::") if seg)
                         fn_name = m_fn.group(2)
-                        has_inline_extern_c = bool(re.search(rf"\b{EXTERN_C_MARKER}\b", before_p))
+                        has_inline_extern_c = bool(re.search(rf"\b{EXTERN_C_MARKER}\b", before_p_clean))
+                        has_inline_extern_non_c = bool(re.search(rf"\b{EXTERN_NON_C_MARKER}\b", before_p_clean))
+                        if has_inline_extern_c and has_inline_extern_non_c:
+                            errs.append(f"Conflicting extern linkage specifiers on function '{fn_name}'")
                         if has_inline_extern_c and (ns_prefix != () or in_anon_ns or extra_q != ()):
                             errs.append(f"extern \"C\" function '{fn_name}' inside a C++ namespace/type scope is forbidden")
                         full_ns = ns_prefix + extra_q
-                        is_static = bool(re.search(r"\bstatic\b", before_p))
-                        is_template = bool(re.search(r"\btemplate\b", before_p))
-                        tu_local = is_cpp_tu and (in_anon_ns or is_static)
+                        is_static = bool(re.search(r"\bstatic\b", before_p_clean))
+                        is_template = bool(re.search(r"\btemplate\b", before_p_clean))
+                        tu_local = (not is_compiled_tu and in_anon_ns) or (is_compiled_tu and (in_anon_ns or is_static))
+                        if has_inline_extern_non_c or (has_inline_extern_c and has_inline_extern_non_c):
+                            effective_extern_c = False
+                        elif has_inline_extern_c:
+                            effective_extern_c = True
+                        else:
+                            effective_extern_c = (file_kind == "c") or in_extern_c_block
                         is_global_extern_c = (
-                            full_ns == ()
+                            is_compiled_tu
+                            and full_ns == ()
                             and not tu_local
                             and not is_template
-                            and (not is_cpp_tu or in_extern_c_block or has_inline_extern_c)
+                            and effective_extern_c
                         )
                         funcs.append((full_ns, fn_name, tu_local, is_global_extern_c, inner))
                         i = j
@@ -1269,18 +1805,19 @@ def check_source_map(files: Dict[str, str]) -> List[str]:
     # Verify >= 1 live non-test, non-#if-0, non-kernel-TU production caller for EVERY slot in src/,
     # AND transitive call-graph reachability from public_roots to each declared internal_caller!
     prod_non_kernel: Dict[str, str] = {
-        pk: strip_c_comments_and_strings(cv)
+        pk: strip_c_comments_and_strings(cv, is_cpp_tu=not pk.endswith(".c"))
         for pk, cv in files.items()
-        if pk.startswith("src/") and not _is_kernel_tu_path(pk) and pk.endswith(".cpp")
+        if pk.startswith("src/") and not _is_kernel_tu_path(pk) and pk.endswith((".c", ".cpp"))
     }
     cg_files: Dict[str, str] = {
-        pk: strip_c_comments_and_strings(cv)
+        pk: strip_c_comments_and_strings(cv, is_cpp_tu=not pk.endswith(".c"))
         for pk, cv in files.items()
         if pk.startswith("src/")
         and not _is_kernel_tu_path(pk)
         and "/kernels/" not in pk
         and not pk.endswith(("_common.hpp",))
-        and pk.endswith((".cpp", ".hpp", ".h"))
+        and not pk.startswith("src/generated/")
+        and pk.endswith((".c", ".cpp", ".hpp", ".h"))
     }
     call_tok_re = re.compile(
         r"(?<![.>A-Za-z0-9_])(::)?((?:[A-Za-z_][A-Za-z0-9_]*::)*)([A-Za-z_][A-Za-z0-9_]*)\s*\("
@@ -1289,14 +1826,19 @@ def check_source_map(files: Dict[str, str]) -> List[str]:
         if (cm_path == "CMakeLists.txt" or cm_path.startswith("cmake/")) and "BOBCAT_STANDALONE_ADAPTER" in cm_txt:
             errors.append(f"{cm_path}: BOBCAT_STANDALONE_ADAPTER must never be defined in production CMake builds")
         if cm_path.startswith(("src/", "include/")) and cm_path.endswith((".h", ".hpp", ".c", ".cpp", ".inl", ".inc")):
-            sc_chk = strip_c_comments_and_strings(cm_txt)
+            is_cpp_chk = cm_path.startswith("src/") and not cm_path.endswith(".c")
+            sc_chk = strip_c_comments_and_strings(cm_txt, is_cpp_tu=is_cpp_chk)
             if DEAD_IF_ELIF_SENTINEL in sc_chk:
                 errors.append(
                     f"{cm_path}: unsupported '#elif' on dead '#if 0' / 'BOBCAT_STANDALONE_ADAPTER' conditional"
                 )
             if UNCLOSED_DEAD_IF_SENTINEL in sc_chk:
                 errors.append(
-                    f"{cm_path}: unclosed '#if 0' / 'BOBCAT_STANDALONE_ADAPTER' conditional"
+                    f"{cm_path}: unclosed preprocessor '#if' / '#ifdef' / '#ifndef' conditional"
+                )
+            if UNSUPPORTED_PP_COND_SENTINEL in sc_chk:
+                errors.append(
+                    f"{cm_path}: unsupported or malformed preprocessor conditional directive"
                 )
 
     cg_nodes: List[Tuple[str, Tuple[str, ...], str, bool, bool, str, Set[Tuple[bool, Tuple[str, ...], str]]]] = []
@@ -1304,15 +1846,20 @@ def check_source_map(files: Dict[str, str]) -> List[str]:
     cg_by_file_qname: Dict[Tuple[str, Tuple[str, ...]], List[int]] = {}
     cg_public_roots: Dict[str, List[int]] = {}
     for pk in sorted(cg_files.keys()):
-        prep_body, prep_errs = prepare_cpp_for_callgraph(files[pk])
+        if pk.endswith(".cpp"):
+            fkind = "cpp"
+        elif pk.endswith(".c"):
+            fkind = "c"
+        else:
+            fkind = "header"
+        prep_body, prep_errs = prepare_cpp_for_callgraph(files[pk], file_kind=fkind)
         for pe in prep_errs:
             errors.append(f"{pk}: {pe}")
         if re.search(r"\busing\s+namespace\b", prep_body):
             errors.append(f"{pk}: 'using namespace' is forbidden in non-kernel production source (breaks deterministic callgraph scoping)")
         if re.search(r"\busing\s+(?!namespace\b)(?:::)?[A-Za-z_][A-Za-z0-9_:]*::[A-Za-z_][A-Za-z0-9_]*\s*;", prep_body):
             errors.append(f"{pk}: 'using ns::symbol;' declaration is forbidden in non-kernel production source")
-        is_cpp = pk.endswith(".cpp")
-        extracted_fns, ext_errs = extract_cpp_functions_for_callgraph(prep_body, is_cpp_tu=is_cpp)
+        extracted_fns, ext_errs = extract_cpp_functions_for_callgraph(prep_body, file_kind=fkind)
         for ee in ext_errs:
             errors.append(f"{pk}: {ee}")
         for ns_tup, fn_name, tu_local, is_global_extern_c, fn_body in extracted_fns:
@@ -1389,6 +1936,39 @@ def check_source_map(files: Dict[str, str]) -> List[str]:
         if all_slot_names
         else None
     )
+    # Forbid KernelTable slot invocations inside conditional `#if`/`#elif`/`#else` blocks in non-dispatch production files
+    if any_slot_call_re is not None:
+        pp_cond_re = re.compile(r"^#\s*(if|ifdef|ifndef|elif|else|endif)\b(.*)$")
+        for pk_cond, clean_cond in sorted(cg_files.items()):
+            if pk_cond.endswith("/dispatch.cpp") or pk_cond.endswith("/kernels.hpp"):
+                continue
+            cond_depth = 0
+            header_guard_open = False
+            for ln_c in clean_cond.splitlines():
+                s_c = ln_c.strip()
+                m_pc = pp_cond_re.match(s_c)
+                if m_pc:
+                    kw_c, rest_c = m_pc.group(1), m_pc.group(2).strip()
+                    if kw_c == "ifndef" and cond_depth == 0 and pk_cond.endswith((".h", ".hpp")) and re.fullmatch(r"BOBCAT(?:_[A-Z0-9_]+)?_H(?:PP)?", rest_c):
+                        header_guard_open = True
+                        cond_depth = 1
+                    elif kw_c in ("if", "ifdef", "ifndef"):
+                        cond_depth += 1
+                    elif kw_c in ("elif", "else") and cond_depth == 1 and header_guard_open:
+                        header_guard_open = False
+                    elif kw_c == "endif":
+                        if cond_depth == 1 and header_guard_open:
+                            header_guard_open = False
+                        if cond_depth > 0:
+                            cond_depth -= 1
+                    continue
+                active_cond_nesting = (cond_depth - 1) if header_guard_open else cond_depth
+                if active_cond_nesting > 0 and any_slot_call_re.search(ln_c):
+                    errors.append(
+                        f"{pk_cond}: KernelTable slot invocation inside preprocessor conditional block is forbidden"
+                    )
+                    break
+
     slot_ancestors_max: Set[int] = set()
     if any_slot_call_re is not None:
         rev_q: List[int] = [
@@ -4070,32 +4650,39 @@ def run_selftest(repo_root: Path) -> int:
     expect(not clean_errs, f"Clean BOBCAT_1.0 repository failed check_source_map: {clean_errs}")
 
     # Negative source mutations across M0..M3-B (every single mutation must independently force errors!)
-    mutations: List[Tuple[str, Callable[[Dict[str, str]], None]]] = [
-        ("AGENTS.md anchor tamper", lambda m: m.__setitem__("AGENTS.md", m["AGENTS.md"] + "\ndrift\n")),
+    mutations: List[Tuple[str, Callable[[Dict[str, str]], None], Tuple[str, ...]]] = [
+        ("AGENTS.md anchor tamper", lambda m: m.__setitem__("AGENTS.md", m["AGENTS.md"] + "\ndrift\n"),
+            ("AGENTS.md Spec Anchor drift vs scripts/anchor.json",)),
         ("P0-2: anchor.json abi_export_count drift 56->50", lambda m: m.__setitem__(
-            "scripts/anchor.json", m["scripts/anchor.json"].replace('"abi_export_count": 56', '"abi_export_count": 50', 1))),
+            "scripts/anchor.json", m["scripts/anchor.json"].replace('"abi_export_count": 56', '"abi_export_count": 50', 1)),
+            ("AGENTS.md Spec Anchor export count mismatch vs scripts/anchor.json",)),
         ("A1 P2-1: bobcat.h struct alignment/field drift vs abi/layout.json", lambda m: m.__setitem__(
             "include/bobcat/bobcat.h",
             m["include/bobcat/bobcat.h"].replace(
                 "uint32_t uap, flags, coset_mask_lo, coset_mask_hi;",
                 "uint32_t uap, flags; uint64_t coset_mask;",
-                1))),
+                1)),
+            ("abi/layout.json layout drift on 'bobcat_golay_short_params_t'",)),
         ("A1 P2-1: abi/layout.json offset tamper vs bobcat.h", lambda m: m.__setitem__(
             "abi/layout.json",
-            m["abi/layout.json"].replace('"coset_mask_hi": 28', '"coset_mask_hi": 32', 1))),
+            m["abi/layout.json"].replace('"coset_mask_hi": 28', '"coset_mask_hi": 32', 1)),
+            ("abi/layout.json layout drift on 'bobcat_golay_short_params_t'",)),
         ("A1 P2-2: reachability.json byte_offset_lp64 drift", lambda m: m.__setitem__(
             "scripts/reachability.json",
-            m["scripts/reachability.json"].replace('"byte_offset_lp64": 16', '"byte_offset_lp64": 24', 1))),
+            m["scripts/reachability.json"].replace('"byte_offset_lp64": 16', '"byte_offset_lp64": 24', 1)),
+            ("byte_offset_lp64=24 != derived LP64 offset 16",)),
         ("A1 P2-2: reachability.json table_slot_index drift", lambda m: m.__setitem__(
             "scripts/reachability.json",
-            m["scripts/reachability.json"].replace('"table_slot_index": 2', '"table_slot_index": 99', 1))),
+            m["scripts/reachability.json"].replace('"table_slot_index": 2', '"table_slot_index": 99', 1)),
+            ("table_slot_index=99 != expected 2",)),
         ("R2 P0-1: namespace active vs unused::invoke unqualified callgraph collision", lambda m: m.__setitem__(
             "src/verify/api.cpp",
             m["src/verify/api.cpp"].replace(
                 "tbl->llr_accumulate(accum, frame_llr, glare_erasure_mask, len, confidence_weight);",
                 "active::invoke();",
                 1)
-            + "\nnamespace active { void invoke() {} }\nnamespace unused { static void invoke() { const bobcat::KernelTable *tbl = nullptr; tbl->llr_accumulate(nullptr, nullptr, nullptr, 0u, 0u); } }\n")),
+            + "\nnamespace active { void invoke() {} }\nnamespace unused { static void invoke() { const bobcat::KernelTable *tbl = nullptr; tbl->llr_accumulate(nullptr, nullptr, nullptr, 0u, 0u); } }\n"),
+            ("UNREACHABLE KERNEL SLOT",)),
         ("R2 P0-1: ambiguous multi-TU qualified callgraph target rejected", lambda m: (
             m.__setitem__("src/verify/api.cpp",
                 m["src/verify/api.cpp"].replace(
@@ -4155,6 +4742,22 @@ def run_selftest(repo_root: Path) -> int:
                 1)
             + "\nnamespace active {\nvoid (invoke)(const bobcat::KernelTable *) noexcept(true) {}\nstatic void invoke(const void *p) {\n    const auto *t = static_cast<const bobcat::KernelTable *>(p);\n    t->llr_accumulate(nullptr, nullptr, nullptr, 0u, 0u);\n}\n}\n"),
             ("AMBIGUOUS CALLGRAPH EDGE", "UNREACHABLE KERNEL SLOT")),
+        ("R5 P0-1: defaulted template<class T = int> void invoke(KernelTable*) vs static invoke(KernelTable*, int)", lambda m: m.__setitem__(
+            "src/verify/api.cpp",
+            m["src/verify/api.cpp"].replace(
+                "tbl->llr_accumulate(accum, frame_llr, glare_erasure_mask, len, confidence_weight);",
+                "active::invoke(tbl);",
+                1)
+            + "\nnamespace active {\ntemplate<class T = int>\nvoid invoke(const bobcat::KernelTable *) {}\nstatic void invoke(const bobcat::KernelTable *t, int) {\n    t->llr_accumulate(nullptr, nullptr, nullptr, 0u, 0u);\n}\n}\n"),
+            ("AMBIGUOUS CALLGRAPH EDGE", "UNREACHABLE KERNEL SLOT")),
+        ("R5 P0-1: C++20 requires & trailing return type template<bool B = (1 > 0)> auto invoke(...) -> decltype(0) requires (true)", lambda m: m.__setitem__(
+            "src/verify/api.cpp",
+            m["src/verify/api.cpp"].replace(
+                "tbl->llr_accumulate(accum, frame_llr, glare_erasure_mask, len, confidence_weight);",
+                "active::invoke(tbl);",
+                1)
+            + "\nnamespace active {\n[[maybe_unused]] template<bool B = (1 > 0)>\nauto invoke(const bobcat::KernelTable *) -> decltype(0) requires (true) { return 0; }\nstatic void invoke(const bobcat::KernelTable *t, int) {\n    t->llr_accumulate(nullptr, nullptr, nullptr, 0u, 0u);\n}\n}\n"),
+            ("AMBIGUOUS CALLGRAPH EDGE", "UNREACHABLE KERNEL SLOT")),
         ("R4 P0-2: extern \"C\" \"++\" concatenated string literal overload rejected as public root", lambda m: m.__setitem__(
             "src/verify/api.cpp",
             m["src/verify/api.cpp"].replace(
@@ -4162,7 +4765,7 @@ def run_selftest(repo_root: Path) -> int:
                 "(void)tbl;",
                 1)
             + '\nextern "C" "++" void bobcat_llr_accumulate(const bobcat::KernelTable *t) {\n    t->llr_accumulate(nullptr, nullptr, nullptr, 0u, 0u);\n}\n'),
-            ("shadows exported BOBCAT_1.0 C ABI symbol 'bobcat_llr_accumulate'", "UNREACHABLE KERNEL SLOT")),
+            ("Adjacent concatenated string literals in extern linkage specification are forbidden", "shadows exported BOBCAT_1.0 C ABI symbol 'bobcat_llr_accumulate'", "UNREACHABLE KERNEL SLOT")),
         ("R4 P0-2: inline namespace detail shadow of public root bobcat_llr_accumulate", lambda m: m.__setitem__(
             "src/verify/api.cpp",
             m["src/verify/api.cpp"].replace(
@@ -4187,6 +4790,39 @@ def run_selftest(repo_root: Path) -> int:
                 1)
             + "\ninline namespace detail {\nextern \"C\" void bobcat_llr_accumulate_fake(const bobcat::KernelTable *t) {\n    t->llr_accumulate(nullptr, nullptr, nullptr, 0u, 0u);\n}\n}\n"),
             ("inside a C++ namespace/type scope is forbidden", "UNREACHABLE KERNEL SLOT")),
+        ("R5 P0-2: static function in .hpp header rejected as public C ABI root", lambda m: (
+            m.__setitem__("src/verify/api.cpp",
+                m["src/verify/api.cpp"].replace(
+                    "bobcat_status_t bobcat_llr_accumulate(",
+                    "bobcat_status_t bobcat_llr_accumulate_renamed(",
+                    1)),
+            m.__setitem__("src/verify/internal.hpp",
+                m["src/verify/internal.hpp"]
+                + "\nstatic inline void bobcat_llr_accumulate(const bobcat::KernelTable *t) { (void)bobcat_llr_accumulate_renamed; (void)t; }\n")),
+            ("src/verify/internal.hpp: function 'bobcat_llr_accumulate' shadows exported BOBCAT_1.0 C ABI symbol", "must have exactly 1 global extern \"C\" definition in src/, found 0")),
+        ("R5 P0-2: extern \"C\" inline function in .hpp header rejected as public C ABI root", lambda m: (
+            m.__setitem__("src/verify/api.cpp",
+                m["src/verify/api.cpp"].replace(
+                    "bobcat_status_t bobcat_llr_accumulate(",
+                    "bobcat_status_t bobcat_llr_accumulate_renamed(",
+                    1)),
+            m.__setitem__("src/verify/internal.hpp",
+                m["src/verify/internal.hpp"]
+                + '\nextern "C" inline void bobcat_llr_accumulate(const bobcat::KernelTable *t) { (void)t; }\n')),
+            ("src/verify/internal.hpp: function 'bobcat_llr_accumulate' shadows exported BOBCAT_1.0 C ABI symbol", "must have exactly 1 global extern \"C\" definition in src/, found 0")),
+        ("R5 P0-3: extern \"C++\" function inside extern \"C\" { ... } block rejected as public root", lambda m: m.__setitem__(
+            "src/verify/api.cpp",
+            m["src/verify/api.cpp"]
+                .replace("bobcat_status_t bobcat_llr_accumulate(", 'extern "C++" bobcat_status_t bobcat_llr_accumulate(', 1)),
+            ("shadows exported BOBCAT_1.0 C ABI symbol 'bobcat_llr_accumulate'", "must have exactly 1 global extern \"C\" definition in src/, found 0")),
+        ("R5 P0-3: #define UNUSED_C extern \"C\" before plain C++ function does not grant C linkage", lambda m: m.__setitem__(
+            "src/verify/api.cpp",
+            m["src/verify/api.cpp"].replace(
+                "tbl->llr_accumulate(accum, frame_llr, glare_erasure_mask, len, confidence_weight);",
+                "(void)tbl;",
+                1)
+            + '\n#define UNUSED_C extern "C"\nvoid bobcat_llr_accumulate(const bobcat::KernelTable *t) {\n    t->llr_accumulate(nullptr, nullptr, nullptr, 0u, 0u);\n}\n'),
+            ("Macro 'UNUSED_C' aliasing 'extern' linkage is forbidden", "shadows exported BOBCAT_1.0 C ABI symbol 'bobcat_llr_accumulate'", "UNREACHABLE KERNEL SLOT")),
         ("R3 P0-2: comment containing '{}' inside KernelTable before unregistered '= nullptr' slot", lambda m: m.__setitem__(
             "src/kernels/table.hpp",
             m["src/kernels/table.hpp"].replace(
@@ -4222,6 +4858,41 @@ def run_selftest(repo_root: Path) -> int:
                 "#if defined(BOBCAT_STANDALONE_ADAPTER)\n#elif defined(__cplusplus)",
                 1)),
             ("unsupported '#elif' on dead '#if 0' / 'BOBCAT_STANDALONE_ADAPTER' conditional",)),
+        ("R5 P0-4: compound dead conditional '#if 0 && 0' around sole slot invocation rejected", lambda m: m.__setitem__(
+            "src/verify/api.cpp",
+            m["src/verify/api.cpp"].replace(
+                "tbl->llr_accumulate(accum, frame_llr, glare_erasure_mask, len, confidence_weight);",
+                "#if 0 && 0\n    tbl->llr_accumulate(accum, frame_llr, glare_erasure_mask, len, confidence_weight);\n#endif",
+                1)),
+            ("DEAD KERNEL SLOT", "UNREACHABLE KERNEL SLOT")),
+        ("R5 P0-4: '#if defined BOBCAT_STANDALONE_ADAPTER' without parens + #elif rejected", lambda m: m.__setitem__(
+            "src/verify/api.cpp",
+            m["src/verify/api.cpp"].replace(
+                "tbl->llr_accumulate(accum, frame_llr, glare_erasure_mask, len, confidence_weight);",
+                "#if defined BOBCAT_STANDALONE_ADAPTER\n    tbl->llr_accumulate(accum, frame_llr, glare_erasure_mask, len, confidence_weight);\n#elif defined(__cplusplus)\n    (void)tbl;\n#endif",
+                1)),
+            ("unsupported '#elif' on dead '#if 0' / 'BOBCAT_STANDALONE_ADAPTER' conditional", "DEAD KERNEL SLOT", "UNREACHABLE KERNEL SLOT")),
+        ("R5 P0-4: '#if 1 ... #else' dead else branch around sole slot invocation rejected", lambda m: m.__setitem__(
+            "src/verify/api.cpp",
+            m["src/verify/api.cpp"].replace(
+                "tbl->llr_accumulate(accum, frame_llr, glare_erasure_mask, len, confidence_weight);",
+                "#if 1\n    (void)tbl;\n#else\n    tbl->llr_accumulate(accum, frame_llr, glare_erasure_mask, len, confidence_weight);\n#endif",
+                1)),
+            ("DEAD KERNEL SLOT", "UNREACHABLE KERNEL SLOT")),
+        ("R5 P0-4: unknown macro '#ifdef BOBCAT_UNKNOWN_DEAD_FLAG' rejected fail-closed", lambda m: m.__setitem__(
+            "src/verify/api.cpp",
+            m["src/verify/api.cpp"].replace(
+                "tbl->llr_accumulate(accum, frame_llr, glare_erasure_mask, len, confidence_weight);",
+                "#ifdef BOBCAT_UNKNOWN_DEAD_FLAG\n    tbl->llr_accumulate(accum, frame_llr, glare_erasure_mask, len, confidence_weight);\n#endif",
+                1)),
+            ("unsupported or malformed preprocessor conditional directive",)),
+        ("R5 P0-4: platform-conditional '#if defined(__APPLE__)' around slot call rejected", lambda m: m.__setitem__(
+            "src/verify/api.cpp",
+            m["src/verify/api.cpp"].replace(
+                "tbl->llr_accumulate(accum, frame_llr, glare_erasure_mask, len, confidence_weight);",
+                "#if defined(__APPLE__)\n    tbl->llr_accumulate(accum, frame_llr, glare_erasure_mask, len, confidence_weight);\n#endif",
+                1)),
+            ("KernelTable slot invocation inside preprocessor conditional block is forbidden",)),
         ("R3 Part A P2-1: alignas(64) qualifier on KernelTable slot", lambda m: m.__setitem__(
             "src/verify/slots.inc",
             m["src/verify/slots.inc"].replace(
@@ -4241,109 +4912,134 @@ def run_selftest(repo_root: Path) -> int:
             m["include/bobcat/bobcat.h"].replace(
                 "const void *data;",
                 "const void *first, *data;",
-                1))),
+                1)),
+            ("abi/layout.json layout drift on 'bobcat_osd_params_t'",)),
         ("Part 1 P2-2: direct KernelTable slot moved before #include slots.inc", lambda m: (
             m.__setitem__("src/verify/slots.inc", m["src/verify/slots.inc"].replace(
                 "void (*llr_finalize_i8)(const int16_t *accum, int8_t *out_llr, size_t len) noexcept;", "")),
             m.__setitem__("src/kernels/table.hpp", m["src/kernels/table.hpp"].replace(
                 '#include "verify/slots.inc"',
                 'void (*llr_finalize_i8)(const int16_t *accum, int8_t *out_llr, size_t len) noexcept;\n    #include "verify/slots.inc"',
-                1)))),
+                1))),
+            ("KernelTable (src/kernels/table.hpp) slot declaration mismatch",)),
         ("Part 1 P2-2: malformed array declarator in KernelTable leading field", lambda m: m.__setitem__(
             "src/kernels/table.hpp",
             m["src/kernels/table.hpp"].replace(
                 "struct KernelTable {",
                 "struct KernelTable {\n    uint32_t bad_arr[MAX_N];",
-                1))),
+                1)),
+            ("malformed declarator 'bad_arr[MAX_N]'",)),
         ("Part 1 P2-3: multi-root bobcat_ble_encode path broken while bobcat_ble_decode intact", lambda m: m.__setitem__(
             "src/core/deferred/ble.cpp",
             m["src/core/deferred/ble.cpp"].replace(
                 "bobcat::wireless::ble_encode_entry(",
                 "(BOBCAT_ERR_INVALID_ARG); (void)(",
-                1))),
+                1)),
+            ("UNREACHABLE KERNEL SLOT: 'WirelessKernelTable::reverse_bytes_lsb_msb'",)),
         ("A1 P2-2: slot moved into unreferenced dead helper in internal_caller", lambda m: m.__setitem__(
             "src/verify/api.cpp",
             m["src/verify/api.cpp"].replace("tbl->llr_accumulate(", "(void)(")
-            + "\nstatic void dead_orphan_accum(const bobcat::KernelTable *tbl) noexcept { tbl->llr_accumulate(nullptr, nullptr, nullptr, 0u, 0u); }\n")),
+            + "\nstatic void dead_orphan_accum(const bobcat::KernelTable *tbl) noexcept { tbl->llr_accumulate(nullptr, nullptr, nullptr, 0u, 0u); }\n"),
+            ("UNREACHABLE KERNEL SLOT: 'KernelTable::llr_accumulate'",)),
         ("duplicate anchor heading", lambda m: m.__setitem__(
-            "AGENTS.md", m["AGENTS.md"] + "\n### Repo Spec Anchor (Compaction-Proof — Edit Only on Explicit User Instruction)\n")),
+            "AGENTS.md", m["AGENTS.md"] + "\n### Repo Spec Anchor (Compaction-Proof — Edit Only on Explicit User Instruction)\n"),
+            ("AGENTS.md must contain exactly 1 column-0 '### Repo Spec Anchor",)),
         ("missing export in bobcat.map", lambda m: m.__setitem__(
-            "src/bobcat.map", m["src/bobcat.map"].replace("bobcat_verify;", ""))),
+            "src/bobcat.map", m["src/bobcat.map"].replace("bobcat_verify;", "")),
+            ("4-way ABI symbol mismatch (expected 56): header=56, map=55",)),
         ("wildcard in bobcat.map global", lambda m: m.__setitem__(
-            "src/bobcat.map", m["src/bobcat.map"].replace("bobcat_verify;", "bobcat_*;"))),
+            "src/bobcat.map", m["src/bobcat.map"].replace("bobcat_verify;", "bobcat_*;")),
+            ("src/bobcat.map: forbidden wildcard in global section",)),
         ("bare enum in bobcat.h struct", lambda m: m.__setitem__(
             "include/bobcat/bobcat.h",
-            m["include/bobcat/bobcat.h"].replace("uint32_t accepted,", "bobcat_status_t accepted,"))),
+            m["include/bobcat/bobcat.h"].replace("uint32_t accepted,", "bobcat_status_t accepted,")),
+            ("include/bobcat/bobcat.h: forbidden bare enum inside public struct",)),
         ("PGO default ON in CMakeLists", lambda m: m.__setitem__(
             "CMakeLists.txt",
             m["CMakeLists.txt"].replace('option(BOBCAT_ENABLE_PGO "Enable Profile-Guided Optimization (OFF by default per AGENTS.md)" OFF)',
-                                        'option(BOBCAT_ENABLE_PGO "bad" ON)'))),
-        ("-flto in CMakeLists", lambda m: m.__setitem__("CMakeLists.txt", m["CMakeLists.txt"] + "\nadd_compile_options(-flto)\n")),
+                                        'option(BOBCAT_ENABLE_PGO "bad" ON)')),
+            ("CMakeLists.txt: BOBCAT_ENABLE_PGO must default to OFF",)),
+        ("-flto in CMakeLists", lambda m: m.__setitem__("CMakeLists.txt", m["CMakeLists.txt"] + "\nadd_compile_options(-flto)\n"),
+            ("CMake configuration contains forbidden -flto",)),
         ("malloc in src/core/api.cpp", lambda m: m.__setitem__(
-            "src/core/api.cpp", m["src/core/api.cpp"] + "\nvoid *bad_fn() { return malloc(16); }\n")),
+            "src/core/api.cpp", m["src/core/api.cpp"] + "\nvoid *bad_fn() { return malloc(16); }\n"),
+            ("src/core/api.cpp: forbidden allocator/exception/float/STL construct 'malloc('",)),
         ("float in src/verify/posterior.cpp", lambda m: m.__setitem__(
-            "src/verify/posterior.cpp", m["src/verify/posterior.cpp"] + "\nstatic float bad_f = 0.0f;\n")),
+            "src/verify/posterior.cpp", m["src/verify/posterior.cpp"] + "\nstatic float bad_f = 0.0f;\n"),
+            ("src/verify/posterior.cpp: forbidden allocator/exception/float/STL construct 'float'",)),
         ("dead slot in slots.inc", lambda m: m.__setitem__(
-            "src/verify/slots.inc", m["src/verify/slots.inc"] + "\nvoid (*dead_slot)(void) noexcept;\n")),
+            "src/verify/slots.inc", m["src/verify/slots.inc"] + "\nvoid (*dead_slot)(void) noexcept;\n"),
+            ("KernelTable (src/kernels/table.hpp) slot declaration mismatch",)),
         ("#if 0 caller hiding score_terms", lambda m: m.__setitem__(
             "src/verify/posterior.cpp",
-            "#if 0\n" + m["src/verify/posterior.cpp"] + "\n#endif\n")),
+            "#if 0\n" + m["src/verify/posterior.cpp"] + "\n#endif\n"),
+            ("UNREACHABLE KERNEL SLOT",)),
         ("nullptr slot in AVX2 KernelTable", lambda m: m.__setitem__(
             "src/kernels/bobcat_kernels_avx2.cpp",
-            m["src/kernels/bobcat_kernels_avx2.cpp"].replace("&k_avx2::score_terms_impl", "nullptr"))),
+            m["src/kernels/bobcat_kernels_avx2.cpp"].replace("&k_avx2::score_terms_impl", "nullptr")),
+            ("kTableAvx2 contains forbidden null slot 'nullptr'",)),
         ("missing &kTableNeonV80 in dispatch", lambda m: m.__setitem__(
             "src/core/dispatch.cpp",
-            m["src/core/dispatch.cpp"].replace("&kTableNeonV80", "&kTableScalar"))),
+            m["src/core/dispatch.cpp"].replace("&kTableNeonV80", "&kTableScalar")),
+            ("src/core/dispatch.cpp: missing dispatch reference to &kTableNeonV80",)),
         ("removed BOBCAT_V_TIE guard in commit.cpp", lambda m: m.__setitem__(
             "src/core/commit.cpp",
-            m["src/core/commit.cpp"].replace("BOBCAT_V_TIE", "0u"))),
+            m["src/core/commit.cpp"].replace("BOBCAT_V_TIE", "0u")),
+            ("src/core/commit.cpp missing mandatory VTC guard 'BOBCAT_V_TIE'",)),
         ("dead slot in M3-B VaraKernelTable", lambda m: m.__setitem__(
             "src/vara_hf/kernels.hpp",
-            m["src/vara_hf/kernels.hpp"].replace("struct VaraKernelTable {", "struct VaraKernelTable {\n    void (*dead_vara_slot)(void) noexcept;"))),
+            m["src/vara_hf/kernels.hpp"].replace("struct VaraKernelTable {", "struct VaraKernelTable {\n    void (*dead_vara_slot)(void) noexcept;")),
+            ("VaraKernelTable (src/vara_hf/kernels.hpp) slot declaration mismatch",)),
         ("nullptr slot in M3-A LdpcKernelTable AVX-512", lambda m: m.__setitem__(
             "src/ldpc/ldpc_kernels_avx512.cpp",
-            m["src/ldpc/ldpc_kernels_avx512.cpp"].replace("k_avx512::pack_le64_to_msb", "nullptr"))),
+            m["src/ldpc/ldpc_kernels_avx512.cpp"].replace("k_avx512::pack_le64_to_msb", "nullptr")),
+            ("kLdpcTableAvx512 contains forbidden null slot 'nullptr'",)),
         ("missing &osd_kernels_neon_v80() in M2 OSD dispatch", lambda m: m.__setitem__(
             "src/osd/dispatch.cpp",
-            m["src/osd/dispatch.cpp"].replace("&osd_kernels_neon_v80()", "&osd_kernels_scalar()"))),
+            m["src/osd/dispatch.cpp"].replace("&osd_kernels_neon_v80()", "&osd_kernels_scalar()")),
+            ("src/osd/dispatch.cpp: missing dispatch reference to &osd_kernels_neon_v80()",)),
         ("#if 0 caller hiding M3-B adsb_count_valid_sums", lambda m: m.__setitem__(
             "src/wireless/engine.cpp",
-            "#if 0\n" + m["src/wireless/engine.cpp"] + "\n#endif\n")),
+            "#if 0\n" + m["src/wireless/engine.cpp"] + "\n#endif\n"),
+            ("DEAD KERNEL SLOT: 'WirelessKernelTable::adsb_count_valid_sums'",)),
         ("unregistered 9th RogueKernelTable in src/", lambda m: m.__setitem__(
             "src/core/api.cpp",
-            m["src/core/api.cpp"] + "\nstruct RogueKernelTable { void (*fn)(void) noexcept; };\n")),
+            m["src/core/api.cpp"] + "\nstruct RogueKernelTable { void (*fn)(void) noexcept; };\n"),
+            ("unregistered kernel dispatch table struct 'RogueKernelTable'",)),
         ("Fixtures.lean kLogAddFloorTree leaf j=1 drift vs logadd.inc", lambda m: m.__setitem__(
             "proofs/bobcat_bounds/BobcatBounds/Fixtures.lean",
             m["proofs/bobcat_bounds/BobcatBounds/Fixtures.lean"].replace(
-                "(NatTree.leaf 65408)", "(NatTree.leaf 65407)", 1))),
+                "(NatTree.leaf 65408)", "(NatTree.leaf 65407)", 1)),
+            ("Fixtures.lean vs src/generated/logadd.inc mismatch at kLogAddFloorQ16[1]",)),
         ("Fixtures.lean kLogAddFlBlk128 leaf j=8192 drift vs logadd.inc", lambda m: m.__setitem__(
             "proofs/bobcat_bounds/BobcatBounds/Fixtures.lean",
             m["proofs/bobcat_bounds/BobcatBounds/Fixtures.lean"].replace(
                 "def kLogAddFlBlk128 : NatTree := (NatTree.node ((NatTree.node ((NatTree.node ((NatTree.node ((NatTree.node ((NatTree.node (NatTree.leaf 0)",
                 "def kLogAddFlBlk128 : NatTree := (NatTree.node ((NatTree.node ((NatTree.node ((NatTree.node ((NatTree.node ((NatTree.node (NatTree.leaf 2)",
-                1))),
+                1)),
+            ("Fixtures.lean vs src/generated/logadd.inc mismatch at kLogAddFloorQ16[8192]",)),
         ("src/generated/logadd.inc kLogAddFloorQ16 drift vs Fixtures.lean", lambda m: m.__setitem__(
             "src/generated/logadd.inc",
-            m["src/generated/logadd.inc"].replace("65408u,", "65407u,", 1))),
+            m["src/generated/logadd.inc"].replace("65408u,", "65407u,", 1)),
+            ("Fixtures.lean vs src/generated/logadd.inc mismatch at kLogAddFloorQ16[1]",)),
         ("Fixtures.lean kLogAddCeilQ16 formula drift vs logadd.inc", lambda m: m.__setitem__(
             "proofs/bobcat_bounds/BobcatBounds/Fixtures.lean",
             m["proofs/bobcat_bounds/BobcatBounds/Fixtures.lean"].replace(
-                "kLogAddFloorQ16 j + 1", "kLogAddFloorQ16 j + 2", 1))),
+                "kLogAddFloorQ16 j + 1", "kLogAddFloorQ16 j + 2", 1)),
+            ("Fixtures.lean: 'kLogAddCeilQ16' definition drifted",)),
         ("P0-02: Defs.lean qrnPilotScaleQ20 P=9 drift vs src/vara_hf/engine.cpp", lambda m: m.__setitem__(
             "proofs/bobcat_bounds/BobcatBounds/Defs.lean",
             m["proofs/bobcat_bounds/BobcatBounds/Defs.lean"].replace(
-                "| 9 => 1910338", "| 9 => 2304885", 1))),
+                "| 9 => 1910338", "| 9 => 2304885", 1)),
+            ("Defs.lean vs src/vara_hf/engine.cpp mismatch at kQrnPilotScaleQ20[9]",)),
         ("P0-02: src/vara_hf/engine.cpp kQrnPilotScaleQ20[9] drift vs Defs.lean", lambda m: m.__setitem__(
             "src/vara_hf/engine.cpp",
-            m["src/vara_hf/engine.cpp"].replace("1910338u,", "2304885u,", 1))),
+            m["src/vara_hf/engine.cpp"].replace("1910338u,", "2304885u,", 1)),
+            ("Defs.lean vs src/vara_hf/engine.cpp mismatch at kQrnPilotScaleQ20[9]",)),
     ]
 
-    for mut_entry in mutations:
-        if len(mut_entry) == 2:
-            label, mut_fn = mut_entry
-            req_subs: Tuple[str, ...] = ()
-        else:
-            label, mut_fn, req_subs = mut_entry
+    for label, mut_fn, req_subs in mutations:
+        expect(len(req_subs) >= 1, f"Mutation '{label}' must declare >= 1 required diagnostic substring")
         cloned = dict(base_files)
         mut_fn(cloned)
         m_errs = check_source_map(cloned)
