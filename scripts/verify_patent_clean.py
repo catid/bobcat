@@ -81,11 +81,12 @@ FORBIDDEN_BIDI_CHARS: Set[str] = {
 ALLOWED_PIN_PREFIXES: Tuple[str, ...] = (
     "AGENTS.md",
     "docs/plans/",
+    "docs/papers/",
     "research/",
 )
 
 ALLOWED_BINARY_SUFFIXES: Set[str] = {
-    ".png", ".bin", ".o", ".a", ".so", ".dylib", ".dll", ".su",
+    ".png", ".gif", ".pdf", ".bin", ".o", ".a", ".so", ".dylib", ".dll", ".su",
 }
 
 WORD_SPAN_RE = re.compile(r"[A-Za-z0-9_\u0080-\uffff]+")
@@ -490,7 +491,7 @@ def load_and_verify_policy(
             continue
         rel = str(ent.get("path", ""))
         if not any(rel == pfx or (pfx.endswith("/") and rel.startswith(pfx)) for pfx in ALLOWED_PIN_PREFIXES):
-            errors.append(f"{policy_path}[{idx}]: forbidden pin path '{rel}' (pins prohibited outside AGENTS.md, docs/plans/, research/)")
+            errors.append(f"{policy_path}[{idx}]: forbidden pin path '{rel}' (pins prohibited outside AGENTS.md, docs/plans/, docs/papers/, research/)")
             continue
         key = (
             rel,
