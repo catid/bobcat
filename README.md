@@ -19,7 +19,7 @@ Every measurement below comes from the certified single-core `AMD Ryzen Threadri
 
 **HF digital radio & emergency messaging**
 
-Ionospheric fading and lightning static drop weak keyboard and digital-voice packets when standard 25-sweep belief propagation fails to converge. Over unchanged FreeDV `DATAC0` (256,112) frames, Bobcat's verified `BP+OSD-2` decoder gains **`+1.14 dB`** over 25-sweep belief propagation in `2.87 µs` per frame (0 wrong releases).
+Ionospheric fading and lightning static drop weak keyboard and digital-voice packets when standard 25-sweep belief propagation fails to converge. Over unchanged FreeDV `DATAC0` (256,112) frames, Bobcat's verified `BP+OSD-2` decoder gains **`+1.14 dB`** over 25-sweep belief propagation at a 1% frame error rate (0 wrong releases).
 
 **Satellite & CubeSat telecommand links**
 
@@ -31,11 +31,11 @@ Handheld radios at repeater fringe drop link-setup headers whenever burst noise 
 
 **Short-range IoT, BLE, UHF RFID & opt-in Mode S**
 
-Backscatter readers and wireless gateways lose weak tags when half-symbol confidence is discarded before trellis decoding. Over standard framing, `UHF RFID Gen2 EPC` list-16 soft decoding gains **`+5.16 dB`** over hard pair slicing in `12.8 µs` (0 wrong releases; known-address, confirmed-track offline `ADS-B` evaluation gains **`+3.22 dB`** over hard-decision CRC-24).
+Backscatter readers and wireless gateways lose weak tags when half-symbol confidence is discarded before trellis decoding. Over standard framing, `UHF RFID Gen2 EPC` list-16 soft decoding gains **`+5.16 dB`** over hard pair slicing at 1% FER (0 wrong releases; known-address, confirmed-track offline `ADS-B` evaluation gains **`+3.22 dB`** over hard-decision CRC-24).
 
 **2D barcodes & animated optical links**
 
-Camera glare and motion blur corrupt bit patches that overwhelm hard byte-level Reed–Solomon decoders in [zxing-cpp](https://github.com/zxing-cpp/zxing-cpp), [quirc](https://github.com/dlbeer/quirc), and [libdmtx](https://github.com/dmtx/libdmtx). Bobcat's verified 2-copy `QR Format (30,5)` soft maximum-likelihood decoder gains **`+3.34 dB`** over hard decoding in `431 ns`, while 64-word `Cimbar RS(155,125)` batching runs at `103.3 ns/word` (**`70.5×`** vs [libcorrect](https://github.com/quiet/libcorrect)).
+Camera glare and motion blur corrupt bit patches that overwhelm hard byte-level Reed–Solomon decoders in [zxing-cpp](https://github.com/zxing-cpp/zxing-cpp), [quirc](https://github.com/dlbeer/quirc), and [libdmtx](https://github.com/dmtx/libdmtx). Bobcat's verified 2-copy `QR Format (30,5)` soft maximum-likelihood decoder gains **`+3.34 dB`** over hard decoding at 1% FER, while 64-word `Cimbar RS(155,125)` batching runs at `103.3 ns/word` (**`70.5×`** vs [libcorrect](https://github.com/quiet/libcorrect)).
 
 ## Verified AWGN Coding Gains
 
