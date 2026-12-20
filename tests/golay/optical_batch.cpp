@@ -1055,7 +1055,7 @@ int main(int argc, char **argv) {
         }
 
         // 9. B P2-3 & Part 3 P2-1/P2-3/P2-4: Independent scalar oracle for bobcat_llr_accumulate & bobcat_llr_finalize_i8
-        //    covering all 4 scaling regimes (zero, identity <=127, intermediate dynamic scaling [254,1,-1] & ~4321,
+        //    covering all 4 scaling regimes (zero, identity <=127, intermediate dynamic scaling [254,1,-1] & <= 2629,
         //    and full-scale saturation -32768/-128), w=0/1/255, glare mask, lengths up to 32768 & 32769 rejection
         {
             alignas(4) uint8_t raw_unaligned[8]{};
@@ -1072,12 +1072,18 @@ int main(int argc, char **argv) {
             CHECK(bobcat_llr_finalize_i8(&auto_ctx, &bad_a, reinterpret_cast<int8_t *>(&bad_a), 1u) == BOBCAT_ERR_OVERLAP);
 
             // Explicit [254, 1, -1] Q15 round-half-up boundary verification (mult_q15 = 16384 -> [127, 1, -1])
+            // and unmasked int32-before-clamp order fixture (acc=-32768 + frame={0,+1,+2}*1 -> {-32767,-32767,-32766})
             {
                 const int16_t half_in[3] = { 254, 1, -1 };
+                const int8_t clamp_frm[3] = { 0, 1, 2 };
                 for (const bobcat_context_t &c : active_ctxs) {
                     int8_t half_out[3] = { 0, 0, 0 };
                     CHECK(bobcat_llr_finalize_i8(&c, half_in, half_out, 3u) == BOBCAT_OK);
                     CHECK(half_out[0] == 127 && half_out[1] == 1 && half_out[2] == -1);
+
+                    int16_t clamp_acc[3] = { -32768, -32768, -32768 };
+                    CHECK(bobcat_llr_accumulate(&c, clamp_acc, clamp_frm, nullptr, 3u, 1u) == BOBCAT_OK);
+                    CHECK(clamp_acc[0] == -32767 && clamp_acc[1] == -32767 && clamp_acc[2] == -32766);
                 }
             }
 
@@ -1491,22 +1497,13 @@ int main(int argc, char **argv) {
                 exp_fin[i] = static_cast<int8_t>(v < 0 ? -static_cast<int32_t>(sc) : static_cast<int32_t>(sc));
             }
 
-            std::vector<int8_t> frm_pos_abs(len);
-            for (size_t i = 0u; i < len; ++i) {
-                frm_pos_abs[i] = static_cast<int8_t>(std::abs(static_cast<int>(frames[0][i])));
-            }
-            std::vector<int8_t> exp_sat_check_vec(len);
-            {
-                std::vector<int16_t> tmp_sat(len, 32500);
-                for (int r = 0; r < 8; ++r) {
-                    for (size_t i = 0u; i < len; ++i) {
-                        if (msk[i] == 0u) {
-                            tmp_sat[i] = static_cast<int16_t>(std::clamp(
-                                static_cast<int32_t>(tmp_sat[i]) + static_cast<int32_t>(frm_pos_abs[i]) * 64, -32767, 32767));
-                        }
-                    }
+            std::vector<int8_t> frames_pos[8];
+            for (int f = 0; f < 8; ++f) {
+                frames_pos[f].resize(len);
+                for (size_t i = 0u; i < len; ++i) {
+                    const int32_t fv = std::max(-127, static_cast<int32_t>(frames[f][i]));
+                    frames_pos[f][i] = static_cast<int8_t>(std::abs(fv));
                 }
-                exp_sat = tmp_sat;
             }
 
             std::vector<int8_t> fin(len, 0);
@@ -1523,7 +1520,7 @@ int main(int argc, char **argv) {
                 std::fill(acc_sat.begin(), acc_sat.end(), int16_t{32500});
                 const auto t2 = std::chrono::steady_clock::now();
                 for (int f = 0; f < 8; ++f) {
-                    CHECK(bobcat_llr_accumulate(&auto_ctx, acc_sat.data(), frm_pos_abs.data(), msk.data(), len, 64u) == BOBCAT_OK);
+                    CHECK(bobcat_llr_accumulate(&auto_ctx, acc_sat.data(), frames_pos[f].data(), msk.data(), len, 64u) == BOBCAT_OK);
                 }
                 const auto t3 = std::chrono::steady_clock::now();
                 sat_ns[it] = std::chrono::duration<double, std::nano>(t3 - t2).count() / 8.0;

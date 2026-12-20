@@ -1013,14 +1013,7 @@ def _prepare_batch_llrs(
             return arr8, 8, n_looks
         return llrs, w, n_looks
 
-    if llr_width is None:
-        w = 16
-    else:
-        if isinstance(llr_width, bool):
-            raise TypeError("llr_width must be 8 or 16, not bool")
-        w = operator.index(llr_width)
-    if w not in (8, 16):
-        raise BobcatInvalidArgError(f"llr_width must be 8 or 16, got {w}")
+    w = 16 if req_w is None else req_w
     code = "b" if w == 8 else "h"
     if len(llrs) > 0 and isinstance(llrs[0], (list, tuple, array.array, bytes, bytearray, memoryview)):
         n_rows = len(llrs)

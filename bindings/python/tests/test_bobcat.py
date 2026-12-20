@@ -3431,3 +3431,26 @@ def test_r2_short_batch_bayesian_validation_and_direct_ctypes_parity() -> None:
             ctypes.byref(c_srep), ctypes.byref(c_slook), 1
         ) == 0
         assert c_sout[0] == 0 and c_srep.verify.accepted == 1
+
+        class _SingleShotIndex:
+            def __init__(self, val: int) -> None:
+                self._val = val
+                self.calls = 0
+
+            def __index__(self) -> int:
+                self.calls += 1
+                if self.calls > 1:
+                    raise AssertionError("__index__ invoked more than once")
+                return self._val
+
+        w_idx = _SingleShotIndex(16)
+        l_idx = _SingleShotIndex(1)
+        seq_res = bobcat.short_decode_batch(
+            list(_bits_to_llrs(bytes.fromhex("a824"), 15, mag=3200)),
+            looks=l_idx,
+            llr_width=w_idx,
+            profile=bobcat.ShortProfile.QR_FORMAT,
+            policy=bobcat.VerifyPolicy(fa_bits=20, odds_bits=4, looks=1),
+            reference_llrs=array.array("h", [3200] * 16),
+        )
+        assert seq_res.accepted and w_idx.calls == 1 and l_idx.calls == 1

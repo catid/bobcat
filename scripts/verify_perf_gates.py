@@ -114,14 +114,21 @@ def strip_c_comments_and_strings(text: str) -> str:
             i += 1
     cleaned = "".join(out)
 
-    # Strip #if 0 ... #endif blocks (tracking nesting depth)
+    return _strip_dead_if0_blocks(cleaned)
+
+
+def _strip_dead_if0_blocks(cleaned: str) -> str:
+    """Strip `#if 0` and out-of-tree `#if defined(BOBCAT_STANDALONE_ADAPTER)` blocks."""
     lines_out: List[str] = []
     if0_depth = 0
     nested_if = 0
+    dead_if_re = re.compile(
+        r"^#\s*(?:if\s+0\b|if\s+defined\s*\(\s*BOBCAT_STANDALONE_ADAPTER\s*\)\s*$|ifdef\s+BOBCAT_STANDALONE_ADAPTER\b)"
+    )
     for ln in cleaned.splitlines():
         s = ln.strip()
         if if0_depth == 0:
-            if re.match(r"^#\s*if\s+0\b", s):
+            if dead_if_re.match(s):
                 if0_depth = 1
                 nested_if = 0
                 lines_out.append("")
@@ -136,11 +143,96 @@ def strip_c_comments_and_strings(text: str) -> str:
                 else:
                     if0_depth = 0
             elif re.match(r"^#\s*(?:else|elif)\b", s) and nested_if == 0:
-                # Conservative: only #else on #if 0 becomes live
                 if re.match(r"^#\s*else\b", s):
                     if0_depth = 0
             lines_out.append("")
     return "\n".join(lines_out)
+
+
+@functools.lru_cache(maxsize=256)
+def strip_c_comments_keep_strings(text: str) -> str:
+    """Remove C/C++ comments and dead `#if 0` blocks while preserving string/char literals."""
+    out: List[str] = []
+    i = 0
+    n = len(text)
+    while i < n:
+        if text.startswith("//", i):
+            nl = text.find("\n", i + 2)
+            if nl == -1:
+                break
+            out.append("\n")
+            i = nl + 1
+        elif text.startswith("/*", i):
+            end = text.find("*/", i + 2)
+            if end == -1:
+                break
+            newlines = text.count("\n", i, end + 2)
+            out.append("\n" * newlines)
+            i = end + 2
+        elif text[i] in ('"', "'"):
+            q = text[i]
+            out.append(q)
+            i += 1
+            while i < n:
+                ch = text[i]
+                out.append(ch)
+                if ch == "\\" and i + 1 < n:
+                    out.append(text[i + 1])
+                    i += 2
+                    continue
+                i += 1
+                if ch == q:
+                    break
+        else:
+            out.append(text[i])
+            i += 1
+    return _strip_dead_if0_blocks("".join(out))
+
+
+def extract_struct_body_preserving_includes(
+    raw_text: str,
+    st_name: str,
+    hdr_rel: str,
+) -> Tuple[Optional[str], List[str]]:
+    """Extract `struct <st_name> { ... }` body via comment-stripped, string-aware balanced brace matching."""
+    errs: List[str] = []
+    no_comments = strip_c_comments_keep_strings(raw_text)
+    pat = re.compile(rf"\bstruct\s+((?:alignas\s*\([^)]*\)\s+)?){re.escape(st_name)}\s*\{{")
+    matches = list(pat.finditer(no_comments))
+    if not matches:
+        return None, [f"{hdr_rel}: missing 'struct {st_name} {{ ... }}'"]
+    if len(matches) > 1:
+        errs.append(f"{hdr_rel}: duplicate definition of 'struct {st_name}'")
+    m0 = matches[0]
+    if m0.group(1).strip():
+        errs.append(f"{st_name} ({hdr_rel}): unsupported alignas(...) on struct {st_name}")
+    open_b = m0.end() - 1
+    n = len(no_comments)
+    i = open_b + 1
+    depth = 1
+    while i < n and depth > 0:
+        ch = no_comments[i]
+        if ch in ('"', "'"):
+            q = ch
+            i += 1
+            while i < n:
+                c2 = no_comments[i]
+                if c2 == "\\" and i + 1 < n:
+                    i += 2
+                    continue
+                i += 1
+                if c2 == q:
+                    break
+            continue
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return no_comments[open_b + 1 : i], errs
+        i += 1
+    errs.append(f"{hdr_rel}: unclosed brace in 'struct {st_name}'")
+    return None, errs
 
 
 def _expand_simple_object_macros(text: str) -> str:
@@ -429,6 +521,10 @@ def _parse_c_field_stmt_lp64(
     """Parse one semicolon-delimited C struct field declaration on LP64 without dropping multi-pointer declarators."""
     errs: List[str] = []
     out: List[Tuple[str, int, int, int]] = []
+    if re.search(r"\balignas\b", s):
+        return [], [f"{ctx_label}: unsupported alignas(...) qualifier in '{s}'"]
+    if "=" in s:
+        return [], [f"{ctx_label}: default member initializer forbidden in '{s}'"]
     m_base = re.match(r"^(?:const\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*(.*)$", s)
     if not m_base:
         return [], [f"{ctx_label}: malformed field '{s}'"]
@@ -496,20 +592,74 @@ def parse_bobcat_h_structs_lp64(hdr_clean: str) -> Tuple[Dict[str, Dict[str, Any
     return parsed, errs
 
 
+def _find_matching_close_paren(s: str, open_idx: int) -> int:
+    depth = 0
+    for i in range(open_idx, len(s)):
+        if s[i] == "(":
+            depth += 1
+        elif s[i] == ")":
+            depth -= 1
+            if depth == 0:
+                return i
+    return -1
+
+
+def _parse_kernel_slot_fn_ptr(s: str) -> Tuple[Optional[str], Optional[str]]:
+    """Strictly parse a single C/C++ function-pointer slot declaration `ret (*name)(params...) [noexcept]`."""
+    p0 = s.find("(")
+    if p0 == -1:
+        return None, f"Malformed KernelTable slot '{s}'"
+    ret_part = s[:p0].strip()
+    if (
+        not ret_part
+        or re.search(r"\b(?:typedef|using|static|virtual|inline|constexpr|alignas)\b", ret_part)
+        or not re.fullmatch(r"(?:const\s+)?[A-Za-z_][A-Za-z0-9_:]*(\s*(?:\*\s*(?:const\s+)?)+)?", ret_part)
+    ):
+        return None, f"Invalid return type or qualifier in KernelTable slot '{s}'"
+    q0 = _find_matching_close_paren(s, p0)
+    if q0 == -1:
+        return None, f"Unclosed declarator parenthesis in KernelTable slot '{s}'"
+    inner_ptr = s[p0 + 1 : q0].strip()
+    m_ptr = re.fullmatch(r"\*\s*([A-Za-z_][A-Za-z0-9_]*)", inner_ptr)
+    if not m_ptr:
+        return None, f"Invalid function-pointer declarator '({inner_ptr})' in KernelTable slot '{s}'"
+    slot_name = m_ptr.group(1)
+    rest = s[q0 + 1 :].lstrip()
+    if not rest.startswith("("):
+        return slot_name, f"Missing parameter list after '(*{slot_name})' in KernelTable slot '{s}'"
+    q1 = _find_matching_close_paren(rest, 0)
+    if q1 == -1:
+        return slot_name, f"Unclosed parameter list in KernelTable slot '{s}'"
+    tail = rest[q1 + 1 :].strip()
+    if tail not in ("", "noexcept"):
+        return slot_name, f"Unsupported trailing tokens / multi-declarator / initializer '{tail}' in KernelTable slot '{s}'"
+    return slot_name, None
+
+
 def compute_kernel_table_slot_offsets_lp64(full_struct_body_clean: str) -> Tuple[List[Tuple[str, int]], int, List[str]]:
     off = 0
     lead_count = 0
     slot_offsets: List[Tuple[str, int]] = []
     errs: List[str] = []
+    if re.search(r"(?m)^\s*#", full_struct_body_clean):
+        errs.append("Unsupported preprocessor directive inside KernelTable body")
+    if "{" in full_struct_body_clean or "}" in full_struct_body_clean:
+        errs.append("Nested braces, brace initializers, or inline methods are forbidden in KernelTable")
     for stmt in full_struct_body_clean.split(";"):
         s = " ".join(stmt.strip().split())
         if not s:
             continue
-        sm = re.search(r"\(\s*\*\s*([A-Za-z0-9_]+)\s*\)\s*\(", s)
-        if sm:
-            off = (off + 7) & ~7
-            slot_offsets.append((sm.group(1), off))
-            off += 8
+        if re.search(r"\balignas\b", s):
+            errs.append(f"Unsupported alignas(...) qualifier in KernelTable member '{s}'")
+            continue
+        if "(" in s or ")" in s:
+            sname, serr = _parse_kernel_slot_fn_ptr(s)
+            if serr is not None:
+                errs.append(serr)
+            if sname is not None:
+                off = (off + 7) & ~7
+                slot_offsets.append((sname, off))
+                off += 8
         else:
             if slot_offsets:
                 errs.append(f"Non-slot data field '{s}' after function pointer slots in kernel table")
@@ -523,14 +673,96 @@ def compute_kernel_table_slot_offsets_lp64(full_struct_body_clean: str) -> Tuple
     return slot_offsets, lead_count, errs
 
 
+def _count_cpp_param_arity(param_str: str) -> Tuple[int, int]:
+    s = param_str.strip()
+    if not s or s == "void":
+        return (0, 0)
+    parts: List[str] = []
+    p_depth = 0
+    a_depth = 0
+    seen_eq = False
+    start = 0
+    for idx, ch in enumerate(s):
+        if ch in "([{":
+            p_depth += 1
+        elif ch in ")]}":
+            if p_depth > 0:
+                p_depth -= 1
+        elif ch == "=" and p_depth == 0 and a_depth == 0:
+            seen_eq = True
+        elif ch == "<" and p_depth == 0 and not seen_eq:
+            a_depth += 1
+        elif ch == ">" and p_depth == 0 and not seen_eq and a_depth > 0:
+            a_depth -= 1
+        elif ch == "," and p_depth == 0 and a_depth == 0:
+            parts.append(s[start:idx].strip())
+            start = idx + 1
+            seen_eq = False
+    parts.append(s[start:].strip())
+    has_varargs = any(p.endswith("...") for p in parts)
+    non_var = [p for p in parts if p != "..."]
+    min_a = sum(1 for p in non_var if "=" not in p and not p.endswith("..."))
+    max_a = 10**9 if has_varargs else len(non_var)
+    return (min_a, max_a)
+
+
+def _count_cpp_call_argc(body: str, open_paren_idx: int) -> Optional[int]:
+    n = len(body)
+    depth = 1
+    i = open_paren_idx + 1
+    commas = 0
+    has_tok = False
+    while i < n and depth > 0:
+        ch = body[i]
+        if ch in "([{":
+            depth += 1
+            has_tok = True
+        elif ch in ")]}":
+            depth -= 1
+            if depth > 0:
+                has_tok = True
+        elif ch == "," and depth == 1:
+            commas += 1
+        elif not ch.isspace():
+            has_tok = True
+        i += 1
+    if depth != 0:
+        return None
+    if commas == 0 and not has_tok:
+        return 0
+    return commas + 1
+
+
+def _visible_ns_variants(ns_tup: Tuple[str, ...]) -> List[Tuple[str, ...]]:
+    """Expand namespace scope tuple with all C++ `[namespace.unnamed]/1` & inline-namespace elisions."""
+    variants: List[Tuple[str, ...]] = [()]
+    for seg in ns_tup:
+        if seg.startswith("<anon#"):
+            variants = [v + (seg,) for v in variants] + list(variants)
+        elif seg.startswith("<inline:"):
+            real_seg = seg[len("<inline:") : -1]
+            variants = [v + (real_seg,) for v in variants] + list(variants)
+        else:
+            variants = [v + (seg,) for v in variants]
+    out: List[Tuple[str, ...]] = []
+    seen: Set[Tuple[str, ...]] = set()
+    for v in variants:
+        if v not in seen:
+            seen.add(v)
+            out.append(v)
+    return out
+
+
 def extract_cpp_functions_for_callgraph(
     clean_text: str,
     is_cpp_tu: bool = True,
-) -> List[Tuple[Tuple[str, ...], str, bool, str]]:
-    """Extract (enclosing_ns_tuple, fn_name, is_tu_local, fn_body) across C++ namespaces/structs."""
-    funcs: List[Tuple[Tuple[str, ...], str, bool, str]] = []
+) -> List[Tuple[Tuple[str, ...], str, bool, str, int, int]]:
+    """Extract (enclosing_ns_tuple, fn_name, is_tu_local, fn_body, min_arity, max_arity) across C++ scopes."""
+    funcs: List[Tuple[Tuple[str, ...], str, bool, str, int, int]] = []
+    anon_counter = 0
 
     def _walk_scope(region: str, ns_prefix: Tuple[str, ...], in_anon_ns: bool) -> None:
+        nonlocal anon_counter
         n = len(region)
         i = 0
         while i < n:
@@ -559,15 +791,20 @@ def extract_cpp_functions_for_callgraph(
                 i = j
                 continue
 
-            # 2. namespace [a::b] { ... }
-            m_ns = re.search(r"\bnamespace(?:\s+([A-Za-z_][A-Za-z0-9_:]*))?\s*$", hdr)
+            # 2. [inline] namespace [a::b] { ... }
+            m_ns = re.search(r"\b(inline\s+)?namespace(?:\s+([A-Za-z_][A-Za-z0-9_:]*))?\s*$", hdr)
             if m_ns and "(" not in hdr:
-                raw_ns = m_ns.group(1)
+                is_inl_ns = bool(m_ns.group(1))
+                raw_ns = m_ns.group(2)
                 if not raw_ns:
-                    _walk_scope(inner, ns_prefix, True)
+                    aid = anon_counter
+                    anon_counter += 1
+                    _walk_scope(inner, ns_prefix + (f"<anon#{aid}>",), True)
                 else:
-                    segs = tuple(seg for seg in raw_ns.split("::") if seg)
-                    _walk_scope(inner, ns_prefix + segs, in_anon_ns)
+                    raw_segs = [seg for seg in raw_ns.split("::") if seg]
+                    if is_inl_ns and raw_segs:
+                        raw_segs[-1] = f"<inline:{raw_segs[-1]}>"
+                    _walk_scope(inner, ns_prefix + tuple(raw_segs), in_anon_ns)
                 i = j
                 continue
 
@@ -592,6 +829,7 @@ def extract_cpp_functions_for_callgraph(
                 if pdepth == 0:
                     open_p = k + 1
                     before_p = hdr[:open_p].rstrip()
+                    param_s = hdr[open_p + 1 : close_p]
                     m_fn = re.search(r"((?:[A-Za-z_][A-Za-z0-9_]*::)*)([A-Za-z_][A-Za-z0-9_]*)\s*$", before_p)
                     if (
                         m_fn
@@ -603,7 +841,8 @@ def extract_cpp_functions_for_callgraph(
                         fn_name = m_fn.group(2)
                         is_static = bool(re.search(r"\bstatic\b", before_p))
                         tu_local = is_cpp_tu and (in_anon_ns or is_static)
-                        funcs.append((ns_prefix + extra_q, fn_name, tu_local, inner))
+                        min_a, max_a = _count_cpp_param_arity(param_s)
+                        funcs.append((ns_prefix + extra_q, fn_name, tu_local, inner, min_a, max_a))
                         i = j
                         continue
             i = j
@@ -832,7 +1071,7 @@ def check_source_map(files: Dict[str, str]) -> List[str]:
         if not path_k.startswith("src/") or not path_k.endswith((".h", ".hpp", ".cpp", ".inl", ".inc")):
             continue
         sc = strip_c_comments_and_strings(content)
-        for m_st in re.finditer(r"\bstruct\s+([A-Za-z0-9_]*(?:KernelTable|KernelSet))\s*\{", sc):
+        for m_st in re.finditer(r"\bstruct\s+(?:alignas\s*\([^)]*\)\s+)?([A-Za-z0-9_]*(?:KernelTable|KernelSet))\s*\{", sc):
             found_st = m_st.group(1)
             if found_st not in registered_structs:
                 errors.append(f"{path_k}: unregistered kernel dispatch table struct '{found_st}' not in scripts/reachability.json")
@@ -856,15 +1095,15 @@ def check_source_map(files: Dict[str, str]) -> List[str]:
             continue
 
         hdr_raw = files[hdr_rel]
-        hdr_sc = strip_c_comments_and_strings(hdr_raw)
-        m_struct = re.search(rf"\bstruct\s+{re.escape(st_name)}\s*\{{([^}}]*)\}}", hdr_sc, flags=re.S)
-        if not m_struct:
-            errors.append(f"{hdr_rel}: missing 'struct {st_name} {{ ... }}'")
+        raw_struct_body_opt, st_extract_errs = extract_struct_body_preserving_includes(
+            hdr_raw, st_name, hdr_rel
+        )
+        errors.extend(st_extract_errs)
+        if raw_struct_body_opt is None:
             continue
-        s_body_clean = m_struct.group(1)
+        raw_struct_body = raw_struct_body_opt
 
-        m_struct_raw = re.search(rf"\bstruct\s+{re.escape(st_name)}\s*\{{([^}}]*)\}}", hdr_raw, flags=re.S)
-        inc_paths = re.findall(r'#\s*include\s+"([^"]+\.inc)"', m_struct_raw.group(1) if m_struct_raw else "")
+        inc_paths = re.findall(r'#\s*include\s+"([^"]+\.inc)"', raw_struct_body)
         if mod_name == "verify" and not inc_paths:
             errors.append("src/kernels/table.hpp: no slots.inc included in KernelTable")
 
@@ -875,9 +1114,8 @@ def check_source_map(files: Dict[str, str]) -> List[str]:
                 return ""
             return files[full_inc]
 
-        raw_struct_body = m_struct_raw.group(1) if m_struct_raw else ""
         expanded_raw_body = re.sub(r'#\s*include\s+"([^"]+\.inc)"', _expand_kt_inc, raw_struct_body)
-        expanded_clean_body = re.sub(r"#\s*include\b[^\n]*", "", strip_c_comments_and_strings(expanded_raw_body))
+        expanded_clean_body = strip_c_comments_and_strings(expanded_raw_body)
         derived_slot_offs, derived_lead_cnt, kt_off_errs = compute_kernel_table_slot_offsets_lp64(
             expanded_clean_body
         )
@@ -979,67 +1217,85 @@ def check_source_map(files: Dict[str, str]) -> List[str]:
     call_tok_re = re.compile(
         r"(?<![.>A-Za-z0-9_])(::)?((?:[A-Za-z_][A-Za-z0-9_]*::)*)([A-Za-z_][A-Za-z0-9_]*)\s*\("
     )
-    cg_nodes: List[Tuple[str, Tuple[str, ...], str, bool, str, Set[Tuple[bool, Tuple[str, ...], str]]]] = []
+    for cm_path, cm_txt in sorted(files.items()):
+        if (cm_path == "CMakeLists.txt" or cm_path.startswith("cmake/")) and "BOBCAT_STANDALONE_ADAPTER" in cm_txt:
+            errors.append(f"{cm_path}: BOBCAT_STANDALONE_ADAPTER must never be defined in production CMake builds")
+
+    cg_nodes: List[Tuple[str, Tuple[str, ...], str, bool, str, Set[Tuple[bool, Tuple[str, ...], str, Optional[int]]], int, int]] = []
     cg_by_qname_ext: Dict[Tuple[str, ...], List[int]] = {}
     cg_by_file_qname: Dict[Tuple[str, Tuple[str, ...]], List[int]] = {}
     for pk, clean_body in sorted(cg_files.items()):
+        if re.search(r"\busing\s+namespace\b", clean_body):
+            errors.append(f"{pk}: 'using namespace' is forbidden in non-kernel production source (breaks deterministic callgraph scoping)")
         is_cpp = pk.endswith(".cpp")
-        for ns_tup, fn_name, tu_local, fn_body in extract_cpp_functions_for_callgraph(clean_body, is_cpp_tu=is_cpp):
+        for ns_tup, fn_name, tu_local, fn_body, min_a, max_a in extract_cpp_functions_for_callgraph(clean_body, is_cpp_tu=is_cpp):
             nid = len(cg_nodes)
-            raw_callees: Set[Tuple[bool, Tuple[str, ...], str]] = set()
+            raw_callees: Set[Tuple[bool, Tuple[str, ...], str, Optional[int]]] = set()
             for m_c in call_tok_re.finditer(fn_body):
                 c_fn = m_c.group(3)
                 if c_fn in CPP_CALLGRAPH_KEYWORDS:
                     continue
                 lead_root = bool(m_c.group(1))
                 q_segs = tuple(seg for seg in (m_c.group(2) or "").split("::") if seg)
-                raw_callees.add((lead_root, q_segs, c_fn))
-            cg_nodes.append((pk, ns_tup, fn_name, tu_local, fn_body, raw_callees))
-            qfull = ns_tup + (fn_name,)
-            cg_by_file_qname.setdefault((pk, qfull), []).append(nid)
-            if not tu_local:
-                cg_by_qname_ext.setdefault(qfull, []).append(nid)
+                call_argc = _count_cpp_call_argc(fn_body, m_c.end() - 1)
+                raw_callees.add((lead_root, q_segs, c_fn, call_argc))
+            cg_nodes.append((pk, ns_tup, fn_name, tu_local, fn_body, raw_callees, min_a, max_a))
+            for vis_ns in _visible_ns_variants(ns_tup):
+                qvis = vis_ns + (fn_name,)
+                f_bucket = cg_by_file_qname.setdefault((pk, qvis), [])
+                if nid not in f_bucket:
+                    f_bucket.append(nid)
+                if not tu_local:
+                    e_bucket = cg_by_qname_ext.setdefault(qvis, [])
+                    if nid not in e_bucket:
+                        e_bucket.append(nid)
+
+    def _filter_by_arity(nids: List[int], call_argc: Optional[int]) -> List[int]:
+        if call_argc is None:
+            return list(nids)
+        return [x for x in nids if cg_nodes[x][6] <= call_argc <= cg_nodes[x][7]]
 
     cg_adj: List[List[int]] = [[] for _ in cg_nodes]
     cg_ambig_from: Dict[int, List[str]] = {}
-    for nid, (cur_pk, cur_ns, cur_fn, _tu_loc, _fbody, raw_callees) in enumerate(cg_nodes):
+    for nid, (cur_pk, cur_ns, cur_fn, _tu_loc, _fbody, raw_callees, _mina, _maxa) in enumerate(cg_nodes):
         edges: Set[int] = set()
-        for lead_root, q_segs, c_fn in sorted(raw_callees):
+        sorted_callees = sorted(
+            raw_callees,
+            key=lambda item: (item[0], item[1], item[2], -1 if item[3] is None else item[3]),
+        )
+        for lead_root, q_segs, c_fn, call_argc in sorted_callees:
             matched_nids: List[int] = []
             if lead_root:
                 q_target = q_segs + (c_fn,)
-                local_m = cg_by_file_qname.get((cur_pk, q_target), [])
-                ext_m = [x for x in cg_by_qname_ext.get(q_target, []) if x not in local_m]
+                local_m = _filter_by_arity(cg_by_file_qname.get((cur_pk, q_target), []), call_argc)
+                ext_m = [x for x in _filter_by_arity(cg_by_qname_ext.get(q_target, []), call_argc) if x not in local_m]
                 matched_nids = local_m + ext_m
             elif q_segs:
                 for k in range(len(cur_ns), -1, -1):
                     q_target = cur_ns[:k] + q_segs + (c_fn,)
-                    local_m = cg_by_file_qname.get((cur_pk, q_target), [])
-                    ext_m = [x for x in cg_by_qname_ext.get(q_target, []) if x not in local_m]
+                    local_m = _filter_by_arity(cg_by_file_qname.get((cur_pk, q_target), []), call_argc)
+                    ext_m = [x for x in _filter_by_arity(cg_by_qname_ext.get(q_target, []), call_argc) if x not in local_m]
                     if local_m or ext_m:
                         matched_nids = local_m + ext_m
                         break
             else:
                 for k in range(len(cur_ns), -1, -1):
                     q_target = cur_ns[:k] + (c_fn,)
-                    local_m = cg_by_file_qname.get((cur_pk, q_target), [])
-                    if local_m:
-                        matched_nids = list(local_m)
-                        break
-                    ext_m = cg_by_qname_ext.get(q_target, [])
-                    if ext_m:
-                        matched_nids = list(ext_m)
+                    local_m = _filter_by_arity(cg_by_file_qname.get((cur_pk, q_target), []), call_argc)
+                    ext_m = [x for x in _filter_by_arity(cg_by_qname_ext.get(q_target, []), call_argc) if x not in local_m]
+                    if local_m or ext_m:
+                        matched_nids = local_m + ext_m
                         break
             if matched_nids:
-                ext_cpp_files = {
-                    cg_nodes[x][0]
-                    for x in matched_nids
-                    if cg_nodes[x][0].endswith(".cpp")
-                }
-                if len(ext_cpp_files) > 1:
+                if len(matched_nids) > 1:
                     q_disp = "::".join(q_segs + (c_fn,))
+                    cand_desc = [
+                        f"{cg_nodes[x][0]}:{'::'.join(cg_nodes[x][1] + (cg_nodes[x][2],))}"
+                        for x in matched_nids
+                    ]
                     cg_ambig_from.setdefault(nid, []).append(
-                        f"AMBIGUOUS CALLGRAPH EDGE: call to '{q_disp}' in {cur_pk} ({'::'.join(cur_ns + (cur_fn,))}) matches multiple TUs {sorted(ext_cpp_files)}"
+                        f"AMBIGUOUS CALLGRAPH EDGE: call to '{q_disp}' (argc={call_argc}) in {cur_pk} "
+                        f"({'::'.join(cur_ns + (cur_fn,))}) matches multiple definitions {cand_desc}"
                     )
                     continue
                 edges.update(matched_nids)
@@ -3726,6 +3982,51 @@ def run_selftest(repo_root: Path) -> int:
             m.__setitem__("src/verify/posterior.cpp",
                 m["src/verify/posterior.cpp"]
                 + "\nnamespace ambig_ns { void dispatch_accum(const bobcat::KernelTable *tbl) { tbl->llr_accumulate(nullptr, nullptr, nullptr, 0u, 0u); } }\n"))),
+        ("R3 P0-1: anonymous-namespace collision active::invoke vs active::<anon>::invoke", lambda m: m.__setitem__(
+            "src/verify/api.cpp",
+            m["src/verify/api.cpp"].replace(
+                "tbl->llr_accumulate(accum, frame_llr, glare_erasure_mask, len, confidence_weight);",
+                "active::invoke(tbl);",
+                1)
+            + "\nnamespace active {\nvoid invoke(const bobcat::KernelTable *) {}\nnamespace {\n[[maybe_unused]] static void invoke(const bobcat::KernelTable *t) {\n    t->llr_accumulate(nullptr, nullptr, nullptr, 0u, 0u);\n}\n}\n}\n")),
+        ("R3 P0-1: same-namespace static overload collision active::invoke(KernelTable*) vs static invoke(int)", lambda m: m.__setitem__(
+            "src/verify/api.cpp",
+            m["src/verify/api.cpp"].replace(
+                "tbl->llr_accumulate(accum, frame_llr, glare_erasure_mask, len, confidence_weight);",
+                "active::invoke(tbl);",
+                1)
+            + "\nnamespace active {\nvoid invoke(const bobcat::KernelTable *) {}\n[[maybe_unused]] static void invoke(int) {\n    const bobcat::KernelTable *t = nullptr;\n    t->llr_accumulate(nullptr, nullptr, nullptr, 0u, 0u);\n}\n}\n")),
+        ("R3 P0-1: anonymous-namespace distinct-arity decoy invoke(KernelTable*, int)", lambda m: m.__setitem__(
+            "src/verify/api.cpp",
+            m["src/verify/api.cpp"].replace(
+                "tbl->llr_accumulate(accum, frame_llr, glare_erasure_mask, len, confidence_weight);",
+                "active::invoke(tbl);",
+                1)
+            + "\nnamespace active {\nvoid invoke(const bobcat::KernelTable *) {}\nnamespace {\n[[maybe_unused]] static void invoke(const bobcat::KernelTable *t, int) {\n    t->llr_accumulate(nullptr, nullptr, nullptr, 0u, 0u);\n}\n}\n}\n")),
+        ("R3 P0-2: comment containing '{}' inside KernelTable before unregistered '= nullptr' slot", lambda m: m.__setitem__(
+            "src/kernels/table.hpp",
+            m["src/kernels/table.hpp"].replace(
+                '#include "verify/slots.inc"',
+                '#include "verify/slots.inc"\n    // Optional slots use {} initialization.\n    void (*hidden)(void) noexcept = nullptr;',
+                1))),
+        ("R3 P0-2: comment containing '{}' inside KernelTable before unregistered plain slot", lambda m: m.__setitem__(
+            "src/kernels/table.hpp",
+            m["src/kernels/table.hpp"].replace(
+                '#include "verify/slots.inc"',
+                '#include "verify/slots.inc"\n    // Optional slots use {} initialization.\n    void (*hidden)(void) noexcept;',
+                1))),
+        ("R3 Part A P2-1: alignas(64) qualifier on KernelTable slot", lambda m: m.__setitem__(
+            "src/verify/slots.inc",
+            m["src/verify/slots.inc"].replace(
+                "void (*llr_accumulate)(",
+                "alignas(64) void (*llr_accumulate)(",
+                1))),
+        ("R3 Part A P2-1: comma-declared function pointer slot in KernelTable", lambda m: m.__setitem__(
+            "src/verify/slots.inc",
+            m["src/verify/slots.inc"].replace(
+                "size_t len) noexcept;",
+                "size_t len) noexcept, (*extra_slot)(void) noexcept;",
+                1))),
         ("Part 1 P2-1: bobcat.h multi-pointer declarator 'const void *first, *data;'", lambda m: m.__setitem__(
             "include/bobcat/bobcat.h",
             m["include/bobcat/bobcat.h"].replace(
