@@ -210,7 +210,7 @@ consteval WirelessStaticTables make_wireless_static_tables() noexcept {
 static constexpr WirelessStaticTables kWlTbl = make_wireless_static_tables();
 
 // ============================================================================
-// 1. ADS-B Mode-S DF17 / DF18 (CF=0) Restricted Repair (Exports 44–45)
+// 1. ADS-B Mode-S DF17 / DF18 (CF=0) Restricted Repair (Exports 48–50)
 // ============================================================================
 
 static constexpr size_t kAdsbWorkspaceBytes = 262144u;
@@ -689,7 +689,7 @@ struct ListEntry {
 
 
 // ============================================================================
-// 3. BLE Coded PHY (S=2 & S=8, Block 1 + Block 2, Exports 46–48)
+// 3. BLE Coded PHY (S=2 & S=8, Block 1 + Block 2, Exports 51–53)
 // ============================================================================
 
 static inline bool compute_ble_ws_bytes(uint32_t pdu_bits, size_t *out_bytes) noexcept {
@@ -819,7 +819,7 @@ static void ble_encode_full_chips(
 }
 
 // ============================================================================
-// 4. RFID EPC Gen2 (Query CRC-5 & 128-bit EPC FM0 / Miller MLSE, Exports 49–50)
+// 4. RFID EPC Gen2 (Query CRC-5 & 128-bit EPC FM0 / Miller MLSE, Exports 54–56)
 // ============================================================================
 
 static inline bobcat_status_t validate_rfid_params(
@@ -941,7 +941,7 @@ static inline uint16_t rfid_crc16_raw_msb(const uint8_t *buf, size_t bit_count) 
 } // namespace
 
 // ============================================================================
-// Public Entry Implementations (Exports 44–50)
+// Public Entry Implementations (Exports 48–56)
 // ============================================================================
 
 bobcat_status_t adsb_workspace_bytes_entry(const bobcat_adsb_params_t *p, size_t *bytes) noexcept {
@@ -1453,7 +1453,7 @@ bobcat_status_t adsb_decode_entry(
 }
 
 // ============================================================================
-// BLE Coded PHY Entries (Exports 46–48)
+// BLE Coded PHY Entries (Exports 51–53)
 // ============================================================================
 
 bobcat_status_t ble_workspace_bytes_entry(const bobcat_ble_params_t *p, size_t *bytes) noexcept {
@@ -2160,7 +2160,7 @@ bobcat_status_t ble_decode_entry(
 }
 
 // ============================================================================
-// RFID Gen2 Entries (Exports 49–50)
+// RFID Gen2 Entries (Exports 54–56)
 // ============================================================================
 
 bobcat_status_t rfid_workspace_bytes_entry(const bobcat_rfid_params_t *p, size_t *bytes) noexcept {

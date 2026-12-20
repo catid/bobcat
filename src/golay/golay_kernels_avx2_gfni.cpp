@@ -81,6 +81,9 @@ static inline void avx2_prep_look24(
     int16_t *dst_adj32,
     int64_t *out_sum_abs_q8,
     int64_t *out_common_lo) noexcept {
+    #if defined(__clang__) || defined(__GNUC__)
+    __asm__ volatile("" : "+r"(coset_mask24));
+    #endif
     const __m256i bit_lo = _mm256_setr_epi16(
         0x0001, 0x0002, 0x0004, 0x0008, 0x0010, 0x0020, 0x0040, 0x0080,
         0x0100, 0x0200, 0x0400, 0x0800, 0x1000, 0x2000, 0x4000, -32768);

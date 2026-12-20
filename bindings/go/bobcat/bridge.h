@@ -58,10 +58,10 @@ static inline void *bobcat_go_alloc_aligned(size_t align, size_t bytes) {
     if (bytes < align) {
         bytes = align;
     }
+    atomic_fetch_add_explicit(&g_bobcat_go_native_alloc_count, 1u, memory_order_relaxed);
     if (posix_memalign(&ptr, align, bytes) != 0) {
         return NULL;
     }
-    atomic_fetch_add_explicit(&g_bobcat_go_native_alloc_count, 1u, memory_order_relaxed);
     memset(ptr, 0, bytes);
     return ptr;
 }

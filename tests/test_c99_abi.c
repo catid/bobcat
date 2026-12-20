@@ -100,7 +100,7 @@ int main(void) {
         CHECK(got_w16[6] == 0x7E7E && got_w16[7] == 0x7E7E);
     }
 
-    /* 10–11: Exact M0 bobcat_verify 4 boundary KAT fixtures (Section 3.1) */
+    /* 12–13: Exact M0 bobcat_verify 4 boundary KAT fixtures (Section 3.1) */
     ws_addr = ((uintptr_t)raw_ws + 63u) & ~(uintptr_t)63u;
     ws64 = (uint8_t *)ws_addr;
     CHECK(bobcat_verify_workspace_bytes(2u, &ws_bytes) == BOBCAT_OK);
@@ -177,7 +177,7 @@ int main(void) {
         CHECK((vr.flags & BOBCAT_V_FORNEY_PASS) == 0u);
     }
 
-    /* 12–50: Link & VTC non-mutation smoke test across all 39 deferred symbols */
+    /* 14–56: Link & VTC non-mutation smoke test across all remaining symbols */
     {
         uint8_t in_bytes[64];
         int8_t in_llrs[128];
@@ -418,6 +418,7 @@ int main(void) {
         bobcat_ro_t ad_in_ro = { ad_in, 11u };
         bobcat_rw_t ad_out_rw = { ad_out, 14u };
         CHECK(bobcat_adsb_encode(&ctx_exp, &adp, ad_in_ro, ws_span, ad_out_rw) == BOBCAT_OK);
+        CHECK(memcmp(ad_out, ad_in, sizeof(ad_in)) == 0);
         CHECK(ad_out[11] == 0x44u && ad_out[12] == 0x8Fu && ad_out[13] == 0xA7u);
     }
 

@@ -2,7 +2,7 @@
 
 *Parent index: [`math_details.md`](../../math_details.md) · Overview: [`math.md`](../../math.md) · Header: [`include/bobcat/bobcat.h`](../../include/bobcat/bobcat.h)*
 
-Every soft-decision decoder in Bobcat (`rs1b`, `qr_header`, `golay_short`, `viterbi_wava`, `mlse`, `osd`, `ldpc_hf`, `vara_hf`, and the gated wireless receivers) operates behind a single mathematical gate: **`bobcat_verify`**. A syndrome match, CRC zero, or iterative convergence never authorizes output on its own. Instead, every soft path must re-encode candidate wire coordinates, account for both the null (no-signal) hypothesis and unsearched codebook mass, pass Neyman–Pearson false-acceptance and Forney Bayes-risk checks, and only then commit staged output bytes via an internal single-use **Verify-Then-Commit (`VTC`)** ticket.
+Every Bobcat soft decoder (`rs1b`, `qr_header`, `golay_short`, `viterbi_wava`, `mlse`, `osd`, `ldpc_hf`, `vara_hf`, and wireless adapters) gates output behind **`bobcat_verify`**. No syndrome zero, CRC match, or iterative fixed point authorizes output alone: every soft path re-encodes candidate wire coordinates, bounds null ($`H_0`$) and unsearched rival mass, passes Neyman–Pearson and Forney gates, and commits staged bytes via a single-use **Verify-Then-Commit (`VTC`)** ticket.
 
 This chapter derives the exact fixed-point LLR arithmetic, null-hypothesis tail inequalities, analytic and calibrated-cell posterior bounds, directed `Q16` log-sum-exp enclosure, look-budget accounting, and transactional commit guarantees formalized by Lean 4 theorems **`31–42`** and **`62–64`**.
 
@@ -33,7 +33,7 @@ Every ingested sample is converted to canonical signed `Q8` (`int16_t` in $`[-32
 u_i = \begin{cases} 32\,\tilde{x}_{8,i}, & \text{width} = 8, \\ \tilde{x}_{16,i}, & \text{width} = 16, \end{cases}
 ```
 
-where `llr_scale_q16` $`= s_{\mathrm{q16}} \in [1, 262144]`$ (default $`65536 = 1.0`$). Any modification caused by the initial asymmetric-minimum clamp or post-scale saturation sets `BOBCAT_V_CLAMPED` in the verification flags. Policy scaling is applied **once on ingest**; final scoring always runs on canonical `Q8`. For multi-frame optical stacking, `bobcat_llr_accumulate` adds glare-unmasked weighted frames ($`\mathrm{sat}_{[-32767,32767]}(\max(-32767,a_i) + w \cdot \max(-127,f_i))`$) and `bobcat_llr_finalize_i8` rescales dynamically ($`\max_i \lvert a_i \rvert \gt 127`$) via ties-to-even `[-127, 127]` division.
+where `llr_scale_q16` $`= s_{\mathrm{q16}} \in [1, 262144]`$ (default $`65536 = 1.0`$). Any modification caused by the initial asymmetric-minimum clamp or post-scale saturation sets `BOBCAT_V_CLAMPED` in the verification flags. Policy scaling is applied **once on ingest**; final scoring always runs on canonical `Q8`. For multi-frame optical stacking (`1 <= len <= 32768`), `bobcat_llr_accumulate` adds glare-unmasked weighted frames ($`\mathrm{sat}_{[-32767,32767]}(a_i + w \cdot \max(-127,f_i))`$) and `bobcat_llr_finalize_i8` rescales $`\tilde{a}_i = \max(-32767,a_i)`$ when $`M = \max_i \lvert \tilde{a}_i \rvert \gt 127`$ via sign-preserving `Q15` round-half-up ($`\mu = \lfloor(127 \cdot 2^{15} + \lfloor M/2 \rfloor)/M\rfloor`$, $`(\lvert \tilde{a}_i \rvert \mu + 2^{14}) \gg 15`$).
 
 ### 1.2 Coherent BPSK Quantizer (`bobcat_quantize`)
 

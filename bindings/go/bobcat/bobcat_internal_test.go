@@ -321,6 +321,10 @@ func TestAlignedStorageAndZeroAllocHotPath(t *testing.T) {
 	}
 	lookReps4 := make([]ShortLook, 4)
 	nativeBefore := nativeAllocCountForTest()
+	gRejLLR := make([]int16, 4*24)
+	gRejRef := make([]int16, 16)
+	gRejRx := Rx{Policy: pol, Data: LLRInt16(gRejLLR), Reference: LLRInt16(gRejRef)}
+	gRejRx1 := Rx{Policy: pol, Data: LLRInt16(gRejLLR[:24]), Reference: LLRInt16(gRejRef)}
 	if allocs := testing.AllocsPerRun(50, func() {
 		if err := ctx.LlrAccumulate(acc16, frm8, msk8, 2); err != nil {
 			panic(err)
@@ -341,6 +345,15 @@ func TestAlignedStorageAndZeroAllocHotPath(t *testing.T) {
 			panic(err)
 		}
 		if _, err := ctx.ShortDecodeBatch(gp, gBatchRx, 4, ws, gOut, lookReps4); err != nil {
+			panic(err)
+		}
+		if _, err := ctx.ShortDecodeBatch(gp, gRejRx, 4, ws, gOut, nil); err != ErrRejectedUnverified {
+			panic(err)
+		}
+		if _, err := ctx.ShortDecodeBatch(gp, gRejRx, 4, ws, gOut, lookReps4); err != ErrRejectedUnverified {
+			panic(err)
+		}
+		if _, err := ctx.GolayShortDecodeSoft(gp, gRejRx1, ws, gOut); err != ErrRejectedUnverified {
 			panic(err)
 		}
 	}); allocs != 0 {

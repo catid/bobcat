@@ -525,7 +525,7 @@ extern "C" {
     ) -> bobcat_status_t;
     pub fn bobcat_workspace_alignment() -> usize;
 
-    // 08-11. Calibration and common acceptance
+    // 08-13. Calibration, LLR stacking and common acceptance
     pub fn bobcat_verify_policy_init(
         out: *mut bobcat_verify_policy_t,
         bytes: usize,
@@ -562,7 +562,7 @@ extern "C" {
         out: *mut bobcat_verify_result_t,
     ) -> bobcat_status_t;
 
-    // 12-17. Cyclic byte RS and optical headers
+    // 14-20. Cyclic byte RS and optical headers
     pub fn bobcat_rs1b_workspace_bytes(
         p: *const bobcat_rs1b_params_t,
         words: usize,
@@ -618,7 +618,7 @@ extern "C" {
         report: *mut bobcat_result_t,
     ) -> bobcat_status_t;
 
-    // 18-21. Short block codes
+    // 21-25. Short block codes and multi-hypothesis sweeps
     pub fn bobcat_golay_short_workspace_bytes(
         p: *const bobcat_golay_short_params_t,
         bytes: *mut usize,
@@ -658,7 +658,7 @@ extern "C" {
         look_report_count: usize,
     ) -> bobcat_status_t;
 
-    // 22-27. Convolutional, concatenated and line codes
+    // 26-31. Convolutional, concatenated and line codes
     pub fn bobcat_viterbi_wava_workspace_bytes(
         p: *const bobcat_viterbi_wava_params_t,
         bytes: *mut usize,
@@ -699,7 +699,7 @@ extern "C" {
         report: *mut bobcat_result_t,
     ) -> bobcat_status_t;
 
-    // 28-33. Binary images and HF parity graphs
+    // 32-37. Binary images and HF parity graphs
     pub fn bobcat_osd_workspace_bytes(
         p: *const bobcat_osd_params_t,
         bytes: *mut usize,

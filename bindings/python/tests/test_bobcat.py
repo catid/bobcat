@@ -3139,12 +3139,20 @@ def test_qr_header_adsb_and_rfid_symmetry_encoders() -> None:
         assert rfid_q.encode(b"\x80\x00\x00") == b"\x80\x00\x40"
 
         epc14 = bytes.fromhex("3000000102030405060708090a0b")
+        want_epc32 = {
+            bobcat.LineCode.FM0: bytes.fromhex(
+                "acaaaaaaaaaaaaab5552aaacaab5554b554d554caad5552b552d552cccccad4c"
+            ),
+            bobcat.LineCode.MILLER: bytes.fromhex(
+                "c633333333333331ccc73339cce3331e3318cce6338ccc71cc78cc799999c719"
+            ),
+        }
         for lc, m_val in ((bobcat.LineCode.FM0, 1), (bobcat.LineCode.MILLER, 4)):
             rfid_e = bobcat.Rfid(
                 ctx, bobcat.RfidProfile.EPC, line_code=lc, data_bits=128, m=m_val, list_size=16, policy=rfid_pol
             )
             coded32 = rfid_e.encode(epc14)
-            assert len(coded32) == 32
+            assert coded32 == want_epc32[lc]
             with rfid_e.new_workspace() as ws:
                 llrs = _bits_to_llrs(coded32, 256, mag=3200)
                 out14 = bytearray(14)
@@ -3246,15 +3254,46 @@ def test_r2_short_batch_bayesian_validation_and_direct_ctypes_parity() -> None:
             reference_llrs=ref12,
         )
         assert ok_bonf.accepted and ok_bonf.effective_looks == 128 and ok_bonf.hypothesis_index == 11
+        for rej_fa in (21, 22):
+            with pytest.raises(bobcat.BobcatRejectedError):
+                bobcat.short_decode_batch(
+                    bonf_sweep,
+                    looks=64,
+                    profile=bobcat.ShortProfile.M17,
+                    flags=bobcat.ShortFlag.POLARITY_INVARIANT,
+                    policy=bobcat.VerifyPolicy(fa_bits=rej_fa, odds_bits=6, looks=1),
+                    reference_llrs=ref12,
+                )
+
+        # Non-power-of-two look boundary (looks=32 -> J=5 accepts vs looks=33 -> J=6 rejects on ~25.9988-bit evidence)
+        np2_33 = array.array("h", [0] * (33 * 24))
+        win24 = _bits_to_llrs(cw_m17, 24, mag=4096)
+        for i in range(24):
+            np2_33[7 * 24 + i] = win24[i]
+        ref14 = array.array("h", [4096] * 14)
+        ok_np32 = bobcat.short_decode_batch(
+            np2_33[: 32 * 24],
+            looks=32,
+            profile=bobcat.ShortProfile.M17,
+            policy=bobcat.VerifyPolicy(fa_bits=20, odds_bits=4, looks=1),
+            reference_llrs=ref14,
+        )
+        assert ok_np32.accepted and ok_np32.effective_looks == 32 and ok_np32.hypothesis_index == 7
         with pytest.raises(bobcat.BobcatRejectedError):
             bobcat.short_decode_batch(
-                bonf_sweep,
-                looks=64,
+                np2_33,
+                looks=33,
                 profile=bobcat.ShortProfile.M17,
-                flags=bobcat.ShortFlag.POLARITY_INVARIANT,
-                policy=bobcat.VerifyPolicy(fa_bits=22, odds_bits=6, looks=1),
-                reference_llrs=ref12,
+                policy=bobcat.VerifyPolicy(fa_bits=20, odds_bits=4, looks=1),
+                reference_llrs=ref14,
             )
+
+        # R2 P1-1: unsigned 2D ("B", (3, 16)) memoryview & float llr_width=8.0 MUST be rejected
+        mv_bad_u8_2d = memoryview(bytearray(48)).cast("B", (3, 16))
+        with pytest.raises(bobcat.BobcatInvalidArgError):
+            bobcat.short_decode_batch(mv_bad_u8_2d, looks=2, llr_width=8, profile=bobcat.ShortProfile.M17)
+        with pytest.raises(TypeError):
+            bobcat.short_decode_batch(bytearray(48), looks=2, llr_width=8.0, profile=bobcat.ShortProfile.M17)  # type: ignore[arg-type]
 
         # 5. P0-8: try_decode_batch_into MUST NOT mutate ShortBatchResult on rejection
         gs_m17 = bobcat.GolayShort(ctx, bobcat.ShortProfile.M17, flags=bobcat.ShortFlag.POLARITY_INVARIANT)

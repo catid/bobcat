@@ -1280,6 +1280,8 @@ bobcat_status_t short_decode_batch_entry(
 
     int64_t comp_best_cand_hi = BOBCAT_LOG_ZERO;
     int64_t comp_total_mass_hi = BOBCAT_LOG_ZERO;
+    int64_t comp_tree[21]{};
+    uint32_t comp_tree_mask = 0u;
     if (looks > 1u && cand_failed == 0u) {
         // Exact NP pre-check on best_raw_q8: if the winning look already fails NP,
         // evaluate_candidates will deterministically reject regardless of competing looks.
@@ -1364,8 +1366,21 @@ bobcat_status_t short_decode_batch_entry(
                         comp_best_cand_hi = lk_best_hi;
                     }
                     if (lk_tot_hi != BOBCAT_LOG_ZERO) {
-                        comp_total_mass_hi = bobcat::verify::logadd_hi_q16(comp_total_mass_hi, lk_tot_hi);
+                        int64_t acc_v = lk_tot_hi;
+                        uint32_t lvl = 0u;
+                        while (((comp_tree_mask >> lvl) & 1u) != 0u) {
+                            acc_v = bobcat::verify::logadd_hi_q16(comp_tree[lvl], acc_v);
+                            comp_tree_mask &= ~(1u << lvl);
+                            ++lvl;
+                        }
+                        comp_tree[lvl] = acc_v;
+                        comp_tree_mask |= (1u << lvl);
                     }
+                }
+            }
+            for (uint32_t lvl = 0u; lvl < 21u; ++lvl) {
+                if (((comp_tree_mask >> lvl) & 1u) != 0u) {
+                    comp_total_mass_hi = bobcat::verify::logadd_hi_q16(comp_total_mass_hi, comp_tree[lvl]);
                 }
             }
         }

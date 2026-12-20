@@ -1342,4 +1342,43 @@ fn optical_short_batch_llr_stacker_and_symmetry_encoders() {
     assert_eq!(v_out, [7u8 << 2]);
     assert_eq!(brep.second_metric(), 24576);
     assert_eq!(brep.llr_margin(), 24576);
+
+    // R2 P1-2: 1-bit Bonferroni boundary (F=20 accepts vs F=21 rejects at eff=128 -> J=7,
+    // plus non-power-of-two looks=32 -> J=5 accepts vs looks=33 -> J=6 rejects at F=20)
+    let p_m17_pol = GolayShortParams::new(ShortProfile::M17, ShortAlgorithm::Ml)
+        .with_flags(BOBCAT_SHORT_FLAG_POLARITY_INVARIANT);
+    let mut cw_m17 = [0u8; 3];
+    ctx.golay_short_encode(&p_m17_pol, &[0x02, 0xA0], &mut ws, &mut cw_m17).unwrap();
+    let mut win24 = [0i16; 24];
+    for b in 0..24usize {
+        let bit = (cw_m17[b >> 3] >> (7 - (b & 7))) & 1;
+        win24[b] = if bit != 0 { -4096 } else { 4096 };
+    }
+    let mut sweep64 = vec![0i16; 64 * 24];
+    sweep64[9 * 24..10 * 24].copy_from_slice(&win24);
+    let ref16_4096 = [4096i16; 16];
+    let mut m17_out = [0u8; 2];
+    let pol_f20 = pol.with_fa_bits(20).with_odds_bits(4).with_looks(1);
+    let rx_f20 = Rx::with_reference(&pol_f20, LlrSlice::I16(&sweep64), LlrSlice::I16(&ref16_4096));
+    ctx.short_decode_batch(&p_m17_pol, &rx_f20, 64, &mut ws, &mut m17_out, &mut brep, None).unwrap();
+    assert!(brep.is_accepted() && brep.effective_looks() == 128);
+    let pol_f21 = pol.with_fa_bits(21).with_odds_bits(4).with_looks(1);
+    let rx_f21 = Rx::with_reference(&pol_f21, LlrSlice::I16(&sweep64), LlrSlice::I16(&ref16_4096));
+    assert_eq!(
+        ctx.short_decode_batch(&p_m17_pol, &rx_f21, 64, &mut ws, &mut m17_out, &mut brep, None).unwrap_err().status(),
+        Some(Status::RejectedUnverified)
+    );
+
+    let p_m17_plain = GolayShortParams::new(ShortProfile::M17, ShortAlgorithm::Ml);
+    let mut sweep33 = vec![0i16; 33 * 24];
+    sweep33[5 * 24..6 * 24].copy_from_slice(&win24);
+    let ref14_4096 = [4096i16; 14];
+    let rx_np32 = Rx::with_reference(&pol_f20, LlrSlice::I16(&sweep33[..32 * 24]), LlrSlice::I16(&ref14_4096));
+    ctx.short_decode_batch(&p_m17_plain, &rx_np32, 32, &mut ws, &mut m17_out, &mut brep, None).unwrap();
+    assert!(brep.is_accepted() && brep.effective_looks() == 32);
+    let rx_np33 = Rx::with_reference(&pol_f20, LlrSlice::I16(&sweep33), LlrSlice::I16(&ref14_4096));
+    assert_eq!(
+        ctx.short_decode_batch(&p_m17_plain, &rx_np33, 33, &mut ws, &mut m17_out, &mut brep, None).unwrap_err().status(),
+        Some(Status::RejectedUnverified)
+    );
 }

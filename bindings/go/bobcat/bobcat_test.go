@@ -1530,4 +1530,42 @@ func TestOpticalShortBatchLlrStackerAndSymmetryEncoders(t *testing.T) {
 	if !bytes.Equal(rcw, []byte{0x80, 0x00, 0x40}) {
 		t.Fatalf("RfidEncode QUERY mismatch: %x", rcw)
 	}
+
+	// R2 P1-2: 1-bit Bonferroni boundary (F=20 accepts vs F=21 rejects on eff=128 -> J=7,
+	// plus non-power-of-two looks=32 -> J=5 accepts vs looks=33 -> J=6 rejects at F=20)
+	pM17Pol := bobcat.GolayShortParams{Profile: bobcat.ShortM17, Algorithm: bobcat.ShortML, Flags: bobcat.ShortFlagPolarityInvariant}
+	cwM17 := make([]byte, 3)
+	if err := ctx.GolayShortEncode(pM17Pol, []byte{0x02, 0xA0}, ws, cwM17); err != nil {
+		t.Fatal(err)
+	}
+	winM17 := encodeBitsToLLR16(cwM17, 24, 4096)
+	sweep64 := make([]int16, 64*24)
+	copy(sweep64[9*24:10*24], winM17)
+	ref16Hi := make([]int16, 16)
+	for i := range ref16Hi {
+		ref16Hi[i] = 4096
+	}
+	polF20 := bobcat.NewVerifyPolicy()
+	polF20.FaBits = 20
+	polF20.OddsBits = 4
+	polF20.Looks = 1
+	m17Out := make([]byte, 2)
+	if rep64, err := ctx.ShortDecodeBatch(pM17Pol, bobcat.Rx{Policy: polF20, Data: bobcat.LLRInt16(sweep64), Reference: bobcat.LLRInt16(ref16Hi)}, 64, ws, m17Out, nil); err != nil || !rep64.Verify.Accepted || rep64.EffectiveLooks != 128 {
+		t.Fatalf("expected F=20 eff=128 accept, got rep=%+v err=%v", rep64, err)
+	}
+	polF21 := polF20
+	polF21.FaBits = 21
+	if _, err := ctx.ShortDecodeBatch(pM17Pol, bobcat.Rx{Policy: polF21, Data: bobcat.LLRInt16(sweep64), Reference: bobcat.LLRInt16(ref16Hi)}, 64, ws, m17Out, nil); !errors.Is(err, bobcat.ErrRejectedUnverified) {
+		t.Fatalf("expected ErrRejectedUnverified at F=21 eff=128, got %v", err)
+	}
+	pM17Plain := bobcat.GolayShortParams{Profile: bobcat.ShortM17, Algorithm: bobcat.ShortML}
+	sweep33 := make([]int16, 33*24)
+	copy(sweep33[5*24:6*24], winM17)
+	ref14Hi := ref16Hi[:14]
+	if rep32, err := ctx.ShortDecodeBatch(pM17Plain, bobcat.Rx{Policy: polF20, Data: bobcat.LLRInt16(sweep33[:32*24]), Reference: bobcat.LLRInt16(ref14Hi)}, 32, ws, m17Out, nil); err != nil || !rep32.Verify.Accepted || rep32.EffectiveLooks != 32 {
+		t.Fatalf("expected looks=32 accept, got rep=%+v err=%v", rep32, err)
+	}
+	if _, err := ctx.ShortDecodeBatch(pM17Plain, bobcat.Rx{Policy: polF20, Data: bobcat.LLRInt16(sweep33), Reference: bobcat.LLRInt16(ref14Hi)}, 33, ws, m17Out, nil); !errors.Is(err, bobcat.ErrRejectedUnverified) {
+		t.Fatalf("expected ErrRejectedUnverified on non-power-of-two looks=33, got %v", err)
+	}
 }

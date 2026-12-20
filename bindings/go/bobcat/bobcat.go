@@ -158,9 +158,21 @@ const (
 	KindErasureRecovered  ResultKind = C.BOBCAT_ERASURE_RECOVERED
 )
 
+var preboxedNegStatusErrors = func() [128]error {
+	var tbl [128]error
+	for i := 1; i < len(tbl); i++ {
+		tbl[i] = StatusError{Code: Status(-i)}
+	}
+	return tbl
+}()
+
 func checkStatus(st C.bobcat_status_t) error {
 	if st == C.BOBCAT_OK {
 		return nil
+	}
+	code := int(st)
+	if code < 0 && -code < len(preboxedNegStatusErrors) {
+		return preboxedNegStatusErrors[-code]
 	}
 	return StatusError{Code: Status(st)}
 }

@@ -950,9 +950,18 @@ def _prepare_batch_llrs(
 ) -> Tuple[BufferLike, int, int]:
     req_looks: Optional[int] = None if looks is None else _coerce_looks_int(looks)
 
+    req_w: Optional[int] = None
+    if llr_width is not None:
+        if isinstance(llr_width, bool):
+            raise TypeError("llr_width must be 8 or 16, not bool")
+        req_w = operator.index(llr_width)
+        if req_w not in (8, 16):
+            raise BobcatInvalidArgError(f"llr_width must be 8 or 16, got {req_w}")
+
     # Support 1D/2D PEP 3118 buffers (array, memoryview, numpy ndarray) and nested Python sequences
     if not isinstance(llrs, (list, tuple)):
         convert_u8 = False
+        raw_u8_bytes = b""
         with memoryview(llrs) as mv:
             if mv.ndim > 2:
                 raise BobcatInvalidArgError(f"llrs buffer ndim={mv.ndim} exceeds 2D")
@@ -961,53 +970,47 @@ def _prepare_batch_llrs(
                 inferred_w = 8
             elif fmt == "h":
                 inferred_w = 16
-            elif fmt in ("B", "c") and llr_width == 8:
+            elif fmt in ("B", "c") and req_w == 8:
                 convert_u8 = True
                 inferred_w = 8
-                w = 8
-                n_looks = 0
             else:
                 raise TypeError(f"llrs buffer format must be int8 ('b') or int16 ('h'), got {fmt!r}")
-            if not convert_u8:
-                if llr_width is None:
-                    w = inferred_w
-                else:
-                    if isinstance(llr_width, bool):
-                        raise TypeError("llr_width must be 8 or 16, not bool")
-                    w = operator.index(llr_width)
-                if w != inferred_w:
-                    raise TypeError(f"llr_width={w} mismatches buffer dtype format {fmt!r}")
-                item_b = 1 if w == 8 else 2
-                total_elems = mv.nbytes // item_b
-                if mv.ndim == 2:
-                    if mv.shape[1] != codeword_bits:
-                        raise BobcatInvalidArgError(
-                            f"2D llrs second dimension {mv.shape[1]} != codeword_bits {codeword_bits}"
-                        )
-                    rows_2d = int(mv.shape[0])
-                    if req_looks is not None and rows_2d != req_looks:
-                        raise BobcatInvalidArgError(
-                            f"2D llrs row count {rows_2d} != requested looks {req_looks}"
-                        )
-                    n_looks = rows_2d
-                elif req_looks is None:
-                    if total_elems == 0 or (total_elems % codeword_bits) != 0:
-                        raise BobcatInvalidArgError(
-                            f"llrs element count {total_elems} is not a positive multiple of codeword_bits {codeword_bits}"
-                        )
-                    n_looks = total_elems // codeword_bits
-                else:
-                    n_looks = req_looks
-                if n_looks < 1 or n_looks > _MAX_SHORT_BATCH_LOOKS:
-                    raise BobcatInvalidArgError(f"looks={n_looks} must be in 1..{_MAX_SHORT_BATCH_LOOKS}")
-                if total_elems != n_looks * codeword_bits:
+            w = inferred_w if req_w is None else req_w
+            if w != inferred_w:
+                raise TypeError(f"llr_width={w} mismatches buffer dtype format {fmt!r}")
+            item_b = 1 if w == 8 else 2
+            total_elems = mv.nbytes // item_b
+            if mv.ndim == 2:
+                if mv.shape[1] != codeword_bits:
                     raise BobcatInvalidArgError(
-                        f"llrs element count {total_elems} != looks * codeword_bits ({n_looks * codeword_bits})"
+                        f"2D llrs second dimension {mv.shape[1]} != codeword_bits {codeword_bits}"
                     )
+                rows_2d = int(mv.shape[0])
+                if req_looks is not None and rows_2d != req_looks:
+                    raise BobcatInvalidArgError(
+                        f"2D llrs row count {rows_2d} != requested looks {req_looks}"
+                    )
+                n_looks = rows_2d
+            elif req_looks is None:
+                if total_elems == 0 or (total_elems % codeword_bits) != 0:
+                    raise BobcatInvalidArgError(
+                        f"llrs element count {total_elems} is not a positive multiple of codeword_bits {codeword_bits}"
+                    )
+                n_looks = total_elems // codeword_bits
+            else:
+                n_looks = req_looks
+            if n_looks < 1 or n_looks > _MAX_SHORT_BATCH_LOOKS:
+                raise BobcatInvalidArgError(f"looks={n_looks} must be in 1..{_MAX_SHORT_BATCH_LOOKS}")
+            if total_elems != n_looks * codeword_bits:
+                raise BobcatInvalidArgError(
+                    f"llrs element count {total_elems} != looks * codeword_bits ({n_looks * codeword_bits})"
+                )
+            if convert_u8:
+                raw_u8_bytes = mv.tobytes()
         if convert_u8:
             arr8 = array.array("b")
-            arr8.frombytes(bytes(llrs))
-            return _prepare_batch_llrs(arr8, codeword_bits, 8, req_looks)
+            arr8.frombytes(raw_u8_bytes)
+            return arr8, 8, n_looks
         return llrs, w, n_looks
 
     if llr_width is None:
@@ -2152,7 +2155,7 @@ class Osd:
 
 
 class LdpcHf:
-    """HF & satellite sparse parity-graph LDPC + OSD hybrid codec (exports 31–33)."""
+    """HF & satellite sparse parity-graph LDPC + OSD hybrid codec (exports 35–37)."""
 
     __slots__ = ("_ctx", "_params_c", "_params_bytes", "_default_policy")
 
@@ -2293,7 +2296,7 @@ class QrnParams:
 
 
 class VaraHf:
-    """Open HF control & incremental-redundancy ARQ codec (exports 34–43)."""
+    """Open HF control & incremental-redundancy ARQ codec (exports 38–47)."""
 
     __slots__ = ("_ctx", "_params_c", "_params_bytes", "_default_policy")
 
@@ -2420,7 +2423,7 @@ class VaraHf:
 
 
 class Adsb:
-    """Experimental ADS-B Mode-S soft decoder (exports 44–45; requires explicit opt-in)."""
+    """Experimental ADS-B Mode-S codec (exports 48–50; requires explicit opt-in)."""
 
     __slots__ = ("_ctx", "_params_c", "_params_bytes", "_default_policy")
 
@@ -2494,7 +2497,7 @@ class Adsb:
 
 
 class Ble:
-    """BLE Coded PHY (S=2, S=8) receiver adapter (exports 46–48)."""
+    """BLE Coded PHY (S=2, S=8) receiver adapter (exports 51–53)."""
 
     __slots__ = ("_ctx", "_params_c", "_params_bytes", "_default_policy")
 

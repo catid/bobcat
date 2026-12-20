@@ -205,6 +205,7 @@ bobcat_status_t bobcat_llr_accumulate(
         return st;
     }
     if (accum == nullptr || frame_llr == nullptr || len == 0u ||
+        len > BOBCAT_MAX_OBSERVATIONS ||
         !bobcat::is_aligned_ptr(accum, alignof(int16_t))) {
         return BOBCAT_ERR_INVALID_ARG;
     }
@@ -237,6 +238,7 @@ bobcat_status_t bobcat_llr_finalize_i8(
         return st;
     }
     if (accum == nullptr || out_llr == nullptr || len == 0u ||
+        len > BOBCAT_MAX_OBSERVATIONS ||
         !bobcat::is_aligned_ptr(accum, alignof(int16_t))) {
         return BOBCAT_ERR_INVALID_ARG;
     }

@@ -421,9 +421,50 @@ CPP_CALLGRAPH_KEYWORDS: Set[str] = {
 }
 
 
+def _parse_c_field_stmt_lp64(
+    s: str,
+    known_types: Dict[str, Tuple[int, int]],
+    ctx_label: str,
+) -> Tuple[List[Tuple[str, int, int, int]], List[str]]:
+    """Parse one semicolon-delimited C struct field declaration on LP64 without dropping multi-pointer declarators."""
+    errs: List[str] = []
+    out: List[Tuple[str, int, int, int]] = []
+    m_base = re.match(r"^(?:const\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*(.*)$", s)
+    if not m_base:
+        return [], [f"{ctx_label}: malformed field '{s}'"]
+    tname, rhs = m_base.group(1), m_base.group(2).strip()
+    if tname == "const":
+        return [], [f"{ctx_label}: malformed const field '{s}'"]
+    if not rhs:
+        return [], [f"{ctx_label}: missing declarator in '{s}'"]
+    raw_decls = [d.strip() for d in rhs.split(",")]
+    if any(not d for d in raw_decls):
+        return [], [f"{ctx_label}: empty declarator in '{s}'"]
+    for raw_d in raw_decls:
+        if raw_d.startswith("*"):
+            f_size, f_align = 8, 8
+            decl_core = re.sub(r"^(?:\*\s*(?:const\s+)?)+", "", raw_d).strip()
+        else:
+            if "*" in raw_d:
+                return [], [f"{ctx_label}: misplaced '*' in declarator '{raw_d}' of '{s}'"]
+            if tname not in known_types:
+                return [], [f"{ctx_label}: unsupported field type '{tname}' in '{s}'"]
+            f_size, f_align = known_types[tname]
+            decl_core = raw_d
+        am = re.fullmatch(r"([A-Za-z_][A-Za-z0-9_]*)(?:\[(\d+)\])?", decl_core)
+        if not am:
+            errs.append(f"{ctx_label}: malformed declarator '{raw_d}' in '{s}'")
+            continue
+        fname = am.group(1)
+        arr_n = int(am.group(2)) if am.group(2) else 1
+        out.append((fname, f_size, f_align, arr_n))
+    return out, errs
+
+
 def parse_bobcat_h_structs_lp64(hdr_clean: str) -> Tuple[Dict[str, Dict[str, Any]], List[str]]:
     parsed: Dict[str, Dict[str, Any]] = {}
     errs: List[str] = []
+    known_types: Dict[str, Tuple[int, int]] = dict(PRIMITIVE_LP64_LAYOUT)
     for m in re.finditer(
         r"typedef\s+struct\s+[A-Za-z0-9_]*\s*\{([^}]*)\}\s*([A-Za-z0-9_]+)\s*;",
         hdr_clean,
@@ -437,38 +478,9 @@ def parse_bobcat_h_structs_lp64(hdr_clean: str) -> Tuple[Dict[str, Dict[str, Any
             s = " ".join(stmt.strip().split())
             if not s:
                 continue
-            if "*" in s:
-                _, rhs = s.rsplit("*", 1)
-                decls = [d.strip().lstrip("*") for d in rhs.split(",") if d.strip()]
-                f_size, f_align = 8, 8
-            else:
-                parts = s.split(" ", 1)
-                if len(parts) < 2:
-                    errs.append(f"include/bobcat/bobcat.h: malformed field '{s}' in {sname}")
-                    continue
-                tname, rhs = parts[0], parts[1]
-                if tname == "const":
-                    parts2 = rhs.split(" ", 1)
-                    if len(parts2) < 2:
-                        errs.append(f"include/bobcat/bobcat.h: malformed const field '{s}' in {sname}")
-                        continue
-                    tname, rhs = parts2[0], parts2[1]
-                if tname in PRIMITIVE_LP64_LAYOUT:
-                    f_size, f_align = PRIMITIVE_LP64_LAYOUT[tname]
-                elif tname in parsed:
-                    f_size = int(parsed[tname]["sizeof_lp64"])
-                    f_align = int(parsed[tname]["alignof_lp64"])
-                else:
-                    errs.append(f"include/bobcat/bobcat.h: unsupported field type '{tname}' in {sname}")
-                    continue
-                decls = [d.strip() for d in rhs.split(",") if d.strip()]
-            for decl in decls:
-                am = re.fullmatch(r"([A-Za-z_][A-Za-z0-9_]*)(?:\[(\d+)\])?", decl)
-                if not am:
-                    errs.append(f"include/bobcat/bobcat.h: malformed declarator '{decl}' in {sname}")
-                    continue
-                fname = am.group(1)
-                arr_n = int(am.group(2)) if am.group(2) else 1
+            fields, ferrs = _parse_c_field_stmt_lp64(s, known_types, f"include/bobcat/bobcat.h ({sname})")
+            errs.extend(ferrs)
+            for fname, f_size, f_align, arr_n in fields:
                 off = (off + f_align - 1) & ~(f_align - 1)
                 offsets[fname] = off
                 off += f_size * arr_n
@@ -480,6 +492,7 @@ def parse_bobcat_h_structs_lp64(hdr_clean: str) -> Tuple[Dict[str, Dict[str, Any
             "offsets": offsets,
             "sizeof_lp64": total_sz,
         }
+        known_types[sname] = (total_sz, max_align)
     return parsed, errs
 
 
@@ -501,77 +514,101 @@ def compute_kernel_table_slot_offsets_lp64(full_struct_body_clean: str) -> Tuple
             if slot_offsets:
                 errs.append(f"Non-slot data field '{s}' after function pointer slots in kernel table")
                 continue
-            if "*" in s:
-                _, rhs = s.rsplit("*", 1)
-                decls = [d.strip().lstrip("*") for d in rhs.split(",") if d.strip()]
-                f_size, f_align = 8, 8
-            else:
-                parts = s.split()
-                if len(parts) < 2:
-                    errs.append(f"Malformed leading field '{s}' in kernel table")
-                    continue
-                tname = parts[1] if parts[0] == "const" and len(parts) >= 3 else parts[0]
-                if tname not in PRIMITIVE_LP64_LAYOUT:
-                    errs.append(f"Unsupported leading field type '{tname}' in kernel table")
-                    continue
-                f_size, f_align = PRIMITIVE_LP64_LAYOUT[tname]
-                rhs = s.split(tname, 1)[1].strip()
-                decls = [d.strip() for d in rhs.split(",") if d.strip()]
-            for decl in decls:
-                am = re.fullmatch(r"([A-Za-z_][A-Za-z0-9_]*)(?:\[(\d+)\])?", decl)
-                arr_n = int(am.group(2)) if (am and am.group(2)) else 1
+            fields, ferrs = _parse_c_field_stmt_lp64(s, PRIMITIVE_LP64_LAYOUT, "KernelTable")
+            errs.extend(ferrs)
+            for _fname, f_size, f_align, arr_n in fields:
                 off = (off + f_align - 1) & ~(f_align - 1)
                 off += f_size * arr_n
                 lead_count += 1
     return slot_offsets, lead_count, errs
 
 
-def extract_cpp_functions_for_callgraph(clean_text: str) -> List[Tuple[str, str]]:
-    funcs: List[Tuple[str, str]] = []
-    n = len(clean_text)
-    i = 0
-    while i < n:
-        ob = clean_text.find("{", i)
-        if ob == -1:
-            break
-        depth = 1
-        j = ob + 1
-        while j < n and depth > 0:
-            if clean_text[j] == "{":
-                depth += 1
-            elif clean_text[j] == "}":
-                depth -= 1
-            j += 1
-        prev_sep = max(
-            clean_text.rfind(";", 0, ob),
-            clean_text.rfind("}", 0, ob),
-            clean_text.rfind("{", 0, ob),
-        )
-        hdr = clean_text[prev_sep + 1 : ob].strip()
-        close_p = hdr.rfind(")")
-        if close_p != -1:
-            pdepth = 1
-            k = close_p - 1
-            while k >= 0 and pdepth > 0:
-                if hdr[k] == ")":
-                    pdepth += 1
-                elif hdr[k] == "(":
-                    pdepth -= 1
-                k -= 1
-            if pdepth == 0:
-                open_p = k + 1
-                before_p = hdr[:open_p].rstrip()
-                m_fn = re.search(r"([A-Za-z_][A-Za-z0-9_]*)\s*$", before_p)
-                if (
-                    m_fn
-                    and m_fn.group(1) not in CPP_CALLGRAPH_KEYWORDS
-                    and not re.search(r"\b(?:struct|class|namespace|enum|union)\b", before_p)
-                    and "=" not in before_p
-                ):
-                    funcs.append((m_fn.group(1), clean_text[ob + 1 : j - 1]))
-                    i = j
-                    continue
-        i = ob + 1
+def extract_cpp_functions_for_callgraph(
+    clean_text: str,
+    is_cpp_tu: bool = True,
+) -> List[Tuple[Tuple[str, ...], str, bool, str]]:
+    """Extract (enclosing_ns_tuple, fn_name, is_tu_local, fn_body) across C++ namespaces/structs."""
+    funcs: List[Tuple[Tuple[str, ...], str, bool, str]] = []
+
+    def _walk_scope(region: str, ns_prefix: Tuple[str, ...], in_anon_ns: bool) -> None:
+        n = len(region)
+        i = 0
+        while i < n:
+            ob = region.find("{", i)
+            if ob == -1:
+                break
+            depth = 1
+            j = ob + 1
+            while j < n and depth > 0:
+                if region[j] == "{":
+                    depth += 1
+                elif region[j] == "}":
+                    depth -= 1
+                j += 1
+            inner = region[ob + 1 : j - 1]
+            prev_sep = max(
+                region.rfind(";", i, ob),
+                region.rfind("}", i, ob),
+                region.rfind("{", i, ob),
+            )
+            hdr = " ".join(region[(prev_sep + 1 if prev_sep >= i else i) : ob].strip().split())
+
+            # 1. extern "C" { ... }
+            if re.search(r"\bextern\b\s*$", hdr):
+                _walk_scope(inner, ns_prefix, in_anon_ns)
+                i = j
+                continue
+
+            # 2. namespace [a::b] { ... }
+            m_ns = re.search(r"\bnamespace(?:\s+([A-Za-z_][A-Za-z0-9_:]*))?\s*$", hdr)
+            if m_ns and "(" not in hdr:
+                raw_ns = m_ns.group(1)
+                if not raw_ns:
+                    _walk_scope(inner, ns_prefix, True)
+                else:
+                    segs = tuple(seg for seg in raw_ns.split("::") if seg)
+                    _walk_scope(inner, ns_prefix + segs, in_anon_ns)
+                i = j
+                continue
+
+            # 3. struct/class TypeName { ... }
+            m_ty = re.search(r"\b(?:struct|class)\s+([A-Za-z_][A-Za-z0-9_]*)(?:\s*:[^({]*)?$", hdr)
+            if m_ty and "(" not in hdr:
+                _walk_scope(inner, ns_prefix + (m_ty.group(1),), in_anon_ns)
+                i = j
+                continue
+
+            # 4. Function/method definition
+            close_p = hdr.rfind(")")
+            if close_p != -1:
+                pdepth = 1
+                k = close_p - 1
+                while k >= 0 and pdepth > 0:
+                    if hdr[k] == ")":
+                        pdepth += 1
+                    elif hdr[k] == "(":
+                        pdepth -= 1
+                    k -= 1
+                if pdepth == 0:
+                    open_p = k + 1
+                    before_p = hdr[:open_p].rstrip()
+                    m_fn = re.search(r"((?:[A-Za-z_][A-Za-z0-9_]*::)*)([A-Za-z_][A-Za-z0-9_]*)\s*$", before_p)
+                    if (
+                        m_fn
+                        and m_fn.group(2) not in CPP_CALLGRAPH_KEYWORDS
+                        and not re.search(r"\b(?:struct|class|namespace|enum|union)\b", before_p)
+                        and "=" not in before_p
+                    ):
+                        extra_q = tuple(seg for seg in m_fn.group(1).split("::") if seg)
+                        fn_name = m_fn.group(2)
+                        is_static = bool(re.search(r"\bstatic\b", before_p))
+                        tu_local = is_cpp_tu and (in_anon_ns or is_static)
+                        funcs.append((ns_prefix + extra_q, fn_name, tu_local, inner))
+                        i = j
+                        continue
+            i = j
+
+    _walk_scope(clean_text, (), False)
     return funcs
 
 
@@ -831,16 +868,18 @@ def check_source_map(files: Dict[str, str]) -> List[str]:
         if mod_name == "verify" and not inc_paths:
             errors.append("src/kernels/table.hpp: no slots.inc included in KernelTable")
 
-        expanded_body_parts: List[str] = []
-        for inc_rel in inc_paths:
-            full_inc = f"src/{inc_rel}"
+        def _expand_kt_inc(m_i: re.Match[str]) -> str:
+            full_inc = f"src/{m_i.group(1)}"
             if full_inc not in files:
                 errors.append(f"{hdr_rel} includes missing {full_inc}")
-                continue
-            expanded_body_parts.append(strip_c_comments_and_strings(files[full_inc]))
-        expanded_body_parts.append(re.sub(r"#\s*include\b[^\n]*", "", s_body_clean))
+                return ""
+            return files[full_inc]
+
+        raw_struct_body = m_struct_raw.group(1) if m_struct_raw else ""
+        expanded_raw_body = re.sub(r'#\s*include\s+"([^"]+\.inc)"', _expand_kt_inc, raw_struct_body)
+        expanded_clean_body = re.sub(r"#\s*include\b[^\n]*", "", strip_c_comments_and_strings(expanded_raw_body))
         derived_slot_offs, derived_lead_cnt, kt_off_errs = compute_kernel_table_slot_offsets_lp64(
-            "\n".join(expanded_body_parts)
+            expanded_clean_body
         )
         for ke in kt_off_errs:
             errors.append(f"{st_name} ({hdr_rel}): {ke}")
@@ -931,20 +970,80 @@ def check_source_map(files: Dict[str, str]) -> List[str]:
     cg_files: Dict[str, str] = {
         pk: strip_c_comments_and_strings(cv)
         for pk, cv in files.items()
-        if pk.startswith("src/") and not _is_kernel_tu_path(pk) and pk.endswith((".cpp", ".hpp", ".h"))
+        if pk.startswith("src/")
+        and not _is_kernel_tu_path(pk)
+        and "/kernels/" not in pk
+        and not pk.endswith(("_common.hpp",))
+        and pk.endswith((".cpp", ".hpp", ".h"))
     }
-    cg_nodes: List[Tuple[str, str, str, Set[str]]] = []
-    cg_by_name: Dict[str, List[int]] = {}
+    call_tok_re = re.compile(
+        r"(?<![.>A-Za-z0-9_])(::)?((?:[A-Za-z_][A-Za-z0-9_]*::)*)([A-Za-z_][A-Za-z0-9_]*)\s*\("
+    )
+    cg_nodes: List[Tuple[str, Tuple[str, ...], str, bool, str, Set[Tuple[bool, Tuple[str, ...], str]]]] = []
+    cg_by_qname_ext: Dict[Tuple[str, ...], List[int]] = {}
+    cg_by_file_qname: Dict[Tuple[str, Tuple[str, ...]], List[int]] = {}
     for pk, clean_body in sorted(cg_files.items()):
-        for fn_name, fn_body in extract_cpp_functions_for_callgraph(clean_body):
+        is_cpp = pk.endswith(".cpp")
+        for ns_tup, fn_name, tu_local, fn_body in extract_cpp_functions_for_callgraph(clean_body, is_cpp_tu=is_cpp):
             nid = len(cg_nodes)
-            callees = {
-                m_c.group(1)
-                for m_c in re.finditer(r"\b([A-Za-z_][A-Za-z0-9_]*)\s*\(", fn_body)
-                if m_c.group(1) not in CPP_CALLGRAPH_KEYWORDS
-            }
-            cg_nodes.append((pk, fn_name, fn_body, callees))
-            cg_by_name.setdefault(fn_name, []).append(nid)
+            raw_callees: Set[Tuple[bool, Tuple[str, ...], str]] = set()
+            for m_c in call_tok_re.finditer(fn_body):
+                c_fn = m_c.group(3)
+                if c_fn in CPP_CALLGRAPH_KEYWORDS:
+                    continue
+                lead_root = bool(m_c.group(1))
+                q_segs = tuple(seg for seg in (m_c.group(2) or "").split("::") if seg)
+                raw_callees.add((lead_root, q_segs, c_fn))
+            cg_nodes.append((pk, ns_tup, fn_name, tu_local, fn_body, raw_callees))
+            qfull = ns_tup + (fn_name,)
+            cg_by_file_qname.setdefault((pk, qfull), []).append(nid)
+            if not tu_local:
+                cg_by_qname_ext.setdefault(qfull, []).append(nid)
+
+    cg_adj: List[List[int]] = [[] for _ in cg_nodes]
+    cg_ambig_from: Dict[int, List[str]] = {}
+    for nid, (cur_pk, cur_ns, cur_fn, _tu_loc, _fbody, raw_callees) in enumerate(cg_nodes):
+        edges: Set[int] = set()
+        for lead_root, q_segs, c_fn in sorted(raw_callees):
+            matched_nids: List[int] = []
+            if lead_root:
+                q_target = q_segs + (c_fn,)
+                local_m = cg_by_file_qname.get((cur_pk, q_target), [])
+                ext_m = [x for x in cg_by_qname_ext.get(q_target, []) if x not in local_m]
+                matched_nids = local_m + ext_m
+            elif q_segs:
+                for k in range(len(cur_ns), -1, -1):
+                    q_target = cur_ns[:k] + q_segs + (c_fn,)
+                    local_m = cg_by_file_qname.get((cur_pk, q_target), [])
+                    ext_m = [x for x in cg_by_qname_ext.get(q_target, []) if x not in local_m]
+                    if local_m or ext_m:
+                        matched_nids = local_m + ext_m
+                        break
+            else:
+                for k in range(len(cur_ns), -1, -1):
+                    q_target = cur_ns[:k] + (c_fn,)
+                    local_m = cg_by_file_qname.get((cur_pk, q_target), [])
+                    if local_m:
+                        matched_nids = list(local_m)
+                        break
+                    ext_m = cg_by_qname_ext.get(q_target, [])
+                    if ext_m:
+                        matched_nids = list(ext_m)
+                        break
+            if matched_nids:
+                ext_cpp_files = {
+                    cg_nodes[x][0]
+                    for x in matched_nids
+                    if cg_nodes[x][0].endswith(".cpp")
+                }
+                if len(ext_cpp_files) > 1:
+                    q_disp = "::".join(q_segs + (c_fn,))
+                    cg_ambig_from.setdefault(nid, []).append(
+                        f"AMBIGUOUS CALLGRAPH EDGE: call to '{q_disp}' in {cur_pk} ({'::'.join(cur_ns + (cur_fn,))}) matches multiple TUs {sorted(ext_cpp_files)}"
+                    )
+                    continue
+                edges.update(matched_nids)
+        cg_adj[nid] = sorted(edges)
 
     for se in slot_entries:
         st_name = str(se.get("table", ""))
@@ -957,43 +1056,45 @@ def check_source_map(files: Dict[str, str]) -> List[str]:
         pub_roots = list(se.get("public_roots", []))
         if not pub_roots:
             errors.append(f"scripts/reachability.json: '{st_name}::{slot_name}' has empty public_roots")
+
+        union_reachable_files: Set[str] = set()
         for req_root in pub_roots:
             if req_root not in exp_txt_syms:
                 errors.append(f"Public root '{req_root}' for '{st_name}::{slot_name}' is not an exported BOBCAT_1.0 symbol")
-            if req_root not in cg_by_name:
-                errors.append(f"Public root '{req_root}' for '{st_name}::{slot_name}' not defined in src/")
+            root_nids = cg_by_qname_ext.get((req_root,), [])
+            if not root_nids:
+                errors.append(f"Public root '{req_root}' for '{st_name}::{slot_name}' not defined at global C ABI scope in src/")
+                continue
 
-        visited_nids: Set[int] = set()
-        bfs_q: List[int] = []
-        for req_root in pub_roots:
-            for nid in cg_by_name.get(req_root, []):
-                if nid not in visited_nids:
-                    visited_nids.add(nid)
-                    bfs_q.append(nid)
-        while bfs_q:
-            cur_nid = bfs_q.pop()
-            for cal_name in cg_nodes[cur_nid][3]:
-                for nxt_nid in cg_by_name.get(cal_name, []):
+            visited_nids: Set[int] = set(root_nids)
+            bfs_q: List[int] = list(root_nids)
+            while bfs_q:
+                cur_nid = bfs_q.pop()
+                for amb_err in cg_ambig_from.get(cur_nid, []):
+                    if amb_err not in errors:
+                        errors.append(amb_err)
+                for nxt_nid in cg_adj[cur_nid]:
                     if nxt_nid not in visited_nids:
                         visited_nids.add(nxt_nid)
                         bfs_q.append(nxt_nid)
 
-        reachable_caller_files = {
-            cg_nodes[nid][0]
-            for nid in visited_nids
-            if call_re.search(cg_nodes[nid][2])
-        }
-        if not reachable_caller_files:
-            errors.append(
-                f"UNREACHABLE KERNEL SLOT: '{st_name}::{slot_name}' is not transitively reachable from public_roots {pub_roots}"
-            )
+            root_caller_files = {
+                cg_nodes[nid][0]
+                for nid in visited_nids
+                if cg_nodes[nid][0] in prod_non_kernel and call_re.search(cg_nodes[nid][4])
+            }
+            if not root_caller_files:
+                errors.append(
+                    f"UNREACHABLE KERNEL SLOT: '{st_name}::{slot_name}' is not transitively reachable from declared public_root '{req_root}'"
+                )
+            union_reachable_files.update(root_caller_files)
 
         for req_caller in se.get("internal_callers", []):
             if req_caller not in prod_non_kernel or not call_re.search(prod_non_kernel[req_caller]):
                 errors.append(
                     f"Declared internal_caller '{req_caller}' for '{st_name}::{slot_name}' has no live call site"
                 )
-            elif req_caller not in reachable_caller_files:
+            elif req_caller not in union_reachable_files:
                 errors.append(
                     f"Declared internal_caller '{req_caller}' for '{st_name}::{slot_name}' is not transitively reachable from public_roots {pub_roots}"
                 )
@@ -3608,6 +3709,48 @@ def run_selftest(repo_root: Path) -> int:
         ("A1 P2-2: reachability.json table_slot_index drift", lambda m: m.__setitem__(
             "scripts/reachability.json",
             m["scripts/reachability.json"].replace('"table_slot_index": 2', '"table_slot_index": 99', 1))),
+        ("R2 P0-1: namespace active vs unused::invoke unqualified callgraph collision", lambda m: m.__setitem__(
+            "src/verify/api.cpp",
+            m["src/verify/api.cpp"].replace(
+                "tbl->llr_accumulate(accum, frame_llr, glare_erasure_mask, len, confidence_weight);",
+                "active::invoke();",
+                1)
+            + "\nnamespace active { void invoke() {} }\nnamespace unused { static void invoke() { const bobcat::KernelTable *tbl = nullptr; tbl->llr_accumulate(nullptr, nullptr, nullptr, 0u, 0u); } }\n")),
+        ("R2 P0-1: ambiguous multi-TU qualified callgraph target rejected", lambda m: (
+            m.__setitem__("src/verify/api.cpp",
+                m["src/verify/api.cpp"].replace(
+                    "tbl->llr_accumulate(accum, frame_llr, glare_erasure_mask, len, confidence_weight);",
+                    "ambig_ns::dispatch_accum(tbl);",
+                    1)
+                + "\nnamespace ambig_ns { void dispatch_accum(const bobcat::KernelTable *tbl) { (void)tbl; } }\n"),
+            m.__setitem__("src/verify/posterior.cpp",
+                m["src/verify/posterior.cpp"]
+                + "\nnamespace ambig_ns { void dispatch_accum(const bobcat::KernelTable *tbl) { tbl->llr_accumulate(nullptr, nullptr, nullptr, 0u, 0u); } }\n"))),
+        ("Part 1 P2-1: bobcat.h multi-pointer declarator 'const void *first, *data;'", lambda m: m.__setitem__(
+            "include/bobcat/bobcat.h",
+            m["include/bobcat/bobcat.h"].replace(
+                "const void *data;",
+                "const void *first, *data;",
+                1))),
+        ("Part 1 P2-2: direct KernelTable slot moved before #include slots.inc", lambda m: (
+            m.__setitem__("src/verify/slots.inc", m["src/verify/slots.inc"].replace(
+                "void (*llr_finalize_i8)(const int16_t *accum, int8_t *out_llr, size_t len) noexcept;", "")),
+            m.__setitem__("src/kernels/table.hpp", m["src/kernels/table.hpp"].replace(
+                '#include "verify/slots.inc"',
+                'void (*llr_finalize_i8)(const int16_t *accum, int8_t *out_llr, size_t len) noexcept;\n    #include "verify/slots.inc"',
+                1)))),
+        ("Part 1 P2-2: malformed array declarator in KernelTable leading field", lambda m: m.__setitem__(
+            "src/kernels/table.hpp",
+            m["src/kernels/table.hpp"].replace(
+                "struct KernelTable {",
+                "struct KernelTable {\n    uint32_t bad_arr[MAX_N];",
+                1))),
+        ("Part 1 P2-3: multi-root bobcat_ble_encode path broken while bobcat_ble_decode intact", lambda m: m.__setitem__(
+            "src/core/deferred/ble.cpp",
+            m["src/core/deferred/ble.cpp"].replace(
+                "bobcat::wireless::ble_encode_entry(",
+                "(BOBCAT_ERR_INVALID_ARG); (void)(",
+                1))),
         ("A1 P2-2: slot moved into unreferenced dead helper in internal_caller", lambda m: m.__setitem__(
             "src/verify/api.cpp",
             m["src/verify/api.cpp"].replace("tbl->llr_accumulate(", "(void)(")

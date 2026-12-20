@@ -81,12 +81,15 @@ int64_t ceil_log2_u64_q16(uint64_t n) noexcept {
     if ((n & (n - 1ULL)) == 0ULL) {
         return static_cast<int64_t>(k) * int64_t{65536};
     }
+    static constexpr __uint128_t kRound62 = (__uint128_t{1} << 62u) - 1u;
+    static constexpr uint64_t kTwoQ62 = uint64_t{1} << 63u;
     uint64_t m_q62 = (k <= 62u)
         ? (n << (62u - k))
         : ((n >> 1u) + (n & 1ULL));
+    if (m_q62 >= kTwoQ62) {
+        return static_cast<int64_t>(k + 1u) * int64_t{65536};
+    }
     uint32_t frac = 0u;
-    static constexpr __uint128_t kRound62 = (__uint128_t{1} << 62u) - 1u;
-    static constexpr uint64_t kTwoQ62 = uint64_t{1} << 63u;
     for (int bit = 15; bit >= 0; --bit) {
         const __uint128_t prod = static_cast<__uint128_t>(m_q62) * static_cast<__uint128_t>(m_q62);
         const uint64_t sq_hi = static_cast<uint64_t>((prod + kRound62) >> 62u);

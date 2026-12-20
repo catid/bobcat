@@ -110,19 +110,18 @@ Under the declared noise model, independent reference observations, and declared
 
 ### 3.1 Multi-Hypothesis Short-Block & Optical Stacking Certification (`test_golay_optical_batch --cert`)
 
-In addition to the 18 canonical `alarms.csv` suites above, `test_golay_optical_batch --cert` certifies multi-hypothesis `bobcat_short_decode_batch` (`M17` balanced coset `0x208104`, competing-look posterior folding + Bonferroni `effective_looks` NP gating at `fa_bits = 20`, `odds_bits = 4`) across **`12,000,000`** independent multi-look null-noise decisions (`3,000,000` decisions per cell, **`2,310,000,000`** raw hypothesis looks / **`3,465,000,000`** effective polarity looks, thread-count-independent per-trial `SplitMix64` digests, one-sided 95% empirical ceiling $`1 - 0.05^{1/3{,}000{,}000} = 9.986 \times 10^{-7} \lt 10^{-6}`$ per cell) with **`0`** false accepts and **`0`** caller-buffer/report mutations:
+In addition to the 18 canonical `alarms.csv` suites above, `test_golay_optical_batch --cert` certifies multi-hypothesis `M17` `bobcat_short_decode_batch` (`BOBCAT_SHORT_ML`, balanced competing-look partition folding + Bonferroni `effective_looks` NP gating at `fa_bits = 24`, `odds_bits = 6`, zero-mean Gaussian `Q3` `width = 8` observations at $`\sigma = \sqrt{0.5}`$ paired with `128` independently sampled zero-mean Gaussian `Q3` reference observations) across **`12,000,000`** independent multi-look null-noise decisions (`3,000,000` decisions per cell, **`2,310,000,000`** raw hypothesis looks / **`3,465,000,000`** effective polarity looks, thread-count-independent full-tensor provenance digests over all `looks * 24` data bytes, all `128` reference bytes, trial index, and status, one-sided 95% empirical ceiling $`1 - 0.05^{1/3{,}000{,}000} = 9.986 \times 10^{-7} \lt 10^{-6}`$ per cell) with **`0`** false accepts and **`0`** caller-buffer/report mutations:
 
-| Multi-Hypothesis `H0` Cell | Law (`16` sync refs @ `+3200` Q8) | Decisions | Raw Looks (`eff`) | `fa_bits` | Provenance Digest | False Accepts | Mutations |
-| :--- | :--- | ---: | ---: | ---: | :--- | ---: | ---: |
-| `batch_L129_plain` | `uniform_q8_null` (`[-2200, 2200]`) | 3,000,000 | `129` (`129`) | `20` | `766a4644884c7371` | **0** | **0** |
-| `batch_L129_pol_inv` | `uniform_q8_null` (`POLARITY_INVARIANT`) | 3,000,000 | `129` (`258`) | `20` | `c2f2922b5f1cd482` | **0** | **0** |
-| `batch_L256_plain` | `uniform_q8_null` (`[-2200, 2200]`) | 3,000,000 | `256` (`256`) | `20` | `a560198228fa70f4` | **0** | **0** |
-| `batch_L256_pol_inv` | `uniform_q8_null` (`POLARITY_INVARIANT`) | 3,000,000 | `256` (`512`) | `20` | `53787f187b283772` | **0** | **0** |
+| Multi-Hypothesis `H0` Cell | Law (`Gaussian Q3`, $`\sigma = \sqrt{0.5}`$, `128` `Q3` noise refs) | Coset & Flags | Decisions | Raw Looks (`eff`) | `fa` / `odds` | Full-Tensor Digest | False Accepts | Mutations |
+| :--- | :--- | :--- | ---: | ---: | :---: | :--- | ---: | ---: |
+| `batch_L129_plain` | `gaussian_q3_null` (`width = 8`) | `coset = 0`, `flags = 0` | 3,000,000 | `129` (`129`) | `24` / `6` | `8ce382984e8f5c96` | **0** | **0** |
+| `batch_L129_pol_inv` | `gaussian_q3_null` (`width = 8`) | `0x208104`, `POLARITY_INVARIANT \| ANTIPODAL_HALF_SPACE` | 3,000,000 | `129` (`258`) | `24` / `6` | `27793ab41c0abc31` | **0** | **0** |
+| `batch_L256_plain` | `gaussian_q3_null` (`width = 8`) | `coset = 0`, `flags = 0` | 3,000,000 | `256` (`256`) | `24` / `6` | `e47025d57ff6b26f` | **0** | **0** |
+| `batch_L256_pol_inv` | `gaussian_q3_null` (`width = 8`) | `0x208104`, `POLARITY_INVARIANT \| ANTIPODAL_HALF_SPACE` | 3,000,000 | `256` (`512`) | `24` / `6` | `c5ef45986053155e` | **0** | **0** |
 
-Single-core pinned `AVX512_GFNI` (`9980X`, status-checked & checksum-verified via `test_golay_optical_batch --smoke --bench`):
-- **`bobcat_short_decode_batch` (`M17` `Golay(24,12)`, `POLARITY_INVARIANT`, competing-look partition fold + `bobcat_verify`):** `L = 129` (`258` effective looks) **`137.48 µs`** (`1.066 µs`/look); `L = 256` (`512` effective looks) **`271.07 µs`** (`1.059 µs`/look).
-- **`bobcat_llr_accumulate` & `bobcat_llr_finalize_i8` (8-frame glare-masked unsaturated vs saturated workloads):** `N = 3,096` accumulate **`121.4 ns`** unsaturated / **`120.5 ns`** saturated, finalize **`108.4 ns`**; `N = 6,144` accumulate **`222.5 ns`** unsaturated / **`221.7 ns`** saturated, finalize **`163.5 ns`**.
-
+Single-core pinned `AVX512_GFNI` (`9980X`, status-checked & verified element-for-element against the independent scalar oracle via `taskset -c 16 ./build/test_golay_optical_batch --smoke --bench`; `--bench` also pins itself to one allowed core automatically after `--cert`):
+- **`bobcat_short_decode_batch` (`M17` `Golay(24,12)`, `coset = 0x208104`, `POLARITY_INVARIANT`, `Q3`, `fa_bits = 24`, `odds_bits = 8`, balanced competing-look partition fold + `bobcat_verify`):** `L = 129` (`258` effective looks) **`138.52 µs`** (`1.074 µs`/look); `L = 256` (`512` effective looks) **`295.64 µs`** (`1.155 µs`/look).
+- **`bobcat_llr_accumulate` & `bobcat_llr_finalize_i8` (per-call `p50` across 8-frame bursts with `12.5%` glare-masked pixels, unsaturated `w = 4` vs saturated `w = 64`):** `N = 3,096` accumulate **`131.4 ns`** unsaturated / **`133.9 ns`** saturated, finalize **`111.4 ns`**; `N = 6,144` accumulate **`240.4 ns`** unsaturated / **`237.9 ns`** saturated, finalize **`177.8 ns`**.
 ---
 
 ## 4. Multi-Tier Runtime SIMD Scaling & Bit-Exact Parity (`isa_scaling.csv`, `golden.csv`)
@@ -188,8 +187,8 @@ cmake -S . -B build -DCMAKE_BUILD_TYPE=Release \
 cmake --build build --parallel
 ctest --test-dir build --output-on-failure
 
-# Run 12,000,000-decision (3,000,000/cell, 2.31B-look) multi-hypothesis H0 certification & LLR/batch bench
-./build/test_golay_optical_batch --cert --bench
+# Run 12,000,000-decision (3,000,000/cell, 2.31B-look) multi-hypothesis H0 certification & pinned 1-core bench
+./build/test_golay_optical_batch --cert && taskset -c 16 ./build/test_golay_optical_batch --smoke --bench
 
 # Supply an independently certified, protocol-compatible release_v2 main bundle in results_pinned_main
 # (do NOT copy a legacy 'release' results/ publication snapshot — verify_perf_gates.py rejects mismatched

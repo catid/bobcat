@@ -40,7 +40,7 @@ Every chapter and C99 API adheres to a single set of exact integer conventions (
 
 ## 3. Complete `BOBCAT_1.0` C99 ABI Map (`56` Versioned Exports)
 
-All 56 symbols in [`include/bobcat/bobcat.h`](include/bobcat/bobcat.h) and `src/bobcat.map` export under `@@BOBCAT_1.0` with hidden C++20 internals and zero hot-path allocations (`64` established Lean 4 theorems cover the core M0–M3 mathematical invariants; new LLR-stacking, short-batch, and encoder-symmetry surfaces are additionally verified by exhaustive cross-ISA KATs and 12M-decision $`H_0`$ certification):
+All 56 symbols in [`include/bobcat/bobcat.h`](include/bobcat/bobcat.h) and `src/bobcat.map` export under `@@BOBCAT_1.0` with hidden C++20 internals and zero hot-path allocations (`64` established Lean 4 theorems cover the core M0–M3 mathematical invariants; new LLR-stacking, short-batch, and encoder-symmetry surfaces are additionally verified by cross-ISA KATs, scalar reference oracles, and 12M-decision `M17` `bobcat_short_decode_batch` $`H_0`$ certification):
 
 | ABI Slots | Exported C99 Functions | Mathematical Reference | Lean 4 IDs |
 |---:|---|---|---|
