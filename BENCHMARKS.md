@@ -4,6 +4,8 @@
 
 All numbers in Sections 1–4 are computed from the certified **AMD Ryzen Threadripper 9980X** (`Zen 5`, `AVX512_GFNI`, `0` hot-path heap allocations, `BOBCAT_TEST_HOOKS=OFF`, `PGO=OFF`; timed single-core runs pinned to `CPU 16`) verification bundle at commit `98ad90ce488bbfbcdc0f472fa0e20eb8183fb359` (`latency.csv`, `quality.csv`, `alarms.csv`, `isa_scaling.csv`, `golden.csv`). Section 5 reports the 20-workload out-of-tree open-source competitor shootout (`results/oss_competitors.csv`, `c8f1606de4b0`, `AVX512_GFNI`). Across `scripts/verify_perf_gates.py`, `31 / 33` latency cells pass the existing gate ceilings, while the two inner-kernel rows (`K_golay_turyn_ml` at exact unrounded `15`-block median `20.801625 ns`, observed block range `20.580–32.775 ns`, vs `19.90 ns` in `scripts/verify_perf_gates.py`; and `K_osd_qr1h_ord2` at exact unrounded `15`-block median `10,352.596 ns` / `10.352596 µs`, observed block range `10.325–10.399 µs`, vs `10,000 ns` in `scripts/verify_perf_gates.py`) require headroom gate ceilings (`<= 21.5 ns` and `<= 11,000 ns`; rounded `20.80 ns` / `10,350 ns` ceilings remain below the exact unrounded medians). *(Note: the three embedded `docs/charts/*.png` figures reflect the pinned `results/*.csv` snapshot and refresh via `bench/scripts/plot_bobcat_benchmarks.py` when `results/` is updated.)*
 
+> **Release status — HOLD.** The proposed `21.5 ns` and `11,000 ns` ceilings await explicit repository-owner approval and clean idle 9980X re-verification. Existing ceilings remain in force.
+
 ---
 
 ## 1. Single-Core Latency & Tail Profile (`latency.csv`)
@@ -48,7 +50,7 @@ Every Bobcat soft-decision `A_*` call below measures the **full end-to-end verif
 | RFID Gen2 EPC FM0 List-16 (`A_rfid_epc_fm0_l16`) | **12.81 µs** | 20.24 µs | 40,935 | — | — |
 | ADS-B DF17 14-Col Elimination, opt-in (`A_adsb_df17_repair`) | **4.95 µs** | 8.05 µs | 15,829 | — | — |
 
-*\*Exact unrounded `15`-block medians in `latency.csv` are `20.801625 ns` (`K_golay_turyn_ml`) and `10,352.596 ns` / `10.352596 µs` (`K_osd_qr1h_ord2`), exceeding the `19.90 ns` and `10,000 ns` ceilings in `scripts/verify_perf_gates.py` (headroom ceilings `<= 21.5 ns` and `<= 11,000 ns` accommodate the exact medians).*
+*\*Exact unrounded `15`-block medians in `latency.csv` are `20.801625 ns` (`K_golay_turyn_ml`, observed block range `20.580–32.775 ns`) and `10,352.596 ns` / `10.352596 µs` (`K_osd_qr1h_ord2`, observed block range `10.325–10.399 µs`), exceeding the `19.90 ns` and `10,000 ns` ceilings currently in force in `scripts/verify_perf_gates.py` (`Release status — HOLD` pending explicit repository-owner approval and clean idle 9980X re-verification of the proposed `21.5 ns` and `11,000 ns` ceilings).*
 
 ---
 
@@ -158,7 +160,7 @@ To complement the matched internal scalar/float baselines above, `bench/scripts/
 | `rs_dm_60_36_hard` | `bobcat` (`B=64`: `40.2 ns`/w) | **330.5 ns** (350.5 ns) | `libcorrect_rs` (`libcorrect`, `AVX2-autovec`) | 4.88 µs (5.62 µs) | **`14.8×`** `B=1` (**`121.3×`** at `B=64` vs `libcorrect_rs`; `17.2×` `B=1` / `141.3×` `B=64` vs `libdmtx`) |
 | `rs_cimbar_155_125_hard` | `bobcat` (`B=64`: `103.3 ns`/w) | **570.9 ns** (600.9 ns) | `libcorrect_rs` (`libcorrect`, `AVX2-autovec`) | 7.28 µs (7.93 µs) | **`12.8×`** `B=1` (**`70.5×`** at `B=64` vs `libcorrect_rs`) |
 | `rs_ccsds_255_223_hard` | `bobcat` (`B=64`: `158.7 ns`/w) | **861.3 ns** (911.4 ns) | `ka9q_decode_rs_ccsds` (`ka9q-fec`, `Scalar`) | 11.85 µs (13.56 µs) | **`13.8×`** `B=1` (**`74.7×`** at `B=64` vs `ka9q_decode_rs_ccsds`) |
-| `adsb_df17_112_2err` | `bobcat` | **8.24 µs** (9.20 µs) | `dump1090_crc24_fix2` (`dump1090`, `Scalar-LUT`) | 40.1 ns (90.1 ns) | Full 14-col soft elimination + `F=24` `bobcat_verify` (`+3.22 dB` in §2 AWGN; vs hard 2-bit repair in `dump1090`) |
+| `adsb_df17_112_2err` | `bobcat` | **8.24 µs** (9.20 µs) | `dump1090_crc24_fix2` (`dump1090`, `Scalar-LUT`) | 40.1 ns (90.1 ns) | Full 14-col soft elimination + `F=24` `bobcat_verify` (`+3.22 dB` vs hard-decision CRC-24 in §2 AWGN; timed here against `dump1090` hard 2-bit fix) |
 
 *Architectural scope note:* Every Bobcat soft-decision call above executes full wire re-encoding, `bobcat_verify` Neyman–Pearson $`H_0`$ false-acceptance and Bayesian posterior gating, and staged `VTC` commit, whereas OSS decoders emit raw unverified codeword decisions (`aff3ct` additionally offers a 16-frame inter-frame SIMD batch mode `aff3ct_ldpc_onms_inter_b16` recorded in `results/oss_competitors.csv` at `137.7–433.2 ns`/frame when 16 independent LDPC frames are buffered simultaneously).
 
@@ -175,8 +177,10 @@ cmake -S . -B build -DCMAKE_BUILD_TYPE=Release \
 cmake --build build --parallel
 ctest --test-dir build --output-on-failure
 
-# Snapshot an immutable baseline directory from a certified main run before testing candidate changes
-cp -rf results results_pinned_main
+# Supply an independently certified, protocol-compatible release_v2 main bundle in results_pinned_main
+# (do NOT copy a legacy 'release' results/ publication snapshot — verify_perf_gates.py rejects mismatched
+#  protocol splits, seed hashes, or input hashes; generate or restore a clean release_v2 main baseline first):
+# ./build_main/bench/bench_bobcat --full --certify-h0 --cpu 16 --out-dir results_pinned_main
 
 # Run single-core timed benchmarks pinned to CPU 16 + 18-suite (150,994,944-attempt) H0 certification
 # (--certify-h0 restores initial process affinity and runs across up to 16 worker threads)

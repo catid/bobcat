@@ -4,38 +4,38 @@
 
 ## How It Works
 
-A receiver knows more than whether each bit looks like a zero or a one. It also knows how confident each measurement is. Bobcat keeps that signed integer confidence so a handful of uncertain bits can be corrected using stronger evidence elsewhere in the frame. Deterministic fixed-point `SIMD` decoders cover convolutional trellises, `22` `LDPC` profiles (sharing `16` parent graphs, including `FT8`, `CCSDS TC128`, and `FreeDV DATAC0`, with ordered-statistics rescue on `11` profiles), short `Golay` and `BCH` block codes, and byte-level `Reed-Solomon`.
+A receiver knows more than whether each bit looks like a zero or a one. It also knows how confident each measurement is. Bobcat keeps that signed integer confidence so a handful of uncertain bits can be corrected using stronger evidence elsewhere in the frame. Deterministic fixed-point SIMD decoders cover convolutional trellises, 22 LDPC profiles (sharing 16 parent graphs, including `FT8`, `CCSDS TC128`, and `FreeDV DATAC0`, with ordered-statistics rescue on 11 profiles), short Golay and BCH block codes, and byte-level Reed–Solomon.
 
-Real radio channels also suffer lightning static (`QRN`) and ignition bursts that corrupt soft confidence scaling. Before decoding or incremental-redundancy `HARQ` combining, a branchless pilot-median filter (`212 ns` per `16×32` OFDM grid, `0` `libm` calls) estimates per-symbol noise power, clips impulsive spikes, and blanks burst-hit tones.
+Real radio channels also suffer lightning static (`QRN`) and ignition bursts that corrupt soft confidence scaling. Before decoding or incremental-redundancy HARQ combining, a branchless pilot-median filter (`212 ns` per `16×32` OFDM grid, zero `libm` calls) estimates per-symbol noise power, clips impulsive spikes, and blanks burst-hit tones.
 
-Before returning a message, Bobcat re-encodes the candidate to wire bits and checks how well it explains the received signal (`208 ns` for `64` candidates). If pure noise ($`H_0`$) or unsearched rival codewords explain the observation nearly as well, Bobcat rejects the frame without touching caller output buffers — enforcing $`2^{-20}`$ to $`2^{-24}`$ false-accept bounds under the declared noise model, independent reference observations, and search look budget (**`0 / 150,994,944`** empirical accepts across `18` null-noise suites; `0` false ACKs in the `3,145,728`-trial `H0_vara_ack` suite). Dive deeper in [`math.md`](math.md), [`math_details.md`](math_details.md), and [`proofs/`](proofs/bobcat_bounds/README.md) (`64` Lean 4 theorems).
+Before returning a message, Bobcat re-encodes the candidate to wire bits and checks how well it explains the received signal (`208 ns` for 64 candidates). If pure noise ($`H_0`$) or unsearched rival codewords explain the observation nearly as well, Bobcat rejects the frame without touching caller output buffers. Under the declared noise model, independent reference observations, and search look budget, acceptance thresholds enforce $`2^{-20}`$ to $`2^{-24}`$ false-accept bounds. Across 18 certified null-noise suites, Bobcat recorded **`0 / 150,994,944`** empirical accepts (`0` false ACKs in the 3,145,728-trial `H0_vara_ack` suite). Dive deeper in [`math.md`](math.md), [`math_details.md`](math_details.md), and [`proofs/`](proofs/bobcat_bounds/README.md) (64 Lean 4 theorems).
 
 ## Where It's Useful
 
 Every measurement below comes from the certified single-core `AMD Ryzen Threadripper 9980X` suite in **[BENCHMARKS.md](BENCHMARKS.md)**:
-- **Coding gain (`dB` at `FER = 0.01`):** How much less signal-to-noise ratio ($`E_b/N_0`$) Bobcat needs to deliver `99%` error-free verified frames (`1%` combined erasure and error rate) than the matched hard-decision or `25`-sweep belief-propagation baseline.
+- **Coding gain (`dB` at `FER = 0.01`):** How much less signal-to-noise ratio ($`E_b/N_0`$) Bobcat needs to deliver 99% error-free verified frames (1% combined erasure and error rate) than the matched hard-decision or 25-sweep belief-propagation baseline.
 - **Decode latency (`ns` or `µs` per job):** Median (`p50`) single-core time per codeword or frame; public soft-decode timings include wire re-encoding, `bobcat_verify` acceptance gating, and atomic output commit, whereas kernel figures measure inner search loops.
 - **False-accept bound ($`H_0`$):** Statistical ceiling ($`2^{-20}`$ to $`2^{-24}`$) on accepting pure noise under the declared noise law, independent reference observations, and declared search look budget.
 
-**HF digital radio & emergency messaging (`FreeDV DATAC0`, `FT8`, open HF control)**
+**HF digital radio & emergency messaging**
 
-Ionospheric fading and lightning static drop weak keyboard and voice-control packets when standard `25`-sweep belief propagation stalls. Over unchanged `FreeDV DATAC0` `(256,112)` frames, verified `BP+OSD-2` gains **`+1.14 dB`** in `2.87 µs` (`0` wrong releases), and `BP-25` decodes noisy `DATAC0` frames **`1.59×`–`15.8×` as fast** as [`aff3ct`](https://github.com/aff3ct/aff3ct) (`B=1`) and [`codec2`](https://github.com/drowe67/codec2). Bobcat's open `(128,64)` HF control profile adds **`+1.80 dB`** over its matched hard-input baseline (`0` wrong releases).
+Ionospheric fading and lightning static drop weak keyboard and digital-voice packets when standard 25-sweep belief propagation fails to converge. Over unchanged FreeDV `DATAC0` (256,112) frames, Bobcat's verified `BP+OSD-2` decoder gains **`+1.14 dB`** over 25-sweep belief propagation in `2.87 µs` per frame (0 wrong releases).
 
-**Satellite & CubeSat telecommand links (`K=9` `WAVA`, `CCSDS TC128`)**
+**Satellite & CubeSat telecommand links**
 
-Short spacecraft uplink blocks lose several decibels of link margin when receivers hard-slice BPSK symbols before decoding. On `(128,64)` tail-biting frames, `4`-pass `K=9` `WAVA` gains **`+4.76 dB`** over hard circular decoding in `2.25 µs` (`1.18×` as fast as [`libcorrect`](https://github.com/quiet/libcorrect) and `14.9×` as fast as [`ka9q-fec`](https://github.com/Opendigitalradio/ka9q-fec)). On `CCSDS TC128` `(128,64)` telecommands, verified `BP+OSD-3` gains **`+1.19 dB`** over `25`-sweep belief propagation in `1.27 µs` (`0` wrong releases).
+Short spacecraft uplink blocks lose several decibels of link margin when receivers slice noisy BPSK symbols into hard bits before decoding. On `(128,64)` tail-biting frames, Bobcat's verified 4-pass `K=9 WAVA` decoder gains **`+4.76 dB`** over hard circular decoding, decoding shootout frames in `6.83 µs` (**`1.18×` as fast** as [libcorrect](https://github.com/quiet/libcorrect)).
 
-**VHF/UHF digital voice & paging (`M17 Golay`, `Viterbi K=7`, `POCSAG`)**
+**VHF/UHF digital voice & paging**
 
-Handheld radios at repeater fringe drop link-setup headers whenever burst noise flips more than `3` bits in `Golay(24,12)`. Over unchanged `M17` headers, Bobcat's public Neyman–Pearson soft `ML` decoder gains **`+1.90 dB`** over matched-$`H_0`$ hard `t=3` decoding in `1.45 µs` analytic-gated / `369 ns` cell-gated (**`+1.25 dB`** at `16:1` odds; `+1.97 dB` in the `20.8 ns` search-only kernel). In the `64`-frame shootout, verified `M17` soft `ML` runs **`478.5×` as fast** as [`aff3ct`](https://github.com/aff3ct/aff3ct) soft `ML` alongside [`libm17`](https://github.com/M17-Project/libm17)'s ungated `190 ns` decoder.
+Handheld radios at repeater fringe drop link-setup headers whenever burst noise flips more than three bits in extended `Golay(24,12)`. Over unchanged `M17` headers, Bobcat's public Neyman–Pearson soft maximum-likelihood decoder gains **`+1.90 dB`** over matched-$`H_0`$ hard `t=3` decoding (separate 64-reference analytic-gated decode latency is `1.45 µs`).
 
-**Short-range IoT, BLE, UHF RFID & opt-in Mode S (`RFID Gen2`, `BLE S=2`, `ADS-B`)**
+**Short-range IoT, BLE, UHF RFID & opt-in Mode S**
 
-Backscatter readers and wireless gateways lose weak tags and beacons when half-symbol or chip confidence is discarded before trellis decoding. Over standard air framing, `UHF RFID Gen2 EPC` `FM0` list-`16` `MLSE` gains **`+5.16 dB`** over hard pair slicing in `12.8 µs` (`0` wrong releases). In known-address, confirmed-track offline evaluation (`BOBCAT_EXPERIMENTAL_ADSB`, default-disabled; vs [`dump1090`](https://github.com/flightaware/dump1090) hard `2`-bit repair), `ADS-B DF17` soft repair gains **`+3.22 dB`** in `4.95 µs` (`0 / 50,331,648` null accepts).
+Backscatter readers and wireless gateways lose weak tags when half-symbol confidence is discarded before trellis decoding. Over standard framing, `UHF RFID Gen2 EPC` list-16 soft decoding gains **`+5.16 dB`** over hard pair slicing in `12.8 µs` (0 wrong releases; known-address, confirmed-track offline `ADS-B` evaluation gains **`+3.22 dB`** over hard-decision CRC-24).
 
-**2D barcodes & animated optical links (`QR`, `DataMatrix`, `Cimbar`)**
+**2D barcodes & animated optical links**
 
-Camera glare and motion blur corrupt multi-bit patches that overwhelm hard byte-level `Reed-Solomon` decoders in [`zxing-cpp`](https://github.com/zxing-cpp/zxing-cpp), [`quirc`](https://github.com/dlbeer/quirc), and [`libdmtx`](https://github.com/dmtx/libdmtx). Bobcat's `2`-copy `QR Format (30,5)` soft `ML` decoder gains **`+3.34 dB`** over hard decoding in `431 ns`. For high-rate hard `Reed-Solomon` streams, `64`-word batching decodes `QR RS(44,28)` in `24.1 ns/word` (`102.6×` vs [`ka9q-fec`](https://github.com/Opendigitalradio/ka9q-fec)) and max-radius `Cimbar RS(155,125)` in `85.9 ns/word` (`70.5×` vs [`libcorrect`](https://github.com/quiet/libcorrect)).
+Camera glare and motion blur corrupt bit patches that overwhelm hard byte-level Reed–Solomon decoders in [zxing-cpp](https://github.com/zxing-cpp/zxing-cpp), [quirc](https://github.com/dlbeer/quirc), and [libdmtx](https://github.com/dmtx/libdmtx). Bobcat's verified 2-copy `QR Format (30,5)` soft maximum-likelihood decoder gains **`+3.34 dB`** over hard decoding in `431 ns`, while 64-word `Cimbar RS(155,125)` batching runs at `103.3 ns/word` (**`70.5×`** vs [libcorrect](https://github.com/quiet/libcorrect)).
 
 ## Verified AWGN Coding Gains
 
