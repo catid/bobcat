@@ -5,6 +5,7 @@ foreach(_golay_test IN ITEMS
     noise
     fuzz
     perf_smoke
+    optical_batch
 )
     if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/golay/${_golay_test}.cpp")
         add_executable(test_golay_${_golay_test} "tests/golay/${_golay_test}.cpp")
@@ -25,4 +26,8 @@ if(TARGET test_golay_perf_smoke)
 endif()
 if(TARGET test_golay_noise)
     set_tests_properties(test_golay_noise PROPERTIES RUN_SERIAL TRUE)
+endif()
+
+if(TARGET test_golay_optical_batch)
+    set_tests_properties(test_golay_optical_batch PROPERTIES RUN_SERIAL TRUE)
 endif()

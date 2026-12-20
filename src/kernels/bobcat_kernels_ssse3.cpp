@@ -20,6 +20,8 @@ namespace {
 extern const KernelTable kTableSsse3 = {
     &k_ssse3::normalize_llr_impl,
     &k_ssse3::score_terms_impl,
+    &k_ssse3::llr_accumulate_impl,
+    &k_ssse3::llr_finalize_i8_impl,
 };
 
 } // namespace bobcat

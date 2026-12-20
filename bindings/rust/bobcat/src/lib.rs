@@ -1,6 +1,6 @@
 //! Safe, zero-allocation Rust bindings for `catid/bobcat` (`BOBCAT_1.0`).
 //!
-//! Covers all 50 `BOBCAT_1.0` C99 ABI functions with:
+//! Covers all 56 `BOBCAT_1.0` C99 ABI functions with:
 //! - Immutable [`Context`] (`Send + Sync`) selecting any of the 8 ISA dispatch tiers.
 //! - Reusable 64-byte-aligned [`Workspace`] (`Send`, intentionally `!Sync`) for strictly
 //!   zero-allocation steady-state encoding, decoding, quantization, and verification.
@@ -26,6 +26,8 @@ pub use sys::{
     BOBCAT_VERSION_MINOR, BOBCAT_VERSION_PATCH, BOBCAT_V_CALIBRATED, BOBCAT_V_CHECKS_PASS,
     BOBCAT_V_CLAMPED, BOBCAT_V_COMPLETE, BOBCAT_V_ERASURE, BOBCAT_V_EXPERIMENTAL,
     BOBCAT_V_FOLDED, BOBCAT_V_FORNEY_PASS, BOBCAT_V_H0, BOBCAT_V_NP_PASS, BOBCAT_V_TAIL_BOUND,
+    BOBCAT_GOLAY24_COSET_BALANCED, BOBCAT_SHORT_FLAG_ANTIPODAL_HALF_SPACE,
+    BOBCAT_SHORT_FLAG_POLARITY_INVARIANT, BOBCAT_V_POLARITY_FLIPPED,
     BOBCAT_V_TIE, BOBCAT_WORKSPACE_ALIGN,
 };
 
@@ -959,6 +961,56 @@ impl Context {
         check(unsafe { sys::bobcat_quantize(&self.0, policy.as_raw(), src, 16, dst) })
     }
 
+    /// Pure-integer saturating multi-frame LLR stacker (`int8 * uint16 -> int16 [-32767, +32767]`).
+    pub fn llr_accumulate(
+        &self,
+        accum: &mut [i16],
+        frame_llr: &[i8],
+        glare_erasure_mask: Option<&[u8]>,
+        confidence_weight: u16,
+    ) -> Result<()> {
+        let len = accum.len();
+        if len == 0 || frame_llr.len() != len {
+            return Err(Error {
+                code: sys::BOBCAT_ERR_INVALID_ARG,
+            });
+        }
+        let mask_ptr = match glare_erasure_mask {
+            Some(m) => {
+                if m.len() != len {
+                    return Err(Error {
+                        code: sys::BOBCAT_ERR_INVALID_ARG,
+                    });
+                }
+                m.as_ptr()
+            }
+            None => core::ptr::null(),
+        };
+        check(unsafe {
+            sys::bobcat_llr_accumulate(
+                &self.0,
+                accum.as_mut_ptr(),
+                frame_llr.as_ptr(),
+                mask_ptr,
+                len,
+                confidence_weight,
+            )
+        })
+    }
+
+    /// Pure-integer Q15 dynamic-range scaling from `int16` accumulator into symmetric `int8 [-127, +127]`.
+    pub fn llr_finalize_i8(&self, accum: &[i16], out_llr: &mut [i8]) -> Result<()> {
+        let len = accum.len();
+        if len == 0 || out_llr.len() != len {
+            return Err(Error {
+                code: sys::BOBCAT_ERR_INVALID_ARG,
+            });
+        }
+        check(unsafe {
+            sys::bobcat_llr_finalize_i8(&self.0, accum.as_ptr(), out_llr.as_mut_ptr(), len)
+        })
+    }
+
     /// Evaluates the standalone Bayesian posterior + Forney + Neyman-Pearson verifier
     /// into caller-owned `out` (leaves `out` untouched on error).
     pub fn verify_into(
@@ -1214,6 +1266,24 @@ impl Context {
         check(st)
     }
 
+    pub fn qr_header_encode(
+        &self,
+        params: &QrHeaderParams,
+        value: u8,
+        ws: &mut Workspace,
+        codeword: &mut [u8],
+    ) -> Result<()> {
+        check(unsafe {
+            sys::bobcat_qr_header_encode(
+                &self.0,
+                params.as_raw(),
+                value,
+                ws.as_rw(),
+                rw_slice(codeword),
+            )
+        })
+    }
+
     pub fn qr_header_decode_soft(
         &self,
         params: &QrHeaderParams,
@@ -1251,6 +1321,8 @@ pub enum ShortProfile {
     Tc63 = sys::BOBCAT_SHORT_TC63,
     P25Nid = sys::BOBCAT_SHORT_P25_NID,
     DmrQr16 = sys::BOBCAT_SHORT_DMR_QR16,
+    QrFormat = sys::BOBCAT_SHORT_QR_FORMAT,
+    QrVersion = sys::BOBCAT_SHORT_QR_VERSION,
 }
 
 #[repr(u32)]
@@ -1272,7 +1344,8 @@ impl GolayShortParams {
             profile: profile as u32,
             algorithm: algorithm as u32,
             uap: 0,
-            reserved: [0; 3],
+            flags: 0,
+            coset_mask: 0,
         })
     }
 
@@ -1281,7 +1354,157 @@ impl GolayShortParams {
         self
     }
 
+    pub const fn with_flags(mut self, flags: u32) -> Self {
+        self.0.flags = flags;
+        self
+    }
+
+    pub const fn with_coset_mask(mut self, coset_mask: u64) -> Self {
+        self.0.coset_mask = coset_mask;
+        self
+    }
+
     pub const fn as_raw(&self) -> &sys::bobcat_golay_short_params_t {
+        &self.0
+    }
+}
+
+/// Per-hypothesis diagnostic entry mirroring `bobcat_short_look_t` (`24 B`).
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ShortLook(sys::bobcat_short_look_t);
+
+impl ShortLook {
+    #[inline]
+    pub const fn best_metric(&self) -> i64 {
+        self.0.best_metric
+    }
+
+    #[inline]
+    pub const fn second_metric(&self) -> i64 {
+        self.0.second_metric
+    }
+
+    #[inline]
+    pub const fn llr_margin(&self) -> i64 {
+        if self.0.second_metric == i64::MAX {
+            i64::MAX
+        } else {
+            self.0.second_metric.saturating_sub(self.0.best_metric)
+        }
+    }
+
+    #[inline]
+    pub const fn corrected(&self) -> u32 {
+        self.0.corrected
+    }
+
+    #[inline]
+    pub const fn polarity_flipped(&self) -> u8 {
+        self.0.polarity_flipped
+    }
+
+    #[inline]
+    pub const fn as_raw(&self) -> &sys::bobcat_short_look_t {
+        &self.0
+    }
+}
+
+/// Multi-hypothesis short-code batch report mirroring `bobcat_short_batch_result_t` (`80 B`).
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ShortBatchResult(sys::bobcat_short_batch_result_t);
+
+impl Default for ShortBatchResult {
+    fn default() -> Self {
+        Self(sys::bobcat_short_batch_result_t {
+            verify: VerifyResult::default().0,
+            best_metric: 0,
+            second_metric: 0,
+            llr_margin: 0,
+            hypothesis_index: BOBCAT_NO_INDEX,
+            kind: 0,
+            corrected: 0,
+            effective_looks: 0,
+            polarity_flipped: 0,
+            reserved: [0; 7],
+        })
+    }
+}
+
+impl ShortBatchResult {
+    #[inline]
+    pub const fn verify(&self) -> VerifyResult {
+        VerifyResult(self.0.verify)
+    }
+
+    #[inline]
+    pub const fn is_accepted(&self) -> bool {
+        self.0.verify.accepted != 0
+    }
+
+    #[inline]
+    pub const fn log_post_ratio(&self) -> i64 {
+        self.0.verify.log_post_ratio
+    }
+
+    #[inline]
+    pub const fn posterior_q(&self) -> i64 {
+        self.0.verify.log_post_ratio
+    }
+
+    #[inline]
+    pub const fn pfa_bound_log2(&self) -> i32 {
+        self.0.verify.pfa_bound_log2
+    }
+
+    #[inline]
+    pub const fn flags(&self) -> u32 {
+        self.0.verify.flags
+    }
+
+    #[inline]
+    pub const fn best_metric(&self) -> i64 {
+        self.0.best_metric
+    }
+
+    #[inline]
+    pub const fn second_metric(&self) -> i64 {
+        self.0.second_metric
+    }
+
+    #[inline]
+    pub const fn llr_margin(&self) -> i64 {
+        self.0.llr_margin
+    }
+
+    #[inline]
+    pub const fn hypothesis_index(&self) -> u32 {
+        self.0.hypothesis_index
+    }
+
+    #[inline]
+    pub fn kind(&self) -> Option<DecodeKind> {
+        DecodeKind::from_raw(self.0.kind)
+    }
+
+    #[inline]
+    pub const fn corrected(&self) -> u32 {
+        self.0.corrected
+    }
+
+    #[inline]
+    pub const fn effective_looks(&self) -> u32 {
+        self.0.effective_looks
+    }
+
+    #[inline]
+    pub const fn polarity_flipped(&self) -> u8 {
+        self.0.polarity_flipped
+    }
+
+    #[inline]
+    pub const fn as_raw(&self) -> &sys::bobcat_short_batch_result_t {
         &self.0
     }
 }
@@ -1348,6 +1571,44 @@ impl Context {
                 ws.as_rw(),
                 rw_slice(data),
                 &mut report.0,
+            )
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn short_decode_batch(
+        &self,
+        params: &GolayShortParams,
+        rx: &Rx<'_>,
+        looks: usize,
+        ws: &mut Workspace,
+        data: &mut [u8],
+        report: &mut ShortBatchResult,
+        look_reports: Option<&mut [ShortLook]>,
+    ) -> Result<()> {
+        let raw_rx = rx.to_raw();
+        let (lk_ptr, lk_cnt) = match look_reports {
+            Some(s) => {
+                if s.is_empty() {
+                    return Err(Error {
+                        code: sys::BOBCAT_ERR_INVALID_ARG,
+                    });
+                }
+                (s.as_mut_ptr().cast::<sys::bobcat_short_look_t>(), s.len())
+            }
+            None => (core::ptr::null_mut(), 0usize),
+        };
+        check(unsafe {
+            sys::bobcat_short_decode_batch(
+                &self.0,
+                params.as_raw(),
+                &raw_rx,
+                looks,
+                ws.as_rw(),
+                rw_slice(data),
+                &mut report.0,
+                lk_ptr,
+                lk_cnt,
             )
         })
     }
@@ -2236,6 +2497,24 @@ pub fn rfid_workspace_bytes(params: &RfidParams) -> Result<usize> {
 }
 
 impl Context {
+    pub fn adsb_encode(
+        &self,
+        params: &AdsbParams,
+        payload: &[u8],
+        ws: &mut Workspace,
+        frame: &mut [u8],
+    ) -> Result<()> {
+        check(unsafe {
+            sys::bobcat_adsb_encode(
+                &self.0,
+                params.as_raw(),
+                ro_slice(payload),
+                ws.as_rw(),
+                rw_slice(frame),
+            )
+        })
+    }
+
     pub fn adsb_decode(
         &self,
         params: &AdsbParams,
@@ -2295,6 +2574,24 @@ impl Context {
                 ws.as_rw(),
                 rw_slice(pdu),
                 &mut report.0,
+            )
+        })
+    }
+
+    pub fn rfid_encode(
+        &self,
+        params: &RfidParams,
+        payload: &[u8],
+        ws: &mut Workspace,
+        coded: &mut [u8],
+    ) -> Result<()> {
+        check(unsafe {
+            sys::bobcat_rfid_encode(
+                &self.0,
+                params.as_raw(),
+                ro_slice(payload),
+                ws.as_rw(),
+                rw_slice(coded),
             )
         })
     }

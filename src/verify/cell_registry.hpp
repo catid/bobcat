@@ -267,7 +267,9 @@ static constexpr DecoderCellSpec kVerifyStandaloneCellTag = {
 
 [[maybe_unused]] static constexpr DecoderCellSpec make_golay_short_cell_tag(
     const bobcat_golay_short_params_t &p) noexcept {
-    return make_golay_short_cell_tag(p.profile, p.algorithm, p.uap);
+    DecoderCellSpec spec = make_golay_short_cell_tag(p.profile, p.algorithm, p.uap);
+    spec.param[2] = static_cast<uint64_t>(p.flags);
+    return spec;
 }
 
 [[maybe_unused]] static constexpr DecoderCellSpec make_viterbi_wava_cell_tag(

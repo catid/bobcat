@@ -53,6 +53,13 @@ bobcat_status_t qr_header_workspace_bytes_entry(
     const bobcat_qr_header_params_t *p,
     size_t *bytes) noexcept;
 
+bobcat_status_t qr_header_encode_entry(
+    const bobcat_context_t *ctx,
+    const bobcat_qr_header_params_t *p,
+    uint8_t value,
+    bobcat_rw_t workspace,
+    bobcat_rw_t codeword) noexcept;
+
 bobcat_status_t qr_header_decode_soft_entry(
     const bobcat_context_t *ctx,
     const bobcat_qr_header_params_t *p,

@@ -109,6 +109,84 @@ bobcat_status_t qr_header_workspace_bytes_entry(
     return BOBCAT_OK;
 }
 
+bobcat_status_t qr_header_encode_entry(
+    const bobcat_context_t *ctx,
+    const bobcat_qr_header_params_t *p,
+    uint8_t value,
+    bobcat_rw_t workspace,
+    bobcat_rw_t codeword) noexcept {
+    bobcat_status_t st = validate_context(ctx);
+    if (st != BOBCAT_OK) {
+        return st;
+    }
+    st = validate_qr_params(p);
+    if (st != BOBCAT_OK) {
+        return st;
+    }
+    if (workspace.data == nullptr || codeword.data == nullptr) {
+        return BOBCAT_ERR_INVALID_ARG;
+    }
+    const SpanRef spans[4] = {
+        { ctx, sizeof(*ctx), false },
+        { p, sizeof(*p), false },
+        { workspace.data, workspace.bytes, true },
+        { codeword.data, codeword.bytes, true },
+    };
+    st = check_no_writable_overlaps(spans, 4u);
+    if (st != BOBCAT_OK) {
+        return st;
+    }
+
+    const bool is_fmt15 = (p->profile == BOBCAT_QR_FORMAT);
+    if (is_fmt15) {
+        if (value > 31u) {
+            return BOBCAT_ERR_INVALID_ARG;
+        }
+    } else {
+        if (value < 7u || value > 40u) {
+            return BOBCAT_ERR_INVALID_ARG;
+        }
+    }
+
+    const uint32_t word_len = is_fmt15 ? 15u : 18u;
+    const uint32_t total_bits = p->copies * word_len;
+    const size_t req_bytes = static_cast<size_t>((total_bits + 7u) >> 3u);
+    if (codeword.bytes < req_bytes) {
+        return BOBCAT_ERR_BUFFER_TOO_SMALL;
+    }
+    st = validate_workspace_span(workspace, kQrHeaderNormativeWsBytes);
+    if (st != BOBCAT_OK) {
+        return st;
+    }
+
+    ArenaCursor arena{};
+    if (!ArenaCursor::init(&arena, workspace)) {
+        return BOBCAT_ERR_INTERNAL;
+    }
+    uint8_t *staged = arena.alloc_array<uint8_t>(8u);
+    if (staged == nullptr) {
+        return BOBCAT_ERR_WORKSPACE_TOO_SMALL;
+    }
+    __builtin_memset(staged, 0, 8u);
+
+    const uint32_t wbits = is_fmt15
+        ? static_cast<uint32_t>(kQrCodebooks.format15[value])
+        : kQrCodebooks.version18[value - 7u];
+
+    for (uint32_t copy = 0u; copy < p->copies; ++copy) {
+        for (uint32_t j = 0u; j < word_len; ++j) {
+            if (((wbits >> (word_len - 1u - j)) & 1u) != 0u) {
+                const uint32_t idx = copy * word_len + j;
+                staged[idx >> 3u] = static_cast<uint8_t>(
+                    staged[idx >> 3u] | (1u << (7u - (idx & 7u))));
+            }
+        }
+    }
+
+    commit_bytes_exact(codeword, staged, req_bytes);
+    return BOBCAT_OK;
+}
+
 bobcat_status_t qr_header_decode_soft_entry(
     const bobcat_context_t *ctx,
     const bobcat_qr_header_params_t *p,

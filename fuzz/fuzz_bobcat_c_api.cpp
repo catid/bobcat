@@ -1,9 +1,9 @@
 /*
- * Bobcat (BOBCAT_1.0) — Isolated 50/50 C99 ABI libFuzzer & deterministic adversarial harness
+ * Bobcat (BOBCAT_1.0) — Isolated 56/56 C99 ABI libFuzzer & deterministic adversarial harness
  * Copyright (c) 2026 Christopher A. Taylor.  All rights reserved.
  * SPDX-License-Identifier: BSD-3-Clause
  *
- * Exercises all 50 exported BOBCAT_1.0 C99 entry points across BOTH valid deep-decoder
+ * Exercises all 56 exported BOBCAT_1.0 C99 entry points across BOTH valid deep-decoder
  * transactions (with >= 4 MiB aligned scratch, valid parameter generators, and HARQ round
  * sequences reaching genuine decoder execution) AND adversarial/malformed struct sizes,
  * ABI versions, reserved words, misaligned/undersized workspaces, calibration mismatches,
@@ -36,6 +36,12 @@ alignas(64) static int16_t g_ccsds_llrs[20480];
 alignas(64) static uint8_t g_ccsds_in[223u * 5u];
 alignas(64) static uint8_t g_ccsds_cw[2600];
 alignas(64) static uint8_t g_ccsds_out[223u * 5u];
+alignas(64) static int16_t g_llr_accum[128];
+alignas(64) static int8_t g_llr_frame_i8[128];
+alignas(64) static uint8_t g_llr_mask[128];
+alignas(64) static int8_t g_llr_final_i8[128];
+alignas(64) static int8_t g_batch_llrs_i8[512];
+alignas(64) static bobcat_short_look_t g_batch_looks[8];
 
 struct DeepExecCounters {
     uint64_t quantize;
@@ -57,6 +63,12 @@ struct DeepExecCounters {
     uint64_t ble;
     uint64_t rfid_query;
     uint64_t rfid_epc;
+    uint64_t llr_accum;
+    uint64_t llr_final;
+    uint64_t qr_encode;
+    uint64_t short_batch;
+    uint64_t adsb_encode;
+    uint64_t rfid_encode;
 };
 
 static DeepExecCounters g_deep{};
@@ -98,6 +110,12 @@ static void verify_all_deep_counters(const char *label) noexcept {
         { "BLE",          g_deep.ble,          g_ok.ble },
         { "RFID_QUERY",   g_deep.rfid_query,   g_ok.rfid_query },
         { "RFID_EPC",     g_deep.rfid_epc,     g_ok.rfid_epc },
+        { "LLR_ACCUM",    g_deep.llr_accum,    g_ok.llr_accum },
+        { "LLR_FINAL",    g_deep.llr_final,    g_ok.llr_final },
+        { "QR_ENCODE",    g_deep.qr_encode,    g_ok.qr_encode },
+        { "SHORT_BATCH",  g_deep.short_batch,  g_ok.short_batch },
+        { "ADSB_ENCODE",  g_deep.adsb_encode,  g_ok.adsb_encode },
+        { "RFID_ENCODE",  g_deep.rfid_encode,  g_ok.rfid_encode },
     };
     bool any_zero = false;
     for (const auto &e : entries) {
@@ -116,7 +134,7 @@ static void verify_all_deep_counters(const char *label) noexcept {
         std::abort();
     }
     std::fprintf(stderr,
-                 "DEEP_EXEC_OK [%s] (calls=%llu, 19/19 BOBCAT_OK>0): "
+                 "DEEP_EXEC_OK [%s] (calls=%llu, 25/25 BOBCAT_OK>0): "
                  "QUANT=%llu VER=%llu RS1B=%llu/%llu(hard=%llu/%llu) QR=%llu/%llu "
                  "GOLAY=%llu/%llu(hard=%llu/%llu) VIT=%llu/%llu CCSDS=%llu/%llu MLSE=%llu/%llu "
                  "OSD=%llu/%llu LDPC=%llu/%llu VARA_QRN=%llu VARA_CTRL=%llu/%llu VARA_HF=%llu/%llu "
@@ -1501,6 +1519,275 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
         }
     }
 
+    // 51-56. LLR Stacker, Short Batch Decode & Symmetry Encoders (56/56)
+    {
+        ByteCursor cur2{ data, size, 0u };
+        const uint8_t m51 = cur2.u8();
+        const bool adv51 = !force_clean_seed && ((m51 & 7u) == 7u);
+
+        // 51-52. bobcat_llr_accumulate & bobcat_llr_finalize_i8
+        const size_t acc_len = adv51 ? 0u : (1u + (cur2.u8() & 127u));
+        for (size_t i = 0u; i < 128u; ++i) {
+            g_llr_accum[i] = adv51 ? int16_t{0x5A5A} : g_q12_samples[i];
+            g_llr_frame_i8[i] = static_cast<int8_t>(g_q12_samples[i + 128u] & 0xFF);
+            g_llr_mask[i] = static_cast<uint8_t>((i & 7u) == 0u ? 1u : 0u);
+        }
+        const bobcat_status_t acc_st = bobcat_llr_accumulate(
+            adv51 ? nullptr : &ctx,
+            g_llr_accum,
+            g_llr_frame_i8,
+            (m51 & 1u) ? g_llr_mask : nullptr,
+            acc_len,
+            cur2.u16());
+        if (acc_st == BOBCAT_OK) {
+            ++g_deep.llr_accum;
+            ++g_ok.llr_accum;
+        } else if (adv51) {
+            for (size_t i = 0u; i < 128u; ++i) {
+                if (g_llr_accum[i] != int16_t{0x5A5A}) {
+                    std::fprintf(stderr, "llr_accum mutated output on error!\n");
+                    std::abort();
+                }
+            }
+        }
+
+        std::memset(g_llr_final_i8, 0x5A, sizeof(g_llr_final_i8));
+        const bobcat_status_t fin_st = bobcat_llr_finalize_i8(
+            adv51 ? nullptr : &ctx,
+            g_llr_accum,
+            g_llr_final_i8,
+            acc_len);
+        if (fin_st == BOBCAT_OK) {
+            ++g_deep.llr_final;
+            ++g_ok.llr_final;
+            for (size_t i = 0u; i < acc_len; ++i) {
+                if (g_llr_final_i8[i] == static_cast<int8_t>(-128)) {
+                    std::fprintf(stderr, "llr_finalize_i8 produced -128!\n");
+                    std::abort();
+                }
+            }
+        } else {
+            assert_all_byte(g_llr_final_i8, sizeof(g_llr_final_i8), 0x5Au);
+        }
+
+        // 53. bobcat_qr_header_encode
+        {
+            const uint8_t qm2 = cur2.u8();
+            const bool v_qr = force_clean_seed || ((qm2 & 3u) != 3u);
+            bobcat_qr_header_params_t pqr2{
+                sizeof(pqr2),
+                BOBCAT_ABI_VERSION,
+                v_qr ? (1u + ((qm2 >> 2u) & 1u)) : 99u,
+                v_qr ? (1u + ((qm2 >> 3u) & 1u)) : 99u
+            };
+            const uint8_t qin = v_qr
+                ? ((pqr2.profile == BOBCAT_QR_FORMAT)
+                    ? static_cast<uint8_t>(cur2.u8() & 31u)
+                    : static_cast<uint8_t>(7u + (cur2.u8() % 34u)))
+                : 250u;
+            const size_t qbits2 = ((pqr2.profile == BOBCAT_QR_FORMAT) ? 15u : 18u) *
+                                  (v_qr ? pqr2.copies : 1u);
+            const size_t qbytes2 = (qbits2 + 7u) / 8u;
+            uint8_t qcw2[8];
+            std::memset(qcw2, 0xA5, sizeof(qcw2));
+            const bobcat_status_t qest = bobcat_qr_header_encode(
+                &ctx, &pqr2, qin, v_qr ? ws_valid : ws_adv, { qcw2, qbytes2 });
+            if (qest == BOBCAT_OK) {
+                ++g_deep.qr_encode;
+                ++g_ok.qr_encode;
+            } else {
+                assert_all_byte(qcw2, sizeof(qcw2), 0xA5u);
+                if (v_qr) {
+                    std::fprintf(stderr, "qr_header_encode failed on valid: %d\n", static_cast<int>(qest));
+                    std::abort();
+                }
+            }
+        }
+
+        // 54. bobcat_short_decode_batch (all 10 profiles + coset_mask + POLARITY_INVARIANT)
+        {
+            static constexpr uint8_t kDBits10[11]  = { 0, 12, 21, 21, 10, 10, 56, 16, 7, 5, 6 };
+            static constexpr uint8_t kDBytes10[11] = { 0, 2, 3, 3, 2, 2, 7, 2, 1, 1, 1 };
+            static constexpr uint8_t kOBytes10[11] = { 0, 3, 4, 4, 2, 7, 8, 8, 2, 2, 3 };
+            static constexpr uint8_t kOBits10[11]  = { 0, 24, 31, 32, 15, 54, 64, 64, 16, 15, 18 };
+
+            const uint8_t sb = cur2.u8();
+            const bool v_sb = force_clean_seed || ((sb & 3u) != 3u);
+            bobcat_golay_short_params_t psb{};
+            psb.struct_bytes = sizeof(psb);
+            psb.abi_version = BOBCAT_ABI_VERSION;
+            psb.profile = 1u + ((sb >> 2u) % 10u);
+            psb.algorithm = v_sb ? static_cast<uint32_t>(BOBCAT_SHORT_ML) : 99u;
+            psb.uap = (psb.profile == BOBCAT_SHORT_BT_HEC) ? (cur2.u8() & 0xFFu) : 0u;
+
+            const size_t db = kDBytes10[psb.profile];
+            const size_t ob = kOBytes10[psb.profile];
+            const size_t obits = kOBits10[psb.profile];
+            uint8_t sin_msg[8]{};
+            for (size_t i = 0u; i < db; ++i) sin_msg[i] = cur2.u8();
+            const uint32_t rem = kDBits10[psb.profile] & 7u;
+            if (rem != 0u) {
+                sin_msg[db - 1u] &= static_cast<uint8_t>(0xFFu << (8u - rem));
+            }
+            if (psb.profile == BOBCAT_SHORT_P25_NID) {
+                static constexpr uint8_t kValidDuid[7] = { 0x0u, 0x3u, 0x5u, 0x7u, 0xAu, 0xCu, 0xFu };
+                sin_msg[1] = static_cast<uint8_t>((sin_msg[1] & 0xF0u) | kValidDuid[cur2.u8() % 7u]);
+            } else if (psb.profile == BOBCAT_SHORT_QR_VERSION) {
+                sin_msg[0] = static_cast<uint8_t>((7u + (cur2.u8() % 34u)) << 2u);
+            }
+
+            const bool pol_inv = (cur2.u8() & 1u) != 0u;
+            const bool is_class_a =
+                (psb.profile == BOBCAT_SHORT_M17) ||
+                (psb.profile == BOBCAT_SHORT_POCSAG31) ||
+                (psb.profile == BOBCAT_SHORT_POCSAG32) ||
+                (psb.profile == BOBCAT_SHORT_QR_FORMAT);
+            if (pol_inv && is_class_a) {
+                sin_msg[0] &= 0x7Fu;
+            }
+            const bool half_space = v_sb && pol_inv && is_class_a && ((cur2.u8() & 1u) != 0u);
+            psb.flags = v_sb
+                ? ((pol_inv ? static_cast<uint32_t>(BOBCAT_SHORT_FLAG_POLARITY_INVARIANT) : 0u) |
+                   (half_space ? static_cast<uint32_t>(BOBCAT_SHORT_FLAG_ANTIPODAL_HALF_SPACE) : 0u))
+                : 0x80000000u;
+            psb.coset_mask = (v_sb && psb.profile == BOBCAT_SHORT_M17 && (cur2.u8() & 1u))
+                ? BOBCAT_GOLAY24_COSET_BALANCED
+                : 0ULL;
+
+            uint8_t scw[8]{};
+            const bobcat_status_t sest = v_sb
+                ? bobcat_golay_short_encode(&ctx, &psb, { sin_msg, db }, ws_valid, { scw, ob })
+                : BOBCAT_ERR_INVALID_ARG;
+            if (v_sb && sest != BOBCAT_OK) {
+                std::fprintf(stderr, "short_encode failed on profile %u: %d\n", psb.profile, static_cast<int>(sest));
+                std::abort();
+            }
+
+            const size_t looks = v_sb ? (1u + (cur2.u8() % 4u)) : 0u;
+            for (size_t s = 0u; s < (looks > 0u ? looks : 1u); ++s) {
+                for (size_t j = 0u; j < obits; ++j) {
+                    g_batch_llrs_i8[s * obits + j] = static_cast<int8_t>((static_cast<uint32_t>(g_q12_samples[(s * obits + j) & 255u]) % 5u) - 2);
+                }
+            }
+            const bool clean_sb = v_sb && (force_clean_seed || ((cur2.u8() & 1u) != 0u));
+            if (clean_sb && looks > 0u) {
+                const int8_t mag8 = (pol_inv && (cur2.u8() & 1u)) ? int8_t{-96} : int8_t{96};
+                for (size_t j = 0u; j < obits; ++j) {
+                    const uint32_t bit = (scw[j >> 3u] >> (7u - (j & 7u))) & 1u;
+                    g_batch_llrs_i8[(looks - 1u) * obits + j] = bit ? static_cast<int8_t>(-mag8) : mag8;
+                }
+            }
+            int8_t ref8[64];
+            for (size_t j = 0u; j < 64u; ++j) ref8[j] = 24;
+            bobcat_verify_policy_t bpol = pol_valid;
+            bpol.fa_bits = 20u;
+            bpol.odds_bits = 6u;
+            bpol.looks = 1u;
+            bobcat_rx_t brx{
+                v_sb ? &bpol : &pol_adv,
+                { g_batch_llrs_i8, looks * obits, 8u, 0u },
+                { ref8, 32u, 8u, 0u }
+            };
+            uint8_t bout[8];
+            bobcat_short_batch_result_t brep;
+            std::memset(bout, 0xA5, sizeof(bout));
+            std::memset(&brep, 0x5A, sizeof(brep));
+            std::memset(g_batch_looks, 0xA5, sizeof(g_batch_looks));
+            const bool pass_looks = (cur2.u8() & 1u) != 0u;
+            const bobcat_status_t bst = bobcat_short_decode_batch(
+                &ctx, &psb, &brx, looks, v_sb ? ws_valid : ws_adv, { bout, db }, &brep,
+                pass_looks ? g_batch_looks : nullptr,
+                pass_looks ? (v_sb ? looks : 1u) : 0u);
+            if (bst != BOBCAT_OK) {
+                assert_all_byte(bout, sizeof(bout), 0xA5u);
+                assert_all_byte(&brep, sizeof(brep), 0x5Au);
+                assert_all_byte(g_batch_looks, sizeof(g_batch_looks), 0xA5u);
+            }
+            if (is_deep_decode_status(bst)) {
+                ++g_deep.short_batch;
+            }
+            if (bst == BOBCAT_OK) {
+                ++g_ok.short_batch;
+                if (clean_sb && std::memcmp(bout, sin_msg, db) != 0) {
+                    std::fprintf(stderr, "short_decode_batch mismatch on profile %u!\n", psb.profile);
+                    std::abort();
+                }
+            }
+        }
+
+        // 55. bobcat_adsb_encode
+        {
+            const uint8_t ab = cur2.u8();
+            const bool v_ad = force_clean_seed || ((ab & 3u) != 3u);
+            bobcat_adsb_params_t ap{};
+            ap.struct_bytes = sizeof(ap);
+            ap.abi_version = BOBCAT_ABI_VERSION;
+            ap.flags = v_ad ? BOBCAT_EXPERIMENTAL_ADSB : 0u;
+            ap.known_address = BOBCAT_NO_INDEX;
+            ap.burst_start = BOBCAT_NO_INDEX;
+            uint8_t ad_in[11] = { 0x8Du, 0x4Cu, 0xA7u, 0x1Du };
+            for (int i = 4; i < 11; ++i) ad_in[i] = cur2.u8();
+            uint8_t ad_out[14];
+            std::memset(ad_out, 0xA5, sizeof(ad_out));
+            const bobcat_status_t aest = bobcat_adsb_encode(
+                v_ad ? &ctx_adsb : &ctx, &ap,
+                { ad_in, sizeof(ad_in) }, v_ad ? ws_valid : ws_adv,
+                { ad_out, sizeof(ad_out) });
+            if (aest == BOBCAT_OK) {
+                ++g_deep.adsb_encode;
+                ++g_ok.adsb_encode;
+                if (std::memcmp(ad_out, ad_in, 11u) != 0) std::abort();
+            } else {
+                assert_all_byte(ad_out, sizeof(ad_out), 0xA5u);
+                if (v_ad) {
+                    std::fprintf(stderr, "adsb_encode failed on valid: %d\n", static_cast<int>(aest));
+                    std::abort();
+                }
+            }
+        }
+
+        // 56. bobcat_rfid_encode
+        {
+            const uint8_t rb = cur2.u8();
+            const bool v_rf = force_clean_seed || ((rb & 3u) != 3u);
+            const bool use_epc = ((rb >> 2u) & 1u) != 0u;
+            bobcat_rfid_params_t rp{};
+            rp.struct_bytes = sizeof(rp);
+            rp.abi_version = BOBCAT_ABI_VERSION;
+            if (use_epc) {
+                rp.profile = BOBCAT_RFID_EPC;
+                rp.line = {
+                    sizeof(rp.line), BOBCAT_ABI_VERSION,
+                    ((rb >> 3u) & 1u) ? static_cast<uint32_t>(BOBCAT_MILLER) : static_cast<uint32_t>(BOBCAT_FM0),
+                    128u,
+                    ((rb >> 3u) & 1u) ? 4u : 1u,
+                    v_rf ? 4u : 99u,
+                    0u, 0u
+                };
+            } else {
+                rp.profile = v_rf ? static_cast<uint32_t>(BOBCAT_RFID_QUERY) : 99u;
+            }
+            uint8_t rf_in[14] = { use_epc ? uint8_t{0x30u} : uint8_t{0x80u}, 0x00u };
+            for (size_t i = 2u; i < 14u; ++i) rf_in[i] = use_epc ? cur2.u8() : 0u;
+            uint8_t rf_out[32];
+            std::memset(rf_out, 0xA5, sizeof(rf_out));
+            const size_t in_b = use_epc ? 14u : 3u;
+            const size_t out_b = use_epc ? 32u : 3u;
+            const bobcat_status_t rfest = bobcat_rfid_encode(
+                &ctx, &rp, { rf_in, in_b }, v_rf ? ws_valid : ws_adv, { rf_out, out_b });
+            if (rfest == BOBCAT_OK) {
+                ++g_deep.rfid_encode;
+                ++g_ok.rfid_encode;
+            } else {
+                assert_all_byte(rf_out, sizeof(rf_out), 0xA5u);
+                if (v_rf) {
+                    std::fprintf(stderr, "rfid_encode failed on valid: %d\n", static_cast<int>(rfest));
+                    std::abort();
+                }
+            }
+        }
+    }
+
     return 0;
 }
 
@@ -1524,7 +1811,7 @@ int main(int argc, char **argv) {
         LLVMFuzzerTestOneInput(buf, (it & 3u) == 0u ? 16u : sizeof(buf));
     }
     verify_all_deep_counters(smoke ? "test_fuzz_c_api --smoke" : "test_fuzz_c_api");
-    std::printf("PASS: test_fuzz_c_api (%u 50/50-export deep+adversarial transactions, 0 crashes, 0 VTC leaks)\n",
+    std::printf("PASS: test_fuzz_c_api (%u 56/56-export deep+adversarial transactions, 0 crashes, 0 VTC leaks)\n",
                 iters);
     return 0;
 }

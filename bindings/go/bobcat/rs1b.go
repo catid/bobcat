@@ -347,3 +347,41 @@ func (c *Context) QrHeaderDecodeSoft(
 	}
 	return uint8(res.value), resultFromC(res.result), nil
 }
+
+
+// QrHeaderEncode encodes a QR Format (0..31) or Version (7..40) header into MSB-first packed codeword bytes.
+func (c *Context) QrHeaderEncode(
+	p QrHeaderParams,
+	value uint8,
+	ws *Workspace,
+	codeword []byte,
+) error {
+	if c == nil || c.state == nil || ws == nil || ws.state == nil {
+		return ErrBadState
+	}
+	if len(codeword) == 0 {
+		return ErrBufferTooSmall
+	}
+	cst := c.state
+	cst.mu.RLock()
+	defer cst.mu.RUnlock()
+	defer runtime.KeepAlive(cst)
+	if err := cst.ensureOpenRLocked(); err != nil {
+		return err
+	}
+	wst := ws.state
+	wst.mu.Lock()
+	defer wst.mu.Unlock()
+	defer runtime.KeepAlive(wst)
+	if err := wst.ensureOpenLocked(); err != nil {
+		return err
+	}
+	cwPtr, cwBytes := byteSliceRaw(codeword)
+	err := checkStatus(C.bobcat_go_qr_header_encode(
+		cst.raw, p.toC(), C.uint8_t(value), wst.ptr, wst.bytes, cwPtr, cwBytes,
+	))
+	runtime.KeepAlive(codeword)
+	runtime.KeepAlive(cst)
+	runtime.KeepAlive(wst)
+	return err
+}

@@ -42,4 +42,18 @@ bobcat_status_t bobcat_golay_short_decode_soft(
     return bobcat::golay::golay_short_decode_soft_entry(ctx, p, rx, workspace, data, report);
 }
 
+bobcat_status_t bobcat_short_decode_batch(
+    const bobcat_context_t *ctx,
+    const bobcat_golay_short_params_t *p,
+    const bobcat_rx_t *rx,
+    size_t looks,
+    bobcat_rw_t workspace,
+    bobcat_rw_t data,
+    bobcat_short_batch_result_t *report,
+    bobcat_short_look_t *look_reports,
+    size_t look_report_count) {
+    return bobcat::golay::short_decode_batch_entry(
+        ctx, p, rx, looks, workspace, data, report, look_reports, look_report_count);
+}
+
 } // extern "C"

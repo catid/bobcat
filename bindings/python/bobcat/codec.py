@@ -25,7 +25,9 @@ from ._ffi import (
     RfidProfile,
     RsBasis,
     RsSoftMode,
+    BOBCAT_GOLAY24_COSET_BALANCED,
     ShortAlgorithm,
+    ShortFlag,
     ShortProfile,
     Status,
     Termination,
@@ -40,6 +42,7 @@ Workspace = _ext.Workspace
 VerifyPolicy = _ext.VerifyPolicy
 VerifyResult = _ext.VerifyResult
 Result = _ext.Result
+ShortBatchResult = _ext.ShortBatchResult
 VaraState = _ext.NativeVaraState
 
 BufferLike = Union[bytes, bytearray, memoryview, "array.array[int]", Workspace]
@@ -253,6 +256,55 @@ class Context:
         else:
             self.verify_into(policy, ev_b, cand_b, cnt, workspace, vr)
         return vr
+
+    def llr_accumulate_into(
+        self,
+        accum: BufferLike,
+        frame_llr: BufferLike,
+        confidence_weight: int = 1,
+        glare_erasure_mask: Optional[BufferLike] = None,
+    ) -> None:
+        _ext.llr_accumulate_fast(self._native, accum, frame_llr, glare_erasure_mask, confidence_weight)
+
+    def llr_accumulate(
+        self,
+        accum: BufferLike,
+        frame_llr: Union[BufferLike, Sequence[int]],
+        glare_erasure_mask: Optional[Union[BufferLike, Sequence[int]]] = None,
+        confidence_weight: int = 1,
+    ) -> BufferLike:
+        frm_buf = _coerce_llr_buffer(frame_llr, 8)
+        msk_buf: Optional[BufferLike]
+        if glare_erasure_mask is None:
+            msk_buf = None
+        elif isinstance(glare_erasure_mask, (list, tuple)):
+            msk_buf = bytes(int(x) & 0xFF for x in glare_erasure_mask)
+        else:
+            msk_buf = glare_erasure_mask
+        self.llr_accumulate_into(accum, frm_buf, confidence_weight, msk_buf)
+        return accum
+
+    def llr_finalize_i8_into(self, accum: BufferLike, out_llr: BufferLike) -> None:
+        _ext.llr_finalize_i8_fast(self._native, accum, out_llr)
+
+    def llr_finalize_i8(
+        self,
+        accum: Union[BufferLike, Sequence[int]],
+        out_llr: Optional[BufferLike] = None,
+    ) -> BufferLike:
+        src = array.array("h", accum) if isinstance(accum, (list, tuple)) else accum
+        if out_llr is None:
+            mv = memoryview(src)
+            if mv.format != "h":
+                mv.release()
+                raise TypeError("accum must be an int16 (h) buffer or sequence of int")
+            cnt = mv.nbytes // 2
+            mv.release()
+            dst: BufferLike = array.array("b", [0]) * cnt
+        else:
+            dst = out_llr
+        self.llr_finalize_i8_into(src, dst)
+        return dst
 
 
 # ---------------------------------------------------------------------------
@@ -555,6 +607,10 @@ class QrHeader:
     def total_llr_count(self) -> int:
         return self._copies * self._codeword_bits
 
+    @property
+    def codeword_bytes(self) -> int:
+        return (self.total_llr_count + 7) // 8
+
     def workspace_bytes(self) -> int:
         out = ctypes.c_size_t(0)
         st = int(_ffi.lib.bobcat_qr_header_workspace_bytes(ctypes.byref(self._params_c), ctypes.byref(out)))
@@ -563,6 +619,18 @@ class QrHeader:
 
     def new_workspace(self) -> Workspace:
         return Workspace(self.workspace_bytes())
+
+    def encode_into(self, value: int, workspace: BufferLike, codeword_out: BufferLike) -> None:
+        _ext.qr_header_encode_fast(self._ctx._native, self._params_bytes, _u32(value, "value"), workspace, codeword_out)
+
+    def encode(self, value: int, workspace: Optional[BufferLike] = None) -> bytes:
+        out = bytearray(self.codeword_bytes)
+        if workspace is None:
+            with self.new_workspace() as ws:
+                self.encode_into(value, ws, out)
+        else:
+            self.encode_into(value, workspace, out)
+        return bytes(out)
 
     def decode_soft_into(
         self,
@@ -659,16 +727,276 @@ _SHORT_GEOM = {
     int(ShortProfile.TC63): (56, 64),
     int(ShortProfile.P25_NID): (16, 64),
     int(ShortProfile.DMR_QR16): (7, 16),
+    int(ShortProfile.QR_FORMAT): (5, 15),
+    int(ShortProfile.QR_VERSION): (6, 18),
 }
 
 
+def _pack_short_msg_bytes(data: Union[BufferLike, int], data_bits: int, data_bytes: int) -> BufferLike:
+    if isinstance(data, bool):
+        raise TypeError("data must be bytes-like or int, not bool")
+    if isinstance(data, int):
+        if data < 0 or data >= (1 << data_bits):
+            raise BobcatInvalidArgError(f"integer message {data} out of {data_bits}-bit range")
+        shift = data_bytes * 8 - data_bits
+        return (data << shift).to_bytes(data_bytes, "big")
+    return data
+
+
+def _unpack_short_msg_int(data_bytes_val: bytes, data_bits: int, data_bytes: int) -> int:
+    shift = data_bytes * 8 - data_bits
+    return int.from_bytes(data_bytes_val, "big") >> shift
+
+
+@dataclass(frozen=True)
+class ShortLook:
+    """24-byte bobcat_short_look_t per-hypothesis diagnostic summary."""
+
+    best_metric: int
+    second_metric: int
+    corrected: int
+    polarity_flipped: int
+
+    @property
+    def llr_margin(self) -> int:
+        return (1 << 63) - 1 if self.second_metric == (1 << 63) - 1 else (self.second_metric - self.best_metric)
+
+    @classmethod
+    def from_c(cls, raw: _ffi.ShortLookC) -> "ShortLook":
+        return cls(
+            best_metric=int(raw.best_metric),
+            second_metric=int(raw.second_metric),
+            corrected=int(raw.corrected),
+            polarity_flipped=int(raw.polarity_flipped),
+        )
+
+
+class ShortBatchDecoded:
+    """Verified multi-hypothesis short-code batch output with attribute & dict access."""
+
+    _DICT_KEYS = (
+        "data",
+        "payload",
+        "msg",
+        "hypothesis_index",
+        "polarity_flipped",
+        "llr_margin",
+        "best_metric",
+        "second_metric",
+        "corrected",
+        "effective_looks",
+        "kind",
+        "accepted",
+        "accepted_raw",
+        "log_post_ratio",
+        "posterior_q",
+        "pfa_bound_log2",
+        "flags",
+        "candidate_count",
+        "winner",
+        "residual_rank",
+        "verify",
+        "looks",
+    )
+
+    __slots__ = ("data", "msg", "report", "looks")
+
+    def __init__(
+        self,
+        data: bytes,
+        msg: int,
+        report: ShortBatchResult,
+        looks: Optional[Tuple[ShortLook, ...]] = None,
+    ) -> None:
+        self.data = data
+        self.msg = msg
+        self.report = report
+        self.looks = looks
+
+    @property
+    def payload(self) -> bytes:
+        return self.data
+
+    @property
+    def hypothesis_index(self) -> int:
+        return int(self.report.hypothesis_index)
+
+    @property
+    def polarity_flipped(self) -> int:
+        return int(self.report.polarity_flipped)
+
+    @property
+    def llr_margin(self) -> int:
+        return int(self.report.llr_margin)
+
+    @property
+    def best_metric(self) -> int:
+        return int(self.report.best_metric)
+
+    @property
+    def second_metric(self) -> int:
+        return int(self.report.second_metric)
+
+    @property
+    def corrected(self) -> int:
+        return int(self.report.corrected)
+
+    @property
+    def effective_looks(self) -> int:
+        return int(self.report.effective_looks)
+
+    @property
+    def kind(self) -> int:
+        return int(self.report.kind)
+
+    @property
+    def verify(self) -> VerifyResult:
+        return self.report.verify
+
+    @property
+    def accepted(self) -> bool:
+        return bool(self.report.accepted)
+
+    @property
+    def accepted_raw(self) -> int:
+        return int(self.report.accepted_raw)
+
+    @property
+    def log_post_ratio(self) -> int:
+        return int(self.report.log_post_ratio)
+
+    @property
+    def posterior_q(self) -> int:
+        return int(self.report.posterior_q)
+
+    @property
+    def pfa_bound_log2(self) -> int:
+        return int(self.report.pfa_bound_log2)
+
+    @property
+    def flags(self) -> int:
+        return int(self.report.flags)
+
+    @property
+    def candidate_count(self) -> int:
+        return int(self.report.candidate_count)
+
+    @property
+    def winner(self) -> int:
+        return int(self.report.winner)
+
+    @property
+    def residual_rank(self) -> int:
+        return int(self.report.residual_rank)
+
+    def __iter__(self):
+        yield self.data
+        yield self.report
+
+    def __contains__(self, key: object) -> bool:
+        return isinstance(key, str) and key in self._DICT_KEYS
+
+    def __getitem__(self, key: str) -> object:
+        if not isinstance(key, str) or key not in self._DICT_KEYS:
+            raise KeyError(key)
+        return getattr(self, key)
+
+    def get(self, key: str, default: object = None) -> object:
+        if isinstance(key, str) and key in self._DICT_KEYS:
+            return getattr(self, key)
+        return default
+
+    def keys(self) -> Tuple[str, ...]:
+        return self._DICT_KEYS
+
+    def values(self) -> Tuple[object, ...]:
+        return tuple(getattr(self, k) for k in self._DICT_KEYS)
+
+    def items(self) -> Tuple[Tuple[str, object], ...]:
+        return tuple((k, getattr(self, k)) for k in self._DICT_KEYS)
+
+    def to_dict(self) -> dict[str, object]:
+        return {k: getattr(self, k) for k in self._DICT_KEYS}
+
+
+def _prepare_batch_llrs(
+    llrs: Union[BufferLike, Sequence[int], Sequence[Sequence[int]]],
+    codeword_bits: int,
+    llr_width: Optional[int],
+    looks: Optional[int],
+) -> Tuple[BufferLike, int, int]:
+    # Support 1D/2D PEP 3118 buffers (array, memoryview, numpy ndarray) and nested Python sequences
+    if not isinstance(llrs, (list, tuple)):
+        convert_u8 = False
+        with memoryview(llrs) as mv:
+            fmt = mv.format
+            if fmt == "b":
+                inferred_w = 8
+            elif fmt == "h":
+                inferred_w = 16
+            elif fmt in ("B", "c") and llr_width == 8:
+                convert_u8 = True
+                inferred_w = 8
+                w = 8
+                n_looks = 0
+            else:
+                raise TypeError(f"llrs buffer format must be int8 ('b') or int16 ('h'), got {fmt!r}")
+            if not convert_u8:
+                w = inferred_w if llr_width is None else int(llr_width)
+                if w != inferred_w:
+                    raise TypeError(f"llr_width={w} mismatches buffer dtype format {fmt!r}")
+                item_b = 1 if w == 8 else 2
+                total_elems = mv.nbytes // item_b
+                if looks is None:
+                    if mv.ndim == 2:
+                        if mv.shape[1] != codeword_bits:
+                            raise BobcatInvalidArgError(
+                                f"2D llrs second dimension {mv.shape[1]} != codeword_bits {codeword_bits}"
+                            )
+                        n_looks = int(mv.shape[0])
+                    else:
+                        if total_elems == 0 or (total_elems % codeword_bits) != 0:
+                            raise BobcatInvalidArgError(
+                                f"llrs element count {total_elems} is not a positive multiple of codeword_bits {codeword_bits}"
+                            )
+                        n_looks = total_elems // codeword_bits
+                else:
+                    n_looks = int(looks)
+        if convert_u8:
+            arr8 = array.array("b")
+            arr8.frombytes(bytes(llrs))
+            return _prepare_batch_llrs(arr8, codeword_bits, 8, looks)
+        return llrs, w, n_looks
+
+    w = 16 if llr_width is None else int(llr_width)
+    code = "b" if w == 8 else "h"
+    if len(llrs) > 0 and isinstance(llrs[0], (list, tuple, array.array, bytes, bytearray, memoryview)):
+        n_looks = len(llrs) if looks is None else int(looks)
+        flat = array.array(code)
+        for row in llrs:
+            flat.extend(row)  # type: ignore[arg-type]
+        return flat, w, n_looks
+    flat1d = array.array(code, llrs)  # type: ignore[arg-type]
+    if looks is None:
+        if len(flat1d) == 0 or (len(flat1d) % codeword_bits) != 0:
+            raise BobcatInvalidArgError(
+                f"llrs length {len(flat1d)} is not a positive multiple of codeword_bits {codeword_bits}"
+            )
+        n_looks = len(flat1d) // codeword_bits
+    else:
+        n_looks = int(looks)
+    return flat1d, w, n_looks
+
+
 class GolayShort:
-    """Turyn (24,12,8) Golay & short wireless block codecs (8 BOBCAT_SHORT_* profiles)."""
+    """Turyn (24,12,8) Golay & short wireless/optical block codecs (10 BOBCAT_SHORT_* profiles)."""
 
     __slots__ = (
         "_ctx",
         "_profile",
         "_algorithm",
+        "_flags",
+        "_coset_mask",
         "_data_bits",
         "_codeword_bits",
         "_data_bytes",
@@ -685,6 +1013,8 @@ class GolayShort:
         algorithm: Union[ShortAlgorithm, int] = ShortAlgorithm.ML,
         *,
         uap: int = 0,
+        flags: Union[ShortFlag, int] = 0,
+        coset_mask: int = 0,
         policy: Optional[VerifyPolicy] = None,
     ) -> None:
         if not isinstance(ctx, Context):
@@ -695,9 +1025,13 @@ class GolayShort:
         raw.profile = _u32(int(profile), "profile")
         raw.algorithm = _u32(int(algorithm), "algorithm")
         raw.uap = _u32(uap, "uap")
+        raw.flags = _u32(int(flags), "flags")
+        raw.coset_mask = _u64(coset_mask, "coset_mask")
         self._ctx = ctx
         self._profile = int(raw.profile)
         self._algorithm = int(raw.algorithm)
+        self._flags = int(raw.flags)
+        self._coset_mask = int(raw.coset_mask)
         self._params_c = raw
         self._params_bytes = ctypes.string_at(ctypes.addressof(raw), ctypes.sizeof(raw))
         self._default_policy = policy if policy is not None else VerifyPolicy()
@@ -725,6 +1059,14 @@ class GolayShort:
     def codeword_bytes(self) -> int:
         return self._codeword_bytes
 
+    @property
+    def flags(self) -> int:
+        return self._flags
+
+    @property
+    def coset_mask(self) -> int:
+        return self._coset_mask
+
     def workspace_bytes(self) -> int:
         out = ctypes.c_size_t(0)
         st = int(_ffi.lib.bobcat_golay_short_workspace_bytes(ctypes.byref(self._params_c), ctypes.byref(out)))
@@ -748,13 +1090,14 @@ class GolayShort:
             self._codeword_bytes,
         )
 
-    def encode(self, data: BufferLike, workspace: Optional[BufferLike] = None) -> bytes:
+    def encode(self, data: Union[BufferLike, int], workspace: Optional[BufferLike] = None) -> bytes:
+        packed = _pack_short_msg_bytes(data, self._data_bits, self._data_bytes)
         out = bytearray(self._codeword_bytes)
         if workspace is None:
             with self.new_workspace() as ws:
-                self.encode_into(data, ws, out)
+                self.encode_into(packed, ws, out)
         else:
-            self.encode_into(data, workspace, out)
+            self.encode_into(packed, workspace, out)
         return bytes(out)
 
     def decode_into(
@@ -895,6 +1238,118 @@ class GolayShort:
         else:
             self.decode_soft_into(llr_buf, workspace, out, rep, llr_width, policy, reference_llrs, ref_width)
         return bytes(out), rep
+
+    def decode_batch_into(
+        self,
+        llrs: BufferLike,
+        looks: int,
+        workspace: BufferLike,
+        data_out: BufferLike,
+        report: ShortBatchResult,
+        llr_width: int = 16,
+        policy: Optional[VerifyPolicy] = None,
+        reference_llrs: Optional[BufferLike] = None,
+        ref_width: int = 16,
+        look_reports_buf: Optional[BufferLike] = None,
+    ) -> None:
+        pol = policy if policy is not None else self._default_policy
+        _ext.short_decode_batch_fast(
+            self._ctx._native,
+            self._params_bytes,
+            pol,
+            llrs,
+            llr_width,
+            reference_llrs,
+            ref_width,
+            looks,
+            workspace,
+            data_out,
+            report,
+            look_reports_buf,
+            1,
+        )
+
+    def try_decode_batch_into(
+        self,
+        llrs: BufferLike,
+        looks: int,
+        workspace: BufferLike,
+        data_out: BufferLike,
+        report: ShortBatchResult,
+        llr_width: int = 16,
+        policy: Optional[VerifyPolicy] = None,
+        reference_llrs: Optional[BufferLike] = None,
+        ref_width: int = 16,
+        look_reports_buf: Optional[BufferLike] = None,
+    ) -> int:
+        pol = policy if policy is not None else self._default_policy
+        return (
+            _ext.short_decode_batch_fast(
+                self._ctx._native,
+                self._params_bytes,
+                pol,
+                llrs,
+                llr_width,
+                reference_llrs,
+                ref_width,
+                looks,
+                workspace,
+                data_out,
+                report,
+                look_reports_buf,
+                0,
+            )
+        )  # type: ignore[no-any-return]
+
+    def decode_batch(
+        self,
+        llrs: Union[BufferLike, Sequence[int], Sequence[Sequence[int]]],
+        looks: Optional[int] = None,
+        *,
+        workspace: Optional[BufferLike] = None,
+        llr_width: Optional[int] = None,
+        policy: Optional[VerifyPolicy] = None,
+        reference_llrs: Optional[Union[BufferLike, Sequence[int]]] = None,
+        ref_width: Optional[int] = None,
+        return_looks: bool = False,
+    ) -> ShortBatchDecoded:
+        llr_buf, eff_w, n_looks = _prepare_batch_llrs(llrs, self._codeword_bits, llr_width, looks)
+        eff_ref_w = eff_w if ref_width is None else int(ref_width)
+        ref_buf: Optional[BufferLike]
+        if reference_llrs is None:
+            ref_buf = None
+        elif isinstance(reference_llrs, (list, tuple)):
+            ref_buf = _coerce_llr_buffer(reference_llrs, eff_ref_w)
+        else:
+            rmv = memoryview(reference_llrs)
+            if rmv.format == "b" and ref_width is None:
+                eff_ref_w = 8
+            elif rmv.format == "h" and ref_width is None:
+                eff_ref_w = 16
+            rmv.release()
+            ref_buf = reference_llrs
+
+        out = bytearray(self._data_bytes)
+        rep = ShortBatchResult()
+        look_arr = (_ffi.ShortLookC * n_looks)() if return_looks else None
+        look_view = memoryview(look_arr).cast("B") if look_arr is not None else None
+        try:
+            if workspace is None:
+                with self.new_workspace() as ws:
+                    self.decode_batch_into(
+                        llr_buf, n_looks, ws, out, rep, eff_w, policy, ref_buf, eff_ref_w, look_view
+                    )
+            else:
+                self.decode_batch_into(
+                    llr_buf, n_looks, workspace, out, rep, eff_w, policy, ref_buf, eff_ref_w, look_view
+                )
+        finally:
+            if look_view is not None:
+                look_view.release()
+        out_b = bytes(out)
+        msg_int = _unpack_short_msg_int(out_b, self._data_bits, self._data_bytes)
+        looks_tup = tuple(ShortLook.from_c(look_arr[i]) for i in range(n_looks)) if look_arr is not None else None
+        return ShortBatchDecoded(data=out_b, msg=msg_int, report=rep, looks=looks_tup)
 
 
 # ---------------------------------------------------------------------------
@@ -1938,6 +2393,20 @@ class Adsb:
     def new_workspace(self) -> Workspace:
         return Workspace(self.workspace_bytes())
 
+    def encode_into(self, payload: BufferLike, workspace: BufferLike, frame_out: BufferLike) -> None:
+        _ext.encode_fast(7, self._ctx._native, self._params_bytes, None, 1, payload, 0, workspace, frame_out, 0)
+
+    def encode(self, payload: BufferLike, workspace: Optional[BufferLike] = None) -> bytes:
+        with memoryview(payload) as mv:
+            plen = mv.nbytes
+        out = bytearray(7 if plen == 4 else 14)
+        if workspace is None:
+            with self.new_workspace() as ws:
+                self.encode_into(payload, ws, out)
+        else:
+            self.encode_into(payload, workspace, out)
+        return bytes(out)
+
     def decode_into(
         self,
         llrs: BufferLike,
@@ -2085,3 +2554,195 @@ class Rfid:
             11, self._ctx._native, self._params_bytes, None, pol, llrs, llr_width, 0,
             reference_llrs, ref_width, 1, workspace, data_out, 0, report, 1,
         )
+
+    def encode_into(self, payload: BufferLike, workspace: BufferLike, coded_out: BufferLike) -> None:
+        _ext.encode_fast(8, self._ctx._native, self._params_bytes, None, 1, payload, 0, workspace, coded_out, 0)
+
+    def encode(self, payload: BufferLike, workspace: Optional[BufferLike] = None) -> bytes:
+        out_len = 3 if int(self._params_c.profile) == int(RfidProfile.QUERY) else 32
+        out = bytearray(out_len)
+        if workspace is None:
+            with self.new_workspace() as ws:
+                self.encode_into(payload, ws, out)
+        else:
+            self.encode_into(payload, workspace, out)
+        return bytes(out)
+
+
+# ---------------------------------------------------------------------------
+# Top-level functional helpers (short_encode, short_decode_batch,
+# llr_accumulate, llr_finalize_i8)
+# ---------------------------------------------------------------------------
+
+_DEFAULT_CTX_LOCK = threading.Lock()
+_DEFAULT_CTX: Optional[Context] = None
+
+
+def _get_default_context() -> Context:
+    global _DEFAULT_CTX
+    with _DEFAULT_CTX_LOCK:
+        if _DEFAULT_CTX is None or _DEFAULT_CTX.closed:
+            _DEFAULT_CTX = Context(Isa.AUTO)
+        return _DEFAULT_CTX
+
+
+def short_encode(
+    *args: object,
+    profile: Union[ShortProfile, int] = ShortProfile.M17,
+    algorithm: Union[ShortAlgorithm, int] = ShortAlgorithm.ML,
+    uap: int = 0,
+    flags: Union[ShortFlag, int] = 0,
+    coset_mask: int = 0,
+    workspace: Optional[BufferLike] = None,
+    ctx: Optional[Context] = None,
+) -> bytes:
+    """Encode a short-code message (bytes-like or integer ID) with optional coset_mask and polarity flags."""
+    if len(args) == 1:
+        c = _get_default_context() if ctx is None else ctx
+        data = args[0]
+    elif len(args) == 2 and isinstance(args[0], Context):
+        if ctx is not None:
+            raise TypeError("ctx passed both positionally and by keyword")
+        c = args[0]
+        data = args[1]
+    else:
+        raise TypeError("short_encode expects (data, ...) or (ctx, data, ...)")
+    codec = GolayShort(c, profile, algorithm, uap=uap, flags=flags, coset_mask=coset_mask)
+    return codec.encode(data, workspace=workspace)  # type: ignore[arg-type]
+
+
+def short_decode_batch(
+    *args: object,
+    looks: Optional[int] = None,
+    profile: Union[ShortProfile, int] = ShortProfile.M17,
+    algorithm: Union[ShortAlgorithm, int] = ShortAlgorithm.ML,
+    uap: int = 0,
+    flags: Union[ShortFlag, int] = 0,
+    coset_mask: int = 0,
+    policy: Optional[VerifyPolicy] = None,
+    llr_width: Optional[int] = None,
+    reference_llrs: Optional[Union[BufferLike, Sequence[int]]] = None,
+    ref_width: Optional[int] = None,
+    workspace: Optional[BufferLike] = None,
+    return_looks: bool = False,
+    ctx: Optional[Context] = None,
+) -> ShortBatchDecoded:
+    """SIMD-batched multi-hypothesis short-code decode with Bonferroni bobcat_verify gate."""
+    if len(args) >= 1 and isinstance(args[0], Context):
+        if ctx is not None:
+            raise TypeError("ctx passed both positionally and by keyword")
+        c = args[0]
+        rem = args[1:]
+    else:
+        c = _get_default_context() if ctx is None else ctx
+        rem = args
+    if len(rem) == 1:
+        llrs = rem[0]
+    elif len(rem) == 2:
+        llrs = rem[0]
+        if looks is not None:
+            raise TypeError("looks passed both positionally and by keyword")
+        looks = int(rem[1])  # type: ignore[arg-type]
+    else:
+        raise TypeError("short_decode_batch expects (llrs[, looks], ...) or (ctx, llrs[, looks], ...)")
+    codec = GolayShort(c, profile, algorithm, uap=uap, flags=flags, coset_mask=coset_mask, policy=policy)
+    return codec.decode_batch(
+        llrs,  # type: ignore[arg-type]
+        looks=looks,
+        workspace=workspace,
+        llr_width=llr_width,
+        policy=policy,
+        reference_llrs=reference_llrs,
+        ref_width=ref_width,
+        return_looks=return_looks,
+    )
+
+
+def llr_accumulate(
+    *args: object,
+    glare_erasure_mask: Optional[Union[BufferLike, Sequence[int]]] = None,
+    confidence_weight: Optional[int] = None,
+    ctx: Optional[Context] = None,
+) -> BufferLike:
+    """Pure-integer saturating multi-frame LLR accumulator into int16 [-32767, +32767]."""
+    if len(args) >= 1 and isinstance(args[0], Context):
+        if ctx is not None:
+            raise TypeError("ctx passed both positionally and by keyword")
+        c = args[0]
+        rem = args[1:]
+    else:
+        c = _get_default_context() if ctx is None else ctx
+        rem = args
+
+    if len(rem) == 2:
+        accum, frame_llr = rem
+        mask = glare_erasure_mask
+        weight = 1 if confidence_weight is None else confidence_weight
+    elif len(rem) == 3:
+        accum, frame_llr, third = rem
+        if isinstance(third, int) and not isinstance(third, bool) and glare_erasure_mask is None and confidence_weight is None:
+            mask = None
+            weight = third
+        else:
+            if glare_erasure_mask is not None:
+                raise TypeError("glare_erasure_mask passed both positionally and by keyword")
+            mask = third  # type: ignore[assignment]
+            weight = 1 if confidence_weight is None else confidence_weight
+    elif len(rem) == 4:
+        accum, frame_llr, mask_pos, weight_pos = rem
+        if glare_erasure_mask is not None or confidence_weight is not None:
+            raise TypeError("duplicate positional/keyword arguments in llr_accumulate")
+        mask = mask_pos  # type: ignore[assignment]
+        weight = int(weight_pos)  # type: ignore[arg-type]
+    elif len(rem) == 5:
+        accum, frame_llr, mask_pos, len_pos, weight_pos = rem
+        if glare_erasure_mask is not None or confidence_weight is not None:
+            raise TypeError("duplicate positional/keyword arguments in llr_accumulate")
+        mv = memoryview(accum)  # type: ignore[arg-type]
+        elem_cnt = mv.nbytes // 2
+        mv.release()
+        if int(len_pos) != elem_cnt:  # type: ignore[arg-type]
+            raise BobcatInvalidArgError(f"count {len_pos} mismatches accum length {elem_cnt}")
+        mask = mask_pos  # type: ignore[assignment]
+        weight = int(weight_pos)  # type: ignore[arg-type]
+    else:
+        raise TypeError("llr_accumulate expects (accum, frame_llr[, mask][, weight])")
+
+    return c.llr_accumulate(accum, frame_llr, glare_erasure_mask=mask, confidence_weight=weight)  # type: ignore[arg-type]
+
+
+def llr_finalize_i8(
+    *args: object,
+    out_llr: Optional[BufferLike] = None,
+    ctx: Optional[Context] = None,
+) -> BufferLike:
+    """Pure-integer Q15 dynamic-range scaling from int16 accumulator to symmetric int8 [-127, +127]."""
+    if len(args) >= 1 and isinstance(args[0], Context):
+        if ctx is not None:
+            raise TypeError("ctx passed both positionally and by keyword")
+        c = args[0]
+        rem = args[1:]
+    else:
+        c = _get_default_context() if ctx is None else ctx
+        rem = args
+
+    if len(rem) == 1:
+        accum = rem[0]
+        dst = out_llr
+    elif len(rem) == 2:
+        if out_llr is not None:
+            raise TypeError("out_llr passed both positionally and by keyword")
+        accum, dst = rem[0], rem[1]  # type: ignore[assignment]
+    elif len(rem) == 3:
+        if out_llr is not None:
+            raise TypeError("out_llr passed both positionally and by keyword")
+        accum, dst, len_pos = rem[0], rem[1], rem[2]  # type: ignore[assignment]
+        mv = memoryview(accum)  # type: ignore[arg-type]
+        elem_cnt = mv.nbytes // 2
+        mv.release()
+        if int(len_pos) != elem_cnt:  # type: ignore[arg-type]
+            raise BobcatInvalidArgError(f"count {len_pos} mismatches accum length {elem_cnt}")
+    else:
+        raise TypeError("llr_finalize_i8 expects (accum[, out_llr]) or (ctx, accum[, out_llr])")
+
+    return c.llr_finalize_i8(accum, out_llr=dst)  # type: ignore[arg-type]

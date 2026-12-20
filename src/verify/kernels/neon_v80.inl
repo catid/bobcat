@@ -231,3 +231,79 @@ static void score_terms_impl(
     *out_hi_q16 = hi;
     *out_aux_q8 = dis;
 }
+
+static void llr_accumulate_impl(
+    int16_t *accum,
+    const int8_t *frame_llr,
+    const uint8_t *glare_erasure_mask,
+    size_t len,
+    uint16_t confidence_weight) noexcept {
+    const int8x8_t floor8 = vdup_n_s8(-127);
+    const int16x8_t floor16 = vdupq_n_s16(-32767);
+    const int32x4_t w32 = vdupq_n_s32(static_cast<int32_t>(confidence_weight));
+    const bool w_zero = (confidence_weight == 0u);
+    size_t i = 0u;
+
+    for (; i + 8u <= len; i += 8u) {
+        const int16x8_t acc16 = vld1q_s16(accum + i);
+        if (w_zero) {
+            vst1q_s16(accum + i, vmaxq_s16(acc16, floor16));
+            continue;
+        }
+        int8x8_t v8 = vmax_s8(vld1_s8(frame_llr + i), floor8);
+        if (glare_erasure_mask != nullptr) {
+            const uint8x8_t keep = vceqz_u8(vld1_u8(glare_erasure_mask + i));
+            v8 = vand_s8(v8, vreinterpret_s8_u8(keep));
+        }
+        const int16x8_t v16 = vmovl_s8(v8);
+        const int32x4_t acc_lo = vmovl_s16(vget_low_s16(acc16));
+        const int32x4_t acc_hi = vmovl_s16(vget_high_s16(acc16));
+        const int32x4_t sum_lo = vmlaq_s32(acc_lo, vmovl_s16(vget_low_s16(v16)), w32);
+        const int32x4_t sum_hi = vmlaq_s32(acc_hi, vmovl_s16(vget_high_s16(v16)), w32);
+        const int16x8_t packed = vcombine_s16(vqmovn_s32(sum_lo), vqmovn_s32(sum_hi));
+        vst1q_s16(accum + i, vmaxq_s16(packed, floor16));
+    }
+    bobcat::verify_kern::scalar_llr_accumulate_range(
+        accum, frame_llr, glare_erasure_mask, i, len, confidence_weight);
+}
+
+static void llr_finalize_i8_impl(
+    const int16_t *accum,
+    int8_t *out_llr,
+    size_t len) noexcept {
+    const int16x8_t zero16 = vdupq_n_s16(0);
+    const int16x8_t floor16 = vdupq_n_s16(-32767);
+    int16x8_t max_v = zero16;
+    size_t i = 0u;
+    for (; i + 8u <= len; i += 8u) {
+        const int16x8_t x16 = vmaxq_s16(vld1q_s16(accum + i), floor16);
+        max_v = vmaxq_s16(max_v, vabsq_s16(x16));
+    }
+    int16x4_t m4 = vmax_s16(vget_low_s16(max_v), vget_high_s16(max_v));
+    m4 = vpmax_s16(m4, m4);
+    m4 = vpmax_s16(m4, m4);
+    uint32_t max_abs = static_cast<uint32_t>(vget_lane_s16(m4, 0));
+    max_abs = bobcat::verify_kern::scalar_llr_max_abs_range(accum, i, len, max_abs);
+
+    const uint32_t mult_q15 = (max_abs > 127u)
+        ? ((uint32_t{127} * uint32_t{32768} + (max_abs >> 1u)) / max_abs)
+        : 32768u;
+
+    size_t j = 0u;
+    if (max_abs <= 127u) {
+        for (; j + 8u <= len; j += 8u) {
+            const int16x8_t x16 = vmaxq_s16(vld1q_s16(accum + j), floor16);
+            vst1_s8(out_llr + j, vmovn_s16(x16));
+        }
+    } else {
+        const int16x8_t mult16 = vdupq_n_s16(static_cast<int16_t>(mult_q15));
+        for (; j + 8u <= len; j += 8u) {
+            const int16x8_t x16 = vmaxq_s16(vld1q_s16(accum + j), floor16);
+            const int16x8_t sc16 = vqrdmulhq_s16(vabsq_s16(x16), mult16);
+            const uint16x8_t neg_m = vcltq_s16(x16, zero16);
+            const int16x8_t s16 = vbslq_s16(neg_m, vnegq_s16(sc16), sc16);
+            vst1_s8(out_llr + j, vmovn_s16(s16));
+        }
+    }
+    bobcat::verify_kern::scalar_llr_finalize_range(accum, out_llr, j, len, max_abs, mult_q15);
+}

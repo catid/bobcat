@@ -30,6 +30,8 @@ int main() {
     CHECK(sizeof(bobcat_rs1b_params_t) == 48u);
     CHECK(sizeof(bobcat_qr_header_params_t) == 16u);
     CHECK(sizeof(bobcat_golay_short_params_t) == 32u);
+    CHECK(sizeof(bobcat_short_look_t) == 24u);
+    CHECK(sizeof(bobcat_short_batch_result_t) == 80u);
     CHECK(sizeof(bobcat_viterbi_wava_params_t) == 64u);
     CHECK(sizeof(bobcat_mlse_params_t) == 32u);
     CHECK(sizeof(bobcat_ldpc_hf_params_t) == 32u);
@@ -61,6 +63,24 @@ int main() {
     CHECK(offsetof(bobcat_result_t, second_metric) == 40u);
     CHECK(offsetof(bobcat_result_t, kind) == 48u);
 
-    printf("PASS: test_layout (all 23 struct sizes & field offsets verified)\n");
+    CHECK(offsetof(bobcat_golay_short_params_t, flags) == 20u);
+    CHECK(offsetof(bobcat_golay_short_params_t, coset_mask) == 24u);
+
+    CHECK(offsetof(bobcat_short_look_t, best_metric) == 0u);
+    CHECK(offsetof(bobcat_short_look_t, second_metric) == 8u);
+    CHECK(offsetof(bobcat_short_look_t, corrected) == 16u);
+    CHECK(offsetof(bobcat_short_look_t, polarity_flipped) == 20u);
+
+    CHECK(offsetof(bobcat_short_batch_result_t, verify) == 0u);
+    CHECK(offsetof(bobcat_short_batch_result_t, best_metric) == 32u);
+    CHECK(offsetof(bobcat_short_batch_result_t, second_metric) == 40u);
+    CHECK(offsetof(bobcat_short_batch_result_t, llr_margin) == 48u);
+    CHECK(offsetof(bobcat_short_batch_result_t, hypothesis_index) == 56u);
+    CHECK(offsetof(bobcat_short_batch_result_t, kind) == 60u);
+    CHECK(offsetof(bobcat_short_batch_result_t, corrected) == 64u);
+    CHECK(offsetof(bobcat_short_batch_result_t, effective_looks) == 68u);
+    CHECK(offsetof(bobcat_short_batch_result_t, polarity_flipped) == 72u);
+
+    printf("PASS: test_layout (all 25 struct sizes & field offsets verified)\n");
     return 0;
 }

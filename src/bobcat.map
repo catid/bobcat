@@ -9,6 +9,8 @@ BOBCAT_1.0 {
     bobcat_workspace_alignment;
     bobcat_verify_policy_init;
     bobcat_quantize;
+    bobcat_llr_accumulate;
+    bobcat_llr_finalize_i8;
     bobcat_verify_workspace_bytes;
     bobcat_verify;
     bobcat_rs1b_workspace_bytes;
@@ -16,11 +18,13 @@ BOBCAT_1.0 {
     bobcat_rs1b_decode;
     bobcat_rs1b_decode_soft;
     bobcat_qr_header_workspace_bytes;
+    bobcat_qr_header_encode;
     bobcat_qr_header_decode_soft;
     bobcat_golay_short_workspace_bytes;
     bobcat_golay_short_encode;
     bobcat_golay_short_decode;
     bobcat_golay_short_decode_soft;
+    bobcat_short_decode_batch;
     bobcat_viterbi_wava_workspace_bytes;
     bobcat_viterbi_wava_encode;
     bobcat_viterbi_wava_decode;
@@ -44,11 +48,13 @@ BOBCAT_1.0 {
     bobcat_vara_hf_decode;
     bobcat_vara_hf_ack;
     bobcat_adsb_workspace_bytes;
+    bobcat_adsb_encode;
     bobcat_adsb_decode;
     bobcat_ble_workspace_bytes;
     bobcat_ble_encode;
     bobcat_ble_decode;
     bobcat_rfid_workspace_bytes;
+    bobcat_rfid_encode;
     bobcat_rfid_decode;
   local: *;
 };

@@ -161,6 +161,96 @@ static constexpr uint64_t kInvLn2Q30 = 1549082005ULL;
     *out_tie_hits = ties;
 }
 
+
+[[maybe_unused]] static inline void scalar_llr_accumulate_range(
+    int16_t *accum,
+    const int8_t *frame_llr,
+    const uint8_t *glare_erasure_mask,
+    size_t start,
+    size_t len,
+    uint16_t confidence_weight) noexcept {
+    const int32_t w = static_cast<int32_t>(confidence_weight);
+    #if defined(__clang__)
+    #pragma clang loop vectorize(disable) unroll(disable)
+    #endif
+    for (size_t i = start; i < len; ++i) {
+        int32_t delta = 0;
+        if (w != 0 && (glare_erasure_mask == nullptr || glare_erasure_mask[i] == 0u)) {
+            int32_t x = static_cast<int32_t>(frame_llr[i]);
+            if (x < -127) {
+                x = -127;
+            }
+            delta = x * w;
+        }
+        int32_t s = static_cast<int32_t>(accum[i]) + delta;
+        if (s > 32767) {
+            s = 32767;
+        }
+        if (s < -32767) {
+            s = -32767;
+        }
+        accum[i] = static_cast<int16_t>(s);
+    }
+}
+
+[[maybe_unused]] static inline uint32_t scalar_llr_max_abs_range(
+    const int16_t *accum,
+    size_t start,
+    size_t len,
+    uint32_t cur_max) noexcept {
+    uint32_t m = cur_max;
+    #if defined(__clang__)
+    #pragma clang loop vectorize(disable) unroll(disable)
+    #endif
+    for (size_t i = start; i < len; ++i) {
+        int32_t x = static_cast<int32_t>(accum[i]);
+        if (x < -32767) {
+            x = -32767;
+        }
+        const uint32_t a = static_cast<uint32_t>(x < 0 ? -x : x);
+        if (a > m) {
+            m = a;
+        }
+    }
+    return m;
+}
+
+[[maybe_unused]] static inline void scalar_llr_finalize_range(
+    const int16_t *accum,
+    int8_t *out_llr,
+    size_t start,
+    size_t len,
+    uint32_t max_abs,
+    uint32_t mult_q15) noexcept {
+    if (max_abs <= 127u) {
+        #if defined(__clang__)
+        #pragma clang loop vectorize(disable) unroll(disable)
+        #endif
+        for (size_t i = start; i < len; ++i) {
+            int32_t x = static_cast<int32_t>(accum[i]);
+            if (x < -127) {
+                x = -127;
+            } else if (x > 127) {
+                x = 127;
+            }
+            out_llr[i] = static_cast<int8_t>(x);
+        }
+        return;
+    }
+    #if defined(__clang__)
+    #pragma clang loop vectorize(disable) unroll(disable)
+    #endif
+    for (size_t i = start; i < len; ++i) {
+        int32_t x = static_cast<int32_t>(accum[i]);
+        if (x < -32767) {
+            x = -32767;
+        }
+        const uint32_t a = static_cast<uint32_t>(x < 0 ? -x : x);
+        const int32_t sc = static_cast<int32_t>((a * mult_q15 + 16384u) >> 15u);
+        out_llr[i] = static_cast<int8_t>(x < 0 ? -sc : sc);
+    }
+}
+
 } // namespace bobcat::verify_kern
 
 #endif // BOBCAT_VERIFY_KERNELS_COMMON_HPP

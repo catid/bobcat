@@ -1,5 +1,5 @@
 // Package bobcat provides safe, idiomatic, zero-hot-allocation Go bindings for
-// catid/bobcat (BOBCAT_1.0, all 50 C99 exports).
+// catid/bobcat (BOBCAT_1.0, all 56 C99 exports).
 package bobcat
 
 //go:generate bash ../build_native.sh
@@ -135,7 +135,8 @@ const (
 	VerifyFlagClamped      uint32 = C.BOBCAT_V_CLAMPED
 	VerifyFlagFolded       uint32 = C.BOBCAT_V_FOLDED
 	VerifyFlagExperimental uint32 = C.BOBCAT_V_EXPERIMENTAL
-	VerifyFlagErasure      uint32 = C.BOBCAT_V_ERASURE
+	VerifyFlagErasure         uint32 = C.BOBCAT_V_ERASURE
+	VerifyFlagPolarityFlipped uint32 = C.BOBCAT_V_POLARITY_FLIPPED
 )
 
 // Verification noise models and tail-bound modes.
@@ -541,9 +542,11 @@ type workspaceState struct {
 	cands   *C.bobcat_candidate_t
 	rxs     *C.bobcat_rx_t
 	rxsCap  int
-	reps    *C.bobcat_result_t
-	repsCap int
-	closed  bool
+	reps          *C.bobcat_result_t
+	repsCap       int
+	shortLooks    *C.bobcat_short_look_t
+	shortLooksCap int
+	closed        bool
 }
 
 func (st *workspaceState) close() {
@@ -570,6 +573,11 @@ func (st *workspaceState) close() {
 		C.free(unsafe.Pointer(st.reps))
 		st.reps = nil
 		st.repsCap = 0
+	}
+	if st.shortLooks != nil {
+		C.free(unsafe.Pointer(st.shortLooks))
+		st.shortLooks = nil
+		st.shortLooksCap = 0
 	}
 	if st.ptr != nil {
 		C.free(st.ptr)
@@ -636,6 +644,26 @@ func (st *workspaceState) ensureRepsLocked(count int) (*C.bobcat_result_t, error
 	st.reps = (*C.bobcat_result_t)(mem)
 	st.repsCap = capWords
 	return st.reps, nil
+}
+
+func (st *workspaceState) ensureShortLooksLocked(count int) (*C.bobcat_short_look_t, error) {
+	if st.shortLooks != nil && st.shortLooksCap >= count {
+		return st.shortLooks, nil
+	}
+	capLooks := MaxWords
+	if count > capLooks {
+		capLooks = count
+	}
+	mem := C.bobcat_go_alloc_aligned(C.bobcat_workspace_alignment(), C.size_t(capLooks)*C.sizeof_bobcat_short_look_t)
+	if mem == nil {
+		return nil, ErrInternal
+	}
+	if st.shortLooks != nil {
+		C.free(unsafe.Pointer(st.shortLooks))
+	}
+	st.shortLooks = (*C.bobcat_short_look_t)(mem)
+	st.shortLooksCap = capLooks
+	return st.shortLooks, nil
 }
 
 // Workspace owns a reusable 64-byte-aligned scratch buffer for zero-allocation
@@ -852,4 +880,72 @@ func (c *Context) Verify(
 		return VerifyResult{}, err
 	}
 	return verifyResultFromC(res.result), nil
+}
+
+
+// LlrAccumulate performs pure-integer saturating multi-frame LLR accumulation
+// into accum ([-32767, +32767]) with optional glareErasureMask (nil/empty when unused).
+func (c *Context) LlrAccumulate(
+	accum []int16,
+	frameLLR []int8,
+	glareErasureMask []byte,
+	confidenceWeight uint16,
+) error {
+	if c == nil || c.state == nil {
+		return ErrBadState
+	}
+	n := len(accum)
+	if n == 0 || n > MaxObservations || len(frameLLR) != n {
+		return ErrInvalidArg
+	}
+	if len(glareErasureMask) != 0 && len(glareErasureMask) != n {
+		return ErrInvalidArg
+	}
+	cst := c.state
+	cst.mu.RLock()
+	defer cst.mu.RUnlock()
+	defer runtime.KeepAlive(cst)
+	if err := cst.ensureOpenRLocked(); err != nil {
+		return err
+	}
+	accPtr, _ := int16SliceRaw(accum)
+	frmPtr, _ := int8SliceRaw(frameLLR)
+	var mskPtr unsafe.Pointer
+	if len(glareErasureMask) > 0 {
+		mskPtr = unsafe.Pointer(&glareErasureMask[0])
+	}
+	err := checkStatus(C.bobcat_go_llr_accumulate(
+		cst.raw, accPtr, frmPtr, mskPtr, C.size_t(n), C.uint16_t(confidenceWeight),
+	))
+	runtime.KeepAlive(accum)
+	runtime.KeepAlive(frameLLR)
+	runtime.KeepAlive(glareErasureMask)
+	runtime.KeepAlive(cst)
+	return err
+}
+
+// LlrFinalizeInt8 performs pure-integer Q15 dynamic-range scaling from int16
+// accumulator samples into symmetric int8 [-127, +127].
+func (c *Context) LlrFinalizeInt8(accum []int16, outLLR []int8) error {
+	if c == nil || c.state == nil {
+		return ErrBadState
+	}
+	n := len(accum)
+	if n == 0 || n > MaxObservations || len(outLLR) != n {
+		return ErrInvalidArg
+	}
+	cst := c.state
+	cst.mu.RLock()
+	defer cst.mu.RUnlock()
+	defer runtime.KeepAlive(cst)
+	if err := cst.ensureOpenRLocked(); err != nil {
+		return err
+	}
+	accPtr, _ := int16SliceRaw(accum)
+	outPtr, _ := int8SliceRaw(outLLR)
+	err := checkStatus(C.bobcat_go_llr_finalize_i8(cst.raw, accPtr, outPtr, C.size_t(n)))
+	runtime.KeepAlive(accum)
+	runtime.KeepAlive(outLLR)
+	runtime.KeepAlive(cst)
+	return err
 }

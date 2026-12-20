@@ -38,6 +38,11 @@ typedef struct {
     size_t bytes;
 } bobcat_go_size_res_t;
 
+typedef struct {
+    bobcat_status_t status;
+    bobcat_short_batch_result_t result;
+} bobcat_go_short_batch_res_t;
+
 static inline void *bobcat_go_alloc_aligned(size_t align, size_t bytes) {
     void *ptr = NULL;
     if (align < sizeof(void *)) {
@@ -87,6 +92,32 @@ static inline bobcat_status_t bobcat_go_quantize(
     bobcat_ro_t in = { samples_ptr, samples_bytes };
     bobcat_rw_t out = { llrs_ptr, llrs_bytes };
     return bobcat_quantize(ctx, &policy, in, width, out);
+}
+
+static inline bobcat_status_t bobcat_go_llr_accumulate(
+    const bobcat_context_t *ctx,
+    void *accum_ptr,
+    const void *frame_ptr,
+    const void *mask_ptr,
+    size_t len,
+    uint16_t confidence_weight
+) {
+    return bobcat_llr_accumulate(
+        ctx,
+        (int16_t *)accum_ptr,
+        (const int8_t *)frame_ptr,
+        (const uint8_t *)mask_ptr,
+        len,
+        confidence_weight);
+}
+
+static inline bobcat_status_t bobcat_go_llr_finalize_i8(
+    const bobcat_context_t *ctx,
+    const void *accum_ptr,
+    void *out_ptr,
+    size_t len
+) {
+    return bobcat_llr_finalize_i8(ctx, (const int16_t *)accum_ptr, (int8_t *)out_ptr, len);
 }
 
 static inline bobcat_go_vres_t bobcat_go_verify(
@@ -184,6 +215,18 @@ static inline bobcat_go_size_res_t bobcat_go_qr_header_workspace_bytes(bobcat_qr
     return out;
 }
 
+static inline bobcat_status_t bobcat_go_qr_header_encode(
+    const bobcat_context_t *ctx,
+    bobcat_qr_header_params_t p,
+    uint8_t value,
+    void *ws_ptr, size_t ws_bytes,
+    void *cw_ptr, size_t cw_bytes
+) {
+    bobcat_rw_t ws = { ws_ptr, ws_bytes };
+    bobcat_rw_t cw = { cw_ptr, cw_bytes };
+    return bobcat_qr_header_encode(ctx, &p, value, ws, cw);
+}
+
 static inline bobcat_go_qr_res_t bobcat_go_qr_header_decode_soft(
     const bobcat_context_t *ctx,
     bobcat_qr_header_params_t p,
@@ -255,6 +298,30 @@ static inline bobcat_go_res_t bobcat_go_golay_short_decode_soft(
     bobcat_rw_t ws = { ws_ptr, ws_bytes };
     bobcat_rw_t data = { out_ptr, out_bytes };
     out.status = bobcat_golay_short_decode_soft(ctx, &p, &rx, ws, data, &out.result);
+    return out;
+}
+
+static inline bobcat_go_short_batch_res_t bobcat_go_short_decode_batch(
+    const bobcat_context_t *ctx,
+    bobcat_golay_short_params_t p,
+    bobcat_verify_policy_t policy,
+    const void *rx_data_ptr, size_t rx_data_count, uint32_t rx_data_width,
+    const void *rx_ref_ptr, size_t rx_ref_count, uint32_t rx_ref_width,
+    size_t looks,
+    void *ws_ptr, size_t ws_bytes,
+    void *out_ptr, size_t out_bytes,
+    bobcat_short_look_t *look_reports, size_t look_report_count
+) {
+    bobcat_go_short_batch_res_t out;
+    memset(&out, 0, sizeof(out));
+    out.status = BOBCAT_OK;
+    bobcat_rx_t rx = bobcat_go_make_rx(
+        &policy, rx_data_ptr, rx_data_count, rx_data_width,
+        rx_ref_ptr, rx_ref_count, rx_ref_width);
+    bobcat_rw_t ws = { ws_ptr, ws_bytes };
+    bobcat_rw_t data = { out_ptr, out_bytes };
+    out.status = bobcat_short_decode_batch(
+        ctx, &p, &rx, looks, ws, data, &out.result, look_reports, look_report_count);
     return out;
 }
 
@@ -562,6 +629,19 @@ static inline bobcat_go_size_res_t bobcat_go_adsb_workspace_bytes(bobcat_adsb_pa
     return out;
 }
 
+static inline bobcat_status_t bobcat_go_adsb_encode(
+    const bobcat_context_t *ctx,
+    bobcat_adsb_params_t p,
+    const void *payload_ptr, size_t payload_bytes,
+    void *ws_ptr, size_t ws_bytes,
+    void *frame_ptr, size_t frame_bytes
+) {
+    bobcat_ro_t payload = { payload_ptr, payload_bytes };
+    bobcat_rw_t ws = { ws_ptr, ws_bytes };
+    bobcat_rw_t frame = { frame_ptr, frame_bytes };
+    return bobcat_adsb_encode(ctx, &p, payload, ws, frame);
+}
+
 static inline bobcat_go_res_t bobcat_go_adsb_decode(
     const bobcat_context_t *ctx,
     bobcat_adsb_params_t p,
@@ -627,6 +707,19 @@ static inline bobcat_go_size_res_t bobcat_go_rfid_workspace_bytes(bobcat_rfid_pa
     bobcat_go_size_res_t out = { BOBCAT_OK, 0u };
     out.status = bobcat_rfid_workspace_bytes(&p, &out.bytes);
     return out;
+}
+
+static inline bobcat_status_t bobcat_go_rfid_encode(
+    const bobcat_context_t *ctx,
+    bobcat_rfid_params_t p,
+    const void *payload_ptr, size_t payload_bytes,
+    void *ws_ptr, size_t ws_bytes,
+    void *coded_ptr, size_t coded_bytes
+) {
+    bobcat_ro_t payload = { payload_ptr, payload_bytes };
+    bobcat_rw_t ws = { ws_ptr, ws_bytes };
+    bobcat_rw_t coded = { coded_ptr, coded_bytes };
+    return bobcat_rfid_encode(ctx, &p, payload, ws, coded);
 }
 
 static inline bobcat_go_res_t bobcat_go_rfid_decode(

@@ -77,3 +77,20 @@ static void score_terms_impl(
     *out_hi_q16 = hi;
     *out_aux_q8 = dis;
 }
+
+static void llr_accumulate_impl(
+    int16_t *accum,
+    const int8_t *frame_llr,
+    const uint8_t *glare_erasure_mask,
+    size_t len,
+    uint16_t confidence_weight) noexcept {
+    bobcat::verify_avx512::llr_accumulate_avx512_core(
+        accum, frame_llr, glare_erasure_mask, len, confidence_weight);
+}
+
+static void llr_finalize_i8_impl(
+    const int16_t *accum,
+    int8_t *out_llr,
+    size_t len) noexcept {
+    bobcat::verify_avx512::llr_finalize_i8_avx512_core(accum, out_llr, len);
+}

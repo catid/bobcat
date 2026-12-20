@@ -13,6 +13,12 @@ bobcat_status_t bobcat_qr_header_workspace_bytes(
     return bobcat::rs1b::qr_header_workspace_bytes_entry(p, bytes);
 }
 
+bobcat_status_t bobcat_qr_header_encode(
+    const bobcat_context_t *ctx, const bobcat_qr_header_params_t *p,
+    uint8_t value, bobcat_rw_t workspace, bobcat_rw_t codeword) {
+    return bobcat::rs1b::qr_header_encode_entry(ctx, p, value, workspace, codeword);
+}
+
 bobcat_status_t bobcat_qr_header_decode_soft(
     const bobcat_context_t *ctx, const bobcat_qr_header_params_t *p,
     const bobcat_rx_t *rx, bobcat_rw_t workspace, uint8_t *value,

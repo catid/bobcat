@@ -1,6 +1,6 @@
 # Copyright (c) 2026 Christopher A. Taylor.  All rights reserved.
 # SPDX-License-Identifier: BSD-3-Clause
-"""Low-level ctypes declarations & layout verification for all 50 BOBCAT_1.0 C99 exports."""
+"""Low-level ctypes declarations & layout verification for all 56 BOBCAT_1.0 C99 exports."""
 
 from __future__ import annotations
 
@@ -26,6 +26,10 @@ BOBCAT_NO_INDEX = 0xFFFFFFFF
 BOBCAT_EXPERIMENTAL_ADSB = 0x00000001
 BOBCAT_TC63_IGNORE_FILLER = 1
 TC63_IGNORE_FILLER = 1
+BOBCAT_SHORT_FLAG_POLARITY_INVARIANT = 1
+BOBCAT_SHORT_FLAG_ANTIPODAL_HALF_SPACE = 2
+BOBCAT_GOLAY24_COSET_BALANCED = 0x0000000000208104
+GOLAY24_COSET_BALANCED = 0x0000000000208104
 
 
 class Status(enum.IntEnum):
@@ -85,6 +89,7 @@ class VerifyFlag(enum.IntFlag):
     FOLDED = 512
     EXPERIMENTAL = 1024
     ERASURE = 2048
+    POLARITY_FLIPPED = 4096
 
 
 class VerifyModel(enum.IntEnum):
@@ -129,6 +134,14 @@ class ShortProfile(enum.IntEnum):
     TC63 = 6
     P25_NID = 7
     DMR_QR16 = 8
+    QR_FORMAT = 9
+    QR_VERSION = 10
+
+
+class ShortFlag(enum.IntFlag):
+    NONE = 0
+    POLARITY_INVARIANT = 1
+    ANTIPODAL_HALF_SPACE = 2
 
 
 class ShortAlgorithm(enum.IntEnum):
@@ -415,7 +428,33 @@ class GolayShortParamsC(ctypes.Structure):
         ("profile", ctypes.c_uint32),
         ("algorithm", ctypes.c_uint32),
         ("uap", ctypes.c_uint32),
-        ("reserved", ctypes.c_uint32 * 3),
+        ("flags", ctypes.c_uint32),
+        ("coset_mask", ctypes.c_uint64),
+    ]
+
+
+class ShortLookC(ctypes.Structure):
+    _fields_ = [
+        ("best_metric", ctypes.c_int64),
+        ("second_metric", ctypes.c_int64),
+        ("corrected", ctypes.c_uint32),
+        ("polarity_flipped", ctypes.c_uint8),
+        ("reserved", ctypes.c_uint8 * 3),
+    ]
+
+
+class ShortBatchResultC(ctypes.Structure):
+    _fields_ = [
+        ("verify", VerifyResultC),
+        ("best_metric", ctypes.c_int64),
+        ("second_metric", ctypes.c_int64),
+        ("llr_margin", ctypes.c_int64),
+        ("hypothesis_index", ctypes.c_uint32),
+        ("kind", ctypes.c_uint32),
+        ("corrected", ctypes.c_uint32),
+        ("effective_looks", ctypes.c_uint32),
+        ("polarity_flipped", ctypes.c_uint8),
+        ("reserved", ctypes.c_uint8 * 7),
     ]
 
 
@@ -562,6 +601,12 @@ assert ctypes.sizeof(ResultC) == 64
 assert ctypes.sizeof(Rs1bParamsC) == 48
 assert ctypes.sizeof(QrHeaderParamsC) == 16
 assert ctypes.sizeof(GolayShortParamsC) == 32
+assert GolayShortParamsC.flags.offset == 20
+assert GolayShortParamsC.coset_mask.offset == 24
+assert ctypes.sizeof(ShortLookC) == 24
+assert ctypes.sizeof(ShortBatchResultC) == 80
+assert ShortBatchResultC.hypothesis_index.offset == 56
+assert ShortBatchResultC.polarity_flipped.offset == 72
 assert ctypes.sizeof(ViterbiWavaParamsC) == 64
 assert ctypes.sizeof(MlseParamsC) == 32
 assert ctypes.sizeof(LdpcHfParamsC) == 32
@@ -610,7 +655,7 @@ _p_res = ctypes.POINTER(ResultC)
 _p_sz = ctypes.POINTER(ctypes.c_size_t)
 _p_vara_state = ctypes.c_void_p
 
-# All 50 BOBCAT_1.0 C99 exports in exact header declaration order:
+# All 56 BOBCAT_1.0 C99 exports in exact header declaration order:
 SYMBOL_SPECS = [
     ("bobcat_version_string", [], ctypes.c_char_p),
     ("bobcat_abi_version", [], ctypes.c_uint32),
@@ -621,6 +666,8 @@ SYMBOL_SPECS = [
     ("bobcat_workspace_alignment", [], ctypes.c_size_t),
     ("bobcat_verify_policy_init", [_p_pol, ctypes.c_size_t], _c_status),
     ("bobcat_quantize", [_p_ctx, _p_pol, RoSpanC, ctypes.c_uint32, RwSpanC], _c_status),
+    ("bobcat_llr_accumulate", [_p_ctx, ctypes.POINTER(ctypes.c_int16), ctypes.POINTER(ctypes.c_int8), ctypes.POINTER(ctypes.c_uint8), ctypes.c_size_t, ctypes.c_uint16], _c_status),
+    ("bobcat_llr_finalize_i8", [_p_ctx, ctypes.POINTER(ctypes.c_int16), ctypes.POINTER(ctypes.c_int8), ctypes.c_size_t], _c_status),
     ("bobcat_verify_workspace_bytes", [ctypes.c_size_t, _p_sz], _c_status),
     (
         "bobcat_verify",
@@ -632,11 +679,27 @@ SYMBOL_SPECS = [
     ("bobcat_rs1b_decode", [_p_ctx, ctypes.POINTER(Rs1bParamsC), ctypes.c_size_t, RoSpanC, RoSpanC, RwSpanC, RwSpanC, _p_res, ctypes.c_size_t], _c_status),
     ("bobcat_rs1b_decode_soft", [_p_ctx, ctypes.POINTER(Rs1bParamsC), _p_rx, ctypes.c_size_t, RoSpanC, RwSpanC, RwSpanC, _p_res, ctypes.c_size_t], _c_status),
     ("bobcat_qr_header_workspace_bytes", [ctypes.POINTER(QrHeaderParamsC), _p_sz], _c_status),
+    ("bobcat_qr_header_encode", [_p_ctx, ctypes.POINTER(QrHeaderParamsC), ctypes.c_uint8, RwSpanC, RwSpanC], _c_status),
     ("bobcat_qr_header_decode_soft", [_p_ctx, ctypes.POINTER(QrHeaderParamsC), _p_rx, RwSpanC, ctypes.POINTER(ctypes.c_uint8), _p_res], _c_status),
     ("bobcat_golay_short_workspace_bytes", [ctypes.POINTER(GolayShortParamsC), _p_sz], _c_status),
     ("bobcat_golay_short_encode", [_p_ctx, ctypes.POINTER(GolayShortParamsC), RoSpanC, RwSpanC, RwSpanC], _c_status),
     ("bobcat_golay_short_decode", [_p_ctx, ctypes.POINTER(GolayShortParamsC), RoSpanC, RwSpanC, RwSpanC, _p_res], _c_status),
     ("bobcat_golay_short_decode_soft", [_p_ctx, ctypes.POINTER(GolayShortParamsC), _p_rx, RwSpanC, RwSpanC, _p_res], _c_status),
+    (
+        "bobcat_short_decode_batch",
+        [
+            _p_ctx,
+            ctypes.POINTER(GolayShortParamsC),
+            _p_rx,
+            ctypes.c_size_t,
+            RwSpanC,
+            RwSpanC,
+            ctypes.POINTER(ShortBatchResultC),
+            ctypes.POINTER(ShortLookC),
+            ctypes.c_size_t,
+        ],
+        _c_status,
+    ),
     ("bobcat_viterbi_wava_workspace_bytes", [ctypes.POINTER(ViterbiWavaParamsC), _p_sz], _c_status),
     ("bobcat_viterbi_wava_encode", [_p_ctx, ctypes.POINTER(ViterbiWavaParamsC), RoSpanC, RwSpanC, RwSpanC], _c_status),
     ("bobcat_viterbi_wava_decode", [_p_ctx, ctypes.POINTER(ViterbiWavaParamsC), _p_rx, RwSpanC, RwSpanC, _p_res], _c_status),
@@ -660,15 +723,17 @@ SYMBOL_SPECS = [
     ("bobcat_vara_hf_decode", [_p_ctx, _p_vara_state, RwSpanC, RwSpanC, _p_res], _c_status),
     ("bobcat_vara_hf_ack", [_p_ctx, _p_vara_state, RoSpanC, RwSpanC, RwSpanC], _c_status),
     ("bobcat_adsb_workspace_bytes", [ctypes.POINTER(AdsbParamsC), _p_sz], _c_status),
+    ("bobcat_adsb_encode", [_p_ctx, ctypes.POINTER(AdsbParamsC), RoSpanC, RwSpanC, RwSpanC], _c_status),
     ("bobcat_adsb_decode", [_p_ctx, ctypes.POINTER(AdsbParamsC), _p_rx, RoSpanC, RwSpanC, RwSpanC, _p_res], _c_status),
     ("bobcat_ble_workspace_bytes", [ctypes.POINTER(BleParamsC), _p_sz], _c_status),
     ("bobcat_ble_encode", [_p_ctx, ctypes.POINTER(BleParamsC), RoSpanC, RwSpanC, RwSpanC], _c_status),
     ("bobcat_ble_decode", [_p_ctx, ctypes.POINTER(BleParamsC), _p_rx, RwSpanC, RwSpanC, _p_res], _c_status),
     ("bobcat_rfid_workspace_bytes", [ctypes.POINTER(RfidParamsC), _p_sz], _c_status),
+    ("bobcat_rfid_encode", [_p_ctx, ctypes.POINTER(RfidParamsC), RoSpanC, RwSpanC, RwSpanC], _c_status),
     ("bobcat_rfid_decode", [_p_ctx, ctypes.POINTER(RfidParamsC), _p_rx, RwSpanC, RwSpanC, _p_res], _c_status),
 ]
 
-assert len(SYMBOL_SPECS) == 50
+assert len(SYMBOL_SPECS) == 56
 
 _fn_addrs = []
 for _sym_name, _argtypes, _restype in SYMBOL_SPECS:

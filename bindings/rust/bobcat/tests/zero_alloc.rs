@@ -267,6 +267,18 @@ fn steady_state_hot_paths_perform_zero_heap_allocations() {
     let rfid_rx = Rx::with_reference(&rfid_pol, LlrSlice::I16(&rfid_llrs), LlrSlice::I16(&rfid_ref));
     let mut rfid_out = [0u8; 3];
     let mut rfid_rep = DecodeResult::default();
+    let mut rfid_enc_out = [0u8; 3];
+    let mut adsb_enc_out = [0u8; 14];
+    let qr_enc_p = QrHeaderParams::new(QrHeaderProfile::Format, 2);
+    let mut qr_enc_out = [0u8; 4];
+    let mut acc_i16 = [0i16; 32];
+    let frm_i8 = [30i8; 32];
+    let msk_u8 = [0u8; 32];
+    let mut fin_i8 = [0i8; 32];
+    let mut g_batch_llrs = [0i16; 4 * 24];
+    g_batch_llrs[3 * 24..].copy_from_slice(&g_llrs);
+    let g_batch_rx = Rx::with_reference(&pol, LlrSlice::I16(&g_batch_llrs), LlrSlice::I16(&ref_llrs));
+    let mut g_batch_rep = ShortBatchResult::default();
 
     // Measure strictly 0 Rust heap allocations across all hot operations!
     reset_counters();
@@ -346,6 +358,12 @@ fn steady_state_hot_paths_perform_zero_heap_allocations() {
         ctx.ble_encode(&ble_p, &ble_pdu, &mut ws, &mut ble_chips).unwrap();
         ctx.ble_decode(&ble_p, &ble_rx, &mut ws, &mut ble_out, &mut ble_rep).unwrap();
         ctx.rfid_decode(&rfid_p, &rfid_rx, &mut ws, &mut rfid_out, &mut rfid_rep).unwrap();
+        ctx.llr_accumulate(&mut acc_i16, &frm_i8, Some(&msk_u8), 2).unwrap();
+        ctx.llr_finalize_i8(&acc_i16, &mut fin_i8).unwrap();
+        ctx.qr_header_encode(&qr_enc_p, 7, &mut ws, &mut qr_enc_out).unwrap();
+        ctx.short_decode_batch(&golay_p, &g_batch_rx, 4, &mut ws, &mut g_out, &mut g_batch_rep, None).unwrap();
+        ctx_exp.adsb_encode(&adsb_p, &[0x8D, 0xAB, 0xCD, 0xEF, 0x58, 0xC3, 0x82, 0xD6, 0x90, 0xC8, 0xAC], &mut ws, &mut adsb_enc_out).unwrap();
+        ctx.rfid_encode(&rfid_p, &[0x80, 0x00, 0x00], &mut ws, &mut rfid_enc_out).unwrap();
     }
     assert_eq!(ALLOC_COUNT.load(Ordering::SeqCst), 0);
     assert_eq!(ALLOC_BYTES.load(Ordering::SeqCst), 0);

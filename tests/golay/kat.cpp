@@ -383,7 +383,7 @@ int main() {
         CHECK(bobcat_golay_short_decode_soft(&ctx, &p_poc32, &rx, ws, { ro_page, 16u },
                                              ro_rep) == BOBCAT_ERR_CALIBRATION);
         // R2-P0-01: BT_HEC calibrated at uap=0x47 MUST reject uap=0x48 under BOBCAT_TAIL_CELL!
-        bobcat_golay_short_params_t p_bt47{ sizeof(p_bt47), BOBCAT_ABI_VERSION, BOBCAT_SHORT_BT_HEC, BOBCAT_SHORT_ML, 0x47u, { 0u, 0u, 0u } };
+        bobcat_golay_short_params_t p_bt47{ sizeof(p_bt47), BOBCAT_ABI_VERSION, BOBCAT_SHORT_BT_HEC, BOBCAT_SHORT_ML, 0x47u, 0u, 0ULL };
         bobcat_golay_short_params_t p_bt48 = p_bt47;
         p_bt48.uap = 0x48u;
         bobcat_verify_policy_t pol_bt = pol_cell;

@@ -118,7 +118,7 @@ int main() {
 
         /* Decoder-bound TAIL_CELL policy mismatch (odds_bits, fa_bits, looks, llr_scale_q16 != 65536) MUST fail closed! */
         {
-            bobcat_golay_short_params_t gp{ sizeof(gp), BOBCAT_ABI_VERSION, BOBCAT_SHORT_M17, BOBCAT_SHORT_ML, 0u, { 0u, 0u, 0u } };
+            bobcat_golay_short_params_t gp{ sizeof(gp), BOBCAT_ABI_VERSION, BOBCAT_SHORT_M17, BOBCAT_SHORT_ML, 0u, 0u, 0ULL };
             int16_t g_llr[24], g_ref[32];
             for (int i = 0; i < 24; ++i) g_llr[i] = 2400;
             for (int i = 0; i < 32; ++i) g_ref[i] = 2400;

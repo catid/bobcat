@@ -920,3 +920,78 @@ func (c *Context) RfidDecode(p RfidParams, rx Rx, ws *Workspace, data []byte) (R
 	}
 	return resultFromC(res.result), nil
 }
+
+
+// AdsbEncode generates Mode-S CRC-24 parity onto a 4-byte (56-bit DF11 -> 7 B) or 11-byte (112-bit DF17/DF18 -> 14 B) payload.
+func (c *Context) AdsbEncode(p AdsbParams, payload []byte, ws *Workspace, frame []byte) error {
+	if c == nil || c.state == nil || ws == nil || ws.state == nil {
+		return ErrBadState
+	}
+	if len(payload) == 0 {
+		return ErrInvalidArg
+	}
+	if len(frame) == 0 {
+		return ErrBufferTooSmall
+	}
+	cst := c.state
+	cst.mu.RLock()
+	defer cst.mu.RUnlock()
+	defer runtime.KeepAlive(cst)
+	if err := cst.ensureOpenRLocked(); err != nil {
+		return err
+	}
+	wst := ws.state
+	wst.mu.Lock()
+	defer wst.mu.Unlock()
+	defer runtime.KeepAlive(wst)
+	if err := wst.ensureOpenLocked(); err != nil {
+		return err
+	}
+	inPtr, inBytes := byteSliceRaw(payload)
+	outPtr, outBytes := byteSliceRaw(frame)
+	err := checkStatus(C.bobcat_go_adsb_encode(
+		cst.raw, p.toC(), inPtr, inBytes, wst.ptr, wst.bytes, outPtr, outBytes,
+	))
+	runtime.KeepAlive(payload)
+	runtime.KeepAlive(frame)
+	runtime.KeepAlive(cst)
+	runtime.KeepAlive(wst)
+	return err
+}
+
+// RfidEncode encodes an EPC Gen2 Query (3 B -> 3 B CRC-5) or EPC (14 B -> 32 B CRC-16 + FM0/Miller half-symbols) frame.
+func (c *Context) RfidEncode(p RfidParams, payload []byte, ws *Workspace, coded []byte) error {
+	if c == nil || c.state == nil || ws == nil || ws.state == nil {
+		return ErrBadState
+	}
+	if len(payload) == 0 {
+		return ErrInvalidArg
+	}
+	if len(coded) == 0 {
+		return ErrBufferTooSmall
+	}
+	cst := c.state
+	cst.mu.RLock()
+	defer cst.mu.RUnlock()
+	defer runtime.KeepAlive(cst)
+	if err := cst.ensureOpenRLocked(); err != nil {
+		return err
+	}
+	wst := ws.state
+	wst.mu.Lock()
+	defer wst.mu.Unlock()
+	defer runtime.KeepAlive(wst)
+	if err := wst.ensureOpenLocked(); err != nil {
+		return err
+	}
+	inPtr, inBytes := byteSliceRaw(payload)
+	outPtr, outBytes := byteSliceRaw(coded)
+	err := checkStatus(C.bobcat_go_rfid_encode(
+		cst.raw, p.toC(), inPtr, inBytes, wst.ptr, wst.bytes, outPtr, outBytes,
+	))
+	runtime.KeepAlive(payload)
+	runtime.KeepAlive(coded)
+	runtime.KeepAlive(cst)
+	runtime.KeepAlive(wst)
+	return err
+}

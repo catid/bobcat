@@ -1182,3 +1182,102 @@ fn tc63_strict_vs_ignore_filler_parity_and_singleton_tail_cell_guard() {
         }
     }
 }
+
+
+#[test]
+fn optical_short_batch_llr_stacker_and_symmetry_encoders() {
+    let ctx = Context::new(Isa::Auto).unwrap();
+    let ctx_scal = Context::new(Isa::Scalar).unwrap();
+    let ctx_exp = Context::with_flags(Isa::Auto, BOBCAT_EXPERIMENTAL_ADSB).unwrap();
+
+    // 1. LLR stacker + finalizer cross-ISA bit-exactness
+    let mut f0 = [0i8; 131];
+    let mut glare = [0u8; 131];
+    for i in 0..131 {
+        f0[i] = (((i * 41) % 255) as i16 - 127) as i8;
+        glare[i] = if i % 9 == 0 { 1 } else { 0 };
+    }
+    let mut acc_a = [0i16; 131];
+    let mut acc_s = [0i16; 131];
+    ctx.llr_accumulate(&mut acc_a, &f0, Some(&glare), 310).unwrap();
+    ctx_scal.llr_accumulate(&mut acc_s, &f0, Some(&glare), 310).unwrap();
+    assert_eq!(acc_a, acc_s);
+    ctx.llr_accumulate(&mut acc_a, &f0, None, 310).unwrap();
+    ctx_scal.llr_accumulate(&mut acc_s, &f0, None, 310).unwrap();
+    assert_eq!(acc_a, acc_s);
+    let mut fin_a = [0i8; 131];
+    let mut fin_s = [0i8; 131];
+    ctx.llr_finalize_i8(&acc_a, &mut fin_a).unwrap();
+    ctx_scal.llr_finalize_i8(&acc_s, &mut fin_s).unwrap();
+    assert_eq!(fin_a, fin_s);
+
+    // 2. Balanced coset + POLARITY_INVARIANT 64-look Golay(24,12) batch sweep
+    let gp = GolayShortParams::new(ShortProfile::M17, ShortAlgorithm::Ml)
+        .with_flags(BOBCAT_SHORT_FLAG_POLARITY_INVARIANT | BOBCAT_SHORT_FLAG_ANTIPODAL_HALF_SPACE)
+        .with_coset_mask(BOBCAT_GOLAY24_COSET_BALANCED);
+    let mut ws = Workspace::new(golay_short_workspace_bytes(&gp).unwrap()).unwrap();
+    let msg = [0x17u8, 0xF0u8]; // tile ID 383 < 2048
+    let mut cw = [0u8; 3];
+    ctx.golay_short_encode(&gp, &msg, &mut ws, &mut cw).unwrap();
+
+    let mut sweep = [0i8; 64 * 24];
+    let win = 41usize;
+    for s in 0..64 {
+        for j in 0..24 {
+            if s == win {
+                let bit = (cw[j >> 3] >> (7 - (j & 7))) & 1;
+                let mut v: i8 = if bit != 0 { 96 } else { -96 }; // inverted (-LLR) polarity!
+                if j == 4 || j == 19 {
+                    v = -v / 4;
+                }
+                sweep[s * 24 + j] = v;
+            } else {
+                sweep[s * 24 + j] = (((s + j) % 5) as i8) - 2;
+            }
+        }
+    }
+    let ref8 = [96i8; 32];
+    let pol = VerifyPolicy::new().unwrap().with_fa_bits(24).with_odds_bits(8).with_looks(1);
+    let rx = Rx::with_reference(&pol, LlrSlice::I8(&sweep), LlrSlice::I8(&ref8));
+    let mut out = [0u8; 2];
+    let mut brep = ShortBatchResult::default();
+    let mut looks_out = [ShortLook::default(); 64];
+    ctx.short_decode_batch(&gp, &rx, 64, &mut ws, &mut out, &mut brep, Some(&mut looks_out)).unwrap();
+    assert!(brep.is_accepted());
+    assert_eq!(out, msg);
+    assert_eq!(brep.hypothesis_index(), win as u32);
+    assert_eq!(brep.polarity_flipped(), 1);
+    assert_eq!(brep.effective_looks(), 128);
+    assert!(brep.llr_margin() > 0);
+    assert!(brep.posterior_q() > 0);
+    assert_eq!(looks_out[win].corrected(), 2);
+    assert_eq!(looks_out[win].polarity_flipped(), 1);
+
+    // 3. QrHeader, Adsb, and Rfid symmetry encoders
+    let qp = QrHeaderParams::new(QrHeaderProfile::Version, 2);
+    ws.ensure_len(qr_header_workspace_bytes(&qp).unwrap()).unwrap();
+    let mut qcw = [0u8; 5];
+    ctx.qr_header_encode(&qp, 25, &mut ws, &mut qcw).unwrap();
+    let qllrs = bits_to_llrs_q8(&qcw, 36, 2200);
+    let ref16 = [2200i16; 32];
+    let qpol = pol.with_fa_bits(20).with_odds_bits(6);
+    let qrx = Rx::with_reference(&qpol, LlrSlice::I16(&qllrs), LlrSlice::I16(&ref16));
+    let mut qval = 0u8;
+    let mut qrep = DecodeResult::default();
+    ctx.qr_header_decode_soft(&qp, &qrx, &mut ws, &mut qval, &mut qrep).unwrap();
+    assert_eq!(qval, 25);
+    assert!(qrep.is_accepted());
+
+    let ap = AdsbParams::new(BOBCAT_EXPERIMENTAL_ADSB, BOBCAT_NO_INDEX, 0, BOBCAT_NO_INDEX, 0);
+    ws.ensure_len(adsb_workspace_bytes(&ap).unwrap()).unwrap();
+    let apay = [0x8Du8, 0xAB, 0xCD, 0xEF, 0x58, 0xC3, 0x82, 0xD6, 0x90, 0xC8, 0xAC];
+    let mut afrm = [0u8; 14];
+    ctx_exp.adsb_encode(&ap, &apay, &mut ws, &mut afrm).unwrap();
+    assert_eq!(&afrm[..11], &apay);
+
+    let rp = RfidParams::query();
+    ws.ensure_len(rfid_workspace_bytes(&rp).unwrap()).unwrap();
+    let mut rcw = [0u8; 3];
+    ctx.rfid_encode(&rp, &[0x80, 0x00, 0x00], &mut ws, &mut rcw).unwrap();
+    assert_eq!(rcw, [0x80, 0x00, 0x40]);
+}

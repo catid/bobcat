@@ -30,7 +30,7 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
     p.profile = static_cast<uint32_t>(data[2] % 10u);
     p.algorithm = static_cast<uint32_t>(data[3] % 4u);
     p.uap = (data[4] < 250u) ? ((p.profile == BOBCAT_SHORT_BT_HEC) ? data[4] : 0u) : 300u;
-    p.reserved[0] = (data[5] == 0xFEu) ? 1u : 0u;
+    p.flags = (data[5] == 0xFEu) ? 4u : (data[5] & 3u);
 
     const size_t ws_off = (data[6] == 0xFDu) ? (1u + (data[7] & 62u)) : 0u;
     const size_t ws_cap = (data[7] == 0xFCu) ? 524287u : 524288u;

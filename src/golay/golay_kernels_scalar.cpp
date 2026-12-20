@@ -86,6 +86,24 @@ static void syndrome_acs_scalar(
     }
 }
 
+
+static void turyn_batch_scan_scalar(
+    const int16_t *looks_q8,
+    size_t looks,
+    uint32_t coset_mask24,
+    uint32_t flags,
+    uint32_t model,
+    const uint32_t *logadd_ceil_q16,
+    int16_t *scratch_adj32,
+    int32_t *scratch_w3x64,
+    bobcat_short_look_t *out_looks,
+    size_t *out_best_idx) noexcept {
+    golay_kern::run_turyn_batch_scan_generic(
+        looks_q8, looks, coset_mask24, flags, model, logadd_ceil_q16,
+        scratch_adj32, scratch_w3x64, out_looks, out_best_idx,
+        turyn_ml_scalar, turyn_runner_up_scalar, golay_kern::scalar_prep_look24);
+}
+
 } // namespace isa_scalar
 } // namespace
 
@@ -93,6 +111,7 @@ const GolayKernelTable kGolayKernelsScalar = {
     isa_scalar::turyn_ml_scalar,
     isa_scalar::turyn_runner_up_scalar,
     isa_scalar::syndrome_acs_scalar,
+    isa_scalar::turyn_batch_scan_scalar,
 };
 
 } // namespace bobcat::golay

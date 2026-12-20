@@ -14,6 +14,37 @@ namespace {
 
 #include "generated/short_codes.inc"
 
+struct ShortQrCodebooks {
+    uint16_t format15[32];
+    uint32_t version18[34];
+};
+
+consteval uint32_t ce_short_bch_rem(uint32_t shifted, uint32_t gen, uint32_t gen_deg) noexcept {
+    uint32_t v = shifted;
+    for (int bit = 31; bit >= static_cast<int>(gen_deg); --bit) {
+        if (((v >> static_cast<uint32_t>(bit)) & 1u) != 0u) {
+            v ^= (gen << (static_cast<uint32_t>(bit) - gen_deg));
+        }
+    }
+    return v;
+}
+
+consteval ShortQrCodebooks build_short_qr_codebooks() noexcept {
+    ShortQrCodebooks cb{};
+    for (uint32_t a = 0u; a < 32u; ++a) {
+        const uint32_t sh = a << 10u;
+        cb.format15[a] = static_cast<uint16_t>((sh ^ ce_short_bch_rem(sh, 0x537u, 10u)) ^ 0x5412u);
+    }
+    for (uint32_t idx = 0u; idx < 34u; ++idx) {
+        const uint32_t v = 7u + idx;
+        const uint32_t sh = v << 12u;
+        cb.version18[idx] = (sh ^ ce_short_bch_rem(sh, 0x1f25u, 12u));
+    }
+    return cb;
+}
+
+static constexpr ShortQrCodebooks kShortQrCb = build_short_qr_codebooks();
+
 struct TrellisDescriptor {
     uint32_t n_steps;
     uint32_t peak_step;
@@ -804,9 +835,26 @@ bool get_profile_geometry(uint32_t profile, ProfileGeometry *out) noexcept {
                      BOBCAT_CHECK_SYNDROME | BOBCAT_CHECK_PARITY | BOBCAT_CHECK_REENCODE,
                      int64_t{7} * 65536, int64_t{7} * 65536 };
             return true;
+        case BOBCAT_SHORT_QR_FORMAT:
+            *out = { 5u, 15u, 1u, 2u,
+                     BOBCAT_CHECK_SYNDROME | BOBCAT_CHECK_SYNTAX | BOBCAT_CHECK_REENCODE,
+                     int64_t{5} * 65536, int64_t{5} * 65536 };
+            return true;
+        case BOBCAT_SHORT_QR_VERSION:
+            *out = { 6u, 18u, 1u, 3u,
+                     BOBCAT_CHECK_SYNDROME | BOBCAT_CHECK_SYNTAX | BOBCAT_CHECK_REENCODE,
+                     int64_t{333410}, int64_t{333409} };
+            return true;
         default:
             return false;
     }
+}
+
+bool is_antipodal_short_profile(uint32_t profile) noexcept {
+    return profile == BOBCAT_SHORT_M17 ||
+           profile == BOBCAT_SHORT_POCSAG31 ||
+           profile == BOBCAT_SHORT_POCSAG32 ||
+           profile == BOBCAT_SHORT_QR_FORMAT;
 }
 
 bobcat_status_t short_encode_profile(
@@ -874,6 +922,24 @@ bobcat_status_t short_encode_profile(
             const uint16_t cw16 = kDmrQr16Codewords[m7];
             out_cw_msb[0] = static_cast<uint8_t>((cw16 >> 8u) & 0xFFu);
             out_cw_msb[1] = static_cast<uint8_t>(cw16 & 0xFFu);
+            return BOBCAT_OK;
+        }
+        case BOBCAT_SHORT_QR_FORMAT: {
+            const uint32_t m5 = (static_cast<uint32_t>(data_msb[0]) >> 3u) & 0x1Fu;
+            const uint16_t cw16 = static_cast<uint16_t>(kShortQrCb.format15[m5] << 1u);
+            out_cw_msb[0] = static_cast<uint8_t>((cw16 >> 8u) & 0xFFu);
+            out_cw_msb[1] = static_cast<uint8_t>(cw16 & 0xFFu);
+            return BOBCAT_OK;
+        }
+        case BOBCAT_SHORT_QR_VERSION: {
+            const uint32_t v6 = (static_cast<uint32_t>(data_msb[0]) >> 2u) & 0x3Fu;
+            if (v6 < 7u || v6 > 40u) {
+                return BOBCAT_ERR_INVALID_ARG;
+            }
+            const uint32_t cw24 = kShortQrCb.version18[v6 - 7u] << 6u;
+            out_cw_msb[0] = static_cast<uint8_t>((cw24 >> 16u) & 0xFFu);
+            out_cw_msb[1] = static_cast<uint8_t>((cw24 >> 8u) & 0xFFu);
+            out_cw_msb[2] = static_cast<uint8_t>(cw24 & 0xFFu);
             return BOBCAT_OK;
         }
         default:
@@ -1120,6 +1186,36 @@ bobcat_status_t short_decode_hard_profile(
             return BOBCAT_OK;
         }
 
+        case BOBCAT_SHORT_QR_FORMAT: {
+            const uint32_t r15 =
+                ((static_cast<uint32_t>(rx_msb[0]) << 8u) | static_cast<uint32_t>(rx_msb[1])) >> 1u;
+            for (uint32_t m5 = 0u; m5 < 32u; ++m5) {
+                const uint32_t wt = swar_popcnt32(r15 ^ static_cast<uint32_t>(kShortQrCb.format15[m5]));
+                if (wt <= 3u) {
+                    out_data_msb[0] = static_cast<uint8_t>(m5 << 3u);
+                    *out_corrected = wt;
+                    return BOBCAT_OK;
+                }
+            }
+            return BOBCAT_ERR_UNCORRECTABLE;
+        }
+
+        case BOBCAT_SHORT_QR_VERSION: {
+            const uint32_t r18 =
+                ((static_cast<uint32_t>(rx_msb[0]) << 16u) |
+                 (static_cast<uint32_t>(rx_msb[1]) << 8u) |
+                 static_cast<uint32_t>(rx_msb[2])) >> 6u;
+            for (uint32_t idx = 0u; idx < 34u; ++idx) {
+                const uint32_t wt = swar_popcnt32(r18 ^ kShortQrCb.version18[idx]);
+                if (wt <= 3u) {
+                    out_data_msb[0] = static_cast<uint8_t>((7u + idx) << 2u);
+                    *out_corrected = wt;
+                    return BOBCAT_OK;
+                }
+            }
+            return BOBCAT_ERR_UNCORRECTABLE;
+        }
+
         default:
             return BOBCAT_ERR_UNSUPPORTED_PROFILE;
     }
@@ -1350,6 +1446,45 @@ bobcat_status_t short_propose_soft_profile(
             kP25NacLo6[(win_m16 >> 4u) & 63u] ^
             kP25DuidCw64[win_m16 & 15u];
         write_be64(out_prop->best_wire_msb, win_w64);
+    } else if (p.profile == BOBCAT_SHORT_QR_FORMAT) {
+        for (uint32_t m5 = 0u; m5 < 32u; ++m5) {
+            const uint32_t cw15 = kShortQrCb.format15[m5];
+            uint32_t dis = 0u;
+            for (uint32_t i = 0u; i < 15u; ++i) {
+                const int32_t ell = static_cast<int32_t>(llr_q8[i]);
+                const uint32_t bit = (cw15 >> (14u - i)) & 1u;
+                dis += static_cast<uint32_t>((bit == 0u) ? ((ell < 0) ? -ell : 0) : ((ell > 0) ? ell : 0));
+            }
+            const uint64_t key = (static_cast<uint64_t>(dis) << 16u) | static_cast<uint64_t>(m5);
+            heap64_push_or_fold(ceil_tbl, top_keys, &top_cnt, key, analytic, &omitted_rel);
+        }
+        sort_u64_asc(top_keys, top_cnt);
+        const uint32_t win_m5 = static_cast<uint32_t>(top_keys[0] & 0xFFFFULL);
+        const uint16_t win_cw16 = static_cast<uint16_t>(kShortQrCb.format15[win_m5] << 1u);
+        out_prop->best_wire_msb[0] = static_cast<uint8_t>((win_cw16 >> 8u) & 0xFFu);
+        out_prop->best_wire_msb[1] = static_cast<uint8_t>(win_cw16 & 0xFFu);
+        out_prop->best_data_msb[0] = static_cast<uint8_t>(win_m5 << 3u);
+        out_prop->is_complete = true;
+    } else if (p.profile == BOBCAT_SHORT_QR_VERSION) {
+        for (uint32_t idx = 0u; idx < 34u; ++idx) {
+            const uint32_t cw18 = kShortQrCb.version18[idx];
+            uint32_t dis = 0u;
+            for (uint32_t i = 0u; i < 18u; ++i) {
+                const int32_t ell = static_cast<int32_t>(llr_q8[i]);
+                const uint32_t bit = (cw18 >> (17u - i)) & 1u;
+                dis += static_cast<uint32_t>((bit == 0u) ? ((ell < 0) ? -ell : 0) : ((ell > 0) ? ell : 0));
+            }
+            const uint64_t key = (static_cast<uint64_t>(dis) << 16u) | static_cast<uint64_t>(7u + idx);
+            heap64_push_or_fold(ceil_tbl, top_keys, &top_cnt, key, analytic, &omitted_rel);
+        }
+        sort_u64_asc(top_keys, top_cnt);
+        const uint32_t win_v6 = static_cast<uint32_t>(top_keys[0] & 0xFFFFULL);
+        const uint32_t win_cw24 = kShortQrCb.version18[win_v6 - 7u] << 6u;
+        out_prop->best_wire_msb[0] = static_cast<uint8_t>((win_cw24 >> 16u) & 0xFFu);
+        out_prop->best_wire_msb[1] = static_cast<uint8_t>((win_cw24 >> 8u) & 0xFFu);
+        out_prop->best_wire_msb[2] = static_cast<uint8_t>(win_cw24 & 0xFFu);
+        out_prop->best_data_msb[0] = static_cast<uint8_t>(win_v6 << 2u);
+        out_prop->is_complete = true;
     } else {
         (void)arena.rewind(saved);
         return BOBCAT_ERR_UNSUPPORTED_PROFILE;

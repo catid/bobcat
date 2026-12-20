@@ -965,6 +965,97 @@ bobcat_status_t adsb_workspace_bytes_entry(const bobcat_adsb_params_t *p, size_t
     return BOBCAT_OK;
 }
 
+bobcat_status_t adsb_encode_entry(
+    const bobcat_context_t *ctx, const bobcat_adsb_params_t *p,
+    bobcat_ro_t payload, bobcat_rw_t workspace, bobcat_rw_t frame) noexcept {
+    bobcat_status_t st = validate_context(ctx);
+    if (st != BOBCAT_OK) {
+        return st;
+    }
+    st = deferred::check_hdr_res1(p, p->reserved);
+    if (st != BOBCAT_OK) {
+        return st;
+    }
+    if ((p->flags & ~BOBCAT_EXPERIMENTAL_ADSB) != 0u) {
+        return BOBCAT_ERR_INVALID_ARG;
+    }
+    if (((ctx->flags & BOBCAT_EXPERIMENTAL_ADSB) == 0u) ||
+        ((p->flags & BOBCAT_EXPERIMENTAL_ADSB) == 0u)) {
+        return BOBCAT_ERR_EXPERIMENTAL_OPT_IN_REQUIRED;
+    }
+    if (payload.data == nullptr || workspace.data == nullptr || frame.data == nullptr) {
+        return BOBCAT_ERR_INVALID_ARG;
+    }
+    st = validate_workspace_span(workspace, 64u);
+    if (st != BOBCAT_OK) {
+        return st;
+    }
+    const SpanRef spans[5] = {
+        { ctx, sizeof(*ctx), false },
+        { p, sizeof(*p), false },
+        { payload.data, payload.bytes, false },
+        { workspace.data, workspace.bytes, true },
+        { frame.data, frame.bytes, true },
+    };
+    st = check_no_writable_overlaps(spans, 5u);
+    if (st != BOBCAT_OK) {
+        return st;
+    }
+    st = validate_adsb_params_domain(p, /*is_query=*/false);
+    if (st != BOBCAT_OK) {
+        return st;
+    }
+    if (workspace.bytes < kAdsbWorkspaceBytes) {
+        return BOBCAT_ERR_WORKSPACE_TOO_SMALL;
+    }
+    if (payload.bytes != 11u && payload.bytes != 4u) {
+        return BOBCAT_ERR_INVALID_ARG;
+    }
+    const size_t out_bytes = payload.bytes + 3u;
+    if (frame.bytes < out_bytes) {
+        return BOBCAT_ERR_BUFFER_TOO_SMALL;
+    }
+
+    const uint8_t *in = static_cast<const uint8_t *>(payload.data);
+    const uint32_t df = (static_cast<uint32_t>(in[0]) >> 3u) & 0x1Fu;
+    const uint32_t cf = static_cast<uint32_t>(in[0]) & 0x07u;
+    if (payload.bytes == 11u) {
+        if (!((df == 17u) || (df == 18u && cf == 0u))) {
+            return BOBCAT_ERR_INVALID_ARG;
+        }
+    } else {
+        if (df != 11u) {
+            return BOBCAT_ERR_INVALID_ARG;
+        }
+    }
+    const uint32_t addr24 =
+        (static_cast<uint32_t>(in[1]) << 16u) |
+        (static_cast<uint32_t>(in[2]) << 8u) |
+        static_cast<uint32_t>(in[3]);
+    if (p->known_address != BOBCAT_NO_INDEX && addr24 != p->known_address) {
+        return BOBCAT_ERR_INVALID_ARG;
+    }
+
+    ArenaCursor arena{};
+    if (!ArenaCursor::init(&arena, workspace)) {
+        return BOBCAT_ERR_INTERNAL;
+    }
+    uint8_t *staged = arena.alloc_array<uint8_t>(16u);
+    if (staged == nullptr) {
+        return BOBCAT_ERR_WORKSPACE_TOO_SMALL;
+    }
+    __builtin_memset(staged, 0, 16u);
+    __builtin_memcpy(staged, in, payload.bytes);
+
+    const uint32_t crc24 = modes_crc24_msb(staged, payload.bytes * 8u);
+    staged[payload.bytes + 0u] = static_cast<uint8_t>((crc24 >> 16u) & 0xFFu);
+    staged[payload.bytes + 1u] = static_cast<uint8_t>((crc24 >> 8u) & 0xFFu);
+    staged[payload.bytes + 2u] = static_cast<uint8_t>(crc24 & 0xFFu);
+
+    commit_bytes_exact(frame, staged, out_bytes);
+    return BOBCAT_OK;
+}
+
 bobcat_status_t adsb_decode_entry(
     const bobcat_context_t *ctx, const bobcat_adsb_params_t *p,
     const bobcat_rx_t *rx, bobcat_ro_t sums_q12, bobcat_rw_t workspace,
@@ -2147,6 +2238,101 @@ struct RfidEpcWorkspace {
     bobcat_candidate_t verify_list[16];
     alignas(64) uint8_t verify_ws[4096];
 };
+
+bobcat_status_t rfid_encode_entry(
+    const bobcat_context_t *ctx, const bobcat_rfid_params_t *p,
+    bobcat_ro_t data, bobcat_rw_t workspace, bobcat_rw_t encoded) noexcept {
+    bobcat_status_t st = validate_context(ctx);
+    if (st != BOBCAT_OK) {
+        return st;
+    }
+    st = deferred::check_hdr_res1(p, p->reserved);
+    if (st != BOBCAT_OK) {
+        return st;
+    }
+    if (data.data == nullptr || workspace.data == nullptr || encoded.data == nullptr) {
+        return BOBCAT_ERR_INVALID_ARG;
+    }
+    st = validate_workspace_span(workspace, 64u);
+    if (st != BOBCAT_OK) {
+        return st;
+    }
+    const SpanRef spans[5] = {
+        { ctx, sizeof(*ctx), false },
+        { p, sizeof(*p), false },
+        { data.data, data.bytes, false },
+        { workspace.data, workspace.bytes, true },
+        { encoded.data, encoded.bytes, true },
+    };
+    st = check_no_writable_overlaps(spans, 5u);
+    if (st != BOBCAT_OK) {
+        return st;
+    }
+    size_t req_ws = 0u;
+    st = validate_rfid_params(p, &req_ws);
+    if (st != BOBCAT_OK) {
+        return st;
+    }
+    if (workspace.bytes < req_ws) {
+        return BOBCAT_ERR_WORKSPACE_TOO_SMALL;
+    }
+
+    ArenaCursor arena{};
+    if (!ArenaCursor::init(&arena, workspace)) {
+        return BOBCAT_ERR_INTERNAL;
+    }
+
+    const uint8_t *in = static_cast<const uint8_t *>(data.data);
+    if (p->profile == BOBCAT_RFID_QUERY) {
+        if (data.bytes != 3u) {
+            return BOBCAT_ERR_INVALID_ARG;
+        }
+        if (encoded.bytes < 3u) {
+            return BOBCAT_ERR_BUFFER_TOO_SMALL;
+        }
+        if (has_dirty_low_pad(in, 17u) || ((in[0] >> 4u) != 0x08u)) {
+            return BOBCAT_ERR_INVALID_ARG;
+        }
+        uint8_t *staged = arena.alloc_array<uint8_t>(8u);
+        if (staged == nullptr) {
+            return BOBCAT_ERR_WORKSPACE_TOO_SMALL;
+        }
+        __builtin_memset(staged, 0, 8u);
+        __builtin_memcpy(staged, in, 3u);
+        const uint32_t crc5 = rfid_crc5_msb(staged, 17u);
+        for (uint32_t k = 0u; k < 5u; ++k) {
+            bit_set_msb(staged, 17u + k, (crc5 >> (4u - k)) & 1u);
+        }
+        commit_bytes_exact(encoded, staged, 3u);
+        return BOBCAT_OK;
+    }
+
+    if (data.bytes != 14u) {
+        return BOBCAT_ERR_INVALID_ARG;
+    }
+    if (encoded.bytes < 32u) {
+        return BOBCAT_ERR_BUFFER_TOO_SMALL;
+    }
+    const uint16_t pc = static_cast<uint16_t>((static_cast<uint16_t>(in[0]) << 8u) | in[1]);
+    if ((((pc >> 11u) & 0x1Fu) != 0x06u) || (((pc >> 9u) & 1u) != 0u)) {
+        return BOBCAT_ERR_INVALID_ARG;
+    }
+
+    uint8_t *pkt16 = arena.alloc_array<uint8_t>(16u);
+    uint8_t *half32 = arena.alloc_array<uint8_t>(32u);
+    if (pkt16 == nullptr || half32 == nullptr) {
+        return BOBCAT_ERR_WORKSPACE_TOO_SMALL;
+    }
+    __builtin_memcpy(pkt16, in, 14u);
+    const uint16_t crc16 = static_cast<uint16_t>(~rfid_crc16_raw_msb(pkt16, 112u));
+    pkt16[14] = static_cast<uint8_t>((crc16 >> 8u) & 0xFFu);
+    pkt16[15] = static_cast<uint8_t>(crc16 & 0xFFu);
+    rfid_encode_line_half_levels(
+        p->line.line_code, p->line.last_level, p->line.last_bit, pkt16, half32);
+
+    commit_bytes_exact(encoded, half32, 32u);
+    return BOBCAT_OK;
+}
 
 bobcat_status_t rfid_decode_entry(
     const bobcat_context_t *ctx, const bobcat_rfid_params_t *p,

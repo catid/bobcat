@@ -191,4 +191,70 @@ bobcat_status_t bobcat_verify(
     return BOBCAT_OK;
 }
 
+
+bobcat_status_t bobcat_llr_accumulate(
+    const bobcat_context_t *ctx,
+    int16_t *accum,
+    const int8_t *frame_llr,
+    const uint8_t *glare_erasure_mask,
+    size_t len,
+    uint16_t confidence_weight) {
+    const bobcat::KernelTable *tbl = nullptr;
+    bobcat_status_t st = bobcat::validate_context(ctx, &tbl);
+    if (st != BOBCAT_OK) {
+        return st;
+    }
+    if (accum == nullptr || frame_llr == nullptr || len == 0u ||
+        !bobcat::is_aligned_ptr(accum, alignof(int16_t))) {
+        return BOBCAT_ERR_INVALID_ARG;
+    }
+    size_t accum_bytes = 0u;
+    if (!bobcat::checked_mul_size(len, sizeof(int16_t), &accum_bytes)) {
+        return BOBCAT_ERR_OVERFLOW;
+    }
+    const bobcat::SpanRef spans[4] = {
+        { ctx, sizeof(*ctx), false },
+        { accum, accum_bytes, true },
+        { frame_llr, len, false },
+        { glare_erasure_mask, (glare_erasure_mask != nullptr) ? len : 0u, false },
+    };
+    st = bobcat::check_no_writable_overlaps(spans, 4u);
+    if (st != BOBCAT_OK) {
+        return st;
+    }
+    tbl->llr_accumulate(accum, frame_llr, glare_erasure_mask, len, confidence_weight);
+    return BOBCAT_OK;
+}
+
+bobcat_status_t bobcat_llr_finalize_i8(
+    const bobcat_context_t *ctx,
+    const int16_t *accum,
+    int8_t *out_llr,
+    size_t len) {
+    const bobcat::KernelTable *tbl = nullptr;
+    bobcat_status_t st = bobcat::validate_context(ctx, &tbl);
+    if (st != BOBCAT_OK) {
+        return st;
+    }
+    if (accum == nullptr || out_llr == nullptr || len == 0u ||
+        !bobcat::is_aligned_ptr(accum, alignof(int16_t))) {
+        return BOBCAT_ERR_INVALID_ARG;
+    }
+    size_t accum_bytes = 0u;
+    if (!bobcat::checked_mul_size(len, sizeof(int16_t), &accum_bytes)) {
+        return BOBCAT_ERR_OVERFLOW;
+    }
+    const bobcat::SpanRef spans[3] = {
+        { ctx, sizeof(*ctx), false },
+        { accum, accum_bytes, false },
+        { out_llr, len, true },
+    };
+    st = bobcat::check_no_writable_overlaps(spans, 3u);
+    if (st != BOBCAT_OK) {
+        return st;
+    }
+    tbl->llr_finalize_i8(accum, out_llr, len);
+    return BOBCAT_OK;
+}
+
 } // extern "C"

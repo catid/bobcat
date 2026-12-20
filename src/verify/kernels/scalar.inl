@@ -37,3 +37,24 @@ static void score_terms_impl(
     *out_hi_q16 = hi;
     *out_aux_q8 = dis;
 }
+
+static void llr_accumulate_impl(
+    int16_t *accum,
+    const int8_t *frame_llr,
+    const uint8_t *glare_erasure_mask,
+    size_t len,
+    uint16_t confidence_weight) noexcept {
+    bobcat::verify_kern::scalar_llr_accumulate_range(
+        accum, frame_llr, glare_erasure_mask, 0u, len, confidence_weight);
+}
+
+static void llr_finalize_i8_impl(
+    const int16_t *accum,
+    int8_t *out_llr,
+    size_t len) noexcept {
+    const uint32_t max_abs = bobcat::verify_kern::scalar_llr_max_abs_range(accum, 0u, len, 0u);
+    const uint32_t mult_q15 = (max_abs > 127u)
+        ? ((uint32_t{127} * uint32_t{32768} + (max_abs >> 1u)) / max_abs)
+        : 32768u;
+    bobcat::verify_kern::scalar_llr_finalize_range(accum, out_llr, 0u, len, max_abs, mult_q15);
+}

@@ -296,4 +296,49 @@ func TestAlignedStorageAndZeroAllocHotPath(t *testing.T) {
 	}); allocs != 0 {
 		t.Fatalf("expected 0 Go allocs/run for RfidDecode, got %v", allocs)
 	}
+
+	acc16 := make([]int16, 48)
+	frm8 := make([]int8, 48)
+	msk8 := make([]byte, 48)
+	fin8 := make([]int8, 48)
+	qrEncP := QrHeaderParams{Profile: QrFormat, Copies: 2}
+	qrEncOut := make([]byte, 4)
+	rfidPay := []byte{0x80, 0x00, 0x00}
+	rfidEncOut := make([]byte, 3)
+	ctxExp, err := NewContext(ISAAuto, FlagExperimentalADSB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ctxExp.Close()
+	adsbP := AdsbParams{Flags: FlagExperimentalADSB, KnownAddress: NoIndex, BurstStart: NoIndex}
+	adsbPay := []byte{0x8D, 0xAB, 0xCD, 0xEF, 0x58, 0xC3, 0x82, 0xD6, 0x90, 0xC8, 0xAC}
+	adsbEncOut := make([]byte, 14)
+	gBatchLLR := make([]int16, 4*24)
+	copy(gBatchLLR[3*24:], gLLR)
+	gBatchRx := Rx{Policy: pol, Data: LLRInt16(gBatchLLR), Reference: LLRInt16(gRef)}
+	if err := ws.Ensure(gWS); err != nil {
+		t.Fatal(err)
+	}
+	if allocs := testing.AllocsPerRun(50, func() {
+		if err := ctx.LlrAccumulate(acc16, frm8, msk8, 2); err != nil {
+			panic(err)
+		}
+		if err := ctx.LlrFinalizeInt8(acc16, fin8); err != nil {
+			panic(err)
+		}
+		if err := ctx.QrHeaderEncode(qrEncP, 5, ws, qrEncOut); err != nil {
+			panic(err)
+		}
+		if err := ctx.RfidEncode(rfidQP, rfidPay, ws, rfidEncOut); err != nil {
+			panic(err)
+		}
+		if err := ctxExp.AdsbEncode(adsbP, adsbPay, ws, adsbEncOut); err != nil {
+			panic(err)
+		}
+		if _, err := ctx.ShortDecodeBatch(gp, gBatchRx, 4, ws, gOut, nil); err != nil {
+			panic(err)
+		}
+	}); allocs != 0 {
+		t.Fatalf("expected 0 Go allocs/run for new optical/encoder hot paths, got %v", allocs)
+	}
 }

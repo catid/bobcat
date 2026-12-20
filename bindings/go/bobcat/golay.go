@@ -6,7 +6,9 @@ package bobcat
 import "C"
 
 import (
+	"math"
 	"runtime"
+	"unsafe"
 )
 
 // Short block profile and search algorithm constants.
@@ -18,12 +20,19 @@ const (
 	ShortBtHec    uint32 = C.BOBCAT_SHORT_BT_HEC
 	ShortTc63     uint32 = C.BOBCAT_SHORT_TC63
 	ShortP25Nid   uint32 = C.BOBCAT_SHORT_P25_NID
-	ShortDmrQr16  uint32 = C.BOBCAT_SHORT_DMR_QR16
+	ShortDmrQr16   uint32 = C.BOBCAT_SHORT_DMR_QR16
+	ShortQrFormat  uint32 = C.BOBCAT_SHORT_QR_FORMAT
+	ShortQrVersion uint32 = C.BOBCAT_SHORT_QR_VERSION
 
 	ShortML    uint32 = C.BOBCAT_SHORT_ML
 	ShortChase uint32 = C.BOBCAT_SHORT_CHASE
 
 	TC63IgnoreFiller uint32 = C.BOBCAT_TC63_IGNORE_FILLER
+
+	ShortFlagPolarityInvariant  uint32 = C.BOBCAT_SHORT_FLAG_POLARITY_INVARIANT
+	ShortFlagAntipodalHalfSpace uint32 = C.BOBCAT_SHORT_FLAG_ANTIPODAL_HALF_SPACE
+
+	Golay24CosetBalanced uint64 = C.BOBCAT_GOLAY24_COSET_BALANCED
 )
 
 // GolayShortParams mirrors bobcat_golay_short_params_t.
@@ -31,6 +40,8 @@ type GolayShortParams struct {
 	Profile   uint32
 	Algorithm uint32
 	UAP       uint32
+	Flags     uint32
+	CosetMask uint64
 }
 
 func (p GolayShortParams) toC() C.bobcat_golay_short_params_t {
@@ -40,6 +51,8 @@ func (p GolayShortParams) toC() C.bobcat_golay_short_params_t {
 	raw.profile = C.uint32_t(p.Profile)
 	raw.algorithm = C.uint32_t(p.Algorithm)
 	raw.uap = C.uint32_t(p.UAP)
+	raw.flags = C.uint32_t(p.Flags)
+	raw.coset_mask = C.uint64_t(p.CosetMask)
 	return raw
 }
 
@@ -61,6 +74,10 @@ func golayShortGeometry(profile uint32) (dataBytes, obsBytes, obsBits int, ok bo
 		return 2, 8, 64, true
 	case ShortDmrQr16:
 		return 1, 2, 16, true
+	case ShortQrFormat:
+		return 1, 2, 15, true
+	case ShortQrVersion:
+		return 1, 3, 18, true
 	default:
 		return 0, 0, 0, false
 	}
@@ -228,4 +245,151 @@ func (c *Context) GolayShortDecodeSoft(
 		return Result{}, err
 	}
 	return resultFromC(res.result), nil
+}
+
+
+// ShortLook mirrors bobcat_short_look_t per-hypothesis diagnostic summary.
+type ShortLook struct {
+	BestMetric      int64
+	SecondMetric    int64
+	Corrected       uint32
+	PolarityFlipped uint8
+}
+
+// LLRMargin returns SecondMetric - BestMetric (clamped to MaxInt64 if SecondMetric == MaxInt64).
+func (l ShortLook) LLRMargin() int64 {
+	if l.SecondMetric == math.MaxInt64 {
+		return math.MaxInt64
+	}
+	return l.SecondMetric - l.BestMetric
+}
+
+func shortLookFromC(raw C.bobcat_short_look_t) ShortLook {
+	return ShortLook{
+		BestMetric:      int64(raw.best_metric),
+		SecondMetric:    int64(raw.second_metric),
+		Corrected:       uint32(raw.corrected),
+		PolarityFlipped: uint8(raw.polarity_flipped),
+	}
+}
+
+// ShortBatchResult mirrors bobcat_short_batch_result_t.
+type ShortBatchResult struct {
+	Verify          VerifyResult
+	BestMetric      int64
+	SecondMetric    int64
+	LLRMargin       int64
+	HypothesisIndex uint32
+	Kind            ResultKind
+	Corrected       uint32
+	EffectiveLooks  uint32
+	PolarityFlipped uint8
+}
+
+// PosteriorQ returns the integer Q16 log2 posterior odds bound (Verify.LogPostRatio).
+func (r ShortBatchResult) PosteriorQ() int64 {
+	return r.Verify.LogPostRatio
+}
+
+func shortBatchResultFromC(raw C.bobcat_short_batch_result_t) ShortBatchResult {
+	return ShortBatchResult{
+		Verify:          verifyResultFromC(raw.verify),
+		BestMetric:      int64(raw.best_metric),
+		SecondMetric:    int64(raw.second_metric),
+		LLRMargin:       int64(raw.llr_margin),
+		HypothesisIndex: uint32(raw.hypothesis_index),
+		Kind:            ResultKind(raw.kind),
+		Corrected:       uint32(raw.corrected),
+		EffectiveLooks:  uint32(raw.effective_looks),
+		PolarityFlipped: uint8(raw.polarity_flipped),
+	}
+}
+
+// ShortDecodeBatch performs SIMD-batched multi-hypothesis short-block soft decoding
+// with Bonferroni bobcat_verify gating. Optional lookReports may be nil.
+func (c *Context) ShortDecodeBatch(
+	p GolayShortParams,
+	rx Rx,
+	looks int,
+	ws *Workspace,
+	data []byte,
+	lookReports []ShortLook,
+) (ShortBatchResult, error) {
+	if c == nil || c.state == nil || ws == nil || ws.state == nil {
+		return ShortBatchResult{}, ErrBadState
+	}
+	if looks < 1 {
+		return ShortBatchResult{}, ErrInvalidArg
+	}
+	reqData, _, reqBits, ok := golayShortGeometry(p.Profile)
+	if !ok {
+		return ShortBatchResult{}, ErrUnsupportedProfile
+	}
+	dataPtr, dataCount, dataWidth, err := rx.Data.raw()
+	if err != nil || int(dataCount) != looks*reqBits {
+		return ShortBatchResult{}, ErrInvalidArg
+	}
+	refPtr, refCount, refWidth, err := rx.Reference.raw()
+	if err != nil {
+		return ShortBatchResult{}, ErrInvalidArg
+	}
+	if len(data) < reqData {
+		return ShortBatchResult{}, ErrBufferTooSmall
+	}
+	if lookReports != nil && len(lookReports) != looks {
+		if len(lookReports) < looks {
+			return ShortBatchResult{}, ErrBufferTooSmall
+		}
+		return ShortBatchResult{}, ErrInvalidArg
+	}
+
+	cst := c.state
+	cst.mu.RLock()
+	defer cst.mu.RUnlock()
+	defer runtime.KeepAlive(cst)
+	if err := cst.ensureOpenRLocked(); err != nil {
+		return ShortBatchResult{}, err
+	}
+	wst := ws.state
+	wst.mu.Lock()
+	defer wst.mu.Unlock()
+	defer runtime.KeepAlive(wst)
+	if err := wst.ensureOpenLocked(); err != nil {
+		return ShortBatchResult{}, err
+	}
+
+	var cLooksPtr *C.bobcat_short_look_t
+	var cLooksCnt C.size_t
+	if lookReports != nil {
+		cLooksPtr, err = wst.ensureShortLooksLocked(looks)
+		if err != nil {
+			return ShortBatchResult{}, err
+		}
+		cLooksCnt = C.size_t(looks)
+	}
+
+	outPtr, outBytes := byteSliceRaw(data)
+	res := C.bobcat_go_short_decode_batch(
+		cst.raw, p.toC(), rx.Policy.toC(),
+		dataPtr, dataCount, dataWidth,
+		refPtr, refCount, refWidth,
+		C.size_t(looks),
+		wst.ptr, wst.bytes, outPtr, outBytes,
+		cLooksPtr, cLooksCnt,
+	)
+	rx.Data.keepAlive()
+	rx.Reference.keepAlive()
+	runtime.KeepAlive(data)
+	runtime.KeepAlive(cst)
+	runtime.KeepAlive(wst)
+	if err := checkStatus(res.status); err != nil {
+		return ShortBatchResult{}, err
+	}
+	if lookReports != nil && cLooksPtr != nil {
+		cSlice := unsafe.Slice(cLooksPtr, looks)
+		for i := 0; i < looks; i++ {
+			lookReports[i] = shortLookFromC(cSlice[i])
+		}
+	}
+	return shortBatchResultFromC(res.result), nil
 }

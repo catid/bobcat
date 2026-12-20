@@ -70,12 +70,13 @@
       "sizeof_lp64": 32
     },
     "bobcat_golay_short_params_t": {
-      "alignof_lp64": 4,
+      "alignof_lp64": 8,
       "offsets": {
         "abi_version": 4,
         "algorithm": 12,
+        "coset_mask": 24,
+        "flags": 20,
         "profile": 8,
-        "reserved": 20,
         "struct_bytes": 0,
         "uap": 16
       },
@@ -234,6 +235,33 @@
         "reference": 32
       },
       "sizeof_lp64": 56
+    },
+    "bobcat_short_batch_result_t": {
+      "alignof_lp64": 8,
+      "offsets": {
+        "best_metric": 32,
+        "corrected": 64,
+        "effective_looks": 68,
+        "hypothesis_index": 56,
+        "kind": 60,
+        "llr_margin": 48,
+        "polarity_flipped": 72,
+        "reserved": 73,
+        "second_metric": 40,
+        "verify": 0
+      },
+      "sizeof_lp64": 80
+    },
+    "bobcat_short_look_t": {
+      "alignof_lp64": 8,
+      "offsets": {
+        "best_metric": 0,
+        "corrected": 16,
+        "polarity_flipped": 20,
+        "reserved": 21,
+        "second_metric": 8
+      },
+      "sizeof_lp64": 24
     },
     "bobcat_vara_hf_params_t": {
       "alignof_lp64": 4,

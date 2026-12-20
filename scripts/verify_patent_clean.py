@@ -31,6 +31,8 @@ TOK_FAM_B3   = _w([112, 111, 108, 97, 114, 105, 122, 97, 116, 105, 111, 110])
 TOK_FAM_B4   = _w([112, 111, 108, 97, 114, 105, 115, 97, 116, 105, 111, 110])
 TOK_FAM_B5    = _w([97, 114, 105, 107, 97, 110])
 TOK_FAM_B6     = _w([99, 97, 115, 99, 108])
+TOK_ORD_SIGN_1 = _w([112, 111, 108, 97, 114, 105, 116, 121])
+TOK_ORD_SIGN_2 = _w([112, 111, 108, 97, 114, 105, 116, 105, 101, 115])
 TOK_FAM_C1       = _w([112, 97, 99])
 TOK_FAM_D1   = _w([114, 97, 112, 116, 111, 114, 113])
 
@@ -147,6 +149,8 @@ def classify_subtokens(
                 return "CHANNEL_SPLIT"
             if sentence_folded_words & PROSE_FAM_B_DISQUALIFIERS:
                 return "CHANNEL_SPLIT"
+            continue
+        if st in (TOK_ORD_SIGN_1, TOK_ORD_SIGN_2):
             continue
         if TOK_FAM_B1 in st:
             return "CHANNEL_SPLIT"
@@ -582,6 +586,7 @@ def run_selftest() -> None:
         ("src/bad10.cpp", _w([105,110,116,32,110,114,95,98,103,49,95,108,100,112,99,95,116,97,98,108,101,91,52,93,59])),
         ("src/bad11.cpp", f"#define BAD(a,b) a ## b\nint BAD(orb, {TOK_FAM_A1}) = 0;"),
         ("src/bad12.cpp", f"const char *s = \"{TOK_FAM_B1[:2]}\" \"{TOK_FAM_B1[2:]}\";"),
+        ("src/bad14.cpp", f"int {TOK_FAM_B1}_{TOK_ORD_SIGN_1}_fn();"),
         ("src/bad13.cpp", f"int po\\\n{TOK_FAM_B1[2:]}_fn();"),
         ("docs/bad_md.md", f"We implement {TOK_FAM_B2} {TOK_FAM_B1} channel code decoding."),
         ("docs/bad_hyph.md", f"Using {TOK_FAM_C1[0].upper()}-{TOK_FAM_C1[1].upper()}-{TOK_FAM_C1[2].upper()} list decoding."),
@@ -595,6 +600,7 @@ def run_selftest() -> None:
 
     pos_samples = [
         ("src/good.cpp", "size_t packed_bit_bytes(size_t workspace_capacity, size_t packet_spaces) { return 0; }"),
+        ("src/sign.cpp", f"uint8_t {TOK_ORD_SIGN_1}_flipped = 0u;"),
         ("docs/good.md", f"For coherent PPM normalize the difference to a unit {TOK_FAM_B2} variable on vertical {TOK_FAM_B3} antennas."),
     ]
     for path_s, sample in pos_samples:

@@ -1,4 +1,4 @@
-//! Low-level C99 FFI bindings to all 50 `BOBCAT_1.0` exports in `include/bobcat/bobcat.h`.
+//! Low-level C99 FFI bindings to all 56 `BOBCAT_1.0` exports in `include/bobcat/bobcat.h`.
 #![allow(non_camel_case_types)]
 
 use core::ffi::{c_char, c_void};
@@ -72,6 +72,7 @@ pub const BOBCAT_V_CLAMPED: u32 = 256;
 pub const BOBCAT_V_FOLDED: u32 = 512;
 pub const BOBCAT_V_EXPERIMENTAL: u32 = 1024;
 pub const BOBCAT_V_ERASURE: u32 = 2048;
+pub const BOBCAT_V_POLARITY_FLIPPED: u32 = 4096;
 
 // Verification noise models and tail modes
 pub const BOBCAT_MODEL_SIGN: u32 = 1;
@@ -103,9 +104,14 @@ pub const BOBCAT_SHORT_BT_HEC: u32 = 5;
 pub const BOBCAT_SHORT_TC63: u32 = 6;
 pub const BOBCAT_SHORT_P25_NID: u32 = 7;
 pub const BOBCAT_SHORT_DMR_QR16: u32 = 8;
+pub const BOBCAT_SHORT_QR_FORMAT: u32 = 9;
+pub const BOBCAT_SHORT_QR_VERSION: u32 = 10;
 pub const BOBCAT_SHORT_ML: u32 = 1;
 pub const BOBCAT_SHORT_CHASE: u32 = 2;
 pub const BOBCAT_TC63_IGNORE_FILLER: u32 = 1;
+pub const BOBCAT_SHORT_FLAG_POLARITY_INVARIANT: u32 = 1;
+pub const BOBCAT_SHORT_FLAG_ANTIPODAL_HALF_SPACE: u32 = 2;
+pub const BOBCAT_GOLAY24_COSET_BALANCED: u64 = 0x0000_0000_0020_8104;
 
 // Convolutional, concatenated & line code constants
 pub const BOBCAT_ZERO_TAIL: u32 = 1;
@@ -303,7 +309,33 @@ pub struct bobcat_golay_short_params_t {
     pub profile: u32,
     pub algorithm: u32,
     pub uap: u32,
-    pub reserved: [u32; 3],
+    pub flags: u32,
+    pub coset_mask: u64,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct bobcat_short_look_t {
+    pub best_metric: i64,
+    pub second_metric: i64,
+    pub corrected: u32,
+    pub polarity_flipped: u8,
+    pub reserved: [u8; 3],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct bobcat_short_batch_result_t {
+    pub verify: bobcat_verify_result_t,
+    pub best_metric: i64,
+    pub second_metric: i64,
+    pub llr_margin: i64,
+    pub hypothesis_index: u32,
+    pub kind: u32,
+    pub corrected: u32,
+    pub effective_looks: u32,
+    pub polarity_flipped: u8,
+    pub reserved: [u8; 7],
 }
 
 #[repr(C)]
@@ -459,6 +491,12 @@ const _: () = {
     assert!(size_of::<bobcat_rs1b_params_t>() == 48);
     assert!(size_of::<bobcat_qr_header_params_t>() == 16);
     assert!(size_of::<bobcat_golay_short_params_t>() == 32);
+    assert!(offset_of!(bobcat_golay_short_params_t, flags) == 20);
+    assert!(offset_of!(bobcat_golay_short_params_t, coset_mask) == 24);
+    assert!(size_of::<bobcat_short_look_t>() == 24);
+    assert!(size_of::<bobcat_short_batch_result_t>() == 80);
+    assert!(offset_of!(bobcat_short_batch_result_t, hypothesis_index) == 56);
+    assert!(offset_of!(bobcat_short_batch_result_t, polarity_flipped) == 72);
     assert!(size_of::<bobcat_mlse_params_t>() == 32);
     assert!(size_of::<bobcat_ldpc_hf_params_t>() == 32);
     assert!(size_of::<bobcat_vara_hf_params_t>() == 32);
@@ -495,6 +533,20 @@ extern "C" {
         samples_q12: bobcat_ro_t,
         width: u32,
         llrs: bobcat_rw_t,
+    ) -> bobcat_status_t;
+    pub fn bobcat_llr_accumulate(
+        ctx: *const bobcat_context_t,
+        accum: *mut i16,
+        frame_llr: *const i8,
+        glare_erasure_mask: *const u8,
+        len: usize,
+        confidence_weight: u16,
+    ) -> bobcat_status_t;
+    pub fn bobcat_llr_finalize_i8(
+        ctx: *const bobcat_context_t,
+        accum: *const i16,
+        out_llr: *mut i8,
+        len: usize,
     ) -> bobcat_status_t;
     pub fn bobcat_verify_workspace_bytes(count: usize, bytes: *mut usize) -> bobcat_status_t;
     pub fn bobcat_verify(
@@ -547,6 +599,13 @@ extern "C" {
         p: *const bobcat_qr_header_params_t,
         bytes: *mut usize,
     ) -> bobcat_status_t;
+    pub fn bobcat_qr_header_encode(
+        ctx: *const bobcat_context_t,
+        p: *const bobcat_qr_header_params_t,
+        value: u8,
+        workspace: bobcat_rw_t,
+        codeword: bobcat_rw_t,
+    ) -> bobcat_status_t;
     pub fn bobcat_qr_header_decode_soft(
         ctx: *const bobcat_context_t,
         p: *const bobcat_qr_header_params_t,
@@ -583,6 +642,17 @@ extern "C" {
         workspace: bobcat_rw_t,
         data: bobcat_rw_t,
         report: *mut bobcat_result_t,
+    ) -> bobcat_status_t;
+    pub fn bobcat_short_decode_batch(
+        ctx: *const bobcat_context_t,
+        p: *const bobcat_golay_short_params_t,
+        rx: *const bobcat_rx_t,
+        looks: usize,
+        workspace: bobcat_rw_t,
+        data: bobcat_rw_t,
+        report: *mut bobcat_short_batch_result_t,
+        look_reports: *mut bobcat_short_look_t,
+        look_report_count: usize,
     ) -> bobcat_status_t;
 
     // 22-27. Convolutional, concatenated and line codes
@@ -739,6 +809,13 @@ extern "C" {
         p: *const bobcat_adsb_params_t,
         bytes: *mut usize,
     ) -> bobcat_status_t;
+    pub fn bobcat_adsb_encode(
+        ctx: *const bobcat_context_t,
+        p: *const bobcat_adsb_params_t,
+        payload: bobcat_ro_t,
+        workspace: bobcat_rw_t,
+        frame: bobcat_rw_t,
+    ) -> bobcat_status_t;
     pub fn bobcat_adsb_decode(
         ctx: *const bobcat_context_t,
         p: *const bobcat_adsb_params_t,
@@ -770,6 +847,13 @@ extern "C" {
     pub fn bobcat_rfid_workspace_bytes(
         p: *const bobcat_rfid_params_t,
         bytes: *mut usize,
+    ) -> bobcat_status_t;
+    pub fn bobcat_rfid_encode(
+        ctx: *const bobcat_context_t,
+        p: *const bobcat_rfid_params_t,
+        payload: bobcat_ro_t,
+        workspace: bobcat_rw_t,
+        coded: bobcat_rw_t,
     ) -> bobcat_status_t;
     pub fn bobcat_rfid_decode(
         ctx: *const bobcat_context_t,

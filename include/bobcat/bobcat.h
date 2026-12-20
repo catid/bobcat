@@ -60,6 +60,7 @@ extern "C" {
 #define BOBCAT_LOG_ZERO            INT64_MIN
 #define BOBCAT_NO_INDEX            UINT32_MAX
 #define BOBCAT_EXPERIMENTAL_ADSB   0x00000001u
+#define BOBCAT_GOLAY24_COSET_BALANCED UINT64_C(0x0000000000208104)
 
 typedef enum bobcat_status_t {
     BOBCAT_OK                                =  0,
@@ -118,7 +119,8 @@ enum {
     BOBCAT_V_TAIL_BOUND = 16u, BOBCAT_V_COMPLETE = 32u,
     BOBCAT_V_CALIBRATED = 64u, BOBCAT_V_TIE = 128u,
     BOBCAT_V_CLAMPED = 256u, BOBCAT_V_FOLDED = 512u,
-    BOBCAT_V_EXPERIMENTAL = 1024u, BOBCAT_V_ERASURE = 2048u
+    BOBCAT_V_EXPERIMENTAL = 1024u, BOBCAT_V_ERASURE = 2048u,
+    BOBCAT_V_POLARITY_FLIPPED = 4096u
 };
 enum {
     BOBCAT_MODEL_SIGN = 1u, BOBCAT_MODEL_REFERENCE = 2u,
@@ -186,15 +188,31 @@ enum {
     BOBCAT_SHORT_POCSAG32 = 3u, BOBCAT_SHORT_BT15 = 4u,
     BOBCAT_SHORT_BT_HEC = 5u, BOBCAT_SHORT_TC63 = 6u,
     BOBCAT_SHORT_P25_NID = 7u, BOBCAT_SHORT_DMR_QR16 = 8u,
+    BOBCAT_SHORT_QR_FORMAT = 9u, BOBCAT_SHORT_QR_VERSION = 10u,
     BOBCAT_SHORT_ML = 1u, BOBCAT_SHORT_CHASE = 2u,
-    BOBCAT_TC63_IGNORE_FILLER = 1u
+    BOBCAT_TC63_IGNORE_FILLER = 1u,
+    BOBCAT_SHORT_FLAG_POLARITY_INVARIANT = 1u,
+    BOBCAT_SHORT_FLAG_ANTIPODAL_HALF_SPACE = 2u
 };
 /* uap selects the 8-bit session UAP on BT_HEC, BOBCAT_TC63_IGNORE_FILLER on
- * TC63 (0 enforces strict 0x05 filler), and must be 0 on all other profiles. */
+ * TC63 (0 enforces strict 0x05 filler), and must be 0 on all other profiles.
+ * coset_mask bit i ((coset_mask >> i) & 1) flips chronological wire bit i. */
 typedef struct bobcat_golay_short_params_t {
     uint32_t struct_bytes, abi_version, profile, algorithm;
-    uint32_t uap, reserved[3];
+    uint32_t uap, flags;
+    uint64_t coset_mask;
 } bobcat_golay_short_params_t;
+typedef struct bobcat_short_look_t {
+    int64_t best_metric, second_metric;
+    uint32_t corrected;
+    uint8_t polarity_flipped, reserved[3];
+} bobcat_short_look_t;
+typedef struct bobcat_short_batch_result_t {
+    bobcat_verify_result_t verify;
+    int64_t best_metric, second_metric, llr_margin;
+    uint32_t hypothesis_index, kind, corrected, effective_looks;
+    uint8_t polarity_flipped, reserved[7];
+} bobcat_short_batch_result_t;
 
 enum {
     BOBCAT_ZERO_TAIL = 1u, BOBCAT_TRUNCATED = 2u, BOBCAT_TAIL_BITING = 3u,
@@ -283,6 +301,9 @@ typedef char bobcat_abi_checks[
      sizeof(bobcat_context_t) == 32 && sizeof(bobcat_verify_policy_t) == 64 &&
      sizeof(bobcat_candidate_t) == 32 && sizeof(bobcat_evidence_t) == 32 &&
      sizeof(bobcat_verify_result_t) == 32 && sizeof(bobcat_result_t) == 64 &&
+     sizeof(bobcat_golay_short_params_t) == 32 &&
+     sizeof(bobcat_short_look_t) == 24 &&
+     sizeof(bobcat_short_batch_result_t) == 80 &&
      sizeof(bobcat_viterbi_wava_params_t) == 64 &&
      offsetof(bobcat_verify_result_t, flags) == 20) ? 1 : -1];
 
@@ -296,12 +317,18 @@ BOBCAT_API bobcat_status_t bobcat_context_init(
     bobcat_context_t *out, size_t bytes, bobcat_isa_t requested, uint32_t flags);
 BOBCAT_API size_t bobcat_workspace_alignment(void);
 
-/* 08–11. Calibration and common acceptance */
+/* 08–13. Calibration, LLR stacking and common acceptance */
 BOBCAT_API bobcat_status_t bobcat_verify_policy_init(
     bobcat_verify_policy_t *out, size_t bytes);
 BOBCAT_API bobcat_status_t bobcat_quantize(
     const bobcat_context_t *ctx, const bobcat_verify_policy_t *policy,
     bobcat_ro_t samples_q12, uint32_t width, bobcat_rw_t llrs);
+BOBCAT_API bobcat_status_t bobcat_llr_accumulate(
+    const bobcat_context_t *ctx, int16_t *accum, const int8_t *frame_llr,
+    const uint8_t *glare_erasure_mask, size_t len, uint16_t confidence_weight);
+BOBCAT_API bobcat_status_t bobcat_llr_finalize_i8(
+    const bobcat_context_t *ctx, const int16_t *accum, int8_t *out_llr,
+    size_t len);
 BOBCAT_API bobcat_status_t bobcat_verify_workspace_bytes(
     size_t count, size_t *bytes);
 BOBCAT_API bobcat_status_t bobcat_verify(
@@ -327,6 +354,9 @@ BOBCAT_API bobcat_status_t bobcat_rs1b_decode_soft(
     bobcat_result_t *reports, size_t report_count);
 BOBCAT_API bobcat_status_t bobcat_qr_header_workspace_bytes(
     const bobcat_qr_header_params_t *p, size_t *bytes);
+BOBCAT_API bobcat_status_t bobcat_qr_header_encode(
+    const bobcat_context_t *ctx, const bobcat_qr_header_params_t *p,
+    uint8_t value, bobcat_rw_t workspace, bobcat_rw_t codeword);
 BOBCAT_API bobcat_status_t bobcat_qr_header_decode_soft(
     const bobcat_context_t *ctx, const bobcat_qr_header_params_t *p,
     const bobcat_rx_t *rx, bobcat_rw_t workspace, uint8_t *value,
@@ -346,6 +376,11 @@ BOBCAT_API bobcat_status_t bobcat_golay_short_decode_soft(
     const bobcat_context_t *ctx, const bobcat_golay_short_params_t *p,
     const bobcat_rx_t *rx, bobcat_rw_t workspace, bobcat_rw_t data,
     bobcat_result_t *report);
+BOBCAT_API bobcat_status_t bobcat_short_decode_batch(
+    const bobcat_context_t *ctx, const bobcat_golay_short_params_t *p,
+    const bobcat_rx_t *rx, size_t looks, bobcat_rw_t workspace,
+    bobcat_rw_t data, bobcat_short_batch_result_t *report,
+    bobcat_short_look_t *look_reports, size_t look_report_count);
 
 /* 22–27. Convolutional, concatenated and line codes */
 BOBCAT_API bobcat_status_t bobcat_viterbi_wava_workspace_bytes(
@@ -427,6 +462,9 @@ BOBCAT_API bobcat_status_t bobcat_vara_hf_ack(
 BOBCAT_API bobcat_status_t bobcat_adsb_workspace_bytes(
     const bobcat_adsb_params_t *p, size_t *bytes);
 /* Experimental. Require explicit opt-in on both the context and parameters. */
+BOBCAT_API bobcat_status_t bobcat_adsb_encode(
+    const bobcat_context_t *ctx, const bobcat_adsb_params_t *p,
+    bobcat_ro_t payload, bobcat_rw_t workspace, bobcat_rw_t frame);
 BOBCAT_API bobcat_status_t bobcat_adsb_decode(
     const bobcat_context_t *ctx, const bobcat_adsb_params_t *p,
     const bobcat_rx_t *rx, bobcat_ro_t sums_q12, bobcat_rw_t workspace,
@@ -442,6 +480,9 @@ BOBCAT_API bobcat_status_t bobcat_ble_decode(
     bobcat_result_t *report);
 BOBCAT_API bobcat_status_t bobcat_rfid_workspace_bytes(
     const bobcat_rfid_params_t *p, size_t *bytes);
+BOBCAT_API bobcat_status_t bobcat_rfid_encode(
+    const bobcat_context_t *ctx, const bobcat_rfid_params_t *p,
+    bobcat_ro_t data, bobcat_rw_t workspace, bobcat_rw_t encoded);
 BOBCAT_API bobcat_status_t bobcat_rfid_decode(
     const bobcat_context_t *ctx, const bobcat_rfid_params_t *p,
     const bobcat_rx_t *rx, bobcat_rw_t workspace, bobcat_rw_t data,

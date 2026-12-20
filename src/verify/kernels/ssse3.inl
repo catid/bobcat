@@ -200,3 +200,95 @@ static void score_terms_impl(
     *out_hi_q16 = hi;
     *out_aux_q8 = dis;
 }
+
+static void llr_accumulate_impl(
+    int16_t *accum,
+    const int8_t *frame_llr,
+    const uint8_t *glare_erasure_mask,
+    size_t len,
+    uint16_t confidence_weight) noexcept {
+    const __m128i zero = _mm_setzero_si128();
+    const __m128i m128_8 = _mm_set1_epi8(-128);
+    const __m128i floor16 = _mm_set1_epi16(-32767);
+    const __m128i h16 = _mm_set1_epi16(static_cast<int16_t>(confidence_weight >> 1u));
+    const bool w_zero = (confidence_weight == 0u);
+    const bool w_odd = ((confidence_weight & 1u) != 0u);
+    size_t i = 0u;
+
+    for (; i + 8u <= len; i += 8u) {
+        const __m128i acc16 = _mm_loadu_si128(reinterpret_cast<const __m128i *>(accum + i));
+        if (w_zero) {
+            _mm_storeu_si128(reinterpret_cast<__m128i *>(accum + i), _mm_max_epi16(acc16, floor16));
+            continue;
+        }
+        const __m128i raw8 = _mm_loadl_epi64(reinterpret_cast<const __m128i *>(frame_llr + i));
+        __m128i v8 = _mm_sub_epi8(raw8, _mm_cmpeq_epi8(raw8, m128_8));
+        if (glare_erasure_mask != nullptr) {
+            const __m128i m8 = _mm_loadl_epi64(reinterpret_cast<const __m128i *>(glare_erasure_mask + i));
+            v8 = _mm_and_si128(v8, _mm_cmpeq_epi8(m8, zero));
+        }
+        const __m128i v16 = _mm_srai_epi16(_mm_unpacklo_epi8(v8, v8), 8);
+        __m128i prod_lo = _mm_madd_epi16(_mm_unpacklo_epi16(v16, v16), h16);
+        __m128i prod_hi = _mm_madd_epi16(_mm_unpackhi_epi16(v16, v16), h16);
+        if (w_odd) {
+            const __m128i vsign = _mm_srai_epi16(v16, 15);
+            prod_lo = _mm_add_epi32(prod_lo, _mm_unpacklo_epi16(v16, vsign));
+            prod_hi = _mm_add_epi32(prod_hi, _mm_unpackhi_epi16(v16, vsign));
+        }
+        const __m128i asign = _mm_srai_epi16(acc16, 15);
+        const __m128i acc_lo = _mm_unpacklo_epi16(acc16, asign);
+        const __m128i acc_hi = _mm_unpackhi_epi16(acc16, asign);
+        const __m128i sum_lo = _mm_add_epi32(acc_lo, prod_lo);
+        const __m128i sum_hi = _mm_add_epi32(acc_hi, prod_hi);
+        const __m128i sat16 = _mm_max_epi16(_mm_packs_epi32(sum_lo, sum_hi), floor16);
+        _mm_storeu_si128(reinterpret_cast<__m128i *>(accum + i), sat16);
+    }
+    bobcat::verify_kern::scalar_llr_accumulate_range(
+        accum, frame_llr, glare_erasure_mask, i, len, confidence_weight);
+}
+
+static void llr_finalize_i8_impl(
+    const int16_t *accum,
+    int8_t *out_llr,
+    size_t len) noexcept {
+    const __m128i floor16 = _mm_set1_epi16(-32767);
+    __m128i max_v = _mm_setzero_si128();
+    size_t i = 0u;
+    for (; i + 8u <= len; i += 8u) {
+        const __m128i x16 = _mm_max_epi16(
+            _mm_loadu_si128(reinterpret_cast<const __m128i *>(accum + i)), floor16);
+        max_v = _mm_max_epi16(max_v, _mm_abs_epi16(x16));
+    }
+    max_v = _mm_max_epi16(max_v, _mm_srli_si128(max_v, 8));
+    max_v = _mm_max_epi16(max_v, _mm_srli_si128(max_v, 4));
+    max_v = _mm_max_epi16(max_v, _mm_srli_si128(max_v, 2));
+    uint32_t max_abs = static_cast<uint32_t>(_mm_cvtsi128_si32(max_v) & 0xFFFF);
+    max_abs = bobcat::verify_kern::scalar_llr_max_abs_range(accum, i, len, max_abs);
+
+    const uint32_t mult_q15 = (max_abs > 127u)
+        ? ((uint32_t{127} * uint32_t{32768} + (max_abs >> 1u)) / max_abs)
+        : 32768u;
+
+    size_t j = 0u;
+    if (max_abs <= 127u) {
+        for (; j + 16u <= len; j += 16u) {
+            const __m128i a = _mm_max_epi16(
+                _mm_loadu_si128(reinterpret_cast<const __m128i *>(accum + j)), floor16);
+            const __m128i b = _mm_max_epi16(
+                _mm_loadu_si128(reinterpret_cast<const __m128i *>(accum + j + 8u)), floor16);
+            _mm_storeu_si128(reinterpret_cast<__m128i *>(out_llr + j), _mm_packs_epi16(a, b));
+        }
+    } else {
+        const __m128i mult16 = _mm_set1_epi16(static_cast<int16_t>(mult_q15));
+        for (; j + 16u <= len; j += 16u) {
+            const __m128i xa = _mm_max_epi16(
+                _mm_loadu_si128(reinterpret_cast<const __m128i *>(accum + j)), floor16);
+            const __m128i xb = _mm_max_epi16(
+                _mm_loadu_si128(reinterpret_cast<const __m128i *>(accum + j + 8u)), floor16);
+            const __m128i sa = _mm_sign_epi16(_mm_mulhrs_epi16(_mm_abs_epi16(xa), mult16), xa);
+            const __m128i sb = _mm_sign_epi16(_mm_mulhrs_epi16(_mm_abs_epi16(xb), mult16), xb);
+            _mm_storeu_si128(reinterpret_cast<__m128i *>(out_llr + j), _mm_packs_epi16(sa, sb));
+        }
+    }
+    bobcat::verify_kern::scalar_llr_finalize_range(accum, out_llr, j, len, max_abs, mult_q15);
+}

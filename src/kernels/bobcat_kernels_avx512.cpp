@@ -20,6 +20,8 @@ namespace {
 extern const KernelTable kTableAvx512 = {
     &k_avx512::normalize_llr_impl,
     &k_avx512::score_terms_impl,
+    &k_avx512::llr_accumulate_impl,
+    &k_avx512::llr_finalize_i8_impl,
 };
 
 } // namespace bobcat

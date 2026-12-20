@@ -1269,3 +1269,169 @@ func TestRs1bDecodeSoftMultiWordAndTC63IgnoreFiller(t *testing.T) {
 		}
 	}
 }
+
+
+func TestOpticalShortBatchLlrStackerAndSymmetryEncoders(t *testing.T) {
+	ctx, err := bobcat.NewContext(bobcat.ISAAuto, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ctx.Close()
+
+	ctxScal, err := bobcat.NewContext(bobcat.ISAScalar, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ctxScal.Close()
+
+	ctxExp, err := bobcat.NewContext(bobcat.ISAAuto, bobcat.FlagExperimentalADSB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ctxExp.Close()
+
+	// 1. LLR stacker + finalizer cross-ISA bit-exactness
+	n := 193
+	f0 := make([]int8, n)
+	glare := make([]byte, n)
+	for i := 0; i < n; i++ {
+		f0[i] = int8(((i * 43) % 255) - 127)
+		if i%13 == 0 {
+			glare[i] = 1
+		}
+	}
+	accA := make([]int16, n)
+	accS := make([]int16, n)
+	if err := ctx.LlrAccumulate(accA, f0, glare, 300); err != nil {
+		t.Fatal(err)
+	}
+	if err := ctxScal.LlrAccumulate(accS, f0, glare, 300); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < n; i++ {
+		if accA[i] != accS[i] || (glare[i] != 0 && accA[i] != 0) {
+			t.Fatalf("mismatch at %d: auto=%d scalar=%d glare=%d", i, accA[i], accS[i], glare[i])
+		}
+	}
+	finA := make([]int8, n)
+	finS := make([]int8, n)
+	if err := ctx.LlrFinalizeInt8(accA, finA); err != nil {
+		t.Fatal(err)
+	}
+	if err := ctxScal.LlrFinalizeInt8(accS, finS); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < n; i++ {
+		if finA[i] != finS[i] {
+			t.Fatalf("finalize mismatch at %d: auto=%d scalar=%d", i, finA[i], finS[i])
+		}
+	}
+
+	// 2. Balanced coset + POLARITY_INVARIANT 129-look Golay(24,12) sweep
+	gp := bobcat.GolayShortParams{
+		Profile:   bobcat.ShortM17,
+		Algorithm: bobcat.ShortML,
+		Flags:     bobcat.ShortFlagPolarityInvariant | bobcat.ShortFlagAntipodalHalfSpace,
+		CosetMask: bobcat.Golay24CosetBalanced,
+	}
+	gWS, err := bobcat.GolayShortWorkspaceBytes(gp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ws, err := bobcat.NewWorkspace(gWS)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ws.Close()
+
+	msg := []byte{0x17, 0xF0} // tile 383 < 2048
+	cw := make([]byte, 3)
+	if err := ctx.GolayShortEncode(gp, msg, ws, cw); err != nil {
+		t.Fatal(err)
+	}
+	looks := 129
+	sweep := make([]int8, looks*24)
+	win := 91
+	for s := 0; s < looks; s++ {
+		for j := 0; j < 24; j++ {
+			if s == win {
+				bit := (cw[j>>3] >> uint(7-(j&7))) & 1
+				v := int8(-96)
+				if bit != 0 {
+					v = 96 // inverted (-LLR) polarity!
+				}
+				if j == 3 || j == 18 {
+					v = -v / 4
+				}
+				sweep[s*24+j] = v
+			} else {
+				sweep[s*24+j] = int8(((s + j) % 5) - 2)
+			}
+		}
+	}
+	ref8 := make([]int8, 32)
+	for i := range ref8 {
+		ref8[i] = 96
+	}
+	pol := bobcat.NewVerifyPolicy()
+	pol.FaBits = 24
+	pol.OddsBits = 8
+	pol.Looks = 1
+	rx := bobcat.Rx{Policy: pol, Data: bobcat.LLRInt8(sweep), Reference: bobcat.LLRInt8(ref8)}
+	out := make([]byte, 2)
+	lookReps := make([]bobcat.ShortLook, looks)
+	brep, err := ctx.ShortDecodeBatch(gp, rx, looks, ws, out, lookReps)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !brep.Verify.Accepted || !bytes.Equal(out, msg) || brep.HypothesisIndex != uint32(win) ||
+		brep.PolarityFlipped != 1 || brep.EffectiveLooks != uint32(looks*2) || brep.LLRMargin <= 0 ||
+		brep.PosteriorQ() <= 0 || lookReps[win].Corrected != 2 || lookReps[win].PolarityFlipped != 1 {
+		t.Fatalf("unexpected batch result: out=%x brep=%+v look=%+v", out, brep, lookReps[win])
+	}
+
+	// 3. QrHeaderEncode, AdsbEncode, RfidEncode round-trip
+	qp := bobcat.QrHeaderParams{Profile: bobcat.QrVersion, Copies: 2}
+	qcw := make([]byte, 5)
+	if err := ctx.QrHeaderEncode(qp, 33, ws, qcw); err != nil {
+		t.Fatal(err)
+	}
+	qllr := make([]int16, 36)
+	for i := 0; i < 36; i++ {
+		if ((qcw[i>>3] >> uint(7-(i&7))) & 1) != 0 {
+			qllr[i] = -2200
+		} else {
+			qllr[i] = 2200
+		}
+	}
+	ref16 := make([]int16, 32)
+	for i := range ref16 {
+		ref16[i] = 2200
+	}
+	qpol := bobcat.NewVerifyPolicy()
+	qpol.FaBits = 20
+	qpol.OddsBits = 6
+	qval, qrep, err := ctx.QrHeaderDecodeSoft(qp, bobcat.Rx{Policy: qpol, Data: bobcat.LLRInt16(qllr), Reference: bobcat.LLRInt16(ref16)}, ws)
+	if err != nil || !qrep.Verify.Accepted || qval != 33 {
+		t.Fatalf("QrHeader roundtrip failed: val=%d rep=%+v err=%v", qval, qrep, err)
+	}
+
+	ap := bobcat.AdsbParams{Flags: bobcat.FlagExperimentalADSB, KnownAddress: bobcat.NoIndex, BurstStart: bobcat.NoIndex}
+	apay := []byte{0x8D, 0xAB, 0xCD, 0xEF, 0x58, 0xC3, 0x82, 0xD6, 0x90, 0xC8, 0xAC}
+	afrm := make([]byte, 14)
+	if err := ctxExp.AdsbEncode(ap, apay, ws, afrm); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(afrm[:11], apay) {
+		t.Fatalf("AdsbEncode prefix mismatch: %x", afrm)
+	}
+
+	rp := bobcat.RfidParams{Profile: bobcat.RfidQuery}
+	rcw := make([]byte, 3)
+	if err := ctx.RfidEncode(rp, []byte{0x80, 0x00, 0x00}, ws, rcw); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(rcw, []byte{0x80, 0x00, 0x40}) {
+		t.Fatalf("RfidEncode QUERY mismatch: %x", rcw)
+	}
+}

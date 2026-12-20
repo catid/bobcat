@@ -1,5 +1,9 @@
 {
-  "entries_sha256": "1f56bc1e76f822599de65ac51241e9cf8a3dee7062909db3b9f856fbbe32a071",
+  "disambiguated_ordinary_subtokens": [
+    "polarity",
+    "polarities"
+  ],
+  "entries_sha256": "b7c05fb76270140899c907f051b84d74b1c842c11793f475be2b149dddbadffa",
   "pinned_mentions": [
     {
       "byte_length": 5,
@@ -278,16 +282,6 @@
       "line": 34,
       "line_sha256": "077ee459475dedf6ac69e6ac3cbde63cf524156ba2168864b73b1078d0e95a36",
       "matched_text": "RaptorQ",
-      "path": "docs/plans/BOBCAT_ROADMAP.md",
-      "rationale": "Historical research / governance patent-ban exclusion specification"
-    },
-    {
-      "byte_length": 8,
-      "col_byte": 203,
-      "family": "CHANNEL_SPLIT",
-      "line": 845,
-      "line_sha256": "85fba9a249968526c02be96fb76be8f28740dcd7b94d66118866bb31188fb83d",
-      "matched_text": "polarity",
       "path": "docs/plans/BOBCAT_ROADMAP.md",
       "rationale": "Historical research / governance patent-ban exclusion specification"
     },
@@ -768,16 +762,6 @@
       "line": 34,
       "line_sha256": "077ee459475dedf6ac69e6ac3cbde63cf524156ba2168864b73b1078d0e95a36",
       "matched_text": "RaptorQ",
-      "path": "docs/plans/ROADMAP_ASTRA.md",
-      "rationale": "Historical research / governance patent-ban exclusion specification"
-    },
-    {
-      "byte_length": 8,
-      "col_byte": 203,
-      "family": "CHANNEL_SPLIT",
-      "line": 845,
-      "line_sha256": "85fba9a249968526c02be96fb76be8f28740dcd7b94d66118866bb31188fb83d",
-      "matched_text": "polarity",
       "path": "docs/plans/ROADMAP_ASTRA.md",
       "rationale": "Historical research / governance patent-ban exclusion specification"
     },
@@ -1558,16 +1542,6 @@
       "line": 371,
       "line_sha256": "0b26b2f75ea3f510885466b480c1161e572e815575874b5061f5138f1bed726f",
       "matched_text": "ORBGRAND",
-      "path": "research/RESEARCH_ASTRA.md",
-      "rationale": "Historical research / governance patent-ban exclusion specification"
-    },
-    {
-      "byte_length": 8,
-      "col_byte": 19,
-      "family": "CHANNEL_SPLIT",
-      "line": 418,
-      "line_sha256": "ed8bed26c9f23fadd499967d302e3b3bb7cde8a2f3b72d462f23be32e6bbd259",
-      "matched_text": "polarity",
       "path": "research/RESEARCH_ASTRA.md",
       "rationale": "Historical research / governance patent-ban exclusion specification"
     },

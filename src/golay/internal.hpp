@@ -35,9 +35,11 @@ struct SoftProposalOutput {
     int64_t omitted_hi_q16;
     uint8_t best_data_msb[8];
     uint8_t best_wire_msb[8];
+    bool is_complete;
 };
 
 bool get_profile_geometry(uint32_t profile, ProfileGeometry *out) noexcept;
+bool is_antipodal_short_profile(uint32_t profile) noexcept;
 
 [[maybe_unused]] static inline uint32_t swar_popcnt32(uint32_t x) noexcept {
     x = x - ((x >> 1u) & 0x55555555u);
@@ -77,6 +79,17 @@ bobcat_status_t golay_short_decode_soft_entry(
     bobcat_rw_t workspace,
     bobcat_rw_t data,
     bobcat_result_t *report) noexcept;
+
+bobcat_status_t short_decode_batch_entry(
+    const bobcat_context_t *ctx,
+    const bobcat_golay_short_params_t *p,
+    const bobcat_rx_t *rx,
+    size_t looks,
+    bobcat_rw_t workspace,
+    bobcat_rw_t data,
+    bobcat_short_batch_result_t *report,
+    bobcat_short_look_t *look_reports,
+    size_t look_report_count) noexcept;
 
 // M17 Extended Golay (24,12) operations (turyn.cpp)
 uint32_t m17_encode_u12(uint32_t m12) noexcept;

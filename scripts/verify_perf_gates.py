@@ -455,8 +455,8 @@ def check_source_map(files: Dict[str, str]) -> List[str]:
     # 2. 4-Way Frozen 50-Symbol BOBCAT_1.0 ABI check
     hdr_clean = strip_c_comments_and_strings(files["include/bobcat/bobcat.h"])
     hdr_decls = re.findall(r"\bBOBCAT_API\b[^;{}]*?\b(bobcat_[A-Za-z0-9_]+)\s*\(", hdr_clean, flags=re.S)
-    if len(hdr_decls) != 50 or len(set(hdr_decls)) != 50:
-        errors.append(f"include/bobcat/bobcat.h: expected 50 unique BOBCAT_API functions, got {len(hdr_decls)}")
+    if len(hdr_decls) != 56 or len(set(hdr_decls)) != 56:
+        errors.append(f"include/bobcat/bobcat.h: expected 56 unique BOBCAT_API functions, got {len(hdr_decls)}")
 
     # Ensure zero bare enum fields inside public structs in bobcat.h
     for sm in re.finditer(r"typedef\s+struct\s+[A-Za-z0-9_]+\s*\{([^}]*)\}", hdr_clean, flags=re.S):
@@ -496,7 +496,7 @@ def check_source_map(files: Dict[str, str]) -> List[str]:
             errors.append("src/bobcat.map: missing 'local: *;' visibility barrier")
 
     exp_txt_syms = [ln.strip() for ln in files["abi/exports.txt"].splitlines() if ln.strip()]
-    if set(hdr_decls) != set(map_syms) or set(hdr_decls) != set(exp_txt_syms) or len(exp_txt_syms) != 50:
+    if set(hdr_decls) != set(map_syms) or set(hdr_decls) != set(exp_txt_syms) or len(exp_txt_syms) != 56:
         errors.append(
             f"4-way ABI symbol mismatch: header={len(set(hdr_decls))}, map={len(set(map_syms))}, exports.txt={len(set(exp_txt_syms))}"
         )
@@ -508,8 +508,8 @@ def check_source_map(files: Dict[str, str]) -> List[str]:
         enums_l = layout.get("enums", {})
         if enums_l.get("bobcat_status_t") != 4 or enums_l.get("bobcat_isa_t") != 4:
             errors.append("abi/layout.json: public enums must be 4 bytes")
-        if len(layout.get("structs", {})) != 23:
-            errors.append(f"abi/layout.json: expected 23 public structs, got {len(layout.get('structs', {}))}")
+        if len(layout.get("structs", {})) != 25:
+            errors.append(f"abi/layout.json: expected 25 public structs, got {len(layout.get('structs', {}))}")
     except Exception as exc:
         errors.append(f"abi/layout.json: invalid JSON: {exc}")
 
@@ -551,7 +551,7 @@ def check_source_map(files: Dict[str, str]) -> List[str]:
         if m_bad:
             errors.append(f"{path_k}: forbidden allocator/exception/float/STL construct '{m_bad.group(0).strip()}'")
 
-    # 5. Full BOBCAT_1.0 8-Table (40/40-Slot, 56/56-TU) KernelTable Liveness & Production Reachability Gate
+    # 5. Full BOBCAT_1.0 8-Table (43/43-Slot, 56/56-TU) KernelTable Liveness & Production Reachability Gate
     try:
         reach = json.loads(files["scripts/reachability.json"])
     except Exception as exc:
@@ -5953,7 +5953,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         return 1
 
     ap = argparse.ArgumentParser(description="BOBCAT_1.0 Spec-Anchor, 8-Table Reachability & CSV Ratchet Verifier.")
-    ap.add_argument("--check-source", type=Path, default=None, help="Verify source tree against Spec Anchor & 40/40 reachability.")
+    ap.add_argument("--check-source", type=Path, default=None, help="Verify source tree against Spec Anchor & 43/43 reachability.")
     ap.add_argument("--build-dir", type=Path, default=None, help="Optional CMake build directory to cross-check.")
     ap.add_argument("--baseline-dir", type=Path, default=None)
     ap.add_argument("--candidate-dir", type=Path, default=None)
@@ -5982,7 +5982,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     ):
         print(
             f"PASS: verify_perf_gates.py self-tests ({selftest_count} in-memory Spec-Anchor, "
-            "8-table/40-slot dead-slot, VTC & CSV ratchet checks) passed."
+            "8-table/43-slot dead-slot, VTC & CSV ratchet checks) passed."
         )
         return 0
 
@@ -6007,9 +6007,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 return 2
             errors.extend(check_build_dir_artifacts(sdir, bdir))
         summaries.append(
-            "Spec Anchor, 50-symbol 4-way ABI, zero-alloc/zero-float source, VTC, "
+            "Spec Anchor, 56-symbol 4-way ABI, zero-alloc/zero-float source, VTC, "
             "8193-entry Fixtures.lean==logadd.inc parity & "
-            "40/40 KernelTable reachability across 8 tables (56/56 ISA TUs) verified"
+            "43/43 KernelTable reachability across 8 tables (56/56 ISA TUs) verified"
         )
 
     if args.baseline_dir is not None or args.candidate_dir is not None:

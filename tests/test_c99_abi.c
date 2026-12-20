@@ -1,5 +1,5 @@
 /*
- * Bobcat (BOBCAT_1.0) — Pure C99 (-std=c99 -Wpadded -fshort-enums) 50-symbol ABI & KAT test
+ * Bobcat (BOBCAT_1.0) — Pure C99 (-std=c99 -Wpadded -fshort-enums) 56-symbol ABI & KAT test
  * Copyright (c) 2026 Christopher A. Taylor.  All rights reserved.
  * SPDX-License-Identifier: BSD-3-Clause
  */
@@ -228,7 +228,28 @@ int main(void) {
         CHECK(bobcat_rs1b_decode(ctx, &p_rs, 1u, ro_in, ro_empty, ws_span, rw_out, &rep, 1u) == BOBCAT_ERR_UNSUPPORTED_PROFILE);
         CHECK(bobcat_rs1b_decode_soft(ctx, &p_rs, &rx, 1u, ro_empty, ws_span, rw_out, &rep, 1u) == BOBCAT_ERR_UNSUPPORTED_PROFILE);
 
+        {
+            int16_t acc16[8] = { 0, 0, 0, 0, 0, 0, 0, 0 };
+            const int8_t frm8[8] = { 10, -20, 30, -40, 127, -127, 0, 5 };
+            const uint8_t msk8[8] = { 0u, 1u, 0u, 0u, 0u, 0u, 0u, 1u };
+            int8_t fin8[8] = { 0, 0, 0, 0, 0, 0, 0, 0 };
+            bobcat_short_batch_result_t brep;
+            bobcat_short_look_t lrep[2];
+            memset(&brep, 0xCC, sizeof(brep));
+            memset(lrep, 0xCC, sizeof(lrep));
+
+            CHECK(bobcat_llr_accumulate(ctx, acc16, frm8, msk8, 8u, 100u) == BOBCAT_OK);
+            CHECK(acc16[0] == 1000 && acc16[1] == 0 && acc16[4] == 12700 && acc16[7] == 0);
+            CHECK(bobcat_llr_finalize_i8(ctx, acc16, fin8, 8u) == BOBCAT_OK);
+            CHECK(fin8[4] == 127 && fin8[5] == -127 && fin8[1] == 0);
+
+            CHECK(bobcat_short_decode_batch(ctx, &p_gs, &rx, 1u, ws_span, rw_out, &brep, lrep, 1u) == BOBCAT_ERR_UNSUPPORTED_PROFILE);
+            CHECK(check_all_bytes((const uint8_t *)&brep, sizeof(brep), 0xCCu));
+            CHECK(check_all_bytes((const uint8_t *)lrep, sizeof(lrep), 0xCCu));
+        }
+
         CHECK(bobcat_qr_header_workspace_bytes(&p_qr, &sz_out) == BOBCAT_ERR_UNSUPPORTED_PROFILE);
+        CHECK(bobcat_qr_header_encode(ctx, &p_qr, 0u, ws_span, rw_out) == BOBCAT_ERR_UNSUPPORTED_PROFILE);
         CHECK(bobcat_qr_header_decode_soft(ctx, &p_qr, &rx, ws_span, &qr_val, &rep) == BOBCAT_ERR_UNSUPPORTED_PROFILE);
 
         CHECK(bobcat_golay_short_workspace_bytes(&p_gs, &sz_out) == BOBCAT_ERR_UNSUPPORTED_PROFILE);
@@ -279,6 +300,7 @@ int main(void) {
         CHECK(bobcat_vara_hf_ack(ctx, vstate, ro_in, ws_span, rw_out) == BOBCAT_ERR_UNSUPPORTED_PROFILE);
 
         CHECK(bobcat_adsb_workspace_bytes(&p_ad, &sz_out) == BOBCAT_ERR_UNSUPPORTED_PROFILE);
+        CHECK(bobcat_adsb_encode(ctx, &p_ad, ro_in, ws_span, rw_out) == BOBCAT_ERR_EXPERIMENTAL_OPT_IN_REQUIRED);
         CHECK(bobcat_adsb_decode(ctx, &p_ad, &rx, ro_in, ws_span, rw_out, &rep) == BOBCAT_ERR_EXPERIMENTAL_OPT_IN_REQUIRED);
 
         CHECK(bobcat_ble_workspace_bytes(&p_bl, &sz_out) == BOBCAT_ERR_UNSUPPORTED_PROFILE);
@@ -286,6 +308,7 @@ int main(void) {
         CHECK(bobcat_ble_decode(ctx, &p_bl, &rx, ws_span, rw_out, &rep) == BOBCAT_ERR_UNSUPPORTED_PROFILE);
 
         CHECK(bobcat_rfid_workspace_bytes(&p_rf, &sz_out) == BOBCAT_ERR_UNSUPPORTED_PROFILE);
+        CHECK(bobcat_rfid_encode(ctx, &p_rf, ro_in, ws_span, rw_out) == BOBCAT_ERR_UNSUPPORTED_PROFILE);
         CHECK(bobcat_rfid_decode(ctx, &p_rf, &rx, ws_span, rw_out, &rep) == BOBCAT_ERR_UNSUPPORTED_PROFILE);
 
         /* Verify ZERO bytes mutated across all non-OK calls */
@@ -295,6 +318,6 @@ int main(void) {
         CHECK(check_all_bytes((const uint8_t *)&rep, sizeof(rep), 0xCCu));
     }
 
-    printf("PASS: test_c99_abi (50/50 BOBCAT_1.0 symbols, KAT fixtures & VTC non-mutation)\n");
+    printf("PASS: test_c99_abi (56/56 BOBCAT_1.0 symbols, KAT fixtures & VTC non-mutation)\n");
     return 0;
 }

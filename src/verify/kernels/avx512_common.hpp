@@ -332,6 +332,103 @@ namespace bobcat::verify_avx512 {
     *hi_acc64 = _mm512_add_epi64(*hi_acc64, _mm512_cvtepu32_epi64(_mm512_extracti64x4_epi64(thi32, 1)));
 }
 
+
+[[maybe_unused]] static inline void llr_accumulate_avx512_core(
+    int16_t *accum,
+    const int8_t *frame_llr,
+    const uint8_t *glare_erasure_mask,
+    size_t len,
+    uint16_t confidence_weight) noexcept {
+    const __m128i zero128 = _mm_setzero_si128();
+    const __m512i floor8_32 = _mm512_set1_epi32(-127);
+    const __m512i floor32 = _mm512_set1_epi32(-32767);
+    const __m512i ceil32 = _mm512_set1_epi32(32767);
+    const __m512i w32 = _mm512_set1_epi32(static_cast<int32_t>(confidence_weight));
+    const bool w_zero = (confidence_weight == 0u);
+    size_t i = 0u;
+
+    #if defined(__clang__)
+    #pragma clang loop unroll(disable)
+    #endif
+    for (; i + 16u <= len; i += 16u) {
+        const __m512i acc32 = _mm512_cvtepi16_epi32(
+            _mm256_loadu_si256(reinterpret_cast<const __m256i *>(accum + i)));
+        __m512i sum32 = acc32;
+        if (!w_zero) {
+            __m512i v32 = _mm512_max_epi32(
+                _mm512_cvtepi8_epi32(_mm_loadu_si128(reinterpret_cast<const __m128i *>(frame_llr + i))),
+                floor8_32);
+            if (glare_erasure_mask != nullptr) {
+                const __mmask16 keep = _mm_cmpeq_epi8_mask(
+                    _mm_loadu_si128(reinterpret_cast<const __m128i *>(glare_erasure_mask + i)), zero128);
+                v32 = _mm512_maskz_mov_epi32(keep, v32);
+            }
+            sum32 = _mm512_add_epi32(acc32, _mm512_mullo_epi32(v32, w32));
+        }
+        sum32 = _mm512_min_epi32(_mm512_max_epi32(sum32, floor32), ceil32);
+        _mm256_storeu_si256(reinterpret_cast<__m256i *>(accum + i), _mm512_cvtepi32_epi16(sum32));
+    }
+    bobcat::verify_kern::scalar_llr_accumulate_range(
+        accum, frame_llr, glare_erasure_mask, i, len, confidence_weight);
+}
+
+[[maybe_unused]] static inline void llr_finalize_i8_avx512_core(
+    const int16_t *accum,
+    int8_t *out_llr,
+    size_t len) noexcept {
+    const __m512i zero512 = _mm512_setzero_si512();
+    const __m512i floor16 = _mm512_set1_epi16(-32767);
+    __m512i max_v = zero512;
+    size_t i = 0u;
+
+    #if defined(__clang__)
+    #pragma clang loop unroll(disable)
+    #endif
+    for (; i + 32u <= len; i += 32u) {
+        const __m512i x16 = _mm512_max_epi16(
+            _mm512_loadu_si512(reinterpret_cast<const __m512i *>(accum + i)), floor16);
+        max_v = _mm512_max_epi16(max_v, _mm512_abs_epi16(x16));
+    }
+    const __m256i m256 = _mm256_max_epi16(
+        _mm512_castsi512_si256(max_v), _mm512_extracti64x4_epi64(max_v, 1));
+    __m128i m128 = _mm_max_epi16(_mm256_castsi256_si128(m256), _mm256_extracti128_si256(m256, 1));
+    m128 = _mm_max_epi16(m128, _mm_srli_si128(m128, 8));
+    m128 = _mm_max_epi16(m128, _mm_srli_si128(m128, 4));
+    m128 = _mm_max_epi16(m128, _mm_srli_si128(m128, 2));
+    uint32_t max_abs = static_cast<uint32_t>(_mm_cvtsi128_si32(m128) & 0xFFFF);
+    max_abs = bobcat::verify_kern::scalar_llr_max_abs_range(accum, i, len, max_abs);
+
+    const uint32_t mult_q15 = (max_abs > 127u)
+        ? ((uint32_t{127} * uint32_t{32768} + (max_abs >> 1u)) / max_abs)
+        : 32768u;
+
+    size_t j = 0u;
+    if (max_abs <= 127u) {
+        #if defined(__clang__)
+        #pragma clang loop unroll(disable)
+        #endif
+        for (; j + 32u <= len; j += 32u) {
+            const __m512i x16 = _mm512_max_epi16(
+                _mm512_loadu_si512(reinterpret_cast<const __m512i *>(accum + j)), floor16);
+            _mm256_storeu_si256(reinterpret_cast<__m256i *>(out_llr + j), _mm512_cvtepi16_epi8(x16));
+        }
+    } else {
+        const __m512i mult16 = _mm512_set1_epi16(static_cast<int16_t>(mult_q15));
+        #if defined(__clang__)
+        #pragma clang loop unroll(disable)
+        #endif
+        for (; j + 32u <= len; j += 32u) {
+            const __m512i x16 = _mm512_max_epi16(
+                _mm512_loadu_si512(reinterpret_cast<const __m512i *>(accum + j)), floor16);
+            const __m512i sc16 = _mm512_mulhrs_epi16(_mm512_abs_epi16(x16), mult16);
+            const __mmask32 neg_m = _mm512_cmpgt_epi16_mask(zero512, x16);
+            const __m512i s16 = _mm512_mask_sub_epi16(sc16, neg_m, zero512, sc16);
+            _mm256_storeu_si256(reinterpret_cast<__m256i *>(out_llr + j), _mm512_cvtepi16_epi8(s16));
+        }
+    }
+    bobcat::verify_kern::scalar_llr_finalize_range(accum, out_llr, j, len, max_abs, mult_q15);
+}
+
 } // namespace bobcat::verify_avx512
 
 #endif // BOBCAT_VERIFY_KERNELS_AVX512_COMMON_HPP

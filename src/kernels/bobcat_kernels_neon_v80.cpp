@@ -20,6 +20,8 @@ namespace {
 extern const KernelTable kTableNeonV80 = {
     &k_neon_v80::normalize_llr_impl,
     &k_neon_v80::score_terms_impl,
+    &k_neon_v80::llr_accumulate_impl,
+    &k_neon_v80::llr_finalize_i8_impl,
 };
 
 } // namespace bobcat

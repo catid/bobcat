@@ -73,6 +73,55 @@ static void syndrome_acs_impl(
         out_second_bits_wire, out_second_disagree_q8);
 }
 
+
+static inline void avx512_prep_look24(
+    const int16_t *src24,
+    uint32_t coset_mask24,
+    bool sign_model,
+    const uint32_t *logadd_ceil_q16,
+    int16_t *dst_adj32,
+    int64_t *out_sum_abs_q8,
+    int64_t *out_common_lo) noexcept {
+    const __m512i zero = _mm512_setzero_si512();
+    const __m256i raw_lo = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(src24));
+    const __m128i raw_hi = _mm_loadu_si128(reinterpret_cast<const __m128i *>(src24 + 16));
+    const __m512i raw24 = _mm512_inserti32x4(_mm512_zextsi256_si512(raw_lo), raw_hi, 2);
+    const __mmask32 flip_m = _cvtu32_mask32(coset_mask24 & 0xFFFFFFu);
+    const __m512i adj24 = _mm512_mask_sub_epi16(raw24, flip_m, zero, raw24);
+    _mm512_storeu_si512(reinterpret_cast<__m512i *>(dst_adj32), adj24);
+
+    int64_t sum_abs = 0;
+    int64_t common_lo = 0;
+    for (uint32_t i = 0u; i < 24u; ++i) {
+        const int32_t v = static_cast<int32_t>(dst_adj32[i]);
+        const uint32_t m = static_cast<uint32_t>(v < 0 ? -v : v);
+        sum_abs += static_cast<int64_t>(m);
+        if (sign_model && m != 0u) {
+            const int64_t fc = (m <= 8192u) ? static_cast<int64_t>(logadd_ceil_q16[m]) : int64_t{1};
+            common_lo += (int64_t{65536} - fc);
+        }
+    }
+    *out_sum_abs_q8 = sum_abs;
+    *out_common_lo = common_lo;
+}
+
+static void turyn_batch_scan_impl(
+    const int16_t *looks_q8,
+    size_t looks,
+    uint32_t coset_mask24,
+    uint32_t flags,
+    uint32_t model,
+    const uint32_t *logadd_ceil_q16,
+    int16_t *scratch_adj32,
+    int32_t *scratch_w3x64,
+    bobcat_short_look_t *out_looks,
+    size_t *out_best_idx) noexcept {
+    golay_kern::run_turyn_batch_scan_generic(
+        looks_q8, looks, coset_mask24, flags, model, logadd_ceil_q16,
+        scratch_adj32, scratch_w3x64, out_looks, out_best_idx,
+        turyn_ml_impl, turyn_runner_up_impl, avx512_prep_look24);
+}
+
 } // namespace isa_avx512
 } // namespace
 
@@ -80,6 +129,7 @@ const GolayKernelTable kGolayKernelsAvx512 = {
     isa_avx512::turyn_ml_impl,
     isa_avx512::turyn_runner_up_impl,
     isa_avx512::syndrome_acs_impl,
+    isa_avx512::turyn_batch_scan_impl,
 };
 
 } // namespace bobcat::golay

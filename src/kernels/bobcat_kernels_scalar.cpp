@@ -19,6 +19,8 @@ namespace {
 extern const KernelTable kTableScalar = {
     &k_scalar::normalize_llr_impl,
     &k_scalar::score_terms_impl,
+    &k_scalar::llr_accumulate_impl,
+    &k_scalar::llr_finalize_i8_impl,
 };
 
 } // namespace bobcat

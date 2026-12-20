@@ -11,6 +11,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include "bobcat/bobcat.h"
 
 #ifndef BOBCAT_GOLAY_KERN_NS
 #define BOBCAT_GOLAY_KERN_NS golay_kern_default
@@ -672,6 +673,148 @@ static constexpr int32_t kTurynBPrioSub[8] = {
         }
     }
     *out_second_dis_q8 = best_sec;
+}
+
+
+template <typename MlFn, typename RuFn, typename PrepFn>
+[[maybe_unused]] static inline void run_turyn_batch_scan_generic(
+    const int16_t *looks_q8,
+    size_t looks,
+    uint32_t coset_mask24,
+    uint32_t flags,
+    uint32_t model,
+    const uint32_t *logadd_ceil_q16,
+    int16_t *scratch_adj32,
+    int32_t *scratch_w3x64,
+    bobcat_short_look_t *out_looks,
+    size_t *out_best_idx,
+    MlFn ml_fn,
+    RuFn ru_fn,
+    PrepFn prep_fn) noexcept {
+    const bool pol_inv = ((flags & BOBCAT_SHORT_FLAG_POLARITY_INVARIANT) != 0u);
+    const bool strict_half_only =
+        ((flags & BOBCAT_SHORT_FLAG_ANTIPODAL_HALF_SPACE) != 0u) && !pol_inv;
+    const bool sign_model = (model == BOBCAT_MODEL_SIGN);
+
+    bool have_best = false;
+    bool best_adm = false;
+    int64_t best_score_lo = INT64_MIN;
+    int64_t best_margin = INT64_MIN;
+    size_t best_idx = 0u;
+
+    for (size_t s = 0u; s < looks; ++s) {
+        const int16_t *src24 = looks_q8 + s * 24u;
+        int64_t sum_abs_q8 = 0;
+        int64_t common_lo = 0;
+        prep_fn(src24, coset_mask24, sign_model, logadd_ceil_q16, scratch_adj32, &sum_abs_q8, &common_lo);
+
+        uint32_t summary_u32[4] = { 0u, 0u, 0u, 0u };
+        int32_t metrics_s32[2] = { 0, 0 };
+        ml_fn(scratch_adj32, scratch_w3x64, summary_u32, metrics_s32);
+
+        const int32_t corr0 = metrics_s32[0];
+        const int64_t dis0 = (sum_abs_q8 - static_cast<int64_t>(corr0)) >> 1u;
+        const int64_t score_lo = (sign_model ? common_lo : int64_t{0}) - dis0 * int64_t{256};
+
+        const bool need_ru =
+            (out_looks != nullptr) ||
+            strict_half_only ||
+            !have_best ||
+            !best_adm ||
+            (score_lo >= best_score_lo);
+
+        if (!need_ru) {
+            continue;
+        }
+
+        uint32_t cw0 = 0u;
+        uint32_t cw1 = 0u;
+        int32_t corr1 = 0;
+        ru_fn(
+            scratch_w3x64,
+            summary_u32[3],
+            summary_u32[0],
+            summary_u32[1] & 511u,
+            corr0,
+            &cw0,
+            &cw1,
+            &corr1);
+
+        const int64_t dis1 = (sum_abs_q8 - static_cast<int64_t>(corr1)) >> 1u;
+        const int64_t margin = dis1 - dis0;
+        const bool msb1 = (((cw0 >> 23u) & 1u) != 0u);
+        const uint8_t flipped = (pol_inv && msb1) ? uint8_t{1} : uint8_t{0};
+
+        if (out_looks != nullptr) {
+            uint32_t chg = 0u;
+            for (uint32_t i = 0u; i < 24u; ++i) {
+                const int32_t ell = (flipped != 0u)
+                    ? -static_cast<int32_t>(scratch_adj32[i])
+                    : static_cast<int32_t>(scratch_adj32[i]);
+                const uint32_t hard_b = (ell < 0) ? 1u : 0u;
+                const uint32_t cw_b = ((cw0 >> (23u - i)) & 1u) ^ static_cast<uint32_t>(flipped);
+                chg += (hard_b ^ cw_b);
+            }
+            bobcat_short_look_t lk{};
+            lk.best_metric = dis0;
+            lk.second_metric = dis1;
+            lk.corrected = chg;
+            lk.polarity_flipped = flipped;
+            out_looks[s] = lk;
+        }
+
+        const bool adm = !(strict_half_only && msb1);
+        const bool better =
+            !have_best ||
+            (adm && !best_adm) ||
+            (adm == best_adm &&
+             (score_lo > best_score_lo || (score_lo == best_score_lo && margin > best_margin)));
+        if (better) {
+            have_best = true;
+            best_adm = adm;
+            best_score_lo = score_lo;
+            best_margin = margin;
+            best_idx = s;
+        }
+    }
+
+    *out_best_idx = best_idx;
+}
+
+[[maybe_unused]] static inline void scalar_prep_look24(
+    const int16_t *src24,
+    uint32_t coset_mask24,
+    bool sign_model,
+    const uint32_t *logadd_ceil_q16,
+    int16_t *dst_adj32,
+    int64_t *out_sum_abs_q8,
+    int64_t *out_common_lo) noexcept {
+    int64_t sum_abs = 0;
+    int64_t common_lo = 0;
+    #if defined(__clang__)
+    #pragma clang loop vectorize(disable) unroll(disable)
+    #endif
+    for (uint32_t i = 0u; i < 24u; ++i) {
+        int32_t v = static_cast<int32_t>(src24[i]);
+        if (((coset_mask24 >> i) & 1u) != 0u) {
+            v = -v;
+        }
+        dst_adj32[i] = static_cast<int16_t>(v);
+        const uint32_t m = static_cast<uint32_t>(v < 0 ? -v : v);
+        sum_abs += static_cast<int64_t>(m);
+        if (sign_model && m != 0u) {
+            const int64_t fc = (m <= 8192u) ? static_cast<int64_t>(logadd_ceil_q16[m]) : int64_t{1};
+            common_lo += (int64_t{65536} - fc);
+        }
+    }
+    #if defined(__clang__)
+    #pragma clang loop vectorize(disable) unroll(disable)
+    #endif
+    for (uint32_t i = 24u; i < 32u; ++i) {
+        dst_adj32[i] = 0;
+    }
+    *out_sum_abs_q8 = sum_abs;
+    *out_common_lo = common_lo;
 }
 
 } // namespace BOBCAT_GOLAY_KERN_NS

@@ -45,6 +45,18 @@ struct GolayKernelTable {
         int32_t *out_best_disagree_q8,
         uint8_t *out_second_bits_wire,
         int64_t *out_second_disagree_q8) noexcept;
+
+    void (*turyn_batch_scan)(
+        const int16_t *looks_q8,
+        size_t looks,
+        uint32_t coset_mask24,
+        uint32_t flags,
+        uint32_t model,
+        const uint32_t *logadd_ceil_q16,
+        int16_t *scratch_adj32,
+        int32_t *scratch_w3x64,
+        bobcat_short_look_t *out_looks,
+        size_t *out_best_idx) noexcept;
 };
 
 extern const GolayKernelTable kGolayKernelsScalar;
