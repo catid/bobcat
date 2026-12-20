@@ -5,14 +5,14 @@
 Short control headers, paging frames, digital-voice headers, and optical/satellite blocks ($`n \le 512`$, $`k \le 128`$) lose $`2\text{--}4\;\mathrm{dB}`$ under hard-decision bounded-distance decoding. Bobcat solves every short-block regime using three exact, patent-free mathematical engines:
 
 1. **Turyn Quotient Walsh-Transform ML** for the M17 Extended Golay $`(24, 12, 8)`$ code (`bobcat_golay_short_*`).
-2. **Minimum-Span Reduced Syndrome-Cut Trellises** and exact exhaustive enumerators for the seven remaining short-block profiles (`POCSAG31/32`, `BT15`, `BT_HEC`, `TC63`, `P25_NID`, `DMR_QR16`).
+2. **Minimum-Span Reduced Syndrome-Cut Trellises** and exact exhaustive enumerators for the nine remaining short-block profiles (`POCSAG31/32`, `BT15`, `BT_HEC`, `TC63`, `P25_NID`, `DMR_QR16`, `QR_FORMAT`, `QR_VERSION`), plus coset-masked and polarity-aware multi-hypothesis batch sweeps (`bobcat_short_decode_batch`).
 3. **Bit-Sliced MRIP + Reflected-Gray Ordered Statistics Decoding (`OSD-0..3`)** for binary images of short RS codes (`QR1H`, `QR2H`, `IL2P15`), CCSDS `eBCH(128, 64)`, and arbitrary full-rank custom binary generators (`bobcat_osd_*`).
 
 These constructions are formalized by Lean 4 theorems **`19–24`**, **`43–47`**, and **`49`**.
 
 ---
 
-## 1. The Eight Short-Block Profiles (`bobcat_golay_short`)
+## 1. The Ten Short-Block Profiles (`bobcat_golay_short`, `bobcat_short_decode_batch`)
 
 Define systematic cyclic encoding $`\mathrm{cyc}(m, g) = (m \ll \deg g) \oplus \mathrm{rem}(m \ll \deg g,\, g)`$ (highest degree transmitted first) and overall even-parity extension $`\mathrm{ext}(w)`$ appending the XOR of all bits in the LSB. Every hard decoder implements bounded-distance decoding (`BDD`) returning the unique codeword within radius $`t`$ or erasing; hard APIs never fall through to soft decoding on fabricated LLRs.
 
@@ -26,8 +26,10 @@ Define systematic cyclic encoding $`\mathrm{cyc}(m, g) = (m \ll \deg g) \oplus \
 | `TC63` | `56 -> 64` | $`\mathrm{cyc}(m, \texttt{0xC5})`$, inv 7 check bits + `0` fill | `1` | $`2^{56}`$ | 16-coset XOR-shuffle syndrome trellis | `SYNDROME \| PARITY \| REENCODE` |
 | `P25_NID` | `16 -> 64` | $`\mathrm{cyc}(m, \texttt{0xCD930BDD3B2B})`$ + DUID parity | `11` | `28672` | Exhaustive 28,672 valid-DUID ML | `SYNDROME \| PARITY \| SYNTAX \| REENCODE` |
 | `DMR_QR16` | `7 -> 16` | $`\mathrm{ext}(\mathrm{cyc}(m, \texttt{0x139}))`$ | `2` | `128` | Exhaustive 128-word ML | `SYNDROME \| PARITY \| REENCODE` |
+| `QR_FORMAT` | `5 -> 15` | $`\mathrm{cyc}(a, \texttt{0x537}) \oplus \texttt{0x5412}`$ | `3` | `32` | Exhaustive 32-word ML (1-copy pre-combined) | `SYNDROME \| REENCODE` |
+| `QR_VERSION` | `6 -> 18` | $`\mathrm{cyc}(v, \texttt{0x1F25})`$, $`7 \le v \le 40`$ | `3` | `34` | Exhaustive 34-word ML (prior $`\log_2 34`$: `{333412, 333411}` Q16) | `SYNDROME \| SYNTAX \| REENCODE` |
 
-Pinned unit-vector smoke fixtures include `M17` $`m = 1 \mapsto \texttt{0x0018EB}`$ (low 12 parity bits for $`m = 2^j`$, $`j = 0..11`$: `8eb, 93e, a97, dc6, 367, 6cd, d99, 3da, 7b4, f68, 63b, c75`), `BT15` $`m = 2^9 \mapsto`$ check bits `11010`, and `DMR_QR16` $`m = 1 \mapsto \texttt{0x0273}`$. For `P25_NID`, only the seven legal DUIDs (`0, 3, 5, 7, 10, 12, 15`) are admissible ($`2^{12} \times 7 = 28672`$ words), appending parity flag `1` for DUID `5` or `10` and `0` for `0, 3, 7, 12, 15`. For `POCSAG31/32` soft paging, the first 32 sign-aligned reference observations serve as the batch sync word `0x7CD215D8` (requiring $`\le 2`$ hard disagreements).
+Pinned unit-vector smoke fixtures include `M17` $`m = 1 \mapsto \texttt{0x0018EB}`$ (low 12 parity bits for $`m = 2^j`$, $`j = 0..11`$: `8eb, 93e, a97, dc6, 367, 6cd, d99, 3da, 7b4, f68, 63b, c75`), `BT15` $`m = 2^9 \mapsto`$ check bits `11010`, and `DMR_QR16` $`m = 1 \mapsto \texttt{0x0273}`$. For `P25_NID`, only the seven legal DUIDs (`0, 3, 5, 7, 10, 12, 15`) are admissible ($`2^{12} \times 7 = 28672`$ words), appending parity flag `1` for DUID `5` or `10` and `0` for `0, 3, 7, 12, 15`. For `POCSAG31/32` soft paging, the first 32 sign-aligned reference observations serve as the batch sync word `0x7CD215D8` (requiring $`\le 2`$ hard disagreements). Every short profile supports an optional chronological MSB-first `coset_mask` (e.g., M17 balanced coset `0x208104` bounding weights to `4..20` and run lengths to `<= 14`); in `bobcat_short_decode_batch`, Class A codes harboring $`\mathbf{1} \in \mathcal{C}`$ (`M17`, `POCSAG31/32`, `QR_FORMAT`) support `ANTIPODAL_HALF_SPACE` ($`\mathrm{MSB} = 0`$ canonical quotient under exact $`M/2`$ prior), while Class B codes ($`\mathbf{1} \notin \mathcal{C}`$, e.g. `QR_VERSION`) support `POLARITY_INVARIANT` dual-$`\pm\ell`$ search under joint $`1/(2M)`$ prior and cross-polarity runner-up margin $`d_2 = \min(d_{\mathrm{win},2}, d_{\mathrm{lose},1})`$, folding competing-look likelihood bounds across all $`L`$ looks before `bobcat_verify`.
 
 ---
 

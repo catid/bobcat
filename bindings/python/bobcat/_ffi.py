@@ -1,6 +1,10 @@
 # Copyright (c) 2026 Christopher A. Taylor.  All rights reserved.
 # SPDX-License-Identifier: BSD-3-Clause
-"""Low-level ctypes declarations & layout verification for all 56 BOBCAT_1.0 C99 exports."""
+"""Low-level ctypes declarations & layout verification for all 56 BOBCAT_1.0 C99 exports.
+High-level `bobcat.codec` requires the compiled `_libbobcat_ext` CPython C extension
+for zero-allocation buffer-protocol hot paths, while `bobcat._ffi.lib` binds all 56
+exported C99 functions directly via `ctypes` for FFI verification and low-level interop.
+"""
 
 from __future__ import annotations
 
@@ -429,7 +433,8 @@ class GolayShortParamsC(ctypes.Structure):
         ("algorithm", ctypes.c_uint32),
         ("uap", ctypes.c_uint32),
         ("flags", ctypes.c_uint32),
-        ("coset_mask", ctypes.c_uint64),
+        ("coset_mask_lo", ctypes.c_uint32),
+        ("coset_mask_hi", ctypes.c_uint32),
     ]
 
 
@@ -602,7 +607,9 @@ assert ctypes.sizeof(Rs1bParamsC) == 48
 assert ctypes.sizeof(QrHeaderParamsC) == 16
 assert ctypes.sizeof(GolayShortParamsC) == 32
 assert GolayShortParamsC.flags.offset == 20
-assert GolayShortParamsC.coset_mask.offset == 24
+assert ctypes.alignment(GolayShortParamsC) == 4
+assert GolayShortParamsC.coset_mask_lo.offset == 24
+assert GolayShortParamsC.coset_mask_hi.offset == 28
 assert ctypes.sizeof(ShortLookC) == 24
 assert ctypes.sizeof(ShortBatchResultC) == 80
 assert ShortBatchResultC.hypothesis_index.offset == 56

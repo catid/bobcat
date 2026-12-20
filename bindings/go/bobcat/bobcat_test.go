@@ -1365,7 +1365,15 @@ func TestOpticalShortBatchLlrStackerAndSymmetryEncoders(t *testing.T) {
 				}
 				sweep[s*24+j] = v
 			} else {
-				sweep[s*24+j] = int8(((s + j) % 5) - 2)
+				bg := [3]byte{cw[0] ^ 0xE0, cw[1], cw[2]}
+				f3 := 3 + (s % 21)
+				bg[f3>>3] ^= byte(1 << uint(7-(f3&7)))
+				bit := (bg[j>>3] >> uint(7-(j&7))) & 1
+				if bit != 0 {
+					sweep[s*24+j] = -88
+				} else {
+					sweep[s*24+j] = 88
+				}
 			}
 		}
 	}
@@ -1422,8 +1430,96 @@ func TestOpticalShortBatchLlrStackerAndSymmetryEncoders(t *testing.T) {
 	if err := ctxExp.AdsbEncode(ap, apay, ws, afrm); err != nil {
 		t.Fatal(err)
 	}
-	if !bytes.Equal(afrm[:11], apay) {
-		t.Fatalf("AdsbEncode prefix mismatch: %x", afrm)
+	wantDf17 := []byte{0x8D, 0xAB, 0xCD, 0xEF, 0x58, 0xC3, 0x82, 0xD6, 0x90, 0xC8, 0xAC, 0x44, 0x8F, 0xA7}
+	if !bytes.Equal(afrm, wantDf17) {
+		t.Fatalf("AdsbEncode DF17 KAT mismatch: got %x want %x", afrm, wantDf17)
+	}
+	df18Pay := []byte{0x90, 0xAB, 0xCD, 0xEF, 0x58, 0xC3, 0x82, 0xD6, 0x90, 0xC8, 0xAC}
+	df18Frm := make([]byte, 14)
+	if err := ctxExp.AdsbEncode(ap, df18Pay, ws, df18Frm); err != nil {
+		t.Fatal(err)
+	}
+	wantDf18 := []byte{0x90, 0xAB, 0xCD, 0xEF, 0x58, 0xC3, 0x82, 0xD6, 0x90, 0xC8, 0xAC, 0x39, 0x83, 0x52}
+	if !bytes.Equal(df18Frm, wantDf18) {
+		t.Fatalf("AdsbEncode DF18 KAT mismatch: got %x want %x", df18Frm, wantDf18)
+	}
+	df11Out := make([]byte, 7)
+	if err := ctxExp.AdsbEncode(ap, []byte{0x59, 0xAB, 0xCD, 0xEF}, ws, df11Out); !errors.Is(err, bobcat.ErrInvalidArg) {
+		t.Fatalf("expected ErrInvalidArg on DF11 4B payload, got %v", err)
+	}
+
+	// Short profiles 9 & 10 wire KATs, tied 2-look rejection, Class B margin 24576, Bonferroni & overflow checks
+	pFmt := bobcat.GolayShortParams{Profile: bobcat.ShortQrFormat, Algorithm: bobcat.ShortML}
+	cwFmt0 := make([]byte, 2)
+	if err := ctx.GolayShortEncode(pFmt, []byte{0x00}, ws, cwFmt0); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(cwFmt0, []byte{0xA8, 0x24}) {
+		t.Fatalf("ShortQrFormat 0 KAT mismatch: %x", cwFmt0)
+	}
+	cwFmt1 := make([]byte, 2)
+	if err := ctx.GolayShortEncode(pFmt, []byte{1 << 3}, ws, cwFmt1); err != nil {
+		t.Fatal(err)
+	}
+	tied2 := append(encodeBitsToLLR16(cwFmt0, 15, 4096), encodeBitsToLLR16(cwFmt1, 15, 4096)...)
+	tPol := bobcat.NewVerifyPolicy()
+	tPol.FaBits = 20
+	tPol.OddsBits = 1
+	if _, err := ctx.ShortDecodeBatch(pFmt, bobcat.Rx{Policy: tPol, Data: bobcat.LLRInt16(tied2), Reference: bobcat.LLRInt16(ref16)}, 2, ws, make([]byte, 1), nil); !errors.Is(err, bobcat.ErrRejectedUnverified) {
+		t.Fatalf("expected ErrRejectedUnverified on 2-look tied QR Format, got %v", err)
+	}
+
+	pVer := bobcat.GolayShortParams{Profile: bobcat.ShortQrVersion, Algorithm: bobcat.ShortML, Flags: bobcat.ShortFlagPolarityInvariant}
+	cwVer7 := make([]byte, 3)
+	if err := ctx.GolayShortEncode(pVer, []byte{7 << 2}, ws, cwVer7); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(cwVer7, []byte{0x1F, 0x25, 0x00}) {
+		t.Fatalf("ShortQrVersion 7 KAT mismatch: %x", cwVer7)
+	}
+	if err := ctx.GolayShortEncode(pVer, []byte{6 << 2}, ws, cwVer7); !errors.Is(err, bobcat.ErrInvalidArg) {
+		t.Fatalf("expected ErrInvalidArg on QR version 6, got %v", err)
+	}
+	llrVer7 := encodeBitsToLLR16(cwVer7, 18, 4096)
+	ref10 := make([]int16, 10)
+	for i := range ref10 {
+		ref10[i] = 4096
+	}
+	vPolHi := bobcat.NewVerifyPolicy()
+	vPolHi.FaBits = 20
+	vPolHi.OddsBits = 22
+	if _, err := ctx.ShortDecodeBatch(pVer, bobcat.Rx{Policy: vPolHi, Data: bobcat.LLRInt16(llrVer7), Reference: bobcat.LLRInt16(ref10)}, 1, ws, make([]byte, 1), nil); !errors.Is(err, bobcat.ErrRejectedUnverified) {
+		t.Fatalf("expected ErrRejectedUnverified on Class B odds_bits=22, got %v", err)
+	}
+	vPolOk := bobcat.NewVerifyPolicy()
+	vPolOk.FaBits = 20
+	vPolOk.OddsBits = 21
+	vOut := make([]byte, 1)
+	vRep, err := ctx.ShortDecodeBatch(pVer, bobcat.Rx{Policy: vPolOk, Data: bobcat.LLRInt16(llrVer7), Reference: bobcat.LLRInt16(ref10)}, 1, ws, vOut, nil)
+	if err != nil || !vRep.Verify.Accepted || vOut[0] != (7<<2) || vRep.SecondMetric != 24576 || vRep.LLRMargin != 24576 {
+		t.Fatalf("unexpected QR Version 7 Class B result: out=%x rep=%+v err=%v", vOut, vRep, err)
+	}
+
+	// B P2-1 & P0-9: huge looks overflow check and >4096 lookReports ReserveShortLooks check
+	if _, err := ctx.ShortDecodeBatch(pFmt, bobcat.Rx{Policy: tPol, Data: bobcat.LLRInt16(tied2)}, 1048577, ws, make([]byte, 1), nil); !errors.Is(err, bobcat.ErrInvalidArg) {
+		t.Fatalf("expected ErrInvalidArg on looks=1048577, got %v", err)
+	}
+	bigSweep := make([]int16, 4100*15)
+	copy(bigSweep[:15], encodeBitsToLLR16(cwFmt0, 15, 4096))
+	for s := 1; s < 4100; s++ {
+		bg := [2]byte{cwFmt0[0] ^ 0xF0, cwFmt0[1]}
+		copy(bigSweep[s*15:(s+1)*15], encodeBitsToLLR16(bg[:], 15, 3200))
+	}
+	bigLooks := make([]bobcat.ShortLook, 4100)
+	if _, err := ctx.ShortDecodeBatch(pFmt, bobcat.Rx{Policy: tPol, Data: bobcat.LLRInt16(bigSweep), Reference: bobcat.LLRInt16(ref16)}, 4100, ws, make([]byte, 1), bigLooks); !errors.Is(err, bobcat.ErrWorkspaceTooSmall) {
+		t.Fatalf("expected ErrWorkspaceTooSmall before ReserveShortLooks(4100), got %v", err)
+	}
+	if err := ws.ReserveShortLooks(4100); err != nil {
+		t.Fatal(err)
+	}
+	bigOut := make([]byte, 1)
+	if _, err := ctx.ShortDecodeBatch(pFmt, bobcat.Rx{Policy: tPol, Data: bobcat.LLRInt16(bigSweep), Reference: bobcat.LLRInt16(ref16)}, 4100, ws, bigOut, bigLooks); err != nil || bigOut[0] != 0 {
+		t.Fatalf("ReserveShortLooks(4100) decode failed: out=%x err=%v", bigOut, err)
 	}
 
 	rp := bobcat.RfidParams{Profile: bobcat.RfidQuery}

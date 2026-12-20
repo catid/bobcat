@@ -318,6 +318,109 @@ int main(void) {
         CHECK(check_all_bytes((const uint8_t *)&rep, sizeof(rep), 0xCCu));
     }
 
+
+    /* Positive C99 KATs & round-trips for the 6 optical/symmetry exports */
+    {
+        static uint8_t pos_raw_ws[524288 + 64];
+        uint8_t *pos_ws64 = (uint8_t *)(((uintptr_t)pos_raw_ws + 63u) & ~(uintptr_t)63u);
+        bobcat_rw_t ws_span = { pos_ws64, 524288u };
+        size_t req_ws = 0u;
+        int16_t acc[4] = { 100, -100, 50, -50 };
+        const int8_t frm[4] = { 10, 20, -30, 40 };
+        const uint8_t msk[4] = { 0u, 1u, 0u, 0u };
+        int8_t fin[4] = { 0, 0, 0, 0 };
+        CHECK(bobcat_llr_accumulate(ctx, acc, frm, msk, 4u, 2u) == BOBCAT_OK);
+        CHECK(acc[0] == 120 && acc[1] == -100 && acc[2] == -10 && acc[3] == 30);
+        CHECK(bobcat_llr_finalize_i8(ctx, acc, fin, 4u) == BOBCAT_OK);
+        CHECK(fin[0] == 120 && fin[1] == -100 && fin[2] == -10 && fin[3] == 30);
+
+        bobcat_qr_header_params_t qp;
+        memset(&qp, 0, sizeof(qp));
+        qp.struct_bytes = (uint32_t)sizeof(qp);
+        qp.abi_version = BOBCAT_ABI_VERSION;
+        qp.profile = BOBCAT_QR_FORMAT;
+        qp.copies = 1u;
+        uint8_t qcw[2] = { 0u, 0u };
+        bobcat_rw_t qout_rw = { qcw, sizeof(qcw) };
+        CHECK(bobcat_qr_header_workspace_bytes(&qp, &req_ws) == BOBCAT_OK && req_ws <= ws_span.bytes);
+        CHECK(bobcat_qr_header_encode(ctx, &qp, 0u, ws_span, qout_rw) == BOBCAT_OK);
+        CHECK(qcw[0] == 0xA8u && qcw[1] == 0x24u);
+
+        bobcat_golay_short_params_t gsp;
+        memset(&gsp, 0, sizeof(gsp));
+        gsp.struct_bytes = (uint32_t)sizeof(gsp);
+        gsp.abi_version = BOBCAT_ABI_VERSION;
+        gsp.profile = BOBCAT_SHORT_QR_FORMAT;
+        gsp.algorithm = BOBCAT_SHORT_ML;
+        bobcat_golay_short_set_coset_mask(&gsp, UINT64_C(0x55));
+        CHECK(bobcat_golay_short_get_coset_mask(&gsp) == UINT64_C(0x55));
+        bobcat_golay_short_set_coset_mask(&gsp, UINT64_C(0));
+
+        int16_t s_llr[15];
+        int16_t s_ref[16];
+        size_t bi;
+        for (bi = 0u; bi < 15u; ++bi) {
+            uint32_t bit = (qcw[bi >> 3u] >> (7u - (bi & 7u))) & 1u;
+            s_llr[bi] = bit ? (int16_t)-3200 : (int16_t)3200;
+        }
+        for (bi = 0u; bi < 16u; ++bi) {
+            s_ref[bi] = 3200;
+        }
+        bobcat_verify_policy_t bpol;
+        CHECK(bobcat_verify_policy_init(&bpol, sizeof(bpol)) == BOBCAT_OK);
+        bpol.fa_bits = 20u;
+        bpol.odds_bits = 4u;
+        bobcat_rx_t brx;
+        memset(&brx, 0, sizeof(brx));
+        brx.policy = &bpol;
+        brx.data.data = s_llr;
+        brx.data.count = 15u;
+        brx.data.width = 16u;
+        brx.reference.data = s_ref;
+        brx.reference.count = 16u;
+        brx.reference.width = 16u;
+        uint8_t s_out = 0xEEu;
+        bobcat_rw_t sout_rw = { &s_out, 1u };
+        bobcat_short_batch_result_t s_rep;
+        bobcat_short_look_t s_lk;
+        memset(&s_rep, 0, sizeof(s_rep));
+        memset(&s_lk, 0, sizeof(s_lk));
+        CHECK(bobcat_golay_short_workspace_bytes(&gsp, &req_ws) == BOBCAT_OK && req_ws <= ws_span.bytes);
+        CHECK(bobcat_short_decode_batch(ctx, &gsp, &brx, 1u, ws_span, sout_rw, &s_rep, &s_lk, 1u) == BOBCAT_OK);
+        CHECK(s_out == 0x00u && s_rep.verify.accepted == 1u && s_lk.best_metric == 0);
+
+        bobcat_rfid_params_t rfp;
+        memset(&rfp, 0, sizeof(rfp));
+        rfp.struct_bytes = (uint32_t)sizeof(rfp);
+        rfp.abi_version = BOBCAT_ABI_VERSION;
+        rfp.profile = BOBCAT_RFID_QUERY;
+        rfp.line.struct_bytes = (uint32_t)sizeof(rfp.line);
+        rfp.line.abi_version = BOBCAT_ABI_VERSION;
+        const uint8_t rf_in[3] = { 0x80u, 0x00u, 0x00u };
+        uint8_t rf_out[3] = { 0u, 0u, 0u };
+        bobcat_ro_t rf_in_ro = { rf_in, 3u };
+        bobcat_rw_t rf_out_rw = { rf_out, 3u };
+        CHECK(bobcat_rfid_encode(ctx, &rfp, rf_in_ro, ws_span, rf_out_rw) == BOBCAT_OK);
+        CHECK(rf_out[0] == 0x80u && rf_out[1] == 0x00u && rf_out[2] == 0x40u);
+
+        bobcat_context_t ctx_exp;
+        CHECK(bobcat_context_init(&ctx_exp, sizeof(ctx_exp), BOBCAT_ISA_AUTO, BOBCAT_EXPERIMENTAL_ADSB) == BOBCAT_OK);
+        bobcat_adsb_params_t adp;
+        memset(&adp, 0, sizeof(adp));
+        adp.struct_bytes = (uint32_t)sizeof(adp);
+        adp.abi_version = BOBCAT_ABI_VERSION;
+        adp.flags = BOBCAT_EXPERIMENTAL_ADSB;
+        adp.known_address = BOBCAT_NO_INDEX;
+        adp.burst_start = BOBCAT_NO_INDEX;
+        const uint8_t ad_in[11] = { 0x8Du, 0xABu, 0xCDu, 0xEFu, 0x58u, 0xC3u, 0x82u, 0xD6u, 0x90u, 0xC8u, 0xACu };
+        uint8_t ad_out[14];
+        memset(ad_out, 0, sizeof(ad_out));
+        bobcat_ro_t ad_in_ro = { ad_in, 11u };
+        bobcat_rw_t ad_out_rw = { ad_out, 14u };
+        CHECK(bobcat_adsb_encode(&ctx_exp, &adp, ad_in_ro, ws_span, ad_out_rw) == BOBCAT_OK);
+        CHECK(ad_out[11] == 0x44u && ad_out[12] == 0x8Fu && ad_out[13] == 0xA7u);
+    }
+
     printf("PASS: test_c99_abi (56/56 BOBCAT_1.0 symbols, KAT fixtures & VTC non-mutation)\n");
     return 0;
 }

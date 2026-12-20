@@ -2,7 +2,7 @@
 
 *Parent index: [`math_details.md`](../../math_details.md) · Overview: [`math.md`](../../math.md) · Header: [`include/bobcat/bobcat.h`](../../include/bobcat/bobcat.h)*
 
-Short-frame optical, satellite, and packet-radio links all rely on 1-byte Reed–Solomon codes over $`\mathbb{F}_{2^8}`$, yet historical standards disagree on both the defining degree-8 irreducible polynomial (`0x11D`, `0x12D`, `0x187`) and the coordinate basis (conventional polynomial vs Berlekamp trace-dual). Bobcat unifies all four wire representations behind one hardware-accelerated algebraic engine (`bobcat_rs1b_*`) using single-instruction `GFNI` field-isomorphism transport into the AES modulus `0x11B`, division-free 49-byte RiBM decoding, 64-lane GMD/Chase-II and bit-erasure soft decoding, and exact ML optical header decoders (`bobcat_qr_header_decode_soft`).
+Short-frame optical, satellite, and packet-radio links all rely on 1-byte Reed–Solomon codes over $`\mathbb{F}_{2^8}`$, yet historical standards disagree on both the defining degree-8 irreducible polynomial (`0x11D`, `0x12D`, `0x187`) and the coordinate basis (conventional polynomial vs Berlekamp trace-dual). Bobcat unifies all four wire representations behind one hardware-accelerated algebraic engine (`bobcat_rs1b_*`) using single-instruction `GFNI` field-isomorphism transport into the AES modulus `0x11B`, division-free 49-byte RiBM decoding, 64-lane GMD/Chase-II and bit-erasure soft decoding, and exact ML optical header codecs (`bobcat_qr_header_encode`, `bobcat_qr_header_decode_soft`).
 
 The core field, transport, and bounded-distance theorems are formally closed in Lean 4 theorems **`01–18`**.
 
@@ -158,7 +158,7 @@ Acceptance requires:
 
 ---
 
-## 4. Exact Maximum-Likelihood QR Headers (`bobcat_qr_header_decode_soft`)
+## 4. Exact Maximum-Likelihood QR Headers (`bobcat_qr_header_encode`, `bobcat_qr_header_decode_soft`)
 
 QR Code metadata headers are small enough for **exhaustive analytic soft-ML** decoding with zero omitted mass (`BOBCAT_V_COMPLETE`, `omitted_hi = BOBCAT_LOG_ZERO`):
 

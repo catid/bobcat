@@ -1232,7 +1232,12 @@ fn optical_short_batch_llr_stacker_and_symmetry_encoders() {
                 }
                 sweep[s * 24 + j] = v;
             } else {
-                sweep[s * 24 + j] = (((s + j) % 5) as i8) - 2;
+                let mut bg = cw;
+                bg[0] ^= 0xE0;
+                let f3 = 3 + (s % 21);
+                bg[f3 >> 3] ^= 1u8 << (7 - (f3 & 7));
+                let bit = (bg[j >> 3] >> (7 - (j & 7))) & 1;
+                sweep[s * 24 + j] = if bit != 0 { -88 } else { 88 };
             }
         }
     }
@@ -1273,11 +1278,68 @@ fn optical_short_batch_llr_stacker_and_symmetry_encoders() {
     let apay = [0x8Du8, 0xAB, 0xCD, 0xEF, 0x58, 0xC3, 0x82, 0xD6, 0x90, 0xC8, 0xAC];
     let mut afrm = [0u8; 14];
     ctx_exp.adsb_encode(&ap, &apay, &mut ws, &mut afrm).unwrap();
-    assert_eq!(&afrm[..11], &apay);
+    assert_eq!(afrm, [0x8D, 0xAB, 0xCD, 0xEF, 0x58, 0xC3, 0x82, 0xD6, 0x90, 0xC8, 0xAC, 0x44, 0x8F, 0xA7]);
+
+    let df18_pay = [0x90u8, 0xAB, 0xCD, 0xEF, 0x58, 0xC3, 0x82, 0xD6, 0x90, 0xC8, 0xAC];
+    let mut df18_frm = [0u8; 14];
+    ctx_exp.adsb_encode(&ap, &df18_pay, &mut ws, &mut df18_frm).unwrap();
+    assert_eq!(df18_frm, [0x90, 0xAB, 0xCD, 0xEF, 0x58, 0xC3, 0x82, 0xD6, 0x90, 0xC8, 0xAC, 0x39, 0x83, 0x52]);
+
+    let mut df11_frm = [0u8; 7];
+    assert_eq!(
+        ctx_exp.adsb_encode(&ap, &[0x59, 0xAB, 0xCD, 0xEF], &mut ws, &mut df11_frm).unwrap_err().status(),
+        Some(Status::InvalidArg)
+    );
 
     let rp = RfidParams::query();
     ws.ensure_len(rfid_workspace_bytes(&rp).unwrap()).unwrap();
     let mut rcw = [0u8; 3];
     ctx.rfid_encode(&rp, &[0x80, 0x00, 0x00], &mut ws, &mut rcw).unwrap();
     assert_eq!(rcw, [0x80, 0x00, 0x40]);
+
+    // 4. Short profiles 9 & 10 wire KATs, 2-look tied rejection, Class B margin 24576 & Bonferroni boundary
+    let p_fmt = GolayShortParams::new(ShortProfile::QrFormat, ShortAlgorithm::Ml);
+    ws.ensure_len(golay_short_workspace_bytes(&p_fmt).unwrap()).unwrap();
+    let mut cw_f0 = [0u8; 2];
+    let mut cw_f1 = [0u8; 2];
+    ctx.golay_short_encode(&p_fmt, &[0x00], &mut ws, &mut cw_f0).unwrap();
+    ctx.golay_short_encode(&p_fmt, &[1u8 << 3], &mut ws, &mut cw_f1).unwrap();
+    assert_eq!(cw_f0, [0xA8, 0x24]);
+    let mut tied2 = Vec::with_capacity(30);
+    tied2.extend_from_slice(&bits_to_llrs_q8(&cw_f0, 15, 4096));
+    tied2.extend_from_slice(&bits_to_llrs_q8(&cw_f1, 15, 4096));
+    let t_pol = pol.with_fa_bits(20).with_odds_bits(1);
+    let t_rx = Rx::with_reference(&t_pol, LlrSlice::I16(&tied2), LlrSlice::I16(&ref16));
+    let mut f_out = [0xEEu8; 1];
+    assert_eq!(
+        ctx.short_decode_batch(&p_fmt, &t_rx, 2, &mut ws, &mut f_out, &mut brep, None).unwrap_err().status(),
+        Some(Status::RejectedUnverified)
+    );
+    assert_eq!(f_out, [0xEEu8]);
+
+    let p_ver = GolayShortParams::new(ShortProfile::QrVersion, ShortAlgorithm::Ml)
+        .with_flags(BOBCAT_SHORT_FLAG_POLARITY_INVARIANT);
+    let mut cw_v7 = [0u8; 3];
+    ctx.golay_short_encode(&p_ver, &[7u8 << 2], &mut ws, &mut cw_v7).unwrap();
+    assert_eq!(cw_v7, [0x1F, 0x25, 0x00]);
+    assert_eq!(
+        ctx.golay_short_encode(&p_ver, &[6u8 << 2], &mut ws, &mut cw_v7).unwrap_err().status(),
+        Some(Status::InvalidArg)
+    );
+    let llr_v7 = bits_to_llrs_q8(&cw_v7, 18, 4096);
+    let ref10 = [4096i16; 10];
+    let v_pol_hi = pol.with_fa_bits(20).with_odds_bits(22);
+    let v_rx_hi = Rx::with_reference(&v_pol_hi, LlrSlice::I16(&llr_v7), LlrSlice::I16(&ref10));
+    let mut v_out = [0xEEu8; 1];
+    assert_eq!(
+        ctx.short_decode_batch(&p_ver, &v_rx_hi, 1, &mut ws, &mut v_out, &mut brep, None).unwrap_err().status(),
+        Some(Status::RejectedUnverified)
+    );
+    let v_pol_ok = pol.with_fa_bits(20).with_odds_bits(21);
+    let v_rx_ok = Rx::with_reference(&v_pol_ok, LlrSlice::I16(&llr_v7), LlrSlice::I16(&ref10));
+    ctx.short_decode_batch(&p_ver, &v_rx_ok, 1, &mut ws, &mut v_out, &mut brep, None).unwrap();
+    assert!(brep.is_accepted());
+    assert_eq!(v_out, [7u8 << 2]);
+    assert_eq!(brep.second_metric(), 24576);
+    assert_eq!(brep.llr_margin(), 24576);
 }

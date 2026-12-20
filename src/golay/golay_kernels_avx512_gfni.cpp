@@ -92,6 +92,9 @@ static inline void avx512_prep_look24(
 
     int64_t sum_abs = 0;
     int64_t common_lo = 0;
+    #if defined(__clang__)
+    #pragma clang loop vectorize(disable) unroll(disable)
+    #endif
     for (uint32_t i = 0u; i < 24u; ++i) {
         const int32_t v = static_cast<int32_t>(dst_adj32[i]);
         const uint32_t m = static_cast<uint32_t>(v < 0 ? -v : v);

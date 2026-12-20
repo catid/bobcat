@@ -113,7 +113,28 @@ bobcat_status_t m17_propose_soft_turyn(
     bobcat_candidate_t *out_cands,
     SoftProposalOutput *out_prop) noexcept;
 
-// Remaining 7 short block profiles & reduced syndrome trellises (syndrome.cpp)
+bobcat_status_t m17_propose_soft_halfspace(
+    const bobcat_verify_policy_t &policy,
+    const int16_t *llr_q8_24,
+    int64_t common_lo_q16,
+    int64_t common_hi_q16,
+    uint32_t cand_checked_mask,
+    ArenaCursor &arena,
+    bobcat_candidate_t *out_cands,
+    SoftProposalOutput *out_prop) noexcept;
+
+void m17_look_competing_bounds(
+    const GolayKernelTable &gk,
+    const bobcat_verify_policy_t &policy,
+    const int16_t *adj_llr_q8_32,
+    int64_t sum_abs_q8,
+    int64_t common_hi_q16,
+    int32_t *w3x64_scratch,
+    int32_t *l_blk_scratch,
+    int64_t *out_best_cand_hi_q16,
+    int64_t *out_total_mass_hi_q16) noexcept;
+
+// Remaining 9 short block profiles & reduced syndrome trellises (syndrome.cpp)
 bobcat_status_t short_encode_profile(
     const bobcat_golay_short_params_t &p,
     const uint8_t *data_msb,

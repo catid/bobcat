@@ -17,7 +17,11 @@ foreach(_golay_test IN ITEMS
         endif()
         target_include_directories(test_golay_${_golay_test} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
         target_link_libraries(test_golay_${_golay_test} PRIVATE bobcat::bobcat Threads::Threads)
-        add_test(NAME test_golay_${_golay_test} COMMAND test_golay_${_golay_test})
+        if(_golay_test STREQUAL "optical_batch")
+            add_test(NAME test_golay_${_golay_test} COMMAND test_golay_${_golay_test} --smoke)
+        else()
+            add_test(NAME test_golay_${_golay_test} COMMAND test_golay_${_golay_test})
+        endif()
     endif()
 endforeach()
 

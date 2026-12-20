@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Strict Per-TU 7-ISA Isolation, GFNI, ARM64 v8.0 NEON, .su Stack Ceiling,
--fno-lto, Hooks-OFF, Zero-Alloc, Linked-ELF & Frozen 50-Symbol BOBCAT_1.0 ABI Auditor."""
+-fno-lto, Hooks-OFF, Zero-Alloc, Linked-ELF & Frozen 56-Symbol BOBCAT_1.0 ABI Auditor."""
 
 from __future__ import annotations
 
@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Dict, FrozenSet, Iterable, List, Optional, Sequence, Set, Tuple
 
 # ============================================================================
-# 1. Frozen 50-Symbol BOBCAT_1.0 C99 ABI Manifest (Zero Drift Allowed)
+# 1. Frozen 56-Symbol BOBCAT_1.0 C99 ABI Manifest (Zero Drift Allowed)
 # ============================================================================
 
 EXPECTED_ELF_VERSION_NODE = "BOBCAT_1.0"
@@ -2115,14 +2115,17 @@ def run_selftest() -> None:
     expect(bool(parse_su_text("empty.su", "   \n\n", 12288)), "empty .su not caught")
 
     # 6. Frozen 56-export ELF readelf --dyn-syms / -V + Mach-O + bobcat.map fixtures
-    sorted_30 = sorted(FROZEN_BOBCAT_1_0_EXPORTS)
+    sorted_exports = sorted(FROZEN_BOBCAT_1_0_EXPORTS)
     dynsym_lines = ["   0: 0000000000000000     0 NOTYPE  LOCAL  DEFAULT  UND "]
     versym_entries = ["0 (*local*)"]
-    for idx, s in enumerate(sorted_30, start=1):
+    for idx, s in enumerate(sorted_exports, start=1):
         dynsym_lines.append(f"   {idx}: 0000000000001000    64 FUNC    GLOBAL DEFAULT   12 {s}@@BOBCAT_1.0")
-        versym_entries.append(f"2 (BOBCAT_1.0)")
+        versym_entries.append("2 (BOBCAT_1.0)")
+    init_idx = len(dynsym_lines)
+    dynsym_lines.append(f"  {init_idx}: 0000000000001000     0 SECTION LOCAL DEFAULT   10 .init")
+    versym_entries.append("0 (*local*)")
     ver_lines = [
-        "Version symbols section '.gnu.version' contains 31 entries:",
+        f"Version symbols section '.gnu.version' contains {len(versym_entries)} entries:",
         " Addr: 0x0000000000000500  Offset: 0x000500  Link: 4 (.dynsym)",
     ]
     for off in range(0, len(versym_entries), 4):
@@ -2132,25 +2135,26 @@ def run_selftest() -> None:
         "  000000: Rev: 1  Flags: BASE  Index: 1  Cnt: 1  Name: libbobcat.so.1",
         "  0x001c: Rev: 1  Flags: none  Index: 2  Cnt: 1  Name: BOBCAT_1.0",
     ])
-    dynsym_lines.append("  58: 0000000000001000     0 SECTION LOCAL DEFAULT   10 .init")
     got, non_oc, bad_u, ok_vd, v_errs = parse_shared_readelf("\n".join(dynsym_lines), "\n".join(ver_lines))
     expect(got == FROZEN_BOBCAT_1_0_EXPORTS and not non_oc and not bad_u and ok_vd and not v_errs,
-           f"valid 56-export ELF fixture failed: non_oc={non_oc}, bad_u={bad_u}, ok_vd={ok_vd}, v_errs={v_errs}")
+           f"valid {len(sorted_exports)}-export ELF fixture failed: non_oc={non_oc}, bad_u={bad_u}, ok_vd={ok_vd}, v_errs={v_errs}")
 
     # Missing verdef must fail
     _, _, _, ok_vd_no, v_errs_no = parse_shared_readelf("\n".join(dynsym_lines), "")
     expect(not ok_vd_no and bool(v_errs_no), "missing .gnu.version_d was not rejected")
 
     # Hidden @BOBCAT_1.0 + forbidden __cxa_throw must fail
+    extra_idx_1 = len(dynsym_lines)
+    extra_idx_2 = extra_idx_1 + 1
     bad_dynsym = "\n".join(dynsym_lines) + (
-        "\n  57: 0000000000002000    16 FUNC    GLOBAL DEFAULT   12 bobcat_extra@BOBCAT_1.0"
-        "\n  32: 0000000000000000     0 FUNC    GLOBAL DEFAULT  UND __cxa_throw"
+        f"\n  {extra_idx_1}: 0000000000002000    16 FUNC    GLOBAL DEFAULT   12 bobcat_extra@BOBCAT_1.0"
+        f"\n  {extra_idx_2}: 0000000000000000     0 FUNC    GLOBAL DEFAULT  UND __cxa_throw"
     )
     _, non_oc_b, bad_u_b, _, _ = parse_shared_readelf(bad_dynsym, "\n".join(ver_lines))
     expect(bool(non_oc_b) and "__cxa_throw" in bad_u_b, "hidden export / __cxa_throw not rejected")
 
     # Mach-O nm -gU
-    macho_txt = "\n".join(f"0000000000001000 T _{s}" for s in sorted_30)
+    macho_txt = "\n".join(f"0000000000001000 T _{s}" for s in sorted_exports)
     mo_syms, mo_errs = parse_macho_nm_exports(macho_txt)
     expect(not mo_errs and mo_syms == FROZEN_BOBCAT_1_0_EXPORTS, f"Mach-O export parser failed: {mo_errs}")
 

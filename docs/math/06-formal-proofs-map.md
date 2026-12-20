@@ -40,7 +40,7 @@ cd ../.. && python3 -B scripts/verify_perf_gates.py --self-test --check-source .
 | `OSD.lean` | `43–48` | `6` | MRIP Gauss–Jordan, matroid max, Gray shells, ML stop, `eBCH(128,64)` | `bobcat_osd_*`, `RS_BIT_ERASURES`, `adsb` |
 | `Trellis.lean` | `49–53` | `5` | Syndrome-cut trellises, list Viterbi, 4-pass WAVA fixed point, FM0/Miller | `bobcat_golay_short_*`, `bobcat_viterbi_wava_*`, `bobcat_mlse_*` |
 | `HF.lean` | `54–61` | `8` | Systematic LDPC, layered min-sum + CSR dual LB, QRN, 5-lift QC-LDPC, IR-HARQ | `bobcat_ldpc_hf_*`, `bobcat_vara_hf_*` |
-| `Commit.lean` | `62–64` | `3` | Zero-store failure safety, atomic `B`-lane commit, trusted-ref ACK gate | All 50 `BOBCAT_1.0` exports & `bobcat_vara_hf_ack` |
+| `Commit.lean` | `62–64` | `3` | Zero-store failure safety, atomic `B`-lane commit, trusted-ref ACK gate | All 56 `BOBCAT_1.0` exports & `bobcat_vara_hf_ack` |
 
 ---
 

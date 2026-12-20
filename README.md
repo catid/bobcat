@@ -8,7 +8,7 @@ A receiver knows more than whether each bit looks like a zero or a one. It also 
 
 Real radio channels also suffer lightning static (`QRN`) and ignition bursts that corrupt soft confidence scaling. Before decoding or incremental-redundancy HARQ combining, a branchless pilot-median filter (`214 ns` per `16×32` OFDM grid, zero `libm` calls) estimates per-symbol noise power, clips impulsive spikes, and blanks burst-hit tones.
 
-Before returning a message, Bobcat re-encodes the candidate to wire bits and checks how well it explains the received signal (`208 ns` for 64 candidates). If pure noise ($`H_0`$) or unsearched rival codewords explain the observation nearly as well, Bobcat rejects the frame without touching caller output buffers. Under the declared noise model, independent reference observations, and search look budget, acceptance thresholds enforce $`2^{-20}`$ to $`2^{-24}`$ false-accept bounds with zero empirical false accepts across null-noise verification. Dive deeper in [`math.md`](math.md), [`math_details.md`](math_details.md), and [`proofs/`](proofs/bobcat_bounds/README.md).
+Before any soft, list, or multi-hypothesis batch decoder returns a message, Bobcat re-encodes the candidate to wire bits and checks how well it explains the received signal (`208 ns` for 64 candidates); hard-input bounded-distance decoders separately report raw algebraic status (`accepted == 0`). If pure noise ($`H_0`$) or unsearched rival codewords explain the observation nearly as well, Bobcat rejects the frame without touching caller output buffers. Under the declared noise model, independent reference observations, and search look budget, acceptance thresholds enforce $`2^{-20}`$ to $`2^{-24}`$ false-accept bounds with zero empirical false accepts across null-noise verification. Dive deeper in [`math.md`](math.md), [`math_details.md`](math_details.md), and [`proofs/`](proofs/bobcat_bounds/README.md).
 
 ## Where It's Useful
 
@@ -27,15 +27,15 @@ Short spacecraft uplink blocks lose several decibels of link margin when receive
 
 **VHF/UHF digital voice & paging**
 
-Handheld radios at repeater fringe drop link-setup headers whenever burst noise flips more than three bits in extended `Golay(24,12)`. On `M17` headers, Bobcat's soft maximum-likelihood decoder gains **`+1.90 dB`** over hard `t=3` decoding in `1.45 µs`.
+Handheld radios at repeater fringe drop link-setup headers whenever burst noise flips more than three bits in extended `Golay(24,12)`. On `M17` headers, Bobcat's verified soft maximum-likelihood decoder gains **`+1.90 dB`** over matched-null hard `t=3` decoding (`+1.25 dB` against ungated hard `t=3`), and its single-frame analytic-gate decode runs in `1.45 µs`.
 
 **Short-range IoT, BLE, UHF RFID & Mode S**
 
-Backscatter readers and wireless gateways lose weak tags when half-symbol confidence is discarded before trellis decoding. `UHF RFID Gen2 EPC` list-16 soft decoding gains **`+5.16 dB`** over hard pair slicing at 1% FER, and known-address `Mode S` soft verification gains **`+3.22 dB`** over hard CRC-24.
+Backscatter readers and wireless gateways lose weak tags when half-symbol confidence is discarded before trellis decoding. `UHF RFID Gen2 EPC` list-16 soft decoding gains **`+5.16 dB`** over hard pair slicing at 1% FER. In an offline known-address, confirmed-track `ADS-B DF17` fixture, experimental soft repair gains **`+3.22 dB`** over hard CRC-24 (default-disabled; requires explicit `BOBCAT_EXPERIMENTAL_ADSB` dual opt-in and independent track confirmation).
 
 **2D barcodes & animated optical links**
 
-Camera glare and motion blur corrupt bit patches that overwhelm hard byte-level decoders in [zxing-cpp](https://github.com/zxing-cpp/zxing-cpp), [quirc](https://github.com/dlbeer/quirc), and [libdmtx](https://github.com/dmtx/libdmtx). Bobcat's verified 2-copy `QR Format (30,5)` soft maximum-likelihood decoder gains **`+3.34 dB`** over hard decoding at 1% FER, 64-word `Cimbar RS(155,125)` batching runs at `103.3 ns/word` (**`70.5×`** vs [libcorrect](https://github.com/quiet/libcorrect)), and pure-integer multi-frame LLR stacking with SIMD multi-hypothesis short-code sweeps recovers slanted or polarity-inverted optical markers under glare.
+Camera glare and motion blur corrupt bit patches that overwhelm hard byte-level decoders in [zxing-cpp](https://github.com/zxing-cpp/zxing-cpp), [quirc](https://github.com/dlbeer/quirc), and [libdmtx](https://github.com/dmtx/libdmtx). Bobcat's verified 2-copy `QR Format (30,5)` soft maximum-likelihood decoder gains **`+3.34 dB`** over hard decoding at 1% FER, and 64-word `Cimbar RS(155,125)` hard batching runs at `103.3 ns/word` (**`70.5×`** vs [libcorrect](https://github.com/quiet/libcorrect)). For multi-frame optical receivers, Bobcat also provides pure-integer glare-masked LLR stacking and polarity-aware SIMD multi-hypothesis short-code sweeps designed for slanted or contrast-inverted optical markers.
 
 ## Verified AWGN Coding Gains
 
@@ -109,7 +109,7 @@ done:
 }
 ```
 
-> **Production notes:** Reuse one 64-byte-aligned workspace per worker thread for zero hot-path allocations (`<= 12 KiB` stack, bit-exact across x86-64 and ARM64). When using the frame verifier, pass real syncword or pilot samples in `rx.reference` so it can estimate the channel noise floor accurately. See [`bobcat.h`](include/bobcat/bobcat.h) for the full C99 API.
+> **Production notes:** Reuse one 64-byte-aligned workspace per worker thread for zero hot-path allocations (`<= 12 KiB` stack, bit-exact across x86-64 and ARM64). When using soft decoders with `bobcat_verify`, pass disjoint, sign-aligned known-symbol LLRs (positive favoring expected bit `0`, such as known syncword or preamble bits) in `rx.reference` as independent likelihood evidence (OFDM pilot-residual noise estimation runs separately in `bobcat_vara_hf_qrn`). See [`bobcat.h`](include/bobcat/bobcat.h) for the full C99 API.
 
 - **[BENCHMARKS.md](BENCHMARKS.md)** — `9980X` latency, AWGN coding gains, $`H_0`$ null-noise verification, `SIMD` scaling, and `10`-library OSS shootout.
 - **[math.md](math.md)**, **[math_details.md](math_details.md)**, **[code_math.md](code_math.md)** & **[proofs/](proofs/bobcat_bounds/README.md)** — `5`-minute overview, [`docs/math/`](docs/math/01-verification-and-vtc.md) chapters, `ARMv8.0-A` notes, and Lean 4 formal proofs.

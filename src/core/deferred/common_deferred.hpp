@@ -11,6 +11,9 @@ template <typename ParamsT>
     if (p == nullptr || !is_aligned_ptr(p, alignof(ParamsT))) {
         return BOBCAT_ERR_INVALID_ARG;
     }
+    if (!span_address_valid(p, sizeof(ParamsT))) {
+        return BOBCAT_ERR_OVERFLOW;
+    }
     if (p->struct_bytes != sizeof(ParamsT)) {
         return BOBCAT_ERR_INVALID_ARG;
     }
@@ -20,15 +23,15 @@ template <typename ParamsT>
     return BOBCAT_OK;
 }
 
-template <typename ParamsT, size_t N>
+template <typename ParamsT>
 [[maybe_unused]] static inline bobcat_status_t check_hdr_res_arr(
-    const ParamsT *p, const uint32_t (&res)[N]) noexcept {
+    const ParamsT *p) noexcept {
     const bobcat_status_t st = check_hdr_no_res(p);
     if (st != BOBCAT_OK) {
         return st;
     }
-    for (size_t i = 0u; i < N; ++i) {
-        if (res[i] != 0u) {
+    for (size_t i = 0u; i < (sizeof(p->reserved) / sizeof(p->reserved[0])); ++i) {
+        if (p->reserved[i] != 0u) {
             return BOBCAT_ERR_RESERVED_NONZERO;
         }
     }
@@ -37,12 +40,12 @@ template <typename ParamsT, size_t N>
 
 template <typename ParamsT>
 [[maybe_unused]] static inline bobcat_status_t check_hdr_res1(
-    const ParamsT *p, uint32_t res) noexcept {
+    const ParamsT *p) noexcept {
     const bobcat_status_t st = check_hdr_no_res(p);
     if (st != BOBCAT_OK) {
         return st;
     }
-    if (res != 0u) {
+    if (p->reserved != 0u) {
         return BOBCAT_ERR_RESERVED_NONZERO;
     }
     return BOBCAT_OK;

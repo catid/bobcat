@@ -2324,7 +2324,7 @@ bobcat_status_t workspace_bytes_entry(const bobcat_vara_hf_params_t *p, size_t *
     if (bytes == nullptr || !is_aligned_ptr(bytes, alignof(size_t))) {
         return BOBCAT_ERR_INVALID_ARG;
     }
-    bobcat_status_t st = deferred::check_hdr_res1(p, p->reserved);
+    bobcat_status_t st = deferred::check_hdr_res1(p);
     if (st != BOBCAT_OK) {
         return st;
     }
@@ -2345,7 +2345,7 @@ bobcat_status_t state_bytes_entry(const bobcat_vara_hf_params_t *p, size_t *byte
     if (bytes == nullptr || !is_aligned_ptr(bytes, alignof(size_t))) {
         return BOBCAT_ERR_INVALID_ARG;
     }
-    bobcat_status_t st = deferred::check_hdr_res1(p, p->reserved);
+    bobcat_status_t st = deferred::check_hdr_res1(p);
     if (st != BOBCAT_OK) {
         return st;
     }
@@ -2373,7 +2373,7 @@ bobcat_status_t init_entry(
     if (st != BOBCAT_OK) {
         return st;
     }
-    st = deferred::check_hdr_res1(p, p->reserved);
+    st = deferred::check_hdr_res1(p);
     if (st != BOBCAT_OK) {
         return st;
     }
@@ -2472,7 +2472,7 @@ bobcat_status_t qrn_entry(
     if (st != BOBCAT_OK) {
         return st;
     }
-    st = deferred::check_hdr_res1(p, p->reserved);
+    st = deferred::check_hdr_res1(p);
     if (st != BOBCAT_OK) {
         return st;
     }
@@ -2580,7 +2580,7 @@ bobcat_status_t control_encode_entry(
     if (st != BOBCAT_OK) {
         return st;
     }
-    st = deferred::check_hdr_res1(p, p->reserved);
+    st = deferred::check_hdr_res1(p);
     if (st != BOBCAT_OK) {
         return st;
     }
@@ -2643,7 +2643,7 @@ bobcat_status_t control_decode_entry(
     if (st != BOBCAT_OK) {
         return st;
     }
-    st = deferred::check_hdr_res1(p, p->reserved);
+    st = deferred::check_hdr_res1(p);
     if (st != BOBCAT_OK) {
         return st;
     }
@@ -2810,7 +2810,7 @@ bobcat_status_t encode_entry(
     if (st != BOBCAT_OK) {
         return st;
     }
-    st = deferred::check_hdr_res1(p, p->reserved);
+    st = deferred::check_hdr_res1(p);
     if (st != BOBCAT_OK) {
         return st;
     }

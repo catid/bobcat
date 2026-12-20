@@ -2,7 +2,7 @@
 
 *Five-minute architectural overview · Full derivations: [`math_details.md`](math_details.md) · Formal proofs (`64 / 64` Lean 4 theorems): [`proofs/bobcat_bounds/README.md`](proofs/bobcat_bounds/README.md)*
 
-**Bobcat** is a patent-free, BSD-3-Clause C++20 short-frame soft-decision forward error correction (FEC) library exposed through exactly **50** C99 functions (`BOBCAT_1.0`) across **8** bit-identical ISA tiers (`Auto`, `Scalar`, `SSSE3`, `AVX2`, `AVX2+GFNI`, `AVX-512`, `AVX-512+GFNI`, `ARMv8.0-A NEON`). Every hot path runs with zero dynamic heap allocations inside caller-owned 64-byte-aligned workspaces.
+**Bobcat** is a patent-free, BSD-3-Clause C++20 short-frame soft-decision forward error correction (FEC) library exposed through exactly **56** C99 functions (`BOBCAT_1.0`) across **8** bit-identical ISA tiers (`Auto`, `Scalar`, `SSSE3`, `AVX2`, `AVX2+GFNI`, `AVX-512`, `AVX-512+GFNI`, `ARMv8.0-A NEON`). Every hot path runs with zero dynamic heap allocations inside caller-owned 64-byte-aligned workspaces.
 
 Where conventional short-frame decoders return whichever candidate happens to clear a CRC or converge in belief propagation, Bobcat enforces a single mathematical safety invariant across every soft decoder: **Verify-Then-Commit (`VTC`)**. No syndrome zero, CRC pass, or iterative fixed point can authorize output on its own. Every candidate must be re-encoded into exact transmitted wire coordinates, scored in fixed-point integer arithmetic against both the no-signal hypothesis $`H_0`$ and all unsearched rival mass, and approved by `bobcat_verify` before a single byte is written to caller buffers.
 
@@ -91,7 +91,7 @@ Optical, packet-radio, and space-telemetry standards use four incompatible 1-byt
 \Bigr).
 ```
 
-- **Reduced Syndrome-Cut Trellises:** Pinned column permutations shrink the intersection-of-spans syndrome graph to **14,972** edges for `POCSAG32` and **220** edges for `BT15`, paired with 16-coset XOR shuffles on `TC63` and exhaustive exact ML on `BT_HEC` (`1,024`), `P25_NID` (`28,672`), and `DMR_QR16` (`128`).
+- **Reduced Syndrome-Cut Trellises, Optical Short Profiles & Multi-Look Sweeps:** Pinned column permutations shrink the intersection-of-spans syndrome graph to **14,972** edges for `POCSAG32` and **220** edges for `BT15`, paired with 16-coset XOR shuffles on `TC63` and exhaustive exact ML on `BT_HEC` (`1,024`), `P25_NID` (`28,672`), `DMR_QR16` (`128`), `QR_FORMAT` (`32`), and `QR_VERSION` (`34`), plus coset-masked (`coset_mask`) and polarity-aware (`POLARITY_INVARIANT` / `ANTIPODAL_HALF_SPACE`) multi-hypothesis `bobcat_short_decode_batch` sweeps and glare-masked integer LLR stacking (`bobcat_llr_accumulate`, `bobcat_llr_finalize_i8`).
 - **Bit-Sliced MRIP + Reflected-Gray OSD (`bobcat_osd`):** Greedy bit-sliced Gauss–Jordan elimination selects a provably maximum-reliability independent basis $`I`$ ($`G' = U G`$, $`G'[:, I] = I_k`$) over any full-rank binary code (`QR1H`, `QR2H`, `eBCH(128, 64)` with exact $`d_{\min} = 22`$, `IL2P15`, or custom $`n \le 512, k \le 128`$). Fixed-weight reflected-Gray shells advance each candidate with **two** SIMD row XORs, and the sorted-pivot threshold $`B_q = \sum_{i=1}^{q+1} a_i`$ certifies global ML early stop whenever $`D(c^\star) \lt B_q`$.
 
 ---
@@ -107,7 +107,7 @@ Optical, packet-radio, and space-telemetry standards use four incompatible 1-byt
 
 ## 5. HF LDPC, QRN Blanking, 5-Lift QC-LDPC HARQ & Wireless Adapters ([Chapter 5](docs/math/05-ldpc-and-harq.md))
 
-- **Integer Layered Min-Sum & BP+OSD (`bobcat_ldpc_hf`):** Covers all 22 Ham, CCSDS, Codec2, and shortened FreeDV profiles (`FT8`, `MSK144`, `FST4/4W`, `TC128..512`, `HRA56..C2_4096_8192`, `DATAC0..13`, `C2_2020`). Two-minimum row updates stay strictly inside $`[-127, 127]`$ (and `int16_t` variable totals in $`[-23242, 6985]`$, including `-16384`-pinned shortened FreeDV bits), handing final BP magnitudes to MRIP OSD-2/3 rescue while always rescoring on original channel `Q8` LLRs.
+- **Integer Layered Min-Sum & BP+OSD (`bobcat_ldpc_hf`):** Covers 22 LDPC profiles sharing 16 parent graphs across Ham, CCSDS, Codec2, and shortened FreeDV modes (`FT8`, `MSK144`, `FST4/4W`, `TC128..512`, `HRA56..C2_4096_8192`, `DATAC0..13`, `C2_2020`). Two-minimum row updates stay strictly inside $`[-127, 127]`$ (and `int16_t` variable totals in $`[-23242, 6985]`$, including `-16384`-pinned shortened FreeDV bits), handing final BP magnitudes to MRIP OSD-2/3 rescue while always rescoring on original channel `Q8` LLRs.
 - **QRN Impulse Blanking & 5-Lift VARA QC-LDPC (`bobcat_vara_hf`):** Estimates per-symbol variance from lower-median pilot residuals, blanks entire OFDM symbols when $`4v \gt 81 v_{\mathrm{nom}}`$ ($`4.5\sigma`$), and clips tone LLRs to $`[-4096, 4096]`$. Five lower-bidiagonal QC-LDPC lifts ($`k = 128..2048`$, $`Z = 16..256`$) are 4-cycle-free with punctured RV0 distance $`\ge 4`$, nested IR-HARQ slices across rates `7/8..1/4`, validate-before-write replay rejection, and a deterministic zero-false-ACK gate requiring exact byte equality against a session-bound trusted reference.
 - **Gated Wireless Adapters (`adsb`, `ble`, `rfid`):** Enforces opt-in gating and track confirmation on Mode S `[112, 88, 6]` (where exact $`d_{\min} = 6`$, $`A_6 = 224`$ proves blind 3-error ambiguity), two-block chip-coordinate verification on BLE Coded PHY (`S = 2, 8`), and FM0/Miller/PIE framing checks on GS1 RFID Gen2 (`EPC`, `Query`).
 
@@ -125,7 +125,7 @@ Measured cross-ISA throughput and SNR/FER curves are published separately in `BE
 | `rs1b` & QR Headers | `GFNI` `0x11B` groupoid, 49B RiBM, 64-lane soft | 4 wire fields, $`r \le 32`$ 1-ZMM, `32/34` QR ML | `GF8`, `CyclicRS`, `OSD` (`01–18`, `48`) |
 | `golay_short` & `osd` | Turyn Walsh ML, syndrome trellis, MRIP Gray OSD | `512` triples, `14,972`/`220` edges, `eBCH` $`d_{\min}=22`$ | `Golay`, `OSD`, `Trellis` (`19–24`, `43–47`, `49`) |
 | `viterbi_wava` & `mlse` | Min-sub ACS, last-deviation list, 4-pass WAVA | $`K \in \{4,5,7,9\}`$, $`L \le 32`$, $`4T`$ WAVA, 2/4-state line | `Trellis` (`50–53`) |
-| `ldpc_hf` & `vara_hf` | Layered min-sum, QRN blanking, 5-lift QC-LDPC | `22` LDPC graphs, $`Z \in \{16..256\}`$, trusted ACK | `HF`, `Commit` (`54–61`, `64`) |
+| `ldpc_hf` & `vara_hf` | Layered min-sum, QRN blanking, 5-lift QC-LDPC | `22` LDPC profiles (`16` parent graphs), $`Z \in \{16..256\}`$, trusted ACK | `HF`, `Commit` (`54–61`, `64`) |
 | Gated Wireless | Mode S affine erasure, BLE `K=4`, Gen2 FM0/Miller | Mode S $`d_{\min}=6, A_6=224`$, dual opt-in + track | `ADSB`, `OSD`, `Trellis` (`25–30`, `48`, `53`) |
 
 All **64 / 64** theorems compile inside Lean 4's kernel with zero external packages, zero custom axioms (`{propext, Quot.sound, Classical.choice}` only), and automated AST/definitional-equality verification via `AxiomAudit.lean`. Proceed to [`math_details.md`](math_details.md) for the complete chapter index and C99 ABI map.

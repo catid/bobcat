@@ -14,7 +14,7 @@ At unit gain the [NEON ingest path](../../code_math.md) clips the signed minimum
 
 ### 1.1 Canonical LLR Units and Symmetric Clamping
 
-Bobcat enforces a single wire-bit sign convention across all 50 C99 exports:
+Bobcat enforces a single wire-bit sign convention across all 56 C99 exports:
 
 - A **positive** log-likelihood ratio favors transmitted wire bit $`0`$; a **negative** LLR favors wire bit $`1`$; exact $`0`$ is an erasure (sliced deterministically to $`0`$ for tie ordering).
 - Public `bobcat_llr_t` observations carry either `width = 8` (`int8_t` in `Q3`, units of $`1/8`$ bit of $`\log_2(P(0)/P(1))`$) or `width = 16` (`int16_t` in `Q8`, units of $`1/256`$ bit).
@@ -33,7 +33,7 @@ Every ingested sample is converted to canonical signed `Q8` (`int16_t` in $`[-32
 u_i = \begin{cases} 32\,\tilde{x}_{8,i}, & \text{width} = 8, \\ \tilde{x}_{16,i}, & \text{width} = 16, \end{cases}
 ```
 
-where `llr_scale_q16` $`= s_{\mathrm{q16}} \in [1, 262144]`$ (default $`65536 = 1.0`$). Any modification caused by the initial asymmetric-minimum clamp or post-scale saturation sets `BOBCAT_V_CLAMPED` in the verification flags. Policy scaling is applied **once on ingest**; even when an internal proposal engine narrows messages (such as `int8_t` layered BP), final candidate scoring and gating always run on the canonical `Q8` vector.
+where `llr_scale_q16` $`= s_{\mathrm{q16}} \in [1, 262144]`$ (default $`65536 = 1.0`$). Any modification caused by the initial asymmetric-minimum clamp or post-scale saturation sets `BOBCAT_V_CLAMPED` in the verification flags. Policy scaling is applied **once on ingest**; final scoring always runs on canonical `Q8`. For multi-frame optical stacking, `bobcat_llr_accumulate` adds glare-unmasked weighted frames ($`\mathrm{sat}_{[-32767,32767]}(\max(-32767,a_i) + w \cdot \max(-127,f_i))`$) and `bobcat_llr_finalize_i8` rescales dynamically ($`\max_i \lvert a_i \rvert \gt 127`$) via ties-to-even `[-127, 127]` division.
 
 ### 1.2 Coherent BPSK Quantizer (`bobcat_quantize`)
 
@@ -144,7 +144,7 @@ B = \log_2\!\left(2^{h - R_{\mathrm{lo}}} + 2^{U} + \sum_{j \ne w} 2^{A_{\mathrm
 Q = A_{\mathrm{lo}}(w) - B.
 ```
 
-Canceling the common factor $`2^R`$ inside $`B`$ leaves $`2^{h - R_{\mathrm{lo}}}`$ for the null hypothesis (using $`R_{\mathrm{lo}}`$ conservatively maximizes the denominator). Then the posterior wrong-decision probability satisfies:
+Canceling $`2^R`$ leaves $`2^{h - R_{\mathrm{lo}}}`$ for $`H_0`$ (in multi-look `bobcat_short_decode_batch` over $`L`$ mutually exclusive looks and polarity factor $`\alpha \in \{1,2\}`$, the joint $`1/(\alpha L M)`$ prior shifts the null exponent by $`+\lceil \log_2(\alpha L) \rceil`$ while $`U`$ folds all competing looks $`\ell \ne \ell^\star`$). Then the posterior wrong-decision probability satisfies:
 
 ```math
 P(\text{wrong} \mid y) \le \frac{1}{1 + 2^Q}.
@@ -160,7 +160,7 @@ Under **Forney's erasure rule** charging loss $`1`$ for an incorrect delivery an
 
 ### 3.2 Calibrated Observation-Cell Bound (`BOBCAT_TAIL_CELL`, Theorem `41`)
 
-For incomplete decoders or correlated demappers where empirical cell certification is selected, Bobcat certifies the posterior **conditional on a lossless structural preregistered cell tuple** $`(\texttt{calibration\_id}, \texttt{DecoderCellSpec}, \texttt{model}, F, b, \texttt{looks})`$ plus strict operating-regime equalities (`min_cands`, calibrated `1.0x` scale `min_llr_scale_q16 == max_llr_scale_q16 == 65536`, exact reference floor `cal_ref_bits == min_ref_bits`, calibrated SNR floor `min_es_n0_q20`, and `min_np_excess_q16 > 0`) committed inside `calibration_id` (`calibration_id != 0`, big-endian top 32 bits of SHA-256 over the canonical cell record in `data/calibration.json`). Each internal decoder binds its complete consequential specification without folding inside `DecoderCellSpec` (`family`, six 64-bit structural parameters incl. `BT_HEC` `uap`, `MLSE` `last_level`/`last_bit`, RS `fcr`/`prim`/erasure count, LDPC iterations, and VARA HARQ `seen_mask`/`combine_count`, plus 256-bit SHA-256 digests of active RS erasure masks and custom-OSD generators). External `bobcat_verify` calls reject `BOBCAT_TAIL_CELL` (`BOBCAT_ERR_CALIBRATION`), and internal decoders pass exact `observed_ref_bits`. Event $`T`$ freezes all structural checks, the null gate $`E \ge F + J`$, unique winner status, reference-length (`observed_ref_bits >= cal_ref_bits`) and NP-excess floors, and list margin $`A(w) - \mathrm{LSE}(\text{rivals}) \ge b + 1`$.
+For incomplete decoders or correlated demappers where empirical cell certification is selected, Bobcat certifies the posterior **conditional on a lossless structural preregistered cell tuple** $`(\texttt{calibration\_id}, \texttt{DecoderCellSpec}, \texttt{model}, F, b, \texttt{looks})`$ plus strict operating-regime equalities (`min_cands`, calibrated `1.0x` scale `min_llr_scale_q16 == max_llr_scale_q16 == 65536`, exact reference floor `cal_ref_bits == min_ref_bits`, calibrated SNR floor `min_es_n0_q20`, and `min_np_excess_q16 > 0`) committed inside `calibration_id` (`calibration_id != 0`, big-endian top 32 bits of SHA-256 over the canonical cell record in `data/calibration.json`). Each internal decoder binds its complete specification inside `DecoderCellSpec` (`family`, six 64-bit structural parameters, and 256-bit SHA-256 digests of RS erasure masks and custom-OSD generators; multi-look `looks > 1` batch sweeps reject `BOBCAT_TAIL_CELL` fail-closed). External `bobcat_verify` calls reject `BOBCAT_TAIL_CELL` (`BOBCAT_ERR_CALIBRATION`), and internal decoders pass exact `observed_ref_bits`. Event $`T`$ freezes all structural checks, the null gate $`E \ge F + J`$, unique winner status, reference-length (`observed_ref_bits >= cal_ref_bits`) and NP-excess floors, and list margin $`A(w) - \mathrm{LSE}(\text{rivals}) \ge b + 1`$.
 
 Across all $`C = 153`$ registered decoder cells (`534,000,000` independent noisy holdout $`H_1`$ trials sampled with untruncated IEEE-754 double-precision Box–Muller AWGN reaching $`\pm 8.65\sigma`$, reporting natural AWGN bit flips and forced erasure-mask inversions `n_forced_erasures` separately: `N = 3,000,000` per cell for $`F = 20, b \le 10`$, and `N = 18,000,000` for $`F = 24, b = 20`$), 100-digit outward-rounded `Q48` Bonferroni Clopper–Pearson confidence limits at familywise $`\alpha_{\mathrm{total}} = 10^{-3}`$ ($`\alpha_{\mathrm{side}} = \alpha_{\mathrm{total}} / (2 C)`$) certify a lower bound $`l \le P(T \mid H_1)`$ and an upper conditional error bound $`u \ge P(\text{wrong} \mid H_1, T)`$. Dividing Bayes's rule by $`P(T \mid H_1)`$ and substituting $`P(T \mid H_0) \le 2^{-F}`$ yields the exact cell posterior lower bound:
 
@@ -214,7 +214,7 @@ A **look** is one opportunity to emit a decision. Merging multiple proposals bef
 
 | Decision Path | Minimum Predeclared `looks` (Before External Search Factors) |
 |---|---|
-| Single proposal family + one gate (RS 64 lanes, QR copies, fixed trellis list, 4 WAVA passes, or 1 OSD order) | `1` per decoded word |
+| Single proposal family + one gate (RS 64 lanes, QR copies, fixed trellis list, 4 WAVA passes, or 1 OSD order) | `1` per decoded word (`2 * L` for $`L`$-look `POLARITY_INVARIANT` short batch) |
 | Jointly accepted `B`-word RS batch under one common alarm claim | `B` (identical policy and cap per word) |
 | Layered BP followed by one merged OSD rescue list | `2` (`1` for BP alone) |
 | BLE Coded PHY list growth on CRC failure (`1 -> 8 -> 16 -> 32`) with one final gate | `1` per preselected $`S`$ and Access Address |

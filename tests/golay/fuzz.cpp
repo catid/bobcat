@@ -27,10 +27,13 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
     bobcat_golay_short_params_t p{};
     p.struct_bytes = (data[0] == 0xFFu) ? 31u : static_cast<uint32_t>(sizeof(p));
     p.abi_version = (data[1] == 0xFFu) ? 0x00020000u : BOBCAT_ABI_VERSION;
-    p.profile = static_cast<uint32_t>(data[2] % 10u);
+    p.profile = static_cast<uint32_t>(data[2] % 12u);
     p.algorithm = static_cast<uint32_t>(data[3] % 4u);
     p.uap = (data[4] < 250u) ? ((p.profile == BOBCAT_SHORT_BT_HEC) ? data[4] : 0u) : 300u;
     p.flags = (data[5] == 0xFEu) ? 4u : (data[5] & 3u);
+    if ((data[5] & 0x80u) != 0u) {
+        bobcat_golay_short_set_coset_mask(&p, static_cast<uint64_t>(data[8]) | (static_cast<uint64_t>(data[9]) << 8u));
+    }
 
     const size_t ws_off = (data[6] == 0xFDu) ? (1u + (data[7] & 62u)) : 0u;
     const size_t ws_cap = (data[7] == 0xFCu) ? 524287u : 524288u;

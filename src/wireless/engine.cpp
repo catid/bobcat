@@ -948,7 +948,7 @@ bobcat_status_t adsb_workspace_bytes_entry(const bobcat_adsb_params_t *p, size_t
     if (bytes == nullptr || !is_aligned_ptr(bytes, alignof(size_t))) {
         return BOBCAT_ERR_INVALID_ARG;
     }
-    bobcat_status_t st = deferred::check_hdr_res1(p, p->reserved);
+    bobcat_status_t st = deferred::check_hdr_res1(p);
     if (st != BOBCAT_OK) {
         return st;
     }
@@ -972,7 +972,7 @@ bobcat_status_t adsb_encode_entry(
     if (st != BOBCAT_OK) {
         return st;
     }
-    st = deferred::check_hdr_res1(p, p->reserved);
+    st = deferred::check_hdr_res1(p);
     if (st != BOBCAT_OK) {
         return st;
     }
@@ -1008,10 +1008,10 @@ bobcat_status_t adsb_encode_entry(
     if (workspace.bytes < kAdsbWorkspaceBytes) {
         return BOBCAT_ERR_WORKSPACE_TOO_SMALL;
     }
-    if (payload.bytes != 11u && payload.bytes != 4u) {
+    if (payload.bytes != 11u) {
         return BOBCAT_ERR_INVALID_ARG;
     }
-    const size_t out_bytes = payload.bytes + 3u;
+    static constexpr size_t out_bytes = 14u;
     if (frame.bytes < out_bytes) {
         return BOBCAT_ERR_BUFFER_TOO_SMALL;
     }
@@ -1019,14 +1019,8 @@ bobcat_status_t adsb_encode_entry(
     const uint8_t *in = static_cast<const uint8_t *>(payload.data);
     const uint32_t df = (static_cast<uint32_t>(in[0]) >> 3u) & 0x1Fu;
     const uint32_t cf = static_cast<uint32_t>(in[0]) & 0x07u;
-    if (payload.bytes == 11u) {
-        if (!((df == 17u) || (df == 18u && cf == 0u))) {
-            return BOBCAT_ERR_INVALID_ARG;
-        }
-    } else {
-        if (df != 11u) {
-            return BOBCAT_ERR_INVALID_ARG;
-        }
+    if (!((df == 17u) || (df == 18u && cf == 0u))) {
+        return BOBCAT_ERR_INVALID_ARG;
     }
     const uint32_t addr24 =
         (static_cast<uint32_t>(in[1]) << 16u) |
@@ -1065,7 +1059,7 @@ bobcat_status_t adsb_decode_entry(
     if (st != BOBCAT_OK) {
         return st;
     }
-    st = deferred::check_hdr_res1(p, p->reserved);
+    st = deferred::check_hdr_res1(p);
     if (st != BOBCAT_OK) {
         return st;
     }
@@ -2173,7 +2167,7 @@ bobcat_status_t rfid_workspace_bytes_entry(const bobcat_rfid_params_t *p, size_t
     if (bytes == nullptr || !is_aligned_ptr(bytes, alignof(size_t))) {
         return BOBCAT_ERR_INVALID_ARG;
     }
-    bobcat_status_t st = deferred::check_hdr_res1(p, p->reserved);
+    bobcat_status_t st = deferred::check_hdr_res1(p);
     if (st != BOBCAT_OK) {
         return st;
     }
@@ -2246,7 +2240,7 @@ bobcat_status_t rfid_encode_entry(
     if (st != BOBCAT_OK) {
         return st;
     }
-    st = deferred::check_hdr_res1(p, p->reserved);
+    st = deferred::check_hdr_res1(p);
     if (st != BOBCAT_OK) {
         return st;
     }
@@ -2343,7 +2337,7 @@ bobcat_status_t rfid_decode_entry(
     if (st != BOBCAT_OK) {
         return st;
     }
-    st = deferred::check_hdr_res1(p, p->reserved);
+    st = deferred::check_hdr_res1(p);
     if (st != BOBCAT_OK) {
         return st;
     }

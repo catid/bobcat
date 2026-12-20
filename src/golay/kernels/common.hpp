@@ -747,6 +747,9 @@ template <typename MlFn, typename RuFn, typename PrepFn>
 
         if (out_looks != nullptr) {
             uint32_t chg = 0u;
+            #if defined(__clang__)
+            #pragma clang loop vectorize(disable) unroll(disable)
+            #endif
             for (uint32_t i = 0u; i < 24u; ++i) {
                 const int32_t ell = (flipped != 0u)
                     ? -static_cast<int32_t>(scratch_adj32[i])

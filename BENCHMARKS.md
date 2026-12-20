@@ -108,6 +108,21 @@ Under the declared noise model, independent reference observations, and declared
 | `H0_ble_s2_128` | `gaussian_q8_null` | 3,145,728 | `2` | `20` | `analytic` | **0** | **0** | **0** |
 | `H0_rfid_epc_fm0` | `gaussian_q8_null` | 3,145,728 | `2` | `20` | `analytic` | **0** | **0** | **0** |
 
+### 3.1 Multi-Hypothesis Short-Block & Optical Stacking Certification (`test_golay_optical_batch --cert`)
+
+In addition to the 18 canonical `alarms.csv` suites above, `test_golay_optical_batch --cert` certifies multi-hypothesis `bobcat_short_decode_batch` (`M17` balanced coset `0x208104`, competing-look posterior folding + Bonferroni `effective_looks` NP gating at `fa_bits = 20`, `odds_bits = 4`) across **`12,000,000`** independent multi-look null-noise decisions (`3,000,000` decisions per cell, **`2,310,000,000`** raw hypothesis looks / **`3,465,000,000`** effective polarity looks, thread-count-independent per-trial `SplitMix64` digests, one-sided 95% empirical ceiling $`1 - 0.05^{1/3{,}000{,}000} = 9.986 \times 10^{-7} \lt 10^{-6}`$ per cell) with **`0`** false accepts and **`0`** caller-buffer/report mutations:
+
+| Multi-Hypothesis `H0` Cell | Law (`16` sync refs @ `+3200` Q8) | Decisions | Raw Looks (`eff`) | `fa_bits` | Provenance Digest | False Accepts | Mutations |
+| :--- | :--- | ---: | ---: | ---: | :--- | ---: | ---: |
+| `batch_L129_plain` | `uniform_q8_null` (`[-2200, 2200]`) | 3,000,000 | `129` (`129`) | `20` | `766a4644884c7371` | **0** | **0** |
+| `batch_L129_pol_inv` | `uniform_q8_null` (`POLARITY_INVARIANT`) | 3,000,000 | `129` (`258`) | `20` | `c2f2922b5f1cd482` | **0** | **0** |
+| `batch_L256_plain` | `uniform_q8_null` (`[-2200, 2200]`) | 3,000,000 | `256` (`256`) | `20` | `a560198228fa70f4` | **0** | **0** |
+| `batch_L256_pol_inv` | `uniform_q8_null` (`POLARITY_INVARIANT`) | 3,000,000 | `256` (`512`) | `20` | `53787f187b283772` | **0** | **0** |
+
+Single-core pinned `AVX512_GFNI` (`9980X`, status-checked & checksum-verified via `test_golay_optical_batch --smoke --bench`):
+- **`bobcat_short_decode_batch` (`M17` `Golay(24,12)`, `POLARITY_INVARIANT`, competing-look partition fold + `bobcat_verify`):** `L = 129` (`258` effective looks) **`137.48 µs`** (`1.066 µs`/look); `L = 256` (`512` effective looks) **`271.07 µs`** (`1.059 µs`/look).
+- **`bobcat_llr_accumulate` & `bobcat_llr_finalize_i8` (8-frame glare-masked unsaturated vs saturated workloads):** `N = 3,096` accumulate **`121.4 ns`** unsaturated / **`120.5 ns`** saturated, finalize **`108.4 ns`**; `N = 6,144` accumulate **`222.5 ns`** unsaturated / **`221.7 ns`** saturated, finalize **`163.5 ns`**.
+
 ---
 
 ## 4. Multi-Tier Runtime SIMD Scaling & Bit-Exact Parity (`isa_scaling.csv`, `golden.csv`)
@@ -172,6 +187,9 @@ cmake -S . -B build -DCMAKE_BUILD_TYPE=Release \
   -DBOBCAT_TEST_HOOKS=OFF -DBOBCAT_WARNINGS_AS_ERRORS=ON
 cmake --build build --parallel
 ctest --test-dir build --output-on-failure
+
+# Run 12,000,000-decision (3,000,000/cell, 2.31B-look) multi-hypothesis H0 certification & LLR/batch bench
+./build/test_golay_optical_batch --cert --bench
 
 # Supply an independently certified, protocol-compatible release_v2 main bundle in results_pinned_main
 # (do NOT copy a legacy 'release' results/ publication snapshot — verify_perf_gates.py rejects mismatched

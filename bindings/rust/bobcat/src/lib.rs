@@ -1345,7 +1345,8 @@ impl GolayShortParams {
             algorithm: algorithm as u32,
             uap: 0,
             flags: 0,
-            coset_mask: 0,
+            coset_mask_lo: 0,
+            coset_mask_hi: 0,
         })
     }
 
@@ -1360,8 +1361,13 @@ impl GolayShortParams {
     }
 
     pub const fn with_coset_mask(mut self, coset_mask: u64) -> Self {
-        self.0.coset_mask = coset_mask;
+        self.0.coset_mask_lo = coset_mask as u32;
+        self.0.coset_mask_hi = (coset_mask >> 32) as u32;
         self
+    }
+
+    pub const fn coset_mask(&self) -> u64 {
+        (self.0.coset_mask_lo as u64) | ((self.0.coset_mask_hi as u64) << 32)
     }
 
     pub const fn as_raw(&self) -> &sys::bobcat_golay_short_params_t {
@@ -2071,7 +2077,7 @@ impl Context {
 }
 
 // -----------------------------------------------------------------------------
-// 34-43. Open HF Control & Incremental Redundancy (VARA-HF)
+// 38-47. Open HF Control & Incremental Redundancy (VARA-HF)
 // -----------------------------------------------------------------------------
 
 #[repr(u32)]
@@ -2370,7 +2376,7 @@ impl Context {
 }
 
 // -----------------------------------------------------------------------------
-// 44-50. Wireless Receiver Adapters (ADS-B, BLE, RFID)
+// 48-56. Wireless Receiver Adapters (ADS-B, BLE, RFID)
 // -----------------------------------------------------------------------------
 
 #[repr(transparent)]

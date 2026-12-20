@@ -396,6 +396,185 @@ def verify_lean_qrn_scale_parity(vara_engine_raw: str, defs_lean_raw: str) -> Li
     return errs
 
 
+
+PRIMITIVE_LP64_LAYOUT: Dict[str, Tuple[int, int]] = {
+    "uint8_t": (1, 1),
+    "int8_t": (1, 1),
+    "char": (1, 1),
+    "bool": (1, 1),
+    "uint16_t": (2, 2),
+    "int16_t": (2, 2),
+    "uint32_t": (4, 4),
+    "int32_t": (4, 4),
+    "unsigned": (4, 4),
+    "int": (4, 4),
+    "uint64_t": (8, 8),
+    "int64_t": (8, 8),
+    "size_t": (8, 8),
+    "uintptr_t": (8, 8),
+    "ptrdiff_t": (8, 8),
+}
+
+CPP_CALLGRAPH_KEYWORDS: Set[str] = {
+    "if", "for", "while", "switch", "return", "sizeof", "alignof",
+    "alignas", "static_assert", "catch", "decltype",
+}
+
+
+def parse_bobcat_h_structs_lp64(hdr_clean: str) -> Tuple[Dict[str, Dict[str, Any]], List[str]]:
+    parsed: Dict[str, Dict[str, Any]] = {}
+    errs: List[str] = []
+    for m in re.finditer(
+        r"typedef\s+struct\s+[A-Za-z0-9_]*\s*\{([^}]*)\}\s*([A-Za-z0-9_]+)\s*;",
+        hdr_clean,
+        flags=re.S,
+    ):
+        body, sname = m.group(1), m.group(2)
+        off = 0
+        max_align = 1
+        offsets: Dict[str, int] = {}
+        for stmt in body.split(";"):
+            s = " ".join(stmt.strip().split())
+            if not s:
+                continue
+            if "*" in s:
+                _, rhs = s.rsplit("*", 1)
+                decls = [d.strip().lstrip("*") for d in rhs.split(",") if d.strip()]
+                f_size, f_align = 8, 8
+            else:
+                parts = s.split(" ", 1)
+                if len(parts) < 2:
+                    errs.append(f"include/bobcat/bobcat.h: malformed field '{s}' in {sname}")
+                    continue
+                tname, rhs = parts[0], parts[1]
+                if tname == "const":
+                    parts2 = rhs.split(" ", 1)
+                    if len(parts2) < 2:
+                        errs.append(f"include/bobcat/bobcat.h: malformed const field '{s}' in {sname}")
+                        continue
+                    tname, rhs = parts2[0], parts2[1]
+                if tname in PRIMITIVE_LP64_LAYOUT:
+                    f_size, f_align = PRIMITIVE_LP64_LAYOUT[tname]
+                elif tname in parsed:
+                    f_size = int(parsed[tname]["sizeof_lp64"])
+                    f_align = int(parsed[tname]["alignof_lp64"])
+                else:
+                    errs.append(f"include/bobcat/bobcat.h: unsupported field type '{tname}' in {sname}")
+                    continue
+                decls = [d.strip() for d in rhs.split(",") if d.strip()]
+            for decl in decls:
+                am = re.fullmatch(r"([A-Za-z_][A-Za-z0-9_]*)(?:\[(\d+)\])?", decl)
+                if not am:
+                    errs.append(f"include/bobcat/bobcat.h: malformed declarator '{decl}' in {sname}")
+                    continue
+                fname = am.group(1)
+                arr_n = int(am.group(2)) if am.group(2) else 1
+                off = (off + f_align - 1) & ~(f_align - 1)
+                offsets[fname] = off
+                off += f_size * arr_n
+                if f_align > max_align:
+                    max_align = f_align
+        total_sz = (off + max_align - 1) & ~(max_align - 1)
+        parsed[sname] = {
+            "alignof_lp64": max_align,
+            "offsets": offsets,
+            "sizeof_lp64": total_sz,
+        }
+    return parsed, errs
+
+
+def compute_kernel_table_slot_offsets_lp64(full_struct_body_clean: str) -> Tuple[List[Tuple[str, int]], int, List[str]]:
+    off = 0
+    lead_count = 0
+    slot_offsets: List[Tuple[str, int]] = []
+    errs: List[str] = []
+    for stmt in full_struct_body_clean.split(";"):
+        s = " ".join(stmt.strip().split())
+        if not s:
+            continue
+        sm = re.search(r"\(\s*\*\s*([A-Za-z0-9_]+)\s*\)\s*\(", s)
+        if sm:
+            off = (off + 7) & ~7
+            slot_offsets.append((sm.group(1), off))
+            off += 8
+        else:
+            if slot_offsets:
+                errs.append(f"Non-slot data field '{s}' after function pointer slots in kernel table")
+                continue
+            if "*" in s:
+                _, rhs = s.rsplit("*", 1)
+                decls = [d.strip().lstrip("*") for d in rhs.split(",") if d.strip()]
+                f_size, f_align = 8, 8
+            else:
+                parts = s.split()
+                if len(parts) < 2:
+                    errs.append(f"Malformed leading field '{s}' in kernel table")
+                    continue
+                tname = parts[1] if parts[0] == "const" and len(parts) >= 3 else parts[0]
+                if tname not in PRIMITIVE_LP64_LAYOUT:
+                    errs.append(f"Unsupported leading field type '{tname}' in kernel table")
+                    continue
+                f_size, f_align = PRIMITIVE_LP64_LAYOUT[tname]
+                rhs = s.split(tname, 1)[1].strip()
+                decls = [d.strip() for d in rhs.split(",") if d.strip()]
+            for decl in decls:
+                am = re.fullmatch(r"([A-Za-z_][A-Za-z0-9_]*)(?:\[(\d+)\])?", decl)
+                arr_n = int(am.group(2)) if (am and am.group(2)) else 1
+                off = (off + f_align - 1) & ~(f_align - 1)
+                off += f_size * arr_n
+                lead_count += 1
+    return slot_offsets, lead_count, errs
+
+
+def extract_cpp_functions_for_callgraph(clean_text: str) -> List[Tuple[str, str]]:
+    funcs: List[Tuple[str, str]] = []
+    n = len(clean_text)
+    i = 0
+    while i < n:
+        ob = clean_text.find("{", i)
+        if ob == -1:
+            break
+        depth = 1
+        j = ob + 1
+        while j < n and depth > 0:
+            if clean_text[j] == "{":
+                depth += 1
+            elif clean_text[j] == "}":
+                depth -= 1
+            j += 1
+        prev_sep = max(
+            clean_text.rfind(";", 0, ob),
+            clean_text.rfind("}", 0, ob),
+            clean_text.rfind("{", 0, ob),
+        )
+        hdr = clean_text[prev_sep + 1 : ob].strip()
+        close_p = hdr.rfind(")")
+        if close_p != -1:
+            pdepth = 1
+            k = close_p - 1
+            while k >= 0 and pdepth > 0:
+                if hdr[k] == ")":
+                    pdepth += 1
+                elif hdr[k] == "(":
+                    pdepth -= 1
+                k -= 1
+            if pdepth == 0:
+                open_p = k + 1
+                before_p = hdr[:open_p].rstrip()
+                m_fn = re.search(r"([A-Za-z_][A-Za-z0-9_]*)\s*$", before_p)
+                if (
+                    m_fn
+                    and m_fn.group(1) not in CPP_CALLGRAPH_KEYWORDS
+                    and not re.search(r"\b(?:struct|class|namespace|enum|union)\b", before_p)
+                    and "=" not in before_p
+                ):
+                    funcs.append((m_fn.group(1), clean_text[ob + 1 : j - 1]))
+                    i = j
+                    continue
+        i = ob + 1
+    return funcs
+
+
 def check_source_map(files: Dict[str, str]) -> List[str]:
     """Pure in-memory source & Spec-Anchor auditor (supports zero-disk self-tests)."""
     errors: List[str] = []
@@ -440,6 +619,13 @@ def check_source_map(files: Dict[str, str]) -> List[str]:
     if len(rules_lines) != 1:
         errors.append(f"AGENTS.md must contain exactly 1 column-0 '{h_rules}', found {len(rules_lines)}")
 
+    raw_abi_cnt = anchor_cfg.get("abi_export_count")
+    if not isinstance(raw_abi_cnt, int) or isinstance(raw_abi_cnt, bool) or raw_abi_cnt <= 0:
+        errors.append(f"scripts/anchor.json: invalid abi_export_count {raw_abi_cnt!r}")
+        expected_abi_exports = 56
+    else:
+        expected_abi_exports = raw_abi_cnt
+
     if h_anchor in agents:
         anchor_slice = agents[agents.index(h_anchor):]
         got_sha = hashlib.sha256(anchor_slice.encode("utf-8")).hexdigest()
@@ -451,12 +637,21 @@ def check_source_map(files: Dict[str, str]) -> List[str]:
         for b in anchor_cfg.get("required_bullets", []):
             if b not in anchor_slice:
                 errors.append(f"AGENTS.md Spec Anchor missing required bullet: {b}")
+        c99_cnts = [int(x) for x in re.findall(r"exactly\s+\*\*(\d+)\*\*\s+C99\s+functions", anchor_slice)]
+        exp_cnts = [int(x) for x in re.findall(r"Exactly\s+(\d+)\s+versioned\s+C\s+exports", anchor_slice)]
+        if c99_cnts != [expected_abi_exports] or exp_cnts != [expected_abi_exports]:
+            errors.append(
+                f"AGENTS.md Spec Anchor export count mismatch vs scripts/anchor.json ({expected_abi_exports}): "
+                f"core_invariants={c99_cnts}, primary_floors={exp_cnts}"
+            )
 
-    # 2. 4-Way Frozen 50-Symbol BOBCAT_1.0 ABI check
+    # 2. 4-Way Frozen 56-Symbol BOBCAT_1.0 ABI check
     hdr_clean = strip_c_comments_and_strings(files["include/bobcat/bobcat.h"])
     hdr_decls = re.findall(r"\bBOBCAT_API\b[^;{}]*?\b(bobcat_[A-Za-z0-9_]+)\s*\(", hdr_clean, flags=re.S)
-    if len(hdr_decls) != 56 or len(set(hdr_decls)) != 56:
-        errors.append(f"include/bobcat/bobcat.h: expected 56 unique BOBCAT_API functions, got {len(hdr_decls)}")
+    if len(hdr_decls) != expected_abi_exports or len(set(hdr_decls)) != expected_abi_exports:
+        errors.append(
+            f"include/bobcat/bobcat.h: expected {expected_abi_exports} unique BOBCAT_API functions, got {len(hdr_decls)}"
+        )
 
     # Ensure zero bare enum fields inside public structs in bobcat.h
     for sm in re.finditer(r"typedef\s+struct\s+[A-Za-z0-9_]+\s*\{([^}]*)\}", hdr_clean, flags=re.S):
@@ -496,9 +691,14 @@ def check_source_map(files: Dict[str, str]) -> List[str]:
             errors.append("src/bobcat.map: missing 'local: *;' visibility barrier")
 
     exp_txt_syms = [ln.strip() for ln in files["abi/exports.txt"].splitlines() if ln.strip()]
-    if set(hdr_decls) != set(map_syms) or set(hdr_decls) != set(exp_txt_syms) or len(exp_txt_syms) != 56:
+    if (
+        set(hdr_decls) != set(map_syms)
+        or set(hdr_decls) != set(exp_txt_syms)
+        or len(exp_txt_syms) != expected_abi_exports
+    ):
         errors.append(
-            f"4-way ABI symbol mismatch: header={len(set(hdr_decls))}, map={len(set(map_syms))}, exports.txt={len(set(exp_txt_syms))}"
+            f"4-way ABI symbol mismatch (expected {expected_abi_exports}): "
+            f"header={len(set(hdr_decls))}, map={len(set(map_syms))}, exports.txt={len(set(exp_txt_syms))}"
         )
 
     try:
@@ -508,8 +708,28 @@ def check_source_map(files: Dict[str, str]) -> List[str]:
         enums_l = layout.get("enums", {})
         if enums_l.get("bobcat_status_t") != 4 or enums_l.get("bobcat_isa_t") != 4:
             errors.append("abi/layout.json: public enums must be 4 bytes")
-        if len(layout.get("structs", {})) != 25:
-            errors.append(f"abi/layout.json: expected 25 public structs, got {len(layout.get('structs', {}))}")
+        layout_structs = layout.get("structs", {})
+        if len(layout_structs) != 25:
+            errors.append(f"abi/layout.json: expected 25 public structs, got {len(layout_structs)}")
+        parsed_hdr_structs, hdr_st_errs = parse_bobcat_h_structs_lp64(hdr_clean)
+        errors.extend(hdr_st_errs)
+        if set(parsed_hdr_structs.keys()) != set(layout_structs.keys()):
+            errors.append(
+                f"abi/layout.json struct set mismatch vs bobcat.h: "
+                f"diff={sorted(set(parsed_hdr_structs.keys()) ^ set(layout_structs.keys()))}"
+            )
+        else:
+            for st_k, exp_info in sorted(layout_structs.items()):
+                got_info = parsed_hdr_structs[st_k]
+                if (
+                    got_info.get("sizeof_lp64") != exp_info.get("sizeof_lp64")
+                    or got_info.get("alignof_lp64") != exp_info.get("alignof_lp64")
+                    or got_info.get("offsets") != exp_info.get("offsets")
+                ):
+                    errors.append(
+                        f"abi/layout.json layout drift on '{st_k}': "
+                        f"bobcat.h={got_info} != layout.json={exp_info}"
+                    )
     except Exception as exc:
         errors.append(f"abi/layout.json: invalid JSON: {exc}")
 
@@ -611,24 +831,42 @@ def check_source_map(files: Dict[str, str]) -> List[str]:
         if mod_name == "verify" and not inc_paths:
             errors.append("src/kernels/table.hpp: no slots.inc included in KernelTable")
 
-        declared_slots: List[str] = []
+        expanded_body_parts: List[str] = []
         for inc_rel in inc_paths:
             full_inc = f"src/{inc_rel}"
             if full_inc not in files:
                 errors.append(f"{hdr_rel} includes missing {full_inc}")
                 continue
-            inc_clean = strip_c_comments_and_strings(files[full_inc])
-            for sm in re.finditer(r"\(\s*\*\s*([A-Za-z0-9_]+)\s*\)\s*\(", inc_clean):
-                declared_slots.append(sm.group(1))
-        for sm in re.finditer(r"\(\s*\*\s*([A-Za-z0-9_]+)\s*\)\s*\(", s_body_clean):
-            declared_slots.append(sm.group(1))
+            expanded_body_parts.append(strip_c_comments_and_strings(files[full_inc]))
+        expanded_body_parts.append(re.sub(r"#\s*include\b[^\n]*", "", s_body_clean))
+        derived_slot_offs, derived_lead_cnt, kt_off_errs = compute_kernel_table_slot_offsets_lp64(
+            "\n".join(expanded_body_parts)
+        )
+        for ke in kt_off_errs:
+            errors.append(f"{st_name} ({hdr_rel}): {ke}")
+        if derived_lead_cnt != lead_fields:
+            errors.append(
+                f"{st_name} ({hdr_rel}): leading_data_fields={lead_fields} != parsed {derived_lead_cnt}"
+            )
+        declared_slots: List[str] = [sn for sn, _ in derived_slot_offs]
 
-        expected_tbl_slots = [str(e.get("slot", "")) for e in slot_entries if str(e.get("table", "")) == st_name]
+        tbl_slot_entries = [e for e in slot_entries if str(e.get("table", "")) == st_name]
+        expected_tbl_slots = [str(e.get("slot", "")) for e in tbl_slot_entries]
         if declared_slots != expected_tbl_slots:
             errors.append(
                 f"{st_name} ({hdr_rel}) slot declaration mismatch: "
                 f"declared={declared_slots} vs reachability.json={expected_tbl_slots}"
             )
+        else:
+            for t_idx, (se_tbl, (sn, exp_byte_off)) in enumerate(zip(tbl_slot_entries, derived_slot_offs)):
+                if se_tbl.get("table_slot_index") != t_idx:
+                    errors.append(
+                        f"scripts/reachability.json: '{st_name}::{sn}' table_slot_index={se_tbl.get('table_slot_index')} != expected {t_idx}"
+                    )
+                if se_tbl.get("byte_offset_lp64") != exp_byte_off:
+                    errors.append(
+                        f"scripts/reachability.json: '{st_name}::{sn}' byte_offset_lp64={se_tbl.get('byte_offset_lp64')} != derived LP64 offset {exp_byte_off}"
+                    )
         for sl in declared_slots:
             all_declared_slots.append((st_name, sl))
 
@@ -677,12 +915,37 @@ def check_source_map(files: Dict[str, str]) -> List[str]:
             f"Global 8-table slot order mismatch: declared={len(all_declared_slots)} vs reachability.json={len(reach_pairs)}"
         )
 
-    # Verify >= 1 live non-test, non-#if-0, non-kernel-TU production caller for EVERY slot in src/
+    for g_idx, se in enumerate(slot_entries):
+        if se.get("index") != g_idx:
+            errors.append(
+                f"scripts/reachability.json: slot '{se.get('table')}::{se.get('slot')}' global index={se.get('index')} != expected {g_idx}"
+            )
+
+    # Verify >= 1 live non-test, non-#if-0, non-kernel-TU production caller for EVERY slot in src/,
+    # AND transitive call-graph reachability from public_roots to each declared internal_caller!
     prod_non_kernel: Dict[str, str] = {
         pk: strip_c_comments_and_strings(cv)
         for pk, cv in files.items()
         if pk.startswith("src/") and not _is_kernel_tu_path(pk) and pk.endswith(".cpp")
     }
+    cg_files: Dict[str, str] = {
+        pk: strip_c_comments_and_strings(cv)
+        for pk, cv in files.items()
+        if pk.startswith("src/") and not _is_kernel_tu_path(pk) and pk.endswith((".cpp", ".hpp", ".h"))
+    }
+    cg_nodes: List[Tuple[str, str, str, Set[str]]] = []
+    cg_by_name: Dict[str, List[int]] = {}
+    for pk, clean_body in sorted(cg_files.items()):
+        for fn_name, fn_body in extract_cpp_functions_for_callgraph(clean_body):
+            nid = len(cg_nodes)
+            callees = {
+                m_c.group(1)
+                for m_c in re.finditer(r"\b([A-Za-z_][A-Za-z0-9_]*)\s*\(", fn_body)
+                if m_c.group(1) not in CPP_CALLGRAPH_KEYWORDS
+            }
+            cg_nodes.append((pk, fn_name, fn_body, callees))
+            cg_by_name.setdefault(fn_name, []).append(nid)
+
     for se in slot_entries:
         st_name = str(se.get("table", ""))
         slot_name = str(se.get("slot", ""))
@@ -690,17 +953,50 @@ def check_source_map(files: Dict[str, str]) -> List[str]:
         live_callers = [pk for pk, body in sorted(prod_non_kernel.items()) if call_re.search(body)]
         if not live_callers:
             errors.append(f"DEAD KERNEL SLOT: '{st_name}::{slot_name}' has 0 live non-test production callers in src/")
+
+        pub_roots = list(se.get("public_roots", []))
+        if not pub_roots:
+            errors.append(f"scripts/reachability.json: '{st_name}::{slot_name}' has empty public_roots")
+        for req_root in pub_roots:
+            if req_root not in exp_txt_syms:
+                errors.append(f"Public root '{req_root}' for '{st_name}::{slot_name}' is not an exported BOBCAT_1.0 symbol")
+            if req_root not in cg_by_name:
+                errors.append(f"Public root '{req_root}' for '{st_name}::{slot_name}' not defined in src/")
+
+        visited_nids: Set[int] = set()
+        bfs_q: List[int] = []
+        for req_root in pub_roots:
+            for nid in cg_by_name.get(req_root, []):
+                if nid not in visited_nids:
+                    visited_nids.add(nid)
+                    bfs_q.append(nid)
+        while bfs_q:
+            cur_nid = bfs_q.pop()
+            for cal_name in cg_nodes[cur_nid][3]:
+                for nxt_nid in cg_by_name.get(cal_name, []):
+                    if nxt_nid not in visited_nids:
+                        visited_nids.add(nxt_nid)
+                        bfs_q.append(nxt_nid)
+
+        reachable_caller_files = {
+            cg_nodes[nid][0]
+            for nid in visited_nids
+            if call_re.search(cg_nodes[nid][2])
+        }
+        if not reachable_caller_files:
+            errors.append(
+                f"UNREACHABLE KERNEL SLOT: '{st_name}::{slot_name}' is not transitively reachable from public_roots {pub_roots}"
+            )
+
         for req_caller in se.get("internal_callers", []):
             if req_caller not in prod_non_kernel or not call_re.search(prod_non_kernel[req_caller]):
                 errors.append(
                     f"Declared internal_caller '{req_caller}' for '{st_name}::{slot_name}' has no live call site"
                 )
-        for req_root in se.get("public_roots", []):
-            if req_root not in exp_txt_syms:
-                errors.append(f"Public root '{req_root}' for '{st_name}::{slot_name}' is not an exported BOBCAT_1.0 symbol")
-            found_root = any(re.search(rf"\b{re.escape(req_root)}\s*\(", body) for body in prod_non_kernel.values())
-            if not found_root:
-                errors.append(f"Public root '{req_root}' for '{st_name}::{slot_name}' not defined in src/")
+            elif req_caller not in reachable_caller_files:
+                errors.append(
+                    f"Declared internal_caller '{req_caller}' for '{st_name}::{slot_name}' is not transitively reachable from public_roots {pub_roots}"
+                )
 
     # 6. Verify-Then-Commit (VTC) structural check in src/core/commit.cpp
     commit_clean = strip_c_comments_and_strings(files["src/core/commit.cpp"])
@@ -3295,6 +3591,27 @@ def run_selftest(repo_root: Path) -> int:
     # Negative source mutations across M0..M3-B (every single mutation must independently force errors!)
     mutations: List[Tuple[str, Callable[[Dict[str, str]], None]]] = [
         ("AGENTS.md anchor tamper", lambda m: m.__setitem__("AGENTS.md", m["AGENTS.md"] + "\ndrift\n")),
+        ("P0-2: anchor.json abi_export_count drift 56->50", lambda m: m.__setitem__(
+            "scripts/anchor.json", m["scripts/anchor.json"].replace('"abi_export_count": 56', '"abi_export_count": 50', 1))),
+        ("A1 P2-1: bobcat.h struct alignment/field drift vs abi/layout.json", lambda m: m.__setitem__(
+            "include/bobcat/bobcat.h",
+            m["include/bobcat/bobcat.h"].replace(
+                "uint32_t uap, flags, coset_mask_lo, coset_mask_hi;",
+                "uint32_t uap, flags; uint64_t coset_mask;",
+                1))),
+        ("A1 P2-1: abi/layout.json offset tamper vs bobcat.h", lambda m: m.__setitem__(
+            "abi/layout.json",
+            m["abi/layout.json"].replace('"coset_mask_hi": 28', '"coset_mask_hi": 32', 1))),
+        ("A1 P2-2: reachability.json byte_offset_lp64 drift", lambda m: m.__setitem__(
+            "scripts/reachability.json",
+            m["scripts/reachability.json"].replace('"byte_offset_lp64": 16', '"byte_offset_lp64": 24', 1))),
+        ("A1 P2-2: reachability.json table_slot_index drift", lambda m: m.__setitem__(
+            "scripts/reachability.json",
+            m["scripts/reachability.json"].replace('"table_slot_index": 2', '"table_slot_index": 99', 1))),
+        ("A1 P2-2: slot moved into unreferenced dead helper in internal_caller", lambda m: m.__setitem__(
+            "src/verify/api.cpp",
+            m["src/verify/api.cpp"].replace("tbl->llr_accumulate(", "(void)(")
+            + "\nstatic void dead_orphan_accum(const bobcat::KernelTable *tbl) noexcept { tbl->llr_accumulate(nullptr, nullptr, nullptr, 0u, 0u); }\n")),
         ("duplicate anchor heading", lambda m: m.__setitem__(
             "AGENTS.md", m["AGENTS.md"] + "\n### Repo Spec Anchor (Compaction-Proof — Edit Only on Explicit User Instruction)\n")),
         ("missing export in bobcat.map", lambda m: m.__setitem__(

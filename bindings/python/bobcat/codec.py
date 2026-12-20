@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import array
 import ctypes
+import operator
 import threading
 from dataclasses import dataclass
 from typing import Iterable, List, Optional, Sequence, Tuple, Union
@@ -278,7 +279,17 @@ class Context:
         if glare_erasure_mask is None:
             msk_buf = None
         elif isinstance(glare_erasure_mask, (list, tuple)):
-            msk_buf = bytes(int(x) & 0xFF for x in glare_erasure_mask)
+            validated_mask = bytearray(len(glare_erasure_mask))
+            for idx_m, x in enumerate(glare_erasure_mask):
+                if isinstance(x, bool):
+                    raise TypeError("glare_erasure_mask elements must be int in 0..255, not bool")
+                iv = operator.index(x)
+                if iv < 0 or iv > 255:
+                    raise BobcatInvalidArgError(
+                        f"glare_erasure_mask[{idx_m}]={iv} out of valid uint8 range 0..255"
+                    )
+                validated_mask[idx_m] = iv
+            msk_buf = bytes(validated_mask)
         else:
             msk_buf = glare_erasure_mask
         self.llr_accumulate_into(accum, frm_buf, confidence_weight, msk_buf)
@@ -919,16 +930,32 @@ class ShortBatchDecoded:
         return {k: getattr(self, k) for k in self._DICT_KEYS}
 
 
+_MAX_SHORT_BATCH_LOOKS = 1_048_576
+
+
+def _coerce_looks_int(looks: object) -> int:
+    if isinstance(looks, bool):
+        raise TypeError("looks must be an integer, not bool")
+    n = operator.index(looks)  # type: ignore[arg-type]
+    if n < 1 or n > _MAX_SHORT_BATCH_LOOKS:
+        raise BobcatInvalidArgError(f"looks={n} must be in 1..{_MAX_SHORT_BATCH_LOOKS}")
+    return n
+
+
 def _prepare_batch_llrs(
     llrs: Union[BufferLike, Sequence[int], Sequence[Sequence[int]]],
     codeword_bits: int,
     llr_width: Optional[int],
     looks: Optional[int],
 ) -> Tuple[BufferLike, int, int]:
+    req_looks: Optional[int] = None if looks is None else _coerce_looks_int(looks)
+
     # Support 1D/2D PEP 3118 buffers (array, memoryview, numpy ndarray) and nested Python sequences
     if not isinstance(llrs, (list, tuple)):
         convert_u8 = False
         with memoryview(llrs) as mv:
+            if mv.ndim > 2:
+                raise BobcatInvalidArgError(f"llrs buffer ndim={mv.ndim} exceeds 2D")
             fmt = mv.format
             if fmt == "b":
                 inferred_w = 8
@@ -942,49 +969,87 @@ def _prepare_batch_llrs(
             else:
                 raise TypeError(f"llrs buffer format must be int8 ('b') or int16 ('h'), got {fmt!r}")
             if not convert_u8:
-                w = inferred_w if llr_width is None else int(llr_width)
+                if llr_width is None:
+                    w = inferred_w
+                else:
+                    if isinstance(llr_width, bool):
+                        raise TypeError("llr_width must be 8 or 16, not bool")
+                    w = operator.index(llr_width)
                 if w != inferred_w:
                     raise TypeError(f"llr_width={w} mismatches buffer dtype format {fmt!r}")
                 item_b = 1 if w == 8 else 2
                 total_elems = mv.nbytes // item_b
-                if looks is None:
-                    if mv.ndim == 2:
-                        if mv.shape[1] != codeword_bits:
-                            raise BobcatInvalidArgError(
-                                f"2D llrs second dimension {mv.shape[1]} != codeword_bits {codeword_bits}"
-                            )
-                        n_looks = int(mv.shape[0])
-                    else:
-                        if total_elems == 0 or (total_elems % codeword_bits) != 0:
-                            raise BobcatInvalidArgError(
-                                f"llrs element count {total_elems} is not a positive multiple of codeword_bits {codeword_bits}"
-                            )
-                        n_looks = total_elems // codeword_bits
+                if mv.ndim == 2:
+                    if mv.shape[1] != codeword_bits:
+                        raise BobcatInvalidArgError(
+                            f"2D llrs second dimension {mv.shape[1]} != codeword_bits {codeword_bits}"
+                        )
+                    rows_2d = int(mv.shape[0])
+                    if req_looks is not None and rows_2d != req_looks:
+                        raise BobcatInvalidArgError(
+                            f"2D llrs row count {rows_2d} != requested looks {req_looks}"
+                        )
+                    n_looks = rows_2d
+                elif req_looks is None:
+                    if total_elems == 0 or (total_elems % codeword_bits) != 0:
+                        raise BobcatInvalidArgError(
+                            f"llrs element count {total_elems} is not a positive multiple of codeword_bits {codeword_bits}"
+                        )
+                    n_looks = total_elems // codeword_bits
                 else:
-                    n_looks = int(looks)
+                    n_looks = req_looks
+                if n_looks < 1 or n_looks > _MAX_SHORT_BATCH_LOOKS:
+                    raise BobcatInvalidArgError(f"looks={n_looks} must be in 1..{_MAX_SHORT_BATCH_LOOKS}")
+                if total_elems != n_looks * codeword_bits:
+                    raise BobcatInvalidArgError(
+                        f"llrs element count {total_elems} != looks * codeword_bits ({n_looks * codeword_bits})"
+                    )
         if convert_u8:
             arr8 = array.array("b")
             arr8.frombytes(bytes(llrs))
-            return _prepare_batch_llrs(arr8, codeword_bits, 8, looks)
+            return _prepare_batch_llrs(arr8, codeword_bits, 8, req_looks)
         return llrs, w, n_looks
 
-    w = 16 if llr_width is None else int(llr_width)
+    if llr_width is None:
+        w = 16
+    else:
+        if isinstance(llr_width, bool):
+            raise TypeError("llr_width must be 8 or 16, not bool")
+        w = operator.index(llr_width)
+    if w not in (8, 16):
+        raise BobcatInvalidArgError(f"llr_width must be 8 or 16, got {w}")
     code = "b" if w == 8 else "h"
     if len(llrs) > 0 and isinstance(llrs[0], (list, tuple, array.array, bytes, bytearray, memoryview)):
-        n_looks = len(llrs) if looks is None else int(looks)
+        n_rows = len(llrs)
+        if n_rows < 1 or n_rows > _MAX_SHORT_BATCH_LOOKS:
+            raise BobcatInvalidArgError(f"2D llrs row count {n_rows} must be in 1..{_MAX_SHORT_BATCH_LOOKS}")
+        if req_looks is not None and n_rows != req_looks:
+            raise BobcatInvalidArgError(f"2D llrs row count {n_rows} != requested looks {req_looks}")
         flat = array.array(code)
-        for row in llrs:
+        for r_idx, row in enumerate(llrs):
+            if not isinstance(row, (list, tuple, array.array, bytes, bytearray, memoryview)):
+                raise TypeError(f"2D llrs row {r_idx} is not a sequence or buffer")
+            if len(row) != codeword_bits:
+                raise BobcatInvalidArgError(
+                    f"ragged 2D llrs row {r_idx} has length {len(row)} != codeword_bits {codeword_bits}"
+                )
             flat.extend(row)  # type: ignore[arg-type]
-        return flat, w, n_looks
+        return flat, w, n_rows
     flat1d = array.array(code, llrs)  # type: ignore[arg-type]
-    if looks is None:
+    if req_looks is None:
         if len(flat1d) == 0 or (len(flat1d) % codeword_bits) != 0:
             raise BobcatInvalidArgError(
                 f"llrs length {len(flat1d)} is not a positive multiple of codeword_bits {codeword_bits}"
             )
         n_looks = len(flat1d) // codeword_bits
     else:
-        n_looks = int(looks)
+        n_looks = req_looks
+    if n_looks < 1 or n_looks > _MAX_SHORT_BATCH_LOOKS:
+        raise BobcatInvalidArgError(f"looks={n_looks} must be in 1..{_MAX_SHORT_BATCH_LOOKS}")
+    if len(flat1d) != n_looks * codeword_bits:
+        raise BobcatInvalidArgError(
+            f"llrs length {len(flat1d)} != looks * codeword_bits ({n_looks * codeword_bits})"
+        )
     return flat1d, w, n_looks
 
 
@@ -1026,12 +1091,14 @@ class GolayShort:
         raw.algorithm = _u32(int(algorithm), "algorithm")
         raw.uap = _u32(uap, "uap")
         raw.flags = _u32(int(flags), "flags")
-        raw.coset_mask = _u64(coset_mask, "coset_mask")
+        mask64 = _u64(coset_mask, "coset_mask")
+        raw.coset_mask_lo = mask64 & 0xFFFFFFFF
+        raw.coset_mask_hi = (mask64 >> 32) & 0xFFFFFFFF
         self._ctx = ctx
         self._profile = int(raw.profile)
         self._algorithm = int(raw.algorithm)
         self._flags = int(raw.flags)
-        self._coset_mask = int(raw.coset_mask)
+        self._coset_mask = mask64
         self._params_c = raw
         self._params_bytes = ctypes.string_at(ctypes.addressof(raw), ctypes.sizeof(raw))
         self._default_policy = policy if policy is not None else VerifyPolicy()
@@ -2080,7 +2147,7 @@ class Osd:
 
 
 # ---------------------------------------------------------------------------
-# M3-A & M3-B Hooks (Exports 31–50: LdpcHf, VaraHf, Adsb, Ble, Rfid)
+# M3-A & M3-B Hooks (Exports 35–56: LdpcHf, VaraHf, Adsb, Ble, Rfid)
 # ---------------------------------------------------------------------------
 
 
@@ -2490,7 +2557,7 @@ class Ble:
 
 
 class Rfid:
-    """EPC Gen2 UHF RFID FM0/Miller receiver adapter (exports 49–50)."""
+    """EPC Gen2 UHF RFID FM0/Miller receiver adapter (exports 54–56)."""
 
     __slots__ = ("_ctx", "_params_c", "_params_bytes", "_default_policy")
 
@@ -2642,7 +2709,7 @@ def short_decode_batch(
         llrs = rem[0]
         if looks is not None:
             raise TypeError("looks passed both positionally and by keyword")
-        looks = int(rem[1])  # type: ignore[arg-type]
+        looks = _coerce_looks_int(rem[1])
     else:
         raise TypeError("short_decode_batch expects (llrs[, looks], ...) or (ctx, llrs[, looks], ...)")
     codec = GolayShort(c, profile, algorithm, uap=uap, flags=flags, coset_mask=coset_mask, policy=policy)

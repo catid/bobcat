@@ -42,9 +42,9 @@ e_{c,v}^{\mathrm{new}}
 m_{\mathrm{other}}(v) = \begin{cases} m_2, & v = v^\star, \\ m_1, & v \ne v^\star. \end{cases}
 ```
 
-3. **Unclipped Total Update:** Update every neighbor total in signed 16-bit integers using the unclipped delta $`T_v \leftarrow T_v - e_{c,v}^{\mathrm{old}} + e_{c,v}^{\mathrm{new}}`$. Across all 22 graphs, the maximum variable degree is $`54`$ (in `H_1024_2048_4f`), so unshortened totals satisfy $`\lvert T_v \rvert \le 127 + 54 \cdot 127 = 6985`$ and `-16384`-pinned shortened FreeDV variables stay inside $`[-16384 - 54 \cdot 127,\; 6985] = [-23242,\; 6985] \subset [-32768,\; 32767]`$ without `int16_t` overflow (`BobcatBounds.minsum_layer_bounded`). Full syndrome and outer CRC/syntax checks run after every iteration (`iterations` $`\in [1, 32]`$, default `25`).
+3. **Unclipped Total Update:** Update every neighbor total in signed 16-bit integers using the unclipped delta $`T_v \leftarrow T_v - e_{c,v}^{\mathrm{old}} + e_{c,v}^{\mathrm{new}}`$. Across the 22 LDPC profiles sharing 16 parent graphs, the maximum variable degree is $`54`$ (in `H_1024_2048_4f`), so unshortened totals satisfy $`\lvert T_v \rvert \le 127 + 54 \cdot 127 = 6985`$ and `-16384`-pinned shortened FreeDV variables stay inside $`[-16384 - 54 \cdot 127,\; 6985] = [-23242,\; 6985] \subset [-32768,\; 32767]`$ without `int16_t` overflow (`BobcatBounds.minsum_layer_bounded`). Full syndrome and outer CRC/syntax checks run after every iteration (`iterations` $`\in [1, 32]`$, default `25`).
 
-### 1.2 The 22 Pinned LDPC Profiles & FreeDV Shortening (Theorem `54`)
+### 1.2 The 22 Pinned LDPC Profiles (16 Parent Graphs) & FreeDV Shortening (Theorem `54`)
 
 Every native graph (`IDs 1..16`) satisfies $`\mathrm{rank}(H) = n - k`$, $`\mathrm{rank}(G) = k`$, and $`G H^{\mathsf{T}} = 0`$ over $`\mathbb{F}_2`$ (`BobcatBounds.ldpc_systematic_kernel`). Large sparse matrices (`IDs 12–16`, up to `25,474` check edges) reside strictly in read-only CSR tables without expanding dense generators into caller workspaces.
 
@@ -161,7 +161,7 @@ D_{\mathrm{merged}}(b)
 - **Exact $`d_{\min} = 6`$ (`28–29`):** Explicit zero-syndrome witness support `[0, 1, 34, 57, 81, 107]` has weight `6`; exhaustively there are $`A_6 = 224`$ weight-6 codewords, generating $`2240`$ unordered triple collisions and leaving only $`225{,}685`$ occupied syndrome residues out of $`\binom{112}{3} = 227{,}920`$ triples.
 - **Provable 3-Error Ambiguity (`30`):** Splitting any weight-6 codeword into two disjoint triples yields a received vector equidistant (Hamming distance `3`) from `0` and that codeword—proving blind 3-error hard repair is mathematically ill-posed.
 
-Accordingly, `bobcat_adsb_decode` is **default-disabled** (requiring `BOBCAT_EXPERIMENTAL_ADSB` on **both** context and params, setting `BOBCAT_V_EXPERIMENTAL`), enforces `fa_bits >= 24`, `odds_bits >= 10`, independent `TRACK` confirmation whenever $`\ge 2`$ bits change, coherent PPM sum-band validation ($`\ge 96`$ of `112` Q12 sums $`a + b \in [2048, 6144]`$ outside bursts + 16-half-slot preamble `1010000101000000`), and restricted affine elimination over either the 14 least reliable columns or a declared contiguous 1–16 bit burst (nullity $`\le 6`$, $`\le 64`$ affine words, $`\le 4`$ non-burst flips, full 24-column solve prohibited).
+Accordingly, `bobcat_adsb_encode` (11-byte `DF17` or `DF18` `CF = 0` -> 14-byte wire frame) and `bobcat_adsb_decode` are **default-disabled** (requiring `BOBCAT_EXPERIMENTAL_ADSB` on **both** context and params, setting `BOBCAT_V_EXPERIMENTAL`), enforces `fa_bits >= 24`, `odds_bits >= 10`, independent `TRACK` confirmation whenever $`\ge 2`$ bits change, coherent PPM sum-band validation ($`\ge 96`$ of `112` Q12 sums $`a + b \in [2048, 6144]`$ outside bursts + 16-half-slot preamble `1010000101000000`), and restricted affine elimination over either the 14 least reliable columns or a declared contiguous 1–16 bit burst (nullity $`\le 6`$, $`\le 64`$ affine words, $`\le 4`$ non-burst flips, full 24-column solve prohibited).
 
 ### 4.2 BLE Coded PHY (`S = 2, 8`) & RFID Gen2 (`EPC`, `Query`)
 

@@ -70,11 +70,12 @@
       "sizeof_lp64": 32
     },
     "bobcat_golay_short_params_t": {
-      "alignof_lp64": 8,
+      "alignof_lp64": 4,
       "offsets": {
         "abi_version": 4,
         "algorithm": 12,
-        "coset_mask": 24,
+        "coset_mask_hi": 28,
+        "coset_mask_lo": 24,
         "flags": 20,
         "profile": 8,
         "struct_bytes": 0,

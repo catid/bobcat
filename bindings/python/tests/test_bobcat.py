@@ -99,11 +99,11 @@ def _bits_to_llrs(packed: bytes, n_bits: int, mag: int = 1536, width: int = 16) 
 
 
 # ---------------------------------------------------------------------------
-# 1. ABI, 50-symbol header parity, version, ISA & Context lifecycle
+# 1. ABI, 56-symbol header parity, version, ISA & Context lifecycle
 # ---------------------------------------------------------------------------
 
 
-def test_abi_and_50_symbol_header_parity() -> None:
+def test_abi_and_56_symbol_header_parity() -> None:
     assert bobcat.abi_version() == bobcat.BOBCAT_ABI_VERSION == 0x00010000
     assert bobcat.workspace_alignment() == 64
     assert bobcat.version_string().startswith("1.0.")
@@ -2326,7 +2326,8 @@ def test_r3_p0_07_08_and_p1_08_09_python_ext_hardening() -> None:
         # 4. R3-P0-08: Deterministic 24-thread Barrier(24) saturation of the 16-slot static .bss raw scratch pool
         #    proving immediate non-blocking ERR_BAD_STATE busy return and full 16/16 slot recovery afterward!
         sat_words = 1024
-        sat_rs = bobcat.Rs1b.qr_v1h(ctx, policy=bobcat.VerifyPolicy(odds_bits=8, looks=sat_words))
+        sat_ctx = bobcat.Context(bobcat.Isa.SCALAR)
+        sat_rs = bobcat.Rs1b.qr_v1h(sat_ctx, policy=bobcat.VerifyPolicy(odds_bits=8, looks=sat_words))
         sat_msg = bytes((i * 17 + 3) & 0xFF for i in range(sat_words * sat_rs.k))
         sat_cws = sat_rs.encode(sat_msg, words=sat_words)
         sat_llrs = array.array("h", [0]) * (sat_words * sat_rs.n * 8)
@@ -2411,6 +2412,7 @@ def test_r3_p0_07_08_and_p1_08_09_python_ext_hardening() -> None:
         finally:
             for mv in sat_views:
                 mv.release()
+            sat_ctx.close()
 
         # 5. R3-P0-01 & R3-P0-03: Default 0 dB (1048576) policy and 8-bit Q3 width MUST fail closed under TAIL_CELL
         pol_0db = _cell_policy(_CELL_RS26_L1, es_n0_q20=1048576, sigma2_q20=524288)
@@ -3012,8 +3014,13 @@ def test_top_level_optical_batch_coset_polarity_and_llr_stacker() -> None:
                     v = -v // 4
                 sweep[s * 24 + j] = v
         else:
+            bg_cw = bytearray(cw)
+            bg_cw[0] ^= 0xE0
+            f3 = 3 + (s % 21)
+            bg_cw[f3 >> 3] ^= 1 << (7 - (f3 & 7))
+            bg_llr = _bits_to_llrs(bytes(bg_cw), 24, mag=88, width=8)
             for j in range(24):
-                sweep[s * 24 + j] = ((s + j) % 5) - 2
+                sweep[s * 24 + j] = bg_llr[j]
 
     ref8 = array.array("b", [96] * 32)
     pol = bobcat.VerifyPolicy(fa_bits=24, odds_bits=8, looks=1)
@@ -3118,9 +3125,13 @@ def test_qr_header_adsb_and_rfid_symmetry_encoders() -> None:
         enc_df17 = adsb.encode(expected_df17[:11])
         assert enc_df17 == expected_df17
 
+        assert enc_df17 == bytes.fromhex("8dabcdef58c382d690c8ac448fa7")
+        df18_11b = bytes.fromhex("90abcdef58c382d690c8ac")
+        assert adsb.encode(df18_11b) == bytes.fromhex("90abcdef58c382d690c8ac398352")
+
         df11_4b = bytes([0x59, 0xAB, 0xCD, 0xEF])
-        enc_df11 = adsb.encode(df11_4b)
-        assert len(enc_df11) == 7 and enc_df11[:4] == df11_4b
+        with pytest.raises(bobcat.BobcatInvalidArgError):
+            adsb.encode(df11_4b)
 
         # 3. Rfid.encode: QUERY (22-bit CRC-5) + EPC (FM0 & MILLER) round-trip
         rfid_pol = bobcat.VerifyPolicy(fa_bits=20, odds_bits=10, looks=1)
@@ -3140,3 +3151,244 @@ def test_qr_header_adsb_and_rfid_symmetry_encoders() -> None:
                 rep = bobcat.Result()
                 rfid_e.decode_into(llrs, ws, out14, rep, 16, rfid_pol, ref16, 16)
                 assert bytes(out14) == epc14 and rep.accepted
+
+
+def test_r2_short_batch_bayesian_validation_and_direct_ctypes_parity() -> None:
+    # 1. Exact QR Format & QR Version wire KATs + short profiles 9 & 10 round-trip + invalid version rejection
+    assert bobcat.short_encode(0, profile=bobcat.ShortProfile.QR_FORMAT) == bytes.fromhex("a824")
+    assert bobcat.short_encode(7, profile=bobcat.ShortProfile.QR_VERSION) == bytes.fromhex("1f2500")
+    assert bobcat.short_encode(1, profile=bobcat.ShortProfile.M17, coset_mask=0) == bytes.fromhex("0018eb")
+    assert bobcat.short_encode(1, profile=bobcat.ShortProfile.M17, coset_mask=1) == bytes.fromhex("8018eb")
+
+    with bobcat.Context(flags=bobcat.BOBCAT_EXPERIMENTAL_ADSB) as ctx:
+        qfmt2 = bobcat.QrHeader(ctx, bobcat.QrProfile.FORMAT, copies=2)
+        assert qfmt2.encode(0) == bytes.fromhex("a8255048")
+        qver2 = bobcat.QrHeader(ctx, bobcat.QrProfile.VERSION, copies=2)
+        assert qver2.encode(7) == bytes.fromhex("1f2507c940")
+
+        for bad_ver in (0, 6, 41):
+            g_qrv = bobcat.GolayShort(ctx, bobcat.ShortProfile.QR_VERSION)
+            with pytest.raises(bobcat.BobcatInvalidArgError):
+                g_qrv.encode(bytes([bad_ver << 2]))
+
+        # Short profiles 9 & 10 hard/soft/batch round-trip
+        ref16 = array.array("h", [2400] * 32)
+        pol_q = bobcat.VerifyPolicy(fa_bits=20, odds_bits=6, looks=1)
+        for prof, msg_b, nbits in (
+            (bobcat.ShortProfile.QR_FORMAT, bytes([13 << 3]), 15),
+            (bobcat.ShortProfile.QR_VERSION, bytes([21 << 2]), 18),
+        ):
+            gs = bobcat.GolayShort(ctx, prof, policy=pol_q)
+            cw = gs.encode(msg_b)
+            dec_h, rep_h = gs.decode(cw)
+            assert dec_h == msg_b and rep_h.corrected == 0
+            llr = _bits_to_llrs(cw, nbits, mag=2600)
+            dec_s, rep_s = gs.decode_soft(llr, policy=pol_q, reference_llrs=ref16)
+            assert dec_s == msg_b and rep_s.accepted
+
+        # 2. P0-4: 2-look tied QR Format 0 vs QR Format 1 MUST fail closed (log_post_ratio <= 0)
+        cw_f0 = bobcat.short_encode(0, profile=bobcat.ShortProfile.QR_FORMAT)
+        cw_f1 = bobcat.short_encode(1, profile=bobcat.ShortProfile.QR_FORMAT)
+        tied_2look = _bits_to_llrs(cw_f0, 15, mag=4096) + _bits_to_llrs(cw_f1, 15, mag=4096)
+        with pytest.raises(bobcat.BobcatRejectedError):
+            bobcat.short_decode_batch(
+                tied_2look,
+                looks=2,
+                profile=bobcat.ShortProfile.QR_FORMAT,
+                policy=bobcat.VerifyPolicy(fa_bits=20, odds_bits=1, looks=1),
+                reference_llrs=ref16,
+            )
+
+        # 3. P0-5 & P1-3: Class B QR_VERSION 7 POLARITY_INVARIANT joint prior & runner-up margin 24576
+        cw_v7 = bobcat.short_encode(7, profile=bobcat.ShortProfile.QR_VERSION)
+        llr_v7 = _bits_to_llrs(cw_v7, 18, mag=4096)
+        ref10 = array.array("h", [4096] * 10)
+        with pytest.raises(bobcat.BobcatRejectedError):
+            bobcat.short_decode_batch(
+                llr_v7,
+                looks=1,
+                profile=bobcat.ShortProfile.QR_VERSION,
+                flags=bobcat.ShortFlag.POLARITY_INVARIANT,
+                policy=bobcat.VerifyPolicy(fa_bits=20, odds_bits=22, looks=1),
+                reference_llrs=ref10,
+            )
+        ok_v7 = bobcat.short_decode_batch(
+            llr_v7,
+            looks=1,
+            profile=bobcat.ShortProfile.QR_VERSION,
+            flags=bobcat.ShortFlag.POLARITY_INVARIANT,
+            policy=bobcat.VerifyPolicy(fa_bits=20, odds_bits=21, looks=1),
+            reference_llrs=ref10,
+            return_looks=True,
+        )
+        assert ok_v7.accepted and ok_v7.msg == 7
+        assert ok_v7.report.second_metric == 24576 and ok_v7.llr_margin == 24576
+        assert ok_v7.looks is not None and ok_v7.looks[0].second_metric == 24576
+
+        # 4. P1-7: Bonferroni effective_looks NP acceptance/rejection boundary (64 looks * 2 pol = 128 -> J=7 bits)
+        cw_m17 = bobcat.short_encode(42, profile=bobcat.ShortProfile.M17, flags=bobcat.ShortFlag.POLARITY_INVARIANT)
+        bonf_sweep = array.array("h")
+        for s in range(64):
+            if s == 11:
+                bonf_sweep.extend(_bits_to_llrs(cw_m17, 24, mag=4096))
+            else:
+                bg = bytearray(cw_m17)
+                bg[0] ^= 0xE0
+                bg[(3 + (s % 21)) >> 3] ^= 1 << (7 - ((3 + (s % 21)) & 7))
+                bonf_sweep.extend(_bits_to_llrs(bytes(bg), 24, mag=3200))
+        ref12 = array.array("h", [4096] * 16)
+        ok_bonf = bobcat.short_decode_batch(
+            bonf_sweep,
+            looks=64,
+            profile=bobcat.ShortProfile.M17,
+            flags=bobcat.ShortFlag.POLARITY_INVARIANT,
+            policy=bobcat.VerifyPolicy(fa_bits=20, odds_bits=6, looks=1),
+            reference_llrs=ref12,
+        )
+        assert ok_bonf.accepted and ok_bonf.effective_looks == 128 and ok_bonf.hypothesis_index == 11
+        with pytest.raises(bobcat.BobcatRejectedError):
+            bobcat.short_decode_batch(
+                bonf_sweep,
+                looks=64,
+                profile=bobcat.ShortProfile.M17,
+                flags=bobcat.ShortFlag.POLARITY_INVARIANT,
+                policy=bobcat.VerifyPolicy(fa_bits=22, odds_bits=6, looks=1),
+                reference_llrs=ref12,
+            )
+
+        # 5. P0-8: try_decode_batch_into MUST NOT mutate ShortBatchResult on rejection
+        gs_m17 = bobcat.GolayShort(ctx, bobcat.ShortProfile.M17, flags=bobcat.ShortFlag.POLARITY_INVARIANT)
+        pre_rep = bobcat.ShortBatchResult()
+        out_ok = bytearray(2)
+        with gs_m17.new_workspace() as ws:
+            assert gs_m17.try_decode_batch_into(
+                bonf_sweep, 64, ws, out_ok, pre_rep, 16,
+                bobcat.VerifyPolicy(fa_bits=20, odds_bits=6, looks=1), ref12, 16
+            ) == 0
+            snap_before = (
+                pre_rep.accepted,
+                pre_rep.hypothesis_index,
+                pre_rep.best_metric,
+                pre_rep.second_metric,
+                pre_rep.llr_margin,
+                pre_rep.effective_looks,
+                pre_rep.log_post_ratio,
+            )
+            bad_out = bytearray(b"\xAA\x55")
+            rc_rej = gs_m17.try_decode_batch_into(
+                bonf_sweep, 64, ws, bad_out, pre_rep, 16,
+                bobcat.VerifyPolicy(fa_bits=22, odds_bits=6, looks=1), ref12, 16
+            )
+            assert rc_rej == int(bobcat.Status.ERR_REJECTED_UNVERIFIED)
+            assert bytes(bad_out) == b"\xAA\x55"
+            snap_after = (
+                pre_rep.accepted,
+                pre_rep.hypothesis_index,
+                pre_rep.best_metric,
+                pre_rep.second_metric,
+                pre_rep.llr_margin,
+                pre_rep.effective_looks,
+                pre_rep.log_post_ratio,
+            )
+            assert snap_after == snap_before
+
+        # 6. P1-5, P1-6, B P2-2: looks & 2D ragged & glare_erasure_mask strict validation
+        for bad_looks in (0, -3, 1_048_577, 10**12):
+            with pytest.raises(bobcat.BobcatInvalidArgError):
+                bobcat.short_decode_batch(llr_v7, looks=bad_looks, profile=bobcat.ShortProfile.QR_VERSION, return_looks=True)
+        for bad_type_looks in (1.9, True, False):
+            with pytest.raises(TypeError):
+                bobcat.short_decode_batch(llr_v7, bad_type_looks, profile=bobcat.ShortProfile.QR_VERSION)  # type: ignore[arg-type]
+        with pytest.raises(bobcat.BobcatInvalidArgError):
+            bobcat.short_decode_batch([[1000] * 23, [1000] * 25], profile=bobcat.ShortProfile.M17)
+        with pytest.raises(bobcat.BobcatInvalidArgError):
+            bobcat.short_decode_batch([[1000] * 24, [1000] * 24], looks=1, profile=bobcat.ShortProfile.M17)
+
+        acc = array.array("h", [0, 0, 0, 0])
+        frm = array.array("b", [10, -10, 20, -20])
+        with pytest.raises(bobcat.BobcatInvalidArgError):
+            ctx.llr_accumulate(acc, frm, glare_erasure_mask=[-1, 0, 0, 0])
+        with pytest.raises(bobcat.BobcatInvalidArgError):
+            ctx.llr_accumulate(acc, frm, glare_erasure_mask=[0, 256, 0, 0])
+        with pytest.raises(TypeError):
+            ctx.llr_accumulate(acc, frm, glare_erasure_mask=[True, 0, 0, 0])  # type: ignore[list-item]
+
+        # 7. B P2-6: Direct _ffi.lib ctypes parity across all 6 new C99 functions
+        import ctypes
+        ffi = bobcat._ffi
+        c_ctx = ffi.ContextC()
+        assert ffi.lib.bobcat_context_init(
+            ctypes.byref(c_ctx), ctypes.sizeof(c_ctx), int(bobcat.Isa.AUTO), int(bobcat.BOBCAT_EXPERIMENTAL_ADSB)
+        ) == 0
+        c_acc = (ctypes.c_int16 * 4)(100, -100, 50, -50)
+        c_frm = (ctypes.c_int8 * 4)(10, 20, -30, 40)
+        c_msk = (ctypes.c_uint8 * 4)(0, 1, 0, 0)
+        assert ffi.lib.bobcat_llr_accumulate(ctypes.byref(c_ctx), c_acc, c_frm, c_msk, 4, 2) == 0
+        assert list(c_acc) == [120, -100, -10, 30]
+        c_fin = (ctypes.c_int8 * 4)()
+        assert ffi.lib.bobcat_llr_finalize_i8(ctypes.byref(c_ctx), c_acc, c_fin, 4) == 0
+        assert list(c_fin) == [120, -100, -10, 30]
+
+        ws_buf = (ctypes.c_uint8 * (524288 + 64))()
+        ws_addr = (ctypes.addressof(ws_buf) + 63) & ~63
+        c_ws = ffi.RwSpanC(ctypes.c_void_p(ws_addr), 524288)
+
+        c_qp = ffi.QrHeaderParamsC(ctypes.sizeof(ffi.QrHeaderParamsC), bobcat.BOBCAT_ABI_VERSION, int(bobcat.QrProfile.FORMAT), 1)
+        c_qout = (ctypes.c_uint8 * 2)()
+        assert ffi.lib.bobcat_qr_header_encode(
+            ctypes.byref(c_ctx), ctypes.byref(c_qp), 0, c_ws, ffi.RwSpanC(ctypes.cast(c_qout, ctypes.c_void_p), 2)
+        ) == 0
+        assert bytes(c_qout) == bytes.fromhex("a824")
+
+        c_ap = ffi.AdsbParamsC(
+            ctypes.sizeof(ffi.AdsbParamsC), bobcat.BOBCAT_ABI_VERSION, int(bobcat.BOBCAT_EXPERIMENTAL_ADSB),
+            0xFFFFFFFF, 0, 0xFFFFFFFF, 0, 0
+        )
+        df17_pay = (ctypes.c_uint8 * 11).from_buffer_copy(bytes.fromhex("8dabcdef58c382d690c8ac"))
+        c_aout = (ctypes.c_uint8 * 14)()
+        assert ffi.lib.bobcat_adsb_encode(
+            ctypes.byref(c_ctx), ctypes.byref(c_ap),
+            ffi.RoSpanC(ctypes.cast(df17_pay, ctypes.c_void_p), 11), c_ws,
+            ffi.RwSpanC(ctypes.cast(c_aout, ctypes.c_void_p), 14)
+        ) == 0
+        assert bytes(c_aout) == bytes.fromhex("8dabcdef58c382d690c8ac448fa7")
+
+        c_rp = ffi.RfidParamsC()
+        c_rp.struct_bytes = ctypes.sizeof(c_rp)
+        c_rp.abi_version = bobcat.BOBCAT_ABI_VERSION
+        c_rp.profile = int(bobcat.RfidProfile.QUERY)
+        c_rp.line.struct_bytes = ctypes.sizeof(c_rp.line)
+        c_rp.line.abi_version = bobcat.BOBCAT_ABI_VERSION
+        rf_pay = (ctypes.c_uint8 * 3)(0x80, 0x00, 0x00)
+        c_rout = (ctypes.c_uint8 * 3)()
+        assert ffi.lib.bobcat_rfid_encode(
+            ctypes.byref(c_ctx), ctypes.byref(c_rp),
+            ffi.RoSpanC(ctypes.cast(rf_pay, ctypes.c_void_p), 3), c_ws,
+            ffi.RwSpanC(ctypes.cast(c_rout, ctypes.c_void_p), 3)
+        ) == 0
+        assert bytes(c_rout) == b"\x80\x00\x40"
+
+        c_gp = ffi.GolayShortParamsC(
+            ctypes.sizeof(ffi.GolayShortParamsC), bobcat.BOBCAT_ABI_VERSION,
+            int(bobcat.ShortProfile.QR_FORMAT), int(bobcat.ShortAlgorithm.ML), 0, 0, 0, 0
+        )
+        c_pol = ffi.VerifyPolicyC()
+        assert ffi.lib.bobcat_verify_policy_init(ctypes.byref(c_pol), ctypes.sizeof(c_pol)) == 0
+        c_pol.fa_bits = 20
+        c_pol.odds_bits = 4
+        q0_llrs = (ctypes.c_int16 * 15)(*_bits_to_llrs(bytes.fromhex("a824"), 15, mag=3200))
+        c_ref = (ctypes.c_int16 * 16)(*([3200] * 16))
+        c_rx = ffi.RxC(
+            ctypes.pointer(c_pol),
+            ffi.LlrSpanC(ctypes.cast(q0_llrs, ctypes.c_void_p), 15, 16, 0),
+            ffi.LlrSpanC(ctypes.cast(c_ref, ctypes.c_void_p), 16, 16, 0),
+        )
+        c_sout = (ctypes.c_uint8 * 1)(0xEE)
+        c_srep = ffi.ShortBatchResultC()
+        c_slook = ffi.ShortLookC()
+        assert ffi.lib.bobcat_short_decode_batch(
+            ctypes.byref(c_ctx), ctypes.byref(c_gp), ctypes.byref(c_rx), 1, c_ws,
+            ffi.RwSpanC(ctypes.cast(c_sout, ctypes.c_void_p), 1),
+            ctypes.byref(c_srep), ctypes.byref(c_slook), 1
+        ) == 0
+        assert c_sout[0] == 0 and c_srep.verify.accepted == 1

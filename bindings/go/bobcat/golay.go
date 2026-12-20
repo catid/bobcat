@@ -52,7 +52,8 @@ func (p GolayShortParams) toC() C.bobcat_golay_short_params_t {
 	raw.algorithm = C.uint32_t(p.Algorithm)
 	raw.uap = C.uint32_t(p.UAP)
 	raw.flags = C.uint32_t(p.Flags)
-	raw.coset_mask = C.uint64_t(p.CosetMask)
+	raw.coset_mask_lo = C.uint32_t(p.CosetMask)
+	raw.coset_mask_hi = C.uint32_t(p.CosetMask >> 32)
 	return raw
 }
 
@@ -318,7 +319,7 @@ func (c *Context) ShortDecodeBatch(
 	if c == nil || c.state == nil || ws == nil || ws.state == nil {
 		return ShortBatchResult{}, ErrBadState
 	}
-	if looks < 1 {
+	if looks < 1 || looks > maxShortBatchLooks {
 		return ShortBatchResult{}, ErrInvalidArg
 	}
 	reqData, _, reqBits, ok := golayShortGeometry(p.Profile)
@@ -326,7 +327,7 @@ func (c *Context) ShortDecodeBatch(
 		return ShortBatchResult{}, ErrUnsupportedProfile
 	}
 	dataPtr, dataCount, dataWidth, err := rx.Data.raw()
-	if err != nil || int(dataCount) != looks*reqBits {
+	if err != nil || uint64(dataCount) != uint64(looks)*uint64(reqBits) {
 		return ShortBatchResult{}, ErrInvalidArg
 	}
 	refPtr, refCount, refWidth, err := rx.Reference.raw()
@@ -361,10 +362,10 @@ func (c *Context) ShortDecodeBatch(
 	var cLooksPtr *C.bobcat_short_look_t
 	var cLooksCnt C.size_t
 	if lookReports != nil {
-		cLooksPtr, err = wst.ensureShortLooksLocked(looks)
-		if err != nil {
-			return ShortBatchResult{}, err
+		if wst.shortLooks == nil || looks > wst.shortLooksCap {
+			return ShortBatchResult{}, ErrWorkspaceTooSmall
 		}
+		cLooksPtr = wst.shortLooks
 		cLooksCnt = C.size_t(looks)
 	}
 

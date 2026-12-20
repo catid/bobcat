@@ -196,12 +196,30 @@ enum {
 };
 /* uap selects the 8-bit session UAP on BT_HEC, BOBCAT_TC63_IGNORE_FILLER on
  * TC63 (0 enforces strict 0x05 filler), and must be 0 on all other profiles.
- * coset_mask bit i ((coset_mask >> i) & 1) flips chronological wire bit i. */
+ * Split 32-bit coset_mask_{lo,hi} preserves 4-byte BOBCAT_1.0 struct alignment;
+ * bit i (((coset_mask >> i) & 1) != 0) flips chronological wire bit i.
+ * BOBCAT_SHORT_QR_{FORMAT,VERSION} consume 15 or 18 pre-combined per-bit LLRs
+ * (sum repeated physical QR copies via bobcat_llr_accumulate before decoding),
+ * and rx.reference observations must already be sign-aligned / polarity-normalized. */
 typedef struct bobcat_golay_short_params_t {
     uint32_t struct_bytes, abi_version, profile, algorithm;
-    uint32_t uap, flags;
-    uint64_t coset_mask;
+    uint32_t uap, flags, coset_mask_lo, coset_mask_hi;
 } bobcat_golay_short_params_t;
+
+static inline void bobcat_golay_short_set_coset_mask(
+    bobcat_golay_short_params_t *p, uint64_t mask) {
+    if (p != (bobcat_golay_short_params_t *)0) {
+        p->coset_mask_lo = (uint32_t)(mask & UINT64_C(0xFFFFFFFF));
+        p->coset_mask_hi = (uint32_t)(mask >> 32u);
+    }
+}
+
+static inline uint64_t bobcat_golay_short_get_coset_mask(
+    const bobcat_golay_short_params_t *p) {
+    return (p != (const bobcat_golay_short_params_t *)0)
+        ? ((uint64_t)p->coset_mask_lo | ((uint64_t)p->coset_mask_hi << 32u))
+        : UINT64_C(0);
+}
 typedef struct bobcat_short_look_t {
     int64_t best_metric, second_metric;
     uint32_t corrected;
@@ -336,7 +354,7 @@ BOBCAT_API bobcat_status_t bobcat_verify(
     const bobcat_evidence_t *evidence, const bobcat_candidate_t *list,
     size_t count, bobcat_rw_t workspace, bobcat_verify_result_t *out);
 
-/* 12–17. Cyclic byte RS and optical headers */
+/* 14–20. Cyclic byte RS and optical headers */
 BOBCAT_API bobcat_status_t bobcat_rs1b_workspace_bytes(
     const bobcat_rs1b_params_t *p, size_t words, size_t *bytes);
 BOBCAT_API bobcat_status_t bobcat_rs1b_encode(
@@ -362,7 +380,7 @@ BOBCAT_API bobcat_status_t bobcat_qr_header_decode_soft(
     const bobcat_rx_t *rx, bobcat_rw_t workspace, uint8_t *value,
     bobcat_result_t *report);
 
-/* 18–21. Short block codes */
+/* 21–25. Short block codes */
 BOBCAT_API bobcat_status_t bobcat_golay_short_workspace_bytes(
     const bobcat_golay_short_params_t *p, size_t *bytes);
 BOBCAT_API bobcat_status_t bobcat_golay_short_encode(
@@ -382,7 +400,7 @@ BOBCAT_API bobcat_status_t bobcat_short_decode_batch(
     bobcat_rw_t data, bobcat_short_batch_result_t *report,
     bobcat_short_look_t *look_reports, size_t look_report_count);
 
-/* 22–27. Convolutional, concatenated and line codes */
+/* 26–31. Convolutional, concatenated and line codes */
 BOBCAT_API bobcat_status_t bobcat_viterbi_wava_workspace_bytes(
     const bobcat_viterbi_wava_params_t *p, size_t *bytes);
 BOBCAT_API bobcat_status_t bobcat_viterbi_wava_encode(
@@ -403,7 +421,7 @@ BOBCAT_API bobcat_status_t bobcat_mlse_decode(
     const bobcat_rx_t *rx, bobcat_rw_t workspace, bobcat_rw_t data,
     bobcat_result_t *report);
 
-/* 28–33. Binary images and HF parity graphs */
+/* 32–37. Binary images and HF parity graphs */
 BOBCAT_API bobcat_status_t bobcat_osd_workspace_bytes(
     const bobcat_osd_params_t *p, size_t *bytes);
 BOBCAT_API bobcat_status_t bobcat_osd_encode(
@@ -425,7 +443,7 @@ BOBCAT_API bobcat_status_t bobcat_ldpc_hf_decode(
     const bobcat_rx_t *rx, bobcat_rw_t workspace, bobcat_rw_t data,
     bobcat_result_t *report);
 
-/* 34–43. Open HF control and incremental redundancy */
+/* 38–47. Open HF control and incremental redundancy */
 BOBCAT_API bobcat_status_t bobcat_vara_hf_workspace_bytes(
     const bobcat_vara_hf_params_t *p, size_t *bytes);
 BOBCAT_API bobcat_status_t bobcat_vara_hf_state_bytes(
@@ -458,10 +476,11 @@ BOBCAT_API bobcat_status_t bobcat_vara_hf_ack(
     const bobcat_context_t *ctx, const bobcat_vara_state_t *state,
     bobcat_ro_t trusted_payload, bobcat_rw_t workspace, bobcat_rw_t coded);
 
-/* 44–50. Receiver adapters */
+/* 48–56. Receiver adapters */
 BOBCAT_API bobcat_status_t bobcat_adsb_workspace_bytes(
     const bobcat_adsb_params_t *p, size_t *bytes);
-/* Experimental. Require explicit opt-in on both the context and parameters. */
+/* Experimental 112-bit extended squitter (11-byte DF17 / DF18 CF=0 -> 14-byte CRC-24 frame;
+ * requires explicit BOBCAT_EXPERIMENTAL_ADSB opt-in on both context and parameters). */
 BOBCAT_API bobcat_status_t bobcat_adsb_encode(
     const bobcat_context_t *ctx, const bobcat_adsb_params_t *p,
     bobcat_ro_t payload, bobcat_rw_t workspace, bobcat_rw_t frame);

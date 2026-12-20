@@ -1,5 +1,5 @@
 /*
- * Bobcat (BOBCAT_1.0) — Section 3.3 smoke KATs, 36,864 golden cases, PROT_READ traps & Section 5.4 dB gains
+ * Bobcat (BOBCAT_1.0) — Section 3.3 smoke KATs, 45,056 golden cases, PROT_READ traps & Section 5.4 dB gains
  * Copyright (c) 2026 Christopher A. Taylor.  All rights reserved.
  * SPDX-License-Identifier: BSD-3-Clause
  */
@@ -383,7 +383,7 @@ int main() {
         CHECK(bobcat_golay_short_decode_soft(&ctx, &p_poc32, &rx, ws, { ro_page, 16u },
                                              ro_rep) == BOBCAT_ERR_CALIBRATION);
         // R2-P0-01: BT_HEC calibrated at uap=0x47 MUST reject uap=0x48 under BOBCAT_TAIL_CELL!
-        bobcat_golay_short_params_t p_bt47{ sizeof(p_bt47), BOBCAT_ABI_VERSION, BOBCAT_SHORT_BT_HEC, BOBCAT_SHORT_ML, 0x47u, 0u, 0ULL };
+        bobcat_golay_short_params_t p_bt47{ sizeof(p_bt47), BOBCAT_ABI_VERSION, BOBCAT_SHORT_BT_HEC, BOBCAT_SHORT_ML, 0x47u, 0u, 0u, 0u };
         bobcat_golay_short_params_t p_bt48 = p_bt47;
         p_bt48.uap = 0x48u;
         bobcat_verify_policy_t pol_bt = pol_cell;
@@ -447,7 +447,7 @@ int main() {
         CHECK(munmap(ro_page, page_sz) == 0);
     }
 
-    // 3. 36,864 Golden Vectors (8,192 M17 + 4,096 each for the 7 other profiles)
+    // 3. 45,056 Golden Vectors (8,192 M17 + 4,096 each for the 9 other profiles)
     {
         bobcat_verify_policy_t pol{};
         CHECK(bobcat_verify_policy_init(&pol, sizeof(pol)) == BOBCAT_OK);
@@ -457,12 +457,12 @@ int main() {
         static const uint8_t kLegalP25Duids[7] = { 0, 3, 5, 7, 10, 12, 15 };
         uint64_t total_golden = 0ULL;
 
-        for (uint32_t prof = 1u; prof <= 8u; ++prof) {
+        for (uint32_t prof = 1u; prof <= 10u; ++prof) {
             bobcat::golay::ProfileGeometry geom{};
             CHECK(bobcat::golay::get_profile_geometry(prof, &geom));
             const uint32_t count = (prof == BOBCAT_SHORT_M17) ? 8192u : 4096u;
             const uint32_t radius =
-                (prof == BOBCAT_SHORT_M17) ? 3u :
+                (prof == BOBCAT_SHORT_M17 || prof == BOBCAT_SHORT_QR_FORMAT || prof == BOBCAT_SHORT_QR_VERSION) ? 3u :
                 (prof == BOBCAT_SHORT_POCSAG31 || prof == BOBCAT_SHORT_POCSAG32 || prof == BOBCAT_SHORT_DMR_QR16) ? 2u :
                 (prof == BOBCAT_SHORT_BT15 || prof == BOBCAT_SHORT_TC63) ? 1u :
                 (prof == BOBCAT_SHORT_P25_NID) ? 11u : 18u;
@@ -486,6 +486,8 @@ int main() {
                 }
                 if (prof == BOBCAT_SHORT_P25_NID) {
                     d_in[1] = static_cast<uint8_t>((d_in[1] & 0xF0u) | kLegalP25Duids[tc % 7u]);
+                } else if (prof == BOBCAT_SHORT_QR_VERSION) {
+                    d_in[0] = static_cast<uint8_t>((7u + (tc % 34u)) << 2u);
                 }
 
                 uint8_t cw[8]{};
@@ -551,7 +553,7 @@ int main() {
                 }
             }
         }
-        CHECK(total_golden == 36864ULL);
+        CHECK(total_golden == 45056ULL);
     }
 
     // 4. Section 5.4 AWGN Sensitivity dB Gain Verification at FER = 0.01
@@ -589,6 +591,6 @@ int main() {
         }
     }
 
-    std::printf("PASS: test_golay_kat (36,864 golden vectors, PROT_READ write traps & Section 5.4 dB gains)\n");
+    std::printf("PASS: test_golay_kat (45,056 golden vectors, PROT_READ write traps & Section 5.4 dB gains)\n");
     return 0;
 }

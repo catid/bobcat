@@ -10,11 +10,11 @@ This specification splits Bobcat's complete mathematical, algorithmic, wire-form
 
 | Chapter | Document | Primary Scope | Lean 4 Theorems |
 |---:|---|---|---|
-| **1** | [`docs/math/01-verification-and-vtc.md`](docs/math/01-verification-and-vtc.md) | Fixed-point `Q3`/`Q8` ingest, `bobcat_quantize`, `MODEL_SIGN` & `MODEL_REFERENCE`, Neyman–Pearson multi-look union bound, Forney Bayes-risk rule, `TAIL_ANALYTIC` vs `TAIL_CELL` (`Q_cell`), 8,193-entry `Q16` LSE tables, look schedule, and `VTC` `VerifiedTicket` commit | `31–42`, `62–64` |
+| **1** | [`docs/math/01-verification-and-vtc.md`](docs/math/01-verification-and-vtc.md) | Fixed-point `Q3`/`Q8` ingest, `bobcat_quantize`, integer LLR stacking (`bobcat_llr_accumulate`, `bobcat_llr_finalize_i8`), `MODEL_SIGN` & `MODEL_REFERENCE`, Neyman–Pearson multi-look union bound, Forney Bayes-risk rule, `TAIL_ANALYTIC` vs `TAIL_CELL` (`Q_cell`), 8,193-entry `Q16` LSE tables, look schedule, and `VTC` `VerifiedTicket` commit | `31–42`, `62–64` |
 | **2** | [`docs/math/02-rs1b-and-qr-headers.md`](docs/math/02-rs1b-and-qr-headers.md) | Four $`\mathbb{F}_{2^8}`$ wire representations (`0x11D`, `0x12D`, `0x187` poly & Berlekamp trace-dual), single-instruction `VGF2P8AFFINEQB` transport groupoid to AES `0x11B`, division-free 49-byte RiBM, Chien/Forney, 64-lane `RS_GMD_CHASE`, `RS_BIT_ERASURES` glare solver, and exhaustive QR Format/Version ML | `01–18`, `48` |
-| **3** | [`docs/math/03-short-block-and-osd.md`](docs/math/03-short-block-and-osd.md) | All 8 `bobcat_golay_short` profiles (`M17`, `POCSAG31/32`, `BT15`, `BT_HEC`, `TC63`, `P25_NID`, `DMR_QR16`), Extended Golay $`(24,12,8)`$ Turyn 512-triple Walsh ML, reduced syndrome-cut trellises (`14,972` / `220` edges), bit-sliced MRIP Gauss–Jordan, reflected-Gray `OSD-0..3`, ML early-stop theorem, and `eBCH(128, 64)` ($`d_{\min} = 22`$) | `19–24`, `43–47`, `49` |
+| **3** | [`docs/math/03-short-block-and-osd.md`](docs/math/03-short-block-and-osd.md) | All 10 `bobcat_golay_short` profiles (`M17`, `POCSAG31/32`, `BT15`, `BT_HEC`, `TC63`, `P25_NID`, `DMR_QR16`, `QR_FORMAT`, `QR_VERSION`) and multi-look `bobcat_short_decode_batch`, Extended Golay $`(24,12,8)`$ Turyn 512-triple Walsh ML, reduced syndrome-cut trellises (`14,972` / `220` edges), bit-sliced MRIP Gauss–Jordan, reflected-Gray `OSD-0..3`, ML early-stop theorem, and `eBCH(128, 64)` ($`d_{\min} = 22`$) | `19–24`, `43–47`, `49` |
 | **4** | [`docs/math/04-viterbi-wava-and-mlse.md`](docs/math/04-viterbi-wava-and-mlse.md) | Rate-1/2 convolutional presets ($`K \in \{4,5,7,9\}`$), minimum-subtracted overflow-free ACS, disjoint last-deviation serial list Viterbi (`L <= 32`), 4-pass tail-biting WAVA & potential-shift ML fixed-point theorem, whole-frame concatenated `CCSDS_RS`, and 2-state `FM0` / 4-state `Miller` line MLSE | `49–53` |
-| **5** | [`docs/math/05-ldpc-and-harq.md`](docs/math/05-ldpc-and-harq.md) | Integer layered normalized min-sum BP (`[-127, 127]`), all 22 Ham/CCSDS/Codec2/FreeDV LDPC graphs, hybrid BP+OSD rescue & FT8 CRC folding, QRN impulse variance blanking (`81 v_nom / 4`, `[-4096, 4096]`), 5-lift `BHF1` QC-LDPC & nested IR-HARQ + trusted ACK, and gated wireless (`ADS-B` Mode S `[112,88,6]`, `BLE` Coded PHY, `RFID` Gen2) | `25–30`, `48`, `54–61`, `64` |
+| **5** | [`docs/math/05-ldpc-and-harq.md`](docs/math/05-ldpc-and-harq.md) | Integer layered normalized min-sum BP (`[-127, 127]`), 22 LDPC profiles sharing 16 parent graphs (Ham/CCSDS/Codec2/FreeDV), hybrid BP+OSD rescue & FT8 CRC folding, QRN impulse variance blanking (`81 v_nom / 4`, `[-4096, 4096]`), 5-lift `BHF1` QC-LDPC & nested IR-HARQ + trusted ACK, and gated wireless (`ADS-B` Mode S `[112,88,6]`, `BLE` Coded PHY, `RFID` Gen2) | `25–30`, `48`, `54–61`, `64` |
 | **6** | [`docs/math/06-formal-proofs-map.md`](docs/math/06-formal-proofs-map.md) | Zero-Mathlib Lean 4 architecture, six fail-closed `AxiomAudit.lean` kernel invariants (30 constructive ground witnesses), 9-module subsystem breakdown, and complete 1:1 ledger mapping all **64 / 64** theorems (`01–64`) to C99 runtime invariants | `01–64` (complete) |
 
 ---
@@ -38,20 +38,20 @@ Every chapter and C99 API adheres to a single set of exact integer conventions (
 
 ---
 
-## 3. Complete `BOBCAT_1.0` C99 ABI Map (`50` Versioned Exports)
+## 3. Complete `BOBCAT_1.0` C99 ABI Map (`56` Versioned Exports)
 
-All 50 symbols in [`include/bobcat/bobcat.h`](include/bobcat/bobcat.h) and `src/bobcat.map` export under `@@BOBCAT_1.0` with hidden C++20 internals and zero hot-path allocations:
+All 56 symbols in [`include/bobcat/bobcat.h`](include/bobcat/bobcat.h) and `src/bobcat.map` export under `@@BOBCAT_1.0` with hidden C++20 internals and zero hot-path allocations (`64` established Lean 4 theorems cover the core M0–M3 mathematical invariants; new LLR-stacking, short-batch, and encoder-symmetry surfaces are additionally verified by exhaustive cross-ISA KATs and 12M-decision $`H_0`$ certification):
 
 | ABI Slots | Exported C99 Functions | Mathematical Reference | Lean 4 IDs |
 |---:|---|---|---|
 | `01–07` | `bobcat_version_string`, `bobcat_abi_version`, `bobcat_status_string`, `bobcat_isa_name`, `bobcat_detected_isa`, `bobcat_context_init`, `bobcat_workspace_alignment` | Dispatch & zero-alloc workspace contract ([Overview](math.md), [Ch. 1](docs/math/01-verification-and-vtc.md)) | `62` |
-| `08–11` | `bobcat_verify_policy_init`, `bobcat_quantize`, `bobcat_verify_workspace_bytes`, `bobcat_verify` | [Chapter 1](docs/math/01-verification-and-vtc.md) | `31–42`, `62` |
-| `12–17` | `bobcat_rs1b_{workspace_bytes,encode,decode,decode_soft}`, `bobcat_qr_header_{workspace_bytes,decode_soft}` | [Chapter 2](docs/math/02-rs1b-and-qr-headers.md) | `01–18`, `48`, `63` |
-| `18–21` | `bobcat_golay_short_{workspace_bytes,encode,decode,decode_soft}` | [Chapter 3](docs/math/03-short-block-and-osd.md) | `19–24`, `49` |
-| `22–27` | `bobcat_viterbi_wava_{workspace_bytes,encode,decode,decode_ccsds}`, `bobcat_mlse_{workspace_bytes,decode}` | [Chapter 4](docs/math/04-viterbi-wava-and-mlse.md) | `49–53` |
-| `28–33` | `bobcat_osd_{workspace_bytes,encode,decode}`, `bobcat_ldpc_hf_{workspace_bytes,encode,decode}` | [Chapter 3](docs/math/03-short-block-and-osd.md), [Chapter 5](docs/math/05-ldpc-and-harq.md) | `43–47`, `54–55` |
-| `34–43` | `bobcat_vara_hf_{workspace_bytes,state_bytes,init,qrn,control_encode,control_decode,encode,combine,decode,ack}` | [Chapter 5](docs/math/05-ldpc-and-harq.md) | `56–61`, `64` |
-| `44–50` | `bobcat_adsb_{workspace_bytes,decode}`, `bobcat_ble_{workspace_bytes,encode,decode}`, `bobcat_rfid_{workspace_bytes,decode}` | [Chapter 5](docs/math/05-ldpc-and-harq.md) | `25–30`, `48`, `53` |
+| `08–13` | `bobcat_verify_policy_init`, `bobcat_quantize`, `bobcat_llr_{accumulate,finalize_i8}`, `bobcat_verify_workspace_bytes`, `bobcat_verify` | [Chapter 1](docs/math/01-verification-and-vtc.md) | `31–42`, `62` |
+| `14–20` | `bobcat_rs1b_{workspace_bytes,encode,decode,decode_soft}`, `bobcat_qr_header_{workspace_bytes,encode,decode_soft}` | [Chapter 2](docs/math/02-rs1b-and-qr-headers.md) | `01–18`, `48`, `63` |
+| `21–25` | `bobcat_golay_short_{workspace_bytes,encode,decode,decode_soft}`, `bobcat_short_decode_batch` | [Chapter 3](docs/math/03-short-block-and-osd.md) | `19–24`, `49` |
+| `26–31` | `bobcat_viterbi_wava_{workspace_bytes,encode,decode,decode_ccsds}`, `bobcat_mlse_{workspace_bytes,decode}` | [Chapter 4](docs/math/04-viterbi-wava-and-mlse.md) | `49–53` |
+| `32–37` | `bobcat_osd_{workspace_bytes,encode,decode}`, `bobcat_ldpc_hf_{workspace_bytes,encode,decode}` | [Chapter 3](docs/math/03-short-block-and-osd.md), [Chapter 5](docs/math/05-ldpc-and-harq.md) | `43–47`, `54–55` |
+| `38–47` | `bobcat_vara_hf_{workspace_bytes,state_bytes,init,qrn,control_encode,control_decode,encode,combine,decode,ack}` | [Chapter 5](docs/math/05-ldpc-and-harq.md) | `56–61`, `64` |
+| `48–56` | `bobcat_adsb_{workspace_bytes,encode,decode}`, `bobcat_ble_{workspace_bytes,encode,decode}`, `bobcat_rfid_{workspace_bytes,encode,decode}` | [Chapter 5](docs/math/05-ldpc-and-harq.md) | `25–30`, `48`, `53` |
 
 ---
 

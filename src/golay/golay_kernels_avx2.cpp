@@ -81,20 +81,15 @@ static inline void avx2_prep_look24(
     int16_t *dst_adj32,
     int64_t *out_sum_abs_q8,
     int64_t *out_common_lo) noexcept {
-    const __m256i s_lo = _mm256_setr_epi16(
-        (coset_mask24 & (1u << 0)) ? -1 : 1,  (coset_mask24 & (1u << 1)) ? -1 : 1,
-        (coset_mask24 & (1u << 2)) ? -1 : 1,  (coset_mask24 & (1u << 3)) ? -1 : 1,
-        (coset_mask24 & (1u << 4)) ? -1 : 1,  (coset_mask24 & (1u << 5)) ? -1 : 1,
-        (coset_mask24 & (1u << 6)) ? -1 : 1,  (coset_mask24 & (1u << 7)) ? -1 : 1,
-        (coset_mask24 & (1u << 8)) ? -1 : 1,  (coset_mask24 & (1u << 9)) ? -1 : 1,
-        (coset_mask24 & (1u << 10)) ? -1 : 1, (coset_mask24 & (1u << 11)) ? -1 : 1,
-        (coset_mask24 & (1u << 12)) ? -1 : 1, (coset_mask24 & (1u << 13)) ? -1 : 1,
-        (coset_mask24 & (1u << 14)) ? -1 : 1, (coset_mask24 & (1u << 15)) ? -1 : 1);
-    const __m128i s_hi = _mm_setr_epi16(
-        (coset_mask24 & (1u << 16)) ? -1 : 1, (coset_mask24 & (1u << 17)) ? -1 : 1,
-        (coset_mask24 & (1u << 18)) ? -1 : 1, (coset_mask24 & (1u << 19)) ? -1 : 1,
-        (coset_mask24 & (1u << 20)) ? -1 : 1, (coset_mask24 & (1u << 21)) ? -1 : 1,
-        (coset_mask24 & (1u << 22)) ? -1 : 1, (coset_mask24 & (1u << 23)) ? -1 : 1);
+    const __m256i bit_lo = _mm256_setr_epi16(
+        0x0001, 0x0002, 0x0004, 0x0008, 0x0010, 0x0020, 0x0040, 0x0080,
+        0x0100, 0x0200, 0x0400, 0x0800, 0x1000, 0x2000, 0x4000, -32768);
+    const __m128i bit_hi = _mm_setr_epi16(
+        0x0001, 0x0002, 0x0004, 0x0008, 0x0010, 0x0020, 0x0040, 0x0080);
+    const __m256i m_lo = _mm256_set1_epi16(static_cast<int16_t>(static_cast<uint16_t>(coset_mask24 & 0xFFFFu)));
+    const __m128i m_hi = _mm_set1_epi16(static_cast<int16_t>(static_cast<uint16_t>((coset_mask24 >> 16u) & 0xFFu)));
+    const __m256i s_lo = _mm256_or_si256(_mm256_cmpeq_epi16(_mm256_and_si256(m_lo, bit_lo), bit_lo), _mm256_set1_epi16(1));
+    const __m128i s_hi = _mm_or_si128(_mm_cmpeq_epi16(_mm_and_si128(m_hi, bit_hi), bit_hi), _mm_set1_epi16(1));
 
     const __m256i vlo = _mm256_sign_epi16(_mm256_loadu_si256(reinterpret_cast<const __m256i *>(src24)), s_lo);
     const __m128i vhi = _mm_sign_epi16(_mm_loadu_si128(reinterpret_cast<const __m128i *>(src24 + 16)), s_hi);
@@ -104,6 +99,9 @@ static inline void avx2_prep_look24(
 
     int64_t sum_abs = 0;
     int64_t common_lo = 0;
+    #if defined(__clang__)
+    #pragma clang loop vectorize(disable) unroll(disable)
+    #endif
     for (uint32_t i = 0u; i < 24u; ++i) {
         const int32_t v = static_cast<int32_t>(dst_adj32[i]);
         const uint32_t m = static_cast<uint32_t>(v < 0 ? -v : v);

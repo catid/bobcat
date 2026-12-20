@@ -646,24 +646,30 @@ func (st *workspaceState) ensureRepsLocked(count int) (*C.bobcat_result_t, error
 	return st.reps, nil
 }
 
-func (st *workspaceState) ensureShortLooksLocked(count int) (*C.bobcat_short_look_t, error) {
+const defaultShortLooksCap = 4096
+const maxShortBatchLooks = 1048576
+
+func nativeAllocCountForTest() uint64 {
+	return uint64(C.bobcat_go_native_alloc_count())
+}
+
+func (st *workspaceState) reserveShortLooksLocked(count int) error {
+	if count < 1 || count > maxShortBatchLooks {
+		return ErrInvalidArg
+	}
 	if st.shortLooks != nil && st.shortLooksCap >= count {
-		return st.shortLooks, nil
+		return nil
 	}
-	capLooks := MaxWords
-	if count > capLooks {
-		capLooks = count
-	}
-	mem := C.bobcat_go_alloc_aligned(C.bobcat_workspace_alignment(), C.size_t(capLooks)*C.sizeof_bobcat_short_look_t)
+	mem := C.bobcat_go_alloc_aligned(C.bobcat_workspace_alignment(), C.size_t(count)*C.sizeof_bobcat_short_look_t)
 	if mem == nil {
-		return nil, ErrInternal
+		return ErrInternal
 	}
 	if st.shortLooks != nil {
 		C.free(unsafe.Pointer(st.shortLooks))
 	}
 	st.shortLooks = (*C.bobcat_short_look_t)(mem)
-	st.shortLooksCap = capLooks
-	return st.shortLooks, nil
+	st.shortLooksCap = count
+	return nil
 }
 
 // Workspace owns a reusable 64-byte-aligned scratch buffer for zero-allocation
@@ -698,16 +704,50 @@ func NewWorkspace(bytes int) (*Workspace, error) {
 		C.free(ptr)
 		return nil, ErrInternal
 	}
+	candsMem := C.bobcat_go_alloc_aligned(align, C.BOBCAT_MAX_CANDIDATES*C.sizeof_bobcat_candidate_t)
+	if candsMem == nil {
+		C.free(repsMem)
+		C.free(rxsMem)
+		C.free(ptr)
+		return nil, ErrInternal
+	}
+	looksMem := C.bobcat_go_alloc_aligned(align, C.size_t(defaultShortLooksCap)*C.sizeof_bobcat_short_look_t)
+	if looksMem == nil {
+		C.free(candsMem)
+		C.free(repsMem)
+		C.free(rxsMem)
+		C.free(ptr)
+		return nil, ErrInternal
+	}
 	st := &workspaceState{
-		ptr:     ptr,
-		bytes:   C.size_t(bytes),
-		rxs:     (*C.bobcat_rx_t)(rxsMem),
-		rxsCap:  MaxWords,
-		reps:    (*C.bobcat_result_t)(repsMem),
-		repsCap: MaxWords,
+		ptr:           ptr,
+		bytes:         C.size_t(bytes),
+		cands:         (*C.bobcat_candidate_t)(candsMem),
+		rxs:           (*C.bobcat_rx_t)(rxsMem),
+		rxsCap:        MaxWords,
+		reps:          (*C.bobcat_result_t)(repsMem),
+		repsCap:       MaxWords,
+		shortLooks:    (*C.bobcat_short_look_t)(looksMem),
+		shortLooksCap: defaultShortLooksCap,
 	}
 	runtime.SetFinalizer(st, (*workspaceState).close)
 	return &Workspace{state: st}, nil
+}
+
+// ReserveShortLooks pre-allocates C staging capacity for ShortDecodeBatch lookReports
+// larger than the default 4,096-look arena so hot-path decode calls remain strictly zero-alloc.
+func (w *Workspace) ReserveShortLooks(maxLooks int) error {
+	if w == nil || w.state == nil {
+		return ErrBadState
+	}
+	st := w.state
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	defer runtime.KeepAlive(st)
+	if err := st.ensureOpenLocked(); err != nil {
+		return err
+	}
+	return st.reserveShortLooksLocked(maxLooks)
 }
 
 // Close releases the native aligned workspace. Safe to call repeatedly or concurrently.

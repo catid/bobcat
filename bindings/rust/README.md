@@ -1,6 +1,6 @@
 # Bobcat Rust Bindings (`bobcat` / `bobcat-sys`)
 
-Self-contained, zero-external-dependency Rust bindings for `catid/bobcat` (`BOBCAT_1.0`, all 50 C99 ABI functions).
+Self-contained, zero-external-dependency Rust bindings for `catid/bobcat` (`BOBCAT_1.0`, all 56 C99 ABI functions).
 
 ## Build & Test
 
@@ -18,5 +18,5 @@ cargo run --release --example demo
 ## Safety & Zero-Allocation Contract
 
 - `Context` is immutable after initialization (`Send + Sync`) and safe to share across threads.
-- `Workspace` owns a 64-byte-aligned reusable scratch arena (`Send`, `!Sync`) so steady-state encode, decode, quantization, and verification calls perform zero heap allocations.
+- `Workspace` owns a 64-byte-aligned reusable scratch arena (`Send`, `!Sync`) so steady-state encode, decode, multi-look short-block batch sweeps, LLR stacking, quantization, and verification calls perform zero heap allocations.
 - All soft decoders preserve `bobcat_verify` verify-then-commit (VTC) non-mutation: on error, caller output buffers and reports remain untouched.

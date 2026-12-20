@@ -72,6 +72,36 @@ int64_t logadd_lo_q16(int64_t a, int64_t b) noexcept {
     return hi + corr;
 }
 
+// Outward-rounded pure-integer ceiling of 65536 * log2(n) for n >= 1 (zero floats).
+int64_t ceil_log2_u64_q16(uint64_t n) noexcept {
+    if (n <= 1ULL) {
+        return 0;
+    }
+    const uint32_t k = 63u - static_cast<uint32_t>(__builtin_clzll(n));
+    if ((n & (n - 1ULL)) == 0ULL) {
+        return static_cast<int64_t>(k) * int64_t{65536};
+    }
+    uint64_t m_q62 = (k <= 62u)
+        ? (n << (62u - k))
+        : ((n >> 1u) + (n & 1ULL));
+    uint32_t frac = 0u;
+    static constexpr __uint128_t kRound62 = (__uint128_t{1} << 62u) - 1u;
+    static constexpr uint64_t kTwoQ62 = uint64_t{1} << 63u;
+    for (int bit = 15; bit >= 0; --bit) {
+        const __uint128_t prod = static_cast<__uint128_t>(m_q62) * static_cast<__uint128_t>(m_q62);
+        const uint64_t sq_hi = static_cast<uint64_t>((prod + kRound62) >> 62u);
+        if (sq_hi >= kTwoQ62) {
+            frac |= (1u << static_cast<uint32_t>(bit));
+            m_q62 = (sq_hi >> 1u) + (sq_hi & 1ULL);
+        } else {
+            m_q62 = sq_hi;
+        }
+    }
+    return static_cast<int64_t>(k) * int64_t{65536} +
+           static_cast<int64_t>(frac) +
+           ((m_q62 > (uint64_t{1} << 62u)) ? int64_t{1} : int64_t{0});
+}
+
 bobcat_status_t ingest_llr_span_q8(
     const KernelTable &tbl,
     bobcat_llr_t span,
@@ -172,7 +202,8 @@ bobcat_status_t evaluate_candidates(
     bobcat_rw_t workspace,
     bobcat_verify_result_t *out_staged,
     const DecoderCellSpec &decoder_spec,
-    uint32_t observed_ref_bits) noexcept {
+    uint32_t observed_ref_bits,
+    int64_t extra_null_log_q16) noexcept {
     if (count < 1u || count > BOBCAT_MAX_CANDIDATES) {
         return BOBCAT_ERR_INVALID_ARG;
     }
@@ -321,7 +352,7 @@ bobcat_status_t evaluate_candidates(
         if (tail_covered) {
             // Fold in ascending candidate index, tails in canonical order, null first:
             //   acc = log2( 2^(h - R_lo) + sum_{j != w} 2^A_hi(j) + 2^U_hi )
-            int64_t acc = static_cast<int64_t>(policy.log_h0_h1_q16) - evidence.reference_lo;
+            int64_t acc = static_cast<int64_t>(policy.log_h0_h1_q16) + extra_null_log_q16 - evidence.reference_lo;
             for (size_t j = 0u; j < count; ++j) {
                 if (j == winner_idx || rival_hi[j] == BOBCAT_LOG_ZERO) {
                     continue;

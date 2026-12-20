@@ -8,8 +8,15 @@
 #include <bobcat/bobcat.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
+
+static atomic_uint_fast64_t g_bobcat_go_native_alloc_count = 0;
+
+static inline uint64_t bobcat_go_native_alloc_count(void) {
+    return (uint64_t)atomic_load_explicit(&g_bobcat_go_native_alloc_count, memory_order_relaxed);
+}
 
 typedef struct {
     bobcat_status_t status;
@@ -54,6 +61,7 @@ static inline void *bobcat_go_alloc_aligned(size_t align, size_t bytes) {
     if (posix_memalign(&ptr, align, bytes) != 0) {
         return NULL;
     }
+    atomic_fetch_add_explicit(&g_bobcat_go_native_alloc_count, 1u, memory_order_relaxed);
     memset(ptr, 0, bytes);
     return ptr;
 }

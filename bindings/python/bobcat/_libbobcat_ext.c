@@ -9,7 +9,7 @@
  *
  * Provides:
  *   - Compile-time C11 _Static_assert(_Generic(...)) signature verification
- *     across all 50 BOBCAT_1.0 C99 ABI functions.
+ *     across all 56 BOBCAT_1.0 C99 ABI functions.
  *   - Thread-safe NativeContext (pthread_rwlock_t), NativeWorkspace
  *     (64B-aligned posix_memalign + pthread_mutex_t + PEP 3118 buffer export),
  *     NativeVaraState, NativeVerifyPolicy, NativeVerifyResult, NativeResult.
@@ -37,7 +37,7 @@
 #endif
 
 /* --------------------------------------------------------------------------
- * Compile-time struct & 50-symbol ABI verification against bobcat/bobcat.h
+ * Compile-time struct & 56-symbol ABI verification against bobcat/bobcat.h
  * -------------------------------------------------------------------------- */
 
 _Static_assert(sizeof(bobcat_status_t) == 4, "bobcat_status_t size");
@@ -51,6 +51,7 @@ _Static_assert(sizeof(bobcat_result_t) == 64, "bobcat_result_t size");
 _Static_assert(sizeof(bobcat_rs1b_params_t) == 48, "bobcat_rs1b_params_t size");
 _Static_assert(sizeof(bobcat_qr_header_params_t) == 16, "bobcat_qr_header_params_t size");
 _Static_assert(sizeof(bobcat_golay_short_params_t) == 32, "bobcat_golay_short_params_t size");
+_Static_assert(_Alignof(bobcat_golay_short_params_t) == 4, "bobcat_golay_short_params_t align");
 _Static_assert(sizeof(bobcat_viterbi_wava_params_t) == 64, "bobcat_viterbi_wava_params_t size");
 _Static_assert(sizeof(bobcat_mlse_params_t) == 32, "bobcat_mlse_params_t size");
 _Static_assert(sizeof(bobcat_ldpc_hf_params_t) == 32, "bobcat_ldpc_hf_params_t size");
@@ -2184,7 +2185,7 @@ static BOBCAT_NOINLINE void cleanup_batch_with_retained_reps(
  * Fastcall hot-path entrypoints (0 B / 0 B tracemalloc & 0 C malloc)
  * -------------------------------------------------------------------------- */
 
-/* _bind_fn_table(tuple_of_50_ints, exc_tuple_of_6) */
+/* _bind_fn_table(tuple_of_56_ints, exc_tuple_of_6) */
 static PyObject *py_bind_fn_table(PyObject *Py_UNUSED(self), PyObject *args) {
     PyObject *fn_seq = NULL;
     PyObject *exc_seq = NULL;
@@ -4041,8 +4042,7 @@ static PyObject *py_short_decode_batch_fast(PyObject *Py_UNUSED(self), PyObject 
         pthread_rwlock_unlock(&ctx_obj->rwlock);
         Py_END_ALLOW_THREADS
 
-        if (lock_err == LOCK_OK &&
-            (st == BOBCAT_OK || (!raise_flag && st == BOBCAT_ERR_REJECTED_UNVERIFIED))) {
+        if (lock_err == LOCK_OK && st == BOBCAT_OK) {
             rep_obj->r = local_rep;
         }
         if (lock_err != LOCK_OK) {

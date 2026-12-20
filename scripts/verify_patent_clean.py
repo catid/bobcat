@@ -13,7 +13,7 @@ import sys
 import tempfile
 import unicodedata
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
+from typing import Any, Dict, FrozenSet, List, Optional, Sequence, Set, Tuple
 
 # Construct denied stems via ASCII codepoints so this script itself contains zero literal denied tokens.
 def _w(codes: Sequence[int]) -> str:
@@ -112,11 +112,23 @@ def split_subtokens(word: str) -> List[str]:
     return out
 
 
+ALLOWED_ORDINARY_SUBTOKENS: FrozenSet[str] = frozenset({TOK_ORD_SIGN_1, TOK_ORD_SIGN_2})
+
+
+def compute_policy_digest(disambig: Sequence[str], entries: Sequence[Dict[str, Any]]) -> str:
+    bound = {
+        "disambiguated_ordinary_subtokens": list(disambig),
+        "pinned_mentions": list(entries),
+    }
+    return hashlib.sha256(json.dumps(bound, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
+
+
 def classify_subtokens(
     subs: Sequence[str],
     *,
     is_prose_outside_code: bool,
     sentence_folded_words: Set[str],
+    disambiguated_subtokens: FrozenSet[str] = ALLOWED_ORDINARY_SUBTOKENS,
 ) -> Optional[str]:
     if not subs:
         return None
@@ -150,7 +162,7 @@ def classify_subtokens(
             if sentence_folded_words & PROSE_FAM_B_DISQUALIFIERS:
                 return "CHANNEL_SPLIT"
             continue
-        if st in (TOK_ORD_SIGN_1, TOK_ORD_SIGN_2):
+        if st in disambiguated_subtokens:
             continue
         if TOK_FAM_B1 in st:
             return "CHANNEL_SPLIT"
@@ -226,7 +238,11 @@ class Finding:
         return (self.rel_path, self.line_no, self.col_byte, self.byte_len, self.family)
 
 
-def scan_text_content(rel_path: str, text: str) -> Tuple[List[Finding], List[str]]:
+def scan_text_content(
+    rel_path: str,
+    text: str,
+    disambiguated_subtokens: FrozenSet[str] = ALLOWED_ORDINARY_SUBTOKENS,
+) -> Tuple[List[Finding], List[str]]:
     findings: List[Finding] = []
     errors: List[str] = []
 
@@ -248,10 +264,11 @@ def scan_text_content(rel_path: str, text: str) -> Tuple[List[Finding], List[str
                     split_subtokens(m.group(0)),
                     is_prose_outside_code=False,
                     sentence_folded_words=set(),
+                    disambiguated_subtokens=disambiguated_subtokens,
                 )
                 if fam is not None:
                     raw_hit = any(
-                        classify_subtokens(split_subtokens(rm.group(0)), is_prose_outside_code=False, sentence_folded_words=set()) is not None
+                        classify_subtokens(split_subtokens(rm.group(0)), is_prose_outside_code=False, sentence_folded_words=set(), disambiguated_subtokens=disambiguated_subtokens) is not None
                         for rm in WORD_SPAN_RE.finditer(text)
                     )
                     if not raw_hit:
@@ -311,6 +328,7 @@ def scan_text_content(rel_path: str, text: str) -> Tuple[List[Finding], List[str
                 subs,
                 is_prose_outside_code=(is_markdown and not in_code),
                 sentence_folded_words=line_words_folded,
+                disambiguated_subtokens=disambiguated_subtokens,
             )
             if fam is not None:
                 b_start = len(line[:cs].encode("utf-8"))
@@ -355,7 +373,10 @@ ANY_MACHO_MAGICS = (
 )
 
 
-def scan_elf_artifact(elf_path: Path) -> List[str]:
+def scan_elf_artifact(
+    elf_path: Path,
+    disambiguated_subtokens: FrozenSet[str] = ALLOWED_ORDINARY_SUBTOKENS,
+) -> List[str]:
     errors: List[str] = []
     if not elf_path.is_file():
         return [f"{elf_path}: missing ELF artifact"]
@@ -396,6 +417,7 @@ def scan_elf_artifact(elf_path: Path) -> List[str]:
                     split_subtokens(m.group(0)),
                     is_prose_outside_code=False,
                     sentence_folded_words=set(),
+                    disambiguated_subtokens=disambiguated_subtokens,
                 )
                 if fam is not None:
                     errors.append(f"{elf_path.name}: forbidden {fam} symbol/token '{m.group(0)}' in {Path(cmd[0]).name} output: {ln.strip()}")
@@ -415,6 +437,7 @@ def scan_elf_artifact(elf_path: Path) -> List[str]:
                             split_subtokens(m.group(0)),
                             is_prose_outside_code=False,
                             sentence_folded_words=set(),
+                            disambiguated_subtokens=disambiguated_subtokens,
                         )
                         if fam is not None:
                             errors.append(f"{elf_path.name}({sec_name}): forbidden {fam} string '{m.group(0)}'")
@@ -424,22 +447,40 @@ def scan_elf_artifact(elf_path: Path) -> List[str]:
     return errors
 
 
-def load_and_verify_policy(policy_path: Path) -> Tuple[Dict[Tuple[str, int, int, int, str], Dict[str, Any]], List[str]]:
+def load_and_verify_policy(
+    policy_path: Path,
+) -> Tuple[Dict[Tuple[str, int, int, int, str], Dict[str, Any]], FrozenSet[str], List[str]]:
     if not policy_path.is_file():
-        return {}, [f"Missing required patent policy manifest {policy_path}"]
+        return {}, frozenset(), [f"Missing required patent policy manifest {policy_path}"]
     try:
         data = json.loads(policy_path.read_text(encoding="utf-8"))
     except Exception as exc:
-        return {}, [f"{policy_path}: invalid JSON: {exc}"]
+        return {}, frozenset(), [f"{policy_path}: invalid JSON: {exc}"]
 
-    if not isinstance(data, dict) or data.get("version") != 1 or not isinstance(data.get("pinned_mentions"), list):
-        return {}, [f"{policy_path}: malformed top-level schema"]
+    if (
+        not isinstance(data, dict)
+        or data.get("version") != 1
+        or not isinstance(data.get("pinned_mentions"), list)
+        or not isinstance(data.get("disambiguated_ordinary_subtokens"), list)
+    ):
+        return {}, frozenset(), [f"{policy_path}: malformed top-level schema"]
+
+    disambig_raw = data["disambiguated_ordinary_subtokens"]
+    if (
+        not all(isinstance(x, str) for x in disambig_raw)
+        or len(disambig_raw) != len(set(disambig_raw))
+    ):
+        return {}, frozenset(), [f"{policy_path}: invalid or duplicate disambiguated_ordinary_subtokens"]
+    unapproved_ord = sorted(set(disambig_raw) - set(ALLOWED_ORDINARY_SUBTOKENS))
+    if unapproved_ord:
+        return {}, frozenset(), [
+            f"{policy_path}: unapproved disambiguated_ordinary_subtokens {unapproved_ord}"
+        ]
 
     entries = data["pinned_mentions"]
-    canon_bytes = json.dumps(entries, sort_keys=True, separators=(",", ":")).encode("utf-8")
-    expected_digest = hashlib.sha256(canon_bytes).hexdigest()
+    expected_digest = compute_policy_digest(disambig_raw, entries)
     if data.get("entries_sha256") != expected_digest:
-        return {}, [f"{policy_path}: entries_sha256 mismatch (tampered or unapproved policy edit)"]
+        return {}, frozenset(), [f"{policy_path}: entries_sha256 mismatch (tampered or unapproved policy edit)"]
 
     pin_map: Dict[Tuple[str, int, int, int, str], Dict[str, Any]] = {}
     errors: List[str] = []
@@ -463,7 +504,7 @@ def load_and_verify_policy(policy_path: Path) -> Tuple[Dict[Tuple[str, int, int,
             continue
         pin_map[key] = ent
 
-    return pin_map, errors
+    return pin_map, frozenset(disambig_raw), errors
 
 
 def audit_tree(
@@ -474,7 +515,7 @@ def audit_tree(
 ) -> Tuple[int, int, List[str]]:
     source_dir = source_dir.resolve()
     policy_path = source_dir / "scripts" / "patent_policy.json"
-    pin_map, pol_errs = load_and_verify_policy(policy_path)
+    pin_map, disambig_set, pol_errs = load_and_verify_policy(policy_path)
     errors: List[str] = list(pol_errs)
     if errors:
         return 0, 0, errors
@@ -510,7 +551,7 @@ def audit_tree(
             continue
 
         scanned_files += 1
-        fnds, f_errs = scan_text_content(rel_str, text)
+        fnds, f_errs = scan_text_content(rel_str, text, disambig_set)
         errors.extend(f_errs)
 
         for fn in fnds:
@@ -561,7 +602,7 @@ def audit_tree(
             continue
         seen_elf.add(ep)
         audited_elfs += 1
-        errors.extend(scan_elf_artifact(ep))
+        errors.extend(scan_elf_artifact(ep, disambig_set))
 
     return scanned_files, audited_elfs, errors
 
@@ -626,9 +667,11 @@ def run_selftest() -> None:
             "path": "AGENTS.md",
             "rationale": "Governance exclusion statement",
         }]
+        ord_list = [TOK_ORD_SIGN_1, TOK_ORD_SIGN_2]
         pol = {
             "version": 1,
-            "entries_sha256": hashlib.sha256(json.dumps(entries, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest(),
+            "disambiguated_ordinary_subtokens": ord_list,
+            "entries_sha256": compute_policy_digest(ord_list, entries),
             "pinned_mentions": entries,
         }
         (troot / "scripts/patent_policy.json").write_text(json.dumps(pol), encoding="utf-8")
@@ -648,12 +691,46 @@ def run_selftest() -> None:
         }]
         bad_pol = {
             "version": 1,
-            "entries_sha256": hashlib.sha256(json.dumps(bad_entries, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest(),
+            "disambiguated_ordinary_subtokens": ord_list,
+            "entries_sha256": compute_policy_digest(ord_list, bad_entries),
             "pinned_mentions": bad_entries,
         }
         (troot / "scripts/patent_policy.json").write_text(json.dumps(bad_pol), encoding="utf-8")
         _, _, src_pin_errs = audit_tree(troot, None, False, [])
         expect(bool(src_pin_errs), "Pinning src/ path was NOT rejected!")
+
+        # Tampering with disambiguated_ordinary_subtokens without digest update must fail closed
+        tamper_ord = dict(pol)
+        tamper_ord["disambiguated_ordinary_subtokens"] = [TOK_ORD_SIGN_1]
+        (troot / "scripts/patent_policy.json").write_text(json.dumps(tamper_ord), encoding="utf-8")
+        _, _, tamper_ord_errs = audit_tree(troot, None, False, [])
+        expect(bool(tamper_ord_errs), "Tampered disambiguated_ordinary_subtokens did NOT fail digest check!")
+
+        # Adding an unapproved token to disambiguated_ordinary_subtokens (even with valid digest) must fail closed
+        rogue_ord = [TOK_ORD_SIGN_1, TOK_FAM_B1]
+        rogue_pol = {
+            "version": 1,
+            "disambiguated_ordinary_subtokens": rogue_ord,
+            "entries_sha256": compute_policy_digest(rogue_ord, entries),
+            "pinned_mentions": entries,
+        }
+        (troot / "scripts/patent_policy.json").write_text(json.dumps(rogue_pol), encoding="utf-8")
+        _, _, rogue_errs = audit_tree(troot, None, False, [])
+        expect(bool(rogue_errs), "Unapproved token in disambiguated_ordinary_subtokens was NOT rejected!")
+
+        # Removing TOK_ORD_SIGN_1 from disambiguated_ordinary_subtokens must actively flag TOK_ORD_SIGN_1 in source!
+        (troot / "src/sign_use.cpp").write_text(f"int {TOK_ORD_SIGN_1}_flag = 0;\n", encoding="utf-8")
+        empty_ord_pol = {
+            "version": 1,
+            "disambiguated_ordinary_subtokens": [],
+            "entries_sha256": compute_policy_digest([], entries),
+            "pinned_mentions": entries,
+        }
+        (troot / "scripts/patent_policy.json").write_text(json.dumps(empty_ord_pol), encoding="utf-8")
+        _, _, active_ord_errs = audit_tree(troot, None, False, [])
+        expect(any("CHANNEL_SPLIT" in e for e in active_ord_errs),
+               "Policy disambiguated_ordinary_subtokens removal did NOT change scanner behavior!")
+        (troot / "src/sign_use.cpp").unlink()
         (troot / "scripts/patent_policy.json").write_text(json.dumps(pol), encoding="utf-8")
 
         cxx = shutil.which("g++") or shutil.which("clang++")
@@ -692,7 +769,12 @@ def run_selftest() -> None:
         clean_src = troot / "fat64_src"
         (clean_src / "scripts").mkdir(parents=True, exist_ok=True)
         (clean_src / "scripts" / "patent_policy.json").write_text(
-            json.dumps({"version": 1, "entries_sha256": hashlib.sha256(b"[]").hexdigest(), "pinned_mentions": []}),
+            json.dumps({
+                "version": 1,
+                "disambiguated_ordinary_subtokens": [TOK_ORD_SIGN_1, TOK_ORD_SIGN_2],
+                "entries_sha256": compute_policy_digest([TOK_ORD_SIGN_1, TOK_ORD_SIGN_2], []),
+                "pinned_mentions": [],
+            }),
             encoding="utf-8",
         )
         _, n_fat_elfs, fat_audit_errs = audit_tree(clean_src, fat_bdir, True, [])

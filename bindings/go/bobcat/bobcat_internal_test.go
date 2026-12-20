@@ -319,6 +319,8 @@ func TestAlignedStorageAndZeroAllocHotPath(t *testing.T) {
 	if err := ws.Ensure(gWS); err != nil {
 		t.Fatal(err)
 	}
+	lookReps4 := make([]ShortLook, 4)
+	nativeBefore := nativeAllocCountForTest()
 	if allocs := testing.AllocsPerRun(50, func() {
 		if err := ctx.LlrAccumulate(acc16, frm8, msk8, 2); err != nil {
 			panic(err)
@@ -338,7 +340,14 @@ func TestAlignedStorageAndZeroAllocHotPath(t *testing.T) {
 		if _, err := ctx.ShortDecodeBatch(gp, gBatchRx, 4, ws, gOut, nil); err != nil {
 			panic(err)
 		}
+		if _, err := ctx.ShortDecodeBatch(gp, gBatchRx, 4, ws, gOut, lookReps4); err != nil {
+			panic(err)
+		}
 	}); allocs != 0 {
 		t.Fatalf("expected 0 Go allocs/run for new optical/encoder hot paths, got %v", allocs)
+	}
+	nativeAfter := nativeAllocCountForTest()
+	if nativeAfter != nativeBefore {
+		t.Fatalf("expected 0 native C allocations on hot-path ShortDecodeBatch with lookReports, got delta=%d", nativeAfter-nativeBefore)
 	}
 }

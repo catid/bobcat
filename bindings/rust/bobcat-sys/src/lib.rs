@@ -310,7 +310,8 @@ pub struct bobcat_golay_short_params_t {
     pub algorithm: u32,
     pub uap: u32,
     pub flags: u32,
-    pub coset_mask: u64,
+    pub coset_mask_lo: u32,
+    pub coset_mask_hi: u32,
 }
 
 #[repr(C)]
@@ -492,7 +493,9 @@ const _: () = {
     assert!(size_of::<bobcat_qr_header_params_t>() == 16);
     assert!(size_of::<bobcat_golay_short_params_t>() == 32);
     assert!(offset_of!(bobcat_golay_short_params_t, flags) == 20);
-    assert!(offset_of!(bobcat_golay_short_params_t, coset_mask) == 24);
+    assert!(core::mem::align_of::<bobcat_golay_short_params_t>() == 4);
+    assert!(offset_of!(bobcat_golay_short_params_t, coset_mask_lo) == 24);
+    assert!(offset_of!(bobcat_golay_short_params_t, coset_mask_hi) == 28);
     assert!(size_of::<bobcat_short_look_t>() == 24);
     assert!(size_of::<bobcat_short_batch_result_t>() == 80);
     assert!(offset_of!(bobcat_short_batch_result_t, hypothesis_index) == 56);
@@ -736,7 +739,7 @@ extern "C" {
         report: *mut bobcat_result_t,
     ) -> bobcat_status_t;
 
-    // 34-43. Open HF control and incremental redundancy
+    // 38-47. Open HF control and incremental redundancy
     pub fn bobcat_vara_hf_workspace_bytes(
         p: *const bobcat_vara_hf_params_t,
         bytes: *mut usize,
@@ -804,7 +807,7 @@ extern "C" {
         coded: bobcat_rw_t,
     ) -> bobcat_status_t;
 
-    // 44-50. Receiver adapters
+    // 48-56. Receiver adapters
     pub fn bobcat_adsb_workspace_bytes(
         p: *const bobcat_adsb_params_t,
         bytes: *mut usize,

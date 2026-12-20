@@ -48,6 +48,7 @@ const uint32_t *logadd_ceil_table() noexcept;
 
 int64_t logadd_hi_q16(int64_t a, int64_t b) noexcept;
 int64_t logadd_lo_q16(int64_t a, int64_t b) noexcept;
+int64_t ceil_log2_u64_q16(uint64_t n) noexcept;
 
 bobcat_status_t ingest_llr_span_q8(
     const KernelTable &tbl,
@@ -83,7 +84,8 @@ bobcat_status_t evaluate_candidates(
     bobcat_rw_t workspace,
     bobcat_verify_result_t *out_staged,
     const DecoderCellSpec &decoder_spec,
-    uint32_t observed_ref_bits) noexcept;
+    uint32_t observed_ref_bits,
+    int64_t extra_null_log_q16 = 0) noexcept;
 
 } // namespace bobcat::verify
 

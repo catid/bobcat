@@ -20,7 +20,9 @@
       "module": "verify",
       "public_roots": [
         "bobcat_quantize",
-        "bobcat_verify"
+        "bobcat_rs1b_decode_soft",
+        "bobcat_golay_short_decode_soft",
+        "bobcat_short_decode_batch"
       ],
       "slot": "normalize_llr",
       "table": "KernelTable",
@@ -35,7 +37,9 @@
       "milestone": "M0",
       "module": "verify",
       "public_roots": [
-        "bobcat_verify"
+        "bobcat_rs1b_decode_soft",
+        "bobcat_golay_short_decode_soft",
+        "bobcat_short_decode_batch"
       ],
       "slot": "score_terms",
       "table": "KernelTable",
