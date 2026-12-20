@@ -2,6 +2,8 @@
 
 **Bobcat is a clean-room, zero-allocation C99/C++20 soft-decision error-correction and frame-verification library (with Rust, Go, and Python bindings).** By preserving per-bit receiver confidence instead of slicing noisy samples into hard `0` or `1` bits early, Bobcat recovers weak radio, satellite, wireless, and 2D optical packets **`+0.25` to `+5.16 dB`** deeper into the noise than standard decoders while rejecting pure static.
 
+![Bobcat soft-decision FEC animation: noise burst rejected by H0 verification gate while weak corrupted signal is recovered via Soft-ML and verified](docs/charts/bobcat_soft_demo.gif)
+
 ## How It Works
 
 A receiver knows more than whether each bit looks like a zero or a one. It also knows how confident each measurement is. Bobcat keeps that signed integer confidence so a handful of uncertain bits can be corrected using stronger evidence elsewhere in the frame. Deterministic fixed-point SIMD codecs cover convolutional trellises, LDPC codes (including `FT8`, `CCSDS TC128`, and `FreeDV DATAC0`, with ordered-statistics rescue), short Golay and BCH block codes (single-vector and multi-hypothesis batch sweeps), integer multi-frame LLR combining, and byte-level Reed–Solomon.
