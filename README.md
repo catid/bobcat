@@ -109,7 +109,9 @@ done:
 }
 ```
 
-> **Production notes:** Reuse one 64-byte-aligned workspace per worker thread for zero hot-path allocations (`<= 12 KiB` stack, bit-exact across x86-64 and ARM64). When using soft decoders with `bobcat_verify`, pass disjoint, sign-aligned known-symbol LLRs (positive favoring expected bit `0`, such as known syncword or preamble bits) in `rx.reference` as independent likelihood evidence (OFDM pilot-residual noise estimation runs separately in `bobcat_vara_hf_qrn`). See [`bobcat.h`](include/bobcat/bobcat.h) for the full C99 API.
+> **Production tips:**
+> - **Reuse one workspace per thread:** Allocate a scratch buffer once per worker thread so Bobcat never calls `malloc` while decoding, stays lightweight on the stack, and stays bit-exact across x86-64 and ARM64.
+> - **Pass known preamble/syncword bits to `bobcat_verify`:** Include soft readings for known preamble or syncword bits in `rx.reference` so Bobcat can reliably separate weak real packets from random static. See [`bobcat.h`](include/bobcat/bobcat.h) for the full C99 API.
 
 - **[BENCHMARKS.md](BENCHMARKS.md)** — `9980X` latency, AWGN coding gains, $`H_0`$ null-noise verification, `SIMD` scaling, and `10`-library OSS shootout.
 - **[math.md](math.md)**, **[math_details.md](math_details.md)**, **[code_math.md](code_math.md)** & **[proofs/](proofs/bobcat_bounds/README.md)** — `5`-minute overview, [`docs/math/`](docs/math/01-verification-and-vtc.md) chapters, `ARMv8.0-A` notes, and Lean 4 formal proofs.
