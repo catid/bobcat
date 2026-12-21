@@ -701,7 +701,10 @@ fn split_command_tokens(raw: &str, windows_mode: bool) -> Vec<String> {
             Some(q) => {
                 if ch == q {
                     quote = None;
-                } else if ch == '\\' && (!windows_mode || matches!(chars.peek(), Some('"') | Some('\\'))) {
+                } else if ch == '\\'
+                    && q == '"'
+                    && ((!windows_mode) || matches!(chars.peek(), Some('"')))
+                {
                     if let Some(nxt) = chars.next() {
                         cur.push(nxt);
                     } else {
@@ -740,13 +743,27 @@ fn split_command_tokens(raw: &str, windows_mode: bool) -> Vec<String> {
     out
 }
 
+fn strip_trailing_version(s: &str) -> &str {
+    if let Some(idx) = s.rfind('-') {
+        let tail = &s[idx + 1..];
+        if !tail.is_empty()
+            && tail.bytes().all(|b| b.is_ascii_digit() || b == b'.')
+            && tail.bytes().any(|b| b.is_ascii_digit())
+        {
+            return &s[..idx];
+        }
+    }
+    s
+}
+
 fn is_bare_or_prefixed_raw_linker(cmd: &str) -> bool {
     let base = Path::new(cmd)
         .file_name()
         .and_then(|s| s.to_str())
         .unwrap_or(cmd)
         .to_ascii_lowercase();
-    let stripped = base.strip_suffix(".exe").unwrap_or(&base);
+    let no_exe = base.strip_suffix(".exe").unwrap_or(&base);
+    let stripped = strip_trailing_version(no_exe);
     const RAW_LINKERS: &[&str] = &[
         "ld", "ld.bfd", "ld.gold", "ld.lld", "lld", "lld-link", "link", "mold", "ld64.lld",
     ];
@@ -846,6 +863,7 @@ fn select_probe_compiler(
     target_arch: &str,
     target_os: &str,
     target_env: &str,
+    target_abi: &str,
 ) -> (String, Vec<String>) {
     let target_under = target.replace('-', "_");
     let target_upper = target_under.to_ascii_uppercase();
@@ -893,16 +911,32 @@ fn select_probe_compiler(
             let mut cands: Vec<String> = Vec::new();
             cands.push(format!("{target}-gcc"));
             cands.push(format!("{target}-cc"));
-            match (target_arch, target_env) {
-                ("aarch64", "musl") => cands.push("aarch64-linux-musl-gcc".to_string()),
-                ("aarch64", "gnu") => cands.push("aarch64-linux-gnu-gcc".to_string()),
-                ("x86_64", "musl") => cands.push("x86_64-linux-musl-gcc".to_string()),
-                ("x86_64", "gnu") => cands.push("x86_64-linux-gnu-gcc".to_string()),
-                ("arm", "musleabihf") => cands.push("arm-linux-musleabihf-gcc".to_string()),
-                ("arm", "gnueabihf") => cands.push("arm-linux-gnueabihf-gcc".to_string()),
-                ("x86", "musl") => cands.push("i686-linux-musl-gcc".to_string()),
-                ("x86", "gnu") => cands.push("i686-linux-gnu-gcc".to_string()),
-                _ => {}
+            // R5-P1-02: Rust splits CARGO_CFG_TARGET_ENV (gnu/musl) from CARGO_CFG_TARGET_ABI (eabihf/eabi);
+            // match both (target_arch, target_env, target_abi) and full TARGET triple suffix.
+            match (target_arch, target_env, target_abi) {
+                ("aarch64", "musl", _) => cands.push("aarch64-linux-musl-gcc".to_string()),
+                ("aarch64", "gnu", _) => cands.push("aarch64-linux-gnu-gcc".to_string()),
+                ("x86_64", "musl", _) => cands.push("x86_64-linux-musl-gcc".to_string()),
+                ("x86_64", "gnu", _) => cands.push("x86_64-linux-gnu-gcc".to_string()),
+                ("arm", "musl", "eabihf") => cands.push("arm-linux-musleabihf-gcc".to_string()),
+                ("arm", "gnu", "eabihf") => cands.push("arm-linux-gnueabihf-gcc".to_string()),
+                ("arm", "musl", "eabi") => cands.push("arm-linux-musleabi-gcc".to_string()),
+                ("arm", "gnu", "eabi") => cands.push("arm-linux-gnueabi-gcc".to_string()),
+                ("x86", "musl", _) => cands.push("i686-linux-musl-gcc".to_string()),
+                ("x86", "gnu", _) => cands.push("i686-linux-gnu-gcc".to_string()),
+                _ => {
+                    if target_arch == "arm" {
+                        if target.ends_with("musleabihf") {
+                            cands.push("arm-linux-musleabihf-gcc".to_string());
+                        } else if target.ends_with("gnueabihf") {
+                            cands.push("arm-linux-gnueabihf-gcc".to_string());
+                        } else if target.ends_with("musleabi") {
+                            cands.push("arm-linux-musleabi-gcc".to_string());
+                        } else if target.ends_with("gnueabi") {
+                            cands.push("arm-linux-gnueabi-gcc".to_string());
+                        }
+                    }
+                }
             }
             for cand in cands {
                 if Command::new(&cand).arg("--version").output().is_ok() {
@@ -963,6 +997,7 @@ fn probe_prebuilt_abi_symbol(
     target_arch: &str,
     target_os: &str,
     target_env: &str,
+    target_abi: &str,
 ) {
     let probe_c = out_dir.join("bobcat_abi_probe.c");
     let probe_obj = out_dir.join("bobcat_abi_probe.obj");
@@ -972,17 +1007,24 @@ fn probe_prebuilt_abi_symbol(
     } else {
         (out_dir.join("bobcat_abi_probe"), out_dir.join("bobcat_abi_probe_neg"))
     };
+    // R5-P1-03: Guard with extern "C" when invoked via a C++ driver (e.g. RUSTC_LINKER=g++/clang++).
     let src = r#"
 #include <stddef.h>
 #include <stdint.h>
-extern int bobcat_context_init_abi(void *out, uint32_t requested, uint32_t flags, uint32_t abi_version);
+#ifdef __cplusplus
+extern "C"
+#else
+extern
+#endif
+int bobcat_context_init_abi(void *out, uint32_t requested, uint32_t flags, uint32_t abi_version);
 int main(void) {
     return bobcat_context_init_abi(NULL, 0u, 0u, 1u);
 }
 "#;
     fs::write(&probe_c, src).expect("write bobcat_abi_probe.c");
 
-    let (cc, cc_args) = select_probe_compiler(target, host, target_arch, target_os, target_env);
+    let (cc, cc_args) =
+        select_probe_compiler(target, host, target_arch, target_os, target_env, target_abi);
 
     // R4-P0-01 Negative control: linking the probe WITHOUT the Bobcat archive MUST fail with an
     // unresolved symbol error (guarantees the driver performs a strict executable link rather than
@@ -1073,6 +1115,7 @@ fn main() {
     let target_arch = env::var("CARGO_CFG_TARGET_ARCH").unwrap_or_default();
     let target_os = env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
     let target_env = env::var("CARGO_CFG_TARGET_ENV").unwrap_or_default();
+    let target_abi = env::var("CARGO_CFG_TARGET_ABI").unwrap_or_default();
 
     println!("cargo:rerun-if-env-changed=BOBCAT_LIB_DIR");
     println!("cargo:rerun-if-env-changed=BOBCAT_STATIC");
@@ -1096,6 +1139,7 @@ fn main() {
             &target_arch,
             &target_os,
             &target_env,
+            &target_abi,
         );
         println!("cargo:rustc-link-search=native={lib_dir}");
         if force_static {

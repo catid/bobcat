@@ -4237,19 +4237,78 @@ def test_wave4_r4_windows_toolchain_in_place_scrub_and_quoted_flags() -> None:
     assert "-T" in defs_vs and "ClangCL" in defs_vs
     assert not any(d.startswith("-DCMAKE_C_COMPILER=") for d in defs_vs)
 
-    # R4-P1-06 + R4-P2-13 + R4-P2-14: Config signature includes compiler launchers & purges stale Release/bobcat.dll
+    # R5-P0-01 + R5-P1-01 + R5-P1-04 + R5-P2-03/04: Safe signature-keyed build subdirs, no sibling deletion,
+    # conflicting clang-cl detection, normalized C/C++ compiler paths preserving launchers.
     import tempfile
     sig_a = bn_mod._compute_cfg_sig(py_root, [], {"CMAKE_C_COMPILER_LAUNCHER": "ccache"})
     sig_b = bn_mod._compute_cfg_sig(py_root, [], {"CMAKE_C_COMPILER_LAUNCHER": "sccache"})
     assert sig_a != sig_b
     with tempfile.TemporaryDirectory() as td_w:
         bdir_w = pathlib.Path(td_w)
-        (bdir_w / "Release").mkdir()
-        stale_dll = bdir_w / "Release" / "bobcat.dll"
+        # Unrelated user files in caller-supplied --build-dir MUST NEVER be deleted!
+        user_file = bdir_w / "important_user_data.txt"
+        user_file.write_text("do-not-delete", encoding="utf-8")
+        user_sub = bdir_w / "unrelated_dir"
+        user_sub.mkdir()
+        (user_sub / "keep.bin").write_bytes(b"precious")
+
+        active_a, sig_pa = bn_mod._prepare_build_dir_for_sig(bdir_w, sig_a)
+        assert active_a.parent == bdir_w and active_a != bdir_w
+        assert (active_a / bn_mod._BOBCAT_OWNED_MARKER).is_file()
+        (active_a / "Release").mkdir()
+        stale_dll = active_a / "Release" / "bobcat.dll"
         stale_dll.write_bytes(b"stale")
-        (bdir_w / "CMakeCache.txt").write_text("old", encoding="utf-8")
-        (bdir_w / ".bobcat_cfg_sig").write_text(sig_a + "\n", encoding="utf-8")
-        sig_p = bn_mod._prepare_build_dir_for_sig(bdir_w, sig_b)
-        assert not stale_dll.exists()
-        assert not (bdir_w / "CMakeCache.txt").exists()
-        assert not sig_p.exists()
+        bn_mod._write_text_atomic(sig_pa, sig_a + "\n")
+
+        # Switching config signature isolates active_b != active_a without touching user files or leaking stale DLLs
+        active_b, sig_pb = bn_mod._prepare_build_dir_for_sig(bdir_w, sig_b)
+        assert active_b != active_a
+        assert active_b.parent == bdir_w
+        assert user_file.read_text(encoding="utf-8") == "do-not-delete"
+        assert (user_sub / "keep.bin").read_bytes() == b"precious"
+        assert not (active_b / "Release" / "bobcat.dll").exists()
+        assert not sig_pb.exists()
+
+        # Partial/unconfigured managed subdir (missing matching .bobcat_cfg_sig) resets cleanly
+        (active_b / "partial.obj").write_bytes(b"partial")
+        active_b2, _ = bn_mod._prepare_build_dir_for_sig(bdir_w, sig_b)
+        assert active_b2 == active_b
+        assert not (active_b2 / "partial.obj").exists()
+        assert (active_b2 / bn_mod._BOBCAT_OWNED_MARKER).is_file()
+
+        # Unmanaged directory colliding with a .bobcat-build-* name (missing ownership marker) is refused!
+        (active_b2 / bn_mod._BOBCAT_OWNED_MARKER).unlink()
+        with pytest.raises(RuntimeError, match="unmanaged path"):
+            bn_mod._prepare_build_dir_for_sig(bdir_w, sig_b)
+
+        # R5-P1-04: Conflicting CC vs CXX clang-cl installations MUST be rejected
+        d1 = bdir_w / "llvm18"
+        d2 = bdir_w / "llvm19"
+        d1.mkdir()
+        d2.mkdir()
+        cl1 = d1 / "clang-cl.exe"
+        cl2 = d2 / "clang-cl.exe"
+        cl1.write_bytes(b"18")
+        cl2.write_bytes(b"19")
+        with pytest.raises(RuntimeError, match="Conflicting Windows clang-cl"):
+            bn_mod.resolve_windows_clang_cl({"CC": str(cl1), "CXX": f"sccache {cl2}"})
+        assert bn_mod.resolve_windows_clang_cl({"CC": str(cl1), "CXX": f"sccache {cl1}"}) == str(cl1.resolve())
+
+        # R5-P1-04: Compiler-path generators normalize BOTH C/C++ compiler paths while preserving launchers
+        env_norm = {"CMAKE_GENERATOR": "Ninja"}
+        defs_in = [
+            "-DCMAKE_C_COMPILER=clang-cl",
+            "-DCMAKE_CXX_COMPILER=clang-cl.exe",
+            "-DCMAKE_CXX_COMPILER_LAUNCHER=sccache",
+        ]
+        defs_out = bn_mod._configure_windows_clang_cl_cmake_defs(env_norm, defs_in, str(cl1), has_ninja=True)
+        assert f"-DCMAKE_C_COMPILER={cl1}" in defs_out
+        assert f"-DCMAKE_CXX_COMPILER={cl1}" in defs_out
+        assert "-DCMAKE_CXX_COMPILER_LAUNCHER=sccache" in defs_out
+        assert "-DCMAKE_C_COMPILER=clang-cl" not in defs_out
+        assert "-DCMAKE_CXX_COMPILER=clang-cl.exe" not in defs_out
+
+        # R5-P2-03: Without Ninja or CMAKE_GENERATOR, VisualStudioVersion picks explicit -G <VS> -T ClangCL
+        e_vs_auto = {"VisualStudioVersion": "17.0"}
+        defs_vs_auto = bn_mod._configure_windows_clang_cl_cmake_defs(e_vs_auto, [], str(cl1), has_ninja=False)
+        assert "-G" in defs_vs_auto and "Visual Studio 17 2022" in defs_vs_auto and "-T" in defs_vs_auto and "ClangCL" in defs_vs_auto

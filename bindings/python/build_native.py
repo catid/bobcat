@@ -19,6 +19,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import tempfile
 
 HERE = pathlib.Path(__file__).resolve().parent
 
@@ -194,14 +195,29 @@ def resolve_windows_clang_cl(env: dict[str, str] | None = None) -> str:
         parsed_vars.append((var, raw, cc_bin, base))
     saw_explicit = bool(parsed_vars)
     resolved_clang_cl = ""
+    resolved_clang_cl_norm = ""
     saw_non_clang_cl = False
     for var, raw, cc_bin, base in parsed_vars:
         if "clang-cl" in base:
             found = shutil.which(cc_bin) or (cc_bin if pathlib.Path(cc_bin).is_file() else "")
             if not found:
                 raise RuntimeError(f"Requested {var}={raw!r} (clang-cl) was not found on PATH or disk.")
+            abs_found = os.path.abspath(found)
+            norm_found = os.path.normcase(abs_found)
             if not resolved_clang_cl:
-                resolved_clang_cl = found
+                resolved_clang_cl = abs_found
+                resolved_clang_cl_norm = norm_found
+            elif norm_found != resolved_clang_cl_norm:
+                same_target = False
+                try:
+                    same_target = os.path.samefile(resolved_clang_cl, abs_found)
+                except OSError:
+                    same_target = False
+                if not same_target:
+                    raise RuntimeError(
+                        "Conflicting Windows clang-cl installations between CC and CXX: "
+                        f"{resolved_clang_cl!r} vs {abs_found!r}. Point both CC and CXX to the same clang-cl."
+                    )
         else:
             saw_non_clang_cl = True
     if resolved_clang_cl and saw_non_clang_cl:
@@ -332,6 +348,29 @@ _WINDOWS_COMPILER_PATH_GENERATORS = frozenset({
 })
 
 
+_VS_MAJOR_GENERATORS = {
+    "18": "Visual Studio 18 2026",
+    "17": "Visual Studio 17 2022",
+    "16": "Visual Studio 16 2019",
+    "15": "Visual Studio 15 2017",
+}
+
+
+def _detect_windows_vs_generator(env: dict[str, str]) -> str:
+    ver = env.get("VisualStudioVersion", "").strip()
+    major = ver.split(".", 1)[0] if ver else ""
+    if major in _VS_MAJOR_GENERATORS:
+        return _VS_MAJOR_GENERATORS[major]
+    return ""
+
+
+def _strip_compiler_path_defs(defs: list[str]) -> list[str]:
+    return [
+        d for d in defs
+        if not d.startswith("-DCMAKE_C_COMPILER=") and not d.startswith("-DCMAKE_CXX_COMPILER=")
+    ]
+
+
 def _configure_windows_clang_cl_cmake_defs(
     env: dict[str, str],
     extra_cmake_defs: list[str],
@@ -339,41 +378,46 @@ def _configure_windows_clang_cl_cmake_defs(
     *,
     has_ninja: bool | None = None,
 ) -> list[str]:
-    """Select Windows CMake generator/toolset flags cleanly for clang-cl (R4-P1-04)."""
-    defs = list(extra_cmake_defs)
+    """Select Windows CMake generator/toolset flags cleanly for clang-cl (R4-P1-04, R5-P1-04, R5-P2-03)."""
+    defs = _strip_compiler_path_defs(list(extra_cmake_defs))
     gen_env = env.get("CMAKE_GENERATOR", "").strip()
     gen_low = gen_env.lower()
     ninja_avail = bool(shutil.which("ninja")) if has_ninja is None else has_ninja
     if not gen_env:
         if ninja_avail:
             defs.extend(["-G", "Ninja"])
-            if not any(d.startswith("-DCMAKE_C_COMPILER=") for d in defs):
-                defs.append(f"-DCMAKE_C_COMPILER={win_clang_cl}")
-            if not any(d.startswith("-DCMAKE_CXX_COMPILER=") for d in defs):
-                defs.append(f"-DCMAKE_CXX_COMPILER={win_clang_cl}")
+            defs.append(f"-DCMAKE_C_COMPILER={win_clang_cl}")
+            defs.append(f"-DCMAKE_CXX_COMPILER={win_clang_cl}")
             env.pop("CC", None)
             env.pop("CXX", None)
         else:
-            defs = [
-                d for d in defs
-                if not d.startswith("-DCMAKE_C_COMPILER=") and not d.startswith("-DCMAKE_CXX_COMPILER=")
-            ]
-            env.pop("CC", None)
-            env.pop("CXX", None)
-            defs.extend(["-T", "ClangCL"])
+            vs_gen = _detect_windows_vs_generator(env)
+            if vs_gen:
+                defs.extend(["-G", vs_gen, "-T", "ClangCL"])
+                env.pop("CC", None)
+                env.pop("CXX", None)
+            elif shutil.which("nmake"):
+                defs.extend([
+                    "-G", "NMake Makefiles",
+                    f"-DCMAKE_C_COMPILER={win_clang_cl}",
+                    f"-DCMAKE_CXX_COMPILER={win_clang_cl}",
+                ])
+                env.pop("CC", None)
+                env.pop("CXX", None)
+            else:
+                raise RuntimeError(
+                    "Cannot select a Windows CMake generator for clang-cl: neither Ninja, "
+                    "VisualStudioVersion, nor nmake was detected. Install Ninja or set CMAKE_GENERATOR."
+                )
     elif gen_low.startswith("visual studio"):
-        defs = [
-            d for d in defs
-            if not d.startswith("-DCMAKE_C_COMPILER=") and not d.startswith("-DCMAKE_CXX_COMPILER=")
-        ]
         env.pop("CC", None)
         env.pop("CXX", None)
         defs.extend(["-T", "ClangCL"])
     elif gen_low in _WINDOWS_COMPILER_PATH_GENERATORS:
-        if not any(d.startswith("-DCMAKE_C_COMPILER=") for d in defs):
-            defs.append(f"-DCMAKE_C_COMPILER={win_clang_cl}")
-        if not any(d.startswith("-DCMAKE_CXX_COMPILER=") for d in defs):
-            defs.append(f"-DCMAKE_CXX_COMPILER={win_clang_cl}")
+        # R5-P1-04: Normalize BOTH C and C++ compilers to the shared resolved clang-cl path while
+        # preserving any -DCMAKE_{C,CXX}_COMPILER_LAUNCHER entries already in defs.
+        defs.append(f"-DCMAKE_C_COMPILER={win_clang_cl}")
+        defs.append(f"-DCMAKE_CXX_COMPILER={win_clang_cl}")
         env.pop("CC", None)
         env.pop("CXX", None)
     else:
@@ -408,18 +452,52 @@ def _compute_cfg_sig(root: pathlib.Path, extra_cmake_defs: list[str], env: dict[
     return hashlib.sha256(cfg_sig_payload).hexdigest()
 
 
-def _prepare_build_dir_for_sig(bdir: pathlib.Path, cfg_sig: str) -> pathlib.Path:
-    """Clean stale CMake cache AND stale built binaries whenever config signature changes (R4-P1-06, R4-P2-14)."""
-    sig_file = bdir / ".bobcat_cfg_sig"
-    prev_sig = sig_file.read_text(encoding="utf-8").strip() if sig_file.is_file() else ""
-    if prev_sig != cfg_sig:
-        sig_file.unlink(missing_ok=True)
-        for child in list(bdir.iterdir()):
-            if child.is_dir():
-                shutil.rmtree(child, ignore_errors=True)
-            else:
-                child.unlink(missing_ok=True)
-    return sig_file
+_BOBCAT_OWNED_MARKER = ".bobcat_build_owned"
+
+
+def _write_text_atomic(dst: pathlib.Path, content: str) -> None:
+    """Atomically write a text file using a unique temp file in the destination directory (R5-P2-04)."""
+    fd, tmp_name = tempfile.mkstemp(
+        dir=str(dst.parent),
+        prefix=f"{dst.name}.",
+        suffix=".tmp",
+    )
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(content)
+        os.replace(tmp_name, dst)
+    except Exception:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+
+
+def _prepare_build_dir_for_sig(bdir: pathlib.Path, cfg_sig: str) -> tuple[pathlib.Path, pathlib.Path]:
+    """Return an isolated Bobcat-owned build subdirectory keyed by cfg_sig (R5-P0-01, R5-P1-01).
+
+    Never deletes or iterates over sibling files in a caller-supplied --build-dir, and never
+    silently ignores removal failures when resetting a Bobcat-owned subdirectory.
+    """
+    active_bdir = bdir / f".bobcat-build-{cfg_sig[:16]}"
+    marker_file = active_bdir / _BOBCAT_OWNED_MARKER
+    sig_file = active_bdir / ".bobcat_cfg_sig"
+    if active_bdir.exists():
+        if not active_bdir.is_dir() or not marker_file.is_file():
+            raise RuntimeError(
+                f"Refusing to modify unmanaged path {active_bdir} (missing {_BOBCAT_OWNED_MARKER})."
+            )
+        prev_sig = sig_file.read_text(encoding="utf-8").strip() if sig_file.is_file() else ""
+        if prev_sig != cfg_sig:
+            # Fail loudly if a locked DLL or permission error prevents clean reset (no ignore_errors=True).
+            shutil.rmtree(active_bdir)
+            active_bdir.mkdir(parents=True, exist_ok=True)
+            _write_text_atomic(marker_file, "bobcat-python-cmake-build\n")
+    else:
+        active_bdir.mkdir(parents=True, exist_ok=True)
+        _write_text_atomic(marker_file, "bobcat-python-cmake-build\n")
+    return active_bdir, sig_file
 
 
 def build_shared_lib(
@@ -452,23 +530,21 @@ def build_shared_lib(
         extra_cmake_defs = _configure_windows_clang_cl_cmake_defs(env, extra_cmake_defs, win_clang_cl)
 
     cfg_sig = _compute_cfg_sig(root, extra_cmake_defs, env)
-    sig_file = _prepare_build_dir_for_sig(bdir, cfg_sig)
+    active_bdir, sig_file = _prepare_build_dir_for_sig(bdir, cfg_sig)
 
     cfg_cmd = [
         "cmake",
         "-S",
         str(root),
         "-B",
-        str(bdir),
+        str(active_bdir),
         "-DCMAKE_BUILD_TYPE=Release",
         "-DBOBCAT_BUILD_SHARED=ON",
         "-DBOBCAT_BUILD_TESTS=OFF",
         *extra_cmake_defs,
     ]
     subprocess.run(cfg_cmd, env=env, check=True)
-    tmp_sig = bdir / ".bobcat_cfg_sig.tmp"
-    tmp_sig.write_text(cfg_sig + "\n", encoding="utf-8")
-    os.replace(tmp_sig, sig_file)
+    _write_text_atomic(sig_file, cfg_sig + "\n")
 
     jobs = env.get("CMAKE_BUILD_PARALLEL_LEVEL")
     if not jobs:
@@ -479,7 +555,7 @@ def build_shared_lib(
     bld_cmd = [
         "cmake",
         "--build",
-        str(bdir),
+        str(active_bdir),
         "--config",
         "Release",
         "--target",
@@ -489,7 +565,7 @@ def build_shared_lib(
     ]
     subprocess.run(bld_cmd, env=env, check=True)
 
-    built_so = _find_cmake_shared_output(bdir)
+    built_so = _find_cmake_shared_output(active_bdir)
     dst = odir / shared_lib_filename()
     shutil.copy2(built_so, dst)
     return dst

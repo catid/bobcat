@@ -623,6 +623,7 @@ def main() -> int:
             raw_acc_p99 = rec.get("accepted_p99_ns")
             raw_acc_mask = rec.get("accepted_mask")
             frames_v = int(rec["frames_verified"])
+            batch_v = int(rec["batch"])
             valid_mask: str | None = None
             if isinstance(raw_acc_mask, str):
                 exp_hex_len = ((frames_v + 7) // 8) * 2
@@ -632,13 +633,24 @@ def main() -> int:
                     popcnt = sum(b.bit_count() for b in mask_bytes)
                     if popcnt == acc_f:
                         valid_mask = m_low
-            # R4-P1-12: Require explicit measured accepted_samples > 0 (never fabricate accepted
-            # percentiles from unsplit attempted timings).
+            # R5-P1-05: Enforce exact schedule-derived accepted_samples (uniform s % F on B=1,
+            # or all samples on fully accepted B=F batches) before publishing split accepted percentiles.
+            if frames_v <= 0 or raw_samples <= 0 or (raw_samples % frames_v) != 0:
+                raise AssertionError(
+                    f"{workload}/{rec['impl']}: samples={raw_samples} must be a positive multiple of frames_verified={frames_v}"
+                )
+            if batch_v == 1:
+                exp_acc_samples: int | None = acc_f * (raw_samples // frames_v)
+            elif batch_v == frames_v:
+                exp_acc_samples = raw_samples if (acc_f == frames_v and rej_f == 0 and wrg_f == 0) else 0
+            else:
+                exp_acc_samples = None
             if (
                 raw_acc_p50 is not None
                 and raw_acc_p99 is not None
-                and raw_acc_samples > 0
-                and raw_acc_samples <= raw_samples
+                and exp_acc_samples is not None
+                and exp_acc_samples > 0
+                and raw_acc_samples == exp_acc_samples
                 and valid_mask is not None
             ):
                 acc_p50: float | None = float(raw_acc_p50)
@@ -653,7 +665,7 @@ def main() -> int:
             rec["accepted_median_ns"] = acc_p50
             rec["accepted_p99_ns"] = acc_p99
             rec["accepted_mask_valid"] = valid_mask
-            rec["accepted_samples_valid"] = raw_acc_samples
+            rec["accepted_samples_valid"] = raw_acc_samples if (acc_p50 is not None) else 0
 
             if is_primary_b1:
                 bobcat_b1_median = p50

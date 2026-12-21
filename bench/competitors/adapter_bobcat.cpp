@@ -1007,6 +1007,65 @@ static int generate_all_vectors(const BobcatApi &api, const std::string &dir) {
     return 0;
 }
 
+static bool validate_workload_bank_dims(const std::string &workload, const BobcatVecBank &bank) {
+    // R5-P1-07: Validate reused vector-bank dimensions against the selected workload before any
+    // indexed read/write into bank.inputs, bank.expected_msgs, or fixed-size decode buffers.
+    uint32_t exp_in_elems = 0u;
+    uint32_t exp_elem_bytes = 0u;
+    uint32_t exp_msg_bytes = 0u;
+    bool matched = false;
+    for (const auto &rs : kRsSpecs) {
+        if (workload == rs.id) {
+            exp_in_elems = rs.n;
+            exp_elem_bytes = 1u;
+            exp_msg_bytes = rs.k;
+            matched = true;
+            break;
+        }
+    }
+    if (!matched) {
+        if (workload == "rs_qr_44_28_soft") {
+            exp_in_elems = 352u; exp_elem_bytes = 2u; exp_msg_bytes = 28u; matched = true;
+        } else if (workload == "qr_format_30_5") {
+            exp_in_elems = 30u; exp_elem_bytes = 2u; exp_msg_bytes = 1u; matched = true;
+        } else if (workload == "golay_m17_24_12_soft") {
+            exp_in_elems = 24u; exp_elem_bytes = 2u; exp_msg_bytes = 2u; matched = true;
+        } else if (workload == "viterbi_k7_1024_soft") {
+            exp_in_elems = 2060u; exp_elem_bytes = 2u; exp_msg_bytes = 128u; matched = true;
+        } else if (workload == "wava_k9_64_soft") {
+            exp_in_elems = 128u; exp_elem_bytes = 2u; exp_msg_bytes = 8u; matched = true;
+        } else if (workload == "ebch_128_64_soft") {
+            exp_in_elems = 128u; exp_elem_bytes = 2u; exp_msg_bytes = 8u; matched = true;
+        } else if (workload == "adsb_df17_112_2err") {
+            exp_in_elems = 112u; exp_elem_bytes = 2u; exp_msg_bytes = 14u; matched = true;
+        } else if (workload.rfind("ldpc_", 0) == 0) {
+            if (workload.find("ft8") != std::string::npos) {
+                exp_in_elems = 174u; exp_elem_bytes = 2u; exp_msg_bytes = 10u; matched = true;
+            } else if (workload.find("datac0") != std::string::npos) {
+                exp_in_elems = 256u; exp_elem_bytes = 2u; exp_msg_bytes = 14u; matched = true;
+            } else if (workload.find("hra112") != std::string::npos) {
+                exp_in_elems = 224u; exp_elem_bytes = 2u; exp_msg_bytes = 14u; matched = true;
+            } else if (workload.find("tc128") != std::string::npos) {
+                exp_in_elems = 128u; exp_elem_bytes = 2u; exp_msg_bytes = 8u; matched = true;
+            }
+        }
+    }
+    if (!matched ||
+        bank.hdr.num_frames != 64u ||
+        bank.hdr.in_elems != exp_in_elems ||
+        bank.hdr.elem_bytes != exp_elem_bytes ||
+        bank.hdr.msg_bytes != exp_msg_bytes) {
+        std::fprintf(stderr,
+                     "Vector bank mismatch for workload %s: got (F=%u, in=%u, eb=%u, msg=%u), "
+                     "expected (F=64, in=%u, eb=%u, msg=%u)\n",
+                     workload.c_str(),
+                     bank.hdr.num_frames, bank.hdr.in_elems, bank.hdr.elem_bytes, bank.hdr.msg_bytes,
+                     exp_in_elems, exp_elem_bytes, exp_msg_bytes);
+        return false;
+    }
+    return true;
+}
+
 static int run_bobcat_workload(
     const BobcatApi &api,
     const std::string &workload,
@@ -1015,6 +1074,7 @@ static int run_bobcat_workload(
     const std::string &git_sha) {
     BobcatVecBank bank{};
     if (bench_read_vec_bank(vec_path.c_str(), &bank) != 0) BOBCAT_ADAPTER_FAIL();
+    if (!validate_workload_bank_dims(workload, bank)) { bench_free_vec_bank(&bank); BOBCAT_ADAPTER_FAIL(); }
     const uint32_t F = bank.hdr.num_frames;
     const double tsc_ghz = bench_measure_tsc_ghz();
 
@@ -1392,6 +1452,11 @@ static int run_bobcat_workload(
         const uint32_t n_llr = bank.hdr.in_elems;
         const uint32_t m_bytes = bank.hdr.msg_bytes;
         uint8_t out_m[16]{};
+        if (m_bytes == 0u || m_bytes > sizeof(out_m)) BOBCAT_ADAPTER_FAIL();
+        uint8_t poison_m[sizeof(out_m)]{};
+        std::memset(poison_m, 0xA5, sizeof(poison_m));
+        bobcat_soft_result_t poison_rep{};
+        std::memset(&poison_rep, 0xA5, sizeof(poison_rep));
         bobcat_soft_result_t rep{};
         const int16_t *in_llrs = reinterpret_cast<const int16_t *>(bank.inputs);
         const bool is_noisy = (workload.find("_noisy") != std::string::npos);
@@ -1408,11 +1473,14 @@ static int run_bobcat_workload(
         rejected_frames = 0u;
         wrong_frames = 0u;
         std::vector<uint8_t> preflight_acc(F, 0u);
+        // R5-P1-06: Share exact accepted == 1 and poisoned output/report rejection checks with measured loop.
         for (uint32_t f = 0; f < F; ++f) {
             bobcat_rx_t rx{ &pol, { in_llrs + f * n_llr, n_llr, 16u }, { ref128, 64u, 16u } };
-            std::memset(out_m, 0, sizeof(out_m));
+            std::memcpy(out_m, poison_m, m_bytes);
+            rep = poison_rep;
             const bobcat_status_t st = api.ldpc_decode(&ctx, &pl, &rx, ws.rw(wbytes), { out_m, m_bytes }, &rep);
-            if (st == BOBCAT_OK && rep.verify.accepted) {
+            if (st == BOBCAT_OK) {
+                if (rep.verify.accepted != 1u) BOBCAT_ADAPTER_FAIL();
                 ++accepted_frames;
                 preflight_acc[f] = 1u;
                 std::memcpy(all_decoded.data() + f * m_bytes, out_m, m_bytes);
@@ -1420,6 +1488,8 @@ static int run_bobcat_workload(
                     ++wrong_frames;
                 }
             } else if (is_noisy && (st == BOBCAT_ERR_REJECTED_UNVERIFIED || st == BOBCAT_ERR_UNCORRECTABLE)) {
+                if (std::memcmp(out_m, poison_m, m_bytes) != 0) BOBCAT_ADAPTER_FAIL();
+                if (std::memcmp(&rep, &poison_rep, sizeof(rep)) != 0) BOBCAT_ADAPTER_FAIL();
                 ++rejected_frames;
                 preflight_acc[f] = 0u;
             } else {
@@ -1437,10 +1507,6 @@ static int run_bobcat_workload(
         rejected_cycles.reserve(BOBCAT_BENCH_SAMPLES);
         std::vector<uint8_t> measured_decoded(all_decoded.size(), 0u);
         {
-            uint8_t poison_m[1024];
-            std::memset(poison_m, 0xA5, m_bytes);
-            bobcat_soft_result_t poison_rep{};
-            std::memset(&poison_rep, 0xA5, sizeof(poison_rep));
             AdapterAllocGuard guard;
             for (uint32_t s = 0; s < BOBCAT_BENCH_SAMPLES; ++s) {
                 const uint32_t fi = s % F;

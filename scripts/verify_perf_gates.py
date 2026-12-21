@@ -2439,11 +2439,11 @@ def check_source_map(files: Dict[str, str]) -> List[str]:
                     if re.search(r"\breturn\b", body_if):
                         has_ret = True
             elif k < call_pos:
-                # Single-statement unbraced `if (...) return ...;`
+                # Single-statement unbraced `if (...) return ...;` (including braced return `{ ... };`)
                 semi = masked.find(";", k, call_pos)
                 if semi != -1:
-                    stmt = masked[k:semi]
-                    if "{" not in stmt and re.search(r"\breturn\b", stmt):
+                    stmt = masked[k:semi].strip()
+                    if re.match(r"^return\b", stmt) or ("{" not in stmt and re.search(r"\breturn\b", stmt)):
                         has_ret = True
             if has_ret:
                 outer_conds = _extract_controlling_if_conds(masked, m_if.start())
@@ -2883,8 +2883,73 @@ def macho_exports_match(output: str, expected: List[str]) -> bool:
     return len(found) == len(output.splitlines()) and sorted(found) == sorted(expected)
 
 
+_ELF_DYNSYM_RE = re.compile(
+    r"^\s*(\d+):\s+[0-9a-fA-F]+\s+\d+\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s*(.*)$"
+)
+_ELF_IGNORED_LINKER_DATA_SYMS = frozenset({
+    "__bss_start",
+    "_edata",
+    "_end",
+    "_fini",
+    "_init",
+})
+
+
+def verify_elf_dynsyms(dyn_stdout: str, expected_exports: Set[str], so_label: str) -> List[str]:
+    """Enumerate ALL defined global/weak dynamic symbols from readelf --dyn-syms -W (R5-P1-10)."""
+    errs: List[str] = []
+    found_exports: Set[str] = set()
+    saw_row = False
+    for line in dyn_stdout.splitlines():
+        m = _ELF_DYNSYM_RE.match(line)
+        if not m:
+            continue
+        saw_row = True
+        _num, sym_type, bind, vis, ndx, raw_name = m.groups()
+        name = raw_name.strip().split()[0] if raw_name.strip() else ""
+        if ndx == "UND" or bind not in ("GLOBAL", "WEAK") or not name:
+            continue
+        if (
+            name == "BOBCAT_1.0"
+            and sym_type == "OBJECT"
+            and bind == "GLOBAL"
+            and vis == "DEFAULT"
+            and ndx == "ABS"
+        ):
+            continue
+        base_name = name.split("@@", 1)[0].split("@", 1)[0]
+        if base_name in _ELF_IGNORED_LINKER_DATA_SYMS and sym_type in ("OBJECT", "NOTYPE"):
+            continue
+        if (
+            sym_type != "FUNC"
+            or bind != "GLOBAL"
+            or vis != "DEFAULT"
+            or not ndx.isdigit()
+            or not name.endswith("@@BOBCAT_1.0")
+        ):
+            errs.append(
+                f"{so_label}: unexpected defined dynamic symbol '{name}' "
+                f"(type={sym_type}, bind={bind}, vis={vis}, ndx={ndx})"
+            )
+            continue
+        sym_unver = name[:-len("@@BOBCAT_1.0")]
+        if sym_unver not in expected_exports:
+            errs.append(f"{so_label}: unexpected exported symbol '{name}' not in abi/exports.txt")
+            continue
+        found_exports.add(sym_unver)
+    if not saw_row:
+        errs.append(f"{so_label}: readelf --dyn-syms produced no symbol rows")
+    missing = sorted(expected_exports - found_exports)
+    if missing:
+        errs.append(
+            f"{so_label}: missing {len(missing)} required @@BOBCAT_1.0 exports "
+            f"(e.g. {', '.join(missing[:5])})"
+        )
+    return errs
+
+
 def _read_ar_member_basenames(ar_path: Path) -> List[str]:
-    """Parse POSIX/GNU/BSD `ar` archive headers directly in Python preserving exact duplicate multiplicity (R4-P0-05, R4-P1-15)."""
+    """Parse POSIX/GNU/BSD `ar` archive headers directly in Python preserving exact duplicate multiplicity (R4-P0-05, R5-P1-09)."""
     data = ar_path.read_bytes()
     if len(data) < 8 or data[:8] != b"!<arch>\n":
         raise ValueError(f"{ar_path}: invalid ar magic")
@@ -2898,13 +2963,18 @@ def _read_ar_member_basenames(ar_path: Path) -> List[str]:
             raise ValueError(f"{ar_path}: corrupt ar member header at offset {pos}")
         raw_name = hdr[:16].decode("latin-1")
         size_str = hdr[48:58].decode("ascii").strip()
+        if not re.fullmatch(r"[0-9]+", size_str):
+            raise ValueError(f"{ar_path}: invalid non-decimal/negative ar member size {size_str!r} at offset {pos}")
         size = int(size_str)
         body_start = pos + 60
         body_end = body_start + size
         if body_end > n:
             raise ValueError(f"{ar_path}: truncated ar member at offset {pos}")
         body = data[body_start:body_end]
-        pos = body_end + (size & 1)
+        next_pos = body_end + (size & 1)
+        if next_pos <= pos:
+            raise ValueError(f"{ar_path}: non-advancing ar offset at {pos}")
+        pos = next_pos
 
         if raw_name.startswith("//"):
             long_names = body
@@ -2912,10 +2982,20 @@ def _read_ar_member_basenames(ar_path: Path) -> List[str]:
         if raw_name.startswith("/ ") or raw_name.strip() in ("/", "/SYM64/"):
             continue
         if raw_name.startswith("#1/"):
-            ext_len = int(raw_name[3:].strip())
+            raw_ext = raw_name[3:].strip()
+            if not re.fullmatch(r"[0-9]+", raw_ext):
+                raise ValueError(f"{ar_path}: invalid BSD extended name length {raw_ext!r}")
+            ext_len = int(raw_ext)
+            if ext_len > len(body):
+                raise ValueError(f"{ar_path}: BSD extended name length {ext_len} > member size {len(body)}")
             name = body[:ext_len].rstrip(b"\x00").decode("latin-1")
         elif raw_name.startswith("/"):
-            off = int(raw_name[1:].strip())
+            raw_off = raw_name[1:].strip()
+            if not re.fullmatch(r"[0-9]+", raw_off):
+                raise ValueError(f"{ar_path}: invalid SysV long-name offset {raw_off!r}")
+            off = int(raw_off)
+            if off >= len(long_names):
+                raise ValueError(f"{ar_path}: SysV long-name offset {off} out of bounds ({len(long_names)})")
             end_l = long_names.find(b"\n", off)
             raw_ln = long_names[off:end_l] if end_l != -1 else long_names[off:]
             name = raw_ln.decode("latin-1").rstrip("/")
@@ -2923,6 +3003,8 @@ def _read_ar_member_basenames(ar_path: Path) -> List[str]:
             name = raw_name.strip().rstrip("/")
         if name and name not in ("__.SYMDEF", "__.SYMDEF SORTED"):
             members.append(Path(name).name)
+    if pos != n:
+        raise ValueError(f"{ar_path}: trailing bytes at offset {pos}/{n}")
     return members
 
 
@@ -2982,7 +3064,7 @@ def check_build_dir_artifacts(source_dir: Path, build_dir: Path) -> List[str]:
             return ""
         return "/".join(rel_out.parts)
 
-    def _extract_cmd_output(e_obj: Dict[str, Any]) -> str:
+    def _extract_cmd_outputs(e_obj: Dict[str, Any]) -> List[str]:
         toks = e_obj.get("arguments")
         if not toks:
             cmd = str(e_obj.get("command", ""))
@@ -2991,16 +3073,21 @@ def check_build_dir_artifacts(source_dir: Path, build_dir: Path) -> List[str]:
                     toks = shlex.split(cmd)
                 except Exception:
                     toks = cmd.split()
+        outs: List[str] = []
         if isinstance(toks, list):
-            for idx_t, tok in enumerate(toks):
-                ts = str(tok)
+            idx_t = 0
+            while idx_t < len(toks):
+                ts = str(toks[idx_t])
                 if ts == "-o" and idx_t + 1 < len(toks):
-                    return str(toks[idx_t + 1])
+                    outs.append(str(toks[idx_t + 1]))
+                    idx_t += 2
+                    continue
                 if ts.startswith("-o") and len(ts) > 2:
-                    return ts[2:]
-                if ts.startswith("/Fo") and len(ts) > 3:
-                    return ts[3:]
-        return ""
+                    outs.append(ts[2:])
+                elif ts.startswith("/Fo") and len(ts) > 3:
+                    outs.append(ts[3:])
+                idx_t += 1
+        return outs
 
     def _extract_prod_target_dir(out_rel: str) -> str:
         if not out_rel:
@@ -3035,9 +3122,16 @@ def check_build_dir_artifacts(source_dir: Path, build_dir: Path) -> List[str]:
             continue
         entry_dir = e.get("directory")
         raw_out_field = str(e.get("output", "")).strip()
-        raw_out_cmd = _extract_cmd_output(e).strip()
+        raw_cmd_outs = [o.strip() for o in _extract_cmd_outputs(e) if o.strip()]
+        norm_cmd_outs = [_norm_build_rel(o, entry_dir) for o in raw_cmd_outs]
+        if len(raw_cmd_outs) > 1 and (len(set(norm_cmd_outs)) > 1 or any(not x for x in norm_cmd_outs)):
+            errors.append(
+                f"{cc_path}: conflicting multiple -o/-Fo outputs for '{rel_s}': {raw_cmd_outs!r}"
+            )
+            continue
+        raw_out_cmd = raw_cmd_outs[0] if raw_cmd_outs else ""
         rel_out_field = _norm_build_rel(raw_out_field, entry_dir) if raw_out_field else ""
-        rel_out_cmd = _norm_build_rel(raw_out_cmd, entry_dir) if raw_out_cmd else ""
+        rel_out_cmd = norm_cmd_outs[0] if norm_cmd_outs else ""
         # R4-P0-04: Reconcile `output` vs `-o`/`/Fo` in command; reject any mismatch or build-tree escape!
         if raw_out_field and raw_out_cmd and (rel_out_field != rel_out_cmd or not rel_out_field):
             errors.append(
@@ -3086,17 +3180,25 @@ def check_build_dir_artifacts(source_dir: Path, build_dir: Path) -> List[str]:
             f"{build_dir}: missing built production library artifact (expected libbobcat_static.a, libbobcat.so*, libbobcat*.dylib, or bobcat*.lib)"
         )
 
-    # R4-P0-05: Preserve exact Counter multiplicity in static archive (so 1 dispatch.cpp.o cannot satisfy 8 dispatch TUs!)
+    # R4-P0-05 + R5-P1-09: Preserve exact Counter multiplicity in static archive even when empty;
+    # count ONLY compiled object members (.o/.obj).
     if static_lib.is_file():
+        ar_ok = False
+        ar_list: List[str] = []
         try:
             ar_list = _read_ar_member_basenames(static_lib)
+            ar_ok = True
         except Exception as exc:
             errors.append(f"{static_lib}: failed to parse ar archive: {exc}")
-            ar_list = []
-        if ar_list:
+        if ar_ok:
             norm_ar_counts: Dict[str, int] = {}
             for m_base in ar_list:
-                stem = m_base[:-2] if m_base.endswith(".o") else (m_base[:-4] if m_base.endswith(".obj") else m_base)
+                if m_base.endswith(".o"):
+                    stem = m_base[:-2]
+                elif m_base.endswith(".obj"):
+                    stem = m_base[:-4]
+                else:
+                    continue
                 norm_ar_counts[stem] = norm_ar_counts.get(stem, 0) + 1
             exp_base_counts: Dict[str, int] = {}
             for req_cpp in req_prod_tus_b:
@@ -3109,23 +3211,40 @@ def check_build_dir_artifacts(source_dir: Path, build_dir: Path) -> List[str]:
                         f"{static_lib}: production object '{bcpp}.o' multiplicity {got_cnt} < required {exp_cnt} in static archive"
                     )
 
-    # R4-P0-05: Validate shared-library link inputs / provenance when libbobcat.so* or libbobcat*.dylib is present
+    # R4-P0-05 + R5-P1-08: Validate shared-library link inputs / provenance when libbobcat.so* or
+    # libbobcat*.dylib (including versioned libbobcat.1.0.0.dylib) is present, using exact object tokens
+    # and excluding Ninja order-only (`||`) dependencies.
     if so_cands_chk or dylib_cands_chk:
         link_txt = build_dir / "CMakeFiles" / "bobcat_shared.dir" / "link.txt"
         ninja_file = build_dir / "build.ninja"
-        link_manifest_text = ""
+        link_tokens: Set[str] = set()
+        found_manifest = False
         if link_txt.is_file():
-            link_manifest_text = link_txt.read_text(encoding="utf-8", errors="replace").replace("\\", "/")
+            found_manifest = True
+            raw_link = link_txt.read_text(encoding="utf-8", errors="replace").replace("\\", "/")
+            try:
+                toks_l = shlex.split(raw_link)
+            except Exception:
+                toks_l = raw_link.split()
+            for t_l in toks_l:
+                link_tokens.add(t_l.lstrip("./") if t_l.startswith("./") else t_l)
         elif ninja_file.is_file():
             n_txt = ninja_file.read_text(encoding="utf-8", errors="replace").replace("\\", "/")
             m_rule = re.search(
-                r"^build\s+[^:\n]*libbobcat\.(?:so[^:\s]*|dylib)[^:\n]*:\s*CXX_SHARED_LIBRARY_LINKER__bobcat_shared_[^\n]*",
+                r"^build\s+[^:\n]*libbobcat(?:\.(?:so[^:\s]*|(?:[0-9]+\.)*dylib))[^:\n]*:\s*CXX_SHARED_LIBRARY_LINKER__bobcat_shared_[^\n]*",
                 n_txt,
                 flags=re.M,
             )
             if m_rule:
-                link_manifest_text = m_rule.group(0)
-        if not link_manifest_text:
+                found_manifest = True
+                rule_line = m_rule.group(0)
+                rhs = rule_line.split(":", 1)[1] if ":" in rule_line else ""
+                # Strip order-only deps (`|| ...`) and implicit deps (`| ...`); compiled .o inputs precede `|`.
+                explicit_part = rhs.split("||", 1)[0].split("|", 1)[0]
+                for t_n in explicit_part.split():
+                    tn_norm = t_n.replace("$ ", " ")
+                    link_tokens.add(tn_norm[2:] if tn_norm.startswith("./") else tn_norm)
+        if not found_manifest:
             errors.append(
                 f"{build_dir}: shared library present without bobcat_shared link manifest (CMakeFiles/bobcat_shared.dir/link.txt or build.ninja)"
             )
@@ -3134,23 +3253,26 @@ def check_build_dir_artifacts(source_dir: Path, build_dir: Path) -> List[str]:
                 exp_tgt = prod_tu_targets_b.get(req_cpp, "")
                 obj_o = f"CMakeFiles/{exp_tgt}.dir/{req_cpp}.o"
                 obj_obj = f"CMakeFiles/{exp_tgt}.dir/{req_cpp}.obj"
-                if obj_o not in link_manifest_text and obj_obj not in link_manifest_text:
+                if obj_o not in link_tokens and obj_obj not in link_tokens:
                     errors.append(
                         f"{build_dir}: shared library link inputs missing compiled production object '{obj_o}'"
                     )
 
-    so_cands = sorted(build_dir.glob("libbobcat.so*"))
+    so_cands = sorted({p.resolve() for p in build_dir.glob("libbobcat.so*")})
     if so_cands:
         readelf_bin = shutil.which("readelf")
         if not readelf_bin:
             errors.append("readelf missing; cannot verify libbobcat.so exports")
         else:
-            dyn = subprocess.run([readelf_bin, "--dyn-syms", "-W", str(so_cands[0])],
-                                 check=True, capture_output=True, text=True).stdout
-            found = set(re.findall(r"FUNC\s+GLOBAL\s+DEFAULT\s+\d+\s+(bobcat_[A-Za-z0-9_]+)@@BOBCAT_1\.0\b", dyn))
             expected = {ln.strip() for ln in (source_dir / "abi/exports.txt").read_text(encoding="utf-8").splitlines() if ln.strip()}
-            if found != expected:
-                errors.append(f"{so_cands[0]}: dynamic @@BOBCAT_1.0 exports {len(found)} != expected {len(expected)}")
+            for so_path in so_cands:
+                dyn = subprocess.run(
+                    [readelf_bin, "--dyn-syms", "-W", str(so_path)],
+                    check=True,
+                    capture_output=True,
+                    text=True,
+                ).stdout
+                errors.extend(verify_elf_dynsyms(dyn, expected, str(so_path)))
     for dylib in sorted({p.resolve() for p in build_dir.glob("libbobcat*.dylib")}):
         nm = shutil.which("llvm-nm") or shutil.which("llvm-nm-18") or shutil.which("nm")
         if not nm:
@@ -8995,13 +9117,137 @@ def run_selftest(repo_root: Path) -> int:
             f"R4-P0-04: extra conflicting production target unexpectedly passed: {errs_extra_tgt}",
         )
 
+        # R5-P1-09(a): Valid empty `!<arch>\n` archive MUST fail multiplicity check (not skip!)
+        (bdir_st / "compile_commands.json").write_text(json.dumps(valid_cc), encoding="utf-8")
+        (bdir_st / "libbobcat_static.a").write_bytes(b"!<arch>\n")
+        errs_empty_ar = check_build_dir_artifacts(repo_root, bdir_st)
+        expect(
+            any("multiplicity 0 < required" in e for e in errs_empty_ar),
+            f"R5-P1-09: empty ar archive unexpectedly passed: {errs_empty_ar}",
+        )
+
+        # R5-P1-09(b): Negative member size `-60` MUST raise ValueError immediately (no infinite loop!)
+        neg_hdr = f"{'bad.o/':<16}{0:<12}{0:<6}{0:<6}{'100644':<8}{'-60':<10}`\n".encode("ascii")
+        assert len(neg_hdr) == 60
+        (bdir_st / "libbobcat_static.a").write_bytes(b"!<arch>\n" + neg_hdr)
+        errs_neg_ar = check_build_dir_artifacts(repo_root, bdir_st)
+        expect(
+            any("failed to parse ar archive" in e and "negative" in e for e in errs_neg_ar),
+            f"R5-P1-09: negative ar member size unexpectedly passed: {errs_neg_ar}",
+        )
+
+        # R5-P1-09(c): Non-.o/.obj member `plan.cpp` MUST NOT satisfy `plan.cpp.o`
+        _write_minimal_ar_archive(
+            bdir_st / "libbobcat_static.a",
+            [Path(t).name if t == "src/core/plan.cpp" else f"{Path(t).name}.o" for t in all_x86_req],
+        )
+        errs_non_obj = check_build_dir_artifacts(repo_root, bdir_st)
+        expect(
+            any("plan.cpp.o" in e and "multiplicity 0 < required" in e for e in errs_non_obj),
+            f"R5-P1-09: non-.o archive member unexpectedly satisfied plan.cpp.o: {errs_non_obj}",
+        )
+
+        # S2: Multiple conflicting -o flags in same compile command MUST fail
+        _write_fake_archive(bdir_st / "libbobcat_static.a", all_x86_req)
+        mut_multi_o = list(valid_cc)
+        bad_mo = dict(mut_multi_o[0])
+        bad_mo["output"] = ""
+        bad_mo["command"] = (
+            "g++ -c src/core/plan.cpp -o CMakeFiles/bobcat_core_obj.dir/src/core/plan.cpp.o "
+            "-o CMakeFiles/bobcat_other.dir/src/core/plan.cpp.o"
+        )
+        bad_mo["file"] = str((repo_root / "src/core/plan.cpp").resolve())
+        mut_multi_o[0] = bad_mo
+        (bdir_st / "compile_commands.json").write_text(json.dumps(mut_multi_o), encoding="utf-8")
+        errs_multi_o = check_build_dir_artifacts(repo_root, bdir_st)
+        expect(
+            any("conflicting multiple -o/-Fo" in e for e in errs_multi_o),
+            f"S2: conflicting multiple -o flags unexpectedly passed: {errs_multi_o}",
+        )
+
+        # R5-P1-08: Versioned macOS dylib Ninja rule matches explicit object tokens & rejects order-only `||` deps
         (bdir_st / "compile_commands.json").write_text(json.dumps(valid_cc), encoding="utf-8")
         (bdir_st / "libbobcat_static.a").unlink()
+        ver_dylib = bdir_st / "libbobcat.1.0.0.dylib"
+        ver_dylib.write_bytes(b"")
+        all_obj_toks = " ".join(
+            f"CMakeFiles/{tu_tgts_st[t]}.dir/{t}.o" for t in all_x86_req
+        )
+        (bdir_st / "build.ninja").write_text(
+            f"build libbobcat.1.0.0.dylib: CXX_SHARED_LIBRARY_LINKER__bobcat_shared_Release {all_obj_toks}\n",
+            encoding="utf-8",
+        )
+        errs_ver_dylib = check_build_dir_artifacts(repo_root, bdir_st)
+        expect(
+            not any("link manifest" in e or "link inputs missing" in e for e in errs_ver_dylib),
+            f"R5-P1-08: versioned macOS dylib Ninja rule falsely rejected: {errs_ver_dylib}",
+        )
+        # Moving src/core/plan.cpp.o after order-only `||` MUST fail link-input check
+        plan_obj_tok = f"CMakeFiles/{tu_tgts_st['src/core/plan.cpp']}.dir/src/core/plan.cpp.o"
+        rest_obj_toks = " ".join(
+            f"CMakeFiles/{tu_tgts_st[t]}.dir/{t}.o" for t in all_x86_req if t != "src/core/plan.cpp"
+        )
+        (bdir_st / "build.ninja").write_text(
+            f"build libbobcat.1.0.0.dylib: CXX_SHARED_LIBRARY_LINKER__bobcat_shared_Release {rest_obj_toks} || {plan_obj_tok}\n",
+            encoding="utf-8",
+        )
+        errs_oo_dep = check_build_dir_artifacts(repo_root, bdir_st)
+        expect(
+            any("link inputs missing" in e and "src/core/plan.cpp.o" in e for e in errs_oo_dep),
+            f"R5-P1-08/S2: Ninja order-only dep unexpectedly satisfied link inputs: {errs_oo_dep}",
+        )
+        ver_dylib.unlink()
+        (bdir_st / "build.ninja").unlink()
+
         errs_no_art = check_build_dir_artifacts(repo_root, bdir_st)
         expect(
             any("missing built production library artifact" in e for e in errs_no_art),
             f"R3-P0-03: build dir with no library artifact unexpectedly passed: {errs_no_art}",
         )
+
+    # R5-P1-10: verify_elf_dynsyms enforces exact 60-symbol manifest & rejects stray unversioned/weak/wrong-ver exports
+    exp_exports_st = {
+        ln.strip() for ln in (repo_root / "abi/exports.txt").read_text(encoding="utf-8").splitlines() if ln.strip()
+    }
+    clean_dyn_lines = [
+        "Symbol table '.dynsym' contains 65 entries:",
+        "   Num:    Value          Size Type    Bind   Vis      Ndx Name",
+        "     0: 0000000000000000     0 NOTYPE  LOCAL  DEFAULT  UND ",
+        "     1: 0000000000000000     0 OBJECT  GLOBAL DEFAULT  ABS BOBCAT_1.0",
+        "     2: 0000000000010000     0 NOTYPE  GLOBAL DEFAULT   25 _end",
+    ]
+    for idx_e, sym_e in enumerate(sorted(exp_exports_st), start=3):
+        clean_dyn_lines.append(f"  {idx_e:4d}: 0000000000001000    32 FUNC    GLOBAL DEFAULT   14 {sym_e}@@BOBCAT_1.0")
+    expect(
+        verify_elf_dynsyms("\n".join(clean_dyn_lines), exp_exports_st, "libbobcat.so") == [],
+        "R5-P1-10: clean 60-symbol dynsym table unexpectedly failed",
+    )
+    leaked_dyn = "\n".join(clean_dyn_lines + [
+        "    99: 0000000000002000    16 FUNC    GLOBAL DEFAULT   14 bobcat_unversioned_leak",
+    ])
+    expect(
+        any("bobcat_unversioned_leak" in e for e in verify_elf_dynsyms(leaked_dyn, exp_exports_st, "libbobcat.so")),
+        "R5-P1-10: unversioned global FUNC leak unexpectedly passed",
+    )
+    weak_dyn = "\n".join(clean_dyn_lines + [
+        "    99: 0000000000002000    16 OBJECT  WEAK   DEFAULT   14 stray_weak_obj",
+    ])
+    expect(
+        any("stray_weak_obj" in e for e in verify_elf_dynsyms(weak_dyn, exp_exports_st, "libbobcat.so")),
+        "R5-P1-10: stray WEAK global object unexpectedly passed",
+    )
+
+    # S2: Unbraced `if (num_states == 64u) return {};` early return caught on AVX-512 K=7 path
+    mut_braced_ret = dict(base_files)
+    mut_braced_ret["src/viterbi/avx512_common.hpp"] = mut_braced_ret["src/viterbi/avx512_common.hpp"].replace(
+        "if (num_states == 8u) {",
+        "if (num_states == 64u) return {};\n    if (num_states == 8u) {",
+        1,
+    )
+    expect(
+        any("unexpected preceding early-return guard" in e for e in check_source_map(mut_braced_ret)),
+        "S2: unbraced `if (num_states == 64u) return {};` unexpectedly passed",
+    )
 
     if failures:
         raise RuntimeError("verify_perf_gates.py self-test failed:\n  - " + "\n  - ".join(failures))
