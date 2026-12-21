@@ -930,6 +930,7 @@ bobcat_status_t osd_decode_planned(
     const bobcat_context_t *ctx,
     const bobcat_osd_params_t *p_in,
     const uint64_t (*cached_g)[kOsdMaxLimbs],
+    const verify::DecoderCellSpec *cached_cell_tag,
     const bobcat_rx_t *rx,
     bobcat_rw_t workspace,
     bobcat_rw_t data,
@@ -1025,6 +1026,7 @@ bobcat_status_t osd_decode_planned(
     if (st != BOBCAT_OK) {
         return st;
     }
+    clear_workspace_diag(workspace);
 
     ArenaCursor arena{};
     if (!ArenaCursor::init(&arena, workspace)) {
@@ -1061,12 +1063,14 @@ bobcat_status_t osd_decode_planned(
 
     int64_t ref_lo = 0;
     bool has_nonzero_ref = false;
+    uint32_t nonzero_ref_sat32 = 0u;
     st = verify::stream_score_reference_q8(
-        *core_tbl, rx->reference, pol.llr_scale_q16, &clamped, &ref_lo, &has_nonzero_ref);
+        *core_tbl, rx->reference, pol.llr_scale_q16, &clamped, &ref_lo, &has_nonzero_ref,
+        nullptr, &nonzero_ref_sat32);
     if (st != BOBCAT_OK) {
         return st;
     }
-    if (optin_dmin && (rx->reference.count < 32u || !has_nonzero_ref || ref_lo < 0)) {
+    if (optin_dmin && (rx->reference.count < 32u || nonzero_ref_sat32 < 32u || ref_lo < 0)) {
         bobcat_soft_result_t fail_diag{};
         fail_diag.verify.log_post_ratio = BOBCAT_LOG_ZERO;
         fail_diag.verify.winner = BOBCAT_NO_INDEX;
@@ -1617,10 +1621,12 @@ bobcat_status_t osd_decode_planned(
         ev.omitted_hi = BOBCAT_LOG_ZERO;
     }
 
+    const verify::DecoderCellSpec base_cell_tag =
+        (cached_cell_tag != nullptr) ? *cached_cell_tag : verify::make_osd_cell_tag(*p);
     bobcat_verify_result_t vr{};
     st = verify::evaluate_candidates(
         *core_tbl, pol, ev, ws->cands, tr.list_len, { ws->verify_ws, sizeof(ws->verify_ws) }, &vr,
-        verify::with_rx_widths(verify::make_osd_cell_tag(*p), *rx),
+        verify::with_rx_widths(base_cell_tag, *rx),
         static_cast<uint32_t>(rx->reference.count));
     if (st != BOBCAT_OK) {
         return st;
@@ -1689,7 +1695,7 @@ bobcat_status_t osd_decode_entry(
     bobcat_rw_t workspace,
     bobcat_rw_t data,
     bobcat_soft_result_t *report) noexcept {
-    return osd_decode_planned(ctx, p, nullptr, rx, workspace, data, report);
+    return osd_decode_planned(ctx, p, nullptr, nullptr, rx, workspace, data, report);
 }
 
 } // namespace bobcat::osd

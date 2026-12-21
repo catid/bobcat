@@ -279,7 +279,7 @@ class BobcatUnsupportedError(BobcatError):
     status: int = int(Status.ERR_UNSUPPORTED_PROFILE)
 
 
-class BobcatStateError(BobcatError):
+class BobcatStateError(BobcatError, RuntimeError):
     """Closed handle, overflow, need-more, duplicate, calibration, or invalid session state."""
 
     status: int = int(Status.ERR_BAD_STATE)
@@ -607,40 +607,56 @@ class GeometryC(ctypes.Structure):
     ]
 
 
-assert ctypes.sizeof(ContextC) == 16
-assert ctypes.sizeof(ChannelModelC) == 4
-assert ctypes.sizeof(VerifyPolicyC) == 40
-assert ctypes.sizeof(CandidateC) == 32
-assert ctypes.sizeof(VerifyResultC) == 32
-assert VerifyResultC.flags.offset == 20
-assert ctypes.sizeof(HardResultC) == 20
-assert ctypes.sizeof(SoftResultC) == 64
-assert ctypes.sizeof(Rs1bParamsC) == 28
-assert ctypes.sizeof(GolayShortParamsC) == 32
-assert GolayShortParamsC.flags.offset == 12
-assert GolayShortParamsC.copies.offset == 16
-assert ctypes.sizeof(ShortLookC) == 24
-assert ctypes.sizeof(ShortBatchResultC) == 80
-assert ShortBatchResultC.hypothesis_index.offset == 56
-assert ShortBatchResultC.polarity_flipped.offset == 72
-assert ctypes.sizeof(ViterbiWavaParamsC) == 56
-assert ctypes.sizeof(MlseParamsC) == 24
-assert ctypes.sizeof(LdpcHfParamsC) == 16
-assert ctypes.sizeof(VaraHfParamsC) == 20
-assert ctypes.sizeof(RoundC) == 28
-assert ctypes.sizeof(QrnParamsC) == 20
-assert ctypes.sizeof(AdsbParamsC) == 20
-assert ctypes.sizeof(BleParamsC) == 24
-assert ctypes.sizeof(RfidParamsC) == 28
+def _require_abi_layout(cond: bool, label: str) -> None:
+    if not cond:
+        raise RuntimeError(f"BOBCAT_1.0 ctypes ABI layout mismatch: {label}")
+
+
+_U64_PAD = ctypes.alignment(ctypes.c_uint64) - 4
+_require_abi_layout(ctypes.sizeof(ContextC) == 16, "ContextC size")
+_require_abi_layout(ctypes.sizeof(ChannelModelC) == 4, "ChannelModelC size")
+_require_abi_layout(ctypes.sizeof(VerifyPolicyC) == 40, "VerifyPolicyC size")
+_require_abi_layout(ctypes.sizeof(CandidateC) == 32, "CandidateC size")
+_require_abi_layout(ctypes.sizeof(VerifyResultC) == 32, "VerifyResultC size")
+_require_abi_layout(VerifyResultC.flags.offset == 20, "VerifyResultC.flags offset")
+_require_abi_layout(ctypes.sizeof(HardResultC) == 20, "HardResultC size")
+_require_abi_layout(ctypes.sizeof(SoftResultC) == 64, "SoftResultC size")
+_require_abi_layout(ctypes.sizeof(Rs1bParamsC) == 28, "Rs1bParamsC size")
+_require_abi_layout(ctypes.sizeof(GolayShortParamsC) == 28 + _U64_PAD, "GolayShortParamsC size")
+_require_abi_layout(GolayShortParamsC.flags.offset == 12, "GolayShortParamsC.flags offset")
+_require_abi_layout(GolayShortParamsC.copies.offset == 16, "GolayShortParamsC.copies offset")
+_require_abi_layout(GolayShortParamsC.coset_mask.offset == 20 + _U64_PAD, "GolayShortParamsC.coset_mask offset")
+_require_abi_layout(ctypes.sizeof(ShortLookC) == 24, "ShortLookC size")
+_require_abi_layout(ctypes.sizeof(ShortBatchResultC) == 76 + _U64_PAD, "ShortBatchResultC size")
+_require_abi_layout(ShortBatchResultC.hypothesis_index.offset == 56, "ShortBatchResultC.hypothesis_index offset")
+_require_abi_layout(ShortBatchResultC.polarity_flipped.offset == 72, "ShortBatchResultC.polarity_flipped offset")
+_require_abi_layout(ctypes.sizeof(ViterbiWavaParamsC) == 52 + _U64_PAD, "ViterbiWavaParamsC size")
+_require_abi_layout(ctypes.sizeof(MlseParamsC) == 24, "MlseParamsC size")
+_require_abi_layout(ctypes.sizeof(LdpcHfParamsC) == 16, "LdpcHfParamsC size")
+_require_abi_layout(ctypes.sizeof(VaraHfParamsC) == 20, "VaraHfParamsC size")
+_require_abi_layout(ctypes.sizeof(RoundC) == 28, "RoundC size")
+_require_abi_layout(ctypes.sizeof(QrnParamsC) == 20, "QrnParamsC size")
+_require_abi_layout(ctypes.sizeof(AdsbParamsC) == 20, "AdsbParamsC size")
+_require_abi_layout(ctypes.sizeof(BleParamsC) == 24, "BleParamsC size")
+_require_abi_layout(ctypes.sizeof(RfidParamsC) == 28, "RfidParamsC size")
 if ctypes.sizeof(ctypes.c_void_p) == 8:
-    assert ctypes.sizeof(RoSpanC) == 16
-    assert ctypes.sizeof(RwSpanC) == 16
-    assert ctypes.sizeof(LlrSpanC) == 24
-    assert ctypes.sizeof(RxC) == 56
-    assert ctypes.sizeof(EvidenceC) == 24
-    assert ctypes.sizeof(OsdParamsC) == 40
-    assert ctypes.sizeof(PlanSpecC) == 24
-    assert ctypes.sizeof(GeometryC) == 64
+    _require_abi_layout(ctypes.sizeof(RoSpanC) == 16, "RoSpanC LP64 size")
+    _require_abi_layout(ctypes.sizeof(RwSpanC) == 16, "RwSpanC LP64 size")
+    _require_abi_layout(ctypes.sizeof(LlrSpanC) == 24, "LlrSpanC LP64 size")
+    _require_abi_layout(ctypes.sizeof(RxC) == 56, "RxC LP64 size")
+    _require_abi_layout(ctypes.sizeof(EvidenceC) == 24, "EvidenceC LP64 size")
+    _require_abi_layout(ctypes.sizeof(OsdParamsC) == 40, "OsdParamsC LP64 size")
+    _require_abi_layout(ctypes.sizeof(PlanSpecC) == 24, "PlanSpecC LP64 size")
+    _require_abi_layout(ctypes.sizeof(GeometryC) == 64, "GeometryC LP64 size")
+elif ctypes.sizeof(ctypes.c_void_p) == 4:
+    _require_abi_layout(ctypes.sizeof(RoSpanC) == 8, "RoSpanC ILP32 size")
+    _require_abi_layout(ctypes.sizeof(RwSpanC) == 8, "RwSpanC ILP32 size")
+    _require_abi_layout(ctypes.sizeof(LlrSpanC) == 12, "LlrSpanC ILP32 size")
+    _require_abi_layout(ctypes.sizeof(RxC) == 28, "RxC ILP32 size")
+    _require_abi_layout(ctypes.sizeof(EvidenceC) == 20 + _U64_PAD, "EvidenceC ILP32 size")
+    _require_abi_layout(ctypes.sizeof(OsdParamsC) == 28, "OsdParamsC ILP32 size")
+    _require_abi_layout(ctypes.sizeof(PlanSpecC) == 16, "PlanSpecC ILP32 size")
+    _require_abi_layout(ctypes.sizeof(GeometryC) == 40, "GeometryC ILP32 size")
 
 
 def _find_library() -> pathlib.Path:
@@ -796,7 +812,7 @@ SYMBOL_SPECS = [
     ("bobcat_rfid_decode", [_p_ctx, ctypes.POINTER(RfidParamsC), _p_rx, RwSpanC, RwSpanC, _p_sres], _c_status),
 ]
 
-assert len(SYMBOL_SPECS) == 60
+_require_abi_layout(len(SYMBOL_SPECS) == 60, "SYMBOL_SPECS count != 60")
 
 _fn_addrs = []
 for _sym_name, _argtypes, _restype in SYMBOL_SPECS:

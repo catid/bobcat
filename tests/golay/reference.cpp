@@ -499,6 +499,40 @@ int main() {
                 }
             }
         }
+
+        // S4-P1-12 (B-3): Deterministic BT-HEC odd-bin carry regression (18 reps of [910, -910, 0] -> disagree=16380, cutoff=16384, sub-bin 255)
+        {
+            const bobcat_golay_short_params_t p_hec = make_params(BOBCAT_SHORT_BT_HEC, BOBCAT_SHORT_ML, 0x5Au);
+            bobcat::golay::ProfileGeometry g_hec{};
+            CHECK(bobcat::golay::get_profile_geometry(BOBCAT_SHORT_BT_HEC, &g_hec));
+            int16_t llr54[54];
+            for (uint32_t j = 0u; j < 18u; ++j) {
+                llr54[j * 3u + 0u] = 910;
+                llr54[j * 3u + 1u] = -910;
+                llr54[j * 3u + 2u] = 0;
+            }
+            int64_t c_lo = 0, c_hi = 0;
+            for (uint32_t j = 0u; j < 54u; ++j) {
+                if (llr54[j] != 0) {
+                    const uint32_t a = static_cast<uint32_t>(llr54[j] < 0 ? -llr54[j] : llr54[j]);
+                    c_lo += 65536 - ce_tbl[a];
+                    c_hi += 65536 - fl_tbl[a];
+                }
+            }
+            bobcat::ArenaCursor arena{};
+            CHECK(bobcat::ArenaCursor::init(&arena, ws));
+            bobcat_candidate_t cands[64]{};
+            bobcat::golay::SoftProposalOutput prop{};
+            CHECK(bobcat::golay::short_propose_soft_profile(
+                *tbl, p_hec, pol, g_hec, llr54, c_lo, c_hi,
+                g_hec.mandatory_checks, 0u, arena, cands, &prop) == BOBCAT_OK);
+            CHECK(prop.best_disagree_q8 == 16380 && prop.second_disagree_q8 == 16380);
+            CHECK(prop.cand_count == 64u);
+            // Exhaustive 1024-codeword omitted mass check (all 1024 words have identical disagree = 16380)
+            const long double exact_omitted_q16 = static_cast<long double>(c_hi - 10 * 65536 - 16380LL * 256LL)
+                + std::log2(static_cast<long double>(1024u - prop.cand_count)) * 65536.0L;
+            CHECK(static_cast<long double>(prop.omitted_hi_q16) + 1.0e-6L >= exact_omitted_q16);
+        }
     }
 
     // 6. K & A Warm Microbenchmark Verification (64 rotating nonzero jobs)

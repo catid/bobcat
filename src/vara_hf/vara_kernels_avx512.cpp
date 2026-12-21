@@ -64,7 +64,6 @@ static void qrn_scale_tones_avx512(
     const __m256i va_neg = _mm256_set1_epi16(static_cast<int16_t>(-a_clamp));
     const __m512i vrecip = _mm512_set1_epi32(static_cast<int32_t>(recip));
     const __m256i v4096 = _mm256_set1_epi16(4096);
-    const __m512i v4096_32 = v4096_32;
     const __m512i vmask_f = _mm512_set1_epi64(static_cast<long long>(mask_f));
     const __m512i vguard_lo = _mm512_set1_epi64(static_cast<long long>(guard_lo));
     const __m512i v32768 = _mm512_set1_epi64(32768LL);

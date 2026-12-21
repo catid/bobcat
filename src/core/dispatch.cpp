@@ -6,6 +6,13 @@
 
 #include "core/dispatch.hpp"
 
+#if defined(_MSC_VER)
+#include <atomic>
+#if defined(__x86_64__) || defined(_M_X64)
+#include <intrin.h>
+#endif
+#endif
+
 #if (defined(__aarch64__) || defined(_M_ARM64)) && defined(__linux__) && defined(__STDC_HOSTED__) && (__STDC_HOSTED__ == 1)
 #include <sys/auxv.h>
 #ifndef HWCAP_ASIMD
@@ -17,20 +24,36 @@ namespace bobcat {
 
 namespace {
 
+#if defined(_MSC_VER) && !defined(__clang__)
+static std::atomic<uint32_t> g_cached_isa_mask{0u};
+#else
 static uint32_t g_cached_isa_mask = 0u;
+#endif
 
 #if defined(__x86_64__) || defined(_M_X64)
 static inline void cpuid_ex(uint32_t leaf, uint32_t subleaf,
                             uint32_t *eax, uint32_t *ebx,
                             uint32_t *ecx, uint32_t *edx) noexcept {
+#if defined(_MSC_VER)
+    int regs[4] = { 0, 0, 0, 0 };
+    __cpuidex(regs, static_cast<int>(leaf), static_cast<int>(subleaf));
+    *eax = static_cast<uint32_t>(regs[0]);
+    *ebx = static_cast<uint32_t>(regs[1]);
+    *ecx = static_cast<uint32_t>(regs[2]);
+    *edx = static_cast<uint32_t>(regs[3]);
+#else
     __asm__ __volatile__(
         "cpuid"
         : "=a"(*eax), "=b"(*ebx), "=c"(*ecx), "=d"(*edx)
         : "a"(leaf), "c"(subleaf)
     );
+#endif
 }
 
 static inline uint64_t xgetbv_u64(uint32_t idx) noexcept {
+#if defined(_MSC_VER)
+    return static_cast<uint64_t>(_xgetbv(idx));
+#else
     uint32_t eax = 0u;
     uint32_t edx = 0u;
     __asm__ __volatile__(
@@ -39,6 +62,7 @@ static inline uint64_t xgetbv_u64(uint32_t idx) noexcept {
         : "c"(idx)
     );
     return (static_cast<uint64_t>(edx) << 32u) | static_cast<uint64_t>(eax);
+#endif
 }
 #endif
 
@@ -110,7 +134,7 @@ static uint32_t compute_isa_bitmask() noexcept {
     }
 #elif defined(__aarch64__) || defined(_M_ARM64)
 #if defined(BOBCAT_HAS_KERNEL_NEON_V80)
-#if defined(__APPLE__)
+#if defined(__APPLE__) || defined(_WIN32)
     mask |= (1u << static_cast<uint32_t>(BOBCAT_ISA_NEON));
 #elif defined(__linux__) && defined(__STDC_HOSTED__) && (__STDC_HOSTED__ == 1)
     const unsigned long hwcap = getauxval(AT_HWCAP);
@@ -127,6 +151,15 @@ static uint32_t compute_isa_bitmask() noexcept {
 } // namespace
 
 uint32_t supported_isa_bitmask() noexcept {
+#if defined(_MSC_VER) && !defined(__clang__)
+    uint32_t m = g_cached_isa_mask.load(std::memory_order_acquire);
+    if (m != 0u) {
+        return m;
+    }
+    m = compute_isa_bitmask();
+    g_cached_isa_mask.store(m, std::memory_order_release);
+    return m;
+#else
     uint32_t m = __atomic_load_n(&g_cached_isa_mask, __ATOMIC_ACQUIRE);
     if (m != 0u) {
         return m;
@@ -134,6 +167,7 @@ uint32_t supported_isa_bitmask() noexcept {
     m = compute_isa_bitmask();
     __atomic_store_n(&g_cached_isa_mask, m, __ATOMIC_RELEASE);
     return m;
+#endif
 }
 
 bool is_isa_supported(bobcat_isa_t isa) noexcept {

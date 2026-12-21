@@ -138,6 +138,7 @@ func (c *Context) GolayShortEncode(
 	if c == nil || c.state == nil || ws == nil || ws.state == nil {
 		return ErrBadState
 	}
+	ws.invalidateDiag()
 	reqData, reqCW, _, gErr := golayShortGeometry(p)
 	if gErr != nil {
 		return gErr
@@ -159,14 +160,14 @@ func (c *Context) GolayShortEncode(
 	wst.mu.Lock()
 	defer wst.mu.Unlock()
 	defer runtime.KeepAlive(wst)
-	if err := wst.ensureOpenLocked(); err != nil {
+	if err := wst.prepareUseLocked(); err != nil {
 		return err
 	}
 
-	inPtr, inBytes := byteSliceRaw(data)
-	outPtr, outBytes := byteSliceRaw(codeword)
+	inBuf, inBytes := byteSliceForCgo(data)
+	outBuf, outBytes := byteSliceForCgo(codeword)
 	err := checkStatus(C.bobcat_go_golay_short_encode(
-		cst.raw, p.toC(), inPtr, inBytes, wst.ptr, wst.bytes, outPtr, outBytes,
+		cst.raw, p.toC(), unsafe.Pointer(&inBuf[0]), inBytes, wst.ptr, wst.bytes, unsafe.Pointer(&outBuf[0]), outBytes,
 	))
 	runtime.KeepAlive(data)
 	runtime.KeepAlive(codeword)
@@ -185,6 +186,7 @@ func (c *Context) GolayShortDecode(
 	if c == nil || c.state == nil || ws == nil || ws.state == nil {
 		return HardResult{}, ErrBadState
 	}
+	ws.invalidateDiag()
 	reqData, reqCW, _, gErr := golayShortGeometry(p)
 	if gErr != nil {
 		return HardResult{}, gErr
@@ -206,14 +208,14 @@ func (c *Context) GolayShortDecode(
 	wst.mu.Lock()
 	defer wst.mu.Unlock()
 	defer runtime.KeepAlive(wst)
-	if err := wst.ensureOpenLocked(); err != nil {
+	if err := wst.prepareUseLocked(); err != nil {
 		return HardResult{}, err
 	}
 
-	inPtr, inBytes := byteSliceRaw(received)
-	outPtr, outBytes := byteSliceRaw(data)
+	inBuf, inBytes := byteSliceForCgo(received)
+	outBuf, outBytes := byteSliceForCgo(data)
 	res := C.bobcat_go_golay_short_decode(
-		cst.raw, p.toC(), inPtr, inBytes, wst.ptr, wst.bytes, outPtr, outBytes,
+		cst.raw, p.toC(), unsafe.Pointer(&inBuf[0]), inBytes, wst.ptr, wst.bytes, unsafe.Pointer(&outBuf[0]), outBytes,
 	)
 	runtime.KeepAlive(received)
 	runtime.KeepAlive(data)
@@ -235,15 +237,16 @@ func (c *Context) GolayShortDecodeSoft(
 	if c == nil || c.state == nil || ws == nil || ws.state == nil {
 		return SoftResult{}, ErrBadState
 	}
+	ws.invalidateDiag()
 	reqData, _, reqBits, gErr := golayShortGeometry(p)
 	if gErr != nil {
 		return SoftResult{}, gErr
 	}
-	dataPtr, dataCount, dataWidth, err := rx.Data.raw()
+	dataBuf, dataCount, dataWidth, err := rx.Data.sliceForCgo()
 	if err != nil || int(dataCount) != reqBits {
 		return SoftResult{}, ErrInvalidArg
 	}
-	refPtr, refCount, refWidth, err := rx.Reference.raw()
+	refBuf, refCount, refWidth, err := rx.Reference.sliceForCgo()
 	if err != nil {
 		return SoftResult{}, ErrInvalidArg
 	}
@@ -261,16 +264,16 @@ func (c *Context) GolayShortDecodeSoft(
 	wst.mu.Lock()
 	defer wst.mu.Unlock()
 	defer runtime.KeepAlive(wst)
-	if err := wst.ensureOpenLocked(); err != nil {
+	if err := wst.prepareUseLocked(); err != nil {
 		return SoftResult{}, err
 	}
 
-	outPtr, outBytes := byteSliceRaw(data)
+	outBuf, outBytes := byteSliceForCgo(data)
 	res := C.bobcat_go_golay_short_decode_soft(
 		cst.raw, p.toC(), rx.Policy.toC(),
-		dataPtr, dataCount, dataWidth,
-		refPtr, refCount, refWidth,
-		wst.ptr, wst.bytes, outPtr, outBytes,
+		unsafe.Pointer(&dataBuf[0]), dataCount, dataWidth,
+		unsafe.Pointer(&refBuf[0]), refCount, refWidth,
+		wst.ptr, wst.bytes, unsafe.Pointer(&outBuf[0]), outBytes,
 	)
 	rx.Data.keepAlive()
 	rx.Reference.keepAlive()
@@ -353,6 +356,7 @@ func (c *Context) ShortDecodeBatch(
 	if c == nil || c.state == nil || ws == nil || ws.state == nil {
 		return ShortBatchResult{}, ErrBadState
 	}
+	ws.invalidateDiag()
 	if looks < 1 || looks > maxShortBatchLooks {
 		return ShortBatchResult{}, ErrInvalidArg
 	}
@@ -360,11 +364,11 @@ func (c *Context) ShortDecodeBatch(
 	if gErr != nil {
 		return ShortBatchResult{}, gErr
 	}
-	dataPtr, dataCount, dataWidth, err := rx.Data.raw()
+	dataBuf, dataCount, dataWidth, err := rx.Data.sliceForCgo()
 	if err != nil || uint64(dataCount) != uint64(looks)*uint64(reqBits) {
 		return ShortBatchResult{}, ErrInvalidArg
 	}
-	refPtr, refCount, refWidth, err := rx.Reference.raw()
+	refBuf, refCount, refWidth, err := rx.Reference.sliceForCgo()
 	if err != nil {
 		return ShortBatchResult{}, ErrInvalidArg
 	}
@@ -389,7 +393,7 @@ func (c *Context) ShortDecodeBatch(
 	wst.mu.Lock()
 	defer wst.mu.Unlock()
 	defer runtime.KeepAlive(wst)
-	if err := wst.ensureOpenLocked(); err != nil {
+	if err := wst.prepareUseLocked(); err != nil {
 		return ShortBatchResult{}, err
 	}
 
@@ -403,13 +407,13 @@ func (c *Context) ShortDecodeBatch(
 		cLooksCnt = C.size_t(looks)
 	}
 
-	outPtr, outBytes := byteSliceRaw(data)
+	outBuf, outBytes := byteSliceForCgo(data)
 	res := C.bobcat_go_short_decode_batch(
 		cst.raw, p.toC(), rx.Policy.toC(),
-		dataPtr, dataCount, dataWidth,
-		refPtr, refCount, refWidth,
+		unsafe.Pointer(&dataBuf[0]), dataCount, dataWidth,
+		unsafe.Pointer(&refBuf[0]), refCount, refWidth,
 		C.size_t(looks),
-		wst.ptr, wst.bytes, outPtr, outBytes,
+		wst.ptr, wst.bytes, unsafe.Pointer(&outBuf[0]), outBytes,
 		cLooksPtr, cLooksCnt,
 	)
 	rx.Data.keepAlive()

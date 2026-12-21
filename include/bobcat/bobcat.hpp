@@ -35,11 +35,11 @@ inline bobcat_rw_t as_rw(std::span<std::byte> s) noexcept {
 }
 
 inline bobcat_llr_t llr_span(std::span<const int8_t> s) noexcept {
-    return bobcat_llr_i8(s.empty() ? nullptr : s.data(), s.size());
+    return bobcat_llr_t{ s.empty() ? nullptr : s.data(), s.size(), s.empty() ? 0u : 8u };
 }
 
 inline bobcat_llr_t llr_span(std::span<const int16_t> s) noexcept {
-    return bobcat_llr_i16(s.empty() ? nullptr : s.data(), s.size());
+    return bobcat_llr_t{ s.empty() ? nullptr : s.data(), s.size(), s.empty() ? 0u : 16u };
 }
 
 struct HardOutcome {
@@ -204,13 +204,29 @@ public:
             plan_, as_ro(received), as_ro(erased), ws.rw(), as_rw(decoded), &out.report, 1u);
         if (out.status == BOBCAT_OK) {
             out.has_diag = true;
-        } else {
+        } else if (out.status == BOBCAT_ERR_UNCORRECTABLE) {
             size_t cnt = 0u;
             if (bobcat_workspace_hard_diag(ws.ro(), &out.report, 1u, &cnt) == BOBCAT_OK && cnt > 0u) {
                 out.has_diag = true;
             }
         }
         return out;
+    }
+
+    bobcat_status_t decode(
+        std::span<const uint8_t> received,
+        WorkspaceView ws,
+        std::span<uint8_t> decoded,
+        std::span<bobcat_hard_result_t> reports,
+        std::span<const uint8_t> erased = {}) const noexcept {
+        return bobcat_plan_decode(
+            plan_,
+            as_ro(received),
+            as_ro(erased),
+            ws.rw(),
+            as_rw(decoded),
+            reports.empty() ? nullptr : reports.data(),
+            reports.size());
     }
 
     SoftOutcome decode_soft(
@@ -223,10 +239,31 @@ public:
             plan_, &rx, as_ro(aux), ws.rw(), as_rw(decoded), &out.report, 1u);
         if (out.status == BOBCAT_OK) {
             out.has_diag = true;
-        } else if (bobcat_workspace_soft_diag(ws.ro(), &out.report) == BOBCAT_OK) {
+        } else if ((out.status == BOBCAT_ERR_REJECTED_UNVERIFIED ||
+                    out.status == BOBCAT_ERR_UNCORRECTABLE) &&
+                   bobcat_workspace_soft_diag(ws.ro(), &out.report) == BOBCAT_OK) {
             out.has_diag = true;
         }
         return out;
+    }
+
+    bobcat_status_t decode_soft(
+        std::span<const bobcat_rx_t> rx_batch,
+        WorkspaceView ws,
+        std::span<uint8_t> decoded,
+        std::span<bobcat_soft_result_t> reports,
+        std::span<const uint8_t> aux = {}) const noexcept {
+        if (plan_ != nullptr && rx_batch.size() != geom_.max_batch) {
+            return BOBCAT_ERR_INVALID_ARG;
+        }
+        return bobcat_plan_decode_soft(
+            plan_,
+            rx_batch.empty() ? nullptr : rx_batch.data(),
+            as_ro(aux),
+            ws.rw(),
+            as_rw(decoded),
+            reports.empty() ? nullptr : reports.data(),
+            reports.size());
     }
 
 private:
@@ -268,12 +305,30 @@ public:
         return view_.decode(received, ws, decoded, erased);
     }
 
+    bobcat_status_t decode(
+        std::span<const uint8_t> received,
+        WorkspaceView ws,
+        std::span<uint8_t> decoded,
+        std::span<bobcat_hard_result_t> reports,
+        std::span<const uint8_t> erased = {}) const noexcept {
+        return view_.decode(received, ws, decoded, reports, erased);
+    }
+
     SoftOutcome decode_soft(
         const bobcat_rx_t &rx,
         WorkspaceView ws,
         std::span<uint8_t> decoded,
         std::span<const uint8_t> aux = {}) const noexcept {
         return view_.decode_soft(rx, ws, decoded, aux);
+    }
+
+    bobcat_status_t decode_soft(
+        std::span<const bobcat_rx_t> rx_batch,
+        WorkspaceView ws,
+        std::span<uint8_t> decoded,
+        std::span<bobcat_soft_result_t> reports,
+        std::span<const uint8_t> aux = {}) const noexcept {
+        return view_.decode_soft(rx_batch, ws, decoded, reports, aux);
     }
 
 private:
@@ -295,36 +350,45 @@ public:
         const Context &ctx,
         const bobcat_vara_hf_params_t &params,
         const bobcat_verify_policy_t &policy) noexcept {
-        ctx_ = ctx.raw();
-        state_ = nullptr;
-        return bobcat_vara_hf_init(
-            ctx_, &params, &policy,
-            bobcat_rw_t{ storage_.data(), storage_.size() }, &state_);
+        const bobcat_context_t staged_ctx = *ctx.raw();
+        bobcat_vara_state_t *staged_state = nullptr;
+        const bobcat_status_t st = bobcat_vara_hf_init(
+            &staged_ctx, &params, &policy,
+            bobcat_rw_t{ storage_.data(), storage_.size() }, &staged_state);
+        if (st != BOBCAT_OK) {
+            return st;
+        }
+        ctx_ = staged_ctx;
+        state_ = staged_state;
+        has_ctx_ = true;
+        return BOBCAT_OK;
     }
 
     bobcat_status_t combine(
         const bobcat_round_t &round,
         bobcat_llr_t data_llrs,
         WorkspaceView ws,
-        bobcat_llr_t ref_llrs = bobcat_llr_empty()) noexcept {
-        if (ctx_ == nullptr || state_ == nullptr) {
+        bobcat_llr_t ref_llrs = bobcat_llr_t{ nullptr, 0u, 0u }) noexcept {
+        if (!has_ctx_ || state_ == nullptr) {
             return BOBCAT_ERR_BAD_STATE;
         }
         bobcat_rx_t rx{ nullptr, data_llrs, ref_llrs };
-        return bobcat_vara_hf_combine(ctx_, state_, &round, &rx, ws.rw());
+        return bobcat_vara_hf_combine(&ctx_, state_, &round, &rx, ws.rw());
     }
 
     SoftOutcome decode(WorkspaceView ws, std::span<uint8_t> dst_payload) const noexcept {
         SoftOutcome out{};
-        if (ctx_ == nullptr || state_ == nullptr) {
+        if (!has_ctx_ || state_ == nullptr) {
             out.status = BOBCAT_ERR_BAD_STATE;
             return out;
         }
         out.status = bobcat_vara_hf_decode(
-            ctx_, state_, ws.rw(), as_rw(dst_payload), &out.report);
+            &ctx_, state_, ws.rw(), as_rw(dst_payload), &out.report);
         if (out.status == BOBCAT_OK) {
             out.has_diag = true;
-        } else if (bobcat_workspace_soft_diag(ws.ro(), &out.report) == BOBCAT_OK) {
+        } else if ((out.status == BOBCAT_ERR_REJECTED_UNVERIFIED ||
+                    out.status == BOBCAT_ERR_UNCORRECTABLE) &&
+                   bobcat_workspace_soft_diag(ws.ro(), &out.report) == BOBCAT_OK) {
             out.has_diag = true;
         }
         return out;
@@ -334,17 +398,18 @@ public:
         std::span<const uint8_t> trusted_payload,
         WorkspaceView ws,
         std::span<uint8_t> dst_coded) const noexcept {
-        if (ctx_ == nullptr || state_ == nullptr) {
+        if (!has_ctx_ || state_ == nullptr) {
             return BOBCAT_ERR_BAD_STATE;
         }
         return bobcat_vara_hf_ack(
-            ctx_, state_, as_ro(trusted_payload), ws.rw(), as_rw(dst_coded));
+            &ctx_, state_, as_ro(trusted_payload), ws.rw(), as_rw(dst_coded));
     }
 
 private:
     alignas(BOBCAT_WORKSPACE_ALIGN) std::array<std::byte, kStorageBytes> storage_{};
-    const bobcat_context_t *ctx_ = nullptr;
+    bobcat_context_t ctx_{};
     bobcat_vara_state_t *state_ = nullptr;
+    bool has_ctx_ = false;
 };
 
 } // namespace bobcat

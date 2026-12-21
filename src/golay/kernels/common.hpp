@@ -748,14 +748,20 @@ template <typename MlFn, typename RuFn, typename PrepFn>
 
         if (out_looks != nullptr) {
             uint32_t chg = 0u;
-            const uint32_t wire_cw24 = cw0 ^ (coset_mask24 & 0xFFFFFFu);
+            uint32_t cw_shift = cw0;
+            uint32_t cm_shift = coset_mask24;
             #if defined(__clang__)
             #pragma clang loop vectorize(disable) unroll(disable)
             #endif
             for (uint32_t i = 0u; i < 24u; ++i) {
                 const uint32_t hard_b = (src24[i] < 0) ? 1u : 0u;
-                const uint32_t cw_b = (wire_cw24 >> (23u - i)) & 1u;
+                const uint32_t cw_b = ((cw_shift >> 23u) ^ cm_shift) & 1u;
                 chg += (hard_b ^ cw_b);
+                cw_shift <<= 1u;
+                cm_shift >>= 1u;
+#if defined(__GNUC__) && !defined(__clang__)
+                __asm__ volatile("" : "+r"(cm_shift));
+#endif
             }
             bobcat_short_look_t lk{};
             lk.best_metric = dis0;

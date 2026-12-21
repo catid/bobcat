@@ -1086,6 +1086,7 @@ bobcat_status_t adsb_decode_entry(
     if (st != BOBCAT_OK) {
         return st;
     }
+    clear_workspace_diag(workspace);
     st = validate_adsb_params_domain(p, /*is_query=*/false);
     if (st != BOBCAT_OK) {
         return st;
@@ -1321,7 +1322,7 @@ bobcat_status_t adsb_decode_entry(
             }
         }
 
-        const bool syntax_ok = df_ok && addr_ok && (nb_chg <= 4u);
+        const bool syntax_ok = df_ok && addr_ok;
         const bool track_ok =
             (p->track_confirmed == 1u) &&
             (p->known_address != BOBCAT_NO_INDEX) &&
@@ -1412,7 +1413,12 @@ bobcat_status_t adsb_decode_entry(
     if (st != BOBCAT_OK) {
         return st;
     }
-    if (vr.accepted != 1u || vr.winner >= ws->num_cands) {
+    if (vr.accepted != 1u || vr.winner >= ws->num_cands ||
+        ws->cands[vr.winner].nonburst_changes > 4u) {
+        if (vr.winner < ws->num_cands && ws->cands[vr.winner].nonburst_changes > 4u) {
+            vr.accepted = 0u;
+            vr.flags &= ~static_cast<uint32_t>(BOBCAT_V_CHECKS_PASS);
+        }
         const int64_t d_best = (ws->num_cands >= 1u) ? ws->cands[0].disagree_q8 : INT64_MAX;
         const int64_t d_sec  = (ws->num_cands >= 2u) ? ws->cands[1].disagree_q8 : INT64_MAX;
         return fail_wl_soft_diag(
@@ -1615,6 +1621,7 @@ bobcat_status_t ble_decode_entry(
         ranges_overlap(rx->policy, sizeof(*rx->policy), report, sizeof(*report))) {
         return BOBCAT_ERR_OVERLAP;
     }
+    clear_workspace_diag(workspace);
 
     st = validate_ble_params(p);
     if (st != BOBCAT_OK) {
@@ -2367,6 +2374,8 @@ bobcat_status_t rfid_decode_entry(
     if (st != BOBCAT_OK) {
         return st;
     }
+
+    clear_workspace_diag(workspace);
 
     size_t req_ws = 0u;
     st = validate_rfid_params(p, &req_ws);

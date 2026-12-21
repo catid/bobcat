@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import array
+import ast
 import concurrent.futures
 import gc
 import json
@@ -1136,9 +1137,9 @@ def test_bc_p0_07_batch_report_list_gil_mutation_race() -> None:
                 bpos = w * rs.n * 8 + 7
                 llrs[bpos] = -(llrs[bpos] // 16)
 
-            retained_s = [bobcat.Result() for _ in range(words)]
-            retained_h = [bobcat.HardResult() for _ in range(words)]
-            shared_reports: list[object] = list(retained_s)
+            dup_s = bobcat.Result()
+            dup_h = bobcat.HardResult()
+            shared_reports: list[object] = []
             stop_ev = threading.Event()
             errors: list[str] = []
 
@@ -1152,12 +1153,12 @@ def test_bc_p0_07_batch_report_list_gil_mutation_race() -> None:
                     elif mode == 1:
                         shared_reports[:] = junk
                     elif mode == 2:
-                        shared_reports[:] = retained_h if (it & 4) else retained_s
+                        shared_reports[:] = [dup_h] * max(2, words) if (it & 4) else [dup_s] * max(2, words)
                     else:
                         shared_reports[:] = (
-                            [bobcat.HardResult() for _ in range(words)]
+                            [bobcat.HardResult() for _ in range(words + 1)]
                             if (it & 4)
-                            else [bobcat.Result() for _ in range(words)]
+                            else [bobcat.Result() for _ in range(words + 1)]
                         )
                     it += 1
 
@@ -3687,3 +3688,301 @@ def test_wave4_plan_diag_defaults_gray_chase2_and_dmin_tail() -> None:
             rs_gmd.decode_soft(llrs160, policy=pol_rs160, reference_llrs=ref64)
         rec160, rep160 = rs_gray.decode_soft(llrs160, policy=pol_rs160, reference_llrs=ref64)
         assert rec160 == cw160 and rep160.accepted and rep160.corrected == 52
+
+
+
+def test_wave4_r2_hard_diag_race_and_duplicate_guard() -> None:
+    """R1-P0-03 / S5P-P0-01: Workspace.hard_diag(out=...) retains targets across GIL release and rejects duplicates."""
+    with bobcat.Context() as ctx:
+        rs = bobcat.Rs1b.qr_v1h(ctx)
+        words = 8
+        msgs = bytes(((w * 19 + i) & 0xFF) for w in range(words) for i in range(rs.k))
+        cws = bytearray(rs.encode(msgs, words=words))
+        for w in range(words - 1):
+            cws[w * rs.n] ^= 0x55
+        for j in range(9):
+            cws[(words - 1) * rs.n + j] ^= 0x55
+        with rs.new_workspace(words) as ws:
+            out_dec = bytearray(words * rs.n)
+            init_reps = [bobcat.HardResult() for _ in range(words)]
+            st_hd = rs.try_decode_into(cws, ws, out_dec, init_reps, words)
+            assert st_hd == bobcat.Status.ERR_UNCORRECTABLE
+
+            # Duplicate destination objects in out must fail closed with ValueError / BobcatInvalidArgError (ERR_OVERLAP)
+            dup = bobcat.HardResult()
+            with pytest.raises(bobcat.BobcatInvalidArgError) as exc_dup:
+                ws.hard_diag(out=[dup, dup])
+            assert exc_dup.value.status == bobcat.Status.ERR_OVERLAP
+            assert isinstance(exc_dup.value, ValueError)
+
+            shared_out: list[object] = []
+            stop_ev = threading.Event()
+            race_errs: list[str] = []
+
+            def diag_mutator() -> None:
+                junk: list[object] = ["bad", 99, None]
+                dup_local = bobcat.HardResult()
+                it = 0
+                while not stop_ev.is_set():
+                    m = it & 3
+                    if m == 0:
+                        shared_out.clear()
+                    elif m == 1:
+                        shared_out[:] = junk
+                    elif m == 2:
+                        shared_out[:] = [dup_local, dup_local]
+                    else:
+                        shared_out[:] = [bobcat.HardResult()] * 0
+                    it += 1
+                    if (it & 7) == 0:
+                        __import__("time").sleep(0)
+
+            t = threading.Thread(target=diag_mutator)
+            t.start()
+            try:
+                ok_count = 0
+                for _ in range(400):
+                    fresh = [bobcat.HardResult() for _ in range(words)]
+                    shared_out[:] = fresh
+                    try:
+                        copied = ws.hard_diag(out=shared_out)  # type: ignore[arg-type]
+                        assert copied == words
+                        assert all(r.status == bobcat.Status.OK and r.corrected == 1 for r in fresh[:-1])
+                        assert fresh[-1].status == bobcat.Status.ERR_UNCORRECTABLE
+                        ok_count += 1
+                    except (TypeError, bobcat.BobcatInvalidArgError):
+                        pass
+                    except Exception as exc:  # pragma: no cover
+                        race_errs.append(repr(exc))
+                        break
+                assert ok_count > 0
+            finally:
+                stop_ev.set()
+                t.join()
+            assert not race_errs, f"hard_diag GIL race errors: {race_errs}"
+
+
+def test_wave4_r2_dmin_tail_31v32_adsb_plan_vara_ebch_and_policy_snapshots() -> None:
+    """R1-P0-01, R1-P1-01, R1-P1-04, R1-P1-17, R1-P1-19, R1-P1-20, R1-P2-21..22 regressions."""
+    # 1. R1-P1-20 & S5P-P2-07: Zero ast.Assert nodes in bobcat/_ffi.py and demo.py (safe under python -O)
+    py_root = pathlib.Path(__file__).resolve().parent.parent
+    for rel in ("bobcat/_ffi.py", "demo.py"):
+        src_p = py_root / rel
+        tree = ast.parse(src_p.read_text(encoding="utf-8"), filename=str(src_p))
+        assert_lines = [n.lineno for n in ast.walk(tree) if isinstance(n, ast.Assert)]
+        assert not assert_lines, f"{rel} contains runtime assert statements at lines {assert_lines}"
+
+    with bobcat.Context(flags=bobcat.BOBCAT_EXPERIMENTAL_ADSB) as ctx:
+        # 2. R1-P0-01: DMIN_TAIL requires >= 32 nonzero post-scale reference samples
+        osd_tail = bobcat.Osd.ebch128(ctx, order=2, flags=bobcat.OsdFlag.DMIN_TAIL)
+        msg8 = b"WAVE4OSD"
+        cw16 = osd_tail.encode(msg8)
+        llrs128 = _bits_to_llrs(cw16, 128, mag=2400)
+        pol_tail = bobcat.VerifyPolicy(odds_bits=6)
+
+        ref_31z_1p = array.array("h", [0] * 31 + [2400])
+        ref_31p_1z = array.array("h", [2400] * 31 + [0])
+        ref_32p = array.array("h", [2400] * 32)
+
+        with pytest.raises(bobcat.BobcatRejectedError):
+            osd_tail.decode_soft(llrs128, policy=pol_tail, reference_llrs=ref_31z_1p)
+        with pytest.raises(bobcat.BobcatRejectedError):
+            osd_tail.decode_soft(llrs128, policy=pol_tail, reference_llrs=ref_31p_1z)
+        rec_osd, rep_osd = osd_tail.decode_soft(llrs128, policy=pol_tail, reference_llrs=ref_32p)
+        assert rec_osd == msg8 and rep_osd.accepted
+        assert (rep_osd.flags & int(bobcat.VerifyFlag.EXPERIMENTAL)) != 0
+
+        with osd_tail.compile_plan() as osd_plan:
+            assert (osd_plan.mandatory_checks & int(bobcat.CheckFlag.SYNC)) != 0
+            with pytest.raises(bobcat.BobcatRejectedError):
+                osd_plan.decode_soft(llrs128, policy=pol_tail, reference_llrs=ref_31p_1z)
+            rec_pl, rep_pl = osd_plan.decode_soft(llrs128, policy=pol_tail, reference_llrs=ref_32p)
+            assert rec_pl == msg8 and rep_pl.accepted
+
+        # 3. R1-P1-01 / S5P-P1-01: Compiled ADS-B DF17 Plan round-trip (14 wire bytes)
+        adsb_pol = bobcat.VerifyPolicy(fa_bits=24, odds_bits=10, looks=1)
+        adsb = bobcat.Adsb(ctx, flags=bobcat.BOBCAT_EXPERIMENTAL_ADSB, policy=adsb_pol)
+        df17 = _make_modes_df17(0x8D, 0xABCDEF, bytes.fromhex("58c382d690c8ac"))
+        adsb_llrs = _bits_to_llrs(df17, 112, mag=3200)
+        adsb_llrs[53] = -(adsb_llrs[53] // 18)
+        adsb_sums = array.array("h", [4096] * 112)
+        adsb_ref = array.array("h", [3200] * 16)
+        with adsb.compile_plan() as adsb_plan:
+            assert adsb_plan.data_bytes == 11
+            assert adsb_plan.wire_bytes == 14
+            assert adsb_plan.decoded_bytes == 14
+            rec_df17, rep_df17 = adsb_plan.decode_soft(
+                adsb_llrs, aux=adsb_sums, policy=adsb_pol, reference_llrs=adsb_ref
+            )
+            assert rec_df17 == df17 and rep_df17.accepted
+            with adsb_plan.new_workspace() as aws:
+                out14 = bytearray(14)
+                rep14 = bobcat.SoftResult()
+                adsb_plan.decode_soft_into(
+                    adsb_llrs, aws, out14, rep14, aux=adsb_sums, policy=adsb_pol, reference_llrs=adsb_ref
+                )
+                assert bytes(out14) == df17 and rep14.accepted
+
+        # 4. R1-P1-17 / S5P-P1-02: Default-policy VaraHf eBCH control_encode -> control_decode round-trip
+        vara_ebch = bobcat.VaraHf(ctx, k=128, rate=bobcat.VaraRate.R_1_2, control=bobcat.VaraControl.EBCH, session=7, sequence=3)
+        rnd_in = bobcat.VaraRound(
+            kind=bobcat.VaraRoundKind.DATA,
+            rv=0,
+            repeat=0,
+            session=7,
+            sequence=3,
+            k=128,
+            rate=bobcat.VaraRate.R_1_2,
+        )
+        ctrl_cw = vara_ebch.control_encode(rnd_in)
+        ctrl_llrs = _bits_to_llrs(ctrl_cw, 128, mag=2600)
+        ctrl_ref = array.array("h", [2600] * 64)
+        rnd_dec, rep_ctrl = vara_ebch.control_decode(ctrl_llrs, reference_llrs=ctrl_ref)
+        assert rep_ctrl.accepted and rnd_dec.session == 7 and rnd_dec.sequence == 3 and rnd_dec.k == 128
+
+        # 5. R1-P1-19 / S5P-P1-04: VerifyPolicy defensive snapshotting across codec & Plan constructors
+        caller_pol = bobcat.VerifyPolicy(fa_bits=20, odds_bits=6, looks=1)
+        m17 = bobcat.GolayShort(ctx, bobcat.ShortProfile.M17, policy=caller_pol)
+        with m17.compile_plan() as m17_plan:
+            # Mutate caller_pol to an impossible / invalid budget AFTER construction
+            caller_pol.looks = 0
+            caller_pol.odds_bits = 60
+            msg_m17 = bytes([0xA5, 0x70])
+            cw_m17 = m17.encode(msg_m17)
+            llrs_m17 = _bits_to_llrs(cw_m17, 24, mag=2200)
+            rec_a, rep_a = m17.decode_soft(llrs_m17, reference_llrs=ref_32p)
+            assert rec_a == msg_m17 and rep_a.accepted
+            rec_b, rep_b = m17_plan.decode_soft(llrs_m17, reference_llrs=ref_32p)
+            assert rec_b == msg_m17 and rep_b.accepted
+            # Explicit per-call policy override still takes effect immediately
+            with pytest.raises(bobcat.BobcatInvalidArgError):
+                m17_plan.decode_soft(llrs_m17, policy=caller_pol, reference_llrs=ref_32p)
+
+        # 6. S5P-P2-01..05: QR compat copies=0 & non-QR rejection, bool/float flags, 2D quantize, BLE/VARA/RS bounds
+        gp_qr0 = _ffi.GolayShortParamsC(int(bobcat.ShortProfile.QR_FORMAT), int(bobcat.ShortAlgorithm.ML), 0, 0, 0, 0)
+        gp_qr0_b = _ffi.ctypes.string_at(_ffi.ctypes.addressof(gp_qr0), _ffi.ctypes.sizeof(gp_qr0))
+        gp_m17 = _ffi.GolayShortParamsC(int(bobcat.ShortProfile.M17), int(bobcat.ShortAlgorithm.ML), 0, 0, 1, 0)
+        gp_m17_b = _ffi.ctypes.string_at(_ffi.ctypes.addressof(gp_m17), _ffi.ctypes.sizeof(gp_m17))
+        with bobcat.QrHeader(ctx, bobcat.QrProfile.FORMAT, copies=1).new_workspace() as qws:
+            cw_qr0 = bytearray(2)
+            _ext.qr_header_encode_fast(ctx._native, gp_qr0_b, 13, qws, cw_qr0)
+            out_qr0 = bytearray(1)
+            rep_qr0 = bobcat.Result()
+            _ext.decode_soft_fast(
+                2, ctx._native, gp_qr0_b, None, bobcat.VerifyPolicy(odds_bits=4),
+                _bits_to_llrs(bytes(cw_qr0), 15, mag=2200), 16, 0, ref_32p, 16, 1, qws, out_qr0, 0, rep_qr0, 1,
+            )
+            assert out_qr0[0] == 13 and rep_qr0.accepted
+            with pytest.raises(bobcat.BobcatInvalidArgError):
+                _ext.qr_header_encode_fast(ctx._native, gp_m17_b, 1, qws, bytearray(3))
+            with pytest.raises(bobcat.BobcatInvalidArgError):
+                _ext.decode_soft_fast(
+                    2, ctx._native, gp_m17_b, None, bobcat.VerifyPolicy(odds_bits=4),
+                    array.array("h", [2000] * 24), 16, 0, None, 16, 1, qws, bytearray(1), 0, bobcat.Result(), 1,
+                )
+
+        with pytest.raises(TypeError):
+            bobcat.Osd.ebch128(ctx, flags=True)  # type: ignore[arg-type]
+        with pytest.raises(TypeError):
+            bobcat.Osd.ebch128(ctx, flags=1.5)  # type: ignore[arg-type]
+        with pytest.raises(TypeError):
+            bobcat.GolayShort(ctx, bobcat.ShortProfile.M17, flags=True)  # type: ignore[arg-type]
+
+        samples_flat = array.array("h", [((i * 137) - 1024) for i in range(32)])
+        with memoryview(samples_flat).cast("B").cast("h", [4, 8]) as mv_2d:
+            q_2d = ctx.quantize(bobcat.ChannelModel(), mv_2d, width=16)
+        q_1d = ctx.quantize(bobcat.ChannelModel(), samples_flat, width=16)
+        assert len(q_2d) == 32 and q_2d == q_1d
+
+        bad_ble = bobcat.Ble(ctx, pdu_bits=0xFFFFFFF8)
+        with bobcat.Workspace(4096) as tiny_ws:
+            with pytest.raises(bobcat.BobcatInvalidArgError):
+                bad_ble.encode(b"\x00\x00", workspace=tiny_ws)
+            with pytest.raises(bobcat.BobcatInvalidArgError):
+                bad_ble.decode(array.array("h", [100] * 16), workspace=tiny_ws)
+
+        bad_vara = bobcat.VaraHf(ctx, k=0xFFFFFFF0)
+        valid_vara = bobcat.VaraHf(ctx, k=128)
+        with valid_vara.new_state() as vst, bobcat.Workspace(4096) as tiny_ws:
+            with pytest.raises(bobcat.BobcatUnsupportedError):
+                bad_vara.decode(vst, workspace=tiny_ws)
+
+        rs_cache = bobcat.Rs1b.qr_v1h(ctx)
+        before_sz = len(rs_cache._auto_batch_policies)
+        for bad_w in (0, -5, 4097, 999999, True):
+            _ = rs_cache._resolve_policy(None, bad_w)  # type: ignore[arg-type]
+        assert len(rs_cache._auto_batch_policies) == before_sz
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="POSIX os.fork() required")
+def test_wave4_r2_posix_fork_handle_invalidation_and_child_recovery() -> None:
+    """R1-P1-18 / S5P-P1-03: os.fork() invalidates inherited handles safely and recovers child locks/pools."""
+    _ = bobcat.short_encode(1, profile=bobcat.ShortProfile.M17)
+    parent_ctx = bobcat.Context()
+    m17 = bobcat.GolayShort(parent_ctx, bobcat.ShortProfile.M17)
+    parent_plan = m17.compile_plan()
+    parent_ws = parent_plan.new_workspace()
+    vara = bobcat.VaraHf(parent_ctx, k=128)
+    parent_vst = vara.new_state()
+
+    pid = os.fork()
+    if pid == 0:
+        exit_code = 1
+        try:
+            # Inherited handles report closed=True and raise BobcatStateError (also RuntimeError) on operations
+            assert parent_ctx.closed is True
+            assert parent_plan.closed is True
+            assert parent_ws.closed is True
+            assert parent_vst.closed is True
+
+            for fn in (
+                lambda: parent_ctx.active_isa,
+                lambda: parent_ctx.quantize(bobcat.ChannelModel(), [100, -100]),
+                lambda: parent_plan.encode(b"\x12\x30"),
+                lambda: parent_ws.zero(),
+                lambda: memoryview(parent_ws),
+                lambda: vara.decode(parent_vst, workspace=parent_ws),
+            ):
+                try:
+                    fn()
+                    os._exit(2)
+                except bobcat.BobcatStateError as exc:
+                    if not isinstance(exc, RuntimeError):
+                        os._exit(3)
+
+            # close() on inherited cross-PID handles must never hang or deadlock
+            parent_vst.close()
+            parent_ws.close()
+            parent_plan.close()
+            parent_ctx.close()
+
+            # Child default context + fresh Context / Plan / Workspace / VaraState work cleanly
+            assert bobcat.short_encode(1, profile=bobcat.ShortProfile.M17) == bytes.fromhex("0018eb")
+            with bobcat.Context() as child_ctx:
+                child_m17 = bobcat.GolayShort(child_ctx, bobcat.ShortProfile.M17)
+                with child_m17.compile_plan() as child_plan, child_plan.new_workspace() as child_ws:
+                    cw = child_plan.encode(b"\xA5\x70", workspace=child_ws)
+                    rec, rep = child_plan.decode_soft(
+                        _bits_to_llrs(cw, 24, mag=2200),
+                        workspace=child_ws,
+                        reference_llrs=array.array("h", [2200] * 32),
+                    )
+                    if rec != b"\xA5\x70" or not rep.accepted:
+                        os._exit(4)
+            exit_code = 0
+        except BaseException:
+            exit_code = 5
+        finally:
+            os._exit(exit_code)
+    else:
+        try:
+            _, status = os.waitpid(pid, 0)
+            assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 0, f"forked child failed: status={status}"
+            # Parent handles remain completely healthy after child exit
+            cw_p = parent_plan.encode(b"\xA5\x70", workspace=parent_ws)
+            assert len(cw_p) == 3
+        finally:
+            parent_vst.close()
+            parent_ws.close()
+            parent_plan.close()
+            parent_ctx.close()

@@ -80,7 +80,29 @@ func main() {
 	if !bytes.Equal(rsOut, rsCW) {
 		log.Fatalf("RS(26,9) hard decode mismatch")
 	}
-	fmt.Printf("  [1] Plan QR RS(26,9): corrected=%d bytes (exact codeword verified)\n", rsReps[0].Corrected)
+	rsLLR := bitsToLLR16(rsCW, 26*8, 4096)
+	for e := 0; e < 9; e++ {
+		pos := (e*2+1)*8 + (e % 5)
+		weak := int16(18 + e*4)
+		if rsLLR[pos] > 0 {
+			rsLLR[pos] = -weak
+		} else {
+			rsLLR[pos] = weak
+		}
+	}
+	rsSoftOut := make([]byte, 26)
+	rsSoftRep, err := rsPlan.DecodeSoftOne(bobcat.Rx{
+		Policy: pol,
+		Data:   bobcat.LLRInt16(rsLLR),
+	}, nil, ws, rsSoftOut)
+	if err != nil {
+		log.Fatal(err)
+	}
+	if !bytes.Equal(rsSoftOut, rsCW) || !rsSoftRep.Verify.Accepted {
+		log.Fatalf("RS(26,9) Gray-Chase2 soft decode mismatch")
+	}
+	fmt.Printf("  [1] Plan QR RS(26,9): hard corrected=%d bytes, Gray-Chase2 soft corrected=%d bytes (log_post=%d)\n",
+		rsReps[0].Corrected, rsSoftRep.Corrected, rsSoftRep.Verify.LogPostRatio)
 
 	// 2. M17 Turyn Golay(24,12) soft-ML decode
 	golayParams := bobcat.GolayShortParams{
@@ -209,20 +231,26 @@ func main() {
 	fmt.Printf("  [4] eBCH(128,64) OSD-2 (DMIN_TAIL): accepted=%v corrected=%d trials=%d\n",
 		oRep.Verify.Accepted, oRep.Corrected, oRep.Trials)
 
-	// 5. VTC zero-signal rejection + Workspace.SoftDiag() inspection
+	// 5. VTC zero-signal posterior H0 rejection (>= 32 nonzero sync refs) + Workspace.SoftDiag() inspection
 	zeroLLR := make([]int16, 128)
 	rejOut := bytes.Repeat([]byte{0xCC}, 8)
 	_, err = ctx.OsdDecode(osdParams, bobcat.Rx{
-		Policy: pol,
-		Data:   bobcat.LLRInt16(zeroLLR),
+		Policy:    pol,
+		Data:      bobcat.LLRInt16(zeroLLR),
+		Reference: bobcat.LLRInt16(oRef),
 	}, ws, rejOut)
 	if !errors.Is(err, bobcat.ErrRejectedUnverified) {
 		log.Fatalf("expected ErrRejectedUnverified, got %v", err)
 	}
-	diag, err := ws.SoftDiag()
-	if err != nil || diag.Verify.Accepted {
-		log.Fatalf("expected rejected SoftDiag, got (%+v, %v)", diag, err)
+	for i, b := range rejOut {
+		if b != 0xCC {
+			log.Fatalf("VTC destination mutated at %d: %#x", i, b)
+		}
 	}
-	fmt.Printf("  [5] VTC null rejection + SoftDiag: accepted=%v flags=%#x pfa_log2=%d\n",
+	diag, err := ws.SoftDiag()
+	if err != nil || diag.Verify.Accepted || (diag.Verify.Flags&bobcat.VerifyFlagH0) == 0 {
+		log.Fatalf("expected rejected H0 SoftDiag, got (%+v, %v)", diag, err)
+	}
+	fmt.Printf("  [5] VTC null H0 rejection + SoftDiag: accepted=%v flags=%#x pfa_log2=%d\n",
 		diag.Verify.Accepted, diag.Verify.Flags, diag.Verify.PfaBoundLog2)
 }

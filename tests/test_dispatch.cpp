@@ -40,7 +40,8 @@ static void check_simd_table(uint32_t active, const Table *(*resolve)(uint32_t) 
 static void check_simd_dispatch(uint32_t active) {
     using namespace bobcat;
     check_simd_table(active, resolve_kernel_table,
-        &KernelTable::normalize_llr, &KernelTable::score_terms);
+        &KernelTable::normalize_llr, &KernelTable::score_terms,
+        &KernelTable::llr_accumulate, &KernelTable::llr_finalize_i8);
     check_simd_table(active, rs1b::select_rs1b_kernels,
         &rs1b::Rs1bKernelTable::map_basis, &rs1b::Rs1bKernelTable::transpose_rows_to_b64,
         &rs1b::Rs1bKernelTable::transpose_b64_to_rows, &rs1b::Rs1bKernelTable::encode_1cw_aes,
@@ -49,7 +50,7 @@ static void check_simd_dispatch(uint32_t active) {
         &rs1b::Rs1bKernelTable::decode_gmd64_from_sgamma_aes);
     check_simd_table(active, golay::select_golay_kernels,
         &golay::GolayKernelTable::turyn_ml, &golay::GolayKernelTable::turyn_runner_up,
-        &golay::GolayKernelTable::syndrome_acs);
+        &golay::GolayKernelTable::turyn_batch_scan, &golay::GolayKernelTable::syndrome_acs);
     check_simd_table(active, viterbi::resolve_viterbi_kernels,
         &viterbi::ViterbiKernelTable::conv_encode_bytes, &viterbi::ViterbiKernelTable::conv_acs_forward,
         &viterbi::ViterbiKernelTable::circular_acs_wava4, &viterbi::ViterbiKernelTable::line_acs_forward,
@@ -91,14 +92,14 @@ int main() {
 
 #if defined(__x86_64__) || defined(_M_X64)
     /* NEON must fail with BOBCAT_ERR_UNSUPPORTED_ISA and leave output untouched on x86-64 */
-    uint8_t sentinel[sizeof(bobcat_context_t)];
+    alignas(bobcat_context_t) uint8_t sentinel[sizeof(bobcat_context_t)];
     memset(sentinel, 0xEE, sizeof(sentinel));
     CHECK(bobcat_context_init(reinterpret_cast<bobcat_context_t *>(sentinel), BOBCAT_ISA_NEON, 0u) == BOBCAT_ERR_UNSUPPORTED_ISA);
     for (size_t i = 0u; i < sizeof(sentinel); ++i) {
         CHECK(sentinel[i] == 0xEEu);
     }
 #elif defined(__aarch64__) || defined(_M_ARM64)
-    uint8_t sentinel[sizeof(bobcat_context_t)];
+    alignas(bobcat_context_t) uint8_t sentinel[sizeof(bobcat_context_t)];
     memset(sentinel, 0xEE, sizeof(sentinel));
     CHECK(bobcat_context_init(reinterpret_cast<bobcat_context_t *>(sentinel), BOBCAT_ISA_AVX2, 0u) == BOBCAT_ERR_UNSUPPORTED_ISA);
     for (size_t i = 0u; i < sizeof(sentinel); ++i) {

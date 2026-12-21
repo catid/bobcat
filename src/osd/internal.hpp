@@ -11,6 +11,7 @@
 #include "kernels/table.hpp"
 #include "osd/kernels.hpp"
 #include "osd/presets.hpp"
+#include "verify/cell_registry.hpp"
 
 namespace bobcat::osd {
 
@@ -32,6 +33,7 @@ bobcat_status_t osd_decode_planned(
     const bobcat_context_t *ctx,
     const bobcat_osd_params_t *p,
     const uint64_t (*cached_g)[kOsdMaxLimbs],
+    const verify::DecoderCellSpec *cached_cell_tag,
     const bobcat_rx_t *rx,
     bobcat_rw_t workspace,
     bobcat_rw_t data,

@@ -29,8 +29,14 @@ static int check_all_bytes(const uint8_t *buf, size_t n, uint8_t expected) {
 }
 
 int main(void) {
-    uint8_t ctx_buf[64];
-    uint8_t pol_buf[128];
+    union {
+        bobcat_context_t v;
+        uint8_t raw[64];
+    } ctx_u;
+    union {
+        bobcat_verify_policy_t v;
+        uint8_t raw[128];
+    } pol_u;
     bobcat_context_t *ctx;
     bobcat_verify_policy_t *pol;
     bobcat_channel_model_t ch;
@@ -56,20 +62,20 @@ int main(void) {
     CHECK(bobcat_detected_isa() >= BOBCAT_ISA_SCALAR && bobcat_detected_isa() <= BOBCAT_ISA_NEON);
 
     /* Context & policy trailing-byte preservation & ABI version guard */
-    memset(ctx_buf, 0xA5, sizeof(ctx_buf));
-    ctx = (bobcat_context_t *)(void *)ctx_buf;
+    memset(ctx_u.raw, 0xA5, sizeof(ctx_u.raw));
+    ctx = &ctx_u.v;
     CHECK(bobcat_context_init_abi(ctx, BOBCAT_ISA_AUTO, 0u, BOBCAT_ABI_VERSION + 1u) == BOBCAT_ERR_ABI_MISMATCH);
-    CHECK(check_all_bytes(ctx_buf, sizeof(ctx_buf), 0xA5u));
+    CHECK(check_all_bytes(ctx_u.raw, sizeof(ctx_u.raw), 0xA5u));
     CHECK(bobcat_context_init(ctx, BOBCAT_ISA_AUTO, 0u) == BOBCAT_OK);
     CHECK(ctx->active_isa == (uint32_t)bobcat_detected_isa());
-    CHECK(check_all_bytes(ctx_buf + sizeof(bobcat_context_t), sizeof(ctx_buf) - sizeof(bobcat_context_t), 0xA5u));
+    CHECK(check_all_bytes(ctx_u.raw + sizeof(bobcat_context_t), sizeof(ctx_u.raw) - sizeof(bobcat_context_t), 0xA5u));
 
-    memset(pol_buf, 0x5A, sizeof(pol_buf));
-    pol = (bobcat_verify_policy_t *)(void *)pol_buf;
+    memset(pol_u.raw, 0x5A, sizeof(pol_u.raw));
+    pol = &pol_u.v;
     CHECK(bobcat_verify_policy_init(pol) == BOBCAT_OK);
     CHECK(pol->llr_scale_q16 == 65536u && pol->es_n0_q20 == 0u);
     CHECK(pol->fa_bits == 20u && pol->odds_bits == 0u && pol->looks == 1u);
-    CHECK(check_all_bytes(pol_buf + sizeof(bobcat_verify_policy_t), sizeof(pol_buf) - sizeof(bobcat_verify_policy_t), 0x5Au));
+    CHECK(check_all_bytes(pol_u.raw + sizeof(bobcat_verify_policy_t), sizeof(pol_u.raw) - sizeof(bobcat_verify_policy_t), 0x5Au));
 
     ch.sigma2_q20 = 524288u;
 
@@ -295,11 +301,22 @@ int main(void) {
             CHECK(bobcat_vara_hf_control_decode(ctx, &p_vh, &rx, ws_span, &rnd_out, &srep) == BOBCAT_ERR_UNSUPPORTED_PROFILE);
             CHECK(check_all_bytes((const uint8_t *)&rnd_out, sizeof(rnd_out), 0xCCu));
         }
-        memset(vstate, 0, 512u);
+        memset(vstate, 0xA5, 512u);
         CHECK(bobcat_vara_hf_encode(ctx, &p_vh, &rnd, ro_in, ws_span, rw_out) == BOBCAT_ERR_UNSUPPORTED_PROFILE);
-        CHECK(bobcat_vara_hf_combine(ctx, vstate, &rnd, &rx, ws_span) != BOBCAT_OK);
-        CHECK(bobcat_vara_hf_decode(ctx, vstate, ws_span, rw_out, &srep) != BOBCAT_OK);
-        CHECK(bobcat_vara_hf_ack(ctx, vstate, ro_in, ws_span, rw_out) != BOBCAT_OK);
+        CHECK(bobcat_vara_hf_combine(ctx, vstate, &rnd, &rx, ws_span) == BOBCAT_ERR_UNSUPPORTED_PROFILE);
+        CHECK(check_all_bytes((const uint8_t *)vstate, 512u, 0xA5u));
+        {
+            bobcat_round_t valid_rnd;
+            memset(&valid_rnd, 0, sizeof(valid_rnd));
+            valid_rnd.kind = BOBCAT_HF_DATA;
+            valid_rnd.k = 128u;
+            valid_rnd.rate = BOBCAT_RATE_1_2;
+            CHECK(bobcat_vara_hf_combine(ctx, vstate, &valid_rnd, &rx, ws_span) == BOBCAT_ERR_BAD_STATE);
+            CHECK(check_all_bytes((const uint8_t *)vstate, 512u, 0xA5u));
+        }
+        CHECK(bobcat_vara_hf_decode(ctx, vstate, ws_span, rw_out, &srep) == BOBCAT_ERR_BAD_STATE);
+        CHECK(bobcat_vara_hf_ack(ctx, vstate, ro_in, ws_span, rw_out) == BOBCAT_ERR_BAD_STATE);
+        CHECK(check_all_bytes((const uint8_t *)vstate, 512u, 0xA5u));
 
         CHECK(bobcat_adsb_workspace_bytes(&p_ad, &sz_out) == BOBCAT_ERR_UNSUPPORTED_PROFILE);
         CHECK(bobcat_adsb_encode(ctx, &p_ad, ro_in, ws_span, rw_out) == BOBCAT_ERR_EXPERIMENTAL_OPT_IN_REQUIRED);
@@ -339,11 +356,11 @@ int main(void) {
 
     /* Positive C99 KATs & round-trips including Plan & Workspace Diagnostics */
     {
-        static uint8_t pos_raw_ws[524288 + 64];
+        static uint8_t pos_raw_ws[532480 + 64];
         static uint8_t plan_raw[16384 + 64];
         uint8_t *pos_ws64 = (uint8_t *)(((uintptr_t)pos_raw_ws + 63u) & ~(uintptr_t)63u);
         uint8_t *plan_mem64 = (uint8_t *)(((uintptr_t)plan_raw + 63u) & ~(uintptr_t)63u);
-        bobcat_rw_t ws_span = { pos_ws64, 524288u };
+        bobcat_rw_t ws_span = { pos_ws64, 532480u };
         size_t req_ws = 0u, plan_bytes = 0u;
         int16_t acc[4] = { 100, -100, 50, -50 };
         const int8_t frm[4] = { 10, 20, -30, 40 };
@@ -391,7 +408,7 @@ int main(void) {
             bobcat_short_look_t s_lk;
             bobcat_soft_result_t p_rep;
             bobcat_ro_t empty_aux = { NULL, 0u };
-            bobcat_ro_t ws_ro = { pos_ws64, 524288u };
+            bobcat_ro_t ws_ro = { pos_ws64, 532480u };
 
             for (bi = 0u; bi < 15u; ++bi) {
                 uint32_t bit = (qcw[bi >> 3u] >> (7u - (bi & 7u))) & 1u;
@@ -421,14 +438,47 @@ int main(void) {
             CHECK(bobcat_plan_decode_soft(qr_plan, &brx, empty_aux, ws_span, sout_rw, &p_rep, 1u) == BOBCAT_OK);
             CHECK(s_out == 0x00u && p_rep.verify.accepted == 1u);
 
-            /* Trigger Forney rejection (odds_bits = 30) and read workspace_soft_diag */
-            bpol.odds_bits = 30u;
-            s_out = 0xEEu;
-            memset(&p_rep, 0xCC, sizeof(p_rep));
-            CHECK(bobcat_plan_decode_soft(qr_plan, &brx, empty_aux, ws_span, sout_rw, &p_rep, 1u) == BOBCAT_ERR_REJECTED_UNVERIFIED);
-            CHECK(s_out == 0xEEu);
-            CHECK(bobcat_workspace_soft_diag(ws_ro, &p_rep) == BOBCAT_OK);
-            CHECK(p_rep.verify.accepted == 0u && (p_rep.verify.flags & BOBCAT_V_FORNEY_PASS) == 0u);
+            /* Trigger Forney rejection (odds_bits = 30), verify caller report untouched, then read soft diag */
+            {
+                bobcat_soft_result_t s_diag;
+                bpol.odds_bits = 30u;
+                s_out = 0xEEu;
+                memset(&p_rep, 0xCC, sizeof(p_rep));
+                CHECK(bobcat_plan_decode_soft(qr_plan, &brx, empty_aux, ws_span, sout_rw, &p_rep, 1u) == BOBCAT_ERR_REJECTED_UNVERIFIED);
+                CHECK(s_out == 0xEEu);
+                CHECK(check_all_bytes((const uint8_t *)&p_rep, sizeof(p_rep), 0xCCu));
+                memset(&s_diag, 0, sizeof(s_diag));
+                CHECK(bobcat_workspace_soft_diag(ws_ro, &s_diag) == BOBCAT_OK);
+                CHECK(s_diag.verify.accepted == 0u && (s_diag.verify.flags & BOBCAT_V_FORNEY_PASS) == 0u);
+            }
+
+            /* Trigger RS1B hard uncorrectable failure, verify caller output+report untouched, then read hard diag */
+            {
+                bobcat_rs1b_params_t prs;
+                uint8_t rs_msg[10] = { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10 };
+                uint8_t rs_cw[16];
+                uint8_t rs_out[16];
+                bobcat_hard_result_t h_rep, h_diag;
+                size_t h_cnt = 99u;
+                bobcat_ro_t empty_er = { NULL, 0u };
+                bobcat_ro_t rs_msg_ro = { rs_msg, 10u };
+                bobcat_rw_t rs_cw_rw = { rs_cw, 16u };
+                bobcat_ro_t rs_cw_ro = { rs_cw, 16u };
+                bobcat_rw_t rs_out_rw = { rs_out, 16u };
+                memset(&prs, 0, sizeof(prs));
+                prs.n = 16u; prs.k = 10u; prs.polynomial = 0x11Du; prs.fcr = 0u; prs.prim = 1u; prs.basis = BOBCAT_BASIS_POLY;
+                CHECK(bobcat_rs1b_encode(ctx, &prs, 1u, rs_msg_ro, ws_span, rs_cw_rw) == BOBCAT_OK);
+                rs_cw[0] ^= 0xFFu; rs_cw[1] ^= 0xFFu; rs_cw[2] ^= 0xFFu; rs_cw[3] ^= 0xFFu;
+                memset(rs_out, 0xEE, sizeof(rs_out));
+                memset(&h_rep, 0xCC, sizeof(h_rep));
+                CHECK(bobcat_rs1b_decode(ctx, &prs, 1u, rs_cw_ro, empty_er, ws_span,
+                                         rs_out_rw, &h_rep, 1u) == BOBCAT_ERR_UNCORRECTABLE);
+                CHECK(check_all_bytes(rs_out, sizeof(rs_out), 0xEEu));
+                CHECK(check_all_bytes((const uint8_t *)&h_rep, sizeof(h_rep), 0xCCu));
+                memset(&h_diag, 0, sizeof(h_diag));
+                CHECK(bobcat_workspace_hard_diag(ws_ro, &h_diag, 1u, &h_cnt) == BOBCAT_OK);
+                CHECK(h_cnt == 1u && h_diag.status == (int32_t)BOBCAT_ERR_UNCORRECTABLE && h_diag.failing_word_index == 0u);
+            }
         }
 
         {

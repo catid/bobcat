@@ -7,6 +7,7 @@ from __future__ import annotations
 import array
 import ctypes
 import operator
+import os
 import sys
 import threading
 from dataclasses import dataclass
@@ -74,6 +75,14 @@ def _u32(val: int, name: str) -> int:
     if val < 0 or val > 0xFFFFFFFF:
         raise ValueError(f"{name} out of uint32 range: {val}")
     return val
+
+
+def _snapshot_policy(policy: Optional[VerifyPolicy]) -> Optional[VerifyPolicy]:
+    if policy is None:
+        return None
+    if not isinstance(policy, VerifyPolicy):
+        raise TypeError(f"policy must be VerifyPolicy or None, not {type(policy).__name__}")
+    return policy.copy()
 
 
 def _u64(val: int, name: str) -> int:
@@ -188,10 +197,8 @@ class Context:
         with _CONTEXT_INIT_LOCK:
             if hasattr(self, "_native"):
                 raise RuntimeError("Context is already initialized")
-            if isinstance(requested_isa, bool):
-                raise TypeError("requested_isa must be Isa or int, not bool")
             self._native = _ext.NativeContext(
-                int(_u32(int(requested_isa), "requested_isa")),
+                _u32(requested_isa, "requested_isa"),
                 _u32(flags, "flags"),
             )
 
@@ -237,12 +244,12 @@ class Context:
         width: int = 16,
     ) -> "array.array[int]":
         src = array.array("h", samples_q12) if isinstance(samples_q12, (list, tuple)) else samples_q12
-        mv = memoryview(src)
-        if _norm_pep3118_fmt(mv.format) != "h":
-            mv.release()
-            raise TypeError("samples_q12 must be an int16 (h) buffer or sequence of int")
-        count = len(mv)
-        mv.release()
+        with memoryview(src) as mv:
+            if _norm_pep3118_fmt(mv.format) != "h" or mv.itemsize != 2:
+                raise TypeError("samples_q12 must be an int16 (h) buffer or sequence of int")
+            if not mv.c_contiguous:
+                raise ValueError("samples_q12 must be C-contiguous with non-negative strides")
+            count = mv.nbytes // mv.itemsize
         out_code = "b" if width == 8 else "h"
         out = array.array(out_code, [0]) * count
         _ext.quantize_fast(self._native, channel, src, width, out)
@@ -339,12 +346,12 @@ class Context:
     ) -> BufferLike:
         src = array.array("h", accum) if isinstance(accum, (list, tuple)) else accum
         if out_llr is None:
-            mv = memoryview(src)
-            if _norm_pep3118_fmt(mv.format) != "h":
-                mv.release()
-                raise TypeError("accum must be an int16 (h) buffer or sequence of int")
-            cnt = mv.nbytes // 2
-            mv.release()
+            with memoryview(src) as mv:
+                if _norm_pep3118_fmt(mv.format) != "h" or mv.itemsize != 2:
+                    raise TypeError("accum must be an int16 (h) buffer or sequence of int")
+                if not mv.c_contiguous:
+                    raise ValueError("accum must be C-contiguous with non-negative strides")
+                cnt = mv.nbytes // mv.itemsize
             dst: BufferLike = array.array("b", [0]) * cnt
         else:
             dst = out_llr
@@ -370,18 +377,17 @@ class Plan:
     ) -> None:
         if not isinstance(ctx, Context):
             raise TypeError("ctx must be a Context")
-        if isinstance(codec, bool):
-            raise TypeError("codec must be Codec or int, not bool")
+        pol_snap = _snapshot_policy(policy)
         self._native = _ext.plan_create(
             ctx._native,
-            _u32(int(codec), "codec"),
+            _u32(codec, "codec"),
             _u32(flags, "flags"),
             _u32(batch, "batch"),
             params_bytes,
             generator,
         )
-        if policy is not None:
-            self._default_policy = policy
+        if pol_snap is not None:
+            self._default_policy = pol_snap
         else:
             ml = int(self._native.min_looks)
             c_id = int(self._native.codec)
@@ -448,7 +454,11 @@ class Plan:
 
     @property
     def decoded_bytes(self) -> int:
-        return self.wire_bytes if int(self._native.codec) == int(Codec.RS1B) else self.data_bytes
+        return (
+            self.wire_bytes
+            if int(self._native.codec) in (int(Codec.RS1B), int(Codec.ADSB))
+            else self.data_bytes
+        )
 
     @property
     def workspace_bytes(self) -> int:
@@ -636,8 +646,9 @@ class Rs1b:
         raw.polynomial = _u32(polynomial, "polynomial")
         raw.fcr = _u32(fcr, "fcr")
         raw.prim = _u32(prim, "prim")
-        raw.basis = _u32(int(basis), "basis")
-        raw.soft_mode = _u32(int(soft_mode), "soft_mode")
+        pol_snap = _snapshot_policy(policy)
+        raw.basis = _u32(basis, "basis")
+        raw.soft_mode = _u32(soft_mode, "soft_mode")
         self._ctx = ctx
         self._n = int(raw.n)
         self._k = int(raw.k)
@@ -646,8 +657,8 @@ class Rs1b:
         self._wn_bits = tuple(w * self._n * 8 for w in range(65))
         self._params_c = raw
         self._params_bytes = ctypes.string_at(ctypes.addressof(raw), ctypes.sizeof(raw))
-        self._user_policy = policy
-        self._default_policy = policy if policy is not None else VerifyPolicy()
+        self._user_policy = pol_snap
+        self._default_policy = pol_snap if pol_snap is not None else VerifyPolicy()
         self._auto_batch_policies: Dict[int, VerifyPolicy] = {1: self._default_policy}
         _ = self.workspace_bytes(1)
 
@@ -675,7 +686,13 @@ class Rs1b:
     def _resolve_policy(self, policy: Optional[VerifyPolicy], words: int) -> VerifyPolicy:
         if policy is not None:
             return policy
-        if self._user_policy is not None or words <= 1:
+        if (
+            self._user_policy is not None
+            or isinstance(words, bool)
+            or not isinstance(words, int)
+            or words <= 1
+            or words > _ffi.BOBCAT_MAX_WORDS
+        ):
             return self._default_policy
         pol = self._auto_batch_policies.get(words)
         if pol is None:
@@ -722,9 +739,10 @@ class Rs1b:
         )
 
     def encode(self, messages: BufferLike, workspace: Optional[BufferLike] = None, words: int = 1) -> bytes:
+        req_ws = self.workspace_bytes(words)
         out = bytearray(words * self._n)
         if workspace is None:
-            with self.new_workspace(words) as ws:
+            with Workspace(req_ws) as ws:
                 self.encode_into(messages, ws, out, words)
         else:
             self.encode_into(messages, workspace, out, words)
@@ -789,10 +807,11 @@ class Rs1b:
         words: int = 1,
         erased: Optional[BufferLike] = None,
     ) -> Tuple[bytes, Union[HardResult, List[HardResult]]]:
+        req_ws = self.workspace_bytes(words)
         out = bytearray(words * self._n)
         rep: Union[HardResult, List[HardResult]] = HardResult() if words == 1 else [HardResult() for _ in range(words)]
         if workspace is None:
-            with self.new_workspace(words) as ws:
+            with Workspace(req_ws) as ws:
                 self.decode_into(received, ws, out, rep, words, erased)
         else:
             self.decode_into(received, workspace, out, rep, words, erased)
@@ -881,11 +900,12 @@ class Rs1b:
         reference_llrs: Optional[BufferLike] = None,
         ref_width: int = 16,
     ) -> Tuple[bytes, Union[SoftResult, List[SoftResult]]]:
+        req_ws = self.workspace_bytes(words)
         llr_buf = _coerce_llr_buffer(llrs, llr_width)
         out = bytearray(words * self._n)
         rep: Union[SoftResult, List[SoftResult]] = SoftResult() if words == 1 else [SoftResult() for _ in range(words)]
         if workspace is None:
-            with self.new_workspace(words) as ws:
+            with Workspace(req_ws) as ws:
                 self.decode_soft_into(llr_buf, ws, out, rep, words, llr_width, policy, erased, reference_llrs, ref_width)
         else:
             self.decode_soft_into(llr_buf, workspace, out, rep, words, llr_width, policy, erased, reference_llrs, ref_width)
@@ -907,7 +927,8 @@ class QrHeader:
     ) -> None:
         if not isinstance(ctx, Context):
             raise TypeError("ctx must be a Context")
-        prof_in = _u32(int(profile), "profile")
+        pol_snap = _snapshot_policy(policy)
+        prof_in = _u32(profile, "profile")
         cop_u32 = _u32(copies, "copies")
         if cop_u32 not in (1, 2):
             raise BobcatInvalidArgError("QrHeader copies must be 1 or 2")
@@ -934,7 +955,7 @@ class QrHeader:
         self._codeword_bits = cw_bits
         self._params_c = raw
         self._params_bytes = ctypes.string_at(ctypes.addressof(raw), ctypes.sizeof(raw))
-        self._default_policy = policy if policy is not None else VerifyPolicy()
+        self._default_policy = pol_snap if pol_snap is not None else VerifyPolicy()
         _ = self.workspace_bytes()
 
     @property
@@ -1407,11 +1428,12 @@ class GolayShort:
     ) -> None:
         if not isinstance(ctx, Context):
             raise TypeError("ctx must be a Context")
+        pol_snap = _snapshot_policy(policy)
         raw = _ffi.GolayShortParamsC()
-        raw.profile = _u32(int(profile), "profile")
-        raw.algorithm = _u32(int(algorithm), "algorithm")
+        raw.profile = _u32(profile, "profile")
+        raw.algorithm = _u32(algorithm, "algorithm")
         raw.uap = _u32(uap, "uap")
-        raw.flags = _u32(int(flags), "flags")
+        raw.flags = _u32(flags, "flags")
         raw.copies = _u32(copies, "copies")
         mask64 = _u64(coset_mask, "coset_mask")
         raw.coset_mask = mask64
@@ -1423,8 +1445,8 @@ class GolayShort:
         self._coset_mask = mask64
         self._params_c = raw
         self._params_bytes = ctypes.string_at(ctypes.addressof(raw), ctypes.sizeof(raw))
-        self._user_policy = policy
-        self._default_policy = policy if policy is not None else VerifyPolicy()
+        self._user_policy = pol_snap
+        self._default_policy = pol_snap if pol_snap is not None else VerifyPolicy()
         _ = self.workspace_bytes()
         k_bits, base_n_bits = _SHORT_GEOM[self._profile]
         n_bits = (
@@ -1802,20 +1824,21 @@ class ViterbiWava:
         raw.data_bits = _u32(data_bits, "data_bits")
         raw.g0 = _u32(g0, "g0")
         raw.g1 = _u32(g1, "g1")
+        pol_snap = _snapshot_policy(policy)
         raw.invert = _u32(invert, "invert")
-        raw.termination = _u32(int(termination), "termination")
+        raw.termination = _u32(termination, "termination")
         raw.puncture = _u64(puncture, "puncture")
         raw.period = _u32(period, "period")
         raw.list = _u32(list_size, "list_size")
-        raw.profile = _u32(int(profile), "profile")
+        raw.profile = _u32(profile, "profile")
         raw.interleave = _u32(interleave, "interleave")
         raw.start_state = _u32(start_state, "start_state")
         self._ctx = ctx
         self._profile = int(raw.profile)
         self._params_c = raw
         self._params_bytes = ctypes.string_at(ctypes.addressof(raw), ctypes.sizeof(raw))
-        self._user_policy = policy
-        self._default_policy = policy if policy is not None else VerifyPolicy()
+        self._user_policy = pol_snap
+        self._default_policy = pol_snap if pol_snap is not None else VerifyPolicy()
         _ = self.workspace_bytes()
 
         if self._profile == int(TrellisProfile.M17_LSF):
@@ -2140,8 +2163,9 @@ class Mlse:
     ) -> None:
         if not isinstance(ctx, Context):
             raise TypeError("ctx must be a Context")
+        pol_snap = _snapshot_policy(policy)
         raw = _ffi.MlseParamsC()
-        raw.line_code = _u32(int(line_code), "line_code")
+        raw.line_code = _u32(line_code, "line_code")
         raw.data_bits = _u32(data_bits, "data_bits")
         raw.m = _u32(m, "m")
         raw.list = _u32(list_size, "list_size")
@@ -2153,8 +2177,8 @@ class Mlse:
         self._coded_obs = 2 * self._data_bits
         self._params_c = raw
         self._params_bytes = ctypes.string_at(ctypes.addressof(raw), ctypes.sizeof(raw))
-        self._user_policy = policy
-        self._default_policy = policy if policy is not None else VerifyPolicy()
+        self._user_policy = pol_snap
+        self._default_policy = pol_snap if pol_snap is not None else VerifyPolicy()
         _ = self.workspace_bytes()
 
     @property
@@ -2308,12 +2332,13 @@ class Osd:
     ) -> None:
         if not isinstance(ctx, Context):
             raise TypeError("ctx must be a Context")
+        pol_snap = _snapshot_policy(policy)
         raw = _ffi.OsdParamsC()
-        raw.profile = _u32(int(profile), "profile")
+        raw.profile = _u32(profile, "profile")
         raw.order = _u32(order, "order")
         raw.n = _u32(n, "n")
         raw.k = _u32(k, "k")
-        raw.flags = _u32(int(flags), "flags")
+        raw.flags = _u32(flags, "flags")
         if generator is not None:
             gb = bytes(generator)
             c_arr = (ctypes.c_uint8 * len(gb)).from_buffer_copy(gb)
@@ -2340,8 +2365,8 @@ class Osd:
         self._codeword_bytes = (self._n + 7) // 8
         self._params_c = raw
         self._params_bytes = ctypes.string_at(ctypes.addressof(raw), ctypes.sizeof(raw))
-        self._user_policy = policy
-        self._default_policy = policy if policy is not None else VerifyPolicy()
+        self._user_policy = pol_snap
+        self._default_policy = pol_snap if pol_snap is not None else VerifyPolicy()
         _ = self.workspace_bytes()
 
     @classmethod
@@ -2595,8 +2620,9 @@ class LdpcHf:
     ) -> None:
         if not isinstance(ctx, Context):
             raise TypeError("ctx must be a Context")
+        pol_snap = _snapshot_policy(policy)
         raw = _ffi.LdpcHfParamsC()
-        raw.graph = _u32(int(graph), "graph")
+        raw.graph = _u32(graph, "graph")
         raw.iterations = _u32(iterations, "iterations")
         raw.order = _u32(order, "order")
         raw.fold_crc = _u32(fold_crc, "fold_crc")
@@ -2606,10 +2632,10 @@ class LdpcHf:
         u_b, n_w = _LDPC_GEOM.get(int(raw.graph), (0, 0))
         self._data_bits = u_b
         self._wire_bits = n_w
-        self._user_policy = policy
+        self._user_policy = pol_snap
         # B-8: Operation-aware default VerifyPolicy (looks=2 when OSD order >= 1)
         self._default_policy = (
-            policy if policy is not None else VerifyPolicy(looks=2 if int(raw.order) >= 1 else 1)
+            pol_snap if pol_snap is not None else VerifyPolicy(looks=2 if int(raw.order) >= 1 else 1)
         )
 
     @property
@@ -2751,13 +2777,13 @@ class VaraRound:
 
     def __post_init__(self) -> None:
         raw = _ffi.RoundC()
-        raw.kind = _u32(int(self.kind), "kind")
+        raw.kind = _u32(self.kind, "kind")
         raw.rv = _u32(self.rv, "rv")
         raw.repeat = _u32(self.repeat, "repeat")
         raw.session = _u32(self.session, "session")
         raw.sequence = _u32(self.sequence, "sequence")
         raw.k = _u32(self.k, "k")
-        raw.rate = _u32(int(self.rate), "rate")
+        raw.rate = _u32(self.rate, "rate")
         object.__setattr__(self, "_raw_bytes", ctypes.string_at(ctypes.addressof(raw), ctypes.sizeof(raw)))
 
     def __eq__(self, other: object) -> bool:
@@ -2839,24 +2865,26 @@ class VaraHf:
     ) -> None:
         if not isinstance(ctx, Context):
             raise TypeError("ctx must be a Context")
+        pol_snap = _snapshot_policy(policy)
         raw = _ffi.VaraHfParamsC()
         raw.k = _u32(k, "k")
-        raw.rate = _u32(int(rate), "rate")
-        raw.control = _u32(int(control), "control")
+        raw.rate = _u32(rate, "rate")
+        raw.control = _u32(control, "control")
         raw.session = _u32(session, "session")
         raw.sequence = _u32(sequence, "sequence")
         self._ctx = ctx
         self._params_c = raw
         self._params_bytes = ctypes.string_at(ctypes.addressof(raw), ctypes.sizeof(raw))
-        self._user_policy = policy
-        if policy is not None:
-            self._default_policy = policy
-            self._default_control_policy = policy
+        self._user_policy = pol_snap
+        if pol_snap is not None:
+            self._default_policy = pol_snap
+            self._default_control_policy = pol_snap.copy()
         else:
             r_u32 = int(raw.rate)
             min_looks = (8 if int(raw.k) == 128 else 4) * (5 - r_u32) if r_u32 <= 4 else 40
+            ctrl_looks = 2 if int(raw.control) == int(VaraControl.EBCH) else 1
             self._default_policy = VerifyPolicy(fa_bits=24, odds_bits=20, looks=min_looks)
-            self._default_control_policy = VerifyPolicy(fa_bits=24, odds_bits=20, looks=1)
+            self._default_control_policy = VerifyPolicy(fa_bits=24, odds_bits=20, looks=ctrl_looks)
 
     @property
     def k(self) -> int:
@@ -2919,9 +2947,10 @@ class VaraHf:
         )
 
     def control_encode(self, round_desc: VaraRound, workspace: Optional[BufferLike] = None) -> bytes:
+        req_ws = self.workspace_bytes()
         out = bytearray(16)
         if workspace is None:
-            with self.new_workspace() as ws:
+            with Workspace(req_ws) as ws:
                 self.control_encode_into(round_desc, ws, out)
         else:
             self.control_encode_into(round_desc, workspace, out)
@@ -2964,12 +2993,13 @@ class VaraHf:
         reference_llrs: Optional[Union[BufferLike, Sequence[int]]] = None,
         ref_width: int = 16,
     ) -> Tuple[VaraRound, SoftResult]:
+        req_ws = self.workspace_bytes()
         llr_buf = _coerce_llr_buffer(llrs, llr_width)
         ref_buf = _coerce_llr_buffer(reference_llrs, ref_width) if reference_llrs is not None else None
         out = bytearray(ctypes.sizeof(_ffi.RoundC))
         rep = SoftResult()
         if workspace is None:
-            with self.new_workspace() as ws:
+            with Workspace(req_ws) as ws:
                 self.control_decode_into(llr_buf, ws, out, rep, llr_width, policy, ref_buf, ref_width)
         else:
             self.control_decode_into(llr_buf, workspace, out, rep, llr_width, policy, ref_buf, ref_width)
@@ -3043,10 +3073,11 @@ class VaraHf:
         )
 
     def decode(self, state: VaraState, workspace: Optional[BufferLike] = None) -> Tuple[bytes, SoftResult]:
+        req_ws = self.workspace_bytes()
         out = bytearray(self.payload_bytes)
         rep = SoftResult()
         if workspace is None:
-            with self.new_workspace() as ws:
+            with Workspace(req_ws) as ws:
                 self.decode_into(state, ws, out, rep)
         else:
             self.decode_into(state, workspace, out, rep)
@@ -3070,9 +3101,10 @@ class VaraHf:
         )
 
     def ack(self, state: VaraState, trusted_payload: BufferLike, workspace: Optional[BufferLike] = None) -> bytes:
+        req_ws = self.workspace_bytes()
         out = bytearray(16)
         if workspace is None:
-            with self.new_workspace() as ws:
+            with Workspace(req_ws) as ws:
                 self.ack_into(state, trusted_payload, ws, out)
         else:
             self.ack_into(state, trusted_payload, workspace, out)
@@ -3103,11 +3135,12 @@ class Adsb:
         raw.track_confirmed = _u32(track_confirmed, "track_confirmed")
         raw.burst_start = _u32(burst_start, "burst_start")
         raw.burst_bits = _u32(burst_bits, "burst_bits")
+        pol_snap = _snapshot_policy(policy)
         self._ctx = ctx
         self._params_c = raw
         self._params_bytes = ctypes.string_at(ctypes.addressof(raw), ctypes.sizeof(raw))
-        self._user_policy = policy
-        self._default_policy = policy if policy is not None else VerifyPolicy(fa_bits=24, odds_bits=10)
+        self._user_policy = pol_snap
+        self._default_policy = pol_snap if pol_snap is not None else VerifyPolicy(fa_bits=24, odds_bits=10)
 
     def workspace_bytes(self) -> int:
         out = ctypes.c_size_t(0)
@@ -3215,13 +3248,14 @@ class Ble:
         raw.pdu_bits = _u32(pdu_bits, "pdu_bits")
         raw.access_address = _u32(access_address, "access_address")
         raw.crc_init = _u32(crc_init, "crc_init")
+        pol_snap = _snapshot_policy(policy)
         raw.channel = _u32(channel, "channel")
         raw.list = _u32(list_size, "list_size")
         self._ctx = ctx
         self._params_c = raw
         self._params_bytes = ctypes.string_at(ctypes.addressof(raw), ctypes.sizeof(raw))
-        self._user_policy = policy
-        self._default_policy = policy if policy is not None else VerifyPolicy()
+        self._user_policy = pol_snap
+        self._default_policy = pol_snap if pol_snap is not None else VerifyPolicy()
 
     @property
     def pdu_bytes(self) -> int:
@@ -3252,9 +3286,10 @@ class Ble:
         _ext.encode_fast(6, self._ctx._native, self._params_bytes, None, 1, pdu, 0, workspace, chips_out, 0)
 
     def encode(self, pdu: BufferLike, workspace: Optional[BufferLike] = None) -> bytes:
+        req_ws = self.workspace_bytes()
         out = bytearray(self.chip_bytes)
         if workspace is None:
-            with self.new_workspace() as ws:
+            with Workspace(req_ws) as ws:
                 self.encode_into(pdu, ws, out)
         else:
             self.encode_into(pdu, workspace, out)
@@ -3300,12 +3335,13 @@ class Ble:
         reference_llrs: Optional[Union[BufferLike, Sequence[int]]] = None,
         ref_width: int = 16,
     ) -> Tuple[bytes, SoftResult]:
+        req_ws = self.workspace_bytes()
         llr_buf = _coerce_llr_buffer(llrs, llr_width)
         ref_buf = _coerce_llr_buffer(reference_llrs, ref_width) if reference_llrs is not None else None
         out = bytearray(self.pdu_bytes)
         rep = SoftResult()
         if workspace is None:
-            with self.new_workspace() as ws:
+            with Workspace(req_ws) as ws:
                 self.decode_into(llr_buf, ws, out, rep, llr_width, policy, ref_buf, ref_width)
         else:
             self.decode_into(llr_buf, workspace, out, rep, llr_width, policy, ref_buf, ref_width)
@@ -3332,11 +3368,12 @@ class Rfid:
     ) -> None:
         if not isinstance(ctx, Context):
             raise TypeError("ctx must be a Context")
-        prof_u32 = _u32(int(profile), "profile")
+        pol_snap = _snapshot_policy(policy)
+        prof_u32 = _u32(profile, "profile")
         raw = _ffi.RfidParamsC()
         raw.profile = prof_u32
         if prof_u32 != int(RfidProfile.QUERY) or any(x is not None for x in (line_code, data_bits, m, list_size)):
-            raw.line.line_code = _u32(int(LineCode.FM0 if line_code is None else line_code), "line_code")
+            raw.line.line_code = _u32(LineCode.FM0 if line_code is None else line_code, "line_code")
             raw.line.data_bits = _u32(128 if data_bits is None else data_bits, "data_bits")
             raw.line.m = _u32(1 if m is None else m, "m")
             raw.line.list = _u32(4 if list_size is None else list_size, "list_size")
@@ -3345,8 +3382,8 @@ class Rfid:
         self._ctx = ctx
         self._params_c = raw
         self._params_bytes = ctypes.string_at(ctypes.addressof(raw), ctypes.sizeof(raw))
-        self._user_policy = policy
-        self._default_policy = policy if policy is not None else VerifyPolicy()
+        self._user_policy = pol_snap
+        self._default_policy = pol_snap if pol_snap is not None else VerifyPolicy()
 
     def workspace_bytes(self) -> int:
         out = ctypes.c_size_t(0)
@@ -3434,13 +3471,28 @@ class Rfid:
 
 _DEFAULT_CTX_LOCK = threading.Lock()
 _DEFAULT_CTX: Optional[Context] = None
+_DEFAULT_CTX_PID: int = os.getpid()
+
+
+def _after_fork_child() -> None:
+    global _CONTEXT_INIT_LOCK, _DEFAULT_CTX_LOCK, _DEFAULT_CTX, _DEFAULT_CTX_PID
+    _CONTEXT_INIT_LOCK = threading.Lock()
+    _DEFAULT_CTX_LOCK = threading.Lock()
+    _DEFAULT_CTX = None
+    _DEFAULT_CTX_PID = os.getpid()
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_after_fork_child)
 
 
 def _get_default_context() -> Context:
-    global _DEFAULT_CTX
+    global _DEFAULT_CTX, _DEFAULT_CTX_PID
+    cur_pid = os.getpid()
     with _DEFAULT_CTX_LOCK:
-        if _DEFAULT_CTX is None or _DEFAULT_CTX.closed:
+        if _DEFAULT_CTX is None or _DEFAULT_CTX_PID != cur_pid or _DEFAULT_CTX.closed:
             _DEFAULT_CTX = Context(Isa.AUTO)
+            _DEFAULT_CTX_PID = cur_pid
         return _DEFAULT_CTX
 
 

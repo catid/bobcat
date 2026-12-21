@@ -1,10 +1,11 @@
-prefix=@CMAKE_INSTALL_PREFIX@
+prefix=${pcfiledir}/@BOBCAT_PC_PREFIX_REL@
 exec_prefix=${prefix}
-libdir=${prefix}/@CMAKE_INSTALL_LIBDIR@
-includedir=${prefix}/@CMAKE_INSTALL_INCLUDEDIR@
+libdir=@BOBCAT_PC_LIBDIR@
+includedir=@BOBCAT_PC_INCLUDEDIR@
 
 Name: bobcat
 Description: Short-frame soft-decision FEC with Verify-Then-Commit (VTC)
 Version: @PROJECT_VERSION@
-Libs: -L${libdir} -lbobcat
-Cflags: -I${includedir}
+Libs: -L${libdir} @BOBCAT_PC_LIBS@
+Libs.private: @BOBCAT_PC_LIBS_PRIVATE@
+Cflags: @BOBCAT_PC_CFLAGS@-I${includedir}

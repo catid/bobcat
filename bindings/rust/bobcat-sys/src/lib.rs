@@ -2,7 +2,7 @@
 #![allow(non_camel_case_types)]
 
 use core::ffi::{c_char, c_void};
-use core::mem::{offset_of, size_of};
+use core::mem::{align_of, offset_of, size_of};
 
 pub const BOBCAT_VERSION_MAJOR: u32 = 1;
 pub const BOBCAT_VERSION_MINOR: u32 = 0;
@@ -487,14 +487,21 @@ pub struct bobcat_geometry_t {
 }
 
 // Compile-time ABI layout checks mirroring `bobcat_abi_checks` and `abi/layout.json`
+// (`U64_PAD == 4` on LP64 / 8-byte-aligned u64 targets; `U64_PAD == 0` on i386 ILP32).
+const U64_PAD: usize = align_of::<u64>() - 4;
+
 const _: () = {
+    assert!(U64_PAD == 0 || U64_PAD == 4);
     assert!(size_of::<bobcat_status_t>() == 4);
     assert!(size_of::<bobcat_isa_t>() == 4);
+    assert!(size_of::<bobcat_codec_t>() == 4);
     assert!(size_of::<bobcat_context_t>() == 16);
     assert!(size_of::<bobcat_channel_model_t>() == 4);
     assert!(size_of::<bobcat_verify_policy_t>() == 40);
     assert!(size_of::<bobcat_candidate_t>() == 32);
-    assert!(size_of::<bobcat_evidence_t>() == 24);
+    assert!(size_of::<bobcat_evidence_t>() == 20 + U64_PAD);
+    assert!(offset_of!(bobcat_evidence_t, omitted_hi) == 4 + U64_PAD);
+    assert!(offset_of!(bobcat_evidence_t, reference_lo) == 12 + U64_PAD);
     assert!(size_of::<bobcat_verify_result_t>() == 32);
     assert!(offset_of!(bobcat_verify_result_t, flags) == 20);
     assert!(size_of::<bobcat_hard_result_t>() == 20);
@@ -502,14 +509,15 @@ const _: () = {
     assert!(offset_of!(bobcat_hard_result_t, failing_word_index) == 16);
     assert!(size_of::<bobcat_soft_result_t>() == 64);
     assert!(size_of::<bobcat_rs1b_params_t>() == 28);
-    assert!(size_of::<bobcat_golay_short_params_t>() == 32);
+    assert!(size_of::<bobcat_golay_short_params_t>() == 28 + U64_PAD);
     assert!(offset_of!(bobcat_golay_short_params_t, copies) == 16);
-    assert!(offset_of!(bobcat_golay_short_params_t, coset_mask) == 24);
+    assert!(offset_of!(bobcat_golay_short_params_t, coset_mask) == 20 + U64_PAD);
     assert!(size_of::<bobcat_short_look_t>() == 24);
-    assert!(size_of::<bobcat_short_batch_result_t>() == 80);
+    assert!(size_of::<bobcat_short_batch_result_t>() == 76 + U64_PAD);
     assert!(offset_of!(bobcat_short_batch_result_t, hypothesis_index) == 56);
     assert!(offset_of!(bobcat_short_batch_result_t, polarity_flipped) == 72);
-    assert!(size_of::<bobcat_viterbi_wava_params_t>() == 56);
+    assert!(size_of::<bobcat_viterbi_wava_params_t>() == 52 + U64_PAD);
+    assert!(offset_of!(bobcat_viterbi_wava_params_t, puncture) == 24);
     assert!(size_of::<bobcat_mlse_params_t>() == 24);
     assert!(size_of::<bobcat_ldpc_hf_params_t>() == 16);
     assert!(size_of::<bobcat_vara_hf_params_t>() == 20);
@@ -531,6 +539,34 @@ const _: () = {
     assert!(size_of::<bobcat_plan_spec_t>() == 24);
     assert!(size_of::<bobcat_geometry_t>() == 64);
 };
+
+#[cfg(target_pointer_width = "32")]
+const _: () = {
+    assert!(size_of::<bobcat_ro_t>() == 8);
+    assert!(size_of::<bobcat_rw_t>() == 8);
+    assert!(size_of::<bobcat_llr_t>() == 12);
+    assert!(size_of::<bobcat_rx_t>() == 28);
+    assert!(size_of::<bobcat_osd_params_t>() == 28);
+    assert!(offset_of!(bobcat_osd_params_t, generator) == 20);
+    assert!(size_of::<bobcat_plan_spec_t>() == 16);
+    assert!(size_of::<bobcat_geometry_t>() == 40);
+};
+
+/// Forces an unconditional link-time reference to `bobcat_context_init_abi` so linking against
+/// a stale pre-Wave-4 `BOBCAT_LIB_DIR` library fails at link time instead of resolving an
+/// incompatible 64-byte/2-arg `bobcat_verify_policy_init`.
+#[inline(always)]
+pub fn enforce_abi_link_guard() {
+    core::hint::black_box(bobcat_context_init_abi as *const () as usize);
+}
+
+#[used]
+static BOBCAT_ABI_LINK_ANCHOR: unsafe extern "C" fn(
+    *mut bobcat_context_t,
+    bobcat_isa_t,
+    u32,
+    u32,
+) -> bobcat_status_t = bobcat_context_init_abi;
 
 /// Inline wrapper matching the C macro `#define bobcat_context_init(...)`.
 ///

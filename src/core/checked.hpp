@@ -8,6 +8,7 @@
 #define BOBCAT_CORE_CHECKED_HPP
 
 #include <bit>
+#include <type_traits>
 #include <limits.h>
 #include <stdbool.h>
 #include <stddef.h>

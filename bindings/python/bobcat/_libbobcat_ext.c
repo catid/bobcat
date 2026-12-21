@@ -39,6 +39,7 @@
 #include <malloc.h>
 #else
 #include <pthread.h>
+#include <unistd.h>
 #endif
 
 #if defined(__GNUC__) || defined(__clang__)
@@ -121,6 +122,10 @@ static inline void bc_aligned_free_raw(void *p) {
     }
 }
 
+static inline int64_t bc_current_pid(void) {
+    return (int64_t)GetCurrentProcessId();
+}
+
 #else
 
 typedef pthread_mutex_t bc_mutex_t;
@@ -169,6 +174,20 @@ static inline int bc_aligned_alloc_raw(void **out, size_t nbytes) {
     return 0;
 }
 static inline void bc_aligned_free_raw(void *p) { free(p); }
+
+static int64_t g_cached_pid = 0;
+static pthread_once_t g_atfork_once = PTHREAD_ONCE_INIT;
+static void bc_after_fork_child(void);
+
+static void bc_register_atfork_once(void) {
+    __atomic_store_n(&g_cached_pid, (int64_t)getpid(), __ATOMIC_RELEASE);
+    (void)pthread_atfork(NULL, NULL, bc_after_fork_child);
+}
+
+static inline int64_t bc_current_pid(void) {
+    int64_t p = __atomic_load_n(&g_cached_pid, __ATOMIC_ACQUIRE);
+    return (p != 0) ? p : (int64_t)getpid();
+}
 
 #endif
 
@@ -785,6 +804,7 @@ static int rfid_dims(const bobcat_rfid_params_t *p, size_t *out_data_bytes, size
 typedef struct {
     PyObject_HEAD
     bobcat_context_t *ctx;
+    int64_t owner_pid;
     bc_rwlock_t rwlock;
     int rwlock_init;
     int initialized;
@@ -799,6 +819,7 @@ static PyObject *NativeContext_new(PyTypeObject *type, PyObject *Py_UNUSED(args)
         return NULL;
     }
     self->ctx = NULL;
+    self->owner_pid = bc_current_pid();
     self->rwlock_init = 0;
     self->initialized = 0;
     self->closed = 1;
@@ -812,25 +833,40 @@ static PyObject *NativeContext_new(PyTypeObject *type, PyObject *Py_UNUSED(args)
 }
 
 static void NativeContext_dealloc(NativeContextObj *self) {
+    if (self->owner_pid != bc_current_pid()) {
+        bobcat_context_t *detached = self->ctx;
+        self->ctx = NULL;
+        self->closed = 1;
+        self->rwlock_init = 0;
+        bc_aligned_free_raw(detached);
+        Py_TYPE(self)->tp_free((PyObject *)self);
+        return;
+    }
     if (self->rwlock_init) {
         bc_rwlock_wrlock(&self->rwlock);
         self->closed = 1;
-        if (self->ctx != NULL) {
-            memset(self->ctx, 0, sizeof(*self->ctx));
-            bc_aligned_free_raw(self->ctx);
-            self->ctx = NULL;
-        }
+        bobcat_context_t *detached = self->ctx;
+        self->ctx = NULL;
         bc_rwlock_wrunlock(&self->rwlock);
+        if (detached != NULL) {
+            memset(detached, 0, sizeof(*detached));
+            bc_aligned_free_raw(detached);
+        }
         bc_rwlock_destroy(&self->rwlock);
         self->rwlock_init = 0;
     } else if (self->ctx != NULL) {
-        bc_aligned_free_raw(self->ctx);
+        bobcat_context_t *detached = self->ctx;
         self->ctx = NULL;
+        bc_aligned_free_raw(detached);
     }
     Py_TYPE(self)->tp_free((PyObject *)self);
 }
 
 static int NativeContext_init(NativeContextObj *self, PyObject *args, PyObject *kwds) {
+    if (self->owner_pid != bc_current_pid()) {
+        raise_bobcat_status(BOBCAT_ERR_BAD_STATE, "Context inherited across fork() cannot be used in child process");
+        return -1;
+    }
     if (!self->rwlock_init) {
         PyErr_SetString(PyExc_RuntimeError, "Context rwlock uninitialized");
         return -1;
@@ -892,22 +928,35 @@ static int NativeContext_init(NativeContextObj *self, PyObject *args, PyObject *
 }
 
 static PyObject *NativeContext_close(NativeContextObj *self, PyObject *Py_UNUSED(ignored)) {
+    if (self->owner_pid != bc_current_pid()) {
+        bobcat_context_t *detached = self->ctx;
+        self->ctx = NULL;
+        self->closed = 1;
+        self->rwlock_init = 0;
+        bc_aligned_free_raw(detached);
+        Py_RETURN_NONE;
+    }
     if (self->rwlock_init) {
+        bobcat_context_t *detached = NULL;
         Py_BEGIN_ALLOW_THREADS
         bc_rwlock_wrlock(&self->rwlock);
         self->closed = 1;
-        if (self->ctx != NULL) {
-            memset(self->ctx, 0, sizeof(*self->ctx));
-            bc_aligned_free_raw(self->ctx);
-            self->ctx = NULL;
-        }
+        detached = self->ctx;
+        self->ctx = NULL;
         bc_rwlock_wrunlock(&self->rwlock);
+        if (detached != NULL) {
+            memset(detached, 0, sizeof(*detached));
+            bc_aligned_free_raw(detached);
+        }
         Py_END_ALLOW_THREADS
     }
     Py_RETURN_NONE;
 }
 
 static PyObject *NativeContext_enter(NativeContextObj *self, PyObject *Py_UNUSED(ignored)) {
+    if (self->owner_pid != bc_current_pid()) {
+        return raise_bobcat_status(BOBCAT_ERR_BAD_STATE, "Context inherited across fork() cannot be used in child process");
+    }
     int is_closed = 1;
     if (self->rwlock_init) {
         bc_rwlock_rdlock(&self->rwlock);
@@ -928,6 +977,12 @@ static PyObject *NativeContext_exit(NativeContextObj *self, PyObject *args) {
 
 static PyObject *NativeContext_get_field(NativeContextObj *self, void *closure) {
     uintptr_t which = (uintptr_t)closure;
+    if (self->owner_pid != bc_current_pid()) {
+        if (which == 3u) {
+            return PyBool_FromLong(1);
+        }
+        return raise_bobcat_status(BOBCAT_ERR_BAD_STATE, "Context inherited across fork() cannot be used in child process");
+    }
     int is_closed = 1;
     uint32_t val = 0u;
     if (self->rwlock_init) {
@@ -1036,7 +1091,11 @@ enum {
     LOCK_WS_OVERLAP = 4,
     LOCK_WS_OVERFLOW = 5,
     LOCK_WS_REGISTRY_FULL = 6,
-    LOCK_PLAN_CLOSED = 7
+    LOCK_PLAN_CLOSED = 7,
+    LOCK_CTX_FORKED = 8,
+    LOCK_WS_FORKED = 9,
+    LOCK_STATE_FORKED = 10,
+    LOCK_PLAN_FORKED = 11
 };
 
 #define RAW_WS_REGISTRY_SLOTS 256
@@ -1094,6 +1153,20 @@ static void raw_ws_release(int slot) {
     }
 }
 
+#if !defined(_WIN32)
+static void bc_after_fork_child(void) {
+    __atomic_store_n(&g_cached_pid, (int64_t)getpid(), __ATOMIC_RELEASE);
+    const bc_static_mutex_t fresh_mu = BC_STATIC_MUTEX_INIT;
+    const bc_cond_t fresh_cv = BC_STATIC_COND_INIT;
+    memcpy(&g_raw_batch_mu, &fresh_mu, sizeof(g_raw_batch_mu));
+    memcpy(&g_raw_batch_cv, &fresh_cv, sizeof(g_raw_batch_cv));
+    memset(g_raw_batch_pool, 0, sizeof(g_raw_batch_pool));
+    g_raw_batch_free_mask = (1u << RAW_BATCH_POOL_SLOTS) - 1u;
+    memcpy(&g_raw_ws_mu, &fresh_mu, sizeof(g_raw_ws_mu));
+    memset(g_raw_ws_claims, 0, sizeof(g_raw_ws_claims));
+}
+#endif
+
 static PyObject *raise_lock_error(int lock_err) {
     switch (lock_err) {
         case LOCK_CTX_CLOSED:
@@ -1104,6 +1177,14 @@ static PyObject *raise_lock_error(int lock_err) {
             return raise_bobcat_status(BOBCAT_ERR_BAD_STATE, "VaraState is closed");
         case LOCK_PLAN_CLOSED:
             return raise_bobcat_status(BOBCAT_ERR_BAD_STATE, "Plan is closed");
+        case LOCK_CTX_FORKED:
+            return raise_bobcat_status(BOBCAT_ERR_BAD_STATE, "Context inherited across fork() cannot be used in child process");
+        case LOCK_WS_FORKED:
+            return raise_bobcat_status(BOBCAT_ERR_BAD_STATE, "Workspace inherited across fork() cannot be used in child process");
+        case LOCK_STATE_FORKED:
+            return raise_bobcat_status(BOBCAT_ERR_BAD_STATE, "VaraState inherited across fork() cannot be used in child process");
+        case LOCK_PLAN_FORKED:
+            return raise_bobcat_status(BOBCAT_ERR_BAD_STATE, "Plan inherited across fork() cannot be used in child process");
         case LOCK_WS_OVERLAP:
             return raise_bobcat_status(BOBCAT_ERR_OVERLAP, "concurrent workspace buffers overlap");
         case LOCK_WS_OVERFLOW:
@@ -1559,6 +1640,7 @@ typedef struct {
     uint8_t *buf;
     size_t nbytes;
     BatchScratch *scratch;
+    int64_t owner_pid;
     bc_mutex_t lock;
     bc_mutex_t scratch_mu;
     bc_cond_t scratch_cv;
@@ -1582,6 +1664,7 @@ static PyObject *NativeWorkspace_new(PyTypeObject *type, PyObject *Py_UNUSED(arg
     self->buf = NULL;
     self->nbytes = 0u;
     self->scratch = NULL;
+    self->owner_pid = bc_current_pid();
     self->lock_init = 0;
     self->scratch_mu_init = 0;
     self->scratch_cv_init = 0;
@@ -1612,14 +1695,28 @@ static PyObject *NativeWorkspace_new(PyTypeObject *type, PyObject *Py_UNUSED(arg
 }
 
 static void NativeWorkspace_dealloc(NativeWorkspaceObj *self) {
+    if (self->owner_pid != bc_current_pid()) {
+        uint8_t *detached_buf = self->buf;
+        BatchScratch *detached_stg = self->scratch;
+        self->buf = NULL;
+        self->nbytes = 0u;
+        self->scratch = NULL;
+        self->scratch_in_use = 0;
+        self->closed = 1;
+        self->lock_init = 0;
+        self->scratch_mu_init = 0;
+        self->scratch_cv_init = 0;
+        bc_aligned_free_raw(detached_buf);
+        bc_aligned_free_raw(detached_stg);
+        Py_TYPE(self)->tp_free((PyObject *)self);
+        return;
+    }
     BatchScratch *stg = NULL;
     if (self->lock_init) {
         bc_mutex_lock(&self->lock);
         self->closed = 1;
-        if (self->buf != NULL) {
-            bc_aligned_free_raw(self->buf);
-            self->buf = NULL;
-        }
+        uint8_t *detached_buf = self->buf;
+        self->buf = NULL;
         self->nbytes = 0u;
         if (self->scratch_mu_init) {
             bc_mutex_lock(&self->scratch_mu);
@@ -1632,6 +1729,7 @@ static void NativeWorkspace_dealloc(NativeWorkspaceObj *self) {
             self->scratch = NULL;
         }
         bc_mutex_unlock(&self->lock);
+        bc_aligned_free_raw(detached_buf);
         bc_aligned_free_raw(stg);
         if (self->scratch_cv_init) {
             bc_cond_destroy(&self->scratch_cv);
@@ -1661,6 +1759,10 @@ static void NativeWorkspace_dealloc(NativeWorkspaceObj *self) {
 }
 
 static int NativeWorkspace_init(NativeWorkspaceObj *self, PyObject *args, PyObject *kwds) {
+    if (self->owner_pid != bc_current_pid()) {
+        raise_bobcat_status(BOBCAT_ERR_BAD_STATE, "Workspace inherited across fork() cannot be used in child process");
+        return -1;
+    }
     if (!self->lock_init || !self->scratch_mu_init || !self->scratch_cv_init) {
         PyErr_SetString(PyExc_RuntimeError, "Workspace mutex uninitialized");
         return -1;
@@ -1723,9 +1825,23 @@ static int NativeWorkspace_init(NativeWorkspaceObj *self, PyObject *args, PyObje
 }
 
 static PyObject *NativeWorkspace_close(NativeWorkspaceObj *self, PyObject *Py_UNUSED(ignored)) {
+    if (self->owner_pid != bc_current_pid()) {
+        if (self->exports > 0) {
+            PyErr_SetString(PyExc_BufferError, "Cannot close Workspace while a memoryview is exported or active");
+            return NULL;
+        }
+        uint8_t *detached_buf = self->buf;
+        self->buf = NULL;
+        self->nbytes = 0u;
+        self->closed = 1;
+        self->lock_init = 0;
+        bc_aligned_free_raw(detached_buf);
+        Py_RETURN_NONE;
+    }
     int has_exports = 0;
     int overlap_busy = 0;
     if (self->lock_init) {
+        uint8_t *detached_buf = NULL;
         Py_BEGIN_ALLOW_THREADS
         bc_mutex_lock(&self->lock);
         if (self->exports > 0) {
@@ -1736,7 +1852,7 @@ static PyObject *NativeWorkspace_close(NativeWorkspaceObj *self, PyObject *Py_UN
                 overlap_busy = 1;
             } else {
                 self->closed = 1;
-                bc_aligned_free_raw(self->buf);
+                detached_buf = self->buf;
                 self->buf = NULL;
                 self->nbytes = 0u;
                 raw_ws_release(slot);
@@ -1745,6 +1861,7 @@ static PyObject *NativeWorkspace_close(NativeWorkspaceObj *self, PyObject *Py_UN
             self->closed = 1;
         }
         bc_mutex_unlock(&self->lock);
+        bc_aligned_free_raw(detached_buf);
         Py_END_ALLOW_THREADS
     }
     if (has_exports || overlap_busy) {
@@ -1755,6 +1872,9 @@ static PyObject *NativeWorkspace_close(NativeWorkspaceObj *self, PyObject *Py_UN
 }
 
 static PyObject *NativeWorkspace_zero(NativeWorkspaceObj *self, PyObject *Py_UNUSED(ignored)) {
+    if (self->owner_pid != bc_current_pid()) {
+        return raise_lock_error(LOCK_WS_FORKED);
+    }
     int lock_err = LOCK_OK;
     if (self->lock_init) {
         Py_BEGIN_ALLOW_THREADS
@@ -1782,6 +1902,9 @@ static PyObject *NativeWorkspace_zero(NativeWorkspaceObj *self, PyObject *Py_UNU
 
 static PyObject *NativeWorkspace_soft_diag(NativeWorkspaceObj *self, PyObject *args, PyObject *kwds) {
     if (ensure_bound() < 0) return NULL;
+    if (self->owner_pid != bc_current_pid()) {
+        return raise_lock_error(LOCK_WS_FORKED);
+    }
     static char *kwlist[] = {"out", NULL};
     PyObject *out_arg = NULL;
     if (!PyArg_ParseTupleAndKeywords(args, kwds, "|O", kwlist, &out_arg)) {
@@ -1838,19 +1961,59 @@ static PyObject *NativeWorkspace_soft_diag(NativeWorkspaceObj *self, PyObject *a
     return (PyObject *)out_obj;
 }
 
+static int hard_diag_has_dup_targets(PyObject *const *items, size_t cap) {
+    if (cap <= 64u) {
+        for (size_t i = 0u; i < cap; ++i) {
+            for (size_t j = 0u; j < i; ++j) {
+                if (items[j] == items[i]) {
+                    return 1;
+                }
+            }
+        }
+        return 0;
+    }
+    const void **seen = (const void **)alloc_aligned_64(BATCH_REP_HASH_CAP * sizeof(const void *));
+    if (seen == NULL) {
+        return -1;
+    }
+    memset(seen, 0, BATCH_REP_HASH_CAP * sizeof(const void *));
+    for (size_t i = 0u; i < cap; ++i) {
+        const void *p = (const void *)items[i];
+        uintptr_t h = (uintptr_t)p;
+        h ^= h >> 16;
+        h *= (uintptr_t)0x9e3779b97f4a7c15ULL;
+        h ^= h >> 32;
+        size_t slot = (size_t)(h & (uintptr_t)BATCH_REP_HASH_MASK);
+        while (seen[slot] != NULL) {
+            if (seen[slot] == p) {
+                bc_aligned_free_raw((void *)seen);
+                return 1;
+            }
+            slot = (slot + 1u) & BATCH_REP_HASH_MASK;
+        }
+        seen[slot] = p;
+    }
+    bc_aligned_free_raw((void *)seen);
+    return 0;
+}
+
 static PyObject *NativeWorkspace_hard_diag(NativeWorkspaceObj *self, PyObject *args, PyObject *kwds) {
     if (ensure_bound() < 0) return NULL;
+    if (self->owner_pid != bc_current_pid()) {
+        return raise_lock_error(LOCK_WS_FORKED);
+    }
     static char *kwlist[] = {"out", "max_words", NULL};
     PyObject *out_arg = NULL;
     PyObject *max_obj = NULL;
     if (!PyArg_ParseTupleAndKeywords(args, kwds, "|OO", kwlist, &out_arg, &max_obj)) {
         return NULL;
     }
+    const int has_out_seq = (out_arg != NULL && out_arg != Py_None);
     size_t cap = 64u;
     if (max_obj != NULL && max_obj != Py_None) {
         if (parse_size_strict(max_obj, &cap, "max_words") < 0) return NULL;
     }
-    if (out_arg != NULL && out_arg != Py_None) {
+    if (has_out_seq) {
         if (!PyTuple_Check(out_arg) && !PyList_Check(out_arg)) {
             PyErr_SetString(PyExc_TypeError, "out must be a list/tuple of HardResult or None");
             return NULL;
@@ -1861,14 +2024,40 @@ static PyObject *NativeWorkspace_hard_diag(NativeWorkspaceObj *self, PyObject *a
         return raise_bobcat_status(BOBCAT_ERR_INVALID_ARG, "hard_diag capacity must be in 1..BOBCAT_MAX_WORDS");
     }
 
-    if (out_arg != NULL && out_arg != Py_None) {
+    NativeHardResultObj *stack_ret[64];
+    NativeHardResultObj **heap_ret = NULL;
+    NativeHardResultObj **ret_objs = stack_ret;
+    size_t n_retained = 0u;
+
+    if (has_out_seq) {
+        if (cap > 64u) {
+            heap_ret = (NativeHardResultObj **)alloc_aligned_64(cap * sizeof(NativeHardResultObj *));
+            if (heap_ret == NULL) return NULL;
+            ret_objs = heap_ret;
+        }
         PyObject **items = PySequence_Fast_ITEMS(out_arg);
         for (size_t i = 0u; i < cap; ++i) {
             if (!PyObject_TypeCheck(items[i], &NativeHardResultType)) {
+                bc_aligned_free_raw(heap_ret);
                 PyErr_SetString(PyExc_TypeError, "every element of out must be a HardResult");
                 return NULL;
             }
         }
+        int dup_rc = hard_diag_has_dup_targets(items, cap);
+        if (dup_rc < 0) {
+            bc_aligned_free_raw(heap_ret);
+            return NULL;
+        }
+        if (dup_rc > 0) {
+            bc_aligned_free_raw(heap_ret);
+            return raise_bobcat_status(BOBCAT_ERR_OVERLAP, "duplicate HardResult object in out");
+        }
+        for (size_t i = 0u; i < cap; ++i) {
+            NativeHardResultObj *hobj = (NativeHardResultObj *)items[i];
+            Py_INCREF(hobj);
+            ret_objs[i] = hobj;
+        }
+        n_retained = cap;
     }
 
     bobcat_hard_result_t stack_hard[64];
@@ -1876,7 +2065,13 @@ static PyObject *NativeWorkspace_hard_diag(NativeWorkspaceObj *self, PyObject *a
     bobcat_hard_result_t *dst = stack_hard;
     if (cap > 64u) {
         heap_hard = (bobcat_hard_result_t *)alloc_aligned_64(cap * sizeof(bobcat_hard_result_t));
-        if (heap_hard == NULL) return NULL;
+        if (heap_hard == NULL) {
+            for (size_t i = 0u; i < n_retained; ++i) {
+                Py_DECREF(ret_objs[i]);
+            }
+            bc_aligned_free_raw(heap_ret);
+            return NULL;
+        }
         dst = heap_hard;
     }
 
@@ -1904,20 +2099,31 @@ static PyObject *NativeWorkspace_hard_diag(NativeWorkspaceObj *self, PyObject *a
     }
 
     if (lock_err != LOCK_OK) {
+        for (size_t i = 0u; i < n_retained; ++i) {
+            Py_DECREF(ret_objs[i]);
+        }
+        bc_aligned_free_raw(heap_ret);
         bc_aligned_free_raw(heap_hard);
         return raise_lock_error(lock_err);
     }
     if (st != BOBCAT_OK) {
+        for (size_t i = 0u; i < n_retained; ++i) {
+            Py_DECREF(ret_objs[i]);
+        }
+        bc_aligned_free_raw(heap_ret);
         bc_aligned_free_raw(heap_hard);
         return raise_bobcat_status(st, "bobcat_workspace_hard_diag failed");
     }
 
-    if (out_arg != NULL && out_arg != Py_None) {
-        PyObject **items = PySequence_Fast_ITEMS(out_arg);
-        const size_t n_copy = (out_count < cap) ? out_count : cap;
+    if (has_out_seq) {
+        const size_t n_copy = (out_count < n_retained) ? out_count : n_retained;
         for (size_t i = 0u; i < n_copy; ++i) {
-            ((NativeHardResultObj *)items[i])->r = dst[i];
+            ret_objs[i]->r = dst[i];
         }
+        for (size_t i = 0u; i < n_retained; ++i) {
+            Py_DECREF(ret_objs[i]);
+        }
+        bc_aligned_free_raw(heap_ret);
         bc_aligned_free_raw(heap_hard);
         return PyLong_FromSize_t(n_copy);
     }
@@ -1943,6 +2149,9 @@ static PyObject *NativeWorkspace_hard_diag(NativeWorkspaceObj *self, PyObject *a
 }
 
 static PyObject *NativeWorkspace_enter(NativeWorkspaceObj *self, PyObject *Py_UNUSED(ignored)) {
+    if (self->owner_pid != bc_current_pid()) {
+        return raise_lock_error(LOCK_WS_FORKED);
+    }
     int is_closed = 1;
     if (self->lock_init) {
         bc_mutex_lock(&self->lock);
@@ -1962,6 +2171,10 @@ static PyObject *NativeWorkspace_exit(NativeWorkspaceObj *self, PyObject *args) 
 }
 
 static int NativeWorkspace_getbuffer(NativeWorkspaceObj *self, Py_buffer *view, int flags) {
+    if (self->owner_pid != bc_current_pid()) {
+        (void)raise_lock_error(LOCK_WS_FORKED);
+        return -1;
+    }
     if (!self->lock_init) {
         PyErr_SetString(PyExc_BufferError, "Workspace uninitialized");
         return -1;
@@ -1981,6 +2194,12 @@ static int NativeWorkspace_getbuffer(NativeWorkspaceObj *self, Py_buffer *view, 
 }
 
 static void NativeWorkspace_releasebuffer(NativeWorkspaceObj *self, Py_buffer *Py_UNUSED(view)) {
+    if (self->owner_pid != bc_current_pid()) {
+        if (self->exports > 0) {
+            self->exports -= 1;
+        }
+        return;
+    }
     if (self->lock_init) {
         bc_mutex_lock(&self->lock);
         if (self->exports > 0) {
@@ -1992,6 +2211,12 @@ static void NativeWorkspace_releasebuffer(NativeWorkspaceObj *self, Py_buffer *P
 
 static PyObject *NativeWorkspace_get_prop(NativeWorkspaceObj *self, void *closure) {
     uintptr_t which = (uintptr_t)closure;
+    if (self->owner_pid != bc_current_pid()) {
+        if (which == 1u) {
+            return PyBool_FromLong(1);
+        }
+        return raise_lock_error(LOCK_WS_FORKED);
+    }
     int is_closed = 1;
     size_t nb = 0u;
     uintptr_t addr = 0u;
@@ -2060,6 +2285,9 @@ static int acquire_batch_scratch(PyObject *ws_arg, ScratchHandle *out) {
 
     if (ws_arg != NULL && PyObject_TypeCheck(ws_arg, &NativeWorkspaceType)) {
         NativeWorkspaceObj *ws = (NativeWorkspaceObj *)ws_arg;
+        if (ws->owner_pid != bc_current_pid()) {
+            return SCRATCH_ACQ_UNINIT;
+        }
         if (!ws->lock_init || !ws->scratch_mu_init || !ws->scratch_cv_init) {
             return SCRATCH_ACQ_UNINIT;
         }
@@ -2192,6 +2420,7 @@ typedef struct {
     size_t storage_bytes;
     uint32_t k;
     bobcat_vara_state_t *state;
+    int64_t owner_pid;
     bc_mutex_t lock;
     int lock_init;
     int closed;
@@ -2200,42 +2429,67 @@ typedef struct {
 static PyTypeObject NativeVaraStateType;
 
 static void NativeVaraState_dealloc(NativeVaraStateObj *self) {
+    if (self->owner_pid != bc_current_pid()) {
+        uint8_t *detached = self->storage;
+        self->storage = NULL;
+        self->storage_bytes = 0u;
+        self->state = NULL;
+        self->closed = 1;
+        self->lock_init = 0;
+        bc_aligned_free_raw(detached);
+        Py_TYPE(self)->tp_free((PyObject *)self);
+        return;
+    }
     if (self->lock_init) {
         bc_mutex_lock(&self->lock);
         self->closed = 1;
         self->state = NULL;
-        if (self->storage != NULL) {
-            bc_aligned_free_raw(self->storage);
-            self->storage = NULL;
-        }
+        uint8_t *detached = self->storage;
+        self->storage = NULL;
+        self->storage_bytes = 0u;
         bc_mutex_unlock(&self->lock);
+        bc_aligned_free_raw(detached);
         bc_mutex_destroy(&self->lock);
         self->lock_init = 0;
     } else if (self->storage != NULL) {
-        bc_aligned_free_raw(self->storage);
+        uint8_t *detached = self->storage;
         self->storage = NULL;
+        bc_aligned_free_raw(detached);
     }
     Py_TYPE(self)->tp_free((PyObject *)self);
 }
 
 static PyObject *NativeVaraState_close(NativeVaraStateObj *self, PyObject *Py_UNUSED(ignored)) {
+    if (self->owner_pid != bc_current_pid()) {
+        uint8_t *detached = self->storage;
+        self->storage = NULL;
+        self->storage_bytes = 0u;
+        self->state = NULL;
+        self->closed = 1;
+        self->lock_init = 0;
+        bc_aligned_free_raw(detached);
+        Py_RETURN_NONE;
+    }
     if (self->lock_init) {
+        uint8_t *detached = NULL;
         Py_BEGIN_ALLOW_THREADS
         bc_mutex_lock(&self->lock);
         self->closed = 1;
         self->state = NULL;
-        if (self->storage != NULL) {
-            bc_aligned_free_raw(self->storage);
-            self->storage = NULL;
-        }
+        detached = self->storage;
+        self->storage = NULL;
         self->storage_bytes = 0u;
         bc_mutex_unlock(&self->lock);
+        bc_aligned_free_raw(detached);
         Py_END_ALLOW_THREADS
     }
     Py_RETURN_NONE;
 }
 
 static PyObject *NativeVaraState_enter(NativeVaraStateObj *self, PyObject *Py_UNUSED(ignored)) {
+    if (self->owner_pid != bc_current_pid()) {
+        return raise_lock_error(LOCK_STATE_FORKED);
+    }
     int is_closed = 1;
     if (self->lock_init) {
         bc_mutex_lock(&self->lock);
@@ -2256,6 +2510,12 @@ static PyObject *NativeVaraState_exit(NativeVaraStateObj *self, PyObject *args) 
 
 static PyObject *NativeVaraState_get_prop(NativeVaraStateObj *self, void *closure) {
     uintptr_t which = (uintptr_t)closure;
+    if (self->owner_pid != bc_current_pid()) {
+        if (which == 1u) {
+            return PyBool_FromLong(1);
+        }
+        return raise_lock_error(LOCK_STATE_FORKED);
+    }
     int is_closed = 1;
     size_t sb = 0u;
     if (self->lock_init) {
@@ -2288,6 +2548,7 @@ typedef struct {
     size_t batch;
     const bobcat_plan_t *plan;
     bobcat_geometry_t geom;
+    int64_t owner_pid;
     bc_rwlock_t rwlock;
     int rwlock_init;
     int closed;
@@ -2296,42 +2557,67 @@ typedef struct {
 static PyTypeObject NativePlanType;
 
 static void NativePlan_dealloc(NativePlanObj *self) {
+    if (self->owner_pid != bc_current_pid()) {
+        uint8_t *detached = self->storage;
+        self->storage = NULL;
+        self->storage_bytes = 0u;
+        self->plan = NULL;
+        self->closed = 1;
+        self->rwlock_init = 0;
+        bc_aligned_free_raw(detached);
+        Py_TYPE(self)->tp_free((PyObject *)self);
+        return;
+    }
     if (self->rwlock_init) {
         bc_rwlock_wrlock(&self->rwlock);
         self->closed = 1;
         self->plan = NULL;
-        if (self->storage != NULL) {
-            bc_aligned_free_raw(self->storage);
-            self->storage = NULL;
-        }
+        uint8_t *detached = self->storage;
+        self->storage = NULL;
+        self->storage_bytes = 0u;
         bc_rwlock_wrunlock(&self->rwlock);
+        bc_aligned_free_raw(detached);
         bc_rwlock_destroy(&self->rwlock);
         self->rwlock_init = 0;
     } else if (self->storage != NULL) {
-        bc_aligned_free_raw(self->storage);
+        uint8_t *detached = self->storage;
         self->storage = NULL;
+        bc_aligned_free_raw(detached);
     }
     Py_TYPE(self)->tp_free((PyObject *)self);
 }
 
 static PyObject *NativePlan_close(NativePlanObj *self, PyObject *Py_UNUSED(ignored)) {
+    if (self->owner_pid != bc_current_pid()) {
+        uint8_t *detached = self->storage;
+        self->storage = NULL;
+        self->storage_bytes = 0u;
+        self->plan = NULL;
+        self->closed = 1;
+        self->rwlock_init = 0;
+        bc_aligned_free_raw(detached);
+        Py_RETURN_NONE;
+    }
     if (self->rwlock_init) {
+        uint8_t *detached = NULL;
         Py_BEGIN_ALLOW_THREADS
         bc_rwlock_wrlock(&self->rwlock);
         self->closed = 1;
         self->plan = NULL;
-        if (self->storage != NULL) {
-            bc_aligned_free_raw(self->storage);
-            self->storage = NULL;
-        }
+        detached = self->storage;
+        self->storage = NULL;
         self->storage_bytes = 0u;
         bc_rwlock_wrunlock(&self->rwlock);
+        bc_aligned_free_raw(detached);
         Py_END_ALLOW_THREADS
     }
     Py_RETURN_NONE;
 }
 
 static PyObject *NativePlan_enter(NativePlanObj *self, PyObject *Py_UNUSED(ignored)) {
+    if (self->owner_pid != bc_current_pid()) {
+        return raise_lock_error(LOCK_PLAN_FORKED);
+    }
     int is_closed = 1;
     if (self->rwlock_init) {
         bc_rwlock_rdlock(&self->rwlock);
@@ -2352,6 +2638,12 @@ static PyObject *NativePlan_exit(NativePlanObj *self, PyObject *args) {
 
 static PyObject *NativePlan_get_prop(NativePlanObj *self, void *closure) {
     uintptr_t idx = (uintptr_t)closure;
+    if (self->owner_pid != bc_current_pid()) {
+        if (idx == 0u) {
+            return PyBool_FromLong(1);
+        }
+        return raise_lock_error(LOCK_PLAN_FORKED);
+    }
     int is_closed = 1;
     bobcat_geometry_t g;
     size_t batch = 0u;
@@ -2592,6 +2884,10 @@ static int acquire_ws_arg(PyObject *obj, WsHandle *out) {
     memset(&out->raw_view, 0, sizeof(out->raw_view));
     if (PyObject_TypeCheck(obj, &NativeWorkspaceType)) {
         out->ws_obj = (NativeWorkspaceObj *)obj;
+        if (out->ws_obj->owner_pid != bc_current_pid()) {
+            (void)raise_lock_error(LOCK_WS_FORKED);
+            return -1;
+        }
         if (!out->ws_obj->lock_init ||
             bc_atomic_load_int(&out->ws_obj->initialized) == 0) {
             raise_bobcat_status(BOBCAT_ERR_BAD_STATE, "Workspace uninitialized");
@@ -2882,6 +3178,7 @@ static PyObject *py_quantize_fast(PyObject *Py_UNUSED(self), PyObject *const *ar
         return NULL;
     }
     NativeContextObj *ctx_obj = (NativeContextObj *)args[0];
+    if (ctx_obj->owner_pid != bc_current_pid()) return raise_lock_error(LOCK_CTX_FORKED);
     bobcat_channel_model_t cm;
     if (PyObject_TypeCheck(args[1], &NativeChannelModelType)) {
         cm = ((NativeChannelModelObj *)args[1])->cm;
@@ -2950,6 +3247,7 @@ static PyObject *py_verify_fast(PyObject *Py_UNUSED(self), PyObject *const *args
         return NULL;
     }
     NativeContextObj *ctx_obj = (NativeContextObj *)args[0];
+    if (ctx_obj->owner_pid != bc_current_pid()) return raise_lock_error(LOCK_CTX_FORKED);
     NativeVerifyPolicyObj *pol_obj = (NativeVerifyPolicyObj *)args[1];
     NativeVerifyResultObj *vr_obj = (NativeVerifyResultObj *)args[6];
 
@@ -3037,6 +3335,7 @@ static PyObject *py_encode_fast(PyObject *Py_UNUSED(self), PyObject *const *args
         return NULL;
     }
     NativeContextObj *ctx_obj = (NativeContextObj *)args[1];
+    if (ctx_obj->owner_pid != bc_current_pid()) return raise_lock_error(LOCK_CTX_FORKED);
     if (parse_size_strict(args[4], &words, "words") < 0) return NULL;
     if (parse_size_strict(args[6], &exp_in, "exp_in") < 0) return NULL;
     if (parse_size_strict(args[9], &exp_out, "exp_out") < 0) return NULL;
@@ -3247,6 +3546,7 @@ static PyObject *py_decode_hard_fast(PyObject *Py_UNUSED(self), PyObject *const 
         return NULL;
     }
     NativeContextObj *ctx_obj = (NativeContextObj *)args[1];
+    if (ctx_obj->owner_pid != bc_current_pid()) return raise_lock_error(LOCK_CTX_FORKED);
     if (parse_size_strict(args[3], &words, "words") < 0) return NULL;
     if (parse_size_strict(args[5], &exp_rx, "exp_rx") < 0) return NULL;
     if (parse_size_strict(args[9], &exp_out, "exp_out") < 0) return NULL;
@@ -3504,6 +3804,7 @@ static PyObject *py_decode_soft_fast(PyObject *Py_UNUSED(self), PyObject *const 
         return NULL;
     }
     NativeContextObj *ctx_obj = (NativeContextObj *)args[1];
+    if (ctx_obj->owner_pid != bc_current_pid()) return raise_lock_error(LOCK_CTX_FORKED);
     NativeVerifyPolicyObj *pol_obj = (NativeVerifyPolicyObj *)args[4];
     if (parse_u32_strict(args[6], &llr_w, "llr_width") < 0) return NULL;
     if (parse_size_strict(args[7], &exp_llr, "exp_llr_count") < 0) return NULL;
@@ -3573,13 +3874,19 @@ static PyObject *py_decode_soft_fast(PyObject *Py_UNUSED(self), PyObject *const 
         }
         case 2u: {
             if (extract_params_bytes(args[2], &p.golay, sizeof(p.golay), "golay_params") < 0) return NULL;
-            req_out_bytes = 1u;
-            has_req_out = 1;
-            if ((p.golay.profile == BOBCAT_SHORT_QR_FORMAT || p.golay.profile == BOBCAT_SHORT_QR_VERSION) &&
-                (p.golay.copies >= 1u && p.golay.copies <= 2u)) {
-                const size_t wbits = (p.golay.profile == BOBCAT_SHORT_QR_FORMAT) ? 15u : 18u;
-                req_llrs = (size_t)p.golay.copies * wbits;
+            if (p.golay.profile != BOBCAT_SHORT_QR_FORMAT && p.golay.profile != BOBCAT_SHORT_QR_VERSION) {
+                if (p.golay.profile >= 1u && p.golay.profile <= 10u) {
+                    return raise_bobcat_status(BOBCAT_ERR_INVALID_ARG, "QrHeader decode requires QR_FORMAT or QR_VERSION profile");
+                }
+                break;
+            }
+            size_t cw_bytes = 0u;
+            int gd_rc = golay_short_dims(p.golay.profile, p.golay.copies, &req_out_bytes, &cw_bytes, &req_llrs);
+            if (gd_rc > 0) {
                 has_req_llr = 1;
+                has_req_out = 1;
+            } else if (p.golay.copies > 2u) {
+                return raise_bobcat_status(BOBCAT_ERR_INVALID_ARG, "QrHeader copies must be in 0..2");
             }
             break;
         }
@@ -3808,7 +4115,7 @@ static PyObject *py_decode_soft_fast(PyObject *Py_UNUSED(self), PyObject *const 
             deferred_detail = "RS1B soft buffer count mismatch";
             goto cleanup;
         }
-    } else if (kind == 2u) {
+    } else if (kind == 2u && has_req_out) {
         if ((size_t)out_buf.len != 1u || out_buf.buf == NULL) {
             deferred_kind = DEFER_STATUS;
             deferred_st = BOBCAT_ERR_INVALID_ARG;
@@ -3874,6 +4181,13 @@ static PyObject *py_decode_soft_fast(PyObject *Py_UNUSED(self), PyObject *const 
                             break;
                         }
                         case 2u: {
+                            if (p.golay.profile != BOBCAT_SHORT_QR_FORMAT &&
+                                p.golay.profile != BOBCAT_SHORT_QR_VERSION) {
+                                st = (p.golay.profile >= 1u && p.golay.profile <= 10u)
+                                    ? BOBCAT_ERR_INVALID_ARG
+                                    : BOBCAT_ERR_UNSUPPORTED_PROFILE;
+                                break;
+                            }
                             uint8_t msg_msb = 0u;
                             st = g_fn.golay_short_decode_soft(
                                 ctx_obj->ctx, &p.golay, &rx, rw_ws, (bobcat_rw_t){ &msg_msb, 1u }, rep_ptr);
@@ -3978,6 +4292,7 @@ static PyObject *py_vara_state_create(PyObject *Py_UNUSED(self), PyObject *const
         return NULL;
     }
     NativeContextObj *ctx_obj = (NativeContextObj *)args[0];
+    if (ctx_obj->owner_pid != bc_current_pid()) return raise_lock_error(LOCK_CTX_FORKED);
     NativeVerifyPolicyObj *pol_obj = (NativeVerifyPolicyObj *)args[2];
     bobcat_vara_hf_params_t p;
     if (extract_params_bytes(args[1], &p, sizeof(p), "vara_hf_params") < 0) return NULL;
@@ -3994,6 +4309,7 @@ static PyObject *py_vara_state_create(PyObject *Py_UNUSED(self), PyObject *const
     obj->storage_bytes = 0u;
     obj->k = 0u;
     obj->state = NULL;
+    obj->owner_pid = bc_current_pid();
     obj->lock_init = 0;
     obj->closed = 1;
 
@@ -4050,6 +4366,7 @@ static PyObject *py_vara_qrn_fast(PyObject *Py_UNUSED(self), PyObject *const *ar
         return NULL;
     }
     NativeContextObj *ctx_obj = (NativeContextObj *)args[0];
+    if (ctx_obj->owner_pid != bc_current_pid()) return raise_lock_error(LOCK_CTX_FORKED);
     bobcat_qrn_params_t p;
     if (extract_params_bytes(args[1], &p, sizeof(p), "qrn_params") < 0) return NULL;
 
@@ -4119,6 +4436,7 @@ static PyObject *py_vara_op_fast(PyObject *Py_UNUSED(self), PyObject *const *arg
     uint32_t op = 0u, llr_w = 16u, ref_w = 16u, raise_flag = 1u;
     if (parse_u32_strict(args[0], &op, "op") < 0) return NULL;
     NativeContextObj *ctx_obj = (NativeContextObj *)args[1];
+    if (ctx_obj->owner_pid != bc_current_pid()) return raise_lock_error(LOCK_CTX_FORKED);
     if (parse_u32_strict(args[6], &llr_w, "llr_width") < 0) return NULL;
     if (parse_u32_strict(args[8], &ref_w, "ref_width") < 0) return NULL;
     if (parse_u32_strict(args[12], &raise_flag, "raise_on_err") < 0) return NULL;
@@ -4134,6 +4452,7 @@ static PyObject *py_vara_op_fast(PyObject *Py_UNUSED(self), PyObject *const *arg
             return NULL;
         }
         st_obj = (NativeVaraStateObj *)args[2];
+        if (st_obj->owner_pid != bc_current_pid()) return raise_lock_error(LOCK_STATE_FORKED);
     } else {
         PyErr_SetString(PyExc_ValueError, "Unknown VARA op");
         return NULL;
@@ -4356,6 +4675,7 @@ static PyObject *py_llr_accumulate_fast(PyObject *Py_UNUSED(self), PyObject *con
         return NULL;
     }
     NativeContextObj *ctx_obj = (NativeContextObj *)args[0];
+    if (ctx_obj->owner_pid != bc_current_pid()) return raise_lock_error(LOCK_CTX_FORKED);
     uint32_t weight = 0u;
     if (parse_u32_strict(args[4], &weight, "confidence_weight") < 0) return NULL;
     if (weight > 0xFFFFu) {
@@ -4423,6 +4743,7 @@ static PyObject *py_llr_finalize_i8_fast(PyObject *Py_UNUSED(self), PyObject *co
         return NULL;
     }
     NativeContextObj *ctx_obj = (NativeContextObj *)args[0];
+    if (ctx_obj->owner_pid != bc_current_pid()) return raise_lock_error(LOCK_CTX_FORKED);
 
     Py_buffer acc_b, out_b;
     if (acquire_typed_buf(args[1], 0, 'h', 2u, 0u, 0, "accum", &acc_b) < 0) return NULL;
@@ -4473,6 +4794,7 @@ static PyObject *py_qr_header_encode_fast(PyObject *Py_UNUSED(self), PyObject *c
         return NULL;
     }
     NativeContextObj *ctx_obj = (NativeContextObj *)args[0];
+    if (ctx_obj->owner_pid != bc_current_pid()) return raise_lock_error(LOCK_CTX_FORKED);
     bobcat_golay_short_params_t gp;
     if (extract_params_bytes(args[1], &gp, sizeof(gp), "golay_params") < 0) return NULL;
     uint32_t val = 0u;
@@ -4489,15 +4811,18 @@ static PyObject *py_qr_header_encode_fast(PyObject *Py_UNUSED(self), PyObject *c
             return raise_bobcat_status(BOBCAT_ERR_INVALID_ARG, "QR version value out of range");
         }
         msg_b = (uint8_t)(val << 2u);
+    } else if (gp.profile >= 1u && gp.profile <= 10u) {
+        return raise_bobcat_status(BOBCAT_ERR_INVALID_ARG, "QrHeader encode requires QR_FORMAT or QR_VERSION profile");
     } else {
-        if (val > 255u) {
-            return raise_bobcat_status(BOBCAT_ERR_INVALID_ARG, "value out of uint8 range");
-        }
-        msg_b = (uint8_t)val;
+        return raise_bobcat_status(BOBCAT_ERR_UNSUPPORTED_PROFILE, "unsupported QrHeader profile");
     }
 
     size_t req_in = 0u, req_out = 0u, cw_bits = 0u;
-    int has_req = (golay_short_dims(gp.profile, gp.copies, &req_in, &req_out, &cw_bits) > 0) ? 1 : 0;
+    int gd_rc = golay_short_dims(gp.profile, gp.copies, &req_in, &req_out, &cw_bits);
+    if (gd_rc <= 0) {
+        return raise_bobcat_status(BOBCAT_ERR_INVALID_ARG, "QrHeader copies must be in 0..2");
+    }
+    int has_req = 1;
 
     Py_buffer out_buf;
     if (acquire_byte_buf(args[4], 1, req_out, has_req, "codeword", &out_buf) < 0) return NULL;
@@ -4554,6 +4879,7 @@ static PyObject *py_short_decode_batch_fast(PyObject *Py_UNUSED(self), PyObject 
         return NULL;
     }
     NativeContextObj *ctx_obj = (NativeContextObj *)args[0];
+    if (ctx_obj->owner_pid != bc_current_pid()) return raise_lock_error(LOCK_CTX_FORKED);
     NativeVerifyPolicyObj *pol_obj = (NativeVerifyPolicyObj *)args[2];
     NativeShortBatchResultObj *rep_obj = (NativeShortBatchResultObj *)args[10];
 
@@ -4709,6 +5035,7 @@ static PyObject *py_plan_create(PyObject *Py_UNUSED(self), PyObject *const *args
         return NULL;
     }
     NativeContextObj *ctx_obj = (NativeContextObj *)args[0];
+    if (ctx_obj->owner_pid != bc_current_pid()) return raise_lock_error(LOCK_CTX_FORKED);
     uint32_t codec = 0u, flags = 0u;
     size_t batch = 1u;
     if (parse_u32_strict(args[1], &codec, "codec") < 0) return NULL;
@@ -4800,6 +5127,7 @@ static PyObject *py_plan_create(PyObject *Py_UNUSED(self), PyObject *const *args
     obj->batch = batch;
     obj->plan = NULL;
     memset(&obj->geom, 0, sizeof(obj->geom));
+    obj->owner_pid = bc_current_pid();
     obj->rwlock_init = 0;
     obj->closed = 1;
 
@@ -4865,6 +5193,7 @@ static PyObject *py_plan_encode_fast(PyObject *Py_UNUSED(self), PyObject *const 
         return NULL;
     }
     NativePlanObj *pl = (NativePlanObj *)args[0];
+    if (pl->owner_pid != bc_current_pid()) return raise_lock_error(LOCK_PLAN_FORKED);
 
     Py_buffer in_b, out_b;
     if (acquire_byte_buf(args[1], 0, 0u, 0, "data", &in_b) < 0) return NULL;
@@ -4922,6 +5251,7 @@ static PyObject *py_plan_decode_fast(PyObject *Py_UNUSED(self), PyObject *const 
         return NULL;
     }
     NativePlanObj *pl = (NativePlanObj *)args[0];
+    if (pl->owner_pid != bc_current_pid()) return raise_lock_error(LOCK_PLAN_FORKED);
     uint32_t raise_flag = 1u;
     if (parse_u32_strict(args[6], &raise_flag, "raise_on_err") < 0) return NULL;
 
@@ -5030,7 +5360,9 @@ static PyObject *py_plan_decode_fast(PyObject *Py_UNUSED(self), PyObject *const 
             bobcat_rw_t rw_ws = { NULL, 0u };
             lock_err = ws_enter_nogil(&wsh, &rw_ws);
             if (lock_err == LOCK_OK) {
-                const size_t exp_dec = (pl->geom.codec == BOBCAT_CODEC_RS1B) ? pl->geom.wire_bytes : pl->geom.data_bytes;
+                const size_t exp_dec = (pl->geom.codec == BOBCAT_CODEC_RS1B || pl->geom.codec == BOBCAT_CODEC_ADSB)
+                    ? pl->geom.wire_bytes
+                    : pl->geom.data_bytes;
                 if (ro_rx.bytes != pl->geom.wire_bytes ||
                     rw_out.bytes != exp_dec ||
                     (has_er && ro_er.bytes != pl->geom.wire_bytes)) {
@@ -5091,6 +5423,7 @@ static PyObject *py_plan_decode_soft_fast(PyObject *Py_UNUSED(self), PyObject *c
         return NULL;
     }
     NativePlanObj *pl = (NativePlanObj *)args[0];
+    if (pl->owner_pid != bc_current_pid()) return raise_lock_error(LOCK_PLAN_FORKED);
     NativeVerifyPolicyObj *pol_obj = (NativeVerifyPolicyObj *)args[1];
     uint32_t llr_w = 16u, ref_w = 16u, raise_flag = 1u;
     if (parse_u32_strict(args[3], &llr_w, "llr_width") < 0) return NULL;
@@ -5225,7 +5558,9 @@ static PyObject *py_plan_decode_soft_fast(PyObject *Py_UNUSED(self), PyObject *c
             bobcat_rw_t rw_ws = { NULL, 0u };
             lock_err = ws_enter_nogil(&wsh, &rw_ws);
             if (lock_err == LOCK_OK) {
-                const size_t exp_dec = (pl->geom.codec == BOBCAT_CODEC_RS1B) ? pl->geom.wire_bytes : pl->geom.data_bytes;
+                const size_t exp_dec = (pl->geom.codec == BOBCAT_CODEC_RS1B || pl->geom.codec == BOBCAT_CODEC_ADSB)
+                    ? pl->geom.wire_bytes
+                    : pl->geom.data_bytes;
                 if (llr_data.count != pl->geom.wire_bits || rw_out.bytes != exp_dec) {
                     st = (llr_data.count < pl->geom.wire_bits || rw_out.bytes < exp_dec)
                         ? BOBCAT_ERR_BUFFER_TOO_SMALL : BOBCAT_ERR_INVALID_ARG;
@@ -5455,6 +5790,9 @@ static struct PyModuleDef ext_module = {
 };
 
 PyMODINIT_FUNC PyInit__libbobcat_ext(void) {
+#if !defined(_WIN32)
+    (void)pthread_once(&g_atfork_once, bc_register_atfork_once);
+#endif
     PyTypeObject *types[] = {
         &NativeContextType,
         &NativeWorkspaceType,
@@ -5504,15 +5842,23 @@ PyMODINIT_FUNC PyInit__libbobcat_ext(void) {
         return NULL;
     }
 
-    if (g_int_ok == NULL) {
-        g_int_ok = PyLong_FromLong(0L);
-        g_int_uncorrectable = PyLong_FromLong((long)BOBCAT_ERR_UNCORRECTABLE);
-        g_int_rejected = PyLong_FromLong((long)BOBCAT_ERR_REJECTED_UNVERIFIED);
-        g_int_bad_state = PyLong_FromLong((long)BOBCAT_ERR_BAD_STATE);
-        if (g_int_ok == NULL || g_int_uncorrectable == NULL || g_int_rejected == NULL || g_int_bad_state == NULL) {
+    if (g_int_ok == NULL || g_int_uncorrectable == NULL || g_int_rejected == NULL || g_int_bad_state == NULL) {
+        PyObject *i_ok = PyLong_FromLong(0L);
+        PyObject *i_unc = PyLong_FromLong((long)BOBCAT_ERR_UNCORRECTABLE);
+        PyObject *i_rej = PyLong_FromLong((long)BOBCAT_ERR_REJECTED_UNVERIFIED);
+        PyObject *i_bad = PyLong_FromLong((long)BOBCAT_ERR_BAD_STATE);
+        if (i_ok == NULL || i_unc == NULL || i_rej == NULL || i_bad == NULL) {
+            Py_XDECREF(i_ok);
+            Py_XDECREF(i_unc);
+            Py_XDECREF(i_rej);
+            Py_XDECREF(i_bad);
             Py_DECREF(m);
             return NULL;
         }
+        g_int_ok = i_ok;
+        g_int_uncorrectable = i_unc;
+        g_int_rejected = i_rej;
+        g_int_bad_state = i_bad;
     }
     return m;
 }

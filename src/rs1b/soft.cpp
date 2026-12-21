@@ -615,10 +615,13 @@ static bobcat_status_t decode_one_gmd_chase(
 
     alignas(64) uint64_t cur_sgam64[32] = {};
     if (rs_params.soft_mode == BOBCAT_RS_GRAY_CHASE2) {
-        // B-21b (Chase 1972): 8 GMD erasure steps (lanes 0..7) + 56 reflected-Gray p=6
-        // symbol-margin byte flips covering all weight 1..4 subsets of the 6 weakest bytes (lanes 8..63).
+        // B-21b (Chase 1972): 8 even GMD erasure steps min(2*lane, 2*((r-e_pre)/2)) (lanes 0..7)
+        // + 56 reflected-Gray p=6 symbol-margin byte flips covering weight 1..4 subsets (lanes 8..63).
+        const uint32_t max_even_extra = 2u * ((r - e_pre) / 2u);
+        const uint32_t gray_max_even = (max_even_extra < max_extra) ? max_even_extra : max_extra;
         for (uint32_t lane = 0u; lane < 8u; ++lane) {
-            const uint32_t mi = (lane * max_extra) / 7u;
+            const uint32_t two_l = 2u * lane;
+            const uint32_t mi = (two_l < gray_max_even) ? two_l : gray_max_even;
             ss->gmd_m[lane] = mi;
             const uint32_t el = e_pre + mi;
             b64->e_cnt[lane] = static_cast<uint8_t>(el);
@@ -1488,6 +1491,7 @@ bobcat_status_t rs1b_decode_soft_planned(
     if (st != BOBCAT_OK) {
         return st;
     }
+    clear_workspace_diag(workspace);
 
     const size_t expected_bits = static_cast<size_t>(8u) * static_cast<size_t>(p->n);
     for (size_t w = 0u; w < words; ++w) {

@@ -88,7 +88,7 @@ target_include_directories(bobcat_core_obj PUBLIC
     $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
 )
 target_include_directories(bobcat_core_obj PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
-target_compile_definitions(bobcat_core_obj PRIVATE BOBCAT_BUILDING $<$<BOOL:${WIN32}>:BOBCAT_DLL>)
+target_compile_definitions(bobcat_core_obj PRIVATE BOBCAT_BUILDING $<$<BOOL:${WIN32}>:BOBCAT_STATIC>)
 if(BOBCAT_TEST_HOOKS)
     target_compile_definitions(bobcat_core_obj PRIVATE BOBCAT_ENABLE_TEST_HOOKS=1)
 endif()
@@ -97,7 +97,7 @@ target_compile_options(bobcat_core_obj PRIVATE ${BOBCAT_COMMON_CXX_FLAGS} ${BOBC
 set(BOBCAT_OBJ_TARGETS $<TARGET_OBJECTS:bobcat_core_obj>)
 set(BOBCAT_DISPATCH_DEFS "")
 
-if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64)$")
+if(BOBCAT_IS_X86_64)
     bobcat_add_simd_tu(bobcat_k_ssse3
         src/kernels/bobcat_kernels_ssse3.cpp BOBCAT_HAS_KERNEL_SSSE3
         -march=x86-64 -mssse3 -mno-sse4.1 -mno-sse4.2 -mno-avx -mno-avx2 -mno-avx512f -mno-gfni
@@ -122,7 +122,7 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64)$")
         src/kernels/bobcat_kernels_avx512_gfni.cpp BOBCAT_HAS_KERNEL_AVX512_GFNI
         -march=x86-64 -mavx512f -mavx512bw -mavx512vl -mno-avx512dq -mgfni
         ${BOBCAT_X86_TAIL_DISABLES})
-elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64)$")
+elseif(BOBCAT_IS_ARM64)
     bobcat_add_simd_tu(bobcat_k_neon_v80
         src/kernels/bobcat_kernels_neon_v80.cpp BOBCAT_HAS_KERNEL_NEON_V80
         -march=armv8-a+simd+nocrypto -mno-outline-atomics)
@@ -167,7 +167,21 @@ target_include_directories(bobcat PUBLIC
 target_compile_definitions(bobcat PUBLIC BOBCAT_STATIC)
 
 if(BOBCAT_BUILD_SHARED)
-    add_library(bobcat_shared SHARED ${BOBCAT_OBJ_TARGETS})
+    set(BOBCAT_SHARED_EXTRA_SRCS "")
+    if(WIN32)
+        file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/abi/exports.txt" _bobcat_win_exports)
+        set(_bobcat_def_content "LIBRARY bobcat\nEXPORTS\n")
+        foreach(_sym IN LISTS _bobcat_win_exports)
+            string(STRIP "${_sym}" _sym_clean)
+            if(NOT "${_sym_clean}" STREQUAL "")
+                string(APPEND _bobcat_def_content "    ${_sym_clean}\n")
+            endif()
+        endforeach()
+        set(BOBCAT_WIN_DEF "${CMAKE_CURRENT_BINARY_DIR}/bobcat.def")
+        file(WRITE "${BOBCAT_WIN_DEF}" "${_bobcat_def_content}")
+        list(APPEND BOBCAT_SHARED_EXTRA_SRCS "${BOBCAT_WIN_DEF}")
+    endif()
+    add_library(bobcat_shared SHARED ${BOBCAT_OBJ_TARGETS} ${BOBCAT_SHARED_EXTRA_SRCS})
     add_library(bobcat::bobcat_shared ALIAS bobcat_shared)
     set_target_properties(bobcat_shared PROPERTIES
         OUTPUT_NAME bobcat
@@ -184,7 +198,7 @@ if(BOBCAT_BUILD_SHARED)
     if(WIN32)
         target_compile_definitions(bobcat_shared INTERFACE BOBCAT_DLL)
     endif()
-    if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang" AND NOT BOBCAT_IS_CLANG_CL)
         target_link_options(bobcat_shared PRIVATE -fno-lto)
     endif()
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
@@ -226,6 +240,27 @@ write_basic_package_version_file(
     VERSION ${PROJECT_VERSION}
     COMPATIBILITY SameMajorVersion
 )
+if(IS_ABSOLUTE "${CMAKE_INSTALL_LIBDIR}")
+    set(BOBCAT_PC_PREFIX_REL "../..")
+    set(BOBCAT_PC_LIBDIR "${CMAKE_INSTALL_LIBDIR}")
+else()
+    file(RELATIVE_PATH BOBCAT_PC_PREFIX_REL "/_bobcat_root/${CMAKE_INSTALL_LIBDIR}/pkgconfig" "/_bobcat_root")
+    set(BOBCAT_PC_LIBDIR "\${prefix}/${CMAKE_INSTALL_LIBDIR}")
+endif()
+if(IS_ABSOLUTE "${CMAKE_INSTALL_INCLUDEDIR}")
+    set(BOBCAT_PC_INCLUDEDIR "${CMAKE_INSTALL_INCLUDEDIR}")
+else()
+    set(BOBCAT_PC_INCLUDEDIR "\${prefix}/${CMAKE_INSTALL_INCLUDEDIR}")
+endif()
+if(BOBCAT_BUILD_SHARED)
+    set(BOBCAT_PC_LIBS "-lbobcat")
+    set(BOBCAT_PC_LIBS_PRIVATE "")
+    set(BOBCAT_PC_CFLAGS "")
+else()
+    set(BOBCAT_PC_LIBS "-lbobcat_static")
+    set(BOBCAT_PC_LIBS_PRIVATE "")
+    set(BOBCAT_PC_CFLAGS "-DBOBCAT_STATIC ")
+endif()
 configure_file(
     "${CMAKE_CURRENT_SOURCE_DIR}/cmake/bobcat.pc.in"
     "${CMAKE_CURRENT_BINARY_DIR}/bobcat.pc"

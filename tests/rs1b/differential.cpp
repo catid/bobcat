@@ -5,6 +5,7 @@
  */
 
 #include "bobcat/bobcat.h"
+#include "core/dispatch.hpp"
 #include "verify/cell_registry.hpp"
 #include "../verify/prng_sha256.hpp"
 
@@ -99,8 +100,13 @@ int main() {
     bobcat_context_t ctxs[8]{};
     size_t num_isas = 0u;
     for (uint32_t isa = BOBCAT_ISA_AUTO; isa <= BOBCAT_ISA_NEON; ++isa) {
-        if (bobcat_context_init(&ctxs[num_isas], static_cast<bobcat_isa_t>(isa), 0u) == BOBCAT_OK) {
+        const auto eisa = static_cast<bobcat_isa_t>(isa);
+        const bobcat_status_t ist = bobcat_context_init(&ctxs[num_isas], eisa, 0u);
+        if (eisa == BOBCAT_ISA_AUTO || bobcat::is_isa_supported(eisa)) {
+            CHECK(ist == BOBCAT_OK);
             ++num_isas;
+        } else {
+            CHECK(ist == BOBCAT_ERR_UNSUPPORTED_ISA);
         }
     }
     CHECK(num_isas >= 2u);
@@ -290,7 +296,6 @@ int main() {
             static constexpr uint32_t kFrames = 1500u;
             double snrs[kPts];
             uint32_t hard_err[kPts] = {};
-            uint32_t soft_k_err[kPts] = {};
             uint32_t soft_a_err[kPts] = {};
 
             for (size_t si = 0u; si < kPts; ++si) {
@@ -342,7 +347,7 @@ int main() {
                         ++hard_err[si];
                     }
 
-                    // K (proposal winner without posterior threshold)
+                    // Verified public soft decode at policy odds_bits = 0u (A_gain)
                     pol.odds_bits = 0u;
                     bobcat_rx_t rx{};
                     rx.policy = &pol;
@@ -355,20 +360,16 @@ int main() {
                     const uint32_t dec_val = (prof == BOBCAT_SHORT_QR_FORMAT) ? (s_val >> 3u) : (s_val >> 2u);
                     if (st != BOBCAT_OK || dec_val != tx_val) {
                         ++soft_a_err[si];
-                        ++soft_k_err[si];
                     }
                 }
             }
 
             const double h_cross = estimate_crossing_db(snrs, hard_err, kPts, kFrames, 0.01);
-            const double k_cross = estimate_crossing_db(snrs, soft_k_err, kPts, kFrames, 0.01);
             const double a_cross = estimate_crossing_db(snrs, soft_a_err, kPts, kFrames, 0.01);
-            const double k_gain = h_cross - k_cross;
             const double a_gain = h_cross - a_cross;
-            std::printf("  QR %s FER=0.01 crossing: hard=%.2f dB, soft=%.2f dB -> K_gain=+%.2f dB, A_gain=+%.2f dB\n",
-                (prof == BOBCAT_SHORT_QR_FORMAT) ? "FORMAT " : "VERSION", h_cross, a_cross, k_gain, a_gain);
-            CHECK(k_gain >= 1.0);
-            CHECK(a_gain >= 0.8);
+            std::printf("  QR %s FER=0.01 crossing: hard=%.2f dB, verified_soft=%.2f dB -> A_gain=+%.2f dB\n",
+                (prof == BOBCAT_SHORT_QR_FORMAT) ? "FORMAT " : "VERSION", h_cross, a_cross, a_gain);
+            CHECK(a_gain >= 1.0);
         }
     }
 

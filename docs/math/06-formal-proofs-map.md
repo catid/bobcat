@@ -2,7 +2,9 @@
 
 *Parent index: [`math_details.md`](../../math_details.md) · Overview: [`math.md`](../../math.md) · Proof Suite: [`proofs/bobcat_bounds/README.md`](../../proofs/bobcat_bounds/README.md)*
 
-Every core algebraic, combinatorial, statistical, and transactional safety guarantee documented in Chapters 1–5 is machine-checked in a self-contained, zero-Mathlib **Lean 4 (`leanprover/lean4:v4.35.0-rc2`)** proof suite under `proofs/bobcat_bounds/`. All **64 public theorems (`01–64`)** across **9 proof modules** close strictly inside Lean's trusted kernel with zero external packages, zero custom axioms, zero unfinished proofs, and zero compiler-trust reductions.
+Every core algebraic, combinatorial, statistical, and transactional safety bound documented in Chapters 1–5 is formalized and machine-checked in a self-contained, zero-Mathlib **Lean 4 (`leanprover/lean4:v4.35.0-rc2`)** proof suite under `proofs/bobcat_bounds/`. All **64 public theorems (`01–64`)** across **9 proof modules** close strictly inside Lean's trusted kernel with zero external packages, zero custom axioms, zero unfinished proofs, and zero compiler-trust reductions.
+
+**Exact Formal Verification Scope:** The 64 theorems prove the mathematical, algebraic, and fixed-point algorithmic invariants of the pure Lean specification models in `BobcatBounds/*.lean` (including exact finite-field transport matrices, polynomial generators, syndrome-cut width sums, directed rational `Q16` log-sum-exp enclosures, and `VerifiedTicket` state-machine contracts). Rather than performing machine-checked C++20/SIMD translation validation or compiled binary extraction, Bobcat couples the C++20/SIMD implementation to these Lean models mechanically via **`8,193`-entry byte-for-byte table parity** (`Fixtures.lean == src/generated/logadd.inc` enforced fail-closed by `scripts/verify_perf_gates.py --check-source`), pinned generator/trellis constants, per-TU ISA/spill auditing (`scripts/audit_isa.py`), and cross-ISA differential and KAT suites across all 8 `bobcat_isa_t` selectors.
 
 ---
 
@@ -30,7 +32,7 @@ cd ../.. && python3 -B scripts/verify_perf_gates.py --self-test --check-source .
 
 ## 2. Subsystem Coverage Across the 9 Proof Modules
 
-| Proof Module | Theorem IDs | Count | Mathematical Domain | C99 ABI Subsystem Certified |
+| Proof Module | Theorem IDs | Count | Mathematical & Fixed-Point Model Domain | Corresponding C99 ABI Subsystem |
 |---|---|---:|---|---|
 | `GF8.lean` | `01–08` | `8` | $`\mathbb{F}_{2^8}`$ moduli, CCSDS trace-dual, `GFNI` transport groupoid | `bobcat_rs1b_*` (`0x11D`/`0x12D`/`0x187`) |
 | `CyclicRS.lean` | `09–18` | `10` | Systematic RS, BM, division-free 49B RiBM, Chien/Forney, transport | `bobcat_rs1b_{encode,decode,decode_soft}` |
@@ -44,23 +46,23 @@ cd ../.. && python3 -B scripts/verify_perf_gates.py --self-test --check-source .
 
 ---
 
-## 3. Complete `64 / 64` Theorem-to-Invariant Ledger
+## 3. Complete `64 / 64` Theorem-to-Model-Invariant Ledger
 
 ### 3.1 $`\mathbb{F}_{2^8}`$ Arithmetic & Cyclic Reed–Solomon (`01–18`, Chapter 2)
 
-| ID | Lean Theorem (`BobcatBounds.*`) | Module | Certified Library Invariant |
+| ID | Lean Theorem (`BobcatBounds.*`) | Module | Certified Specification Invariant |
 |---:|---|---|---|
 | `01` | `gf8_moduli_irreducible` | `GF8.lean` | Degree-8 irreducibility of `0x11B`, `0x11D`, `0x12D`, `0x187` over $`\mathbb{F}_2`$ |
 | `02` | `gf8_mul_inverse` | `GF8.lean` | Commutative field axioms and $`x \cdot x^{254} = 1`$ for every $`x \ne 0`$ |
 | `03` | `gfni_affine_rows` | `GF8.lean` | `VGF2P8AFFINEQB` bit-row parity semantics and $`\mathbb{F}_2`$-linearity |
 | `04` | `gf8_forward_maps` | `GF8.lean` | Forward `GFNI` field isomorphisms from wire fields into AES `0x11B` |
 | `05` | `gf8_inverse_maps` | `GF8.lean` | Two-sided inverse `GFNI` matrix pairs and `0x0102040810204080` identity |
-| `06` | `ccsds_trace_dual` | `GF8.lean` | CCSDS `0x187` Berlekamp trace-dual formula and `Taltab` bijection (`1 = 0x7b`) |
+| `06` | `ccsds_trace_dual` | `GF8.lean` | CCSDS `0x187` Berlekamp trace-dual formula and `Taltab` bijection (`1 = 0x7b`, $`\alpha = \texttt{0xaf}`$) |
 | `07` | `ccsds_dual_gfni` | `GF8.lean` | Single-instruction direct CCSDS dual $`\leftrightarrow`$ AES `0x11B` maps |
 | `08` | `gf8_transport_groupoid` | `GF8.lean` | 4-representation coherent groupoid and `0x187 -> 0x11D` `prim = 11 -> 146` map |
 | `09` | `rs_roots_distinct` | `CyclicRS.lean` | Nonzero pairwise-distinct wire locators $`X_j = \beta^{n-1-j}`$ and roots $`\rho_i`$ |
 | `10` | `rs_systematic_shortening` | `CyclicRS.lean` | Systematic LFSR encoding, zero syndrome, and virtual zero-shortening commutation |
-| `11` | `rs_modified_syndromes` | `CyclicRS.lean` | Erasure convolution $`\widetilde{S}(z)`$ cancels all $`e \le r`$ declared erasures |
+| `11` | `rs_modified_syndromes` | `CyclicRS.lean` | Floor-shifted erasure convolution $`\widetilde{S}(z)`$ cancels all $`e \le r`$ declared erasures |
 | `12` | `bm_prefix_minimal` | `CyclicRS.lean` | Normalized Berlekamp–Massey achieves minimal LFSR span on every prefix |
 | `13` | `ribm_scaled_equivalence` | `CyclicRS.lean` | Division-free 49-byte RiBM preserves common nonzero scale $`\alpha = C_0 \ne 0`$ |
 | `14` | `bm_locator_exact` | `CyclicRS.lean` | Exact monic unknown-error locator recovery whenever $`2t + e \le n - k`$ |
@@ -71,7 +73,7 @@ cd ../.. && python3 -B scripts/verify_perf_gates.py --self-test --check-source .
 
 ### 3.2 Extended Golay $`(24, 12, 8)`$ & Mode S `[112, 88, 6]` (`19–30`, Chapters 3 & 5)
 
-| ID | Lean Theorem (`BobcatBounds.*`) | Module | Certified Library Invariant |
+| ID | Lean Theorem (`BobcatBounds.*`) | Module | Certified Specification Invariant |
 |---:|---|---|---|
 | `19` | `golay_systematic_bijection` | `Golay.lean` | M17 $`(24, 12)`$ linearity, injectivity, and 12 pinned generator parity rows |
 | `20` | `golay_spectrum_distance` | `Golay.lean` | Exact weight enumerator `1, 759, 2576, 759, 1` and exact $`d_{\min} = 8`$ |
@@ -88,7 +90,7 @@ cd ../.. && python3 -B scripts/verify_perf_gates.py --self-test --check-source .
 
 ### 3.3 Integer Verification, Posterior Bounds & `VTC` (`31–42`, Chapter 1)
 
-| ID | Lean Theorem (`BobcatBounds.*`) | Module | Certified Library Invariant |
+| ID | Lean Theorem (`BobcatBounds.*`) | Module | Certified Specification Invariant |
 |---:|---|---|---|
 | `31` | `llr_clamp_safe` | `Verify.lean` | Q8 LLR promotion, `RNE` scaling, `±32767` clamp, and `Int64` overflow safety |
 | `32` | `logadd_table_encloses` | `Verify.lean` | Outward 1-ULP `Q16` enclosure across all 8,193 `logadd` table entries |
@@ -105,15 +107,15 @@ cd ../.. && python3 -B scripts/verify_perf_gates.py --self-test --check-source .
 
 ### 3.4 MRIP / OSD, Trellises, WAVA, HF LDPC, HARQ & Commit Safety (`43–64`, Chapters 3–5)
 
-| ID | Lean Theorem (`BobcatBounds.*`) | Module | Certified Library Invariant |
+| ID | Lean Theorem (`BobcatBounds.*`) | Module | Certified Specification Invariant |
 |---:|---|---|---|
 | `43` | `mrip_transform_invertible` | `OSD.lean` | MRIP Gauss–Jordan invertibility ($`G' = U G`$, $`G'[:, I] = I_k`$, same row space) |
 | `44` | `mrip_weight_maximal` | `OSD.lean` | Matroid greedy global optimality of MRIP reliability-sum pivot basis |
 | `45` | `osd_shell_complete` | `OSD.lean` | Duplicate-free $`\binom{k}{q}`$ reflected-Gray shells and 2-row incremental linearity |
-| `46` | `osd_ml_stop_sufficient` | `OSD.lean` | Sorted-pivot threshold $`B_q = \sum_{i=1}^{q+1} a_i`$ guarantees unique global ML |
+| `46` | `osd_ml_stop_sufficient` | `OSD.lean` | Sorted-pivot $`B_q = \sum_{i=1}^{q+1} a_i`$: global ML under $`\le B_q`$, unique global ML when strictly best among visited $`\le q`$ and $`\lt B_q`$ |
 | `47` | `ebch128_distance_22` | `OSD.lean` | `eBCH(128, 64)` $`\mathbb{F}_{2^7}`$ cyclotomic closure and exact $`d_{\min} = 22`$ |
 | `48` | `restricted_erasure_exact` | `OSD.lean` | Restricted erasure uniqueness, residual rank, and Mode S / glare burst bounds |
-| `49` | `syndrome_cut_ml` | `Trellis.lean` | Reduced syndrome-cut trellis ML equivalence (for any column order $`\pi`$, incl. runtime single-bridge `21,756` `POCSAG32` / `252` `BT15` orders and inclusive-rank sums `14,972` / `220`) |
+| `49` | `syndrome_cut_ml` | `Trellis.lean` | Reduced syndrome-cut zero-syndrome equivalence & ML path existence for any column order, plus inclusive-rank cut sums `14,972` (`POCSAG32`) and `220` (`BT15`) |
 | `50` | `viterbi_list_partition` | `Trellis.lean` | Acyclic ACS optimality, disjoint last-deviation split, and sorted frontier step invariants |
 | `51` | `wava_trace_closed` | `Trellis.lean` | Circular tail-biting re-encoding, 4-pass ($`4T`$) WAVA closure, and periodic fixed-point preservation |
 | `52` | `wava_fixed_point_sound` | `Trellis.lean` | Native survivor traceback tie-bit correspondence, equal-distance witness, `BOBCAT_V_TIE` rejection & circular ML |

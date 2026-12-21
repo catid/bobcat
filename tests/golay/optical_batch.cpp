@@ -926,6 +926,73 @@ int main(int argc, char **argv) {
             #endif
         }
 
+        // 7b. R1-P1-05: Asymmetric M17 coset_mask = 0x000001u per-look corrected == 0 (staged & chunked + polarity flip + zero LLRs)
+        {
+            bobcat_golay_short_params_t g_m17_c{};
+            g_m17_c.profile = BOBCAT_SHORT_M17;
+            g_m17_c.algorithm = BOBCAT_SHORT_ML;
+            g_m17_c.coset_mask = 0x000001ULL;
+            const uint8_t m17_msg[2] = { 0x25u, 0x30u };
+            uint8_t m17_cw[3]{};
+            CHECK(bobcat_golay_short_encode(&auto_ctx, &g_m17_c, { m17_msg, 2u }, ws_span_a, { m17_cw, 3u }) == BOBCAT_OK);
+            g_m17_c.flags = BOBCAT_SHORT_FLAG_POLARITY_INVARIANT;
+
+            std::vector<int8_t> sweep2(2u * 24u, 0);
+            uint8_t m17_bg[3] = { static_cast<uint8_t>(m17_cw[0] ^ 0xE0u), static_cast<uint8_t>(m17_cw[1] ^ 0x10u), m17_cw[2] };
+            bits_to_llr_i8(m17_cw, 24u, 96, sweep2.data());
+            bits_to_llr_i8(m17_bg, 24u, 96, sweep2.data() + 24u);
+            bobcat_verify_policy_t pol_m17 = pol;
+            pol_m17.fa_bits = 20u;
+            pol_m17.odds_bits = 4u;
+            int8_t ref64_m17[64];
+            std::memset(ref64_m17, 96, sizeof(ref64_m17));
+            bobcat_rx_t rx_m17{ &pol_m17, { sweep2.data(), sweep2.size(), 8u }, { ref64_m17, 64u, 8u } };
+            uint8_t out_m17[2]{};
+            bobcat_short_batch_result_t rep_m17{};
+            bobcat_short_look_t lks_m17[2]{};
+            CHECK(bobcat_short_decode_batch(&auto_ctx, &g_m17_c, &rx_m17, 2u, ws_span_a, { out_m17, 2u }, &rep_m17, lks_m17, 2u) == BOBCAT_OK);
+            CHECK(std::memcmp(out_m17, m17_msg, 2u) == 0 && rep_m17.hypothesis_index == 0u && rep_m17.corrected == 0u && lks_m17[0].corrected == 0u && lks_m17[0].polarity_flipped == 0u);
+            // Now test polarity-flipped clean codeword at Look 1 with zero-LLR tie-break on bit 0
+            for (size_t i = 0u; i < 24u; ++i) sweep2[i] = static_cast<int8_t>(sweep2[24u + i]);
+            bits_to_llr_i8(m17_cw, 24u, -96, sweep2.data() + 24u);
+            CHECK(bobcat_short_decode_batch(&auto_ctx, &g_m17_c, &rx_m17, 2u, ws_span_a, { out_m17, 2u }, &rep_m17, lks_m17, 2u) == BOBCAT_OK);
+            CHECK(std::memcmp(out_m17, m17_msg, 2u) == 0 && rep_m17.hypothesis_index == 1u && rep_m17.corrected == 0u && lks_m17[1].corrected == 0u && lks_m17[1].polarity_flipped == 1u);
+        }
+
+        // 7c. R1-P1-06: 4,096-look 2-copy QR Version batch with look_reports != nullptr in default 512 KiB workspace (winner == 4095)
+        {
+            static constexpr size_t kQrLooks = 4096u;
+            bobcat_golay_short_params_t gp_qv2{};
+            gp_qv2.profile = BOBCAT_SHORT_QR_VERSION;
+            gp_qv2.algorithm = BOBCAT_SHORT_ML;
+            gp_qv2.copies = 2u;
+            const uint8_t qv_msg = static_cast<uint8_t>(12u << 2u);
+            uint8_t qv_cw[5]{};
+            CHECK(bobcat_golay_short_encode(&auto_ctx, &gp_qv2, { &qv_msg, 1u }, ws_span_a, { qv_cw, 5u }) == BOBCAT_OK);
+
+            std::vector<int16_t> qv_sweep(kQrLooks * 36u, 0);
+            for (size_t s = 0u; s + 1u < kQrLooks; ++s) {
+                for (size_t b = 0u; b < 36u; ++b) {
+                    qv_sweep[s * 36u + b] = static_cast<int16_t>(((s + b) & 1u) ? -120 : 120);
+                }
+            }
+            bits_to_llr_i16(qv_cw, 36u, 3200, qv_sweep.data() + (kQrLooks - 1u) * 36u);
+            bobcat_verify_policy_t pol_qv = pol;
+            pol_qv.fa_bits = 20u;
+            pol_qv.odds_bits = 4u;
+            int16_t ref64_qv[64];
+            for (int i = 0; i < 64; ++i) ref64_qv[i] = 3200;
+            bobcat_rx_t rx_qv{ &pol_qv, { qv_sweep.data(), qv_sweep.size(), 16u }, { ref64_qv, 64u, 16u } };
+            uint8_t qv_out = 0xEEu;
+            bobcat_short_batch_result_t qv_rep{};
+            std::vector<bobcat_short_look_t> qv_looks(kQrLooks);
+            CHECK(bobcat_short_decode_batch(
+                &auto_ctx, &gp_qv2, &rx_qv, kQrLooks, ws_span_a,
+                { &qv_out, 1u }, &qv_rep, qv_looks.data(), kQrLooks) == BOBCAT_OK);
+            CHECK(qv_out == qv_msg && qv_rep.hypothesis_index == (kQrLooks - 1u));
+            CHECK(qv_looks[kQrLooks - 1u].best_metric == 0 && qv_looks[0].best_metric > 0);
+        }
+
         // 8. R2 P1-2: 1-bit Bonferroni effective_looks NP acceptance/rejection boundaries
         //    (a) 64 looks * 2 polarity = 128 -> J=7 on ~27.9988-bit evidence: F=20 accepts, F=21 & F=22 reject!
         //    (b) Non-power-of-two looks=32 -> J=5 accepts vs looks=33 -> J=6 rejects at F=20 on ~25.9988-bit evidence!

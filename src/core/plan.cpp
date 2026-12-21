@@ -62,6 +62,7 @@ struct alignas(64) PlanWithRs1b {
 struct alignas(64) PlanWithOsd {
     bobcat_plan_t hdr;
     alignas(64) uint64_t osd_g[osd::kOsdMaxK][osd::kOsdMaxLimbs];
+    verify::DecoderCellSpec osd_cell_tag;
 };
 
 static constexpr size_t round_up_64_const(size_t n) noexcept {
@@ -149,9 +150,11 @@ static bobcat_status_t compute_spec_geometry(
                 !checked_mul_size(wire_bytes, 8u, &wire_bits)) {
                 return BOBCAT_ERR_OVERFLOW;
             }
-            g.min_looks = 1u;
+            const uint32_t batch_u32 =
+                (spec->batch <= UINT32_MAX) ? static_cast<uint32_t>(spec->batch) : UINT32_MAX;
+            g.min_looks = batch_u32;
             g.mandatory_checks = BOBCAT_CHECK_SYNDROME | BOBCAT_CHECK_REENCODE;
-            g.max_batch = (spec->batch <= UINT32_MAX) ? static_cast<uint32_t>(spec->batch) : UINT32_MAX;
+            g.max_batch = batch_u32;
             g.data_bits = data_bits;
             g.wire_bits = wire_bits;
             g.data_bytes = data_bytes;
@@ -281,6 +284,9 @@ static bobcat_status_t compute_spec_geometry(
             }
             g.min_looks = 1u;
             g.mandatory_checks = BOBCAT_CHECK_SYNDROME | BOBCAT_CHECK_REENCODE;
+            if ((norm.flags & BOBCAT_OSD_FLAG_DMIN_TAIL) != 0u) {
+                g.mandatory_checks |= BOBCAT_CHECK_SYNC;
+            }
             g.max_batch = 1u;
             g.data_bits = norm.k;
             g.wire_bits = norm.n;
@@ -487,17 +493,24 @@ bobcat_status_t bobcat_plan_storage_bytes(
     bobcat_geometry_t geom{};
     size_t params_bytes = 0u;
     uint32_t rep_id = 0u;
+    bobcat_osd_params_t osd_norm{};
     bobcat_status_t st = bobcat::compute_spec_geometry(
-        spec, &geom, &params_bytes, &rep_id, nullptr);
+        spec, &geom, &params_bytes, &rep_id, &osd_norm);
     if (st != BOBCAT_OK) {
         return st;
     }
-    const bobcat::SpanRef spans[3] = {
+    bobcat::SpanRef spans[4] = {
         { spec, sizeof(*spec), false },
         { spec->params, params_bytes, false },
         { bytes, sizeof(*bytes), true },
+        { nullptr, 0u, false },
     };
-    st = bobcat::check_no_writable_overlaps(spans, 3u);
+    size_t n_spans = 3u;
+    if (spec->codec == BOBCAT_CODEC_OSD && osd_norm.profile == BOBCAT_OSD_CUSTOM &&
+        osd_norm.generator.data != nullptr && osd_norm.generator.bytes > 0u) {
+        spans[n_spans++] = { osd_norm.generator.data, osd_norm.generator.bytes, false };
+    }
+    st = bobcat::check_no_writable_overlaps(spans, n_spans);
     if (st != BOBCAT_OK) {
         return st;
     }
@@ -531,14 +544,20 @@ bobcat_status_t bobcat_plan_init(
         return st;
     }
 
-    const bobcat::SpanRef spans[5] = {
+    bobcat::SpanRef spans[6] = {
         { ctx, sizeof(*ctx), false },
         { spec, sizeof(*spec), false },
         { spec->params, params_bytes, false },
         { plan_storage.data, plan_storage.bytes, true },
         { out, sizeof(*out), true },
+        { nullptr, 0u, false },
     };
-    st = bobcat::check_no_writable_overlaps(spans, 5u);
+    size_t n_spans = 5u;
+    if (spec->codec == BOBCAT_CODEC_OSD && osd_norm.profile == BOBCAT_OSD_CUSTOM &&
+        osd_norm.generator.data != nullptr && osd_norm.generator.bytes > 0u) {
+        spans[n_spans++] = { osd_norm.generator.data, osd_norm.generator.bytes, false };
+    }
+    st = bobcat::check_no_writable_overlaps(spans, n_spans);
     if (st != BOBCAT_OK) {
         return st;
     }
@@ -587,6 +606,7 @@ bobcat_status_t bobcat_plan_init(
         case BOBCAT_CODEC_OSD: {
             auto *full = static_cast<bobcat::PlanWithOsd *>(plan_storage.data);
             plan->u.osd = osd_norm;
+            full->osd_cell_tag = bobcat::verify::make_osd_cell_tag(osd_norm);
             bobcat::osd::load_validated_osd_generator(&osd_norm, full->osd_g);
             plan->u.osd.generator.data = nullptr;
             plan->u.osd.generator.bytes = 0u;
@@ -815,7 +835,8 @@ bobcat_status_t bobcat_plan_decode_soft(
         case BOBCAT_CODEC_OSD: {
             const auto *full = reinterpret_cast<const bobcat::PlanWithOsd *>(plan);
             return bobcat::osd::osd_decode_planned(
-                &plan->ctx, &plan->u.osd, full->osd_g, rx, workspace, decoded, &reports[0]);
+                &plan->ctx, &plan->u.osd, full->osd_g, &full->osd_cell_tag,
+                rx, workspace, decoded, &reports[0]);
         }
         case BOBCAT_CODEC_LDPC_HF:
             return bobcat::ldpc::ldpc_hf_decode_entry(

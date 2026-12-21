@@ -1574,3 +1574,274 @@ fn wave4_plan_diag_lazy_ws_gray_chase2_ccsds_and_dmin_tail() {
     assert_eq!(out160, cw160);
     assert!(srep160[0].is_accepted() && srep160[0].corrected() == 52);
 }
+
+
+#[test]
+fn wave4_r2_dmin_tail_31v32_adsb_plan_diag_invalidation_and_edge_guards() {
+    let ctx = Context::with_flags(Isa::Auto, BOBCAT_EXPERIMENTAL_ADSB).unwrap();
+
+    // 1. R1-P0-01 + R1-P1-04: DMIN_TAIL 31-vs-32 nonzero post-scale reference gate & geometry metadata
+    let osd_stock = OsdParams::ebch128(2);
+    let osd_dmin = OsdParams::ebch128(2).with_flags(BOBCAT_OSD_FLAG_DMIN_TAIL);
+    let dmin_plan = Plan::new(&ctx, &PlanSpec::osd(&osd_dmin)).unwrap();
+    let dmin_geom = dmin_plan.geometry();
+    assert_eq!(dmin_geom.min_looks(), 1);
+    assert_ne!(
+        dmin_geom.mandatory_checks() & BOBCAT_CHECK_SYNC,
+        0,
+        "DMIN_TAIL geometry must advertise mandatory BOBCAT_CHECK_SYNC"
+    );
+
+    let mut ws = dmin_plan.new_workspace().unwrap();
+    let msg = [0x5Au8, 0xC3, 0x19, 0xE7, 0x42, 0x8B, 0xD0, 0x6F];
+    let mut cw = [0u8; 16];
+    dmin_plan.encode(&msg, &mut ws, &mut cw).unwrap();
+    let mut llrs = bits_to_llrs_q8(&cw, 128, 2400);
+    for pos in [2usize, 19, 47, 91] {
+        llrs[pos] = -(llrs[pos] / 8);
+    }
+
+    let pol_from_geom = VerifyPolicy::new()
+        .unwrap()
+        .with_looks(dmin_geom.min_looks())
+        .with_required_checks(dmin_geom.mandatory_checks())
+        .with_odds_bits(8);
+
+    // 31 zeros + 1 positive reference observation -> MUST be rejected (both direct and Plan)
+    let mut ref_1nz = [0i16; 32];
+    ref_1nz[0] = 2600;
+    let rx_1nz = Rx::with_reference(&pol_from_geom, LlrSlice::I16(&llrs), LlrSlice::I16(&ref_1nz));
+    let mut sentinel = [0xCCu8; 8];
+    let mut rep = SoftResult::default();
+    assert_eq!(
+        ctx.osd_decode(&osd_dmin, &rx_1nz, &mut ws, &mut sentinel, &mut rep)
+            .unwrap_err()
+            .status(),
+        Some(Status::RejectedUnverified)
+    );
+    assert_eq!(sentinel, [0xCCu8; 8]);
+    assert_eq!(
+        dmin_plan
+            .decode_soft_one(&rx_1nz, None, &mut ws, &mut sentinel, &mut rep)
+            .unwrap_err()
+            .status(),
+        Some(Status::RejectedUnverified)
+    );
+    assert_eq!(sentinel, [0xCCu8; 8]);
+
+    // 31 positive + 1 zero reference observation -> MUST also be rejected (< 32 nonzero)
+    let mut ref_31nz = [2600i16; 32];
+    ref_31nz[31] = 0;
+    let rx_31nz = Rx::with_reference(&pol_from_geom, LlrSlice::I16(&llrs), LlrSlice::I16(&ref_31nz));
+    assert_eq!(
+        ctx.osd_decode(&osd_dmin, &rx_31nz, &mut ws, &mut sentinel, &mut rep)
+            .unwrap_err()
+            .status(),
+        Some(Status::RejectedUnverified)
+    );
+    assert_eq!(
+        dmin_plan
+            .decode_soft_one(&rx_31nz, None, &mut ws, &mut sentinel, &mut rep)
+            .unwrap_err()
+            .status(),
+        Some(Status::RejectedUnverified)
+    );
+    assert_eq!(sentinel, [0xCCu8; 8]);
+
+    // 32 positive reference observations -> MUST be accepted with BOBCAT_V_EXPERIMENTAL
+    let ref_32nz = [2600i16; 32];
+    let rx_32nz = Rx::with_reference(&pol_from_geom, LlrSlice::I16(&llrs), LlrSlice::I16(&ref_32nz));
+    let mut out_dmin = [0u8; 8];
+    let mut rep_dmin = SoftResult::default();
+    dmin_plan
+        .decode_soft_one(&rx_32nz, None, &mut ws, &mut out_dmin, &mut rep_dmin)
+        .unwrap();
+    assert_eq!(out_dmin, msg);
+    assert!(rep_dmin.is_accepted());
+    assert_ne!(rep_dmin.flags() & BOBCAT_V_EXPERIMENTAL, 0);
+    assert_ne!(rep_dmin.flags() & BOBCAT_V_TAIL_BOUND, 0);
+
+    let mut out_stock = [0u8; 8];
+    let mut rep_stock = SoftResult::default();
+    ctx.osd_decode(&osd_stock, &rx_32nz, &mut ws, &mut out_stock, &mut rep_stock)
+        .unwrap();
+    assert_eq!(out_stock, msg);
+    assert_eq!(rep_stock.flags() & BOBCAT_V_EXPERIMENTAL, 0);
+    assert!(rep_dmin.log_post_ratio() >= rep_stock.log_post_ratio());
+
+    // 2. R1-P1-04: Multi-word RS1B Plan geometry advertises min_looks == batch
+    let rs_p = Rs1bParams::qr(26, 9).with_soft_mode(Rs1bSoftMode::GmdChase);
+    let rs_plan4 = Plan::new(&ctx, &PlanSpec::rs1b(&rs_p, 4)).unwrap();
+    assert_eq!(rs_plan4.geometry().min_looks(), 4);
+    let rs_pol_from_geom = VerifyPolicy::new()
+        .unwrap()
+        .with_looks(rs_plan4.geometry().min_looks())
+        .with_required_checks(rs_plan4.geometry().mandatory_checks())
+        .with_odds_bits(8);
+    let mut ws_rs4 = rs_plan4.new_workspace().unwrap();
+    let msg4 = [0x33u8; 4 * 9];
+    let mut cw4 = [0u8; 4 * 26];
+    rs_plan4.encode(&msg4, &mut ws_rs4, &mut cw4).unwrap();
+    let llrs4 = bits_to_llrs_q8(&cw4, 4 * 26 * 8, 4608);
+    let rxs4: Vec<Rx<'_>> = (0..4)
+        .map(|w| Rx::with_reference(&rs_pol_from_geom, LlrSlice::I16(&llrs4[w * 208..(w + 1) * 208]), LlrSlice::I16(&ref_32nz)))
+        .collect();
+    let mut dec4 = vec![0u8; rs_plan4.geometry().decoded_bytes()];
+    let mut srep4 = [SoftResult::default(); 4];
+    rs_plan4
+        .decode_soft(&rxs4, None, &mut ws_rs4, &mut dec4, &mut srep4)
+        .unwrap();
+    assert_eq!(&dec4[..], &cw4[..]);
+
+    // 3. R1-P1-01 + R1-P1-14: Compiled ADS-B Plan decoded_bytes() == 14 round-trip & wrong-codec rejection
+    let adsb_p = AdsbParams::new(
+        BOBCAT_EXPERIMENTAL_ADSB,
+        BOBCAT_NO_INDEX,
+        0,
+        BOBCAT_NO_INDEX,
+        0,
+    );
+    let adsb_plan = Plan::new(&ctx, &PlanSpec::adsb(&adsb_p)).unwrap();
+    assert_eq!(adsb_plan.codec(), Some(Codec::Adsb));
+    assert_eq!(adsb_plan.geometry().data_bytes(), 11);
+    assert_eq!(adsb_plan.geometry().wire_bytes(), 14);
+    assert_eq!(adsb_plan.geometry().decoded_bytes(), 14);
+
+    let mut adsb_ws = adsb_plan.new_workspace().unwrap();
+    let adsb_pay = [0x8Du8, 0xAB, 0xCD, 0xEF, 0x58, 0xC3, 0x82, 0xD6, 0x90, 0xC8, 0xAC];
+    let mut adsb_wire = vec![0u8; adsb_plan.geometry().wire_bytes()];
+    adsb_plan
+        .encode(&adsb_pay, &mut adsb_ws, &mut adsb_wire)
+        .unwrap();
+    let adsb_llrs = bits_to_llrs_q8(&adsb_wire, 112, 3200);
+    let adsb_sums = [3200i16; 112];
+    let adsb_ref = [3200i16; 32];
+    let adsb_pol = VerifyPolicy::new()
+        .unwrap()
+        .with_fa_bits(24)
+        .with_looks(adsb_plan.geometry().min_looks())
+        .with_required_checks(adsb_plan.geometry().mandatory_checks())
+        .with_odds_bits(10);
+    let adsb_rx = Rx::with_reference(
+        &adsb_pol,
+        LlrSlice::I16(&adsb_llrs),
+        LlrSlice::I16(&adsb_ref),
+    );
+    let mut adsb_dec = vec![0u8; adsb_plan.geometry().decoded_bytes()];
+    let mut adsb_rep = SoftResult::default();
+    adsb_plan
+        .decode_adsb(&adsb_rx, &adsb_sums, &mut adsb_ws, &mut adsb_dec, &mut adsb_rep)
+        .unwrap();
+    assert_eq!(adsb_dec, adsb_wire);
+    assert!(adsb_rep.is_accepted());
+
+    // Wrong-codec Plan::decode_adsb MUST return Status::InvalidArg before FFI
+    let mut wrong_out = [0xAAu8; 26];
+    let mut wrong_rep = SoftResult::default();
+    assert_eq!(
+        rs_plan4
+            .decode_adsb(&adsb_rx, &adsb_sums, &mut adsb_ws, &mut wrong_out, &mut wrong_rep)
+            .unwrap_err()
+            .status(),
+        Some(Status::InvalidArg)
+    );
+    assert_eq!(wrong_out, [0xAAu8; 26]);
+
+    // 4. R1-P1-08: Stale workspace soft_diag invalidated by standalone verify AND early validation failure
+    ws.ensure_len(verify_workspace_bytes(4).unwrap()).unwrap();
+    assert_eq!(
+        dmin_plan
+            .decode_soft_one(&rx_31nz, None, &mut ws, &mut sentinel, &mut rep)
+            .unwrap_err()
+            .status(),
+        Some(Status::RejectedUnverified)
+    );
+    assert!(ws.soft_diag().is_ok());
+    let checks = BOBCAT_CHECK_SYNDROME | BOBCAT_CHECK_REENCODE;
+    let cands = [
+        Candidate::new(0, 0, 0, checks, 0, 0),
+        Candidate::new(1, -1_310_720, -1_310_720, checks, 0, 0),
+    ];
+    let ev_ok = Evidence::new(BOBCAT_V_COMPLETE, BOBCAT_LOG_ZERO, 1_310_720);
+    let v_pol = VerifyPolicy::new().unwrap().with_odds_bits(19).with_looks(1);
+    let v_res = ctx.verify(&v_pol, &ev_ok, &cands, &mut ws).unwrap();
+    assert!(v_res.is_accepted());
+    assert_eq!(
+        ws.soft_diag().unwrap_err().status(),
+        Some(Status::BadState),
+        "successful standalone verify must clear prior soft_diag"
+    );
+
+    assert_eq!(
+        dmin_plan
+            .decode_soft_one(&rx_31nz, None, &mut ws, &mut sentinel, &mut rep)
+            .unwrap_err()
+            .status(),
+        Some(Status::RejectedUnverified)
+    );
+    assert!(ws.soft_diag().is_ok());
+    assert_eq!(
+        dmin_plan
+            .decode_adsb(&rx_32nz, &adsb_sums, &mut ws, &mut sentinel, &mut rep)
+            .unwrap_err()
+            .status(),
+        Some(Status::InvalidArg)
+    );
+    assert_eq!(
+        ws.soft_diag().unwrap_err().status(),
+        Some(Status::BadState),
+        "early validation failure on Workspace must clear prior soft_diag"
+    );
+
+    // 5. R1-P2-16 + R1-P2-17 + R1-P2-19: Empty LLR slice width=0, oversized single-frame reports, checked ccsds_rs
+    let gp = GolayShortParams::new(ShortProfile::M17, ShortAlgorithm::Ml);
+    let g_plan = Plan::new(&ctx, &PlanSpec::golay_short(&gp)).unwrap();
+    let mut g_ws = g_plan.new_workspace().unwrap();
+    let g_msg = [0x12u8, 0x30u8];
+    let mut g_cw = [0u8; 3];
+    g_plan.encode(&g_msg, &mut g_ws, &mut g_cw).unwrap();
+
+    // Oversized HardResult slice on single-frame non-RS Plan::decode preserves trailing slots
+    let mut g_dec_h = [0u8; 2];
+    let tail_h = HardResult::default();
+    let mut h_reps = [HardResult::default(); 3];
+    g_plan
+        .decode(&g_cw, None, &mut g_ws, &mut g_dec_h, &mut h_reps)
+        .unwrap();
+    assert_eq!(g_dec_h, g_msg);
+    assert_eq!(h_reps[0].status(), Some(Status::Ok));
+    assert_eq!(h_reps[1], tail_h);
+    assert_eq!(h_reps[2], tail_h);
+
+    // Empty LlrSlice::I8(&[]) and LlrSlice::I16(&[]) as optional reference + oversized SoftResult slice
+    let o_llrs = bits_to_llrs_q8(&cw, 128, 2800);
+    let o_pol = VerifyPolicy::new().unwrap().with_odds_bits(8);
+    let o_plan = Plan::new(&ctx, &PlanSpec::osd(&osd_stock)).unwrap();
+    let mut o_ws = o_plan.new_workspace().unwrap();
+    let empty_i8: [i8; 0] = [];
+    let empty_i16: [i16; 0] = [];
+    for rx_empty_ref in [
+        Rx::with_reference(&o_pol, LlrSlice::I16(&o_llrs), LlrSlice::I8(&empty_i8)),
+        Rx::with_reference(&o_pol, LlrSlice::I16(&o_llrs), LlrSlice::I16(&empty_i16)),
+    ] {
+        let mut o_dec = [0u8; 8];
+        let tail_s = SoftResult::default();
+        let mut s_reps = [SoftResult::default(); 3];
+        o_plan
+            .decode_soft(&[rx_empty_ref], None, &mut o_ws, &mut o_dec, &mut s_reps)
+            .unwrap();
+        assert_eq!(o_dec, msg);
+        assert!(s_reps[0].is_accepted());
+        assert_eq!(s_reps[1], tail_s);
+        assert_eq!(s_reps[2], tail_s);
+    }
+
+    // Overflowing interleave in ViterbiWavaParams::ccsds_rs does not panic or wrap to valid 2040*k
+    for bad_interleave in [0u32, 6, 0x0100_0000, u32::MAX] {
+        let bad_ccsds = ViterbiWavaParams::ccsds_rs(bad_interleave, Termination::ZeroTail);
+        assert_eq!(
+            viterbi_wava_workspace_bytes(&bad_ccsds).unwrap_err().status(),
+            Some(Status::InvalidArg)
+        );
+    }
+}

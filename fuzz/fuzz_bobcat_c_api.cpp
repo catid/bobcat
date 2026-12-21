@@ -1,9 +1,9 @@
 /*
- * Bobcat (BOBCAT_1.0) — Isolated 56/56 C99 ABI libFuzzer & deterministic adversarial harness
+ * Bobcat (BOBCAT_1.0) — Isolated 60/60 C99 ABI libFuzzer & deterministic adversarial harness
  * Copyright (c) 2026 Christopher A. Taylor.  All rights reserved.
  * SPDX-License-Identifier: BSD-3-Clause
  *
- * Exercises all 56 exported BOBCAT_1.0 C99 entry points across BOTH valid deep-decoder
+ * Exercises all 60 exported BOBCAT_1.0 C99 entry points across BOTH valid deep-decoder
  * transactions (with >= 4 MiB aligned scratch, valid parameter generators, and HARQ round
  * sequences reaching genuine decoder execution) AND adversarial/malformed struct sizes,
  * ABI versions, reserved words, misaligned/undersized workspaces, calibration mismatches,
@@ -623,7 +623,7 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
                 case 2u:
                     prs.n = 60u; prs.k = 36u; prs.polynomial = 0x12Du;
                     prs.fcr = 1u; prs.prim = 1u; prs.basis = BOBCAT_BASIS_POLY;
-                    prs.soft_mode = BOBCAT_RS_GMD_CHASE;
+                    prs.soft_mode = BOBCAT_RS_GRAY_CHASE2;
                     break;
                 default:
                     prs.n = 255u; prs.k = 223u; prs.polynomial = 0x187u;
@@ -682,7 +682,12 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
             assert_all_byte(&hrep, sizeof(hrep), 0x5Au);
             bobcat_hard_result_t diag_h{};
             size_t diag_cnt = 0u;
-            (void)bobcat_workspace_hard_diag({ active_ws.data, active_ws.bytes }, &diag_h, 1u, &diag_cnt);
+            const bobcat_status_t hdst = bobcat_workspace_hard_diag({ active_ws.data, active_ws.bytes }, &diag_h, 1u, &diag_cnt);
+            if (hst == BOBCAT_ERR_UNCORRECTABLE && valid_rs) {
+                if (hdst != BOBCAT_OK || diag_cnt != 1u || diag_h.status != static_cast<int32_t>(BOBCAT_ERR_UNCORRECTABLE)) {
+                    std::abort();
+                }
+            }
         }
         if (is_deep_decode_status(hst)) {
             ++g_deep.rs1b_hard;
@@ -761,7 +766,12 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
         assert_soft_report(qrst, &qval, 1u, rep);
         if (qrst != BOBCAT_OK) {
             bobcat_soft_result_t diag_s{};
-            (void)bobcat_workspace_soft_diag({ (valid_qr ? ws_valid : ws_adv).data, (valid_qr ? ws_valid : ws_adv).bytes }, &diag_s);
+            const bobcat_status_t sdst = bobcat_workspace_soft_diag({ (valid_qr ? ws_valid : ws_adv).data, (valid_qr ? ws_valid : ws_adv).bytes }, &diag_s);
+            if ((qrst == BOBCAT_ERR_REJECTED_UNVERIFIED || qrst == BOBCAT_ERR_UNCORRECTABLE) && valid_qr) {
+                if (sdst != BOBCAT_OK || diag_s.verify.accepted != 0u) {
+                    std::abort();
+                }
+            }
         }
         if (is_deep_decode_status(qrst)) {
             ++g_deep.qr_header;
@@ -1651,20 +1661,24 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
             const bobcat_plan_spec_t pspec = bobcat_plan_for_golay_short(&pqr2);
             size_t pbytes = 0xCAFEBABEu;
             const bobcat_status_t pst = bobcat_plan_storage_bytes(&pspec, &pbytes);
-            if (!v_qr && pst == BOBCAT_OK) std::abort();
+            if (!v_qr) {
+                if (pst == BOBCAT_OK || pbytes != 0xCAFEBABEu) std::abort();
+            } else {
+                if (pst != BOBCAT_OK || pbytes == 0u || pbytes > sizeof(g_plan_storage)) std::abort();
+            }
             const bobcat_plan_t *qplan = nullptr;
             if (pst == BOBCAT_OK) {
                 if (bobcat_plan_init(&ctx, &pspec, { g_plan_storage, pbytes }, &qplan) != BOBCAT_OK || qplan == nullptr) {
                     std::abort();
                 }
                 bobcat_geometry_t qg{};
-                if (bobcat_plan_geometry(qplan, &qg) != BOBCAT_OK) std::abort();
+                if (bobcat_plan_geometry(qplan, &qg) != BOBCAT_OK || qg.wire_bytes > 8u || qg.wire_bits > 36u || qg.data_bytes != 1u) std::abort();
                 uint8_t qcw2[8];
                 std::memset(qcw2, 0xA5, sizeof(qcw2));
                 const bobcat_status_t qest = bobcat_plan_encode(
                     qplan, { &qin, 1u }, ws_valid, { qcw2, qg.wire_bytes });
                 if (qest != BOBCAT_OK) std::abort();
-                if (pqr2.copies == 1u) {
+                {
                     uint8_t hdec = 0xA5u;
                     bobcat_hard_result_t hrep_p{};
                     if (bobcat_plan_decode(qplan, { qcw2, qg.wire_bytes }, { nullptr, 0u }, ws_valid, { &hdec, 1u }, &hrep_p, 1u) != BOBCAT_OK || hdec != qin) {
@@ -1912,7 +1926,7 @@ int main(int argc, char **argv) {
         LLVMFuzzerTestOneInput(buf, (it & 3u) == 0u ? 16u : sizeof(buf));
     }
     verify_all_deep_counters(smoke ? "test_fuzz_c_api --smoke" : "test_fuzz_c_api");
-    std::printf("PASS: test_fuzz_c_api (%u 56/56-export deep+adversarial transactions, 0 crashes, 0 VTC leaks)\n",
+    std::printf("PASS: test_fuzz_c_api (%u 60/60-export deep+adversarial transactions, 0 crashes, 0 VTC leaks)\n",
                 iters);
     return 0;
 }

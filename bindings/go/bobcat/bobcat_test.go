@@ -1705,19 +1705,27 @@ func TestWave4PlanDiagGrayChase2CcsdsAndDminTail(t *testing.T) {
 		t.Fatal(err)
 	}
 	zero128 := make([]int16, 128)
+	zeroSyncRef := make([]int16, 32)
+	for i := range zeroSyncRef {
+		zeroSyncRef[i] = 2560
+	}
 	oOut := make([]byte, 8)
 	fillSentinel(oOut, 0xDD)
 	pol1 := bobcat.NewVerifyPolicy()
 	pol1.OddsBits = 12
-	if _, err := osdPlan.DecodeSoftOne(bobcat.Rx{Policy: pol1, Data: bobcat.LLRInt16(zero128)}, nil, ws, oOut); !errors.Is(err, bobcat.ErrRejectedUnverified) {
+	if _, err := osdPlan.DecodeSoftOne(bobcat.Rx{
+		Policy:    pol1,
+		Data:      bobcat.LLRInt16(zero128),
+		Reference: bobcat.LLRInt16(zeroSyncRef),
+	}, nil, ws, oOut); !errors.Is(err, bobcat.ErrRejectedUnverified) {
 		t.Fatalf("expected ErrRejectedUnverified on zero OSD LLRs, got %v", err)
 	}
 	if !allBytesEqual(oOut, 0xDD) {
 		t.Fatalf("VTC violation on rejected Plan.DecodeSoftOne")
 	}
 	sDiag, err := ws.SoftDiag()
-	if err != nil || sDiag.Verify.Accepted {
-		t.Fatalf("expected rejected SoftDiag, got (%+v, %v)", sDiag, err)
+	if err != nil || sDiag.Verify.Accepted || (sDiag.Verify.Flags&bobcat.VerifyFlagH0) == 0 {
+		t.Fatalf("expected rejected H0 SoftDiag, got (%+v, %v)", sDiag, err)
 	}
 	oLLR := encodeBitsToLLR16(oCW, 128, 2560)
 	for _, pos := range []int{2, 19, 44, 71, 99, 121} {
@@ -1789,4 +1797,367 @@ func TestWave4PlanDiagGrayChase2CcsdsAndDminTail(t *testing.T) {
 	if err != nil || !cRep.Verify.Accepted || !bytes.Equal(ccsdsOut, ccsdsMsg) {
 		t.Fatalf("unified ViterbiWavaDecode(TrellisCCSDSRS) failed: err=%v rep=%+v", err, cRep)
 	}
+}
+
+
+type cgocheckEmbeddedFrame struct {
+	Next   *cgocheckEmbeddedFrame
+	Tag    *int
+	Msg    [64]byte
+	CW     [64]byte
+	Dec    [64]byte
+	Mask   [64]byte
+	Gen    [16]byte
+	LLR16  [512]int16
+	Ref16  [64]int16
+	LLR8   [512]int8
+	Out8   [512]int8
+	VarQ24 [32]uint32
+}
+
+func TestWave4R2DminTail31v32AdsbPlanCloseRaceAndEmbeddedCgocheck(t *testing.T) {
+	ctx, err := bobcat.NewContext(bobcat.ISAAuto, bobcat.FlagExperimentalADSB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ctx.Close()
+
+	// 1. R1-P0-01 + R1-P1-04: DMIN_TAIL 31-vs-32 nonzero post-scale reference gate & geometry metadata
+	osdDminP := bobcat.OsdParams{
+		Profile: bobcat.OsdEBCH128,
+		Order:   2,
+		Flags:   bobcat.OsdFlagDminTail,
+	}
+	osdStockP := bobcat.OsdParams{
+		Profile: bobcat.OsdEBCH128,
+		Order:   2,
+	}
+	dminPlan, err := ctx.NewPlanOsd(osdDminP)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dminPlan.Close()
+	dminGeom := dminPlan.Geometry()
+	if dminGeom.MinLooks != 1 || (dminGeom.MandatoryChecks&bobcat.CheckSync) == 0 {
+		t.Fatalf("unexpected DMIN_TAIL geometry: %+v", dminGeom)
+	}
+
+	rsBatchPlan, err := ctx.NewPlanRs1b(bobcat.Rs1bParams{
+		N: 26, K: 9, Polynomial: 0x11D, FCR: 0, Prim: 1,
+		Basis: bobcat.BasisPoly, SoftMode: bobcat.RsGmdChase,
+	}, 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rsBatchPlan.Close()
+	if rsBatchPlan.Geometry().MinLooks != 3 {
+		t.Fatalf("expected multi-word RS1B Plan MinLooks=3, got %d", rsBatchPlan.Geometry().MinLooks)
+	}
+
+	ws, err := dminPlan.NewWorkspace()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ws.Close()
+
+	msg := []byte{0x5A, 0xC3, 0x19, 0xE7, 0x42, 0x8B, 0xD0, 0x6F}
+	cw := make([]byte, 16)
+	if err := dminPlan.Encode(msg, ws, cw); err != nil {
+		t.Fatal(err)
+	}
+	llrs := encodeBitsToLLR16(cw, 128, 2400)
+	for _, pos := range []int{2, 19, 47, 91} {
+		llrs[pos] = -llrs[pos] / 8
+	}
+	pol := bobcat.NewVerifyPolicy()
+	pol.Looks = dminGeom.MinLooks
+	pol.RequiredChecks = dminGeom.MandatoryChecks
+	pol.OddsBits = 8
+
+	// 31 zeros + 1 positive reference -> MUST be rejected (direct and Plan)
+	ref1 := make([]int16, 32)
+	ref1[0] = 2600
+	sentinel := make([]byte, 8)
+	fillSentinel(sentinel, 0xEE)
+	if _, err := ctx.OsdDecode(osdDminP, bobcat.Rx{
+		Policy: pol, Data: bobcat.LLRInt16(llrs), Reference: bobcat.LLRInt16(ref1),
+	}, ws, sentinel); !errors.Is(err, bobcat.ErrRejectedUnverified) {
+		t.Fatalf("expected ErrRejectedUnverified on 1/32 nonzero ref (direct), got %v", err)
+	}
+	if !allBytesEqual(sentinel, 0xEE) {
+		t.Fatalf("VTC destination mutated on 1/32 nonzero ref")
+	}
+	if _, err := dminPlan.DecodeSoftOne(bobcat.Rx{
+		Policy: pol, Data: bobcat.LLRInt16(llrs), Reference: bobcat.LLRInt16(ref1),
+	}, nil, ws, sentinel); !errors.Is(err, bobcat.ErrRejectedUnverified) {
+		t.Fatalf("expected ErrRejectedUnverified on 1/32 nonzero ref (Plan), got %v", err)
+	}
+
+	// 31 positive + 1 zero reference -> MUST also be rejected
+	ref31 := make([]int16, 32)
+	for i := 0; i < 31; i++ {
+		ref31[i] = 2600
+	}
+	if _, err := ctx.OsdDecode(osdDminP, bobcat.Rx{
+		Policy: pol, Data: bobcat.LLRInt16(llrs), Reference: bobcat.LLRInt16(ref31),
+	}, ws, sentinel); !errors.Is(err, bobcat.ErrRejectedUnverified) {
+		t.Fatalf("expected ErrRejectedUnverified on 31/32 nonzero ref (direct), got %v", err)
+	}
+	if _, err := dminPlan.DecodeSoftOne(bobcat.Rx{
+		Policy: pol, Data: bobcat.LLRInt16(llrs), Reference: bobcat.LLRInt16(ref31),
+	}, nil, ws, sentinel); !errors.Is(err, bobcat.ErrRejectedUnverified) {
+		t.Fatalf("expected ErrRejectedUnverified on 31/32 nonzero ref (Plan), got %v", err)
+	}
+	if !allBytesEqual(sentinel, 0xEE) {
+		t.Fatalf("VTC destination mutated on 31/32 nonzero ref")
+	}
+
+	// 32 positive references -> MUST be accepted with VerifyFlagExperimental
+	ref32 := make([]int16, 32)
+	for i := range ref32 {
+		ref32[i] = 2600
+	}
+	decDmin := make([]byte, 8)
+	repDmin, err := dminPlan.DecodeSoftOne(bobcat.Rx{
+		Policy: pol, Data: bobcat.LLRInt16(llrs), Reference: bobcat.LLRInt16(ref32),
+	}, nil, ws, decDmin)
+	if err != nil || !repDmin.Verify.Accepted || !bytes.Equal(decDmin, msg) {
+		t.Fatalf("32/32 nonzero ref DMIN_TAIL failed: err=%v rep=%+v", err, repDmin)
+	}
+	if (repDmin.Verify.Flags & bobcat.VerifyFlagExperimental) == 0 {
+		t.Fatalf("expected VerifyFlagExperimental on DMIN_TAIL result, flags=%#x", repDmin.Verify.Flags)
+	}
+	decStock := make([]byte, 8)
+	repStock, err := ctx.OsdDecode(osdStockP, bobcat.Rx{
+		Policy: pol, Data: bobcat.LLRInt16(llrs), Reference: bobcat.LLRInt16(ref32),
+	}, ws, decStock)
+	if err != nil || !bytes.Equal(decStock, msg) || repDmin.Verify.LogPostRatio < repStock.Verify.LogPostRatio {
+		t.Fatalf("stock OSD comparison failed: err=%v dmin=%d stock=%d",
+			err, repDmin.Verify.LogPostRatio, repStock.Verify.LogPostRatio)
+	}
+
+	// 2. R1-P1-08: Stale SoftDiag cleared after standalone Verify and after early validation failure
+	vNeed, err := bobcat.VerifyWorkspaceBytes(4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ws.Ensure(vNeed); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := dminPlan.DecodeSoftOne(bobcat.Rx{
+		Policy: pol, Data: bobcat.LLRInt16(llrs), Reference: bobcat.LLRInt16(ref31),
+	}, nil, ws, sentinel); !errors.Is(err, bobcat.ErrRejectedUnverified) {
+		t.Fatal(err)
+	}
+	if _, err := ws.SoftDiag(); err != nil {
+		t.Fatalf("expected SoftDiag after rejection, got %v", err)
+	}
+	vPol := bobcat.NewVerifyPolicy()
+	vPol.OddsBits = 19
+	vPol.Looks = 1
+	vEv := bobcat.Evidence{
+		Flags:       bobcat.VerifyFlagComplete,
+		OmittedHi:   bobcat.LogZero,
+		ReferenceLo: 1310720,
+	}
+	vCands := []bobcat.Candidate{
+		{LogMassLo: 0, LogMassHi: 0, Index: 0, Checked: bobcat.CheckReencode},
+		{LogMassLo: -1310720, LogMassHi: -1310720, Index: 1, Checked: bobcat.CheckReencode},
+	}
+	vRes, err := ctx.Verify(vPol, vEv, vCands, ws)
+	if err != nil || !vRes.Accepted {
+		t.Fatalf("Verify failed: err=%v res=%+v", err, vRes)
+	}
+	if _, err := ws.SoftDiag(); !errors.Is(err, bobcat.ErrBadState) {
+		t.Fatalf("expected SoftDiag cleared after standalone Verify, got %v", err)
+	}
+
+	if _, err := dminPlan.DecodeSoftOne(bobcat.Rx{
+		Policy: pol, Data: bobcat.LLRInt16(llrs), Reference: bobcat.LLRInt16(ref31),
+	}, nil, ws, sentinel); !errors.Is(err, bobcat.ErrRejectedUnverified) {
+		t.Fatal(err)
+	}
+	if _, err := ws.SoftDiag(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := dminPlan.DecodeAdsb(bobcat.Rx{
+		Policy: pol, Data: bobcat.LLRInt16(llrs), Reference: bobcat.LLRInt16(ref32),
+	}, make([]int16, 112), ws, sentinel); !errors.Is(err, bobcat.ErrInvalidArg) {
+		t.Fatalf("expected ErrInvalidArg on wrong-codec DecodeAdsb, got %v", err)
+	}
+	if _, err := ws.SoftDiag(); !errors.Is(err, bobcat.ErrBadState) {
+		t.Fatalf("expected SoftDiag cleared after early validation error, got %v", err)
+	}
+
+	// 3. R1-P1-01: Compiled ADS-B Plan DecodedBytes() == 14 round-trip
+	adsbP := bobcat.AdsbParams{
+		Flags:        bobcat.FlagExperimentalADSB,
+		KnownAddress: bobcat.NoIndex,
+		BurstStart:   bobcat.NoIndex,
+	}
+	adsbPlan, err := ctx.NewPlanAdsb(adsbP)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer adsbPlan.Close()
+	adsbGeom := adsbPlan.Geometry()
+	if adsbGeom.DataBytes != 11 || adsbGeom.WireBytes != 14 || adsbGeom.DecodedBytes() != 14 {
+		t.Fatalf("unexpected ADS-B plan geometry: %+v decoded=%d", adsbGeom, adsbGeom.DecodedBytes())
+	}
+	adsbWS, err := adsbPlan.NewWorkspace()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer adsbWS.Close()
+	adsbPay := []byte{0x8D, 0xAB, 0xCD, 0xEF, 0x58, 0xC3, 0x82, 0xD6, 0x90, 0xC8, 0xAC}
+	adsbWire := make([]byte, adsbGeom.WireBytes)
+	if err := adsbPlan.Encode(adsbPay, adsbWS, adsbWire); err != nil {
+		t.Fatal(err)
+	}
+	adsbLLR := encodeBitsToLLR16(adsbWire, 112, 3200)
+	adsbSums := make([]int16, 112)
+	adsbAuxBytes := make([]byte, 112*2)
+	for i := range adsbSums {
+		adsbSums[i] = 3200
+		u := uint16(3200)
+		adsbAuxBytes[i*2] = byte(u)
+		adsbAuxBytes[i*2+1] = byte(u >> 8)
+	}
+	adsbPol := bobcat.NewVerifyPolicy()
+	adsbPol.Looks = adsbGeom.MinLooks
+	adsbPol.FaBits = 24
+	adsbPol.RequiredChecks = adsbGeom.MandatoryChecks
+	adsbPol.OddsBits = 10
+	adsbRx := bobcat.Rx{
+		Policy:    adsbPol,
+		Data:      bobcat.LLRInt16(adsbLLR),
+		Reference: bobcat.LLRInt16(ref32),
+	}
+	adsbOut1 := make([]byte, adsbGeom.DecodedBytes())
+	adsbRep1, err := adsbPlan.DecodeAdsb(adsbRx, adsbSums, adsbWS, adsbOut1)
+	if err != nil || !adsbRep1.Verify.Accepted || !bytes.Equal(adsbOut1, adsbWire) {
+		t.Fatalf("Plan.DecodeAdsb failed: err=%v rep=%+v", err, adsbRep1)
+	}
+	adsbOut2 := make([]byte, adsbGeom.DecodedBytes())
+	adsbReps2 := make([]bobcat.SoftResult, 1)
+	if err := adsbPlan.DecodeSoft(adsbRx, adsbAuxBytes, adsbWS, adsbOut2, adsbReps2); err != nil {
+		t.Fatalf("Plan.DecodeSoft(ADSB) failed: %v", err)
+	}
+	if !adsbReps2[0].Verify.Accepted || !bytes.Equal(adsbOut2, adsbWire) {
+		t.Fatalf("Plan.DecodeSoft(ADSB) output mismatch")
+	}
+
+	// 4. R1-P0-04: Concurrent batch-1 Plan.DecodeSoft + Plan.Close race test (zero deadlock)
+	rxClean := bobcat.Rx{
+		Policy:    pol,
+		Data:      bobcat.LLRInt16(llrs),
+		Reference: bobcat.LLRInt16(ref32),
+	}
+	for round := 0; round < 24; round++ {
+		racePlan, err := ctx.NewPlanOsd(osdDminP)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var wg sync.WaitGroup
+		const workers = 4
+		wg.Add(workers + 1)
+		start := make(chan struct{})
+		for g := 0; g < workers; g++ {
+			go func() {
+				defer wg.Done()
+				localWS, wErr := bobcat.NewWorkspace(dminGeom.WorkspaceBytes)
+				if wErr != nil {
+					t.Error(wErr)
+					return
+				}
+				defer localWS.Close()
+				outBuf := make([]byte, 8)
+				reps := make([]bobcat.SoftResult, 1)
+				<-start
+				for it := 0; it < 20; it++ {
+					dErr := racePlan.DecodeSoft(rxClean, nil, localWS, outBuf, reps)
+					if dErr != nil && !errors.Is(dErr, bobcat.ErrBadState) {
+						t.Errorf("unexpected concurrent DecodeSoft err: %v", dErr)
+						return
+					}
+				}
+			}()
+		}
+		go func() {
+			defer wg.Done()
+			<-start
+			runtime.Gosched()
+			racePlan.Close()
+		}()
+		close(start)
+		wg.Wait()
+	}
+
+	// 5. R1-P1-15: Embedded arrays inside pointer-bearing Go heap struct under GOEXPERIMENT=cgocheck2
+	tagVal := 42
+	peer := &cgocheckEmbeddedFrame{Tag: &tagVal}
+	holder := &cgocheckEmbeddedFrame{Next: peer, Tag: &tagVal}
+	peer.Next = holder // cyclic unpinned Go heap pointers inside both enclosing structs!
+
+	copy(holder.Msg[:8], msg)
+	for i := range holder.Ref16 {
+		holder.Ref16[i] = 2600
+	}
+	if err := dminPlan.Encode(holder.Msg[:8], ws, holder.CW[:16]); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 128; i++ {
+		if getBitMSB(holder.CW[:16], i) == 0 {
+			holder.LLR16[i] = 2600
+		} else {
+			holder.LLR16[i] = -2600
+		}
+	}
+	embReps := make([]bobcat.SoftResult, 1)
+	if err := dminPlan.DecodeSoft(bobcat.Rx{
+		Policy:    pol,
+		Data:      bobcat.LLRInt16(holder.LLR16[:128]),
+		Reference: bobcat.LLRInt16(holder.Ref16[:32]),
+	}, nil, ws, holder.Dec[:8], embReps); err != nil {
+		t.Fatalf("embedded-array Plan.DecodeSoft failed: %v", err)
+	}
+	if !bytes.Equal(holder.Dec[:8], msg) {
+		t.Fatalf("embedded-array Plan.DecodeSoft mismatch")
+	}
+
+	// Custom OSD generator slice backed by holder.Gen + Quantize + LlrAccumulate + VaraHfQrn
+	for r := 0; r < 8; r++ {
+		holder.Gen[r*2] = byte(1 << uint(7-r))
+		holder.Gen[r*2+1] = byte(1 << uint(7-r))
+	}
+	custPlan, err := ctx.NewPlanOsd(bobcat.OsdParams{
+		Profile:   bobcat.OsdCustom,
+		Order:     1,
+		N:         16,
+		K:         8,
+		Generator: holder.Gen[:16],
+	})
+	if err != nil {
+		t.Fatalf("embedded-array custom NewPlanOsd failed: %v", err)
+	}
+	custPlan.Close()
+
+	if err := ctx.QuantizeInt8(bobcat.NewChannelModel(), holder.LLR16[:32], holder.Out8[:32]); err != nil {
+		t.Fatalf("embedded-array QuantizeInt8 failed: %v", err)
+	}
+	if err := ctx.QuantizeInt16(bobcat.NewChannelModel(), holder.LLR16[:32], holder.LLR16[64:96]); err != nil {
+		t.Fatalf("embedded-array QuantizeInt16 failed: %v", err)
+	}
+	if err := ctx.LlrAccumulate(holder.LLR16[128:160], holder.Out8[:32], holder.Mask[:32], 2); err != nil {
+		t.Fatalf("embedded-array LlrAccumulate failed: %v", err)
+	}
+	if err := ctx.LlrFinalizeInt8(holder.LLR16[128:160], holder.LLR8[:32]); err != nil {
+		t.Fatalf("embedded-array LlrFinalizeInt8 failed: %v", err)
+	}
+	qrnP := bobcat.QrnParams{Symbols: 4, Tones: 8, Pilots: 5, FloorQ24: 65536, NominalQ24: 16777216}
+	if err := ctx.VaraHfQrn(qrnP, holder.LLR16[:20], holder.LLR16[32:64], holder.VarQ24[:4], holder.LLR16[200:232]); err != nil {
+		t.Fatalf("embedded-array VaraHfQrn failed: %v", err)
+	}
+	runtime.KeepAlive(holder)
+	runtime.KeepAlive(peer)
 }

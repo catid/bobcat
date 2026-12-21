@@ -7,6 +7,7 @@ import "C"
 
 import (
 	"runtime"
+	"unsafe"
 )
 
 // Convolutional termination, trellis profile, and line-code constants.
@@ -96,6 +97,7 @@ func (c *Context) ViterbiWavaEncode(
 	if c == nil || c.state == nil || ws == nil || ws.state == nil {
 		return ErrBadState
 	}
+	ws.invalidateDiag()
 	if len(data) == 0 {
 		return ErrInvalidArg
 	}
@@ -113,14 +115,14 @@ func (c *Context) ViterbiWavaEncode(
 	wst.mu.Lock()
 	defer wst.mu.Unlock()
 	defer runtime.KeepAlive(wst)
-	if err := wst.ensureOpenLocked(); err != nil {
+	if err := wst.prepareUseLocked(); err != nil {
 		return err
 	}
 
-	inPtr, inBytes := byteSliceRaw(data)
-	outPtr, outBytes := byteSliceRaw(coded)
+	inBuf, inBytes := byteSliceForCgo(data)
+	outBuf, outBytes := byteSliceForCgo(coded)
 	err := checkStatus(C.bobcat_go_viterbi_wava_encode(
-		cst.raw, p.toC(), inPtr, inBytes, wst.ptr, wst.bytes, outPtr, outBytes,
+		cst.raw, p.toC(), unsafe.Pointer(&inBuf[0]), inBytes, wst.ptr, wst.bytes, unsafe.Pointer(&outBuf[0]), outBytes,
 	))
 	runtime.KeepAlive(data)
 	runtime.KeepAlive(coded)
@@ -139,11 +141,12 @@ func (c *Context) ViterbiWavaDecode(
 	if c == nil || c.state == nil || ws == nil || ws.state == nil {
 		return SoftResult{}, ErrBadState
 	}
-	dataPtr, dataCount, dataWidth, err := rx.Data.raw()
+	ws.invalidateDiag()
+	dataBuf, dataCount, dataWidth, err := rx.Data.sliceForCgo()
 	if err != nil || dataCount == 0 {
 		return SoftResult{}, ErrInvalidArg
 	}
-	refPtr, refCount, refWidth, err := rx.Reference.raw()
+	refBuf, refCount, refWidth, err := rx.Reference.sliceForCgo()
 	if err != nil {
 		return SoftResult{}, ErrInvalidArg
 	}
@@ -161,16 +164,16 @@ func (c *Context) ViterbiWavaDecode(
 	wst.mu.Lock()
 	defer wst.mu.Unlock()
 	defer runtime.KeepAlive(wst)
-	if err := wst.ensureOpenLocked(); err != nil {
+	if err := wst.prepareUseLocked(); err != nil {
 		return SoftResult{}, err
 	}
 
-	outPtr, outBytes := byteSliceRaw(data)
+	outBuf, outBytes := byteSliceForCgo(data)
 	res := C.bobcat_go_viterbi_wava_decode(
 		cst.raw, p.toC(), rx.Policy.toC(),
-		dataPtr, dataCount, dataWidth,
-		refPtr, refCount, refWidth,
-		wst.ptr, wst.bytes, outPtr, outBytes,
+		unsafe.Pointer(&dataBuf[0]), dataCount, dataWidth,
+		unsafe.Pointer(&refBuf[0]), refCount, refWidth,
+		wst.ptr, wst.bytes, unsafe.Pointer(&outBuf[0]), outBytes,
 	)
 	rx.Data.keepAlive()
 	rx.Reference.keepAlive()
@@ -202,14 +205,15 @@ func (c *Context) MlseDecode(
 	if c == nil || c.state == nil || ws == nil || ws.state == nil {
 		return SoftResult{}, ErrBadState
 	}
+	ws.invalidateDiag()
 	if p.DataBits == 0 {
 		return SoftResult{}, ErrInvalidArg
 	}
-	dataPtr, dataCount, dataWidth, err := rx.Data.raw()
+	dataBuf, dataCount, dataWidth, err := rx.Data.sliceForCgo()
 	if err != nil || int(dataCount) != int(p.DataBits)*2 {
 		return SoftResult{}, ErrInvalidArg
 	}
-	refPtr, refCount, refWidth, err := rx.Reference.raw()
+	refBuf, refCount, refWidth, err := rx.Reference.sliceForCgo()
 	if err != nil {
 		return SoftResult{}, ErrInvalidArg
 	}
@@ -227,16 +231,16 @@ func (c *Context) MlseDecode(
 	wst.mu.Lock()
 	defer wst.mu.Unlock()
 	defer runtime.KeepAlive(wst)
-	if err := wst.ensureOpenLocked(); err != nil {
+	if err := wst.prepareUseLocked(); err != nil {
 		return SoftResult{}, err
 	}
 
-	outPtr, outBytes := byteSliceRaw(data)
+	outBuf, outBytes := byteSliceForCgo(data)
 	res := C.bobcat_go_mlse_decode(
 		cst.raw, p.toC(), rx.Policy.toC(),
-		dataPtr, dataCount, dataWidth,
-		refPtr, refCount, refWidth,
-		wst.ptr, wst.bytes, outPtr, outBytes,
+		unsafe.Pointer(&dataBuf[0]), dataCount, dataWidth,
+		unsafe.Pointer(&refBuf[0]), refCount, refWidth,
+		wst.ptr, wst.bytes, unsafe.Pointer(&outBuf[0]), outBytes,
 	)
 	rx.Data.keepAlive()
 	rx.Reference.keepAlive()

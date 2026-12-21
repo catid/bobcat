@@ -2344,38 +2344,40 @@
     112u, 555u, 774u, 349u, 459u, 912u, 701u, 230u, 758u, 173u, 384u, 987u, 845u, 278u, 59u, 608u,
 };
 [[maybe_unused]] static constexpr uint8_t kTrellisBt15Order[15] = {
-    14u, 12u, 10u, 9u, 13u, 6u, 11u, 4u, 8u, 5u, 3u, 7u, 2u, 1u, 0u,
+    13u, 14u, 5u, 0u, 10u, 1u, 8u, 7u, 11u, 6u, 12u, 9u, 3u, 2u, 4u,
 };
 [[maybe_unused]] static constexpr uint16_t kTrellisBt15HPerm[15] = {
-    0x001u, 0x004u, 0x010u, 0x015u, 0x002u, 0x016u, 0x008u, 0x007u, 0x01fu, 0x019u, 0x00eu, 0x00bu,
-    0x01cu, 0x00du, 0x01au,
+    0x002u, 0x001u, 0x019u, 0x01au, 0x010u, 0x00du, 0x01fu, 0x00bu, 0x008u, 0x016u, 0x004u, 0x015u,
+    0x00eu, 0x01cu, 0x007u,
 };
 [[maybe_unused]] static constexpr uint16_t kTrellisBt15ELeft[5] = {
-    0x001u, 0x004u, 0x010u, 0x002u, 0x008u,
+    0x002u, 0x001u, 0x019u, 0x010u, 0x00du,
 };
 [[maybe_unused]] static constexpr uint16_t kTrellisBt15ERight[5] = {
-    0x01au, 0x00du, 0x01cu, 0x00eu, 0x007u,
+    0x007u, 0x01cu, 0x00eu, 0x004u, 0x008u,
 };
 [[maybe_unused]] static constexpr uint16_t kTrellisBt15CutSizes[16] = {
-    1u, 2u, 4u, 8u, 8u, 16u, 16u, 32u, 16u, 16u, 16u, 8u, 8u, 4u, 2u, 1u,
+    1u, 2u, 4u, 8u, 8u, 16u, 32u, 32u, 32u, 16u, 16u, 8u, 8u, 4u, 2u, 1u,
 };
 [[maybe_unused]] static constexpr uint8_t kTrellisBt15StepOps[15] = {
-    0u, 0u, 0u, 1u, 0u, 1u, 0u, 3u, 1u, 1u, 2u, 1u, 2u, 2u, 2u,
+    0u, 0u, 0u, 1u, 0u, 0u, 3u, 1u, 2u, 1u, 2u, 1u, 2u, 2u, 2u,
 };
 [[maybe_unused]] static constexpr uint16_t kTrellisBt15StepCurSz[15] = {
-    1u, 2u, 4u, 8u, 8u, 16u, 16u, 32u, 16u, 16u, 16u, 8u, 8u, 4u, 2u,
+    1u, 2u, 4u, 8u, 8u, 16u, 32u, 32u, 32u, 16u, 16u, 8u, 8u, 4u, 2u,
 };
 [[maybe_unused]] static constexpr uint16_t kTrellisBt15StepNxtSz[15] = {
-    2u, 4u, 8u, 8u, 16u, 16u, 32u, 16u, 16u, 16u, 8u, 8u, 4u, 2u, 1u,
+    2u, 4u, 8u, 8u, 16u, 32u, 32u, 32u, 16u, 16u, 8u, 8u, 4u, 2u, 1u,
 };
 [[maybe_unused]] static constexpr uint16_t kTrellisBt15StepDelta[15] = {
-    0u, 0u, 0u, 7u, 0u, 14u, 0u, 0u, 14u, 11u, 0u, 7u, 0u, 0u, 0u,
+    0u, 0u, 0u, 7u, 0u, 0u, 0u, 25u, 0u, 14u, 0u, 7u, 0u, 0u, 0u,
 };
-[[maybe_unused]] static constexpr uint16_t kTrellisBt15BridgeSrc0[16] = {
-    0u, 28u, 19u, 15u, 22u, 10u, 5u, 25u, 26u, 6u, 9u, 21u, 12u, 16u, 31u, 3u,
+[[maybe_unused]] static constexpr uint16_t kTrellisBt15BridgeSrc0[32] = {
+    0u, 31u, 26u, 5u, 19u, 12u, 9u, 22u, 28u, 3u, 6u, 25u, 15u, 16u, 21u, 10u,
+    14u, 17u, 20u, 11u, 29u, 2u, 7u, 24u, 18u, 13u, 8u, 23u, 1u, 30u, 27u, 4u,
 };
-[[maybe_unused]] static constexpr uint16_t kTrellisBt15BridgeSrc1[16] = {
-    11u, 23u, 24u, 4u, 29u, 1u, 14u, 18u, 17u, 13u, 2u, 30u, 7u, 27u, 20u, 8u,
+[[maybe_unused]] static constexpr uint16_t kTrellisBt15BridgeSrc1[32] = {
+    25u, 6u, 3u, 28u, 10u, 21u, 16u, 15u, 5u, 26u, 31u, 0u, 22u, 9u, 12u, 19u,
+    23u, 8u, 13u, 18u, 4u, 27u, 30u, 1u, 11u, 20u, 17u, 14u, 24u, 7u, 2u, 29u,
 };
 [[maybe_unused]] static constexpr uint8_t kTrellisTc63Order[63] = {
     0u, 1u, 2u, 3u, 4u, 5u, 6u, 7u, 8u, 9u, 10u, 11u, 12u, 13u, 14u, 15u,

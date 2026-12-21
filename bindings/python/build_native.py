@@ -34,6 +34,8 @@ _BANNED_FLAG_PREFIXES = (
     "-Ofast",
 )
 
+_NON_RELEASE_CONFIG_DIRS = frozenset({"debug", "relwithdebinfo", "minsizerel", "cmakefiles"})
+
 
 def resolve_csrc_root() -> pathlib.Path:
     staged = HERE / "_csrc"
@@ -66,6 +68,22 @@ def clean_cmake_env() -> dict[str, str]:
     return env
 
 
+def _split_compiler_env(env: dict[str, str], env_var: str, cmake_compiler_var: str, cmake_launcher_var: str) -> list[str]:
+    raw = env.get(env_var, "").strip()
+    if not raw or pathlib.Path(raw).exists():
+        return []
+    toks = shlex.split(raw, posix=(os.name != "nt"))
+    if len(toks) <= 1:
+        return []
+    env.pop(env_var, None)
+    launcher = ";".join(toks[:-1])
+    compiler = toks[-1]
+    return [
+        f"-D{cmake_launcher_var}={launcher}",
+        f"-D{cmake_compiler_var}={compiler}",
+    ]
+
+
 def shared_lib_filename() -> str:
     if sys.platform == "darwin":
         return "_libbobcat.dylib"
@@ -81,15 +99,39 @@ def _find_cmake_shared_output(build_dir: pathlib.Path) -> pathlib.Path:
         names = ("bobcat.dll", "libbobcat.dll")
     else:
         names = ("libbobcat.so",)
+
+    # Prefer exact Release subdirectory (multi-config generators) and direct build root (single-config).
+    for sub in (
+        build_dir / "Release",
+        build_dir / "bin" / "Release",
+        build_dir / "lib" / "Release",
+        build_dir,
+        build_dir / "bin",
+        build_dir / "lib",
+    ):
+        for name in names:
+            cand = sub / name
+            if cand.is_file():
+                return cand
+
+    # Fallback scan strictly excluding non-Release configurations and CMake scratch dirs.
+    release_matches: list[pathlib.Path] = []
     for name in names:
-        direct = build_dir / name
-        if direct.is_file():
-            return direct
-    for name in names:
-        matches = sorted(build_dir.rglob(name))
-        if matches:
-            return matches[0]
-    raise FileNotFoundError(f"Built Bobcat shared library not found under {build_dir}")
+        for cand in sorted(build_dir.rglob(name)):
+            if not cand.is_file():
+                continue
+            rel_parts = {p.lower() for p in cand.relative_to(build_dir).parts[:-1]}
+            if rel_parts & _NON_RELEASE_CONFIG_DIRS:
+                continue
+            release_matches.append(cand)
+    if len(release_matches) == 1:
+        return release_matches[0]
+    if len(release_matches) > 1:
+        exact_rel = [p for p in release_matches if "release" in {x.lower() for x in p.relative_to(build_dir).parts[:-1]}]
+        if len(exact_rel) == 1:
+            return exact_rel[0]
+        raise RuntimeError(f"Ambiguous Bobcat shared library outputs under {build_dir}: {release_matches}")
+    raise FileNotFoundError(f"Built Release Bobcat shared library not found under {build_dir}")
 
 
 def build_shared_lib(
@@ -105,6 +147,23 @@ def build_shared_lib(
     odir.mkdir(parents=True, exist_ok=True)
 
     env = clean_cmake_env()
+    extra_cmake_defs: list[str] = []
+    extra_cmake_defs.extend(_split_compiler_env(env, "CC", "CMAKE_C_COMPILER", "CMAKE_C_COMPILER_LAUNCHER"))
+    extra_cmake_defs.extend(_split_compiler_env(env, "CXX", "CMAKE_CXX_COMPILER", "CMAKE_CXX_COMPILER_LAUNCHER"))
+
+    if os.name == "nt" and "CC" not in env and "CXX" not in env and not extra_cmake_defs:
+        clang_cl = shutil.which("clang-cl")
+        if clang_cl and not (bdir / "CMakeCache.txt").exists():
+            if shutil.which("ninja"):
+                extra_cmake_defs.extend([
+                    "-G",
+                    "Ninja",
+                    f"-DCMAKE_C_COMPILER={clang_cl}",
+                    f"-DCMAKE_CXX_COMPILER={clang_cl}",
+                ])
+            elif "CMAKE_GENERATOR" not in env:
+                extra_cmake_defs.extend(["-T", "ClangCL"])
+
     cfg_cmd = [
         "cmake",
         "-S",
@@ -114,6 +173,7 @@ def build_shared_lib(
         "-DCMAKE_BUILD_TYPE=Release",
         "-DBOBCAT_BUILD_SHARED=ON",
         "-DBOBCAT_BUILD_TESTS=OFF",
+        *extra_cmake_defs,
     ]
     subprocess.run(cfg_cmd, env=env, check=True)
 
@@ -127,6 +187,8 @@ def build_shared_lib(
         "cmake",
         "--build",
         str(bdir),
+        "--config",
+        "Release",
         "--target",
         "bobcat_shared",
         "-j",

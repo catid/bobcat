@@ -92,6 +92,7 @@ ALLOWED_FIXED_PP_MACROS: Set[str] = {
     "__STDC_HOSTED__",
     "__GNUC__",
     "__clang__",
+    "_MSC_VER",
     "__cplusplus",
     "__BYTE_ORDER__",
     "__ORDER_LITTLE_ENDIAN__",
@@ -979,9 +980,10 @@ CPP_CALLGRAPH_KEYWORDS: Set[str] = {
 }
 
 
-def _parse_c_field_stmt_lp64(
+def _parse_c_field_stmt_abi(
     s: str,
     known_types: Dict[str, Tuple[int, int]],
+    ptr_size: int,
     ctx_label: str,
 ) -> Tuple[List[Tuple[str, int, int, int]], List[str]]:
     """Parse one semicolon-delimited C struct field declaration on LP64 without dropping multi-pointer declarators."""
@@ -1004,7 +1006,7 @@ def _parse_c_field_stmt_lp64(
         return [], [f"{ctx_label}: empty declarator in '{s}'"]
     for raw_d in raw_decls:
         if raw_d.startswith("*"):
-            f_size, f_align = 8, 8
+            f_size, f_align = ptr_size, ptr_size
             decl_core = re.sub(r"^(?:\*\s*(?:const\s+)?)+", "", raw_d).strip()
         else:
             if "*" in raw_d:
@@ -1023,10 +1025,25 @@ def _parse_c_field_stmt_lp64(
     return out, errs
 
 
-def parse_bobcat_h_structs_lp64(hdr_clean: str) -> Tuple[Dict[str, Dict[str, Any]], List[str]]:
+def _parse_c_field_stmt_lp64(
+    s: str,
+    known_types: Dict[str, Tuple[int, int]],
+    ctx_label: str,
+) -> Tuple[List[Tuple[str, int, int, int]], List[str]]:
+    return _parse_c_field_stmt_abi(s, known_types, 8, ctx_label)
+
+
+def parse_bobcat_h_structs_abi(
+    hdr_clean: str, ptr_size: int, u64_align: int
+) -> Tuple[Dict[str, Dict[str, Any]], List[str]]:
     parsed: Dict[str, Dict[str, Any]] = {}
     errs: List[str] = []
     known_types: Dict[str, Tuple[int, int]] = dict(PRIMITIVE_LP64_LAYOUT)
+    known_types["uint64_t"] = (8, u64_align)
+    known_types["int64_t"] = (8, u64_align)
+    known_types["size_t"] = (ptr_size, ptr_size)
+    known_types["uintptr_t"] = (ptr_size, ptr_size)
+    known_types["ptrdiff_t"] = (ptr_size, ptr_size)
     for m in re.finditer(
         r"typedef\s+struct\s+[A-Za-z0-9_]*\s*\{([^}]*)\}\s*([A-Za-z0-9_]+)\s*;",
         hdr_clean,
@@ -1040,7 +1057,9 @@ def parse_bobcat_h_structs_lp64(hdr_clean: str) -> Tuple[Dict[str, Dict[str, Any
             s = " ".join(stmt.strip().split())
             if not s:
                 continue
-            fields, ferrs = _parse_c_field_stmt_lp64(s, known_types, f"include/bobcat/bobcat.h ({sname})")
+            fields, ferrs = _parse_c_field_stmt_abi(
+                s, known_types, ptr_size, f"include/bobcat/bobcat.h ({sname})"
+            )
             errs.extend(ferrs)
             for fname, f_size, f_align, arr_n in fields:
                 off = (off + f_align - 1) & ~(f_align - 1)
@@ -1050,12 +1069,20 @@ def parse_bobcat_h_structs_lp64(hdr_clean: str) -> Tuple[Dict[str, Dict[str, Any
                     max_align = f_align
         total_sz = (off + max_align - 1) & ~(max_align - 1)
         parsed[sname] = {
-            "alignof_lp64": max_align,
+            "alignof": max_align,
             "offsets": offsets,
-            "sizeof_lp64": total_sz,
+            "sizeof": total_sz,
         }
         known_types[sname] = (total_sz, max_align)
     return parsed, errs
+
+
+def parse_bobcat_h_structs_lp64(hdr_clean: str) -> Tuple[Dict[str, Dict[str, Any]], List[str]]:
+    raw, errs = parse_bobcat_h_structs_abi(hdr_clean, 8, 8)
+    return {
+        k: {"alignof_lp64": v["alignof"], "offsets": v["offsets"], "sizeof_lp64": v["sizeof"]}
+        for k, v in raw.items()
+    }, errs
 
 
 def _find_matching_close_paren(s: str, open_idx: int) -> int:
@@ -1064,6 +1091,18 @@ def _find_matching_close_paren(s: str, open_idx: int) -> int:
         if s[i] == "(":
             depth += 1
         elif s[i] == ")":
+            depth -= 1
+            if depth == 0:
+                return i
+    return -1
+
+
+def _find_matching_brace(s: str, open_idx: int) -> int:
+    depth = 0
+    for i in range(open_idx, len(s)):
+        if s[i] == "{":
+            depth += 1
+        elif s[i] == "}":
             depth -= 1
             if depth == 0:
                 return i
@@ -1586,8 +1625,12 @@ def check_source_map(files: Dict[str, str]) -> List[str]:
         if layout.get("abi_version") != 0x00010000:
             errors.append("abi/layout.json: abi_version != 0x00010000")
         enums_l = layout.get("enums", {})
-        if enums_l.get("bobcat_status_t") != 4 or enums_l.get("bobcat_isa_t") != 4:
-            errors.append("abi/layout.json: public enums must be 4 bytes")
+        if (
+            enums_l.get("bobcat_status_t") != 4
+            or enums_l.get("bobcat_isa_t") != 4
+            or enums_l.get("bobcat_codec_t") != 4
+        ):
+            errors.append("abi/layout.json: public enums (status/isa/codec) must all be 4 bytes")
         layout_structs = layout.get("structs", {})
         if len(layout_structs) != 28:
             errors.append(f"abi/layout.json: expected 28 public structs, got {len(layout_structs)}")
@@ -1610,6 +1653,25 @@ def check_source_map(files: Dict[str, str]) -> List[str]:
                         f"abi/layout.json layout drift on '{st_k}': "
                         f"bobcat.h={got_info} != layout.json={exp_info}"
                     )
+        for ilp_key, ptr_sz, u64_al in (
+            ("structs_ilp32_align4", 4, 4),
+            ("structs_ilp32_align8", 4, 8),
+        ):
+            ilp_expected = layout.get(ilp_key, {})
+            if len(ilp_expected) != 28:
+                errors.append(f"abi/layout.json: {ilp_key} must contain 28 structs, got {len(ilp_expected)}")
+                continue
+            ilp_got, ilp_errs = parse_bobcat_h_structs_abi(hdr_clean, ptr_sz, u64_al)
+            errors.extend(ilp_errs)
+            if set(ilp_got.keys()) != set(ilp_expected.keys()):
+                errors.append(f"abi/layout.json {ilp_key} struct set mismatch vs bobcat.h")
+            else:
+                for st_k, exp_info in sorted(ilp_expected.items()):
+                    if ilp_got[st_k] != exp_info:
+                        errors.append(
+                            f"abi/layout.json {ilp_key} drift on '{st_k}': "
+                            f"bobcat.h={ilp_got[st_k]} != layout.json={exp_info}"
+                        )
     except Exception as exc:
         errors.append(f"abi/layout.json: invalid JSON: {exc}")
 
@@ -2059,6 +2121,105 @@ def check_source_map(files: Dict[str, str]) -> List[str]:
                     f"Declared internal_caller '{req_caller}' for '{st_name}::{slot_name}' is not transitively reachable from public_roots {pub_roots}"
                 )
 
+    # 5b. Required production TUs in CMakeLists.txt & compiled plan public roots (R1-P0-13)
+    req_prod_tus = list(reach.get("required_production_tus", []))
+    cmake_src_all = files["CMakeLists.txt"] + "\n" + "\n".join(
+        v for k, v in sorted(files.items()) if k.endswith(".cmake")
+    )
+    for req_tu in req_prod_tus:
+        if req_tu not in files:
+            errors.append(f"MISSING PRODUCTION TU: '{req_tu}' is missing from source tree")
+        if req_tu not in cmake_src_all:
+            errors.append(f"UNWIRED PRODUCTION TU: '{req_tu}' is not referenced in CMakeLists.txt / *.cmake")
+    for plan_sym in (
+        "bobcat_plan_storage_bytes",
+        "bobcat_plan_init",
+        "bobcat_plan_geometry",
+        "bobcat_plan_encode",
+        "bobcat_plan_decode",
+        "bobcat_plan_decode_soft",
+    ):
+        p_nids = cg_public_roots.get(plan_sym, [])
+        if len(p_nids) != 1 or cg_nodes[p_nids[0]][0] != "src/core/plan.cpp":
+            errors.append(
+                f"MISSING PLAN EXPORT DEFINITION: '{plan_sym}' must be defined in src/core/plan.cpp"
+            )
+
+    # 5c. Specialized hot-path reachability checks (conv_acs_k7_u16_avx512 & VARA k=128 affine rescue; R1-P0-13)
+    for sp in reach.get("specialized_paths", []):
+        sp_name = str(sp.get("name", ""))
+        sp_kind = str(sp.get("kind", ""))
+        sp_file = str(sp.get("file", ""))
+        callee_fn = str(sp.get("callee_function", ""))
+        guard_toks = list(sp.get("required_guard_tokens", []))
+        if sp_file not in files:
+            errors.append(f"SPECIALIZED PATH '{sp_name}': missing file '{sp_file}'")
+            continue
+        sp_clean = strip_c_comments_and_strings(files[sp_file])
+        if sp_kind == "header_fastpath":
+            caller_fn = str(sp.get("caller_function", ""))
+            m_caller = re.search(rf"\b{re.escape(caller_fn)}\s*\([^)]*\)[^{{;]*\{{", sp_clean, flags=re.S)
+            if not m_caller:
+                errors.append(f"SPECIALIZED PATH '{sp_name}': caller '{caller_fn}' missing in {sp_file}")
+                continue
+            b_end = _find_matching_brace(sp_clean, m_caller.end() - 1)
+            caller_body = sp_clean[m_caller.end():b_end] if b_end > m_caller.end() else ""
+            if not re.search(rf"\b{re.escape(callee_fn)}\s*\(", sp_clean[:m_caller.start()]):
+                errors.append(f"SPECIALIZED PATH '{sp_name}': definition '{callee_fn}' missing in {sp_file}")
+            m_call = re.search(rf"\b{re.escape(callee_fn)}\s*\(", caller_body)
+            if not m_call:
+                errors.append(f"UNREACHABLE SPECIALIZED PATH '{sp_name}': '{caller_fn}' does not call '{callee_fn}'")
+                continue
+            pre_ctx = caller_body[max(0, m_call.start() - 1200):m_call.start()]
+            if re.search(r"\bif\s*\(\s*(?:false|0u?)\s*(?:&&|\))", pre_ctx) or re.search(r"&&\s*(?:false|0u?)\b", pre_ctx):
+                errors.append(f"UNREACHABLE SPECIALIZED PATH '{sp_name}': constant-false guard before '{callee_fn}'")
+            for gtok in guard_toks:
+                if gtok not in pre_ctx:
+                    errors.append(f"UNREACHABLE SPECIALIZED PATH '{sp_name}': missing required guard token '{gtok}' before '{callee_fn}'")
+        elif sp_kind == "callgraph_function":
+            callee_nids = [idx for idx, nd in enumerate(cg_nodes) if nd[0] == sp_file and nd[2] == callee_fn]
+            if len(callee_nids) != 1:
+                errors.append(f"SPECIALIZED PATH '{sp_name}': expected 1 definition of '{callee_fn}' in {sp_file}, found {len(callee_nids)}")
+                continue
+            callee_nid = callee_nids[0]
+            for req_root in sp.get("public_roots", []):
+                root_nids = cg_public_roots.get(req_root, [])
+                if len(root_nids) != 1:
+                    errors.append(f"SPECIALIZED PATH '{sp_name}': public root '{req_root}' missing")
+                    continue
+                vis = set(root_nids)
+                q = list(root_nids)
+                while q:
+                    cur = q.pop()
+                    for nxt in cg_adj[cur]:
+                        if nxt not in vis:
+                            vis.add(nxt)
+                            q.append(nxt)
+                if callee_nid not in vis:
+                    errors.append(f"UNREACHABLE SPECIALIZED PATH '{sp_name}': '{callee_fn}' not reachable from '{req_root}'")
+            caller_bodies = [
+                nd[5] for idx, nd in enumerate(cg_nodes)
+                if nd[0] == sp_file and idx != callee_nid and re.search(rf"\b{re.escape(callee_fn)}\s*\(", nd[5])
+            ]
+            if not caller_bodies:
+                errors.append(f"UNREACHABLE SPECIALIZED PATH '{sp_name}': no call to '{callee_fn}' in {sp_file}")
+            else:
+                ok_site = False
+                for cb in caller_bodies:
+                    m_call = re.search(rf"\b{re.escape(callee_fn)}\s*\(", cb)
+                    if not m_call:
+                        continue
+                    pre_ctx = cb[max(0, m_call.start() - 500):m_call.start()]
+                    if re.search(r"\bif\s*\(\s*(?:false|0u?)\s*(?:&&|\))", pre_ctx) or re.search(r"&&\s*(?:false|0u?)\b", pre_ctx):
+                        continue
+                    if all(gtok in pre_ctx for gtok in guard_toks):
+                        ok_site = True
+                        break
+                if not ok_site:
+                    errors.append(
+                        f"UNREACHABLE SPECIALIZED PATH '{sp_name}': call to '{callee_fn}' lacks required live guard tokens {guard_toks}"
+                    )
+
     # 6. Verify-Then-Commit (VTC) structural check in src/core/commit.cpp
     commit_clean = strip_c_comments_and_strings(files["src/core/commit.cpp"])
     for req_vtc in (
@@ -2125,23 +2286,45 @@ def check_build_dir_artifacts(source_dir: Path, build_dir: Path) -> List[str]:
     except Exception as exc:
         return [f"{cc_path}: invalid JSON: {exc}"]
 
-    compiled_files = {Path(str(e.get("file", ""))).name for e in entries if isinstance(e, dict)}
-    for req_cpp in (
-        "api.cpp",
-        "dispatch.cpp",
-        "commit.cpp",
-        "posterior.cpp",
-        "calibration.cpp",
-        "bobcat_kernels_scalar.cpp",
-        "rs1b_kernels_scalar.cpp",
-        "golay_kernels_scalar.cpp",
-        "viterbi_kernels_scalar.cpp",
-        "osd_kernels_scalar.cpp",
-        "ldpc_kernels_scalar.cpp",
-        "vara_kernels_scalar.cpp",
-        "wireless_kernels_scalar.cpp",
-    ):
-        if req_cpp not in compiled_files:
+    src_root_resolved = source_dir.resolve()
+    compiled_rel_files: Set[str] = set()
+    for e in entries:
+        if not isinstance(e, dict):
+            continue
+        raw_f = str(e.get("file", ""))
+        if not raw_f:
+            continue
+        fp = Path(raw_f)
+        if not fp.is_absolute():
+            fp = Path(str(e.get("directory", str(build_dir)))) / fp
+        try:
+            rel_s = "/".join(fp.resolve().relative_to(src_root_resolved).parts)
+            compiled_rel_files.add(rel_s)
+        except Exception:
+            norm = raw_f.replace("\\", "/")
+            if "/src/" in norm:
+                compiled_rel_files.add("src/" + norm.split("/src/", 1)[1])
+
+    reach_cfg_b = json.loads((source_dir / "scripts/reachability.json").read_text(encoding="utf-8"))
+    req_prod_tus_b = list(reach_cfg_b.get("required_production_tus", (
+        "src/core/api.cpp",
+        "src/core/dispatch.cpp",
+        "src/core/commit.cpp",
+        "src/core/plan.cpp",
+        "src/verify/api.cpp",
+        "src/verify/posterior.cpp",
+        "src/verify/calibration.cpp",
+        "src/kernels/bobcat_kernels_scalar.cpp",
+        "src/rs1b/rs1b_kernels_scalar.cpp",
+        "src/golay/golay_kernels_scalar.cpp",
+        "src/viterbi/viterbi_kernels_scalar.cpp",
+        "src/osd/osd_kernels_scalar.cpp",
+        "src/ldpc/ldpc_kernels_scalar.cpp",
+        "src/vara_hf/vara_kernels_scalar.cpp",
+        "src/wireless/wireless_kernels_scalar.cpp",
+    )))
+    for req_cpp in req_prod_tus_b:
+        if req_cpp not in compiled_rel_files:
             errors.append(f"{cc_path}: missing required production TU '{req_cpp}'")
 
     so_cands = sorted(build_dir.glob("libbobcat.so*"))
@@ -7615,6 +7798,63 @@ def run_selftest(repo_root: Path) -> int:
             except ValueError:
                 orphan_rejected = True
             expect(orphan_rejected, "R3 P2-03: plot_bobcat_benchmarks accepted orphan M17 quality shard")
+
+    # R1-P0-13 / R1-P0-05 / R1-P2-12 negative-control self-tests
+    r2_neg_cases = [
+        (
+            "R1-P0-13: deleting src/core/plan.cpp from CMakeLists.txt fails",
+            lambda m: m.__setitem__("CMakeLists.txt", m["CMakeLists.txt"].replace("src/core/plan.cpp", "")),
+            ("UNWIRED PRODUCTION TU: 'src/core/plan.cpp'",),
+        ),
+        (
+            "R1-P0-13: making conv_acs_k7_u16_avx512 guard impossible fails",
+            lambda m: m.__setitem__(
+                "src/viterbi/avx512_common.hpp",
+                m["src/viterbi/avx512_common.hpp"].replace(
+                    "if (max_bm >= 0 && max_bm <= 6550)",
+                    "if (false && max_bm >= 0 && max_bm <= 6550)",
+                    1,
+                ),
+            ),
+            ("UNREACHABLE SPECIALIZED PATH 'conv_acs_k7_u16_avx512'",),
+        ),
+        (
+            "R1-P0-13: disconnecting VARA k=128 affine rescue fails",
+            lambda m: m.__setitem__(
+                "src/vara_hf/engine.cpp",
+                m["src/vara_hf/engine.cpp"].replace(
+                    "run_k128_osd2_rescue(ws, vk, st, exp_h48, &best_dis, &second_dis, &trials);",
+                    "(void)exp_h48;",
+                    1,
+                ),
+            ),
+            ("UNREACHABLE SPECIALIZED PATH 'vara_k128_affine_osd2_rescue'",),
+        ),
+        (
+            "R1-P2-12: wrong bobcat_codec_t enum width in abi/layout.json fails",
+            lambda m: m.__setitem__(
+                "abi/layout.json",
+                m["abi/layout.json"].replace('"bobcat_codec_t": 4', '"bobcat_codec_t": 2', 1),
+            ),
+            ("public enums (status/isa/codec) must all be 4 bytes",),
+        ),
+        (
+            "R1-P0-05: drifted ilp32_align4 layout in abi/layout.json fails",
+            lambda m: m.__setitem__(
+                "abi/layout.json",
+                m["abi/layout.json"].replace('"sizeof": 20', '"sizeof": 24', 1),
+            ),
+            ("structs_ilp32_align4 drift",),
+        ),
+    ]
+    for label, mutator, req_subs in r2_neg_cases:
+        mut = dict(base_files)
+        mutator(mut)
+        errs_mut = check_source_map(mut)
+        expect(
+            bool(errs_mut) and any(any(sub in e for e in errs_mut) for sub in req_subs),
+            f"{label}: expected match for {req_subs}, got {errs_mut}",
+        )
 
     if failures:
         raise RuntimeError("verify_perf_gates.py self-test failed:\n  - " + "\n  - ".join(failures))

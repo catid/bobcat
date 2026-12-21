@@ -201,8 +201,11 @@ static void *wireless_noise_worker(void *ptr) {
             }
 
             bobcat_rx_t rx = { &pol_adsb, { data_w8, 112u, 8u }, { ref_w8, 16u, 8u } };
-            if (bobcat_adsb_decode(&ctx, &p, &rx, { valid_sums, sizeof(valid_sums) }, ws, { out_buf, 14u }, &rep) == BOBCAT_OK) {
+            const bobcat_status_t st = bobcat_adsb_decode(&ctx, &p, &rx, { valid_sums, sizeof(valid_sums) }, ws, { out_buf, 14u }, &rep);
+            if (st == BOBCAT_OK) {
                 job->fa_adsb_14col.fetch_add(1u);
+            } else if (st != BOBCAT_ERR_REJECTED_UNVERIFIED && st != BOBCAT_ERR_UNCORRECTABLE) {
+                job->worker_errors.fetch_add(1u);
             }
         }
     }
@@ -243,8 +246,11 @@ static void *wireless_noise_worker(void *ptr) {
             }
 
             bobcat_rx_t rx = { &pol_adsb, { data_w8, 112u, 8u }, { ref_w8, 16u, 8u } };
-            if (bobcat_adsb_decode(&ctx, &p, &rx, { valid_sums, sizeof(valid_sums) }, ws, { out_buf, 14u }, &rep) == BOBCAT_OK) {
+            const bobcat_status_t st = bobcat_adsb_decode(&ctx, &p, &rx, { valid_sums, sizeof(valid_sums) }, ws, { out_buf, 14u }, &rep);
+            if (st == BOBCAT_OK) {
                 job->fa_adsb_burst.fetch_add(1u);
+            } else if (st != BOBCAT_ERR_REJECTED_UNVERIFIED && st != BOBCAT_ERR_UNCORRECTABLE) {
+                job->worker_errors.fetch_add(1u);
             }
         }
     }
@@ -279,8 +285,11 @@ static void *wireless_noise_worker(void *ptr) {
                 fill_h0_w8(rng, data_w8, 526u);
             }
             bobcat_rx_t rx2 = { &pol_std, { data_w8, 526u, 8u }, { ref_w8, 32u, 8u } };
-            if (bobcat_ble_decode(&ctx, &pb2, &rx2, ws, { out_buf, 11u }, &rep) == BOBCAT_OK) {
+            const bobcat_status_t st2 = bobcat_ble_decode(&ctx, &pb2, &rx2, ws, { out_buf, 11u }, &rep);
+            if (st2 == BOBCAT_OK) {
                 job->fa_ble_s2.fetch_add(1u);
+            } else if (st2 != BOBCAT_ERR_REJECTED_UNVERIFIED && st2 != BOBCAT_ERR_UNCORRECTABLE) {
+                job->worker_errors.fetch_add(1u);
             }
 
             if (post_trigger) {
@@ -293,8 +302,11 @@ static void *wireless_noise_worker(void *ptr) {
                 fill_h0_w8(rng, data_w8, 1216u);
             }
             bobcat_rx_t rx8 = { &pol_std, { data_w8, 1216u, 8u }, { ref_w8, 32u, 8u } };
-            if (bobcat_ble_decode(&ctx, &pb8, &rx8, ws, { out_buf, 11u }, &rep) == BOBCAT_OK) {
+            const bobcat_status_t st8 = bobcat_ble_decode(&ctx, &pb8, &rx8, ws, { out_buf, 11u }, &rep);
+            if (st8 == BOBCAT_OK) {
                 job->fa_ble_s8.fetch_add(1u);
+            } else if (st8 != BOBCAT_ERR_REJECTED_UNVERIFIED && st8 != BOBCAT_ERR_UNCORRECTABLE) {
+                job->worker_errors.fetch_add(1u);
             }
         }
     }
@@ -329,17 +341,26 @@ static void *wireless_noise_worker(void *ptr) {
 
             // Reader Query is a 22-bit command with 4 cmd + 5 CRC-5 = 9 check bits, tested under joint H0 null noise
             bobcat_rx_t rxq = { &pol_std, { data_w8, 22u, 8u }, { ref_q_h0, 24u, 8u } };
-            if (bobcat_rfid_decode(&ctx, &pq, &rxq, ws, { out_buf, 3u }, &rep) == BOBCAT_OK) {
+            const bobcat_status_t stq = bobcat_rfid_decode(&ctx, &pq, &rxq, ws, { out_buf, 3u }, &rep);
+            if (stq == BOBCAT_OK) {
                 job->fa_rfid_query.fetch_add(1u);
+            } else if (stq != BOBCAT_ERR_REJECTED_UNVERIFIED && stq != BOBCAT_ERR_UNCORRECTABLE) {
+                job->worker_errors.fetch_add(1u);
             }
 
             // 128-bit EPC (FM0 & Miller) tested under both pure H0 and post-trigger preamble H0
             bobcat_rx_t rxe = { &pol_std, { data_w8, 256u, 8u }, { ref_w8, 24u, 8u } };
-            if (bobcat_rfid_decode(&ctx, &p_fm0, &rxe, ws, { out_buf, 14u }, &rep) == BOBCAT_OK) {
+            const bobcat_status_t stf = bobcat_rfid_decode(&ctx, &p_fm0, &rxe, ws, { out_buf, 14u }, &rep);
+            if (stf == BOBCAT_OK) {
                 job->fa_rfid_fm0.fetch_add(1u);
+            } else if (stf != BOBCAT_ERR_REJECTED_UNVERIFIED && stf != BOBCAT_ERR_UNCORRECTABLE) {
+                job->worker_errors.fetch_add(1u);
             }
-            if (bobcat_rfid_decode(&ctx, &p_mil, &rxe, ws, { out_buf, 14u }, &rep) == BOBCAT_OK) {
+            const bobcat_status_t stm = bobcat_rfid_decode(&ctx, &p_mil, &rxe, ws, { out_buf, 14u }, &rep);
+            if (stm == BOBCAT_OK) {
                 job->fa_rfid_miller.fetch_add(1u);
+            } else if (stm != BOBCAT_ERR_REJECTED_UNVERIFIED && stm != BOBCAT_ERR_UNCORRECTABLE) {
+                job->worker_errors.fetch_add(1u);
             }
         }
     }

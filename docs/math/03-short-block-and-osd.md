@@ -2,10 +2,10 @@
 
 *Parent index: [`math_details.md`](../../math_details.md) · Overview: [`math.md`](../../math.md) · Header: [`include/bobcat/bobcat.h`](../../include/bobcat/bobcat.h)*
 
-Short control headers, paging frames, digital-voice headers, and optical/satellite blocks ($`n \le 512`$, $`k \le 128`$) lose $`2\text{--}4\;\mathrm{dB}`$ under hard-decision bounded-distance decoding. Bobcat solves every short-block regime using three exact, patent-free mathematical engines:
+Hard-decision slicing sacrifices substantial link margin on short control headers, paging frames, digital-voice headers, and optical/satellite blocks ($`n \le 512`$, $`k \le 128`$): at `FER = 0.01`, Bobcat's verified soft decoders recover **`+0.36 dB`** on `POCSAG32`, **`+1.90 dB`** on matched-null `M17` `Golay(24,12)`, **`+2.66 dB`** on `eBCH(128,64)` `OSD-3`, **`+2.97` to `+3.34 dB`** on 2-copy QR Version/Format headers, and **`+4.42 dB`** on `QR 1-H (208,72)` bit-level `OSD-2` ([`BENCHMARKS.md`](../../BENCHMARKS.md)). Bobcat solves these short-block regimes using three exact, clean-room mathematical engines:
 
 1. **Turyn Quotient Walsh-Transform ML** for the M17 Extended Golay $`(24, 12, 8)`$ code (`bobcat_golay_short_*`).
-2. **Reduced Syndrome-Cut Trellises & Subspace FWHT Enumerators** across the nine remaining short-block profiles (`POCSAG31/32`, `BT15`, `BT_HEC`, `TC63`, `P25_NID`, `DMR_QR16`, and 1- or 2-copy `QR_FORMAT` / `QR_VERSION`), plus single-pass coset-masked and polarity-aware multi-hypothesis batch sweeps (`bobcat_short_decode_batch`).
+2. **Reduced Syndrome-Cut Trellises & Subspace Radix-4 FWHT Enumerators** across the nine remaining short-block profiles (`POCSAG31/32`, `BT15`, `BT_HEC`, `TC63`, `P25_NID`, `DMR_QR16`, and 1- or 2-copy `QR_FORMAT` / `QR_VERSION`), plus coset-masked and polarity-aware multi-hypothesis batch sweeps (`bobcat_short_decode_batch`).
 3. **Bit-Sliced MRIP + Reflected-Gray Ordered Statistics Decoding (`OSD-0..3`)** with optional distance-certified analytic tail tightening (`BOBCAT_OSD_FLAG_DMIN_TAIL`) for binary images of short RS codes (`QR1H`, `QR2H`, `IL2P15`), CCSDS `eBCH(128, 64)`, and arbitrary full-rank custom binary generators (`bobcat_osd_*`).
 
 These constructions are formalized by Lean 4 theorems **`19–24`**, **`43–47`**, and **`49`**.
@@ -22,17 +22,18 @@ Define systematic cyclic encoding $`\mathrm{cyc}(m, g) = (m \ll \deg g) \oplus \
 | `POCSAG31` | `21 -> 31` | $`\mathrm{cyc}(m, \texttt{0x769})`$ | `2` | $`2^{21}`$ | Natural syndrome trellis / 64-Gray Chase | `SYNDROME \| SYNC \| REENCODE` |
 | `POCSAG32` | `21 -> 32` | $`\mathrm{ext}(\mathrm{cyc}(m, \texttt{0x769}))`$ | `2` | $`2^{21}`$ | 21,756-edge single-bridge syndrome trellis / 64-Chase | `SYNDROME \| PARITY \| SYNC \| REENCODE` |
 | `BT15` | `10 -> 15` | $`\mathrm{cyc}(m, \texttt{0x35})`$ | `1` | `1024` | 252-edge unimodal syndrome trellis | `SYNDROME \| REENCODE` |
-| `BT_HEC` | `10 -> 54` | 8-bit `uap`-seeded HEC (`0xA7`) $`\times 3`$ repeat | maj+HEC | `1024` | Sum triples + exhaustive 1,024-word ML | `CRC \| REENCODE` |
+| `BT_HEC` | `10 -> 54` | 8-bit `uap`-seeded HEC (`0xA7`) $`\times 3`$ repeat | maj+HEC | `1024` | Sum triples + exhaustive 1,024-word ML | `SYNDROME \| CRC \| REENCODE` |
 | `TC63` | `56 -> 64` | $`\mathrm{cyc}(m, \texttt{0xC5})`$, inv 7 checks + 1b `0` fill | `1` | $`2^{56}`$ | 16-coset XOR-shuffle syndrome trellis | `SYNDROME \| PARITY \| REENCODE` |
-| `P25_NID` | `16 -> 64` | $`\mathrm{cyc}(m, \texttt{0xCD930BDD3B2B})`$ + DUID parity | `11` | `28672` | `448` length-64 FWHTs over 7 legal DUIDs | `SYNDROME \| PARITY \| SYNTAX \| REENCODE` |
+| `P25_NID` | `16 -> 64` | $`\mathrm{cyc}(m, \texttt{0xCD930BDD3B2B})`$ + DUID parity | `11` | `28672` | `7` length-`4,096` radix-4 FWHTs over 7 legal DUIDs | `SYNDROME \| PARITY \| SYNTAX \| REENCODE` |
 | `DMR_QR16` | `7 -> 16` | $`\mathrm{ext}(\mathrm{cyc}(m, \texttt{0x139}))`$ | `2` | `128` | Exhaustive 128-word ML | `SYNDROME \| PARITY \| REENCODE` |
-| `QR_FORMAT` | `5 -> 15c` | $`\mathrm{cyc}(a, \texttt{0x537}) \oplus \texttt{0x5412}`$ (`c=1,2`) | `3` | `32` | Exhaustive 32-word ML (`copies in {1,2}`) | `SYNDROME \| SYNTAX \| REENCODE` |
-| `QR_VERSION` | `6 -> 18c` | $`\mathrm{cyc}(v, \texttt{0x1F25})`$, $`7 \le v \le 40`$ (`c=1,2`) | `3` | `34` | Exhaustive 34-word ML (`{333412, 333411}` Q16) | `SYNDROME \| SYNTAX \| REENCODE` |
+| `QR_FORMAT` | `5 -> 15c` | $`\mathrm{cyc}(a, \texttt{0x537}) \oplus \texttt{0x5412}`$ (`c=1,2`) | `3` / `6` | `32` | Exhaustive 32-word ML (`copies in {1,2}`) | `SYNDROME \| SYNTAX \| REENCODE` |
+| `QR_VERSION` | `6 -> 18c` | $`\mathrm{cyc}(v, \texttt{0x1F25})`$, $`7 \le v \le 40`$ (`c=1,2`) | `3` / `6` | `34` | Exhaustive 34-word ML (`{333412, 333411}` Q16) | `SYNDROME \| SYNTAX \| REENCODE` |
 
 **Profile Notes & Exact Wire Semantics:**
-- **`P25_NID` (`28,672` Words via `448` FWHTs):** Only the seven legal DUIDs (`0, 3, 5, 7, 10, 12, 15`) are admissible ($`2^{12} \times 7 = 28{,}672`$ words), appending overall parity bit `63` (`1` for DUID `5` or `10`, `0` otherwise). Hard BDD tests all `7` legal DUIDs across the full 64-bit word within Hamming radius `11` (recovering single-bit flips at bit `63` identically to payload/BCH bits). Soft-ML exploits the 6-bit linear `kP25NacLo6` subspace to evaluate all `28,672` correlations via `7 * 64 = 448` length-64 `int32` Fast Walsh–Hadamard Transforms (`FWHT`).
+- **`P25_NID` (`28,672` Words via `7` Length-`4,096` Radix-4 FWHTs):** Only the seven legal DUIDs (`0, 3, 5, 7, 10, 12, 15`) are admissible ($`2^{12} \times 7 = 28{,}672`$ words), appending overall parity bit `63` (`1` for DUID `5` or `10`, `0` otherwise). Hard BDD tests all `7` legal DUIDs across the full 64-bit word within Hamming radius `11` (recovering single-bit flips at bit `63` identically to payload/BCH bits). Soft-ML (`src/golay/syndrome.cpp`) precomputes 12-bit column masks `col12[64]` spanning both `kP25NacLo6` and `kP25NacHi6` (the full 12-bit linear NAC subspace) and evaluates all `7 * 4,096 = 28,672` correlations via **seven length-`4,096` radix-4 `int32` Fast Walsh–Hadamard Transforms (`fwht4096_radix4_s32`)**.
+- **Copy-Dependent QR Hard Radii (`3` vs `6`):** On `QR_FORMAT` ($`d_{\min} = 7`$ for `copies = 1`, $`d_{\min} = 14`$ for `copies = 2`) and `QR_VERSION` ($`d_{\min} = 8`$ for `copies = 1`, $`d_{\min} = 16`$ for `copies = 2`), hard decoding accepts up to **`3` bit errors** when `copies == 1` and up to **`6` bit errors** across the concatenated `30`- or `36`-bit double placement when `copies == 2` (strictly within unique-decoding radius $`\lfloor(d_{\min} - 1)/2\rfloor \in \{6, 7\}`$).
 - **`TC63` Trailing 1-Bit Zero Filler:** `TC63` encodes 56 payload bits into a 63-bit inverted-check BCH word followed by **1 zero filler bit** at wire bit `63` (matching the LSB of CCSDS `0x05` tail-octet padding). Setting `BOBCAT_SHORT_FLAG_TC63_IGNORE_FILLER` (`4u`) in `bobcat_golay_short_params_t.flags` ignores received bit `63` on hard and soft decode per CCSDS 231.0-B-4 §3.2.
-- **Single-Pass `bobcat_short_decode_batch`:** Stages `40 B/look` (`bobcat_short_look_t` plus competing `(cand_hi, mass_hi)` bounds) in workspace so multi-look LLR ingestion, rival-look log-mass folding, and `look_reports` complete in a single read pass over `rx.data` before `VTC` commit (`coset_mask` is a single `uint64_t`).
+- **Workspace-Staged `bobcat_short_decode_batch` (`src/golay/api.cpp`):** Whenever `look_reports != NULL`, `bobcat_short_decode_batch` pre-allocates `looks * 24 B` (`bobcat_short_look_t`) upfront in workspace (failing closed with `BOBCAT_ERR_WORKSPACE_TOO_SMALL` if workspace lacks capacity for `all_looks` plus chunk scratch and `160 KiB` subroutine headroom) and populates all per-look reports in Pass 1 strictly before `VTC` commit (`coset_mask` is a single `uint64_t`). On the `M17` Turyn fast path, if workspace headroom fits all `looks * 24` canonical `Q8` samples in-arena, Pass 1 stages them once so `H0` NP rejections skip competing-mass work without rereading `rx.data`; for all other profiles (and oversized `M17` batches), it streams bounded 256-look chunks in a single pass over `rx.data` using a top-2 competing-candidate tracker and 21-level `logadd_hi_q16` binary carry tree.
 
 ---
 
@@ -53,7 +54,7 @@ Turyn's construction partitions the 24 integer bit positions (LSB `0` to MSB `23
 \Bigr).
 ```
 
-The SIMD kernel returns `(sum_abs_q8, hard_mask24)` directly (`dis = (sum_abs - corr) >> 1`), retains the top-2 distinct codewords, and block-folds the remaining `4,094` codewords into `omitted_hi` across 64 eight-term groups (short-circuiting groups $`\gt 32`$ octaves below the running total).
+The per-ISA `turyn_ml` kernel writes the three 64-entry octet Walsh blocks (`out_w3x64[192]`), the winning 24-bit codeword and 9-bit triple index (`out_summary_u32`), and the winning triple correlation (`out_metrics_s32[0]`); `turyn_runner_up` then extracts the distinct runner-up (`dis = (sum_abs - corr) >> 1` in `src/golay/turyn.cpp`), retaining the top-2 distinct codewords and block-folding the remaining `4,094` codewords into `omitted_hi` across 64 eight-term groups (short-circuiting groups $`\gt 32`$ octaves below the running total).
 
 ---
 
@@ -69,17 +70,17 @@ Let $`h_0, \dots, h_{n-1} \in \mathbb{F}_2^r`$ be the columns of the binary pari
 \lvert \mathcal{S}_t \rvert = 2^{\,\mathrm{rank}(H_{\lt t}) + \mathrm{rank}(H_{\ge t}) - r}.
 ```
 
-Let $`p_t = \mathrm{rank}\{h_{\pi(0)}, \dots, h_{\pi(t-1)}\}`$ be the **strict prefix rank** before step $`t`$ and $`s_t = \mathrm{rank}\{h_{\pi(t+1)}, \dots, h_{\pi(n-1)}\}`$ be the **strict suffix rank** after step $`t`$. Then transition section $`t`$ (`column` $`\pi(t)`$) contains exactly
+Let $`p_t = \mathrm{rank}\{h_{\pi(0)}, \dots, h_{\pi(t-1)}\}`$ be the **strict prefix rank** before step $`t`$ and $`s_t = \mathrm{rank}\{h_{\pi(t+1)}, \dots, h_{\pi(n-1)}\}`$ be the **strict suffix rank** after step $`t`$. Then transition section $`t`$ (`column` $`\pi(t)`$) contains
 
 ```math
 \lvert E_t \rvert = 2^{\,p_t + 1 + s_t - r}
 ```
 
-active directed transitions $`s \to s \oplus b\, h_{\pi(t)}`$ ($`b \in \{0, 1\}`$). (Note: replacing $`p_t + 1 + s_t`$ by inclusive ranks $`\mathrm{rank}(H_{\le t}) + \mathrm{rank}(H_{\ge t})`$ omits the $`+1`$ on bridge columns lying in both spans; `Trellis.lean` `syndrome_cut_ml` additionally verifies those inclusive-rank / unconstrained subset-DP sums `14,972` and `220` alongside general reduced-trellis ML equivalence.) For single-bridge SIMD execution (requiring at most one state-basis bridge permutation across the entire word so all expand/stay/contract steps map directly to contiguous SIMD butterfly lanes), Bobcat pins:
+active directed transitions $`s \to s \oplus b\, h_{\pi(t)}`$ ($`b \in \{0, 1\}`$). Note the exact scope of Lean theorem `49` (`Trellis.lean` `syndrome_cut_ml`): Lean proves that for *any* column order `cols`, reduced syndrome-cut path acceptance is logically equivalent to full-word zero syndrome (`directColsSyndrome cols bits = 0`), a minimum-cost path exists over the reduced trellis matching all zero-syndrome words, and the inclusive-rank cut-width formula $`\sum_t 2^{\mathrm{rank}(H_{\le t}) + \mathrm{rank}(H_{\ge t}) - r}`$ (`syndromeCutSectionEdges`, which omits the `+1` on bridge columns lying in both spans) evaluates to `14,972` and `220` on the two pinned column orders below (without claiming a proof of global optimality over all $`n!`$ column permutations). For single-bridge SIMD execution (at most one state-basis bridge permutation per word so expand/stay/contract steps map to contiguous SIMD butterfly lanes), Bobcat pins:
 
-- **`POCSAG32` (`21,756` directed edges, `12,926` total cut states vs `65,536` naive; unconstrained multi-bridge minimum `14,972`):**
+- **`POCSAG32` (`21,756` runtime directed edges, `12,926` total cut states vs `65,536` naive; inclusive-rank cut sum `14,972`):**
   `7, 31, 16, 30, 26, 11, 18, 28, 3, 17, 12, 2, 24, 23, 8, 13, 21, 5, 10, 20, 27, 15, 25, 9, 4, 1, 22, 29, 19, 14, 6, 0`.
-- **`BT15` (`252` directed edges, `158` total cut states vs `960` naive; unconstrained multi-bridge minimum `220`):**
+- **`BT15` (`252` runtime directed edges, `158` total cut states vs `960` naive; inclusive-rank cut sum `220`):**
   `14, 12, 10, 9, 13, 6, 11, 4, 8, 5, 3, 7, 2, 1, 0`.
 
 `POCSAG31` and `TC63` run in natural order (`TC63` partitions its `128` states into 16 cosets of 8 states via SIMD XOR shuffles). Outward-rounded sum-product runs on the exact same reduced trellis to certify analytic `omitted_hi`.
@@ -90,7 +91,7 @@ active directed transitions $`s \to s \oplus b\, h_{\pi(t)}`$ ($`b \in \{0, 1\}`
 
 ### 4.1 Presets, `eBCH(128, 64)` & Distance-Certified Analytic Tails (Theorem `47`)
 
-`bobcat_osd` accepts custom full-row-rank generators (`BOBCAT_OSD_CUSTOM`, $`1 \le k \lt n \le 512`$, $`k \le 128`$, pre-validated and cached in `bobcat_plan_t`) plus four presets (`n = 0, k = 0` inferred automatically):
+`bobcat_osd` accepts custom full-row-rank generators (`BOBCAT_OSD_CUSTOM`, $`1 \le k \lt n \le 512`$, $`k \le 128`$, pre-validated and cached with its calibration digest in `bobcat_plan_t`) plus four presets (`n = 0, k = 0` inferred automatically):
 
 | Profile | $`(n, k)`$ | Underlying Construction | Certified Binary $`d_{\min}`$ | Max Order |
 |---|---|---|---:|---:|
@@ -99,7 +100,7 @@ active directed transitions $`s \to s \oplus b\, h_{\pi(t)}`$ ($`b \in \{0, 1\}`
 | `BOBCAT_OSD_EBCH128` | `(128, 64)` | Extended narrow-sense BCH over $`\mathbb{F}_{2^7}`$ (`0x89`, `0xA1AB815BC7EC8025`) | `22` (exact, Thm `47`) | `3` |
 | `BOBCAT_OSD_IL2P15` | `(120, 104)` | Binary image of `0x11D, fcr=0, prim=1` `RS(15, 13)` (`d_byte = 3`) | `>= 3` (no `DMIN_TAIL`) | `2` |
 
-### 4.2 MRIP Gauss–Jordan, Reflected-Gray Shells & Proposal Counts (Theorems `43–46`)
+### 4.2 MRIP Gauss–Jordan, Reflected-Gray Shells & Stopping Rules (Theorems `43–46`)
 
 Greedy reliability-sorted 64-bit-limb Gauss–Jordan elimination selects a globally maximum-weight basis $`I`$ ($`G' = U G`$, $`G'[:, I] = I_k`$, `BobcatBounds.mrip_transform_invertible`, `mrip_weight_maximal`). Within each weight shell $`w = 1..q`$, reflected-Gray recursion $`\mathcal{G}(k, w) = \mathcal{G}(k-1, w) \mathbin{\Vert} (\mathrm{rev}(\mathcal{G}(k-1, w-1)) \oplus \{k-1\})`$ updates candidates in **two** SIMD row XORs (`BobcatBounds.osd_shell_complete`), scored in 64-candidate SIMD batches:
 
@@ -109,8 +110,14 @@ Greedy reliability-sorted 64-bit-limb Gauss–Jordan elimination selects a globa
 | `QR2H` `(352, 128)` or `TC256` `(256, 128)` | `8,257` | — |
 | `IL2P15` `(120, 104)` | `5,461` | — |
 | `eBCH(128, 64)` | `2,081` | `43,745` |
-| `FT8` hybrid rescue (`k = 91` unfolded / `k = 77` CRC-folded) | `4,187` / `3,004` | **`9,147` / `7,964`** (32-pivot $`\binom{32}{3} = 4{,}960`$ shell; full $`\sum_{w=0}^3 \binom{k}{w}`$ is `129,859` / `76,154`) |
+| `FT8` hybrid rescue (`k = 91` unfolded / `k = 77` CRC-folded) | `4,187` / `3,004` | **`9,147` / `7,964`** (32-pivot $`\binom{32}{3} = 4{,}960`$ shell; full $`\sum_{w=0}^3 \binom{k}{w}`$ is **`125,672`** / **`76,154`**) |
 
-Let $`a_1 \le \dots \le a_k`$ be the sorted channel LLR magnitudes on $`I`$. Whenever the best visited codeword $`c^\star`$ satisfies $`D(c^\star) \lt B_q = \sum_{i=1}^{q+1} a_i`$ strictly, $`c^\star`$ is the unique global ML codeword (`BobcatBounds.osd_ml_stop_sufficient`).
+**ML Optimality & Analytic Early-Stopping Qualification (`BobcatBounds.osd_ml_stop_sufficient`, `src/osd/engine.cpp`):** Let $`a_1 \le \dots \le a_k`$ be the sorted channel LLR magnitudes on $`I`$, and let $`B_w = \sum_{t=1}^{w+1} a_t`$ after completing shell $`w \lt k`$. Every unvisited codeword in shells $`\ge w + 1`$ has disagreement cost $`\ge B_w`$, so $`D(c^\star) \le B_w`$ guarantees $`c^\star`$ is **a** global ML codeword; **`c^\star` is the unique global ML codeword** (`BOBCAT_SOFT_ML_CONFIRMED`) whenever $`c^\star`$ is **both** strictly better than every other visited codeword in shells $`\le w`$ (`second_dis_q8 > best_dis_q8`, no visited tie) **and** strictly below the unvisited threshold ($`D(c^\star) \lt B_w`$, or $`w \ge k`$ with `second_dis_q8 > best_dis_q8`). At runtime in `BOBCAT_TAIL_ANALYTIC` mode, OSD exits early at shell $`w \lt \texttt{order}`$ only when `BOBCAT_SOFT_ML_CONFIRMED` holds **and** `analytic_early_stop_ready` confirms the current unvisited shell bound already clears both the Neyman–Pearson and Forney posterior gates (requiring `odds_bits + 1` headroom when stopping early under `BOBCAT_OSD_FLAG_DMIN_TAIL`).
 
-**`BOBCAT_OSD_FLAG_DMIN_TAIL` (`flags = 1u`) Preconditions & Tightened Shell Bound:** On `EBCH128` ($`d = 22`$), `QR1H` ($`d = 18`$), and `QR2H` ($`d = 29`$), every unvisited codeword in pivot-flip shell $`w \ge q + 1`$ differs from the reference codeword of parity-disagreement count $`h`$ in at least $`\max(0, d - h - w)`$ agreeing non-pivot positions, adding the sum of the $`\max(0, d - h - w)`$ smallest agreeing non-pivot magnitudes to a `Q64` elementary-symmetric-polynomial DP upper bound on `omitted_hi`. Opting into `BOBCAT_OSD_FLAG_DMIN_TAIL` enforces three strict fail-closed preconditions: (1) `policy.tail_mode == BOBCAT_TAIL_ANALYTIC` (else `BOBCAT_ERR_INVALID_ARG`), (2) `policy.model == BOBCAT_MODEL_SIGN` (else `BOBCAT_ERR_CALIBRATION`), and (3) mandatory frame-sync confirmation `policy.required_checks |= BOBCAT_CHECK_SYNC` (requiring at least one nonzero `rx.reference` LLR with `ref_lo >= 0`, else `BOBCAT_ERR_REJECTED_UNVERIFIED`).
+**`BOBCAT_OSD_FLAG_DMIN_TAIL` (`flags = 1u`) Preconditions & Exact `Q60` DP Shell Bound (`compute_dmin_unvisited_hi_q16`):** On `EBCH128` ($`d_{\min} = 22`$), `QR1H` ($`d_{\min} = 18`$), and `QR2H` ($`d_{\min} = 29`$), let $`c_{\mathrm{win}}`$ be the reference/provisional winning codeword with **pivot** hard-decision disagreement count $`w_p = \lvert \{i \in I : (c_{\mathrm{win}})_i \ne \mathrm{hard}(\ell_i)\} \rvert \le q`$ and **non-pivot** hard-decision disagreement count $`h = \lvert \{j \notin I : (c_{\mathrm{win}})_j \ne \mathrm{hard}(\ell_j)\} \rvert`$, and let $`0 \le g_1 \le \dots \le g_{m - h}`$ be the sorted `Q8` magnitudes of the $`m - h`$ non-pivot positions where $`c_{\mathrm{win}}`$ *agrees* with $`\mathrm{hard}(\ell)`$. Because $`d_{\mathrm{H}}(c, c_{\mathrm{win}}) \ge d_{\min}`$, any unvisited codeword $`c`$ in pivot-disagreement shell $`w \ge q + 1`$ differs from $`c_{\mathrm{win}}`$ in at most $`w + w_p`$ pivot bits and at most $`h`$ already-disagreeing non-pivot bits, so $`c`$ must disagree with $`\mathrm{hard}(\ell)`$ in at least
+
+```math
+\mathrm{req}(w) = \max\!\bigl(0,\; d_{\min} - w_p - h - w\bigr)
+```
+
+agreeing non-pivot positions (incurring extra `Q8` cost $`\mathrm{need}(w) = \sum_{t=1}^{\mathrm{req}(w)} g_t`$). Setting `cap` $`= \max(d_{\min} - w_p - h,\, q + 1)`$ and `Q60` unit $`2^{60}`$, `compute_dmin_unvisited_hi_q16` runs an outward-rounded `Q60` elementary-symmetric-polynomial DP over the per-pivot `Q64` factors $`a_i = \lceil 2^{60 - \lvert \ell_{p_i} \rvert / 256} \rceil`$ (`dp[0] = 2^60`, accumulating capped tail shells `w >= cap` into `dp[cap]` via `dp[cap] += upmul_q60(dp[cap], a_i)` for `i >= cap`) and sums $`\sum_{w = q + 1}^{\mathrm{cap}} \mathrm{upmul}_{\mathrm{q60}}\bigl(\mathrm{dp}[w],\, \lceil 2^{60 - \mathrm{need}(w)/256}\rceil\bigr)`$ in 128-bit integer arithmetic (`U128`) before converting back to `Q16` via `orig_common_hi_q16 - (k + 60) * 65536 + ceil_log2_u128_q16(total)`. Opting into `BOBCAT_OSD_FLAG_DMIN_TAIL` enforces three strict fail-closed preconditions: (1) `policy.tail_mode == BOBCAT_TAIL_ANALYTIC` (else `BOBCAT_ERR_INVALID_ARG`), (2) `policy.model == BOBCAT_MODEL_SIGN` (else `BOBCAT_ERR_CALIBRATION`), and (3) mandatory frame-sync confirmation `policy.required_checks |= BOBCAT_CHECK_SYNC` requiring **`>= 32` nonzero post-scale `rx.reference` observations** with `ref_lo >= 0` (else `BOBCAT_ERR_REJECTED_UNVERIFIED`).

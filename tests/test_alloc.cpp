@@ -105,12 +105,41 @@ int main() {
         BOBCAT_V_COMPLETE, BOBCAT_LOG_ZERO, 1310720
     };
 
+    alignas(64) static uint8_t plan_mem[4096];
+    alignas(64) static uint8_t plan_ws[524288];
+    bobcat_golay_short_params_t qp{ BOBCAT_SHORT_QR_FORMAT, BOBCAT_SHORT_ML, 0u, 0u, 1u, 0ULL };
+    const bobcat_plan_spec_t qspec = bobcat_plan_for_golay_short(&qp);
+    size_t pbytes = 0u;
+    CHECK(bobcat_plan_storage_bytes(&qspec, &pbytes) == BOBCAT_OK && pbytes <= sizeof(plan_mem));
+    const bobcat_plan_t *qplan = nullptr;
+    CHECK(bobcat_plan_init(&ctx, &qspec, { plan_mem, pbytes }, &qplan) == BOBCAT_OK && qplan != nullptr);
+    bobcat_geometry_t qg{};
+    CHECK(bobcat_plan_geometry(qplan, &qg) == BOBCAT_OK && qg.workspace_bytes <= sizeof(plan_ws));
+    const uint8_t qin = 0xA8u;
+    uint8_t qcw[2]{};
+    CHECK(bobcat_plan_encode(qplan, { &qin, 1u }, { plan_ws, sizeof(plan_ws) }, { qcw, 2u }) == BOBCAT_OK);
+    int16_t qllrs[15], qref[16];
+    for (int i = 0; i < 15; ++i) qllrs[i] = ((qcw[i >> 3] >> (7 - (i & 7))) & 1u) ? -3200 : 3200;
+    for (int i = 0; i < 16; ++i) qref[i] = 3200;
+    bobcat_verify_policy_t qpol{};
+    CHECK(bobcat_verify_policy_init(&qpol) == BOBCAT_OK);
+    qpol.odds_bits = 4u;
+    const bobcat_rx_t qrx{ &qpol, { qllrs, 15u, 16u }, { qref, 16u, 16u } };
+
     for (size_t iter = 0u; iter < 5000u; ++iter) {
         CHECK(bobcat_quantize(&ctx, &ch, { samples, sizeof(samples) }, 8u, { llrs8, sizeof(llrs8) }) == BOBCAT_OK);
         CHECK(bobcat_quantize(&ctx, &ch, { samples, sizeof(samples) }, 16u, { llrs16, sizeof(llrs16) }) == BOBCAT_OK);
         bobcat_verify_result_t vr{};
         CHECK(bobcat_verify(&ctx, &pol, &ev, cands, 2u, { ws, 384u }, &vr) == BOBCAT_OK);
         CHECK(vr.accepted == 1u);
+        if ((iter & 31u) == 0u) {
+            uint8_t hdec = 0u, sdec = 0u;
+            bobcat_hard_result_t hr{};
+            bobcat_soft_result_t sr{};
+            CHECK(bobcat_plan_encode(qplan, { &qin, 1u }, { plan_ws, sizeof(plan_ws) }, { qcw, 2u }) == BOBCAT_OK);
+            CHECK(bobcat_plan_decode(qplan, { qcw, 2u }, { nullptr, 0u }, { plan_ws, sizeof(plan_ws) }, { &hdec, 1u }, &hr, 1u) == BOBCAT_OK && hdec == qin);
+            CHECK(bobcat_plan_decode_soft(qplan, &qrx, { nullptr, 0u }, { plan_ws, sizeof(plan_ws) }, { &sdec, 1u }, &sr, 1u) == BOBCAT_OK && sdec == qin);
+        }
     }
 
 #ifndef BOBCAT_UNDER_ASAN

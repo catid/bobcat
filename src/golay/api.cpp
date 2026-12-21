@@ -112,16 +112,20 @@ static bobcat_status_t score_reference_span_once(
     uint32_t cand_checked = mandatory_checks;
     uint32_t cand_failed = 0u;
     if (profile == BOBCAT_SHORT_POCSAG31 || profile == BOBCAT_SHORT_POCSAG32) {
-        if (rx.reference.count < 32u || !has_nonzero_ref) {
+        if (rx.reference.count < 32u) {
             cand_failed |= BOBCAT_CHECK_SYNC;
         } else {
             uint32_t neg_sync = 0u;
+            uint32_t nz_sync = 0u;
             for (uint32_t i = 0u; i < 32u; ++i) {
+                if (sync32_q8[i] != 0) {
+                    ++nz_sync;
+                }
                 if (sync32_q8[i] < 0) {
                     ++neg_sync;
                 }
             }
-            if (neg_sync > 2u) {
+            if (nz_sync == 0u || neg_sync > 2u) {
                 cand_failed |= BOBCAT_CHECK_SYNC;
             }
         }
@@ -771,6 +775,7 @@ bobcat_status_t golay_short_decode_entry(
     if (st != BOBCAT_OK) {
         return st;
     }
+    bobcat::clear_workspace_diag(workspace);
 
     const uint8_t *rx_ptr = static_cast<const uint8_t *>(received.data);
     if (bobcat::has_dirty_low_pad(rx_ptr, geom.obs_bits)) {
@@ -956,6 +961,7 @@ bobcat_status_t golay_short_decode_soft_entry(
     if (st != BOBCAT_OK) {
         return st;
     }
+    bobcat::clear_workspace_diag(workspace);
 
     const uint32_t pol_mult = ((np.flags & BOBCAT_SHORT_FLAG_POLARITY_INVARIANT) != 0u) ? 2u : 1u;
     const uint32_t eff_looks = (rx->policy->looks > pol_mult) ? rx->policy->looks : pol_mult;
@@ -1182,6 +1188,7 @@ bobcat_status_t short_decode_batch_entry(
     if (st != BOBCAT_OK) {
         return st;
     }
+    bobcat::clear_workspace_diag(workspace);
 
     bobcat::ArenaCursor arena{};
     if (!bobcat::ArenaCursor::init(&arena, workspace)) {
@@ -1199,42 +1206,74 @@ bobcat_status_t short_decode_batch_entry(
         return BOBCAT_ERR_WORKSPACE_TOO_SMALL;
     }
 
+    const uint64_t coset_mask = np.coset_mask;
+    const bool strict_half_only =
+        ((np.flags & BOBCAT_SHORT_FLAG_ANTIPODAL_HALF_SPACE) != 0u) &&
+        ((np.flags & BOBCAT_SHORT_FLAG_POLARITY_INVARIANT) == 0u);
+    const bool use_m17_turyn_fast = (np.profile == BOBCAT_SHORT_M17) && !strict_half_only;
+
     static constexpr size_t kMinSubroutineHeadroom = 163840u;
     static constexpr size_t kChunkLooks = 256u;
-    bool staged_all = false;
-    int16_t *all_q8 = nullptr;
+
+    // Stage all requested look_reports in Pass 1 whenever they fit with subroutine headroom
+    // (fits up to ~13,600 looks single-pass inside the 512 KiB normative workspace).
+    // For giant batches where looks*24B exceeds workspace, stream chunk_looks only after
+    // ticket.validate_soft() succeeds and check every status before commit_soft().
+    bool staged_all_looks = false;
     bobcat_short_look_t *all_looks = nullptr;
-    {
-        const size_t saved_try = arena.mark();
-        size_t need_q8_bytes = 0u;
+    if (look_reports != nullptr) {
+        const size_t saved_lk = arena.mark();
+        const size_t min_chunk_looks = (looks < kChunkLooks) ? looks : kChunkLooks;
         size_t need_lk_bytes = 0u;
-        size_t need_tot = 0u;
-        if (bobcat::checked_mul_size(expected_samples, sizeof(int16_t), &need_q8_bytes) &&
-            (look_reports == nullptr || bobcat::checked_mul_size(looks, sizeof(bobcat_short_look_t), &need_lk_bytes)) &&
-            bobcat::checked_add_size(need_q8_bytes, need_lk_bytes, &need_tot) &&
-            bobcat::checked_add_size(need_tot, kMinSubroutineHeadroom, &need_tot) &&
-            (workspace.bytes > saved_try) &&
-            ((workspace.bytes - saved_try) >= need_tot)) {
-            all_q8 = arena.alloc_array<int16_t>(expected_samples);
-            all_looks = (look_reports != nullptr) ? arena.alloc_array<bobcat_short_look_t>(looks) : nullptr;
-            if (all_q8 != nullptr && (look_reports == nullptr || all_looks != nullptr)) {
-                staged_all = true;
+        size_t min_chunk_bytes = 0u;
+        size_t need_min = 0u;
+        if (bobcat::checked_mul_size(looks, sizeof(bobcat_short_look_t), &need_lk_bytes) &&
+            bobcat::checked_mul_size(min_chunk_looks * static_cast<size_t>(geom.obs_bits), sizeof(int16_t), &min_chunk_bytes) &&
+            bobcat::checked_add_size(need_lk_bytes, min_chunk_bytes, &need_min) &&
+            bobcat::checked_add_size(need_min, kMinSubroutineHeadroom, &need_min) &&
+            saved_lk < workspace.bytes &&
+            (workspace.bytes - saved_lk) >= need_min) {
+            all_looks = arena.alloc_array<bobcat_short_look_t>(looks);
+            if (all_looks != nullptr) {
+                memset(all_looks, 0, look_rep_bytes);
+                staged_all_looks = true;
             } else {
-                (void)arena.rewind(saved_try);
-                all_q8 = nullptr;
-                all_looks = nullptr;
+                (void)arena.rewind(saved_lk);
             }
         }
     }
 
-    const size_t chunk_cap_looks = staged_all ? looks : ((looks < kChunkLooks) ? looks : kChunkLooks);
-    int16_t *chunk_q8 = staged_all
+    // For M17 Turyn fast path, stage all canonical Q8 looks when workspace permits so H0 rejects skip competing-mass work
+    // without ever rereading raw caller memory. For all other profiles (or huge M17 batches), run strictly single-pass
+    // over 256-look chunks using O(1) top-2 + deferred-best competing-mass tree.
+    bool staged_all_q8 = false;
+    int16_t *all_q8 = nullptr;
+    if (use_m17_turyn_fast) {
+        const size_t saved_try = arena.mark();
+        size_t need_q8_bytes = 0u;
+        size_t need_tot = 0u;
+        if (bobcat::checked_mul_size(expected_samples, sizeof(int16_t), &need_q8_bytes) &&
+            bobcat::checked_add_size(need_q8_bytes, kMinSubroutineHeadroom, &need_tot) &&
+            (workspace.bytes > saved_try) &&
+            ((workspace.bytes - saved_try) >= need_tot)) {
+            all_q8 = arena.alloc_array<int16_t>(expected_samples);
+            if (all_q8 != nullptr) {
+                staged_all_q8 = true;
+            } else {
+                (void)arena.rewind(saved_try);
+            }
+        }
+    }
+
+    const size_t chunk_cap_looks = staged_all_q8 ? looks : ((looks < kChunkLooks) ? looks : kChunkLooks);
+    int16_t *chunk_q8 = staged_all_q8
         ? all_q8
         : arena.alloc_array<int16_t>(chunk_cap_looks * static_cast<size_t>(geom.obs_bits));
-    bobcat_short_look_t *chunk_looks = staged_all
-        ? all_looks
-        : ((look_reports != nullptr) ? arena.alloc_array<bobcat_short_look_t>(chunk_cap_looks) : nullptr);
-    if (chunk_q8 == nullptr || (look_reports != nullptr && chunk_looks == nullptr)) {
+    bobcat_short_look_t *chunk_looks =
+        (look_reports != nullptr && !staged_all_looks)
+            ? arena.alloc_array<bobcat_short_look_t>(chunk_cap_looks)
+            : nullptr;
+    if (chunk_q8 == nullptr || (look_reports != nullptr && !staged_all_looks && chunk_looks == nullptr)) {
         return BOBCAT_ERR_WORKSPACE_TOO_SMALL;
     }
 
@@ -1251,17 +1290,73 @@ bobcat_status_t short_decode_batch_entry(
 
     const uint8_t *raw_bytes = static_cast<const uint8_t *>(rx->data.data);
     const uint32_t *ceil_tbl = bobcat::verify::logadd_ceil_table();
-    const uint64_t coset_mask = np.coset_mask;
-    const bool strict_half_only =
-        ((np.flags & BOBCAT_SHORT_FLAG_ANTIPODAL_HALF_SPACE) != 0u) &&
-        ((np.flags & BOBCAT_SHORT_FLAG_POLARITY_INVARIANT) == 0u);
-    const bool use_m17_turyn_fast = (np.profile == BOBCAT_SHORT_M17) && !strict_half_only;
 
     bool have_best = false;
     bool best_adm = false;
     int64_t best_score_lo = INT64_MIN;
     int64_t best_margin = INT64_MIN;
     size_t best_s = 0u;
+
+    // Single-pass O(1) competing-look tracker (used when !staged_all_q8).
+    const bool track_comp_pass1 = (!staged_all_q8) && (looks > 1u) && (cand_failed == 0u);
+    int64_t comp_tree[21]{};
+    uint32_t comp_tree_mask = 0u;
+    auto push_comp_tot = [&](int64_t val) noexcept {
+        if (val == BOBCAT_LOG_ZERO) {
+            return;
+        }
+        int64_t acc_v = val;
+        uint32_t lvl = 0u;
+        while (((comp_tree_mask >> lvl) & 1u) != 0u) {
+            acc_v = bobcat::verify::logadd_hi_q16(comp_tree[lvl], acc_v);
+            comp_tree_mask &= ~(1u << lvl);
+            ++lvl;
+        }
+        comp_tree[lvl] = acc_v;
+        comp_tree_mask |= (1u << lvl);
+    };
+    int64_t top0_hi = BOBCAT_LOG_ZERO;
+    size_t top0_idx = SIZE_MAX;
+    int64_t top1_hi = BOBCAT_LOG_ZERO;
+    size_t top1_idx = SIZE_MAX;
+    auto push_comp_best = [&](size_t idx, int64_t val) noexcept {
+        if (val == BOBCAT_LOG_ZERO) {
+            return;
+        }
+        if (top0_idx == SIZE_MAX || val > top0_hi) {
+            top1_hi = top0_hi;
+            top1_idx = top0_idx;
+            top0_hi = val;
+            top0_idx = idx;
+        } else if (top1_idx == SIZE_MAX || val > top1_hi) {
+            top1_hi = val;
+            top1_idx = idx;
+        }
+    };
+    bool have_deferred_best_tot = false;
+    int64_t deferred_best_tot = BOBCAT_LOG_ZERO;
+
+    auto compute_m17_comp = [&](const int16_t *cand_q8, int64_t *out_b, int64_t *out_t) noexcept {
+        memset(turyn_adj32, 0, 32u * sizeof(int16_t));
+        int64_t sum_abs = 0;
+        for (uint32_t i = 0u; i < 24u; ++i) {
+            int32_t v = static_cast<int32_t>(cand_q8[i]);
+            if (((coset_mask >> i) & 1ULL) != 0ULL) {
+                v = -v;
+            }
+            turyn_adj32[i] = static_cast<int16_t>(v);
+            sum_abs += static_cast<int64_t>(v < 0 ? -v : v);
+        }
+        int64_t z_lo = 0;
+        int64_t z_hi = 0;
+        int64_t z_dis = 0;
+        bobcat::verify::score_template_q8(
+            *tbl, turyn_adj32, nullptr, 24u, 0u, &z_lo, &z_hi, &z_dis);
+        const int64_t common_hi = z_hi + z_dis * int64_t{256};
+        m17_look_competing_bounds(
+            *gk, *rx->policy, turyn_adj32, sum_abs, common_hi,
+            turyn_w3x64, turyn_lblk, out_b, out_t);
+    };
 
     for (size_t base_s = 0u; base_s < looks; base_s += chunk_cap_looks) {
         const size_t cur_looks = ((looks - base_s) < chunk_cap_looks) ? (looks - base_s) : chunk_cap_looks;
@@ -1288,14 +1383,16 @@ bobcat_status_t short_decode_batch_entry(
                 ceil_tbl,
                 turyn_adj32,
                 turyn_w3x64,
-                staged_all ? all_looks : nullptr,
+                (all_looks != nullptr) ? (all_looks + base_s) : nullptr,
                 &chunk_best);
 
             const int16_t *cand_q8 = chunk_q8 + chunk_best * 24u;
-            if (!have_best && staged_all) {
+            bool became_new_best = false;
+            if (!have_best && staged_all_q8) {
                 have_best = true;
                 best_s = base_s + chunk_best;
                 memcpy(best_raw_q8, cand_q8, 24u * sizeof(int16_t));
+                became_new_best = true;
             } else {
                 bool c_adm = false;
                 int64_t c_score = 0;
@@ -1318,18 +1415,42 @@ bobcat_status_t short_decode_batch_entry(
                     best_margin = c_margin;
                     best_s = base_s + chunk_best;
                     memcpy(best_raw_q8, cand_q8, 24u * sizeof(int16_t));
+                    became_new_best = true;
+                }
+            }
+            if (track_comp_pass1) {
+                for (size_t ls = 0u; ls < cur_looks; ++ls) {
+                    const size_t cur_s = base_s + ls;
+                    int64_t lk_best_hi = BOBCAT_LOG_ZERO;
+                    int64_t lk_tot_hi = BOBCAT_LOG_ZERO;
+                    compute_m17_comp(chunk_q8 + ls * 24u, &lk_best_hi, &lk_tot_hi);
+                    push_comp_best(cur_s, lk_best_hi);
+                    if (became_new_best && cur_s == best_s) {
+                        if (have_deferred_best_tot) {
+                            push_comp_tot(deferred_best_tot);
+                        }
+                        deferred_best_tot = lk_tot_hi;
+                        have_deferred_best_tot = true;
+                    } else {
+                        push_comp_tot(lk_tot_hi);
+                    }
                 }
             }
         } else {
             for (size_t ls = 0u; ls < cur_looks; ++ls) {
+                const size_t cur_s = base_s + ls;
                 const int16_t *cand_q8 = chunk_q8 + ls * static_cast<size_t>(geom.obs_bits);
                 bool c_adm = false;
                 int64_t c_score = 0;
                 int64_t c_margin = 0;
+                int64_t lk_best_hi = BOBCAT_LOG_ZERO;
+                int64_t lk_tot_hi = BOBCAT_LOG_ZERO;
                 st = summarize_look_generic(
                     *tbl, *gk, np, geom, *rx->policy, cand_q8, cand_checked, cand_failed,
                     arena, &c_adm, &c_score, &c_margin,
-                    staged_all && all_looks != nullptr ? &all_looks[base_s + ls] : nullptr);
+                    (all_looks != nullptr) ? &all_looks[cur_s] : nullptr,
+                    track_comp_pass1 ? &lk_best_hi : nullptr,
+                    track_comp_pass1 ? &lk_tot_hi : nullptr);
                 if (st != BOBCAT_OK) {
                     return st;
                 }
@@ -1339,12 +1460,23 @@ bobcat_status_t short_decode_batch_entry(
                     (c_adm == best_adm &&
                      (c_score > best_score_lo || (c_score == best_score_lo && c_margin > best_margin)));
                 if (better) {
+                    if (track_comp_pass1 && have_deferred_best_tot) {
+                        push_comp_tot(deferred_best_tot);
+                    }
                     have_best = true;
                     best_adm = c_adm;
                     best_score_lo = c_score;
                     best_margin = c_margin;
-                    best_s = base_s + ls;
+                    best_s = cur_s;
                     memcpy(best_raw_q8, cand_q8, geom.obs_bits * sizeof(int16_t));
+                    if (track_comp_pass1) {
+                        push_comp_best(cur_s, lk_best_hi);
+                        deferred_best_tot = lk_tot_hi;
+                        have_deferred_best_tot = true;
+                    }
+                } else if (track_comp_pass1) {
+                    push_comp_best(cur_s, lk_best_hi);
+                    push_comp_tot(lk_tot_hi);
                 }
             }
         }
@@ -1352,12 +1484,19 @@ bobcat_status_t short_decode_batch_entry(
 
     int64_t comp_best_cand_hi = BOBCAT_LOG_ZERO;
     int64_t comp_total_mass_hi = BOBCAT_LOG_ZERO;
-    int64_t comp_tree[21]{};
-    uint32_t comp_tree_mask = 0u;
     if (looks > 1u && cand_failed == 0u) {
-        int64_t win_score_lo = best_score_lo;
-        bool win_adm = best_adm;
-        if (use_m17_turyn_fast && staged_all) {
+        if (track_comp_pass1) {
+            comp_best_cand_hi = (top0_idx != best_s) ? top0_hi : top1_hi;
+            for (uint32_t lvl = 0u; lvl < 21u; ++lvl) {
+                if (((comp_tree_mask >> lvl) & 1u) != 0u) {
+                    comp_total_mass_hi = bobcat::verify::logadd_hi_q16(comp_total_mass_hi, comp_tree[lvl]);
+                }
+            }
+        } else {
+            // staged_all_q8 == true (M17 Turyn fast path): all canonical Q8 looks are already in workspace;
+            // skip competing-mass work entirely on H0 NP failures without ever rereading raw caller memory.
+            int64_t win_score_lo = best_score_lo;
+            bool win_adm = best_adm;
             int64_t dummy_margin = 0;
             st = summarize_look_generic(
                 *tbl, *gk, np, geom, *rx->policy, best_raw_q8, cand_checked, cand_failed,
@@ -1365,91 +1504,34 @@ bobcat_status_t short_decode_batch_entry(
             if (st != BOBCAT_OK) {
                 return st;
             }
-        }
-        const int64_t eff_prior_lo =
-            (strict_half_only && is_antipodal_short_profile(np.profile))
-                ? (geom.prior_lo_q16 - int64_t{65536})
-                : geom.prior_lo_q16;
-        const int64_t win_e_np_q16 = (rx->policy->model == BOBCAT_MODEL_SIGN)
-            ? (ref_lo + win_score_lo - eff_prior_lo)
-            : ref_lo;
-        const uint32_t j_looks = bobcat::ceil_log2_u32(eff_looks);
-        const int64_t np_thresh_q16 =
-            static_cast<int64_t>(rx->policy->fa_bits + j_looks) * int64_t{65536};
+            const int64_t eff_prior_lo =
+                (strict_half_only && is_antipodal_short_profile(np.profile))
+                    ? (geom.prior_lo_q16 - int64_t{65536})
+                    : geom.prior_lo_q16;
+            const int64_t win_e_np_q16 = (rx->policy->model == BOBCAT_MODEL_SIGN)
+                ? (ref_lo + win_score_lo - eff_prior_lo)
+                : ref_lo;
+            const uint32_t j_looks = bobcat::ceil_log2_u32(eff_looks);
+            const int64_t np_thresh_q16 =
+                static_cast<int64_t>(rx->policy->fa_bits + j_looks) * int64_t{65536};
 
-        if (win_adm && win_e_np_q16 >= np_thresh_q16) {
-            for (size_t base_s = 0u; base_s < looks; base_s += chunk_cap_looks) {
-                const size_t cur_looks = ((looks - base_s) < chunk_cap_looks) ? (looks - base_s) : chunk_cap_looks;
-                if (!staged_all) {
-                    uint32_t dummy_clamp = 0u;
-                    bobcat_llr_t sub_span{};
-                    sub_span.data = raw_bytes + base_s * static_cast<size_t>(geom.obs_bits) * elem_bytes;
-                    sub_span.count = cur_looks * static_cast<size_t>(geom.obs_bits);
-                    sub_span.width = rx->data.width;
-                    st = ingest_batch_llr_q8(
-                        *tbl, sub_span, rx->policy->llr_scale_q16, chunk_q8, &dummy_clamp);
-                    if (st != BOBCAT_OK) {
-                        return st;
-                    }
-                }
-
-                for (size_t ls = 0u; ls < cur_looks; ++ls) {
-                    if (base_s + ls == best_s) {
+            if (win_adm && win_e_np_q16 >= np_thresh_q16) {
+                for (size_t s = 0u; s < looks; ++s) {
+                    if (s == best_s) {
                         continue;
                     }
-                    const int16_t *cand_q8 = chunk_q8 + ls * static_cast<size_t>(geom.obs_bits);
                     int64_t lk_best_hi = BOBCAT_LOG_ZERO;
                     int64_t lk_tot_hi = BOBCAT_LOG_ZERO;
-                    if (use_m17_turyn_fast) {
-                        memset(turyn_adj32, 0, 32u * sizeof(int16_t));
-                        int64_t sum_abs = 0;
-                        for (uint32_t i = 0u; i < 24u; ++i) {
-                            int32_t v = static_cast<int32_t>(cand_q8[i]);
-                            if (((coset_mask >> i) & 1ULL) != 0ULL) {
-                                v = -v;
-                            }
-                            turyn_adj32[i] = static_cast<int16_t>(v);
-                            sum_abs += static_cast<int64_t>(v < 0 ? -v : v);
-                        }
-                        int64_t z_lo = 0;
-                        int64_t z_hi = 0;
-                        int64_t z_dis = 0;
-                        bobcat::verify::score_template_q8(
-                            *tbl, turyn_adj32, nullptr, 24u, 0u, &z_lo, &z_hi, &z_dis);
-                        const int64_t common_hi = z_hi + z_dis * int64_t{256};
-                        m17_look_competing_bounds(
-                            *gk, *rx->policy, turyn_adj32, sum_abs, common_hi,
-                            turyn_w3x64, turyn_lblk, &lk_best_hi, &lk_tot_hi);
-                    } else {
-                        bool d_adm = false;
-                        int64_t d_score = 0;
-                        int64_t d_margin = 0;
-                        st = summarize_look_generic(
-                            *tbl, *gk, np, geom, *rx->policy, cand_q8, cand_checked, cand_failed,
-                            arena, &d_adm, &d_score, &d_margin, nullptr, &lk_best_hi, &lk_tot_hi);
-                        if (st != BOBCAT_OK) {
-                            return st;
-                        }
-                    }
+                    compute_m17_comp(all_q8 + s * 24u, &lk_best_hi, &lk_tot_hi);
                     if (comp_best_cand_hi == BOBCAT_LOG_ZERO || lk_best_hi > comp_best_cand_hi) {
                         comp_best_cand_hi = lk_best_hi;
                     }
-                    if (lk_tot_hi != BOBCAT_LOG_ZERO) {
-                        int64_t acc_v = lk_tot_hi;
-                        uint32_t lvl = 0u;
-                        while (((comp_tree_mask >> lvl) & 1u) != 0u) {
-                            acc_v = bobcat::verify::logadd_hi_q16(comp_tree[lvl], acc_v);
-                            comp_tree_mask &= ~(1u << lvl);
-                            ++lvl;
-                        }
-                        comp_tree[lvl] = acc_v;
-                        comp_tree_mask |= (1u << lvl);
-                    }
+                    push_comp_tot(lk_tot_hi);
                 }
-            }
-            for (uint32_t lvl = 0u; lvl < 21u; ++lvl) {
-                if (((comp_tree_mask >> lvl) & 1u) != 0u) {
-                    comp_total_mass_hi = bobcat::verify::logadd_hi_q16(comp_total_mass_hi, comp_tree[lvl]);
+                for (uint32_t lvl = 0u; lvl < 21u; ++lvl) {
+                    if (((comp_tree_mask >> lvl) & 1u) != 0u) {
+                        comp_total_mass_hi = bobcat::verify::logadd_hi_q16(comp_total_mass_hi, comp_tree[lvl]);
+                    }
                 }
             }
         }
@@ -1500,6 +1582,57 @@ bobcat_status_t short_decode_batch_entry(
     staged_batch_rep.effective_looks = eff_looks;
     staged_batch_rep.polarity_flipped = polarity_flipped;
 
+    if (look_reports != nullptr && !staged_all_looks) {
+        // Verification & ticket.validate_soft() already succeeded; stream per-look reports
+        // with full status checking before commit_soft() publishes data and *report.
+        for (size_t base_s = 0u; base_s < looks; base_s += chunk_cap_looks) {
+            const size_t cur_looks = ((looks - base_s) < chunk_cap_looks) ? (looks - base_s) : chunk_cap_looks;
+            memset(chunk_looks, 0, cur_looks * sizeof(bobcat_short_look_t));
+            uint32_t dummy_clamp = 0u;
+            bobcat_llr_t sub_span{};
+            sub_span.data = raw_bytes + base_s * static_cast<size_t>(geom.obs_bits) * elem_bytes;
+            sub_span.count = cur_looks * static_cast<size_t>(geom.obs_bits);
+            sub_span.width = rx->data.width;
+            st = ingest_batch_llr_q8(
+                *tbl, sub_span, rx->policy->llr_scale_q16, chunk_q8, &dummy_clamp);
+            if (st != BOBCAT_OK) {
+                return st;
+            }
+            if (use_m17_turyn_fast) {
+                size_t dummy_best = 0u;
+                gk->turyn_batch_scan(
+                    chunk_q8,
+                    cur_looks,
+                    static_cast<uint32_t>(coset_mask & 0xFFFFFFULL),
+                    np.flags,
+                    rx->policy->model,
+                    ceil_tbl,
+                    turyn_adj32,
+                    turyn_w3x64,
+                    chunk_looks,
+                    &dummy_best);
+            } else {
+                for (size_t ls = 0u; ls < cur_looks; ++ls) {
+                    bool d_adm = false;
+                    int64_t d_score = 0;
+                    int64_t d_margin = 0;
+                    st = summarize_look_generic(
+                        *tbl, *gk, np, geom, *rx->policy,
+                        chunk_q8 + ls * static_cast<size_t>(geom.obs_bits),
+                        cand_checked, cand_failed, arena,
+                        &d_adm, &d_score, &d_margin, &chunk_looks[ls]);
+                    if (st != BOBCAT_OK) {
+                        return st;
+                    }
+                }
+            }
+            memcpy(
+                look_reports + base_s,
+                chunk_looks,
+                cur_looks * sizeof(bobcat_short_look_t));
+        }
+    }
+
     bobcat_soft_result_t commit_sink{};
     st = ticket.commit_soft(
         data, staged_payload, geom.data_bytes, np.profile, 1u, staged_vtc_rep, &commit_sink);
@@ -1507,50 +1640,8 @@ bobcat_status_t short_decode_batch_entry(
         return st;
     }
     *report = staged_batch_rep;
-    if (look_reports != nullptr) {
-        if (staged_all) {
-            memcpy(look_reports, all_looks, look_rep_bytes);
-        } else {
-            for (size_t base_s = 0u; base_s < looks; base_s += chunk_cap_looks) {
-                const size_t cur_looks = ((looks - base_s) < chunk_cap_looks) ? (looks - base_s) : chunk_cap_looks;
-                uint32_t dummy_clamp = 0u;
-                bobcat_llr_t sub_span{};
-                sub_span.data = raw_bytes + base_s * static_cast<size_t>(geom.obs_bits) * elem_bytes;
-                sub_span.count = cur_looks * static_cast<size_t>(geom.obs_bits);
-                sub_span.width = rx->data.width;
-                (void)ingest_batch_llr_q8(
-                    *tbl, sub_span, rx->policy->llr_scale_q16, chunk_q8, &dummy_clamp);
-                if (use_m17_turyn_fast) {
-                    size_t dummy_best = 0u;
-                    gk->turyn_batch_scan(
-                        chunk_q8,
-                        cur_looks,
-                        static_cast<uint32_t>(coset_mask & 0xFFFFFFULL),
-                        np.flags,
-                        rx->policy->model,
-                        ceil_tbl,
-                        turyn_adj32,
-                        turyn_w3x64,
-                        chunk_looks,
-                        &dummy_best);
-                } else {
-                    for (size_t ls = 0u; ls < cur_looks; ++ls) {
-                        bool d_adm = false;
-                        int64_t d_score = 0;
-                        int64_t d_margin = 0;
-                        (void)summarize_look_generic(
-                            *tbl, *gk, np, geom, *rx->policy,
-                            chunk_q8 + ls * static_cast<size_t>(geom.obs_bits),
-                            cand_checked, cand_failed, arena,
-                            &d_adm, &d_score, &d_margin, &chunk_looks[ls]);
-                    }
-                }
-                memcpy(
-                    look_reports + base_s,
-                    chunk_looks,
-                    cur_looks * sizeof(bobcat_short_look_t));
-            }
-        }
+    if (look_reports != nullptr && staged_all_looks) {
+        memcpy(look_reports, all_looks, look_rep_bytes);
     }
     bobcat::clear_workspace_diag(workspace);
     return BOBCAT_OK;

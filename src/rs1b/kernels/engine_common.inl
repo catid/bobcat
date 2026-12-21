@@ -554,17 +554,27 @@ static bool decode_1cw_aes_impl(
     const uint32_t k = plan.k;
     const uint32_t r = plan.r;
 
+    *out_erasure_count = 0u;
+    *out_changed_outside_e = 0u;
+    *out_total_changed = 0u;
     uint32_t e = 0u;
+    bool excess_erasures = false;
     if (erase_mask00ff != nullptr) {
         BOBCAT_NO_AUTOVEC_LOOP
         for (uint32_t j = 0u; j < n; ++j) {
             if (erase_mask00ff[j] != 0u) {
-                if (e >= r) {
-                    return false;
+                if (e < r) {
+                    sc->erased_pos[e] = static_cast<uint16_t>(j);
+                } else {
+                    excess_erasures = true;
                 }
-                sc->erased_pos[e++] = static_cast<uint16_t>(j);
+                ++e;
             }
         }
+    }
+    *out_erasure_count = e;
+    if (excess_erasures) {
+        return false;
     }
 
     syndromes_1cw_aes_impl(gf, plan, rx_aes, sc->syn);

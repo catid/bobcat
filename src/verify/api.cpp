@@ -177,6 +177,7 @@ bobcat_status_t bobcat_verify(
     if (st != BOBCAT_OK) {
         return st;
     }
+    bobcat::clear_workspace_diag(workspace);
 
     if (policy->tail_mode == BOBCAT_TAIL_CELL) {
         return BOBCAT_ERR_CALIBRATION;

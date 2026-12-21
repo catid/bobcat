@@ -357,7 +357,7 @@ static void test_ccsds_concatenated_fixtures(const bobcat_context_t *ctx) {
         rx.policy = &pol;
         rx.data = { llrs, coded_bits, 16u };
 
-        // Must reject via regular decode and succeed via decode_ccsds!
+        // Verified concatenated CCSDS RS+Viterbi list decode succeeds via bobcat_viterbi_wava_decode
         bobcat_soft_result_t rep{};
         REQUIRE(bobcat_viterbi_wava_decode(ctx, &p, &rx, { ws, ws_bytes }, { dec, msg_bytes }, &rep)
                 == BOBCAT_OK);

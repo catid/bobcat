@@ -703,7 +703,11 @@ static bobcat_status_t validate_decode_rx_and_spans(
     if (out_data.bytes < req_out_bytes) {
         return BOBCAT_ERR_BUFFER_TOO_SMALL;
     }
-    return validate_workspace_span(workspace, req_ws_bytes);
+    st = validate_workspace_span(workspace, req_ws_bytes);
+    if (st == BOBCAT_OK) {
+        clear_workspace_diag(workspace);
+    }
+    return st;
 }
 
 // Predecessor & forward transition helpers for trellis_kind:

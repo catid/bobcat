@@ -7,6 +7,7 @@ import "C"
 
 import (
 	"runtime"
+	"unsafe"
 )
 
 // Ordered-statistics decoder (OSD) preset profile and flag constants.
@@ -74,8 +75,8 @@ func osdResolveDims(p OsdParams) (n, k uint32, err error) {
 
 // OsdWorkspaceBytes returns the workspace size in bytes required for OSD encoding/decoding.
 func OsdWorkspaceBytes(p OsdParams) (int, error) {
-	genPtr, genBytes := byteSliceRaw(p.Generator)
-	res := C.bobcat_go_osd_workspace_bytes(p.toCHeader(), genPtr, genBytes)
+	genBuf, genBytes := byteSliceForCgo(p.Generator)
+	res := C.bobcat_go_osd_workspace_bytes(p.toCHeader(), unsafe.Pointer(&genBuf[0]), genBytes)
 	runtime.KeepAlive(p.Generator)
 	if err := checkStatus(res.status); err != nil {
 		return 0, err
@@ -93,6 +94,7 @@ func (c *Context) OsdEncode(
 	if c == nil || c.state == nil || ws == nil || ws.state == nil {
 		return ErrBadState
 	}
+	ws.invalidateDiag()
 	n, k, dErr := osdResolveDims(p)
 	if dErr != nil {
 		return dErr
@@ -116,16 +118,16 @@ func (c *Context) OsdEncode(
 	wst.mu.Lock()
 	defer wst.mu.Unlock()
 	defer runtime.KeepAlive(wst)
-	if err := wst.ensureOpenLocked(); err != nil {
+	if err := wst.prepareUseLocked(); err != nil {
 		return err
 	}
 
-	genPtr, genBytes := byteSliceRaw(p.Generator)
-	inPtr, inBytes := byteSliceRaw(data)
-	outPtr, outBytes := byteSliceRaw(codeword)
+	genBuf, genBytes := byteSliceForCgo(p.Generator)
+	inBuf, inBytes := byteSliceForCgo(data)
+	outBuf, outBytes := byteSliceForCgo(codeword)
 	err := checkStatus(C.bobcat_go_osd_encode(
-		cst.raw, p.toCHeader(), genPtr, genBytes,
-		inPtr, inBytes, wst.ptr, wst.bytes, outPtr, outBytes,
+		cst.raw, p.toCHeader(), unsafe.Pointer(&genBuf[0]), genBytes,
+		unsafe.Pointer(&inBuf[0]), inBytes, wst.ptr, wst.bytes, unsafe.Pointer(&outBuf[0]), outBytes,
 	))
 	runtime.KeepAlive(p.Generator)
 	runtime.KeepAlive(data)
@@ -145,15 +147,16 @@ func (c *Context) OsdDecode(
 	if c == nil || c.state == nil || ws == nil || ws.state == nil {
 		return SoftResult{}, ErrBadState
 	}
+	ws.invalidateDiag()
 	n, k, dErr := osdResolveDims(p)
 	if dErr != nil {
 		return SoftResult{}, dErr
 	}
-	dataPtr, dataCount, dataWidth, err := rx.Data.raw()
+	dataBuf, dataCount, dataWidth, err := rx.Data.sliceForCgo()
 	if err != nil || int(dataCount) != int(n) {
 		return SoftResult{}, ErrInvalidArg
 	}
-	refPtr, refCount, refWidth, err := rx.Reference.raw()
+	refBuf, refCount, refWidth, err := rx.Reference.sliceForCgo()
 	if err != nil {
 		return SoftResult{}, ErrInvalidArg
 	}
@@ -171,17 +174,17 @@ func (c *Context) OsdDecode(
 	wst.mu.Lock()
 	defer wst.mu.Unlock()
 	defer runtime.KeepAlive(wst)
-	if err := wst.ensureOpenLocked(); err != nil {
+	if err := wst.prepareUseLocked(); err != nil {
 		return SoftResult{}, err
 	}
 
-	genPtr, genBytes := byteSliceRaw(p.Generator)
-	outPtr, outBytes := byteSliceRaw(data)
+	genBuf, genBytes := byteSliceForCgo(p.Generator)
+	outBuf, outBytes := byteSliceForCgo(data)
 	res := C.bobcat_go_osd_decode(
-		cst.raw, p.toCHeader(), genPtr, genBytes, rx.Policy.toC(),
-		dataPtr, dataCount, dataWidth,
-		refPtr, refCount, refWidth,
-		wst.ptr, wst.bytes, outPtr, outBytes,
+		cst.raw, p.toCHeader(), unsafe.Pointer(&genBuf[0]), genBytes, rx.Policy.toC(),
+		unsafe.Pointer(&dataBuf[0]), dataCount, dataWidth,
+		unsafe.Pointer(&refBuf[0]), refCount, refWidth,
+		wst.ptr, wst.bytes, unsafe.Pointer(&outBuf[0]), outBytes,
 	)
 	runtime.KeepAlive(p.Generator)
 	rx.Data.keepAlive()

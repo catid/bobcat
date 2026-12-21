@@ -6,11 +6,11 @@
 
 ## How It Works
 
-A receiver knows more than whether each bit looks like a zero or a one. It also knows how confident each measurement is. Bobcat keeps that signed integer confidence across **7 concrete bit-identical SIMD ISA tiers** (`Scalar`, `SSSE3`, `AVX2`, `AVX2+GFNI`, `AVX-512`, `AVX-512+GFNI`, and baseline `ARMv8.0-A NEON`, plus `Auto` runtime dispatch) so uncertain bits are corrected using stronger evidence elsewhere in the frame. Deterministic fixed-point codecs cover convolutional trellises (including unified concatenated `CCSDS K=7 + RS(255,223)`), LDPC codes (including `FT8`, `CCSDS TC128`, and `FreeDV DATAC0`, with ordered-statistics rescue), short Golay and BCH block codes (single-vector, 1/2-copy QR headers, and single-pass multi-hypothesis batch sweeps), integer multi-frame LLR combining, and byte-level Reed–Solomon (`GMD-Chase`, `Gray-Chase2`, and bit-erasure glare rescue).
+A receiver knows more than whether each bit looks like a zero or a one. It also knows how confident each measurement is. Bobcat keeps that signed integer confidence across **7 concrete bit-identical SIMD ISA tiers** (`Scalar`, `SSSE3`, `AVX2`, `AVX2+GFNI`, `AVX-512`, `AVX-512+GFNI`, and baseline `ARMv8.0-A NEON`, plus `Auto` runtime dispatch) so uncertain bits are corrected using stronger evidence elsewhere in the frame. Deterministic fixed-point codecs cover convolutional trellises (including unified concatenated `CCSDS K=7 + RS(255,223)`), LDPC codes (including `FT8`, `CCSDS TC128`, and `FreeDV DATAC0`, with ordered-statistics rescue), short Golay and BCH block codes (single-vector, 1/2-copy QR headers, and multi-hypothesis batch sweeps), integer multi-frame LLR combining, and byte-level Reed–Solomon (`GMD-Chase`, `Gray-Chase2`, and bit-erasure glare rescue).
 
 Real radio channels also suffer lightning static (`QRN`) and ignition bursts that corrupt soft confidence scaling. Before decoding or incremental-redundancy HARQ combining, a branchless pilot-median filter (`214 ns` per `16×32` OFDM grid, zero `libm` calls) estimates per-symbol noise power, clips impulsive spikes, and blanks burst-hit tones.
 
-Before any soft, list, or multi-hypothesis batch decoder returns a message, Bobcat re-encodes the candidate to wire bits and checks how well it explains the received signal (`208 ns` for 64 candidates); hard-input bounded-distance decoders separately return `bobcat_hard_result_t` (`20 B`, carrying no soft posterior claim). If pure noise ($`H_0`$) or unsearched rival codewords explain the observation nearly as well, Bobcat rejects the frame without touching caller output buffers (staging post-rejection diagnostics inside the disposable workspace for `bobcat_workspace_soft_diag` / `bobcat_workspace_hard_diag`). Under the declared noise model, independent reference observations (up to `32,768` samples), and search look budget, acceptance thresholds enforce $`2^{-20}`$ to $`2^{-24}`$ false-accept bounds with zero empirical false accepts across null-noise verification. Dive deeper in [`math.md`](math.md), [`math_details.md`](math_details.md), [`code_math.md`](code_math.md), and [`proofs/`](proofs/bobcat_bounds/README.md).
+Before any soft, list, or multi-hypothesis batch decoder returns a message, Bobcat re-encodes the candidate to wire bits and checks how well it explains the received signal (standalone `bobcat_verify` posterior evaluation runs in `208 ns` for 64 pre-scored candidates); hard-input bounded-distance decoders separately return `bobcat_hard_result_t` (`20 B`, carrying no soft posterior claim). If pure noise ($`H_0`$) or unsearched rival codewords explain the observation nearly as well, Bobcat rejects the frame without touching caller output buffers (staging post-rejection diagnostics at the disposable workspace prefix for `bobcat_workspace_soft_diag` / `bobcat_workspace_hard_diag`). Under the declared noise model, independent reference observations (up to `32,768` samples), and search look budget, acceptance thresholds enforce $`2^{-20}`$ to $`2^{-24}`$ false-accept bounds with zero empirical false accepts across null-noise verification. Dive deeper in [`math.md`](math.md), [`math_details.md`](math_details.md), [`code_math.md`](code_math.md), and [`proofs/`](proofs/bobcat_bounds/README.md).
 
 ## Where It's Useful
 
@@ -51,7 +51,14 @@ Full `9980X` waterfall curves, single-core latency breakdowns, `SIMD` scaling, a
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release && cmake --build build --parallel && ctest --test-dir build --output-on-failure
 ```
 
-Encode a `12`-bit `M17` `Golay(24,12)` block via an immutable precompiled `bobcat_plan_t`, flip `4` weak bits ($`\gt t = 3`$ hard limit), and verify soft `ML` recovery (C++20 applications can also use the zero-exception RAII `std::span` wrapper in [`include/bobcat/bobcat.hpp`](include/bobcat/bobcat.hpp)):
+Downstream CMake projects locate installed headers and libraries via `find_package(Bobcat REQUIRED)` (note the capital `B` in `BobcatConfig.cmake` on case-sensitive filesystems; imported targets use the lowercase `bobcat::` namespace, and a `pkg-config` `bobcat` package is also installed):
+
+```cmake
+find_package(Bobcat REQUIRED)
+target_link_libraries(my_receiver PRIVATE bobcat::bobcat) # or bobcat::bobcat_shared
+```
+
+Encode a `12`-bit `M17` `Golay(24,12)` block via an immutable precompiled `bobcat_plan_t`, flip `4` weak bits ($`\gt t = 3`$ hard limit), and verify soft `ML` recovery in C99:
 
 ```c
 #include <bobcat/bobcat.h>
@@ -114,9 +121,46 @@ done:
 }
 ```
 
+C++20 applications (`-fno-exceptions -fno-rtti`) can use the zero-heap `std::span` wrapper in [`include/bobcat/bobcat.hpp`](include/bobcat/bobcat.hpp):
+
+```cpp
+#include <bobcat/bobcat.hpp>
+#include <array>
+#include <cstdint>
+#include <cstring>
+
+int main() {
+  static bobcat::Plan<> plan;
+  static bobcat::Workspace<> ws;
+  bobcat::Context ctx;
+  const bobcat_golay_short_params_t gp{ BOBCAT_SHORT_M17, BOBCAT_SHORT_ML, 0u, 0u, 0u, 0ULL };
+  if (bobcat::Context::create(&ctx) != BOBCAT_OK ||
+      plan.init(ctx, bobcat_plan_for_golay_short(&gp)) != BOBCAT_OK) return 1;
+
+  const std::array<uint8_t, 2> tx{ 0xA5u, 0x30u };
+  std::array<uint8_t, 3> cw{};
+  std::array<uint8_t, 2> out{};
+  if (plan.encode(tx, ws.view(), cw) != BOBCAT_OK) return 1;
+
+  std::array<int16_t, 24> llr{};
+  std::array<int16_t, 16> sync{};
+  sync.fill(1800);
+  for (size_t i = 0u; i < 24u; ++i) {
+    const uint8_t b = static_cast<uint8_t>((cw[i / 8u] >> (7u - (i % 8u))) & 1u);
+    const int16_t m = (i == 2u || i == 7u || i == 13u || i == 19u) ? -160 : 1800;
+    llr[i] = b ? static_cast<int16_t>(-m) : m;
+  }
+  bobcat_verify_policy_t pol = bobcat::default_verify_policy();
+  pol.odds_bits = 6u;
+  const bobcat_rx_t rx{ &pol, bobcat::llr_span(llr), bobcat::llr_span(sync) };
+  const bobcat::SoftOutcome res = plan.decode_soft(rx, ws.view(), out);
+  return (res.accepted() && std::memcmp(tx.data(), out.data(), tx.size()) == 0) ? 0 : 1;
+}
+```
+
 > **Production integration contract:**
-> - **Reuse one `bobcat_plan_t` across threads & one 64B-aligned workspace per thread:** Plans and contexts are immutable after init; per-thread scratch eliminates hot-path `malloc`, keeps stack frames $`\le 12\text{ KiB}`$, and stages post-rejection diagnostics (`bobcat_workspace_soft_diag`, `bobcat_workspace_hard_diag`).
-> - **Reference spans, `looks` minimums & framing flags:** Both `rx.data` and `rx.reference` accept up to `BOBCAT_MAX_OBSERVATIONS = 32,768` samples (pass $`\ge 1`$ nonzero reference LLR whenever `BOBCAT_CHECK_SYNC` is required, including `BOBCAT_OSD_FLAG_DMIN_TAIL`). Declare `policy.looks >= 2` when enabling LDPC OSD rescue (`order >= 1`, with explicit `1 <= iterations <= 32` in C), `policy.looks >= words` on `rs1b` soft batches, and `looks >= (k == 128 ? 8 : 4) * (5 - rate)` on VARA-HF sessions. For CCSDS `TC63`, wire bit `63` is a 1-bit zero filler (`BOBCAT_SHORT_FLAG_TC63_IGNORE_FILLER` ignores it on decode); on QR headers, `copies = 2` evaluates the 30/36-sample two-copy `MODEL_SIGN` normalizer directly, whereas `bobcat_llr_accumulate` stacks arbitrary multi-frame bursts into a single combined vector.
+> - **Reuse one `bobcat_plan_t` across threads & one 64B-aligned workspace per thread:** Plans and contexts are immutable after init; per-thread scratch eliminates hot-path `malloc`, keeps stack frames $`\le 12\text{ KiB}`$, and stages post-rejection or batch-failure diagnostics at the workspace prefix (`bobcat_workspace_soft_diag`, `bobcat_workspace_hard_diag`).
+> - **Reference spans, `looks` minimums & framing flags:** Both `rx.data` and `rx.reference` accept up to `BOBCAT_MAX_OBSERVATIONS = 32,768` samples (pass $`\ge 1`$ nonzero post-scale reference observation with `ref_lo >= 0` whenever `BOBCAT_CHECK_SYNC` is required; `POCSAG31/32` requires $`\ge 32`$ reference samples with $`\ge 1`$ nonzero observation in the first `32` sync positions, and **`BOBCAT_OSD_FLAG_DMIN_TAIL` requires `>= 32` nonzero post-scale reference observations**). Declare `policy.looks >= 2` when enabling LDPC OSD rescue (`order >= 1`, with explicit `1 <= iterations <= 32` in C), `policy.looks >= words` on `rs1b` soft batches, and `looks >= (k == 128 ? 8 : 4) * (5 - rate)` on VARA-HF sessions. `bobcat_short_decode_batch` stages compact per-look summary bounds inside workspace (in-arena in one pass when workspace headroom permits, or chunk-streamed with pre-commit validation). For CCSDS `TC63`, wire bit `63` is a 1-bit zero filler (`BOBCAT_SHORT_FLAG_TC63_IGNORE_FILLER` ignores it on decode); on QR headers, `copies = 2` evaluates the 30/36-sample two-copy `MODEL_SIGN` normalizer directly, whereas `bobcat_llr_accumulate` stacks arbitrary multi-frame bursts into a single combined vector.
 
 - **[BENCHMARKS.md](BENCHMARKS.md)** — `9980X` latency, AWGN coding gains, $`H_0`$ null-noise verification, `SIMD` scaling, and `10`-library OSS shootout.
 - **[math.md](math.md)**, **[math_details.md](math_details.md)**, **[code_math.md](code_math.md)** & **[proofs/](proofs/bobcat_bounds/README.md)** — `5`-minute overview, [`docs/math/`](docs/math/01-verification-and-vtc.md) chapters, 8-table SIMD kernel notes, and `64 / 64` Lean 4 formal proofs.

@@ -402,3 +402,63 @@ func TestAlignedStorageAndZeroAllocHotPath(t *testing.T) {
 		t.Fatalf("expected 0 native C allocations on hot-path ShortDecodeBatch with lookReports, got delta=%d", nativeAfter-nativeBefore)
 	}
 }
+
+
+func TestHardDiagOversizedDestinationZeroNativeAlloc(t *testing.T) {
+	ctx, err := NewContext(ISAAuto, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ctx.Close()
+
+	rsP := Rs1bParams{N: 26, K: 9, Polynomial: 0x11D, FCR: 0, Prim: 1, Basis: BasisPoly}
+	plan, err := ctx.NewPlanRs1b(rsP, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer plan.Close()
+
+	ws, err := plan.NewWorkspace()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ws.Close()
+
+	msg := make([]byte, 18)
+	cw := make([]byte, 52)
+	if err := plan.Encode(msg, ws, cw); err != nil {
+		t.Fatal(err)
+	}
+	bad := make([]byte, 52)
+	copy(bad, cw)
+	for i := 0; i < 10; i++ {
+		bad[26+i] ^= 0xFF
+	}
+	out := make([]byte, 52)
+	reps := make([]HardResult, 2)
+	if err := plan.Decode(bad, nil, ws, out, reps); err != ErrUncorrectable {
+		t.Fatalf("expected ErrUncorrectable, got %v", err)
+	}
+
+	oversized := make([]HardResult, MaxWords+256)
+	beforeNative := nativeAllocCountForTest()
+	n, err := ws.HardDiag(oversized)
+	afterNative := nativeAllocCountForTest()
+	if err != nil || n != 2 {
+		t.Fatalf("HardDiag(oversized) failed: n=%d err=%v", n, err)
+	}
+	if afterNative != beforeNative {
+		t.Fatalf("expected 0 native C allocations on oversized HardDiag, got delta=%d", afterNative-beforeNative)
+	}
+	if oversized[1].Status != StatusUncorrectable || oversized[1].FailingWordIndex != 1 {
+		t.Fatalf("unexpected oversized HardDiag[1]: %+v", oversized[1])
+	}
+	if allocs := testing.AllocsPerRun(25, func() {
+		cnt, dErr := ws.HardDiag(oversized)
+		if dErr != nil || cnt != 2 {
+			panic("HardDiag failed")
+		}
+	}); allocs != 0 {
+		t.Fatalf("expected 0 Go allocs on oversized HardDiag, got %v", allocs)
+	}
+}

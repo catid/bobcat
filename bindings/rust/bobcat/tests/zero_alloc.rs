@@ -130,7 +130,19 @@ fn steady_state_hot_paths_perform_zero_heap_allocations() {
     let mut rs_batch_rep = vec![SoftResult::default(); 128];
     let mut rs_plan_hrep = [HardResult::default(); 2];
 
-    // Verify 1-word RS1B soft decode leaves rx_scratch unallocated, then reserve for multi-word batch
+    // Verify 1-word RS1B soft decode and single-frame Plan::decode_soft perform ZERO allocations
+    // even on a fresh unreserved Workspace (leaving rx_scratch unallocated), then reserve for multi-word batch.
+    let mut fresh_osd_out = [0u8; 8];
+    let mut fresh_osd_cw = [0u8; 16];
+    ctx.osd_encode(&osd_p, &[0x11; 8], &mut ws, &mut fresh_osd_cw).unwrap();
+    let mut fresh_osd_llrs = [0i16; 128];
+    for (i, slot) in fresh_osd_llrs.iter_mut().enumerate() {
+        let b = (fresh_osd_cw[i >> 3] >> (7 - (i & 7))) & 1;
+        *slot = if b == 0 { 2560 } else { -2560 };
+    }
+    let fresh_osd_rx = [Rx::new(&pol, LlrSlice::I16(&fresh_osd_llrs))];
+    let mut fresh_osd_reps = [SoftResult::default(); 2];
+    reset_counters();
     ctx.rs1b_decode_soft(
         &rs_soft_p,
         &rs_rxs1,
@@ -140,6 +152,17 @@ fn steady_state_hot_paths_perform_zero_heap_allocations() {
         &mut rs_batch_rep[..1],
     )
     .unwrap();
+    osd_plan
+        .decode_soft(
+            &fresh_osd_rx,
+            None,
+            &mut ws,
+            &mut fresh_osd_out,
+            &mut fresh_osd_reps,
+        )
+        .unwrap();
+    assert_eq!(ALLOC_COUNT.load(Ordering::SeqCst), 0);
+    assert_eq!(ALLOC_BYTES.load(Ordering::SeqCst), 0);
     assert!(!ws.has_rs1b_rx_scratch());
     ws.reserve_rs1b_rx().unwrap();
     assert!(ws.has_rs1b_rx_scratch());

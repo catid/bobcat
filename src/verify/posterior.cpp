@@ -151,12 +151,16 @@ bobcat_status_t stream_score_reference_q8(
     uint32_t *inout_clamped,
     int64_t *out_ref_lo_q16,
     bool *out_has_nonzero_ref,
-    int16_t *opt_first32_q8) noexcept {
+    int16_t *opt_first32_q8,
+    uint32_t *opt_nonzero_ref_sat32) noexcept {
     if (inout_clamped == nullptr || out_ref_lo_q16 == nullptr || out_has_nonzero_ref == nullptr) {
         return BOBCAT_ERR_INVALID_ARG;
     }
     *out_ref_lo_q16 = 0;
     *out_has_nonzero_ref = false;
+    if (opt_nonzero_ref_sat32 != nullptr) {
+        *opt_nonzero_ref_sat32 = 0u;
+    }
     if (ref_span.count == 0u) {
         if (ref_span.data != nullptr || ref_span.width != 0u) {
             return BOBCAT_ERR_INVALID_ARG;
@@ -177,7 +181,7 @@ bobcat_status_t stream_score_reference_q8(
     alignas(64) int16_t strip_q8[256];
     const uint8_t *raw = static_cast<const uint8_t *>(ref_span.data);
     int64_t total_ref_lo = 0;
-    bool has_nz = false;
+    uint32_t nz_count_sat32 = 0u;
     for (size_t off = 0u; off < ref_span.count; off += 256u) {
         const size_t cur = ((ref_span.count - off) < 256u) ? (ref_span.count - off) : 256u;
         bobcat_llr_t sub{ raw + off * elem_bytes, cur, ref_span.width };
@@ -189,11 +193,13 @@ bobcat_status_t stream_score_reference_q8(
             const size_t cpy = (cur < 32u) ? cur : 32u;
             memcpy(opt_first32_q8, strip_q8, cpy * sizeof(int16_t));
         }
-        if (!has_nz) {
+        if (nz_count_sat32 < 32u) {
             for (size_t i = 0u; i < cur; ++i) {
                 if (strip_q8[i] != 0) {
-                    has_nz = true;
-                    break;
+                    ++nz_count_sat32;
+                    if (nz_count_sat32 >= 32u) {
+                        break;
+                    }
                 }
             }
         }
@@ -202,7 +208,10 @@ bobcat_status_t stream_score_reference_q8(
         total_ref_lo += c_lo;
     }
     *out_ref_lo_q16 = total_ref_lo;
-    *out_has_nonzero_ref = has_nz;
+    *out_has_nonzero_ref = (nz_count_sat32 != 0u);
+    if (opt_nonzero_ref_sat32 != nullptr) {
+        *opt_nonzero_ref_sat32 = nz_count_sat32;
+    }
     return BOBCAT_OK;
 }
 
@@ -468,10 +477,11 @@ bobcat_status_t evaluate_candidates(
 
         if (event_t) {
             int64_t q_cell_q16 = BOBCAT_LOG_ZERO;
-            if (compute_cell_posterior_q16(cell, policy, &q_cell_q16)) {
+            bool cell_forney_pass = false;
+            if (compute_cell_posterior_q16(cell, policy, &q_cell_q16, &cell_forney_pass)) {
                 flags |= (BOBCAT_V_CALIBRATED | BOBCAT_V_TAIL_BOUND);
                 res.log_post_ratio = q_cell_q16;
-                if (q_cell_q16 >= odds_thresh_q16) {
+                if (cell_forney_pass) {
                     flags |= BOBCAT_V_FORNEY_PASS;
                 }
             }

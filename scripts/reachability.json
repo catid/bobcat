@@ -8,6 +8,23 @@
     "M3-A": 32,
     "M3-B": 40
   },
+  "required_production_tus": [
+    "src/core/api.cpp",
+    "src/core/dispatch.cpp",
+    "src/core/commit.cpp",
+    "src/core/plan.cpp",
+    "src/verify/api.cpp",
+    "src/verify/posterior.cpp",
+    "src/verify/calibration.cpp",
+    "src/kernels/bobcat_kernels_scalar.cpp",
+    "src/rs1b/rs1b_kernels_scalar.cpp",
+    "src/golay/golay_kernels_scalar.cpp",
+    "src/viterbi/viterbi_kernels_scalar.cpp",
+    "src/osd/osd_kernels_scalar.cpp",
+    "src/ldpc/ldpc_kernels_scalar.cpp",
+    "src/vara_hf/vara_kernels_scalar.cpp",
+    "src/wireless/wireless_kernels_scalar.cpp"
+  ],
   "slots": [
     {
       "byte_offset_lp64": 0,
@@ -673,6 +690,39 @@
       "slot": "reverse_bytes_lsb_msb",
       "table": "WirelessKernelTable",
       "table_slot_index": 3
+    }
+  ],
+  "specialized_paths": [
+    {
+      "callee_function": "conv_acs_k7_u16_avx512",
+      "caller_function": "conv_acs_avx512",
+      "file": "src/viterbi/avx512_common.hpp",
+      "kind": "header_fastpath",
+      "name": "conv_acs_k7_u16_avx512",
+      "public_roots": [
+        "bobcat_viterbi_wava_decode"
+      ],
+      "required_guard_tokens": [
+        "num_states == 64u",
+        "delta_out == nullptr",
+        "6550"
+      ],
+      "slot": "conv_acs",
+      "table": "ViterbiKernelTable"
+    },
+    {
+      "callee_function": "run_k128_osd2_rescue",
+      "file": "src/vara_hf/engine.cpp",
+      "kind": "callgraph_function",
+      "name": "vara_k128_affine_osd2_rescue",
+      "public_roots": [
+        "bobcat_vara_hf_decode"
+      ],
+      "required_guard_tokens": [
+        "BOBCAT_ERR_UNCORRECTABLE",
+        "BOBCAT_ERR_REJECTED_UNVERIFIED",
+        "k == 128u"
+      ]
     }
   ],
   "tables": [

@@ -70,18 +70,55 @@ fn strip_cmake_line_comment(line: &str) -> &str {
     }
 }
 
-fn eval_cmake_if_cond(cond: &str, target_arch: &str) -> bool {
-    if cond.contains("CMAKE_SYSTEM_PROCESSOR") {
-        if cond.contains("x86_64") || cond.contains("AMD64") {
+fn detect_is_clang(cxx: &str, target_os: &str) -> bool {
+    if let Ok(out) = Command::new(cxx).arg("--version").output() {
+        let ver = String::from_utf8_lossy(&out.stdout).to_ascii_lowercase();
+        if ver.contains("clang") {
+            return true;
+        }
+        if ver.contains("g++") || ver.contains("gcc") || ver.contains("free software foundation") {
+            return false;
+        }
+    }
+    cxx.to_ascii_lowercase().contains("clang") || target_os == "macos"
+}
+
+fn eval_cmake_if_cond(cond: &str, target_arch: &str, target_os: &str, is_clang: bool) -> bool {
+    let trimmed = cond.trim();
+    if trimmed == "BOBCAT_IS_X86_64" {
+        return target_arch == "x86_64";
+    }
+    if trimmed == "BOBCAT_IS_ARM64" {
+        return target_arch == "aarch64";
+    }
+    if trimmed == "BOBCAT_IS_CLANG_CL" || trimmed.contains("CMAKE_CXX_SIMULATE_ID") {
+        return false;
+    }
+    if trimmed == "MSVC" {
+        return false;
+    }
+    if trimmed.contains("BOBCAT_WARNINGS_AS_ERRORS") || trimmed.contains("BOBCAT_TEST_HOOKS") {
+        return false;
+    }
+    if trimmed.contains("CMAKE_SYSTEM_PROCESSOR") || trimmed.contains("BOBCAT_PROC_LOWER") {
+        let lower = trimmed.to_ascii_lowercase();
+        return if lower.contains("x86_64") || lower.contains("amd64") {
             target_arch == "x86_64"
-        } else if cond.contains("aarch64") || cond.contains("arm64") {
+        } else if lower.contains("aarch64") || lower.contains("arm64") {
             target_arch == "aarch64"
         } else {
             false
-        }
-    } else {
-        !(cond.contains("BOBCAT_WARNINGS_AS_ERRORS") || cond.contains("BOBCAT_TEST_HOOKS"))
+        };
     }
+    if trimmed.contains("APPLE") {
+        let os_ok = target_os == "macos";
+        let compiler_ok = !trimmed.contains("Clang") || is_clang;
+        return os_ok && compiler_ok;
+    }
+    if trimmed.contains("CMAKE_CXX_COMPILER_ID") && trimmed.contains("GNU|Clang") {
+        return true;
+    }
+    false
 }
 
 fn expand_cmake_tokens(raw_tokens: &[&str], vars: &BTreeMap<String, Vec<String>>) -> Vec<String> {
@@ -167,7 +204,7 @@ fn parse_cmake_statements(text: &str) -> Vec<CmakeStmt> {
     stmts
 }
 
-fn parse_bobcat_isa_cmake(path: &Path, target_arch: &str) -> IsaConfig {
+fn parse_bobcat_isa_cmake(path: &Path, target_arch: &str, target_os: &str, is_clang: bool) -> IsaConfig {
     let mut vars: BTreeMap<String, Vec<String>> = BTreeMap::new();
     vars.insert(
         "BOBCAT_X86_TAIL_DISABLES".to_string(),
@@ -192,7 +229,7 @@ fn parse_bobcat_isa_cmake(path: &Path, target_arch: &str) -> IsaConfig {
             match stmt.cmd.as_str() {
                 "if" => {
                     let parent = is_active(&cond_stack);
-                    let c = eval_cmake_if_cond(&stmt.args, target_arch);
+                    let c = eval_cmake_if_cond(&stmt.args, target_arch, target_os, is_clang);
                     cond_stack.push((parent, c, parent && c));
                 }
                 "elseif" => {
@@ -200,7 +237,7 @@ fn parse_bobcat_isa_cmake(path: &Path, target_arch: &str) -> IsaConfig {
                         if taken {
                             cond_stack.push((parent, true, false));
                         } else {
-                            let c = eval_cmake_if_cond(&stmt.args, target_arch);
+                            let c = eval_cmake_if_cond(&stmt.args, target_arch, target_os, is_clang);
                             cond_stack.push((parent, c, parent && c));
                         }
                     }
@@ -337,6 +374,8 @@ fn parse_root_modules(path: &Path) -> Vec<String> {
 fn parse_simd_cmake(
     path: &Path,
     target_arch: &str,
+    target_os: &str,
+    is_clang: bool,
     vars: &BTreeMap<String, Vec<String>>,
     out: &mut Vec<SimdTu>,
 ) {
@@ -352,7 +391,7 @@ fn parse_simd_cmake(
         match stmt.cmd.as_str() {
             "if" => {
                 let parent = is_active(&cond_stack);
-                let c = eval_cmake_if_cond(&stmt.args, target_arch);
+                let c = eval_cmake_if_cond(&stmt.args, target_arch, target_os, is_clang);
                 cond_stack.push((parent, c, parent && c));
             }
             "elseif" => {
@@ -360,7 +399,7 @@ fn parse_simd_cmake(
                     if taken {
                         cond_stack.push((parent, true, false));
                     } else {
-                        let c = eval_cmake_if_cond(&stmt.args, target_arch);
+                        let c = eval_cmake_if_cond(&stmt.args, target_arch, target_os, is_clang);
                         cond_stack.push((parent, c, parent && c));
                     }
                 }
@@ -684,7 +723,8 @@ fn main() {
     let _ = fs::remove_dir_all(&obj_dir);
     fs::create_dir_all(&obj_dir).expect("create bobcat_objs dir");
 
-    let mut isa_cfg = parse_bobcat_isa_cmake(&isa_cmake, &target_arch);
+    let is_clang = detect_is_clang(&cxx, &target_os);
+    let mut isa_cfg = parse_bobcat_isa_cmake(&isa_cmake, &target_arch, &target_os, is_clang);
     if matches!(target_arch.as_str(), "x86_64" | "aarch64") {
         assert!(
             !isa_cfg.baseline_flags.is_empty(),
@@ -724,7 +764,7 @@ fn main() {
 
     let mut simd_tus: Vec<SimdTu> = Vec::new();
     if root_cmake.is_file() {
-        parse_simd_cmake(&root_cmake, &target_arch, &isa_cfg.vars, &mut simd_tus);
+        parse_simd_cmake(&root_cmake, &target_arch, &target_os, is_clang, &isa_cfg.vars, &mut simd_tus);
     }
     let mut subdirs: Vec<PathBuf> = fs::read_dir(&src_dir)
         .expect("read src/")
@@ -741,7 +781,7 @@ fn main() {
         }
         let simd_cmake = sub.join("simd.cmake");
         if simd_cmake.is_file() {
-            parse_simd_cmake(&simd_cmake, &target_arch, &isa_cfg.vars, &mut simd_tus);
+            parse_simd_cmake(&simd_cmake, &target_arch, &target_os, is_clang, &isa_cfg.vars, &mut simd_tus);
         }
     }
 
@@ -757,15 +797,14 @@ fn main() {
     let mut seen_simd = BTreeSet::new();
     simd_tus.retain(|t| seen_simd.insert(t.rel_path.clone()));
 
-    if target_arch == "aarch64" && target_os == "macos" {
-        if !isa_cfg.baseline_flags.iter().any(|f| f == "-mcpu=generic") {
-            isa_cfg.baseline_flags.insert(0, "-mcpu=generic".to_string());
-        }
+    if target_os != "macos" {
+        isa_cfg.common_flags.retain(|f| f != "-mcpu=generic");
+        isa_cfg.baseline_flags.retain(|f| f != "-mcpu=generic");
         for tu in &mut simd_tus {
-            if !tu.flags.iter().any(|f| f == "-mcpu=generic") {
-                tu.flags.insert(0, "-mcpu=generic".to_string());
-            }
+            tu.flags.retain(|f| f != "-mcpu=generic");
         }
+    } else if target_arch == "aarch64" && is_clang && !isa_cfg.common_flags.iter().any(|f| f == "-mcpu=generic") {
+        isa_cfg.common_flags.push("-mcpu=generic".to_string());
     }
 
     let mut dispatch_defs: Vec<String> = Vec::new();

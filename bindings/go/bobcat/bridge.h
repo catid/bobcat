@@ -86,6 +86,20 @@ static inline void bobcat_go_free_aligned(void *ptr) {
 #endif
 }
 
+static inline bobcat_ro_t bobcat_go_ro(const void *ptr, size_t bytes) {
+    bobcat_ro_t s;
+    s.data = (bytes == 0u) ? NULL : ptr;
+    s.bytes = bytes;
+    return s;
+}
+
+static inline bobcat_rw_t bobcat_go_rw(void *ptr, size_t bytes) {
+    bobcat_rw_t s;
+    s.data = (bytes == 0u) ? NULL : ptr;
+    s.bytes = bytes;
+    return s;
+}
+
 static inline bobcat_rx_t bobcat_go_make_rx(
     const bobcat_verify_policy_t *policy,
     const void *data_ptr, size_t data_count, uint32_t data_width,
@@ -93,12 +107,12 @@ static inline bobcat_rx_t bobcat_go_make_rx(
 ) {
     bobcat_rx_t rx;
     rx.policy = policy;
-    rx.data.data = data_ptr;
+    rx.data.data = (data_count == 0u) ? NULL : data_ptr;
     rx.data.count = data_count;
-    rx.data.width = data_width;
-    rx.reference.data = ref_ptr;
+    rx.data.width = (data_count == 0u) ? 0u : data_width;
+    rx.reference.data = (ref_count == 0u) ? NULL : ref_ptr;
     rx.reference.count = ref_count;
-    rx.reference.width = ref_width;
+    rx.reference.width = (ref_count == 0u) ? 0u : ref_width;
     return rx;
 }
 
@@ -115,7 +129,7 @@ static inline bobcat_go_soft_res_t bobcat_go_workspace_soft_diag(
 ) {
     bobcat_go_soft_res_t out;
     memset(&out, 0, sizeof(out));
-    bobcat_ro_t ws = { ws_ptr, ws_bytes };
+    bobcat_ro_t ws = bobcat_go_ro(ws_ptr, ws_bytes);
     out.status = bobcat_workspace_soft_diag(ws, &out.result);
     return out;
 }
@@ -125,7 +139,7 @@ static inline bobcat_go_size_res_t bobcat_go_workspace_hard_diag(
     bobcat_hard_result_t *dst, size_t capacity
 ) {
     bobcat_go_size_res_t out = { BOBCAT_OK, 0u };
-    bobcat_ro_t ws = { ws_ptr, ws_bytes };
+    bobcat_ro_t ws = bobcat_go_ro(ws_ptr, ws_bytes);
     out.status = bobcat_workspace_hard_diag(ws, dst, capacity, &out.bytes);
     return out;
 }
@@ -142,8 +156,7 @@ static inline bobcat_go_size_res_t bobcat_go_plan_storage_bytes(
 static inline bobcat_go_size_res_t bobcat_go_plan_osd_storage_bytes(
     bobcat_osd_params_t p, const void *gen_ptr, size_t gen_bytes
 ) {
-    p.generator.data = gen_ptr;
-    p.generator.bytes = gen_bytes;
+    p.generator = bobcat_go_ro(gen_ptr, gen_bytes);
     return bobcat_go_plan_storage_bytes(BOBCAT_CODEC_OSD, 1u, &p);
 }
 
@@ -155,7 +168,7 @@ static inline bobcat_status_t bobcat_go_plan_init(
     bobcat_geometry_t *out_geom
 ) {
     bobcat_plan_spec_t spec = { codec, 0u, batch, params_ptr };
-    bobcat_rw_t st_rw = { storage_ptr, storage_bytes };
+    bobcat_rw_t st_rw = bobcat_go_rw(storage_ptr, storage_bytes);
     bobcat_status_t st = bobcat_plan_init(ctx, &spec, st_rw, out_plan);
     if (st != BOBCAT_OK) {
         return st;
@@ -170,8 +183,7 @@ static inline bobcat_status_t bobcat_go_plan_osd_init(
     const bobcat_plan_t **out_plan,
     bobcat_geometry_t *out_geom
 ) {
-    p.generator.data = gen_ptr;
-    p.generator.bytes = gen_bytes;
+    p.generator = bobcat_go_ro(gen_ptr, gen_bytes);
     return bobcat_go_plan_init(
         ctx, BOBCAT_CODEC_OSD, 1u, &p, storage_ptr, storage_bytes, out_plan, out_geom);
 }
@@ -182,9 +194,9 @@ static inline bobcat_status_t bobcat_go_plan_encode(
     void *ws_ptr, size_t ws_bytes,
     void *coded_ptr, size_t coded_bytes
 ) {
-    bobcat_ro_t data = { data_ptr, data_bytes };
-    bobcat_rw_t ws = { ws_ptr, ws_bytes };
-    bobcat_rw_t coded = { coded_ptr, coded_bytes };
+    bobcat_ro_t data = bobcat_go_ro(data_ptr, data_bytes);
+    bobcat_rw_t ws = bobcat_go_rw(ws_ptr, ws_bytes);
+    bobcat_rw_t coded = bobcat_go_rw(coded_ptr, coded_bytes);
     return bobcat_plan_encode(plan, data, ws, coded);
 }
 
@@ -196,10 +208,10 @@ static inline bobcat_status_t bobcat_go_plan_decode(
     void *dec_ptr, size_t dec_bytes,
     bobcat_hard_result_t *reports, size_t report_count
 ) {
-    bobcat_ro_t rx = { rx_ptr, rx_bytes };
-    bobcat_ro_t er = { er_ptr, er_bytes };
-    bobcat_rw_t ws = { ws_ptr, ws_bytes };
-    bobcat_rw_t dec = { dec_ptr, dec_bytes };
+    bobcat_ro_t rx = bobcat_go_ro(rx_ptr, rx_bytes);
+    bobcat_ro_t er = bobcat_go_ro(er_ptr, er_bytes);
+    bobcat_rw_t ws = bobcat_go_rw(ws_ptr, ws_bytes);
+    bobcat_rw_t dec = bobcat_go_rw(dec_ptr, dec_bytes);
     return bobcat_plan_decode(plan, rx, er, ws, dec, reports, report_count);
 }
 
@@ -217,9 +229,9 @@ static inline bobcat_go_soft_res_t bobcat_go_plan_decode_soft_one(
     bobcat_rx_t rx = bobcat_go_make_rx(
         &policy, rx_data_ptr, rx_data_count, rx_data_width,
         rx_ref_ptr, rx_ref_count, rx_ref_width);
-    bobcat_ro_t aux = { aux_ptr, aux_bytes };
-    bobcat_rw_t ws = { ws_ptr, ws_bytes };
-    bobcat_rw_t dec = { dec_ptr, dec_bytes };
+    bobcat_ro_t aux = bobcat_go_ro(aux_ptr, aux_bytes);
+    bobcat_rw_t ws = bobcat_go_rw(ws_ptr, ws_bytes);
+    bobcat_rw_t dec = bobcat_go_rw(dec_ptr, dec_bytes);
     out.status = bobcat_plan_decode_soft(plan, &rx, aux, ws, dec, &out.result, 1u);
     return out;
 }
@@ -249,9 +261,9 @@ static inline bobcat_status_t bobcat_go_plan_decode_soft_batch(
             rx_ref_count,
             rx_ref_width);
     }
-    bobcat_ro_t aux = { aux_ptr, aux_bytes };
-    bobcat_rw_t ws = { ws_ptr, ws_bytes };
-    bobcat_rw_t dec = { dec_ptr, dec_bytes };
+    bobcat_ro_t aux = bobcat_go_ro(aux_ptr, aux_bytes);
+    bobcat_rw_t ws = bobcat_go_rw(ws_ptr, ws_bytes);
+    bobcat_rw_t dec = bobcat_go_rw(dec_ptr, dec_bytes);
     bobcat_status_t st = bobcat_plan_decode_soft(plan, rxs_scratch, aux, ws, dec, reports, report_count);
     memset(rxs_scratch, 0, words * sizeof(bobcat_rx_t));
     return st;
@@ -270,8 +282,8 @@ static inline bobcat_status_t bobcat_go_quantize(
     uint32_t width,
     void *llrs_ptr, size_t llrs_bytes
 ) {
-    bobcat_ro_t in = { samples_ptr, samples_bytes };
-    bobcat_rw_t out = { llrs_ptr, llrs_bytes };
+    bobcat_ro_t in = bobcat_go_ro(samples_ptr, samples_bytes);
+    bobcat_rw_t out = bobcat_go_rw(llrs_ptr, llrs_bytes);
     return bobcat_quantize(ctx, &channel, in, width, out);
 }
 
@@ -280,14 +292,16 @@ static inline bobcat_status_t bobcat_go_llr_accumulate(
     void *accum_ptr,
     const void *frame_ptr,
     const void *mask_ptr,
+    size_t mask_bytes,
     size_t len,
     uint16_t confidence_weight
 ) {
+    const uint8_t *m = (mask_bytes == 0u) ? NULL : (const uint8_t *)mask_ptr;
     return bobcat_llr_accumulate(
         ctx,
         (int16_t *)accum_ptr,
         (const int8_t *)frame_ptr,
-        (const uint8_t *)mask_ptr,
+        m,
         len,
         confidence_weight);
 }
@@ -310,7 +324,7 @@ static inline bobcat_go_vres_t bobcat_go_verify(
 ) {
     bobcat_go_vres_t out;
     memset(&out, 0, sizeof(out));
-    bobcat_rw_t ws = { ws_ptr, ws_bytes };
+    bobcat_rw_t ws = bobcat_go_rw(ws_ptr, ws_bytes);
     out.status = bobcat_verify(ctx, &policy, &evidence, list, count, ws, &out.result);
     return out;
 }
@@ -331,9 +345,9 @@ static inline bobcat_status_t bobcat_go_rs1b_encode(
     void *ws_ptr, size_t ws_bytes,
     void *cw_ptr, size_t cw_bytes
 ) {
-    bobcat_ro_t msg = { msg_ptr, msg_bytes };
-    bobcat_rw_t ws = { ws_ptr, ws_bytes };
-    bobcat_rw_t cw = { cw_ptr, cw_bytes };
+    bobcat_ro_t msg = bobcat_go_ro(msg_ptr, msg_bytes);
+    bobcat_rw_t ws = bobcat_go_rw(ws_ptr, ws_bytes);
+    bobcat_rw_t cw = bobcat_go_rw(cw_ptr, cw_bytes);
     return bobcat_rs1b_encode(ctx, &p, words, msg, ws, cw);
 }
 
@@ -347,10 +361,10 @@ static inline bobcat_status_t bobcat_go_rs1b_decode(
     void *out_ptr, size_t out_bytes,
     bobcat_hard_result_t *reports, size_t report_count
 ) {
-    bobcat_ro_t rx = { rx_ptr, rx_bytes };
-    bobcat_ro_t er = { er_ptr, er_bytes };
-    bobcat_rw_t ws = { ws_ptr, ws_bytes };
-    bobcat_rw_t out = { out_ptr, out_bytes };
+    bobcat_ro_t rx = bobcat_go_ro(rx_ptr, rx_bytes);
+    bobcat_ro_t er = bobcat_go_ro(er_ptr, er_bytes);
+    bobcat_rw_t ws = bobcat_go_rw(ws_ptr, ws_bytes);
+    bobcat_rw_t out = bobcat_go_rw(out_ptr, out_bytes);
     return bobcat_rs1b_decode(ctx, &p, words, rx, er, ws, out, reports, report_count);
 }
 
@@ -381,9 +395,9 @@ static inline bobcat_status_t bobcat_go_rs1b_decode_soft(
             rx_ref_count,
             rx_ref_width);
     }
-    bobcat_ro_t er = { er_ptr, er_bytes };
-    bobcat_rw_t ws = { ws_ptr, ws_bytes };
-    bobcat_rw_t out = { out_ptr, out_bytes };
+    bobcat_ro_t er = bobcat_go_ro(er_ptr, er_bytes);
+    bobcat_rw_t ws = bobcat_go_rw(ws_ptr, ws_bytes);
+    bobcat_rw_t out = bobcat_go_rw(out_ptr, out_bytes);
     bobcat_status_t st = bobcat_rs1b_decode_soft(
         ctx, &p, rxs_scratch, words, er, ws, out, reports, report_count);
     memset(rxs_scratch, 0, words * sizeof(bobcat_rx_t));
@@ -403,9 +417,9 @@ static inline bobcat_status_t bobcat_go_golay_short_encode(
     void *ws_ptr, size_t ws_bytes,
     void *cw_ptr, size_t cw_bytes
 ) {
-    bobcat_ro_t data = { data_ptr, data_bytes };
-    bobcat_rw_t ws = { ws_ptr, ws_bytes };
-    bobcat_rw_t cw = { cw_ptr, cw_bytes };
+    bobcat_ro_t data = bobcat_go_ro(data_ptr, data_bytes);
+    bobcat_rw_t ws = bobcat_go_rw(ws_ptr, ws_bytes);
+    bobcat_rw_t cw = bobcat_go_rw(cw_ptr, cw_bytes);
     return bobcat_golay_short_encode(ctx, &p, data, ws, cw);
 }
 
@@ -418,9 +432,9 @@ static inline bobcat_go_hard_res_t bobcat_go_golay_short_decode(
 ) {
     bobcat_go_hard_res_t out;
     memset(&out, 0, sizeof(out));
-    bobcat_ro_t rx = { rx_ptr, rx_bytes };
-    bobcat_rw_t ws = { ws_ptr, ws_bytes };
-    bobcat_rw_t data = { out_ptr, out_bytes };
+    bobcat_ro_t rx = bobcat_go_ro(rx_ptr, rx_bytes);
+    bobcat_rw_t ws = bobcat_go_rw(ws_ptr, ws_bytes);
+    bobcat_rw_t data = bobcat_go_rw(out_ptr, out_bytes);
     out.status = bobcat_golay_short_decode(ctx, &p, rx, ws, data, &out.result);
     return out;
 }
@@ -439,8 +453,8 @@ static inline bobcat_go_soft_res_t bobcat_go_golay_short_decode_soft(
     bobcat_rx_t rx = bobcat_go_make_rx(
         &policy, rx_data_ptr, rx_data_count, rx_data_width,
         rx_ref_ptr, rx_ref_count, rx_ref_width);
-    bobcat_rw_t ws = { ws_ptr, ws_bytes };
-    bobcat_rw_t data = { out_ptr, out_bytes };
+    bobcat_rw_t ws = bobcat_go_rw(ws_ptr, ws_bytes);
+    bobcat_rw_t data = bobcat_go_rw(out_ptr, out_bytes);
     out.status = bobcat_golay_short_decode_soft(ctx, &p, &rx, ws, data, &out.result);
     return out;
 }
@@ -461,8 +475,8 @@ static inline bobcat_go_short_batch_res_t bobcat_go_short_decode_batch(
     bobcat_rx_t rx = bobcat_go_make_rx(
         &policy, rx_data_ptr, rx_data_count, rx_data_width,
         rx_ref_ptr, rx_ref_count, rx_ref_width);
-    bobcat_rw_t ws = { ws_ptr, ws_bytes };
-    bobcat_rw_t data = { out_ptr, out_bytes };
+    bobcat_rw_t ws = bobcat_go_rw(ws_ptr, ws_bytes);
+    bobcat_rw_t data = bobcat_go_rw(out_ptr, out_bytes);
     out.status = bobcat_short_decode_batch(
         ctx, &p, &rx, looks, ws, data, &out.result, look_reports, look_report_count);
     return out;
@@ -481,9 +495,9 @@ static inline bobcat_status_t bobcat_go_viterbi_wava_encode(
     void *ws_ptr, size_t ws_bytes,
     void *coded_ptr, size_t coded_bytes
 ) {
-    bobcat_ro_t data = { data_ptr, data_bytes };
-    bobcat_rw_t ws = { ws_ptr, ws_bytes };
-    bobcat_rw_t coded = { coded_ptr, coded_bytes };
+    bobcat_ro_t data = bobcat_go_ro(data_ptr, data_bytes);
+    bobcat_rw_t ws = bobcat_go_rw(ws_ptr, ws_bytes);
+    bobcat_rw_t coded = bobcat_go_rw(coded_ptr, coded_bytes);
     return bobcat_viterbi_wava_encode(ctx, &p, data, ws, coded);
 }
 
@@ -501,8 +515,8 @@ static inline bobcat_go_soft_res_t bobcat_go_viterbi_wava_decode(
     bobcat_rx_t rx = bobcat_go_make_rx(
         &policy, rx_data_ptr, rx_data_count, rx_data_width,
         rx_ref_ptr, rx_ref_count, rx_ref_width);
-    bobcat_rw_t ws = { ws_ptr, ws_bytes };
-    bobcat_rw_t data = { out_ptr, out_bytes };
+    bobcat_rw_t ws = bobcat_go_rw(ws_ptr, ws_bytes);
+    bobcat_rw_t data = bobcat_go_rw(out_ptr, out_bytes);
     out.status = bobcat_viterbi_wava_decode(ctx, &p, &rx, ws, data, &out.result);
     return out;
 }
@@ -527,8 +541,8 @@ static inline bobcat_go_soft_res_t bobcat_go_mlse_decode(
     bobcat_rx_t rx = bobcat_go_make_rx(
         &policy, rx_data_ptr, rx_data_count, rx_data_width,
         rx_ref_ptr, rx_ref_count, rx_ref_width);
-    bobcat_rw_t ws = { ws_ptr, ws_bytes };
-    bobcat_rw_t data = { out_ptr, out_bytes };
+    bobcat_rw_t ws = bobcat_go_rw(ws_ptr, ws_bytes);
+    bobcat_rw_t data = bobcat_go_rw(out_ptr, out_bytes);
     out.status = bobcat_mlse_decode(ctx, &p, &rx, ws, data, &out.result);
     return out;
 }
@@ -538,8 +552,7 @@ static inline bobcat_go_size_res_t bobcat_go_osd_workspace_bytes(
     const void *gen_ptr, size_t gen_bytes
 ) {
     bobcat_go_size_res_t out = { BOBCAT_OK, 0u };
-    p.generator.data = gen_ptr;
-    p.generator.bytes = gen_bytes;
+    p.generator = bobcat_go_ro(gen_ptr, gen_bytes);
     out.status = bobcat_osd_workspace_bytes(&p, &out.bytes);
     return out;
 }
@@ -552,11 +565,10 @@ static inline bobcat_status_t bobcat_go_osd_encode(
     void *ws_ptr, size_t ws_bytes,
     void *cw_ptr, size_t cw_bytes
 ) {
-    p.generator.data = gen_ptr;
-    p.generator.bytes = gen_bytes;
-    bobcat_ro_t data = { data_ptr, data_bytes };
-    bobcat_rw_t ws = { ws_ptr, ws_bytes };
-    bobcat_rw_t cw = { cw_ptr, cw_bytes };
+    p.generator = bobcat_go_ro(gen_ptr, gen_bytes);
+    bobcat_ro_t data = bobcat_go_ro(data_ptr, data_bytes);
+    bobcat_rw_t ws = bobcat_go_rw(ws_ptr, ws_bytes);
+    bobcat_rw_t cw = bobcat_go_rw(cw_ptr, cw_bytes);
     return bobcat_osd_encode(ctx, &p, data, ws, cw);
 }
 
@@ -572,13 +584,12 @@ static inline bobcat_go_soft_res_t bobcat_go_osd_decode(
 ) {
     bobcat_go_soft_res_t out;
     memset(&out, 0, sizeof(out));
-    p.generator.data = gen_ptr;
-    p.generator.bytes = gen_bytes;
+    p.generator = bobcat_go_ro(gen_ptr, gen_bytes);
     bobcat_rx_t rx = bobcat_go_make_rx(
         &policy, rx_data_ptr, rx_data_count, rx_data_width,
         rx_ref_ptr, rx_ref_count, rx_ref_width);
-    bobcat_rw_t ws = { ws_ptr, ws_bytes };
-    bobcat_rw_t data = { out_ptr, out_bytes };
+    bobcat_rw_t ws = bobcat_go_rw(ws_ptr, ws_bytes);
+    bobcat_rw_t data = bobcat_go_rw(out_ptr, out_bytes);
     out.status = bobcat_osd_decode(ctx, &p, &rx, ws, data, &out.result);
     return out;
 }
@@ -596,9 +607,9 @@ static inline bobcat_status_t bobcat_go_ldpc_hf_encode(
     void *ws_ptr, size_t ws_bytes,
     void *cw_ptr, size_t cw_bytes
 ) {
-    bobcat_ro_t data = { data_ptr, data_bytes };
-    bobcat_rw_t ws = { ws_ptr, ws_bytes };
-    bobcat_rw_t cw = { cw_ptr, cw_bytes };
+    bobcat_ro_t data = bobcat_go_ro(data_ptr, data_bytes);
+    bobcat_rw_t ws = bobcat_go_rw(ws_ptr, ws_bytes);
+    bobcat_rw_t cw = bobcat_go_rw(cw_ptr, cw_bytes);
     return bobcat_ldpc_hf_encode(ctx, &p, data, ws, cw);
 }
 
@@ -616,8 +627,8 @@ static inline bobcat_go_soft_res_t bobcat_go_ldpc_hf_decode(
     bobcat_rx_t rx = bobcat_go_make_rx(
         &policy, rx_data_ptr, rx_data_count, rx_data_width,
         rx_ref_ptr, rx_ref_count, rx_ref_width);
-    bobcat_rw_t ws = { ws_ptr, ws_bytes };
-    bobcat_rw_t data = { out_ptr, out_bytes };
+    bobcat_rw_t ws = bobcat_go_rw(ws_ptr, ws_bytes);
+    bobcat_rw_t data = bobcat_go_rw(out_ptr, out_bytes);
     out.status = bobcat_ldpc_hf_decode(ctx, &p, &rx, ws, data, &out.result);
     return out;
 }
@@ -641,7 +652,7 @@ static inline bobcat_status_t bobcat_go_vara_hf_init(
     void *storage_ptr, size_t storage_bytes,
     bobcat_vara_state_t **out
 ) {
-    bobcat_rw_t storage = { storage_ptr, storage_bytes };
+    bobcat_rw_t storage = bobcat_go_rw(storage_ptr, storage_bytes);
     return bobcat_vara_hf_init(ctx, &p, &policy, storage, out);
 }
 
@@ -653,10 +664,10 @@ static inline bobcat_status_t bobcat_go_vara_hf_qrn(
     void *var_ptr, size_t var_bytes,
     void *llrs_ptr, size_t llrs_bytes
 ) {
-    bobcat_ro_t res = { res_ptr, res_bytes };
-    bobcat_ro_t mat = { mat_ptr, mat_bytes };
-    bobcat_rw_t var = { var_ptr, var_bytes };
-    bobcat_rw_t llrs = { llrs_ptr, llrs_bytes };
+    bobcat_ro_t res = bobcat_go_ro(res_ptr, res_bytes);
+    bobcat_ro_t mat = bobcat_go_ro(mat_ptr, mat_bytes);
+    bobcat_rw_t var = bobcat_go_rw(var_ptr, var_bytes);
+    bobcat_rw_t llrs = bobcat_go_rw(llrs_ptr, llrs_bytes);
     return bobcat_vara_hf_qrn(ctx, &p, res, mat, var, llrs);
 }
 
@@ -667,8 +678,8 @@ static inline bobcat_status_t bobcat_go_vara_hf_control_encode(
     void *ws_ptr, size_t ws_bytes,
     void *coded_ptr, size_t coded_bytes
 ) {
-    bobcat_rw_t ws = { ws_ptr, ws_bytes };
-    bobcat_rw_t coded = { coded_ptr, coded_bytes };
+    bobcat_rw_t ws = bobcat_go_rw(ws_ptr, ws_bytes);
+    bobcat_rw_t coded = bobcat_go_rw(coded_ptr, coded_bytes);
     return bobcat_vara_hf_control_encode(ctx, &p, &round, ws, coded);
 }
 
@@ -685,7 +696,7 @@ static inline bobcat_go_round_res_t bobcat_go_vara_hf_control_decode(
     bobcat_rx_t rx = bobcat_go_make_rx(
         &policy, rx_data_ptr, rx_data_count, rx_data_width,
         rx_ref_ptr, rx_ref_count, rx_ref_width);
-    bobcat_rw_t ws = { ws_ptr, ws_bytes };
+    bobcat_rw_t ws = bobcat_go_rw(ws_ptr, ws_bytes);
     out.status = bobcat_vara_hf_control_decode(ctx, &p, &rx, ws, &out.round, &out.result);
     return out;
 }
@@ -698,9 +709,9 @@ static inline bobcat_status_t bobcat_go_vara_hf_encode(
     void *ws_ptr, size_t ws_bytes,
     void *tx_ptr, size_t tx_bytes
 ) {
-    bobcat_ro_t data = { data_ptr, data_bytes };
-    bobcat_rw_t ws = { ws_ptr, ws_bytes };
-    bobcat_rw_t tx = { tx_ptr, tx_bytes };
+    bobcat_ro_t data = bobcat_go_ro(data_ptr, data_bytes);
+    bobcat_rw_t ws = bobcat_go_rw(ws_ptr, ws_bytes);
+    bobcat_rw_t tx = bobcat_go_rw(tx_ptr, tx_bytes);
     return bobcat_vara_hf_encode(ctx, &p, &round, data, ws, tx);
 }
 
@@ -718,7 +729,7 @@ static inline bobcat_status_t bobcat_go_vara_hf_combine(
     bobcat_rx_t rx = bobcat_go_make_rx(
         pol_ptr, rx_data_ptr, rx_data_count, rx_data_width,
         rx_ref_ptr, rx_ref_count, rx_ref_width);
-    bobcat_rw_t ws = { ws_ptr, ws_bytes };
+    bobcat_rw_t ws = bobcat_go_rw(ws_ptr, ws_bytes);
     return bobcat_vara_hf_combine(ctx, state, &round, &rx, ws);
 }
 
@@ -730,8 +741,8 @@ static inline bobcat_go_soft_res_t bobcat_go_vara_hf_decode(
 ) {
     bobcat_go_soft_res_t out;
     memset(&out, 0, sizeof(out));
-    bobcat_rw_t ws = { ws_ptr, ws_bytes };
-    bobcat_rw_t data = { data_ptr, data_bytes };
+    bobcat_rw_t ws = bobcat_go_rw(ws_ptr, ws_bytes);
+    bobcat_rw_t data = bobcat_go_rw(data_ptr, data_bytes);
     out.status = bobcat_vara_hf_decode(ctx, state, ws, data, &out.result);
     return out;
 }
@@ -743,9 +754,9 @@ static inline bobcat_status_t bobcat_go_vara_hf_ack(
     void *ws_ptr, size_t ws_bytes,
     void *coded_ptr, size_t coded_bytes
 ) {
-    bobcat_ro_t trusted = { trusted_ptr, trusted_bytes };
-    bobcat_rw_t ws = { ws_ptr, ws_bytes };
-    bobcat_rw_t coded = { coded_ptr, coded_bytes };
+    bobcat_ro_t trusted = bobcat_go_ro(trusted_ptr, trusted_bytes);
+    bobcat_rw_t ws = bobcat_go_rw(ws_ptr, ws_bytes);
+    bobcat_rw_t coded = bobcat_go_rw(coded_ptr, coded_bytes);
     return bobcat_vara_hf_ack(ctx, state, trusted, ws, coded);
 }
 
@@ -762,9 +773,9 @@ static inline bobcat_status_t bobcat_go_adsb_encode(
     void *ws_ptr, size_t ws_bytes,
     void *frame_ptr, size_t frame_bytes
 ) {
-    bobcat_ro_t payload = { payload_ptr, payload_bytes };
-    bobcat_rw_t ws = { ws_ptr, ws_bytes };
-    bobcat_rw_t frame = { frame_ptr, frame_bytes };
+    bobcat_ro_t payload = bobcat_go_ro(payload_ptr, payload_bytes);
+    bobcat_rw_t ws = bobcat_go_rw(ws_ptr, ws_bytes);
+    bobcat_rw_t frame = bobcat_go_rw(frame_ptr, frame_bytes);
     return bobcat_adsb_encode(ctx, &p, payload, ws, frame);
 }
 
@@ -783,9 +794,9 @@ static inline bobcat_go_soft_res_t bobcat_go_adsb_decode(
     bobcat_rx_t rx = bobcat_go_make_rx(
         &policy, rx_data_ptr, rx_data_count, rx_data_width,
         rx_ref_ptr, rx_ref_count, rx_ref_width);
-    bobcat_ro_t sums = { sums_ptr, sums_bytes };
-    bobcat_rw_t ws = { ws_ptr, ws_bytes };
-    bobcat_rw_t frame = { frame_ptr, frame_bytes };
+    bobcat_ro_t sums = bobcat_go_ro(sums_ptr, sums_bytes);
+    bobcat_rw_t ws = bobcat_go_rw(ws_ptr, ws_bytes);
+    bobcat_rw_t frame = bobcat_go_rw(frame_ptr, frame_bytes);
     out.status = bobcat_adsb_decode(ctx, &p, &rx, sums, ws, frame, &out.result);
     return out;
 }
@@ -803,9 +814,9 @@ static inline bobcat_status_t bobcat_go_ble_encode(
     void *ws_ptr, size_t ws_bytes,
     void *chips_ptr, size_t chips_bytes
 ) {
-    bobcat_ro_t pdu = { pdu_ptr, pdu_bytes };
-    bobcat_rw_t ws = { ws_ptr, ws_bytes };
-    bobcat_rw_t chips = { chips_ptr, chips_bytes };
+    bobcat_ro_t pdu = bobcat_go_ro(pdu_ptr, pdu_bytes);
+    bobcat_rw_t ws = bobcat_go_rw(ws_ptr, ws_bytes);
+    bobcat_rw_t chips = bobcat_go_rw(chips_ptr, chips_bytes);
     return bobcat_ble_encode(ctx, &p, pdu, ws, chips);
 }
 
@@ -823,8 +834,8 @@ static inline bobcat_go_soft_res_t bobcat_go_ble_decode(
     bobcat_rx_t rx = bobcat_go_make_rx(
         &policy, rx_data_ptr, rx_data_count, rx_data_width,
         rx_ref_ptr, rx_ref_count, rx_ref_width);
-    bobcat_rw_t ws = { ws_ptr, ws_bytes };
-    bobcat_rw_t pdu = { pdu_ptr, pdu_bytes };
+    bobcat_rw_t ws = bobcat_go_rw(ws_ptr, ws_bytes);
+    bobcat_rw_t pdu = bobcat_go_rw(pdu_ptr, pdu_bytes);
     out.status = bobcat_ble_decode(ctx, &p, &rx, ws, pdu, &out.result);
     return out;
 }
@@ -842,9 +853,9 @@ static inline bobcat_status_t bobcat_go_rfid_encode(
     void *ws_ptr, size_t ws_bytes,
     void *coded_ptr, size_t coded_bytes
 ) {
-    bobcat_ro_t payload = { payload_ptr, payload_bytes };
-    bobcat_rw_t ws = { ws_ptr, ws_bytes };
-    bobcat_rw_t coded = { coded_ptr, coded_bytes };
+    bobcat_ro_t payload = bobcat_go_ro(payload_ptr, payload_bytes);
+    bobcat_rw_t ws = bobcat_go_rw(ws_ptr, ws_bytes);
+    bobcat_rw_t coded = bobcat_go_rw(coded_ptr, coded_bytes);
     return bobcat_rfid_encode(ctx, &p, payload, ws, coded);
 }
 
@@ -862,8 +873,8 @@ static inline bobcat_go_soft_res_t bobcat_go_rfid_decode(
     bobcat_rx_t rx = bobcat_go_make_rx(
         &policy, rx_data_ptr, rx_data_count, rx_data_width,
         rx_ref_ptr, rx_ref_count, rx_ref_width);
-    bobcat_rw_t ws = { ws_ptr, ws_bytes };
-    bobcat_rw_t data = { out_ptr, out_bytes };
+    bobcat_rw_t ws = bobcat_go_rw(ws_ptr, ws_bytes);
+    bobcat_rw_t data = bobcat_go_rw(out_ptr, out_bytes);
     out.status = bobcat_rfid_decode(ctx, &p, &rx, ws, data, &out.result);
     return out;
 }

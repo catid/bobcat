@@ -67,6 +67,7 @@ func (c *Context) Rs1bEncode(
 	if c == nil || c.state == nil || ws == nil || ws.state == nil {
 		return ErrBadState
 	}
+	ws.invalidateDiag()
 	if words < 1 || words > MaxWords || p.N == 0 || p.K == 0 || p.K >= p.N {
 		return ErrInvalidArg
 	}
@@ -89,15 +90,15 @@ func (c *Context) Rs1bEncode(
 	wst.mu.Lock()
 	defer wst.mu.Unlock()
 	defer runtime.KeepAlive(wst)
-	if err := wst.ensureOpenLocked(); err != nil {
+	if err := wst.prepareUseLocked(); err != nil {
 		return err
 	}
 
-	inPtr, inBytes := byteSliceRaw(messages)
-	outPtr, outBytes := byteSliceRaw(codewords)
+	inBuf, inBytes := byteSliceForCgo(messages)
+	outBuf, outBytes := byteSliceForCgo(codewords)
 	err := checkStatus(C.bobcat_go_rs1b_encode(
 		cst.raw, p.toC(), C.size_t(words),
-		inPtr, inBytes, wst.ptr, wst.bytes, outPtr, outBytes,
+		unsafe.Pointer(&inBuf[0]), inBytes, wst.ptr, wst.bytes, unsafe.Pointer(&outBuf[0]), outBytes,
 	))
 	runtime.KeepAlive(messages)
 	runtime.KeepAlive(codewords)
@@ -120,6 +121,7 @@ func (c *Context) Rs1bDecode(
 	if c == nil || c.state == nil || ws == nil || ws.state == nil {
 		return ErrBadState
 	}
+	ws.invalidateDiag()
 	if words < 1 || words > MaxWords || p.N == 0 || p.K == 0 || p.K >= p.N {
 		return ErrInvalidArg
 	}
@@ -145,7 +147,7 @@ func (c *Context) Rs1bDecode(
 	wst.mu.Lock()
 	defer wst.mu.Unlock()
 	defer runtime.KeepAlive(wst)
-	if err := wst.ensureOpenLocked(); err != nil {
+	if err := wst.prepareUseLocked(); err != nil {
 		return err
 	}
 
@@ -153,14 +155,14 @@ func (c *Context) Rs1bDecode(
 	if err != nil {
 		return err
 	}
-	rxPtr, rxBytes := byteSliceRaw(received)
-	erPtr, erBytes := byteSliceRaw(erased)
-	outPtr, outBytes := byteSliceRaw(corrected)
+	rxBuf, rxBytes := byteSliceForCgo(received)
+	erBuf, erBytes := byteSliceForCgo(erased)
+	outBuf, outBytes := byteSliceForCgo(corrected)
 
 	err = checkStatus(C.bobcat_go_rs1b_decode(
 		cst.raw, p.toC(), C.size_t(words),
-		rxPtr, rxBytes, erPtr, erBytes,
-		wst.ptr, wst.bytes, outPtr, outBytes,
+		unsafe.Pointer(&rxBuf[0]), rxBytes, unsafe.Pointer(&erBuf[0]), erBytes,
+		wst.ptr, wst.bytes, unsafe.Pointer(&outBuf[0]), outBytes,
 		cRepsPtr, C.size_t(words),
 	))
 	runtime.KeepAlive(received)
@@ -192,14 +194,15 @@ func (c *Context) Rs1bDecodeSoft(
 	if c == nil || c.state == nil || ws == nil || ws.state == nil {
 		return ErrBadState
 	}
+	ws.invalidateDiag()
 	if words < 1 || words > MaxWords || p.N == 0 || p.K == 0 || p.K >= p.N {
 		return ErrInvalidArg
 	}
-	dataPtr, dataCount, dataWidth, err := rx.Data.raw()
+	dataBuf, dataCount, dataWidth, err := rx.Data.sliceForCgo()
 	if err != nil || dataCount == 0 {
 		return ErrInvalidArg
 	}
-	refPtr, refCount, refWidth, err := rx.Reference.raw()
+	refBuf, refCount, refWidth, err := rx.Reference.sliceForCgo()
 	if err != nil {
 		return ErrInvalidArg
 	}
@@ -222,7 +225,7 @@ func (c *Context) Rs1bDecodeSoft(
 	wst.mu.Lock()
 	defer wst.mu.Unlock()
 	defer runtime.KeepAlive(wst)
-	if err := wst.ensureOpenLocked(); err != nil {
+	if err := wst.prepareUseLocked(); err != nil {
 		return err
 	}
 
@@ -234,15 +237,15 @@ func (c *Context) Rs1bDecodeSoft(
 	if err != nil {
 		return err
 	}
-	erPtr, erBytes := byteSliceRaw(erased)
-	outPtr, outBytes := byteSliceRaw(corrected)
+	erBuf, erBytes := byteSliceForCgo(erased)
+	outBuf, outBytes := byteSliceForCgo(corrected)
 
 	err = checkStatus(C.bobcat_go_rs1b_decode_soft(
 		cst.raw, p.toC(), rx.Policy.toC(),
-		dataPtr, dataCount, dataWidth,
-		refPtr, refCount, refWidth,
-		C.size_t(words), erPtr, erBytes,
-		wst.ptr, wst.bytes, outPtr, outBytes,
+		unsafe.Pointer(&dataBuf[0]), dataCount, dataWidth,
+		unsafe.Pointer(&refBuf[0]), refCount, refWidth,
+		C.size_t(words), unsafe.Pointer(&erBuf[0]), erBytes,
+		wst.ptr, wst.bytes, unsafe.Pointer(&outBuf[0]), outBytes,
 		cRxsPtr,
 		cRepsPtr, C.size_t(words),
 	))

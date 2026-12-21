@@ -41,7 +41,8 @@ bool lookup_calibrated_cell(
 bool compute_cell_posterior_q16(
     const CalibratedCellInfo &cell,
     const bobcat_verify_policy_t &policy,
-    int64_t *out_q_cell_q16) noexcept;
+    int64_t *out_q_cell_q16,
+    bool *out_forney_pass = nullptr) noexcept;
 
 const uint32_t *logadd_floor_table() noexcept;
 const uint32_t *logadd_ceil_table() noexcept;
@@ -64,7 +65,8 @@ bobcat_status_t stream_score_reference_q8(
     uint32_t *inout_clamped,
     int64_t *out_ref_lo_q16,
     bool *out_has_nonzero_ref,
-    int16_t *opt_first32_q8 = nullptr) noexcept;
+    int16_t *opt_first32_q8 = nullptr,
+    uint32_t *opt_nonzero_ref_sat32 = nullptr) noexcept;
 
 void score_template_q8(
     const KernelTable &tbl,

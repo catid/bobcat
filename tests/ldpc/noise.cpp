@@ -203,7 +203,8 @@ int main() {
                     std::memset(out_buf, 0xA7, sizeof(out_buf));
                     std::memset(&rep_buf, 0x5C, sizeof(rep_buf));
                 } else {
-                    if (std::memcmp(out_buf, exp_out, sizeof(out_buf)) != 0 ||
+                    if ((st != BOBCAT_ERR_REJECTED_UNVERIFIED && st != BOBCAT_ERR_UNCORRECTABLE) ||
+                        std::memcmp(out_buf, exp_out, sizeof(out_buf)) != 0 ||
                         std::memcmp(&rep_buf, &exp_rep, sizeof(rep_buf)) != 0) {
                         mutations.fetch_add(1ULL, std::memory_order_relaxed);
                         std::memset(out_buf, 0xA7, sizeof(out_buf));

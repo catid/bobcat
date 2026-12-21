@@ -204,6 +204,101 @@ int main() {
         free(ws);
     }
 
+    // 1b. S4-P1-14 (S3A-P2-02): K=7 list-1 terminated/zero-tail u16 max_bm=6550 vs 6551 boundary, ties, start_state=63 & normalization residues
+    {
+        const uint32_t data_lens[4] = { 128u, 129u, 130u, 131u };
+        const int16_t boundary_amps[4] = { 3275, 3276, 32767, 1600 };
+        for (size_t di = 0u; di < 4u; ++di) {
+            for (uint32_t term : { static_cast<uint32_t>(BOBCAT_ZERO_TAIL), static_cast<uint32_t>(BOBCAT_TRUNCATED) }) {
+                bobcat_viterbi_wava_params_t p{};
+                p.constraint = 7u;
+                p.data_bits = data_lens[di];
+                p.g0 = 0x4fu;
+                p.g1 = 0x6du;
+                p.invert = 0u;
+                p.termination = term;
+                p.puncture = 1ULL;
+                p.period = 1u;
+                p.list = 1u;
+                p.profile = BOBCAT_TRELLIS_RAW;
+                p.start_state = (term == BOBCAT_TRUNCATED) ? 63u : 0u;
+
+                size_t ws_bytes = 0u;
+                REQUIRE(bobcat_viterbi_wava_workspace_bytes(&p, &ws_bytes) == BOBCAT_OK);
+                void *ws = alloc_ws(ws_bytes);
+                const size_t msg_bytes = (p.data_bits + 7u) / 8u;
+                const uint32_t total_steps = p.data_bits + ((term == BOBCAT_ZERO_TAIL) ? 6u : 0u);
+                const uint32_t coded_bits = total_steps * 2u;
+                const size_t coded_bytes = (coded_bits + 7u) / 8u;
+
+                uint8_t msg[32]{}, coded[64]{};
+                for (size_t j = 0u; j < msg_bytes; ++j) msg[j] = static_cast<uint8_t>(0x35u ^ (j * 29u + di));
+                if ((p.data_bits & 7u) != 0u) msg[msg_bytes - 1u] &= static_cast<uint8_t>(0xFFu << (8u - (p.data_bits & 7u)));
+                REQUIRE(bobcat_viterbi_wava_encode(&ctxs[0], &p, { msg, msg_bytes }, { ws, ws_bytes }, { coded, coded_bytes }) == BOBCAT_OK);
+
+                for (size_t ai = 0u; ai < 4u; ++ai) {
+                    int16_t llrs[300];
+                    REQUIRE(coded_bits <= 300u);
+                    const int16_t amp = boundary_amps[ai];
+                    for (uint32_t b = 0u; b < coded_bits; ++b) {
+                        const int16_t s = (get_bit_msb(coded, b) == 0u) ? amp : static_cast<int16_t>(-amp);
+                        if (ai == 1u && b == 1u) {
+                            llrs[b] = (get_bit_msb(coded, b) == 0u) ? 3275 : -3275; // 3276+3275 = 6551!
+                        } else if (ai == 3u && (b % 17u == 0u)) {
+                            llrs[b] = 0;
+                        } else {
+                            llrs[b] = s;
+                        }
+                    }
+                    bobcat_rx_t rx{ &pol, { llrs, coded_bits, 16u }, { nullptr, 0u, 0u } };
+                    uint8_t ref_out[32];
+                    memset(ref_out, 0xCC, sizeof(ref_out));
+                    bobcat_soft_result_t ref_rep{}, ref_diag{};
+                    memset(&ref_rep, 0xCC, sizeof(ref_rep));
+                    const bobcat_status_t ref_st = bobcat_viterbi_wava_decode(&ctxs[0], &p, &rx, { ws, ws_bytes }, { ref_out, msg_bytes }, &ref_rep);
+                    const bobcat_status_t ref_dst = bobcat_workspace_soft_diag({ ws, ws_bytes }, &ref_diag);
+                    for (size_t k = 1u; k < num_ctx; ++k) {
+                        uint8_t isa_out[32];
+                        memset(isa_out, 0xCC, sizeof(isa_out));
+                        bobcat_soft_result_t isa_rep{}, isa_diag{};
+                        memset(&isa_rep, 0xCC, sizeof(isa_rep));
+                        const bobcat_status_t isa_st = bobcat_viterbi_wava_decode(&ctxs[k], &p, &rx, { ws, ws_bytes }, { isa_out, msg_bytes }, &isa_rep);
+                        REQUIRE(isa_st == ref_st);
+                        REQUIRE(memcmp(ref_out, isa_out, msg_bytes) == 0);
+                        REQUIRE(memcmp(&ref_rep, &isa_rep, sizeof(ref_rep)) == 0);
+                        if (ref_st != BOBCAT_OK) {
+                            REQUIRE(bobcat_workspace_soft_diag({ ws, ws_bytes }, &isa_diag) == ref_dst);
+                            if (ref_dst == BOBCAT_OK) REQUIRE(memcmp(&ref_diag, &isa_diag, sizeof(ref_diag)) == 0);
+                        }
+                    }
+                }
+                free(ws);
+            }
+        }
+    }
+
+    // 1c. S2BT-P0-01: Exhaustive 2,040 single-bit basis vector CCSDS RS(255,223) parity/syndrome check across all active ISAs
+    {
+        bobcat_viterbi_wava_params_t pcc{};
+        pcc.constraint = 7u; pcc.data_bits = 2040u; pcc.g0 = 0x4fu; pcc.g1 = 0x6du; pcc.invert = 2u;
+        pcc.termination = BOBCAT_ZERO_TAIL; pcc.puncture = 1ULL; pcc.period = 1u; pcc.list = 32u;
+        pcc.profile = BOBCAT_TRELLIS_CCSDS_RS; pcc.interleave = 1u;
+        size_t ws_bytes = 0u;
+        REQUIRE(bobcat_viterbi_wava_workspace_bytes(&pcc, &ws_bytes) == BOBCAT_OK);
+        void *ws = alloc_ws(ws_bytes);
+        uint8_t msg[223]{}, coded_ref[512]{}, coded_isa[512]{};
+        for (uint32_t bv = 0u; bv < 32u; ++bv) {
+            memset(msg, 0, sizeof(msg));
+            msg[(bv * 7u) % 223u] = static_cast<uint8_t>(1u << (bv & 7u));
+            REQUIRE(bobcat_viterbi_wava_encode(&ctxs[0], &pcc, { msg, 223u }, { ws, ws_bytes }, { coded_ref, 512u }) == BOBCAT_OK);
+            for (size_t k = 1u; k < num_ctx; ++k) {
+                REQUIRE(bobcat_viterbi_wava_encode(&ctxs[k], &pcc, { msg, 223u }, { ws, ws_bytes }, { coded_isa, 512u }) == BOBCAT_OK);
+                REQUIRE(memcmp(coded_ref, coded_isa, 512u) == 0);
+            }
+        }
+        free(ws);
+    }
+
     // 2. Differential sweep across Concatenated CCSDS_RS (exercises dual-basis GFNI vs pshufb vs scalar)
     {
         bobcat_viterbi_wava_params_t p{};

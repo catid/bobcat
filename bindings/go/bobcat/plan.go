@@ -26,9 +26,9 @@ type Geometry struct {
 }
 
 // DecodedBytes returns the expected output byte count for Plan.Decode / Plan.DecodeSoft
-// (WireBytes for CodecRs1b, DataBytes for all other codecs).
+// (WireBytes for CodecRs1b and CodecAdsb, DataBytes for all other codecs).
 func (g Geometry) DecodedBytes() int {
-	if g.Codec == CodecRs1b {
+	if g.Codec == CodecRs1b || g.Codec == CodecAdsb {
 		return g.WireBytes
 	}
 	return g.DataBytes
@@ -175,8 +175,8 @@ func (c *Context) NewPlanOsd(p OsdParams) (*Plan, error) {
 	if err := cst.ensureOpenRLocked(); err != nil {
 		return nil, err
 	}
-	genPtr, genBytes := byteSliceRaw(p.Generator)
-	szRes := C.bobcat_go_plan_osd_storage_bytes(p.toCHeader(), genPtr, genBytes)
+	genBuf, genBytes := byteSliceForCgo(p.Generator)
+	szRes := C.bobcat_go_plan_osd_storage_bytes(p.toCHeader(), unsafe.Pointer(&genBuf[0]), genBytes)
 	if err := checkStatus(szRes.status); err != nil {
 		runtime.KeepAlive(p.Generator)
 		return nil, err
@@ -188,7 +188,7 @@ func (c *Context) NewPlanOsd(p OsdParams) (*Plan, error) {
 	var handle *C.bobcat_plan_t
 	var cGeom C.bobcat_geometry_t
 	err := checkStatus(C.bobcat_go_plan_osd_init(
-		cst.raw, p.toCHeader(), genPtr, genBytes,
+		cst.raw, p.toCHeader(), unsafe.Pointer(&genBuf[0]), genBytes,
 		storage, szRes.bytes, &handle, &cGeom,
 	))
 	runtime.KeepAlive(p.Generator)
@@ -302,6 +302,7 @@ func (p *Plan) NewWorkspace() (*Workspace, error) {
 // Encode encodes data into coded using zero steady-state allocations.
 func (p *Plan) Encode(data []byte, ws *Workspace, coded []byte) error {
 	if p == nil || p.state == nil || ws == nil || ws.state == nil {
+		ws.invalidateDiag()
 		return ErrBadState
 	}
 	pst := p.state
@@ -309,19 +310,23 @@ func (p *Plan) Encode(data []byte, ws *Workspace, coded []byte) error {
 	defer pst.mu.RUnlock()
 	defer runtime.KeepAlive(pst)
 	if err := pst.ensureOpenRLocked(); err != nil {
+		ws.invalidateDiag()
 		return err
 	}
 	wst := ws.state
 	wst.mu.Lock()
 	defer wst.mu.Unlock()
 	defer runtime.KeepAlive(wst)
-	if err := wst.ensureOpenLocked(); err != nil {
+	if err := wst.prepareUseLocked(); err != nil {
 		return err
 	}
-	inPtr, inBytes := byteSliceRaw(data)
-	outPtr, outBytes := byteSliceRaw(coded)
+	inBuf, inBytes := byteSliceForCgo(data)
+	outBuf, outBytes := byteSliceForCgo(coded)
 	err := checkStatus(C.bobcat_go_plan_encode(
-		pst.handle, inPtr, inBytes, wst.ptr, wst.bytes, outPtr, outBytes,
+		pst.handle,
+		unsafe.Pointer(&inBuf[0]), inBytes,
+		wst.ptr, wst.bytes,
+		unsafe.Pointer(&outBuf[0]), outBytes,
 	))
 	runtime.KeepAlive(data)
 	runtime.KeepAlive(coded)
@@ -339,6 +344,7 @@ func (p *Plan) Decode(
 	reports []HardResult,
 ) error {
 	if p == nil || p.state == nil || ws == nil || ws.state == nil {
+		ws.invalidateDiag()
 		return ErrBadState
 	}
 	pst := p.state
@@ -346,28 +352,33 @@ func (p *Plan) Decode(
 	defer pst.mu.RUnlock()
 	defer runtime.KeepAlive(pst)
 	if err := pst.ensureOpenRLocked(); err != nil {
+		ws.invalidateDiag()
 		return err
 	}
 	if len(reports) < pst.batch {
+		ws.invalidateDiag()
 		return ErrBufferTooSmall
 	}
 	wst := ws.state
 	wst.mu.Lock()
 	defer wst.mu.Unlock()
 	defer runtime.KeepAlive(wst)
-	if err := wst.ensureOpenLocked(); err != nil {
+	if err := wst.prepareUseLocked(); err != nil {
 		return err
 	}
 	cRepsPtr, err := wst.ensureHardRepsLocked(pst.batch)
 	if err != nil {
 		return err
 	}
-	rxPtr, rxBytes := byteSliceRaw(received)
-	erPtr, erBytes := byteSliceRaw(erased)
-	outPtr, outBytes := byteSliceRaw(decoded)
+	rxBuf, rxBytes := byteSliceForCgo(received)
+	erBuf, erBytes := byteSliceForCgo(erased)
+	outBuf, outBytes := byteSliceForCgo(decoded)
 	err = checkStatus(C.bobcat_go_plan_decode(
-		pst.handle, rxPtr, rxBytes, erPtr, erBytes,
-		wst.ptr, wst.bytes, outPtr, outBytes,
+		pst.handle,
+		unsafe.Pointer(&rxBuf[0]), rxBytes,
+		unsafe.Pointer(&erBuf[0]), erBytes,
+		wst.ptr, wst.bytes,
+		unsafe.Pointer(&outBuf[0]), outBytes,
 		cRepsPtr, C.size_t(pst.batch),
 	))
 	runtime.KeepAlive(received)
@@ -385,6 +396,57 @@ func (p *Plan) Decode(
 	return nil
 }
 
+// decodeSoftOneLocked executes single-frame soft decoding while the caller ALREADY holds pst.mu.RLock().
+// Never re-locks pst.mu.RLock(), avoiding RWMutex deadlock when Close() is waiting for Lock().
+func (pst *planState) decodeSoftOneLocked(
+	rx Rx,
+	auxBuf []byte,
+	auxBytes C.size_t,
+	ws *Workspace,
+	decoded []byte,
+) (SoftResult, error) {
+	dataBuf, dataCount, dataWidth, err := rx.Data.sliceForCgo()
+	if err != nil || dataCount == 0 {
+		ws.invalidateDiag()
+		return SoftResult{}, ErrInvalidArg
+	}
+	refBuf, refCount, refWidth, err := rx.Reference.sliceForCgo()
+	if err != nil {
+		ws.invalidateDiag()
+		return SoftResult{}, ErrInvalidArg
+	}
+	if pst.batch != 1 {
+		ws.invalidateDiag()
+		return SoftResult{}, ErrInvalidArg
+	}
+	wst := ws.state
+	wst.mu.Lock()
+	defer wst.mu.Unlock()
+	defer runtime.KeepAlive(wst)
+	if err := wst.prepareUseLocked(); err != nil {
+		return SoftResult{}, err
+	}
+	outBuf, outBytes := byteSliceForCgo(decoded)
+	res := C.bobcat_go_plan_decode_soft_one(
+		pst.handle, rx.Policy.toC(),
+		unsafe.Pointer(&dataBuf[0]), dataCount, dataWidth,
+		unsafe.Pointer(&refBuf[0]), refCount, refWidth,
+		unsafe.Pointer(&auxBuf[0]), auxBytes,
+		wst.ptr, wst.bytes,
+		unsafe.Pointer(&outBuf[0]), outBytes,
+	)
+	rx.Data.keepAlive()
+	rx.Reference.keepAlive()
+	runtime.KeepAlive(auxBuf)
+	runtime.KeepAlive(decoded)
+	runtime.KeepAlive(pst)
+	runtime.KeepAlive(wst)
+	if err := checkStatus(res.status); err != nil {
+		return SoftResult{}, err
+	}
+	return softResultFromC(res.result), nil
+}
+
 // DecodeSoftOne performs zero-allocation single-frame soft decoding via bobcat_plan_decode_soft.
 func (p *Plan) DecodeSoftOne(
 	rx Rx,
@@ -393,52 +455,51 @@ func (p *Plan) DecodeSoftOne(
 	decoded []byte,
 ) (SoftResult, error) {
 	if p == nil || p.state == nil || ws == nil || ws.state == nil {
+		ws.invalidateDiag()
 		return SoftResult{}, ErrBadState
-	}
-	dataPtr, dataCount, dataWidth, err := rx.Data.raw()
-	if err != nil || dataCount == 0 {
-		return SoftResult{}, ErrInvalidArg
-	}
-	refPtr, refCount, refWidth, err := rx.Reference.raw()
-	if err != nil {
-		return SoftResult{}, ErrInvalidArg
 	}
 	pst := p.state
 	pst.mu.RLock()
 	defer pst.mu.RUnlock()
 	defer runtime.KeepAlive(pst)
 	if err := pst.ensureOpenRLocked(); err != nil {
+		ws.invalidateDiag()
 		return SoftResult{}, err
 	}
-	if pst.batch != 1 {
+	auxBuf, auxBytes := byteSliceForCgo(aux)
+	rep, err := pst.decodeSoftOneLocked(rx, auxBuf, auxBytes, ws, decoded)
+	runtime.KeepAlive(aux)
+	return rep, err
+}
+
+// DecodeAdsb performs zero-allocation compiled ADS-B soft decoding with typed sumsQ12 pulse sums.
+// Returns ErrInvalidArg if the plan was not compiled for CodecAdsb.
+func (p *Plan) DecodeAdsb(
+	rx Rx,
+	sumsQ12 []int16,
+	ws *Workspace,
+	frame []byte,
+) (SoftResult, error) {
+	if p == nil || p.state == nil || ws == nil || ws.state == nil {
+		ws.invalidateDiag()
+		return SoftResult{}, ErrBadState
+	}
+	pst := p.state
+	pst.mu.RLock()
+	defer pst.mu.RUnlock()
+	defer runtime.KeepAlive(pst)
+	if err := pst.ensureOpenRLocked(); err != nil {
+		ws.invalidateDiag()
+		return SoftResult{}, err
+	}
+	if pst.geom.Codec != CodecAdsb {
+		ws.invalidateDiag()
 		return SoftResult{}, ErrInvalidArg
 	}
-	wst := ws.state
-	wst.mu.Lock()
-	defer wst.mu.Unlock()
-	defer runtime.KeepAlive(wst)
-	if err := wst.ensureOpenLocked(); err != nil {
-		return SoftResult{}, err
-	}
-	auxPtr, auxBytes := byteSliceRaw(aux)
-	outPtr, outBytes := byteSliceRaw(decoded)
-	res := C.bobcat_go_plan_decode_soft_one(
-		pst.handle, rx.Policy.toC(),
-		dataPtr, dataCount, dataWidth,
-		refPtr, refCount, refWidth,
-		auxPtr, auxBytes,
-		wst.ptr, wst.bytes, outPtr, outBytes,
-	)
-	rx.Data.keepAlive()
-	rx.Reference.keepAlive()
-	runtime.KeepAlive(aux)
-	runtime.KeepAlive(decoded)
-	runtime.KeepAlive(pst)
-	runtime.KeepAlive(wst)
-	if err := checkStatus(res.status); err != nil {
-		return SoftResult{}, err
-	}
-	return softResultFromC(res.result), nil
+	sumsBuf, sumsBytes := int16SliceForCgo(sumsQ12)
+	rep, err := pst.decodeSoftOneLocked(rx, sumsBuf, sumsBytes, ws, frame)
+	runtime.KeepAlive(sumsQ12)
+	return rep, err
 }
 
 // DecodeSoft performs zero-allocation batch or single-frame soft decoding via bobcat_plan_decode_soft.
@@ -450,14 +511,17 @@ func (p *Plan) DecodeSoft(
 	reports []SoftResult,
 ) error {
 	if p == nil || p.state == nil || ws == nil || ws.state == nil {
+		ws.invalidateDiag()
 		return ErrBadState
 	}
-	dataPtr, dataCount, dataWidth, err := rx.Data.raw()
+	dataBuf, dataCount, dataWidth, err := rx.Data.sliceForCgo()
 	if err != nil || dataCount == 0 {
+		ws.invalidateDiag()
 		return ErrInvalidArg
 	}
-	refPtr, refCount, refWidth, err := rx.Reference.raw()
+	refBuf, refCount, refWidth, err := rx.Reference.sliceForCgo()
 	if err != nil {
+		ws.invalidateDiag()
 		return ErrInvalidArg
 	}
 	pst := p.state
@@ -465,13 +529,17 @@ func (p *Plan) DecodeSoft(
 	defer pst.mu.RUnlock()
 	defer runtime.KeepAlive(pst)
 	if err := pst.ensureOpenRLocked(); err != nil {
+		ws.invalidateDiag()
 		return err
 	}
 	if len(reports) < pst.batch {
+		ws.invalidateDiag()
 		return ErrBufferTooSmall
 	}
 	if pst.batch == 1 {
-		rep, err := p.DecodeSoftOne(rx, aux, ws, decoded)
+		auxBuf, auxBytes := byteSliceForCgo(aux)
+		rep, err := pst.decodeSoftOneLocked(rx, auxBuf, auxBytes, ws, decoded)
+		runtime.KeepAlive(aux)
 		if err != nil {
 			return err
 		}
@@ -479,6 +547,7 @@ func (p *Plan) DecodeSoft(
 		return nil
 	}
 	if int(dataCount) != pst.geom.WireBits {
+		ws.invalidateDiag()
 		return ErrInvalidArg
 	}
 	wordBits := pst.geom.WireBits / pst.batch
@@ -486,7 +555,7 @@ func (p *Plan) DecodeSoft(
 	wst.mu.Lock()
 	defer wst.mu.Unlock()
 	defer runtime.KeepAlive(wst)
-	if err := wst.ensureOpenLocked(); err != nil {
+	if err := wst.prepareUseLocked(); err != nil {
 		return err
 	}
 	cRxsPtr, err := wst.ensureRxsLocked(pst.batch)
@@ -497,15 +566,16 @@ func (p *Plan) DecodeSoft(
 	if err != nil {
 		return err
 	}
-	auxPtr, auxBytes := byteSliceRaw(aux)
-	outPtr, outBytes := byteSliceRaw(decoded)
+	auxBuf, auxBytes := byteSliceForCgo(aux)
+	outBuf, outBytes := byteSliceForCgo(decoded)
 	err = checkStatus(C.bobcat_go_plan_decode_soft_batch(
 		pst.handle, C.size_t(wordBits), rx.Policy.toC(),
-		dataPtr, dataWidth,
-		refPtr, refCount, refWidth,
+		unsafe.Pointer(&dataBuf[0]), dataWidth,
+		unsafe.Pointer(&refBuf[0]), refCount, refWidth,
 		C.size_t(pst.batch),
-		auxPtr, auxBytes,
-		wst.ptr, wst.bytes, outPtr, outBytes,
+		unsafe.Pointer(&auxBuf[0]), auxBytes,
+		wst.ptr, wst.bytes,
+		unsafe.Pointer(&outBuf[0]), outBytes,
 		cRxsPtr, cRepsPtr, C.size_t(pst.batch),
 	))
 	rx.Data.keepAlive()

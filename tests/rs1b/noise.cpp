@@ -80,7 +80,7 @@ int main() {
     const unsigned nthreads = (hw == 0u) ? 8u : (hw > 64u ? 64u : hw);
 
     // -------------------------------------------------------------------------
-    // Cell 1: 3,000,000 H0 trials on bobcat_qr_header_decode_soft (Format & Version 2-copy)
+    // Cell 1: 3,000,000 H0 trials on bobcat_golay_short_decode_soft (QR Format & Version 2-copy)
     // -------------------------------------------------------------------------
     {
         bobcat_verify_policy_t pol{};
@@ -136,7 +136,7 @@ int main() {
                     const bobcat_status_t st = bobcat_golay_short_decode_soft(&ctx, &qp, &rx, { ws, 524288u }, { &out_v, 1u }, &rep);
                     if (st == BOBCAT_OK) {
                         ++l_fa;
-                    } else if (out_v != 0xA5u) {
+                    } else if ((st != BOBCAT_ERR_REJECTED_UNVERIFIED && st != BOBCAT_ERR_UNCORRECTABLE) || out_v != 0xA5u) {
                         ++l_mut;
                     }
                 }
@@ -211,7 +211,7 @@ int main() {
                         &ctx, &p, &rx, 1u, { nullptr, 0u }, { ws, req_ws }, { out_cw, sizeof(out_cw) }, &rep, 1u);
                     if (st == BOBCAT_OK) {
                         ++l_fa;
-                    } else if (out_cw[0] != 0xA5u || out_cw[43] != 0xA5u) {
+                    } else if ((st != BOBCAT_ERR_REJECTED_UNVERIFIED && st != BOBCAT_ERR_UNCORRECTABLE) || out_cw[0] != 0xA5u || out_cw[43] != 0xA5u) {
                         ++l_mut;
                     }
                 }
@@ -290,7 +290,7 @@ int main() {
                         &ctx, &p, &rx, 1u, { er_mask, sizeof(er_mask) }, { ws, req_ws }, { out_cw, sizeof(out_cw) }, &rep, 1u);
                     if (st == BOBCAT_OK) {
                         ++l_fa;
-                    } else if (out_cw[0] != 0xA5u || out_cw[154] != 0xA5u) {
+                    } else if ((st != BOBCAT_ERR_REJECTED_UNVERIFIED && st != BOBCAT_ERR_UNCORRECTABLE) || out_cw[0] != 0xA5u || out_cw[154] != 0xA5u) {
                         ++l_mut;
                     }
                 }

@@ -1291,6 +1291,9 @@ struct BulkDecodeWorkspace {
     uint64_t hard_mother_msb_u64[128];
     uint64_t visited_mother_msb_u64[128];
     uint8_t prev_u_bits[2048];
+    alignas(64) int16_t prev_bp_sys[2048];
+    alignas(64) int16_t prev_bp_par[24 * 256];
+    alignas(64) int8_t prev_bp_msgs[24][5][256];
 
     // Analytic prefix-tree & MRIP scratch (kept in arena so .su <= 512 B!)
     int64_t suf_exact_q16[2049][6];
@@ -2059,6 +2062,7 @@ static int64_t compute_bulk_analytic_omitted_hi_q16(
             const uint8_t *ref_m = ws->cands[0].mother_msb;
             const int64_t base_full_hi = st.common_hi_sum_q16 - static_cast<int64_t>(u) * int64_t{65536};
             const uint32_t full_bytes = (n_obs + 7u) >> 3u;
+            const uint32_t sys_bytes = k >> 3u;
 
             for (uint32_t r = 0u; r < u; ++r) {
                 memcpy(ws->tmp_mother, ref_m, full_bytes);
@@ -2069,7 +2073,7 @@ static int64_t compute_bulk_analytic_omitted_hi_q16(
                 }
                 bool is_retained = false;
                 for (uint32_t c = 1u; c < ws->num_cands; ++c) {
-                    if (memcmp(ws->cands[c].mother_msb, ws->tmp_mother, full_bytes) == 0) {
+                    if (memcmp(ws->cands[c].mother_msb, ws->tmp_mother, sys_bytes) == 0) {
                         is_retained = true;
                         break;
                     }
@@ -2357,10 +2361,21 @@ static bobcat_status_t run_bulk_decode_internal(
         return true;
     };
 
-    bool prev_valid = check_current_hard_sys();
-    memcpy(ws->prev_u_bits, ws->u_bits, k);
+    (void)check_current_hard_sys();
+    bool prev_valid = false;
+    memset(ws->prev_u_bits, 0, k);
 
     for (uint32_t sweep = 1u; sweep <= 25u; ++sweep) {
+        if (sweep >= 2u) {
+            memcpy(ws->prev_bp_sys, ws->bp_sys, static_cast<size_t>(k) * sizeof(int16_t));
+            memcpy(ws->prev_bp_par, ws->bp_par, static_cast<size_t>(active_rows) * static_cast<size_t>(Z) * sizeof(int16_t));
+            for (uint32_t r = 0u; r < active_rows; ++r) {
+                const uint32_t deg = (r == 0u) ? 4u : 5u;
+                for (uint32_t m_idx = 0u; m_idx < deg; ++m_idx) {
+                    memcpy(ws->prev_bp_msgs[r][m_idx], ws->bp_msgs[r][m_idx], Z);
+                }
+            }
+        }
         for (uint32_t r = 0u; r < active_rows; ++r) {
             const uint8_t *d = kQcSysOffsets[r >> 3u];
             const uint16_t *s = kQcShifts[r];
@@ -2412,9 +2427,23 @@ static bobcat_status_t run_bulk_decode_internal(
         }
         sweeps_done = sweep;
         const bool cur_valid = check_current_hard_sys();
-        if (cur_valid && prev_valid && ws->num_cands >= 1u &&
+        if (sweep >= 2u && cur_valid && prev_valid && ws->num_cands >= 1u &&
             memcmp(ws->u_bits, ws->prev_u_bits, k) == 0 && check_all_qc_parities()) {
-            break;
+            bool fixed_point =
+                (memcmp(ws->bp_sys, ws->prev_bp_sys, static_cast<size_t>(k) * sizeof(int16_t)) == 0) &&
+                (memcmp(ws->bp_par, ws->prev_bp_par, static_cast<size_t>(active_rows) * static_cast<size_t>(Z) * sizeof(int16_t)) == 0);
+            for (uint32_t r = 0u; fixed_point && r < active_rows; ++r) {
+                const uint32_t deg = (r == 0u) ? 4u : 5u;
+                for (uint32_t m_idx = 0u; m_idx < deg; ++m_idx) {
+                    if (memcmp(ws->bp_msgs[r][m_idx], ws->prev_bp_msgs[r][m_idx], Z) != 0) {
+                        fixed_point = false;
+                        break;
+                    }
+                }
+            }
+            if (fixed_point) {
+                break;
+            }
         }
         prev_valid = cur_valid;
         memcpy(ws->prev_u_bits, ws->u_bits, k);
@@ -2491,7 +2520,9 @@ static bobcat_status_t run_bulk_decode_internal(
         const bobcat_status_t pre_rescue_st = dec_st;
         run_k128_osd2_rescue(ws, vk, st, exp_h48, &best_dis, &second_dis, &trials);
         const bobcat_status_t post_st = evaluate_current_cands(&vr);
-        if (post_st == BOBCAT_OK || pre_rescue_st != BOBCAT_ERR_UNCORRECTABLE) {
+        if (post_st == BOBCAT_OK ||
+            pre_rescue_st != BOBCAT_ERR_UNCORRECTABLE ||
+            (post_st != BOBCAT_ERR_UNCORRECTABLE && post_st != BOBCAT_ERR_REJECTED_UNVERIFIED)) {
             dec_st = post_st;
         }
     }
@@ -2929,6 +2960,7 @@ bobcat_status_t control_decode_entry(
     if (st != BOBCAT_OK) {
         return st;
     }
+    clear_workspace_diag(workspace);
 
     uint32_t lift = 0u;
     st = validate_vara_params_profile(p, &lift);
@@ -3428,7 +3460,7 @@ bobcat_status_t decode_entry(
     uint64_t magic = 0ULL;
     memcpy(&magic, state, sizeof(magic));
     if (magic != kVaraStateMagic) {
-        return (workspace.bytes == 512u) ? BOBCAT_ERR_UNSUPPORTED_PROFILE : BOBCAT_ERR_BAD_STATE;
+        return BOBCAT_ERR_BAD_STATE;
     }
     if (state->self_addr != static_cast<uint64_t>(reinterpret_cast<uintptr_t>(state)) ||
         state->abi_cookie != BOBCAT_ABI_VERSION) {
@@ -3453,6 +3485,7 @@ bobcat_status_t decode_entry(
     if (st != BOBCAT_OK) {
         return st;
     }
+    clear_workspace_diag(workspace);
     if (workspace.bytes < kVaraWorkspaceBytes) {
         return BOBCAT_ERR_WORKSPACE_TOO_SMALL;
     }
@@ -3501,7 +3534,7 @@ bobcat_status_t ack_entry(
     uint64_t magic = 0ULL;
     memcpy(&magic, state, sizeof(magic));
     if (magic != kVaraStateMagic) {
-        return (workspace.bytes == 512u) ? BOBCAT_ERR_UNSUPPORTED_PROFILE : BOBCAT_ERR_BAD_STATE;
+        return BOBCAT_ERR_BAD_STATE;
     }
     if (state->self_addr != static_cast<uint64_t>(reinterpret_cast<uintptr_t>(state)) ||
         state->abi_cookie != BOBCAT_ABI_VERSION) {

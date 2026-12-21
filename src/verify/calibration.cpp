@@ -264,7 +264,11 @@ bool lookup_calibrated_cell(
 bool compute_cell_posterior_q16(
     const CalibratedCellInfo &cell,
     const bobcat_verify_policy_t &policy,
-    int64_t *out_q_cell_q16) noexcept {
+    int64_t *out_q_cell_q16,
+    bool *out_forney_pass) noexcept {
+    if (out_forney_pass != nullptr) {
+        *out_forney_pass = false;
+    }
     static constexpr uint64_t kOneQ48 = (uint64_t{1} << 48u);
     if (out_q_cell_q16 == nullptr || cell.l_lo_q48 == 0u || cell.l_lo_q48 > kOneQ48 ||
         cell.u_hi_q48 >= kOneQ48) {
@@ -312,7 +316,16 @@ bool compute_cell_posterior_q16(
     }
 
     *out_q_cell_q16 = log2_ratio_floor_q16(num96, den96);
-    return (*out_q_cell_q16 != BOBCAT_LOG_ZERO);
+    if (*out_q_cell_q16 == BOBCAT_LOG_ZERO) {
+        return false;
+    }
+    if (out_forney_pass != nullptr) {
+        const U128 rhs = (policy.odds_bits < 128u)
+            ? u128_shr(num96, policy.odds_bits)
+            : U128{ 0ULL, 0ULL };
+        *out_forney_pass = u128_ge(rhs, den96);
+    }
+    return true;
 }
 
 } // namespace bobcat::verify

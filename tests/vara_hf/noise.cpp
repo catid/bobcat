@@ -41,6 +41,10 @@ struct NoiseJob {
     std::atomic<uint64_t> false_ctrl_accepts{0};
     std::atomic<uint64_t> false_data_accepts{0};
     std::atomic<uint64_t> false_ack_accepts{0};
+    std::atomic<uint64_t> ctrl_wava_done{0};
+    std::atomic<uint64_t> ctrl_ebch_done{0};
+    std::atomic<uint64_t> data_done{0};
+    std::atomic<uint64_t> ack_done{0};
     std::atomic<uint32_t> worker_errors{0};
 };
 
@@ -150,23 +154,40 @@ static void *noise_worker(void *arg_ptr) {
         bobcat_status_t cst = bobcat_vara_hf_control_decode(&ctx, &p, &rx_ctrl, { ws_mem, 2097152u }, &dec_rnd, &rep);
         if (cst == BOBCAT_OK) {
             job->false_ctrl_accepts.fetch_add(1u);
+        } else if (cst != BOBCAT_ERR_REJECTED_UNVERIFIED && cst != BOBCAT_ERR_UNCORRECTABLE) {
+            job->worker_errors.fetch_add(1u);
         }
+        if (p.control == BOBCAT_CONTROL_EBCH) job->ctrl_ebch_done.fetch_add(1u, std::memory_order_relaxed);
+        else job->ctrl_wava_done.fetch_add(1u, std::memory_order_relaxed);
 
         if ((t & 15ULL) == 0ULL && !foreign_mode) {
             pol.looks = 40u;
             bobcat_vara_state_t *vs = nullptr;
-            if (bobcat_vara_hf_init(&ctx, &p, &pol, { st_mem, 4608u }, &vs) == BOBCAT_OK) {
+            if (bobcat_vara_hf_init(&ctx, &p, &pol, { st_mem, 4608u }, &vs) != BOBCAT_OK) {
+                job->worker_errors.fetch_add(1u);
+            } else {
                 bobcat_round_t r0 = { BOBCAT_HF_DATA, 0u, 0u, p.session, p.sequence, 128u, BOBCAT_RATE_7_8 };
                 bobcat_rx_t rx_d = { &pol, { data_w8, 147u, 8u }, { ref_w8, 128u, 8u } };
-                if (bobcat_vara_hf_combine(&ctx, vs, &r0, &rx_d, { ws_mem, 2097152u }) == BOBCAT_OK) {
+                if (bobcat_vara_hf_combine(&ctx, vs, &r0, &rx_d, { ws_mem, 2097152u }) != BOBCAT_OK) {
+                    job->worker_errors.fetch_add(1u);
+                } else {
                     uint8_t out6[6] = {};
-                    if (bobcat_vara_hf_decode(&ctx, vs, { ws_mem, 2097152u }, { out6, 6u }, &rep) == BOBCAT_OK) {
+                    const bobcat_status_t dst = bobcat_vara_hf_decode(&ctx, vs, { ws_mem, 2097152u }, { out6, 6u }, &rep);
+                    if (dst == BOBCAT_OK) {
                         job->false_data_accepts.fetch_add(1u);
+                    } else if (dst != BOBCAT_ERR_REJECTED_UNVERIFIED && dst != BOBCAT_ERR_UNCORRECTABLE) {
+                        job->worker_errors.fetch_add(1u);
                     }
+                    job->data_done.fetch_add(1u, std::memory_order_relaxed);
+
                     uint8_t ack16[16] = {};
-                    if (bobcat_vara_hf_ack(&ctx, vs, { trusted6, 6u }, { ws_mem, 2097152u }, { ack16, 16u }) == BOBCAT_OK) {
+                    const bobcat_status_t ast = bobcat_vara_hf_ack(&ctx, vs, { trusted6, 6u }, { ws_mem, 2097152u }, { ack16, 16u });
+                    if (ast == BOBCAT_OK) {
                         job->false_ack_accepts.fetch_add(1u);
+                    } else if (ast != BOBCAT_ERR_REJECTED_UNVERIFIED && ast != BOBCAT_ERR_UNCORRECTABLE) {
+                        job->worker_errors.fetch_add(1u);
                     }
+                    job->ack_done.fetch_add(1u, std::memory_order_relaxed);
                 }
             }
         }
@@ -272,8 +293,18 @@ int main(int argc, char **argv) {
         free(ws_mem);
     }
 
-    const double p95 = 1.0 - pow(0.05, 1.0 / static_cast<double>(total_trials));
-    printf("PASS: test_vara_hf_noise (trials=%llu, 0 false ctrl/data/ACK accepts, p95=%.3e)\n",
-           static_cast<unsigned long long>(total_trials), p95);
+    const uint64_t n_cw = job.ctrl_wava_done.load();
+    const uint64_t n_ce = job.ctrl_ebch_done.load();
+    const uint64_t n_dt = job.data_done.load();
+    const uint64_t n_ak = job.ack_done.load();
+    CHECK(n_cw + n_ce == total_trials);
+    const double p95_cw = (n_cw > 0u) ? (1.0 - pow(0.05, 1.0 / static_cast<double>(n_cw))) : 1.0;
+    const double p95_ce = (n_ce > 0u) ? (1.0 - pow(0.05, 1.0 / static_cast<double>(n_ce))) : 1.0;
+    const double p95_dt = (n_dt > 0u) ? (1.0 - pow(0.05, 1.0 / static_cast<double>(n_dt))) : 1.0;
+    printf("PASS: test_vara_hf_noise (wava_ctrl=%llu p95=%.3e, ebch_ctrl=%llu p95=%.3e, data=%llu p95=%.3e, ack=%llu, 0 false accepts, 0 unexpected statuses)\n",
+           static_cast<unsigned long long>(n_cw), p95_cw,
+           static_cast<unsigned long long>(n_ce), p95_ce,
+           static_cast<unsigned long long>(n_dt), p95_dt,
+           static_cast<unsigned long long>(n_ak));
     return 0;
 }

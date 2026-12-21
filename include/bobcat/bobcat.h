@@ -34,8 +34,8 @@ extern "C" {
  * --------------------------------------------------------------------------
  * All pointers are borrowed. A context and a compiled plan are immutable after
  * successful init and safe to share concurrently across threads. Zero-init or
- * C99 designated initializers (`{ .graph = BOBCAT_LDPC_FT8 }`) are valid for
- * every configuration struct; ABI compatibility is checked once via
+ * C99 designated initializers (`{ .graph = BOBCAT_LDPC_FT8, .iterations = 25u }`)
+ * are valid for every configuration struct; ABI compatibility is checked once via
  * `bobcat_context_init`. Arrays count records except ro/rw spans (bytes) and
  * llr spans (samples). A missing optional span is `{ NULL, 0 }`. Pack
  * chronological bits MSB first (`bit 0` -> mask `0x80`) with low pad bits zero.
@@ -47,12 +47,15 @@ extern "C" {
  * `BOBCAT_MAX_OBSERVATIONS` (`32,768`) samples across all soft decoders, and
  * `bobcat_llr_i16` accepts arbitrary byte alignment safely.
  *
- * Writable ranges do not overlap any other argument. On any error or rejection,
- * caller output buffers and result pointers remain byte-identical; only
- * disposable workspace may change, and post-rejection / per-word batch
- * diagnostics can be queried from workspace via `bobcat_workspace_soft_diag`
- * and `bobcat_workspace_hard_diag`. On `BOBCAT_OK` every soft decoder has
- * re-encoded and verified the exact bytes it commits.
+ * Writable ranges do not overlap any other argument. On any decoder error or
+ * rejection, caller decoder output buffers and decoder result structs remain
+ * byte-identical; only disposable workspace may change, and post-rejection or
+ * per-word batch failure diagnostics can be queried from workspace via
+ * `bobcat_workspace_soft_diag` and `bobcat_workspace_hard_diag`. On `BOBCAT_OK`
+ * every soft decoder has re-encoded and verified the exact bytes it commits.
+ * Standalone `bobcat_verify` returns `BOBCAT_OK` and writes `out` whenever
+ * posterior evaluation completes; always inspect `out->accepted != 0u` before
+ * acting on `out->winner`.
  * -------------------------------------------------------------------------- */
 
 #define BOBCAT_VERSION_MAJOR            1u
@@ -146,19 +149,19 @@ static inline bobcat_llr_t bobcat_llr_empty(void) {
     return s;
 }
 
-static inline bobcat_llr_t bobcat_llr_i8(const int8_t *data, size_t count) {
+static inline bobcat_llr_t bobcat_llr_i8(const void *data, size_t count) {
     bobcat_llr_t s;
-    s.data = (const void *)data;
+    s.data = data;
     s.count = count;
-    s.width = (count == 0u && data == (const int8_t *)0) ? 0u : 8u;
+    s.width = (count == 0u && data == (const void *)0) ? 0u : 8u;
     return s;
 }
 
-static inline bobcat_llr_t bobcat_llr_i16(const int16_t *data, size_t count) {
+static inline bobcat_llr_t bobcat_llr_i16(const void *data, size_t count) {
     bobcat_llr_t s;
-    s.data = (const void *)data;
+    s.data = data;
     s.count = count;
-    s.width = (count == 0u && data == (const int16_t *)0) ? 0u : 16u;
+    s.width = (count == 0u && data == (const void *)0) ? 0u : 16u;
     return s;
 }
 
@@ -371,7 +374,7 @@ typedef enum bobcat_osd_profile_t {
     BOBCAT_OSD_IL2P15  = 4u
 } bobcat_osd_profile_t;
 
-/* Opt-in sync-gated (`>= 32` nonzero ref bits) d_min analytic tail bound under
+/* Opt-in sync-gated (`>= 32` nonzero post-scale reference observations) d_min analytic tail bound under
  * `BOBCAT_MODEL_SIGN` + `BOBCAT_TAIL_ANALYTIC`. Requires conditionally
  * independent post-sync payload noise signs (whitened/randomized payloads). */
 typedef enum bobcat_osd_flag_t {
@@ -410,6 +413,7 @@ typedef enum bobcat_ldpc_graph_t {
     BOBCAT_LDPC_C2_2020      = 22u
 } bobcat_ldpc_graph_t;
 
+/* `iterations >= 1` is required (typical: `25u`). */
 typedef struct bobcat_ldpc_hf_params_t {
     uint32_t graph, iterations, order, fold_crc;
 } bobcat_ldpc_hf_params_t;
@@ -475,6 +479,10 @@ typedef struct bobcat_plan_spec_t {
     const void *params;
 } bobcat_plan_spec_t;
 
+/* Note: `bobcat_plan_decode` / `bobcat_plan_decode_soft` writes `wire_bytes`
+ * for `BOBCAT_CODEC_RS1B` (`batch * n` corrected codeword bytes) and
+ * `BOBCAT_CODEC_ADSB` (`14`-byte CRC-24 verified frame), and `data_bytes` for
+ * all other codecs. */
 typedef struct bobcat_geometry_t {
     uint32_t codec, min_looks, mandatory_checks, max_batch;
     size_t data_bits, wire_bits, data_bytes, wire_bytes;
@@ -537,17 +545,21 @@ static inline bobcat_plan_spec_t bobcat_plan_for_rfid(
 #endif
 
 typedef char bobcat_abi_checks[
-    (sizeof(bobcat_status_t) == 4 && sizeof(bobcat_isa_t) == 4 &&
-     sizeof(bobcat_context_t) == 16 && sizeof(bobcat_channel_model_t) == 4 &&
-     sizeof(bobcat_verify_policy_t) == 40 &&
-     sizeof(bobcat_candidate_t) == 32 && sizeof(bobcat_evidence_t) == 24 &&
-     sizeof(bobcat_verify_result_t) == 32 &&
-     sizeof(bobcat_hard_result_t) == 20 && sizeof(bobcat_soft_result_t) == 64 &&
-     sizeof(bobcat_golay_short_params_t) == 32 &&
-     sizeof(bobcat_short_look_t) == 24 &&
-     sizeof(bobcat_short_batch_result_t) == 80 &&
-     sizeof(bobcat_viterbi_wava_params_t) == 56 &&
-     offsetof(bobcat_verify_result_t, flags) == 20) ? 1 : -1];
+    (sizeof(bobcat_status_t) == 4u && sizeof(bobcat_isa_t) == 4u &&
+     sizeof(bobcat_codec_t) == 4u &&
+     sizeof(bobcat_context_t) == 16u && sizeof(bobcat_channel_model_t) == 4u &&
+     sizeof(bobcat_verify_policy_t) == 40u &&
+     sizeof(bobcat_candidate_t) == 32u &&
+     (offsetof(bobcat_evidence_t, omitted_hi) == 4u ||
+      offsetof(bobcat_evidence_t, omitted_hi) == 8u) &&
+     sizeof(bobcat_evidence_t) == 16u + offsetof(bobcat_evidence_t, omitted_hi) &&
+     sizeof(bobcat_verify_result_t) == 32u &&
+     sizeof(bobcat_hard_result_t) == 20u && sizeof(bobcat_soft_result_t) == 64u &&
+     sizeof(bobcat_golay_short_params_t) == 24u + offsetof(bobcat_evidence_t, omitted_hi) &&
+     sizeof(bobcat_short_look_t) == 24u &&
+     sizeof(bobcat_short_batch_result_t) == 72u + offsetof(bobcat_evidence_t, omitted_hi) &&
+     sizeof(bobcat_viterbi_wava_params_t) == 48u + offsetof(bobcat_evidence_t, omitted_hi) &&
+     offsetof(bobcat_verify_result_t, flags) == 20u) ? 1 : -1];
 
 /* 01–09. Version, dispatch, storage and workspace diagnostics */
 BOBCAT_API const char *bobcat_version_string(void);
@@ -599,6 +611,9 @@ BOBCAT_API bobcat_status_t bobcat_llr_finalize_i8(
     size_t len);
 BOBCAT_API bobcat_status_t bobcat_verify_workspace_bytes(
     size_t count, size_t *bytes);
+/* Standalone posterior evaluation: returns `BOBCAT_OK` and populates `*out`
+ * whenever evaluation completes (including rejections); callers MUST inspect
+ * `out->accepted != 0u` before using `out->winner`. */
 BOBCAT_API bobcat_status_t bobcat_verify(
     const bobcat_context_t *ctx, const bobcat_verify_policy_t *policy,
     const bobcat_evidence_t *evidence, const bobcat_candidate_t *list,

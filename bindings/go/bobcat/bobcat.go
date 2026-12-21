@@ -198,32 +198,41 @@ func checkedSizeToInt(n C.size_t) (int, error) {
 	return int(n), nil
 }
 
-func byteSliceRaw(b []byte) (unsafe.Pointer, C.size_t) {
+var dummyCgoByte [1]byte
+
+// Slice helpers return a non-empty []byte view so callers pass unsafe.Pointer(&buf[0])
+// directly inside the C.bobcat_go_... argument list. This preserves Go's cgo slice-index
+// pointer-check scoping under GOEXPERIMENT=cgocheck2 even when the caller's slice is backed
+// by an array field inside a Go struct that also holds unpinned Go pointers.
+func byteSliceForCgo(b []byte) ([]byte, C.size_t) {
 	if len(b) == 0 {
-		return nil, 0
+		return dummyCgoByte[:], 0
 	}
-	return unsafe.Pointer(&b[0]), C.size_t(len(b))
+	return b, C.size_t(len(b))
 }
 
-func int16SliceRaw(s []int16) (unsafe.Pointer, C.size_t) {
+func int16SliceForCgo(s []int16) ([]byte, C.size_t) {
 	if len(s) == 0 {
-		return nil, 0
+		return dummyCgoByte[:], 0
 	}
-	return unsafe.Pointer(&s[0]), C.size_t(len(s) * 2)
+	nBytes := len(s) * 2
+	return unsafe.Slice((*byte)(unsafe.Pointer(&s[0])), nBytes), C.size_t(nBytes)
 }
 
-func int8SliceRaw(s []int8) (unsafe.Pointer, C.size_t) {
+func int8SliceForCgo(s []int8) ([]byte, C.size_t) {
 	if len(s) == 0 {
-		return nil, 0
+		return dummyCgoByte[:], 0
 	}
-	return unsafe.Pointer(&s[0]), C.size_t(len(s))
+	nBytes := len(s)
+	return unsafe.Slice((*byte)(unsafe.Pointer(&s[0])), nBytes), C.size_t(nBytes)
 }
 
-func uint32SliceRaw(s []uint32) (unsafe.Pointer, C.size_t) {
+func uint32SliceForCgo(s []uint32) ([]byte, C.size_t) {
 	if len(s) == 0 {
-		return nil, 0
+		return dummyCgoByte[:], 0
 	}
-	return unsafe.Pointer(&s[0]), C.size_t(len(s) * 4)
+	nBytes := len(s) * 4
+	return unsafe.Slice((*byte)(unsafe.Pointer(&s[0])), nBytes), C.size_t(nBytes)
 }
 
 func packedBitBytes(bits uint32) int {
@@ -285,17 +294,19 @@ func (l LLR) Len() int {
 	return len(l.Int16)
 }
 
-func (l LLR) raw() (ptr unsafe.Pointer, count C.size_t, width C.uint32_t, err error) {
+func (l LLR) sliceForCgo() (buf []byte, count C.size_t, width C.uint32_t, err error) {
 	if len(l.Int8) > 0 && len(l.Int16) > 0 {
 		return nil, 0, 0, ErrInvalidArg
 	}
 	if len(l.Int8) > 0 {
-		return unsafe.Pointer(&l.Int8[0]), C.size_t(len(l.Int8)), 8, nil
+		n := len(l.Int8)
+		return unsafe.Slice((*byte)(unsafe.Pointer(&l.Int8[0])), n), C.size_t(n), 8, nil
 	}
 	if len(l.Int16) > 0 {
-		return unsafe.Pointer(&l.Int16[0]), C.size_t(len(l.Int16)), 16, nil
+		n := len(l.Int16)
+		return unsafe.Slice((*byte)(unsafe.Pointer(&l.Int16[0])), n*2), C.size_t(n), 16, nil
 	}
-	return nil, 0, 0, nil
+	return dummyCgoByte[:], 0, 0, nil
 }
 
 func (l LLR) keepAlive() {
@@ -650,6 +661,29 @@ func (st *workspaceState) ensureOpenLocked() error {
 	return nil
 }
 
+func (st *workspaceState) prepareUseLocked() error {
+	if st.closed || st.ptr == nil {
+		return ErrBadState
+	}
+	if st.bytes >= 8 {
+		*(*uint64)(st.ptr) = 0
+	}
+	return nil
+}
+
+func (w *Workspace) invalidateDiag() {
+	if w == nil || w.state == nil {
+		return
+	}
+	st := w.state
+	st.mu.Lock()
+	if !st.closed && st.ptr != nil && st.bytes >= 8 {
+		*(*uint64)(st.ptr) = 0
+	}
+	st.mu.Unlock()
+	runtime.KeepAlive(st)
+}
+
 func (st *workspaceState) ensureCandsLocked() (*C.bobcat_candidate_t, error) {
 	if st.cands != nil {
 		return st.cands, nil
@@ -905,13 +939,17 @@ func (w *Workspace) HardDiag(dst []HardResult) (int, error) {
 	}
 	var cPtr *C.bobcat_hard_result_t
 	var capCnt C.size_t
-	if len(dst) > 0 {
-		p, err := st.ensureHardRepsLocked(len(dst))
+	stageCap := len(dst)
+	if stageCap > MaxWords {
+		stageCap = MaxWords
+	}
+	if stageCap > 0 {
+		p, err := st.ensureHardRepsLocked(stageCap)
 		if err != nil {
 			return 0, err
 		}
 		cPtr = p
-		capCnt = C.size_t(len(dst))
+		capCnt = C.size_t(stageCap)
 	}
 	res := C.bobcat_go_workspace_hard_diag(st.ptr, st.bytes, cPtr, capCnt)
 	if err := checkStatus(res.status); err != nil {
@@ -921,10 +959,10 @@ func (w *Workspace) HardDiag(dst []HardResult) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	if len(dst) > 0 && cPtr != nil {
+	if stageCap > 0 && cPtr != nil {
 		nCopy := total
-		if nCopy > len(dst) {
-			nCopy = len(dst)
+		if nCopy > stageCap {
+			nCopy = stageCap
 		}
 		cSlice := unsafe.Slice(cPtr, nCopy)
 		for i := 0; i < nCopy; i++ {
@@ -952,9 +990,13 @@ func (c *Context) QuantizeInt8(channel ChannelModel, samplesQ12 []int16, dst []i
 	if err := cst.ensureOpenRLocked(); err != nil {
 		return err
 	}
-	inPtr, inBytes := int16SliceRaw(samplesQ12)
-	outPtr, outBytes := int8SliceRaw(dst)
-	err := checkStatus(C.bobcat_go_quantize(cst.raw, channel.toC(), inPtr, inBytes, 8, outPtr, outBytes))
+	inBuf, inBytes := int16SliceForCgo(samplesQ12)
+	outBuf, outBytes := int8SliceForCgo(dst)
+	err := checkStatus(C.bobcat_go_quantize(
+		cst.raw, channel.toC(),
+		unsafe.Pointer(&inBuf[0]), inBytes, 8,
+		unsafe.Pointer(&outBuf[0]), outBytes,
+	))
 	runtime.KeepAlive(samplesQ12)
 	runtime.KeepAlive(dst)
 	runtime.KeepAlive(cst)
@@ -979,9 +1021,13 @@ func (c *Context) QuantizeInt16(channel ChannelModel, samplesQ12 []int16, dst []
 	if err := cst.ensureOpenRLocked(); err != nil {
 		return err
 	}
-	inPtr, inBytes := int16SliceRaw(samplesQ12)
-	outPtr, outBytes := int16SliceRaw(dst)
-	err := checkStatus(C.bobcat_go_quantize(cst.raw, channel.toC(), inPtr, inBytes, 16, outPtr, outBytes))
+	inBuf, inBytes := int16SliceForCgo(samplesQ12)
+	outBuf, outBytes := int16SliceForCgo(dst)
+	err := checkStatus(C.bobcat_go_quantize(
+		cst.raw, channel.toC(),
+		unsafe.Pointer(&inBuf[0]), inBytes, 16,
+		unsafe.Pointer(&outBuf[0]), outBytes,
+	))
 	runtime.KeepAlive(samplesQ12)
 	runtime.KeepAlive(dst)
 	runtime.KeepAlive(cst)
@@ -1011,6 +1057,7 @@ func (c *Context) Verify(
 		return VerifyResult{}, ErrBadState
 	}
 	if len(candidates) == 0 || len(candidates) > MaxCandidates {
+		ws.invalidateDiag()
 		return VerifyResult{}, ErrInvalidArg
 	}
 	cst := c.state
@@ -1018,13 +1065,14 @@ func (c *Context) Verify(
 	defer cst.mu.RUnlock()
 	defer runtime.KeepAlive(cst)
 	if err := cst.ensureOpenRLocked(); err != nil {
+		ws.invalidateDiag()
 		return VerifyResult{}, err
 	}
 	wst := ws.state
 	wst.mu.Lock()
 	defer wst.mu.Unlock()
 	defer runtime.KeepAlive(wst)
-	if err := wst.ensureOpenLocked(); err != nil {
+	if err := wst.prepareUseLocked(); err != nil {
 		return VerifyResult{}, err
 	}
 
@@ -1073,14 +1121,15 @@ func (c *Context) LlrAccumulate(
 	if err := cst.ensureOpenRLocked(); err != nil {
 		return err
 	}
-	accPtr, _ := int16SliceRaw(accum)
-	frmPtr, _ := int8SliceRaw(frameLLR)
-	var mskPtr unsafe.Pointer
-	if len(glareErasureMask) > 0 {
-		mskPtr = unsafe.Pointer(&glareErasureMask[0])
-	}
+	accBuf, _ := int16SliceForCgo(accum)
+	frmBuf, _ := int8SliceForCgo(frameLLR)
+	mskBuf, mskBytes := byteSliceForCgo(glareErasureMask)
 	err := checkStatus(C.bobcat_go_llr_accumulate(
-		cst.raw, accPtr, frmPtr, mskPtr, C.size_t(n), C.uint16_t(confidenceWeight),
+		cst.raw,
+		unsafe.Pointer(&accBuf[0]),
+		unsafe.Pointer(&frmBuf[0]),
+		unsafe.Pointer(&mskBuf[0]), mskBytes,
+		C.size_t(n), C.uint16_t(confidenceWeight),
 	))
 	runtime.KeepAlive(accum)
 	runtime.KeepAlive(frameLLR)
@@ -1106,9 +1155,14 @@ func (c *Context) LlrFinalizeInt8(accum []int16, outLLR []int8) error {
 	if err := cst.ensureOpenRLocked(); err != nil {
 		return err
 	}
-	accPtr, _ := int16SliceRaw(accum)
-	outPtr, _ := int8SliceRaw(outLLR)
-	err := checkStatus(C.bobcat_go_llr_finalize_i8(cst.raw, accPtr, outPtr, C.size_t(n)))
+	accBuf, _ := int16SliceForCgo(accum)
+	outBuf, _ := int8SliceForCgo(outLLR)
+	err := checkStatus(C.bobcat_go_llr_finalize_i8(
+		cst.raw,
+		unsafe.Pointer(&accBuf[0]),
+		unsafe.Pointer(&outBuf[0]),
+		C.size_t(n),
+	))
 	runtime.KeepAlive(accum)
 	runtime.KeepAlive(outLLR)
 	runtime.KeepAlive(cst)

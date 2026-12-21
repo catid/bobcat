@@ -39,28 +39,28 @@ u_j = \mathrm{Tr}_{\mathbb{F}_{2^8}/\mathbb{F}_2}\!\bigl(x\,\alpha^{117(7 - j)}\
 \qquad 0 \le j \lt 8.
 ```
 
-Mapping polynomial basis to dual basis takes unit columns `0x01, 0x02, ..., 0x80` to `7b, af, 99, fa, 86, ec, ef, 8d`. Dual multiplicative identity is `0x7b` and dual $`\alpha`$ is `0xaf`.
+Mapping polynomial basis to dual basis takes unit columns `0x01, 0x02, ..., 0x80` to `7b, af, 99, fa, 86, ec, ef, 8d`. Dual multiplicative identity is `0x7b` and dual $`\alpha`$ (the dual-basis wire representation of polynomial `0x02`) is `0xaf`.
 
 ### 1.3 Single-Instruction `VGF2P8AFFINEQB` Transport Groupoid (Theorems `03–08`)
 
-Because Intel `GFNI` (`VGF2P8MULB`) multiplies bytes natively modulo the AES polynomial `0x11B`, Bobcat transports any wire representation $`s \in \{\texttt{11D}, \texttt{12D}, \texttt{187-poly}, \texttt{187-dual}\}`$ into `0x11B` in a **single** `VGF2P8AFFINEQB` instruction using an $`8 \times 8`$ binary matrix packed into a 64-bit integer $`M`$:
+Because Intel `GFNI` (`VGF2P8MULB`) multiplies bytes natively modulo the AES polynomial `0x11B`, Bobcat's `map_basis` kernel transports any wire representation $`s \in \{\texttt{11D}, \texttt{12D}, \texttt{187-poly}, \texttt{187-dual}\}`$ into `0x11B` in a **single** `VGF2P8AFFINEQB` instruction using an $`8 \times 8`$ binary matrix packed into a 64-bit integer $`M`$:
 
 ```math
 F_M(x)_i = \operatorname{parity}\!\Bigl(x \mathbin{\&} \bigl((M \mathbin{\gg} (56 - 8i)) \mathbin{\&} 255\bigr)\Bigr),
 \qquad 0 \le i \lt 8.
 ```
 
-The identity matrix is `0x0102040810204080`. On `AVX-512+GFNI` batch paths, basis mapping fuses directly in-register with $`8 \times 8`$ tile transposition (`transpose_rows_to_b64` / `transpose_b64_to_rows`). The verified 64-bit direct-operand transport tables are:
+The identity matrix is `0x0102040810204080` (used with `VGF2P8AFFINEINVQB` for single-instruction `0x11B` field inversion on `AVX2_GFNI` and `AVX512_GFNI`, while 64-codeword batch paths run separate `8x8` SIMD tile transposes via `transpose_rows_to_b64` / `transpose_b64_to_rows`). Matching `src/rs1b/field.cpp`, the verified 64-bit direct-operand transport tables map each source representation's primitive element $`\alpha`$ (`0x02` in polynomial bases, `0xaf` in `0x187` dual basis) as follows:
 
-| Source Representation $`s`$ | Image of `0x02` in `0x11B` | Forward $`F_s : s \to \texttt{0x11B}`$ | Inverse $`F_s^{-1} : \texttt{0x11B} \to s`$ |
-|---|---:|---:|---:|
-| `0x11D` polynomial | `0x03` | `0xffaacc88f0a0c080` | `0xffaacc88f0a0c080` |
-| `0x12D` polynomial | `0x09` | `0xef18a8fa08980cf0` | `0x4b98501012368622` |
-| `0x187` polynomial | `0x27` | `0x9f829abc34466cb8` | `0x8dfe88e4e27a56fc` |
-| `0x187` dual (`0xaf`) | `0x27` | `0xf7fbd03d910e678e` | `0x5123cccfe1bb45a0` |
-| `0x187` poly $`\to`$ dual | `0xaf` | `0xc75bf2ef0d6b69fe` | `0x9460b3371c3edd9b` |
+| Transport Map $`s \to t`$ | Source $`\alpha`$ Byte | Target $`\alpha`$ Byte in $`t`$ | Forward $`F : s \to t`$ | Inverse $`F^{-1} : t \to s`$ |
+|---|---:|---:|---:|---:|
+| `0x11D` poly $`\to`$ `0x11B` | `0x02` | `0x03` (`0x11B`) | `0xffaacc88f0a0c080` | `0xffaacc88f0a0c080` |
+| `0x12D` poly $`\to`$ `0x11B` | `0x02` | `0x09` (`0x11B`) | `0xef18a8fa08980cf0` | `0x4b98501012368622` |
+| `0x187` poly $`\to`$ `0x11B` | `0x02` | `0x27` (`0x11B`) | `0x9f829abc34466cb8` | `0x8dfe88e4e27a56fc` |
+| `0x187` dual $`\to`$ `0x11B` | `0xaf` | `0x27` (`0x11B`) | `0xf7fbd03d910e678e` | `0x5123cccfe1bb45a0` |
+| `0x187` poly $`\to`$ `0x187` dual | `0x02` | `0xaf` (`0x187` dual) | `0xc75bf2ef0d6b69fe` | `0x9460b3371c3edd9b` |
 
-Because each $`F_s`$ is a field isomorphism, composing $`\phi_{s,t} = F_t^{-1} \circ F_s`$ forms a coherent transport groupoid across all four wire representations. Notably, `0x187 -> 0x11D` (`0x9dc0f204a6fed4b8`) sends `0x02` to $`\texttt{0x34} = \texttt{0x02}^{106}`$ in `0x11D`, mapping CCSDS `prim = 11` to $`\mathrm{prim}' = 106 \cdot 11 \bmod 255 = 146`$ (`BobcatBounds.gf8_transport_groupoid`).
+Because each $`F_s : s \to \texttt{0x11B}`$ is a field isomorphism, composing $`\phi_{s,t} = F_t^{-1} \circ F_s`$ forms a coherent transport groupoid across all four wire representations. Notably, `0x187 -> 0x11D` (`0x9dc0f204a6fed4b8`) sends `0x02` to $`\texttt{0x34} = \texttt{0x02}^{106}`$ in `0x11D`, mapping CCSDS `prim = 11` to $`\mathrm{prim}' = 106 \cdot 11 \bmod 255 = 146`$ (`BobcatBounds.gf8_transport_groupoid`).
 
 ---
 
@@ -71,16 +71,17 @@ Because each $`F_s`$ is a field isomorphism, composing $`\phi_{s,t} = F_t^{-1} \
 Given received symbols $`y_0, \dots, y_{n-1}`$ and declared erasure set $`E \subseteq \{0, \dots, n-1\}`$ (`0x00`/`0xFF` byte mask) with $`e = \lvert E \rvert \le r`$:
 
 1. **Horner Syndromes:** Compute $`S_i = \sum_{j=0}^{n-1} y_j X_j^{\mathrm{fcr} + i}`$ for $`0 \le i \lt r`$, where $`X_j = \beta^{n-1-j}`$ are nonzero and pairwise distinct (`BobcatBounds.rs_roots_distinct`).
-2. **Erasure Locator & Modified Syndromes:** Form $`\Gamma(z) = \prod_{j \in E} (1 + X_j z)`$ and convolve with $`S(z) = \sum_{i=0}^{r-1} S_i z^i`$:
+2. **Erasure Locator & Floor-Shifted Modified Syndromes:** In the formal power series ring $`\mathbb{F}_{2^8}[[z]]`$, $`S(z) = \sum_{i=0}^{r-1} S_i z^i \equiv \sum_{m \in E \cup U} e_m X_m^{\mathrm{fcr}} (1 + X_m z)^{-1} \pmod{z^r}`$, where $`U`$ is the unknown error support outside $`E`$. Multiplying by the degree-$`e`$ erasure locator $`\Gamma(z) = \prod_{j \in E} (1 + X_j z)`$ clears every denominator $`(1 + X_m z)^{-1}`$ for $`m \in E`$ into a polynomial of degree **at most $`e - 1`$**. Consequently, while the low coefficients $`[z^0]\dots[z^{e-1}]`$ of $`T(z) = (S(z)\Gamma(z)) \bmod z^r`$ are generally nonzero (so $`T(z)`$ is *not* algebraically divisible by $`z^e`$), discarding the first $`e`$ coefficients via **floor polynomial division (coefficient right-shift by $`e`$)** isolates the $`r - e`$ modified syndromes:
 
 ```math
-\widetilde{S}(z) = \frac{\bigl(S(z)\,\Gamma(z)\bigr) \bmod z^r}{z^e}
-= \sum_{i=0}^{r - e - 1} \tilde{s}_i z^i.
+\widetilde{S}(z) = \left\lfloor \frac{\bigl(S(z)\,\Gamma(z)\bigr) \bmod z^r}{z^e} \right\rfloor
+= \sum_{i=0}^{r - e - 1} T_{e + i}\, z^i
+= \sum_{i=0}^{r - e - 1} \tilde{s}_i\, z^i.
 ```
 
-Because $`S(z)\Gamma(z)`$ cancels all pole residues inside $`E`$, $`\tilde{s}_0, \dots, \tilde{s}_{r-e-1}`$ depend solely on unknown errors outside $`E`$ (`BobcatBounds.rs_modified_syndromes`). Furthermore, modifying a non-erased byte $`j`$ by byte delta $`a`$ updates $`S(z)\Gamma(z) \bmod z^r`$ in **$`O(r)`$ work** (independent of $`e`$) via the 1-pass geometric-convolution recurrence $`B_0 = a \Gamma_0`$, $`B_i = X_j B_{i-1} \oplus a \Gamma_i`$ for $`1 \le i \lt r`$, followed by $`(S\Gamma)'_i = (S\Gamma)_i \oplus X_j^{\mathrm{fcr}} B_i`$.
+Because every erased position $`m \in E`$ contributes zero to $`T_k`$ for all $`e \le k \lt r`$, $`\tilde{s}_0, \dots, \tilde{s}_{r-e-1}`$ depend solely on unknown errors outside $`E`$ (`BobcatBounds.rs_modified_syndromes`). Furthermore, modifying a non-erased byte $`j`$ by byte delta $`d_{\mathrm{aes}}`$ (scaled by $`a = d_{\mathrm{aes}} \cdot X_j^{\mathrm{fcr}}`$) updates $`T(z) = (S(z)\Gamma(z)) \bmod z^r`$ in **$`O(r)`$ work** (independent of $`e`$) via the 1-pass geometric-convolution recurrence $`B_0 = a \Gamma_0`$, $`B_i = X_j B_{i-1} \oplus a \Gamma_i`$ for $`1 \le i \lt r`$, followed by $`T'_i = T_i \oplus B_i`$.
 
-3. **Division-Free 49-Byte RiBM (Theorem `13`):** For $`r \le 32`$, all $`32`$ syndrome/evaluator lanes and $`17`$ locator coefficients pack inside **49 active bytes of a single 512-bit vector register**. Updating $`C \leftarrow b \cdot C \oplus d \cdot z^m B`$ preserves a nonzero common scalar $`\alpha = C_0 \ne 0`$ across $`(C, \Lambda, \Omega)`$ that cancels identically in Forney's ratio (`BobcatBounds.ribm_scaled_equivalence`). Precompiled `bobcat_plan_t` (`BOBCAT_CODEC_RS1B`) caches the non-preset `Rs1bPlan` root/locator tables upfront across calls.
+3. **Division-Free 49-Byte RiBM (Theorem `13`):** For $`r \le 32`$, all $`32`$ syndrome/evaluator lanes and $`17`$ locator coefficients pack inside **49 active bytes of a single 512-bit vector register** (with a 2-ZMM `ribm_r128_fast` path for $`32 \lt r \le 128`$ on AVX-512). Updating $`C \leftarrow b \cdot C \oplus d \cdot z^m B`$ preserves a nonzero common scalar $`\alpha = C_0 \ne 0`$ across $`(C, \Lambda, \Omega)`$ that cancels identically in Forney's ratio (`BobcatBounds.ribm_scaled_equivalence`). Precompiled `bobcat_plan_t` (`BOBCAT_CODEC_RS1B`) caches the non-preset `Rs1bPlan` root/locator tables upfront across calls.
 
 ### 2.2 Chien Search, Forney Magnitudes & Hard Diagnostics (Theorems `14–18`)
 
@@ -92,7 +93,7 @@ Form $`\Lambda(z) = \Gamma(z) C(z)`$ and $`\Omega(z) = (S(z)\Lambda(z)) \bmod z^
 y'_j = y_j \oplus \Delta_j.
 ```
 
-Whenever $`2t + e \le r`$, recovery is unique (`BobcatBounds.rs_decode_radius`) and commutes with `GFNI` transport (`BobcatBounds.rs_decode_transport`). On `BOBCAT_OK`, `bobcat_rs1b_decode` writes `words` `bobcat_hard_result_t` records (`report_count >= words`, populating exact `corrected` and `erased_used`). If any word in a batch is uncorrectable, zero caller bytes are mutated and per-word failure records (`failing_word_index = w`) are staged for `bobcat_workspace_hard_diag`.
+Whenever $`2t + e \le r`$, recovery is unique (`BobcatBounds.rs_decode_radius`) and commutes with `GFNI` transport (`BobcatBounds.rs_decode_transport`). On `BOBCAT_OK`, `bobcat_rs1b_decode` writes `words` `bobcat_hard_result_t` records (`report_count >= words`, populating exact `corrected` and `erased_used`). If any word in a batch is uncorrectable, zero caller bytes are mutated and per-word failure records (`failing_word_index = w` with validated `erased_used`) are staged at the workspace prefix for `bobcat_workspace_hard_diag`.
 
 ---
 
@@ -100,15 +101,15 @@ Whenever $`2t + e \le r`$, recovery is unique (`BobcatBounds.rs_decode_radius`) 
 
 ### 3.1 64-Lane Structured GMD + Chase-II (`BOBCAT_RS_GMD_CHASE` & `BOBCAT_RS_GRAY_CHASE2`)
 
-Each codeword supplies $`8n`$ canonical wire-bit LLRs (requiring `policy.looks >= words`). Non-erased symbols are ranked by weakest bit magnitude $`\Delta_j = \min_b \lvert \ell_{j,b} \rvert`$, and each `64`-lane SIMD batch executes **64 deterministic algebraic BDD proposals** using the $`O(r)`$ incremental $`S\Gamma`$ recurrence:
+Each codeword supplies $`8n`$ canonical wire-bit LLRs (requiring `policy.looks >= words`) and $`e_{\mathrm{pre}} = \lvert E \rvert \le r`$ pre-declared byte erasures. Non-erased symbols are ranked by weakest bit magnitude $`\Delta_j = \min_b \lvert \ell_{j,b} \rvert`$, and each `64`-lane SIMD batch (`decode_gmd64_from_sgamma_aes`) executes **64 deterministic algebraic BDD proposals** using the 1-pass $`O(r)`$ incremental $`S\Gamma`$ recurrence:
 
-| Mode | Lanes | Count | Algebraic Proposal Family |
+| Mode | Lanes | Count | Algebraic Proposal Family (`src/rs1b/soft.cpp`) |
 |---|---|---:|---|
-| **`RS_GMD_CHASE`** (`1`) | `0..15` | `16` | **GMD Erasures:** Adds $`\lfloor i \cdot \min(30, r - e) / 15 \rfloor`$ weakest bytes to $`E`$. |
+| **`RS_GMD_CHASE`** (`1`) | `0..15` | `16` | **GMD Erasures:** Adds $`\lfloor i \cdot \min(30, r - e_{\mathrm{pre}}) / 15 \rfloor`$ weakest bytes to $`E`$ ($`i \in \{0,\dots,15\}`$). |
 | | `16..47` | `32` | **5-Byte Gray Chase-II:** All $`2^5 = 32`$ reflected-Gray flips of the weakest bit in the 5 weakest bytes. |
-| | `48..63` | `16` | **Hybrid GMD + Chase-II:** Erases $`\min(4, r - e)`$ weakest bytes + 4-bit Gray flips on the next 4 weakest bytes. |
-| **`RS_GRAY_CHASE2`** (`3`) | `0..7` | `8` | **Even GMD Ladder:** Adds $`0, 2, 4, \dots, \min(14, r - e)`$ weakest bytes to $`E`$. |
-| | `8..63` | `56` | **6-Byte Weight-`1..4` Gray Chase-II:** All $`\sum_{w=1}^{4} \binom{6}{w} = 6 + 15 + 20 + 15 = 56`$ reflected-Gray subsets flipping the single weakest bit across the $`p = 6`$ weakest bytes. |
+| | `48..63` | `16` | **Hybrid GMD + Chase-II:** Erases $`\min(4, r - e_{\mathrm{pre}})`$ weakest bytes + 4-bit Gray flips on the next 4 weakest bytes. |
+| **`RS_GRAY_CHASE2`** (`3`) | `0..7` | `8` | **Even GMD Ladder:** Adds $`m_i = \min\bigl(2i,\, 2\lfloor(r - e_{\mathrm{pre}})/2\rfloor\bigr)`$ weakest bytes to $`E`$ for $`i \in \{0,\dots,7\}`$ (guaranteed even counts $`0, 2, \dots, \le 14`$ so every step converts 2 erasures into +1 symbol-radius headroom). |
+| | `8..63` | `56` | **6-Byte Weight-`1..4` Gray Chase-II:** Steps through all $`2^6 = 64`$ reflected-Gray transitions over the weakest bit of the $`p = 6`$ weakest non-erased bytes via $`O(r)`$ incremental syndrome recurrence, emitting all $`\sum_{w=1}^{4} \binom{6}{w} = 6 + 15 + 20 + 15 = 56`$ weight-`1..4` subsets. |
 
 Distinct valid codewords are scored on the original $`8n`$ canonical `Q8` LLRs ($`u = 8k`$, `SYNDROME | REENCODE`) and gated atomically through `bobcat_verify`.
 
@@ -120,7 +121,7 @@ For optical `RS(155, 125)` (`0x11D, fcr=1, prim=1`), scattered specular glare er
 
 ## 4. Unified Multi-Copy QR Headers (`BOBCAT_SHORT_QR_FORMAT`, `BOBCAT_SHORT_QR_VERSION`)
 
-QR Code Format and Version headers are unified directly into `bobcat_golay_short_*` (and `BOBCAT_CODEC_GOLAY_SHORT` plans) via `bobcat_golay_short_params_t.copies` $`\in \{1, 2\}`$ (`0` defaults to `1`), with exhaustive zero-omitted-mass analytic verification (`BOBCAT_V_COMPLETE`, `omitted_hi = BOBCAT_LOG_ZERO`):
+QR Code Format and Version headers are unified directly into `bobcat_golay_short_*` (and `BOBCAT_CODEC_GOLAY_SHORT` plans) via `bobcat_golay_short_params_t.copies` $`\in \{1, 2\}`$ (`0` defaults to `1`), with copy-dependent hard BDD radii (`3` bit errors for `copies = 1`, `6` bit errors across the concatenated double placement for `copies = 2`) and exhaustive zero-omitted-mass analytic soft-ML verification (`BOBCAT_V_COMPLETE`, `omitted_hi = BOBCAT_LOG_ZERO`):
 
-- **Format (`BOBCAT_SHORT_QR_FORMAT`, `copies = 1 -> 15b`, `copies = 2 -> 30b`):** 15-bit BCH$`(15, 5)`$ code ($`M = 32`$, $`0 \le a \le 31`$ packed in MSB bits `7..3` of byte `0`), generator `0x537`, ISO mask `0x5412` ($`\mathrm{format}(0) = \texttt{0x5412}`$, packed 1-copy `0xA824`, 2-copy `0xA8255048`), mandatory checks `SYNDROME | SYNTAX | REENCODE`.
-- **Version (`BOBCAT_SHORT_QR_VERSION`, `copies = 1 -> 18b`, `copies = 2 -> 36b`):** 18-bit $`(18, 6)`$ code over the $`M = 34`$ valid versions $`7 \le v \le 40`$ (packed in MSB bits `7..2` of byte `0`, exact `Q16` prior $`65536 \log_2 34 \in [333411, 333412]`$), generator `0x1F25` ($`\mathrm{version}(7) = \texttt{0x07C94}`$, packed 1-copy `0x1F2500`, 2-copy `0x1F2507C940`), mandatory checks `SYNDROME | SYNTAX | REENCODE`.
+- **Format (`BOBCAT_SHORT_QR_FORMAT`, `copies = 1 -> 15b` $`d_{\min} = 7`$, `copies = 2 -> 30b` $`d_{\min} = 14`$):** 15-bit BCH$`(15, 5)`$ code ($`M = 32`$, $`0 \le a \le 31`$ packed in MSB bits `7..3` of byte `0`), generator `0x537`, ISO mask `0x5412` ($`\mathrm{format}(0) = \texttt{0x5412}`$, packed 1-copy `0xA824`, 2-copy `0xA8255048`), mandatory checks `SYNDROME | SYNTAX | REENCODE`.
+- **Version (`BOBCAT_SHORT_QR_VERSION`, `copies = 1 -> 18b` $`d_{\min} = 8`$, `copies = 2 -> 36b` $`d_{\min} = 16`$):** 18-bit $`(18, 6)`$ code over the $`M = 34`$ valid versions $`7 \le v \le 40`$ (packed in MSB bits `7..2` of byte `0`, exact `Q16` prior $`65536 \log_2 34 \in [333411, 333412]`$), generator `0x1F25` ($`\mathrm{version}(7) = \texttt{0x07C94}`$, packed 1-copy `0x1F2500`, 2-copy `0x1F2507C940`), mandatory checks `SYNDROME | SYNTAX | REENCODE`.

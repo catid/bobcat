@@ -3089,6 +3089,7 @@ bobcat_status_t ldpc_hf_decode_entry(
     if (st != BOBCAT_OK) {
         return st;
     }
+    clear_workspace_diag(workspace);
 
     LdpcArena arena{};
     if (!LdpcArena::init(&arena, workspace)) {

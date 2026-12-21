@@ -4,9 +4,9 @@
 
 Weak-signal HF digital modes, deep-fading incremental-redundancy links, and low-SNR wireless receivers combine sparse parity-check graphs with bursty atmospheric noise and strict framing rules. Bobcat addresses these regimes through three interoperable subsystems—all strictly governed by `bobcat_verify` and zero-allocation workspaces:
 
-1. **`bobcat_ldpc_hf_*`** — Fused-syndrome integer layered normalized min-sum belief propagation (`BP`) with `.rodata`-precomputed systematic `OSD-1..3` rescue across 22 pinned Ham, CCSDS, Codec2, and FreeDV LDPC profiles.
-2. **`bobcat_vara_hf_*`** — Impulse-noise (`QRN`) variance blanking, 5-lift rate-compatible quasi-cyclic LDPC (`BHF1`), policy-pinned transactional incremental-redundancy HARQ combining, 2-sweep stability early exit, 48-dimensional affine `k=128` OSD-2 rescue (`1,177` proposals), and session-bound trusted-reference ACK issuance.
-3. **`bobcat_adsb_*` / `bobcat_ble_*` / `bobcat_rfid_*`** — Gated wireless adapters enforcing exact protocol syntax, framing, and residual-check constraints before commit.
+1. **`bobcat_ldpc_hf_*`** — Integer row-layered normalized min-sum belief propagation (`bp_layered_sweep` + `slice_and_check_syndrome`) with `.rodata`-precomputed systematic `OSD-1..3` rescue across 22 pinned Ham, CCSDS, Codec2, and FreeDV LDPC profiles.
+2. **`bobcat_vara_hf_*`** — Impulse-noise (`QRN`) variance blanking and winsorized scaling, 5-lift rate-compatible quasi-cyclic LDPC (`BHF1`), policy-pinned transactional incremental-redundancy HARQ combining, `>= 2`-sweep fixed-point BP early exit, 48-dimensional affine `k=128` OSD-2 rescue (`1,177` proposals), and session-bound trusted-reference ACK issuance.
+3. **`bobcat_adsb_*` / `bobcat_ble_*` / `bobcat_rfid_*`** — Gated wireless encoders and soft decoders enforcing exact protocol syntax, framing, and residual-check constraints before commit.
 
 These constructions are formalized by Lean 4 theorems **`25–30`**, **`48`**, **`54–61`**, and **`64`**.
 
@@ -18,29 +18,31 @@ These constructions are formalized by Lean 4 theorems **`25–30`**, **`48`**, *
 
 To maximize convergence speed while eliminating floating-point drift, Bobcat executes **row-layered normalized min-sum** entirely in integer arithmetic:
 
-1. **Initialization:** Set all edge messages $`e_{c,v}^{(0)} = 0`$, and initialize variable totals from canonical `Q8` channel LLRs scaled down to 8-bit belief-propagation units:
+1. **Initialization (`init_var_totals_q8`):** Set all edge messages $`e_{c,v}^{(0)} = 0`$, and initialize variable totals from canonical `Q8` channel LLRs scaled down to 8-bit belief-propagation units:
 
 ```math
 T_v^{(0)} = \mathrm{clamp}_{[-127,\, 127]}\!\left(\mathrm{RNE}\!\left(\frac{\ell_v}{32}\right)\right).
 ```
 
-2. **Check-Node Sweep (Ascending Row Order):** For each parity-check row $`c`$ with neighborhood $`\mathcal{N}(c)`$, gather all incoming extrinsics simultaneously from the pre-row totals (treating exact $`0`$ as positive sign $`+1`$):
+2. **Check-Node Sweep (`bp_layered_sweep`, Ascending Row Order):** For each parity-check row $`c`$ with neighborhood $`\mathcal{N}(c)`$, gather all incoming extrinsics simultaneously from the pre-row totals (treating exact $`0`$ as positive sign $`+1`$):
 
 ```math
 x_v = \mathrm{clamp}_{[-127,\, 127]}\!\bigl(T_v - e_{c,v}^{\mathrm{old}}\bigr), \qquad
 s_{\mathrm{all}} = \prod_{v \in \mathcal{N}(c)} \mathrm{sgn}(x_v).
 ```
 
-Locate the smallest and second-smallest magnitudes **with multiplicity**, $`m_1 = \lvert x_{v^\star} \rvert \le m_2`$, and emit each new bounded edge message with graph-specific normalization factor $`\alpha \in \{7/8, 3/4\}`$:
+Locate the smallest and second-smallest magnitudes **with multiplicity**, $`m_1 = \lvert x_{v^\star} \rvert \le m_2`$, emit each new bounded edge message with graph-specific normalization factor $`\alpha \in \{7/8, 3/4\}`$, and update every neighbor total in signed 16-bit integers:
 
 ```math
 e_{c,v}^{\mathrm{new}}
 = \bigl(s_{\mathrm{all}} \cdot \mathrm{sgn}(x_v)\bigr) \cdot \left\lfloor \alpha \cdot m_{\mathrm{other}}(v) \right\rfloor,
 \qquad
-m_{\mathrm{other}}(v) = \begin{cases} m_2, & v = v^\star, \\ m_1, & v \ne v^\star. \end{cases}
+T_v \leftarrow T_v - e_{c,v}^{\mathrm{old}} + e_{c,v}^{\mathrm{new}},
 ```
 
-3. **Unclipped Total Update & Fused Syndrome Check:** Update every neighbor total in signed 16-bit integers via $`T_v \leftarrow T_v - e_{c,v}^{\mathrm{old}} + e_{c,v}^{\mathrm{new}}`$ while accumulating unsatisfied post-row check parity directly inside `bp_layered_sweep` (invoking outer CRC/syntax verification immediately on zero-syndrome sweeps). Across the 22 LDPC profiles sharing 16 parent graphs, maximum variable degree is $`54`$ (`H_1024_2048_4f`), keeping unshortened totals within $`[-6985, 6985]`$ and `-16384`-pinned shortened FreeDV variables within $`[-23242, 6985] \subset [-32768, 32767]`$ (`BobcatBounds.minsum_layer_bounded`). In C (`bobcat_ldpc_hf_params_t`), `iterations` **must** be explicitly set in $`[1, 32]`$ (`iterations == 0` fails closed with `BOBCAT_ERR_INVALID_ARG`; `25` is a convenience default in the high-level Python/C++20 wrappers only).
+where $`m_{\mathrm{other}}(v^\star) = m_2`$ and $`m_{\mathrm{other}}(v) = m_1`$ for $`v \ne v^\star`$.
+
+3. **Separate Vectorized Hard Slice & Syndrome Check (`slice_and_check_syndrome`):** After each `bp_layered_sweep` pass completes, `slice_and_check_syndrome` slices hard variable bits from `var_tot` (`T_v < 0 => 1`, else `0`) and tests parity satisfaction across all $`m`$ check rows, invoking outer CRC/syntax verification and systematic wire re-encoding only when all parity checks pass. Across the 22 LDPC profiles sharing 16 parent graphs, maximum variable degree is $`54`$ (`H_1024_2048_4f`), keeping unshortened totals within $`[-6985, 6985]`$ and `-16384`-pinned shortened FreeDV variables within $`[-23242, 6985] \subset [-32768, 32767]`$ (`BobcatBounds.minsum_layer_bounded`). In C (`bobcat_ldpc_hf_params_t`), `iterations` **must** be explicitly set in $`[1, 32]`$ (`iterations == 0` fails closed with `BOBCAT_ERR_INVALID_ARG`).
 
 ### 1.2 The 22 Pinned LDPC Profiles (16 Parent Graphs) & FreeDV Shortening (Theorem `54`)
 
@@ -75,47 +77,73 @@ r_j = \min\!\bigl(65535,\; \lvert \ell_j + 8\,T_j \rvert\bigr),
 
 ## 2. QRN Impulse-Noise Robust Transform (`bobcat_vara_hf_qrn`, Theorem `56`)
 
-For each OFDM symbol (`symbols` $`\in [1, 512]`$, `tones` $`\in [1, 256]`$, `pilots` $`\in [5, 64]`$), let $`r`$ be the lower median of widened absolute Q12 pilot residuals (computed via a branchless 9-input sorting network when `pilots == 9`). With $`1 \le v_{\mathrm{floor}} \le v_{\mathrm{nom}} \le 2^{28}`$ in Q24 variance units, `bobcat_vara_hf_qrn` computes:
+For each OFDM symbol (`symbols` $`\in [1, 512]`$, `tones` $`\in [1, 256]`$, `pilots` $`\in [5, 64]`$), let $`r \in [0, 65535]`$ be the lower median ($`\lfloor(P-1)/2\rfloor`$-th order statistic) of widened absolute Q12 pilot residuals $`\lvert \hat{y}_p - y_p^{\mathrm{ref}} \rvert`$ (computed via a branchless 9-input sorting network when `pilots == 9`, handling `INT16_MIN = -32768` without overflow). With $`1 \le v_{\mathrm{floor}} \le v_{\mathrm{nom}} \le 2^{28}`$ in Q24 variance units and $`s_{\mathrm{Q20}}(P) = \mathrm{round}(2^{20} / \mathbb{E}[\lvert Z \rvert_{(k:P)}^2])`$ (`1910338` at $`P = 9`$), `bobcat_vara_hf_qrn` computes the symbol variance $`v`$ and winsorization cap $`a`$:
 
 ```math
 v = \min\!\Bigl(2^{32} - 1,\; \max\!\bigl(v_{\mathrm{floor}},\, \mathrm{RNE}(s_{\mathrm{Q20}}(P)\, r^2 / 2^{20})\bigr)\Bigr),
 \qquad
-a = 4096 + 3\,\lfloor \sqrt{v} \rfloor,
+a = 4096 + 3\,\lfloor \sqrt{v} \rfloor.
 ```
 
-where $`s_{\mathrm{Q20}}(P) = \mathrm{round}(2^{20} / \mathbb{E}[\lvert Z \rvert_{(k:P)}^2])`$ (`1910338` at $`P = 9`$). If $`4 v \gt 81 v_{\mathrm{nom}}`$ ($`4.5\sigma`$), the entire symbol is blanked to `0` LLR; otherwise each Q12 tone $`y`$ is winsorized to $`[-a, a]`$ and mapped via odd, non-decreasing integer rounding to $`\ell \in [-4096, +4096]`$ in `Q8` (`BobcatBounds.qrn_bounded_odd_monotone`).
+If $`4 v \gt 81 v_{\mathrm{nom}}`$ ($`4.5\sigma`$), the entire symbol is blanked (`v_eff = 0`). Otherwise, each Q12 tone $`y \in [-32768, 32767]`$ is winsorized to $`y_w = \mathrm{clamp}_{[-a,\, a]}(y)`$ and mapped via exact odd, non-decreasing ties-to-even integer scaling (`qrn_scale_one_scalar` in `src/vara_hf/kernels_common.hpp`):
+
+```math
+\ell = \begin{cases}
+0, & y_w = 0 \;\text{or}\; 4v \gt 81 v_{\mathrm{nom}}, \\
+\mathrm{sgn}(y_w) \cdot \min\!\left(4096,\; \mathrm{RNE}\!\left(\dfrac{1549082005 \cdot \lvert y_w \rvert}{512\, v}\right)\right), & \text{otherwise,}
+\end{cases}
+```
+
+staying strictly in $`[-4096, +4096]`$ in `Q8` (`BobcatBounds.qrn_bounded_odd_monotone`). Notice the exact SIMD saturation boundary: whenever $`1 \le v \le 738`$, even the minimum nonzero magnitude $`\lvert y_w \rvert = 1`$ satisfies $`1549082005 / (512 \cdot 738) \approx 4099.66 \ge 4096`$ (whereas at $`v = 739`$ and $`\lvert y_w \rvert = 1`$, $`\mathrm{RNE}(1549082005 / (512 \cdot 739)) = 4094 \lt 4096`$), so SIMD kernels take the direct `0 -> 0, nonzero -> ±4096` fast path strictly for `v <= 738`.
 
 ---
 
 ## 3. Open HF Profile (`BHF1`): 5-Lift QC-LDPC, Policy-Pinned IR-HARQ & Trusted ACK
 
-### 3.1 Five-Lift Lower-Bidiagonal Rate-Compatible QC-LDPC (Theorems `57–59`)
+### 3.1 Five-Lift Lower-Bidiagonal Rate-Compatible QC-LDPC & RV Slices (Theorems `57–59`)
 
-`bobcat_vara_hf` defines a rate-compatible mother code family $`(4k, k)`$ across five lifts $`k \in \{128, 256, 512, 1024, 2048\}`$ with circulant size $`Z = k / 8 \in \{16, 32, 64, 128, 256\}`$:
+`bobcat_vara_hf` defines a rate-compatible mother code family $`(4k, k)`$ across five lifts $`k \in \{128, 256, 512, 1024, 2048\}`$ (`payload` $`= k - 80`$ bits after `H48` + `CRC-32C 0x1EDC6F41`) with circulant size $`Z = k / 8 \in \{16, 32, 64, 128, 256\}`$. Partitioning systematic bits into 8 blocks $`u_{b, t}`$ ($`0 \le b \lt 8`$, $`0 \le t \lt Z`$), parity block $`r \in \{0, \dots, 23\}`$ obeys (`p_{-1, t} = 0`):
 
 ```math
-p_{r, t} = p_{r - 1, t} \oplus \bigoplus_{j = 0}^{2} u_{(r + d_j) \bmod 8,\; (t + s_{r, j}) \bmod Z},
+p_{r, t} = p_{r - 1, t} \oplus \bigoplus_{j = 0}^{2} u_{(r + d_{\lfloor r / 8 \rfloor,\, j}) \bmod 8,\; (t + (S_{r, j} \bmod Z)) \bmod Z},
 \qquad 0 \le r \lt 24, \quad 0 \le t \lt Z,
 ```
 
-(`p_{-1,t} = 0`). Across all five lifts, every Tanner graph is **4-cycle-free** with punctured RV0 minimum distance $`d_{\min} \ge 4`$ (`BobcatBounds.qc_systematic_unique`, `qc_lifts_no_four_cycles`). Parity blocks serialize in involutive order `7, 3, 5, 1, 6, 2, 4, 0, 8..23` across cumulative counts $`D = [\lceil k/7 \rceil, \lceil k/3 \rceil, k, 2k, 3k]`$ (`rates 7/8..1/4`, nested contiguous RV slices per `BobcatBounds.ir_prefix_nested`). Control frames encode `C64 = H48 || CRC16(0x1021)` into `128` bits via `CONTROL_WAVA` (`K = 9`) or `CONTROL_EBCH` (`eBCH(128, 64)` `OSD-2` then `OSD-3`).
+using row-group systematic block offsets $`d_0 = (0, 1, 3)`$ ($`r = 0..7`$), $`d_1 = (0, 2, 5)`$ ($`r = 8..15`$), and $`d_2 = (0, 3, 7)`$ ($`r = 16..23`$) (`kQcSysOffsets[r >> 3]`) and the pinned $`24 \times 3`$ base shift matrix $`S_{r, j} = \texttt{kQcShifts}[r][j]`$ reduced modulo $`Z`$. Across all five lifts, every Tanner graph is **4-cycle-free** with punctured RV0 minimum distance $`d_{\min} \ge 4`$ (`BobcatBounds.qc_systematic_unique`, `qc_lifts_no_four_cycles`).
 
-### 3.2 Policy-Pinned Combining, 48-D Affine `k=128` Rescue & Zero-False-ACK (Theorems `60–61`, `64`)
+Parity blocks serialize into $`p_{\mathrm{ser}}[0 .. 3k - 1]`$ in involutive row order `7, 3, 5, 1, 6, 2, 4, 0, 8..23` (`kQcRowOrder`). Defining cumulative parity counts $`D = [\lceil k/7 \rceil, \lceil k/3 \rceil, k, 2k, 3k]`$ for `rate` $`q \in \{0, 1, 2, 3, 4\}`$ (`rates 7/8, 3/4, 1/2, 1/3, 1/4`), redundancy version $`\mathrm{rv} \in \{0, \dots, 4 - q\}`$ transmits (`rv_transmitted_bits` in `src/vara_hf/engine.cpp`):
 
-1. **Session Policy Pinning & Exact Observation Fold (`BobcatBounds.harq_merge_likelihood`):** `bobcat_vara_hf_init` pins the session `bobcat_verify_policy_t` (`fa_bits >= 24`, `odds_bits >= 20`, `looks >= (k == 128 ? 8 : 4) * (5 - rate)`). `bobcat_vara_hf_combine` accepts `rx->policy == NULL` to inherit the pinned policy (or validates exact policy compatibility), enforces monotonic `(rv, repeat)` progression (`BobcatBounds.harq_replay_no_change`), and accumulates unclipped `int32_t` `Q8` sums (`<= 8` sys / `<= 4` parity visits, $`\Sigma_{\mathrm{abs}} = \sum_i \lvert x_i \rvert`$):
+```math
+L_{\mathrm{tx}}(k, q, \mathrm{rv}) = \begin{cases}
+k + D_q, & \mathrm{rv} = 0, \\
+\dfrac{k}{4} + \bigl(D_{q + \mathrm{rv}} - D_{q + \mathrm{rv} - 1}\bigr), & 1 \le \mathrm{rv} \le 4 - q,
+\end{cases}
+```
+
+where `rv = 0` emits all $`k`$ systematic bits $`u[0 .. k-1]`$ followed by $`p_{\mathrm{ser}}[0 .. D_q - 1]`$, and `rv >= 1` emits systematic quarter $`u[(\mathrm{rv} - 1)\tfrac{k}{4} .. \mathrm{rv}\tfrac{k}{4} - 1]`$ followed by the disjoint incremental parity slice $`p_{\mathrm{ser}}[D_{q + \mathrm{rv} - 1} .. D_{q + \mathrm{rv}} - 1]`$ (`BobcatBounds.ir_prefix_nested`). Control frames encode `C64 = H48 || CRC16(0x1021)` into `128` bits via `CONTROL_WAVA` (`K = 9`) or `CONTROL_EBCH` (`eBCH(128, 64)` `OSD-2` then `OSD-3`).
+
+### 3.2 Policy-Pinned Combining, `>= 2`-Sweep BP Exit, 48-D `k=128` Rescue & Trusted ACK (Theorems `60–61`, `64`)
+
+1. **Session Policy Pinning & Exact Observation Fold (`BobcatBounds.harq_merge_likelihood`):** `bobcat_vara_hf_init` pins the session `bobcat_verify_policy_t` (`fa_bits >= 24`, `odds_bits >= 20`, `looks >= (k == 128 ? 8 : 4) * (5 - rate)`). `bobcat_vara_hf_combine` accepts `rx->policy == NULL` to inherit the pinned policy (or checks exact byte equality against it), enforces monotonic `(rv, repeat)` progression (`BobcatBounds.harq_replay_no_change`), and accumulates unclipped `int32_t` `Q8` sums (`<= 8` systematic / `<= 4` parity visits):
 
 ```math
 D_{\mathrm{merged}}(b)
 = \frac{1}{2}\!\left(\sum_{i} \lvert x_i \rvert - (1 - 2b)\sum_{i} x_i\right).
 ```
 
-2. **2-Sweep BP Stability Exit & 48-D Affine `k = 128` OSD-2 Rescue (`1,177` Proposals):** `bobcat_vara_hf_decode` runs 2-interval circular SIMD min-sum sweeps and exits early as soon as two consecutive sweeps produce identical zero-syndrome hard systematic decisions (since analytic `omitted_hi` depends solely on `state->sums`). At `k = 128`, whenever BP returns **either** `BOBCAT_ERR_UNCORRECTABLE` **or** `BOBCAT_ERR_REJECTED_UNVERIFIED`, rescue folds the known 48-bit `H48` header and linear 32-bit `CRC-32C` directly into `.rodata`-precomputed difference rows, reducing the search space from `128` dimensions (`8,257` proposals) to an exact **48-dimensional affine code** ($`1 + 48 + \binom{48}{2} = \mathbf{1{,}177}`$ 100% header+CRC-valid order-2 proposals under the true $`2^{-48}`$ prior, zero double CRC credit).
+2. **4-Interval Wrap, `>= 2`-Sweep BP Fixed-Point Exit & 48-D Affine `k = 128` Rescue (`1,177` Proposals):** Sorting each check row's three cyclic shift wrap points `{0, Z - sh0, Z - sh1, Z - sh2, Z}` splits $`[0, Z)`$ into **up to 4 contiguous wrap-free SIMD intervals** for `qc_ldpc_row_minsum`. Early BP termination requires **`>= 2` completed sweeps (`sweep >= 2`)** in which two consecutive completed sweeps both validate `H48 + CRC-32C`, satisfy zero QC parity-check syndrome across all active rows, and reach an exact fixed point across hard systematic decisions, BP variable totals, and check-to-variable edge messages (never stopping after 1 sweep against pre-sweep channel hard decisions, preserving exact posterior reliability ordering for MRIP/rescue). Candidates are deduplicated by 64-bit FNV-1a hashing + `memcmp` over the **decoded `(k - 80) / 8` payload bytes** (and analytic MRIP neighbor checks compare complete `k / 8` systematic bytes). At `k = 128`, whenever BP returns `BOBCAT_ERR_UNCORRECTABLE` or `BOBCAT_ERR_REJECTED_UNVERIFIED`, rescue folds `H48 + CRC-32C` into `.rodata`-precomputed difference rows, searching an exact **48-dimensional affine code** ($`1 + 48 + \binom{48}{2} = \mathbf{1{,}177}`$ 100% header+CRC-valid order-2 proposals under the $`2^{-48}`$ prior, zero double CRC credit).
 3. **Zero-False-ACK Safety (`BobcatBounds.ack_reference_sound`):** `bobcat_vara_hf_ack` re-executes the verified decode and checks byte-for-byte equality against an independent `trusted_payload` reference before emitting the 128-bit ACK.
 
 ---
 
-## 4. Gated Wireless Adapters (`adsb`, `ble`, `rfid`)
+## 4. Gated Wireless Adapters (`adsb`, `ble`, `rfid`): Encode vs Decode Contracts
 
-- **Experimental Mode S ADS-B `[112, 88, 6]` (`bobcat_adsb_*`, Theorems `25–30`, `48`):** Exact $`d_{\min} = 6`$ with $`A_6 = 224`$ weight-6 codewords proves blind 3-error hard repair is ill-posed (`BobcatBounds.mode_s_three_error_ambiguity`). Both encode and decode require `BOBCAT_EXPERIMENTAL_ADSB` on **both** context and params, plus `fa_bits >= 24`, `odds_bits >= 10`, `looks >= 1`, `TRACK` confirmation when $`\ge 2`$ bits change, PPM sum-band checks, and $`\le 14`$-column / $`\le 16`$-bit-burst affine erasure elimination (nullity $`\le 6`$).
-- **BLE Coded PHY (`bobcat_ble_*`, `S = 2, 8`):** Two zero-tail `K = 4` (`0x0F, 0x0D`) FEC blocks (`296 + S * (pdu_bits + 27)` chips), expanding list size `1 -> 8 -> 16 -> 32` on CRC-24 `0x00065B` failure under one look budget and scoring in original chip coordinates (`CRC | SYNTAX | SYNC | REENCODE`).
-- **RFID Gen2 (`bobcat_rfid_*`, `EPC` & `Query`):** `EPC` decodes `128` bits (`u = 106`, complemented CRC-16 `0x1021` residue `0x1D0F`) from `256` FM0/Miller half-symbol LLRs (`list <= 16`, `CRC | SYNTAX | SYNC | REENCODE`); `QUERY` slices `22` PIE LLRs (`u = 13`, CRC-5 `0x09`) with zero CRC-5 repair.
+- **Experimental Mode S ADS-B `[112, 88, 6]` (`bobcat_adsb_*`, Theorems `25–30`, `48`):** Exact $`d_{\min} = 6`$ with $`A_6 = 224`$ weight-6 codewords proves blind 3-error hard repair is ill-posed (`BobcatBounds.mode_s_three_error_ambiguity`). Both encode and decode require dual `BOBCAT_EXPERIMENTAL_ADSB` opt-in on `ctx->flags` and `params->flags`:
+  - **Encode (`bobcat_adsb_encode`):** Validates an 11-byte (`88`-bit) payload with `DF == 17` or `(DF == 18 && CF == 0)` (matching `known_address` if supplied) and appends 24-bit Mode S parity (`0xFFF409`) into a 14-byte (`112`-bit) frame.
+  - **Decode (`bobcat_adsb_decode`):** Requires `fa_bits >= 24`, `odds_bits >= 10`, `looks >= 1`, 112 `Q12` PPM sum samples (`[2048, 6144]` validity band outside declared `<= 16`-bit bursts), `track_confirmed == 1` with `known_address` whenever $`\ge 2`$ bits change (winner eligibility requires $`\le 4`$ non-burst bit changes while all valid codewords remain accounted in the posterior denominator), $`\le 14`$-column / $`\le 16`$-bit-burst affine elimination (nullity $`\le 6`$), and `bobcat_verify` acceptance, committing the full 14-byte verified frame.
+- **BLE Coded PHY (`bobcat_ble_*`, `spreading` $`S \in \{2, 8\}`$):**
+  - **Encode (`bobcat_ble_encode`):** Encodes byte-aligned `pdu_bits` (`16..2064`) + `CRC-24 0x00065B` through two zero-tail `K = 4` (`0x0F, 0x0D`) FEC blocks and `S = 2` or `S = 8` pattern mapping into `296 + S * (pdu_bits + 27)` wire chips.
+  - **Decode (`bobcat_ble_decode`):** Demaps chip LLRs, expands list Viterbi `1 -> 8 -> 16 -> 32` on CRC-24 failure under a single look budget, and re-encodes and scores candidates in **original chip coordinates** (`CRC | SYNTAX | SYNC | REENCODE`) through `bobcat_verify`.
+- **UHF RFID Gen2 (`bobcat_rfid_*`, `EPC` & `QUERY`):**
+  - **Encode (`bobcat_rfid_encode`):** `EPC` validates a 14-byte `PC + EPC` payload (`PC` length field `0x06`, `XPC` bit clear), appends complemented `CRC-16 0x1021`, and line-encodes `128` bits into `256` `FM0` or `Miller` (`m in {2, 4, 8}`) half-symbols (`32 B`); `QUERY` validates 17-bit prefix `1000` (`3 B` with zero pad) and appends `CRC-5 0x09` into `22` bits.
+  - **Decode (`bobcat_rfid_decode`):** `EPC` runs list-`<= 16` half-symbol MLSE (`u = 106`, residue `0x1D0F`, `CRC | SYNTAX | SYNC | REENCODE`) gated by `bobcat_verify`; `QUERY` hard-slices `22` PIE LLRs (`u = 13`) with **zero CRC-5 bit repair** and gates acceptance via `bobcat_verify`.

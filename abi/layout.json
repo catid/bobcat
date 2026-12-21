@@ -1,6 +1,7 @@
 {
   "abi_version": 65536,
   "enums": {
+    "bobcat_codec_t": 4,
     "bobcat_isa_t": 4,
     "bobcat_status_t": 4
   },
@@ -323,6 +324,648 @@
         "termination": 20
       },
       "sizeof_lp64": 56
+    }
+  },
+  "structs_ilp32_align4": {
+    "bobcat_adsb_params_t": {
+      "alignof": 4,
+      "offsets": {
+        "burst_bits": 16,
+        "burst_start": 12,
+        "flags": 0,
+        "known_address": 4,
+        "track_confirmed": 8
+      },
+      "sizeof": 20
+    },
+    "bobcat_ble_params_t": {
+      "alignof": 4,
+      "offsets": {
+        "access_address": 8,
+        "channel": 16,
+        "crc_init": 12,
+        "list": 20,
+        "pdu_bits": 4,
+        "spreading": 0
+      },
+      "sizeof": 24
+    },
+    "bobcat_candidate_t": {
+      "alignof": 4,
+      "offsets": {
+        "checked": 20,
+        "failed": 24,
+        "index": 16,
+        "log_mass_hi": 8,
+        "log_mass_lo": 0,
+        "residual_rank": 28
+      },
+      "sizeof": 32
+    },
+    "bobcat_channel_model_t": {
+      "alignof": 4,
+      "offsets": {
+        "sigma2_q20": 0
+      },
+      "sizeof": 4
+    },
+    "bobcat_context_t": {
+      "alignof": 4,
+      "offsets": {
+        "abi_cookie": 0,
+        "active_isa": 8,
+        "flags": 12,
+        "requested_isa": 4
+      },
+      "sizeof": 16
+    },
+    "bobcat_evidence_t": {
+      "alignof": 4,
+      "offsets": {
+        "flags": 0,
+        "omitted_hi": 4,
+        "reference_lo": 12
+      },
+      "sizeof": 20
+    },
+    "bobcat_geometry_t": {
+      "alignof": 4,
+      "offsets": {
+        "codec": 0,
+        "data_bits": 16,
+        "data_bytes": 24,
+        "mandatory_checks": 8,
+        "max_batch": 12,
+        "min_looks": 4,
+        "plan_bytes": 36,
+        "wire_bits": 20,
+        "wire_bytes": 28,
+        "workspace_bytes": 32
+      },
+      "sizeof": 40
+    },
+    "bobcat_golay_short_params_t": {
+      "alignof": 4,
+      "offsets": {
+        "algorithm": 4,
+        "copies": 16,
+        "coset_mask": 20,
+        "flags": 12,
+        "profile": 0,
+        "uap": 8
+      },
+      "sizeof": 28
+    },
+    "bobcat_hard_result_t": {
+      "alignof": 4,
+      "offsets": {
+        "corrected": 8,
+        "erased_used": 12,
+        "failing_word_index": 16,
+        "kind": 4,
+        "status": 0
+      },
+      "sizeof": 20
+    },
+    "bobcat_ldpc_hf_params_t": {
+      "alignof": 4,
+      "offsets": {
+        "fold_crc": 12,
+        "graph": 0,
+        "iterations": 4,
+        "order": 8
+      },
+      "sizeof": 16
+    },
+    "bobcat_llr_t": {
+      "alignof": 4,
+      "offsets": {
+        "count": 4,
+        "data": 0,
+        "width": 8
+      },
+      "sizeof": 12
+    },
+    "bobcat_mlse_params_t": {
+      "alignof": 4,
+      "offsets": {
+        "data_bits": 4,
+        "last_bit": 20,
+        "last_level": 16,
+        "line_code": 0,
+        "list": 12,
+        "m": 8
+      },
+      "sizeof": 24
+    },
+    "bobcat_osd_params_t": {
+      "alignof": 4,
+      "offsets": {
+        "flags": 16,
+        "generator": 20,
+        "k": 12,
+        "n": 8,
+        "order": 4,
+        "profile": 0
+      },
+      "sizeof": 28
+    },
+    "bobcat_plan_spec_t": {
+      "alignof": 4,
+      "offsets": {
+        "batch": 8,
+        "codec": 0,
+        "flags": 4,
+        "params": 12
+      },
+      "sizeof": 16
+    },
+    "bobcat_qrn_params_t": {
+      "alignof": 4,
+      "offsets": {
+        "floor_q24": 12,
+        "nominal_q24": 16,
+        "pilots": 8,
+        "symbols": 0,
+        "tones": 4
+      },
+      "sizeof": 20
+    },
+    "bobcat_rfid_params_t": {
+      "alignof": 4,
+      "offsets": {
+        "line": 4,
+        "profile": 0
+      },
+      "sizeof": 28
+    },
+    "bobcat_ro_t": {
+      "alignof": 4,
+      "offsets": {
+        "bytes": 4,
+        "data": 0
+      },
+      "sizeof": 8
+    },
+    "bobcat_round_t": {
+      "alignof": 4,
+      "offsets": {
+        "k": 20,
+        "kind": 0,
+        "rate": 24,
+        "repeat": 8,
+        "rv": 4,
+        "sequence": 16,
+        "session": 12
+      },
+      "sizeof": 28
+    },
+    "bobcat_rs1b_params_t": {
+      "alignof": 4,
+      "offsets": {
+        "basis": 20,
+        "fcr": 12,
+        "k": 4,
+        "n": 0,
+        "polynomial": 8,
+        "prim": 16,
+        "soft_mode": 24
+      },
+      "sizeof": 28
+    },
+    "bobcat_rw_t": {
+      "alignof": 4,
+      "offsets": {
+        "bytes": 4,
+        "data": 0
+      },
+      "sizeof": 8
+    },
+    "bobcat_rx_t": {
+      "alignof": 4,
+      "offsets": {
+        "data": 4,
+        "policy": 0,
+        "reference": 16
+      },
+      "sizeof": 28
+    },
+    "bobcat_short_batch_result_t": {
+      "alignof": 4,
+      "offsets": {
+        "best_metric": 32,
+        "corrected": 64,
+        "effective_looks": 68,
+        "hypothesis_index": 56,
+        "kind": 60,
+        "llr_margin": 48,
+        "polarity_flipped": 72,
+        "second_metric": 40,
+        "verify": 0
+      },
+      "sizeof": 76
+    },
+    "bobcat_short_look_t": {
+      "alignof": 4,
+      "offsets": {
+        "best_metric": 0,
+        "corrected": 16,
+        "polarity_flipped": 20,
+        "second_metric": 8
+      },
+      "sizeof": 24
+    },
+    "bobcat_soft_result_t": {
+      "alignof": 4,
+      "offsets": {
+        "best_metric": 32,
+        "corrected": 52,
+        "iterations": 56,
+        "kind": 48,
+        "second_metric": 40,
+        "trials": 60,
+        "verify": 0
+      },
+      "sizeof": 64
+    },
+    "bobcat_vara_hf_params_t": {
+      "alignof": 4,
+      "offsets": {
+        "control": 8,
+        "k": 0,
+        "rate": 4,
+        "sequence": 16,
+        "session": 12
+      },
+      "sizeof": 20
+    },
+    "bobcat_verify_policy_t": {
+      "alignof": 4,
+      "offsets": {
+        "calibration_id": 32,
+        "es_n0_q20": 12,
+        "fa_bits": 16,
+        "llr_scale_q16": 8,
+        "log_h0_h1_q16": 36,
+        "looks": 24,
+        "model": 0,
+        "odds_bits": 20,
+        "required_checks": 28,
+        "tail_mode": 4
+      },
+      "sizeof": 40
+    },
+    "bobcat_verify_result_t": {
+      "alignof": 4,
+      "offsets": {
+        "accepted": 8,
+        "candidate_count": 12,
+        "flags": 20,
+        "log_post_ratio": 0,
+        "pfa_bound_log2": 16,
+        "residual_rank": 28,
+        "winner": 24
+      },
+      "sizeof": 32
+    },
+    "bobcat_viterbi_wava_params_t": {
+      "alignof": 4,
+      "offsets": {
+        "constraint": 0,
+        "data_bits": 4,
+        "g0": 8,
+        "g1": 12,
+        "interleave": 44,
+        "invert": 16,
+        "list": 36,
+        "period": 32,
+        "profile": 40,
+        "puncture": 24,
+        "start_state": 48,
+        "termination": 20
+      },
+      "sizeof": 52
+    }
+  },
+  "structs_ilp32_align8": {
+    "bobcat_adsb_params_t": {
+      "alignof": 4,
+      "offsets": {
+        "burst_bits": 16,
+        "burst_start": 12,
+        "flags": 0,
+        "known_address": 4,
+        "track_confirmed": 8
+      },
+      "sizeof": 20
+    },
+    "bobcat_ble_params_t": {
+      "alignof": 4,
+      "offsets": {
+        "access_address": 8,
+        "channel": 16,
+        "crc_init": 12,
+        "list": 20,
+        "pdu_bits": 4,
+        "spreading": 0
+      },
+      "sizeof": 24
+    },
+    "bobcat_candidate_t": {
+      "alignof": 8,
+      "offsets": {
+        "checked": 20,
+        "failed": 24,
+        "index": 16,
+        "log_mass_hi": 8,
+        "log_mass_lo": 0,
+        "residual_rank": 28
+      },
+      "sizeof": 32
+    },
+    "bobcat_channel_model_t": {
+      "alignof": 4,
+      "offsets": {
+        "sigma2_q20": 0
+      },
+      "sizeof": 4
+    },
+    "bobcat_context_t": {
+      "alignof": 4,
+      "offsets": {
+        "abi_cookie": 0,
+        "active_isa": 8,
+        "flags": 12,
+        "requested_isa": 4
+      },
+      "sizeof": 16
+    },
+    "bobcat_evidence_t": {
+      "alignof": 8,
+      "offsets": {
+        "flags": 0,
+        "omitted_hi": 8,
+        "reference_lo": 16
+      },
+      "sizeof": 24
+    },
+    "bobcat_geometry_t": {
+      "alignof": 4,
+      "offsets": {
+        "codec": 0,
+        "data_bits": 16,
+        "data_bytes": 24,
+        "mandatory_checks": 8,
+        "max_batch": 12,
+        "min_looks": 4,
+        "plan_bytes": 36,
+        "wire_bits": 20,
+        "wire_bytes": 28,
+        "workspace_bytes": 32
+      },
+      "sizeof": 40
+    },
+    "bobcat_golay_short_params_t": {
+      "alignof": 8,
+      "offsets": {
+        "algorithm": 4,
+        "copies": 16,
+        "coset_mask": 24,
+        "flags": 12,
+        "profile": 0,
+        "uap": 8
+      },
+      "sizeof": 32
+    },
+    "bobcat_hard_result_t": {
+      "alignof": 4,
+      "offsets": {
+        "corrected": 8,
+        "erased_used": 12,
+        "failing_word_index": 16,
+        "kind": 4,
+        "status": 0
+      },
+      "sizeof": 20
+    },
+    "bobcat_ldpc_hf_params_t": {
+      "alignof": 4,
+      "offsets": {
+        "fold_crc": 12,
+        "graph": 0,
+        "iterations": 4,
+        "order": 8
+      },
+      "sizeof": 16
+    },
+    "bobcat_llr_t": {
+      "alignof": 4,
+      "offsets": {
+        "count": 4,
+        "data": 0,
+        "width": 8
+      },
+      "sizeof": 12
+    },
+    "bobcat_mlse_params_t": {
+      "alignof": 4,
+      "offsets": {
+        "data_bits": 4,
+        "last_bit": 20,
+        "last_level": 16,
+        "line_code": 0,
+        "list": 12,
+        "m": 8
+      },
+      "sizeof": 24
+    },
+    "bobcat_osd_params_t": {
+      "alignof": 4,
+      "offsets": {
+        "flags": 16,
+        "generator": 20,
+        "k": 12,
+        "n": 8,
+        "order": 4,
+        "profile": 0
+      },
+      "sizeof": 28
+    },
+    "bobcat_plan_spec_t": {
+      "alignof": 4,
+      "offsets": {
+        "batch": 8,
+        "codec": 0,
+        "flags": 4,
+        "params": 12
+      },
+      "sizeof": 16
+    },
+    "bobcat_qrn_params_t": {
+      "alignof": 4,
+      "offsets": {
+        "floor_q24": 12,
+        "nominal_q24": 16,
+        "pilots": 8,
+        "symbols": 0,
+        "tones": 4
+      },
+      "sizeof": 20
+    },
+    "bobcat_rfid_params_t": {
+      "alignof": 4,
+      "offsets": {
+        "line": 4,
+        "profile": 0
+      },
+      "sizeof": 28
+    },
+    "bobcat_ro_t": {
+      "alignof": 4,
+      "offsets": {
+        "bytes": 4,
+        "data": 0
+      },
+      "sizeof": 8
+    },
+    "bobcat_round_t": {
+      "alignof": 4,
+      "offsets": {
+        "k": 20,
+        "kind": 0,
+        "rate": 24,
+        "repeat": 8,
+        "rv": 4,
+        "sequence": 16,
+        "session": 12
+      },
+      "sizeof": 28
+    },
+    "bobcat_rs1b_params_t": {
+      "alignof": 4,
+      "offsets": {
+        "basis": 20,
+        "fcr": 12,
+        "k": 4,
+        "n": 0,
+        "polynomial": 8,
+        "prim": 16,
+        "soft_mode": 24
+      },
+      "sizeof": 28
+    },
+    "bobcat_rw_t": {
+      "alignof": 4,
+      "offsets": {
+        "bytes": 4,
+        "data": 0
+      },
+      "sizeof": 8
+    },
+    "bobcat_rx_t": {
+      "alignof": 4,
+      "offsets": {
+        "data": 4,
+        "policy": 0,
+        "reference": 16
+      },
+      "sizeof": 28
+    },
+    "bobcat_short_batch_result_t": {
+      "alignof": 8,
+      "offsets": {
+        "best_metric": 32,
+        "corrected": 64,
+        "effective_looks": 68,
+        "hypothesis_index": 56,
+        "kind": 60,
+        "llr_margin": 48,
+        "polarity_flipped": 72,
+        "second_metric": 40,
+        "verify": 0
+      },
+      "sizeof": 80
+    },
+    "bobcat_short_look_t": {
+      "alignof": 8,
+      "offsets": {
+        "best_metric": 0,
+        "corrected": 16,
+        "polarity_flipped": 20,
+        "second_metric": 8
+      },
+      "sizeof": 24
+    },
+    "bobcat_soft_result_t": {
+      "alignof": 8,
+      "offsets": {
+        "best_metric": 32,
+        "corrected": 52,
+        "iterations": 56,
+        "kind": 48,
+        "second_metric": 40,
+        "trials": 60,
+        "verify": 0
+      },
+      "sizeof": 64
+    },
+    "bobcat_vara_hf_params_t": {
+      "alignof": 4,
+      "offsets": {
+        "control": 8,
+        "k": 0,
+        "rate": 4,
+        "sequence": 16,
+        "session": 12
+      },
+      "sizeof": 20
+    },
+    "bobcat_verify_policy_t": {
+      "alignof": 4,
+      "offsets": {
+        "calibration_id": 32,
+        "es_n0_q20": 12,
+        "fa_bits": 16,
+        "llr_scale_q16": 8,
+        "log_h0_h1_q16": 36,
+        "looks": 24,
+        "model": 0,
+        "odds_bits": 20,
+        "required_checks": 28,
+        "tail_mode": 4
+      },
+      "sizeof": 40
+    },
+    "bobcat_verify_result_t": {
+      "alignof": 8,
+      "offsets": {
+        "accepted": 8,
+        "candidate_count": 12,
+        "flags": 20,
+        "log_post_ratio": 0,
+        "pfa_bound_log2": 16,
+        "residual_rank": 28,
+        "winner": 24
+      },
+      "sizeof": 32
+    },
+    "bobcat_viterbi_wava_params_t": {
+      "alignof": 8,
+      "offsets": {
+        "constraint": 0,
+        "data_bits": 4,
+        "g0": 8,
+        "g1": 12,
+        "interleave": 44,
+        "invert": 16,
+        "list": 36,
+        "period": 32,
+        "profile": 40,
+        "puncture": 24,
+        "start_state": 48,
+        "termination": 20
+      },
+      "sizeof": 56
     }
   }
 }

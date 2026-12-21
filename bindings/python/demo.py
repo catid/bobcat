@@ -17,6 +17,11 @@ if (_HERE / "bobcat").is_dir() and not [f for f in (_HERE / "bobcat").glob("_lib
 import bobcat
 
 
+def _require(cond: bool, msg: str) -> None:
+    if not cond:
+        raise RuntimeError(f"Bobcat demo check failed: {msg}")
+
+
 def _bits_to_llrs_q8(packed: bytes, n_bits: int, mag: int = 1536) -> array.array:
     out = array.array("h", [0]) * n_bits
     for i in range(n_bits):
@@ -68,7 +73,7 @@ def main() -> int:
                     pos = sym_idx * 8 + b
                     llrs_rs[pos] = -(llrs_rs[pos] // 8)
             rec_rs, rep_rs = rs_plan.decode_soft(llrs_rs, policy=rs_gmd_policy)
-            assert rec_rs[: rs.k] == msg_rs and rep_rs.accepted  # type: ignore[union-attr]
+            _require(rec_rs[: rs.k] == msg_rs and bool(rep_rs.accepted), "QR RS(26,9) Plan GMD recovery")  # type: ignore[union-attr]
             print(
                 f"[1] QR RS(26,9) Plan GMD    : recovered {rec_rs[:rs.k]!r} "
                 f"(accepted={rep_rs.accepted}, log2_odds_q16={rep_rs.log_post_ratio})"  # type: ignore[union-attr]
@@ -82,7 +87,7 @@ def main() -> int:
         for flip_pos in (0, 5, 11, 19):
             llrs_m17[flip_pos] = -(llrs_m17[flip_pos] // 10)
         rec_m17, rep_m17 = m17.decode_soft(llrs_m17, policy=policy, reference_llrs=ref_holdout)
-        assert rec_m17 == msg_m17 and rep_m17.accepted
+        _require(rec_m17 == msg_m17 and rep_m17.accepted, "M17 Turyn Golay soft ML recovery")
         print(
             f"[2] M17 Turyn Golay (24,12) : recovered 0x{rec_m17.hex()} across 4 bit flips "
             f"(corrected={rep_m17.corrected}, log2_odds_q16={rep_m17.log_post_ratio})"
@@ -96,7 +101,7 @@ def main() -> int:
         for flip_pos in (4, 21, 53, 88, 117):
             llrs_wava[flip_pos] = -(llrs_wava[flip_pos] // 6)
         rec_wava, rep_wava = wava.decode(llrs_wava, policy=policy, reference_llrs=ref_holdout)
-        assert rec_wava == msg_wava and rep_wava.accepted
+        _require(rec_wava == msg_wava and rep_wava.accepted, "K=9 4-pass WAVA recovery")
         print(
             f"[3] K=9 4-pass WAVA (128,64): recovered 0x{rec_wava.hex()} "
             f"(corrected={rep_wava.corrected}, trials={rep_wava.trials})"
@@ -110,7 +115,7 @@ def main() -> int:
         for flip_pos in (1, 7, 15, 29, 38, 51, 66, 79, 93, 108, 127):
             llrs_osd[flip_pos] = -120 if llrs_osd[flip_pos] > 0 else 120
         rec_osd, rep_osd = osd.decode_soft(llrs_osd, policy=policy)
-        assert rec_osd == msg_osd and rep_osd.accepted
+        _require(rec_osd == msg_osd and rep_osd.accepted, "eBCH(128,64) OSD-3 recovery")
         print(
             f"[4] eBCH(128,64) OSD-3      : recovered {rec_osd!r} across 11 bit flips "
             f"(corrected={rep_osd.corrected}, log2_odds_q16={rep_osd.log_post_ratio})"
@@ -123,9 +128,9 @@ def main() -> int:
         with osd.new_workspace() as ws:
             st = osd.try_decode_soft_into(null_llrs, ws, sentinel, rep_null, policy=policy)
             diag = ws.soft_diag()
-        assert st == bobcat.Status.ERR_REJECTED_UNVERIFIED
-        assert sentinel == b"\xEE" * osd.data_bytes
-        assert not rep_null.accepted and not diag.accepted
+        _require(st == bobcat.Status.ERR_REJECTED_UNVERIFIED, "null-noise status must be ERR_REJECTED_UNVERIFIED")
+        _require(sentinel == b"\xEE" * osd.data_bytes, "sentinel buffer mutated on rejection")
+        _require(not rep_null.accepted and not diag.accepted, "rejected report/diag marked accepted")
         print(
             f"[5] bobcat_verify H0 gate   : rejected null noise ({bobcat.status_string(st)}) "
             f"with 0/8 sentinel bytes mutated"

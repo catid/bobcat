@@ -4,9 +4,8 @@ add_executable(bench_bobcat bench_bobcat.cpp)
 target_link_libraries(bench_bobcat PRIVATE bobcat Threads::Threads ${CMAKE_DL_LIBS})
 target_include_directories(bench_bobcat PRIVATE "${CMAKE_SOURCE_DIR}/include")
 
-if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang" AND NOT BOBCAT_IS_CLANG_CL)
     target_compile_options(bench_bobcat PRIVATE
-        -O3
         -fno-lto
         -Wall
         -Wextra
@@ -16,6 +15,11 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
         target_compile_options(bench_bobcat PRIVATE -Werror)
     endif()
     target_link_options(bench_bobcat PRIVATE -fno-lto)
+elseif(BOBCAT_IS_CLANG_CL)
+    target_compile_options(bench_bobcat PRIVATE /W4 /clang:-fno-lto)
+    if(BOBCAT_WARNINGS_AS_ERRORS)
+        target_compile_options(bench_bobcat PRIVATE /WX)
+    endif()
 endif()
 
 # Optional live OSS library discovery (zero mandatory external dependencies)

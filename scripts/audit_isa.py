@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Strict Per-TU 7-ISA Isolation, GFNI, ARM64 v8.0 NEON, .su Stack Ceiling,
--fno-lto, Hooks-OFF, Zero-Alloc, Linked-ELF & Frozen 56-Symbol BOBCAT_1.0 ABI Auditor."""
+-fno-lto, Hooks-OFF, Zero-Alloc, Linked-ELF & Frozen 60-Symbol BOBCAT_1.0 ABI Auditor."""
 
 from __future__ import annotations
 
@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Dict, FrozenSet, Iterable, List, Optional, Sequence, Set, Tuple
 
 # ============================================================================
-# 1. Frozen 56-Symbol BOBCAT_1.0 C99 ABI Manifest (Zero Drift Allowed)
+# 1. Frozen 60-Symbol BOBCAT_1.0 C99 ABI Manifest (Zero Drift Allowed)
 # ============================================================================
 
 EXPECTED_ELF_VERSION_NODE = "BOBCAT_1.0"
@@ -1093,12 +1093,22 @@ def audit_compile_commands(build_dir: Path) -> Tuple[List[Path], Dict[Path, Set[
     if not cc_path.exists():
         return [], {}, [f"Missing {cc_path}"]
     entries = json.loads(cc_path.read_text(encoding="utf-8"))
+    repo_root_hint = Path(__file__).resolve().parent.parent
+    def _is_lib_src_file(raw_path: str) -> bool:
+        norm = raw_path.replace("\\", "/")
+        try:
+            rel_parts = Path(raw_path).resolve().relative_to(repo_root_hint).parts
+            return len(rel_parts) >= 2 and rel_parts[0] == "src"
+        except Exception:
+            pass
+        if any(seg in norm for seg in ("/tests/", "/bench/", "/examples/", "/fuzz/", "/bindings/")):
+            return False
+        parts = [p for p in norm.split("/") if p]
+        return "src" in parts and parts[-1].endswith((".c", ".cpp", ".cc", ".cxx"))
+
     lib_entries = [
         e for e in entries
-        if "/src/" in e.get("file", "").replace("\\", "/")
-        and "/tests/" not in e.get("file", "").replace("\\", "/")
-        and "/bench/" not in e.get("file", "").replace("\\", "/")
-        and "/examples/" not in e.get("file", "").replace("\\", "/")
+        if _is_lib_src_file(str(e.get("file", "")))
     ]
     if not lib_entries:
         return [], {}, ["No src/ Bobcat library translation units found in compile_commands.json"]
@@ -2118,7 +2128,7 @@ def run_selftest() -> None:
     expect(bool(parse_su_text("dyn_unb.su", "src/a.cpp:10:1:void f()\t128\tdynamic,unbounded\n", 12288)), "dynamic,unbounded .su not caught")
     expect(bool(parse_su_text("empty.su", "   \n\n", 12288)), "empty .su not caught")
 
-    # 6. Frozen 56-export ELF readelf --dyn-syms / -V + Mach-O + bobcat.map fixtures
+    # 6. Frozen 60-export ELF readelf --dyn-syms / -V + Mach-O + bobcat.map fixtures
     sorted_exports = sorted(FROZEN_BOBCAT_1_0_EXPORTS)
     dynsym_lines = ["   0: 0000000000000000     0 NOTYPE  LOCAL  DEFAULT  UND "]
     versym_entries = ["0 (*local*)"]
@@ -2303,7 +2313,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         print(
             "PASS: audit_isa.py 7-ISA (x86-64/ARMv8.0-A/ARM64-PMULL/WASM-SIMD128), EVEX/VEX/opmask, "
             "ZMM/Q-spill, pure-binary GFNI, .su stack ceiling, linked-ELF, @rsp/-march=native & "
-            "frozen 56-export BOBCAT_1.0 ELF/Mach-O ABI self-tests passed."
+            f"frozen {len(FROZEN_BOBCAT_1_0_EXPORTS)}-export BOBCAT_1.0 ELF/Mach-O ABI self-tests passed."
         )
         return 0
 
@@ -2478,7 +2488,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         parts.append(f"hooks-off verified ({verified_hooks} artifact(s))")
     if verified_shared:
         abi = "Mach-O" if so_path.read_bytes()[:4] == MACHO64_LE else "@@BOBCAT_1.0"
-        parts.append(f"shared-lib ABI verified ({n_exports}/56 {abi} exports)")
+        parts.append(f"shared-lib ABI verified ({n_exports}/{len(FROZEN_BOBCAT_1_0_EXPORTS)} {abi} exports)")
     if verified_linked > 0:
         parts.append(f"linked per-symbol ISA verified ({verified_linked} binary/binaries)")
 

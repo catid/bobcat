@@ -217,6 +217,7 @@ func (c *Context) LdpcHfEncode(p LdpcHfParams, data []byte, ws *Workspace, codew
 	if c == nil || c.state == nil || ws == nil || ws.state == nil {
 		return ErrBadState
 	}
+	ws.invalidateDiag()
 	if len(data) == 0 {
 		return ErrInvalidArg
 	}
@@ -234,13 +235,13 @@ func (c *Context) LdpcHfEncode(p LdpcHfParams, data []byte, ws *Workspace, codew
 	wst.mu.Lock()
 	defer wst.mu.Unlock()
 	defer runtime.KeepAlive(wst)
-	if err := wst.ensureOpenLocked(); err != nil {
+	if err := wst.prepareUseLocked(); err != nil {
 		return err
 	}
-	inPtr, inBytes := byteSliceRaw(data)
-	outPtr, outBytes := byteSliceRaw(codeword)
+	inBuf, inBytes := byteSliceForCgo(data)
+	outBuf, outBytes := byteSliceForCgo(codeword)
 	err := checkStatus(C.bobcat_go_ldpc_hf_encode(
-		cst.raw, p.toC(), inPtr, inBytes, wst.ptr, wst.bytes, outPtr, outBytes,
+		cst.raw, p.toC(), unsafe.Pointer(&inBuf[0]), inBytes, wst.ptr, wst.bytes, unsafe.Pointer(&outBuf[0]), outBytes,
 	))
 	runtime.KeepAlive(data)
 	runtime.KeepAlive(codeword)
@@ -254,11 +255,12 @@ func (c *Context) LdpcHfDecode(p LdpcHfParams, rx Rx, ws *Workspace, data []byte
 	if c == nil || c.state == nil || ws == nil || ws.state == nil {
 		return SoftResult{}, ErrBadState
 	}
-	dataPtr, dataCount, dataWidth, err := rx.Data.raw()
+	ws.invalidateDiag()
+	dataBuf, dataCount, dataWidth, err := rx.Data.sliceForCgo()
 	if err != nil || dataCount == 0 {
 		return SoftResult{}, ErrInvalidArg
 	}
-	refPtr, refCount, refWidth, err := rx.Reference.raw()
+	refBuf, refCount, refWidth, err := rx.Reference.sliceForCgo()
 	if err != nil {
 		return SoftResult{}, ErrInvalidArg
 	}
@@ -276,15 +278,15 @@ func (c *Context) LdpcHfDecode(p LdpcHfParams, rx Rx, ws *Workspace, data []byte
 	wst.mu.Lock()
 	defer wst.mu.Unlock()
 	defer runtime.KeepAlive(wst)
-	if err := wst.ensureOpenLocked(); err != nil {
+	if err := wst.prepareUseLocked(); err != nil {
 		return SoftResult{}, err
 	}
-	outPtr, outBytes := byteSliceRaw(data)
+	outBuf, outBytes := byteSliceForCgo(data)
 	res := C.bobcat_go_ldpc_hf_decode(
 		cst.raw, p.toC(), rx.Policy.toC(),
-		dataPtr, dataCount, dataWidth,
-		refPtr, refCount, refWidth,
-		wst.ptr, wst.bytes, outPtr, outBytes,
+		unsafe.Pointer(&dataBuf[0]), dataCount, dataWidth,
+		unsafe.Pointer(&refBuf[0]), refCount, refWidth,
+		wst.ptr, wst.bytes, unsafe.Pointer(&outBuf[0]), outBytes,
 	)
 	rx.Data.keepAlive()
 	rx.Reference.keepAlive()
@@ -418,12 +420,12 @@ func (c *Context) VaraHfQrn(
 	if err := cst.ensureOpenRLocked(); err != nil {
 		return err
 	}
-	resPtr, resBytes := int16SliceRaw(residualsQ12)
-	matPtr, matBytes := int16SliceRaw(matchedQ12)
-	varPtr, varBytes := uint32SliceRaw(varianceQ24)
-	llrPtr, llrBytes := int16SliceRaw(llrsQ8)
+	resBuf, resBytes := int16SliceForCgo(residualsQ12)
+	matBuf, matBytes := int16SliceForCgo(matchedQ12)
+	varBuf, varBytes := uint32SliceForCgo(varianceQ24)
+	llrBuf, llrBytes := int16SliceForCgo(llrsQ8)
 	err := checkStatus(C.bobcat_go_vara_hf_qrn(
-		cst.raw, p.toC(), resPtr, resBytes, matPtr, matBytes, varPtr, varBytes, llrPtr, llrBytes,
+		cst.raw, p.toC(), unsafe.Pointer(&resBuf[0]), resBytes, unsafe.Pointer(&matBuf[0]), matBytes, unsafe.Pointer(&varBuf[0]), varBytes, unsafe.Pointer(&llrBuf[0]), llrBytes,
 	))
 	runtime.KeepAlive(residualsQ12)
 	runtime.KeepAlive(matchedQ12)
@@ -438,6 +440,7 @@ func (c *Context) VaraHfControlEncode(p VaraHfParams, round Round, ws *Workspace
 	if c == nil || c.state == nil || ws == nil || ws.state == nil {
 		return ErrBadState
 	}
+	ws.invalidateDiag()
 	if len(coded) == 0 {
 		return ErrBufferTooSmall
 	}
@@ -452,12 +455,12 @@ func (c *Context) VaraHfControlEncode(p VaraHfParams, round Round, ws *Workspace
 	wst.mu.Lock()
 	defer wst.mu.Unlock()
 	defer runtime.KeepAlive(wst)
-	if err := wst.ensureOpenLocked(); err != nil {
+	if err := wst.prepareUseLocked(); err != nil {
 		return err
 	}
-	outPtr, outBytes := byteSliceRaw(coded)
+	outBuf, outBytes := byteSliceForCgo(coded)
 	err := checkStatus(C.bobcat_go_vara_hf_control_encode(
-		cst.raw, p.toC(), round.toC(), wst.ptr, wst.bytes, outPtr, outBytes,
+		cst.raw, p.toC(), round.toC(), wst.ptr, wst.bytes, unsafe.Pointer(&outBuf[0]), outBytes,
 	))
 	runtime.KeepAlive(coded)
 	runtime.KeepAlive(cst)
@@ -470,11 +473,12 @@ func (c *Context) VaraHfControlDecode(p VaraHfParams, rx Rx, ws *Workspace) (Rou
 	if c == nil || c.state == nil || ws == nil || ws.state == nil {
 		return Round{}, SoftResult{}, ErrBadState
 	}
-	dataPtr, dataCount, dataWidth, err := rx.Data.raw()
+	ws.invalidateDiag()
+	dataBuf, dataCount, dataWidth, err := rx.Data.sliceForCgo()
 	if err != nil || dataCount == 0 {
 		return Round{}, SoftResult{}, ErrInvalidArg
 	}
-	refPtr, refCount, refWidth, err := rx.Reference.raw()
+	refBuf, refCount, refWidth, err := rx.Reference.sliceForCgo()
 	if err != nil {
 		return Round{}, SoftResult{}, ErrInvalidArg
 	}
@@ -489,13 +493,13 @@ func (c *Context) VaraHfControlDecode(p VaraHfParams, rx Rx, ws *Workspace) (Rou
 	wst.mu.Lock()
 	defer wst.mu.Unlock()
 	defer runtime.KeepAlive(wst)
-	if err := wst.ensureOpenLocked(); err != nil {
+	if err := wst.prepareUseLocked(); err != nil {
 		return Round{}, SoftResult{}, err
 	}
 	res := C.bobcat_go_vara_hf_control_decode(
 		cst.raw, p.toC(), rx.Policy.toC(),
-		dataPtr, dataCount, dataWidth,
-		refPtr, refCount, refWidth,
+		unsafe.Pointer(&dataBuf[0]), dataCount, dataWidth,
+		unsafe.Pointer(&refBuf[0]), refCount, refWidth,
 		wst.ptr, wst.bytes,
 	)
 	rx.Data.keepAlive()
@@ -519,6 +523,7 @@ func (c *Context) VaraHfEncode(
 	if c == nil || c.state == nil || ws == nil || ws.state == nil {
 		return ErrBadState
 	}
+	ws.invalidateDiag()
 	if len(data) == 0 {
 		return ErrInvalidArg
 	}
@@ -536,13 +541,13 @@ func (c *Context) VaraHfEncode(
 	wst.mu.Lock()
 	defer wst.mu.Unlock()
 	defer runtime.KeepAlive(wst)
-	if err := wst.ensureOpenLocked(); err != nil {
+	if err := wst.prepareUseLocked(); err != nil {
 		return err
 	}
-	inPtr, inBytes := byteSliceRaw(data)
-	outPtr, outBytes := byteSliceRaw(transmitted)
+	inBuf, inBytes := byteSliceForCgo(data)
+	outBuf, outBytes := byteSliceForCgo(transmitted)
 	err := checkStatus(C.bobcat_go_vara_hf_encode(
-		cst.raw, p.toC(), round.toC(), inPtr, inBytes, wst.ptr, wst.bytes, outPtr, outBytes,
+		cst.raw, p.toC(), round.toC(), unsafe.Pointer(&inBuf[0]), inBytes, wst.ptr, wst.bytes, unsafe.Pointer(&outBuf[0]), outBytes,
 	))
 	runtime.KeepAlive(data)
 	runtime.KeepAlive(transmitted)
@@ -557,11 +562,12 @@ func (c *Context) VaraHfCombine(state *VaraState, round Round, rx Rx, ws *Worksp
 	if c == nil || c.state == nil || state == nil || state.state == nil || ws == nil || ws.state == nil {
 		return ErrBadState
 	}
-	dataPtr, dataCount, dataWidth, err := rx.Data.raw()
+	ws.invalidateDiag()
+	dataBuf, dataCount, dataWidth, err := rx.Data.sliceForCgo()
 	if err != nil || dataCount == 0 {
 		return ErrInvalidArg
 	}
-	refPtr, refCount, refWidth, err := rx.Reference.raw()
+	refBuf, refCount, refWidth, err := rx.Reference.sliceForCgo()
 	if err != nil {
 		return ErrInvalidArg
 	}
@@ -583,7 +589,7 @@ func (c *Context) VaraHfCombine(state *VaraState, round Round, rx Rx, ws *Worksp
 	wst.mu.Lock()
 	defer wst.mu.Unlock()
 	defer runtime.KeepAlive(wst)
-	if err := wst.ensureOpenLocked(); err != nil {
+	if err := wst.prepareUseLocked(); err != nil {
 		return err
 	}
 	var omit C.int
@@ -592,8 +598,8 @@ func (c *Context) VaraHfCombine(state *VaraState, round Round, rx Rx, ws *Worksp
 	}
 	err = checkStatus(C.bobcat_go_vara_hf_combine(
 		cst.raw, vst.handle, round.toC(), omit, rx.Policy.toC(),
-		dataPtr, dataCount, dataWidth,
-		refPtr, refCount, refWidth,
+		unsafe.Pointer(&dataBuf[0]), dataCount, dataWidth,
+		unsafe.Pointer(&refBuf[0]), refCount, refWidth,
 		wst.ptr, wst.bytes,
 	))
 	rx.Data.keepAlive()
@@ -609,6 +615,7 @@ func (c *Context) VaraHfDecode(state *VaraState, ws *Workspace, data []byte) (So
 	if c == nil || c.state == nil || state == nil || state.state == nil || ws == nil || ws.state == nil {
 		return SoftResult{}, ErrBadState
 	}
+	ws.invalidateDiag()
 	if len(data) == 0 {
 		return SoftResult{}, ErrBufferTooSmall
 	}
@@ -630,12 +637,12 @@ func (c *Context) VaraHfDecode(state *VaraState, ws *Workspace, data []byte) (So
 	wst.mu.Lock()
 	defer wst.mu.Unlock()
 	defer runtime.KeepAlive(wst)
-	if err := wst.ensureOpenLocked(); err != nil {
+	if err := wst.prepareUseLocked(); err != nil {
 		return SoftResult{}, err
 	}
-	outPtr, outBytes := byteSliceRaw(data)
+	outBuf, outBytes := byteSliceForCgo(data)
 	res := C.bobcat_go_vara_hf_decode(
-		cst.raw, vst.handle, wst.ptr, wst.bytes, outPtr, outBytes,
+		cst.raw, vst.handle, wst.ptr, wst.bytes, unsafe.Pointer(&outBuf[0]), outBytes,
 	)
 	runtime.KeepAlive(data)
 	runtime.KeepAlive(cst)
@@ -652,6 +659,7 @@ func (c *Context) VaraHfAck(state *VaraState, trustedPayload []byte, ws *Workspa
 	if c == nil || c.state == nil || state == nil || state.state == nil || ws == nil || ws.state == nil {
 		return ErrBadState
 	}
+	ws.invalidateDiag()
 	if len(trustedPayload) == 0 {
 		return ErrInvalidArg
 	}
@@ -676,13 +684,13 @@ func (c *Context) VaraHfAck(state *VaraState, trustedPayload []byte, ws *Workspa
 	wst.mu.Lock()
 	defer wst.mu.Unlock()
 	defer runtime.KeepAlive(wst)
-	if err := wst.ensureOpenLocked(); err != nil {
+	if err := wst.prepareUseLocked(); err != nil {
 		return err
 	}
-	inPtr, inBytes := byteSliceRaw(trustedPayload)
-	outPtr, outBytes := byteSliceRaw(coded)
+	inBuf, inBytes := byteSliceForCgo(trustedPayload)
+	outBuf, outBytes := byteSliceForCgo(coded)
 	err := checkStatus(C.bobcat_go_vara_hf_ack(
-		cst.raw, vst.handle, inPtr, inBytes, wst.ptr, wst.bytes, outPtr, outBytes,
+		cst.raw, vst.handle, unsafe.Pointer(&inBuf[0]), inBytes, wst.ptr, wst.bytes, unsafe.Pointer(&outBuf[0]), outBytes,
 	))
 	runtime.KeepAlive(trustedPayload)
 	runtime.KeepAlive(coded)
@@ -712,11 +720,12 @@ func (c *Context) AdsbDecode(
 	if c == nil || c.state == nil || ws == nil || ws.state == nil {
 		return SoftResult{}, ErrBadState
 	}
-	dataPtr, dataCount, dataWidth, err := rx.Data.raw()
+	ws.invalidateDiag()
+	dataBuf, dataCount, dataWidth, err := rx.Data.sliceForCgo()
 	if err != nil || dataCount == 0 {
 		return SoftResult{}, ErrInvalidArg
 	}
-	refPtr, refCount, refWidth, err := rx.Reference.raw()
+	refBuf, refCount, refWidth, err := rx.Reference.sliceForCgo()
 	if err != nil {
 		return SoftResult{}, ErrInvalidArg
 	}
@@ -737,17 +746,17 @@ func (c *Context) AdsbDecode(
 	wst.mu.Lock()
 	defer wst.mu.Unlock()
 	defer runtime.KeepAlive(wst)
-	if err := wst.ensureOpenLocked(); err != nil {
+	if err := wst.prepareUseLocked(); err != nil {
 		return SoftResult{}, err
 	}
-	sumsPtr, sumsBytes := int16SliceRaw(sumsQ12)
-	outPtr, outBytes := byteSliceRaw(frame)
+	sumsBuf, sumsBytes := int16SliceForCgo(sumsQ12)
+	outBuf, outBytes := byteSliceForCgo(frame)
 	res := C.bobcat_go_adsb_decode(
 		cst.raw, p.toC(), rx.Policy.toC(),
-		dataPtr, dataCount, dataWidth,
-		refPtr, refCount, refWidth,
-		sumsPtr, sumsBytes,
-		wst.ptr, wst.bytes, outPtr, outBytes,
+		unsafe.Pointer(&dataBuf[0]), dataCount, dataWidth,
+		unsafe.Pointer(&refBuf[0]), refCount, refWidth,
+		unsafe.Pointer(&sumsBuf[0]), sumsBytes,
+		wst.ptr, wst.bytes, unsafe.Pointer(&outBuf[0]), outBytes,
 	)
 	rx.Data.keepAlive()
 	rx.Reference.keepAlive()
@@ -775,6 +784,7 @@ func (c *Context) BleEncode(p BleParams, pdu []byte, ws *Workspace, chips []byte
 	if c == nil || c.state == nil || ws == nil || ws.state == nil {
 		return ErrBadState
 	}
+	ws.invalidateDiag()
 	if len(pdu) == 0 {
 		return ErrInvalidArg
 	}
@@ -792,13 +802,13 @@ func (c *Context) BleEncode(p BleParams, pdu []byte, ws *Workspace, chips []byte
 	wst.mu.Lock()
 	defer wst.mu.Unlock()
 	defer runtime.KeepAlive(wst)
-	if err := wst.ensureOpenLocked(); err != nil {
+	if err := wst.prepareUseLocked(); err != nil {
 		return err
 	}
-	inPtr, inBytes := byteSliceRaw(pdu)
-	outPtr, outBytes := byteSliceRaw(chips)
+	inBuf, inBytes := byteSliceForCgo(pdu)
+	outBuf, outBytes := byteSliceForCgo(chips)
 	err := checkStatus(C.bobcat_go_ble_encode(
-		cst.raw, p.toC(), inPtr, inBytes, wst.ptr, wst.bytes, outPtr, outBytes,
+		cst.raw, p.toC(), unsafe.Pointer(&inBuf[0]), inBytes, wst.ptr, wst.bytes, unsafe.Pointer(&outBuf[0]), outBytes,
 	))
 	runtime.KeepAlive(pdu)
 	runtime.KeepAlive(chips)
@@ -812,11 +822,12 @@ func (c *Context) BleDecode(p BleParams, rx Rx, ws *Workspace, pdu []byte) (Soft
 	if c == nil || c.state == nil || ws == nil || ws.state == nil {
 		return SoftResult{}, ErrBadState
 	}
-	dataPtr, dataCount, dataWidth, err := rx.Data.raw()
+	ws.invalidateDiag()
+	dataBuf, dataCount, dataWidth, err := rx.Data.sliceForCgo()
 	if err != nil || dataCount == 0 {
 		return SoftResult{}, ErrInvalidArg
 	}
-	refPtr, refCount, refWidth, err := rx.Reference.raw()
+	refBuf, refCount, refWidth, err := rx.Reference.sliceForCgo()
 	if err != nil {
 		return SoftResult{}, ErrInvalidArg
 	}
@@ -834,15 +845,15 @@ func (c *Context) BleDecode(p BleParams, rx Rx, ws *Workspace, pdu []byte) (Soft
 	wst.mu.Lock()
 	defer wst.mu.Unlock()
 	defer runtime.KeepAlive(wst)
-	if err := wst.ensureOpenLocked(); err != nil {
+	if err := wst.prepareUseLocked(); err != nil {
 		return SoftResult{}, err
 	}
-	outPtr, outBytes := byteSliceRaw(pdu)
+	outBuf, outBytes := byteSliceForCgo(pdu)
 	res := C.bobcat_go_ble_decode(
 		cst.raw, p.toC(), rx.Policy.toC(),
-		dataPtr, dataCount, dataWidth,
-		refPtr, refCount, refWidth,
-		wst.ptr, wst.bytes, outPtr, outBytes,
+		unsafe.Pointer(&dataBuf[0]), dataCount, dataWidth,
+		unsafe.Pointer(&refBuf[0]), refCount, refWidth,
+		wst.ptr, wst.bytes, unsafe.Pointer(&outBuf[0]), outBytes,
 	)
 	rx.Data.keepAlive()
 	rx.Reference.keepAlive()
@@ -869,11 +880,12 @@ func (c *Context) RfidDecode(p RfidParams, rx Rx, ws *Workspace, data []byte) (S
 	if c == nil || c.state == nil || ws == nil || ws.state == nil {
 		return SoftResult{}, ErrBadState
 	}
-	dataPtr, dataCount, dataWidth, err := rx.Data.raw()
+	ws.invalidateDiag()
+	dataBuf, dataCount, dataWidth, err := rx.Data.sliceForCgo()
 	if err != nil || dataCount == 0 {
 		return SoftResult{}, ErrInvalidArg
 	}
-	refPtr, refCount, refWidth, err := rx.Reference.raw()
+	refBuf, refCount, refWidth, err := rx.Reference.sliceForCgo()
 	if err != nil {
 		return SoftResult{}, ErrInvalidArg
 	}
@@ -891,15 +903,15 @@ func (c *Context) RfidDecode(p RfidParams, rx Rx, ws *Workspace, data []byte) (S
 	wst.mu.Lock()
 	defer wst.mu.Unlock()
 	defer runtime.KeepAlive(wst)
-	if err := wst.ensureOpenLocked(); err != nil {
+	if err := wst.prepareUseLocked(); err != nil {
 		return SoftResult{}, err
 	}
-	outPtr, outBytes := byteSliceRaw(data)
+	outBuf, outBytes := byteSliceForCgo(data)
 	res := C.bobcat_go_rfid_decode(
 		cst.raw, p.toC(), rx.Policy.toC(),
-		dataPtr, dataCount, dataWidth,
-		refPtr, refCount, refWidth,
-		wst.ptr, wst.bytes, outPtr, outBytes,
+		unsafe.Pointer(&dataBuf[0]), dataCount, dataWidth,
+		unsafe.Pointer(&refBuf[0]), refCount, refWidth,
+		wst.ptr, wst.bytes, unsafe.Pointer(&outBuf[0]), outBytes,
 	)
 	rx.Data.keepAlive()
 	rx.Reference.keepAlive()
@@ -917,6 +929,7 @@ func (c *Context) AdsbEncode(p AdsbParams, payload []byte, ws *Workspace, frame 
 	if c == nil || c.state == nil || ws == nil || ws.state == nil {
 		return ErrBadState
 	}
+	ws.invalidateDiag()
 	if len(payload) == 0 {
 		return ErrInvalidArg
 	}
@@ -934,13 +947,13 @@ func (c *Context) AdsbEncode(p AdsbParams, payload []byte, ws *Workspace, frame 
 	wst.mu.Lock()
 	defer wst.mu.Unlock()
 	defer runtime.KeepAlive(wst)
-	if err := wst.ensureOpenLocked(); err != nil {
+	if err := wst.prepareUseLocked(); err != nil {
 		return err
 	}
-	inPtr, inBytes := byteSliceRaw(payload)
-	outPtr, outBytes := byteSliceRaw(frame)
+	inBuf, inBytes := byteSliceForCgo(payload)
+	outBuf, outBytes := byteSliceForCgo(frame)
 	err := checkStatus(C.bobcat_go_adsb_encode(
-		cst.raw, p.toC(), inPtr, inBytes, wst.ptr, wst.bytes, outPtr, outBytes,
+		cst.raw, p.toC(), unsafe.Pointer(&inBuf[0]), inBytes, wst.ptr, wst.bytes, unsafe.Pointer(&outBuf[0]), outBytes,
 	))
 	runtime.KeepAlive(payload)
 	runtime.KeepAlive(frame)
@@ -954,6 +967,7 @@ func (c *Context) RfidEncode(p RfidParams, payload []byte, ws *Workspace, coded 
 	if c == nil || c.state == nil || ws == nil || ws.state == nil {
 		return ErrBadState
 	}
+	ws.invalidateDiag()
 	if len(payload) == 0 {
 		return ErrInvalidArg
 	}
@@ -971,13 +985,13 @@ func (c *Context) RfidEncode(p RfidParams, payload []byte, ws *Workspace, coded 
 	wst.mu.Lock()
 	defer wst.mu.Unlock()
 	defer runtime.KeepAlive(wst)
-	if err := wst.ensureOpenLocked(); err != nil {
+	if err := wst.prepareUseLocked(); err != nil {
 		return err
 	}
-	inPtr, inBytes := byteSliceRaw(payload)
-	outPtr, outBytes := byteSliceRaw(coded)
+	inBuf, inBytes := byteSliceForCgo(payload)
+	outBuf, outBytes := byteSliceForCgo(coded)
 	err := checkStatus(C.bobcat_go_rfid_encode(
-		cst.raw, p.toC(), inPtr, inBytes, wst.ptr, wst.bytes, outPtr, outBytes,
+		cst.raw, p.toC(), unsafe.Pointer(&inBuf[0]), inBytes, wst.ptr, wst.bytes, unsafe.Pointer(&outBuf[0]), outBytes,
 	))
 	runtime.KeepAlive(payload)
 	runtime.KeepAlive(coded)

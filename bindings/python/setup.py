@@ -7,6 +7,7 @@ from __future__ import annotations
 import os
 import pathlib
 import platform
+import shlex
 import shutil
 import subprocess
 import sys
@@ -31,45 +32,36 @@ _X86_BASELINE_FLAGS = [
     "-mno-avx2",
     "-mno-avx512f",
     "-mno-gfni",
-    "-mno-pclmul",
+    "-mno-fma",
+    "-mno-f16c",
     "-mno-aes",
-    "-mno-vpclmulqdq",
+    "-mno-pclmul",
     "-mno-vaes",
+    "-mno-vpclmulqdq",
     "-mno-bmi",
     "-mno-bmi2",
     "-mno-lzcnt",
     "-mno-popcnt",
-    "-mno-fma",
-    "-mno-f16c",
     "-mno-movbe",
     "-mno-adx",
-    "-mno-abm",
 ]
 
 _ARM64_BASELINE_FLAGS = [
-    "-march=armv8-a+nofp+nosimd",
+    "-march=armv8-a+nosimd+nocrypto",
     "-mgeneral-regs-only",
     "-mno-outline-atomics",
 ]
 
 
-def _probe_c_flags(compiler_cmd: list[str], candidate_flags: list[str], scratch_dir: pathlib.Path) -> list[str]:
-    scratch_dir.mkdir(parents=True, exist_ok=True)
-    probe_c = scratch_dir / "_flag_probe.c"
-    probe_o = scratch_dir / "_flag_probe.o"
-    probe_c.write_text("int bobcat_py_probe(void) { return 0; }\n", encoding="utf-8")
-    supported: list[str] = []
-    for flag in candidate_flags:
-        cmd = [*compiler_cmd, *supported, flag, "-Werror", "-c", str(probe_c), "-o", str(probe_o)]
-        res = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        if res.returncode == 0:
-            supported.append(flag)
-    return supported
-
-
 def _scrub_compiler_tokens(tokens: list[str]) -> list[str]:
+    expanded: list[str] = []
+    for idx, tok in enumerate(tokens):
+        if idx == 0 and " " in tok and not pathlib.Path(tok).exists():
+            expanded.extend(shlex.split(tok))
+        else:
+            expanded.append(tok)
     out: list[str] = []
-    for tok in tokens:
+    for tok in expanded:
         if any(
             tok == p or tok.startswith(p + "=")
             for p in ("-march=native", "-mcpu=native", "-mtune=native", "-flto", "-ffast-math", "-Ofast")
@@ -77,6 +69,57 @@ def _scrub_compiler_tokens(tokens: list[str]) -> list[str]:
             continue
         out.append(tok)
     return out
+
+
+def _compiler_probe_prefix(compiler_so: list[str]) -> list[str]:
+    prefix: list[str] = []
+    for tok in compiler_so:
+        if tok.startswith(("-Wl,", "-l", "-L")) or tok in ("-shared", "-bundle"):
+            continue
+        prefix.append(tok)
+    return prefix or ["cc"]
+
+
+def _require_c_flags(
+    compiler_cmd: list[str],
+    mandatory_flags: list[str],
+    scratch_dir: pathlib.Path,
+    *,
+    is_clang_cl: bool = False,
+) -> list[str]:
+    scratch_dir.mkdir(parents=True, exist_ok=True)
+    probe_c = scratch_dir / "_flag_probe.c"
+    probe_o = scratch_dir / ("_flag_probe.obj" if is_clang_cl else "_flag_probe.o")
+    probe_c.write_text("int bobcat_py_probe(void) { return 0; }\n", encoding="utf-8")
+    if is_clang_cl:
+        cmd = [*compiler_cmd, *mandatory_flags, "/WX", "/c", str(probe_c), f"/Fo{probe_o}"]
+    else:
+        cmd = [*compiler_cmd, *mandatory_flags, "-Werror", "-c", str(probe_c), "-o", str(probe_o)]
+    res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    if res.returncode != 0:
+        detail = (res.stderr or res.stdout or "").strip()
+        raise RuntimeError(
+            f"Compiler {compiler_cmd!r} failed mandatory BOBCAT_1.0 baseline flags {mandatory_flags!r}: {detail}"
+        )
+    return list(mandatory_flags)
+
+
+def _detect_msvc_clang_cl(compiler_obj: object) -> tuple[bool, str]:
+    init_fn = getattr(compiler_obj, "initialize", None)
+    if callable(init_fn) and not getattr(compiler_obj, "initialized", False):
+        init_fn()
+    cc_exe = str(getattr(compiler_obj, "cc", "") or "")
+    base = pathlib.Path(cc_exe).name.lower()
+    if "clang-cl" in base:
+        return True, cc_exe
+    if cc_exe:
+        try:
+            res = subprocess.run([cc_exe, "--version"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            if res.returncode == 0 and "clang" in (res.stdout + res.stderr).lower():
+                return True, cc_exe
+        except OSError:
+            pass
+    return False, cc_exe
 
 
 class BobcatBuildExt(build_ext):
@@ -108,12 +151,27 @@ class BobcatBuildExt(build_ext):
         if hasattr(self.compiler, "linker_so") and isinstance(self.compiler.linker_so, list):
             self.compiler.linker_so = _scrub_compiler_tokens(list(self.compiler.linker_so))
 
-        if os.name == "nt":
-            if getattr(self.compiler, "compiler_type", "") == "msvc":
-                ext.extra_compile_args.extend(["/std:c11", "/O2", "/DNDEBUG", "/W4"])
+        mach = platform.machine().lower()
+        if os.name == "nt" and getattr(self.compiler, "compiler_type", "") == "msvc":
+            is_clang_cl, cc_exe = _detect_msvc_clang_cl(self.compiler)
+            if not is_clang_cl:
+                raise RuntimeError(
+                    "Native MSVC cl.exe cannot enforce BOBCAT_1.0 per-TU ISA isolation "
+                    "(-mno-sse/-mno-sse2 baseline). Build with clang-cl (set CC=clang-cl CXX=clang-cl) "
+                    "or MinGW-w64 GCC/Clang."
+                )
+            cl_flags = ["/std:c11", "/O2", "/DNDEBUG", "/W4", "/WX", "/clang:-fno-lto"]
+            if mach in ("x86_64", "amd64"):
+                cl_flags.extend(f"/clang:{f}" for f in _X86_BASELINE_FLAGS)
+            elif mach in ("aarch64", "arm64"):
+                cl_flags.extend(f"/clang:{f}" for f in _ARM64_BASELINE_FLAGS)
+            ext.extra_compile_args.extend(
+                _require_c_flags([cc_exe], cl_flags, build_temp, is_clang_cl=True)
+            )
         else:
-            cc_cmd = list(getattr(self.compiler, "compiler_so", ["cc"]))[:1]
-            common = [
+            raw_cc = list(getattr(self.compiler, "compiler_so", ["cc"]))
+            cc_cmd = _compiler_probe_prefix(_scrub_compiler_tokens(raw_cc))
+            mandatory = [
                 "-std=c11",
                 "-O3",
                 "-DNDEBUG",
@@ -123,15 +181,16 @@ class BobcatBuildExt(build_ext):
                 "-Wextra",
                 "-Werror",
             ]
-            ext.extra_compile_args.extend(_probe_c_flags(cc_cmd, common, build_temp))
-
-            mach = platform.machine().lower()
             if mach in ("x86_64", "amd64"):
-                ext.extra_compile_args.extend(_probe_c_flags(cc_cmd, _X86_BASELINE_FLAGS, build_temp))
-            elif mach in ("aarch64", "arm64") and sys.platform != "darwin":
-                ext.extra_compile_args.extend(_probe_c_flags(cc_cmd, _ARM64_BASELINE_FLAGS, build_temp))
+                mandatory.extend(_X86_BASELINE_FLAGS)
+            elif mach in ("aarch64", "arm64"):
+                if sys.platform == "darwin":
+                    mandatory.append("-mcpu=generic")
+                mandatory.extend(_ARM64_BASELINE_FLAGS)
 
-            if sys.platform != "darwin":
+            ext.extra_compile_args.extend(_require_c_flags(cc_cmd, mandatory, build_temp))
+
+            if sys.platform != "darwin" and os.name != "nt":
                 ver_map = build_temp / "bobcat_py_ext.map"
                 ver_map.write_text(
                     "{\n  global:\n    PyInit__libbobcat_ext;\n  local:\n    *;\n};\n",
