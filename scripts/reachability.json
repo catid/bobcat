@@ -8,6 +8,103 @@
     "M3-A": 32,
     "M3-B": 40
   },
+  "production_tu_targets": {
+    "src/core/api.cpp": "bobcat_core_obj",
+    "src/core/commit.cpp": "bobcat_core_obj",
+    "src/core/deferred/adsb.cpp": "bobcat_core_obj",
+    "src/core/deferred/ble.cpp": "bobcat_core_obj",
+    "src/core/deferred/golay_short.cpp": "bobcat_core_obj",
+    "src/core/deferred/ldpc_hf.cpp": "bobcat_core_obj",
+    "src/core/deferred/mlse.cpp": "bobcat_core_obj",
+    "src/core/deferred/osd.cpp": "bobcat_core_obj",
+    "src/core/deferred/rfid.cpp": "bobcat_core_obj",
+    "src/core/deferred/rs1b.cpp": "bobcat_core_obj",
+    "src/core/deferred/vara_hf.cpp": "bobcat_core_obj",
+    "src/core/deferred/viterbi_wava.cpp": "bobcat_core_obj",
+    "src/core/dispatch.cpp": "bobcat_core_obj",
+    "src/core/plan.cpp": "bobcat_core_obj",
+    "src/golay/api.cpp": "bobcat_core_obj",
+    "src/golay/dispatch.cpp": "bobcat_core_obj",
+    "src/golay/golay_kernels_avx2.cpp": "bobcat_golay_k_avx2",
+    "src/golay/golay_kernels_avx2_gfni.cpp": "bobcat_golay_k_avx2_gfni",
+    "src/golay/golay_kernels_avx512.cpp": "bobcat_golay_k_avx512",
+    "src/golay/golay_kernels_avx512_gfni.cpp": "bobcat_golay_k_avx512_gfni",
+    "src/golay/golay_kernels_neon_v80.cpp": "bobcat_golay_k_neon_v80",
+    "src/golay/golay_kernels_scalar.cpp": "bobcat_core_obj",
+    "src/golay/golay_kernels_ssse3.cpp": "bobcat_golay_k_ssse3",
+    "src/golay/syndrome.cpp": "bobcat_core_obj",
+    "src/golay/turyn.cpp": "bobcat_core_obj",
+    "src/kernels/bobcat_kernels_avx2.cpp": "bobcat_k_avx2",
+    "src/kernels/bobcat_kernels_avx2_gfni.cpp": "bobcat_k_avx2_gfni",
+    "src/kernels/bobcat_kernels_avx512.cpp": "bobcat_k_avx512",
+    "src/kernels/bobcat_kernels_avx512_gfni.cpp": "bobcat_k_avx512_gfni",
+    "src/kernels/bobcat_kernels_neon_v80.cpp": "bobcat_k_neon_v80",
+    "src/kernels/bobcat_kernels_scalar.cpp": "bobcat_core_obj",
+    "src/kernels/bobcat_kernels_ssse3.cpp": "bobcat_k_ssse3",
+    "src/ldpc/crc.cpp": "bobcat_core_obj",
+    "src/ldpc/dispatch.cpp": "bobcat_core_obj",
+    "src/ldpc/engine.cpp": "bobcat_core_obj",
+    "src/ldpc/graphs.cpp": "bobcat_core_obj",
+    "src/ldpc/ldpc_kernels_avx2.cpp": "bobcat_ldpc_k_avx2",
+    "src/ldpc/ldpc_kernels_avx2_gfni.cpp": "bobcat_ldpc_k_avx2_gfni",
+    "src/ldpc/ldpc_kernels_avx512.cpp": "bobcat_ldpc_k_avx512",
+    "src/ldpc/ldpc_kernels_avx512_gfni.cpp": "bobcat_ldpc_k_avx512_gfni",
+    "src/ldpc/ldpc_kernels_neon_v80.cpp": "bobcat_ldpc_k_neon_v80",
+    "src/ldpc/ldpc_kernels_scalar.cpp": "bobcat_core_obj",
+    "src/ldpc/ldpc_kernels_ssse3.cpp": "bobcat_ldpc_k_ssse3",
+    "src/osd/dispatch.cpp": "bobcat_core_obj",
+    "src/osd/engine.cpp": "bobcat_core_obj",
+    "src/osd/osd_kernels_avx2.cpp": "bobcat_osd_avx2",
+    "src/osd/osd_kernels_avx2_gfni.cpp": "bobcat_osd_avx2_gfni",
+    "src/osd/osd_kernels_avx512.cpp": "bobcat_osd_avx512",
+    "src/osd/osd_kernels_avx512_gfni.cpp": "bobcat_osd_avx512_gfni",
+    "src/osd/osd_kernels_neon_v80.cpp": "bobcat_osd_neon_v80",
+    "src/osd/osd_kernels_scalar.cpp": "bobcat_core_obj",
+    "src/osd/osd_kernels_ssse3.cpp": "bobcat_osd_ssse3",
+    "src/osd/presets.cpp": "bobcat_core_obj",
+    "src/rs1b/dispatch.cpp": "bobcat_core_obj",
+    "src/rs1b/engine.cpp": "bobcat_core_obj",
+    "src/rs1b/field.cpp": "bobcat_core_obj",
+    "src/rs1b/rs1b_kernels_avx2.cpp": "bobcat_rs1b_k_avx2",
+    "src/rs1b/rs1b_kernels_avx2_gfni.cpp": "bobcat_rs1b_k_avx2_gfni",
+    "src/rs1b/rs1b_kernels_avx512.cpp": "bobcat_rs1b_k_avx512",
+    "src/rs1b/rs1b_kernels_avx512_gfni.cpp": "bobcat_rs1b_k_avx512_gfni",
+    "src/rs1b/rs1b_kernels_neon_v80.cpp": "bobcat_rs1b_k_neon_v80",
+    "src/rs1b/rs1b_kernels_scalar.cpp": "bobcat_core_obj",
+    "src/rs1b/rs1b_kernels_ssse3.cpp": "bobcat_rs1b_k_ssse3",
+    "src/rs1b/soft.cpp": "bobcat_core_obj",
+    "src/vara_hf/dispatch.cpp": "bobcat_core_obj",
+    "src/vara_hf/engine.cpp": "bobcat_core_obj",
+    "src/vara_hf/vara_kernels_avx2.cpp": "bobcat_vara_avx2",
+    "src/vara_hf/vara_kernels_avx2_gfni.cpp": "bobcat_vara_avx2_gfni",
+    "src/vara_hf/vara_kernels_avx512.cpp": "bobcat_vara_avx512",
+    "src/vara_hf/vara_kernels_avx512_gfni.cpp": "bobcat_vara_avx512_gfni",
+    "src/vara_hf/vara_kernels_neon_v80.cpp": "bobcat_vara_neon_v80",
+    "src/vara_hf/vara_kernels_scalar.cpp": "bobcat_core_obj",
+    "src/vara_hf/vara_kernels_ssse3.cpp": "bobcat_vara_ssse3",
+    "src/verify/api.cpp": "bobcat_core_obj",
+    "src/verify/calibration.cpp": "bobcat_core_obj",
+    "src/verify/posterior.cpp": "bobcat_core_obj",
+    "src/viterbi/ccsds_rs.cpp": "bobcat_core_obj",
+    "src/viterbi/dispatch.cpp": "bobcat_core_obj",
+    "src/viterbi/engine.cpp": "bobcat_core_obj",
+    "src/viterbi/viterbi_kernels_avx2.cpp": "bobcat_viterbi_k_avx2",
+    "src/viterbi/viterbi_kernels_avx2_gfni.cpp": "bobcat_viterbi_k_avx2_gfni",
+    "src/viterbi/viterbi_kernels_avx512.cpp": "bobcat_viterbi_k_avx512",
+    "src/viterbi/viterbi_kernels_avx512_gfni.cpp": "bobcat_viterbi_k_avx512_gfni",
+    "src/viterbi/viterbi_kernels_neon_v80.cpp": "bobcat_viterbi_k_neon_v80",
+    "src/viterbi/viterbi_kernels_scalar.cpp": "bobcat_core_obj",
+    "src/viterbi/viterbi_kernels_ssse3.cpp": "bobcat_viterbi_k_ssse3",
+    "src/wireless/dispatch.cpp": "bobcat_core_obj",
+    "src/wireless/engine.cpp": "bobcat_core_obj",
+    "src/wireless/wireless_kernels_avx2.cpp": "bobcat_wireless_avx2",
+    "src/wireless/wireless_kernels_avx2_gfni.cpp": "bobcat_wireless_avx2_gfni",
+    "src/wireless/wireless_kernels_avx512.cpp": "bobcat_wireless_avx512",
+    "src/wireless/wireless_kernels_avx512_gfni.cpp": "bobcat_wireless_avx512_gfni",
+    "src/wireless/wireless_kernels_neon_v80.cpp": "bobcat_wireless_neon_v80",
+    "src/wireless/wireless_kernels_scalar.cpp": "bobcat_core_obj",
+    "src/wireless/wireless_kernels_ssse3.cpp": "bobcat_wireless_ssse3"
+  },
   "required_production_tus": [
     "src/core/api.cpp",
     "src/core/commit.cpp",
@@ -778,6 +875,10 @@
   ],
   "specialized_paths": [
     {
+      "allowed_preceding_return_predicates": [
+        "num_states == 8u",
+        "num_states == 16u"
+      ],
       "callee_function": "conv_acs_k7_u16_avx512",
       "caller_function": "conv_acs_avx512",
       "file": "src/viterbi/avx512_common.hpp",
@@ -788,6 +889,11 @@
       "name": "conv_acs_k7_u16_avx512",
       "public_roots": [
         "bobcat_viterbi_wava_decode"
+      ],
+      "required_controlling_predicates": [
+        "num_states == 64u",
+        "delta_out == nullptr",
+        "max_bm >= 0 && max_bm <= 6550"
       ],
       "required_guard_tokens": [
         "num_states == 64u",
@@ -802,13 +908,19 @@
           "3275",
           "3276",
           "6550",
-          "6551"
+          "6551",
+          "bobcat_viterbi_wava_decode",
+          "REQUIRE"
         ]
       },
       "wrapper_tables": {
         "src/viterbi/viterbi_kernels_avx512.cpp": "kViterbiAvx512",
         "src/viterbi/viterbi_kernels_avx512_gfni.cpp": "kViterbiAvx512Gfni"
-      }
+      },
+      "wrapper_tiers": [
+        "avx512",
+        "avx512_gfni"
+      ]
     },
     {
       "callee_function": "run_k128_osd2_rescue",
@@ -817,6 +929,9 @@
       "name": "vara_k128_affine_osd2_rescue",
       "public_roots": [
         "bobcat_vara_hf_decode"
+      ],
+      "required_controlling_predicates": [
+        "(dec_st == BOBCAT_ERR_UNCORRECTABLE || dec_st == BOBCAT_ERR_REJECTED_UNVERIFIED) && k == 128u"
       ],
       "required_guard_tokens": [
         "BOBCAT_ERR_UNCORRECTABLE",
@@ -828,7 +943,8 @@
         "required_tokens": [
           "1177u",
           "128u",
-          "bobcat_vara_hf_decode"
+          "bobcat_vara_hf_decode",
+          "CHECK"
         ]
       }
     }

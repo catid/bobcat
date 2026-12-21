@@ -293,8 +293,43 @@ int main() {
         }
     }
 
-    // 1c. S2BT-P0-01 / R2-P2-07: Sampled 32-vector CCSDS RS(255,223) cross-ISA encode parity + independent GF(2^8) dual-basis decode/syndrome round-trip oracle
+    // 1c. S2BT-P0-01 / R3-P2-07: Sampled 32-vector CCSDS RS(255,223) cross-ISA encode parity +
+    // independent rate-1/2 K=7 de-convolution & GF(2^8)/0x187 dual-basis 32-syndrome oracle
     {
+        auto ccsds_gf_mul = [](uint8_t a, uint8_t b) noexcept -> uint8_t {
+            uint8_t acc = 0u;
+            for (uint32_t i = 0u; i < 8u; ++i) {
+                if ((b & 1u) != 0u) acc ^= a;
+                const bool hi = (a & 0x80u) != 0u;
+                a = static_cast<uint8_t>(a << 1u);
+                if (hi) a ^= 0x87u; // CCSDS 131.0-B primitive polynomial x^8 + x^7 + x^2 + x + 1 (0x187)
+                b >>= 1u;
+            }
+            return acc;
+        };
+        auto ccsds_dual_to_conv = [](uint8_t x) noexcept -> uint8_t {
+            static constexpr uint64_t kDualToConv = 0x9460b3371c3edd9bULL;
+            uint32_t out = 0u;
+            for (uint32_t i = 0u; i < 8u; ++i) {
+                const uint32_t row = static_cast<uint32_t>((kDualToConv >> (56u - 8u * i)) & 0xFFu);
+                uint32_t v = static_cast<uint32_t>(x) & row;
+                v ^= v >> 4u; v ^= v >> 2u; v ^= v >> 1u;
+                out |= (v & 1u) << i;
+            }
+            return static_cast<uint8_t>(out);
+        };
+        uint8_t gf_exp[512]{};
+        uint8_t cur_a = 1u;
+        for (uint32_t e = 0u; e < 255u; ++e) {
+            gf_exp[e] = cur_a;
+            gf_exp[e + 255u] = cur_a;
+            cur_a = ccsds_gf_mul(cur_a, 2u);
+        }
+        auto bit_parity7 = [](uint32_t v) noexcept -> uint32_t {
+            v ^= v >> 4u; v ^= v >> 2u; v ^= v >> 1u;
+            return v & 1u;
+        };
+
         bobcat_viterbi_wava_params_t pcc{};
         pcc.constraint = 7u; pcc.data_bits = 2040u; pcc.g0 = 0x4fu; pcc.g1 = 0x6du; pcc.invert = 2u;
         pcc.termination = BOBCAT_ZERO_TAIL; pcc.puncture = 1ULL; pcc.period = 1u; pcc.list = 32u;
@@ -313,6 +348,36 @@ int main() {
             for (size_t k = 1u; k < num_ctx; ++k) {
                 REQUIRE(bobcat_viterbi_wava_encode(&ctxs[k], &pcc, { msg, 223u }, { ws, ws_bytes }, { coded_isa, 512u }) == BOBCAT_OK);
                 REQUIRE(memcmp(coded_ref, coded_isa, 512u) == 0);
+            }
+            // Independent rate-1/2 K=7 (0x4f, 0x6d, invert=2) de-convolution recovering the 255-byte dual-basis RS codeword
+            uint8_t rs_dual[255]{};
+            uint32_t reg = 0u;
+            for (uint32_t step = 0u; step < 2046u; ++step) {
+                const uint32_t y0 = get_bit_msb(coded_ref, 2u * step);
+                const uint32_t y1 = get_bit_msb(coded_ref, 2u * step + 1u);
+                // g0 = 0x4f = 0b1001111 -> bit 0 is input bit u, bits 1..6 are shift-register history
+                const uint32_t hist_par = bit_parity7((reg << 1u) & 0x4eu);
+                const uint32_t u = y0 ^ hist_par;
+                reg = ((reg << 1u) | u) & 0x7fu;
+                const uint32_t exp_y1 = bit_parity7(reg & 0x6du) ^ 1u; // invert=2 inverts C2
+                REQUIRE(y1 == exp_y1);
+                if (step < 2040u) {
+                    if (u != 0u) rs_dual[step >> 3u] |= static_cast<uint8_t>(1u << (7u - (step & 7u)));
+                } else {
+                    REQUIRE(u == 0u); // zero-tail termination bits
+                }
+            }
+            REQUIRE(memcmp(rs_dual, msg, 223u) == 0); // systematic message bytes intact
+            // Independent GF(2^8)/0x187 (fcr=112, prim=11) 32-syndrome check in conventional basis
+            uint8_t rs_conv[255]{};
+            for (uint32_t i = 0u; i < 255u; ++i) rs_conv[i] = ccsds_dual_to_conv(rs_dual[i]);
+            for (uint32_t j = 0u; j < 32u; ++j) {
+                const uint8_t root = gf_exp[(11u * (112u + j)) % 255u];
+                uint8_t syn = 0u;
+                for (uint32_t i = 0u; i < 255u; ++i) {
+                    syn = static_cast<uint8_t>(ccsds_gf_mul(syn, root) ^ rs_conv[i]);
+                }
+                REQUIRE(syn == 0u);
             }
             if (bv < 4u) {
                 for (uint32_t b = 0u; b < 4092u; ++b) {

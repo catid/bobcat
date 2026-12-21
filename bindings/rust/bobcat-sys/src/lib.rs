@@ -593,7 +593,7 @@ pub unsafe fn bobcat_context_init(
 /// # Safety
 /// Identical to C99 `bobcat_version_string`.
 #[inline]
-pub unsafe fn bobcat_version_string() -> *const c_char {
+pub unsafe extern "C" fn bobcat_version_string() -> *const c_char {
     enforce_abi_link_guard();
     unsafe { bobcat_version_string_raw() }
 }
@@ -603,7 +603,7 @@ pub unsafe fn bobcat_version_string() -> *const c_char {
 /// # Safety
 /// Identical to C99 `bobcat_abi_version`.
 #[inline]
-pub unsafe fn bobcat_abi_version() -> u32 {
+pub unsafe extern "C" fn bobcat_abi_version() -> u32 {
     enforce_abi_link_guard();
     unsafe { bobcat_abi_version_raw() }
 }
@@ -613,7 +613,7 @@ pub unsafe fn bobcat_abi_version() -> u32 {
 /// # Safety
 /// Identical to C99 `bobcat_status_string`.
 #[inline]
-pub unsafe fn bobcat_status_string(status: bobcat_status_t) -> *const c_char {
+pub unsafe extern "C" fn bobcat_status_string(status: bobcat_status_t) -> *const c_char {
     enforce_abi_link_guard();
     unsafe { bobcat_status_string_raw(status) }
 }
@@ -623,7 +623,7 @@ pub unsafe fn bobcat_status_string(status: bobcat_status_t) -> *const c_char {
 /// # Safety
 /// Identical to C99 `bobcat_isa_name`.
 #[inline]
-pub unsafe fn bobcat_isa_name(isa: bobcat_isa_t) -> *const c_char {
+pub unsafe extern "C" fn bobcat_isa_name(isa: bobcat_isa_t) -> *const c_char {
     enforce_abi_link_guard();
     unsafe { bobcat_isa_name_raw(isa) }
 }
@@ -633,7 +633,7 @@ pub unsafe fn bobcat_isa_name(isa: bobcat_isa_t) -> *const c_char {
 /// # Safety
 /// Identical to C99 `bobcat_detected_isa`.
 #[inline]
-pub unsafe fn bobcat_detected_isa() -> bobcat_isa_t {
+pub unsafe extern "C" fn bobcat_detected_isa() -> bobcat_isa_t {
     enforce_abi_link_guard();
     unsafe { bobcat_detected_isa_raw() }
 }
@@ -643,7 +643,7 @@ pub unsafe fn bobcat_detected_isa() -> bobcat_isa_t {
 /// # Safety
 /// Identical to C99 `bobcat_workspace_alignment`.
 #[inline]
-pub unsafe fn bobcat_workspace_alignment() -> usize {
+pub unsafe extern "C" fn bobcat_workspace_alignment() -> usize {
     enforce_abi_link_guard();
     unsafe { bobcat_workspace_alignment_raw() }
 }
@@ -654,7 +654,7 @@ pub unsafe fn bobcat_workspace_alignment() -> usize {
 /// # Safety
 /// `out` must point to a valid writable `bobcat_verify_policy_t` (`40 B`).
 #[inline]
-pub unsafe fn bobcat_verify_policy_init(out: *mut bobcat_verify_policy_t) -> bobcat_status_t {
+pub unsafe extern "C" fn bobcat_verify_policy_init(out: *mut bobcat_verify_policy_t) -> bobcat_status_t {
     enforce_abi_link_guard();
     unsafe { bobcat_verify_policy_init_raw(out) }
 }
@@ -664,7 +664,7 @@ pub unsafe fn bobcat_verify_policy_init(out: *mut bobcat_verify_policy_t) -> bob
 /// # Safety
 /// `spec` and `bytes` must satisfy the C99 `bobcat_plan_storage_bytes` contract.
 #[inline]
-pub unsafe fn bobcat_plan_storage_bytes(
+pub unsafe extern "C" fn bobcat_plan_storage_bytes(
     spec: *const bobcat_plan_spec_t,
     bytes: *mut usize,
 ) -> bobcat_status_t {

@@ -47,13 +47,29 @@ def resolve_csrc_root() -> pathlib.Path:
     raise FileNotFoundError("Could not locate Bobcat CMakeLists.txt (neither _csrc/ nor repo root)")
 
 
-def sanitize_flag_string(raw: str) -> str:
-    kept = []
-    for tok in shlex.split(raw):
+def _join_flags_for_platform(tokens: list[str], *, posix: bool) -> str:
+    if not tokens:
+        return ""
+    if posix:
+        return " ".join(shlex.quote(tok) for tok in tokens)
+    return subprocess.list2cmdline(tokens)
+
+
+def sanitize_flag_tokens(tokens: list[str]) -> list[str]:
+    kept: list[str] = []
+    for tok in tokens:
         if any(tok == p or tok.startswith(p + "=") for p in _BANNED_FLAG_PREFIXES):
             continue
         kept.append(tok)
-    return " ".join(kept)
+    return kept
+
+
+def sanitize_flag_string(raw: str, *, posix: bool | None = None) -> str:
+    use_posix = (os.name != "nt") if posix is None else posix
+    toks = shlex.split(raw, posix=use_posix)
+    if not use_posix:
+        toks = [t[1:-1] if len(t) >= 2 and t[0] == '"' and t[-1] == '"' else t for t in toks]
+    return _join_flags_for_platform(sanitize_flag_tokens(toks), posix=use_posix)
 
 
 def clean_cmake_env() -> dict[str, str]:
@@ -79,17 +95,78 @@ _KNOWN_COMPILER_LAUNCHERS = {
 }
 
 
+def _extract_compiler_binary(raw: str, *, posix: bool) -> str:
+    raw = raw.strip()
+    if not raw:
+        return ""
+    if pathlib.Path(raw).exists():
+        return raw
+    toks = shlex.split(raw, posix=posix)
+    if not posix:
+        toks = [t[1:-1] if len(t) >= 2 and t[0] == '"' and t[-1] == '"' else t for t in toks]
+    idx = 0
+    while idx < len(toks):
+        base = pathlib.Path(toks[idx]).name.lower()
+        if base.endswith(".exe"):
+            base = base[:-4]
+        if base in _KNOWN_COMPILER_LAUNCHERS:
+            idx += 1
+            if base == "env":
+                while idx < len(toks) and ("=" in toks[idx] and not toks[idx].startswith("-")):
+                    idx += 1
+            continue
+        return toks[idx]
+    return ""
+
+
+def resolve_windows_clang_cl(env: dict[str, str] | None = None) -> str:
+    """Resolve Windows compiler selection once for both CMake and setuptools.
+
+    - Explicitly rejects native MSVC cl.exe (never silently falls back to PATH clang-cl).
+    - Resolves explicit clang-cl in CC/CXX.
+    - Returns "" for non-MSVC toolchains (e.g. MinGW-w64 gcc/clang).
+    - Falls back to PATH clang-cl only when neither CC nor CXX was explicitly set.
+    """
+    src_env = os.environ if env is None else env
+    saw_explicit = False
+    for var in ("CC", "CXX"):
+        raw = src_env.get(var, "").strip()
+        if not raw:
+            continue
+        saw_explicit = True
+        cc_bin = _extract_compiler_binary(raw, posix=False)
+        base = pathlib.Path(cc_bin).name.lower()
+        if base in ("cl", "cl.exe"):
+            raise RuntimeError(
+                f"Explicit native MSVC {var}={raw!r} cannot enforce BOBCAT_1.0 per-TU ISA isolation "
+                "(-mno-sse/-mno-sse2 baseline). Use clang-cl or MinGW-w64 GCC/Clang."
+            )
+        if "clang-cl" in base:
+            found = shutil.which(cc_bin) or (cc_bin if pathlib.Path(cc_bin).is_file() else "")
+            if not found:
+                raise RuntimeError(f"Requested {var}={raw!r} (clang-cl) was not found on PATH or disk.")
+            return found
+    if saw_explicit:
+        return ""
+    return shutil.which("clang-cl") or ""
+
+
 def _split_compiler_env(
     env: dict[str, str],
     env_var: str,
     cmake_compiler_var: str,
     cmake_launcher_var: str,
     flags_env_var: str | None = None,
+    *,
+    posix: bool | None = None,
 ) -> list[str]:
     raw = env.get(env_var, "").strip()
     if not raw or pathlib.Path(raw).exists():
         return []
-    toks = shlex.split(raw, posix=(os.name != "nt"))
+    use_posix = (os.name != "nt") if posix is None else posix
+    toks = shlex.split(raw, posix=use_posix)
+    if not use_posix:
+        toks = [t[1:-1] if len(t) >= 2 and t[0] == '"' and t[-1] == '"' else t for t in toks]
     if len(toks) <= 1:
         return []
 
@@ -123,7 +200,8 @@ def _split_compiler_env(
     if launchers:
         defs.append(f"-D{cmake_launcher_var}=" + ";".join(launchers))
     if extra_args:
-        cleaned_extra = sanitize_flag_string(" ".join(extra_args))
+        cleaned_toks = sanitize_flag_tokens(extra_args)
+        cleaned_extra = _join_flags_for_platform(cleaned_toks, posix=use_posix)
         if cleaned_extra:
             target_flags_var = flags_env_var or ("CFLAGS" if env_var == "CC" else "CXXFLAGS")
             prev = env.get(target_flags_var, "").strip()
@@ -193,23 +271,59 @@ def build_shared_lib(
     bdir.mkdir(parents=True, exist_ok=True)
     odir.mkdir(parents=True, exist_ok=True)
 
+    import hashlib
+    import json
+
     env = clean_cmake_env()
     extra_cmake_defs: list[str] = []
+    win_clang_cl = resolve_windows_clang_cl(env) if os.name == "nt" else ""
     extra_cmake_defs.extend(_split_compiler_env(env, "CC", "CMAKE_C_COMPILER", "CMAKE_C_COMPILER_LAUNCHER"))
     extra_cmake_defs.extend(_split_compiler_env(env, "CXX", "CMAKE_CXX_COMPILER", "CMAKE_CXX_COMPILER_LAUNCHER"))
 
-    if os.name == "nt" and "CC" not in env and "CXX" not in env and not extra_cmake_defs:
-        clang_cl = shutil.which("clang-cl")
-        if clang_cl and not (bdir / "CMakeCache.txt").exists():
-            if shutil.which("ninja"):
-                extra_cmake_defs.extend([
-                    "-G",
-                    "Ninja",
-                    f"-DCMAKE_C_COMPILER={clang_cl}",
-                    f"-DCMAKE_CXX_COMPILER={clang_cl}",
-                ])
-            elif "CMAKE_GENERATOR" not in env:
-                extra_cmake_defs.extend(["-T", "ClangCL"])
+    if os.name == "nt" and win_clang_cl:
+        gen_env = env.get("CMAKE_GENERATOR", "")
+        use_ninja = bool(shutil.which("ninja")) and (not gen_env or gen_env.lower() == "ninja")
+        if use_ninja:
+            if not gen_env:
+                extra_cmake_defs.extend(["-G", "Ninja"])
+            if not any(d.startswith("-DCMAKE_C_COMPILER=") for d in extra_cmake_defs):
+                extra_cmake_defs.append(f"-DCMAKE_C_COMPILER={win_clang_cl}")
+            if not any(d.startswith("-DCMAKE_CXX_COMPILER=") for d in extra_cmake_defs):
+                extra_cmake_defs.append(f"-DCMAKE_CXX_COMPILER={win_clang_cl}")
+            env.pop("CC", None)
+            env.pop("CXX", None)
+        else:
+            # Visual Studio generators ignore CC/CXX and require -T ClangCL.
+            extra_cmake_defs = [
+                d for d in extra_cmake_defs
+                if not d.startswith("-DCMAKE_C_COMPILER=") and not d.startswith("-DCMAKE_CXX_COMPILER=")
+            ]
+            env.pop("CC", None)
+            env.pop("CXX", None)
+            extra_cmake_defs.extend(["-T", "ClangCL"])
+
+    # R3-P2-13: Invalidate stale CMake cache whenever compiler, launcher, generator, or flag env changes.
+    cfg_sig_payload = json.dumps(
+        {
+            "root": str(root),
+            "defs": extra_cmake_defs,
+            "CC": env.get("CC", ""),
+            "CXX": env.get("CXX", ""),
+            "CFLAGS": env.get("CFLAGS", ""),
+            "CXXFLAGS": env.get("CXXFLAGS", ""),
+            "LDFLAGS": env.get("LDFLAGS", ""),
+            "CMAKE_GENERATOR": env.get("CMAKE_GENERATOR", ""),
+        },
+        sort_keys=True,
+    ).encode("utf-8")
+    cfg_sig = hashlib.sha256(cfg_sig_payload).hexdigest()
+    sig_file = bdir / ".bobcat_cfg_sig"
+    cache_file = bdir / "CMakeCache.txt"
+    if cache_file.exists():
+        prev_sig = sig_file.read_text(encoding="utf-8").strip() if sig_file.is_file() else ""
+        if prev_sig != cfg_sig:
+            cache_file.unlink(missing_ok=True)
+            shutil.rmtree(bdir / "CMakeFiles", ignore_errors=True)
 
     cfg_cmd = [
         "cmake",
@@ -223,6 +337,7 @@ def build_shared_lib(
         *extra_cmake_defs,
     ]
     subprocess.run(cfg_cmd, env=env, check=True)
+    sig_file.write_text(cfg_sig + "\n", encoding="utf-8")
 
     jobs = env.get("CMAKE_BUILD_PARALLEL_LEVEL")
     if not jobs:

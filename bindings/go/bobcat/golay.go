@@ -243,12 +243,15 @@ func (c *Context) GolayShortDecodeSoft(
 		return SoftResult{}, gErr
 	}
 	dataBuf, dataCount, dataWidth, err := rx.Data.sliceForCgo()
-	if err != nil || int(dataCount) != reqBits {
+	if err != nil {
+		return SoftResult{}, err
+	}
+	if int(dataCount) != reqBits {
 		return SoftResult{}, ErrInvalidArg
 	}
 	refBuf, refCount, refWidth, err := rx.Reference.sliceForCgo()
 	if err != nil {
-		return SoftResult{}, ErrInvalidArg
+		return SoftResult{}, err
 	}
 	if len(data) < reqData {
 		return SoftResult{}, ErrBufferTooSmall
@@ -365,12 +368,15 @@ func (c *Context) ShortDecodeBatch(
 		return ShortBatchResult{}, gErr
 	}
 	dataBuf, dataCount, dataWidth, err := rx.Data.sliceForCgo()
-	if err != nil || uint64(dataCount) != uint64(looks)*uint64(reqBits) {
+	if err != nil {
+		return ShortBatchResult{}, err
+	}
+	if uint64(dataCount) != uint64(looks)*uint64(reqBits) {
 		return ShortBatchResult{}, ErrInvalidArg
 	}
 	refBuf, refCount, refWidth, err := rx.Reference.sliceForCgo()
 	if err != nil {
-		return ShortBatchResult{}, ErrInvalidArg
+		return ShortBatchResult{}, err
 	}
 	if len(data) < reqData {
 		return ShortBatchResult{}, ErrBufferTooSmall

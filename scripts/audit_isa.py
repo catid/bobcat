@@ -14,7 +14,7 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
-from typing import Dict, FrozenSet, Iterable, List, Optional, Sequence, Set, Tuple
+from typing import Any, Dict, FrozenSet, Iterable, List, Optional, Sequence, Set, Tuple
 
 # ============================================================================
 # 1. Frozen 60-Symbol BOBCAT_1.0 C99 ABI Manifest (Zero Drift Allowed)
@@ -2368,7 +2368,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     so_path: Optional[Path] = args.shared_lib
 
     if build_dir is not None:
-        exp_objs, obj_flags, cc_errs = audit_compile_commands(build_dir)
+        exp_objs, obj_flags, cc_errs = audit_compile_commands(build_dir, repo_root=args.source_dir)
         errs.extend(cc_errs)
         verified_cc = not cc_errs
         n_b, objs_by_tier, tier_flags, obj_errs = audit_objects(

@@ -958,24 +958,63 @@ int main() {
             /* Wrong rx_batch length must fail closed without OOB */
             CHECK(rs_plan.decode_soft_batch(std::span<const bobcat_rx_t>(rxs, 1u), ws_c, std::span<uint8_t>(rsdec, 88u), std::span<bobcat_soft_result_t>(sreps, 2u)) == BOBCAT_ERR_INVALID_ARG);
 
-            /* R2-P1-01: Nested RS1B soft LLR aliasing workspace prefix must NOT zero workspace bytes before returning OVERLAP! */
-            uint8_t ws_alias_snap[16]{};
-            memset(ws_c.rw().data, 0x7Eu, 16u);
-            memcpy(ws_alias_snap, ws_c.rw().data, 16u);
+            /* R2-P1-01 / R3-P2-05: Nested RS1B soft LLR aliasing workspace must preserve ALL 704 aliased bytes! */
+            uint8_t ws_alias_snap[704]{};
+            for (size_t i = 0u; i < sizeof(ws_alias_snap); ++i) {
+                static_cast<uint8_t *>(ws_c.rw().data)[i] = static_cast<uint8_t>((i * 37u + 0x7Eu) & 0xFFu);
+            }
+            memcpy(ws_alias_snap, ws_c.rw().data, sizeof(ws_alias_snap));
             bobcat_rx_t rx_alias[2] = {
                 { &rpol, { ws_c.rw().data, 352u, 16u }, { ref128, 32u, 16u } },
                 { &rpol, { rllr[1], 352u, 16u }, { ref128, 32u, 16u } }
             };
             CHECK(rs_plan.decode_soft_batch(std::span<const bobcat_rx_t>(rx_alias, 2u), ws_c, std::span<uint8_t>(rsdec, 88u), std::span<bobcat_soft_result_t>(sreps, 2u)) == BOBCAT_ERR_OVERLAP);
-            CHECK(memcmp(ws_c.rw().data, ws_alias_snap, 16u) == 0);
+            CHECK(memcmp(ws_c.rw().data, ws_alias_snap, sizeof(ws_alias_snap)) == 0);
 
-            /* R1-P1-08 & R2-P1-02: Stale workspace diagnostics cleared on bobcat_verify AND planned RS1B invalid erasure / VARA early error! */
+            /* R1-P1-08, R2-P1-02, R3-P1-01 & R3-P1-02: Diagnostic lifetime across RS1B soft invalid erasures, hard decode & planned VARA! */
             rpol.odds_bits = 30u;
             CHECK(rs_plan.decode_soft_batch(std::span<const bobcat_rx_t>(rxs, 2u), ws_c, std::span<uint8_t>(rsdec, 88u), std::span<bobcat_soft_result_t>(sreps, 2u)) == BOBCAT_ERR_REJECTED_UNVERIFIED);
-            bobcat_soft_result_t sdiag{};
-            CHECK(bobcat_workspace_soft_diag(ws_c.ro(), &sdiag) == BOBCAT_OK);
+            bobcat_soft_result_t sdiag{}, sdiag_before{};
+            CHECK(bobcat_workspace_soft_diag(ws_c.ro(), &sdiag_before) == BOBCAT_OK);
+
+            /* R3-P1-01: Invalid RS1B soft erasure mask (0x42 in GMD & 0-bit mask in BIT_ERASURES) returns INVALID_ARG WITHOUT clobbering workspace diag! */
             uint8_t bad_er[88]{};
             bad_er[5] = 0x42u;
+            CHECK(bobcat_rs1b_decode_soft(ctmp.raw(), &prs, rxs, 2u, { bad_er, 88u }, ws_c.rw(), { rsdec, 88u }, sreps, 2u) == BOBCAT_ERR_INVALID_ARG);
+            CHECK(bobcat_workspace_soft_diag(ws_c.ro(), &sdiag) == BOBCAT_OK && memcmp(&sdiag, &sdiag_before, sizeof(sdiag)) == 0);
+            bobcat_rs1b_params_t rsp_bit{ 155u, 125u, 0x11Du, 1u, 1u, BOBCAT_BASIS_POLY, BOBCAT_RS_BIT_ERASURES };
+            uint8_t zero_er[155]{}, out155[155]{};
+            int16_t llr155[155 * 8]{};
+            bobcat_rx_t rx155{ &rpol, { llr155, 155u * 8u, 16u }, { ref128, 32u, 16u } };
+            CHECK(bobcat_rs1b_decode_soft(ctmp.raw(), &rsp_bit, &rx155, 1u, { zero_er, 155u }, ws_c.rw(), { out155, 155u }, &sreps[0], 1u) == BOBCAT_ERR_INVALID_ARG);
+            CHECK(bobcat_workspace_soft_diag(ws_c.ro(), &sdiag) == BOBCAT_OK && memcmp(&sdiag, &sdiag_before, sizeof(sdiag)) == 0);
+
+            /* R3-P1-02: Planned VARA-HF decode checks overlap before workspace diag clear, and clears diag on semantic INVALID_ARG (255 != 256 obs)! */
+            {
+                bobcat_vara_hf_params_t vp_pl{ 128u, BOBCAT_RATE_1_2, BOBCAT_CONTROL_WAVA, 0x1122u, 0x3344u };
+                const bobcat_plan_spec_t vspec = bobcat_plan_for_vara_hf(&vp_pl);
+                size_t vp_bytes = 0u;
+                CHECK(bobcat_plan_storage_bytes(&vspec, &vp_bytes) == BOBCAT_OK);
+                alignas(64) uint8_t vp_mem[4096]{};
+                CHECK(vp_bytes <= sizeof(vp_mem));
+                const bobcat_plan_t *vplan = nullptr;
+                CHECK(bobcat_plan_init(ctmp.raw(), &vspec, { vp_mem, vp_bytes }, &vplan) == BOBCAT_OK && vplan != nullptr);
+                bobcat_verify_policy_t vpol_pl = bobcat::default_verify_policy();
+                int16_t vllr256[256]{};
+                bobcat_rx_t vrx_bad{ &vpol_pl, { vllr256, 255u, 16u }, { ref128, 32u, 16u } };
+                uint8_t vout6[6]{};
+                bobcat_soft_result_t vrep_pl{};
+                // Overlap between output and workspace must return OVERLAP without clobbering workspace diag
+                CHECK(bobcat_plan_decode_soft(vplan, &vrx_bad, { nullptr, 0u }, ws_c.rw(), { ws_c.rw().data, 6u }, &vrep_pl, 1u) == BOBCAT_ERR_OVERLAP);
+                CHECK(bobcat_workspace_soft_diag(ws_c.ro(), &sdiag) == BOBCAT_OK && memcmp(&sdiag, &sdiag_before, sizeof(sdiag)) == 0);
+                // Non-overlapping semantic INVALID_ARG (255 != 256 obs) MUST clear stale workspace diag
+                CHECK(bobcat_plan_decode_soft(vplan, &vrx_bad, { nullptr, 0u }, ws_c.rw(), { vout6, 6u }, &vrep_pl, 1u) == BOBCAT_ERR_INVALID_ARG);
+                CHECK(bobcat_workspace_soft_diag(ws_c.ro(), &sdiag) == BOBCAT_ERR_BAD_STATE);
+            }
+
+            /* Re-seed stale diag then verify hard RS1B invalid erasure clears it */
+            CHECK(rs_plan.decode_soft_batch(std::span<const bobcat_rx_t>(rxs, 2u), ws_c, std::span<uint8_t>(rsdec, 88u), std::span<bobcat_soft_result_t>(sreps, 2u)) == BOBCAT_ERR_REJECTED_UNVERIFIED);
+            CHECK(bobcat_workspace_soft_diag(ws_c.ro(), &sdiag) == BOBCAT_OK);
             CHECK(rs_plan.decode_batch(std::span<const uint8_t>(rcw, 88u), ws_c, std::span<uint8_t>(rhdec, 88u), std::span<bobcat_hard_result_t>(hreps, 2u), std::span<const uint8_t>(bad_er, 88u)) == BOBCAT_ERR_INVALID_ARG);
             CHECK(bobcat_workspace_soft_diag(ws_c.ro(), &sdiag) == BOBCAT_ERR_BAD_STATE);
 
@@ -1021,14 +1060,16 @@ int main() {
             CHECK(bobcat_plan_init(&ctx_auto, &cspec_ov, { overlap_buf, sizeof(overlap_buf) }, &bad_p) == BOBCAT_ERR_OVERLAP && bad_p == nullptr);
             CHECK(memcmp(overlap_buf, overlap_snap, sizeof(overlap_buf)) == 0);
 
-            /* Invalid arenas: undersized, misaligned, overlapping out_plan */
+            /* Invalid arenas: undersized, misaligned, overlapping out_plan (R3-P2-05: check ALL bytes!) */
             alignas(64) uint8_t pbuf[16384];
+            alignas(64) uint8_t pbuf_snap[16384];
             CHECK(pbytes <= sizeof(pbuf));
             memset(pbuf, 0xA5, sizeof(pbuf));
+            memcpy(pbuf_snap, pbuf, sizeof(pbuf));
             CHECK(bobcat_plan_init(&ctx_auto, &cspec, { pbuf, pbytes - 1u }, &bad_p) == BOBCAT_ERR_WORKSPACE_TOO_SMALL);
             CHECK(bobcat_plan_init(&ctx_auto, &cspec, { pbuf + 1u, pbytes }, &bad_p) == BOBCAT_ERR_UNALIGNED_WORKSPACE);
             CHECK(bobcat_plan_init(&ctx_auto, &cspec, { pbuf, pbytes }, reinterpret_cast<const bobcat_plan_t **>(pbuf)) == BOBCAT_ERR_OVERLAP);
-            for (size_t i = 0u; i < 64u; ++i) CHECK(pbuf[i] == 0xA5u);
+            CHECK(memcmp(pbuf, pbuf_snap, sizeof(pbuf)) == 0);
 
             /* Registered OSD_CUSTOM_16_4_O0_B2_L1 cell via Plan TAIL_CELL (R1-P1-03) */
             bobcat_verify_policy_t cpol{};

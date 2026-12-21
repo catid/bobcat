@@ -434,11 +434,6 @@ const EMPTY_RAW_RX: sys::bobcat_rx_t = sys::bobcat_rx_t {
     },
 };
 
-/// Reusable 64-byte-aligned disposable workspace for zero-allocation steady-state calls.
-///
-/// Implements [`Send`] and intentionally does **not** implement [`Sync`]; use distinct
-/// workspaces per concurrent thread. RS1B multi-word soft descriptor staging is allocated
-/// lazily on first multi-word RS1B soft decode or explicitly via [`Workspace::reserve_rs1b_rx`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum DiagKind {
     None,
@@ -446,6 +441,11 @@ enum DiagKind {
     Hard,
 }
 
+/// Reusable 64-byte-aligned disposable workspace for zero-allocation steady-state calls.
+///
+/// Implements [`Send`] and intentionally does **not** implement [`Sync`]; use distinct
+/// workspaces per concurrent thread. RS1B multi-word soft descriptor staging is allocated
+/// lazily on first multi-word RS1B soft decode or explicitly via [`Workspace::reserve_rs1b_rx`].
 pub struct Workspace {
     buf: AlignedBuf,
     rx_scratch: Option<Box<[sys::bobcat_rx_t]>>,

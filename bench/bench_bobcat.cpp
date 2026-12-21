@@ -2096,13 +2096,23 @@ static void run_latency_cell(
     size_t out_len,
     bool enforce_zero_alloc,
     JobFn &&job_fn,
-    const std::function<std::string()> &ext_prov_fn = {}) {
+    const std::function<std::string()> &ext_prov_fn = {},
+    const std::function<std::string()> &ext_in_fn = {}) {
+    (void)enforce_zero_alloc; // R3-P1-12: Zero-alloc trapping is unconditional on all timed loops
+    // R3-P1-14: Snapshot every consumed input BEFORE warmup and verify post-measurement immutability
+    const std::string pre_in_hash = sha256_bytes_hex(in_ptr, in_len);
+    const std::string pre_ext_in_hash = ext_in_fn ? ext_in_fn() : std::string();
+
     const uint32_t warmup = std::max(4u, batches_per_rep / 4u);
     for (uint32_t w = 0u; w < warmup; ++w) {
         job_fn();
     }
 
     const std::string in_hash = sha256_bytes_hex(in_ptr, in_len);
+    BENCH_CHECK(in_hash == pre_in_hash);
+    if (ext_in_fn) {
+        BENCH_CHECK(ext_in_fn() == pre_ext_in_hash);
+    }
     const std::string warmup_out_hash = sha256_bytes_hex(out_ptr, out_len);
     const std::string warmup_ext_hash = ext_prov_fn ? ext_prov_fn() : std::string();
 
@@ -2110,25 +2120,15 @@ static void run_latency_cell(
     if (cfg.legacy_v100_bench) {
         std::array<uint64_t, 25> sub_ns_per_job{};
         const uint32_t sub_iters = std::max(1u, batches_per_rep / 8u);
-        if (enforce_zero_alloc) {
-            AllocTrapScope leg_trap;
-            for (size_t s = 0u; s < sub_ns_per_job.size(); ++s) {
-                const uint64_t t0 = now_monotonic_ns();
-                for (uint32_t i = 0u; i < sub_iters; ++i) job_fn();
-                const uint64_t t1 = now_monotonic_ns();
-                const uint64_t total_jobs = static_cast<uint64_t>(sub_iters) * batch;
-                sub_ns_per_job[s] = std::max<uint64_t>(1u, (t1 > t0 ? (t1 - t0) : 1u) / total_jobs);
-            }
-            BENCH_CHECK(leg_trap.stop_and_read() == 0ULL);
-        } else {
-            for (size_t s = 0u; s < sub_ns_per_job.size(); ++s) {
-                const uint64_t t0 = now_monotonic_ns();
-                for (uint32_t i = 0u; i < sub_iters; ++i) job_fn();
-                const uint64_t t1 = now_monotonic_ns();
-                const uint64_t total_jobs = static_cast<uint64_t>(sub_iters) * batch;
-                sub_ns_per_job[s] = std::max<uint64_t>(1u, (t1 > t0 ? (t1 - t0) : 1u) / total_jobs);
-            }
+        AllocTrapScope leg_trap;
+        for (size_t s = 0u; s < sub_ns_per_job.size(); ++s) {
+            const uint64_t t0 = now_monotonic_ns();
+            for (uint32_t i = 0u; i < sub_iters; ++i) job_fn();
+            const uint64_t t1 = now_monotonic_ns();
+            const uint64_t total_jobs = static_cast<uint64_t>(sub_iters) * batch;
+            sub_ns_per_job[s] = std::max<uint64_t>(1u, (t1 > t0 ? (t1 - t0) : 1u) / total_jobs);
         }
+        BENCH_CHECK(leg_trap.stop_and_read() == 0ULL);
         std::sort(sub_ns_per_job.begin(), sub_ns_per_job.end());
         legacy_sampled_p99 = sub_ns_per_job[24];
     }
@@ -2141,27 +2141,16 @@ static void run_latency_cell(
         const uint64_t tsc_ovh = measure_tsc_overhead_cycles();
         const size_t n_single = cfg.smoke ? 128u : 512u;
         std::vector<uint64_t> single_cyc(n_single);
-        if (enforce_zero_alloc) {
-            AllocTrapScope p99_trap;
-            for (size_t s = 0u; s < n_single; ++s) {
-                const uint64_t c0 = read_hw_cycles();
-                job_fn();
-                const uint64_t c1 = read_hw_cycles_end();
-                const uint64_t raw = (c1 > c0) ? (c1 - c0) : 1ULL;
-                const uint64_t net = (raw > tsc_ovh) ? (raw - tsc_ovh) : 1ULL;
-                single_cyc[s] = std::max<uint64_t>(1ULL, net / batch);
-            }
-            BENCH_CHECK(p99_trap.stop_and_read() == 0ULL);
-        } else {
-            for (size_t s = 0u; s < n_single; ++s) {
-                const uint64_t c0 = read_hw_cycles();
-                job_fn();
-                const uint64_t c1 = read_hw_cycles_end();
-                const uint64_t raw = (c1 > c0) ? (c1 - c0) : 1ULL;
-                const uint64_t net = (raw > tsc_ovh) ? (raw - tsc_ovh) : 1ULL;
-                single_cyc[s] = std::max<uint64_t>(1ULL, net / batch);
-            }
+        AllocTrapScope p99_trap;
+        for (size_t s = 0u; s < n_single; ++s) {
+            const uint64_t c0 = read_hw_cycles();
+            job_fn();
+            const uint64_t c1 = read_hw_cycles_end();
+            const uint64_t raw = (c1 > c0) ? (c1 - c0) : 1ULL;
+            const uint64_t net = (raw > tsc_ovh) ? (raw - tsc_ovh) : 1ULL;
+            single_cyc[s] = std::max<uint64_t>(1ULL, net / batch);
         }
+        BENCH_CHECK(p99_trap.stop_and_read() == 0ULL);
         std::sort(single_cyc.begin(), single_cyc.end());
         p99_single_cyc = single_cyc[(n_single * 99u) / 100u];
     }
@@ -2177,7 +2166,7 @@ static void run_latency_cell(
         const uint64_t sw0 = read_ctxt_switches();
 
         uint64_t t0 = 0ULL, t1 = 0ULL, c0 = 0ULL, c1 = 0ULL;
-        if (enforce_zero_alloc) {
+        {
             AllocTrapScope trap;
             t0 = now_monotonic_ns();
             c0 = read_hw_cycles();
@@ -2188,14 +2177,6 @@ static void run_latency_cell(
             t1 = now_monotonic_ns();
             const uint64_t alloc_hits = trap.stop_and_read();
             BENCH_CHECK(alloc_hits == 0ULL);
-        } else {
-            t0 = now_monotonic_ns();
-            c0 = read_hw_cycles();
-            for (uint32_t i = 0u; i < batches_per_rep; ++i) {
-                job_fn();
-            }
-            c1 = cfg.legacy_v100_bench ? read_hw_cycles() : read_hw_cycles_end();
-            t1 = now_monotonic_ns();
         }
 
         const uint64_t sw1 = read_ctxt_switches();
@@ -2253,6 +2234,9 @@ static void run_latency_cell(
         BENCH_CHECK(measured_out_hash == warmup_out_hash);
         if (ext_prov_fn) {
             BENCH_CHECK(ext_prov_fn() == warmup_ext_hash);
+        }
+        if (ext_in_fn) {
+            BENCH_CHECK(ext_in_fn() == pre_ext_in_hash);
         }
         rec.input_hash = post_in_hash;
         rec.output_hash = measured_out_hash;
@@ -2568,6 +2552,11 @@ int main(int argc, char **argv) {
                          64u * 64u, sizeof(vr), reps, 600u * scale,
                          cands64, sizeof(cands64), &vr, sizeof(vr), true, [&]() {
             BENCH_CHECK(bobcat_verify(&ctx_auto, &pol, &ev64, cands64, 64u, ws.rw(vws), &vr) == BOBCAT_OK);
+        }, {}, [&]() {
+            Sha256 eh;
+            eh.update(&ev64, sizeof(ev64));
+            eh.update(&pol, sizeof(pol));
+            return eh.hex();
         });
         int64_t ref_odds = 0;
         run_latency_cell(cfg, latency_rows, "A_verify_64cand_analytic", "L_verify_64_analytic",
@@ -2645,7 +2634,7 @@ int main(int argc, char **argv) {
             run_latency_cell(cfg, latency_rows, rc.cell_b1, rc.pair_b1,
                              "ref_rs_bm_scalar", "Scalar", "Scalar", "A", rc.profile, 1u,
                              rc.n * 8u, rc.n, reps, 80u * scale,
-                             rx64.data(), rc.n, ref_out64.data(), rc.n, false, [&]() {
+                             rx64.data(), rc.n, ref_out64.data(), rc.n, true, [&]() {
                 BENCH_CHECK(ref_rs.decode_hard(rx64.data(), ref_out64.data()));
             });
 
@@ -2661,7 +2650,7 @@ int main(int argc, char **argv) {
             run_latency_cell(cfg, latency_rows, rc.cell_b64, rc.pair_b64,
                              "ref_rs_bm_scalar", "Scalar", "Scalar", "A", rc.profile, 64u,
                              rc.n * 8u, rc.n, reps, 4u * scale,
-                             rx64.data(), rx64.size(), ref_out64.data(), ref_out64.size(), false, [&]() {
+                             rx64.data(), rx64.size(), ref_out64.data(), ref_out64.size(), true, [&]() {
                 for (uint32_t w = 0u; w < 64u; ++w) {
                     BENCH_CHECK(ref_rs.decode_hard(rx64.data() + static_cast<size_t>(w) * rc.n,
                                                    ref_out64.data() + static_cast<size_t>(w) * rc.n));
@@ -2702,7 +2691,7 @@ int main(int argc, char **argv) {
             run_latency_cell(cfg, latency_rows, "A_rs1b_cimbar_155_125_clean_b1", "L_rs_155_clean_b1",
                              "ref_rs_bm_scalar", "Scalar", "Scalar", "A", "rs_155_125_clean", 1u,
                              155u * 8u, 155u, reps, 120u * scale,
-                             cw155_64.data(), 155u, ref155_64.data(), 155u, false, [&]() {
+                             cw155_64.data(), 155u, ref155_64.data(), 155u, true, [&]() {
                 BENCH_CHECK(ref_rs155.decode_hard(cw155_64.data(), ref155_64.data()));
             });
 
@@ -2718,7 +2707,7 @@ int main(int argc, char **argv) {
             run_latency_cell(cfg, latency_rows, "A_rs1b_cimbar_155_125_clean_b64", "L_rs_155_clean_b64",
                              "ref_rs_bm_scalar", "Scalar", "Scalar", "A", "rs_155_125_clean", 64u,
                              155u * 8u, 155u, reps, 8u * scale,
-                             cw155_64.data(), cw155_64.size(), ref155_64.data(), ref155_64.size(), false, [&]() {
+                             cw155_64.data(), cw155_64.size(), ref155_64.data(), ref155_64.size(), true, [&]() {
                 for (uint32_t w = 0u; w < 64u; ++w) {
                     BENCH_CHECK(ref_rs155.decode_hard(cw155_64.data() + static_cast<size_t>(w) * 155u,
                                                       ref155_64.data() + static_cast<size_t>(w) * 155u));
@@ -2762,7 +2751,7 @@ int main(int argc, char **argv) {
             run_latency_cell(cfg, latency_rows, "A_rs1b_soft_cimbar_155_125", "L_rs_soft_155",
                              "ref_rs_chase64_scalar", "Scalar", "Scalar", "A", "rs_chase64_155_125_12weakbits", 1u,
                              155u * 8u, 155u, reps, 4u * scale,
-                             llrs155, sizeof(llrs155), ref_s155, sizeof(ref_s155), false, [&]() {
+                             llrs155, sizeof(llrs155), ref_s155, sizeof(ref_s155), true, [&]() {
                 BENCH_CHECK(ref_rs155.decode_chase64(llrs155, ref_s155));
             });
         }
@@ -2814,7 +2803,7 @@ int main(int argc, char **argv) {
         run_latency_cell(cfg, latency_rows, "A_rs1b_soft_qr_44_28", "L_rs_soft_44",
                          "ref_rs_chase64_scalar", "Scalar", "Scalar", "A", "rs_chase64_44_28", 1u,
                          44u * 8u, 44u, reps, 8u * scale,
-                         llrs44, sizeof(llrs44), ref44, sizeof(ref44), false, [&]() {
+                         llrs44, sizeof(llrs44), ref44, sizeof(ref44), true, [&]() {
             BENCH_CHECK(ref_rs44.decode_chase64(llrs44, ref44));
         });
 
@@ -2875,7 +2864,7 @@ int main(int argc, char **argv) {
                          gllrs, sizeof(gllrs), gout, sizeof(gout), true, [&]() {
             BENCH_CHECK(bobcat_golay_short_decode_soft(&ctx_auto, &p_m17, &grx, ws.rw(gws),
                                                        { gout, 2u }, &rep_s) == BOBCAT_OK);
-        });
+        }, {}, [&]() { return sha256_bytes_hex(gref_hold, sizeof(gref_hold)); });
         run_latency_cell(cfg, latency_rows, "A_golay_m17_soft_ml", "L_golay_m17",
                          "ref_golay_ml4096_scalar", "Scalar", "Scalar", "A", "m17_golay_turyn_ml", 1u,
                          24u, 2u, reps, 20u * scale,
@@ -2964,7 +2953,7 @@ int main(int argc, char **argv) {
                          lk7.data(), lk7.size() * 2u, ok7, sizeof(ok7), true, [&]() {
             BENCH_CHECK(bobcat_viterbi_wava_decode(&ctx_auto, &pk7, &rx_k7, ws.rw(wk7),
                                                    { ok7, 128u }, &rep) == BOBCAT_OK);
-        });
+        }, {}, [&]() { return sha256_bytes_hex(ref_hold, sizeof(ref_hold)); });
         run_latency_cell(cfg, latency_rows, "A_viterbi_k7_1024_l1", "L_viterbi_k7",
                          "ref_viterbi_k7_scalar", "Scalar", "Scalar", "A", "viterbi_k7_1024", 1u,
                          2060u, 128u, reps, 6u * scale,
@@ -3000,11 +2989,11 @@ int main(int argc, char **argv) {
                          lk9, sizeof(lk9), ok9, sizeof(ok9), true, [&]() {
             BENCH_CHECK(bobcat_viterbi_wava_decode(&ctx_auto, &pk9, &rx_k9, ws.rw(wk9),
                                                    { ok9, 8u }, &rep) == BOBCAT_OK);
-        });
+        }, {}, [&]() { return sha256_bytes_hex(ref_hold, sizeof(ref_hold)); });
         run_latency_cell(cfg, latency_rows, "A_wava_k9_64_4pass", "L_wava_k9",
                          "ref_wava_k9_scalar", "Scalar", "Scalar", "A", "wava_k9_64", 1u,
                          128u, 8u, reps, 8u * scale,
-                         lk9, sizeof(lk9), ok9_ref, sizeof(ok9_ref), false, [&]() {
+                         lk9, sizeof(lk9), ok9_ref, sizeof(ok9_ref), true, [&]() {
             ref_viterbi_rate12_scalar(9u, 64u, 0x1afu, 0x11du, true, false, lk9, ok9_ref);
         });
         BENCH_CHECK(std::memcmp(ok9_ref, mk9, 8u) == 0);
@@ -3042,11 +3031,11 @@ int main(int argc, char **argv) {
                          l_fm0, sizeof(l_fm0), oml, sizeof(oml), true, [&]() {
             BENCH_CHECK(bobcat_mlse_decode(&ctx_auto, &pml, &rx_ml, ws.rw(wml),
                                            { oml, 16u }, &rep) == BOBCAT_OK);
-        });
+        }, {}, [&]() { return sha256_bytes_hex(ref_hold, sizeof(ref_hold)); });
         run_latency_cell(cfg, latency_rows, "A_mlse_fm0_128", "L_mlse_fm0",
                          "ref_mlse_fm0_scalar", "Scalar", "Scalar", "A", "mlse_fm0_128", 1u,
                          256u, 16u, reps, 60u * scale,
-                         l_fm0, sizeof(l_fm0), oml_ref, sizeof(oml_ref), false, [&]() {
+                         l_fm0, sizeof(l_fm0), oml_ref, sizeof(oml_ref), true, [&]() {
             ref_mlse_fm0_scalar(&pol_mlse, l_fm0, 128u, pml.last_level, oml_ref);
         });
 
@@ -3075,7 +3064,7 @@ int main(int argc, char **argv) {
         run_latency_cell(cfg, latency_rows, "A_osd_ebch128_ord2", "L_osd_ebch128_o2",
                          "ref_osd_ebch128_scalar", "Scalar", "Scalar", "A", "ebch128_osd2", 1u,
                          128u, 8u, reps, 4u * scale,
-                         l_ebch, sizeof(l_ebch), o_ebch_ref, sizeof(o_ebch_ref), false, [&]() {
+                         l_ebch, sizeof(l_ebch), o_ebch_ref, sizeof(o_ebch_ref), true, [&]() {
             code_ebch128.decode_osd_scalar(l_ebch, 2u, o_ebch_ref);
         });
         BENCH_CHECK(std::memcmp(o_ebch_ref, m_ebch, 8u) == 0);
@@ -3534,7 +3523,7 @@ int main(int argc, char **argv) {
             run_latency_cell(cfg, latency_rows, "K_osd_qr1h_ord2", "L_k_osd_qr1h_o2",
                              "ref_osd_qr1h_scalar", "Scalar", "Scalar", "K", "k_qr1h_208_72_osd2", 1u,
                              208u, 9u, reps, 6u * scale,
-                             l_qr1h, sizeof(l_qr1h), out_qr1h_scal, sizeof(out_qr1h_scal), false, [&]() {
+                             l_qr1h, sizeof(l_qr1h), out_qr1h_scal, sizeof(out_qr1h_scal), true, [&]() {
                 run_qr1h_osd2_kernel(ok_scal, &qr_nw_scal, l_qr1h, out_qr1h_scal,
                                      &qr_cost_scal, &qr_meta_scal, &qr_scored_scal);
                 BENCH_CHECK(qr_cost_scal == qr_cost_auto && out_qr1h_scal[0] == m_qr1h[0]);
@@ -3619,11 +3608,11 @@ int main(int argc, char **argv) {
                          l_ft8_clean, sizeof(l_ft8_clean), o_ft8, sizeof(o_ft8), true, [&]() {
             BENCH_CHECK(bobcat_ldpc_hf_decode(&ctx_auto, &p_ft8_bp, &rx_ft8_bp, ws.rw(wldpc),
                                               { o_ft8, 10u }, &rep) == BOBCAT_OK);
-        });
+        }, {}, [&]() { return sha256_bytes_hex(ref64, sizeof(ref64)); });
         run_latency_cell(cfg, latency_rows, "A_ldpc_ft8_bp25", "L_ldpc_ft8_bp",
                          "ref_ft8_bp25_float", "Scalar", "Scalar", "A", "ldpc_ft8_bp25", 1u,
                          174u, 22u, reps, 6u * scale,
-                         l_ft8_clean, sizeof(l_ft8_clean), o_ft8_ref, sizeof(o_ft8_ref), false, [&]() {
+                         l_ft8_clean, sizeof(l_ft8_clean), o_ft8_ref, sizeof(o_ft8_ref), true, [&]() {
             bool ok_ref = false;
             (void)ref_ft8_bp.decode_bp(l_ft8_clean, 25u, o_ft8_ref, &ok_ref);
             BENCH_CHECK(ok_ref);
@@ -3654,11 +3643,11 @@ int main(int argc, char **argv) {
                                                   { o_ft8, 10u }, &rep) == BOBCAT_OK &&
                             rep.verify.accepted == 1u &&
                             rep.iterations >= 2u);
-            });
+            }, {}, [&]() { return sha256_bytes_hex(ref64, sizeof(ref64)); });
             run_latency_cell(cfg, latency_rows, "A_ldpc_ft8_bp25_multi", "L_ldpc_ft8_bp_multi",
                              "ref_ft8_bp25_float", "Scalar", "Scalar", "A", "ldpc_ft8_bp25_multi", 1u,
                              174u, 22u, reps, 6u * scale,
-                             l_ft8_multi, sizeof(l_ft8_multi), o_ft8_ref, sizeof(o_ft8_ref), false, [&]() {
+                             l_ft8_multi, sizeof(l_ft8_multi), o_ft8_ref, sizeof(o_ft8_ref), true, [&]() {
                 bool ok_ref = false;
                 const uint32_t sw = ref_ft8_bp.decode_bp(l_ft8_multi, 25u, o_ft8_ref, &ok_ref);
                 BENCH_CHECK(ok_ref && sw >= 2u);
@@ -3671,7 +3660,7 @@ int main(int argc, char **argv) {
                          l_ft8_deep, sizeof(l_ft8_deep), o_ft8, sizeof(o_ft8), true, [&]() {
             BENCH_CHECK(bobcat_ldpc_hf_decode(&ctx_auto, &p_ft8_o2, &rx_ft8_o2, ws.rw(wldpc),
                                               { o_ft8, 10u }, &rep) == BOBCAT_OK);
-        });
+        }, {}, [&]() { return sha256_bytes_hex(ref64, sizeof(ref64)); });
 
         bobcat_ldpc_hf_params_t p_tc128{
             BOBCAT_LDPC_TC128, 25u, 3u, 0u };
@@ -3689,7 +3678,7 @@ int main(int argc, char **argv) {
                          l_tc, sizeof(l_tc), o_tc, sizeof(o_tc), true, [&]() {
             BENCH_CHECK(bobcat_ldpc_hf_decode(&ctx_auto, &p_tc128, &rx_tc, ws.rw(wldpc),
                                               { o_tc, 8u }, &rep) == BOBCAT_OK);
-        });
+        }, {}, [&]() { return sha256_bytes_hex(ref64, sizeof(ref64)); });
 
         bobcat_ldpc_hf_params_t p_dc0{
             BOBCAT_LDPC_DATAC0, 25u, 2u, 0u };
@@ -3707,7 +3696,7 @@ int main(int argc, char **argv) {
                          l_dc0, sizeof(l_dc0), o_dc0, sizeof(o_dc0), true, [&]() {
             BENCH_CHECK(bobcat_ldpc_hf_decode(&ctx_auto, &p_dc0, &rx_dc0, ws.rw(wldpc),
                                               { o_dc0, 14u }, &rep) == BOBCAT_OK);
-        });
+        }, {}, [&]() { return sha256_bytes_hex(ref64, sizeof(ref64)); });
     }
 
     // 1.5 Forward-Compatible M3-B Latency Cells (Auto-Enabled When M3-B Merges!)
@@ -3734,7 +3723,7 @@ int main(int argc, char **argv) {
             eh.update(var_q24, sizeof(var_q24));
             eh.update(llr_q8, sizeof(llr_q8));
             return eh.hex();
-        });
+        }, [&]() { return sha256_bytes_hex(res_q12, sizeof(res_q12)); });
         run_latency_cell(cfg, latency_rows, "A_vara_qrn_16x32", "L_vara_qrn",
                          "ref_qrn_scalar", "Scalar", "Scalar", "A", "vara_qrn_16x32", 1u,
                          512u * 16u, sizeof(llr_ref), reps, 80u * scale,
@@ -3747,7 +3736,7 @@ int main(int argc, char **argv) {
             eh.update(var_ref, sizeof(var_ref));
             eh.update(llr_ref, sizeof(llr_ref));
             return eh.hex();
-        });
+        }, [&]() { return sha256_bytes_hex(res_q12, sizeof(res_q12)); });
         BENCH_CHECK(std::memcmp(var_q24, var_ref, sizeof(var_q24)) == 0);
         BENCH_CHECK(std::memcmp(llr_q8, llr_ref, sizeof(llr_q8)) == 0);
 
@@ -3803,6 +3792,11 @@ int main(int argc, char **argv) {
             eh.update(ref128.data(), ref128.size() * sizeof(int16_t));
             eh.update(dec54, sizeof(dec54));
             return eh.hex();
+        }, [&]() {
+            Sha256 eh;
+            eh.update(llr_rv1.data(), llr_rv1.size() * sizeof(int16_t));
+            eh.update(ref128.data(), ref128.size() * sizeof(int16_t));
+            return eh.hex();
         });
     }
 
@@ -3830,7 +3824,7 @@ int main(int argc, char **argv) {
                          bllrs.data(), bllrs.size() * 2u, out16, sizeof(out16), true, [&]() {
             BENCH_CHECK(bobcat_ble_decode(&ctx_auto, &bp, &brx, ws.rw(bws),
                                           { out16, 16u }, &brep) == BOBCAT_OK);
-        });
+        }, {}, [&]() { return sha256_bytes_hex(ref64.data(), ref64.size() * sizeof(int16_t)); });
     }
 
     if (m3b.rfid) {
@@ -3857,7 +3851,7 @@ int main(int argc, char **argv) {
                          fm0_256, sizeof(fm0_256), out14, sizeof(out14), true, [&]() {
             BENCH_CHECK(bobcat_rfid_decode(&ctx_auto, &rp, &rrx, ws.rw(rws),
                                            { out14, 14u }, &rrep) == BOBCAT_OK);
-        });
+        }, {}, [&]() { return sha256_bytes_hex(ref64, sizeof(ref64)); });
     }
 
     if (m3b.adsb) {
@@ -3901,6 +3895,11 @@ int main(int argc, char **argv) {
             eh.update(sums, sizeof(sums));
             eh.update(pre16, sizeof(pre16));
             eh.update(aout, sizeof(aout));
+            return eh.hex();
+        }, [&]() {
+            Sha256 eh;
+            eh.update(sums, sizeof(sums));
+            eh.update(pre16, sizeof(pre16));
             return eh.hex();
         });
     }
@@ -6112,11 +6111,15 @@ int main(int argc, char **argv) {
                 alignas(64) uint8_t st_snap[4608];
                 BENCH_CHECK(req_vst <= sizeof(st_snap));
                 std::memcpy(st_snap, vs, req_vst);
+                ext_h.update(st_snap, req_vst);
                 std::memset(out6, 0xCC, 6u);
                 std::memset(ack16, 0xCC, 16u);
                 bobcat_soft_result_t rep{};
                 std::memset(&rep, 0xCC, sizeof(rep));
                 const bobcat_status_t st = bobcat_vara_hf_decode(&ctx, vs, ws.rw(), { out6, 6u }, &rep);
+                // R3-P0-06: Compare complete persistent HARQ state unconditionally after decode & hash into ext_h
+                if (std::memcmp(st_snap, vs, req_vst) != 0) ++store_err;
+                ext_h.update(vs, req_vst);
                 const int32_t st32 = static_cast<int32_t>(st);
                 obs_h.update(&st32, sizeof(st32));
                 ext_h.update(&st32, sizeof(st32));
@@ -6126,17 +6129,22 @@ int main(int argc, char **argv) {
                     obs_h.update(&rep.verify.log_post_ratio, sizeof(rep.verify.log_post_ratio));
                     ext_h.update(out6, 6u);
                     hash_soft_result(ext_h, rep);
-                    BENCH_CHECK(bobcat_vara_hf_ack(&ctx, vs, { pay6, 6u }, ws.rw(), { ack16, 16u }) == BOBCAT_OK);
+                    const bobcat_status_t ast = bobcat_vara_hf_ack(&ctx, vs, { pay6, 6u }, ws.rw(), { ack16, 16u });
+                    BENCH_CHECK(ast == BOBCAT_OK);
+                    if (std::memcmp(st_snap, vs, req_vst) != 0) ++store_err;
+                    const int32_t ast32 = static_cast<int32_t>(ast);
                     obs_h.update(ack16, 16u);
+                    ext_h.update(&ast32, sizeof(ast32));
                     ext_h.update(ack16, 16u);
+                    ext_h.update(vs, req_vst);
                 } else {
                     if (st == BOBCAT_ERR_REJECTED_UNVERIFIED) ++rej_c; else ++err_c;
-                    if (std::memcmp(st_snap, vs, req_vst) != 0) ++store_err;
                     check_and_hash_canary(out6, 6u, store_err, ext_h);
                     check_and_hash_canary(&rep, sizeof(rep), store_err, ext_h);
                     hash_ws_soft_diag(ws.rw(), st, ext_h);
                     const bobcat_status_t ast = bobcat_vara_hf_ack(&ctx, vs, { pay6, 6u }, ws.rw(), { ack16, 16u });
-                    BENCH_CHECK(ast == BOBCAT_ERR_REJECTED_UNVERIFIED || ast == BOBCAT_ERR_UNCORRECTABLE);
+                    // R3-P0-06: Require exact expected ACK status matching bulk decode rejection status
+                    BENCH_CHECK(ast == st);
                     if (std::memcmp(st_snap, vs, req_vst) != 0) ++store_err;
                     const int32_t ast32 = static_cast<int32_t>(ast);
                     ext_h.update(&ast32, sizeof(ast32));
@@ -6534,6 +6542,7 @@ int main(int argc, char **argv) {
                                const bobcat_context_t &ctx_adsb,
                                uint32_t count)> run_batch;
             std::function<std::string()> hash_out;
+            std::function<std::string()> hash_in;
         };
 
         std::vector<IsaKernel> ikernels = {
@@ -6548,7 +6557,8 @@ int main(int argc, char **argv) {
                                                   ws.rw(8192u), &vres64) == BOBCAT_OK);
                     }
                 },
-                [&]() { return sha256_bytes_hex(vq_out, sizeof(vq_out)); }
+                [&]() { return sha256_bytes_hex(vq_out, sizeof(vq_out)); },
+                [&]() { Sha256 h; h.update(vq_in, sizeof(vq_in)); h.update(vc64, sizeof(vc64)); return h.hex(); }
             },
             {
                 "rs1b_qr_44_28_b64", "RS1B", "RS(44,28) B=64 Hard", 64u, 80u * scale, 44u * 8u,
@@ -6561,7 +6571,8 @@ int main(int argc, char **argv) {
                                                        rs_rep64.data(), 64u) == BOBCAT_OK);
                     }
                 },
-                [&]() { return sha256_bytes_hex(rs_out64.data(), rs_out64.size()); }
+                [&]() { return sha256_bytes_hex(rs_out64.data(), rs_out64.size()); },
+                [&]() { return sha256_bytes_hex(rs_rx64.data(), rs_rx64.size()); }
             },
             {
                 "golay_m17_turyn", "Golay", "M17 Golay (24,12) Turyn ML", 1u, 500u * scale, 24u,
@@ -6572,7 +6583,8 @@ int main(int argc, char **argv) {
                                                                    { gout, 2u }, &rep) == BOBCAT_OK);
                     }
                 },
-                [&]() { return sha256_bytes_hex(gout, 2u); }
+                [&]() { return sha256_bytes_hex(gout, 2u); },
+                [&]() { Sha256 h; h.update(grx.data.data, grx.data.count * 2u); h.update(grx.reference.data, grx.reference.count * 2u); return h.hex(); }
             },
             {
                 "wava_k9_64", "Viterbi", "K=9 (128,64) 4-Pass WAVA", 1u, 80u * scale, 128u,
@@ -6583,7 +6595,8 @@ int main(int argc, char **argv) {
                                                                { wk9_o, 8u }, &rep) == BOBCAT_OK);
                     }
                 },
-                [&]() { return sha256_bytes_hex(wk9_o, 8u); }
+                [&]() { return sha256_bytes_hex(wk9_o, 8u); },
+                [&]() { Sha256 h; h.update(wk9_rx.data.data, wk9_rx.data.count * 2u); h.update(wk9_rx.reference.data, wk9_rx.reference.count * 2u); return h.hex(); }
             },
             {
                 "osd_ebch128_ord2", "OSD", "eBCH(128,64) MRB OSD-2", 1u, 60u * scale, 128u,
@@ -6594,7 +6607,8 @@ int main(int argc, char **argv) {
                                                       { eb_o, 8u }, &rep) == BOBCAT_OK);
                     }
                 },
-                [&]() { return sha256_bytes_hex(eb_o, 8u); }
+                [&]() { return sha256_bytes_hex(eb_o, 8u); },
+                [&]() { Sha256 h; h.update(eb_rx.data.data, eb_rx.data.count * 2u); if (eb_rx.reference.data) h.update(eb_rx.reference.data, eb_rx.reference.count * 2u); return h.hex(); }
             },
             {
                 "ldpc_ft8_bp25", "LDPC", "FT8 (174,91) Layered BP-25", 1u, 120u * scale, 174u,
@@ -6605,7 +6619,8 @@ int main(int argc, char **argv) {
                                                           { ft_o, 10u }, &rep) == BOBCAT_OK);
                     }
                 },
-                [&]() { return sha256_bytes_hex(ft_o, 10u); }
+                [&]() { return sha256_bytes_hex(ft_o, 10u); },
+                [&]() { Sha256 h; h.update(ft_rx_bp.data.data, ft_rx_bp.data.count * 2u); h.update(ft_rx_bp.reference.data, ft_rx_bp.reference.count * 2u); return h.hex(); }
             },
         };
 
@@ -6623,7 +6638,8 @@ int main(int argc, char **argv) {
                                                        { qrn_llr_q8, sizeof(qrn_llr_q8) }) == BOBCAT_OK);
                     }
                 },
-                [&]() { return sha256_bytes_hex(qrn_llr_q8, sizeof(qrn_llr_q8)); }
+                [&]() { return sha256_bytes_hex(qrn_llr_q8, sizeof(qrn_llr_q8)); },
+                [&]() { Sha256 h; h.update(qrn_res_q12, sizeof(qrn_res_q12)); h.update(qrn_mat_q12, sizeof(qrn_mat_q12)); return h.hex(); }
             });
             ikernels.push_back({
                 "vara_ir_k512_dec", "VARA", "HF IR-HARQ (k=512) 2-RV", 1u, 25u * scale, 1664u,
@@ -6637,7 +6653,8 @@ int main(int argc, char **argv) {
                         BENCH_CHECK(bobcat_vara_hf_decode(&ctx, vs, ws.rw(), { vdec54, 54u }, &rep) == BOBCAT_OK);
                     }
                 },
-                [&]() { return sha256_bytes_hex(vdec54, 54u); }
+                [&]() { return sha256_bytes_hex(vdec54, 54u); },
+                [&]() { Sha256 h; h.update(vrx0_isa.data.data, vrx0_isa.data.count * 2u); h.update(vrx1_isa.data.data, vrx1_isa.data.count * 2u); h.update(vrx0_isa.reference.data, vrx0_isa.reference.count * 2u); return h.hex(); }
             });
         }
 
@@ -6651,7 +6668,8 @@ int main(int argc, char **argv) {
                                                       { bout16_isa, 16u }, &rep) == BOBCAT_OK);
                     }
                 },
-                [&]() { return sha256_bytes_hex(bout16_isa, 16u); }
+                [&]() { return sha256_bytes_hex(bout16_isa, 16u); },
+                [&]() { Sha256 h; h.update(brx_s8_isa.data.data, brx_s8_isa.data.count * 2u); h.update(brx_s8_isa.reference.data, brx_s8_isa.reference.count * 2u); return h.hex(); }
             });
         }
 
@@ -6666,7 +6684,8 @@ int main(int argc, char **argv) {
                                                        { aout14_isa, 14u }, &rep) == BOBCAT_OK);
                     }
                 },
-                [&]() { return sha256_bytes_hex(aout14_isa, 14u); }
+                [&]() { return sha256_bytes_hex(aout14_isa, 14u); },
+                [&]() { Sha256 h; h.update(arx_isa.data.data, arx_isa.data.count * 2u); h.update(arx_isa.reference.data, arx_isa.reference.count * 2u); h.update(asums_isa, sizeof(asums_isa)); return h.hex(); }
             });
         }
 
@@ -6680,6 +6699,7 @@ int main(int argc, char **argv) {
                 const std::string act_name =
                     bobcat_isa_name(static_cast<bobcat_isa_t>(ctx.active_isa));
 
+                const std::string pre_isa_in_h = ik.hash_in ? ik.hash_in() : std::string();
                 ik.run_batch(ctx, ctx_adsb, std::max(2u, ik.iters / 4u));
 
                 const size_t n_single_isa = cfg.smoke ? 64u : 256u;
@@ -6718,6 +6738,9 @@ int main(int argc, char **argv) {
                     const double denom = static_cast<double>(ik.iters) * ik.batch;
                     ns_samples[r] = static_cast<double>(dt) / denom;
                     cyc_samples[r] = static_cast<double>(dc) / denom;
+                }
+                if (ik.hash_in) {
+                    BENCH_CHECK(ik.hash_in() == pre_isa_in_h);
                 }
                 const std::string out_h = ik.hash_out();
                 std::sort(ns_samples.begin(), ns_samples.end());

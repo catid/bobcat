@@ -148,13 +148,14 @@ M(r) = \prod_{b=0}^{15} \begin{cases} R_b & \text{if } (r \gg b) \mathbin{\&} 1 
 
 ### 4.2 CSR Single/2-Row & Shortened Dual Check Reweighting (`55`)
 
-`BobcatBounds.dual_check_reweighting_lb` proves the specification lower bound mirrored by `compute_ldpc_dual_reweight_q8` for any candidate $`c'`$ and reference $`\hat{c}`$ ($`d = c' \oplus \hat{c}`$) satisfying the theorem's parity-compatible difference, shortening-consistency, and residual-budget premises:
+`BobcatBounds.dual_check_reweighting_lb` proves that the dual potential mirrored by `compute_ldpc_dual_reweight_q8` starts at exact equality with $`D(\ell, c')`$ (`HF.lean:1161–1163`) and preserves an assumed lower-bound invariant across single rows, 2-row XOR sums, and FreeDV shortened masks for any $`c'`$ and reference $`\hat{c}`$ ($`d = c' \oplus \hat{c}`$) satisfying parity-compatible difference, shortening-consistency, and residual-budget premises (`HF.lean:1201–1214`):
 
 ```math
 \Phi(F, \mathrm{err}, \mathrm{clean}; d) = F + \sum_{j : d_j = 0} \mathrm{err}_j + \sum_{j : d_j = 1} \mathrm{clean}_j \le D(\ell, c'),
+\qquad F + \alpha \le \Phi' \le \Phi.
 ```
 
-preserving $`F + \alpha \le \Phi' \le \Phi`$ across single rows, 2-row XOR sums, and FreeDV shortened masks.
+(Similarly, theorem `54`, `BobcatBounds.ldpc_systematic_kernel`, proves the generic systematic-generator kernel property under inverse/permutation premises and concretely certifies `TC128` rather than individually proving matrix rank for all 16 native graphs.)
 
 ### 4.3 Mode S Radius-3 Impossibility, HARQ Budget, Trusted ACK & Mechanical Table Parity (`30, 60, 61, 64`)
 

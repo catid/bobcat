@@ -257,12 +257,15 @@ func (c *Context) LdpcHfDecode(p LdpcHfParams, rx Rx, ws *Workspace, data []byte
 		return SoftResult{}, ErrBadState
 	}
 	dataBuf, dataCount, dataWidth, err := rx.Data.sliceForCgo()
-	if err != nil || dataCount == 0 {
+	if err != nil {
+		return SoftResult{}, err
+	}
+	if dataCount == 0 {
 		return SoftResult{}, ErrInvalidArg
 	}
 	refBuf, refCount, refWidth, err := rx.Reference.sliceForCgo()
 	if err != nil {
-		return SoftResult{}, ErrInvalidArg
+		return SoftResult{}, err
 	}
 	if len(data) == 0 {
 		return SoftResult{}, ErrBufferTooSmall
@@ -491,12 +494,15 @@ func (c *Context) VaraHfControlDecode(p VaraHfParams, rx Rx, ws *Workspace) (Rou
 		return Round{}, SoftResult{}, ErrBadState
 	}
 	dataBuf, dataCount, dataWidth, err := rx.Data.sliceForCgo()
-	if err != nil || dataCount == 0 {
+	if err != nil {
+		return Round{}, SoftResult{}, err
+	}
+	if dataCount == 0 {
 		return Round{}, SoftResult{}, ErrInvalidArg
 	}
 	refBuf, refCount, refWidth, err := rx.Reference.sliceForCgo()
 	if err != nil {
-		return Round{}, SoftResult{}, ErrInvalidArg
+		return Round{}, SoftResult{}, err
 	}
 	cst := c.state
 	cst.mu.RLock()
@@ -580,12 +586,15 @@ func (c *Context) VaraHfCombine(state *VaraState, round Round, rx Rx, ws *Worksp
 		return ErrBadState
 	}
 	dataBuf, dataCount, dataWidth, err := rx.Data.sliceForCgo()
-	if err != nil || dataCount == 0 {
+	if err != nil {
+		return err
+	}
+	if dataCount == 0 {
 		return ErrInvalidArg
 	}
 	refBuf, refCount, refWidth, err := rx.Reference.sliceForCgo()
 	if err != nil {
-		return ErrInvalidArg
+		return err
 	}
 	cst := c.state
 	cst.mu.RLock()
@@ -738,12 +747,15 @@ func (c *Context) AdsbDecode(
 		return SoftResult{}, ErrBadState
 	}
 	dataBuf, dataCount, dataWidth, err := rx.Data.sliceForCgo()
-	if err != nil || dataCount == 0 {
+	if err != nil {
+		return SoftResult{}, err
+	}
+	if dataCount == 0 {
 		return SoftResult{}, ErrInvalidArg
 	}
 	refBuf, refCount, refWidth, err := rx.Reference.sliceForCgo()
 	if err != nil {
-		return SoftResult{}, ErrInvalidArg
+		return SoftResult{}, err
 	}
 	if len(sumsQ12) == 0 {
 		return SoftResult{}, ErrInvalidArg
@@ -843,12 +855,15 @@ func (c *Context) BleDecode(p BleParams, rx Rx, ws *Workspace, pdu []byte) (Soft
 		return SoftResult{}, ErrBadState
 	}
 	dataBuf, dataCount, dataWidth, err := rx.Data.sliceForCgo()
-	if err != nil || dataCount == 0 {
+	if err != nil {
+		return SoftResult{}, err
+	}
+	if dataCount == 0 {
 		return SoftResult{}, ErrInvalidArg
 	}
 	refBuf, refCount, refWidth, err := rx.Reference.sliceForCgo()
 	if err != nil {
-		return SoftResult{}, ErrInvalidArg
+		return SoftResult{}, err
 	}
 	if len(pdu) == 0 {
 		return SoftResult{}, ErrBufferTooSmall
@@ -901,12 +916,15 @@ func (c *Context) RfidDecode(p RfidParams, rx Rx, ws *Workspace, data []byte) (S
 		return SoftResult{}, ErrBadState
 	}
 	dataBuf, dataCount, dataWidth, err := rx.Data.sliceForCgo()
-	if err != nil || dataCount == 0 {
+	if err != nil {
+		return SoftResult{}, err
+	}
+	if dataCount == 0 {
 		return SoftResult{}, ErrInvalidArg
 	}
 	refBuf, refCount, refWidth, err := rx.Reference.sliceForCgo()
 	if err != nil {
-		return SoftResult{}, ErrInvalidArg
+		return SoftResult{}, err
 	}
 	if len(data) == 0 {
 		return SoftResult{}, ErrBufferTooSmall

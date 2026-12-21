@@ -612,12 +612,23 @@ def main() -> int:
                         f"{rec['impl']} produced {dec_sha}, expected {ref_decoded_sha}"
                     )
 
-            acc_p50 = float(rec.get("accepted_median_ns", p50))
-            acc_p99 = float(rec.get("accepted_p99_ns", p99))
-            if not (acc_p50 > 0.0 and acc_p99 >= acc_p50):
-                raise AssertionError(
-                    f"{workload}/{rec['impl']}: invalid accepted percentiles {acc_p50}/{acc_p99}"
-                )
+            raw_acc_samples = int(rec.get("accepted_samples", 0) or 0)
+            raw_acc_p50 = rec.get("accepted_median_ns")
+            raw_acc_p99 = rec.get("accepted_p99_ns")
+            # R3-P1-16: Only accept split accepted percentiles when actual accepted_samples > 0
+            # (or 100% of verified frames succeeded with zero rejections/wrong frames).
+            if raw_acc_p50 is not None and raw_acc_p99 is not None and (
+                raw_acc_samples > 0 or (rej_f == 0 and wrg_f == 0 and acc_f == int(rec["frames_verified"]))
+            ):
+                acc_p50: float | None = float(raw_acc_p50)
+                acc_p99: float | None = float(raw_acc_p99)
+                if not (acc_p50 > 0.0 and acc_p99 >= acc_p50):
+                    raise AssertionError(
+                        f"{workload}/{rec['impl']}: invalid accepted percentiles {acc_p50}/{acc_p99}"
+                    )
+            else:
+                acc_p50 = None
+                acc_p99 = None
             rec["accepted_median_ns"] = acc_p50
             rec["accepted_p99_ns"] = acc_p99
 
@@ -625,6 +636,7 @@ def main() -> int:
                 bobcat_b1_median = p50
                 bobcat_b1_acc_median = acc_p50
                 bobcat_b1_acc_frames = acc_f
+                bobcat_b1_decoded_sha = dec_sha
 
             wl_records.append((rec, is_bobcat, is_primary_b1))
 
@@ -636,11 +648,18 @@ def main() -> int:
         for rec, is_bobcat, is_primary_b1 in wl_records:
             p50 = float(rec["median_ns"])
             p99 = float(rec["p99_ns"])
-            acc_p50 = float(rec["accepted_median_ns"])
-            acc_p99 = float(rec["accepted_p99_ns"])
+            acc_p50 = rec["accepted_median_ns"]
+            acc_p99 = rec["accepted_p99_ns"]
             acc_f = int(rec["accepted_frames"])
             batch = int(rec["batch"])
-            matched_outcomes = (acc_f == bobcat_b1_acc_frames and int(rec["wrong_frames"]) == 0)
+            # R3-P1-16: Match BOTH accepted count AND frame identity (decoded_sha256 over all F slots) + split accepted timing
+            matched_outcomes = (
+                acc_f == bobcat_b1_acc_frames
+                and int(rec["wrong_frames"]) == 0
+                and str(rec["decoded_sha256"]).lower() == bobcat_b1_decoded_sha
+                and acc_p50 is not None
+                and bobcat_b1_acc_median is not None
+            )
             speedup = round(p50 / bobcat_b1_median, 3)
             matched_speedup = round(acc_p50 / bobcat_b1_acc_median, 3) if matched_outcomes else None
 
@@ -669,8 +688,8 @@ def main() -> int:
                     "samples": int(rec["samples"]),
                     "median_ns": f"{p50:.1f}",
                     "p99_ns": f"{p99:.1f}",
-                    "accepted_median_ns": f"{acc_p50:.1f}",
-                    "accepted_p99_ns": f"{acc_p99:.1f}",
+                    "accepted_median_ns": f"{acc_p50:.1f}" if acc_p50 is not None else "NA",
+                    "accepted_p99_ns": f"{acc_p99:.1f}" if acc_p99 is not None else "NA",
                     "cycles_p50": f"{float(rec['cycles_p50']):.1f}",
                     "bobcat_b1_speedup_x": f"{speedup:.3f}",
                     "matched_accepted_speedup_x": f"{matched_speedup:.3f}" if matched_speedup is not None else "NA",
@@ -723,7 +742,7 @@ def main() -> int:
         writer.writerows(csv_rows)
 
     print(f"\n[shootout] Wrote {len(csv_rows)} verified rows across {len(WORKLOAD_PLAN)} workloads -> {args.out}\n")
-    print("| Workload | Bobcat (B=1) | Bobcat p50 / p99 (ns) | Fastest B=1 OSS Competitor | OSS p50 / p99 (ns) | Bobcat B=1 Speedup |")
+    print("| Workload | Bobcat (B=1) | Bobcat p50 / p99 (ns) | Fastest B=1 OSS Competitor | OSS p50 / p99 (ns) | Bobcat B=1 Attempted Speedup |")
     print("| :--- | :--- | ---: | :--- | :--- | ---: |")
     for wl, b_impl, b_p50, b_p99, o_impl, o_p50, o_p99, sp in summary_rows:
         print(

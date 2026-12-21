@@ -117,35 +117,23 @@ def _scrub_msvc_lto_flags(flags: list[str]) -> list[str]:
     return out
 
 
-def _resolve_requested_clang_cl() -> str:
-    for var in ("CC", "CXX"):
-        raw = os.environ.get(var, "").strip()
-        if not raw:
-            continue
-        toks = shlex.split(raw, posix=False)
-        for tok in toks:
-            tok_clean = tok.strip('"')
-            if "clang-cl" in pathlib.Path(tok_clean).name.lower():
-                found = shutil.which(tok_clean) or (tok_clean if pathlib.Path(tok_clean).is_file() else "")
-                if found:
-                    return found
-    return shutil.which("clang-cl") or ""
+def _resolve_requested_clang_cl(env: dict[str, str] | None = None) -> str:
+    return build_native.resolve_windows_clang_cl(env)
 
 
-def _configure_msvc_clang_cl(compiler_obj: object) -> tuple[bool, str]:
+def _configure_msvc_clang_cl(compiler_obj: object, env: dict[str, str] | None = None) -> tuple[bool, str]:
     init_fn = getattr(compiler_obj, "initialize", None)
     if callable(init_fn) and not getattr(compiler_obj, "initialized", False):
         init_fn()
+    requested_clang_cl = _resolve_requested_clang_cl(env)
     cc_exe = str(getattr(compiler_obj, "cc", "") or "")
     base = pathlib.Path(cc_exe).name.lower()
     is_clang = "clang-cl" in base
-    if not is_clang:
-        requested_clang_cl = _resolve_requested_clang_cl()
-        if requested_clang_cl:
-            cc_exe = requested_clang_cl
-            setattr(compiler_obj, "cc", cc_exe)
-            is_clang = True
-    if not is_clang and cc_exe:
+    if requested_clang_cl:
+        cc_exe = requested_clang_cl
+        setattr(compiler_obj, "cc", cc_exe)
+        is_clang = True
+    elif not is_clang and cc_exe:
         try:
             res = subprocess.run([cc_exe, "--version"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
             if res.returncode == 0 and "clang" in (res.stdout + res.stderr).lower():
@@ -153,6 +141,7 @@ def _configure_msvc_clang_cl(compiler_obj: object) -> tuple[bool, str]:
         except OSError:
             pass
     if is_clang:
+        # R3-P0-02: Mutate option lists IN PLACE so setuptools' cached _ldflags references stay scrubbed!
         for attr in (
             "compile_options",
             "compile_options_debug",
@@ -160,11 +149,17 @@ def _configure_msvc_clang_cl(compiler_obj: object) -> tuple[bool, str]:
             "ldflags_shared_debug",
             "ldflags_exe",
             "ldflags_exe_debug",
+            "ldflags_static",
             "ldflags_static_debug",
         ):
             cur = getattr(compiler_obj, attr, None)
             if isinstance(cur, list):
-                setattr(compiler_obj, attr, _scrub_msvc_lto_flags(list(cur)))
+                cur[:] = _scrub_msvc_lto_flags(cur)
+        cached_ldflags = getattr(compiler_obj, "_ldflags", None)
+        if isinstance(cached_ldflags, dict):
+            for val in cached_ldflags.values():
+                if isinstance(val, list):
+                    val[:] = _scrub_msvc_lto_flags(val)
     return is_clang, cc_exe
 
 
@@ -211,7 +206,8 @@ class BobcatBuildExt(build_ext):
                 cl_flags.extend(f"/clang:{f}" for f in _X86_BASELINE_FLAGS)
             elif mach in ("aarch64", "arm64"):
                 cl_flags.extend(f"/clang:{f}" for f in _ARM64_BASELINE_FLAGS)
-            base_opts = list(getattr(self.compiler, "compile_options", []) or [])
+            opt_attr = "compile_options_debug" if self.debug else "compile_options"
+            base_opts = list(getattr(self.compiler, opt_attr, []) or [])
             _require_c_flags([cc_exe], base_opts + cl_flags, build_temp, is_clang_cl=True)
             ext.extra_compile_args.extend(cl_flags)
         else:

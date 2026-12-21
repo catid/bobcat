@@ -304,7 +304,9 @@ int main(int argc, char **argv) {
         bobcat_rx_t rx = { &pol, { llrs, 256u, 16u }, { ref_l, 128u, 16u } };
         CHECK(bobcat_vara_hf_combine(&ctx, vs, &r0, &rx, { ws_mem, 2097152u }) == BOBCAT_OK);
 
-        // Test all 48 single-bit perturbations of trusted_payload -> 0 wrong ACKs!
+        // Test all 48 single-bit perturbations of trusted_payload -> 0 wrong ACKs & 0 state mutations!
+        alignas(64) uint8_t det_st_snap[4608];
+        memcpy(det_st_snap, st_mem, 4608u);
         for (uint32_t bit = 0u; bit < 48u; ++bit) {
             uint8_t bad_pay[6];
             memcpy(bad_pay, true_pay, 6u);
@@ -313,6 +315,7 @@ int main(int argc, char **argv) {
             memset(ack16, 0x77, 16u);
             CHECK(bobcat_vara_hf_ack(&ctx, vs, { bad_pay, 6u }, { ws_mem, 2097152u }, { ack16, 16u }) == BOBCAT_ERR_REJECTED_UNVERIFIED);
             for (uint32_t b = 0u; b < 16u; ++b) CHECK(ack16[b] == 0x77u);
+            CHECK(memcmp(st_mem, det_st_snap, 4608u) == 0);
         }
 
         free(st_mem);
@@ -323,8 +326,14 @@ int main(int argc, char **argv) {
     const uint64_t n_ce = job.ctrl_ebch_done.load();
     const uint64_t n_dt = job.data_done.load();
     const uint64_t n_ak = job.ack_done.load();
+    const uint64_t exp_ce = (total_trials + 15ULL) / 16ULL;
+    const uint64_t exp_cw = total_trials - exp_ce;
+    const uint64_t exp_dt = exp_ce; // (t & 15) == 0 implies (t & 3) == 0 (!foreign_mode)
     CHECK(n_cw + n_ce == total_trials);
-    CHECK(n_cw > 0ULL && n_ce > 0ULL && n_dt > 0ULL && n_ak == n_dt);
+    CHECK(n_ce == exp_ce && n_cw == exp_cw && n_dt == exp_dt && n_ak == exp_dt);
+    if (total_trials >= 2ULL) {
+        CHECK(n_cw > 0ULL && n_ce > 0ULL && n_dt > 0ULL);
+    }
     const double p95_cw = (n_cw > 0u) ? (1.0 - pow(0.05, 1.0 / static_cast<double>(n_cw))) : 1.0;
     const double p95_ce = (n_ce > 0u) ? (1.0 - pow(0.05, 1.0 / static_cast<double>(n_ce))) : 1.0;
     const double p95_dt = (n_dt > 0u) ? (1.0 - pow(0.05, 1.0 / static_cast<double>(n_dt))) : 1.0;

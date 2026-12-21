@@ -2061,18 +2061,26 @@ func TestWave4R2DminTail31v32AdsbPlanCloseRaceAndEmbeddedCgocheck(t *testing.T) 
 		}
 		var wg sync.WaitGroup
 		const workers = 4
+		workerWS := make([]*bobcat.Workspace, workers)
+		for g := 0; g < workers; g++ {
+			wsLocal, wErr := bobcat.NewWorkspace(dminGeom.WorkspaceBytes)
+			if wErr != nil {
+				for j := 0; j < g; j++ {
+					workerWS[j].Close()
+				}
+				t.Fatalf("worker workspace allocation failed on round %d: %v", round, wErr)
+			}
+			workerWS[g] = wsLocal
+		}
 		ready := make(chan struct{}, workers)
 		firstDone := make(chan struct{}, workers)
 		start := make(chan struct{})
+		roundTimer := time.NewTimer(10 * time.Second)
 		wg.Add(workers + 1)
 		for g := 0; g < workers; g++ {
+			localWS := workerWS[g]
 			go func() {
 				defer wg.Done()
-				localWS, wErr := bobcat.NewWorkspace(dminGeom.WorkspaceBytes)
-				if wErr != nil {
-					t.Error(wErr)
-					return
-				}
 				defer localWS.Close()
 				outBuf := make([]byte, 8)
 				reps := make([]bobcat.SoftResult, 1)
@@ -2096,11 +2104,19 @@ func TestWave4R2DminTail31v32AdsbPlanCloseRaceAndEmbeddedCgocheck(t *testing.T) 
 			}()
 		}
 		for g := 0; g < workers; g++ {
-			<-ready
+			select {
+			case <-ready:
+			case <-roundTimer.C:
+				close(start)
+				t.Fatalf("concurrent Plan.DecodeSoft worker readiness timed out on round %d", round)
+			}
 		}
 		go func() {
 			defer wg.Done()
-			<-firstDone
+			select {
+			case <-firstDone:
+			case <-time.After(5 * time.Second):
+			}
 			racePlan.Close()
 		}()
 		close(start)
@@ -2111,7 +2127,8 @@ func TestWave4R2DminTail31v32AdsbPlanCloseRaceAndEmbeddedCgocheck(t *testing.T) 
 		}()
 		select {
 		case <-done:
-		case <-time.After(10 * time.Second):
+			roundTimer.Stop()
+		case <-roundTimer.C:
 			t.Fatalf("concurrent Plan.DecodeSoft + Plan.Close timed out on round %d", round)
 		}
 	}

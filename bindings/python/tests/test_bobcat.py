@@ -3943,7 +3943,8 @@ def test_wave4_r2_posix_fork_handle_invalidation_and_child_recovery() -> None:
     parent_ctx = bobcat.Context()
     m17 = bobcat.GolayShort(parent_ctx, bobcat.ShortProfile.M17)
     parent_plan = m17.compile_plan()
-    parent_ws = parent_plan.new_workspace()
+    rs_seed = bobcat.Rs1b.qr_v1h(parent_ctx)
+    parent_ws = bobcat.Workspace(max(parent_plan.workspace_bytes, rs_seed.workspace_bytes()))
     vara = bobcat.VaraHf(parent_ctx, k=128)
     parent_vst = vara.new_state()
 
@@ -3956,13 +3957,14 @@ def test_wave4_r2_posix_fork_handle_invalidation_and_child_recovery() -> None:
             locks_held.set()
             release_locks.wait(timeout=10.0)
 
+    parent_pid = os.getpid()
     holder = threading.Thread(target=_hold_both_locks, daemon=True)
     holder.start()
     assert locks_held.wait(timeout=5.0)
     try:
         pid = os.fork()
     finally:
-        if os.getpid() == _codec._DEFAULT_CTX_PID:
+        if os.getpid() == parent_pid:
             release_locks.set()
             holder.join(timeout=5.0)
 
@@ -4028,7 +4030,15 @@ def test_wave4_r2_posix_fork_handle_invalidation_and_child_recovery() -> None:
             status = _waitpid_bounded(pid, timeout_s=10.0)
             assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 0, f"forked child failed: status={status}"
 
-            # R2-P1-10: Fork INSIDE __index__() callback during hard_diag(max_words=...) -> child must get BobcatStateError!
+            # R2-P1-10 / R3-P2-14: Seed a REAL hard-decode diagnostic into parent_ws first, then fork INSIDE
+            # __index__() during hard_diag(max_words=...). Parent must retrieve the real diagnostic while child
+            # specifically hits inherited-workspace ownership BobcatStateError!
+            cw_seed = bytearray(rs_seed.encode(bytes(range(rs_seed.k)), workspace=parent_ws))
+            for idx in range((rs_seed.n - rs_seed.k) // 2 + 2):
+                cw_seed[idx] ^= 0xFF
+            with pytest.raises(bobcat.BobcatUncorrectableError):
+                rs_seed.decode(bytes(cw_seed), workspace=parent_ws)
+
             child_pid_box: list[int] = []
 
             class _ForkingIndex:
@@ -4039,18 +4049,48 @@ def test_wave4_r2_posix_fork_handle_invalidation_and_child_recovery() -> None:
                     return 2
 
             try:
-                parent_ws.hard_diag(max_words=_ForkingIndex())
-            except bobcat.BobcatStateError:
+                parent_diags = parent_ws.hard_diag(max_words=_ForkingIndex())
+            except bobcat.BobcatStateError as exc:
                 if not child_pid_box:
-                    # We are in the child process! Must have received BobcatStateError (LOCK_WS_FORKED) without deadlocking!
-                    os._exit(0)
+                    msg = str(exc).lower()
+                    os._exit(0 if ("fork" in msg or "inherited" in msg) else 11)
+                raise
             else:
                 if not child_pid_box:
                     os._exit(9)
+                assert len(parent_diags) == 1
             if not child_pid_box:
                 os._exit(10)
             st2 = _waitpid_bounded(child_pid_box[0], timeout_s=10.0)
             assert os.WIFEXITED(st2) and os.WEXITSTATUS(st2) == 0, f"__index__-forked child failed: status={st2}"
+
+            # R3-P1-07: Fork INSIDE __index__() during NativeContext_init & NativeWorkspace_init!
+            for ctor_case in ("ctx", "ws"):
+                ctor_child: list[int] = []
+
+                class _CtorForkIndex:
+                    def __index__(self) -> int:
+                        cpid = os.fork()
+                        if cpid != 0:
+                            ctor_child.append(cpid)
+                        return int(bobcat.Isa.AUTO) if ctor_case == "ctx" else 4096
+
+                try:
+                    if ctor_case == "ctx":
+                        obj = bobcat._ffi._ext.NativeContext(_CtorForkIndex())  # type: ignore[arg-type]
+                    else:
+                        obj = bobcat.Workspace(_CtorForkIndex())  # type: ignore[arg-type]
+                except bobcat.BobcatStateError as exc:
+                    if not ctor_child:
+                        msg = str(exc).lower()
+                        os._exit(0 if ("fork" in msg or "inherited" in msg) else 12)
+                    raise
+                else:
+                    if not ctor_child:
+                        os._exit(13)
+                    obj.close()
+                st_ctor = _waitpid_bounded(ctor_child[0], timeout_s=10.0)
+                assert os.WIFEXITED(st_ctor) and os.WEXITSTATUS(st_ctor) == 0, f"{ctor_case} ctor callback-fork child failed: {st_ctor}"
 
             # Parent handles remain completely healthy after child exits
             cw_p = parent_plan.encode(b"\xA5\x70", workspace=parent_ws)
@@ -4103,3 +4143,73 @@ def test_wave4_r3_qr_header_compat_and_compiler_env_parsing() -> None:
         d4 = bn_mod._split_compiler_env(e4, "CXX", "CMAKE_CXX_COMPILER", "CMAKE_CXX_COMPILER_LAUNCHER")
         assert d4 == ["-DCMAKE_CXX_COMPILER=clang++"]
         assert e4.get("CXXFLAGS") == "--target=aarch64-linux-gnu"
+def test_wave4_r4_windows_toolchain_in_place_scrub_and_quoted_flags() -> None:
+    """R3-P0-02 / R3-P1-08 / R3-P1-09: In-place _ldflags scrubbing, explicit cl.exe rejection, and quoted flag preservation."""
+    import importlib.util
+    import pathlib
+    import shlex
+
+    py_root = pathlib.Path(__file__).resolve().parents[1]
+    bn_spec = importlib.util.spec_from_file_location("_bobcat_build_native_r4", py_root / "build_native.py")
+    assert bn_spec is not None and bn_spec.loader is not None
+    bn_mod = importlib.util.module_from_spec(bn_spec)
+    bn_spec.loader.exec_module(bn_mod)
+
+    # R3-P1-09: Preserves quoted argument boundaries with spaces without losing them via join+reparse
+    env_q = {"CC": 'ccache gcc -I"/opt/SDK A/include" -O2 -flto'}
+    defs_q = bn_mod._split_compiler_env(env_q, "CC", "CMAKE_C_COMPILER", "CMAKE_C_COMPILER_LAUNCHER", posix=True)
+    assert "-DCMAKE_C_COMPILER=gcc" in defs_q
+    assert "-DCMAKE_C_COMPILER_LAUNCHER=ccache" in defs_q
+    parsed_cflags = shlex.split(env_q["CFLAGS"], posix=True)
+    assert "-I/opt/SDK A/include" in parsed_cflags
+    assert "-O2" in parsed_cflags
+    assert "-flto" not in parsed_cflags
+
+    # R3-P1-08: Explicit native cl.exe is rejected instead of falling back to PATH clang-cl
+    with pytest.raises(RuntimeError, match="cl.exe"):
+        bn_mod.resolve_windows_clang_cl({"CC": "cl.exe"})
+    with pytest.raises(RuntimeError, match="native MSVC"):
+        bn_mod.resolve_windows_clang_cl({"CXX": "sccache cl"})
+
+    # R3-P0-02: _configure_msvc_clang_cl mutates option lists AND cached _ldflags values IN PLACE
+    setup_spec = importlib.util.spec_from_file_location("_bobcat_setup_r4", py_root / "setup.py")
+    assert setup_spec is not None and setup_spec.loader is not None
+    setup_mod = importlib.util.module_from_spec(setup_spec)
+    import setuptools
+    orig_setup = setuptools.setup
+    setuptools.setup = lambda *a, **kw: None
+    try:
+        setup_spec.loader.exec_module(setup_mod)
+    finally:
+        setuptools.setup = orig_setup
+
+    class _FakeMsvcCompiler:
+        def __init__(self) -> None:
+            self.initialized = True
+            self.cc = "clang-cl.exe"
+            self.compile_options = ["/nologo", "/O2", "/GL"]
+            self.compile_options_debug = ["/nologo", "/Od", "/GL"]
+            self.ldflags_shared = ["/DLL", "/LTCG"]
+            self.ldflags_shared_debug = ["/DLL", "/LTCG:incremental"]
+            self.ldflags_exe = ["/LTCG"]
+            self.ldflags_exe_debug = ["/LTCG"]
+            self.ldflags_static = ["/LTCG"]
+            self.ldflags_static_debug = ["/LTCG"]
+            self._ldflags = {
+                ("shared", False): self.ldflags_shared,
+                ("shared", True): self.ldflags_shared_debug,
+                ("static", False): self.ldflags_static,
+            }
+
+    fake = _FakeMsvcCompiler()
+    orig_shared_id = id(fake.ldflags_shared)
+    orig_static_id = id(fake.ldflags_static)
+    is_clang, _ = setup_mod._configure_msvc_clang_cl(fake, env={})
+    assert is_clang is True
+    assert id(fake.ldflags_shared) == orig_shared_id
+    assert id(fake.ldflags_static) == orig_static_id
+    assert "/LTCG" not in fake._ldflags[("shared", False)]
+    assert "/LTCG:incremental" not in fake._ldflags[("shared", True)]
+    assert "/LTCG" not in fake._ldflags[("static", False)]
+    assert "/GL" not in fake.compile_options
+    assert "/GL" not in fake.compile_options_debug

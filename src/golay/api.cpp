@@ -1188,7 +1188,6 @@ bobcat_status_t short_decode_batch_entry(
     if (st != BOBCAT_OK) {
         return st;
     }
-    bobcat::clear_workspace_diag(workspace);
 
     bobcat::ArenaCursor arena{};
     if (!bobcat::ArenaCursor::init(&arena, workspace)) {
@@ -1241,6 +1240,9 @@ bobcat_status_t short_decode_batch_entry(
         if (all_looks == nullptr) {
             return BOBCAT_ERR_WORKSPACE_TOO_SMALL;
         }
+    }
+    bobcat::clear_workspace_diag(workspace);
+    if (all_looks != nullptr) {
         memset(all_looks, 0, look_rep_bytes);
     }
 
@@ -1499,12 +1501,10 @@ bobcat_status_t short_decode_batch_entry(
     int64_t comp_best_cand_hi = BOBCAT_LOG_ZERO;
     int64_t comp_total_mass_hi = BOBCAT_LOG_ZERO;
     if (looks > 1u && cand_failed == 0u) {
-        if (track_comp_pass1) {
-            comp_best_cand_hi = (top0_idx != best_s) ? top0_hi : top1_hi;
-            comp_total_mass_hi = excl_tree.finalize();
-        } else {
-            // staged_all_q8 == true (M17 Turyn fast path): all canonical Q8 looks are already in workspace;
-            // skip competing-mass work entirely on H0 NP failures without ever rereading raw caller memory.
+        bool eval_comp_mass = true;
+        if (use_m17_turyn_fast) {
+            // Apply identical NP pre-gate in both staged and streaming M17 Turyn modes so H0 NP failures
+            // skip competing-mass accumulation identically across workspace sizes (bit-exact rejected diagnostics).
             int64_t win_score_lo = best_score_lo;
             bool win_adm = best_adm;
             int64_t dummy_margin = 0;
@@ -1524,8 +1524,13 @@ bobcat_status_t short_decode_batch_entry(
             const uint32_t j_looks = bobcat::ceil_log2_u32(eff_looks);
             const int64_t np_thresh_q16 =
                 static_cast<int64_t>(rx->policy->fa_bits + j_looks) * int64_t{65536};
-
-            if (win_adm && win_e_np_q16 >= np_thresh_q16) {
+            eval_comp_mass = (win_adm && win_e_np_q16 >= np_thresh_q16);
+        }
+        if (eval_comp_mass) {
+            if (track_comp_pass1) {
+                comp_best_cand_hi = (top0_idx != best_s) ? top0_hi : top1_hi;
+                comp_total_mass_hi = excl_tree.finalize();
+            } else {
                 for (size_t s = 0u; s < looks; ++s) {
                     if (s == best_s) {
                         continue;

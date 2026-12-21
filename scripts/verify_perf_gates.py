@@ -1842,8 +1842,26 @@ def check_source_map(files: Dict[str, str]) -> List[str]:
                 for fn_item in items[lead_fields:]:
                     if fn_item in ("nullptr", "NULL", "0", "0u", "0U", "0L", "0UL"):
                         errors.append(f"{ktu}: {tsym} contains forbidden null slot '{fn_item}'")
-            if dtok not in disp_clean:
-                errors.append(f"{disp_rel}: missing dispatch reference to {dtok}")
+            tier_to_isa_enum = {
+                "scalar": "BOBCAT_ISA_SCALAR",
+                "ssse3": "BOBCAT_ISA_SSSE3",
+                "avx2": "BOBCAT_ISA_AVX2",
+                "avx2_gfni": "BOBCAT_ISA_AVX2_GFNI",
+                "avx512": "BOBCAT_ISA_AVX512",
+                "avx512_gfni": "BOBCAT_ISA_AVX512_GFNI",
+                "neon_v80": "BOBCAT_ISA_NEON",
+            }
+            isa_enum = tier_to_isa_enum.get(tier, "")
+            m_case = re.search(
+                rf"\bcase\s+(?:static_cast\s*<\s*uint32_t\s*>\s*\(\s*)?{re.escape(isa_enum)}(?:\s*\))?\s*:\s*return\s+(&[A-Za-z_][A-Za-z0-9_]*(?:\s*\(\s*\))?)\s*;",
+                disp_clean,
+                flags=re.S,
+            )
+            got_tok = re.sub(r"\s+", "", m_case.group(1)) if m_case else "<missing>"
+            if not m_case or got_tok != dtok:
+                errors.append(
+                    f"{disp_rel}: missing dispatch reference to {dtok} (case '{isa_enum}' returns '{got_tok}')"
+                )
 
             if mod_name == "verify":
                 for sl in declared_slots:
@@ -2124,17 +2142,21 @@ def check_source_map(files: Dict[str, str]) -> List[str]:
                     f"Declared internal_caller '{req_caller}' for '{st_name}::{slot_name}' is not transitively reachable from public_roots {pub_roots}"
                 )
 
-    # 5b. Complete production TU inventory in comment-stripped CMakeLists.txt / *.cmake & compiled plan public roots (R2-P0-07)
+    # 5b. Complete production TU inventory in comment-stripped CMakeLists.txt / src/*/simd.cmake (R2-P0-07, R3-P1-10)
     def _strip_cmake_comments(raw_cmake: str) -> str:
-        return "\n".join(re.sub(r"#.*$", "", ln) for ln in raw_cmake.splitlines())
+        no_br = re.sub(
+            r"#\[(=*)\[.*?\]\1\]",
+            lambda m: "\n" * m.group(0).count("\n"),
+            raw_cmake,
+            flags=re.S,
+        )
+        return "\n".join(re.sub(r"#.*$", "", ln) for ln in no_br.splitlines())
 
     req_prod_common = list(reach.get("required_production_tus", []))
     req_prod_x86 = list(reach.get("required_production_tus_x86_64", []))
     req_prod_arm = list(reach.get("required_production_tus_arm64", []))
     all_req_prod_tus = req_prod_common + req_prod_x86 + req_prod_arm
-    cmake_src_all = _strip_cmake_comments(files["CMakeLists.txt"]) + "\n" + "\n".join(
-        _strip_cmake_comments(v) for k, v in sorted(files.items()) if k.endswith(".cmake")
-    )
+    prod_tu_targets = dict(reach.get("production_tu_targets", {}))
     all_src_cpp_in_tree = sorted(k for k in files if k.startswith("src/") and k.endswith(".cpp"))
     if sorted(all_req_prod_tus) != all_src_cpp_in_tree:
         missing_in_manifest = sorted(set(all_src_cpp_in_tree) - set(all_req_prod_tus))
@@ -2142,25 +2164,64 @@ def check_source_map(files: Dict[str, str]) -> List[str]:
         errors.append(
             f"INCOMPLETE PRODUCTION TU MANIFEST: missing={missing_in_manifest} extra={extra_in_manifest}"
         )
-    # Expand uncommented foreach(_mod IN ITEMS ...) wiring for src/core/deferred/${_mod}.cpp
-    deferred_wired_mods: Set[str] = set()
-    m_def_loop = re.search(
-        r"foreach\s*\(\s*_mod\s+IN\s+ITEMS\b([^)]*)\)(.*?)endforeach\s*\(",
-        cmake_src_all,
+    if sorted(prod_tu_targets.keys()) != all_src_cpp_in_tree:
+        errors.append("INCOMPLETE production_tu_targets MAP in scripts/reachability.json")
+
+    cm_root_clean = _strip_cmake_comments(files["CMakeLists.txt"])
+    core_cmake_sources = [cm_root_clean] + [
+        _strip_cmake_comments(v)
+        for k, v in sorted(files.items())
+        if re.fullmatch(r"src/[^/]+/sources\.cmake", k)
+    ]
+    active_core_tus: Set[str] = set()
+    for cm_c in core_cmake_sources:
+        for m_set in re.finditer(r"\b(?:set|list\s*\(\s*APPEND)\s*\(?\s*BOBCAT_CORE_SOURCES\b([^)]*)\)", cm_c, flags=re.S):
+            for tok in re.findall(r"src/[A-Za-z0-9_./-]+\.cpp", m_set.group(1)):
+                active_core_tus.add(tok)
+    for m_def_loop in re.finditer(
+        r"\bforeach\s*\(\s*_mod\s+IN\s+ITEMS\b([^)]*)\)(.*?)\bendforeach\s*\(",
+        cm_root_clean,
         flags=re.S,
-    )
-    if m_def_loop and "src/core/deferred/${_mod}.cpp" in m_def_loop.group(2):
-        deferred_wired_mods = {tok.strip().strip('"') for tok in m_def_loop.group(1).split() if tok.strip()}
+    ):
+        body_loop = m_def_loop.group(2)
+        if re.search(r"\blist\s*\(\s*APPEND\s+BOBCAT_CORE_SOURCES\b[^)]*src/core/deferred/\$\{_mod\}\.cpp", body_loop, flags=re.S):
+            for tok in m_def_loop.group(1).split():
+                stem = tok.strip().strip('"')
+                if stem:
+                    active_core_tus.add(f"src/core/deferred/{stem}.cpp")
+    active_simd_tu_targets: Dict[str, str] = {}
+    simd_cmake_sources = [cm_root_clean] + [
+        _strip_cmake_comments(v)
+        for k, v in sorted(files.items())
+        if re.fullmatch(r"src/[^/]+/simd\.cmake", k)
+    ]
+    for cm_s in simd_cmake_sources:
+        for m_simd in re.finditer(
+            r'\bbobcat_add_simd_tu\s*\(\s*([A-Za-z0-9_]+)\s+"?(src/[A-Za-z0-9_./-]+\.cpp)"?',
+            cm_s,
+            flags=re.S,
+        ):
+            active_simd_tu_targets[m_simd.group(2)] = m_simd.group(1)
+
     for req_tu in all_req_prod_tus:
         if req_tu not in files:
             errors.append(f"MISSING PRODUCTION TU: '{req_tu}' is missing from source tree")
-        tu_pat = re.compile(rf'(?:^|[\s"\(]){re.escape(req_tu)}(?:$|[\s"\)])')
-        wired = bool(tu_pat.search(cmake_src_all))
-        if not wired and req_tu.startswith("src/core/deferred/") and req_tu.endswith(".cpp"):
-            mod_stem = req_tu[len("src/core/deferred/"):-len(".cpp")]
-            wired = mod_stem in deferred_wired_mods
-        if not wired:
-            errors.append(f"UNWIRED PRODUCTION TU: '{req_tu}' is not referenced in uncommented CMakeLists.txt / *.cmake")
+            continue
+        exp_tgt = prod_tu_targets.get(req_tu, "")
+        if exp_tgt == "bobcat_core_obj":
+            if req_tu not in active_core_tus:
+                errors.append(
+                    f"UNWIRED PRODUCTION TU: '{req_tu}' is not registered in active BOBCAT_CORE_SOURCES in CMakeLists.txt"
+                )
+        elif exp_tgt:
+            if active_simd_tu_targets.get(req_tu) != exp_tgt:
+                errors.append(
+                    f"UNWIRED PRODUCTION TU: '{req_tu}' expected active bobcat_add_simd_tu({exp_tgt} ...) registration, got '{active_simd_tu_targets.get(req_tu, '<missing>')}'"
+                )
+        else:
+            errors.append(f"MISSING TARGET MAPPING: '{req_tu}' has no production_tu_targets entry")
+
+    plan_cpp_clean = strip_c_comments_and_strings(files.get("src/core/plan.cpp", ""))
     for plan_sym in (
         "bobcat_plan_storage_bytes",
         "bobcat_plan_init",
@@ -2169,22 +2230,31 @@ def check_source_map(files: Dict[str, str]) -> List[str]:
         "bobcat_plan_decode",
         "bobcat_plan_decode_soft",
     ):
-        p_nids = cg_public_roots.get(plan_sym, [])
-        if len(p_nids) != 1 or cg_nodes[p_nids[0]][0] != "src/core/plan.cpp":
+        if not re.search(rf"\b{re.escape(plan_sym)}\s*\(", plan_cpp_clean):
             errors.append(
                 f"MISSING PLAN EXPORT DEFINITION: '{plan_sym}' must be defined in src/core/plan.cpp"
             )
 
-    # 5c. Specialized hot-path reachability checks with dispatch-table & contradictory-guard verification (R2-P0-08)
+    # 5c. Specialized hot-path reachability checks with exact dispatch, call-graph, canonical guards & witness checks (R2-P0-08, R3-P0-04/05, R3-P1-11)
     declared_slots_by_table: Dict[str, List[str]] = {}
     for _st_t, _sl_n in all_declared_slots:
         declared_slots_by_table.setdefault(_st_t, []).append(_sl_n)
+    slot_entry_map: Dict[Tuple[str, str], Dict[str, Any]] = {
+        (str(e.get("table", "")), str(e.get("slot", ""))): e for e in slot_entries
+    }
+    table_entry_map: Dict[str, Dict[str, Any]] = {
+        str(te.get("struct_name", "")): te for te in table_entries
+    }
+
+    def _norm_ws(s: str) -> str:
+        s = re.sub(r"\s+", " ", s.strip())
+        s = re.sub(r"\(\s+", "(", s)
+        s = re.sub(r"\s+\)", ")", s)
+        return s
 
     def _extract_controlling_if_conds(src_text: str, call_pos: int) -> List[str]:
         conds: List[str] = []
-        i = 0
         n = min(call_pos, len(src_text))
-        # Find all if (...) { ... } blocks whose body encloses call_pos
         for m_if in re.finditer(r"\bif\s*\(", src_text[:n]):
             p_start = m_if.end() - 1
             depth = 0
@@ -2209,48 +2279,118 @@ def check_source_map(files: Dict[str, str]) -> List[str]:
                     conds.append(src_text[p_start + 1:p_end])
         return conds
 
+    def _extract_preceding_return_if_conds(src_text: str, call_pos: int) -> List[str]:
+        out_conds: List[str] = []
+        n = min(call_pos, len(src_text))
+        encl_conds = _extract_controlling_if_conds(src_text, call_pos)
+        for m_if in re.finditer(r"\bif\s*\(", src_text[:n]):
+            p_start = m_if.end() - 1
+            depth = 0
+            p_end = -1
+            for j in range(p_start, n):
+                ch = src_text[j]
+                if ch == "(":
+                    depth += 1
+                elif ch == ")":
+                    depth -= 1
+                    if depth == 0:
+                        p_end = j
+                        break
+            if p_end < 0:
+                continue
+            k = p_end + 1
+            while k < len(src_text) and src_text[k].isspace():
+                k += 1
+            if k < len(src_text) and src_text[k] == "{":
+                b_end = _find_matching_brace(src_text, k)
+                if b_end <= call_pos:
+                    body_if = src_text[k + 1:b_end]
+                    if re.search(r"\breturn\b", body_if):
+                        outer_conds = _extract_controlling_if_conds(src_text, m_if.start())
+                        if all(oc in encl_conds for oc in outer_conds):
+                            out_conds.append(_norm_ws(src_text[p_start + 1:p_end]))
+        return out_conds
+
+    def _split_top_level_and(expr: str) -> List[str]:
+        expr = expr.strip()
+        while expr.startswith("(") and expr.endswith(")"):
+            d = 0
+            ok = True
+            for idx_p, ch in enumerate(expr):
+                if ch == "(":
+                    d += 1
+                elif ch == ")":
+                    d -= 1
+                    if d == 0 and idx_p != len(expr) - 1:
+                        ok = False
+                        break
+            if ok and d == 0:
+                expr = expr[1:-1].strip()
+            else:
+                break
+        parts: List[str] = []
+        depth = 0
+        cur: List[str] = []
+        i = 0
+        while i < len(expr):
+            ch = expr[i]
+            if ch == "(":
+                depth += 1
+                cur.append(ch)
+                i += 1
+            elif ch == ")":
+                depth = max(0, depth - 1)
+                cur.append(ch)
+                i += 1
+            elif depth == 0 and expr[i:i + 2] == "&&":
+                parts.append("".join(cur).strip())
+                cur = []
+                i += 2
+            else:
+                cur.append(ch)
+                i += 1
+        if cur:
+            parts.append("".join(cur).strip())
+        flat: List[str] = []
+        for p_item in parts:
+            if p_item.startswith("(") and p_item.endswith(")") and "||" not in p_item:
+                flat.extend(_split_top_level_and(p_item))
+            else:
+                flat.append(p_item)
+        return flat
+
     def _has_contradictory_guard(conds: Sequence[str], pre_ctx: str) -> bool:
         if re.search(r"\bif\s*\(\s*(?:false|0u?)\s*(?:&&|\))", pre_ctx) or re.search(r"&&\s*(?:false|0u?)\b", pre_ctx):
             return True
         all_conjuncts: List[str] = []
         for c in conds:
-            # Only split top-level && (ignore || branches where contradiction is non-trivial)
-            if "||" not in c:
-                all_conjuncts.extend(part.strip() for part in c.split("&&"))
-            else:
-                # Still inspect && conjuncts outside any top-level (...) containing ||
-                depth = 0
-                cur: List[str] = []
-                idx_c = 0
-                while idx_c < len(c):
-                    ch = c[idx_c]
-                    if ch == "(":
-                        depth += 1
-                        cur.append(ch)
-                        idx_c += 1
-                    elif ch == ")":
-                        depth = max(0, depth - 1)
-                        cur.append(ch)
-                        idx_c += 1
-                    elif depth == 0 and c[idx_c:idx_c + 2] == "&&":
-                        all_conjuncts.append("".join(cur).strip())
-                        cur = []
-                        idx_c += 2
-                    else:
-                        cur.append(ch)
-                        idx_c += 1
-                if cur:
-                    all_conjuncts.append("".join(cur).strip())
-        cmp_re = re.compile(r"^\(?\s*([A-Za-z_][A-Za-z0-9_.]*)\s*(==|!=|<=|>=|<|>)\s*(-?\d+)[uUlL]*\s*\)?$")
+            all_conjuncts.extend(_split_top_level_and(c))
+        num_cmp_re = re.compile(r"^\(?\s*([A-Za-z_][A-Za-z0-9_.]*)\s*(==|!=|<=|>=|<|>)\s*(-?\d+)[uUlL]*\s*\)?$")
+        sym_cmp_re = re.compile(r"^\(?\s*([A-Za-z_][A-Za-z0-9_.]*)\s*(==|!=)\s*([A-Za-z_][A-Za-z0-9_:]*)\s*\)?$")
         bounds: Dict[str, List[Tuple[str, int]]] = {}
+        sym_eq: Dict[str, Set[str]] = {}
+        sym_ne: Dict[str, Set[str]] = {}
         for conj in all_conjuncts:
             c_clean = conj.strip()
             if c_clean in ("false", "0", "0u", "!true", "!1"):
                 return True
-            mc = cmp_re.match(c_clean)
+            mc = num_cmp_re.match(c_clean)
             if mc:
                 var, op, val = mc.group(1), mc.group(2), int(mc.group(3))
                 bounds.setdefault(var, []).append((op, val))
+                continue
+            ms = sym_cmp_re.match(c_clean)
+            if ms:
+                var, op, rhs = ms.group(1), ms.group(2), ms.group(3)
+                if op == "==":
+                    sym_eq.setdefault(var, set()).add(rhs)
+                else:
+                    sym_ne.setdefault(var, set()).add(rhs)
+        for var, eq_syms in sym_eq.items():
+            if len(eq_syms) > 1:
+                return True
+            if eq_syms & sym_ne.get(var, set()):
+                return True
         for var, preds in bounds.items():
             lo_inc: Optional[int] = None
             hi_inc: Optional[int] = None
@@ -2282,12 +2422,32 @@ def check_source_map(files: Dict[str, str]) -> List[str]:
                     return True
         return False
 
+    def _cg_reachable_from_root(req_root: str) -> Set[int]:
+        root_nids = cg_public_roots.get(req_root, [])
+        if len(root_nids) != 1:
+            return set()
+        vis = set(root_nids)
+        q = list(root_nids)
+        while q:
+            cur = q.pop()
+            for nxt in cg_adj[cur]:
+                if nxt not in vis:
+                    vis.add(nxt)
+                    q.append(nxt)
+        return vis
+
     for sp in reach.get("specialized_paths", []):
         sp_name = str(sp.get("name", ""))
         sp_kind = str(sp.get("kind", ""))
         sp_file = str(sp.get("file", ""))
         callee_fn = str(sp.get("callee_function", ""))
         guard_toks = list(sp.get("required_guard_tokens", []))
+        req_ctrl_preds = [_norm_ws(p_s) for p_s in sp.get("required_controlling_predicates", [])]
+        allowed_pre_rets = (
+            [_norm_ws(p_s) for p_s in sp["allowed_preceding_return_predicates"]]
+            if sp.get("allowed_preceding_return_predicates") is not None
+            else None
+        )
         if sp_file not in files:
             errors.append(f"SPECIALIZED PATH '{sp_name}': missing file '{sp_file}'")
             continue
@@ -2308,16 +2468,35 @@ def check_source_map(files: Dict[str, str]) -> List[str]:
                 errors.append(f"SPECIALIZED PATH '{sp_name}': public root '{req_root}' missing")
         if sp_kind == "header_fastpath":
             caller_fn = str(sp.get("caller_function", ""))
-            # Trace dispatch table slot -> selected production TU wrappers -> caller_fn -> callee_fn
             slot_idx = declared_slots_by_table[sp_table].index(sp_slot) if sp_table and sp_slot else -1
-            tbl_lead = next(
-                (int(te.get("leading_data_fields", 0)) for te in table_entries if te.get("struct_name") == sp_table),
-                0,
-            )
+            te_info = table_entry_map.get(sp_table, {})
+            tbl_lead = int(te_info.get("leading_data_fields", 0))
             wrapper_tables = dict(sp.get("wrapper_tables", {}))
+            wrapper_tiers = list(sp.get("wrapper_tiers", []))
             forbidden_w_toks = list(sp.get("forbidden_wrapper_tokens", []))
+            if wrapper_tiers:
+                tu_pat_str = str(te_info.get("tu_pattern", ""))
+                tier_syms = dict(te_info.get("tier_symbols", {}))
+                expected_wt = {tu_pat_str.format(tier=t): tier_syms.get(t, "") for t in wrapper_tiers}
+                if wrapper_tables != expected_wt:
+                    errors.append(
+                        f"SPECIALIZED PATH '{sp_name}': wrapper_tables {wrapper_tables} != expected complete tier set {expected_wt}"
+                    )
             if not wrapper_tables:
                 errors.append(f"SPECIALIZED PATH '{sp_name}': missing wrapper_tables dispatch trace")
+            se_rec = slot_entry_map.get((sp_table, sp_slot), {})
+            se_roots = set(se_rec.get("public_roots", []))
+            slot_call_re = re.compile(rf"(?:->|\.)\s*{re.escape(sp_slot)}\s*\(")
+            for req_root in sp.get("public_roots", []):
+                if req_root not in se_roots:
+                    errors.append(
+                        f"UNREACHABLE SPECIALIZED PATH '{sp_name}': public root '{req_root}' is not a registered root of '{sp_table}::{sp_slot}'"
+                    )
+                vis_root = _cg_reachable_from_root(req_root)
+                if not any(slot_call_re.search(cg_nodes[nid][5]) for nid in vis_root):
+                    errors.append(
+                        f"UNREACHABLE SPECIALIZED PATH '{sp_name}': public root '{req_root}' does not transitively call slot '{sp_table}::{sp_slot}'"
+                    )
             for w_tu, w_tbl_sym in sorted(wrapper_tables.items()):
                 if w_tu not in files:
                     errors.append(f"SPECIALIZED PATH '{sp_name}': missing wrapper TU '{w_tu}'")
@@ -2372,8 +2551,20 @@ def check_source_map(files: Dict[str, str]) -> List[str]:
                 continue
             pre_ctx = caller_body[max(0, m_call.start() - 1200):m_call.start()]
             ctrl_conds = _extract_controlling_if_conds(caller_body, m_call.start())
+            norm_ctrl = [_norm_ws(c) for c in ctrl_conds]
             if _has_contradictory_guard(ctrl_conds, pre_ctx):
                 errors.append(f"UNREACHABLE SPECIALIZED PATH '{sp_name}': contradictory/constant-false guard before '{callee_fn}'")
+            if req_ctrl_preds and norm_ctrl != req_ctrl_preds:
+                errors.append(
+                    f"UNREACHABLE SPECIALIZED PATH '{sp_name}': controlling predicates {norm_ctrl} != canonical {req_ctrl_preds}"
+                )
+            if allowed_pre_rets is not None:
+                pre_rets = _extract_preceding_return_if_conds(caller_body, m_call.start())
+                for pr in pre_rets:
+                    if pr not in allowed_pre_rets:
+                        errors.append(
+                            f"UNREACHABLE SPECIALIZED PATH '{sp_name}': unexpected preceding early-return guard '{pr}' before '{callee_fn}' (allowed={allowed_pre_rets})"
+                        )
             for gtok in guard_toks:
                 if gtok not in pre_ctx:
                     errors.append(f"UNREACHABLE SPECIALIZED PATH '{sp_name}': missing required guard token '{gtok}' before '{callee_fn}'")
@@ -2383,53 +2574,53 @@ def check_source_map(files: Dict[str, str]) -> List[str]:
                 errors.append(f"SPECIALIZED PATH '{sp_name}': expected 1 definition of '{callee_fn}' in {sp_file}, found {len(callee_nids)}")
                 continue
             callee_nid = callee_nids[0]
+            vis_by_root: List[Set[int]] = []
             for req_root in sp.get("public_roots", []):
-                root_nids = cg_public_roots.get(req_root, [])
-                if len(root_nids) != 1:
-                    continue
-                vis = set(root_nids)
-                q = list(root_nids)
-                while q:
-                    cur = q.pop()
-                    for nxt in cg_adj[cur]:
-                        if nxt not in vis:
-                            vis.add(nxt)
-                            q.append(nxt)
+                vis = _cg_reachable_from_root(req_root)
+                vis_by_root.append(vis)
                 if callee_nid not in vis:
                     errors.append(f"UNREACHABLE SPECIALIZED PATH '{sp_name}': '{callee_fn}' not reachable from '{req_root}'")
-            caller_bodies = [
-                nd[5] for idx, nd in enumerate(cg_nodes)
-                if nd[0] == sp_file and idx != callee_nid and re.search(rf"\b{re.escape(callee_fn)}\s*\(", nd[5])
+            caller_nids = [
+                idx for idx, nd in enumerate(cg_nodes)
+                if nd[0] == sp_file and idx != callee_nid
+                and re.search(rf"\b{re.escape(callee_fn)}\s*\(", nd[5])
+                and all(idx in vis for vis in vis_by_root)
             ]
-            if not caller_bodies:
-                errors.append(f"UNREACHABLE SPECIALIZED PATH '{sp_name}': no call to '{callee_fn}' in {sp_file}")
+            if not caller_nids:
+                errors.append(f"UNREACHABLE SPECIALIZED PATH '{sp_name}': no root-reachable call to '{callee_fn}' in {sp_file}")
             else:
                 ok_site = False
-                for cb in caller_bodies:
-                    m_call = re.search(rf"\b{re.escape(callee_fn)}\s*\(", cb)
-                    if not m_call:
-                        continue
-                    pre_ctx = cb[max(0, m_call.start() - 500):m_call.start()]
-                    ctrl_conds = _extract_controlling_if_conds(cb, m_call.start())
-                    if _has_contradictory_guard(ctrl_conds, pre_ctx):
-                        continue
-                    if all(gtok in pre_ctx for gtok in guard_toks):
-                        ok_site = True
+                for cnid in caller_nids:
+                    cb = cg_nodes[cnid][5]
+                    for m_call in re.finditer(rf"\b{re.escape(callee_fn)}\s*\(", cb):
+                        pre_ctx = cb[max(0, m_call.start() - 500):m_call.start()]
+                        ctrl_conds = _extract_controlling_if_conds(cb, m_call.start())
+                        norm_ctrl = [_norm_ws(c) for c in ctrl_conds]
+                        if _has_contradictory_guard(ctrl_conds, pre_ctx):
+                            continue
+                        if req_ctrl_preds and not all(rp_c in norm_ctrl for rp_c in req_ctrl_preds):
+                            continue
+                        if all(gtok in pre_ctx for gtok in guard_toks):
+                            ok_site = True
+                            break
+                    if ok_site:
                         break
                 if not ok_site:
                     errors.append(
-                        f"UNREACHABLE SPECIALIZED PATH '{sp_name}': call to '{callee_fn}' lacks live non-contradictory guard tokens {guard_toks}"
+                        f"UNREACHABLE SPECIALIZED PATH '{sp_name}': root-reachable call to '{callee_fn}' lacks canonical non-contradictory guard {req_ctrl_preds or guard_toks}"
                     )
         wtest = sp.get("witness_test")
         if isinstance(wtest, dict):
             wt_file = str(wtest.get("file", ""))
             wt_toks = list(wtest.get("required_tokens", []))
-            if wt_file in files:
-                wt_src = files[wt_file]
+            if wt_file not in files:
+                errors.append(f"SPECIALIZED PATH '{sp_name}': missing required execution witness file '{wt_file}'")
+            else:
+                wt_clean = strip_c_comments_and_strings(files[wt_file])
                 for wtok in wt_toks:
-                    if wtok not in wt_src:
+                    if not re.search(rf"\b{re.escape(wtok)}\b", wt_clean):
                         errors.append(
-                            f"SPECIALIZED PATH '{sp_name}': execution witness '{wt_file}' missing token '{wtok}'"
+                            f"SPECIALIZED PATH '{sp_name}': execution witness '{wt_file}' missing non-comment code token '{wtok}'"
                         )
 
     # 6. Verify-Then-Commit (VTC) structural check in src/core/commit.cpp
@@ -2501,41 +2692,58 @@ def check_build_dir_artifacts(source_dir: Path, build_dir: Path) -> List[str]:
         return [f"{cc_path}: invalid JSON: {exc}"]
 
     src_root_resolved = source_dir.resolve()
+    build_root_resolved = build_dir.resolve()
 
-    def _entry_output_path(e_obj: Dict[str, Any]) -> str:
+    def _entry_output_rel_to_build(e_obj: Dict[str, Any]) -> str:
         out_f = str(e_obj.get("output", "")).strip()
-        if out_f:
-            return out_f.replace("\\", "/")
-        toks = e_obj.get("arguments")
-        if not toks:
-            cmd = str(e_obj.get("command", ""))
-            if cmd:
-                try:
-                    toks = shlex.split(cmd)
-                except Exception:
-                    toks = cmd.split()
-        if isinstance(toks, list):
-            for idx_t, tok in enumerate(toks):
-                ts = str(tok)
-                if ts == "-o" and idx_t + 1 < len(toks):
-                    return str(toks[idx_t + 1]).replace("\\", "/")
-                if ts.startswith("-o") and len(ts) > 2:
-                    return ts[2:].replace("\\", "/")
-                if ts.startswith("/Fo") and len(ts) > 3:
-                    return ts[3:].replace("\\", "/")
-        return ""
+        if not out_f:
+            toks = e_obj.get("arguments")
+            if not toks:
+                cmd = str(e_obj.get("command", ""))
+                if cmd:
+                    try:
+                        toks = shlex.split(cmd)
+                    except Exception:
+                        toks = cmd.split()
+            if isinstance(toks, list):
+                for idx_t, tok in enumerate(toks):
+                    ts = str(tok)
+                    if ts == "-o" and idx_t + 1 < len(toks):
+                        out_f = str(toks[idx_t + 1])
+                        break
+                    if ts.startswith("-o") and len(ts) > 2:
+                        out_f = ts[2:]
+                        break
+                    if ts.startswith("/Fo") and len(ts) > 3:
+                        out_f = ts[3:]
+                        break
+        if not out_f:
+            return ""
+        op = Path(out_f)
+        if not op.is_absolute():
+            entry_dir = e_obj.get("directory")
+            op = (Path(str(entry_dir)) if entry_dir else build_root_resolved) / op
+        try:
+            rel_out = op.resolve().relative_to(build_root_resolved)
+        except Exception:
+            return ""
+        return "/".join(rel_out.parts)
 
-    def _is_prod_library_target(out_norm: str) -> bool:
-        if not out_norm:
-            return False
-        if any(seg in out_norm for seg in (
-            "CMakeFiles/test_", "CMakeFiles/bench_", "CMakeFiles/fuzz_",
-            "/tests/", "/bench/", "/fuzz/", "/bindings/",
-        )):
-            return False
-        return bool(re.search(r"CMakeFiles/(?:bobcat_core_obj|bobcat_static|bobcat_shared|bobcat_[A-Za-z0-9_]+)\.dir/", out_norm))
+    def _extract_prod_target_dir(out_rel: str) -> str:
+        if not out_rel:
+            return ""
+        m_tgt = re.match(r"^CMakeFiles/([A-Za-z0-9_]+)\.dir/", out_rel)
+        if not m_tgt:
+            return ""
+        tgt = m_tgt.group(1)
+        if "_fuzz" in tgt or tgt.startswith(("test_", "bench_", "fuzz_")):
+            return ""
+        return tgt
 
-    compiled_prod_files: Set[str] = set()
+    reach_cfg_b = json.loads((source_dir / "scripts/reachability.json").read_text(encoding="utf-8"))
+    prod_tu_targets_b = dict(reach_cfg_b.get("production_tu_targets", {}))
+
+    compiled_prod_targets: Dict[str, Set[str]] = {}
     for e in entries:
         if not isinstance(e, dict):
             continue
@@ -2545,21 +2753,19 @@ def check_build_dir_artifacts(source_dir: Path, build_dir: Path) -> List[str]:
         fp = Path(raw_f)
         if not fp.is_absolute():
             entry_dir = e.get("directory")
-            fp = (Path(str(entry_dir)) if entry_dir else build_dir) / fp
+            fp = (Path(str(entry_dir)) if entry_dir else build_root_resolved) / fp
         try:
             rel_s = "/".join(fp.resolve().relative_to(src_root_resolved).parts)
         except Exception:
-            # Strict repo containment: reject foreign paths like /other/src/core/plan.cpp
             continue
         if not (rel_s.startswith("src/") and rel_s.endswith(".cpp")):
             continue
-        out_norm = _entry_output_path(e)
-        if _is_prod_library_target(out_norm):
-            compiled_prod_files.add(rel_s)
+        out_rel = _entry_output_rel_to_build(e)
+        tgt = _extract_prod_target_dir(out_rel)
+        if tgt:
+            compiled_prod_targets.setdefault(rel_s, set()).add(tgt)
 
-    reach_cfg_b = json.loads((source_dir / "scripts/reachability.json").read_text(encoding="utf-8"))
     req_prod_tus_b = list(reach_cfg_b.get("required_production_tus", []))
-    # Determine target architecture from CMakeCache.txt or compiled SIMD TUs / host machine
     arch_hint = ""
     cache_path = build_dir / "CMakeCache.txt"
     if cache_path.is_file():
@@ -2567,9 +2773,9 @@ def check_build_dir_artifacts(source_dir: Path, build_dir: Path) -> List[str]:
         if m_proc:
             arch_hint = m_proc.group(1).strip().lower()
     if not arch_hint:
-        if any(f.endswith(("_ssse3.cpp", "_avx2.cpp", "_avx512.cpp")) for f in compiled_prod_files):
+        if any(f.endswith(("_ssse3.cpp", "_avx2.cpp", "_avx512.cpp")) for f in compiled_prod_targets):
             arch_hint = "x86_64"
-        elif any(f.endswith("_neon_v80.cpp") for f in compiled_prod_files):
+        elif any(f.endswith("_neon_v80.cpp") for f in compiled_prod_targets):
             arch_hint = "aarch64"
         else:
             arch_hint = platform.machine().lower()
@@ -2579,17 +2785,38 @@ def check_build_dir_artifacts(source_dir: Path, build_dir: Path) -> List[str]:
         req_prod_tus_b.extend(reach_cfg_b.get("required_production_tus_arm64", []))
 
     for req_cpp in req_prod_tus_b:
-        if req_cpp not in compiled_prod_files:
-            errors.append(f"{cc_path}: missing required production library TU '{req_cpp}'")
+        exp_tgt = prod_tu_targets_b.get(req_cpp, "")
+        got_tgts = compiled_prod_targets.get(req_cpp, set())
+        if not exp_tgt or exp_tgt not in got_tgts:
+            errors.append(
+                f"{cc_path}: missing required production library TU '{req_cpp}' in target '{exp_tgt}' (found targets={sorted(got_tgts)})"
+            )
 
-    # Verify static archive links production plan object when present
-    ar_bin = shutil.which("ar")
     static_lib = build_dir / "libbobcat_static.a"
-    if static_lib.is_file() and ar_bin:
-        ar_out = subprocess.run([ar_bin, "t", str(static_lib)], check=True, capture_output=True, text=True).stdout
-        ar_members = [ln.strip() for ln in ar_out.splitlines() if ln.strip()]
-        if not any(m.endswith("plan.cpp.o") or m.endswith("plan.cpp.obj") for m in ar_members):
-            errors.append(f"{static_lib}: missing compiled plan.cpp object in static library archive")
+    so_cands_chk = sorted(build_dir.glob("libbobcat.so*"))
+    dylib_cands_chk = sorted(build_dir.glob("libbobcat*.dylib"))
+    win_lib_cands_chk = [p for p in (build_dir / "bobcat_static.lib", build_dir / "bobcat.lib") if p.is_file()]
+    if not static_lib.is_file() and not so_cands_chk and not dylib_cands_chk and not win_lib_cands_chk:
+        errors.append(
+            f"{build_dir}: missing built production library artifact (expected libbobcat_static.a, libbobcat.so*, libbobcat*.dylib, or bobcat*.lib)"
+        )
+
+    ar_bin = shutil.which("ar")
+    if static_lib.is_file():
+        if not ar_bin:
+            errors.append("ar missing; cannot verify libbobcat_static.a object members")
+        else:
+            ar_res = subprocess.run([ar_bin, "t", str(static_lib)], capture_output=True, text=True)
+            if ar_res.returncode != 0:
+                errors.append(f"{static_lib}: ar t failed: {ar_res.stderr.strip()}")
+            else:
+                ar_members = {Path(ln.strip()).name for ln in ar_res.stdout.splitlines() if ln.strip()}
+                for req_cpp in req_prod_tus_b:
+                    base_cpp = Path(req_cpp).name
+                    if f"{base_cpp}.o" not in ar_members and f"{base_cpp}.obj" not in ar_members:
+                        errors.append(
+                            f"{static_lib}: missing compiled production object '{base_cpp}.o' in static archive"
+                        )
 
     so_cands = sorted(build_dir.glob("libbobcat.so*"))
     if so_cands:
@@ -8148,7 +8375,7 @@ def run_selftest(repo_root: Path) -> int:
                     1,
                 ),
             ),
-            ("lacks live non-contradictory guard tokens",),
+            ("lacks canonical non-contradictory guard",),
         ),
         (
             "R2-P0-08: redirecting AVX-512 ACS wrapper to AVX2 fails",
@@ -8172,28 +8399,113 @@ def run_selftest(repo_root: Path) -> int:
             f"{label}: expected match for {req_subs}, got {errs_mut}",
         )
 
-    # R2-P0-07 synthetic compile_commands.json negative controls
-    reach_live = json.loads((repo_root / "scripts/reachability.json").read_text(encoding="utf-8"))
-    all_x86_req = list(reach_live["required_production_tus"]) + list(reach_live["required_production_tus_x86_64"])
-    with tempfile.TemporaryDirectory(prefix="bobcat_vpg_st_") as td:
-        bdir_st = Path(td)
-        (bdir_st / "CMakeCache.txt").write_text("CMAKE_SYSTEM_PROCESSOR:STRING=x86_64\n", encoding="utf-8")
+    # R3-P0-04 / R3-P0-05 / R3-P1-10 / R3-P1-11 additional negative controls
+    r3_neg_cases = [
+        (
+            "R3-P0-04: redirecting BOBCAT_ISA_AVX512 to &kViterbiAvx2 fails despite &kViterbiAvx512Gfni",
+            lambda m: m.__setitem__(
+                "src/viterbi/dispatch.cpp",
+                m["src/viterbi/dispatch.cpp"].replace("return &kViterbiAvx512;", "return &kViterbiAvx2;", 1),
+            ),
+            ("BOBCAT_ISA_AVX512",),
+        ),
+        (
+            "R3-P0-04: unrelated public root bobcat_abi_version on header_fastpath fails",
+            lambda m: m.__setitem__(
+                "scripts/reachability.json",
+                m["scripts/reachability.json"].replace('"bobcat_viterbi_wava_decode"', '"bobcat_abi_version"', 1),
+            ),
+            ("bobcat_abi_version",),
+        ),
+        (
+            "R3-P0-05: preceding early return capturing num_states == 64u fails",
+            lambda m: m.__setitem__(
+                "src/viterbi/avx512_common.hpp",
+                m["src/viterbi/avx512_common.hpp"].replace("if (num_states == 8u) {", "if (num_states == 8u || num_states == 64u) {", 1),
+            ),
+            ("unexpected preceding early-return guard",),
+        ),
+        (
+            "R3-P0-05: symbolic || -> && contradiction on VARA k=128 rescue fails",
+            lambda m: m.__setitem__(
+                "src/vara_hf/engine.cpp",
+                m["src/vara_hf/engine.cpp"].replace(
+                    "dec_st == BOBCAT_ERR_UNCORRECTABLE || dec_st == BOBCAT_ERR_REJECTED_UNVERIFIED",
+                    "dec_st == BOBCAT_ERR_UNCORRECTABLE && dec_st == BOBCAT_ERR_REJECTED_UNVERIFIED",
+                    1,
+                ),
+            ),
+            ("vara_k128_affine_osd2_rescue",),
+        ),
+        (
+            "R3-P1-10: CMake multiline bracket comment #[[ src/core/plan.cpp ]] fails",
+            lambda m: m.__setitem__(
+                "CMakeLists.txt",
+                m["CMakeLists.txt"].replace("src/core/plan.cpp", "#[[ src/core/plan.cpp ]]", 1),
+            ),
+            ("UNWIRED PRODUCTION TU: 'src/core/plan.cpp'",),
+        ),
+        (
+            "R3-P1-11: missing execution witness file fails",
+            lambda m: m.pop("tests/viterbi/differential.cpp", None),
+            ("missing required execution witness file",),
+        ),
+        (
+            "R3-P1-11: comment-only execution witness tokens fail",
+            lambda m: m.__setitem__(
+                "tests/viterbi/differential.cpp",
+                "// 3275 3276 6550 6551 bobcat_viterbi_wava_decode REQUIRE\nint main(){return 0;}\n",
+            ),
+            ("missing non-comment code token",),
+        ),
+    ]
+    for label, mutator, req_subs in r3_neg_cases:
+        mut = dict(base_files)
+        mutator(mut)
+        errs_mut = check_source_map(mut)
+        expect(
+            bool(errs_mut) and any(any(sub in e for e in errs_mut) for sub in req_subs),
+            f"{label}: expected match for {req_subs}, got {errs_mut}",
+        )
 
-        def _make_cc_entry(tu_rel: str, target_dir: str = "bobcat_core_obj.dir", file_override: Optional[str] = None) -> Dict[str, Any]:
+    # R2-P0-07 / R3-P0-03 synthetic compile_commands.json + archive negative controls
+    with tempfile.TemporaryDirectory() as td_b:
+        bdir_st = Path(td_b)
+        reach_st = json.loads(base_files["scripts/reachability.json"])
+        all_x86_req = list(reach_st["required_production_tus"]) + list(reach_st["required_production_tus_x86_64"])
+        tu_tgts_st = dict(reach_st["production_tu_targets"])
+
+        def _make_cc_entry(tu_rel: str, target_override: Optional[str] = None, file_override: Optional[str] = None, out_override: Optional[str] = None) -> Dict[str, Any]:
+            t_dir = (target_override or tu_tgts_st[tu_rel]) + ".dir"
+            out_path = out_override if out_override is not None else f"CMakeFiles/{t_dir}/{tu_rel}.o"
             return {
                 "directory": str(bdir_st),
                 "file": file_override if file_override is not None else str((repo_root / tu_rel).resolve()),
-                "output": f"CMakeFiles/{target_dir}/{tu_rel}.o",
-                "command": f"g++ -c {file_override or tu_rel} -o CMakeFiles/{target_dir}/{tu_rel}.o",
+                "output": out_path,
+                "command": f"g++ -c {file_override or tu_rel} -o {out_path}",
             }
 
-        # Valid complete x86_64 production inventory passes
+        def _write_fake_archive(ar_path: Path, tu_list: Sequence[str]) -> None:
+            ar_tool = shutil.which("ar")
+            if not ar_tool:
+                return
+            obj_tmp = bdir_st / "_ar_objs"
+            obj_tmp.mkdir(exist_ok=True)
+            obj_paths: List[str] = []
+            for tu_r in tu_list:
+                op = obj_tmp / (Path(tu_r).name + ".o")
+                op.write_bytes(b"\x7fELF")
+                obj_paths.append(str(op))
+            if ar_path.exists():
+                ar_path.unlink()
+            subprocess.run([ar_tool, "rcs", str(ar_path), *obj_paths], check=True)
+
         valid_cc = [_make_cc_entry(tu) for tu in all_x86_req]
         (bdir_st / "compile_commands.json").write_text(json.dumps(valid_cc), encoding="utf-8")
+        _write_fake_archive(bdir_st / "libbobcat_static.a", all_x86_req)
         errs_valid_cc = check_build_dir_artifacts(repo_root, bdir_st)
-        expect(not errs_valid_cc, f"R2-P0-07: valid complete x86_64 compile_commands.json failed: {errs_valid_cc}")
+        expect(not errs_valid_cc, f"R3-P0-03: valid complete x86_64 build dir failed: {errs_valid_cc}")
 
-        # Mutation 1: Foreign /other/src/core/plan.cpp fails
         mut_foreign = [
             _make_cc_entry(tu, file_override="/other/src/core/plan.cpp") if tu == "src/core/plan.cpp" else _make_cc_entry(tu)
             for tu in all_x86_req
@@ -8202,28 +8514,56 @@ def run_selftest(repo_root: Path) -> int:
         errs_foreign = check_build_dir_artifacts(repo_root, bdir_st)
         expect(
             any("src/core/plan.cpp" in e for e in errs_foreign),
-            f"R2-P0-07: foreign /other/src/core/plan.cpp unexpectedly passed: {errs_foreign}",
+            f"R3-P0-03: foreign /other/src/core/plan.cpp unexpectedly passed: {errs_foreign}",
         )
 
-        # Mutation 2: plan.cpp compiled ONLY into test target fails
-        mut_test_only = [
-            _make_cc_entry(tu, target_dir="test_c99_abi.dir") if tu == "src/core/plan.cpp" else _make_cc_entry(tu)
+        mut_fuzz_only = [
+            _make_cc_entry(tu, target_override="bobcat_fuzz_core_obj") if tu == "src/core/plan.cpp"
+            else (_make_cc_entry(tu, target_override="bobcat_viterbi_k_avx512_fuzz") if tu == "src/viterbi/viterbi_kernels_avx512.cpp" else _make_cc_entry(tu))
             for tu in all_x86_req
         ]
-        (bdir_st / "compile_commands.json").write_text(json.dumps(mut_test_only), encoding="utf-8")
-        errs_test_only = check_build_dir_artifacts(repo_root, bdir_st)
+        (bdir_st / "compile_commands.json").write_text(json.dumps(mut_fuzz_only), encoding="utf-8")
+        errs_fuzz_only = check_build_dir_artifacts(repo_root, bdir_st)
         expect(
-            any("src/core/plan.cpp" in e for e in errs_test_only),
-            f"R2-P0-07: test-only plan.cpp unexpectedly passed: {errs_test_only}",
+            any("src/core/plan.cpp" in e for e in errs_fuzz_only) and any("viterbi_kernels_avx512.cpp" in e for e in errs_fuzz_only),
+            f"R3-P0-03: fuzz targets unexpectedly satisfied production inventory: {errs_fuzz_only}",
         )
 
-        # Mutation 3: Missing SIMD leaf TU fails
-        mut_missing_simd = [_make_cc_entry(tu) for tu in all_x86_req if tu != "src/viterbi/viterbi_kernels_avx512.cpp"]
-        (bdir_st / "compile_commands.json").write_text(json.dumps(mut_missing_simd), encoding="utf-8")
-        errs_missing_simd = check_build_dir_artifacts(repo_root, bdir_st)
+        mut_wrong_tier = [
+            _make_cc_entry(tu, target_override="bobcat_core_obj") if tu == "src/viterbi/viterbi_kernels_avx512.cpp" else _make_cc_entry(tu)
+            for tu in all_x86_req
+        ]
+        (bdir_st / "compile_commands.json").write_text(json.dumps(mut_wrong_tier), encoding="utf-8")
+        errs_wrong_tier = check_build_dir_artifacts(repo_root, bdir_st)
         expect(
-            any("src/viterbi/viterbi_kernels_avx512.cpp" in e for e in errs_missing_simd),
-            f"R2-P0-07: missing AVX-512 SIMD TU unexpectedly passed: {errs_missing_simd}",
+            any("viterbi_kernels_avx512.cpp" in e for e in errs_wrong_tier),
+            f"R3-P0-03: SIMD TU in bobcat_core_obj unexpectedly passed: {errs_wrong_tier}",
+        )
+
+        mut_escape = [
+            _make_cc_entry(tu, out_override="../outside/CMakeFiles/bobcat_core_obj.dir/src/core/plan.cpp.o") if tu == "src/core/plan.cpp" else _make_cc_entry(tu)
+            for tu in all_x86_req
+        ]
+        (bdir_st / "compile_commands.json").write_text(json.dumps(mut_escape), encoding="utf-8")
+        errs_escape = check_build_dir_artifacts(repo_root, bdir_st)
+        expect(
+            any("src/core/plan.cpp" in e for e in errs_escape),
+            f"R3-P0-03: out-of-build-tree object path unexpectedly passed: {errs_escape}",
+        )
+
+        (bdir_st / "compile_commands.json").write_text(json.dumps(valid_cc), encoding="utf-8")
+        _write_fake_archive(bdir_st / "libbobcat_static.a", [t for t in all_x86_req if t != "src/viterbi/viterbi_kernels_avx512.cpp"])
+        errs_missing_mem = check_build_dir_artifacts(repo_root, bdir_st)
+        expect(
+            any("viterbi_kernels_avx512.cpp.o" in e for e in errs_missing_mem),
+            f"R3-P0-03: archive missing viterbi_kernels_avx512.cpp.o unexpectedly passed: {errs_missing_mem}",
+        )
+
+        (bdir_st / "libbobcat_static.a").unlink()
+        errs_no_art = check_build_dir_artifacts(repo_root, bdir_st)
+        expect(
+            any("missing built production library artifact" in e for e in errs_no_art),
+            f"R3-P0-03: build dir with no library artifact unexpectedly passed: {errs_no_art}",
         )
 
     if failures:

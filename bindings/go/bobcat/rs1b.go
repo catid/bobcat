@@ -199,12 +199,15 @@ func (c *Context) Rs1bDecodeSoft(
 		return ErrInvalidArg
 	}
 	dataBuf, dataCount, dataWidth, err := rx.Data.sliceForCgo()
-	if err != nil || dataCount == 0 {
+	if err != nil {
+		return err
+	}
+	if dataCount == 0 {
 		return ErrInvalidArg
 	}
 	refBuf, refCount, refWidth, err := rx.Reference.sliceForCgo()
 	if err != nil {
-		return ErrInvalidArg
+		return err
 	}
 	reqCW := words * int(p.N)
 	if int(dataCount) != reqCW*8 {

@@ -90,6 +90,8 @@ int main() {
 
         std::atomic<uint64_t> false_accepts{0ULL};
         std::atomic<uint64_t> mutations{0ULL};
+        std::atomic<uint64_t> done_fmt{0ULL};
+        std::atomic<uint64_t> done_ver{0ULL};
 
         std::vector<std::thread> workers;
         workers.reserve(nthreads);
@@ -104,6 +106,8 @@ int main() {
 
                 uint64_t l_fa = 0ULL;
                 uint64_t l_mut = 0ULL;
+                uint64_t l_fmt = 0ULL;
+                uint64_t l_ver = 0ULL;
 
                 for (uint64_t tr = t0; tr < t1; ++tr) {
                     const uint32_t prof = ((tr & 1u) == 0u) ? BOBCAT_SHORT_QR_FORMAT : BOBCAT_SHORT_QR_VERSION;
@@ -135,6 +139,7 @@ int main() {
                     std::memset(&rep, 0x5A, sizeof(rep));
                     std::memset(&rep_snap, 0x5A, sizeof(rep_snap));
                     const bobcat_status_t st = bobcat_golay_short_decode_soft(&ctx, &qp, &rx, { ws, 524288u }, { &out_v, 1u }, &rep);
+                    if (prof == BOBCAT_SHORT_QR_FORMAT) ++l_fmt; else ++l_ver;
                     if (st == BOBCAT_OK) {
                         ++l_fa;
                     } else if ((st != BOBCAT_ERR_REJECTED_UNVERIFIED && st != BOBCAT_ERR_UNCORRECTABLE) ||
@@ -144,9 +149,14 @@ int main() {
                 }
                 false_accepts.fetch_add(l_fa, std::memory_order_relaxed);
                 mutations.fetch_add(l_mut, std::memory_order_relaxed);
+                done_fmt.fetch_add(l_fmt, std::memory_order_relaxed);
+                done_ver.fetch_add(l_ver, std::memory_order_relaxed);
             });
         }
         for (auto &th : workers) th.join();
+        CHECK(done_fmt.load() == kTrialsPerCell / 2ULL);
+        CHECK(done_ver.load() == kTrialsPerCell / 2ULL);
+        CHECK(done_fmt.load() + done_ver.load() == kTrialsPerCell);
         CHECK(mutations.load() == 0ULL);
         CHECK(false_accepts.load() == 0ULL);
         std::printf("  cell qr_header_2copy: 3,000,000 H0 trials -> 0 false accepts, 0 mutations\n");
@@ -178,6 +188,7 @@ int main() {
 
         std::atomic<uint64_t> false_accepts{0ULL};
         std::atomic<uint64_t> mutations{0ULL};
+        std::atomic<uint64_t> done_gmd{0ULL};
 
         std::vector<std::thread> workers;
         workers.reserve(nthreads);
@@ -194,6 +205,7 @@ int main() {
 
                 uint64_t l_fa = 0ULL;
                 uint64_t l_mut = 0ULL;
+                uint64_t l_done = 0ULL;
 
                 for (uint64_t tr = t0; tr < t1; ++tr) {
                     const uint64_t seed = bobcat::test_util::b1_trial_seed("m1_null", "rs_gmd_44_28", -9999, "release", tr);
@@ -215,6 +227,7 @@ int main() {
                     std::memset(&rep_snap, 0x5A, sizeof(rep_snap));
                     const bobcat_status_t st = bobcat_rs1b_decode_soft(
                         &ctx, &p, &rx, 1u, { nullptr, 0u }, { ws, req_ws }, { out_cw, sizeof(out_cw) }, &rep, 1u);
+                    ++l_done;
                     if (st == BOBCAT_OK) {
                         ++l_fa;
                     } else if ((st != BOBCAT_ERR_REJECTED_UNVERIFIED && st != BOBCAT_ERR_UNCORRECTABLE) ||
@@ -225,9 +238,11 @@ int main() {
                 }
                 false_accepts.fetch_add(l_fa, std::memory_order_relaxed);
                 mutations.fetch_add(l_mut, std::memory_order_relaxed);
+                done_gmd.fetch_add(l_done, std::memory_order_relaxed);
             });
         }
         for (auto &th : workers) th.join();
+        CHECK(done_gmd.load() == kTrialsPerCell);
         CHECK(mutations.load() == 0ULL);
         CHECK(false_accepts.load() == 0ULL);
         std::printf("  cell rs_gmd_44_28   : 3,000,000 H0 trials -> 0 false accepts, 0 mutations\n");
@@ -263,6 +278,7 @@ int main() {
 
         std::atomic<uint64_t> false_accepts{0ULL};
         std::atomic<uint64_t> mutations{0ULL};
+        std::atomic<uint64_t> done_glare{0ULL};
 
         std::vector<std::thread> workers;
         workers.reserve(nthreads);
@@ -279,6 +295,7 @@ int main() {
 
                 uint64_t l_fa = 0ULL;
                 uint64_t l_mut = 0ULL;
+                uint64_t l_done = 0ULL;
 
                 for (uint64_t tr = t0; tr < t1; ++tr) {
                     const uint64_t seed = bobcat::test_util::b1_trial_seed("m1_null", "rs_glare_155", -9999, "release", tr);
@@ -300,6 +317,7 @@ int main() {
                     std::memset(&rep_snap, 0x5A, sizeof(rep_snap));
                     const bobcat_status_t st = bobcat_rs1b_decode_soft(
                         &ctx, &p, &rx, 1u, { er_mask, sizeof(er_mask) }, { ws, req_ws }, { out_cw, sizeof(out_cw) }, &rep, 1u);
+                    ++l_done;
                     if (st == BOBCAT_OK) {
                         ++l_fa;
                     } else if ((st != BOBCAT_ERR_REJECTED_UNVERIFIED && st != BOBCAT_ERR_UNCORRECTABLE) ||
@@ -310,9 +328,11 @@ int main() {
                 }
                 false_accepts.fetch_add(l_fa, std::memory_order_relaxed);
                 mutations.fetch_add(l_mut, std::memory_order_relaxed);
+                done_glare.fetch_add(l_done, std::memory_order_relaxed);
             });
         }
         for (auto &th : workers) th.join();
+        CHECK(done_glare.load() == kTrialsPerCell);
         CHECK(mutations.load() == 0ULL);
         CHECK(false_accepts.load() == 0ULL);
         std::printf("  cell rs_glare_155   : 3,000,000 H0 trials -> 0 false accepts, 0 mutations\n");

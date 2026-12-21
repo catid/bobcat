@@ -656,14 +656,174 @@ fn run_jobs_parallel(
     });
 }
 
-fn probe_prebuilt_abi_symbol(
-    out_dir: &Path,
+fn resolve_prebuilt_artifact(
     lib_dir: &str,
     force_static: bool,
     target_os: &str,
     target_env: &str,
+) -> PathBuf {
+    let dir = Path::new(lib_dir);
+    let candidates: &[&str] = if force_static {
+        if target_env == "msvc" {
+            &["bobcat_static.lib"]
+        } else {
+            &["libbobcat_static.a"]
+        }
+    } else if target_env == "msvc" {
+        &["bobcat.lib"]
+    } else if target_os == "macos" {
+        &["libbobcat.dylib"]
+    } else if target_os == "windows" {
+        &["libbobcat.dll.a", "bobcat.dll.a", "bobcat.dll"]
+    } else {
+        &["libbobcat.so"]
+    };
+    for name in candidates {
+        let p = dir.join(name);
+        if p.is_file() {
+            return p;
+        }
+    }
+    panic!(
+        "BOBCAT_LIB_DIR={lib_dir} does not contain the expected prebuilt Bobcat library artifact \
+         (expected one of {candidates:?} for force_static={force_static}, target_os={target_os}, target_env={target_env})"
+    );
+}
+
+fn is_bare_linker_name(cmd: &str) -> bool {
+    let base = Path::new(cmd)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or(cmd)
+        .to_ascii_lowercase();
+    matches!(
+        base.as_str(),
+        "ld" | "ld.bfd" | "ld.gold" | "ld.lld" | "lld" | "lld-link" | "lld-link.exe"
+            | "link" | "link.exe" | "mold" | "ld64.lld"
+    )
+}
+
+fn select_probe_compiler(
+    target: &str,
+    host: &str,
+    target_arch: &str,
+    target_os: &str,
+    target_env: &str,
+) -> (String, Vec<String>) {
+    let target_under = target.replace('-', "_");
+    let target_upper = target_under.to_ascii_uppercase();
+    let cc_under_key = format!("CC_{target_under}");
+    let cc_dash_key = format!("CC_{target}");
+    let linker_key = format!("CARGO_TARGET_{target_upper}_LINKER");
+    let cflags_under_key = format!("CFLAGS_{target_under}");
+    let cflags_dash_key = format!("CFLAGS_{target}");
+
+    println!("cargo:rerun-if-env-changed=CC");
+    println!("cargo:rerun-if-env-changed=TARGET_CC");
+    println!("cargo:rerun-if-env-changed={cc_under_key}");
+    println!("cargo:rerun-if-env-changed={cc_dash_key}");
+    println!("cargo:rerun-if-env-changed={linker_key}");
+    println!("cargo:rerun-if-env-changed=CFLAGS");
+    println!("cargo:rerun-if-env-changed={cflags_under_key}");
+    println!("cargo:rerun-if-env-changed={cflags_dash_key}");
+
+    let raw_cc = env::var(&cc_under_key)
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| env::var(&cc_dash_key).ok().filter(|s| !s.trim().is_empty()))
+        .or_else(|| env::var("TARGET_CC").ok().filter(|s| !s.trim().is_empty()))
+        .or_else(|| {
+            if target != host {
+                env::var(&linker_key)
+                    .ok()
+                    .filter(|s| !s.trim().is_empty() && !is_bare_linker_name(s.trim()))
+            } else {
+                None
+            }
+        })
+        .or_else(|| env::var("CC").ok().filter(|s| !s.trim().is_empty()))
+        .unwrap_or_else(|| {
+            if target_env == "msvc" {
+                "clang-cl".to_string()
+            } else if target != host && target_os == "linux" {
+                let cross_cc = match target_arch {
+                    "aarch64" => "aarch64-linux-gnu-gcc",
+                    "arm" => "arm-linux-gnueabihf-gcc",
+                    "x86" => "i686-linux-gnu-gcc",
+                    _ => "clang",
+                };
+                if Command::new(cross_cc).arg("--version").output().is_ok() {
+                    cross_cc.to_string()
+                } else if Command::new("clang").arg("--version").output().is_ok() {
+                    "clang".to_string()
+                } else {
+                    "cc".to_string()
+                }
+            } else if target_os == "macos" {
+                "clang".to_string()
+            } else {
+                "cc".to_string()
+            }
+        });
+
+    let mut args: Vec<String> = Vec::new();
+    let cc_trimmed = raw_cc.trim();
+    let cc_bin = if Path::new(cc_trimmed).exists() {
+        cc_trimmed.to_string()
+    } else {
+        let mut parts = cc_trimmed.split_whitespace();
+        let bin = parts.next().unwrap_or("cc").to_string();
+        args.extend(parts.map(ToString::to_string));
+        bin
+    };
+
+    let base = Path::new(&cc_bin)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or(&cc_bin)
+        .to_ascii_lowercase();
+    if target != host {
+        if base.contains("clang") {
+            if !args.iter().any(|a| a.starts_with("--target=") || a == "-target") {
+                args.push(format!("--target={target}"));
+            }
+        } else if target_env != "msvc"
+            && target_arch == "x86"
+            && host.starts_with("x86_64")
+            && !args.iter().any(|a| a == "-m32")
+        {
+            args.push("-m32".to_string());
+        }
+    }
+
+    if let Some(extra_cflags) = env::var(&cflags_under_key)
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| env::var(&cflags_dash_key).ok().filter(|s| !s.trim().is_empty()))
+        .or_else(|| env::var("CFLAGS").ok().filter(|s| !s.trim().is_empty()))
+    {
+        for tok in extra_cflags.split_whitespace() {
+            args.push(tok.to_string());
+        }
+    }
+
+    (cc_bin, args)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn probe_prebuilt_abi_symbol(
+    out_dir: &Path,
+    lib_dir: &str,
+    artifact_path: &Path,
+    force_static: bool,
+    target: &str,
+    host: &str,
+    target_arch: &str,
+    target_os: &str,
+    target_env: &str,
 ) {
     let probe_c = out_dir.join("bobcat_abi_probe.c");
+    let probe_obj = out_dir.join("bobcat_abi_probe.obj");
     let probe_bin = out_dir.join(if target_os == "windows" {
         "bobcat_abi_probe.exe"
     } else {
@@ -679,56 +839,48 @@ int main(void) {
 "#;
     fs::write(&probe_c, src).expect("write bobcat_abi_probe.c");
 
-    let mut cmd = if target_env == "msvc" {
-        let cc = env::var("CC").unwrap_or_else(|_| "clang-cl".to_string());
-        let mut c = Command::new(&cc);
-        c.arg(&probe_c)
+    let (cc, cc_args) = select_probe_compiler(target, host, target_arch, target_os, target_env);
+    let mut cmd = Command::new(&cc);
+    cmd.args(&cc_args);
+
+    if target_env == "msvc" {
+        cmd.arg(&probe_c)
+            .arg(format!("/Fo{}", probe_obj.display()))
             .arg(format!("/Fe{}", probe_bin.display()))
             .arg("/link")
-            .arg(format!("/LIBPATH:{lib_dir}"))
-            .arg(if force_static {
-                "bobcat_static.lib"
-            } else {
-                "bobcat.lib"
-            });
-        c
+            .arg(artifact_path);
     } else {
-        let cc = env::var("CC").unwrap_or_else(|_| {
-            if target_os == "macos" {
-                "clang".to_string()
-            } else {
-                "cc".to_string()
-            }
-        });
-        let mut c = Command::new(&cc);
-        c.arg(&probe_c)
+        cmd.arg(&probe_c)
             .arg("-o")
             .arg(&probe_bin)
-            .arg(format!("-L{lib_dir}"));
+            .arg(artifact_path);
         if force_static {
-            c.arg("-lbobcat_static");
             if target_os == "macos" {
-                c.arg("-lc++");
+                cmd.arg("-lc++");
             } else if target_os != "windows" {
-                c.arg("-lstdc++").arg("-lm");
+                cmd.arg("-lstdc++").arg("-lm");
             }
-        } else {
-            c.arg("-lbobcat");
+        } else if target_os == "linux" {
+            cmd.arg(format!("-Wl,-rpath,{lib_dir}"));
         }
-        c
-    };
+    }
 
     let output = cmd.output().unwrap_or_else(|e| {
-        panic!("failed to invoke C linker to probe BOBCAT_LIB_DIR={lib_dir} for bobcat_context_init_abi: {e}")
+        panic!(
+            "failed to invoke C linker `{cc}` to probe {} for bobcat_context_init_abi: {e}",
+            artifact_path.display()
+        )
     });
     let _ = fs::remove_file(&probe_bin);
+    let _ = fs::remove_file(&probe_obj);
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         let stdout = String::from_utf8_lossy(&output.stdout);
         panic!(
-            "BOBCAT_LIB_DIR={lib_dir} failed ABI link probe for required Wave-4 symbol `bobcat_context_init_abi`              (stale pre-Wave-4 library or mismatched static/shared archive):
-stdout: {stdout}
-stderr: {stderr}"
+            "prebuilt artifact {} (BOBCAT_LIB_DIR={lib_dir}) failed ABI link probe for required \
+             Wave-4 symbol `bobcat_context_init_abi` (stale pre-Wave-4 library or mismatched \
+             static/shared archive):\nstdout: {stdout}\nstderr: {stderr}",
+            artifact_path.display()
         );
     }
 }
@@ -736,6 +888,8 @@ stderr: {stderr}"
 fn main() {
     let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
     let out_dir = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR"));
+    let target = env::var("TARGET").unwrap_or_default();
+    let host = env::var("HOST").unwrap_or_default();
     let target_arch = env::var("CARGO_CFG_TARGET_ARCH").unwrap_or_default();
     let target_os = env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
     let target_env = env::var("CARGO_CFG_TARGET_ENV").unwrap_or_default();
@@ -749,7 +903,20 @@ fn main() {
 
     if let Ok(lib_dir) = env::var("BOBCAT_LIB_DIR") {
         let force_static = env::var("BOBCAT_STATIC").ok().as_deref() == Some("1");
-        probe_prebuilt_abi_symbol(&out_dir, &lib_dir, force_static, &target_os, &target_env);
+        let artifact_path =
+            resolve_prebuilt_artifact(&lib_dir, force_static, &target_os, &target_env);
+        println!("cargo:rerun-if-changed={}", artifact_path.display());
+        probe_prebuilt_abi_symbol(
+            &out_dir,
+            &lib_dir,
+            &artifact_path,
+            force_static,
+            &target,
+            &host,
+            &target_arch,
+            &target_os,
+            &target_env,
+        );
         println!("cargo:rustc-link-search=native={lib_dir}");
         if force_static {
             println!("cargo:rustc-link-lib=static=bobcat_static");

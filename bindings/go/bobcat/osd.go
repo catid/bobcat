@@ -153,12 +153,15 @@ func (c *Context) OsdDecode(
 		return SoftResult{}, dErr
 	}
 	dataBuf, dataCount, dataWidth, err := rx.Data.sliceForCgo()
-	if err != nil || int(dataCount) != int(n) {
+	if err != nil {
+		return SoftResult{}, err
+	}
+	if int(dataCount) != int(n) {
 		return SoftResult{}, ErrInvalidArg
 	}
 	refBuf, refCount, refWidth, err := rx.Reference.sliceForCgo()
 	if err != nil {
-		return SoftResult{}, ErrInvalidArg
+		return SoftResult{}, err
 	}
 	if len(data) < packedBitBytes(k) {
 		return SoftResult{}, ErrBufferTooSmall

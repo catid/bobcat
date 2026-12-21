@@ -406,14 +406,18 @@ func (pst *planState) decodeSoftOneLocked(
 	decoded []byte,
 ) (SoftResult, error) {
 	dataBuf, dataCount, dataWidth, err := rx.Data.sliceForCgo()
-	if err != nil || dataCount == 0 {
+	if err != nil {
+		ws.invalidateDiag()
+		return SoftResult{}, err
+	}
+	if dataCount == 0 {
 		ws.invalidateDiag()
 		return SoftResult{}, ErrInvalidArg
 	}
 	refBuf, refCount, refWidth, err := rx.Reference.sliceForCgo()
 	if err != nil {
 		ws.invalidateDiag()
-		return SoftResult{}, ErrInvalidArg
+		return SoftResult{}, err
 	}
 	if pst.batch != 1 {
 		ws.invalidateDiag()
@@ -519,14 +523,18 @@ func (p *Plan) DecodeSoft(
 		return ErrBadState
 	}
 	dataBuf, dataCount, dataWidth, err := rx.Data.sliceForCgo()
-	if err != nil || dataCount == 0 {
+	if err != nil {
+		ws.invalidateDiag()
+		return err
+	}
+	if dataCount == 0 {
 		ws.invalidateDiag()
 		return ErrInvalidArg
 	}
 	refBuf, refCount, refWidth, err := rx.Reference.sliceForCgo()
 	if err != nil {
 		ws.invalidateDiag()
-		return ErrInvalidArg
+		return err
 	}
 	pst := p.state
 	pst.mu.RLock()

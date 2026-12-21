@@ -3630,19 +3630,77 @@ bobcat_status_t single_round_decode_planned(
     if (st != BOBCAT_OK) {
         return st;
     }
-    st = deferred::check_rx_ptr(rx);
-    if (st != BOBCAT_OK) {
-        return st;
+    if (rx == nullptr || !is_aligned_ptr(rx, alignof(bobcat_rx_t))) {
+        return BOBCAT_ERR_INVALID_ARG;
+    }
+    if (!span_address_valid(rx, sizeof(*rx))) {
+        return BOBCAT_ERR_OVERFLOW;
+    }
+    if (rx->policy == nullptr || !is_aligned_ptr(rx->policy, alignof(bobcat_verify_policy_t))) {
+        return BOBCAT_ERR_INVALID_ARG;
+    }
+    if (!span_address_valid(rx->policy, sizeof(*rx->policy))) {
+        return BOBCAT_ERR_OVERFLOW;
+    }
+    if (rx->data.data == nullptr || rx->data.count == 0u ||
+        rx->data.count > BOBCAT_MAX_OBSERVATIONS ||
+        (rx->data.width != 8u && rx->data.width != 16u)) {
+        return BOBCAT_ERR_INVALID_ARG;
+    }
+    size_t rx_data_bytes = 0u;
+    if (!checked_mul_size(rx->data.count, (rx->data.width == 16u ? 2u : 1u), &rx_data_bytes) ||
+        !span_address_valid(rx->data.data, rx_data_bytes)) {
+        return BOBCAT_ERR_OVERFLOW;
+    }
+    size_t rx_ref_bytes = 0u;
+    if (rx->reference.count == 0u) {
+        if (rx->reference.data != nullptr || rx->reference.width != 0u) {
+            return BOBCAT_ERR_INVALID_ARG;
+        }
+    } else {
+        if (rx->reference.data == nullptr || rx->reference.count > BOBCAT_MAX_OBSERVATIONS ||
+            (rx->reference.width != 8u && rx->reference.width != 16u)) {
+            return BOBCAT_ERR_INVALID_ARG;
+        }
+        if (!checked_mul_size(rx->reference.count, (rx->reference.width == 16u ? 2u : 1u), &rx_ref_bytes) ||
+            !span_address_valid(rx->reference.data, rx_ref_bytes)) {
+            return BOBCAT_ERR_OVERFLOW;
+        }
     }
     if (data.data == nullptr || report == nullptr ||
         !is_aligned_ptr(report, alignof(bobcat_soft_result_t))) {
         return BOBCAT_ERR_INVALID_ARG;
+    }
+    if (!span_address_valid(data.data, data.bytes) ||
+        !span_address_valid(report, sizeof(*report))) {
+        return BOBCAT_ERR_OVERFLOW;
     }
     st = validate_workspace_span(workspace, kVaraWorkspaceBytes);
     if (st != BOBCAT_OK) {
         return st;
     }
 
+    const SpanRef spans[9] = {
+        { ctx, sizeof(*ctx), false },
+        { p, sizeof(*p), false },
+        { rx, sizeof(*rx), false },
+        { rx->policy, sizeof(*rx->policy), false },
+        { rx->data.data, rx_data_bytes, false },
+        { rx->reference.data, rx_ref_bytes, false },
+        { workspace.data, workspace.bytes, true },
+        { data.data, data.bytes, true },
+        { report, sizeof(*report), true }
+    };
+    st = check_no_writable_overlaps(spans, 9u);
+    if (st != BOBCAT_OK) {
+        return st;
+    }
+    clear_workspace_diag(workspace);
+
+    st = validate_policy(rx->policy);
+    if (st != BOBCAT_OK) {
+        return st;
+    }
     uint32_t lift = 0u;
     st = validate_vara_params_profile(p, &lift);
     if (st != BOBCAT_OK) {
@@ -3653,23 +3711,6 @@ bobcat_status_t single_round_decode_planned(
         return BOBCAT_ERR_INVALID_ARG;
     }
     const size_t req_data_bytes = static_cast<size_t>((p->k - 80u) >> 3u);
-
-    const SpanRef spans[9] = {
-        { ctx, sizeof(*ctx), false },
-        { p, sizeof(*p), false },
-        { rx, sizeof(*rx), false },
-        { rx->policy, sizeof(*rx->policy), false },
-        { rx->data.data, rx->data.count * (rx->data.width == 16u ? 2u : 1u), false },
-        { rx->reference.data, rx->reference.count * (rx->reference.width == 16u ? 2u : 1u), false },
-        { workspace.data, workspace.bytes, true },
-        { data.data, data.bytes, true },
-        { report, sizeof(*report), true }
-    };
-    st = check_no_writable_overlaps(spans, 9u);
-    if (st != BOBCAT_OK) {
-        return st;
-    }
-    clear_workspace_diag(workspace);
     if (data.bytes < req_data_bytes) {
         return BOBCAT_ERR_BUFFER_TOO_SMALL;
     }

@@ -99,6 +99,7 @@ int main() {
     };
 
     std::atomic<uint64_t> completed{0ULL};
+    std::atomic<uint64_t> done_cell[9][3]{};
     std::atomic<uint64_t> false_accepts{0ULL};
     std::atomic<uint64_t> mutations{0ULL};
 
@@ -147,6 +148,7 @@ int main() {
             std::memset(&rep_buf, 0x5C, sizeof(rep_buf));
             std::memset(&exp_rep, 0x5C, sizeof(exp_rep));
 
+            uint64_t l_done[9][3]{};
             for (uint32_t tr = 0u; tr < kTrialsPerThread; ++tr) {
                 const NullProfileCfg &c = cfgs[(tid + tr) % 9u];
 
@@ -199,7 +201,7 @@ int main() {
                 const bobcat_status_t st = bobcat_ldpc_hf_decode(
                     &shared_ctx, &p, &rx, { ws, kLdpcWorkspaceBytes }, { out_buf, c.u_bytes }, &rep_buf);
 
-                completed.fetch_add(1ULL, std::memory_order_relaxed);
+                ++l_done[cfg_idx][pol_sel];
                 if (st == BOBCAT_OK) {
                     false_accepts.fetch_add(1ULL, std::memory_order_relaxed);
                     std::memset(out_buf, 0xA7, sizeof(out_buf));
@@ -214,6 +216,14 @@ int main() {
                     }
                 }
             }
+            uint64_t l_total = 0ULL;
+            for (uint32_t ci = 0u; ci < 9u; ++ci) {
+                for (uint32_t pi = 0u; pi < 3u; ++pi) {
+                    done_cell[ci][pi].fetch_add(l_done[ci][pi], std::memory_order_relaxed);
+                    l_total += l_done[ci][pi];
+                }
+            }
+            completed.fetch_add(l_total, std::memory_order_relaxed);
         });
     }
 
@@ -221,9 +231,26 @@ int main() {
         t.join();
     }
 
+    uint64_t exp_cell[9][3]{};
+    for (uint32_t tid = 0u; tid < kNumThreads; ++tid) {
+        for (uint32_t tr = 0u; tr < kTrialsPerThread; ++tr) {
+            ++exp_cell[(tid + tr) % 9u][tr % 3u];
+        }
+    }
+    uint64_t sum_cells = 0ULL;
+    for (uint32_t ci = 0u; ci < 9u; ++ci) {
+        for (uint32_t pi = 0u; pi < 3u; ++pi) {
+            const uint64_t got = done_cell[ci][pi].load();
+            CHECK(exp_cell[ci][pi] > 0ULL);
+            CHECK(got == exp_cell[ci][pi]);
+            sum_cells += got;
+        }
+    }
+    CHECK(sum_cells == kTotalTrials);
+
     const uint64_t fa  = false_accepts.load();
     const uint64_t mut = mutations.load();
-    std::printf("[test_ldpc_noise] Completed %llu H0 null trials: false_accepts = %llu, mutations = %llu\n",
+    std::printf("[test_ldpc_noise] Completed %llu H0 null trials across 27 (graph x policy) cells: false_accepts = %llu, mutations = %llu\n",
                 static_cast<unsigned long long>(kTotalTrials),
                 static_cast<unsigned long long>(fa),
                 static_cast<unsigned long long>(mut));

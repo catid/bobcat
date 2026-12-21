@@ -899,8 +899,17 @@ static int NativeContext_init(NativeContextObj *self, PyObject *args, PyObject *
     if (flags_obj != NULL && flags_obj != Py_None && parse_u32_strict(flags_obj, &flags, "flags") < 0) {
         return -1;
     }
+    if (self->owner_pid != bc_current_pid()) {
+        raise_bobcat_status(BOBCAT_ERR_BAD_STATE, "Context inherited across fork() cannot be used in child process");
+        return -1;
+    }
     bobcat_context_t *c = (bobcat_context_t *)alloc_aligned_64(sizeof(bobcat_context_t));
     if (c == NULL) {
+        return -1;
+    }
+    if (self->owner_pid != bc_current_pid()) {
+        bc_aligned_free_raw(c);
+        raise_bobcat_status(BOBCAT_ERR_BAD_STATE, "Context inherited across fork() cannot be used in child process");
         return -1;
     }
 
@@ -1071,10 +1080,21 @@ static int batch_scratch_has_dup_results(BatchScratch *scr, PyObject *const *ite
     return 0;
 }
 
+typedef struct {
+    bc_static_mutex_t batch_mu;
+    bc_cond_t batch_cv;
+    bc_static_mutex_t ws_mu;
+} RawSyncState;
+
+static RawSyncState g_raw_sync_initial = {
+    BC_STATIC_MUTEX_INIT,
+    BC_STATIC_COND_INIT,
+    BC_STATIC_MUTEX_INIT,
+};
+static RawSyncState *g_raw_sync = &g_raw_sync_initial;
+
 #define RAW_BATCH_POOL_SLOTS 16
 static _Alignas(64) BatchScratch g_raw_batch_pool[RAW_BATCH_POOL_SLOTS];
-static bc_static_mutex_t g_raw_batch_mu = BC_STATIC_MUTEX_INIT;
-static bc_cond_t g_raw_batch_cv = BC_STATIC_COND_INIT;
 static uint32_t g_raw_batch_free_mask = (1u << RAW_BATCH_POOL_SLOTS) - 1u;
 
 static int first_free_raw_pool_slot(uint32_t mask) {
@@ -1113,10 +1133,9 @@ typedef struct {
     int active;
 } RawWsClaim;
 
-static bc_static_mutex_t g_raw_ws_mu = BC_STATIC_MUTEX_INIT;
 static RawWsClaim g_raw_ws_claims[RAW_WS_REGISTRY_SLOTS];
 
-static void bc_ensure_raw_sync_ready(void);
+static int bc_ensure_raw_sync_ready(RawSyncState **out_sync);
 
 static int raw_ws_try_claim_nogil(const void *buf, size_t len, int *out_slot) {
     *out_slot = -1;
@@ -1128,13 +1147,16 @@ static int raw_ws_try_claim_nogil(const void *buf, size_t len, int *out_slot) {
     if (hi < lo) {
         return LOCK_WS_OVERFLOW;
     }
-    bc_ensure_raw_sync_ready();
-        bc_static_mutex_lock(&g_raw_ws_mu);
+    RawSyncState *sync = NULL;
+    if (bc_ensure_raw_sync_ready(&sync) != 0) {
+        return LOCK_WS_FORKED;
+    }
+    bc_static_mutex_lock(&sync->ws_mu);
     int free_slot = -1;
     for (int i = 0; i < RAW_WS_REGISTRY_SLOTS; ++i) {
         if (g_raw_ws_claims[i].active) {
             if (lo < g_raw_ws_claims[i].hi && g_raw_ws_claims[i].lo < hi) {
-                bc_static_mutex_unlock(&g_raw_ws_mu);
+                bc_static_mutex_unlock(&sync->ws_mu);
                 return LOCK_WS_OVERLAP;
             }
         } else if (free_slot < 0) {
@@ -1142,62 +1164,93 @@ static int raw_ws_try_claim_nogil(const void *buf, size_t len, int *out_slot) {
         }
     }
     if (free_slot < 0) {
-        bc_static_mutex_unlock(&g_raw_ws_mu);
+        bc_static_mutex_unlock(&sync->ws_mu);
         return LOCK_WS_REGISTRY_FULL;
     }
     g_raw_ws_claims[free_slot].lo = lo;
     g_raw_ws_claims[free_slot].hi = hi;
     g_raw_ws_claims[free_slot].active = 1;
-    bc_static_mutex_unlock(&g_raw_ws_mu);
+    bc_static_mutex_unlock(&sync->ws_mu);
     *out_slot = free_slot;
     return LOCK_OK;
 }
 
 static void raw_ws_release(int slot) {
     if (slot >= 0 && slot < RAW_WS_REGISTRY_SLOTS) {
-        bc_ensure_raw_sync_ready();
-        bc_static_mutex_lock(&g_raw_ws_mu);
+        RawSyncState *sync = NULL;
+        if (bc_ensure_raw_sync_ready(&sync) != 0) {
+            return;
+        }
+        bc_static_mutex_lock(&sync->ws_mu);
         g_raw_ws_claims[slot].active = 0;
         g_raw_ws_claims[slot].lo = 0u;
         g_raw_ws_claims[slot].hi = 0u;
-        bc_static_mutex_unlock(&g_raw_ws_mu);
+        bc_static_mutex_unlock(&sync->ws_mu);
     }
 }
 
 #if !defined(_WIN32)
 static void bc_after_fork_child(void) {
-    /* Async-signal-safe only: update cached PID and mark global pthread sync objects dirty
-     * for lazy POSIX pthread_mutex_init/pthread_cond_init before first child use. */
+    /* Async-signal-safe only: update cached PID and mark global sync state for fresh child allocation. */
     __atomic_store_n(&g_cached_pid, (int64_t)getpid(), __ATOMIC_RELEASE);
     __atomic_store_n(&g_raw_sync_state, 1, __ATOMIC_RELEASE);
 }
 
-static void bc_ensure_raw_sync_ready(void) {
+static int bc_ensure_raw_sync_ready(RawSyncState **out_sync) {
     int st = __atomic_load_n(&g_raw_sync_state, __ATOMIC_ACQUIRE);
     if (__builtin_expect(st == 0, 1)) {
-        return;
+        *out_sync = __atomic_load_n(&g_raw_sync, __ATOMIC_ACQUIRE);
+        return (*out_sync != NULL) ? 0 : -1;
     }
     for (;;) {
         int expected = 1;
         if (__atomic_compare_exchange_n(
                 &g_raw_sync_state, &expected, 2, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
-            (void)pthread_mutex_init(&g_raw_batch_mu, NULL);
-            (void)pthread_cond_init(&g_raw_batch_cv, NULL);
+            /* Allocate fresh, never-initialized storage so pthread_mutex_init / pthread_cond_init
+             * never re-initialize an inherited already-initialized pthread object (POSIX UB). */
+            RawSyncState *fresh = (RawSyncState *)calloc(1u, sizeof(RawSyncState));
+            if (fresh == NULL) {
+                __atomic_store_n(&g_raw_sync_state, 1, __ATOMIC_RELEASE);
+                return -1;
+            }
+            if (pthread_mutex_init(&fresh->batch_mu, NULL) != 0) {
+                free(fresh);
+                __atomic_store_n(&g_raw_sync_state, 1, __ATOMIC_RELEASE);
+                return -1;
+            }
+            if (pthread_cond_init(&fresh->batch_cv, NULL) != 0) {
+                (void)pthread_mutex_destroy(&fresh->batch_mu);
+                free(fresh);
+                __atomic_store_n(&g_raw_sync_state, 1, __ATOMIC_RELEASE);
+                return -1;
+            }
+            if (pthread_mutex_init(&fresh->ws_mu, NULL) != 0) {
+                (void)pthread_cond_destroy(&fresh->batch_cv);
+                (void)pthread_mutex_destroy(&fresh->batch_mu);
+                free(fresh);
+                __atomic_store_n(&g_raw_sync_state, 1, __ATOMIC_RELEASE);
+                return -1;
+            }
             memset(g_raw_batch_pool, 0, sizeof(g_raw_batch_pool));
             g_raw_batch_free_mask = (1u << RAW_BATCH_POOL_SLOTS) - 1u;
-            (void)pthread_mutex_init(&g_raw_ws_mu, NULL);
             memset(g_raw_ws_claims, 0, sizeof(g_raw_ws_claims));
+            __atomic_store_n(&g_raw_sync, fresh, __ATOMIC_RELEASE);
             __atomic_store_n(&g_raw_sync_state, 0, __ATOMIC_RELEASE);
-            return;
+            *out_sync = fresh;
+            return 0;
         }
         if (__atomic_load_n(&g_raw_sync_state, __ATOMIC_ACQUIRE) == 0) {
-            return;
+            *out_sync = __atomic_load_n(&g_raw_sync, __ATOMIC_ACQUIRE);
+            return (*out_sync != NULL) ? 0 : -1;
         }
         (void)sched_yield();
     }
 }
 #else
-static void bc_ensure_raw_sync_ready(void) {}
+static int bc_ensure_raw_sync_ready(RawSyncState **out_sync) {
+    *out_sync = g_raw_sync;
+    return 0;
+}
 #endif
 
 static PyObject *raise_lock_error(int lock_err) {
@@ -1813,6 +1866,10 @@ static int NativeWorkspace_init(NativeWorkspaceObj *self, PyObject *args, PyObje
     if (parse_size_strict(nb_obj, &nbytes, "nbytes") < 0) {
         return -1;
     }
+    if (self->owner_pid != bc_current_pid()) {
+        raise_bobcat_status(BOBCAT_ERR_BAD_STATE, "Workspace inherited across fork() cannot be used in child process");
+        return -1;
+    }
 
     int already_init = 0;
     int oom = 0;
@@ -2385,14 +2442,17 @@ static int acquire_batch_scratch(PyObject *ws_arg, ScratchHandle *out) {
         return SCRATCH_ACQ_OK;
     }
 
+    RawSyncState *sync = NULL;
+    if (bc_ensure_raw_sync_ready(&sync) != 0) {
+        return SCRATCH_ACQ_RAW_BUSY;
+    }
     int slot = -1;
-    bc_ensure_raw_sync_ready();
-        bc_static_mutex_lock(&g_raw_batch_mu);
+    bc_static_mutex_lock(&sync->batch_mu);
     if (g_raw_batch_free_mask != 0u) {
         slot = first_free_raw_pool_slot(g_raw_batch_free_mask);
         g_raw_batch_free_mask &= ~(1u << (unsigned)slot);
     }
-    bc_static_mutex_unlock(&g_raw_batch_mu);
+    bc_static_mutex_unlock(&sync->batch_mu);
 
     if (slot < 0) {
         return SCRATCH_ACQ_RAW_BUSY;
@@ -2420,11 +2480,13 @@ static void release_batch_scratch_empty(ScratchHandle *h, NativeWorkspaceObj **o
         }
         *out_ws = ws;
     } else if (h->raw_pool_slot >= 0 && h->raw_pool_slot < RAW_BATCH_POOL_SLOTS) {
-        bc_ensure_raw_sync_ready();
-        bc_static_mutex_lock(&g_raw_batch_mu);
-        g_raw_batch_free_mask |= (1u << (unsigned)h->raw_pool_slot);
-        bc_cond_signal(&g_raw_batch_cv);
-        bc_static_mutex_unlock(&g_raw_batch_mu);
+        RawSyncState *sync = NULL;
+        if (bc_ensure_raw_sync_ready(&sync) == 0) {
+            bc_static_mutex_lock(&sync->batch_mu);
+            g_raw_batch_free_mask |= (1u << (unsigned)h->raw_pool_slot);
+            bc_cond_signal(&sync->batch_cv);
+            bc_static_mutex_unlock(&sync->batch_mu);
+        }
     }
     h->scr = NULL;
     h->ws_owner = NULL;

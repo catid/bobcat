@@ -17,3 +17,24 @@ foreach(_vit_test IN ITEMS
 endforeach()
 
 set_tests_properties(test_viterbi_perf_smoke PROPERTIES RUN_SERIAL TRUE)
+
+if(BOBCAT_IS_X86_64 AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/viterbi/k7_witness_main.cpp")
+    add_executable(viterbi_k7_witness
+        "tests/viterbi/k7_witness_main.cpp"
+        "tests/viterbi/k7_witness_avx512.cpp"
+    )
+    if(BOBCAT_TEST_CXX_FLAGS)
+        target_compile_options(viterbi_k7_witness PRIVATE ${BOBCAT_TEST_CXX_FLAGS})
+    endif()
+    set(_k7w_flags -mavx512f -mavx512bw -mavx512vl -mno-avx512dq)
+    if(BOBCAT_IS_CLANG_CL)
+        set(_k7w_flags /clang:-mavx512f /clang:-mavx512bw /clang:-mavx512vl /clang:-mno-avx512dq)
+    endif()
+    set_source_files_properties(
+        "tests/viterbi/k7_witness_avx512.cpp"
+        PROPERTIES COMPILE_OPTIONS "${_k7w_flags}"
+    )
+    target_include_directories(viterbi_k7_witness PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+    target_link_libraries(viterbi_k7_witness PRIVATE bobcat::bobcat)
+    add_test(NAME test_viterbi_k7_witness COMMAND viterbi_k7_witness)
+endif()

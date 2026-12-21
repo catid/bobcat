@@ -1543,8 +1543,6 @@ bobcat_status_t rs1b_decode_soft_planned(
         }
     }
 
-    clear_workspace_diag(workspace);
-
     const uint8_t *er_in = static_cast<const uint8_t *>(erased.data);
     if ((p->soft_mode == BOBCAT_RS_GMD_CHASE || p->soft_mode == BOBCAT_RS_GRAY_CHASE2) && er_in != nullptr) {
         for (size_t idx = 0u; idx < req_cw_bytes; ++idx) {
@@ -1553,7 +1551,21 @@ bobcat_status_t rs1b_decode_soft_planned(
                 return BOBCAT_ERR_INVALID_ARG;
             }
         }
+    } else if (p->soft_mode == BOBCAT_RS_BIT_ERASURES) {
+        const size_t n_word = static_cast<size_t>(p->n);
+        for (size_t w = 0u; w < words; ++w) {
+            const uint8_t *er_w = er_in + w * n_word;
+            uint32_t e_bit = 0u;
+            for (size_t j = 0u; j < n_word; ++j) {
+                e_bit += popcount_u8(er_w[j]);
+            }
+            if (e_bit < 1u || e_bit > 192u) {
+                return BOBCAT_ERR_INVALID_ARG;
+            }
+        }
     }
+
+    clear_workspace_diag(workspace);
 
     const Rs1bKernelTable *kt = select_rs1b_kernels(ctx->active_isa);
     if (kt == nullptr) {

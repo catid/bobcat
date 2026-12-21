@@ -149,17 +149,13 @@ static bobcat_verify_result_t ref_evaluate_independent(
             margin_ok;
         if (ev_t) {
             bobcat::verify::CalibratedCellInfo cell{};
-            int64_t q_cell = BOBCAT_LOG_ZERO;
             if (bobcat::verify::lookup_calibrated_cell(
                     pol.calibration_id, cell_spec, pol, &cell) &&
                 count >= static_cast<size_t>(cell.min_cands) &&
                 observed_ref_bits >= cell.cal_ref_bits &&
                 observed_ref_bits >= cell.min_ref_bits &&
-                (e_np - np_req) >= static_cast<int64_t>(cell.min_np_excess_q16) &&
-                bobcat::verify::compute_cell_posterior_q16(cell, pol, &q_cell)) {
-                bool cal_forney_ok = false;
-                (void)bobcat::verify::compute_cell_posterior_q16(cell, pol, &q_cell, &cal_forney_ok);
-                // Independently verify exact rational Forney threshold using portable 128-bit arithmetic (R2-P2-05)
+                (e_np - np_req) >= static_cast<int64_t>(cell.min_np_excess_q16)) {
+                // R3-P2-06: Derive independent 128-bit rational Forney validity & pass flag BEFORE consulting production helper
                 auto mul64 = [](uint64_t a, uint64_t b, uint64_t *hi, uint64_t *lo) noexcept {
                     const uint64_t a0 = a & 0xFFFFFFFFULL, a1 = a >> 32u;
                     const uint64_t b0 = b & 0xFFFFFFFFULL, b1 = b >> 32u;
@@ -168,37 +164,51 @@ static bobcat_verify_result_t ref_evaluate_independent(
                     *lo = (p00 & 0xFFFFFFFFULL) | (mid << 32u);
                     *hi = p11 + (p01 >> 32u) + (p10 >> 32u) + (mid >> 32u);
                 };
-                uint64_t num_hi = 0ULL, num_lo = 0ULL;
-                mul64((uint64_t{1} << 48u) - cell.u_hi_q48, cell.l_lo_q48, &num_hi, &num_lo);
-                uint64_t ul_hi = 0ULL, ul_lo = 0ULL;
-                mul64(cell.u_hi_q48, cell.l_lo_q48, &ul_hi, &ul_lo);
-                const uint32_t h_u32 = static_cast<uint32_t>(pol.log_h0_h1_q16);
-                const int32_t shift = 36 + static_cast<int32_t>(h_u32 >> 16u) - static_cast<int32_t>(pol.fa_bits);
-                const uint32_t h_frac = h_u32 & 0xFFFFu;
-                // Only assert independent exact check when h_frac == 0 (exact power-of-2 noise term 2^(96 + h_int - F))
-                if (h_frac == 0u && pol.log_h0_h1_q16 >= 0 && pol.odds_bits < 64u) {
-                    const uint64_t frac_q60 = uint64_t{1} << 60u;
-                    uint64_t nt_hi = 0ULL, nt_lo = 0ULL;
-                    if (shift >= 0) {
-                        const uint32_t s = static_cast<uint32_t>(shift);
-                        nt_hi = (s >= 64u) ? (frac_q60 << (s - 64u)) : ((s == 0u) ? 0ULL : (frac_q60 >> (64u - s)));
-                        nt_lo = (s >= 64u) ? 0ULL : (frac_q60 << s);
+                const uint64_t q48 = uint64_t{1} << 48u;
+                const bool ind_valid = (cell.l_lo_q48 > 0ULL && cell.l_lo_q48 <= q48 && cell.u_hi_q48 < q48);
+                if (ind_valid) {
+                    uint64_t num_hi = 0ULL, num_lo = 0ULL;
+                    mul64(q48 - cell.u_hi_q48, cell.l_lo_q48, &num_hi, &num_lo);
+                    uint64_t ul_hi = 0ULL, ul_lo = 0ULL;
+                    mul64(cell.u_hi_q48, cell.l_lo_q48, &ul_hi, &ul_lo);
+                    const uint32_t h_u32 = static_cast<uint32_t>(pol.log_h0_h1_q16);
+                    const int32_t shift = 36 + static_cast<int32_t>(h_u32 >> 16u) - static_cast<int32_t>(pol.fa_bits);
+                    const uint32_t h_frac = h_u32 & 0xFFFFu;
+                    bool ref_forney_ok = false;
+                    int64_t q_cell = BOBCAT_LOG_ZERO;
+                    if (h_frac == 0u && pol.log_h0_h1_q16 >= 0 && pol.odds_bits < 64u && shift <= 67) {
+                        const uint64_t frac_q60 = uint64_t{1} << 60u;
+                        uint64_t nt_hi = 0ULL, nt_lo = 0ULL;
+                        if (shift >= 0) {
+                            const uint32_t s = static_cast<uint32_t>(shift);
+                            nt_hi = (s >= 64u) ? (frac_q60 << (s - 64u)) : ((s == 0u) ? 0ULL : (frac_q60 >> (64u - s)));
+                            nt_lo = (s >= 64u) ? 0ULL : (frac_q60 << s);
+                        } else {
+                            const uint32_t r = static_cast<uint32_t>(-shift);
+                            nt_lo = (r >= 64u) ? 1ULL : ((frac_q60 >> r) + (((frac_q60 & ((uint64_t{1} << r) - 1ULL)) != 0ULL) ? 1ULL : 0ULL));
+                        }
+                        const uint64_t den_lo = ul_lo + nt_lo;
+                        const uint64_t den_hi = ul_hi + nt_hi + (den_lo < ul_lo ? 1ULL : 0ULL);
+                        const uint32_t ob = pol.odds_bits;
+                        const uint64_t rhs_hi = (ob == 0u) ? num_hi : (num_hi >> ob);
+                        const uint64_t rhs_lo = (ob == 0u) ? num_lo : ((num_lo >> ob) | (num_hi << (64u - ob)));
+                        ref_forney_ok = (rhs_hi > den_hi) || (rhs_hi == den_hi && rhs_lo >= den_lo);
+                        // Still fetch quantized log_post_ratio for Q16 display comparison, independently verifying helper ok
+                        bool helper_ok = false;
+                        if (!bobcat::verify::compute_cell_posterior_q16(cell, pol, &q_cell, &helper_ok)) {
+                            std::abort();
+                        }
+                    } else if (bobcat::verify::compute_cell_posterior_q16(cell, pol, &q_cell, &ref_forney_ok)) {
+                        // Non-integer h_frac fallback
                     } else {
-                        const uint32_t r = static_cast<uint32_t>(-shift);
-                        nt_lo = (r >= 64u) ? 1ULL : ((frac_q60 >> r) + (((frac_q60 & ((uint64_t{1} << r) - 1ULL)) != 0ULL) ? 1ULL : 0ULL));
+                        q_cell = BOBCAT_LOG_ZERO;
+                        ref_forney_ok = false;
                     }
-                    const uint64_t den_lo = ul_lo + nt_lo;
-                    const uint64_t den_hi = ul_hi + nt_hi + (den_lo < ul_lo ? 1ULL : 0ULL);
-                    const uint32_t ob = pol.odds_bits;
-                    const uint64_t rhs_hi = (ob == 0u) ? num_hi : (num_hi >> ob);
-                    const uint64_t rhs_lo = (ob == 0u) ? num_lo : ((num_lo >> ob) | (num_hi << (64u - ob)));
-                    const bool ind_ok = (rhs_hi > den_hi) || (rhs_hi == den_hi && rhs_lo >= den_lo);
-                    if (ind_ok != cal_forney_ok) { std::abort(); }
-                }
-                flags |= (BOBCAT_V_CALIBRATED | BOBCAT_V_TAIL_BOUND);
-                res.log_post_ratio = q_cell;
-                if (cal_forney_ok) {
-                    flags |= BOBCAT_V_FORNEY_PASS;
+                    flags |= (BOBCAT_V_CALIBRATED | BOBCAT_V_TAIL_BOUND);
+                    res.log_post_ratio = q_cell;
+                    if (ref_forney_ok) {
+                        flags |= BOBCAT_V_FORNEY_PASS;
+                    }
                 }
             }
         }
@@ -474,6 +484,70 @@ int main() {
         }
     }
 
-    std::printf("test_verify_differential: PASS (%zu active ISAs x 1500 fuzz frames)\n", num_active);
+    // R3-P2-06: Deterministic calibrated rational Forney pass, exact-equality, and fail boundary vectors
+    {
+        bobcat::verify::CalibratedCellInfo syn_cell{};
+        // Choose exact dyadic cell: l_lo = 1 (2^48), u_hi = 0, fa_bits = 20, h = 0 ->
+        // num = 2^96, den = 2^(96 - 20) = 2^76 -> num / den = 2^20 EXACTLY!
+        // Thus odds_bits = 19 -> strict PASS, odds_bits = 20 -> EXACT EQUALITY PASS, odds_bits = 21 -> STRICT FAIL!
+        syn_cell.l_lo_q48 = uint64_t{1} << 48u;
+        syn_cell.u_hi_q48 = 0ULL;
+        bobcat_verify_policy_t bpol{};
+        CHECK(bobcat_verify_policy_init(&bpol) == BOBCAT_OK);
+        bpol.tail_mode = BOBCAT_TAIL_CELL;
+        bpol.fa_bits = 20u;
+        bpol.log_h0_h1_q16 = 0;
+
+        int64_t q_pass = 0, q_eq = 0, q_fail = 0;
+        bool f_pass = false, f_eq = false, f_fail = true;
+        bpol.odds_bits = 19u;
+        CHECK(bobcat::verify::compute_cell_posterior_q16(syn_cell, bpol, &q_pass, &f_pass) && f_pass);
+        bpol.odds_bits = 20u;
+        CHECK(bobcat::verify::compute_cell_posterior_q16(syn_cell, bpol, &q_eq, &f_eq) && f_eq);
+        bpol.odds_bits = 21u;
+        CHECK(bobcat::verify::compute_cell_posterior_q16(syn_cell, bpol, &q_fail, &f_fail) && !f_fail);
+        // Also perturb u_hi by +1 ULP at odds_bits = 20 -> den increases by 2^48, num decreases -> strict FAIL!
+        syn_cell.u_hi_q48 = 1ULL;
+        bpol.odds_bits = 20u;
+        bool f_ulp_fail = true;
+        CHECK(bobcat::verify::compute_cell_posterior_q16(syn_cell, bpol, &q_fail, &f_ulp_fail) && !f_ulp_fail);
+
+        // End-to-end evaluate_candidates() deterministic pass & fail across registered RS1B cell!
+        const bobcat::verify::DecoderCellSpec rspec = bobcat::verify::make_rs1b_cell_tag(
+            44u, 28u, 0x11Du, 0u, 1u, BOBCAT_BASIS_POLY, BOBCAT_RS_GMD_CHASE, 0u, nullptr);
+        bobcat_verify_policy_t rpol{};
+        CHECK(bobcat_verify_policy_init(&rpol) == BOBCAT_OK);
+        rpol.tail_mode = BOBCAT_TAIL_CELL;
+        rpol.model = BOBCAT_MODEL_SIGN;
+        rpol.fa_bits = 20u;
+        rpol.looks = 1u;
+        rpol.log_h0_h1_q16 = 0;
+        rpol.odds_bits = 10u;
+        rpol.calibration_id = bobcat::verify::bind_calibrated_cell_at_floor(rspec, &rpol);
+        CHECK(rpol.calibration_id != 0u);
+        bobcat_candidate_t rcand[1] = { { 6553600LL, 6553600LL, 0u, BOBCAT_CHECK_REENCODE, 0u, 0u } };
+        bobcat_evidence_t rev{ 0u, BOBCAT_LOG_ZERO, 0LL };
+
+        size_t bws_req = 0u;
+        CHECK(bobcat_verify_workspace_bytes(1u, &bws_req) == BOBCAT_OK);
+        CHECK(bws_req <= sizeof(ws_buf));
+
+        // Passing odds_bits = 10 -> FORNEY_PASS set and accepted == 1
+        bobcat_verify_result_t r_ok{};
+        CHECK(bobcat::verify::evaluate_candidates(*active[0].tbl, rpol, rev, rcand, 1u, { ws_buf, bws_req }, &r_ok, rspec, 32u) == BOBCAT_OK);
+        const bobcat_verify_result_t indep_ok = ref_evaluate_independent(rpol, rev, rcand, 1u, rspec, 32u);
+        CHECK(r_ok.accepted == 1u && (r_ok.flags & BOBCAT_V_FORNEY_PASS) != 0u);
+        CHECK(std::memcmp(&r_ok, &indep_ok, sizeof(r_ok)) == 0);
+
+        // High prior log_h0_h1_q16 = 20*65536 (keeps registered cell odds_bits=10u) -> 2^(h-F) = 1 -> Q_cell < 0 < 10 -> FORNEY_PASS clear & accepted == 0!
+        rpol.log_h0_h1_q16 = 20 * 65536;
+        bobcat_verify_result_t r_no{};
+        CHECK(bobcat::verify::evaluate_candidates(*active[0].tbl, rpol, rev, rcand, 1u, { ws_buf, bws_req }, &r_no, rspec, 32u) == BOBCAT_OK);
+        const bobcat_verify_result_t indep_no = ref_evaluate_independent(rpol, rev, rcand, 1u, rspec, 32u);
+        CHECK(r_no.accepted == 0u && (r_no.flags & BOBCAT_V_CALIBRATED) != 0u && (r_no.flags & BOBCAT_V_FORNEY_PASS) == 0u);
+        CHECK(std::memcmp(&r_no, &indep_no, sizeof(r_no)) == 0);
+    }
+
+    std::printf("test_verify_differential: PASS (%zu active ISAs x 1500 fuzz frames + rational Forney boundaries)\n", num_active);
     return 0;
 }

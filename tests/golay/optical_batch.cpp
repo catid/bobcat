@@ -903,14 +903,18 @@ int main(int argc, char **argv) {
 
             // (b) look_reports != nullptr in undersized 512 KiB workspace returns WORKSPACE_TOO_SMALL atomically (0 caller mutation!)
             std::vector<bobcat_short_look_t> big_looks(kBigLooks);
+            std::vector<bobcat_short_look_t> big_looks_snap(kBigLooks);
             std::memset(big_looks.data(), 0x5A, big_looks.size() * sizeof(bobcat_short_look_t));
+            std::memcpy(big_looks_snap.data(), big_looks.data(), big_looks.size() * sizeof(bobcat_short_look_t));
+            bobcat_short_batch_result_t big_rep_err_snap{};
+            std::memcpy(&big_rep_err_snap, &big_rep, sizeof(big_rep));
             big_out[0] = 0xAAu; big_out[1] = 0xBBu;
             CHECK(bobcat_short_decode_batch(
                 &auto_ctx, &gp_big, &rx_big, kBigLooks, ws_span_a,
                 { big_out, 2u }, &big_rep, big_looks.data(), kBigLooks) == BOBCAT_ERR_WORKSPACE_TOO_SMALL);
             CHECK(big_out[0] == 0xAAu && big_out[1] == 0xBBu);
-            CHECK(reinterpret_cast<const uint8_t *>(big_looks.data())[0] == 0x5Au &&
-                  reinterpret_cast<const uint8_t *>(big_looks.data())[big_looks.size() * sizeof(bobcat_short_look_t) - 1u] == 0x5Au);
+            CHECK(std::memcmp(&big_rep, &big_rep_err_snap, sizeof(big_rep)) == 0);
+            CHECK(std::memcmp(big_looks.data(), big_looks_snap.data(), big_looks.size() * sizeof(bobcat_short_look_t)) == 0);
 
             // (c) Adequately sized private staging workspace (512 KiB + 32768*24B) succeeds single-pass & matches look_reports == nullptr BIT-EXACTLY!
             const size_t staged_ws_sz = 524288u + kBigLooks * sizeof(bobcat_short_look_t);
@@ -974,12 +978,22 @@ int main(int argc, char **argv) {
             bobcat_short_look_t lks_m17[2]{};
             CHECK(bobcat_short_decode_batch(&auto_ctx, &g_m17_c, &rx_m17, 2u, ws_span_a, { out_m17, 2u }, &rep_m17, lks_m17, 2u) == BOBCAT_OK);
             CHECK(std::memcmp(out_m17, m17_msg, 2u) == 0 && rep_m17.hypothesis_index == 0u && rep_m17.corrected == 0u && lks_m17[0].corrected == 0u && lks_m17[0].polarity_flipped == 0u);
-            // Now test polarity-flipped codeword at Look 1 with explicit zero-LLR tie-break on bit 0 (R2-P2-08)
+            // Now test polarity-flipped codeword at Look 1 with explicit zero-LLR tie-break (R2-P2-08 / R3-P2-08):
+            // (i) bit 0: m17_msg[0]=0x25 bit 0 is 0, coset_mask=0x1 flips wire bit 0 to 1, polarity flip sets wire bit 0 to 0 == hard(0) -> corrected==0 & ERASURE!
             for (size_t i = 0u; i < 24u; ++i) sweep2[i] = static_cast<int8_t>(sweep2[24u + i]);
             bits_to_llr_i8(m17_cw, 24u, -96, sweep2.data() + 24u);
-            sweep2[24u + 0u] = 0; // explicit zero-LLR sample at bit 0!
+            sweep2[24u + 0u] = 0;
             CHECK(bobcat_short_decode_batch(&auto_ctx, &g_m17_c, &rx_m17, 2u, ws_span_a, { out_m17, 2u }, &rep_m17, lks_m17, 2u) == BOBCAT_OK);
-            CHECK(std::memcmp(out_m17, m17_msg, 2u) == 0 && rep_m17.hypothesis_index == 1u && lks_m17[1].polarity_flipped == 1u);
+            CHECK(std::memcmp(out_m17, m17_msg, 2u) == 0 && rep_m17.hypothesis_index == 1u &&
+                  rep_m17.corrected == 0u && lks_m17[1].corrected == 0u && lks_m17[1].polarity_flipped == 1u &&
+                  (rep_m17.verify.flags & BOBCAT_V_ERASURE) != 0u);
+            // (ii) bit 1: m17_msg[0]=0x25 bit 1 is 0, coset bit 1 is 0, polarity flip sets wire bit 1 to 1 != hard(0) -> corrected==1 & ERASURE!
+            bits_to_llr_i8(m17_cw, 24u, -96, sweep2.data() + 24u);
+            sweep2[24u + 1u] = 0;
+            CHECK(bobcat_short_decode_batch(&auto_ctx, &g_m17_c, &rx_m17, 2u, ws_span_a, { out_m17, 2u }, &rep_m17, lks_m17, 2u) == BOBCAT_OK);
+            CHECK(std::memcmp(out_m17, m17_msg, 2u) == 0 && rep_m17.hypothesis_index == 1u &&
+                  rep_m17.corrected == 1u && lks_m17[1].corrected == 1u && lks_m17[1].polarity_flipped == 1u &&
+                  (rep_m17.verify.flags & BOBCAT_V_ERASURE) != 0u);
 
             // R2-P0-05 + R2-P2-08: Force chunked streaming M17 batch (> 7,500 looks exceeds 512 KiB staged_all_q8 threshold)
             // with provisional winner displaced late (look 0 weak winner -> displaced at look 500 -> displaced at look 8100),
@@ -1016,6 +1030,25 @@ int main(int argc, char **argv) {
             CHECK(std::memcmp(out_stream, m17_msg, 2u) == 0 && std::memcmp(out_stream, out_staged, 2u) == 0);
             CHECK(rep_stream.hypothesis_index == 8100u && rep_stream.polarity_flipped == 1u);
             CHECK(std::memcmp(&rep_stream, &rep_staged, sizeof(rep_stream)) == 0);
+
+            // R3-P1-03: Rejected 8,192-look M17 batch (identical strong codewords + empty reference -> NP fail)
+            // MUST yield BIT-EXACT workspace diagnostics between 512 KiB streaming and 2 MiB staged modes!
+            {
+                std::vector<int16_t> tie_sweep16(kDispLooks * 24u, 0);
+                for (size_t s = 0u; s < kDispLooks; ++s) {
+                    for (uint32_t b = 0u; b < 24u; ++b) {
+                        const uint32_t bit = (m17_cw[b >> 3u] >> (7u - (b & 7u))) & 1u;
+                        tie_sweep16[s * 24u + b] = bit ? static_cast<int16_t>(-2400) : static_cast<int16_t>(2400);
+                    }
+                }
+                const bobcat_rx_t rx_rej{ &pol_m17, { tie_sweep16.data(), tie_sweep16.size(), 16u }, { nullptr, 0u, 0u } };
+                bobcat_soft_result_t diag_stream{}, diag_staged{};
+                CHECK(bobcat_short_decode_batch(&auto_ctx, &g_m17_c, &rx_rej, kDispLooks, ws_span_a, { out_stream, 2u }, &rep_stream, nullptr, 0u) == BOBCAT_ERR_REJECTED_UNVERIFIED);
+                CHECK(bobcat_workspace_soft_diag({ ws_span_a.data, ws_span_a.bytes }, &diag_stream) == BOBCAT_OK);
+                CHECK(bobcat_short_decode_batch(&auto_ctx, &g_m17_c, &rx_rej, kDispLooks, { ws_big_ptr, 2097152u }, { out_staged, 2u }, &rep_staged, nullptr, 0u) == BOBCAT_ERR_REJECTED_UNVERIFIED);
+                CHECK(bobcat_workspace_soft_diag({ ws_big_ptr, 2097152u }, &diag_staged) == BOBCAT_OK);
+                CHECK(std::memcmp(&diag_stream, &diag_staged, sizeof(diag_stream)) == 0);
+            }
         }
 
         // 7c. R1-P1-06: 4,096-look 2-copy QR Version batch with look_reports != nullptr in default 512 KiB workspace (winner == 4095)

@@ -143,12 +143,15 @@ func (c *Context) ViterbiWavaDecode(
 		return SoftResult{}, ErrBadState
 	}
 	dataBuf, dataCount, dataWidth, err := rx.Data.sliceForCgo()
-	if err != nil || dataCount == 0 {
+	if err != nil {
+		return SoftResult{}, err
+	}
+	if dataCount == 0 {
 		return SoftResult{}, ErrInvalidArg
 	}
 	refBuf, refCount, refWidth, err := rx.Reference.sliceForCgo()
 	if err != nil {
-		return SoftResult{}, ErrInvalidArg
+		return SoftResult{}, err
 	}
 	if len(data) == 0 {
 		return SoftResult{}, ErrBufferTooSmall
@@ -210,12 +213,15 @@ func (c *Context) MlseDecode(
 		return SoftResult{}, ErrInvalidArg
 	}
 	dataBuf, dataCount, dataWidth, err := rx.Data.sliceForCgo()
-	if err != nil || int(dataCount) != int(p.DataBits)*2 {
+	if err != nil {
+		return SoftResult{}, err
+	}
+	if int(dataCount) != int(p.DataBits)*2 {
 		return SoftResult{}, ErrInvalidArg
 	}
 	refBuf, refCount, refWidth, err := rx.Reference.sliceForCgo()
 	if err != nil {
-		return SoftResult{}, ErrInvalidArg
+		return SoftResult{}, err
 	}
 	if len(data) < packedBitBytes(p.DataBits) {
 		return SoftResult{}, ErrBufferTooSmall

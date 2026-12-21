@@ -99,6 +99,9 @@ struct WirelessNoiseJob {
     std::atomic<uint64_t> fa_rfid_miller{0};
     std::atomic<uint64_t> done_adsb_14col{0};
     std::atomic<uint64_t> done_adsb_burst{0};
+    std::atomic<uint64_t> done_ble_s2{0};
+    std::atomic<uint64_t> done_ble_s8{0};
+    std::atomic<uint64_t> done_rfid_query{0};
     std::atomic<uint64_t> done_rfid_fm0{0};
     std::atomic<uint64_t> done_rfid_miller{0};
     std::atomic<uint32_t> worker_errors{0};
@@ -284,8 +287,12 @@ static void *wireless_noise_worker(void *ptr) {
     bobcat_ble_params_t pb2 = { 2u, 88u, 0x8e89bed6u, 0x555555u, 38u, 32u };
     bobcat_ble_params_t pb8 = pb2;
     pb8.spreading = 8u;
-    bobcat_ble_encode(&ctx, &pb2, { kDummyPdu, 11u }, ws, { ble_s2_chips, 66u });
-    bobcat_ble_encode(&ctx, &pb8, { kDummyPdu, 11u }, ws, { ble_s8_chips, 152u });
+    if (bobcat_ble_encode(&ctx, &pb2, { kDummyPdu, 11u }, ws, { ble_s2_chips, 66u }) != BOBCAT_OK ||
+        bobcat_ble_encode(&ctx, &pb8, { kDummyPdu, 11u }, ws, { ble_s8_chips, 152u }) != BOBCAT_OK) {
+        job->worker_errors.fetch_add(1u);
+        free(ws_mem);
+        return nullptr;
+    }
 
     // ------------------------------------------------------------------------
     // 3. BLE Coded PHY S=2 and S=8 (list=32, up to 3M each)
@@ -293,6 +300,11 @@ static void *wireless_noise_worker(void *ptr) {
     {
         const uint64_t b0 = (job->cell_trials * tid) / T;
         const uint64_t b1 = (job->cell_trials * (tid + 1u)) / T;
+        uint8_t out_snap[14];
+        bobcat_soft_result_t rep_snap{};
+        memset(out_snap, 0xA5, sizeof(out_snap));
+        memset(&rep_snap, 0x5A, sizeof(rep_snap));
+        uint64_t l_s2 = 0ULL, l_s8 = 0ULL;
         for (uint64_t t = b0; t < b1; ++t) {
             const bool post_trigger = ((t & 3ULL) == 0ULL);
             if (post_trigger) {
@@ -306,11 +318,16 @@ static void *wireless_noise_worker(void *ptr) {
                 fill_h0_w8(rng, ref_w8, 32u);
                 fill_h0_w8(rng, data_w8, 526u);
             }
+            memset(out_buf, 0xA5, 11u);
+            memset(&rep, 0x5A, sizeof(rep));
             bobcat_rx_t rx2 = { &pol_std, { data_w8, 526u, 8u }, { ref_w8, 32u, 8u } };
             const bobcat_status_t st2 = bobcat_ble_decode(&ctx, &pb2, &rx2, ws, { out_buf, 11u }, &rep);
+            ++l_s2;
             if (st2 == BOBCAT_OK) {
                 job->fa_ble_s2.fetch_add(1u);
-            } else if (st2 != BOBCAT_ERR_REJECTED_UNVERIFIED && st2 != BOBCAT_ERR_UNCORRECTABLE) {
+            } else if ((st2 != BOBCAT_ERR_REJECTED_UNVERIFIED && st2 != BOBCAT_ERR_UNCORRECTABLE) ||
+                       memcmp(out_buf, out_snap, 11u) != 0 ||
+                       memcmp(&rep, &rep_snap, sizeof(rep)) != 0) {
                 job->worker_errors.fetch_add(1u);
             }
 
@@ -323,14 +340,21 @@ static void *wireless_noise_worker(void *ptr) {
             } else {
                 fill_h0_w8(rng, data_w8, 1216u);
             }
+            memset(out_buf, 0xA5, 11u);
+            memset(&rep, 0x5A, sizeof(rep));
             bobcat_rx_t rx8 = { &pol_std, { data_w8, 1216u, 8u }, { ref_w8, 32u, 8u } };
             const bobcat_status_t st8 = bobcat_ble_decode(&ctx, &pb8, &rx8, ws, { out_buf, 11u }, &rep);
+            ++l_s8;
             if (st8 == BOBCAT_OK) {
                 job->fa_ble_s8.fetch_add(1u);
-            } else if (st8 != BOBCAT_ERR_REJECTED_UNVERIFIED && st8 != BOBCAT_ERR_UNCORRECTABLE) {
+            } else if ((st8 != BOBCAT_ERR_REJECTED_UNVERIFIED && st8 != BOBCAT_ERR_UNCORRECTABLE) ||
+                       memcmp(out_buf, out_snap, 11u) != 0 ||
+                       memcmp(&rep, &rep_snap, sizeof(rep)) != 0) {
                 job->worker_errors.fetch_add(1u);
             }
         }
+        job->done_ble_s2.fetch_add(l_s2, std::memory_order_relaxed);
+        job->done_ble_s8.fetch_add(l_s8, std::memory_order_relaxed);
     }
 
     // ------------------------------------------------------------------------
@@ -352,6 +376,11 @@ static void *wireless_noise_worker(void *ptr) {
         p_mil.line.m = 4u;
 
         int8_t ref_q_h0[24];
+        uint8_t out_snap[14];
+        bobcat_soft_result_t rep_snap{};
+        memset(out_snap, 0xA5, sizeof(out_snap));
+        memset(&rep_snap, 0x5A, sizeof(rep_snap));
+        uint64_t l_rq = 0ULL, l_rf = 0ULL, l_rm = 0ULL;
         for (uint64_t t = b0; t < b1; ++t) {
             fill_h0_w8(rng, ref_q_h0, 24u);
             if ((t & 1ULL) != 0ULL) {
@@ -362,31 +391,47 @@ static void *wireless_noise_worker(void *ptr) {
             fill_h0_w8(rng, data_w8, 256u);
 
             // Reader Query is a 22-bit command with 4 cmd + 5 CRC-5 = 9 check bits, tested under joint H0 null noise
+            memset(out_buf, 0xA5, 3u);
+            memset(&rep, 0x5A, sizeof(rep));
             bobcat_rx_t rxq = { &pol_std, { data_w8, 22u, 8u }, { ref_q_h0, 24u, 8u } };
             const bobcat_status_t stq = bobcat_rfid_decode(&ctx, &pq, &rxq, ws, { out_buf, 3u }, &rep);
+            ++l_rq;
             if (stq == BOBCAT_OK) {
                 job->fa_rfid_query.fetch_add(1u);
-            } else if (stq != BOBCAT_ERR_REJECTED_UNVERIFIED && stq != BOBCAT_ERR_UNCORRECTABLE) {
+            } else if ((stq != BOBCAT_ERR_REJECTED_UNVERIFIED && stq != BOBCAT_ERR_UNCORRECTABLE) ||
+                       memcmp(out_buf, out_snap, 3u) != 0 ||
+                       memcmp(&rep, &rep_snap, sizeof(rep)) != 0) {
                 job->worker_errors.fetch_add(1u);
             }
 
             // 128-bit EPC (FM0 & Miller) tested under both pure H0 and post-trigger preamble H0
             bobcat_rx_t rxe = { &pol_std, { data_w8, 256u, 8u }, { ref_w8, 24u, 8u } };
+            memset(out_buf, 0xA5, 14u);
+            memset(&rep, 0x5A, sizeof(rep));
             const bobcat_status_t stf = bobcat_rfid_decode(&ctx, &p_fm0, &rxe, ws, { out_buf, 14u }, &rep);
+            ++l_rf;
             if (stf == BOBCAT_OK) {
                 job->fa_rfid_fm0.fetch_add(1u);
-            } else if (stf != BOBCAT_ERR_REJECTED_UNVERIFIED && stf != BOBCAT_ERR_UNCORRECTABLE) {
+            } else if ((stf != BOBCAT_ERR_REJECTED_UNVERIFIED && stf != BOBCAT_ERR_UNCORRECTABLE) ||
+                       memcmp(out_buf, out_snap, 14u) != 0 ||
+                       memcmp(&rep, &rep_snap, sizeof(rep)) != 0) {
                 job->worker_errors.fetch_add(1u);
             }
-            job->done_rfid_fm0.fetch_add(1u, std::memory_order_relaxed);
+            memset(out_buf, 0xA5, 14u);
+            memset(&rep, 0x5A, sizeof(rep));
             const bobcat_status_t stm = bobcat_rfid_decode(&ctx, &p_mil, &rxe, ws, { out_buf, 14u }, &rep);
+            ++l_rm;
             if (stm == BOBCAT_OK) {
                 job->fa_rfid_miller.fetch_add(1u);
-            } else if (stm != BOBCAT_ERR_REJECTED_UNVERIFIED && stm != BOBCAT_ERR_UNCORRECTABLE) {
+            } else if ((stm != BOBCAT_ERR_REJECTED_UNVERIFIED && stm != BOBCAT_ERR_UNCORRECTABLE) ||
+                       memcmp(out_buf, out_snap, 14u) != 0 ||
+                       memcmp(&rep, &rep_snap, sizeof(rep)) != 0) {
                 job->worker_errors.fetch_add(1u);
             }
-            job->done_rfid_miller.fetch_add(1u, std::memory_order_relaxed);
         }
+        job->done_rfid_query.fetch_add(l_rq, std::memory_order_relaxed);
+        job->done_rfid_fm0.fetch_add(l_rf, std::memory_order_relaxed);
+        job->done_rfid_miller.fetch_add(l_rm, std::memory_order_relaxed);
     }
 
     free(ws_mem);
@@ -451,6 +496,9 @@ int main(int argc, char **argv) {
     CHECK(job.fa_rfid_miller.load() == 0ULL);
     CHECK(job.done_adsb_14col.load() == adsb_trials);
     CHECK(job.done_adsb_burst.load() == adsb_trials);
+    CHECK(job.done_ble_s2.load() == cell_trials);
+    CHECK(job.done_ble_s8.load() == cell_trials);
+    CHECK(job.done_rfid_query.load() == cell_trials);
     CHECK(job.done_rfid_fm0.load() == cell_trials);
     CHECK(job.done_rfid_miller.load() == cell_trials);
 

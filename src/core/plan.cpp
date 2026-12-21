@@ -89,16 +89,20 @@ static bobcat_status_t validate_plan_handle(const bobcat_plan_t *plan) noexcept 
     }
     uint64_t magic = 0ULL;
     memcpy(&magic, &plan->magic, sizeof(magic));
+    if (magic != kBobcatPlanMagic) {
+        return BOBCAT_ERR_BAD_STATE;
+    }
+    if (plan->self_addr != static_cast<uint64_t>(reinterpret_cast<uintptr_t>(plan)) ||
+        plan->abi_cookie != BOBCAT_ABI_VERSION ||
+        plan->codec < static_cast<uint32_t>(BOBCAT_CODEC_RS1B) ||
+        plan->codec > static_cast<uint32_t>(BOBCAT_CODEC_RFID)) {
+        return BOBCAT_ERR_BAD_STATE;
+    }
     const size_t expected_plan_bytes =
         (plan->codec == static_cast<uint32_t>(BOBCAT_CODEC_RS1B)) ? kRs1bPlanBytes
         : (plan->codec == static_cast<uint32_t>(BOBCAT_CODEC_OSD)) ? kOsdPlanBytes
         : kBasePlanBytes;
-    if (magic != kBobcatPlanMagic ||
-        plan->self_addr != static_cast<uint64_t>(reinterpret_cast<uintptr_t>(plan)) ||
-        plan->abi_cookie != BOBCAT_ABI_VERSION ||
-        plan->codec < static_cast<uint32_t>(BOBCAT_CODEC_RS1B) ||
-        plan->codec > static_cast<uint32_t>(BOBCAT_CODEC_RFID) ||
-        plan->geom.plan_bytes != expected_plan_bytes ||
+    if (plan->geom.plan_bytes != expected_plan_bytes ||
         !span_address_valid(plan, plan->geom.plan_bytes)) {
         return BOBCAT_ERR_BAD_STATE;
     }

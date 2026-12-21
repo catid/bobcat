@@ -584,6 +584,12 @@ namespace BOBCAT_VIT_AVX512_TIER_NS {
 
 } // namespace BOBCAT_VIT_AVX512_TIER_NS
 
+struct DefaultConvAcsObserver {
+    static inline void on_k7_u16() noexcept {}
+    static inline void on_k7_list1() noexcept {}
+};
+
+template <typename Observer = DefaultConvAcsObserver>
 static inline int64_t conv_acs_avx512(
     const int32_t *step_bm4,
     uint32_t total_steps,
@@ -686,9 +692,11 @@ static inline int64_t conv_acs_avx512(
                 if (step_bm4[bi] > max_bm) max_bm = step_bm4[bi];
             }
             if (max_bm >= 0 && max_bm <= 6550) {
+                Observer::on_k7_u16();
                 return BOBCAT_VIT_AVX512_TIER_NS::conv_acs_k7_u16_avx512(
                     step_bm4, total_steps, data_steps, start_state, plan, metric_a, win_out);
             }
+            Observer::on_k7_list1();
             return BOBCAT_VIT_AVX512_TIER_NS::conv_acs_k7_list1_avx512(
                 step_bm4, total_steps, data_steps, plan, metric_a, win_out);
         }

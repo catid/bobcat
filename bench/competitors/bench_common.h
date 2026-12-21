@@ -308,9 +308,10 @@ static inline void bench_emit_json_result_split(
     char sha256_hex[65];
     bench_sha256_hex(all_decoded_msgs, all_decoded_bytes, sha256_hex);
 
-    double acc_p50 = r_p50;
-    double acc_p99 = r_p99;
-    size_t acc_cnt = num_samples;
+    int have_acc = 0;
+    double acc_p50 = 0.0;
+    double acc_p99 = 0.0;
+    size_t acc_cnt = 0u;
     if (accepted_cycles != NULL && num_accepted_samples > 0u) {
         double *acc_ns = (double *)malloc(num_accepted_samples * sizeof(double));
         if (!acc_ns) {
@@ -330,20 +331,36 @@ static inline void bench_emit_json_result_split(
         acc_p99 = floor(acc_ns[a99] * 10.0 + 0.5) / 10.0;
         if (acc_p99 < acc_p50) acc_p99 = acc_p50;
         acc_cnt = num_accepted_samples;
+        have_acc = 1;
         free(acc_ns);
+    } else if (rejected_frames == 0u && wrong_frames == 0u && accepted_frames == frames_verified && frames_verified > 0u) {
+        /* All frames accepted with 0 rejections/errors -> attempted == accepted identically */
+        acc_p50 = r_p50;
+        acc_p99 = r_p99;
+        acc_cnt = num_samples;
+        have_acc = 1;
+    }
+
+    char acc_p50_buf[32], acc_p99_buf[32];
+    if (have_acc) {
+        snprintf(acc_p50_buf, sizeof(acc_p50_buf), "%.1f", acc_p50);
+        snprintf(acc_p99_buf, sizeof(acc_p99_buf), "%.1f", acc_p99);
+    } else {
+        snprintf(acc_p50_buf, sizeof(acc_p50_buf), "null");
+        snprintf(acc_p99_buf, sizeof(acc_p99_buf), "null");
     }
 
     printf("{\"workload\":\"%s\",\"impl\":\"%s\",\"simd_isa\":\"%s\",\"license\":\"%s\","
            "\"repo\":\"%s\",\"sha\":\"%s\",\"frames_verified\":%u,"
            "\"accepted_frames\":%u,\"rejected_frames\":%u,\"wrong_frames\":%u,"
            "\"samples\":%zu,\"accepted_samples\":%zu,\"batch\":%u,"
-           "\"median_ns\":%.1f,\"p99_ns\":%.1f,\"accepted_median_ns\":%.1f,\"accepted_p99_ns\":%.1f,"
+           "\"median_ns\":%.1f,\"p99_ns\":%.1f,\"accepted_median_ns\":%s,\"accepted_p99_ns\":%s,"
            "\"cycles_p50\":%.1f,\"tsc_ghz\":%.4f,"
            "\"decoded_sha256\":\"%s\"}\n",
            workload, impl, simd_isa, license, repo, sha,
            frames_verified, accepted_frames, rejected_frames, wrong_frames,
            num_samples, acc_cnt, batch_frames,
-           r_p50, r_p99, acc_p50, acc_p99, cyc_p50, tsc_ghz, sha256_hex);
+           r_p50, r_p99, acc_p50_buf, acc_p99_buf, cyc_p50, tsc_ghz, sha256_hex);
 
     free(ns_arr);
     free(cyc_arr);

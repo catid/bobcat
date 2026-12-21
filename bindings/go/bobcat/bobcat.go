@@ -320,6 +320,8 @@ func (l LLR) Len() int {
 	return len(l.Int16)
 }
 
+var llrInt16MaxLen = math.MaxInt / 2
+
 func (l LLR) sliceForCgo() (buf []byte, count C.size_t, width C.uint32_t, err error) {
 	if len(l.Int8) > 0 && len(l.Int16) > 0 {
 		return nil, 0, 0, ErrInvalidArg
@@ -330,7 +332,7 @@ func (l LLR) sliceForCgo() (buf []byte, count C.size_t, width C.uint32_t, err er
 	}
 	if len(l.Int16) > 0 {
 		n := len(l.Int16)
-		if n > math.MaxInt/2 {
+		if n > llrInt16MaxLen {
 			return nil, 0, 0, ErrOverflow
 		}
 		return unsafe.Slice((*byte)(unsafe.Pointer(&l.Int16[0])), n*2), C.size_t(n), 16, nil
