@@ -132,8 +132,8 @@ static AwgnEval eval_osd_snr_point(
             pol_a_pt.tail_mode = BOBCAT_TAIL_ANALYTIC;
             pol_a_pt.calibration_id = 0u;
         }
-        bobcat_rx_t rx_a = { &pol_a_pt, { llrs, p->n, 16u, 0u }, { ref_llrs, 128u, 16u, 0u } };
-        bobcat_result_t rep_a{};
+        bobcat_rx_t rx_a = { &pol_a_pt, { llrs, p->n, 16u }, { ref_llrs, 128u, 16u } };
+        bobcat_soft_result_t rep_a{};
         const bobcat_status_t st_a = bobcat_osd_decode(ctx, p, &rx_a, { ws, 131072u }, { dec, k_bytes }, &rep_a);
         if (st_a != BOBCAT_OK || memcmp(dec, msg, k_bytes) != 0) {
             ++err_a;
@@ -145,8 +145,8 @@ static AwgnEval eval_osd_snr_point(
             k_pol.log_h0_h1_q16 = 0;
             int16_t huge_ref[64];
             for (int i = 0; i < 64; ++i) huge_ref[i] = 16384;
-            bobcat_rx_t rx_k = { &k_pol, { llrs, p->n, 16u, 0u }, { huge_ref, 64u, 16u, 0u } };
-            bobcat_result_t rep_k{};
+            bobcat_rx_t rx_k = { &k_pol, { llrs, p->n, 16u }, { huge_ref, 64u, 16u } };
+            bobcat_soft_result_t rep_k{};
             const bobcat_status_t st_k = bobcat_osd_decode(ctx, p, &rx_k, { ws, 131072u }, { dec, k_bytes }, &rep_k);
             // Note: even if TAIL_ANALYTIC rejects on low posterior, let's compute true codeword disagreement directly:
             if (st_k == BOBCAT_OK && memcmp(dec, msg, k_bytes) == 0) {
@@ -165,7 +165,7 @@ static AwgnEval eval_osd_snr_point(
                 // Wait: on rejection report is untouched, so test TAIL_CELL with odds_bits=0 (1-bit margin):
                 k_pol = *cell_pol;
                 k_pol.odds_bits = 0u;
-                bobcat_rx_t rx_k2 = { &k_pol, { llrs, p->n, 16u, 0u }, { huge_ref, 64u, 16u, 0u } };
+                bobcat_rx_t rx_k2 = { &k_pol, { llrs, p->n, 16u }, { huge_ref, 64u, 16u } };
                 if (bobcat_osd_decode(ctx, p, &rx_k2, { ws, 131072u }, { dec, k_bytes }, &rep_k) != BOBCAT_OK ||
                     memcmp(dec, msg, k_bytes) != 0) {
                     (void)true_dis;
@@ -207,14 +207,14 @@ static double find_crossing_db(
 
 int main() {
     bobcat_verify_policy_t pol{};
-    CHECK(bobcat_verify_policy_init(&pol, sizeof(pol)) == BOBCAT_OK);
+    CHECK(bobcat_verify_policy_init(&pol) == BOBCAT_OK);
 
     // Discover all compiled & supported ISAs on this host (always includes SCALAR)
     std::vector<bobcat_context_t> ctxs;
     uint32_t active_isas = 0u;
     for (uint32_t isa = BOBCAT_ISA_SCALAR; isa <= BOBCAT_ISA_NEON; ++isa) {
         bobcat_context_t c{};
-        if (bobcat_context_init(&c, sizeof(c), static_cast<bobcat_isa_t>(isa), 0u) == BOBCAT_OK) {
+        if (bobcat_context_init(&c, static_cast<bobcat_isa_t>(isa), 0u) == BOBCAT_OK) {
             ctxs.push_back(c);
             ++active_isas;
         }
@@ -260,8 +260,6 @@ int main() {
 
         for (const auto &dc : cases) {
             bobcat_osd_params_t p{};
-            p.struct_bytes = sizeof(p);
-            p.abi_version = BOBCAT_ABI_VERSION;
             p.profile = dc.profile;
             p.order = dc.order;
             p.n = dc.n;
@@ -300,10 +298,10 @@ int main() {
                     use_pol.calibration_id = bobcat::verify::bind_calibrated_cell_at_floor(bobcat::verify::make_osd_cell_tag(p), &use_pol);
                     CHECK(use_pol.calibration_id != 0u);
                 }
-                bobcat_rx_t rx = { &use_pol, { llrs, dc.n, 16u, 0u }, { nullptr, 0u, 0u, 0u } };
+                bobcat_rx_t rx = { &use_pol, { llrs, dc.n, 16u }, { nullptr, 0u, 0u } };
 
                 uint8_t dec_ref[16] = {};
-                bobcat_result_t rep_ref{};
+                bobcat_soft_result_t rep_ref{};
                 const bobcat_status_t st_ref = bobcat_osd_decode(
                     &ctxs[0], &p, &rx, { ws_ref, sizeof(ws_ref) }, { dec_ref, k_bytes }, &rep_ref);
 
@@ -313,7 +311,7 @@ int main() {
                     CHECK(memcmp(cw_ref, cw_cur, n_bytes) == 0);
 
                     uint8_t dec_cur[16] = {};
-                    bobcat_result_t rep_cur{};
+                    bobcat_soft_result_t rep_cur{};
                     const bobcat_status_t st_cur = bobcat_osd_decode(
                         &ctxs[ci], &p, &rx, { ws_cur, sizeof(ws_cur) }, { dec_cur, k_bytes }, &rep_cur);
                     CHECK(st_cur == st_ref);
@@ -328,7 +326,7 @@ int main() {
 
     // 2. Section 5.4 AWGN @ FER = 10^-2 sensitivity gains & absolute ceilings (using fastest active ISA)
     bobcat_context_t fast_ctx{};
-    CHECK(bobcat_context_init(&fast_ctx, sizeof(fast_ctx), BOBCAT_ISA_AUTO, 0u) == BOBCAT_OK);
+    CHECK(bobcat_context_init(&fast_ctx, BOBCAT_ISA_AUTO, 0u) == BOBCAT_OK);
     bobcat_verify_policy_t cell_pol = pol;
     cell_pol.tail_mode = BOBCAT_TAIL_CELL;
     cell_pol.odds_bits = 4u;
@@ -336,8 +334,6 @@ int main() {
     // 2a. QR1H (208, 72) OSD-2 vs Byte-RS(26,9) BDD (t = 8): K_gain >= 4.00 dB, A_gain >= 3.70 dB, K <= 3.80 dB
     {
         bobcat_osd_params_t p{};
-        p.struct_bytes = sizeof(p);
-        p.abi_version = BOBCAT_ABI_VERSION;
         p.profile = BOBCAT_OSD_QR1H;
         p.order = 2u;
         p.n = 208u;
@@ -368,8 +364,6 @@ int main() {
     // 2a-bis. QR2H (352, 128) OSD-2 vs Byte-RS(44,16) BDD (t = 14): K_gain >= 1.70 dB, A_gain >= 1.40 dB
     {
         bobcat_osd_params_t p{};
-        p.struct_bytes = sizeof(p);
-        p.abi_version = BOBCAT_ABI_VERSION;
         p.profile = BOBCAT_OSD_QR2H;
         p.order = 2u;
         p.n = 352u;
@@ -399,8 +393,6 @@ int main() {
     // 2b. IL2P15 (120, 104) OSD-2 vs Byte-RS(15,13) BDD (t = 1): K_gain >= 1.70 dB, A_gain >= 1.40 dB
     {
         bobcat_osd_params_t p{};
-        p.struct_bytes = sizeof(p);
-        p.abi_version = BOBCAT_ABI_VERSION;
         p.profile = BOBCAT_OSD_IL2P15;
         p.order = 2u;
         p.n = 120u;
@@ -430,8 +422,6 @@ int main() {
     // 2c. eBCH(128, 64) OSD-3 vs OSD-2: K_gain >= 0.40 dB, A_gain >= 0.30 dB, K OSD-3 <= 2.25 dB
     {
         bobcat_osd_params_t p2{};
-        p2.struct_bytes = sizeof(p2);
-        p2.abi_version = BOBCAT_ABI_VERSION;
         p2.profile = BOBCAT_OSD_EBCH128;
         p2.order = 2u;
         p2.n = 128u;

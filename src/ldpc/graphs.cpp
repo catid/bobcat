@@ -89,6 +89,58 @@ const uint8_t *get_msk80_colorder() noexcept {
     return kMsk80ColOrder;
 }
 
+namespace {
+
+template <uint32_t ParentId, uint32_t KRows>
+struct RaOsdGen4w {
+    alignas(64) uint64_t rows[KRows * 4u];
+};
+
+template <uint32_t ParentId, uint32_t KRows>
+static consteval RaOsdGen4w<ParentId, KRows> build_ra_osd_gen_4w() noexcept {
+    RaOsdGen4w<ParentId, KRows> out{};
+    const ParentGraphDesc &d = kParentGraphs[ParentId];
+    for (uint32_t u = 0u; u < KRows; ++u) {
+        out.rows[4u * u + (u >> 6u)] |= (uint64_t{1} << (u & 63u));
+    }
+    uint64_t acc0 = 0ULL;
+    uint64_t acc1 = 0ULL;
+    for (uint32_t t = 0u; t < d.m; ++t) {
+        const uint32_t e0 = kLdpcRowOffsets[d.row_off_start + t];
+        const uint32_t e1 = kLdpcRowOffsets[d.row_off_start + t + 1u];
+        for (uint32_t e = e0; e < e1; ++e) {
+            const uint32_t col = kLdpcCheckCols[d.edge_start + e];
+            if (col < KRows) {
+                if (col < 64u) acc0 ^= (uint64_t{1} << col);
+                else           acc1 ^= (uint64_t{1} << (col - 64u));
+            }
+        }
+        const uint32_t pcol = KRows + t;
+        const uint32_t pw = pcol >> 6u;
+        const uint64_t pbit = (uint64_t{1} << (pcol & 63u));
+        for (uint32_t u = 0u; u < KRows; ++u) {
+            const uint64_t bit = (u < 64u) ? ((acc0 >> u) & 1ULL) : ((acc1 >> (u - 64u)) & 1ULL);
+            if (bit != 0ULL) {
+                out.rows[4u * u + pw] |= pbit;
+            }
+        }
+    }
+    return out;
+}
+
+static constexpr auto kRaOsdGen9  = build_ra_osd_gen_4w<9u, 56u>();
+static constexpr auto kRaOsdGen10 = build_ra_osd_gen_4w<10u, 112u>();
+static constexpr auto kRaOsdGen11 = build_ra_osd_gen_4w<11u, 128u>();
+
+} // namespace
+
+const uint64_t *get_ra_osd_gen_rows_4w(uint32_t parent_id) noexcept {
+    if (parent_id == 9u)  return kRaOsdGen9.rows;
+    if (parent_id == 10u) return kRaOsdGen10.rows;
+    if (parent_id == 11u) return kRaOsdGen11.rows;
+    return nullptr;
+}
+
 const uint64_t *get_ft8_folded_gen_rows() noexcept {
     return kFt8FoldedGenWords;
 }

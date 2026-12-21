@@ -6,6 +6,7 @@
 
 #include <immintrin.h>
 #include "rs1b/kernels.hpp"
+#include <string.h>
 
 namespace bobcat::rs1b {
 
@@ -236,7 +237,7 @@ struct Backend {
             const Vec g2 = loadu(plan.gen_step4_aes[2]);
             for (; j + 4u <= plan.k; j += 4u) {
                 uint32_t m4 = 0u;
-                __builtin_memcpy(&m4, msg_aes + j, 4u);
+                memcpy(&m4, msg_aes + j, 4u);
                 const uint32_t u4 = static_cast<uint32_t>(_mm_cvtsi128_si32(_mm256_castsi256_si128(rem))) ^ m4;
                 const Vec hi_to_lo = _mm256_permute2x128_si256(rem, rem, 0x81);
                 const Vec rem_sh4 = _mm256_alignr_epi8(hi_to_lo, rem, 4);
@@ -256,7 +257,7 @@ struct Backend {
         }
         alignas(32) uint8_t tmp[32];
         storeu(tmp, rem);
-        __builtin_memcpy(parity_aes, tmp, plan.r);
+        memcpy(parity_aes, tmp, plan.r);
     }
 
     static inline void syndromes_r32_fast(
@@ -289,8 +290,8 @@ struct Backend {
 
     static inline uint32_t ribm_r32_fast(
         const Gf8Tables &gf, uint32_t r, uint32_t e, const uint8_t *s_gamma, Rs1bSingleScratch *sc) noexcept {
-        __builtin_memset(sc->v_ribm, 0, 64u);
-        __builtin_memcpy(sc->v_ribm, s_gamma, r);
+        memset(sc->v_ribm, 0, 64u);
+        memcpy(sc->v_ribm, s_gamma, r);
         sc->v_ribm[32] = 1u;
 
         uint8_t mask_om_bytes[32];

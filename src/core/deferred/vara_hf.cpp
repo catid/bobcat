@@ -1,5 +1,5 @@
 /*
- * Bobcat (BOBCAT_1.0) — Public C99 functions 34–43 (bobcat_vara_hf_*)
+ * Bobcat (BOBCAT_1.0) — Public C99 functions (bobcat_vara_hf_*)
  * Copyright (c) 2026 Christopher A. Taylor.  All rights reserved.
  * SPDX-License-Identifier: BSD-3-Clause
  */
@@ -20,8 +20,9 @@ bobcat_status_t bobcat_vara_hf_state_bytes(
 
 bobcat_status_t bobcat_vara_hf_init(
     const bobcat_context_t *ctx, const bobcat_vara_hf_params_t *p,
-    bobcat_rw_t state_storage, bobcat_vara_state_t **out) {
-    return bobcat::vara_hf::init_entry(ctx, p, state_storage, out);
+    const bobcat_verify_policy_t *policy, bobcat_rw_t state_storage,
+    bobcat_vara_state_t **out) {
+    return bobcat::vara_hf::init_entry(ctx, p, policy, state_storage, out);
 }
 
 bobcat_status_t bobcat_vara_hf_qrn(
@@ -40,7 +41,7 @@ bobcat_status_t bobcat_vara_hf_control_encode(
 bobcat_status_t bobcat_vara_hf_control_decode(
     const bobcat_context_t *ctx, const bobcat_vara_hf_params_t *p,
     const bobcat_rx_t *rx, bobcat_rw_t workspace, bobcat_round_t *round,
-    bobcat_result_t *report) {
+    bobcat_soft_result_t *report) {
     return bobcat::vara_hf::control_decode_entry(ctx, p, rx, workspace, round, report);
 }
 
@@ -59,7 +60,7 @@ bobcat_status_t bobcat_vara_hf_combine(
 
 bobcat_status_t bobcat_vara_hf_decode(
     const bobcat_context_t *ctx, const bobcat_vara_state_t *state,
-    bobcat_rw_t workspace, bobcat_rw_t data, bobcat_result_t *report) {
+    bobcat_rw_t workspace, bobcat_rw_t data, bobcat_soft_result_t *report) {
     return bobcat::vara_hf::decode_entry(ctx, state, workspace, data, report);
 }
 

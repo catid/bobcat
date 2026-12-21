@@ -69,7 +69,7 @@ static int64_t conv_acs_forward_impl(
         plan, metric_a, metric_b, win_out, delta_out);
 }
 
-static void circular_acs_wava4_impl(
+static uint32_t circular_acs_wava4_impl(
     const int32_t *step_bm4,
     uint32_t total_steps,
     uint32_t num_states,
@@ -78,7 +78,7 @@ static void circular_acs_wava4_impl(
     int32_t *metric_b,
     uint8_t *pass_win_out,
     int32_t *pass1_end_metrics) noexcept {
-    avx512_core::circular_wava4_avx512(
+    return avx512_core::circular_wava4_avx512(
         step_bm4, total_steps, num_states, plan,
         metric_a, metric_b, pass_win_out, pass1_end_metrics);
 }

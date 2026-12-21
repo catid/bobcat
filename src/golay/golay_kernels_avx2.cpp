@@ -10,6 +10,7 @@
 #include "golay/kernels.hpp"
 #include "golay/kernels/common.hpp"
 #include "golay/kernels/avx2_common.hpp"
+#include "core/checked.hpp"
 
 namespace bobcat::golay {
 namespace {
@@ -26,7 +27,7 @@ static void turyn_ml_impl(
     const __m128i over_hi = _mm_subs_epu16(_mm_abs_epi16(raw_hi), _mm_set1_epi16(170));
     const __m256i over = _mm256_or_si256(over_lo, _mm256_broadcastsi128_si256(over_hi));
 
-    if (__builtin_expect(_mm256_testz_si256(over, over) != 0, 1)) {
+    if (BOBCAT_LIKELY(_mm256_testz_si256(over, over) != 0)) {
         golay_avx2::turyn_avx2_fast16(raw_lo, raw_hi, out_w3x64, out_summary_u32, out_metrics_s32);
         return;
     }

@@ -31,7 +31,7 @@ FROZEN_BOBCAT_1_0_EXPORTS: FrozenSet[str] = frozenset({
     "bobcat_ble_decode",
     "bobcat_ble_encode",
     "bobcat_ble_workspace_bytes",
-    "bobcat_context_init",
+    "bobcat_context_init_abi",
     "bobcat_detected_isa",
     "bobcat_golay_short_decode",
     "bobcat_golay_short_decode_soft",
@@ -48,9 +48,12 @@ FROZEN_BOBCAT_1_0_EXPORTS: FrozenSet[str] = frozenset({
     "bobcat_osd_decode",
     "bobcat_osd_encode",
     "bobcat_osd_workspace_bytes",
-    "bobcat_qr_header_decode_soft",
-    "bobcat_qr_header_encode",
-    "bobcat_qr_header_workspace_bytes",
+    "bobcat_plan_decode",
+    "bobcat_plan_decode_soft",
+    "bobcat_plan_encode",
+    "bobcat_plan_geometry",
+    "bobcat_plan_init",
+    "bobcat_plan_storage_bytes",
     "bobcat_quantize",
     "bobcat_rfid_decode",
     "bobcat_rfid_encode",
@@ -76,13 +79,14 @@ FROZEN_BOBCAT_1_0_EXPORTS: FrozenSet[str] = frozenset({
     "bobcat_verify_workspace_bytes",
     "bobcat_version_string",
     "bobcat_viterbi_wava_decode",
-    "bobcat_viterbi_wava_decode_ccsds",
     "bobcat_viterbi_wava_encode",
     "bobcat_viterbi_wava_workspace_bytes",
     "bobcat_workspace_alignment",
+    "bobcat_workspace_hard_diag",
+    "bobcat_workspace_soft_diag",
 })
 
-if len(FROZEN_BOBCAT_1_0_EXPORTS) != 56:
+if len(FROZEN_BOBCAT_1_0_EXPORTS) != 60:
     raise RuntimeError(f"Corrupted FROZEN_BOBCAT_1_0_EXPORTS count: {len(FROZEN_BOBCAT_1_0_EXPORTS)}")
 
 # ============================================================================
@@ -1414,7 +1418,7 @@ def audit_shared_lib(so_path: Path, source_dir: Path) -> Tuple[int, List[str]]:
     errors.extend(map_errs)
     if exp_map != FROZEN_BOBCAT_1_0_EXPORTS:
         errors.append(
-            f"{map_path}: BOBCAT_1.0 manifest drift vs frozen 56-symbol ABI! "
+            f"{map_path}: BOBCAT_1.0 manifest drift vs frozen 60-symbol ABI! "
             f"missing={sorted(FROZEN_BOBCAT_1_0_EXPORTS - exp_map)}, "
             f"extra={sorted(exp_map - FROZEN_BOBCAT_1_0_EXPORTS)}"
         )
@@ -1425,7 +1429,7 @@ def audit_shared_lib(so_path: Path, source_dir: Path) -> Tuple[int, List[str]]:
     else:
         pinned_syms = {ln.strip() for ln in exp_txt_path.read_text(encoding="utf-8").splitlines() if ln.strip()}
         if pinned_syms != FROZEN_BOBCAT_1_0_EXPORTS:
-            errors.append(f"{exp_txt_path}: ABI inventory drift vs frozen 56-symbol BOBCAT_1.0 set")
+            errors.append(f"{exp_txt_path}: ABI inventory drift vs frozen 60-symbol BOBCAT_1.0 set")
 
     manifest_rules = {
         "cargo.toml": ("bindings", "rust"),
@@ -1446,7 +1450,7 @@ def audit_shared_lib(so_path: Path, source_dir: Path) -> Tuple[int, List[str]]:
     hdr_syms = parse_header_c_exports(hdr_path)
     if hdr_syms != FROZEN_BOBCAT_1_0_EXPORTS:
         errors.append(
-            f"{hdr_path}: BOBCAT_1.0 header drift vs frozen 56-symbol ABI! "
+            f"{hdr_path}: BOBCAT_1.0 header drift vs frozen 60-symbol ABI! "
             f"missing={sorted(FROZEN_BOBCAT_1_0_EXPORTS - hdr_syms)}, "
             f"extra={sorted(hdr_syms - FROZEN_BOBCAT_1_0_EXPORTS)}"
         )
@@ -2266,7 +2270,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     run_selftest()
 
     ap = argparse.ArgumentParser(
-        description="Audit Bobcat 7-ISA per-TU isolation, .su stack ceiling, Hooks-OFF, linked ELFs & 56-symbol BOBCAT_1.0 ABI."
+        description="Audit Bobcat 7-ISA per-TU isolation, .su stack ceiling, Hooks-OFF, linked ELFs & 60-symbol BOBCAT_1.0 ABI."
     )
     ap.add_argument("build_dir_pos", nargs="?", type=Path, help="Optional positional CMake build directory.")
     ap.add_argument("--build-dir", default=None, type=Path, help="CMake build directory.")

@@ -9,6 +9,12 @@
 
 #include "bobcat/bobcat.h"
 
+#if defined(__GNUC__) || defined(__clang__)
+#define BOBCAT_CELL_FORCEINLINE __attribute__((always_inline)) inline
+#else
+#define BOBCAT_CELL_FORCEINLINE inline
+#endif
+
 #include <stddef.h>
 #include <stdint.h>
 
@@ -34,7 +40,7 @@ struct DecoderCellSpec {
 // Canonical LLR width encoding (R3-P0-03):
 //   0u == calibrated 16-bit Q8 data + 16-bit Q8 reference (or absent reference when count == 0);
 //   nonzero == any non-Q8 data or reference quantization (e.g. 8-bit Q3), failing closed unless explicitly calibrated.
-[[maybe_unused]] static constexpr uint32_t encode_llr_widths(
+[[maybe_unused]] static BOBCAT_CELL_FORCEINLINE constexpr uint32_t encode_llr_widths(
     uint32_t data_width,
     uint32_t ref_width = 16u) noexcept {
     return (data_width == 16u && ref_width == 16u)
@@ -42,19 +48,19 @@ struct DecoderCellSpec {
                : (0x80000000u | (data_width & 0x7FFFu) | ((ref_width & 0x7FFFu) << 16u));
 }
 
-[[maybe_unused]] static constexpr uint32_t encode_rx_widths(const bobcat_rx_t &rx) noexcept {
+[[maybe_unused]] static BOBCAT_CELL_FORCEINLINE constexpr uint32_t encode_rx_widths(const bobcat_rx_t &rx) noexcept {
     const uint32_t ref_w = (rx.reference.count > 0u) ? rx.reference.width : 16u;
     return encode_llr_widths(rx.data.width, ref_w);
 }
 
-[[maybe_unused]] static constexpr DecoderCellSpec with_encoded_llr_widths(
+[[maybe_unused]] static BOBCAT_CELL_FORCEINLINE constexpr DecoderCellSpec with_encoded_llr_widths(
     DecoderCellSpec spec,
     uint32_t encoded_widths) noexcept {
     spec.llr_widths = encoded_widths;
     return spec;
 }
 
-[[maybe_unused]] static constexpr DecoderCellSpec with_llr_widths(
+[[maybe_unused]] static BOBCAT_CELL_FORCEINLINE constexpr DecoderCellSpec with_llr_widths(
     DecoderCellSpec spec,
     uint32_t data_width,
     uint32_t ref_width = 16u) noexcept {
@@ -62,7 +68,7 @@ struct DecoderCellSpec {
     return spec;
 }
 
-[[maybe_unused]] static constexpr DecoderCellSpec with_rx_widths(
+[[maybe_unused]] static BOBCAT_CELL_FORCEINLINE constexpr DecoderCellSpec with_rx_widths(
     DecoderCellSpec spec,
     const bobcat_rx_t &rx) noexcept {
     spec.llr_widths = encode_rx_widths(rx);
@@ -74,13 +80,13 @@ namespace detail {
 // Pure-integer FIPS 180-4 SHA-256 (defined in src/verify/calibration.cpp under baseline GP-only ISA flags;
 // standalone dlopen benchmark adapters define BOBCAT_STANDALONE_ADAPTER for out-of-tree compilation).
 #if defined(BOBCAT_STANDALONE_ADAPTER)
-[[maybe_unused]] static constexpr uint32_t rotr32(uint32_t x, uint32_t n) noexcept {
+[[maybe_unused]] static BOBCAT_CELL_FORCEINLINE constexpr uint32_t rotr32(uint32_t x, uint32_t n) noexcept {
     return (x >> n) | (x << (32u - n));
 }
 
 // Pure-integer FIPS 180-4 SHA-256 over (tag_a_le32 || tag_b_le32 || data[0..len-1])
 // returning 4 big-endian 64-bit digest words (256 bits, zero lossy folding).
-[[maybe_unused]] static constexpr void sha256_tagged_words4(
+[[maybe_unused]] static BOBCAT_CELL_FORCEINLINE constexpr void sha256_tagged_words4(
     uint32_t tag_a,
     uint32_t tag_b,
     const uint8_t *data,
@@ -170,7 +176,7 @@ void sha256_tagged_words4(
     uint64_t out_digest[4]) noexcept;
 #endif
 
-[[maybe_unused]] static constexpr uint64_t pack_u32_pair(uint32_t hi, uint32_t lo) noexcept {
+[[maybe_unused]] static BOBCAT_CELL_FORCEINLINE constexpr uint64_t pack_u32_pair(uint32_t hi, uint32_t lo) noexcept {
     return (static_cast<uint64_t>(hi) << 32u) | static_cast<uint64_t>(lo);
 }
 
@@ -195,11 +201,11 @@ static constexpr DecoderCellSpec kVerifyStandaloneCellTag = {
     kFamilyStandalone, 0u, { 0ULL, 0ULL, 0ULL, 0ULL, 0ULL, 0ULL }, { 0ULL, 0ULL, 0ULL, 0ULL }
 };
 
-[[maybe_unused]] static constexpr DecoderCellSpec make_verify_cell_tag() noexcept {
+[[maybe_unused]] static BOBCAT_CELL_FORCEINLINE constexpr DecoderCellSpec make_verify_cell_tag() noexcept {
     return kVerifyStandaloneCellTag;
 }
 
-[[maybe_unused]] static constexpr DecoderCellSpec make_rs1b_cell_tag(
+[[maybe_unused]] static BOBCAT_CELL_FORCEINLINE constexpr DecoderCellSpec make_rs1b_cell_tag(
     uint32_t n,
     uint32_t k,
     uint32_t poly,
@@ -228,7 +234,7 @@ static constexpr DecoderCellSpec kVerifyStandaloneCellTag = {
     return s;
 }
 
-[[maybe_unused]] static constexpr DecoderCellSpec make_rs1b_cell_tag(
+[[maybe_unused]] static BOBCAT_CELL_FORCEINLINE constexpr DecoderCellSpec make_rs1b_cell_tag(
     const bobcat_rs1b_params_t &p,
     uint32_t erased_count = 0u,
     const uint8_t *er_mask = nullptr) noexcept {
@@ -236,43 +242,57 @@ static constexpr DecoderCellSpec kVerifyStandaloneCellTag = {
         p.n, p.k, p.polynomial, p.fcr, p.prim, p.basis, p.soft_mode, erased_count, er_mask);
 }
 
-[[maybe_unused]] static constexpr DecoderCellSpec make_qr_header_cell_tag(
+[[maybe_unused]] static BOBCAT_CELL_FORCEINLINE constexpr DecoderCellSpec make_qr_header_cell_tag(
     uint32_t profile,
     uint32_t copies) noexcept {
+    const uint32_t canon_prof =
+        (profile == BOBCAT_SHORT_QR_FORMAT) ? 1u :
+        ((profile == BOBCAT_SHORT_QR_VERSION) ? 2u : profile);
     return DecoderCellSpec{
         kFamilyQrHeader,
         0u,
-        { detail::pack_u32_pair(profile, copies), 0ULL, 0ULL, 0ULL, 0ULL, 0ULL },
+        { detail::pack_u32_pair(canon_prof, copies), 0ULL, 0ULL, 0ULL, 0ULL, 0ULL },
         { 0ULL, 0ULL, 0ULL, 0ULL }
     };
 }
 
-[[maybe_unused]] static constexpr DecoderCellSpec make_golay_short_cell_tag(
+[[maybe_unused]] static BOBCAT_CELL_FORCEINLINE constexpr DecoderCellSpec make_golay_short_cell_tag(
     uint32_t profile,
     uint32_t algorithm,
     uint32_t uap_or_flags = 0u) noexcept {
+    const uint32_t eff_alg = (algorithm == 0u) ? static_cast<uint32_t>(BOBCAT_SHORT_ML) : algorithm;
     uint32_t eff_uap = 0u;
     if (profile == BOBCAT_SHORT_BT_HEC) {
         eff_uap = (uap_or_flags & 0xFFu);
     } else if (profile == BOBCAT_SHORT_TC63) {
-        eff_uap = ((uap_or_flags & BOBCAT_TC63_IGNORE_FILLER) != 0u) ? 1u : 0u;
+        eff_uap = (uap_or_flags != 0u) ? 1u : 0u;
     }
     return DecoderCellSpec{
         kFamilyGolayShort,
         0u,
-        { detail::pack_u32_pair(profile, algorithm), static_cast<uint64_t>(eff_uap), 0ULL, 0ULL, 0ULL, 0ULL },
+        { detail::pack_u32_pair(profile, eff_alg), static_cast<uint64_t>(eff_uap), 0ULL, 0ULL, 0ULL, 0ULL },
         { 0ULL, 0ULL, 0ULL, 0ULL }
     };
 }
 
-[[maybe_unused]] static constexpr DecoderCellSpec make_golay_short_cell_tag(
+[[maybe_unused]] static BOBCAT_CELL_FORCEINLINE constexpr DecoderCellSpec make_golay_short_cell_tag(
     const bobcat_golay_short_params_t &p) noexcept {
-    DecoderCellSpec spec = make_golay_short_cell_tag(p.profile, p.algorithm, p.uap);
-    spec.param[2] = static_cast<uint64_t>(p.flags);
+    const uint32_t eff_copies = (p.copies == 0u) ? 1u : p.copies;
+    if ((p.profile == BOBCAT_SHORT_QR_FORMAT || p.profile == BOBCAT_SHORT_QR_VERSION) &&
+        eff_copies == 2u && p.flags == 0u && p.coset_mask == 0ULL) {
+        const uint32_t legacy_qr_prof = (p.profile == BOBCAT_SHORT_QR_FORMAT) ? 1u : 2u;
+        return make_qr_header_cell_tag(legacy_qr_prof, 2u);
+    }
+    const uint32_t tc_ignore =
+        (p.profile == BOBCAT_SHORT_TC63 && (p.flags & BOBCAT_SHORT_FLAG_TC63_IGNORE_FILLER) != 0u)
+            ? 1u : 0u;
+    const uint32_t uap_arg = (p.profile == BOBCAT_SHORT_TC63) ? tc_ignore : p.uap;
+    DecoderCellSpec spec = make_golay_short_cell_tag(p.profile, p.algorithm, uap_arg);
+    spec.param[2] = static_cast<uint64_t>(p.flags & ~static_cast<uint32_t>(BOBCAT_SHORT_FLAG_TC63_IGNORE_FILLER));
     return spec;
 }
 
-[[maybe_unused]] static constexpr DecoderCellSpec make_viterbi_wava_cell_tag(
+[[maybe_unused]] static BOBCAT_CELL_FORCEINLINE constexpr DecoderCellSpec make_viterbi_wava_cell_tag(
     uint32_t constraint,
     uint32_t data_bits,
     uint32_t g0,
@@ -299,14 +319,14 @@ static constexpr DecoderCellSpec kVerifyStandaloneCellTag = {
     };
 }
 
-[[maybe_unused]] static constexpr DecoderCellSpec make_viterbi_wava_cell_tag(
+[[maybe_unused]] static BOBCAT_CELL_FORCEINLINE constexpr DecoderCellSpec make_viterbi_wava_cell_tag(
     const bobcat_viterbi_wava_params_t &p) noexcept {
     return make_viterbi_wava_cell_tag(
         p.constraint, p.data_bits, p.g0, p.g1, p.invert,
         p.termination, p.profile, p.list, p.period, p.puncture, p.start_state);
 }
 
-[[maybe_unused]] static constexpr DecoderCellSpec make_viterbi_ccsds_cell_tag(
+[[maybe_unused]] static BOBCAT_CELL_FORCEINLINE constexpr DecoderCellSpec make_viterbi_ccsds_cell_tag(
     uint32_t constraint,
     uint32_t data_bits,
     uint32_t g0,
@@ -333,14 +353,14 @@ static constexpr DecoderCellSpec kVerifyStandaloneCellTag = {
     };
 }
 
-[[maybe_unused]] static constexpr DecoderCellSpec make_viterbi_ccsds_cell_tag(
+[[maybe_unused]] static BOBCAT_CELL_FORCEINLINE constexpr DecoderCellSpec make_viterbi_ccsds_cell_tag(
     const bobcat_viterbi_wava_params_t &p) noexcept {
     return make_viterbi_ccsds_cell_tag(
         p.constraint, p.data_bits, p.g0, p.g1, p.invert,
         p.termination, p.interleave, p.list, p.period, p.puncture, p.start_state);
 }
 
-[[maybe_unused]] static constexpr DecoderCellSpec make_mlse_cell_tag(
+[[maybe_unused]] static BOBCAT_CELL_FORCEINLINE constexpr DecoderCellSpec make_mlse_cell_tag(
     uint32_t line_code,
     uint32_t data_bits,
     uint32_t m,
@@ -362,12 +382,12 @@ static constexpr DecoderCellSpec kVerifyStandaloneCellTag = {
     };
 }
 
-[[maybe_unused]] static constexpr DecoderCellSpec make_mlse_cell_tag(
+[[maybe_unused]] static BOBCAT_CELL_FORCEINLINE constexpr DecoderCellSpec make_mlse_cell_tag(
     const bobcat_mlse_params_t &p) noexcept {
     return make_mlse_cell_tag(p.line_code, p.data_bits, p.m, p.list, p.last_level, p.last_bit);
 }
 
-[[maybe_unused]] static constexpr DecoderCellSpec make_osd_cell_tag(
+[[maybe_unused]] static BOBCAT_CELL_FORCEINLINE constexpr DecoderCellSpec make_osd_cell_tag(
     uint32_t profile,
     uint32_t n,
     uint32_t k,
@@ -393,16 +413,29 @@ static constexpr DecoderCellSpec kVerifyStandaloneCellTag = {
     return s;
 }
 
+[[maybe_unused]] static BOBCAT_CELL_FORCEINLINE constexpr void infer_osd_preset_dims(
+    uint32_t profile, uint32_t *inout_n, uint32_t *inout_k) noexcept {
+    if (*inout_n == 0u && *inout_k == 0u) {
+        if (profile == BOBCAT_OSD_QR1H) { *inout_n = 208u; *inout_k = 72u; }
+        else if (profile == BOBCAT_OSD_QR2H) { *inout_n = 352u; *inout_k = 128u; }
+        else if (profile == BOBCAT_OSD_EBCH128) { *inout_n = 128u; *inout_k = 64u; }
+        else if (profile == BOBCAT_OSD_IL2P15) { *inout_n = 120u; *inout_k = 104u; }
+    }
+}
+
 [[maybe_unused]] static inline DecoderCellSpec make_osd_cell_tag(
     const bobcat_osd_params_t &p) noexcept {
-    const size_t req_len = static_cast<size_t>(p.k) * ((static_cast<size_t>(p.n) + 7u) >> 3u);
+    uint32_t n = p.n;
+    uint32_t k = p.k;
+    infer_osd_preset_dims(p.profile, &n, &k);
+    const size_t req_len = static_cast<size_t>(k) * ((static_cast<size_t>(n) + 7u) >> 3u);
     const uint8_t *gptr = (p.profile == BOBCAT_OSD_CUSTOM && p.generator.data != nullptr && p.generator.bytes >= req_len)
         ? static_cast<const uint8_t *>(p.generator.data)
         : nullptr;
-    return make_osd_cell_tag(p.profile, p.n, p.k, p.order, gptr, (gptr != nullptr) ? req_len : 0u);
+    return make_osd_cell_tag(p.profile, n, k, p.order, gptr, (gptr != nullptr) ? req_len : 0u);
 }
 
-[[maybe_unused]] static constexpr DecoderCellSpec make_ldpc_hf_cell_tag(
+[[maybe_unused]] static BOBCAT_CELL_FORCEINLINE constexpr DecoderCellSpec make_ldpc_hf_cell_tag(
     uint32_t graph,
     uint32_t iterations,
     uint32_t order,
@@ -422,12 +455,12 @@ static constexpr DecoderCellSpec kVerifyStandaloneCellTag = {
     };
 }
 
-[[maybe_unused]] static constexpr DecoderCellSpec make_ldpc_hf_cell_tag(
+[[maybe_unused]] static BOBCAT_CELL_FORCEINLINE constexpr DecoderCellSpec make_ldpc_hf_cell_tag(
     const bobcat_ldpc_hf_params_t &p) noexcept {
     return make_ldpc_hf_cell_tag(p.graph, p.iterations, p.order, p.fold_crc);
 }
 
-[[maybe_unused]] static constexpr DecoderCellSpec make_vara_hf_bulk_cell_tag(
+[[maybe_unused]] static BOBCAT_CELL_FORCEINLINE constexpr DecoderCellSpec make_vara_hf_bulk_cell_tag(
     uint32_t k,
     uint32_t rate,
     uint32_t seen_mask = 0x1u,
@@ -447,7 +480,7 @@ static constexpr DecoderCellSpec kVerifyStandaloneCellTag = {
     };
 }
 
-[[maybe_unused]] static constexpr DecoderCellSpec make_vara_hf_ctrl_cell_tag(
+[[maybe_unused]] static BOBCAT_CELL_FORCEINLINE constexpr DecoderCellSpec make_vara_hf_ctrl_cell_tag(
     uint32_t control,
     uint32_t rate) noexcept {
     return DecoderCellSpec{
@@ -458,7 +491,7 @@ static constexpr DecoderCellSpec kVerifyStandaloneCellTag = {
     };
 }
 
-[[maybe_unused]] static constexpr DecoderCellSpec make_adsb_cell_tag(
+[[maybe_unused]] static BOBCAT_CELL_FORCEINLINE constexpr DecoderCellSpec make_adsb_cell_tag(
     uint32_t track_confirmed,
     bool has_known_addr,
     uint32_t known_address,
@@ -479,7 +512,7 @@ static constexpr DecoderCellSpec kVerifyStandaloneCellTag = {
     };
 }
 
-[[maybe_unused]] static constexpr DecoderCellSpec make_ble_cell_tag(
+[[maybe_unused]] static BOBCAT_CELL_FORCEINLINE constexpr DecoderCellSpec make_ble_cell_tag(
     uint32_t spreading,
     uint32_t pdu_bits,
     uint32_t list,
@@ -501,7 +534,7 @@ static constexpr DecoderCellSpec kVerifyStandaloneCellTag = {
     };
 }
 
-[[maybe_unused]] static constexpr DecoderCellSpec make_rfid_cell_tag(
+[[maybe_unused]] static BOBCAT_CELL_FORCEINLINE constexpr DecoderCellSpec make_rfid_cell_tag(
     uint32_t profile,
     uint32_t line_code,
     uint32_t data_bits,
@@ -526,7 +559,7 @@ static constexpr DecoderCellSpec kVerifyStandaloneCellTag = {
 
 #include "../generated/cell_bounds.inc"
 
-[[maybe_unused]] static constexpr uint32_t find_calibrated_cell_id(
+[[maybe_unused]] static BOBCAT_CELL_FORCEINLINE constexpr uint32_t find_calibrated_cell_id(
     const DecoderCellSpec &spec,
     uint32_t model,
     uint32_t fa_bits,
@@ -555,7 +588,7 @@ static constexpr DecoderCellSpec kVerifyStandaloneCellTag = {
         spec, pol.model, pol.fa_bits, pol.odds_bits, pol.looks);
 }
 
-[[maybe_unused]] static constexpr const CalibratedCellRecord *find_calibrated_cell_record(
+[[maybe_unused]] static BOBCAT_CELL_FORCEINLINE constexpr const CalibratedCellRecord *find_calibrated_cell_record(
     const DecoderCellSpec &spec,
     uint32_t model,
     uint32_t fa_bits,
@@ -585,7 +618,7 @@ static constexpr DecoderCellSpec kVerifyStandaloneCellTag = {
 }
 
 // Exact Q20 partner sigma^2 = 1 / (2 * Es/N0) satisfying |2 * sigma2_q20 * es_n0_q20 - 2^40| <= sigma2_q20 + es_n0_q20 + 1
-[[maybe_unused]] static constexpr uint32_t matched_sigma2_q20(uint32_t es_n0_q20) noexcept {
+[[maybe_unused]] static BOBCAT_CELL_FORCEINLINE constexpr uint32_t matched_sigma2_q20(uint32_t es_n0_q20) noexcept {
     if (es_n0_q20 == 0u) {
         return 0u;
     }
@@ -599,7 +632,6 @@ static constexpr DecoderCellSpec kVerifyStandaloneCellTag = {
     uint32_t es_n0_q20) noexcept {
     if (pol != nullptr) {
         pol->es_n0_q20 = es_n0_q20;
-        pol->sigma2_q20 = matched_sigma2_q20(es_n0_q20);
     }
 }
 

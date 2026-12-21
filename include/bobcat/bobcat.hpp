@@ -1,0 +1,352 @@
+/*
+ * Bobcat (BOBCAT_1.0) — Freestanding C++20 std::span / zero-heap / zero-exception wrapper
+ * Copyright (c) 2026 Christopher A. Taylor.  All rights reserved.
+ * SPDX-License-Identifier: BSD-3-Clause
+ */
+
+#ifndef BOBCAT_HPP
+#define BOBCAT_HPP
+
+#include "bobcat/bobcat.h"
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+#include <span>
+#include <type_traits>
+
+namespace bobcat {
+
+inline bobcat_ro_t as_ro(std::span<const uint8_t> s) noexcept {
+    return bobcat_ro_t{ s.empty() ? nullptr : s.data(), s.size() };
+}
+
+inline bobcat_ro_t as_ro(std::span<const std::byte> s) noexcept {
+    return bobcat_ro_t{ s.empty() ? nullptr : s.data(), s.size() };
+}
+
+inline bobcat_rw_t as_rw(std::span<uint8_t> s) noexcept {
+    return bobcat_rw_t{ s.empty() ? nullptr : s.data(), s.size() };
+}
+
+inline bobcat_rw_t as_rw(std::span<std::byte> s) noexcept {
+    return bobcat_rw_t{ s.empty() ? nullptr : s.data(), s.size() };
+}
+
+inline bobcat_llr_t llr_span(std::span<const int8_t> s) noexcept {
+    return bobcat_llr_i8(s.empty() ? nullptr : s.data(), s.size());
+}
+
+inline bobcat_llr_t llr_span(std::span<const int16_t> s) noexcept {
+    return bobcat_llr_i16(s.empty() ? nullptr : s.data(), s.size());
+}
+
+struct HardOutcome {
+    bobcat_status_t status = BOBCAT_ERR_INVALID_ARG;
+    bool has_diag = false;
+    bobcat_hard_result_t report{};
+
+    [[nodiscard]] constexpr bool ok() const noexcept { return status == BOBCAT_OK; }
+    [[nodiscard]] constexpr bool uncorrectable() const noexcept {
+        return status == BOBCAT_ERR_UNCORRECTABLE;
+    }
+};
+
+struct SoftOutcome {
+    bobcat_status_t status = BOBCAT_ERR_INVALID_ARG;
+    bool has_diag = false;
+    bobcat_soft_result_t report{};
+
+    [[nodiscard]] constexpr bool accepted() const noexcept { return status == BOBCAT_OK; }
+    [[nodiscard]] constexpr bool rejected() const noexcept {
+        return status == BOBCAT_ERR_REJECTED_UNVERIFIED;
+    }
+};
+
+class Context {
+public:
+    Context() noexcept = default;
+
+    static bobcat_status_t create(
+        Context *out,
+        bobcat_isa_t requested = BOBCAT_ISA_AUTO,
+        uint32_t flags = 0u) noexcept {
+        if (out == nullptr) {
+            return BOBCAT_ERR_INVALID_ARG;
+        }
+        return bobcat_context_init(&out->ctx_, requested, flags);
+    }
+
+    [[nodiscard]] bobcat_isa_t active_isa() const noexcept {
+        return static_cast<bobcat_isa_t>(ctx_.active_isa);
+    }
+    [[nodiscard]] const bobcat_context_t *raw() const noexcept { return &ctx_; }
+
+    bobcat_status_t quantize(
+        uint32_t sigma2_q20,
+        std::span<const int16_t> samples_q12,
+        std::span<int8_t> out_q3) const noexcept {
+        const bobcat_channel_model_t ch{ sigma2_q20 };
+        const bobcat_ro_t in{ samples_q12.empty() ? nullptr : samples_q12.data(),
+                              samples_q12.size_bytes() };
+        const bobcat_rw_t out{ out_q3.empty() ? nullptr : out_q3.data(), out_q3.size_bytes() };
+        return bobcat_quantize(&ctx_, &ch, in, 8u, out);
+    }
+
+    bobcat_status_t quantize(
+        uint32_t sigma2_q20,
+        std::span<const int16_t> samples_q12,
+        std::span<int16_t> out_q8) const noexcept {
+        const bobcat_channel_model_t ch{ sigma2_q20 };
+        const bobcat_ro_t in{ samples_q12.empty() ? nullptr : samples_q12.data(),
+                              samples_q12.size_bytes() };
+        const bobcat_rw_t out{ out_q8.empty() ? nullptr : out_q8.data(), out_q8.size_bytes() };
+        return bobcat_quantize(&ctx_, &ch, in, 16u, out);
+    }
+
+private:
+    bobcat_context_t ctx_{};
+};
+
+class WorkspaceView {
+public:
+    constexpr WorkspaceView() noexcept = default;
+    constexpr explicit WorkspaceView(std::span<std::byte> storage) noexcept
+        : span_(storage) {}
+    explicit WorkspaceView(std::span<uint8_t> storage) noexcept
+        : span_(reinterpret_cast<std::byte *>(storage.data()), storage.size()) {}
+
+    [[nodiscard]] bobcat_rw_t rw() const noexcept { return as_rw(span_); }
+    [[nodiscard]] bobcat_ro_t ro() const noexcept {
+        return bobcat_ro_t{ span_.empty() ? nullptr : span_.data(), span_.size() };
+    }
+    [[nodiscard]] constexpr size_t size_bytes() const noexcept { return span_.size(); }
+
+private:
+    std::span<std::byte> span_{};
+};
+
+template <size_t CapacityBytes = 524288u>
+class Workspace {
+    static_assert((CapacityBytes % BOBCAT_WORKSPACE_ALIGN) == 0u,
+                  "Workspace CapacityBytes must be a multiple of 64");
+public:
+    Workspace() noexcept = default;
+private:
+    Workspace(const Workspace &);
+    void operator=(const Workspace &);
+public:
+
+    [[nodiscard]] WorkspaceView view() noexcept {
+        return WorkspaceView(std::span<std::byte>(buf_.data(), buf_.size()));
+    }
+    [[nodiscard]] bobcat_rw_t rw() noexcept { return view().rw(); }
+    [[nodiscard]] bobcat_ro_t ro() const noexcept {
+        return bobcat_ro_t{ buf_.data(), buf_.size() };
+    }
+    [[nodiscard]] static constexpr size_t capacity() noexcept { return CapacityBytes; }
+
+private:
+    alignas(BOBCAT_WORKSPACE_ALIGN) std::array<std::byte, CapacityBytes> buf_{};
+};
+
+inline bobcat_verify_policy_t default_verify_policy() noexcept {
+    bobcat_verify_policy_t pol{};
+    (void)bobcat_verify_policy_init(&pol);
+    return pol;
+}
+
+class PlanView {
+public:
+    constexpr PlanView() noexcept = default;
+
+    static bobcat_status_t init(
+        const Context &ctx,
+        const bobcat_plan_spec_t &spec,
+        std::span<std::byte> plan_storage,
+        PlanView *out) noexcept {
+        if (out == nullptr) {
+            return BOBCAT_ERR_INVALID_ARG;
+        }
+        const bobcat_plan_t *p = nullptr;
+        const bobcat_status_t st = bobcat_plan_init(ctx.raw(), &spec, as_rw(plan_storage), &p);
+        if (st != BOBCAT_OK) {
+            return st;
+        }
+        bobcat_geometry_t g{};
+        const bobcat_status_t gst = bobcat_plan_geometry(p, &g);
+        if (gst != BOBCAT_OK) {
+            return gst;
+        }
+        out->plan_ = p;
+        out->geom_ = g;
+        return BOBCAT_OK;
+    }
+
+    [[nodiscard]] const bobcat_plan_t *raw() const noexcept { return plan_; }
+    [[nodiscard]] const bobcat_geometry_t &geometry() const noexcept { return geom_; }
+
+    bobcat_status_t encode(
+        std::span<const uint8_t> data,
+        WorkspaceView ws,
+        std::span<uint8_t> coded) const noexcept {
+        return bobcat_plan_encode(plan_, as_ro(data), ws.rw(), as_rw(coded));
+    }
+
+    HardOutcome decode(
+        std::span<const uint8_t> received,
+        WorkspaceView ws,
+        std::span<uint8_t> decoded,
+        std::span<const uint8_t> erased = {}) const noexcept {
+        HardOutcome out{};
+        out.status = bobcat_plan_decode(
+            plan_, as_ro(received), as_ro(erased), ws.rw(), as_rw(decoded), &out.report, 1u);
+        if (out.status == BOBCAT_OK) {
+            out.has_diag = true;
+        } else {
+            size_t cnt = 0u;
+            if (bobcat_workspace_hard_diag(ws.ro(), &out.report, 1u, &cnt) == BOBCAT_OK && cnt > 0u) {
+                out.has_diag = true;
+            }
+        }
+        return out;
+    }
+
+    SoftOutcome decode_soft(
+        const bobcat_rx_t &rx,
+        WorkspaceView ws,
+        std::span<uint8_t> decoded,
+        std::span<const uint8_t> aux = {}) const noexcept {
+        SoftOutcome out{};
+        out.status = bobcat_plan_decode_soft(
+            plan_, &rx, as_ro(aux), ws.rw(), as_rw(decoded), &out.report, 1u);
+        if (out.status == BOBCAT_OK) {
+            out.has_diag = true;
+        } else if (bobcat_workspace_soft_diag(ws.ro(), &out.report) == BOBCAT_OK) {
+            out.has_diag = true;
+        }
+        return out;
+    }
+
+private:
+    const bobcat_plan_t *plan_ = nullptr;
+    bobcat_geometry_t geom_{};
+};
+
+template <size_t PlanStorageBytes = 16384u>
+class Plan {
+    static_assert((PlanStorageBytes % BOBCAT_WORKSPACE_ALIGN) == 0u,
+                  "PlanStorageBytes must be a multiple of 64");
+public:
+    Plan() noexcept = default;
+private:
+    Plan(const Plan &);
+    void operator=(const Plan &);
+public:
+
+    bobcat_status_t init(const Context &ctx, const bobcat_plan_spec_t &spec) noexcept {
+        return PlanView::init(
+            ctx, spec, std::span<std::byte>(storage_.data(), storage_.size()), &view_);
+    }
+
+    [[nodiscard]] const PlanView &view() const noexcept { return view_; }
+    [[nodiscard]] const bobcat_geometry_t &geometry() const noexcept { return view_.geometry(); }
+
+    bobcat_status_t encode(
+        std::span<const uint8_t> data,
+        WorkspaceView ws,
+        std::span<uint8_t> coded) const noexcept {
+        return view_.encode(data, ws, coded);
+    }
+
+    HardOutcome decode(
+        std::span<const uint8_t> received,
+        WorkspaceView ws,
+        std::span<uint8_t> decoded,
+        std::span<const uint8_t> erased = {}) const noexcept {
+        return view_.decode(received, ws, decoded, erased);
+    }
+
+    SoftOutcome decode_soft(
+        const bobcat_rx_t &rx,
+        WorkspaceView ws,
+        std::span<uint8_t> decoded,
+        std::span<const uint8_t> aux = {}) const noexcept {
+        return view_.decode_soft(rx, ws, decoded, aux);
+    }
+
+private:
+    alignas(BOBCAT_WORKSPACE_ALIGN) std::array<std::byte, PlanStorageBytes> storage_{};
+    PlanView view_{};
+};
+
+template <size_t MaxK = 2048u>
+class HfSession {
+    static constexpr size_t kStorageBytes = 512u + 32u * MaxK;
+public:
+    HfSession() noexcept = default;
+private:
+    HfSession(const HfSession &);
+    void operator=(const HfSession &);
+public:
+
+    bobcat_status_t init(
+        const Context &ctx,
+        const bobcat_vara_hf_params_t &params,
+        const bobcat_verify_policy_t &policy) noexcept {
+        ctx_ = ctx.raw();
+        state_ = nullptr;
+        return bobcat_vara_hf_init(
+            ctx_, &params, &policy,
+            bobcat_rw_t{ storage_.data(), storage_.size() }, &state_);
+    }
+
+    bobcat_status_t combine(
+        const bobcat_round_t &round,
+        bobcat_llr_t data_llrs,
+        WorkspaceView ws,
+        bobcat_llr_t ref_llrs = bobcat_llr_empty()) noexcept {
+        if (ctx_ == nullptr || state_ == nullptr) {
+            return BOBCAT_ERR_BAD_STATE;
+        }
+        bobcat_rx_t rx{ nullptr, data_llrs, ref_llrs };
+        return bobcat_vara_hf_combine(ctx_, state_, &round, &rx, ws.rw());
+    }
+
+    SoftOutcome decode(WorkspaceView ws, std::span<uint8_t> dst_payload) const noexcept {
+        SoftOutcome out{};
+        if (ctx_ == nullptr || state_ == nullptr) {
+            out.status = BOBCAT_ERR_BAD_STATE;
+            return out;
+        }
+        out.status = bobcat_vara_hf_decode(
+            ctx_, state_, ws.rw(), as_rw(dst_payload), &out.report);
+        if (out.status == BOBCAT_OK) {
+            out.has_diag = true;
+        } else if (bobcat_workspace_soft_diag(ws.ro(), &out.report) == BOBCAT_OK) {
+            out.has_diag = true;
+        }
+        return out;
+    }
+
+    bobcat_status_t ack(
+        std::span<const uint8_t> trusted_payload,
+        WorkspaceView ws,
+        std::span<uint8_t> dst_coded) const noexcept {
+        if (ctx_ == nullptr || state_ == nullptr) {
+            return BOBCAT_ERR_BAD_STATE;
+        }
+        return bobcat_vara_hf_ack(
+            ctx_, state_, as_ro(trusted_payload), ws.rw(), as_rw(dst_coded));
+    }
+
+private:
+    alignas(BOBCAT_WORKSPACE_ALIGN) std::array<std::byte, kStorageBytes> storage_{};
+    const bobcat_context_t *ctx_ = nullptr;
+    bobcat_vara_state_t *state_ = nullptr;
+};
+
+} // namespace bobcat
+
+#endif // BOBCAT_HPP

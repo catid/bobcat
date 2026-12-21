@@ -1,5 +1,5 @@
 /*
- * Bobcat (BOBCAT_1.0) — Public C99 ABI entry points for bobcat_osd (exports 28-30)
+ * Bobcat (BOBCAT_1.0) — Public C99 functions (bobcat_osd_*)
  * Copyright (c) 2026 Christopher A. Taylor.  All rights reserved.
  * SPDX-License-Identifier: BSD-3-Clause
  */
@@ -22,7 +22,7 @@ bobcat_status_t bobcat_osd_encode(
 bobcat_status_t bobcat_osd_decode(
     const bobcat_context_t *ctx, const bobcat_osd_params_t *p,
     const bobcat_rx_t *rx, bobcat_rw_t workspace, bobcat_rw_t data,
-    bobcat_result_t *report) {
+    bobcat_soft_result_t *report) {
     return bobcat::osd::osd_decode_entry(ctx, p, rx, workspace, data, report);
 }
 

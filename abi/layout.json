@@ -8,30 +8,25 @@
     "bobcat_adsb_params_t": {
       "alignof_lp64": 4,
       "offsets": {
-        "abi_version": 4,
-        "burst_bits": 24,
-        "burst_start": 20,
-        "flags": 8,
-        "known_address": 12,
-        "reserved": 28,
-        "struct_bytes": 0,
-        "track_confirmed": 16
+        "burst_bits": 16,
+        "burst_start": 12,
+        "flags": 0,
+        "known_address": 4,
+        "track_confirmed": 8
       },
-      "sizeof_lp64": 32
+      "sizeof_lp64": 20
     },
     "bobcat_ble_params_t": {
       "alignof_lp64": 4,
       "offsets": {
-        "abi_version": 4,
-        "access_address": 16,
-        "channel": 24,
-        "crc_init": 20,
-        "list": 28,
-        "pdu_bits": 12,
-        "spreading": 8,
-        "struct_bytes": 0
+        "access_address": 8,
+        "channel": 16,
+        "crc_init": 12,
+        "list": 20,
+        "pdu_bits": 4,
+        "spreading": 0
       },
-      "sizeof_lp64": 32
+      "sizeof_lp64": 24
     },
     "bobcat_candidate_t": {
       "alignof_lp64": 8,
@@ -45,63 +40,86 @@
       },
       "sizeof_lp64": 32
     },
+    "bobcat_channel_model_t": {
+      "alignof_lp64": 4,
+      "offsets": {
+        "sigma2_q20": 0
+      },
+      "sizeof_lp64": 4
+    },
     "bobcat_context_t": {
       "alignof_lp64": 4,
       "offsets": {
-        "abi_version": 4,
-        "active_isa": 12,
-        "flags": 16,
-        "requested_isa": 8,
-        "reserved": 20,
-        "struct_bytes": 0
+        "abi_cookie": 0,
+        "active_isa": 8,
+        "flags": 12,
+        "requested_isa": 4
       },
-      "sizeof_lp64": 32
+      "sizeof_lp64": 16
     },
     "bobcat_evidence_t": {
       "alignof_lp64": 8,
       "offsets": {
-        "abi_version": 4,
-        "flags": 8,
-        "omitted_hi": 16,
-        "reference_lo": 24,
-        "reserved": 12,
-        "struct_bytes": 0
+        "flags": 0,
+        "omitted_hi": 8,
+        "reference_lo": 16
+      },
+      "sizeof_lp64": 24
+    },
+    "bobcat_geometry_t": {
+      "alignof_lp64": 8,
+      "offsets": {
+        "codec": 0,
+        "data_bits": 16,
+        "data_bytes": 32,
+        "mandatory_checks": 8,
+        "max_batch": 12,
+        "min_looks": 4,
+        "plan_bytes": 56,
+        "wire_bits": 24,
+        "wire_bytes": 40,
+        "workspace_bytes": 48
+      },
+      "sizeof_lp64": 64
+    },
+    "bobcat_golay_short_params_t": {
+      "alignof_lp64": 8,
+      "offsets": {
+        "algorithm": 4,
+        "copies": 16,
+        "coset_mask": 24,
+        "flags": 12,
+        "profile": 0,
+        "uap": 8
       },
       "sizeof_lp64": 32
     },
-    "bobcat_golay_short_params_t": {
+    "bobcat_hard_result_t": {
       "alignof_lp64": 4,
       "offsets": {
-        "abi_version": 4,
-        "algorithm": 12,
-        "coset_mask_hi": 28,
-        "coset_mask_lo": 24,
-        "flags": 20,
-        "profile": 8,
-        "struct_bytes": 0,
-        "uap": 16
+        "corrected": 8,
+        "erased_used": 12,
+        "failing_word_index": 16,
+        "kind": 4,
+        "status": 0
       },
-      "sizeof_lp64": 32
+      "sizeof_lp64": 20
     },
     "bobcat_ldpc_hf_params_t": {
       "alignof_lp64": 4,
       "offsets": {
-        "abi_version": 4,
-        "fold_crc": 20,
-        "graph": 8,
-        "iterations": 12,
-        "order": 16,
-        "reserved": 24,
-        "struct_bytes": 0
+        "fold_crc": 12,
+        "graph": 0,
+        "iterations": 4,
+        "order": 8
       },
-      "sizeof_lp64": 32
+      "sizeof_lp64": 16
     },
     "bobcat_llr_t": {
       "alignof_lp64": 8,
       "offsets": {
         "count": 8,
         "data": 0,
-        "reserved": 20,
         "width": 16
       },
       "sizeof_lp64": 24
@@ -109,78 +127,55 @@
     "bobcat_mlse_params_t": {
       "alignof_lp64": 4,
       "offsets": {
-        "abi_version": 4,
-        "data_bits": 12,
-        "last_bit": 28,
-        "last_level": 24,
-        "line_code": 8,
-        "list": 20,
-        "m": 16,
-        "struct_bytes": 0
+        "data_bits": 4,
+        "last_bit": 20,
+        "last_level": 16,
+        "line_code": 0,
+        "list": 12,
+        "m": 8
       },
-      "sizeof_lp64": 32
+      "sizeof_lp64": 24
     },
     "bobcat_osd_params_t": {
       "alignof_lp64": 8,
       "offsets": {
-        "abi_version": 4,
-        "generator": 32,
-        "k": 20,
-        "n": 16,
-        "order": 12,
-        "profile": 8,
-        "reserved": 24,
-        "struct_bytes": 0
+        "flags": 16,
+        "generator": 24,
+        "k": 12,
+        "n": 8,
+        "order": 4,
+        "profile": 0
       },
-      "sizeof_lp64": 48
+      "sizeof_lp64": 40
     },
-    "bobcat_qr_header_params_t": {
-      "alignof_lp64": 4,
+    "bobcat_plan_spec_t": {
+      "alignof_lp64": 8,
       "offsets": {
-        "abi_version": 4,
-        "copies": 12,
-        "profile": 8,
-        "struct_bytes": 0
+        "batch": 8,
+        "codec": 0,
+        "flags": 4,
+        "params": 16
       },
-      "sizeof_lp64": 16
+      "sizeof_lp64": 24
     },
     "bobcat_qrn_params_t": {
       "alignof_lp64": 4,
       "offsets": {
-        "abi_version": 4,
-        "floor_q24": 20,
-        "nominal_q24": 24,
-        "pilots": 16,
-        "reserved": 28,
-        "struct_bytes": 0,
-        "symbols": 8,
-        "tones": 12
+        "floor_q24": 12,
+        "nominal_q24": 16,
+        "pilots": 8,
+        "symbols": 0,
+        "tones": 4
       },
-      "sizeof_lp64": 32
-    },
-    "bobcat_result_t": {
-      "alignof_lp64": 8,
-      "offsets": {
-        "best_metric": 32,
-        "corrected": 52,
-        "iterations": 56,
-        "kind": 48,
-        "second_metric": 40,
-        "trials": 60,
-        "verify": 0
-      },
-      "sizeof_lp64": 64
+      "sizeof_lp64": 20
     },
     "bobcat_rfid_params_t": {
       "alignof_lp64": 4,
       "offsets": {
-        "abi_version": 4,
-        "line": 16,
-        "profile": 8,
-        "reserved": 12,
-        "struct_bytes": 0
+        "line": 4,
+        "profile": 0
       },
-      "sizeof_lp64": 48
+      "sizeof_lp64": 28
     },
     "bobcat_ro_t": {
       "alignof_lp64": 8,
@@ -193,32 +188,28 @@
     "bobcat_round_t": {
       "alignof_lp64": 4,
       "offsets": {
-        "k": 24,
+        "k": 20,
         "kind": 0,
-        "rate": 28,
+        "rate": 24,
         "repeat": 8,
-        "reserved": 12,
         "rv": 4,
-        "sequence": 20,
-        "session": 16
+        "sequence": 16,
+        "session": 12
       },
-      "sizeof_lp64": 32
+      "sizeof_lp64": 28
     },
     "bobcat_rs1b_params_t": {
       "alignof_lp64": 4,
       "offsets": {
-        "abi_version": 4,
-        "basis": 28,
-        "fcr": 20,
-        "k": 12,
-        "n": 8,
-        "polynomial": 16,
-        "prim": 24,
-        "reserved": 36,
-        "soft_mode": 32,
-        "struct_bytes": 0
+        "basis": 20,
+        "fcr": 12,
+        "k": 4,
+        "n": 0,
+        "polynomial": 8,
+        "prim": 16,
+        "soft_mode": 24
       },
-      "sizeof_lp64": 48
+      "sizeof_lp64": 28
     },
     "bobcat_rw_t": {
       "alignof_lp64": 8,
@@ -247,7 +238,6 @@
         "kind": 60,
         "llr_margin": 48,
         "polarity_flipped": 72,
-        "reserved": 73,
         "second_metric": 40,
         "verify": 0
       },
@@ -259,44 +249,49 @@
         "best_metric": 0,
         "corrected": 16,
         "polarity_flipped": 20,
-        "reserved": 21,
         "second_metric": 8
       },
       "sizeof_lp64": 24
     },
+    "bobcat_soft_result_t": {
+      "alignof_lp64": 8,
+      "offsets": {
+        "best_metric": 32,
+        "corrected": 52,
+        "iterations": 56,
+        "kind": 48,
+        "second_metric": 40,
+        "trials": 60,
+        "verify": 0
+      },
+      "sizeof_lp64": 64
+    },
     "bobcat_vara_hf_params_t": {
       "alignof_lp64": 4,
       "offsets": {
-        "abi_version": 4,
-        "control": 16,
-        "k": 8,
-        "rate": 12,
-        "reserved": 28,
-        "sequence": 24,
-        "session": 20,
-        "struct_bytes": 0
+        "control": 8,
+        "k": 0,
+        "rate": 4,
+        "sequence": 16,
+        "session": 12
       },
-      "sizeof_lp64": 32
+      "sizeof_lp64": 20
     },
     "bobcat_verify_policy_t": {
       "alignof_lp64": 4,
       "offsets": {
-        "abi_version": 4,
-        "calibration_id": 44,
-        "es_n0_q20": 24,
-        "fa_bits": 28,
-        "llr_scale_q16": 16,
-        "log_h0_h1_q16": 48,
-        "looks": 36,
-        "model": 8,
-        "odds_bits": 32,
-        "required_checks": 40,
-        "reserved": 52,
-        "sigma2_q20": 20,
-        "struct_bytes": 0,
-        "tail_mode": 12
+        "calibration_id": 32,
+        "es_n0_q20": 12,
+        "fa_bits": 16,
+        "llr_scale_q16": 8,
+        "log_h0_h1_q16": 36,
+        "looks": 24,
+        "model": 0,
+        "odds_bits": 20,
+        "required_checks": 28,
+        "tail_mode": 4
       },
-      "sizeof_lp64": 64
+      "sizeof_lp64": 40
     },
     "bobcat_verify_result_t": {
       "alignof_lp64": 8,
@@ -314,23 +309,20 @@
     "bobcat_viterbi_wava_params_t": {
       "alignof_lp64": 8,
       "offsets": {
-        "abi_version": 4,
-        "constraint": 8,
-        "data_bits": 12,
-        "g0": 16,
-        "g1": 20,
-        "interleave": 52,
-        "invert": 24,
-        "list": 44,
-        "period": 40,
-        "profile": 48,
-        "puncture": 32,
-        "reserved": 60,
-        "start_state": 56,
-        "struct_bytes": 0,
-        "termination": 28
+        "constraint": 0,
+        "data_bits": 4,
+        "g0": 8,
+        "g1": 12,
+        "interleave": 44,
+        "invert": 16,
+        "list": 36,
+        "period": 32,
+        "profile": 40,
+        "puncture": 24,
+        "start_state": 48,
+        "termination": 20
       },
-      "sizeof_lp64": 64
+      "sizeof_lp64": 56
     }
   }
 }

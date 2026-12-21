@@ -49,11 +49,10 @@ static void qrn_scale_tones_ssse3(
 
     const uint64_t den = static_cast<uint64_t>(variance_q24) << 9u;
     uint32_t sh = 20u;
-    const __uint128_t lim128 = static_cast<__uint128_t>(den) << 32u;
-    if ((static_cast<__uint128_t>(1549082005ULL) << 31u) < lim128) {
+    if ((uint64_t{1549082005} >> 1u) < den) {
         sh = 31u;
     } else {
-        while (sh < 31u && (static_cast<__uint128_t>(1549082005ULL) << (sh + 1u)) < lim128) {
+        while (sh < 31u && (uint64_t{1549082005} >> (32u - (sh + 1u))) < den) {
             ++sh;
         }
     }
@@ -136,7 +135,7 @@ static void wava_k9_step_256_ssse3(
     #pragma GCC unroll 1
     for (uint32_t h = 0u; h < 128u; h += 4u) {
         uint32_t br_u32 = 0u;
-        __builtin_memcpy(&br_u32, kWavaK9Br0 + h, sizeof(br_u32));
+        memcpy(&br_u32, kWavaK9Br0 + h, sizeof(br_u32));
         const __m128i br_b = _mm_cvtsi32_si128(static_cast<int32_t>(br_u32));
         const __m128i shuf_idx = _mm_add_epi8(_mm_slli_epi16(_mm_shuffle_epi8(br_b, byte_expand), 2), byte_ofs);
         const __m128i c_even = _mm_shuffle_epi8(bm_vec, shuf_idx);
@@ -146,8 +145,8 @@ static void wava_k9_step_256_ssse3(
         const __m128i m1 = _mm_loadu_si128(reinterpret_cast<const __m128i *>(prev_metric + h + 128u));
 
         uint32_t o0_raw = 0u, o1_raw = 0u;
-        __builtin_memcpy(&o0_raw, prev_origin + h, 4u);
-        __builtin_memcpy(&o1_raw, prev_origin + h + 128u, 4u);
+        memcpy(&o0_raw, prev_origin + h, 4u);
+        memcpy(&o1_raw, prev_origin + h + 128u, 4u);
         const __m128i z = _mm_setzero_si128();
         const __m128i o0_16 = _mm_unpacklo_epi8(_mm_cvtsi32_si128(static_cast<int32_t>(o0_raw)), z);
         const __m128i o1_16 = _mm_unpacklo_epi8(_mm_cvtsi32_si128(static_cast<int32_t>(o1_raw)), z);
@@ -224,8 +223,9 @@ static void qc_ldpc_row_minsum_ssse3(
     int8_t *m3 = msg_ptrs[3];
     int8_t *m4 = (deg == 5u) ? msg_ptrs[4] : nullptr;
 
+    uint32_t t = 0u;
     #pragma GCC unroll 1
-    for (uint32_t t = 0u; t < Z; t += 8u) {
+    for (; t + 8u <= Z; t += 8u) {
         const __m128i old0 = _mm_srai_epi16(_mm_unpacklo_epi8(_mm_loadl_epi64(reinterpret_cast<const __m128i *>(m0 + t)), z), 8);
         const __m128i old1 = _mm_srai_epi16(_mm_unpacklo_epi8(_mm_loadl_epi64(reinterpret_cast<const __m128i *>(m1 + t)), z), 8);
         const __m128i old2 = _mm_srai_epi16(_mm_unpacklo_epi8(_mm_loadl_epi64(reinterpret_cast<const __m128i *>(m2 + t)), z), 8);
@@ -291,6 +291,11 @@ static void qc_ldpc_row_minsum_ssse3(
         if (deg == 5u) {
             emit_edge(v4 + t, m4 + t, u4, a4);
         }
+    }
+    if (t < Z) {
+        int16_t *tv[5] = { v0 + t, v1 + t, v2 + t, v3 + t, (deg == 5u) ? (v4 + t) : nullptr };
+        int8_t *tm[5]  = { m0 + t, m1 + t, m2 + t, m3 + t, (deg == 5u) ? (m4 + t) : nullptr };
+        qc_ldpc_row_minsum_scalar_impl(tv, tm, deg, Z - t);
     }
 }
 

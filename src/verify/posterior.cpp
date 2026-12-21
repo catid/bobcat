@@ -9,6 +9,7 @@
 #include "core/checked.hpp"
 #include "core/metrics.hpp"
 #include "core/private.hpp"
+#include <string.h>
 
 namespace bobcat::verify {
 
@@ -72,16 +73,16 @@ int64_t logadd_lo_q16(int64_t a, int64_t b) noexcept {
     return hi + corr;
 }
 
-// Outward-rounded pure-integer ceiling of 65536 * log2(n) for n >= 1 (zero floats).
+// Outward-rounded pure-integer ceiling of 65536 * log2(n) for n >= 1 (zero floats, portable U128).
 int64_t ceil_log2_u64_q16(uint64_t n) noexcept {
     if (n <= 1ULL) {
         return 0;
     }
-    const uint32_t k = 63u - static_cast<uint32_t>(__builtin_clzll(n));
+    const uint32_t k = 63u - clz64(n);
     if ((n & (n - 1ULL)) == 0ULL) {
         return static_cast<int64_t>(k) * int64_t{65536};
     }
-    static constexpr __uint128_t kRound62 = (__uint128_t{1} << 62u) - 1u;
+    static constexpr U128 kRound62 = { (uint64_t{1} << 62u) - 1ULL, 0ULL };
     static constexpr uint64_t kTwoQ62 = uint64_t{1} << 63u;
     uint64_t m_q62 = (k <= 62u)
         ? (n << (62u - k))
@@ -91,8 +92,8 @@ int64_t ceil_log2_u64_q16(uint64_t n) noexcept {
     }
     uint32_t frac = 0u;
     for (int bit = 15; bit >= 0; --bit) {
-        const __uint128_t prod = static_cast<__uint128_t>(m_q62) * static_cast<__uint128_t>(m_q62);
-        const uint64_t sq_hi = static_cast<uint64_t>((prod + kRound62) >> 62u);
+        const U128 prod = u128_mul64(m_q62, m_q62);
+        const uint64_t sq_hi = u128_shr_to_u64(u128_add(prod, kRound62), 62u);
         if (sq_hi >= kTwoQ62) {
             frac |= (1u << static_cast<uint32_t>(bit));
             m_q62 = (sq_hi >> 1u) + (sq_hi & 1ULL);
@@ -111,9 +112,6 @@ bobcat_status_t ingest_llr_span_q8(
     uint32_t llr_scale_q16,
     int16_t *dst_q8,
     uint32_t *inout_clamped) noexcept {
-    if (span.reserved != 0u) {
-        return BOBCAT_ERR_RESERVED_NONZERO;
-    }
     if (span.count == 0u) {
         if (span.data != nullptr || span.width != 0u) {
             return BOBCAT_ERR_INVALID_ARG;
@@ -125,15 +123,86 @@ bobcat_status_t ingest_llr_span_q8(
         (span.width != 8u && span.width != 16u)) {
         return BOBCAT_ERR_INVALID_ARG;
     }
-    if (span.width == 16u && !is_aligned_ptr(span.data, alignof(int16_t))) {
-        return BOBCAT_ERR_INVALID_ARG;
-    }
     const uint32_t op_mode = (span.width == 8u) ? 0u : 1u;
     uint32_t local_clamped = 0u;
-    tbl.normalize_llr(span.data, span.count, op_mode, llr_scale_q16, dst_q8, &local_clamped);
+    if (span.width == 8u || BOBCAT_LIKELY(is_aligned_ptr(span.data, alignof(int16_t)))) {
+        tbl.normalize_llr(span.data, span.count, op_mode, llr_scale_q16, dst_q8, &local_clamped);
+    } else {
+        alignas(64) int16_t strip_i16[256];
+        const uint8_t *src = static_cast<const uint8_t *>(span.data);
+        for (size_t off = 0u; off < span.count; off += 256u) {
+            const size_t cur = ((span.count - off) < 256u) ? (span.count - off) : 256u;
+            memcpy(strip_i16, src + off * 2u, cur * 2u);
+            uint32_t strip_cl = 0u;
+            tbl.normalize_llr(strip_i16, cur, op_mode, llr_scale_q16, dst_q8 + off, &strip_cl);
+            local_clamped |= strip_cl;
+        }
+    }
     if (local_clamped != 0u) {
         *inout_clamped = 1u;
     }
+    return BOBCAT_OK;
+}
+
+bobcat_status_t stream_score_reference_q8(
+    const KernelTable &tbl,
+    bobcat_llr_t ref_span,
+    uint32_t llr_scale_q16,
+    uint32_t *inout_clamped,
+    int64_t *out_ref_lo_q16,
+    bool *out_has_nonzero_ref,
+    int16_t *opt_first32_q8) noexcept {
+    if (inout_clamped == nullptr || out_ref_lo_q16 == nullptr || out_has_nonzero_ref == nullptr) {
+        return BOBCAT_ERR_INVALID_ARG;
+    }
+    *out_ref_lo_q16 = 0;
+    *out_has_nonzero_ref = false;
+    if (ref_span.count == 0u) {
+        if (ref_span.data != nullptr || ref_span.width != 0u) {
+            return BOBCAT_ERR_INVALID_ARG;
+        }
+        return BOBCAT_OK;
+    }
+    if (ref_span.data == nullptr || ref_span.count > BOBCAT_MAX_OBSERVATIONS ||
+        (ref_span.width != 8u && ref_span.width != 16u)) {
+        return BOBCAT_ERR_INVALID_ARG;
+    }
+    const size_t elem_bytes = (ref_span.width == 8u) ? 1u : 2u;
+    size_t total_bytes = 0u;
+    if (!checked_mul_size(ref_span.count, elem_bytes, &total_bytes) ||
+        !span_address_valid(ref_span.data, total_bytes)) {
+        return BOBCAT_ERR_OVERFLOW;
+    }
+
+    alignas(64) int16_t strip_q8[256];
+    const uint8_t *raw = static_cast<const uint8_t *>(ref_span.data);
+    int64_t total_ref_lo = 0;
+    bool has_nz = false;
+    for (size_t off = 0u; off < ref_span.count; off += 256u) {
+        const size_t cur = ((ref_span.count - off) < 256u) ? (ref_span.count - off) : 256u;
+        bobcat_llr_t sub{ raw + off * elem_bytes, cur, ref_span.width };
+        bobcat_status_t st = ingest_llr_span_q8(tbl, sub, llr_scale_q16, strip_q8, inout_clamped);
+        if (st != BOBCAT_OK) {
+            return st;
+        }
+        if (off == 0u && opt_first32_q8 != nullptr) {
+            const size_t cpy = (cur < 32u) ? cur : 32u;
+            memcpy(opt_first32_q8, strip_q8, cpy * sizeof(int16_t));
+        }
+        if (!has_nz) {
+            for (size_t i = 0u; i < cur; ++i) {
+                if (strip_q8[i] != 0) {
+                    has_nz = true;
+                    break;
+                }
+            }
+        }
+        int64_t c_lo = 0, c_hi = 0, c_dis = 0;
+        score_template_q8(tbl, strip_q8, nullptr, cur, 0u, &c_lo, &c_hi, &c_dis);
+        total_ref_lo += c_lo;
+    }
+    *out_ref_lo_q16 = total_ref_lo;
+    *out_has_nonzero_ref = has_nz;
     return BOBCAT_OK;
 }
 
@@ -210,15 +279,7 @@ bobcat_status_t evaluate_candidates(
     if (count < 1u || count > BOBCAT_MAX_CANDIDATES) {
         return BOBCAT_ERR_INVALID_ARG;
     }
-    if (evidence.struct_bytes != sizeof(bobcat_evidence_t)) {
-        return BOBCAT_ERR_INVALID_ARG;
-    }
-    if (evidence.abi_version != BOBCAT_ABI_VERSION) {
-        return BOBCAT_ERR_ABI_MISMATCH;
-    }
-    if (evidence.reserved != 0u) {
-        return BOBCAT_ERR_RESERVED_NONZERO;
-    }
+
     if ((evidence.flags & ~kAllowedEvidenceFlags) != 0u) {
         return BOBCAT_ERR_INVALID_ARG;
     }

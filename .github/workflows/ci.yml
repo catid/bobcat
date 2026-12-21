@@ -24,9 +24,10 @@ jobs:
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: "3.12.9"
-      - name: Run Hard Patent-Clean Gate (Source + Self-Tests)
+      - name: Run Hard Patent-Clean Gate (Self-Tests + Source Tree)
         run: |
-          python3 -B scripts/verify_patent_clean.py --self-test --source-dir .
+          python3 -B scripts/verify_patent_clean.py --self-test
+          python3 -B scripts/verify_patent_clean.py --source-dir .
       - name: Artifact Schema & Self-Consistency Validation (Slot-4 9980X uses immutable baseline dir)
         run: |
           python3 -B -W error scripts/verify_perf_gates.py --self-test --check-source . --baseline-dir results --candidate-dir results
@@ -123,7 +124,7 @@ jobs:
               assert "-O3" not in toks, f"Unexpected -O3 override in {fname}: {toks}"
           print(f"Verified {len(cmds)} TUs in compile_commands.json: all -O2, zero -O3.")
           PY
-      - name: Run CTest Suite (incl. 56/56 C99 ABI Adversarial Harness)
+      - name: Run CTest Suite (incl. 60/60 C99 ABI Adversarial Harness)
         run: ctest --test-dir build --output-on-failure
       - name: Install LLVM Objdump on Linux ARM64 (Canonical Disassembler for audit_isa.py)
         if: ${{ matrix.audit_elf && !matrix.check_linked_elfs }}
@@ -131,7 +132,7 @@ jobs:
           if ! command -v llvm-objdump >/dev/null 2>&1; then
             sudo apt-get update && sudo apt-get install -y --no-install-recommends llvm
           fi
-      - name: Audit ISA Purity, 56-Symbol BOBCAT_1.0 ABI & Compiled ELF Patent Scan (x86-64)
+      - name: Audit ISA Purity, 60-Symbol BOBCAT_1.0 ABI & Compiled ELF Patent Scan (x86-64)
         if: ${{ matrix.audit_elf && matrix.check_linked_elfs }}
         run: |
           python3 -B scripts/audit_isa.py --build-dir build --hooks-off --require-shared --check-linked-elfs
@@ -141,18 +142,18 @@ jobs:
         run: |
           python3 -B -W error scripts/verify_perf_gates.py --self-test --check-source . --build-dir build --baseline-dir results --candidate-dir results
           python3 -B -O -W error scripts/verify_perf_gates.py --self-test --check-source . --build-dir build --baseline-dir results --candidate-dir results
-      - name: Audit ISA Purity, 56-Symbol BOBCAT_1.0 ABI & Compiled ELF Patent Scan (ARM64)
+      - name: Audit ISA Purity, 60-Symbol BOBCAT_1.0 ABI & Compiled ELF Patent Scan (ARM64)
         if: ${{ matrix.audit_elf && !matrix.check_linked_elfs }}
         run: |
           python3 -B scripts/audit_isa.py --build-dir build --hooks-off --require-shared
           python3 -B scripts/verify_patent_clean.py --source-dir . --build-dir build --require-elf
-      - name: Audit macOS Mach-O 56-Symbol BOBCAT_1.0 Exports
+      - name: Audit macOS Mach-O 60-Symbol BOBCAT_1.0 Exports
         if: ${{ !matrix.audit_elf && matrix.audit_shared }}
         run: |
           python3 -B scripts/audit_isa.py --build-dir build --hooks-off --require-shared
 
   fuzz-smoke:
-    name: Isolated 56/56 C ABI libFuzzer + Production Artifact Isolation
+    name: Isolated 60/60 C ABI libFuzzer + Production Artifact Isolation
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     env:
@@ -175,7 +176,7 @@ jobs:
             exit 1
           fi
           ctest --test-dir build-on -R fuzz_bobcat_c_api_smoke --output-on-failure
-      - name: Run 56/56 C ABI libFuzzer Under ASan + UBSan + LSan (10s Smoke)
+      - name: Run 60/60 C ABI libFuzzer Under ASan + UBSan + LSan (10s Smoke)
         run: |
           cmake -S . -B build-fuzz -G Ninja \
             -DCMAKE_BUILD_TYPE=RelWithDebInfo \
@@ -229,7 +230,7 @@ jobs:
           ${{ matrix.runner_prefix }} ctest --test-dir build-san -E "_noise$|^test_ldpc_differential$" --output-on-failure
 
   install-consumer:
-    name: CMake Install & Relocated Pure-C99 Consumer
+    name: CMake Install & Relocated Pure-C99 / C++20 Consumers
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
@@ -244,27 +245,50 @@ jobs:
           cmake --build build-inst -j
           cmake --install build-inst --prefix "${PWD}/stage-prefix"
           mv -f "${PWD}/stage-prefix" "${PWD}/relocated-prefix"
-      - name: Verify find_package(Bobcat CONFIG REQUIRED) Pure-C99 Consumer
+      - name: Verify find_package(Bobcat CONFIG REQUIRED) Pure-C99 & C++20 Consumers
         run: |
           mkdir -p consumer
           cat > consumer/CMakeLists.txt << 'EOF'
           cmake_minimum_required(VERSION 3.22)
-          project(bobcat_consumer LANGUAGES C)
+          project(bobcat_consumer LANGUAGES C CXX)
           find_package(Bobcat CONFIG REQUIRED)
-          add_executable(app main.c)
-          set_property(TARGET app PROPERTY C_STANDARD 99)
-          set_property(TARGET app PROPERTY C_STANDARD_REQUIRED ON)
-          set_property(TARGET app PROPERTY C_EXTENSIONS OFF)
-          target_compile_options(app PRIVATE -std=c99 -Wall -Wextra -pedantic-errors)
-          target_link_libraries(app PRIVATE bobcat::bobcat_shared)
+          add_executable(app_c main.c)
+          set_property(TARGET app_c PROPERTY C_STANDARD 99)
+          set_property(TARGET app_c PROPERTY C_STANDARD_REQUIRED ON)
+          set_property(TARGET app_c PROPERTY C_EXTENSIONS OFF)
+          target_compile_options(app_c PRIVATE -std=c99 -Wall -Wextra -pedantic-errors)
+          target_link_libraries(app_c PRIVATE bobcat::bobcat_shared)
+          add_executable(app_cxx main.cpp)
+          set_property(TARGET app_cxx PROPERTY CXX_STANDARD 20)
+          set_property(TARGET app_cxx PROPERTY CXX_STANDARD_REQUIRED ON)
+          set_property(TARGET app_cxx PROPERTY CXX_EXTENSIONS OFF)
+          target_compile_options(app_cxx PRIVATE -fno-exceptions -fno-rtti -Wall -Wextra -pedantic-errors)
+          target_link_libraries(app_cxx PRIVATE bobcat::bobcat)
           EOF
           cat > consumer/main.c << 'EOF'
           #include <bobcat/bobcat.h>
-          int main(void) { return bobcat_abi_version() == BOBCAT_ABI_VERSION ? 0 : 1; }
+          int main(void) {
+              bobcat_context_t ctx;
+              if (bobcat_abi_version() != BOBCAT_ABI_VERSION) return 1;
+              return bobcat_context_init(&ctx, BOBCAT_ISA_AUTO, 0u) == BOBCAT_OK ? 0 : 2;
+          }
+          EOF
+          cat > consumer/main.cpp << 'EOF'
+          #include <bobcat/bobcat.hpp>
+          int main() {
+              bobcat::Context ctx;
+              if (bobcat::Context::create(&ctx) != BOBCAT_OK) return 1;
+              bobcat_golay_short_params_t gp{};
+              gp.profile = BOBCAT_SHORT_M17;
+              gp.algorithm = BOBCAT_SHORT_ML;
+              bobcat::Plan<> plan;
+              return plan.init(ctx, bobcat_plan_for_golay_short(&gp)) == BOBCAT_OK ? 0 : 2;
+          }
           EOF
           cmake -S consumer -B consumer/build -DCMAKE_PREFIX_PATH="${PWD}/relocated-prefix"
           cmake --build consumer/build
-          ./consumer/build/app
+          ./consumer/build/app_c
+          ./consumer/build/app_cxx
 
   bindings:
     name: Language Bindings (Rust, Go, Python)
@@ -295,13 +319,14 @@ jobs:
           go vet ./...
           GOEXPERIMENT=cgocheck2 go test -race -count=1 ./...
           go run ./cmd/demo
-      - name: Test Python Bindings (Zero-Alloc + Concurrency + -O)
+      - name: Test Python Bindings (Installed Wheel + Zero-Alloc + Concurrency + -O)
         run: |
+          REPO_DIR="${PWD}"
           python3 -m pip install --upgrade pip pytest setuptools wheel
           python3 -m pip install --no-build-isolation --no-deps ./bindings/python
-          python3 -B -m pytest -v bindings/python/tests/test_bobcat.py
-          python3 -B -O -m pytest -v bindings/python/tests/test_bobcat.py
-          python3 -B bindings/python/demo.py
+          (cd /tmp && python3 -B -W error -m pytest -v "${REPO_DIR}/bindings/python/tests/test_bobcat.py")
+          (cd /tmp && python3 -B -O -W error -m pytest -v "${REPO_DIR}/bindings/python/tests/test_bobcat.py")
+          (cd /tmp && python3 -B "${REPO_DIR}/bindings/python/demo.py")
 
   lean-proofs:
     name: Lean 4 Zero-Mathlib Proofs (64/64 Theorems, proofs/bobcat_bounds)
@@ -339,4 +364,4 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          python3 -B scripts/verify_github_math.py README.md BENCHMARKS.md math.md math_details.md docs/math proofs/bobcat_bounds/README.md
+          python3 -B scripts/verify_github_math.py README.md BENCHMARKS.md math.md math_details.md code_math.md docs/math proofs/bobcat_bounds/README.md

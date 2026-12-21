@@ -130,11 +130,11 @@ int main() {
     pin_to_single_core();
 
     bobcat_context_t ctx{};
-    REQUIRE(bobcat_context_init(&ctx, sizeof(ctx), BOBCAT_ISA_AUTO, 0u) == BOBCAT_OK);
+    REQUIRE(bobcat_context_init(&ctx, BOBCAT_ISA_AUTO, 0u) == BOBCAT_OK);
 
     // Certified calibrated cell policy + nonempty held-out reference evidence (§5.2)
     bobcat_verify_policy_t pol_cell{};
-    REQUIRE(bobcat_verify_policy_init(&pol_cell, sizeof(pol_cell)) == BOBCAT_OK);
+    REQUIRE(bobcat_verify_policy_init(&pol_cell) == BOBCAT_OK);
     pol_cell.model = BOBCAT_MODEL_SIGN;
     pol_cell.tail_mode = BOBCAT_TAIL_CELL;
     pol_cell.fa_bits = 20u;
@@ -142,7 +142,7 @@ int main() {
 
     // Also test default analytic tail policy!
     bobcat_verify_policy_t pol_analytic{};
-    REQUIRE(bobcat_verify_policy_init(&pol_analytic, sizeof(pol_analytic)) == BOBCAT_OK);
+    REQUIRE(bobcat_verify_policy_init(&pol_analytic) == BOBCAT_OK);
     pol_analytic.fa_bits = 20u;
     pol_analytic.odds_bits = 10u;
 
@@ -187,7 +187,7 @@ int main() {
         }
 
         bobcat_context_t ctx_avx2{};
-        if (bobcat_context_init(&ctx_avx2, sizeof(ctx_avx2), BOBCAT_ISA_AVX2, 0u) == BOBCAT_OK) {
+        if (bobcat_context_init(&ctx_avx2, BOBCAT_ISA_AVX2, 0u) == BOBCAT_OK) {
             const auto *vtbl_avx2 = bobcat::viterbi::resolve_viterbi_kernels(BOBCAT_ISA_AVX2);
             const double k9_avx2_us = measure_median_us(64u, kFastReps, [&](size_t r) {
                 step_bm4[0] = static_cast<int32_t>((r & 63u) * 7u);
@@ -205,8 +205,6 @@ int main() {
     // 2. A verified four-pass K9 (limit <= 6.00 us)
     {
         bobcat_viterbi_wava_params_t p{};
-        p.struct_bytes = sizeof(p);
-        p.abi_version = BOBCAT_ABI_VERSION;
         p.constraint = 9u;
         p.data_bits = 64u;
         p.g0 = 0x1afu;
@@ -232,9 +230,9 @@ int main() {
         bobcat_verify_policy_t cpol = pol_cell;
         cpol.calibration_id = bobcat::verify::bind_calibrated_cell_at_floor(bobcat::verify::make_viterbi_wava_cell_tag(p), &cpol);
         REQUIRE(cpol.calibration_id != 0u);
-        bobcat_rx_t rx_cell{ &cpol, { llrs, 128u, 16u, 0u }, { ref_llrs, 32u, 16u, 0u } };
+        bobcat_rx_t rx_cell{ &cpol, { llrs, 128u, 16u }, { ref_llrs, 32u, 16u } };
         uint8_t out[8] = { 0 };
-        bobcat_result_t rep{};
+        bobcat_soft_result_t rep{};
         const double a_k9_cell_us = measure_median_us(32u, kFastReps, [&](size_t) {
             REQUIRE(bobcat_viterbi_wava_decode(&ctx, &p, &rx_cell, { ws, ws_bytes }, { out, 8u }, &rep) == BOBCAT_OK);
         });
@@ -243,7 +241,7 @@ int main() {
             REQUIRE(a_k9_cell_us <= 6.00);
         }
 
-        bobcat_rx_t rx_ana{ &pol_analytic, { llrs, 128u, 16u, 0u }, { ref_llrs, 32u, 16u, 0u } };
+        bobcat_rx_t rx_ana{ &pol_analytic, { llrs, 128u, 16u }, { ref_llrs, 32u, 16u } };
         const double a_k9_ana_us = measure_median_us(16u, kSlowReps, [&](size_t) {
             REQUIRE(bobcat_viterbi_wava_decode(&ctx, &p, &rx_ana, { ws, ws_bytes }, { out, 8u }, &rep) == BOBCAT_OK);
         });
@@ -254,8 +252,6 @@ int main() {
     // 3. A RAW K4 and K5, 144 bits, unpunctured list 1 (limit <= 2.00 us)
     for (uint32_t K : { 4u, 5u }) {
         bobcat_viterbi_wava_params_t p{};
-        p.struct_bytes = sizeof(p);
-        p.abi_version = BOBCAT_ABI_VERSION;
         p.constraint = K;
         p.data_bits = 144u;
         p.g0 = (K == 4u) ? 0x0fu : 0x19u;
@@ -283,9 +279,9 @@ int main() {
         bobcat_verify_policy_t cpol = pol_cell;
         cpol.calibration_id = bobcat::verify::bind_calibrated_cell_at_floor(bobcat::verify::make_viterbi_wava_cell_tag(p), &cpol);
         REQUIRE(cpol.calibration_id != 0u);
-        bobcat_rx_t rx{ &cpol, { llrs, cbits, 16u, 0u }, { ref_llrs, 32u, 16u, 0u } };
+        bobcat_rx_t rx{ &cpol, { llrs, cbits, 16u }, { ref_llrs, 32u, 16u } };
         uint8_t out[18] = { 0 };
-        bobcat_result_t rep{};
+        bobcat_soft_result_t rep{};
         const double us = measure_median_us(64u, kFastReps, [&](size_t) {
             REQUIRE(bobcat_viterbi_wava_decode(&ctx, &p, &rx, { ws, ws_bytes }, { out, 18u }, &rep) == BOBCAT_OK);
         });
@@ -299,8 +295,6 @@ int main() {
     // 4. A M17 LSF list 8 (limit <= 15.00 us)
     {
         bobcat_viterbi_wava_params_t p{};
-        p.struct_bytes = sizeof(p);
-        p.abi_version = BOBCAT_ABI_VERSION;
         p.constraint = 5u;
         p.data_bits = 240u;
         p.g0 = 0x19u;
@@ -329,9 +323,9 @@ int main() {
         bobcat_verify_policy_t cpol = pol_cell;
         cpol.calibration_id = bobcat::verify::bind_calibrated_cell_at_floor(bobcat::verify::make_viterbi_wava_cell_tag(p), &cpol);
         REQUIRE(cpol.calibration_id != 0u);
-        bobcat_rx_t rx{ &cpol, { llrs, 368u, 16u, 0u }, { ref_llrs, 32u, 16u, 0u } };
+        bobcat_rx_t rx{ &cpol, { llrs, 368u, 16u }, { ref_llrs, 32u, 16u } };
         uint8_t out[28] = { 0 };
-        bobcat_result_t rep{};
+        bobcat_soft_result_t rep{};
         const double us = measure_median_us(32u, kFastReps, [&](size_t) {
             REQUIRE(bobcat_viterbi_wava_decode(&ctx, &p, &rx, { ws, ws_bytes }, { out, 28u }, &rep) == BOBCAT_OK);
         });
@@ -345,8 +339,6 @@ int main() {
     // 5. A RAW K7, 1024 bits, list 1 (limit <= 12.00 us)
     {
         bobcat_viterbi_wava_params_t p{};
-        p.struct_bytes = sizeof(p);
-        p.abi_version = BOBCAT_ABI_VERSION;
         p.constraint = 7u;
         p.data_bits = 1024u;
         p.g0 = 0x4fu;
@@ -373,9 +365,9 @@ int main() {
         bobcat_verify_policy_t cpol = pol_cell;
         cpol.calibration_id = bobcat::verify::bind_calibrated_cell_at_floor(bobcat::verify::make_viterbi_wava_cell_tag(p), &cpol);
         REQUIRE(cpol.calibration_id != 0u);
-        bobcat_rx_t rx{ &cpol, { llrs, 2060u, 16u, 0u }, { ref_llrs, 32u, 16u, 0u } };
+        bobcat_rx_t rx{ &cpol, { llrs, 2060u, 16u }, { ref_llrs, 32u, 16u } };
         uint8_t out[128] = { 0 };
-        bobcat_result_t rep{};
+        bobcat_soft_result_t rep{};
         const double us = measure_median_us(32u, kFastReps, [&](size_t) {
             REQUIRE(bobcat_viterbi_wava_decode(&ctx, &p, &rx, { ws, ws_bytes }, { out, 128u }, &rep) == BOBCAT_OK);
         });
@@ -403,8 +395,6 @@ int main() {
         (void)sink;
 
         bobcat_mlse_params_t p{};
-        p.struct_bytes = sizeof(p);
-        p.abi_version = BOBCAT_ABI_VERSION;
         p.line_code = lc;
         p.data_bits = 128u;
         p.m = (lc == BOBCAT_FM0) ? 1u : 4u;
@@ -431,9 +421,9 @@ int main() {
         bobcat_verify_policy_t cpol = pol_cell;
         cpol.calibration_id = bobcat::verify::bind_calibrated_cell_at_floor(bobcat::verify::make_mlse_cell_tag(p), &cpol);
         REQUIRE(cpol.calibration_id != 0u);
-        bobcat_rx_t rx{ &cpol, { llrs, 256u, 16u, 0u }, { ref_llrs, 32u, 16u, 0u } };
+        bobcat_rx_t rx{ &cpol, { llrs, 256u, 16u }, { ref_llrs, 32u, 16u } };
         uint8_t out[16] = { 0 };
-        bobcat_result_t rep{};
+        bobcat_soft_result_t rep{};
         const double a_us = measure_median_us(64u, kFastReps, [&](size_t) {
             REQUIRE(bobcat_mlse_decode(&ctx, &p, &rx, { ws, ws_bytes }, { out, 16u }, &rep) == BOBCAT_OK);
         });
@@ -449,8 +439,6 @@ int main() {
     // 7. A concatenated CCSDS I=1, list 32 (limit <= 550.00 us)
     {
         bobcat_viterbi_wava_params_t p{};
-        p.struct_bytes = sizeof(p);
-        p.abi_version = BOBCAT_ABI_VERSION;
         p.constraint = 7u;
         p.data_bits = 2040u;
         p.g0 = 0x4fu;
@@ -478,11 +466,11 @@ int main() {
             llrs[101 + b * 400] = 0;
         }
 
-        bobcat_rx_t rx{ &pol_analytic, { llrs, 4092u, 16u, 0u }, { ref_llrs, 32u, 16u, 0u } };
+        bobcat_rx_t rx{ &pol_analytic, { llrs, 4092u, 16u }, { ref_llrs, 32u, 16u } };
         uint8_t out[223] = { 0 };
-        bobcat_result_t rep{};
+        bobcat_soft_result_t rep{};
         const double us = measure_median_us(8u, kSlowReps, [&](size_t) {
-            REQUIRE(bobcat_viterbi_wava_decode_ccsds(&ctx, &p, &rx, { ws, ws_bytes }, { out, 223u }, &rep) == BOBCAT_OK);
+            REQUIRE(bobcat_viterbi_wava_decode(&ctx, &p, &rx, { ws, ws_bytes }, { out, 223u }, &rep) == BOBCAT_OK);
         });
         std::printf("  [A] Verified CCSDS I=1 list 32:     %6.2f us  (limit <= 550.00 us)\n", us);
         if (enforce_timing) {

@@ -85,7 +85,7 @@ static inline bool is_deep_decode_status(bobcat_status_t st) noexcept {
 }
 
 static void verify_all_deep_counters(const char *label) noexcept {
-    static void (*const kAll56ExportedC99Fns[56])(void) = {
+    static void (*const kAll60ExportedC99Fns[60])(void) = {
         reinterpret_cast<void (*)(void)>(&bobcat_abi_version),
         reinterpret_cast<void (*)(void)>(&bobcat_adsb_decode),
         reinterpret_cast<void (*)(void)>(&bobcat_adsb_encode),
@@ -93,7 +93,7 @@ static void verify_all_deep_counters(const char *label) noexcept {
         reinterpret_cast<void (*)(void)>(&bobcat_ble_decode),
         reinterpret_cast<void (*)(void)>(&bobcat_ble_encode),
         reinterpret_cast<void (*)(void)>(&bobcat_ble_workspace_bytes),
-        reinterpret_cast<void (*)(void)>(&bobcat_context_init),
+        reinterpret_cast<void (*)(void)>(&bobcat_context_init_abi),
         reinterpret_cast<void (*)(void)>(&bobcat_detected_isa),
         reinterpret_cast<void (*)(void)>(&bobcat_golay_short_decode),
         reinterpret_cast<void (*)(void)>(&bobcat_golay_short_decode_soft),
@@ -110,9 +110,12 @@ static void verify_all_deep_counters(const char *label) noexcept {
         reinterpret_cast<void (*)(void)>(&bobcat_osd_decode),
         reinterpret_cast<void (*)(void)>(&bobcat_osd_encode),
         reinterpret_cast<void (*)(void)>(&bobcat_osd_workspace_bytes),
-        reinterpret_cast<void (*)(void)>(&bobcat_qr_header_decode_soft),
-        reinterpret_cast<void (*)(void)>(&bobcat_qr_header_encode),
-        reinterpret_cast<void (*)(void)>(&bobcat_qr_header_workspace_bytes),
+        reinterpret_cast<void (*)(void)>(&bobcat_plan_decode),
+        reinterpret_cast<void (*)(void)>(&bobcat_plan_decode_soft),
+        reinterpret_cast<void (*)(void)>(&bobcat_plan_encode),
+        reinterpret_cast<void (*)(void)>(&bobcat_plan_geometry),
+        reinterpret_cast<void (*)(void)>(&bobcat_plan_init),
+        reinterpret_cast<void (*)(void)>(&bobcat_plan_storage_bytes),
         reinterpret_cast<void (*)(void)>(&bobcat_quantize),
         reinterpret_cast<void (*)(void)>(&bobcat_rfid_decode),
         reinterpret_cast<void (*)(void)>(&bobcat_rfid_encode),
@@ -138,13 +141,14 @@ static void verify_all_deep_counters(const char *label) noexcept {
         reinterpret_cast<void (*)(void)>(&bobcat_verify_workspace_bytes),
         reinterpret_cast<void (*)(void)>(&bobcat_version_string),
         reinterpret_cast<void (*)(void)>(&bobcat_viterbi_wava_decode),
-        reinterpret_cast<void (*)(void)>(&bobcat_viterbi_wava_decode_ccsds),
         reinterpret_cast<void (*)(void)>(&bobcat_viterbi_wava_encode),
         reinterpret_cast<void (*)(void)>(&bobcat_viterbi_wava_workspace_bytes),
         reinterpret_cast<void (*)(void)>(&bobcat_workspace_alignment),
+        reinterpret_cast<void (*)(void)>(&bobcat_workspace_hard_diag),
+        reinterpret_cast<void (*)(void)>(&bobcat_workspace_soft_diag),
     };
-    for (size_t si = 0u; si < 56u; ++si) {
-        if (kAll56ExportedC99Fns[si] == nullptr) { std::abort(); }
+    for (size_t si = 0u; si < 60u; ++si) {
+        if (kAll60ExportedC99Fns[si] == nullptr) { std::abort(); }
     }
 
     struct Entry {
@@ -281,7 +285,7 @@ static void assert_all_byte(const void *buf, size_t n, uint8_t expected) noexcep
 }
 
 static void assert_soft_report(bobcat_status_t st, const void *out_buf, size_t out_n,
-                               const bobcat_result_t &rep) noexcept {
+                               const bobcat_soft_result_t &rep) noexcept {
     if (st != BOBCAT_OK) {
         assert_all_byte(out_buf, out_n, 0xA5u);
         assert_all_byte(&rep, sizeof(rep), 0x5Au);
@@ -367,7 +371,7 @@ static uint8_t make_valid_qr_llrs(
     uint32_t word_len = 15u;
     uint32_t wbits = 0u;
     uint8_t sval = 0u;
-    if (profile == BOBCAT_QR_FORMAT) {
+    if (profile == BOBCAT_SHORT_QR_FORMAT) {
         const uint32_t a = static_cast<uint32_t>(raw_sel) & 31u;
         const uint32_t sh = a << 10u;
         wbits = (sh ^ bch_rem_u32(sh, 0x537u, 10u)) ^ 0x5412u;
@@ -484,20 +488,20 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
 
     bobcat_context_t ctx{};
     bobcat_context_t ctx_adsb{};
-    if (bobcat_context_init(&ctx, sizeof(ctx), BOBCAT_ISA_AUTO, 0u) != BOBCAT_OK) {
+    if (bobcat_context_init(&ctx, BOBCAT_ISA_AUTO, 0u) != BOBCAT_OK) {
         std::abort();
     }
-    if (bobcat_context_init(&ctx_adsb, sizeof(ctx_adsb), BOBCAT_ISA_AUTO, BOBCAT_EXPERIMENTAL_ADSB) != BOBCAT_OK) {
+    if (bobcat_context_init(&ctx_adsb, BOBCAT_ISA_AUTO, BOBCAT_EXPERIMENTAL_ADSB) != BOBCAT_OK) {
         std::abort();
     }
     {
         bobcat_context_t bad_ctx;
         std::memset(&bad_ctx, 0xA5, sizeof(bad_ctx));
-        const bobcat_status_t bst = bobcat_context_init(
+        const bobcat_status_t bst = bobcat_context_init_abi(
             &bad_ctx,
-            (cur.u8() & 1u) ? (sizeof(bad_ctx) - 1u) : sizeof(bad_ctx),
             static_cast<bobcat_isa_t>(99),
-            (cur.u8() & 2u) ? 0x8000u : 0u);
+            (cur.u8() & 2u) ? 0x8000u : 0u,
+            (cur.u8() & 1u) ? (BOBCAT_ABI_VERSION + 1u) : BOBCAT_ABI_VERSION);
         if (bst != BOBCAT_OK) {
             assert_all_byte(&bad_ctx, sizeof(bad_ctx), 0xA5u);
         }
@@ -505,7 +509,7 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
 
     // 08-11. Policy init, quantize, verify_workspace_bytes, bobcat_verify (11/50)
     bobcat_verify_policy_t pol_valid{};
-    if (bobcat_verify_policy_init(&pol_valid, sizeof(pol_valid)) != BOBCAT_OK) {
+    if (bobcat_verify_policy_init(&pol_valid) != BOBCAT_OK) {
         std::abort();
     }
     pol_valid.tail_mode = BOBCAT_TAIL_ANALYTIC;
@@ -543,8 +547,9 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
         const bool q_adv = (qb & 7u) == 7u;
         const uint32_t q_width = q_adv ? 11u : ((qb & 1u) ? 16u : 8u);
         const size_t q_out_bytes = (q_width == 8u) ? 64u : 128u;
+        const bobcat_channel_model_t qch{ 524288u };
         const bobcat_status_t qst = bobcat_quantize(
-            &ctx, &pol_valid, { g_q12_samples, 128u }, q_width, { q_out, q_out_bytes });
+            &ctx, &qch, { g_q12_samples, 128u }, q_width, { q_out, q_out_bytes });
         if (qst == BOBCAT_OK) {
             ++g_deep.quantize;
             ++g_ok.quantize;
@@ -572,8 +577,6 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
         const bool v_valid_branch = seed_clean_v || ((cur.u8() & 3u) != 3u);
         const bobcat_verify_policy_t &vpol = v_valid_branch ? pol_valid : pol_adv;
         bobcat_evidence_t ev{};
-        ev.struct_bytes = sizeof(ev);
-        ev.abi_version = BOBCAT_ABI_VERSION;
         ev.flags = (vpol.tail_mode == BOBCAT_TAIL_ANALYTIC && (seed_clean_v || (cur.u8() & 1u)))
             ? static_cast<uint32_t>(BOBCAT_V_COMPLETE) : 0u;
         ev.omitted_hi = BOBCAT_LOG_ZERO;
@@ -604,8 +607,6 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
             : cur.u8();
         const bool valid_rs = force_clean_seed || ((rmode & 3u) != 3u);
         bobcat_rs1b_params_t prs{};
-        prs.struct_bytes = sizeof(prs);
-        prs.abi_version = BOBCAT_ABI_VERSION;
 
         if (valid_rs) {
             switch ((rmode >> 2u) & 3u) {
@@ -631,9 +632,8 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
                     break;
             }
         } else {
-            prs.struct_bytes = (cur.u8() & 1u) ? 12u : sizeof(prs);
             prs.n = 26u;
-            prs.k = 19u;
+            prs.k = 27u;
             prs.polynomial = 0x11Du;
             prs.fcr = 0u;
             prs.prim = 1u;
@@ -671,14 +671,18 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
             }
         }
 
-        bobcat_result_t rep;
+        bobcat_hard_result_t hrep;
+        bobcat_soft_result_t rep;
         std::memset(out_cw, 0xA5, sizeof(out_cw));
-        std::memset(&rep, 0x5A, sizeof(rep));
+        std::memset(&hrep, 0x5A, sizeof(hrep));
         const bobcat_status_t hst = bobcat_rs1b_decode(
-            &ctx, &prs, 1u, { rx_hard, prs.n }, { er, prs.n }, active_ws, { out_cw, prs.n }, &rep, 1u);
+            &ctx, &prs, 1u, { rx_hard, prs.n }, { er, prs.n }, active_ws, { out_cw, prs.n }, &hrep, 1u);
         if (hst != BOBCAT_OK) {
             assert_all_byte(out_cw, prs.n, 0xA5u);
-            assert_all_byte(&rep, sizeof(rep), 0x5Au);
+            assert_all_byte(&hrep, sizeof(hrep), 0x5Au);
+            bobcat_hard_result_t diag_h{};
+            size_t diag_cnt = 0u;
+            (void)bobcat_workspace_hard_diag({ active_ws.data, active_ws.bytes }, &diag_h, 1u, &diag_cnt);
         }
         if (is_deep_decode_status(hst)) {
             ++g_deep.rs1b_hard;
@@ -705,7 +709,7 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
             er[1] = 0xFFu;
         }
         const bobcat_verify_policy_t &rs_pol = valid_rs ? pol_valid : pol_adv;
-        bobcat_rx_t rx{ &rs_pol, { rs_llrs, nbits, 16u, 0u }, { g_ref_q8, 32u, 16u, 0u } };
+        bobcat_rx_t rx{ &rs_pol, { rs_llrs, nbits, 16u }, { g_ref_q8, 32u, 16u } };
         std::memset(out_cw, 0xA5, sizeof(out_cw));
         std::memset(&rep, 0x5A, sizeof(rep));
         const bobcat_status_t sst = bobcat_rs1b_decode_soft(
@@ -725,17 +729,17 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
 
         const uint8_t qm = cur.u8();
         const bool valid_qr = force_clean_seed || ((qm & 3u) != 3u);
-        bobcat_qr_header_params_t pqr{
-            sizeof(pqr),
-            BOBCAT_ABI_VERSION,
-            valid_qr ? (1u + ((qm >> 2u) & 1u)) : (1u + (cur.u8() % 3u)),
-            valid_qr ? (1u + ((qm >> 3u) & 1u)) : (1u + (cur.u8() % 4u))
-        };
+        bobcat_golay_short_params_t pqr{};
+        pqr.profile = valid_qr
+            ? static_cast<uint32_t>(((qm >> 2u) & 1u) ? BOBCAT_SHORT_QR_VERSION : BOBCAT_SHORT_QR_FORMAT)
+            : 99u;
+        pqr.algorithm = BOBCAT_SHORT_ML;
+        pqr.copies = valid_qr ? (1u + ((qm >> 3u) & 1u)) : (3u + (cur.u8() & 3u));
         size_t qws = 0xCAFEBABEu;
-        if (bobcat_qr_header_workspace_bytes(&pqr, &qws) != BOBCAT_OK && qws != 0xCAFEBABEu) {
+        if (bobcat_golay_short_workspace_bytes(&pqr, &qws) != BOBCAT_OK && qws != 0xCAFEBABEu) {
             std::abort();
         }
-        const size_t qbits = ((pqr.profile == BOBCAT_QR_FORMAT) ? 15u : 18u) * pqr.copies;
+        const size_t qbits = ((pqr.profile == BOBCAT_SHORT_QR_FORMAT) ? 15u : 18u) * pqr.copies;
         int16_t qr_llrs[48]{};
         uint8_t qr_expected = 0u;
         const bool clean_qr = valid_qr && (force_clean_seed || ((cur.u8() & 1u) != 0u));
@@ -747,20 +751,25 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
         }
         bobcat_rx_t qrx{
             valid_qr ? &pol_valid : &pol_adv,
-            { clean_qr ? qr_llrs : g_llrs_q8, qbits <= 4096u ? qbits : 30u, 16u, 0u },
-            { g_ref_q8, 32u, 16u, 0u }
+            { clean_qr ? qr_llrs : g_llrs_q8, qbits <= 4096u ? qbits : 30u, 16u },
+            { g_ref_q8, 32u, 16u }
         };
         uint8_t qval = 0xA5u;
         std::memset(&rep, 0x5A, sizeof(rep));
-        const bobcat_status_t qrst = bobcat_qr_header_decode_soft(
-            &ctx, &pqr, &qrx, valid_qr ? ws_valid : ws_adv, &qval, &rep);
+        const bobcat_status_t qrst = bobcat_golay_short_decode_soft(
+            &ctx, &pqr, &qrx, valid_qr ? ws_valid : ws_adv, { &qval, 1u }, &rep);
         assert_soft_report(qrst, &qval, 1u, rep);
+        if (qrst != BOBCAT_OK) {
+            bobcat_soft_result_t diag_s{};
+            (void)bobcat_workspace_soft_diag({ (valid_qr ? ws_valid : ws_adv).data, (valid_qr ? ws_valid : ws_adv).bytes }, &diag_s);
+        }
         if (is_deep_decode_status(qrst)) {
             ++g_deep.qr_header;
         }
         if (qrst == BOBCAT_OK) {
             ++g_ok.qr_header;
-            if (clean_qr && qval != qr_expected) {
+            const uint8_t dec_qr = (pqr.profile == BOBCAT_SHORT_QR_FORMAT) ? (qval >> 3u) : (qval >> 2u);
+            if (clean_qr && dec_qr != qr_expected) {
                 std::abort();
             }
         }
@@ -776,15 +785,15 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
         const uint8_t gm = cur.u8();
         const bool valid_g = force_clean_seed || ((gm & 3u) != 3u);
         bobcat_golay_short_params_t psh{};
-        psh.struct_bytes = sizeof(psh);
-        psh.abi_version = BOBCAT_ABI_VERSION;
         psh.profile = 1u + ((gm >> 2u) % 10u);
         const bool allow_chase = (psh.profile == BOBCAT_SHORT_POCSAG31 || psh.profile == BOBCAT_SHORT_POCSAG32);
         psh.algorithm = valid_g
             ? static_cast<uint32_t>((allow_chase && (cur.u8() & 1u)) ? BOBCAT_SHORT_CHASE : BOBCAT_SHORT_ML)
             : (1u + (cur.u8() % 3u));
-        psh.uap = (psh.profile == BOBCAT_SHORT_TC63) ? (cur.u8() & 1u)
-                : ((psh.profile == BOBCAT_SHORT_BT_HEC) ? cur.u8() : (valid_g ? 0u : (cur.u8() & 1u)));
+        psh.uap = (psh.profile == BOBCAT_SHORT_BT_HEC) ? cur.u8() : (valid_g ? 0u : (cur.u8() & 1u));
+        if (psh.profile == BOBCAT_SHORT_TC63 && (cur.u8() & 1u) != 0u) {
+            psh.flags |= BOBCAT_SHORT_FLAG_TC63_IGNORE_FILLER;
+        }
 
         size_t gws = 0xCAFEBABEu;
         if (bobcat_golay_short_workspace_bytes(&psh, &gws) != BOBCAT_OK && gws != 0xCAFEBABEu) {
@@ -814,13 +823,14 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
             if (valid_g) std::abort();
             for (size_t i = 0u; i < 8u; ++i) gcw[i] = cur.u8();
         }
-        bobcat_result_t rep;
+        bobcat_hard_result_t ghrep;
+        bobcat_soft_result_t rep;
         std::memset(gout, 0xA5, sizeof(gout));
-        std::memset(&rep, 0x5A, sizeof(rep));
-        const bobcat_status_t gdst = bobcat_golay_short_decode(&ctx, &psh, { gcw, ob }, g_ws, { gout, db }, &rep);
+        std::memset(&ghrep, 0x5A, sizeof(ghrep));
+        const bobcat_status_t gdst = bobcat_golay_short_decode(&ctx, &psh, { gcw, ob }, g_ws, { gout, db }, &ghrep);
         if (gdst != BOBCAT_OK) {
             assert_all_byte(gout, sizeof(gout), 0xA5u);
-            assert_all_byte(&rep, sizeof(rep), 0x5Au);
+            assert_all_byte(&ghrep, sizeof(ghrep), 0x5Au);
         }
         if (is_deep_decode_status(gdst)) {
             ++g_deep.golay_hard;
@@ -841,8 +851,8 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
         }
         bobcat_rx_t grx{
             valid_g ? &pol_valid : &pol_adv,
-            { g_llrs, kOBits[psh.profile], 16u, 0u },
-            { g_ref_q8, 64u, 16u, 0u }
+            { g_llrs, kOBits[psh.profile], 16u },
+            { g_ref_q8, 64u, 16u }
         };
         std::memset(gout, 0xA5, sizeof(gout));
         std::memset(&rep, 0x5A, sizeof(rep));
@@ -864,8 +874,6 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
         const uint8_t vm = cur.u8();
         const bool valid_v = force_clean_seed || ((vm & 3u) != 3u);
         bobcat_viterbi_wava_params_t pv{};
-        pv.struct_bytes = sizeof(pv);
-        pv.abi_version = BOBCAT_ABI_VERSION;
         pv.constraint = ((vm >> 2u) & 1u) ? 9u : 4u;
         pv.data_bits = 32u;
         pv.g0 = (pv.constraint == 9u) ? 0x1AFu : 0x0Fu;
@@ -897,10 +905,10 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
         }
         bobcat_rx_t vrx{
             valid_v ? &pol_valid : &pol_adv,
-            { vit_llrs, cbits, 16u, 0u },
-            { g_ref_q8, 32u, 16u, 0u }
+            { vit_llrs, cbits, 16u },
+            { g_ref_q8, 32u, 16u }
         };
-        bobcat_result_t rep;
+        bobcat_soft_result_t rep;
         std::memset(vout, 0xA5, sizeof(vout));
         std::memset(&rep, 0x5A, sizeof(rep));
         const bobcat_status_t vst = bobcat_viterbi_wava_decode(
@@ -923,8 +931,6 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
             ? (1u + static_cast<uint32_t>((g_fuzz_invocations - 2ULL) % 5ULL))
             : (1u + ((ccm >> 2u) % 5u));
         bobcat_viterbi_wava_params_t pcc{};
-        pcc.struct_bytes = sizeof(pcc);
-        pcc.abi_version = BOBCAT_ABI_VERSION;
         pcc.constraint = 7u;
         pcc.data_bits = 2040u * ilv;
         pcc.g0 = 0x4Fu;
@@ -977,8 +983,8 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
             }
             std::memset(g_ccsds_out, 0xA5, cc_user_bytes);
             std::memset(&rep, 0x5A, sizeof(rep));
-            bobcat_rx_t ccrx{ &pol_valid, { g_ccsds_llrs, cc_coded_bits, 16u, 0u }, { g_ref_q8, 32u, 16u, 0u } };
-            const bobcat_status_t ccst = bobcat_viterbi_wava_decode_ccsds(
+            bobcat_rx_t ccrx{ &pol_valid, { g_ccsds_llrs, cc_coded_bits, 16u }, { g_ref_q8, 32u, 16u } };
+            const bobcat_status_t ccst = bobcat_viterbi_wava_decode(
                 &ctx, &pcc, &ccrx, ws_valid, { g_ccsds_out, cc_user_bytes }, &rep);
             assert_soft_report(ccst, g_ccsds_out, cc_user_bytes, rep);
             if (is_deep_decode_status(ccst)) {
@@ -996,8 +1002,8 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
             const bobcat_rw_t small_ws = { g_ws_storage, 524288u };
             std::memset(g_ccsds_out, 0xA5, cc_user_bytes);
             std::memset(&rep, 0x5A, sizeof(rep));
-            bobcat_rx_t ccrx{ &pol_adv, { g_ccsds_llrs, bad_cnt, 16u, 0u }, { g_ref_q8, 32u, 16u, 0u } };
-            const bobcat_status_t ccst = bobcat_viterbi_wava_decode_ccsds(
+            bobcat_rx_t ccrx{ &pol_adv, { g_ccsds_llrs, bad_cnt, 16u }, { g_ref_q8, 32u, 16u } };
+            const bobcat_status_t ccst = bobcat_viterbi_wava_decode(
                 &ctx, &pcc, &ccrx, small_ws, { g_ccsds_out, cc_user_bytes }, &rep);
             assert_soft_report(ccst, g_ccsds_out, cc_user_bytes, rep);
         }
@@ -1007,8 +1013,6 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
         const bool valid_ml = force_clean_seed || ((mm & 3u) != 3u);
         const uint32_t lc = 1u + ((mm >> 2u) & 1u);
         bobcat_mlse_params_t pml{
-            sizeof(pml),
-            BOBCAT_ABI_VERSION,
             lc,
             32u,
             (lc == BOBCAT_MILLER) ? 2u : 1u,
@@ -1031,8 +1035,8 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
         std::memset(&rep, 0x5A, sizeof(rep));
         bobcat_rx_t mrx{
             valid_ml ? &pol_valid : &pol_adv,
-            { clean_ml ? ml_llrs : g_llrs_q8, 64u, 16u, 0u },
-            { g_ref_q8, 32u, 16u, 0u }
+            { clean_ml ? ml_llrs : g_llrs_q8, 64u, 16u },
+            { g_ref_q8, 32u, 16u }
         };
         const bobcat_status_t mst = bobcat_mlse_decode(
             &ctx, &pml, &mrx, valid_ml ? ws_valid : ws_adv, { mout, 4u }, &rep);
@@ -1053,8 +1057,6 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
         const uint8_t om = cur.u8();
         const bool valid_o = force_clean_seed || ((om & 3u) != 3u);
         bobcat_osd_params_t posd{};
-        posd.struct_bytes = sizeof(posd);
-        posd.abi_version = BOBCAT_ABI_VERSION;
         posd.profile = BOBCAT_OSD_EBCH128;
         posd.order = valid_o ? (om >> 2u) % 3u : 9u;
         posd.n = 128u;
@@ -1080,13 +1082,13 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
         } else {
             for (size_t i = 0u; i < 128u; ++i) osd_llrs[i] = g_llrs_q8[i];
         }
-        bobcat_result_t rep;
+        bobcat_soft_result_t rep;
         std::memset(oout, 0xA5, sizeof(oout));
         std::memset(&rep, 0x5A, sizeof(rep));
         bobcat_rx_t orx{
             valid_o ? &pol_valid : &pol_adv,
-            { osd_llrs, 128u, 16u, 0u },
-            { g_ref_q8, 32u, 16u, 0u }
+            { osd_llrs, 128u, 16u },
+            { g_ref_q8, 32u, 16u }
         };
         const bobcat_status_t ost = bobcat_osd_decode(
             &ctx, &posd, &orx, valid_o ? ws_valid : ws_adv, { oout, 8u }, &rep);
@@ -1104,8 +1106,6 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
         const uint8_t lm = cur.u8();
         const bool valid_l = force_clean_seed || ((lm & 3u) != 3u);
         bobcat_ldpc_hf_params_t pld{};
-        pld.struct_bytes = sizeof(pld);
-        pld.abi_version = BOBCAT_ABI_VERSION;
         pld.graph = ((lm >> 2u) & 1u) ? BOBCAT_LDPC_FT8 : BOBCAT_LDPC_TC128;
         pld.iterations = 8u + (cur.u8() % 12u);
         pld.order = cur.u8() & 1u;
@@ -1167,7 +1167,7 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
         }
         std::memset(lout, 0xA5, sizeof(lout));
         std::memset(&rep, 0x5A, sizeof(rep));
-        bobcat_rx_t lrx{ &pol_ld, { ld_llrs, lnbits, 16u, 0u }, { g_ref_q8, 64u, 16u, 0u } };
+        bobcat_rx_t lrx{ &pol_ld, { ld_llrs, lnbits, 16u }, { g_ref_q8, 64u, 16u } };
         const bobcat_status_t lst = bobcat_ldpc_hf_decode(
             &ctx, &pld, &lrx, valid_l ? ws_valid : ws_adv, { lout, lub }, &rep);
         assert_soft_report(lst, lout, lub, rep);
@@ -1190,8 +1190,7 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
         // VARA QRN: valid branch requires pilots in 5..64 (plus adversarial pilots=1 branch)
         const uint32_t qrn_pilots = valid_vh ? (5u + ((vhm >> 2u) % 12u)) : 1u;
         bobcat_qrn_params_t pqrn{
-            sizeof(pqrn), BOBCAT_ABI_VERSION, 4u, 8u, qrn_pilots, 1024u, 65536u, 0u
-        };
+            4u, 8u, qrn_pilots, 1024u, 65536u };
         alignas(64) uint32_t var_out[4];
         alignas(64) int16_t qrn_llr[32];
         std::memset(var_out, 0xA5, sizeof(var_out));
@@ -1211,8 +1210,6 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
         }
 
         bobcat_vara_hf_params_t pvh{};
-        pvh.struct_bytes = sizeof(pvh);
-        pvh.abi_version = BOBCAT_ABI_VERSION;
         pvh.k = ((vhm >> 2u) & 1u) ? 256u : 128u;
         pvh.rate = ((vhm >> 3u) & 1u) ? BOBCAT_RATE_1_2 : BOBCAT_RATE_7_8;
         pvh.control = 1u + ((vhm >> 4u) & 1u);
@@ -1243,7 +1240,7 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
         pol_bulk.looks = valid_vh ? 40u : 4u; // valid looks >= 12 (up to 40 covers k=128 & k=256 all rates)
 
         bobcat_round_t rnd0{
-            BOBCAT_HF_DATA, 0u, 0u, 0u, pvh.session, pvh.sequence, pvh.k, pvh.rate
+            BOBCAT_HF_DATA, 0u, 0u, pvh.session, pvh.sequence, pvh.k, pvh.rate
         };
         uint8_t ctrl_cw[16];
         std::memset(ctrl_cw, 0xA5, sizeof(ctrl_cw));
@@ -1260,10 +1257,10 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
             for (size_t i = 0u; i < 128u; ++i) ctrl_llrs[i] = g_llrs_q8[i];
         }
         bobcat_round_t ctrl_out;
-        bobcat_result_t rep;
+        bobcat_soft_result_t rep;
         std::memset(&ctrl_out, 0xA5, sizeof(ctrl_out));
         std::memset(&rep, 0x5A, sizeof(rep));
-        bobcat_rx_t crx{ &pol_ctrl, { ctrl_llrs, 128u, 16u, 0u }, { g_ref_q8, 128u, 16u, 0u } };
+        bobcat_rx_t crx{ &pol_ctrl, { ctrl_llrs, 128u, 16u }, { g_ref_q8, 128u, 16u } };
         const bobcat_status_t cdst = bobcat_vara_hf_control_decode(&ctx, &pvh, &crx, v_ws, &ctrl_out, &rep);
         assert_soft_report(cdst, &ctrl_out, sizeof(ctrl_out), rep);
         if (is_deep_decode_status(cdst)) {
@@ -1293,7 +1290,7 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
         }
 
         bobcat_vara_state_t *vs = nullptr;
-        if (bobcat_vara_hf_init(&ctx, &pvh, { g_vara_state_storage, vh_st }, &vs) == BOBCAT_OK && vs != nullptr) {
+        if (bobcat_vara_hf_init(&ctx, &pvh, &pol_bulk, { g_vara_state_storage, vh_st }, &vs) == BOBCAT_OK && vs != nullptr) {
             const bool clean_harq = valid_vh && (force_clean_seed || ((cur.u8() & 1u) != 0u));
             int16_t rv0_llrs[512];
             if (vest0 == BOBCAT_OK && clean_harq) {
@@ -1301,7 +1298,7 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
             } else {
                 for (uint32_t i = 0u; i < tx0_bits; ++i) rv0_llrs[i] = g_llrs_q8[i];
             }
-            bobcat_rx_t brx0{ &pol_bulk, { rv0_llrs, tx0_bits, 16u, 0u }, { g_ref_q8, 128u, 16u, 0u } };
+            bobcat_rx_t brx0{ &pol_bulk, { rv0_llrs, tx0_bits, 16u }, { g_ref_q8, 128u, 16u } };
             const bobcat_status_t cbst0 = bobcat_vara_hf_combine(&ctx, vs, &rnd0, &brx0, v_ws);
             if (valid_vh && cbst0 != BOBCAT_OK) {
                 std::abort();
@@ -1310,7 +1307,7 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
             // Second IR-HARQ round (rv=1) so high-rate R_7_8 reaches full recovery and multi-round combining is exercised
             if (valid_vh && (pvh.rate == BOBCAT_RATE_7_8 || (cur.u8() & 1u))) {
                 bobcat_round_t rnd1{
-                    BOBCAT_HF_DATA, 1u, 0u, 0u, pvh.session, pvh.sequence, pvh.k, pvh.rate
+                    BOBCAT_HF_DATA, 1u, 0u, pvh.session, pvh.sequence, pvh.k, pvh.rate
                 };
                 const uint32_t tx1_bits = vara_rv_tx_bits(pvh.k, pvh.rate, 1u);
                 const size_t tx1_bytes = (tx1_bits + 7u) / 8u;
@@ -1324,7 +1321,7 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
                 } else {
                     for (uint32_t i = 0u; i < tx1_bits; ++i) rv1_llrs[i] = g_llrs_q8[512u + i];
                 }
-                bobcat_rx_t brx1{ &pol_bulk, { rv1_llrs, tx1_bits, 16u, 0u }, { g_ref_q8, 128u, 16u, 0u } };
+                bobcat_rx_t brx1{ &pol_bulk, { rv1_llrs, tx1_bits, 16u }, { g_ref_q8, 128u, 16u } };
                 if (bobcat_vara_hf_combine(&ctx, vs, &rnd1, &brx1, ws_valid) != BOBCAT_OK) {
                     std::abort();
                 }
@@ -1362,10 +1359,8 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
         const uint8_t adm = cur.u8();
         const bool valid_ad = force_clean_seed || ((adm & 3u) != 3u);
         bobcat_adsb_params_t pad{
-            sizeof(pad), BOBCAT_ABI_VERSION,
             valid_ad ? BOBCAT_EXPERIMENTAL_ADSB : 0u,
-            0x4CA71Du, cur.u8() & 1u, BOBCAT_NO_INDEX, 0u, 0u
-        };
+            0x4CA71Du, cur.u8() & 1u, BOBCAT_NO_INDEX, 0u };
         size_t aws = 0xCAFEBABEu;
         if (bobcat_adsb_workspace_bytes(&pad, &aws) != BOBCAT_OK && aws != 0xCAFEBABEu) {
             std::abort();
@@ -1389,10 +1384,10 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
             for (int i = 0; i < 112; ++i) ad_llrs[i] = g_llrs_q8[i];
         }
         uint8_t aframe[14];
-        bobcat_result_t rep;
+        bobcat_soft_result_t rep;
         std::memset(aframe, 0xA5, sizeof(aframe));
         std::memset(&rep, 0x5A, sizeof(rep));
-        bobcat_rx_t arx{ &pol_ad, { ad_llrs, 112u, 16u, 0u }, { g_ref_q8, 16u, 16u, 0u } };
+        bobcat_rx_t arx{ &pol_ad, { ad_llrs, 112u, 16u }, { g_ref_q8, 16u, 16u } };
         const bobcat_status_t ast = bobcat_adsb_decode(
             valid_ad ? &ctx_adsb : &ctx,
             &pad, &arx, { sums112, sizeof(sums112) }, valid_ad ? ws_valid : ws_adv,
@@ -1418,7 +1413,7 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
             ? 16u
             : (valid_ble ? kValidBleLists[(blm >> 3u) & 3u] : 4u);
         bobcat_ble_params_t pble{
-            sizeof(pble), BOBCAT_ABI_VERSION, ble_sp,
+            ble_sp,
             16u, 0x8E89BED6u, 0x555555u, cur.u8() % 40u, ble_list
         };
         size_t bws = 0xCAFEBABEu;
@@ -1458,7 +1453,7 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
         pol_ble.looks = 1u;
         std::memset(bout, 0xA5, sizeof(bout));
         std::memset(&rep, 0x5A, sizeof(rep));
-        bobcat_rx_t blerx{ &pol_ble, { ble_llrs, nchips, 16u, 0u }, { g_ref_q8, 32u, 16u, 0u } };
+        bobcat_rx_t blerx{ &pol_ble, { ble_llrs, nchips, 16u }, { g_ref_q8, 32u, 16u } };
         const bobcat_status_t blest = bobcat_ble_decode(
             &ctx, &pble, &blerx, valid_ble ? ws_valid : ws_adv, { bout, 2u }, &rep);
         assert_soft_report(blest, bout, 2u, rep);
@@ -1478,13 +1473,11 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
             const uint8_t rqm = cur.u8();
             const bool valid_rq = force_clean_seed || ((rqm & 3u) != 3u);
             bobcat_rfid_params_t prfq{};
-            prfq.struct_bytes = sizeof(prfq);
-            prfq.abi_version = BOBCAT_ABI_VERSION;
             prfq.profile = BOBCAT_RFID_QUERY;
             if (valid_rq) {
                 std::memset(&prfq.line, 0, sizeof(prfq.line));
             } else {
-                prfq.line = { sizeof(prfq.line), BOBCAT_ABI_VERSION, BOBCAT_FM0, 22u, 1u, 4u, 0u, 0u };
+                prfq.line = { BOBCAT_FM0, 22u, 1u, 4u, 0u, 0u };
             }
             size_t rqws = 0xCAFEBABEu;
             const bobcat_status_t rqws_st = bobcat_rfid_workspace_bytes(&prfq, &rqws);
@@ -1513,8 +1506,8 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
             std::memset(&rep, 0x5A, sizeof(rep));
             bobcat_rx_t rqrx{
                 &pol_rf,
-                { rq_llrs, valid_rq ? 22u : 44u, 16u, 0u },
-                { g_ref_q8, 32u, 16u, 0u }
+                { rq_llrs, valid_rq ? 22u : 44u, 16u },
+                { g_ref_q8, 32u, 16u }
             };
             const bobcat_status_t rqst = bobcat_rfid_decode(
                 &ctx, &prfq, &rqrx, valid_rq ? ws_valid : ws_adv, { rqout, sizeof(rqout) }, &rep);
@@ -1534,11 +1527,8 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
             const bool valid_re = force_clean_seed || ((rem_b & 3u) != 3u);
             const uint32_t epc_last_level = (rem_b >> 2u) & 1u;
             bobcat_rfid_params_t prfe{};
-            prfe.struct_bytes = sizeof(prfe);
-            prfe.abi_version = BOBCAT_ABI_VERSION;
             prfe.profile = BOBCAT_RFID_EPC;
             prfe.line = {
-                sizeof(prfe.line), BOBCAT_ABI_VERSION,
                 BOBCAT_FM0, 128u, 1u, valid_re ? 4u : 99u, epc_last_level, 0u
             };
             size_t rews = 0xCAFEBABEu;
@@ -1565,8 +1555,8 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
             std::memset(&rep, 0x5A, sizeof(rep));
             bobcat_rx_t rerx{
                 &pol_rf,
-                { clean_re ? re_llrs : g_llrs_q8, 256u, 16u, 0u },
-                { g_ref_q8, 32u, 16u, 0u }
+                { clean_re ? re_llrs : g_llrs_q8, 256u, 16u },
+                { g_ref_q8, 32u, 16u }
             };
             const bobcat_status_t rest = bobcat_rfid_decode(
                 &ctx, &prfe, &rerx, valid_re ? ws_valid : ws_adv, { reout, sizeof(reout) }, &rep);
@@ -1642,41 +1632,55 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
             assert_all_byte(g_llr_final_i8, sizeof(g_llr_final_i8), 0x5Au);
         }
 
-        // 53. bobcat_qr_header_encode
+        // 53. bobcat_plan_* (all 6 plan entry points) + 2-copy QR encode/decode round-trip
         {
+            alignas(64) static uint8_t g_plan_storage[16384];
             const uint8_t qm2 = cur2.u8();
             const bool v_qr = force_clean_seed || ((qm2 & 3u) != 3u);
-            bobcat_qr_header_params_t pqr2{
-                sizeof(pqr2),
-                BOBCAT_ABI_VERSION,
-                v_qr ? (1u + ((qm2 >> 2u) & 1u)) : 99u,
-                v_qr ? (1u + ((qm2 >> 3u) & 1u)) : 99u
-            };
+            bobcat_golay_short_params_t pqr2{};
+            pqr2.profile = v_qr
+                ? static_cast<uint32_t>(((qm2 >> 2u) & 1u) ? BOBCAT_SHORT_QR_VERSION : BOBCAT_SHORT_QR_FORMAT)
+                : 99u;
+            pqr2.algorithm = BOBCAT_SHORT_ML;
+            pqr2.copies = v_qr ? (1u + ((qm2 >> 3u) & 1u)) : 99u;
             const uint8_t qin = v_qr
-                ? ((pqr2.profile == BOBCAT_QR_FORMAT)
-                    ? static_cast<uint8_t>(cur2.u8() & 31u)
-                    : static_cast<uint8_t>(7u + (cur2.u8() % 34u)))
-                : 250u;
-            const size_t qbits2 = ((pqr2.profile == BOBCAT_QR_FORMAT) ? 15u : 18u) *
-                                  (v_qr ? pqr2.copies : 1u);
-            const size_t qbytes2 = (qbits2 + 7u) / 8u;
-            uint8_t qcw2[8];
-            std::memset(qcw2, 0xA5, sizeof(qcw2));
-            const bobcat_status_t qest = bobcat_qr_header_encode(
-                &ctx, &pqr2, qin, v_qr ? ws_valid : ws_adv, { qcw2, qbytes2 });
-            if (!v_qr && qest == BOBCAT_OK) {
-                std::fprintf(stderr, "qr_header_encode unexpectedly succeeded on invalid call!\n");
-                std::abort();
-            }
-            if (qest == BOBCAT_OK) {
-                ++g_deep.qr_encode;
-                ++g_ok.qr_encode;
-            } else {
-                assert_all_byte(qcw2, sizeof(qcw2), 0xA5u);
-                if (v_qr) {
-                    std::fprintf(stderr, "qr_header_encode failed on valid: %d\n", static_cast<int>(qest));
+                ? ((pqr2.profile == BOBCAT_SHORT_QR_FORMAT)
+                    ? static_cast<uint8_t>((cur2.u8() & 31u) << 3u)
+                    : static_cast<uint8_t>((7u + (cur2.u8() % 34u)) << 2u))
+                : 0xFFu;
+            const bobcat_plan_spec_t pspec = bobcat_plan_for_golay_short(&pqr2);
+            size_t pbytes = 0xCAFEBABEu;
+            const bobcat_status_t pst = bobcat_plan_storage_bytes(&pspec, &pbytes);
+            if (!v_qr && pst == BOBCAT_OK) std::abort();
+            const bobcat_plan_t *qplan = nullptr;
+            if (pst == BOBCAT_OK) {
+                if (bobcat_plan_init(&ctx, &pspec, { g_plan_storage, pbytes }, &qplan) != BOBCAT_OK || qplan == nullptr) {
                     std::abort();
                 }
+                bobcat_geometry_t qg{};
+                if (bobcat_plan_geometry(qplan, &qg) != BOBCAT_OK) std::abort();
+                uint8_t qcw2[8];
+                std::memset(qcw2, 0xA5, sizeof(qcw2));
+                const bobcat_status_t qest = bobcat_plan_encode(
+                    qplan, { &qin, 1u }, ws_valid, { qcw2, qg.wire_bytes });
+                if (qest != BOBCAT_OK) std::abort();
+                if (pqr2.copies == 1u) {
+                    uint8_t hdec = 0xA5u;
+                    bobcat_hard_result_t hrep_p{};
+                    if (bobcat_plan_decode(qplan, { qcw2, qg.wire_bytes }, { nullptr, 0u }, ws_valid, { &hdec, 1u }, &hrep_p, 1u) != BOBCAT_OK || hdec != qin) {
+                        std::abort();
+                    }
+                }
+                int16_t pllrs[36];
+                packed_bits_to_llrs(qcw2, qg.wire_bits, 2600, pllrs);
+                bobcat_rx_t prx{ &pol_valid, { pllrs, qg.wire_bits, 16u }, { g_ref_q8, 32u, 16u } };
+                uint8_t sdec = 0xA5u;
+                bobcat_soft_result_t srep_p{};
+                if (bobcat_plan_decode_soft(qplan, &prx, { nullptr, 0u }, ws_valid, { &sdec, 1u }, &srep_p, 1u) != BOBCAT_OK || sdec != qin) {
+                    std::abort();
+                }
+                ++g_deep.qr_encode;
+                ++g_ok.qr_encode;
             }
         }
 
@@ -1690,8 +1694,6 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
             const uint8_t sb = cur2.u8();
             const bool v_sb = force_clean_seed || ((sb & 3u) != 3u);
             bobcat_golay_short_params_t psb{};
-            psb.struct_bytes = sizeof(psb);
-            psb.abi_version = BOBCAT_ABI_VERSION;
             psb.profile = 1u + ((sb >> 2u) % 10u);
             psb.algorithm = v_sb ? static_cast<uint32_t>(BOBCAT_SHORT_ML) : 99u;
             psb.uap = (psb.profile == BOBCAT_SHORT_BT_HEC) ? (cur2.u8() & 0xFFu) : 0u;
@@ -1726,11 +1728,9 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
                 ? ((pol_inv ? static_cast<uint32_t>(BOBCAT_SHORT_FLAG_POLARITY_INVARIANT) : 0u) |
                    (half_space ? static_cast<uint32_t>(BOBCAT_SHORT_FLAG_ANTIPODAL_HALF_SPACE) : 0u))
                 : 0x80000000u;
-            bobcat_golay_short_set_coset_mask(
-                &psb,
-                (v_sb && psb.profile == BOBCAT_SHORT_M17 && (cur2.u8() & 1u))
+            psb.coset_mask = (v_sb && psb.profile == BOBCAT_SHORT_M17 && (cur2.u8() & 1u))
                     ? BOBCAT_GOLAY24_COSET_BALANCED
-                    : 0ULL);
+                    : 0ULL;
 
             uint8_t scw[8]{};
             const bobcat_status_t sest = v_sb
@@ -1767,8 +1767,8 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
             bpol.looks = 1u;
             bobcat_rx_t brx{
                 v_sb ? &bpol : &pol_adv,
-                { g_batch_llrs_i8, looks * obits, 8u, 0u },
-                { ref8, 32u, 8u, 0u }
+                { g_batch_llrs_i8, looks * obits, 8u },
+                { ref8, 32u, 8u }
             };
             uint8_t bout[8];
             bobcat_short_batch_result_t brep;
@@ -1818,8 +1818,6 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
             const uint8_t ab = cur2.u8();
             const bool v_ad = force_clean_seed || ((ab & 3u) != 3u);
             bobcat_adsb_params_t ap{};
-            ap.struct_bytes = sizeof(ap);
-            ap.abi_version = BOBCAT_ABI_VERSION;
             ap.flags = v_ad ? BOBCAT_EXPERIMENTAL_ADSB : 0u;
             ap.known_address = BOBCAT_NO_INDEX;
             ap.burst_start = BOBCAT_NO_INDEX;
@@ -1854,12 +1852,9 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
             const bool v_rf = force_clean_seed || ((rb & 3u) != 3u);
             const bool use_epc = ((rb >> 2u) & 1u) != 0u;
             bobcat_rfid_params_t rp{};
-            rp.struct_bytes = sizeof(rp);
-            rp.abi_version = BOBCAT_ABI_VERSION;
             if (use_epc) {
                 rp.profile = BOBCAT_RFID_EPC;
                 rp.line = {
-                    sizeof(rp.line), BOBCAT_ABI_VERSION,
                     ((rb >> 3u) & 1u) ? static_cast<uint32_t>(BOBCAT_MILLER) : static_cast<uint32_t>(BOBCAT_FM0),
                     128u,
                     ((rb >> 3u) & 1u) ? 4u : 1u,

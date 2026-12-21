@@ -86,8 +86,6 @@ static uint8_t raw_bt_hec(uint8_t uap, uint32_t m10) noexcept {
 static bobcat_golay_short_params_t make_params(
     uint32_t profile, uint32_t alg = BOBCAT_SHORT_ML, uint32_t uap = 0u) noexcept {
     bobcat_golay_short_params_t p{};
-    p.struct_bytes = sizeof(p);
-    p.abi_version = BOBCAT_ABI_VERSION;
     p.profile = profile;
     p.algorithm = alg;
     p.uap = uap;
@@ -99,7 +97,7 @@ static bobcat_golay_short_params_t make_params(
 
 int main() {
     bobcat_context_t ctx{};
-    CHECK(bobcat_context_init(&ctx, sizeof(ctx), BOBCAT_ISA_AUTO, 0u) == BOBCAT_OK);
+    CHECK(bobcat_context_init(&ctx, BOBCAT_ISA_AUTO, 0u) == BOBCAT_OK);
     const bobcat::golay::GolayKernelTable *tbl = bobcat::golay::select_golay_kernels(ctx.active_isa);
     CHECK(tbl != nullptr);
 
@@ -180,12 +178,10 @@ int main() {
                             static_cast<uint8_t>(rx24 & 0xFFu)
                         };
                         uint8_t out2[2] = { 0xAAu, 0xAAu };
-                        bobcat_result_t rep{};
+                        bobcat_hard_result_t rep{};
                         if (bobcat_golay_short_decode(&ctx, &p_m17, { rx3, 3u }, wspan, { out2, 2u }, &rep) != BOBCAT_OK ||
                             out2[0] != exp_d0 || out2[1] != exp_d1 ||
                             rep.corrected != wt ||
-                            rep.best_metric != static_cast<int64_t>(wt) * 256 ||
-                            rep.second_metric != INT64_MAX ||
                             rep.kind != (wt == 0u ? BOBCAT_ORIGINAL_VALID : BOBCAT_ALGEBRAIC_CORRECTED)) {
                             bad_bdd.fetch_add(1ULL, std::memory_order_relaxed);
                             return;
@@ -214,7 +210,7 @@ int main() {
                         static_cast<uint8_t>(e & 0xFFu)
                     };
                     uint8_t out2[2] = { 0x5Au, 0xA5u };
-                    bobcat_result_t rep;
+                    bobcat_hard_result_t rep;
                     std::memset(&rep, 0xCC, sizeof(rep));
                     CHECK(bobcat_golay_short_decode(&ctx, &p_m17, { rx3, 3u }, ws, { out2, 2u }, &rep) == BOBCAT_ERR_UNCORRECTABLE);
                     CHECK(out2[0] == 0x5Au && out2[1] == 0xA5u);
@@ -227,7 +223,7 @@ int main() {
     // 3. 4,096 M17 Soft-ML + Factored Posterior comparisons vs 4,096-word brute-force oracle
     {
         bobcat_verify_policy_t pol{};
-        CHECK(bobcat_verify_policy_init(&pol, sizeof(pol)) == BOBCAT_OK);
+        CHECK(bobcat_verify_policy_init(&pol) == BOBCAT_OK);
         const uint32_t *fl_tbl = bobcat::verify::logadd_floor_table();
         const uint32_t *ce_tbl = bobcat::verify::logadd_ceil_table();
 
@@ -357,7 +353,7 @@ int main() {
                     };
                     uint8_t cw4[4]{};
                     uint8_t out3[3]{};
-                    bobcat_result_t rep{};
+                    bobcat_hard_result_t rep{};
                     if (bobcat_golay_short_encode(&ctx, &p_poc32, { d3, 3u }, wspan, { cw4, 4u }) != BOBCAT_OK ||
                         bobcat_golay_short_decode(&ctx, &p_poc32, { cw4, 4u }, wspan, { out3, 3u }, &rep) != BOBCAT_OK ||
                         std::memcmp(d3, out3, 3u) != 0 || rep.corrected != 0u) {
@@ -382,7 +378,7 @@ int main() {
                 const uint8_t d2[2] = { static_cast<uint8_t>(m16 >> 8u), static_cast<uint8_t>(m16 & 0xFFu) };
                 uint8_t cw8[8]{};
                 uint8_t out2[2]{};
-                bobcat_result_t rep{};
+                bobcat_hard_result_t rep{};
                 CHECK(bobcat_golay_short_encode(&ctx, &p_p25, { d2, 2u }, ws, { cw8, 8u }) == BOBCAT_OK);
                 const uint64_t exp_c63 = raw_cyc(m16, 0xCD930BDD3B2BULL, 47u, 16u);
                 const uint64_t exp_flg = (duid == 5u || duid == 10u) ? 1ULL : 0ULL;
@@ -402,7 +398,7 @@ int main() {
     // 5. Brute-force soft ML + omitted_hi comparison for BT15 (220-edge trellis), BT_HEC, DMR_QR16
     {
         bobcat_verify_policy_t pol{};
-        CHECK(bobcat_verify_policy_init(&pol, sizeof(pol)) == BOBCAT_OK);
+        CHECK(bobcat_verify_policy_init(&pol) == BOBCAT_OK);
         const uint32_t *fl_tbl = bobcat::verify::logadd_floor_table();
         const uint32_t *ce_tbl = bobcat::verify::logadd_ceil_table();
 
@@ -509,7 +505,7 @@ int main() {
     // 6. Explicit POCSAG31 & POCSAG32 BOBCAT_SHORT_CHASE low-5-bit regression check (all 32 values of m21 & 0x1F)
     {
         bobcat_verify_policy_t pol_ch{};
-        CHECK(bobcat_verify_policy_init(&pol_ch, sizeof(pol_ch)) == BOBCAT_OK);
+        CHECK(bobcat_verify_policy_init(&pol_ch) == BOBCAT_OK);
         int8_t ref48[48];
         std::memset(ref48, 120, sizeof(ref48));
         for (uint32_t prof : { static_cast<uint32_t>(BOBCAT_SHORT_POCSAG31), static_cast<uint32_t>(BOBCAT_SHORT_POCSAG32) }) {
@@ -532,9 +528,9 @@ int main() {
                 }
                 llr[3] = static_cast<int8_t>(-(llr[3] / 8));
                 llr[19] = static_cast<int8_t>(-(llr[19] / 8));
-                bobcat_rx_t rx = { &pol_ch, { llr, g.obs_bits, 8u, 0u }, { ref48, 48u, 8u, 0u } };
+                bobcat_rx_t rx = { &pol_ch, { llr, g.obs_bits, 8u }, { ref48, 48u, 8u } };
                 uint8_t d_out[3]{};
-                bobcat_result_t rep{};
+                bobcat_soft_result_t rep{};
                 CHECK(bobcat_golay_short_decode_soft(&ctx, &pch, &rx, ws, { d_out, 3u }, &rep) == BOBCAT_OK);
                 CHECK(std::memcmp(d_out, d_in, 3u) == 0);
             }

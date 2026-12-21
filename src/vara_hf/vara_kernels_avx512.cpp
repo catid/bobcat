@@ -46,11 +46,10 @@ static void qrn_scale_tones_avx512(
 
     const uint64_t den = static_cast<uint64_t>(variance_q24) << 9u;
     uint32_t sh = 20u;
-    const __uint128_t lim128 = static_cast<__uint128_t>(den) << 32u;
-    if ((static_cast<__uint128_t>(1549082005ULL) << 31u) < lim128) {
+    if ((uint64_t{1549082005} >> 1u) < den) {
         sh = 31u;
     } else {
-        while (sh < 31u && (static_cast<__uint128_t>(1549082005ULL) << (sh + 1u)) < lim128) {
+        while (sh < 31u && (uint64_t{1549082005} >> (32u - (sh + 1u))) < den) {
             ++sh;
         }
     }
@@ -268,50 +267,44 @@ static void qc_ldpc_row_minsum_avx512(
     const __m512i c127 = _mm512_set1_epi16(127);
     const __m512i c7 = _mm512_set1_epi16(7);
 
+    uint32_t t = 0u;
     #pragma GCC unroll 1
-    for (uint32_t t = 0u; t < Z; t += 32u) {
+    for (; t + 32u <= Z; t += 32u) {
         const __m512i u0 = _mm512_sub_epi16(
             _mm512_loadu_si512(v0 + t),
             _mm512_cvtepi8_epi16(_mm256_loadu_si256(reinterpret_cast<const __m256i *>(m0 + t))));
         const __m512i u1 = _mm512_sub_epi16(
             _mm512_loadu_si512(v1 + t),
             _mm512_cvtepi8_epi16(_mm256_loadu_si256(reinterpret_cast<const __m256i *>(m1 + t))));
+        __m512i min1 = _mm512_min_epi16(_mm512_min_epi16(_mm512_abs_epi16(u0), c127),
+                                        _mm512_min_epi16(_mm512_abs_epi16(u1), c127));
+        __m512i min2 = _mm512_max_epi16(_mm512_min_epi16(_mm512_abs_epi16(u0), c127),
+                                        _mm512_min_epi16(_mm512_abs_epi16(u1), c127));
+
         const __m512i u2 = _mm512_sub_epi16(
             _mm512_loadu_si512(v2 + t),
             _mm512_cvtepi8_epi16(_mm256_loadu_si256(reinterpret_cast<const __m256i *>(m2 + t))));
+        {
+            const __m512i a2 = _mm512_min_epi16(_mm512_abs_epi16(u2), c127);
+            min2 = _mm512_min_epi16(min2, _mm512_max_epi16(min1, a2));
+            min1 = _mm512_min_epi16(min1, a2);
+        }
+
         const __m512i u3 = _mm512_sub_epi16(
             _mm512_loadu_si512(v3 + t),
             _mm512_cvtepi8_epi16(_mm256_loadu_si256(reinterpret_cast<const __m256i *>(m3 + t))));
-
-        const __m512i a0 = _mm512_min_epi16(_mm512_abs_epi16(u0), c127);
-        const __m512i a1 = _mm512_min_epi16(_mm512_abs_epi16(u1), c127);
-        const __m512i a2 = _mm512_min_epi16(_mm512_abs_epi16(u2), c127);
-        const __m512i a3 = _mm512_min_epi16(_mm512_abs_epi16(u3), c127);
-
-        __m512i min1 = _mm512_min_epi16(a0, a1);
-        __m512i min2 = _mm512_max_epi16(a0, a1);
-        min2 = _mm512_min_epi16(min2, _mm512_max_epi16(min1, a2));
-        min1 = _mm512_min_epi16(min1, a2);
-        min2 = _mm512_min_epi16(min2, _mm512_max_epi16(min1, a3));
-        min1 = _mm512_min_epi16(min1, a3);
+        {
+            const __m512i a3 = _mm512_min_epi16(_mm512_abs_epi16(u3), c127);
+            min2 = _mm512_min_epi16(min2, _mm512_max_epi16(min1, a3));
+            min1 = _mm512_min_epi16(min1, a3);
+        }
 
         __m512i sx = _mm512_xor_si512(
             _mm512_xor_si512(_mm512_srai_epi16(u0, 15), _mm512_srai_epi16(u1, 15)),
             _mm512_xor_si512(_mm512_srai_epi16(u2, 15), _mm512_srai_epi16(u3, 15)));
 
-        __m512i u4 = _mm512_setzero_si512();
-        __m512i a4 = c127;
-        if (deg == 5u) {
-            u4 = _mm512_sub_epi16(
-                _mm512_loadu_si512(v4 + t),
-                _mm512_cvtepi8_epi16(_mm256_loadu_si256(reinterpret_cast<const __m256i *>(m4 + t))));
-            a4 = _mm512_min_epi16(_mm512_abs_epi16(u4), c127);
-            min2 = _mm512_min_epi16(min2, _mm512_max_epi16(min1, a4));
-            min1 = _mm512_min_epi16(min1, a4);
-            sx = _mm512_xor_si512(sx, _mm512_srai_epi16(u4, 15));
-        }
-
-        auto emit32 = [&](int16_t *vp, int8_t *mp, __m512i ue, __m512i ae) noexcept {
+        auto emit32 = [&](int16_t *vp, int8_t *mp, __m512i ue) noexcept {
+            const __m512i ae = _mm512_min_epi16(_mm512_abs_epi16(ue), c127);
             const __mmask32 eq = _mm512_cmpeq_epi16_mask(ae, min1);
             const __m512i mo = _mm512_mask_blend_epi16(eq, min1, min2);
             const __m512i sc = _mm512_srli_epi16(_mm512_mullo_epi16(mo, c7), 3);
@@ -320,13 +313,24 @@ static void qc_ldpc_row_minsum_avx512(
             _mm256_storeu_si256(reinterpret_cast<__m256i *>(mp), _mm512_cvtepi16_epi8(nm));
             _mm512_storeu_si512(vp, _mm512_add_epi16(ue, nm));
         };
-        emit32(v0 + t, m0 + t, u0, a0);
-        emit32(v1 + t, m1 + t, u1, a1);
-        emit32(v2 + t, m2 + t, u2, a2);
-        emit32(v3 + t, m3 + t, u3, a3);
+
         if (deg == 5u) {
-            emit32(v4 + t, m4 + t, u4, a4);
+            const __m512i u4 = _mm512_sub_epi16(
+                _mm512_loadu_si512(v4 + t),
+                _mm512_cvtepi8_epi16(_mm256_loadu_si256(reinterpret_cast<const __m256i *>(m4 + t))));
+            const __m512i a4 = _mm512_min_epi16(_mm512_abs_epi16(u4), c127);
+            min2 = _mm512_min_epi16(min2, _mm512_max_epi16(min1, a4));
+            min1 = _mm512_min_epi16(min1, a4);
+            sx = _mm512_xor_si512(sx, _mm512_srai_epi16(u4, 15));
+            emit32(v4 + t, m4 + t, u4);
         }
+        emit32(v0 + t, m0 + t, u0);
+        emit32(v1 + t, m1 + t, u1);
+        emit32(v2 + t, m2 + t, u2);
+        emit32(v3 + t, m3 + t, u3);
+    }
+    if (t < Z) {
+        qc_ldpc_row_minsum_scalar_impl(var_ptrs, msg_ptrs, deg, Z, t);
     }
 }
 
@@ -345,7 +349,7 @@ static int64_t dot_codeword_llr_q8_avx512(
     #pragma GCC unroll 1
     for (; bi + 4u <= full_bytes; bi += 4u) {
         uint32_t b4 = 0u;
-        __builtin_memcpy(&b4, codeword_msb + bi, 4u);
+        memcpy(&b4, codeword_msb + bi, 4u);
         const __m256i bcast = _mm256_shuffle_epi8(_mm256_set1_epi32(static_cast<int32_t>(b4)), shuf_bcast);
         const __m256i sgn8 = _mm256_gf2p8affine_epi64_epi8(_mm256_and_si256(bcast, bit_sel256), all_ones256, 0);
         const __m512i s0 = _mm512_cvtepi8_epi32(_mm256_castsi256_si128(sgn8));

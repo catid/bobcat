@@ -12,6 +12,7 @@
 #include "golay/kernels/common.hpp"
 #include "golay/kernels/avx2_common.hpp"
 #include "golay/kernels/avx512_common.hpp"
+#include "core/checked.hpp"
 
 namespace bobcat::golay {
 namespace {
@@ -26,8 +27,8 @@ static void turyn_ml_impl(
     const __m128i raw_hi = _mm_loadu_si128(reinterpret_cast<const __m128i *>(llr_q8_24 + 16));
     const __m512i raw24 = _mm512_inserti32x4(_mm512_zextsi256_si512(raw_lo), raw_hi, 2);
 
-    if (__builtin_expect(
-            _mm512_cmpgt_epu16_mask(_mm512_abs_epi16(raw24), _mm512_set1_epi16(170)) == 0u, 1)) {
+    if (BOBCAT_LIKELY(
+            _mm512_cmpgt_epu16_mask(_mm512_abs_epi16(raw24), _mm512_set1_epi16(170)) == 0u)) {
         golay_avx512::turyn_avx512_fast16(raw24, out_w3x64, out_summary_u32, out_metrics_s32);
         return;
     }

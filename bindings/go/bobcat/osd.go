@@ -9,35 +9,67 @@ import (
 	"runtime"
 )
 
-// Ordered-statistics decoder (OSD) preset profile constants.
+// Ordered-statistics decoder (OSD) preset profile and flag constants.
 const (
 	OsdCustom  uint32 = C.BOBCAT_OSD_CUSTOM
 	OsdQR1H    uint32 = C.BOBCAT_OSD_QR1H
 	OsdQR2H    uint32 = C.BOBCAT_OSD_QR2H
 	OsdEBCH128 uint32 = C.BOBCAT_OSD_EBCH128
 	OsdIL2P15  uint32 = C.BOBCAT_OSD_IL2P15
+
+	OsdFlagDminTail uint32 = C.BOBCAT_OSD_FLAG_DMIN_TAIL
 )
 
-// OsdParams mirrors bobcat_osd_params_t.
-// For preset profiles (OsdQR1H, OsdQR2H, OsdEBCH128, OsdIL2P15), leave Generator nil.
-// For OsdCustom, supply the packed binary generator matrix rows in Generator.
+// OsdParams mirrors bobcat_osd_params_t (40 B on LP64).
+// For preset profiles (OsdQR1H, OsdQR2H, OsdEBCH128, OsdIL2P15), N and K may be left 0
+// (inferred from the preset) and Generator left nil.
 type OsdParams struct {
 	Profile   uint32
 	Order     uint32
 	N         uint32
 	K         uint32
+	Flags     uint32
 	Generator []byte
 }
 
 func (p OsdParams) toCHeader() C.bobcat_osd_params_t {
 	var raw C.bobcat_osd_params_t
-	raw.struct_bytes = C.uint32_t(C.sizeof_bobcat_osd_params_t)
-	raw.abi_version = C.BOBCAT_ABI_VERSION
 	raw.profile = C.uint32_t(p.Profile)
 	raw.order = C.uint32_t(p.Order)
 	raw.n = C.uint32_t(p.N)
 	raw.k = C.uint32_t(p.K)
+	raw.flags = C.uint32_t(p.Flags)
 	return raw
+}
+
+func osdResolveDims(p OsdParams) (n, k uint32, err error) {
+	n, k = p.N, p.K
+	if p.Profile != OsdCustom {
+		var pn, pk uint32
+		switch p.Profile {
+		case OsdQR1H:
+			pn, pk = 208, 72
+		case OsdQR2H:
+			pn, pk = 352, 128
+		case OsdEBCH128:
+			pn, pk = 128, 64
+		case OsdIL2P15:
+			pn, pk = 120, 104
+		default:
+			return 0, 0, ErrUnsupportedProfile
+		}
+		if n == 0 && k == 0 {
+			return pn, pk, nil
+		}
+		if n != pn || k != pk {
+			return 0, 0, ErrInvalidArg
+		}
+		return n, k, nil
+	}
+	if n == 0 || k == 0 || k > n {
+		return 0, 0, ErrInvalidArg
+	}
+	return n, k, nil
 }
 
 // OsdWorkspaceBytes returns the workspace size in bytes required for OSD encoding/decoding.
@@ -61,11 +93,12 @@ func (c *Context) OsdEncode(
 	if c == nil || c.state == nil || ws == nil || ws.state == nil {
 		return ErrBadState
 	}
-	if p.N == 0 || p.K == 0 || p.K > p.N {
-		return ErrInvalidArg
+	n, k, dErr := osdResolveDims(p)
+	if dErr != nil {
+		return dErr
 	}
-	reqData := packedBitBytes(p.K)
-	reqCW := packedBitBytes(p.N)
+	reqData := packedBitBytes(k)
+	reqCW := packedBitBytes(n)
 	if len(data) < reqData || len(codeword) < reqCW {
 		return ErrBufferTooSmall
 	}
@@ -108,37 +141,38 @@ func (c *Context) OsdDecode(
 	rx Rx,
 	ws *Workspace,
 	data []byte,
-) (Result, error) {
+) (SoftResult, error) {
 	if c == nil || c.state == nil || ws == nil || ws.state == nil {
-		return Result{}, ErrBadState
+		return SoftResult{}, ErrBadState
 	}
-	if p.N == 0 || p.K == 0 || p.K > p.N {
-		return Result{}, ErrInvalidArg
+	n, k, dErr := osdResolveDims(p)
+	if dErr != nil {
+		return SoftResult{}, dErr
 	}
 	dataPtr, dataCount, dataWidth, err := rx.Data.raw()
-	if err != nil || int(dataCount) != int(p.N) {
-		return Result{}, ErrInvalidArg
+	if err != nil || int(dataCount) != int(n) {
+		return SoftResult{}, ErrInvalidArg
 	}
 	refPtr, refCount, refWidth, err := rx.Reference.raw()
 	if err != nil {
-		return Result{}, ErrInvalidArg
+		return SoftResult{}, ErrInvalidArg
 	}
-	if len(data) < packedBitBytes(p.K) {
-		return Result{}, ErrBufferTooSmall
+	if len(data) < packedBitBytes(k) {
+		return SoftResult{}, ErrBufferTooSmall
 	}
 	cst := c.state
 	cst.mu.RLock()
 	defer cst.mu.RUnlock()
 	defer runtime.KeepAlive(cst)
 	if err := cst.ensureOpenRLocked(); err != nil {
-		return Result{}, err
+		return SoftResult{}, err
 	}
 	wst := ws.state
 	wst.mu.Lock()
 	defer wst.mu.Unlock()
 	defer runtime.KeepAlive(wst)
 	if err := wst.ensureOpenLocked(); err != nil {
-		return Result{}, err
+		return SoftResult{}, err
 	}
 
 	genPtr, genBytes := byteSliceRaw(p.Generator)
@@ -156,7 +190,7 @@ func (c *Context) OsdDecode(
 	runtime.KeepAlive(cst)
 	runtime.KeepAlive(wst)
 	if err := checkStatus(res.status); err != nil {
-		return Result{}, err
+		return SoftResult{}, err
 	}
-	return resultFromC(res.result), nil
+	return softResultFromC(res.result), nil
 }

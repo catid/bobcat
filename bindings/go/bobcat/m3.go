@@ -59,7 +59,7 @@ const (
 	RfidQuery uint32 = C.BOBCAT_RFID_QUERY
 )
 
-// LdpcHfParams mirrors bobcat_ldpc_hf_params_t.
+// LdpcHfParams mirrors bobcat_ldpc_hf_params_t (16 B).
 type LdpcHfParams struct {
 	Graph      uint32
 	Iterations uint32
@@ -69,8 +69,6 @@ type LdpcHfParams struct {
 
 func (p LdpcHfParams) toC() C.bobcat_ldpc_hf_params_t {
 	var raw C.bobcat_ldpc_hf_params_t
-	raw.struct_bytes = C.uint32_t(C.sizeof_bobcat_ldpc_hf_params_t)
-	raw.abi_version = C.BOBCAT_ABI_VERSION
 	raw.graph = C.uint32_t(p.Graph)
 	raw.iterations = C.uint32_t(p.Iterations)
 	raw.order = C.uint32_t(p.Order)
@@ -78,7 +76,7 @@ func (p LdpcHfParams) toC() C.bobcat_ldpc_hf_params_t {
 	return raw
 }
 
-// VaraHfParams mirrors bobcat_vara_hf_params_t.
+// VaraHfParams mirrors bobcat_vara_hf_params_t (20 B).
 type VaraHfParams struct {
 	K        uint32
 	Rate     uint32
@@ -89,8 +87,6 @@ type VaraHfParams struct {
 
 func (p VaraHfParams) toC() C.bobcat_vara_hf_params_t {
 	var raw C.bobcat_vara_hf_params_t
-	raw.struct_bytes = C.uint32_t(C.sizeof_bobcat_vara_hf_params_t)
-	raw.abi_version = C.BOBCAT_ABI_VERSION
 	raw.k = C.uint32_t(p.K)
 	raw.rate = C.uint32_t(p.Rate)
 	raw.control = C.uint32_t(p.Control)
@@ -99,7 +95,7 @@ func (p VaraHfParams) toC() C.bobcat_vara_hf_params_t {
 	return raw
 }
 
-// Round mirrors bobcat_round_t.
+// Round mirrors bobcat_round_t (28 B).
 type Round struct {
 	Kind     uint32
 	RV       uint32
@@ -134,7 +130,7 @@ func roundFromC(raw C.bobcat_round_t) Round {
 	}
 }
 
-// QrnParams mirrors bobcat_qrn_params_t for impulsive HF noise scaling.
+// QrnParams mirrors bobcat_qrn_params_t (20 B) for impulsive HF noise scaling.
 type QrnParams struct {
 	Symbols    uint32
 	Tones      uint32
@@ -145,8 +141,6 @@ type QrnParams struct {
 
 func (p QrnParams) toC() C.bobcat_qrn_params_t {
 	var raw C.bobcat_qrn_params_t
-	raw.struct_bytes = C.uint32_t(C.sizeof_bobcat_qrn_params_t)
-	raw.abi_version = C.BOBCAT_ABI_VERSION
 	raw.symbols = C.uint32_t(p.Symbols)
 	raw.tones = C.uint32_t(p.Tones)
 	raw.pilots = C.uint32_t(p.Pilots)
@@ -155,7 +149,7 @@ func (p QrnParams) toC() C.bobcat_qrn_params_t {
 	return raw
 }
 
-// AdsbParams mirrors bobcat_adsb_params_t. Experimental: requires FlagExperimentalADSB
+// AdsbParams mirrors bobcat_adsb_params_t (20 B). Experimental: requires FlagExperimentalADSB
 // on both Context and AdsbParams.
 type AdsbParams struct {
 	Flags          uint32
@@ -167,8 +161,6 @@ type AdsbParams struct {
 
 func (p AdsbParams) toC() C.bobcat_adsb_params_t {
 	var raw C.bobcat_adsb_params_t
-	raw.struct_bytes = C.uint32_t(C.sizeof_bobcat_adsb_params_t)
-	raw.abi_version = C.BOBCAT_ABI_VERSION
 	raw.flags = C.uint32_t(p.Flags)
 	raw.known_address = C.uint32_t(p.KnownAddress)
 	raw.track_confirmed = C.uint32_t(p.TrackConfirmed)
@@ -177,7 +169,7 @@ func (p AdsbParams) toC() C.bobcat_adsb_params_t {
 	return raw
 }
 
-// BleParams mirrors bobcat_ble_params_t for BLE Coded PHY S=2/S=8.
+// BleParams mirrors bobcat_ble_params_t (24 B) for BLE Coded PHY S=2/S=8.
 type BleParams struct {
 	Spreading     uint32
 	PduBits       uint32
@@ -189,8 +181,6 @@ type BleParams struct {
 
 func (p BleParams) toC() C.bobcat_ble_params_t {
 	var raw C.bobcat_ble_params_t
-	raw.struct_bytes = C.uint32_t(C.sizeof_bobcat_ble_params_t)
-	raw.abi_version = C.BOBCAT_ABI_VERSION
 	raw.spreading = C.uint32_t(p.Spreading)
 	raw.pdu_bits = C.uint32_t(p.PduBits)
 	raw.access_address = C.uint32_t(p.AccessAddress)
@@ -200,7 +190,7 @@ func (p BleParams) toC() C.bobcat_ble_params_t {
 	return raw
 }
 
-// RfidParams mirrors bobcat_rfid_params_t for UHF Gen2 EPC/Query adapters.
+// RfidParams mirrors bobcat_rfid_params_t (28 B) for UHF Gen2 EPC/Query adapters.
 type RfidParams struct {
 	Profile uint32
 	Line    MlseParams
@@ -208,8 +198,6 @@ type RfidParams struct {
 
 func (p RfidParams) toC() C.bobcat_rfid_params_t {
 	var raw C.bobcat_rfid_params_t
-	raw.struct_bytes = C.uint32_t(C.sizeof_bobcat_rfid_params_t)
-	raw.abi_version = C.BOBCAT_ABI_VERSION
 	raw.profile = C.uint32_t(p.Profile)
 	raw.line = p.Line.toC()
 	return raw
@@ -262,34 +250,34 @@ func (c *Context) LdpcHfEncode(p LdpcHfParams, data []byte, ws *Workspace, codew
 }
 
 // LdpcHfDecode performs verified soft-decision HF LDPC decoding.
-func (c *Context) LdpcHfDecode(p LdpcHfParams, rx Rx, ws *Workspace, data []byte) (Result, error) {
+func (c *Context) LdpcHfDecode(p LdpcHfParams, rx Rx, ws *Workspace, data []byte) (SoftResult, error) {
 	if c == nil || c.state == nil || ws == nil || ws.state == nil {
-		return Result{}, ErrBadState
+		return SoftResult{}, ErrBadState
 	}
 	dataPtr, dataCount, dataWidth, err := rx.Data.raw()
 	if err != nil || dataCount == 0 {
-		return Result{}, ErrInvalidArg
+		return SoftResult{}, ErrInvalidArg
 	}
 	refPtr, refCount, refWidth, err := rx.Reference.raw()
 	if err != nil {
-		return Result{}, ErrInvalidArg
+		return SoftResult{}, ErrInvalidArg
 	}
 	if len(data) == 0 {
-		return Result{}, ErrBufferTooSmall
+		return SoftResult{}, ErrBufferTooSmall
 	}
 	cst := c.state
 	cst.mu.RLock()
 	defer cst.mu.RUnlock()
 	defer runtime.KeepAlive(cst)
 	if err := cst.ensureOpenRLocked(); err != nil {
-		return Result{}, err
+		return SoftResult{}, err
 	}
 	wst := ws.state
 	wst.mu.Lock()
 	defer wst.mu.Unlock()
 	defer runtime.KeepAlive(wst)
 	if err := wst.ensureOpenLocked(); err != nil {
-		return Result{}, err
+		return SoftResult{}, err
 	}
 	outPtr, outBytes := byteSliceRaw(data)
 	res := C.bobcat_go_ldpc_hf_decode(
@@ -304,9 +292,9 @@ func (c *Context) LdpcHfDecode(p LdpcHfParams, rx Rx, ws *Workspace, data []byte
 	runtime.KeepAlive(cst)
 	runtime.KeepAlive(wst)
 	if err := checkStatus(res.status); err != nil {
-		return Result{}, err
+		return SoftResult{}, err
 	}
-	return resultFromC(res.result), nil
+	return softResultFromC(res.result), nil
 }
 
 // VaraHfWorkspaceBytes returns the workspace size in bytes required for open HF ARQ operations.
@@ -327,8 +315,6 @@ func VaraHfStateBytes(p VaraHfParams) (int, error) {
 	return checkedSizeToInt(res.bytes)
 }
 
-// varaStateOwner is the single private pointer-backed owner of an aligned,
-// immovable bobcat_vara_state_t storage arena.
 type varaStateOwner struct {
 	mu      sync.Mutex
 	storage unsafe.Pointer
@@ -349,7 +335,7 @@ func (st *varaStateOwner) close() {
 	}
 	st.closed = true
 	if st.storage != nil {
-		C.free(st.storage)
+		C.bobcat_go_free_aligned(st.storage)
 		st.storage = nil
 	}
 	st.handle = nil
@@ -369,8 +355,8 @@ type VaraState struct {
 	state *varaStateOwner
 }
 
-// NewVaraState allocates aligned state storage and initializes a VaraState.
-func NewVaraState(ctx *Context, p VaraHfParams) (*VaraState, error) {
+// NewVaraState allocates aligned state storage and initializes a VaraState pinned to policy.
+func NewVaraState(ctx *Context, p VaraHfParams, policy VerifyPolicy) (*VaraState, error) {
 	if ctx == nil || ctx.state == nil {
 		return nil, ErrBadState
 	}
@@ -391,8 +377,8 @@ func NewVaraState(ctx *Context, p VaraHfParams) (*VaraState, error) {
 		return nil, ErrInternal
 	}
 	var handle *C.bobcat_vara_state_t
-	if err := checkStatus(C.bobcat_go_vara_hf_init(cst.raw, cP, storage, szRes.bytes, &handle)); err != nil {
-		C.free(storage)
+	if err := checkStatus(C.bobcat_go_vara_hf_init(cst.raw, cP, policy.toC(), storage, szRes.bytes, &handle)); err != nil {
+		C.bobcat_go_free_aligned(storage)
 		return nil, err
 	}
 	st := &varaStateOwner{storage: storage, bytes: szRes.bytes, handle: handle}
@@ -480,31 +466,31 @@ func (c *Context) VaraHfControlEncode(p VaraHfParams, round Round, ws *Workspace
 }
 
 // VaraHfControlDecode decodes a verified open HF control frame.
-func (c *Context) VaraHfControlDecode(p VaraHfParams, rx Rx, ws *Workspace) (Round, Result, error) {
+func (c *Context) VaraHfControlDecode(p VaraHfParams, rx Rx, ws *Workspace) (Round, SoftResult, error) {
 	if c == nil || c.state == nil || ws == nil || ws.state == nil {
-		return Round{}, Result{}, ErrBadState
+		return Round{}, SoftResult{}, ErrBadState
 	}
 	dataPtr, dataCount, dataWidth, err := rx.Data.raw()
 	if err != nil || dataCount == 0 {
-		return Round{}, Result{}, ErrInvalidArg
+		return Round{}, SoftResult{}, ErrInvalidArg
 	}
 	refPtr, refCount, refWidth, err := rx.Reference.raw()
 	if err != nil {
-		return Round{}, Result{}, ErrInvalidArg
+		return Round{}, SoftResult{}, ErrInvalidArg
 	}
 	cst := c.state
 	cst.mu.RLock()
 	defer cst.mu.RUnlock()
 	defer runtime.KeepAlive(cst)
 	if err := cst.ensureOpenRLocked(); err != nil {
-		return Round{}, Result{}, err
+		return Round{}, SoftResult{}, err
 	}
 	wst := ws.state
 	wst.mu.Lock()
 	defer wst.mu.Unlock()
 	defer runtime.KeepAlive(wst)
 	if err := wst.ensureOpenLocked(); err != nil {
-		return Round{}, Result{}, err
+		return Round{}, SoftResult{}, err
 	}
 	res := C.bobcat_go_vara_hf_control_decode(
 		cst.raw, p.toC(), rx.Policy.toC(),
@@ -517,9 +503,9 @@ func (c *Context) VaraHfControlDecode(p VaraHfParams, rx Rx, ws *Workspace) (Rou
 	runtime.KeepAlive(cst)
 	runtime.KeepAlive(wst)
 	if err := checkStatus(res.status); err != nil {
-		return Round{}, Result{}, err
+		return Round{}, SoftResult{}, err
 	}
-	return roundFromC(res.round), resultFromC(res.result), nil
+	return roundFromC(res.round), softResultFromC(res.result), nil
 }
 
 // VaraHfEncode encodes one incremental-redundancy transmission round.
@@ -566,6 +552,7 @@ func (c *Context) VaraHfEncode(
 }
 
 // VaraHfCombine combines a received round transactionally into state.
+// Set rx.OmitPolicy = true to pass a NULL policy (using the session policy pinned at NewVaraState).
 func (c *Context) VaraHfCombine(state *VaraState, round Round, rx Rx, ws *Workspace) error {
 	if c == nil || c.state == nil || state == nil || state.state == nil || ws == nil || ws.state == nil {
 		return ErrBadState
@@ -599,8 +586,12 @@ func (c *Context) VaraHfCombine(state *VaraState, round Round, rx Rx, ws *Worksp
 	if err := wst.ensureOpenLocked(); err != nil {
 		return err
 	}
+	var omit C.int
+	if rx.OmitPolicy {
+		omit = 1
+	}
 	err = checkStatus(C.bobcat_go_vara_hf_combine(
-		cst.raw, vst.handle, round.toC(), rx.Policy.toC(),
+		cst.raw, vst.handle, round.toC(), omit, rx.Policy.toC(),
 		dataPtr, dataCount, dataWidth,
 		refPtr, refCount, refWidth,
 		wst.ptr, wst.bytes,
@@ -614,33 +605,33 @@ func (c *Context) VaraHfCombine(state *VaraState, round Round, rx Rx, ws *Worksp
 }
 
 // VaraHfDecode attempts verified decoding of accumulated incremental-redundancy state.
-func (c *Context) VaraHfDecode(state *VaraState, ws *Workspace, data []byte) (Result, error) {
+func (c *Context) VaraHfDecode(state *VaraState, ws *Workspace, data []byte) (SoftResult, error) {
 	if c == nil || c.state == nil || state == nil || state.state == nil || ws == nil || ws.state == nil {
-		return Result{}, ErrBadState
+		return SoftResult{}, ErrBadState
 	}
 	if len(data) == 0 {
-		return Result{}, ErrBufferTooSmall
+		return SoftResult{}, ErrBufferTooSmall
 	}
 	cst := c.state
 	cst.mu.RLock()
 	defer cst.mu.RUnlock()
 	defer runtime.KeepAlive(cst)
 	if err := cst.ensureOpenRLocked(); err != nil {
-		return Result{}, err
+		return SoftResult{}, err
 	}
 	vst := state.state
 	vst.mu.Lock()
 	defer vst.mu.Unlock()
 	defer runtime.KeepAlive(vst)
 	if err := vst.ensureOpenLocked(); err != nil {
-		return Result{}, err
+		return SoftResult{}, err
 	}
 	wst := ws.state
 	wst.mu.Lock()
 	defer wst.mu.Unlock()
 	defer runtime.KeepAlive(wst)
 	if err := wst.ensureOpenLocked(); err != nil {
-		return Result{}, err
+		return SoftResult{}, err
 	}
 	outPtr, outBytes := byteSliceRaw(data)
 	res := C.bobcat_go_vara_hf_decode(
@@ -651,9 +642,9 @@ func (c *Context) VaraHfDecode(state *VaraState, ws *Workspace, data []byte) (Re
 	runtime.KeepAlive(vst)
 	runtime.KeepAlive(wst)
 	if err := checkStatus(res.status); err != nil {
-		return Result{}, err
+		return SoftResult{}, err
 	}
-	return resultFromC(res.result), nil
+	return softResultFromC(res.result), nil
 }
 
 // VaraHfAck emits a verified ACK frame tied to an independent trusted payload reference.
@@ -717,37 +708,37 @@ func (c *Context) AdsbDecode(
 	sumsQ12 []int16,
 	ws *Workspace,
 	frame []byte,
-) (Result, error) {
+) (SoftResult, error) {
 	if c == nil || c.state == nil || ws == nil || ws.state == nil {
-		return Result{}, ErrBadState
+		return SoftResult{}, ErrBadState
 	}
 	dataPtr, dataCount, dataWidth, err := rx.Data.raw()
 	if err != nil || dataCount == 0 {
-		return Result{}, ErrInvalidArg
+		return SoftResult{}, ErrInvalidArg
 	}
 	refPtr, refCount, refWidth, err := rx.Reference.raw()
 	if err != nil {
-		return Result{}, ErrInvalidArg
+		return SoftResult{}, ErrInvalidArg
 	}
 	if len(sumsQ12) == 0 {
-		return Result{}, ErrInvalidArg
+		return SoftResult{}, ErrInvalidArg
 	}
 	if len(frame) == 0 {
-		return Result{}, ErrBufferTooSmall
+		return SoftResult{}, ErrBufferTooSmall
 	}
 	cst := c.state
 	cst.mu.RLock()
 	defer cst.mu.RUnlock()
 	defer runtime.KeepAlive(cst)
 	if err := cst.ensureOpenRLocked(); err != nil {
-		return Result{}, err
+		return SoftResult{}, err
 	}
 	wst := ws.state
 	wst.mu.Lock()
 	defer wst.mu.Unlock()
 	defer runtime.KeepAlive(wst)
 	if err := wst.ensureOpenLocked(); err != nil {
-		return Result{}, err
+		return SoftResult{}, err
 	}
 	sumsPtr, sumsBytes := int16SliceRaw(sumsQ12)
 	outPtr, outBytes := byteSliceRaw(frame)
@@ -765,9 +756,9 @@ func (c *Context) AdsbDecode(
 	runtime.KeepAlive(cst)
 	runtime.KeepAlive(wst)
 	if err := checkStatus(res.status); err != nil {
-		return Result{}, err
+		return SoftResult{}, err
 	}
-	return resultFromC(res.result), nil
+	return softResultFromC(res.result), nil
 }
 
 // BleWorkspaceBytes returns the workspace size in bytes required for BLE Coded PHY operations.
@@ -817,34 +808,34 @@ func (c *Context) BleEncode(p BleParams, pdu []byte, ws *Workspace, chips []byte
 }
 
 // BleDecode performs verified soft-decision BLE Coded PHY decoding.
-func (c *Context) BleDecode(p BleParams, rx Rx, ws *Workspace, pdu []byte) (Result, error) {
+func (c *Context) BleDecode(p BleParams, rx Rx, ws *Workspace, pdu []byte) (SoftResult, error) {
 	if c == nil || c.state == nil || ws == nil || ws.state == nil {
-		return Result{}, ErrBadState
+		return SoftResult{}, ErrBadState
 	}
 	dataPtr, dataCount, dataWidth, err := rx.Data.raw()
 	if err != nil || dataCount == 0 {
-		return Result{}, ErrInvalidArg
+		return SoftResult{}, ErrInvalidArg
 	}
 	refPtr, refCount, refWidth, err := rx.Reference.raw()
 	if err != nil {
-		return Result{}, ErrInvalidArg
+		return SoftResult{}, ErrInvalidArg
 	}
 	if len(pdu) == 0 {
-		return Result{}, ErrBufferTooSmall
+		return SoftResult{}, ErrBufferTooSmall
 	}
 	cst := c.state
 	cst.mu.RLock()
 	defer cst.mu.RUnlock()
 	defer runtime.KeepAlive(cst)
 	if err := cst.ensureOpenRLocked(); err != nil {
-		return Result{}, err
+		return SoftResult{}, err
 	}
 	wst := ws.state
 	wst.mu.Lock()
 	defer wst.mu.Unlock()
 	defer runtime.KeepAlive(wst)
 	if err := wst.ensureOpenLocked(); err != nil {
-		return Result{}, err
+		return SoftResult{}, err
 	}
 	outPtr, outBytes := byteSliceRaw(pdu)
 	res := C.bobcat_go_ble_decode(
@@ -859,9 +850,9 @@ func (c *Context) BleDecode(p BleParams, rx Rx, ws *Workspace, pdu []byte) (Resu
 	runtime.KeepAlive(cst)
 	runtime.KeepAlive(wst)
 	if err := checkStatus(res.status); err != nil {
-		return Result{}, err
+		return SoftResult{}, err
 	}
-	return resultFromC(res.result), nil
+	return softResultFromC(res.result), nil
 }
 
 // RfidWorkspaceBytes returns the workspace size in bytes required for RFID Gen2 decoding.
@@ -874,34 +865,34 @@ func RfidWorkspaceBytes(p RfidParams) (int, error) {
 }
 
 // RfidDecode performs verified soft-decision UHF RFID Gen2 EPC/Query decoding.
-func (c *Context) RfidDecode(p RfidParams, rx Rx, ws *Workspace, data []byte) (Result, error) {
+func (c *Context) RfidDecode(p RfidParams, rx Rx, ws *Workspace, data []byte) (SoftResult, error) {
 	if c == nil || c.state == nil || ws == nil || ws.state == nil {
-		return Result{}, ErrBadState
+		return SoftResult{}, ErrBadState
 	}
 	dataPtr, dataCount, dataWidth, err := rx.Data.raw()
 	if err != nil || dataCount == 0 {
-		return Result{}, ErrInvalidArg
+		return SoftResult{}, ErrInvalidArg
 	}
 	refPtr, refCount, refWidth, err := rx.Reference.raw()
 	if err != nil {
-		return Result{}, ErrInvalidArg
+		return SoftResult{}, ErrInvalidArg
 	}
 	if len(data) == 0 {
-		return Result{}, ErrBufferTooSmall
+		return SoftResult{}, ErrBufferTooSmall
 	}
 	cst := c.state
 	cst.mu.RLock()
 	defer cst.mu.RUnlock()
 	defer runtime.KeepAlive(cst)
 	if err := cst.ensureOpenRLocked(); err != nil {
-		return Result{}, err
+		return SoftResult{}, err
 	}
 	wst := ws.state
 	wst.mu.Lock()
 	defer wst.mu.Unlock()
 	defer runtime.KeepAlive(wst)
 	if err := wst.ensureOpenLocked(); err != nil {
-		return Result{}, err
+		return SoftResult{}, err
 	}
 	outPtr, outBytes := byteSliceRaw(data)
 	res := C.bobcat_go_rfid_decode(
@@ -916,13 +907,12 @@ func (c *Context) RfidDecode(p RfidParams, rx Rx, ws *Workspace, data []byte) (R
 	runtime.KeepAlive(cst)
 	runtime.KeepAlive(wst)
 	if err := checkStatus(res.status); err != nil {
-		return Result{}, err
+		return SoftResult{}, err
 	}
-	return resultFromC(res.result), nil
+	return softResultFromC(res.result), nil
 }
 
-
-// AdsbEncode generates Mode-S CRC-24 parity onto a 4-byte (56-bit DF11 -> 7 B) or 11-byte (112-bit DF17/DF18 -> 14 B) payload.
+// AdsbEncode generates Mode-S CRC-24 parity onto an 11-byte (112-bit DF17/DF18 -> 14 B) payload.
 func (c *Context) AdsbEncode(p AdsbParams, payload []byte, ws *Workspace, frame []byte) error {
 	if c == nil || c.state == nil || ws == nil || ws.state == nil {
 		return ErrBadState

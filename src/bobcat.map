@@ -5,8 +5,16 @@ BOBCAT_1.0 {
     bobcat_status_string;
     bobcat_isa_name;
     bobcat_detected_isa;
-    bobcat_context_init;
+    bobcat_context_init_abi;
     bobcat_workspace_alignment;
+    bobcat_workspace_soft_diag;
+    bobcat_workspace_hard_diag;
+    bobcat_plan_storage_bytes;
+    bobcat_plan_init;
+    bobcat_plan_geometry;
+    bobcat_plan_encode;
+    bobcat_plan_decode;
+    bobcat_plan_decode_soft;
     bobcat_verify_policy_init;
     bobcat_quantize;
     bobcat_llr_accumulate;
@@ -17,9 +25,6 @@ BOBCAT_1.0 {
     bobcat_rs1b_encode;
     bobcat_rs1b_decode;
     bobcat_rs1b_decode_soft;
-    bobcat_qr_header_workspace_bytes;
-    bobcat_qr_header_encode;
-    bobcat_qr_header_decode_soft;
     bobcat_golay_short_workspace_bytes;
     bobcat_golay_short_encode;
     bobcat_golay_short_decode;
@@ -28,7 +33,6 @@ BOBCAT_1.0 {
     bobcat_viterbi_wava_workspace_bytes;
     bobcat_viterbi_wava_encode;
     bobcat_viterbi_wava_decode;
-    bobcat_viterbi_wava_decode_ccsds;
     bobcat_mlse_workspace_bytes;
     bobcat_mlse_decode;
     bobcat_osd_workspace_bytes;

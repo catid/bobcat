@@ -5,6 +5,7 @@
  */
 
 #include "bobcat/bobcat.h"
+#include "verify/cell_registry.hpp"
 #include "golay/internal.hpp"
 #include "golay/kernels.hpp"
 #include "../verify/prng_sha256.hpp"
@@ -87,8 +88,6 @@ static bool run_h1_sanity(
         return false;
     }
     bobcat_golay_short_params_t p{};
-    p.struct_bytes = sizeof(p);
-    p.abi_version = BOBCAT_ABI_VERSION;
     p.profile = cell.profile;
     p.algorithm = cell.algorithm;
     p.uap = cell.uap;
@@ -119,13 +118,14 @@ static bool run_h1_sanity(
 
         bobcat::test_util::sample_awgn_q12(rng, cw, geom.obs_bits, 2.5, sigma_sig, data_q12);
         bobcat::test_util::sample_awgn_q12(rng, zero_ref, kRefCount, 2.5, sigma_sig, ref_q12);
-        if (bobcat_quantize(ctx, &pol, { data_q12, geom.obs_bits * 2u }, 16u, { data_q8, geom.obs_bits * 2u }) != BOBCAT_OK ||
-            bobcat_quantize(ctx, &pol, { ref_q12, kRefCount * 2u }, 16u, { ref_q8, kRefCount * 2u }) != BOBCAT_OK) {
+        const bobcat_channel_model_t ch_sig{ (pol.tail_mode == BOBCAT_TAIL_CELL) ? bobcat::verify::matched_sigma2_q20(pol.es_n0_q20) : 524288u };
+        if (bobcat_quantize(ctx, &ch_sig, { data_q12, geom.obs_bits * 2u }, 16u, { data_q8, geom.obs_bits * 2u }) != BOBCAT_OK ||
+            bobcat_quantize(ctx, &ch_sig, { ref_q12, kRefCount * 2u }, 16u, { ref_q8, kRefCount * 2u }) != BOBCAT_OK) {
             return false;
         }
-        bobcat_rx_t rx = { &pol, { data_q8, geom.obs_bits, 16u, 0u }, { ref_q8, kRefCount, 16u, 0u } };
+        bobcat_rx_t rx = { &pol, { data_q8, geom.obs_bits, 16u }, { ref_q8, kRefCount, 16u } };
         uint8_t out_d[8]{};
-        bobcat_result_t rep{};
+        bobcat_soft_result_t rep{};
         if (bobcat_golay_short_decode_soft(ctx, &p, &rx, ws, { out_d, geom.data_bytes }, &rep) == BOBCAT_OK &&
             rep.verify.accepted == 1u &&
             std::memcmp(out_d, d_in, geom.data_bytes) == 0) {
@@ -142,10 +142,10 @@ int main() {
     gtbl.init(std::sqrt(0.5));
 
     bobcat_context_t ctx{};
-    CHECK(bobcat_context_init(&ctx, sizeof(ctx), BOBCAT_ISA_AUTO, 0u) == BOBCAT_OK);
+    CHECK(bobcat_context_init(&ctx, BOBCAT_ISA_AUTO, 0u) == BOBCAT_OK);
 
     bobcat_verify_policy_t pol{};
-    CHECK(bobcat_verify_policy_init(&pol, sizeof(pol)) == BOBCAT_OK);
+    CHECK(bobcat_verify_policy_init(&pol) == BOBCAT_OK);
     pol.fa_bits = 20u;
     pol.odds_bits = 4u;
     pol.looks = 1u;
@@ -172,8 +172,6 @@ int main() {
         bobcat::golay::ProfileGeometry geom{};
         CHECK(bobcat::golay::get_profile_geometry(cell.profile, &geom));
         bobcat_golay_short_params_t p{};
-        p.struct_bytes = sizeof(p);
-        p.abi_version = BOBCAT_ABI_VERSION;
         p.profile = cell.profile;
         p.algorithm = cell.algorithm;
         p.uap = cell.uap;
@@ -201,7 +199,7 @@ int main() {
                 alignas(64) int16_t ref_q8[kRefCount];
 
                 uint8_t sink_data[8];
-                bobcat_result_t sink_rep;
+                bobcat_soft_result_t sink_rep;
                 std::memset(sink_data, 0xA5, sizeof(sink_data));
                 std::memset(&sink_rep, 0x5A, sizeof(sink_rep));
 
@@ -218,13 +216,14 @@ int main() {
                     draw_pure_noise_q12(rng, gtbl, data_q12, geom.obs_bits);
                     draw_pure_noise_q12(rng, gtbl, ref_q12, kRefCount);
 
-                    if (bobcat_quantize(&ctx, &pol, { data_q12, geom.obs_bits * 2u }, 16u, { data_q8, geom.obs_bits * 2u }) != BOBCAT_OK ||
-                        bobcat_quantize(&ctx, &pol, { ref_q12, kRefCount * 2u }, 16u, { ref_q8, kRefCount * 2u }) != BOBCAT_OK) {
+                    const bobcat_channel_model_t ch_h0{ (pol.tail_mode == BOBCAT_TAIL_CELL) ? bobcat::verify::matched_sigma2_q20(pol.es_n0_q20) : 524288u };
+                    if (bobcat_quantize(&ctx, &ch_h0, { data_q12, geom.obs_bits * 2u }, 16u, { data_q8, geom.obs_bits * 2u }) != BOBCAT_OK ||
+                        bobcat_quantize(&ctx, &ch_h0, { ref_q12, kRefCount * 2u }, 16u, { ref_q8, kRefCount * 2u }) != BOBCAT_OK) {
                         ++l_err;
                         continue;
                     }
 
-                    bobcat_rx_t rx = { &pol, { data_q8, geom.obs_bits, 16u, 0u }, { ref_q8, kRefCount, 16u, 0u } };
+                    bobcat_rx_t rx = { &pol, { data_q8, geom.obs_bits, 16u }, { ref_q8, kRefCount, 16u } };
                     const bobcat_status_t st = bobcat_golay_short_decode_soft(
                         &ctx, &p, &rx, ws, { sink_data, sizeof(sink_data) }, &sink_rep);
 

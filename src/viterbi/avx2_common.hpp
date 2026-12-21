@@ -7,6 +7,7 @@
 #ifndef BOBCAT_VITERBI_AVX2_COMMON_HPP
 #define BOBCAT_VITERBI_AVX2_COMMON_HPP
 
+#include <string.h>
 #include <immintrin.h>
 #include "viterbi/kernels_common.hpp"
 
@@ -218,7 +219,7 @@ static inline int64_t conv_acs_avx2(
     return total_norm;
 }
 
-static inline void circular_wava4_avx2(
+static inline uint32_t circular_wava4_avx2(
     const int32_t *step_bm4,
     uint32_t total_steps,
     uint32_t num_states,
@@ -264,7 +265,7 @@ static inline void circular_wava4_avx2(
             }
         }
         _mm256_storeu_si256(reinterpret_cast<__m256i *>(metric_a), v_cur);
-        return;
+        return 0u;
     }
 
     if (num_states == 256u) {
@@ -364,7 +365,7 @@ static inline void circular_wava4_avx2(
                 const __m128i v8 = _mm_loadu_si128(reinterpret_cast<const __m128i *>(cur16 + s));
                 _mm256_storeu_si256(reinterpret_cast<__m256i *>(metric_a + s), _mm256_cvtepu16_epi32(v8));
             }
-            return;
+            return 0u;
         }
     }
 
@@ -446,6 +447,7 @@ static inline void circular_wava4_avx2(
                                 _mm256_loadu_si256(reinterpret_cast<const __m256i *>(cur + s)));
         }
     }
+    return 0u;
 }
 
 static inline int64_t line_acs_avx2(
@@ -503,7 +505,7 @@ static inline int64_t line_acs_avx2(
 
                 const __m128i w8 = _mm_shuffle_epi8(_mm_unpacklo_epi64(w32_0, w32_1), v_pack4);
                 const int32_t w4 = _mm_cvtsi128_si32(w8);
-                __builtin_memcpy(win_out + static_cast<size_t>(t) * 2u, &w4, 4u);
+                memcpy(win_out + static_cast<size_t>(t) * 2u, &w4, 4u);
 
                 // Critical path: advance cur by 2 steps in 4 cycles
                 const __m128i cand2 = _mm_add_epi32(cur_pair, e2);
@@ -521,7 +523,7 @@ static inline int64_t line_acs_avx2(
                 cur = _mm_min_epi32(ct0, ct0_hi);
                 const __m128i w8 = _mm_shuffle_epi8(w32_0, v_pack4);
                 const uint16_t w2 = static_cast<uint16_t>(_mm_cvtsi128_si32(w8));
-                __builtin_memcpy(win_out + static_cast<size_t>(t) * 2u, &w2, 2u);
+                memcpy(win_out + static_cast<size_t>(t) * 2u, &w2, 2u);
             }
             const __m128i m1 = _mm_min_epi32(cur, _mm_shuffle_epi32(cur, _MM_SHUFFLE(0, 1, 0, 1)));
             const int32_t smin = _mm_cvtsi128_si32(m1);
@@ -557,7 +559,7 @@ static inline int64_t line_acs_avx2(
 
             const __m128i w8 = _mm_shuffle_epi8(_mm_sub_epi8(_mm_and_si128(eq, v_two8), gt), v_pack4);
             const int32_t w4 = _mm_cvtsi128_si32(w8);
-            __builtin_memcpy(win_out + static_cast<size_t>(t) * 4u, &w4, 4u);
+            memcpy(win_out + static_cast<size_t>(t) * 4u, &w4, 4u);
         }
 
         (void)v_two32;
@@ -636,7 +638,7 @@ static inline int64_t line_acs_avx2(
                 const __m128i d8  = _mm_packs_epi16(d16, d16);
                 const __m128i cl8 = _mm_min_epi8(_mm_max_epi8(d8, v_neg1_8), v_pos1_8);
                 const int32_t w4  = _mm_cvtsi128_si32(_mm_shuffle_epi8(v_lut021, _mm_add_epi8(cl8, v_pos1_8)));
-                __builtin_memcpy(win_out + static_cast<size_t>(t) * 4u, &w4, 4u);
+                memcpy(win_out + static_cast<size_t>(t) * 4u, &w4, 4u);
             }
             const __m128i m1 = _mm_min_epi32(cur, _mm_shuffle_epi32(cur, _MM_SHUFFLE(1, 0, 3, 2)));
             const __m128i m2 = _mm_min_epi32(m1, _mm_shuffle_epi32(m1, _MM_SHUFFLE(2, 3, 0, 1)));

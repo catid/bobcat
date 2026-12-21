@@ -56,13 +56,13 @@ static void *noise_worker(void *arg_ptr) {
     const uint64_t end = (job->total_trials * (wc->tid + 1u)) / job->num_threads;
 
     bobcat_context_t ctx{};
-    if (bobcat_context_init(&ctx, sizeof(ctx), BOBCAT_ISA_AUTO, 0u) != BOBCAT_OK) {
+    if (bobcat_context_init(&ctx, BOBCAT_ISA_AUTO, 0u) != BOBCAT_OK) {
         job->worker_errors.fetch_add(1u);
         return nullptr;
     }
 
     bobcat_verify_policy_t pol{};
-    if (bobcat_verify_policy_init(&pol, sizeof(pol)) != BOBCAT_OK) {
+    if (bobcat_verify_policy_init(&pol) != BOBCAT_OK) {
         job->worker_errors.fetch_add(1u);
         return nullptr;
     }
@@ -81,8 +81,6 @@ static void *noise_worker(void *arg_ptr) {
     }
 
     bobcat_vara_hf_params_t p{};
-    p.struct_bytes = sizeof(p);
-    p.abi_version = BOBCAT_ABI_VERSION;
     p.k = 128u;
     p.rate = BOBCAT_RATE_7_8;
     p.control = BOBCAT_CONTROL_WAVA;
@@ -93,7 +91,7 @@ static void *noise_worker(void *arg_ptr) {
     bobcat_vara_hf_params_t p_foreign = p;
     p_foreign.session = 0x9999u;
     p_foreign.sequence = 0x7777u;
-    bobcat_round_t rnd_foreign = { BOBCAT_HF_DATA, 0u, 0u, 0u, 0x9999u, 0x7777u, 128u, BOBCAT_RATE_7_8 };
+    bobcat_round_t rnd_foreign = { BOBCAT_HF_DATA, 0u, 0u, 0x9999u, 0x7777u, 128u, BOBCAT_RATE_7_8 };
     uint8_t foreign_ctrl[16] = {};
     if (bobcat_vara_hf_control_encode(&ctx, &p_foreign, &rnd_foreign, { ws_mem, 2097152u }, { foreign_ctrl, 16u }) != BOBCAT_OK) {
         free(ws_mem);
@@ -107,7 +105,7 @@ static void *noise_worker(void *arg_ptr) {
     int8_t data_w8[160];
     int8_t ref_w8[128];
     bobcat_round_t dec_rnd{};
-    bobcat_result_t rep{};
+    bobcat_soft_result_t rep{};
     const uint8_t trusted6[6] = { 0x12, 0x34, 0x56, 0x78, 0x9A, 0xBC };
 
     for (uint64_t t = base; t < end; ++t) {
@@ -148,7 +146,7 @@ static void *noise_worker(void *arg_ptr) {
         p.control = ((t & 31ULL) == 0ULL) ? BOBCAT_CONTROL_EBCH : BOBCAT_CONTROL_WAVA;
         pol.looks = (p.control == BOBCAT_CONTROL_EBCH) ? 2u : 1u;
 
-        bobcat_rx_t rx_ctrl = { &pol, { data_w8, 128u, 8u, 0u }, { ref_w8, 128u, 8u, 0u } };
+        bobcat_rx_t rx_ctrl = { &pol, { data_w8, 128u, 8u }, { ref_w8, 128u, 8u } };
         bobcat_status_t cst = bobcat_vara_hf_control_decode(&ctx, &p, &rx_ctrl, { ws_mem, 2097152u }, &dec_rnd, &rep);
         if (cst == BOBCAT_OK) {
             job->false_ctrl_accepts.fetch_add(1u);
@@ -157,9 +155,9 @@ static void *noise_worker(void *arg_ptr) {
         if ((t & 15ULL) == 0ULL && !foreign_mode) {
             pol.looks = 40u;
             bobcat_vara_state_t *vs = nullptr;
-            if (bobcat_vara_hf_init(&ctx, &p, { st_mem, 4608u }, &vs) == BOBCAT_OK) {
-                bobcat_round_t r0 = { BOBCAT_HF_DATA, 0u, 0u, 0u, p.session, p.sequence, 128u, BOBCAT_RATE_7_8 };
-                bobcat_rx_t rx_d = { &pol, { data_w8, 147u, 8u, 0u }, { ref_w8, 128u, 8u, 0u } };
+            if (bobcat_vara_hf_init(&ctx, &p, &pol, { st_mem, 4608u }, &vs) == BOBCAT_OK) {
+                bobcat_round_t r0 = { BOBCAT_HF_DATA, 0u, 0u, p.session, p.sequence, 128u, BOBCAT_RATE_7_8 };
+                bobcat_rx_t rx_d = { &pol, { data_w8, 147u, 8u }, { ref_w8, 128u, 8u } };
                 if (bobcat_vara_hf_combine(&ctx, vs, &r0, &rx_d, { ws_mem, 2097152u }) == BOBCAT_OK) {
                     uint8_t out6[6] = {};
                     if (bobcat_vara_hf_decode(&ctx, vs, { ws_mem, 2097152u }, { out6, 6u }, &rep) == BOBCAT_OK) {
@@ -233,9 +231,9 @@ int main(int argc, char **argv) {
     // Deterministic wrong-ACK safety test on actual valid signal with intentionally mismatched reference
     {
         bobcat_context_t ctx{};
-        CHECK(bobcat_context_init(&ctx, sizeof(ctx), BOBCAT_ISA_AUTO, 0u) == BOBCAT_OK);
+        CHECK(bobcat_context_init(&ctx, BOBCAT_ISA_AUTO, 0u) == BOBCAT_OK);
         bobcat_verify_policy_t pol{};
-        CHECK(bobcat_verify_policy_init(&pol, sizeof(pol)) == BOBCAT_OK);
+        CHECK(bobcat_verify_policy_init(&pol) == BOBCAT_OK);
         pol.fa_bits = 24u;
         pol.odds_bits = 20u;
         pol.looks = 40u;
@@ -244,9 +242,9 @@ int main(int argc, char **argv) {
         CHECK(posix_memalign(&ws_mem, 64u, 2097152u) == 0);
         CHECK(posix_memalign(&st_mem, 64u, 4608u) == 0);
 
-        bobcat_vara_hf_params_t p = { sizeof(p), BOBCAT_ABI_VERSION, 128u, BOBCAT_RATE_1_2, BOBCAT_CONTROL_WAVA, 0x1122u, 0x3344u, 0u };
+        bobcat_vara_hf_params_t p = { 128u, BOBCAT_RATE_1_2, BOBCAT_CONTROL_WAVA, 0x1122u, 0x3344u };
         const uint8_t true_pay[6] = { 0xDE, 0xAD, 0xBE, 0xEF, 0xCA, 0xFE };
-        bobcat_round_t r0 = { BOBCAT_HF_DATA, 0u, 0u, 0u, p.session, p.sequence, 128u, BOBCAT_RATE_1_2 };
+        bobcat_round_t r0 = { BOBCAT_HF_DATA, 0u, 0u, p.session, p.sequence, 128u, BOBCAT_RATE_1_2 };
         uint8_t tx[32] = {};
         CHECK(bobcat_vara_hf_encode(&ctx, &p, &r0, { true_pay, 6u }, { ws_mem, 2097152u }, { tx, 32u }) == BOBCAT_OK);
 
@@ -255,8 +253,8 @@ int main(int argc, char **argv) {
         for (uint32_t i = 0u; i < 128u; ++i) ref_l[i] = 3000;
 
         bobcat_vara_state_t *vs = nullptr;
-        CHECK(bobcat_vara_hf_init(&ctx, &p, { st_mem, 4608u }, &vs) == BOBCAT_OK);
-        bobcat_rx_t rx = { &pol, { llrs, 256u, 16u, 0u }, { ref_l, 128u, 16u, 0u } };
+        CHECK(bobcat_vara_hf_init(&ctx, &p, &pol, { st_mem, 4608u }, &vs) == BOBCAT_OK);
+        bobcat_rx_t rx = { &pol, { llrs, 256u, 16u }, { ref_l, 128u, 16u } };
         CHECK(bobcat_vara_hf_combine(&ctx, vs, &r0, &rx, { ws_mem, 2097152u }) == BOBCAT_OK);
 
         // Test all 48 single-bit perturbations of trusted_payload -> 0 wrong ACKs!

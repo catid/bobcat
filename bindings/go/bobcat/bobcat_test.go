@@ -76,15 +76,16 @@ func TestVersionISAContextAndQuantizeKAT(t *testing.T) {
 
 	// Exact M0 quantizer KAT fixtures from tests/test_c99_abi.c
 	pol := bobcat.NewVerifyPolicy()
-	if pol.LLRScaleQ16 != 65536 || pol.Sigma2Q20 != 524288 || pol.EsN0Q20 != 1048576 || pol.FaBits != 20 {
-		t.Fatalf("unexpected default VerifyPolicy: %+v", pol)
+	ch := bobcat.NewChannelModel()
+	if pol.LLRScaleQ16 != 65536 || ch.Sigma2Q20 != 524288 || pol.EsN0Q20 != 0 || pol.FaBits != 20 {
+		t.Fatalf("unexpected default VerifyPolicy/ChannelModel: %+v / %+v", pol, ch)
 	}
 	q12In := []int16{0, 256, 4096, -4096, 32767, -32768}
 	expW8 := []int8{0, 3, 46, -46, 127, -127}
 	expW16 := []int16{0, 92, 1477, -1477, 11818, -11819}
 
 	gotW8 := make([]int8, len(q12In))
-	if err := ctx.QuantizeInt8(pol, q12In, gotW8); err != nil {
+	if err := ctx.QuantizeInt8(ch, q12In, gotW8); err != nil {
 		t.Fatal(err)
 	}
 	for i := range expW8 {
@@ -94,7 +95,7 @@ func TestVersionISAContextAndQuantizeKAT(t *testing.T) {
 	}
 
 	gotW16 := make([]int16, len(q12In))
-	if err := ctx.QuantizeInt16(pol, q12In, gotW16); err != nil {
+	if err := ctx.QuantizeInt16(ch, q12In, gotW16); err != nil {
 		t.Fatal(err)
 	}
 	for i := range expW16 {
@@ -233,7 +234,7 @@ func TestRs1bAndQrHeaderRoundtrip(t *testing.T) {
 		}
 	}
 	decOut := make([]byte, 4*26)
-	reps := make([]bobcat.Result, 4)
+	reps := make([]bobcat.HardResult, 4)
 	if err := ctx.Rs1bDecode(p, 4, rxBytes, nil, ws, decOut, reps); err != nil {
 		t.Fatal(err)
 	}
@@ -268,9 +269,9 @@ func TestRs1bAndQrHeaderRoundtrip(t *testing.T) {
 		t.Fatalf("RS(26,9) soft decode mismatch: rep=%+v", softRep[0])
 	}
 
-	// QR Format header (value 0 -> masked 15-bit codeword 0x5412, 2 copies)
-	qp := bobcat.QrHeaderParams{Profile: bobcat.QrFormat, Copies: 2}
-	qWS, err := bobcat.QrHeaderWorkspaceBytes(qp)
+	// QR Format header via unified GolayShort (value 0 -> masked 15-bit codeword 0x5412, 2 copies)
+	qp := bobcat.GolayShortParams{Profile: bobcat.ShortQrFormat, Algorithm: bobcat.ShortML, Copies: 2}
+	qWS, err := bobcat.GolayShortWorkspaceBytes(qp)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -291,12 +292,13 @@ func TestRs1bAndQrHeaderRoundtrip(t *testing.T) {
 	}
 	qLLR[2] = -qLLR[2] / 12
 	qLLR[24] = -qLLR[24] / 12
-	val, qRep, err := ctx.QrHeaderDecodeSoft(qp, bobcat.Rx{Policy: pol, Data: bobcat.LLRInt16(qLLR)}, ws)
+	qOut := []byte{0xFF}
+	qRep, err := ctx.GolayShortDecodeSoft(qp, bobcat.Rx{Policy: pol, Data: bobcat.LLRInt16(qLLR)}, ws, qOut)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if val != 0 || !qRep.Verify.Accepted {
-		t.Fatalf("QrHeaderDecodeSoft got val=%d rep=%+v", val, qRep)
+	if qOut[0] != 0 || !qRep.Verify.Accepted {
+		t.Fatalf("GolayShortDecodeSoft(ShortQrFormat,Copies=2) got out=%x rep=%+v", qOut, qRep)
 	}
 }
 
@@ -577,7 +579,7 @@ func TestVTCNonMutationTruncatedSlicesAndNegativePaths(t *testing.T) {
 	}
 
 	// Quantize truncated destination
-	if err := ctx.QuantizeInt16(pol, []int16{100, 200, 300}, make([]int16, 2)); !errors.Is(err, bobcat.ErrBufferTooSmall) {
+	if err := ctx.QuantizeInt16(bobcat.NewChannelModel(), []int16{100, 200, 300}, make([]int16, 2)); !errors.Is(err, bobcat.ErrBufferTooSmall) {
 		t.Fatalf("expected ErrBufferTooSmall on truncated QuantizeInt16, got %v", err)
 	}
 
@@ -585,9 +587,11 @@ func TestVTCNonMutationTruncatedSlicesAndNegativePaths(t *testing.T) {
 	var zeroCtx bobcat.Context
 	var zeroWS bobcat.Workspace
 	var zeroVara bobcat.VaraState
+	var zeroPlan bobcat.Plan
 	zeroCtx.Close()
 	zeroWS.Close()
 	zeroVara.Close()
+	zeroPlan.Close()
 	if err := zeroCtx.Rs1bEncode(rsP, 1, make([]byte, 9), ws, rsOut); !errors.Is(err, bobcat.ErrBadState) {
 		t.Fatalf("expected ErrBadState for zero Context, got %v", err)
 	}
@@ -730,22 +734,22 @@ func TestM3DeferredAPIsAndExperimentalOptIn(t *testing.T) {
 	if err := ctx.VaraHfEncode(vp, rnd1, varaPay, ws, rv1Tx); err != nil {
 		t.Fatalf("VaraHfEncode RV1 failed: %v", err)
 	}
-	vState, err := bobcat.NewVaraState(ctx, vp)
-	if err != nil {
-		t.Fatalf("NewVaraState failed: %v", err)
-	}
-	defer vState.Close()
 	varaPol := bobcat.NewVerifyPolicy()
 	varaPol.FaBits = 24
 	varaPol.OddsBits = 20
 	varaPol.Looks = 40
+	vState, err := bobcat.NewVaraState(ctx, vp, varaPol)
+	if err != nil {
+		t.Fatalf("NewVaraState failed: %v", err)
+	}
+	defer vState.Close()
 	rv0LLRs := encodeBitsToLLR16(rv0Tx, 147, 2048)
 	rv1LLRs := encodeBitsToLLR16(rv1Tx, 56, 2048)
 	if err := ctx.VaraHfCombine(vState, rnd0, bobcat.Rx{Policy: varaPol, Data: bobcat.LLRInt16(rv0LLRs), Reference: bobcat.LLRInt16(varaRef)}, ws); err != nil {
 		t.Fatalf("VaraHfCombine RV0 failed: %v", err)
 	}
-	if err := ctx.VaraHfCombine(vState, rnd1, bobcat.Rx{Policy: varaPol, Data: bobcat.LLRInt16(rv1LLRs), Reference: bobcat.LLRInt16(varaRef)}, ws); err != nil {
-		t.Fatalf("VaraHfCombine RV1 failed: %v", err)
+	if err := ctx.VaraHfCombine(vState, rnd1, bobcat.Rx{OmitPolicy: true, Data: bobcat.LLRInt16(rv1LLRs), Reference: bobcat.LLRInt16(varaRef)}, ws); err != nil {
+		t.Fatalf("VaraHfCombine RV1 (OmitPolicy) failed: %v", err)
 	}
 	varaDec := []byte{0xAA, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA}
 	vRep, err := ctx.VaraHfDecode(vState, ws, varaDec)
@@ -1015,8 +1019,8 @@ func TestConcurrentCloseAndValueCopySafety(t *testing.T) {
 
 
 func TestRs1bDecodeSoftMultiWordAndTC63IgnoreFiller(t *testing.T) {
-	if bobcat.TC63IgnoreFiller != 1 {
-		t.Fatalf("TC63IgnoreFiller = %d, want 1", bobcat.TC63IgnoreFiller)
+	if bobcat.TC63IgnoreFiller != 4 || bobcat.ShortFlagTC63IgnoreFiller != 4 {
+		t.Fatalf("TC63IgnoreFiller = %d / %d, want 4", bobcat.TC63IgnoreFiller, bobcat.ShortFlagTC63IgnoreFiller)
 	}
 
 	ctx, err := bobcat.NewContext(bobcat.ISAAuto, 0)
@@ -1098,16 +1102,16 @@ func TestRs1bDecodeSoftMultiWordAndTC63IgnoreFiller(t *testing.T) {
 		}
 	}
 
-	// 2. BC-P2-06: TC63 strict (UAP=0) vs ignore-filler (UAP=TC63IgnoreFiller) hard & soft parity
+	// 2. BC-P2-06: TC63 strict (Flags=0) vs ignore-filler (Flags=ShortFlagTC63IgnoreFiller) hard & soft parity
 	strictP := bobcat.GolayShortParams{
 		Profile:   bobcat.ShortTc63,
 		Algorithm: bobcat.ShortML,
-		UAP:       0,
+		Flags:     0,
 	}
 	ignoreP := bobcat.GolayShortParams{
 		Profile:   bobcat.ShortTc63,
 		Algorithm: bobcat.ShortML,
-		UAP:       bobcat.TC63IgnoreFiller,
+		Flags:     bobcat.ShortFlagTC63IgnoreFiller,
 	}
 	tcWS, err := bobcat.GolayShortWorkspaceBytes(strictP)
 	if err != nil {
@@ -1398,10 +1402,10 @@ func TestOpticalShortBatchLlrStackerAndSymmetryEncoders(t *testing.T) {
 		t.Fatalf("unexpected batch result: out=%x brep=%+v look=%+v", out, brep, lookReps[win])
 	}
 
-	// 3. QrHeaderEncode, AdsbEncode, RfidEncode round-trip
-	qp := bobcat.QrHeaderParams{Profile: bobcat.QrVersion, Copies: 2}
+	// 3. Unified ShortQrVersion (Copies=2), AdsbEncode, RfidEncode round-trip
+	qp := bobcat.GolayShortParams{Profile: bobcat.ShortQrVersion, Algorithm: bobcat.ShortML, Copies: 2}
 	qcw := make([]byte, 5)
-	if err := ctx.QrHeaderEncode(qp, 33, ws, qcw); err != nil {
+	if err := ctx.GolayShortEncode(qp, []byte{33 << 2}, ws, qcw); err != nil {
 		t.Fatal(err)
 	}
 	qllr := make([]int16, 36)
@@ -1419,9 +1423,10 @@ func TestOpticalShortBatchLlrStackerAndSymmetryEncoders(t *testing.T) {
 	qpol := bobcat.NewVerifyPolicy()
 	qpol.FaBits = 20
 	qpol.OddsBits = 6
-	qval, qrep, err := ctx.QrHeaderDecodeSoft(qp, bobcat.Rx{Policy: qpol, Data: bobcat.LLRInt16(qllr), Reference: bobcat.LLRInt16(ref16)}, ws)
-	if err != nil || !qrep.Verify.Accepted || qval != 33 {
-		t.Fatalf("QrHeader roundtrip failed: val=%d rep=%+v err=%v", qval, qrep, err)
+	qOut := make([]byte, 1)
+	qrep, err := ctx.GolayShortDecodeSoft(qp, bobcat.Rx{Policy: qpol, Data: bobcat.LLRInt16(qllr), Reference: bobcat.LLRInt16(ref16)}, ws, qOut)
+	if err != nil || !qrep.Verify.Accepted || (qOut[0]>>2) != 33 {
+		t.Fatalf("ShortQrVersion(Copies=2) roundtrip failed: out=%x rep=%+v err=%v", qOut, qrep, err)
 	}
 
 	ap := bobcat.AdsbParams{Flags: bobcat.FlagExperimentalADSB, KnownAddress: bobcat.NoIndex, BurstStart: bobcat.NoIndex}
@@ -1567,5 +1572,221 @@ func TestOpticalShortBatchLlrStackerAndSymmetryEncoders(t *testing.T) {
 	}
 	if _, err := ctx.ShortDecodeBatch(pM17Plain, bobcat.Rx{Policy: polF20, Data: bobcat.LLRInt16(sweep33), Reference: bobcat.LLRInt16(ref14Hi)}, 33, ws, m17Out, nil); !errors.Is(err, bobcat.ErrRejectedUnverified) {
 		t.Fatalf("expected ErrRejectedUnverified on non-power-of-two looks=33, got %v", err)
+	}
+}
+
+
+func TestWave4PlanDiagGrayChase2CcsdsAndDminTail(t *testing.T) {
+	ctx, err := bobcat.NewContext(bobcat.ISAAuto, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ctx.Close()
+
+	// 1. Precompiled Plan RS(26,9) batch=2 + RsGrayChase2 + len(reports) > words + HardDiag & SoftDiag
+	rsP := bobcat.Rs1bParams{
+		N:          26,
+		K:          9,
+		Polynomial: 0x11D,
+		FCR:        0,
+		Prim:       1,
+		Basis:      bobcat.BasisPoly,
+		SoftMode:   bobcat.RsGrayChase2,
+	}
+	rsPlan, err := ctx.NewPlanRs1b(rsP, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rsPlan.Close()
+	if g := rsPlan.Geometry(); g.Codec != bobcat.CodecRs1b || g.DataBytes != 18 || g.WireBytes != 52 || g.DecodedBytes() != 52 {
+		t.Fatalf("unexpected RS1B Plan geometry: %+v", g)
+	}
+	ws, err := rsPlan.NewWorkspace()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ws.Close()
+
+	msgs := make([]byte, 18)
+	for i := range msgs {
+		msgs[i] = byte(0x31 + i*11)
+	}
+	cws := make([]byte, 52)
+	if err := rsPlan.Encode(msgs, ws, cws); err != nil {
+		t.Fatal(err)
+	}
+
+	// len(reports) > words (B-11) leaves trailing reports[2] untouched
+	hardReps := make([]bobcat.HardResult, 3)
+	hardReps[2].Corrected = 777
+	hardOut := make([]byte, 52)
+	rxHard := append([]byte(nil), cws...)
+	erMask := make([]byte, 52)
+	rxHard[0] ^= 0xAA
+	rxHard[3] ^= 0x55
+	erMask[3] = 0xFF
+	if err := ctx.Rs1bDecode(rsP, 2, rxHard, erMask, ws, hardOut, hardReps); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(hardOut, cws) || hardReps[0].ErasedUsed != 1 || hardReps[2].Corrected != 777 {
+		t.Fatalf("Rs1bDecode oversized reports / ErasedUsed mismatch: %+v", hardReps)
+	}
+	if _, err := ws.HardDiag(nil); !errors.Is(err, bobcat.ErrBadState) {
+		t.Fatalf("expected HardDiag cleared after BOBCAT_OK, got %v", err)
+	}
+
+	// Uncorrectable word 1 -> HardDiag reports FailingWordIndex == 1, then BOBCAT_OK clears it
+	badHard := append([]byte(nil), cws...)
+	for e := 0; e < 9; e++ {
+		badHard[26+e*2] ^= byte(0x11 + e)
+	}
+	fillSentinel(hardOut, 0xCC)
+	if err := rsPlan.Decode(badHard, nil, ws, hardOut, hardReps); !errors.Is(err, bobcat.ErrUncorrectable) {
+		t.Fatalf("expected ErrUncorrectable on 9 byte errors, got %v", err)
+	}
+	if !allBytesEqual(hardOut, 0xCC) {
+		t.Fatalf("VTC violation on failed Plan.Decode")
+	}
+	diagH := make([]bobcat.HardResult, 2)
+	nH, err := ws.HardDiag(diagH)
+	if err != nil || nH != 2 || diagH[1].Status != bobcat.StatusUncorrectable || diagH[1].FailingWordIndex != 1 {
+		t.Fatalf("unexpected HardDiag: n=%d err=%v diag=%+v", nH, err, diagH)
+	}
+	if err := rsPlan.Decode(cws, nil, ws, hardOut, hardReps[:2]); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ws.HardDiag(nil); !errors.Is(err, bobcat.ErrBadState) {
+		t.Fatalf("expected HardDiag cleared after subsequent BOBCAT_OK, got %v", err)
+	}
+
+	// Soft Gray-Chase2 recovers 9 weak single-bit flips across 9 distinct bytes (> hard t=8)
+	llrs := encodeBitsToLLR16(cws, 52*8, 4096)
+	for w := 0; w < 2; w++ {
+		base := w * 26 * 8
+		for e := 0; e < 9; e++ {
+			pos := base + (e*2+1)*8 + (e % 5)
+			weak := int16(18 + e*4)
+			if llrs[pos] > 0 {
+				llrs[pos] = -weak
+			} else {
+				llrs[pos] = weak
+			}
+		}
+	}
+	pol := bobcat.NewVerifyPolicy()
+	pol.OddsBits = 8
+	pol.Looks = 2
+	softReps := make([]bobcat.SoftResult, 3)
+	softReps[2].Corrected = 999
+	softOut := make([]byte, 52)
+	if err := rsPlan.DecodeSoft(bobcat.Rx{Policy: pol, Data: bobcat.LLRInt16(llrs)}, nil, ws, softOut, softReps); err != nil {
+		t.Fatalf("Plan.DecodeSoft(RsGrayChase2) failed: %v", err)
+	}
+	if !bytes.Equal(softOut, cws) || !softReps[0].Verify.Accepted || !softReps[1].Verify.Accepted || softReps[2].Corrected != 999 {
+		t.Fatalf("RsGrayChase2 mismatch: reps=%+v", softReps)
+	}
+
+	// 2. Plan OSD with N=0, K=0 preset inference + OsdFlagDminTail + SoftDiag lifecycle
+	osdPlan, err := ctx.NewPlanOsd(bobcat.OsdParams{
+		Profile: bobcat.OsdEBCH128,
+		Order:   2,
+		Flags:   bobcat.OsdFlagDminTail,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer osdPlan.Close()
+	if err := ws.Ensure(osdPlan.Geometry().WorkspaceBytes); err != nil {
+		t.Fatal(err)
+	}
+	oMsg := []byte{0x12, 0x34, 0x56, 0x78, 0x9A, 0xBC, 0xDE, 0xF0}
+	oCW := make([]byte, 16)
+	if err := osdPlan.Encode(oMsg, ws, oCW); err != nil {
+		t.Fatal(err)
+	}
+	zero128 := make([]int16, 128)
+	oOut := make([]byte, 8)
+	fillSentinel(oOut, 0xDD)
+	pol1 := bobcat.NewVerifyPolicy()
+	pol1.OddsBits = 12
+	if _, err := osdPlan.DecodeSoftOne(bobcat.Rx{Policy: pol1, Data: bobcat.LLRInt16(zero128)}, nil, ws, oOut); !errors.Is(err, bobcat.ErrRejectedUnverified) {
+		t.Fatalf("expected ErrRejectedUnverified on zero OSD LLRs, got %v", err)
+	}
+	if !allBytesEqual(oOut, 0xDD) {
+		t.Fatalf("VTC violation on rejected Plan.DecodeSoftOne")
+	}
+	sDiag, err := ws.SoftDiag()
+	if err != nil || sDiag.Verify.Accepted {
+		t.Fatalf("expected rejected SoftDiag, got (%+v, %v)", sDiag, err)
+	}
+	oLLR := encodeBitsToLLR16(oCW, 128, 2560)
+	for _, pos := range []int{2, 19, 44, 71, 99, 121} {
+		if oLLR[pos] > 0 {
+			oLLR[pos] = -100
+		} else {
+			oLLR[pos] = 100
+		}
+	}
+	// Without Reference sync observations, OsdFlagDminTail enforces BOBCAT_CHECK_SYNC and rejects cleanly
+	if _, err := osdPlan.DecodeSoftOne(bobcat.Rx{Policy: pol1, Data: bobcat.LLRInt16(oLLR)}, nil, ws, oOut); !errors.Is(err, bobcat.ErrRejectedUnverified) {
+		t.Fatalf("expected ErrRejectedUnverified without Reference on OsdFlagDminTail, got %v", err)
+	}
+	oRef := make([]int16, 32)
+	for i := range oRef {
+		oRef[i] = 2560
+	}
+	oRep, err := osdPlan.DecodeSoftOne(bobcat.Rx{Policy: pol1, Data: bobcat.LLRInt16(oLLR), Reference: bobcat.LLRInt16(oRef)}, nil, ws, oOut)
+	if err != nil || !oRep.Verify.Accepted || !bytes.Equal(oOut, oMsg) {
+		t.Fatalf("OsdFlagDminTail decode failed: err=%v rep=%+v", err, oRep)
+	}
+	if _, err := ws.SoftDiag(); !errors.Is(err, bobcat.ErrBadState) {
+		t.Fatalf("expected SoftDiag cleared after BOBCAT_OK, got %v", err)
+	}
+
+	// 3. Unified TrellisCCSDSRS via Plan & ViterbiWavaDecode (interleave=1, 223 B payload -> 512 B coded)
+	ccsdsP := bobcat.ViterbiWavaParams{
+		Constraint:  7,
+		DataBits:    2040,
+		G0:          0x4F,
+		G1:          0x6D,
+		Invert:      2,
+		Termination: bobcat.ZeroTail,
+		Puncture:    1,
+		Period:      1,
+		List:        32,
+		Profile:     bobcat.TrellisCCSDSRS,
+		Interleave:  1,
+	}
+	ccsdsPlan, err := ctx.NewPlanViterbiWava(ccsdsP)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ccsdsPlan.Close()
+	if err := ws.Ensure(ccsdsPlan.Geometry().WorkspaceBytes); err != nil {
+		t.Fatal(err)
+	}
+	ccsdsMsg := make([]byte, 223)
+	for i := range ccsdsMsg {
+		ccsdsMsg[i] = byte((i*37 + 13) & 0xFF)
+	}
+	ccsdsCoded := make([]byte, ccsdsPlan.Geometry().WireBytes)
+	if err := ccsdsPlan.Encode(ccsdsMsg, ws, ccsdsCoded); err != nil {
+		t.Fatalf("CCSDS-RS Plan.Encode failed: %v", err)
+	}
+	ccsdsLLR := encodeBitsToLLR16(ccsdsCoded, ccsdsPlan.Geometry().WireBits, 2400)
+	ccsdsRef := make([]int16, 64)
+	for i := range ccsdsRef {
+		ccsdsRef[i] = 2400
+	}
+	ccsdsPol := bobcat.NewVerifyPolicy()
+	ccsdsPol.OddsBits = 8
+	ccsdsOut := make([]byte, 223)
+	cRep, err := ctx.ViterbiWavaDecode(ccsdsP, bobcat.Rx{
+		Policy:    ccsdsPol,
+		Data:      bobcat.LLRInt16(ccsdsLLR),
+		Reference: bobcat.LLRInt16(ccsdsRef),
+	}, ws, ccsdsOut)
+	if err != nil || !cRep.Verify.Accepted || !bytes.Equal(ccsdsOut, ccsdsMsg) {
+		t.Fatalf("unified ViterbiWavaDecode(TrellisCCSDSRS) failed: err=%v rep=%+v", err, cRep)
 	}
 }

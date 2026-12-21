@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: BSD-3-Clause
  */
 
+#include <string.h>
 #include <tmmintrin.h>
 #include "viterbi/kernels_common.hpp"
 
@@ -193,7 +194,7 @@ static int64_t conv_acs_forward_impl(
     return total_norm;
 }
 
-static void circular_acs_wava4_impl(
+static uint32_t circular_acs_wava4_impl(
     const int32_t *step_bm4,
     uint32_t total_steps,
     uint32_t num_states,
@@ -287,6 +288,7 @@ static void circular_acs_wava4_impl(
                              _mm_loadu_si128(reinterpret_cast<const __m128i *>(cur + s)));
         }
     }
+    return 0u;
 }
 
 static int64_t line_acs_forward_impl(
@@ -324,7 +326,7 @@ static int64_t line_acs_forward_impl(
                 _mm_and_si128(_mm_packs_epi16(pk16, pk16), v_one8),
                 _mm_and_si128(_mm_packs_epi16(eq16, eq16), _mm_set1_epi8(2)));
             const int32_t w4 = _mm_cvtsi128_si32(pk8);
-            __builtin_memcpy(win_out + static_cast<size_t>(t) * 4u, &w4, 4u);
+            memcpy(win_out + static_cast<size_t>(t) * 4u, &w4, 4u);
 
             const int32_t smin = sse2_hmin_epi32(best);
             if (smin > 0 && smin < kInfMetric) {

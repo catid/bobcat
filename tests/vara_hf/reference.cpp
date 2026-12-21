@@ -185,11 +185,9 @@ int main() {
     // 3. Check QRN oddness, monotonicity, [-4096, 4096] bound, and blanking (Theorem 56)
     {
         bobcat_context_t ctx{};
-        CHECK(bobcat_context_init(&ctx, sizeof(ctx), BOBCAT_ISA_SCALAR, 0u) == BOBCAT_OK);
+        CHECK(bobcat_context_init(&ctx, BOBCAT_ISA_SCALAR, 0u) == BOBCAT_OK);
 
         bobcat_qrn_params_t qp{};
-        qp.struct_bytes = sizeof(qp);
-        qp.abi_version = BOBCAT_ABI_VERSION;
         qp.symbols = 2u;
         qp.tones = 256u;
         qp.pilots = 9u;
@@ -251,14 +249,14 @@ int main() {
     // 4. Exact finite-sample P=9 QRN scale (1910338) & blanking-boundary vectors (P0-02)
     {
         bobcat_context_t ctx{};
-        CHECK(bobcat_context_init(&ctx, sizeof(ctx), BOBCAT_ISA_SCALAR, 0u) == BOBCAT_OK);
+        CHECK(bobcat_context_init(&ctx, BOBCAT_ISA_SCALAR, 0u) == BOBCAT_OK);
         const int16_t res9[9] = { 800, -800, 800, 800, -800, 800, 800, -800, 800 };
         const int16_t mat1[1] = { 1000 };
         uint32_t v = 0u;
         int16_t llr = -1;
 
         // Nominal 65536 -> 4 * 1165978 = 4663912 <= 81 * 65536 = 5308416 (unblanked, LLR = 2595)
-        bobcat_qrn_params_t qp{ sizeof(qp), BOBCAT_ABI_VERSION, 1u, 1u, 9u, 4096u, 65536u, 0u };
+        bobcat_qrn_params_t qp{ 1u, 1u, 9u, 4096u, 65536u };
         CHECK(bobcat_vara_hf_qrn(&ctx, &qp, { res9, sizeof(res9) }, { mat1, sizeof(mat1) },
                                  { &v, sizeof(v) }, { &llr, sizeof(llr) }) == BOBCAT_OK);
         CHECK(v == 1165978u && llr == 2595);

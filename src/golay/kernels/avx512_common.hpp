@@ -1,3 +1,4 @@
+#include "core/checked.hpp"
 /*
  * Bobcat (BOBCAT_1.0) — Shared AVX-512 zero-spill helpers for golay_short
  * Copyright (c) 2026 Christopher A. Taylor.  All rights reserved.
@@ -1483,28 +1484,28 @@ template <bool NeedSecond>
     int32_t *out_best_disagree_q8,
     uint8_t *out_second_bits_wire,
     int64_t *out_second_disagree_q8) noexcept {
-    if (__builtin_expect(n_steps == 32u && step_cur_sz[15] == 2048u && step_nxt_sz[15] == 1024u &&
-                         bridge_src0[0] == 0u && bridge_src1[0] == 1324u && step_delta[12] == 583u, 1)) {
+    if (BOBCAT_LIKELY(n_steps == 32u && step_cur_sz[15] == 2048u && step_nxt_sz[15] == 1024u &&
+                         bridge_src0[0] == 0u && bridge_src1[0] == 1324u && step_delta[12] == 583u)) {
         const __m256i v_ord = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(order));
         const __m256i v_ops = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(step_ops));
         const __m256i d_ord = _mm256_xor_si256(v_ord, _mm256_loadu_si256(reinterpret_cast<const __m256i *>(kPoc32OrderBytes)));
         const __m256i d_ops = _mm256_xor_si256(v_ops, _mm256_loadu_si256(reinterpret_cast<const __m256i *>(kPoc32OpsBytes)));
         const __m256i d_any = _mm256_or_si256(d_ord, d_ops);
-        if (__builtin_expect(_mm256_testz_si256(d_any, d_any) != 0, 1)) {
+        if (BOBCAT_LIKELY(_mm256_testz_si256(d_any, d_any) != 0)) {
             if (out_second_bits_wire == nullptr) {
-                if (__builtin_expect(
+                if (BOBCAT_LIKELY(
                         pocsag32_acs_avx512_k6(
                             bridge_src0, bridge_src1, llr_q8, fwd_layers,
-                            out_bits_wire, out_best_disagree_q8), 1)) {
+                            out_bits_wire, out_best_disagree_q8))) {
                     return;
                 }
             } else if (out_second_disagree_q8 != nullptr) {
-                if (__builtin_expect(
+                if (BOBCAT_LIKELY(
                         pocsag32_acs_avx512_fast<true>(
                             order, step_ops, step_cur_sz, step_nxt_sz, step_delta,
                             bridge_src0, bridge_src1, llr_q8, fwd_layers,
                             out_bits_wire, out_best_disagree_q8,
-                            out_second_bits_wire, out_second_disagree_q8), 1)) {
+                            out_second_bits_wire, out_second_disagree_q8))) {
                     return;
                 }
             }

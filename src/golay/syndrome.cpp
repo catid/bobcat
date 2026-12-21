@@ -8,6 +8,8 @@
 #include "core/bitspan.hpp"
 #include "verify/internal.hpp"
 
+#include <string.h>
+
 namespace bobcat::golay {
 
 namespace {
@@ -150,7 +152,7 @@ static inline uint64_t rem_p25_u63(uint64_t v63) noexcept {
 static inline void bt_hec_encode_bytes(uint32_t m10, uint32_t uap8, uint8_t *out_cw7) noexcept {
     const uint32_t hec8 = static_cast<uint32_t>(kBtHecHdr0[m10 & 0x3FFu] ^ kBtHecUap0[uap8 & 0xFFu]);
     const uint32_t h18 = ((m10 & 0x3FFu) << 8u) | hec8;
-    __builtin_memset(out_cw7, 0, 7u);
+    memset(out_cw7, 0, 7u);
     for (uint32_t j = 0u; j < 18u; ++j) {
         if (((h18 >> (17u - j)) & 1u) != 0u) {
             for (uint32_t r = 0u; r < 3u; ++r) {
@@ -199,7 +201,7 @@ static inline uint32_t count_hard_changes_msb(
 
 static inline void pack_bits_array_msb(
     const uint8_t *bit_arr, uint32_t bits, uint8_t *out_msb, uint32_t out_bytes) noexcept {
-    __builtin_memset(out_msb, 0, out_bytes);
+    memset(out_msb, 0, out_bytes);
     for (uint32_t i = 0u; i < bits; ++i) {
         if (bit_arr[i] != 0u) {
             out_msb[i >> 3u] = static_cast<uint8_t>(out_msb[i >> 3u] | (1u << (7u - (i & 7u))));
@@ -652,7 +654,7 @@ static bobcat_status_t run_trellis_ml_profile(
         p_chk.profile = profile;
         uint8_t re_wire[8]{};
         if (short_encode_profile(p_chk, data_msb[c], re_wire) != BOBCAT_OK ||
-            __builtin_memcmp(re_wire, wire_msb[c], geom.obs_bytes) != 0) {
+            memcmp(re_wire, wire_msb[c], geom.obs_bytes) != 0) {
             (void)arena.rewind(saved);
             return BOBCAT_ERR_INTERNAL;
         }
@@ -660,19 +662,19 @@ static bobcat_status_t run_trellis_ml_profile(
 
     const int64_t dis0 = disagree_packed_msb_q8(llr_q8, wire_msb[0], geom.obs_bits);
     const int64_t dis1 = disagree_packed_msb_q8(llr_q8, wire_msb[1], geom.obs_bits);
-    if (__builtin_memcmp(wire_msb[0], wire_msb[1], geom.obs_bytes) == 0 || dis0 > dis1) {
+    if (memcmp(wire_msb[0], wire_msb[1], geom.obs_bytes) == 0 || dis0 > dis1) {
         (void)arena.rewind(saved);
         return BOBCAT_ERR_INTERNAL;
     }
 
-    if (dis0 == dis1 && __builtin_memcmp(wire_msb[1], wire_msb[0], geom.obs_bytes) < 0) {
+    if (dis0 == dis1 && memcmp(wire_msb[1], wire_msb[0], geom.obs_bytes) < 0) {
         uint8_t tmp[8];
-        __builtin_memcpy(tmp, wire_msb[0], 8u);
-        __builtin_memcpy(wire_msb[0], wire_msb[1], 8u);
-        __builtin_memcpy(wire_msb[1], tmp, 8u);
-        __builtin_memcpy(tmp, data_msb[0], 8u);
-        __builtin_memcpy(data_msb[0], data_msb[1], 8u);
-        __builtin_memcpy(data_msb[1], tmp, 8u);
+        memcpy(tmp, wire_msb[0], 8u);
+        memcpy(wire_msb[0], wire_msb[1], 8u);
+        memcpy(wire_msb[1], tmp, 8u);
+        memcpy(tmp, data_msb[0], 8u);
+        memcpy(data_msb[0], data_msb[1], 8u);
+        memcpy(data_msb[1], tmp, 8u);
     }
 
     const int64_t base_lo = (policy.model == BOBCAT_MODEL_SIGN ? common_lo_q16 : int64_t{0}) - geom.prior_lo_q16;
@@ -697,8 +699,8 @@ static bobcat_status_t run_trellis_ml_profile(
     out_prop->best_disagree_q8 = dis0;
     out_prop->second_disagree_q8 = dis1;
     out_prop->omitted_hi_q16 = omitted_hi;
-    __builtin_memcpy(out_prop->best_data_msb, data_msb[0], geom.data_bytes);
-    __builtin_memcpy(out_prop->best_wire_msb, wire_msb[0], geom.obs_bytes);
+    memcpy(out_prop->best_data_msb, data_msb[0], geom.data_bytes);
+    memcpy(out_prop->best_wire_msb, wire_msb[0], geom.obs_bytes);
 
     (void)arena.rewind(saved);
     return BOBCAT_OK;
@@ -857,13 +859,11 @@ static bobcat_status_t run_pocsag_chase(
             off += ((static_cast<uint32_t>(tr.cut_sizes[k]) + 15u) & ~15u);
         }
         uint8_t (*cand_bits)[64] = reinterpret_cast<uint8_t (*)[64]>(arena.alloc_array<uint8_t>(64u * 64u));
-        int32_t *fwd_layers = arena.alloc_array<int32_t>(off);
-        uint8_t *survivors = arena.alloc_array<uint8_t>(off);
-        if (cand_bits == nullptr || fwd_layers == nullptr || survivors == nullptr) {
+        if (cand_bits == nullptr) {
             (void)arena.rewind(saved);
             return BOBCAT_ERR_WORKSPACE_TOO_SMALL;
         }
-        (void)gk; (void)fwd_layers; (void)survivors;
+        (void)gk;
 
         for (uint32_t c = 0u; c < uniq_cnt; ++c) {
             for (uint32_t b = 0u; b < n_bits; ++b) {
@@ -966,10 +966,62 @@ static inline void sort_u64_asc(uint64_t *arr, uint32_t cnt) noexcept {
     }
 }
 
+
+struct P25FwhtColumns {
+    uint16_t col12[64];
+};
+
+consteval P25FwhtColumns build_p25_fwht_columns() noexcept {
+    P25FwhtColumns out{};
+    for (uint32_t i = 0u; i < 64u; ++i) {
+        const uint32_t sh = 63u - i;
+        uint16_t c = 0u;
+        for (uint32_t b = 0u; b < 6u; ++b) {
+            if (((kP25NacLo6[1u << b] >> sh) & 1ULL) != 0ULL) {
+                c = static_cast<uint16_t>(c | (1u << b));
+            }
+            if (((kP25NacHi6[1u << b] >> sh) & 1ULL) != 0ULL) {
+                c = static_cast<uint16_t>(c | (1u << (6u + b)));
+            }
+        }
+        out.col12[i] = c;
+    }
+    return out;
+}
+
+static constexpr P25FwhtColumns kP25FwhtCols = build_p25_fwht_columns();
+
+static void fwht4096_radix4_s32(int32_t *f) noexcept {
+    for (uint32_t step = 1u; step < 4096u; step <<= 2u) {
+        const uint32_t step2 = step << 1u;
+        const uint32_t step3 = step + step2;
+        const uint32_t step4 = step << 2u;
+        for (uint32_t base = 0u; base < 4096u; base += step4) {
+            for (uint32_t j = base; j < base + step; ++j) {
+                const int32_t a0 = f[j];
+                const int32_t a1 = f[j + step];
+                const int32_t a2 = f[j + step2];
+                const int32_t a3 = f[j + step3];
+                const int32_t s0 = a0 + a1;
+                const int32_t d0 = a0 - a1;
+                const int32_t s1 = a2 + a3;
+                const int32_t d1 = a2 - a3;
+                f[j]         = s0 + s1;
+                f[j + step]  = d0 + d1;
+                f[j + step2] = s0 - s1;
+                f[j + step3] = d0 - d1;
+            }
+        }
+    }
+}
+
 } // namespace
 
-bool get_profile_geometry(uint32_t profile, ProfileGeometry *out) noexcept {
+bool get_profile_geometry(uint32_t profile, ProfileGeometry *out, uint32_t copies) noexcept {
     if (out == nullptr) {
+        return false;
+    }
+    if (profile != BOBCAT_SHORT_QR_FORMAT && profile != BOBCAT_SHORT_QR_VERSION && copies > 1u) {
         return false;
     }
     switch (profile) {
@@ -1013,16 +1065,28 @@ bool get_profile_geometry(uint32_t profile, ProfileGeometry *out) noexcept {
                      BOBCAT_CHECK_SYNDROME | BOBCAT_CHECK_PARITY | BOBCAT_CHECK_REENCODE,
                      int64_t{7} * 65536, int64_t{7} * 65536 };
             return true;
-        case BOBCAT_SHORT_QR_FORMAT:
-            *out = { 5u, 15u, 1u, 2u,
+        case BOBCAT_SHORT_QR_FORMAT: {
+            const uint32_t eff_c = (copies == 0u) ? 1u : copies;
+            if (eff_c != 1u && eff_c != 2u) {
+                return false;
+            }
+            const uint32_t obs_b = 15u * eff_c;
+            *out = { 5u, obs_b, 1u, (obs_b + 7u) >> 3u,
                      BOBCAT_CHECK_SYNDROME | BOBCAT_CHECK_SYNTAX | BOBCAT_CHECK_REENCODE,
                      int64_t{5} * 65536, int64_t{5} * 65536 };
             return true;
-        case BOBCAT_SHORT_QR_VERSION:
-            *out = { 6u, 18u, 1u, 3u,
+        }
+        case BOBCAT_SHORT_QR_VERSION: {
+            const uint32_t eff_c = (copies == 0u) ? 1u : copies;
+            if (eff_c != 1u && eff_c != 2u) {
+                return false;
+            }
+            const uint32_t obs_b = 18u * eff_c;
+            *out = { 6u, obs_b, 1u, (obs_b + 7u) >> 3u,
                      BOBCAT_CHECK_SYNDROME | BOBCAT_CHECK_SYNTAX | BOBCAT_CHECK_REENCODE,
                      int64_t{333412}, int64_t{333411} };
             return true;
+        }
         default:
             return false;
     }
@@ -1104,9 +1168,15 @@ bobcat_status_t short_encode_profile(
         }
         case BOBCAT_SHORT_QR_FORMAT: {
             const uint32_t m5 = (static_cast<uint32_t>(data_msb[0]) >> 3u) & 0x1Fu;
-            const uint16_t cw16 = static_cast<uint16_t>(kShortQrCb.format15[m5] << 1u);
-            out_cw_msb[0] = static_cast<uint8_t>((cw16 >> 8u) & 0xFFu);
-            out_cw_msb[1] = static_cast<uint8_t>(cw16 & 0xFFu);
+            const uint32_t cw15 = static_cast<uint32_t>(kShortQrCb.format15[m5]);
+            if (p.copies == 2u) {
+                const uint32_t cw32 = ((cw15 << 15u) | cw15) << 2u;
+                write_be32(out_cw_msb, cw32);
+            } else {
+                const uint16_t cw16 = static_cast<uint16_t>(cw15 << 1u);
+                out_cw_msb[0] = static_cast<uint8_t>((cw16 >> 8u) & 0xFFu);
+                out_cw_msb[1] = static_cast<uint8_t>(cw16 & 0xFFu);
+            }
             return BOBCAT_OK;
         }
         case BOBCAT_SHORT_QR_VERSION: {
@@ -1114,10 +1184,20 @@ bobcat_status_t short_encode_profile(
             if (v6 < 7u || v6 > 40u) {
                 return BOBCAT_ERR_INVALID_ARG;
             }
-            const uint32_t cw24 = kShortQrCb.version18[v6 - 7u] << 6u;
-            out_cw_msb[0] = static_cast<uint8_t>((cw24 >> 16u) & 0xFFu);
-            out_cw_msb[1] = static_cast<uint8_t>((cw24 >> 8u) & 0xFFu);
-            out_cw_msb[2] = static_cast<uint8_t>(cw24 & 0xFFu);
+            const uint32_t cw18 = kShortQrCb.version18[v6 - 7u];
+            if (p.copies == 2u) {
+                const uint64_t cw40 = ((static_cast<uint64_t>(cw18) << 18u) | static_cast<uint64_t>(cw18)) << 4u;
+                out_cw_msb[0] = static_cast<uint8_t>((cw40 >> 32u) & 0xFFULL);
+                out_cw_msb[1] = static_cast<uint8_t>((cw40 >> 24u) & 0xFFULL);
+                out_cw_msb[2] = static_cast<uint8_t>((cw40 >> 16u) & 0xFFULL);
+                out_cw_msb[3] = static_cast<uint8_t>((cw40 >> 8u) & 0xFFULL);
+                out_cw_msb[4] = static_cast<uint8_t>(cw40 & 0xFFULL);
+            } else {
+                const uint32_t cw24 = cw18 << 6u;
+                out_cw_msb[0] = static_cast<uint8_t>((cw24 >> 16u) & 0xFFu);
+                out_cw_msb[1] = static_cast<uint8_t>((cw24 >> 8u) & 0xFFu);
+                out_cw_msb[2] = static_cast<uint8_t>(cw24 & 0xFFu);
+            }
             return BOBCAT_OK;
         }
         default:
@@ -1225,7 +1305,7 @@ bobcat_status_t short_decode_hard_profile(
         }
 
         case BOBCAT_SHORT_TC63: {
-            if (p.uap != BOBCAT_TC63_IGNORE_FILLER && (rx_msb[7] & 1u) != 0u) {
+            if ((p.flags & BOBCAT_SHORT_FLAG_TC63_IGNORE_FILLER) == 0u && (rx_msb[7] & 1u) != 0u) {
                 return BOBCAT_ERR_UNCORRECTABLE;
             }
             const uint64_t r64 = read_be64(rx_msb) & ~1ULL;
@@ -1245,10 +1325,10 @@ bobcat_status_t short_decode_hard_profile(
             }
             uint8_t chk8[8];
             if (wt > 1u || short_encode_profile(p, d7, chk8) != BOBCAT_OK ||
-                __builtin_memcmp(chk8, re8, 8u) != 0) {
+                memcmp(chk8, re8, 8u) != 0) {
                 return BOBCAT_ERR_INTERNAL;
             }
-            __builtin_memcpy(out_data_msb, d7, 7u);
+            memcpy(out_data_msb, d7, 7u);
             *out_corrected = wt;
             return BOBCAT_OK;
         }
@@ -1262,13 +1342,12 @@ bobcat_status_t short_decode_hard_profile(
                 const uint32_t m16 = static_cast<uint32_t>((r63 >> 47u) & 0xFFFFULL);
                 const uint32_t duid = m16 & 0x0Fu;
                 const uint64_t dcw = kP25DuidCw64[duid];
-                if (dcw == 0xFFFFFFFFFFFFFFFFULL || (dcw & 1ULL) != r_flag) {
-                    return BOBCAT_ERR_UNCORRECTABLE;
+                if (dcw != 0xFFFFFFFFFFFFFFFFULL) {
+                    out_data_msb[0] = static_cast<uint8_t>((m16 >> 8u) & 0xFFu);
+                    out_data_msb[1] = static_cast<uint8_t>(m16 & 0xFFu);
+                    *out_corrected = ((dcw & 1ULL) != r_flag) ? 1u : 0u;
+                    return BOBCAT_OK;
                 }
-                out_data_msb[0] = static_cast<uint8_t>((m16 >> 8u) & 0xFFu);
-                out_data_msb[1] = static_cast<uint8_t>(m16 & 0xFFu);
-                *out_corrected = 0u;
-                return BOBCAT_OK;
             }
 
             const size_t saved = arena.mark();
@@ -1283,27 +1362,15 @@ bobcat_status_t short_decode_hard_profile(
                 }
             }
 
-            uint64_t match_duid_cw[7];
-            uint32_t match_duid_val[7];
-            uint32_t match_duid_cnt = 0u;
-            for (uint32_t di = 0u; di < 7u; ++di) {
-                const uint32_t dv = kP25LegalDuids[di];
-                const uint64_t dcw = kP25DuidCw64[dv];
-                if ((dcw & 1ULL) == r_flag) {
-                    match_duid_cw[match_duid_cnt] = dcw;
-                    match_duid_val[match_duid_cnt] = dv;
-                    ++match_duid_cnt;
-                }
-            }
-
             bool found = false;
             uint32_t best_m16 = 0u;
             uint32_t best_hd = 65u;
 
             for (uint32_t hi = 0u; hi < 64u && !found; ++hi) {
                 const uint64_t base_hi = kP25NacHi6[hi];
-                for (uint32_t di = 0u; di < match_duid_cnt && !found; ++di) {
-                    const uint64_t base_hd = base_hi ^ match_duid_cw[di];
+                for (uint32_t di = 0u; di < 7u && !found; ++di) {
+                    const uint32_t dv = kP25LegalDuids[di];
+                    const uint64_t base_hd = base_hi ^ kP25DuidCw64[dv];
                     for (uint32_t lo = 0u; lo < 64u; ++lo) {
                         const uint64_t w64 = base_hd ^ kP25NacLo6[lo];
                         const uint32_t hd =
@@ -1316,7 +1383,7 @@ bobcat_status_t short_decode_hard_profile(
                             static_cast<uint32_t>(byte_hd[6u * 256u + ((w64 >> 8u) & 0xFFULL)]) +
                             static_cast<uint32_t>(byte_hd[7u * 256u + (w64 & 0xFFULL)]);
                         if (hd <= 11u) {
-                            best_m16 = (hi << 10u) | (lo << 4u) | match_duid_val[di];
+                            best_m16 = (hi << 10u) | (lo << 4u) | dv;
                             best_hd = hd;
                             found = true;
                             break;
@@ -1365,6 +1432,19 @@ bobcat_status_t short_decode_hard_profile(
         }
 
         case BOBCAT_SHORT_QR_FORMAT: {
+            if (p.copies == 2u) {
+                const uint32_t r30 = read_be32(rx_msb) >> 2u;
+                for (uint32_t m5 = 0u; m5 < 32u; ++m5) {
+                    const uint32_t cw15 = static_cast<uint32_t>(kShortQrCb.format15[m5]);
+                    const uint32_t wt = swar_popcnt32(r30 ^ ((cw15 << 15u) | cw15));
+                    if (wt <= 6u) {
+                        out_data_msb[0] = static_cast<uint8_t>(m5 << 3u);
+                        *out_corrected = wt;
+                        return BOBCAT_OK;
+                    }
+                }
+                return BOBCAT_ERR_UNCORRECTABLE;
+            }
             const uint32_t r15 =
                 ((static_cast<uint32_t>(rx_msb[0]) << 8u) | static_cast<uint32_t>(rx_msb[1])) >> 1u;
             for (uint32_t m5 = 0u; m5 < 32u; ++m5) {
@@ -1379,6 +1459,20 @@ bobcat_status_t short_decode_hard_profile(
         }
 
         case BOBCAT_SHORT_QR_VERSION: {
+            if (p.copies == 2u) {
+                const uint64_t r36 =
+                    ((static_cast<uint64_t>(read_be32(rx_msb)) << 8u) | static_cast<uint64_t>(rx_msb[4])) >> 4u;
+                for (uint32_t idx = 0u; idx < 34u; ++idx) {
+                    const uint64_t cw18 = static_cast<uint64_t>(kShortQrCb.version18[idx]);
+                    const uint32_t wt = swar_popcnt64(r36 ^ ((cw18 << 18u) | cw18));
+                    if (wt <= 6u) {
+                        out_data_msb[0] = static_cast<uint8_t>((7u + idx) << 2u);
+                        *out_corrected = wt;
+                        return BOBCAT_OK;
+                    }
+                }
+                return BOBCAT_ERR_UNCORRECTABLE;
+            }
             const uint32_t r18 =
                 ((static_cast<uint32_t>(rx_msb[0]) << 16u) |
                  (static_cast<uint32_t>(rx_msb[1]) << 8u) |
@@ -1555,7 +1649,7 @@ bobcat_status_t short_propose_soft_profile(
             for (uint32_t s = 0u; s < 256u; ++s) {
                 sub_acc += hist_lo[s];
                 if (sub_acc >= 64u) {
-                    cutoff_dis = (bin_hi << 13u) | ((s + 1u) << 5u);
+                    cutoff_dis = (bin_hi << 13u) + ((s + 1u) << 5u);
                     break;
                 }
             }
@@ -1578,54 +1672,97 @@ bobcat_status_t short_propose_soft_profile(
         out_prop->best_data_msb[0] = static_cast<uint8_t>((win_m10 >> 2u) & 0xFFu);
         out_prop->best_data_msb[1] = static_cast<uint8_t>((win_m10 & 3u) << 6u);
     } else if (p.profile == BOBCAT_SHORT_P25_NID) {
-        uint32_t *byte_dis = arena.alloc_array<uint32_t>(8u * 256u);
-        if (byte_dis == nullptr) {
+        int32_t *fwht_all = arena.alloc_array<int32_t>(7u * 4096u);
+        if (fwht_all == nullptr) {
             (void)arena.rewind(saved);
             return BOBCAT_ERR_WORKSPACE_TOO_SMALL;
         }
-        for (uint32_t b = 0u; b < 8u; ++b) {
-            const int16_t *lb = llr_q8 + b * 8u;
-            for (uint32_t v = 0u; v < 256u; ++v) {
-                uint32_t d = 0u;
-                for (uint32_t k = 0u; k < 8u; ++k) {
-                    const int32_t ell = static_cast<int32_t>(lb[k]);
-                    const uint32_t bit = (v >> (7u - k)) & 1u;
-                    if (bit == 0u && ell < 0) {
-                        d += static_cast<uint32_t>(-ell);
-                    } else if (bit == 1u && ell > 0) {
-                        d += static_cast<uint32_t>(ell);
-                    }
-                }
-                byte_dis[b * 256u + v] = d;
+        int32_t sum_abs = 0;
+        for (uint32_t i = 0u; i < 64u; ++i) {
+            const int32_t ell = static_cast<int32_t>(llr_q8[i]);
+            sum_abs += (ell < 0) ? -ell : ell;
+        }
+        for (uint32_t di = 0u; di < 7u; ++di) {
+            int32_t *f = fwht_all + di * 4096u;
+            memset(f, 0, 4096u * sizeof(int32_t));
+            const uint64_t dcw = kP25DuidCw64[kP25LegalDuids[di]];
+            for (uint32_t i = 0u; i < 64u; ++i) {
+                const int32_t ell = static_cast<int32_t>(llr_q8[i]);
+                f[kP25FwhtCols.col12[i]] += (((dcw >> (63u - i)) & 1ULL) != 0ULL) ? -ell : ell;
             }
+            fwht4096_radix4_s32(f);
         }
 
-        for (uint32_t hi = 0u; hi < 64u; ++hi) {
-            const uint64_t base_hi = kP25NacHi6[hi];
-            for (uint32_t lo = 0u; lo < 64u; ++lo) {
-                const uint64_t base_nac = base_hi ^ kP25NacLo6[lo];
-                const uint32_t nac_m = (hi << 10u) | (lo << 4u);
+        if (!analytic) {
+            uint16_t hist_hi[256]{};
+            for (uint32_t di = 0u; di < 7u; ++di) {
+                const int32_t *f = fwht_all + di * 4096u;
+                for (uint32_t x = 0u; x < 4096u; ++x) {
+                    const uint32_t dis = static_cast<uint32_t>((sum_abs - f[x]) >> 1);
+                    const uint32_t bh = (dis >> 13u);
+                    ++hist_hi[(bh < 256u) ? bh : 255u];
+                }
+            }
+            uint32_t acc_cnt = 0u;
+            uint32_t bin_hi = 255u;
+            for (uint32_t b = 0u; b < 256u; ++b) {
+                acc_cnt += hist_hi[b];
+                if (acc_cnt >= 64u) {
+                    bin_hi = b;
+                    break;
+                }
+            }
+            uint32_t cutoff_dis = (bin_hi + 1u) << 13u;
+            if (hist_hi[bin_hi] > 128u && bin_hi < 255u) {
+                const uint32_t base_cnt = acc_cnt - hist_hi[bin_hi];
+                uint16_t hist_lo[256]{};
                 for (uint32_t di = 0u; di < 7u; ++di) {
-                    const uint32_t dv = kP25LegalDuids[di];
-                    const uint64_t w64 = base_nac ^ kP25DuidCw64[dv];
-                    const uint32_t dis =
-                        byte_dis[0u * 256u + ((w64 >> 56u) & 0xFFULL)] +
-                        byte_dis[1u * 256u + ((w64 >> 48u) & 0xFFULL)] +
-                        byte_dis[2u * 256u + ((w64 >> 40u) & 0xFFULL)] +
-                        byte_dis[3u * 256u + ((w64 >> 32u) & 0xFFULL)] +
-                        byte_dis[4u * 256u + ((w64 >> 24u) & 0xFFULL)] +
-                        byte_dis[5u * 256u + ((w64 >> 16u) & 0xFFULL)] +
-                        byte_dis[6u * 256u + ((w64 >> 8u) & 0xFFULL)] +
-                        byte_dis[7u * 256u + (w64 & 0xFFULL)];
-                    const uint64_t key = (static_cast<uint64_t>(dis) << 16u) | static_cast<uint64_t>(nac_m | dv);
-                    if (top_cnt == 64u && key >= top_keys[0]) {
-                        if (analytic) {
+                    const int32_t *f = fwht_all + di * 4096u;
+                    for (uint32_t x = 0u; x < 4096u; ++x) {
+                        const uint32_t dis = static_cast<uint32_t>((sum_abs - f[x]) >> 1);
+                        if ((dis >> 13u) == bin_hi) {
+                            ++hist_lo[(dis >> 5u) & 0xFFu];
+                        }
+                    }
+                }
+                uint32_t sub_acc = base_cnt;
+                for (uint32_t s = 0u; s < 256u; ++s) {
+                    sub_acc += hist_lo[s];
+                    if (sub_acc >= 64u) {
+                        cutoff_dis = (bin_hi << 13u) + ((s + 1u) << 5u);
+                        break;
+                    }
+                }
+            }
+            for (uint32_t hi = 0u; hi < 64u; ++hi) {
+                for (uint32_t lo = 0u; lo < 64u; ++lo) {
+                    const uint32_t x = (hi << 6u) | lo;
+                    const uint32_t nac_m = (hi << 10u) | (lo << 4u);
+                    for (uint32_t di = 0u; di < 7u; ++di) {
+                        const uint32_t dis = static_cast<uint32_t>((sum_abs - fwht_all[di * 4096u + x]) >> 1);
+                        if (dis >= cutoff_dis) {
+                            continue;
+                        }
+                        const uint64_t key = (static_cast<uint64_t>(dis) << 16u) | static_cast<uint64_t>(nac_m | kP25LegalDuids[di]);
+                        heap64_push_or_fold(ceil_tbl, top_keys, &top_cnt, key, false, &omitted_rel);
+                    }
+                }
+            }
+        } else {
+            for (uint32_t hi = 0u; hi < 64u; ++hi) {
+                for (uint32_t lo = 0u; lo < 64u; ++lo) {
+                    const uint32_t x = (hi << 6u) | lo;
+                    const uint32_t nac_m = (hi << 10u) | (lo << 4u);
+                    for (uint32_t di = 0u; di < 7u; ++di) {
+                        const uint32_t dis = static_cast<uint32_t>((sum_abs - fwht_all[di * 4096u + x]) >> 1);
+                        const uint64_t key = (static_cast<uint64_t>(dis) << 16u) | static_cast<uint64_t>(nac_m | kP25LegalDuids[di]);
+                        if (top_cnt == 64u && key >= top_keys[0]) {
                             omitted_rel = inline_logadd_hi_q16(
                                 omitted_rel, -static_cast<int64_t>(dis) * int64_t{256}, ceil_tbl);
+                            continue;
                         }
-                        continue;
+                        heap64_push_or_fold(ceil_tbl, top_keys, &top_cnt, key, true, &omitted_rel);
                     }
-                    heap64_push_or_fold(ceil_tbl, top_keys, &top_cnt, key, analytic, &omitted_rel);
                 }
             }
         }
@@ -1638,46 +1775,75 @@ bobcat_status_t short_propose_soft_profile(
             kP25NacLo6[(win_m16 >> 4u) & 63u] ^
             kP25DuidCw64[win_m16 & 15u];
         write_be64(out_prop->best_wire_msb, win_w64);
-    } else if (p.profile == BOBCAT_SHORT_QR_FORMAT) {
-        const uint32_t m5_lim = strict_half_only ? 16u : 32u;
-        for (uint32_t m5 = 0u; m5 < m5_lim; ++m5) {
-            const uint32_t cw15 = kShortQrCb.format15[m5];
-            uint32_t dis = 0u;
-            for (uint32_t i = 0u; i < 15u; ++i) {
-                const int32_t ell = static_cast<int32_t>(llr_q8[i]);
-                const uint32_t bit = (cw15 >> (14u - i)) & 1u;
-                dis += static_cast<uint32_t>((bit == 0u) ? ((ell < 0) ? -ell : 0) : ((ell > 0) ? ell : 0));
+    } else if (p.profile == BOBCAT_SHORT_QR_FORMAT || p.profile == BOBCAT_SHORT_QR_VERSION) {
+        const bool is_fmt = (p.profile == BOBCAT_SHORT_QR_FORMAT);
+        const uint32_t word_len = is_fmt ? 15u : 18u;
+        const uint32_t eff_copies = (p.copies == 2u) ? 2u : 1u;
+        int64_t zero_dis = 0;
+        for (uint32_t obs = 0u; obs < eff_copies * word_len; ++obs) {
+            const int32_t ell = static_cast<int32_t>(llr_q8[obs]);
+            if (ell < 0) {
+                zero_dis += static_cast<int64_t>(-ell);
             }
-            const uint64_t key = (static_cast<uint64_t>(dis) << 16u) | static_cast<uint64_t>(m5);
-            heap64_push_or_fold(ceil_tbl, top_keys, &top_cnt, key, analytic, &omitted_rel);
         }
-        sort_u64_asc(top_keys, top_cnt);
-        const uint32_t win_m5 = static_cast<uint32_t>(top_keys[0] & 0xFFFFULL);
-        const uint16_t win_cw16 = static_cast<uint16_t>(kShortQrCb.format15[win_m5] << 1u);
-        out_prop->best_wire_msb[0] = static_cast<uint8_t>((win_cw16 >> 8u) & 0xFFu);
-        out_prop->best_wire_msb[1] = static_cast<uint8_t>(win_cw16 & 0xFFu);
-        out_prop->best_data_msb[0] = static_cast<uint8_t>(win_m5 << 3u);
-        out_prop->is_complete = true;
-    } else if (p.profile == BOBCAT_SHORT_QR_VERSION) {
-        for (uint32_t idx = 0u; idx < 34u; ++idx) {
-            const uint32_t cw18 = kShortQrCb.version18[idx];
-            uint32_t dis = 0u;
-            for (uint32_t i = 0u; i < 18u; ++i) {
-                const int32_t ell = static_cast<int32_t>(llr_q8[i]);
-                const uint32_t bit = (cw18 >> (17u - i)) & 1u;
-                dis += static_cast<uint32_t>((bit == 0u) ? ((ell < 0) ? -ell : 0) : ((ell > 0) ? ell : 0));
+        int32_t w_by_bit[20] = { 0 };
+        for (uint32_t j = 0u; j < word_len; ++j) {
+            int32_t s32 = static_cast<int32_t>(llr_q8[j]);
+            if (eff_copies == 2u) {
+                s32 += static_cast<int32_t>(llr_q8[word_len + j]);
             }
-            const uint64_t key = (static_cast<uint64_t>(dis) << 16u) | static_cast<uint64_t>(7u + idx);
-            heap64_push_or_fold(ceil_tbl, top_keys, &top_cnt, key, analytic, &omitted_rel);
+            w_by_bit[word_len - 1u - j] = s32;
         }
-        sort_u64_asc(top_keys, top_cnt);
-        const uint32_t win_v6 = static_cast<uint32_t>(top_keys[0] & 0xFFFFULL);
-        const uint32_t win_cw24 = kShortQrCb.version18[win_v6 - 7u] << 6u;
-        out_prop->best_wire_msb[0] = static_cast<uint8_t>((win_cw24 >> 16u) & 0xFFu);
-        out_prop->best_wire_msb[1] = static_cast<uint8_t>((win_cw24 >> 8u) & 0xFFu);
-        out_prop->best_wire_msb[2] = static_cast<uint8_t>(win_cw24 & 0xFFu);
-        out_prop->best_data_msb[0] = static_cast<uint8_t>(win_v6 << 2u);
-        out_prop->is_complete = true;
+        int32_t nib_lut[5][16];
+        const uint32_t n_nib_groups = (word_len + 3u) >> 2u;
+        for (uint32_t g = 0u; g < n_nib_groups; ++g) {
+            const int32_t b0 = w_by_bit[4u * g + 0u];
+            const int32_t b1 = w_by_bit[4u * g + 1u];
+            const int32_t b2 = w_by_bit[4u * g + 2u];
+            const int32_t b3 = w_by_bit[4u * g + 3u];
+            int32_t *t = nib_lut[g];
+            t[0] = 0;          t[1] = b0;          t[2] = b1;          t[3] = b0 + b1;
+            t[4] = b2;         t[5] = b0 + b2;     t[6] = b1 + b2;     t[7] = t[3] + b2;
+            t[8] = b3;         t[9] = b0 + b3;     t[10] = b1 + b3;    t[11] = t[3] + b3;
+            t[12] = t[4] + b3; t[13] = t[5] + b3;  t[14] = t[6] + b3;  t[15] = t[7] + b3;
+        }
+        if (is_fmt) {
+            const uint32_t m5_lim = strict_half_only ? 16u : 32u;
+            for (uint32_t m5 = 0u; m5 < m5_lim; ++m5) {
+                const uint32_t cw15 = kShortQrCb.format15[m5];
+                const int32_t d32 =
+                    nib_lut[0][cw15 & 15u] +
+                    nib_lut[1][(cw15 >> 4u) & 15u] +
+                    nib_lut[2][(cw15 >> 8u) & 15u] +
+                    nib_lut[3][(cw15 >> 12u) & 15u];
+                const uint32_t dis = static_cast<uint32_t>(zero_dis + static_cast<int64_t>(d32));
+                const uint64_t key = (static_cast<uint64_t>(dis) << 16u) | static_cast<uint64_t>(m5);
+                heap64_push_or_fold(ceil_tbl, top_keys, &top_cnt, key, analytic, &omitted_rel);
+            }
+            sort_u64_asc(top_keys, top_cnt);
+            const uint32_t win_m5 = static_cast<uint32_t>(top_keys[0] & 0xFFFFULL);
+            out_prop->best_data_msb[0] = static_cast<uint8_t>(win_m5 << 3u);
+            (void)short_encode_profile(p, out_prop->best_data_msb, out_prop->best_wire_msb);
+            out_prop->is_complete = true;
+        } else {
+            for (uint32_t idx = 0u; idx < 34u; ++idx) {
+                const uint32_t cw18 = kShortQrCb.version18[idx];
+                const int32_t d32 =
+                    nib_lut[0][cw18 & 15u] +
+                    nib_lut[1][(cw18 >> 4u) & 15u] +
+                    nib_lut[2][(cw18 >> 8u) & 15u] +
+                    nib_lut[3][(cw18 >> 12u) & 15u] +
+                    nib_lut[4][(cw18 >> 16u) & 3u];
+                const uint32_t dis = static_cast<uint32_t>(zero_dis + static_cast<int64_t>(d32));
+                const uint64_t key = (static_cast<uint64_t>(dis) << 16u) | static_cast<uint64_t>(7u + idx);
+                heap64_push_or_fold(ceil_tbl, top_keys, &top_cnt, key, analytic, &omitted_rel);
+            }
+            sort_u64_asc(top_keys, top_cnt);
+            const uint32_t win_v6 = static_cast<uint32_t>(top_keys[0] & 0xFFFFULL);
+            out_prop->best_data_msb[0] = static_cast<uint8_t>(win_v6 << 2u);
+            (void)short_encode_profile(p, out_prop->best_data_msb, out_prop->best_wire_msb);
+            out_prop->is_complete = true;
+        }
     } else {
         (void)arena.rewind(saved);
         return BOBCAT_ERR_UNSUPPORTED_PROFILE;
@@ -1686,7 +1852,7 @@ bobcat_status_t short_propose_soft_profile(
     const int64_t win_dis = static_cast<int64_t>(top_keys[0] >> 16u);
     uint8_t re_wire[8]{};
     if (short_encode_profile(p, out_prop->best_data_msb, re_wire) != BOBCAT_OK ||
-        __builtin_memcmp(re_wire, out_prop->best_wire_msb, geom.obs_bytes) != 0 ||
+        memcmp(re_wire, out_prop->best_wire_msb, geom.obs_bytes) != 0 ||
         disagree_packed_msb_q8(llr_q8, re_wire, geom.obs_bits) != win_dis) {
         (void)arena.rewind(saved);
         return BOBCAT_ERR_INTERNAL;

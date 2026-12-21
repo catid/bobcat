@@ -213,23 +213,25 @@ const OsdPresetTables &osd_preset_tables() noexcept {
     return kOsdPresets;
 }
 
-bobcat_status_t validate_osd_params(const bobcat_osd_params_t *p) noexcept {
+bobcat_status_t validate_osd_params(
+    const bobcat_osd_params_t *p,
+    bobcat_osd_params_t *out_normalized) noexcept {
     if (p == nullptr || !is_aligned_ptr(p, alignof(bobcat_osd_params_t))) {
         return BOBCAT_ERR_INVALID_ARG;
     }
-    if (p->struct_bytes != sizeof(bobcat_osd_params_t)) {
+    if (!span_address_valid(p, sizeof(*p))) {
+        return BOBCAT_ERR_OVERFLOW;
+    }
+    if ((p->flags & ~BOBCAT_OSD_FLAG_DMIN_TAIL) != 0u) {
         return BOBCAT_ERR_INVALID_ARG;
-    }
-    if (p->abi_version != BOBCAT_ABI_VERSION) {
-        return BOBCAT_ERR_ABI_MISMATCH;
-    }
-    if (p->reserved[0] != 0u || p->reserved[1] != 0u) {
-        return BOBCAT_ERR_RESERVED_NONZERO;
     }
 
     if (p->profile == BOBCAT_OSD_CUSTOM) {
         if (p->n == 0u && p->k == 0u && p->generator.data == nullptr && p->generator.bytes == 0u) {
             return BOBCAT_ERR_UNSUPPORTED_PROFILE;
+        }
+        if ((p->flags & BOBCAT_OSD_FLAG_DMIN_TAIL) != 0u) {
+            return BOBCAT_ERR_INVALID_ARG;
         }
         if (p->k < 1u || p->k >= p->n || p->n > kOsdMaxN || p->k > kOsdMaxK) {
             return BOBCAT_ERR_INVALID_ARG;
@@ -255,8 +257,15 @@ bobcat_status_t validate_osd_params(const bobcat_osd_params_t *p) noexcept {
         if (p->generator.bytes != req_gen_bytes) {
             return BOBCAT_ERR_INVALID_ARG;
         }
-        return verify_custom_generator_full_rank(
+        bobcat_status_t st = verify_custom_generator_full_rank(
             static_cast<const uint8_t *>(p->generator.data), p->n, p->k);
+        if (st != BOBCAT_OK) {
+            return st;
+        }
+        if (out_normalized != nullptr) {
+            *out_normalized = *p;
+        }
+        return BOBCAT_OK;
     }
 
     uint32_t exp_n = 0u;
@@ -265,10 +274,13 @@ bobcat_status_t validate_osd_params(const bobcat_osd_params_t *p) noexcept {
         exp_n = 208u; exp_k = 72u;
     } else if (p->profile == BOBCAT_OSD_QR2H) {
         exp_n = 352u; exp_k = 128u;
-    } else if (p->profile == BOBCAT_OSD_EBCH128 || p->profile == BOBCAT_OSD_EBCH128_D22_OPTIN) {
+    } else if (p->profile == BOBCAT_OSD_EBCH128) {
         exp_n = 128u; exp_k = 64u;
     } else if (p->profile == BOBCAT_OSD_IL2P15) {
         exp_n = 120u; exp_k = 104u;
+        if ((p->flags & BOBCAT_OSD_FLAG_DMIN_TAIL) != 0u) {
+            return BOBCAT_ERR_INVALID_ARG;
+        }
     } else {
         return BOBCAT_ERR_UNSUPPORTED_PROFILE;
     }
@@ -276,12 +288,17 @@ bobcat_status_t validate_osd_params(const bobcat_osd_params_t *p) noexcept {
     if (p->generator.data != nullptr || p->generator.bytes != 0u) {
         return BOBCAT_ERR_INVALID_ARG;
     }
-    if (p->n != exp_n || p->k != exp_k) {
+    if (!((p->n == 0u && p->k == 0u) || (p->n == exp_n && p->k == exp_k))) {
         return BOBCAT_ERR_INVALID_ARG;
     }
     const uint32_t max_ord = (exp_k <= 101u) ? 3u : 2u;
     if (p->order > max_ord) {
         return BOBCAT_ERR_INVALID_ARG;
+    }
+    if (out_normalized != nullptr) {
+        *out_normalized = *p;
+        out_normalized->n = exp_n;
+        out_normalized->k = exp_k;
     }
     return BOBCAT_OK;
 }
@@ -289,7 +306,15 @@ bobcat_status_t validate_osd_params(const bobcat_osd_params_t *p) noexcept {
 void load_validated_osd_generator(
     const bobcat_osd_params_t *p,
     uint64_t (*dst_g)[kOsdMaxLimbs]) noexcept {
-    for (uint32_t r = 0u; r < p->k; ++r) {
+    uint32_t eff_k = p->k;
+    uint32_t eff_n = p->n;
+    if (eff_n == 0u && eff_k == 0u) {
+        if (p->profile == BOBCAT_OSD_QR1H) { eff_n = 208u; eff_k = 72u; }
+        else if (p->profile == BOBCAT_OSD_QR2H) { eff_n = 352u; eff_k = 128u; }
+        else if (p->profile == BOBCAT_OSD_EBCH128) { eff_n = 128u; eff_k = 64u; }
+        else if (p->profile == BOBCAT_OSD_IL2P15) { eff_n = 120u; eff_k = 104u; }
+    }
+    for (uint32_t r = 0u; r < eff_k; ++r) {
         for (uint32_t w = 0u; w < kOsdMaxLimbs; ++w) {
             dst_g[r][w] = 0ULL;
         }
@@ -306,7 +331,7 @@ void load_validated_osd_generator(
                 dst_g[r][w] = kOsdPresets.qr2h_g[r][w];
             }
         }
-    } else if (p->profile == BOBCAT_OSD_EBCH128 || p->profile == BOBCAT_OSD_EBCH128_D22_OPTIN) {
+    } else if (p->profile == BOBCAT_OSD_EBCH128) {
         for (uint32_t r = 0u; r < 64u; ++r) {
             dst_g[r][0] = kOsdPresets.ebch128_g[r][0];
             dst_g[r][1] = kOsdPresets.ebch128_g[r][1];
@@ -317,11 +342,11 @@ void load_validated_osd_generator(
             dst_g[r][1] = kOsdPresets.il2p15_g[r][1];
         }
     } else {
-        const size_t row_bytes = packed_bit_bytes(p->n);
+        const size_t row_bytes = packed_bit_bytes(eff_n);
         const uint8_t *gen_ptr = static_cast<const uint8_t *>(p->generator.data);
-        const uint32_t limbs = (p->n + 63u) >> 6u;
-        for (uint32_t r = 0u; r < p->k; ++r) {
-            unpack_msb_bytes_to_limbs(gen_ptr + static_cast<size_t>(r) * row_bytes, p->n, dst_g[r], limbs);
+        const uint32_t limbs = (eff_n + 63u) >> 6u;
+        for (uint32_t r = 0u; r < eff_k; ++r) {
+            unpack_msb_bytes_to_limbs(gen_ptr + static_cast<size_t>(r) * row_bytes, eff_n, dst_g[r], limbs);
         }
     }
 }

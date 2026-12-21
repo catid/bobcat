@@ -21,7 +21,7 @@ bobcat_status_t adsb_encode_entry(
 bobcat_status_t adsb_decode_entry(
     const bobcat_context_t *ctx, const bobcat_adsb_params_t *p,
     const bobcat_rx_t *rx, bobcat_ro_t sums_q12, bobcat_rw_t workspace,
-    bobcat_rw_t frame, bobcat_result_t *report) noexcept;
+    bobcat_rw_t frame, bobcat_soft_result_t *report) noexcept;
 
 bobcat_status_t ble_workspace_bytes_entry(const bobcat_ble_params_t *p, size_t *bytes) noexcept;
 bobcat_status_t ble_encode_entry(
@@ -30,7 +30,7 @@ bobcat_status_t ble_encode_entry(
 bobcat_status_t ble_decode_entry(
     const bobcat_context_t *ctx, const bobcat_ble_params_t *p,
     const bobcat_rx_t *rx, bobcat_rw_t workspace, bobcat_rw_t pdu,
-    bobcat_result_t *report) noexcept;
+    bobcat_soft_result_t *report) noexcept;
 
 bobcat_status_t rfid_workspace_bytes_entry(const bobcat_rfid_params_t *p, size_t *bytes) noexcept;
 bobcat_status_t rfid_encode_entry(
@@ -39,7 +39,7 @@ bobcat_status_t rfid_encode_entry(
 bobcat_status_t rfid_decode_entry(
     const bobcat_context_t *ctx, const bobcat_rfid_params_t *p,
     const bobcat_rx_t *rx, bobcat_rw_t workspace, bobcat_rw_t data,
-    bobcat_result_t *report) noexcept;
+    bobcat_soft_result_t *report) noexcept;
 
 } // namespace bobcat::wireless
 

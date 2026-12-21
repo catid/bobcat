@@ -44,11 +44,11 @@ int main() {
 
     std::vector<bobcat_context_t> active_ctxs;
     bobcat_context_t scalar_ctx{};
-    CHECK(bobcat_context_init(&scalar_ctx, sizeof(scalar_ctx), BOBCAT_ISA_SCALAR, 0u) == BOBCAT_OK);
+    CHECK(bobcat_context_init(&scalar_ctx, BOBCAT_ISA_SCALAR, 0u) == BOBCAT_OK);
 
     for (bobcat_isa_t isa : kAllIsas) {
         bobcat_context_t c{};
-        const bobcat_status_t st = bobcat_context_init(&c, sizeof(c), isa, 0u);
+        const bobcat_status_t st = bobcat_context_init(&c, isa, 0u);
         if (isa == BOBCAT_ISA_AUTO || bobcat::is_isa_supported(isa)) {
             CHECK(st == BOBCAT_OK);
             active_ctxs.push_back(c);
@@ -64,7 +64,7 @@ int main() {
     uint8_t *ws64_b = reinterpret_cast<uint8_t *>((reinterpret_cast<uintptr_t>(ws_b.data()) + 63u) & ~uintptr_t{63u});
 
     bobcat_verify_policy_t pol_base{};
-    CHECK(bobcat_verify_policy_init(&pol_base, sizeof(pol_base)) == BOBCAT_OK);
+    CHECK(bobcat_verify_policy_init(&pol_base) == BOBCAT_OK);
 
     static const uint8_t kLegalDuids[7] = { 0, 3, 5, 7, 10, 12, 15 };
 
@@ -77,8 +77,6 @@ int main() {
             bobcat::test_util::SplitMix64 rng(
                 bobcat::test_util::b1_trial_seed("m1_diff", "short", static_cast<int32_t>(prof), "release", tc));
             bobcat_golay_short_params_t p{};
-            p.struct_bytes = sizeof(p);
-            p.abi_version = BOBCAT_ABI_VERSION;
             p.profile = prof;
             p.algorithm = ((prof == BOBCAT_SHORT_POCSAG31 || prof == BOBCAT_SHORT_POCSAG32) && (tc & 1u) != 0u)
                 ? BOBCAT_SHORT_CHASE : BOBCAT_SHORT_ML;
@@ -151,16 +149,16 @@ int main() {
             bobcat_rx_t rx{};
             rx.policy = &pol;
             if (use_w16) {
-                rx.data = { llr16, geom.obs_bits, 16u, 0u };
-                rx.reference = { ref16, 48u, 16u, 0u };
+                rx.data = { llr16, geom.obs_bits, 16u };
+                rx.reference = { ref16, 48u, 16u };
             } else {
-                rx.data = { llr8, geom.obs_bits, 8u, 0u };
-                rx.reference = { ref8, 48u, 8u, 0u };
+                rx.data = { llr8, geom.obs_bits, 8u };
+                rx.reference = { ref8, 48u, 8u };
             }
 
             uint8_t s_hard_out[8];
             std::memset(s_hard_out, 0xCC, sizeof(s_hard_out));
-            bobcat_result_t s_hard_rep;
+            bobcat_hard_result_t s_hard_rep;
             std::memset(&s_hard_rep, 0xCC, sizeof(s_hard_rep));
             const bobcat_status_t st_h0 = bobcat_golay_short_decode(
                 &scalar_ctx, &p, { rx_hard, geom.obs_bytes },
@@ -168,7 +166,7 @@ int main() {
 
             uint8_t s_soft_out[8];
             std::memset(s_soft_out, 0xDD, sizeof(s_soft_out));
-            bobcat_result_t s_soft_rep;
+            bobcat_soft_result_t s_soft_rep;
             std::memset(&s_soft_rep, 0xDD, sizeof(s_soft_rep));
             const bobcat_status_t st_s0 = bobcat_golay_short_decode_soft(
                 &scalar_ctx, &p, &rx,
@@ -183,7 +181,7 @@ int main() {
 
                 uint8_t h_out[8];
                 std::memset(h_out, 0xCC, sizeof(h_out));
-                bobcat_result_t h_rep;
+                bobcat_hard_result_t h_rep;
                 std::memset(&h_rep, 0xCC, sizeof(h_rep));
                 const bobcat_status_t st_hi = bobcat_golay_short_decode(
                     &c_isa, &p, { rx_hard, geom.obs_bytes },
@@ -194,7 +192,7 @@ int main() {
 
                 uint8_t s_out[8];
                 std::memset(s_out, 0xDD, sizeof(s_out));
-                bobcat_result_t s_rep;
+                bobcat_soft_result_t s_rep;
                 std::memset(&s_rep, 0xDD, sizeof(s_rep));
                 const bobcat_status_t st_si = bobcat_golay_short_decode_soft(
                     &c_isa, &p, &rx,
@@ -209,7 +207,7 @@ int main() {
     // 2. 64-thread concurrent shared immutable context stress test (TSan gate)
     {
         bobcat_context_t shared_ctx{};
-        CHECK(bobcat_context_init(&shared_ctx, sizeof(shared_ctx), BOBCAT_ISA_AUTO, 0u) == BOBCAT_OK);
+        CHECK(bobcat_context_init(&shared_ctx, BOBCAT_ISA_AUTO, 0u) == BOBCAT_OK);
         std::atomic<uint64_t> failures{0ULL};
         std::vector<std::thread> workers;
         for (uint32_t tid = 0u; tid < 64u; ++tid) {
@@ -225,8 +223,6 @@ int main() {
                     bobcat::golay::ProfileGeometry g{};
                     bobcat::golay::get_profile_geometry(prof, &g);
                     bobcat_golay_short_params_t p{};
-                    p.struct_bytes = sizeof(p);
-                    p.abi_version = BOBCAT_ABI_VERSION;
                     p.profile = prof;
                     p.algorithm = BOBCAT_SHORT_ML;
                     p.uap = (prof == BOBCAT_SHORT_BT_HEC) ? 0x29u : 0u;
@@ -245,9 +241,9 @@ int main() {
                         const uint32_t bit = (cw[b >> 3u] >> (7u - (b & 7u))) & 1u;
                         llr[b] = (bit == 0u) ? int8_t{105} : int8_t{-105};
                     }
-                    bobcat_rx_t rx = { &pol_base, { llr, g.obs_bits, 8u, 0u }, { ref40, 40u, 8u, 0u } };
+                    bobcat_rx_t rx = { &pol_base, { llr, g.obs_bits, 8u }, { ref40, 40u, 8u } };
                     uint8_t out_d[8]{};
-                    bobcat_result_t rep{};
+                    bobcat_soft_result_t rep{};
                     if (bobcat_golay_short_decode_soft(&shared_ctx, &p, &rx, wspan, { out_d, g.data_bytes }, &rep) != BOBCAT_OK ||
                         std::memcmp(out_d, d, g.data_bytes) != 0) {
                         failures.fetch_add(1ULL, std::memory_order_relaxed);

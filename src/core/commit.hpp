@@ -27,8 +27,8 @@ public:
         size_t exact_bytes,
         uint32_t expected_profile_tag,
         uint32_t expected_generation,
-        const bobcat_result_t &staged_report,
-        const bobcat_result_t *dst_report) const noexcept;
+        const bobcat_soft_result_t &staged_report,
+        const bobcat_soft_result_t *dst_report) const noexcept;
 
     bobcat_status_t commit_soft(
         bobcat_rw_t dst_payload,
@@ -36,8 +36,8 @@ public:
         size_t exact_bytes,
         uint32_t expected_profile_tag,
         uint32_t expected_generation,
-        const bobcat_result_t &staged_report,
-        bobcat_result_t *dst_report) noexcept;
+        const bobcat_soft_result_t &staged_report,
+        bobcat_soft_result_t *dst_report) noexcept;
 
 private:
     const void *staged_ptr_ = nullptr;

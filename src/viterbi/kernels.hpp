@@ -14,6 +14,8 @@ namespace bobcat::viterbi {
 
 static constexpr int32_t kInfMetric = 0x30000000;
 static constexpr uint32_t kNoAltDelta = 0xFFFFFFFFu;
+static constexpr uint32_t kWavaFlagHasTieBits = 1u;
+static constexpr uint32_t kWavaFlagConvergedP1 = 2u;
 
 struct alignas(64) ConvBytePlan {
     // 64-bit VGF2P8AFFINEQB matrices for 1-byte -> 2-byte interleaved convolutional encoding
@@ -69,7 +71,7 @@ struct ViterbiKernelTable {
         uint8_t *win_out,
         uint32_t *delta_out) noexcept;
 
-    void (*circular_acs_wava4)(
+    uint32_t (*circular_acs_wava4)(
         const int32_t *step_bm4,
         uint32_t total_steps,
         uint32_t num_states,

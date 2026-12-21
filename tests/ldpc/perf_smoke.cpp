@@ -229,8 +229,6 @@ static double measure_api_decode_us(
     }
 
     bobcat_ldpc_hf_params_t p{};
-    p.struct_bytes = sizeof(p);
-    p.abi_version  = BOBCAT_ABI_VERSION;
     p.graph        = graph_id;
     p.iterations   = 25u;
     p.order        = order;
@@ -266,7 +264,7 @@ static double measure_api_decode_us(
     build_llrs(llrs, 0u);
 
     bobcat_verify_policy_t pol{};
-    CHECK(bobcat_verify_policy_init(&pol, sizeof(pol)) == BOBCAT_OK);
+    CHECK(bobcat_verify_policy_init(&pol) == BOBCAT_OK);
     pol.tail_mode      = BOBCAT_TAIL_CELL;
     pol.looks          = (order >= 1u) ? 2u : 1u;
     pol.odds_bits      = 4u;
@@ -278,14 +276,14 @@ static double measure_api_decode_us(
 
     bobcat_rx_t rx = {
         &pol,
-        { llrs.data(), spec->n_wire, 16u, 0u },
+        { llrs.data(), spec->n_wire, 16u },
         (spec->require_sync != 0u)
-            ? bobcat_llr_t{ ref_good, 64u, 16u, 0u }
-            : bobcat_llr_t{ nullptr, 0u, 0u, 0u }
+            ? bobcat_llr_t{ ref_good, 64u, 16u }
+            : bobcat_llr_t{ nullptr, 0u, 0u }
     };
 
     std::vector<uint8_t> dec(u_bytes, 0u);
-    bobcat_result_t rep{};
+    bobcat_soft_result_t rep{};
 
     if (force_osd_rescue) {
         bobcat_ldpc_hf_params_t p_bp = p;
@@ -299,7 +297,7 @@ static double measure_api_decode_us(
         for (uint32_t fl = chosen_flips; fl <= spec->n_wire / 2u; fl += 2u) {
             build_llrs(llrs, fl);
             rx_bp.data.data = llrs.data();
-            bobcat_result_t rep_bp{};
+            bobcat_soft_result_t rep_bp{};
             const bobcat_status_t st_bp = bobcat_ldpc_hf_decode(
                 ctx, &p_bp, &rx_bp, { ws, kLdpcWorkspaceBytes }, { dec.data(), u_bytes }, &rep_bp);
             if (st_bp != BOBCAT_OK) {
@@ -335,7 +333,7 @@ int main() {
     pin_to_single_core();
 
     bobcat_context_t ctx{};
-    CHECK(bobcat_context_init(&ctx, sizeof(ctx), BOBCAT_ISA_AUTO, 0u) == BOBCAT_OK);
+    CHECK(bobcat_context_init(&ctx, BOBCAT_ISA_AUTO, 0u) == BOBCAT_OK);
     alignas(64) static uint8_t ws[kLdpcWorkspaceBytes];
 
     std::printf("[test_ldpc_perf_smoke] Active ISA: %s\n", bobcat_isa_name(static_cast<bobcat_isa_t>(ctx.active_isa)));

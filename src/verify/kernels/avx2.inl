@@ -2,7 +2,7 @@
 static void normalize_llr_impl(
     const void *src, size_t count, uint32_t op_mode, uint32_t param_u32,
     void *dst, uint32_t *out_clamped) noexcept {
-    bobcat::verify_avx2::normalize_avx2_core(src, count, op_mode, param_u32, dst, out_clamped);
+    bobcat::BOBCAT_VERIFY_AVX2_NS::normalize_avx2_core(src, count, op_mode, param_u32, dst, out_clamped);
 }
 
 static void score_terms_impl(
@@ -91,7 +91,7 @@ static void llr_accumulate_impl(
     const uint8_t *glare_erasure_mask,
     size_t len,
     uint16_t confidence_weight) noexcept {
-    bobcat::verify_avx2::llr_accumulate_avx2_core(
+    bobcat::BOBCAT_VERIFY_AVX2_NS::llr_accumulate_avx2_core(
         accum, frame_llr, glare_erasure_mask, len, confidence_weight);
 }
 
@@ -99,5 +99,5 @@ static void llr_finalize_i8_impl(
     const int16_t *accum,
     int8_t *out_llr,
     size_t len) noexcept {
-    bobcat::verify_avx2::llr_finalize_i8_avx2_core(accum, out_llr, len);
+    bobcat::BOBCAT_VERIFY_AVX2_NS::llr_finalize_i8_avx2_core(accum, out_llr, len);
 }

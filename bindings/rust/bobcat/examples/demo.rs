@@ -1,16 +1,17 @@
 //! Runnable showcase of `catid/bobcat` (`BOBCAT_1.0`) Rust bindings:
-//!   1. QR RS(26, 9) hard algebraic & soft-decision decode
+//!   1. QR RS(26, 9) compiled `Plan` hard algebraic & soft-decision decode
 //!   2. M17 Turyn Golay(24, 12) soft-ML decode
 //!   3. HF-control K=9 4-pass tail-biting WAVA decode
-//!   4. eBCH(128, 64) OSD-2 soft decode
-//!   5. Standalone `bobcat_verify` acceptance + null-noise rejection & VTC non-mutation
+//!   4. eBCH(128, 64) OSD-2 soft decode (`BOBCAT_OSD_FLAG_DMIN_TAIL`)
+//!   5. Standalone `bobcat_verify` acceptance + null-noise rejection, VTC non-mutation & `soft_diag`
 
 use bobcat::{
     abi_version, golay_short_workspace_bytes, osd_workspace_bytes, rs1b_workspace_bytes,
     verify_workspace_bytes, version_string, viterbi_wava_workspace_bytes, Candidate, Context,
-    DecodeResult, Evidence, GolayShortParams, Isa, LlrSlice, OsdParams, Rs1bParams, Rs1bSoftMode,
-    Rx, ShortAlgorithm, ShortProfile, Status, VerifyPolicy, ViterbiWavaParams, Workspace,
-    BOBCAT_CHECK_REENCODE, BOBCAT_CHECK_SYNDROME, BOBCAT_LOG_ZERO, BOBCAT_V_COMPLETE,
+    Evidence, GolayShortParams, HardResult, Isa, LlrSlice, OsdParams, Plan, PlanSpec, Rs1bParams,
+    Rs1bSoftMode, Rx, ShortAlgorithm, ShortProfile, SoftResult, Status, VerifyPolicy,
+    ViterbiWavaParams, Workspace, BOBCAT_CHECK_REENCODE, BOBCAT_CHECK_SYNDROME, BOBCAT_LOG_ZERO,
+    BOBCAT_OSD_FLAG_DMIN_TAIL, BOBCAT_V_COMPLETE,
 };
 
 fn bit_msb(buf: &[u8], idx: usize) -> u8 {
@@ -32,11 +33,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ctx.active_isa().name()
     );
 
-    // Pre-allocate a single reusable 64B-aligned workspace sized for all demos
     let rs_params = Rs1bParams::qr(26, 9).with_soft_mode(Rs1bSoftMode::GmdChase);
     let golay_params = GolayShortParams::new(ShortProfile::M17, ShortAlgorithm::Ml);
     let wava_params = ViterbiWavaParams::k9_wava_64();
-    let osd_params = OsdParams::ebch128(2);
+    let osd_params = OsdParams::ebch128(2).with_flags(BOBCAT_OSD_FLAG_DMIN_TAIL);
 
     let ws_bytes = [
         rs1b_workspace_bytes(&rs_params, 1)?,
@@ -53,30 +53,23 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let policy = VerifyPolicy::new()?.with_odds_bits(8);
     let ref_llrs = [2048i16; 64];
 
-    // 1. QR RS(26, 9): hard 8-byte error correction + soft GMD/Chase
+    // 1. QR RS(26, 9): compiled immutable Plan hard 8-byte error correction
     {
+        let rs_plan = Plan::new(&ctx, &PlanSpec::rs1b(&rs_params, 1))?;
         let msg = *b"BOBCAT-QR";
         let mut cw = [0u8; 26];
-        ctx.rs1b_encode(&rs_params, 1, &msg, &mut ws, &mut cw)?;
+        rs_plan.encode(&msg, &mut ws, &mut cw)?;
 
         let mut rx_hard = cw;
         for b in rx_hard.iter_mut().take(8) {
             *b ^= 0x5A;
         }
         let mut out_hard = [0u8; 26];
-        let mut rep_hard = [DecodeResult::default()];
-        ctx.rs1b_decode(
-            &rs_params,
-            1,
-            &rx_hard,
-            None,
-            &mut ws,
-            &mut out_hard,
-            &mut rep_hard,
-        )?;
+        let mut rep_hard = [HardResult::default()];
+        rs_plan.decode(&rx_hard, None, &mut ws, &mut out_hard, &mut rep_hard)?;
         assert_eq!(&out_hard[..9], &msg);
         println!(
-            "  [1/5 QR RS(26,9)]     hard corrected={} bytes, decoded={:?}",
+            "  [1/5 QR RS(26,9) Plan] hard corrected={} bytes, decoded={:?}",
             rep_hard[0].corrected(),
             core::str::from_utf8(&out_hard[..9])?
         );
@@ -90,13 +83,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         assert_eq!(cw, [0x00, 0x18, 0xEB]);
 
         let mut llrs = bits_to_llrs_q8(&cw, 24, 1600);
-        // Flip 4 bits (beyond hard d_min=8 radius t=3!) with weaker reliability
         for pos in [1usize, 7, 13, 19] {
             llrs[pos] = if llrs[pos] > 0 { -256 } else { 256 };
         }
         let rx = Rx::with_reference(&policy, LlrSlice::I16(&llrs), LlrSlice::I16(&ref_llrs));
         let mut dec = [0u8; 2];
-        let mut rep = DecodeResult::default();
+        let mut rep = SoftResult::default();
         ctx.golay_short_decode_soft(&golay_params, &rx, &mut ws, &mut dec, &mut rep)?;
         assert_eq!(dec, msg);
         println!(
@@ -120,7 +112,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         llrs[64] = -llrs[64];
         let rx = Rx::with_reference(&policy, LlrSlice::I16(&llrs), LlrSlice::I16(&ref_llrs));
         let mut dec = [0u8; 8];
-        let mut rep = DecodeResult::default();
+        let mut rep = SoftResult::default();
         ctx.viterbi_wava_decode(&wava_params, &rx, &mut ws, &mut dec, &mut rep)?;
         assert_eq!(dec, msg);
         println!(
@@ -130,7 +122,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         );
     }
 
-    // 4. eBCH(128, 64) OSD-2
+    // 4. eBCH(128, 64) OSD-2 with sync-gated d_min tail bound
     {
         let msg = [0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88];
         let mut cw = [0u8; 16];
@@ -140,9 +132,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         for pos in [3usize, 17, 35, 59, 83, 111] {
             llrs[pos] = if llrs[pos] > 0 { -180 } else { 180 };
         }
-        let rx = Rx::new(&policy, LlrSlice::I16(&llrs));
+        let rx = Rx::with_reference(&policy, LlrSlice::I16(&llrs), LlrSlice::I16(&ref_llrs));
         let mut dec = [0u8; 8];
-        let mut rep = DecodeResult::default();
+        let mut rep = SoftResult::default();
         ctx.osd_decode(&osd_params, &rx, &mut ws, &mut dec, &mut rep)?;
         assert_eq!(dec, msg);
         println!(
@@ -152,7 +144,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         );
     }
 
-    // 5. Standalone bobcat_verify acceptance + null rejection & VTC non-mutation
+    // 5. Standalone bobcat_verify acceptance + null rejection, VTC non-mutation & soft_diag
     {
         let checks = BOBCAT_CHECK_SYNDROME | BOBCAT_CHECK_REENCODE;
         let v_policy = VerifyPolicy::new()?.with_odds_bits(19).with_looks(1);
@@ -161,24 +153,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             Candidate::new(1, -1_310_720, -1_310_720, checks, 0, 0),
         ];
 
-        // Strong evidence -> accepted
         let ev_accept = Evidence::new(BOBCAT_V_COMPLETE, BOBCAT_LOG_ZERO, 1_310_720);
         let res_accept = ctx.verify(&v_policy, &ev_accept, &cands, &mut ws)?;
         assert!(res_accept.is_accepted());
 
-        // Null-noise evidence (reference_lo = 0 < NP threshold) -> rejected
         let ev_null = Evidence::new(BOBCAT_V_COMPLETE, BOBCAT_LOG_ZERO, 0);
         let res_null = ctx.verify(&v_policy, &ev_null, &cands, &mut ws)?;
         assert!(!res_null.is_accepted());
 
-        // Soft decoder fed pure zero-LLR noise must reject AND preserve caller sentinel bytes!
         let zero_llrs = [0i16; 128];
         let null_rx = Rx::new(&policy, LlrSlice::I16(&zero_llrs));
         let mut sentinel_out = [0xA5u8; 8];
-        let mut sentinel_rep = DecodeResult::default();
+        let mut sentinel_rep = SoftResult::default();
         let err = ctx
             .osd_decode(
-                &osd_params,
+                &OsdParams::ebch128(2),
                 &null_rx,
                 &mut ws,
                 &mut sentinel_out,
@@ -187,6 +176,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .unwrap_err();
         assert_eq!(err.status(), Some(Status::RejectedUnverified));
         assert_eq!(sentinel_out, [0xA5u8; 8]);
+        let diag = ws.soft_diag()?;
+        assert!(!diag.is_accepted());
         println!(
             "  [5/5 bobcat_verify]   signal accepted={} (odds={}), null accepted={}, VTC non-mutation=OK",
             res_accept.is_accepted(),

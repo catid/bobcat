@@ -1,8 +1,9 @@
 # Copyright (c) 2026 Christopher A. Taylor.  All rights reserved.
 # SPDX-License-Identifier: BSD-3-Clause
-"""Low-level ctypes declarations & layout verification for all 56 BOBCAT_1.0 C99 exports.
+"""Low-level ctypes declarations & layout verification for all 60 BOBCAT_1.0 C99 exports.
+
 High-level `bobcat.codec` requires the compiled `_libbobcat_ext` CPython C extension
-for zero-allocation buffer-protocol hot paths, while `bobcat._ffi.lib` binds all 56
+for zero-allocation buffer-protocol hot paths, while `bobcat._ffi.lib` binds all 60
 exported C99 functions directly via `ctypes` for FFI verification and low-level interop.
 """
 
@@ -28,10 +29,12 @@ BOBCAT_MAX_OBSERVATIONS = 32768
 BOBCAT_LOG_ZERO = -(1 << 63)
 BOBCAT_NO_INDEX = 0xFFFFFFFF
 BOBCAT_EXPERIMENTAL_ADSB = 0x00000001
-BOBCAT_TC63_IGNORE_FILLER = 1
-TC63_IGNORE_FILLER = 1
 BOBCAT_SHORT_FLAG_POLARITY_INVARIANT = 1
 BOBCAT_SHORT_FLAG_ANTIPODAL_HALF_SPACE = 2
+BOBCAT_SHORT_FLAG_TC63_IGNORE_FILLER = 4
+BOBCAT_TC63_IGNORE_FILLER = 4
+TC63_IGNORE_FILLER = 4
+BOBCAT_OSD_FLAG_DMIN_TAIL = 1
 BOBCAT_GOLAY24_COSET_BALANCED = 0x0000000000208104
 GOLAY24_COSET_BALANCED = 0x0000000000208104
 
@@ -47,15 +50,14 @@ class Status(enum.IntEnum):
     ERR_UNSUPPORTED_ISA = -7
     ERR_EXPERIMENTAL_OPT_IN_REQUIRED = -8
     ERR_UNSUPPORTED_PROFILE = -9
-    ERR_ABI_MISMATCH = -10
-    ERR_OVERLAP = -11
-    ERR_OVERFLOW = -12
-    ERR_BAD_STATE = -13
-    ERR_DUPLICATE = -14
-    ERR_NEED_MORE = -15
-    ERR_CALIBRATION = -16
-    ERR_RESERVED_NONZERO = -17
-    ERR_INTERNAL = -18
+    ERR_OVERLAP = -10
+    ERR_OVERFLOW = -11
+    ERR_BAD_STATE = -12
+    ERR_DUPLICATE = -13
+    ERR_NEED_MORE = -14
+    ERR_CALIBRATION = -15
+    ERR_INTERNAL = -16
+    ERR_ABI_MISMATCH = -17
 
 
 class Isa(enum.IntEnum):
@@ -67,6 +69,19 @@ class Isa(enum.IntEnum):
     AVX512 = 5
     AVX512_GFNI = 6
     NEON = 7
+
+
+class Codec(enum.IntEnum):
+    RS1B = 1
+    GOLAY_SHORT = 2
+    VITERBI_WAVA = 3
+    MLSE = 4
+    OSD = 5
+    LDPC_HF = 6
+    VARA_HF = 7
+    ADSB = 8
+    BLE = 9
+    RFID = 10
 
 
 class CheckFlag(enum.IntFlag):
@@ -122,6 +137,7 @@ class RsBasis(enum.IntEnum):
 class RsSoftMode(enum.IntEnum):
     GMD_CHASE = 1
     BIT_ERASURES = 2
+    GRAY_CHASE2 = 3
 
 
 class QrProfile(enum.IntEnum):
@@ -146,6 +162,7 @@ class ShortFlag(enum.IntFlag):
     NONE = 0
     POLARITY_INVARIANT = 1
     ANTIPODAL_HALF_SPACE = 2
+    TC63_IGNORE_FILLER = 4
 
 
 class ShortAlgorithm(enum.IntEnum):
@@ -176,6 +193,11 @@ class OsdProfile(enum.IntEnum):
     QR2H = 2
     EBCH128 = 3
     IL2P15 = 4
+
+
+class OsdFlag(enum.IntFlag):
+    NONE = 0
+    DMIN_TAIL = 1
 
 
 class LdpcGraph(enum.IntEnum):
@@ -252,13 +274,13 @@ class BobcatInvalidArgError(BobcatError, ValueError):
 
 
 class BobcatUnsupportedError(BobcatError):
-    """Unsupported ISA, disabled experimental profile, or unimplemented profile."""
+    """Unsupported ISA, disabled experimental profile, ABI mismatch, or unimplemented profile."""
 
     status: int = int(Status.ERR_UNSUPPORTED_PROFILE)
 
 
 class BobcatStateError(BobcatError):
-    """Closed handle, overflow, need-more, duplicate, or invalid session state."""
+    """Closed handle, overflow, need-more, duplicate, calibration, or invalid session state."""
 
     status: int = int(Status.ERR_BAD_STATE)
 
@@ -278,7 +300,6 @@ def raise_for_status(code: int, detail: Optional[str] = None) -> None:
         Status.ERR_WORKSPACE_TOO_SMALL,
         Status.ERR_UNALIGNED_WORKSPACE,
         Status.ERR_OVERLAP,
-        Status.ERR_RESERVED_NONZERO,
     ):
         cls = BobcatInvalidArgError
     elif code in (
@@ -296,7 +317,7 @@ def raise_for_status(code: int, detail: Optional[str] = None) -> None:
 
 
 # ---------------------------------------------------------------------------
-# Exact C99 record definitions & static layout assertions
+# Exact C99 record definitions & static layout assertions (all 28 structs)
 # ---------------------------------------------------------------------------
 
 
@@ -313,29 +334,27 @@ class LlrSpanC(ctypes.Structure):
         ("data", ctypes.c_void_p),
         ("count", ctypes.c_size_t),
         ("width", ctypes.c_uint32),
-        ("reserved", ctypes.c_uint32),
     ]
 
 
 class ContextC(ctypes.Structure):
     _fields_ = [
-        ("struct_bytes", ctypes.c_uint32),
-        ("abi_version", ctypes.c_uint32),
+        ("abi_cookie", ctypes.c_uint32),
         ("requested_isa", ctypes.c_uint32),
         ("active_isa", ctypes.c_uint32),
         ("flags", ctypes.c_uint32),
-        ("reserved", ctypes.c_uint32 * 3),
     ]
+
+
+class ChannelModelC(ctypes.Structure):
+    _fields_ = [("sigma2_q20", ctypes.c_uint32)]
 
 
 class VerifyPolicyC(ctypes.Structure):
     _fields_ = [
-        ("struct_bytes", ctypes.c_uint32),
-        ("abi_version", ctypes.c_uint32),
         ("model", ctypes.c_uint32),
         ("tail_mode", ctypes.c_uint32),
         ("llr_scale_q16", ctypes.c_uint32),
-        ("sigma2_q20", ctypes.c_uint32),
         ("es_n0_q20", ctypes.c_uint32),
         ("fa_bits", ctypes.c_uint32),
         ("odds_bits", ctypes.c_uint32),
@@ -343,7 +362,6 @@ class VerifyPolicyC(ctypes.Structure):
         ("required_checks", ctypes.c_uint32),
         ("calibration_id", ctypes.c_uint32),
         ("log_h0_h1_q16", ctypes.c_int32),
-        ("reserved", ctypes.c_uint32 * 3),
     ]
 
 
@@ -368,10 +386,7 @@ class CandidateC(ctypes.Structure):
 
 class EvidenceC(ctypes.Structure):
     _fields_ = [
-        ("struct_bytes", ctypes.c_uint32),
-        ("abi_version", ctypes.c_uint32),
         ("flags", ctypes.c_uint32),
-        ("reserved", ctypes.c_uint32),
         ("omitted_hi", ctypes.c_int64),
         ("reference_lo", ctypes.c_int64),
     ]
@@ -389,7 +404,17 @@ class VerifyResultC(ctypes.Structure):
     ]
 
 
-class ResultC(ctypes.Structure):
+class HardResultC(ctypes.Structure):
+    _fields_ = [
+        ("status", ctypes.c_int32),
+        ("kind", ctypes.c_uint32),
+        ("corrected", ctypes.c_uint32),
+        ("erased_used", ctypes.c_uint32),
+        ("failing_word_index", ctypes.c_uint32),
+    ]
+
+
+class SoftResultC(ctypes.Structure):
     _fields_ = [
         ("verify", VerifyResultC),
         ("best_metric", ctypes.c_int64),
@@ -401,10 +426,11 @@ class ResultC(ctypes.Structure):
     ]
 
 
+ResultC = SoftResultC
+
+
 class Rs1bParamsC(ctypes.Structure):
     _fields_ = [
-        ("struct_bytes", ctypes.c_uint32),
-        ("abi_version", ctypes.c_uint32),
         ("n", ctypes.c_uint32),
         ("k", ctypes.c_uint32),
         ("polynomial", ctypes.c_uint32),
@@ -412,29 +438,17 @@ class Rs1bParamsC(ctypes.Structure):
         ("prim", ctypes.c_uint32),
         ("basis", ctypes.c_uint32),
         ("soft_mode", ctypes.c_uint32),
-        ("reserved", ctypes.c_uint32 * 3),
-    ]
-
-
-class QrHeaderParamsC(ctypes.Structure):
-    _fields_ = [
-        ("struct_bytes", ctypes.c_uint32),
-        ("abi_version", ctypes.c_uint32),
-        ("profile", ctypes.c_uint32),
-        ("copies", ctypes.c_uint32),
     ]
 
 
 class GolayShortParamsC(ctypes.Structure):
     _fields_ = [
-        ("struct_bytes", ctypes.c_uint32),
-        ("abi_version", ctypes.c_uint32),
         ("profile", ctypes.c_uint32),
         ("algorithm", ctypes.c_uint32),
         ("uap", ctypes.c_uint32),
         ("flags", ctypes.c_uint32),
-        ("coset_mask_lo", ctypes.c_uint32),
-        ("coset_mask_hi", ctypes.c_uint32),
+        ("copies", ctypes.c_uint32),
+        ("coset_mask", ctypes.c_uint64),
     ]
 
 
@@ -444,7 +458,6 @@ class ShortLookC(ctypes.Structure):
         ("second_metric", ctypes.c_int64),
         ("corrected", ctypes.c_uint32),
         ("polarity_flipped", ctypes.c_uint8),
-        ("reserved", ctypes.c_uint8 * 3),
     ]
 
 
@@ -459,14 +472,11 @@ class ShortBatchResultC(ctypes.Structure):
         ("corrected", ctypes.c_uint32),
         ("effective_looks", ctypes.c_uint32),
         ("polarity_flipped", ctypes.c_uint8),
-        ("reserved", ctypes.c_uint8 * 7),
     ]
 
 
 class ViterbiWavaParamsC(ctypes.Structure):
     _fields_ = [
-        ("struct_bytes", ctypes.c_uint32),
-        ("abi_version", ctypes.c_uint32),
         ("constraint", ctypes.c_uint32),
         ("data_bits", ctypes.c_uint32),
         ("g0", ctypes.c_uint32),
@@ -479,14 +489,11 @@ class ViterbiWavaParamsC(ctypes.Structure):
         ("profile", ctypes.c_uint32),
         ("interleave", ctypes.c_uint32),
         ("start_state", ctypes.c_uint32),
-        ("reserved", ctypes.c_uint32),
     ]
 
 
 class MlseParamsC(ctypes.Structure):
     _fields_ = [
-        ("struct_bytes", ctypes.c_uint32),
-        ("abi_version", ctypes.c_uint32),
         ("line_code", ctypes.c_uint32),
         ("data_bits", ctypes.c_uint32),
         ("m", ctypes.c_uint32),
@@ -498,39 +505,31 @@ class MlseParamsC(ctypes.Structure):
 
 class OsdParamsC(ctypes.Structure):
     _fields_ = [
-        ("struct_bytes", ctypes.c_uint32),
-        ("abi_version", ctypes.c_uint32),
         ("profile", ctypes.c_uint32),
         ("order", ctypes.c_uint32),
         ("n", ctypes.c_uint32),
         ("k", ctypes.c_uint32),
-        ("reserved", ctypes.c_uint32 * 2),
+        ("flags", ctypes.c_uint32),
         ("generator", RoSpanC),
     ]
 
 
 class LdpcHfParamsC(ctypes.Structure):
     _fields_ = [
-        ("struct_bytes", ctypes.c_uint32),
-        ("abi_version", ctypes.c_uint32),
         ("graph", ctypes.c_uint32),
         ("iterations", ctypes.c_uint32),
         ("order", ctypes.c_uint32),
         ("fold_crc", ctypes.c_uint32),
-        ("reserved", ctypes.c_uint32 * 2),
     ]
 
 
 class VaraHfParamsC(ctypes.Structure):
     _fields_ = [
-        ("struct_bytes", ctypes.c_uint32),
-        ("abi_version", ctypes.c_uint32),
         ("k", ctypes.c_uint32),
         ("rate", ctypes.c_uint32),
         ("control", ctypes.c_uint32),
         ("session", ctypes.c_uint32),
         ("sequence", ctypes.c_uint32),
-        ("reserved", ctypes.c_uint32),
     ]
 
 
@@ -539,7 +538,6 @@ class RoundC(ctypes.Structure):
         ("kind", ctypes.c_uint32),
         ("rv", ctypes.c_uint32),
         ("repeat", ctypes.c_uint32),
-        ("reserved", ctypes.c_uint32),
         ("session", ctypes.c_uint32),
         ("sequence", ctypes.c_uint32),
         ("k", ctypes.c_uint32),
@@ -549,34 +547,26 @@ class RoundC(ctypes.Structure):
 
 class QrnParamsC(ctypes.Structure):
     _fields_ = [
-        ("struct_bytes", ctypes.c_uint32),
-        ("abi_version", ctypes.c_uint32),
         ("symbols", ctypes.c_uint32),
         ("tones", ctypes.c_uint32),
         ("pilots", ctypes.c_uint32),
         ("floor_q24", ctypes.c_uint32),
         ("nominal_q24", ctypes.c_uint32),
-        ("reserved", ctypes.c_uint32),
     ]
 
 
 class AdsbParamsC(ctypes.Structure):
     _fields_ = [
-        ("struct_bytes", ctypes.c_uint32),
-        ("abi_version", ctypes.c_uint32),
         ("flags", ctypes.c_uint32),
         ("known_address", ctypes.c_uint32),
         ("track_confirmed", ctypes.c_uint32),
         ("burst_start", ctypes.c_uint32),
         ("burst_bits", ctypes.c_uint32),
-        ("reserved", ctypes.c_uint32),
     ]
 
 
 class BleParamsC(ctypes.Structure):
     _fields_ = [
-        ("struct_bytes", ctypes.c_uint32),
-        ("abi_version", ctypes.c_uint32),
         ("spreading", ctypes.c_uint32),
         ("pdu_bits", ctypes.c_uint32),
         ("access_address", ctypes.c_uint32),
@@ -588,41 +578,69 @@ class BleParamsC(ctypes.Structure):
 
 class RfidParamsC(ctypes.Structure):
     _fields_ = [
-        ("struct_bytes", ctypes.c_uint32),
-        ("abi_version", ctypes.c_uint32),
         ("profile", ctypes.c_uint32),
-        ("reserved", ctypes.c_uint32),
         ("line", MlseParamsC),
     ]
 
 
-assert ctypes.sizeof(ContextC) == 32
-assert ctypes.sizeof(VerifyPolicyC) == 64
+class PlanSpecC(ctypes.Structure):
+    _fields_ = [
+        ("codec", ctypes.c_uint32),
+        ("flags", ctypes.c_uint32),
+        ("batch", ctypes.c_size_t),
+        ("params", ctypes.c_void_p),
+    ]
+
+
+class GeometryC(ctypes.Structure):
+    _fields_ = [
+        ("codec", ctypes.c_uint32),
+        ("min_looks", ctypes.c_uint32),
+        ("mandatory_checks", ctypes.c_uint32),
+        ("max_batch", ctypes.c_uint32),
+        ("data_bits", ctypes.c_size_t),
+        ("wire_bits", ctypes.c_size_t),
+        ("data_bytes", ctypes.c_size_t),
+        ("wire_bytes", ctypes.c_size_t),
+        ("workspace_bytes", ctypes.c_size_t),
+        ("plan_bytes", ctypes.c_size_t),
+    ]
+
+
+assert ctypes.sizeof(ContextC) == 16
+assert ctypes.sizeof(ChannelModelC) == 4
+assert ctypes.sizeof(VerifyPolicyC) == 40
 assert ctypes.sizeof(CandidateC) == 32
-assert ctypes.sizeof(EvidenceC) == 32
 assert ctypes.sizeof(VerifyResultC) == 32
 assert VerifyResultC.flags.offset == 20
-assert ctypes.sizeof(ResultC) == 64
-assert ctypes.sizeof(Rs1bParamsC) == 48
-assert ctypes.sizeof(QrHeaderParamsC) == 16
+assert ctypes.sizeof(HardResultC) == 20
+assert ctypes.sizeof(SoftResultC) == 64
+assert ctypes.sizeof(Rs1bParamsC) == 28
 assert ctypes.sizeof(GolayShortParamsC) == 32
-assert GolayShortParamsC.flags.offset == 20
-assert ctypes.alignment(GolayShortParamsC) == 4
-assert GolayShortParamsC.coset_mask_lo.offset == 24
-assert GolayShortParamsC.coset_mask_hi.offset == 28
+assert GolayShortParamsC.flags.offset == 12
+assert GolayShortParamsC.copies.offset == 16
 assert ctypes.sizeof(ShortLookC) == 24
 assert ctypes.sizeof(ShortBatchResultC) == 80
 assert ShortBatchResultC.hypothesis_index.offset == 56
 assert ShortBatchResultC.polarity_flipped.offset == 72
-assert ctypes.sizeof(ViterbiWavaParamsC) == 64
-assert ctypes.sizeof(MlseParamsC) == 32
-assert ctypes.sizeof(LdpcHfParamsC) == 32
-assert ctypes.sizeof(VaraHfParamsC) == 32
-assert ctypes.sizeof(RoundC) == 32
-assert ctypes.sizeof(QrnParamsC) == 32
-assert ctypes.sizeof(AdsbParamsC) == 32
-assert ctypes.sizeof(BleParamsC) == 32
-assert ctypes.sizeof(RfidParamsC) == 48
+assert ctypes.sizeof(ViterbiWavaParamsC) == 56
+assert ctypes.sizeof(MlseParamsC) == 24
+assert ctypes.sizeof(LdpcHfParamsC) == 16
+assert ctypes.sizeof(VaraHfParamsC) == 20
+assert ctypes.sizeof(RoundC) == 28
+assert ctypes.sizeof(QrnParamsC) == 20
+assert ctypes.sizeof(AdsbParamsC) == 20
+assert ctypes.sizeof(BleParamsC) == 24
+assert ctypes.sizeof(RfidParamsC) == 28
+if ctypes.sizeof(ctypes.c_void_p) == 8:
+    assert ctypes.sizeof(RoSpanC) == 16
+    assert ctypes.sizeof(RwSpanC) == 16
+    assert ctypes.sizeof(LlrSpanC) == 24
+    assert ctypes.sizeof(RxC) == 56
+    assert ctypes.sizeof(EvidenceC) == 24
+    assert ctypes.sizeof(OsdParamsC) == 40
+    assert ctypes.sizeof(PlanSpecC) == 24
+    assert ctypes.sizeof(GeometryC) == 64
 
 
 def _find_library() -> pathlib.Path:
@@ -656,42 +674,81 @@ lib = ctypes.CDLL(str(LIB_PATH))
 _c_status = ctypes.c_int32
 _c_isa = ctypes.c_int32
 _p_ctx = ctypes.POINTER(ContextC)
+_p_cm = ctypes.POINTER(ChannelModelC)
 _p_pol = ctypes.POINTER(VerifyPolicyC)
 _p_rx = ctypes.POINTER(RxC)
-_p_res = ctypes.POINTER(ResultC)
+_p_hres = ctypes.POINTER(HardResultC)
+_p_sres = ctypes.POINTER(SoftResultC)
 _p_sz = ctypes.POINTER(ctypes.c_size_t)
 _p_vara_state = ctypes.c_void_p
+_p_plan = ctypes.c_void_p
 
-# All 56 BOBCAT_1.0 C99 exports in exact header declaration order:
+# All 60 BOBCAT_1.0 C99 exports in exact header declaration order:
 SYMBOL_SPECS = [
     ("bobcat_version_string", [], ctypes.c_char_p),
     ("bobcat_abi_version", [], ctypes.c_uint32),
     ("bobcat_status_string", [_c_status], ctypes.c_char_p),
     ("bobcat_isa_name", [_c_isa], ctypes.c_char_p),
     ("bobcat_detected_isa", [], _c_isa),
-    ("bobcat_context_init", [_p_ctx, ctypes.c_size_t, _c_isa, ctypes.c_uint32], _c_status),
+    ("bobcat_context_init_abi", [_p_ctx, _c_isa, ctypes.c_uint32, ctypes.c_uint32], _c_status),
     ("bobcat_workspace_alignment", [], ctypes.c_size_t),
-    ("bobcat_verify_policy_init", [_p_pol, ctypes.c_size_t], _c_status),
-    ("bobcat_quantize", [_p_ctx, _p_pol, RoSpanC, ctypes.c_uint32, RwSpanC], _c_status),
-    ("bobcat_llr_accumulate", [_p_ctx, ctypes.POINTER(ctypes.c_int16), ctypes.POINTER(ctypes.c_int8), ctypes.POINTER(ctypes.c_uint8), ctypes.c_size_t, ctypes.c_uint16], _c_status),
-    ("bobcat_llr_finalize_i8", [_p_ctx, ctypes.POINTER(ctypes.c_int16), ctypes.POINTER(ctypes.c_int8), ctypes.c_size_t], _c_status),
+    ("bobcat_workspace_soft_diag", [RoSpanC, _p_sres], _c_status),
+    ("bobcat_workspace_hard_diag", [RoSpanC, _p_hres, ctypes.c_size_t, _p_sz], _c_status),
+    ("bobcat_plan_storage_bytes", [ctypes.POINTER(PlanSpecC), _p_sz], _c_status),
+    ("bobcat_plan_init", [_p_ctx, ctypes.POINTER(PlanSpecC), RwSpanC, ctypes.POINTER(_p_plan)], _c_status),
+    ("bobcat_plan_geometry", [_p_plan, ctypes.POINTER(GeometryC)], _c_status),
+    ("bobcat_plan_encode", [_p_plan, RoSpanC, RwSpanC, RwSpanC], _c_status),
+    ("bobcat_plan_decode", [_p_plan, RoSpanC, RoSpanC, RwSpanC, RwSpanC, _p_hres, ctypes.c_size_t], _c_status),
+    ("bobcat_plan_decode_soft", [_p_plan, _p_rx, RoSpanC, RwSpanC, RwSpanC, _p_sres, ctypes.c_size_t], _c_status),
+    ("bobcat_verify_policy_init", [_p_pol], _c_status),
+    ("bobcat_quantize", [_p_ctx, _p_cm, RoSpanC, ctypes.c_uint32, RwSpanC], _c_status),
+    (
+        "bobcat_llr_accumulate",
+        [
+            _p_ctx,
+            ctypes.POINTER(ctypes.c_int16),
+            ctypes.POINTER(ctypes.c_int8),
+            ctypes.POINTER(ctypes.c_uint8),
+            ctypes.c_size_t,
+            ctypes.c_uint16,
+        ],
+        _c_status,
+    ),
+    (
+        "bobcat_llr_finalize_i8",
+        [_p_ctx, ctypes.POINTER(ctypes.c_int16), ctypes.POINTER(ctypes.c_int8), ctypes.c_size_t],
+        _c_status,
+    ),
     ("bobcat_verify_workspace_bytes", [ctypes.c_size_t, _p_sz], _c_status),
     (
         "bobcat_verify",
-        [_p_ctx, _p_pol, ctypes.POINTER(EvidenceC), ctypes.POINTER(CandidateC), ctypes.c_size_t, RwSpanC, ctypes.POINTER(VerifyResultC)],
+        [
+            _p_ctx,
+            _p_pol,
+            ctypes.POINTER(EvidenceC),
+            ctypes.POINTER(CandidateC),
+            ctypes.c_size_t,
+            RwSpanC,
+            ctypes.POINTER(VerifyResultC),
+        ],
         _c_status,
     ),
     ("bobcat_rs1b_workspace_bytes", [ctypes.POINTER(Rs1bParamsC), ctypes.c_size_t, _p_sz], _c_status),
     ("bobcat_rs1b_encode", [_p_ctx, ctypes.POINTER(Rs1bParamsC), ctypes.c_size_t, RoSpanC, RwSpanC, RwSpanC], _c_status),
-    ("bobcat_rs1b_decode", [_p_ctx, ctypes.POINTER(Rs1bParamsC), ctypes.c_size_t, RoSpanC, RoSpanC, RwSpanC, RwSpanC, _p_res, ctypes.c_size_t], _c_status),
-    ("bobcat_rs1b_decode_soft", [_p_ctx, ctypes.POINTER(Rs1bParamsC), _p_rx, ctypes.c_size_t, RoSpanC, RwSpanC, RwSpanC, _p_res, ctypes.c_size_t], _c_status),
-    ("bobcat_qr_header_workspace_bytes", [ctypes.POINTER(QrHeaderParamsC), _p_sz], _c_status),
-    ("bobcat_qr_header_encode", [_p_ctx, ctypes.POINTER(QrHeaderParamsC), ctypes.c_uint8, RwSpanC, RwSpanC], _c_status),
-    ("bobcat_qr_header_decode_soft", [_p_ctx, ctypes.POINTER(QrHeaderParamsC), _p_rx, RwSpanC, ctypes.POINTER(ctypes.c_uint8), _p_res], _c_status),
+    (
+        "bobcat_rs1b_decode",
+        [_p_ctx, ctypes.POINTER(Rs1bParamsC), ctypes.c_size_t, RoSpanC, RoSpanC, RwSpanC, RwSpanC, _p_hres, ctypes.c_size_t],
+        _c_status,
+    ),
+    (
+        "bobcat_rs1b_decode_soft",
+        [_p_ctx, ctypes.POINTER(Rs1bParamsC), _p_rx, ctypes.c_size_t, RoSpanC, RwSpanC, RwSpanC, _p_sres, ctypes.c_size_t],
+        _c_status,
+    ),
     ("bobcat_golay_short_workspace_bytes", [ctypes.POINTER(GolayShortParamsC), _p_sz], _c_status),
     ("bobcat_golay_short_encode", [_p_ctx, ctypes.POINTER(GolayShortParamsC), RoSpanC, RwSpanC, RwSpanC], _c_status),
-    ("bobcat_golay_short_decode", [_p_ctx, ctypes.POINTER(GolayShortParamsC), RoSpanC, RwSpanC, RwSpanC, _p_res], _c_status),
-    ("bobcat_golay_short_decode_soft", [_p_ctx, ctypes.POINTER(GolayShortParamsC), _p_rx, RwSpanC, RwSpanC, _p_res], _c_status),
+    ("bobcat_golay_short_decode", [_p_ctx, ctypes.POINTER(GolayShortParamsC), RoSpanC, RwSpanC, RwSpanC, _p_hres], _c_status),
+    ("bobcat_golay_short_decode_soft", [_p_ctx, ctypes.POINTER(GolayShortParamsC), _p_rx, RwSpanC, RwSpanC, _p_sres], _c_status),
     (
         "bobcat_short_decode_batch",
         [
@@ -709,38 +766,37 @@ SYMBOL_SPECS = [
     ),
     ("bobcat_viterbi_wava_workspace_bytes", [ctypes.POINTER(ViterbiWavaParamsC), _p_sz], _c_status),
     ("bobcat_viterbi_wava_encode", [_p_ctx, ctypes.POINTER(ViterbiWavaParamsC), RoSpanC, RwSpanC, RwSpanC], _c_status),
-    ("bobcat_viterbi_wava_decode", [_p_ctx, ctypes.POINTER(ViterbiWavaParamsC), _p_rx, RwSpanC, RwSpanC, _p_res], _c_status),
-    ("bobcat_viterbi_wava_decode_ccsds", [_p_ctx, ctypes.POINTER(ViterbiWavaParamsC), _p_rx, RwSpanC, RwSpanC, _p_res], _c_status),
+    ("bobcat_viterbi_wava_decode", [_p_ctx, ctypes.POINTER(ViterbiWavaParamsC), _p_rx, RwSpanC, RwSpanC, _p_sres], _c_status),
     ("bobcat_mlse_workspace_bytes", [ctypes.POINTER(MlseParamsC), _p_sz], _c_status),
-    ("bobcat_mlse_decode", [_p_ctx, ctypes.POINTER(MlseParamsC), _p_rx, RwSpanC, RwSpanC, _p_res], _c_status),
+    ("bobcat_mlse_decode", [_p_ctx, ctypes.POINTER(MlseParamsC), _p_rx, RwSpanC, RwSpanC, _p_sres], _c_status),
     ("bobcat_osd_workspace_bytes", [ctypes.POINTER(OsdParamsC), _p_sz], _c_status),
     ("bobcat_osd_encode", [_p_ctx, ctypes.POINTER(OsdParamsC), RoSpanC, RwSpanC, RwSpanC], _c_status),
-    ("bobcat_osd_decode", [_p_ctx, ctypes.POINTER(OsdParamsC), _p_rx, RwSpanC, RwSpanC, _p_res], _c_status),
+    ("bobcat_osd_decode", [_p_ctx, ctypes.POINTER(OsdParamsC), _p_rx, RwSpanC, RwSpanC, _p_sres], _c_status),
     ("bobcat_ldpc_hf_workspace_bytes", [ctypes.POINTER(LdpcHfParamsC), _p_sz], _c_status),
     ("bobcat_ldpc_hf_encode", [_p_ctx, ctypes.POINTER(LdpcHfParamsC), RoSpanC, RwSpanC, RwSpanC], _c_status),
-    ("bobcat_ldpc_hf_decode", [_p_ctx, ctypes.POINTER(LdpcHfParamsC), _p_rx, RwSpanC, RwSpanC, _p_res], _c_status),
+    ("bobcat_ldpc_hf_decode", [_p_ctx, ctypes.POINTER(LdpcHfParamsC), _p_rx, RwSpanC, RwSpanC, _p_sres], _c_status),
     ("bobcat_vara_hf_workspace_bytes", [ctypes.POINTER(VaraHfParamsC), _p_sz], _c_status),
     ("bobcat_vara_hf_state_bytes", [ctypes.POINTER(VaraHfParamsC), _p_sz], _c_status),
-    ("bobcat_vara_hf_init", [_p_ctx, ctypes.POINTER(VaraHfParamsC), RwSpanC, ctypes.POINTER(_p_vara_state)], _c_status),
+    ("bobcat_vara_hf_init", [_p_ctx, ctypes.POINTER(VaraHfParamsC), _p_pol, RwSpanC, ctypes.POINTER(_p_vara_state)], _c_status),
     ("bobcat_vara_hf_qrn", [_p_ctx, ctypes.POINTER(QrnParamsC), RoSpanC, RoSpanC, RwSpanC, RwSpanC], _c_status),
     ("bobcat_vara_hf_control_encode", [_p_ctx, ctypes.POINTER(VaraHfParamsC), ctypes.POINTER(RoundC), RwSpanC, RwSpanC], _c_status),
-    ("bobcat_vara_hf_control_decode", [_p_ctx, ctypes.POINTER(VaraHfParamsC), _p_rx, RwSpanC, ctypes.POINTER(RoundC), _p_res], _c_status),
+    ("bobcat_vara_hf_control_decode", [_p_ctx, ctypes.POINTER(VaraHfParamsC), _p_rx, RwSpanC, ctypes.POINTER(RoundC), _p_sres], _c_status),
     ("bobcat_vara_hf_encode", [_p_ctx, ctypes.POINTER(VaraHfParamsC), ctypes.POINTER(RoundC), RoSpanC, RwSpanC, RwSpanC], _c_status),
     ("bobcat_vara_hf_combine", [_p_ctx, _p_vara_state, ctypes.POINTER(RoundC), _p_rx, RwSpanC], _c_status),
-    ("bobcat_vara_hf_decode", [_p_ctx, _p_vara_state, RwSpanC, RwSpanC, _p_res], _c_status),
+    ("bobcat_vara_hf_decode", [_p_ctx, _p_vara_state, RwSpanC, RwSpanC, _p_sres], _c_status),
     ("bobcat_vara_hf_ack", [_p_ctx, _p_vara_state, RoSpanC, RwSpanC, RwSpanC], _c_status),
     ("bobcat_adsb_workspace_bytes", [ctypes.POINTER(AdsbParamsC), _p_sz], _c_status),
     ("bobcat_adsb_encode", [_p_ctx, ctypes.POINTER(AdsbParamsC), RoSpanC, RwSpanC, RwSpanC], _c_status),
-    ("bobcat_adsb_decode", [_p_ctx, ctypes.POINTER(AdsbParamsC), _p_rx, RoSpanC, RwSpanC, RwSpanC, _p_res], _c_status),
+    ("bobcat_adsb_decode", [_p_ctx, ctypes.POINTER(AdsbParamsC), _p_rx, RoSpanC, RwSpanC, RwSpanC, _p_sres], _c_status),
     ("bobcat_ble_workspace_bytes", [ctypes.POINTER(BleParamsC), _p_sz], _c_status),
     ("bobcat_ble_encode", [_p_ctx, ctypes.POINTER(BleParamsC), RoSpanC, RwSpanC, RwSpanC], _c_status),
-    ("bobcat_ble_decode", [_p_ctx, ctypes.POINTER(BleParamsC), _p_rx, RwSpanC, RwSpanC, _p_res], _c_status),
+    ("bobcat_ble_decode", [_p_ctx, ctypes.POINTER(BleParamsC), _p_rx, RwSpanC, RwSpanC, _p_sres], _c_status),
     ("bobcat_rfid_workspace_bytes", [ctypes.POINTER(RfidParamsC), _p_sz], _c_status),
     ("bobcat_rfid_encode", [_p_ctx, ctypes.POINTER(RfidParamsC), RoSpanC, RwSpanC, RwSpanC], _c_status),
-    ("bobcat_rfid_decode", [_p_ctx, ctypes.POINTER(RfidParamsC), _p_rx, RwSpanC, RwSpanC, _p_res], _c_status),
+    ("bobcat_rfid_decode", [_p_ctx, ctypes.POINTER(RfidParamsC), _p_rx, RwSpanC, RwSpanC, _p_sres], _c_status),
 ]
 
-assert len(SYMBOL_SPECS) == 56
+assert len(SYMBOL_SPECS) == 60
 
 _fn_addrs = []
 for _sym_name, _argtypes, _restype in SYMBOL_SPECS:

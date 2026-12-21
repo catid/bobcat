@@ -1,5 +1,5 @@
 // Package bobcat provides safe, idiomatic, zero-hot-allocation Go bindings for
-// catid/bobcat (BOBCAT_1.0, all 56 C99 exports).
+// catid/bobcat (BOBCAT_1.0, all 60 C99 exports across 28 public types).
 package bobcat
 
 //go:generate bash ../build_native.sh
@@ -48,15 +48,14 @@ const (
 	StatusUnsupportedISA       Status = C.BOBCAT_ERR_UNSUPPORTED_ISA
 	StatusExperimentalOptInReq Status = C.BOBCAT_ERR_EXPERIMENTAL_OPT_IN_REQUIRED
 	StatusUnsupportedProfile   Status = C.BOBCAT_ERR_UNSUPPORTED_PROFILE
-	StatusABIMismatch          Status = C.BOBCAT_ERR_ABI_MISMATCH
 	StatusOverlap              Status = C.BOBCAT_ERR_OVERLAP
 	StatusOverflow             Status = C.BOBCAT_ERR_OVERFLOW
 	StatusBadState             Status = C.BOBCAT_ERR_BAD_STATE
 	StatusDuplicate            Status = C.BOBCAT_ERR_DUPLICATE
 	StatusNeedMore             Status = C.BOBCAT_ERR_NEED_MORE
 	StatusCalibration          Status = C.BOBCAT_ERR_CALIBRATION
-	StatusReservedNonZero      Status = C.BOBCAT_ERR_RESERVED_NONZERO
 	StatusInternal             Status = C.BOBCAT_ERR_INTERNAL
+	StatusABIMismatch          Status = C.BOBCAT_ERR_ABI_MISMATCH
 )
 
 // StatusError wraps a non-zero bobcat_status_t error code.
@@ -85,18 +84,17 @@ var (
 	ErrUnsupportedISA       = StatusError{Code: StatusUnsupportedISA}
 	ErrExperimentalOptInReq = StatusError{Code: StatusExperimentalOptInReq}
 	ErrUnsupportedProfile   = StatusError{Code: StatusUnsupportedProfile}
-	ErrABIMismatch          = StatusError{Code: StatusABIMismatch}
 	ErrOverlap              = StatusError{Code: StatusOverlap}
 	ErrOverflow             = StatusError{Code: StatusOverflow}
 	ErrBadState             = StatusError{Code: StatusBadState}
 	ErrDuplicate            = StatusError{Code: StatusDuplicate}
 	ErrNeedMore             = StatusError{Code: StatusNeedMore}
 	ErrCalibration          = StatusError{Code: StatusCalibration}
-	ErrReservedNonZero      = StatusError{Code: StatusReservedNonZero}
 	ErrInternal             = StatusError{Code: StatusInternal}
+	ErrABIMismatch          = StatusError{Code: StatusABIMismatch}
 )
 
-// ISA identifies a runtime SIMD dispatch selector.
+// ISA identifies a runtime SIMD dispatch selector (7 concrete ISAs + Auto).
 type ISA uint32
 
 const (
@@ -108,6 +106,22 @@ const (
 	ISAAVX512     ISA = C.BOBCAT_ISA_AVX512
 	ISAAVX512GFNI ISA = C.BOBCAT_ISA_AVX512_GFNI
 	ISANEON       ISA = C.BOBCAT_ISA_NEON
+)
+
+// Codec identifies a BOBCAT_1.0 codec family.
+type Codec uint32
+
+const (
+	CodecRs1b        Codec = C.BOBCAT_CODEC_RS1B
+	CodecGolayShort  Codec = C.BOBCAT_CODEC_GOLAY_SHORT
+	CodecViterbiWava Codec = C.BOBCAT_CODEC_VITERBI_WAVA
+	CodecMlse        Codec = C.BOBCAT_CODEC_MLSE
+	CodecOsd         Codec = C.BOBCAT_CODEC_OSD
+	CodecLdpcHf      Codec = C.BOBCAT_CODEC_LDPC_HF
+	CodecVaraHf      Codec = C.BOBCAT_CODEC_VARA_HF
+	CodecAdsb        Codec = C.BOBCAT_CODEC_ADSB
+	CodecBle         Codec = C.BOBCAT_CODEC_BLE
+	CodecRfid        Codec = C.BOBCAT_CODEC_RFID
 )
 
 // Verification check bitmasks.
@@ -124,17 +138,17 @@ const (
 
 // Verification result flag bitmasks.
 const (
-	VerifyFlagH0           uint32 = C.BOBCAT_V_H0
-	VerifyFlagNPPass       uint32 = C.BOBCAT_V_NP_PASS
-	VerifyFlagForneyPass   uint32 = C.BOBCAT_V_FORNEY_PASS
-	VerifyFlagChecksPass   uint32 = C.BOBCAT_V_CHECKS_PASS
-	VerifyFlagTailBound    uint32 = C.BOBCAT_V_TAIL_BOUND
-	VerifyFlagComplete     uint32 = C.BOBCAT_V_COMPLETE
-	VerifyFlagCalibrated   uint32 = C.BOBCAT_V_CALIBRATED
-	VerifyFlagTie          uint32 = C.BOBCAT_V_TIE
-	VerifyFlagClamped      uint32 = C.BOBCAT_V_CLAMPED
-	VerifyFlagFolded       uint32 = C.BOBCAT_V_FOLDED
-	VerifyFlagExperimental uint32 = C.BOBCAT_V_EXPERIMENTAL
+	VerifyFlagH0              uint32 = C.BOBCAT_V_H0
+	VerifyFlagNPPass          uint32 = C.BOBCAT_V_NP_PASS
+	VerifyFlagForneyPass      uint32 = C.BOBCAT_V_FORNEY_PASS
+	VerifyFlagChecksPass      uint32 = C.BOBCAT_V_CHECKS_PASS
+	VerifyFlagTailBound       uint32 = C.BOBCAT_V_TAIL_BOUND
+	VerifyFlagComplete        uint32 = C.BOBCAT_V_COMPLETE
+	VerifyFlagCalibrated      uint32 = C.BOBCAT_V_CALIBRATED
+	VerifyFlagTie             uint32 = C.BOBCAT_V_TIE
+	VerifyFlagClamped         uint32 = C.BOBCAT_V_CLAMPED
+	VerifyFlagFolded          uint32 = C.BOBCAT_V_FOLDED
+	VerifyFlagExperimental    uint32 = C.BOBCAT_V_EXPERIMENTAL
 	VerifyFlagErasure         uint32 = C.BOBCAT_V_ERASURE
 	VerifyFlagPolarityFlipped uint32 = C.BOBCAT_V_POLARITY_FLIPPED
 )
@@ -289,12 +303,27 @@ func (l LLR) keepAlive() {
 	runtime.KeepAlive(l.Int16)
 }
 
-// VerifyPolicy mirrors bobcat_verify_policy_t. Start with NewVerifyPolicy().
+// ChannelModel mirrors bobcat_channel_model_t (sigma^2 in Q20) for matched-filter quantization.
+type ChannelModel struct {
+	Sigma2Q20 uint32
+}
+
+// NewChannelModel returns the canonical 0 dB channel model (sigma^2 = 0.5 = 524,288 in Q20).
+func NewChannelModel() ChannelModel {
+	return ChannelModel{Sigma2Q20: 524288}
+}
+
+func (m ChannelModel) toC() C.bobcat_channel_model_t {
+	var raw C.bobcat_channel_model_t
+	raw.sigma2_q20 = C.uint32_t(m.Sigma2Q20)
+	return raw
+}
+
+// VerifyPolicy mirrors bobcat_verify_policy_t (40 B). Start with NewVerifyPolicy().
 type VerifyPolicy struct {
 	Model          uint32
 	TailMode       uint32
 	LLRScaleQ16    uint32
-	Sigma2Q20      uint32
 	EsN0Q20        uint32
 	FaBits         uint32
 	OddsBits       uint32
@@ -307,12 +336,11 @@ type VerifyPolicy struct {
 // NewVerifyPolicy initializes a VerifyPolicy matching bobcat_verify_policy_init defaults.
 func NewVerifyPolicy() VerifyPolicy {
 	var raw C.bobcat_verify_policy_t
-	_ = C.bobcat_verify_policy_init(&raw, C.sizeof_bobcat_verify_policy_t)
+	_ = C.bobcat_verify_policy_init(&raw)
 	return VerifyPolicy{
 		Model:          uint32(raw.model),
 		TailMode:       uint32(raw.tail_mode),
 		LLRScaleQ16:    uint32(raw.llr_scale_q16),
-		Sigma2Q20:      uint32(raw.sigma2_q20),
 		EsN0Q20:        uint32(raw.es_n0_q20),
 		FaBits:         uint32(raw.fa_bits),
 		OddsBits:       uint32(raw.odds_bits),
@@ -325,12 +353,9 @@ func NewVerifyPolicy() VerifyPolicy {
 
 func (p VerifyPolicy) toC() C.bobcat_verify_policy_t {
 	var raw C.bobcat_verify_policy_t
-	raw.struct_bytes = C.uint32_t(C.sizeof_bobcat_verify_policy_t)
-	raw.abi_version = C.BOBCAT_ABI_VERSION
 	raw.model = C.uint32_t(p.Model)
 	raw.tail_mode = C.uint32_t(p.TailMode)
 	raw.llr_scale_q16 = C.uint32_t(p.LLRScaleQ16)
-	raw.sigma2_q20 = C.uint32_t(p.Sigma2Q20)
 	raw.es_n0_q20 = C.uint32_t(p.EsN0Q20)
 	raw.fa_bits = C.uint32_t(p.FaBits)
 	raw.odds_bits = C.uint32_t(p.OddsBits)
@@ -342,13 +367,15 @@ func (p VerifyPolicy) toC() C.bobcat_verify_policy_t {
 }
 
 // Rx bundles a VerifyPolicy, soft channel data LLRs, and optional reference LLRs.
+// Set OmitPolicy to true on VaraHfCombine to pass a NULL policy (inheriting VaraState's pinned policy).
 type Rx struct {
-	Policy    VerifyPolicy
-	Data      LLR
-	Reference LLR
+	Policy     VerifyPolicy
+	OmitPolicy bool
+	Data       LLR
+	Reference  LLR
 }
 
-// Evidence mirrors bobcat_evidence_t for standalone posterior verification.
+// Evidence mirrors bobcat_evidence_t (24 B) for standalone posterior verification.
 type Evidence struct {
 	Flags       uint32
 	OmittedHi   int64
@@ -357,8 +384,6 @@ type Evidence struct {
 
 func (e Evidence) toC() C.bobcat_evidence_t {
 	var raw C.bobcat_evidence_t
-	raw.struct_bytes = C.uint32_t(C.sizeof_bobcat_evidence_t)
-	raw.abi_version = C.BOBCAT_ABI_VERSION
 	raw.flags = C.uint32_t(e.Flags)
 	raw.omitted_hi = C.int64_t(e.OmittedHi)
 	raw.reference_lo = C.int64_t(e.ReferenceLo)
@@ -386,7 +411,7 @@ func (c Candidate) toC() C.bobcat_candidate_t {
 	return raw
 }
 
-// VerifyResult mirrors bobcat_verify_result_t.
+// VerifyResult mirrors bobcat_verify_result_t (32 B).
 type VerifyResult struct {
 	LogPostRatio   int64
 	Accepted       bool
@@ -409,8 +434,27 @@ func verifyResultFromC(raw C.bobcat_verify_result_t) VerifyResult {
 	}
 }
 
-// Result mirrors bobcat_result_t.
-type Result struct {
+// HardResult mirrors bobcat_hard_result_t (20 B; carries no soft posterior claim).
+type HardResult struct {
+	Status           Status
+	Kind             ResultKind
+	Corrected        uint32
+	ErasedUsed       uint32
+	FailingWordIndex uint32
+}
+
+func hardResultFromC(raw C.bobcat_hard_result_t) HardResult {
+	return HardResult{
+		Status:           Status(raw.status),
+		Kind:             ResultKind(raw.kind),
+		Corrected:        uint32(raw.corrected),
+		ErasedUsed:       uint32(raw.erased_used),
+		FailingWordIndex: uint32(raw.failing_word_index),
+	}
+}
+
+// SoftResult mirrors bobcat_soft_result_t (64 B; verified soft-decision report).
+type SoftResult struct {
 	Verify       VerifyResult
 	BestMetric   int64
 	SecondMetric int64
@@ -420,8 +464,11 @@ type Result struct {
 	Trials       uint32
 }
 
-func resultFromC(raw C.bobcat_result_t) Result {
-	return Result{
+// Result is an alias for SoftResult preserving ergonomics for soft-decision decode callers.
+type Result = SoftResult
+
+func softResultFromC(raw C.bobcat_soft_result_t) SoftResult {
+	return SoftResult{
 		Verify:       verifyResultFromC(raw.verify),
 		BestMetric:   int64(raw.best_metric),
 		SecondMetric: int64(raw.second_metric),
@@ -434,8 +481,7 @@ func resultFromC(raw C.bobcat_result_t) Result {
 
 // contextState is the single private pointer-backed owner of an initialized
 // bobcat_context_t. Readers take RLock() across the entire cgo call while Close()
-// takes Lock(), guaranteeing concurrent safety with zero TOCTOU UAF even if
-// callers copy a Context struct by value.
+// takes Lock(), guaranteeing concurrent safety with zero TOCTOU UAF.
 type contextState struct {
 	mu     sync.RWMutex
 	raw    *C.bobcat_context_t
@@ -454,7 +500,7 @@ func (st *contextState) close() {
 	}
 	st.closed = true
 	if st.raw != nil {
-		C.free(unsafe.Pointer(st.raw))
+		C.bobcat_go_free_aligned(unsafe.Pointer(st.raw))
 		st.raw = nil
 	}
 	runtime.SetFinalizer(st, nil)
@@ -468,8 +514,6 @@ func (st *contextState) ensureOpenRLocked() error {
 }
 
 // Context holds an immutable initialized BOBCAT_1.0 dispatch context.
-// A single *Context may be shared safely across concurrent goroutines (each using
-// its own *Workspace), and Close() synchronizes with in-flight calls via RWMutex.
 type Context struct {
 	state *contextState
 }
@@ -481,10 +525,10 @@ func NewContext(requested ISA, flags uint32) (*Context, error) {
 		return nil, ErrInternal
 	}
 	raw := (*C.bobcat_context_t)(mem)
-	if err := checkStatus(C.bobcat_context_init(
-		raw, C.sizeof_bobcat_context_t, C.bobcat_isa_t(requested), C.uint32_t(flags),
+	if err := checkStatus(C.bobcat_go_context_init(
+		raw, C.bobcat_isa_t(requested), C.uint32_t(flags),
 	)); err != nil {
-		C.free(mem)
+		C.bobcat_go_free_aligned(mem)
 		return nil, err
 	}
 	st := &contextState{raw: raw}
@@ -548,13 +592,13 @@ func (c *Context) Flags() uint32 {
 // workspaceState is the single private pointer-backed owner of a reusable
 // 64-byte-aligned scratch arena plus C staging arrays for zero-Go-alloc batch/verify calls.
 type workspaceState struct {
-	mu      sync.Mutex
-	ptr     unsafe.Pointer
-	bytes   C.size_t
-	cands   *C.bobcat_candidate_t
-	rxs     *C.bobcat_rx_t
-	rxsCap  int
-	reps          *C.bobcat_result_t
+	mu            sync.Mutex
+	ptr           unsafe.Pointer
+	bytes         C.size_t
+	cands         *C.bobcat_candidate_t
+	rxs           *C.bobcat_rx_t
+	rxsCap        int
+	reps          *C.bobcat_soft_result_t
 	repsCap       int
 	shortLooks    *C.bobcat_short_look_t
 	shortLooksCap int
@@ -573,26 +617,26 @@ func (st *workspaceState) close() {
 	}
 	st.closed = true
 	if st.cands != nil {
-		C.free(unsafe.Pointer(st.cands))
+		C.bobcat_go_free_aligned(unsafe.Pointer(st.cands))
 		st.cands = nil
 	}
 	if st.rxs != nil {
-		C.free(unsafe.Pointer(st.rxs))
+		C.bobcat_go_free_aligned(unsafe.Pointer(st.rxs))
 		st.rxs = nil
 		st.rxsCap = 0
 	}
 	if st.reps != nil {
-		C.free(unsafe.Pointer(st.reps))
+		C.bobcat_go_free_aligned(unsafe.Pointer(st.reps))
 		st.reps = nil
 		st.repsCap = 0
 	}
 	if st.shortLooks != nil {
-		C.free(unsafe.Pointer(st.shortLooks))
+		C.bobcat_go_free_aligned(unsafe.Pointer(st.shortLooks))
 		st.shortLooks = nil
 		st.shortLooksCap = 0
 	}
 	if st.ptr != nil {
-		C.free(st.ptr)
+		C.bobcat_go_free_aligned(st.ptr)
 		st.ptr = nil
 	}
 	st.bytes = 0
@@ -631,14 +675,14 @@ func (st *workspaceState) ensureRxsLocked(count int) (*C.bobcat_rx_t, error) {
 		return nil, ErrInternal
 	}
 	if st.rxs != nil {
-		C.free(unsafe.Pointer(st.rxs))
+		C.bobcat_go_free_aligned(unsafe.Pointer(st.rxs))
 	}
 	st.rxs = (*C.bobcat_rx_t)(mem)
 	st.rxsCap = capWords
 	return st.rxs, nil
 }
 
-func (st *workspaceState) ensureRepsLocked(count int) (*C.bobcat_result_t, error) {
+func (st *workspaceState) ensureRepsLocked(count int) (*C.bobcat_soft_result_t, error) {
 	if st.reps != nil && st.repsCap >= count {
 		return st.reps, nil
 	}
@@ -646,16 +690,25 @@ func (st *workspaceState) ensureRepsLocked(count int) (*C.bobcat_result_t, error
 	if count > capWords {
 		capWords = count
 	}
-	mem := C.bobcat_go_alloc_aligned(C.bobcat_workspace_alignment(), C.size_t(capWords)*C.sizeof_bobcat_result_t)
+	mem := C.bobcat_go_alloc_aligned(C.bobcat_workspace_alignment(), C.size_t(capWords)*C.sizeof_bobcat_soft_result_t)
 	if mem == nil {
 		return nil, ErrInternal
 	}
 	if st.reps != nil {
-		C.free(unsafe.Pointer(st.reps))
+		C.bobcat_go_free_aligned(unsafe.Pointer(st.reps))
 	}
-	st.reps = (*C.bobcat_result_t)(mem)
+	st.reps = (*C.bobcat_soft_result_t)(mem)
 	st.repsCap = capWords
 	return st.reps, nil
+}
+
+func (st *workspaceState) ensureHardRepsLocked(count int) (*C.bobcat_hard_result_t, error) {
+	// sizeof(bobcat_soft_result_t) == 64 >= sizeof(bobcat_hard_result_t) == 20 and align == 64 >= 4.
+	softPtr, err := st.ensureRepsLocked(count)
+	if err != nil {
+		return nil, err
+	}
+	return (*C.bobcat_hard_result_t)(unsafe.Pointer(softPtr)), nil
 }
 
 const defaultShortLooksCap = 4096
@@ -677,7 +730,7 @@ func (st *workspaceState) reserveShortLooksLocked(count int) error {
 		return ErrInternal
 	}
 	if st.shortLooks != nil {
-		C.free(unsafe.Pointer(st.shortLooks))
+		C.bobcat_go_free_aligned(unsafe.Pointer(st.shortLooks))
 	}
 	st.shortLooks = (*C.bobcat_short_look_t)(mem)
 	st.shortLooksCap = count
@@ -685,8 +738,7 @@ func (st *workspaceState) reserveShortLooksLocked(count int) error {
 }
 
 // Workspace owns a reusable 64-byte-aligned scratch buffer for zero-allocation
-// hot-path encoding, decoding, and verification. Use distinct Workspaces for
-// concurrent calls; accidental value copies share one synchronized owner.
+// hot-path encoding, decoding, and verification.
 type Workspace struct {
 	state *workspaceState
 }
@@ -707,28 +759,28 @@ func NewWorkspace(bytes int) (*Workspace, error) {
 	}
 	rxsMem := C.bobcat_go_alloc_aligned(align, C.BOBCAT_MAX_WORDS*C.sizeof_bobcat_rx_t)
 	if rxsMem == nil {
-		C.free(ptr)
+		C.bobcat_go_free_aligned(ptr)
 		return nil, ErrInternal
 	}
-	repsMem := C.bobcat_go_alloc_aligned(align, C.BOBCAT_MAX_WORDS*C.sizeof_bobcat_result_t)
+	repsMem := C.bobcat_go_alloc_aligned(align, C.BOBCAT_MAX_WORDS*C.sizeof_bobcat_soft_result_t)
 	if repsMem == nil {
-		C.free(rxsMem)
-		C.free(ptr)
+		C.bobcat_go_free_aligned(rxsMem)
+		C.bobcat_go_free_aligned(ptr)
 		return nil, ErrInternal
 	}
 	candsMem := C.bobcat_go_alloc_aligned(align, C.BOBCAT_MAX_CANDIDATES*C.sizeof_bobcat_candidate_t)
 	if candsMem == nil {
-		C.free(repsMem)
-		C.free(rxsMem)
-		C.free(ptr)
+		C.bobcat_go_free_aligned(repsMem)
+		C.bobcat_go_free_aligned(rxsMem)
+		C.bobcat_go_free_aligned(ptr)
 		return nil, ErrInternal
 	}
 	looksMem := C.bobcat_go_alloc_aligned(align, C.size_t(defaultShortLooksCap)*C.sizeof_bobcat_short_look_t)
 	if looksMem == nil {
-		C.free(candsMem)
-		C.free(repsMem)
-		C.free(rxsMem)
-		C.free(ptr)
+		C.bobcat_go_free_aligned(candsMem)
+		C.bobcat_go_free_aligned(repsMem)
+		C.bobcat_go_free_aligned(rxsMem)
+		C.bobcat_go_free_aligned(ptr)
 		return nil, ErrInternal
 	}
 	st := &workspaceState{
@@ -737,7 +789,7 @@ func NewWorkspace(bytes int) (*Workspace, error) {
 		cands:         (*C.bobcat_candidate_t)(candsMem),
 		rxs:           (*C.bobcat_rx_t)(rxsMem),
 		rxsCap:        MaxWords,
-		reps:          (*C.bobcat_result_t)(repsMem),
+		reps:          (*C.bobcat_soft_result_t)(repsMem),
 		repsCap:       MaxWords,
 		shortLooks:    (*C.bobcat_short_look_t)(looksMem),
 		shortLooksCap: defaultShortLooksCap,
@@ -786,7 +838,6 @@ func (w *Workspace) Len() int {
 }
 
 // Ensure grows the 64-byte-aligned workspace to at least minBytes if needed.
-// No allocation occurs when the workspace already holds at least minBytes.
 func (w *Workspace) Ensure(minBytes int) error {
 	if w == nil || w.state == nil {
 		return ErrBadState
@@ -813,14 +864,78 @@ func (w *Workspace) Ensure(minBytes int) error {
 	if ptr == nil {
 		return ErrInternal
 	}
-	C.free(st.ptr)
+	C.bobcat_go_free_aligned(st.ptr)
 	st.ptr = ptr
 	st.bytes = C.size_t(minBytes)
 	return nil
 }
 
-// QuantizeInt8 converts signed Q12 channel observations into 8-bit Q3 LLRs.
-func (c *Context) QuantizeInt8(policy VerifyPolicy, samplesQ12 []int16, dst []int8) error {
+// SoftDiag queries post-rejection soft-decoder diagnostics staged in this workspace.
+// Returns ErrBadState if the last operation succeeded (BOBCAT_OK) or staged no soft rejection.
+func (w *Workspace) SoftDiag() (SoftResult, error) {
+	if w == nil || w.state == nil {
+		return SoftResult{}, ErrBadState
+	}
+	st := w.state
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	defer runtime.KeepAlive(st)
+	if err := st.ensureOpenLocked(); err != nil {
+		return SoftResult{}, err
+	}
+	res := C.bobcat_go_workspace_soft_diag(st.ptr, st.bytes)
+	if err := checkStatus(res.status); err != nil {
+		return SoftResult{}, err
+	}
+	return softResultFromC(res.result), nil
+}
+
+// HardDiag copies post-failure hard-decoder diagnostic records staged in this workspace into dst,
+// returning the total count of staged records (pass nil dst to query the staged count).
+func (w *Workspace) HardDiag(dst []HardResult) (int, error) {
+	if w == nil || w.state == nil {
+		return 0, ErrBadState
+	}
+	st := w.state
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	defer runtime.KeepAlive(st)
+	if err := st.ensureOpenLocked(); err != nil {
+		return 0, err
+	}
+	var cPtr *C.bobcat_hard_result_t
+	var capCnt C.size_t
+	if len(dst) > 0 {
+		p, err := st.ensureHardRepsLocked(len(dst))
+		if err != nil {
+			return 0, err
+		}
+		cPtr = p
+		capCnt = C.size_t(len(dst))
+	}
+	res := C.bobcat_go_workspace_hard_diag(st.ptr, st.bytes, cPtr, capCnt)
+	if err := checkStatus(res.status); err != nil {
+		return 0, err
+	}
+	total, err := checkedSizeToInt(res.bytes)
+	if err != nil {
+		return 0, err
+	}
+	if len(dst) > 0 && cPtr != nil {
+		nCopy := total
+		if nCopy > len(dst) {
+			nCopy = len(dst)
+		}
+		cSlice := unsafe.Slice(cPtr, nCopy)
+		for i := 0; i < nCopy; i++ {
+			dst[i] = hardResultFromC(cSlice[i])
+		}
+	}
+	return total, nil
+}
+
+// QuantizeInt8 converts signed Q12 channel observations into 8-bit Q3 LLRs using ChannelModel.
+func (c *Context) QuantizeInt8(channel ChannelModel, samplesQ12 []int16, dst []int8) error {
 	if c == nil || c.state == nil {
 		return ErrBadState
 	}
@@ -839,15 +954,15 @@ func (c *Context) QuantizeInt8(policy VerifyPolicy, samplesQ12 []int16, dst []in
 	}
 	inPtr, inBytes := int16SliceRaw(samplesQ12)
 	outPtr, outBytes := int8SliceRaw(dst)
-	err := checkStatus(C.bobcat_go_quantize(cst.raw, policy.toC(), inPtr, inBytes, 8, outPtr, outBytes))
+	err := checkStatus(C.bobcat_go_quantize(cst.raw, channel.toC(), inPtr, inBytes, 8, outPtr, outBytes))
 	runtime.KeepAlive(samplesQ12)
 	runtime.KeepAlive(dst)
 	runtime.KeepAlive(cst)
 	return err
 }
 
-// QuantizeInt16 converts signed Q12 channel observations into 16-bit Q8 LLRs.
-func (c *Context) QuantizeInt16(policy VerifyPolicy, samplesQ12 []int16, dst []int16) error {
+// QuantizeInt16 converts signed Q12 channel observations into 16-bit Q8 LLRs using ChannelModel.
+func (c *Context) QuantizeInt16(channel ChannelModel, samplesQ12 []int16, dst []int16) error {
 	if c == nil || c.state == nil {
 		return ErrBadState
 	}
@@ -866,7 +981,7 @@ func (c *Context) QuantizeInt16(policy VerifyPolicy, samplesQ12 []int16, dst []i
 	}
 	inPtr, inBytes := int16SliceRaw(samplesQ12)
 	outPtr, outBytes := int16SliceRaw(dst)
-	err := checkStatus(C.bobcat_go_quantize(cst.raw, policy.toC(), inPtr, inBytes, 16, outPtr, outBytes))
+	err := checkStatus(C.bobcat_go_quantize(cst.raw, channel.toC(), inPtr, inBytes, 16, outPtr, outBytes))
 	runtime.KeepAlive(samplesQ12)
 	runtime.KeepAlive(dst)
 	runtime.KeepAlive(cst)
@@ -886,7 +1001,6 @@ func VerifyWorkspaceBytes(candidateCount int) (int, error) {
 }
 
 // Verify evaluates calibrated posterior acceptance over distinct candidates.
-// A nil error indicates a completed evaluation; inspect result.Accepted before use.
 func (c *Context) Verify(
 	policy VerifyPolicy,
 	evidence Evidence,
@@ -933,7 +1047,6 @@ func (c *Context) Verify(
 	}
 	return verifyResultFromC(res.result), nil
 }
-
 
 // LlrAccumulate performs pure-integer saturating multi-frame LLR accumulation
 // into accum ([-32767, +32767]) with optional glareErasureMask (nil/empty when unused).

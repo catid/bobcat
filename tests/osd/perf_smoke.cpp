@@ -105,15 +105,13 @@ static double measure_osd_api_us(
     uint32_t iters_per_round) {
     alignas(64) static uint8_t ws[131072];
     bobcat_verify_policy_t pol{};
-    CHECK(bobcat_verify_policy_init(&pol, sizeof(pol)) == BOBCAT_OK);
+    CHECK(bobcat_verify_policy_init(&pol) == BOBCAT_OK);
     pol.tail_mode = BOBCAT_TAIL_CELL;
     pol.odds_bits = 6u;
     pol.calibration_id = bobcat::verify::bind_calibrated_cell_at_floor(bobcat::verify::make_osd_cell_tag(profile, n, k, order), &pol);
     CHECK(pol.calibration_id != 0u);
 
     bobcat_osd_params_t p{};
-    p.struct_bytes = sizeof(p);
-    p.abi_version = BOBCAT_ABI_VERSION;
     p.profile = profile;
     p.order = order;
     p.n = n;
@@ -143,11 +141,11 @@ static double measure_osd_api_us(
     }
     bobcat_rx_t rx = {
         &pol,
-        { llrs, n, 16u, 0u },
-        (n - k < 20u) ? bobcat_llr_t{ sync24, 24u, 16u, 0u } : bobcat_llr_t{ nullptr, 0u, 0u, 0u }
+        { llrs, n, 16u },
+        (n - k < 20u) ? bobcat_llr_t{ sync24, 24u, 16u } : bobcat_llr_t{ nullptr, 0u, 0u }
     };
     uint8_t dec[16] = {};
-    bobcat_result_t rep{};
+    bobcat_soft_result_t rep{};
 
     for (uint32_t w = 0u; w < 16u; ++w) {
         CHECK(bobcat_osd_decode(ctx, &p, &rx, { ws, sizeof(ws) }, { dec, k / 8u }, &rep) == BOBCAT_OK);
@@ -172,7 +170,7 @@ static double measure_osd_api_us(
 
 int main() {
     bobcat_context_t ctx{};
-    CHECK(bobcat_context_init(&ctx, sizeof(ctx), BOBCAT_ISA_AUTO, 0u) == BOBCAT_OK);
+    CHECK(bobcat_context_init(&ctx, BOBCAT_ISA_AUTO, 0u) == BOBCAT_OK);
 
     printf("M2-B OSD Perf Smoke (Active ISA: %s)\n",
            bobcat_isa_name(static_cast<bobcat_isa_t>(ctx.active_isa)));

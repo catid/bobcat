@@ -40,7 +40,7 @@ static void *noise_worker(void *raw) {
     alignas(64) uint8_t ws[131072];
 
     bobcat_verify_policy_t pol_analytic{};
-    CHECK(bobcat_verify_policy_init(&pol_analytic, sizeof(pol_analytic)) == BOBCAT_OK);
+    CHECK(bobcat_verify_policy_init(&pol_analytic) == BOBCAT_OK);
     pol_analytic.fa_bits = 20u;
     pol_analytic.odds_bits = 10u;
 
@@ -59,8 +59,6 @@ static void *noise_worker(void *raw) {
     bobcat_verify_policy_t pol_cells[4]{};
     bobcat_verify_policy_t pol_refs[4]{};
     for (uint32_t i = 0u; i < 4u; ++i) {
-        profiles[i].struct_bytes = sizeof(bobcat_osd_params_t);
-        profiles[i].abi_version = BOBCAT_ABI_VERSION;
         profiles[i].profile = p_ids[i];
         profiles[i].order = p_ord[i];
         profiles[i].n = p_ns[i];
@@ -81,7 +79,7 @@ static void *noise_worker(void *raw) {
     uint8_t dec_guard[16];
     memset(dec, 0xAA, sizeof(dec));
     memset(dec_guard, 0xAA, sizeof(dec_guard));
-    bobcat_result_t rep{};
+    bobcat_soft_result_t rep{};
 
     for (uint32_t t = 0u; t < kTrialsPerThread; ++t) {
         const bobcat_osd_params_t &p = profiles[t & 3u];
@@ -97,7 +95,7 @@ static void *noise_worker(void *raw) {
 
         const uint32_t mode_sel = t % 3u;
         bobcat_rx_t rx{};
-        rx.data = { llrs, p.n, 16u, 0u };
+        rx.data = { llrs, p.n, 16u };
         if (mode_sel == 0u) {
             rx.policy = &pol_analytic;
         } else if (mode_sel == 1u) {
@@ -109,7 +107,7 @@ static void *noise_worker(void *raw) {
                 const int16_t rmag = 1024;
                 ref_llrs[r] = ((ref_signs >> r) & 1ULL) ? static_cast<int16_t>(-rmag) : rmag;
             }
-            rx.reference = { ref_llrs, 32u, 16u, 0u };
+            rx.reference = { ref_llrs, 32u, 16u };
         }
 
         const bobcat_status_t st = bobcat_osd_decode(
@@ -128,7 +126,7 @@ static void *noise_worker(void *raw) {
 
 int main() {
     bobcat_context_t ctx{};
-    CHECK(bobcat_context_init(&ctx, sizeof(ctx), BOBCAT_ISA_AUTO, 0u) == BOBCAT_OK);
+    CHECK(bobcat_context_init(&ctx, BOBCAT_ISA_AUTO, 0u) == BOBCAT_OK);
 
     std::atomic<uint64_t> false_accepts{0ULL};
     pthread_t threads[kNumThreads];

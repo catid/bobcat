@@ -1,5 +1,5 @@
 /*
- * Bobcat (BOBCAT_1.0) — Public C99 functions 08–11 (Policy, Quantize, Verify)
+ * Bobcat (BOBCAT_1.0) — Public C99 functions (Policy, Quantize, LLR Stack, Verify)
  * Copyright (c) 2026 Christopher A. Taylor.  All rights reserved.
  * SPDX-License-Identifier: BSD-3-Clause
  */
@@ -9,44 +9,37 @@
 #include "core/private.hpp"
 #include "verify/internal.hpp"
 
+#include <string.h>
+
 extern "C" {
 
-bobcat_status_t bobcat_verify_policy_init(bobcat_verify_policy_t *out, size_t bytes) {
+bobcat_status_t bobcat_verify_policy_init(bobcat_verify_policy_t *out) {
     if (out == nullptr || !bobcat::is_aligned_ptr(out, alignof(bobcat_verify_policy_t))) {
         return BOBCAT_ERR_INVALID_ARG;
     }
-    if (!bobcat::span_address_valid(out, bytes)) {
+    if (!bobcat::span_address_valid(out, sizeof(*out))) {
         return BOBCAT_ERR_OVERFLOW;
-    }
-    if (bytes < sizeof(bobcat_verify_policy_t)) {
-        return BOBCAT_ERR_BUFFER_TOO_SMALL;
     }
 
     bobcat_verify_policy_t staged{};
-    staged.struct_bytes = static_cast<uint32_t>(sizeof(bobcat_verify_policy_t));
-    staged.abi_version = BOBCAT_ABI_VERSION;
     staged.model = BOBCAT_MODEL_SIGN;
     staged.tail_mode = BOBCAT_TAIL_ANALYTIC;
     staged.llr_scale_q16 = 65536u;
-    staged.sigma2_q20 = 524288u;
-    staged.es_n0_q20 = 1048576u;
+    staged.es_n0_q20 = 0u;
     staged.fa_bits = 20u;
     staged.odds_bits = 0u;
     staged.looks = 1u;
     staged.required_checks = BOBCAT_CHECK_REENCODE;
     staged.calibration_id = 0u;
     staged.log_h0_h1_q16 = 0;
-    staged.reserved[0] = 0u;
-    staged.reserved[1] = 0u;
-    staged.reserved[2] = 0u;
 
-    __builtin_memcpy(out, &staged, sizeof(bobcat_verify_policy_t));
+    memcpy(out, &staged, sizeof(bobcat_verify_policy_t));
     return BOBCAT_OK;
 }
 
 bobcat_status_t bobcat_quantize(
     const bobcat_context_t *ctx,
-    const bobcat_verify_policy_t *policy,
+    const bobcat_channel_model_t *channel,
     bobcat_ro_t samples_q12,
     uint32_t width,
     bobcat_rw_t llrs) {
@@ -55,7 +48,7 @@ bobcat_status_t bobcat_quantize(
     if (st != BOBCAT_OK) {
         return st;
     }
-    st = bobcat::validate_policy(policy, /*require_positive_channel=*/true);
+    st = bobcat::validate_channel_model(channel);
     if (st != BOBCAT_OK) {
         return st;
     }
@@ -63,8 +56,7 @@ bobcat_status_t bobcat_quantize(
         return BOBCAT_ERR_INVALID_ARG;
     }
     if (samples_q12.data == nullptr || samples_q12.bytes == 0u ||
-        (samples_q12.bytes & 1u) != 0u ||
-        !bobcat::is_aligned_ptr(samples_q12.data, alignof(int16_t))) {
+        (samples_q12.bytes & 1u) != 0u) {
         return BOBCAT_ERR_INVALID_ARG;
     }
     const size_t count = samples_q12.bytes >> 1u;
@@ -74,14 +66,11 @@ bobcat_status_t bobcat_quantize(
     if (llrs.data == nullptr) {
         return BOBCAT_ERR_INVALID_ARG;
     }
-    if (width == 16u && !bobcat::is_aligned_ptr(llrs.data, alignof(int16_t))) {
-        return BOBCAT_ERR_INVALID_ARG;
-    }
     const size_t elem_bytes = (width == 8u) ? 1u : 2u;
     const size_t req_out_bytes = count * elem_bytes;
     const bobcat::SpanRef spans[4] = {
         { ctx, sizeof(*ctx), false },
-        { policy, sizeof(*policy), false },
+        { channel, sizeof(*channel), false },
         { samples_q12.data, samples_q12.bytes, false },
         { llrs.data, llrs.bytes, true },
     };
@@ -95,7 +84,24 @@ bobcat_status_t bobcat_quantize(
 
     const uint32_t op_mode = (width == 8u) ? 2u : 3u;
     uint32_t unused_clamped = 0u;
-    tbl->normalize_llr(samples_q12.data, count, op_mode, policy->sigma2_q20, llrs.data, &unused_clamped);
+    const bool in_aligned = bobcat::is_aligned_ptr(samples_q12.data, alignof(int16_t));
+    const bool out_aligned = (width == 8u) || bobcat::is_aligned_ptr(llrs.data, alignof(int16_t));
+    if (BOBCAT_LIKELY(in_aligned && out_aligned)) {
+        tbl->normalize_llr(
+            samples_q12.data, count, op_mode, channel->sigma2_q20, llrs.data, &unused_clamped);
+    } else {
+        alignas(64) int16_t in_strip[256];
+        alignas(64) int16_t out_strip[256];
+        const uint8_t *src = static_cast<const uint8_t *>(samples_q12.data);
+        uint8_t *dst = static_cast<uint8_t *>(llrs.data);
+        for (size_t off = 0u; off < count; off += 256u) {
+            const size_t cur = ((count - off) < 256u) ? (count - off) : 256u;
+            memcpy(in_strip, src + off * 2u, cur * 2u);
+            tbl->normalize_llr(
+                in_strip, cur, op_mode, channel->sigma2_q20, out_strip, &unused_clamped);
+            memcpy(dst + off * elem_bytes, out_strip, cur * elem_bytes);
+        }
+    }
     return BOBCAT_OK;
 }
 
@@ -137,7 +143,7 @@ bobcat_status_t bobcat_verify(
     if (st != BOBCAT_OK) {
         return st;
     }
-    st = bobcat::validate_policy(policy, /*require_positive_channel=*/false);
+    st = bobcat::validate_policy(policy);
     if (st != BOBCAT_OK) {
         return st;
     }
@@ -172,9 +178,6 @@ bobcat_status_t bobcat_verify(
         return st;
     }
 
-    // R2-P0-02: Public bobcat_verify() receives pre-scored candidate masses without wire
-    // codewords or a verifiable decoder codebook, so empirical BOBCAT_TAIL_CELL certification
-    // is disabled on standalone external lists (callers must use BOBCAT_TAIL_ANALYTIC).
     if (policy->tail_mode == BOBCAT_TAIL_CELL) {
         return BOBCAT_ERR_CALIBRATION;
     }
@@ -190,7 +193,6 @@ bobcat_status_t bobcat_verify(
     *out = staged;
     return BOBCAT_OK;
 }
-
 
 bobcat_status_t bobcat_llr_accumulate(
     const bobcat_context_t *ctx,

@@ -3,7 +3,7 @@
 
 #include <immintrin.h>
 
-namespace bobcat::verify_avx512 {
+namespace bobcat::BOBCAT_VERIFY_AVX512_NS {
 
 [[maybe_unused]] static inline __m512i rne_shr_u64(__m512i prod, uint32_t shift) noexcept {
     const __m512i half_m1 = _mm512_set1_epi64(static_cast<int64_t>((uint64_t{1} << (shift - 1u)) - 1u));
@@ -54,6 +54,48 @@ namespace bobcat::verify_avx512 {
     const __m256i mag16 = _mm512_cvtepi32_epi16(merged32);
     const __m256i zero16 = _mm256_setzero_si256();
     return _mm256_mask_sub_epi16(mag16, neg_mask, zero16, mag16);
+}
+
+[[maybe_unused]] static inline __attribute__((always_inline)) __m256i div8_inv_ln2_zmm(
+    __m128i a8, uint64_t M, uint32_t param_u32, __mmask8 *out_rnz) noexcept {
+    const uint64_t C = bobcat::verify_kern::kInvLn2Q30;
+    const __m512i u64 = _mm512_cvtepu16_epi64(a8);
+    const __m512i N = _mm512_mul_epu32(u64, _mm512_set1_epi64(static_cast<long long>(C)));
+    const __m512i q_est = _mm512_add_epi64(
+        _mm512_mul_epu32(u64, _mm512_set1_epi64(static_cast<long long>(M >> 32u))),
+        _mm512_srli_epi64(
+            _mm512_mul_epu32(u64, _mm512_set1_epi64(static_cast<long long>(M & 0xFFFFFFFFULL))),
+            32u));
+    const __m512i v_d = _mm512_set1_epi64(static_cast<long long>(param_u32));
+    __m512i rem = _mm512_sub_epi64(N, _mm512_mul_epu32(q_est, v_d));
+    const __mmask8 ge_d = _mm512_cmpge_epu64_mask(rem, v_d);
+    rem = _mm512_mask_sub_epi64(rem, ge_d, rem, v_d);
+    const __m512i q0 = _mm512_mask_add_epi64(q_est, ge_d, q_est, _mm512_set1_epi64(1));
+    *out_rnz = _mm512_cmpneq_epi64_mask(rem, _mm512_setzero_si512());
+    return _mm512_cvtepi64_epi32(q0);
+}
+
+[[maybe_unused]] static inline __attribute__((always_inline)) __m256i quant16_inv_ln2_zmm(
+    __m256i abs16_half, __mmask16 neg_half,
+    uint64_t M, uint32_t param_u32, uint32_t S, uint32_t sat_lim) noexcept {
+    __mmask8 rnz_lo = 0u, rnz_hi = 0u;
+    const __m256i q0_lo = div8_inv_ln2_zmm(_mm256_castsi256_si128(abs16_half), M, param_u32, &rnz_lo);
+    const __m256i q0_hi = div8_inv_ln2_zmm(_mm256_extracti128_si256(abs16_half, 1), M, param_u32, &rnz_hi);
+    const __m512i q0_16 = _mm512_inserti64x4(_mm512_castsi256_si512(q0_lo), q0_hi, 1);
+    const __mmask16 rnz16 = static_cast<__mmask16>(rnz_lo) | (static_cast<__mmask16>(rnz_hi) << 8u);
+    const __m512i q = _mm512_srli_epi32(q0_16, S);
+    const __m512i rs = _mm512_and_si512(q0_16, _mm512_set1_epi32(static_cast<int32_t>((1u << S) - 1u)));
+    const __m512i v_half32 = _mm512_set1_epi32(static_cast<int32_t>(1u << (S - 1u)));
+    const __mmask16 gt_h = _mm512_cmpgt_epu32_mask(rs, v_half32);
+    const __mmask16 eq_h = _mm512_cmpeq_epi32_mask(rs, v_half32);
+    const __m512i v_one32 = _mm512_set1_epi32(1);
+    const __mmask16 q_odd = _mm512_test_epi32_mask(q, v_one32);
+    const __mmask16 inc_m = gt_h | (eq_h & (rnz16 | q_odd));
+    const __m512i qv = _mm512_min_epu32(
+        _mm512_mask_add_epi32(q, inc_m, q, v_one32),
+        _mm512_set1_epi32(static_cast<int32_t>(sat_lim)));
+    const __m512i sv = _mm512_mask_sub_epi32(qv, neg_half, _mm512_setzero_si512(), qv);
+    return _mm512_cvtepi32_epi16(sv);
 }
 
 [[maybe_unused]] static inline void normalize_avx512_core(
@@ -225,6 +267,48 @@ namespace bobcat::verify_avx512 {
                     const __m256i hi_res = scale16_zmm_u16_to_s16(
                         _mm512_extracti64x4_epi64(abs16, 1), static_cast<__mmask16>(neg_all >> 16u),
                         static_cast<uint32_t>(bobcat::verify_kern::kInvLn2Q30), shift, sat_lim, nullptr);
+                    const __m512i full16 = _mm512_inserti64x4(_mm512_castsi256_si512(lo_res), hi_res, 1);
+                    _mm256_storeu_si256(reinterpret_cast<__m256i *>(out8 + i), _mm512_cvtepi16_epi8(full16));
+                }
+            }
+        } else if (param_u32 != 0u) {
+            const int16_t *in16 = static_cast<const int16_t *>(src);
+            const uint32_t S = (op_mode == 2u) ? 18u : 13u;
+            const uint32_t sat_lim = (op_mode == 2u) ? 127u : 32767u;
+            const uint32_t cap_shift = (op_mode == 2u) ? 25u : 28u;
+            const uint64_t C = bobcat::verify_kern::kInvLn2Q30;
+            const uint64_t u_cap64 = ((static_cast<uint64_t>(param_u32) << cap_shift) / C) + 1ULL;
+            const uint16_t u_clamp = (u_cap64 >= 32768ULL) ? 32768u : static_cast<uint16_t>(u_cap64);
+            const uint64_t M = (C << 32u) / static_cast<uint64_t>(param_u32);
+            if (op_mode == 3u) {
+                int16_t *out16 = static_cast<int16_t *>(dst);
+                for (; i + 32u <= count; i += 32u) {
+                    const __m512i v16 = _mm512_loadu_si512(reinterpret_cast<const __m512i *>(in16 + i));
+                    const __mmask32 neg_all = _mm512_cmpgt_epi16_mask(_mm512_setzero_si512(), v16);
+                    const __m512i abs16 = _mm512_min_epu16(
+                        _mm512_abs_epi16(v16), _mm512_set1_epi16(static_cast<int16_t>(u_clamp)));
+                    const __m256i lo_res = quant16_inv_ln2_zmm(
+                        _mm512_castsi512_si256(abs16), static_cast<__mmask16>(neg_all & 0xFFFFu),
+                        M, param_u32, S, sat_lim);
+                    const __m256i hi_res = quant16_inv_ln2_zmm(
+                        _mm512_extracti64x4_epi64(abs16, 1), static_cast<__mmask16>(neg_all >> 16u),
+                        M, param_u32, S, sat_lim);
+                    _mm256_storeu_si256(reinterpret_cast<__m256i *>(out16 + i), lo_res);
+                    _mm256_storeu_si256(reinterpret_cast<__m256i *>(out16 + i + 16u), hi_res);
+                }
+            } else {
+                int8_t *out8 = static_cast<int8_t *>(dst);
+                for (; i + 32u <= count; i += 32u) {
+                    const __m512i v16 = _mm512_loadu_si512(reinterpret_cast<const __m512i *>(in16 + i));
+                    const __mmask32 neg_all = _mm512_cmpgt_epi16_mask(_mm512_setzero_si512(), v16);
+                    const __m512i abs16 = _mm512_min_epu16(
+                        _mm512_abs_epi16(v16), _mm512_set1_epi16(static_cast<int16_t>(u_clamp)));
+                    const __m256i lo_res = quant16_inv_ln2_zmm(
+                        _mm512_castsi512_si256(abs16), static_cast<__mmask16>(neg_all & 0xFFFFu),
+                        M, param_u32, S, sat_lim);
+                    const __m256i hi_res = quant16_inv_ln2_zmm(
+                        _mm512_extracti64x4_epi64(abs16, 1), static_cast<__mmask16>(neg_all >> 16u),
+                        M, param_u32, S, sat_lim);
                     const __m512i full16 = _mm512_inserti64x4(_mm512_castsi256_si512(lo_res), hi_res, 1);
                     _mm256_storeu_si256(reinterpret_cast<__m256i *>(out8 + i), _mm512_cvtepi16_epi8(full16));
                 }
@@ -429,6 +513,6 @@ namespace bobcat::verify_avx512 {
     bobcat::verify_kern::scalar_llr_finalize_range(accum, out_llr, j, len, max_abs, mult_q15);
 }
 
-} // namespace bobcat::verify_avx512
+} // namespace bobcat::BOBCAT_VERIFY_AVX512_NS
 
 #endif // BOBCAT_VERIFY_KERNELS_AVX512_COMMON_HPP

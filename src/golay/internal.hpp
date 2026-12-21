@@ -38,8 +38,11 @@ struct SoftProposalOutput {
     bool is_complete;
 };
 
-bool get_profile_geometry(uint32_t profile, ProfileGeometry *out) noexcept;
+bool get_profile_geometry(uint32_t profile, ProfileGeometry *out, uint32_t copies = 1u) noexcept;
 bool is_antipodal_short_profile(uint32_t profile) noexcept;
+bobcat_status_t validate_golay_short_params(
+    const bobcat_golay_short_params_t *p,
+    ProfileGeometry *out_geom) noexcept;
 
 [[maybe_unused]] static inline uint32_t swar_popcnt32(uint32_t x) noexcept {
     x = x - ((x >> 1u) & 0x55555555u);
@@ -70,7 +73,7 @@ bobcat_status_t golay_short_decode_entry(
     bobcat_ro_t received,
     bobcat_rw_t workspace,
     bobcat_rw_t data,
-    bobcat_result_t *report) noexcept;
+    bobcat_hard_result_t *report) noexcept;
 
 bobcat_status_t golay_short_decode_soft_entry(
     const bobcat_context_t *ctx,
@@ -78,7 +81,7 @@ bobcat_status_t golay_short_decode_soft_entry(
     const bobcat_rx_t *rx,
     bobcat_rw_t workspace,
     bobcat_rw_t data,
-    bobcat_result_t *report) noexcept;
+    bobcat_soft_result_t *report) noexcept;
 
 bobcat_status_t short_decode_batch_entry(
     const bobcat_context_t *ctx,

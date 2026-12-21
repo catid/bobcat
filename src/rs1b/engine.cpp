@@ -11,12 +11,14 @@
 #include "core/commit.hpp"
 #include "core/private.hpp"
 
+#include <string.h>
+
 namespace bobcat::rs1b {
 
 namespace {
 
 static bool compute_rs1b_normative_ws(uint32_t n, size_t words, size_t *out_bytes) noexcept {
-    // Section 2.5: R(words * (n + 64)) + 524288 for words = 1..4096
+    // R(words * (n + 64)) + 524288 for words = 1..4096
     size_t per_word = 0u;
     size_t region1_raw = 0u;
     size_t region1_aligned = 0u;
@@ -32,22 +34,57 @@ static bool compute_rs1b_normative_ws(uint32_t n, size_t words, size_t *out_byte
 }
 
 static inline void init_hard_result_record(
-    bobcat_result_t *rep,
+    bobcat_hard_result_t *rep,
     uint32_t kind,
-    uint32_t corrected_syms) noexcept {
-    rep->verify.log_post_ratio = BOBCAT_LOG_ZERO;
-    rep->verify.accepted = 0u;
-    rep->verify.candidate_count = 0u;
-    rep->verify.pfa_bound_log2 = 0;
-    rep->verify.flags = 0u;
-    rep->verify.winner = BOBCAT_NO_INDEX;
-    rep->verify.residual_rank = 0u;
-    rep->best_metric = static_cast<int64_t>(corrected_syms) * int64_t{256};
-    rep->second_metric = INT64_MAX;
+    uint32_t corrected_syms,
+    uint32_t erased_cnt) noexcept {
+    rep->status = BOBCAT_OK;
     rep->kind = kind;
     rep->corrected = corrected_syms;
-    rep->iterations = 0u;
-    rep->trials = 1u;
+    rep->erased_used = erased_cnt;
+    rep->failing_word_index = BOBCAT_NO_INDEX;
+}
+
+static inline void init_hard_uncorrectable_record(
+    bobcat_hard_result_t *rep,
+    uint32_t erased_cnt,
+    uint32_t word_idx) noexcept {
+    rep->status = BOBCAT_ERR_UNCORRECTABLE;
+    rep->kind = 0u;
+    rep->corrected = 0u;
+    rep->erased_used = erased_cnt;
+    rep->failing_word_index = word_idx;
+}
+
+static void populate_failed_batch_diag(
+    const Rs1bKernelTable &kt,
+    const Gf8Tables &gf,
+    const Rs1bPlan &plan,
+    uint32_t rep_id,
+    size_t words,
+    const uint8_t *rx_in,
+    const uint8_t *er_in,
+    Rs1bSingleScratch *sc,
+    bobcat_hard_result_t *staged_reps,
+    bobcat_rw_t workspace) noexcept {
+    const uint32_t n = plan.n;
+    for (size_t w = 0u; w < words; ++w) {
+        const uint8_t *r_ptr = rx_in + w * n;
+        const uint8_t *e_ptr = (er_in != nullptr) ? (er_in + w * n) : nullptr;
+        kt.map_basis(gf, r_ptr, sc->rx_aes, n, rep_id, /*to_aes=*/true);
+        uint32_t e_cnt = 0u;
+        uint32_t chg_out = 0u;
+        uint32_t total_changed = 0u;
+        if (!kt.decode_1cw_aes(gf, plan, sc->rx_aes, e_ptr, sc->corr_aes, sc, &e_cnt, &chg_out, &total_changed)) {
+            init_hard_uncorrectable_record(&staged_reps[w], e_cnt, static_cast<uint32_t>(w));
+        } else {
+            const uint32_t kind = (chg_out > 0u)
+                ? BOBCAT_ALGEBRAIC_CORRECTED
+                : ((e_cnt > 0u) ? BOBCAT_ERASURE_RECOVERED : BOBCAT_ORIGINAL_VALID);
+            init_hard_result_record(&staged_reps[w], kind, total_changed, e_cnt);
+        }
+    }
+    stage_workspace_hard_diag(workspace, staged_reps, words);
 }
 
 } // namespace
@@ -83,9 +120,10 @@ bobcat_status_t rs1b_workspace_bytes_entry(
     return BOBCAT_OK;
 }
 
-bobcat_status_t rs1b_encode_entry(
+bobcat_status_t rs1b_encode_planned(
     const bobcat_context_t *ctx,
     const bobcat_rs1b_params_t *p,
+    const Rs1bPlan *cached_plan,
     size_t words,
     bobcat_ro_t messages,
     bobcat_rw_t workspace,
@@ -98,9 +136,13 @@ bobcat_status_t rs1b_encode_entry(
     (void)core_tbl;
 
     uint32_t rep_id = 0u;
-    st = validate_rs1b_params(p, /*require_soft_mode=*/false, &rep_id);
-    if (st != BOBCAT_OK) {
-        return st;
+    if (cached_plan != nullptr) {
+        rep_id = cached_plan->rep_id;
+    } else {
+        st = validate_rs1b_params(p, /*require_soft_mode=*/false, &rep_id);
+        if (st != BOBCAT_OK) {
+            return st;
+        }
     }
     if (words < 1u || words > BOBCAT_MAX_WORDS ||
         messages.data == nullptr || codewords.data == nullptr) {
@@ -151,16 +193,16 @@ bobcat_status_t rs1b_encode_entry(
     if (!ArenaCursor::init(&arena, workspace)) {
         return BOBCAT_ERR_INTERNAL;
     }
-    bobcat_result_t *unused_reps = arena.alloc_array<bobcat_result_t>(words);
-    uint8_t *staged_cw = arena.alloc_array<uint8_t>(req_cw_bytes);
-    Rs1bPlan *scratch_plan = arena.alloc_array<Rs1bPlan>(1u);
+    Rs1bPlan *scratch_plan = (cached_plan == nullptr) ? arena.alloc_array<Rs1bPlan>(1u) : nullptr;
     Rs1bSingleScratch *sc = arena.alloc_array<Rs1bSingleScratch>(1u);
-    if (unused_reps == nullptr || staged_cw == nullptr || scratch_plan == nullptr || sc == nullptr) {
+    if ((cached_plan == nullptr && scratch_plan == nullptr) || sc == nullptr) {
         return BOBCAT_ERR_WORKSPACE_TOO_SMALL;
     }
 
     const Gf8Tables &gf = gf8_tables();
-    const Rs1bPlan *plan = resolve_rs1b_plan(*p, rep_id, scratch_plan);
+    const Rs1bPlan *plan = (cached_plan != nullptr)
+        ? cached_plan
+        : resolve_rs1b_plan(*p, rep_id, scratch_plan);
 
     const uint32_t n = plan->n;
     const uint32_t k = plan->k;
@@ -169,7 +211,7 @@ bobcat_status_t rs1b_encode_entry(
     uint8_t *cw_out = static_cast<uint8_t *>(codewords.data);
 
     if (words == 1u) {
-        __builtin_memcpy(cw_out, msg_in, k);
+        memcpy(cw_out, msg_in, k);
         kt->map_basis(gf, msg_in, sc->rx_aes, k, rep_id, /*to_aes=*/true);
         kt->encode_1cw_aes(gf, *plan, sc->rx_aes, sc->regen_par_aes);
         kt->map_basis(gf, sc->regen_par_aes, cw_out + k, r, rep_id, /*to_aes=*/false);
@@ -188,7 +230,7 @@ bobcat_status_t rs1b_encode_entry(
         if (rem_words == 1u) {
             const uint8_t *m_ptr = msg_in + base * k;
             uint8_t *c_ptr = cw_out + base * n;
-            __builtin_memcpy(c_ptr, m_ptr, k);
+            memcpy(c_ptr, m_ptr, k);
             kt->map_basis(gf, m_ptr, sc->rx_aes, k, rep_id, /*to_aes=*/true);
             kt->encode_1cw_aes(gf, *plan, sc->rx_aes, sc->regen_par_aes);
             kt->map_basis(gf, sc->regen_par_aes, c_ptr + k, r, rep_id, /*to_aes=*/false);
@@ -198,7 +240,7 @@ bobcat_status_t rs1b_encode_entry(
 
         const size_t tile = (rem_words >= 64u) ? 64u : rem_words;
         for (size_t l = 0u; l < tile; ++l) {
-            __builtin_memcpy(cw_out + (base + l) * n, msg_in + (base + l) * k, k);
+            memcpy(cw_out + (base + l) * n, msg_in + (base + l) * k, k);
         }
         kt->map_basis(gf, msg_in + base * k, tile_aes, tile * k, rep_id, /*to_aes=*/true);
         kt->transpose_rows_to_b64(tile_aes, tile, k, b64->rx_T);
@@ -208,7 +250,7 @@ bobcat_status_t rs1b_encode_entry(
         kt->transpose_b64_to_rows(b64->par_T, tile, r, tile_aes);
         kt->map_basis(gf, tile_aes, tile_aes, tile * r, rep_id, /*to_aes=*/false);
         for (size_t l = 0u; l < tile; ++l) {
-            __builtin_memcpy(cw_out + (base + l) * n + k, tile_aes + l * r, r);
+            memcpy(cw_out + (base + l) * n + k, tile_aes + l * r, r);
         }
         base += tile;
     }
@@ -216,15 +258,26 @@ bobcat_status_t rs1b_encode_entry(
     return BOBCAT_OK;
 }
 
-bobcat_status_t rs1b_decode_entry(
+bobcat_status_t rs1b_encode_entry(
     const bobcat_context_t *ctx,
     const bobcat_rs1b_params_t *p,
+    size_t words,
+    bobcat_ro_t messages,
+    bobcat_rw_t workspace,
+    bobcat_rw_t codewords) noexcept {
+    return rs1b_encode_planned(ctx, p, nullptr, words, messages, workspace, codewords);
+}
+
+bobcat_status_t rs1b_decode_planned(
+    const bobcat_context_t *ctx,
+    const bobcat_rs1b_params_t *p,
+    const Rs1bPlan *cached_plan,
     size_t words,
     bobcat_ro_t received,
     bobcat_ro_t erased,
     bobcat_rw_t workspace,
     bobcat_rw_t corrected_words,
-    bobcat_result_t *reports,
+    bobcat_hard_result_t *reports,
     size_t report_count) noexcept {
     const KernelTable *core_tbl = nullptr;
     bobcat_status_t st = validate_context(ctx, &core_tbl);
@@ -234,13 +287,17 @@ bobcat_status_t rs1b_decode_entry(
     (void)core_tbl;
 
     uint32_t rep_id = 0u;
-    st = validate_rs1b_params(p, /*require_soft_mode=*/false, &rep_id);
-    if (st != BOBCAT_OK) {
-        return st;
+    if (cached_plan != nullptr) {
+        rep_id = cached_plan->rep_id;
+    } else {
+        st = validate_rs1b_params(p, /*require_soft_mode=*/false, &rep_id);
+        if (st != BOBCAT_OK) {
+            return st;
+        }
     }
     if (words < 1u || words > BOBCAT_MAX_WORDS ||
         received.data == nullptr || corrected_words.data == nullptr ||
-        reports == nullptr || !is_aligned_ptr(reports, alignof(bobcat_result_t))) {
+        reports == nullptr || !is_aligned_ptr(reports, alignof(bobcat_hard_result_t))) {
         return BOBCAT_ERR_INVALID_ARG;
     }
     if ((erased.bytes > 0u && erased.data == nullptr) ||
@@ -252,7 +309,7 @@ bobcat_status_t rs1b_decode_entry(
     size_t rep_span_bytes = 0u;
     size_t req_ws_bytes = 0u;
     if (!checked_mul_size(words, static_cast<size_t>(p->n), &req_cw_bytes) ||
-        !checked_mul_size(report_count, sizeof(bobcat_result_t), &rep_span_bytes) ||
+        !checked_mul_size(report_count, sizeof(bobcat_hard_result_t), &rep_span_bytes) ||
         !compute_rs1b_normative_ws(p->n, words, &req_ws_bytes)) {
         return BOBCAT_ERR_OVERFLOW;
     }
@@ -309,16 +366,19 @@ bobcat_status_t rs1b_decode_entry(
     if (!ArenaCursor::init(&arena, workspace)) {
         return BOBCAT_ERR_INTERNAL;
     }
-    bobcat_result_t *staged_reps = arena.alloc_array<bobcat_result_t>(words);
+    bobcat_hard_result_t *staged_reps = arena.alloc_array<bobcat_hard_result_t>(words);
     uint8_t *staged_cw = arena.alloc_array<uint8_t>(req_cw_bytes);
-    Rs1bPlan *scratch_plan = arena.alloc_array<Rs1bPlan>(1u);
+    Rs1bPlan *scratch_plan = (cached_plan == nullptr) ? arena.alloc_array<Rs1bPlan>(1u) : nullptr;
     Rs1bSingleScratch *sc = arena.alloc_array<Rs1bSingleScratch>(1u);
-    if (staged_reps == nullptr || staged_cw == nullptr || scratch_plan == nullptr || sc == nullptr) {
+    if (staged_reps == nullptr || staged_cw == nullptr ||
+        (cached_plan == nullptr && scratch_plan == nullptr) || sc == nullptr) {
         return BOBCAT_ERR_WORKSPACE_TOO_SMALL;
     }
 
     const Gf8Tables &gf = gf8_tables();
-    const Rs1bPlan *plan = resolve_rs1b_plan(*p, rep_id, scratch_plan);
+    const Rs1bPlan *plan = (cached_plan != nullptr)
+        ? cached_plan
+        : resolve_rs1b_plan(*p, rep_id, scratch_plan);
     const uint32_t n = plan->n;
     const uint8_t *rx_in = static_cast<const uint8_t *>(received.data);
 
@@ -328,14 +388,17 @@ bobcat_status_t rs1b_decode_entry(
         uint32_t chg_out = 0u;
         uint32_t total_changed = 0u;
         if (!kt->decode_1cw_aes(gf, *plan, sc->rx_aes, er_in, sc->corr_aes, sc, &e_cnt, &chg_out, &total_changed)) {
+            bobcat_hard_result_t fail_rep{};
+            init_hard_uncorrectable_record(&fail_rep, e_cnt, 0u);
+            stage_workspace_hard_diag(workspace, &fail_rep, 1u);
             return BOBCAT_ERR_UNCORRECTABLE;
         }
-        // Single-word decode succeeded completely -> map directly into caller output & write report!
         kt->map_basis(gf, sc->corr_aes, static_cast<uint8_t *>(corrected_words.data), n, rep_id, /*to_aes=*/false);
         const uint32_t kind = (chg_out > 0u)
             ? BOBCAT_ALGEBRAIC_CORRECTED
             : ((e_cnt > 0u) ? BOBCAT_ERASURE_RECOVERED : BOBCAT_ORIGINAL_VALID);
-        init_hard_result_record(&reports[0], kind, total_changed);
+        init_hard_result_record(&reports[0], kind, total_changed, e_cnt);
+        clear_workspace_diag(workspace);
         return BOBCAT_OK;
     }
 
@@ -346,29 +409,42 @@ bobcat_status_t rs1b_decode_entry(
     }
 
     if (words <= 64u) {
-        // Single-tile batch (2..64 words): 100% atomic without extra workspace copy!
         kt->map_basis(gf, rx_in, tile_aes, req_cw_bytes, rep_id, /*to_aes=*/true);
         kt->transpose_rows_to_b64(tile_aes, words, n, b64->rx_T);
         if (er_in != nullptr) {
             kt->transpose_rows_to_b64(er_in, words, n, b64->er_T);
         }
         if (!kt->decode_batch64_aes(gf, *plan, words, (er_in != nullptr), b64)) {
+            populate_failed_batch_diag(*kt, gf, *plan, rep_id, words, rx_in, er_in, sc, staged_reps, workspace);
             return BOBCAT_ERR_UNCORRECTABLE;
         }
-        kt->transpose_b64_to_rows(b64->rx_T, words, n, tile_aes);
-        kt->map_basis(gf, tile_aes, static_cast<uint8_t *>(corrected_words.data), req_cw_bytes, rep_id, /*to_aes=*/false);
+        bool any_chg = false;
+        for (size_t l = 0u; l < words; ++l) {
+            if (b64->tot_chg_cnt[l] != 0u) {
+                any_chg = true;
+                break;
+            }
+        }
+        if (!any_chg) {
+            if (corrected_words.data != rx_in) {
+                memmove(corrected_words.data, rx_in, req_cw_bytes);
+            }
+        } else {
+            kt->transpose_b64_to_rows(b64->rx_T, words, n, tile_aes);
+            kt->map_basis(gf, tile_aes, static_cast<uint8_t *>(corrected_words.data), req_cw_bytes, rep_id, /*to_aes=*/false);
+        }
         for (size_t l = 0u; l < words; ++l) {
             const uint32_t e_cnt = b64->e_cnt[l];
             const uint32_t chg_out = b64->chg_out_cnt[l];
             const uint32_t kind = (chg_out > 0u)
                 ? BOBCAT_ALGEBRAIC_CORRECTED
                 : ((e_cnt > 0u) ? BOBCAT_ERASURE_RECOVERED : BOBCAT_ORIGINAL_VALID);
-            init_hard_result_record(&reports[l], kind, b64->tot_chg_cnt[l]);
+            init_hard_result_record(&reports[l], kind, b64->tot_chg_cnt[l], e_cnt);
         }
+        clear_workspace_diag(workspace);
         return BOBCAT_OK;
     }
 
-    // Multi-tile batch (65..4096 words): stage in workspace until ALL tiles succeed!
     size_t base = 0u;
     while (base < words) {
         const size_t rem_words = words - base;
@@ -381,13 +457,14 @@ bobcat_status_t rs1b_decode_entry(
             uint32_t chg_out = 0u;
             uint32_t total_changed = 0u;
             if (!kt->decode_1cw_aes(gf, *plan, sc->rx_aes, e_ptr, sc->corr_aes, sc, &e_cnt, &chg_out, &total_changed)) {
+                populate_failed_batch_diag(*kt, gf, *plan, rep_id, words, rx_in, er_in, sc, staged_reps, workspace);
                 return BOBCAT_ERR_UNCORRECTABLE;
             }
             kt->map_basis(gf, sc->corr_aes, c_ptr, n, rep_id, /*to_aes=*/false);
             const uint32_t kind = (chg_out > 0u)
                 ? BOBCAT_ALGEBRAIC_CORRECTED
                 : ((e_cnt > 0u) ? BOBCAT_ERASURE_RECOVERED : BOBCAT_ORIGINAL_VALID);
-            init_hard_result_record(&staged_reps[base], kind, total_changed);
+            init_hard_result_record(&staged_reps[base], kind, total_changed, e_cnt);
             base += 1u;
             continue;
         }
@@ -400,12 +477,24 @@ bobcat_status_t rs1b_decode_entry(
         }
 
         if (!kt->decode_batch64_aes(gf, *plan, tile, (er_in != nullptr), b64)) {
+            populate_failed_batch_diag(*kt, gf, *plan, rep_id, words, rx_in, er_in, sc, staged_reps, workspace);
             return BOBCAT_ERR_UNCORRECTABLE;
         }
 
-        kt->transpose_b64_to_rows(b64->rx_T, tile, n, tile_aes);
         uint8_t *tile_out = staged_cw + base * n;
-        kt->map_basis(gf, tile_aes, tile_out, tile * n, rep_id, /*to_aes=*/false);
+        bool tile_chg = false;
+        for (size_t l = 0u; l < tile; ++l) {
+            if (b64->tot_chg_cnt[l] != 0u) {
+                tile_chg = true;
+                break;
+            }
+        }
+        if (!tile_chg) {
+            memcpy(tile_out, rx_in + base * n, tile * n);
+        } else {
+            kt->transpose_b64_to_rows(b64->rx_T, tile, n, tile_aes);
+            kt->map_basis(gf, tile_aes, tile_out, tile * n, rep_id, /*to_aes=*/false);
+        }
 
         for (size_t l = 0u; l < tile; ++l) {
             const uint32_t e_cnt = b64->e_cnt[l];
@@ -413,14 +502,29 @@ bobcat_status_t rs1b_decode_entry(
             const uint32_t kind = (chg_out > 0u)
                 ? BOBCAT_ALGEBRAIC_CORRECTED
                 : ((e_cnt > 0u) ? BOBCAT_ERASURE_RECOVERED : BOBCAT_ORIGINAL_VALID);
-            init_hard_result_record(&staged_reps[base + l], kind, b64->tot_chg_cnt[l]);
+            init_hard_result_record(&staged_reps[base + l], kind, b64->tot_chg_cnt[l], e_cnt);
         }
         base += tile;
     }
 
     commit_bytes_exact(corrected_words, staged_cw, req_cw_bytes);
-    __builtin_memcpy(reports, staged_reps, words * sizeof(bobcat_result_t));
+    memcpy(reports, staged_reps, words * sizeof(bobcat_hard_result_t));
+    clear_workspace_diag(workspace);
     return BOBCAT_OK;
+}
+
+bobcat_status_t rs1b_decode_entry(
+    const bobcat_context_t *ctx,
+    const bobcat_rs1b_params_t *p,
+    size_t words,
+    bobcat_ro_t received,
+    bobcat_ro_t erased,
+    bobcat_rw_t workspace,
+    bobcat_rw_t corrected_words,
+    bobcat_hard_result_t *reports,
+    size_t report_count) noexcept {
+    return rs1b_decode_planned(
+        ctx, p, nullptr, words, received, erased, workspace, corrected_words, reports, report_count);
 }
 
 } // namespace bobcat::rs1b

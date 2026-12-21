@@ -182,9 +182,11 @@ fn parse_bobcat_isa_cmake(path: &Path, target_arch: &str) -> IsaConfig {
     if path.is_file() {
         let text = fs::read_to_string(path)
             .unwrap_or_else(|e| panic!("failed to read {}: {e}", path.display()));
-        // Stack of (parent_active, branch_taken, current_active)
         let mut cond_stack: Vec<(bool, bool, bool)> = Vec::new();
-        let is_active = |st: &[(bool, bool, bool)]| match st.last() { Some(x) => x.2, None => true };
+        let is_active = |st: &[(bool, bool, bool)]| match st.last() {
+            Some(x) => x.2,
+            None => true,
+        };
 
         for stmt in parse_cmake_statements(&text) {
             match stmt.cmd.as_str() {
@@ -315,7 +317,6 @@ fn parse_root_modules(path: &Path) -> Vec<String> {
     if mods.is_empty() {
         for m in [
             "rs1b",
-            "qr_header",
             "golay_short",
             "viterbi_wava",
             "mlse",
@@ -342,7 +343,10 @@ fn parse_simd_cmake(
     let text = fs::read_to_string(path)
         .unwrap_or_else(|e| panic!("failed to read {}: {e}", path.display()));
     let mut cond_stack: Vec<(bool, bool, bool)> = Vec::new();
-    let is_active = |st: &[(bool, bool, bool)]| match st.last() { Some(x) => x.2, None => true };
+    let is_active = |st: &[(bool, bool, bool)]| match st.last() {
+        Some(x) => x.2,
+        None => true,
+    };
 
     for stmt in parse_cmake_statements(&text) {
         match stmt.cmd.as_str() {
@@ -698,6 +702,7 @@ fn main() {
                 "src/core/api.cpp",
                 "src/core/dispatch.cpp",
                 "src/core/commit.cpp",
+                "src/core/plan.cpp",
                 "src/verify/api.cpp",
                 "src/verify/posterior.cpp",
                 "src/verify/calibration.cpp",
@@ -752,8 +757,6 @@ fn main() {
     let mut seen_simd = BTreeSet::new();
     simd_tus.retain(|t| seen_simd.insert(t.rel_path.clone()));
 
-    // Match BobcatISA.cmake: Darwin's default CPU can enable post-v8.0
-    // instructions even when -march is specified.
     if target_arch == "aarch64" && target_os == "macos" {
         if !isa_cfg.baseline_flags.iter().any(|f| f == "-mcpu=generic") {
             isa_cfg.baseline_flags.insert(0, "-mcpu=generic".to_string());

@@ -6,6 +6,8 @@
 
 #include "core/commit.hpp"
 
+#include <string.h>
+
 namespace bobcat {
 
 static constexpr uint32_t kMandatoryAcceptFlags =
@@ -48,8 +50,8 @@ bobcat_status_t VerifiedTicket::validate_soft(
     size_t exact_bytes,
     uint32_t expected_profile_tag,
     uint32_t expected_generation,
-    const bobcat_result_t &staged_report,
-    const bobcat_result_t *dst_report) const noexcept {
+    const bobcat_soft_result_t &staged_report,
+    const bobcat_soft_result_t *dst_report) const noexcept {
     if (!issued_ || consumed_ ||
         dst_report == nullptr ||
         (exact_bytes > 0u && (dst_payload.data == nullptr || dst_payload.bytes < exact_bytes)) ||
@@ -72,8 +74,8 @@ bobcat_status_t VerifiedTicket::commit_soft(
     size_t exact_bytes,
     uint32_t expected_profile_tag,
     uint32_t expected_generation,
-    const bobcat_result_t &staged_report,
-    bobcat_result_t *dst_report) noexcept {
+    const bobcat_soft_result_t &staged_report,
+    bobcat_soft_result_t *dst_report) noexcept {
     const bobcat_status_t vst = validate_soft(
         dst_payload, expected_staged_bytes, exact_bytes,
         expected_profile_tag, expected_generation, staged_report, dst_report);
@@ -82,7 +84,7 @@ bobcat_status_t VerifiedTicket::commit_soft(
     }
     consumed_ = true;
     if (exact_bytes > 0u) {
-        __builtin_memcpy(dst_payload.data, staged_ptr_, exact_bytes);
+        memcpy(dst_payload.data, staged_ptr_, exact_bytes);
     }
     *dst_report = staged_report;
     return BOBCAT_OK;
@@ -90,7 +92,7 @@ bobcat_status_t VerifiedTicket::commit_soft(
 
 void commit_bytes_exact(bobcat_rw_t dst, const void *staged_src, size_t exact_bytes) noexcept {
     if (exact_bytes > 0u) {
-        __builtin_memcpy(dst.data, staged_src, exact_bytes);
+        memcpy(dst.data, staged_src, exact_bytes);
     }
 }
 

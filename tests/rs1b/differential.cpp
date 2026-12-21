@@ -24,7 +24,7 @@
 namespace {
 
 static uint32_t qr_encode_word(uint32_t prof, uint32_t v) noexcept {
-    if (prof == BOBCAT_QR_FORMAT) {
+    if (prof == BOBCAT_SHORT_QR_FORMAT) {
         const uint32_t sh = v << 10u;
         uint32_t rem = sh;
         for (int b = 14; b >= 10; --b) {
@@ -46,8 +46,8 @@ static uint32_t qr_encode_word(uint32_t prof, uint32_t v) noexcept {
 
 // Sequential hard two-copy radius-3 BDD baseline for QR Format (15,5) / Version (18,6)
 static bool qr_hard_seq_bdd(uint32_t prof, const int16_t *llrs_q8, uint8_t *out_val) noexcept {
-    const uint32_t wlen = (prof == BOBCAT_QR_FORMAT) ? 15u : 18u;
-    const uint32_t m_cnt = (prof == BOBCAT_QR_FORMAT) ? 32u : 34u;
+    const uint32_t wlen = (prof == BOBCAT_SHORT_QR_FORMAT) ? 15u : 18u;
+    const uint32_t m_cnt = (prof == BOBCAT_SHORT_QR_FORMAT) ? 32u : 34u;
     for (uint32_t copy = 0u; copy < 2u; ++copy) {
         uint32_t rx_bits = 0u;
         for (uint32_t j = 0u; j < wlen; ++j) {
@@ -56,7 +56,7 @@ static bool qr_hard_seq_bdd(uint32_t prof, const int16_t *llrs_q8, uint8_t *out_
             }
         }
         for (uint32_t idx = 0u; idx < m_cnt; ++idx) {
-            const uint32_t sval = (prof == BOBCAT_QR_FORMAT) ? idx : (7u + idx);
+            const uint32_t sval = (prof == BOBCAT_SHORT_QR_FORMAT) ? idx : (7u + idx);
             const uint32_t cw = qr_encode_word(prof, sval);
             const uint32_t dist = static_cast<uint32_t>(__builtin_popcount(rx_bits ^ cw));
             if (dist <= 3u) {
@@ -99,7 +99,7 @@ int main() {
     bobcat_context_t ctxs[8]{};
     size_t num_isas = 0u;
     for (uint32_t isa = BOBCAT_ISA_AUTO; isa <= BOBCAT_ISA_NEON; ++isa) {
-        if (bobcat_context_init(&ctxs[num_isas], sizeof(ctxs[0]), static_cast<bobcat_isa_t>(isa), 0u) == BOBCAT_OK) {
+        if (bobcat_context_init(&ctxs[num_isas], static_cast<bobcat_isa_t>(isa), 0u) == BOBCAT_OK) {
             ++num_isas;
         }
     }
@@ -136,8 +136,6 @@ int main() {
         const uint32_t r = pr.n - pr.k;
 
         bobcat_rs1b_params_t p{};
-        p.struct_bytes = static_cast<uint32_t>(sizeof(p));
-        p.abi_version = BOBCAT_ABI_VERSION;
         p.n = pr.n;
         p.k = pr.k;
         p.polynomial = pr.poly;
@@ -194,11 +192,11 @@ int main() {
                 }
             }
 
-            std::vector<bobcat_result_t> ref_reps(B);
+            std::vector<bobcat_hard_result_t> ref_reps(B);
             for (size_t a = 0u; a < num_isas; ++a) {
                 std::memset(ws64, 0xDE, req_ws);
                 std::vector<uint8_t> dec_cws(B * pr.n);
-                std::vector<bobcat_result_t> reps(B);
+                std::vector<bobcat_hard_result_t> reps(B);
                 CHECK(bobcat_rs1b_decode(
                     &ctxs[a], &p, B,
                     { rx_cws.data(), rx_cws.size() },
@@ -210,14 +208,14 @@ int main() {
                 if (a == 0u) {
                     ref_reps = reps;
                 } else {
-                    CHECK(std::memcmp(reps.data(), ref_reps.data(), B * sizeof(bobcat_result_t)) == 0);
+                    CHECK(std::memcmp(reps.data(), ref_reps.data(), B * sizeof(bobcat_hard_result_t)) == 0);
                 }
             }
         }
 
         // Cross-ISA soft RS_GMD_CHASE parity (20 noisy frames per profile)
         bobcat_verify_policy_t pol{};
-        CHECK(bobcat_verify_policy_init(&pol, sizeof(pol)) == BOBCAT_OK);
+        CHECK(bobcat_verify_policy_init(&pol) == BOBCAT_OK);
         pol.odds_bits = 10u;
         pol.calibration_id = bobcat::verify::bind_calibrated_cell_at_floor(
             bobcat::verify::make_rs1b_cell_tag(p), &pol);
@@ -234,7 +232,8 @@ int main() {
             std::vector<int16_t> q12(8u * pr.n);
             bobcat::test_util::sample_awgn_q12(rng, cw.data(), 8u * pr.n, 1.0, 0.52, q12.data());
             std::vector<int16_t> llr_q8(8u * pr.n);
-            CHECK(bobcat_quantize(&ctxs[0], &pol, { q12.data(), q12.size() * 2u }, 16u, { llr_q8.data(), llr_q8.size() * 2u }) == BOBCAT_OK);
+            const bobcat_channel_model_t ch_def{ 524288u };
+            CHECK(bobcat_quantize(&ctxs[0], &ch_def, { q12.data(), q12.size() * 2u }, 16u, { llr_q8.data(), llr_q8.size() * 2u }) == BOBCAT_OK);
 
             bobcat_rx_t rx{};
             rx.policy = &pol;
@@ -244,12 +243,12 @@ int main() {
 
             bobcat_status_t first_st = BOBCAT_OK;
             std::vector<uint8_t> first_cw(pr.n);
-            bobcat_result_t first_rep{};
+            bobcat_soft_result_t first_rep{};
 
             for (size_t a = 0u; a < num_isas; ++a) {
                 std::memset(ws64, 0xDE, sws);
                 std::vector<uint8_t> got_cw(pr.n, 0x77u);
-                bobcat_result_t got_rep{};
+                bobcat_soft_result_t got_rep{};
                 std::memset(&got_rep, 0x66, sizeof(got_rep));
                 const bobcat_status_t st = bobcat_rs1b_decode_soft(
                     &ctxs[a], &p, &rx, 1u, { nullptr, 0u },
@@ -275,20 +274,16 @@ int main() {
         const bobcat_context_t &ctx = ctxs[0];
         uint8_t ref_zero16[16] = {};
         const double sigma_acq = std::sqrt(0.25); // +3 dB Es/N0 = 2.0 -> sigma^2 = 1/(2*2) = 0.25!
-        bobcat_verify_policy_t acq_pol{};
-        CHECK(bobcat_verify_policy_init(&acq_pol, sizeof(acq_pol)) == BOBCAT_OK);
-        acq_pol.sigma2_q20 = 262144u; // 0.25 in Q20
-        acq_pol.es_n0_q20 = 2097152u; // 2.0 in Q20
+        const bobcat_channel_model_t acq_ch{ 262144u };
 
-        for (uint32_t prof = BOBCAT_QR_FORMAT; prof <= BOBCAT_QR_VERSION; ++prof) {
-            bobcat_qr_header_params_t qp{};
-            qp.struct_bytes = static_cast<uint32_t>(sizeof(qp));
-            qp.abi_version = BOBCAT_ABI_VERSION;
+        for (uint32_t prof = BOBCAT_SHORT_QR_FORMAT; prof <= BOBCAT_SHORT_QR_VERSION; ++prof) {
+            bobcat_golay_short_params_t qp{};
             qp.profile = prof;
+            qp.algorithm = BOBCAT_SHORT_ML;
             qp.copies = 2u;
 
-            const uint32_t wlen = (prof == BOBCAT_QR_FORMAT) ? 15u : 18u;
-            const uint32_t k_dim = (prof == BOBCAT_QR_FORMAT) ? 5u : 6u;
+            const uint32_t wlen = (prof == BOBCAT_SHORT_QR_FORMAT) ? 15u : 18u;
+            const uint32_t k_dim = (prof == BOBCAT_SHORT_QR_FORMAT) ? 5u : 6u;
             const double rate = static_cast<double>(k_dim) / static_cast<double>(2u * wlen);
 
             static constexpr size_t kPts = 13u;
@@ -306,19 +301,19 @@ int main() {
                 const double sigma = std::sqrt(sigma2);
 
                 bobcat_verify_policy_t pol{};
-                CHECK(bobcat_verify_policy_init(&pol, sizeof(pol)) == BOBCAT_OK);
-                pol.sigma2_q20 = static_cast<uint32_t>(std::nearbyint(sigma2 * 1048576.0));
+                CHECK(bobcat_verify_policy_init(&pol) == BOBCAT_OK);
+                const bobcat_channel_model_t ch_qr{ static_cast<uint32_t>(std::nearbyint(sigma2 * 1048576.0)) };
                 pol.es_n0_q20 = static_cast<uint32_t>(std::nearbyint((1.0 / (2.0 * sigma2)) * 1048576.0));
                 pol.fa_bits = 20u;
                 pol.odds_bits = 0u;
 
                 for (uint32_t f = 0u; f < kFrames; ++f) {
                     const uint64_t seed = bobcat::test_util::b1_trial_seed(
-                        "m1_sens", (prof == BOBCAT_QR_FORMAT) ? "qr_fmt2" : "qr_ver2",
+                        "m1_sens", (prof == BOBCAT_SHORT_QR_FORMAT) ? "qr_fmt2" : "qr_ver2",
                         static_cast<int32_t>(std::nearbyint(ebn0_db * 100.0)), "release", f);
                     bobcat::test_util::SplitMix64 frng(seed);
 
-                    const uint32_t tx_val = (prof == BOBCAT_QR_FORMAT) ? (f % 32u) : (7u + (f % 34u));
+                    const uint32_t tx_val = (prof == BOBCAT_SHORT_QR_FORMAT) ? (f % 32u) : (7u + (f % 34u));
                     const uint32_t wbits = qr_encode_word(prof, tx_val);
                     uint8_t tx_msb[8] = {};
                     for (uint32_t c = 0u; c < 2u; ++c) {
@@ -334,13 +329,13 @@ int main() {
                     alignas(64) int16_t data_q12[36];
                     alignas(64) int16_t data_q8[36];
                     bobcat::test_util::sample_awgn_q12(frng, tx_msb, 2u * wlen, 1.0, sigma, data_q12);
-                    CHECK(bobcat_quantize(&ctx, &pol, { data_q12, 2u * wlen * 2u }, 16u, { data_q8, 2u * wlen * 2u }) == BOBCAT_OK);
+                    CHECK(bobcat_quantize(&ctx, &ch_qr, { data_q12, 2u * wlen * 2u }, 16u, { data_q8, 2u * wlen * 2u }) == BOBCAT_OK);
 
                     // Section 5.4 conditional decoder benchmark: 128 known acquisition symbols at +3 dB Es/N0
                     alignas(64) int16_t ref_q12[128];
                     alignas(64) int16_t ref_q8[128];
                     bobcat::test_util::sample_awgn_q12(frng, ref_zero16, 128u, 1.0, sigma_acq, ref_q12);
-                    CHECK(bobcat_quantize(&ctx, &acq_pol, { ref_q12, 256u }, 16u, { ref_q8, 256u }) == BOBCAT_OK);
+                    CHECK(bobcat_quantize(&ctx, &acq_ch, { ref_q12, 256u }, 16u, { ref_q8, 256u }) == BOBCAT_OK);
 
                     uint8_t h_val = 0xFFu;
                     if (!qr_hard_seq_bdd(prof, data_q8, &h_val) || h_val != static_cast<uint8_t>(tx_val)) {
@@ -351,13 +346,14 @@ int main() {
                     pol.odds_bits = 0u;
                     bobcat_rx_t rx{};
                     rx.policy = &pol;
-                    rx.data = { data_q8, 2u * wlen, 16u, 0u };
-                    rx.reference = { ref_q8, 128u, 16u, 0u };
+                    rx.data = { data_q8, 2u * wlen, 16u };
+                    rx.reference = { ref_q8, 128u, 16u };
 
                     uint8_t s_val = 0xFFu;
-                    bobcat_result_t rep{};
-                    const bobcat_status_t st = bobcat_qr_header_decode_soft(&ctx, &qp, &rx, { ws64, 16384u }, &s_val, &rep);
-                    if (st != BOBCAT_OK || s_val != static_cast<uint8_t>(tx_val)) {
+                    bobcat_soft_result_t rep{};
+                    const bobcat_status_t st = bobcat_golay_short_decode_soft(&ctx, &qp, &rx, { ws64, 524288u }, { &s_val, 1u }, &rep);
+                    const uint32_t dec_val = (prof == BOBCAT_SHORT_QR_FORMAT) ? (s_val >> 3u) : (s_val >> 2u);
+                    if (st != BOBCAT_OK || dec_val != tx_val) {
                         ++soft_a_err[si];
                         ++soft_k_err[si];
                     }
@@ -370,7 +366,7 @@ int main() {
             const double k_gain = h_cross - k_cross;
             const double a_gain = h_cross - a_cross;
             std::printf("  QR %s FER=0.01 crossing: hard=%.2f dB, soft=%.2f dB -> K_gain=+%.2f dB, A_gain=+%.2f dB\n",
-                (prof == BOBCAT_QR_FORMAT) ? "FORMAT " : "VERSION", h_cross, a_cross, k_gain, a_gain);
+                (prof == BOBCAT_SHORT_QR_FORMAT) ? "FORMAT " : "VERSION", h_cross, a_cross, k_gain, a_gain);
             CHECK(k_gain >= 1.0);
             CHECK(a_gain >= 0.8);
         }
@@ -383,8 +379,6 @@ int main() {
     {
         const bobcat_context_t &ctx = ctxs[0];
         bobcat_rs1b_params_t p{};
-        p.struct_bytes = static_cast<uint32_t>(sizeof(p));
-        p.abi_version = BOBCAT_ABI_VERSION;
         p.n = 44u;
         p.k = 28u;
         p.polynomial = 0x11Du;
@@ -413,9 +407,9 @@ int main() {
             const double sigma = std::sqrt(sigma2);
 
             bobcat_verify_policy_t pol{};
-            CHECK(bobcat_verify_policy_init(&pol, sizeof(pol)) == BOBCAT_OK);
+            CHECK(bobcat_verify_policy_init(&pol) == BOBCAT_OK);
             pol.tail_mode = BOBCAT_TAIL_CELL;
-            pol.sigma2_q20 = static_cast<uint32_t>(std::nearbyint(sigma2 * 1048576.0));
+            const bobcat_channel_model_t ch_rs{ static_cast<uint32_t>(std::nearbyint(sigma2 * 1048576.0)) };
             pol.es_n0_q20 = static_cast<uint32_t>(std::nearbyint((1.0 / (2.0 * sigma2)) * 1048576.0));
             pol.fa_bits = 20u;
             pol.odds_bits = 10u;
@@ -428,9 +422,9 @@ int main() {
                 low_snr_cell.es_n0_q20 = 1481120u; // ~1.50 dB < 2.25 dB calibrated floor
                 alignas(64) int16_t dummy_q8[44 * 8] = {};
                 for (int i = 0; i < 44 * 8; ++i) dummy_q8[i] = 1024;
-                bobcat_rx_t drx{ &low_snr_cell, { dummy_q8, 44u * 8u, 16u, 0u }, { nullptr, 0u, 0u, 0u } };
+                bobcat_rx_t drx{ &low_snr_cell, { dummy_q8, 44u * 8u, 16u }, { nullptr, 0u, 0u } };
                 uint8_t dout[44] = {};
-                bobcat_result_t drep{};
+                bobcat_soft_result_t drep{};
                 CHECK(bobcat_rs1b_decode_soft(&ctx, &p, &drx, 1u, { nullptr, 0u }, { ws64, req_ws }, { dout, 44u }, &drep, 1u) == BOBCAT_ERR_CALIBRATION);
                 // R3-P0-01: Default 0 dB (1048576u) and 0u MUST also fail closed!
                 low_snr_cell.es_n0_q20 = 1048576u;
@@ -448,7 +442,7 @@ int main() {
                 alignas(64) int16_t q12[44 * 8];
                 alignas(64) int16_t q8[44 * 8];
                 bobcat::test_util::sample_awgn_q12(frng, zero_cw, 44u * 8u, 1.0, sigma, q12);
-                CHECK(bobcat_quantize(&ctx, &pol, { q12, sizeof(q12) }, 16u, { q8, sizeof(q8) }) == BOBCAT_OK);
+                CHECK(bobcat_quantize(&ctx, &ch_rs, { q12, sizeof(q12) }, 16u, { q8, sizeof(q8) }) == BOBCAT_OK);
 
                 // Hard BDD on identical observation
                 uint8_t hard_rx[44] = {};
@@ -460,7 +454,7 @@ int main() {
                     hard_rx[j] = bv;
                 }
                 uint8_t hard_out[44] = {};
-                bobcat_result_t hrep{};
+                bobcat_hard_result_t hrep{};
                 if (bobcat_rs1b_decode(&ctx, &p, 1u, { hard_rx, 44u }, { nullptr, 0u }, { ws64, req_ws }, { hard_out, 44u }, &hrep, 1u) != BOBCAT_OK ||
                     std::memcmp(hard_out, zero_cw, 44u) != 0) {
                     ++bdd_err[si];
@@ -469,9 +463,9 @@ int main() {
                 // Verified 64-lane RS_GMD_CHASE
                 bobcat_rx_t rx{};
                 rx.policy = &pol;
-                rx.data = { q8, 44u * 8u, 16u, 0u };
+                rx.data = { q8, 44u * 8u, 16u };
                 uint8_t soft_out[44] = {};
-                bobcat_result_t srep{};
+                bobcat_soft_result_t srep{};
                 if (bobcat_rs1b_decode_soft(&ctx, &p, &rx, 1u, { nullptr, 0u }, { ws64, req_ws }, { soft_out, 44u }, &srep, 1u) != BOBCAT_OK ||
                     std::memcmp(soft_out, zero_cw, 44u) != 0) {
                     ++soft_a_err[si];
@@ -490,8 +484,6 @@ int main() {
     // P0-03 regression: RS(255,126) r=129 parity general RiBM fallback across all active ISAs with poisoned scratch
     {
         bobcat_rs1b_params_t p129{};
-        p129.struct_bytes = sizeof(p129);
-        p129.abi_version = BOBCAT_ABI_VERSION;
         p129.n = 255u;
         p129.k = 126u;
         p129.polynomial = 0x11Du;
@@ -523,7 +515,7 @@ int main() {
         }
         for (size_t ci = 0u; ci < num_isas; ++ci) {
             uint8_t out129[255]{};
-            bobcat_result_t rep129{};
+            bobcat_hard_result_t rep129{};
             std::memset(ws129, 0xA5, req129);
             CHECK(bobcat_rs1b_decode(&ctxs[ci], &p129, 1u, { rx129, 255u }, { er129, 255u },
                                      { ws129, req129 }, { out129, 255u }, &rep129, 1u) == BOBCAT_OK);

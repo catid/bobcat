@@ -292,14 +292,8 @@ bobcat_status_t validate_rs1b_params(
     if (p == nullptr || !is_aligned_ptr(p, alignof(bobcat_rs1b_params_t))) {
         return BOBCAT_ERR_INVALID_ARG;
     }
-    if (p->struct_bytes != sizeof(bobcat_rs1b_params_t)) {
-        return BOBCAT_ERR_INVALID_ARG;
-    }
-    if (p->abi_version != BOBCAT_ABI_VERSION) {
-        return BOBCAT_ERR_ABI_MISMATCH;
-    }
-    if (p->reserved[0] != 0u || p->reserved[1] != 0u || p->reserved[2] != 0u) {
-        return BOBCAT_ERR_RESERVED_NONZERO;
+    if (!span_address_valid(p, sizeof(*p))) {
+        return BOBCAT_ERR_OVERFLOW;
     }
 
     uint32_t rep = kRep11DPoly;
@@ -331,7 +325,7 @@ bobcat_status_t validate_rs1b_params(
         return BOBCAT_ERR_UNSUPPORTED_PROFILE;
     }
 
-    if (p->soft_mode > BOBCAT_RS_BIT_ERASURES) {
+    if (p->soft_mode > BOBCAT_RS_GRAY_CHASE2) {
         return BOBCAT_ERR_UNSUPPORTED_PROFILE;
     }
     if (require_soft_mode && p->soft_mode == 0u) {

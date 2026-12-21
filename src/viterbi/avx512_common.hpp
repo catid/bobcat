@@ -7,6 +7,7 @@
 #ifndef BOBCAT_VITERBI_AVX512_COMMON_HPP
 #define BOBCAT_VITERBI_AVX512_COMMON_HPP
 
+#include <string.h>
 #include <immintrin.h>
 #include "viterbi/avx2_common.hpp"
 
@@ -36,6 +37,301 @@ static inline void avx512_store_win_eq16(
 #define BOBCAT_VIT_AVX512_TIER_NS avx512_detail
 #endif
 namespace BOBCAT_VIT_AVX512_TIER_NS {
+[[gnu::noinline]] static int64_t conv_acs_k7_u16_avx512(
+    const int32_t *step_bm4,
+    uint32_t total_steps,
+    uint32_t data_steps,
+    uint32_t start_state,
+    const ConvAcsPlan *plan,
+    int32_t *metric_a,
+    uint8_t *win_out) noexcept {
+    static constexpr uint16_t kInf16 = 0xFFFFu;
+    const __m512i v_inf = _mm512_set1_epi32(kInfMetric);
+    const __m512i v_qperm = _mm512_setr_epi64(0, 4, 1, 5, 2, 6, 3, 7);
+    const __m512i v_inf16 = _mm512_set1_epi16(static_cast<int16_t>(kInf16));
+    const __m512i v_ones8 = _mm512_set1_epi8(1);
+    const __m512i v_twos8 = _mm512_set1_epi8(2);
+    const __m512i sh0_a = _mm512_load_si512(plan->shuf16x16_p0);
+    const __m512i sh1_a = _mm512_load_si512(plan->shuf16x16_p1);
+    const __m512i sh0_b = _mm512_load_si512(plan->shuf16x16_p0 + 64u);
+    const __m512i sh1_b = _mm512_load_si512(plan->shuf16x16_p1 + 64u);
+
+    const uint32_t blk = start_state >> 5u;
+    const __mmask32 keep_inf = static_cast<__mmask32>(~(uint32_t{1} << (start_state & 31u)));
+    __m512i st0 = (blk == 0u) ? _mm512_maskz_mov_epi16(keep_inf, v_inf16) : v_inf16;
+    __m512i st1 = (blk == 1u) ? _mm512_maskz_mov_epi16(keep_inf, v_inf16) : v_inf16;
+
+    int64_t total_norm = 0;
+#if defined(__clang__)
+#pragma clang loop unroll(disable)
+#elif defined(__GNUC__)
+#pragma GCC unroll 1
+#endif
+    for (uint32_t t = 0u; t < total_steps; ++t) {
+        const __m128i bm32 = _mm_loadu_si128(
+            reinterpret_cast<const __m128i *>(step_bm4 + static_cast<size_t>(t) * 4u));
+        const __m128i bm16 = _mm_packus_epi32(bm32, bm32);
+        const __m512i v_bm16 = _mm512_broadcast_i32x4(bm16);
+        const bool is_tail = (t >= data_steps);
+
+        const __m512i plo = _mm512_permutexvar_epi64(v_qperm, st0);
+        const __m512i phi = _mm512_permutexvar_epi64(v_qperm, st1);
+
+        const __m512i c0a = _mm512_adds_epu16(_mm512_unpacklo_epi16(plo, plo), _mm512_shuffle_epi8(v_bm16, sh0_a));
+        const __m512i c1a = _mm512_adds_epu16(_mm512_unpacklo_epi16(phi, phi), _mm512_shuffle_epi8(v_bm16, sh1_a));
+        __mmask32 kwa = _mm512_cmplt_epu16_mask(c1a, c0a);
+        __mmask32 kea = static_cast<__mmask32>(_mm512_cmpeq_epu16_mask(c0a, c1a) & _mm512_cmplt_epu16_mask(c0a, v_inf16));
+        __m512i a0 = _mm512_min_epu16(c0a, c1a);
+
+        const __m512i c0b = _mm512_adds_epu16(_mm512_unpackhi_epi16(plo, plo), _mm512_shuffle_epi8(v_bm16, sh0_b));
+        const __m512i c1b = _mm512_adds_epu16(_mm512_unpackhi_epi16(phi, phi), _mm512_shuffle_epi8(v_bm16, sh1_b));
+        __mmask32 kwb = _mm512_cmplt_epu16_mask(c1b, c0b);
+        __mmask32 keb = static_cast<__mmask32>(_mm512_cmpeq_epu16_mask(c0b, c1b) & _mm512_cmplt_epu16_mask(c0b, v_inf16));
+        __m512i a1 = _mm512_min_epu16(c0b, c1b);
+
+        if (is_tail) {
+            kwa &= 0x55555555u;
+            kea &= 0x55555555u;
+            kwb &= 0x55555555u;
+            keb &= 0x55555555u;
+            a0 = _mm512_mask_mov_epi16(a0, 0xAAAAAAAAu, v_inf16);
+            a1 = _mm512_mask_mov_epi16(a1, 0xAAAAAAAAu, v_inf16);
+        }
+
+        const __mmask64 kw64 = static_cast<uint64_t>(kwa) | (static_cast<uint64_t>(kwb) << 32u);
+        const __mmask64 ke64 = static_cast<uint64_t>(kea) | (static_cast<uint64_t>(keb) << 32u);
+        _mm512_storeu_si512(
+            win_out + static_cast<size_t>(t) * 64u,
+            _mm512_mask_mov_epi8(_mm512_maskz_mov_epi8(kw64, v_ones8), ke64, v_twos8));
+
+        if ((((t + 1u) & 3u) == 0u) || ((t + 1u) == total_steps)) {
+            const __m512i m512 = _mm512_min_epu16(a0, a1);
+            const __m256i m256 = _mm256_min_epu16(
+                _mm512_castsi512_si256(m512), _mm512_extracti64x4_epi64(m512, 1));
+            const __m128i m128 = _mm_min_epu16(
+                _mm256_castsi256_si128(m256), _mm256_extracti128_si256(m256, 1));
+            const uint16_t smin = static_cast<uint16_t>(_mm_cvtsi128_si32(_mm_minpos_epu16(m128)) & 0xFFFF);
+            if (smin != 0u && smin < kInf16) {
+                total_norm += static_cast<int64_t>(smin);
+                const __m512i vs = _mm512_set1_epi16(static_cast<int16_t>(smin));
+                a0 = _mm512_mask_sub_epi16(a0, _mm512_cmplt_epu16_mask(a0, v_inf16), a0, vs);
+                a1 = _mm512_mask_sub_epi16(a1, _mm512_cmplt_epu16_mask(a1, v_inf16), a1, vs);
+            }
+        }
+        st0 = a0;
+        st1 = a1;
+    }
+
+    const __m512i v_k16_32 = _mm512_set1_epi32(static_cast<int32_t>(kInf16));
+    auto store32_inf = [&](int32_t *dst, __m512i v16) noexcept {
+        const __m512i lo32 = _mm512_cvtepu16_epi32(_mm512_castsi512_si256(v16));
+        const __m512i hi32 = _mm512_cvtepu16_epi32(_mm512_extracti64x4_epi64(v16, 1));
+        _mm512_storeu_si512(dst,       _mm512_mask_mov_epi32(lo32, _mm512_cmpeq_epi32_mask(lo32, v_k16_32), v_inf));
+        _mm512_storeu_si512(dst + 16u, _mm512_mask_mov_epi32(hi32, _mm512_cmpeq_epi32_mask(hi32, v_k16_32), v_inf));
+    };
+    store32_inf(metric_a, st0);
+    store32_inf(metric_a + 32u, st1);
+    return total_norm;
+}
+
+[[gnu::noinline]] static int64_t conv_acs_k7_list1_avx512(
+    const int32_t *step_bm4,
+    uint32_t total_steps,
+    uint32_t data_steps,
+    const ConvAcsPlan *plan,
+    int32_t *metric_a,
+    uint8_t *win_out) noexcept {
+    const __m512i v_inf = _mm512_set1_epi32(kInfMetric);
+    const __m512i v_exp_lo = _mm512_setr_epi32(0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7);
+    const __m512i v_exp_hi = _mm512_setr_epi32(8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13, 14, 14, 15, 15);
+    const __m512i v_ones8 = _mm512_set1_epi8(1);
+    const __m512i v_twos8 = _mm512_set1_epi8(2);
+    static constexpr __mmask16 kEven16 = static_cast<__mmask16>(0x5555u);
+    static constexpr __mmask16 kOdd16 = static_cast<__mmask16>(0xAAAAu);
+
+    __m512i st0 = _mm512_loadu_si512(metric_a);
+    __m512i st1 = _mm512_loadu_si512(metric_a + 16u);
+    __m512i st2 = _mm512_loadu_si512(metric_a + 32u);
+    __m512i st3 = _mm512_loadu_si512(metric_a + 48u);
+
+    int64_t total_norm = 0;
+
+    uint32_t t = 0u;
+#if defined(__clang__)
+#pragma clang loop unroll(disable)
+#elif defined(__GNUC__)
+#pragma GCC unroll 1
+#endif
+    for (; t < data_steps; ++t) {
+        const int32_t *sp0 = plan->sel32_p0;
+        const int32_t *sp1 = plan->sel32_p1;
+        __asm__ volatile("" : "+r"(sp0), "+r"(sp1));
+        const __m128i bm128 = _mm_loadu_si128(
+            reinterpret_cast<const __m128i *>(step_bm4 + static_cast<size_t>(t) * 4u));
+        const __m512i v_bm = _mm512_broadcast_i32x4(bm128);
+
+        __mmask16 kw0, ke0, kw1, ke1, kw2, ke2, kw3, ke3;
+        __m512i nx0, nx1, nx2, nx3;
+        {
+            const __m512i c0 = _mm512_min_epi32(v_inf, _mm512_add_epi32(
+                _mm512_permutexvar_epi32(v_exp_lo, st0), _mm512_permutexvar_epi32(_mm512_load_si512(sp0), v_bm)));
+            const __m512i c1 = _mm512_min_epi32(v_inf, _mm512_add_epi32(
+                _mm512_permutexvar_epi32(v_exp_lo, st2), _mm512_permutexvar_epi32(_mm512_load_si512(sp1), v_bm)));
+            kw0 = _mm512_cmplt_epi32_mask(c1, c0);
+            ke0 = static_cast<__mmask16>(_mm512_cmpeq_epi32_mask(c0, c1) & _mm512_cmplt_epi32_mask(c0, v_inf));
+            nx0 = _mm512_min_epi32(c0, c1);
+        }
+        {
+            const __m512i c0 = _mm512_min_epi32(v_inf, _mm512_add_epi32(
+                _mm512_permutexvar_epi32(v_exp_hi, st0), _mm512_permutexvar_epi32(_mm512_load_si512(sp0 + 16u), v_bm)));
+            const __m512i c1 = _mm512_min_epi32(v_inf, _mm512_add_epi32(
+                _mm512_permutexvar_epi32(v_exp_hi, st2), _mm512_permutexvar_epi32(_mm512_load_si512(sp1 + 16u), v_bm)));
+            kw1 = _mm512_cmplt_epi32_mask(c1, c0);
+            ke1 = static_cast<__mmask16>(_mm512_cmpeq_epi32_mask(c0, c1) & _mm512_cmplt_epi32_mask(c0, v_inf));
+            nx1 = _mm512_min_epi32(c0, c1);
+        }
+        {
+            const __m512i c0 = _mm512_min_epi32(v_inf, _mm512_add_epi32(
+                _mm512_permutexvar_epi32(v_exp_lo, st1), _mm512_permutexvar_epi32(_mm512_load_si512(sp0 + 32u), v_bm)));
+            const __m512i c1 = _mm512_min_epi32(v_inf, _mm512_add_epi32(
+                _mm512_permutexvar_epi32(v_exp_lo, st3), _mm512_permutexvar_epi32(_mm512_load_si512(sp1 + 32u), v_bm)));
+            kw2 = _mm512_cmplt_epi32_mask(c1, c0);
+            ke2 = static_cast<__mmask16>(_mm512_cmpeq_epi32_mask(c0, c1) & _mm512_cmplt_epi32_mask(c0, v_inf));
+            nx2 = _mm512_min_epi32(c0, c1);
+        }
+        {
+            const __m512i c0 = _mm512_min_epi32(v_inf, _mm512_add_epi32(
+                _mm512_permutexvar_epi32(v_exp_hi, st1), _mm512_permutexvar_epi32(_mm512_load_si512(sp0 + 48u), v_bm)));
+            const __m512i c1 = _mm512_min_epi32(v_inf, _mm512_add_epi32(
+                _mm512_permutexvar_epi32(v_exp_hi, st3), _mm512_permutexvar_epi32(_mm512_load_si512(sp1 + 48u), v_bm)));
+            kw3 = _mm512_cmplt_epi32_mask(c1, c0);
+            ke3 = static_cast<__mmask16>(_mm512_cmpeq_epi32_mask(c0, c1) & _mm512_cmplt_epi32_mask(c0, v_inf));
+            nx3 = _mm512_min_epi32(c0, c1);
+        }
+
+        const __mmask64 kw64 =
+            static_cast<uint64_t>(kw0) |
+            (static_cast<uint64_t>(kw1) << 16u) |
+            (static_cast<uint64_t>(kw2) << 32u) |
+            (static_cast<uint64_t>(kw3) << 48u);
+        const __mmask64 ke64 =
+            static_cast<uint64_t>(ke0) |
+            (static_cast<uint64_t>(ke1) << 16u) |
+            (static_cast<uint64_t>(ke2) << 32u) |
+            (static_cast<uint64_t>(ke3) << 48u);
+        _mm512_storeu_si512(
+            win_out + static_cast<size_t>(t) * 64u,
+            _mm512_mask_mov_epi8(_mm512_maskz_mov_epi8(kw64, v_ones8), ke64, v_twos8));
+
+        if ((((t + 1u) & 63u) == 0u) || ((t + 1u) == total_steps)) {
+            const __m512i m01 = _mm512_min_epi32(nx0, nx1);
+            const __m512i m23 = _mm512_min_epi32(nx2, nx3);
+            const int32_t smin = avx512_hmin_epi32(_mm512_min_epi32(m01, m23));
+            if (smin > 0 && smin < kInfMetric) {
+                total_norm += static_cast<int64_t>(smin);
+                const __m512i v_sm = _mm512_set1_epi32(smin);
+                nx0 = _mm512_mask_sub_epi32(nx0, _mm512_cmplt_epi32_mask(nx0, v_inf), nx0, v_sm);
+                nx1 = _mm512_mask_sub_epi32(nx1, _mm512_cmplt_epi32_mask(nx1, v_inf), nx1, v_sm);
+                nx2 = _mm512_mask_sub_epi32(nx2, _mm512_cmplt_epi32_mask(nx2, v_inf), nx2, v_sm);
+                nx3 = _mm512_mask_sub_epi32(nx3, _mm512_cmplt_epi32_mask(nx3, v_inf), nx3, v_sm);
+            }
+        }
+        st0 = nx0;
+        st1 = nx1;
+        st2 = nx2;
+        st3 = nx3;
+    }
+
+#if defined(__clang__)
+#pragma clang loop unroll(disable)
+#elif defined(__GNUC__)
+#pragma GCC unroll 1
+#endif
+    for (; t < total_steps; ++t) {
+        const int32_t *sp0 = plan->sel32_p0;
+        const int32_t *sp1 = plan->sel32_p1;
+        __asm__ volatile("" : "+r"(sp0), "+r"(sp1));
+        const __m128i bm128 = _mm_loadu_si128(
+            reinterpret_cast<const __m128i *>(step_bm4 + static_cast<size_t>(t) * 4u));
+        const __m512i v_bm = _mm512_broadcast_i32x4(bm128);
+
+        __mmask16 kw0, ke0, kw1, ke1, kw2, ke2, kw3, ke3;
+        __m512i nx0, nx1, nx2, nx3;
+        {
+            const __m512i c0 = _mm512_min_epi32(v_inf, _mm512_add_epi32(
+                _mm512_permutexvar_epi32(v_exp_lo, st0), _mm512_permutexvar_epi32(_mm512_load_si512(sp0), v_bm)));
+            const __m512i c1 = _mm512_min_epi32(v_inf, _mm512_add_epi32(
+                _mm512_permutexvar_epi32(v_exp_lo, st2), _mm512_permutexvar_epi32(_mm512_load_si512(sp1), v_bm)));
+            kw0 = static_cast<__mmask16>(_mm512_cmplt_epi32_mask(c1, c0) & kEven16);
+            ke0 = static_cast<__mmask16>(_mm512_cmpeq_epi32_mask(c0, c1) & _mm512_cmplt_epi32_mask(c0, v_inf) & kEven16);
+            nx0 = _mm512_mask_mov_epi32(_mm512_min_epi32(c0, c1), kOdd16, v_inf);
+        }
+        {
+            const __m512i c0 = _mm512_min_epi32(v_inf, _mm512_add_epi32(
+                _mm512_permutexvar_epi32(v_exp_hi, st0), _mm512_permutexvar_epi32(_mm512_load_si512(sp0 + 16u), v_bm)));
+            const __m512i c1 = _mm512_min_epi32(v_inf, _mm512_add_epi32(
+                _mm512_permutexvar_epi32(v_exp_hi, st2), _mm512_permutexvar_epi32(_mm512_load_si512(sp1 + 16u), v_bm)));
+            kw1 = static_cast<__mmask16>(_mm512_cmplt_epi32_mask(c1, c0) & kEven16);
+            ke1 = static_cast<__mmask16>(_mm512_cmpeq_epi32_mask(c0, c1) & _mm512_cmplt_epi32_mask(c0, v_inf) & kEven16);
+            nx1 = _mm512_mask_mov_epi32(_mm512_min_epi32(c0, c1), kOdd16, v_inf);
+        }
+        {
+            const __m512i c0 = _mm512_min_epi32(v_inf, _mm512_add_epi32(
+                _mm512_permutexvar_epi32(v_exp_lo, st1), _mm512_permutexvar_epi32(_mm512_load_si512(sp0 + 32u), v_bm)));
+            const __m512i c1 = _mm512_min_epi32(v_inf, _mm512_add_epi32(
+                _mm512_permutexvar_epi32(v_exp_lo, st3), _mm512_permutexvar_epi32(_mm512_load_si512(sp1 + 32u), v_bm)));
+            kw2 = static_cast<__mmask16>(_mm512_cmplt_epi32_mask(c1, c0) & kEven16);
+            ke2 = static_cast<__mmask16>(_mm512_cmpeq_epi32_mask(c0, c1) & _mm512_cmplt_epi32_mask(c0, v_inf) & kEven16);
+            nx2 = _mm512_mask_mov_epi32(_mm512_min_epi32(c0, c1), kOdd16, v_inf);
+        }
+        {
+            const __m512i c0 = _mm512_min_epi32(v_inf, _mm512_add_epi32(
+                _mm512_permutexvar_epi32(v_exp_hi, st1), _mm512_permutexvar_epi32(_mm512_load_si512(sp0 + 48u), v_bm)));
+            const __m512i c1 = _mm512_min_epi32(v_inf, _mm512_add_epi32(
+                _mm512_permutexvar_epi32(v_exp_hi, st3), _mm512_permutexvar_epi32(_mm512_load_si512(sp1 + 48u), v_bm)));
+            kw3 = static_cast<__mmask16>(_mm512_cmplt_epi32_mask(c1, c0) & kEven16);
+            ke3 = static_cast<__mmask16>(_mm512_cmpeq_epi32_mask(c0, c1) & _mm512_cmplt_epi32_mask(c0, v_inf) & kEven16);
+            nx3 = _mm512_mask_mov_epi32(_mm512_min_epi32(c0, c1), kOdd16, v_inf);
+        }
+
+        const __mmask64 kw64 =
+            static_cast<uint64_t>(kw0) |
+            (static_cast<uint64_t>(kw1) << 16u) |
+            (static_cast<uint64_t>(kw2) << 32u) |
+            (static_cast<uint64_t>(kw3) << 48u);
+        const __mmask64 ke64 =
+            static_cast<uint64_t>(ke0) |
+            (static_cast<uint64_t>(ke1) << 16u) |
+            (static_cast<uint64_t>(ke2) << 32u) |
+            (static_cast<uint64_t>(ke3) << 48u);
+        _mm512_storeu_si512(
+            win_out + static_cast<size_t>(t) * 64u,
+            _mm512_mask_mov_epi8(_mm512_maskz_mov_epi8(kw64, v_ones8), ke64, v_twos8));
+
+        const __m512i m01 = _mm512_min_epi32(nx0, nx1);
+        const __m512i m23 = _mm512_min_epi32(nx2, nx3);
+        const int32_t smin = avx512_hmin_epi32(_mm512_min_epi32(m01, m23));
+        if (smin > 0 && smin < kInfMetric) {
+            total_norm += static_cast<int64_t>(smin);
+            const __m512i v_sm = _mm512_set1_epi32(smin);
+            nx0 = _mm512_mask_sub_epi32(nx0, _mm512_cmplt_epi32_mask(nx0, v_inf), nx0, v_sm);
+            nx1 = _mm512_mask_sub_epi32(nx1, _mm512_cmplt_epi32_mask(nx1, v_inf), nx1, v_sm);
+            nx2 = _mm512_mask_sub_epi32(nx2, _mm512_cmplt_epi32_mask(nx2, v_inf), nx2, v_sm);
+            nx3 = _mm512_mask_sub_epi32(nx3, _mm512_cmplt_epi32_mask(nx3, v_inf), nx3, v_sm);
+        }
+        st0 = nx0;
+        st1 = nx1;
+        st2 = nx2;
+        st3 = nx3;
+    }
+
+    _mm512_storeu_si512(metric_a, st0);
+    _mm512_storeu_si512(metric_a + 16u, st1);
+    _mm512_storeu_si512(metric_a + 32u, st2);
+    _mm512_storeu_si512(metric_a + 48u, st3);
+    return total_norm;
+}
+
 [[gnu::noinline]] static int64_t conv_acs_k9_u8_avx512(
     const int32_t *step_bm4,
     uint32_t total_steps,
@@ -373,11 +669,35 @@ static inline int64_t conv_acs_avx512(
     }
 
     if (num_states == 64u) {
-        // K=7 list-1 fast path: all 64 int32 states reside 100% in 4 ZMM registers
+        if (delta_out == nullptr) {
+            __m512i vmax32 = _mm512_setzero_si512();
+            const size_t n32 = static_cast<size_t>(total_steps) * 4u;
+            size_t bi = 0u;
+            for (; bi + 16u <= n32; bi += 16u) {
+                vmax32 = _mm512_max_epi32(vmax32, _mm512_loadu_si512(step_bm4 + bi));
+            }
+            const __m256i m256 = _mm256_max_epi32(
+                _mm512_castsi512_si256(vmax32), _mm512_extracti64x4_epi64(vmax32, 1));
+            const __m128i m128 = _mm_max_epi32(
+                _mm256_castsi256_si128(m256), _mm256_extracti128_si256(m256, 1));
+            const __m128i m64 = _mm_max_epi32(m128, _mm_shuffle_epi32(m128, 0x4E));
+            int32_t max_bm = _mm_cvtsi128_si32(_mm_max_epi32(m64, _mm_shuffle_epi32(m64, 0xB1)));
+            for (; bi < n32; ++bi) {
+                if (step_bm4[bi] > max_bm) max_bm = step_bm4[bi];
+            }
+            if (max_bm >= 0 && max_bm <= 6550) {
+                return BOBCAT_VIT_AVX512_TIER_NS::conv_acs_k7_u16_avx512(
+                    step_bm4, total_steps, data_steps, start_state, plan, metric_a, win_out);
+            }
+            return BOBCAT_VIT_AVX512_TIER_NS::conv_acs_k7_list1_avx512(
+                step_bm4, total_steps, data_steps, plan, metric_a, win_out);
+        }
         __m512i st0 = _mm512_loadu_si512(metric_a);
         __m512i st1 = _mm512_loadu_si512(metric_a + 16u);
         __m512i st2 = _mm512_loadu_si512(metric_a + 32u);
         __m512i st3 = _mm512_loadu_si512(metric_a + 48u);
+        const __m512i v_ones8 = _mm512_set1_epi8(1);
+        const __m512i v_twos8 = _mm512_set1_epi8(2);
         int64_t total_norm = 0;
 
         for (uint32_t t = 0u; t < total_steps; ++t) {
@@ -387,7 +707,6 @@ static inline int64_t conv_acs_avx512(
             uint8_t *w_row = win_out + static_cast<size_t>(t) * 64u;
             const bool is_tail = (t >= data_steps);
 
-            // Block 0 (s = 0..31 from st0, st2)
             __m512i c0_0 = _mm512_min_epi32(v_inf, _mm512_add_epi32(
                 _mm512_permutexvar_epi32(v_exp_lo, st0),
                 _mm512_permutexvar_epi32(_mm512_load_si512(plan->sel32_p0), v_bm)));
@@ -406,7 +725,6 @@ static inline int64_t conv_acs_avx512(
             __mmask16 kw1 = _mm512_cmplt_epi32_mask(c1_1, c0_1);
             __m512i nx1 = _mm512_min_epi32(c0_1, c1_1);
 
-            // Block 1 (s = 32..63 from st1, st3)
             __m512i c0_2 = _mm512_min_epi32(v_inf, _mm512_add_epi32(
                 _mm512_permutexvar_epi32(v_exp_lo, st1),
                 _mm512_permutexvar_epi32(_mm512_load_si512(plan->sel32_p0 + 32u), v_bm)));
@@ -444,21 +762,24 @@ static inline int64_t conv_acs_avx512(
                 nx3 = _mm512_mask_mov_epi32(nx3, kOdd16, v_inf);
             }
 
-            avx512_store_win_eq16(kw0, ke0, v_ones32, w_row);
-            avx512_store_win_eq16(kw1, ke1, v_ones32, w_row + 16u);
-            avx512_store_win_eq16(kw2, ke2, v_ones32, w_row + 32u);
-            avx512_store_win_eq16(kw3, ke3, v_ones32, w_row + 48u);
+            const __mmask64 kw64 =
+                static_cast<uint64_t>(kw0) |
+                (static_cast<uint64_t>(kw1) << 16u) |
+                (static_cast<uint64_t>(kw2) << 32u) |
+                (static_cast<uint64_t>(kw3) << 48u);
+            const __mmask64 ke64 =
+                static_cast<uint64_t>(ke0) |
+                (static_cast<uint64_t>(ke1) << 16u) |
+                (static_cast<uint64_t>(ke2) << 32u) |
+                (static_cast<uint64_t>(ke3) << 48u);
+            _mm512_storeu_si512(
+                w_row,
+                _mm512_mask_mov_epi8(_mm512_maskz_mov_epi8(kw64, v_ones8), ke64, v_twos8));
 
-            if (delta_out != nullptr) {
+            {
                 uint32_t *d_row = delta_out + static_cast<size_t>(t) * 64u;
                 const __mmask16 tail_m = is_tail ? kOdd16 : static_cast<__mmask16>(0u);
-                #define BOBCAT_K7_STORE_DELTA(C0, C1, BEST, OFF)                                        \
-                    do {                                                                                \
-                        const __m512i df = _mm512_sub_epi32(_mm512_max_epi32(C0, C1), BEST);            \
-                        const __mmask16 ki = static_cast<__mmask16>(                                    \
-                            _mm512_cmpeq_epi32_mask(C0, v_inf) | _mm512_cmpeq_epi32_mask(C1, v_inf) | tail_m); \
-                        _mm512_storeu_si512(d_row + (OFF), _mm512_mask_mov_epi32(df, ki, v_neg1));      \
-                    } while (0)
+                #define BOBCAT_K7_STORE_DELTA(C0, C1, BEST, OFF)                                                            do {                                                                                                        const __m512i df = _mm512_sub_epi32(_mm512_max_epi32(C0, C1), BEST);                                    const __mmask16 ki = static_cast<__mmask16>(                                                                _mm512_cmpeq_epi32_mask(C0, v_inf) | _mm512_cmpeq_epi32_mask(C1, v_inf) | tail_m);                         _mm512_storeu_si512(d_row + (OFF), _mm512_mask_mov_epi32(df, ki, v_neg1));                          } while (0)
                 BOBCAT_K7_STORE_DELTA(c0_0, c1_0, nx0, 0u);
                 BOBCAT_K7_STORE_DELTA(c0_1, c1_1, nx1, 16u);
                 BOBCAT_K7_STORE_DELTA(c0_2, c1_2, nx2, 32u);
@@ -466,7 +787,7 @@ static inline int64_t conv_acs_avx512(
                 #undef BOBCAT_K7_STORE_DELTA
             }
 
-            if ((((t + 1u) & 7u) == 0u) || is_tail || ((t + 1u) == total_steps)) {
+            if ((((t + 1u) & 31u) == 0u) || is_tail || ((t + 1u) == total_steps)) {
                 const __m512i m01 = _mm512_min_epi32(nx0, nx1);
                 const __m512i m23 = _mm512_min_epi32(nx2, nx3);
                 const int32_t smin = avx512_hmin_epi32(_mm512_min_epi32(m01, m23));
@@ -603,7 +924,7 @@ static inline int64_t conv_acs_avx512(
 }
 
 namespace BOBCAT_VIT_AVX512_TIER_NS {
-[[gnu::noinline]] static void circular_wava4_k9_u8_avx512(
+[[gnu::noinline]] static uint32_t circular_wava4_k9_u8_avx512(
     const int32_t *step_bm4,
     uint32_t total_steps,
     const ConvAcsPlan *plan,
@@ -718,7 +1039,6 @@ namespace BOBCAT_VIT_AVX512_TIER_NS {
             }
         }
     }
-    metric_b[0] = converged_p1 ? -1 : -2;
     auto store64_u8 = [](int32_t *dst, __m512i v8) noexcept {
         const __m256i lo256 = _mm512_castsi512_si256(v8);
         const __m256i hi256 = _mm512_extracti64x4_epi64(v8, 1);
@@ -731,9 +1051,10 @@ namespace BOBCAT_VIT_AVX512_TIER_NS {
     store64_u8(metric_a + 64u,  st1);
     store64_u8(metric_a + 128u, st2);
     store64_u8(metric_a + 192u, st3);
+    return kWavaFlagHasTieBits | (converged_p1 ? kWavaFlagConvergedP1 : 0u);
 }
 
-[[gnu::noinline]] static void circular_wava4_k9_u16_avx512(
+[[gnu::noinline]] static uint32_t circular_wava4_k9_u16_avx512(
     const int32_t *step_bm4,
     uint32_t total_steps,
     const ConvAcsPlan *plan,
@@ -872,8 +1193,6 @@ namespace BOBCAT_VIT_AVX512_TIER_NS {
             }
         }
     }
-    metric_b[0] = converged_p1 ? -1 : -2;
-
     auto store32 = [](int32_t *dst, __m512i v) noexcept {
         _mm512_storeu_si512(dst,       _mm512_cvtepu16_epi32(_mm512_castsi512_si256(v)));
         _mm512_storeu_si512(dst + 16u, _mm512_cvtepu16_epi32(_mm512_extracti64x4_epi64(v, 1)));
@@ -886,11 +1205,12 @@ namespace BOBCAT_VIT_AVX512_TIER_NS {
     store32(metric_a + 160u, st5);
     store32(metric_a + 192u, st6);
     store32(metric_a + 224u, st7);
+    return kWavaFlagHasTieBits | (converged_p1 ? kWavaFlagConvergedP1 : 0u);
 }
 
 } // namespace BOBCAT_VIT_AVX512_TIER_NS
 
-static inline void circular_wava4_avx512(
+static inline uint32_t circular_wava4_avx512(
     const int32_t *step_bm4,
     uint32_t total_steps,
     uint32_t num_states,
@@ -900,10 +1220,9 @@ static inline void circular_wava4_avx512(
     uint8_t *pass_win_out,
     int32_t *pass1_end_metrics) noexcept {
     if (num_states == 8u) {
-        avx2_core::circular_wava4_avx2(
+        return avx2_core::circular_wava4_avx2(
             step_bm4, total_steps, num_states, plan,
             metric_a, metric_b, pass_win_out, pass1_end_metrics);
-        return;
     }
 
     const __m512i v_zero = _mm512_setzero_si512();
@@ -944,7 +1263,7 @@ static inline void circular_wava4_avx512(
             }
         }
         _mm512_storeu_si512(metric_a, v_cur);
-        return;
+        return 0u;
     }
 
     if (num_states == 256u) {
@@ -956,12 +1275,10 @@ static inline void circular_wava4_avx512(
             }
         }
         if (max_bm <= 20) {
-            BOBCAT_VIT_AVX512_TIER_NS::circular_wava4_k9_u8_avx512(step_bm4, total_steps, plan, metric_a, metric_b, pass_win_out, pass1_end_metrics);
-            return;
+            return BOBCAT_VIT_AVX512_TIER_NS::circular_wava4_k9_u8_avx512(step_bm4, total_steps, plan, metric_a, metric_b, pass_win_out, pass1_end_metrics);
         }
         if (max_bm <= 5400) {
-            BOBCAT_VIT_AVX512_TIER_NS::circular_wava4_k9_u16_avx512(step_bm4, total_steps, plan, metric_a, metric_b, pass_win_out, pass1_end_metrics);
-            return;
+            return BOBCAT_VIT_AVX512_TIER_NS::circular_wava4_k9_u16_avx512(step_bm4, total_steps, plan, metric_a, metric_b, pass_win_out, pass1_end_metrics);
         }
     }
 
@@ -1043,6 +1360,7 @@ static inline void circular_wava4_avx512(
             _mm512_storeu_si512(metric_a + s, _mm512_loadu_si512(cur + s));
         }
     }
+    return 0u;
 }
 
 

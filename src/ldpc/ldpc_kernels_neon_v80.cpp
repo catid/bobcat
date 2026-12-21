@@ -4,6 +4,8 @@
  * SPDX-License-Identifier: BSD-3-Clause
  */
 
+#include "core/checked.hpp"
+#include <string.h>
 #include "ldpc/kernels_common.hpp"
 #include <arm_neon.h>
 
@@ -148,11 +150,11 @@ static inline void short_check(const uint16_t *__restrict__ cols, int16_t *__res
         previous = vld1_s8(messages);
     } else {
         uint32_t low;
-        __builtin_memcpy(&low, messages, 4);
+        memcpy(&low, messages, 4);
         previous = vreinterpret_s8_u32(vset_lane_u32(low, vdup_n_u32(0), 0));
         if constexpr (Degree >= 6) {
             uint16_t high;
-            __builtin_memcpy(&high, messages + 4, 2);
+            memcpy(&high, messages + 4, 2);
             previous = vreinterpret_s8_u16(vset_lane_u16(high, vreinterpret_u16_s8(previous), 2));
         }
         if constexpr (Degree % 2) previous = vld1_lane_s8(messages + Degree - 1, previous, Degree - 1);
@@ -177,10 +179,10 @@ static inline void short_check(const uint16_t *__restrict__ cols, int16_t *__res
         vst1_s8(messages, packed);
     } else {
         const uint32_t low = vget_lane_u32(vreinterpret_u32_s8(packed), 0);
-        __builtin_memcpy(messages, &low, 4);
+        memcpy(messages, &low, 4);
         if constexpr (Degree >= 6) {
             const uint16_t high = vget_lane_u16(vreinterpret_u16_s8(packed), 2);
-            __builtin_memcpy(messages + 4, &high, 2);
+            memcpy(messages + 4, &high, 2);
         }
         if constexpr (Degree % 2) vst1_lane_s8(messages + Degree - 1, packed, Degree - 1);
     }
@@ -322,6 +324,17 @@ uint32_t slice_and_check_syndrome(
     const int16_t *var_tot,
     uint8_t *hard_bits,
     uint64_t *cw_words) noexcept {
+    for (uint32_t r = 0u; r < m_rows; ++r) {
+        int16_t acc = 0;
+        const uint32_t e0 = row_offsets[r];
+        const uint32_t e1 = row_offsets[r + 1u];
+        for (uint32_t e = e0; e < e1; ++e) {
+            acc = static_cast<int16_t>(acc ^ var_tot[check_cols[e]]);
+        }
+        if (acc < 0) {
+            return 0u;
+        }
+    }
     const uint32_t num_words = (n_parent + 63u) >> 6u;
     for (uint32_t w = 0u; w < num_words; ++w) {
         cw_words[w] = 0ULL;

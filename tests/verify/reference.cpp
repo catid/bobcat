@@ -126,7 +126,7 @@ int main() {
             CHECK(cid != 0u);
 
             bobcat_verify_policy_t pol{};
-            CHECK(bobcat_verify_policy_init(&pol, sizeof(pol)) == BOBCAT_OK);
+            CHECK(bobcat_verify_policy_init(&pol) == BOBCAT_OK);
             pol.model = models[m];
             pol.tail_mode = BOBCAT_TAIL_CELL;
             pol.calibration_id = cid;
@@ -148,7 +148,7 @@ int main() {
 
             // Standalone tag or cross-decoder tag MUST fail closed
             CHECK(!bobcat::verify::lookup_calibrated_cell(pol.calibration_id, bobcat::verify::kVerifyStandaloneCellTag, pol, &cell));
-            CHECK(!bobcat::verify::lookup_calibrated_cell(pol.calibration_id, bobcat::verify::make_qr_header_cell_tag(BOBCAT_QR_FORMAT, 2u), pol, &cell));
+            CHECK(!bobcat::verify::lookup_calibrated_cell(pol.calibration_id, bobcat::verify::make_qr_header_cell_tag(BOBCAT_SHORT_QR_FORMAT, 2u), pol, &cell));
 
             // Unknown calibration ID fails closed
             pol.calibration_id = 0xdeadbeefu;
@@ -196,13 +196,13 @@ int main() {
             // R2-P0-02: Standalone external bobcat_verify() MUST reject BOBCAT_TAIL_CELL with BOBCAT_ERR_CALIBRATION
             {
                 bobcat_context_t vctx{};
-                CHECK(bobcat_context_init(&vctx, sizeof(vctx), BOBCAT_ISA_AUTO, 0u) == BOBCAT_OK);
+                CHECK(bobcat_context_init(&vctx, BOBCAT_ISA_AUTO, 0u) == BOBCAT_OK);
                 alignas(64) uint8_t vws[4608];
                 bobcat_candidate_t sc[2] = {
                     { 40LL * 65536LL, 40LL * 65536LL, 0u, BOBCAT_CHECK_REENCODE | BOBCAT_CHECK_CRC, 0u, 16u },
                     { 10LL * 65536LL, 10LL * 65536LL, 1u, BOBCAT_CHECK_REENCODE | BOBCAT_CHECK_CRC, 0u, 16u }
                 };
-                bobcat_evidence_t sev{ sizeof(sev), BOBCAT_ABI_VERSION, 0u, 0u, BOBCAT_LOG_ZERO, 32LL * 65536LL };
+                bobcat_evidence_t sev{ 0u, BOBCAT_LOG_ZERO, 32LL * 65536LL };
                 bobcat_verify_result_t svr{};
                 CHECK(bobcat_verify(&vctx, &pol, &sev, sc, 1u, { vws, sizeof(vws) }, &svr) == BOBCAT_ERR_CALIBRATION);
                 CHECK(bobcat_verify(&vctx, &pol, &sev, sc, 2u, { vws, sizeof(vws) }, &svr) == BOBCAT_ERR_CALIBRATION);
@@ -238,7 +238,7 @@ int main() {
         {
             bobcat::verify::CalibratedCellInfo cell{};
             bobcat_verify_policy_t pol{};
-            CHECK(bobcat_verify_policy_init(&pol, sizeof(pol)) == BOBCAT_OK);
+            CHECK(bobcat_verify_policy_init(&pol) == BOBCAT_OK);
             pol.tail_mode = BOBCAT_TAIL_CELL;
             pol.fa_bits = 20u;
             pol.odds_bits = 10u;

@@ -31,18 +31,17 @@
 namespace {
 
 static bobcat_golay_short_params_t make_params(
-    uint32_t profile, uint32_t alg = BOBCAT_SHORT_ML, uint32_t uap = 0u) noexcept {
+    uint32_t profile, uint32_t alg = BOBCAT_SHORT_ML, uint32_t uap = 0u, uint32_t flags = 0u) noexcept {
     bobcat_golay_short_params_t p{};
-    p.struct_bytes = sizeof(p);
-    p.abi_version = BOBCAT_ABI_VERSION;
     p.profile = profile;
     p.algorithm = alg;
     p.uap = uap;
+    p.flags = flags;
     return p;
 }
 
-static void make_consistent_policy(double sigma2, bobcat_verify_policy_t *pol) noexcept {
-    bobcat_verify_policy_init(pol, sizeof(*pol));
+static void make_consistent_policy(double sigma2, bobcat_verify_policy_t *pol, bobcat_channel_model_t *ch) noexcept {
+    bobcat_verify_policy_init(pol);
     uint64_t s_q20 = static_cast<uint64_t>(std::llround(sigma2 * static_cast<double>(1ULL << 20u)));
     if (s_q20 < 1ULL) { s_q20 = 1ULL; }
     if (s_q20 > 0x7FFFFFFFULL) { s_q20 = 0x7FFFFFFFULL; }
@@ -50,7 +49,7 @@ static void make_consistent_policy(double sigma2, bobcat_verify_policy_t *pol) n
     const uint64_t den = 2ULL * s_q20;
     uint64_t e_q20 = (num + (den >> 1u)) / den;
     if (e_q20 < 1ULL) { e_q20 = 1ULL; }
-    pol->sigma2_q20 = static_cast<uint32_t>(s_q20);
+    if (ch != nullptr) { ch->sigma2_q20 = static_cast<uint32_t>(s_q20); }
     pol->es_n0_q20 = static_cast<uint32_t>(e_q20);
 }
 
@@ -65,7 +64,8 @@ static double find_fer01_crossing_db(
     const double es_n0_ref = std::pow(10.0, 6.0 / 10.0); // +6 dB clean acquisition reference
     const double sigma_ref = std::sqrt(0.5 / es_n0_ref);
     bobcat_verify_policy_t pol_ref{};
-    make_consistent_policy(0.5 / es_n0_ref, &pol_ref);
+    bobcat_channel_model_t ch_ref{};
+    make_consistent_policy(0.5 / es_n0_ref, &pol_ref, &ch_ref);
 
     uint8_t d_in[8]{};
     if (p.profile == BOBCAT_SHORT_P25_NID) {
@@ -96,7 +96,8 @@ static double find_fer01_crossing_db(
         const double sigma = std::sqrt(sigma2);
 
         bobcat_verify_policy_t pol{};
-        make_consistent_policy(sigma2, &pol);
+        bobcat_channel_model_t ch{};
+        make_consistent_policy(sigma2, &pol, &ch);
         pol.fa_bits = 20u;
         pol.odds_bits = 0u;
 
@@ -110,10 +111,10 @@ static double find_fer01_crossing_db(
             alignas(64) int16_t q8_ref[128];
 
             bobcat::test_util::sample_awgn_q12(rng, cw, geom.obs_bits, 1.0, sigma, q12_data);
-            bobcat_quantize(&ctx, &pol, { q12_data, geom.obs_bits * 2u }, 16u, { q8_data, geom.obs_bits * 2u });
+            bobcat_quantize(&ctx, &ch, { q12_data, geom.obs_bits * 2u }, 16u, { q8_data, geom.obs_bits * 2u });
 
             bobcat::test_util::sample_awgn_q12(rng, zero_ref_bits, 128u, 1.0, sigma_ref, q12_ref);
-            bobcat_quantize(&ctx, &pol_ref, { q12_ref, 256u }, 16u, { q8_ref, 256u });
+            bobcat_quantize(&ctx, &ch_ref, { q12_ref, 256u }, 16u, { q8_ref, 256u });
 
             bool sync_ok = true;
             if (p.profile == BOBCAT_SHORT_POCSAG31 || p.profile == BOBCAT_SHORT_POCSAG32) {
@@ -136,7 +137,7 @@ static double find_fer01_crossing_db(
                     }
                 }
                 uint8_t out_d[8]{};
-                bobcat_result_t rep{};
+                bobcat_hard_result_t rep{};
                 if (bobcat_golay_short_decode(&ctx, &p, { rx_hard, geom.obs_bytes }, ws, { out_d, geom.data_bytes }, &rep) != BOBCAT_OK ||
                     std::memcmp(out_d, d_in, geom.data_bytes) != 0) {
                     ++errs;
@@ -158,10 +159,10 @@ static double find_fer01_crossing_db(
             } else {
                 bobcat_rx_t rx{};
                 rx.policy = &pol;
-                rx.data = { q8_data, geom.obs_bits, 16u, 0u };
-                rx.reference = { q8_ref, 128u, 16u, 0u };
+                rx.data = { q8_data, geom.obs_bits, 16u };
+                rx.reference = { q8_ref, 128u, 16u };
                 uint8_t out_d[8]{};
-                bobcat_result_t rep{};
+                bobcat_soft_result_t rep{};
                 if (bobcat_golay_short_decode_soft(&ctx, &p, &rx, ws, { out_d, geom.data_bytes }, &rep) != BOBCAT_OK ||
                     std::memcmp(out_d, d_in, geom.data_bytes) != 0) {
                     ++errs;
@@ -189,7 +190,7 @@ static double find_fer01_crossing_db(
 
 int main() {
     bobcat_context_t ctx{};
-    CHECK(bobcat_context_init(&ctx, sizeof(ctx), BOBCAT_ISA_AUTO, 0u) == BOBCAT_OK);
+    CHECK(bobcat_context_init(&ctx, BOBCAT_ISA_AUTO, 0u) == BOBCAT_OK);
 
     std::vector<uint8_t> ws_vec(bobcat::golay::kGolayShortWorkspaceBytes + 128u, 0u);
     uint8_t *ws64 = reinterpret_cast<uint8_t *>(
@@ -231,7 +232,8 @@ int main() {
         CHECK(ro_page != MAP_FAILED);
         std::memset(ro_page, 0x77, page_sz);
         CHECK(mprotect(ro_page, page_sz, PROT_READ) == 0);
-        auto *ro_rep = reinterpret_cast<bobcat_result_t *>(static_cast<uint8_t *>(ro_page) + 64u);
+        auto *ro_rep = reinterpret_cast<bobcat_soft_result_t *>(static_cast<uint8_t *>(ro_page) + 64u);
+        auto *ro_hrep = reinterpret_cast<bobcat_hard_result_t *>(static_cast<uint8_t *>(ro_page) + 64u);
 
         bobcat_golay_short_params_t p = make_params(BOBCAT_SHORT_M17);
         const uint8_t d_valid[2] = { 0x12u, 0x30u };
@@ -241,7 +243,7 @@ int main() {
         // Workspace 1 byte short (524287) and unaligned (offsets 1..63) pointing outputs at PROT_READ
         CHECK(bobcat_golay_short_encode(&ctx, &p, { d_valid, 2u }, { ws64, 524287u }, { ro_page, 16u }) == BOBCAT_ERR_WORKSPACE_TOO_SMALL);
         CHECK(bobcat_golay_short_decode(&ctx, &p, { cw_valid, 3u }, { ws64, 524287u }, { ro_page, 16u },
-                                        ro_rep) == BOBCAT_ERR_WORKSPACE_TOO_SMALL);
+                                        ro_hrep) == BOBCAT_ERR_WORKSPACE_TOO_SMALL);
         for (size_t off = 1u; off < 64u; ++off) {
             CHECK(bobcat_golay_short_encode(&ctx, &p, { d_valid, 2u }, { ws64 + off, 524288u }, { ro_page, 16u }) == BOBCAT_ERR_UNALIGNED_WORKSPACE);
         }
@@ -253,7 +255,7 @@ int main() {
         const bobcat_golay_short_params_t p_poc31 = make_params(BOBCAT_SHORT_POCSAG31);
         const uint8_t rx_poc31_dirty[4] = { 0u, 0u, 0u, 1u };
         CHECK(bobcat_golay_short_decode(&ctx, &p_poc31, { rx_poc31_dirty, 4u }, ws, { ro_page, 16u },
-                                        ro_rep) == BOBCAT_ERR_INVALID_ARG);
+                                        ro_hrep) == BOBCAT_ERR_INVALID_ARG);
 
         // TC63 dirty fill bit (LSB 1) & swapped parity complement must fail without writing to PROT_READ
         const bobcat_golay_short_params_t p_tc = make_params(BOBCAT_SHORT_TC63);
@@ -265,12 +267,12 @@ int main() {
         std::memcpy(bad_tc_fill, cw_tc, 8u);
         bad_tc_fill[7] |= 1u; // dirty hard fill bit
         CHECK(bobcat_golay_short_decode(&ctx, &p_tc, { bad_tc_fill, 8u }, ws, { ro_page, 16u },
-                                        ro_rep) == BOBCAT_ERR_UNCORRECTABLE);
+                                        ro_hrep) == BOBCAT_ERR_UNCORRECTABLE);
         uint8_t bad_tc_wt2[8];
         std::memcpy(bad_tc_wt2, cw_tc, 8u);
         bad_tc_wt2[0] ^= 0xC0u; // 2-bit error (syndrome 0x03) -> uncorrectable
         CHECK(bobcat_golay_short_decode(&ctx, &p_tc, { bad_tc_wt2, 8u }, ws, { ro_page, 16u },
-                                        ro_rep) == BOBCAT_ERR_UNCORRECTABLE);
+                                        ro_hrep) == BOBCAT_ERR_UNCORRECTABLE);
 
         // P25_NID reserved DUIDs {1,2,4,6,8,9,11,13,14} & inconsistent hard flag
         const bobcat_golay_short_params_t p_p25 = make_params(BOBCAT_SHORT_P25_NID);
@@ -283,9 +285,19 @@ int main() {
         uint8_t cw_p25[8]{};
         CHECK(bobcat_golay_short_encode(&ctx, &p_p25, { d_p25_ok, 2u }, ws, { cw_p25, 8u }) == BOBCAT_OK);
         CHECK((cw_p25[7] & 1u) == 1u);
-        cw_p25[7] ^= 1u; // flip hard flag bit -> inconsistent hard flag!
+        // B-4: Bit 63 is part of the 64-bit P25_NID codeword (d_min >= 23, radius 11): 1-bit flip recovers cleanly!
+        cw_p25[7] ^= 1u;
+        {
+            uint8_t p25_rec[2]{};
+            bobcat_hard_result_t p25_hrep{};
+            CHECK(bobcat_golay_short_decode(&ctx, &p_p25, { cw_p25, 8u }, ws, { p25_rec, 2u }, &p25_hrep) == BOBCAT_OK);
+            CHECK(p25_rec[0] == d_p25_ok[0] && p25_rec[1] == d_p25_ok[1] && p25_hrep.corrected == 1u);
+        }
+        // Weight-12 error exceeds radius-11 BDD and rejects without touching PROT_READ:
+        cw_p25[0] ^= 0xFFu;
+        cw_p25[1] ^= 0x70u;
         CHECK(bobcat_golay_short_decode(&ctx, &p_p25, { cw_p25, 8u }, ws, { ro_page, 16u },
-                                        ro_rep) == BOBCAT_ERR_UNCORRECTABLE);
+                                        ro_hrep) == BOBCAT_ERR_UNCORRECTABLE);
 
         // BT_HEC wrong UAP rejection & UAP domain checks
         const bobcat_golay_short_params_t p_hec_47 = make_params(BOBCAT_SHORT_BT_HEC, BOBCAT_SHORT_ML, 0x47u);
@@ -294,7 +306,7 @@ int main() {
         const uint8_t d_hec[2] = { 0x12u, 0x40u };
         CHECK(bobcat_golay_short_encode(&ctx, &p_hec_47, { d_hec, 2u }, ws, { cw_hec, 7u }) == BOBCAT_OK);
         CHECK(bobcat_golay_short_decode(&ctx, &p_hec_48, { cw_hec, 7u }, ws, { ro_page, 16u },
-                                        ro_rep) == BOBCAT_ERR_UNCORRECTABLE);
+                                        ro_hrep) == BOBCAT_ERR_UNCORRECTABLE);
         bobcat_golay_short_params_t p_bad_uap = make_params(BOBCAT_SHORT_M17, BOBCAT_SHORT_ML, 1u);
         CHECK(bobcat_golay_short_workspace_bytes(&p_bad_uap, static_cast<size_t *>(ro_page)) == BOBCAT_ERR_INVALID_ARG);
         p_bad_uap = make_params(BOBCAT_SHORT_BT_HEC, BOBCAT_SHORT_ML, 256u);
@@ -303,14 +315,14 @@ int main() {
         // Soft rejection tests pointing data & report at PROT_READ page:
         // (a) All-zero tie on M17 with strong reference
         bobcat_verify_policy_t pol{};
-        CHECK(bobcat_verify_policy_init(&pol, sizeof(pol)) == BOBCAT_OK);
+        CHECK(bobcat_verify_policy_init(&pol) == BOBCAT_OK);
         int8_t zero_llrs[32]{};
         int8_t strong_ref[64];
         std::memset(strong_ref, 127, sizeof(strong_ref));
         bobcat_rx_t rx{};
         rx.policy = &pol;
-        rx.data = { zero_llrs, 24u, 8u, 0u };
-        rx.reference = { strong_ref, 64u, 8u, 0u };
+        rx.data = { zero_llrs, 24u, 8u };
+        rx.reference = { strong_ref, 64u, 8u };
         CHECK(bobcat_golay_short_decode_soft(&ctx, &p, &rx, ws, { ro_page, 16u },
                                              ro_rep) == BOBCAT_ERR_REJECTED_UNVERIFIED);
 
@@ -323,15 +335,15 @@ int main() {
         near_sync_ref[3] = -10;
         near_sync_ref[11] = -10;
         near_sync_ref[27] = -10; // 3 hard disagreements -> must fail SYNC!
-        rx.data = { clean_poc32, 32u, 8u, 0u };
-        rx.reference = { near_sync_ref, 64u, 8u, 0u };
+        rx.data = { clean_poc32, 32u, 8u };
+        rx.reference = { near_sync_ref, 64u, 8u };
         CHECK(bobcat_golay_short_decode_soft(&ctx, &p_poc32, &rx, ws, { ro_page, 16u },
                                              ro_rep) == BOBCAT_ERR_REJECTED_UNVERIFIED);
 
         // With 2 hard disagreements, POCSAG32 sync MUST pass!
         near_sync_ref[27] = 10;
         uint8_t dec_poc[3]{ 0xFF, 0xFF, 0xFF };
-        bobcat_result_t rep_poc{};
+        bobcat_soft_result_t rep_poc{};
         CHECK(bobcat_golay_short_decode_soft(&ctx, &p_poc32, &rx, ws, { dec_poc, 3u }, &rep_poc) == BOBCAT_OK);
         CHECK(dec_poc[0] == 0u && dec_poc[1] == 0u && dec_poc[2] == 0u && rep_poc.verify.accepted == 1u);
 
@@ -362,28 +374,28 @@ int main() {
         for (uint32_t i = 0u; i < 32u; ++i) strong_ref16[i] = 2800;
         rx.policy = &pol_cell;
         // R3-P0-03: 8-bit Q3 LLRs MUST fail closed with BOBCAT_ERR_CALIBRATION under BOBCAT_TAIL_CELL!
-        rx.data = { clean_m17_q3, 24u, 8u, 0u };
-        rx.reference = { strong_ref16, 32u, 16u, 0u };
+        rx.data = { clean_m17_q3, 24u, 8u };
+        rx.reference = { strong_ref16, 32u, 16u };
         CHECK(bobcat_golay_short_decode_soft(&ctx, &p, &rx, ws, { ro_page, 16u },
                                              ro_rep) == BOBCAT_ERR_CALIBRATION);
-        rx.data = { clean_m17, 24u, 16u, 0u };
-        rx.reference = { strong_ref, 32u, 8u, 0u };
+        rx.data = { clean_m17, 24u, 16u };
+        rx.reference = { strong_ref, 32u, 8u };
         CHECK(bobcat_golay_short_decode_soft(&ctx, &p, &rx, ws, { ro_page, 16u },
                                              ro_rep) == BOBCAT_ERR_CALIBRATION);
         // Calibrated 16-bit Q8 data + 16-bit Q8 reference at >= min_es_n0_q20 succeeds:
-        rx.data = { clean_m17, 24u, 16u, 0u };
-        rx.reference = { strong_ref16, 32u, 16u, 0u };
+        rx.data = { clean_m17, 24u, 16u };
+        rx.reference = { strong_ref16, 32u, 16u };
         uint8_t dec_m17[2]{};
-        bobcat_result_t rep_m17{};
+        bobcat_soft_result_t rep_m17{};
         CHECK(bobcat_golay_short_decode_soft(&ctx, &p, &rx, ws, { dec_m17, 2u }, &rep_m17) == BOBCAT_OK);
         CHECK(dec_m17[0] == d_valid[0] && dec_m17[1] == d_valid[1]);
         CHECK((rep_m17.verify.flags & BOBCAT_V_CALIBRATED) != 0u);
         int16_t clean_poc32_neg[32]{};
-        rx.data = { clean_poc32_neg, 32u, 16u, 0u };
+        rx.data = { clean_poc32_neg, 32u, 16u };
         CHECK(bobcat_golay_short_decode_soft(&ctx, &p_poc32, &rx, ws, { ro_page, 16u },
                                              ro_rep) == BOBCAT_ERR_CALIBRATION);
         // R2-P0-01: BT_HEC calibrated at uap=0x47 MUST reject uap=0x48 under BOBCAT_TAIL_CELL!
-        bobcat_golay_short_params_t p_bt47{ sizeof(p_bt47), BOBCAT_ABI_VERSION, BOBCAT_SHORT_BT_HEC, BOBCAT_SHORT_ML, 0x47u, 0u, 0u, 0u };
+        bobcat_golay_short_params_t p_bt47{ BOBCAT_SHORT_BT_HEC, BOBCAT_SHORT_ML, 0x47u, 0u, 0u, 0ULL };
         bobcat_golay_short_params_t p_bt48 = p_bt47;
         p_bt48.uap = 0x48u;
         bobcat_verify_policy_t pol_bt = pol_cell;
@@ -393,7 +405,7 @@ int main() {
         int16_t clean_bt[54];
         for (int i = 0; i < 54; ++i) clean_bt[i] = 2400;
         rx.policy = &pol_bt;
-        rx.data = { clean_bt, 54u, 16u, 0u };
+        rx.data = { clean_bt, 54u, 16u };
         CHECK(bobcat_golay_short_decode_soft(&ctx, &p_bt48, &rx, ws, { ro_page, 16u },
                                              ro_rep) == BOBCAT_ERR_CALIBRATION);
 
@@ -401,8 +413,8 @@ int main() {
         {
             const uint8_t tc_msg[7] = { 0xDEu, 0xADu, 0xBEu, 0xEFu, 0xCAu, 0xFEu, 0x42u };
             uint8_t tc_cw[8] = {};
-            const bobcat_golay_short_params_t p_tc_strict = make_params(BOBCAT_SHORT_TC63, BOBCAT_SHORT_ML, 0u);
-            const bobcat_golay_short_params_t p_tc_ignore = make_params(BOBCAT_SHORT_TC63, BOBCAT_SHORT_ML, BOBCAT_TC63_IGNORE_FILLER);
+            const bobcat_golay_short_params_t p_tc_strict = make_params(BOBCAT_SHORT_TC63, BOBCAT_SHORT_ML, 0u, 0u);
+            const bobcat_golay_short_params_t p_tc_ignore = make_params(BOBCAT_SHORT_TC63, BOBCAT_SHORT_ML, 0u, BOBCAT_SHORT_FLAG_TC63_IGNORE_FILLER);
             CHECK(bobcat_golay_short_encode(&ctx, &p_tc_strict, { tc_msg, 7u }, ws, { tc_cw, 8u }) == BOBCAT_OK);
             CHECK((tc_cw[7] & 0x01u) == 0u);
 
@@ -412,12 +424,13 @@ int main() {
             tc_dirty[7] |= 0x01u;
 
             uint8_t tc_dec[7] = {};
-            bobcat_result_t tc_rep{};
-            // Strict mode (uap = 0) rejects dirty 64th filler bit on hard decode!
-            CHECK(bobcat_golay_short_decode(&ctx, &p_tc_strict, { tc_dirty, 8u }, ws, { tc_dec, 7u }, &tc_rep) == BOBCAT_ERR_UNCORRECTABLE);
-            // Ignore-filler mode (uap = BOBCAT_TC63_IGNORE_FILLER) accepts cleanly with corrected == 0!
-            CHECK(bobcat_golay_short_decode(&ctx, &p_tc_ignore, { tc_dirty, 8u }, ws, { tc_dec, 7u }, &tc_rep) == BOBCAT_OK);
-            CHECK(std::memcmp(tc_dec, tc_msg, 7u) == 0 && tc_rep.corrected == 0u);
+            bobcat_hard_result_t tc_hrep{};
+            bobcat_soft_result_t tc_rep{};
+            // Strict mode rejects dirty 64th filler bit on hard decode!
+            CHECK(bobcat_golay_short_decode(&ctx, &p_tc_strict, { tc_dirty, 8u }, ws, { tc_dec, 7u }, &tc_hrep) == BOBCAT_ERR_UNCORRECTABLE);
+            // BOBCAT_SHORT_FLAG_TC63_IGNORE_FILLER accepts cleanly with corrected == 0!
+            CHECK(bobcat_golay_short_decode(&ctx, &p_tc_ignore, { tc_dirty, 8u }, ws, { tc_dec, 7u }, &tc_hrep) == BOBCAT_OK);
+            CHECK(std::memcmp(tc_dec, tc_msg, 7u) == 0 && tc_hrep.corrected == 0u);
 
             // Soft decode with extreme adversarial LLR (-32000) on 64th filler bit under TAIL_ANALYTIC:
             int16_t tc_llrs[64];
@@ -427,10 +440,10 @@ int main() {
             }
             tc_llrs[63] = int16_t{-32000}; // dirty bit-63 filler strongly asserting '1'
             bobcat_verify_policy_t tc_pol{};
-            CHECK(bobcat_verify_policy_init(&tc_pol, sizeof(tc_pol)) == BOBCAT_OK);
+            CHECK(bobcat_verify_policy_init(&tc_pol) == BOBCAT_OK);
             tc_pol.tail_mode = BOBCAT_TAIL_ANALYTIC;
             tc_pol.odds_bits = 8u;
-            bobcat_rx_t tc_rx = { &tc_pol, { tc_llrs, 64u, 16u, 0u }, { strong_ref, 32u, 8u, 0u } };
+            bobcat_rx_t tc_rx = { &tc_pol, { tc_llrs, 64u, 16u }, { strong_ref, 32u, 8u } };
 
             // Strict uap = 0 rejects because bit 63 contributes 125 bits of disagreement against '0'
             CHECK(bobcat_golay_short_decode_soft(&ctx, &p_tc_strict, &tc_rx, ws, { ro_page, 7u }, ro_rep) == BOBCAT_ERR_REJECTED_UNVERIFIED);
@@ -441,7 +454,7 @@ int main() {
 
             // Invalid uap == 2 on TC63 fails closed with BOBCAT_ERR_INVALID_ARG
             const bobcat_golay_short_params_t p_tc_bad = make_params(BOBCAT_SHORT_TC63, BOBCAT_SHORT_ML, 2u);
-            CHECK(bobcat_golay_short_decode(&ctx, &p_tc_bad, { tc_cw, 8u }, ws, { ro_page, 7u }, ro_rep) == BOBCAT_ERR_INVALID_ARG);
+            CHECK(bobcat_golay_short_decode(&ctx, &p_tc_bad, { tc_cw, 8u }, ws, { ro_page, 7u }, ro_hrep) == BOBCAT_ERR_INVALID_ARG);
         }
 
         CHECK(munmap(ro_page, page_sz) == 0);
@@ -450,7 +463,7 @@ int main() {
     // 3. 45,056 Golden Vectors (8,192 M17 + 4,096 each for the 9 other profiles)
     {
         bobcat_verify_policy_t pol{};
-        CHECK(bobcat_verify_policy_init(&pol, sizeof(pol)) == BOBCAT_OK);
+        CHECK(bobcat_verify_policy_init(&pol) == BOBCAT_OK);
         int8_t ref48[48];
         std::memset(ref48, 120, sizeof(ref48));
 
@@ -516,7 +529,7 @@ int main() {
                 }
 
                 uint8_t d_hard[8]{};
-                bobcat_result_t rep_h{};
+                bobcat_hard_result_t rep_h{};
                 CHECK(bobcat_golay_short_decode(&ctx, &p, { rx_hard, geom.obs_bytes }, ws, { d_hard, geom.data_bytes }, &rep_h) == BOBCAT_OK);
                 CHECK(std::memcmp(d_hard, d_in, geom.data_bytes) == 0);
                 CHECK(rep_h.corrected == n_flip);
@@ -539,10 +552,10 @@ int main() {
 
                 bobcat_rx_t rx{};
                 rx.policy = &pol;
-                rx.data = { llr8, geom.obs_bits, 8u, 0u };
-                rx.reference = { ref48, 48u, 8u, 0u };
+                rx.data = { llr8, geom.obs_bits, 8u };
+                rx.reference = { ref48, 48u, 8u };
                 uint8_t d_soft[8]{};
-                bobcat_result_t rep_s{};
+                bobcat_soft_result_t rep_s{};
                 CHECK(bobcat_golay_short_decode_soft(&ctx, &p, &rx, ws, { d_soft, geom.data_bytes }, &rep_s) == BOBCAT_OK);
                 CHECK(std::memcmp(d_soft, d_in, geom.data_bytes) == 0);
                 CHECK(rep_s.verify.accepted == 1u);

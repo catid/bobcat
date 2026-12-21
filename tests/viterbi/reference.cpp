@@ -154,10 +154,10 @@ static void *alloc_ws(size_t bytes) {
 // 1. Exhaustive brute-force ML & Serial List oracle parity for K=4,5,7 (ZERO_TAIL, TRUNCATED, TAIL_BITING)
 static void test_exhaustive_conv_and_tail_bounds() {
     bobcat_context_t ctx{};
-    REQUIRE(bobcat_context_init(&ctx, sizeof(ctx), BOBCAT_ISA_AUTO, 0u) == BOBCAT_OK);
+    REQUIRE(bobcat_context_init(&ctx, BOBCAT_ISA_AUTO, 0u) == BOBCAT_OK);
 
     bobcat_verify_policy_t pol{};
-    REQUIRE(bobcat_verify_policy_init(&pol, sizeof(pol)) == BOBCAT_OK);
+    REQUIRE(bobcat_verify_policy_init(&pol) == BOBCAT_OK);
     pol.fa_bits = 20u;
     pol.odds_bits = 8u;
 
@@ -183,8 +183,6 @@ static void test_exhaustive_conv_and_tail_bounds() {
     for (size_t ci = 0u; ci < sizeof(cases) / sizeof(cases[0]); ++ci) {
         const CaseCfg &c = cases[ci];
         bobcat_viterbi_wava_params_t p{};
-        p.struct_bytes = sizeof(p);
-        p.abi_version = BOBCAT_ABI_VERSION;
         p.constraint = c.K;
         p.data_bits = c.bits;
         p.g0 = c.g0;
@@ -248,11 +246,11 @@ static void test_exhaustive_conv_and_tail_bounds() {
 
             bobcat_rx_t rx{};
             rx.policy = &pol;
-            rx.data = { llrs, coded_bits, 16u, 0u };
-            rx.reference = { ref_llrs, 32u, 16u, 0u };
+            rx.data = { llrs, coded_bits, 16u };
+            rx.reference = { ref_llrs, 32u, 16u };
 
             uint8_t out_msg[4] = { 0xCC, 0xCC, 0xCC, 0xCC };
-            bobcat_result_t rep{};
+            bobcat_soft_result_t rep{};
             memset(&rep, 0xCC, sizeof(rep));
 
             const bobcat_status_t st = bobcat_viterbi_wava_decode(
@@ -287,10 +285,10 @@ static void test_exhaustive_conv_and_tail_bounds() {
 // 2. Exhaustive FM0 & Miller MLSE parity against brute-force over 2^data_bits
 static void test_exhaustive_mlse() {
     bobcat_context_t ctx{};
-    REQUIRE(bobcat_context_init(&ctx, sizeof(ctx), BOBCAT_ISA_AUTO, 0u) == BOBCAT_OK);
+    REQUIRE(bobcat_context_init(&ctx, BOBCAT_ISA_AUTO, 0u) == BOBCAT_OK);
 
     bobcat_verify_policy_t pol{};
-    REQUIRE(bobcat_verify_policy_init(&pol, sizeof(pol)) == BOBCAT_OK);
+    REQUIRE(bobcat_verify_policy_init(&pol) == BOBCAT_OK);
     pol.fa_bits = 20u;
     pol.odds_bits = 6u;
 
@@ -301,8 +299,6 @@ static void test_exhaustive_mlse() {
     for (uint32_t lc = BOBCAT_FM0; lc <= BOBCAT_MILLER; ++lc) {
         for (uint32_t list : { 1u, 4u, 16u }) {
             bobcat_mlse_params_t p{};
-            p.struct_bytes = sizeof(p);
-            p.abi_version = BOBCAT_ABI_VERSION;
             p.line_code = lc;
             p.data_bits = 9u;
             p.m = (lc == BOBCAT_FM0) ? 1u : 4u;
@@ -348,11 +344,11 @@ static void test_exhaustive_mlse() {
 
                 bobcat_rx_t rx{};
                 rx.policy = &pol;
-                rx.data = { llrs, 18u, 16u, 0u };
-                rx.reference = { ref_llrs, 32u, 16u, 0u };
+                rx.data = { llrs, 18u, 16u };
+                rx.reference = { ref_llrs, 32u, 16u };
 
                 uint8_t out_msg[4] = { 0xCC, 0xCC, 0xCC, 0xCC };
-                bobcat_result_t rep{};
+                bobcat_soft_result_t rep{};
                 memset(&rep, 0xCC, sizeof(rep));
 
                 const bobcat_status_t st = bobcat_mlse_decode(
@@ -380,15 +376,13 @@ static void test_exhaustive_mlse() {
 // 3. Hardware PROT_READ VTC non-mutation, tie rejection, calibrated TAIL_CELL, and adversarial error matrix
 static void test_vtc_prot_read_and_validation() {
     bobcat_context_t ctx{};
-    REQUIRE(bobcat_context_init(&ctx, sizeof(ctx), BOBCAT_ISA_AUTO, 0u) == BOBCAT_OK);
+    REQUIRE(bobcat_context_init(&ctx, BOBCAT_ISA_AUTO, 0u) == BOBCAT_OK);
 
     bobcat_verify_policy_t pol{};
-    REQUIRE(bobcat_verify_policy_init(&pol, sizeof(pol)) == BOBCAT_OK);
+    REQUIRE(bobcat_verify_policy_init(&pol) == BOBCAT_OK);
     pol.odds_bits = 0u; // Even at odds_bits == 0, an equal-cost tie MUST reject via BOBCAT_V_TIE!
 
     bobcat_viterbi_wava_params_t p{};
-    p.struct_bytes = sizeof(p);
-    p.abi_version = BOBCAT_ABI_VERSION;
     p.constraint = 7u;
     p.data_bits = 32u;
     p.g0 = 0x4fu;
@@ -412,7 +406,7 @@ static void test_vtc_prot_read_and_validation() {
     REQUIRE(mprotect(ro_page, page_sz, PROT_READ) == 0);
 
     uint8_t *ro_payload = static_cast<uint8_t *>(ro_page);
-    bobcat_result_t *ro_report = reinterpret_cast<bobcat_result_t *>(static_cast<uint8_t *>(ro_page) + 256u);
+    bobcat_soft_result_t *ro_report = reinterpret_cast<bobcat_soft_result_t *>(static_cast<uint8_t *>(ro_page) + 256u);
 
     // All-zero LLRs with high reference -> NP passes, odds_bits == 0, MUST reject on exact pre-pruning tie!
     int16_t zero_llrs[76] = { 0 };
@@ -421,8 +415,8 @@ static void test_vtc_prot_read_and_validation() {
 
     bobcat_rx_t rx{};
     rx.policy = &pol;
-    rx.data = { zero_llrs, 76u, 16u, 0u };
-    rx.reference = { strong_ref, 32u, 16u, 0u };
+    rx.data = { zero_llrs, 76u, 16u };
+    rx.reference = { strong_ref, 32u, 16u };
 
     REQUIRE(bobcat_viterbi_wava_decode(&ctx, &p, &rx, { ws, ws_bytes }, { ro_payload, 4u }, ro_report)
             == BOBCAT_ERR_REJECTED_UNVERIFIED);
@@ -463,9 +457,14 @@ static void test_vtc_prot_read_and_validation() {
     REQUIRE(bobcat_viterbi_wava_encode(&ctx, &p_odd, { dirty_in, 2u }, { ws2, ws_odd }, { coded_buf, sizeof(coded_buf) })
             == BOBCAT_ERR_INVALID_ARG);
 
-    // Wrong entry point (RAW passed to decode_ccsds)
-    REQUIRE(bobcat_viterbi_wava_decode_ccsds(&ctx, &p, &rx, { ws, ws_bytes }, { ro_payload, 4u }, ro_report)
-            == BOBCAT_ERR_INVALID_ARG);
+    // Invalid interleave on CCSDS_RS profile fails closed without touching PROT_READ
+    {
+        bobcat_viterbi_wava_params_t p_bad_cc = p;
+        p_bad_cc.profile = BOBCAT_TRELLIS_CCSDS_RS;
+        p_bad_cc.interleave = 6u;
+        REQUIRE(bobcat_viterbi_wava_decode(&ctx, &p_bad_cc, &rx, { ws, ws_bytes }, { ro_payload, 4u }, ro_report)
+                == BOBCAT_ERR_INVALID_ARG);
+    }
 
     // Calibrated BOBCAT_MODEL_REFERENCE + BOBCAT_TAIL_CELL acceptance check
     uint8_t clean_in[4] = { 0xDE, 0xAD, 0xBE, 0xEF };
@@ -477,7 +476,7 @@ static void test_vtc_prot_read_and_validation() {
         clean_llrs[i] = (get_bit_msb(clean_coded, i) == 0u) ? 1600 : -1600;
     }
     bobcat_verify_policy_t pol_ref{};
-    REQUIRE(bobcat_verify_policy_init(&pol_ref, sizeof(pol_ref)) == BOBCAT_OK);
+    REQUIRE(bobcat_verify_policy_init(&pol_ref) == BOBCAT_OK);
     pol_ref.model = BOBCAT_MODEL_REFERENCE;
     pol_ref.tail_mode = BOBCAT_TAIL_CELL;
     pol_ref.odds_bits = 10u;
@@ -486,11 +485,11 @@ static void test_vtc_prot_read_and_validation() {
 
     bobcat_rx_t rx_ref{};
     rx_ref.policy = &pol_ref;
-    rx_ref.data = { clean_llrs, 76u, 16u, 0u };
-    rx_ref.reference = { strong_ref, 32u, 16u, 0u };
+    rx_ref.data = { clean_llrs, 76u, 16u };
+    rx_ref.reference = { strong_ref, 32u, 16u };
 
     uint8_t dec_out[4] = { 0 };
-    bobcat_result_t dec_rep{};
+    bobcat_soft_result_t dec_rep{};
     REQUIRE(bobcat_viterbi_wava_decode(&ctx, &p, &rx_ref, { ws, ws_bytes }, { dec_out, 4u }, &dec_rep) == BOBCAT_OK);
     REQUIRE(memcmp(dec_out, clean_in, 4u) == 0);
     REQUIRE((dec_rep.verify.flags & BOBCAT_V_CALIBRATED) != 0u);
@@ -509,8 +508,6 @@ struct StackThreadArg {
 static void *small_stack_worker(void *arg_ptr) {
     StackThreadArg *arg = static_cast<StackThreadArg *>(arg_ptr);
     bobcat_viterbi_wava_params_t p{};
-    p.struct_bytes = sizeof(p);
-    p.abi_version = BOBCAT_ABI_VERSION;
     p.constraint = 9u;
     p.data_bits = 64u;
     p.g0 = 0x1afu;
@@ -539,15 +536,15 @@ static void *small_stack_worker(void *arg_ptr) {
         llrs[i] = (get_bit_msb(coded, i) == 0u) ? 1800 : -1800;
     }
     bobcat_verify_policy_t pol{};
-    bobcat_verify_policy_init(&pol, sizeof(pol));
+    bobcat_verify_policy_init(&pol);
     pol.odds_bits = 10u;
 
     bobcat_rx_t rx{};
     rx.policy = &pol;
-    rx.data = { llrs, 128u, 16u, 0u };
+    rx.data = { llrs, 128u, 16u };
 
     uint8_t dec[8] = { 0 };
-    bobcat_result_t rep{};
+    bobcat_soft_result_t rep{};
     if (bobcat_viterbi_wava_decode(arg->ctx, &p, &rx, { ws, ws_bytes }, { dec, 8u }, &rep) == BOBCAT_OK &&
         memcmp(dec, msg, 8u) == 0) {
         arg->ok = 1;
@@ -558,7 +555,7 @@ static void *small_stack_worker(void *arg_ptr) {
 
 static void test_small_worker_stack() {
     bobcat_context_t ctx{};
-    REQUIRE(bobcat_context_init(&ctx, sizeof(ctx), BOBCAT_ISA_AUTO, 0u) == BOBCAT_OK);
+    REQUIRE(bobcat_context_init(&ctx, BOBCAT_ISA_AUTO, 0u) == BOBCAT_OK);
 
     pthread_attr_t attr;
     REQUIRE(pthread_attr_init(&attr) == 0);

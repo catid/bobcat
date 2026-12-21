@@ -41,11 +41,10 @@ static void qrn_scale_tones_avx2(
 
     const uint64_t den = static_cast<uint64_t>(variance_q24) << 9u;
     uint32_t sh = 20u;
-    const __uint128_t lim128 = static_cast<__uint128_t>(den) << 32u;
-    if ((static_cast<__uint128_t>(1549082005ULL) << 31u) < lim128) {
+    if ((uint64_t{1549082005} >> 1u) < den) {
         sh = 31u;
     } else {
-        while (sh < 31u && (static_cast<__uint128_t>(1549082005ULL) << (sh + 1u)) < lim128) {
+        while (sh < 31u && (uint64_t{1549082005} >> (32u - (sh + 1u))) < den) {
             ++sh;
         }
     }
@@ -124,7 +123,7 @@ static void wava_k9_step_256_avx2(
             _mm256_gf2p8affine_epi64_epi8(h_vec, k9_mat, 0), _mm256_set1_epi32(3));
 #else
         uint64_t br_u64 = 0u;
-        __builtin_memcpy(&br_u64, kWavaK9Br0 + h, sizeof(br_u64));
+        memcpy(&br_u64, kWavaK9Br0 + h, sizeof(br_u64));
         const __m256i br32 = _mm256_cvtepu8_epi32(_mm_cvtsi64_si128(static_cast<long long>(br_u64)));
 #endif
         const __m256i c_even = _mm256_permutevar8x32_epi32(bm_vec, br32);
@@ -134,8 +133,8 @@ static void wava_k9_step_256_avx2(
         const __m256i m1 = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(prev_metric + h + 128u));
 
         uint64_t o0_raw = 0u, o1_raw = 0u;
-        __builtin_memcpy(&o0_raw, prev_origin + h, 8u);
-        __builtin_memcpy(&o1_raw, prev_origin + h + 128u, 8u);
+        memcpy(&o0_raw, prev_origin + h, 8u);
+        memcpy(&o1_raw, prev_origin + h + 128u, 8u);
         const __m256i o0 = _mm256_cvtepu8_epi32(_mm_cvtsi64_si128(static_cast<long long>(o0_raw)));
         const __m256i o1 = _mm256_cvtepu8_epi32(_mm_cvtsi64_si128(static_cast<long long>(o1_raw)));
 
@@ -217,8 +216,9 @@ static void qc_ldpc_row_minsum_avx2(
     int8_t *m3 = msg_ptrs[3];
     int8_t *m4 = (deg == 5u) ? msg_ptrs[4] : nullptr;
 
+    uint32_t t = 0u;
     #pragma GCC unroll 1
-    for (uint32_t t = 0u; t < Z; t += 16u) {
+    for (; t + 16u <= Z; t += 16u) {
         const __m256i u0 = _mm256_sub_epi16(
             _mm256_loadu_si256(reinterpret_cast<const __m256i *>(v0 + t)),
             _mm256_cvtepi8_epi16(_mm_loadu_si128(reinterpret_cast<const __m128i *>(m0 + t))));
@@ -278,6 +278,11 @@ static void qc_ldpc_row_minsum_avx2(
             emit_edge(v4 + t, m4 + t, u4, a4);
         }
     }
+    if (t < Z) {
+        int16_t *tv[5] = { v0 + t, v1 + t, v2 + t, v3 + t, (deg == 5u) ? (v4 + t) : nullptr };
+        int8_t *tm[5]  = { m0 + t, m1 + t, m2 + t, m3 + t, (deg == 5u) ? (m4 + t) : nullptr };
+        qc_ldpc_row_minsum_scalar_impl(tv, tm, deg, Z - t);
+    }
 }
 
 static int64_t dot_codeword_llr_q8_avx2(
@@ -295,7 +300,7 @@ static int64_t dot_codeword_llr_q8_avx2(
     #pragma GCC unroll 1
     for (; bi + 4u <= full_bytes; bi += 4u) {
         uint32_t b4 = 0u;
-        __builtin_memcpy(&b4, codeword_msb + bi, 4u);
+        memcpy(&b4, codeword_msb + bi, 4u);
         const __m256i bcast = _mm256_shuffle_epi8(_mm256_set1_epi32(static_cast<int32_t>(b4)), shuf_bcast);
         const __m256i sgn8 = _mm256_gf2p8affine_epi64_epi8(_mm256_and_si256(bcast, bit_sel), all_ones, 0);
         const __m128i lo16 = _mm256_castsi256_si128(sgn8);

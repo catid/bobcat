@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: BSD-3-Clause
  */
 
+#include <string.h>
 #include "vara_hf/internal.hpp"
 #include "vara_hf/kernels_common.hpp"
 
@@ -203,8 +204,8 @@ static inline void encode_wava_k9_c64(const uint8_t c64[8], uint8_t out16[16]) n
     for (uint32_t i = 0u; i < 32u; ++i) {
         const uint32_t b = static_cast<uint32_t>((msg >> (63u - i)) & 1ULL);
         const uint32_t v = ((state << 1u) | b) & 0x1FFu;
-        const uint32_t y0 = static_cast<uint32_t>(__builtin_popcount(v & 0x1AFu) & 1);
-        const uint32_t y1 = static_cast<uint32_t>(__builtin_popcount(v & 0x11Du) & 1);
+        const uint32_t y0 = static_cast<uint32_t>(popcount32(v & 0x1AFu) & 1);
+        const uint32_t y1 = static_cast<uint32_t>(popcount32(v & 0x11Du) & 1);
         cw_hi = (cw_hi << 2u) | static_cast<uint64_t>((y0 << 1u) | y1);
         state = v & 0xFFu;
     }
@@ -212,8 +213,8 @@ static inline void encode_wava_k9_c64(const uint8_t c64[8], uint8_t out16[16]) n
     for (uint32_t i = 32u; i < 64u; ++i) {
         const uint32_t b = static_cast<uint32_t>((msg >> (63u - i)) & 1ULL);
         const uint32_t v = ((state << 1u) | b) & 0x1FFu;
-        const uint32_t y0 = static_cast<uint32_t>(__builtin_popcount(v & 0x1AFu) & 1);
-        const uint32_t y1 = static_cast<uint32_t>(__builtin_popcount(v & 0x11Du) & 1);
+        const uint32_t y0 = static_cast<uint32_t>(popcount32(v & 0x1AFu) & 1);
+        const uint32_t y1 = static_cast<uint32_t>(popcount32(v & 0x11Du) & 1);
         cw_lo = (cw_lo << 2u) | static_cast<uint64_t>((y0 << 1u) | y1);
         state = v & 0xFFu;
     }
@@ -225,7 +226,7 @@ static inline void encode_wava_k9_c64(const uint8_t c64[8], uint8_t out16[16]) n
 static inline void encode_ebch128_c64(const uint8_t c64[8], uint8_t out16[16]) noexcept {
     static constexpr uint64_t kGenMask63 = 0xA1AB815BC7EC8025ULL & ((uint64_t{1} << 63u) - 1ULL);
     static constexpr uint64_t kMask63 = (uint64_t{1} << 63u) - 1ULL;
-    __builtin_memcpy(out16, c64, 8u);
+    memcpy(out16, c64, 8u);
     uint64_t reg = 0ULL;
     uint32_t weight = 0u;
     for (uint32_t i = 0u; i < 64u; ++i) {
@@ -234,7 +235,7 @@ static inline void encode_ebch128_c64(const uint8_t c64[8], uint8_t out16[16]) n
         const uint64_t fb = ((reg >> 62u) & 1ULL) ^ static_cast<uint64_t>(b);
         reg = ((reg << 1u) & kMask63) ^ (fb != 0ULL ? kGenMask63 : 0ULL);
     }
-    weight ^= static_cast<uint32_t>(__builtin_popcountll(reg) & 1);
+    weight ^= static_cast<uint32_t>(popcount64(reg) & 1);
     const uint64_t par64 = (reg << 1u) | static_cast<uint64_t>(weight & 1u);
     for (uint32_t bi = 0u; bi < 8u; ++bi) {
         out16[8u + bi] = static_cast<uint8_t>((par64 >> (56u - 8u * bi)) & 0xFFu);
@@ -292,42 +293,49 @@ static void qc_encode_mother_bits(const uint8_t *u_bits, uint32_t k, uint8_t *pa
     }
     for (uint32_t sb = 0u; sb < 24u; ++sb) {
         const uint32_t r = kQcRowOrder[sb];
-        __builtin_memcpy(p_serial + sb * Z, par_by_row + r * Z, Z);
+        memcpy(p_serial + sb * Z, par_by_row + r * Z, Z);
     }
 }
 
 // Score reference span and return (ref_lo, has_nonzero_ref)
 static bobcat_status_t ingest_and_score_reference(
     const KernelTable &core_tbl,
-    const bobcat_rx_t &rx,
-    int16_t *ref_q8,
-    uint8_t *zero_tmpl,
+    const bobcat_llr_t &reference,
+    uint32_t llr_scale_q16,
     uint32_t *inout_clamped,
     int64_t *out_ref_lo,
     bool *out_has_nonzero_ref) noexcept {
-    *out_ref_lo = 0;
-    *out_has_nonzero_ref = false;
-    if (rx.reference.count == 0u) {
-        return BOBCAT_OK;
-    }
-    bobcat_status_t st = verify::ingest_llr_span_q8(
-        core_tbl, rx.reference, rx.policy->llr_scale_q16, ref_q8, inout_clamped);
-    if (st != BOBCAT_OK) {
-        return st;
-    }
-    bool nz = false;
-    for (size_t i = 0u; i < rx.reference.count; ++i) {
-        if (ref_q8[i] != 0) {
-            nz = true;
-            break;
+    return verify::stream_score_reference_q8(
+        core_tbl, reference, llr_scale_q16, inout_clamped, out_ref_lo, out_has_nonzero_ref);
+}
+
+static bobcat_status_t fail_vara_soft_diag(
+    bobcat_rw_t workspace,
+    bool stage_diag,
+    bobcat_status_t err,
+    const bobcat_verify_result_t *opt_vr,
+    int64_t best_m,
+    int64_t second_m,
+    uint32_t iters,
+    uint32_t trials) noexcept {
+    if (stage_diag) {
+        bobcat_soft_result_t diag{};
+        if (opt_vr != nullptr) {
+            diag.verify = *opt_vr;
+        } else {
+            diag.verify.log_post_ratio = BOBCAT_LOG_ZERO;
+            diag.verify.pfa_bound_log2 = 0;
+            diag.verify.winner = BOBCAT_NO_INDEX;
         }
+        diag.best_metric = best_m;
+        diag.second_metric = second_m;
+        diag.kind = 0u;
+        diag.corrected = 0u;
+        diag.iterations = iters;
+        diag.trials = trials;
+        stage_workspace_soft_diag(workspace, diag);
     }
-    *out_has_nonzero_ref = nz;
-    __builtin_memset(zero_tmpl, 0, packed_bit_bytes(rx.reference.count));
-    int64_t ref_lo = 0, ref_hi = 0, ref_dis = 0;
-    verify::score_template_q8(core_tbl, ref_q8, zero_tmpl, rx.reference.count, 0u, &ref_lo, &ref_hi, &ref_dis);
-    *out_ref_lo = ref_lo;
-    return BOBCAT_OK;
+    return err;
 }
 
 // ============================================================================
@@ -351,8 +359,6 @@ struct CtrlWorkspace {
     alignas(64) uint8_t wava_pred[64][256];
     alignas(64) int16_t data_q8[128];
     alignas(64) int32_t data_i32[128];
-    alignas(64) int16_t ref_q8[256];
-    alignas(64) uint8_t zero_ref_tmpl[32];
 
     // eBCH(128, 64) MRIP matrices & LUT (all in arena so .su <= 512 B)
     alignas(64) uint64_t ebch_g_orig[64][2];
@@ -404,8 +410,8 @@ static inline void insert_ctrl_proposal(
         dst.c64_be = c64_be;
         dst.cw_hi = cw_hi;
         dst.cw_lo = cw_lo;
-        __builtin_memcpy(dst.c64, c64, 8u);
-        __builtin_memcpy(dst.cw16, cw16, 16u);
+        memcpy(dst.c64, c64, 8u);
+        memcpy(dst.cw16, cw16, 16u);
         dst.disagree_q8 = dis_q8;
         return;
     }
@@ -426,8 +432,8 @@ static inline void insert_ctrl_proposal(
         ws->proposals[worst].c64_be = c64_be;
         ws->proposals[worst].cw_hi = cw_hi;
         ws->proposals[worst].cw_lo = cw_lo;
-        __builtin_memcpy(ws->proposals[worst].c64, c64, 8u);
-        __builtin_memcpy(ws->proposals[worst].cw16, cw16, 16u);
+        memcpy(ws->proposals[worst].c64, c64, 8u);
+        memcpy(ws->proposals[worst].cw16, cw16, 16u);
         ws->proposals[worst].disagree_q8 = dis_q8;
     }
 }
@@ -436,7 +442,7 @@ static void run_wava_k9_proposals(
     CtrlWorkspace *ws, const VaraKernelTable &vk, int64_t abs_sum_q8, uint32_t *out_trials) noexcept {
     ws->num_proposals = 0u;
     uint32_t trials = 0u;
-    __builtin_memset(ws->wava_m0, 0, sizeof(ws->wava_m0));
+    memset(ws->wava_m0, 0, sizeof(ws->wava_m0));
 
     int32_t bm4_seq[64][4];
     for (uint32_t t = 0u; t < 64u; ++t) {
@@ -478,7 +484,7 @@ static void run_wava_k9_proposals(
     for (uint32_t pass = 0u; pass < 4u; ++pass) {
         if (!reuse_paths) {
             if (pass == 1u) {
-                __builtin_memcpy(ws->wava_start, ws->wava_m0, sizeof(ws->wava_m0));
+                memcpy(ws->wava_start, ws->wava_m0, sizeof(ws->wava_m0));
             }
             for (uint32_t s = 0u; s < 256u; ++s) {
                 ws->wava_o0[s] = static_cast<uint8_t>(s);
@@ -580,7 +586,7 @@ consteval Ebch128GenTable build_ebch128_gen_table() noexcept {
 alignas(64) static constexpr Ebch128GenTable kEbch128Gen = build_ebch128_gen_table();
 
 static inline constexpr uint64_t bitrev64(uint64_t x) noexcept {
-    x = __builtin_bswap64(x);
+    x = bswap64(x);
     x = ((x & 0xF0F0F0F0F0F0F0F0ULL) >> 4u) | ((x & 0x0F0F0F0F0F0F0F0FULL) << 4u);
     x = ((x & 0xCCCCCCCCCCCCCCCCULL) >> 2u) | ((x & 0x3333333333333333ULL) << 2u);
     x = ((x & 0xAAAAAAAAAAAAAAAAULL) >> 1u) | ((x & 0x5555555555555555ULL) << 1u);
@@ -588,7 +594,7 @@ static inline constexpr uint64_t bitrev64(uint64_t x) noexcept {
 }
 
 static void prepare_ebch128_mrip(CtrlWorkspace *ws) noexcept {
-    __builtin_memcpy(ws->ebch_g_sys, kEbch128Gen.rows, sizeof(kEbch128Gen.rows));
+    memcpy(ws->ebch_g_sys, kEbch128Gen.rows, sizeof(kEbch128Gen.rows));
 
     for (uint32_t j = 0u; j < 128u; ++j) {
         ws->ebch_col_order[j] = static_cast<uint8_t>(j);
@@ -695,7 +701,7 @@ static bobcat_status_t verify_ebch128_winner_mrip_membership(
     }
 
     const uint64_t win_flip = base_v ^ win_v;
-    const uint32_t t_w = static_cast<uint32_t>(__builtin_popcountll(win_flip));
+    const uint32_t t_w = static_cast<uint32_t>(popcount64(win_flip));
     if (t_w > 3u) {
         return BOBCAT_ERR_REJECTED_UNVERIFIED;
     }
@@ -970,7 +976,6 @@ static bobcat_status_t evaluate_ctrl_complete_set(
                 r.kind = kind;
                 r.rv = rv;
                 r.repeat = rep;
-                r.reserved = 0u;
                 r.session = p.session;
                 r.sequence = p.sequence;
                 r.k = p.k;
@@ -1059,12 +1064,9 @@ static bobcat_status_t evaluate_ctrl_complete_set(
     pol_eff.required_checks |= req_chk;
 
     bobcat_evidence_t ev{};
-    ev.struct_bytes = static_cast<uint32_t>(sizeof(ev));
-    ev.abi_version = BOBCAT_ABI_VERSION;
     ev.flags = (clamped != 0u ? static_cast<uint32_t>(BOBCAT_V_CLAMPED) : 0u) |
                (tied ? static_cast<uint32_t>(BOBCAT_V_TIE) : 0u) |
                (pol_eff.tail_mode == BOBCAT_TAIL_ANALYTIC ? static_cast<uint32_t>(BOBCAT_V_COMPLETE) : 0u);
-    ev.reserved = 0u;
     ev.omitted_hi = BOBCAT_LOG_ZERO;
     ev.reference_lo = ref_lo;
 
@@ -1097,11 +1099,160 @@ static bobcat_status_t evaluate_ctrl_complete_set(
 struct BulkCandidate {
     uint8_t payload[256];
     uint8_t mother_msb[1024];
+    uint64_t pay_hash;
     int64_t disagree_q8;
     int64_t log_mass_lo;
     int64_t log_mass_hi;
     uint32_t changed_bits;
 };
+
+template <uint32_t K, uint32_t U = K - 80u, uint32_t Limbs = (4u * K) / 64u>
+struct VaraAffineDiffTable {
+    alignas(64) uint64_t rows[U][Limbs];
+};
+
+template <uint32_t K>
+static consteval VaraAffineDiffTable<K> build_vara_affine_diff_table() noexcept {
+    constexpr uint32_t U = K - 80u;
+    constexpr uint32_t Z = K >> 3u;
+    VaraAffineDiffTable<K> tbl{};
+
+    for (uint32_t base_r = 0u; base_r < U; base_r += 64u) {
+        const uint32_t batch = ((U - base_r) < 64u) ? (U - base_r) : 64u;
+        uint64_t u_planes[K]{};
+        for (uint32_t b = 0u; b < batch; ++b) {
+            u_planes[48u + base_r + b] = (uint64_t{1} << b);
+        }
+        uint64_t reg[32]{};
+        for (uint32_t i = 48u; i < K - 32u; ++i) {
+            const uint64_t fb = reg[31] ^ u_planes[i];
+            for (uint32_t p = 31u; p > 0u; --p) {
+                reg[p] = reg[p - 1u];
+            }
+            reg[0] = 0ULL;
+            for (uint32_t p = 0u; p < 32u; ++p) {
+                if (((0x1EDC6F41u >> p) & 1u) != 0u) {
+                    reg[p] ^= fb;
+                }
+            }
+        }
+        for (uint32_t b = 0u; b < 32u; ++b) {
+            u_planes[K - 32u + b] = reg[31u - b];
+        }
+
+        uint64_t par_planes[24u * Z]{};
+        for (uint32_t r = 0u; r < 24u; ++r) {
+            const uint8_t *d = kQcSysOffsets[r >> 3u];
+            const uint16_t *s = kQcShifts[r];
+            const uint32_t b0 = ((r + d[0]) & 7u) * Z;
+            const uint32_t b1 = ((r + d[1]) & 7u) * Z;
+            const uint32_t b2 = ((r + d[2]) & 7u) * Z;
+            const uint32_t s0 = s[0] % Z;
+            const uint32_t s1 = s[1] % Z;
+            const uint32_t s2 = s[2] % Z;
+            for (uint32_t t = 0u; t < Z; ++t) {
+                uint64_t val = (r > 0u) ? par_planes[(r - 1u) * Z + t] : 0ULL;
+                val ^= u_planes[b0 + ((t + s0) % Z)];
+                val ^= u_planes[b1 + ((t + s1) % Z)];
+                val ^= u_planes[b2 + ((t + s2) % Z)];
+                par_planes[r * Z + t] = val;
+            }
+        }
+
+        for (uint32_t j = 48u; j < K; ++j) {
+            uint64_t m = u_planes[j];
+            for (uint32_t b = 0u; b < batch; ++b) {
+                if (((m >> b) & 1ULL) != 0ULL) {
+                    tbl.rows[base_r + b][j >> 6u] |= (uint64_t{1} << (j & 63u));
+                }
+            }
+        }
+        for (uint32_t sb = 0u; sb < 24u; ++sb) {
+            const uint32_t r = kQcRowOrder[sb];
+            for (uint32_t t = 0u; t < Z; ++t) {
+                const uint32_t j = K + sb * Z + t;
+                uint64_t m = par_planes[r * Z + t];
+                for (uint32_t b = 0u; b < batch; ++b) {
+                    if (((m >> b) & 1ULL) != 0ULL) {
+                        tbl.rows[base_r + b][j >> 6u] |= (uint64_t{1} << (j & 63u));
+                    }
+                }
+            }
+        }
+    }
+    return tbl;
+}
+
+static constexpr auto kVaraDiff128 = build_vara_affine_diff_table<128u>();
+static constexpr auto kVaraDiff256 = build_vara_affine_diff_table<256u>();
+
+static void build_vara_diff_512_bitsliced(uint64_t out_rows[512][32]) noexcept {
+    constexpr uint32_t K = 512u;
+    constexpr uint32_t U = 432u;
+    constexpr uint32_t Z = 64u;
+    memset(out_rows, 0, U * 32u * sizeof(uint64_t));
+    uint8_t row_to_sb[24]{};
+    for (uint32_t sb = 0u; sb < 24u; ++sb) {
+        row_to_sb[kQcRowOrder[sb]] = static_cast<uint8_t>(sb);
+    }
+    for (uint32_t base_r = 0u; base_r < U; base_r += 64u) {
+        const uint32_t batch = ((U - base_r) < 64u) ? (U - base_r) : 64u;
+        uint64_t u_planes[K]{};
+        for (uint32_t b = 0u; b < batch; ++b) {
+            u_planes[48u + base_r + b] = (uint64_t{1} << b);
+        }
+        uint64_t reg[32]{};
+        for (uint32_t i = 48u; i < K - 32u; ++i) {
+            const uint64_t fb = reg[31] ^ u_planes[i];
+            for (uint32_t p = 31u; p > 0u; --p) {
+                reg[p] = reg[p - 1u];
+            }
+            reg[0] = 0ULL;
+            for (uint32_t p = 0u; p < 32u; ++p) {
+                if (((0x1EDC6F41u >> p) & 1u) != 0u) {
+                    reg[p] ^= fb;
+                }
+            }
+        }
+        for (uint32_t b = 0u; b < 32u; ++b) {
+            u_planes[K - 32u + b] = reg[31u - b];
+        }
+        for (uint32_t j = 48u; j < K; ++j) {
+            uint64_t m = u_planes[j];
+            while (m != 0ULL) {
+                const uint32_t b = ctz64(m);
+                out_rows[base_r + b][j >> 6u] |= (uint64_t{1} << (j & 63u));
+                m &= (m - 1ULL);
+            }
+        }
+        uint64_t par_prev[Z]{};
+        for (uint32_t r = 0u; r < 24u; ++r) {
+            const uint8_t *d = kQcSysOffsets[r >> 3u];
+            const uint16_t *s = kQcShifts[r];
+            const uint32_t b0 = ((r + d[0]) & 7u) * Z;
+            const uint32_t b1 = ((r + d[1]) & 7u) * Z;
+            const uint32_t b2 = ((r + d[2]) & 7u) * Z;
+            const uint32_t s0 = s[0] % Z;
+            const uint32_t s1 = s[1] % Z;
+            const uint32_t s2 = s[2] % Z;
+            const uint32_t sb = row_to_sb[r];
+            for (uint32_t t = 0u; t < Z; ++t) {
+                uint64_t val = par_prev[t];
+                val ^= u_planes[b0 + ((t + s0) % Z)];
+                val ^= u_planes[b1 + ((t + s1) % Z)];
+                val ^= u_planes[b2 + ((t + s2) % Z)];
+                par_prev[t] = val;
+                const uint32_t j = K + sb * Z + t;
+                uint64_t m = val;
+                while (m != 0ULL) {
+                    const uint32_t b = ctz64(m);
+                    out_rows[base_r + b][j >> 6u] |= (uint64_t{1} << (j & 63u));
+                    m &= (m - 1ULL);
+                }
+            }
+        }
+    }
+}
 
 struct BulkPrefixGroup {
     uint64_t mask;
@@ -1131,12 +1282,15 @@ struct BulkDecodeWorkspace {
     uint8_t tmp_pay[256];
     uint8_t tmp_mother[1024];
 
-    // k=128 OSD-2 rescue scratch
-    alignas(64) uint64_t osd_g_sys[128][4];
-    alignas(64) uint64_t osd_u_mat[128][2];
-    uint16_t osd_piv_col[128];
-    uint16_t osd_col_order[256];
-    int32_t osd_prop_rel[256];
+    // k=128 48-D affine OSD-2 rescue & word-packed candidate scratch
+    alignas(64) uint64_t osd_g_sys[48][8];
+    alignas(64) uint64_t osd_u_mat[48][2];
+    uint16_t osd_piv_col[48];
+    uint16_t osd_col_order[512];
+    int64_t osd_prop_rel[512];
+    uint64_t hard_mother_msb_u64[128];
+    uint64_t visited_mother_msb_u64[128];
+    uint8_t prev_u_bits[2048];
 
     // Analytic prefix-tree & MRIP scratch (kept in arena so .su <= 512 B!)
     int64_t suf_exact_q16[2049][6];
@@ -1187,14 +1341,19 @@ static void insert_bulk_candidate(
     const uint32_t k = st.k;
     const uint32_t payload_bytes = (k - 80u) >> 3u;
     uint8_t *pay = ws->tmp_pay;
-    __builtin_memset(pay, 0, payload_bytes);
+    memset(pay, 0, payload_bytes);
     for (uint32_t i = 0u; i < k - 80u; ++i) {
         if (u_bits[48u + i] != 0u) {
             bit_set_msb(pay, i, 1u);
         }
     }
+    uint64_t ph = 14695981039346656037ULL;
+    for (uint32_t i = 0u; i < payload_bytes; ++i) {
+        ph ^= static_cast<uint64_t>(pay[i]);
+        ph *= 1099511628211ULL;
+    }
     for (uint32_t c = 0u; c < ws->num_cands; ++c) {
-        if (__builtin_memcmp(ws->cands[c].payload, pay, payload_bytes) == 0) {
+        if (ws->cands[c].pay_hash == ph && memcmp(ws->cands[c].payload, pay, payload_bytes) == 0) {
             return;
         }
     }
@@ -1202,11 +1361,10 @@ static void insert_bulk_candidate(
     qc_encode_mother_bits(u_bits, k, ws->par_by_row, ws->p_serial);
     const uint32_t mother_bits = 4u * k;
     const uint32_t mother_bytes = mother_bits >> 3u;
-    uint8_t *mother_msb = ws->uk_bytes; // temporary? No, mother_bytes <= 1024, allocate in candidate directly!
-    (void)mother_msb;
+    const uint32_t mother_words = mother_bytes >> 3u;
 
     uint8_t *tmp_mother = ws->tmp_mother;
-    __builtin_memset(tmp_mother, 0, mother_bytes);
+    memset(tmp_mother, 0, mother_bytes);
     for (uint32_t i = 0u; i < k; ++i) {
         if (u_bits[i] != 0u) {
             bit_set_msb(tmp_mother, i, 1u);
@@ -1219,7 +1377,6 @@ static void insert_bulk_candidate(
     }
 
     const int32_t *sums = state_llr_sums_ro(&st);
-    const uint32_t *visits = state_visit_counts_ro(&st);
     const int64_t dot = vk.dot_codeword_llr_q8(tmp_mother, sums, mother_bits);
     const int64_t dis_q8 = (st.abs_llr_sum_q8 - dot) / 2;
 
@@ -1231,15 +1388,11 @@ static void insert_bulk_candidate(
     }
 
     uint32_t changed = 0u;
-    for (uint32_t j = 0u; j < mother_bits; ++j) {
-        if (visits[j] == 0u) {
-            continue;
-        }
-        const uint32_t hard_b = (sums[j] < 0) ? 1u : 0u;
-        const uint32_t cw_b = bit_get_msb(tmp_mother, j);
-        if (hard_b != cw_b) {
-            ++changed;
-        }
+    for (uint32_t w = 0u; w < mother_words; ++w) {
+        uint64_t cw_w = 0ULL;
+        memcpy(&cw_w, tmp_mother + 8u * w, sizeof(uint64_t));
+        changed += static_cast<uint32_t>(
+            popcount64((cw_w ^ ws->hard_mother_msb_u64[w]) & ws->visited_mother_msb_u64[w]));
     }
 
     const int64_t prior_q16 = static_cast<int64_t>(k - 80u) * int64_t{65536};
@@ -1255,21 +1408,22 @@ static void insert_bulk_candidate(
         for (uint32_t i = 1u; i < 64u; ++i) {
             if (ws->cands[i].disagree_q8 > ws->cands[worst].disagree_q8 ||
                 (ws->cands[i].disagree_q8 == ws->cands[worst].disagree_q8 &&
-                 __builtin_memcmp(ws->cands[i].mother_msb, ws->cands[worst].mother_msb, mother_bytes) > 0)) {
+                 memcmp(ws->cands[i].mother_msb, ws->cands[worst].mother_msb, mother_bytes) > 0)) {
                 worst = i;
             }
         }
         if (dis_q8 > ws->cands[worst].disagree_q8 ||
             (dis_q8 == ws->cands[worst].disagree_q8 &&
-             __builtin_memcmp(tmp_mother, ws->cands[worst].mother_msb, mother_bytes) >= 0)) {
+             memcmp(tmp_mother, ws->cands[worst].mother_msb, mother_bytes) >= 0)) {
             return;
         }
         slot = worst;
     }
 
     BulkCandidate &dst = ws->cands[slot];
-    __builtin_memcpy(dst.payload, pay, payload_bytes);
-    __builtin_memcpy(dst.mother_msb, tmp_mother, mother_bytes);
+    memcpy(dst.payload, pay, payload_bytes);
+    memcpy(dst.mother_msb, tmp_mother, mother_bytes);
+    dst.pay_hash = ph;
     dst.disagree_q8 = dis_q8;
     dst.log_mass_lo = lo;
     dst.log_mass_hi = hi;
@@ -1280,13 +1434,13 @@ static bool test_uk_header_and_crc32(
     BulkDecodeWorkspace *ws,
     const uint8_t expected_h48[6],
     uint32_t k) noexcept {
-    __builtin_memset(ws->uk_bytes, 0, k >> 3u);
+    memset(ws->uk_bytes, 0, k >> 3u);
     for (uint32_t i = 0u; i < k; ++i) {
         if (ws->u_bits[i] != 0u) {
             bit_set_msb(ws->uk_bytes, i, 1u);
         }
     }
-    if (__builtin_memcmp(ws->uk_bytes, expected_h48, 6u) != 0) {
+    if (memcmp(ws->uk_bytes, expected_h48, 6u) != 0) {
         return false;
     }
     const uint32_t exp_crc = crc32c_msb(ws->uk_bytes, k - 32u);
@@ -1475,7 +1629,7 @@ static int64_t eval_disjoint_super_tree_hi(
         row_to_sb[kQcRowOrder[sb]] = static_cast<uint8_t>(sb);
     }
 
-    __builtin_memset(ws->payload_grouped, 0, k);
+    memset(ws->payload_grouped, 0, k);
     DisjointSuperCoord *groups = ws->super_coords;
     uint32_t n_groups = 0u;
 
@@ -1816,44 +1970,16 @@ static int64_t compute_bulk_analytic_omitted_hi_q16(
     if (k <= 512u && (sys_omitted_hi != BOBCAT_LOG_ZERO) && (win_lo - sys_omitted_hi) < need_margin) {
         const uint32_t n_obs = k + st.max_parity_len;
         const uint32_t n_limbs = (n_obs + 63u) >> 6u;
-        __builtin_memset(ws->mrip_zero_u, 0, k);
-        for (uint32_t j = 0u; j < 48u; ++j) {
-            ws->mrip_zero_u[j] = static_cast<uint8_t>(bit_get_msb(exp_h48, j));
-        }
-        __builtin_memset(ws->uk_bytes, 0, k >> 3u);
-        __builtin_memcpy(ws->uk_bytes, exp_h48, 6u);
-        const uint32_t c0 = crc32c_msb(ws->uk_bytes, k - 32u);
-        for (uint32_t b = 0u; b < 32u; ++b) {
-            ws->mrip_zero_u[k - 32u + b] = static_cast<uint8_t>((c0 >> (31u - b)) & 1u);
-        }
-        qc_encode_mother_bits(ws->mrip_zero_u, k, ws->mrip_base_par_row, ws->mrip_base_p_ser);
-
-        for (uint32_t r = 0u; r < u; ++r) {
-            __builtin_memset(ws->mrip_rows[r], 0, n_limbs * sizeof(uint64_t));
-            __builtin_memcpy(ws->mrip_unit_u, ws->mrip_zero_u, 48u);
-            __builtin_memset(ws->mrip_unit_u + 48u, 0, u);
-            ws->mrip_unit_u[48u + r] = 1u;
-            __builtin_memset(ws->uk_bytes, 0, k >> 3u);
-            for (uint32_t j = 0u; j < k - 32u; ++j) {
-                if (ws->mrip_unit_u[j] != 0u) {
-                    bit_set_msb(ws->uk_bytes, j, 1u);
-                }
+        if (k == 128u) {
+            for (uint32_t r = 0u; r < u; ++r) {
+                memcpy(ws->mrip_rows[r], kVaraDiff128.rows[r], n_limbs * sizeof(uint64_t));
             }
-            const uint32_t cr = crc32c_msb(ws->uk_bytes, k - 32u);
-            for (uint32_t b = 0u; b < 32u; ++b) {
-                ws->mrip_unit_u[k - 32u + b] = static_cast<uint8_t>((cr >> (31u - b)) & 1u);
+        } else if (k == 256u) {
+            for (uint32_t r = 0u; r < u; ++r) {
+                memcpy(ws->mrip_rows[r], kVaraDiff256.rows[r], n_limbs * sizeof(uint64_t));
             }
-            qc_encode_mother_bits(ws->mrip_unit_u, k, ws->par_by_row, ws->p_serial);
-            for (uint32_t j = 48u; j < k; ++j) {
-                if ((ws->mrip_unit_u[j] ^ ws->mrip_zero_u[j]) != 0u) {
-                    ws->mrip_rows[r][j >> 6u] |= (uint64_t{1} << (j & 63u));
-                }
-            }
-            for (uint32_t j = k; j < n_obs; ++j) {
-                if ((ws->p_serial[j - k] ^ ws->mrip_base_p_ser[j - k]) != 0u) {
-                    ws->mrip_rows[r][j >> 6u] |= (uint64_t{1} << (j & 63u));
-                }
-            }
+        } else {
+            build_vara_diff_512_bitsliced(ws->mrip_rows);
         }
 
         const uint32_t m_cand_cols = n_obs - 48u;
@@ -1935,7 +2061,7 @@ static int64_t compute_bulk_analytic_omitted_hi_q16(
             const uint32_t full_bytes = (n_obs + 7u) >> 3u;
 
             for (uint32_t r = 0u; r < u; ++r) {
-                __builtin_memcpy(ws->tmp_mother, ref_m, full_bytes);
+                memcpy(ws->tmp_mother, ref_m, full_bytes);
                 for (uint32_t j = 48u; j < n_obs; ++j) {
                     if (((ws->mrip_rows[r][j >> 6u] >> (j & 63u)) & 1ULL) != 0ULL) {
                         bit_set_msb(ws->tmp_mother, j, bit_get_msb(ws->tmp_mother, j) ^ 1u);
@@ -1943,7 +2069,7 @@ static int64_t compute_bulk_analytic_omitted_hi_q16(
                 }
                 bool is_retained = false;
                 for (uint32_t c = 1u; c < ws->num_cands; ++c) {
-                    if (__builtin_memcmp(ws->cands[c].mother_msb, ws->tmp_mother, full_bytes) == 0) {
+                    if (memcmp(ws->cands[c].mother_msb, ws->tmp_mother, full_bytes) == 0) {
                         is_retained = true;
                         break;
                     }
@@ -1976,49 +2102,70 @@ static void run_k128_osd2_rescue(
     int64_t *inout_best_dis,
     int64_t *inout_second_dis,
     uint32_t *inout_trials) noexcept {
-    for (uint32_t r = 0u; r < 128u; ++r) {
-        __builtin_memset(ws->u_bits, 0, 128u);
-        ws->u_bits[r] = 1u;
-        qc_encode_mother_bits(ws->u_bits, 128u, ws->par_by_row, ws->p_serial);
-        uint64_t l0 = 0ULL, l1 = 0ULL, l2 = 0ULL, l3 = 0ULL;
-        if (r < 64u) l0 = (uint64_t{1} << r); else l1 = (uint64_t{1} << (r - 64u));
-        for (uint32_t j = 0u; j < 64u; ++j) {
-            if (ws->p_serial[j] != 0u) l2 |= (uint64_t{1} << j);
-            if (ws->p_serial[64u + j] != 0u) l3 |= (uint64_t{1} << j);
+    // B-23: Exact 48-D H48 + CRC-32C affine basis (1 + 48 + C(48,2) = 1,177 proposals, 7.0x fewer!)
+    memset(ws->mrip_zero_u, 0, 128u);
+    for (uint32_t j = 0u; j < 48u; ++j) {
+        ws->mrip_zero_u[j] = static_cast<uint8_t>(bit_get_msb(expected_h48, j));
+    }
+    memset(ws->uk_bytes, 0, 16u);
+    memcpy(ws->uk_bytes, expected_h48, 6u);
+    const uint32_t c0 = crc32c_msb(ws->uk_bytes, 96u);
+    for (uint32_t b = 0u; b < 32u; ++b) {
+        ws->mrip_zero_u[96u + b] = static_cast<uint8_t>((c0 >> (31u - b)) & 1u);
+    }
+    qc_encode_mother_bits(ws->mrip_zero_u, 128u, ws->par_by_row, ws->p_serial);
+
+    uint64_t orig_cw[8]{};
+    for (uint32_t j = 0u; j < 128u; ++j) {
+        if (ws->mrip_zero_u[j] != 0u) {
+            orig_cw[j >> 6u] |= (uint64_t{1} << (j & 63u));
         }
-        ws->osd_g_sys[r][0] = l0;
-        ws->osd_g_sys[r][1] = l1;
-        ws->osd_g_sys[r][2] = l2;
-        ws->osd_g_sys[r][3] = l3;
-        ws->osd_u_mat[r][0] = (r < 64u) ? (uint64_t{1} << r) : 0ULL;
-        ws->osd_u_mat[r][1] = (r >= 64u) ? (uint64_t{1} << (r - 64u)) : 0ULL;
+    }
+    for (uint32_t j = 0u; j < 384u; ++j) {
+        if (ws->p_serial[j] != 0u) {
+            const uint32_t mj = 128u + j;
+            orig_cw[mj >> 6u] |= (uint64_t{1} << (mj & 63u));
+        }
+    }
+
+    for (uint32_t r = 0u; r < 48u; ++r) {
+        memcpy(ws->osd_g_sys[r], kVaraDiff128.rows[r], sizeof(ws->osd_g_sys[r]));
+        ws->osd_u_mat[r][0] = kVaraDiff128.rows[r][0];
+        ws->osd_u_mat[r][1] = kVaraDiff128.rows[r][1];
     }
 
     const int32_t *sums = state_llr_sums_ro(&st);
     const uint32_t *visits = state_visit_counts_ro(&st);
+    const uint32_t n_obs = 128u + st.max_parity_len;
+    const uint32_t n_cand = n_obs - 48u;
 
-    for (uint32_t j = 0u; j < 128u; ++j) {
-        const int32_t bpv = ws->bp_sys[j];
-        const int32_t chv = sums[j];
+    for (uint32_t j = 48u; j < 128u; ++j) {
+        const int64_t bpv = ws->bp_sys[j];
+        const int64_t chv = sums[j];
+        const uint64_t abp = static_cast<uint64_t>(bpv < 0 ? -bpv : bpv);
+        const uint64_t ach = static_cast<uint64_t>(chv < 0 ? -chv : chv);
         ws->osd_prop_rel[j] = (visits[j] == 0u)
-            ? -1
-            : ((bpv < 0 ? -bpv : bpv) * 65536 + ((chv < 0 ? -chv : chv) & 0xFFFF));
+            ? -1LL
+            : static_cast<int64_t>((abp << 32u) | (ach > 0xFFFFFFFFULL ? 0xFFFFFFFFULL : ach));
     }
-    for (uint32_t j = 0u; j < 128u; ++j) {
+    for (uint32_t j = 0u; j < st.max_parity_len; ++j) {
         const uint32_t r = kQcRowOrder[j >> 4u];
         const uint32_t t = j & 15u;
-        const int32_t bpv = ws->bp_par[r * 16u + t];
-        const int32_t chv = sums[128u + j];
+        const int64_t bpv = ws->bp_par[r * 16u + t];
+        const int64_t chv = sums[128u + j];
+        const uint64_t abp = static_cast<uint64_t>(bpv < 0 ? -bpv : bpv);
+        const uint64_t ach = static_cast<uint64_t>(chv < 0 ? -chv : chv);
         ws->osd_prop_rel[128u + j] = (visits[128u + j] == 0u)
-            ? -1
-            : ((bpv < 0 ? -bpv : bpv) * 65536 + ((chv < 0 ? -chv : chv) & 0xFFFF));
+            ? -1LL
+            : static_cast<int64_t>((abp << 32u) | (ach > 0xFFFFFFFFULL ? 0xFFFFFFFFULL : ach));
     }
-    for (uint32_t j = 0u; j < 256u; ++j) {
-        ws->osd_col_order[j] = static_cast<uint16_t>(j);
+
+    for (uint32_t idx = 0u; idx < n_cand; ++idx) {
+        ws->osd_col_order[idx] = static_cast<uint16_t>(48u + idx);
     }
-    for (uint32_t i = 1u; i < 256u; ++i) {
+    for (uint32_t i = 1u; i < n_cand; ++i) {
         const uint16_t key = ws->osd_col_order[i];
-        const int32_t rk = ws->osd_prop_rel[key];
+        const int64_t rk = ws->osd_prop_rel[key];
         uint32_t pos = i;
         while (pos > 0u) {
             const uint16_t prev = ws->osd_col_order[pos - 1u];
@@ -2031,21 +2178,22 @@ static void run_k128_osd2_rescue(
         ws->osd_col_order[pos] = key;
     }
 
+    const uint32_t n_limbs = (n_obs + 63u) >> 6u;
     uint32_t rank = 0u;
-    for (uint32_t ord = 0u; ord < 256u && rank < 128u; ++ord) {
+    for (uint32_t ord = 0u; ord < n_cand && rank < 48u; ++ord) {
         const uint16_t col = ws->osd_col_order[ord];
         const uint32_t limb = col >> 6u;
         const uint64_t bit = uint64_t{1} << (col & 63u);
-        uint32_t piv = 128u;
-        for (uint32_t r = rank; r < 128u; ++r) {
+        uint32_t piv = 48u;
+        for (uint32_t r = rank; r < 48u; ++r) {
             if ((ws->osd_g_sys[r][limb] & bit) != 0ULL) {
                 piv = r;
                 break;
             }
         }
-        if (piv == 128u) continue;
+        if (piv == 48u) continue;
         if (piv != rank) {
-            for (uint32_t l = 0u; l < 4u; ++l) {
+            for (uint32_t l = 0u; l < n_limbs; ++l) {
                 uint64_t tmp = ws->osd_g_sys[rank][l];
                 ws->osd_g_sys[rank][l] = ws->osd_g_sys[piv][l];
                 ws->osd_g_sys[piv][l] = tmp;
@@ -2056,38 +2204,28 @@ static void run_k128_osd2_rescue(
                 ws->osd_u_mat[piv][l] = tmp;
             }
         }
-        for (uint32_t r = 0u; r < 128u; ++r) {
+        for (uint32_t r = 0u; r < 48u; ++r) {
             if (r != rank && (ws->osd_g_sys[r][limb] & bit) != 0ULL) {
-                for (uint32_t l = 0u; l < 4u; ++l) ws->osd_g_sys[r][l] ^= ws->osd_g_sys[rank][l];
+                for (uint32_t l = 0u; l < n_limbs; ++l) ws->osd_g_sys[r][l] ^= ws->osd_g_sys[rank][l];
                 for (uint32_t l = 0u; l < 2u; ++l) ws->osd_u_mat[r][l] ^= ws->osd_u_mat[rank][l];
             }
         }
         ws->osd_piv_col[rank++] = col;
     }
 
-    uint64_t u0_0 = 0ULL, u0_1 = 0ULL;
-    for (uint32_t r = 0u; r < 128u; ++r) {
+    uint64_t u0_0 = orig_cw[0], u0_1 = orig_cw[1];
+    for (uint32_t r = 0u; r < rank; ++r) {
         const uint16_t col = ws->osd_piv_col[r];
         const uint32_t hb = (visits[col] != 0u && sums[col] < 0) ? 1u : 0u;
-        if (hb != 0u) {
+        const uint32_t orig_b = static_cast<uint32_t>((orig_cw[col >> 6u] >> (col & 63u)) & 1ULL);
+        if ((hb ^ orig_b) != 0u) {
             u0_0 ^= ws->osd_u_mat[r][0];
             u0_1 ^= ws->osd_u_mat[r][1];
         }
     }
 
-    uint64_t exp_h48_mask = 0ULL;
-    for (uint32_t j = 0u; j < 48u; ++j) {
-        if (bit_get_msb(expected_h48, j) != 0u) {
-            exp_h48_mask |= (uint64_t{1} << j);
-        }
-    }
-    static constexpr uint64_t kLow48Mask = (uint64_t{1} << 48u) - 1ULL;
-
     auto try_u_limbs = [&](uint64_t u_lo, uint64_t u_hi) noexcept {
         ++(*inout_trials);
-        if ((u_lo & kLow48Mask) != exp_h48_mask) {
-            return;
-        }
         for (uint32_t j = 0u; j < 64u; ++j) {
             ws->u_bits[j] = static_cast<uint8_t>((u_lo >> j) & 1ULL);
             ws->u_bits[64u + j] = static_cast<uint8_t>((u_hi >> j) & 1ULL);
@@ -2098,10 +2236,10 @@ static void run_k128_osd2_rescue(
     };
 
     try_u_limbs(u0_0, u0_1);
-    for (uint32_t i = 0u; i < 128u; ++i) {
+    for (uint32_t i = 0u; i < rank; ++i) {
         try_u_limbs(u0_0 ^ ws->osd_u_mat[i][0], u0_1 ^ ws->osd_u_mat[i][1]);
     }
-    for (uint32_t i = 1u; i < 128u; ++i) {
+    for (uint32_t i = 1u; i < rank; ++i) {
         const uint64_t ui0 = u0_0 ^ ws->osd_u_mat[i][0];
         const uint64_t ui1 = u0_1 ^ ws->osd_u_mat[i][1];
         for (uint32_t j = 0u; j < i; ++j) {
@@ -2116,12 +2254,18 @@ static bobcat_status_t run_bulk_decode_internal(
     const bobcat_vara_state_t &st,
     bobcat_rw_t workspace,
     bobcat_rw_t dst_payload,
-    bobcat_result_t *dst_report) noexcept {
-    ArenaCursor arena{};
-    if (!ArenaCursor::init(&arena, workspace)) {
-        return BOBCAT_ERR_INTERNAL;
+    bobcat_soft_result_t *dst_report,
+    bool stage_diag = true,
+    ArenaCursor *opt_arena = nullptr) noexcept {
+    ArenaCursor local_arena{};
+    ArenaCursor *arena_ptr = opt_arena;
+    if (arena_ptr == nullptr) {
+        if (!ArenaCursor::init(&local_arena, workspace)) {
+            return BOBCAT_ERR_INTERNAL;
+        }
+        arena_ptr = &local_arena;
     }
-    BulkDecodeWorkspace *ws = arena.alloc_array<BulkDecodeWorkspace>(1u);
+    BulkDecodeWorkspace *ws = arena_ptr->alloc_array<BulkDecodeWorkspace>(1u);
     if (ws == nullptr) {
         return BOBCAT_ERR_WORKSPACE_TOO_SMALL;
     }
@@ -2144,9 +2288,27 @@ static bobcat_status_t run_bulk_decode_internal(
     }
     for (uint32_t r = 0u; r < active_rows; ++r) {
         for (uint32_t e = 0u; e < 5u; ++e) {
-            __builtin_memset(ws->bp_msgs[r][e], 0, Z);
+            memset(ws->bp_msgs[r][e], 0, Z);
         }
     }
+
+    // Pre-pack hard_mother_msb_u64 & visited_mother_msb_u64 once per decode (B-13)
+    const uint32_t mother_bits = 4u * k;
+    const uint32_t mother_bytes = mother_bits >> 3u;
+    memset(ws->tmp_mother, 0, mother_bytes);
+    for (uint32_t j = 0u; j < mother_bits; ++j) {
+        if (visits[j] != 0u && sums[j] < 0) {
+            bit_set_msb(ws->tmp_mother, j, 1u);
+        }
+    }
+    memcpy(ws->hard_mother_msb_u64, ws->tmp_mother, mother_bytes);
+    memset(ws->tmp_mother, 0, mother_bytes);
+    for (uint32_t j = 0u; j < mother_bits; ++j) {
+        if (visits[j] != 0u) {
+            bit_set_msb(ws->tmp_mother, j, 1u);
+        }
+    }
+    memcpy(ws->visited_mother_msb_u64, ws->tmp_mother, mother_bytes);
 
     uint8_t exp_h48[6];
     pack_h48_bytes(BOBCAT_HF_DATA, st.session, st.sequence, st.lift_index, st.rate, 0u, 0u, exp_h48);
@@ -2157,64 +2319,105 @@ static bobcat_status_t run_bulk_decode_internal(
     uint32_t trials = 0u;
     uint32_t sweeps_done = 0u;
 
-    auto check_current_hard_sys = [&]() noexcept {
+    auto check_current_hard_sys = [&]() noexcept -> bool {
         ++trials;
         for (uint32_t j = 0u; j < k; ++j) {
             ws->u_bits[j] = (ws->bp_sys[j] < 0) ? 1u : 0u;
         }
         if (test_uk_header_and_crc32(ws, exp_h48, k)) {
             insert_bulk_candidate(ws, vk, st, ws->u_bits, &best_dis, &second_dis);
+            return true;
         }
+        return false;
     };
 
-    check_current_hard_sys();
+    auto check_all_qc_parities = [&]() noexcept -> bool {
+        for (uint32_t r = 0u; r < active_rows; ++r) {
+            const uint8_t *d = kQcSysOffsets[r >> 3u];
+            const uint16_t *s = kQcShifts[r];
+            const uint32_t b0 = ((r + d[0]) & 7u) * Z;
+            const uint32_t b1 = ((r + d[1]) & 7u) * Z;
+            const uint32_t b2 = ((r + d[2]) & 7u) * Z;
+            const uint32_t s0 = s[0] % Z;
+            const uint32_t s1 = s[1] % Z;
+            const uint32_t s2 = s[2] % Z;
+            const int16_t *p_cur = ws->bp_par + r * Z;
+            const int16_t *p_prv = (r > 0u) ? (ws->bp_par + (r - 1u) * Z) : nullptr;
+            for (uint32_t t = 0u; t < Z; ++t) {
+                int16_t x = p_cur[t];
+                if (p_prv != nullptr) x = static_cast<int16_t>(x ^ p_prv[t]);
+                x = static_cast<int16_t>(x ^ ws->bp_sys[b0 + ((t + s0) % Z)]);
+                x = static_cast<int16_t>(x ^ ws->bp_sys[b1 + ((t + s1) % Z)]);
+                x = static_cast<int16_t>(x ^ ws->bp_sys[b2 + ((t + s2) % Z)]);
+                if (x < 0) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    };
+
+    bool prev_valid = check_current_hard_sys();
+    memcpy(ws->prev_u_bits, ws->u_bits, k);
+
     for (uint32_t sweep = 1u; sweep <= 25u; ++sweep) {
         for (uint32_t r = 0u; r < active_rows; ++r) {
             const uint8_t *d = kQcSysOffsets[r >> 3u];
             const uint16_t *s = kQcShifts[r];
-            for (uint32_t j = 0u; j < 3u; ++j) {
-                const uint32_t blk = (r + d[j]) & 7u;
-                const uint32_t sh = s[j] % Z;
-                const int16_t *src = ws->bp_sys + blk * Z;
-                __builtin_memcpy(ws->rot_buf[j], src + sh, (Z - sh) * sizeof(int16_t));
-                if (sh > 0u) {
-                    __builtin_memcpy(ws->rot_buf[j] + (Z - sh), src, sh * sizeof(int16_t));
+            const uint32_t b0 = ((r + d[0]) & 7u) * Z;
+            const uint32_t b1 = ((r + d[1]) & 7u) * Z;
+            const uint32_t b2 = ((r + d[2]) & 7u) * Z;
+            const uint32_t sh0 = s[0] % Z;
+            const uint32_t sh1 = s[1] % Z;
+            const uint32_t sh2 = s[2] % Z;
+
+            uint32_t cuts[5] = { 0u, Z - sh0, Z - sh1, Z - sh2, Z };
+            for (uint32_t i = 1u; i < 5u; ++i) {
+                const uint32_t key = cuts[i];
+                uint32_t p = i;
+                while (p > 0u && cuts[p - 1u] > key) {
+                    cuts[p] = cuts[p - 1u];
+                    --p;
                 }
-            }
-            int16_t *var_ptrs[5];
-            int8_t *msg_ptrs[5];
-            var_ptrs[0] = ws->rot_buf[0];
-            var_ptrs[1] = ws->rot_buf[1];
-            var_ptrs[2] = ws->rot_buf[2];
-            msg_ptrs[0] = ws->bp_msgs[r][0];
-            msg_ptrs[1] = ws->bp_msgs[r][1];
-            msg_ptrs[2] = ws->bp_msgs[r][2];
-            uint32_t deg = 4u;
-            if (r == 0u) {
-                var_ptrs[3] = ws->bp_par;
-                msg_ptrs[3] = ws->bp_msgs[0][3];
-            } else {
-                var_ptrs[3] = ws->bp_par + (r - 1u) * Z;
-                var_ptrs[4] = ws->bp_par + r * Z;
-                msg_ptrs[3] = ws->bp_msgs[r][3];
-                msg_ptrs[4] = ws->bp_msgs[r][4];
-                deg = 5u;
+                cuts[p] = key;
             }
 
-            vk.qc_ldpc_row_minsum(var_ptrs, msg_ptrs, deg, Z);
+            const uint32_t deg = (r == 0u) ? 4u : 5u;
+            int16_t *p3_base = (r == 0u) ? ws->bp_par : (ws->bp_par + (r - 1u) * Z);
+            int16_t *p4_base = (r == 0u) ? nullptr    : (ws->bp_par + r * Z);
 
-            for (uint32_t j = 0u; j < 3u; ++j) {
-                const uint32_t blk = (r + d[j]) & 7u;
-                const uint32_t sh = s[j] % Z;
-                int16_t *dst = ws->bp_sys + blk * Z;
-                __builtin_memcpy(dst + sh, ws->rot_buf[j], (Z - sh) * sizeof(int16_t));
-                if (sh > 0u) {
-                    __builtin_memcpy(dst, ws->rot_buf[j] + (Z - sh), sh * sizeof(int16_t));
+            for (uint32_t seg = 0u; seg < 4u; ++seg) {
+                const uint32_t c0 = cuts[seg];
+                const uint32_t c1 = cuts[seg + 1u];
+                if (c0 == c1) {
+                    continue;
                 }
+                const uint32_t len = c1 - c0;
+                int16_t *var_ptrs[5] = {
+                    ws->bp_sys + b0 + ((c0 + sh0 >= Z) ? (c0 + sh0 - Z) : (c0 + sh0)),
+                    ws->bp_sys + b1 + ((c0 + sh1 >= Z) ? (c0 + sh1 - Z) : (c0 + sh1)),
+                    ws->bp_sys + b2 + ((c0 + sh2 >= Z) ? (c0 + sh2 - Z) : (c0 + sh2)),
+                    p3_base + c0,
+                    (deg == 5u) ? (p4_base + c0) : nullptr
+                };
+                int8_t *msg_ptrs[5] = {
+                    ws->bp_msgs[r][0] + c0,
+                    ws->bp_msgs[r][1] + c0,
+                    ws->bp_msgs[r][2] + c0,
+                    ws->bp_msgs[r][3] + c0,
+                    (deg == 5u) ? (ws->bp_msgs[r][4] + c0) : nullptr
+                };
+                vk.qc_ldpc_row_minsum(var_ptrs, msg_ptrs, deg, len);
             }
         }
         sweeps_done = sweep;
-        check_current_hard_sys();
+        const bool cur_valid = check_current_hard_sys();
+        if (cur_valid && prev_valid && ws->num_cands >= 1u &&
+            memcmp(ws->u_bits, ws->prev_u_bits, k) == 0 && check_all_qc_parities()) {
+            break;
+        }
+        prev_valid = cur_valid;
+        memcpy(ws->prev_u_bits, ws->u_bits, k);
     }
 
     auto evaluate_current_cands = [&](bobcat_verify_result_t *out_vr) noexcept -> bobcat_status_t {
@@ -2228,7 +2431,7 @@ static bobcat_status_t run_bulk_decode_internal(
             while (pos > 0u) {
                 if (ws->cands[pos - 1u].disagree_q8 < key.disagree_q8 ||
                     (ws->cands[pos - 1u].disagree_q8 == key.disagree_q8 &&
-                     __builtin_memcmp(ws->cands[pos - 1u].mother_msb, key.mother_msb, mother_bytes) <= 0)) {
+                     memcmp(ws->cands[pos - 1u].mother_msb, key.mother_msb, mother_bytes) <= 0)) {
                     break;
                 }
                 ws->cands[pos] = ws->cands[pos - 1u];
@@ -2257,11 +2460,8 @@ static bobcat_status_t run_bulk_decode_internal(
         pol_eff.required_checks |= req_chk;
 
         bobcat_evidence_t ev{};
-        ev.struct_bytes = static_cast<uint32_t>(sizeof(ev));
-        ev.abi_version = BOBCAT_ABI_VERSION;
         ev.flags = (st.clamped_any != 0u ? static_cast<uint32_t>(BOBCAT_V_CLAMPED) : 0u) |
                    (tied ? static_cast<uint32_t>(BOBCAT_V_TIE) : 0u);
-        ev.reserved = 0u;
         ev.reference_lo = st.ref_lo_sum_q16;
         if (pol_eff.tail_mode == BOBCAT_TAIL_ANALYTIC) {
             ev.omitted_hi = compute_bulk_analytic_omitted_hi_q16(ws, st);
@@ -2287,20 +2487,30 @@ static bobcat_status_t run_bulk_decode_internal(
 
     bobcat_verify_result_t vr{};
     bobcat_status_t dec_st = evaluate_current_cands(&vr);
-    if (dec_st == BOBCAT_ERR_REJECTED_UNVERIFIED && k == 128u) {
+    if ((dec_st == BOBCAT_ERR_UNCORRECTABLE || dec_st == BOBCAT_ERR_REJECTED_UNVERIFIED) && k == 128u) {
+        const bobcat_status_t pre_rescue_st = dec_st;
         run_k128_osd2_rescue(ws, vk, st, exp_h48, &best_dis, &second_dis, &trials);
-        dec_st = evaluate_current_cands(&vr);
+        const bobcat_status_t post_st = evaluate_current_cands(&vr);
+        if (post_st == BOBCAT_OK || pre_rescue_st != BOBCAT_ERR_UNCORRECTABLE) {
+            dec_st = post_st;
+        }
     }
     if (dec_st != BOBCAT_OK) {
-        return dec_st;
+        const int64_t d_best = (ws->num_cands >= 1u) ? ws->cands[0].disagree_q8 : INT64_MAX;
+        const int64_t d_sec  = (ws->num_cands >= 2u) ? ws->cands[1].disagree_q8 : INT64_MAX;
+        return fail_vara_soft_diag(
+            workspace, stage_diag, dec_st,
+            (ws->num_cands >= 1u) ? &vr : nullptr,
+            d_best, d_sec, sweeps_done, trials);
     }
 
     const BulkCandidate &win = ws->cands[vr.winner];
     const size_t payload_bytes = static_cast<size_t>((k - 80u) >> 3u);
-    bobcat_result_t staged_rep{};
+    const int64_t second_m = (ws->num_cands >= 2u) ? ws->cands[(vr.winner == 0u) ? 1u : 0u].disagree_q8 : INT64_MAX;
+    bobcat_soft_result_t staged_rep{};
     staged_rep.verify = vr;
     staged_rep.best_metric = win.disagree_q8;
-    staged_rep.second_metric = (ws->num_cands >= 2u) ? ws->cands[(vr.winner == 0u) ? 1u : 0u].disagree_q8 : INT64_MAX;
+    staged_rep.second_metric = second_m;
     staged_rep.kind = BOBCAT_SOFT_LIST_CONFIRMED;
     staged_rep.corrected = win.changed_bits;
     staged_rep.iterations = sweeps_done;
@@ -2309,9 +2519,16 @@ static bobcat_status_t run_bulk_decode_internal(
     const uint32_t ptag = kVaraVtcDataProfileTag ^ st.lift_index ^ (st.rate << 4u);
     VerifiedTicket ticket{};
     if (!VerifiedTicket::issue(&ticket, win.payload, payload_bytes, ptag, st.generation, vr)) {
-        return BOBCAT_ERR_REJECTED_UNVERIFIED;
+        return fail_vara_soft_diag(
+            workspace, stage_diag, BOBCAT_ERR_REJECTED_UNVERIFIED, &vr,
+            win.disagree_q8, second_m, sweeps_done, trials);
     }
-    return ticket.commit_soft(dst_payload, win.payload, payload_bytes, ptag, st.generation, staged_rep, dst_report);
+    const bobcat_status_t cst = ticket.commit_soft(
+        dst_payload, win.payload, payload_bytes, ptag, st.generation, staged_rep, dst_report);
+    if (cst == BOBCAT_OK && stage_diag) {
+        clear_workspace_diag(workspace);
+    }
+    return cst;
 }
 
 } // namespace
@@ -2319,6 +2536,25 @@ static bobcat_status_t run_bulk_decode_internal(
 // ============================================================================
 // Public Entry Implementations (Exports 34–43)
 // ============================================================================
+
+bobcat_status_t validate_vara_params_geom(
+    const bobcat_vara_hf_params_t *p,
+    uint32_t *out_payload_bits,
+    uint32_t *out_rv0_wire_bits,
+    uint32_t *out_min_looks) noexcept {
+    bobcat_status_t st = deferred::check_hdr_res1(p);
+    if (st != BOBCAT_OK) {
+        return st;
+    }
+    st = validate_vara_params_profile(p);
+    if (st != BOBCAT_OK) {
+        return st;
+    }
+    *out_payload_bits = p->k - 80u;
+    *out_rv0_wire_bits = rv_transmitted_bits(p->k, p->rate, 0u);
+    *out_min_looks = ((p->k == 128u) ? 8u : 4u) * (5u - p->rate);
+    return BOBCAT_OK;
+}
 
 bobcat_status_t workspace_bytes_entry(const bobcat_vara_hf_params_t *p, size_t *bytes) noexcept {
     if (bytes == nullptr || !is_aligned_ptr(bytes, alignof(size_t))) {
@@ -2368,12 +2604,17 @@ bobcat_status_t state_bytes_entry(const bobcat_vara_hf_params_t *p, size_t *byte
 
 bobcat_status_t init_entry(
     const bobcat_context_t *ctx, const bobcat_vara_hf_params_t *p,
-    bobcat_rw_t state_storage, bobcat_vara_state_t **out) noexcept {
+    const bobcat_verify_policy_t *policy, bobcat_rw_t state_storage,
+    bobcat_vara_state_t **out) noexcept {
     bobcat_status_t st = validate_context(ctx);
     if (st != BOBCAT_OK) {
         return st;
     }
     st = deferred::check_hdr_res1(p);
+    if (st != BOBCAT_OK) {
+        return st;
+    }
+    st = validate_policy(policy);
     if (st != BOBCAT_OK) {
         return st;
     }
@@ -2384,13 +2625,14 @@ bobcat_status_t init_entry(
     if (st != BOBCAT_OK) {
         return st;
     }
-    const SpanRef spans[4] = {
+    const SpanRef spans[5] = {
         { ctx, sizeof(*ctx), false },
         { p, sizeof(*p), false },
+        { policy, sizeof(*policy), false },
         { state_storage.data, state_storage.bytes, true },
         { out, sizeof(*out), true }
     };
-    st = check_no_writable_overlaps(spans, 4u);
+    st = check_no_writable_overlaps(spans, 5u);
     if (st != BOBCAT_OK) {
         return st;
     }
@@ -2399,16 +2641,20 @@ bobcat_status_t init_entry(
     if (st != BOBCAT_OK) {
         return st;
     }
+    const uint32_t min_looks = ((p->k == 128u) ? 8u : 4u) * (5u - p->rate);
+    if (policy->fa_bits < 24u || policy->odds_bits < 20u || policy->looks < min_looks) {
+        return BOBCAT_ERR_CALIBRATION;
+    }
     const size_t req_bytes = 512u + static_cast<size_t>(32u * p->k);
     if (state_storage.bytes < req_bytes) {
         return BOBCAT_ERR_WORKSPACE_TOO_SMALL;
     }
 
-    __builtin_memset(state_storage.data, 0, req_bytes);
+    memset(state_storage.data, 0, req_bytes);
     bobcat_vara_state_t *s = static_cast<bobcat_vara_state_t *>(state_storage.data);
     s->magic = kVaraStateMagic;
-    s->self_addr = reinterpret_cast<uintptr_t>(state_storage.data);
-    s->abi_version = BOBCAT_ABI_VERSION;
+    s->self_addr = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(state_storage.data));
+    s->abi_cookie = BOBCAT_ABI_VERSION;
     s->total_bytes = static_cast<uint32_t>(req_bytes);
     s->k = p->k;
     s->lift_index = lift;
@@ -2417,7 +2663,9 @@ bobcat_status_t init_entry(
     s->session = p->session;
     s->sequence = p->sequence;
     s->generation = 1u;
+    s->has_policy = 1u;
     s->ref_nonzero_all = 1u;
+    s->pinned_policy = *policy;
     *out = s;
     return BOBCAT_OK;
 }
@@ -2587,9 +2835,6 @@ bobcat_status_t control_encode_entry(
     if (round == nullptr || !is_aligned_ptr(round, alignof(bobcat_round_t)) || coded.data == nullptr) {
         return BOBCAT_ERR_INVALID_ARG;
     }
-    if (round->reserved != 0u) {
-        return BOBCAT_ERR_RESERVED_NONZERO;
-    }
     st = validate_workspace_span(workspace, 64u);
     if (st != BOBCAT_OK) {
         return st;
@@ -2637,7 +2882,7 @@ bobcat_status_t control_encode_entry(
 bobcat_status_t control_decode_entry(
     const bobcat_context_t *ctx, const bobcat_vara_hf_params_t *p,
     const bobcat_rx_t *rx, bobcat_rw_t workspace, bobcat_round_t *round,
-    bobcat_result_t *report) noexcept {
+    bobcat_soft_result_t *report) noexcept {
     const KernelTable *core_tbl = nullptr;
     bobcat_status_t st = validate_context(ctx, &core_tbl);
     if (st != BOBCAT_OK) {
@@ -2653,7 +2898,7 @@ bobcat_status_t control_decode_entry(
     }
     if (round == nullptr || report == nullptr ||
         !is_aligned_ptr(round, alignof(bobcat_round_t)) ||
-        !is_aligned_ptr(report, alignof(bobcat_result_t))) {
+        !is_aligned_ptr(report, alignof(bobcat_soft_result_t))) {
         return BOBCAT_ERR_INVALID_ARG;
     }
     st = validate_workspace_span(workspace, 64u);
@@ -2717,7 +2962,7 @@ bobcat_status_t control_decode_entry(
     }
     int64_t ref_lo = 0;
     bool has_nz_ref = false;
-    st = ingest_and_score_reference(*core_tbl, *rx, ws->ref_q8, ws->zero_ref_tmpl, &clamped, &ref_lo, &has_nz_ref);
+    st = ingest_and_score_reference(*core_tbl, rx->reference, rx->policy->llr_scale_q16, &clamped, &ref_lo, &has_nz_ref);
     if (st != BOBCAT_OK) {
         return st;
     }
@@ -2747,7 +2992,8 @@ bobcat_status_t control_decode_entry(
         run_wava_k9_proposals(ws, *vk, abs_sum_q8, &trials);
         iters = 4u;
         if (ws->num_proposals == 0u) {
-            return BOBCAT_ERR_UNCORRECTABLE;
+            return fail_vara_soft_diag(
+                workspace, true, BOBCAT_ERR_UNCORRECTABLE, nullptr, INT64_MAX, INT64_MAX, iters, trials);
         }
         const uint32_t enc_widths = verify::encode_rx_widths(*rx);
         const bobcat_status_t cst = evaluate_ctrl_complete_set(
@@ -2755,7 +3001,8 @@ bobcat_status_t control_decode_entry(
             *p, lift, *rx->policy, ref_lo, sync_ok, clamped, static_cast<uint32_t>(rx->reference.count),
             enc_widths, /*require_proposal=*/true, &vr, &win_idx, &best_dis, &second_dis);
         if (cst != BOBCAT_OK) {
-            return cst;
+            return fail_vara_soft_diag(
+                workspace, true, cst, &vr, best_dis, second_dis, iters, trials);
         }
     } else {
         ws->num_proposals = 0u;
@@ -2765,11 +3012,16 @@ bobcat_status_t control_decode_entry(
             *p, lift, *rx->policy, ref_lo, sync_ok, clamped, static_cast<uint32_t>(rx->reference.count),
             enc_widths, /*require_proposal=*/false, &vr, &win_idx, &best_dis, &second_dis);
         if (cst != BOBCAT_OK) {
-            return cst;
+            return fail_vara_soft_diag(
+                workspace, true, cst, &vr, best_dis, second_dis, iters, trials);
         }
         cst = verify_ebch128_winner_mrip_membership(ws, win_idx, &trials);
         if (cst != BOBCAT_OK) {
-            return cst;
+            bobcat_verify_result_t rej_vr = vr;
+            rej_vr.accepted = 0u;
+            rej_vr.winner = BOBCAT_NO_INDEX;
+            return fail_vara_soft_diag(
+                workspace, true, cst, &rej_vr, best_dis, second_dis, iters, trials);
         }
     }
 
@@ -2781,7 +3033,7 @@ bobcat_status_t control_decode_entry(
         }
     }
 
-    bobcat_result_t staged_rep{};
+    bobcat_soft_result_t staged_rep{};
     staged_rep.verify = vr;
     staged_rep.best_metric = best_dis;
     staged_rep.second_metric = second_dis;
@@ -2796,10 +3048,15 @@ bobcat_status_t control_decode_entry(
     const uint32_t ptag = kVaraVtcCtrlProfileTag ^ p->control;
     VerifiedTicket ticket{};
     if (!VerifiedTicket::issue(&ticket, &staged_rnd, sizeof(staged_rnd), ptag, 1u, vr)) {
-        return BOBCAT_ERR_REJECTED_UNVERIFIED;
+        return fail_vara_soft_diag(
+            workspace, true, BOBCAT_ERR_REJECTED_UNVERIFIED, &vr, best_dis, second_dis, iters, trials);
     }
-    return ticket.commit_soft(
+    st = ticket.commit_soft(
         { round, sizeof(*round) }, &staged_rnd, sizeof(staged_rnd), ptag, 1u, staged_rep, report);
+    if (st == BOBCAT_OK) {
+        clear_workspace_diag(workspace);
+    }
+    return st;
 }
 
 bobcat_status_t encode_entry(
@@ -2817,9 +3074,6 @@ bobcat_status_t encode_entry(
     if (round == nullptr || !is_aligned_ptr(round, alignof(bobcat_round_t)) ||
         data.data == nullptr || transmitted.data == nullptr) {
         return BOBCAT_ERR_INVALID_ARG;
-    }
-    if (round->reserved != 0u) {
-        return BOBCAT_ERR_RESERVED_NONZERO;
     }
     st = validate_workspace_span(workspace, 64u);
     if (st != BOBCAT_OK) {
@@ -2879,7 +3133,7 @@ bobcat_status_t encode_entry(
     }
 
     pack_h48_bytes(BOBCAT_HF_DATA, p->session, p->sequence, lift, p->rate, 0u, 0u, uk_bytes);
-    __builtin_memcpy(uk_bytes + 6u, data.data, req_data_bytes);
+    memcpy(uk_bytes + 6u, data.data, req_data_bytes);
     const uint32_t c32 = crc32c_msb(uk_bytes, p->k - 32u);
     const size_t c_off = 6u + req_data_bytes;
     uk_bytes[c_off + 0u] = static_cast<uint8_t>((c32 >> 24u) & 0xFFu);
@@ -2892,7 +3146,7 @@ bobcat_status_t encode_entry(
     }
     qc_encode_mother_bits(u_bits, p->k, par_by_row, p_serial);
 
-    __builtin_memset(staged_tx, 0, req_tx_bytes);
+    memset(staged_tx, 0, req_tx_bytes);
     uint32_t D[5];
     cumulative_parity_D(p->k, D);
     uint32_t out_pos = 0u;
@@ -2934,10 +3188,7 @@ bobcat_status_t combine_entry(
     if (!is_aligned_ptr(state, BOBCAT_WORKSPACE_ALIGN)) {
         return BOBCAT_ERR_UNALIGNED_WORKSPACE;
     }
-    if (round->reserved != 0u) {
-        return BOBCAT_ERR_RESERVED_NONZERO;
-    }
-    st = deferred::check_rx_ptr(rx);
+    st = deferred::check_rx_ptr(rx, /*allow_null_policy=*/true);
     if (st != BOBCAT_OK) {
         return st;
     }
@@ -2945,11 +3196,12 @@ bobcat_status_t combine_entry(
     if (st != BOBCAT_OK) {
         return st;
     }
+    const size_t rx_pol_bytes = (rx->policy != nullptr) ? sizeof(*rx->policy) : 0u;
     const SpanRef hdr_spans[6] = {
         { ctx, sizeof(*ctx), false },
         { round, sizeof(*round), false },
         { rx, sizeof(*rx), false },
-        { rx->policy, sizeof(*rx->policy), false },
+        { rx->policy, rx_pol_bytes, false },
         { state, sizeof(*state), true },
         { workspace.data, workspace.bytes, true }
     };
@@ -2964,12 +3216,12 @@ bobcat_status_t combine_entry(
     }
 
     uint64_t magic = 0ULL;
-    __builtin_memcpy(&magic, state, sizeof(magic));
-    if (magic != kVaraStateMagic || state->self_addr != reinterpret_cast<uintptr_t>(state)) {
+    memcpy(&magic, state, sizeof(magic));
+    if (magic != kVaraStateMagic ||
+        state->self_addr != static_cast<uint64_t>(reinterpret_cast<uintptr_t>(state)) ||
+        state->abi_cookie != BOBCAT_ABI_VERSION ||
+        state->has_policy == 0u) {
         return BOBCAT_ERR_BAD_STATE;
-    }
-    if (state->abi_version != BOBCAT_ABI_VERSION) {
-        return BOBCAT_ERR_ABI_MISMATCH;
     }
     const size_t expected_state_bytes = 512u + static_cast<size_t>(32u * state->k);
     if (state->total_bytes != expected_state_bytes) {
@@ -2980,7 +3232,7 @@ bobcat_status_t combine_entry(
         { ctx, sizeof(*ctx), false },
         { round, sizeof(*round), false },
         { rx, sizeof(*rx), false },
-        { rx->policy, sizeof(*rx->policy), false },
+        { rx->policy, rx_pol_bytes, false },
         { rx->data.data, rx->data.count * (rx->data.width == 16u ? 2u : 1u), false },
         { rx->reference.data, rx->reference.count * (rx->reference.width == 16u ? 2u : 1u), false },
         { state, expected_state_bytes, true },
@@ -3029,12 +3281,13 @@ bobcat_status_t combine_entry(
         return BOBCAT_ERR_INVALID_ARG;
     }
 
+    const bobcat_verify_policy_t &eff_pol = state->pinned_policy;
     const uint32_t min_looks = ((state->k == 128u) ? 8u : 4u) * (5u - state->rate);
-    if (rx->policy->fa_bits < 24u || rx->policy->odds_bits < 20u || rx->policy->looks < min_looks) {
+    if (eff_pol.fa_bits < 24u || eff_pol.odds_bits < 20u || eff_pol.looks < min_looks) {
         return BOBCAT_ERR_CALIBRATION;
     }
-    if (state->has_policy != 0u &&
-        __builtin_memcmp(&state->pinned_policy, rx->policy, sizeof(bobcat_verify_policy_t)) != 0) {
+    if (rx->policy != nullptr &&
+        memcmp(&state->pinned_policy, rx->policy, sizeof(bobcat_verify_policy_t)) != 0) {
         return BOBCAT_ERR_CALIBRATION;
     }
 
@@ -3043,28 +3296,26 @@ bobcat_status_t combine_entry(
         return BOBCAT_ERR_INTERNAL;
     }
     int16_t *rx_q8 = arena.alloc_array<int16_t>(exp_tx_bits);
-    int16_t *ref_q8 = arena.alloc_array<int16_t>(256u);
-    uint8_t *zero_tmpl = arena.alloc_array<uint8_t>(packed_bit_bytes(exp_tx_bits) + 32u);
     uint32_t *m_coords = arena.alloc_array<uint32_t>(exp_tx_bits);
-    if (m_coords == nullptr) {
+    if (rx_q8 == nullptr || m_coords == nullptr) {
         return BOBCAT_ERR_WORKSPACE_TOO_SMALL;
     }
 
     uint32_t clamped = 0u;
-    st = verify::ingest_llr_span_q8(*core_tbl, rx->data, rx->policy->llr_scale_q16, rx_q8, &clamped);
+    st = verify::ingest_llr_span_q8(*core_tbl, rx->data, eff_pol.llr_scale_q16, rx_q8, &clamped);
     if (st != BOBCAT_OK) {
         return st;
     }
     int64_t round_ref_lo = 0;
     bool round_has_nz_ref = false;
-    st = ingest_and_score_reference(*core_tbl, *rx, ref_q8, zero_tmpl, &clamped, &round_ref_lo, &round_has_nz_ref);
+    st = ingest_and_score_reference(
+        *core_tbl, rx->reference, eff_pol.llr_scale_q16, &clamped, &round_ref_lo, &round_has_nz_ref);
     if (st != BOBCAT_OK) {
         return st;
     }
 
-    __builtin_memset(zero_tmpl, 0, packed_bit_bytes(exp_tx_bits));
     int64_t z_lo = 0, z_hi = 0, z_dis_neg_q8 = 0;
-    verify::score_template_q8(*core_tbl, rx_q8, zero_tmpl, exp_tx_bits, 0u, &z_lo, &z_hi, &z_dis_neg_q8);
+    verify::score_template_q8(*core_tbl, rx_q8, nullptr, exp_tx_bits, 0u, &z_lo, &z_hi, &z_dis_neg_q8);
     const int64_t round_common_lo = z_lo + z_dis_neg_q8 * int64_t{256};
     const int64_t round_common_hi = z_hi + z_dis_neg_q8 * int64_t{256};
     int64_t round_abs_q8 = 0;
@@ -3113,10 +3364,7 @@ bobcat_status_t combine_entry(
         }
     }
 
-    if (state->has_policy == 0u) {
-        state->pinned_policy = *rx->policy;
-        state->has_policy = 1u;
-    }
+
     for (uint32_t i = 0u; i < exp_tx_bits; ++i) {
         const uint32_t mc = m_coords[i];
         sums[mc] += static_cast<int32_t>(rx_q8[i]);
@@ -3148,14 +3396,14 @@ bobcat_status_t combine_entry(
 
 bobcat_status_t decode_entry(
     const bobcat_context_t *ctx, const bobcat_vara_state_t *state,
-    bobcat_rw_t workspace, bobcat_rw_t data, bobcat_result_t *report) noexcept {
+    bobcat_rw_t workspace, bobcat_rw_t data, bobcat_soft_result_t *report) noexcept {
     const KernelTable *core_tbl = nullptr;
     bobcat_status_t st = validate_context(ctx, &core_tbl);
     if (st != BOBCAT_OK) {
         return st;
     }
     if (state == nullptr || data.data == nullptr || report == nullptr ||
-        !is_aligned_ptr(report, alignof(bobcat_result_t))) {
+        !is_aligned_ptr(report, alignof(bobcat_soft_result_t))) {
         return BOBCAT_ERR_INVALID_ARG;
     }
     if (!is_aligned_ptr(state, BOBCAT_WORKSPACE_ALIGN)) {
@@ -3178,15 +3426,13 @@ bobcat_status_t decode_entry(
     }
 
     uint64_t magic = 0ULL;
-    __builtin_memcpy(&magic, state, sizeof(magic));
+    memcpy(&magic, state, sizeof(magic));
     if (magic != kVaraStateMagic) {
         return (workspace.bytes == 512u) ? BOBCAT_ERR_UNSUPPORTED_PROFILE : BOBCAT_ERR_BAD_STATE;
     }
-    if (state->self_addr != reinterpret_cast<uintptr_t>(state)) {
+    if (state->self_addr != static_cast<uint64_t>(reinterpret_cast<uintptr_t>(state)) ||
+        state->abi_cookie != BOBCAT_ABI_VERSION) {
         return BOBCAT_ERR_BAD_STATE;
-    }
-    if (state->abi_version != BOBCAT_ABI_VERSION) {
-        return BOBCAT_ERR_ABI_MISMATCH;
     }
     uint32_t lift = 0u;
     if (!lift_index_for_k(state->k, &lift) || state->lift_index != lift || state->rate > BOBCAT_RATE_1_4) {
@@ -3253,15 +3499,13 @@ bobcat_status_t ack_entry(
     }
 
     uint64_t magic = 0ULL;
-    __builtin_memcpy(&magic, state, sizeof(magic));
+    memcpy(&magic, state, sizeof(magic));
     if (magic != kVaraStateMagic) {
         return (workspace.bytes == 512u) ? BOBCAT_ERR_UNSUPPORTED_PROFILE : BOBCAT_ERR_BAD_STATE;
     }
-    if (state->self_addr != reinterpret_cast<uintptr_t>(state)) {
+    if (state->self_addr != static_cast<uint64_t>(reinterpret_cast<uintptr_t>(state)) ||
+        state->abi_cookie != BOBCAT_ABI_VERSION) {
         return BOBCAT_ERR_BAD_STATE;
-    }
-    if (state->abi_version != BOBCAT_ABI_VERSION) {
-        return BOBCAT_ERR_ABI_MISMATCH;
     }
     uint32_t lift = 0u;
     if (!lift_index_for_k(state->k, &lift) || state->lift_index != lift || state->rate > BOBCAT_RATE_1_4 ||
@@ -3298,10 +3542,10 @@ bobcat_status_t ack_entry(
     }
 
     uint8_t staged_payload[256] = {};
-    bobcat_result_t staged_rep{};
+    bobcat_soft_result_t staged_rep{};
     const VaraKernelTable *vk = resolve_vara_kernels(ctx->active_isa);
     st = run_bulk_decode_internal(
-        *core_tbl, *vk, *state, workspace, { staged_payload, req_payload_bytes }, &staged_rep);
+        *core_tbl, *vk, *state, workspace, { staged_payload, req_payload_bytes }, &staged_rep, /*stage_diag=*/false);
     if (st != BOBCAT_OK) {
         return st;
     }
@@ -3323,6 +3567,155 @@ bobcat_status_t ack_entry(
     encode_control_128(state->control, c64_ack, ack16);
     commit_bytes_exact(coded, ack16, 16u);
     return BOBCAT_OK;
+}
+
+bobcat_status_t single_round_decode_planned(
+    const bobcat_context_t *ctx,
+    const bobcat_vara_hf_params_t *p,
+    const bobcat_rx_t *rx,
+    bobcat_rw_t workspace,
+    bobcat_rw_t data,
+    bobcat_soft_result_t *report) noexcept {
+    const KernelTable *core_tbl = nullptr;
+    bobcat_status_t st = validate_context(ctx, &core_tbl);
+    if (st != BOBCAT_OK) {
+        return st;
+    }
+    st = deferred::check_hdr_res1(p);
+    if (st != BOBCAT_OK) {
+        return st;
+    }
+    st = deferred::check_rx_ptr(rx);
+    if (st != BOBCAT_OK) {
+        return st;
+    }
+    if (data.data == nullptr || report == nullptr ||
+        !is_aligned_ptr(report, alignof(bobcat_soft_result_t))) {
+        return BOBCAT_ERR_INVALID_ARG;
+    }
+    st = validate_workspace_span(workspace, kVaraWorkspaceBytes);
+    if (st != BOBCAT_OK) {
+        return st;
+    }
+
+    uint32_t lift = 0u;
+    st = validate_vara_params_profile(p, &lift);
+    if (st != BOBCAT_OK) {
+        return st;
+    }
+    const uint32_t exp_tx_bits = rv_transmitted_bits(p->k, p->rate, 0u);
+    if (rx->data.count != exp_tx_bits) {
+        return BOBCAT_ERR_INVALID_ARG;
+    }
+    const size_t req_data_bytes = static_cast<size_t>((p->k - 80u) >> 3u);
+
+    const SpanRef spans[9] = {
+        { ctx, sizeof(*ctx), false },
+        { p, sizeof(*p), false },
+        { rx, sizeof(*rx), false },
+        { rx->policy, sizeof(*rx->policy), false },
+        { rx->data.data, rx->data.count * (rx->data.width == 16u ? 2u : 1u), false },
+        { rx->reference.data, rx->reference.count * (rx->reference.width == 16u ? 2u : 1u), false },
+        { workspace.data, workspace.bytes, true },
+        { data.data, data.bytes, true },
+        { report, sizeof(*report), true }
+    };
+    st = check_no_writable_overlaps(spans, 9u);
+    if (st != BOBCAT_OK) {
+        return st;
+    }
+    if (data.bytes < req_data_bytes) {
+        return BOBCAT_ERR_BUFFER_TOO_SMALL;
+    }
+    const uint32_t min_looks = ((p->k == 128u) ? 8u : 4u) * (5u - p->rate);
+    if (rx->policy->fa_bits < 24u || rx->policy->odds_bits < 20u || rx->policy->looks < min_looks) {
+        return BOBCAT_ERR_CALIBRATION;
+    }
+
+    ArenaCursor arena{};
+    if (!ArenaCursor::init(&arena, workspace)) {
+        return BOBCAT_ERR_INTERNAL;
+    }
+    const size_t req_state_bytes = 512u + static_cast<size_t>(32u * p->k);
+    uint8_t *state_mem = arena.alloc_array<uint8_t>(req_state_bytes);
+    if (state_mem == nullptr) {
+        return BOBCAT_ERR_WORKSPACE_TOO_SMALL;
+    }
+    memset(state_mem, 0, req_state_bytes);
+    bobcat_vara_state_t *s = reinterpret_cast<bobcat_vara_state_t *>(state_mem);
+    s->magic = kVaraStateMagic;
+    s->self_addr = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(state_mem));
+    s->abi_cookie = BOBCAT_ABI_VERSION;
+    s->total_bytes = static_cast<uint32_t>(req_state_bytes);
+    s->k = p->k;
+    s->lift_index = lift;
+    s->rate = p->rate;
+    s->control = p->control;
+    s->session = p->session;
+    s->sequence = p->sequence;
+    s->generation = 2u;
+    s->has_policy = 1u;
+    s->ref_nonzero_all = 1u;
+    s->pinned_policy = *rx->policy;
+
+    const size_t rx_mark = arena.mark();
+    int16_t *rx_q8 = arena.alloc_array<int16_t>(exp_tx_bits);
+    if (rx_q8 == nullptr) {
+        return BOBCAT_ERR_WORKSPACE_TOO_SMALL;
+    }
+    uint32_t clamped = 0u;
+    st = verify::ingest_llr_span_q8(*core_tbl, rx->data, rx->policy->llr_scale_q16, rx_q8, &clamped);
+    if (st != BOBCAT_OK) {
+        return st;
+    }
+    int64_t round_ref_lo = 0;
+    bool round_has_nz_ref = false;
+    st = ingest_and_score_reference(
+        *core_tbl, rx->reference, rx->policy->llr_scale_q16, &clamped, &round_ref_lo, &round_has_nz_ref);
+    if (st != BOBCAT_OK) {
+        return st;
+    }
+    int64_t z_lo = 0, z_hi = 0, z_dis_neg_q8 = 0;
+    verify::score_template_q8(*core_tbl, rx_q8, nullptr, exp_tx_bits, 0u, &z_lo, &z_hi, &z_dis_neg_q8);
+    int64_t round_abs_q8 = 0;
+    for (uint32_t i = 0u; i < exp_tx_bits; ++i) {
+        const int32_t v = static_cast<int32_t>(rx_q8[i]);
+        round_abs_q8 += (v < 0) ? -v : v;
+    }
+    uint32_t D[5];
+    cumulative_parity_D(p->k, D);
+    int32_t *sums = state_llr_sums_mut(s);
+    uint32_t *visits = state_visit_counts_mut(s);
+    for (uint32_t i = 0u; i < exp_tx_bits; ++i) {
+        sums[i] = static_cast<int32_t>(rx_q8[i]);
+        visits[i] = 1u;
+    }
+    arena.rewind(rx_mark);
+
+    s->common_lo_sum_q16 = z_lo + z_dis_neg_q8 * int64_t{256};
+    s->common_hi_sum_q16 = z_hi + z_dis_neg_q8 * int64_t{256};
+    s->abs_llr_sum_q8 = round_abs_q8;
+    s->ref_lo_sum_q16 = round_ref_lo;
+    if (rx->reference.count == 0u || !round_has_nz_ref) {
+        s->ref_nonzero_all = 0u;
+    }
+    s->ref_total_obs = static_cast<uint32_t>(rx->reference.count);
+    if (clamped != 0u) {
+        s->clamped_any = 1u;
+    }
+    if (rx->data.width != 16u || (rx->reference.count > 0u && rx->reference.width != 16u)) {
+        s->non_q8_any = 1u;
+    }
+    s->max_parity_len = D[p->rate];
+    s->total_obs_count = exp_tx_bits;
+    s->last_rv = 0u;
+    s->last_repeat = 0u;
+    s->seen_mask = 1u;
+    s->combine_count = 1u;
+
+    const VaraKernelTable *vk = resolve_vara_kernels(ctx->active_isa);
+    return run_bulk_decode_internal(
+        *core_tbl, *vk, *s, workspace, data, report, /*stage_diag=*/true, &arena);
 }
 
 } // namespace bobcat::vara_hf

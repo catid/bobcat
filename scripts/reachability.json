@@ -305,8 +305,7 @@
       "milestone": "M2",
       "module": "viterbi",
       "public_roots": [
-        "bobcat_viterbi_wava_decode",
-        "bobcat_viterbi_wava_decode_ccsds"
+        "bobcat_viterbi_wava_decode"
       ],
       "slot": "conv_acs_forward",
       "table": "ViterbiKernelTable",
@@ -351,7 +350,7 @@
       "milestone": "M2",
       "module": "viterbi",
       "public_roots": [
-        "bobcat_viterbi_wava_decode_ccsds"
+        "bobcat_viterbi_wava_decode"
       ],
       "slot": "ccsds_dual_xform",
       "table": "ViterbiKernelTable",
@@ -381,8 +380,7 @@
       "milestone": "M2",
       "module": "viterbi",
       "public_roots": [
-        "bobcat_viterbi_wava_decode",
-        "bobcat_viterbi_wava_decode_ccsds"
+        "bobcat_viterbi_wava_decode"
       ],
       "slot": "build_step_bm4_unp",
       "table": "ViterbiKernelTable",

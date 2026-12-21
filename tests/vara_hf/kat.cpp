@@ -114,16 +114,14 @@ static void *thread_worker(void *arg_ptr) {
     ta->rc = 1;
 
     bobcat_context_t ctx{};
-    if (bobcat_context_init(&ctx, sizeof(ctx), BOBCAT_ISA_AUTO, 0u) != BOBCAT_OK) return nullptr;
+    if (bobcat_context_init(&ctx, BOBCAT_ISA_AUTO, 0u) != BOBCAT_OK) return nullptr;
 
     bobcat_verify_policy_t pol{};
-    if (bobcat_verify_policy_init(&pol, sizeof(pol)) != BOBCAT_OK) return nullptr;
+    if (bobcat_verify_policy_init(&pol) != BOBCAT_OK) return nullptr;
     pol.fa_bits = 24u;
     pol.odds_bits = 20u;
     pol.looks = 12u;
     bobcat_vara_hf_params_t p{};
-    p.struct_bytes = sizeof(p);
-    p.abi_version = BOBCAT_ABI_VERSION;
     p.k = 256u;
     p.rate = BOBCAT_RATE_1_2;
     if ((ta->tid & 1u) != 0u) {
@@ -171,21 +169,21 @@ static void *thread_worker(void *arg_ptr) {
     }
 
     bobcat_vara_state_t *state = nullptr;
-    if (bobcat_vara_hf_init(&ctx, &p, { st_mem, st_sz }, &state) != BOBCAT_OK) {
+    if (bobcat_vara_hf_init(&ctx, &p, &pol, { st_mem, st_sz }, &state) != BOBCAT_OK) {
         free(st_mem); free(ws_mem); return nullptr;
     }
 
     bobcat_rx_t rx{};
     rx.policy = &pol;
-    rx.data = { data_llrs, 512u, 16u, 0u };
-    rx.reference = { ref_llrs, 128u, 16u, 0u };
+    rx.data = { data_llrs, 512u, 16u };
+    rx.reference = { ref_llrs, 128u, 16u };
 
     if (bobcat_vara_hf_combine(&ctx, state, &rnd, &rx, { ws_mem, ws_sz }) != BOBCAT_OK) {
         free(st_mem); free(ws_mem); return nullptr;
     }
 
     uint8_t dec_pay[22] = {};
-    bobcat_result_t rep{};
+    bobcat_soft_result_t rep{};
     if (bobcat_vara_hf_decode(&ctx, state, { ws_mem, ws_sz }, { dec_pay, 22u }, &rep) != BOBCAT_OK ||
         memcmp(dec_pay, payload, 22u) != 0) {
         free(st_mem); free(ws_mem); return nullptr;
@@ -206,10 +204,10 @@ static void *thread_worker(void *arg_ptr) {
 
 int main() {
     bobcat_context_t ctx{};
-    CHECK(bobcat_context_init(&ctx, sizeof(ctx), BOBCAT_ISA_AUTO, 0u) == BOBCAT_OK);
+    CHECK(bobcat_context_init(&ctx, BOBCAT_ISA_AUTO, 0u) == BOBCAT_OK);
 
     bobcat_verify_policy_t pol{};
-    CHECK(bobcat_verify_policy_init(&pol, sizeof(pol)) == BOBCAT_OK);
+    CHECK(bobcat_verify_policy_init(&pol) == BOBCAT_OK);
     pol.fa_bits = 24u;
     pol.odds_bits = 20u;
     pol.looks = 40u;
@@ -221,8 +219,6 @@ int main() {
     // 1. Exact Section 3.7 KATs: session=0x1234, sequence=0x5678, k=128, q=0, zero 6-byte payload
     {
         bobcat_vara_hf_params_t p{};
-        p.struct_bytes = sizeof(p);
-        p.abi_version = BOBCAT_ABI_VERSION;
         p.k = 128u;
         p.rate = BOBCAT_RATE_7_8;
         p.control = BOBCAT_CONTROL_WAVA;
@@ -234,7 +230,7 @@ int main() {
         CHECK(bobcat_vara_hf_state_bytes(&p, &q_st) == BOBCAT_OK && q_st == 512u + 32u * 128u);
 
         // Fail 1 byte short on workspace!
-        bobcat_round_t rnd0 = { BOBCAT_HF_DATA, 0u, 0u, 0u, 0x1234u, 0x5678u, 128u, BOBCAT_RATE_7_8 };
+        bobcat_round_t rnd0 = { BOBCAT_HF_DATA, 0u, 0u, 0x1234u, 0x5678u, 128u, BOBCAT_RATE_7_8 };
         uint8_t coded_ctrl[16] = {};
         CHECK(bobcat_vara_hf_control_encode(&ctx, &p, &rnd0, { ws_mem, 2097151u }, { coded_ctrl, 16u }) == BOBCAT_ERR_WORKSPACE_TOO_SMALL);
         CHECK(bobcat_vara_hf_control_encode(&ctx, &p, &rnd0, ws, { coded_ctrl, 16u }) == BOBCAT_OK);
@@ -260,7 +256,7 @@ int main() {
         CHECK(memcmp(rv0_tx, kExpRv0, 19u) == 0);
         CHECK(rv0_tx[19] == 0xEEu); // Trailing byte preservation!
 
-        bobcat_round_t rnd1 = { BOBCAT_HF_DATA, 1u, 0u, 0u, 0x1234u, 0x5678u, 128u, BOBCAT_RATE_7_8 };
+        bobcat_round_t rnd1 = { BOBCAT_HF_DATA, 1u, 0u, 0x1234u, 0x5678u, 128u, BOBCAT_RATE_7_8 };
         uint8_t rv1_tx[7] = {};
         CHECK(bobcat_vara_hf_encode(&ctx, &p, &rnd1, { zero6, 6u }, ws, { rv1_tx, 7u }) == BOBCAT_OK);
         static const uint8_t kExpRv1[7] = { 0x41, 0x23, 0x45, 0x67, 0x8f, 0x08, 0x15 };
@@ -270,11 +266,11 @@ int main() {
         void *st_mem = nullptr;
         CHECK(posix_memalign(&st_mem, 64u, q_st) == 0);
         bobcat_vara_state_t *st = nullptr;
-        CHECK(bobcat_vara_hf_init(&ctx, &p, { st_mem, q_st }, &st) == BOBCAT_OK);
+        CHECK(bobcat_vara_hf_init(&ctx, &p, &pol, { st_mem, q_st }, &st) == BOBCAT_OK);
 
         // Empty state returns BOBCAT_ERR_NEED_MORE
         uint8_t dec6[6] = { 1, 2, 3, 4, 5, 6 };
-        bobcat_result_t rep{};
+        bobcat_soft_result_t rep{};
         CHECK(bobcat_vara_hf_decode(&ctx, st, ws, { dec6, 6u }, &rep) == BOBCAT_ERR_NEED_MORE);
         CHECK(dec6[0] == 1u);
 
@@ -283,8 +279,8 @@ int main() {
         bits_to_llrs_i16(rv1_tx, 56u, 2048, rv1_llrs);
         for (uint32_t i = 0u; i < 128u; ++i) ref_llrs[i] = 2048;
 
-        bobcat_rx_t rx0 = { &pol, { rv0_llrs, 147u, 16u, 0u }, { ref_llrs, 128u, 16u, 0u } };
-        bobcat_rx_t rx1 = { &pol, { rv1_llrs, 56u, 16u, 0u }, { ref_llrs, 128u, 16u, 0u } };
+        bobcat_rx_t rx0 = { &pol, { rv0_llrs, 147u, 16u }, { ref_llrs, 128u, 16u } };
+        bobcat_rx_t rx1 = { &pol, { rv1_llrs, 56u, 16u }, { ref_llrs, 128u, 16u } };
 
         // Out-of-order RV1 before RV0 -> BAD_STATE with 0 mutation!
         uint8_t snap0[4608];
@@ -313,7 +309,7 @@ int main() {
         void *ro_state_map = mmap(nullptr, map_sz, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         CHECK(ro_state_map != MAP_FAILED);
         bobcat_vara_state_t *ro_st = nullptr;
-        CHECK(bobcat_vara_hf_init(&ctx, &p, { ro_state_map, q_st }, &ro_st) == BOBCAT_OK);
+        CHECK(bobcat_vara_hf_init(&ctx, &p, rx0.policy, { ro_state_map, q_st }, &ro_st) == BOBCAT_OK);
         CHECK(bobcat_vara_hf_combine(&ctx, ro_st, &rnd0, &rx0, ws) == BOBCAT_OK);
         CHECK(bobcat_vara_hf_combine(&ctx, ro_st, &rnd1, &rx1, ws) == BOBCAT_OK);
         CHECK(mprotect(ro_state_map, map_sz, PROT_READ) == 0);
@@ -339,9 +335,9 @@ int main() {
         // Decode that ACK via control_decode!
         int16_t ack_llrs[128];
         bits_to_llrs_i16(ack16, 128u, 2048, ack_llrs);
-        bobcat_rx_t rx_ack = { &pol, { ack_llrs, 128u, 16u, 0u }, { ref_llrs, 128u, 16u, 0u } };
+        bobcat_rx_t rx_ack = { &pol, { ack_llrs, 128u, 16u }, { ref_llrs, 128u, 16u } };
         bobcat_round_t dec_rnd{};
-        bobcat_result_t ctrl_rep{};
+        bobcat_soft_result_t ctrl_rep{};
         CHECK(bobcat_vara_hf_control_decode(&ctx, &p, &rx_ack, ws, &dec_rnd, &ctrl_rep) == BOBCAT_OK);
         CHECK(dec_rnd.kind == BOBCAT_HF_ACK && dec_rnd.rv == 1u && dec_rnd.repeat == 0u);
         CHECK(dec_rnd.session == 0x1234u && dec_rnd.sequence == 0x5678u);
@@ -356,7 +352,7 @@ int main() {
         for (uint32_t fi = 0u; fi < 6u; ++fi) {
             ebch_llrs[flip_pos[fi]] = (ebch_llrs[flip_pos[fi]] > 0) ? -80 : 80; // weak inverted bits -> triggers OSD-3 rescue
         }
-        bobcat_rx_t rx_ebch = { &pol, { ebch_llrs, 128u, 16u, 0u }, { ref_llrs, 128u, 16u, 0u } };
+        bobcat_rx_t rx_ebch = { &pol, { ebch_llrs, 128u, 16u }, { ref_llrs, 128u, 16u } };
         memset(&dec_rnd, 0, sizeof(dec_rnd));
         CHECK(bobcat_vara_hf_control_decode(&ctx, &p, &rx_ebch, ws, &dec_rnd, &ctrl_rep) == BOBCAT_OK);
         CHECK(dec_rnd.kind == BOBCAT_HF_DATA && dec_rnd.rv == 1u && dec_rnd.repeat == 0u);
@@ -384,8 +380,6 @@ int main() {
             // Wait: in U_k, H48 has starting_rate = q! In Section 3.7 KAT, q=0!
             // With q=0: RV0 transmits U_k || P[0:D[0]], RV1..RV4 transmit systematic quarter + P[D[j-1]:D[j]]!
             bobcat_vara_hf_params_t p{};
-            p.struct_bytes = sizeof(p);
-            p.abi_version = BOBCAT_ABI_VERSION;
             p.k = k;
             p.rate = BOBCAT_RATE_7_8; // q = 0
             p.control = BOBCAT_CONTROL_WAVA;
@@ -403,7 +397,7 @@ int main() {
 
             uint8_t rv_buf[1024];
             for (uint32_t rv = 0u; rv < 5u; ++rv) {
-                bobcat_round_t rnd = { BOBCAT_HF_DATA, rv, 0u, 0u, 0x1234u, 0x5678u, k, BOBCAT_RATE_7_8 };
+                bobcat_round_t rnd = { BOBCAT_HF_DATA, rv, 0u, 0x1234u, 0x5678u, k, BOBCAT_RATE_7_8 };
                 memset(rv_buf, 0, sizeof(rv_buf));
                 CHECK(bobcat_vara_hf_encode(&ctx, &p, &rnd, { zero_pay, (k - 80u) >> 3u }, ws, { rv_buf, sizeof(rv_buf) }) == BOBCAT_OK);
                 if (rv == 0u) {
@@ -441,8 +435,6 @@ int main() {
     // 4. Rank 4 (unperformed BOBCAT_CHECK_PARITY rejected) & Rank 9 (odd/even finite-sample QRN pilot counts)
     {
         bobcat_vara_hf_params_t vp{};
-        vp.struct_bytes = sizeof(vp);
-        vp.abi_version = BOBCAT_ABI_VERSION;
         vp.k = 256u;
         vp.rate = BOBCAT_RATE_1_2;
         vp.control = BOBCAT_CONTROL_WAVA;
@@ -456,7 +448,7 @@ int main() {
 
         uint8_t pay[22];
         for (uint32_t i = 0u; i < 22u; ++i) pay[i] = static_cast<uint8_t>(0x30u + i);
-        bobcat_round_t rnd = { BOBCAT_HF_DATA, 0u, 0u, 0u, vp.session, vp.sequence, vp.k, vp.rate };
+        bobcat_round_t rnd = { BOBCAT_HF_DATA, 0u, 0u, vp.session, vp.sequence, vp.k, vp.rate };
         uint8_t tx[64] = {};
         CHECK(bobcat_vara_hf_encode(&ctx, &vp, &rnd, { pay, 22u }, ws, { tx, sizeof(tx) }) == BOBCAT_OK);
 
@@ -468,24 +460,23 @@ int main() {
         bobcat_verify_policy_t pol_bad = pol;
         pol_bad.required_checks |= BOBCAT_CHECK_PARITY;
         bobcat_vara_state_t *st_bad = nullptr;
-        CHECK(bobcat_vara_hf_init(&ctx, &vp, { st_mem, st_sz }, &st_bad) == BOBCAT_OK);
-        bobcat_rx_t rx_bad = { &pol_bad, { dllrs, 512u, 16u, 0u }, { rllrs, 64u, 16u, 0u } };
+        CHECK(bobcat_vara_hf_init(&ctx, &vp, &pol_bad, { st_mem, st_sz }, &st_bad) == BOBCAT_OK);
+        bobcat_rx_t rx_bad = { &pol_bad, { dllrs, 512u, 16u }, { rllrs, 64u, 16u } };
         CHECK(bobcat_vara_hf_combine(&ctx, st_bad, &rnd, &rx_bad, ws) == BOBCAT_OK);
         uint8_t guard[22];
         memset(guard, 0xEE, sizeof(guard));
-        bobcat_result_t rep{};
+        bobcat_soft_result_t rep{};
         CHECK(bobcat_vara_hf_decode(&ctx, st_bad, ws, { guard, 22u }, &rep) == BOBCAT_ERR_REJECTED_UNVERIFIED);
         for (int i = 0; i < 22; ++i) CHECK(guard[i] == 0xEEu);
 
         // Test odd & even pilot counts P in {5, 6, 9, 16, 31, 64} with positive channel policy (Rank 9 QRN P-table)
         const uint32_t kPilots[6] = { 5u, 6u, 9u, 16u, 31u, 64u };
         bobcat_verify_policy_t pol_qrn = pol;
-        pol_qrn.sigma2_q20 = (1u << 19u);
         pol_qrn.es_n0_q20  = (1u << 20u);
         for (uint32_t pi = 0u; pi < 6u; ++pi) {
             bobcat_vara_state_t *st_q = nullptr;
-            CHECK(bobcat_vara_hf_init(&ctx, &vp, { st_mem, st_sz }, &st_q) == BOBCAT_OK);
-            bobcat_rx_t rx_q = { &pol_qrn, { dllrs, 512u, 16u, 0u }, { rllrs, kPilots[pi], 16u, 0u } };
+            CHECK(bobcat_vara_hf_init(&ctx, &vp, &pol_qrn, { st_mem, st_sz }, &st_q) == BOBCAT_OK);
+            bobcat_rx_t rx_q = { &pol_qrn, { dllrs, 512u, 16u }, { rllrs, kPilots[pi], 16u } };
             // For small P=5..9 at +3200 LLR, NP needs >= fa_bits; use MODEL_SIGN (pol_qrn default) so data+ref >> 24 bits!
             CHECK(bobcat_vara_hf_combine(&ctx, st_q, &rnd, &rx_q, ws) == BOBCAT_OK);
             uint8_t dec_q[22] = {};
@@ -498,7 +489,7 @@ int main() {
         //     with BOBCAT_ERR_REJECTED_UNVERIFIED (accepted=0, calibrated=0) and accept rx_ref=128!
         {
             bobcat_verify_policy_t pol_ctrl{};
-            CHECK(bobcat_verify_policy_init(&pol_ctrl, sizeof(pol_ctrl)) == BOBCAT_OK);
+            CHECK(bobcat_verify_policy_init(&pol_ctrl) == BOBCAT_OK);
             pol_ctrl.model = BOBCAT_MODEL_SIGN;
             pol_ctrl.tail_mode = BOBCAT_TAIL_CELL;
             pol_ctrl.fa_bits = 24u;
@@ -516,15 +507,15 @@ int main() {
 
             bobcat_round_t out_rnd{};
             memset(&out_rnd, 0xCC, sizeof(out_rnd));
-            bobcat_result_t crep{};
-            bobcat_rx_t crx1{ &pol_ctrl, { ctrl_llrs, 128u, 16u, 0u }, { ref128, 1u, 16u, 0u } };
+            bobcat_soft_result_t crep{};
+            bobcat_rx_t crx1{ &pol_ctrl, { ctrl_llrs, 128u, 16u }, { ref128, 1u, 16u } };
             CHECK(bobcat_vara_hf_control_decode(&ctx, &vp, &crx1, ws, &out_rnd, &crep) == BOBCAT_ERR_REJECTED_UNVERIFIED);
-            bobcat_rx_t crx31{ &pol_ctrl, { ctrl_llrs, 128u, 16u, 0u }, { ref128, 31u, 16u, 0u } };
+            bobcat_rx_t crx31{ &pol_ctrl, { ctrl_llrs, 128u, 16u }, { ref128, 31u, 16u } };
             CHECK(bobcat_vara_hf_control_decode(&ctx, &vp, &crx31, ws, &out_rnd, &crep) == BOBCAT_ERR_REJECTED_UNVERIFIED);
-            bobcat_rx_t crx127{ &pol_ctrl, { ctrl_llrs, 128u, 16u, 0u }, { ref128, 127u, 16u, 0u } };
+            bobcat_rx_t crx127{ &pol_ctrl, { ctrl_llrs, 128u, 16u }, { ref128, 127u, 16u } };
             CHECK(bobcat_vara_hf_control_decode(&ctx, &vp, &crx127, ws, &out_rnd, &crep) == BOBCAT_ERR_REJECTED_UNVERIFIED);
 
-            bobcat_rx_t crx128{ &pol_ctrl, { ctrl_llrs, 128u, 16u, 0u }, { ref128, 128u, 16u, 0u } };
+            bobcat_rx_t crx128{ &pol_ctrl, { ctrl_llrs, 128u, 16u }, { ref128, 128u, 16u } };
             CHECK(bobcat_vara_hf_control_decode(&ctx, &vp, &crx128, ws, &out_rnd, &crep) == BOBCAT_OK);
             CHECK(crep.verify.accepted == 1u && (crep.verify.flags & BOBCAT_V_CALIBRATED) != 0u);
 
@@ -544,14 +535,14 @@ int main() {
                     bobcat_vara_hf_params_t vpr = vp;
                     vpr.control = ctrl_alg;
                     vpr.rate = kCtrlRates[ri];
-                    bobcat_round_t rr{ BOBCAT_HF_DATA, 0u, 0u, 0u, vpr.session, vpr.sequence, vpr.k, vpr.rate };
+                    bobcat_round_t rr{ BOBCAT_HF_DATA, 0u, 0u, vpr.session, vpr.sequence, vpr.k, vpr.rate };
                     uint8_t cw16[16]{};
                     CHECK(bobcat_vara_hf_control_encode(&ctx, &vpr, &rr, ws, { cw16, 16u }) == BOBCAT_OK);
                     int16_t cl128[128];
                     bits_to_llrs_i16(cw16, 128u, 4608, cl128);
-                    bobcat_rx_t rx_ok{ &pr, { cl128, 128u, 16u, 0u }, { ref128, 128u, 16u, 0u } };
+                    bobcat_rx_t rx_ok{ &pr, { cl128, 128u, 16u }, { ref128, 128u, 16u } };
                     bobcat_round_t dec_ok{};
-                    bobcat_result_t rep_ok{};
+                    bobcat_soft_result_t rep_ok{};
                     CHECK(bobcat_vara_hf_control_decode(&ctx, &vpr, &rx_ok, ws, &dec_ok, &rep_ok) == BOBCAT_OK);
                     CHECK(rep_ok.verify.accepted == 1u && (rep_ok.verify.flags & BOBCAT_V_CALIBRATED) != 0u);
                     // Cross-rate reuse MUST fail closed with BOBCAT_ERR_CALIBRATION!
@@ -568,7 +559,7 @@ int main() {
         //     reusing 1-RV calibration_id MUST fail closed with BOBCAT_ERR_CALIBRATION!
         {
             bobcat_verify_policy_t pol_bcell{};
-            CHECK(bobcat_verify_policy_init(&pol_bcell, sizeof(pol_bcell)) == BOBCAT_OK);
+            CHECK(bobcat_verify_policy_init(&pol_bcell) == BOBCAT_OK);
             pol_bcell.tail_mode = BOBCAT_TAIL_CELL;
             pol_bcell.fa_bits = 24u;
             pol_bcell.odds_bits = 20u;
@@ -581,20 +572,20 @@ int main() {
             for (int i = 0; i < 128; ++i) ref128[i] = 3200;
 
             bobcat_vara_state_t *st_c = nullptr;
-            CHECK(bobcat_vara_hf_init(&ctx, &vp, { st_mem, st_sz }, &st_c) == BOBCAT_OK);
-            bobcat_rx_t brx64{ &pol_bcell, { dllrs, 512u, 16u, 0u }, { ref128, 64u, 16u, 0u } };
+            CHECK(bobcat_vara_hf_init(&ctx, &vp, &pol_bcell, { st_mem, st_sz }, &st_c) == BOBCAT_OK);
+            bobcat_rx_t brx64{ &pol_bcell, { dllrs, 512u, 16u }, { ref128, 64u, 16u } };
             CHECK(bobcat_vara_hf_combine(&ctx, st_c, &rnd, &brx64, ws) == BOBCAT_OK);
             CHECK(bobcat_vara_hf_decode(&ctx, st_c, ws, { guard, 22u }, &rep) == BOBCAT_ERR_REJECTED_UNVERIFIED);
             // R3-P0-03: 8-bit Q3 round combined into HARQ state MUST fail closed on BOBCAT_TAIL_CELL decode!
-            CHECK(bobcat_vara_hf_init(&ctx, &vp, { st_mem, st_sz }, &st_c) == BOBCAT_OK);
+            CHECK(bobcat_vara_hf_init(&ctx, &vp, &pol_bcell, { st_mem, st_sz }, &st_c) == BOBCAT_OK);
             int8_t dllrs_q3[512];
             for (int i = 0; i < 512; ++i) dllrs_q3[i] = (dllrs[i] < 0) ? int8_t{-100} : int8_t{100};
-            bobcat_rx_t brx_q3{ &pol_bcell, { dllrs_q3, 512u, 8u, 0u }, { ref128, 128u, 16u, 0u } };
+            bobcat_rx_t brx_q3{ &pol_bcell, { dllrs_q3, 512u, 8u }, { ref128, 128u, 16u } };
             CHECK(bobcat_vara_hf_combine(&ctx, st_c, &rnd, &brx_q3, ws) == BOBCAT_OK);
             CHECK(bobcat_vara_hf_decode(&ctx, st_c, ws, { guard, 22u }, &rep) == BOBCAT_ERR_CALIBRATION);
 
-            CHECK(bobcat_vara_hf_init(&ctx, &vp, { st_mem, st_sz }, &st_c) == BOBCAT_OK);
-            bobcat_rx_t brx128{ &pol_bcell, { dllrs, 512u, 16u, 0u }, { ref128, 128u, 16u, 0u } };
+            CHECK(bobcat_vara_hf_init(&ctx, &vp, &pol_bcell, { st_mem, st_sz }, &st_c) == BOBCAT_OK);
+            bobcat_rx_t brx128{ &pol_bcell, { dllrs, 512u, 16u }, { ref128, 128u, 16u } };
             CHECK(bobcat_vara_hf_combine(&ctx, st_c, &rnd, &brx128, ws) == BOBCAT_OK);
             uint8_t dec_ok[22] = {};
             CHECK(bobcat_vara_hf_decode(&ctx, st_c, ws, { dec_ok, 22u }, &rep) == BOBCAT_OK);

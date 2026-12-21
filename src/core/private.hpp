@@ -1,5 +1,5 @@
 /*
- * Bobcat (BOBCAT_1.0) — Shared API validation & overlap checks
+ * Bobcat (BOBCAT_1.0) — Shared API validation, overlap checks & scratch diagnostics
  * Copyright (c) 2026 Christopher A. Taylor.  All rights reserved.
  * SPDX-License-Identifier: BSD-3-Clause
  */
@@ -10,6 +10,8 @@
 #include "bobcat/bobcat.h"
 #include "core/checked.hpp"
 #include "core/dispatch.hpp"
+
+#include <string.h>
 
 namespace bobcat {
 
@@ -52,14 +54,8 @@ struct SpanRef {
     if (ctx == nullptr || !is_aligned_ptr(ctx, alignof(bobcat_context_t))) {
         return BOBCAT_ERR_INVALID_ARG;
     }
-    if (ctx->struct_bytes != sizeof(bobcat_context_t)) {
+    if (ctx->abi_cookie != BOBCAT_ABI_VERSION) {
         return BOBCAT_ERR_INVALID_ARG;
-    }
-    if (ctx->abi_version != BOBCAT_ABI_VERSION) {
-        return BOBCAT_ERR_ABI_MISMATCH;
-    }
-    if (ctx->reserved[0] != 0u || ctx->reserved[1] != 0u || ctx->reserved[2] != 0u) {
-        return BOBCAT_ERR_RESERVED_NONZERO;
     }
     if ((ctx->flags & ~BOBCAT_EXPERIMENTAL_ADSB) != 0u) {
         return BOBCAT_ERR_INVALID_ARG;
@@ -83,19 +79,27 @@ struct SpanRef {
     return BOBCAT_OK;
 }
 
+[[maybe_unused]] static inline bobcat_status_t validate_channel_model(
+    const bobcat_channel_model_t *ch) noexcept {
+    if (ch == nullptr || !is_aligned_ptr(ch, alignof(bobcat_channel_model_t))) {
+        return BOBCAT_ERR_INVALID_ARG;
+    }
+    if (!span_address_valid(ch, sizeof(*ch))) {
+        return BOBCAT_ERR_OVERFLOW;
+    }
+    if (ch->sigma2_q20 == 0u) {
+        return BOBCAT_ERR_CALIBRATION;
+    }
+    return BOBCAT_OK;
+}
+
 [[maybe_unused]] static inline bobcat_status_t validate_policy(
-    const bobcat_verify_policy_t *p, bool require_positive_channel) noexcept {
+    const bobcat_verify_policy_t *p) noexcept {
     if (p == nullptr || !is_aligned_ptr(p, alignof(bobcat_verify_policy_t))) {
         return BOBCAT_ERR_INVALID_ARG;
     }
-    if (p->struct_bytes != sizeof(bobcat_verify_policy_t)) {
-        return BOBCAT_ERR_INVALID_ARG;
-    }
-    if (p->abi_version != BOBCAT_ABI_VERSION) {
-        return BOBCAT_ERR_ABI_MISMATCH;
-    }
-    if (p->reserved[0] != 0u || p->reserved[1] != 0u || p->reserved[2] != 0u) {
-        return BOBCAT_ERR_RESERVED_NONZERO;
+    if (!span_address_valid(p, sizeof(*p))) {
+        return BOBCAT_ERR_OVERFLOW;
     }
     if (p->model != BOBCAT_MODEL_SIGN && p->model != BOBCAT_MODEL_REFERENCE) {
         return BOBCAT_ERR_INVALID_ARG;
@@ -127,29 +131,9 @@ struct SpanRef {
     if (p->tail_mode == BOBCAT_TAIL_ANALYTIC && p->calibration_id != 0u) {
         return BOBCAT_ERR_CALIBRATION;
     }
-    if (p->tail_mode == BOBCAT_TAIL_CELL && p->calibration_id == 0u) {
+    if (p->tail_mode == BOBCAT_TAIL_CELL &&
+        (p->calibration_id == 0u || p->es_n0_q20 == 0u)) {
         return BOBCAT_ERR_CALIBRATION;
-    }
-    if (p->sigma2_q20 == 0u && p->es_n0_q20 == 0u) {
-        if (require_positive_channel || p->tail_mode == BOBCAT_TAIL_CELL) {
-            return BOBCAT_ERR_CALIBRATION;
-        }
-    } else if (p->sigma2_q20 == 0u || p->es_n0_q20 == 0u) {
-        return BOBCAT_ERR_CALIBRATION;
-    } else {
-        const __uint128_t lhs =
-            static_cast<__uint128_t>(2u) *
-            static_cast<__uint128_t>(p->sigma2_q20) *
-            static_cast<__uint128_t>(p->es_n0_q20);
-        static constexpr __uint128_t kTwoPow40 = (static_cast<__uint128_t>(1u) << 40u);
-        const __uint128_t diff = (lhs >= kTwoPow40) ? (lhs - kTwoPow40) : (kTwoPow40 - lhs);
-        const __uint128_t tol =
-            static_cast<__uint128_t>(p->sigma2_q20) +
-            static_cast<__uint128_t>(p->es_n0_q20) +
-            static_cast<__uint128_t>(1u);
-        if (diff > tol) {
-            return BOBCAT_ERR_CALIBRATION;
-        }
     }
     return BOBCAT_OK;
 }
@@ -169,6 +153,60 @@ struct SpanRef {
         return BOBCAT_ERR_WORKSPACE_TOO_SMALL;
     }
     return BOBCAT_OK;
+}
+
+/* Disposable workspace diagnostic staging (written immediately before error/reject
+ * return so live scratch is finished and caller buffers remain 100% untouched). */
+static constexpr uint64_t kWsSoftDiagMagic = 0x4243534F46544447ULL; // "BCSOFTDG"
+static constexpr uint64_t kWsHardDiagMagic = 0x4243484152444447ULL; // "BCHARDDG"
+
+struct WsSoftDiagBlock {
+    uint64_t magic;
+    bobcat_soft_result_t result;
+};
+
+struct WsHardDiagHeader {
+    uint64_t magic;
+    uint64_t count;
+};
+
+[[maybe_unused]] static inline void clear_workspace_diag(bobcat_rw_t ws) noexcept {
+    if (ws.data != nullptr && ws.bytes >= sizeof(uint64_t)) {
+        const uint64_t z = 0ULL;
+        memcpy(ws.data, &z, sizeof(z));
+    }
+}
+
+[[maybe_unused]] static inline void stage_workspace_soft_diag(
+    bobcat_rw_t ws, const bobcat_soft_result_t &diag) noexcept {
+    if (ws.data != nullptr && ws.bytes >= sizeof(WsSoftDiagBlock)) {
+        WsSoftDiagBlock blk{};
+        blk.magic = kWsSoftDiagMagic;
+        blk.result = diag;
+        memcpy(ws.data, &blk, sizeof(blk));
+    }
+}
+
+[[maybe_unused]] static inline void stage_workspace_hard_diag(
+    bobcat_rw_t ws, const bobcat_hard_result_t *records, size_t count) noexcept {
+    if (ws.data == nullptr || records == nullptr || count == 0u) {
+        return;
+    }
+    size_t rec_bytes = 0u;
+    size_t total = 0u;
+    if (!checked_mul_size(count, sizeof(bobcat_hard_result_t), &rec_bytes) ||
+        !checked_add_size(sizeof(WsHardDiagHeader), rec_bytes, &total) ||
+        ws.bytes < total) {
+        return;
+    }
+    WsHardDiagHeader hdr{ kWsHardDiagMagic, static_cast<uint64_t>(count) };
+    uint8_t *dst = static_cast<uint8_t *>(ws.data);
+    if (ranges_overlap(dst, total, records, rec_bytes)) {
+        memmove(dst + sizeof(hdr), records, rec_bytes);
+    } else {
+        memcpy(dst + sizeof(hdr), records, rec_bytes);
+    }
+    memcpy(dst, &hdr, sizeof(hdr));
 }
 
 } // namespace bobcat

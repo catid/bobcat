@@ -1,3 +1,4 @@
+#include <string.h>
 /*
  * Bobcat (BOBCAT_1.0) — Shared AVX2 zero-spill helpers for golay_short
  * Copyright (c) 2026 Christopher A. Taylor.  All rights reserved.
@@ -398,9 +399,9 @@ namespace BOBCAT_GOLAY_AVX2_NS {
             for (; i + 8u <= cur_sz; i += 8u) {
                 const __m256i v = _mm256_load_si256(reinterpret_cast<const __m256i *>(cur + i));
                 _mm256_store_si256(reinterpret_cast<__m256i *>(nxt + i), _mm256_add_epi32(v, vc0));
-                __builtin_memcpy(surv + i, &z8, 8u);
+                memcpy(surv + i, &z8, 8u);
                 _mm256_storeu_si256(reinterpret_cast<__m256i *>(nxt + cur_sz + i), _mm256_add_epi32(v, vc1));
-                __builtin_memcpy(surv + cur_sz + i, &o8, 8u);
+                memcpy(surv + cur_sz + i, &o8, 8u);
             }
             scalar_acs_expand_range(cur, nxt, surv, i, cur_sz, c0, c1);
         } else if (op == 1u) {

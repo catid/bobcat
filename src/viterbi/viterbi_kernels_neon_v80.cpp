@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: BSD-3-Clause
  */
 
+#include <string.h>
 #include <arm_neon.h>
 #include "viterbi/kernels_common.hpp"
 
@@ -165,7 +166,7 @@ static int64_t conv_acs_forward_impl(
     return total_norm;
 }
 
-static void circular_acs_wava4_impl(
+static uint32_t circular_acs_wava4_impl(
     const int32_t *step_bm4,
     uint32_t total_steps,
     uint32_t num_states,
@@ -249,6 +250,7 @@ static void circular_acs_wava4_impl(
             vst1q_s32(metric_a + s, vld1q_s32(cur + s));
         }
     }
+    return 0u;
 }
 
 static int64_t line_acs_forward_impl(
@@ -300,7 +302,7 @@ static int64_t line_acs_forward_impl(
                 vand_u8(vmovn_u16(vcombine_u16(m16, m16)), v_one8),
                 vand_u8(vmovn_u16(vcombine_u16(e16, e16)), vdup_n_u8(2u)));
             const uint32_t w4 = vget_lane_u32(vreinterpret_u32_u8(m8), 0);
-            __builtin_memcpy(win_out + static_cast<size_t>(t) * 4u, &w4, 4u);
+            memcpy(win_out + static_cast<size_t>(t) * 4u, &w4, 4u);
 
             const int32_t smin = vminvq_s32(best);
             if (smin > 0 && smin < kInfMetric) {

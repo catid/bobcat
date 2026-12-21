@@ -7,6 +7,7 @@
  * Correspondence with Jeff Reid <jeffareid@jeffareid.net>
  */
 
+#include <string.h>
 #include "viterbi/internal.hpp"
 #include "rs1b/kernels.hpp"
 
@@ -254,7 +255,7 @@ static bool solve_ccsds_rs_from_xi(
             ++m_shift;
         } else {
             uint8_t old_c[33];
-            __builtin_memcpy(old_c, c_poly, sizeof(old_c));
+            memcpy(old_c, c_poly, sizeof(old_c));
             const uint8_t scale = gf187_mul(disc, kCcsdsRs.inv_tbl[b_prev]);
             const uint32_t scale_log = kCcsdsRs.log_tbl[scale];
             for (uint32_t j = 0u; j + m_shift <= 32u; ++j) {
@@ -267,7 +268,7 @@ static bool solve_ccsds_rs_from_xi(
             }
             if (2u * l_deg <= i) {
                 l_deg = i + 1u - l_deg;
-                __builtin_memcpy(b_poly, old_c, sizeof(b_poly));
+                memcpy(b_poly, old_c, sizeof(b_poly));
                 b_prev = disc;
                 m_shift = 1u;
             } else {
@@ -464,7 +465,7 @@ static bool solve_ccsds_rs_from_xi(
 
     // Exact sparse post-correction syndrome verification: S(y ^ delta) == S(y) ^ S(delta) == 0
     uint8_t syn_rem[32];
-    __builtin_memcpy(syn_rem, syn_32, 32u);
+    memcpy(syn_rem, syn_32, 32u);
     for (uint32_t r = 0u; r < root_cnt; ++r) {
         xor_sparse_syndrome_delta(root_pos[r], delta_arr[r], syn_rem);
     }
@@ -477,7 +478,7 @@ static bool solve_ccsds_rs_from_xi(
     }
 
     uint8_t y_corr[255];
-    __builtin_memcpy(y_corr, y_base_conv_255, 255u);
+    memcpy(y_corr, y_base_conv_255, 255u);
     for (uint32_t m = 0u; m < diff_cnt; ++m) {
         y_corr[diff_pos[m]] = static_cast<uint8_t>(y_corr[diff_pos[m]] ^ diff_conv[m]);
     }
@@ -517,7 +518,7 @@ void ccsds_rs255_223_encode_dual(
     rs_kt.encode_1cw_aes(gf, plan, msg_aes, par_aes);
     rs_kt.map_basis(gf, par_aes, par_conv, 32u, rs1b::kRep187Poly, /*to_aes=*/false);
 
-    __builtin_memcpy(cw_dual_255, msg_dual_223, 223u);
+    memcpy(cw_dual_255, msg_dual_223, 223u);
     vtbl.ccsds_dual_xform(par_conv, 32u, 1u, cw_dual_255 + 223u);
 }
 
@@ -535,7 +536,7 @@ bool ccsds_rs255_223_decode_dual(
 
     alignas(64) uint8_t erase_mask[256];
     if (eras_count > 0u) {
-        __builtin_memset(erase_mask, 0, 256u);
+        memset(erase_mask, 0, 256u);
         for (uint32_t i = 0u; i < eras_count; ++i) {
             const uint8_t pos = eras_positions[i];
             if (pos >= 255u || erase_mask[pos] != 0u) {
@@ -565,7 +566,7 @@ bool ccsds_rs255_223_decode_dual(
     }
 
     if (tot_chg == 0u) {
-        __builtin_memcpy(out_cw_dual_255, rx_dual_255, 255u);
+        memcpy(out_cw_dual_255, rx_dual_255, 255u);
     } else {
         rs_kt.map_basis(gf, sc.corr_aes, y_conv, 255u, rs1b::kRep187Poly, /*to_aes=*/false);
         vtbl.ccsds_dual_xform(y_conv, 255u, 1u, out_cw_dual_255);
@@ -576,16 +577,25 @@ bool ccsds_rs255_223_decode_dual(
 
 void ccsds_rs_init_path0_lane(
     const ViterbiKernelTable &vtbl,
+    uint32_t active_isa,
     const uint8_t *rx0_dual_255,
     CcsdsLaneGmdState *st) noexcept {
-    __builtin_memcpy(st->rx0_dual, rx0_dual_255, 255u);
+    memcpy(st->rx0_dual, rx0_dual_255, 255u);
     vtbl.ccsds_dual_xform(rx0_dual_255, 255u, 0u, st->y0_conv);
-    compute_syndromes_32(st->y0_conv, st->syn0);
+    const rs1b::Rs1bKernelTable &rs_kt = resolve_ccsds_rs_kernels(active_isa);
+    const rs1b::Gf8Tables &gf = rs1b::gf8_tables();
+    const rs1b::Rs1bPlan &plan = rs1b::ccsds_poly_255_223_plan();
+    alignas(64) uint8_t y0_aes[256];
+    alignas(64) uint8_t syn_aes[64];
+    rs_kt.map_basis(gf, st->y0_conv, y0_aes, 255u, rs1b::kRep187Poly, /*to_aes=*/true);
+    rs_kt.syndromes_1cw_aes(gf, plan, y0_aes, syn_aes);
+    rs_kt.map_basis(gf, syn_aes, st->syn0, 32u, rs1b::kRep187Poly, /*to_aes=*/false);
+    (void)&compute_syndromes_32;
 
-    __builtin_memset(st->is_erased, 0, 255u);
-    __builtin_memset(st->gamma, 0, 33u);
+    memset(st->is_erased, 0, 255u);
+    memset(st->gamma, 0, 33u);
     st->gamma[0] = 1u;
-    __builtin_memcpy(st->xi, st->syn0, 32u);
+    memcpy(st->xi, st->syn0, 32u);
     st->cur_e = 0u;
     st->inited = 1u;
     st->gmd_invalid = 0u;
@@ -597,7 +607,7 @@ void ccsds_rs_init_path0_lane(
         any_syn |= st->syn0[i];
     }
     if (any_syn == 0u) {
-        __builtin_memcpy(st->corr0_dual, rx0_dual_255, 255u);
+        memcpy(st->corr0_dual, rx0_dual_255, 255u);
         st->rank0 = 32u;
         st->ok0 = 1u;
         return;
@@ -630,8 +640,8 @@ bool ccsds_rs_decode_list_lane(
     for (; j + 8u <= 255u; j += 8u) {
         uint64_t a64 = 0u;
         uint64_t b64 = 0u;
-        __builtin_memcpy(&a64, rxk_dual_255 + j, 8u);
-        __builtin_memcpy(&b64, st->rx0_dual + j, 8u);
+        memcpy(&a64, rxk_dual_255 + j, 8u);
+        memcpy(&b64, st->rx0_dual + j, 8u);
         if (a64 != b64) {
             for (uint32_t b = 0u; b < 8u; ++b) {
                 if (rxk_dual_255[j + b] != st->rx0_dual[j + b]) {
@@ -704,7 +714,7 @@ bool ccsds_rs_decode_list_lane(
     vtbl.ccsds_dual_xform(delta_dual, diff_cnt, 0u, delta_conv);
 
     uint8_t syn[32];
-    __builtin_memcpy(syn, st->syn0, 32u);
+    memcpy(syn, st->syn0, 32u);
     for (uint32_t m = 0u; m < diff_cnt; ++m) {
         xor_sparse_syndrome_delta(diff_pos[m], delta_conv[m], syn);
     }
@@ -714,7 +724,7 @@ bool ccsds_rs_decode_list_lane(
         any_syn |= syn[i];
     }
     if (any_syn == 0u) {
-        __builtin_memcpy(st->corr_scratch, rxk_dual_255, 255u);
+        memcpy(st->corr_scratch, rxk_dual_255, 255u);
         *out_cw_dual_ptr = st->corr_scratch;
         *out_residual_byte_rank = 32u;
         return true;

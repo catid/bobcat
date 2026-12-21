@@ -14,53 +14,32 @@ template <typename ParamsT>
     if (!span_address_valid(p, sizeof(ParamsT))) {
         return BOBCAT_ERR_OVERFLOW;
     }
-    if (p->struct_bytes != sizeof(ParamsT)) {
-        return BOBCAT_ERR_INVALID_ARG;
-    }
-    if (p->abi_version != BOBCAT_ABI_VERSION) {
-        return BOBCAT_ERR_ABI_MISMATCH;
-    }
     return BOBCAT_OK;
 }
 
 template <typename ParamsT>
-[[maybe_unused]] static inline bobcat_status_t check_hdr_res_arr(
-    const ParamsT *p) noexcept {
-    const bobcat_status_t st = check_hdr_no_res(p);
-    if (st != BOBCAT_OK) {
-        return st;
-    }
-    for (size_t i = 0u; i < (sizeof(p->reserved) / sizeof(p->reserved[0])); ++i) {
-        if (p->reserved[i] != 0u) {
-            return BOBCAT_ERR_RESERVED_NONZERO;
-        }
-    }
-    return BOBCAT_OK;
+[[maybe_unused]] static inline bobcat_status_t check_hdr_res_arr(const ParamsT *p) noexcept {
+    return check_hdr_no_res(p);
 }
 
 template <typename ParamsT>
-[[maybe_unused]] static inline bobcat_status_t check_hdr_res1(
-    const ParamsT *p) noexcept {
-    const bobcat_status_t st = check_hdr_no_res(p);
-    if (st != BOBCAT_OK) {
-        return st;
-    }
-    if (p->reserved != 0u) {
-        return BOBCAT_ERR_RESERVED_NONZERO;
-    }
-    return BOBCAT_OK;
+[[maybe_unused]] static inline bobcat_status_t check_hdr_res1(const ParamsT *p) noexcept {
+    return check_hdr_no_res(p);
 }
 
-[[maybe_unused]] static inline bobcat_status_t check_rx_ptr(const bobcat_rx_t *rx) noexcept {
+[[maybe_unused]] static inline bobcat_status_t check_rx_ptr(
+    const bobcat_rx_t *rx, bool allow_null_policy = false) noexcept {
     if (rx == nullptr || !is_aligned_ptr(rx, alignof(bobcat_rx_t))) {
         return BOBCAT_ERR_INVALID_ARG;
     }
-    const bobcat_status_t st = validate_policy(rx->policy, /*require_positive_channel=*/false);
-    if (st != BOBCAT_OK) {
-        return st;
+    if (!span_address_valid(rx, sizeof(*rx))) {
+        return BOBCAT_ERR_OVERFLOW;
     }
-    if (rx->data.reserved != 0u || rx->reference.reserved != 0u) {
-        return BOBCAT_ERR_RESERVED_NONZERO;
+    if (!(allow_null_policy && rx->policy == nullptr)) {
+        const bobcat_status_t st = validate_policy(rx->policy);
+        if (st != BOBCAT_OK) {
+            return st;
+        }
     }
     if (rx->data.data == nullptr || rx->data.count == 0u ||
         rx->data.count > BOBCAT_MAX_OBSERVATIONS ||
@@ -71,7 +50,7 @@ template <typename ParamsT>
         if (rx->reference.data != nullptr || rx->reference.width != 0u) {
             return BOBCAT_ERR_INVALID_ARG;
         }
-    } else if (rx->reference.data == nullptr || rx->reference.count > 256u ||
+    } else if (rx->reference.data == nullptr || rx->reference.count > BOBCAT_MAX_OBSERVATIONS ||
                (rx->reference.width != 8u && rx->reference.width != 16u)) {
         return BOBCAT_ERR_INVALID_ARG;
     }

@@ -6,6 +6,7 @@
 
 #include <arm_neon.h>
 #include "rs1b/kernels.hpp"
+#include <string.h>
 
 namespace bobcat::rs1b {
 
@@ -165,7 +166,7 @@ struct Backend {
             #endif
             for (; j + 4u <= plan.k; j += 4u) {
                 uint32_t m4 = 0u;
-                __builtin_memcpy(&m4, msg_aes + j, 4u);
+                memcpy(&m4, msg_aes + j, 4u);
                 const uint32_t u4 = vgetq_lane_u32(vreinterpretq_u32_u8(rlo), 0) ^ m4;
                 Vec nlo = vextq_u8(rlo, rhi, 4);
                 Vec nhi = vextq_u8(rhi, z, 4);
@@ -234,8 +235,8 @@ struct Backend {
 
     static inline uint32_t ribm_r32_fast(
         const Gf8Tables &gf, uint32_t r, uint32_t e, const uint8_t *s_gamma, Rs1bSingleScratch *sc) noexcept {
-        __builtin_memset(sc->v_ribm, 0, 64u);
-        __builtin_memcpy(sc->v_ribm, s_gamma, r);
+        memset(sc->v_ribm, 0, 64u);
+        memcpy(sc->v_ribm, s_gamma, r);
         sc->v_ribm[32] = 1u;
 
         static constexpr uint8_t indices[16] = {

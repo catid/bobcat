@@ -84,7 +84,7 @@ int main() {
     glut.init((2.0 / std::log(2.0)) * 256.0);
 
     bobcat_context_t shared_ctx{};
-    CHECK(bobcat_context_init(&shared_ctx, sizeof(shared_ctx), BOBCAT_ISA_AUTO, 0u) == BOBCAT_OK);
+    CHECK(bobcat_context_init(&shared_ctx, BOBCAT_ISA_AUTO, 0u) == BOBCAT_OK);
 
     const NullProfileCfg cfgs[9] = {
         { BOBCAT_LDPC_FT8,       12u, 2u, 0u, 174u, 10u, true  },
@@ -111,7 +111,7 @@ int main() {
             uint8_t *ws = reinterpret_cast<uint8_t *>(addr);
 
             bobcat_verify_policy_t pol_analytic{};
-            CHECK(bobcat_verify_policy_init(&pol_analytic, sizeof(pol_analytic)) == BOBCAT_OK);
+            CHECK(bobcat_verify_policy_init(&pol_analytic) == BOBCAT_OK);
             pol_analytic.tail_mode      = BOBCAT_TAIL_ANALYTIC;
             pol_analytic.calibration_id = 0u;
             pol_analytic.fa_bits        = 20u;
@@ -139,8 +139,8 @@ int main() {
             int16_t ref_llrs[32];
             uint8_t out_buf[16];
             uint8_t exp_out[16];
-            bobcat_result_t rep_buf;
-            bobcat_result_t exp_rep;
+            bobcat_soft_result_t rep_buf;
+            bobcat_soft_result_t exp_rep;
             std::memset(out_buf, 0xA7, sizeof(out_buf));
             std::memset(exp_out, 0xA7, sizeof(exp_out));
             std::memset(&rep_buf, 0x5C, sizeof(rep_buf));
@@ -183,8 +183,6 @@ int main() {
                 }
 
                 bobcat_ldpc_hf_params_t p{};
-                p.struct_bytes = sizeof(p);
-                p.abi_version  = BOBCAT_ABI_VERSION;
                 p.graph        = c.graph_id;
                 p.iterations   = c.iterations;
                 p.order        = c.order;
@@ -192,9 +190,9 @@ int main() {
 
                 bobcat_rx_t rx = {
                     use_pol,
-                    { llrs, c.n_wire, 16u, 0u },
-                    gen_ref ? bobcat_llr_t{ ref_llrs, 32u, 16u, 0u }
-                            : bobcat_llr_t{ nullptr, 0u, 0u, 0u }
+                    { llrs, c.n_wire, 16u },
+                    gen_ref ? bobcat_llr_t{ ref_llrs, 32u, 16u }
+                            : bobcat_llr_t{ nullptr, 0u, 0u }
                 };
 
                 const bobcat_status_t st = bobcat_ldpc_hf_decode(

@@ -331,7 +331,7 @@ int main() {
 
     for (uint32_t isa = BOBCAT_ISA_AUTO; isa <= BOBCAT_ISA_NEON; ++isa) {
         bobcat_context_t ctx{};
-        if (bobcat_context_init(&ctx, sizeof(ctx), static_cast<bobcat_isa_t>(isa), 0u) != BOBCAT_OK) {
+        if (bobcat_context_init(&ctx, static_cast<bobcat_isa_t>(isa), 0u) != BOBCAT_OK) {
             continue;
         }
         const bobcat::rs1b::Rs1bKernelTable *kt = bobcat::rs1b::select_rs1b_kernels(ctx.active_isa);
@@ -390,7 +390,7 @@ int main() {
     };
 
     bobcat_context_t ctx{};
-    CHECK(bobcat_context_init(&ctx, sizeof(ctx), BOBCAT_ISA_AUTO, 0u) == BOBCAT_OK);
+    CHECK(bobcat_context_init(&ctx, BOBCAT_ISA_AUTO, 0u) == BOBCAT_OK);
 
     std::vector<uint8_t> ws_vec(1024 * 1024);
     uintptr_t raw_addr = reinterpret_cast<uintptr_t>(ws_vec.data());
@@ -404,8 +404,6 @@ int main() {
         ref.init(pc.poly, pc.fcr, pc.prim, pc.n, pc.k, pc.basis == BOBCAT_BASIS_CCSDS_DUAL);
 
         bobcat_rs1b_params_t p{};
-        p.struct_bytes = static_cast<uint32_t>(sizeof(p));
-        p.abi_version = BOBCAT_ABI_VERSION;
         p.n = pc.n;
         p.k = pc.k;
         p.polynomial = pc.poly;
@@ -463,7 +461,7 @@ int main() {
             }
 
             uint8_t dec_cw[256] = {};
-            bobcat_result_t rep{};
+            bobcat_hard_result_t rep{};
             const bobcat_ro_t er_span = (e > 0u || (trial & 4u) != 0u)
                 ? bobcat_ro_t{ er_mask, pc.n }
                 : bobcat_ro_t{ nullptr, 0u };
@@ -473,8 +471,8 @@ int main() {
                 { ws_aligned, req_ws },
                 { dec_cw, pc.n }, &rep, 1u) == BOBCAT_OK);
             CHECK(std::memcmp(dec_cw, ref_cw, pc.n) == 0);
-            CHECK(rep.verify.winner == BOBCAT_NO_INDEX);
-            CHECK(rep.verify.log_post_ratio == BOBCAT_LOG_ZERO);
+            CHECK(rep.status == BOBCAT_OK);
+            CHECK(rep.failing_word_index == BOBCAT_NO_INDEX);
 
             // Out-of-radius test: e = r + 1 erasures MUST fail closed without touching outputs!
             if (r < pc.n) {
@@ -484,7 +482,7 @@ int main() {
                 }
                 uint8_t sent_cw[256];
                 std::memset(sent_cw, 0xCC, pc.n);
-                bobcat_result_t sent_rep{};
+                bobcat_hard_result_t sent_rep{};
                 std::memset(&sent_rep, 0xAA, sizeof(sent_rep));
                 CHECK(bobcat_rs1b_decode(
                     &ctx, &p, 1u,

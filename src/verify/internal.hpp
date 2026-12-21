@@ -57,6 +57,15 @@ bobcat_status_t ingest_llr_span_q8(
     int16_t *dst_q8,
     uint32_t *inout_clamped) noexcept;
 
+bobcat_status_t stream_score_reference_q8(
+    const KernelTable &tbl,
+    bobcat_llr_t ref_span,
+    uint32_t llr_scale_q16,
+    uint32_t *inout_clamped,
+    int64_t *out_ref_lo_q16,
+    bool *out_has_nonzero_ref,
+    int16_t *opt_first32_q8 = nullptr) noexcept;
+
 void score_template_q8(
     const KernelTable &tbl,
     const int16_t *llrs_q8,
@@ -74,7 +83,6 @@ void score_disagreement_q8(
     size_t bit_count,
     int64_t *out_disagreement_q8) noexcept;
 
-// No default observed_ref_bits parameter: every caller MUST pass exact observed reference bits (R2-P0-03).
 bobcat_status_t evaluate_candidates(
     const KernelTable &tbl,
     const bobcat_verify_policy_t &policy,

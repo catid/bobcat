@@ -5,6 +5,7 @@
  */
 
 #include "verify/internal.hpp"
+#include "core/checked.hpp"
 
 namespace bobcat::verify {
 
@@ -128,85 +129,72 @@ static uint64_t exp2_frac_ceil_q60(uint32_t frac_q16) noexcept {
         1152933698645489089ULL, // k=16: 2^(1/65536)
     };
     uint64_t acc = kOneQ60;
+    static constexpr U128 kRound60 = { (uint64_t{1} << 60u) - 1ULL, 0ULL };
     for (uint32_t bit = 0u; bit < 16u; ++bit) {
         if (((frac_q16 >> (15u - bit)) & 1u) != 0u) {
-            const __uint128_t prod =
-                static_cast<__uint128_t>(acc) *
-                static_cast<__uint128_t>(kPow2NegKCeilQ60[bit]);
-            // Ceiling division by 2^60 so upper bound never under-approximates
-            acc = static_cast<uint64_t>((prod + ((__uint128_t{1} << 60u) - 1u)) >> 60u);
+            const U128 prod = u128_mul64(acc, kPow2NegKCeilQ60[bit]);
+            acc = u128_shr_to_u64(u128_add(prod, kRound60), 60u);
         }
     }
     return acc;
 }
 
-static uint32_t bit_length_u128(__uint128_t v) noexcept {
-    uint32_t n = 0u;
-    while (v != 0u) {
-        v >>= 1u;
-        ++n;
-    }
-    return n;
-}
-
-// Downward-rounded Q16 floor(65536 * log2(num / den)) for num > 0, den > 0.
-static int64_t log2_ratio_floor_q16(__uint128_t num, __uint128_t den) noexcept {
-    // Normalize num and den into Q60 interval [1, 2) with downward rounding on num/den.
-    const uint32_t bn = bit_length_u128(num);
-    const uint32_t bd = bit_length_u128(den);
-    int32_t k = static_cast<int32_t>(bn) - static_cast<int32_t>(bd);
-
-    // Scale both near 2^60 conservatively: n_norm <= num * 2^s_n, d_norm >= den * 2^s_d
-    auto scale_down_to_62 = [](__uint128_t x, int32_t *shift_applied) noexcept -> __uint128_t {
-        const uint32_t bx = bit_length_u128(x);
+static int64_t log2_ratio_floor_q16(U128 num, U128 den) noexcept {
+    auto scale_down_to_62 = [](U128 x, int32_t *shift_applied) noexcept -> U128 {
+        const uint32_t bx = u128_bit_length(x);
         if (bx > 62u) {
             const uint32_t shr = bx - 62u;
             *shift_applied = -static_cast<int32_t>(shr);
-            return x >> shr; // floor
+            return u128_shr(x, shr);
         }
         const uint32_t shl = 62u - bx;
         *shift_applied = static_cast<int32_t>(shl);
-        return x << shl;
+        return u128_shl(x, shl);
     };
-    auto scale_up_to_62 = [](__uint128_t x, int32_t *shift_applied) noexcept -> __uint128_t {
-        const uint32_t bx = bit_length_u128(x);
+    auto scale_up_to_62 = [](U128 x, int32_t *shift_applied) noexcept -> U128 {
+        const uint32_t bx = u128_bit_length(x);
         if (bx > 62u) {
             const uint32_t shr = bx - 62u;
             *shift_applied = -static_cast<int32_t>(shr);
-            const __uint128_t mask = (__uint128_t{1} << shr) - 1u;
-            return (x >> shr) + ((x & mask) != 0u ? 1u : 0u); // ceil
+            U128 s = u128_shr(x, shr);
+            if (u128_low_bits_nonzero(x, shr)) {
+                s = u128_add_u64(s, 1ULL);
+            }
+            return s;
         }
         const uint32_t shl = 62u - bx;
         *shift_applied = static_cast<int32_t>(shl);
-        return x << shl;
+        return u128_shl(x, shl);
     };
 
     int32_t sn = 0;
     int32_t sd = 0;
-    const __uint128_t n62 = scale_down_to_62(num, &sn);
-    const __uint128_t d62 = scale_up_to_62(den, &sd);
-    // num / den >= (n62 / d62) * 2^(sd - sn)
-    k = sd - sn;
+    const U128 n62 = scale_down_to_62(num, &sn);
+    const U128 d62 = scale_up_to_62(den, &sd);
+    int32_t k = sd - sn;
 
     static constexpr uint32_t kQ = 60u;
-    __uint128_t ratio_q60 = (n62 << kQ) / d62; // floor((n62 / d62) * 2^60), in [2^59, 2^61]
-    if (ratio_q60 == 0u) {
+    static constexpr uint64_t kOneQ60 = (uint64_t{1} << kQ);
+    static constexpr uint64_t kTwoQ60 = (uint64_t{2} << kQ);
+    const U128 ratio_u128 = u128_div(u128_shl(n62, kQ), d62);
+    uint64_t ratio_q60 = ratio_u128.lo;
+    if (u128_is_zero(ratio_u128)) {
         return BOBCAT_LOG_ZERO;
     }
-    while (ratio_q60 < (__uint128_t{1} << kQ)) {
+    while (ratio_q60 < kOneQ60) {
         ratio_q60 <<= 1u;
         --k;
     }
-    while (ratio_q60 >= (__uint128_t{2} << kQ)) {
+    while (ratio_q60 >= kTwoQ60) {
         ratio_q60 >>= 1u;
         ++k;
     }
 
     uint32_t frac_bits = 0u;
     for (uint32_t b = 0u; b < 16u; ++b) {
-        ratio_q60 = (ratio_q60 * ratio_q60) >> kQ; // floor squaring preserves lower bound
+        ratio_q60 = u128_shr_to_u64(u128_mul64(ratio_q60, ratio_q60), kQ);
         frac_bits <<= 1u;
-        if (ratio_q60 >= (__uint128_t{2} << kQ)) {
+        if (ratio_q60 >= kTwoQ60) {
             frac_bits |= 1u;
             ratio_q60 >>= 1u;
         }
@@ -287,16 +275,12 @@ bool compute_cell_posterior_q16(
     // Scale both numerator and denominator by 2^96:
     //   num96 = (2^48 - u_q48) * l_q48
     //   den96 = u_q48 * l_q48 + ceil(2^(96 + h_q16/65536 - F))
-    const __uint128_t num96 =
-        static_cast<__uint128_t>(kOneQ48 - cell.u_hi_q48) *
-        static_cast<__uint128_t>(cell.l_lo_q48);
-    if (num96 == 0u) {
+    const U128 num96 = u128_mul64(kOneQ48 - cell.u_hi_q48, cell.l_lo_q48);
+    if (u128_is_zero(num96)) {
         return false;
     }
 
-    const __uint128_t ul96 =
-        static_cast<__uint128_t>(cell.u_hi_q48) *
-        static_cast<__uint128_t>(cell.l_lo_q48);
+    const U128 ul96 = u128_mul64(cell.u_hi_q48, cell.l_lo_q48);
 
     if (policy.log_h0_h1_q16 < 0 || policy.fa_bits < 20u || policy.fa_bits > 60u) {
         return false;
@@ -307,24 +291,23 @@ bool compute_cell_posterior_q16(
         return false;
     }
     const uint32_t h_frac = h_u32 & 0xFFFFu;
-    const uint64_t frac_q60 = exp2_frac_ceil_q60(h_frac); // in [2^60, 2^61]
+    const uint64_t frac_q60 = exp2_frac_ceil_q60(h_frac);
 
-    // Target exponent on 2^0 is E_shift = 96 + h_int - F, and frac_q60 already has 2^60:
-    // So term96 = ceil(frac_q60 * 2^(96 + h_int - F - 60)) = ceil(frac_q60 * 2^(36 + h_int - F))
-    // Since h_int in [0, 32] and F in [20, 60], (36 + h_int - F) is in [-24, +48]!
     const int32_t shift = 36 + h_int - static_cast<int32_t>(policy.fa_bits);
-    __uint128_t noise_term96 = 0u;
+    U128 noise_term96{ 0ULL, 0ULL };
     if (shift >= 0) {
-        noise_term96 = static_cast<__uint128_t>(frac_q60) << static_cast<uint32_t>(shift);
+        noise_term96 = u128_shl(u128_from_u64(frac_q60), static_cast<uint32_t>(shift));
     } else {
         const uint32_t rsh = static_cast<uint32_t>(-shift);
-        const __uint128_t mask = (__uint128_t{1} << rsh) - 1u;
-        const __uint128_t f128 = static_cast<__uint128_t>(frac_q60);
-        noise_term96 = (f128 >> rsh) + ((f128 & mask) != 0u ? 1u : 0u);
+        const U128 f128 = u128_from_u64(frac_q60);
+        noise_term96 = u128_shr(f128, rsh);
+        if (u128_low_bits_nonzero(f128, rsh)) {
+            noise_term96 = u128_add_u64(noise_term96, 1ULL);
+        }
     }
 
-    const __uint128_t den96 = ul96 + noise_term96;
-    if (den96 == 0u) {
+    const U128 den96 = u128_add(ul96, noise_term96);
+    if (u128_is_zero(den96)) {
         return false;
     }
 

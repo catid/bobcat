@@ -1589,8 +1589,8 @@ def check_source_map(files: Dict[str, str]) -> List[str]:
         if enums_l.get("bobcat_status_t") != 4 or enums_l.get("bobcat_isa_t") != 4:
             errors.append("abi/layout.json: public enums must be 4 bytes")
         layout_structs = layout.get("structs", {})
-        if len(layout_structs) != 25:
-            errors.append(f"abi/layout.json: expected 25 public structs, got {len(layout_structs)}")
+        if len(layout_structs) != 28:
+            errors.append(f"abi/layout.json: expected 28 public structs, got {len(layout_structs)}")
         parsed_hdr_structs, hdr_st_errs = parse_bobcat_h_structs_lp64(hdr_clean)
         errors.extend(hdr_st_errs)
         if set(parsed_hdr_structs.keys()) != set(layout_structs.keys()):
@@ -4654,18 +4654,18 @@ def run_selftest(repo_root: Path) -> int:
         ("AGENTS.md anchor tamper", lambda m: m.__setitem__("AGENTS.md", m["AGENTS.md"] + "\ndrift\n"),
             ("AGENTS.md Spec Anchor drift vs scripts/anchor.json",)),
         ("P0-2: anchor.json abi_export_count drift 56->50", lambda m: m.__setitem__(
-            "scripts/anchor.json", m["scripts/anchor.json"].replace('"abi_export_count": 56', '"abi_export_count": 50', 1)),
+            "scripts/anchor.json", m["scripts/anchor.json"].replace('"abi_export_count": 60', '"abi_export_count": 50', 1)),
             ("AGENTS.md Spec Anchor export count mismatch vs scripts/anchor.json",)),
         ("A1 P2-1: bobcat.h struct alignment/field drift vs abi/layout.json", lambda m: m.__setitem__(
             "include/bobcat/bobcat.h",
             m["include/bobcat/bobcat.h"].replace(
-                "uint32_t uap, flags, coset_mask_lo, coset_mask_hi;",
-                "uint32_t uap, flags; uint64_t coset_mask;",
+                "uint32_t profile, algorithm, uap, flags, copies;",
+                "uint32_t profile, algorithm, uap, flags, copies, extra;",
                 1)),
             ("abi/layout.json layout drift on 'bobcat_golay_short_params_t'",)),
         ("A1 P2-1: abi/layout.json offset tamper vs bobcat.h", lambda m: m.__setitem__(
             "abi/layout.json",
-            m["abi/layout.json"].replace('"coset_mask_hi": 28', '"coset_mask_hi": 32', 1)),
+            m["abi/layout.json"].replace('"coset_mask": 24', '"coset_mask": 32', 1)),
             ("abi/layout.json layout drift on 'bobcat_golay_short_params_t'",)),
         ("A1 P2-2: reachability.json byte_offset_lp64 drift", lambda m: m.__setitem__(
             "scripts/reachability.json",
@@ -4946,7 +4946,7 @@ def run_selftest(repo_root: Path) -> int:
             ("AGENTS.md must contain exactly 1 column-0 '### Repo Spec Anchor",)),
         ("missing export in bobcat.map", lambda m: m.__setitem__(
             "src/bobcat.map", m["src/bobcat.map"].replace("bobcat_verify;", "")),
-            ("4-way ABI symbol mismatch (expected 56): header=56, map=55",)),
+            ("4-way ABI symbol mismatch (expected 60): header=60, map=59",)),
         ("wildcard in bobcat.map global", lambda m: m.__setitem__(
             "src/bobcat.map", m["src/bobcat.map"].replace("bobcat_verify;", "bobcat_*;")),
             ("src/bobcat.map: forbidden wildcard in global section",)),
@@ -7684,7 +7684,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 return 2
             errors.extend(check_build_dir_artifacts(sdir, bdir))
         summaries.append(
-            "Spec Anchor, 56-symbol 4-way ABI, zero-alloc/zero-float source, VTC, "
+            "Spec Anchor, 60-symbol 4-way ABI, zero-alloc/zero-float source, VTC, "
             "8193-entry Fixtures.lean==logadd.inc parity & "
             "43/43 KernelTable reachability across 8 tables (56/56 ISA TUs) verified"
         )

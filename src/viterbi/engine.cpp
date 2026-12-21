@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: BSD-3-Clause
  */
 
+#include <string.h>
 #include "viterbi/internal.hpp"
 #include "viterbi/kernels_common.hpp"
 #include "core/arena.hpp"
@@ -107,35 +108,11 @@ static inline uint32_t count_kept_coded_bits(
     return full_periods * ones_per + rem_ones;
 }
 
-struct ViterbiGeometry {
-    uint32_t K;
-    uint32_t S;
-    uint32_t T;
-    uint32_t data_steps;
-    uint32_t user_data_bits;
-    size_t user_data_bytes;
-    uint32_t u_prior_bits;
-    uint32_t coded_bits;
-    size_t coded_bytes;
-    size_t req_ws_bytes;
-};
-
-// entry_mode: 0 = workspace_bytes, 1 = encode, 2 = decode, 3 = decode_ccsds
 static bobcat_status_t validate_viterbi_params(
     const bobcat_viterbi_wava_params_t *p,
-    uint32_t entry_mode,
     ViterbiGeometry *out) noexcept {
     if (p == nullptr || !is_aligned_ptr(p, alignof(bobcat_viterbi_wava_params_t))) {
         return BOBCAT_ERR_INVALID_ARG;
-    }
-    if (p->struct_bytes != sizeof(bobcat_viterbi_wava_params_t)) {
-        return BOBCAT_ERR_INVALID_ARG;
-    }
-    if (p->abi_version != BOBCAT_ABI_VERSION) {
-        return BOBCAT_ERR_ABI_MISMATCH;
-    }
-    if (p->reserved != 0u) {
-        return BOBCAT_ERR_RESERVED_NONZERO;
     }
     if (p->profile > BOBCAT_TRELLIS_CCSDS_RS) {
         return BOBCAT_ERR_UNSUPPORTED_PROFILE;
@@ -143,12 +120,6 @@ static bobcat_status_t validate_viterbi_params(
     const uint32_t K = p->constraint;
     if (K != 4u && K != 5u && K != 7u && K != 9u) {
         return BOBCAT_ERR_UNSUPPORTED_PROFILE;
-    }
-    if (entry_mode == 2u && p->profile == BOBCAT_TRELLIS_CCSDS_RS) {
-        return BOBCAT_ERR_INVALID_ARG;
-    }
-    if (entry_mode == 3u && p->profile != BOBCAT_TRELLIS_CCSDS_RS) {
-        return BOBCAT_ERR_INVALID_ARG;
     }
     if (p->data_bits < 1u || p->data_bits > 10240u) {
         return BOBCAT_ERR_INVALID_ARG;
@@ -266,26 +237,11 @@ static bobcat_status_t validate_viterbi_params(
     return BOBCAT_OK;
 }
 
-struct MlseGeometry {
-    uint32_t S;
-    uint32_t T;
-    uint32_t start_state;
-    uint32_t coded_obs;
-    size_t data_bytes;
-    size_t req_ws_bytes;
-};
-
 static bobcat_status_t validate_mlse_params(
     const bobcat_mlse_params_t *p,
     MlseGeometry *out) noexcept {
     if (p == nullptr || !is_aligned_ptr(p, alignof(bobcat_mlse_params_t))) {
         return BOBCAT_ERR_INVALID_ARG;
-    }
-    if (p->struct_bytes != sizeof(bobcat_mlse_params_t)) {
-        return BOBCAT_ERR_INVALID_ARG;
-    }
-    if (p->abi_version != BOBCAT_ABI_VERSION) {
-        return BOBCAT_ERR_ABI_MISMATCH;
     }
     if (p->line_code != BOBCAT_FM0 && p->line_code != BOBCAT_MILLER) {
         return BOBCAT_ERR_UNSUPPORTED_PROFILE;
@@ -580,7 +536,7 @@ static void encode_conv_stream(
             state = v & (geom.S - 1u);
         }
         if (unpunctured) {
-            __builtin_memcpy(out_coded_msb, unp_dst, geom.coded_bytes);
+            memcpy(out_coded_msb, unp_dst, geom.coded_bytes);
             return;
         }
     } else if (unpunctured) {
@@ -588,7 +544,7 @@ static void encode_conv_stream(
     }
 
     // Apply puncture mask across `2 * T` serialized output bits -> `geom.coded_bits` packed MSB-first
-    __builtin_memset(out_coded_msb, 0, geom.coded_bytes);
+    memset(out_coded_msb, 0, geom.coded_bytes);
     const uint32_t raw_bits = 2u * T;
     const uint32_t period = p.period;
     const uint64_t pmask = p.puncture;
@@ -614,7 +570,7 @@ static void encode_mlse_stream(
     const uint8_t *data_msb,
     uint8_t *out_wire_msb) noexcept {
     const size_t wire_bytes = packed_bit_bytes(static_cast<size_t>(2u * p.data_bits));
-    __builtin_memset(out_wire_msb, 0, wire_bytes);
+    memset(out_wire_msb, 0, wire_bytes);
     uint32_t l = p.last_level;
     uint32_t prev_b = p.last_bit;
     for (uint32_t t = 0u; t < p.data_bits; ++t) {
@@ -645,22 +601,6 @@ static void build_step_bm4(
     int32_t *step_bm4) noexcept {
     if (period == 1u && puncture == 1ULL) {
         vtbl.build_step_bm4_unp(llrs_q8, total_steps, step_bm4);
-        return;
-    }
-    if (false) {
-        for (uint32_t t = 0u; t < total_steps; ++t) {
-            const int32_t e0 = static_cast<int32_t>(llrs_q8[2u * t]);
-            const int32_t e1 = static_cast<int32_t>(llrs_q8[2u * t + 1u]);
-            const int32_t c0_0 = (e0 < 0) ? -e0 : 0;
-            const int32_t c0_1 = (e0 > 0) ?  e0 : 0;
-            const int32_t c1_0 = (e1 < 0) ? -e1 : 0;
-            const int32_t c1_1 = (e1 > 0) ?  e1 : 0;
-            int32_t *dst = step_bm4 + static_cast<size_t>(t) * 4u;
-            dst[0] = c0_0 + c1_0;
-            dst[1] = c0_0 + c1_1;
-            dst[2] = c0_1 + c1_0;
-            dst[3] = c0_1 + c1_1;
-        }
         return;
     }
 
@@ -706,24 +646,20 @@ static bobcat_status_t validate_decode_rx_and_spans(
     size_t req_ws_bytes,
     bobcat_rw_t out_data,
     size_t req_out_bytes,
-    bobcat_result_t *report) noexcept {
+    bobcat_soft_result_t *report) noexcept {
     if (rx == nullptr || !is_aligned_ptr(rx, alignof(bobcat_rx_t)) || report == nullptr ||
-        !is_aligned_ptr(report, alignof(bobcat_result_t))) {
+        !is_aligned_ptr(report, alignof(bobcat_soft_result_t))) {
         return BOBCAT_ERR_INVALID_ARG;
     }
     if (out_data.data == nullptr && req_out_bytes > 0u) {
         return BOBCAT_ERR_INVALID_ARG;
     }
-    bobcat_status_t st = validate_policy(rx->policy, false);
+    bobcat_status_t st = validate_policy(rx->policy);
     if (st != BOBCAT_OK) {
         return st;
     }
-    if (rx->data.reserved != 0u || rx->reference.reserved != 0u) {
-        return BOBCAT_ERR_RESERVED_NONZERO;
-    }
     if (rx->data.data == nullptr || rx->data.count != expected_obs_count ||
-        (rx->data.width != 8u && rx->data.width != 16u) ||
-        (rx->data.width == 16u && !is_aligned_ptr(rx->data.data, alignof(int16_t)))) {
+        (rx->data.width != 8u && rx->data.width != 16u)) {
         return BOBCAT_ERR_INVALID_ARG;
     }
     size_t rx_data_bytes = 0u;
@@ -740,8 +676,7 @@ static bobcat_status_t validate_decode_rx_and_spans(
     } else {
         if (rx->reference.data == nullptr ||
             rx->reference.count > BOBCAT_MAX_OBSERVATIONS ||
-            (rx->reference.width != 8u && rx->reference.width != 16u) ||
-            (rx->reference.width == 16u && !is_aligned_ptr(rx->reference.data, alignof(int16_t)))) {
+            (rx->reference.width != 8u && rx->reference.width != 16u)) {
             return BOBCAT_ERR_INVALID_ARG;
         }
         if (!checked_mul_size(rx->reference.count, (rx->reference.width == 8u) ? 1u : 2u, &rx_ref_bytes) ||
@@ -964,7 +899,7 @@ static uint32_t extract_serial_list_paths(
             }
         } else {
             const uint8_t *par_traj = traj_states + static_cast<size_t>(cur.parent_ord) * stride;
-            __builtin_memcpy(
+            memcpy(
                 dst_traj + cur.split_t + 1u,
                 par_traj + cur.split_t + 1u,
                 static_cast<size_t>(total_steps - cur.split_t));
@@ -975,7 +910,7 @@ static uint32_t extract_serial_list_paths(
                 const uint8_t prev_s = static_cast<uint8_t>(
                     trellis_pred_state(trellis_kind, num_states, s_next, w));
                 if (prev_s == par_traj[t - 1u]) {
-                    __builtin_memcpy(dst_traj, par_traj, t);
+                    memcpy(dst_traj, par_traj, t);
                     break;
                 }
                 dst_traj[t - 1u] = prev_s;
@@ -1140,10 +1075,8 @@ static int64_t compute_acyclic_omitted_hi_q16(
                 const int64_t edge_q16 = -int64_t{256} * static_cast<int64_t>(bm[br]);
 
                 uint64_t sub_mask = 0ULL;
-                for (uint32_t k = 0u; k < num_excl; ++k) {
-                    if (((gmask >> k) & 1ULL) == 0ULL) {
-                        continue;
-                    }
+                for (uint64_t rem = gmask; rem != 0ULL; rem &= (rem - 1ULL)) {
+                    const uint32_t k = ctz64(rem);
                     const uint32_t idx = excl_indices[k];
                     if (traj_states[static_cast<size_t>(idx) * traj_stride + t + 1u] == ns) {
                         sub_mask |= (uint64_t{1} << k);
@@ -1353,7 +1286,7 @@ static int64_t compute_circular_omitted_hi_q16(
             bool in_retained = false;
             for (uint32_t k = 0u; k < num_circ; ++k) {
                 const uint8_t *rt = circ_trajs + static_cast<size_t>(circ_order[k]) * stride;
-                if (__builtin_memcmp(rt, cur_traj, stride) == 0) {
+                if (memcmp(rt, cur_traj, stride) == 0) {
                     in_retained = true;
                     break;
                 }
@@ -1790,7 +1723,7 @@ static void sort_candidates_canonical(
                 break;
             }
             if (dis_q8[prv] == dis_q8[key]) {
-                const int cmp = __builtin_memcmp(
+                const int cmp = memcmp(
                     coded_flat + static_cast<size_t>(prv) * coded_bytes,
                     coded_flat + static_cast<size_t>(key) * coded_bytes,
                     coded_bytes);
@@ -1823,7 +1756,56 @@ struct HeaderScratch {
     alignas(64) uint8_t verify_ws[4608];
 };
 
+static bobcat_status_t fail_soft_with_diag(
+    bobcat_rw_t workspace,
+    bobcat_status_t err,
+    const bobcat_verify_result_t *opt_vr,
+    int64_t best_m,
+    int64_t second_m,
+    uint32_t iters,
+    uint32_t trials) noexcept {
+    bobcat_soft_result_t diag{};
+    if (opt_vr != nullptr) {
+        diag.verify = *opt_vr;
+    } else {
+        diag.verify.log_post_ratio = BOBCAT_LOG_ZERO;
+        diag.verify.pfa_bound_log2 = 0;
+        diag.verify.winner = BOBCAT_NO_INDEX;
+    }
+    diag.best_metric = best_m;
+    diag.second_metric = second_m;
+    diag.kind = 0u;
+    diag.corrected = 0u;
+    diag.iterations = iters;
+    diag.trials = trials;
+    stage_workspace_soft_diag(workspace, diag);
+    return err;
+}
+
+static bobcat_status_t viterbi_wava_decode_ccsds_impl(
+    const bobcat_context_t *ctx,
+    const KernelTable *core_tbl,
+    const ViterbiKernelTable *vtbl,
+    const bobcat_viterbi_wava_params_t *p,
+    const ViterbiGeometry &geom,
+    const bobcat_rx_t *rx,
+    bobcat_rw_t workspace,
+    bobcat_rw_t data,
+    bobcat_soft_result_t *report) noexcept;
+
 } // namespace
+
+bobcat_status_t validate_viterbi_params_geom(
+    const bobcat_viterbi_wava_params_t *p,
+    ViterbiGeometry *out) noexcept {
+    return validate_viterbi_params(p, out);
+}
+
+bobcat_status_t validate_mlse_params_geom(
+    const bobcat_mlse_params_t *p,
+    MlseGeometry *out) noexcept {
+    return validate_mlse_params(p, out);
+}
 
 bobcat_status_t viterbi_wava_workspace_bytes_entry(
     const bobcat_viterbi_wava_params_t *p,
@@ -1840,7 +1822,7 @@ bobcat_status_t viterbi_wava_workspace_bytes_entry(
         return st;
     }
     ViterbiGeometry geom{};
-    st = validate_viterbi_params(p, 0u, &geom);
+    st = validate_viterbi_params(p, &geom);
     if (st != BOBCAT_OK) {
         return st;
     }
@@ -1865,7 +1847,7 @@ bobcat_status_t viterbi_wava_encode_entry(
     }
 
     ViterbiGeometry geom{};
-    st = validate_viterbi_params(p, 1u, &geom);
+    st = validate_viterbi_params(p, &geom);
     if (st != BOBCAT_OK) {
         return st;
     }
@@ -1911,14 +1893,14 @@ bobcat_status_t viterbi_wava_encode_entry(
         return BOBCAT_ERR_WORKSPACE_TOO_SMALL;
     }
 
-    __builtin_memset(trellis_in, 0, trellis_in_bytes);
+    memset(trellis_in, 0, trellis_in_bytes);
     const ConvBytePlan *active_bplan = nullptr;
     resolve_conv_plans(geom.K, p->g0, p->g1, p->invert, bplan, nullptr, &active_bplan, nullptr);
 
     if (p->profile == BOBCAT_TRELLIS_RAW) {
-        __builtin_memcpy(trellis_in, in_bytes, geom.user_data_bytes);
+        memcpy(trellis_in, in_bytes, geom.user_data_bytes);
     } else if (p->profile == BOBCAT_TRELLIS_M17_LSF) {
-        __builtin_memcpy(trellis_in, in_bytes, 28u);
+        memcpy(trellis_in, in_bytes, 28u);
         const uint16_t crc = m17_crc16(in_bytes, 28u);
         trellis_in[28] = static_cast<uint8_t>((crc >> 8u) & 0xFFu);
         trellis_in[29] = static_cast<uint8_t>(crc & 0xFFu);
@@ -1954,7 +1936,7 @@ bobcat_status_t viterbi_wava_decode_entry(
     const bobcat_rx_t *rx,
     bobcat_rw_t workspace,
     bobcat_rw_t data,
-    bobcat_result_t *report) noexcept {
+    bobcat_soft_result_t *report) noexcept {
     const KernelTable *core_tbl = nullptr;
     bobcat_status_t st = validate_context(ctx, &core_tbl);
     if (st != BOBCAT_OK) {
@@ -1966,7 +1948,7 @@ bobcat_status_t viterbi_wava_decode_entry(
     }
 
     ViterbiGeometry geom{};
-    st = validate_viterbi_params(p, 2u, &geom);
+    st = validate_viterbi_params(p, &geom);
     if (st != BOBCAT_OK) {
         return st;
     }
@@ -1976,6 +1958,11 @@ bobcat_status_t viterbi_wava_decode_entry(
         workspace, geom.req_ws_bytes, data, geom.user_data_bytes, report);
     if (st != BOBCAT_OK) {
         return st;
+    }
+
+    if (p->profile == BOBCAT_TRELLIS_CCSDS_RS) {
+        return viterbi_wava_decode_ccsds_impl(
+            ctx, core_tbl, vtbl, p, geom, rx, workspace, data, report);
     }
 
     ArenaCursor arena{};
@@ -1998,25 +1985,10 @@ bobcat_status_t viterbi_wava_decode_entry(
 
     int64_t ref_lo = 0;
     bool has_nonzero_ref = false;
-    if (rx->reference.count > 0u) {
-        const size_t ref_mark = arena.mark();
-        int16_t *ref_q8 = arena.alloc_array<int16_t>(rx->reference.count);
-        if (ref_q8 == nullptr) {
-            return BOBCAT_ERR_WORKSPACE_TOO_SMALL;
-        }
-        st = verify::ingest_llr_span_q8(*core_tbl, rx->reference, pol.llr_scale_q16, ref_q8, &clamped);
-        if (st != BOBCAT_OK) {
-            return st;
-        }
-        for (size_t i = 0u; i < rx->reference.count; ++i) {
-            if (ref_q8[i] != 0) {
-                has_nonzero_ref = true;
-                break;
-            }
-        }
-        int64_t ref_hi = 0, ref_dis = 0;
-        verify::score_template_q8(*core_tbl, ref_q8, nullptr, rx->reference.count, 0u, &ref_lo, &ref_hi, &ref_dis);
-        arena.rewind(ref_mark);
+    st = verify::stream_score_reference_q8(
+        *core_tbl, rx->reference, pol.llr_scale_q16, &clamped, &ref_lo, &has_nonzero_ref);
+    if (st != BOBCAT_OK) {
+        return st;
     }
 
     const ConvBytePlan *active_bplan = nullptr;
@@ -2074,7 +2046,8 @@ bobcat_status_t viterbi_wava_decode_entry(
         arena.rewind(acs_mark);
 
         if (num_popped == 0u) {
-            return BOBCAT_ERR_UNCORRECTABLE;
+            return fail_soft_with_diag(
+                workspace, BOBCAT_ERR_UNCORRECTABLE, nullptr, INT64_MAX, INT64_MAX, 1u, 0u);
         }
         trials_done = num_popped;
         num_distinct = num_popped;
@@ -2083,7 +2056,7 @@ bobcat_status_t viterbi_wava_decode_entry(
             const uint8_t *tr = traj_states + static_cast<size_t>(c) * traj_stride;
             uint8_t *tin = cand_trellis_in + static_cast<size_t>(c) * trellis_in_bytes;
             uint8_t *ccw = cand_coded + static_cast<size_t>(c) * geom.coded_bytes;
-            __builtin_memset(tin, 0, trellis_in_bytes);
+            memset(tin, 0, trellis_in_bytes);
             unpack_trajectory_bits_msb(0u, tr, geom.data_steps, tin);
             encode_conv_stream(*vtbl, (*active_bplan), *p, geom, p->start_state, tin, raw_unp, ccw);
 
@@ -2183,13 +2156,12 @@ bobcat_status_t viterbi_wava_decode_entry(
                 }
             }
         }
-        hs->metric_b[0] = 0;
         pass_win[2u * static_cast<size_t>(geom.T) * geom.S] = 0u;
-        vtbl->circular_acs_wava4(
+        const uint32_t wava_flags = vtbl->circular_acs_wava4(
             step_bm4, geom.T, geom.S, active_aplan,
             hs->metric_a, hs->metric_b, pass_win, hs->pass1_end);
-        const bool wava_has_tie_bits = (hs->metric_b[0] < 0);
-        const bool wava_converged_p1 = (hs->metric_b[0] == -1);
+        const bool wava_has_tie_bits = (wava_flags & kWavaFlagHasTieBits) != 0u;
+        const bool wava_converged_p1 = (wava_flags & kWavaFlagConvergedP1) != 0u;
         {
             uint32_t p0_cur = 0u;
             for (uint32_t s = 0u; s < geom.S; ++s) {
@@ -2244,7 +2216,7 @@ bobcat_status_t viterbi_wava_decode_entry(
                 // Fast trajectory deduplication before re-encoding & rescoring identical passes!
                 bool dup_traj = false;
                 for (uint32_t k = 0u; k < num_distinct; ++k) {
-                    if (__builtin_memcmp(
+                    if (memcmp(
                             traj_states + static_cast<size_t>(k) * traj_stride,
                             temp_traj,
                             traj_stride) == 0) {
@@ -2265,7 +2237,7 @@ bobcat_status_t viterbi_wava_decode_entry(
                     continue;
                 }
 
-                __builtin_memset(temp_tin, 0, trellis_in_bytes);
+                memset(temp_tin, 0, trellis_in_bytes);
                 unpack_trajectory_bits_msb(0u, temp_traj, geom.data_steps, temp_tin);
                 const uint32_t tb_st = compute_tail_biting_start_state(temp_tin, geom.data_steps, geom.K);
                 if (tb_st != s_end) {
@@ -2316,9 +2288,9 @@ bobcat_status_t viterbi_wava_decode_entry(
                     slot = worst_idx;
                 }
 
-                __builtin_memcpy(traj_states + static_cast<size_t>(slot) * traj_stride, temp_traj, traj_stride);
-                __builtin_memcpy(cand_trellis_in + static_cast<size_t>(slot) * trellis_in_bytes, temp_tin, trellis_in_bytes);
-                __builtin_memcpy(cand_coded + static_cast<size_t>(slot) * geom.coded_bytes, temp_ccw, geom.coded_bytes);
+                memcpy(traj_states + static_cast<size_t>(slot) * traj_stride, temp_traj, traj_stride);
+                memcpy(cand_trellis_in + static_cast<size_t>(slot) * trellis_in_bytes, temp_tin, trellis_in_bytes);
+                memcpy(cand_coded + static_cast<size_t>(slot) * geom.coded_bytes, temp_ccw, geom.coded_bytes);
                 hs->cand_dis_q8[slot] = dis;
                 hs->cand_lo_q16[slot] = c0_lo_q16 - dis * int64_t{256};
                 hs->cand_hi_q16[slot] = c0_hi_q16 - dis * int64_t{256};
@@ -2335,7 +2307,8 @@ bobcat_status_t viterbi_wava_decode_entry(
         arena.rewind(wava_mark);
 
         if (num_distinct == 0u) {
-            return BOBCAT_ERR_UNCORRECTABLE;
+            return fail_soft_with_diag(
+                workspace, BOBCAT_ERR_UNCORRECTABLE, nullptr, INT64_MAX, INT64_MAX, iterations_done, trials_done);
         }
         if (pass1_min_closed) {
             circular_ml_certified = true;
@@ -2510,12 +2483,9 @@ bobcat_status_t viterbi_wava_decode_entry(
     }
 
     bobcat_evidence_t ev{};
-    ev.struct_bytes = static_cast<uint32_t>(sizeof(ev));
-    ev.abi_version = BOBCAT_ABI_VERSION;
     ev.flags = (is_complete ? static_cast<uint32_t>(BOBCAT_V_COMPLETE) : 0u) |
                (clamped != 0u ? static_cast<uint32_t>(BOBCAT_V_CLAMPED) : 0u) |
                (preprune_tie ? static_cast<uint32_t>(BOBCAT_V_TIE) : 0u);
-    ev.reserved = 0u;
     ev.omitted_hi = omitted_hi;
     ev.reference_lo = ref_lo;
 
@@ -2532,8 +2502,28 @@ bobcat_status_t viterbi_wava_decode_entry(
     if (st != BOBCAT_OK) {
         return st;
     }
+
+    int64_t best_admissible = INT64_MAX;
+    int64_t second_admissible = INT64_MAX;
+    for (uint32_t c = 0u; c < num_distinct; ++c) {
+        const uint32_t idx = hs->cand_order[c];
+        if (hs->cand_failed[idx] == 0u) {
+            if (best_admissible == INT64_MAX) {
+                best_admissible = hs->cand_dis_q8[idx];
+            } else {
+                second_admissible = hs->cand_dis_q8[idx];
+                break;
+            }
+        }
+    }
+
     if (vr.accepted != 1u || vr.winner >= num_distinct) {
-        return BOBCAT_ERR_REJECTED_UNVERIFIED;
+        const int64_t diag_best = (best_admissible != INT64_MAX)
+            ? best_admissible
+            : hs->cand_dis_q8[hs->cand_order[0]];
+        return fail_soft_with_diag(
+            workspace, BOBCAT_ERR_REJECTED_UNVERIFIED, &vr,
+            diag_best, second_admissible, iterations_done, trials_done);
     }
 
     const uint32_t win_orig = hs->cand_order[vr.winner];
@@ -2557,7 +2547,7 @@ bobcat_status_t viterbi_wava_decode_entry(
     const bool is_ml = (p->termination != BOBCAT_TAIL_BITING && p->profile == BOBCAT_TRELLIS_RAW && p->list == 1u) ||
                        (p->termination == BOBCAT_TAIL_BITING && circular_ml_certified);
 
-    bobcat_result_t staged_rep{};
+    bobcat_soft_result_t staged_rep{};
     staged_rep.verify = vr;
     staged_rep.best_metric = best_m;
     staged_rep.second_metric = second_m;
@@ -2572,41 +2562,30 @@ bobcat_status_t viterbi_wava_decode_entry(
 
     VerifiedTicket ticket{};
     if (!VerifiedTicket::issue(&ticket, staged_payload, geom.user_data_bytes, ptag, 1u, vr)) {
-        return BOBCAT_ERR_REJECTED_UNVERIFIED;
+        return fail_soft_with_diag(
+            workspace, BOBCAT_ERR_REJECTED_UNVERIFIED, &vr,
+            best_m, second_m, iterations_done, trials_done);
     }
-    return ticket.commit_soft(data, staged_payload, geom.user_data_bytes, ptag, 1u, staged_rep, report);
+    st = ticket.commit_soft(data, staged_payload, geom.user_data_bytes, ptag, 1u, staged_rep, report);
+    if (st == BOBCAT_OK) {
+        clear_workspace_diag(workspace);
+    }
+    return st;
 }
 
-bobcat_status_t viterbi_wava_decode_ccsds_entry(
+namespace {
+
+static bobcat_status_t viterbi_wava_decode_ccsds_impl(
     const bobcat_context_t *ctx,
+    const KernelTable *core_tbl,
+    const ViterbiKernelTable *vtbl,
     const bobcat_viterbi_wava_params_t *p,
+    const ViterbiGeometry &geom,
     const bobcat_rx_t *rx,
     bobcat_rw_t workspace,
     bobcat_rw_t data,
-    bobcat_result_t *report) noexcept {
-    const KernelTable *core_tbl = nullptr;
-    bobcat_status_t st = validate_context(ctx, &core_tbl);
-    if (st != BOBCAT_OK) {
-        return st;
-    }
-    const ViterbiKernelTable *vtbl = resolve_viterbi_kernels(ctx->active_isa);
-    if (vtbl == nullptr) {
-        return BOBCAT_ERR_UNSUPPORTED_ISA;
-    }
-
-    ViterbiGeometry geom{};
-    st = validate_viterbi_params(p, 3u, &geom);
-    if (st != BOBCAT_OK) {
-        return st;
-    }
-
-    st = validate_decode_rx_and_spans(
-        ctx, p, sizeof(*p), rx, geom.coded_bits,
-        workspace, geom.req_ws_bytes, data, geom.user_data_bytes, report);
-    if (st != BOBCAT_OK) {
-        return st;
-    }
-
+    bobcat_soft_result_t *report) noexcept {
+    (void)ctx;
     ArenaCursor arena{};
     if (!ArenaCursor::init(&arena, workspace)) {
         return BOBCAT_ERR_INTERNAL;
@@ -2620,32 +2599,17 @@ bobcat_status_t viterbi_wava_decode_ccsds_entry(
 
     const bobcat_verify_policy_t &pol = *rx->policy;
     uint32_t clamped = 0u;
-    st = verify::ingest_llr_span_q8(*core_tbl, rx->data, pol.llr_scale_q16, llrs_q8, &clamped);
+    bobcat_status_t st = verify::ingest_llr_span_q8(*core_tbl, rx->data, pol.llr_scale_q16, llrs_q8, &clamped);
     if (st != BOBCAT_OK) {
         return st;
     }
 
     int64_t ref_lo = 0;
     bool has_nonzero_ref = false;
-    if (rx->reference.count > 0u) {
-        const size_t ref_mark = arena.mark();
-        int16_t *ref_q8 = arena.alloc_array<int16_t>(rx->reference.count);
-        if (ref_q8 == nullptr) {
-            return BOBCAT_ERR_WORKSPACE_TOO_SMALL;
-        }
-        st = verify::ingest_llr_span_q8(*core_tbl, rx->reference, pol.llr_scale_q16, ref_q8, &clamped);
-        if (st != BOBCAT_OK) {
-            return st;
-        }
-        for (size_t i = 0u; i < rx->reference.count; ++i) {
-            if (ref_q8[i] != 0) {
-                has_nonzero_ref = true;
-                break;
-            }
-        }
-        int64_t ref_hi = 0, ref_dis = 0;
-        verify::score_template_q8(*core_tbl, ref_q8, nullptr, rx->reference.count, 0u, &ref_lo, &ref_hi, &ref_dis);
-        arena.rewind(ref_mark);
+    st = verify::stream_score_reference_q8(
+        *core_tbl, rx->reference, pol.llr_scale_q16, &clamped, &ref_lo, &has_nonzero_ref);
+    if (st != BOBCAT_OK) {
+        return st;
     }
 
     const ConvBytePlan *active_bplan = nullptr;
@@ -2678,11 +2642,9 @@ bobcat_status_t viterbi_wava_decode_ccsds_entry(
         uint8_t *win_out = arena.alloc_array<uint8_t>(static_cast<size_t>(geom.T) * 64u);
         uint32_t *delta_out = arena.alloc_array<uint32_t>(static_cast<size_t>(geom.T) * 64u);
         uint8_t *traj_states = arena.alloc_array<uint8_t>(32u * traj_stride);
-        int32_t *fwd_probe = arena.alloc_array<int32_t>(traj_stride * 64u);
-        if (win_out == nullptr || delta_out == nullptr || traj_states == nullptr || fwd_probe == nullptr) {
+        if (win_out == nullptr || delta_out == nullptr || traj_states == nullptr) {
             return BOBCAT_ERR_WORKSPACE_TOO_SMALL;
         }
-        (void)fwd_probe;
 
         const int64_t total_norm = vtbl->conv_acs_forward(
             step_bm4, geom.T, geom.data_steps, 64u, p->start_state,
@@ -2705,7 +2667,8 @@ bobcat_status_t viterbi_wava_decode_ccsds_entry(
     }
 
     if (num_popped == 0u) {
-        return BOBCAT_ERR_UNCORRECTABLE;
+        return fail_soft_with_diag(
+            workspace, BOBCAT_ERR_UNCORRECTABLE, nullptr, INT64_MAX, INT64_MAX, 1u, 0u);
     }
 
     // Channel common offsets with outer codebook prior u = 1784 * I
@@ -2737,7 +2700,7 @@ bobcat_status_t viterbi_wava_decode_ccsds_entry(
                 for (uint32_t j = 0u; j < 255u; ++j) {
                     lane0_in[j] = vit_ilv[j * I + lane];
                 }
-                ccsds_rs_init_path0_lane(*vtbl, lane0_in, &lane_st[lane]);
+                ccsds_rs_init_path0_lane(*vtbl, ctx->active_isa, lane0_in, &lane_st[lane]);
             }
         };
 
@@ -2753,7 +2716,7 @@ bobcat_status_t viterbi_wava_decode_ccsds_entry(
             }
 
             // Reassemble whole-frame corrected interleave (never splicing across trials!)
-            __builtin_memset(temp_tin, 0, trellis_in_bytes);
+            memset(temp_tin, 0, trellis_in_bytes);
             for (uint32_t lane = 0u; lane < I; ++lane) {
                 const uint8_t *src_lane = corr_ptrs[lane];
                 for (uint32_t j = 0u; j < 255u; ++j) {
@@ -2763,7 +2726,7 @@ bobcat_status_t viterbi_wava_decode_ccsds_entry(
 
             // Deduplicate whole-frame proposal before K=7 re-encoding
             for (uint32_t s = 0u; s < num_surv; ++s) {
-                if (__builtin_memcmp(surv_ilv + static_cast<size_t>(s) * ilv_bytes, temp_tin, ilv_bytes) == 0) {
+                if (memcmp(surv_ilv + static_cast<size_t>(s) * ilv_bytes, temp_tin, ilv_bytes) == 0) {
                     if (total_res_bits > hs->cand_res_rank[s]) {
                         hs->cand_res_rank[s] = total_res_bits;
                     }
@@ -2775,7 +2738,7 @@ bobcat_status_t viterbi_wava_decode_ccsds_entry(
             }
 
             const uint32_t slot = num_surv++;
-            __builtin_memcpy(surv_ilv + static_cast<size_t>(slot) * ilv_bytes, temp_tin, ilv_bytes);
+            memcpy(surv_ilv + static_cast<size_t>(slot) * ilv_bytes, temp_tin, ilv_bytes);
 
             uint8_t *dst_user = surv_user + static_cast<size_t>(slot) * geom.user_data_bytes;
             for (uint32_t j = 0u; j < 223u; ++j) {
@@ -2830,8 +2793,8 @@ bobcat_status_t viterbi_wava_decode_ccsds_entry(
                 for (; pos + 8u <= ilv_bytes; pos += 8u) {
                     uint64_t a64 = 0u;
                     uint64_t b64 = 0u;
-                    __builtin_memcpy(&a64, rx_ilv + pos, 8u);
-                    __builtin_memcpy(&b64, sv + pos, 8u);
+                    memcpy(&a64, rx_ilv + pos, 8u);
+                    memcpy(&b64, sv + pos, 8u);
                     if (a64 != b64) {
                         for (size_t b = 0u; b < 8u; ++b) {
                             if (rx_ilv[pos + b] != sv[pos + b]) {
@@ -3162,7 +3125,8 @@ bobcat_status_t viterbi_wava_decode_ccsds_entry(
     }
 
     if (num_surv == 0u) {
-        return BOBCAT_ERR_UNCORRECTABLE;
+        return fail_soft_with_diag(
+            workspace, BOBCAT_ERR_UNCORRECTABLE, nullptr, INT64_MAX, INT64_MAX, 2u, trials_done);
     }
 
     sort_candidates_canonical(num_surv, hs->cand_dis_q8, surv_coded, geom.coded_bytes, hs->cand_order);
@@ -3216,11 +3180,8 @@ bobcat_status_t viterbi_wava_decode_ccsds_entry(
     }
 
     bobcat_evidence_t ev{};
-    ev.struct_bytes = static_cast<uint32_t>(sizeof(ev));
-    ev.abi_version = BOBCAT_ABI_VERSION;
     ev.flags = (clamped != 0u ? static_cast<uint32_t>(BOBCAT_V_CLAMPED) : 0u) |
                (equal_best_tie ? static_cast<uint32_t>(BOBCAT_V_TIE) : 0u);
-    ev.reserved = 0u;
     ev.omitted_hi = omitted_hi;
     ev.reference_lo = ref_lo;
 
@@ -3237,18 +3198,22 @@ bobcat_status_t viterbi_wava_decode_ccsds_entry(
     if (st != BOBCAT_OK) {
         return st;
     }
+    const int64_t best_m = hs->cand_dis_q8[hs->cand_order[0]];
+    const int64_t second_m = (num_surv >= 2u) ? hs->cand_dis_q8[hs->cand_order[1]] : INT64_MAX;
     if (vr.accepted != 1u || vr.winner >= num_surv) {
-        return BOBCAT_ERR_REJECTED_UNVERIFIED;
+        return fail_soft_with_diag(
+            workspace, BOBCAT_ERR_REJECTED_UNVERIFIED, &vr,
+            best_m, second_m, 2u, trials_done);
     }
 
     const uint32_t win_orig = hs->cand_order[vr.winner];
     const uint8_t *staged_payload = surv_user + static_cast<size_t>(win_orig) * geom.user_data_bytes;
     const uint8_t *win_coded = surv_coded + static_cast<size_t>(win_orig) * geom.coded_bytes;
 
-    bobcat_result_t staged_rep{};
+    bobcat_soft_result_t staged_rep{};
     staged_rep.verify = vr;
-    staged_rep.best_metric = hs->cand_dis_q8[hs->cand_order[0]];
-    staged_rep.second_metric = (num_surv >= 2u) ? hs->cand_dis_q8[hs->cand_order[1]] : INT64_MAX;
+    staged_rep.best_metric = best_m;
+    staged_rep.second_metric = second_m;
     staged_rep.kind = BOBCAT_SOFT_LIST_CONFIRMED;
     staged_rep.corrected = count_changed_wire_bits(llrs_q8, win_coded, geom.coded_bits);
     staged_rep.iterations = 2u;
@@ -3256,10 +3221,18 @@ bobcat_status_t viterbi_wava_decode_ccsds_entry(
 
     VerifiedTicket ticket{};
     if (!VerifiedTicket::issue(&ticket, staged_payload, geom.user_data_bytes, kProfileTagViterbiCcsds, 1u, vr)) {
-        return BOBCAT_ERR_REJECTED_UNVERIFIED;
+        return fail_soft_with_diag(
+            workspace, BOBCAT_ERR_REJECTED_UNVERIFIED, &vr,
+            best_m, second_m, 2u, trials_done);
     }
-    return ticket.commit_soft(data, staged_payload, geom.user_data_bytes, kProfileTagViterbiCcsds, 1u, staged_rep, report);
+    st = ticket.commit_soft(data, staged_payload, geom.user_data_bytes, kProfileTagViterbiCcsds, 1u, staged_rep, report);
+    if (st == BOBCAT_OK) {
+        clear_workspace_diag(workspace);
+    }
+    return st;
 }
+
+} // namespace
 
 bobcat_status_t mlse_workspace_bytes_entry(
     const bobcat_mlse_params_t *p,
@@ -3290,7 +3263,7 @@ bobcat_status_t mlse_decode_entry(
     const bobcat_rx_t *rx,
     bobcat_rw_t workspace,
     bobcat_rw_t data,
-    bobcat_result_t *report) noexcept {
+    bobcat_soft_result_t *report) noexcept {
     const KernelTable *core_tbl = nullptr;
     bobcat_status_t st = validate_context(ctx, &core_tbl);
     if (st != BOBCAT_OK) {
@@ -3334,25 +3307,10 @@ bobcat_status_t mlse_decode_entry(
 
     int64_t ref_lo = 0;
     bool has_nonzero_ref = false;
-    if (rx->reference.count > 0u) {
-        const size_t ref_mark = arena.mark();
-        int16_t *ref_q8 = arena.alloc_array<int16_t>(rx->reference.count);
-        if (ref_q8 == nullptr) {
-            return BOBCAT_ERR_WORKSPACE_TOO_SMALL;
-        }
-        st = verify::ingest_llr_span_q8(*core_tbl, rx->reference, pol.llr_scale_q16, ref_q8, &clamped);
-        if (st != BOBCAT_OK) {
-            return st;
-        }
-        for (size_t i = 0u; i < rx->reference.count; ++i) {
-            if (ref_q8[i] != 0) {
-                has_nonzero_ref = true;
-                break;
-            }
-        }
-        int64_t ref_hi = 0, ref_dis = 0;
-        verify::score_template_q8(*core_tbl, ref_q8, nullptr, rx->reference.count, 0u, &ref_lo, &ref_hi, &ref_dis);
-        arena.rewind(ref_mark);
+    st = verify::stream_score_reference_q8(
+        *core_tbl, rx->reference, pol.llr_scale_q16, &clamped, &ref_lo, &has_nonzero_ref);
+    if (st != BOBCAT_OK) {
+        return st;
     }
 
     build_step_bm4(*vtbl, llrs_q8, geom.T, 1u, 1ULL, step_bm4);
@@ -3392,7 +3350,8 @@ bobcat_status_t mlse_decode_entry(
     }
 
     if (num_popped == 0u) {
-        return BOBCAT_ERR_UNCORRECTABLE;
+        return fail_soft_with_diag(
+            workspace, BOBCAT_ERR_UNCORRECTABLE, nullptr, INT64_MAX, INT64_MAX, 1u, 0u);
     }
 
     const int64_t prior_q16 = static_cast<int64_t>(geom.T) * int64_t{65536};
@@ -3481,12 +3440,9 @@ bobcat_status_t mlse_decode_entry(
     }
 
     bobcat_evidence_t ev{};
-    ev.struct_bytes = static_cast<uint32_t>(sizeof(ev));
-    ev.abi_version = BOBCAT_ABI_VERSION;
     ev.flags = (is_complete ? static_cast<uint32_t>(BOBCAT_V_COMPLETE) : 0u) |
                (clamped != 0u ? static_cast<uint32_t>(BOBCAT_V_CLAMPED) : 0u) |
                (preprune_tie ? static_cast<uint32_t>(BOBCAT_V_TIE) : 0u);
-    ev.reserved = 0u;
     ev.omitted_hi = omitted_hi;
     ev.reference_lo = ref_lo;
 
@@ -3503,18 +3459,22 @@ bobcat_status_t mlse_decode_entry(
     if (st != BOBCAT_OK) {
         return st;
     }
+    const int64_t best_m = hs->cand_dis_q8[hs->cand_order[0]];
+    const int64_t second_m = (num_popped >= 2u) ? hs->cand_dis_q8[hs->cand_order[1]] : INT64_MAX;
     if (vr.accepted != 1u || vr.winner >= num_popped) {
-        return BOBCAT_ERR_REJECTED_UNVERIFIED;
+        return fail_soft_with_diag(
+            workspace, BOBCAT_ERR_REJECTED_UNVERIFIED, &vr,
+            best_m, second_m, 1u, num_popped);
     }
 
     const uint32_t win_orig = hs->cand_order[vr.winner];
     const uint8_t *staged_payload = cand_data + static_cast<size_t>(win_orig) * geom.data_bytes;
     const uint8_t *win_wire = cand_wire + static_cast<size_t>(win_orig) * wire_bytes;
 
-    bobcat_result_t staged_rep{};
+    bobcat_soft_result_t staged_rep{};
     staged_rep.verify = vr;
-    staged_rep.best_metric = hs->cand_dis_q8[hs->cand_order[0]];
-    staged_rep.second_metric = (num_popped >= 2u) ? hs->cand_dis_q8[hs->cand_order[1]] : INT64_MAX;
+    staged_rep.best_metric = best_m;
+    staged_rep.second_metric = second_m;
     staged_rep.kind = (p->list == 1u) ? BOBCAT_SOFT_ML_CONFIRMED : BOBCAT_SOFT_LIST_CONFIRMED;
     staged_rep.corrected = count_changed_wire_bits(llrs_q8, win_wire, geom.coded_obs);
     staged_rep.iterations = 1u;
@@ -3522,9 +3482,15 @@ bobcat_status_t mlse_decode_entry(
 
     VerifiedTicket ticket{};
     if (!VerifiedTicket::issue(&ticket, staged_payload, geom.data_bytes, kProfileTagMlse, 1u, vr)) {
-        return BOBCAT_ERR_REJECTED_UNVERIFIED;
+        return fail_soft_with_diag(
+            workspace, BOBCAT_ERR_REJECTED_UNVERIFIED, &vr,
+            best_m, second_m, 1u, num_popped);
     }
-    return ticket.commit_soft(data, staged_payload, geom.data_bytes, kProfileTagMlse, 1u, staged_rep, report);
+    st = ticket.commit_soft(data, staged_payload, geom.data_bytes, kProfileTagMlse, 1u, staged_rep, report);
+    if (st == BOBCAT_OK) {
+        clear_workspace_diag(workspace);
+    }
+    return st;
 }
 
 } // namespace bobcat::viterbi

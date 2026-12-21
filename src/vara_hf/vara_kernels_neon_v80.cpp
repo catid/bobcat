@@ -373,7 +373,7 @@ static bool wava_narrow(
     return true;
 }
 
-[[maybe_unused]] __attribute__((noinline))
+[[maybe_unused]] BOBCAT_NOINLINE
 static void wava_k9_pass_64_neon(
     int32_t *m_buf0, int32_t *m_buf1, uint8_t *o_buf0, uint8_t *o_buf1,
     const int32_t (*bm4_64)[4], uint8_t (*pred_64)[256]) noexcept {
@@ -436,7 +436,7 @@ static void qc_ldpc_row_deg4_neon(
     }
 }
 
-[[maybe_unused]] __attribute__((noinline))
+[[maybe_unused]] BOBCAT_NOINLINE
 static void qc_ldpc_row_deg5_neon(
     int16_t *v0, int16_t *v1, int16_t *v2, int16_t *v3, int16_t *v4,
     int8_t *m0, int8_t *m1, int8_t *m2, int8_t *m3, int8_t *m4, uint32_t Z) noexcept {
@@ -496,14 +496,20 @@ static void qc_ldpc_row_deg5_neon(
 
 static void qc_ldpc_row_minsum_neon(
     int16_t * const *var_ptrs, int8_t * const *msg_ptrs, uint32_t deg, uint32_t Z) noexcept {
-    if (deg == 5u) {
-        qc_ldpc_row_deg5_neon(
-            var_ptrs[0], var_ptrs[1], var_ptrs[2], var_ptrs[3], var_ptrs[4],
-            msg_ptrs[0], msg_ptrs[1], msg_ptrs[2], msg_ptrs[3], msg_ptrs[4], Z);
-    } else {
-        qc_ldpc_row_deg4_neon(
-            var_ptrs[0], var_ptrs[1], var_ptrs[2], var_ptrs[3],
-            msg_ptrs[0], msg_ptrs[1], msg_ptrs[2], msg_ptrs[3], Z);
+    const uint32_t z_vec = Z & ~uint32_t{7u};
+    if (z_vec > 0u) {
+        if (deg == 5u) {
+            qc_ldpc_row_deg5_neon(
+                var_ptrs[0], var_ptrs[1], var_ptrs[2], var_ptrs[3], var_ptrs[4],
+                msg_ptrs[0], msg_ptrs[1], msg_ptrs[2], msg_ptrs[3], msg_ptrs[4], z_vec);
+        } else {
+            qc_ldpc_row_deg4_neon(
+                var_ptrs[0], var_ptrs[1], var_ptrs[2], var_ptrs[3],
+                msg_ptrs[0], msg_ptrs[1], msg_ptrs[2], msg_ptrs[3], z_vec);
+        }
+    }
+    if (z_vec < Z) {
+        qc_ldpc_row_minsum_scalar_impl(var_ptrs, msg_ptrs, deg, Z, z_vec);
     }
 }
 

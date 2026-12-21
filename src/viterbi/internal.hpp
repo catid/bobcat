@@ -53,6 +53,7 @@ struct CcsdsLaneGmdState {
 
 void ccsds_rs_init_path0_lane(
     const ViterbiKernelTable &vtbl,
+    uint32_t active_isa,
     const uint8_t *rx0_dual_255,
     CcsdsLaneGmdState *st) noexcept;
 
@@ -72,7 +73,37 @@ bool ccsds_rs_decode_path0_gmd_step(
     const uint8_t **out_cw_dual_ptr,
     uint32_t *out_residual_byte_rank) noexcept;
 
-// Public C99 entry points (functions 22–27)
+struct ViterbiGeometry {
+    uint32_t K;
+    uint32_t S;
+    uint32_t T;
+    uint32_t data_steps;
+    uint32_t user_data_bits;
+    size_t user_data_bytes;
+    uint32_t u_prior_bits;
+    uint32_t coded_bits;
+    size_t coded_bytes;
+    size_t req_ws_bytes;
+};
+
+struct MlseGeometry {
+    uint32_t S;
+    uint32_t T;
+    uint32_t start_state;
+    uint32_t coded_obs;
+    size_t data_bytes;
+    size_t req_ws_bytes;
+};
+
+bobcat_status_t validate_viterbi_params_geom(
+    const bobcat_viterbi_wava_params_t *p,
+    ViterbiGeometry *out) noexcept;
+
+bobcat_status_t validate_mlse_params_geom(
+    const bobcat_mlse_params_t *p,
+    MlseGeometry *out) noexcept;
+
+// Public C11 entry points
 bobcat_status_t viterbi_wava_workspace_bytes_entry(
     const bobcat_viterbi_wava_params_t *p,
     size_t *bytes) noexcept;
@@ -90,15 +121,7 @@ bobcat_status_t viterbi_wava_decode_entry(
     const bobcat_rx_t *rx,
     bobcat_rw_t workspace,
     bobcat_rw_t data,
-    bobcat_result_t *report) noexcept;
-
-bobcat_status_t viterbi_wava_decode_ccsds_entry(
-    const bobcat_context_t *ctx,
-    const bobcat_viterbi_wava_params_t *p,
-    const bobcat_rx_t *rx,
-    bobcat_rw_t workspace,
-    bobcat_rw_t data,
-    bobcat_result_t *report) noexcept;
+    bobcat_soft_result_t *report) noexcept;
 
 bobcat_status_t mlse_workspace_bytes_entry(
     const bobcat_mlse_params_t *p,
@@ -110,7 +133,7 @@ bobcat_status_t mlse_decode_entry(
     const bobcat_rx_t *rx,
     bobcat_rw_t workspace,
     bobcat_rw_t data,
-    bobcat_result_t *report) noexcept;
+    bobcat_soft_result_t *report) noexcept;
 
 } // namespace bobcat::viterbi
 

@@ -23,7 +23,7 @@ const (
 	LineMiller uint32 = C.BOBCAT_MILLER
 )
 
-// ViterbiWavaParams mirrors bobcat_viterbi_wava_params_t.
+// ViterbiWavaParams mirrors bobcat_viterbi_wava_params_t (56 B).
 type ViterbiWavaParams struct {
 	Constraint  uint32
 	DataBits    uint32
@@ -41,8 +41,6 @@ type ViterbiWavaParams struct {
 
 func (p ViterbiWavaParams) toC() C.bobcat_viterbi_wava_params_t {
 	var raw C.bobcat_viterbi_wava_params_t
-	raw.struct_bytes = C.uint32_t(C.sizeof_bobcat_viterbi_wava_params_t)
-	raw.abi_version = C.BOBCAT_ABI_VERSION
 	raw.constraint = C.uint32_t(p.Constraint)
 	raw.data_bits = C.uint32_t(p.DataBits)
 	raw.g0 = C.uint32_t(p.G0)
@@ -58,7 +56,7 @@ func (p ViterbiWavaParams) toC() C.bobcat_viterbi_wava_params_t {
 	return raw
 }
 
-// MlseParams mirrors bobcat_mlse_params_t for FM0 and Miller sequence estimation.
+// MlseParams mirrors bobcat_mlse_params_t (24 B) for FM0 and Miller sequence estimation.
 type MlseParams struct {
 	LineCode  uint32
 	DataBits  uint32
@@ -70,8 +68,6 @@ type MlseParams struct {
 
 func (p MlseParams) toC() C.bobcat_mlse_params_t {
 	var raw C.bobcat_mlse_params_t
-	raw.struct_bytes = C.uint32_t(C.sizeof_bobcat_mlse_params_t)
-	raw.abi_version = C.BOBCAT_ABI_VERSION
 	raw.line_code = C.uint32_t(p.LineCode)
 	raw.data_bits = C.uint32_t(p.DataBits)
 	raw.m = C.uint32_t(p.M)
@@ -81,7 +77,7 @@ func (p MlseParams) toC() C.bobcat_mlse_params_t {
 	return raw
 }
 
-// ViterbiWavaWorkspaceBytes returns the workspace size in bytes for Viterbi/WAVA operations.
+// ViterbiWavaWorkspaceBytes returns the workspace size in bytes for Viterbi/WAVA/CCSDS-RS operations.
 func ViterbiWavaWorkspaceBytes(p ViterbiWavaParams) (int, error) {
 	res := C.bobcat_go_viterbi_wava_workspace_bytes(p.toC())
 	if err := checkStatus(res.status); err != nil {
@@ -133,40 +129,40 @@ func (c *Context) ViterbiWavaEncode(
 	return err
 }
 
-// ViterbiWavaDecode performs verified soft-decision Viterbi / WAVA / serial-list decoding.
+// ViterbiWavaDecode performs verified soft-decision Viterbi / WAVA / serial-list / CCSDS-RS decoding.
 func (c *Context) ViterbiWavaDecode(
 	p ViterbiWavaParams,
 	rx Rx,
 	ws *Workspace,
 	data []byte,
-) (Result, error) {
+) (SoftResult, error) {
 	if c == nil || c.state == nil || ws == nil || ws.state == nil {
-		return Result{}, ErrBadState
+		return SoftResult{}, ErrBadState
 	}
 	dataPtr, dataCount, dataWidth, err := rx.Data.raw()
 	if err != nil || dataCount == 0 {
-		return Result{}, ErrInvalidArg
+		return SoftResult{}, ErrInvalidArg
 	}
 	refPtr, refCount, refWidth, err := rx.Reference.raw()
 	if err != nil {
-		return Result{}, ErrInvalidArg
+		return SoftResult{}, ErrInvalidArg
 	}
 	if len(data) == 0 {
-		return Result{}, ErrBufferTooSmall
+		return SoftResult{}, ErrBufferTooSmall
 	}
 	cst := c.state
 	cst.mu.RLock()
 	defer cst.mu.RUnlock()
 	defer runtime.KeepAlive(cst)
 	if err := cst.ensureOpenRLocked(); err != nil {
-		return Result{}, err
+		return SoftResult{}, err
 	}
 	wst := ws.state
 	wst.mu.Lock()
 	defer wst.mu.Unlock()
 	defer runtime.KeepAlive(wst)
 	if err := wst.ensureOpenLocked(); err != nil {
-		return Result{}, err
+		return SoftResult{}, err
 	}
 
 	outPtr, outBytes := byteSliceRaw(data)
@@ -182,63 +178,9 @@ func (c *Context) ViterbiWavaDecode(
 	runtime.KeepAlive(cst)
 	runtime.KeepAlive(wst)
 	if err := checkStatus(res.status); err != nil {
-		return Result{}, err
+		return SoftResult{}, err
 	}
-	return resultFromC(res.result), nil
-}
-
-// ViterbiWavaDecodeCCSDS performs verified concatenated CCSDS Viterbi + outer RS(255,223) decoding.
-func (c *Context) ViterbiWavaDecodeCCSDS(
-	p ViterbiWavaParams,
-	rx Rx,
-	ws *Workspace,
-	data []byte,
-) (Result, error) {
-	if c == nil || c.state == nil || ws == nil || ws.state == nil {
-		return Result{}, ErrBadState
-	}
-	dataPtr, dataCount, dataWidth, err := rx.Data.raw()
-	if err != nil || dataCount == 0 {
-		return Result{}, ErrInvalidArg
-	}
-	refPtr, refCount, refWidth, err := rx.Reference.raw()
-	if err != nil {
-		return Result{}, ErrInvalidArg
-	}
-	if len(data) == 0 {
-		return Result{}, ErrBufferTooSmall
-	}
-	cst := c.state
-	cst.mu.RLock()
-	defer cst.mu.RUnlock()
-	defer runtime.KeepAlive(cst)
-	if err := cst.ensureOpenRLocked(); err != nil {
-		return Result{}, err
-	}
-	wst := ws.state
-	wst.mu.Lock()
-	defer wst.mu.Unlock()
-	defer runtime.KeepAlive(wst)
-	if err := wst.ensureOpenLocked(); err != nil {
-		return Result{}, err
-	}
-
-	outPtr, outBytes := byteSliceRaw(data)
-	res := C.bobcat_go_viterbi_wava_decode_ccsds(
-		cst.raw, p.toC(), rx.Policy.toC(),
-		dataPtr, dataCount, dataWidth,
-		refPtr, refCount, refWidth,
-		wst.ptr, wst.bytes, outPtr, outBytes,
-	)
-	rx.Data.keepAlive()
-	rx.Reference.keepAlive()
-	runtime.KeepAlive(data)
-	runtime.KeepAlive(cst)
-	runtime.KeepAlive(wst)
-	if err := checkStatus(res.status); err != nil {
-		return Result{}, err
-	}
-	return resultFromC(res.result), nil
+	return softResultFromC(res.result), nil
 }
 
 // MlseWorkspaceBytes returns the workspace size in bytes required for FM0/Miller MLSE.
@@ -256,37 +198,37 @@ func (c *Context) MlseDecode(
 	rx Rx,
 	ws *Workspace,
 	data []byte,
-) (Result, error) {
+) (SoftResult, error) {
 	if c == nil || c.state == nil || ws == nil || ws.state == nil {
-		return Result{}, ErrBadState
+		return SoftResult{}, ErrBadState
 	}
 	if p.DataBits == 0 {
-		return Result{}, ErrInvalidArg
+		return SoftResult{}, ErrInvalidArg
 	}
 	dataPtr, dataCount, dataWidth, err := rx.Data.raw()
 	if err != nil || int(dataCount) != int(p.DataBits)*2 {
-		return Result{}, ErrInvalidArg
+		return SoftResult{}, ErrInvalidArg
 	}
 	refPtr, refCount, refWidth, err := rx.Reference.raw()
 	if err != nil {
-		return Result{}, ErrInvalidArg
+		return SoftResult{}, ErrInvalidArg
 	}
 	if len(data) < packedBitBytes(p.DataBits) {
-		return Result{}, ErrBufferTooSmall
+		return SoftResult{}, ErrBufferTooSmall
 	}
 	cst := c.state
 	cst.mu.RLock()
 	defer cst.mu.RUnlock()
 	defer runtime.KeepAlive(cst)
 	if err := cst.ensureOpenRLocked(); err != nil {
-		return Result{}, err
+		return SoftResult{}, err
 	}
 	wst := ws.state
 	wst.mu.Lock()
 	defer wst.mu.Unlock()
 	defer runtime.KeepAlive(wst)
 	if err := wst.ensureOpenLocked(); err != nil {
-		return Result{}, err
+		return SoftResult{}, err
 	}
 
 	outPtr, outBytes := byteSliceRaw(data)
@@ -302,7 +244,7 @@ func (c *Context) MlseDecode(
 	runtime.KeepAlive(cst)
 	runtime.KeepAlive(wst)
 	if err := checkStatus(res.status); err != nil {
-		return Result{}, err
+		return SoftResult{}, err
 	}
-	return resultFromC(res.result), nil
+	return softResultFromC(res.result), nil
 }

@@ -74,7 +74,7 @@ int main() {
     gtbl.init(std::sqrt(0.5));
 
     bobcat_context_t ctx{};
-    CHECK(bobcat_context_init(&ctx, sizeof(ctx), BOBCAT_ISA_AUTO, 0u) == BOBCAT_OK);
+    CHECK(bobcat_context_init(&ctx, BOBCAT_ISA_AUTO, 0u) == BOBCAT_OK);
 
     const unsigned hw = std::thread::hardware_concurrency();
     const unsigned nthreads = (hw == 0u) ? 8u : (hw > 64u ? 64u : hw);
@@ -84,7 +84,7 @@ int main() {
     // -------------------------------------------------------------------------
     {
         bobcat_verify_policy_t pol{};
-        CHECK(bobcat_verify_policy_init(&pol, sizeof(pol)) == BOBCAT_OK);
+        CHECK(bobcat_verify_policy_init(&pol) == BOBCAT_OK);
         pol.fa_bits = 20u;
         pol.odds_bits = 12u;
 
@@ -97,7 +97,8 @@ int main() {
             const uint64_t t0 = (kTrialsPerCell * tid) / nthreads;
             const uint64_t t1 = (kTrialsPerCell * (tid + 1u)) / nthreads;
             workers.emplace_back([&, t0, t1]() {
-                alignas(64) uint8_t ws[16384];
+                std::vector<uint8_t> ws_vec(524288u + 64u);
+                uint8_t *ws = reinterpret_cast<uint8_t *>((reinterpret_cast<uintptr_t>(ws_vec.data()) + 63u) & ~uintptr_t{63u});
                 alignas(64) int16_t q12[164];
                 alignas(64) int16_t q8[164];
 
@@ -105,34 +106,34 @@ int main() {
                 uint64_t l_mut = 0ULL;
 
                 for (uint64_t tr = t0; tr < t1; ++tr) {
-                    const uint32_t prof = ((tr & 1u) == 0u) ? BOBCAT_QR_FORMAT : BOBCAT_QR_VERSION;
-                    const uint32_t wlen = (prof == BOBCAT_QR_FORMAT) ? 15u : 18u;
+                    const uint32_t prof = ((tr & 1u) == 0u) ? BOBCAT_SHORT_QR_FORMAT : BOBCAT_SHORT_QR_VERSION;
+                    const uint32_t wlen = (prof == BOBCAT_SHORT_QR_FORMAT) ? 15u : 18u;
                     const size_t obs = 2u * wlen;
 
-                    bobcat_qr_header_params_t qp{};
-                    qp.struct_bytes = static_cast<uint32_t>(sizeof(qp));
-                    qp.abi_version = BOBCAT_ABI_VERSION;
+                    bobcat_golay_short_params_t qp{};
                     qp.profile = prof;
+                    qp.algorithm = BOBCAT_SHORT_ML;
                     qp.copies = 2u;
 
                     const uint64_t seed = bobcat::test_util::b1_trial_seed("m1_null", "qr_header", -9999, "release", tr);
                     bobcat::test_util::SplitMix64 rng(seed);
                     // Draw 2*wlen header noise samples + 128 reference noise samples under H0
                     draw_pure_noise_q12(rng, gtbl, q12, obs + 128u);
-                    if (bobcat_quantize(&ctx, &pol, { q12, (obs + 128u) * 2u }, 16u, { q8, (obs + 128u) * 2u }) != BOBCAT_OK) {
+                    const bobcat_channel_model_t ch_q0{ 524288u };
+                    if (bobcat_quantize(&ctx, &ch_q0, { q12, (obs + 128u) * 2u }, 16u, { q8, (obs + 128u) * 2u }) != BOBCAT_OK) {
                         ++l_mut;
                         continue;
                     }
 
                     bobcat_rx_t rx{};
                     rx.policy = &pol;
-                    rx.data = { q8, obs, 16u, 0u };
-                    rx.reference = { q8 + obs, 128u, 16u, 0u };
+                    rx.data = { q8, obs, 16u };
+                    rx.reference = { q8 + obs, 128u, 16u };
 
                     uint8_t out_v = 0xA5u;
-                    bobcat_result_t rep{};
+                    bobcat_soft_result_t rep{};
                     std::memset(&rep, 0x5A, sizeof(rep));
-                    const bobcat_status_t st = bobcat_qr_header_decode_soft(&ctx, &qp, &rx, { ws, sizeof(ws) }, &out_v, &rep);
+                    const bobcat_status_t st = bobcat_golay_short_decode_soft(&ctx, &qp, &rx, { ws, 524288u }, { &out_v, 1u }, &rep);
                     if (st == BOBCAT_OK) {
                         ++l_fa;
                     } else if (out_v != 0xA5u) {
@@ -154,8 +155,6 @@ int main() {
     // -------------------------------------------------------------------------
     {
         bobcat_rs1b_params_t p{};
-        p.struct_bytes = static_cast<uint32_t>(sizeof(p));
-        p.abi_version = BOBCAT_ABI_VERSION;
         p.n = 44u;
         p.k = 28u;
         p.polynomial = 0x11Du;
@@ -168,7 +167,7 @@ int main() {
         CHECK(bobcat_rs1b_workspace_bytes(&p, 1u, &req_ws) == BOBCAT_OK);
 
         bobcat_verify_policy_t pol{};
-        CHECK(bobcat_verify_policy_init(&pol, sizeof(pol)) == BOBCAT_OK);
+        CHECK(bobcat_verify_policy_init(&pol) == BOBCAT_OK);
         pol.tail_mode = BOBCAT_TAIL_CELL;
         pol.fa_bits = 20u;
         pol.odds_bits = 10u;
@@ -198,15 +197,16 @@ int main() {
                     const uint64_t seed = bobcat::test_util::b1_trial_seed("m1_null", "rs_gmd_44_28", -9999, "release", tr);
                     bobcat::test_util::SplitMix64 rng(seed);
                     draw_pure_noise_q12(rng, gtbl, q12, 44u * 8u);
-                    if (bobcat_quantize(&ctx, &pol, { q12, sizeof(q12) }, 16u, { q8, sizeof(q8) }) != BOBCAT_OK) {
+                    const bobcat_channel_model_t ch_h0{ (pol.tail_mode == BOBCAT_TAIL_CELL) ? bobcat::verify::matched_sigma2_q20(pol.es_n0_q20) : 524288u };
+                    if (bobcat_quantize(&ctx, &ch_h0, { q12, sizeof(q12) }, 16u, { q8, sizeof(q8) }) != BOBCAT_OK) {
                         ++l_mut;
                         continue;
                     }
                     bobcat_rx_t rx{};
                     rx.policy = &pol;
-                    rx.data = { q8, 44u * 8u, 16u, 0u };
+                    rx.data = { q8, 44u * 8u, 16u };
 
-                    bobcat_result_t rep{};
+                    bobcat_soft_result_t rep{};
                     const bobcat_status_t st = bobcat_rs1b_decode_soft(
                         &ctx, &p, &rx, 1u, { nullptr, 0u }, { ws, req_ws }, { out_cw, sizeof(out_cw) }, &rep, 1u);
                     if (st == BOBCAT_OK) {
@@ -230,8 +230,6 @@ int main() {
     // -------------------------------------------------------------------------
     {
         bobcat_rs1b_params_t p{};
-        p.struct_bytes = static_cast<uint32_t>(sizeof(p));
-        p.abi_version = BOBCAT_ABI_VERSION;
         p.n = 155u;
         p.k = 125u;
         p.polynomial = 0x11Du;
@@ -244,7 +242,7 @@ int main() {
         CHECK(bobcat_rs1b_workspace_bytes(&p, 1u, &req_ws) == BOBCAT_OK);
 
         bobcat_verify_policy_t pol{};
-        CHECK(bobcat_verify_policy_init(&pol, sizeof(pol)) == BOBCAT_OK);
+        CHECK(bobcat_verify_policy_init(&pol) == BOBCAT_OK);
         pol.fa_bits = 20u;
         pol.odds_bits = 10u;
 
@@ -278,15 +276,16 @@ int main() {
                     const uint64_t seed = bobcat::test_util::b1_trial_seed("m1_null", "rs_glare_155", -9999, "release", tr);
                     bobcat::test_util::SplitMix64 rng(seed);
                     draw_pure_noise_q12(rng, gtbl, q12, 155u * 8u);
-                    if (bobcat_quantize(&ctx, &pol, { q12, sizeof(q12) }, 16u, { q8, sizeof(q8) }) != BOBCAT_OK) {
+                    const bobcat_channel_model_t ch_h0{ (pol.tail_mode == BOBCAT_TAIL_CELL) ? bobcat::verify::matched_sigma2_q20(pol.es_n0_q20) : 524288u };
+                    if (bobcat_quantize(&ctx, &ch_h0, { q12, sizeof(q12) }, 16u, { q8, sizeof(q8) }) != BOBCAT_OK) {
                         ++l_mut;
                         continue;
                     }
                     bobcat_rx_t rx{};
                     rx.policy = &pol;
-                    rx.data = { q8, 155u * 8u, 16u, 0u };
+                    rx.data = { q8, 155u * 8u, 16u };
 
-                    bobcat_result_t rep{};
+                    bobcat_soft_result_t rep{};
                     const bobcat_status_t st = bobcat_rs1b_decode_soft(
                         &ctx, &p, &rx, 1u, { er_mask, sizeof(er_mask) }, { ws, req_ws }, { out_cw, sizeof(out_cw) }, &rep, 1u);
                     if (st == BOBCAT_OK) {

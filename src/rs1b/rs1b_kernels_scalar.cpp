@@ -5,6 +5,8 @@
  */
 
 #include "rs1b/kernels.hpp"
+#include <string.h>
+
 
 namespace bobcat::rs1b {
 

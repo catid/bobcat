@@ -1,3 +1,4 @@
+#include <string.h>
 /*
  * Bobcat (BOBCAT_1.0) — Shared per-ISA RS1B SIMD engine (included inside per-ISA namespace)
  * Copyright (c) 2026 Christopher A. Taylor.  All rights reserved.
@@ -69,7 +70,7 @@ static void transpose_rows_to_b64_impl(
     if (tile < 64u) {
         const size_t pad = 64u - tile;
         for (uint32_t j = 0u; j < cols; ++j) {
-            __builtin_memset(dst_T[j] + tile, 0, pad);
+            memset(dst_T[j] + tile, 0, pad);
         }
     }
 }
@@ -264,7 +265,7 @@ static void encode_1cw_aes_impl(
     }
 
     // Zero-stack-vector in-place encoder on caller parity_aes[0..r-1]
-    __builtin_memset(parity_aes, 0, r);
+    memset(parity_aes, 0, r);
     if constexpr (Backend::kVecBytes == 1u) {
         if (plan.is_self_reciprocal != 0u && r >= 4u) {
             encode_1cw_sr_scalar(gf, plan, msg_aes, parity_aes);
@@ -433,14 +434,14 @@ static void syndromes_1cw_aes_impl(
     uint8_t *w_loc = sc->b_loc;
     uint8_t *v_tmp = sc->ev_chunk;
 
-    __builtin_memset(v_om, 0, 256u);
-    __builtin_memset(w_om, 0, 256u);
-    __builtin_memset(v_loc, 0, 256u);
-    __builtin_memset(w_loc, 0, 256u);
+    memset(v_om, 0, 256u);
+    memset(w_om, 0, 256u);
+    memset(v_loc, 0, 256u);
+    memset(w_loc, 0, 256u);
 
-    __builtin_memcpy(v_om, s_gamma, r);
+    memcpy(v_om, s_gamma, r);
     if (r > 1u) {
-        __builtin_memcpy(w_om + 1u, s_gamma, r - 1u);
+        memcpy(w_om + 1u, s_gamma, r - 1u);
     }
     v_loc[0] = 1u;
     w_loc[1] = 1u;
@@ -577,16 +578,16 @@ static bool decode_1cw_aes_impl(
         }
     }
     if (!syn_nz) {
-        __builtin_memcpy(corr_aes, rx_aes, n);
+        memcpy(corr_aes, rx_aes, n);
         *out_erasure_count = e;
         *out_changed_outside_e = 0u;
         *out_total_changed = 0u;
         return true;
     }
 
-    __builtin_memset(sc->gamma, 0, r + 2u);
+    memset(sc->gamma, 0, r + 2u);
     sc->gamma[0] = 1u;
-    __builtin_memcpy(sc->s_gamma, sc->syn, r);
+    memcpy(sc->s_gamma, sc->syn, r);
 
     for (uint32_t u = 0u; u < e; ++u) {
         const uint8_t xj = plan.xj_aes[sc->erased_pos[u]];
@@ -644,9 +645,9 @@ static bool decode_1cw_aes_impl(
     }
     const uint32_t om_top = deg_lam - 1u;
 
-    __builtin_memset(sc->lambda, 0, deg_lam + 2u);
+    memset(sc->lambda, 0, deg_lam + 2u);
     if (e == 0u) {
-        __builtin_memcpy(sc->lambda, c_ptr, L + 1u);
+        memcpy(sc->lambda, c_ptr, L + 1u);
     } else {
         BOBCAT_NO_AUTOVEC_LOOP
         for (uint32_t u = 0u; u <= e; ++u) {
@@ -675,7 +676,7 @@ static bool decode_1cw_aes_impl(
         sc->lam_od[u] = sc->lambda[2u * u + 1u];
     }
 
-    __builtin_memcpy(corr_aes, rx_aes, n);
+    memcpy(corr_aes, rx_aes, n);
     uint32_t roots_found = 0u;
     uint32_t er_roots_found = 0u;
     uint32_t changed_outside_e = 0u;
@@ -875,7 +876,7 @@ static bool decode_1cw_aes_impl(
         }
     }
     encode_1cw_aes_impl(gf, plan, corr_aes, sc->regen_par_aes);
-    if (__builtin_memcmp(sc->regen_par_aes, corr_aes + k, r) != 0) {
+    if (memcmp(sc->regen_par_aes, corr_aes + k, r) != 0) {
         return false;
     }
 
@@ -894,7 +895,7 @@ __attribute__((noinline)) static inline void encode_batch64_sr4_scalar(
     const uint32_t H = r >> 1u;
     const uint32_t M = r - 1u;
     uint8_t (*ring)[64] = sc->par_T + 32u;
-    __builtin_memset(ring, 0, static_cast<size_t>(r) * 64u);
+    memset(ring, 0, static_cast<size_t>(r) * 64u);
     const uint8_t *gen = plan.gen_aes;
     const uint8_t *tlo0 = gf.mul_lo16[gen[0]], *thi0 = gf.mul_hi16[gen[0]];
     const uint8_t *tlo1 = gf.mul_lo16[gen[1]], *thi1 = gf.mul_hi16[gen[1]];
@@ -1001,7 +1002,7 @@ __attribute__((noinline)) static inline void encode_batch64_sr4_scalar(
     }
     const uint32_t w_end = k & M;
     for (uint32_t i = 0u; i < r; ++i) {
-        __builtin_memcpy(sc->par_T[i], ring[(w_end + i) & M], 64u);
+        memcpy(sc->par_T[i], ring[(w_end + i) & M], 64u);
     }
 }
 
@@ -1044,7 +1045,7 @@ static void encode_batch64_aes_impl(
         }
     }
 
-    __builtin_memset(sc->par_T, 0, static_cast<size_t>(n) * 64u);
+    memset(sc->par_T, 0, static_cast<size_t>(n) * 64u);
 
     // 4-byte Radix-256^4 sliding-window transposed LFSR over par_T[0..n-1] (zero serial feedback chain!)
     BOBCAT_NO_UNROLL_LOOP
@@ -1093,7 +1094,7 @@ static void encode_batch64_aes_impl(
     }
 
     if (k > 0u) {
-        __builtin_memmove(sc->par_T[0], sc->par_T[k], static_cast<size_t>(r) * 64u);
+        memmove(sc->par_T[0], sc->par_T[k], static_cast<size_t>(r) * 64u);
     }
 }
 
@@ -1104,7 +1105,7 @@ static inline void zero64_vec(uint8_t dst[64]) noexcept {
             Backend::storeu(dst + off, z);
         }
     } else {
-        __builtin_memset(dst, 0, 64u);
+        memset(dst, 0, 64u);
     }
 }
 
@@ -1115,7 +1116,7 @@ static inline void fill64_vec(uint8_t dst[64], uint8_t val) noexcept {
             Backend::storeu(dst + off, v);
         }
     } else {
-        __builtin_memset(dst, val, 64u);
+        memset(dst, val, 64u);
     }
 }
 
@@ -1125,7 +1126,7 @@ static inline void copy64_vec(uint8_t dst[64], const uint8_t src[64]) noexcept {
             Backend::storeu(dst + off, Backend::loadu(src + off));
         }
     } else {
-        __builtin_memcpy(dst, src, 64u);
+        memcpy(dst, src, 64u);
     }
 }
 
@@ -1389,11 +1390,11 @@ static uint32_t gamma_mul_c_batch64_phase(
     }
 
     for (uint32_t u = 0u; u <= deg_lam_max + 1u && u < 256u; ++u) {
-        __builtin_memset(sc->lam_T[u], 0, 64u);
+        memset(sc->lam_T[u], 0, 64u);
     }
     if (e_max == 0u) {
         for (uint32_t v = 0u; v <= l_max; ++v) {
-            __builtin_memcpy(sc->lam_T[v], sc->v_loc_T[v], 64u);
+            memcpy(sc->lam_T[v], sc->v_loc_T[v], 64u);
         }
     } else {
         for (uint32_t u = 0u; u <= e_max; ++u) {
@@ -1412,10 +1413,10 @@ static uint32_t gamma_mul_c_batch64_phase(
         }
     }
 
-    __builtin_memset(sc->roots_cnt, 0, 64u);
-    __builtin_memset(sc->er_roots_cnt, 0, 64u);
-    __builtin_memset(sc->chg_out_cnt, 0, 64u);
-    __builtin_memset(sc->tot_chg_cnt, 0, 64u);
+    memset(sc->roots_cnt, 0, 64u);
+    memset(sc->er_roots_cnt, 0, 64u);
+    memset(sc->chg_out_cnt, 0, 64u);
+    memset(sc->tot_chg_cnt, 0, 64u);
     return deg_lam_max;
 }
 
@@ -2634,10 +2635,10 @@ static bool decode_batch64_aes_impl(
     }
 
     for (uint32_t u = 0u; u <= e_max + 1u && u < 256u; ++u) {
-        __builtin_memset(sc->gam_T[u], 0, 64u);
+        memset(sc->gam_T[u], 0, 64u);
     }
-    __builtin_memset(sc->gam_T[0], 1, 64u);
-    __builtin_memcpy(sc->sgam_T, sc->syn_T, static_cast<size_t>(r) * 64u);
+    memset(sc->gam_T[0], 1, 64u);
+    memcpy(sc->sgam_T, sc->syn_T, static_cast<size_t>(r) * 64u);
 
     if (e_max > 0u) {
         for (uint32_t j = 0u; j < n; ++j) {
@@ -2722,7 +2723,7 @@ static void decode_gmd64_from_sgamma_aes_impl(
         }
     }
     if (e_min > plan.r) {
-        __builtin_memset(sc->lane_ok, 0, 64u);
+        memset(sc->lane_ok, 0, 64u);
         return;
     }
     decode_batch64_core_from_sgamma(gf, plan, e_min, e_max, sc);

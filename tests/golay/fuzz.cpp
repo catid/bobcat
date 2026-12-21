@@ -20,19 +20,17 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
 
     alignas(64) static uint8_t ws_buf[524288 + 64];
     bobcat_context_t ctx{};
-    if (bobcat_context_init(&ctx, sizeof(ctx), BOBCAT_ISA_AUTO, 0u) != BOBCAT_OK) {
+    if (bobcat_context_init(&ctx, BOBCAT_ISA_AUTO, 0u) != BOBCAT_OK) {
         std::abort();
     }
 
     bobcat_golay_short_params_t p{};
-    p.struct_bytes = (data[0] == 0xFFu) ? 31u : static_cast<uint32_t>(sizeof(p));
-    p.abi_version = (data[1] == 0xFFu) ? 0x00020000u : BOBCAT_ABI_VERSION;
     p.profile = static_cast<uint32_t>(data[2] % 12u);
     p.algorithm = static_cast<uint32_t>(data[3] % 4u);
     p.uap = (data[4] < 250u) ? ((p.profile == BOBCAT_SHORT_BT_HEC) ? data[4] : 0u) : 300u;
     p.flags = (data[5] == 0xFEu) ? 4u : (data[5] & 3u);
     if ((data[5] & 0x80u) != 0u) {
-        bobcat_golay_short_set_coset_mask(&p, static_cast<uint64_t>(data[8]) | (static_cast<uint64_t>(data[9]) << 8u));
+        p.coset_mask = static_cast<uint64_t>(data[8]) | (static_cast<uint64_t>(data[9]) << 8u);
     }
 
     const size_t ws_off = (data[6] == 0xFDu) ? (1u + (data[7] & 62u)) : 0u;
@@ -67,7 +65,7 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
     }
 
     uint8_t d_out[16];
-    bobcat_result_t rep;
+    bobcat_hard_result_t rep;
     std::memset(d_out, 0xAA, sizeof(d_out));
     std::memset(&rep, 0x55, sizeof(rep));
     const bobcat_status_t st_d = bobcat_golay_short_decode(
@@ -83,7 +81,7 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
     }
 
     bobcat_verify_policy_t pol{};
-    bobcat_verify_policy_init(&pol, sizeof(pol));
+    bobcat_verify_policy_init(&pol);
     alignas(16) int8_t llr8[64]{};
     alignas(16) int8_t ref8[48]{};
     for (size_t i = 0u; i < 64u; ++i) {
@@ -94,23 +92,24 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
     }
     bobcat_rx_t rx = {
         &pol,
-        { llr8, valid_prof ? geom.obs_bits : 24u, 8u, 0u },
-        { ref8, 48u, 8u, 0u }
+        { llr8, valid_prof ? geom.obs_bits : 24u, 8u },
+        { ref8, 48u, 8u }
     };
 
+    bobcat_soft_result_t srep;
     std::memset(d_out, 0xAA, sizeof(d_out));
-    std::memset(&rep, 0x55, sizeof(rep));
+    std::memset(&srep, 0x55, sizeof(srep));
     const bobcat_status_t st_s = bobcat_golay_short_decode_soft(
-        &ctx, &p, &rx, ws, { d_out, out_cap }, &rep);
+        &ctx, &p, &rx, ws, { d_out, out_cap }, &srep);
     if (st_s != BOBCAT_OK) {
         for (uint8_t b : d_out) {
             if (b != 0xAAu) { std::abort(); }
         }
-        const uint8_t *rp = reinterpret_cast<const uint8_t *>(&rep);
-        for (size_t i = 0u; i < sizeof(rep); ++i) {
+        const uint8_t *rp = reinterpret_cast<const uint8_t *>(&srep);
+        for (size_t i = 0u; i < sizeof(srep); ++i) {
             if (rp[i] != 0x55u) { std::abort(); }
         }
-    } else if (rep.verify.accepted != 1u) {
+    } else if (srep.verify.accepted != 1u) {
         std::abort();
     }
 

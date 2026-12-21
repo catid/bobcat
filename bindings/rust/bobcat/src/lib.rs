@@ -1,11 +1,11 @@
 //! Safe, zero-allocation Rust bindings for `catid/bobcat` (`BOBCAT_1.0`).
 //!
-//! Covers all 56 `BOBCAT_1.0` C99 ABI functions with:
-//! - Immutable [`Context`] (`Send + Sync`) selecting any of the 8 ISA dispatch tiers.
-//! - Reusable 64-byte-aligned [`Workspace`] (`Send`, intentionally `!Sync`) for strictly
-//!   zero-allocation steady-state encoding, decoding, quantization, and verification.
+//! Covers all 60 `BOBCAT_1.0` C99 ABI functions with:
+//! - Immutable [`Context`] and compiled [`Plan`] (`Send + Sync`) across all 7 concrete ISA tiers + `Auto`.
+//! - Reusable 64-byte-aligned [`Workspace`] (`Send`, intentionally `!Sync`) with lazy RS1B batch
+//!   descriptor allocation and post-rejection diagnostic queries (`soft_diag`, `hard_diag`).
 //! - Exact preservation of `bobcat_verify` verify-then-commit (VTC) non-mutation semantics:
-//!   on any error, caller output buffers and reports remain untouched.
+//!   on any error or rejection, caller output buffers and result records remain untouched.
 
 #![deny(missing_debug_implementations)]
 
@@ -19,20 +19,20 @@ use std::alloc::{alloc_zeroed, dealloc, Layout};
 pub use sys::{
     BOBCAT_ABI_VERSION, BOBCAT_CHECK_CRC, BOBCAT_CHECK_PARITY, BOBCAT_CHECK_REENCODE,
     BOBCAT_CHECK_SESSION, BOBCAT_CHECK_SYNC, BOBCAT_CHECK_SYNDROME, BOBCAT_CHECK_SYNTAX,
-    BOBCAT_CHECK_TRACK, BOBCAT_EXPERIMENTAL_ADSB, BOBCAT_LOG_ZERO, BOBCAT_MAX_CANDIDATES,
-    BOBCAT_MAX_OBSERVATIONS, BOBCAT_MAX_WORDS, BOBCAT_MODEL_REFERENCE, BOBCAT_MODEL_SIGN,
-    BOBCAT_NO_INDEX, BOBCAT_TAIL_ANALYTIC, BOBCAT_TAIL_CELL, BOBCAT_TC63_IGNORE_FILLER,
-    BOBCAT_VERSION_MAJOR,
-    BOBCAT_VERSION_MINOR, BOBCAT_VERSION_PATCH, BOBCAT_V_CALIBRATED, BOBCAT_V_CHECKS_PASS,
-    BOBCAT_V_CLAMPED, BOBCAT_V_COMPLETE, BOBCAT_V_ERASURE, BOBCAT_V_EXPERIMENTAL,
-    BOBCAT_V_FOLDED, BOBCAT_V_FORNEY_PASS, BOBCAT_V_H0, BOBCAT_V_NP_PASS, BOBCAT_V_TAIL_BOUND,
-    BOBCAT_GOLAY24_COSET_BALANCED, BOBCAT_SHORT_FLAG_ANTIPODAL_HALF_SPACE,
-    BOBCAT_SHORT_FLAG_POLARITY_INVARIANT, BOBCAT_V_POLARITY_FLIPPED,
-    BOBCAT_V_TIE, BOBCAT_WORKSPACE_ALIGN,
+    BOBCAT_CHECK_TRACK, BOBCAT_EXPERIMENTAL_ADSB, BOBCAT_GOLAY24_COSET_BALANCED, BOBCAT_LOG_ZERO,
+    BOBCAT_MAX_CANDIDATES, BOBCAT_MAX_OBSERVATIONS, BOBCAT_MAX_WORDS, BOBCAT_MODEL_REFERENCE,
+    BOBCAT_MODEL_SIGN, BOBCAT_NO_INDEX, BOBCAT_OSD_FLAG_DMIN_TAIL,
+    BOBCAT_SHORT_FLAG_ANTIPODAL_HALF_SPACE, BOBCAT_SHORT_FLAG_POLARITY_INVARIANT,
+    BOBCAT_SHORT_FLAG_TC63_IGNORE_FILLER, BOBCAT_TAIL_ANALYTIC, BOBCAT_TAIL_CELL,
+    BOBCAT_TC63_IGNORE_FILLER, BOBCAT_VERSION_MAJOR, BOBCAT_VERSION_MINOR, BOBCAT_VERSION_PATCH,
+    BOBCAT_V_CALIBRATED, BOBCAT_V_CHECKS_PASS, BOBCAT_V_CLAMPED, BOBCAT_V_COMPLETE,
+    BOBCAT_V_ERASURE, BOBCAT_V_EXPERIMENTAL, BOBCAT_V_FOLDED, BOBCAT_V_FORNEY_PASS, BOBCAT_V_H0,
+    BOBCAT_V_NP_PASS, BOBCAT_V_POLARITY_FLIPPED, BOBCAT_V_TAIL_BOUND, BOBCAT_V_TIE,
+    BOBCAT_WORKSPACE_ALIGN,
 };
 
-/// Ignore-filler option for `ShortProfile::Tc63` (`GolayShortParams::with_uap(TC63_IGNORE_FILLER)`).
-pub const TC63_IGNORE_FILLER: u32 = sys::BOBCAT_TC63_IGNORE_FILLER;
+/// Ignore-filler flag for `ShortProfile::Tc63` (`GolayShortParams::with_flags(TC63_IGNORE_FILLER)`).
+pub const TC63_IGNORE_FILLER: u32 = sys::BOBCAT_SHORT_FLAG_TC63_IGNORE_FILLER;
 
 /// Typed Bobcat status code mirroring `bobcat_status_t`.
 #[repr(i32)]
@@ -48,15 +48,14 @@ pub enum Status {
     UnsupportedIsa = sys::BOBCAT_ERR_UNSUPPORTED_ISA,
     ExperimentalOptInRequired = sys::BOBCAT_ERR_EXPERIMENTAL_OPT_IN_REQUIRED,
     UnsupportedProfile = sys::BOBCAT_ERR_UNSUPPORTED_PROFILE,
-    AbiMismatch = sys::BOBCAT_ERR_ABI_MISMATCH,
     Overlap = sys::BOBCAT_ERR_OVERLAP,
     Overflow = sys::BOBCAT_ERR_OVERFLOW,
     BadState = sys::BOBCAT_ERR_BAD_STATE,
     Duplicate = sys::BOBCAT_ERR_DUPLICATE,
     NeedMore = sys::BOBCAT_ERR_NEED_MORE,
     Calibration = sys::BOBCAT_ERR_CALIBRATION,
-    ReservedNonzero = sys::BOBCAT_ERR_RESERVED_NONZERO,
     Internal = sys::BOBCAT_ERR_INTERNAL,
+    AbiMismatch = sys::BOBCAT_ERR_ABI_MISMATCH,
 }
 
 impl Status {
@@ -73,15 +72,14 @@ impl Status {
             sys::BOBCAT_ERR_UNSUPPORTED_ISA => Some(Self::UnsupportedIsa),
             sys::BOBCAT_ERR_EXPERIMENTAL_OPT_IN_REQUIRED => Some(Self::ExperimentalOptInRequired),
             sys::BOBCAT_ERR_UNSUPPORTED_PROFILE => Some(Self::UnsupportedProfile),
-            sys::BOBCAT_ERR_ABI_MISMATCH => Some(Self::AbiMismatch),
             sys::BOBCAT_ERR_OVERLAP => Some(Self::Overlap),
             sys::BOBCAT_ERR_OVERFLOW => Some(Self::Overflow),
             sys::BOBCAT_ERR_BAD_STATE => Some(Self::BadState),
             sys::BOBCAT_ERR_DUPLICATE => Some(Self::Duplicate),
             sys::BOBCAT_ERR_NEED_MORE => Some(Self::NeedMore),
             sys::BOBCAT_ERR_CALIBRATION => Some(Self::Calibration),
-            sys::BOBCAT_ERR_RESERVED_NONZERO => Some(Self::ReservedNonzero),
             sys::BOBCAT_ERR_INTERNAL => Some(Self::Internal),
+            sys::BOBCAT_ERR_ABI_MISMATCH => Some(Self::AbiMismatch),
             _ => None,
         }
     }
@@ -253,7 +251,7 @@ fn rw_u32_slice(s: &mut [u32]) -> Result<sys::bobcat_rw_t> {
     })
 }
 
-/// CPU ISA selector mirroring `bobcat_isa_t`.
+/// CPU ISA selector mirroring `bobcat_isa_t` (7 concrete ISA tiers + `Auto` runtime dispatch).
 #[repr(u32)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Isa {
@@ -292,6 +290,41 @@ impl Isa {
             unsafe { CStr::from_ptr(ptr) }
                 .to_str()
                 .unwrap_or("unknown")
+        }
+    }
+}
+
+/// Codec family identifier mirroring `bobcat_codec_t`.
+#[repr(u32)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Codec {
+    Rs1b = sys::BOBCAT_CODEC_RS1B,
+    GolayShort = sys::BOBCAT_CODEC_GOLAY_SHORT,
+    ViterbiWava = sys::BOBCAT_CODEC_VITERBI_WAVA,
+    Mlse = sys::BOBCAT_CODEC_MLSE,
+    Osd = sys::BOBCAT_CODEC_OSD,
+    LdpcHf = sys::BOBCAT_CODEC_LDPC_HF,
+    VaraHf = sys::BOBCAT_CODEC_VARA_HF,
+    Adsb = sys::BOBCAT_CODEC_ADSB,
+    Ble = sys::BOBCAT_CODEC_BLE,
+    Rfid = sys::BOBCAT_CODEC_RFID,
+}
+
+impl Codec {
+    /// Converts a raw `bobcat_codec_t` into a [`Codec`] if recognized.
+    pub fn from_raw(raw: u32) -> Option<Self> {
+        match raw {
+            sys::BOBCAT_CODEC_RS1B => Some(Self::Rs1b),
+            sys::BOBCAT_CODEC_GOLAY_SHORT => Some(Self::GolayShort),
+            sys::BOBCAT_CODEC_VITERBI_WAVA => Some(Self::ViterbiWava),
+            sys::BOBCAT_CODEC_MLSE => Some(Self::Mlse),
+            sys::BOBCAT_CODEC_OSD => Some(Self::Osd),
+            sys::BOBCAT_CODEC_LDPC_HF => Some(Self::LdpcHf),
+            sys::BOBCAT_CODEC_VARA_HF => Some(Self::VaraHf),
+            sys::BOBCAT_CODEC_ADSB => Some(Self::Adsb),
+            sys::BOBCAT_CODEC_BLE => Some(Self::Ble),
+            sys::BOBCAT_CODEC_RFID => Some(Self::Rfid),
+            _ => None,
         }
     }
 }
@@ -352,6 +385,21 @@ impl AlignedBuf {
     }
 
     #[inline]
+    fn as_ro(&self) -> sys::bobcat_ro_t {
+        if self.len == 0 {
+            sys::bobcat_ro_t {
+                data: core::ptr::null(),
+                bytes: 0,
+            }
+        } else {
+            sys::bobcat_ro_t {
+                data: self.ptr.as_ptr().cast::<c_void>(),
+                bytes: self.len,
+            }
+        }
+    }
+
+    #[inline]
     fn as_rw(&mut self) -> sys::bobcat_rw_t {
         if self.len == 0 {
             sys::bobcat_rw_t {
@@ -390,49 +438,66 @@ const EMPTY_RAW_RX: sys::bobcat_rx_t = sys::bobcat_rx_t {
         data: core::ptr::null(),
         count: 0,
         width: 0,
-        reserved: 0,
     },
     reference: sys::bobcat_llr_t {
         data: core::ptr::null(),
         count: 0,
         width: 0,
-        reserved: 0,
     },
 };
 
 /// Reusable 64-byte-aligned disposable workspace for zero-allocation steady-state calls.
 ///
 /// Implements [`Send`] and intentionally does **not** implement [`Sync`]; use distinct
-/// workspaces per concurrent thread.
+/// workspaces per concurrent thread. RS1B multi-word soft descriptor staging is allocated
+/// lazily on first multi-word RS1B soft decode or explicitly via [`Workspace::reserve_rs1b_rx`].
 pub struct Workspace {
     buf: AlignedBuf,
-    rx_scratch: Box<[sys::bobcat_rx_t]>,
+    rx_scratch: Option<Box<[sys::bobcat_rx_t]>>,
     _not_sync: PhantomData<*mut u8>,
 }
 
 impl fmt::Debug for Workspace {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let cap = self.rx_scratch.as_ref().map_or(0, |s| s.len());
         f.debug_struct("Workspace")
             .field("buf", &self.buf)
-            .field("rx_scratch_cap", &self.rx_scratch.len())
+            .field("rx_scratch_cap", &cap)
             .finish()
     }
 }
 
-// SAFETY: `Workspace` exclusively owns its `AlignedBuf` and cleared `rx_scratch` heap allocations.
+// SAFETY: `Workspace` exclusively owns its `AlignedBuf` and optional `rx_scratch` heap allocations.
 unsafe impl Send for Workspace {}
 
 impl Workspace {
-    /// Allocates a zero-initialized 64-byte-aligned workspace of `bytes` bytes
-    /// plus reusable multi-word descriptor staging capacity (`BOBCAT_MAX_WORDS`).
+    /// Allocates a zero-initialized 64-byte-aligned workspace of `bytes` bytes.
+    ///
+    /// Does not preallocate the 224 KiB multi-word RS1B soft descriptor buffer until needed;
+    /// call [`Workspace::reserve_rs1b_rx`] up front if strict zero-allocation RS1B batch soft
+    /// decoding is required on the very first call.
     pub fn new(bytes: usize) -> Result<Self> {
         let align = workspace_alignment();
-        let rx_scratch = vec![EMPTY_RAW_RX; BOBCAT_MAX_WORDS as usize].into_boxed_slice();
         Ok(Self {
             buf: AlignedBuf::new(bytes, align)?,
-            rx_scratch,
+            rx_scratch: None,
             _not_sync: PhantomData,
         })
+    }
+
+    /// Preallocates the `BOBCAT_MAX_WORDS` RS1B soft descriptor staging buffer once so
+    /// subsequent multi-word `rs1b_decode_soft` / `Plan::decode_soft` calls perform zero allocations.
+    pub fn reserve_rs1b_rx(&mut self) -> Result<()> {
+        if self.rx_scratch.is_none() {
+            self.rx_scratch = Some(vec![EMPTY_RAW_RX; BOBCAT_MAX_WORDS as usize].into_boxed_slice());
+        }
+        Ok(())
+    }
+
+    /// Returns `true` if the RS1B soft descriptor staging slice has been allocated.
+    #[inline]
+    pub fn has_rs1b_rx_scratch(&self) -> bool {
+        self.rx_scratch.is_some()
     }
 
     /// Ensures the workspace holds at least `min_bytes` bytes (zero allocations when already large enough).
@@ -462,6 +527,40 @@ impl Workspace {
         self.buf.alignment()
     }
 
+    /// Reads post-rejection soft-decoder diagnostics staged in this workspace.
+    ///
+    /// Returns `Err` (`Status::BadState`) when the most recent operation succeeded (`BOBCAT_OK`)
+    /// or no soft rejection has been staged.
+    pub fn soft_diag(&self) -> Result<SoftResult> {
+        let mut out = SoftResult::default();
+        check(unsafe { sys::bobcat_workspace_soft_diag(self.buf.as_ro(), &mut out.0) })?;
+        Ok(out)
+    }
+
+    /// Queries the number of post-failure hard-decoder diagnostic records staged in this workspace.
+    pub fn hard_diag_count(&self) -> Result<usize> {
+        let mut count = 0usize;
+        check(unsafe {
+            sys::bobcat_workspace_hard_diag(self.buf.as_ro(), core::ptr::null_mut(), 0, &mut count)
+        })?;
+        Ok(count)
+    }
+
+    /// Copies post-failure hard-decoder diagnostic records staged in this workspace into `out`,
+    /// returning the total number of staged records.
+    pub fn hard_diag(&self, out: &mut [HardResult]) -> Result<usize> {
+        let mut count = 0usize;
+        let ptr = if out.is_empty() {
+            core::ptr::null_mut()
+        } else {
+            out.as_mut_ptr().cast::<sys::bobcat_hard_result_t>()
+        };
+        check(unsafe {
+            sys::bobcat_workspace_hard_diag(self.buf.as_ro(), ptr, out.len(), &mut count)
+        })?;
+        Ok(count)
+    }
+
     #[inline]
     fn as_rw(&mut self) -> sys::bobcat_rw_t {
         self.buf.as_rw()
@@ -471,12 +570,17 @@ impl Workspace {
     fn as_rw_and_rx_scratch(
         &mut self,
         words: usize,
-    ) -> (sys::bobcat_rw_t, &mut [sys::bobcat_rx_t]) {
-        (self.buf.as_rw(), &mut self.rx_scratch[..words])
+    ) -> Result<(sys::bobcat_rw_t, &mut [sys::bobcat_rx_t])> {
+        self.reserve_rs1b_rx()?;
+        let rw = self.buf.as_rw();
+        let slice = self.rx_scratch.as_mut().ok_or(Error {
+            code: sys::BOBCAT_ERR_INTERNAL,
+        })?;
+        Ok((rw, &mut slice[..words]))
     }
 }
 
-/// Immutable Bobcat dispatch context (`Send + Sync`).
+/// Immutable Bobcat dispatch context (`Send + Sync`, `16 B`).
 #[repr(transparent)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Context(sys::bobcat_context_t);
@@ -489,21 +593,9 @@ impl Context {
 
     /// Initializes an immutable context with explicit opt-in flags (e.g. [`BOBCAT_EXPERIMENTAL_ADSB`]).
     pub fn with_flags(requested: Isa, flags: u32) -> Result<Self> {
-        let mut raw = sys::bobcat_context_t {
-            struct_bytes: 0,
-            abi_version: 0,
-            requested_isa: 0,
-            active_isa: 0,
-            flags: 0,
-            reserved: [0; 3],
-        };
+        let mut raw = sys::bobcat_context_t::default();
         check(unsafe {
-            sys::bobcat_context_init(
-                &mut raw,
-                core::mem::size_of::<sys::bobcat_context_t>(),
-                requested as sys::bobcat_isa_t,
-                flags,
-            )
+            sys::bobcat_context_init(&mut raw, requested as sys::bobcat_isa_t, flags)
         })?;
         Ok(Self(raw))
     }
@@ -529,6 +621,38 @@ impl Context {
     }
 }
 
+/// Channel noise variance model (`sigma^2` in Q20) for matched-filter quantization (`bobcat_quantize`).
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ChannelModel(sys::bobcat_channel_model_t);
+
+impl Default for ChannelModel {
+    fn default() -> Self {
+        // Default 0 dB Es/N0 -> sigma^2 = 0.5 = 524,288 in Q20.
+        Self::new(524_288)
+    }
+}
+
+impl ChannelModel {
+    /// Creates a channel model with explicit noise variance `sigma2_q20` (`sigma^2 * 2^20`).
+    pub const fn new(sigma2_q20: u32) -> Self {
+        Self(sys::bobcat_channel_model_t { sigma2_q20 })
+    }
+
+    pub const fn sigma2_q20(&self) -> u32 {
+        self.0.sigma2_q20
+    }
+
+    pub const fn with_sigma2_q20(mut self, sigma2_q20: u32) -> Self {
+        self.0.sigma2_q20 = sigma2_q20;
+        self
+    }
+
+    pub const fn as_raw(&self) -> &sys::bobcat_channel_model_t {
+        &self.0
+    }
+}
+
 /// Borrowed soft log-likelihood ratio (`log2 P(0)/P(1)`) samples.
 #[derive(Clone, Copy, Debug)]
 pub enum LlrSlice<'a> {
@@ -550,7 +674,6 @@ impl<'a> LlrSlice<'a> {
                 },
                 count: s.len(),
                 width: 8,
-                reserved: 0,
             },
             Self::I16(s) => sys::bobcat_llr_t {
                 data: if s.is_empty() {
@@ -560,7 +683,6 @@ impl<'a> LlrSlice<'a> {
                 },
                 count: s.len(),
                 width: 16,
-                reserved: 0,
             },
         }
     }
@@ -571,12 +693,11 @@ impl<'a> LlrSlice<'a> {
             data: core::ptr::null(),
             count: 0,
             width: 0,
-            reserved: 0,
         }
     }
 }
 
-/// Verification policy mirroring `bobcat_verify_policy_t`.
+/// Verification policy mirroring `bobcat_verify_policy_t` (`40 B`).
 #[repr(transparent)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct VerifyPolicy(sys::bobcat_verify_policy_t);
@@ -584,28 +705,8 @@ pub struct VerifyPolicy(sys::bobcat_verify_policy_t);
 impl VerifyPolicy {
     /// Initializes a canonical default policy via `bobcat_verify_policy_init`.
     pub fn new() -> Result<Self> {
-        let mut raw = sys::bobcat_verify_policy_t {
-            struct_bytes: 0,
-            abi_version: 0,
-            model: 0,
-            tail_mode: 0,
-            llr_scale_q16: 0,
-            sigma2_q20: 0,
-            es_n0_q20: 0,
-            fa_bits: 0,
-            odds_bits: 0,
-            looks: 0,
-            required_checks: 0,
-            calibration_id: 0,
-            log_h0_h1_q16: 0,
-            reserved: [0; 3],
-        };
-        check(unsafe {
-            sys::bobcat_verify_policy_init(
-                &mut raw,
-                core::mem::size_of::<sys::bobcat_verify_policy_t>(),
-            )
-        })?;
+        let mut raw = sys::bobcat_verify_policy_t::default();
+        check(unsafe { sys::bobcat_verify_policy_init(&mut raw) })?;
         Ok(Self(raw))
     }
 
@@ -621,11 +722,6 @@ impl VerifyPolicy {
 
     pub const fn with_llr_scale_q16(mut self, llr_scale_q16: u32) -> Self {
         self.0.llr_scale_q16 = llr_scale_q16;
-        self
-    }
-
-    pub const fn with_sigma2_q20(mut self, sigma2_q20: u32) -> Self {
-        self.0.sigma2_q20 = sigma2_q20;
         self
     }
 
@@ -672,7 +768,7 @@ impl VerifyPolicy {
 /// Borrowed soft-decision receiver observation (`bobcat_rx_t`).
 #[derive(Clone, Copy, Debug)]
 pub struct Rx<'a> {
-    policy: &'a VerifyPolicy,
+    policy: Option<&'a VerifyPolicy>,
     data: LlrSlice<'a>,
     reference: Option<LlrSlice<'a>>,
 }
@@ -681,7 +777,7 @@ impl<'a> Rx<'a> {
     /// Creates an observation without an independent reference channel.
     pub const fn new(policy: &'a VerifyPolicy, data: LlrSlice<'a>) -> Self {
         Self {
-            policy,
+            policy: Some(policy),
             data,
             reference: None,
         }
@@ -694,7 +790,27 @@ impl<'a> Rx<'a> {
         reference: LlrSlice<'a>,
     ) -> Self {
         Self {
-            policy,
+            policy: Some(policy),
+            data,
+            reference: Some(reference),
+        }
+    }
+
+    /// Creates an observation with `policy = NULL` (for `vara_hf_combine`, which uses the
+    /// session policy pinned at `VaraState::new`).
+    pub const fn unpolicied(data: LlrSlice<'a>) -> Self {
+        Self {
+            policy: None,
+            data,
+            reference: None,
+        }
+    }
+
+    /// Creates an observation with `policy = NULL` and known reference/sync LLRs
+    /// (for `vara_hf_combine`).
+    pub const fn unpolicied_with_reference(data: LlrSlice<'a>, reference: LlrSlice<'a>) -> Self {
+        Self {
+            policy: None,
             data,
             reference: Some(reference),
         }
@@ -703,7 +819,10 @@ impl<'a> Rx<'a> {
     #[inline]
     fn to_raw(self) -> sys::bobcat_rx_t {
         sys::bobcat_rx_t {
-            policy: self.policy.as_raw(),
+            policy: match self.policy {
+                Some(p) => p.as_raw(),
+                None => core::ptr::null(),
+            },
             data: self.data.to_raw(),
             reference: match self.reference {
                 Some(r) => r.to_raw(),
@@ -742,7 +861,7 @@ impl Candidate {
     }
 }
 
-/// Standalone verifier evidence envelope (`bobcat_evidence_t`).
+/// Standalone verifier evidence envelope (`bobcat_evidence_t`, `24 B`).
 #[repr(transparent)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Evidence(sys::bobcat_evidence_t);
@@ -750,10 +869,7 @@ pub struct Evidence(sys::bobcat_evidence_t);
 impl Evidence {
     pub const fn new(flags: u32, omitted_hi: i64, reference_lo: i64) -> Self {
         Self(sys::bobcat_evidence_t {
-            struct_bytes: core::mem::size_of::<sys::bobcat_evidence_t>() as u32,
-            abi_version: BOBCAT_ABI_VERSION,
             flags,
-            reserved: 0,
             omitted_hi,
             reference_lo,
         })
@@ -764,27 +880,13 @@ impl Evidence {
     }
 }
 
-/// Output of standalone [`Context::verify`] or embedded inside [`DecodeResult`].
+/// Output of standalone [`Context::verify`] or embedded inside [`SoftResult`].
 ///
 /// A standalone `bobcat_verify` call returns `Ok` for a completed evaluation; always
 /// inspect [`VerifyResult::is_accepted`] before committing a candidate.
 #[repr(transparent)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct VerifyResult(sys::bobcat_verify_result_t);
-
-impl Default for VerifyResult {
-    fn default() -> Self {
-        Self(sys::bobcat_verify_result_t {
-            log_post_ratio: 0,
-            accepted: 0,
-            candidate_count: 0,
-            pfa_bound_log2: 0,
-            flags: 0,
-            winner: 0,
-            residual_rank: 0,
-        })
-    }
-}
 
 impl VerifyResult {
     #[inline]
@@ -856,29 +958,78 @@ impl DecodeKind {
     }
 }
 
-/// Decoder report mirroring `bobcat_result_t`.
+/// Hard bounded-distance / erasure decoder report mirroring `bobcat_hard_result_t` (`20 B`).
 ///
-/// Layout-identical (`#[repr(transparent)]`) so `&mut [DecodeResult]` passes zero-copy
-/// to batch RS1B decoders without any heap allocation.
+/// Carries no soft posterior claim (`#[repr(transparent)]`, zero-copy in batch slices).
 #[repr(transparent)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct DecodeResult(sys::bobcat_result_t);
+pub struct HardResult(sys::bobcat_hard_result_t);
 
-impl Default for DecodeResult {
+impl Default for HardResult {
     fn default() -> Self {
-        Self(sys::bobcat_result_t {
-            verify: VerifyResult::default().0,
-            best_metric: 0,
-            second_metric: 0,
+        Self(sys::bobcat_hard_result_t {
+            status: 0,
             kind: 0,
             corrected: 0,
-            iterations: 0,
-            trials: 0,
+            erased_used: 0,
+            failing_word_index: BOBCAT_NO_INDEX,
         })
     }
 }
 
-impl DecodeResult {
+impl HardResult {
+    #[inline]
+    pub const fn raw_status(&self) -> i32 {
+        self.0.status
+    }
+
+    #[inline]
+    pub fn status(&self) -> Option<Status> {
+        Status::from_raw(self.0.status)
+    }
+
+    #[inline]
+    pub fn kind(&self) -> Option<DecodeKind> {
+        DecodeKind::from_raw(self.0.kind)
+    }
+
+    #[inline]
+    pub const fn corrected(&self) -> u32 {
+        self.0.corrected
+    }
+
+    #[inline]
+    pub const fn erased_used(&self) -> u32 {
+        self.0.erased_used
+    }
+
+    #[inline]
+    pub const fn failing_word_index(&self) -> Option<u32> {
+        if self.0.failing_word_index == BOBCAT_NO_INDEX {
+            None
+        } else {
+            Some(self.0.failing_word_index)
+        }
+    }
+
+    #[inline]
+    pub const fn as_raw(&self) -> &sys::bobcat_hard_result_t {
+        &self.0
+    }
+}
+
+/// Verified soft-decision decoder report mirroring `bobcat_soft_result_t` (`64 B`).
+///
+/// Layout-identical (`#[repr(transparent)]`) so `&mut [SoftResult]` passes zero-copy
+/// to batch RS1B soft decoders without any heap allocation.
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SoftResult(sys::bobcat_soft_result_t);
+
+/// Type alias preserving `DecodeResult` ergonomics for verified soft-decision results.
+pub type DecodeResult = SoftResult;
+
+impl SoftResult {
     #[inline]
     pub const fn verify(&self) -> VerifyResult {
         VerifyResult(self.0.verify)
@@ -887,6 +1038,21 @@ impl DecodeResult {
     #[inline]
     pub const fn is_accepted(&self) -> bool {
         self.0.verify.accepted != 0
+    }
+
+    #[inline]
+    pub const fn log_post_ratio(&self) -> i64 {
+        self.0.verify.log_post_ratio
+    }
+
+    #[inline]
+    pub const fn pfa_bound_log2(&self) -> i32 {
+        self.0.verify.pfa_bound_log2
+    }
+
+    #[inline]
+    pub const fn flags(&self) -> u32 {
+        self.0.verify.flags
     }
 
     #[inline]
@@ -920,13 +1086,449 @@ impl DecodeResult {
     }
 
     #[inline]
-    pub const fn as_raw(&self) -> &sys::bobcat_result_t {
+    pub const fn as_raw(&self) -> &sys::bobcat_soft_result_t {
         &self.0
     }
 }
 
 // -----------------------------------------------------------------------------
-// 08-11. Calibration & Common Acceptance
+// 10-15. Compiled Immutable Codec Plan & Geometry
+// -----------------------------------------------------------------------------
+
+/// Codec geometry metadata mirroring `bobcat_geometry_t` (`64 B` on LP64).
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Geometry(sys::bobcat_geometry_t);
+
+impl Geometry {
+    #[inline]
+    pub fn codec(&self) -> Option<Codec> {
+        Codec::from_raw(self.0.codec)
+    }
+
+    #[inline]
+    pub const fn raw_codec(&self) -> u32 {
+        self.0.codec
+    }
+
+    #[inline]
+    pub const fn min_looks(&self) -> u32 {
+        self.0.min_looks
+    }
+
+    #[inline]
+    pub const fn mandatory_checks(&self) -> u32 {
+        self.0.mandatory_checks
+    }
+
+    #[inline]
+    pub const fn max_batch(&self) -> u32 {
+        self.0.max_batch
+    }
+
+    #[inline]
+    pub const fn data_bits(&self) -> usize {
+        self.0.data_bits
+    }
+
+    #[inline]
+    pub const fn wire_bits(&self) -> usize {
+        self.0.wire_bits
+    }
+
+    #[inline]
+    pub const fn data_bytes(&self) -> usize {
+        self.0.data_bytes
+    }
+
+    #[inline]
+    pub const fn wire_bytes(&self) -> usize {
+        self.0.wire_bytes
+    }
+
+    /// Expected decoded output span size (`wire_bytes` for `Codec::Rs1b`, `data_bytes` otherwise).
+    #[inline]
+    pub const fn decoded_bytes(&self) -> usize {
+        if self.0.codec == sys::BOBCAT_CODEC_RS1B {
+            self.0.wire_bytes
+        } else {
+            self.0.data_bytes
+        }
+    }
+
+    #[inline]
+    pub const fn workspace_bytes(&self) -> usize {
+        self.0.workspace_bytes
+    }
+
+    #[inline]
+    pub const fn plan_bytes(&self) -> usize {
+        self.0.plan_bytes
+    }
+
+    #[inline]
+    pub const fn as_raw(&self) -> &sys::bobcat_geometry_t {
+        &self.0
+    }
+}
+
+/// Borrowed descriptor for compiling an immutable [`Plan`] (`bobcat_plan_spec_t`).
+#[derive(Clone, Copy, Debug)]
+pub struct PlanSpec<'a> {
+    raw: sys::bobcat_plan_spec_t,
+    _lt: PhantomData<&'a ()>,
+}
+
+impl<'a> PlanSpec<'a> {
+    pub const fn rs1b(params: &'a Rs1bParams, words: usize) -> Self {
+        Self {
+            raw: sys::bobcat_plan_spec_t {
+                codec: sys::BOBCAT_CODEC_RS1B,
+                flags: 0,
+                batch: words,
+                params: (params as *const Rs1bParams).cast::<c_void>(),
+            },
+            _lt: PhantomData,
+        }
+    }
+
+    pub const fn golay_short(params: &'a GolayShortParams) -> Self {
+        Self {
+            raw: sys::bobcat_plan_spec_t {
+                codec: sys::BOBCAT_CODEC_GOLAY_SHORT,
+                flags: 0,
+                batch: 1,
+                params: (params as *const GolayShortParams).cast::<c_void>(),
+            },
+            _lt: PhantomData,
+        }
+    }
+
+    pub const fn viterbi_wava(params: &'a ViterbiWavaParams) -> Self {
+        Self {
+            raw: sys::bobcat_plan_spec_t {
+                codec: sys::BOBCAT_CODEC_VITERBI_WAVA,
+                flags: 0,
+                batch: 1,
+                params: (params as *const ViterbiWavaParams).cast::<c_void>(),
+            },
+            _lt: PhantomData,
+        }
+    }
+
+    pub const fn mlse(params: &'a MlseParams) -> Self {
+        Self {
+            raw: sys::bobcat_plan_spec_t {
+                codec: sys::BOBCAT_CODEC_MLSE,
+                flags: 0,
+                batch: 1,
+                params: (params as *const MlseParams).cast::<c_void>(),
+            },
+            _lt: PhantomData,
+        }
+    }
+
+    pub const fn osd(params: &'a OsdParams<'a>) -> Self {
+        Self {
+            raw: sys::bobcat_plan_spec_t {
+                codec: sys::BOBCAT_CODEC_OSD,
+                flags: 0,
+                batch: 1,
+                params: (&params.raw as *const sys::bobcat_osd_params_t).cast::<c_void>(),
+            },
+            _lt: PhantomData,
+        }
+    }
+
+    pub const fn ldpc_hf(params: &'a LdpcHfParams) -> Self {
+        Self {
+            raw: sys::bobcat_plan_spec_t {
+                codec: sys::BOBCAT_CODEC_LDPC_HF,
+                flags: 0,
+                batch: 1,
+                params: (params as *const LdpcHfParams).cast::<c_void>(),
+            },
+            _lt: PhantomData,
+        }
+    }
+
+    pub const fn vara_hf(params: &'a VaraHfParams) -> Self {
+        Self {
+            raw: sys::bobcat_plan_spec_t {
+                codec: sys::BOBCAT_CODEC_VARA_HF,
+                flags: 0,
+                batch: 1,
+                params: (params as *const VaraHfParams).cast::<c_void>(),
+            },
+            _lt: PhantomData,
+        }
+    }
+
+    pub const fn adsb(params: &'a AdsbParams) -> Self {
+        Self {
+            raw: sys::bobcat_plan_spec_t {
+                codec: sys::BOBCAT_CODEC_ADSB,
+                flags: 0,
+                batch: 1,
+                params: (params as *const AdsbParams).cast::<c_void>(),
+            },
+            _lt: PhantomData,
+        }
+    }
+
+    pub const fn ble(params: &'a BleParams) -> Self {
+        Self {
+            raw: sys::bobcat_plan_spec_t {
+                codec: sys::BOBCAT_CODEC_BLE,
+                flags: 0,
+                batch: 1,
+                params: (params as *const BleParams).cast::<c_void>(),
+            },
+            _lt: PhantomData,
+        }
+    }
+
+    pub const fn rfid(params: &'a RfidParams) -> Self {
+        Self {
+            raw: sys::bobcat_plan_spec_t {
+                codec: sys::BOBCAT_CODEC_RFID,
+                flags: 0,
+                batch: 1,
+                params: (params as *const RfidParams).cast::<c_void>(),
+            },
+            _lt: PhantomData,
+        }
+    }
+
+    pub const fn as_raw(&self) -> &sys::bobcat_plan_spec_t {
+        &self.raw
+    }
+}
+
+/// Queries required 64-byte-aligned storage bytes for [`Plan::new`].
+pub fn plan_storage_bytes(spec: &PlanSpec<'_>) -> Result<usize> {
+    let mut bytes = 0usize;
+    check(unsafe { sys::bobcat_plan_storage_bytes(spec.as_raw(), &mut bytes) })?;
+    Ok(bytes)
+}
+
+/// Immutable precompiled codec plan (`Send + Sync`).
+///
+/// Owns its heap-pinned 64-byte-aligned arena (`bobcat_plan_init` deep-copies the context,
+/// parameters, and any custom OSD generator matrix), so a `Plan` can be shared freely across
+/// threads while each thread supplies its own reusable [`Workspace`].
+pub struct Plan {
+    _storage: AlignedBuf,
+    ptr: NonNull<sys::bobcat_plan_t>,
+    geom: Geometry,
+    batch: usize,
+}
+
+impl fmt::Debug for Plan {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Plan")
+            .field("codec", &self.geom.codec())
+            .field("batch", &self.batch)
+            .field("geometry", &self.geom)
+            .finish()
+    }
+}
+
+// SAFETY: `bobcat_plan_t` is strictly read-only after `bobcat_plan_init` and self-contained
+// inside `_storage` (which never moves on the heap until `Drop`).
+unsafe impl Send for Plan {}
+unsafe impl Sync for Plan {}
+
+impl Plan {
+    /// Compiles an immutable codec plan into heap-pinned 64-byte-aligned storage.
+    pub fn new(ctx: &Context, spec: &PlanSpec<'_>) -> Result<Self> {
+        let need = plan_storage_bytes(spec)?;
+        let mut storage = AlignedBuf::new(need, workspace_alignment())?;
+        let mut out_ptr: *const sys::bobcat_plan_t = core::ptr::null();
+        check(unsafe {
+            sys::bobcat_plan_init(&ctx.0, spec.as_raw(), storage.as_rw(), &mut out_ptr)
+        })?;
+        let ptr = NonNull::new(out_ptr.cast_mut()).ok_or(Error {
+            code: sys::BOBCAT_ERR_BAD_STATE,
+        })?;
+        let mut geom = Geometry::default();
+        check(unsafe { sys::bobcat_plan_geometry(ptr.as_ptr(), &mut geom.0) })?;
+        Ok(Self {
+            _storage: storage,
+            ptr,
+            geom,
+            batch: spec.raw.batch,
+        })
+    }
+
+    /// Cached codec geometry (`data_bits`, `wire_bits`, `workspace_bytes`, `min_looks`, etc.).
+    #[inline]
+    pub const fn geometry(&self) -> Geometry {
+        self.geom
+    }
+
+    /// Configured batch word count (`1` for non-RS1B codecs, `1..=BOBCAT_MAX_WORDS` for RS1B).
+    #[inline]
+    pub const fn batch(&self) -> usize {
+        self.batch
+    }
+
+    /// Allocates a workspace sized for this plan (pre-reserving RS1B soft descriptors when `batch > 1`).
+    pub fn new_workspace(&self) -> Result<Workspace> {
+        let mut ws = Workspace::new(self.geom.workspace_bytes())?;
+        if self.geom.raw_codec() == sys::BOBCAT_CODEC_RS1B && self.batch > 1 {
+            ws.reserve_rs1b_rx()?;
+        }
+        Ok(ws)
+    }
+
+    /// Zero-allocation encode via `bobcat_plan_encode`.
+    pub fn encode(&self, data: &[u8], ws: &mut Workspace, coded: &mut [u8]) -> Result<()> {
+        check(unsafe {
+            sys::bobcat_plan_encode(
+                self.ptr.as_ptr(),
+                ro_slice(data),
+                ws.as_rw(),
+                rw_slice(coded),
+            )
+        })
+    }
+
+    /// Zero-allocation hard bounded-distance / erasure decode via `bobcat_plan_decode`.
+    pub fn decode(
+        &self,
+        received: &[u8],
+        erased: Option<&[u8]>,
+        ws: &mut Workspace,
+        decoded: &mut [u8],
+        reports: &mut [HardResult],
+    ) -> Result<()> {
+        let rep_ptr = if reports.is_empty() {
+            core::ptr::null_mut()
+        } else {
+            reports.as_mut_ptr().cast::<sys::bobcat_hard_result_t>()
+        };
+        check(unsafe {
+            sys::bobcat_plan_decode(
+                self.ptr.as_ptr(),
+                ro_slice(received),
+                ro_opt_slice(erased),
+                ws.as_rw(),
+                rw_slice(decoded),
+                rep_ptr,
+                reports.len(),
+            )
+        })
+    }
+
+    /// Zero-allocation single-frame soft decode via `bobcat_plan_decode_soft`.
+    pub fn decode_soft_one(
+        &self,
+        rx: &Rx<'_>,
+        aux: Option<&[u8]>,
+        ws: &mut Workspace,
+        decoded: &mut [u8],
+        report: &mut SoftResult,
+    ) -> Result<()> {
+        let raw_rx = rx.to_raw();
+        check(unsafe {
+            sys::bobcat_plan_decode_soft(
+                self.ptr.as_ptr(),
+                &raw_rx,
+                ro_opt_slice(aux),
+                ws.as_rw(),
+                rw_slice(decoded),
+                &mut report.0,
+                1,
+            )
+        })
+    }
+
+    /// Zero-allocation batch or single-frame soft decode via `bobcat_plan_decode_soft`.
+    ///
+    /// For `Codec::Adsb`, pass the 112 `i16` pulse-pair sums via [`Plan::decode_adsb`] or as native
+    /// byte slice in `aux`; for `Codec::Rs1b`, `aux` is the optional erasure byte/bit mask.
+    pub fn decode_soft(
+        &self,
+        rx: &[Rx<'_>],
+        aux: Option<&[u8]>,
+        ws: &mut Workspace,
+        decoded: &mut [u8],
+        reports: &mut [SoftResult],
+    ) -> Result<()> {
+        let words = rx.len();
+        if words == 0 || words != self.batch || reports.is_empty() {
+            return Err(Error {
+                code: sys::BOBCAT_ERR_INVALID_ARG,
+            });
+        }
+        if reports.len() < words {
+            return Err(Error {
+                code: sys::BOBCAT_ERR_BUFFER_TOO_SMALL,
+            });
+        }
+        let rep_ptr = reports.as_mut_ptr().cast::<sys::bobcat_soft_result_t>();
+        if words == 1 {
+            let raw_rx = rx[0].to_raw();
+            return check(unsafe {
+                sys::bobcat_plan_decode_soft(
+                    self.ptr.as_ptr(),
+                    &raw_rx,
+                    ro_opt_slice(aux),
+                    ws.as_rw(),
+                    rw_slice(decoded),
+                    rep_ptr,
+                    reports.len(),
+                )
+            });
+        }
+        let (rw_ws, rx_scratch) = ws.as_rw_and_rx_scratch(words)?;
+        for (dst, src) in rx_scratch.iter_mut().zip(rx.iter()) {
+            *dst = src.to_raw();
+        }
+        let rx_ptr = rx_scratch.as_ptr();
+        let st = unsafe {
+            sys::bobcat_plan_decode_soft(
+                self.ptr.as_ptr(),
+                rx_ptr,
+                ro_opt_slice(aux),
+                rw_ws,
+                rw_slice(decoded),
+                rep_ptr,
+                reports.len(),
+            )
+        };
+        rx_scratch.fill(EMPTY_RAW_RX);
+        check(st)
+    }
+
+    /// Zero-allocation ADS-B Mode-S soft decode via `bobcat_plan_decode_soft` with typed `sums_q12`.
+    pub fn decode_adsb(
+        &self,
+        rx: &Rx<'_>,
+        sums_q12: &[i16],
+        ws: &mut Workspace,
+        frame: &mut [u8],
+        report: &mut SoftResult,
+    ) -> Result<()> {
+        let raw_rx = rx.to_raw();
+        let sums = ro_i16_slice(sums_q12)?;
+        check(unsafe {
+            sys::bobcat_plan_decode_soft(
+                self.ptr.as_ptr(),
+                &raw_rx,
+                sums,
+                ws.as_rw(),
+                rw_slice(frame),
+                &mut report.0,
+                1,
+            )
+        })
+    }
+}
+
+// -----------------------------------------------------------------------------
+// 16-21. Calibration, Quantization, LLR Stacking & Common Acceptance
 // -----------------------------------------------------------------------------
 
 /// Queries required workspace bytes for standalone [`Context::verify`].
@@ -937,28 +1539,28 @@ pub fn verify_workspace_bytes(candidate_count: usize) -> Result<usize> {
 }
 
 impl Context {
-    /// Quantizes signed Q12 channel observations into signed 8-bit Q3 LLRs.
+    /// Quantizes signed Q12 channel observations into signed 8-bit Q3 LLRs using `channel` (`sigma2_q20`).
     pub fn quantize_i8(
         &self,
-        policy: &VerifyPolicy,
+        channel: &ChannelModel,
         samples_q12: &[i16],
         llrs_q3: &mut [i8],
     ) -> Result<()> {
         let src = ro_i16_slice(samples_q12)?;
         let dst = rw_i8_slice(llrs_q3);
-        check(unsafe { sys::bobcat_quantize(&self.0, policy.as_raw(), src, 8, dst) })
+        check(unsafe { sys::bobcat_quantize(&self.0, channel.as_raw(), src, 8, dst) })
     }
 
-    /// Quantizes signed Q12 channel observations into signed 16-bit Q8 LLRs.
+    /// Quantizes signed Q12 channel observations into signed 16-bit Q8 LLRs using `channel` (`sigma2_q20`).
     pub fn quantize_i16(
         &self,
-        policy: &VerifyPolicy,
+        channel: &ChannelModel,
         samples_q12: &[i16],
         llrs_q8: &mut [i16],
     ) -> Result<()> {
         let src = ro_i16_slice(samples_q12)?;
         let dst = rw_i16_slice(llrs_q8)?;
-        check(unsafe { sys::bobcat_quantize(&self.0, policy.as_raw(), src, 16, dst) })
+        check(unsafe { sys::bobcat_quantize(&self.0, channel.as_raw(), src, 16, dst) })
     }
 
     /// Pure-integer saturating multi-frame LLR stacker (`int8 * uint16 -> int16 [-32767, +32767]`).
@@ -1055,7 +1657,7 @@ impl Context {
 }
 
 // -----------------------------------------------------------------------------
-// 12-17. Cyclic Byte RS (RS1B) & QR Optical Headers
+// 22-25. Cyclic Byte RS (RS1B)
 // -----------------------------------------------------------------------------
 
 #[repr(u32)]
@@ -1071,6 +1673,7 @@ pub enum Rs1bSoftMode {
     HardOnly = 0,
     GmdChase = sys::BOBCAT_RS_GMD_CHASE,
     BitErasures = sys::BOBCAT_RS_BIT_ERASURES,
+    GrayChase2 = sys::BOBCAT_RS_GRAY_CHASE2,
 }
 
 #[repr(transparent)]
@@ -1087,8 +1690,6 @@ impl Rs1bParams {
         basis: Rs1bBasis,
     ) -> Self {
         Self(sys::bobcat_rs1b_params_t {
-            struct_bytes: core::mem::size_of::<sys::bobcat_rs1b_params_t>() as u32,
-            abi_version: BOBCAT_ABI_VERSION,
             n,
             k,
             polynomial,
@@ -1096,7 +1697,6 @@ impl Rs1bParams {
             prim,
             basis: basis as u32,
             soft_mode: 0,
-            reserved: [0; 3],
         })
     }
 
@@ -1123,38 +1723,6 @@ impl Rs1bParams {
 pub fn rs1b_workspace_bytes(params: &Rs1bParams, words: usize) -> Result<usize> {
     let mut bytes = 0usize;
     check(unsafe { sys::bobcat_rs1b_workspace_bytes(params.as_raw(), words, &mut bytes) })?;
-    Ok(bytes)
-}
-
-#[repr(u32)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum QrHeaderProfile {
-    Format = sys::BOBCAT_QR_FORMAT,
-    Version = sys::BOBCAT_QR_VERSION,
-}
-
-#[repr(transparent)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct QrHeaderParams(sys::bobcat_qr_header_params_t);
-
-impl QrHeaderParams {
-    pub const fn new(profile: QrHeaderProfile, copies: u32) -> Self {
-        Self(sys::bobcat_qr_header_params_t {
-            struct_bytes: core::mem::size_of::<sys::bobcat_qr_header_params_t>() as u32,
-            abi_version: BOBCAT_ABI_VERSION,
-            profile: profile as u32,
-            copies,
-        })
-    }
-
-    pub const fn as_raw(&self) -> &sys::bobcat_qr_header_params_t {
-        &self.0
-    }
-}
-
-pub fn qr_header_workspace_bytes(params: &QrHeaderParams) -> Result<usize> {
-    let mut bytes = 0usize;
-    check(unsafe { sys::bobcat_qr_header_workspace_bytes(params.as_raw(), &mut bytes) })?;
     Ok(bytes)
 }
 
@@ -1188,12 +1756,12 @@ impl Context {
         erased: Option<&[u8]>,
         ws: &mut Workspace,
         corrected_words: &mut [u8],
-        reports: &mut [DecodeResult],
+        reports: &mut [HardResult],
     ) -> Result<()> {
         let rep_ptr = if reports.is_empty() {
             core::ptr::null_mut()
         } else {
-            reports.as_mut_ptr().cast::<sys::bobcat_result_t>()
+            reports.as_mut_ptr().cast::<sys::bobcat_hard_result_t>()
         };
         check(unsafe {
             sys::bobcat_rs1b_decode(
@@ -1212,7 +1780,10 @@ impl Context {
 
     /// Soft-decision RS1B batch decoder (`1..=BOBCAT_MAX_WORDS` words).
     ///
-    /// Stages `rx` into `ws`'s preallocated descriptor array with strictly zero heap allocations.
+    /// Accepts `reports.len() >= words` (`Err(BufferTooSmall)` when `1 <= reports.len() < words`).
+    /// Single-word calls stage `rx` on the stack with zero heap allocations even on a fresh
+    /// `Workspace`; multi-word calls use `ws`'s lazy RS1B descriptor array (call
+    /// [`Workspace::reserve_rs1b_rx`] once up front for zero first-call allocations).
     pub fn rs1b_decode_soft(
         &self,
         params: &Rs1bParams,
@@ -1220,15 +1791,10 @@ impl Context {
         erased: Option<&[u8]>,
         ws: &mut Workspace,
         corrected_words: &mut [u8],
-        reports: &mut [DecodeResult],
+        reports: &mut [SoftResult],
     ) -> Result<()> {
         let words = rx.len();
-        if words == 0 || words > (BOBCAT_MAX_WORDS as usize) {
-            return Err(Error {
-                code: sys::BOBCAT_ERR_INVALID_ARG,
-            });
-        }
-        if reports.is_empty() {
+        if words == 0 || words > (BOBCAT_MAX_WORDS as usize) || reports.is_empty() {
             return Err(Error {
                 code: sys::BOBCAT_ERR_INVALID_ARG,
             });
@@ -1238,17 +1804,28 @@ impl Context {
                 code: sys::BOBCAT_ERR_BUFFER_TOO_SMALL,
             });
         }
-        if reports.len() != words {
-            return Err(Error {
-                code: sys::BOBCAT_ERR_INVALID_ARG,
+        let rep_ptr = reports.as_mut_ptr().cast::<sys::bobcat_soft_result_t>();
+        if words == 1 {
+            let raw_rx = rx[0].to_raw();
+            return check(unsafe {
+                sys::bobcat_rs1b_decode_soft(
+                    &self.0,
+                    params.as_raw(),
+                    &raw_rx,
+                    1,
+                    ro_opt_slice(erased),
+                    ws.as_rw(),
+                    rw_slice(corrected_words),
+                    rep_ptr,
+                    reports.len(),
+                )
             });
         }
-        let (rw_ws, rx_scratch) = ws.as_rw_and_rx_scratch(words);
+        let (rw_ws, rx_scratch) = ws.as_rw_and_rx_scratch(words)?;
         for (dst, src) in rx_scratch.iter_mut().zip(rx.iter()) {
             *dst = src.to_raw();
         }
         let rx_ptr = rx_scratch.as_ptr();
-        let rep_ptr = reports.as_mut_ptr().cast::<sys::bobcat_result_t>();
         let st = unsafe {
             sys::bobcat_rs1b_decode_soft(
                 &self.0,
@@ -1265,49 +1842,10 @@ impl Context {
         rx_scratch.fill(EMPTY_RAW_RX);
         check(st)
     }
-
-    pub fn qr_header_encode(
-        &self,
-        params: &QrHeaderParams,
-        value: u8,
-        ws: &mut Workspace,
-        codeword: &mut [u8],
-    ) -> Result<()> {
-        check(unsafe {
-            sys::bobcat_qr_header_encode(
-                &self.0,
-                params.as_raw(),
-                value,
-                ws.as_rw(),
-                rw_slice(codeword),
-            )
-        })
-    }
-
-    pub fn qr_header_decode_soft(
-        &self,
-        params: &QrHeaderParams,
-        rx: &Rx<'_>,
-        ws: &mut Workspace,
-        value: &mut u8,
-        report: &mut DecodeResult,
-    ) -> Result<()> {
-        let raw_rx = rx.to_raw();
-        check(unsafe {
-            sys::bobcat_qr_header_decode_soft(
-                &self.0,
-                params.as_raw(),
-                &raw_rx,
-                ws.as_rw(),
-                value,
-                &mut report.0,
-            )
-        })
-    }
 }
 
 // -----------------------------------------------------------------------------
-// 18-21. Short Block Codes (Turyn Golay / BCH / QR16)
+// 26-30. Short Block & QR Header Codes (Turyn Golay / BCH / QR16 / QR Format & Version)
 // -----------------------------------------------------------------------------
 
 #[repr(u32)]
@@ -1339,14 +1877,12 @@ pub struct GolayShortParams(sys::bobcat_golay_short_params_t);
 impl GolayShortParams {
     pub const fn new(profile: ShortProfile, algorithm: ShortAlgorithm) -> Self {
         Self(sys::bobcat_golay_short_params_t {
-            struct_bytes: core::mem::size_of::<sys::bobcat_golay_short_params_t>() as u32,
-            abi_version: BOBCAT_ABI_VERSION,
             profile: profile as u32,
             algorithm: algorithm as u32,
             uap: 0,
             flags: 0,
-            coset_mask_lo: 0,
-            coset_mask_hi: 0,
+            copies: 0,
+            coset_mask: 0,
         })
     }
 
@@ -1360,14 +1896,24 @@ impl GolayShortParams {
         self
     }
 
+    /// Configures physical copy count (`0` or `1` -> 1 copy; `2` -> 2 copies on
+    /// `ShortProfile::QrFormat` and `ShortProfile::QrVersion`).
+    pub const fn with_copies(mut self, copies: u32) -> Self {
+        self.0.copies = copies;
+        self
+    }
+
+    pub const fn copies(&self) -> u32 {
+        self.0.copies
+    }
+
     pub const fn with_coset_mask(mut self, coset_mask: u64) -> Self {
-        self.0.coset_mask_lo = coset_mask as u32;
-        self.0.coset_mask_hi = (coset_mask >> 32) as u32;
+        self.0.coset_mask = coset_mask;
         self
     }
 
     pub const fn coset_mask(&self) -> u64 {
-        (self.0.coset_mask_lo as u64) | ((self.0.coset_mask_hi as u64) << 32)
+        self.0.coset_mask
     }
 
     pub const fn as_raw(&self) -> &sys::bobcat_golay_short_params_t {
@@ -1433,7 +1979,6 @@ impl Default for ShortBatchResult {
             corrected: 0,
             effective_looks: 0,
             polarity_flipped: 0,
-            reserved: [0; 7],
         })
     }
 }
@@ -1546,7 +2091,7 @@ impl Context {
         received: &[u8],
         ws: &mut Workspace,
         data: &mut [u8],
-        report: &mut DecodeResult,
+        report: &mut HardResult,
     ) -> Result<()> {
         check(unsafe {
             sys::bobcat_golay_short_decode(
@@ -1566,7 +2111,7 @@ impl Context {
         rx: &Rx<'_>,
         ws: &mut Workspace,
         data: &mut [u8],
-        report: &mut DecodeResult,
+        report: &mut SoftResult,
     ) -> Result<()> {
         let raw_rx = rx.to_raw();
         check(unsafe {
@@ -1621,7 +2166,7 @@ impl Context {
 }
 
 // -----------------------------------------------------------------------------
-// 22-27. Convolutional (Viterbi/WAVA), CCSDS Concatenated & Line Codes (MLSE)
+// 31-35. Convolutional (Viterbi/WAVA), CCSDS Concatenated & Line Codes (MLSE)
 // -----------------------------------------------------------------------------
 
 #[repr(u32)]
@@ -1653,8 +2198,6 @@ impl ViterbiWavaParams {
         termination: Termination,
     ) -> Self {
         Self(sys::bobcat_viterbi_wava_params_t {
-            struct_bytes: core::mem::size_of::<sys::bobcat_viterbi_wava_params_t>() as u32,
-            abi_version: BOBCAT_ABI_VERSION,
             constraint,
             data_bits,
             g0,
@@ -1667,13 +2210,21 @@ impl ViterbiWavaParams {
             profile: TrellisProfile::Raw as u32,
             interleave: 0,
             start_state: 0,
-            reserved: 0,
         })
     }
 
     /// HF control `K=9`, 64-bit tail-biting WAVA preset (`g0=0x1AF`, `g1=0x11D`).
     pub const fn k9_wava_64() -> Self {
         Self::new(9, 64, 0x1AF, 0x11D, Termination::TailBiting)
+    }
+
+    /// Concatenated CCSDS `K=7` + `RS(255,223)` preset (`g0=0x4F`, `g1=0x6D`, `invert=2`, `list=32`).
+    pub const fn ccsds_rs(interleave: u32, termination: Termination) -> Self {
+        Self::new(7, 2040 * interleave, 0x4F, 0x6D, termination)
+            .with_invert(2)
+            .with_list(32)
+            .with_profile(TrellisProfile::CcsdsRs)
+            .with_interleave(interleave)
     }
 
     pub const fn with_invert(mut self, invert: u32) -> Self {
@@ -1739,8 +2290,6 @@ impl MlseParams {
         last_bit: u32,
     ) -> Self {
         Self(sys::bobcat_mlse_params_t {
-            struct_bytes: core::mem::size_of::<sys::bobcat_mlse_params_t>() as u32,
-            abi_version: BOBCAT_ABI_VERSION,
             line_code: line_code as u32,
             data_bits,
             m,
@@ -1780,38 +2329,18 @@ impl Context {
         })
     }
 
+    /// Unified trellis / WAVA / concatenated CCSDS-RS soft decoder (`bobcat_viterbi_wava_decode`).
     pub fn viterbi_wava_decode(
         &self,
         params: &ViterbiWavaParams,
         rx: &Rx<'_>,
         ws: &mut Workspace,
         data: &mut [u8],
-        report: &mut DecodeResult,
+        report: &mut SoftResult,
     ) -> Result<()> {
         let raw_rx = rx.to_raw();
         check(unsafe {
             sys::bobcat_viterbi_wava_decode(
-                &self.0,
-                params.as_raw(),
-                &raw_rx,
-                ws.as_rw(),
-                rw_slice(data),
-                &mut report.0,
-            )
-        })
-    }
-
-    pub fn viterbi_wava_decode_ccsds(
-        &self,
-        params: &ViterbiWavaParams,
-        rx: &Rx<'_>,
-        ws: &mut Workspace,
-        data: &mut [u8],
-        report: &mut DecodeResult,
-    ) -> Result<()> {
-        let raw_rx = rx.to_raw();
-        check(unsafe {
-            sys::bobcat_viterbi_wava_decode_ccsds(
                 &self.0,
                 params.as_raw(),
                 &raw_rx,
@@ -1828,7 +2357,7 @@ impl Context {
         rx: &Rx<'_>,
         ws: &mut Workspace,
         data: &mut [u8],
-        report: &mut DecodeResult,
+        report: &mut SoftResult,
     ) -> Result<()> {
         let raw_rx = rx.to_raw();
         check(unsafe {
@@ -1845,7 +2374,7 @@ impl Context {
 }
 
 // -----------------------------------------------------------------------------
-// 28-30. Binary Ordered-Statistics Decoding (OSD)
+// 36-38. Binary Ordered-Statistics Decoding (OSD)
 // -----------------------------------------------------------------------------
 
 #[repr(u32)]
@@ -1865,17 +2394,15 @@ pub struct OsdParams<'a> {
 }
 
 impl OsdParams<'static> {
-    /// Creates an OSD parameter descriptor for a built-in preset profile.
+    /// Creates an OSD parameter descriptor for a built-in preset profile (`n = 0, k = 0` infers preset dims).
     pub const fn preset(profile: OsdProfile, order: u32, n: u32, k: u32) -> Self {
         Self {
             raw: sys::bobcat_osd_params_t {
-                struct_bytes: core::mem::size_of::<sys::bobcat_osd_params_t>() as u32,
-                abi_version: BOBCAT_ABI_VERSION,
                 profile: profile as u32,
                 order,
                 n,
                 k,
-                reserved: [0; 2],
+                flags: 0,
                 generator: sys::bobcat_ro_t {
                     data: core::ptr::null(),
                     bytes: 0,
@@ -1883,6 +2410,11 @@ impl OsdParams<'static> {
             },
             _gen: PhantomData,
         }
+    }
+
+    /// Creates an OSD preset descriptor inferring `(n, k)` automatically from `profile`.
+    pub const fn preset_auto(profile: OsdProfile, order: u32) -> Self {
+        Self::preset(profile, order, 0, 0)
     }
 
     /// Extended BCH `(128, 64)` preset.
@@ -1911,17 +2443,25 @@ impl<'a> OsdParams<'a> {
     pub fn custom(order: u32, n: u32, k: u32, generator: &'a [u8]) -> Self {
         Self {
             raw: sys::bobcat_osd_params_t {
-                struct_bytes: core::mem::size_of::<sys::bobcat_osd_params_t>() as u32,
-                abi_version: BOBCAT_ABI_VERSION,
                 profile: OsdProfile::Custom as u32,
                 order,
                 n,
                 k,
-                reserved: [0; 2],
+                flags: 0,
                 generator: ro_slice(generator),
             },
             _gen: PhantomData,
         }
+    }
+
+    /// Configures OSD flags (e.g. [`BOBCAT_OSD_FLAG_DMIN_TAIL`]).
+    pub const fn with_flags(mut self, flags: u32) -> Self {
+        self.raw.flags = flags;
+        self
+    }
+
+    pub const fn flags(&self) -> u32 {
+        self.raw.flags
     }
 
     pub const fn as_raw(&self) -> &sys::bobcat_osd_params_t {
@@ -1960,7 +2500,7 @@ impl Context {
         rx: &Rx<'_>,
         ws: &mut Workspace,
         data: &mut [u8],
-        report: &mut DecodeResult,
+        report: &mut SoftResult,
     ) -> Result<()> {
         let raw_rx = rx.to_raw();
         check(unsafe {
@@ -1977,7 +2517,7 @@ impl Context {
 }
 
 // -----------------------------------------------------------------------------
-// 31-33. HF Parity Graphs (LDPC)
+// 39-41. HF Parity Graphs (LDPC)
 // -----------------------------------------------------------------------------
 
 #[repr(u32)]
@@ -2014,13 +2554,10 @@ pub struct LdpcHfParams(sys::bobcat_ldpc_hf_params_t);
 impl LdpcHfParams {
     pub const fn new(graph: LdpcGraph, iterations: u32, order: u32, fold_crc: u32) -> Self {
         Self(sys::bobcat_ldpc_hf_params_t {
-            struct_bytes: core::mem::size_of::<sys::bobcat_ldpc_hf_params_t>() as u32,
-            abi_version: BOBCAT_ABI_VERSION,
             graph: graph as u32,
             iterations,
             order,
             fold_crc,
-            reserved: [0; 2],
         })
     }
 
@@ -2060,7 +2597,7 @@ impl Context {
         rx: &Rx<'_>,
         ws: &mut Workspace,
         data: &mut [u8],
-        report: &mut DecodeResult,
+        report: &mut SoftResult,
     ) -> Result<()> {
         let raw_rx = rx.to_raw();
         check(unsafe {
@@ -2077,7 +2614,7 @@ impl Context {
 }
 
 // -----------------------------------------------------------------------------
-// 38-47. Open HF Control & Incremental Redundancy (VARA-HF)
+// 42-51. Open HF Control & Incremental Redundancy (VARA-HF)
 // -----------------------------------------------------------------------------
 
 #[repr(u32)]
@@ -2118,14 +2655,11 @@ impl VaraHfParams {
         sequence: u32,
     ) -> Self {
         Self(sys::bobcat_vara_hf_params_t {
-            struct_bytes: core::mem::size_of::<sys::bobcat_vara_hf_params_t>() as u32,
-            abi_version: BOBCAT_ABI_VERSION,
             k,
             rate: rate as u32,
             control: control as u32,
             session,
             sequence,
-            reserved: 0,
         })
     }
 
@@ -2152,7 +2686,6 @@ impl Round {
             kind: kind as u32,
             rv,
             repeat,
-            reserved: 0,
             session,
             sequence,
             k,
@@ -2178,14 +2711,11 @@ impl QrnParams {
         nominal_q24: u32,
     ) -> Self {
         Self(sys::bobcat_qrn_params_t {
-            struct_bytes: core::mem::size_of::<sys::bobcat_qrn_params_t>() as u32,
-            abi_version: BOBCAT_ABI_VERSION,
             symbols,
             tones,
             pilots,
             floor_q24,
             nominal_q24,
-            reserved: 0,
         })
     }
 
@@ -2225,13 +2755,20 @@ impl fmt::Debug for VaraState {
 unsafe impl Send for VaraState {}
 
 impl VaraState {
-    /// Allocates pinned 64-byte-aligned storage and initializes an HF combining state.
-    pub fn new(ctx: &Context, params: &VaraHfParams) -> Result<Self> {
+    /// Allocates pinned 64-byte-aligned storage and initializes an HF combining state
+    /// with an immutable session [`VerifyPolicy`].
+    pub fn new(ctx: &Context, params: &VaraHfParams, policy: &VerifyPolicy) -> Result<Self> {
         let need = vara_hf_state_bytes(params)?;
         let mut storage = AlignedBuf::new(need, workspace_alignment())?;
         let mut out: *mut sys::bobcat_vara_state_t = core::ptr::null_mut();
         check(unsafe {
-            sys::bobcat_vara_hf_init(&ctx.0, params.as_raw(), storage.as_rw(), &mut out)
+            sys::bobcat_vara_hf_init(
+                &ctx.0,
+                params.as_raw(),
+                policy.as_raw(),
+                storage.as_rw(),
+                &mut out,
+            )
         })?;
         let ptr = NonNull::new(out).ok_or(Error {
             code: sys::BOBCAT_ERR_BAD_STATE,
@@ -2284,7 +2821,7 @@ impl Context {
         rx: &Rx<'_>,
         ws: &mut Workspace,
         round: &mut Round,
-        report: &mut DecodeResult,
+        report: &mut SoftResult,
     ) -> Result<()> {
         let raw_rx = rx.to_raw();
         check(unsafe {
@@ -2343,7 +2880,7 @@ impl Context {
         state: &VaraState,
         ws: &mut Workspace,
         data: &mut [u8],
-        report: &mut DecodeResult,
+        report: &mut SoftResult,
     ) -> Result<()> {
         check(unsafe {
             sys::bobcat_vara_hf_decode(
@@ -2376,7 +2913,7 @@ impl Context {
 }
 
 // -----------------------------------------------------------------------------
-// 48-56. Wireless Receiver Adapters (ADS-B, BLE, RFID)
+// 52-60. Wireless Receiver Adapters (ADS-B, BLE, RFID)
 // -----------------------------------------------------------------------------
 
 #[repr(transparent)]
@@ -2392,14 +2929,11 @@ impl AdsbParams {
         burst_bits: u32,
     ) -> Self {
         Self(sys::bobcat_adsb_params_t {
-            struct_bytes: core::mem::size_of::<sys::bobcat_adsb_params_t>() as u32,
-            abi_version: BOBCAT_ABI_VERSION,
             flags,
             known_address,
             track_confirmed,
             burst_start,
             burst_bits,
-            reserved: 0,
         })
     }
 
@@ -2428,8 +2962,6 @@ impl BleParams {
         list: u32,
     ) -> Self {
         Self(sys::bobcat_ble_params_t {
-            struct_bytes: core::mem::size_of::<sys::bobcat_ble_params_t>() as u32,
-            abi_version: BOBCAT_ABI_VERSION,
             spreading,
             pdu_bits,
             access_address,
@@ -2464,13 +2996,8 @@ pub struct RfidParams(sys::bobcat_rfid_params_t);
 impl RfidParams {
     pub const fn query() -> Self {
         Self(sys::bobcat_rfid_params_t {
-            struct_bytes: core::mem::size_of::<sys::bobcat_rfid_params_t>() as u32,
-            abi_version: BOBCAT_ABI_VERSION,
             profile: RfidProfile::Query as u32,
-            reserved: 0,
             line: sys::bobcat_mlse_params_t {
-                struct_bytes: 0,
-                abi_version: 0,
                 line_code: 0,
                 data_bits: 0,
                 m: 0,
@@ -2483,10 +3010,7 @@ impl RfidParams {
 
     pub const fn new(profile: RfidProfile, line: MlseParams) -> Self {
         Self(sys::bobcat_rfid_params_t {
-            struct_bytes: core::mem::size_of::<sys::bobcat_rfid_params_t>() as u32,
-            abi_version: BOBCAT_ABI_VERSION,
             profile: profile as u32,
-            reserved: 0,
             line: line.0,
         })
     }
@@ -2528,7 +3052,7 @@ impl Context {
         sums_q12: &[i16],
         ws: &mut Workspace,
         frame: &mut [u8],
-        report: &mut DecodeResult,
+        report: &mut SoftResult,
     ) -> Result<()> {
         let raw_rx = rx.to_raw();
         let sums = ro_i16_slice(sums_q12)?;
@@ -2569,7 +3093,7 @@ impl Context {
         rx: &Rx<'_>,
         ws: &mut Workspace,
         pdu: &mut [u8],
-        report: &mut DecodeResult,
+        report: &mut SoftResult,
     ) -> Result<()> {
         let raw_rx = rx.to_raw();
         check(unsafe {
@@ -2608,7 +3132,7 @@ impl Context {
         rx: &Rx<'_>,
         ws: &mut Workspace,
         data: &mut [u8],
-        report: &mut DecodeResult,
+        report: &mut SoftResult,
     ) -> Result<()> {
         let raw_rx = rx.to_raw();
         check(unsafe {

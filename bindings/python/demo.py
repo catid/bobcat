@@ -49,8 +49,6 @@ def main() -> int:
         rs_pol_kw = {"llr_scale_q16": scale_q16}
         if "es_n0_q20" in rs26_cell:
             rs_pol_kw["es_n0_q20"] = int(rs26_cell["es_n0_q20"])
-        if "sigma2_q20" in rs26_cell:
-            rs_pol_kw["sigma2_q20"] = int(rs26_cell["sigma2_q20"])
         rs_gmd_policy = bobcat.VerifyPolicy(
             tail_mode=bobcat.TailMode.CELL,
             calibration_id=int(rs26_cell["calibration_id"]),
@@ -59,21 +57,22 @@ def main() -> int:
         )
         ref_holdout = array.array("h", [2048] * 32)
 
-        # 1. QR Version 1-H RS(26, 9) soft GMD-Chase recovery
+        # 1. QR Version 1-H RS(26, 9) soft GMD-Chase recovery (via compiled immutable Plan)
         rs = bobcat.Rs1b.qr_v1h(ctx, policy=rs_gmd_policy)
-        msg_rs = b"BOBCAT-QR"  # 9 bytes
-        cw_rs = rs.encode(msg_rs)
-        llrs_rs = _bits_to_llrs_q8(cw_rs, rs.n * 8, mag=1600)
-        for sym_idx in (1, 5, 9, 14, 19, 23):
-            for b in range(8):
-                pos = sym_idx * 8 + b
-                llrs_rs[pos] = -(llrs_rs[pos] // 8)
-        rec_rs, rep_rs = rs.decode_soft(llrs_rs, policy=rs_gmd_policy)
-        assert rec_rs[: rs.k] == msg_rs and rep_rs.accepted
-        print(
-            f"[1] QR RS(26,9) soft GMD    : recovered {rec_rs[:rs.k]!r} "
-            f"(accepted={rep_rs.accepted}, log2_odds_q16={rep_rs.log_post_ratio})"
-        )
+        with rs.compile_plan() as rs_plan:
+            msg_rs = b"BOBCAT-QR"  # 9 bytes
+            cw_rs = rs_plan.encode(msg_rs)
+            llrs_rs = _bits_to_llrs_q8(cw_rs, rs.n * 8, mag=1600)
+            for sym_idx in (1, 5, 9, 14, 19, 23):
+                for b in range(8):
+                    pos = sym_idx * 8 + b
+                    llrs_rs[pos] = -(llrs_rs[pos] // 8)
+            rec_rs, rep_rs = rs_plan.decode_soft(llrs_rs, policy=rs_gmd_policy)
+            assert rec_rs[: rs.k] == msg_rs and rep_rs.accepted  # type: ignore[union-attr]
+            print(
+                f"[1] QR RS(26,9) Plan GMD    : recovered {rec_rs[:rs.k]!r} "
+                f"(accepted={rep_rs.accepted}, log2_odds_q16={rep_rs.log_post_ratio})"  # type: ignore[union-attr]
+            )
 
         # 2. M17 Turyn (24, 12, 8) extended Golay soft ML recovery (4 bit flips > hard radius 3!)
         m17 = bobcat.GolayShort(ctx, bobcat.ShortProfile.M17, bobcat.ShortAlgorithm.ML, policy=policy)
@@ -117,15 +116,16 @@ def main() -> int:
             f"(corrected={rep_osd.corrected}, log2_odds_q16={rep_osd.log_post_ratio})"
         )
 
-        # 5. bobcat_verify null-noise rejection + VTC non-mutation guarantee
+        # 5. bobcat_verify null-noise rejection + VTC non-mutation + workspace soft_diag inspection
         sentinel = bytearray(b"\xEE" * osd.data_bytes)
-        rep_null = bobcat.Result()
+        rep_null = bobcat.SoftResult()
         null_llrs = array.array("h", [((i * 73 + 19) % 41) - 20 for i in range(osd.n)])
         with osd.new_workspace() as ws:
             st = osd.try_decode_soft_into(null_llrs, ws, sentinel, rep_null, policy=policy)
+            diag = ws.soft_diag()
         assert st == bobcat.Status.ERR_REJECTED_UNVERIFIED
         assert sentinel == b"\xEE" * osd.data_bytes
-        assert not rep_null.accepted
+        assert not rep_null.accepted and not diag.accepted
         print(
             f"[5] bobcat_verify H0 gate   : rejected null noise ({bobcat.status_string(st)}) "
             f"with 0/8 sentinel bytes mutated"

@@ -49,7 +49,7 @@ static constexpr FreeDvFixture kFreeDvFixtures[6] = {
 
 static void verify_freedv_wire_fixtures() {
     bobcat_context_t ctx{};
-    CHECK(bobcat_context_init(&ctx, sizeof(ctx), BOBCAT_ISA_AUTO, 0u) == BOBCAT_OK);
+    CHECK(bobcat_context_init(&ctx, BOBCAT_ISA_AUTO, 0u) == BOBCAT_OK);
     alignas(64) static uint8_t ws[kLdpcWorkspaceBytes];
 
     for (const FreeDvFixture &fx : kFreeDvFixtures) {
@@ -65,8 +65,6 @@ static void verify_freedv_wire_fixtures() {
         }
 
         bobcat_ldpc_hf_params_t p{};
-        p.struct_bytes = sizeof(p);
-        p.abi_version  = BOBCAT_ABI_VERSION;
         p.graph        = fx.graph_id;
         p.iterations   = 25u;
         p.order        = 0u;
@@ -148,11 +146,11 @@ static void pack_ft8_type1_77(
 
 static void verify_ft8_folded_crc_and_type1_grammar() {
     bobcat_context_t ctx{};
-    CHECK(bobcat_context_init(&ctx, sizeof(ctx), BOBCAT_ISA_AUTO, 0u) == BOBCAT_OK);
+    CHECK(bobcat_context_init(&ctx, BOBCAT_ISA_AUTO, 0u) == BOBCAT_OK);
     alignas(64) static uint8_t ws[kLdpcWorkspaceBytes];
 
     bobcat_verify_policy_t pol{};
-    CHECK(bobcat_verify_policy_init(&pol, sizeof(pol)) == BOBCAT_OK);
+    CHECK(bobcat_verify_policy_init(&pol) == BOBCAT_OK);
     pol.tail_mode      = BOBCAT_TAIL_CELL;
     pol.looks          = 2u;
     pol.odds_bits      = 4u;
@@ -168,8 +166,6 @@ static void verify_ft8_folded_crc_and_type1_grammar() {
     CHECK(check_ft8_type1_syntax_msb(msg_good));
 
     bobcat_ldpc_hf_params_t p_unfold{};
-    p_unfold.struct_bytes = sizeof(p_unfold);
-    p_unfold.abi_version  = BOBCAT_ABI_VERSION;
     p_unfold.graph        = BOBCAT_LDPC_FT8;
     p_unfold.iterations   = 25u;
     p_unfold.order        = 3u;
@@ -197,10 +193,10 @@ static void verify_ft8_folded_crc_and_type1_grammar() {
     }
 
     uint8_t dec[10] = {};
-    bobcat_result_t rep{};
+    bobcat_soft_result_t rep{};
     pol.calibration_id = bobcat::verify::bind_calibrated_cell_at_floor(bobcat::verify::make_ldpc_hf_cell_tag(p_fold), &pol);
     CHECK(pol.calibration_id != 0u);
-    bobcat_rx_t rx = { &pol, { llrs, 174u, 16u, 0u }, { ref_good, 64u, 16u, 0u } };
+    bobcat_rx_t rx = { &pol, { llrs, 174u, 16u }, { ref_good, 64u, 16u } };
     CHECK(bobcat_ldpc_hf_decode(&ctx, &p_fold, &rx, { ws, sizeof(ws) }, { dec, 10u }, &rep) == BOBCAT_OK);
     CHECK(std::memcmp(dec, msg_good, 10u) == 0);
     CHECK((rep.verify.flags & BOBCAT_V_FOLDED) != 0u);
@@ -209,7 +205,7 @@ static void verify_ft8_folded_crc_and_type1_grammar() {
 
     // Compare unfolded residual_rank == 14 without V_FOLDED
     std::memset(dec, 0, sizeof(dec));
-    bobcat_result_t rep_unf{};
+    bobcat_soft_result_t rep_unf{};
     p_unfold.iterations = 1u;
     // Folded calibration_id passed to unfolded p_unfold MUST fail closed with BOBCAT_ERR_CALIBRATION!
     CHECK(bobcat_ldpc_hf_decode(&ctx, &p_unfold, &rx, { ws, sizeof(ws) }, { dec, 10u }, &rep_unf) == BOBCAT_ERR_CALIBRATION);
@@ -222,7 +218,7 @@ static void verify_ft8_folded_crc_and_type1_grammar() {
         p_bad_it.iterations = 2u;
         uint8_t bad_dec[10];
         std::memset(bad_dec, 0xEE, sizeof(bad_dec));
-        bobcat_result_t bad_rep{};
+        bobcat_soft_result_t bad_rep{};
         CHECK(bobcat_ldpc_hf_decode(&ctx, &p_bad_it, &rx, { ws, sizeof(ws) }, { bad_dec, 10u }, &bad_rep) == BOBCAT_ERR_CALIBRATION);
         for (int bi = 0; bi < 10; ++bi) CHECK(bad_dec[bi] == 0xEEu);
     }
@@ -251,7 +247,7 @@ static void verify_ft8_folded_crc_and_type1_grammar() {
         p_fold.iterations = 25u;
         uint8_t guard_dec[10];
         std::memset(guard_dec, 0xEE, sizeof(guard_dec));
-        bobcat_result_t guard_rep;
+        bobcat_soft_result_t guard_rep;
         std::memset(&guard_rep, 0xEE, sizeof(guard_rep));
         CHECK(bobcat_ldpc_hf_decode(&ctx, &p_fold, &rx, { ws, sizeof(ws) }, { guard_dec, 10u }, &guard_rep) != BOBCAT_OK);
         for (size_t b = 0u; b < sizeof(guard_dec); ++b) CHECK(guard_dec[b] == 0xEEu);
@@ -260,11 +256,11 @@ static void verify_ft8_folded_crc_and_type1_grammar() {
 
 static void verify_all_22_profiles_analytic_and_cell() {
     bobcat_context_t ctx{};
-    CHECK(bobcat_context_init(&ctx, sizeof(ctx), BOBCAT_ISA_AUTO, 0u) == BOBCAT_OK);
+    CHECK(bobcat_context_init(&ctx, BOBCAT_ISA_AUTO, 0u) == BOBCAT_OK);
     alignas(64) static uint8_t ws[kLdpcWorkspaceBytes];
 
     bobcat_verify_policy_t pol_analytic{};
-    CHECK(bobcat_verify_policy_init(&pol_analytic, sizeof(pol_analytic)) == BOBCAT_OK);
+    CHECK(bobcat_verify_policy_init(&pol_analytic) == BOBCAT_OK);
     pol_analytic.tail_mode      = BOBCAT_TAIL_ANALYTIC;
     pol_analytic.calibration_id = 0u;
     pol_analytic.looks          = 2u;
@@ -299,8 +295,6 @@ static void verify_all_22_profiles_analytic_and_cell() {
         }
 
         bobcat_ldpc_hf_params_t p{};
-        p.struct_bytes = sizeof(p);
-        p.abi_version  = BOBCAT_ABI_VERSION;
         p.graph        = gid;
         p.iterations   = 25u;
         p.order        = (spec->max_order >= 2u) ? 2u : 0u;
@@ -317,13 +311,13 @@ static void verify_all_22_profiles_analytic_and_cell() {
             }
             bobcat_rx_t rx8 = {
                 &pol_analytic,
-                { llrs8.data(), spec->n_wire, 8u, 0u },
+                { llrs8.data(), spec->n_wire, 8u },
                 (spec->require_sync != 0u)
-                    ? bobcat_llr_t{ ref8, 64u, 8u, 0u }
-                    : bobcat_llr_t{ nullptr, 0u, 0u, 0u }
+                    ? bobcat_llr_t{ ref8, 64u, 8u }
+                    : bobcat_llr_t{ nullptr, 0u, 0u }
             };
             std::vector<uint8_t> dec(u_bytes, 0xFFu);
-            bobcat_result_t rep{};
+            bobcat_soft_result_t rep{};
             CHECK(bobcat_ldpc_hf_decode(&ctx, &p, &rx8, { ws, sizeof(ws) }, { dec.data(), u_bytes }, &rep) == BOBCAT_OK);
             CHECK(std::memcmp(dec.data(), msg.data(), u_bytes) == 0);
             CHECK(rep.verify.accepted == 1u);
@@ -348,13 +342,13 @@ static void verify_all_22_profiles_analytic_and_cell() {
             CHECK(pol_cell.calibration_id != 0u);
             bobcat_rx_t rx16 = {
                 &pol_cell,
-                { llrs16.data(), spec->n_wire, 16u, 0u },
+                { llrs16.data(), spec->n_wire, 16u },
                 (spec->require_sync != 0u)
-                    ? bobcat_llr_t{ ref16, 64u, 16u, 0u }
-                    : bobcat_llr_t{ nullptr, 0u, 0u, 0u }
+                    ? bobcat_llr_t{ ref16, 64u, 16u }
+                    : bobcat_llr_t{ nullptr, 0u, 0u }
             };
             std::vector<uint8_t> dec(u_bytes, 0xFFu);
-            bobcat_result_t rep{};
+            bobcat_soft_result_t rep{};
             CHECK(bobcat_ldpc_hf_decode(&ctx, &p, &rx16, { ws, sizeof(ws) }, { dec.data(), u_bytes }, &rep) == BOBCAT_OK);
             CHECK(std::memcmp(dec.data(), msg.data(), u_bytes) == 0);
             CHECK(rep.verify.accepted == 1u);
@@ -366,9 +360,9 @@ static void verify_all_22_profiles_analytic_and_cell() {
 
 static void verify_concurrent_threads_shared_immutable_context() {
     bobcat_context_t shared_ctx{};
-    CHECK(bobcat_context_init(&shared_ctx, sizeof(shared_ctx), BOBCAT_ISA_AUTO, 0u) == BOBCAT_OK);
+    CHECK(bobcat_context_init(&shared_ctx, BOBCAT_ISA_AUTO, 0u) == BOBCAT_OK);
     bobcat_verify_policy_t shared_pol_base{};
-    CHECK(bobcat_verify_policy_init(&shared_pol_base, sizeof(shared_pol_base)) == BOBCAT_OK);
+    CHECK(bobcat_verify_policy_init(&shared_pol_base) == BOBCAT_OK);
     shared_pol_base.tail_mode      = BOBCAT_TAIL_CELL;
     shared_pol_base.looks          = 2u;
     shared_pol_base.odds_bits      = 4u;
@@ -409,8 +403,6 @@ static void verify_concurrent_threads_shared_immutable_context() {
                 }
 
                 bobcat_ldpc_hf_params_t p{};
-                p.struct_bytes = sizeof(p);
-                p.abi_version  = BOBCAT_ABI_VERSION;
                 p.graph        = gid;
                 p.iterations   = 25u;
                 p.order        = (spec->max_order >= 2u) ? 2u : 0u;
@@ -429,13 +421,13 @@ static void verify_concurrent_threads_shared_immutable_context() {
 
                 bobcat_rx_t rx = {
                     &shared_pols[(tid + iter) & 3u],
-                    { llrs, spec->n_wire, 16u, 0u },
+                    { llrs, spec->n_wire, 16u },
                     (spec->require_sync != 0u)
-                        ? bobcat_llr_t{ ref_good, 32u, 16u, 0u }
-                        : bobcat_llr_t{ nullptr, 0u, 0u, 0u }
+                        ? bobcat_llr_t{ ref_good, 32u, 16u }
+                        : bobcat_llr_t{ nullptr, 0u, 0u }
                 };
                 uint8_t dec[32] = {};
-                bobcat_result_t rep{};
+                bobcat_soft_result_t rep{};
                 CHECK(bobcat_ldpc_hf_decode(&shared_ctx, &p, &rx, { ws, kLdpcWorkspaceBytes }, { dec, u_bytes }, &rep) == BOBCAT_OK);
                 CHECK(std::memcmp(dec, msg, u_bytes) == 0);
             }
@@ -448,11 +440,11 @@ static void verify_concurrent_threads_shared_immutable_context() {
 
 static void verify_v101_hardening_regressions() {
     bobcat_context_t ctx{};
-    CHECK(bobcat_context_init(&ctx, sizeof(ctx), BOBCAT_ISA_AUTO, 0u) == BOBCAT_OK);
+    CHECK(bobcat_context_init(&ctx, BOBCAT_ISA_AUTO, 0u) == BOBCAT_OK);
     alignas(64) static uint8_t ws[kLdpcWorkspaceBytes];
 
     bobcat_verify_policy_t pol{};
-    CHECK(bobcat_verify_policy_init(&pol, sizeof(pol)) == BOBCAT_OK);
+    CHECK(bobcat_verify_policy_init(&pol) == BOBCAT_OK);
     pol.tail_mode = BOBCAT_TAIL_ANALYTIC;
     pol.looks = 2u;
     pol.odds_bits = 4u;
@@ -473,8 +465,6 @@ static void verify_v101_hardening_regressions() {
         const size_t n_bytes = (spec->n_wire + 7u) >> 3u;
 
         bobcat_ldpc_hf_params_t p{};
-        p.struct_bytes = sizeof(p);
-        p.abi_version = BOBCAT_ABI_VERSION;
         p.graph = gid;
         p.iterations = 25u;
         p.order = 2u;
@@ -488,11 +478,11 @@ static void verify_v101_hardening_regressions() {
         std::vector<int16_t> dc_llrs(spec->n_wire, int16_t{1200});
         bobcat_rx_t rx_dc = {
             &pol,
-            { dc_llrs.data(), spec->n_wire, 16u, 0u },
-            (spec->require_sync != 0u) ? bobcat_llr_t{ ref64, 64u, 16u, 0u } : bobcat_llr_t{ nullptr, 0u, 0u, 0u }
+            { dc_llrs.data(), spec->n_wire, 16u },
+            (spec->require_sync != 0u) ? bobcat_llr_t{ ref64, 64u, 16u } : bobcat_llr_t{ nullptr, 0u, 0u }
         };
         std::vector<uint8_t> guard(u_bytes, 0xEEu);
-        bobcat_result_t rep{};
+        bobcat_soft_result_t rep{};
         CHECK(bobcat_ldpc_hf_decode(&ctx, &p, &rx_dc, { ws, sizeof(ws) }, { guard.data(), u_bytes }, &rep) != BOBCAT_OK);
         for (size_t b = 0u; b < u_bytes; ++b) CHECK(guard[b] == 0xEEu);
     }
@@ -520,8 +510,6 @@ static void verify_v101_hardening_regressions() {
         const uint8_t *msk_col = get_msk80_colorder();
         CHECK(msk_col != nullptr);
         bobcat_ldpc_hf_params_t pm{};
-        pm.struct_bytes = sizeof(pm);
-        pm.abi_version = BOBCAT_ABI_VERSION;
         pm.graph = BOBCAT_LDPC_MSK80;
         pm.iterations = 25u;
         pm.order = 2u;
@@ -537,9 +525,9 @@ static void verify_v101_hardening_regressions() {
         for (uint32_t i = 0u; i < 128u; ++i) {
             mllrs[i] = (get_bit_msb(msk_cw, i) != 0u) ? int16_t{-1800} : int16_t{1800};
         }
-        bobcat_rx_t mrx = { &pol, { mllrs, 128u, 16u, 0u }, { ref64, 64u, 16u, 0u } };
+        bobcat_rx_t mrx = { &pol, { mllrs, 128u, 16u }, { ref64, 64u, 16u } };
         uint8_t mdec[9] = {};
-        bobcat_result_t mrep{};
+        bobcat_soft_result_t mrep{};
         CHECK(bobcat_ldpc_hf_decode(&ctx, &pm, &mrx, { ws, sizeof(ws) }, { mdec, 9u }, &mrep) == BOBCAT_OK);
         CHECK(std::memcmp(mdec, msk_msg, 9u) == 0);
     }
@@ -550,8 +538,6 @@ static void verify_v101_hardening_regressions() {
     {
         const uint8_t ones_msg[10] = { 0xFFu,0xFFu,0xFFu,0xFFu,0xFFu,0xFFu,0xFFu,0xFFu,0xFFu,0xF8u };
         bobcat_ldpc_hf_params_t pf{};
-        pf.struct_bytes = sizeof(pf);
-        pf.abi_version = BOBCAT_ABI_VERSION;
         pf.graph = BOBCAT_LDPC_FT8;
         pf.iterations = 25u;
         pf.order = 2u;
@@ -564,10 +550,10 @@ static void verify_v101_hardening_regressions() {
         for (uint32_t i = 0u; i < 174u; ++i) {
             tiny_neg_llrs[i] = (get_bit_msb(cw_ones, i) != 0u) ? int16_t{-16} : int16_t{16};
         }
-        bobcat_rx_t rx_tiny = { &pol, { tiny_neg_llrs, 174u, 16u, 0u }, { ref64, 64u, 16u, 0u } };
+        bobcat_rx_t rx_tiny = { &pol, { tiny_neg_llrs, 174u, 16u }, { ref64, 64u, 16u } };
         uint8_t guard10[10];
         std::memset(guard10, 0xDD, sizeof(guard10));
-        bobcat_result_t rep_tiny{};
+        bobcat_soft_result_t rep_tiny{};
         // With common_minus_prior_hi fixed, 174 * 0.0625 = 10.8 bits cannot identify a 77-bit codeword -> MUST reject!
         CHECK(bobcat_ldpc_hf_decode(&ctx, &pf, &rx_tiny, { ws, sizeof(ws) }, { guard10, 10u }, &rep_tiny) == BOBCAT_ERR_REJECTED_UNVERIFIED);
         for (int i = 0; i < 10; ++i) CHECK(guard10[i] == 0xDDu);
@@ -728,10 +714,8 @@ static void verify_v101_hardening_regressions() {
         if (bcnt > 0u) verify_batch();
         CHECK(seen_vis > 0u && seen_unvis > 0u);
         bobcat_context_t ctx_sc{};
-        CHECK(bobcat_context_init(&ctx_sc, sizeof(ctx_sc), BOBCAT_ISA_SCALAR, 0u) == BOBCAT_OK);
+        CHECK(bobcat_context_init(&ctx_sc, BOBCAT_ISA_SCALAR, 0u) == BOBCAT_OK);
         bobcat_ldpc_hf_params_t ptc{};
-        ptc.struct_bytes = sizeof(ptc);
-        ptc.abi_version = BOBCAT_ABI_VERSION;
         ptc.graph = BOBCAT_LDPC_TC128;
         ptc.iterations = 25u;
         ptc.order = 3u;
@@ -750,9 +734,9 @@ static void verify_v101_hardening_regressions() {
                 const uint32_t pos = static_cast<uint32_t>((drng.next() + e * 7u) % 128ULL);
                 llrs_tc[pos] = static_cast<int16_t>(-llrs_tc[pos] / 3);
             }
-            bobcat_rx_t rx_tc{ &pol, { llrs_tc, 128u, 16u, 0u }, { nullptr, 0u, 0u, 0u } };
+            bobcat_rx_t rx_tc{ &pol, { llrs_tc, 128u, 16u }, { nullptr, 0u, 0u } };
             uint8_t out_a[8] = {}, out_s[8] = {};
-            bobcat_result_t rep_a{}, rep_s{};
+            bobcat_soft_result_t rep_a{}, rep_s{};
             const bobcat_status_t st_a = bobcat_ldpc_hf_decode(&ctx, &ptc, &rx_tc, { ws, sizeof(ws) }, { out_a, 8u }, &rep_a);
             const bobcat_status_t st_s = bobcat_ldpc_hf_decode(&ctx_sc, &ptc, &rx_tc, { ws, sizeof(ws) }, { out_s, 8u }, &rep_s);
             CHECK(st_a == st_s);
@@ -777,13 +761,13 @@ static void verify_tc128_order3_8basis_regression() {
     for (int i = 0; i < 64; ++i) ref64[i] = 150;
 
     bobcat_verify_policy_t pol{};
-    CHECK(bobcat_verify_policy_init(&pol, sizeof(pol)) == BOBCAT_OK);
+    CHECK(bobcat_verify_policy_init(&pol) == BOBCAT_OK);
     pol.tail_mode = BOBCAT_TAIL_ANALYTIC;
     pol.looks = 2u;
     pol.odds_bits = 4u;
     pol.log_h0_h1_q16 = 1376474;
 
-    bobcat_ldpc_hf_params_t ptc{ sizeof(ptc), BOBCAT_ABI_VERSION, BOBCAT_LDPC_TC128, 25u, 3u, 0u, { 0u, 0u } };
+    bobcat_ldpc_hf_params_t ptc{ BOBCAT_LDPC_TC128, 25u, 3u, 0u };
     size_t ws_bytes = 0u;
     CHECK(bobcat_ldpc_hf_workspace_bytes(&ptc, &ws_bytes) == BOBCAT_OK);
     alignas(64) static uint8_t ws_tc[524288];
@@ -796,8 +780,7 @@ static void verify_tc128_order3_8basis_regression() {
     uint32_t tested = 0u;
     for (uint32_t sel : kSels) {
         bobcat_context_t ctx{};
-        const bobcat_status_t st_i = bobcat_context_init(
-            &ctx, sizeof(ctx), static_cast<bobcat_isa_t>(sel), 0u);
+        const bobcat_status_t st_i = bobcat_context_init(&ctx, static_cast<bobcat_isa_t>(sel), 0u);
         if (st_i == BOBCAT_ERR_UNSUPPORTED_ISA) continue;
         CHECK(st_i == BOBCAT_OK);
         ++tested;
@@ -807,10 +790,10 @@ static void verify_tc128_order3_8basis_regression() {
         CHECK(bobcat_ldpc_hf_encode(&ctx, &ptc, { kExpPayload, 8u }, { ws_tc, ws_bytes }, { cw, 16u }) == BOBCAT_OK);
         CHECK(std::memcmp(cw, kExpCw, 16u) == 0);
 
-        bobcat_rx_t rx{ &pol, { kTc128Llrs, 128u, 16u, 0u }, { ref64, 64u, 16u, 0u } };
+        bobcat_rx_t rx{ &pol, { kTc128Llrs, 128u, 16u }, { ref64, 64u, 16u } };
         uint8_t dec[8];
         std::memset(dec, 0x5A, sizeof(dec));
-        bobcat_result_t rep{};
+        bobcat_soft_result_t rep{};
         std::memset(&rep, 0x5A, sizeof(rep));
         std::memset(ws_tc, 0xA5, ws_bytes);
         const bobcat_status_t st = bobcat_ldpc_hf_decode(&ctx, &ptc, &rx, { ws_tc, ws_bytes }, { dec, 8u }, &rep);

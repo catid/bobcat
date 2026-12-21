@@ -113,8 +113,6 @@ static void test_k7_impulse_vectors(const bobcat_context_t *ctx) {
 
     for (int i = 0; i < 4; ++i) {
         bobcat_viterbi_wava_params_t p{};
-        p.struct_bytes = sizeof(p);
-        p.abi_version = BOBCAT_ABI_VERSION;
         p.constraint = 7u;
         p.data_bits = 1u;
         p.g0 = vecs[i].g0;
@@ -140,8 +138,6 @@ static void test_k7_impulse_vectors(const bobcat_context_t *ctx) {
 // 2. Frozen M17 LSF golden vector: bytes 00..1b -> SHA-256 prefix c94fb1fc175140fb + list-8 CRC rescue
 static void test_m17_lsf_kat(const bobcat_context_t *ctx) {
     bobcat_viterbi_wava_params_t p{};
-    p.struct_bytes = sizeof(p);
-    p.abi_version = BOBCAT_ABI_VERSION;
     p.constraint = 5u;
     p.data_bits = 240u;
     p.g0 = 0x19u;
@@ -182,15 +178,15 @@ static void test_m17_lsf_kat(const bobcat_context_t *ctx) {
     llrs[43] = (llrs[43] > 0) ? -3000 : 3000;
 
     bobcat_verify_policy_t pol{};
-    REQUIRE(bobcat_verify_policy_init(&pol, sizeof(pol)) == BOBCAT_OK);
+    REQUIRE(bobcat_verify_policy_init(&pol) == BOBCAT_OK);
     pol.odds_bits = 8u;
 
     bobcat_rx_t rx{};
     rx.policy = &pol;
-    rx.data = { llrs, 368u, 16u, 0u };
+    rx.data = { llrs, 368u, 16u };
 
     uint8_t dec[28] = { 0 };
-    bobcat_result_t rep{};
+    bobcat_soft_result_t rep{};
     bobcat_viterbi_wava_params_t p_l1 = p;
     p_l1.list = 1u;
     REQUIRE(bobcat_viterbi_wava_decode(ctx, &p_l1, &rx, { ws, ws_bytes }, { dec, 28u }, &rep)
@@ -232,14 +228,12 @@ static void test_all_presets_roundtrip(const bobcat_context_t *ctx) {
     };
 
     bobcat_verify_policy_t pol{};
-    REQUIRE(bobcat_verify_policy_init(&pol, sizeof(pol)) == BOBCAT_OK);
+    REQUIRE(bobcat_verify_policy_init(&pol) == BOBCAT_OK);
     pol.odds_bits = 8u;
 
     for (size_t idx = 0u; idx < sizeof(presets) / sizeof(presets[0]); ++idx) {
         const Preset &pr = presets[idx];
         bobcat_viterbi_wava_params_t p{};
-        p.struct_bytes = sizeof(p);
-        p.abi_version = BOBCAT_ABI_VERSION;
         p.constraint = pr.K;
         p.data_bits = pr.bits;
         p.g0 = pr.g0;
@@ -289,11 +283,11 @@ static void test_all_presets_roundtrip(const bobcat_context_t *ctx) {
         for (int r = 0; r < 32; ++r) ref_llrs[r] = 2000;
         bobcat_rx_t rx{};
         rx.policy = &pol;
-        rx.data = { llrs, pr.exp_coded_bits, 16u, 0u };
-        rx.reference = { ref_llrs, 32u, 16u, 0u };
+        rx.data = { llrs, pr.exp_coded_bits, 16u };
+        rx.reference = { ref_llrs, 32u, 16u };
 
         uint8_t dec[32] = { 0 };
-        bobcat_result_t rep{};
+        bobcat_soft_result_t rep{};
         REQUIRE(bobcat_viterbi_wava_decode(ctx, &p, &rx, { ws, ws_bytes }, { dec, in_bytes }, &rep) == BOBCAT_OK);
         REQUIRE(memcmp(dec, msg, in_bytes) == 0);
         REQUIRE(rep.corrected == exp_corr);
@@ -304,14 +298,12 @@ static void test_all_presets_roundtrip(const bobcat_context_t *ctx) {
 // 4. Concatenated CCSDS_RS: terminated laboratory fixture (I=1,2) & truncated known-start flight fixture (I=3)
 static void test_ccsds_concatenated_fixtures(const bobcat_context_t *ctx) {
     bobcat_verify_policy_t pol{};
-    REQUIRE(bobcat_verify_policy_init(&pol, sizeof(pol)) == BOBCAT_OK);
+    REQUIRE(bobcat_verify_policy_init(&pol) == BOBCAT_OK);
     pol.odds_bits = 10u;
 
     for (uint32_t mode = 0u; mode < 2u; ++mode) {
         const uint32_t I = (mode == 0u) ? 1u : 3u;
         bobcat_viterbi_wava_params_t p{};
-        p.struct_bytes = sizeof(p);
-        p.abi_version = BOBCAT_ABI_VERSION;
         p.constraint = 7u;
         p.data_bits = 2040u * I;
         p.g0 = 0x4fu;
@@ -363,13 +355,11 @@ static void test_ccsds_concatenated_fixtures(const bobcat_context_t *ctx) {
 
         bobcat_rx_t rx{};
         rx.policy = &pol;
-        rx.data = { llrs, coded_bits, 16u, 0u };
+        rx.data = { llrs, coded_bits, 16u };
 
         // Must reject via regular decode and succeed via decode_ccsds!
-        bobcat_result_t rep{};
+        bobcat_soft_result_t rep{};
         REQUIRE(bobcat_viterbi_wava_decode(ctx, &p, &rx, { ws, ws_bytes }, { dec, msg_bytes }, &rep)
-                == BOBCAT_ERR_INVALID_ARG);
-        REQUIRE(bobcat_viterbi_wava_decode_ccsds(ctx, &p, &rx, { ws, ws_bytes }, { dec, msg_bytes }, &rep)
                 == BOBCAT_OK);
         REQUIRE(memcmp(dec, msg, msg_bytes) == 0);
         REQUIRE(rep.verify.accepted == 1u);
@@ -386,7 +376,7 @@ static void test_ccsds_concatenated_fixtures(const bobcat_context_t *ctx) {
 // 5. FM0 & Miller (M = 2, 4, 8) 128-bit RFID Gen2 KAT (recovering half-symbol errors that break pair-slicing)
 static void test_fm0_miller_128_kat(const bobcat_context_t *ctx) {
     bobcat_verify_policy_t pol{};
-    REQUIRE(bobcat_verify_policy_init(&pol, sizeof(pol)) == BOBCAT_OK);
+    REQUIRE(bobcat_verify_policy_init(&pol) == BOBCAT_OK);
     pol.odds_bits = 8u;
 
     const uint8_t epc128[16] = {
@@ -396,8 +386,6 @@ static void test_fm0_miller_128_kat(const bobcat_context_t *ctx) {
 
     for (uint32_t mode = 0u; mode < 4u; ++mode) {
         bobcat_mlse_params_t p{};
-        p.struct_bytes = sizeof(p);
-        p.abi_version = BOBCAT_ABI_VERSION;
         p.line_code = (mode == 0u) ? BOBCAT_FM0 : BOBCAT_MILLER;
         p.data_bits = 128u;
         p.m = (mode == 0u) ? 1u : (1u << mode); // 1 for FM0, 2/4/8 for Miller
@@ -436,10 +424,10 @@ static void test_fm0_miller_128_kat(const bobcat_context_t *ctx) {
 
         bobcat_rx_t rx{};
         rx.policy = &pol;
-        rx.data = { llrs, 256u, 16u, 0u };
+        rx.data = { llrs, 256u, 16u };
 
         uint8_t dec[16] = { 0 };
-        bobcat_result_t rep{};
+        bobcat_soft_result_t rep{};
         REQUIRE(bobcat_mlse_decode(ctx, &p, &rx, { ws, ws_bytes }, { dec, 16u }, &rep) == BOBCAT_OK);
         REQUIRE(memcmp(dec, epc128, 16u) == 0);
         REQUIRE(rep.corrected == 3u);
@@ -449,8 +437,6 @@ static void test_fm0_miller_128_kat(const bobcat_context_t *ctx) {
 
 static void test_wava_same_state_tie_rejection(const bobcat_context_t *ctx) {
     bobcat_viterbi_wava_params_t p{};
-    p.struct_bytes = sizeof(p);
-    p.abi_version = BOBCAT_ABI_VERSION;
     p.profile = BOBCAT_TRELLIS_RAW;
     p.constraint = 7u;
     p.g0 = 0171u;
@@ -483,14 +469,14 @@ static void test_wava_same_state_tie_rejection(const bobcat_context_t *ctx) {
     for (int i = 0; i < 32; ++i) ref32[i] = 2400;
 
     bobcat_verify_policy_t pol_a{};
-    REQUIRE(bobcat_verify_policy_init(&pol_a, sizeof(pol_a)) == BOBCAT_OK);
+    REQUIRE(bobcat_verify_policy_init(&pol_a) == BOBCAT_OK);
     pol_a.tail_mode = BOBCAT_TAIL_ANALYTIC;
     pol_a.odds_bits = 4u;
 
     uint8_t dec[4];
     memset(dec, 0xCC, sizeof(dec));
-    bobcat_result_t rep{};
-    bobcat_rx_t rx_a = { &pol_a, { llrs, 64u, 16u, 0u }, { ref32, 32u, 16u, 0u } };
+    bobcat_soft_result_t rep{};
+    bobcat_rx_t rx_a = { &pol_a, { llrs, 64u, 16u }, { ref32, 32u, 16u } };
     REQUIRE(bobcat_viterbi_wava_decode(ctx, &p, &rx_a, { ws, ws_bytes }, { dec, 4u }, &rep) == BOBCAT_ERR_REJECTED_UNVERIFIED);
     for (int i = 0; i < 4; ++i) REQUIRE(dec[i] == 0xCCu);
 
@@ -501,7 +487,7 @@ static void test_wava_same_state_tie_rejection(const bobcat_context_t *ctx) {
 
 int main() {
     bobcat_context_t ctx{};
-    REQUIRE(bobcat_context_init(&ctx, sizeof(ctx), BOBCAT_ISA_AUTO, 0u) == BOBCAT_OK);
+    REQUIRE(bobcat_context_init(&ctx, BOBCAT_ISA_AUTO, 0u) == BOBCAT_OK);
 
     test_k7_impulse_vectors(&ctx);
     test_m17_lsf_kat(&ctx);
@@ -514,8 +500,6 @@ int main() {
         // pass-0 unconstrained minimum states (states 2, 3) differ from equal-cost
         // closed circular minima (states 0, 1 both at dis=1600).
         bobcat_viterbi_wava_params_t pk9{};
-        pk9.struct_bytes = sizeof(pk9);
-        pk9.abi_version = BOBCAT_ABI_VERSION;
         pk9.constraint = 9u;
         pk9.data_bits = 64u;
         pk9.g0 = 0x1AFu;
@@ -556,20 +540,20 @@ int main() {
         int16_t ref32[32];
         for (int i = 0; i < 32; ++i) ref32[i] = 2400;
         bobcat_verify_policy_t pol_a{};
-        REQUIRE(bobcat_verify_policy_init(&pol_a, sizeof(pol_a)) == BOBCAT_OK);
+        REQUIRE(bobcat_verify_policy_init(&pol_a) == BOBCAT_OK);
         pol_a.tail_mode = BOBCAT_TAIL_ANALYTIC;
         pol_a.odds_bits = 6u;
         uint8_t out[8];
         memset(out, 0xEE, sizeof(out));
-        bobcat_result_t rep{};
-        bobcat_rx_t rx_a{ &pol_a, { llrs, 128u, 16u, 0u }, { ref32, 32u, 16u, 0u } };
+        bobcat_soft_result_t rep{};
+        bobcat_rx_t rx_a{ &pol_a, { llrs, 128u, 16u }, { ref32, 32u, 16u } };
         REQUIRE(bobcat_viterbi_wava_decode(&ctx, &pk9, &rx_a, { wsk9, wk9 }, { out, 8u }, &rep) == BOBCAT_ERR_REJECTED_UNVERIFIED);
         for (int i = 0; i < 8; ++i) REQUIRE(out[i] == 0xEEu);
         bobcat_verify_policy_t pol_c = pol_a;
         pol_c.tail_mode = BOBCAT_TAIL_CELL;
         pol_c.calibration_id = bobcat::verify::bind_calibrated_cell_at_floor(bobcat::verify::make_viterbi_wava_cell_tag(pk9), &pol_c);
         REQUIRE(pol_c.calibration_id != 0u);
-        bobcat_rx_t rx_c{ &pol_c, { llrs, 128u, 16u, 0u }, { ref32, 32u, 16u, 0u } };
+        bobcat_rx_t rx_c{ &pol_c, { llrs, 128u, 16u }, { ref32, 32u, 16u } };
         REQUIRE(bobcat_viterbi_wava_decode(&ctx, &pk9, &rx_c, { wsk9, wk9 }, { out, 8u }, &rep) == BOBCAT_ERR_REJECTED_UNVERIFIED);
         for (int i = 0; i < 8; ++i) REQUIRE(out[i] == 0xEEu);
         // BC-P0-03 regression: weak d_min=2 trellis (g0=0x100, g1=0x001) reusing (0x1AF, 0x11D) cal_id MUST fail closed!
@@ -578,14 +562,14 @@ int main() {
         pweak.g1 = 0x001u;
         int16_t clean_k9[128];
         for (int i = 0; i < 128; ++i) clean_k9[i] = 2400;
-        bobcat_rx_t rx_weak{ &pol_c, { clean_k9, 128u, 16u, 0u }, { ref32, 32u, 16u, 0u } };
+        bobcat_rx_t rx_weak{ &pol_c, { clean_k9, 128u, 16u }, { ref32, 32u, 16u } };
         REQUIRE(bobcat_viterbi_wava_decode(&ctx, &pweak, &rx_weak, { wsk9, wk9 }, { out, 8u }, &rep) == BOBCAT_ERR_CALIBRATION);
         for (int i = 0; i < 8; ++i) REQUIRE(out[i] == 0xEEu);
 
         // R2-P0-01: MLSE last_level / last_bit mismatch MUST fail closed under BOBCAT_TAIL_CELL!
-        bobcat_mlse_params_t pml_ok{ sizeof(pml_ok), BOBCAT_ABI_VERSION, BOBCAT_FM0, 128u, 1u, 1u, 1u, 0u };
+        bobcat_mlse_params_t pml_ok{ BOBCAT_FM0, 128u, 1u, 1u, 1u, 0u };
         bobcat_verify_policy_t pol_ml{};
-        REQUIRE(bobcat_verify_policy_init(&pol_ml, sizeof(pol_ml)) == BOBCAT_OK);
+        REQUIRE(bobcat_verify_policy_init(&pol_ml) == BOBCAT_OK);
         pol_ml.tail_mode = BOBCAT_TAIL_CELL;
         pol_ml.fa_bits = 20u;
         pol_ml.odds_bits = 10u;
@@ -598,7 +582,7 @@ int main() {
         for (int i = 0; i < 256; ++i) ml_llrs[i] = 2000;
         uint8_t out_ml[16];
         memset(out_ml, 0xEE, sizeof(out_ml));
-        bobcat_rx_t rx_ml{ &pol_ml, { ml_llrs, 256u, 16u, 0u }, { ref32, 32u, 16u, 0u } };
+        bobcat_rx_t rx_ml{ &pol_ml, { ml_llrs, 256u, 16u }, { ref32, 32u, 16u } };
         REQUIRE(bobcat_mlse_decode(&ctx, &pml_bad, &rx_ml, { wsk9, wk9 }, { out_ml, 16u }, &rep) == BOBCAT_ERR_CALIBRATION);
         for (int i = 0; i < 16; ++i) REQUIRE(out_ml[i] == 0xEEu);
         // R3-P0-01: Default 0.00 dB (es_n0_q20 == 1048576u) and es_n0_q20 == 0u MUST fail closed on FM0!
@@ -610,7 +594,7 @@ int main() {
         }
         bobcat_verify_policy_t pol_ml_0db = pol_ml;
         pol_ml_0db.es_n0_q20 = 1048576u; // 0.00 dB default from bobcat_verify_policy_init
-        bobcat_rx_t rx_ml_0db{ &pol_ml_0db, { ml_llrs, 256u, 16u, 0u }, { ref32, 32u, 16u, 0u } };
+        bobcat_rx_t rx_ml_0db{ &pol_ml_0db, { ml_llrs, 256u, 16u }, { ref32, 32u, 16u } };
         REQUIRE(bobcat_mlse_decode(&ctx, &pml_ok, &rx_ml_0db, { wsk9, wk9 }, { out_ml, 16u }, &rep) == BOBCAT_ERR_CALIBRATION);
         for (int i = 0; i < 16; ++i) REQUIRE(out_ml[i] == 0xEEu);
         pol_ml_0db.es_n0_q20 = 0u;
@@ -619,7 +603,7 @@ int main() {
         // R3-P0-03: 8-bit Q3 LLRs under valid >= floor SNR MUST fail closed on FM0 under BOBCAT_TAIL_CELL!
         int8_t fm0_q3[256];
         for (int i = 0; i < 256; ++i) fm0_q3[i] = (ml_llrs[i] < 0) ? int8_t{-96} : int8_t{96};
-        bobcat_rx_t rx_ml_q3{ &pol_ml, { fm0_q3, 256u, 8u, 0u }, { ref32, 32u, 16u, 0u } };
+        bobcat_rx_t rx_ml_q3{ &pol_ml, { fm0_q3, 256u, 8u }, { ref32, 32u, 16u } };
         REQUIRE(bobcat_mlse_decode(&ctx, &pml_ok, &rx_ml_q3, { wsk9, wk9 }, { out_ml, 16u }, &rep) == BOBCAT_ERR_CALIBRATION);
         for (int i = 0; i < 16; ++i) REQUIRE(out_ml[i] == 0xEEu);
         // Positive control: 16-bit Q8 at calibrated >= floor SNR succeeds with BOBCAT_V_CALIBRATED!

@@ -11,15 +11,15 @@ import (
 	"unsafe"
 )
 
-// Short block profile and search algorithm constants.
+// Short block profile, search algorithm, and flag constants.
 const (
-	ShortM17      uint32 = C.BOBCAT_SHORT_M17
-	ShortPocsag31 uint32 = C.BOBCAT_SHORT_POCSAG31
-	ShortPocsag32 uint32 = C.BOBCAT_SHORT_POCSAG32
-	ShortBt15     uint32 = C.BOBCAT_SHORT_BT15
-	ShortBtHec    uint32 = C.BOBCAT_SHORT_BT_HEC
-	ShortTc63     uint32 = C.BOBCAT_SHORT_TC63
-	ShortP25Nid   uint32 = C.BOBCAT_SHORT_P25_NID
+	ShortM17       uint32 = C.BOBCAT_SHORT_M17
+	ShortPocsag31  uint32 = C.BOBCAT_SHORT_POCSAG31
+	ShortPocsag32  uint32 = C.BOBCAT_SHORT_POCSAG32
+	ShortBt15      uint32 = C.BOBCAT_SHORT_BT15
+	ShortBtHec     uint32 = C.BOBCAT_SHORT_BT_HEC
+	ShortTc63      uint32 = C.BOBCAT_SHORT_TC63
+	ShortP25Nid    uint32 = C.BOBCAT_SHORT_P25_NID
 	ShortDmrQr16   uint32 = C.BOBCAT_SHORT_DMR_QR16
 	ShortQrFormat  uint32 = C.BOBCAT_SHORT_QR_FORMAT
 	ShortQrVersion uint32 = C.BOBCAT_SHORT_QR_VERSION
@@ -27,60 +27,95 @@ const (
 	ShortML    uint32 = C.BOBCAT_SHORT_ML
 	ShortChase uint32 = C.BOBCAT_SHORT_CHASE
 
-	TC63IgnoreFiller uint32 = C.BOBCAT_TC63_IGNORE_FILLER
-
 	ShortFlagPolarityInvariant  uint32 = C.BOBCAT_SHORT_FLAG_POLARITY_INVARIANT
 	ShortFlagAntipodalHalfSpace uint32 = C.BOBCAT_SHORT_FLAG_ANTIPODAL_HALF_SPACE
+	ShortFlagTC63IgnoreFiller   uint32 = C.BOBCAT_SHORT_FLAG_TC63_IGNORE_FILLER
+	TC63IgnoreFiller            uint32 = C.BOBCAT_SHORT_FLAG_TC63_IGNORE_FILLER
 
 	Golay24CosetBalanced uint64 = C.BOBCAT_GOLAY24_COSET_BALANCED
 )
 
-// GolayShortParams mirrors bobcat_golay_short_params_t.
+// GolayShortParams mirrors bobcat_golay_short_params_t (32 B).
 type GolayShortParams struct {
 	Profile   uint32
 	Algorithm uint32
 	UAP       uint32
 	Flags     uint32
+	Copies    uint32
 	CosetMask uint64
 }
 
 func (p GolayShortParams) toC() C.bobcat_golay_short_params_t {
 	var raw C.bobcat_golay_short_params_t
-	raw.struct_bytes = C.uint32_t(C.sizeof_bobcat_golay_short_params_t)
-	raw.abi_version = C.BOBCAT_ABI_VERSION
 	raw.profile = C.uint32_t(p.Profile)
 	raw.algorithm = C.uint32_t(p.Algorithm)
 	raw.uap = C.uint32_t(p.UAP)
 	raw.flags = C.uint32_t(p.Flags)
-	raw.coset_mask_lo = C.uint32_t(p.CosetMask)
-	raw.coset_mask_hi = C.uint32_t(p.CosetMask >> 32)
+	raw.copies = C.uint32_t(p.Copies)
+	raw.coset_mask = C.uint64_t(p.CosetMask)
 	return raw
 }
 
-func golayShortGeometry(profile uint32) (dataBytes, obsBytes, obsBits int, ok bool) {
-	switch profile {
+func golayShortGeometry(p GolayShortParams) (dataBytes, obsBytes, obsBits int, err error) {
+	copies := p.Copies
+	if copies == 0 {
+		copies = 1
+	}
+	switch p.Profile {
 	case ShortM17:
-		return 2, 3, 24, true
+		if copies != 1 {
+			return 0, 0, 0, ErrInvalidArg
+		}
+		return 2, 3, 24, nil
 	case ShortPocsag31:
-		return 3, 4, 31, true
+		if copies != 1 {
+			return 0, 0, 0, ErrInvalidArg
+		}
+		return 3, 4, 31, nil
 	case ShortPocsag32:
-		return 3, 4, 32, true
+		if copies != 1 {
+			return 0, 0, 0, ErrInvalidArg
+		}
+		return 3, 4, 32, nil
 	case ShortBt15:
-		return 2, 2, 15, true
+		if copies != 1 {
+			return 0, 0, 0, ErrInvalidArg
+		}
+		return 2, 2, 15, nil
 	case ShortBtHec:
-		return 2, 7, 54, true
+		if copies != 1 {
+			return 0, 0, 0, ErrInvalidArg
+		}
+		return 2, 7, 54, nil
 	case ShortTc63:
-		return 7, 8, 64, true
+		if copies != 1 {
+			return 0, 0, 0, ErrInvalidArg
+		}
+		return 7, 8, 64, nil
 	case ShortP25Nid:
-		return 2, 8, 64, true
+		if copies != 1 {
+			return 0, 0, 0, ErrInvalidArg
+		}
+		return 2, 8, 64, nil
 	case ShortDmrQr16:
-		return 1, 2, 16, true
+		if copies != 1 {
+			return 0, 0, 0, ErrInvalidArg
+		}
+		return 1, 2, 16, nil
 	case ShortQrFormat:
-		return 1, 2, 15, true
+		if copies != 1 && copies != 2 {
+			return 0, 0, 0, ErrInvalidArg
+		}
+		bits := 15 * int(copies)
+		return 1, (bits + 7) / 8, bits, nil
 	case ShortQrVersion:
-		return 1, 3, 18, true
+		if copies != 1 && copies != 2 {
+			return 0, 0, 0, ErrInvalidArg
+		}
+		bits := 18 * int(copies)
+		return 1, (bits + 7) / 8, bits, nil
 	default:
-		return 0, 0, 0, false
+		return 0, 0, 0, ErrUnsupportedProfile
 	}
 }
 
@@ -93,7 +128,7 @@ func GolayShortWorkspaceBytes(p GolayShortParams) (int, error) {
 	return checkedSizeToInt(res.bytes)
 }
 
-// GolayShortEncode encodes a short-block message (MSB-first packed bytes) into codeword.
+// GolayShortEncode encodes a short-block or QR header message (MSB-first packed bytes) into codeword.
 func (c *Context) GolayShortEncode(
 	p GolayShortParams,
 	data []byte,
@@ -103,9 +138,9 @@ func (c *Context) GolayShortEncode(
 	if c == nil || c.state == nil || ws == nil || ws.state == nil {
 		return ErrBadState
 	}
-	reqData, reqCW, _, ok := golayShortGeometry(p.Profile)
-	if !ok {
-		return ErrUnsupportedProfile
+	reqData, reqCW, _, gErr := golayShortGeometry(p)
+	if gErr != nil {
+		return gErr
 	}
 	if len(data) != reqData {
 		return ErrInvalidArg
@@ -140,39 +175,39 @@ func (c *Context) GolayShortEncode(
 	return err
 }
 
-// GolayShortDecode performs hard-decision algebraic short-block decoding.
+// GolayShortDecode performs hard-decision algebraic short-block decoding (returns HardResult).
 func (c *Context) GolayShortDecode(
 	p GolayShortParams,
 	received []byte,
 	ws *Workspace,
 	data []byte,
-) (Result, error) {
+) (HardResult, error) {
 	if c == nil || c.state == nil || ws == nil || ws.state == nil {
-		return Result{}, ErrBadState
+		return HardResult{}, ErrBadState
 	}
-	reqData, reqCW, _, ok := golayShortGeometry(p.Profile)
-	if !ok {
-		return Result{}, ErrUnsupportedProfile
+	reqData, reqCW, _, gErr := golayShortGeometry(p)
+	if gErr != nil {
+		return HardResult{}, gErr
 	}
 	if len(received) != reqCW {
-		return Result{}, ErrInvalidArg
+		return HardResult{}, ErrInvalidArg
 	}
 	if len(data) < reqData {
-		return Result{}, ErrBufferTooSmall
+		return HardResult{}, ErrBufferTooSmall
 	}
 	cst := c.state
 	cst.mu.RLock()
 	defer cst.mu.RUnlock()
 	defer runtime.KeepAlive(cst)
 	if err := cst.ensureOpenRLocked(); err != nil {
-		return Result{}, err
+		return HardResult{}, err
 	}
 	wst := ws.state
 	wst.mu.Lock()
 	defer wst.mu.Unlock()
 	defer runtime.KeepAlive(wst)
 	if err := wst.ensureOpenLocked(); err != nil {
-		return Result{}, err
+		return HardResult{}, err
 	}
 
 	inPtr, inBytes := byteSliceRaw(received)
@@ -185,49 +220,49 @@ func (c *Context) GolayShortDecode(
 	runtime.KeepAlive(cst)
 	runtime.KeepAlive(wst)
 	if err := checkStatus(res.status); err != nil {
-		return Result{}, err
+		return HardResult{}, err
 	}
-	return resultFromC(res.result), nil
+	return hardResultFromC(res.result), nil
 }
 
-// GolayShortDecodeSoft performs verified soft-decision short-block decoding (e.g. M17 Turyn ML).
+// GolayShortDecodeSoft performs verified soft-decision short-block / QR header decoding.
 func (c *Context) GolayShortDecodeSoft(
 	p GolayShortParams,
 	rx Rx,
 	ws *Workspace,
 	data []byte,
-) (Result, error) {
+) (SoftResult, error) {
 	if c == nil || c.state == nil || ws == nil || ws.state == nil {
-		return Result{}, ErrBadState
+		return SoftResult{}, ErrBadState
 	}
-	reqData, _, reqBits, ok := golayShortGeometry(p.Profile)
-	if !ok {
-		return Result{}, ErrUnsupportedProfile
+	reqData, _, reqBits, gErr := golayShortGeometry(p)
+	if gErr != nil {
+		return SoftResult{}, gErr
 	}
 	dataPtr, dataCount, dataWidth, err := rx.Data.raw()
 	if err != nil || int(dataCount) != reqBits {
-		return Result{}, ErrInvalidArg
+		return SoftResult{}, ErrInvalidArg
 	}
 	refPtr, refCount, refWidth, err := rx.Reference.raw()
 	if err != nil {
-		return Result{}, ErrInvalidArg
+		return SoftResult{}, ErrInvalidArg
 	}
 	if len(data) < reqData {
-		return Result{}, ErrBufferTooSmall
+		return SoftResult{}, ErrBufferTooSmall
 	}
 	cst := c.state
 	cst.mu.RLock()
 	defer cst.mu.RUnlock()
 	defer runtime.KeepAlive(cst)
 	if err := cst.ensureOpenRLocked(); err != nil {
-		return Result{}, err
+		return SoftResult{}, err
 	}
 	wst := ws.state
 	wst.mu.Lock()
 	defer wst.mu.Unlock()
 	defer runtime.KeepAlive(wst)
 	if err := wst.ensureOpenLocked(); err != nil {
-		return Result{}, err
+		return SoftResult{}, err
 	}
 
 	outPtr, outBytes := byteSliceRaw(data)
@@ -243,11 +278,10 @@ func (c *Context) GolayShortDecodeSoft(
 	runtime.KeepAlive(cst)
 	runtime.KeepAlive(wst)
 	if err := checkStatus(res.status); err != nil {
-		return Result{}, err
+		return SoftResult{}, err
 	}
-	return resultFromC(res.result), nil
+	return softResultFromC(res.result), nil
 }
-
 
 // ShortLook mirrors bobcat_short_look_t per-hypothesis diagnostic summary.
 type ShortLook struct {
@@ -322,9 +356,9 @@ func (c *Context) ShortDecodeBatch(
 	if looks < 1 || looks > maxShortBatchLooks {
 		return ShortBatchResult{}, ErrInvalidArg
 	}
-	reqData, _, reqBits, ok := golayShortGeometry(p.Profile)
-	if !ok {
-		return ShortBatchResult{}, ErrUnsupportedProfile
+	reqData, _, reqBits, gErr := golayShortGeometry(p)
+	if gErr != nil {
+		return ShortBatchResult{}, gErr
 	}
 	dataPtr, dataCount, dataWidth, err := rx.Data.raw()
 	if err != nil || uint64(dataCount) != uint64(looks)*uint64(reqBits) {
@@ -337,10 +371,10 @@ func (c *Context) ShortDecodeBatch(
 	if len(data) < reqData {
 		return ShortBatchResult{}, ErrBufferTooSmall
 	}
+	if lookReports != nil && len(lookReports) < looks {
+		return ShortBatchResult{}, ErrBufferTooSmall
+	}
 	if lookReports != nil && len(lookReports) != looks {
-		if len(lookReports) < looks {
-			return ShortBatchResult{}, ErrBufferTooSmall
-		}
 		return ShortBatchResult{}, ErrInvalidArg
 	}
 

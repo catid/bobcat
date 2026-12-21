@@ -112,7 +112,7 @@ static void *wireless_noise_worker(void *ptr) {
     const uint32_t tid = wa->tid;
 
     bobcat_context_t ctx{};
-    if (bobcat_context_init(&ctx, sizeof(ctx), BOBCAT_ISA_AUTO, BOBCAT_EXPERIMENTAL_ADSB) != BOBCAT_OK) {
+    if (bobcat_context_init(&ctx, BOBCAT_ISA_AUTO, BOBCAT_EXPERIMENTAL_ADSB) != BOBCAT_OK) {
         job->worker_errors.fetch_add(1u);
         return nullptr;
     }
@@ -125,8 +125,8 @@ static void *wireless_noise_worker(void *ptr) {
     bobcat_rw_t ws = { ws_mem, 524288u };
 
     bobcat_verify_policy_t pol_adsb{}, pol_std{};
-    if (bobcat_verify_policy_init(&pol_adsb, sizeof(pol_adsb)) != BOBCAT_OK ||
-        bobcat_verify_policy_init(&pol_std, sizeof(pol_std)) != BOBCAT_OK) {
+    if (bobcat_verify_policy_init(&pol_adsb) != BOBCAT_OK ||
+        bobcat_verify_policy_init(&pol_std) != BOBCAT_OK) {
         free(ws_mem);
         job->worker_errors.fetch_add(1u);
         return nullptr;
@@ -155,7 +155,7 @@ static void *wireless_noise_worker(void *ptr) {
     int8_t data_w8[1536];
     int8_t ref_w8[32];
     uint8_t out_buf[32];
-    bobcat_result_t rep{};
+    bobcat_soft_result_t rep{};
 
     // ------------------------------------------------------------------------
     // 1. ADS-B Family A: Unknown-location 14-weakest-column repair (up to 60M)
@@ -166,8 +166,6 @@ static void *wireless_noise_worker(void *ptr) {
         const uint64_t b0 = (job->adsb_trials * tid) / T;
         const uint64_t b1 = (job->adsb_trials * (tid + 1u)) / T;
         bobcat_adsb_params_t p{};
-        p.struct_bytes = sizeof(p);
-        p.abi_version = BOBCAT_ABI_VERSION;
         p.flags = BOBCAT_EXPERIMENTAL_ADSB;
         p.burst_start = BOBCAT_NO_INDEX;
         p.burst_bits = 0u;
@@ -202,7 +200,7 @@ static void *wireless_noise_worker(void *ptr) {
                 p.track_confirmed = 1u;
             }
 
-            bobcat_rx_t rx = { &pol_adsb, { data_w8, 112u, 8u, 0u }, { ref_w8, 16u, 8u, 0u } };
+            bobcat_rx_t rx = { &pol_adsb, { data_w8, 112u, 8u }, { ref_w8, 16u, 8u } };
             if (bobcat_adsb_decode(&ctx, &p, &rx, { valid_sums, sizeof(valid_sums) }, ws, { out_buf, 14u }, &rep) == BOBCAT_OK) {
                 job->fa_adsb_14col.fetch_add(1u);
             }
@@ -216,8 +214,6 @@ static void *wireless_noise_worker(void *ptr) {
         const uint64_t b0 = (job->adsb_trials * tid) / T;
         const uint64_t b1 = (job->adsb_trials * (tid + 1u)) / T;
         bobcat_adsb_params_t p{};
-        p.struct_bytes = sizeof(p);
-        p.abi_version = BOBCAT_ABI_VERSION;
         p.flags = BOBCAT_EXPERIMENTAL_ADSB;
 
         for (uint64_t t = b0; t < b1; ++t) {
@@ -246,7 +242,7 @@ static void *wireless_noise_worker(void *ptr) {
                 p.track_confirmed = 1u;
             }
 
-            bobcat_rx_t rx = { &pol_adsb, { data_w8, 112u, 8u, 0u }, { ref_w8, 16u, 8u, 0u } };
+            bobcat_rx_t rx = { &pol_adsb, { data_w8, 112u, 8u }, { ref_w8, 16u, 8u } };
             if (bobcat_adsb_decode(&ctx, &p, &rx, { valid_sums, sizeof(valid_sums) }, ws, { out_buf, 14u }, &rep) == BOBCAT_OK) {
                 job->fa_adsb_burst.fetch_add(1u);
             }
@@ -257,7 +253,7 @@ static void *wireless_noise_worker(void *ptr) {
     // post-AA-trigger Block 2 list=32 noise directly!
     uint8_t ble_s2_chips[66] = {}, ble_s8_chips[152] = {};
     static const uint8_t kDummyPdu[11] = { 0x42, 0x09, 1, 2, 3, 4, 5, 6, 7, 8, 9 };
-    bobcat_ble_params_t pb2 = { sizeof(pb2), BOBCAT_ABI_VERSION, 2u, 88u, 0x8e89bed6u, 0x555555u, 38u, 32u };
+    bobcat_ble_params_t pb2 = { 2u, 88u, 0x8e89bed6u, 0x555555u, 38u, 32u };
     bobcat_ble_params_t pb8 = pb2;
     pb8.spreading = 8u;
     bobcat_ble_encode(&ctx, &pb2, { kDummyPdu, 11u }, ws, { ble_s2_chips, 66u });
@@ -282,7 +278,7 @@ static void *wireless_noise_worker(void *ptr) {
                 fill_h0_w8(rng, ref_w8, 32u);
                 fill_h0_w8(rng, data_w8, 526u);
             }
-            bobcat_rx_t rx2 = { &pol_std, { data_w8, 526u, 8u, 0u }, { ref_w8, 32u, 8u, 0u } };
+            bobcat_rx_t rx2 = { &pol_std, { data_w8, 526u, 8u }, { ref_w8, 32u, 8u } };
             if (bobcat_ble_decode(&ctx, &pb2, &rx2, ws, { out_buf, 11u }, &rep) == BOBCAT_OK) {
                 job->fa_ble_s2.fetch_add(1u);
             }
@@ -296,7 +292,7 @@ static void *wireless_noise_worker(void *ptr) {
             } else {
                 fill_h0_w8(rng, data_w8, 1216u);
             }
-            bobcat_rx_t rx8 = { &pol_std, { data_w8, 1216u, 8u, 0u }, { ref_w8, 32u, 8u, 0u } };
+            bobcat_rx_t rx8 = { &pol_std, { data_w8, 1216u, 8u }, { ref_w8, 32u, 8u } };
             if (bobcat_ble_decode(&ctx, &pb8, &rx8, ws, { out_buf, 11u }, &rep) == BOBCAT_OK) {
                 job->fa_ble_s8.fetch_add(1u);
             }
@@ -311,15 +307,11 @@ static void *wireless_noise_worker(void *ptr) {
         const uint64_t b1 = (job->cell_trials * (tid + 1u)) / T;
 
         bobcat_rfid_params_t pq{};
-        pq.struct_bytes = sizeof(pq);
-        pq.abi_version = BOBCAT_ABI_VERSION;
         pq.profile = BOBCAT_RFID_QUERY;
 
         bobcat_rfid_params_t p_fm0{};
-        p_fm0.struct_bytes = sizeof(p_fm0);
-        p_fm0.abi_version = BOBCAT_ABI_VERSION;
         p_fm0.profile = BOBCAT_RFID_EPC;
-        p_fm0.line = { sizeof(p_fm0.line), BOBCAT_ABI_VERSION, BOBCAT_FM0, 128u, 1u, 16u, 0u, 0u };
+        p_fm0.line = { BOBCAT_FM0, 128u, 1u, 16u, 0u, 0u };
 
         bobcat_rfid_params_t p_mil = p_fm0;
         p_mil.line.line_code = BOBCAT_MILLER;
@@ -336,13 +328,13 @@ static void *wireless_noise_worker(void *ptr) {
             fill_h0_w8(rng, data_w8, 256u);
 
             // Reader Query is a 22-bit command with 4 cmd + 5 CRC-5 = 9 check bits, tested under joint H0 null noise
-            bobcat_rx_t rxq = { &pol_std, { data_w8, 22u, 8u, 0u }, { ref_q_h0, 24u, 8u, 0u } };
+            bobcat_rx_t rxq = { &pol_std, { data_w8, 22u, 8u }, { ref_q_h0, 24u, 8u } };
             if (bobcat_rfid_decode(&ctx, &pq, &rxq, ws, { out_buf, 3u }, &rep) == BOBCAT_OK) {
                 job->fa_rfid_query.fetch_add(1u);
             }
 
             // 128-bit EPC (FM0 & Miller) tested under both pure H0 and post-trigger preamble H0
-            bobcat_rx_t rxe = { &pol_std, { data_w8, 256u, 8u, 0u }, { ref_w8, 24u, 8u, 0u } };
+            bobcat_rx_t rxe = { &pol_std, { data_w8, 256u, 8u }, { ref_w8, 24u, 8u } };
             if (bobcat_rfid_decode(&ctx, &p_fm0, &rxe, ws, { out_buf, 14u }, &rep) == BOBCAT_OK) {
                 job->fa_rfid_fm0.fetch_add(1u);
             }

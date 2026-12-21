@@ -6,6 +6,7 @@
 
 #include "kernels/table.hpp"
 #include "verify/kernels/common.hpp"
+#define BOBCAT_VERIFY_AVX512_NS verify_avx512
 #include "verify/kernels/avx512_common.hpp"
 
 namespace bobcat {

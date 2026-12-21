@@ -13,13 +13,27 @@
 #include "core/private.hpp"
 #include "verify/internal.hpp"
 
+#include <string.h>
+
 namespace bobcat::rs1b {
 
 namespace {
 
+static inline void fill_soft_uncorrectable_diag(
+    bobcat_soft_result_t *d,
+    uint32_t trials) noexcept {
+    if (d != nullptr) {
+        *d = bobcat_soft_result_t{};
+        d->verify.log_post_ratio = BOBCAT_LOG_ZERO;
+        d->verify.winner = BOBCAT_NO_INDEX;
+        d->best_metric = BOBCAT_LOG_ZERO;
+        d->second_metric = BOBCAT_LOG_ZERO;
+        d->trials = trials;
+    }
+}
+
 struct alignas(64) Rs1bSoftScratch {
     alignas(64) int16_t llrs_q8[2048];
-    alignas(64) int16_t ref_q8[256];
     alignas(64) uint8_t hard_raw_wire[256];
     alignas(64) uint8_t hard_wire[256];
     alignas(64) uint8_t hard_aes[256];
@@ -102,7 +116,7 @@ static inline uint32_t popcount_u8(uint8_t v) noexcept {
 }
 
 static inline void fill_aligned64(uint8_t dst[64], uint8_t val) noexcept {
-    __builtin_memset(dst, val, 64u);
+    memset(dst, val, 64u);
 }
 
 static inline uint32_t gray5_bit_index(uint32_t diff) noexcept {
@@ -184,8 +198,8 @@ static void sort_info_bits_desc_q8(
         }
         return;
     }
-    __builtin_memset(ss->radix_cnt0, 0, sizeof(ss->radix_cnt0));
-    __builtin_memset(ss->radix_cnt1, 0, sizeof(ss->radix_cnt1));
+    memset(ss->radix_cnt0, 0, sizeof(ss->radix_cnt0));
+    memset(ss->radix_cnt1, 0, sizeof(ss->radix_cnt1));
     for (uint32_t i = 0u; i < count; ++i) {
         const int32_t ell = llrs_q8[bits_asc[i]];
         const uint32_t mag = static_cast<uint32_t>(ell < 0 ? -ell : ell);
@@ -231,8 +245,8 @@ static int64_t compute_rs_analytic_omitted_hi_q16(
     Rs1bSoftScratch *ss) noexcept {
     const uint32_t *fl_tbl = verify::logadd_floor_table();
 
-    __builtin_memset(ss->radix_cnt0, 0, sizeof(ss->radix_cnt0));
-    __builtin_memset(ss->radix_cnt1, 0, sizeof(ss->radix_cnt1));
+    memset(ss->radix_cnt0, 0, sizeof(ss->radix_cnt0));
+    memset(ss->radix_cnt1, 0, sizeof(ss->radix_cnt1));
     for (uint32_t j = 0u; j < n; ++j) {
         uint32_t s = 0u;
         for (uint32_t b = 0u; b < 8u; ++b) {
@@ -428,7 +442,8 @@ static bobcat_status_t decode_one_gmd_chase(
     Rs1bBatch64Scratch *b64,
     Rs1bSoftScratch *ss,
     uint8_t *out_staged_cw,
-    bobcat_result_t *out_staged_rep,
+    bobcat_soft_result_t *out_staged_rep,
+    bobcat_soft_result_t *out_fail_diag,
     VerifiedTicket *out_ticket,
     uint32_t word_gen) noexcept {
     const uint32_t n = plan.n;
@@ -446,22 +461,10 @@ static bobcat_status_t decode_one_gmd_chase(
 
     int64_t ref_lo = 0;
     bool has_nonzero_ref = false;
-    if (rx_w.reference.count > 0u) {
-        st = verify::ingest_llr_span_q8(
-            core_tbl, rx_w.reference, pol.llr_scale_q16, ss->ref_q8, &clamped);
-        if (st != BOBCAT_OK) {
-            return st;
-        }
-        for (size_t i = 0u; i < rx_w.reference.count; ++i) {
-            if (ss->ref_q8[i] != 0) {
-                has_nonzero_ref = true;
-                break;
-            }
-        }
-        int64_t ref_hi = 0;
-        int64_t ref_dis = 0;
-        verify::score_template_q8(
-            core_tbl, ss->ref_q8, nullptr, rx_w.reference.count, 0u, &ref_lo, &ref_hi, &ref_dis);
+    st = verify::stream_score_reference_q8(
+        core_tbl, rx_w.reference, pol.llr_scale_q16, &clamped, &ref_lo, &has_nonzero_ref);
+    if (st != BOBCAT_OK) {
+        return st;
     }
 
     // Fused single-pass hard slice + pre-erasure zeroing + top-30 weakest byte tracker!
@@ -483,7 +486,7 @@ static bobcat_status_t decode_one_gmd_chase(
 
         if ((er_w != nullptr) && (er_w[j] != 0u)) {
             ++e_pre;
-            __builtin_memset(b_llrs, 0, 16u);
+            memset(b_llrs, 0, 16u);
             ss->hard_wire[j] = 0u;
             continue;
         }
@@ -520,6 +523,7 @@ static bobcat_status_t decode_one_gmd_chase(
     }
 
     if (e_pre > r) {
+        fill_soft_uncorrectable_diag(out_fail_diag, 64u);
         return BOBCAT_ERR_UNCORRECTABLE;
     }
 
@@ -529,7 +533,7 @@ static bobcat_status_t decode_one_gmd_chase(
 
     // Initialize 64-lane rx_T and er_T inline without 310 memset@PLT calls!
     if (er_w == nullptr) {
-        __builtin_memset(b64->er_T, 0, static_cast<size_t>(n) * 64u);
+        memset(b64->er_T, 0, static_cast<size_t>(n) * 64u);
         for (uint32_t j = 0u; j < n; ++j) {
             fill_aligned64(b64->rx_T[j], ss->hard_aes[j]);
         }
@@ -541,9 +545,9 @@ static bobcat_status_t decode_one_gmd_chase(
     }
 
     // Build step-0 (Gamma_E, S_gamma_E) for original erasures E
-    __builtin_memset(ss->gmd_gam[0], 0, r + 2u);
+    memset(ss->gmd_gam[0], 0, r + 2u);
     ss->gmd_gam[0][0] = 1u;
-    __builtin_memcpy(ss->gmd_sgam[0], ss->base_syn, r);
+    memcpy(ss->gmd_sgam[0], ss->base_syn, r);
 
     uint32_t deg_cur = 0u;
     if (e_pre > 0u) {
@@ -567,9 +571,9 @@ static bobcat_status_t decode_one_gmd_chase(
     const uint32_t max_extra = (rem_cap < 30u) ? rem_cap : 30u;
     for (uint32_t s = 1u; s <= max_extra; ++s) {
         const uint32_t new_deg = e_pre + s;
-        __builtin_memcpy(ss->gmd_gam[s], ss->gmd_gam[s - 1u], new_deg);
+        memcpy(ss->gmd_gam[s], ss->gmd_gam[s - 1u], new_deg);
         ss->gmd_gam[s][new_deg] = 0u;
-        __builtin_memcpy(ss->gmd_sgam[s], ss->gmd_sgam[s - 1u], r);
+        memcpy(ss->gmd_sgam[s], ss->gmd_sgam[s - 1u], r);
         const uint8_t xj = plan.xj_aes[ss->avail_pos[s - 1u]];
         for (uint32_t idx = new_deg; idx >= 1u; --idx) {
             ss->gmd_gam[s][idx] ^= aes_mul_scalar(gf, ss->gmd_gam[s][idx - 1u], xj);
@@ -580,146 +584,207 @@ static bobcat_status_t decode_one_gmd_chase(
     }
 
     uint32_t e_max = e_pre;
-    __builtin_memset(b64->gam_T, 0, static_cast<size_t>(r + 2u) * 64u);
+    memset(b64->gam_T, 0, static_cast<size_t>(r + 2u) * 64u);
 
     const uint32_t r_pad8 = (r + 7u) & ~uint32_t{7u};
     const uint32_t r_words64 = r_pad8 >> 3u;
 
-    // Populate Lanes 0..15 (GMD): m_i = floor(i * min(30, r - e) / 15)
-    for (uint32_t lane = 0u; lane < 16u; ++lane) {
-        const uint32_t mi = (lane * max_extra) / 15u;
-        ss->gmd_m[lane] = mi;
-        const uint32_t el = e_pre + mi;
-        b64->e_cnt[lane] = static_cast<uint8_t>(el);
-        if (el > e_max) {
-            e_max = el;
-        }
-        for (uint32_t u = 0u; u < mi; ++u) {
-            b64->er_T[ss->avail_pos[u]][lane] = 0xFFu;
-        }
-        for (uint32_t u = 0u; u <= el; ++u) {
-            b64->gam_T[u][lane] = ss->gmd_gam[mi][u];
-        }
-        __builtin_memcpy(ss->sgam_rows + lane * r, ss->gmd_sgam[mi], r);
-    }
-
     auto build_sparse_sgam_delta = [&](
         uint32_t wire_j, uint8_t delta_aes, const uint8_t *gam_poly, uint32_t gam_deg, uint8_t *out_dsgam) noexcept {
-        uint8_t ds[256];
-        const uint8_t xj = plan.xj_aes[wire_j];
-        const uint8_t *exp_xj = &gf.exp_tbl[gf.log_tbl[xj]];
-        uint8_t term = aes_mul_scalar(gf, delta_aes, gf.inv_tbl[plan.forney_pref_aes[wire_j]]);
-        for (uint32_t i = 0u; i < r; ++i) {
-            ds[i] = term;
-            term = (term != 0u) ? exp_xj[gf.log_tbl[term]] : 0u;
-        }
-        __builtin_memset(out_dsgam, 0, r_pad8);
-        if (gam_deg == 0u) {
-            __builtin_memcpy(out_dsgam, ds, r);
+        memset(out_dsgam, 0, r_pad8);
+        const uint8_t a = aes_mul_scalar(gf, delta_aes, gf.inv_tbl[plan.forney_pref_aes[wire_j]]);
+        if (a == 0u) {
             return;
         }
-        for (uint32_t u = 0u; u <= gam_deg; ++u) {
-            const uint8_t gu = gam_poly[u];
-            if (gu == 0u) {
-                continue;
-            }
-            const uint8_t *exp_gu = &gf.exp_tbl[gf.log_tbl[gu]];
-            for (uint32_t i = 0u; i + u < r; ++i) {
-                const uint8_t dsi = ds[i];
-                if (dsi != 0u) {
-                    out_dsgam[i + u] ^= exp_gu[gf.log_tbl[dsi]];
+        const uint8_t xj = plan.xj_aes[wire_j];
+        const uint8_t *exp_a = &gf.exp_tbl[gf.log_tbl[a]];
+        const uint8_t *exp_xj = &gf.exp_tbl[gf.log_tbl[xj]];
+        uint8_t acc = 0u;
+        for (uint32_t m = 0u; m < r; ++m) {
+            uint8_t nxt = (acc != 0u && xj != 0u) ? exp_xj[gf.log_tbl[acc]] : 0u;
+            if (m <= gam_deg) {
+                const uint8_t gm = gam_poly[m];
+                if (gm != 0u) {
+                    nxt ^= exp_a[gf.log_tbl[gm]];
                 }
             }
+            acc = nxt;
+            out_dsgam[m] = acc;
         }
     };
 
-    // Populate Lanes 16..47: Chase-II on weakest bit of 5 weakest available bytes (Gray g(t) = t ^ (t >> 1))
-    const uint32_t n_chase5 = (n_avail < 5u) ? n_avail : 5u;
-    for (uint32_t v = 0u; v < n_chase5; ++v) {
-        const uint32_t wj = ss->avail_pos[v];
-        const uint8_t wbit = ss->avail_weak_bit[v];
-        const uint8_t dwire = static_cast<uint8_t>(1u << (7u - wbit));
-        const uint8_t daes = gf.to_aes_lut[rep_id][dwire];
-        ss->chase5_delta_aes[v] = daes;
-        build_sparse_sgam_delta(wj, daes, ss->gmd_gam[0], e_pre, ss->chase5_dsgam[v]);
-    }
-
     alignas(64) uint64_t cur_sgam64[32] = {};
-    __builtin_memcpy(cur_sgam64, ss->gmd_sgam[0], r);
-    for (uint32_t u = 0u; u <= e_pre; ++u) {
-        __builtin_memset(b64->gam_T[u] + 16u, ss->gmd_gam[0][u], 32u);
-    }
-    __builtin_memset(b64->e_cnt + 16u, static_cast<int>(e_pre), 32u);
-    uint32_t prev_gray = 0u;
-    for (uint32_t t = 0u; t < 32u; ++t) {
-        const uint32_t lane = 16u + t;
-        const uint32_t gray = t ^ (t >> 1u);
-        const uint32_t diff = gray ^ prev_gray;
-        if (diff != 0u) {
-            const uint32_t bit_v = gray5_bit_index(diff);
-            if (bit_v < n_chase5) {
+    if (rs_params.soft_mode == BOBCAT_RS_GRAY_CHASE2) {
+        // B-21b (Chase 1972): 8 GMD erasure steps (lanes 0..7) + 56 reflected-Gray p=6
+        // symbol-margin byte flips covering all weight 1..4 subsets of the 6 weakest bytes (lanes 8..63).
+        for (uint32_t lane = 0u; lane < 8u; ++lane) {
+            const uint32_t mi = (lane * max_extra) / 7u;
+            ss->gmd_m[lane] = mi;
+            const uint32_t el = e_pre + mi;
+            b64->e_cnt[lane] = static_cast<uint8_t>(el);
+            if (el > e_max) {
+                e_max = el;
+            }
+            for (uint32_t u = 0u; u < mi; ++u) {
+                b64->er_T[ss->avail_pos[u]][lane] = 0xFFu;
+            }
+            for (uint32_t u = 0u; u <= el; ++u) {
+                b64->gam_T[u][lane] = ss->gmd_gam[mi][u];
+            }
+            memcpy(ss->sgam_rows + lane * r, ss->gmd_sgam[mi], r);
+        }
+
+        uint8_t *dsgam6[6] = {
+            ss->chase5_dsgam[0], ss->chase5_dsgam[1], ss->chase5_dsgam[2],
+            ss->chase5_dsgam[3], ss->chase5_dsgam[4], ss->chase4_dsgam[0]
+        };
+        uint8_t delta6_aes[6] = {};
+        const uint32_t n_chase6 = (n_avail < 6u) ? n_avail : 6u;
+        for (uint32_t v = 0u; v < n_chase6; ++v) {
+            const uint32_t wj = ss->avail_pos[v];
+            const uint8_t wbit = ss->avail_weak_bit[v];
+            const uint8_t dwire = static_cast<uint8_t>(1u << (7u - wbit));
+            const uint8_t daes = gf.to_aes_lut[rep_id][dwire];
+            delta6_aes[v] = daes;
+            build_sparse_sgam_delta(wj, daes, ss->gmd_gam[0], e_pre, dsgam6[v]);
+        }
+
+        memset(cur_sgam64, 0, r_pad8);
+        memcpy(cur_sgam64, ss->gmd_sgam[0], r);
+        for (uint32_t u = 0u; u <= e_pre; ++u) {
+            memset(b64->gam_T[u] + 8u, ss->gmd_gam[0][u], 56u);
+        }
+        memset(b64->e_cnt + 8u, static_cast<int>(e_pre), 56u);
+        uint32_t prev_gray = 0u;
+        uint32_t emit_lane = 8u;
+        for (uint32_t t = 1u; t < 64u; ++t) {
+            const uint32_t gray = t ^ (t >> 1u);
+            const uint32_t diff = gray ^ prev_gray;
+            const uint32_t bit_v = static_cast<uint32_t>(ctz64(static_cast<uint64_t>(diff)));
+            if (bit_v < n_chase6) {
                 for (uint32_t w = 0u; w < r_words64; ++w) {
                     uint64_t dsw = 0ULL;
-                    __builtin_memcpy(&dsw, ss->chase5_dsgam[bit_v] + 8u * w, sizeof(uint64_t));
+                    memcpy(&dsw, dsgam6[bit_v] + 8u * w, sizeof(uint64_t));
                     cur_sgam64[w] ^= dsw;
                 }
             }
+            prev_gray = gray;
+            if (popcount_u8(static_cast<uint8_t>(gray)) <= 4u && emit_lane < 64u) {
+                const uint32_t lane = emit_lane++;
+                memcpy(ss->sgam_rows + lane * r, cur_sgam64, r);
+                for (uint32_t v = 0u; v < n_chase6; ++v) {
+                    if (((gray >> v) & 1u) != 0u) {
+                        b64->rx_T[ss->avail_pos[v]][lane] ^= delta6_aes[v];
+                    }
+                }
+            }
         }
-        prev_gray = gray;
-        __builtin_memcpy(ss->sgam_rows + lane * r, cur_sgam64, r);
+    } else {
+        // Populate Lanes 0..15 (GMD): m_i = floor(i * min(30, r - e) / 15)
+        for (uint32_t lane = 0u; lane < 16u; ++lane) {
+            const uint32_t mi = (lane * max_extra) / 15u;
+            ss->gmd_m[lane] = mi;
+            const uint32_t el = e_pre + mi;
+            b64->e_cnt[lane] = static_cast<uint8_t>(el);
+            if (el > e_max) {
+                e_max = el;
+            }
+            for (uint32_t u = 0u; u < mi; ++u) {
+                b64->er_T[ss->avail_pos[u]][lane] = 0xFFu;
+            }
+            for (uint32_t u = 0u; u <= el; ++u) {
+                b64->gam_T[u][lane] = ss->gmd_gam[mi][u];
+            }
+            memcpy(ss->sgam_rows + lane * r, ss->gmd_sgam[mi], r);
+        }
+
+        // Populate Lanes 16..47: Chase-II on weakest bit of 5 weakest available bytes (Gray g(t) = t ^ (t >> 1))
+        const uint32_t n_chase5 = (n_avail < 5u) ? n_avail : 5u;
         for (uint32_t v = 0u; v < n_chase5; ++v) {
-            if (((gray >> v) & 1u) != 0u) {
-                b64->rx_T[ss->avail_pos[v]][lane] ^= ss->chase5_delta_aes[v];
-            }
+            const uint32_t wj = ss->avail_pos[v];
+            const uint8_t wbit = ss->avail_weak_bit[v];
+            const uint8_t dwire = static_cast<uint8_t>(1u << (7u - wbit));
+            const uint8_t daes = gf.to_aes_lut[rep_id][dwire];
+            ss->chase5_delta_aes[v] = daes;
+            build_sparse_sgam_delta(wj, daes, ss->gmd_gam[0], e_pre, ss->chase5_dsgam[v]);
         }
-    }
 
-    // Populate Lanes 48..63: erase m_hyb = min(4, r - e_pre) weakest available bytes + Chase-II on next 4
-    const uint32_t m_hyb = (rem_cap < 4u) ? rem_cap : 4u;
-    const uint32_t e_hyb = e_pre + m_hyb;
-    if (e_hyb > e_max) {
-        e_max = e_hyb;
-    }
-    const uint32_t rem_avail_hyb = (n_avail > m_hyb) ? (n_avail - m_hyb) : 0u;
-    const uint32_t n_chase4 = (rem_avail_hyb < 4u) ? rem_avail_hyb : 4u;
-    for (uint32_t v = 0u; v < n_chase4; ++v) {
-        const uint32_t wj = ss->avail_pos[m_hyb + v];
-        const uint8_t wbit = ss->avail_weak_bit[m_hyb + v];
-        const uint8_t dwire = static_cast<uint8_t>(1u << (7u - wbit));
-        const uint8_t daes = gf.to_aes_lut[rep_id][dwire];
-        ss->chase4_delta_aes[v] = daes;
-        build_sparse_sgam_delta(wj, daes, ss->gmd_gam[m_hyb], e_hyb, ss->chase4_dsgam[v]);
-    }
-
-    __builtin_memset(cur_sgam64, 0, r_pad8);
-    __builtin_memcpy(cur_sgam64, ss->gmd_sgam[m_hyb], r);
-    for (uint32_t u = 0u; u < m_hyb; ++u) {
-        __builtin_memset(b64->er_T[ss->avail_pos[u]] + 48u, 0xFF, 16u);
-    }
-    for (uint32_t u = 0u; u <= e_hyb; ++u) {
-        __builtin_memset(b64->gam_T[u] + 48u, ss->gmd_gam[m_hyb][u], 16u);
-    }
-    __builtin_memset(b64->e_cnt + 48u, static_cast<int>(e_hyb), 16u);
-    prev_gray = 0u;
-    for (uint32_t t = 0u; t < 16u; ++t) {
-        const uint32_t lane = 48u + t;
-        const uint32_t gray = t ^ (t >> 1u);
-        const uint32_t diff = gray ^ prev_gray;
-        if (diff != 0u) {
-            const uint32_t bit_v = gray5_bit_index(diff);
-            if (bit_v < n_chase4) {
-                for (uint32_t w = 0u; w < r_words64; ++w) {
-                    uint64_t dsw = 0ULL;
-                    __builtin_memcpy(&dsw, ss->chase4_dsgam[bit_v] + 8u * w, sizeof(uint64_t));
-                    cur_sgam64[w] ^= dsw;
+        memcpy(cur_sgam64, ss->gmd_sgam[0], r);
+        for (uint32_t u = 0u; u <= e_pre; ++u) {
+            memset(b64->gam_T[u] + 16u, ss->gmd_gam[0][u], 32u);
+        }
+        memset(b64->e_cnt + 16u, static_cast<int>(e_pre), 32u);
+        uint32_t prev_gray = 0u;
+        for (uint32_t t = 0u; t < 32u; ++t) {
+            const uint32_t lane = 16u + t;
+            const uint32_t gray = t ^ (t >> 1u);
+            const uint32_t diff = gray ^ prev_gray;
+            if (diff != 0u) {
+                const uint32_t bit_v = gray5_bit_index(diff);
+                if (bit_v < n_chase5) {
+                    for (uint32_t w = 0u; w < r_words64; ++w) {
+                        uint64_t dsw = 0ULL;
+                        memcpy(&dsw, ss->chase5_dsgam[bit_v] + 8u * w, sizeof(uint64_t));
+                        cur_sgam64[w] ^= dsw;
+                    }
+                }
+            }
+            prev_gray = gray;
+            memcpy(ss->sgam_rows + lane * r, cur_sgam64, r);
+            for (uint32_t v = 0u; v < n_chase5; ++v) {
+                if (((gray >> v) & 1u) != 0u) {
+                    b64->rx_T[ss->avail_pos[v]][lane] ^= ss->chase5_delta_aes[v];
                 }
             }
         }
-        prev_gray = gray;
-        __builtin_memcpy(ss->sgam_rows + lane * r, cur_sgam64, r);
+
+        // Populate Lanes 48..63: erase m_hyb = min(4, r - e_pre) weakest available bytes + Chase-II on next 4
+        const uint32_t m_hyb = (rem_cap < 4u) ? rem_cap : 4u;
+        const uint32_t e_hyb = e_pre + m_hyb;
+        if (e_hyb > e_max) {
+            e_max = e_hyb;
+        }
+        const uint32_t rem_avail_hyb = (n_avail > m_hyb) ? (n_avail - m_hyb) : 0u;
+        const uint32_t n_chase4 = (rem_avail_hyb < 4u) ? rem_avail_hyb : 4u;
         for (uint32_t v = 0u; v < n_chase4; ++v) {
-            if (((gray >> v) & 1u) != 0u) {
-                b64->rx_T[ss->avail_pos[m_hyb + v]][lane] ^= ss->chase4_delta_aes[v];
+            const uint32_t wj = ss->avail_pos[m_hyb + v];
+            const uint8_t wbit = ss->avail_weak_bit[m_hyb + v];
+            const uint8_t dwire = static_cast<uint8_t>(1u << (7u - wbit));
+            const uint8_t daes = gf.to_aes_lut[rep_id][dwire];
+            ss->chase4_delta_aes[v] = daes;
+            build_sparse_sgam_delta(wj, daes, ss->gmd_gam[m_hyb], e_hyb, ss->chase4_dsgam[v]);
+        }
+
+        memset(cur_sgam64, 0, r_pad8);
+        memcpy(cur_sgam64, ss->gmd_sgam[m_hyb], r);
+        for (uint32_t u = 0u; u < m_hyb; ++u) {
+            memset(b64->er_T[ss->avail_pos[u]] + 48u, 0xFF, 16u);
+        }
+        for (uint32_t u = 0u; u <= e_hyb; ++u) {
+            memset(b64->gam_T[u] + 48u, ss->gmd_gam[m_hyb][u], 16u);
+        }
+        memset(b64->e_cnt + 48u, static_cast<int>(e_hyb), 16u);
+        prev_gray = 0u;
+        for (uint32_t t = 0u; t < 16u; ++t) {
+            const uint32_t lane = 48u + t;
+            const uint32_t gray = t ^ (t >> 1u);
+            const uint32_t diff = gray ^ prev_gray;
+            if (diff != 0u) {
+                const uint32_t bit_v = gray5_bit_index(diff);
+                if (bit_v < n_chase4) {
+                    for (uint32_t w = 0u; w < r_words64; ++w) {
+                        uint64_t dsw = 0ULL;
+                        memcpy(&dsw, ss->chase4_dsgam[bit_v] + 8u * w, sizeof(uint64_t));
+                        cur_sgam64[w] ^= dsw;
+                    }
+                }
+            }
+            prev_gray = gray;
+            memcpy(ss->sgam_rows + lane * r, cur_sgam64, r);
+            for (uint32_t v = 0u; v < n_chase4; ++v) {
+                if (((gray >> v) & 1u) != 0u) {
+                    b64->rx_T[ss->avail_pos[m_hyb + v]][lane] ^= ss->chase4_delta_aes[v];
+                }
             }
         }
     }
@@ -739,6 +804,7 @@ static bobcat_status_t decode_one_gmd_chase(
         }
     }
     if (!any_ok) {
+        fill_soft_uncorrectable_diag(out_fail_diag, 64u);
         return BOBCAT_ERR_UNCORRECTABLE;
     }
     kt.transpose_b64_to_rows(b64->rx_T, 64u, n, ss->lane_aes_flat);
@@ -758,7 +824,7 @@ static bobcat_status_t decode_one_gmd_chase(
         // Deduplicate directly in isomorphic AES basis before syndrome/encode/basis-map!
         bool dup = false;
         for (size_t s = 0u; s < num_surv; ++s) {
-            if (__builtin_memcmp(ss->surv_aes[s], cand_aes, n) == 0) {
+            if (memcmp(ss->surv_aes[s], cand_aes, n) == 0) {
                 if (bin_res_rank > ss->surv_res_rank[s]) {
                     ss->surv_res_rank[s] = bin_res_rank;
                 }
@@ -783,11 +849,11 @@ static bobcat_status_t decode_one_gmd_chase(
             continue;
         }
         kt.encode_1cw_aes(gf, plan, cand_aes, sc->regen_par_aes);
-        if (__builtin_memcmp(sc->regen_par_aes, cand_aes + k, r) != 0) {
+        if (memcmp(sc->regen_par_aes, cand_aes + k, r) != 0) {
             continue;
         }
 
-        __builtin_memcpy(ss->surv_aes[num_surv], cand_aes, n);
+        memcpy(ss->surv_aes[num_surv], cand_aes, n);
         kt.map_basis(gf, cand_aes, ss->surv_wire[num_surv], n, rep_id, /*to_aes=*/false);
         ss->surv_res_rank[num_surv] = bin_res_rank;
 
@@ -815,6 +881,7 @@ static bobcat_status_t decode_one_gmd_chase(
     }
 
     if (num_surv == 0u) {
+        fill_soft_uncorrectable_diag(out_fail_diag, 64u);
         return BOBCAT_ERR_UNCORRECTABLE;
     }
 
@@ -826,7 +893,7 @@ static bobcat_status_t decode_one_gmd_chase(
             const uint32_t prv_idx = ss->surv_order[pos - 1u];
             const int64_t pd = ss->surv_dis_q8[prv_idx];
             const int64_t kd = ss->surv_dis_q8[key_idx];
-            if (pd < kd || (pd == kd && __builtin_memcmp(ss->surv_wire[prv_idx], ss->surv_wire[key_idx], n) < 0)) {
+            if (pd < kd || (pd == kd && memcmp(ss->surv_wire[prv_idx], ss->surv_wire[key_idx], n) < 0)) {
                 break;
             }
             ss->surv_order[pos] = prv_idx;
@@ -859,13 +926,10 @@ static bobcat_status_t decode_one_gmd_chase(
         (ss->surv_dis_q8[ss->surv_order[0]] == ss->surv_dis_q8[ss->surv_order[1]]);
 
     bobcat_evidence_t ev{};
-    ev.struct_bytes = static_cast<uint32_t>(sizeof(ev));
-    ev.abi_version = BOBCAT_ABI_VERSION;
+    ev.reference_lo = ref_lo;
     ev.flags = (clamped != 0u ? static_cast<uint32_t>(BOBCAT_V_CLAMPED) : 0u) |
                (e_pre > 0u ? static_cast<uint32_t>(BOBCAT_V_ERASURE) : 0u) |
                (equal_best_tie ? static_cast<uint32_t>(BOBCAT_V_TIE) : 0u);
-    ev.reserved = 0u;
-    ev.reference_lo = ref_lo;
     if (pol.tail_mode == BOBCAT_TAIL_ANALYTIC) {
         ev.omitted_hi = compute_rs_analytic_omitted_hi_q16(
             n, k, ss->llrs_q8, num_surv, ss->surv_wire, ss->surv_order, ss);
@@ -887,11 +951,17 @@ static bobcat_status_t decode_one_gmd_chase(
         return st;
     }
     if (vr.accepted != 1u || vr.winner >= num_surv) {
+        memset(out_fail_diag, 0, sizeof(*out_fail_diag));
+        out_fail_diag->verify = vr;
+        out_fail_diag->best_metric = ss->surv_dis_q8[ss->surv_order[0]];
+        out_fail_diag->second_metric = (num_surv >= 2u) ? ss->surv_dis_q8[ss->surv_order[1]] : INT64_MAX;
+        out_fail_diag->kind = 0u;
+        out_fail_diag->trials = 64u;
         return BOBCAT_ERR_REJECTED_UNVERIFIED;
     }
 
     const uint32_t win_orig = ss->surv_order[vr.winner];
-    __builtin_memcpy(out_staged_cw, ss->surv_wire[win_orig], n);
+    memcpy(out_staged_cw, ss->surv_wire[win_orig], n);
 
     uint32_t changed_syms = 0u;
     for (uint32_t j = 0u; j < n; ++j) {
@@ -900,7 +970,7 @@ static bobcat_status_t decode_one_gmd_chase(
         }
     }
 
-    __builtin_memset(out_staged_rep, 0, sizeof(*out_staged_rep));
+    memset(out_staged_rep, 0, sizeof(*out_staged_rep));
     out_staged_rep->verify = vr;
     out_staged_rep->best_metric = ss->surv_dis_q8[ss->surv_order[0]];
     out_staged_rep->second_metric = (num_surv >= 2u) ? ss->surv_dis_q8[ss->surv_order[1]] : INT64_MAX;
@@ -926,7 +996,8 @@ static bobcat_status_t decode_one_bit_erasures(
     Rs1bSingleScratch *sc,
     Rs1bSoftScratch *ss,
     uint8_t *out_staged_cw,
-    bobcat_result_t *out_staged_rep,
+    bobcat_soft_result_t *out_staged_rep,
+    bobcat_soft_result_t *out_fail_diag,
     VerifiedTicket *out_ticket,
     uint32_t word_gen) noexcept {
     // Profile already validated: n=155, k=125, r=30, 0x11D, fcr=1, prim=1, POLY
@@ -953,26 +1024,15 @@ static bobcat_status_t decode_one_bit_erasures(
 
     int64_t ref_lo = 0;
     bool has_nonzero_ref = false;
-    if (rx_w.reference.count > 0u) {
-        st = verify::ingest_llr_span_q8(
-            core_tbl, rx_w.reference, pol.llr_scale_q16, ss->ref_q8, &clamped);
-        if (st != BOBCAT_OK) {
-            return st;
-        }
-        for (size_t i = 0u; i < rx_w.reference.count; ++i) {
-            if (ss->ref_q8[i] != 0) {
-                has_nonzero_ref = true;
-                break;
-            }
-        }
-        int64_t ref_hi = 0, ref_dis = 0;
-        verify::score_template_q8(
-            core_tbl, ss->ref_q8, nullptr, rx_w.reference.count, 0u, &ref_lo, &ref_hi, &ref_dis);
+    st = verify::stream_score_reference_q8(
+        core_tbl, rx_w.reference, pol.llr_scale_q16, &clamped, &ref_lo, &has_nonzero_ref);
+    if (st != BOBCAT_OK) {
+        return st;
     }
 
     // Hard slice before erasure substitution, then zero erased bits & their LLRs
-    __builtin_memset(ss->hard_raw_wire, 0, kN);
-    __builtin_memset(ss->hard_wire, 0, kN);
+    memset(ss->hard_raw_wire, 0, kN);
+    memset(ss->hard_wire, 0, kN);
     uint32_t eb_idx = 0u;
     for (uint32_t j = 0u; j < kN; ++j) {
         uint8_t raw_b = 0u;
@@ -997,9 +1057,9 @@ static bobcat_status_t decode_one_bit_erasures(
     // Compute RHS s = H_known * y_known in GF(2)^240 via 1 RS encode
     const Cimbar155ParityTable &ptbl = cimbar155_parity_table();
     const bool need_row_xform = (pol.tail_mode == BOBCAT_TAIL_ANALYTIC);
-    __builtin_memset(ss->elim_mat, 0, sizeof(ss->elim_mat));
+    memset(ss->elim_mat, 0, sizeof(ss->elim_mat));
     if (need_row_xform) {
-        __builtin_memset(ss->row_xform, 0, sizeof(ss->row_xform));
+        memset(ss->row_xform, 0, sizeof(ss->row_xform));
         for (uint32_t r_i = 0u; r_i < 240u; ++r_i) {
             ss->row_xform[r_i][r_i >> 6u] = (uint64_t{1} << (r_i & 63u));
         }
@@ -1059,7 +1119,7 @@ static bobcat_status_t decode_one_bit_erasures(
             }
         }
         if (piv == 240u) {
-            return BOBCAT_ERR_UNCORRECTABLE;
+            fill_soft_uncorrectable_diag(out_fail_diag, 1u); return BOBCAT_ERR_UNCORRECTABLE;
         }
         if (piv != col) {
             for (uint32_t w = 0u; w < 4u; ++w) {
@@ -1127,16 +1187,16 @@ static bobcat_status_t decode_one_bit_erasures(
     // Check residual parity consistency on rows e_bit..239
     for (uint32_t row = e_bit; row < 240u; ++row) {
         if (ss->elim_mat[row][3] != 0ULL) {
-            return BOBCAT_ERR_UNCORRECTABLE;
+            fill_soft_uncorrectable_diag(out_fail_diag, 1u); return BOBCAT_ERR_UNCORRECTABLE;
         }
     }
     const uint32_t residual_rank = 240u - e_bit;
     if (residual_rank < 48u) {
-        return BOBCAT_ERR_UNCORRECTABLE;
+        fill_soft_uncorrectable_diag(out_fail_diag, 1u); return BOBCAT_ERR_UNCORRECTABLE;
     }
 
     // Reconstruct solved codeword and verify zero RS byte syndromes & regenerated parity
-    __builtin_memcpy(ss->surv_wire[0], ss->hard_wire, kN);
+    memcpy(ss->surv_wire[0], ss->hard_wire, kN);
     for (uint32_t col = 0u; col < e_bit; ++col) {
         if ((ss->elim_mat[col][3] & 1ULL) != 0ULL) {
             const uint32_t bit_pos = ss->erased_bits[col];
@@ -1148,12 +1208,12 @@ static bobcat_status_t decode_one_bit_erasures(
     kt.syndromes_1cw_aes(gf, plan, sc->corr_aes, sc->check_syn);
     for (uint32_t i = 0u; i < kR; ++i) {
         if (sc->check_syn[i] != 0u) {
-            return BOBCAT_ERR_UNCORRECTABLE;
+            fill_soft_uncorrectable_diag(out_fail_diag, 1u); return BOBCAT_ERR_UNCORRECTABLE;
         }
     }
     kt.encode_1cw_aes(gf, plan, sc->corr_aes, sc->regen_par_aes);
-    if (__builtin_memcmp(sc->regen_par_aes, sc->corr_aes + kK, kR) != 0) {
-        return BOBCAT_ERR_UNCORRECTABLE;
+    if (memcmp(sc->regen_par_aes, sc->corr_aes + kK, kR) != 0) {
+        fill_soft_uncorrectable_diag(out_fail_diag, 1u); return BOBCAT_ERR_UNCORRECTABLE;
     }
 
     // Score & gate through bobcat_verify!
@@ -1184,15 +1244,12 @@ static bobcat_status_t decode_one_bit_erasures(
     ss->cand_list[0].residual_rank = residual_rank;
 
     bobcat_evidence_t ev{};
-    ev.struct_bytes = static_cast<uint32_t>(sizeof(ev));
-    ev.abi_version = BOBCAT_ABI_VERSION;
-    ev.flags = BOBCAT_V_ERASURE | (clamped != 0u ? static_cast<uint32_t>(BOBCAT_V_CLAMPED) : 0u);
-    ev.reserved = 0u;
     ev.reference_lo = ref_lo;
+    ev.flags = BOBCAT_V_ERASURE | (clamped != 0u ? static_cast<uint32_t>(BOBCAT_V_CLAMPED) : 0u);
     if (pol.tail_mode == BOBCAT_TAIL_ANALYTIC) {
         // Complete E (size e_bit) to an exact 240-column invertible binary parity basis P_dep
         // by greedily selecting the weakest (240 - e_bit) untouched columns independent in rows e_bit..239!
-        __builtin_memset(ss->bit_is_dep, 0, 1240u);
+        memset(ss->bit_is_dep, 0, 1240u);
         for (uint32_t u = 0u; u < e_bit; ++u) {
             ss->bit_is_dep[ss->erased_bits[u]] = 1u;
         }
@@ -1221,8 +1278,8 @@ static bobcat_status_t decode_one_bit_erasures(
             ss->untouched_bits[pos] = kb;
         }
 
-        __builtin_memset(ss->ext_basis, 0, sizeof(ss->ext_basis));
-        __builtin_memset(ss->unit_msg_wire, 0, kK);
+        memset(ss->ext_basis, 0, sizeof(ss->ext_basis));
+        memset(ss->unit_msg_wire, 0, kK);
         uint32_t added = 0u;
         const uint32_t needed = 240u - e_bit;
         for (uint32_t ui = 0u; ui < n_unt && added < needed; ++ui) {
@@ -1310,10 +1367,16 @@ static bobcat_status_t decode_one_bit_erasures(
         return st;
     }
     if (vr.accepted != 1u || vr.winner != 0u) {
+        memset(out_fail_diag, 0, sizeof(*out_fail_diag));
+        out_fail_diag->verify = vr;
+        out_fail_diag->best_metric = dis;
+        out_fail_diag->second_metric = INT64_MAX;
+        out_fail_diag->kind = 0u;
+        out_fail_diag->trials = 1u;
         return BOBCAT_ERR_REJECTED_UNVERIFIED;
     }
 
-    __builtin_memcpy(out_staged_cw, ss->surv_wire[0], kN);
+    memcpy(out_staged_cw, ss->surv_wire[0], kN);
     uint32_t changed_syms = 0u;
     for (uint32_t j = 0u; j < kN; ++j) {
         if (out_staged_cw[j] != ss->hard_raw_wire[j]) {
@@ -1321,7 +1384,7 @@ static bobcat_status_t decode_one_bit_erasures(
         }
     }
 
-    __builtin_memset(out_staged_rep, 0, sizeof(*out_staged_rep));
+    memset(out_staged_rep, 0, sizeof(*out_staged_rep));
     out_staged_rep->verify = vr;
     out_staged_rep->best_metric = dis;
     out_staged_rep->second_metric = INT64_MAX;
@@ -1338,15 +1401,16 @@ static bobcat_status_t decode_one_bit_erasures(
 
 } // namespace
 
-bobcat_status_t rs1b_decode_soft_entry(
+bobcat_status_t rs1b_decode_soft_planned(
     const bobcat_context_t *ctx,
     const bobcat_rs1b_params_t *p,
+    const Rs1bPlan *cached_plan,
     const bobcat_rx_t *rx,
     size_t words,
     bobcat_ro_t erased,
     bobcat_rw_t workspace,
     bobcat_rw_t corrected_words,
-    bobcat_result_t *reports,
+    bobcat_soft_result_t *reports,
     size_t report_count) noexcept {
     const KernelTable *core_tbl = nullptr;
     bobcat_status_t st = validate_context(ctx, &core_tbl);
@@ -1355,14 +1419,21 @@ bobcat_status_t rs1b_decode_soft_entry(
     }
 
     uint32_t rep_id = 0u;
-    st = validate_rs1b_params(p, /*require_soft_mode=*/true, &rep_id);
-    if (st != BOBCAT_OK) {
-        return st;
+    if (cached_plan != nullptr) {
+        if (p->soft_mode == 0u) {
+            return BOBCAT_ERR_INVALID_ARG;
+        }
+        rep_id = cached_plan->rep_id;
+    } else {
+        st = validate_rs1b_params(p, /*require_soft_mode=*/true, &rep_id);
+        if (st != BOBCAT_OK) {
+            return st;
+        }
     }
     if (words < 1u || words > BOBCAT_MAX_WORDS ||
         rx == nullptr || !is_aligned_ptr(rx, alignof(bobcat_rx_t)) ||
         corrected_words.data == nullptr ||
-        reports == nullptr || !is_aligned_ptr(reports, alignof(bobcat_result_t))) {
+        reports == nullptr || !is_aligned_ptr(reports, alignof(bobcat_soft_result_t))) {
         return BOBCAT_ERR_INVALID_ARG;
     }
     if ((erased.bytes == 0u && erased.data != nullptr) ||
@@ -1376,7 +1447,7 @@ bobcat_status_t rs1b_decode_soft_entry(
     size_t req_ws_bytes = 0u;
     if (!checked_mul_size(words, static_cast<size_t>(p->n), &req_cw_bytes) ||
         !checked_mul_size(words, sizeof(bobcat_rx_t), &rx_arr_bytes) ||
-        !checked_mul_size(report_count, sizeof(bobcat_result_t), &rep_span_bytes) ||
+        !checked_mul_size(report_count, sizeof(bobcat_soft_result_t), &rep_span_bytes) ||
         !compute_rs1b_normative_ws(p->n, words, &req_ws_bytes)) {
         return BOBCAT_ERR_OVERFLOW;
     }
@@ -1421,7 +1492,7 @@ bobcat_status_t rs1b_decode_soft_entry(
     const size_t expected_bits = static_cast<size_t>(8u) * static_cast<size_t>(p->n);
     for (size_t w = 0u; w < words; ++w) {
         const bobcat_rx_t &rw = rx[w];
-        st = validate_policy(rw.policy, /*require_positive_channel=*/false);
+        st = validate_policy(rw.policy);
         if (st != BOBCAT_OK) {
             return st;
         }
@@ -1430,12 +1501,8 @@ bobcat_status_t rs1b_decode_soft_entry(
                 return BOBCAT_ERR_INVALID_ARG;
             }
         }
-        if (rw.data.reserved != 0u || rw.reference.reserved != 0u) {
-            return BOBCAT_ERR_RESERVED_NONZERO;
-        }
         if (rw.data.data == nullptr || rw.data.count != expected_bits ||
-            (rw.data.width != 8u && rw.data.width != 16u) ||
-            (rw.data.width == 16u && !is_aligned_ptr(rw.data.data, alignof(int16_t)))) {
+            (rw.data.width != 8u && rw.data.width != 16u)) {
             return BOBCAT_ERR_INVALID_ARG;
         }
         const size_t data_bytes = rw.data.count * ((rw.data.width == 8u) ? 1u : 2u);
@@ -1449,13 +1516,12 @@ bobcat_status_t rs1b_decode_soft_entry(
                 return BOBCAT_ERR_INVALID_ARG;
             }
         } else {
-            if (rw.reference.count > 256u || rw.reference.data == nullptr ||
-                (rw.reference.width != 8u && rw.reference.width != 16u) ||
-                (rw.reference.width == 16u && !is_aligned_ptr(rw.reference.data, alignof(int16_t)))) {
+            if (rw.reference.count > BOBCAT_MAX_OBSERVATIONS || rw.reference.data == nullptr ||
+                (rw.reference.width != 8u && rw.reference.width != 16u)) {
                 return BOBCAT_ERR_INVALID_ARG;
             }
-            ref_bytes = rw.reference.count * ((rw.reference.width == 8u) ? 1u : 2u);
-            if (!span_address_valid(rw.reference.data, ref_bytes)) {
+            if (!checked_mul_size(rw.reference.count, (rw.reference.width == 8u) ? 1u : 2u, &ref_bytes) ||
+                !span_address_valid(rw.reference.data, ref_bytes)) {
                 return BOBCAT_ERR_OVERFLOW;
             }
         }
@@ -1475,7 +1541,7 @@ bobcat_status_t rs1b_decode_soft_entry(
     }
 
     const uint8_t *er_in = static_cast<const uint8_t *>(erased.data);
-    if (p->soft_mode == BOBCAT_RS_GMD_CHASE && er_in != nullptr) {
+    if ((p->soft_mode == BOBCAT_RS_GMD_CHASE || p->soft_mode == BOBCAT_RS_GRAY_CHASE2) && er_in != nullptr) {
         for (size_t idx = 0u; idx < req_cw_bytes; ++idx) {
             const uint8_t eb = er_in[idx];
             if (eb != 0x00u && eb != 0xFFu) {
@@ -1493,44 +1559,47 @@ bobcat_status_t rs1b_decode_soft_entry(
     if (!ArenaCursor::init(&arena, workspace)) {
         return BOBCAT_ERR_INTERNAL;
     }
-    bobcat_result_t *staged_reps = arena.alloc_array<bobcat_result_t>(words);
+    bobcat_soft_result_t *staged_reps = arena.alloc_array<bobcat_soft_result_t>(words);
     uint8_t *staged_cw = arena.alloc_array<uint8_t>(req_cw_bytes);
     VerifiedTicket *tickets = arena.alloc_array<VerifiedTicket>(words);
-    Rs1bPlan *plan = arena.alloc_array<Rs1bPlan>(1u);
+    Rs1bPlan *plan = (cached_plan == nullptr) ? arena.alloc_array<Rs1bPlan>(1u) : nullptr;
     Rs1bSingleScratch *sc = arena.alloc_array<Rs1bSingleScratch>(1u);
     Rs1bBatch64Scratch *b64 = arena.alloc_array<Rs1bBatch64Scratch>(1u);
     Rs1bSoftScratch *ss = arena.alloc_array<Rs1bSoftScratch>(1u);
     if (staged_reps == nullptr || staged_cw == nullptr || tickets == nullptr ||
-        plan == nullptr || sc == nullptr || b64 == nullptr || ss == nullptr) {
+        (cached_plan == nullptr && plan == nullptr) || sc == nullptr || b64 == nullptr || ss == nullptr) {
         return BOBCAT_ERR_WORKSPACE_TOO_SMALL;
     }
 
     const Gf8Tables &gf = gf8_tables();
-    const Rs1bPlan *active_plan = resolve_rs1b_plan(*p, rep_id, plan);
+    const Rs1bPlan *active_plan = (cached_plan != nullptr)
+        ? cached_plan
+        : resolve_rs1b_plan(*p, rep_id, plan);
     const uint32_t n = active_plan->n;
 
     for (size_t w = 0u; w < words; ++w) {
         tickets[w] = VerifiedTicket{};
         const uint8_t *er_w = (er_in != nullptr) ? (er_in + w * n) : nullptr;
         uint8_t *cw_w = staged_cw + w * n;
-        bobcat_result_t *rep_w = &staged_reps[w];
+        bobcat_soft_result_t *rep_w = &staged_reps[w];
+        bobcat_soft_result_t fail_diag{};
         const uint32_t gen_w = static_cast<uint32_t>(w + 1u);
 
-        if (p->soft_mode == BOBCAT_RS_GMD_CHASE) {
+        if (p->soft_mode == BOBCAT_RS_GMD_CHASE || p->soft_mode == BOBCAT_RS_GRAY_CHASE2) {
             st = decode_one_gmd_chase(
-                *p, *core_tbl, *kt, gf, *active_plan, rx[w], er_w, sc, b64, ss, cw_w, rep_w, &tickets[w], gen_w);
+                *p, *core_tbl, *kt, gf, *active_plan, rx[w], er_w, sc, b64, ss, cw_w, rep_w, &fail_diag, &tickets[w], gen_w);
         } else {
             st = decode_one_bit_erasures(
-                *p, *core_tbl, *kt, gf, *active_plan, rx[w], er_w, sc, ss, cw_w, rep_w, &tickets[w], gen_w);
+                *p, *core_tbl, *kt, gf, *active_plan, rx[w], er_w, sc, ss, cw_w, rep_w, &fail_diag, &tickets[w], gen_w);
         }
         if (st != BOBCAT_OK) {
-            // Zero partial batch commits: neither corrected_words nor reports touched!
+            if (st == BOBCAT_ERR_REJECTED_UNVERIFIED || st == BOBCAT_ERR_UNCORRECTABLE) {
+                stage_workspace_soft_diag(workspace, fail_diag);
+            }
             return st;
         }
     }
 
-    // All B words passed algebra, re-encoding, and bobcat_verify: pre-validate every ticket before any store
-    // so multi-word commit is strictly all-or-nothing even under an internal fault.
     uint8_t *dst_base = static_cast<uint8_t *>(corrected_words.data);
     for (size_t w = 0u; w < words; ++w) {
         const uint32_t gen_w = static_cast<uint32_t>(w + 1u);
@@ -1560,7 +1629,22 @@ bobcat_status_t rs1b_decode_soft_entry(
             return st;
         }
     }
+    clear_workspace_diag(workspace);
     return BOBCAT_OK;
+}
+
+bobcat_status_t rs1b_decode_soft_entry(
+    const bobcat_context_t *ctx,
+    const bobcat_rs1b_params_t *p,
+    const bobcat_rx_t *rx,
+    size_t words,
+    bobcat_ro_t erased,
+    bobcat_rw_t workspace,
+    bobcat_rw_t corrected_words,
+    bobcat_soft_result_t *reports,
+    size_t report_count) noexcept {
+    return rs1b_decode_soft_planned(
+        ctx, p, nullptr, rx, words, erased, workspace, corrected_words, reports, report_count);
 }
 
 } // namespace bobcat::rs1b

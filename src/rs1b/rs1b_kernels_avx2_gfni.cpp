@@ -6,6 +6,7 @@
 
 #include <immintrin.h>
 #include "rs1b/kernels.hpp"
+#include <string.h>
 
 namespace bobcat::rs1b {
 
@@ -364,7 +365,7 @@ struct Backend {
                 const __m128i sh3 = _mm_set1_epi8(3);
                 for (; j + 4u <= plan.k; j += 4u) {
                     uint32_t m4 = 0u;
-                    __builtin_memcpy(&m4, msg_aes + j, 4u);
+                    memcpy(&m4, msg_aes + j, 4u);
                     const __m128i u128 = _mm_xor_si128(rem, _mm_cvtsi32_si128(static_cast<int>(m4)));
                     const __m128i b0 = _mm_shuffle_epi8(u128, sh0);
                     const __m128i b1 = _mm_shuffle_epi8(u128, sh1);
@@ -383,7 +384,7 @@ struct Backend {
             }
             alignas(16) uint8_t tmp[16];
             _mm_storeu_si128(reinterpret_cast<__m128i *>(tmp), rem);
-            __builtin_memcpy(parity_aes, tmp, plan.r);
+            memcpy(parity_aes, tmp, plan.r);
     }
 
     static inline void encode_r32_fast(
@@ -405,7 +406,7 @@ struct Backend {
             const Vec sh3 = set1(3u);
             for (; j + 4u <= plan.k; j += 4u) {
                 uint32_t m4 = 0u;
-                __builtin_memcpy(&m4, msg_aes + j, 4u);
+                memcpy(&m4, msg_aes + j, 4u);
                 const __m128i u128 = _mm_xor_si128(_mm256_castsi256_si128(rem), _mm_cvtsi32_si128(static_cast<int>(m4)));
                 const Vec u_dup = _mm256_inserti128_si256(_mm256_castsi128_si256(u128), u128, 1);
                 const Vec b0 = _mm256_shuffle_epi8(u_dup, sh0);
@@ -426,7 +427,7 @@ struct Backend {
         }
         alignas(32) uint8_t tmp[32];
         storeu(tmp, rem);
-        __builtin_memcpy(parity_aes, tmp, plan.r);
+        memcpy(parity_aes, tmp, plan.r);
     }
 
     static inline void syndromes_r32_fast(
@@ -459,8 +460,8 @@ struct Backend {
 
     static inline uint32_t ribm_r32_fast(
         const Gf8Tables &gf, uint32_t r, uint32_t e, const uint8_t *s_gamma, Rs1bSingleScratch *sc) noexcept {
-        __builtin_memset(sc->v_ribm, 0, 64u);
-        __builtin_memcpy(sc->v_ribm, s_gamma, r);
+        memset(sc->v_ribm, 0, 64u);
+        memcpy(sc->v_ribm, s_gamma, r);
         sc->v_ribm[32] = 1u;
 
         uint8_t mask_om_bytes[32];

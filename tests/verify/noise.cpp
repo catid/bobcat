@@ -110,7 +110,7 @@ static bool run_h1_positive_sanity(
     const uint8_t tmpls[64][kObsBytes],
     const CellSpec &spec) noexcept {
     bobcat_verify_policy_t pol{};
-    if (bobcat_verify_policy_init(&pol, sizeof(pol)) != BOBCAT_OK) {
+    if (bobcat_verify_policy_init(&pol) != BOBCAT_OK) {
         return false;
     }
     pol.model = spec.model;
@@ -132,9 +132,11 @@ static bool run_h1_positive_sanity(
     std::memset(ref_zero, 0, sizeof(ref_zero));
 
     uint32_t accepted_ok = 0u;
-    const double sigma = (spec.tail_mode == BOBCAT_TAIL_CELL && spec.decoder_spec.family != bobcat::verify::kFamilyStandalone)
-        ? std::sqrt(static_cast<double>(pol.sigma2_q20) / 1048576.0)
-        : std::sqrt(0.5);
+    const uint32_t sig2_q20 = (spec.tail_mode == BOBCAT_TAIL_CELL && spec.decoder_spec.family != bobcat::verify::kFamilyStandalone)
+        ? bobcat::verify::matched_sigma2_q20(pol.es_n0_q20)
+        : 524288u;
+    const bobcat_channel_model_t ch_sig{ sig2_q20 };
+    const double sigma = std::sqrt(static_cast<double>(sig2_q20) / 1048576.0);
 
     for (uint64_t t = 0u; t < 64u; ++t) {
         const uint64_t seed = bobcat::test_util::b1_trial_seed("m0_h1_sanity", spec.name, 0, "train", t);
@@ -146,7 +148,7 @@ static bool run_h1_positive_sanity(
         const size_t data_bits = (spec.model == BOBCAT_MODEL_SIGN) ? kObsBits : kRefDataBits;
         bobcat::test_util::sample_awgn_q12(rng, tmpls[tx_idx], data_bits, 1.0, sigma, data_q12);
         if (bobcat_quantize(
-                ctx, &pol,
+                ctx, &ch_sig,
                 { data_q12, data_bits * sizeof(int16_t) },
                 16u,
                 { raw_q8, data_bits * sizeof(int16_t) }) != BOBCAT_OK) {
@@ -159,7 +161,7 @@ static bool run_h1_positive_sanity(
             alignas(64) int16_t ref_q8[kObsBits];
             bobcat::test_util::sample_awgn_q12(rng, ref_zero, kObsBits, 1.0, sigma, ref_q12);
             if (bobcat_quantize(
-                    ctx, &pol,
+                    ctx, &ch_sig,
                     { ref_q12, kObsBits * sizeof(int16_t) },
                     16u,
                     { ref_q8, kObsBits * sizeof(int16_t) }) != BOBCAT_OK) {
@@ -200,10 +202,7 @@ static bool run_h1_positive_sanity(
         }
 
         bobcat_evidence_t ev{};
-        ev.struct_bytes = static_cast<uint32_t>(sizeof(ev));
-        ev.abi_version = BOBCAT_ABI_VERSION;
         ev.flags = (spec.tail_mode == BOBCAT_TAIL_ANALYTIC) ? static_cast<uint32_t>(BOBCAT_V_COMPLETE) : 0u;
-        ev.reserved = 0u;
         ev.reference_lo = ref_lo;
         ev.omitted_hi = BOBCAT_LOG_ZERO;
 
@@ -233,7 +232,7 @@ int main() {
     std::memset(ref_zero, 0, sizeof(ref_zero));
 
     bobcat_context_t ctx_val{};
-    CHECK(bobcat_context_init(&ctx_val, sizeof(ctx_val), BOBCAT_ISA_AUTO, 0u) == BOBCAT_OK);
+    CHECK(bobcat_context_init(&ctx_val, BOBCAT_ISA_AUTO, 0u) == BOBCAT_OK);
     const bobcat_context_t *ctx = &ctx_val;
 
     const bobcat::KernelTable *tbl = nullptr;
@@ -271,7 +270,7 @@ int main() {
         CHECK(run_h1_positive_sanity(ctx, *tbl, tmpls, spec));
 
         bobcat_verify_policy_t pol{};
-        CHECK(bobcat_verify_policy_init(&pol, sizeof(pol)) == BOBCAT_OK);
+        CHECK(bobcat_verify_policy_init(&pol) == BOBCAT_OK);
         pol.model = spec.model;
         pol.tail_mode = spec.tail_mode;
         pol.calibration_id = spec.calibration_id;
@@ -319,9 +318,10 @@ int main() {
                         "m0_null", spec.name, -9999, "release", trial);
                     bobcat::test_util::SplitMix64 rng(seed);
 
+                    const bobcat_channel_model_t ch_h0{ (spec.tail_mode == BOBCAT_TAIL_CELL && spec.decoder_spec.family != bobcat::verify::kFamilyStandalone) ? bobcat::verify::matched_sigma2_q20(pol.es_n0_q20) : 524288u };
                     draw_pure_noise_q12(rng, gtbl, data_q12, data_bits);
                     if (bobcat_quantize(
-                            ctx, &pol,
+                            ctx, &ch_h0,
                             { data_q12, data_bits * sizeof(int16_t) },
                             16u,
                             { raw_q8, data_bits * sizeof(int16_t) }) != BOBCAT_OK) {
@@ -333,7 +333,7 @@ int main() {
                     if (spec.model == BOBCAT_MODEL_REFERENCE) {
                         draw_pure_noise_q12(rng, gtbl, ref_q12, kObsBits);
                         if (bobcat_quantize(
-                                ctx, &pol,
+                                ctx, &ch_h0,
                                 { ref_q12, kObsBits * sizeof(int16_t) },
                                 16u,
                                 { ref_q8, kObsBits * sizeof(int16_t) }) != BOBCAT_OK) {
@@ -389,10 +389,7 @@ int main() {
                     }
 
                     bobcat_evidence_t ev{};
-                    ev.struct_bytes = static_cast<uint32_t>(sizeof(ev));
-                    ev.abi_version = BOBCAT_ABI_VERSION;
                     ev.flags = (spec.tail_mode == BOBCAT_TAIL_ANALYTIC) ? static_cast<uint32_t>(BOBCAT_V_COMPLETE) : 0u;
-                    ev.reserved = 0u;
                     ev.reference_lo = ref_lo;
                     ev.omitted_hi = BOBCAT_LOG_ZERO;
 
@@ -416,9 +413,9 @@ int main() {
                                 &ticket, staged_payload, sizeof(staged_payload), 1u, 1u, res)) {
                             ++local_mut;
                         }
-                        bobcat_result_t staged_rep{};
+                        bobcat_soft_result_t staged_rep{};
                         staged_rep.verify = res;
-                        bobcat_result_t dst_rep{};
+                        bobcat_soft_result_t dst_rep{};
                         if (ticket.commit_soft(
                                 { sink_sentinel, sizeof(sink_sentinel) },
                                 staged_payload, sizeof(staged_payload),

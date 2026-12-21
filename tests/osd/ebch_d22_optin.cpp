@@ -321,19 +321,18 @@ int main() {
     test_exhaustive_small_ebch_16_7_6();
 
     bobcat_context_t ctx{};
-    CHECK(bobcat_context_init(&ctx, sizeof(ctx), BOBCAT_ISA_AUTO, 0u) == BOBCAT_OK);
+    CHECK(bobcat_context_init(&ctx, BOBCAT_ISA_AUTO, 0u) == BOBCAT_OK);
 
     alignas(64) static uint8_t ws[131072];
     bobcat_osd_params_t p_stock{};
-    p_stock.struct_bytes = sizeof(p_stock);
-    p_stock.abi_version = BOBCAT_ABI_VERSION;
     p_stock.profile = BOBCAT_OSD_EBCH128;
     p_stock.order = 2u;
     p_stock.n = 128u;
     p_stock.k = 64u;
 
     bobcat_osd_params_t p_optin = p_stock;
-    p_optin.profile = BOBCAT_OSD_EBCH128_D22_OPTIN;
+    p_optin.profile = BOBCAT_OSD_EBCH128;
+    p_optin.flags = BOBCAT_OSD_FLAG_DMIN_TAIL;
 
     size_t ws_stock = 0u, ws_optin = 0u;
     CHECK(bobcat_osd_workspace_bytes(&p_stock, &ws_stock) == BOBCAT_OK);
@@ -348,8 +347,8 @@ int main() {
         CHECK(bobcat_osd_workspace_bytes(&bad, &ws_optin) == BOBCAT_ERR_INVALID_ARG);
 
         bad = p_optin;
-        bad.reserved[0] = 1u;
-        CHECK(bobcat_osd_workspace_bytes(&bad, &ws_optin) == BOBCAT_ERR_RESERVED_NONZERO);
+        bad.flags = 0x8000u;
+        CHECK(bobcat_osd_workspace_bytes(&bad, &ws_optin) == BOBCAT_ERR_INVALID_ARG);
 
         bad = p_optin;
         bad.profile = 0x8001u; // Opt-in bit combined with QR1H must fail closed!
@@ -357,7 +356,7 @@ int main() {
     }
 
     bobcat_verify_policy_t pol{};
-    CHECK(bobcat_verify_policy_init(&pol, sizeof(pol)) == BOBCAT_OK);
+    CHECK(bobcat_verify_policy_init(&pol) == BOBCAT_OK);
     pol.fa_bits = 20u;
     pol.odds_bits = 6u;
     pol.looks = 1u;
@@ -368,7 +367,7 @@ int main() {
         uint8_t dec[8];
         uint8_t canary[8];
         memset(canary, 0x5A, sizeof(canary));
-        bobcat_result_t rep{};
+        bobcat_soft_result_t rep{};
 
         for (uint32_t t = 0u; t < 200u; ++t) {
             alignas(64) int16_t raw_burst[160];
@@ -388,19 +387,19 @@ int main() {
 
             // 1. Missing or <32-sample trivial reference -> MUST reject with untouched canary
             memset(dec, 0x5A, sizeof(dec));
-            bobcat_rx_t rx_noref = { &pol, { raw_burst + 32, 128u, 16u, 0u }, { nullptr, 0u, 0u, 0u } };
+            bobcat_rx_t rx_noref = { &pol, { raw_burst + 32, 128u, 16u }, { nullptr, 0u, 0u } };
             CHECK(bobcat_osd_decode(&ctx, &p_optin, &rx_noref, { ws, sizeof(ws) }, { dec, 8u }, &rep) ==
                   BOBCAT_ERR_REJECTED_UNVERIFIED);
             CHECK(memcmp(dec, canary, 8u) == 0);
 
             if (t == 0u) {
                 const int16_t one_pos = 2048;
-                bobcat_rx_t rx_ref1 = { &pol, { raw_burst + 32, 128u, 16u, 0u }, { &one_pos, 1u, 16u, 0u } };
+                bobcat_rx_t rx_ref1 = { &pol, { raw_burst + 32, 128u, 16u }, { &one_pos, 1u, 16u } };
                 CHECK(bobcat_osd_decode(&ctx, &p_optin, &rx_ref1, { ws, sizeof(ws) }, { dec, 8u }, &rep) ==
                       BOBCAT_ERR_REJECTED_UNVERIFIED);
                 CHECK(memcmp(dec, canary, 8u) == 0);
 
-                bobcat_rx_t rx_ref31 = { &pol, { raw_burst + 32, 128u, 16u, 0u }, { ref_llr, 31u, 16u, 0u } };
+                bobcat_rx_t rx_ref31 = { &pol, { raw_burst + 32, 128u, 16u }, { ref_llr, 31u, 16u } };
                 CHECK(bobcat_osd_decode(&ctx, &p_optin, &rx_ref31, { ws, sizeof(ws) }, { dec, 8u }, &rep) ==
                       BOBCAT_ERR_REJECTED_UNVERIFIED);
                 CHECK(memcmp(dec, canary, 8u) == 0);
@@ -408,21 +407,21 @@ int main() {
                 bobcat_verify_policy_t pol_cell = pol;
                 pol_cell.tail_mode = BOBCAT_TAIL_CELL;
                 pol_cell.calibration_id = 1u;
-                bobcat_rx_t rx_cell = { &pol_cell, { raw_burst + 32, 128u, 16u, 0u }, { ref_llr, 32u, 16u, 0u } };
+                bobcat_rx_t rx_cell = { &pol_cell, { raw_burst + 32, 128u, 16u }, { ref_llr, 32u, 16u } };
                 CHECK(bobcat_osd_decode(&ctx, &p_optin, &rx_cell, { ws, sizeof(ws) }, { dec, 8u }, &rep) ==
                       BOBCAT_ERR_INVALID_ARG);
                 CHECK(memcmp(dec, canary, 8u) == 0);
 
                 bobcat_verify_policy_t pol_none = pol;
                 pol_none.tail_mode = 99u;
-                bobcat_rx_t rx_none = { &pol_none, { raw_burst + 32, 128u, 16u, 0u }, { ref_llr, 32u, 16u, 0u } };
+                bobcat_rx_t rx_none = { &pol_none, { raw_burst + 32, 128u, 16u }, { ref_llr, 32u, 16u } };
                 CHECK(bobcat_osd_decode(&ctx, &p_optin, &rx_none, { ws, sizeof(ws) }, { dec, 8u }, &rep) ==
                       BOBCAT_ERR_INVALID_ARG);
                 CHECK(memcmp(dec, canary, 8u) == 0);
 
                 bobcat_verify_policy_t pol_refm = pol;
                 pol_refm.model = BOBCAT_MODEL_REFERENCE;
-                bobcat_rx_t rx_refm = { &pol_refm, { raw_burst + 32, 128u, 16u, 0u }, { ref_llr, 32u, 16u, 0u } };
+                bobcat_rx_t rx_refm = { &pol_refm, { raw_burst + 32, 128u, 16u }, { ref_llr, 32u, 16u } };
                 CHECK(bobcat_osd_decode(&ctx, &p_optin, &rx_refm, { ws, sizeof(ws) }, { dec, 8u }, &rep) ==
                       BOBCAT_ERR_CALIBRATION);
                 CHECK(memcmp(dec, canary, 8u) == 0);
@@ -431,7 +430,7 @@ int main() {
                 pol_refm_cell.model = BOBCAT_MODEL_REFERENCE;
                 pol_refm_cell.tail_mode = BOBCAT_TAIL_CELL;
                 pol_refm_cell.calibration_id = 1u;
-                bobcat_rx_t rx_refm_cell = { &pol_refm_cell, { raw_burst + 32, 128u, 16u, 0u }, { ref_llr, 32u, 16u, 0u } };
+                bobcat_rx_t rx_refm_cell = { &pol_refm_cell, { raw_burst + 32, 128u, 16u }, { ref_llr, 32u, 16u } };
                 CHECK(bobcat_osd_decode(&ctx, &p_optin, &rx_refm_cell, { ws, sizeof(ws) }, { dec, 8u }, &rep) ==
                       BOBCAT_ERR_INVALID_ARG);
                 CHECK(memcmp(dec, canary, 8u) == 0);
@@ -439,7 +438,7 @@ int main() {
 
             // 2. Coherent / block-correlated burst with balanced 32-bit sync reference -> MUST reject with untouched canary
             memset(dec, 0x5A, sizeof(dec));
-            bobcat_rx_t rx_blank = { &pol, { raw_burst + 32, 128u, 16u, 0u }, { ref_llr, 32u, 16u, 0u } };
+            bobcat_rx_t rx_blank = { &pol, { raw_burst + 32, 128u, 16u }, { ref_llr, 32u, 16u } };
             CHECK(bobcat_osd_decode(&ctx, &p_optin, &rx_blank, { ws, sizeof(ws) }, { dec, 8u }, &rep) ==
                   BOBCAT_ERR_REJECTED_UNVERIFIED);
             CHECK(memcmp(dec, canary, 8u) == 0);
@@ -454,7 +453,7 @@ int main() {
         uint32_t stock_ok = 0u, optin_ok = 0u;
 
         bobcat_context_t ctx_scalar{};
-        CHECK(bobcat_context_init(&ctx_scalar, sizeof(ctx_scalar), BOBCAT_ISA_SCALAR, 0u) == BOBCAT_OK);
+        CHECK(bobcat_context_init(&ctx_scalar, BOBCAT_ISA_SCALAR, 0u) == BOBCAT_OK);
 
         bobcat_verify_policy_t pol_sync = pol;
         pol_sync.required_checks |= BOBCAT_CHECK_SYNC;
@@ -493,12 +492,12 @@ int main() {
                 data_llr[j] = static_cast<int16_t>(v);
             }
 
-            bobcat_rx_t rx = { &pol_sync, { data_llr, 128u, 16u, 0u }, { ref_llr, 32u, 16u, 0u } };
+            bobcat_rx_t rx = { &pol_sync, { data_llr, 128u, 16u }, { ref_llr, 32u, 16u } };
             uint8_t dec_s[8], dec_o[8], dec_sc[8];
             memset(dec_s, 0x5A, 8u);
             memset(dec_o, 0x5A, 8u);
             memset(dec_sc, 0x5A, 8u);
-            bobcat_result_t rep_s{}, rep_o{}, rep_sc{};
+            bobcat_soft_result_t rep_s{}, rep_o{}, rep_sc{};
 
             const bobcat_status_t st_s = bobcat_osd_decode(&ctx, &p_stock, &rx, { ws, sizeof(ws) }, { dec_s, 8u }, &rep_s);
             const bobcat_status_t st_o = bobcat_osd_decode(&ctx, &p_optin, &rx, { ws, sizeof(ws) }, { dec_o, 8u }, &rep_o);

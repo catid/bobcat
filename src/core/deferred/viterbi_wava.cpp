@@ -1,5 +1,5 @@
 /*
- * Bobcat (BOBCAT_1.0) — Public C99 functions 22–25 (bobcat_viterbi_wava_*)
+ * Bobcat (BOBCAT_1.0) — Public C99 functions (bobcat_viterbi_wava_*)
  * Copyright (c) 2026 Christopher A. Taylor.  All rights reserved.
  * SPDX-License-Identifier: BSD-3-Clause
  */
@@ -22,15 +22,8 @@ bobcat_status_t bobcat_viterbi_wava_encode(
 bobcat_status_t bobcat_viterbi_wava_decode(
     const bobcat_context_t *ctx, const bobcat_viterbi_wava_params_t *p,
     const bobcat_rx_t *rx, bobcat_rw_t workspace, bobcat_rw_t data,
-    bobcat_result_t *report) {
+    bobcat_soft_result_t *report) {
     return bobcat::viterbi::viterbi_wava_decode_entry(ctx, p, rx, workspace, data, report);
-}
-
-bobcat_status_t bobcat_viterbi_wava_decode_ccsds(
-    const bobcat_context_t *ctx, const bobcat_viterbi_wava_params_t *p,
-    const bobcat_rx_t *rx, bobcat_rw_t workspace, bobcat_rw_t data,
-    bobcat_result_t *report) {
-    return bobcat::viterbi::viterbi_wava_decode_ccsds_entry(ctx, p, rx, workspace, data, report);
 }
 
 } // extern "C"

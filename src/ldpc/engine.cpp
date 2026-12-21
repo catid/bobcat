@@ -4,6 +4,8 @@
  * SPDX-License-Identifier: BSD-3-Clause
  */
 
+#include <type_traits>
+#include <string.h>
 #include "ldpc/internal.hpp"
 #include "ldpc/kernels.hpp"
 #include "core/bitspan.hpp"
@@ -22,7 +24,7 @@ struct LdpcArena {
     size_t capacity;
     size_t offset;
 
-    __attribute__((always_inline)) static inline bool init(LdpcArena *out, bobcat_rw_t ws) noexcept {
+    static BOBCAT_FORCEINLINE bool init(LdpcArena *out, bobcat_rw_t ws) noexcept {
         if (ws.data == nullptr || !is_aligned_ptr(ws.data, BOBCAT_WORKSPACE_ALIGN) ||
             !span_address_valid(ws.data, ws.bytes)) {
             return false;
@@ -33,9 +35,9 @@ struct LdpcArena {
         return true;
     }
 
-    __attribute__((always_inline)) inline size_t mark() const noexcept { return offset; }
+    BOBCAT_FORCEINLINE size_t mark() const noexcept { return offset; }
 
-    __attribute__((always_inline)) inline bool rewind(size_t saved) noexcept {
+    BOBCAT_FORCEINLINE bool rewind(size_t saved) noexcept {
         if (saved > offset || (saved & 63u) != 0u) {
             return false;
         }
@@ -44,7 +46,7 @@ struct LdpcArena {
     }
 
     template <typename T>
-    __attribute__((always_inline)) inline T *alloc_array(size_t count) noexcept {
+    BOBCAT_FORCEINLINE T *alloc_array(size_t count) noexcept {
         size_t raw_bytes = 0u;
         size_t aligned_bytes = 0u;
         size_t next_off = 0u;
@@ -69,15 +71,6 @@ static bobcat_status_t validate_ldpc_params(
     ParentGraphInfo *out_parent) noexcept {
     if (p == nullptr || !is_aligned_ptr(p, alignof(bobcat_ldpc_hf_params_t))) {
         return BOBCAT_ERR_INVALID_ARG;
-    }
-    if (p->struct_bytes != sizeof(bobcat_ldpc_hf_params_t)) {
-        return BOBCAT_ERR_INVALID_ARG;
-    }
-    if (p->abi_version != BOBCAT_ABI_VERSION) {
-        return BOBCAT_ERR_ABI_MISMATCH;
-    }
-    if (p->reserved[0] != 0u || p->reserved[1] != 0u) {
-        return BOBCAT_ERR_RESERVED_NONZERO;
     }
     const LdpcProfileSpec *spec = get_profile_spec(p->graph);
     if (spec == nullptr) {
@@ -257,7 +250,7 @@ static constexpr uint32_t ctz64_gpr(uint64_t x) noexcept {
     const uint64_t lsb = x & (uint64_t{0} - x);
     uint64_t idx = (lsb * 0x03F79D71B4CB0A89ULL) >> 58u;
 #if defined(__GNUC__) || defined(__clang__)
-    if (!__builtin_is_constant_evaluated()) {
+    if (!std::is_constant_evaluated()) {
         asm("" : "+r"(idx));
     }
 #endif
@@ -273,7 +266,7 @@ consteval bool verify_debruijn_ctz64_all64() noexcept {
 }
 static_assert(verify_debruijn_ctz64_all64(), "De Bruijn ctz64 all-64-bit bijection");
 
-__attribute__((noinline)) static int64_t compute_ldpc_dual_reweight_q8(
+BOBCAT_NOINLINE static int64_t compute_ldpc_dual_reweight_q8(
     const ParentGraphInfo &parent,
     uint32_t s_sent,
     const uint64_t *ref_cw_words,
@@ -418,12 +411,12 @@ __attribute__((noinline)) static int64_t compute_ldpc_dual_reweight_q8(
         auto try_relax_mask = [&](uint64_t m0, uint64_t m1, uint64_t m2, uint64_t m3, uint32_t max_pop, int32_t dsh) noexcept -> bool {
             if (((m0 & zmask[0]) | (m1 & zmask[1]) | (m2 & zmask[2]) | (m3 & zmask[3])) != 0ULL) return false;
             const uint32_t ec = static_cast<uint32_t>(
-                __builtin_popcountll(m0 & emask[0]) + __builtin_popcountll(m1 & emask[1]) +
-                __builtin_popcountll(m2 & emask[2]) + __builtin_popcountll(m3 & emask[3]));
+                popcount64(m0 & emask[0]) + popcount64(m1 & emask[1]) +
+                popcount64(m2 & emask[2]) + popcount64(m3 & emask[3]));
             if (ec != 1u) return false;
             const uint32_t pop = static_cast<uint32_t>(
-                __builtin_popcountll(m0) + __builtin_popcountll(m1) +
-                __builtin_popcountll(m2) + __builtin_popcountll(m3));
+                popcount64(m0) + popcount64(m1) +
+                popcount64(m2) + popcount64(m3));
             if (pop < 2u || pop > max_pop) return false;
             uint32_t deg = 0u;
             const uint64_t mw[4] = { m0, m1, m2, m3 };
@@ -523,11 +516,11 @@ __attribute__((noinline)) static int64_t compute_ldpc_dual_reweight_q8(
                             const uint64_t zw[4] = { x0 & zmask[0], x1 & zmask[1], x2 & zmask[2], x3 & zmask[3] };
                             const uint64_t ew[4] = { x0 & emask[0], x1 & emask[1], x2 & emask[2], x3 & emask[3] };
                             const uint32_t zc = static_cast<uint32_t>(
-                                __builtin_popcountll(zw[0]) + __builtin_popcountll(zw[1]) +
-                                __builtin_popcountll(zw[2]) + __builtin_popcountll(zw[3]));
+                                popcount64(zw[0]) + popcount64(zw[1]) +
+                                popcount64(zw[2]) + popcount64(zw[3]));
                             const uint32_t ec = static_cast<uint32_t>(
-                                __builtin_popcountll(ew[0]) + __builtin_popcountll(ew[1]) +
-                                __builtin_popcountll(ew[2]) + __builtin_popcountll(ew[3]));
+                                popcount64(ew[0]) + popcount64(ew[1]) +
+                                popcount64(ew[2]) + popcount64(ew[3]));
                             uint32_t cp[2];
                             uint32_t n_cp = 0u;
                             if (ec == 1u && zc == 1u) {
@@ -576,11 +569,11 @@ __attribute__((noinline)) static int64_t compute_ldpc_dual_reweight_q8(
                     const uint64_t zw[4] = { a0 & zmask[0], a1 & zmask[1], a2 & zmask[2], a3 & zmask[3] };
                     const uint64_t ew[4] = { a0 & emask[0], a1 & emask[1], a2 & emask[2], a3 & emask[3] };
                     const uint32_t zc = static_cast<uint32_t>(
-                        __builtin_popcountll(zw[0]) + __builtin_popcountll(zw[1]) +
-                        __builtin_popcountll(zw[2]) + __builtin_popcountll(zw[3]));
+                        popcount64(zw[0]) + popcount64(zw[1]) +
+                        popcount64(zw[2]) + popcount64(zw[3]));
                     const uint32_t ec = static_cast<uint32_t>(
-                        __builtin_popcountll(ew[0]) + __builtin_popcountll(ew[1]) +
-                        __builtin_popcountll(ew[2]) + __builtin_popcountll(ew[3]));
+                        popcount64(ew[0]) + popcount64(ew[1]) +
+                        popcount64(ew[2]) + popcount64(ew[3]));
                     uint32_t p1 = 0xFFFFFFFFu, p2 = 0xFFFFFFFFu;
                     if (ec == 1u && zc == 2u) {
                         for (uint32_t w = 0u; w < 4u; ++w) {
@@ -702,7 +695,7 @@ static uint32_t build_analytic_code_rows_256(
 
     if (fold_crc || spec.outer_kind == kOuterCrc14Ft8) {
         const uint64_t *fg = get_ft8_folded_gen_rows();
-        __builtin_memset(out_rows_4w, 0, 77u * 32u);
+        memset(out_rows_4w, 0, 77u * 32u);
         for (uint32_t r = 0u; r < 77u; ++r) {
             out_rows_4w[4u * r + 0u] = fg[3u * r + 0u];
             out_rows_4w[4u * r + 1u] = fg[3u * r + 1u];
@@ -724,7 +717,7 @@ static uint32_t build_analytic_code_rows_256(
         }
         if (w_crc > 0u && u_bits + w_crc <= k_g) {
             uint64_t inner_rows[144 * 4];
-            __builtin_memset(inner_rows, 0, static_cast<size_t>(k_g) * 32u);
+            memset(inner_rows, 0, static_cast<size_t>(k_g) * 32u);
             if (parent.dense_gen_rows != nullptr) {
                 for (uint32_t r = 0u; r < k_g; ++r) {
                     for (uint32_t l = 0u; l < parent_words; ++l) {
@@ -777,7 +770,7 @@ static uint32_t build_analytic_code_rows_256(
     }
 
     const uint32_t k_g = parent.k;
-    __builtin_memset(out_rows_4w, 0, static_cast<size_t>(k_g) * 32u);
+    memset(out_rows_4w, 0, static_cast<size_t>(k_g) * 32u);
     if (parent.dense_gen_rows != nullptr) {
         for (uint32_t r = 0u; r < k_g; ++r) {
             for (uint32_t l = 0u; l < parent_words; ++l) {
@@ -836,14 +829,14 @@ static int64_t compute_holder_check_rival_bound_impl_q16(
         return (base == BOBCAT_LOG_ZERO || delta == BOBCAT_LOG_ZERO) ? BOBCAT_LOG_ZERO : (base + delta);
     };
 
-    __builtin_memset(col_flags, 0, parent.n);
+    memset(col_flags, 0, parent.n);
     for (uint32_t i = 0u; i < k_info; ++i) {
         col_flags[info_cols[i]] = 1u;
     }
     for (uint32_t v = 0u; v < parent.n; ++v) {
         rem_par_abs[v] = ((col_flags[v] & 1u) == 0u) ? eff_abs_q8[v] : 0u;
     }
-    __builtin_memset(row_used, 0, parent.m);
+    memset(row_used, 0, parent.m);
 
     int64_t sum_rel_q16 = 0;
     const int64_t m_mult = static_cast<int64_t>(num_colors);
@@ -1038,7 +1031,7 @@ static int64_t compute_disjoint_check_rival_bound_q16(
 }
 
 
-__attribute__((noinline)) static uint32_t build_eliminated_check_rows_256(
+BOBCAT_NOINLINE static uint32_t build_eliminated_check_rows_256(
     const ParentGraphInfo &parent,
     uint32_t s_sent,
     const uint8_t *col_flags,
@@ -1082,10 +1075,10 @@ __attribute__((noinline)) static uint32_t build_eliminated_check_rows_256(
         for (uint32_t r = 0u; r < total_m; ++r) {
             if (dead[r] != 0u || (rows[4u * r + w] & mask) == 0ULL) continue;
             const uint32_t pop = static_cast<uint32_t>(
-                __builtin_popcountll(rows[4u * r + 0u]) +
-                __builtin_popcountll(rows[4u * r + 1u]) +
-                __builtin_popcountll(rows[4u * r + 2u]) +
-                __builtin_popcountll(rows[4u * r + 3u]));
+                popcount64(rows[4u * r + 0u]) +
+                popcount64(rows[4u * r + 1u]) +
+                popcount64(rows[4u * r + 2u]) +
+                popcount64(rows[4u * r + 3u]));
             if (pop < best_pop) {
                 best_pop = pop;
                 best_r = r;
@@ -1122,15 +1115,15 @@ __attribute__((noinline)) static uint32_t build_eliminated_check_rows_256(
         const uint64_t r2 = rows[4u * r + 2u];
         const uint64_t r3 = rows[4u * r + 3u];
         const uint32_t ni = static_cast<uint32_t>(
-            __builtin_popcountll(r0 & piv_mask[0]) +
-            __builtin_popcountll(r1 & piv_mask[1]) +
-            __builtin_popcountll(r2 & piv_mask[2]) +
-            __builtin_popcountll(r3 & piv_mask[3]));
+            popcount64(r0 & piv_mask[0]) +
+            popcount64(r1 & piv_mask[1]) +
+            popcount64(r2 & piv_mask[2]) +
+            popcount64(r3 & piv_mask[3]));
         const uint32_t np = static_cast<uint32_t>(
-            __builtin_popcountll(r0 & ~piv_mask[0]) +
-            __builtin_popcountll(r1 & ~piv_mask[1]) +
-            __builtin_popcountll(r2 & ~piv_mask[2]) +
-            __builtin_popcountll(r3 & ~piv_mask[3]));
+            popcount64(r0 & ~piv_mask[0]) +
+            popcount64(r1 & ~piv_mask[1]) +
+            popcount64(r2 & ~piv_mask[2]) +
+            popcount64(r3 & ~piv_mask[3]));
         if (ni == 0u || ni > 64u || np == 0u || np > 64u) continue;
 
         // Check min parity weight > 0 before emitting
@@ -1202,7 +1195,7 @@ static int64_t compute_holder_check_osd3_unvisited_impl_q16(
         return 6u;
     };
 
-    __builtin_memset(col_flags, 0, parent.n);
+    memset(col_flags, 0, parent.n);
     for (uint32_t i = 0u; i < k_eff; ++i) {
         col_flags[piv_cols[i]] = static_cast<uint8_t>(1u | ((i >= m3_cap) ? 4u : 0u));
     }
@@ -1220,7 +1213,7 @@ static int64_t compute_holder_check_osd3_unvisited_impl_q16(
             }
         }
     }
-    __builtin_memset(row_used, 0, parent.m);
+    memset(row_used, 0, parent.m);
 
     int64_t sum_rel_q16 = 0;
     const int64_t m_mult = static_cast<int64_t>(num_colors);
@@ -1444,7 +1437,7 @@ static int64_t compute_disjoint_check_osd3_unvisited_q16(
 
 // 9-state parity-coupled DP for full W <= 3 visited + weakest m4_cap pivots W == 4 visited:
 // Unvisited set U = {W == 4 with >= 1 pivot >= m4_cap} U {W >= 5}.
-__attribute__((noinline)) static int64_t compute_holder_check_osd4_unvisited_impl_q16(
+BOBCAT_NOINLINE static int64_t compute_holder_check_osd4_unvisited_impl_q16(
     const ParentGraphInfo &parent,
     uint32_t s_sent,
     const uint16_t *piv_cols,
@@ -1489,7 +1482,7 @@ __attribute__((noinline)) static int64_t compute_holder_check_osd4_unvisited_imp
         return 10u;
     };
 
-    __builtin_memset(col_flags, 0, parent.n);
+    memset(col_flags, 0, parent.n);
     const uint32_t str_cap = use_w5 ? m5_cap : m4_cap;
     for (uint32_t i = 0u; i < k_eff; ++i) {
         col_flags[piv_cols[i]] = static_cast<uint8_t>(1u | ((i >= str_cap) ? 4u : 0u));
@@ -1523,7 +1516,7 @@ __attribute__((noinline)) static int64_t compute_holder_check_osd4_unvisited_imp
             }
         }
     }
-    __builtin_memset(row_used, 0, 512u);
+    memset(row_used, 0, 512u);
 
     int64_t sum_rel_q16 = 0;
     const int64_t m_mult = static_cast<int64_t>(num_colors);
@@ -1870,7 +1863,7 @@ struct LogAddHiTree {
     }
 };
 
-__attribute__((noinline)) static int64_t compute_coupled_hsys_osd_unvisited_q16(
+BOBCAT_NOINLINE static int64_t compute_coupled_hsys_osd_unvisited_q16(
     uint32_t n_parent, uint32_t k_parent, uint32_t s_sent,
     const uint16_t *piv_cols, uint32_t k_eff, const uint64_t *sys_r4_4w,
     const uint64_t *cstar_parent_words, const uint64_t *eff_hard_words,
@@ -2009,7 +2002,7 @@ __attribute__((noinline)) static int64_t compute_coupled_hsys_osd_unvisited_q16(
     return base_hi_q16 + ceil_div_pos_s64(sum_rel_q16, m_mult);
 }
 
-__attribute__((noinline)) static int64_t compute_disjoint_check_osd4_unvisited_q16(
+BOBCAT_NOINLINE static int64_t compute_disjoint_check_osd4_unvisited_q16(
     const ParentGraphInfo &parent,
     uint32_t s_sent,
     const uint16_t *piv_cols,
@@ -2049,7 +2042,7 @@ __attribute__((noinline)) static int64_t compute_disjoint_check_osd4_unvisited_q
     }
     if (parent.n <= 256u && parent.m <= 192u) {
         uint64_t elim_rows[192 * 4];
-        __builtin_memset(col_flags, 0, parent.n);
+        memset(col_flags, 0, parent.n);
         for (uint32_t i = 0u; i < k_eff; ++i) col_flags[piv_cols[i]] = 1u;
         if (sys_r4_4w != nullptr && dp_buf != nullptr && (m5_cap > 0u || (spec != nullptr && (spec->graph_id == BOBCAT_LDPC_FT8 || spec->graph_id == BOBCAT_LDPC_DATAC0))) && parent.n <= 256u) {
             if (spec != nullptr && spec->graph_id == BOBCAT_LDPC_DATAC0) {
@@ -2094,7 +2087,7 @@ __attribute__((noinline)) static int64_t compute_disjoint_check_osd4_unvisited_q
         }
         // Exact RREF H_sys = [P^T | I_{n-k}] fallback when dp_buf == nullptr:
         if (sys_r4_4w != nullptr && dp_buf == nullptr && m5_cap > 0u) {
-            __builtin_memset(col_flags, 0, parent.n);
+            memset(col_flags, 0, parent.n);
             for (uint32_t i = 0u; i < k_eff; ++i) col_flags[piv_cols[i]] = 1u;
             uint32_t hm = 0u;
             for (uint32_t npc = 0u; npc < parent.n && hm < 192u; ++npc) {
@@ -2525,7 +2518,7 @@ static void osd_shortlist_try_insert(
         dst.cw_4w[1] = cw_4w[1];
         dst.cw_4w[2] = cw_4w[2];
         dst.cw_4w[3] = cw_4w[3];
-        __builtin_memcpy(dst.user_msb, user_buf, 16u);
+        memcpy(dst.user_msb, user_buf, 16u);
         dst.dis_q8 = dis_q8;
 
         while (idx > 0u) {
@@ -2565,7 +2558,7 @@ static void osd_shortlist_try_insert(
     root.cw_4w[1] = cw_4w[1];
     root.cw_4w[2] = cw_4w[2];
     root.cw_4w[3] = cw_4w[3];
-    __builtin_memcpy(root.user_msb, user_buf, 16u);
+    memcpy(root.user_msb, user_buf, 16u);
     root.dis_q8 = dis_q8;
 
     uint32_t idx = 0u;
@@ -2620,7 +2613,7 @@ static void flush_osd_batch(
         return;
     }
     const uint32_t valid_cnt = bb->count;
-    if (__builtin_expect(valid_cnt < 16u, 0))
+    if (BOBCAT_UNLIKELY(valid_cnt < 16u))
     for (uint32_t c = valid_cnt; c < 16u; ++c) {
         for (uint32_t w = 0u; w < bb->num_np_words; ++w) {
             bb->batch_words[w * 16u + c] = 0ULL;
@@ -2638,11 +2631,11 @@ static void flush_osd_batch(
         bb->xpose_scratch,
         bb->batch_out_dis);
 
-    if (__builtin_expect(!hs->tail_analytic && hs->len == BOBCAT_MAX_CANDIDATES, 1)) {
+    if (BOBCAT_LIKELY(!hs->tail_analytic && hs->len == BOBCAT_MAX_CANDIDATES)) {
         const uint32_t * __restrict__ od = bb->batch_out_dis;
         const uint32_t worst_u32 = static_cast<uint32_t>(hs->entries[0].dis_q8);
         uint32_t min_d = 0xFFFFFFFFu;
-        if (__builtin_expect(valid_cnt == 16u, 1)) {
+        if (BOBCAT_LIKELY(valid_cnt == 16u)) {
             const uint32_t m0 = (od[0] < od[1]) ? od[0] : od[1];
             const uint32_t m1 = (od[2] < od[3]) ? od[2] : od[3];
             const uint32_t m2 = (od[4] < od[5]) ? od[4] : od[5];
@@ -2663,7 +2656,7 @@ static void flush_osd_batch(
                 if (od[c] < min_d) min_d = od[c];
             }
         }
-        if (__builtin_expect(min_d <= worst_u32, 0)) {
+        if (BOBCAT_UNLIKELY(min_d <= worst_u32)) {
           for (uint32_t c = 0u; c < valid_cnt; ++c) {
             const int64_t dis_q8 = static_cast<int64_t>(od[c]);
             const int64_t cur_worst = hs->entries[0].dis_q8;
@@ -2756,7 +2749,7 @@ static void harvest_osd_batch16(
     bb->count = 0u;
 }
 
-__attribute__((always_inline)) static inline void push_osd_tep(
+static BOBCAT_FORCEINLINE void push_osd_tep(
     const LdpcKernelTable &ltbl,
     const LdpcProfileSpec &spec,
     bool fold_crc,
@@ -2783,7 +2776,7 @@ __attribute__((always_inline)) static inline void push_osd_tep(
     bm[slot] = meta;
     const uint32_t next_slot = slot + 1u;
     bb->count = next_slot;
-    if (__builtin_expect(next_slot == 16u, 0)) {
+    if (BOBCAT_UNLIKELY(next_slot == 16u)) {
         flush_osd_batch(ltbl, spec, fold_crc, bb, hs);
     }
 }
@@ -2839,24 +2832,57 @@ static inline void pack_sys10_for_filter(
             set_bit_msb(tmp10, j, get_bit_le64(cw_words, j));
         }
     }
-    __builtin_memcpy(out_lo, tmp10, 8u);
-    __builtin_memcpy(out_hi, tmp10 + 8u, 2u);
+    memcpy(out_lo, tmp10, 8u);
+    memcpy(out_hi, tmp10 + 8u, 2u);
 }
 
-__attribute__((always_inline)) static inline bool pass_sys10_filter(
+static BOBCAT_FORCEINLINE bool pass_sys10_filter(
     bool is_msk80,
     uint64_t s_lo,
     uint16_t s_hi) noexcept {
     uint8_t cand10[10];
-    __builtin_memcpy(cand10, &s_lo, 8u);
-    __builtin_memcpy(cand10 + 8u, &s_hi, 2u);
+    memcpy(cand10, &s_lo, 8u);
+    memcpy(cand10 + 8u, &s_hi, 2u);
     if (is_msk80) {
         return cand10[9] == compute_hash8_msk80_bytes(cand10);
     }
     return check_ft8_type1_syntax_msb(cand10);
 }
 
+static bobcat_status_t fail_ldpc_soft_diag(
+    bobcat_rw_t workspace,
+    bobcat_status_t err,
+    const bobcat_verify_result_t *opt_vr,
+    int64_t best_m,
+    int64_t second_m,
+    uint32_t iters,
+    uint32_t trials) noexcept {
+    bobcat_soft_result_t diag{};
+    if (opt_vr != nullptr) {
+        diag.verify = *opt_vr;
+    } else {
+        diag.verify.log_post_ratio = BOBCAT_LOG_ZERO;
+        diag.verify.pfa_bound_log2 = 0;
+        diag.verify.winner = BOBCAT_NO_INDEX;
+    }
+    diag.best_metric = best_m;
+    diag.second_metric = second_m;
+    diag.kind = 0u;
+    diag.corrected = 0u;
+    diag.iterations = iters;
+    diag.trials = trials;
+    stage_workspace_soft_diag(workspace, diag);
+    return err;
+}
+
 } // namespace
+
+bobcat_status_t validate_ldpc_params_geom(
+    const bobcat_ldpc_hf_params_t *p,
+    const LdpcProfileSpec **out_spec,
+    ParentGraphInfo *out_parent) noexcept {
+    return validate_ldpc_params(p, out_spec, out_parent);
+}
 
 bobcat_status_t ldpc_hf_workspace_bytes_entry(
     const bobcat_ldpc_hf_params_t *p, size_t *bytes) noexcept {
@@ -2980,7 +3006,7 @@ bobcat_status_t ldpc_hf_decode_entry(
     const bobcat_rx_t *rx,
     bobcat_rw_t workspace,
     bobcat_rw_t data,
-    bobcat_result_t *report) noexcept {
+    bobcat_soft_result_t *report) noexcept {
     const KernelTable *core_tbl = nullptr;
     bobcat_status_t st = validate_context(ctx, &core_tbl);
     if (st != BOBCAT_OK) {
@@ -3000,10 +3026,10 @@ bobcat_status_t ldpc_hf_decode_entry(
 
     if (rx == nullptr || !is_aligned_ptr(rx, alignof(bobcat_rx_t)) ||
         data.data == nullptr || report == nullptr ||
-        !is_aligned_ptr(report, alignof(bobcat_result_t))) {
+        !is_aligned_ptr(report, alignof(bobcat_soft_result_t))) {
         return BOBCAT_ERR_INVALID_ARG;
     }
-    st = validate_policy(rx->policy, /*require_positive_channel=*/false);
+    st = validate_policy(rx->policy);
     if (st != BOBCAT_OK) {
         return st;
     }
@@ -3012,17 +3038,15 @@ bobcat_status_t ldpc_hf_decode_entry(
         return BOBCAT_ERR_CALIBRATION;
     }
 
-    if (rx->data.reserved != 0u || rx->reference.reserved != 0u) {
-        return BOBCAT_ERR_RESERVED_NONZERO;
-    }
     if (rx->data.data == nullptr || rx->data.count != spec->n_wire ||
         (rx->data.width != 8u && rx->data.width != 16u)) {
         return BOBCAT_ERR_INVALID_ARG;
     }
-    if (rx->data.width == 16u && !is_aligned_ptr(rx->data.data, alignof(int16_t))) {
-        return BOBCAT_ERR_INVALID_ARG;
+    size_t rx_data_bytes = 0u;
+    if (!checked_mul_size(rx->data.count, (rx->data.width == 8u) ? 1u : 2u, &rx_data_bytes) ||
+        !span_address_valid(rx->data.data, rx_data_bytes)) {
+        return BOBCAT_ERR_OVERFLOW;
     }
-    const size_t rx_data_bytes = static_cast<size_t>(rx->data.count) * (rx->data.width == 8u ? 1u : 2u);
 
     size_t rx_ref_bytes = 0u;
     if (rx->reference.count == 0u) {
@@ -3034,10 +3058,10 @@ bobcat_status_t ldpc_hf_decode_entry(
             (rx->reference.width != 8u && rx->reference.width != 16u)) {
             return BOBCAT_ERR_INVALID_ARG;
         }
-        if (rx->reference.width == 16u && !is_aligned_ptr(rx->reference.data, alignof(int16_t))) {
-            return BOBCAT_ERR_INVALID_ARG;
+        if (!checked_mul_size(rx->reference.count, (rx->reference.width == 8u) ? 1u : 2u, &rx_ref_bytes) ||
+            !span_address_valid(rx->reference.data, rx_ref_bytes)) {
+            return BOBCAT_ERR_OVERFLOW;
         }
-        rx_ref_bytes = static_cast<size_t>(rx->reference.count) * (rx->reference.width == 8u ? 1u : 2u);
     }
 
     const size_t u_bytes = packed_bit_bytes(spec->u_bits);
@@ -3113,26 +3137,10 @@ bobcat_status_t ldpc_hf_decode_entry(
 
     int64_t ref_lo = 0;
     bool has_nonzero_ref = false;
-    if (rx->reference.count > 0u) {
-        const size_t ref_mark = arena.mark();
-        int16_t *ref_q8 = arena.alloc_array<int16_t>(rx->reference.count);
-        if (ref_q8 == nullptr) {
-            return BOBCAT_ERR_WORKSPACE_TOO_SMALL;
-        }
-        st = verify::ingest_llr_span_q8(*core_tbl, rx->reference, pol.llr_scale_q16, ref_q8, &clamped);
-        if (st != BOBCAT_OK) {
-            return st;
-        }
-        for (size_t i = 0u; i < rx->reference.count; ++i) {
-            if (ref_q8[i] != 0) {
-                has_nonzero_ref = true;
-                break;
-            }
-        }
-        int64_t ref_hi = 0;
-        int64_t ref_dis = 0;
-        verify::score_template_q8(*core_tbl, ref_q8, nullptr, rx->reference.count, 0u, &ref_lo, &ref_hi, &ref_dis);
-        arena.rewind(ref_mark);
+    st = verify::stream_score_reference_q8(
+        *core_tbl, rx->reference, pol.llr_scale_q16, &clamped, &ref_lo, &has_nonzero_ref);
+    if (st != BOBCAT_OK) {
+        return st;
     }
 
     const bool fold_crc = (p->fold_crc != 0u);
@@ -3163,7 +3171,7 @@ bobcat_status_t ldpc_hf_decode_entry(
     // -------------------------------------------------------------------------
     // Phase 1: Layered Normalized Min-Sum BP (1 .. p->iterations)
     // -------------------------------------------------------------------------
-    __builtin_memset(edge_msg, 0, parent.num_edges + 16u);
+    memset(edge_msg, 0, parent.num_edges + 16u);
     ltbl->init_var_totals_q8(
         llrs_q8, spec->n_wire, spec->s_sent, parent.k, parent.n,
         var_tot, chan_hard_words, chan_abs_q8);
@@ -3218,6 +3226,7 @@ bobcat_status_t ldpc_hf_decode_entry(
     int64_t bp_lo = BOBCAT_LOG_ZERO;
     int64_t bp_hi = BOBCAT_LOG_ZERO;
     int64_t bp_dis_q8 = 0;
+    bobcat_verify_result_t vr1{};
 
     if (bp_found) {
         ltbl->pack_le64_to_msb(bp_wire_words, spec->n_wire, bp_wire_msb);
@@ -3336,8 +3345,8 @@ bobcat_status_t ldpc_hf_decode_entry(
                         const int64_t m_q8 = static_cast<int64_t>(chan_abs_q8[pcol]);
                         pref_p[r + 1u] = pref_p[r] + (match_ch ? m_q8 : -m_q8);
                     }
-                    __builtin_memset(acc_p, 0, static_cast<size_t>(spec->s_sent) * sizeof(int64_t));
-                    __builtin_memset(odd_st, 0, spec->s_sent);
+                    memset(acc_p, 0, static_cast<size_t>(spec->s_sent) * sizeof(int64_t));
+                    memset(odd_st, 0, spec->s_sent);
                     for (uint32_t r = 0u; r < parent.m; ++r) {
                         const uint32_t e0 = parent.row_offsets[r];
                         const uint32_t e1 = parent.row_offsets[r + 1u];
@@ -3434,7 +3443,7 @@ bobcat_status_t ldpc_hf_decode_entry(
                             if (b_gnp != nullptr && b_llo != nullptr && b_lmid != nullptr && b_ltop != nullptr &&
                                 b_bw != nullptr && b_pdis != nullptr && b_odis != nullptr && b_xp != nullptr &&
                                 b_pdlt != nullptr && b_prot != nullptr) {
-                                __builtin_memset(b_prot, 0, 512u);
+                                memset(b_prot, 0, 512u);
                                 for (uint32_t i = 0u; i < k_eff; ++i) b_prot[pc[i]] = 1u;
                                 const uint32_t m3_cap = (k_eff < 32u) ? k_eff : 32u;
                                 static constexpr int32_t kKeepQ[3] = { 3, 2, 4 };
@@ -3689,10 +3698,7 @@ bobcat_status_t ldpc_hf_decode_entry(
         bp_cand.residual_rank = eff_residual_rank;
 
         bobcat_evidence_t bp_ev{};
-        bp_ev.struct_bytes = static_cast<uint32_t>(sizeof(bp_ev));
-        bp_ev.abi_version  = BOBCAT_ABI_VERSION;
         bp_ev.flags        = base_ev_flags;
-        bp_ev.reserved     = 0u;
         bp_ev.omitted_hi   = bp_omitted_hi;
         bp_ev.reference_lo = eff_ref_lo;
 
@@ -3701,7 +3707,6 @@ bobcat_status_t ldpc_hf_decode_entry(
         if (st != BOBCAT_OK) {
             return st;
         }
-        bobcat_verify_result_t vr1{};
         st = verify::evaluate_candidates(
             *core_tbl, eff_pol, bp_ev, &bp_cand, 1u, { verify_ws, req_vws1 }, &vr1,
             verify::with_rx_widths(verify::make_ldpc_hf_cell_tag(*p), *rx),
@@ -3712,7 +3717,7 @@ bobcat_status_t ldpc_hf_decode_entry(
 
         if (vr1.accepted == 1u && vr1.winner == 0u) {
             const uint32_t corr = count_wire_differences(bp_wire_words, llrs_q8, spec->n_wire);
-            bobcat_result_t staged_rep{};
+            bobcat_soft_result_t staged_rep{};
             staged_rep.verify        = vr1;
             staged_rep.best_metric   = bp_dis_q8;
             staged_rep.second_metric = INT64_MAX;
@@ -3725,9 +3730,14 @@ bobcat_status_t ldpc_hf_decode_entry(
             const uint32_t gen  = (bp_iters_run << 8u) | 1u;
             VerifiedTicket ticket{};
             if (!VerifiedTicket::issue(&ticket, bp_user_msb, u_bytes, ptag, gen, vr1)) {
-                return BOBCAT_ERR_REJECTED_UNVERIFIED;
+                return fail_ldpc_soft_diag(
+                    workspace, BOBCAT_ERR_REJECTED_UNVERIFIED, &vr1, bp_dis_q8, INT64_MAX, bp_iters_run, 1u);
             }
-            return ticket.commit_soft(data, bp_user_msb, u_bytes, ptag, gen, staged_rep, report);
+            st = ticket.commit_soft(data, bp_user_msb, u_bytes, ptag, gen, staged_rep, report);
+            if (st == BOBCAT_OK) {
+                clear_workspace_diag(workspace);
+            }
+            return st;
         }
     }
 
@@ -3743,10 +3753,7 @@ bobcat_status_t ldpc_hf_decode_entry(
             fail_cand.residual_rank = 0u;
 
             bobcat_evidence_t fail_ev{};
-            fail_ev.struct_bytes = static_cast<uint32_t>(sizeof(fail_ev));
-            fail_ev.abi_version  = BOBCAT_ABI_VERSION;
             fail_ev.flags        = base_ev_flags;
-            fail_ev.reserved     = 0u;
             fail_ev.omitted_hi   = (eff_pol.tail_mode == BOBCAT_TAIL_ANALYTIC)
                 ? (orig_common_hi + unused_zero_dis * int64_t{256})
                 : BOBCAT_LOG_ZERO;
@@ -3765,9 +3772,11 @@ bobcat_status_t ldpc_hf_decode_entry(
             if (st != BOBCAT_OK) {
                 return st;
             }
-            return BOBCAT_ERR_UNCORRECTABLE;
+            return fail_ldpc_soft_diag(
+                workspace, BOBCAT_ERR_UNCORRECTABLE, &vr_fail, INT64_MAX, INT64_MAX, bp_iters_run, 0u);
         }
-        return BOBCAT_ERR_REJECTED_UNVERIFIED;
+        return fail_ldpc_soft_diag(
+            workspace, BOBCAT_ERR_REJECTED_UNVERIFIED, &vr1, bp_dis_q8, INT64_MAX, bp_iters_run, 1u);
     }
 
     // -------------------------------------------------------------------------
@@ -3809,7 +3818,7 @@ bobcat_status_t ldpc_hf_decode_entry(
         return BOBCAT_ERR_WORKSPACE_TOO_SMALL;
     }
 
-    __builtin_memset(rows_4w, 0, static_cast<size_t>(k_rows) * 32u);
+    memset(rows_4w, 0, static_cast<size_t>(k_rows) * 32u);
     if (fold_crc) {
         const uint64_t *fg = get_ft8_folded_gen_rows();
         for (uint32_t r = 0u; r < 77u; ++r) {
@@ -3823,6 +3832,8 @@ bobcat_status_t ldpc_hf_decode_entry(
                 rows_4w[4u * r + l] = parent.dense_gen_rows[r * parent_words + l];
             }
         }
+    } else if (const uint64_t *ra4 = get_ra_osd_gen_rows_4w(spec->parent_id); ra4 != nullptr) {
+        memcpy(rows_4w, ra4, static_cast<size_t>(k_rows) * 32u);
     } else {
         // IDs 9, 10, 11, 17: Build systematic RA generator via 64x64 bit-matrix transpose
         uint64_t col_m0[256] = { 0ULL };
@@ -4226,10 +4237,7 @@ bobcat_status_t ldpc_hf_decode_entry(
         fail_cand.residual_rank = 0u;
 
         bobcat_evidence_t fail_ev{};
-        fail_ev.struct_bytes = static_cast<uint32_t>(sizeof(fail_ev));
-        fail_ev.abi_version  = BOBCAT_ABI_VERSION;
         fail_ev.flags        = base_ev_flags | (is_complete ? static_cast<uint32_t>(BOBCAT_V_COMPLETE) : 0u);
-        fail_ev.reserved     = 0u;
         fail_ev.omitted_hi   = (eff_pol.tail_mode == BOBCAT_TAIL_ANALYTIC) ? osd_omitted_hi : BOBCAT_LOG_ZERO;
         fail_ev.reference_lo = eff_ref_lo;
 
@@ -4246,7 +4254,9 @@ bobcat_status_t ldpc_hf_decode_entry(
         if (st != BOBCAT_OK) {
             return st;
         }
-        return BOBCAT_ERR_UNCORRECTABLE;
+        return fail_ldpc_soft_diag(
+            workspace, BOBCAT_ERR_UNCORRECTABLE, &vr_fail, INT64_MAX, INT64_MAX,
+            bp_iters_run, (bp_found ? 1u : 0u) + osd_trials);
     }
 
     // Exact score_template_q8 + independent untouched re-encode verification for each shortlist entry
@@ -4289,7 +4299,7 @@ bobcat_status_t ldpc_hf_decode_entry(
         for (uint32_t i = 0u; i < hs.len; ++i) {
             uint64_t u_le[2] = { 0ULL, 0ULL };
             uint64_t u_src[2] = { 0ULL, 0ULL };
-            __builtin_memcpy(u_src, shortlist[i].user_msb, u_bytes);
+            memcpy(u_src, shortlist[i].user_msb, u_bytes);
             ltbl->pack_le64_to_msb(u_src, parent.k, reinterpret_cast<uint8_t *>(u_le));
             if (((u_le[0] ^ shortlist[i].cw_4w[0]) & sys_m0) != 0ULL ||
                 ((u_le[1] ^ shortlist[i].cw_4w[1]) & sys_m1) != 0ULL) {
@@ -4332,7 +4342,7 @@ bobcat_status_t ldpc_hf_decode_entry(
         if (fr_lut == nullptr) {
             return BOBCAT_ERR_WORKSPACE_TOO_SMALL;
         }
-        __builtin_memset(fr_lut, 0, static_cast<size_t>(num_nibs) * 16u * 32u);
+        memset(fr_lut, 0, static_cast<size_t>(num_nibs) * 16u * 32u);
         for (uint32_t g = 0u; g < num_nibs; ++g) {
             uint64_t *lt = fr_lut + static_cast<size_t>(g) * 64u;
             for (uint32_t bit = 0u; bit < 4u; ++bit) {
@@ -4760,8 +4770,8 @@ bobcat_status_t ldpc_hf_decode_entry(
                             }
 
                             // Sort I_1 rows ascending by raw chan_abs_q8 so 0..m4_cap-1 are the 36 weakest channel pivots of I_1!
-                            __builtin_memcpy(r4_i1_sorted, use_r4, static_cast<size_t>(use_k) * 32u);
-                            __builtin_memcpy(piv_i1_sorted, use_piv, static_cast<size_t>(use_k) * sizeof(uint16_t));
+                            memcpy(r4_i1_sorted, use_r4, static_cast<size_t>(use_k) * 32u);
+                            memcpy(piv_i1_sorted, use_piv, static_cast<size_t>(use_k) * sizeof(uint16_t));
                             for (uint32_t i = 1u; i < use_k; ++i) {
                                 const uint16_t pc_k = piv_i1_sorted[i];
                                 const uint16_t cm_k = chan_abs_q8[pc_k];
@@ -4945,16 +4955,16 @@ bobcat_status_t ldpc_hf_decode_entry(
                                 piv_mask_all != nullptr && str3_mask_all != nullptr && str4_mask_all != nullptr && str5_mask_all != nullptr && str6_mask_all != nullptr && m6_cap_bm != nullptr &&
                                 prot_union != nullptr && eff_bm_abs != nullptr && rem_bm_par != nullptr && m4_cap_bm != nullptr && m5_cap_bm != nullptr && bm_pdelta != nullptr &&
                                 guide_hard != nullptr && guide_abs != nullptr) {
-                                __builtin_memset(in_bm_all, 0, kMaxBases * 512u);
-                                __builtin_memset(piv_mask_all, 0, kMaxBases * 4u * sizeof(uint64_t));
-                                __builtin_memset(str3_mask_all, 0, kMaxBases * 4u * sizeof(uint64_t));
-                                __builtin_memset(str4_mask_all, 0, kMaxBases * 4u * sizeof(uint64_t));
-                                __builtin_memset(str5_mask_all, 0, kMaxBases * 4u * sizeof(uint64_t));
-                                __builtin_memset(str6_mask_all, 0, kMaxBases * 4u * sizeof(uint64_t));
+                                memset(in_bm_all, 0, kMaxBases * 512u);
+                                memset(piv_mask_all, 0, kMaxBases * 4u * sizeof(uint64_t));
+                                memset(str3_mask_all, 0, kMaxBases * 4u * sizeof(uint64_t));
+                                memset(str4_mask_all, 0, kMaxBases * 4u * sizeof(uint64_t));
+                                memset(str5_mask_all, 0, kMaxBases * 4u * sizeof(uint64_t));
+                                memset(str6_mask_all, 0, kMaxBases * 4u * sizeof(uint64_t));
                                 m4_cap_bm[0] = m4_cap;
                                 m5_cap_bm[0] = i1_m5_used;
                                 m6_cap_bm[0] = 0u;
-                                if (use_k <= 128u) __builtin_memcpy(r4_all, use_r4, static_cast<size_t>(use_k) * 32u);
+                                if (use_k <= 128u) memcpy(r4_all, use_r4, static_cast<size_t>(use_k) * 32u);
                                 for (uint32_t i = 0u; i < use_k; ++i) {
                                     const uint16_t pc = use_piv[i];
                                     piv_all[i] = pc;
@@ -5025,7 +5035,7 @@ bobcat_status_t ldpc_hf_decode_entry(
                                         ord_bm[pos] = c_val;
                                     }
 
-                                    __builtin_memcpy(r4_bm, use_r4, static_cast<size_t>(use_k) * 32u);
+                                    memcpy(r4_bm, use_r4, static_cast<size_t>(use_k) * 32u);
                                     const uint32_t km_eff = ltbl->gauss_jordan_rref_256(
                                         use_k, n_cols, ord_bm, r4_bm, piv_cur, npiv_bm);
                                     if (km_eff != use_k) break;
@@ -5065,7 +5075,7 @@ bobcat_status_t ldpc_hf_decode_entry(
                                     m4_cap_bm[m_new] = cur_m4_cap;
                                     m5_cap_bm[m_new] = cur_m5_cap;
                                     m6_cap_bm[m_new] = 0u;
-                                    if (use_k <= 128u) __builtin_memcpy(r4_all + m_new * 128u * 4u, r4_bm, static_cast<size_t>(use_k) * 32u);
+                                    if (use_k <= 128u) memcpy(r4_all + m_new * 128u * 4u, r4_bm, static_cast<size_t>(use_k) * 32u);
                                     uint64_t *cur_pm  = piv_mask_all  + m_new * 4u;
                                     uint64_t *cur_s3m = str3_mask_all + m_new * 4u;
                                     uint64_t *cur_s4m = str4_mask_all + m_new * 4u;
@@ -5172,10 +5182,10 @@ bobcat_status_t ldpc_hf_decode_entry(
                                                     const uint64_t *pm_str5 = str5_mask_all + pm * 4u;
                                                     const uint64_t *pm_str6 = str6_mask_all + pm * 4u;
                                                     const uint32_t wt_p = static_cast<uint32_t>(
-                                                        __builtin_popcountll(diff_c[0] & pm_piv[0]) +
-                                                        __builtin_popcountll(diff_c[1] & pm_piv[1]) +
-                                                        __builtin_popcountll(diff_c[2] & pm_piv[2]) +
-                                                        __builtin_popcountll(diff_c[3] & pm_piv[3]));
+                                                        popcount64(diff_c[0] & pm_piv[0]) +
+                                                        popcount64(diff_c[1] & pm_piv[1]) +
+                                                        popcount64(diff_c[2] & pm_piv[2]) +
+                                                        popcount64(diff_c[3] & pm_piv[3]));
                                                     if (wt_p <= 2u ||
                                                         (wt_p == 3u && ((diff_c[0] & pm_str3[0]) | (diff_c[1] & pm_str3[1]) |
                                                                         (diff_c[2] & pm_str3[2]) | (diff_c[3] & pm_str3[3])) == 0ULL) ||
@@ -5326,7 +5336,7 @@ bobcat_status_t ldpc_hf_decode_entry(
                                         break;
                                     }
 
-                                    __builtin_memset(prot_union, 0, 512u);
+                                    memset(prot_union, 0, 512u);
                                     for (uint32_t c = 0u; c < parent.n; ++c) {
                                         uint32_t cnt = 0u;
                                         for (uint32_t pm = 0u; pm < nb; ++pm) {
@@ -5431,7 +5441,7 @@ bobcat_status_t ldpc_hf_decode_entry(
                                         for (uint32_t c = 0u; c < n_cols; ++c) {
                                             if (in_bm_all[bm_i * 512u + c] == 0u) npiv_bm[np_cnt_b++] = static_cast<uint16_t>(c);
                                         }
-                                        __builtin_memcpy(r4_bm, r4_bi, static_cast<size_t>(use_k) * 32u);
+                                        memcpy(r4_bm, r4_bi, static_cast<size_t>(use_k) * 32u);
                                         ltbl->osd_prep_gnp_luts(
                                             r4_bm, use_k, npiv_bm, w_m_np, chan_abs_q8, g_np, lut_lo, lut_mid, lut_top);
                                         int32_t bm_base_piv = 0;
@@ -5610,7 +5620,7 @@ bobcat_status_t ldpc_hf_decode_entry(
                                         }
                                     }
                                     if ((top_win_lo - v_union_hi) >= strict_odds_q16) {
-                                        __builtin_memset(prot_union, 0, 512u);
+                                        memset(prot_union, 0, 512u);
                                         for (uint32_t c = 0u; c < parent.n; ++c) {
                                             uint32_t cnt = 0u;
                                             for (uint32_t pm = 0u; pm < nb_use; ++pm) cnt += in_bm_all[pm * 512u + c];
@@ -5680,10 +5690,7 @@ bobcat_status_t ldpc_hf_decode_entry(
     }
 
     bobcat_evidence_t osd_ev{};
-    osd_ev.struct_bytes = static_cast<uint32_t>(sizeof(osd_ev));
-    osd_ev.abi_version  = BOBCAT_ABI_VERSION;
     osd_ev.flags        = base_ev_flags | (is_complete ? static_cast<uint32_t>(BOBCAT_V_COMPLETE) : 0u);
-    osd_ev.reserved     = 0u;
     osd_ev.omitted_hi   = final_osd_omitted_hi;
     osd_ev.reference_lo = eff_ref_lo;
 
@@ -5701,7 +5708,25 @@ bobcat_status_t ldpc_hf_decode_entry(
         return st;
     }
     if (vr.accepted != 1u || vr.winner >= hs.len) {
-        return BOBCAT_ERR_REJECTED_UNVERIFIED;
+        int64_t d_best = INT64_MAX;
+        int64_t d_sec  = INT64_MAX;
+        for (uint32_t i = 0u; i < hs.len; ++i) {
+            const uint32_t slot = ord_idx[i];
+            if ((shortlist[slot].failed & ~BOBCAT_CHECK_SYNC) == 0u) {
+                if (d_best == INT64_MAX) {
+                    d_best = shortlist[slot].dis_q8;
+                } else if (shortlist[slot].dis_q8 < d_sec) {
+                    d_sec = shortlist[slot].dis_q8;
+                    break;
+                }
+            }
+        }
+        if (d_best == INT64_MAX && hs.len > 0u) {
+            d_best = shortlist[ord_idx[0]].dis_q8;
+        }
+        return fail_ldpc_soft_diag(
+            workspace, BOBCAT_ERR_REJECTED_UNVERIFIED, &vr, d_best, d_sec,
+            bp_iters_run, (bp_found ? 1u : 0u) + osd_trials);
     }
 
     const uint32_t win_slot = ord_idx[vr.winner];
@@ -5749,7 +5774,7 @@ bobcat_status_t ldpc_hf_decode_entry(
         }
     }
 
-    bobcat_result_t staged_rep{};
+    bobcat_soft_result_t staged_rep{};
     staged_rep.verify        = vr;
     staged_rep.best_metric   = win.dis_q8;
     staged_rep.second_metric = second_dis;
@@ -5764,9 +5789,15 @@ bobcat_status_t ldpc_hf_decode_entry(
     const uint32_t gen  = (bp_iters_run << 16u) | (osd_trials & 0xFFFFu);
     VerifiedTicket ticket{};
     if (!VerifiedTicket::issue(&ticket, win.user_msb, u_bytes, ptag, gen, vr)) {
-        return BOBCAT_ERR_REJECTED_UNVERIFIED;
+        return fail_ldpc_soft_diag(
+            workspace, BOBCAT_ERR_REJECTED_UNVERIFIED, &vr, win.dis_q8, second_dis,
+            bp_iters_run, (bp_found ? 1u : 0u) + osd_trials);
     }
-    return ticket.commit_soft(data, win.user_msb, u_bytes, ptag, gen, staged_rep, report);
+    st = ticket.commit_soft(data, win.user_msb, u_bytes, ptag, gen, staged_rep, report);
+    if (st == BOBCAT_OK) {
+        clear_workspace_diag(workspace);
+    }
+    return st;
 }
 
 } // namespace bobcat::ldpc

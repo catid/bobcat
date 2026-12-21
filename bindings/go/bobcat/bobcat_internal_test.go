@@ -84,8 +84,8 @@ func TestAlignedStorageAndZeroAllocHotPath(t *testing.T) {
 		t.Fatalf("expected 0 Go allocs/run for GolayShortDecodeSoft, got %v", allocs)
 	}
 
-	// 2. RS(26,9) hard decode: 0 Go allocations/run
-	rsP := Rs1bParams{N: 26, K: 9, Polynomial: 0x11D, FCR: 0, Prim: 1, Basis: BasisPoly}
+	// 2. RS(26,9) hard decode + Plan encode/decode/decodeSoftOne: 0 Go allocations/run
+	rsP := Rs1bParams{N: 26, K: 9, Polynomial: 0x11D, FCR: 0, Prim: 1, Basis: BasisPoly, SoftMode: RsGrayChase2}
 	rsWS, err := Rs1bWorkspaceBytes(rsP, 1)
 	if err != nil {
 		t.Fatal(err)
@@ -99,8 +99,7 @@ func TestAlignedStorageAndZeroAllocHotPath(t *testing.T) {
 		t.Fatal(err)
 	}
 	rsOut := make([]byte, 26)
-	rsReps := make([]Result, 1)
-	// Warm up one call so lazy C staging buffer inside Workspace is initialized before steady-state measurement.
+	rsReps := make([]HardResult, 1)
 	if err := ctx.Rs1bDecode(rsP, 1, rsCW, nil, ws, rsOut, rsReps); err != nil {
 		t.Fatal(err)
 	}
@@ -110,6 +109,37 @@ func TestAlignedStorageAndZeroAllocHotPath(t *testing.T) {
 		}
 	}); allocs != 0 {
 		t.Fatalf("expected 0 Go allocs/run for Rs1bDecode, got %v", allocs)
+	}
+
+	rsPlan, err := ctx.NewPlanRs1b(rsP, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rsPlan.Close()
+	if err := ws.Ensure(rsPlan.Geometry().WorkspaceBytes); err != nil {
+		t.Fatal(err)
+	}
+	rsLLR1 := make([]int16, 26*8)
+	for i := range rsLLR1 {
+		if ((rsCW[i>>3] >> uint(7-(i&7))) & 1) == 0 {
+			rsLLR1[i] = 4096
+		} else {
+			rsLLR1[i] = -4096
+		}
+	}
+	rsRx1 := Rx{Policy: pol, Data: LLRInt16(rsLLR1)}
+	if allocs := testing.AllocsPerRun(50, func() {
+		if err := rsPlan.Encode(rsMsg, ws, rsCW); err != nil {
+			panic(err)
+		}
+		if err := rsPlan.Decode(rsCW, nil, ws, rsOut, rsReps); err != nil {
+			panic(err)
+		}
+		if _, err := rsPlan.DecodeSoftOne(rsRx1, nil, ws, rsOut); err != nil {
+			panic(err)
+		}
+	}); allocs != 0 {
+		t.Fatalf("expected 0 Go allocs/run for Plan Encode/Decode/DecodeSoftOne, got %v", allocs)
 	}
 
 	rsSoftP := Rs1bParams{N: 26, K: 9, Polynomial: 0x11D, FCR: 0, Prim: 1, Basis: BasisPoly, SoftMode: RsGmdChase}
@@ -141,7 +171,7 @@ func TestAlignedStorageAndZeroAllocHotPath(t *testing.T) {
 	rsPol64.Looks = 64
 	rsRx64 := Rx{Policy: rsPol64, Data: LLRInt16(rsLLR64)}
 	rsOut64 := make([]byte, 64*26)
-	rsReps64 := make([]Result, 64)
+	rsReps64 := make([]SoftResult, 64)
 	if allocs := testing.AllocsPerRun(20, func() {
 		if err := ctx.Rs1bDecodeSoft(rsSoftP, rsRx64, 64, nil, ws, rsOut64, rsReps64); err != nil {
 			panic(err)
@@ -151,7 +181,7 @@ func TestAlignedStorageAndZeroAllocHotPath(t *testing.T) {
 	}
 
 	// 3. eBCH(128,64) OSD-2 decode: 0 Go allocations/run
-	op := OsdParams{Profile: OsdEBCH128, Order: 2, N: 128, K: 64}
+	op := OsdParams{Profile: OsdEBCH128, Order: 2, Flags: OsdFlagDminTail}
 	oWS, err := OsdWorkspaceBytes(op)
 	if err != nil {
 		t.Fatal(err)
@@ -172,8 +202,12 @@ func TestAlignedStorageAndZeroAllocHotPath(t *testing.T) {
 			oLLR[i] = -2560
 		}
 	}
+	oRef := make([]int16, 32)
+	for i := range oRef {
+		oRef[i] = 2560
+	}
 	oOut := make([]byte, 8)
-	oRx := Rx{Policy: pol, Data: LLRInt16(oLLR)}
+	oRx := Rx{Policy: pol, Data: LLRInt16(oLLR), Reference: LLRInt16(oRef)}
 	if allocs := testing.AllocsPerRun(20, func() {
 		if _, err := ctx.OsdDecode(op, oRx, ws, oOut); err != nil {
 			panic(err)
@@ -301,7 +335,8 @@ func TestAlignedStorageAndZeroAllocHotPath(t *testing.T) {
 	frm8 := make([]int8, 48)
 	msk8 := make([]byte, 48)
 	fin8 := make([]int8, 48)
-	qrEncP := QrHeaderParams{Profile: QrFormat, Copies: 2}
+	qrEncP := GolayShortParams{Profile: ShortQrFormat, Algorithm: ShortML, Copies: 2}
+	qrEncIn := []byte{5 << 3}
 	qrEncOut := make([]byte, 4)
 	rfidPay := []byte{0x80, 0x00, 0x00}
 	rfidEncOut := make([]byte, 3)
@@ -332,7 +367,7 @@ func TestAlignedStorageAndZeroAllocHotPath(t *testing.T) {
 		if err := ctx.LlrFinalizeInt8(acc16, fin8); err != nil {
 			panic(err)
 		}
-		if err := ctx.QrHeaderEncode(qrEncP, 5, ws, qrEncOut); err != nil {
+		if err := ctx.GolayShortEncode(qrEncP, qrEncIn, ws, qrEncOut); err != nil {
 			panic(err)
 		}
 		if err := ctx.RfidEncode(rfidQP, rfidPay, ws, rfidEncOut); err != nil {
@@ -356,8 +391,11 @@ func TestAlignedStorageAndZeroAllocHotPath(t *testing.T) {
 		if _, err := ctx.GolayShortDecodeSoft(gp, gRejRx1, ws, gOut); err != ErrRejectedUnverified {
 			panic(err)
 		}
+		if _, err := ws.SoftDiag(); err != nil {
+			panic(err)
+		}
 	}); allocs != 0 {
-		t.Fatalf("expected 0 Go allocs/run for new optical/encoder hot paths, got %v", allocs)
+		t.Fatalf("expected 0 Go allocs/run for optical/encoder/SoftDiag hot paths, got %v", allocs)
 	}
 	nativeAfter := nativeAllocCountForTest()
 	if nativeAfter != nativeBefore {

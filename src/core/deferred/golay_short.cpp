@@ -1,5 +1,5 @@
 /*
- * Bobcat (BOBCAT_1.0) — Public C99 functions 18–21 (bobcat_golay_short_*)
+ * Bobcat (BOBCAT_1.0) — Public C99 functions (bobcat_golay_short_* & bobcat_short_decode_batch)
  * Copyright (c) 2026 Christopher A. Taylor.  All rights reserved.
  * SPDX-License-Identifier: BSD-3-Clause
  */
@@ -28,7 +28,7 @@ bobcat_status_t bobcat_golay_short_decode(
     bobcat_ro_t received,
     bobcat_rw_t workspace,
     bobcat_rw_t data,
-    bobcat_result_t *report) {
+    bobcat_hard_result_t *report) {
     return bobcat::golay::golay_short_decode_entry(ctx, p, received, workspace, data, report);
 }
 
@@ -38,7 +38,7 @@ bobcat_status_t bobcat_golay_short_decode_soft(
     const bobcat_rx_t *rx,
     bobcat_rw_t workspace,
     bobcat_rw_t data,
-    bobcat_result_t *report) {
+    bobcat_soft_result_t *report) {
     return bobcat::golay::golay_short_decode_soft_entry(ctx, p, rx, workspace, data, report);
 }
 

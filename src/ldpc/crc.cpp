@@ -4,6 +4,8 @@
  * SPDX-License-Identifier: BSD-3-Clause
  */
 
+#include "core/checked.hpp"
+#include <string.h>
 #include "ldpc/internal.hpp"
 
 namespace bobcat::ldpc {
@@ -251,11 +253,11 @@ void build_systematic_with_outer_msb(
     const uint8_t *user_msb,
     uint8_t *out_sys_msb) noexcept {
     const size_t sys_bytes = (static_cast<size_t>(spec.s_sent) + 7u) >> 3u;
-    __builtin_memset(out_sys_msb, 0, sys_bytes);
+    memset(out_sys_msb, 0, sys_bytes);
 
     const size_t full_u_bytes = static_cast<size_t>(spec.u_bits >> 3u);
     if (full_u_bytes > 0u) {
-        __builtin_memcpy(out_sys_msb, user_msb, full_u_bytes);
+        memcpy(out_sys_msb, user_msb, full_u_bytes);
     }
     const uint32_t rem_u_bits = spec.u_bits & 7u;
     if (rem_u_bits != 0u) {
@@ -306,7 +308,7 @@ bool extract_and_verify_outer(
     const uint64_t *cw_words,
     uint8_t *out_user_msb) noexcept {
     const size_t u_bytes = (static_cast<size_t>(spec.u_bits) + 7u) >> 3u;
-    __builtin_memset(out_user_msb, 0, u_bytes);
+    memset(out_user_msb, 0, u_bytes);
 
     if (spec.graph_id == BOBCAT_LDPC_MSK80) {
         const uint8_t *colorder = get_msk80_colorder();
@@ -319,7 +321,7 @@ bool extract_and_verify_outer(
         if (sys10[9] != expected) {
             return false;
         }
-        __builtin_memcpy(out_user_msb, sys10, 9u);
+        memcpy(out_user_msb, sys10, 9u);
         return true;
     }
 

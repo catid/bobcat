@@ -1,6 +1,6 @@
 # Bobcat (`BOBCAT_1.0`) — Certified Benchmarks & Verification Evidence
 
-*Overview: [`README.md`](README.md) · Math Overview: [`math.md`](math.md) · Full Derivations: [`math_details.md`](math_details.md) · ARMv8.0-A Notes: [`code_math.md`](code_math.md) · Lean 4 Proofs (`64 / 64`): [`proofs/bobcat_bounds/README.md`](proofs/bobcat_bounds/README.md)*
+*Overview: [`README.md`](README.md) · Math Overview: [`math.md`](math.md) · Full Derivations: [`math_details.md`](math_details.md) · SIMD & Kernel Notes: [`code_math.md`](code_math.md) · Lean 4 Proofs (`64 / 64`): [`proofs/bobcat_bounds/README.md`](proofs/bobcat_bounds/README.md)*
 
 All numbers and embedded charts in Sections 1–4 are computed directly from the certified **AMD Ryzen Threadripper 9980X** (`Zen 5`, `AVX512_GFNI`, `5.025 GHz` settled single-core clock with `0.20%` spread and `0` core migrations, `0` hot-path heap allocations, `BOBCAT_TEST_HOOKS=OFF`, `PGO=OFF`; timed single-core runs pinned to `CPU 16`) verification bundle in `results/` (`latency.csv`, `quality.csv`, `alarms.csv`, `isa_scaling.csv`, `golden.csv`, built from `98ad90ce488b`). Section 5 reports the 20-workload out-of-tree open-source competitor shootout (`results/oss_competitors.csv`, `c8f1606de4b0`, `AVX512_GFNI`). All `33 / 33` latency cells, `20 / 20` quality pairs, `18 / 18` H₀ null-noise suites (`0 / 150,994,944` false accepts), and `84 / 84` cross-ISA golden rows pass `scripts/verify_perf_gates.py`.
 
@@ -52,7 +52,7 @@ Every Bobcat soft-decision `A_*` call below measures the **full end-to-end verif
 
 ## 2. AWGN Soft-Decision Coding Gains (`quality.csv`)
 
-This suite evaluates **`19` verified public-API decoder comparisons plus `1` ungated search-only inner-kernel comparison** (`P_golay_m17_search`, which invokes the raw Turyn search and runner-up kernels directly without `bobcat_verify`) against matched hard-decision or `25`-sweep belief-propagation baselines across seeded coherent AWGN frames (`release_v2`, `N = 4,500` frames per SNR step, `514` rows; `P_adsb_df17` supplies a known `24`-bit address and confirmed-track flag in the offline evaluation fixture). Sensitivity gains at `FER = 0.01` subtract unrounded `log10(FER)` crossings after isotonic PAVA monotonicity smoothing (`bench/scripts/plot_bobcat_benchmarks.py`).
+This suite evaluates **`19` verified public-API decoder comparisons plus `1` ungated search-only inner-kernel comparison** (`P_golay_m17_search`, which invokes the raw Turyn search and runner-up kernels directly without `bobcat_verify`) against matched hard-decision or `25`-sweep belief-propagation baselines across seeded coherent AWGN frames (`release_v2`, `N = 4,500` frames per SNR step, `514` rows; `P_adsb_df17` supplies a known `24`-bit address and confirmed-track flag in the offline evaluation fixture). Sensitivity gains at `FER = 0.01` subtract **unrounded** `log10(FER)` crossings after isotonic PAVA monotonicity smoothing (`bench/scripts/plot_bobcat_benchmarks.py`) before rounding each column independently to `0.01 dB`, so `Baseline - Bobcat` in the rounded columns may differ by `±0.01 dB` from the unrounded `Sensitivity Gain` column (for example, `12.53 - 7.36 = 5.17` vs `+5.16 dB`, `7.95 - 4.60 = 3.35` vs `+3.34 dB`, and `4.28 - 3.13 = 1.15` vs `+1.14 dB`).
 
 ![Bobcat Verified AWGN Coding Gains](docs/charts/bobcat_coding_gains.png)
 
@@ -85,7 +85,7 @@ This suite evaluates **`19` verified public-API decoder comparisons plus `1` ung
 
 ## 3. Null-Noise ($`H_0`$) False-Acceptance Gate (`alarms.csv`)
 
-Under the declared noise model, independent reference observations, and declared search look budget, `bobcat_verify` enforces $`2^{-\texttt{fa\_bits}}`$ false-accept ceilings. Pure random noise (`0` data signal across **`150,994,944`** independent attempts in `18` canonical suites via `bench_bobcat --certify-h0`, which restores initial CPU affinity across up to `16` workers with deterministic chunked SHA-256 input and decision provenance) was fed into all 12 decoder families: `95,944,704` zero-mean reference exposures (`40,894,464` across the 13 single-law suites — `gaussian_q8_null`, `impulsive_5pct_12x_null`, and `3,145,728` `dc_biased_data_unbiased_ref_null` trials adding `+256` Q8 DC bias to data LLRs alongside unbiased zero-mean references — plus `55,050,240` even-indexed zero-mean trials in the 5 mixed suites) and `55,050,240` post-trigger constant-reference exposures on odd-indexed trials (`29,884,416` odd HF trials with `+2800` Q8 post-sync references and `25,165,824` odd known-address, confirmed-track ADS-B fixture trials with `+3200` Q8 preamble-trigger references). All `18` suites recorded **`0`** false packet accepts and **`0`** unverified commits, and the dedicated `H0_vara_ack` suite recorded **`0`** false ACKs across `3,145,728` attempts (`ack_accepts = 0` across all rows).
+Under conditional joint sign independence, independent reference observations, and declared search look budget, `bobcat_verify` enforces $`2^{-\texttt{fa\_bits}}`$ false-accept ceilings. Pure random noise (`0` data signal across **`150,994,944`** independent attempts in `18` canonical suites via `bench_bobcat --certify-h0`, which restores initial CPU affinity across up to `16` workers with deterministic chunked SHA-256 input and decision provenance) was fed into all decoder families: `95,944,704` zero-mean reference exposures (`40,894,464` across the 13 single-law suites — `gaussian_q8_null`, `impulsive_5pct_12x_null`, and `3,145,728` `dc_biased_data_unbiased_ref_null` trials adding `+256` Q8 DC bias to data LLRs alongside unbiased zero-mean references — plus `55,050,240` even-indexed zero-mean trials in the 5 mixed suites) and `55,050,240` post-trigger constant-reference exposures on odd-indexed trials (`29,884,416` odd HF trials with `+2800` Q8 post-sync references and `25,165,824` odd known-address, confirmed-track ADS-B fixture trials with `+3200` Q8 preamble-trigger references). All `18` suites recorded **`0`** false packet accepts and **`0`** unverified commits, and the dedicated `H0_vara_ack` suite recorded **`0`** false ACKs across `3,145,728` attempts (`ack_accepts = 0` across all rows).
 
 | Null-Noise Certification Cell | Law | Trials | Looks | `fa_bits` | `calibration_id` | False Accepts | False ACKs | Unverified |
 | :--- | :--- | ---: | ---: | ---: | :--- | ---: | ---: | ---: |
@@ -119,14 +119,15 @@ In addition to the 18 canonical `alarms.csv` suites above, `test_golay_optical_b
 | `batch_L256_plain` | `gaussian_q3_null` (`width = 8`) | `coset = 0`, `flags = 0` | 3,000,000 | `256` (`256`) | `24` / `6` | `e47025d57ff6b26f` | **0** | **0** |
 | `batch_L256_pol_inv` | `gaussian_q3_null` (`width = 8`) | `0x208104`, `POLARITY_INVARIANT \| ANTIPODAL_HALF_SPACE` | 3,000,000 | `256` (`512`) | `24` / `6` | `c5ef45986053155e` | **0** | **0** |
 
-Single-core pinned `AVX512_GFNI` (`9980X`, status-checked on every call via `taskset -c 16 ./build/test_golay_optical_batch --smoke --bench`; `--bench` also pins itself to one allowed core automatically after `--cert`):
-- **`bobcat_short_decode_batch` (`M17` `Golay(24,12)`, `coset = 0x208104`, `POLARITY_INVARIANT | ANTIPODAL_HALF_SPACE`, `Q3`, `fa_bits = 24`, `odds_bits = 8`, payload & acceptance verified, balanced competing-look partition fold + `bobcat_verify`):** `L = 129` (`258` effective looks) **`138.52 µs`** (`1.074 µs`/look); `L = 256` (`512` effective looks) **`295.64 µs`** (`1.155 µs`/look).
-- **`bobcat_llr_accumulate` & `bobcat_llr_finalize_i8` (per-call `p50` across 8-frame bursts with `12.5%` glare-masked pixels, unsaturated `w = 4` vs saturated `w = 64`, verified element-for-element against the independent scalar oracle):** `N = 3,096` accumulate **`131.4 ns`** unsaturated / **`133.9 ns`** saturated, finalize **`111.4 ns`**; `N = 6,144` accumulate **`240.4 ns`** unsaturated / **`237.9 ns`** saturated, finalize **`177.8 ns`**.
+Single-core pinned `AVX512_GFNI` (`9980X`, status-checked on every call via `taskset -c 16 ./build/test_golay_optical_batch --smoke --bench`):
+- **`bobcat_short_decode_batch` (`M17` `Golay(24,12)`, `coset = 0x208104`, `POLARITY_INVARIANT | ANTIPODAL_HALF_SPACE`, `Q3`, `fa_bits = 24`, `odds_bits = 8`, payload & acceptance verified, single-pass competing-look partition fold + `bobcat_verify`):** `L = 129` (`258` effective looks) **`138.52 µs`** (`1.074 µs`/look); `L = 256` (`512` effective looks) **`295.64 µs`** (`1.155 µs`/look).
+- **`bobcat_llr_accumulate` & `bobcat_llr_finalize_i8` (per-call `p50` across 8-frame bursts with `12.5%` glare-masked pixels, unsaturated `w = 4` vs saturated `w = 64`):** `N = 3,096` accumulate **`131.4 ns`** unsaturated / **`133.9 ns`** saturated, finalize **`111.4 ns`**; `N = 6,144` accumulate **`240.4 ns`** unsaturated / **`237.9 ns`** saturated, finalize **`177.8 ns`**.
+
 ---
 
 ## 4. Multi-Tier Runtime SIMD Scaling & Bit-Exact Parity (`isa_scaling.csv`, `golden.csv`)
 
-Each SIMD backend compiles as an isolated translation unit (`-fno-exceptions -fno-rtti -fno-lto`, `0` baseline SIMD leaks, `0` hot-loop `ZMM` or `ARM64 Q`-register stack spills audited by `scripts/audit_isa.py`, $`\le 12\text{ KiB}`$ stack frames). On **`x86-64`**, across all **`12`** profile fixture sets and **`7`** `x86-64`-exercised selectors (`Auto`, `Scalar`, `SSSE3`, `AVX2`, `AVX2_GFNI`, `AVX512`, `AVX512_GFNI`; `84` rows × `512` cases in `golden.csv`), **`43,008`** `x86-64` golden test cases produced **`0` bit mismatches**, **`0` VTC `stores_on_error`**, and **`0` hot-path allocations** (`1` unique output hash per kernel across all `x86-64` selectors). Separately on **`aarch64`**, `test_cross_isa` verifies bit-exact equivalence across the `ARM64`-supported selectors (`Auto`, `Scalar`, and baseline `ARMv8.0-A NEON`, skipping unsupported `x86-64` selectors).
+Bobcat ships **`7` concrete SIMD backends** (`Scalar`, `SSSE3`, `AVX2`, `AVX2_GFNI`, `AVX512`, `AVX512_GFNI`, and baseline `ARMv8.0-A NEON`) plus the `Auto` runtime selector (`8` `bobcat_isa_t` values total), each compiled as an isolated translation unit (`-fno-exceptions -fno-rtti -fno-lto`, `0` baseline SIMD leaks, `0` hot-loop `ZMM` or `ARM64 Q`-register stack spills audited by `scripts/audit_isa.py`, $`\le 12\text{ KiB}`$ stack frames). On **`x86-64`**, across all **`12`** profile fixture sets and **`7`** `x86-64`-exercised selectors (`Auto`, `Scalar`, `SSSE3`, `AVX2`, `AVX2_GFNI`, `AVX512`, `AVX512_GFNI`; `84` rows × `512` cases in `golden.csv`), **`43,008`** `x86-64` golden test cases produced **`0` bit mismatches**, **`0` VTC `stores_on_error`**, and **`0` hot-path allocations** (`1` unique output hash per kernel across all `x86-64` selectors). Separately on **`aarch64`**, `test_cross_isa` verifies bit-exact equivalence across `Auto`, `Scalar`, and baseline `ARMv8.0-A NEON`.
 
 ![Bobcat Multi-Tier SIMD Scaling and Bit-Exact Parity](docs/charts/bobcat_isa_scaling.png)
 
@@ -169,7 +170,7 @@ To complement the matched internal scalar/float baselines above, `bench/scripts/
 | `rs_qr_44_28_soft` | `bobcat_chase64` | **3.53 µs** (4.00 µs) | `ka9q_decode_rs_char` (`ka9q-fec`, `Scalar`) | 1.98 µs (2.40 µs) | 64-hypothesis soft GMD-Chase + `bobcat_verify` (`+0.71 dB` in §2 AWGN; OSS rows are hard-only `t=8` RS; `0.56×`) |
 | `rs_dm_60_36_hard` | `bobcat` (`B=64`: `40.2 ns`/w) | **330.5 ns** (350.5 ns) | `libcorrect_rs` (`libcorrect`, `AVX2-autovec`) | 4.88 µs (5.62 µs) | **`14.8×`** `B=1` (**`121.3×`** at `B=64` vs `libcorrect_rs`; `17.2×` `B=1` / `141.3×` `B=64` vs `libdmtx`) |
 | `rs_cimbar_155_125_hard` | `bobcat` (`B=64`: `103.3 ns`/w) | **570.9 ns** (600.9 ns) | `libcorrect_rs` (`libcorrect`, `AVX2-autovec`) | 7.28 µs (7.93 µs) | **`12.8×`** `B=1` (**`70.5×`** at `B=64` vs `libcorrect_rs`) |
-| `rs_ccsds_255_223_hard` | `bobcat` (`B=64`: `158.7 ns`/w) | **861.3 ns** (911.4 ns) | `ka9q_decode_rs_ccsds` (`ka9q-fec`, `Scalar`) | 11.85 µs (13.56 µs) | **`13.8×`** `B=1` (**`74.7×`** at `B=64` vs `ka9q_decode_rs_ccsds`) |
+| `rs_ccsds_255_223_hard` | `bobcat` (`B=64`: `158.7 ns`/w) | **861.3 ns** (911.4 ns) | `ka9q_decode_rs_ccsds` (`ka9q-fec`, `Scalar`) | 11.85 µs (13.56 µs) | **`13.8×`** `B=1` (**`74.7×`** at `B=64` vs `ka9q-fec`) |
 | `adsb_df17_112_2err` | `bobcat` | **8.24 µs** (9.20 µs) | `dump1090_crc24_fix2` (`dump1090`, `Scalar-LUT`) | 40.1 ns (90.1 ns) | Full 14-col soft elimination + `F=24` `bobcat_verify` (`+3.22 dB` vs hard-decision CRC-24 in §2 AWGN; timed here against `dump1090` hard 2-bit fix) |
 
 *Architectural scope note:* Every Bobcat soft-decision call above executes full wire re-encoding, `bobcat_verify` Neyman–Pearson $`H_0`$ false-acceptance and Bayesian posterior gating, and staged `VTC` commit, whereas OSS decoders emit raw unverified codeword decisions (`aff3ct` additionally offers a 16-frame inter-frame SIMD batch mode `aff3ct_ldpc_onms_inter_b16` recorded in `results/oss_competitors.csv` at `137.7–433.2 ns`/frame when 16 independent LDPC frames are buffered simultaneously).
@@ -178,7 +179,7 @@ To complement the matched internal scalar/float baselines above, `bench/scripts/
 
 ## 6. Reproducing the Certification Suite
 
-For ARM64 runs, record the host, compiler, CPU affinity, and active selector in a separate output directory so certified grids retain exact provenance. Count a batch of 64 as one timed call and 64 codewords for per-word latency. The [ARMv8.0-A implementation notes](code_math.md) describe the baseline NEON vector transformations.
+For ARM64 runs, record the host, compiler, CPU affinity, and active selector in a separate output directory so certified grids retain exact provenance. Count a batch of 64 as one timed call and 64 codewords for per-word latency. The [SIMD & kernel implementation notes](code_math.md) describe the per-TU x86-64 and baseline ARMv8.0-A NEON vector transformations.
 
 ```bash
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release \
@@ -190,13 +191,10 @@ ctest --test-dir build --output-on-failure
 # Run 12,000,000-decision (3,000,000/cell, 2.31B-look) multi-hypothesis H0 certification & pinned 1-core bench
 ./build/test_golay_optical_batch --cert && taskset -c 16 ./build/test_golay_optical_batch --smoke --bench
 
-# Supply an independently certified, protocol-compatible release_v2 main bundle in results_pinned_main
-# (do NOT copy a legacy 'release' results/ publication snapshot — verify_perf_gates.py rejects mismatched
-#  protocol splits, seed hashes, or input hashes; generate or restore a clean release_v2 main baseline first):
+# Supply an independently certified, protocol-compatible release_v2 main bundle in results_pinned_main:
 # ./build_main/bench/bench_bobcat --full --certify-h0 --cpu 16 --out-dir results_pinned_main
 
 # Run single-core timed benchmarks pinned to CPU 16 + 18-suite (150,994,944-attempt) H0 certification
-# (--certify-h0 restores initial process affinity and runs across up to 16 worker threads)
 ./build/bench/bench_bobcat --full --certify-h0 --cpu 16 --out-dir results
 
 # Enforce non-regression & source invariants against the immutable pinned baseline directory

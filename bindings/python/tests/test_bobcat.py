@@ -65,8 +65,6 @@ def _cell_policy(cell: dict, **overrides: int) -> bobcat.VerifyPolicy:
     kw["llr_scale_q16"] = scale_q16
     if "es_n0_q20" in cell:
         kw["es_n0_q20"] = int(cell["es_n0_q20"])
-    if "sigma2_q20" in cell:
-        kw["sigma2_q20"] = int(cell["sigma2_q20"])
     kw.update(overrides)
     return bobcat.VerifyPolicy(**kw)
 
@@ -103,7 +101,7 @@ def _bits_to_llrs(packed: bytes, n_bits: int, mag: int = 1536, width: int = 16) 
 # ---------------------------------------------------------------------------
 
 
-def test_abi_and_56_symbol_header_parity() -> None:
+def test_abi_and_60_symbol_header_parity() -> None:
     assert bobcat.abi_version() == bobcat.BOBCAT_ABI_VERSION == 0x00010000
     assert bobcat.workspace_alignment() == 64
     assert bobcat.version_string().startswith("1.0.")
@@ -111,7 +109,7 @@ def test_abi_and_56_symbol_header_parity() -> None:
     assert isinstance(det, bobcat.Isa)
     assert len(bobcat.isa_name(det)) > 0
     assert bobcat.status_string(bobcat.Status.OK) == "BOBCAT_OK"
-    assert len(_ffi.SYMBOL_SPECS) == 56
+    assert len(_ffi.SYMBOL_SPECS) == 60
 
     repo_hdr = pathlib.Path(__file__).resolve().parents[3] / "include" / "bobcat" / "bobcat.h"
     if repo_hdr.is_file():
@@ -167,11 +165,13 @@ def test_quantize_and_standalone_verify() -> None:
         pol = bobcat.VerifyPolicy(odds_bits=10, fa_bits=20)
         pol_cp = pol.copy()
         assert pol_cp.odds_bits == 10 and pol_cp.fa_bits == 20
-        assert len(pol.to_bytes()) == 64
+        assert len(pol.to_bytes()) == 40
+        cm = bobcat.ChannelModel(sigma2_q20=524288)
+        assert cm.copy().sigma2_q20 == 524288 and len(cm.to_bytes()) == 4
 
         samples = array.array("h", [4096, -4096, 2048, -2048, 0, 1024, -1024, 512])
-        q16 = ctx.quantize(pol, samples, width=16)
-        q8 = ctx.quantize(pol, samples, width=8)
+        q16 = ctx.quantize(cm, samples, width=16)
+        q8 = ctx.quantize(cm, samples, width=8)
         assert len(q16) == 8 and q16[0] > 0 and q16[1] < 0
         assert len(q8) == 8 and q8[0] > 0 and q8[1] < 0
 
@@ -220,8 +220,9 @@ def test_rs1b_hard_erasure_batch_and_soft_glare() -> None:
         assert isinstance(reps, list) and len(reps) == 3
         for w in range(3):
             assert rec[w * rs.n : w * rs.n + rs.k] == msgs[w * rs.k : (w + 1) * rs.k]
-            assert not reps[w].accepted
-            assert reps[w].corrected >= 6
+            assert isinstance(reps[w], bobcat.HardResult) and not hasattr(reps[w], "accepted")
+            assert reps[w].status == int(bobcat.Status.OK)
+            assert reps[w].erased_used == 4 and reps[w].corrected >= 6
 
         # DataMatrix RS(155, 125) over 0x12D soft bit-erasure glare mode (160 erased glare bits)
         rs_glare = bobcat.Rs1b(
@@ -299,7 +300,8 @@ def test_golay_short_all_profiles(
         cw = codec.encode(msg)
         rec_hard, rep_hard = codec.decode(cw)
         assert rec_hard == msg
-        assert not rep_hard.accepted
+        assert isinstance(rep_hard, bobcat.HardResult) and not hasattr(rep_hard, "accepted")
+        assert rep_hard.status == int(bobcat.Status.OK)
         assert rep_hard.kind == int(bobcat.ConfirmKind.ORIGINAL_VALID)
 
         mag = 64 if llr_width == 8 else 1800
@@ -339,8 +341,10 @@ def test_viterbi_wava_m17_lsf_ccsds_and_mlse() -> None:
         llrs_ccsds = _bits_to_llrs(coded_ccsds, ccsds.coded_bits, mag=1536)
         for pos in (10, 200, 999, 2500):
             llrs_ccsds[pos] = -(llrs_ccsds[pos] // 4)
-        rec_ccsds, rep_ccsds = ccsds.decode_ccsds(llrs_ccsds, policy=pol)
+        rec_ccsds, rep_ccsds = ccsds.decode(llrs_ccsds, policy=pol)
         assert rec_ccsds == msg223 and rep_ccsds.accepted
+        rec_ccsds2, rep_ccsds2 = ccsds.decode_ccsds(llrs_ccsds, policy=pol)
+        assert rec_ccsds2 == msg223 and rep_ccsds2.accepted
 
         # 4. FM0 line-code MLSE (128 data bits -> 256 half-symbol observations)
         mlse = bobcat.Mlse(ctx, bobcat.LineCode.FM0, data_bits=128, m=1, list_size=1, last_level=1, policy=pol)
@@ -399,6 +403,7 @@ def test_zero_tracemalloc_steady_state_hot_paths() -> None:
         rs_pol = _cell_policy(_CELL_RS26_L1)
         ref_holdout = array.array("h", [2048] * 32)
 
+        cm = bobcat.ChannelModel(sigma2_q20=524288)
         samples = array.array("h", [2048, -2048] * 12)
         quant_out = array.array("h", [0] * 24)
 
@@ -436,6 +441,7 @@ def test_zero_tracemalloc_steady_state_hot_paths() -> None:
         rs64_out = bytearray(155 * 64)
         rs64_er = bytearray(b"\x80" + b"\x00" * 154) * 64
         rs64_reps = tuple(bobcat.Result() for _ in range(64))
+        rs64_hreps = tuple(bobcat.HardResult() for _ in range(64))
         rs_er64_codec.encode_into(rs64_msg, ws_rs64, rs64_cw, 64)
         rs64_llrs = _bits_to_llrs(bytes(rs64_cw), 155 * 64 * 8, mag=5632)
 
@@ -501,7 +507,7 @@ def test_zero_tracemalloc_steady_state_hot_paths() -> None:
         ctrl_pol = bobcat.VerifyPolicy(fa_bits=24, odds_bits=20, looks=1)
         vara_pol = bobcat.VerifyPolicy(fa_bits=24, odds_bits=20, looks=40)
         vara_ref = array.array("h", [2048] * 128)
-        rnd_out = bytearray(32)
+        rnd_out = bytearray(28)
         vara_pay = b"\x00" * 6
         rv0_tx = bytearray(19)
         rv1_tx = bytearray(7)
@@ -537,6 +543,8 @@ def test_zero_tracemalloc_steady_state_hot_paths() -> None:
         rfid_out = bytearray(3)
 
         rep = bobcat.Result()
+        hrep = bobcat.HardResult()
+        rs_plan = rs.compile_plan()
         batch_rep = bobcat.ShortBatchResult()
         qr_cw_out = bytearray(qr.codeword_bytes)
         adsb_cw_out = bytearray(14)
@@ -548,17 +556,20 @@ def test_zero_tracemalloc_steady_state_hot_paths() -> None:
         batch4_llrs = array.array("h", list(gol_null_llrs) * 3 + list(gol_llrs))
 
         try:
-            ctx.quantize_into(pol, samples, quant_out, 16)
+            ctx.quantize_into(cm, samples, quant_out, 16)
             ctx.verify_into(pol, ev_bytes, cand_bytes, 1, ws_ver, vr_out)
             rs.encode_into(rs_msg, ws_rs, rs_cw, 1)
-            rs.decode_into(rs_cw, ws_rs, rs_out, rep, 1)
+            rs.decode_into(rs_cw, ws_rs, rs_out, hrep, 1)
             rs.decode_soft_into(rs_llrs, ws_rs, rs_out, rep, 1)
-            rs_er64_codec.decode_into(rs64_cw, ws_rs64, rs64_out, rs64_reps, 64)
+            rs_plan.encode_into(rs_msg, ws_rs, rs_cw)
+            rs_plan.decode_into(rs_cw, ws_rs, rs_out, hrep)
+            rs_plan.decode_soft_into(rs_llrs, ws_rs, rs_out, rep, 16, rs_pol)
+            rs_er64_codec.decode_into(rs64_cw, ws_rs64, rs64_out, rs64_hreps, 64)
             rs.decode_soft_into(rs16_llrs, ws_rs64, rs16_out, rs16_reps, 16, 16, rs_b16_pol)
             rs_er64_codec.decode_soft_into(rs64_llrs, ws_rs64, rs64_out, rs64_reps, 64, 16, rs_b64_pol, rs64_er)
             qr.decode_soft_into(qr_llrs, ws_qr, qr_out, rep)
             gol.encode_into(gol_msg, ws_gol, gol_cw)
-            gol.decode_into(gol_cw, ws_gol, gol_out, rep)
+            gol.decode_into(gol_cw, ws_gol, gol_out, hrep)
             gol.decode_soft_into(gol_llrs, ws_gol, gol_out, rep, 16, pol, ref_holdout, 16)
             _ = gol.try_decode_soft_into(gol_null_llrs, ws_gol, gol_out, rep)
             wav.encode_into(wav_msg, ws_wav, wav_cw)
@@ -588,17 +599,20 @@ def test_zero_tracemalloc_steady_state_hot_paths() -> None:
             for _ in range(16):
                 tracemalloc.start()
                 try:
-                    ctx.quantize_into(pol, samples, quant_out, 16)
+                    ctx.quantize_into(cm, samples, quant_out, 16)
                     ctx.verify_into(pol, ev_bytes, cand_bytes, 1, ws_ver, vr_out)
                     rs.encode_into(rs_msg, ws_rs, rs_cw, 1)
-                    rs.decode_into(rs_cw, ws_rs, rs_out, rep, 1)
+                    rs.decode_into(rs_cw, ws_rs, rs_out, hrep, 1)
                     rs.decode_soft_into(rs_llrs, ws_rs, rs_out, rep, 1)
-                    rs_er64_codec.decode_into(rs64_cw, ws_rs64, rs64_out, rs64_reps, 64)
+                    rs_plan.encode_into(rs_msg, ws_rs, rs_cw)
+                    rs_plan.decode_into(rs_cw, ws_rs, rs_out, hrep)
+                    rs_plan.decode_soft_into(rs_llrs, ws_rs, rs_out, rep, 16, rs_pol)
+                    rs_er64_codec.decode_into(rs64_cw, ws_rs64, rs64_out, rs64_hreps, 64)
                     rs.decode_soft_into(rs16_llrs, ws_rs64, rs16_out, rs16_reps, 16, 16, rs_b16_pol)
                     rs_er64_codec.decode_soft_into(rs64_llrs, ws_rs64, rs64_out, rs64_reps, 64, 16, rs_b64_pol, rs64_er)
                     qr.decode_soft_into(qr_llrs, ws_qr, qr_out, rep)
                     gol.encode_into(gol_msg, ws_gol, gol_cw)
-                    gol.decode_into(gol_cw, ws_gol, gol_out, rep)
+                    gol.decode_into(gol_cw, ws_gol, gol_out, hrep)
                     gol.decode_soft_into(gol_llrs, ws_gol, gol_out, rep, 16, pol, ref_holdout, 16)
                     _ = gol.try_decode_soft_into(gol_null_llrs, ws_gol, gol_out, rep)
                     wav.encode_into(wav_msg, ws_wav, wav_cw)
@@ -636,6 +650,7 @@ def test_zero_tracemalloc_steady_state_hot_paths() -> None:
                 ba.append(0)
                 del ba[orig:]
         finally:
+            rs_plan.close()
             ctx_exp.close()
             st_vara.close()
             ws_vara.close()
@@ -660,20 +675,21 @@ def test_negative_validation_and_vtc_sentinel_preservation() -> None:
         gol = bobcat.GolayShort(ctx, bobcat.ShortProfile.M17, bobcat.ShortAlgorithm.ML, policy=pol)
         ws = gol.new_workspace()
         rep = bobcat.Result()
+        hrep = bobcat.HardResult()
 
         try:
             sentinel = bytearray(b"\xA5\x5A")
             with pytest.raises(bobcat.BobcatInvalidArgError):
-                gol.decode_into(b"\x00\x00", ws, sentinel, rep)
+                gol.decode_into(b"\x00\x00", ws, sentinel, hrep)
             assert sentinel == b"\xA5\x5A"
             sentinel.append(0xFF)
             sentinel.pop()
 
             with pytest.raises(bobcat.BobcatInvalidArgError):
-                gol.decode_into(b"\x00\x00\x00", ws, bytearray(1), rep)
+                gol.decode_into(b"\x00\x00\x00", ws, bytearray(1), hrep)
 
             with pytest.raises(bobcat.BobcatUncorrectableError):
-                gol.decode_into(b"\xF0\x00\x00", ws, sentinel, rep)
+                gol.decode_into(b"\xF0\x00\x00", ws, sentinel, hrep)
             assert sentinel == b"\xA5\x5A"
 
             zero_llrs = array.array("h", [0] * 24)
@@ -911,7 +927,7 @@ def test_m3_hooks_and_adsb_experimental_gate() -> None:
             ctrl_llrs[71] = -(ctrl_llrs[71] // 2)
             vara_ref = array.array("h", [2048] * 128)
             ctrl_pol = bobcat.VerifyPolicy(fa_bits=24, odds_bits=20, looks=1)
-            rnd_out = bytearray(32)
+            rnd_out = bytearray(28)
             ctrl_rep = bobcat.Result()
             vara.control_decode_into(ctrl_llrs, ws_vara, rnd_out, ctrl_rep, 16, ctrl_pol, vara_ref, 16)
             assert bobcat.VaraRound.from_bytes(rnd_out) == rnd0 and ctrl_rep.accepted
@@ -921,13 +937,13 @@ def test_m3_hooks_and_adsb_experimental_gate() -> None:
             rv1_tx = bytearray(7)
             vara.encode_into(rnd0, vara_pay, ws_vara, rv0_tx)
             vara.encode_into(rnd1, vara_pay, ws_vara, rv1_tx)
-            st = vara.new_state()
+            vara_pol = bobcat.VerifyPolicy(fa_bits=24, odds_bits=20, looks=40)
+            st = vara.new_state(policy=vara_pol)
             try:
-                vara_pol = bobcat.VerifyPolicy(fa_bits=24, odds_bits=20, looks=40)
                 rv0_llrs = _bits_to_llrs(bytes(rv0_tx), 147, mag=2048)
                 rv1_llrs = _bits_to_llrs(bytes(rv1_tx), 56, mag=2048)
                 vara.combine(st, rnd0, rv0_llrs, ws_vara, 16, vara_pol, vara_ref, 16)
-                vara.combine(st, rnd1, rv1_llrs, ws_vara, 16, vara_pol, vara_ref, 16)
+                vara.combine(st, rnd1, rv1_llrs, ws_vara, 16, None, vara_ref, 16)
                 vara_dec = bytearray(b"\xAA" * 6)
                 vara_rep = bobcat.Result()
                 vara.decode_into(st, ws_vara, vara_dec, vara_rep)
@@ -1046,7 +1062,7 @@ def test_v101_multithreaded_shared_result_and_raw_ws_guard():
                 try:
                     gol.decode_soft_into(llrs, raw_mv, out, loc_res, 16, pol, ref, 16)
                 except bobcat.BobcatError as exc:
-                    if getattr(exc, "status", None) == -11 or "BOBCAT_ERR_OVERLAP" in str(exc):
+                    if getattr(exc, "status", None) == int(bobcat.Status.ERR_OVERLAP) or "BOBCAT_ERR_OVERLAP" in str(exc):
                         overlap_hits.append(1)
                     else:
                         unexpected.append(repr(exc))
@@ -1120,8 +1136,9 @@ def test_bc_p0_07_batch_report_list_gil_mutation_race() -> None:
                 bpos = w * rs.n * 8 + 7
                 llrs[bpos] = -(llrs[bpos] // 16)
 
-            retained = [bobcat.Result() for _ in range(words)]
-            shared_reports: list[object] = list(retained)
+            retained_s = [bobcat.Result() for _ in range(words)]
+            retained_h = [bobcat.HardResult() for _ in range(words)]
+            shared_reports: list[object] = list(retained_s)
             stop_ev = threading.Event()
             errors: list[str] = []
 
@@ -1135,9 +1152,13 @@ def test_bc_p0_07_batch_report_list_gil_mutation_race() -> None:
                     elif mode == 1:
                         shared_reports[:] = junk
                     elif mode == 2:
-                        shared_reports[:] = retained
+                        shared_reports[:] = retained_h if (it & 4) else retained_s
                     else:
-                        shared_reports[:] = [bobcat.Result() for _ in range(words)]
+                        shared_reports[:] = (
+                            [bobcat.HardResult() for _ in range(words)]
+                            if (it & 4)
+                            else [bobcat.Result() for _ in range(words)]
+                        )
                     it += 1
 
             mut_thread = threading.Thread(target=mutator)
@@ -1147,23 +1168,25 @@ def test_bc_p0_07_batch_report_list_gil_mutation_race() -> None:
                     out = bytearray(words * rs.n)
                     successful_runs = 0
                     for step in range(80):
-                        # Reset shared_reports to valid Result instances immediately before entry;
-                        # mutator races both before and during the GIL-released C++ region!
-                        fresh = [bobcat.Result() for _ in range(words)]
-                        shared_reports[:] = fresh
                         try:
                             if step % 3 == 0:
+                                fresh_h = [bobcat.HardResult() for _ in range(words)]
+                                shared_reports[:] = fresh_h
                                 rs.decode_into(rx_hard, ws, out, shared_reports, words)  # type: ignore[arg-type]
                                 assert bytes(out) == bytes(cws)
-                                assert all(r.corrected == 2 for r in fresh)
+                                assert all(r.corrected == 2 for r in fresh_h)
                             elif step % 3 == 1:
+                                fresh_h = [bobcat.HardResult() for _ in range(words)]
+                                shared_reports[:] = fresh_h
                                 rs.decode_into(rx_erased, ws, out, shared_reports, words, erased=er_mask)  # type: ignore[arg-type]
                                 assert bytes(out) == bytes(cws)
-                                assert all(r.corrected >= 2 for r in fresh)
+                                assert all(r.erased_used == 2 for r in fresh_h)
                             else:
+                                fresh_s = [bobcat.Result() for _ in range(words)]
+                                shared_reports[:] = fresh_s
                                 rs.decode_soft_into(llrs, ws, out, shared_reports, words, 16, pol)  # type: ignore[arg-type]
                                 assert bytes(out) == bytes(cws)
-                                assert all(r.accepted for r in fresh)
+                                assert all(r.accepted for r in fresh_s)
                             successful_runs += 1
                         except (TypeError, bobcat.BobcatInvalidArgError):
                             # Expected when mutator replaced shared_reports BEFORE entry validation
@@ -1400,6 +1423,7 @@ def test_bc_p0_09_rs1b_128_and_1024_words_zero_c_malloc(tmp_path: pathlib.Path) 
             out = bytearray(words * rs.n)
             er_mask = bytearray(b"\xFF\x00" + b"\x00" * (rs.n - 2)) * words
             reps = [bobcat.Result() for _ in range(words)]
+            hreps = [bobcat.HardResult() for _ in range(words)]
             with rs.new_workspace(words) as ws:
                 rs.encode_into(msgs, ws, cws, words)
                 rx_hard = bytearray(cws)
@@ -1409,8 +1433,8 @@ def test_bc_p0_09_rs1b_128_and_1024_words_zero_c_malloc(tmp_path: pathlib.Path) 
 
                 # Warm-up
                 rs.encode_into(msgs, ws, cws, words)
-                rs.decode_into(rx_hard, ws, out, reps, words)
-                rs.decode_into(rx_hard, ws, out, reps, words, er_mask)
+                rs.decode_into(rx_hard, ws, out, hreps, words)
+                rs.decode_into(rx_hard, ws, out, hreps, words, er_mask)
                 rs.decode_soft_into(llrs, ws, out, reps, words, 16, pol)
 
                 iters = 2 if words == 4096 else 4
@@ -1419,8 +1443,8 @@ def test_bc_p0_09_rs1b_128_and_1024_words_zero_c_malloc(tmp_path: pathlib.Path) 
                     tracemalloc.start()
                     try:
                         rs.encode_into(msgs, ws, cws, words)
-                        rs.decode_into(rx_hard, ws, out, reps, words)
-                        rs.decode_into(rx_hard, ws, out, reps, words, er_mask)
+                        rs.decode_into(rx_hard, ws, out, hreps, words)
+                        rs.decode_into(rx_hard, ws, out, hreps, words, er_mask)
                         rs.decode_soft_into(llrs, ws, out, reps, words, 16, pol)
                         cur, peak = tracemalloc.get_traced_memory()
                     finally:
@@ -1458,13 +1482,14 @@ def test_bc_p0_09_rs1b_128_and_1024_words_zero_c_malloc(tmp_path: pathlib.Path) 
             my_enc = bytearray(ip_words * ip_rs.n)
             my_out = bytearray(ip_words * ip_rs.n)
             my_reps = tuple(bobcat.Result() for _ in range(ip_words))
+            my_hreps = tuple(bobcat.HardResult() for _ in range(ip_words))
             ip_bar.wait()
             try:
                 for _ in range(3):
                     ip_rs.encode_into(ip_msgs, my_ws, my_enc, ip_words)
-                    ip_rs.decode_into(ip_rx_hard, ip_shared_ws, my_out, my_reps, ip_words)
+                    ip_rs.decode_into(ip_rx_hard, ip_shared_ws, my_out, my_hreps, ip_words)
                     ip_rs.decode_soft_into(ip_llrs, ip_shared_ws, my_out, my_reps, ip_words, 16, ip_pol)
-                    ip_rs.decode_into(ip_rx_erased, my_ws, my_out, my_reps, ip_words, ip_er_mask)
+                    ip_rs.decode_into(ip_rx_erased, my_ws, my_out, my_hreps, ip_words, ip_er_mask)
                     ip_rs.decode_soft_into(ip_llrs, my_ws, my_out, my_reps, ip_words, 16, ip_pol)
                     if bytes(my_enc) != bytes(ip_cws) or bytes(my_out) != bytes(ip_cws) or not all(r.accepted for r in my_reps):
                         ip_errs.append(f"tid={tid} mismatch")
@@ -1818,6 +1843,7 @@ with bobcat.Context() as ctx:
         out = bytearray(words * rs.n)
         er_mask = bytearray(b"\\xff\\x00" + b"\\x00" * (rs.n - 2)) * words
         reps = [bobcat.Result() for _ in range(words)]
+        hreps = [bobcat.HardResult() for _ in range(words)]
         with rs.new_workspace(words) as ws:
             rs.encode_into(msgs, ws, cws, words)
             rx_hard = bytearray(cws)
@@ -1832,8 +1858,8 @@ with bobcat.Context() as ctx:
 
             def run_serial_once() -> None:
                 rs.encode_into(msgs, ws, cws, words)
-                rs.decode_into(rx_hard, ws, out, reps, words)
-                rs.decode_into(rx_erased, ws, out, reps, words, er_mask)
+                rs.decode_into(rx_hard, ws, out, hreps, words)
+                rs.decode_into(rx_erased, ws, out, hreps, words, er_mask)
                 rs.decode_soft_into(llrs, ws, out, reps, words, 16, pol)
 
             # Warm up 3 iterations so PEP-659 bytecode specialization is completely warm
@@ -1888,6 +1914,7 @@ with bobcat.Context() as ctx:
     per_thread_enc = []
     per_thread_outs = []
     per_thread_reps = []
+    per_thread_hreps = []
     for t_i in range(n_threads):
         bk, mv = make_aligned_raw_ws(req_ws_b)
         raw_backings.append(bk)
@@ -1896,6 +1923,7 @@ with bobcat.Context() as ctx:
         per_thread_enc.append(bytearray(mt_words * mt_rs.n))
         per_thread_outs.append(bytearray(mt_words * mt_rs.n))
         per_thread_reps.append(tuple(bobcat.Result() for _ in range(mt_words)))
+        per_thread_hreps.append(tuple(bobcat.HardResult() for _ in range(mt_words)))
 
     hook_sync_reset(n_threads)
     mt_errs = []
@@ -1906,12 +1934,13 @@ with bobcat.Context() as ctx:
         my_enc = per_thread_enc[tid]
         my_out = per_thread_outs[tid]
         my_reps = per_thread_reps[tid]
+        my_hreps = per_thread_hreps[tid]
 
         def run_mt_once() -> None:
             mt_rs.encode_into(mt_msgs, my_raw_ws, my_enc, mt_words)
-            mt_rs.decode_into(mt_rx_hard, shared_ws, my_out, my_reps, mt_words)
+            mt_rs.decode_into(mt_rx_hard, shared_ws, my_out, my_hreps, mt_words)
             mt_rs.decode_soft_into(mt_llrs, shared_ws, my_out, my_reps, mt_words, 16, mt_pol)
-            mt_rs.decode_into(mt_rx_erased, my_batch_ws, my_out, my_reps, mt_words, mt_er_mask)
+            mt_rs.decode_into(mt_rx_erased, my_batch_ws, my_out, my_hreps, mt_words, mt_er_mask)
             mt_rs.decode_soft_into(mt_llrs, my_batch_ws, my_out, my_reps, mt_words, 16, mt_pol)
 
         try:
@@ -1991,14 +2020,17 @@ print("ZERO_C_MALLOC_OK")
 
 
 def test_bc_p2_06_tc63_strict_vs_ignore_filler_and_singleton_tail_cell() -> None:
-    assert bobcat.TC63_IGNORE_FILLER == 1
-    assert bobcat.BOBCAT_TC63_IGNORE_FILLER == 1
+    assert bobcat.ShortFlag.TC63_IGNORE_FILLER == 4
+    assert bobcat.BOBCAT_SHORT_FLAG_TC63_IGNORE_FILLER == 4
+    assert bobcat.TC63_IGNORE_FILLER == 4
+    assert bobcat.BOBCAT_TC63_IGNORE_FILLER == 4
 
     with bobcat.Context() as ctx:
         pol = bobcat.VerifyPolicy(odds_bits=6)
-        tc_strict = bobcat.GolayShort(ctx, bobcat.ShortProfile.TC63, bobcat.ShortAlgorithm.ML, uap=0, policy=pol)
+        tc_strict = bobcat.GolayShort(ctx, bobcat.ShortProfile.TC63, bobcat.ShortAlgorithm.ML, flags=0, policy=pol)
         tc_ignore = bobcat.GolayShort(
-            ctx, bobcat.ShortProfile.TC63, bobcat.ShortAlgorithm.ML, uap=bobcat.TC63_IGNORE_FILLER, policy=pol
+            ctx, bobcat.ShortProfile.TC63, bobcat.ShortAlgorithm.ML,
+            flags=bobcat.ShortFlag.TC63_IGNORE_FILLER, policy=pol
         )
 
         msg = bytes.fromhex("0123456789abcd")
@@ -2090,9 +2122,10 @@ def test_r2_p0_05_ext_untrusted_length_hints_and_bounds_no_oob() -> None:
             # Spoofed hints on RS1B encode_fast and decode_hard_fast
             with pytest.raises(ValueError):
                 _ext.encode_fast(1, ctx._native, rs26._params_bytes, None, 2, b"A" * 9, 9, ws2, out2, 2 * rs26.n)
+            hreps2 = [bobcat.HardResult(), bobcat.HardResult()]
             with pytest.raises(ValueError):
                 _ext.decode_hard_fast(
-                    1, ctx._native, rs26._params_bytes, 2, b"A" * 26, 26, None, ws2, out2, 2 * rs26.n, reps2, 1,
+                    1, ctx._native, rs26._params_bytes, 2, b"A" * 26, 26, None, ws2, out2, 2 * rs26.n, hreps2, 1,
                 )
 
         # 2. Exact Astra R2-P0-05 live reproducer #2: words=4096, n=255 (8.35 MB span) with tiny 16-LLR buffer & exp_llr=16
@@ -2203,7 +2236,7 @@ def test_r2_p0_05_ext_untrusted_length_hints_and_bounds_no_oob() -> None:
 
         # quantize_fast: output buffer smaller than sample count must raise ValueError
         with pytest.raises(ValueError):
-            _ext.quantize_fast(ctx._native, bobcat.VerifyPolicy(), array.array("h", [1024] * 16), 16, array.array("h", [0] * 8))
+            _ext.quantize_fast(ctx._native, bobcat.ChannelModel(), array.array("h", [1024] * 16), 16, array.array("h", [0] * 8))
 
         # verify_fast: candidates buffer shorter than count * sizeof(bobcat_candidate_t) must raise ValueError
         ev_b = bobcat.Evidence(omitted_hi=-(40 << 16), reference_lo=0).to_bytes()
@@ -2237,7 +2270,7 @@ def test_r3_p0_07_08_and_p1_08_09_python_ext_hardening() -> None:
             mv_ws = memoryview(vws)
             pattern = bytes(((0xA5 + i * 13) & 0xFF) for i in range(32))
             mv_ws[18944:18976] = pattern
-            out_slice = mv_ws[18944:18976]
+            out_slice = mv_ws[18944:18972]
             rep = bobcat.Result()
             with pytest.raises(bobcat.BobcatInvalidArgError) as exc_v:
                 _ext.vara_op_fast(
@@ -2245,7 +2278,7 @@ def test_r3_p0_07_08_and_p1_08_09_python_ext_hardening() -> None:
                     bad_ctrl_llrs, 16, ref_ctrl, 16, vws, out_slice, rep, 1,
                 )
             assert exc_v.value.status == bobcat.Status.ERR_OVERLAP
-            assert bytes(out_slice) == pattern, "Rejected overlapping control_decode mutated caller workspace view!"
+            assert bytes(out_slice) == pattern[:28], "Rejected overlapping control_decode mutated caller workspace view!"
             out_slice.release()
 
             ev_b = bobcat.Evidence(omitted_hi=-(40 << 16), reference_lo=0).to_bytes()
@@ -2258,11 +2291,15 @@ def test_r3_p0_07_08_and_p1_08_09_python_ext_hardening() -> None:
             cand_in_ws.release()
             mv_ws.release()
 
-        # 2. R3-P1-09: Pre-dispatch validation on reference lengths, mandatory RS bit-erasure mask, and verify count
+        # 2. R3-P1-09 + B-34: Full-span reference_llrs (up to 32,768 across all soft decoders, 32,769 rejected)
         golay = bobcat.GolayShort(ctx, bobcat.ShortProfile.M17, bobcat.ShortAlgorithm.ML)
         cw_g = golay.encode(b"\x12\x30")
         llr_g = _bits_to_llrs_q8(cw_g, 24, mag=2048)
-        oversized_ref = array.array("h", [2048] * 257)
+        ref_512_ok = array.array("h", [2048] * 512)
+        dec_512, rep_512 = golay.decode_soft(llr_g, reference_llrs=ref_512_ok)
+        assert dec_512 == b"\x12\x30" and rep_512.accepted
+
+        oversized_ref = array.array("h", [2048] * 32769)
         with golay.new_workspace() as gws:
             with pytest.raises(bobcat.BobcatInvalidArgError) as exc_ref:
                 _ext.decode_soft_fast(
@@ -2275,7 +2312,7 @@ def test_r3_p0_07_08_and_p1_08_09_python_ext_hardening() -> None:
             with pytest.raises(bobcat.BobcatInvalidArgError) as exc_vref:
                 _ext.vara_op_fast(
                     2, ctx._native, vara._params_bytes, None, vpol,
-                    bad_ctrl_llrs, 16, oversized_ref, 16, vws2, bytearray(32), bobcat.Result(), 1,
+                    bad_ctrl_llrs, 16, oversized_ref, 16, vws2, bytearray(28), bobcat.Result(), 1,
                 )
             assert exc_vref.value.status == bobcat.Status.ERR_INVALID_ARG
 
@@ -2307,7 +2344,7 @@ def test_r3_p0_07_08_and_p1_08_09_python_ext_hardening() -> None:
         re_cws = rs_re.encode(re_msgs, words=2)
         with rs_re.new_workspace(2) as re_ws:
             re_out_inner = bytearray(2 * rs_re.n)
-            re_reps_inner = (bobcat.Result(), bobcat.Result())
+            re_reps_inner = (bobcat.HardResult(), bobcat.HardResult())
             re_entered = []
 
             if sys.version_info >= (3, 12):
@@ -2318,7 +2355,7 @@ def test_r3_p0_07_08_and_p1_08_09_python_ext_hardening() -> None:
                         return memoryview(re_cws)
 
                 re_out_outer = bytearray(2 * rs_re.n)
-                re_reps_outer = (bobcat.Result(), bobcat.Result())
+                re_reps_outer = (bobcat.HardResult(), bobcat.HardResult())
                 rs_re.decode_into(ReentrantRxExporter(), re_ws, re_out_outer, re_reps_outer, words=2)
                 assert len(re_entered) == 1 and re_entered[0] == bytes(re_cws)
                 assert bytes(re_out_outer) == bytes(re_cws)
@@ -2395,7 +2432,7 @@ def test_r3_p0_07_08_and_p1_08_09_python_ext_hardening() -> None:
             def rec_worker(tid: int) -> None:
                 nonlocal rec_ok
                 out_b = bytearray(2 * rs_re.n)
-                reps_b = (bobcat.Result(), bobcat.Result())
+                reps_b = (bobcat.HardResult(), bobcat.HardResult())
                 rec_b.wait()
                 rs_re.decode_into(re_cws, sat_views[tid], out_b, reps_b, words=2)
                 if bytes(out_b) == bytes(re_cws):
@@ -2415,7 +2452,7 @@ def test_r3_p0_07_08_and_p1_08_09_python_ext_hardening() -> None:
             sat_ctx.close()
 
         # 5. R3-P0-01 & R3-P0-03: Default 0 dB (1048576) policy and 8-bit Q3 width MUST fail closed under TAIL_CELL
-        pol_0db = _cell_policy(_CELL_RS26_L1, es_n0_q20=1048576, sigma2_q20=524288)
+        pol_0db = _cell_policy(_CELL_RS26_L1, es_n0_q20=1048576)
         rs_cell = bobcat.Rs1b.qr_v1h(ctx, policy=pol_0db)
         cw26 = rs_cell.encode(b"BOBCAT-QR")
         llr26 = _bits_to_llrs_q8(cw26, 26 * 8, mag=1600)
@@ -2449,25 +2486,27 @@ def test_r4_p1_04_05_06_and_boundary_hardening() -> None:
         # 1. R4-P1-05: Duplicate Result objects ([r, r] and (r1, r2, r1)) MUST raise ERR_OVERLAP
         #    on BOTH hard and soft batch decoders with ZERO output or report mutation!
         with rs.new_workspace(3) as ws:
+            hr_dup = bobcat.HardResult()
+            hr_other = bobcat.HardResult()
             r_dup = bobcat.Result()
             r_other = bobcat.Result()
             seed_out = bytearray(rs.n)
-            rs.decode_into(cws2[: rs.n], ws, seed_out, r_dup, words=1)
+            rs.decode_into(cws2[: rs.n], ws, seed_out, hr_dup, words=1)
+            rs.decode_soft_into(llrs2[: rs.n * 8], ws, seed_out, r_dup, 1, 16, bobcat.VerifyPolicy(odds_bits=8, looks=1))
+            snap_h = (hr_dup.status, hr_dup.kind, hr_dup.corrected)
             snap_acc = r_dup.verify.accepted
             snap_flags = r_dup.verify.flags
             snap_corr = r_dup.corrected
 
-            for dup_reps, cw_in, n_w in (([r_dup, r_dup], cws2, 2), ((r_dup, r_other, r_dup), cws3, 3)):
+            for dup_hreps, cw_in, n_w in (([hr_dup, hr_dup], cws2, 2), ((hr_dup, hr_other, hr_dup), cws3, 3)):
                 sent_hard = bytearray(b"\xA5" * (n_w * rs.n))
                 with pytest.raises(bobcat.BobcatInvalidArgError) as exc_h:
-                    rs.decode_into(cw_in, ws, sent_hard, dup_reps, words=n_w)
+                    rs.decode_into(cw_in, ws, sent_hard, dup_hreps, words=n_w)
                 assert exc_h.value.status == bobcat.Status.ERR_OVERLAP
                 assert sent_hard == b"\xA5" * (n_w * rs.n)
-                assert (r_dup.verify.accepted, r_dup.verify.flags, r_dup.corrected) == (
-                    snap_acc, snap_flags, snap_corr
-                )
+                assert (hr_dup.status, hr_dup.kind, hr_dup.corrected) == snap_h
                 with pytest.raises(bobcat.BobcatInvalidArgError) as exc_ht:
-                    rs.try_decode_into(cw_in, ws, sent_hard, dup_reps, words=n_w)
+                    rs.try_decode_into(cw_in, ws, sent_hard, dup_hreps, words=n_w)
                 assert exc_ht.value.status == bobcat.Status.ERR_OVERLAP
                 assert sent_hard == b"\xA5" * (n_w * rs.n)
 
@@ -2487,7 +2526,7 @@ def test_r4_p1_04_05_06_and_boundary_hardening() -> None:
                 assert sent_soft == b"\x5A" * (n_w * rs.n)
 
             ok_out = bytearray(2 * rs.n)
-            ok_reps = (bobcat.Result(), bobcat.Result())
+            ok_reps = (bobcat.HardResult(), bobcat.HardResult())
             rs.decode_into(cws2, ws, ok_out, ok_reps, words=2)
             assert bytes(ok_out) == bytes(cws2)
 
@@ -2522,7 +2561,7 @@ def test_r4_p1_04_05_06_and_boundary_hardening() -> None:
                     def _worker() -> None:
                         try:
                             w_out = bytearray(2 * rs.n)
-                            w_reps = (bobcat.Result(), bobcat.Result())
+                            w_reps = (bobcat.HardResult(), bobcat.HardResult())
                             rs.decode_into(cws2, rel_ws, w_out, w_reps, words=2)
                             if bytes(w_out) != bytes(cws2):
                                 cross_errs.append(f"{tag}: output mismatch")
@@ -2541,10 +2580,14 @@ def test_r4_p1_04_05_06_and_boundary_hardening() -> None:
                     def __del__(self) -> None:
                         _run_cross_thread_use("result_finalizer")
 
-                hard_reps_holder: list[bobcat.Result] = [TrackedResult(), TrackedResult()]
+                class TrackedHardResult(bobcat.HardResult):
+                    def __del__(self) -> None:
+                        _run_cross_thread_use("result_finalizer")
+
+                hard_reps_holder: list[bobcat.HardResult] = [TrackedHardResult(), TrackedHardResult()]
 
                 class CrossThreadReleaseExporter:
-                    def __init__(self, payload: bytes, tag: str, clear_list: list[bobcat.Result]) -> None:
+                    def __init__(self, payload: object, tag: str, clear_list: list[object]) -> None:
                         self._payload = payload
                         self._tag = tag
                         self._clear_list = clear_list
@@ -2673,7 +2716,7 @@ def test_r4_p1_06_error_exit_scratch_release_ordering() -> None:
         def _probe_ws_free(tag: str, target_ws: object) -> None:
             # 1) Same-thread decode: immediately fails with reentrant scratch / ERR_OVERLAP if still held!
             st_out = bytearray(2 * rs.n)
-            st_reps = (bobcat.Result(), bobcat.Result())
+            st_reps = (bobcat.HardResult(), bobcat.HardResult())
             try:
                 rs.decode_into(cws2, target_ws, st_out, st_reps, words=2)
                 if bytes(st_out) != bytes(cws2):
@@ -2685,7 +2728,7 @@ def test_r4_p1_06_error_exit_scratch_release_ordering() -> None:
             def _worker() -> None:
                 try:
                     w_out = bytearray(2 * rs.n)
-                    w_reps = (bobcat.Result(), bobcat.Result())
+                    w_reps = (bobcat.HardResult(), bobcat.HardResult())
                     rs.decode_into(cws2, target_ws, w_out, w_reps, words=2)
                     if bytes(w_out) != bytes(cws2):
                         order_errs.append(f"{tag}: cross-thread probe output mismatch")
@@ -2730,7 +2773,7 @@ def test_r4_p1_06_error_exit_scratch_release_ordering() -> None:
 
         try:
             with rs.new_workspace(2) as rel_ws:
-                def _wrap_input(payload: object, tag: str, target_ws: object, clear_list: list[bobcat.Result] | None = None) -> object:
+                def _wrap_input(payload: object, tag: str, target_ws: object, clear_list: list[object] | None = None) -> object:
                     if sys.version_info < (3, 12):
                         return payload
 
@@ -2757,12 +2800,23 @@ def test_r4_p1_06_error_exit_scratch_release_ordering() -> None:
                         events.append(f"result_finalizer:{self._tag}")
                         _probe_ws_free(f"result_finalizer:{self._tag}", self._target_ws)
 
-                # 1. Hard duplicate Result (retained_reps == 0 error after scratch acquisition)
+                class OrderingTrackedHardResult(bobcat.HardResult):
+                    def __init__(self, tag: str, target_ws: object) -> None:
+                        super().__init__()
+                        self._tag = tag
+                        self._target_ws = target_ws
+
+                    def __del__(self) -> None:
+                        events.append(f"result_finalizer:{self._tag}")
+                        _probe_ws_free(f"result_finalizer:{self._tag}", self._target_ws)
+
+                # 1. Hard duplicate HardResult (retained_reps == 0 error after scratch acquisition)
+                hr_dup = bobcat.HardResult()
                 r_dup = bobcat.Result()
                 events.clear()
                 active_case.update(tag="hard_dup", ws=rel_ws)
                 with pytest.raises(bobcat.BobcatInvalidArgError) as exc_hd:
-                    rs.decode_into(_wrap_input(cws2, "hard_dup", rel_ws), rel_ws, bytearray(2 * rs.n), [r_dup, r_dup], words=2)
+                    rs.decode_into(_wrap_input(cws2, "hard_dup", rel_ws), rel_ws, bytearray(2 * rs.n), [hr_dup, hr_dup], words=2)
                 assert exc_hd.value.status == bobcat.Status.ERR_OVERLAP
                 assert "exc_init:hard_dup" in events
                 if sys.version_info >= (3, 12):
@@ -2771,9 +2825,9 @@ def test_r4_p1_06_error_exit_scratch_release_ordering() -> None:
                 # 2. Hard native uncorrectable error (retained_reps == 2 error via noinline batch cleanup)
                 events.clear()
                 active_case.update(tag="hard_uncorr", ws=rel_ws)
-                h_reps: list[bobcat.Result] = [
-                    OrderingTrackedResult("hard_uncorr", rel_ws),
-                    OrderingTrackedResult("hard_uncorr", rel_ws),
+                h_reps: list[bobcat.HardResult] = [
+                    OrderingTrackedHardResult("hard_uncorr", rel_ws),
+                    OrderingTrackedHardResult("hard_uncorr", rel_ws),
                 ]
                 try:
                     with pytest.raises(bobcat.BobcatUncorrectableError) as exc_hu:
@@ -2803,7 +2857,7 @@ def test_r4_p1_06_error_exit_scratch_release_ordering() -> None:
                         _wrap_input(cws2, "hard_closed", rel_ws),
                         rel_ws,
                         bytearray(2 * rs.n),
-                        (bobcat.Result(), bobcat.Result()),
+                        (bobcat.HardResult(), bobcat.HardResult()),
                         words=2,
                     )
                 assert exc_hc.value.status == bobcat.Status.ERR_BAD_STATE
@@ -2819,7 +2873,7 @@ def test_r4_p1_06_error_exit_scratch_release_ordering() -> None:
                         _wrap_input(cws2, "hard_type", rel_ws),
                         rel_ws,
                         bytearray(2 * rs.n),
-                        [bobcat.Result(), "bad-rep"],  # type: ignore[list-item]
+                        [bobcat.HardResult(), "bad-rep"],  # type: ignore[list-item]
                         words=2,
                     )
                 if sys.version_info >= (3, 12):
@@ -2916,7 +2970,7 @@ def test_r4_p1_06_error_exit_scratch_release_ordering() -> None:
                             _wrap_input(cws2, "raw_hard_dup", raw_mv),
                             raw_mv,
                             bytearray(2 * rs.n),
-                            [r_dup, r_dup],
+                            [hr_dup, hr_dup],
                             words=2,
                         )
                     assert exc_rhd.value.status == bobcat.Status.ERR_OVERLAP
@@ -3352,12 +3406,12 @@ def test_r2_short_batch_bayesian_validation_and_direct_ctypes_parity() -> None:
         with pytest.raises(TypeError):
             ctx.llr_accumulate(acc, frm, glare_erasure_mask=[True, 0, 0, 0])  # type: ignore[list-item]
 
-        # 7. B P2-6: Direct _ffi.lib ctypes parity across all 6 new C99 functions
+        # 7. B P2-6: Direct _ffi.lib ctypes parity across clean-slate 60-symbol C99 ABI
         import ctypes
         ffi = bobcat._ffi
         c_ctx = ffi.ContextC()
-        assert ffi.lib.bobcat_context_init(
-            ctypes.byref(c_ctx), ctypes.sizeof(c_ctx), int(bobcat.Isa.AUTO), int(bobcat.BOBCAT_EXPERIMENTAL_ADSB)
+        assert ffi.lib.bobcat_context_init_abi(
+            ctypes.byref(c_ctx), int(bobcat.Isa.AUTO), int(bobcat.BOBCAT_EXPERIMENTAL_ADSB), bobcat.BOBCAT_ABI_VERSION
         ) == 0
         c_acc = (ctypes.c_int16 * 4)(100, -100, 50, -50)
         c_frm = (ctypes.c_int8 * 4)(10, 20, -30, 40)
@@ -3372,17 +3426,19 @@ def test_r2_short_batch_bayesian_validation_and_direct_ctypes_parity() -> None:
         ws_addr = (ctypes.addressof(ws_buf) + 63) & ~63
         c_ws = ffi.RwSpanC(ctypes.c_void_p(ws_addr), 524288)
 
-        c_qp = ffi.QrHeaderParamsC(ctypes.sizeof(ffi.QrHeaderParamsC), bobcat.BOBCAT_ABI_VERSION, int(bobcat.QrProfile.FORMAT), 1)
+        c_gp = ffi.GolayShortParamsC(
+            int(bobcat.ShortProfile.QR_FORMAT), int(bobcat.ShortAlgorithm.ML), 0, 0, 1, 0
+        )
+        q_in = (ctypes.c_uint8 * 1)(0)
         c_qout = (ctypes.c_uint8 * 2)()
-        assert ffi.lib.bobcat_qr_header_encode(
-            ctypes.byref(c_ctx), ctypes.byref(c_qp), 0, c_ws, ffi.RwSpanC(ctypes.cast(c_qout, ctypes.c_void_p), 2)
+        assert ffi.lib.bobcat_golay_short_encode(
+            ctypes.byref(c_ctx), ctypes.byref(c_gp),
+            ffi.RoSpanC(ctypes.cast(q_in, ctypes.c_void_p), 1),
+            c_ws, ffi.RwSpanC(ctypes.cast(c_qout, ctypes.c_void_p), 2)
         ) == 0
         assert bytes(c_qout) == bytes.fromhex("a824")
 
-        c_ap = ffi.AdsbParamsC(
-            ctypes.sizeof(ffi.AdsbParamsC), bobcat.BOBCAT_ABI_VERSION, int(bobcat.BOBCAT_EXPERIMENTAL_ADSB),
-            0xFFFFFFFF, 0, 0xFFFFFFFF, 0, 0
-        )
+        c_ap = ffi.AdsbParamsC(int(bobcat.BOBCAT_EXPERIMENTAL_ADSB), 0xFFFFFFFF, 0, 0xFFFFFFFF, 0)
         df17_pay = (ctypes.c_uint8 * 11).from_buffer_copy(bytes.fromhex("8dabcdef58c382d690c8ac"))
         c_aout = (ctypes.c_uint8 * 14)()
         assert ffi.lib.bobcat_adsb_encode(
@@ -3393,11 +3449,7 @@ def test_r2_short_batch_bayesian_validation_and_direct_ctypes_parity() -> None:
         assert bytes(c_aout) == bytes.fromhex("8dabcdef58c382d690c8ac448fa7")
 
         c_rp = ffi.RfidParamsC()
-        c_rp.struct_bytes = ctypes.sizeof(c_rp)
-        c_rp.abi_version = bobcat.BOBCAT_ABI_VERSION
         c_rp.profile = int(bobcat.RfidProfile.QUERY)
-        c_rp.line.struct_bytes = ctypes.sizeof(c_rp.line)
-        c_rp.line.abi_version = bobcat.BOBCAT_ABI_VERSION
         rf_pay = (ctypes.c_uint8 * 3)(0x80, 0x00, 0x00)
         c_rout = (ctypes.c_uint8 * 3)()
         assert ffi.lib.bobcat_rfid_encode(
@@ -3407,20 +3459,16 @@ def test_r2_short_batch_bayesian_validation_and_direct_ctypes_parity() -> None:
         ) == 0
         assert bytes(c_rout) == b"\x80\x00\x40"
 
-        c_gp = ffi.GolayShortParamsC(
-            ctypes.sizeof(ffi.GolayShortParamsC), bobcat.BOBCAT_ABI_VERSION,
-            int(bobcat.ShortProfile.QR_FORMAT), int(bobcat.ShortAlgorithm.ML), 0, 0, 0, 0
-        )
         c_pol = ffi.VerifyPolicyC()
-        assert ffi.lib.bobcat_verify_policy_init(ctypes.byref(c_pol), ctypes.sizeof(c_pol)) == 0
+        assert ffi.lib.bobcat_verify_policy_init(ctypes.byref(c_pol)) == 0
         c_pol.fa_bits = 20
         c_pol.odds_bits = 4
         q0_llrs = (ctypes.c_int16 * 15)(*_bits_to_llrs(bytes.fromhex("a824"), 15, mag=3200))
         c_ref = (ctypes.c_int16 * 16)(*([3200] * 16))
         c_rx = ffi.RxC(
             ctypes.pointer(c_pol),
-            ffi.LlrSpanC(ctypes.cast(q0_llrs, ctypes.c_void_p), 15, 16, 0),
-            ffi.LlrSpanC(ctypes.cast(c_ref, ctypes.c_void_p), 16, 16, 0),
+            ffi.LlrSpanC(ctypes.cast(q0_llrs, ctypes.c_void_p), 15, 16),
+            ffi.LlrSpanC(ctypes.cast(c_ref, ctypes.c_void_p), 16, 16),
         )
         c_sout = (ctypes.c_uint8 * 1)(0xEE)
         c_srep = ffi.ShortBatchResultC()
@@ -3454,3 +3502,188 @@ def test_r2_short_batch_bayesian_validation_and_direct_ctypes_parity() -> None:
             reference_llrs=array.array("h", [3200] * 16),
         )
         assert seq_res.accepted and w_idx.calls == 1 and l_idx.calls == 1
+
+
+# ---------------------------------------------------------------------------
+# 10. Wave 4 Clean-Slate API, Plan, Workspace Diagnostics, Defaults & Algos
+# ---------------------------------------------------------------------------
+
+
+def test_wave4_plan_diag_defaults_gray_chase2_and_dmin_tail() -> None:
+    with bobcat.Context(flags=bobcat.BOBCAT_EXPERIMENTAL_ADSB) as ctx:
+        ref32 = array.array("h", [2400] * 32)
+        ref128 = array.array("h", [2400] * 128)
+
+        # 1. B-31: Compiled immutable Plan across RS1B (batch=4), GolayShort, ViterbiWava (CCSDS), OSD, LDPC, BLE, RFID
+        rs = bobcat.Rs1b.qr_v1h(ctx)
+        with rs.compile_plan(batch=4) as pl_rs4:
+            g = pl_rs4.geometry
+            assert g.codec == bobcat.Codec.RS1B and pl_rs4.batch == 4
+            assert g.data_bytes == 36 and g.wire_bytes == 104 and g.plan_bytes >= 64
+            msgs4 = b"BOBCAT-01BOBCAT-02BOBCAT-03BOBCAT-04"
+            cw4 = pl_rs4.encode(msgs4)
+            rx4 = bytearray(cw4)
+            for w in range(4):
+                rx4[w * rs.n + 2] ^= 0x5A
+            dec_h4, hreps4 = pl_rs4.decode(rx4)
+            assert isinstance(hreps4, list) and len(hreps4) == 4
+            assert all(r.status == 0 and r.corrected == 1 for r in hreps4)
+            assert dec_h4 == cw4
+
+            llrs4 = _bits_to_llrs(cw4, 4 * rs.n * 8, mag=2600)
+            dec_s4, sreps4 = pl_rs4.decode_soft(llrs4)
+            assert isinstance(sreps4, list) and len(sreps4) == 4
+            assert all(r.accepted for r in sreps4) and dec_s4 == cw4
+        assert pl_rs4.closed
+        with pytest.raises(bobcat.BobcatStateError):
+            _ = pl_rs4.data_bytes
+
+        # 2. B-34: Workspace.soft_diag & Workspace.hard_diag post-rejection / per-word batch diagnostics
+        osd = bobcat.Osd.ebch128(ctx, order=2, flags=bobcat.OsdFlag.DMIN_TAIL)
+        assert osd.n == 128 and osd.k == 64 and osd.flags == int(bobcat.OsdFlag.DMIN_TAIL)
+        with osd.compile_plan() as pl_osd, pl_osd.new_workspace() as ws_osd:
+            osd_cw = pl_osd.encode(b"OSD-DMIN")
+            osd_llrs = _bits_to_llrs(osd_cw, 128, mag=2600)
+            osd_llrs[4] = -(osd_llrs[4] // 8)
+            osd_llrs[71] = -(osd_llrs[71] // 8)
+            dec_dmin, rep_dmin = pl_osd.decode_soft(osd_llrs, workspace=ws_osd, reference_llrs=ref32)
+            assert dec_dmin == b"OSD-DMIN" and rep_dmin.accepted  # type: ignore[union-attr]
+            assert (rep_dmin.flags & int(bobcat.VerifyFlag.TAIL_BOUND)) != 0  # type: ignore[union-attr]
+            # On BOBCAT_OK, workspace diagnostic staging is cleared (returns BOBCAT_ERR_BAD_STATE)
+            with pytest.raises(bobcat.BobcatStateError):
+                ws_osd.soft_diag()
+
+            sentinel = bytearray(b"\xEE" * 8)
+            keep_rep = bobcat.SoftResult()
+            null_llrs = array.array("h", [((i * 41) % 19) - 9 for i in range(128)])
+            # Without >=32 nonzero reference bits, DMIN_TAIL fails closed pre-trial (trials == 0)
+            rc = pl_osd.try_decode_soft_into(null_llrs, ws_osd, sentinel, keep_rep)
+            assert rc == int(bobcat.Status.ERR_REJECTED_UNVERIFIED)
+            assert sentinel == b"\xEE" * 8 and not keep_rep.accepted
+            diag_pre = ws_osd.soft_diag()
+            assert not diag_pre.accepted and diag_pre.trials == 0
+            # With 32 weak reference bits, trials run and NP rejects post-trial (trials >= 1)
+            rc2 = pl_osd.try_decode_soft_into(
+                null_llrs, ws_osd, sentinel, keep_rep, reference_llrs=array.array("h", [8] * 32)
+            )
+            assert rc2 == int(bobcat.Status.ERR_REJECTED_UNVERIFIED)
+            diag_rej = ws_osd.soft_diag()
+            assert not diag_rej.accepted and diag_rej.trials >= 1
+
+            # Subsequent BOBCAT_OK decode clears stale rejection diagnostic
+            dec_dmin2, _ = pl_osd.decode_soft(osd_llrs, workspace=ws_osd, reference_llrs=ref32)
+            assert dec_dmin2 == b"OSD-DMIN"
+            with pytest.raises(bobcat.BobcatStateError):
+                ws_osd.soft_diag()
+
+        with rs.new_workspace(3) as ws_rs3:
+            cw3 = bytearray(rs.encode(b"WORD-0001WORD-0002WORD-0003", words=3))
+            # Corrupt word 1 beyond bounded distance (> 8 byte errors) while words 0 and 2 have 1 error
+            cw3[0] ^= 0x11
+            for j in range(12):
+                cw3[rs.n + j] ^= 0xFF
+            cw3[2 * rs.n + 3] ^= 0x22
+            sent3 = bytearray(b"\xAA" * (3 * rs.n))
+            h3 = [bobcat.HardResult() for _ in range(3)]
+            rc_h3 = rs.try_decode_into(cw3, ws_rs3, sent3, h3, words=3)
+            assert rc_h3 == int(bobcat.Status.ERR_UNCORRECTABLE)
+            assert sent3 == b"\xAA" * (3 * rs.n)
+            diag_h3 = ws_rs3.hard_diag()
+            assert len(diag_h3) == 3
+            assert diag_h3[0].status == 0 and diag_h3[0].corrected == 1
+            assert diag_h3[1].status == int(bobcat.Status.ERR_UNCORRECTABLE) and diag_h3[1].failing_word_index == 1
+
+        # 3. B-8: Operation-aware default VerifyPolicy without mutating explicit caller policies
+        caller_pol = bobcat.VerifyPolicy(looks=1, odds_bits=8)
+        rs_auto = bobcat.Rs1b.qr_v1h(ctx)
+        cw2_auto = rs_auto.encode(b"AUTO-MSG1AUTO-MSG2", words=2)
+        dec2_auto, reps2_auto = rs_auto.decode_soft(_bits_to_llrs(cw2_auto, 2 * rs.n * 8, mag=2600), words=2)
+        assert dec2_auto == cw2_auto and isinstance(reps2_auto, list) and all(r.accepted for r in reps2_auto)
+        with pytest.raises(bobcat.BobcatInvalidArgError):
+            # Caller policy with looks=1 on words=2 must NOT be mutated and must fail closed!
+            rs_auto.decode_soft(_bits_to_llrs(cw2_auto, 2 * rs.n * 8, mag=2600), words=2, policy=caller_pol)
+        assert caller_pol.looks == 1
+
+        ldpc_auto = bobcat.LdpcHf(ctx, bobcat.LdpcGraph.DATAC0, order=2)
+        ldpc_msg = bytes(range(14))
+        ldpc_cw = ldpc_auto.encode(ldpc_msg)
+        ldpc_dec, ldpc_rep = ldpc_auto.decode_soft(_bits_to_llrs(ldpc_cw, 256, mag=2000), reference_llrs=ref32)
+        assert ldpc_dec == ldpc_msg and ldpc_rep.accepted
+
+        vara_auto = bobcat.VaraHf(ctx, k=128, rate=bobcat.VaraRate.R_7_8, session=0x22, sequence=0x33)
+        rnd0 = bobcat.VaraRound(
+            kind=bobcat.VaraRoundKind.DATA, rv=0, repeat=0, session=0x22, sequence=0x33, k=128, rate=bobcat.VaraRate.R_7_8
+        )
+        ctrl_cw = vara_auto.control_encode(rnd0)
+        rnd_dec, ctrl_rep = vara_auto.control_decode(_bits_to_llrs(ctrl_cw, 128, mag=2400), reference_llrs=ref128)
+        assert rnd_dec == rnd0 and ctrl_rep.accepted
+        tx0 = bytearray(19)
+        with vara_auto.new_workspace() as vws, vara_auto.new_state() as vst:
+            vara_auto.encode_into(rnd0, b"ABCDEF", vws, tx0)
+            vara_auto.combine(vst, rnd0, _bits_to_llrs(bytes(tx0), 147, mag=2400), vws, reference_llrs=ref128)
+            v_dec, v_rep = vara_auto.decode(vst, workspace=vws)
+            assert v_dec == b"ABCDEF" and v_rep.accepted
+
+        adsb_auto = bobcat.Adsb(ctx, flags=bobcat.BOBCAT_EXPERIMENTAL_ADSB)
+        df17 = _make_modes_df17(0x8D, 0xABCDEF, bytes.fromhex("58c382d690c8ac"))
+        adsb_dec, adsb_rep = adsb_auto.decode(
+            _bits_to_llrs(df17, 112, mag=3200), array.array("h", [4096] * 112), reference_llrs=ref32
+        )
+        assert adsb_dec == df17 and adsb_rep.accepted
+
+        # 4. B-6 / B-33: GolayShort multi-copy QR_FORMAT (copies=2, 30 bits) & QR_VERSION (copies=2, 36 bits)
+        gs_qf2 = bobcat.GolayShort(ctx, bobcat.ShortProfile.QR_FORMAT, copies=2)
+        assert gs_qf2.copies == 2 and gs_qf2.codeword_bits == 30 and gs_qf2.codeword_bytes == 4
+        assert gs_qf2.encode(0) == bytes.fromhex("a8255048")
+        dec_qf2, rep_qf2 = gs_qf2.decode_soft(_bits_to_llrs(bytes.fromhex("a8255048"), 30, mag=2400), reference_llrs=ref32)
+        assert dec_qf2 == b"\x00" and rep_qf2.accepted
+
+        # 5. B-11: Unrecognized profile with nonzero exp_* hints must return ERR_UNSUPPORTED_PROFILE (-9), not ERR_INVALID_ARG
+        bad_gp = _ffi.GolayShortParamsC(999, 1, 0, 0, 1, 0)
+        bad_gp_bytes = _ffi.ctypes.string_at(_ffi.ctypes.addressof(bad_gp), _ffi.ctypes.sizeof(bad_gp))
+        with bobcat.Workspace(65536) as bws:
+            with pytest.raises(bobcat.BobcatUnsupportedError) as exc_u1:
+                _ext.encode_fast(2, ctx._native, bad_gp_bytes, None, 1, b"\x00\x00", 2, bws, bytearray(3), 3)
+            assert exc_u1.value.status == bobcat.Status.ERR_UNSUPPORTED_PROFILE
+            with pytest.raises(bobcat.BobcatUnsupportedError) as exc_u2:
+                _ext.decode_hard_fast(2, ctx._native, bad_gp_bytes, 1, b"\x00\x00\x00", 3, None, bws, bytearray(2), 2, bobcat.HardResult(), 1)
+            assert exc_u2.value.status == bobcat.Status.ERR_UNSUPPORTED_PROFILE
+            with pytest.raises(bobcat.BobcatUnsupportedError) as exc_u3:
+                _ext.decode_soft_fast(
+                    3, ctx._native, bad_gp_bytes, None, bobcat.VerifyPolicy(),
+                    array.array("h", [1000] * 24), 16, 24, None, 16, 1, bws, bytearray(2), 2, bobcat.Result(), 1
+                )
+            assert exc_u3.value.status == bobcat.Status.ERR_UNSUPPORTED_PROFILE
+
+        # 6. B-21b: RS(160, 64) 52 = t + 4 symbol-error recovery via RsSoftMode.GRAY_CHASE2 where hard BDD & GMD_CHASE fail
+        rs_gmd = bobcat.Rs1b(ctx, n=160, k=64, fcr=120, soft_mode=bobcat.RsSoftMode.GMD_CHASE)
+        rs_gray = bobcat.Rs1b(ctx, n=160, k=64, fcr=120, soft_mode=bobcat.RsSoftMode.GRAY_CHASE2)
+        msg64 = bytes(((0x37 ^ (i * 29)) & 0xFF) for i in range(64))
+        cw160 = rs_gray.encode(msg64)
+        rx_hard160 = bytearray(cw160)
+        llrs160 = _bits_to_llrs(cw160, 160 * 8, mag=16000)
+
+        def _set_weak_lsb(sym_idx: int, mag_val: int, flip: bool) -> None:
+            if flip:
+                rx_hard160[sym_idx] ^= 0x01
+            orig = llrs160[sym_idx * 8 + 7]
+            target = mag_val if orig > 0 else -mag_val
+            llrs160[sym_idx * 8 + 7] = -target if flip else target
+
+        _set_weak_lsb(0, 18, False)
+        _set_weak_lsb(1, 18, False)
+        for s in range(2, 6):
+            _set_weak_lsb(s, 20, True)
+        for s in range(6, 30):
+            _set_weak_lsb(s, 150, False)
+        for s in range(30, 78):
+            _set_weak_lsb(s, 200, True)
+
+        pol_rs160 = bobcat.VerifyPolicy(odds_bits=8)
+        ref64 = array.array("h", [3200] * 64)
+        with pytest.raises(bobcat.BobcatUncorrectableError):
+            rs_gray.decode(rx_hard160)
+        with pytest.raises(bobcat.BobcatUncorrectableError):
+            rs_gmd.decode_soft(llrs160, policy=pol_rs160, reference_llrs=ref64)
+        rec160, rep160 = rs_gray.decode_soft(llrs160, policy=pol_rs160, reference_llrs=ref64)
+        assert rec160 == cw160 and rep160.accepted and rep160.corrected == 52

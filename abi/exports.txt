@@ -5,7 +5,7 @@ bobcat_adsb_workspace_bytes
 bobcat_ble_decode
 bobcat_ble_encode
 bobcat_ble_workspace_bytes
-bobcat_context_init
+bobcat_context_init_abi
 bobcat_detected_isa
 bobcat_golay_short_decode
 bobcat_golay_short_decode_soft
@@ -22,9 +22,12 @@ bobcat_mlse_workspace_bytes
 bobcat_osd_decode
 bobcat_osd_encode
 bobcat_osd_workspace_bytes
-bobcat_qr_header_decode_soft
-bobcat_qr_header_encode
-bobcat_qr_header_workspace_bytes
+bobcat_plan_decode
+bobcat_plan_decode_soft
+bobcat_plan_encode
+bobcat_plan_geometry
+bobcat_plan_init
+bobcat_plan_storage_bytes
 bobcat_quantize
 bobcat_rfid_decode
 bobcat_rfid_encode
@@ -50,7 +53,8 @@ bobcat_verify_policy_init
 bobcat_verify_workspace_bytes
 bobcat_version_string
 bobcat_viterbi_wava_decode
-bobcat_viterbi_wava_decode_ccsds
 bobcat_viterbi_wava_encode
 bobcat_viterbi_wava_workspace_bytes
 bobcat_workspace_alignment
+bobcat_workspace_hard_diag
+bobcat_workspace_soft_diag

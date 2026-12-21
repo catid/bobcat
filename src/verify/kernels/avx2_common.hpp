@@ -3,7 +3,7 @@
 
 #include <immintrin.h>
 
-namespace bobcat::verify_avx2 {
+namespace bobcat::BOBCAT_VERIFY_AVX2_NS {
 
 [[maybe_unused]] static inline __m256i rne_shr_u64(__m256i prod, uint32_t shift) noexcept {
     const __m256i half_m1 = _mm256_set1_epi64x(static_cast<int64_t>((uint64_t{1} << (shift - 1u)) - 1u));
@@ -152,6 +152,81 @@ namespace bobcat::verify_avx2 {
                     _mm_storeu_si128(reinterpret_cast<__m128i *>(out8 + i), _mm_packs_epi16(lo128, hi128));
                 }
             }
+        } else if (param_u32 != 0u) {
+            const int16_t *in16 = static_cast<const int16_t *>(src);
+            const uint32_t S = (op_mode == 2u) ? 18u : 13u;
+            const int32_t sat_lim = (op_mode == 2u) ? 127 : 32767;
+            const uint32_t cap_shift = (op_mode == 2u) ? 25u : 28u;
+            const uint64_t C = bobcat::verify_kern::kInvLn2Q30;
+            const uint64_t u_cap64 = ((static_cast<uint64_t>(param_u32) << cap_shift) / C) + 1ULL;
+            const uint16_t u_clamp = (u_cap64 >= 32768ULL) ? 32768u : static_cast<uint16_t>(u_cap64);
+            const uint64_t M = (C << 32u) / static_cast<uint64_t>(param_u32);
+            const __m256i v_C = _mm256_set1_epi64x(static_cast<long long>(C));
+            const __m256i v_M_hi = _mm256_set1_epi64x(static_cast<long long>(M >> 32u));
+            const __m256i v_M_lo = _mm256_set1_epi64x(static_cast<long long>(M & 0xFFFFFFFFULL));
+            const __m256i v_d = _mm256_set1_epi64x(static_cast<long long>(param_u32));
+            const __m256i v_dm1 = _mm256_set1_epi64x(static_cast<long long>(param_u32) - 1LL);
+            const __m256i v_one64 = _mm256_set1_epi64x(1LL);
+            const __m256i z256 = _mm256_setzero_si256();
+            const __m256i v_uclamp = _mm256_set1_epi16(static_cast<int16_t>(u_clamp));
+            const __m256i v_half32 = _mm256_set1_epi32(static_cast<int32_t>(1u << (S - 1u)));
+            const __m256i v_masks32 = _mm256_set1_epi32(static_cast<int32_t>((1u << S) - 1u));
+            const __m256i v_one32 = _mm256_set1_epi32(1);
+            const __m256i v_sat32 = _mm256_set1_epi32(sat_lim);
+            const __m256i shuf_even32 = _mm256_setr_epi32(0, 2, 4, 6, 0, 2, 4, 6);
+
+            auto quant16_avx2 = [&](const __m256i v16) noexcept -> __m256i {
+                const __m256i abs16 = _mm256_min_epu16(_mm256_abs_epi16(v16), v_uclamp);
+                auto div4 = [&](__m128i a4, __m128i *out_rnz) noexcept -> __m128i {
+                    const __m256i u64 = _mm256_cvtepu16_epi64(a4);
+                    const __m256i N = _mm256_mul_epu32(u64, v_C);
+                    const __m256i q_est = _mm256_add_epi64(
+                        _mm256_mul_epu32(u64, v_M_hi),
+                        _mm256_srli_epi64(_mm256_mul_epu32(u64, v_M_lo), 32));
+                    __m256i rem = _mm256_sub_epi64(N, _mm256_mul_epu32(q_est, v_d));
+                    const __m256i ge_d = _mm256_cmpgt_epi64(rem, v_dm1);
+                    rem = _mm256_sub_epi64(rem, _mm256_and_si256(ge_d, v_d));
+                    const __m256i q0 = _mm256_add_epi64(q_est, _mm256_and_si256(ge_d, v_one64));
+                    const __m256i rnz64 = _mm256_cmpgt_epi64(rem, z256);
+                    *out_rnz = _mm256_castsi256_si128(_mm256_permutevar8x32_epi32(rnz64, shuf_even32));
+                    return _mm256_castsi256_si128(_mm256_permutevar8x32_epi32(q0, shuf_even32));
+                };
+                auto proc8 = [&](__m128i a8) noexcept -> __m256i {
+                    __m128i rnz0, rnz1;
+                    const __m128i q0 = div4(a8, &rnz0);
+                    const __m128i q1 = div4(_mm_srli_si128(a8, 8), &rnz1);
+                    const __m256i q0_8 = _mm256_inserti128_si256(_mm256_castsi128_si256(q0), q1, 1);
+                    const __m256i rnz8 = _mm256_inserti128_si256(_mm256_castsi128_si256(rnz0), rnz1, 1);
+                    const __m256i q = _mm256_srli_epi32(q0_8, static_cast<int>(S));
+                    const __m256i rs = _mm256_and_si256(q0_8, v_masks32);
+                    const __m256i gt_h = _mm256_cmpgt_epi32(rs, v_half32);
+                    const __m256i eq_h = _mm256_cmpeq_epi32(rs, v_half32);
+                    const __m256i q_odd = _mm256_cmpeq_epi32(_mm256_and_si256(q, v_one32), v_one32);
+                    const __m256i inc_m = _mm256_or_si256(gt_h, _mm256_and_si256(eq_h, _mm256_or_si256(rnz8, q_odd)));
+                    return _mm256_min_epi32(_mm256_sub_epi32(q, inc_m), v_sat32);
+                };
+                const __m256i qv_lo = proc8(_mm256_castsi256_si128(abs16));
+                const __m256i qv_hi = proc8(_mm256_extracti128_si256(abs16, 1));
+                const __m256i u16 = _mm256_permute4x64_epi64(_mm256_packs_epi32(qv_lo, qv_hi), 0xD8);
+                return _mm256_sign_epi16(u16, v16);
+            };
+
+            if (op_mode == 3u) {
+                int16_t *out16 = static_cast<int16_t *>(dst);
+                for (; i + 16u <= count; i += 16u) {
+                    const __m256i v16 = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(in16 + i));
+                    _mm256_storeu_si256(reinterpret_cast<__m256i *>(out16 + i), quant16_avx2(v16));
+                }
+            } else {
+                int8_t *out8 = static_cast<int8_t *>(dst);
+                for (; i + 16u <= count; i += 16u) {
+                    const __m256i v16 = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(in16 + i));
+                    const __m256i res16 = quant16_avx2(v16);
+                    const __m128i lo128 = _mm256_castsi256_si128(res16);
+                    const __m128i hi128 = _mm256_extracti128_si256(res16, 1);
+                    _mm_storeu_si128(reinterpret_cast<__m128i *>(out8 + i), _mm_packs_epi16(lo128, hi128));
+                }
+            }
         }
     }
 
@@ -244,6 +319,6 @@ namespace bobcat::verify_avx2 {
     bobcat::verify_kern::scalar_llr_finalize_range(accum, out_llr, j, len, max_abs, mult_q15);
 }
 
-} // namespace bobcat::verify_avx2
+} // namespace bobcat::BOBCAT_VERIFY_AVX2_NS
 
 #endif // BOBCAT_VERIFY_KERNELS_AVX2_COMMON_HPP

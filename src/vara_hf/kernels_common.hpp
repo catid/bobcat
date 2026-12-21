@@ -7,6 +7,8 @@
 #ifndef BOBCAT_VARA_HF_KERNELS_COMMON_HPP
 #define BOBCAT_VARA_HF_KERNELS_COMMON_HPP
 
+#include "core/checked.hpp"
+#include <string.h>
 #include "core/metrics.hpp"
 #include "vara_hf/kernels.hpp"
 
@@ -107,15 +109,25 @@ alignas(64) static constexpr uint8_t kWavaK9Br0[128] = {
     int16_t * const *var_ptrs,
     int8_t * const *msg_ptrs,
     uint32_t deg,
-    uint32_t Z) noexcept {
-    for (uint32_t t = 0u; t < Z; ++t) {
-        int16_t x[5];
-        uint16_t mag[5];
-        uint32_t neg[5];
+    uint32_t Z,
+    uint32_t t_start = 0u) noexcept {
+#if defined(__clang__)
+#pragma clang loop vectorize(disable) unroll(disable)
+#elif defined(__GNUC__)
+#pragma GCC unroll 1
+#endif
+    for (uint32_t t = t_start; t < Z; ++t) {
+        uint16_t mag0 = 0u, mag1 = 0u, mag2 = 0u, mag3 = 0u, mag4 = 0u;
+        uint32_t neg_mask = 0u;
         uint16_t min1 = 32767u;
         uint16_t min2 = 32767u;
         uint32_t sign_xor = 0u;
 
+#if defined(__clang__)
+#pragma clang loop vectorize(disable) unroll(disable)
+#elif defined(__GNUC__)
+#pragma GCC unroll 1
+#endif
         for (uint32_t e = 0u; e < deg; ++e) {
             int32_t ext = static_cast<int32_t>(var_ptrs[e][t]) - static_cast<int32_t>(msg_ptrs[e][t]);
             if (ext < -127) {
@@ -123,11 +135,15 @@ alignas(64) static constexpr uint8_t kWavaK9Br0[128] = {
             } else if (ext > 127) {
                 ext = 127;
             }
-            x[e] = static_cast<int16_t>(ext);
-            neg[e] = (ext < 0) ? 1u : 0u;
-            sign_xor ^= neg[e];
+            const uint32_t is_neg = (ext < 0) ? 1u : 0u;
+            neg_mask |= (is_neg << e);
+            sign_xor ^= is_neg;
             const uint16_t m = static_cast<uint16_t>(ext < 0 ? -ext : ext);
-            mag[e] = m;
+            if (e == 0u) mag0 = m;
+            else if (e == 1u) mag1 = m;
+            else if (e == 2u) mag2 = m;
+            else if (e == 3u) mag3 = m;
+            else mag4 = m;
             if (m <= min1) {
                 min2 = min1;
                 min1 = m;
@@ -136,15 +152,20 @@ alignas(64) static constexpr uint8_t kWavaK9Br0[128] = {
             }
         }
 
+#if defined(__clang__)
+#pragma clang loop vectorize(disable) unroll(disable)
+#elif defined(__GNUC__)
+#pragma GCC unroll 1
+#endif
         for (uint32_t e = 0u; e < deg; ++e) {
-            const uint16_t m_other = (mag[e] == min1) ? min2 : min1;
+            const uint16_t me = (e == 0u) ? mag0 : ((e == 1u) ? mag1 : ((e == 2u) ? mag2 : ((e == 3u) ? mag3 : mag4)));
+            const uint16_t m_other = (me == min1) ? min2 : min1;
             const int16_t scaled = static_cast<int16_t>((m_other * 7u) >> 3u);
-            const uint32_t out_neg = sign_xor ^ neg[e];
+            const uint32_t out_neg = sign_xor ^ ((neg_mask >> e) & 1u);
             const int16_t new_msg = out_neg ? static_cast<int16_t>(-scaled) : scaled;
             const int16_t old_msg = static_cast<int16_t>(msg_ptrs[e][t]);
             msg_ptrs[e][t] = static_cast<int8_t>(new_msg);
             var_ptrs[e][t] = static_cast<int16_t>(var_ptrs[e][t] - old_msg + new_msg);
-            (void)x[e];
         }
     }
 }

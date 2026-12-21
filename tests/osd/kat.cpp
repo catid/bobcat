@@ -55,8 +55,6 @@ static void *osd_thread_worker(void *arg) {
     alignas(64) uint8_t local_ws[131072];
 
     bobcat_osd_params_t p{};
-    p.struct_bytes = sizeof(p);
-    p.abi_version = BOBCAT_ABI_VERSION;
     p.profile = (tc->tid & 1u) ? BOBCAT_OSD_EBCH128 : BOBCAT_OSD_QR1H;
     p.order = 2u;
     p.n = (tc->tid & 1u) ? 128u : 208u;
@@ -86,9 +84,9 @@ static void *osd_thread_worker(void *arg) {
 
         bobcat_rx_t rx{};
         rx.policy = tc->pol;
-        rx.data = { llrs, p.n, 16u, 0u };
+        rx.data = { llrs, p.n, 16u };
         uint8_t dec[16] = {};
-        bobcat_result_t rep{};
+        bobcat_soft_result_t rep{};
         CHECK(bobcat_osd_decode(tc->ctx, &p, &rx, { local_ws, sizeof(local_ws) }, { dec, k_bytes }, &rep) == BOBCAT_OK);
         CHECK(memcmp(dec, msg, k_bytes) == 0);
         CHECK(rep.corrected == 6u);
@@ -101,16 +99,14 @@ static void *osd_thread_worker(void *arg) {
 int main() {
     bobcat_context_t ctx{};
     bobcat_verify_policy_t pol{};
-    CHECK(bobcat_context_init(&ctx, sizeof(ctx), BOBCAT_ISA_AUTO, 0u) == BOBCAT_OK);
-    CHECK(bobcat_verify_policy_init(&pol, sizeof(pol)) == BOBCAT_OK);
+    CHECK(bobcat_context_init(&ctx, BOBCAT_ISA_AUTO, 0u) == BOBCAT_OK);
+    CHECK(bobcat_verify_policy_init(&pol) == BOBCAT_OK);
 
     alignas(64) static uint8_t ws[131072];
 
     // 1. Normative eBCH(128, 64) weight-22 witness + 11-bit soft error recovery under BOTH TAIL_ANALYTIC & TAIL_CELL
     {
         bobcat_osd_params_t p{};
-        p.struct_bytes = sizeof(p);
-        p.abi_version = BOBCAT_ABI_VERSION;
         p.profile = BOBCAT_OSD_EBCH128;
         p.order = 3u;
         p.n = 128u;
@@ -139,9 +135,9 @@ int main() {
         // TAIL_ANALYTIC
         bobcat_verify_policy_t apol = pol;
         apol.odds_bits = 8u;
-        bobcat_rx_t rx = { &apol, { llrs, 128u, 16u, 0u }, { nullptr, 0u, 0u, 0u } };
+        bobcat_rx_t rx = { &apol, { llrs, 128u, 16u }, { nullptr, 0u, 0u } };
         uint8_t dec[10] = { 0xEE, 0xEE, 0xEE, 0xEE, 0xEE, 0xEE, 0xEE, 0xEE, 0xCC, 0xDD };
-        bobcat_result_t rep{};
+        bobcat_soft_result_t rep{};
         CHECK(bobcat_osd_decode(&ctx, &p, &rx, { ws, sizeof(ws) }, { dec, sizeof(dec) }, &rep) == BOBCAT_OK);
         CHECK(memcmp(dec, witness_in, 8u) == 0);
         CHECK(dec[8] == 0xCCu && dec[9] == 0xDDu); // Unused trailing output capacity preserved!
@@ -170,8 +166,6 @@ int main() {
         il2p_scramble_tx(raw_hdr, scr_hdr);
 
         bobcat_osd_params_t p{};
-        p.struct_bytes = sizeof(p);
-        p.abi_version = BOBCAT_ABI_VERSION;
         p.profile = BOBCAT_OSD_IL2P15;
         p.order = 2u;
         p.n = 120u;
@@ -195,10 +189,10 @@ int main() {
         cpol.calibration_id = bobcat::verify::bind_calibrated_cell_at_floor(bobcat::verify::make_osd_cell_tag(p), &cpol);
         CHECK(cpol.calibration_id != 0u);
         int16_t il2p_sync24[24]; for (int si = 0; si < 24; ++si) { il2p_sync24[si] = 1024; }
-        bobcat_rx_t rx = { &cpol, { llrs, 120u, 16u, 0u }, { il2p_sync24, 24u, 16u, 0u } };
+        bobcat_rx_t rx = { &cpol, { llrs, 120u, 16u }, { il2p_sync24, 24u, 16u } };
 
         uint8_t rec_scr[13] = {};
-        bobcat_result_t rep{};
+        bobcat_soft_result_t rep{};
         CHECK(bobcat_osd_decode(&ctx, &p, &rx, { ws, sizeof(ws) }, { rec_scr, 13u }, &rep) == BOBCAT_OK);
         CHECK(memcmp(rec_scr, scr_hdr, 13u) == 0);
 
@@ -212,8 +206,6 @@ int main() {
         // 3a. Repeated matrix rows -> INVALID_ARG
         uint8_t bad_gen[3 * 2] = { 0xAA, 0x55, 0x0F, 0xF0, 0xAA, 0x55 };
         bobcat_osd_params_t p{};
-        p.struct_bytes = sizeof(p);
-        p.abi_version = BOBCAT_ABI_VERSION;
         p.profile = BOBCAT_OSD_CUSTOM;
         p.order = 1u;
         p.n = 16u;
@@ -253,9 +245,9 @@ int main() {
         for (int i = 0; i < 24; ++i) { ref24_early[i] = 2048; }
         bobcat_verify_policy_t apol = pol;
         apol.odds_bits = 4u;
-        bobcat_rx_t rx = { &apol, { llrs, 16u, 16u, 0u }, { ref24_early, 24u, 16u, 0u } };
+        bobcat_rx_t rx = { &apol, { llrs, 16u, 16u }, { ref24_early, 24u, 16u } };
         uint8_t dec_in = 0u;
-        bobcat_result_t rep{};
+        bobcat_soft_result_t rep{};
         CHECK(bobcat_osd_decode(&ctx, &p, &rx, { ws, sizeof(ws) }, { &dec_in, 1u }, &rep) == BOBCAT_OK);
         CHECK(dec_in == clean_in);
 
@@ -299,8 +291,6 @@ int main() {
         CHECK(mprotect(ro_page, page_sz, PROT_READ) == 0);
 
         bobcat_osd_params_t p{};
-        p.struct_bytes = sizeof(p);
-        p.abi_version = BOBCAT_ABI_VERSION;
         p.profile = BOBCAT_OSD_EBCH128;
         p.order = 2u;
         p.n = 128u;
@@ -308,14 +298,14 @@ int main() {
 
         // 1-byte-short workspace (131071) & unaligned workspace must fail before touching PROT_READ outputs
         int16_t zero_llrs[128] = {};
-        bobcat_rx_t rx = { &pol, { zero_llrs, 128u, 16u, 0u }, { nullptr, 0u, 0u, 0u } };
+        bobcat_rx_t rx = { &pol, { zero_llrs, 128u, 16u }, { nullptr, 0u, 0u } };
         CHECK(bobcat_osd_decode(&ctx, &p, &rx, { ws, 131071u }, { ro_page, 64u },
-                                reinterpret_cast<bobcat_result_t *>(static_cast<uint8_t *>(ro_page) + 64u)) == BOBCAT_ERR_WORKSPACE_TOO_SMALL);
+                                reinterpret_cast<bobcat_soft_result_t *>(static_cast<uint8_t *>(ro_page) + 64u)) == BOBCAT_ERR_WORKSPACE_TOO_SMALL);
         CHECK(bobcat_osd_decode(&ctx, &p, &rx, { ws + 1u, 131008u }, { ro_page, 64u },
-                                reinterpret_cast<bobcat_result_t *>(static_cast<uint8_t *>(ro_page) + 64u)) == BOBCAT_ERR_UNALIGNED_WORKSPACE);
+                                reinterpret_cast<bobcat_soft_result_t *>(static_cast<uint8_t *>(ro_page) + 64u)) == BOBCAT_ERR_UNALIGNED_WORKSPACE);
         // All-zero LLRs -> equal-cost tie + NP fail -> REJECTED_UNVERIFIED with 0 writes to PROT_READ page!
         CHECK(bobcat_osd_decode(&ctx, &p, &rx, { ws, sizeof(ws) }, { ro_page, 64u },
-                                reinterpret_cast<bobcat_result_t *>(static_cast<uint8_t *>(ro_page) + 64u)) == BOBCAT_ERR_REJECTED_UNVERIFIED);
+                                reinterpret_cast<bobcat_soft_result_t *>(static_cast<uint8_t *>(ro_page) + 64u)) == BOBCAT_ERR_REJECTED_UNVERIFIED);
 
         CHECK(munmap(ro_page, page_sz) == 0);
     }

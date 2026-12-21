@@ -1,5 +1,5 @@
 /*
- * Bobcat (BOBCAT_1.0) — Public C99 functions 49–50 (bobcat_rfid_*)
+ * Bobcat (BOBCAT_1.0) — Public C99 functions (bobcat_rfid_*)
  * Copyright (c) 2026 Christopher A. Taylor.  All rights reserved.
  * SPDX-License-Identifier: BSD-3-Clause
  */
@@ -22,7 +22,7 @@ bobcat_status_t bobcat_rfid_encode(
 bobcat_status_t bobcat_rfid_decode(
     const bobcat_context_t *ctx, const bobcat_rfid_params_t *p,
     const bobcat_rx_t *rx, bobcat_rw_t workspace, bobcat_rw_t data,
-    bobcat_result_t *report) {
+    bobcat_soft_result_t *report) {
     return bobcat::wireless::rfid_decode_entry(ctx, p, rx, workspace, data, report);
 }
 

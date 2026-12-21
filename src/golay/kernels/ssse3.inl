@@ -1,3 +1,4 @@
+#include <string.h>
 static inline __m128i ssse3_max_s32(__m128i a, __m128i b) noexcept {
     const __m128i gt = _mm_cmpgt_epi32(a, b);
     return _mm_or_si128(_mm_and_si128(gt, a), _mm_andnot_si128(gt, b));
@@ -149,9 +150,9 @@ static void syndrome_acs_impl(
             for (; i + 4u <= cur_sz; i += 4u) {
                 const __m128i v = _mm_load_si128(reinterpret_cast<const __m128i *>(cur + i));
                 _mm_store_si128(reinterpret_cast<__m128i *>(nxt + i), _mm_add_epi32(v, vc0));
-                __builtin_memcpy(surv + i, &z4, 4u);
+                memcpy(surv + i, &z4, 4u);
                 _mm_storeu_si128(reinterpret_cast<__m128i *>(nxt + cur_sz + i), _mm_add_epi32(v, vc1));
-                __builtin_memcpy(surv + cur_sz + i, &o4, 4u);
+                memcpy(surv + cur_sz + i, &o4, 4u);
             }
             scalar_acs_expand_range(cur, nxt, surv, i, cur_sz, c0, c1);
         } else if (op == 1u) {
@@ -171,7 +172,7 @@ static void syndrome_acs_impl(
                     const __m128i b32 = _mm_and_si128(gt, one32);
                     const __m128i p16 = _mm_packs_epi32(b32, b32);
                     const uint32_t s4 = static_cast<uint32_t>(_mm_cvtsi128_si32(_mm_packus_epi16(p16, p16)));
-                    __builtin_memcpy(surv + i, &s4, 4u);
+                    memcpy(surv + i, &s4, 4u);
                 }
             }
         } else if (op == 2u) {
@@ -185,7 +186,7 @@ static void syndrome_acs_impl(
                 const __m128i b32 = _mm_and_si128(gt, one32);
                 const __m128i p16 = _mm_packs_epi32(b32, b32);
                 const uint32_t s4 = static_cast<uint32_t>(_mm_cvtsi128_si32(_mm_packus_epi16(p16, p16)));
-                __builtin_memcpy(surv + i, &s4, 4u);
+                memcpy(surv + i, &s4, 4u);
             }
             scalar_acs_contract_range(cur, nxt, surv, i, nxt_sz, c0, c1);
         } else {

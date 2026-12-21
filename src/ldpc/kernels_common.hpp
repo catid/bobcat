@@ -7,6 +7,8 @@
 #ifndef BOBCAT_LDPC_KERNELS_COMMON_HPP
 #define BOBCAT_LDPC_KERNELS_COMMON_HPP
 
+#include "core/checked.hpp"
+#include <string.h>
 #include "ldpc/kernels.hpp"
 #if defined(__clang__)
 #define BOBCAT_NO_AUTOVEC _Pragma("clang loop vectorize(disable) unroll(disable)")
@@ -26,7 +28,7 @@ static constexpr uint8_t bitrev8_portable(uint8_t b) noexcept {
     return b;
 }
 
-__attribute__((always_inline)) static inline void scalar_init_var_totals_one(
+static BOBCAT_FORCEINLINE void scalar_init_var_totals_one(
     int16_t llr_q8,
     uint32_t v,
     int16_t *var_tot,
@@ -45,7 +47,7 @@ __attribute__((always_inline)) static inline void scalar_init_var_totals_one(
     var_tot[v] = static_cast<int16_t>(x < 0 ? -static_cast<int32_t>(mag) : static_cast<int32_t>(mag));
 }
 
-__attribute__((always_inline)) static inline void scalar_init_var_totals_q8(
+static BOBCAT_FORCEINLINE void scalar_init_var_totals_q8(
     const int16_t *llrs_q8,
     uint32_t n_wire,
     uint32_t s_sent,
@@ -76,7 +78,7 @@ __attribute__((always_inline)) static inline void scalar_init_var_totals_q8(
     }
 }
 
-__attribute__((always_inline)) static inline void scalar_bp_layered_sweep(
+static BOBCAT_FORCEINLINE void scalar_bp_layered_sweep(
     uint32_t m_rows,
     const uint32_t *row_offsets,
     const uint16_t *check_cols,
@@ -132,7 +134,7 @@ __attribute__((always_inline)) static inline void scalar_bp_layered_sweep(
     }
 }
 
-__attribute__((always_inline)) static inline uint32_t scalar_slice_and_check_syndrome(
+static BOBCAT_FORCEINLINE uint32_t scalar_slice_and_check_syndrome(
     uint32_t n_parent,
     uint32_t s_sent,
     uint32_t k_parent,
@@ -142,6 +144,17 @@ __attribute__((always_inline)) static inline uint32_t scalar_slice_and_check_syn
     const int16_t *var_tot,
     uint8_t *hard_bits,
     uint64_t *cw_words) noexcept {
+    for (uint32_t r = 0u; r < m_rows; ++r) {
+        int16_t acc = 0;
+        const uint32_t e0 = row_offsets[r];
+        const uint32_t e1 = row_offsets[r + 1u];
+        for (uint32_t e = e0; e < e1; ++e) {
+            acc = static_cast<int16_t>(acc ^ var_tot[check_cols[e]]);
+        }
+        if (acc < 0) {
+            return 0u;
+        }
+    }
     const uint32_t num_words = (n_parent + 63u) >> 6u;
     BOBCAT_NO_AUTOVEC
     for (uint32_t w = 0u; w < num_words; ++w) {
@@ -173,7 +186,7 @@ __attribute__((always_inline)) static inline uint32_t scalar_slice_and_check_syn
     return 1u;
 }
 
-__attribute__((always_inline)) static inline uint32_t scalar_gauss_jordan_rref_256(
+static BOBCAT_FORCEINLINE uint32_t scalar_gauss_jordan_rref_256(
     uint32_t k_rows,
     uint32_t n_cols,
     const uint16_t *col_order,
@@ -233,7 +246,7 @@ __attribute__((always_inline)) static inline uint32_t scalar_gauss_jordan_rref_2
     return piv;
 }
 
-__attribute__((always_inline)) static inline void scalar_tep_score_batch16(
+static BOBCAT_FORCEINLINE void scalar_tep_score_batch16(
     const uint64_t *batch_words,
     uint32_t num_words,
     const uint8_t *lut_lo,
@@ -266,7 +279,7 @@ __attribute__((always_inline)) static inline void scalar_tep_score_batch16(
     }
 }
 
-__attribute__((always_inline)) static inline void scalar_pack_le64_to_msb_range(
+static BOBCAT_FORCEINLINE void scalar_pack_le64_to_msb_range(
     const uint64_t *src_le64,
     uint32_t start_byte,
     uint32_t bit_count,
@@ -285,7 +298,7 @@ __attribute__((always_inline)) static inline void scalar_pack_le64_to_msb_range(
     }
 }
 
-__attribute__((always_inline)) static inline void scalar_pack_le64_to_msb(
+static BOBCAT_FORCEINLINE void scalar_pack_le64_to_msb(
     const uint64_t *src_le64,
     uint32_t bit_count,
     uint8_t *dst_msb) noexcept {
@@ -294,12 +307,12 @@ __attribute__((always_inline)) static inline void scalar_pack_le64_to_msb(
 
 
 
-__attribute__((always_inline)) static inline void build_osd_cost_luts(
+static BOBCAT_FORCEINLINE void build_osd_cost_luts(
     const uint16_t *nonpiv_cols, uint32_t m_np, const uint16_t *chan_abs_q8,
     uint8_t *lut_lo, uint8_t *lut_mid, uint8_t *lut_top) noexcept {
-    __builtin_memset(lut_lo,  0, 48u * 16u);
-    __builtin_memset(lut_mid, 0, 48u * 16u);
-    __builtin_memset(lut_top, 0, 48u * 16u);
+    memset(lut_lo,  0, 48u * 16u);
+    memset(lut_mid, 0, 48u * 16u);
+    memset(lut_top, 0, 48u * 16u);
     const uint32_t active_nibs = (m_np + 3u) >> 2u;
     BOBCAT_NO_AUTOVEC
     for (uint32_t g = 0u; g < active_nibs; ++g) {
@@ -325,7 +338,7 @@ __attribute__((always_inline)) static inline void build_osd_cost_luts(
     }
 }
 
-__attribute__((always_inline)) static inline void scalar_osd_prep_gnp_luts(
+static BOBCAT_FORCEINLINE void scalar_osd_prep_gnp_luts(
     const uint64_t * __restrict__ rows_4w,
     uint32_t k_eff,
     const uint16_t * __restrict__ nonpiv_cols,
@@ -371,7 +384,7 @@ using TepBatchFn = void (*)(
     const uint32_t *, uint8_t *, uint32_t *) noexcept;
 
 template <TepBatchFn ScoreFn>
-__attribute__((always_inline)) static inline uint32_t generic_osd_feed_prefix(
+static BOBCAT_FORCEINLINE uint32_t generic_osd_feed_prefix(
     const OsdFeedArgs * __restrict__ a,
     uint32_t * __restrict__ io_i,
     uint32_t * __restrict__ io_slot) noexcept {

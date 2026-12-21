@@ -133,7 +133,7 @@ static void rfid_encode_half_symbols(
 static int test_cross_isa_parity() {
 #if defined(__x86_64__) || defined(_M_X64)
     bobcat_context_t bad_ctx{};
-    CHECK(bobcat_context_init(&bad_ctx, sizeof(bad_ctx), BOBCAT_ISA_NEON, 0u) == BOBCAT_ERR_UNSUPPORTED_ISA);
+    CHECK(bobcat_context_init(&bad_ctx, BOBCAT_ISA_NEON, 0u) == BOBCAT_ERR_UNSUPPORTED_ISA);
     static const bobcat_isa_t kCandidateIsas[] = {
         BOBCAT_ISA_AUTO,
         BOBCAT_ISA_SSSE3,
@@ -144,7 +144,7 @@ static int test_cross_isa_parity() {
     };
 #elif defined(__aarch64__) || defined(_M_ARM64)
     bobcat_context_t bad_ctx{};
-    CHECK(bobcat_context_init(&bad_ctx, sizeof(bad_ctx), BOBCAT_ISA_AVX2, 0u) == BOBCAT_ERR_UNSUPPORTED_ISA);
+    CHECK(bobcat_context_init(&bad_ctx, BOBCAT_ISA_AVX2, 0u) == BOBCAT_ERR_UNSUPPORTED_ISA);
     static const bobcat_isa_t kCandidateIsas[] = {
         BOBCAT_ISA_AUTO,
         BOBCAT_ISA_NEON
@@ -154,13 +154,12 @@ static int test_cross_isa_parity() {
 #endif
 
     bobcat_context_t scalar_ctx{};
-    CHECK(bobcat_context_init(&scalar_ctx, sizeof(scalar_ctx), BOBCAT_ISA_SCALAR, BOBCAT_EXPERIMENTAL_ADSB) == BOBCAT_OK);
+    CHECK(bobcat_context_init(&scalar_ctx, BOBCAT_ISA_SCALAR, BOBCAT_EXPERIMENTAL_ADSB) == BOBCAT_OK);
 
     bobcat_context_t active_ctxs[8];
     uint32_t num_active = 0u;
     for (size_t i = 0u; i < sizeof(kCandidateIsas) / sizeof(kCandidateIsas[0]); ++i) {
-        const bobcat_status_t st = bobcat_context_init(
-            &active_ctxs[num_active], sizeof(bobcat_context_t), kCandidateIsas[i], BOBCAT_EXPERIMENTAL_ADSB);
+        const bobcat_status_t st = bobcat_context_init(&active_ctxs[num_active], kCandidateIsas[i], BOBCAT_EXPERIMENTAL_ADSB);
         if (st == BOBCAT_OK) {
             ++num_active;
         } else {
@@ -174,7 +173,7 @@ static int test_cross_isa_parity() {
     CHECK(posix_memalign(&ws_tst, 64u, 524288u) == 0);
 
     bobcat_verify_policy_t pol{};
-    CHECK(bobcat_verify_policy_init(&pol, sizeof(pol)) == BOBCAT_OK);
+    CHECK(bobcat_verify_policy_init(&pol) == BOBCAT_OK);
     pol.fa_bits = 24u;
     pol.odds_bits = 12u;
     pol.looks = 1u;
@@ -199,8 +198,6 @@ static int test_cross_isa_parity() {
         }
 
         bobcat_adsb_params_t p{};
-        p.struct_bytes = sizeof(p);
-        p.abi_version = BOBCAT_ABI_VERSION;
         p.flags = BOBCAT_EXPERIMENTAL_ADSB;
         p.known_address = icao;
         p.track_confirmed = (trial & 1u);
@@ -211,10 +208,10 @@ static int test_cross_isa_parity() {
             p.burst_start = BOBCAT_NO_INDEX;
             p.burst_bits = 0u;
         }
-        bobcat_rx_t rx = { &pol, { llrs, 112u, 16u, 0u }, { ref32, 16u, 16u, 0u } };
+        bobcat_rx_t rx = { &pol, { llrs, 112u, 16u }, { ref32, 16u, 16u } };
 
         uint8_t out_s[14], out_t[14];
-        bobcat_result_t rep_s, rep_t;
+        bobcat_soft_result_t rep_s, rep_t;
         memset(out_s, 0x5A, sizeof(out_s));
         memset(&rep_s, 0x5A, sizeof(rep_s));
         const bobcat_status_t st_s = bobcat_adsb_decode(
@@ -227,7 +224,7 @@ static int test_cross_isa_parity() {
                 &active_ctxs[k], &p, &rx, { sums, sizeof(sums) }, { ws_tst, 524288u }, { out_t, 14u }, &rep_t);
             CHECK(st_t == st_s);
             CHECK(memcmp(out_t, out_s, 14u) == 0);
-            CHECK(memcmp(&rep_t, &rep_s, sizeof(bobcat_result_t)) == 0);
+            CHECK(memcmp(&rep_t, &rep_s, sizeof(bobcat_soft_result_t)) == 0);
         }
     }
 
@@ -242,8 +239,6 @@ static int test_cross_isa_parity() {
         for (uint32_t j = 2u; j < pdu_bytes; ++j) pdu[j] = static_cast<uint8_t>(rng.next());
 
         bobcat_ble_params_t p{};
-        p.struct_bytes = sizeof(p);
-        p.abi_version = BOBCAT_ABI_VERSION;
         p.spreading = (trial & 1u) ? 8u : 2u;
         p.pdu_bits = pdu_bytes * 8u;
         p.access_address = 0x8e89bed6u;
@@ -268,10 +263,10 @@ static int test_cross_isa_parity() {
             const double s = bit_get_msb(chips_s, i) ? -1.0 : 1.0;
             llrs[i] = quantize_llr_q8(s * amp + rng.normal() * 1.45);
         }
-        bobcat_rx_t rx = { &pol_ble, { llrs, n_chips, 16u, 0u }, { ref32, 32u, 16u, 0u } };
+        bobcat_rx_t rx = { &pol_ble, { llrs, n_chips, 16u }, { ref32, 32u, 16u } };
 
         uint8_t out_s[40], out_t[40];
-        bobcat_result_t rep_s, rep_t;
+        bobcat_soft_result_t rep_s, rep_t;
         memset(out_s, 0x3C, sizeof(out_s));
         memset(&rep_s, 0x3C, sizeof(rep_s));
         const bobcat_status_t st_s = bobcat_ble_decode(
@@ -284,7 +279,7 @@ static int test_cross_isa_parity() {
                 &active_ctxs[k], &p, &rx, { ws_tst, 524288u }, { out_t, pdu_bytes }, &rep_t);
             CHECK(st_t == st_s);
             CHECK(memcmp(out_t, out_s, pdu_bytes) == 0);
-            CHECK(memcmp(&rep_t, &rep_s, sizeof(bobcat_result_t)) == 0);
+            CHECK(memcmp(&rep_t, &rep_s, sizeof(bobcat_soft_result_t)) == 0);
         }
     }
 
@@ -301,12 +296,10 @@ static int test_cross_isa_parity() {
                 llrs[i] = quantize_llr_q8(s * 3.0 + rng.normal() * 1.9);
             }
             bobcat_rfid_params_t pq{};
-            pq.struct_bytes = sizeof(pq);
-            pq.abi_version = BOBCAT_ABI_VERSION;
             pq.profile = BOBCAT_RFID_QUERY;
-            bobcat_rx_t rx = { &pol_ble, { llrs, 22u, 16u, 0u }, { ref32, 16u, 16u, 0u } };
+            bobcat_rx_t rx = { &pol_ble, { llrs, 22u, 16u }, { ref32, 16u, 16u } };
             uint8_t out_s[3], out_t[3];
-            bobcat_result_t rep_s, rep_t;
+            bobcat_soft_result_t rep_s, rep_t;
             memset(out_s, 0x99, 3u); memset(&rep_s, 0x99, sizeof(rep_s));
             const bobcat_status_t st_s = bobcat_rfid_decode(&scalar_ctx, &pq, &rx, { ws_ref, 524288u }, { out_s, 3u }, &rep_s);
             for (uint32_t k = 0u; k < num_active; ++k) {
@@ -314,7 +307,7 @@ static int test_cross_isa_parity() {
                 const bobcat_status_t st_t = bobcat_rfid_decode(&active_ctxs[k], &pq, &rx, { ws_tst, 524288u }, { out_t, 3u }, &rep_t);
                 CHECK(st_t == st_s);
                 CHECK(memcmp(out_t, out_s, 3u) == 0);
-                CHECK(memcmp(&rep_t, &rep_s, sizeof(bobcat_result_t)) == 0);
+                CHECK(memcmp(&rep_t, &rep_s, sizeof(bobcat_soft_result_t)) == 0);
             }
         } else {
             uint8_t pkt[16];
@@ -326,11 +319,7 @@ static int test_cross_isa_parity() {
 
             const uint32_t mode = trial % 4u;
             bobcat_rfid_params_t pe{};
-            pe.struct_bytes = sizeof(pe);
-            pe.abi_version = BOBCAT_ABI_VERSION;
             pe.profile = BOBCAT_RFID_EPC;
-            pe.line.struct_bytes = sizeof(pe.line);
-            pe.line.abi_version = BOBCAT_ABI_VERSION;
             pe.line.line_code = (mode == 0u) ? BOBCAT_FM0 : BOBCAT_MILLER;
             pe.line.data_bits = 128u;
             pe.line.m = (mode == 0u) ? 1u : (1u << mode);
@@ -345,9 +334,9 @@ static int test_cross_isa_parity() {
                 const double s = bit_get_msb(half, i) ? -1.0 : 1.0;
                 llrs[i] = quantize_llr_q8(s * 2.5 + rng.normal() * 1.6);
             }
-            bobcat_rx_t rx = { &pol_ble, { llrs, 256u, 16u, 0u }, { ref32, 16u, 16u, 0u } };
+            bobcat_rx_t rx = { &pol_ble, { llrs, 256u, 16u }, { ref32, 16u, 16u } };
             uint8_t out_s[14], out_t[14];
-            bobcat_result_t rep_s, rep_t;
+            bobcat_soft_result_t rep_s, rep_t;
             memset(out_s, 0x99, 14u); memset(&rep_s, 0x99, sizeof(rep_s));
             const bobcat_status_t st_s = bobcat_rfid_decode(&scalar_ctx, &pe, &rx, { ws_ref, 524288u }, { out_s, 14u }, &rep_s);
             for (uint32_t k = 0u; k < num_active; ++k) {
@@ -355,7 +344,7 @@ static int test_cross_isa_parity() {
                 const bobcat_status_t st_t = bobcat_rfid_decode(&active_ctxs[k], &pe, &rx, { ws_tst, 524288u }, { out_t, 14u }, &rep_t);
                 CHECK(st_t == st_s);
                 CHECK(memcmp(out_t, out_s, 14u) == 0);
-                CHECK(memcmp(&rep_t, &rep_s, sizeof(bobcat_result_t)) == 0);
+                CHECK(memcmp(&rep_t, &rep_s, sizeof(bobcat_soft_result_t)) == 0);
             }
         }
     }
@@ -384,10 +373,10 @@ static double find_fer_crossing_db(const double *snrs, const double *fers, uint3
 // ----------------------------------------------------------------------------
 static int test_adsb_sensitivity_gate(double *out_gain_db) {
     bobcat_context_t ctx{};
-    CHECK(bobcat_context_init(&ctx, sizeof(ctx), BOBCAT_ISA_AUTO, BOBCAT_EXPERIMENTAL_ADSB) == BOBCAT_OK);
+    CHECK(bobcat_context_init(&ctx, BOBCAT_ISA_AUTO, BOBCAT_EXPERIMENTAL_ADSB) == BOBCAT_OK);
 
     bobcat_verify_policy_t pol{};
-    CHECK(bobcat_verify_policy_init(&pol, sizeof(pol)) == BOBCAT_OK);
+    CHECK(bobcat_verify_policy_init(&pol) == BOBCAT_OK);
     pol.fa_bits = 24u;
     pol.odds_bits = 10u;
     pol.looks = 1u;
@@ -401,8 +390,6 @@ static int test_adsb_sensitivity_gate(double *out_gain_db) {
     make_adsb_df17(kIcao, kMe7, true_f);
 
     bobcat_adsb_params_t p{};
-    p.struct_bytes = sizeof(p);
-    p.abi_version = BOBCAT_ABI_VERSION;
     p.flags = BOBCAT_EXPERIMENTAL_ADSB;
     p.known_address = kIcao;
     p.track_confirmed = 1u;
@@ -462,9 +449,9 @@ static int test_adsb_sensitivity_gate(double *out_gain_db) {
                 ++err_base;
             }
 
-            bobcat_rx_t rx = { &pol, { llrs, 112u, 16u, 0u }, { ref16, 16u, 16u, 0u } };
+            bobcat_rx_t rx = { &pol, { llrs, 112u, 16u }, { ref16, 16u, 16u } };
             uint8_t dec14[14] = {};
-            bobcat_result_t rep{};
+            bobcat_soft_result_t rep{};
             const bobcat_status_t st = bobcat_adsb_decode(
                 &ctx, &p, &rx, { sums, sizeof(sums) }, { ws_mem, 262144u }, { dec14, 14u }, &rep);
             if (st != BOBCAT_OK || memcmp(dec14, true_f, 14u) != 0) {
@@ -628,17 +615,15 @@ static bool ble_hard_viterbi_decode(
 // ----------------------------------------------------------------------------
 static int test_ble_sensitivity_gate(uint32_t spreading, double *out_k_gain, double *out_a_gain) {
     bobcat_context_t ctx{};
-    CHECK(bobcat_context_init(&ctx, sizeof(ctx), BOBCAT_ISA_AUTO, 0u) == BOBCAT_OK);
+    CHECK(bobcat_context_init(&ctx, BOBCAT_ISA_AUTO, 0u) == BOBCAT_OK);
 
     bobcat_verify_policy_t pol{};
-    CHECK(bobcat_verify_policy_init(&pol, sizeof(pol)) == BOBCAT_OK);
+    CHECK(bobcat_verify_policy_init(&pol) == BOBCAT_OK);
     pol.fa_bits = 20u;
     pol.odds_bits = 10u;
     pol.looks = 1u;
 
     bobcat_ble_params_t p{};
-    p.struct_bytes = sizeof(p);
-    p.abi_version = BOBCAT_ABI_VERSION;
     p.spreading = spreading;
     p.pdu_bits = 88u;
     p.access_address = 0x8e89bed6u;
@@ -714,8 +699,8 @@ static int test_ble_sensitivity_gate(uint32_t spreading, double *out_k_gain, dou
                 bobcat_ble_params_t p1 = p;
                 p1.list = 1u;
                 uint8_t dec_ha[11] = {};
-                bobcat_result_t rep_ha{};
-                bobcat_rx_t rx_ha = { &pol, { hard_llrs, n_chips, 16u, 0u }, { hard_ref, 32u, 16u, 0u } };
+                bobcat_soft_result_t rep_ha{};
+                bobcat_rx_t rx_ha = { &pol, { hard_llrs, n_chips, 16u }, { hard_ref, 32u, 16u } };
                 if (bobcat_ble_decode(&ctx, &p1, &rx_ha, { ws_mem, ws_bytes }, { dec_ha, 11u }, &rep_ha) != BOBCAT_OK ||
                     memcmp(dec_ha, kPdu, 11u) != 0) {
                     ++err_base_a;
@@ -723,13 +708,13 @@ static int test_ble_sensitivity_gate(uint32_t spreading, double *out_k_gain, dou
             }
 
             uint8_t dec_a[11] = {}, dec_k[11] = {};
-            bobcat_result_t rep{};
-            bobcat_rx_t rx_a = { &pol, { llrs, n_chips, 16u, 0u }, { ref32, 32u, 16u, 0u } };
+            bobcat_soft_result_t rep{};
+            bobcat_rx_t rx_a = { &pol, { llrs, n_chips, 16u }, { ref32, 32u, 16u } };
             if (bobcat_ble_decode(&ctx, &p, &rx_a, { ws_mem, ws_bytes }, { dec_a, 11u }, &rep) != BOBCAT_OK ||
                 memcmp(dec_a, kPdu, 11u) != 0) {
                 ++err_a;
             }
-            bobcat_rx_t rx_k = { &pol_k, { llrs, n_chips, 16u, 0u }, { ref32, 32u, 16u, 0u } };
+            bobcat_rx_t rx_k = { &pol_k, { llrs, n_chips, 16u }, { ref32, 32u, 16u } };
             if (bobcat_ble_decode(&ctx, &p, &rx_k, { ws_mem, ws_bytes }, { dec_k, 11u }, &rep) != BOBCAT_OK ||
                 memcmp(dec_k, kPdu, 11u) != 0) {
                 ++err_k;
@@ -761,10 +746,10 @@ static int test_ble_sensitivity_gate(uint32_t spreading, double *out_k_gain, dou
 // ----------------------------------------------------------------------------
 static int test_rfid_sensitivity_gate(uint32_t line_code, double *out_k_gain, double *out_a_gain) {
     bobcat_context_t ctx{};
-    CHECK(bobcat_context_init(&ctx, sizeof(ctx), BOBCAT_ISA_AUTO, 0u) == BOBCAT_OK);
+    CHECK(bobcat_context_init(&ctx, BOBCAT_ISA_AUTO, 0u) == BOBCAT_OK);
 
     bobcat_verify_policy_t pol_a{}, pol_k{};
-    CHECK(bobcat_verify_policy_init(&pol_a, sizeof(pol_a)) == BOBCAT_OK);
+    CHECK(bobcat_verify_policy_init(&pol_a) == BOBCAT_OK);
     pol_a.fa_bits = 20u;
     pol_a.odds_bits = 10u;
     pol_a.looks = 1u;
@@ -784,11 +769,7 @@ static int test_rfid_sensitivity_gate(uint32_t line_code, double *out_k_gain, do
     rfid_encode_half_symbols(line_code, 0u, 0u, pkt, half);
 
     bobcat_rfid_params_t p16{};
-    p16.struct_bytes = sizeof(p16);
-    p16.abi_version = BOBCAT_ABI_VERSION;
     p16.profile = BOBCAT_RFID_EPC;
-    p16.line.struct_bytes = sizeof(p16.line);
-    p16.line.abi_version = BOBCAT_ABI_VERSION;
     p16.line.line_code = line_code;
     p16.line.data_bits = 128u;
     p16.line.m = (line_code == BOBCAT_FM0) ? 1u : 4u;
@@ -829,9 +810,9 @@ static int test_rfid_sensitivity_gate(uint32_t line_code, double *out_k_gain, do
             }
 
             uint8_t out14[14];
-            bobcat_result_t rep{};
-            bobcat_rx_t rx_a = { &pol_a, { llrs, 256u, 16u, 0u }, { ref24, 24u, 16u, 0u } };
-            bobcat_rx_t rx_k = { &pol_k, { llrs, 256u, 16u, 0u }, { ref24, 24u, 16u, 0u } };
+            bobcat_soft_result_t rep{};
+            bobcat_rx_t rx_a = { &pol_a, { llrs, 256u, 16u }, { ref24, 24u, 16u } };
+            bobcat_rx_t rx_k = { &pol_k, { llrs, 256u, 16u }, { ref24, 24u, 16u } };
 
             if (bobcat_rfid_decode(&ctx, &p1, &rx_k, { ws_mem, ws_bytes }, { out14, 14u }, &rep) != BOBCAT_OK ||
                 memcmp(out14, pkt, 14u) != 0) ++ek1;
@@ -851,8 +832,6 @@ static int test_rfid_sensitivity_gate(uint32_t line_code, double *out_k_gain, do
     // Also verify Query detect-only exact oracle parity across 4,096 noisy vectors
     {
         bobcat_rfid_params_t pq{};
-        pq.struct_bytes = sizeof(pq);
-        pq.abi_version = BOBCAT_ABI_VERSION;
         pq.profile = BOBCAT_RFID_QUERY;
         bobcat_verify_policy_t pol_q = pol_a;
 
@@ -869,9 +848,9 @@ static int test_rfid_sensitivity_gate(uint32_t line_code, double *out_k_gain, do
             for (uint32_t i = 0u; i < 16u; ++i) {
                 ref16[i] = quantize_llr_q8(2.4 + qrng.normal() * 1.8);
             }
-            bobcat_rx_t rx = { &pol_q, { llrs, 22u, 16u, 0u }, { ref16, 16u, 16u, 0u } };
+            bobcat_rx_t rx = { &pol_q, { llrs, 22u, 16u }, { ref16, 16u, 16u } };
             uint8_t out3[3] = {};
-            bobcat_result_t rep{};
+            bobcat_soft_result_t rep{};
             const bobcat_status_t st = bobcat_rfid_decode(&ctx, &pq, &rx, { ws_mem, ws_bytes }, { out3, 3u }, &rep);
             const bool oracle_crc_cmd = ((hard22[0] >> 4u) == 0x08u) && (rfid_crc5_msb(hard22, 22u) == 0u);
             if (!oracle_crc_cmd) {

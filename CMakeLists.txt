@@ -34,6 +34,7 @@ set(BOBCAT_CORE_SOURCES
     src/core/api.cpp
     src/core/dispatch.cpp
     src/core/commit.cpp
+    src/core/plan.cpp
     src/verify/api.cpp
     src/verify/posterior.cpp
     src/verify/calibration.cpp
@@ -42,7 +43,6 @@ set(BOBCAT_CORE_SOURCES
 
 foreach(_mod IN ITEMS
     rs1b
-    qr_header
     golay_short
     viterbi_wava
     mlse
@@ -88,7 +88,7 @@ target_include_directories(bobcat_core_obj PUBLIC
     $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
 )
 target_include_directories(bobcat_core_obj PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
-target_compile_definitions(bobcat_core_obj PRIVATE BOBCAT_BUILDING BOBCAT_DLL)
+target_compile_definitions(bobcat_core_obj PRIVATE BOBCAT_BUILDING $<$<BOOL:${WIN32}>:BOBCAT_DLL>)
 if(BOBCAT_TEST_HOOKS)
     target_compile_definitions(bobcat_core_obj PRIVATE BOBCAT_ENABLE_TEST_HOOKS=1)
 endif()
@@ -181,6 +181,9 @@ if(BOBCAT_BUILD_SHARED)
         $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
         $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
     )
+    if(WIN32)
+        target_compile_definitions(bobcat_shared INTERFACE BOBCAT_DLL)
+    endif()
     if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
         target_link_options(bobcat_shared PRIVATE -fno-lto)
     endif()
@@ -223,10 +226,19 @@ write_basic_package_version_file(
     VERSION ${PROJECT_VERSION}
     COMPATIBILITY SameMajorVersion
 )
+configure_file(
+    "${CMAKE_CURRENT_SOURCE_DIR}/cmake/bobcat.pc.in"
+    "${CMAKE_CURRENT_BINARY_DIR}/bobcat.pc"
+    @ONLY
+)
 install(FILES
     "${CMAKE_CURRENT_BINARY_DIR}/BobcatConfig.cmake"
     "${CMAKE_CURRENT_BINARY_DIR}/BobcatConfigVersion.cmake"
     DESTINATION "${CMAKE_INSTALL_LIBDIR}/cmake/bobcat"
+)
+install(FILES
+    "${CMAKE_CURRENT_BINARY_DIR}/bobcat.pc"
+    DESTINATION "${CMAKE_INSTALL_LIBDIR}/pkgconfig"
 )
 
 if(BOBCAT_BUILD_TESTS)

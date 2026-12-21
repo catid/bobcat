@@ -6,6 +6,7 @@
 
 #include <immintrin.h>
 #include "rs1b/kernels.hpp"
+#include <string.h>
 
 namespace bobcat::rs1b {
 
@@ -29,9 +30,9 @@ struct Backend {
     }
     static inline uint32_t ribm_r128_fast(
         const Gf8Tables &gf, uint32_t r, uint32_t e, const uint8_t *s_gamma, Rs1bSingleScratch *sc) noexcept {
-        __builtin_memset(sc->omega, 0, 128u);
-        __builtin_memset(sc->c_loc, 0, 128u);
-        __builtin_memcpy(sc->omega, s_gamma, r);
+        memset(sc->omega, 0, 128u);
+        memset(sc->c_loc, 0, 128u);
+        memcpy(sc->omega, s_gamma, r);
         sc->c_loc[0] = 1u;
 
         const Vec z = zero();
@@ -105,7 +106,7 @@ struct Backend {
         uint32_t j = 0u;
         for (; j + 4u <= plan.k; j += 4u) {
             uint32_t m4 = 0u;
-            __builtin_memcpy(&m4, msg_aes + j, 4u);
+            memcpy(&m4, msg_aes + j, 4u);
             const uint32_t u4 = static_cast<uint32_t>(_mm_cvtsi128_si32(_mm512_castsi512_si128(rem0))) ^ m4;
             const uint8_t u0 = static_cast<uint8_t>(u4 & 0xFFu);
             const uint8_t u1 = static_cast<uint8_t>((u4 >> 8u) & 0xFFu);
@@ -167,7 +168,8 @@ struct Backend {
     static inline Vec add_u8(Vec a, Vec b) noexcept { return _mm512_add_epi8(a, b); }
     static inline Vec sub_u8(Vec a, Vec b) noexcept { return _mm512_sub_epi8(a, b); }
     static inline bool any_nonzero(Vec v) noexcept {
-        const __m256i m = _mm256_or_si256(_mm512_castsi512_si256(v), _mm512_extracti64x4_epi64(v, 1));
+        __m256i m = _mm256_or_si256(_mm512_castsi512_si256(v), _mm512_extracti64x4_epi64(v, 1));
+        __asm__ volatile("" : "+x"(m));
         return _mm256_testz_si256(m, m) == 0;
     }
 
@@ -668,7 +670,7 @@ struct Backend {
                 };
                 for (; j + 4u <= plan.k; j += 4u) {
                     uint32_t m4 = 0u;
-                    __builtin_memcpy(&m4, msg_aes + j, 4u);
+                    memcpy(&m4, msg_aes + j, 4u);
                     const uint32_t u4 = static_cast<uint32_t>(_mm_cvtsi128_si32(rem)) ^ m4;
                     const __m128i rem_sh4 = _mm_srli_si128(rem, 4);
                     const __m128i p01 = _mm_xor_si128(
@@ -707,7 +709,7 @@ struct Backend {
             const __m256i g2_lo = _mm256_and_si256(g2, m0f), g2_hi = _mm256_and_si256(_mm256_srli_epi16(g2, 4), m0f);
             for (; j + 4u <= plan.k; j += 4u) {
                 uint32_t m4 = 0u;
-                __builtin_memcpy(&m4, msg_aes + j, 4u);
+                memcpy(&m4, msg_aes + j, 4u);
                 const uint32_t u4 = static_cast<uint32_t>(_mm_cvtsi128_si32(_mm256_castsi256_si128(rem))) ^ m4;
                 const __m256i hi_to_lo = _mm256_permute2x128_si256(rem, rem, 0x81);
                 const __m256i rem_sh4 = _mm256_alignr_epi8(hi_to_lo, rem, 4);
@@ -758,8 +760,8 @@ struct Backend {
     // True 1-ZMM 49-byte in-register riBM (bytes 0..31 = Omega/recurrence, bytes 32..48 = C[0..16])
     static inline uint32_t ribm_r32_fast(
         const Gf8Tables &gf, uint32_t r, uint32_t e, const uint8_t *s_gamma, Rs1bSingleScratch *sc) noexcept {
-        __builtin_memset(sc->v_ribm, 0, 64u);
-        __builtin_memcpy(sc->v_ribm, s_gamma, r);
+        memset(sc->v_ribm, 0, 64u);
+        memcpy(sc->v_ribm, s_gamma, r);
         sc->v_ribm[32] = 1u;
 
         // Active mask for shifted W: bits 1..r-1 (om) and bits 33..48 (loc)

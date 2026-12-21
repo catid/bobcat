@@ -92,8 +92,9 @@ int main() {
 
     bobcat_context_t ctx{};
     bobcat_verify_policy_t pol{};
-    CHECK(bobcat_context_init(&ctx, sizeof(ctx), BOBCAT_ISA_AUTO, 0u) == BOBCAT_OK);
-    CHECK(bobcat_verify_policy_init(&pol, sizeof(pol)) == BOBCAT_OK);
+    CHECK(bobcat_context_init(&ctx, BOBCAT_ISA_AUTO, 0u) == BOBCAT_OK);
+    CHECK(bobcat_verify_policy_init(&pol) == BOBCAT_OK);
+    const bobcat_channel_model_t ch{ 524288u };
     pol.odds_bits = 19u;
 
     const bobcat_candidate_t cands[2] = {
@@ -101,12 +102,12 @@ int main() {
         { -1310720, -1310720, 1u, BOBCAT_CHECK_REENCODE, 0u, 0u },
     };
     const bobcat_evidence_t ev = {
-        sizeof(ev), BOBCAT_ABI_VERSION, BOBCAT_V_COMPLETE, 0u, BOBCAT_LOG_ZERO, 1310720
+        BOBCAT_V_COMPLETE, BOBCAT_LOG_ZERO, 1310720
     };
 
     for (size_t iter = 0u; iter < 5000u; ++iter) {
-        CHECK(bobcat_quantize(&ctx, &pol, { samples, sizeof(samples) }, 8u, { llrs8, sizeof(llrs8) }) == BOBCAT_OK);
-        CHECK(bobcat_quantize(&ctx, &pol, { samples, sizeof(samples) }, 16u, { llrs16, sizeof(llrs16) }) == BOBCAT_OK);
+        CHECK(bobcat_quantize(&ctx, &ch, { samples, sizeof(samples) }, 8u, { llrs8, sizeof(llrs8) }) == BOBCAT_OK);
+        CHECK(bobcat_quantize(&ctx, &ch, { samples, sizeof(samples) }, 16u, { llrs16, sizeof(llrs16) }) == BOBCAT_OK);
         bobcat_verify_result_t vr{};
         CHECK(bobcat_verify(&ctx, &pol, &ev, cands, 2u, { ws, 384u }, &vr) == BOBCAT_OK);
         CHECK(vr.accepted == 1u);

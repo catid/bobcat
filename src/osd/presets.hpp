@@ -56,7 +56,9 @@ static inline void pack_limbs_to_msb_bytes(
 }
 
 // Validates bobcat_osd_params_t (including CUSTOM rank deficiency check) without caller workspace.
-bobcat_status_t validate_osd_params(const bobcat_osd_params_t *p) noexcept;
+bobcat_status_t validate_osd_params(
+    const bobcat_osd_params_t *p,
+    bobcat_osd_params_t *out_normalized = nullptr) noexcept;
 
 // Copies the validated k x 8 uint64_t generator rows into dst_g[0..k-1][0..7] (unused high limbs zeroed).
 void load_validated_osd_generator(

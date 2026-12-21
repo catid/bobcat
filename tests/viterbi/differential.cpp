@@ -44,7 +44,7 @@ static void *alloc_ws(size_t bytes) {
     return ptr;
 }
 
-static void assert_results_identical(const bobcat_result_t &a, const bobcat_result_t &b) {
+static void assert_results_identical(const bobcat_soft_result_t &a, const bobcat_soft_result_t &b) {
     REQUIRE(a.verify.log_post_ratio == b.verify.log_post_ratio);
     REQUIRE(a.verify.accepted == b.verify.accepted);
     REQUIRE(a.verify.candidate_count == b.verify.candidate_count);
@@ -78,7 +78,7 @@ int main() {
     size_t num_ctx = 0u;
     for (size_t i = 0u; i < 8u; ++i) {
         bobcat_context_t c{};
-        if (bobcat_context_init(&c, sizeof(c), all_isas[i], 0u) == BOBCAT_OK) {
+        if (bobcat_context_init(&c, all_isas[i], 0u) == BOBCAT_OK) {
             ctxs[num_ctx++] = c;
         }
     }
@@ -101,7 +101,7 @@ int main() {
     }
 
     bobcat_verify_policy_t pol{};
-    REQUIRE(bobcat_verify_policy_init(&pol, sizeof(pol)) == BOBCAT_OK);
+    REQUIRE(bobcat_verify_policy_init(&pol) == BOBCAT_OK);
     pol.odds_bits = 8u;
 
     SplitMix64 rng(0xD1FF2026ULL);
@@ -123,8 +123,6 @@ int main() {
     for (size_t ci = 0u; ci < sizeof(cfgs) / sizeof(cfgs[0]); ++ci) {
         const TrellisCfg &tc = cfgs[ci];
         bobcat_viterbi_wava_params_t p{};
-        p.struct_bytes = sizeof(p);
-        p.abi_version = BOBCAT_ABI_VERSION;
         p.constraint = tc.K;
         p.data_bits = tc.bits;
         p.g0 = tc.g0;
@@ -178,11 +176,11 @@ int main() {
 
             bobcat_rx_t rx{};
             rx.policy = &pol;
-            rx.data = { llrs, tc.coded_bits, 16u, 0u };
+            rx.data = { llrs, tc.coded_bits, 16u };
 
             uint8_t ref_out[160];
             memset(ref_out, 0xCC, sizeof(ref_out));
-            bobcat_result_t ref_rep{};
+            bobcat_soft_result_t ref_rep{};
             memset(&ref_rep, 0xCC, sizeof(ref_rep));
             const bobcat_status_t ref_st = bobcat_viterbi_wava_decode(
                 &ctxs[0], &p, &rx, { ws, ws_bytes }, { ref_out, msg_bytes }, &ref_rep);
@@ -190,7 +188,7 @@ int main() {
             for (size_t k = 1u; k < num_ctx; ++k) {
                 uint8_t isa_out[160];
                 memset(isa_out, 0xCC, sizeof(isa_out));
-                bobcat_result_t isa_rep{};
+                bobcat_soft_result_t isa_rep{};
                 memset(&isa_rep, 0xCC, sizeof(isa_rep));
                 const bobcat_status_t isa_st = bobcat_viterbi_wava_decode(
                     &ctxs[k], &p, &rx, { ws, ws_bytes }, { isa_out, msg_bytes }, &isa_rep);
@@ -209,8 +207,6 @@ int main() {
     // 2. Differential sweep across Concatenated CCSDS_RS (exercises dual-basis GFNI vs pshufb vs scalar)
     {
         bobcat_viterbi_wava_params_t p{};
-        p.struct_bytes = sizeof(p);
-        p.abi_version = BOBCAT_ABI_VERSION;
         p.constraint = 7u;
         p.data_bits = 2040u;
         p.g0 = 0x4fu;
@@ -248,21 +244,21 @@ int main() {
             }
             bobcat_rx_t rx{};
             rx.policy = &pol;
-            rx.data = { llrs, 4092u, 16u, 0u };
+            rx.data = { llrs, 4092u, 16u };
 
             uint8_t ref_out[223];
             memset(ref_out, 0xCC, sizeof(ref_out));
-            bobcat_result_t ref_rep{};
+            bobcat_soft_result_t ref_rep{};
             memset(&ref_rep, 0xCC, sizeof(ref_rep));
-            const bobcat_status_t ref_st = bobcat_viterbi_wava_decode_ccsds(
+            const bobcat_status_t ref_st = bobcat_viterbi_wava_decode(
                 &ctxs[0], &p, &rx, { ws, ws_bytes }, { ref_out, 223u }, &ref_rep);
 
             for (size_t k = 1u; k < num_ctx; ++k) {
                 uint8_t isa_out[223];
                 memset(isa_out, 0xCC, sizeof(isa_out));
-                bobcat_result_t isa_rep{};
+                bobcat_soft_result_t isa_rep{};
                 memset(&isa_rep, 0xCC, sizeof(isa_rep));
-                const bobcat_status_t isa_st = bobcat_viterbi_wava_decode_ccsds(
+                const bobcat_status_t isa_st = bobcat_viterbi_wava_decode(
                     &ctxs[k], &p, &rx, { ws, ws_bytes }, { isa_out, 223u }, &isa_rep);
                 REQUIRE(isa_st == ref_st);
                 REQUIRE(memcmp(ref_out, isa_out, 223u) == 0);
@@ -280,8 +276,6 @@ int main() {
     for (uint32_t lc = BOBCAT_FM0; lc <= BOBCAT_MILLER; ++lc) {
         for (uint32_t list : { 1u, 8u }) {
             bobcat_mlse_params_t p{};
-            p.struct_bytes = sizeof(p);
-            p.abi_version = BOBCAT_ABI_VERSION;
             p.line_code = lc;
             p.data_bits = 128u;
             p.m = (lc == BOBCAT_FM0) ? 1u : 4u;
@@ -300,11 +294,11 @@ int main() {
                 }
                 bobcat_rx_t rx{};
                 rx.policy = &pol;
-                rx.data = { llrs8, 256u, 8u, 0u };
+                rx.data = { llrs8, 256u, 8u };
 
                 uint8_t ref_out[16];
                 memset(ref_out, 0xCC, sizeof(ref_out));
-                bobcat_result_t ref_rep{};
+                bobcat_soft_result_t ref_rep{};
                 memset(&ref_rep, 0xCC, sizeof(ref_rep));
                 const bobcat_status_t ref_st = bobcat_mlse_decode(
                     &ctxs[0], &p, &rx, { ws, ws_bytes }, { ref_out, 16u }, &ref_rep);
@@ -312,7 +306,7 @@ int main() {
                 for (size_t k = 1u; k < num_ctx; ++k) {
                     uint8_t isa_out[16];
                     memset(isa_out, 0xCC, sizeof(isa_out));
-                    bobcat_result_t isa_rep{};
+                    bobcat_soft_result_t isa_rep{};
                     memset(&isa_rep, 0xCC, sizeof(isa_rep));
                     const bobcat_status_t isa_st = bobcat_mlse_decode(
                         &ctxs[k], &p, &rx, { ws, ws_bytes }, { isa_out, 16u }, &isa_rep);

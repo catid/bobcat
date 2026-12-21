@@ -1,11 +1,4 @@
 use bobcat::*;
-use bobcat::{
-    golay_short_workspace_bytes, osd_workspace_bytes, rs1b_workspace_bytes,
-    verify_workspace_bytes, viterbi_wava_workspace_bytes, Candidate, Context, DecodeResult,
-    Evidence, GolayShortParams, Isa, LlrSlice, OsdParams, Rs1bParams, Rx, ShortAlgorithm,
-    ShortProfile, VerifyPolicy, VerifyResult, ViterbiWavaParams, Workspace, BOBCAT_CHECK_REENCODE,
-    BOBCAT_CHECK_SYNDROME, BOBCAT_LOG_ZERO, BOBCAT_V_COMPLETE,
-};
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -46,20 +39,32 @@ fn steady_state_hot_paths_perform_zero_heap_allocations() {
     let rs_p = Rs1bParams::qr(26, 9);
     let rs_soft_p = Rs1bParams::qr(26, 9).with_soft_mode(Rs1bSoftMode::GmdChase);
     let golay_p = GolayShortParams::new(ShortProfile::M17, ShortAlgorithm::Ml);
+    let qr_fmt2_p =
+        GolayShortParams::new(ShortProfile::QrFormat, ShortAlgorithm::Ml).with_copies(2);
     let wava_p = ViterbiWavaParams::k9_wava_64();
     let osd_p = OsdParams::ebch128(2);
 
     let ctx_exp = Context::with_flags(Isa::Auto, BOBCAT_EXPERIMENTAL_ADSB).unwrap();
     let ldpc_p = LdpcHfParams::new(LdpcGraph::Datac0, 25, 2, 0);
     let vara_p = VaraHfParams::new(128, VaraRate::R7_8, VaraControl::Wava, 0x1234, 0x5678);
-    let adsb_p = AdsbParams::new(BOBCAT_EXPERIMENTAL_ADSB, BOBCAT_NO_INDEX, 0, BOBCAT_NO_INDEX, 0);
+    let adsb_p = AdsbParams::new(
+        BOBCAT_EXPERIMENTAL_ADSB,
+        BOBCAT_NO_INDEX,
+        0,
+        BOBCAT_NO_INDEX,
+        0,
+    );
     let ble_p = BleParams::new(2, 88, 0x8E89_BED6, 0x555555, 38, 8);
     let rfid_p = RfidParams::query();
+
+    let rs_plan = Plan::new(&ctx, &PlanSpec::rs1b(&rs_soft_p, 2)).unwrap();
+    let osd_plan = Plan::new(&ctx, &PlanSpec::osd(&osd_p)).unwrap();
 
     let ws_bytes = [
         rs1b_workspace_bytes(&rs_p, 1).unwrap(),
         rs1b_workspace_bytes(&rs_soft_p, 128).unwrap(),
         golay_short_workspace_bytes(&golay_p).unwrap(),
+        golay_short_workspace_bytes(&qr_fmt2_p).unwrap(),
         viterbi_wava_workspace_bytes(&wava_p).unwrap(),
         osd_workspace_bytes(&osd_p).unwrap(),
         ldpc_hf_workspace_bytes(&ldpc_p).unwrap(),
@@ -73,17 +78,22 @@ fn steady_state_hot_paths_perform_zero_heap_allocations() {
     .max()
     .unwrap();
     let mut ws = Workspace::new(ws_bytes).unwrap();
+    assert!(
+        !ws.has_rs1b_rx_scratch(),
+        "Workspace::new must keep rx_scratch lazy until needed"
+    );
 
+    let channel = ChannelModel::default();
     let pol = VerifyPolicy::new().unwrap().with_odds_bits(8);
     let ref_llrs = [2048i16; 64];
 
-    // Pre-encode inputs before resetting counters
+    // Pre-encode inputs before resetting counters (also ensure single-word RS1B soft does NOT allocate rx_scratch!)
     let rs_msg = *b"ZEROALLOC";
     let mut rs_cw = [0u8; 26];
     ctx.rs1b_encode(&rs_p, 1, &rs_msg, &mut ws, &mut rs_cw)
         .unwrap();
     let mut rs_out = [0u8; 26];
-    let mut rs_rep = [DecodeResult::default()];
+    let mut rs_hrep = [HardResult::default()];
 
     let rs_batch_msg = [0x42u8; 128 * 9];
     let mut rs_batch_cw = vec![0u8; 128 * 26];
@@ -96,8 +106,14 @@ fn steady_state_hot_paths_perform_zero_heap_allocations() {
     }
     let rs_pol1 = VerifyPolicy::new().unwrap().with_odds_bits(8).with_looks(1);
     let rs_pol2 = VerifyPolicy::new().unwrap().with_odds_bits(8).with_looks(2);
-    let rs_pol64 = VerifyPolicy::new().unwrap().with_odds_bits(8).with_looks(64);
-    let rs_pol128 = VerifyPolicy::new().unwrap().with_odds_bits(8).with_looks(128);
+    let rs_pol64 = VerifyPolicy::new()
+        .unwrap()
+        .with_odds_bits(8)
+        .with_looks(64);
+    let rs_pol128 = VerifyPolicy::new()
+        .unwrap()
+        .with_odds_bits(8)
+        .with_looks(128);
     let rs_rxs1: Vec<Rx<'_>> = (0..1)
         .map(|w| Rx::new(&rs_pol1, LlrSlice::I16(&rs_batch_llrs[w * 208..(w + 1) * 208])))
         .collect();
@@ -111,7 +127,22 @@ fn steady_state_hot_paths_perform_zero_heap_allocations() {
         .map(|w| Rx::new(&rs_pol128, LlrSlice::I16(&rs_batch_llrs[w * 208..(w + 1) * 208])))
         .collect();
     let mut rs_batch_out = vec![0u8; 128 * 26];
-    let mut rs_batch_rep = vec![DecodeResult::default(); 128];
+    let mut rs_batch_rep = vec![SoftResult::default(); 128];
+    let mut rs_plan_hrep = [HardResult::default(); 2];
+
+    // Verify 1-word RS1B soft decode leaves rx_scratch unallocated, then reserve for multi-word batch
+    ctx.rs1b_decode_soft(
+        &rs_soft_p,
+        &rs_rxs1,
+        None,
+        &mut ws,
+        &mut rs_batch_out[..26],
+        &mut rs_batch_rep[..1],
+    )
+    .unwrap();
+    assert!(!ws.has_rs1b_rx_scratch());
+    ws.reserve_rs1b_rx().unwrap();
+    assert!(ws.has_rs1b_rx_scratch());
 
     let g_msg = [0x00u8, 0x10u8];
     let mut g_cw = [0u8; 3];
@@ -124,7 +155,8 @@ fn steady_state_hot_paths_perform_zero_heap_allocations() {
     }
     let g_rx = Rx::with_reference(&pol, LlrSlice::I16(&g_llrs), LlrSlice::I16(&ref_llrs));
     let mut g_out = [0u8; 2];
-    let mut g_rep = DecodeResult::default();
+    let mut g_hrep = HardResult::default();
+    let mut g_rep = SoftResult::default();
 
     let w_msg = [0x12, 0x34, 0x56, 0x78, 0x9A, 0xBC, 0xDE, 0xF0];
     let mut w_coded = [0u8; 16];
@@ -137,7 +169,7 @@ fn steady_state_hot_paths_perform_zero_heap_allocations() {
     }
     let w_rx = Rx::with_reference(&pol, LlrSlice::I16(&w_llrs), LlrSlice::I16(&ref_llrs));
     let mut w_out = [0u8; 8];
-    let mut w_rep = DecodeResult::default();
+    let mut w_rep = SoftResult::default();
 
     let o_msg = [0xA1, 0xB2, 0xC3, 0xD4, 0xE5, 0xF6, 0x07, 0x18];
     let mut o_cw = [0u8; 16];
@@ -149,7 +181,7 @@ fn steady_state_hot_paths_perform_zero_heap_allocations() {
     }
     let o_rx = Rx::new(&pol, LlrSlice::I16(&o_llrs));
     let mut o_out = [0u8; 8];
-    let mut o_rep = DecodeResult::default();
+    let mut o_rep = SoftResult::default();
 
     let checks = BOBCAT_CHECK_SYNDROME | BOBCAT_CHECK_REENCODE;
     let v_pol = VerifyPolicy::new().unwrap().with_odds_bits(19).with_looks(1);
@@ -165,16 +197,21 @@ fn steady_state_hot_paths_perform_zero_heap_allocations() {
 
     let ldpc_msg = [0x11u8; 14];
     let mut ldpc_cw = [0u8; 32];
-    ctx.ldpc_hf_encode(&ldpc_p, &ldpc_msg, &mut ws, &mut ldpc_cw).unwrap();
+    ctx.ldpc_hf_encode(&ldpc_p, &ldpc_msg, &mut ws, &mut ldpc_cw)
+        .unwrap();
     let mut ldpc_llrs = [0i16; 256];
     for (i, slot) in ldpc_llrs.iter_mut().enumerate() {
         let b = (ldpc_cw[i >> 3] >> (7 - (i & 7))) & 1;
         *slot = if b == 0 { 1600 } else { -1600 };
     }
     let ldpc_pol = VerifyPolicy::new().unwrap().with_odds_bits(6).with_looks(2);
-    let ldpc_rx = Rx::with_reference(&ldpc_pol, LlrSlice::I16(&ldpc_llrs), LlrSlice::I16(&ref_llrs));
+    let ldpc_rx = Rx::with_reference(
+        &ldpc_pol,
+        LlrSlice::I16(&ldpc_llrs),
+        LlrSlice::I16(&ref_llrs),
+    );
     let mut ldpc_out = [0u8; 14];
-    let mut ldpc_rep = DecodeResult::default();
+    let mut ldpc_rep = SoftResult::default();
 
     let qrn_p = QrnParams::new(16, 32, 9, 65_536, 16_777_216);
     let qrn_res = [120i16; 144];
@@ -185,25 +222,40 @@ fn steady_state_hot_paths_perform_zero_heap_allocations() {
     let rnd0 = Round::new(VaraFrameKind::Data, 0, 0, 0x1234, 0x5678, 128, VaraRate::R7_8);
     let rnd1 = Round::new(VaraFrameKind::Data, 1, 0, 0x1234, 0x5678, 128, VaraRate::R7_8);
     let mut ctrl_cw = [0u8; 16];
-    ctx.vara_hf_control_encode(&vara_p, &rnd0, &mut ws, &mut ctrl_cw).unwrap();
+    ctx.vara_hf_control_encode(&vara_p, &rnd0, &mut ws, &mut ctrl_cw)
+        .unwrap();
     let mut ctrl_llrs = [0i16; 128];
     for (i, slot) in ctrl_llrs.iter_mut().enumerate() {
         let b = (ctrl_cw[i >> 3] >> (7 - (i & 7))) & 1;
         *slot = if b == 0 { 2200 } else { -2200 };
     }
     let vara_ref = [2048i16; 128];
-    let ctrl_pol = VerifyPolicy::new().unwrap().with_fa_bits(24).with_odds_bits(20).with_looks(1);
-    let ctrl_rx = Rx::with_reference(&ctrl_pol, LlrSlice::I16(&ctrl_llrs), LlrSlice::I16(&vara_ref));
+    let ctrl_pol = VerifyPolicy::new()
+        .unwrap()
+        .with_fa_bits(24)
+        .with_odds_bits(20)
+        .with_looks(1);
+    let ctrl_rx = Rx::with_reference(
+        &ctrl_pol,
+        LlrSlice::I16(&ctrl_llrs),
+        LlrSlice::I16(&vara_ref),
+    );
     let mut dec_rnd = Round::default();
-    let mut ctrl_rep = DecodeResult::default();
+    let mut ctrl_rep = SoftResult::default();
 
     let vara_pay = [0u8; 6];
     let mut rv0_tx = [0u8; 19];
     let mut rv1_tx = [0u8; 7];
-    ctx.vara_hf_encode(&vara_p, &rnd0, &vara_pay, &mut ws, &mut rv0_tx).unwrap();
-    ctx.vara_hf_encode(&vara_p, &rnd1, &vara_pay, &mut ws, &mut rv1_tx).unwrap();
-    let mut vara_st = VaraState::new(&ctx, &vara_p).unwrap();
-    let vara_pol = VerifyPolicy::new().unwrap().with_fa_bits(24).with_odds_bits(20).with_looks(40);
+    ctx.vara_hf_encode(&vara_p, &rnd0, &vara_pay, &mut ws, &mut rv0_tx)
+        .unwrap();
+    ctx.vara_hf_encode(&vara_p, &rnd1, &vara_pay, &mut ws, &mut rv1_tx)
+        .unwrap();
+    let vara_pol = VerifyPolicy::new()
+        .unwrap()
+        .with_fa_bits(24)
+        .with_odds_bits(20)
+        .with_looks(40);
+    let mut vara_st = VaraState::new(&ctx, &vara_p, &vara_pol).unwrap();
     let mut rv0_llrs = [0i16; 147];
     for (i, slot) in rv0_llrs.iter_mut().enumerate() {
         let b = (rv0_tx[i >> 3] >> (7 - (i & 7))) & 1;
@@ -214,13 +266,31 @@ fn steady_state_hot_paths_perform_zero_heap_allocations() {
         let b = (rv1_tx[i >> 3] >> (7 - (i & 7))) & 1;
         *slot = if b == 0 { 2048 } else { -2048 };
     }
-    ctx.vara_hf_combine(&mut vara_st, &rnd0, &Rx::with_reference(&vara_pol, LlrSlice::I16(&rv0_llrs), LlrSlice::I16(&vara_ref)), &mut ws).unwrap();
-    ctx.vara_hf_combine(&mut vara_st, &rnd1, &Rx::with_reference(&vara_pol, LlrSlice::I16(&rv1_llrs), LlrSlice::I16(&vara_ref)), &mut ws).unwrap();
+    ctx.vara_hf_combine(
+        &mut vara_st,
+        &rnd0,
+        &Rx::with_reference(
+            &vara_pol,
+            LlrSlice::I16(&rv0_llrs),
+            LlrSlice::I16(&vara_ref),
+        ),
+        &mut ws,
+    )
+    .unwrap();
+    ctx.vara_hf_combine(
+        &mut vara_st,
+        &rnd1,
+        &Rx::unpolicied_with_reference(LlrSlice::I16(&rv1_llrs), LlrSlice::I16(&vara_ref)),
+        &mut ws,
+    )
+    .unwrap();
     let mut vara_out = [0u8; 6];
-    let mut vara_rep = DecodeResult::default();
+    let mut vara_rep = SoftResult::default();
     let mut vara_ack = [0u8; 16];
 
-    let mut df17 = [0x8Du8, 0xAB, 0xCD, 0xEF, 0x58, 0xC3, 0x82, 0xD6, 0x90, 0xC8, 0xAC, 0, 0, 0];
+    let mut df17 = [
+        0x8Du8, 0xAB, 0xCD, 0xEF, 0x58, 0xC3, 0x82, 0xD6, 0x90, 0xC8, 0xAC, 0, 0, 0,
+    ];
     let mut reg = 0u32;
     for i in 0..88usize {
         let b = ((df17[i >> 3] >> (7 - (i & 7))) & 1) as u32;
@@ -237,24 +307,39 @@ fn steady_state_hot_paths_perform_zero_heap_allocations() {
     }
     let adsb_sums = [4096i16; 112];
     let adsb_ref = [3200i16; 16];
-    let adsb_pol = VerifyPolicy::new().unwrap().with_fa_bits(24).with_odds_bits(10).with_looks(1);
-    let adsb_rx = Rx::with_reference(&adsb_pol, LlrSlice::I16(&adsb_llrs), LlrSlice::I16(&adsb_ref));
+    let adsb_pol = VerifyPolicy::new()
+        .unwrap()
+        .with_fa_bits(24)
+        .with_odds_bits(10)
+        .with_looks(1);
+    let adsb_rx = Rx::with_reference(
+        &adsb_pol,
+        LlrSlice::I16(&adsb_llrs),
+        LlrSlice::I16(&adsb_ref),
+    );
     let mut adsb_out = [0u8; 14];
-    let mut adsb_rep = DecodeResult::default();
+    let mut adsb_rep = SoftResult::default();
 
-    let ble_pdu = [0x42u8, 0x09, 0xa6, 0xa5, 0xa4, 0xa3, 0xa2, 0xc1, 0x01, 0x02, 0x03];
+    let ble_pdu = [
+        0x42u8, 0x09, 0xa6, 0xa5, 0xa4, 0xa3, 0xa2, 0xc1, 0x01, 0x02, 0x03,
+    ];
     let mut ble_chips = [0u8; 66];
-    ctx.ble_encode(&ble_p, &ble_pdu, &mut ws, &mut ble_chips).unwrap();
+    ctx.ble_encode(&ble_p, &ble_pdu, &mut ws, &mut ble_chips)
+        .unwrap();
     let mut ble_llrs = [0i16; 526];
     for (i, slot) in ble_llrs.iter_mut().enumerate() {
         let b = (ble_chips[i >> 3] >> (7 - (i & 7))) & 1;
         *slot = if b == 0 { 1800 } else { -1800 };
     }
     let ble_ref = [2400i16; 32];
-    let ble_pol = VerifyPolicy::new().unwrap().with_fa_bits(20).with_odds_bits(12).with_looks(1);
+    let ble_pol = VerifyPolicy::new()
+        .unwrap()
+        .with_fa_bits(20)
+        .with_odds_bits(12)
+        .with_looks(1);
     let ble_rx = Rx::with_reference(&ble_pol, LlrSlice::I16(&ble_llrs), LlrSlice::I16(&ble_ref));
     let mut ble_out = [0u8; 11];
-    let mut ble_rep = DecodeResult::default();
+    let mut ble_rep = SoftResult::default();
 
     let q22 = [0x80u8, 0x00, 0x40];
     let mut rfid_llrs = [0i16; 22];
@@ -263,13 +348,20 @@ fn steady_state_hot_paths_perform_zero_heap_allocations() {
         *slot = if b == 0 { 3200 } else { -3200 };
     }
     let rfid_ref = [3200i16; 16];
-    let rfid_pol = VerifyPolicy::new().unwrap().with_fa_bits(20).with_odds_bits(10).with_looks(1);
-    let rfid_rx = Rx::with_reference(&rfid_pol, LlrSlice::I16(&rfid_llrs), LlrSlice::I16(&rfid_ref));
+    let rfid_pol = VerifyPolicy::new()
+        .unwrap()
+        .with_fa_bits(20)
+        .with_odds_bits(10)
+        .with_looks(1);
+    let rfid_rx = Rx::with_reference(
+        &rfid_pol,
+        LlrSlice::I16(&rfid_llrs),
+        LlrSlice::I16(&rfid_ref),
+    );
     let mut rfid_out = [0u8; 3];
-    let mut rfid_rep = DecodeResult::default();
+    let mut rfid_rep = SoftResult::default();
     let mut rfid_enc_out = [0u8; 3];
     let mut adsb_enc_out = [0u8; 14];
-    let qr_enc_p = QrHeaderParams::new(QrHeaderProfile::Format, 2);
     let mut qr_enc_out = [0u8; 4];
     let mut acc_i16 = [0i16; 32];
     let frm_i8 = [30i8; 32];
@@ -277,21 +369,23 @@ fn steady_state_hot_paths_perform_zero_heap_allocations() {
     let mut fin_i8 = [0i8; 32];
     let mut g_batch_llrs = [0i16; 4 * 24];
     g_batch_llrs[3 * 24..].copy_from_slice(&g_llrs);
-    let g_batch_rx = Rx::with_reference(&pol, LlrSlice::I16(&g_batch_llrs), LlrSlice::I16(&ref_llrs));
+    let g_batch_rx =
+        Rx::with_reference(&pol, LlrSlice::I16(&g_batch_llrs), LlrSlice::I16(&ref_llrs));
     let mut g_batch_rep = ShortBatchResult::default();
 
-    // Measure strictly 0 Rust heap allocations across all hot operations!
+    // Measure strictly 0 Rust heap allocations across all hot operations (incl. Plan)!
     reset_counters();
     for _ in 0..8 {
         ws.ensure_len(ws_bytes).unwrap();
-        ctx.quantize_i16(&pol, &samples_q12, &mut q8_out).unwrap();
+        ctx.quantize_i16(&channel, &samples_q12, &mut q8_out)
+            .unwrap();
         ctx.verify_into(&v_pol, &ev, &cands, &mut ws, &mut v_out)
             .unwrap();
         assert!(v_out.is_accepted());
 
         ctx.rs1b_encode(&rs_p, 1, &rs_msg, &mut ws, &mut rs_cw)
             .unwrap();
-        ctx.rs1b_decode(&rs_p, 1, &rs_cw, None, &mut ws, &mut rs_out, &mut rs_rep)
+        ctx.rs1b_decode(&rs_p, 1, &rs_cw, None, &mut ws, &mut rs_out, &mut rs_hrep)
             .unwrap();
         ctx.rs1b_decode_soft(
             &rs_soft_p,
@@ -330,7 +424,35 @@ fn steady_state_hot_paths_perform_zero_heap_allocations() {
         )
         .unwrap();
 
+        rs_plan
+            .encode(&rs_batch_msg[..18], &mut ws, &mut rs_batch_out[..52])
+            .unwrap();
+        rs_plan
+            .decode(
+                &rs_batch_cw[..52],
+                None,
+                &mut ws,
+                &mut rs_batch_out[..52],
+                &mut rs_plan_hrep,
+            )
+            .unwrap();
+        rs_plan
+            .decode_soft(
+                &rs_rxs2,
+                None,
+                &mut ws,
+                &mut rs_batch_out[..52],
+                &mut rs_batch_rep[..2],
+            )
+            .unwrap();
+        osd_plan.encode(&o_msg, &mut ws, &mut o_cw).unwrap();
+        osd_plan
+            .decode_soft_one(&o_rx, None, &mut ws, &mut o_out, &mut o_rep)
+            .unwrap();
+
         ctx.golay_short_encode(&golay_p, &g_msg, &mut ws, &mut g_cw)
+            .unwrap();
+        ctx.golay_short_decode(&golay_p, &g_cw, &mut ws, &mut g_out, &mut g_hrep)
             .unwrap();
         ctx.golay_short_decode_soft(&golay_p, &g_rx, &mut ws, &mut g_out, &mut g_rep)
             .unwrap();
@@ -344,26 +466,67 @@ fn steady_state_hot_paths_perform_zero_heap_allocations() {
         ctx.osd_decode(&osd_p, &o_rx, &mut ws, &mut o_out, &mut o_rep)
             .unwrap();
 
-        ctx.ldpc_hf_encode(&ldpc_p, &ldpc_msg, &mut ws, &mut ldpc_cw).unwrap();
-        ctx.ldpc_hf_decode(&ldpc_p, &ldpc_rx, &mut ws, &mut ldpc_out, &mut ldpc_rep).unwrap();
+        ctx.ldpc_hf_encode(&ldpc_p, &ldpc_msg, &mut ws, &mut ldpc_cw)
+            .unwrap();
+        ctx.ldpc_hf_decode(&ldpc_p, &ldpc_rx, &mut ws, &mut ldpc_out, &mut ldpc_rep)
+            .unwrap();
 
-        ctx.vara_hf_qrn(&qrn_p, &qrn_res, &qrn_mat, &mut qrn_var, &mut qrn_llrs).unwrap();
-        ctx.vara_hf_control_encode(&vara_p, &rnd0, &mut ws, &mut ctrl_cw).unwrap();
-        ctx.vara_hf_control_decode(&vara_p, &ctrl_rx, &mut ws, &mut dec_rnd, &mut ctrl_rep).unwrap();
-        ctx.vara_hf_encode(&vara_p, &rnd0, &vara_pay, &mut ws, &mut rv0_tx).unwrap();
-        ctx.vara_hf_decode(&vara_st, &mut ws, &mut vara_out, &mut vara_rep).unwrap();
-        ctx.vara_hf_ack(&vara_st, &vara_pay, &mut ws, &mut vara_ack).unwrap();
+        ctx.vara_hf_qrn(&qrn_p, &qrn_res, &qrn_mat, &mut qrn_var, &mut qrn_llrs)
+            .unwrap();
+        ctx.vara_hf_control_encode(&vara_p, &rnd0, &mut ws, &mut ctrl_cw)
+            .unwrap();
+        ctx.vara_hf_control_decode(&vara_p, &ctrl_rx, &mut ws, &mut dec_rnd, &mut ctrl_rep)
+            .unwrap();
+        ctx.vara_hf_encode(&vara_p, &rnd0, &vara_pay, &mut ws, &mut rv0_tx)
+            .unwrap();
+        ctx.vara_hf_decode(&vara_st, &mut ws, &mut vara_out, &mut vara_rep)
+            .unwrap();
+        ctx.vara_hf_ack(&vara_st, &vara_pay, &mut ws, &mut vara_ack)
+            .unwrap();
 
-        ctx_exp.adsb_decode(&adsb_p, &adsb_rx, &adsb_sums, &mut ws, &mut adsb_out, &mut adsb_rep).unwrap();
-        ctx.ble_encode(&ble_p, &ble_pdu, &mut ws, &mut ble_chips).unwrap();
-        ctx.ble_decode(&ble_p, &ble_rx, &mut ws, &mut ble_out, &mut ble_rep).unwrap();
-        ctx.rfid_decode(&rfid_p, &rfid_rx, &mut ws, &mut rfid_out, &mut rfid_rep).unwrap();
-        ctx.llr_accumulate(&mut acc_i16, &frm_i8, Some(&msk_u8), 2).unwrap();
+        ctx_exp
+            .adsb_decode(
+                &adsb_p,
+                &adsb_rx,
+                &adsb_sums,
+                &mut ws,
+                &mut adsb_out,
+                &mut adsb_rep,
+            )
+            .unwrap();
+        ctx.ble_encode(&ble_p, &ble_pdu, &mut ws, &mut ble_chips)
+            .unwrap();
+        ctx.ble_decode(&ble_p, &ble_rx, &mut ws, &mut ble_out, &mut ble_rep)
+            .unwrap();
+        ctx.rfid_decode(&rfid_p, &rfid_rx, &mut ws, &mut rfid_out, &mut rfid_rep)
+            .unwrap();
+        ctx.llr_accumulate(&mut acc_i16, &frm_i8, Some(&msk_u8), 2)
+            .unwrap();
         ctx.llr_finalize_i8(&acc_i16, &mut fin_i8).unwrap();
-        ctx.qr_header_encode(&qr_enc_p, 7, &mut ws, &mut qr_enc_out).unwrap();
-        ctx.short_decode_batch(&golay_p, &g_batch_rx, 4, &mut ws, &mut g_out, &mut g_batch_rep, None).unwrap();
-        ctx_exp.adsb_encode(&adsb_p, &[0x8D, 0xAB, 0xCD, 0xEF, 0x58, 0xC3, 0x82, 0xD6, 0x90, 0xC8, 0xAC], &mut ws, &mut adsb_enc_out).unwrap();
-        ctx.rfid_encode(&rfid_p, &[0x80, 0x00, 0x00], &mut ws, &mut rfid_enc_out).unwrap();
+        ctx.golay_short_encode(&qr_fmt2_p, &[7u8 << 3], &mut ws, &mut qr_enc_out)
+            .unwrap();
+        ctx.short_decode_batch(
+            &golay_p,
+            &g_batch_rx,
+            4,
+            &mut ws,
+            &mut g_out,
+            &mut g_batch_rep,
+            None,
+        )
+        .unwrap();
+        ctx_exp
+            .adsb_encode(
+                &adsb_p,
+                &[
+                    0x8D, 0xAB, 0xCD, 0xEF, 0x58, 0xC3, 0x82, 0xD6, 0x90, 0xC8, 0xAC,
+                ],
+                &mut ws,
+                &mut adsb_enc_out,
+            )
+            .unwrap();
+        ctx.rfid_encode(&rfid_p, &[0x80, 0x00, 0x00], &mut ws, &mut rfid_enc_out)
+            .unwrap();
     }
     assert_eq!(ALLOC_COUNT.load(Ordering::SeqCst), 0);
     assert_eq!(ALLOC_BYTES.load(Ordering::SeqCst), 0);

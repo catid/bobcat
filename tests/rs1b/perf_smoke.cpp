@@ -46,7 +46,7 @@ int main() {
     for (uint64_t i = 0u; i < 120000000ULL; ++i) { spin_up += i; }
     (void)spin_up;
     bobcat_context_t ctx{};
-    CHECK(bobcat_context_init(&ctx, sizeof(ctx), BOBCAT_ISA_AUTO, 0u) == BOBCAT_OK);
+    CHECK(bobcat_context_init(&ctx, BOBCAT_ISA_AUTO, 0u) == BOBCAT_OK);
     std::printf("M1-A Perf Smoke (Active ISA: %s)\n", bobcat_isa_name(static_cast<bobcat_isa_t>(ctx.active_isa)));
 
     std::vector<uint8_t> ws_vec(1536 * 1024);
@@ -77,8 +77,6 @@ int main() {
     for (size_t i = 0u; i < 6u; ++i) {
         const HardBench &hb = kHard[i];
         bobcat_rs1b_params_t p{};
-        p.struct_bytes = static_cast<uint32_t>(sizeof(p));
-        p.abi_version = BOBCAT_ABI_VERSION;
         p.n = hb.n;
         p.k = hb.k;
         p.polynomial = hb.poly;
@@ -103,7 +101,7 @@ int main() {
             }
         }
         std::vector<uint8_t> out64(64u * hb.n);
-        std::vector<bobcat_result_t> rep64(64u);
+        std::vector<bobcat_hard_result_t> rep64(64u);
 
         const double b1_clean_ns = median_ns(9u, 1000u, [&]() {
             (void)bobcat_rs1b_decode(&ctx, &p, 1u, { cw64.data(), hb.n }, { nullptr, 0u }, { ws64, ws1 }, { out64.data(), hb.n }, rep64.data(), 1u);
@@ -122,7 +120,7 @@ int main() {
     // Soft RS_GMD_CHASE 64-lane + Glare 160-bit + QR Header 2-copy
     {
         bobcat_verify_policy_t pol{};
-        CHECK(bobcat_verify_policy_init(&pol, sizeof(pol)) == BOBCAT_OK);
+        CHECK(bobcat_verify_policy_init(&pol) == BOBCAT_OK);
         pol.tail_mode = BOBCAT_TAIL_CELL;
         pol.odds_bits = 10u;
         pol.calibration_id = bobcat::verify::bind_calibrated_cell_at_floor(bobcat::verify::make_rs1b_cell_tag(155u, 125u, 0x11Du, 1u, 1u, BOBCAT_BASIS_POLY, BOBCAT_RS_GMD_CHASE), &pol);
@@ -130,8 +128,6 @@ int main() {
 
         // 155/125 GMD+Chase 64-lane
         bobcat_rs1b_params_t p{};
-        p.struct_bytes = static_cast<uint32_t>(sizeof(p));
-        p.abi_version = BOBCAT_ABI_VERSION;
         p.n = 155u;
         p.k = 125u;
         p.polynomial = 0x11Du;
@@ -155,9 +151,9 @@ int main() {
         for (size_t e = 0u; e < 12u; ++e) llrs[e * 80u] = -180; // 12 corrupted bytes
         bobcat_rx_t rx{};
         rx.policy = &pol;
-        rx.data = { llrs, 155u * 8u, 16u, 0u };
+        rx.data = { llrs, 155u * 8u, 16u };
         uint8_t out_cw[155] = {};
-        bobcat_result_t rep{};
+        bobcat_soft_result_t rep{};
         CHECK(bobcat_rs1b_decode_soft(&ctx, &p, &rx, 1u, { nullptr, 0u }, { ws64, req_ws }, { out_cw, 155u }, &rep, 1u) == BOBCAT_OK);
 
         const double gmd155_us = median_ns(9u, 200u, [&]() {
@@ -175,22 +171,21 @@ int main() {
         }) / 1000.0;
 
         // QR Header 2-copy Format
-        bobcat_qr_header_params_t qp{};
-        qp.struct_bytes = static_cast<uint32_t>(sizeof(qp));
-        qp.abi_version = BOBCAT_ABI_VERSION;
-        qp.profile = BOBCAT_QR_FORMAT;
+        bobcat_golay_short_params_t qp{};
+        qp.profile = BOBCAT_SHORT_QR_FORMAT;
+        qp.algorithm = BOBCAT_SHORT_ML;
         qp.copies = 2u;
         bobcat_verify_policy_t qpol{};
-        CHECK(bobcat_verify_policy_init(&qpol, sizeof(qpol)) == BOBCAT_OK);
+        CHECK(bobcat_verify_policy_init(&qpol) == BOBCAT_OK);
         alignas(64) int16_t qllrs[30];
         for (size_t i = 0u; i < 30u; ++i) qllrs[i] = (((0x5412u >> (14u - (i % 15u))) & 1u) == 0u) ? 1536 : -1536;
         bobcat_rx_t qrx{};
         qrx.policy = &qpol;
-        qrx.data = { qllrs, 30u, 16u, 0u };
+        qrx.data = { qllrs, 30u, 16u };
         uint8_t qval = 0u;
-        CHECK(bobcat_qr_header_decode_soft(&ctx, &qp, &qrx, { ws64, 16384u }, &qval, &rep) == BOBCAT_OK);
+        CHECK(bobcat_golay_short_decode_soft(&ctx, &qp, &qrx, { ws64, 524288u }, { &qval, 1u }, &rep) == BOBCAT_OK);
         const double qr_hdr_us = median_ns(9u, 1000u, [&]() {
-            (void)bobcat_qr_header_decode_soft(&ctx, &qp, &qrx, { ws64, 16384u }, &qval, &rep);
+            (void)bobcat_golay_short_decode_soft(&ctx, &qp, &qrx, { ws64, 524288u }, { &qval, 1u }, &rep);
         }) / 1000.0;
 
         std::printf("  155/125 B=1 encode : %6.1f ns (target 250.0 ns)\n", enc1_ns);

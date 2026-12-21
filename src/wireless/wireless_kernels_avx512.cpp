@@ -6,6 +6,7 @@
  * SPDX-License-Identifier: BSD-3-Clause
  */
 
+#include "core/checked.hpp"
 #include "wireless/kernels_common.hpp"
 #include <immintrin.h>
 
@@ -21,13 +22,13 @@ static uint32_t adsb_count_valid_sums_avx512(
     for (uint32_t i = 0u; i < 96u; i += 32u) {
         const __m512i v = _mm512_loadu_si512(sums_q12 + i);
         const __mmask32 m = _mm512_cmpge_epi16_mask(v, lo) & _mm512_cmple_epi16_mask(v, hi);
-        good += static_cast<uint32_t>(__builtin_popcount(static_cast<uint32_t>(m)));
+        good += static_cast<uint32_t>(popcount32(static_cast<uint32_t>(m)));
     }
     {
         const __m256i v = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(sums_q12 + 96u));
         const __mmask16 m = _mm256_cmpge_epi16_mask(v, _mm256_set1_epi16(2048)) &
                             _mm256_cmple_epi16_mask(v, _mm256_set1_epi16(6144));
-        good += static_cast<uint32_t>(__builtin_popcount(static_cast<uint32_t>(m)));
+        good += static_cast<uint32_t>(popcount32(static_cast<uint32_t>(m)));
     }
     for (uint32_t i = 0u; i < burst_bits; ++i) {
         const int16_t v = sums_q12[burst_start + i];

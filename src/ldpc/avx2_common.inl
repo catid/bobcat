@@ -150,7 +150,7 @@ static inline void bp_layered_sweep_impl(
     for (uint32_t r = 0u; r < m_rows; ++r) {
         const uint32_t e1 = row_offsets[r + 1u];
         const uint32_t deg = e1 - e0;
-        if (__builtin_expect((deg | 1u) == 7u, 1)) {
+        if (BOBCAT_LIKELY((deg | 1u) == 7u)) {
             // Ultra-hot deg in {6, 7} fastpath (100% of FT8, MSK80, MSK90; >95% of FST101, FST74, HRA):
             // 7 loads (no lane 7), 7 stores (no lane 7), 0 kHiColMask lookup, 0 branch mispredicts!
             const uint16_t * __restrict__ cols = check_cols + e0;
@@ -206,8 +206,8 @@ static inline void bp_layered_sweep_impl(
             const uint64_t m_pk     = static_cast<uint64_t>(_mm_cvtsi128_si64(_mm_packs_epi16(v_new, v_new)));
             const uint32_t m_first4 = static_cast<uint32_t>(m_pk);
             const uint32_t m_last4  = static_cast<uint32_t>(m_pk >> ((2u + is7) * 8u));
-            __builtin_memcpy(msgs, &m_first4, 4u);
-            __builtin_memcpy(msgs + 2u + is7, &m_last4, 4u);
+            memcpy(msgs, &m_first4, 4u);
+            memcpy(msgs + 2u + is7, &m_last4, 4u);
 
             const uint64_t t_lo = static_cast<uint64_t>(_mm_cvtsi128_si64(v_tot));
             const uint64_t t_hi = static_cast<uint64_t>(_mm_cvtsi128_si64(_mm_unpackhi_epi64(v_tot, v_tot)));
@@ -218,14 +218,14 @@ static inline void bp_layered_sweep_impl(
             var_tot[c4] = static_cast<int16_t>(t_hi);
             var_tot[c5] = static_cast<int16_t>(t_hi >> 16u);
             *((is7 != 0u) ? (var_tot + c6) : row_scratch) = static_cast<int16_t>(t_hi >> 32u);
-        } else if (__builtin_expect(deg >= 4u && deg <= 8u, 1)) {
+        } else if (BOBCAT_LIKELY(deg >= 4u && deg <= 8u)) {
             const uint16_t * __restrict__ cols = check_cols + e0;
             int8_t * __restrict__ msgs = edge_msg + e0;
             const uint32_t rem = deg - 4u;
             const uint64_t hmask = kHiColMask[rem];
 
             uint64_t c_hi_raw = 0ULL;
-            __builtin_memcpy(&c_hi_raw, cols + 4u, 8u);
+            memcpy(&c_hi_raw, cols + 4u, 8u);
             const uint64_t c_hi = c_hi_raw & hmask;
 
             const __m128i v_old = _mm_cvtepi8_epi16(_mm_loadl_epi64(reinterpret_cast<const __m128i *>(msgs)));
@@ -271,8 +271,8 @@ static inline void bp_layered_sweep_impl(
             const uint64_t m_pk     = static_cast<uint64_t>(_mm_cvtsi128_si64(_mm_packs_epi16(v_new, v_new)));
             const uint32_t m_first4 = static_cast<uint32_t>(m_pk);
             const uint32_t m_last4  = static_cast<uint32_t>(m_pk >> (rem * 8u));
-            __builtin_memcpy(msgs, &m_first4, 4u);
-            __builtin_memcpy(msgs + rem, &m_last4, 4u);
+            memcpy(msgs, &m_first4, 4u);
+            memcpy(msgs + rem, &m_last4, 4u);
 
             const uint64_t t_lo = static_cast<uint64_t>(_mm_cvtsi128_si64(v_tot));
             const uint64_t t_hi = static_cast<uint64_t>(_mm_cvtsi128_si64(_mm_unpackhi_epi64(v_tot, v_tot)));
@@ -284,7 +284,7 @@ static inline void bp_layered_sweep_impl(
             *((rem > 1u) ? (var_tot + static_cast<uint16_t>(c_hi >> 16u)) : (row_scratch + 1)) = static_cast<int16_t>(t_hi >> 16u);
             *((rem > 2u) ? (var_tot + static_cast<uint16_t>(c_hi >> 32u)) : (row_scratch + 2)) = static_cast<int16_t>(t_hi >> 32u);
             *((rem > 3u) ? (var_tot + static_cast<uint16_t>(c_hi >> 48u)) : (row_scratch + 3)) = static_cast<int16_t>(t_hi >> 48u);
-        } else if (__builtin_expect(deg == 9u, 1)) {
+        } else if (BOBCAT_LIKELY(deg == 9u)) {
             // Dedicated deg == 9 fastpath (100% of CCSDS TC128, TC256, TC512 rows: 9 loads, 9 stores, 0 cmovs!)
             const uint16_t * __restrict__ cols = check_cols + e0;
             int8_t * __restrict__ msgs = edge_msg + e0;
@@ -331,7 +331,7 @@ static inline void bp_layered_sweep_impl(
             __m256i v_mag;
             if constexpr (Scale7) {
                 v_mag = _mm256_sub_epi16(v_min_oth, _mm256_srli_epi16(_mm256_add_epi16(v_min_oth, u7_16), 3));
-            } else if (__builtin_expect(scale_num == 6u, 1)) {
+            } else if (BOBCAT_LIKELY(scale_num == 6u)) {
                 v_mag = _mm256_sub_epi16(v_min_oth, _mm256_srli_epi16(_mm256_add_epi16(v_min_oth, _mm256_set1_epi16(3)), 2));
             } else {
                 v_mag = _mm256_srli_epi16(_mm256_mullo_epi16(v_min_oth, v_sc16), 3);
@@ -357,14 +357,14 @@ static inline void bp_layered_sweep_impl(
             var_tot[c6] = static_cast<int16_t>(t1 >> 32u);
             var_tot[c7] = static_cast<int16_t>(t1 >> 48u);
             var_tot[c8] = static_cast<int16_t>(_mm_extract_epi16(vt_out1, 0));
-        } else if (__builtin_expect(deg >= 10u && deg <= 16u, 1)) {
+        } else if (BOBCAT_LIKELY(deg >= 10u && deg <= 16u)) {
             const uint16_t * __restrict__ cols = check_cols + e0;
             int8_t * __restrict__ msgs = edge_msg + e0;
             const uint32_t rem = deg - 8u;
 
             uint64_t c8b_raw = 0ULL, ccf_raw = 0ULL;
-            __builtin_memcpy(&c8b_raw, cols + 8u, 8u);
-            __builtin_memcpy(&ccf_raw, cols + 12u, 8u);
+            memcpy(&c8b_raw, cols + 8u, 8u);
+            memcpy(&ccf_raw, cols + 12u, 8u);
             const uint64_t c8b = c8b_raw & kHiColMask[(rem < 4u) ? rem : 4u];
             const uint64_t ccf = ccf_raw & kHiColMask[(rem > 4u) ? (rem - 4u) : 0u];
 
@@ -431,8 +431,8 @@ static inline void bp_layered_sweep_impl(
             const uint64_t m_hi8    = static_cast<uint64_t>(_mm_cvtsi128_si64(_mm_unpackhi_epi64(pk_msg, pk_msg)));
             const uint32_t sh8      = rem * 8u;
             const uint64_t m_last8  = (rem == 8u) ? m_hi8 : ((m_first8 >> sh8) | (m_hi8 << (64u - sh8)));
-            __builtin_memcpy(msgs, &m_first8, 8u);
-            __builtin_memcpy(msgs + rem, &m_last8, 8u);
+            memcpy(msgs, &m_first8, 8u);
+            memcpy(msgs + rem, &m_last8, 8u);
 
             const uint64_t t0 = static_cast<uint64_t>(_mm_cvtsi128_si64(vt_out0));
             const uint64_t t1 = static_cast<uint64_t>(_mm_cvtsi128_si64(_mm_unpackhi_epi64(vt_out0, vt_out0)));
@@ -469,7 +469,7 @@ void bp_layered_sweep(
     int16_t * __restrict__ var_tot,
     int8_t * __restrict__ edge_msg,
     int16_t * __restrict__ row_scratch) noexcept {
-    if (__builtin_expect(scale_num == 7u, 1)) {
+    if (BOBCAT_LIKELY(scale_num == 7u)) {
         bp_layered_sweep_impl<true>(m_rows, row_offsets, check_cols, 7u, var_tot, edge_msg, row_scratch);
     } else {
         bp_layered_sweep_impl<false>(m_rows, row_offsets, check_cols, scale_num, var_tot, edge_msg, row_scratch);
@@ -486,6 +486,17 @@ uint32_t slice_and_check_syndrome(
     const int16_t *var_tot,
     uint8_t *hard_bits,
     uint64_t *cw_words) noexcept {
+    for (uint32_t r = 0u; r < m_rows; ++r) {
+        int16_t acc = 0;
+        const uint32_t e0 = row_offsets[r];
+        const uint32_t e1 = row_offsets[r + 1u];
+        for (uint32_t e = e0; e < e1; ++e) {
+            acc = static_cast<int16_t>(acc ^ var_tot[check_cols[e]]);
+        }
+        if (acc < 0) {
+            return 0u;
+        }
+    }
     const uint32_t num_words = (n_parent + 63u) >> 6u;
     for (uint32_t w = 0u; w < num_words; ++w) {
         cw_words[w] = 0ULL;
@@ -792,7 +803,7 @@ uint32_t osd_feed_prefix(
         tep_score_batch16(bw, nw, a->lut_lo, a->lut_mid, a->lut_top, bp, a->xpose_scratch, od);
         const uint32_t base_i = i;
         i += 16u;
-        if (__builtin_expect(hmin16_u32() <= worst, 0)) {
+        if (BOBCAT_UNLIKELY(hmin16_u32() <= worst)) {
             const __m256i v_mb = _mm256_set1_epi32(static_cast<int32_t>(mbase + (base_i << 8u)));
             const __m256i v_o0 = _mm256_setr_epi32(0<<8, 1<<8, 2<<8, 3<<8, 4<<8, 5<<8, 6<<8, 7<<8);
             const __m256i v_o1 = _mm256_setr_epi32(8<<8, 9<<8, 10<<8, 11<<8, 12<<8, 13<<8, 14<<8, 15<<8);

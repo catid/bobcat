@@ -187,9 +187,7 @@ int main() {
     size_t num_active = 0u;
 
     for (uint32_t isa = BOBCAT_ISA_AUTO; isa <= BOBCAT_ISA_NEON; ++isa) {
-        const bobcat_status_t ist = bobcat_context_init(
-            &active[num_active].storage,
-            sizeof(active[num_active].storage),
+        const bobcat_status_t ist = bobcat_context_init(&active[num_active].storage,
             static_cast<bobcat_isa_t>(isa),
             0u);
         if (ist == BOBCAT_ERR_UNSUPPORTED_ISA) {
@@ -243,7 +241,8 @@ int main() {
         const size_t tmpl_bytes = (n_bits + 7u) >> 3u;
 
         bobcat_verify_policy_t pol{};
-        CHECK(bobcat_verify_policy_init(&pol, sizeof(pol)) == BOBCAT_OK);
+        CHECK(bobcat_verify_policy_init(&pol) == BOBCAT_OK);
+        const bobcat_channel_model_t ch{ 524288u };
 
         const bool cell_mode = ((tc % 3u) == 2u);
         bobcat::verify::DecoderCellSpec cell_spec = bobcat::verify::kVerifyStandaloneCellTag;
@@ -309,13 +308,13 @@ int main() {
 
             if (width == 16u) {
                 CHECK(bobcat_quantize(
-                    active[a].ctx, &pol,
+                    active[a].ctx, &ch,
                     { q12.data(), n_bits * sizeof(int16_t) },
                     16u,
                     { q_w16.data(), n_bits * sizeof(int16_t) }) == BOBCAT_OK);
             } else {
                 CHECK(bobcat_quantize(
-                    active[a].ctx, &pol,
+                    active[a].ctx, &ch,
                     { q12.data(), n_bits * sizeof(int16_t) },
                     8u,
                     { q_w8.data(), n_bits * sizeof(int8_t) }) == BOBCAT_OK);
@@ -332,7 +331,6 @@ int main() {
                 : static_cast<const void *>(q_w8.data());
             span.count = n_bits;
             span.width = width;
-            span.reserved = 0u;
             CHECK(bobcat::verify::ingest_llr_span_q8(
                 *active[a].tbl, span, pol.llr_scale_q16, ing.data(), &clamped) == BOBCAT_OK);
 
@@ -398,9 +396,6 @@ int main() {
             }
 
             bobcat_evidence_t ev{};
-            ev.struct_bytes = static_cast<uint32_t>(sizeof(ev));
-            ev.abi_version = BOBCAT_ABI_VERSION;
-            ev.reserved = 0u;
             ev.reference_lo = static_cast<int64_t>((tc % 9u) * 262144) - 262144;
             if (cell_mode) {
                 ev.flags = (clamped != 0u ? static_cast<uint32_t>(BOBCAT_V_CLAMPED) : 0u);

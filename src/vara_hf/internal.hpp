@@ -15,8 +15,8 @@
 
 struct alignas(64) bobcat_vara_state_t {
     uint64_t magic;
-    uintptr_t self_addr;
-    uint32_t abi_version;
+    uint64_t self_addr;
+    uint32_t abi_cookie;
     uint32_t total_bytes;
     uint32_t k;
     uint32_t lift_index;
@@ -41,7 +41,7 @@ struct alignas(64) bobcat_vara_state_t {
     int64_t abs_llr_sum_q8;
     int64_t ref_lo_sum_q16;
     bobcat_verify_policy_t pinned_policy;
-    uint8_t pad_tail[512u - (8u + sizeof(uintptr_t) + 20u * 4u + 4u * 8u + sizeof(bobcat_verify_policy_t))];
+    uint8_t pad_tail[512u - (16u + 20u * 4u + 4u * 8u + sizeof(bobcat_verify_policy_t))];
 };
 
 static_assert(sizeof(bobcat_vara_state_t) == 512u, "bobcat_vara_state_t header must be 512 bytes");
@@ -74,9 +74,24 @@ static inline const uint32_t *state_visit_counts_ro(const bobcat_vara_state_t *s
 
 bobcat_status_t workspace_bytes_entry(const bobcat_vara_hf_params_t *p, size_t *bytes) noexcept;
 bobcat_status_t state_bytes_entry(const bobcat_vara_hf_params_t *p, size_t *bytes) noexcept;
+bobcat_status_t validate_vara_params_geom(
+    const bobcat_vara_hf_params_t *p,
+    uint32_t *out_payload_bits,
+    uint32_t *out_rv0_wire_bits,
+    uint32_t *out_min_looks) noexcept;
+
+bobcat_status_t single_round_decode_planned(
+    const bobcat_context_t *ctx,
+    const bobcat_vara_hf_params_t *p,
+    const bobcat_rx_t *rx,
+    bobcat_rw_t workspace,
+    bobcat_rw_t data,
+    bobcat_soft_result_t *report) noexcept;
+
 bobcat_status_t init_entry(
     const bobcat_context_t *ctx, const bobcat_vara_hf_params_t *p,
-    bobcat_rw_t state_storage, bobcat_vara_state_t **out) noexcept;
+    const bobcat_verify_policy_t *policy, bobcat_rw_t state_storage,
+    bobcat_vara_state_t **out) noexcept;
 bobcat_status_t qrn_entry(
     const bobcat_context_t *ctx, const bobcat_qrn_params_t *p,
     bobcat_ro_t residuals_q12, bobcat_ro_t matched_q12,
@@ -87,7 +102,7 @@ bobcat_status_t control_encode_entry(
 bobcat_status_t control_decode_entry(
     const bobcat_context_t *ctx, const bobcat_vara_hf_params_t *p,
     const bobcat_rx_t *rx, bobcat_rw_t workspace, bobcat_round_t *round,
-    bobcat_result_t *report) noexcept;
+    bobcat_soft_result_t *report) noexcept;
 bobcat_status_t encode_entry(
     const bobcat_context_t *ctx, const bobcat_vara_hf_params_t *p,
     const bobcat_round_t *round, bobcat_ro_t data, bobcat_rw_t workspace,
@@ -97,7 +112,7 @@ bobcat_status_t combine_entry(
     const bobcat_round_t *round, const bobcat_rx_t *rx, bobcat_rw_t workspace) noexcept;
 bobcat_status_t decode_entry(
     const bobcat_context_t *ctx, const bobcat_vara_state_t *state,
-    bobcat_rw_t workspace, bobcat_rw_t data, bobcat_result_t *report) noexcept;
+    bobcat_rw_t workspace, bobcat_rw_t data, bobcat_soft_result_t *report) noexcept;
 bobcat_status_t ack_entry(
     const bobcat_context_t *ctx, const bobcat_vara_state_t *state,
     bobcat_ro_t trusted_payload, bobcat_rw_t workspace, bobcat_rw_t coded) noexcept;

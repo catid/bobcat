@@ -95,15 +95,15 @@ int main() {
     (void)pthread_set_qos_class_self_np(QOS_CLASS_USER_INITIATED, 0);
 #endif
     bobcat_context_t ctx{};
-    CHECK(bobcat_context_init(&ctx, sizeof(ctx), BOBCAT_ISA_AUTO, BOBCAT_EXPERIMENTAL_ADSB) == BOBCAT_OK);
+    CHECK(bobcat_context_init(&ctx, BOBCAT_ISA_AUTO, BOBCAT_EXPERIMENTAL_ADSB) == BOBCAT_OK);
 
     void *ws_mem = nullptr;
     CHECK(posix_memalign(&ws_mem, 64u, 524288u) == 0);
     bobcat_rw_t ws = { ws_mem, 524288u };
 
     bobcat_verify_policy_t pol_adsb{}, pol_std{};
-    CHECK(bobcat_verify_policy_init(&pol_adsb, sizeof(pol_adsb)) == BOBCAT_OK);
-    CHECK(bobcat_verify_policy_init(&pol_std, sizeof(pol_std)) == BOBCAT_OK);
+    CHECK(bobcat_verify_policy_init(&pol_adsb) == BOBCAT_OK);
+    CHECK(bobcat_verify_policy_init(&pol_std) == BOBCAT_OK);
     pol_adsb.fa_bits = 24u;
     pol_adsb.odds_bits = 10u;
     pol_adsb.looks = 1u;
@@ -132,10 +132,10 @@ int main() {
         llrs[41] = static_cast<int16_t>(-llrs[41] / 16);
         llrs[77] = static_cast<int16_t>(-llrs[77] / 16);
 
-        bobcat_adsb_params_t p = { sizeof(p), BOBCAT_ABI_VERSION, BOBCAT_EXPERIMENTAL_ADSB, 0xABCDEFu, 1u, BOBCAT_NO_INDEX, 0u, 0u };
-        bobcat_rx_t rx = { &pol_adsb, { llrs, 112u, 16u, 0u }, { ref32, 16u, 16u, 0u } };
+        bobcat_adsb_params_t p = { BOBCAT_EXPERIMENTAL_ADSB, 0xABCDEFu, 1u, BOBCAT_NO_INDEX, 0u };
+        bobcat_rx_t rx = { &pol_adsb, { llrs, 112u, 16u }, { ref32, 16u, 16u } };
         uint8_t out14[14] = {};
-        bobcat_result_t rep{};
+        bobcat_soft_result_t rep{};
 
         for (uint32_t w = 0u; w < 200u; ++w) {
             CHECK(bobcat_adsb_decode(&ctx, &p, &rx, { sums, sizeof(sums) }, ws, { out14, 14u }, &rep) == BOBCAT_OK);
@@ -159,16 +159,16 @@ int main() {
         const uint32_t spreadings[2] = { 2u, 8u };
         for (int si = 0; si < 2; ++si) {
             const uint32_t S = spreadings[si];
-            bobcat_ble_params_t p = { sizeof(p), BOBCAT_ABI_VERSION, S, 128u, 0x8e89bed6u, 0x555555u, 38u, 1u };
+            bobcat_ble_params_t p = { S, 128u, 0x8e89bed6u, 0x555555u, 38u, 1u };
             const size_t n_chips = 296u + static_cast<size_t>(S) * 155u;
             uint8_t chips[200] = {};
             CHECK(bobcat_ble_encode(&ctx, &p, { pdu16, 16u }, ws, { chips, (n_chips + 7u) >> 3u }) == BOBCAT_OK);
 
             int16_t llrs[1600];
             for (size_t i = 0u; i < n_chips; ++i) llrs[i] = bit_get_msb(chips, i) ? -2600 : 2600;
-            bobcat_rx_t rx = { &pol_std, { llrs, n_chips, 16u, 0u }, { ref32, 32u, 16u, 0u } };
+            bobcat_rx_t rx = { &pol_std, { llrs, n_chips, 16u }, { ref32, 32u, 16u } };
             uint8_t out16[16] = {};
-            bobcat_result_t rep{};
+            bobcat_soft_result_t rep{};
 
             for (uint32_t w = 0u; w < 200u; ++w) {
                 CHECK(bobcat_ble_decode(&ctx, &p, &rx, ws, { out16, 16u }, &rep) == BOBCAT_OK);
@@ -204,7 +204,7 @@ int main() {
             }
             bobcat_ble_params_t p32 = p;
             p32.list = 32u;
-            bobcat_rx_t rx32 = { &pol_std, { l_full, n_chips, 16u, 0u }, { ref32, 32u, 16u, 0u } };
+            bobcat_rx_t rx32 = { &pol_std, { l_full, n_chips, 16u }, { ref32, 32u, 16u } };
             for (uint32_t w = 0u; w < 100u; ++w) {
                 CHECK(bobcat_ble_decode(&ctx, &p32, &rx32, ws, { out16, 16u }, &rep) == BOBCAT_OK);
             }
@@ -247,14 +247,12 @@ int main() {
             }
 
             bobcat_rfid_params_t pe{};
-            pe.struct_bytes = sizeof(pe);
-            pe.abi_version = BOBCAT_ABI_VERSION;
             pe.profile = BOBCAT_RFID_EPC;
-            pe.line = { sizeof(pe.line), BOBCAT_ABI_VERSION, lcs[li], 128u, (lcs[li] == BOBCAT_FM0) ? 1u : 4u, 16u, 0u, 0u };
+            pe.line = { lcs[li], 128u, (lcs[li] == BOBCAT_FM0) ? 1u : 4u, 16u, 0u, 0u };
 
-            bobcat_rx_t rx = { &pol_std, { llrs, 256u, 16u, 0u }, { ref32, 16u, 16u, 0u } };
+            bobcat_rx_t rx = { &pol_std, { llrs, 256u, 16u }, { ref32, 16u, 16u } };
             uint8_t out14[14] = {};
-            bobcat_result_t rep{};
+            bobcat_soft_result_t rep{};
             for (uint32_t w = 0u; w < 200u; ++w) {
                 CHECK(bobcat_rfid_decode(&ctx, &pe, &rx, ws, { out14, 14u }, &rep) == BOBCAT_OK);
             }
@@ -272,12 +270,10 @@ int main() {
         int16_t ql[22];
         for (uint32_t i = 0u; i < 22u; ++i) ql[i] = bit_get_msb(q22, i) ? -3000 : 3000;
         bobcat_rfid_params_t pq{};
-        pq.struct_bytes = sizeof(pq);
-        pq.abi_version = BOBCAT_ABI_VERSION;
         pq.profile = BOBCAT_RFID_QUERY;
-        bobcat_rx_t rxq = { &pol_std, { ql, 22u, 16u, 0u }, { ref32, 16u, 16u, 0u } };
+        bobcat_rx_t rxq = { &pol_std, { ql, 22u, 16u }, { ref32, 16u, 16u } };
         uint8_t out3[3] = {};
-        bobcat_result_t rep{};
+        bobcat_soft_result_t rep{};
         for (uint32_t w = 0u; w < 500u; ++w) {
             CHECK(bobcat_rfid_decode(&ctx, &pq, &rxq, ws, { out3, 3u }, &rep) == BOBCAT_OK);
         }

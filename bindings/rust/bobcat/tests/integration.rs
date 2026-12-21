@@ -2,17 +2,18 @@ use bobcat::*;
 use bobcat::{
     abi_version, adsb_workspace_bytes, ble_workspace_bytes, detected_isa,
     golay_short_workspace_bytes, ldpc_hf_workspace_bytes, mlse_workspace_bytes,
-    osd_workspace_bytes, qr_header_workspace_bytes, rfid_workspace_bytes, rs1b_workspace_bytes,
+    osd_workspace_bytes, rfid_workspace_bytes, rs1b_workspace_bytes,
     vara_hf_state_bytes, vara_hf_workspace_bytes, verify_workspace_bytes, version_string,
-    viterbi_wava_workspace_bytes, workspace_alignment, AdsbParams, BleParams, Candidate, Context, DecodeKind,
-    DecodeResult, Evidence, GolayShortParams, Isa, LdpcGraph, LdpcHfParams, LineCode, LlrSlice,
-    MlseParams, OsdParams, QrHeaderParams, QrHeaderProfile, QrnParams, RfidParams, RfidProfile,
-    Round, Rs1bBasis, Rs1bParams, Rs1bSoftMode, Rx, ShortAlgorithm, ShortProfile, Status,
-    VaraControl, VaraFrameKind, VaraHfParams, VaraRate, VaraState, VerifyPolicy,
-    ViterbiWavaParams, Workspace, BOBCAT_ABI_VERSION, BOBCAT_CHECK_REENCODE, BOBCAT_CHECK_SYNDROME,
-    BOBCAT_LOG_ZERO, BOBCAT_TAIL_CELL, BOBCAT_V_CALIBRATED, BOBCAT_V_COMPLETE,
-    BOBCAT_V_FORNEY_PASS, BOBCAT_V_NP_PASS,
-    BOBCAT_WORKSPACE_ALIGN,
+    viterbi_wava_workspace_bytes, workspace_alignment, AdsbParams, BleParams, Candidate,
+    ChannelModel, Codec, Context, DecodeKind, DecodeResult, Evidence, GolayShortParams,
+    HardResult, Isa, LdpcGraph, LdpcHfParams, LineCode, LlrSlice, MlseParams, OsdParams,
+    OsdProfile, Plan, PlanSpec, QrnParams, RfidParams, RfidProfile, Round, Rs1bBasis, Rs1bParams,
+    Rs1bSoftMode, Rx, ShortAlgorithm, ShortProfile, SoftResult, Status, Termination, VaraControl,
+    VaraFrameKind, VaraHfParams, VaraRate, VaraState, VerifyPolicy, ViterbiWavaParams, Workspace,
+    BOBCAT_ABI_VERSION, BOBCAT_CHECK_REENCODE, BOBCAT_CHECK_SYNDROME, BOBCAT_LOG_ZERO,
+    BOBCAT_OSD_FLAG_DMIN_TAIL, BOBCAT_SHORT_FLAG_TC63_IGNORE_FILLER, BOBCAT_TAIL_CELL,
+    BOBCAT_V_CALIBRATED, BOBCAT_V_COMPLETE, BOBCAT_V_FORNEY_PASS, BOBCAT_V_NP_PASS,
+    BOBCAT_V_TAIL_BOUND, BOBCAT_WORKSPACE_ALIGN,
 };
 use std::sync::Arc;
 
@@ -188,9 +189,7 @@ fn apply_cell_policy(mut pol: VerifyPolicy, cell: &CalCellRecord) -> VerifyPolic
     if let Some(es) = cell.es_n0_q20 {
         pol = pol.with_es_n0_q20(es);
     }
-    if let Some(s2) = cell.sigma2_q20 {
-        pol = pol.with_sigma2_q20(s2);
-    }
+
     pol
 }
 
@@ -198,6 +197,8 @@ fn apply_cell_policy(mut pol: VerifyPolicy, cell: &CalCellRecord) -> VerifyPolic
 fn diagnostics_bounds_and_all_isa_selectors() {
     assert_send::<Context>();
     assert_sync::<Context>();
+    assert_send::<Plan>();
+    assert_sync::<Plan>();
     assert_send::<Workspace>();
     assert_send::<VaraState>();
 
@@ -234,13 +235,13 @@ fn verify_quantize_and_vtc_non_mutation() {
     let mut ws = Workspace::new(ws_bytes).unwrap();
     assert_eq!(ws.alignment(), 64);
 
-    // Quantize Q12 -> Q3 (i8) and Q8 (i16)
-    let pol_q = VerifyPolicy::new().unwrap();
+    // Quantize Q12 -> Q3 (i8) and Q8 (i16) using ChannelModel
+    let ch = ChannelModel::default();
     let samples = [4096i16, -4096, 0, 2048, -2048, 1024, -1024, 512];
     let mut llrs8 = [0i8; 8];
     let mut llrs16 = [0i16; 8];
-    ctx.quantize_i8(&pol_q, &samples, &mut llrs8).unwrap();
-    ctx.quantize_i16(&pol_q, &samples, &mut llrs16).unwrap();
+    ctx.quantize_i8(&ch, &samples, &mut llrs8).unwrap();
+    ctx.quantize_i16(&ch, &samples, &mut llrs16).unwrap();
     assert!(llrs8[0] > 0 && llrs8[1] < 0 && llrs8[2] == 0);
     assert!(llrs16[0] > 0 && llrs16[1] < 0 && llrs16[2] == 0);
 
@@ -295,7 +296,7 @@ fn rs1b_qr_ccsds_qr_header_and_glare_bit_erasures() {
         *b ^= 0xFF;
     }
     let mut out = [0u8; 26];
-    let mut rep = [DecodeResult::default()];
+    let mut rep = [HardResult::default()];
     ctx.rs1b_decode(&qr_p, 1, &rx_hard, None, &mut ws, &mut out, &mut rep)
         .unwrap();
     assert_eq!(out, cw);
@@ -339,7 +340,7 @@ fn rs1b_qr_ccsds_qr_header_and_glare_bit_erasures() {
         ccsds_rx[i * 15] ^= 0x77;
     }
     let mut ccsds_out = [0u8; 255];
-    let mut ccsds_rep = [DecodeResult::default()];
+    let mut ccsds_rep = [HardResult::default()];
     ctx.rs1b_decode(
         &ccsds_p,
         1,
@@ -353,26 +354,25 @@ fn rs1b_qr_ccsds_qr_header_and_glare_bit_erasures() {
     assert_eq!(ccsds_out, ccsds_cw);
     assert_eq!(ccsds_rep[0].corrected(), 16);
 
-    // 3. QR Format header soft-ML decode + equal-opposite tie VTC non-mutation
-    let qp = QrHeaderParams::new(QrHeaderProfile::Format, 2);
-    ws.ensure_len(qr_header_workspace_bytes(&qp).unwrap())
+    // 3. QR Format header (copies=2 via GolayShort) soft-ML decode + equal-opposite tie VTC non-mutation
+    let qp = GolayShortParams::new(ShortProfile::QrFormat, ShortAlgorithm::Ml).with_copies(2);
+    ws.ensure_len(golay_short_workspace_bytes(&qp).unwrap())
         .unwrap();
     let pol = VerifyPolicy::new().unwrap().with_odds_bits(10);
-    // Equal opposite LLRs across two 15-bit copies -> tie must reject without mutating output!
     let mut tie_llrs = [0i16; 30];
     for i in 0..15 {
         tie_llrs[i] = 1024;
         tie_llrs[15 + i] = -1024;
     }
     let tie_rx = Rx::new(&pol, LlrSlice::I16(&tie_llrs));
-    let mut val = 0x77u8;
-    let mut qrep = DecodeResult::default();
+    let mut val = [0x77u8; 1];
+    let mut qrep = SoftResult::default();
     let err = ctx
-        .qr_header_decode_soft(&qp, &tie_rx, &mut ws, &mut val, &mut qrep)
+        .golay_short_decode_soft(&qp, &tie_rx, &mut ws, &mut val, &mut qrep)
         .unwrap_err();
     assert_eq!(err.status(), Some(Status::RejectedUnverified));
-    assert_eq!(val, 0x77u8);
-    assert_eq!(qrep, DecodeResult::default());
+    assert_eq!(val, [0x77u8; 1]);
+    assert_eq!(qrep, SoftResult::default());
 
     // 4. RS(155, 125) RS_BIT_ERASURES soft glare recovery (160 flipped erased bits!)
     let glare_p = Rs1bParams::new(155, 125, 0x11D, 1, 1, Rs1bBasis::Poly)
@@ -570,7 +570,7 @@ fn negative_truncation_unaligned_and_overlap_guards() {
     // Truncated report slice on RS1B batch decode must fail closed
     ctx.rs1b_encode(&rs_p, 1, &msg, &mut ws, &mut cw).unwrap();
     let mut out = [0xB3u8; 26];
-    let mut empty_reps: [DecodeResult; 0] = [];
+    let mut empty_reps: [HardResult; 0] = [];
     let err = ctx
         .rs1b_decode(&rs_p, 1, &cw, None, &mut ws, &mut out, &mut empty_reps)
         .unwrap_err();
@@ -779,16 +779,16 @@ fn multithreaded_shared_context_and_m3_surface_link_cleanly() {
         .unwrap();
     ctx.vara_hf_encode(&vara_p, &rnd1, &vara_payload, &mut vara_ws, &mut rv1_tx)
         .unwrap();
-    let mut st = VaraState::new(&ctx, &vara_p).unwrap();
     let vara_pol = VerifyPolicy::new()
         .unwrap()
         .with_fa_bits(24)
         .with_odds_bits(20)
         .with_looks(40);
+    let mut st = VaraState::new(&ctx, &vara_p, &vara_pol).unwrap();
     let rv0_llrs = bits_to_llrs_q8(&rv0_tx, 147, 2048);
     let rv1_llrs = bits_to_llrs_q8(&rv1_tx, 56, 2048);
     let rx0 = Rx::with_reference(&vara_pol, LlrSlice::I16(&rv0_llrs), LlrSlice::I16(&vara_ref));
-    let rx1 = Rx::with_reference(&vara_pol, LlrSlice::I16(&rv1_llrs), LlrSlice::I16(&vara_ref));
+    let rx1 = Rx::unpolicied_with_reference(LlrSlice::I16(&rv1_llrs), LlrSlice::I16(&vara_ref));
     ctx.vara_hf_combine(&mut st, &rnd0, &rx0, &mut vara_ws)
         .unwrap();
     ctx.vara_hf_combine(&mut st, &rnd1, &rx1, &mut vara_ws)
@@ -1028,13 +1028,25 @@ fn rs1b_decode_soft_multiword_and_mismatch_guards() {
     );
     assert_eq!(sentinel_out, [0xA5u8; 2 * 26]);
 
-    assert_eq!(
-        ctx.rs1b_decode_soft(&qr_p, &rxs2, None, &mut ws, &mut sentinel_out, &mut rep3)
-            .unwrap_err()
-            .status(),
-        Some(Status::InvalidArg)
-    );
-    assert_eq!(sentinel_out, [0xA5u8; 2 * 26]);
+    // B-11: reports.len() > words (3 >= 2) is accepted; trailing element rep3[2] stays untouched!
+    let mut ok_out2 = [0u8; 2 * 26];
+    let untouched_tail = SoftResult::default();
+    rep3[2] = untouched_tail;
+    let cw_zero2 = {
+        let mut z = [0u8; 2 * 26];
+        ctx.rs1b_encode(&qr_p, 2, &[0x42u8; 2 * 9], &mut ws, &mut z).unwrap();
+        z
+    };
+    let clean_llrs2 = bits_to_llrs_q8(&cw_zero2, 2 * 208, 4608);
+    let clean_rxs2 = [
+        Rx::new(&pol2, LlrSlice::I16(&clean_llrs2[..208])),
+        Rx::new(&pol2, LlrSlice::I16(&clean_llrs2[208..])),
+    ];
+    ctx.rs1b_decode_soft(&qr_p, &clean_rxs2, None, &mut ws, &mut ok_out2, &mut rep3)
+        .unwrap();
+    assert_eq!(ok_out2, cw_zero2);
+    assert!(rep3[0].is_accepted() && rep3[1].is_accepted());
+    assert_eq!(rep3[2], untouched_tail);
 
     assert_eq!(
         ctx.rs1b_decode_soft(&qr_p, &rxs2, None, &mut ws, &mut sentinel_out[..51], &mut rep2)
@@ -1047,13 +1059,14 @@ fn rs1b_decode_soft_multiword_and_mismatch_guards() {
 
 #[test]
 fn tc63_strict_vs_ignore_filler_parity_and_singleton_tail_cell_guard() {
-    assert_eq!(TC63_IGNORE_FILLER, 1);
-    assert_eq!(BOBCAT_TC63_IGNORE_FILLER, 1);
+    assert_eq!(BOBCAT_SHORT_FLAG_TC63_IGNORE_FILLER, 4);
+    assert_eq!(TC63_IGNORE_FILLER, 4);
+    assert_eq!(BOBCAT_TC63_IGNORE_FILLER, 4);
 
     let ctx = Context::new(Isa::Auto).unwrap();
     let strict_p = GolayShortParams::new(ShortProfile::Tc63, ShortAlgorithm::Ml);
     let ignore_p = GolayShortParams::new(ShortProfile::Tc63, ShortAlgorithm::Ml)
-        .with_uap(TC63_IGNORE_FILLER);
+        .with_flags(BOBCAT_SHORT_FLAG_TC63_IGNORE_FILLER);
 
     let mut ws = Workspace::new(golay_short_workspace_bytes(&strict_p).unwrap()).unwrap();
     let msg = [0x01u8, 0x23, 0x45, 0x67, 0x89, 0xAB, 0xCD];
@@ -1068,7 +1081,7 @@ fn tc63_strict_vs_ignore_filler_parity_and_singleton_tail_cell_guard() {
     rx_hard[7] |= 0x01;
 
     let mut strict_out = [0xEEu8; 7];
-    let mut strict_rep = DecodeResult::default();
+    let mut strict_rep = HardResult::default();
     assert_eq!(
         ctx.golay_short_decode(&strict_p, &rx_hard, &mut ws, &mut strict_out, &mut strict_rep)
             .unwrap_err()
@@ -1078,7 +1091,7 @@ fn tc63_strict_vs_ignore_filler_parity_and_singleton_tail_cell_guard() {
     assert_eq!(strict_out, [0xEEu8; 7]);
 
     let mut ignore_out = [0u8; 7];
-    let mut ignore_rep = DecodeResult::default();
+    let mut ignore_rep = HardResult::default();
     ctx.golay_short_decode(&ignore_p, &rx_hard, &mut ws, &mut ignore_out, &mut ignore_rep)
         .unwrap();
     assert_eq!(ignore_out, msg);
@@ -1158,7 +1171,7 @@ fn tc63_strict_vs_ignore_filler_parity_and_singleton_tail_cell_guard() {
     ctx.golay_short_decode_soft(&m17_p, &rx_m17_ok, &mut ws, &mut m17_out, &mut m17_rep).unwrap();
     assert_eq!(m17_out, m17_msg);
 
-    let pol_m17_0db = pol_m17_ok.with_es_n0_q20(1_048_576).with_sigma2_q20(524_288);
+    let pol_m17_0db = pol_m17_ok.with_es_n0_q20(1_048_576);
     let rx_m17_0db = Rx::with_reference(&pol_m17_0db, LlrSlice::I16(&m17_q8), LlrSlice::I16(&m17_ref));
     assert_eq!(
         ctx.golay_short_decode_soft(&m17_p, &rx_m17_0db, &mut ws, &mut m17_out, &mut m17_rep)
@@ -1258,19 +1271,19 @@ fn optical_short_batch_llr_stacker_and_symmetry_encoders() {
     assert_eq!(looks_out[win].corrected(), 2);
     assert_eq!(looks_out[win].polarity_flipped(), 1);
 
-    // 3. QrHeader, Adsb, and Rfid symmetry encoders
-    let qp = QrHeaderParams::new(QrHeaderProfile::Version, 2);
-    ws.ensure_len(qr_header_workspace_bytes(&qp).unwrap()).unwrap();
+    // 3. QR Version (copies=2 via GolayShort), Adsb, and Rfid symmetry encoders
+    let qp = GolayShortParams::new(ShortProfile::QrVersion, ShortAlgorithm::Ml).with_copies(2);
+    ws.ensure_len(golay_short_workspace_bytes(&qp).unwrap()).unwrap();
     let mut qcw = [0u8; 5];
-    ctx.qr_header_encode(&qp, 25, &mut ws, &mut qcw).unwrap();
+    ctx.golay_short_encode(&qp, &[25u8 << 2], &mut ws, &mut qcw).unwrap();
     let qllrs = bits_to_llrs_q8(&qcw, 36, 2200);
     let ref16 = [2200i16; 32];
     let qpol = pol.with_fa_bits(20).with_odds_bits(6);
     let qrx = Rx::with_reference(&qpol, LlrSlice::I16(&qllrs), LlrSlice::I16(&ref16));
-    let mut qval = 0u8;
-    let mut qrep = DecodeResult::default();
-    ctx.qr_header_decode_soft(&qp, &qrx, &mut ws, &mut qval, &mut qrep).unwrap();
-    assert_eq!(qval, 25);
+    let mut qval = [0u8; 1];
+    let mut qrep = SoftResult::default();
+    ctx.golay_short_decode_soft(&qp, &qrx, &mut ws, &mut qval, &mut qrep).unwrap();
+    assert_eq!(qval[0] >> 2, 25);
     assert!(qrep.is_accepted());
 
     let ap = AdsbParams::new(BOBCAT_EXPERIMENTAL_ADSB, BOBCAT_NO_INDEX, 0, BOBCAT_NO_INDEX, 0);
@@ -1381,4 +1394,183 @@ fn optical_short_batch_llr_stacker_and_symmetry_encoders() {
         ctx.short_decode_batch(&p_m17_plain, &rx_np33, 33, &mut ws, &mut m17_out, &mut brep, None).unwrap_err().status(),
         Some(Status::RejectedUnverified)
     );
+}
+
+
+#[test]
+fn wave4_plan_diag_lazy_ws_gray_chase2_ccsds_and_dmin_tail() {
+    let ctx = Context::with_flags(Isa::Auto, BOBCAT_EXPERIMENTAL_ADSB).unwrap();
+
+    // 1. B-19 + B-31: Lazy Workspace rx_scratch & multithreaded shared Plan (`Send + Sync`)
+    let osd_auto = OsdParams::preset_auto(OsdProfile::Ebch128, 2)
+        .with_flags(BOBCAT_OSD_FLAG_DMIN_TAIL);
+    let osd_plan = Arc::new(Plan::new(&ctx, &PlanSpec::osd(&osd_auto)).unwrap());
+    let g = osd_plan.geometry();
+    assert_eq!(g.codec(), Some(Codec::Osd));
+    assert_eq!(g.data_bits(), 64);
+    assert_eq!(g.wire_bits(), 128);
+    assert!(g.plan_bytes() >= 64);
+
+    let mut handles = Vec::new();
+    for tid in 0..4usize {
+        let pl = Arc::clone(&osd_plan);
+        handles.push(std::thread::spawn(move || {
+            let mut ws = pl.new_workspace().unwrap();
+            assert!(!ws.has_rs1b_rx_scratch());
+            let pol = VerifyPolicy::new().unwrap().with_odds_bits(8);
+            let ref32 = [2400i16; 32];
+            let msg = [0x10u8 + (tid as u8), 2, 3, 4, 5, 6, 7, 8];
+            let mut cw = [0u8; 16];
+            pl.encode(&msg, &mut ws, &mut cw).unwrap();
+            let mut llrs = bits_to_llrs_q8(&cw, 128, 2600);
+            llrs[tid] = -(llrs[tid] / 8);
+            llrs[64 + tid] = -(llrs[64 + tid] / 8);
+            let rx = Rx::with_reference(&pol, LlrSlice::I16(&llrs), LlrSlice::I16(&ref32));
+            let mut dec = [0u8; 8];
+            let mut rep = SoftResult::default();
+            pl.decode_soft_one(&rx, None, &mut ws, &mut dec, &mut rep).unwrap();
+            assert_eq!(dec, msg);
+            assert!(rep.is_accepted());
+            assert_ne!(rep.flags() & BOBCAT_V_TAIL_BOUND, 0);
+            assert_eq!(ws.soft_diag().unwrap_err().status(), Some(Status::BadState));
+
+            // Rejected soft decode stages workspace soft_diag without mutating caller buffer
+            let weak_ref = [8i16; 32];
+            let zero_llrs = [0i16; 128];
+            let bad_rx = Rx::with_reference(&pol, LlrSlice::I16(&zero_llrs), LlrSlice::I16(&weak_ref));
+            let mut sentinel = [0xEEu8; 8];
+            let mut keep_rep = SoftResult::default();
+            assert_eq!(
+                pl.decode_soft_one(&bad_rx, None, &mut ws, &mut sentinel, &mut keep_rep)
+                    .unwrap_err()
+                    .status(),
+                Some(Status::RejectedUnverified)
+            );
+            assert_eq!(sentinel, [0xEEu8; 8]);
+            let diag = ws.soft_diag().unwrap();
+            assert!(!diag.is_accepted() && diag.trials() >= 1);
+            assert!(!ws.has_rs1b_rx_scratch());
+        }));
+    }
+    for h in handles {
+        h.join().unwrap();
+    }
+
+    // 2. B-34: RS1B batch hard_diag with erased_used & failing_word_index
+    let rs_p = Rs1bParams::qr(26, 9);
+    let rs_plan3 = Plan::new(&ctx, &PlanSpec::rs1b(&rs_p, 3)).unwrap();
+    let mut ws3 = rs_plan3.new_workspace().unwrap();
+    assert!(ws3.has_rs1b_rx_scratch());
+    let msgs3 = *b"WORD-0001WORD-0002WORD-0003";
+    let mut cw3 = [0u8; 3 * 26];
+    rs_plan3.encode(&msgs3, &mut ws3, &mut cw3).unwrap();
+    let mut rx_er3 = cw3;
+    let mut er_m3 = [0u8; 3 * 26];
+    for w in 0..3 {
+        rx_er3[w * 26] ^= 0xFF;
+        rx_er3[w * 26 + 1] ^= 0xFF;
+        er_m3[w * 26] = 0xFF;
+        er_m3[w * 26 + 1] = 0xFF;
+    }
+    let mut out_er3 = [0u8; 3 * 26];
+    let mut hrep3 = [HardResult::default(); 3];
+    rs_plan3
+        .decode(&rx_er3, Some(&er_m3), &mut ws3, &mut out_er3, &mut hrep3)
+        .unwrap();
+    assert_eq!(out_er3, cw3);
+    assert!(hrep3.iter().all(|r| r.erased_used() == 2));
+
+    // Corrupt word 1 beyond bounded distance while words 0 & 2 have 1 error
+    let mut bad3 = cw3;
+    bad3[0] ^= 0x11;
+    for j in 0..12 {
+        bad3[26 + j] ^= 0xFF;
+    }
+    bad3[52 + 3] ^= 0x22;
+    let mut sent3 = [0xAAu8; 3 * 26];
+    assert_eq!(
+        rs_plan3
+            .decode(&bad3, None, &mut ws3, &mut sent3, &mut hrep3)
+            .unwrap_err()
+            .status(),
+        Some(Status::Uncorrectable)
+    );
+    assert_eq!(sent3, [0xAAu8; 3 * 26]);
+    let mut diag_h = [HardResult::default(); 3];
+    assert_eq!(ws3.hard_diag(&mut diag_h).unwrap(), 3);
+    assert_eq!(diag_h[0].status(), Some(Status::Ok));
+    assert_eq!(diag_h[0].corrected(), 1);
+    assert_eq!(diag_h[1].status(), Some(Status::Uncorrectable));
+    assert_eq!(diag_h[1].failing_word_index(), Some(1));
+
+    // 3. Unified ViterbiWava CCSDS-RS decode via bobcat_viterbi_wava_decode
+    let ccsds_p = ViterbiWavaParams::ccsds_rs(1, Termination::ZeroTail);
+    let ccsds_plan = Plan::new(&ctx, &PlanSpec::viterbi_wava(&ccsds_p)).unwrap();
+    let mut ccsds_ws = ccsds_plan.new_workspace().unwrap();
+    let ccsds_msg: [u8; 223] = core::array::from_fn(|i| ((i * 19 + 5) & 0xFF) as u8);
+    let mut ccsds_coded = vec![0u8; ccsds_plan.geometry().wire_bytes()];
+    ccsds_plan.encode(&ccsds_msg, &mut ccsds_ws, &mut ccsds_coded).unwrap();
+    let ccsds_llrs = bits_to_llrs_q8(&ccsds_coded, ccsds_plan.geometry().wire_bits(), 2200);
+    let ccsds_pol = VerifyPolicy::new().unwrap().with_odds_bits(8);
+    let ccsds_rx = Rx::new(&ccsds_pol, LlrSlice::I16(&ccsds_llrs));
+    let mut ccsds_dec = [0u8; 223];
+    let mut ccsds_rep = SoftResult::default();
+    ccsds_plan
+        .decode_soft_one(&ccsds_rx, None, &mut ccsds_ws, &mut ccsds_dec, &mut ccsds_rep)
+        .unwrap();
+    assert_eq!(ccsds_dec, ccsds_msg);
+    assert!(ccsds_rep.is_accepted());
+
+    // 4. B-21b: RS(160, 64) 52 = t + 4 byte errors recovered by GrayChase2 where hard BDD & GmdChase fail
+    let rs_gmd = Rs1bParams::new(160, 64, 0x11D, 120, 1, Rs1bBasis::Poly)
+        .with_soft_mode(Rs1bSoftMode::GmdChase);
+    let rs_gray = Rs1bParams::new(160, 64, 0x11D, 120, 1, Rs1bBasis::Poly)
+        .with_soft_mode(Rs1bSoftMode::GrayChase2);
+    let mut ws160 = Workspace::new(rs1b_workspace_bytes(&rs_gray, 1).unwrap()).unwrap();
+    let msg64: [u8; 64] = core::array::from_fn(|i| ((0x37 ^ (i * 29)) & 0xFF) as u8);
+    let mut cw160 = [0u8; 160];
+    ctx.rs1b_encode(&rs_gray, 1, &msg64, &mut ws160, &mut cw160).unwrap();
+    let mut rx_hard160 = cw160;
+    let mut llrs160 = bits_to_llrs_q8(&cw160, 160 * 8, 16000);
+    let mut set_weak_lsb = |sym_idx: usize, mag_val: i16, flip: bool| {
+        if flip {
+            rx_hard160[sym_idx] ^= 0x01;
+        }
+        let orig = llrs160[sym_idx * 8 + 7];
+        let target = if orig > 0 { mag_val } else { -mag_val };
+        llrs160[sym_idx * 8 + 7] = if flip { -target } else { target };
+    };
+    set_weak_lsb(0, 18, false);
+    set_weak_lsb(1, 18, false);
+    for s in 2..6 {
+        set_weak_lsb(s, 20, true);
+    }
+    for s in 6..30 {
+        set_weak_lsb(s, 150, false);
+    }
+    for s in 30..78 {
+        set_weak_lsb(s, 200, true);
+    }
+    let mut out160 = [0u8; 160];
+    let mut hrep160 = [HardResult::default()];
+    assert_eq!(
+        ctx.rs1b_decode(&rs_gray, 1, &rx_hard160, None, &mut ws160, &mut out160, &mut hrep160)
+            .unwrap_err()
+            .status(),
+        Some(Status::Uncorrectable)
+    );
+    let pol160 = VerifyPolicy::new().unwrap().with_odds_bits(8);
+    let ref64 = [3200i16; 64];
+    let rx160 = [Rx::with_reference(&pol160, LlrSlice::I16(&llrs160), LlrSlice::I16(&ref64))];
+    let mut srep160 = [SoftResult::default()];
+    assert_eq!(
+        ctx.rs1b_decode_soft(&rs_gmd, &rx160, None, &mut ws160, &mut out160, &mut srep160)
+            .unwrap_err()
+            .status(),
+        Some(Status::Uncorrectable)
+    );
+    ctx.rs1b_decode_soft(&rs_gray, &rx160, None, &mut ws160, &mut out160, &mut srep160)
+        .unwrap();
+    assert_eq!(out160, cw160);
+    assert!(srep160[0].is_accepted() && srep160[0].corrected() == 52);
 }

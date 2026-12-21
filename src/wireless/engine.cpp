@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: BSD-3-Clause
  */
 
+#include <string.h>
 #include "wireless/internal.hpp"
 #include "wireless/kernels_common.hpp"
 
@@ -46,37 +47,40 @@ static inline void bit_set_msb(uint8_t *buf, size_t bit_idx, uint32_t bit_val) n
 static bobcat_status_t ingest_and_score_reference(
     const KernelTable &core_tbl,
     const bobcat_rx_t &rx,
-    int16_t *ref_q8,
-    uint8_t *zero_tmpl,
     uint32_t *inout_clamped,
     int64_t *out_ref_lo,
     bool *out_has_nonzero_ref) noexcept {
-    *out_ref_lo = 0;
-    *out_has_nonzero_ref = false;
-    if (rx.reference.count == 0u) {
-        return BOBCAT_OK;
-    }
-    bobcat_status_t st = verify::ingest_llr_span_q8(
-        core_tbl, rx.reference, rx.policy->llr_scale_q16, ref_q8, inout_clamped);
-    if (st != BOBCAT_OK) {
-        return st;
-    }
-    bool nz = false;
-    for (size_t i = 0u; i < rx.reference.count; ++i) {
-        if (ref_q8[i] != 0) {
-            nz = true;
-            break;
-        }
-    }
-    *out_has_nonzero_ref = nz;
-    __builtin_memset(zero_tmpl, 0, packed_bit_bytes(rx.reference.count));
-    int64_t ref_lo = 0, ref_hi = 0, ref_dis = 0;
-    verify::score_template_q8(core_tbl, ref_q8, zero_tmpl, rx.reference.count, 0u, &ref_lo, &ref_hi, &ref_dis);
-    *out_ref_lo = ref_lo;
-    return BOBCAT_OK;
+    return verify::stream_score_reference_q8(
+        core_tbl, rx.reference, rx.policy->llr_scale_q16, inout_clamped, out_ref_lo, out_has_nonzero_ref);
 }
 
-__attribute__((always_inline)) static inline int64_t logadd_hi_fast(const uint32_t *ceil_tbl, int64_t a, int64_t b) noexcept {
+static bobcat_status_t fail_wl_soft_diag(
+    bobcat_rw_t workspace,
+    bobcat_status_t err,
+    const bobcat_verify_result_t *opt_vr,
+    int64_t best_m,
+    int64_t second_m,
+    uint32_t iters,
+    uint32_t trials) noexcept {
+    bobcat_soft_result_t diag{};
+    if (opt_vr != nullptr) {
+        diag.verify = *opt_vr;
+    } else {
+        diag.verify.log_post_ratio = BOBCAT_LOG_ZERO;
+        diag.verify.pfa_bound_log2 = 0;
+        diag.verify.winner = BOBCAT_NO_INDEX;
+    }
+    diag.best_metric = best_m;
+    diag.second_metric = second_m;
+    diag.kind = 0u;
+    diag.corrected = 0u;
+    diag.iterations = iters;
+    diag.trials = trials;
+    stage_workspace_soft_diag(workspace, diag);
+    return err;
+}
+
+static BOBCAT_FORCEINLINE int64_t logadd_hi_fast(const uint32_t *ceil_tbl, int64_t a, int64_t b) noexcept {
     if (a == BOBCAT_LOG_ZERO) {
         return b;
     }
@@ -92,7 +96,7 @@ __attribute__((always_inline)) static inline int64_t logadd_hi_fast(const uint32
     return hi + corr;
 }
 
-__attribute__((always_inline)) static inline int64_t logadd_hi_finite(const uint32_t *ceil_tbl, int64_t a, int64_t b) noexcept {
+static BOBCAT_FORCEINLINE int64_t logadd_hi_finite(const uint32_t *ceil_tbl, int64_t a, int64_t b) noexcept {
     const int64_t hi = (a >= b) ? a : b;
     const int64_t lo = (a >= b) ? b : a;
     const uint64_t j_floor = static_cast<uint64_t>(hi - lo) >> 8u;
@@ -261,8 +265,6 @@ struct AdsbPrefixGroup {
 struct AdsbWorkspace {
     alignas(64) int16_t orig_q8[112];
     alignas(64) int16_t work_q8[112];
-    alignas(64) int16_t ref_q8[256];
-    alignas(64) uint8_t zero_tmpl[32];
     uint32_t nib_dis[28][16];
     uint8_t col_order[112];
     uint8_t w_cols[16];
@@ -449,9 +451,9 @@ static int64_t eval_adsb_coset_omitted_hi(
     // Select reference codeword in this coset (best retained candidate, or MRB-hard coset word)
     uint8_t ref_frame[14];
     if (first_cand < 64u) {
-        __builtin_memcpy(ref_frame, ws->cands[first_cand].frame, 14u);
+        memcpy(ref_frame, ws->cands[first_cand].frame, 14u);
     } else {
-        __builtin_memcpy(ref_frame, base_frame, 14u);
+        memcpy(ref_frame, base_frame, 14u);
         uint64_t diff0 = 0ULL, diff1 = 0ULL;
         for (uint32_t r = 0u; r < dim; ++r) {
             const uint8_t col = ws->sub_piv_cols[r];
@@ -759,7 +761,7 @@ static void ble_encode_full_chips(
     uint8_t *out_chips_msb) noexcept {
     const size_t pdu_bytes = p.pdu_bits >> 3u;
     const size_t total_chips = 296u + static_cast<size_t>(p.spreading) * (p.pdu_bits + 27u);
-    __builtin_memset(out_chips_msb, 0, packed_bit_bytes(total_chips));
+    memset(out_chips_msb, 0, packed_bit_bytes(total_chips));
 
     // Block 1: 32-bit AA (LSB first) + 2-bit CI (10 for S=2, 00 for S=8) + 3-bit TERM1 (000)
     size_t chip_pos = 0u;
@@ -774,8 +776,8 @@ static void ble_encode_full_chips(
             b = 0u;
         }
         const uint32_t v = ((st << 1u) | b) & 0x0Fu;
-        const uint32_t y0 = static_cast<uint32_t>(__builtin_popcount(v & 0x0Fu) & 1);
-        const uint32_t y1 = static_cast<uint32_t>(__builtin_popcount(v & 0x0Du) & 1);
+        const uint32_t y0 = static_cast<uint32_t>(popcount32(v & 0x0Fu) & 1);
+        const uint32_t y1 = static_cast<uint32_t>(popcount32(v & 0x0Du) & 1);
         st = v & 0x07u;
         const uint32_t ys[2] = { y0, y1 };
         for (uint32_t j = 0u; j < 2u; ++j) {
@@ -800,8 +802,8 @@ static void ble_encode_full_chips(
     for (uint32_t step = 0u; step < T2; ++step) {
         const uint32_t b = (step < p.pdu_bits + 24u) ? bit_get_msb(chron_body, step) : 0u;
         const uint32_t v = ((st << 1u) | b) & 0x0Fu;
-        const uint32_t y0 = static_cast<uint32_t>(__builtin_popcount(v & 0x0Fu) & 1);
-        const uint32_t y1 = static_cast<uint32_t>(__builtin_popcount(v & 0x0Du) & 1);
+        const uint32_t y0 = static_cast<uint32_t>(popcount32(v & 0x0Fu) & 1);
+        const uint32_t y1 = static_cast<uint32_t>(popcount32(v & 0x0Du) & 1);
         st = v & 0x07u;
         if (p.spreading == 2u) {
             bit_set_msb(out_chips_msb, chip_pos++, y0);
@@ -833,25 +835,11 @@ static inline bobcat_status_t validate_rfid_params(
             ln.list != 0u || ln.last_level != 0u || ln.last_bit != 0u) {
             return BOBCAT_ERR_INVALID_ARG;
         }
-        if (!(ln.struct_bytes == 0u && ln.abi_version == 0u)) {
-            if (ln.struct_bytes != sizeof(bobcat_mlse_params_t)) {
-                return BOBCAT_ERR_INVALID_ARG;
-            }
-            if (ln.abi_version != BOBCAT_ABI_VERSION) {
-                return BOBCAT_ERR_ABI_MISMATCH;
-            }
-        }
         *out_ws_bytes = 16384u;
         return BOBCAT_OK;
     }
     if (p->profile == BOBCAT_RFID_EPC) {
         const bobcat_mlse_params_t &ln = p->line;
-        if (ln.struct_bytes != sizeof(bobcat_mlse_params_t)) {
-            return BOBCAT_ERR_INVALID_ARG;
-        }
-        if (ln.abi_version != BOBCAT_ABI_VERSION) {
-            return BOBCAT_ERR_ABI_MISMATCH;
-        }
         if (ln.data_bits != 128u || ln.last_level > 1u || ln.last_bit > 1u) {
             return BOBCAT_ERR_INVALID_ARG;
         }
@@ -917,7 +905,7 @@ static inline uint16_t rfid_crc16_raw_msb(const uint8_t *buf, size_t bit_count) 
     uint32_t last_bit,
     const uint8_t bits128[16],
     uint8_t out_half32[32]) noexcept {
-    __builtin_memset(out_half32, 0, 32u);
+    memset(out_half32, 0, 32u);
     uint32_t l = last_level & 1u;
     uint32_t p = last_bit & 1u;
     for (uint32_t i = 0u; i < 128u; ++i) {
@@ -1038,8 +1026,8 @@ bobcat_status_t adsb_encode_entry(
     if (staged == nullptr) {
         return BOBCAT_ERR_WORKSPACE_TOO_SMALL;
     }
-    __builtin_memset(staged, 0, 16u);
-    __builtin_memcpy(staged, in, payload.bytes);
+    memset(staged, 0, 16u);
+    memcpy(staged, in, payload.bytes);
 
     const uint32_t crc24 = modes_crc24_msb(staged, payload.bytes * 8u);
     staged[payload.bytes + 0u] = static_cast<uint8_t>((crc24 >> 16u) & 0xFFu);
@@ -1053,7 +1041,7 @@ bobcat_status_t adsb_encode_entry(
 bobcat_status_t adsb_decode_entry(
     const bobcat_context_t *ctx, const bobcat_adsb_params_t *p,
     const bobcat_rx_t *rx, bobcat_ro_t sums_q12, bobcat_rw_t workspace,
-    bobcat_rw_t frame, bobcat_result_t *report) noexcept {
+    bobcat_rw_t frame, bobcat_soft_result_t *report) noexcept {
     const KernelTable *core_tbl = nullptr;
     bobcat_status_t st = validate_context(ctx, &core_tbl);
     if (st != BOBCAT_OK) {
@@ -1075,7 +1063,7 @@ bobcat_status_t adsb_decode_entry(
         return st;
     }
     if (sums_q12.data == nullptr || frame.data == nullptr ||
-        report == nullptr || !is_aligned_ptr(report, alignof(bobcat_result_t))) {
+        report == nullptr || !is_aligned_ptr(report, alignof(bobcat_soft_result_t))) {
         return BOBCAT_ERR_INVALID_ARG;
     }
     st = validate_workspace_span(workspace, 64u);
@@ -1133,7 +1121,7 @@ bobcat_status_t adsb_decode_entry(
     }
     int64_t ref_lo = 0;
     bool has_nz_ref = false;
-    st = ingest_and_score_reference(*core_tbl, *rx, ws->ref_q8, ws->zero_tmpl, &clamped, &ref_lo, &has_nz_ref);
+    st = ingest_and_score_reference(*core_tbl, *rx, &clamped, &ref_lo, &has_nz_ref);
     if (st != BOBCAT_OK) {
         return st;
     }
@@ -1146,7 +1134,7 @@ bobcat_status_t adsb_decode_entry(
     const bool sync_and_sums_ok =
         (rx->reference.count >= 16u) && has_nz_ref && (ref_lo >= 0) && (valid_sums >= 96u);
 
-    __builtin_memcpy(ws->work_q8, ws->orig_q8, sizeof(ws->orig_q8));
+    memcpy(ws->work_q8, ws->orig_q8, sizeof(ws->orig_q8));
     uint32_t m_cols = 0u;
     bool in_w[112] = {};
     if (p->burst_bits == 0u) {
@@ -1237,12 +1225,14 @@ bobcat_status_t adsb_decode_entry(
     // Check consistency on zero rows rank_w .. 23
     for (uint32_t r = rank_w; r < 24u; ++r) {
         if (((aug_row[r] >> m_cols) & 1u) != 0u) {
-            return BOBCAT_ERR_UNCORRECTABLE;
+            return fail_wl_soft_diag(
+                workspace, BOBCAT_ERR_UNCORRECTABLE, nullptr, INT64_MAX, INT64_MAX, 0u, 0u);
         }
     }
     const uint32_t nullity = m_cols - rank_w;
     if (nullity > 6u || (24u - rank_w) < 8u) {
-        return BOBCAT_ERR_REJECTED_UNVERIFIED;
+        return fail_wl_soft_diag(
+            workspace, BOBCAT_ERR_REJECTED_UNVERIFIED, nullptr, INT64_MAX, INT64_MAX, 0u, 0u);
     }
 
     uint32_t x_part = 0u;
@@ -1265,9 +1255,9 @@ bobcat_status_t adsb_decode_entry(
         }
     }
 
-    __builtin_memset(ws->zero_tmpl, 0, 14u);
+    uint8_t zero_tmpl[16]{};
     int64_t z_lo = 0, z_hi = 0, z_dis = 0;
-    verify::score_template_q8(*core_tbl, ws->work_q8, ws->zero_tmpl, 112u, 0u, &z_lo, &z_hi, &z_dis);
+    verify::score_template_q8(*core_tbl, ws->work_q8, zero_tmpl, 112u, 0u, &z_lo, &z_hi, &z_dis);
     const int64_t common_lo_q16 = z_lo + z_dis * int64_t{256};
     const int64_t common_hi_q16 = z_hi + z_dis * int64_t{256};
     for (uint32_t ni = 0u; ni < 28u; ++ni) {
@@ -1296,7 +1286,7 @@ bobcat_status_t adsb_decode_entry(
             }
         }
         AdsbCand &cand = ws->cands[ws->num_cands];
-        __builtin_memset(cand.frame, 0, 14u);
+        memset(cand.frame, 0, 14u);
         for (uint32_t i = 0u; i < 112u; ++i) {
             if (!in_w[i] && work_hard[i] != 0u) {
                 bit_set_msb(cand.frame, i, 1u);
@@ -1370,7 +1360,7 @@ bobcat_status_t adsb_decode_entry(
         while (pos > 0u) {
             if (ws->cands[pos - 1u].disagree_q8 < key.disagree_q8 ||
                 (ws->cands[pos - 1u].disagree_q8 == key.disagree_q8 &&
-                 __builtin_memcmp(ws->cands[pos - 1u].frame, key.frame, 14u) <= 0)) {
+                 memcmp(ws->cands[pos - 1u].frame, key.frame, 14u) <= 0)) {
                 break;
             }
             ws->cands[pos] = ws->cands[pos - 1u];
@@ -1395,13 +1385,10 @@ bobcat_status_t adsb_decode_entry(
     pol_eff.required_checks |= (BOBCAT_CHECK_CRC | BOBCAT_CHECK_SYNTAX | BOBCAT_CHECK_SYNC | BOBCAT_CHECK_REENCODE);
 
     bobcat_evidence_t ev{};
-    ev.struct_bytes = static_cast<uint32_t>(sizeof(ev));
-    ev.abi_version = BOBCAT_ABI_VERSION;
     ev.flags = BOBCAT_V_EXPERIMENTAL |
                (p->burst_bits > 0u ? static_cast<uint32_t>(BOBCAT_V_ERASURE) : 0u) |
                (clamped != 0u ? static_cast<uint32_t>(BOBCAT_V_CLAMPED) : 0u) |
                (tied ? static_cast<uint32_t>(BOBCAT_V_TIE) : 0u);
-    ev.reserved = 0u;
     ev.reference_lo = ref_lo;
     if (pol_eff.tail_mode == BOBCAT_TAIL_ANALYTIC) {
         // DF17: first 5 bits = 10001 -> byte 0 = 0x88; DF18 CF=0: first 8 bits = 10010000 -> byte 0 = 0x90
@@ -1426,16 +1413,20 @@ bobcat_status_t adsb_decode_entry(
         return st;
     }
     if (vr.accepted != 1u || vr.winner >= ws->num_cands) {
-        return BOBCAT_ERR_REJECTED_UNVERIFIED;
+        const int64_t d_best = (ws->num_cands >= 1u) ? ws->cands[0].disagree_q8 : INT64_MAX;
+        const int64_t d_sec  = (ws->num_cands >= 2u) ? ws->cands[1].disagree_q8 : INT64_MAX;
+        return fail_wl_soft_diag(
+            workspace, BOBCAT_ERR_REJECTED_UNVERIFIED, &vr, d_best, d_sec, 0u, num_sols);
     }
 
     const AdsbCand &win = ws->cands[vr.winner];
-    bobcat_result_t staged_rep{};
-    staged_rep.verify = vr;
-    staged_rep.best_metric = win.disagree_q8;
-    staged_rep.second_metric = (ws->num_cands >= 2u)
+    const int64_t second_m = (ws->num_cands >= 2u)
         ? ws->cands[(vr.winner == 0u) ? 1u : 0u].disagree_q8
         : INT64_MAX;
+    bobcat_soft_result_t staged_rep{};
+    staged_rep.verify = vr;
+    staged_rep.best_metric = win.disagree_q8;
+    staged_rep.second_metric = second_m;
     staged_rep.kind = (p->burst_bits > 0u)
         ? static_cast<uint32_t>(BOBCAT_ERASURE_RECOVERED)
         : ((win.total_changes == 0u)
@@ -1447,9 +1438,14 @@ bobcat_status_t adsb_decode_entry(
 
     VerifiedTicket ticket{};
     if (!VerifiedTicket::issue(&ticket, win.frame, 14u, kAdsbProfileTag, 1u, vr)) {
-        return BOBCAT_ERR_REJECTED_UNVERIFIED;
+        return fail_wl_soft_diag(
+            workspace, BOBCAT_ERR_REJECTED_UNVERIFIED, &vr, win.disagree_q8, second_m, 0u, num_sols);
     }
-    return ticket.commit_soft(frame, win.frame, 14u, kAdsbProfileTag, 1u, staged_rep, report);
+    st = ticket.commit_soft(frame, win.frame, 14u, kAdsbProfileTag, 1u, staged_rep, report);
+    if (st == BOBCAT_OK) {
+        clear_workspace_diag(workspace);
+    }
+    return st;
 }
 
 // ============================================================================
@@ -1567,7 +1563,7 @@ struct BleAcyclicGroup {
 bobcat_status_t ble_decode_entry(
     const bobcat_context_t *ctx, const bobcat_ble_params_t *p,
     const bobcat_rx_t *rx, bobcat_rw_t workspace, bobcat_rw_t pdu,
-    bobcat_result_t *report) noexcept {
+    bobcat_soft_result_t *report) noexcept {
     const KernelTable *core_tbl = nullptr;
     bobcat_status_t st = validate_context(ctx, &core_tbl);
     if (st != BOBCAT_OK) {
@@ -1581,7 +1577,7 @@ bobcat_status_t ble_decode_entry(
     if (st != BOBCAT_OK) {
         return st;
     }
-    if (pdu.data == nullptr || report == nullptr || !is_aligned_ptr(report, alignof(bobcat_result_t))) {
+    if (pdu.data == nullptr || report == nullptr || !is_aligned_ptr(report, alignof(bobcat_soft_result_t))) {
         return BOBCAT_ERR_INVALID_ARG;
     }
     st = validate_workspace_span(workspace, 64u);
@@ -1647,8 +1643,6 @@ bobcat_status_t ble_decode_entry(
         return BOBCAT_ERR_INTERNAL;
     }
     int16_t *chip_q8 = arena.alloc_array<int16_t>(total_chips);
-    int16_t *ref_q8 = arena.alloc_array<int16_t>(256u);
-    uint8_t *zero_tmpl = arena.alloc_array<uint8_t>(64u);
     int32_t *coded_llrs = arena.alloc_array<int32_t>(2u * T2 + 80u);
     uint8_t *pred_b2 = arena.alloc_array<uint8_t>(8u * T2);
     int32_t *delta_b2 = arena.alloc_array<int32_t>(8u * T2);
@@ -1674,7 +1668,7 @@ bobcat_status_t ble_decode_entry(
     }
     int64_t ref_lo = 0;
     bool has_nz_ref = false;
-    st = ingest_and_score_reference(*core_tbl, *rx, ref_q8, zero_tmpl, &clamped, &ref_lo, &has_nz_ref);
+    st = ingest_and_score_reference(*core_tbl, *rx, &clamped, &ref_lo, &has_nz_ref);
     if (st != BOBCAT_OK) {
         return st;
     }
@@ -1715,7 +1709,8 @@ bobcat_status_t ble_decode_entry(
     wk->ble_k4_forward_acs_8(
         coded_llrs, p->pdu_bits + 24u, static_cast<uint32_t>(T2), end_m, pred_b2, delta_b2);
     if (end_m[0] >= kK4InfMetric) {
-        return BOBCAT_ERR_UNCORRECTABLE;
+        return fail_wl_soft_diag(
+            workspace, BOBCAT_ERR_UNCORRECTABLE, nullptr, INT64_MAX, INT64_MAX, 2u, 0u);
     }
 
     const uint32_t *ceil_tbl = verify::logadd_ceil_table();
@@ -1723,8 +1718,8 @@ bobcat_status_t ble_decode_entry(
     // All-y=0 coded template: Block 1 (37 bytes = 296 chips) is P=4 00110011 (0x33);
     // Block 2 is 0x33 for S=8 (P=4) or 0x00 for S=2. SIMD score_template_q8 computes
     // both the exact log-channel normalizer and the exact all-y=0 chip disagreement z_dis!
-    __builtin_memset(cands[0].chips_msb, 0x33, 37u);
-    __builtin_memset(cands[0].chips_msb + 37u, (p->spreading == 8u) ? 0x33 : 0x00, chip_bytes - 37u);
+    memset(cands[0].chips_msb, 0x33, 37u);
+    memset(cands[0].chips_msb + 37u, (p->spreading == 8u) ? 0x33 : 0x00, chip_bytes - 37u);
     int64_t z_lo = 0, z_hi = 0, z_dis = 0;
     verify::score_template_q8(*core_tbl, chip_q8, cands[0].chips_msb, total_chips, 0u, &z_lo, &z_hi, &z_dis);
     const int64_t common_lo_q16 = z_lo + z_dis * int64_t{256};
@@ -1815,7 +1810,7 @@ bobcat_status_t ble_decode_entry(
                     cur.traj[t] = pred_b2[t * 8u + cur.traj[t + 1u]];
                 }
             } else {
-                __builtin_memcpy(cur.traj + fn.split_t + 1u, popped[fn.parent_ord].traj + fn.split_t + 1u, T2 - fn.split_t);
+                memcpy(cur.traj + fn.split_t + 1u, popped[fn.parent_ord].traj + fn.split_t + 1u, T2 - fn.split_t);
                 cur.traj[fn.split_t] = static_cast<uint8_t>(fn.alt_pred);
                 for (uint32_t tau = fn.split_t; tau > 0u; ) {
                     --tau;
@@ -1873,7 +1868,7 @@ bobcat_status_t ble_decode_entry(
 
             bool dup = false;
             for (uint32_t k = 0u; k < num_cands; ++k) {
-                if (__builtin_memcmp(popped[cands[k].list_slot].traj, cur.traj, T2 + 1u) == 0) {
+                if (memcmp(popped[cands[k].list_slot].traj, cur.traj, T2 + 1u) == 0) {
                     dup = true;
                     break;
                 }
@@ -1883,7 +1878,7 @@ bobcat_status_t ble_decode_entry(
             }
 
             BleCand &bc = cands[num_cands];
-            __builtin_memcpy(bc.pdu, cand_pdu, pdu_bytes);
+            memcpy(bc.pdu, cand_pdu, pdu_bytes);
             bc.list_slot = cur_ord;
 
             int64_t b2_dis = 0;
@@ -1931,7 +1926,8 @@ bobcat_status_t ble_decode_entry(
     }
 
     if (num_cands == 0u) {
-        return BOBCAT_ERR_UNCORRECTABLE;
+        return fail_wl_soft_diag(
+            workspace, BOBCAT_ERR_UNCORRECTABLE, nullptr, INT64_MAX, INT64_MAX, 2u, num_popped);
     }
 
     auto cand_chips_le = [&](uint32_t ia, uint32_t ib) noexcept -> bool {
@@ -2078,11 +2074,8 @@ bobcat_status_t ble_decode_entry(
     pol_eff.required_checks |= (BOBCAT_CHECK_CRC | BOBCAT_CHECK_SYNTAX | BOBCAT_CHECK_SYNC | BOBCAT_CHECK_REENCODE);
 
     bobcat_evidence_t ev{};
-    ev.struct_bytes = static_cast<uint32_t>(sizeof(ev));
-    ev.abi_version = BOBCAT_ABI_VERSION;
     ev.flags = (clamped != 0u ? static_cast<uint32_t>(BOBCAT_V_CLAMPED) : 0u) |
                (tied ? static_cast<uint32_t>(BOBCAT_V_TIE) : 0u);
-    ev.reserved = 0u;
     ev.omitted_hi = omitted_hi;
     ev.reference_lo = ref_lo;
 
@@ -2098,11 +2091,14 @@ bobcat_status_t ble_decode_entry(
         return st;
     }
     if (vr.accepted != 1u || vr.winner >= num_cands) {
-        return BOBCAT_ERR_REJECTED_UNVERIFIED;
+        const int64_t d_best = cands[cand_ord[0]].disagree_q8;
+        const int64_t d_sec  = (num_cands >= 2u) ? cands[cand_ord[1]].disagree_q8 : INT64_MAX;
+        return fail_wl_soft_diag(
+            workspace, BOBCAT_ERR_REJECTED_UNVERIFIED, &vr, d_best, d_sec, 2u, num_popped);
     }
 
     const BleCand &win = cands[cand_ord[vr.winner]];
-    bobcat_result_t staged_rep{};
+    bobcat_soft_result_t staged_rep{};
     staged_rep.verify = vr;
     staged_rep.best_metric = win.disagree_q8;
     staged_rep.second_metric = (num_cands >= 2u)
@@ -2154,9 +2150,15 @@ bobcat_status_t ble_decode_entry(
     const uint32_t ptag = kBleProfileTag ^ p->spreading;
     VerifiedTicket ticket{};
     if (!VerifiedTicket::issue(&ticket, win.pdu, pdu_bytes, ptag, 1u, vr)) {
-        return BOBCAT_ERR_REJECTED_UNVERIFIED;
+        return fail_wl_soft_diag(
+            workspace, BOBCAT_ERR_REJECTED_UNVERIFIED, &vr,
+            staged_rep.best_metric, staged_rep.second_metric, 2u, num_popped);
     }
-    return ticket.commit_soft(pdu, win.pdu, pdu_bytes, ptag, 1u, staged_rep, report);
+    st = ticket.commit_soft(pdu, win.pdu, pdu_bytes, ptag, 1u, staged_rep, report);
+    if (st == BOBCAT_OK) {
+        clear_workspace_diag(workspace);
+    }
+    return st;
 }
 
 // ============================================================================
@@ -2215,8 +2217,6 @@ struct RfidEpcCand {
 
 struct RfidEpcWorkspace {
     alignas(64) int16_t half_q8[256];
-    alignas(64) int16_t ref_q8[256];
-    alignas(64) uint8_t zero_tmpl[32];
     uint8_t pred[128][4];
     uint8_t alt_pred[128][4];
     int32_t delta[128][4];
@@ -2291,8 +2291,8 @@ bobcat_status_t rfid_encode_entry(
         if (staged == nullptr) {
             return BOBCAT_ERR_WORKSPACE_TOO_SMALL;
         }
-        __builtin_memset(staged, 0, 8u);
-        __builtin_memcpy(staged, in, 3u);
+        memset(staged, 0, 8u);
+        memcpy(staged, in, 3u);
         const uint32_t crc5 = rfid_crc5_msb(staged, 17u);
         for (uint32_t k = 0u; k < 5u; ++k) {
             bit_set_msb(staged, 17u + k, (crc5 >> (4u - k)) & 1u);
@@ -2317,7 +2317,7 @@ bobcat_status_t rfid_encode_entry(
     if (pkt16 == nullptr || half32 == nullptr) {
         return BOBCAT_ERR_WORKSPACE_TOO_SMALL;
     }
-    __builtin_memcpy(pkt16, in, 14u);
+    memcpy(pkt16, in, 14u);
     const uint16_t crc16 = static_cast<uint16_t>(~rfid_crc16_raw_msb(pkt16, 112u));
     pkt16[14] = static_cast<uint8_t>((crc16 >> 8u) & 0xFFu);
     pkt16[15] = static_cast<uint8_t>(crc16 & 0xFFu);
@@ -2331,7 +2331,7 @@ bobcat_status_t rfid_encode_entry(
 bobcat_status_t rfid_decode_entry(
     const bobcat_context_t *ctx, const bobcat_rfid_params_t *p,
     const bobcat_rx_t *rx, bobcat_rw_t workspace, bobcat_rw_t data,
-    bobcat_result_t *report) noexcept {
+    bobcat_soft_result_t *report) noexcept {
     const KernelTable *core_tbl = nullptr;
     bobcat_status_t st = validate_context(ctx, &core_tbl);
     if (st != BOBCAT_OK) {
@@ -2345,7 +2345,7 @@ bobcat_status_t rfid_decode_entry(
     if (st != BOBCAT_OK) {
         return st;
     }
-    if (data.data == nullptr || report == nullptr || !is_aligned_ptr(report, alignof(bobcat_result_t))) {
+    if (data.data == nullptr || report == nullptr || !is_aligned_ptr(report, alignof(bobcat_soft_result_t))) {
         return BOBCAT_ERR_INVALID_ARG;
     }
     st = validate_workspace_span(workspace, 64u);
@@ -2392,8 +2392,6 @@ bobcat_status_t rfid_decode_entry(
             return BOBCAT_ERR_INTERNAL;
         }
         int16_t *llrs_q8 = arena.alloc_array<int16_t>(32u);
-        int16_t *ref_q8 = arena.alloc_array<int16_t>(256u);
-        uint8_t *zero_tmpl = arena.alloc_array<uint8_t>(32u);
         uint8_t *verify_ws = arena.alloc_array<uint8_t>(1024u);
         if (verify_ws == nullptr) {
             return BOBCAT_ERR_WORKSPACE_TOO_SMALL;
@@ -2406,7 +2404,7 @@ bobcat_status_t rfid_decode_entry(
         }
         int64_t ref_lo = 0;
         bool has_nz_ref = false;
-        st = ingest_and_score_reference(*core_tbl, *rx, ref_q8, zero_tmpl, &clamped, &ref_lo, &has_nz_ref);
+        st = ingest_and_score_reference(*core_tbl, *rx, &clamped, &ref_lo, &has_nz_ref);
         if (st != BOBCAT_OK) {
             return st;
         }
@@ -2526,10 +2524,7 @@ bobcat_status_t rfid_decode_entry(
         pol_eff.required_checks |= (BOBCAT_CHECK_CRC | BOBCAT_CHECK_SYNTAX | BOBCAT_CHECK_SYNC | BOBCAT_CHECK_REENCODE);
 
         bobcat_evidence_t ev{};
-        ev.struct_bytes = static_cast<uint32_t>(sizeof(ev));
-        ev.abi_version = BOBCAT_ABI_VERSION;
         ev.flags = (clamped != 0u ? static_cast<uint32_t>(BOBCAT_V_CLAMPED) : 0u);
-        ev.reserved = 0u;
         ev.omitted_hi = omitted_hi;
         ev.reference_lo = ref_lo;
 
@@ -2546,10 +2541,12 @@ bobcat_status_t rfid_decode_entry(
             return st;
         }
         if (vr.accepted != 1u || vr.winner != 0u) {
-            return BOBCAT_ERR_REJECTED_UNVERIFIED;
+            return fail_wl_soft_diag(
+                workspace, BOBCAT_ERR_REJECTED_UNVERIFIED, &vr,
+                (cand.failed == 0u) ? dis_q8 : INT64_MAX, INT64_MAX, 0u, 1u);
         }
 
-        bobcat_result_t staged_rep{};
+        bobcat_soft_result_t staged_rep{};
         staged_rep.verify = vr;
         staged_rep.best_metric = dis_q8;
         staged_rep.second_metric = INT64_MAX;
@@ -2560,9 +2557,14 @@ bobcat_status_t rfid_decode_entry(
 
         VerifiedTicket ticket{};
         if (!VerifiedTicket::issue(&ticket, q17_msb, 3u, kRfidProfileTag ^ 2u, 1u, vr)) {
-            return BOBCAT_ERR_REJECTED_UNVERIFIED;
+            return fail_wl_soft_diag(
+                workspace, BOBCAT_ERR_REJECTED_UNVERIFIED, &vr, dis_q8, INT64_MAX, 0u, 1u);
         }
-        return ticket.commit_soft(data, q17_msb, 3u, kRfidProfileTag ^ 2u, 1u, staged_rep, report);
+        st = ticket.commit_soft(data, q17_msb, 3u, kRfidProfileTag ^ 2u, 1u, staged_rep, report);
+        if (st == BOBCAT_OK) {
+            clear_workspace_diag(workspace);
+        }
+        return st;
     }
 
     // ------------------------------------------------------------------------
@@ -2591,7 +2593,7 @@ bobcat_status_t rfid_decode_entry(
     }
     int64_t ref_lo = 0;
     bool has_nz_ref = false;
-    st = ingest_and_score_reference(*core_tbl, *rx, ws->ref_q8, ws->zero_tmpl, &clamped, &ref_lo, &has_nz_ref);
+    st = ingest_and_score_reference(*core_tbl, *rx, &clamped, &ref_lo, &has_nz_ref);
     if (st != BOBCAT_OK) {
         return st;
     }
@@ -2723,12 +2725,12 @@ bobcat_status_t rfid_decode_entry(
     }
 
     if (f_cnt == 0u) {
-        return BOBCAT_ERR_UNCORRECTABLE;
+        return fail_wl_soft_diag(
+            workspace, BOBCAT_ERR_UNCORRECTABLE, nullptr, INT64_MAX, INT64_MAX, 1u, 0u);
     }
 
-    __builtin_memset(ws->zero_tmpl, 0, 32u);
     int64_t ez_lo = 0, ez_hi = 0, ez_dis = 0;
-    verify::score_template_q8(*core_tbl, ws->half_q8, ws->zero_tmpl, 256u, 0u, &ez_lo, &ez_hi, &ez_dis);
+    verify::score_template_q8(*core_tbl, ws->half_q8, nullptr, 256u, 0u, &ez_lo, &ez_hi, &ez_dis);
     const int64_t epc_common_lo_q16 = ez_lo + ez_dis * int64_t{256};
     const int64_t epc_common_hi_q16 = ez_hi + ez_dis * int64_t{256};
 
@@ -2754,7 +2756,7 @@ bobcat_status_t rfid_decode_entry(
                 cur.traj[t] = ws->pred[t][cur.traj[t + 1u]];
             }
         } else {
-            __builtin_memcpy(cur.traj + fn.split_t + 1u, ws->popped[fn.parent_ord].traj + fn.split_t + 1u, 128u - fn.split_t);
+            memcpy(cur.traj + fn.split_t + 1u, ws->popped[fn.parent_ord].traj + fn.split_t + 1u, 128u - fn.split_t);
             cur.traj[fn.split_t] = static_cast<uint8_t>(fn.alt_pred);
             for (uint32_t tau = fn.split_t; tau > 0u; ) {
                 --tau;
@@ -2798,7 +2800,7 @@ bobcat_status_t rfid_decode_entry(
 
         bool dup = false;
         for (uint32_t k = 0u; k < num_cands; ++k) {
-            if (__builtin_memcmp(ws->cands[k].bits128, bits128, 16u) == 0) {
+            if (memcmp(ws->cands[k].bits128, bits128, 16u) == 0) {
                 dup = true;
                 break;
             }
@@ -2806,8 +2808,8 @@ bobcat_status_t rfid_decode_entry(
         if (dup) continue;
 
         RfidEpcCand &rc = ws->cands[num_cands];
-        __builtin_memcpy(rc.bits128, bits128, 16u);
-        __builtin_memcpy(rc.pc_epc14, bits128, 14u);
+        memcpy(rc.bits128, bits128, 16u);
+        memcpy(rc.pc_epc14, bits128, 14u);
 
         int64_t dis_acc = 0;
         uint32_t chg_acc = 0u;
@@ -2850,7 +2852,8 @@ bobcat_status_t rfid_decode_entry(
     }
 
     if (num_cands == 0u) {
-        return BOBCAT_ERR_UNCORRECTABLE;
+        return fail_wl_soft_diag(
+            workspace, BOBCAT_ERR_UNCORRECTABLE, nullptr, INT64_MAX, INT64_MAX, 1u, num_popped);
     }
 
     for (uint32_t i = 1u; i < num_cands; ++i) {
@@ -2859,7 +2862,7 @@ bobcat_status_t rfid_decode_entry(
         while (pos > 0u) {
             if (ws->cands[pos - 1u].disagree_q8 < key.disagree_q8 ||
                 (ws->cands[pos - 1u].disagree_q8 == key.disagree_q8 &&
-                 __builtin_memcmp(ws->cands[pos - 1u].half_msb, key.half_msb, 32u) <= 0)) {
+                 memcmp(ws->cands[pos - 1u].half_msb, key.half_msb, 32u) <= 0)) {
                 break;
             }
             ws->cands[pos] = ws->cands[pos - 1u];
@@ -2890,13 +2893,13 @@ bobcat_status_t rfid_decode_entry(
         bool have_ref = false;
         for (uint32_t c = 0u; c < num_cands; ++c) {
             if ((ws->cands[c].failed & (BOBCAT_CHECK_CRC | BOBCAT_CHECK_SYNTAX)) == 0u) {
-                __builtin_memcpy(c_ref, ws->cands[c].bits128, 16u);
+                memcpy(c_ref, ws->cands[c].bits128, 16u);
                 have_ref = true;
                 break;
             }
         }
         if (!have_ref) {
-            __builtin_memcpy(c_ref, ws->cands[0].pc_epc14, 14u);
+            memcpy(c_ref, ws->cands[0].pc_epc14, 14u);
             c_ref[0] = static_cast<uint8_t>((c_ref[0] & 0x05u) | 0x30u);
             const uint16_t raw112 = rfid_crc16_raw_msb(c_ref, 112u);
             const uint16_t comp16 = static_cast<uint16_t>(~raw112 & 0xFFFFu);
@@ -2953,7 +2956,7 @@ bobcat_status_t rfid_decode_entry(
             if ((((pc >> 11u) & 0x1Fu) == 0x06u) && (((pc >> 9u) & 1u) == 0u)) {
                 uint32_t w_diff = 0u;
                 for (uint32_t bi = 0u; bi < 16u; ++bi) {
-                    w_diff += static_cast<uint32_t>(__builtin_popcount(
+                    w_diff += static_cast<uint32_t>(popcount32(
                         static_cast<unsigned>(ws->cands[c].bits128[bi] ^ c_ref[bi])));
                 }
                 if (w_diff == 0u || w_diff >= 4u) {
@@ -3013,11 +3016,8 @@ bobcat_status_t rfid_decode_entry(
     pol_eff.required_checks |= (BOBCAT_CHECK_CRC | BOBCAT_CHECK_SYNTAX | BOBCAT_CHECK_SYNC | BOBCAT_CHECK_REENCODE);
 
     bobcat_evidence_t ev{};
-    ev.struct_bytes = static_cast<uint32_t>(sizeof(ev));
-    ev.abi_version = BOBCAT_ABI_VERSION;
     ev.flags = (clamped != 0u ? static_cast<uint32_t>(BOBCAT_V_CLAMPED) : 0u) |
                (tied ? static_cast<uint32_t>(BOBCAT_V_TIE) : 0u);
-    ev.reserved = 0u;
     ev.omitted_hi = omitted_hi;
     ev.reference_lo = ref_lo;
 
@@ -3035,16 +3035,20 @@ bobcat_status_t rfid_decode_entry(
         return st;
     }
     if (vr.accepted != 1u || vr.winner >= num_cands) {
-        return BOBCAT_ERR_REJECTED_UNVERIFIED;
+        const int64_t d_best = ws->cands[0].disagree_q8;
+        const int64_t d_sec  = (num_cands >= 2u) ? ws->cands[1].disagree_q8 : INT64_MAX;
+        return fail_wl_soft_diag(
+            workspace, BOBCAT_ERR_REJECTED_UNVERIFIED, &vr, d_best, d_sec, 1u, num_popped);
     }
 
     const RfidEpcCand &win = ws->cands[vr.winner];
-    bobcat_result_t staged_rep{};
-    staged_rep.verify = vr;
-    staged_rep.best_metric = win.disagree_q8;
-    staged_rep.second_metric = (num_cands >= 2u)
+    const int64_t second_m = (num_cands >= 2u)
         ? ws->cands[(vr.winner == 0u) ? 1u : 0u].disagree_q8
         : INT64_MAX;
+    bobcat_soft_result_t staged_rep{};
+    staged_rep.verify = vr;
+    staged_rep.best_metric = win.disagree_q8;
+    staged_rep.second_metric = second_m;
     staged_rep.kind = (p->line.list == 1u)
         ? static_cast<uint32_t>(BOBCAT_SOFT_ML_CONFIRMED)
         : static_cast<uint32_t>(BOBCAT_SOFT_LIST_CONFIRMED);
@@ -3055,9 +3059,14 @@ bobcat_status_t rfid_decode_entry(
     const uint32_t ptag = kRfidProfileTag ^ (line_code << 4u) ^ p->line.m;
     VerifiedTicket ticket{};
     if (!VerifiedTicket::issue(&ticket, win.pc_epc14, 14u, ptag, 1u, vr)) {
-        return BOBCAT_ERR_REJECTED_UNVERIFIED;
+        return fail_wl_soft_diag(
+            workspace, BOBCAT_ERR_REJECTED_UNVERIFIED, &vr, win.disagree_q8, second_m, 1u, num_popped);
     }
-    return ticket.commit_soft(data, win.pc_epc14, 14u, ptag, 1u, staged_rep, report);
+    st = ticket.commit_soft(data, win.pc_epc14, 14u, ptag, 1u, staged_rep, report);
+    if (st == BOBCAT_OK) {
+        clear_workspace_diag(workspace);
+    }
+    return st;
 }
 
 } // namespace bobcat::wireless

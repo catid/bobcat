@@ -46,8 +46,6 @@ namespace {
 static bobcat_golay_short_params_t make_params(
     uint32_t profile, uint32_t algorithm = BOBCAT_SHORT_ML, uint32_t uap = 0u) noexcept {
     bobcat_golay_short_params_t p{};
-    p.struct_bytes = static_cast<uint32_t>(sizeof(p));
-    p.abi_version = BOBCAT_ABI_VERSION;
     p.profile = profile;
     p.algorithm = algorithm;
     p.uap = uap;
@@ -127,7 +125,7 @@ int main() {
     pin_to_quiet_single_core();
 
     bobcat_context_t ctx{};
-    CHECK(bobcat_context_init(&ctx, sizeof(ctx), BOBCAT_ISA_AUTO, 0u) == BOBCAT_OK);
+    CHECK(bobcat_context_init(&ctx, BOBCAT_ISA_AUTO, 0u) == BOBCAT_OK);
 
     std::vector<uint8_t> ws_vec(bobcat::golay::kGolayShortWorkspaceBytes + 64u, 0u);
     uint8_t *ws64 = reinterpret_cast<uint8_t *>(
@@ -253,7 +251,8 @@ int main() {
         m17_hard_rx[j][b2 >> 3u] ^= static_cast<uint8_t>(1u << (7u - (b2 & 7u)));
     }
     uint8_t a_out[8]{};
-    bobcat_result_t a_rep{};
+    bobcat_hard_result_t a_rep{};
+    bobcat_soft_result_t a_srep{};
     for (uint32_t w = 0u; w < kHardBurst * 2u; ++w) {
         CHECK(bobcat_golay_short_decode(&ctx, &p_m17, { m17_hard_rx[w & 63u], 3u }, ws, { a_out, 2u }, &a_rep) == BOBCAT_OK);
         sink ^= a_out[0];
@@ -271,7 +270,7 @@ int main() {
     }
 
     bobcat_verify_policy_t pol_a{};
-    CHECK(bobcat_verify_policy_init(&pol_a, sizeof(pol_a)) == BOBCAT_OK);
+    CHECK(bobcat_verify_policy_init(&pol_a) == BOBCAT_OK);
     pol_a.tail_mode = BOBCAT_TAIL_CELL;
     pol_a.odds_bits = 10u;
     int16_t held_ref[48];
@@ -325,17 +324,17 @@ int main() {
         }
 
         for (uint32_t w = 0u; w < burst * 2u; ++w) {
-            bobcat_rx_t rx = { &pol_prof, { llr_jobs[w & 63u], g.obs_bits, 16u, 0u }, { held_ref, 40u, 16u, 0u } };
-            CHECK(bobcat_golay_short_decode_soft(&ctx, &pp, &rx, ws, { a_out, g.data_bytes }, &a_rep) == BOBCAT_OK);
+            bobcat_rx_t rx = { &pol_prof, { llr_jobs[w & 63u], g.obs_bits, 16u }, { held_ref, 40u, 16u } };
+            CHECK(bobcat_golay_short_decode_soft(&ctx, &pp, &rx, ws, { a_out, g.data_bytes }, &a_srep) == BOBCAT_OK);
             sink ^= a_out[0];
         }
         double best = 1.0e18;
         for (uint32_t rep = 0u; rep < 9u; ++rep) {
             const auto t0 = std::chrono::steady_clock::now();
             for (uint32_t it = 0u; it < burst; ++it) {
-                bobcat_rx_t rx = { &pol_prof, { llr_jobs[it & 63u], g.obs_bits, 16u, 0u }, { held_ref, 40u, 16u, 0u } };
-                (void)bobcat_golay_short_decode_soft(&ctx, &pp, &rx, ws, { a_out, g.data_bytes }, &a_rep);
-                sink += a_rep.verify.accepted;
+                bobcat_rx_t rx = { &pol_prof, { llr_jobs[it & 63u], g.obs_bits, 16u }, { held_ref, 40u, 16u } };
+                (void)bobcat_golay_short_decode_soft(&ctx, &pp, &rx, ws, { a_out, g.data_bytes }, &a_srep);
+                sink += a_srep.verify.accepted;
             }
             const auto t1 = std::chrono::steady_clock::now();
             const double ns = std::chrono::duration<double, std::nano>(t1 - t0).count() / static_cast<double>(burst);

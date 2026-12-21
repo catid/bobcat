@@ -40,7 +40,7 @@ cd ../.. && python3 -B scripts/verify_perf_gates.py --self-test --check-source .
 | `OSD.lean` | `43–48` | `6` | MRIP Gauss–Jordan, matroid max, Gray shells, ML stop, `eBCH(128,64)` | `bobcat_osd_*`, `RS_BIT_ERASURES`, `adsb` |
 | `Trellis.lean` | `49–53` | `5` | Syndrome-cut trellises, list Viterbi, 4-pass WAVA fixed point, FM0/Miller | `bobcat_golay_short_*`, `bobcat_viterbi_wava_*`, `bobcat_mlse_*` |
 | `HF.lean` | `54–61` | `8` | Systematic LDPC, layered min-sum + CSR dual LB, QRN, 5-lift QC-LDPC, IR-HARQ | `bobcat_ldpc_hf_*`, `bobcat_vara_hf_*` |
-| `Commit.lean` | `62–64` | `3` | Zero-store failure safety, atomic `B`-lane commit, trusted-ref ACK gate | All 56 `BOBCAT_1.0` exports & `bobcat_vara_hf_ack` |
+| `Commit.lean` | `62–64` | `3` | Zero-store failure safety, atomic `B`-lane commit, trusted-ref ACK gate | All 60 `BOBCAT_1.0` exports & `bobcat_vara_hf_ack` |
 
 ---
 
@@ -97,7 +97,7 @@ cd ../.. && python3 -B scripts/verify_perf_gates.py --self-test --check-source .
 | `35` | `posterior_tail_conservative` | `Verify.lean` | Non-vacuous positive-mass `Q16RatScale` witness and conservative `Q16` alternative-mass fold |
 | `36` | `forney_erasure_optimal` | `Verify.lean` | Posterior Bayes-risk optimality of Forney's threshold $`W \ge 2^b D`$ |
 | `37` | `np_likelihood_optimal` | `Verify.lean` | Finite Neyman–Pearson likelihood-ratio test detection-power optimality |
-| `38` | `sign_mixture_null_mean` | `Verify.lean` | Conditional fair-coin sign mixture satisfies $`\mathbb{E}_0[\mathrm{LR}] \le 1`$ |
+| `38` | `sign_mixture_null_mean` | `Verify.lean` | Conditional joint fair-coin sign mixture satisfies $`\mathbb{E}_0[\mathrm{LR}] \le 1`$ |
 | `39` | `np_pfa_bound_log2` | `Verify.lean` | Dependency-free multi-look union bound $`P_0(\text{any accept}) \le 2^{-F}`$ |
 | `40` | `joint_check_no_double_credit` | `Verify.lean` | Deterministic CRC check conditioning idempotence (`0` extra evidence bits) |
 | `41` | `decision_cell_posterior` | `Verify.lean` | Calibrated observation-cell posterior odds inequality (`Q_cell`) |
@@ -113,9 +113,9 @@ cd ../.. && python3 -B scripts/verify_perf_gates.py --self-test --check-source .
 | `46` | `osd_ml_stop_sufficient` | `OSD.lean` | Sorted-pivot threshold $`B_q = \sum_{i=1}^{q+1} a_i`$ guarantees unique global ML |
 | `47` | `ebch128_distance_22` | `OSD.lean` | `eBCH(128, 64)` $`\mathbb{F}_{2^7}`$ cyclotomic closure and exact $`d_{\min} = 22`$ |
 | `48` | `restricted_erasure_exact` | `OSD.lean` | Restricted erasure uniqueness, residual rank, and Mode S / glare burst bounds |
-| `49` | `syndrome_cut_ml` | `Trellis.lean` | Reduced syndrome-cut trellis ML equivalence (`14,972` `POCSAG32`, `220` `BT15` edges) |
+| `49` | `syndrome_cut_ml` | `Trellis.lean` | Reduced syndrome-cut trellis ML equivalence (for any column order $`\pi`$, incl. runtime single-bridge `21,756` `POCSAG32` / `252` `BT15` orders and inclusive-rank sums `14,972` / `220`) |
 | `50` | `viterbi_list_partition` | `Trellis.lean` | Acyclic ACS optimality, disjoint last-deviation split, and sorted frontier step invariants |
-| `51` | `wava_trace_closed` | `Trellis.lean` | Circular tail-biting re-encoding, unconditional 4-pass ($`4T`$) WAVA, and periodic fixed-point preservation |
+| `51` | `wava_trace_closed` | `Trellis.lean` | Circular tail-biting re-encoding, 4-pass ($`4T`$) WAVA closure, and periodic fixed-point preservation |
 | `52` | `wava_fixed_point_sound` | `Trellis.lean` | Native survivor traceback tie-bit correspondence, equal-distance witness, `BOBCAT_V_TIE` rejection & circular ML |
 | `53` | `line_trellis_ml` | `Trellis.lean` | 2-state FM0 and 4-state Miller half-symbol bijection and exact trellis ML |
 | `54` | `ldpc_systematic_kernel` | `HF.lean` | Permuted systematic $`\mathrm{Im}(G) = \ker(H)`$, `TC128`, and 6 shortened FreeDV profiles |
@@ -136,27 +136,26 @@ cd ../.. && python3 -B scripts/verify_perf_gates.py --self-test --check-source .
 
 ### 4.1 Positive-Rational `Q16RatScale` & 16-Factor Q60 Dyadic Witness (`33, 35`)
 
-To prevent degenerate zero-scale witnesses over $`\mathbb{Z} \to \mathbb{N}`$ without external real-analysis dependencies, `Defs.lean` models the `Q16` base-2 scale via cleared-denominator strictly positive rationals `Q16RatScale` ($`\mathrm{num}(q) \gt 0`$, $`\mathrm{den}(q) \gt 0`$ for every $`q \in \mathbb{Z}`$). Writing $`q = 65536 k + r`$ with $`k = \lfloor q / 65536 \rfloor \in \mathbb{Z}`$ and $`r \in \{0, \dots, 65535\}`$, `Verify.lean` constructs `canonicalQ16RatScale` from 16 pinned Q60 dyadic roots $`R_b = \mathrm{round}(2^{60} \cdot 2^{2^b / 65536})`$ over denominator $`D_0 = (2^{60})^{16} = 2^{960}`$:
+`Defs.lean` models the `Q16` base-2 scale via strictly positive rationals `Q16RatScale` ($`\mathrm{num}(q) \gt 0`$, $`\mathrm{den}(q) \gt 0`$). Writing $`q = 65536 k + r`$ ($`r \in \{0, \dots, 65535\}`$), `Verify.lean` constructs `canonicalQ16RatScale` from 16 pinned Q60 dyadic roots $`R_b = \mathrm{round}(2^{60} \cdot 2^{2^b / 65536})`$ over denominator $`2^{960}`$:
 
 ```math
 M(r) = \prod_{b=0}^{15} \begin{cases} R_b & \text{if } (r \gg b) \mathbin{\&} 1 = 1, \\ 2^{60} & \text{otherwise,} \end{cases} \qquad \frac{\mathrm{num}(q)}{\mathrm{den}(q)} = \frac{M(r)}{2^{960}} \cdot 2^k.
 ```
 
-`BobcatBounds.validQ16RatLogAddScale_canonical` proves inside Lean's kernel that `canonicalQ16RatScale` is monotone, satisfies exact octave scaling $`\mathrm{num}(q + 65536 b)\,\mathrm{den}(q) = 2^b\,\mathrm{num}(q)\,\mathrm{den}(q + 65536 b)`$, and obeys both lower (`kLogAddFloorQ16`) and upper (`kLogAddCeilQ16`) outward addition enclosures across all 8,193 table entries and the $`\gt 32`$-octave tail. Both `33` (`lse_fold_sound`) and `35` (`posterior_tail_conservative`) embed concrete positive-mass existential witnesses alongside their universal theorems.
+`BobcatBounds.validQ16RatLogAddScale_canonical` proves monotonicity, exact octave scaling, and outward floor/ceil addition enclosures across all 8,193 `kLogAddFloorQ16`/`kLogAddCeilQ16` entries and the $`\gt 32`$-octave tail.
 
 ### 4.2 CSR Single/2-Row & Shortened Dual Check Reweighting (`55`)
 
-Exported theorem `BobcatBounds.dual_check_reweighting_lb` (folded as the 4th conjunct of `55`, `minsum_layer_bounded`) certifies the CSR dual lower-bound engine (`src/ldpc/engine.cpp:compute_ldpc_dual_reweight_q8`) for any candidate $`c'`$ and reference $`\hat{c}`$ with difference $`d = c' \oplus \hat{c}`$:
+`BobcatBounds.dual_check_reweighting_lb` certifies `compute_ldpc_dual_reweight_q8` for any candidate $`c'`$ and reference $`\hat{c}`$ ($`d = c' \oplus \hat{c}`$):
 
 ```math
-\Phi(F, \mathrm{err}, \mathrm{clean}; d) = F + \sum_{j : d_j = 0} \mathrm{err}_j + \sum_{j : d_j = 1} \mathrm{clean}_j.
+\Phi(F, \mathrm{err}, \mathrm{clean}; d) = F + \sum_{j : d_j = 0} \mathrm{err}_j + \sum_{j : d_j = 1} \mathrm{clean}_j \le D(\ell, c'),
 ```
 
-Starting from $`\Phi(0, \mathrm{err}^{(0)}, \mathrm{clean}^{(0)}; d) = D(\ell, c')`$, every parity check $`S \subseteq \{0, \dots, n - 1\}`$ satisfying $`\langle S, d \rangle_{\mathbb{F}_2} = 0`$—including every single row $`H_{r,\cdot}`$, every 2-row sum $`H_{r_1,\cdot} \oplus H_{r_2,\cdot}`$, and every FreeDV shortened mask $`S \mathbin{\&} \mathrm{txMask}`$ where fixed columns match ($`c'_j = \hat{c}_j`$)—contains at least one second disagreement $`v \in S \setminus \{e\}`$ whenever $`d_e = 1`$. Subtracting $`\alpha`$ from $`\mathrm{err}_e`$ (with $`\mathrm{err}_v = 0`$ on $`S \setminus \{e\}`$) and from $`\mathrm{clean}_v`$ for $`v \in S \setminus \{e\}`$ while advancing $`F \leftarrow F + \alpha`$ preserves $`F + \alpha \le \Phi' \le \Phi \le D(\ell, c')`$.
+preserving $`F + \alpha \le \Phi' \le \Phi`$ across single rows, 2-row XOR sums, and FreeDV shortened masks.
 
-### 4.3 Mode S Radius-3 Impossibility, HARQ Look Budget, Trusted ACK & Fixture Parity (`30, 60, 61, 64`)
+### 4.3 Mode S Radius-3 Impossibility, HARQ Budget, Trusted ACK & Mechanical Table Parity (`30, 60, 61, 64`)
 
-- **Mode S Universal Radius-3 Impossibility (`30`):** Beyond exhibiting two distinct codewords at Hamming distance `3` from `rx`, `30` proves that **no** single-word decoder $`\mathrm{dec} : \{0, 1\}^{112} \to \mathrm{Option}(\{0, 1\}^{112})`$ can uniquely recover every zero-syndrome Mode S codeword under arbitrary weight-$`\le 3`$ errors.
-- **C++-Exact HARQ Look Budget (`60, 61`):** `HarqReachable` and `harqCombineStep` enforce the exact `src/vara_hf/engine.cpp` look-budget floor $`L_{\min}(k, \mathrm{rate}) = (\text{if } k = 128 \text{ then } 8 \text{ else } 4) \cdot (5 - \mathrm{rate})`$.
-- **Trusted-Reference Scope of `bobcat_vara_hf_ack` (`64`):** `stmt_64_ack_reference_sound` specifies the deterministic control-flow gate of `bobcat_vara_hf_ack` (`src/vara_hf/engine.cpp:ack_entry`), which requires an explicit caller-supplied `trusted_payload` reference for `(session, sequence)` and enforces both `VerifiedTicket` acceptance and bytewise equality `stagedPayload = trustedRef.payloadBytes`. Receivers without an out-of-band reference decode via `bobcat_vara_hf_decode` under the statistical `bobcat_verify` guarantees (`35, 39, 41`).
-- **Mechanical 8,193-Entry Table Binding (`scripts/verify_perf_gates.py`):** `--check-source` parses `kLogAddFloorTree`, `kLogAddFloorQ16`, and `kLogAddCeilQ16` directly from `proofs/bobcat_bounds/BobcatBounds/Fixtures.lean` and verifies exact integer equality across all `8,193` entries against `src/generated/logadd.inc` (enforced by mutation tests in `--self-test`).
+- **Mode S Universal Radius-3 Impossibility (`30`):** Proves no single-word decoder $`\{0, 1\}^{112} \to \mathrm{Option}(\{0, 1\}^{112})`$ uniquely recovers all zero-syndrome Mode S codewords under arbitrary weight-$`\le 3`$ errors.
+- **HARQ Look Budget & Trusted ACK (`60, 61, 64`):** Enforces $`L_{\min}(k, \mathrm{rate}) = (\text{if } k = 128 \text{ then } 8 \text{ else } 4) \cdot (5 - \mathrm{rate})`$ and requires both `VerifiedTicket` acceptance and `stagedPayload = trustedRef.payloadBytes` in `bobcat_vara_hf_ack`.
+- **Mechanical 8,193-Entry Table Binding (`scripts/verify_perf_gates.py`):** `--check-source` verifies exact integer equality across all `8,193` entries between `Fixtures.lean` and `src/generated/logadd.inc`.

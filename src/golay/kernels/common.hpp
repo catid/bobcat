@@ -11,6 +11,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <string.h>
 #include "bobcat/bobcat.h"
 
 #ifndef BOBCAT_GOLAY_KERN_NS
@@ -481,7 +482,7 @@ static constexpr int32_t kTurynBPrioSub[8] = {
         #endif
         for (int i = 191; i >= 0; --i) {
             int16_t v16 = 0;
-            __builtin_memcpy(&v16, src_b + static_cast<size_t>(i) * sizeof(int16_t), sizeof(int16_t));
+            memcpy(&v16, src_b + static_cast<size_t>(i) * sizeof(int16_t), sizeof(int16_t));
             w3x64[i] = static_cast<int32_t>(v16);
         }
     }
@@ -747,15 +748,13 @@ template <typename MlFn, typename RuFn, typename PrepFn>
 
         if (out_looks != nullptr) {
             uint32_t chg = 0u;
+            const uint32_t wire_cw24 = cw0 ^ (coset_mask24 & 0xFFFFFFu);
             #if defined(__clang__)
             #pragma clang loop vectorize(disable) unroll(disable)
             #endif
             for (uint32_t i = 0u; i < 24u; ++i) {
-                const int32_t ell = (flipped != 0u)
-                    ? -static_cast<int32_t>(scratch_adj32[i])
-                    : static_cast<int32_t>(scratch_adj32[i]);
-                const uint32_t hard_b = (ell < 0) ? 1u : 0u;
-                const uint32_t cw_b = ((cw0 >> (23u - i)) & 1u) ^ static_cast<uint32_t>(flipped);
+                const uint32_t hard_b = (src24[i] < 0) ? 1u : 0u;
+                const uint32_t cw_b = (wire_cw24 >> (23u - i)) & 1u;
                 chg += (hard_b ^ cw_b);
             }
             bobcat_short_look_t lk{};

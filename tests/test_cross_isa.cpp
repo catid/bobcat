@@ -29,7 +29,7 @@ static uint64_t splitmix64(uint64_t *state) noexcept {
 
 int main() {
     bobcat_context_t scalar_ctx{};
-    CHECK(bobcat_context_init(&scalar_ctx, sizeof(scalar_ctx), BOBCAT_ISA_SCALAR, 0u) == BOBCAT_OK);
+    CHECK(bobcat_context_init(&scalar_ctx, BOBCAT_ISA_SCALAR, 0u) == BOBCAT_OK);
     const bobcat::KernelTable *scalar_tbl = bobcat::resolve_kernel_table(BOBCAT_ISA_SCALAR);
     CHECK(scalar_tbl != nullptr);
 
@@ -49,14 +49,11 @@ int main() {
     static int16_t ref_q16_a[32768], ref_q16_b[32768], got_q16_a[32768], got_q16_b[32768];
 
     bobcat_verify_policy_t pol_dyadic{};
-    CHECK(bobcat_verify_policy_init(&pol_dyadic, sizeof(pol_dyadic)) == BOBCAT_OK);
+    CHECK(bobcat_verify_policy_init(&pol_dyadic) == BOBCAT_OK);
 
-    bobcat_verify_policy_t pol_nondyadic = pol_dyadic;
-    /* sigma2 = 349525 (~1/3 * 2^20), es_n0 = 1572864 (1.5 * 2^20): 2 * 349525 * 1572864 = 1099510579200 vs 2^40 = 1099511627776 (diff 1048576 <= 1922390) */
-    pol_nondyadic.sigma2_q20 = 349525u;
-    pol_nondyadic.es_n0_q20 = 1572864u;
-
-    const bobcat_verify_policy_t *policies[2] = { &pol_dyadic, &pol_nondyadic };
+    const bobcat_channel_model_t ch_dyadic{ 524288u };
+    const bobcat_channel_model_t ch_nondyadic{ 349525u };
+    const bobcat_channel_model_t *channels[2] = { &ch_dyadic, &ch_nondyadic };
     const uint32_t scales[6] = { 1u, 32768u, 49152u, 65536u, 131072u, 262144u };
 
     size_t tiers_tested = 0u;
@@ -66,13 +63,13 @@ int main() {
             continue;
         }
         bobcat_context_t ctx{};
-        CHECK(bobcat_context_init(&ctx, sizeof(ctx), isa, 0u) == BOBCAT_OK);
+        CHECK(bobcat_context_init(&ctx, isa, 0u) == BOBCAT_OK);
         const bobcat::KernelTable *tbl = bobcat::resolve_kernel_table(ctx.active_isa);
         CHECK(tbl != nullptr);
 
         /* 1. All 65,536 signed 16-bit Q12 quantizer cases (widths 8 & 16, dyadic & non-dyadic) */
         for (size_t pi = 0u; pi < 2u; ++pi) {
-            const bobcat_verify_policy_t *p = policies[pi];
+            const bobcat_channel_model_t *p = channels[pi];
             CHECK(bobcat_quantize(&scalar_ctx, p, { all_i16_lo, sizeof(all_i16_lo) }, 8u, { ref_q8_a, sizeof(ref_q8_a) }) == BOBCAT_OK);
             CHECK(bobcat_quantize(&scalar_ctx, p, { all_i16_hi, sizeof(all_i16_hi) }, 8u, { ref_q8_b, sizeof(ref_q8_b) }) == BOBCAT_OK);
             CHECK(bobcat_quantize(&ctx, p, { all_i16_lo, sizeof(all_i16_lo) }, 8u, { got_q8_a, sizeof(got_q8_a) }) == BOBCAT_OK);
@@ -92,21 +89,21 @@ int main() {
         for (size_t si = 0u; si < 6u; ++si) {
             const uint32_t sc = scales[si];
             uint32_t c_ref = 0u, c_got = 0u;
-            bobcat_llr_t sp8{ all_i8, 259u, 8u, 0u };
+            bobcat_llr_t sp8{ all_i8, 259u, 8u };
             CHECK(bobcat::verify::ingest_llr_span_q8(*scalar_tbl, sp8, sc, ref_q16_a, &c_ref) == BOBCAT_OK);
             CHECK(bobcat::verify::ingest_llr_span_q8(*tbl, sp8, sc, got_q16_a, &c_got) == BOBCAT_OK);
             CHECK(c_ref == c_got);
             CHECK(memcmp(ref_q16_a, got_q16_a, 259u * sizeof(int16_t)) == 0);
 
             c_ref = 0u; c_got = 0u;
-            bobcat_llr_t sp16_lo{ all_i16_lo, 32768u, 16u, 0u };
+            bobcat_llr_t sp16_lo{ all_i16_lo, 32768u, 16u };
             CHECK(bobcat::verify::ingest_llr_span_q8(*scalar_tbl, sp16_lo, sc, ref_q16_a, &c_ref) == BOBCAT_OK);
             CHECK(bobcat::verify::ingest_llr_span_q8(*tbl, sp16_lo, sc, got_q16_a, &c_got) == BOBCAT_OK);
             CHECK(c_ref == c_got);
             CHECK(memcmp(ref_q16_a, got_q16_a, sizeof(ref_q16_a)) == 0);
 
             c_ref = 0u; c_got = 0u;
-            bobcat_llr_t sp16_hi{ all_i16_hi, 32768u, 16u, 0u };
+            bobcat_llr_t sp16_hi{ all_i16_hi, 32768u, 16u };
             CHECK(bobcat::verify::ingest_llr_span_q8(*scalar_tbl, sp16_hi, sc, ref_q16_b, &c_ref) == BOBCAT_OK);
             CHECK(bobcat::verify::ingest_llr_span_q8(*tbl, sp16_hi, sc, got_q16_b, &c_got) == BOBCAT_OK);
             CHECK(c_ref == c_got);
@@ -152,8 +149,6 @@ int main() {
                 cur -= static_cast<int64_t>(1024ULL + (splitmix64(&seed) & 65535ULL));
             }
             bobcat_evidence_t ev{};
-            ev.struct_bytes = sizeof(ev);
-            ev.abi_version = BOBCAT_ABI_VERSION;
             ev.flags = ((tc & 1u) != 0u) ? static_cast<uint32_t>(BOBCAT_V_COMPLETE) : 0u;
             ev.omitted_hi = ((tc & 1u) != 0u) ? BOBCAT_LOG_ZERO : (cur - 131072);
             ev.reference_lo = 1310720;

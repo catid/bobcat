@@ -199,7 +199,7 @@ inline constexpr DualBasisLuts kDualLuts = build_dual_basis_luts();
     return total_norm;
 }
 
-[[maybe_unused]] static inline void scalar_circular_acs_wava4(
+[[maybe_unused]] static inline uint32_t scalar_circular_acs_wava4(
     const int32_t *step_bm4,
     uint32_t total_steps,
     uint32_t num_states,
@@ -266,6 +266,7 @@ inline constexpr DualBasisLuts kDualLuts = build_dual_basis_luts();
             metric_a[s] = cur[s];
         }
     }
+    return 0u;
 }
 
 [[maybe_unused]] static inline int64_t scalar_line_acs_forward(

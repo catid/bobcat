@@ -108,7 +108,10 @@ class BobcatBuildExt(build_ext):
         if hasattr(self.compiler, "linker_so") and isinstance(self.compiler.linker_so, list):
             self.compiler.linker_so = _scrub_compiler_tokens(list(self.compiler.linker_so))
 
-        if os.name != "nt":
+        if os.name == "nt":
+            if getattr(self.compiler, "compiler_type", "") == "msvc":
+                ext.extra_compile_args.extend(["/std:c11", "/O2", "/DNDEBUG", "/W4"])
+        else:
             cc_cmd = list(getattr(self.compiler, "compiler_so", ["cc"]))[:1]
             common = [
                 "-std=c11",

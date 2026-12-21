@@ -6,6 +6,7 @@
 
 #include <tmmintrin.h>
 #include "rs1b/kernels.hpp"
+#include <string.h>
 
 namespace bobcat::rs1b {
 
@@ -223,7 +224,7 @@ struct Backend {
                 const Vec g2_l = _mm_and_si128(g2, m0f), g2_h = _mm_and_si128(_mm_srli_epi16(g2, 4), m0f);
                 for (; j + 4u <= plan.k; j += 4u) {
                     uint32_t m4 = 0u;
-                    __builtin_memcpy(&m4, msg_aes + j, 4u);
+                    memcpy(&m4, msg_aes + j, 4u);
                     const uint32_t u4 = static_cast<uint32_t>(_mm_cvtsi128_si32(rlo)) ^ m4;
                     const Vec s = _mm_srli_si128(rlo, 4);
                     const Vec p01 = _mm_xor_si128(
@@ -245,7 +246,7 @@ struct Backend {
             } else {
                 alignas(16) uint8_t tmp[16];
                 storeu(tmp, rlo);
-                __builtin_memcpy(parity_aes, tmp, plan.r);
+                memcpy(parity_aes, tmp, plan.r);
             }
             return;
         }
@@ -266,7 +267,7 @@ struct Backend {
             const bool sr32 = (plan.is_self_reciprocal != 0u && plan.r == 32u);
             for (; j + 4u <= plan.k; j += 4u) {
                 uint32_t m4 = 0u;
-                __builtin_memcpy(&m4, msg_aes + j, 4u);
+                memcpy(&m4, msg_aes + j, 4u);
                 const uint32_t u4 = static_cast<uint32_t>(_mm_cvtsi128_si32(rlo)) ^ m4;
                 const uint8_t u0 = static_cast<uint8_t>(u4 & 0xFFu);
                 const uint8_t u1 = static_cast<uint8_t>((u4 >> 8u) & 0xFFu);
@@ -318,7 +319,7 @@ struct Backend {
             alignas(16) uint8_t tmp[32];
             storeu(tmp, rlo);
             storeu(tmp + 16u, rhi);
-            __builtin_memcpy(parity_aes, tmp, plan.r);
+            memcpy(parity_aes, tmp, plan.r);
         }
     }
 
@@ -370,8 +371,8 @@ struct Backend {
 
     static inline uint32_t ribm_r32_fast(
         const Gf8Tables &gf, uint32_t r, uint32_t e, const uint8_t *s_gamma, Rs1bSingleScratch *sc) noexcept {
-        __builtin_memset(sc->v_ribm, 0, 64u);
-        __builtin_memcpy(sc->v_ribm, s_gamma, r);
+        memset(sc->v_ribm, 0, 64u);
+        memcpy(sc->v_ribm, s_gamma, r);
         sc->v_ribm[32] = 1u;
 
         // Build active byte mask for 0..r-1 in w0, w1

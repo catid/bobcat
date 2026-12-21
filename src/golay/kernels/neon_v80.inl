@@ -1,3 +1,4 @@
+#include <string.h>
 static void turyn_ml_impl(
     const int16_t *llr_q8_24,
     int32_t *out_w3x64,
@@ -168,9 +169,9 @@ static void syndrome_acs_impl(
             for (; i + 4u <= cur_sz; i += 4u) {
                 const int32x4_t v = vld1q_s32(cur + i);
                 vst1q_s32(nxt + i, vaddq_s32(v, vc0));
-                __builtin_memcpy(surv + i, &z4, 4u);
+                memcpy(surv + i, &z4, 4u);
                 vst1q_s32(nxt + cur_sz + i, vaddq_s32(v, vc1));
-                __builtin_memcpy(surv + cur_sz + i, &o4, 4u);
+                memcpy(surv + cur_sz + i, &o4, 4u);
             }
             scalar_acs_expand_range(cur, nxt, surv, i, cur_sz, c0, c1);
         } else if (op == 1u) {
@@ -198,7 +199,7 @@ static void syndrome_acs_impl(
                     const uint16x4_t n16 = vmovn_u32(vandq_u32(gt, one_u32));
                     const uint8x8_t n8 = vmovn_u16(vcombine_u16(n16, n16));
                     const uint32_t s4 = vget_lane_u32(vreinterpret_u32_u8(n8), 0);
-                    __builtin_memcpy(surv + i, &s4, 4u);
+                    memcpy(surv + i, &s4, 4u);
                 }
             }
         } else if (op == 2u) {
@@ -214,7 +215,7 @@ static void syndrome_acs_impl(
                 const uint16x4_t n16 = vmovn_u32(vandq_u32(gt, one_u32));
                 const uint8x8_t n8 = vmovn_u16(vcombine_u16(n16, n16));
                 const uint32_t s4 = vget_lane_u32(vreinterpret_u32_u8(n8), 0);
-                __builtin_memcpy(surv + i, &s4, 4u);
+                memcpy(surv + i, &s4, 4u);
             }
             scalar_acs_contract_range(cur, nxt, surv, i, nxt_sz, c0, c1);
         } else {

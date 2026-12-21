@@ -5,6 +5,7 @@
  */
 
 #include "bobcat/bobcat.h"
+#include "verify/cell_registry.hpp"
 #include "../../tests/verify/prng_sha256.hpp"
 
 #include <atomic>
@@ -56,13 +57,14 @@ struct PrecomputedNoiseLut {
             q12_samples[u] = pos;
             q12_samples[32768u + u] = static_cast<int16_t>(-pos);
         }
+        const bobcat_channel_model_t qch{ (pol.tail_mode == BOBCAT_TAIL_CELL) ? bobcat::verify::matched_sigma2_q20(pol.es_n0_q20) : 524288u };
         REQUIRE(bobcat_quantize(
-                    ctx, &pol,
+                    ctx, &qch,
                     { q12_samples, 32768u * sizeof(int16_t) },
                     16u,
                     { q8_lut, 32768u * sizeof(int16_t) }) == BOBCAT_OK);
         REQUIRE(bobcat_quantize(
-                    ctx, &pol,
+                    ctx, &qch,
                     { q12_samples + 32768u, 32768u * sizeof(int16_t) },
                     16u,
                     { q8_lut + 32768u, 32768u * sizeof(int16_t) }) == BOBCAT_OK);
@@ -101,10 +103,10 @@ struct FamilyCell {
 
 int main() {
     bobcat_context_t ctx{};
-    REQUIRE(bobcat_context_init(&ctx, sizeof(ctx), BOBCAT_ISA_AUTO, 0u) == BOBCAT_OK);
+    REQUIRE(bobcat_context_init(&ctx, BOBCAT_ISA_AUTO, 0u) == BOBCAT_OK);
 
     bobcat_verify_policy_t pol{};
-    REQUIRE(bobcat_verify_policy_init(&pol, sizeof(pol)) == BOBCAT_OK);
+    REQUIRE(bobcat_verify_policy_init(&pol) == BOBCAT_OK);
     pol.fa_bits = 20u;
     pol.odds_bits = 12u;
     pol.looks = 1u;
@@ -119,8 +121,8 @@ int main() {
     cells[0].kind = 0u;
     cells[0].release_trials = 650000ULL;
     cells[0].san_trials = 8000ULL;
-    cells[0].vp = { sizeof(bobcat_viterbi_wava_params_t), BOBCAT_ABI_VERSION, 9u, 64u, 0x1afu, 0x11du,
-                    0u, BOBCAT_TAIL_BITING, 1ULL, 1u, 1u, BOBCAT_TRELLIS_RAW, 0u, 0u, 0u };
+    cells[0].vp = { 9u, 64u, 0x1afu, 0x11du,
+                    0u, BOBCAT_TAIL_BITING, 1ULL, 1u, 1u, BOBCAT_TRELLIS_RAW, 0u, 0u };
     cells[0].obs_count = 128u;
     cells[0].out_bytes = 8u;
 
@@ -129,8 +131,8 @@ int main() {
     cells[1].kind = 0u;
     cells[1].release_trials = 400000ULL;
     cells[1].san_trials = 6000ULL;
-    cells[1].vp = { sizeof(bobcat_viterbi_wava_params_t), BOBCAT_ABI_VERSION, 5u, 240u, 0x19u, 0x17u,
-                    0u, BOBCAT_ZERO_TAIL, 0x1bbbbbbbbbbbbbbbULL, 61u, 8u, BOBCAT_TRELLIS_M17_LSF, 0u, 0u, 0u };
+    cells[1].vp = { 5u, 240u, 0x19u, 0x17u,
+                    0u, BOBCAT_ZERO_TAIL, 0x1bbbbbbbbbbbbbbbULL, 61u, 8u, BOBCAT_TRELLIS_M17_LSF, 0u, 0u };
     cells[1].obs_count = 368u;
     cells[1].out_bytes = 28u;
 
@@ -139,8 +141,8 @@ int main() {
     cells[2].kind = 0u;
     cells[2].release_trials = 450000ULL;
     cells[2].san_trials = 6000ULL;
-    cells[2].vp = { sizeof(bobcat_viterbi_wava_params_t), BOBCAT_ABI_VERSION, 7u, 64u, 0x4fu, 0x6du,
-                    2u, BOBCAT_ZERO_TAIL, 1ULL, 1u, 8u, BOBCAT_TRELLIS_RAW, 0u, 0u, 0u };
+    cells[2].vp = { 7u, 64u, 0x4fu, 0x6du,
+                    2u, BOBCAT_ZERO_TAIL, 1ULL, 1u, 8u, BOBCAT_TRELLIS_RAW, 0u, 0u };
     cells[2].obs_count = 140u;
     cells[2].out_bytes = 8u;
 
@@ -149,8 +151,8 @@ int main() {
     cells[3].kind = 1u;
     cells[3].release_trials = 100000ULL;
     cells[3].san_trials = 1500ULL;
-    cells[3].vp = { sizeof(bobcat_viterbi_wava_params_t), BOBCAT_ABI_VERSION, 7u, 2040u, 0x4fu, 0x6du,
-                    2u, BOBCAT_ZERO_TAIL, 1ULL, 1u, 32u, BOBCAT_TRELLIS_CCSDS_RS, 1u, 0u, 0u };
+    cells[3].vp = { 7u, 2040u, 0x4fu, 0x6du,
+                    2u, BOBCAT_ZERO_TAIL, 1ULL, 1u, 32u, BOBCAT_TRELLIS_CCSDS_RS, 1u, 0u };
     cells[3].obs_count = 4092u;
     cells[3].out_bytes = 223u;
 
@@ -159,7 +161,7 @@ int main() {
     cells[4].kind = 2u;
     cells[4].release_trials = 750000ULL;
     cells[4].san_trials = 10000ULL;
-    cells[4].mp = { sizeof(bobcat_mlse_params_t), BOBCAT_ABI_VERSION, BOBCAT_FM0, 64u, 1u, 8u, 1u, 0u };
+    cells[4].mp = { BOBCAT_FM0, 64u, 1u, 8u, 1u, 0u };
     cells[4].obs_count = 128u;
     cells[4].out_bytes = 8u;
 
@@ -168,7 +170,7 @@ int main() {
     cells[5].kind = 3u;
     cells[5].release_trials = 750000ULL;
     cells[5].san_trials = 10000ULL;
-    cells[5].mp = { sizeof(bobcat_mlse_params_t), BOBCAT_ABI_VERSION, BOBCAT_MILLER, 64u, 4u, 8u, 1u, 1u };
+    cells[5].mp = { BOBCAT_MILLER, 64u, 4u, 8u, 1u, 1u };
     cells[5].obs_count = 128u;
     cells[5].out_bytes = 8u;
     // Total Release trials = 650k + 400k + 450k + 100k + 750k + 750k = 3,100,000 (>= 3,000,000)!
@@ -212,8 +214,8 @@ int main() {
                 uint8_t sentinel_buf[256];
                 std::memset(out_buf, 0xCC, sizeof(out_buf));
                 std::memset(sentinel_buf, 0xCC, sizeof(sentinel_buf));
-                bobcat_result_t rep{};
-                bobcat_result_t rep_sentinel{};
+                bobcat_soft_result_t rep{};
+                bobcat_soft_result_t rep_sentinel{};
                 std::memset(&rep, 0xCC, sizeof(rep));
                 std::memset(&rep_sentinel, 0xCC, sizeof(rep_sentinel));
 
@@ -229,14 +231,14 @@ int main() {
 
                     bobcat_rx_t rx{};
                     rx.policy = &pol;
-                    rx.data = { llrs.data(), fc.obs_count, 16u, 0u };
+                    rx.data = { llrs.data(), fc.obs_count, 16u };
 
                     bobcat_status_t st = BOBCAT_ERR_INTERNAL;
                     if (fc.kind == 0u) {
                         st = bobcat_viterbi_wava_decode(
                             &ctx, &fc.vp, &rx, { ws, ws_bytes }, { out_buf, fc.out_bytes }, &rep);
                     } else if (fc.kind == 1u) {
-                        st = bobcat_viterbi_wava_decode_ccsds(
+                        st = bobcat_viterbi_wava_decode(
                             &ctx, &fc.vp, &rx, { ws, ws_bytes }, { out_buf, fc.out_bytes }, &rep);
                     } else {
                         st = bobcat_mlse_decode(

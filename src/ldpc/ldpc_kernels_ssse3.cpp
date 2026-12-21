@@ -257,6 +257,17 @@ uint32_t slice_and_check_syndrome(
     const int16_t *var_tot,
     uint8_t *hard_bits,
     uint64_t *cw_words) noexcept {
+    for (uint32_t r = 0u; r < m_rows; ++r) {
+        int16_t acc = 0;
+        const uint32_t e0 = row_offsets[r];
+        const uint32_t e1 = row_offsets[r + 1u];
+        for (uint32_t e = e0; e < e1; ++e) {
+            acc = static_cast<int16_t>(acc ^ var_tot[check_cols[e]]);
+        }
+        if (acc < 0) {
+            return 0u;
+        }
+    }
     const uint32_t num_words = (n_parent + 63u) >> 6u;
     for (uint32_t w = 0u; w < num_words; ++w) {
         cw_words[w] = 0ULL;

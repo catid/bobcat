@@ -7,6 +7,7 @@
 #ifndef BOBCAT_LDPC_INTERNAL_HPP
 #define BOBCAT_LDPC_INTERNAL_HPP
 
+#include "core/checked.hpp"
 #include "bobcat/bobcat.h"
 #include <stddef.h>
 #include <stdint.h>
@@ -55,6 +56,7 @@ const LdpcProfileSpec *get_profile_spec(uint32_t graph_id) noexcept;
 bool get_parent_graph(uint32_t parent_id, ParentGraphInfo *out_info) noexcept;
 const uint8_t *get_msk80_colorder() noexcept;
 const uint64_t *get_ft8_folded_gen_rows() noexcept; // 77 * 3 uint64_t limbs
+const uint64_t *get_ra_osd_gen_rows_4w(uint32_t parent_id) noexcept;
 
 // Bit manipulation helpers (MSB-first external bytes <-> bit index 0..len-1)
 static inline uint32_t get_bit_msb(const uint8_t *buf, uint32_t bit_idx) noexcept {
@@ -172,10 +174,10 @@ bobcat_status_t ldpc_hf_encode_entry(
         const uint64_t *pm_str5 = str5_mask_all + pm * 4u;
         const uint64_t *pm_str6 = str6_mask_all + pm * 4u;
         const uint32_t wt_p = static_cast<uint32_t>(
-            __builtin_popcountll(out_diff_c[0] & pm_piv[0]) +
-            __builtin_popcountll(out_diff_c[1] & pm_piv[1]) +
-            __builtin_popcountll(out_diff_c[2] & pm_piv[2]) +
-            __builtin_popcountll(out_diff_c[3] & pm_piv[3]));
+            popcount64(out_diff_c[0] & pm_piv[0]) +
+            popcount64(out_diff_c[1] & pm_piv[1]) +
+            popcount64(out_diff_c[2] & pm_piv[2]) +
+            popcount64(out_diff_c[3] & pm_piv[3]));
         const uint64_t str5_any =
             (out_diff_c[0] & pm_str5[0]) | (out_diff_c[1] & pm_str5[1]) |
             (out_diff_c[2] & pm_str5[2]) | (out_diff_c[3] & pm_str5[3]);
@@ -191,10 +193,15 @@ bobcat_status_t ldpc_hf_encode_entry(
     return false;
 }
 
+bobcat_status_t validate_ldpc_params_geom(
+    const bobcat_ldpc_hf_params_t *p,
+    const LdpcProfileSpec **out_spec,
+    ParentGraphInfo *out_parent) noexcept;
+
 bobcat_status_t ldpc_hf_decode_entry(
     const bobcat_context_t *ctx, const bobcat_ldpc_hf_params_t *p,
     const bobcat_rx_t *rx, bobcat_rw_t workspace, bobcat_rw_t data,
-    bobcat_result_t *report) noexcept;
+    bobcat_soft_result_t *report) noexcept;
 
 } // namespace bobcat::ldpc
 

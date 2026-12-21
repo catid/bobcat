@@ -188,8 +188,8 @@ static std::vector<std::vector<uint32_t>> gray_rec(uint32_t n, uint32_t w) {
 int main() {
     bobcat_context_t ctx{};
     bobcat_verify_policy_t pol{};
-    CHECK(bobcat_context_init(&ctx, sizeof(ctx), BOBCAT_ISA_AUTO, 0u) == BOBCAT_OK);
-    CHECK(bobcat_verify_policy_init(&pol, sizeof(pol)) == BOBCAT_OK);
+    CHECK(bobcat_context_init(&ctx, BOBCAT_ISA_AUTO, 0u) == BOBCAT_OK);
+    CHECK(bobcat_verify_policy_init(&pol) == BOBCAT_OK);
 
     alignas(64) static uint8_t ws[131072];
     uint64_t rng = 0xB0BCA705D1234567ULL;
@@ -207,8 +207,6 @@ int main() {
 
     for (const auto &nc : named) {
         bobcat_osd_params_t p{};
-        p.struct_bytes = sizeof(p);
-        p.abi_version = BOBCAT_ABI_VERSION;
         p.profile = nc.profile;
         p.order = 2u;
         p.n = nc.n;
@@ -257,8 +255,6 @@ int main() {
 
         for (const auto &cc : ccases) {
             bobcat_osd_params_t p{};
-            p.struct_bytes = sizeof(p);
-            p.abi_version = BOBCAT_ABI_VERSION;
             p.profile = cc.profile;
             p.order = cc.order;
             p.n = cc.n;
@@ -283,12 +279,12 @@ int main() {
             CHECK(cell_pol.calibration_id != 0u);
             bobcat_rx_t rx{};
             rx.policy = &cell_pol;
-            rx.data = { llrs, cc.n, 16u, 0u };
+            rx.data = { llrs, cc.n, 16u };
             if (cc.n - cc.k < 20u) {
-                rx.reference = { sync24, 24u, 16u, 0u };
+                rx.reference = { sync24, 24u, 16u };
             }
             uint8_t dec[16] = {};
-            bobcat_result_t rep{};
+            bobcat_soft_result_t rep{};
             CHECK(bobcat_osd_decode(&ctx, &p, &rx, { ws, sizeof(ws) }, { dec, cc.k / 8u }, &rep) == BOBCAT_OK);
             CHECK(memcmp(dec, msg, cc.k / 8u) == 0);
             CHECK(rep.trials == cc.exp_trials);
@@ -332,8 +328,6 @@ int main() {
         CHECK(gray_rec(K, 3u).size() == 56u);
 
         bobcat_osd_params_t p{};
-        p.struct_bytes = sizeof(p);
-        p.abi_version = BOBCAT_ABI_VERSION;
         p.profile = BOBCAT_OSD_CUSTOM;
         p.order = 3u;
         p.n = N;
@@ -384,11 +378,11 @@ int main() {
 
             bobcat_rx_t rx{};
             rx.policy = &apol;
-            rx.data = { llrs, N, 16u, 0u };
-            rx.reference = { ref_llrs, 16u, 16u, 0u };
+            rx.data = { llrs, N, 16u };
+            rx.reference = { ref_llrs, 16u, 16u };
 
             uint8_t dec_m = 0u;
-            bobcat_result_t rep{};
+            bobcat_soft_result_t rep{};
             const bobcat_status_t st = bobcat_osd_decode(&ctx, &p, &rx, { ws, sizeof(ws) }, { &dec_m, 1u }, &rep);
             if (st == BOBCAT_OK) {
                 CHECK(rep.best_metric == bf_best);

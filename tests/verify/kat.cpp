@@ -144,14 +144,15 @@ static OracleDecision ref_antipodal128_decide(
 
 int main() {
     bobcat_context_t ctx_val{};
-    CHECK(bobcat_context_init(&ctx_val, sizeof(ctx_val), BOBCAT_ISA_AUTO, 0u) == BOBCAT_OK);
+    CHECK(bobcat_context_init(&ctx_val, BOBCAT_ISA_AUTO, 0u) == BOBCAT_OK);
     const bobcat_context_t *ctx = &ctx_val;
 
     // -------------------------------------------------------------------------
     // KAT Group 1: Section 3.1 Quantizer KAT across all supported ISAs
     // -------------------------------------------------------------------------
     bobcat_verify_policy_t pol{};
-    CHECK(bobcat_verify_policy_init(&pol, sizeof(pol)) == BOBCAT_OK);
+    CHECK(bobcat_verify_policy_init(&pol) == BOBCAT_OK);
+    const bobcat_channel_model_t ch_default{ 524288u };
 
     static const int16_t kQ12In[6] = { 0, 256, 4096, -4096, 32767, -32768 };
     static const int8_t kExpW8[6] = { 0, 3, 46, -46, 127, -127 };
@@ -159,8 +160,7 @@ int main() {
 
     for (uint32_t isa = BOBCAT_ISA_AUTO; isa <= BOBCAT_ISA_NEON; ++isa) {
         bobcat_context_t ictx_val{};
-        const bobcat_status_t ist = bobcat_context_init(
-            &ictx_val, sizeof(ictx_val), static_cast<bobcat_isa_t>(isa), 0u);
+        const bobcat_status_t ist = bobcat_context_init(&ictx_val, static_cast<bobcat_isa_t>(isa), 0u);
         if (ist == BOBCAT_ERR_UNSUPPORTED_ISA) {
             continue;
         }
@@ -170,9 +170,9 @@ int main() {
         int8_t got8[6] = {};
         int16_t got16[6] = {};
         CHECK(bobcat_quantize(
-            ictx, &pol, { kQ12In, sizeof(kQ12In) }, 8u, { got8, sizeof(got8) }) == BOBCAT_OK);
+            ictx, &ch_default, { kQ12In, sizeof(kQ12In) }, 8u, { got8, sizeof(got8) }) == BOBCAT_OK);
         CHECK(bobcat_quantize(
-            ictx, &pol, { kQ12In, sizeof(kQ12In) }, 16u, { got16, sizeof(got16) }) == BOBCAT_OK);
+            ictx, &ch_default, { kQ12In, sizeof(kQ12In) }, 16u, { got16, sizeof(got16) }) == BOBCAT_OK);
         for (size_t i = 0u; i < 6u; ++i) {
             CHECK(got8[i] == kExpW8[i]);
             CHECK(got16[i] == kExpW16[i]);
@@ -203,10 +203,7 @@ int main() {
     cands[1].residual_rank = 0u;
 
     bobcat_evidence_t ev{};
-    ev.struct_bytes = static_cast<uint32_t>(sizeof(ev));
-    ev.abi_version = BOBCAT_ABI_VERSION;
     ev.flags = BOBCAT_V_COMPLETE;
-    ev.reserved = 0u;
     ev.reference_lo = 1310720;
     ev.omitted_hi = BOBCAT_LOG_ZERO;
 
@@ -273,7 +270,7 @@ int main() {
     }
 
     // Exact-membership rival exclusion vs non-membership check failure (GEOMETRY)
-    CHECK(bobcat_verify_policy_init(&pol, sizeof(pol)) == BOBCAT_OK);
+    CHECK(bobcat_verify_policy_init(&pol) == BOBCAT_OK);
     pol.odds_bits = 20u;
     ev.flags = BOBCAT_V_COMPLETE;
     ev.reference_lo = 1310720; // null term 2^-20 -> alone gives posterior 20.0 bits!
@@ -318,9 +315,9 @@ int main() {
         const uint32_t es_n0_q20 = static_cast<uint32_t>(std::nearbyint((1.0 / (2.0 * sigma2)) * 1048576.0));
 
         bobcat_verify_policy_t apol{};
-        CHECK(bobcat_verify_policy_init(&apol, sizeof(apol)) == BOBCAT_OK);
-        apol.sigma2_q20 = sigma2_q20;
+        CHECK(bobcat_verify_policy_init(&apol) == BOBCAT_OK);
         apol.es_n0_q20 = es_n0_q20;
+        const bobcat_channel_model_t ach{ sigma2_q20 };
         apol.fa_bits = 20u;
         apol.odds_bits = 10u;
 
@@ -337,7 +334,7 @@ int main() {
             // Candidate verifier pipeline
             alignas(64) int16_t raw_llr_q8[128];
             CHECK(bobcat_quantize(
-                ctx, &apol,
+                ctx, &ach,
                 { samples_q12, sizeof(samples_q12) },
                 16u,
                 { raw_llr_q8, sizeof(raw_llr_q8) }) == BOBCAT_OK);
@@ -348,7 +345,6 @@ int main() {
             span.data = raw_llr_q8;
             span.count = 128u;
             span.width = 16u;
-            span.reserved = 0u;
             CHECK(bobcat::verify::ingest_llr_span_q8(*tbl, span, apol.llr_scale_q16, ing_llr_q8, &clamped) == BOBCAT_OK);
 
             int64_t lo0 = 0, hi0 = 0, d0 = 0;
@@ -373,10 +369,7 @@ int main() {
             pair[1].failed = 0u;
 
             bobcat_evidence_t aev{};
-            aev.struct_bytes = static_cast<uint32_t>(sizeof(aev));
-            aev.abi_version = BOBCAT_ABI_VERSION;
             aev.flags = BOBCAT_V_COMPLETE | (clamped != 0u ? static_cast<uint32_t>(BOBCAT_V_CLAMPED) : 0u);
-            aev.reserved = 0u;
             aev.reference_lo = 0;
             aev.omitted_hi = BOBCAT_LOG_ZERO;
 
@@ -398,7 +391,7 @@ int main() {
     // (one extreme overflowing lane in an 8/16-lane vector must NEVER saturate non-zero neighbors!)
     {
         bobcat_context_t ctx_scal{};
-        CHECK(bobcat_context_init(&ctx_scal, sizeof(ctx_scal), BOBCAT_ISA_SCALAR, 0u) == BOBCAT_OK);
+        CHECK(bobcat_context_init(&ctx_scal, BOBCAT_ISA_SCALAR, 0u) == BOBCAT_OK);
         const bobcat::KernelTable *tbl_scal = nullptr;
         CHECK(bobcat::validate_context(&ctx_scal, &tbl_scal) == BOBCAT_OK);
 
@@ -413,13 +406,8 @@ int main() {
         int16_t ref_q16[37] = {}, ref_ing16[37] = {};
         int8_t  ref_q8[37]  = {};
         uint32_t ref_clamp_ing = 0u;
-        bobcat_verify_policy_t qpol16{}, qpol8{};
-        CHECK(bobcat_verify_policy_init(&qpol16, sizeof(qpol16)) == BOBCAT_OK);
-        qpol16.sigma2_q20 = (1u << 12u); // 2^-8 -> triggers 64-bit >65535 on |y| >= 1420!
-        qpol16.es_n0_q20  = (1u << 27u);
-        qpol8 = qpol16;
-        qpol8.sigma2_q20  = (1u << 10u);
-        qpol8.es_n0_q20   = (1u << 29u);
+        const bobcat_channel_model_t qpol16{ 1u << 12u };
+        const bobcat_channel_model_t qpol8{ 1u << 10u };
 
         CHECK(bobcat_quantize(&ctx_scal, &qpol16, { raw_q12, sizeof(raw_q12) }, 16u, { ref_q16, sizeof(ref_q16) }) == BOBCAT_OK);
         CHECK(bobcat_quantize(&ctx_scal, &qpol8,  { raw_q12, sizeof(raw_q12) },  8u, { ref_q8,  sizeof(ref_q8) }) == BOBCAT_OK);
@@ -427,13 +415,13 @@ int main() {
         CHECK(ref_q16[0] == 32767 && ref_q16[1] > 0 && ref_q16[1] < 500 && ref_q16[2] < 0 && ref_q16[2] > -500);
         CHECK(ref_q8[0] == 127 && ref_q8[1] > 0 && ref_q8[1] < 50 && ref_q8[2] < 0 && ref_q8[2] > -50);
 
-        bobcat_llr_t span_in16 = { raw_q12, 37u, 16u, 0u };
+        bobcat_llr_t span_in16 = { raw_q12, 37u, 16u };
         CHECK(bobcat::verify::ingest_llr_span_q8(*tbl_scal, span_in16, 262144u /* 4.0x */, ref_ing16, &ref_clamp_ing) == BOBCAT_OK);
         CHECK(ref_clamp_ing == 1u && ref_ing16[0] == 32767 && ref_ing16[1] == 12 && ref_ing16[2] == -20);
 
         for (uint32_t isa = BOBCAT_ISA_SSSE3; isa <= BOBCAT_ISA_NEON; ++isa) {
             bobcat_context_t ctx_isa{};
-            if (bobcat_context_init(&ctx_isa, sizeof(ctx_isa), static_cast<bobcat_isa_t>(isa), 0u) != BOBCAT_OK) {
+            if (bobcat_context_init(&ctx_isa, static_cast<bobcat_isa_t>(isa), 0u) != BOBCAT_OK) {
                 continue;
             }
             const bobcat::KernelTable *tbl_isa = nullptr;

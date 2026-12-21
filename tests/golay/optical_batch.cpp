@@ -108,8 +108,9 @@ struct GaussQ3Lut {
             q12_table[u] = q12;
             q12_table[u | 0x8000u] = static_cast<int16_t>(-q12);
         }
-        return bobcat_quantize(ctx, &pol, { q12_table.data(), 32768u * sizeof(int16_t) }, 8u, { q3, 32768u }) == BOBCAT_OK &&
-               bobcat_quantize(ctx, &pol, { q12_table.data() + 32768u, 32768u * sizeof(int16_t) }, 8u, { q3 + 32768u, 32768u }) == BOBCAT_OK;
+        const bobcat_channel_model_t ch_lut{ (pol.tail_mode == BOBCAT_TAIL_CELL) ? bobcat::verify::matched_sigma2_q20(pol.es_n0_q20) : 524288u };
+        return bobcat_quantize(ctx, &ch_lut, { q12_table.data(), 32768u * sizeof(int16_t) }, 8u, { q3, 32768u }) == BOBCAT_OK &&
+               bobcat_quantize(ctx, &ch_lut, { q12_table.data() + 32768u, 32768u * sizeof(int16_t) }, 8u, { q3 + 32768u, 32768u }) == BOBCAT_OK;
     }
 };
 
@@ -177,11 +178,11 @@ int main(int argc, char **argv) {
 
     std::vector<bobcat_context_t> active_ctxs;
     bobcat_context_t scalar_ctx{};
-    CHECK(bobcat_context_init(&scalar_ctx, sizeof(scalar_ctx), BOBCAT_ISA_SCALAR, 0u) == BOBCAT_OK);
+    CHECK(bobcat_context_init(&scalar_ctx, BOBCAT_ISA_SCALAR, 0u) == BOBCAT_OK);
 
     for (bobcat_isa_t isa : kAllIsas) {
         bobcat_context_t c{};
-        const bobcat_status_t st = bobcat_context_init(&c, sizeof(c), isa, 0u);
+        const bobcat_status_t st = bobcat_context_init(&c, isa, 0u);
         if (isa == BOBCAT_ISA_AUTO || bobcat::is_isa_supported(isa)) {
             CHECK(st == BOBCAT_OK);
             active_ctxs.push_back(c);
@@ -200,7 +201,7 @@ int main(int argc, char **argv) {
     const bobcat_rw_t ws_span_b = { ws64_b, bobcat::golay::kGolayShortWorkspaceBytes };
 
     bobcat_verify_policy_t pol{};
-    CHECK(bobcat_verify_policy_init(&pol, sizeof(pol)) == BOBCAT_OK);
+    CHECK(bobcat_verify_policy_init(&pol) == BOBCAT_OK);
     pol.fa_bits = 20u;
     pol.odds_bits = 6u;
     pol.looks = 1u;
@@ -218,11 +219,9 @@ int main(int argc, char **argv) {
     // -----------------------------------------------------------------------
     {
         bobcat_golay_short_params_t gp_full{};
-        gp_full.struct_bytes = sizeof(gp_full);
-        gp_full.abi_version = BOBCAT_ABI_VERSION;
         gp_full.profile = BOBCAT_SHORT_M17;
         gp_full.algorithm = BOBCAT_SHORT_ML;
-        bobcat_golay_short_set_coset_mask(&gp_full, BOBCAT_GOLAY24_COSET_BALANCED);
+        gp_full.coset_mask = BOBCAT_GOLAY24_COSET_BALANCED;
 
         uint32_t min_wt = 24u, max_wt = 0u, worst_run = 0u;
         for (uint32_t m = 0u; m < 4096u; ++m) {
@@ -239,7 +238,7 @@ int main(int argc, char **argv) {
             if (rl > worst_run) worst_run = rl;
 
             uint8_t dec_hard[2] = { 0u, 0u };
-            bobcat_result_t hrep{};
+            bobcat_hard_result_t hrep{};
             CHECK(bobcat_golay_short_decode(&auto_ctx, &gp_full, { cw, 3u }, ws_span_a, { dec_hard, 2u }, &hrep) == BOBCAT_OK);
             CHECK(std::memcmp(dec_hard, msg, 2u) == 0);
         }
@@ -274,9 +273,9 @@ int main(int argc, char **argv) {
                 llr[(m + 3u) % 24u] = static_cast<int16_t>(-llr[(m + 3u) % 24u] / 8);
                 llr[(m + 14u) % 24u] = static_cast<int16_t>(-llr[(m + 14u) % 24u] / 8);
 
-                const bobcat_rx_t rx = { &pol, { llr, 24u, 16u, 0u }, { ref16, 32u, 16u, 0u } };
+                const bobcat_rx_t rx = { &pol, { llr, 24u, 16u }, { ref16, 32u, 16u } };
                 uint8_t out_s[2] = { 0u, 0u };
-                bobcat_result_t srep{};
+                bobcat_soft_result_t srep{};
                 CHECK(bobcat_golay_short_decode_soft(
                     &auto_ctx, &gp_half, &rx, ws_span_a, { out_s, 2u }, &srep) == BOBCAT_OK);
                 CHECK(srep.verify.accepted == 1u && std::memcmp(out_s, msg, 2u) == 0);
@@ -300,18 +299,16 @@ int main(int argc, char **argv) {
     // -----------------------------------------------------------------------
     {
         bobcat_golay_short_params_t gp{};
-        gp.struct_bytes = sizeof(gp);
-        gp.abi_version = BOBCAT_ABI_VERSION;
         gp.profile = BOBCAT_SHORT_M17;
         gp.algorithm = BOBCAT_SHORT_ML;
         gp.flags = BOBCAT_SHORT_FLAG_POLARITY_INVARIANT | BOBCAT_SHORT_FLAG_ANTIPODAL_HALF_SPACE;
-        bobcat_golay_short_set_coset_mask(&gp, BOBCAT_GOLAY24_COSET_BALANCED);
+        gp.coset_mask = BOBCAT_GOLAY24_COSET_BALANCED;
 
         // Hard all-0 and all-1 DC bytes have minimum distance >= 4 from balanced Golay coset -> UNCORRECTABLE!
         const uint8_t dc0[3] = { 0x00u, 0x00u, 0x00u };
         const uint8_t dc1[3] = { 0xFFu, 0xFFu, 0xFFu };
         uint8_t sentinel2[2] = { 0xEEu, 0xEEu };
-        bobcat_result_t hrep{};
+        bobcat_hard_result_t hrep{};
         std::memset(&hrep, 0xEE, sizeof(hrep));
         CHECK(bobcat_golay_short_decode(&auto_ctx, &gp, { dc0, 3u }, ws_span_a, { sentinel2, 2u }, &hrep) == BOBCAT_ERR_UNCORRECTABLE);
         CHECK(bobcat_golay_short_decode(&auto_ctx, &gp, { dc1, 3u }, ws_span_a, { sentinel2, 2u }, &hrep) == BOBCAT_ERR_UNCORRECTABLE);
@@ -338,7 +335,7 @@ int main(int argc, char **argv) {
         auto *ro_looks = reinterpret_cast<bobcat_short_look_t *>(ro_data + 256u);
 
         for (const auto &sw : dc_sweeps) {
-            const bobcat_rx_t rx = { &pol, { sw.data(), sw.size(), 8u, 0u }, { ref8, 32u, 8u, 0u } };
+            const bobcat_rx_t rx = { &pol, { sw.data(), sw.size(), 8u }, { ref8, 32u, 8u } };
             const bobcat_status_t st = bobcat_short_decode_batch(
                 &auto_ctx, &gp, &rx, kLooks, ws_span_a, { ro_data, 2u }, ro_brep, ro_looks, kLooks);
             CHECK(st == BOBCAT_ERR_REJECTED_UNVERIFIED);
@@ -364,23 +361,19 @@ int main(int argc, char **argv) {
             for (uint32_t tc = 0u; tc < 8u; ++tc) {
                 bobcat::test_util::SplitMix64 rng(0x9E3779B97F4A7C15ULL ^ (static_cast<uint64_t>(prof) << 16u) ^ tc);
                 bobcat_golay_short_params_t gp{};
-                gp.struct_bytes = sizeof(gp);
-                gp.abi_version = BOBCAT_ABI_VERSION;
                 gp.profile = prof;
                 gp.algorithm = ((prof == BOBCAT_SHORT_POCSAG31 || prof == BOBCAT_SHORT_POCSAG32) && (tc & 1u) != 0u)
                     ? BOBCAT_SHORT_CHASE
                     : BOBCAT_SHORT_ML;
-                gp.uap = (prof == BOBCAT_SHORT_BT_HEC) ? 0x47u
-                       : ((prof == BOBCAT_SHORT_TC63 && (tc & 1u) != 0u) ? static_cast<uint32_t>(BOBCAT_TC63_IGNORE_FILLER) : 0u);
-                gp.flags = BOBCAT_SHORT_FLAG_POLARITY_INVARIANT;
-                const uint64_t eff_mask_bits = (prof == BOBCAT_SHORT_TC63 && gp.uap != 0u)
+                gp.uap = (prof == BOBCAT_SHORT_BT_HEC) ? 0x47u : 0u;
+                gp.flags = BOBCAT_SHORT_FLAG_POLARITY_INVARIANT |
+                           ((prof == BOBCAT_SHORT_TC63 && (tc & 1u) != 0u) ? static_cast<uint32_t>(BOBCAT_SHORT_FLAG_TC63_IGNORE_FILLER) : 0u);
+                const uint64_t eff_mask_bits = (prof == BOBCAT_SHORT_TC63 && (gp.flags & BOBCAT_SHORT_FLAG_TC63_IGNORE_FILLER) != 0u)
                     ? ((uint64_t{1} << 63u) - 1u)
                     : mask_bits;
-                bobcat_golay_short_set_coset_mask(
-                    &gp,
-                    (prof == BOBCAT_SHORT_M17 && tc == 0u)
+                gp.coset_mask = (prof == BOBCAT_SHORT_M17 && tc == 0u)
                         ? BOBCAT_GOLAY24_COSET_BALANCED
-                        : (rng.next() & eff_mask_bits));
+                        : (rng.next() & eff_mask_bits);
 
                 uint8_t msg[8]{};
                 if (prof == BOBCAT_SHORT_P25_NID) {
@@ -453,8 +446,8 @@ int main(int argc, char **argv) {
                 bpol.odds_bits = (n_looks > 64u) ? 1u : 4u;
                 const bobcat_rx_t rx = {
                     &bpol,
-                    { sweep.data(), sweep.size(), 16u, 0u },
-                    { ref16, 32u, 16u, 0u }
+                    { sweep.data(), sweep.size(), 16u },
+                    { ref16, 32u, 16u }
                 };
 
                 uint8_t out_sc[8]{};
@@ -553,52 +546,54 @@ int main(int argc, char **argv) {
     // -----------------------------------------------------------------------
     {
         for (uint32_t copies = 1u; copies <= 2u; ++copies) {
-            bobcat_qr_header_params_t qf{};
-            qf.struct_bytes = sizeof(qf);
-            qf.abi_version = BOBCAT_ABI_VERSION;
-            qf.profile = BOBCAT_QR_FORMAT;
+            bobcat_golay_short_params_t qf{};
+            qf.profile = BOBCAT_SHORT_QR_FORMAT;
+            qf.algorithm = BOBCAT_SHORT_ML;
             qf.copies = copies;
             const uint32_t fbits = copies * 15u;
             const size_t fbytes = (fbits + 7u) / 8u;
 
             for (uint32_t v = 0u; v < 32u; ++v) {
+                const uint8_t in_b = static_cast<uint8_t>(v << 3u);
                 uint8_t cw[5]{};
-                CHECK(bobcat_qr_header_encode(&auto_ctx, &qf, static_cast<uint8_t>(v), ws_span_a, { cw, fbytes }) == BOBCAT_OK);
+                CHECK(bobcat_golay_short_encode(&auto_ctx, &qf, { &in_b, 1u }, ws_span_a, { cw, fbytes }) == BOBCAT_OK);
                 int16_t llr[36]{};
                 bits_to_llr_i16(cw, fbits, 2200, llr);
-                const bobcat_rx_t rx = { &pol, { llr, fbits, 16u, 0u }, { ref16, 32u, 16u, 0u } };
+                const bobcat_rx_t rx = { &pol, { llr, fbits, 16u }, { ref16, 32u, 16u } };
                 uint8_t dec = 0xFFu;
-                bobcat_result_t rep{};
-                CHECK(bobcat_qr_header_decode_soft(&auto_ctx, &qf, &rx, ws_span_a, &dec, &rep) == BOBCAT_OK);
-                CHECK(dec == v && rep.verify.accepted == 1u);
+                bobcat_soft_result_t rep{};
+                CHECK(bobcat_golay_short_decode_soft(&auto_ctx, &qf, &rx, ws_span_a, { &dec, 1u }, &rep) == BOBCAT_OK);
+                CHECK(dec == in_b && rep.verify.accepted == 1u);
             }
             uint8_t bad_cw[5]{};
-            CHECK(bobcat_qr_header_encode(&auto_ctx, &qf, 32u, ws_span_a, { bad_cw, fbytes }) == BOBCAT_ERR_INVALID_ARG);
+            const uint8_t bad_fmt_pad = 0x01u;
+            CHECK(bobcat_golay_short_encode(&auto_ctx, &qf, { &bad_fmt_pad, 1u }, ws_span_a, { bad_cw, fbytes }) == BOBCAT_ERR_INVALID_ARG);
 
-            bobcat_qr_header_params_t qv = qf;
-            qv.profile = BOBCAT_QR_VERSION;
+            bobcat_golay_short_params_t qv = qf;
+            qv.profile = BOBCAT_SHORT_QR_VERSION;
             const uint32_t vbits = copies * 18u;
             const size_t vbytes = (vbits + 7u) / 8u;
             for (uint32_t v = 7u; v <= 40u; ++v) {
+                const uint8_t in_b = static_cast<uint8_t>(v << 2u);
                 uint8_t cw[5]{};
-                CHECK(bobcat_qr_header_encode(&auto_ctx, &qv, static_cast<uint8_t>(v), ws_span_a, { cw, vbytes }) == BOBCAT_OK);
+                CHECK(bobcat_golay_short_encode(&auto_ctx, &qv, { &in_b, 1u }, ws_span_a, { cw, vbytes }) == BOBCAT_OK);
                 int16_t llr[36]{};
                 bits_to_llr_i16(cw, vbits, 2200, llr);
-                const bobcat_rx_t rx = { &pol, { llr, vbits, 16u, 0u }, { ref16, 32u, 16u, 0u } };
+                const bobcat_rx_t rx = { &pol, { llr, vbits, 16u }, { ref16, 32u, 16u } };
                 uint8_t dec = 0xFFu;
-                bobcat_result_t rep{};
-                CHECK(bobcat_qr_header_decode_soft(&auto_ctx, &qv, &rx, ws_span_a, &dec, &rep) == BOBCAT_OK);
-                CHECK(dec == v && rep.verify.accepted == 1u);
+                bobcat_soft_result_t rep{};
+                CHECK(bobcat_golay_short_decode_soft(&auto_ctx, &qv, &rx, ws_span_a, { &dec, 1u }, &rep) == BOBCAT_OK);
+                CHECK(dec == in_b && rep.verify.accepted == 1u);
             }
-            CHECK(bobcat_qr_header_encode(&auto_ctx, &qv, 6u, ws_span_a, { bad_cw, vbytes }) == BOBCAT_ERR_INVALID_ARG);
-            CHECK(bobcat_qr_header_encode(&auto_ctx, &qv, 41u, ws_span_a, { bad_cw, vbytes }) == BOBCAT_ERR_INVALID_ARG);
+            const uint8_t bad_v6 = static_cast<uint8_t>(6u << 2u);
+            const uint8_t bad_v41 = static_cast<uint8_t>(41u << 2u);
+            CHECK(bobcat_golay_short_encode(&auto_ctx, &qv, { &bad_v6, 1u }, ws_span_a, { bad_cw, vbytes }) == BOBCAT_ERR_INVALID_ARG);
+            CHECK(bobcat_golay_short_encode(&auto_ctx, &qv, { &bad_v41, 1u }, ws_span_a, { bad_cw, vbytes }) == BOBCAT_ERR_INVALID_ARG);
         }
 
         bobcat_context_t exp_ctx{};
-        CHECK(bobcat_context_init(&exp_ctx, sizeof(exp_ctx), BOBCAT_ISA_AUTO, BOBCAT_EXPERIMENTAL_ADSB) == BOBCAT_OK);
+        CHECK(bobcat_context_init(&exp_ctx, BOBCAT_ISA_AUTO, BOBCAT_EXPERIMENTAL_ADSB) == BOBCAT_OK);
         bobcat_adsb_params_t ap{};
-        ap.struct_bytes = sizeof(ap);
-        ap.abi_version = BOBCAT_ABI_VERSION;
         ap.flags = BOBCAT_EXPERIMENTAL_ADSB;
         ap.known_address = BOBCAT_NO_INDEX;
         ap.burst_start = BOBCAT_NO_INDEX;
@@ -615,9 +610,9 @@ int main(int argc, char **argv) {
         bobcat_verify_policy_t apol = pol;
         apol.fa_bits = 24u;
         apol.odds_bits = 10u;
-        const bobcat_rx_t arx = { &apol, { adsb_llr, 112u, 16u, 0u }, { ref16, 16u, 16u, 0u } };
+        const bobcat_rx_t arx = { &apol, { adsb_llr, 112u, 16u }, { ref16, 16u, 16u } };
         uint8_t df17_rec[14]{};
-        bobcat_result_t arep{};
+        bobcat_soft_result_t arep{};
         CHECK(bobcat_adsb_decode(&exp_ctx, &ap, &arx, { adsb_sums, sizeof(adsb_sums) }, ws_span_a, { df17_rec, 14u }, &arep) == BOBCAT_OK);
         CHECK(std::memcmp(df17_rec, df17_out, 14u) == 0 && arep.verify.accepted == 1u);
 
@@ -626,8 +621,6 @@ int main(int argc, char **argv) {
         CHECK(bobcat_adsb_encode(&exp_ctx, &ap, { df11_in, 4u }, ws_span_a, { df11_out, 7u }) == BOBCAT_ERR_INVALID_ARG);
 
         bobcat_rfid_params_t rq{};
-        rq.struct_bytes = sizeof(rq);
-        rq.abi_version = BOBCAT_ABI_VERSION;
         rq.profile = BOBCAT_RFID_QUERY;
         const uint8_t q_in[3] = { 0x80u, 0x00u, 0x00u };
         uint8_t q_out[3]{};
@@ -637,11 +630,7 @@ int main(int argc, char **argv) {
         const uint8_t epc_in[14] = { 0x30u, 0x00u, 0x00u, 0x01u, 0x02u, 0x03u, 0x04u, 0x05u, 0x06u, 0x07u, 0x08u, 0x09u, 0x0Au, 0x0Bu };
         for (uint32_t lc : { uint32_t{BOBCAT_FM0}, uint32_t{BOBCAT_MILLER} }) {
             bobcat_rfid_params_t re{};
-            re.struct_bytes = sizeof(re);
-            re.abi_version = BOBCAT_ABI_VERSION;
             re.profile = BOBCAT_RFID_EPC;
-            re.line.struct_bytes = sizeof(re.line);
-            re.line.abi_version = BOBCAT_ABI_VERSION;
             re.line.line_code = lc;
             re.line.data_bits = 128u;
             re.line.m = (lc == BOBCAT_FM0) ? 1u : 4u;
@@ -666,9 +655,9 @@ int main(int argc, char **argv) {
             bits_to_llr_i16(coded32, 256u, 3200, rllr);
             bobcat_verify_policy_t rpol = pol;
             rpol.odds_bits = 10u;
-            const bobcat_rx_t rrx = { &rpol, { rllr, 256u, 16u, 0u }, { ref16, 16u, 16u, 0u } };
+            const bobcat_rx_t rrx = { &rpol, { rllr, 256u, 16u }, { ref16, 16u, 16u } };
             uint8_t epc_rec[14]{};
-            bobcat_result_t rrep{};
+            bobcat_soft_result_t rrep{};
             CHECK(bobcat_rfid_decode(&auto_ctx, &re, &rrx, ws_span_a, { epc_rec, 14u }, &rrep) == BOBCAT_OK);
             CHECK(std::memcmp(epc_rec, epc_in, 14u) == 0 && rrep.verify.accepted == 1u);
         }
@@ -680,7 +669,7 @@ int main(int argc, char **argv) {
     // -----------------------------------------------------------------------
     {
         bobcat_context_t exp_ctx{};
-        CHECK(bobcat_context_init(&exp_ctx, sizeof(exp_ctx), BOBCAT_ISA_AUTO, BOBCAT_EXPERIMENTAL_ADSB) == BOBCAT_OK);
+        CHECK(bobcat_context_init(&exp_ctx, BOBCAT_ISA_AUTO, BOBCAT_EXPERIMENTAL_ADSB) == BOBCAT_OK);
         // 1. P1-1: Null, unaligned, and nonzero-reserved params on adsb_encode & rfid_encode
         const uint8_t dummy11[11] = { 0x8Du, 0xABu, 0xCDu, 0xEFu, 0x58u, 0xC3u, 0x82u, 0xD6u, 0x90u, 0xC8u, 0xACu };
         uint8_t dummy14[14]{};
@@ -694,23 +683,17 @@ int main(int argc, char **argv) {
         CHECK(bobcat_rfid_encode(&auto_ctx, unaligned_rfid, { dummy11, 3u }, ws_span_a, { dummy14, 3u }) == BOBCAT_ERR_INVALID_ARG);
 
         bobcat_adsb_params_t ap_res{};
-        ap_res.struct_bytes = sizeof(ap_res);
-        ap_res.abi_version = BOBCAT_ABI_VERSION;
-        ap_res.flags = BOBCAT_EXPERIMENTAL_ADSB;
+        ap_res.flags = BOBCAT_EXPERIMENTAL_ADSB | 0x8000u;
         ap_res.known_address = BOBCAT_NO_INDEX;
         ap_res.burst_start = BOBCAT_NO_INDEX;
-        ap_res.reserved = 1u;
-        CHECK(bobcat_adsb_encode(&exp_ctx, &ap_res, { dummy11, 11u }, ws_span_a, { dummy14, 14u }) == BOBCAT_ERR_RESERVED_NONZERO);
+        CHECK(bobcat_adsb_encode(&exp_ctx, &ap_res, { dummy11, 11u }, ws_span_a, { dummy14, 14u }) == BOBCAT_ERR_INVALID_ARG);
+        ap_res.flags = BOBCAT_EXPERIMENTAL_ADSB;
 
         bobcat_rfid_params_t rp_res{};
-        rp_res.struct_bytes = sizeof(rp_res);
-        rp_res.abi_version = BOBCAT_ABI_VERSION;
-        rp_res.profile = BOBCAT_RFID_QUERY;
-        rp_res.reserved = 1u;
-        CHECK(bobcat_rfid_encode(&auto_ctx, &rp_res, { dummy11, 3u }, ws_span_a, { dummy14, 3u }) == BOBCAT_ERR_RESERVED_NONZERO);
+        rp_res.profile = 99u;
+        CHECK(bobcat_rfid_encode(&auto_ctx, &rp_res, { dummy11, 3u }, ws_span_a, { dummy14, 3u }) == BOBCAT_ERR_UNSUPPORTED_PROFILE);
 
         // 2. P1-2 & B P2-7: Full 14B DF17 & DF18 CF=0 wire KATs, DF18 CF=1 rejection, and QR wire KATs
-        ap_res.reserved = 0u;
         static const uint8_t kWantDf17[14] = {
             0x8Du, 0xABu, 0xCDu, 0xEFu, 0x58u, 0xC3u, 0x82u, 0xD6u, 0x90u, 0xC8u, 0xACu, 0x44u, 0x8Fu, 0xA7u
         };
@@ -733,37 +716,36 @@ int main(int argc, char **argv) {
         CHECK(bobcat_adsb_encode(&exp_ctx, &ap_res, { df18_cf1, 11u }, ws_span_a, { enc14, 14u }) == BOBCAT_ERR_INVALID_ARG);
         for (uint8_t b : enc14) CHECK(b == 0xEEu);
 
-        bobcat_qr_header_params_t qpf{ sizeof(qpf), BOBCAT_ABI_VERSION, BOBCAT_QR_FORMAT, 2u };
+        bobcat_golay_short_params_t qpf{ BOBCAT_SHORT_QR_FORMAT, BOBCAT_SHORT_ML, 0u, 0u, 2u, 0ULL };
+        const uint8_t qf_in0 = 0x00u;
         uint8_t qf2[4]{};
-        CHECK(bobcat_qr_header_encode(&auto_ctx, &qpf, 0u, ws_span_a, { qf2, 4u }) == BOBCAT_OK);
+        CHECK(bobcat_golay_short_encode(&auto_ctx, &qpf, { &qf_in0, 1u }, ws_span_a, { qf2, 4u }) == BOBCAT_OK);
         CHECK(qf2[0] == 0xA8u && qf2[1] == 0x25u && qf2[2] == 0x50u && qf2[3] == 0x48u);
 
-        bobcat_qr_header_params_t qpv{ sizeof(qpv), BOBCAT_ABI_VERSION, BOBCAT_QR_VERSION, 2u };
+        bobcat_golay_short_params_t qpv{ BOBCAT_SHORT_QR_VERSION, BOBCAT_SHORT_ML, 0u, 0u, 2u, 0ULL };
+        const uint8_t qv_in7 = static_cast<uint8_t>(7u << 2u);
+        const uint8_t qv_in6 = static_cast<uint8_t>(6u << 2u);
         uint8_t qv2[5]{};
-        CHECK(bobcat_qr_header_encode(&auto_ctx, &qpv, 7u, ws_span_a, { qv2, 5u }) == BOBCAT_OK);
+        CHECK(bobcat_golay_short_encode(&auto_ctx, &qpv, { &qv_in7, 1u }, ws_span_a, { qv2, 5u }) == BOBCAT_OK);
         CHECK(qv2[0] == 0x1Fu && qv2[1] == 0x25u && qv2[2] == 0x07u && qv2[3] == 0xC9u && qv2[4] == 0x40u);
         std::memset(qv2, 0xDD, sizeof(qv2));
-        CHECK(bobcat_qr_header_encode(&auto_ctx, &qpv, 6u, ws_span_a, { qv2, 5u }) == BOBCAT_ERR_INVALID_ARG);
+        CHECK(bobcat_golay_short_encode(&auto_ctx, &qpv, { &qv_in6, 1u }, ws_span_a, { qv2, 5u }) == BOBCAT_ERR_INVALID_ARG);
         for (uint8_t b : qv2) CHECK(b == 0xDDu);
 
         // 3. B P2-4: Asymmetric coset_mask = 1 independent KAT on M17 message 1 (00 18 EB -> 80 18 EB)
         bobcat_golay_short_params_t gm_kat{};
-        gm_kat.struct_bytes = sizeof(gm_kat);
-        gm_kat.abi_version = BOBCAT_ABI_VERSION;
         gm_kat.profile = BOBCAT_SHORT_M17;
         gm_kat.algorithm = BOBCAT_SHORT_ML;
         const uint8_t m17_msg1[2] = { 0x00u, 0x10u }; // 12-bit value 1 MSB-first
         uint8_t cw_unmasked[3]{}, cw_masked1[3]{};
         CHECK(bobcat_golay_short_encode(&auto_ctx, &gm_kat, { m17_msg1, 2u }, ws_span_a, { cw_unmasked, 3u }) == BOBCAT_OK);
         CHECK(cw_unmasked[0] == 0x00u && cw_unmasked[1] == 0x18u && cw_unmasked[2] == 0xEBu);
-        bobcat_golay_short_set_coset_mask(&gm_kat, 1ULL);
+        gm_kat.coset_mask = 1ULL;
         CHECK(bobcat_golay_short_encode(&auto_ctx, &gm_kat, { m17_msg1, 2u }, ws_span_a, { cw_masked1, 3u }) == BOBCAT_OK);
         CHECK(cw_masked1[0] == 0x80u && cw_masked1[1] == 0x18u && cw_masked1[2] == 0xEBu);
 
         // 4. P0-3, P0-5, P1-3: QR Version 7 exact prior (333412), Class B joint prior & runner-up margin 24576
         bobcat_golay_short_params_t g_qrv{};
-        g_qrv.struct_bytes = sizeof(g_qrv);
-        g_qrv.abi_version = BOBCAT_ABI_VERSION;
         g_qrv.profile = BOBCAT_SHORT_QR_VERSION;
         g_qrv.algorithm = BOBCAT_SHORT_ML;
         const uint8_t v7_msg = static_cast<uint8_t>(7u << 2u);
@@ -785,11 +767,11 @@ int main(int argc, char **argv) {
             pol_p03.odds_bits = 1u;
             pol_p03.looks = 1u;
             uint8_t p03_out = 0xEEu;
-            bobcat_result_t p03_rep{};
-            const bobcat_rx_t rx_p03_rej = { &pol_p03, { v7_3381, 18u, 16u, 0u }, { ref_p03_rej, 8u, 16u, 0u } };
+            bobcat_soft_result_t p03_rep{};
+            const bobcat_rx_t rx_p03_rej = { &pol_p03, { v7_3381, 18u, 16u }, { ref_p03_rej, 8u, 16u } };
             CHECK(bobcat_golay_short_decode_soft(&auto_ctx, &g_qrv, &rx_p03_rej, ws_span_a, { &p03_out, 1u }, &p03_rep) == BOBCAT_ERR_REJECTED_UNVERIFIED);
             CHECK(p03_out == 0xEEu);
-            const bobcat_rx_t rx_p03_acc = { &pol_p03, { v7_3381, 18u, 16u, 0u }, { ref_p03_acc, 8u, 16u, 0u } };
+            const bobcat_rx_t rx_p03_acc = { &pol_p03, { v7_3381, 18u, 16u }, { ref_p03_acc, 8u, 16u } };
             CHECK(bobcat_golay_short_decode_soft(&auto_ctx, &g_qrv, &rx_p03_acc, ws_span_a, { &p03_out, 1u }, &p03_rep) == BOBCAT_OK);
             CHECK(p03_out == v7_msg && p03_rep.verify.accepted == 1u);
         }
@@ -803,15 +785,15 @@ int main(int argc, char **argv) {
         pol_b_hi.fa_bits = 20u;
         pol_b_hi.odds_bits = 22u;
         pol_b_hi.looks = 1u;
-        const bobcat_rx_t rx_b_hi = { &pol_b_hi, { v7_llr, 18u, 16u, 0u }, { ref10_4096, 10u, 16u, 0u } };
+        const bobcat_rx_t rx_b_hi = { &pol_b_hi, { v7_llr, 18u, 16u }, { ref10_4096, 10u, 16u } };
         uint8_t v7_out = 0xEEu;
-        bobcat_result_t v7_srep{};
+        bobcat_soft_result_t v7_srep{};
         CHECK(bobcat_golay_short_decode_soft(&auto_ctx, &g_qrv, &rx_b_hi, ws_span_a, { &v7_out, 1u }, &v7_srep) == BOBCAT_ERR_REJECTED_UNVERIFIED);
         CHECK(v7_out == 0xEEu);
 
         bobcat_verify_policy_t pol_b_ok = pol_b_hi;
         pol_b_ok.odds_bits = 21u;
-        const bobcat_rx_t rx_b_ok = { &pol_b_ok, { v7_llr, 18u, 16u, 0u }, { ref10_4096, 10u, 16u, 0u } };
+        const bobcat_rx_t rx_b_ok = { &pol_b_ok, { v7_llr, 18u, 16u }, { ref10_4096, 10u, 16u } };
         CHECK(bobcat_golay_short_decode_soft(&auto_ctx, &g_qrv, &rx_b_ok, ws_span_a, { &v7_out, 1u }, &v7_srep) == BOBCAT_OK);
         CHECK(v7_out == v7_msg && v7_srep.verify.accepted == 1u);
         CHECK(v7_srep.best_metric == 0 && v7_srep.second_metric == 24576);
@@ -825,8 +807,6 @@ int main(int argc, char **argv) {
         // 5. P0-4: 2-look tied QR Format 0 vs QR Format 1 MUST reject (log_post_ratio <= 0),
         //    and looks > 1 with BOBCAT_TAIL_CELL MUST fail closed with BOBCAT_ERR_CALIBRATION
         bobcat_golay_short_params_t g_qrf{};
-        g_qrf.struct_bytes = sizeof(g_qrf);
-        g_qrf.abi_version = BOBCAT_ABI_VERSION;
         g_qrf.profile = BOBCAT_SHORT_QR_FORMAT;
         g_qrf.algorithm = BOBCAT_SHORT_ML;
         const uint8_t f0_msg = 0x00u, f1_msg = static_cast<uint8_t>(1u << 3u);
@@ -841,7 +821,7 @@ int main(int argc, char **argv) {
         bobcat_verify_policy_t pol_tie = pol;
         pol_tie.fa_bits = 20u;
         pol_tie.odds_bits = 0u;
-        const bobcat_rx_t rx_tie = { &pol_tie, { tied_qrf, 30u, 16u, 0u }, { ref16, 32u, 16u, 0u } };
+        const bobcat_rx_t rx_tie = { &pol_tie, { tied_qrf, 30u, 16u }, { ref16, 32u, 16u } };
         uint8_t tie_out = 0xCCu;
         bobcat_short_batch_result_t tie_rep{};
         CHECK(bobcat_short_decode_batch(&auto_ctx, &g_qrf, &rx_tie, 2u, ws_span_a, { &tie_out, 1u }, &tie_rep, nullptr, 0u) == BOBCAT_ERR_REJECTED_UNVERIFIED);
@@ -851,8 +831,7 @@ int main(int argc, char **argv) {
         pol_cell_multi.tail_mode = BOBCAT_TAIL_CELL;
         pol_cell_multi.calibration_id = 0x177de961u;
         pol_cell_multi.es_n0_q20 = 3166648u;
-        pol_cell_multi.sigma2_q20 = 173688u;
-        const bobcat_rx_t rx_cell_multi = { &pol_cell_multi, { tied_qrf, 30u, 16u, 0u }, { ref16, 32u, 16u, 0u } };
+        const bobcat_rx_t rx_cell_multi = { &pol_cell_multi, { tied_qrf, 30u, 16u }, { ref16, 32u, 16u } };
         CHECK(bobcat_short_decode_batch(&auto_ctx, &g_qrf, &rx_cell_multi, 2u, ws_span_a, { &tie_out, 1u }, &tie_rep, nullptr, 0u) == BOBCAT_ERR_CALIBRATION);
 
         // 6. A2 P2-1: Constrained ANTIPODAL_HALF_SPACE ML recovery under 7 erasures (QR Format m5=8, M17, POCSAG32 ML & CHASE)
@@ -868,16 +847,14 @@ int main(int argc, char **argv) {
         bobcat_verify_policy_t pol_hs = pol;
         pol_hs.fa_bits = 20u;
         pol_hs.odds_bits = 2u;
-        const bobcat_rx_t rx_hs = { &pol_hs, { f8_llr, 15u, 16u, 0u }, { ref16, 32u, 16u, 0u } };
+        const bobcat_rx_t rx_hs = { &pol_hs, { f8_llr, 15u, 16u }, { ref16, 32u, 16u } };
         uint8_t hs_out = 0xEEu;
-        bobcat_result_t hs_rep{};
+        bobcat_soft_result_t hs_rep{};
         CHECK(bobcat_golay_short_decode_soft(&auto_ctx, &g_qrf, &rx_hs, ws_span_a, { &hs_out, 1u }, &hs_rep) == BOBCAT_OK);
         CHECK(hs_out == f8_msg && hs_rep.verify.accepted == 1u);
 
         for (uint32_t alg : { uint32_t{BOBCAT_SHORT_ML}, uint32_t{BOBCAT_SHORT_CHASE} }) {
             bobcat_golay_short_params_t g_p32{};
-            g_p32.struct_bytes = sizeof(g_p32);
-            g_p32.abi_version = BOBCAT_ABI_VERSION;
             g_p32.profile = BOBCAT_SHORT_POCSAG32;
             g_p32.algorithm = alg;
             g_p32.flags = BOBCAT_SHORT_FLAG_ANTIPODAL_HALF_SPACE;
@@ -887,9 +864,9 @@ int main(int argc, char **argv) {
             int16_t p32_llr[32]{};
             bits_to_llr_i16(p32_cw, 32u, 4096, p32_llr);
             p32_llr[0] = -400; // wrong sign on bit 0 (MSB), pushing unconstrained tie/flip toward MSB==1
-            const bobcat_rx_t rx_p32 = { &pol_hs, { p32_llr, 32u, 16u, 0u }, { ref16, 32u, 16u, 0u } };
+            const bobcat_rx_t rx_p32 = { &pol_hs, { p32_llr, 32u, 16u }, { ref16, 32u, 16u } };
             uint8_t p32_out[3]{};
-            bobcat_result_t p32_rep{};
+            bobcat_soft_result_t p32_rep{};
             CHECK(bobcat_golay_short_decode_soft(&auto_ctx, &g_p32, &rx_p32, ws_span_a, { p32_out, 3u }, &p32_rep) == BOBCAT_OK);
             CHECK(std::memcmp(p32_out, p32_msg, 3u) == 0 && p32_rep.verify.accepted == 1u);
         }
@@ -899,8 +876,6 @@ int main(int argc, char **argv) {
         {
             static constexpr size_t kBigLooks = 32768u;
             bobcat_golay_short_params_t gp_big{};
-            gp_big.struct_bytes = sizeof(gp_big);
-            gp_big.abi_version = BOBCAT_ABI_VERSION;
             gp_big.profile = BOBCAT_SHORT_M17;
             gp_big.algorithm = BOBCAT_SHORT_ML;
             const uint8_t big_msg[2] = { 0x03u, 0x70u };
@@ -917,7 +892,7 @@ int main(int argc, char **argv) {
             pol_big.odds_bits = 4u;
             int8_t ref64_big[64];
             std::memset(ref64_big, 96, sizeof(ref64_big));
-            const bobcat_rx_t rx_big = { &pol_big, { big_sweep.data(), big_sweep.size(), 8u, 0u }, { ref64_big, 64u, 8u, 0u } };
+            const bobcat_rx_t rx_big = { &pol_big, { big_sweep.data(), big_sweep.size(), 8u }, { ref64_big, 64u, 8u } };
             uint8_t big_out[2]{};
             bobcat_short_batch_result_t big_rep{};
             std::vector<bobcat_short_look_t> big_looks(kBigLooks);
@@ -937,7 +912,7 @@ int main(int argc, char **argv) {
                     CHECK(mprotect(ro_mem, map_len, PROT_READ) == 0);
                     bobcat_verify_policy_t pol_imp = pol_big;
                     pol_imp.fa_bits = 60u; // impossible NP threshold -> guaranteed rejection
-                    const bobcat_rx_t rx_imp = { &pol_imp, { big_sweep.data(), 10u * 24u, 8u, 0u }, { ref64_big, 64u, 8u, 0u } };
+                    const bobcat_rx_t rx_imp = { &pol_imp, { big_sweep.data(), 10u * 24u, 8u }, { ref64_big, 64u, 8u } };
                     uint8_t ro_sink[2] = { 0xEEu, 0xEEu };
                     bobcat_short_batch_result_t ro_rep{};
                     CHECK(bobcat_short_decode_batch(
@@ -956,8 +931,6 @@ int main(int argc, char **argv) {
         //    (b) Non-power-of-two looks=32 -> J=5 accepts vs looks=33 -> J=6 rejects at F=20 on ~25.9988-bit evidence!
         {
             bobcat_golay_short_params_t gp_bf{};
-            gp_bf.struct_bytes = sizeof(gp_bf);
-            gp_bf.abi_version = BOBCAT_ABI_VERSION;
             gp_bf.profile = BOBCAT_SHORT_M17;
             gp_bf.algorithm = BOBCAT_SHORT_ML;
             gp_bf.flags = BOBCAT_SHORT_FLAG_POLARITY_INVARIANT;
@@ -974,7 +947,7 @@ int main(int argc, char **argv) {
             bobcat_verify_policy_t pol_bf_ok = pol;
             pol_bf_ok.fa_bits = 20u; // 20 + ceil(log2(128)) = 27 <= 27.9988 bits -> ACCEPTED
             pol_bf_ok.odds_bits = 6u;
-            const bobcat_rx_t rx_bf_ok = { &pol_bf_ok, { bf_sweep.data(), bf_sweep.size(), 16u, 0u }, { bf_ref, 16u, 16u, 0u } };
+            const bobcat_rx_t rx_bf_ok = { &pol_bf_ok, { bf_sweep.data(), bf_sweep.size(), 16u }, { bf_ref, 16u, 16u } };
             uint8_t bf_out[2]{};
             bobcat_short_batch_result_t bf_rep{};
             CHECK(bobcat_short_decode_batch(&auto_ctx, &gp_bf, &rx_bf_ok, 64u, ws_span_a, { bf_out, 2u }, &bf_rep, nullptr, 0u) == BOBCAT_OK);
@@ -983,7 +956,7 @@ int main(int argc, char **argv) {
             for (uint32_t rej_fa : { 21u, 22u }) {
                 bobcat_verify_policy_t pol_bf_rej = pol_bf_ok;
                 pol_bf_rej.fa_bits = rej_fa; // 21 + 7 = 28 > 27.9988 bits -> REJECTED (catches 1-bit undercharge J=6!)
-                const bobcat_rx_t rx_bf_rej = { &pol_bf_rej, { bf_sweep.data(), bf_sweep.size(), 16u, 0u }, { bf_ref, 16u, 16u, 0u } };
+                const bobcat_rx_t rx_bf_rej = { &pol_bf_rej, { bf_sweep.data(), bf_sweep.size(), 16u }, { bf_ref, 16u, 16u } };
                 std::memset(bf_out, 0xEE, sizeof(bf_out));
                 CHECK(bobcat_short_decode_batch(&auto_ctx, &gp_bf, &rx_bf_rej, 64u, ws_span_a, { bf_out, 2u }, &bf_rep, nullptr, 0u) == BOBCAT_ERR_REJECTED_UNVERIFIED);
                 CHECK(bf_out[0] == 0xEEu && bf_out[1] == 0xEEu);
@@ -998,11 +971,11 @@ int main(int argc, char **argv) {
             pol_np2.fa_bits = 20u;
             pol_np2.odds_bits = 4u;
             pol_np2.looks = 1u;
-            const bobcat_rx_t rx_np32 = { &pol_np2, { np2_sweep.data(), 32u * 24u, 16u, 0u }, { bf_ref, 14u, 16u, 0u } };
+            const bobcat_rx_t rx_np32 = { &pol_np2, { np2_sweep.data(), 32u * 24u, 16u }, { bf_ref, 14u, 16u } };
             CHECK(bobcat_short_decode_batch(&auto_ctx, &gp_np2, &rx_np32, 32u, ws_span_a, { bf_out, 2u }, &bf_rep, nullptr, 0u) == BOBCAT_OK);
             CHECK(bf_rep.verify.accepted == 1u && bf_rep.effective_looks == 32u && bf_rep.hypothesis_index == 7u);
 
-            const bobcat_rx_t rx_np33 = { &pol_np2, { np2_sweep.data(), 33u * 24u, 16u, 0u }, { bf_ref, 14u, 16u, 0u } };
+            const bobcat_rx_t rx_np33 = { &pol_np2, { np2_sweep.data(), 33u * 24u, 16u }, { bf_ref, 14u, 16u } };
             std::memset(bf_out, 0xDD, sizeof(bf_out));
             CHECK(bobcat_short_decode_batch(&auto_ctx, &gp_np2, &rx_np33, 33u, ws_span_a, { bf_out, 2u }, &bf_rep, nullptr, 0u) == BOBCAT_ERR_REJECTED_UNVERIFIED);
             CHECK(bf_out[0] == 0xDDu && bf_out[1] == 0xDDu);
@@ -1019,8 +992,6 @@ int main(int argc, char **argv) {
                 }
             };
             bobcat_golay_short_params_t gp_ord{};
-            gp_ord.struct_bytes = sizeof(gp_ord);
-            gp_ord.abi_version = BOBCAT_ABI_VERSION;
             gp_ord.profile = BOBCAT_SHORT_QR_FORMAT;
             gp_ord.algorithm = BOBCAT_SHORT_ML;
             int16_t ref32_4096[32];
@@ -1044,8 +1015,8 @@ int main(int argc, char **argv) {
                 }
                 const bobcat_rx_t rx_ord = {
                     &pol_ord,
-                    { ord_sweep.data(), ord_sweep.size(), 16u, 0u },
-                    { ref32_4096, 32u, 16u, 0u }
+                    { ord_sweep.data(), ord_sweep.size(), 16u },
+                    { ref32_4096, 32u, 16u }
                 };
                 uint8_t ord_out = 0xEEu;
                 bobcat_short_batch_result_t ord_rep{};
@@ -1194,7 +1165,7 @@ int main(int argc, char **argv) {
         CHECK(trials_per_cell >= 1000ULL);
 
         bobcat_verify_policy_t h0_pol{};
-        CHECK(bobcat_verify_policy_init(&h0_pol, sizeof(h0_pol)) == BOBCAT_OK);
+        CHECK(bobcat_verify_policy_init(&h0_pol) == BOBCAT_OK);
         h0_pol.fa_bits = 24u;
         h0_pol.odds_bits = 6u;
         h0_pol.looks = 1u;
@@ -1287,12 +1258,10 @@ int main(int argc, char **argv) {
                 bobcat::test_util::b1_trial_seed("m1_opt_batch_h0", cell.name, 24, "release", 0ULL);
 
             bobcat_golay_short_params_t gp{};
-            gp.struct_bytes = sizeof(gp);
-            gp.abi_version = BOBCAT_ABI_VERSION;
             gp.profile = BOBCAT_SHORT_M17;
             gp.algorithm = BOBCAT_SHORT_ML;
             gp.flags = cell.flags;
-            bobcat_golay_short_set_coset_mask(&gp, cell.coset_mask);
+            gp.coset_mask = cell.coset_mask;
 
             std::atomic<uint64_t> false_accepts{0ULL};
             std::atomic<uint64_t> bad_statuses{0ULL};
@@ -1329,8 +1298,8 @@ int main(int argc, char **argv) {
 
                         const bobcat_rx_t rx = {
                             &h0_pol,
-                            { data_q3.data(), data_q3.size(), 8u, 0u },
-                            { ref_q3, 128u, 8u, 0u }
+                            { data_q3.data(), data_q3.size(), 8u },
+                            { ref_q3, 128u, 8u }
                         };
                         const bobcat_status_t st = bobcat_short_decode_batch(
                             &auto_ctx, &gp, &rx, cell.looks, tws_span,
@@ -1396,12 +1365,10 @@ int main(int argc, char **argv) {
         }
         #endif
         bobcat_golay_short_params_t gp{};
-        gp.struct_bytes = sizeof(gp);
-        gp.abi_version = BOBCAT_ABI_VERSION;
         gp.profile = BOBCAT_SHORT_M17;
         gp.algorithm = BOBCAT_SHORT_ML;
         gp.flags = BOBCAT_SHORT_FLAG_POLARITY_INVARIANT | BOBCAT_SHORT_FLAG_ANTIPODAL_HALF_SPACE;
-        bobcat_golay_short_set_coset_mask(&gp, BOBCAT_GOLAY24_COSET_BALANCED);
+        gp.coset_mask = BOBCAT_GOLAY24_COSET_BALANCED;
 
         const uint8_t msg[2] = { 0x17u, 0xF0u };
         uint8_t cw[3]{};
@@ -1423,7 +1390,7 @@ int main(int argc, char **argv) {
             bobcat_verify_policy_t bpol = pol;
             bpol.fa_bits = 24u;
             bpol.odds_bits = 8u;
-            const bobcat_rx_t rx = { &bpol, { sweep.data(), sweep.size(), 8u, 0u }, { ref8, 32u, 8u, 0u } };
+            const bobcat_rx_t rx = { &bpol, { sweep.data(), sweep.size(), 8u }, { ref8, 32u, 8u } };
             uint8_t out[2]{};
             bobcat_short_batch_result_t brep{};
             for (int w = 0; w < 200; ++w) {
