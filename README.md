@@ -117,7 +117,7 @@ done:
 
 - **[BENCHMARKS.md](BENCHMARKS.md)** — `9980X` latency, AWGN coding gains, $`H_0`$ null-noise verification, `SIMD` scaling, and `10`-library OSS shootout.
 - **[math.md](math.md)**, **[math_details.md](math_details.md)**, **[code_math.md](code_math.md)** & **[proofs/](proofs/bobcat_bounds/README.md)** — `5`-minute overview, [`docs/math/`](docs/math/01-verification-and-vtc.md) chapters, `ARMv8.0-A` notes, and Lean 4 formal proofs.
-- **[Whitepaper / Defensive Prior Art](docs/papers/04_cleanroom_wireless_radio_fec.pdf)** ([Markdown](docs/papers/04_cleanroom_wireless_radio_fec.md), [LaTeX](docs/papers/04_cleanroom_wireless_radio_fec.tex)) — `42`-page clean-room wireless & optical short-block FEC technical whitepaper and open defensive publication (`INV-B1..B6`).
+- **[Whitepaper / Defensive Prior Art](docs/papers/04_cleanroom_wireless_radio_fec.pdf)** ([Zenodo DOI 10.5281/zenodo.25472467](https://doi.org/10.5281/zenodo.25472467), [Markdown](docs/papers/04_cleanroom_wireless_radio_fec.md), [LaTeX](docs/papers/04_cleanroom_wireless_radio_fec.tex)) — `42`-page clean-room wireless & optical short-block FEC technical whitepaper and open defensive publication (`INV-B1..B6`).
 - **[bindings/](bindings/)** — Zero-allocation **[Rust](bindings/rust/README.md)** (`bobcat` / `bobcat-sys`), **[Go](bindings/go/README.md)** (`cgo`), and **[Python](bindings/python/README.md)** (`bobcat-fec`) bindings.
 
 ## Credits, Prior Art & References
