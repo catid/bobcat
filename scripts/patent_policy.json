@@ -3,7 +3,7 @@
     "polarity",
     "polarities"
   ],
-  "entries_sha256": "4e08449488ab7ee6603be5e4c227379b083320a736827bb171d01255c7fff427",
+  "entries_sha256": "3c646c406bc91ba58b305032ccfe9f8c42dbf6edd611d7078a04831ece9d8a55",
   "pinned_mentions": [
     {
       "byte_length": 5,
@@ -1867,10 +1867,10 @@
     },
     {
       "byte_length": 5,
-      "col_byte": 782,
+      "col_byte": 854,
       "family": "CHANNEL_SPLIT",
       "line": 31,
-      "line_sha256": "0445db48c05cdfcbb36435bfe5b261d30666caf0c123f2ce4be9828ea0f71cb7",
+      "line_sha256": "04944a08dde2018b532379f2d021e3ffabc7ed88272ad3b83154da205d9ed3bc",
       "matched_text": "polar",
       "path": "docs/papers/04_cleanroom_wireless_radio_fec.md",
       "rationale": "Historical patent-encumbrance prior-art reference in published defensive whitepaper"
@@ -1879,7 +1879,7 @@
       "byte_length": 7,
       "col_byte": 72,
       "family": "SEP_EXCLUDED",
-      "line": 1625,
+      "line": 1627,
       "line_sha256": "978bd42a849f1909806436ab09e4a5e2c83c4c9bc0735fb8c12b548e4f55473a",
       "matched_text": "RaptorQ",
       "path": "docs/papers/04_cleanroom_wireless_radio_fec.md",
@@ -1889,7 +1889,7 @@
       "byte_length": 7,
       "col_byte": 32,
       "family": "SEP_EXCLUDED",
-      "line": 1626,
+      "line": 1628,
       "line_sha256": "c7ed9bd522bd98a4b03665784d1bf6c2d90a5a6adee0c06c2e9ac2e93fc788d5",
       "matched_text": "RaptorQ",
       "path": "docs/papers/04_cleanroom_wireless_radio_fec.md",
@@ -1899,71 +1899,91 @@
       "byte_length": 7,
       "col_byte": 151,
       "family": "SEP_EXCLUDED",
-      "line": 1626,
+      "line": 1628,
       "line_sha256": "c7ed9bd522bd98a4b03665784d1bf6c2d90a5a6adee0c06c2e9ac2e93fc788d5",
       "matched_text": "raptorq",
       "path": "docs/papers/04_cleanroom_wireless_radio_fec.md",
       "rationale": "Historical patent-encumbrance prior-art reference in published defensive whitepaper"
     },
     {
-      "path": "docs/papers/04_cleanroom_wireless_radio_fec.tex",
-      "line": 182,
+      "byte_length": 7,
+      "col_byte": 166,
+      "family": "SEP_EXCLUDED",
+      "line": 1629,
+      "line_sha256": "661b2fe105ce582c23891f30d9cec2f1ef25a4a7fe6d33b6cdd20b32ecdf9d6f",
+      "matched_text": "RaptorQ",
+      "path": "docs/papers/04_cleanroom_wireless_radio_fec.md",
+      "rationale": "Historical patent-encumbrance prior-art reference in published defensive whitepaper"
+    },
+    {
+      "byte_length": 7,
       "col_byte": 60,
-      "byte_length": 7,
       "family": "SEP_EXCLUDED",
-      "matched_text": "RaptorQ",
+      "line": 186,
       "line_sha256": "15f12b360018a703771db5449401f80b31f2930f205b7301981e8c2a9dc44036",
-      "reason": "Historical prior-art discussion or math label in defensive whitepaper (docs/papers/)"
+      "matched_text": "RaptorQ",
+      "path": "docs/papers/04_cleanroom_wireless_radio_fec.tex",
+      "rationale": "Historical patent-encumbrance prior-art reference in published defensive whitepaper"
     },
     {
-      "path": "docs/papers/04_cleanroom_wireless_radio_fec.tex",
-      "line": 204,
-      "col_byte": 52,
       "byte_length": 5,
+      "col_byte": 52,
       "family": "CHANNEL_SPLIT",
-      "matched_text": "polar",
+      "line": 208,
       "line_sha256": "d1e966451311923b0e4e2a52ffc844f9969a8b499ec430abf380ae38f5bb6b5b",
-      "reason": "Historical prior-art discussion or math label in defensive whitepaper (docs/papers/)"
+      "matched_text": "polar",
+      "path": "docs/papers/04_cleanroom_wireless_radio_fec.tex",
+      "rationale": "Historical patent-encumbrance prior-art reference in published defensive whitepaper"
     },
     {
-      "path": "docs/papers/04_cleanroom_wireless_radio_fec.tex",
-      "line": 2615,
-      "col_byte": 11,
       "byte_length": 13,
+      "col_byte": 11,
       "family": "CHANNEL_SPLIT",
-      "matched_text": "crosspolarity",
+      "line": 2635,
       "line_sha256": "e3888c0647a07503513e41134e100b505809937d91de8ab330b63535c464b2dd",
-      "reason": "Historical prior-art discussion or math label in defensive whitepaper (docs/papers/)"
+      "matched_text": "crosspolarity",
+      "path": "docs/papers/04_cleanroom_wireless_radio_fec.tex",
+      "rationale": "Ordinary signal-polarity compound label in published defensive whitepaper"
     },
     {
-      "path": "docs/papers/04_cleanroom_wireless_radio_fec.tex",
-      "line": 3780,
+      "byte_length": 7,
       "col_byte": 47,
-      "byte_length": 7,
       "family": "SEP_EXCLUDED",
-      "matched_text": "RaptorQ",
+      "line": 3798,
       "line_sha256": "d70e7eb3565c8fef3cc8a1137f51da64bd2a19bfd3ddce2ff76d43de30e7731b",
-      "reason": "Historical prior-art discussion or math label in defensive whitepaper (docs/papers/)"
-    },
-    {
-      "path": "docs/papers/04_cleanroom_wireless_radio_fec.tex",
-      "line": 3785,
-      "col_byte": 70,
-      "byte_length": 7,
-      "family": "SEP_EXCLUDED",
-      "matched_text": "raptorq",
-      "line_sha256": "fc9cc7585046f170e3c60cf3abc90ad1f5d5f8b6edd14475d16dfa9d47a5add6",
-      "reason": "Historical prior-art discussion or math label in defensive whitepaper (docs/papers/)"
-    },
-    {
-      "path": "docs/papers/04_cleanroom_wireless_radio_fec.tex",
-      "line": 3785,
-      "col_byte": 138,
-      "byte_length": 7,
-      "family": "SEP_EXCLUDED",
       "matched_text": "RaptorQ",
+      "path": "docs/papers/04_cleanroom_wireless_radio_fec.tex",
+      "rationale": "Historical patent-encumbrance prior-art reference in published defensive whitepaper"
+    },
+    {
+      "byte_length": 7,
+      "col_byte": 70,
+      "family": "SEP_EXCLUDED",
+      "line": 3803,
       "line_sha256": "fc9cc7585046f170e3c60cf3abc90ad1f5d5f8b6edd14475d16dfa9d47a5add6",
-      "reason": "Historical prior-art discussion or math label in defensive whitepaper (docs/papers/)"
+      "matched_text": "raptorq",
+      "path": "docs/papers/04_cleanroom_wireless_radio_fec.tex",
+      "rationale": "Historical patent-encumbrance prior-art reference in published defensive whitepaper"
+    },
+    {
+      "byte_length": 7,
+      "col_byte": 138,
+      "family": "SEP_EXCLUDED",
+      "line": 3803,
+      "line_sha256": "fc9cc7585046f170e3c60cf3abc90ad1f5d5f8b6edd14475d16dfa9d47a5add6",
+      "matched_text": "RaptorQ",
+      "path": "docs/papers/04_cleanroom_wireless_radio_fec.tex",
+      "rationale": "Historical patent-encumbrance prior-art reference in published defensive whitepaper"
+    },
+    {
+      "byte_length": 7,
+      "col_byte": 41,
+      "family": "SEP_EXCLUDED",
+      "line": 3809,
+      "line_sha256": "779a0a1d9a40391b16aef9a7fecda1caf2f8ddef1dc4de73e7ad8044ad57e435",
+      "matched_text": "RaptorQ",
+      "path": "docs/papers/04_cleanroom_wireless_radio_fec.tex",
+      "rationale": "Historical patent-encumbrance prior-art reference in published defensive whitepaper"
     }
   ],
   "version": 1

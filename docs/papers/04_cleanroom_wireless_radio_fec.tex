@@ -27,6 +27,7 @@
 \urlstyle{same}
 \DeclareRobustCommand{\_}{\ifmmode_\else\textunderscore\allowbreak\fi}
 \pdfstringdefDisableCommands{\def\_{_}}
+\sloppy
 \setlist{nosep,leftmargin=*}
 \setlength{\parindent}{1.2em}
 \setlength{\parskip}{2pt}
@@ -76,8 +77,7 @@ Calibration, and Tie-Safe Vectorized Wireless Radio FEC}
 \begin{center}
 \small
 PurrFEC Open Technical Whitepaper Portfolio --- Paper 4 of 4\\
-Bobcat implementation and formal specification ---
-revision \code{2f1083bd}
+Open Defensive Technical Disclosure \quad $\bullet$ \quad Certified Snapshot \code{2f1083bd}
 \end{center}
 
 \noindent\textbf{Open Defensive Disclosure Notice.}
@@ -114,9 +114,10 @@ polarity-invariant multi-hypothesis short-block batch decoding, a
 21-level carry-save competing-look partition tree, zero-float
 glare-masked integer LLR stacking, and clean-room protocol encoders
 for QR headers, Mode~S extended squitters, and UHF RFID Gen-2
-\code{QUERY}/\code{EPC} frames. The reference implementation exposes a
-56-function C99 interface and includes 64 closed public Lean~4 theorems
-in nine mathematical modules. Certified paired simulations across 19
+\code{QUERY}/\code{EPC} frames. The open-source Bobcat C/C++ library
+(\url{https://github.com/catid/bobcat}) implements all six techniques
+behind a 56-function C99 interface and includes 64 closed public Lean~4
+theorems in nine mathematical modules. Certified paired simulations across 19
 verified public-API decoder comparisons (plus one ungated inner-kernel
 search comparison) show reductions of $0.25$ to $5.16$~dB in the
 signal-to-noise ratio required at a frame error rate of $10^{-2}$.
@@ -158,15 +159,18 @@ conventions, retain meaningful reliability information through
 quantization, and distinguish an unsuccessful decode from a successful
 delivery.
 
-The Bobcat component of the PurrFEC family addresses these requirements
-through a shared representation of evidence, specialized proposal
-engines, explicit verification policies, and staged output. The
-reference snapshot is the BSD-3-Clause implementation, benchmark, and
-documentation revision
+The six constructions disclosed below address these requirements through
+a shared integer representation of soft evidence, specialized proposal
+engines, explicit Neyman--Pearson and Bayesian verification policies,
+and transactional staged output. All six techniques are implemented in
+the open-source Bobcat C/C++ wireless forward error-correction library
+(\url{https://github.com/catid/bobcat}, part of the PurrFEC open-source
+coding suite). The certified reference snapshot is the BSD-3-Clause
+implementation, benchmark, and documentation revision
 \code{2f1083bd56f318a52abae69bbcdb01cc23353da1} (parent
-\code{2a91d83411cc3984c82f558ac2cdcbfb1587d979})
-\cite{bobcat}. Its mathematical specification and proof ledger are
-part of the disclosure \cite{bobcatmath,bobcatproofs}.
+\code{2a91d83411cc3984c82f558ac2cdcbfb1587d979}) \cite{bobcat}, whose
+mathematical specification and formal proof ledger accompany this
+disclosure \cite{bobcatmath,bobcatproofs}.
 
 \subsection{Historical Context -- Patent Encumbrances in Error-Correction Coding}
 \label{sec:history}
@@ -189,16 +193,16 @@ systems, browsers, WebRTC, Linux distributions, or independent
 open-source implementations.
 
 The SIMD Reed--Solomon history illustrates the importance of preserving
-implementation evidence. Intel's parallel table-lookup application
-US20040054879A1, filed July~1, 2003, claiming priority from October~29,
-2001, was published March~18, 2004, and granted June~15, 2010 as
-US7739319B2 \cite{intelApplication,intelPatent}. Jeff Reid reports
-SSSE3 \code{PSHUFB} Reed--Solomon engineering work on Core~2 Duo
-hardware in 2006, including \code{enc16.asm} and a tape-development
-lineage extending to the 1987 QIC-40 \code{TECC.ASM} work
-\cite{reid,reidPublic}. StreamScale filed application 13/341,833 on
+published algorithmic and implementation prior art. Intel's parallel
+table-lookup application US20040054879A1, filed July~1, 2003, claiming
+priority from October~29, 2001, was published March~18, 2004, and
+granted June~15, 2010 as US7739319B2 \cite{intelApplication,intelPatent}.
+In February~2013, Plank, Greenan, and Miller published split-nibble
+SIMD \code{PSHUFB} Galois-field multiplication techniques at USENIX
+FAST alongside the open-source GF-Complete library \cite{plankFast13}
+(subsequently adopted in Jerasure~2.0 in January~2014). StreamScale filed application 13/341,833 on
 December~30, 2011 and obtained US8683296B2 on March~25, 2014
-\cite{streamPatent}. Subsequent assertions involved Jerasure and
+\cite{streamPatent}. Subsequent patent assertions involved Jerasure and
 GF-Complete and commercial litigation including
 \emph{StreamScale, Inc. v. Cloudera, Inc.}
 \cite{plank,streamCase}. Contemporary 3GPP LDPC and polar coding
@@ -207,6 +211,22 @@ present additional licensing questions \cite{nr,etsiIPR}. These
 histories motivate detailed public documentation of clean-room radio
 basebands, reproducible HF/VHF and BLE implementations, prospective
 LoRa-class integrations, and formally specified decoding pipelines.
+
+In response to this patent history, the author hereby releases all new
+methods, algorithms, wire formats, and mathematical constructions
+originated in this paper into the public domain as open defensive prior
+art. The author seeks no patent rights over any disclosed method, so
+that engineers, researchers, standards bodies, and independent projects
+may implement, adapt, and extend these techniques freely without
+royalties or patent-licensing barriers imposed by the author. The
+accompanying reference C/C++ source code and machine-checked Lean~4
+formalizations are distributed under the permissive BSD-3-Clause
+license,
+and this manuscript text under Creative Commons Attribution 4.0
+International (CC~BY~4.0); as noted in the opening disclosure notice,
+defensive prior-art publication establishes public technical disclosure
+and does not constitute a legal opinion or warranty regarding
+third-party patents or freedom to operate.
 
 \section{Unified Clean-Room Wireless FEC Architecture and Innovation Index}
 \label{sec:architecture}
@@ -2392,7 +2412,7 @@ multiples of four and that orthogonality to the code is equivalent
 to membership.
 
 \code{turyn\_partition\_bijective} proves the coordinate
-correspondence and independent complement construction.
+bijection and independent complement construction.
 \code{turyn\_ml\_optimal} proves \eqref{eq:turynml}, attainment
 of the minimum, and the equivalence between optimality and the
 maximum quotient score with appropriate complement signs.
@@ -3674,11 +3694,9 @@ work of Franke, Somerville and Taylor \cite{ft8}. FreeDV and Codec2
 context is attributed to David Rowe and the respective contributors
 \cite{freedv}. POCSAG and Mode~S applications should be interpreted
 with the relevant paging and surveillance specifications
-\cite{pocsag,do260b}. The historical observations supplied by Jeff
-Reid are identified separately as correspondence and a December~2025
-public retrospective account \cite{reid,reidPublic}. Neither private
-correspondence nor a later public retrospective by itself establishes
-an earlier public-disclosure date for a particular item.
+\cite{pocsag,do260b}. The SIMD table-lookup literature and subsequent
+erasure-coding patent and litigation records are cited strictly from
+published sources \cite{intelApplication,intelPatent,plankFast13,streamPatent,plank,streamCase}.
 
 The permanent innovation identifiers organize the disclosed
 combinations, their derivations, and the parameterized embodiments.
@@ -3788,7 +3806,7 @@ corporate announcement, October 2010.
 \bibitem{raptorIPR}
 Internet Engineering Task Force,
 \href{https://datatracker.ietf.org/ipr/2554/}{Intellectual property rights disclosure 2554},
-Qualcomm disclosure concerning Raptor-family specifications and
+Qualcomm disclosure concerning RFC~6330 (RaptorQ) and
 the stated licensing conditions.
 
 \bibitem{intelApplication}
@@ -3806,19 +3824,12 @@ instructions,''
 \href{https://patents.google.com/patent/US7739319B2/en}{US7739319B2},
 granted June~15, 2010.
 
-\bibitem{reid}
-J.~Reid,
-correspondence with Christopher A. Taylor concerning
-\code{enc16.asm}, SSSE3 Reed--Solomon coding, QIC-40
-\code{TECC.ASM}, and tape-drive development tooling.
-Contact
-\href{mailto:jeffareid@jeffareid.net}{\texttt{jeffareid@jeffareid.net}}.
-Private engineering account supplied for historical attribution.
-
-\bibitem{reidPublic}
-\code{rcgldr},
-\href{https://stackoverflow.com/a/79854043}{Answer discussing SIMD register use and a reported 2006 Reed--Solomon encoder implementation},
-Stack Overflow, December~23, 2025, edited December~24, 2025.
+\bibitem{plankFast13}
+J.~S. Plank, K.~M. Greenan, and E.~L. Miller,
+``Screaming fast Galois field arithmetic using Intel SIMD
+instructions,''
+\href{https://www.usenix.org/conference/fast13/technical-sessions/presentation/plank_james_simd}{\emph{11th USENIX Conference on File and Storage Technologies (FAST~'13)}},
+February~2013, pp.~299--306.
 
 \bibitem{streamPatent}
 StreamScale, Inc.,
