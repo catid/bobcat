@@ -25,6 +25,8 @@
   pdfkeywords={FEC, WAVA, QRN, LDPC, HARQ, OSD, Reed-Solomon, Lean 4}
 }
 \urlstyle{same}
+\DeclareRobustCommand{\_}{\ifmmode_\else\textunderscore\allowbreak\fi}
+\pdfstringdefDisableCommands{\def\_{_}}
 \setlist{nosep,leftmargin=*}
 \setlength{\parindent}{1.2em}
 \setlength{\parskip}{2pt}
@@ -2129,7 +2131,7 @@ and reverse affine matrices have zero additive constant.
 \centering
 \small
 \caption{Exact field transport constants from
-\path{src/rs1b/field.cpp}. All entries are hexadecimal.}
+\code{src/rs1b/field.cpp}. All entries are hexadecimal.}
 \label{tab:gfni}
 \begin{tabular}{@{}llll@{}}
 \toprule
@@ -3261,7 +3263,7 @@ every deployment.
 
 \noindent\textbf{GF8 and CyclicRS, IDs 01--18.}
 
-\begin{tabularx}{\linewidth}{@{}rlrY@{}}
+\noindent\begin{tabularx}{\linewidth}{@{}rlrY@{}}
 \ledgerhead
 \ledgerrow{01}{gf8\_moduli\_irreducible}{18}{The four pinned degree-eight moduli admit none of the specified nontrivial factors.}
 \ledgerrow{02}{gf8\_mul\_inverse}{23}{Field multiplication laws and the nonzero inverse $x^{254}$.}
@@ -3288,7 +3290,7 @@ every deployment.
 \medskip
 \noindent\textbf{Golay and ADSB, IDs 19--30.}
 
-\begin{tabularx}{\linewidth}{@{}rlrY@{}}
+\noindent\begin{tabularx}{\linewidth}{@{}rlrY@{}}
 \ledgerhead
 \ledgerrow{19}{golay\_systematic\_bijection}{260}{Linear systematic encoder, injection and pinned parity rows.}
 \ledgerrow{20}{golay\_spectrum\_distance}{269}{Exact 4,096-word enumerator and distance eight.}
@@ -3309,7 +3311,7 @@ every deployment.
 \medskip
 \noindent\textbf{Verify, IDs 31--42.}
 
-\begin{tabularx}{\linewidth}{@{}rlrY@{}}
+\noindent\begin{tabularx}{\linewidth}{@{}rlrY@{}}
 \ledgerhead
 \ledgerrow{31}{llr\_clamp\_safe}{412}{Symmetric Q8 range, sign, zero and signed 64-bit accumulation bounds.}
 \ledgerrow{32}{logadd\_table\_encloses}{429}{Exact integer-power inequalities for every table index, directed gap and far tail.}
@@ -3329,7 +3331,7 @@ every deployment.
 \medskip
 \noindent\textbf{OSD and Trellis, IDs 43--53.}
 
-\begin{tabularx}{\linewidth}{@{}rlrY@{}}
+\noindent\begin{tabularx}{\linewidth}{@{}rlrY@{}}
 \ledgerhead
 \ledgerrow{43}{mrip\_transform\_invertible}{627}{Basis availability implies elimination success, two-sided inverse and identity pivots.}
 \ledgerrow{44}{mrip\_weight\_maximal}{645}{Greedy independent selection in descending weight order maximizes basis weight.}
@@ -3349,7 +3351,7 @@ every deployment.
 \medskip
 \noindent\textbf{HF and Commit, IDs 54--64.}
 
-\begin{tabularx}{\linewidth}{@{}rlrY@{}}
+\noindent\begin{tabularx}{\linewidth}{@{}rlrY@{}}
 \ledgerhead
 \ledgerrow{54}{ldpc\_systematic\_kernel}{1048}{Generic systematic kernel equality, TC128 inverse and generator fixture, and FreeDV projection relations.}
 \ledgerrow{55}{minsum\_layer\_bounded}{1096}{Tie-safe exclusion, bounded messages and totals, and valid dual-check lower-bound updates.}
