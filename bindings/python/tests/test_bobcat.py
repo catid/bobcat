@@ -3914,9 +3914,31 @@ def test_wave4_r2_dmin_tail_31v32_adsb_plan_vara_ebch_and_policy_snapshots() -> 
         assert len(rs_cache._auto_batch_policies) == before_sz
 
 
+def _waitpid_bounded(pid: int, timeout_s: float = 10.0) -> int:
+    import signal
+    import time
+
+    deadline = time.monotonic() + timeout_s
+    while True:
+        wpid, status = os.waitpid(pid, os.WNOHANG)
+        if wpid == pid:
+            return status
+        if time.monotonic() >= deadline:
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except OSError:
+                pass
+            os.waitpid(pid, 0)
+            raise AssertionError(f"forked child pid={pid} timed out after {timeout_s}s (possible mutex deadlock)")
+        time.sleep(0.01)
+
+
 @pytest.mark.skipif(not hasattr(os, "fork"), reason="POSIX os.fork() required")
 def test_wave4_r2_posix_fork_handle_invalidation_and_child_recovery() -> None:
-    """R1-P1-18 / S5P-P1-03: os.fork() invalidates inherited handles safely and recovers child locks/pools."""
+    """R1-P1-18 / R2-P1-10 / R2-P2-16: os.fork() invalidates inherited handles safely, recovers locked Python mutexes, and revalidates PID after __index__ callbacks."""
+    import threading
+    from bobcat import codec as _codec
+
     _ = bobcat.short_encode(1, profile=bobcat.ShortProfile.M17)
     parent_ctx = bobcat.Context()
     m17 = bobcat.GolayShort(parent_ctx, bobcat.ShortProfile.M17)
@@ -3925,7 +3947,25 @@ def test_wave4_r2_posix_fork_handle_invalidation_and_child_recovery() -> None:
     vara = bobcat.VaraHf(parent_ctx, k=128)
     parent_vst = vara.new_state()
 
-    pid = os.fork()
+    # Hold BOTH module Python locks in a helper thread across os.fork() so child lock reset is genuinely exercised!
+    locks_held = threading.Event()
+    release_locks = threading.Event()
+
+    def _hold_both_locks() -> None:
+        with _codec._CONTEXT_INIT_LOCK, _codec._DEFAULT_CTX_LOCK:
+            locks_held.set()
+            release_locks.wait(timeout=10.0)
+
+    holder = threading.Thread(target=_hold_both_locks, daemon=True)
+    holder.start()
+    assert locks_held.wait(timeout=5.0)
+    try:
+        pid = os.fork()
+    finally:
+        if os.getpid() == _codec._DEFAULT_CTX_PID:
+            release_locks.set()
+            holder.join(timeout=5.0)
+
     if pid == 0:
         exit_code = 1
         try:
@@ -3950,15 +3990,18 @@ def test_wave4_r2_posix_fork_handle_invalidation_and_child_recovery() -> None:
                     if not isinstance(exc, RuntimeError):
                         os._exit(3)
 
-            # close() on inherited cross-PID handles must never hang or deadlock
-            parent_vst.close()
-            parent_ws.close()
-            parent_plan.close()
-            parent_ctx.close()
-
-            # Child default context + fresh Context / Plan / Workspace / VaraState work cleanly
+            # Child default context + fresh Context / Plan / Workspace / VaraState work cleanly even though BOTH locks were held across fork()!
             assert bobcat.short_encode(1, profile=bobcat.ShortProfile.M17) == bytes.fromhex("0018eb")
             with bobcat.Context() as child_ctx:
+                # Independently test inherited parent_vst with a FRESH child_ctx and child_ws!
+                child_vara = bobcat.VaraHf(child_ctx, k=128)
+                with bobcat.Workspace(child_vara.workspace_bytes()) as child_vara_ws:
+                    try:
+                        child_vara.decode(parent_vst, workspace=child_vara_ws)
+                        os._exit(6)
+                    except bobcat.BobcatStateError:
+                        pass
+
                 child_m17 = bobcat.GolayShort(child_ctx, bobcat.ShortProfile.M17)
                 with child_m17.compile_plan() as child_plan, child_plan.new_workspace() as child_ws:
                     cw = child_plan.encode(b"\xA5\x70", workspace=child_ws)
@@ -3969,6 +4012,12 @@ def test_wave4_r2_posix_fork_handle_invalidation_and_child_recovery() -> None:
                     )
                     if rec != b"\xA5\x70" or not rep.accepted:
                         os._exit(4)
+
+            # close() on inherited cross-PID handles must never hang or deadlock
+            parent_vst.close()
+            parent_ws.close()
+            parent_plan.close()
+            parent_ctx.close()
             exit_code = 0
         except BaseException:
             exit_code = 5
@@ -3976,9 +4025,34 @@ def test_wave4_r2_posix_fork_handle_invalidation_and_child_recovery() -> None:
             os._exit(exit_code)
     else:
         try:
-            _, status = os.waitpid(pid, 0)
+            status = _waitpid_bounded(pid, timeout_s=10.0)
             assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 0, f"forked child failed: status={status}"
-            # Parent handles remain completely healthy after child exit
+
+            # R2-P1-10: Fork INSIDE __index__() callback during hard_diag(max_words=...) -> child must get BobcatStateError!
+            child_pid_box: list[int] = []
+
+            class _ForkingIndex:
+                def __index__(self) -> int:
+                    cpid = os.fork()
+                    if cpid != 0:
+                        child_pid_box.append(cpid)
+                    return 2
+
+            try:
+                parent_ws.hard_diag(max_words=_ForkingIndex())
+            except bobcat.BobcatStateError:
+                if not child_pid_box:
+                    # We are in the child process! Must have received BobcatStateError (LOCK_WS_FORKED) without deadlocking!
+                    os._exit(0)
+            else:
+                if not child_pid_box:
+                    os._exit(9)
+            if not child_pid_box:
+                os._exit(10)
+            st2 = _waitpid_bounded(child_pid_box[0], timeout_s=10.0)
+            assert os.WIFEXITED(st2) and os.WEXITSTATUS(st2) == 0, f"__index__-forked child failed: status={st2}"
+
+            # Parent handles remain completely healthy after child exits
             cw_p = parent_plan.encode(b"\xA5\x70", workspace=parent_ws)
             assert len(cw_p) == 3
         finally:
@@ -3986,3 +4060,46 @@ def test_wave4_r2_posix_fork_handle_invalidation_and_child_recovery() -> None:
             parent_ws.close()
             parent_plan.close()
             parent_ctx.close()
+
+
+def test_wave4_r3_qr_header_compat_and_compiler_env_parsing() -> None:
+    """R2-P2-15 & R2-P1-13: QrHeader(copies=0) normalization, foreign enum rejection, and build_native compiler parser."""
+    with bobcat.Context() as ctx:
+        q0 = bobcat.QrHeader(ctx, profile=bobcat.QrProfile.FORMAT, copies=0)
+        assert q0._copies == 1
+        assert q0.total_llr_count == 15
+        cw = q0.encode(0x12)
+        assert len(cw) == 2
+
+        with pytest.raises(bobcat.BobcatInvalidArgError):
+            bobcat.QrHeader(ctx, profile=bobcat.ShortProfile.M17, copies=1)  # type: ignore[arg-type]
+        with pytest.raises(bobcat.BobcatInvalidArgError):
+            bobcat.QrHeader(ctx, profile=bobcat.ShortProfile.POCSAG31, copies=1)  # type: ignore[arg-type]
+
+    import importlib.util
+
+    bn_path = pathlib.Path(__file__).resolve().parents[1] / "build_native.py"
+    if bn_path.is_file():
+        spec = importlib.util.spec_from_file_location("_bobcat_build_native_test", bn_path)
+        assert spec is not None and spec.loader is not None
+        bn_mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(bn_mod)
+
+        e1 = {"CC": "ccache gcc"}
+        d1 = bn_mod._split_compiler_env(e1, "CC", "CMAKE_C_COMPILER", "CMAKE_C_COMPILER_LAUNCHER")
+        assert "-DCMAKE_C_COMPILER=gcc" in d1 and "-DCMAKE_C_COMPILER_LAUNCHER=ccache" in d1
+        assert "CFLAGS" not in e1
+
+        e2 = {"CC": "gcc -m64"}
+        d2 = bn_mod._split_compiler_env(e2, "CC", "CMAKE_C_COMPILER", "CMAKE_C_COMPILER_LAUNCHER")
+        assert d2 == ["-DCMAKE_C_COMPILER=gcc"] and e2.get("CFLAGS") == "-m64"
+
+        e3 = {"CC": "ccache gcc -m64"}
+        d3 = bn_mod._split_compiler_env(e3, "CC", "CMAKE_C_COMPILER", "CMAKE_C_COMPILER_LAUNCHER")
+        assert "-DCMAKE_C_COMPILER=gcc" in d3 and "-DCMAKE_C_COMPILER_LAUNCHER=ccache" in d3
+        assert e3.get("CFLAGS") == "-m64"
+
+        e4 = {"CXX": "clang++ --target=aarch64-linux-gnu"}
+        d4 = bn_mod._split_compiler_env(e4, "CXX", "CMAKE_CXX_COMPILER", "CMAKE_CXX_COMPILER_LAUNCHER")
+        assert d4 == ["-DCMAKE_CXX_COMPILER=clang++"]
+        assert e4.get("CXXFLAGS") == "--target=aarch64-linux-gnu"

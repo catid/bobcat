@@ -198,12 +198,16 @@ func checkedSizeToInt(n C.size_t) (int, error) {
 	return int(n), nil
 }
 
-var dummyCgoByte [1]byte
+var (
+	dummyCgoByte   [1]byte
+	dummyCgoInt8   [1]int8
+	dummyCgoInt16  [1]int16
+	dummyCgoUint32 [1]uint32
+)
 
-// Slice helpers return a non-empty []byte view so callers pass unsafe.Pointer(&buf[0])
-// directly inside the C.bobcat_go_... argument list. This preserves Go's cgo slice-index
-// pointer-check scoping under GOEXPERIMENT=cgocheck2 even when the caller's slice is backed
-// by an array field inside a Go struct that also holds unpinned Go pointers.
+// Slice helpers return a non-empty view so callers pass &buf[0] directly inside
+// the C.bobcat_go_... argument list, preserving Go's cgo slice-index pointer-check
+// scoping under GOEXPERIMENT=cgocheck2 while guarding ILP32 byte-length multiplication.
 func byteSliceForCgo(b []byte) ([]byte, C.size_t) {
 	if len(b) == 0 {
 		return dummyCgoByte[:], 0
@@ -211,12 +215,15 @@ func byteSliceForCgo(b []byte) ([]byte, C.size_t) {
 	return b, C.size_t(len(b))
 }
 
-func int16SliceForCgo(s []int16) ([]byte, C.size_t) {
+func int16SliceForCgo(s []int16) ([]byte, C.size_t, error) {
 	if len(s) == 0 {
-		return dummyCgoByte[:], 0
+		return dummyCgoByte[:], 0, nil
+	}
+	if len(s) > math.MaxInt/2 {
+		return nil, 0, ErrOverflow
 	}
 	nBytes := len(s) * 2
-	return unsafe.Slice((*byte)(unsafe.Pointer(&s[0])), nBytes), C.size_t(nBytes)
+	return unsafe.Slice((*byte)(unsafe.Pointer(&s[0])), nBytes), C.size_t(nBytes), nil
 }
 
 func int8SliceForCgo(s []int8) ([]byte, C.size_t) {
@@ -227,12 +234,31 @@ func int8SliceForCgo(s []int8) ([]byte, C.size_t) {
 	return unsafe.Slice((*byte)(unsafe.Pointer(&s[0])), nBytes), C.size_t(nBytes)
 }
 
-func uint32SliceForCgo(s []uint32) ([]byte, C.size_t) {
+func int16TypedForCgo(s []int16) ([]int16, C.size_t, error) {
 	if len(s) == 0 {
-		return dummyCgoByte[:], 0
+		return dummyCgoInt16[:], 0, nil
 	}
-	nBytes := len(s) * 4
-	return unsafe.Slice((*byte)(unsafe.Pointer(&s[0])), nBytes), C.size_t(nBytes)
+	if len(s) > math.MaxInt/2 {
+		return nil, 0, ErrOverflow
+	}
+	return s, C.size_t(len(s) * 2), nil
+}
+
+func int8TypedForCgo(s []int8) ([]int8, C.size_t) {
+	if len(s) == 0 {
+		return dummyCgoInt8[:], 0
+	}
+	return s, C.size_t(len(s))
+}
+
+func uint32TypedForCgo(s []uint32) ([]uint32, C.size_t, error) {
+	if len(s) == 0 {
+		return dummyCgoUint32[:], 0, nil
+	}
+	if len(s) > math.MaxInt/4 {
+		return nil, 0, ErrOverflow
+	}
+	return s, C.size_t(len(s) * 4), nil
 }
 
 func packedBitBytes(bits uint32) int {
@@ -304,6 +330,9 @@ func (l LLR) sliceForCgo() (buf []byte, count C.size_t, width C.uint32_t, err er
 	}
 	if len(l.Int16) > 0 {
 		n := len(l.Int16)
+		if n > math.MaxInt/2 {
+			return nil, 0, 0, ErrOverflow
+		}
 		return unsafe.Slice((*byte)(unsafe.Pointer(&l.Int16[0])), n*2), C.size_t(n), 16, nil
 	}
 	return dummyCgoByte[:], 0, 0, nil
@@ -602,6 +631,12 @@ func (c *Context) Flags() uint32 {
 
 // workspaceState is the single private pointer-backed owner of a reusable
 // 64-byte-aligned scratch arena plus C staging arrays for zero-Go-alloc batch/verify calls.
+const (
+	diagKindNone uint8 = 0
+	diagKindSoft uint8 = 1
+	diagKindHard uint8 = 2
+)
+
 type workspaceState struct {
 	mu            sync.Mutex
 	ptr           unsafe.Pointer
@@ -613,6 +648,7 @@ type workspaceState struct {
 	repsCap       int
 	shortLooks    *C.bobcat_short_look_t
 	shortLooksCap int
+	diagKind      uint8
 	closed        bool
 }
 
@@ -665,10 +701,29 @@ func (st *workspaceState) prepareUseLocked() error {
 	if st.closed || st.ptr == nil {
 		return ErrBadState
 	}
+	st.diagKind = diagKindNone
 	if st.bytes >= 8 {
 		*(*uint64)(st.ptr) = 0
 	}
 	return nil
+}
+
+func (st *workspaceState) recordSoftStatusLocked(code C.bobcat_status_t) error {
+	if code == C.BOBCAT_ERR_REJECTED_UNVERIFIED || code == C.BOBCAT_ERR_UNCORRECTABLE {
+		st.diagKind = diagKindSoft
+	} else {
+		st.diagKind = diagKindNone
+	}
+	return checkStatus(code)
+}
+
+func (st *workspaceState) recordHardStatusLocked(code C.bobcat_status_t) error {
+	if code == C.BOBCAT_ERR_UNCORRECTABLE {
+		st.diagKind = diagKindHard
+	} else {
+		st.diagKind = diagKindNone
+	}
+	return checkStatus(code)
 }
 
 func (w *Workspace) invalidateDiag() {
@@ -677,6 +732,7 @@ func (w *Workspace) invalidateDiag() {
 	}
 	st := w.state
 	st.mu.Lock()
+	st.diagKind = diagKindNone
 	if !st.closed && st.ptr != nil && st.bytes >= 8 {
 		*(*uint64)(st.ptr) = 0
 	}
@@ -901,6 +957,7 @@ func (w *Workspace) Ensure(minBytes int) error {
 	C.bobcat_go_free_aligned(st.ptr)
 	st.ptr = ptr
 	st.bytes = C.size_t(minBytes)
+	st.diagKind = diagKindNone
 	return nil
 }
 
@@ -916,6 +973,9 @@ func (w *Workspace) SoftDiag() (SoftResult, error) {
 	defer runtime.KeepAlive(st)
 	if err := st.ensureOpenLocked(); err != nil {
 		return SoftResult{}, err
+	}
+	if st.diagKind != diagKindSoft {
+		return SoftResult{}, ErrBadState
 	}
 	res := C.bobcat_go_workspace_soft_diag(st.ptr, st.bytes)
 	if err := checkStatus(res.status); err != nil {
@@ -936,6 +996,9 @@ func (w *Workspace) HardDiag(dst []HardResult) (int, error) {
 	defer runtime.KeepAlive(st)
 	if err := st.ensureOpenLocked(); err != nil {
 		return 0, err
+	}
+	if st.diagKind != diagKindHard {
+		return 0, ErrBadState
 	}
 	var cPtr *C.bobcat_hard_result_t
 	var capCnt C.size_t
@@ -990,11 +1053,14 @@ func (c *Context) QuantizeInt8(channel ChannelModel, samplesQ12 []int16, dst []i
 	if err := cst.ensureOpenRLocked(); err != nil {
 		return err
 	}
-	inBuf, inBytes := int16SliceForCgo(samplesQ12)
+	inBuf, inBytes, err := int16TypedForCgo(samplesQ12)
+	if err != nil {
+		return err
+	}
 	outBuf, outBytes := int8SliceForCgo(dst)
-	err := checkStatus(C.bobcat_go_quantize(
+	err = checkStatus(C.bobcat_go_quantize(
 		cst.raw, channel.toC(),
-		unsafe.Pointer(&inBuf[0]), inBytes, 8,
+		(*C.int16_t)(unsafe.Pointer(&inBuf[0])), inBytes, 8,
 		unsafe.Pointer(&outBuf[0]), outBytes,
 	))
 	runtime.KeepAlive(samplesQ12)
@@ -1021,11 +1087,17 @@ func (c *Context) QuantizeInt16(channel ChannelModel, samplesQ12 []int16, dst []
 	if err := cst.ensureOpenRLocked(); err != nil {
 		return err
 	}
-	inBuf, inBytes := int16SliceForCgo(samplesQ12)
-	outBuf, outBytes := int16SliceForCgo(dst)
-	err := checkStatus(C.bobcat_go_quantize(
+	inBuf, inBytes, err := int16TypedForCgo(samplesQ12)
+	if err != nil {
+		return err
+	}
+	outBuf, outBytes, err := int16SliceForCgo(dst)
+	if err != nil {
+		return err
+	}
+	err = checkStatus(C.bobcat_go_quantize(
 		cst.raw, channel.toC(),
-		unsafe.Pointer(&inBuf[0]), inBytes, 16,
+		(*C.int16_t)(unsafe.Pointer(&inBuf[0])), inBytes, 16,
 		unsafe.Pointer(&outBuf[0]), outBytes,
 	))
 	runtime.KeepAlive(samplesQ12)
@@ -1053,11 +1125,11 @@ func (c *Context) Verify(
 	candidates []Candidate,
 	ws *Workspace,
 ) (VerifyResult, error) {
+	ws.invalidateDiag()
 	if c == nil || c.state == nil || ws == nil || ws.state == nil {
 		return VerifyResult{}, ErrBadState
 	}
 	if len(candidates) == 0 || len(candidates) > MaxCandidates {
-		ws.invalidateDiag()
 		return VerifyResult{}, ErrInvalidArg
 	}
 	cst := c.state
@@ -1121,14 +1193,17 @@ func (c *Context) LlrAccumulate(
 	if err := cst.ensureOpenRLocked(); err != nil {
 		return err
 	}
-	accBuf, _ := int16SliceForCgo(accum)
-	frmBuf, _ := int8SliceForCgo(frameLLR)
+	accBuf, _, err := int16TypedForCgo(accum)
+	if err != nil {
+		return err
+	}
+	frmBuf, _ := int8TypedForCgo(frameLLR)
 	mskBuf, mskBytes := byteSliceForCgo(glareErasureMask)
-	err := checkStatus(C.bobcat_go_llr_accumulate(
+	err = checkStatus(C.bobcat_go_llr_accumulate(
 		cst.raw,
-		unsafe.Pointer(&accBuf[0]),
-		unsafe.Pointer(&frmBuf[0]),
-		unsafe.Pointer(&mskBuf[0]), mskBytes,
+		(*C.int16_t)(unsafe.Pointer(&accBuf[0])),
+		(*C.int8_t)(unsafe.Pointer(&frmBuf[0])),
+		(*C.uint8_t)(unsafe.Pointer(&mskBuf[0])), mskBytes,
 		C.size_t(n), C.uint16_t(confidenceWeight),
 	))
 	runtime.KeepAlive(accum)
@@ -1155,12 +1230,15 @@ func (c *Context) LlrFinalizeInt8(accum []int16, outLLR []int8) error {
 	if err := cst.ensureOpenRLocked(); err != nil {
 		return err
 	}
-	accBuf, _ := int16SliceForCgo(accum)
-	outBuf, _ := int8SliceForCgo(outLLR)
-	err := checkStatus(C.bobcat_go_llr_finalize_i8(
+	accBuf, _, err := int16TypedForCgo(accum)
+	if err != nil {
+		return err
+	}
+	outBuf, _ := int8TypedForCgo(outLLR)
+	err = checkStatus(C.bobcat_go_llr_finalize_i8(
 		cst.raw,
-		unsafe.Pointer(&accBuf[0]),
-		unsafe.Pointer(&outBuf[0]),
+		(*C.int16_t)(unsafe.Pointer(&accBuf[0])),
+		(*C.int8_t)(unsafe.Pointer(&outBuf[0])),
 		C.size_t(n),
 	))
 	runtime.KeepAlive(accum)

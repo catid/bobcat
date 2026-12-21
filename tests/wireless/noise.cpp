@@ -97,6 +97,10 @@ struct WirelessNoiseJob {
     std::atomic<uint64_t> fa_rfid_query{0};
     std::atomic<uint64_t> fa_rfid_fm0{0};
     std::atomic<uint64_t> fa_rfid_miller{0};
+    std::atomic<uint64_t> done_adsb_14col{0};
+    std::atomic<uint64_t> done_adsb_burst{0};
+    std::atomic<uint64_t> done_rfid_fm0{0};
+    std::atomic<uint64_t> done_rfid_miller{0};
     std::atomic<uint32_t> worker_errors{0};
 };
 
@@ -200,13 +204,22 @@ static void *wireless_noise_worker(void *ptr) {
                 p.track_confirmed = 1u;
             }
 
+            uint8_t out_snap[14];
+            bobcat_soft_result_t rep_snap{};
+            memset(out_buf, 0xA5, 14u);
+            memset(out_snap, 0xA5, 14u);
+            memset(&rep, 0x5A, sizeof(rep));
+            memset(&rep_snap, 0x5A, sizeof(rep_snap));
             bobcat_rx_t rx = { &pol_adsb, { data_w8, 112u, 8u }, { ref_w8, 16u, 8u } };
             const bobcat_status_t st = bobcat_adsb_decode(&ctx, &p, &rx, { valid_sums, sizeof(valid_sums) }, ws, { out_buf, 14u }, &rep);
             if (st == BOBCAT_OK) {
                 job->fa_adsb_14col.fetch_add(1u);
-            } else if (st != BOBCAT_ERR_REJECTED_UNVERIFIED && st != BOBCAT_ERR_UNCORRECTABLE) {
+            } else if ((st != BOBCAT_ERR_REJECTED_UNVERIFIED && st != BOBCAT_ERR_UNCORRECTABLE) ||
+                       memcmp(out_buf, out_snap, 14u) != 0 ||
+                       memcmp(&rep, &rep_snap, sizeof(rep)) != 0) {
                 job->worker_errors.fetch_add(1u);
             }
+            job->done_adsb_14col.fetch_add(1u, std::memory_order_relaxed);
         }
     }
 
@@ -245,13 +258,22 @@ static void *wireless_noise_worker(void *ptr) {
                 p.track_confirmed = 1u;
             }
 
+            uint8_t out_snap[14];
+            bobcat_soft_result_t rep_snap{};
+            memset(out_buf, 0xA5, 14u);
+            memset(out_snap, 0xA5, 14u);
+            memset(&rep, 0x5A, sizeof(rep));
+            memset(&rep_snap, 0x5A, sizeof(rep_snap));
             bobcat_rx_t rx = { &pol_adsb, { data_w8, 112u, 8u }, { ref_w8, 16u, 8u } };
             const bobcat_status_t st = bobcat_adsb_decode(&ctx, &p, &rx, { valid_sums, sizeof(valid_sums) }, ws, { out_buf, 14u }, &rep);
             if (st == BOBCAT_OK) {
                 job->fa_adsb_burst.fetch_add(1u);
-            } else if (st != BOBCAT_ERR_REJECTED_UNVERIFIED && st != BOBCAT_ERR_UNCORRECTABLE) {
+            } else if ((st != BOBCAT_ERR_REJECTED_UNVERIFIED && st != BOBCAT_ERR_UNCORRECTABLE) ||
+                       memcmp(out_buf, out_snap, 14u) != 0 ||
+                       memcmp(&rep, &rep_snap, sizeof(rep)) != 0) {
                 job->worker_errors.fetch_add(1u);
             }
+            job->done_adsb_burst.fetch_add(1u, std::memory_order_relaxed);
         }
     }
 
@@ -356,12 +378,14 @@ static void *wireless_noise_worker(void *ptr) {
             } else if (stf != BOBCAT_ERR_REJECTED_UNVERIFIED && stf != BOBCAT_ERR_UNCORRECTABLE) {
                 job->worker_errors.fetch_add(1u);
             }
+            job->done_rfid_fm0.fetch_add(1u, std::memory_order_relaxed);
             const bobcat_status_t stm = bobcat_rfid_decode(&ctx, &p_mil, &rxe, ws, { out_buf, 14u }, &rep);
             if (stm == BOBCAT_OK) {
                 job->fa_rfid_miller.fetch_add(1u);
             } else if (stm != BOBCAT_ERR_REJECTED_UNVERIFIED && stm != BOBCAT_ERR_UNCORRECTABLE) {
                 job->worker_errors.fetch_add(1u);
             }
+            job->done_rfid_miller.fetch_add(1u, std::memory_order_relaxed);
         }
     }
 
@@ -395,6 +419,10 @@ int main(int argc, char **argv) {
             num_threads = static_cast<uint32_t>(strtoul(argv[i] + 10, nullptr, 10));
         }
     }
+    if (adsb_trials == 0ULL || cell_trials == 0ULL) {
+        fprintf(stderr, "ERROR: --adsb-trials and --cell-trials must be > 0\n");
+        return 2;
+    }
     if (num_threads < 1u) num_threads = 1u;
     if (num_threads > 64u) num_threads = 64u;
 
@@ -421,6 +449,10 @@ int main(int argc, char **argv) {
     CHECK(job.fa_rfid_query.load() == 0ULL);
     CHECK(job.fa_rfid_fm0.load() == 0ULL);
     CHECK(job.fa_rfid_miller.load() == 0ULL);
+    CHECK(job.done_adsb_14col.load() == adsb_trials);
+    CHECK(job.done_adsb_burst.load() == adsb_trials);
+    CHECK(job.done_rfid_fm0.load() == cell_trials);
+    CHECK(job.done_rfid_miller.load() == cell_trials);
 
     const double p95_adsb = 1.0 - pow(0.05, 1.0 / static_cast<double>(adsb_trials));
     const double p95_cell = 1.0 - pow(0.05, 1.0 / static_cast<double>(cell_trials));

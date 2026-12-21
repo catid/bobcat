@@ -25,6 +25,6 @@ cargo run --release --example demo
 
 ## Safety & Zero-Allocation Contract
 
-- `Context` and compiled `Plan` are immutable after initialization (`Send + Sync`) and safe to share across threads; `PlanSpec` borrows a raw parameter pointer only during `Plan::new` and is `!Send + !Sync`.
+- `Context` and compiled `Plan` are immutable after initialization (`Send + Sync`) and safe to share across threads; `PlanSpec` borrows its parameter pointer for the lifetime of the `PlanSpec` descriptor (used for `plan_storage_bytes` and `Plan::new`) and is `!Send + !Sync`, while the compiled `Plan` owns an independent snapshot with no borrow of `PlanSpec`.
 - `Workspace` owns a 64-byte-aligned reusable scratch arena (`Send`, `!Sync`). Single-frame operations perform zero heap allocations on a sized `Workspace`, and multi-word RS1B soft batch calls (`Context::rs1b_decode_soft`, `Plan::decode_soft`) perform zero heap allocations in steady state when using `Plan::new_workspace()` or pre-reserving descriptors once via `Workspace::reserve_rs1b_rx()`.
 - Hard decoders return `HardResult` (`20 B`, no soft posterior claim); soft decoders return `SoftResult` (`64 B`, verified posterior log-odds & false-alarm bound) and preserve `bobcat_verify` verify-then-commit (VTC) non-mutation on any error or rejection.

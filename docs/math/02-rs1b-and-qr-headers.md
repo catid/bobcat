@@ -108,8 +108,8 @@ Each codeword supplies $`8n`$ canonical wire-bit LLRs (requiring `policy.looks >
 | **`RS_GMD_CHASE`** (`1`) | `0..15` | `16` | **GMD Erasures:** Adds $`\lfloor i \cdot \min(30, r - e_{\mathrm{pre}}) / 15 \rfloor`$ weakest bytes to $`E`$ ($`i \in \{0,\dots,15\}`$). |
 | | `16..47` | `32` | **5-Byte Gray Chase-II:** All $`2^5 = 32`$ reflected-Gray flips of the weakest bit in the 5 weakest bytes. |
 | | `48..63` | `16` | **Hybrid GMD + Chase-II:** Erases $`\min(4, r - e_{\mathrm{pre}})`$ weakest bytes + 4-bit Gray flips on the next 4 weakest bytes. |
-| **`RS_GRAY_CHASE2`** (`3`) | `0..7` | `8` | **Even GMD Ladder:** Adds $`m_i = \min\bigl(2i,\, 2\lfloor(r - e_{\mathrm{pre}})/2\rfloor\bigr)`$ weakest bytes to $`E`$ for $`i \in \{0,\dots,7\}`$ (guaranteed even counts $`0, 2, \dots, \le 14`$ so every step converts 2 erasures into +1 symbol-radius headroom). |
-| | `8..63` | `56` | **6-Byte Weight-`1..4` Gray Chase-II:** Steps through all $`2^6 = 64`$ reflected-Gray transitions over the weakest bit of the $`p = 6`$ weakest non-erased bytes via $`O(r)`$ incremental syndrome recurrence, emitting all $`\sum_{w=1}^{4} \binom{6}{w} = 6 + 15 + 20 + 15 = 56`$ weight-`1..4` subsets. |
+| **`RS_GRAY_CHASE2`** (`3`) | `0..7` | `8` | **Even GMD Ladder:** Adds $`m_i = \min\bigl(2i,\, 2\lfloor(r - e_{\mathrm{pre}})/2\rfloor\bigr)`$ weakest bytes to $`E`$ for $`i \in \{0,\dots,7\}`$ (even counts $`0, 2, \dots, \le 14`$; erasing 2 symbols consumes 1 unknown-error slot, yielding net radius gain when both erased symbols are actual errors). |
+| | `8..63` | `56` | **6-Byte Weight-`1..4` Gray Chase-II:** Visits all $`2^6 = 64`$ states across `63` reflected-Gray transitions over the weakest bit of the $`p = \min(6, n_{\mathrm{avail}})`$ weakest non-erased bytes via $`O(r)`$ incremental syndrome recurrence, emitting all $`\sum_{w=1}^{4} \binom{6}{w} = 6 + 15 + 20 + 15 = 56`$ weight-`1..4` subsets. |
 
 Distinct valid codewords are scored on the original $`8n`$ canonical `Q8` LLRs ($`u = 8k`$, `SYNDROME | REENCODE`) and gated atomically through `bobcat_verify`.
 

@@ -8,6 +8,9 @@ import (
 	"path/filepath"
 	"runtime"
 	"sync"
+	"unsafe"
+	"time"
+	"sync/atomic"
 	"testing"
 
 	"github.com/catid/bobcat/bindings/go/bobcat"
@@ -2016,13 +2019,10 @@ func TestWave4R2DminTail31v32AdsbPlanCloseRaceAndEmbeddedCgocheck(t *testing.T) 
 	}
 	adsbLLR := encodeBitsToLLR16(adsbWire, 112, 3200)
 	adsbSums := make([]int16, 112)
-	adsbAuxBytes := make([]byte, 112*2)
 	for i := range adsbSums {
 		adsbSums[i] = 3200
-		u := uint16(3200)
-		adsbAuxBytes[i*2] = byte(u)
-		adsbAuxBytes[i*2+1] = byte(u >> 8)
 	}
+	adsbAuxBytes := unsafe.Slice((*byte)(unsafe.Pointer(&adsbSums[0])), len(adsbSums)*2)
 	adsbPol := bobcat.NewVerifyPolicy()
 	adsbPol.Looks = adsbGeom.MinLooks
 	adsbPol.FaBits = 24
@@ -2053,6 +2053,7 @@ func TestWave4R2DminTail31v32AdsbPlanCloseRaceAndEmbeddedCgocheck(t *testing.T) 
 		Data:      bobcat.LLRInt16(llrs),
 		Reference: bobcat.LLRInt16(ref32),
 	}
+	var totalSucceeded atomic.Int64
 	for round := 0; round < 24; round++ {
 		racePlan, err := ctx.NewPlanOsd(osdDminP)
 		if err != nil {
@@ -2060,8 +2061,10 @@ func TestWave4R2DminTail31v32AdsbPlanCloseRaceAndEmbeddedCgocheck(t *testing.T) 
 		}
 		var wg sync.WaitGroup
 		const workers = 4
-		wg.Add(workers + 1)
+		ready := make(chan struct{}, workers)
+		firstDone := make(chan struct{}, workers)
 		start := make(chan struct{})
+		wg.Add(workers + 1)
 		for g := 0; g < workers; g++ {
 			go func() {
 				defer wg.Done()
@@ -2073,24 +2076,47 @@ func TestWave4R2DminTail31v32AdsbPlanCloseRaceAndEmbeddedCgocheck(t *testing.T) 
 				defer localWS.Close()
 				outBuf := make([]byte, 8)
 				reps := make([]bobcat.SoftResult, 1)
+				ready <- struct{}{}
 				<-start
 				for it := 0; it < 20; it++ {
 					dErr := racePlan.DecodeSoft(rxClean, nil, localWS, outBuf, reps)
-					if dErr != nil && !errors.Is(dErr, bobcat.ErrBadState) {
+					if dErr == nil {
+						totalSucceeded.Add(1)
+						if it == 0 {
+							select {
+							case firstDone <- struct{}{}:
+							default:
+							}
+						}
+					} else if !errors.Is(dErr, bobcat.ErrBadState) {
 						t.Errorf("unexpected concurrent DecodeSoft err: %v", dErr)
 						return
 					}
 				}
 			}()
 		}
+		for g := 0; g < workers; g++ {
+			<-ready
+		}
 		go func() {
 			defer wg.Done()
-			<-start
-			runtime.Gosched()
+			<-firstDone
 			racePlan.Close()
 		}()
 		close(start)
-		wg.Wait()
+		done := make(chan struct{})
+		go func() {
+			wg.Wait()
+			close(done)
+		}()
+		select {
+		case <-done:
+		case <-time.After(10 * time.Second):
+			t.Fatalf("concurrent Plan.DecodeSoft + Plan.Close timed out on round %d", round)
+		}
+	}
+	if totalSucceeded.Load() == 0 {
+		t.Fatalf("expected >= 1 concurrent Plan.DecodeSoft call to succeed before Close()")
 	}
 
 	// 5. R1-P1-15: Embedded arrays inside pointer-bearing Go heap struct under GOEXPERIMENT=cgocheck2
@@ -2160,4 +2186,129 @@ func TestWave4R2DminTail31v32AdsbPlanCloseRaceAndEmbeddedCgocheck(t *testing.T) 
 	}
 	runtime.KeepAlive(holder)
 	runtime.KeepAlive(peer)
+}
+
+func TestWave4R3DiagSafetyZeroWorkspaceAndRsBounds(t *testing.T) {
+	ctx, err := bobcat.NewContext(bobcat.ISAAuto, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ctx.Close()
+
+	ebchP := bobcat.OsdParams{Profile: bobcat.OsdEBCH128, Order: 2, N: 128, K: 64}
+	ebchWSBytes, err := bobcat.OsdWorkspaceBytes(ebchP)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ws, err := bobcat.NewWorkspace(ebchWSBytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ws.Close()
+	softMagicU64 := [1]uint64{0x4243534F46544447}
+	softMagicPay := unsafe.Slice((*byte)(unsafe.Pointer(&softMagicU64[0])), 8)
+	ebchCW := make([]byte, 16)
+	if err := ctx.OsdEncode(ebchP, softMagicPay, ws, ebchCW); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ws.SoftDiag(); !errors.Is(err, bobcat.ErrBadState) {
+		t.Fatalf("expected ErrBadState after eBCH128 soft-magic encode, got %v", err)
+	}
+	ebchPlan, err := ctx.NewPlanOsd(ebchP)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ebchPlan.Close()
+	if err := ebchPlan.Encode(softMagicPay, ws, ebchCW); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ws.SoftDiag(); !errors.Is(err, bobcat.ErrBadState) {
+		t.Fatalf("expected ErrBadState after compiled eBCH128 soft-magic encode, got %v", err)
+	}
+
+	qr2hP := bobcat.OsdParams{Profile: bobcat.OsdQR2H, Order: 2, N: 352, K: 128}
+	qr2hWSBytes, err := bobcat.OsdWorkspaceBytes(qr2hP)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ws.Ensure(qr2hWSBytes); err != nil {
+		t.Fatal(err)
+	}
+	hardMagicU64 := [2]uint64{0x4243484152444447, 1}
+	hardMagicPay := unsafe.Slice((*byte)(unsafe.Pointer(&hardMagicU64[0])), 16)
+	qr2hCW := make([]byte, 44)
+	if err := ctx.OsdEncode(qr2hP, hardMagicPay, ws, qr2hCW); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ws.HardDiag(nil); !errors.Is(err, bobcat.ErrBadState) {
+		t.Fatalf("expected ErrBadState after QR2H hard-magic encode, got %v", err)
+	}
+
+	nullLLR := make([]int16, 128)
+	ref32 := make([]int16, 32)
+	for i := range ref32 {
+		ref32[i] = 1600
+	}
+	pol := bobcat.NewVerifyPolicy()
+	pol.OddsBits = 8
+	_, err = ctx.OsdDecode(ebchP, bobcat.Rx{Policy: pol, Data: bobcat.LLRInt16(nullLLR), Reference: bobcat.LLRInt16(ref32)}, ws, make([]byte, 8))
+	if !errors.Is(err, bobcat.ErrRejectedUnverified) {
+		t.Fatalf("expected ErrRejectedUnverified staging soft diag, got %v", err)
+	}
+	if _, err := ws.SoftDiag(); err != nil {
+		t.Fatalf("expected valid SoftDiag before invalid-handle call, got %v", err)
+	}
+	if _, err := ctx.VaraHfDecode(nil, ws, make([]byte, 16)); !errors.Is(err, bobcat.ErrBadState) {
+		t.Fatalf("expected ErrBadState on nil VaraState, got %v", err)
+	}
+	if _, err := ws.SoftDiag(); !errors.Is(err, bobcat.ErrBadState) {
+		t.Fatalf("expected stale SoftDiag cleared after nil-state VaraHfDecode, got %v", err)
+	}
+
+	rsP := bobcat.Rs1bParams{N: 26, K: 9, Polynomial: 0x11D, FCR: 0, Prim: 1, Basis: bobcat.BasisPoly, SoftMode: bobcat.RsGmdChase}
+	rsWSB, err := bobcat.Rs1bWorkspaceBytes(rsP, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ws.Ensure(rsWSB); err != nil {
+		t.Fatal(err)
+	}
+	corrupt := make([]byte, 26)
+	for i := range corrupt {
+		corrupt[i] = byte(i*19 + 7)
+	}
+	if err := ctx.Rs1bDecode(rsP, 1, corrupt, nil, ws, make([]byte, 26), make([]bobcat.HardResult, 1)); !errors.Is(err, bobcat.ErrUncorrectable) {
+		t.Fatalf("expected ErrUncorrectable staging hard diag, got %v", err)
+	}
+	if n, err := ws.HardDiag(nil); err != nil || n != 1 {
+		t.Fatalf("expected 1 staged HardDiag, got n=%d err=%v", n, err)
+	}
+	var nilCtx *bobcat.Context
+	if err := nilCtx.Rs1bDecode(rsP, 1, corrupt, nil, ws, make([]byte, 26), make([]bobcat.HardResult, 1)); !errors.Is(err, bobcat.ErrBadState) {
+		t.Fatalf("expected ErrBadState on nil Context, got %v", err)
+	}
+	if _, err := ws.HardDiag(nil); !errors.Is(err, bobcat.ErrBadState) {
+		t.Fatalf("expected stale HardDiag cleared after nil-Context Rs1bDecode, got %v", err)
+	}
+
+	zeroWS, err := bobcat.NewWorkspace(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer zeroWS.Close()
+	if _, err := zeroWS.SoftDiag(); !errors.Is(err, bobcat.ErrBadState) {
+		t.Fatalf("expected ErrBadState for zero-cap SoftDiag, got %v", err)
+	}
+	if _, err := zeroWS.HardDiag(nil); !errors.Is(err, bobcat.ErrBadState) {
+		t.Fatalf("expected ErrBadState for zero-cap HardDiag, got %v", err)
+	}
+	if err := ctx.OsdEncode(ebchP, softMagicPay, zeroWS, ebchCW); !errors.Is(err, bobcat.ErrWorkspaceTooSmall) {
+		t.Fatalf("expected ErrWorkspaceTooSmall for zero-cap OsdEncode, got %v", err)
+	}
+
+	badRs := bobcat.Rs1bParams{N: 0x10000001, K: 1}
+	badLLR := make([]int8, 128)
+	if err := ctx.Rs1bDecodeSoft(badRs, bobcat.Rx{Policy: pol, Data: bobcat.LLRInt8(badLLR)}, 16, nil, ws, make([]byte, 16), make([]bobcat.SoftResult, 16)); !errors.Is(err, bobcat.ErrInvalidArg) {
+		t.Fatalf("expected ErrInvalidArg for p.N > 255 in Rs1bDecodeSoft, got %v", err)
+	}
 }

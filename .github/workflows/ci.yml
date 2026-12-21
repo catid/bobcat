@@ -338,19 +338,31 @@ jobs:
     timeout-minutes: 35
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-      - name: Configure, Build & Test with clang-cl
+      - name: Initialize MSVC Developer Environment & Build/Test with clang-cl
         shell: pwsh
         run: |
+          $ErrorActionPreference = "Stop"
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vsPath = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (-not $vsPath) { throw "Visual Studio Build Tools not found" }
+          Import-Module "$vsPath\Common7\Tools\Microsoft.VisualStudio.DevShell.dll"
+          Enter-VsDevShell -VsInstallPath $vsPath -SkipAutomaticLocation -DevCmdArguments "-arch=x64 -host_arch=x64"
           cmake -S . -B build-win -G Ninja `
             -DCMAKE_C_COMPILER=clang-cl `
             -DCMAKE_CXX_COMPILER=clang-cl `
             -DCMAKE_BUILD_TYPE=Release `
+            -DCMAKE_EXPORT_COMPILE_COMMANDS=ON `
             -DBOBCAT_BUILD_SHARED=ON `
             -DBOBCAT_BUILD_TESTS=ON `
             -DBOBCAT_TEST_HOOKS=OFF `
             -DBOBCAT_WARNINGS_AS_ERRORS=ON
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -c "import json; cc=json.load(open('build-win/compile_commands.json')); simd=[e for e in cc if 'avx512_gfni.cpp' in e['file']]; assert simd and all('/clang:-mavx512f' in e['command'] and '/clang:-mgfni' in e['command'] and '/clang:-mno-avx512dq' in e['command'] for e in simd), simd; print('Verified clang-cl SIMD leaf flags across', len(simd), 'AVX512_GFNI TUs')"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cmake --build build-win --target bobcat bobcat_shared test_c99_abi test_layout test_dispatch test_adversarial -j
-          ctest --test-dir build-win -R "^(test_c99_abi|test_layout|test_dispatch|test_adversarial)$" --output-on-failure
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ctest --test-dir build-win --no-tests=error -R "^(test_c99_abi|test_layout|test_dispatch|test_adversarial)$" --output-on-failure
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
   bindings:
     name: Language Bindings (Rust, Go, Python)

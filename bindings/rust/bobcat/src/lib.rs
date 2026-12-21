@@ -388,31 +388,17 @@ impl AlignedBuf {
 
     #[inline]
     fn as_ro(&self) -> sys::bobcat_ro_t {
-        if self.len == 0 {
-            sys::bobcat_ro_t {
-                data: core::ptr::null(),
-                bytes: 0,
-            }
-        } else {
-            sys::bobcat_ro_t {
-                data: self.ptr.as_ptr().cast::<c_void>(),
-                bytes: self.len,
-            }
+        sys::bobcat_ro_t {
+            data: self.ptr.as_ptr().cast::<c_void>(),
+            bytes: self.len,
         }
     }
 
     #[inline]
     fn as_rw(&mut self) -> sys::bobcat_rw_t {
-        if self.len == 0 {
-            sys::bobcat_rw_t {
-                data: core::ptr::null_mut(),
-                bytes: 0,
-            }
-        } else {
-            sys::bobcat_rw_t {
-                data: self.ptr.as_ptr().cast::<c_void>(),
-                bytes: self.len,
-            }
+        sys::bobcat_rw_t {
+            data: self.ptr.as_ptr().cast::<c_void>(),
+            bytes: self.len,
         }
     }
 
@@ -453,9 +439,17 @@ const EMPTY_RAW_RX: sys::bobcat_rx_t = sys::bobcat_rx_t {
 /// Implements [`Send`] and intentionally does **not** implement [`Sync`]; use distinct
 /// workspaces per concurrent thread. RS1B multi-word soft descriptor staging is allocated
 /// lazily on first multi-word RS1B soft decode or explicitly via [`Workspace::reserve_rs1b_rx`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DiagKind {
+    None,
+    Soft,
+    Hard,
+}
+
 pub struct Workspace {
     buf: AlignedBuf,
     rx_scratch: Option<Box<[sys::bobcat_rx_t]>>,
+    diag_kind: DiagKind,
     _not_sync: PhantomData<*mut u8>,
 }
 
@@ -465,6 +459,7 @@ impl fmt::Debug for Workspace {
         f.debug_struct("Workspace")
             .field("buf", &self.buf)
             .field("rx_scratch_cap", &cap)
+            .field("diag_kind", &self.diag_kind)
             .finish()
     }
 }
@@ -475,14 +470,16 @@ unsafe impl Send for Workspace {}
 impl Workspace {
     /// Allocates a zero-initialized 64-byte-aligned workspace of `bytes` bytes.
     ///
-    /// Does not preallocate the 224 KiB multi-word RS1B soft descriptor buffer until needed;
-    /// call [`Workspace::reserve_rs1b_rx`] up front if strict zero-allocation RS1B batch soft
+    /// Does not preallocate the `BOBCAT_MAX_WORDS * size_of::<bobcat_rx_t>()` multi-word RS1B
+    /// soft descriptor buffer (`224 KiB` on LP64, `112 KiB` on ILP32) until needed; call
+    /// [`Workspace::reserve_rs1b_rx`] up front if strict zero-allocation RS1B batch soft
     /// decoding is required on the very first call.
     pub fn new(bytes: usize) -> Result<Self> {
         let align = workspace_alignment();
         Ok(Self {
             buf: AlignedBuf::new(bytes, align)?,
             rx_scratch: None,
+            diag_kind: DiagKind::None,
             _not_sync: PhantomData,
         })
     }
@@ -507,6 +504,7 @@ impl Workspace {
         if self.buf.len() < min_bytes {
             let align = workspace_alignment();
             self.buf = AlignedBuf::new(min_bytes, align)?;
+            self.diag_kind = DiagKind::None;
         }
         Ok(())
     }
@@ -532,8 +530,13 @@ impl Workspace {
     /// Reads post-rejection soft-decoder diagnostics staged in this workspace.
     ///
     /// Returns `Err` (`Status::BadState`) when the most recent workspace operation succeeded,
-    /// failed early validation, ran standalone verification, or staged no soft rejection.
+    /// failed early validation, encoded data, ran standalone verification, or staged no soft rejection.
     pub fn soft_diag(&self) -> Result<SoftResult> {
+        if self.diag_kind != DiagKind::Soft {
+            return Err(Error {
+                code: sys::BOBCAT_ERR_BAD_STATE,
+            });
+        }
         let mut out = SoftResult::default();
         check(unsafe { sys::bobcat_workspace_soft_diag(self.buf.as_ro(), &mut out.0) })?;
         Ok(out)
@@ -541,6 +544,11 @@ impl Workspace {
 
     /// Queries the number of post-failure hard-decoder diagnostic records staged in this workspace.
     pub fn hard_diag_count(&self) -> Result<usize> {
+        if self.diag_kind != DiagKind::Hard {
+            return Err(Error {
+                code: sys::BOBCAT_ERR_BAD_STATE,
+            });
+        }
         let mut count = 0usize;
         check(unsafe {
             sys::bobcat_workspace_hard_diag(self.buf.as_ro(), core::ptr::null_mut(), 0, &mut count)
@@ -551,6 +559,11 @@ impl Workspace {
     /// Copies post-failure hard-decoder diagnostic records staged in this workspace into `out`,
     /// returning the total number of staged records.
     pub fn hard_diag(&self, out: &mut [HardResult]) -> Result<usize> {
+        if self.diag_kind != DiagKind::Hard {
+            return Err(Error {
+                code: sys::BOBCAT_ERR_BAD_STATE,
+            });
+        }
         let mut count = 0usize;
         let ptr = if out.is_empty() {
             core::ptr::null_mut()
@@ -565,12 +578,33 @@ impl Workspace {
 
     #[inline]
     fn invalidate_diag(&mut self) {
+        self.diag_kind = DiagKind::None;
         if self.buf.len() >= core::mem::size_of::<u64>() {
             // SAFETY: `self.buf.ptr` points to at least `self.buf.len()` valid writable bytes.
             unsafe {
                 core::ptr::write_bytes(self.buf.ptr.as_ptr(), 0, core::mem::size_of::<u64>());
             }
         }
+    }
+
+    #[inline]
+    fn record_soft_status(&mut self, st: sys::bobcat_status_t) -> Result<()> {
+        if st == sys::BOBCAT_ERR_REJECTED_UNVERIFIED || st == sys::BOBCAT_ERR_UNCORRECTABLE {
+            self.diag_kind = DiagKind::Soft;
+        } else {
+            self.diag_kind = DiagKind::None;
+        }
+        check(st)
+    }
+
+    #[inline]
+    fn record_hard_status(&mut self, st: sys::bobcat_status_t) -> Result<()> {
+        if st == sys::BOBCAT_ERR_UNCORRECTABLE {
+            self.diag_kind = DiagKind::Hard;
+        } else {
+            self.diag_kind = DiagKind::None;
+        }
+        check(st)
     }
 
     #[inline]
@@ -880,7 +914,7 @@ impl Candidate {
     }
 }
 
-/// Standalone verifier evidence envelope (`bobcat_evidence_t`, `24 B`).
+/// Standalone verifier evidence envelope (`bobcat_evidence_t`, `24 B` on LP64, `20 B` on i386 ILP32).
 #[repr(transparent)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Evidence(sys::bobcat_evidence_t);
@@ -1443,7 +1477,7 @@ impl Plan {
             };
             (reports.as_mut_ptr().cast::<sys::bobcat_hard_result_t>(), cnt)
         };
-        check(unsafe {
+        let st = unsafe {
             sys::bobcat_plan_decode(
                 self.ptr.as_ptr(),
                 ro_slice(received),
@@ -1453,7 +1487,8 @@ impl Plan {
                 rep_ptr,
                 rep_cnt,
             )
-        })
+        };
+        ws.record_hard_status(st)
     }
 
     /// Zero-allocation single-frame soft decode via `bobcat_plan_decode_soft`.
@@ -1467,7 +1502,7 @@ impl Plan {
     ) -> Result<()> {
         let rw_ws = ws.as_rw();
         let raw_rx = rx.to_raw();
-        check(unsafe {
+        let st = unsafe {
             sys::bobcat_plan_decode_soft(
                 self.ptr.as_ptr(),
                 &raw_rx,
@@ -1477,7 +1512,8 @@ impl Plan {
                 &mut report.0,
                 1,
             )
-        })
+        };
+        ws.record_soft_status(st)
     }
 
     /// Batch or single-frame soft decode via `bobcat_plan_decode_soft`.
@@ -1486,7 +1522,7 @@ impl Plan {
     /// [`Workspace`], and zero heap allocations in steady state on multi-word RS1B (`batch > 1`)
     /// calls when `ws` was created via [`Plan::new_workspace`] or pre-reserved with
     /// [`Workspace::reserve_rs1b_rx`] (an unreserved [`Workspace::new`] lazily allocates its
-    /// 224 KiB RS1B descriptor buffer on the first multi-word call).
+    /// `BOBCAT_MAX_WORDS * size_of::<bobcat_rx_t>()` RS1B descriptor buffer on the first multi-word call — `224 KiB` on LP64, `112 KiB` on ILP32).
     ///
     /// For `Codec::Adsb`, pass the 112 `i16` pulse-pair sums via [`Plan::decode_adsb`] or as native
     /// byte slice in `aux`; for `Codec::Rs1b`, `aux` is the optional erasure byte/bit mask.
@@ -1514,7 +1550,7 @@ impl Plan {
         if words == 1 {
             let rw_ws = ws.as_rw();
             let raw_rx = rx[0].to_raw();
-            return check(unsafe {
+            let st = unsafe {
                 sys::bobcat_plan_decode_soft(
                     self.ptr.as_ptr(),
                     &raw_rx,
@@ -1524,7 +1560,8 @@ impl Plan {
                     rep_ptr,
                     1,
                 )
-            });
+            };
+            return ws.record_soft_status(st);
         }
         let (rw_ws, rx_scratch) = ws.as_rw_and_rx_scratch(words)?;
         for (dst, src) in rx_scratch.iter_mut().zip(rx.iter()) {
@@ -1543,7 +1580,7 @@ impl Plan {
             )
         };
         rx_scratch.fill(EMPTY_RAW_RX);
-        check(st)
+        ws.record_soft_status(st)
     }
 
     /// Zero-allocation ADS-B Mode-S soft decode via `bobcat_plan_decode_soft` with typed `sums_q12`.
@@ -1566,7 +1603,7 @@ impl Plan {
         let raw_rx = rx.to_raw();
         let sums = ro_i16_slice(sums_q12)?;
         let rw_ws = ws.as_rw();
-        check(unsafe {
+        let st = unsafe {
             sys::bobcat_plan_decode_soft(
                 self.ptr.as_ptr(),
                 &raw_rx,
@@ -1576,7 +1613,8 @@ impl Plan {
                 &mut report.0,
                 1,
             )
-        })
+        };
+        ws.record_soft_status(st)
     }
 }
 
@@ -1816,19 +1854,21 @@ impl Context {
         } else {
             reports.as_mut_ptr().cast::<sys::bobcat_hard_result_t>()
         };
-        check(unsafe {
+        let rw_ws = ws.as_rw();
+        let st = unsafe {
             sys::bobcat_rs1b_decode(
                 &self.0,
                 params.as_raw(),
                 words,
                 ro_slice(received),
                 ro_opt_slice(erased),
-                ws.as_rw(),
+                rw_ws,
                 rw_slice(corrected_words),
                 rep_ptr,
                 reports.len(),
             )
-        })
+        };
+        ws.record_hard_status(st)
     }
 
     /// Soft-decision RS1B batch decoder (`1..=BOBCAT_MAX_WORDS` words).
@@ -1861,19 +1901,21 @@ impl Context {
         let rep_ptr = reports.as_mut_ptr().cast::<sys::bobcat_soft_result_t>();
         if words == 1 {
             let raw_rx = rx[0].to_raw();
-            return check(unsafe {
+            let rw_ws = ws.as_rw();
+            let st = unsafe {
                 sys::bobcat_rs1b_decode_soft(
                     &self.0,
                     params.as_raw(),
                     &raw_rx,
                     1,
                     ro_opt_slice(erased),
-                    ws.as_rw(),
+                    rw_ws,
                     rw_slice(corrected_words),
                     rep_ptr,
                     reports.len(),
                 )
-            });
+            };
+            return ws.record_soft_status(st);
         }
         let (rw_ws, rx_scratch) = ws.as_rw_and_rx_scratch(words)?;
         for (dst, src) in rx_scratch.iter_mut().zip(rx.iter()) {
@@ -1894,7 +1936,7 @@ impl Context {
             )
         };
         rx_scratch.fill(EMPTY_RAW_RX);
-        check(st)
+        ws.record_soft_status(st)
     }
 }
 
@@ -2016,7 +2058,7 @@ impl ShortLook {
     }
 }
 
-/// Multi-hypothesis short-code batch report mirroring `bobcat_short_batch_result_t` (`80 B`).
+/// Multi-hypothesis short-code batch report mirroring `bobcat_short_batch_result_t` (`80 B` on LP64, `76 B` on i386 ILP32).
 #[repr(transparent)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ShortBatchResult(sys::bobcat_short_batch_result_t);
@@ -2147,16 +2189,18 @@ impl Context {
         data: &mut [u8],
         report: &mut HardResult,
     ) -> Result<()> {
-        check(unsafe {
+        let rw_ws = ws.as_rw();
+        let st = unsafe {
             sys::bobcat_golay_short_decode(
                 &self.0,
                 params.as_raw(),
                 ro_slice(received),
-                ws.as_rw(),
+                rw_ws,
                 rw_slice(data),
                 &mut report.0,
             )
-        })
+        };
+        ws.record_hard_status(st)
     }
 
     pub fn golay_short_decode_soft(
@@ -2168,16 +2212,18 @@ impl Context {
         report: &mut SoftResult,
     ) -> Result<()> {
         let raw_rx = rx.to_raw();
-        check(unsafe {
+        let rw_ws = ws.as_rw();
+        let st = unsafe {
             sys::bobcat_golay_short_decode_soft(
                 &self.0,
                 params.as_raw(),
                 &raw_rx,
-                ws.as_rw(),
+                rw_ws,
                 rw_slice(data),
                 &mut report.0,
             )
-        })
+        };
+        ws.record_soft_status(st)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2204,19 +2250,21 @@ impl Context {
             }
             None => (core::ptr::null_mut(), 0usize),
         };
-        check(unsafe {
+        let rw_ws = ws.as_rw();
+        let st = unsafe {
             sys::bobcat_short_decode_batch(
                 &self.0,
                 params.as_raw(),
                 &raw_rx,
                 looks,
-                ws.as_rw(),
+                rw_ws,
                 rw_slice(data),
                 &mut report.0,
                 lk_ptr,
                 lk_cnt,
             )
-        })
+        };
+        ws.record_soft_status(st)
     }
 }
 
@@ -2401,16 +2449,18 @@ impl Context {
         report: &mut SoftResult,
     ) -> Result<()> {
         let raw_rx = rx.to_raw();
-        check(unsafe {
+        let rw_ws = ws.as_rw();
+        let st = unsafe {
             sys::bobcat_viterbi_wava_decode(
                 &self.0,
                 params.as_raw(),
                 &raw_rx,
-                ws.as_rw(),
+                rw_ws,
                 rw_slice(data),
                 &mut report.0,
             )
-        })
+        };
+        ws.record_soft_status(st)
     }
 
     pub fn mlse_decode(
@@ -2422,16 +2472,18 @@ impl Context {
         report: &mut SoftResult,
     ) -> Result<()> {
         let raw_rx = rx.to_raw();
-        check(unsafe {
+        let rw_ws = ws.as_rw();
+        let st = unsafe {
             sys::bobcat_mlse_decode(
                 &self.0,
                 params.as_raw(),
                 &raw_rx,
-                ws.as_rw(),
+                rw_ws,
                 rw_slice(data),
                 &mut report.0,
             )
-        })
+        };
+        ws.record_soft_status(st)
     }
 }
 
@@ -2565,16 +2617,18 @@ impl Context {
         report: &mut SoftResult,
     ) -> Result<()> {
         let raw_rx = rx.to_raw();
-        check(unsafe {
+        let rw_ws = ws.as_rw();
+        let st = unsafe {
             sys::bobcat_osd_decode(
                 &self.0,
                 params.as_raw(),
                 &raw_rx,
-                ws.as_rw(),
+                rw_ws,
                 rw_slice(data),
                 &mut report.0,
             )
-        })
+        };
+        ws.record_soft_status(st)
     }
 }
 
@@ -2662,16 +2716,18 @@ impl Context {
         report: &mut SoftResult,
     ) -> Result<()> {
         let raw_rx = rx.to_raw();
-        check(unsafe {
+        let rw_ws = ws.as_rw();
+        let st = unsafe {
             sys::bobcat_ldpc_hf_decode(
                 &self.0,
                 params.as_raw(),
                 &raw_rx,
-                ws.as_rw(),
+                rw_ws,
                 rw_slice(data),
                 &mut report.0,
             )
-        })
+        };
+        ws.record_soft_status(st)
     }
 }
 
@@ -2886,16 +2942,18 @@ impl Context {
         report: &mut SoftResult,
     ) -> Result<()> {
         let raw_rx = rx.to_raw();
-        check(unsafe {
+        let rw_ws = ws.as_rw();
+        let st = unsafe {
             sys::bobcat_vara_hf_control_decode(
                 &self.0,
                 params.as_raw(),
                 &raw_rx,
-                ws.as_rw(),
+                rw_ws,
                 &mut round.0,
                 &mut report.0,
             )
-        })
+        };
+        ws.record_soft_status(st)
     }
 
     pub fn vara_hf_encode(
@@ -2944,15 +3002,17 @@ impl Context {
         data: &mut [u8],
         report: &mut SoftResult,
     ) -> Result<()> {
-        check(unsafe {
+        let rw_ws = ws.as_rw();
+        let st = unsafe {
             sys::bobcat_vara_hf_decode(
                 &self.0,
                 state.ptr.as_ptr(),
-                ws.as_rw(),
+                rw_ws,
                 rw_slice(data),
                 &mut report.0,
             )
-        })
+        };
+        ws.record_soft_status(st)
     }
 
     pub fn vara_hf_ack(
@@ -3116,19 +3176,22 @@ impl Context {
         frame: &mut [u8],
         report: &mut SoftResult,
     ) -> Result<()> {
+        ws.invalidate_diag();
         let raw_rx = rx.to_raw();
         let sums = ro_i16_slice(sums_q12)?;
-        check(unsafe {
+        let rw_ws = ws.as_rw();
+        let st = unsafe {
             sys::bobcat_adsb_decode(
                 &self.0,
                 params.as_raw(),
                 &raw_rx,
                 sums,
-                ws.as_rw(),
+                rw_ws,
                 rw_slice(frame),
                 &mut report.0,
             )
-        })
+        };
+        ws.record_soft_status(st)
     }
 
     pub fn ble_encode(
@@ -3158,16 +3221,18 @@ impl Context {
         report: &mut SoftResult,
     ) -> Result<()> {
         let raw_rx = rx.to_raw();
-        check(unsafe {
+        let rw_ws = ws.as_rw();
+        let st = unsafe {
             sys::bobcat_ble_decode(
                 &self.0,
                 params.as_raw(),
                 &raw_rx,
-                ws.as_rw(),
+                rw_ws,
                 rw_slice(pdu),
                 &mut report.0,
             )
-        })
+        };
+        ws.record_soft_status(st)
     }
 
     pub fn rfid_encode(
@@ -3197,15 +3262,17 @@ impl Context {
         report: &mut SoftResult,
     ) -> Result<()> {
         let raw_rx = rx.to_raw();
-        check(unsafe {
+        let rw_ws = ws.as_rw();
+        let st = unsafe {
             sys::bobcat_rfid_decode(
                 &self.0,
                 params.as_raw(),
                 &raw_rx,
-                ws.as_rw(),
+                rw_ws,
                 rw_slice(data),
                 &mut report.0,
             )
-        })
+        };
+        ws.record_soft_status(st)
     }
 }

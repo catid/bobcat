@@ -24,7 +24,7 @@ const (
 	LineMiller uint32 = C.BOBCAT_MILLER
 )
 
-// ViterbiWavaParams mirrors bobcat_viterbi_wava_params_t (56 B).
+// ViterbiWavaParams mirrors bobcat_viterbi_wava_params_t (56 B on LP64, 52 B on i386 ILP32).
 type ViterbiWavaParams struct {
 	Constraint  uint32
 	DataBits    uint32
@@ -94,10 +94,10 @@ func (c *Context) ViterbiWavaEncode(
 	ws *Workspace,
 	coded []byte,
 ) error {
+	ws.invalidateDiag()
 	if c == nil || c.state == nil || ws == nil || ws.state == nil {
 		return ErrBadState
 	}
-	ws.invalidateDiag()
 	if len(data) == 0 {
 		return ErrInvalidArg
 	}
@@ -138,10 +138,10 @@ func (c *Context) ViterbiWavaDecode(
 	ws *Workspace,
 	data []byte,
 ) (SoftResult, error) {
+	ws.invalidateDiag()
 	if c == nil || c.state == nil || ws == nil || ws.state == nil {
 		return SoftResult{}, ErrBadState
 	}
-	ws.invalidateDiag()
 	dataBuf, dataCount, dataWidth, err := rx.Data.sliceForCgo()
 	if err != nil || dataCount == 0 {
 		return SoftResult{}, ErrInvalidArg
@@ -180,7 +180,7 @@ func (c *Context) ViterbiWavaDecode(
 	runtime.KeepAlive(data)
 	runtime.KeepAlive(cst)
 	runtime.KeepAlive(wst)
-	if err := checkStatus(res.status); err != nil {
+	if err := wst.recordSoftStatusLocked(res.status); err != nil {
 		return SoftResult{}, err
 	}
 	return softResultFromC(res.result), nil
@@ -202,10 +202,10 @@ func (c *Context) MlseDecode(
 	ws *Workspace,
 	data []byte,
 ) (SoftResult, error) {
+	ws.invalidateDiag()
 	if c == nil || c.state == nil || ws == nil || ws.state == nil {
 		return SoftResult{}, ErrBadState
 	}
-	ws.invalidateDiag()
 	if p.DataBits == 0 {
 		return SoftResult{}, ErrInvalidArg
 	}
@@ -247,7 +247,7 @@ func (c *Context) MlseDecode(
 	runtime.KeepAlive(data)
 	runtime.KeepAlive(cst)
 	runtime.KeepAlive(wst)
-	if err := checkStatus(res.status); err != nil {
+	if err := wst.recordSoftStatusLocked(res.status); err != nil {
 		return SoftResult{}, err
 	}
 	return softResultFromC(res.result), nil

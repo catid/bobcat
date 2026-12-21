@@ -7,11 +7,8 @@ foreach(_vara_test IN ITEMS
 )
     if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/vara_hf/${_vara_test}.cpp")
         add_executable(test_vara_hf_${_vara_test} "tests/vara_hf/${_vara_test}.cpp")
-        if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
-            target_compile_options(test_vara_hf_${_vara_test} PRIVATE
-                -Wall -Wextra -Wpedantic -fno-exceptions -fno-rtti -fno-lto
-                $<$<BOOL:${BOBCAT_WARNINGS_AS_ERRORS}>:-Werror>
-            )
+        if(BOBCAT_TEST_CXX_FLAGS)
+            target_compile_options(test_vara_hf_${_vara_test} PRIVATE ${BOBCAT_TEST_CXX_FLAGS})
         endif()
         target_include_directories(test_vara_hf_${_vara_test} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
         target_link_libraries(test_vara_hf_${_vara_test} PRIVATE bobcat::bobcat Threads::Threads ${CMAKE_DL_LIBS})

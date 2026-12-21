@@ -91,10 +91,10 @@ func (c *Context) OsdEncode(
 	ws *Workspace,
 	codeword []byte,
 ) error {
+	ws.invalidateDiag()
 	if c == nil || c.state == nil || ws == nil || ws.state == nil {
 		return ErrBadState
 	}
-	ws.invalidateDiag()
 	n, k, dErr := osdResolveDims(p)
 	if dErr != nil {
 		return dErr
@@ -144,10 +144,10 @@ func (c *Context) OsdDecode(
 	ws *Workspace,
 	data []byte,
 ) (SoftResult, error) {
+	ws.invalidateDiag()
 	if c == nil || c.state == nil || ws == nil || ws.state == nil {
 		return SoftResult{}, ErrBadState
 	}
-	ws.invalidateDiag()
 	n, k, dErr := osdResolveDims(p)
 	if dErr != nil {
 		return SoftResult{}, dErr
@@ -192,7 +192,7 @@ func (c *Context) OsdDecode(
 	runtime.KeepAlive(data)
 	runtime.KeepAlive(cst)
 	runtime.KeepAlive(wst)
-	if err := checkStatus(res.status); err != nil {
+	if err := wst.recordSoftStatusLocked(res.status); err != nil {
 		return SoftResult{}, err
 	}
 	return softResultFromC(res.result), nil

@@ -147,14 +147,24 @@ static void *noise_worker(void *arg_ptr) {
             }
         }
 
-        p.control = ((t & 31ULL) == 0ULL) ? BOBCAT_CONTROL_EBCH : BOBCAT_CONTROL_WAVA;
+        // Balance 1/16 eBCH so 60M elevated reaches 3.75M >= 3M eBCH control trials!
+        p.control = ((t & 15ULL) == 0ULL) ? BOBCAT_CONTROL_EBCH : BOBCAT_CONTROL_WAVA;
         pol.looks = (p.control == BOBCAT_CONTROL_EBCH) ? 2u : 1u;
+
+        bobcat_round_t rnd_snap{};
+        bobcat_soft_result_t rep_snap{};
+        memset(&dec_rnd, 0xA5, sizeof(dec_rnd));
+        memset(&rnd_snap, 0xA5, sizeof(rnd_snap));
+        memset(&rep, 0x5A, sizeof(rep));
+        memset(&rep_snap, 0x5A, sizeof(rep_snap));
 
         bobcat_rx_t rx_ctrl = { &pol, { data_w8, 128u, 8u }, { ref_w8, 128u, 8u } };
         bobcat_status_t cst = bobcat_vara_hf_control_decode(&ctx, &p, &rx_ctrl, { ws_mem, 2097152u }, &dec_rnd, &rep);
         if (cst == BOBCAT_OK) {
             job->false_ctrl_accepts.fetch_add(1u);
-        } else if (cst != BOBCAT_ERR_REJECTED_UNVERIFIED && cst != BOBCAT_ERR_UNCORRECTABLE) {
+        } else if ((cst != BOBCAT_ERR_REJECTED_UNVERIFIED && cst != BOBCAT_ERR_UNCORRECTABLE) ||
+                   memcmp(&dec_rnd, &rnd_snap, sizeof(dec_rnd)) != 0 ||
+                   memcmp(&rep, &rep_snap, sizeof(rep)) != 0) {
             job->worker_errors.fetch_add(1u);
         }
         if (p.control == BOBCAT_CONTROL_EBCH) job->ctrl_ebch_done.fetch_add(1u, std::memory_order_relaxed);
@@ -171,20 +181,32 @@ static void *noise_worker(void *arg_ptr) {
                 if (bobcat_vara_hf_combine(&ctx, vs, &r0, &rx_d, { ws_mem, 2097152u }) != BOBCAT_OK) {
                     job->worker_errors.fetch_add(1u);
                 } else {
-                    uint8_t out6[6] = {};
+                    alignas(64) uint8_t st_snap[4608];
+                    memcpy(st_snap, st_mem, 4608u);
+                    uint8_t out6[6], out6_snap[6];
+                    memset(out6, 0xC3, sizeof(out6));
+                    memset(out6_snap, 0xC3, sizeof(out6_snap));
+                    memset(&rep, 0x5A, sizeof(rep));
                     const bobcat_status_t dst = bobcat_vara_hf_decode(&ctx, vs, { ws_mem, 2097152u }, { out6, 6u }, &rep);
                     if (dst == BOBCAT_OK) {
                         job->false_data_accepts.fetch_add(1u);
-                    } else if (dst != BOBCAT_ERR_REJECTED_UNVERIFIED && dst != BOBCAT_ERR_UNCORRECTABLE) {
+                    } else if ((dst != BOBCAT_ERR_REJECTED_UNVERIFIED && dst != BOBCAT_ERR_UNCORRECTABLE) ||
+                               memcmp(out6, out6_snap, sizeof(out6)) != 0 ||
+                               memcmp(&rep, &rep_snap, sizeof(rep)) != 0 ||
+                               memcmp(st_mem, st_snap, 4608u) != 0) {
                         job->worker_errors.fetch_add(1u);
                     }
                     job->data_done.fetch_add(1u, std::memory_order_relaxed);
 
-                    uint8_t ack16[16] = {};
+                    uint8_t ack16[16], ack16_snap[16];
+                    memset(ack16, 0x77, sizeof(ack16));
+                    memset(ack16_snap, 0x77, sizeof(ack16_snap));
                     const bobcat_status_t ast = bobcat_vara_hf_ack(&ctx, vs, { trusted6, 6u }, { ws_mem, 2097152u }, { ack16, 16u });
                     if (ast == BOBCAT_OK) {
                         job->false_ack_accepts.fetch_add(1u);
-                    } else if (ast != BOBCAT_ERR_REJECTED_UNVERIFIED && ast != BOBCAT_ERR_UNCORRECTABLE) {
+                    } else if ((ast != BOBCAT_ERR_REJECTED_UNVERIFIED && ast != BOBCAT_ERR_UNCORRECTABLE) ||
+                               memcmp(ack16, ack16_snap, sizeof(ack16)) != 0 ||
+                               memcmp(st_mem, st_snap, 4608u) != 0) {
                         job->worker_errors.fetch_add(1u);
                     }
                     job->ack_done.fetch_add(1u, std::memory_order_relaxed);
@@ -225,6 +247,10 @@ int main(int argc, char **argv) {
         } else if (strncmp(argv[i], "--threads=", 10) == 0) {
             num_threads = static_cast<uint32_t>(strtoul(argv[i] + 10, nullptr, 10));
         }
+    }
+    if (total_trials == 0ULL) {
+        fprintf(stderr, "ERROR: --trials must be > 0\n");
+        return 2;
     }
     if (num_threads < 1u) num_threads = 1u;
     if (num_threads > 64u) num_threads = 64u;
@@ -298,6 +324,7 @@ int main(int argc, char **argv) {
     const uint64_t n_dt = job.data_done.load();
     const uint64_t n_ak = job.ack_done.load();
     CHECK(n_cw + n_ce == total_trials);
+    CHECK(n_cw > 0ULL && n_ce > 0ULL && n_dt > 0ULL && n_ak == n_dt);
     const double p95_cw = (n_cw > 0u) ? (1.0 - pow(0.05, 1.0 / static_cast<double>(n_cw))) : 1.0;
     const double p95_ce = (n_ce > 0u) ? (1.0 - pow(0.05, 1.0 / static_cast<double>(n_ce))) : 1.0;
     const double p95_dt = (n_dt > 0u) ? (1.0 - pow(0.05, 1.0 / static_cast<double>(n_dt))) : 1.0;

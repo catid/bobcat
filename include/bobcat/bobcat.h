@@ -33,9 +33,11 @@ extern "C" {
  * BOBCAT_1.0 clean-slate caller contract
  * --------------------------------------------------------------------------
  * All pointers are borrowed. A context and a compiled plan are immutable after
- * successful init and safe to share concurrently across threads. Zero-init or
- * C99 designated initializers (`{ .graph = BOBCAT_LDPC_FT8, .iterations = 25u }`)
- * are valid for every configuration struct; ABI compatibility is checked once via
+ * successful init and safe to share concurrently across threads. Zero-init (`= {0}`)
+ * or C99 designated initializers (`{ .graph = BOBCAT_LDPC_FT8, .iterations = 25u }`)
+ * are the starting point for every configuration struct before populating any
+ * required fields (for example, `bobcat_ldpc_hf_params_t` requires a valid `graph`
+ * and `1 <= iterations <= 32`); ABI compatibility is checked once via
  * `bobcat_context_init`. Arrays count records except ro/rw spans (bytes) and
  * llr spans (samples). A missing optional span is `{ NULL, 0 }`. Pack
  * chronological bits MSB first (`bit 0` -> mask `0x80`) with low pad bits zero.
@@ -149,11 +151,11 @@ static inline bobcat_llr_t bobcat_llr_empty(void) {
     return s;
 }
 
-static inline bobcat_llr_t bobcat_llr_i8(const void *data, size_t count) {
+static inline bobcat_llr_t bobcat_llr_i8(const int8_t *data, size_t count) {
     bobcat_llr_t s;
-    s.data = data;
+    s.data = (const void *)data;
     s.count = count;
-    s.width = (count == 0u && data == (const void *)0) ? 0u : 8u;
+    s.width = (count == 0u && data == (const int8_t *)0) ? 0u : 8u;
     return s;
 }
 
@@ -413,7 +415,7 @@ typedef enum bobcat_ldpc_graph_t {
     BOBCAT_LDPC_C2_2020      = 22u
 } bobcat_ldpc_graph_t;
 
-/* `iterations >= 1` is required (typical: `25u`). */
+/* `1 <= iterations <= 32` is required (typical: `25u`). */
 typedef struct bobcat_ldpc_hf_params_t {
     uint32_t graph, iterations, order, fold_crc;
 } bobcat_ldpc_hf_params_t;
@@ -547,11 +549,24 @@ static inline bobcat_plan_spec_t bobcat_plan_for_rfid(
 typedef char bobcat_abi_checks[
     (sizeof(bobcat_status_t) == 4u && sizeof(bobcat_isa_t) == 4u &&
      sizeof(bobcat_codec_t) == 4u &&
+     (sizeof(void *) == 4u || sizeof(void *) == 8u) &&
+     sizeof(size_t) == sizeof(void *) &&
+     sizeof(bobcat_ro_t) == 2u * sizeof(void *) &&
+     sizeof(bobcat_rw_t) == 2u * sizeof(void *) &&
+     sizeof(bobcat_llr_t) == 3u * sizeof(void *) &&
+     sizeof(bobcat_rx_t) == 7u * sizeof(void *) &&
+     offsetof(bobcat_rx_t, data) == sizeof(void *) &&
+     offsetof(bobcat_rx_t, reference) == 4u * sizeof(void *) &&
+     sizeof(bobcat_osd_params_t) == 16u + 3u * sizeof(void *) &&
+     offsetof(bobcat_osd_params_t, generator) == 16u + sizeof(void *) &&
+     sizeof(bobcat_plan_spec_t) == 8u + 2u * sizeof(void *) &&
+     sizeof(bobcat_geometry_t) == 16u + 6u * sizeof(void *) &&
      sizeof(bobcat_context_t) == 16u && sizeof(bobcat_channel_model_t) == 4u &&
      sizeof(bobcat_verify_policy_t) == 40u &&
      sizeof(bobcat_candidate_t) == 32u &&
-     (offsetof(bobcat_evidence_t, omitted_hi) == 4u ||
-      offsetof(bobcat_evidence_t, omitted_hi) == 8u) &&
+     (offsetof(bobcat_evidence_t, omitted_hi) == 8u ||
+      (sizeof(void *) == 4u &&
+       offsetof(bobcat_evidence_t, omitted_hi) == 4u)) &&
      sizeof(bobcat_evidence_t) == 16u + offsetof(bobcat_evidence_t, omitted_hi) &&
      sizeof(bobcat_verify_result_t) == 32u &&
      sizeof(bobcat_hard_result_t) == 20u && sizeof(bobcat_soft_result_t) == 64u &&

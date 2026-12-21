@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import array
 import ctypes
+import enum
 import operator
 import os
 import sys
@@ -928,10 +929,16 @@ class QrHeader:
         if not isinstance(ctx, Context):
             raise TypeError("ctx must be a Context")
         pol_snap = _snapshot_policy(policy)
+        if isinstance(profile, enum.Enum) and not isinstance(profile, QrProfile):
+            raise BobcatInvalidArgError(
+                f"QrHeader profile must be QrProfile or int, got {type(profile).__name__}"
+            )
         prof_in = _u32(profile, "profile")
         cop_u32 = _u32(copies, "copies")
-        if cop_u32 not in (1, 2):
-            raise BobcatInvalidArgError("QrHeader copies must be 1 or 2")
+        if cop_u32 == 0:
+            cop_u32 = 1
+        elif cop_u32 not in (1, 2):
+            raise BobcatInvalidArgError("QrHeader copies must be 0, 1, or 2")
         if prof_in == int(QrProfile.FORMAT):
             short_prof = int(ShortProfile.QR_FORMAT)
             cw_bits = 15

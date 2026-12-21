@@ -72,18 +72,18 @@ int main() {
     CHECK(offsetof(bobcat_evidence_t, omitted_hi) == (kA64 == 8u ? 8u : 4u));
     CHECK(offsetof(bobcat_evidence_t, reference_lo) == (kA64 == 8u ? 16u : 12u));
 
-    CHECK(sizeof(bobcat_geometry_t) == 64u);
-    CHECK(alignof(bobcat_geometry_t) == kA64);
+    CHECK(sizeof(bobcat_geometry_t) == (kPtr == 8u ? 64u : 40u));
+    CHECK(alignof(bobcat_geometry_t) == kPtr);
     CHECK(offsetof(bobcat_geometry_t, codec) == 0u);
     CHECK(offsetof(bobcat_geometry_t, min_looks) == 4u);
     CHECK(offsetof(bobcat_geometry_t, mandatory_checks) == 8u);
     CHECK(offsetof(bobcat_geometry_t, max_batch) == 12u);
     CHECK(offsetof(bobcat_geometry_t, data_bits) == 16u);
-    CHECK(offsetof(bobcat_geometry_t, wire_bits) == 24u);
-    CHECK(offsetof(bobcat_geometry_t, data_bytes) == 32u);
-    CHECK(offsetof(bobcat_geometry_t, wire_bytes) == 40u);
-    CHECK(offsetof(bobcat_geometry_t, workspace_bytes) == 48u);
-    CHECK(offsetof(bobcat_geometry_t, plan_bytes) == 56u);
+    CHECK(offsetof(bobcat_geometry_t, wire_bits) == 16u + kPtr);
+    CHECK(offsetof(bobcat_geometry_t, data_bytes) == 16u + 2u * kPtr);
+    CHECK(offsetof(bobcat_geometry_t, wire_bytes) == 16u + 3u * kPtr);
+    CHECK(offsetof(bobcat_geometry_t, workspace_bytes) == 16u + 4u * kPtr);
+    CHECK(offsetof(bobcat_geometry_t, plan_bytes) == 16u + 5u * kPtr);
 
     CHECK(sizeof(bobcat_golay_short_params_t) == (kA64 == 8u ? 32u : 28u));
     CHECK(alignof(bobcat_golay_short_params_t) == kA64);

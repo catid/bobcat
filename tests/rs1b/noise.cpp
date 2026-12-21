@@ -131,12 +131,14 @@ int main() {
                     rx.reference = { q8 + obs, 128u, 16u };
 
                     uint8_t out_v = 0xA5u;
-                    bobcat_soft_result_t rep{};
+                    bobcat_soft_result_t rep{}, rep_snap{};
                     std::memset(&rep, 0x5A, sizeof(rep));
+                    std::memset(&rep_snap, 0x5A, sizeof(rep_snap));
                     const bobcat_status_t st = bobcat_golay_short_decode_soft(&ctx, &qp, &rx, { ws, 524288u }, { &out_v, 1u }, &rep);
                     if (st == BOBCAT_OK) {
                         ++l_fa;
-                    } else if ((st != BOBCAT_ERR_REJECTED_UNVERIFIED && st != BOBCAT_ERR_UNCORRECTABLE) || out_v != 0xA5u) {
+                    } else if ((st != BOBCAT_ERR_REJECTED_UNVERIFIED && st != BOBCAT_ERR_UNCORRECTABLE) ||
+                               out_v != 0xA5u || std::memcmp(&rep, &rep_snap, sizeof(rep)) != 0) {
                         ++l_mut;
                     }
                 }
@@ -206,12 +208,18 @@ int main() {
                     rx.policy = &pol;
                     rx.data = { q8, 44u * 8u, 16u };
 
-                    bobcat_soft_result_t rep{};
+                    uint8_t out_snap[44];
+                    std::memset(out_snap, 0xA5, sizeof(out_snap));
+                    bobcat_soft_result_t rep{}, rep_snap{};
+                    std::memset(&rep, 0x5A, sizeof(rep));
+                    std::memset(&rep_snap, 0x5A, sizeof(rep_snap));
                     const bobcat_status_t st = bobcat_rs1b_decode_soft(
                         &ctx, &p, &rx, 1u, { nullptr, 0u }, { ws, req_ws }, { out_cw, sizeof(out_cw) }, &rep, 1u);
                     if (st == BOBCAT_OK) {
                         ++l_fa;
-                    } else if ((st != BOBCAT_ERR_REJECTED_UNVERIFIED && st != BOBCAT_ERR_UNCORRECTABLE) || out_cw[0] != 0xA5u || out_cw[43] != 0xA5u) {
+                    } else if ((st != BOBCAT_ERR_REJECTED_UNVERIFIED && st != BOBCAT_ERR_UNCORRECTABLE) ||
+                               std::memcmp(out_cw, out_snap, sizeof(out_cw)) != 0 ||
+                               std::memcmp(&rep, &rep_snap, sizeof(rep)) != 0) {
                         ++l_mut;
                     }
                 }
@@ -285,12 +293,18 @@ int main() {
                     rx.policy = &pol;
                     rx.data = { q8, 155u * 8u, 16u };
 
-                    bobcat_soft_result_t rep{};
+                    uint8_t out_snap[155];
+                    std::memset(out_snap, 0xA5, sizeof(out_snap));
+                    bobcat_soft_result_t rep{}, rep_snap{};
+                    std::memset(&rep, 0x5A, sizeof(rep));
+                    std::memset(&rep_snap, 0x5A, sizeof(rep_snap));
                     const bobcat_status_t st = bobcat_rs1b_decode_soft(
                         &ctx, &p, &rx, 1u, { er_mask, sizeof(er_mask) }, { ws, req_ws }, { out_cw, sizeof(out_cw) }, &rep, 1u);
                     if (st == BOBCAT_OK) {
                         ++l_fa;
-                    } else if ((st != BOBCAT_ERR_REJECTED_UNVERIFIED && st != BOBCAT_ERR_UNCORRECTABLE) || out_cw[0] != 0xA5u || out_cw[154] != 0xA5u) {
+                    } else if ((st != BOBCAT_ERR_REJECTED_UNVERIFIED && st != BOBCAT_ERR_UNCORRECTABLE) ||
+                               std::memcmp(out_cw, out_snap, sizeof(out_cw)) != 0 ||
+                               std::memcmp(&rep, &rep_snap, sizeof(rep)) != 0) {
                         ++l_mut;
                     }
                 }

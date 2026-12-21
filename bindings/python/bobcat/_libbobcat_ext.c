@@ -39,6 +39,7 @@
 #include <malloc.h>
 #else
 #include <pthread.h>
+#include <sched.h>
 #include <unistd.h>
 #endif
 
@@ -176,12 +177,18 @@ static inline int bc_aligned_alloc_raw(void **out, size_t nbytes) {
 static inline void bc_aligned_free_raw(void *p) { free(p); }
 
 static int64_t g_cached_pid = 0;
+static int g_atfork_err = 0;
+static int g_raw_sync_state = 0; /* 0 = ready, 1 = forked dirty, 2 = reinitializing */
 static pthread_once_t g_atfork_once = PTHREAD_ONCE_INIT;
 static void bc_after_fork_child(void);
 
 static void bc_register_atfork_once(void) {
+    int rc = pthread_atfork(NULL, NULL, bc_after_fork_child);
+    if (rc != 0) {
+        __atomic_store_n(&g_atfork_err, rc, __ATOMIC_RELEASE);
+        return;
+    }
     __atomic_store_n(&g_cached_pid, (int64_t)getpid(), __ATOMIC_RELEASE);
-    (void)pthread_atfork(NULL, NULL, bc_after_fork_child);
 }
 
 static inline int64_t bc_current_pid(void) {
@@ -1109,6 +1116,8 @@ typedef struct {
 static bc_static_mutex_t g_raw_ws_mu = BC_STATIC_MUTEX_INIT;
 static RawWsClaim g_raw_ws_claims[RAW_WS_REGISTRY_SLOTS];
 
+static void bc_ensure_raw_sync_ready(void);
+
 static int raw_ws_try_claim_nogil(const void *buf, size_t len, int *out_slot) {
     *out_slot = -1;
     if (len == 0u || buf == NULL) {
@@ -1119,7 +1128,8 @@ static int raw_ws_try_claim_nogil(const void *buf, size_t len, int *out_slot) {
     if (hi < lo) {
         return LOCK_WS_OVERFLOW;
     }
-    bc_static_mutex_lock(&g_raw_ws_mu);
+    bc_ensure_raw_sync_ready();
+        bc_static_mutex_lock(&g_raw_ws_mu);
     int free_slot = -1;
     for (int i = 0; i < RAW_WS_REGISTRY_SLOTS; ++i) {
         if (g_raw_ws_claims[i].active) {
@@ -1145,6 +1155,7 @@ static int raw_ws_try_claim_nogil(const void *buf, size_t len, int *out_slot) {
 
 static void raw_ws_release(int slot) {
     if (slot >= 0 && slot < RAW_WS_REGISTRY_SLOTS) {
+        bc_ensure_raw_sync_ready();
         bc_static_mutex_lock(&g_raw_ws_mu);
         g_raw_ws_claims[slot].active = 0;
         g_raw_ws_claims[slot].lo = 0u;
@@ -1155,16 +1166,38 @@ static void raw_ws_release(int slot) {
 
 #if !defined(_WIN32)
 static void bc_after_fork_child(void) {
+    /* Async-signal-safe only: update cached PID and mark global pthread sync objects dirty
+     * for lazy POSIX pthread_mutex_init/pthread_cond_init before first child use. */
     __atomic_store_n(&g_cached_pid, (int64_t)getpid(), __ATOMIC_RELEASE);
-    const bc_static_mutex_t fresh_mu = BC_STATIC_MUTEX_INIT;
-    const bc_cond_t fresh_cv = BC_STATIC_COND_INIT;
-    memcpy(&g_raw_batch_mu, &fresh_mu, sizeof(g_raw_batch_mu));
-    memcpy(&g_raw_batch_cv, &fresh_cv, sizeof(g_raw_batch_cv));
-    memset(g_raw_batch_pool, 0, sizeof(g_raw_batch_pool));
-    g_raw_batch_free_mask = (1u << RAW_BATCH_POOL_SLOTS) - 1u;
-    memcpy(&g_raw_ws_mu, &fresh_mu, sizeof(g_raw_ws_mu));
-    memset(g_raw_ws_claims, 0, sizeof(g_raw_ws_claims));
+    __atomic_store_n(&g_raw_sync_state, 1, __ATOMIC_RELEASE);
 }
+
+static void bc_ensure_raw_sync_ready(void) {
+    int st = __atomic_load_n(&g_raw_sync_state, __ATOMIC_ACQUIRE);
+    if (__builtin_expect(st == 0, 1)) {
+        return;
+    }
+    for (;;) {
+        int expected = 1;
+        if (__atomic_compare_exchange_n(
+                &g_raw_sync_state, &expected, 2, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+            (void)pthread_mutex_init(&g_raw_batch_mu, NULL);
+            (void)pthread_cond_init(&g_raw_batch_cv, NULL);
+            memset(g_raw_batch_pool, 0, sizeof(g_raw_batch_pool));
+            g_raw_batch_free_mask = (1u << RAW_BATCH_POOL_SLOTS) - 1u;
+            (void)pthread_mutex_init(&g_raw_ws_mu, NULL);
+            memset(g_raw_ws_claims, 0, sizeof(g_raw_ws_claims));
+            __atomic_store_n(&g_raw_sync_state, 0, __ATOMIC_RELEASE);
+            return;
+        }
+        if (__atomic_load_n(&g_raw_sync_state, __ATOMIC_ACQUIRE) == 0) {
+            return;
+        }
+        (void)sched_yield();
+    }
+}
+#else
+static void bc_ensure_raw_sync_ready(void) {}
 #endif
 
 static PyObject *raise_lock_error(int lock_err) {
@@ -1928,7 +1961,9 @@ static PyObject *NativeWorkspace_soft_diag(NativeWorkspaceObj *self, PyObject *a
     bobcat_soft_result_t local_rep = out_obj->r;
     int lock_err = LOCK_OK;
     bobcat_status_t st = BOBCAT_OK;
-    if (self->lock_init) {
+    if (self->owner_pid != bc_current_pid()) {
+        lock_err = LOCK_WS_FORKED;
+    } else if (self->lock_init) {
         Py_BEGIN_ALLOW_THREADS
         bc_mutex_lock(&self->lock);
         if (self->closed || self->buf == NULL) {
@@ -2078,7 +2113,9 @@ static PyObject *NativeWorkspace_hard_diag(NativeWorkspaceObj *self, PyObject *a
     size_t out_count = 0u;
     int lock_err = LOCK_OK;
     bobcat_status_t st = BOBCAT_OK;
-    if (self->lock_init) {
+    if (self->owner_pid != bc_current_pid()) {
+        lock_err = LOCK_WS_FORKED;
+    } else if (self->lock_init) {
         Py_BEGIN_ALLOW_THREADS
         bc_mutex_lock(&self->lock);
         if (self->closed || self->buf == NULL) {
@@ -2349,7 +2386,8 @@ static int acquire_batch_scratch(PyObject *ws_arg, ScratchHandle *out) {
     }
 
     int slot = -1;
-    bc_static_mutex_lock(&g_raw_batch_mu);
+    bc_ensure_raw_sync_ready();
+        bc_static_mutex_lock(&g_raw_batch_mu);
     if (g_raw_batch_free_mask != 0u) {
         slot = first_free_raw_pool_slot(g_raw_batch_free_mask);
         g_raw_batch_free_mask &= ~(1u << (unsigned)slot);
@@ -2373,13 +2411,16 @@ static void release_batch_scratch_empty(ScratchHandle *h, NativeWorkspaceObj **o
     }
     if (h->ws_owner != NULL) {
         NativeWorkspaceObj *ws = h->ws_owner;
-        bc_mutex_lock(&ws->scratch_mu);
-        ws->scratch_in_use = 0;
-        memset(&ws->scratch_owner, 0, sizeof(ws->scratch_owner));
-        bc_cond_signal(&ws->scratch_cv);
-        bc_mutex_unlock(&ws->scratch_mu);
+        if (ws->owner_pid == bc_current_pid()) {
+            bc_mutex_lock(&ws->scratch_mu);
+            ws->scratch_in_use = 0;
+            memset(&ws->scratch_owner, 0, sizeof(ws->scratch_owner));
+            bc_cond_signal(&ws->scratch_cv);
+            bc_mutex_unlock(&ws->scratch_mu);
+        }
         *out_ws = ws;
     } else if (h->raw_pool_slot >= 0 && h->raw_pool_slot < RAW_BATCH_POOL_SLOTS) {
+        bc_ensure_raw_sync_ready();
         bc_static_mutex_lock(&g_raw_batch_mu);
         g_raw_batch_free_mask |= (1u << (unsigned)h->raw_pool_slot);
         bc_cond_signal(&g_raw_batch_cv);
@@ -2922,6 +2963,9 @@ static int ws_enter_nogil(WsHandle *h, bobcat_rw_t *out_rw) {
     h->ws_locked = 0;
     h->ws_claim_slot = -1;
     if (h->ws_obj != NULL) {
+        if (h->ws_obj->owner_pid != bc_current_pid()) {
+            return LOCK_WS_FORKED;
+        }
         bc_mutex_lock(&h->ws_obj->lock);
         h->ws_locked = 1;
         if (h->ws_obj->closed || h->ws_obj->buf == NULL) {
@@ -3214,6 +3258,9 @@ static PyObject *py_quantize_fast(PyObject *Py_UNUSED(self), PyObject *const *ar
     int lock_err = LOCK_OK;
     bobcat_status_t st = BOBCAT_OK;
 
+    if (ctx_obj->owner_pid != bc_current_pid()) {
+        lock_err = LOCK_CTX_FORKED;
+    } else {
     Py_BEGIN_ALLOW_THREADS
     bc_rwlock_rdlock(&ctx_obj->rwlock);
     if (ctx_obj->closed || ctx_obj->ctx == NULL) {
@@ -3223,6 +3270,7 @@ static PyObject *py_quantize_fast(PyObject *Py_UNUSED(self), PyObject *const *ar
     }
     bc_rwlock_rdunlock(&ctx_obj->rwlock);
     Py_END_ALLOW_THREADS
+    }
 
     PyBuffer_Release(&out_buf);
     PyBuffer_Release(&samp_buf);
@@ -3283,6 +3331,9 @@ static PyObject *py_verify_fast(PyObject *Py_UNUSED(self), PyObject *const *args
     int lock_err = LOCK_OK;
     bobcat_status_t st = BOBCAT_OK;
 
+    if (ctx_obj->owner_pid != bc_current_pid()) {
+        lock_err = LOCK_CTX_FORKED;
+    } else {
     Py_BEGIN_ALLOW_THREADS
     bc_rwlock_rdlock(&ctx_obj->rwlock);
     if (ctx_obj->closed || ctx_obj->ctx == NULL) {
@@ -3305,6 +3356,7 @@ static PyObject *py_verify_fast(PyObject *Py_UNUSED(self), PyObject *const *args
     }
     bc_rwlock_rdunlock(&ctx_obj->rwlock);
     Py_END_ALLOW_THREADS
+    }
 
     if (lock_err == LOCK_OK && st == BOBCAT_OK) {
         vr_obj->v = local_vr;
@@ -3495,6 +3547,9 @@ static PyObject *py_encode_fast(PyObject *Py_UNUSED(self), PyObject *const *args
     int lock_err = LOCK_OK;
     bobcat_status_t st = BOBCAT_OK;
 
+    if (ctx_obj->owner_pid != bc_current_pid()) {
+        lock_err = LOCK_CTX_FORKED;
+    } else {
     Py_BEGIN_ALLOW_THREADS
     bc_rwlock_rdlock(&ctx_obj->rwlock);
     if (ctx_obj->closed || ctx_obj->ctx == NULL) {
@@ -3519,6 +3574,7 @@ static PyObject *py_encode_fast(PyObject *Py_UNUSED(self), PyObject *const *args
     }
     bc_rwlock_rdunlock(&ctx_obj->rwlock);
     Py_END_ALLOW_THREADS
+    }
 
     release_ws_arg(&wsh);
     PyBuffer_Release(&out_buf);
@@ -3717,6 +3773,9 @@ static PyObject *py_decode_hard_fast(PyObject *Py_UNUSED(self), PyObject *const 
         int lock_err = LOCK_OK;
         bobcat_status_t st = BOBCAT_OK;
 
+        if (ctx_obj->owner_pid != bc_current_pid()) {
+            lock_err = LOCK_CTX_FORKED;
+        } else {
         Py_BEGIN_ALLOW_THREADS
         bc_rwlock_rdlock(&ctx_obj->rwlock);
         if (ctx_obj->closed || ctx_obj->ctx == NULL) {
@@ -3744,6 +3803,7 @@ static PyObject *py_decode_hard_fast(PyObject *Py_UNUSED(self), PyObject *const 
         }
         bc_rwlock_rdunlock(&ctx_obj->rwlock);
         Py_END_ALLOW_THREADS
+        }
 
         if (lock_err == LOCK_OK && st == BOBCAT_OK) {
             if (single_rep != NULL) {
@@ -4142,6 +4202,9 @@ static PyObject *py_decode_soft_fast(PyObject *Py_UNUSED(self), PyObject *const 
         int lock_err = LOCK_OK;
         bobcat_status_t st = BOBCAT_OK;
 
+        if (ctx_obj->owner_pid != bc_current_pid()) {
+            lock_err = LOCK_CTX_FORKED;
+        } else {
         Py_BEGIN_ALLOW_THREADS
         bc_rwlock_rdlock(&ctx_obj->rwlock);
         if (ctx_obj->closed || ctx_obj->ctx == NULL) {
@@ -4238,6 +4301,7 @@ static PyObject *py_decode_soft_fast(PyObject *Py_UNUSED(self), PyObject *const 
         }
         bc_rwlock_rdunlock(&ctx_obj->rwlock);
         Py_END_ALLOW_THREADS
+        }
 
         if (lock_err == LOCK_OK && st == BOBCAT_OK) {
             if (single_rep != NULL) {
@@ -4329,6 +4393,9 @@ static PyObject *py_vara_state_create(PyObject *Py_UNUSED(self), PyObject *const
     bobcat_verify_policy_t pol = pol_obj->pol;
     int lock_err = LOCK_OK;
     bobcat_vara_state_t *out_state = NULL;
+    if (ctx_obj->owner_pid != bc_current_pid()) {
+        lock_err = LOCK_CTX_FORKED;
+    } else {
     Py_BEGIN_ALLOW_THREADS
     bc_rwlock_rdlock(&ctx_obj->rwlock);
     if (ctx_obj->closed || ctx_obj->ctx == NULL) {
@@ -4339,6 +4406,7 @@ static PyObject *py_vara_state_create(PyObject *Py_UNUSED(self), PyObject *const
     }
     bc_rwlock_rdunlock(&ctx_obj->rwlock);
     Py_END_ALLOW_THREADS
+    }
 
     if (lock_err != LOCK_OK) {
         bc_aligned_free_raw(mem);
@@ -4407,6 +4475,9 @@ static PyObject *py_vara_qrn_fast(PyObject *Py_UNUSED(self), PyObject *const *ar
     int lock_err = LOCK_OK;
     bobcat_status_t st = BOBCAT_OK;
 
+    if (ctx_obj->owner_pid != bc_current_pid()) {
+        lock_err = LOCK_CTX_FORKED;
+    } else {
     Py_BEGIN_ALLOW_THREADS
     bc_rwlock_rdlock(&ctx_obj->rwlock);
     if (ctx_obj->closed || ctx_obj->ctx == NULL) {
@@ -4416,6 +4487,7 @@ static PyObject *py_vara_qrn_fast(PyObject *Py_UNUSED(self), PyObject *const *ar
     }
     bc_rwlock_rdunlock(&ctx_obj->rwlock);
     Py_END_ALLOW_THREADS
+    }
 
     PyBuffer_Release(&llr_b);
     PyBuffer_Release(&var_b);
@@ -4591,6 +4663,11 @@ static PyObject *py_vara_op_fast(PyObject *Py_UNUSED(self), PyObject *const *arg
     int lock_err = LOCK_OK;
     bobcat_status_t st = BOBCAT_OK;
 
+    if (ctx_obj->owner_pid != bc_current_pid()) {
+        lock_err = LOCK_CTX_FORKED;
+    } else if (st_obj != NULL && st_obj->owner_pid != bc_current_pid()) {
+        lock_err = LOCK_STATE_FORKED;
+    } else {
     Py_BEGIN_ALLOW_THREADS
     bc_rwlock_rdlock(&ctx_obj->rwlock);
     if (ctx_obj->closed || ctx_obj->ctx == NULL) {
@@ -4652,6 +4729,7 @@ static PyObject *py_vara_op_fast(PyObject *Py_UNUSED(self), PyObject *const *arg
     }
     bc_rwlock_rdunlock(&ctx_obj->rwlock);
     Py_END_ALLOW_THREADS
+    }
 
     if (lock_err == LOCK_OK && st == BOBCAT_OK && rep_obj != NULL) {
         rep_obj->r = local_vara_rep;
@@ -4709,6 +4787,9 @@ static PyObject *py_llr_accumulate_fast(PyObject *Py_UNUSED(self), PyObject *con
     int lock_err = LOCK_OK;
     bobcat_status_t st = BOBCAT_OK;
 
+    if (ctx_obj->owner_pid != bc_current_pid()) {
+        lock_err = LOCK_CTX_FORKED;
+    } else {
     Py_BEGIN_ALLOW_THREADS
     bc_rwlock_rdlock(&ctx_obj->rwlock);
     if (ctx_obj->closed || ctx_obj->ctx == NULL) {
@@ -4726,6 +4807,7 @@ static PyObject *py_llr_accumulate_fast(PyObject *Py_UNUSED(self), PyObject *con
     }
     bc_rwlock_rdunlock(&ctx_obj->rwlock);
     Py_END_ALLOW_THREADS
+    }
 
     if (has_msk) PyBuffer_Release(&msk_b);
     PyBuffer_Release(&frm_b);
@@ -4762,6 +4844,9 @@ static PyObject *py_llr_finalize_i8_fast(PyObject *Py_UNUSED(self), PyObject *co
     int lock_err = LOCK_OK;
     bobcat_status_t st = BOBCAT_OK;
 
+    if (ctx_obj->owner_pid != bc_current_pid()) {
+        lock_err = LOCK_CTX_FORKED;
+    } else {
     Py_BEGIN_ALLOW_THREADS
     bc_rwlock_rdlock(&ctx_obj->rwlock);
     if (ctx_obj->closed || ctx_obj->ctx == NULL) {
@@ -4778,6 +4863,7 @@ static PyObject *py_llr_finalize_i8_fast(PyObject *Py_UNUSED(self), PyObject *co
     }
     bc_rwlock_rdunlock(&ctx_obj->rwlock);
     Py_END_ALLOW_THREADS
+    }
 
     PyBuffer_Release(&out_b);
     PyBuffer_Release(&acc_b);
@@ -4836,6 +4922,9 @@ static PyObject *py_qr_header_encode_fast(PyObject *Py_UNUSED(self), PyObject *c
     int lock_err = LOCK_OK;
     bobcat_status_t st = BOBCAT_OK;
 
+    if (ctx_obj->owner_pid != bc_current_pid()) {
+        lock_err = LOCK_CTX_FORKED;
+    } else {
     Py_BEGIN_ALLOW_THREADS
     bc_rwlock_rdlock(&ctx_obj->rwlock);
     if (ctx_obj->closed || ctx_obj->ctx == NULL) {
@@ -4857,6 +4946,7 @@ static PyObject *py_qr_header_encode_fast(PyObject *Py_UNUSED(self), PyObject *c
     }
     bc_rwlock_rdunlock(&ctx_obj->rwlock);
     Py_END_ALLOW_THREADS
+    }
 
     release_ws_arg(&wsh);
     PyBuffer_Release(&out_buf);
@@ -4974,6 +5064,9 @@ static PyObject *py_short_decode_batch_fast(PyObject *Py_UNUSED(self), PyObject 
         int lock_err = LOCK_OK;
         bobcat_status_t st = BOBCAT_OK;
 
+        if (ctx_obj->owner_pid != bc_current_pid()) {
+            lock_err = LOCK_CTX_FORKED;
+        } else {
         Py_BEGIN_ALLOW_THREADS
         bc_rwlock_rdlock(&ctx_obj->rwlock);
         if (ctx_obj->closed || ctx_obj->ctx == NULL) {
@@ -4999,6 +5092,7 @@ static PyObject *py_short_decode_batch_fast(PyObject *Py_UNUSED(self), PyObject 
         }
         bc_rwlock_rdunlock(&ctx_obj->rwlock);
         Py_END_ALLOW_THREADS
+        }
 
         if (lock_err == LOCK_OK && st == BOBCAT_OK) {
             rep_obj->r = local_rep;
@@ -5151,6 +5245,9 @@ static PyObject *py_plan_create(PyObject *Py_UNUSED(self), PyObject *const *args
     memset(&out_geom, 0, sizeof(out_geom));
     int lock_err = LOCK_OK;
 
+    if (ctx_obj->owner_pid != bc_current_pid()) {
+        lock_err = LOCK_CTX_FORKED;
+    } else {
     Py_BEGIN_ALLOW_THREADS
     bc_rwlock_rdlock(&ctx_obj->rwlock);
     if (ctx_obj->closed || ctx_obj->ctx == NULL) {
@@ -5163,6 +5260,7 @@ static PyObject *py_plan_create(PyObject *Py_UNUSED(self), PyObject *const *args
     }
     bc_rwlock_rdunlock(&ctx_obj->rwlock);
     Py_END_ALLOW_THREADS
+    }
 
     if (has_gen) PyBuffer_Release(&gen_buf);
 
@@ -5210,6 +5308,9 @@ static PyObject *py_plan_encode_fast(PyObject *Py_UNUSED(self), PyObject *const 
 
     int lock_err = LOCK_OK;
     bobcat_status_t st = BOBCAT_OK;
+    if (pl->owner_pid != bc_current_pid()) {
+        lock_err = LOCK_PLAN_FORKED;
+    } else {
     Py_BEGIN_ALLOW_THREADS
     bc_rwlock_rdlock(&pl->rwlock);
     if (pl->closed || pl->plan == NULL) {
@@ -5234,6 +5335,7 @@ static PyObject *py_plan_encode_fast(PyObject *Py_UNUSED(self), PyObject *const 
     }
     bc_rwlock_rdunlock(&pl->rwlock);
     Py_END_ALLOW_THREADS
+    }
 
     release_ws_arg(&wsh);
     PyBuffer_Release(&out_b);
@@ -5352,6 +5454,9 @@ static PyObject *py_plan_decode_fast(PyObject *Py_UNUSED(self), PyObject *const 
         int lock_err = LOCK_OK;
         bobcat_status_t st = BOBCAT_OK;
 
+        if (pl->owner_pid != bc_current_pid()) {
+            lock_err = LOCK_PLAN_FORKED;
+        } else {
         Py_BEGIN_ALLOW_THREADS
         bc_rwlock_rdlock(&pl->rwlock);
         if (pl->closed || pl->plan == NULL) {
@@ -5376,6 +5481,7 @@ static PyObject *py_plan_decode_fast(PyObject *Py_UNUSED(self), PyObject *const 
         }
         bc_rwlock_rdunlock(&pl->rwlock);
         Py_END_ALLOW_THREADS
+        }
 
         if (lock_err == LOCK_OK && st == BOBCAT_OK) {
             if (single_rep != NULL) {
@@ -5550,6 +5656,9 @@ static PyObject *py_plan_decode_soft_fast(PyObject *Py_UNUSED(self), PyObject *c
         int lock_err = LOCK_OK;
         bobcat_status_t st = BOBCAT_OK;
 
+        if (pl->owner_pid != bc_current_pid()) {
+            lock_err = LOCK_PLAN_FORKED;
+        } else {
         Py_BEGIN_ALLOW_THREADS
         bc_rwlock_rdlock(&pl->rwlock);
         if (pl->closed || pl->plan == NULL) {
@@ -5587,6 +5696,7 @@ static PyObject *py_plan_decode_soft_fast(PyObject *Py_UNUSED(self), PyObject *c
         }
         bc_rwlock_rdunlock(&pl->rwlock);
         Py_END_ALLOW_THREADS
+        }
 
         if (lock_err == LOCK_OK && st == BOBCAT_OK) {
             if (single_rep != NULL) {
@@ -5791,7 +5901,16 @@ static struct PyModuleDef ext_module = {
 
 PyMODINIT_FUNC PyInit__libbobcat_ext(void) {
 #if !defined(_WIN32)
-    (void)pthread_once(&g_atfork_once, bc_register_atfork_once);
+    int once_rc = pthread_once(&g_atfork_once, bc_register_atfork_once);
+    int af_err = __atomic_load_n(&g_atfork_err, __ATOMIC_ACQUIRE);
+    if (once_rc != 0 || af_err != 0) {
+        PyErr_Format(
+            PyExc_RuntimeError,
+            "bobcat: pthread_atfork registration failed (once=%d, atfork=%d)",
+            once_rc,
+            af_err);
+        return NULL;
+    }
 #endif
     PyTypeObject *types[] = {
         &NativeContextType,

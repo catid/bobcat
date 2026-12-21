@@ -213,7 +213,7 @@ public:
         return out;
     }
 
-    bobcat_status_t decode(
+    bobcat_status_t decode_batch(
         std::span<const uint8_t> received,
         WorkspaceView ws,
         std::span<uint8_t> decoded,
@@ -247,14 +247,21 @@ public:
         return out;
     }
 
-    bobcat_status_t decode_soft(
+    bobcat_status_t decode_soft_batch(
         std::span<const bobcat_rx_t> rx_batch,
         WorkspaceView ws,
         std::span<uint8_t> decoded,
         std::span<bobcat_soft_result_t> reports,
         std::span<const uint8_t> aux = {}) const noexcept {
-        if (plan_ != nullptr && rx_batch.size() != geom_.max_batch) {
-            return BOBCAT_ERR_INVALID_ARG;
+        if (plan_ != nullptr) {
+            bobcat_geometry_t live_geom{};
+            const bobcat_status_t gst = bobcat_plan_geometry(plan_, &live_geom);
+            if (gst != BOBCAT_OK) {
+                return gst;
+            }
+            if (rx_batch.size() != live_geom.max_batch) {
+                return BOBCAT_ERR_INVALID_ARG;
+            }
         }
         return bobcat_plan_decode_soft(
             plan_,
@@ -282,6 +289,7 @@ private:
     void operator=(const Plan &);
 public:
 
+    /* Note: Reinitializing a Plan in place invalidates any previously copied PlanView. */
     bobcat_status_t init(const Context &ctx, const bobcat_plan_spec_t &spec) noexcept {
         return PlanView::init(
             ctx, spec, std::span<std::byte>(storage_.data(), storage_.size()), &view_);
@@ -305,13 +313,13 @@ public:
         return view_.decode(received, ws, decoded, erased);
     }
 
-    bobcat_status_t decode(
+    bobcat_status_t decode_batch(
         std::span<const uint8_t> received,
         WorkspaceView ws,
         std::span<uint8_t> decoded,
         std::span<bobcat_hard_result_t> reports,
         std::span<const uint8_t> erased = {}) const noexcept {
-        return view_.decode(received, ws, decoded, reports, erased);
+        return view_.decode_batch(received, ws, decoded, reports, erased);
     }
 
     SoftOutcome decode_soft(
@@ -322,13 +330,13 @@ public:
         return view_.decode_soft(rx, ws, decoded, aux);
     }
 
-    bobcat_status_t decode_soft(
+    bobcat_status_t decode_soft_batch(
         std::span<const bobcat_rx_t> rx_batch,
         WorkspaceView ws,
         std::span<uint8_t> decoded,
         std::span<bobcat_soft_result_t> reports,
         std::span<const uint8_t> aux = {}) const noexcept {
-        return view_.decode_soft(rx_batch, ws, decoded, reports, aux);
+        return view_.decode_soft_batch(rx_batch, ws, decoded, reports, aux);
     }
 
 private:

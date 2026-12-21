@@ -2095,7 +2095,8 @@ static void run_latency_cell(
     const void *out_ptr,
     size_t out_len,
     bool enforce_zero_alloc,
-    JobFn &&job_fn) {
+    JobFn &&job_fn,
+    const std::function<std::string()> &ext_prov_fn = {}) {
     const uint32_t warmup = std::max(4u, batches_per_rep / 4u);
     for (uint32_t w = 0u; w < warmup; ++w) {
         job_fn();
@@ -2103,17 +2104,30 @@ static void run_latency_cell(
 
     const std::string in_hash = sha256_bytes_hex(in_ptr, in_len);
     const std::string warmup_out_hash = sha256_bytes_hex(out_ptr, out_len);
+    const std::string warmup_ext_hash = ext_prov_fn ? ext_prov_fn() : std::string();
 
     uint64_t legacy_sampled_p99 = 1ULL;
     if (cfg.legacy_v100_bench) {
         std::array<uint64_t, 25> sub_ns_per_job{};
         const uint32_t sub_iters = std::max(1u, batches_per_rep / 8u);
-        for (size_t s = 0u; s < sub_ns_per_job.size(); ++s) {
-            const uint64_t t0 = now_monotonic_ns();
-            for (uint32_t i = 0u; i < sub_iters; ++i) job_fn();
-            const uint64_t t1 = now_monotonic_ns();
-            const uint64_t total_jobs = static_cast<uint64_t>(sub_iters) * batch;
-            sub_ns_per_job[s] = std::max<uint64_t>(1u, (t1 > t0 ? (t1 - t0) : 1u) / total_jobs);
+        if (enforce_zero_alloc) {
+            AllocTrapScope leg_trap;
+            for (size_t s = 0u; s < sub_ns_per_job.size(); ++s) {
+                const uint64_t t0 = now_monotonic_ns();
+                for (uint32_t i = 0u; i < sub_iters; ++i) job_fn();
+                const uint64_t t1 = now_monotonic_ns();
+                const uint64_t total_jobs = static_cast<uint64_t>(sub_iters) * batch;
+                sub_ns_per_job[s] = std::max<uint64_t>(1u, (t1 > t0 ? (t1 - t0) : 1u) / total_jobs);
+            }
+            BENCH_CHECK(leg_trap.stop_and_read() == 0ULL);
+        } else {
+            for (size_t s = 0u; s < sub_ns_per_job.size(); ++s) {
+                const uint64_t t0 = now_monotonic_ns();
+                for (uint32_t i = 0u; i < sub_iters; ++i) job_fn();
+                const uint64_t t1 = now_monotonic_ns();
+                const uint64_t total_jobs = static_cast<uint64_t>(sub_iters) * batch;
+                sub_ns_per_job[s] = std::max<uint64_t>(1u, (t1 > t0 ? (t1 - t0) : 1u) / total_jobs);
+            }
         }
         std::sort(sub_ns_per_job.begin(), sub_ns_per_job.end());
         legacy_sampled_p99 = sub_ns_per_job[24];
@@ -2233,9 +2247,14 @@ static void run_latency_cell(
         rec.irq_ns = 0ULL;
         rec.temp_mc = temp_mc;
         rec.clock_khz = clk_khz;
+        const std::string post_in_hash = sha256_bytes_hex(in_ptr, in_len);
+        BENCH_CHECK(post_in_hash == in_hash);
         const std::string measured_out_hash = sha256_bytes_hex(out_ptr, out_len);
         BENCH_CHECK(measured_out_hash == warmup_out_hash);
-        rec.input_hash = in_hash;
+        if (ext_prov_fn) {
+            BENCH_CHECK(ext_prov_fn() == warmup_ext_hash);
+        }
+        rec.input_hash = post_in_hash;
         rec.output_hash = measured_out_hash;
         rec.trace_hash = th.hex();
         out_rows.push_back(std::move(rec));
@@ -2433,6 +2452,16 @@ int main(int argc, char **argv) {
     (void)spin;
 
     bobcat_context_t ctx_auto{};
+    // Self-check that call-counting AllocTrapScope catches balanced malloc+free (R2-P1-17)
+#if defined(__linux__) && !defined(BOBCAT_BENCH_SANITIZER)
+    {
+        AllocTrapScope probe;
+        void *volatile p_probe = std::malloc(64u);
+        BENCH_CHECK(p_probe != nullptr);
+        std::free(p_probe);
+        BENCH_CHECK(probe.stop_and_read() >= 2ULL);
+    }
+#endif
     BENCH_CHECK(bobcat_context_init(&ctx_auto, BOBCAT_ISA_AUTO, 0u) == BOBCAT_OK);
     const std::string active_auto_name =
         bobcat_isa_name(static_cast<bobcat_isa_t>(ctx_auto.active_isa));
@@ -2520,7 +2549,7 @@ int main(int argc, char **argv) {
         run_latency_cell(cfg, latency_rows, "A_quantize_128_q12_q8", "L_quantize_128",
                          "ref_quantize_scalar", "Scalar", "Scalar", "A", "quantize_128", 1u,
                          128u * 16u, 256u, reps, 400u * scale,
-                         q12_in, sizeof(q12_in), q8_ref, sizeof(q8_ref), false, [&]() {
+                         q12_in, sizeof(q12_in), q8_ref, sizeof(q8_ref), true, [&]() {
             ref_quantize_q12_to_q8_scalar(q12_in, 128u, pol.llr_scale_q16, q8_ref);
         });
 
@@ -2544,7 +2573,7 @@ int main(int argc, char **argv) {
         run_latency_cell(cfg, latency_rows, "A_verify_64cand_analytic", "L_verify_64_analytic",
                          "ref_verifier_scalar", "Scalar", "Scalar", "A", "verify_64cand_analytic", 1u,
                          64u * 64u, sizeof(ref_odds), reps, 300u * scale,
-                         cands64, sizeof(cands64), &ref_odds, sizeof(ref_odds), false, [&]() {
+                         cands64, sizeof(cands64), &ref_odds, sizeof(ref_odds), true, [&]() {
             (void)ref_verifier_lse_scalar(&pol, &ev64, cands64, 64u, &ref_odds);
         });
     }
@@ -2801,18 +2830,24 @@ int main(int argc, char **argv) {
         }
         qllrs[2] = -200; qllrs[7] = 200; qllrs[19] = -200;
         bobcat_rx_t qrx{ &qpol, { qllrs, 30u, 16u }, { nullptr, 0u, 0u } };
-        uint8_t qout = 0u, qref = 0u;
+        uint8_t qout_raw = 0u, qout = 0u, qref = 0u;
         run_latency_cell(cfg, latency_rows, "A_qr_header_format_2copy", "L_qr_format",
                          "bobcat", "Auto", active_auto_name, "A", "qr_format_2copy", 1u,
                          30u, 1u, reps, 600u * scale,
                          qllrs, sizeof(qllrs), &qout, 1u, true, [&]() {
-            BENCH_CHECK(bobcat_golay_short_decode_soft(&ctx_auto, &qp, &qrx, ws.rw(qws), { &qout, 1u }, &rep_s) == BOBCAT_OK);
-            qout >>= 3u;
+            BENCH_CHECK(bobcat_golay_short_decode_soft(&ctx_auto, &qp, &qrx, ws.rw(qws), { &qout_raw, 1u }, &rep_s) == BOBCAT_OK);
+            qout = static_cast<uint8_t>(qout_raw >> 3u);
+        }, [&]() {
+            BENCH_CHECK((qout_raw & 0x07u) == 0u && qout_raw == static_cast<uint8_t>(9u << 3u));
+            Sha256 eh;
+            eh.update(qllrs, sizeof(qllrs));
+            eh.update(&qout_raw, 1u);
+            return eh.hex();
         });
         run_latency_cell(cfg, latency_rows, "A_qr_header_format_2copy", "L_qr_format",
                          "ref_qr_ml_scalar", "Scalar", "Scalar", "A", "qr_format_2copy", 1u,
                          30u, 1u, reps, 200u * scale,
-                         qllrs, sizeof(qllrs), &qref, 1u, false, [&]() {
+                         qllrs, sizeof(qllrs), &qref, 1u, true, [&]() {
             qref = ref_qr_format_ml_scalar(&qpol, qllrs);
         });
 
@@ -2844,7 +2879,7 @@ int main(int argc, char **argv) {
         run_latency_cell(cfg, latency_rows, "A_golay_m17_soft_ml", "L_golay_m17",
                          "ref_golay_ml4096_scalar", "Scalar", "Scalar", "A", "m17_golay_turyn_ml", 1u,
                          24u, 2u, reps, 20u * scale,
-                         gllrs, sizeof(gllrs), gout_ref, sizeof(gout_ref), false, [&]() {
+                         gllrs, sizeof(gllrs), gout_ref, sizeof(gout_ref), true, [&]() {
             code_m17.decode_exhaustive_ml(gllrs, gout_ref);
         });
 
@@ -2862,11 +2897,17 @@ int main(int argc, char **argv) {
                              24u, 2u, reps, 4000u * scale,
                              gllrs, sizeof(gllrs), ksum_u32, 2u, true, [&]() {
                 gk_auto->turyn_ml(gllrs, kw3x64, ksum_u32, kmet_s32);
+            }, [&]() {
+                Sha256 eh;
+                eh.update(gllrs, sizeof(gllrs));
+                eh.update(ksum_u32, sizeof(ksum_u32));
+                eh.update(kmet_s32, sizeof(kmet_s32));
+                return eh.hex();
             });
             run_latency_cell(cfg, latency_rows, "K_golay_turyn_ml", "L_k_golay_turyn",
                              "ref_golay_ml4096_scalar", "Scalar", "Scalar", "K", "k_turyn_ml_24_12", 1u,
                              24u, 2u, reps, 20u * scale,
-                             gllrs, sizeof(gllrs), gout_ref, sizeof(gout_ref), false, [&]() {
+                             gllrs, sizeof(gllrs), gout_ref, sizeof(gout_ref), true, [&]() {
                 code_m17.decode_exhaustive_ml(gllrs, gout_ref);
             });
         }
@@ -2927,7 +2968,7 @@ int main(int argc, char **argv) {
         run_latency_cell(cfg, latency_rows, "A_viterbi_k7_1024_l1", "L_viterbi_k7",
                          "ref_viterbi_k7_scalar", "Scalar", "Scalar", "A", "viterbi_k7_1024", 1u,
                          2060u, 128u, reps, 6u * scale,
-                         lk7.data(), lk7.size() * 2u, ok7_ref, sizeof(ok7_ref), false, [&]() {
+                         lk7.data(), lk7.size() * 2u, ok7_ref, sizeof(ok7_ref), true, [&]() {
             ref_viterbi_rate12_scalar(7u, 1024u, 0x6du, 0x4fu, false, false, lk7.data(), ok7_ref);
         });
         BENCH_CHECK(std::memcmp(ok7_ref, mk7, 128u) == 0);
@@ -3678,32 +3719,35 @@ int main(int argc, char **argv) {
         for (int i = 0; i < 16 * 9; ++i) res_q12[i] = static_cast<int16_t>((i * 37) % 240 - 120);
         for (int i = 0; i < 16 * 32; ++i) mat_q12[i] = (i & 1) ? -3900 : 3900;
 
-        std::vector<uint8_t> qrn_in_prov(sizeof(res_q12) + sizeof(mat_q12));
-        std::memcpy(qrn_in_prov.data(), res_q12, sizeof(res_q12));
-        std::memcpy(qrn_in_prov.data() + sizeof(res_q12), mat_q12, sizeof(mat_q12));
-        struct alignas(64) QrnOutBundle {
-            int16_t llr[16 * 32];
-            uint32_t var[16];
-        } qrn_out_b{}, qrn_ref_b{};
         run_latency_cell(cfg, latency_rows, "A_vara_qrn_16x32", "L_vara_qrn",
                          "bobcat", "Auto", active_auto_name, "A", "vara_qrn_16x32", 1u,
-                         512u * 16u, sizeof(llr_q8) + sizeof(var_q24), reps, 300u * scale,
-                         qrn_in_prov.data(), qrn_in_prov.size(), &qrn_out_b, sizeof(qrn_out_b), true, [&]() {
+                         512u * 16u, sizeof(llr_q8), reps, 300u * scale,
+                         mat_q12, sizeof(mat_q12), llr_q8, sizeof(llr_q8), true, [&]() {
             BENCH_CHECK(bobcat_vara_hf_qrn(&ctx_auto, &qp, { res_q12, sizeof(res_q12) },
                                            { mat_q12, sizeof(mat_q12) },
-                                           { qrn_out_b.var, sizeof(qrn_out_b.var) },
-                                           { qrn_out_b.llr, sizeof(qrn_out_b.llr) }) == BOBCAT_OK);
+                                           { var_q24, sizeof(var_q24) },
+                                           { llr_q8, sizeof(llr_q8) }) == BOBCAT_OK);
+        }, [&]() {
+            Sha256 eh;
+            eh.update(res_q12, sizeof(res_q12));
+            eh.update(mat_q12, sizeof(mat_q12));
+            eh.update(var_q24, sizeof(var_q24));
+            eh.update(llr_q8, sizeof(llr_q8));
+            return eh.hex();
         });
-        std::memcpy(var_q24, qrn_out_b.var, sizeof(var_q24));
-        std::memcpy(llr_q8, qrn_out_b.llr, sizeof(llr_q8));
         run_latency_cell(cfg, latency_rows, "A_vara_qrn_16x32", "L_vara_qrn",
                          "ref_qrn_scalar", "Scalar", "Scalar", "A", "vara_qrn_16x32", 1u,
-                         512u * 16u, sizeof(llr_ref) + sizeof(var_ref), reps, 80u * scale,
-                         qrn_in_prov.data(), qrn_in_prov.size(), &qrn_ref_b, sizeof(qrn_ref_b), true, [&]() {
-            ref_qrn_scalar(16u, 32u, 9u, 4096u, 65536u, res_q12, mat_q12, qrn_ref_b.var, qrn_ref_b.llr);
+                         512u * 16u, sizeof(llr_ref), reps, 80u * scale,
+                         mat_q12, sizeof(mat_q12), llr_ref, sizeof(llr_ref), true, [&]() {
+            ref_qrn_scalar(16u, 32u, 9u, 4096u, 65536u, res_q12, mat_q12, var_ref, llr_ref);
+        }, [&]() {
+            Sha256 eh;
+            eh.update(res_q12, sizeof(res_q12));
+            eh.update(mat_q12, sizeof(mat_q12));
+            eh.update(var_ref, sizeof(var_ref));
+            eh.update(llr_ref, sizeof(llr_ref));
+            return eh.hex();
         });
-        std::memcpy(var_ref, qrn_ref_b.var, sizeof(var_ref));
-        std::memcpy(llr_ref, qrn_ref_b.llr, sizeof(llr_ref));
         BENCH_CHECK(std::memcmp(var_q24, var_ref, sizeof(var_q24)) == 0);
         BENCH_CHECK(std::memcmp(llr_q8, llr_ref, sizeof(llr_q8)) == 0);
 
@@ -3742,24 +3786,23 @@ int main(int argc, char **argv) {
         BENCH_CHECK(bobcat_vara_hf_combine(&ctx_auto, st, &r1, &rx1, ws.rw(vws)) == BOBCAT_OK);
         BENCH_CHECK(bobcat_vara_hf_decode(&ctx_auto, st, ws.rw(vws), { dec54, 54u }, &vrep) == BOBCAT_OK);
         BENCH_CHECK(vrep.verify.accepted && std::memcmp(dec54, payload54, 54u) == 0);
-        std::vector<uint8_t> vara_in_prov(
-            llr_rv0.size() * sizeof(int16_t) +
-            llr_rv1.size() * sizeof(int16_t) +
-            ref128.size() * sizeof(int16_t));
-        std::memcpy(vara_in_prov.data(), llr_rv0.data(), llr_rv0.size() * sizeof(int16_t));
-        std::memcpy(vara_in_prov.data() + llr_rv0.size() * sizeof(int16_t),
-                    llr_rv1.data(), llr_rv1.size() * sizeof(int16_t));
-        std::memcpy(vara_in_prov.data() + (llr_rv0.size() + llr_rv1.size()) * sizeof(int16_t),
-                    ref128.data(), ref128.size() * sizeof(int16_t));
         run_latency_cell(cfg, latency_rows, "A_vara_ir_k512_2rv", "L_vara_ir512",
                          "bobcat", "Auto", active_auto_name, "A", "vara_ir_k512_2rv", 1u,
                          1664u, 54u, reps, 20u * scale,
-                         vara_in_prov.data(), vara_in_prov.size(), dec54, sizeof(dec54), true, [&]() {
+                         llr_rv0.data(), 2048u, dec54, sizeof(dec54), true, [&]() {
             bobcat_vara_state_t *s = nullptr;
             BENCH_CHECK(bobcat_vara_hf_init(&ctx_auto, &vp, &vpol, st_mem.rw(vst_bytes), &s) == BOBCAT_OK);
             BENCH_CHECK(bobcat_vara_hf_combine(&ctx_auto, s, &r0, &rx0, ws.rw(vws)) == BOBCAT_OK);
             BENCH_CHECK(bobcat_vara_hf_combine(&ctx_auto, s, &r1, &rx1, ws.rw(vws)) == BOBCAT_OK);
             BENCH_CHECK(bobcat_vara_hf_decode(&ctx_auto, s, ws.rw(vws), { dec54, 54u }, &vrep) == BOBCAT_OK);
+        }, [&]() {
+            BENCH_CHECK(vrep.verify.accepted && std::memcmp(dec54, payload54, 54u) == 0);
+            Sha256 eh;
+            eh.update(llr_rv0.data(), llr_rv0.size() * sizeof(int16_t));
+            eh.update(llr_rv1.data(), llr_rv1.size() * sizeof(int16_t));
+            eh.update(ref128.data(), ref128.size() * sizeof(int16_t));
+            eh.update(dec54, sizeof(dec54));
+            return eh.hex();
         });
     }
 
@@ -3851,6 +3894,14 @@ int main(int argc, char **argv) {
                          allrs, sizeof(allrs), aout, sizeof(aout), true, [&]() {
             BENCH_CHECK(bobcat_adsb_decode(&ctx_adsb, &ap, &arx, { sums, sizeof(sums) },
                                            ws.rw(aws), { aout, 14u }, &arep) == BOBCAT_OK);
+        }, [&]() {
+            BENCH_CHECK(arep.verify.accepted && std::memcmp(aout, df17, 14u) == 0);
+            Sha256 eh;
+            eh.update(allrs, sizeof(allrs));
+            eh.update(sums, sizeof(sums));
+            eh.update(pre16, sizeof(pre16));
+            eh.update(aout, sizeof(aout));
+            return eh.hex();
         });
     }
 
@@ -5476,32 +5527,48 @@ int main(int argc, char **argv) {
             h.update(&hr.erased_used, sizeof(hr.erased_used));
             h.update(&hr.failing_word_index, sizeof(hr.failing_word_index));
         };
-        auto check_canary_bytes = [](const void *ptr, size_t n, uint64_t &store_err) {
+        auto hash_round = [](Sha256 &h, const bobcat_round_t &rd) {
+            h.update(&rd.kind, sizeof(rd.kind));
+            h.update(&rd.rv, sizeof(rd.rv));
+            h.update(&rd.repeat, sizeof(rd.repeat));
+            h.update(&rd.session, sizeof(rd.session));
+            h.update(&rd.sequence, sizeof(rd.sequence));
+            h.update(&rd.k, sizeof(rd.k));
+            h.update(&rd.rate, sizeof(rd.rate));
+        };
+        auto check_and_hash_canary = [](const void *ptr, size_t n, uint64_t &store_err, Sha256 &ext_h) {
             const uint8_t *b = static_cast<const uint8_t *>(ptr);
+            ext_h.update(b, n);
             for (size_t i = 0u; i < n; ++i) {
                 if (b[i] != 0xCCu) ++store_err;
             }
         };
-        auto hash_ws_soft_diag = [&](const bobcat_rw_t &ws_rw, Sha256 &obs_h) {
+        auto hash_ws_soft_diag = [&](const bobcat_rw_t &ws_rw, bobcat_status_t dec_st, Sha256 &ext_h) {
             bobcat_soft_result_t diag{};
             const bobcat_status_t dst = bobcat_workspace_soft_diag({ ws_rw.data, ws_rw.bytes }, &diag);
+            if (dec_st == BOBCAT_ERR_REJECTED_UNVERIFIED || dec_st == BOBCAT_ERR_UNCORRECTABLE) {
+                BENCH_CHECK(dst == BOBCAT_OK);
+            }
             const int32_t dst32 = static_cast<int32_t>(dst);
-            obs_h.update(&dst32, sizeof(dst32));
+            ext_h.update(&dst32, sizeof(dst32));
             if (dst == BOBCAT_OK) {
-                hash_soft_result(obs_h, diag);
+                hash_soft_result(ext_h, diag);
             }
         };
-        auto hash_ws_hard_diag = [&](const bobcat_rw_t &ws_rw, Sha256 &obs_h) {
+        auto hash_ws_hard_diag = [&](const bobcat_rw_t &ws_rw, bobcat_status_t dec_st, Sha256 &ext_h) {
             bobcat_hard_result_t diag[4]{};
             size_t dcnt = 0u;
             const bobcat_status_t dst = bobcat_workspace_hard_diag({ ws_rw.data, ws_rw.bytes }, diag, 4u, &dcnt);
+            if (dec_st == BOBCAT_ERR_UNCORRECTABLE) {
+                BENCH_CHECK(dst == BOBCAT_OK && dcnt >= 1u);
+            }
             const int32_t dst32 = static_cast<int32_t>(dst);
             const uint64_t dcnt64 = static_cast<uint64_t>(dcnt);
-            obs_h.update(&dst32, sizeof(dst32));
-            obs_h.update(&dcnt64, sizeof(dcnt64));
+            ext_h.update(&dst32, sizeof(dst32));
+            ext_h.update(&dcnt64, sizeof(dcnt64));
             if (dst == BOBCAT_OK) {
                 for (size_t i = 0u; i < dcnt && i < 4u; ++i) {
-                    hash_hard_result(obs_h, diag[i]);
+                    hash_hard_result(ext_h, diag[i]);
                 }
             }
         };
@@ -5512,11 +5579,13 @@ int main(int argc, char **argv) {
                                                        uint32_t idx,
                                                        Sha256 &in_h,
                                                        Sha256 &obs_h,
+                                                       Sha256 &ext_h,
                                                        uint64_t &ok_c,
                                                        uint64_t &rej_c,
                                                        uint64_t &err_c,
                                                        uint64_t &store_err)> fn) {
             std::string scalar_oracle_hash;
+            std::string scalar_ext_hash;
             for (size_t ti = 0u; ti < active_ctxs.size(); ++ti) {
                 const bobcat_context_t &ctx = active_ctxs[ti].first;
                 const bobcat_context_t &ctx_adsb = active_adsb_ctxs[ti];
@@ -5524,18 +5593,22 @@ int main(int argc, char **argv) {
                 const std::string act_name =
                     bobcat_isa_name(static_cast<bobcat_isa_t>(ctx.active_isa));
 
-                Sha256 in_h, obs_h;
+                Sha256 in_h, obs_h, ext_h;
                 uint64_t ok_c = 0u, rej_c = 0u, err_c = 0u, store_err = 0u;
 
                 AllocTrapScope trap;
                 for (uint32_t idx = 0u; idx < cases_per_mod; ++idx) {
-                    fn(ctx, ctx_adsb, idx, in_h, obs_h, ok_c, rej_c, err_c, store_err);
+                    fn(ctx, ctx_adsb, idx, in_h, obs_h, ext_h, ok_c, rej_c, err_c, store_err);
                 }
                 const uint64_t allocs = trap.stop_and_read();
 
                 const std::string obs_hex = obs_h.hex();
-                if (ti == 0u) scalar_oracle_hash = obs_hex;
-                const uint64_t mism = (obs_hex == scalar_oracle_hash) ? 0u : 1u;
+                const std::string ext_hex = ext_h.hex();
+                if (ti == 0u) {
+                    scalar_oracle_hash = obs_hex;
+                    scalar_ext_hash = ext_hex;
+                }
+                const uint64_t mism = (obs_hex == scalar_oracle_hash && ext_hex == scalar_ext_hash) ? 0u : 1u;
                 if (mism != 0u || store_err != 0u || allocs != 0u || ok_c == 0u) {
                     std::fprintf(stderr,
                                  "FATAL: Golden suite %s (%s) failed: mism=%llu store_err=%llu allocs=%llu ok=%llu rej=%llu err=%llu\n",
@@ -5582,6 +5655,7 @@ int main(int argc, char **argv) {
         run_golden_suite("verify_quantize_posterior", [&](const bobcat_context_t &ctx,
                                                           const bobcat_context_t &,
                                                           uint32_t idx, Sha256 &in_h, Sha256 &obs_h,
+                                                          Sha256 &ext_h,
                                                           uint64_t &ok_c, uint64_t &rej_c,
                                                           uint64_t &err_c, uint64_t &store_err) {
             SplitMix64 rng(0x01010000ULL ^ idx);
@@ -5617,12 +5691,15 @@ int main(int argc, char **argv) {
             bobcat_evidence_t ev{ BOBCAT_V_COMPLETE, BOBCAT_LOG_ZERO, ref_lo };
             bobcat_verify_result_t vr{};
             BENCH_CHECK(bobcat_verify(&ctx, &gpol_cell, &ev, cands, 8u, ws.rw(8192u), &vr) == BOBCAT_OK);
-            hash_verify_result(obs_h, vr);
+            obs_h.update(&vr.accepted, sizeof(vr.accepted));
+            obs_h.update(&vr.log_post_ratio, sizeof(vr.log_post_ratio));
+            ext_h.update(q8_out, sizeof(q8_out));
+            hash_verify_result(ext_h, vr);
             if (vr.accepted) ++ok_c; else ++rej_c;
         });
 
         run_golden_suite("rs1b_qr_44_28", [&](const bobcat_context_t &ctx, const bobcat_context_t &,
-                                              uint32_t idx, Sha256 &in_h, Sha256 &obs_h,
+                                              uint32_t idx, Sha256 &in_h, Sha256 &obs_h, Sha256 &ext_h,
                                               uint64_t &ok_c, uint64_t &rej_c,
                                               uint64_t &err_c, uint64_t &store_err) {
             SplitMix64 rng(0x11110000ULL ^ idx);
@@ -5642,20 +5719,23 @@ int main(int argc, char **argv) {
                                                           ws.rw(), { out, 44u }, &rep, 1u);
             const int32_t st32 = static_cast<int32_t>(st);
             obs_h.update(&st32, sizeof(st32));
+            ext_h.update(cw, 44u);
+            ext_h.update(&st32, sizeof(st32));
             if (st == BOBCAT_OK) {
                 ++ok_c;
                 obs_h.update(out, 44u);
-                hash_hard_result(obs_h, rep);
+                ext_h.update(out, 44u);
+                hash_hard_result(ext_h, rep);
             } else {
                 if (st == BOBCAT_ERR_REJECTED_UNVERIFIED) ++rej_c; else ++err_c;
-                check_canary_bytes(out, 44u, store_err);
-                check_canary_bytes(&rep, sizeof(rep), store_err);
-                hash_ws_hard_diag(ws.rw(), obs_h);
+                check_and_hash_canary(out, 44u, store_err, ext_h);
+                check_and_hash_canary(&rep, sizeof(rep), store_err, ext_h);
+                hash_ws_hard_diag(ws.rw(), st, ext_h);
             }
         });
 
         run_golden_suite("qr_header_format", [&](const bobcat_context_t &ctx, const bobcat_context_t &,
-                                                 uint32_t idx, Sha256 &in_h, Sha256 &obs_h,
+                                                 uint32_t idx, Sha256 &in_h, Sha256 &obs_h, Sha256 &ext_h,
                                                  uint64_t &ok_c, uint64_t &rej_c,
                                                  uint64_t &err_c, uint64_t &store_err) {
             SplitMix64 rng(0x18180000ULL ^ idx);
@@ -5683,20 +5763,24 @@ int main(int argc, char **argv) {
             const bobcat_status_t st = bobcat_golay_short_decode_soft(&ctx, &qp, &rx, ws.rw(), { &out, 1u }, &rep);
             const int32_t st32 = static_cast<int32_t>(st);
             obs_h.update(&st32, sizeof(st32));
+            ext_h.update(&st32, sizeof(st32));
             if (st == BOBCAT_OK) {
                 ++ok_c;
-                obs_h.update(&out, 1u);
-                hash_soft_result(obs_h, rep);
+                ext_h.update(&out, 1u);
+                hash_soft_result(ext_h, rep);
+                const uint8_t out_shifted = static_cast<uint8_t>(out >> 3u);
+                obs_h.update(&out_shifted, 1u);
+                obs_h.update(&rep.verify.log_post_ratio, sizeof(rep.verify.log_post_ratio));
             } else {
                 if (st == BOBCAT_ERR_REJECTED_UNVERIFIED) ++rej_c; else ++err_c;
-                check_canary_bytes(&out, 1u, store_err);
-                check_canary_bytes(&rep, sizeof(rep), store_err);
-                hash_ws_soft_diag(ws.rw(), obs_h);
+                check_and_hash_canary(&out, 1u, store_err, ext_h);
+                check_and_hash_canary(&rep, sizeof(rep), store_err, ext_h);
+                hash_ws_soft_diag(ws.rw(), st, ext_h);
             }
         });
 
         run_golden_suite("golay_m17_turyn", [&](const bobcat_context_t &ctx, const bobcat_context_t &,
-                                                uint32_t idx, Sha256 &in_h, Sha256 &obs_h,
+                                                uint32_t idx, Sha256 &in_h, Sha256 &obs_h, Sha256 &ext_h,
                                                 uint64_t &ok_c, uint64_t &rej_c,
                                                 uint64_t &err_c, uint64_t &store_err) {
             SplitMix64 rng(0x22220000ULL ^ idx);
@@ -5723,20 +5807,24 @@ int main(int argc, char **argv) {
                                                                       { out, 2u }, &rep);
             const int32_t st32 = static_cast<int32_t>(st);
             obs_h.update(&st32, sizeof(st32));
+            ext_h.update(cw, 3u);
+            ext_h.update(&st32, sizeof(st32));
             if (st == BOBCAT_OK) {
                 ++ok_c;
                 obs_h.update(out, 2u);
-                hash_soft_result(obs_h, rep);
+                obs_h.update(&rep.verify.log_post_ratio, sizeof(rep.verify.log_post_ratio));
+                ext_h.update(out, 2u);
+                hash_soft_result(ext_h, rep);
             } else {
                 if (st == BOBCAT_ERR_REJECTED_UNVERIFIED) ++rej_c; else ++err_c;
-                check_canary_bytes(out, 2u, store_err);
-                check_canary_bytes(&rep, sizeof(rep), store_err);
-                hash_ws_soft_diag(ws.rw(), obs_h);
+                check_and_hash_canary(out, 2u, store_err, ext_h);
+                check_and_hash_canary(&rep, sizeof(rep), store_err, ext_h);
+                hash_ws_soft_diag(ws.rw(), st, ext_h);
             }
         });
 
         run_golden_suite("viterbi_wava_k9", [&](const bobcat_context_t &ctx, const bobcat_context_t &,
-                                                uint32_t idx, Sha256 &in_h, Sha256 &obs_h,
+                                                uint32_t idx, Sha256 &in_h, Sha256 &obs_h, Sha256 &ext_h,
                                                 uint64_t &ok_c, uint64_t &rej_c,
                                                 uint64_t &err_c, uint64_t &store_err) {
             SplitMix64 rng(0x28280000ULL ^ idx);
@@ -5766,20 +5854,24 @@ int main(int argc, char **argv) {
                                                                   { out, 8u }, &rep);
             const int32_t st32 = static_cast<int32_t>(st);
             obs_h.update(&st32, sizeof(st32));
+            ext_h.update(cw, 16u);
+            ext_h.update(&st32, sizeof(st32));
             if (st == BOBCAT_OK) {
                 ++ok_c;
                 obs_h.update(out, 8u);
-                hash_soft_result(obs_h, rep);
+                obs_h.update(&rep.verify.log_post_ratio, sizeof(rep.verify.log_post_ratio));
+                ext_h.update(out, 8u);
+                hash_soft_result(ext_h, rep);
             } else {
                 if (st == BOBCAT_ERR_REJECTED_UNVERIFIED) ++rej_c; else ++err_c;
-                check_canary_bytes(out, 8u, store_err);
-                check_canary_bytes(&rep, sizeof(rep), store_err);
-                hash_ws_soft_diag(ws.rw(), obs_h);
+                check_and_hash_canary(out, 8u, store_err, ext_h);
+                check_and_hash_canary(&rep, sizeof(rep), store_err, ext_h);
+                hash_ws_soft_diag(ws.rw(), st, ext_h);
             }
         });
 
         run_golden_suite("mlse_fm0_128", [&](const bobcat_context_t &ctx, const bobcat_context_t &,
-                                             uint32_t idx, Sha256 &in_h, Sha256 &obs_h,
+                                             uint32_t idx, Sha256 &in_h, Sha256 &obs_h, Sha256 &ext_h,
                                              uint64_t &ok_c, uint64_t &rej_c,
                                              uint64_t &err_c, uint64_t &store_err) {
             SplitMix64 rng(0x2C2C0000ULL ^ idx);
@@ -5813,20 +5905,24 @@ int main(int argc, char **argv) {
                                                           { out, 16u }, &rep);
             const int32_t st32 = static_cast<int32_t>(st);
             obs_h.update(&st32, sizeof(st32));
+            ext_h.update(chips, 32u);
+            ext_h.update(&st32, sizeof(st32));
             if (st == BOBCAT_OK) {
                 ++ok_c;
                 obs_h.update(out, 16u);
-                hash_soft_result(obs_h, rep);
+                obs_h.update(&rep.verify.log_post_ratio, sizeof(rep.verify.log_post_ratio));
+                ext_h.update(out, 16u);
+                hash_soft_result(ext_h, rep);
             } else {
                 if (st == BOBCAT_ERR_REJECTED_UNVERIFIED) ++rej_c; else ++err_c;
-                check_canary_bytes(out, 16u, store_err);
-                check_canary_bytes(&rep, sizeof(rep), store_err);
-                hash_ws_soft_diag(ws.rw(), obs_h);
+                check_and_hash_canary(out, 16u, store_err, ext_h);
+                check_and_hash_canary(&rep, sizeof(rep), store_err, ext_h);
+                hash_ws_soft_diag(ws.rw(), st, ext_h);
             }
         });
 
         run_golden_suite("osd_ebch128_ord2", [&](const bobcat_context_t &ctx, const bobcat_context_t &,
-                                                 uint32_t idx, Sha256 &in_h, Sha256 &obs_h,
+                                                 uint32_t idx, Sha256 &in_h, Sha256 &obs_h, Sha256 &ext_h,
                                                  uint64_t &ok_c, uint64_t &rej_c,
                                                  uint64_t &err_c, uint64_t &store_err) {
             SplitMix64 rng(0x2F2F0000ULL ^ idx);
@@ -5852,20 +5948,24 @@ int main(int argc, char **argv) {
                                                          { out, 8u }, &rep);
             const int32_t st32 = static_cast<int32_t>(st);
             obs_h.update(&st32, sizeof(st32));
+            ext_h.update(cw, 16u);
+            ext_h.update(&st32, sizeof(st32));
             if (st == BOBCAT_OK) {
                 ++ok_c;
                 obs_h.update(out, 8u);
-                hash_soft_result(obs_h, rep);
+                obs_h.update(&rep.verify.log_post_ratio, sizeof(rep.verify.log_post_ratio));
+                ext_h.update(out, 8u);
+                hash_soft_result(ext_h, rep);
             } else {
                 if (st == BOBCAT_ERR_REJECTED_UNVERIFIED) ++rej_c; else ++err_c;
-                check_canary_bytes(out, 8u, store_err);
-                check_canary_bytes(&rep, sizeof(rep), store_err);
-                hash_ws_soft_diag(ws.rw(), obs_h);
+                check_and_hash_canary(out, 8u, store_err, ext_h);
+                check_and_hash_canary(&rep, sizeof(rep), store_err, ext_h);
+                hash_ws_soft_diag(ws.rw(), st, ext_h);
             }
         });
 
         run_golden_suite("ldpc_datac0_osd2", [&](const bobcat_context_t &ctx, const bobcat_context_t &,
-                                                 uint32_t idx, Sha256 &in_h, Sha256 &obs_h,
+                                                 uint32_t idx, Sha256 &in_h, Sha256 &obs_h, Sha256 &ext_h,
                                                  uint64_t &ok_c, uint64_t &rej_c,
                                                  uint64_t &err_c, uint64_t &store_err) {
             SplitMix64 rng(0x33330000ULL ^ idx);
@@ -5894,22 +5994,26 @@ int main(int argc, char **argv) {
                                                              { out, 14u }, &rep);
             const int32_t st32 = static_cast<int32_t>(st);
             obs_h.update(&st32, sizeof(st32));
+            ext_h.update(cw, 32u);
+            ext_h.update(&st32, sizeof(st32));
             if (st == BOBCAT_OK) {
                 ++ok_c;
                 obs_h.update(out, 14u);
-                hash_soft_result(obs_h, rep);
+                obs_h.update(&rep.verify.log_post_ratio, sizeof(rep.verify.log_post_ratio));
+                ext_h.update(out, 14u);
+                hash_soft_result(ext_h, rep);
             } else {
                 if (st == BOBCAT_ERR_REJECTED_UNVERIFIED) ++rej_c; else ++err_c;
-                check_canary_bytes(out, 14u, store_err);
-                check_canary_bytes(&rep, sizeof(rep), store_err);
-                hash_ws_soft_diag(ws.rw(), obs_h);
+                check_and_hash_canary(out, 14u, store_err, ext_h);
+                check_and_hash_canary(&rep, sizeof(rep), store_err, ext_h);
+                hash_ws_soft_diag(ws.rw(), st, ext_h);
             }
         });
 
         if (m3b.vara_hf) {
             run_golden_suite(cfg.legacy_v100_bench ? "vara_hf_ir_ctrl_qrn" : "vara_hf_ir_ctrl_qrn_fs", [&](const bobcat_context_t &ctx,
                                                         const bobcat_context_t &,
-                                                        uint32_t idx, Sha256 &in_h, Sha256 &obs_h,
+                                                        uint32_t idx, Sha256 &in_h, Sha256 &obs_h, Sha256 &ext_h,
                                                         uint64_t &ok_c, uint64_t &rej_c,
                                                         uint64_t &err_c, uint64_t &store_err) {
                 SplitMix64 rng(0x44440000ULL ^ idx);
@@ -5983,18 +6087,31 @@ int main(int argc, char **argv) {
                 bobcat_verify_policy_t vpol_d = vpol_c;
                 vpol_d.looks = 32u;
 
+                ext_h.update(qrn_out, sizeof(qrn_out));
+                ext_h.update(var_out, sizeof(var_out));
+                ext_h.update(ctrl16, 16u);
+                ext_h.update(tx0, 32u);
+                ext_h.update(tx1, 20u);
+
                 bobcat_rx_t crx{ &vpol_c, { cllrs, 128u, 16u }, { ref128, 128u, 16u } };
                 bobcat_round_t cdec{};
                 bobcat_soft_result_t crep{};
                 BENCH_CHECK(bobcat_vara_hf_control_decode(&ctx, &vp, &crx, ws.rw(), &cdec, &crep) == BOBCAT_OK);
                 obs_h.update(&cdec.sequence, sizeof(cdec.sequence));
+                hash_round(ext_h, cdec);
+                hash_soft_result(ext_h, crep);
 
                 bobcat_vara_state_t *vs = nullptr;
+                size_t req_vst = 0u;
+                BENCH_CHECK(bobcat_vara_hf_state_bytes(&vp, &req_vst) == BOBCAT_OK);
                 BENCH_CHECK(bobcat_vara_hf_init(&ctx, &vp, &vpol_d, vara_gold_st.rw(8704u), &vs) == BOBCAT_OK);
                 bobcat_rx_t rx0{ &vpol_d, { l0, 256u, 16u }, { ref128, 128u, 16u } };
                 bobcat_rx_t rx1{ &vpol_d, { l1, 160u, 16u }, { ref128, 128u, 16u } };
                 BENCH_CHECK(bobcat_vara_hf_combine(&ctx, vs, &r0, &rx0, ws.rw()) == BOBCAT_OK);
                 BENCH_CHECK(bobcat_vara_hf_combine(&ctx, vs, &r1, &rx1, ws.rw()) == BOBCAT_OK);
+                alignas(64) uint8_t st_snap[4608];
+                BENCH_CHECK(req_vst <= sizeof(st_snap));
+                std::memcpy(st_snap, vs, req_vst);
                 std::memset(out6, 0xCC, 6u);
                 std::memset(ack16, 0xCC, 16u);
                 bobcat_soft_result_t rep{};
@@ -6002,20 +6119,29 @@ int main(int argc, char **argv) {
                 const bobcat_status_t st = bobcat_vara_hf_decode(&ctx, vs, ws.rw(), { out6, 6u }, &rep);
                 const int32_t st32 = static_cast<int32_t>(st);
                 obs_h.update(&st32, sizeof(st32));
+                ext_h.update(&st32, sizeof(st32));
                 if (st == BOBCAT_OK) {
                     ++ok_c;
                     obs_h.update(out6, 6u);
-                    hash_soft_result(obs_h, rep);
+                    obs_h.update(&rep.verify.log_post_ratio, sizeof(rep.verify.log_post_ratio));
+                    ext_h.update(out6, 6u);
+                    hash_soft_result(ext_h, rep);
                     BENCH_CHECK(bobcat_vara_hf_ack(&ctx, vs, { pay6, 6u }, ws.rw(), { ack16, 16u }) == BOBCAT_OK);
                     obs_h.update(ack16, 16u);
+                    ext_h.update(ack16, 16u);
                 } else {
                     if (st == BOBCAT_ERR_REJECTED_UNVERIFIED) ++rej_c; else ++err_c;
-                    check_canary_bytes(out6, 6u, store_err);
-                    check_canary_bytes(&rep, sizeof(rep), store_err);
-                    hash_ws_soft_diag(ws.rw(), obs_h);
+                    if (std::memcmp(st_snap, vs, req_vst) != 0) ++store_err;
+                    check_and_hash_canary(out6, 6u, store_err, ext_h);
+                    check_and_hash_canary(&rep, sizeof(rep), store_err, ext_h);
+                    hash_ws_soft_diag(ws.rw(), st, ext_h);
                     const bobcat_status_t ast = bobcat_vara_hf_ack(&ctx, vs, { pay6, 6u }, ws.rw(), { ack16, 16u });
-                    BENCH_CHECK(ast != BOBCAT_OK);
-                    check_canary_bytes(ack16, 16u, store_err);
+                    BENCH_CHECK(ast == BOBCAT_ERR_REJECTED_UNVERIFIED || ast == BOBCAT_ERR_UNCORRECTABLE);
+                    if (std::memcmp(st_snap, vs, req_vst) != 0) ++store_err;
+                    const int32_t ast32 = static_cast<int32_t>(ast);
+                    ext_h.update(&ast32, sizeof(ast32));
+                    check_and_hash_canary(ack16, 16u, store_err, ext_h);
+                    ext_h.update(vs, req_vst);
                 }
             });
         }
@@ -6023,7 +6149,7 @@ int main(int argc, char **argv) {
         if (m3b.adsb) {
             run_golden_suite("adsb_df17_repair", [&](const bobcat_context_t &,
                                                      const bobcat_context_t &ctx_adsb,
-                                                     uint32_t idx, Sha256 &in_h, Sha256 &obs_h,
+                                                     uint32_t idx, Sha256 &in_h, Sha256 &obs_h, Sha256 &ext_h,
                                                      uint64_t &ok_c, uint64_t &rej_c,
                                                      uint64_t &err_c, uint64_t &store_err) {
                 SplitMix64 rng(0x55550000ULL ^ idx);
@@ -6063,15 +6189,18 @@ int main(int argc, char **argv) {
                                                               { out14, 14u }, &rep);
                 const int32_t st32 = static_cast<int32_t>(st);
                 obs_h.update(&st32, sizeof(st32));
+                ext_h.update(&st32, sizeof(st32));
                 if (st == BOBCAT_OK) {
                     ++ok_c;
                     obs_h.update(out14, 14u);
-                    hash_soft_result(obs_h, rep);
+                    obs_h.update(&rep.verify.log_post_ratio, sizeof(rep.verify.log_post_ratio));
+                    ext_h.update(out14, 14u);
+                    hash_soft_result(ext_h, rep);
                 } else {
                     if (st == BOBCAT_ERR_REJECTED_UNVERIFIED) ++rej_c; else ++err_c;
-                    check_canary_bytes(out14, 14u, store_err);
-                    check_canary_bytes(&rep, sizeof(rep), store_err);
-                    hash_ws_soft_diag(ws.rw(), obs_h);
+                    check_and_hash_canary(out14, 14u, store_err, ext_h);
+                    check_and_hash_canary(&rep, sizeof(rep), store_err, ext_h);
+                    hash_ws_soft_diag(ws.rw(), st, ext_h);
                 }
             });
         }
@@ -6079,7 +6208,7 @@ int main(int argc, char **argv) {
         if (m3b.ble) {
             run_golden_suite("ble_coded_s2_s8", [&](const bobcat_context_t &ctx,
                                                     const bobcat_context_t &,
-                                                    uint32_t idx, Sha256 &in_h, Sha256 &obs_h,
+                                                    uint32_t idx, Sha256 &in_h, Sha256 &obs_h, Sha256 &ext_h,
                                                     uint64_t &ok_c, uint64_t &rej_c,
                                                     uint64_t &err_c, uint64_t &store_err) {
                 SplitMix64 rng(0x66660000ULL ^ idx);
@@ -6116,15 +6245,18 @@ int main(int argc, char **argv) {
                                                              { out11, 11u }, &rep);
                 const int32_t st32 = static_cast<int32_t>(st);
                 obs_h.update(&st32, sizeof(st32));
+                ext_h.update(&st32, sizeof(st32));
                 if (st == BOBCAT_OK) {
                     ++ok_c;
                     obs_h.update(out11, 11u);
-                    hash_soft_result(obs_h, rep);
+                    obs_h.update(&rep.verify.log_post_ratio, sizeof(rep.verify.log_post_ratio));
+                    ext_h.update(out11, 11u);
+                    hash_soft_result(ext_h, rep);
                 } else {
                     if (st == BOBCAT_ERR_REJECTED_UNVERIFIED) ++rej_c; else ++err_c;
-                    check_canary_bytes(out11, 11u, store_err);
-                    check_canary_bytes(&rep, sizeof(rep), store_err);
-                    hash_ws_soft_diag(ws.rw(), obs_h);
+                    check_and_hash_canary(out11, 11u, store_err, ext_h);
+                    check_and_hash_canary(&rep, sizeof(rep), store_err, ext_h);
+                    hash_ws_soft_diag(ws.rw(), st, ext_h);
                 }
             });
         }
@@ -6132,7 +6264,7 @@ int main(int argc, char **argv) {
         if (m3b.rfid) {
             run_golden_suite("rfid_query_epc", [&](const bobcat_context_t &ctx,
                                                    const bobcat_context_t &,
-                                                   uint32_t idx, Sha256 &in_h, Sha256 &obs_h,
+                                                   uint32_t idx, Sha256 &in_h, Sha256 &obs_h, Sha256 &ext_h,
                                                    uint64_t &ok_c, uint64_t &rej_c,
                                                    uint64_t &err_c, uint64_t &store_err) {
                 SplitMix64 rng(0x77770000ULL ^ idx);
@@ -6154,15 +6286,17 @@ int main(int argc, char **argv) {
                                                                   { out3, 3u }, &rep);
                     const int32_t st32 = static_cast<int32_t>(st);
                     obs_h.update(&st32, sizeof(st32));
+                    ext_h.update(&st32, sizeof(st32));
                     if (st == BOBCAT_OK) {
                         ++ok_c;
                         obs_h.update(out3, 3u);
-                        hash_soft_result(obs_h, rep);
+                        ext_h.update(out3, 3u);
+                        hash_soft_result(ext_h, rep);
                     } else {
                         if (st == BOBCAT_ERR_REJECTED_UNVERIFIED) ++rej_c; else ++err_c;
-                        check_canary_bytes(out3, 3u, store_err);
-                        check_canary_bytes(&rep, sizeof(rep), store_err);
-                        hash_ws_soft_diag(ws.rw(), obs_h);
+                        check_and_hash_canary(out3, 3u, store_err, ext_h);
+                        check_and_hash_canary(&rep, sizeof(rep), store_err, ext_h);
+                        hash_ws_soft_diag(ws.rw(), st, ext_h);
                     }
                 } else {
                     uint8_t epc12[12], pcepc14[14]{}, frame16[16]{}, out14[14];
@@ -6186,15 +6320,18 @@ int main(int argc, char **argv) {
                                                                   { out14, 14u }, &rep);
                     const int32_t st32 = static_cast<int32_t>(st);
                     obs_h.update(&st32, sizeof(st32));
+                    ext_h.update(&st32, sizeof(st32));
                     if (st == BOBCAT_OK) {
                         ++ok_c;
                         obs_h.update(out14, 14u);
-                        hash_soft_result(obs_h, rep);
+                        obs_h.update(&rep.verify.log_post_ratio, sizeof(rep.verify.log_post_ratio));
+                        ext_h.update(out14, 14u);
+                        hash_soft_result(ext_h, rep);
                     } else {
                         if (st == BOBCAT_ERR_REJECTED_UNVERIFIED) ++rej_c; else ++err_c;
-                        check_canary_bytes(out14, 14u, store_err);
-                        check_canary_bytes(&rep, sizeof(rep), store_err);
-                        hash_ws_soft_diag(ws.rw(), obs_h);
+                        check_and_hash_canary(out14, 14u, store_err, ext_h);
+                        check_and_hash_canary(&rep, sizeof(rep), store_err, ext_h);
+                        hash_ws_soft_diag(ws.rw(), st, ext_h);
                     }
                 }
             });
@@ -6549,6 +6686,7 @@ int main(int argc, char **argv) {
                 std::vector<double> single_cyc_isa(n_single_isa, 0.0);
                 if (!cfg.legacy_v100_bench) {
                     const uint64_t tsc_ovh_isa = measure_tsc_overhead_cycles();
+                    AllocTrapScope isa_p99_trap;
                     for (size_t s = 0u; s < n_single_isa; ++s) {
                         const uint64_t c0 = read_hw_cycles();
                         ik.run_batch(ctx, ctx_adsb, 1u);
@@ -6557,6 +6695,7 @@ int main(int argc, char **argv) {
                         const uint64_t net = (raw > tsc_ovh_isa) ? (raw - tsc_ovh_isa) : 1ULL;
                         single_cyc_isa[s] = static_cast<double>(net) / static_cast<double>(ik.batch);
                     }
+                    BENCH_CHECK(isa_p99_trap.stop_and_read() == 0ULL);
                     std::sort(single_cyc_isa.begin(), single_cyc_isa.end());
                 }
 

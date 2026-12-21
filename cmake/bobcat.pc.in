@@ -1,4 +1,4 @@
-prefix=${pcfiledir}/@BOBCAT_PC_PREFIX_REL@
+prefix=@BOBCAT_PC_PREFIX@
 exec_prefix=${prefix}
 libdir=@BOBCAT_PC_LIBDIR@
 includedir=@BOBCAT_PC_INCLUDEDIR@

@@ -243,7 +243,7 @@ static inline int bench_cmp_double(const void *a, const void *b) {
     return (da < db) ? -1 : ((da > db) ? 1 : 0);
 }
 
-static inline void bench_emit_json_result_ex(
+static inline void bench_emit_json_result_split(
     const char *workload,
     const char *impl,
     const char *simd_isa,
@@ -257,6 +257,8 @@ static inline void bench_emit_json_result_ex(
     uint32_t batch_frames,
     const uint64_t *raw_cycles,
     size_t num_samples,
+    const uint64_t *accepted_cycles,
+    size_t num_accepted_samples,
     double tsc_ghz,
     const uint8_t *all_decoded_msgs,
     size_t all_decoded_bytes) {
@@ -306,19 +308,69 @@ static inline void bench_emit_json_result_ex(
     char sha256_hex[65];
     bench_sha256_hex(all_decoded_msgs, all_decoded_bytes, sha256_hex);
 
+    double acc_p50 = r_p50;
+    double acc_p99 = r_p99;
+    size_t acc_cnt = num_samples;
+    if (accepted_cycles != NULL && num_accepted_samples > 0u) {
+        double *acc_ns = (double *)malloc(num_accepted_samples * sizeof(double));
+        if (!acc_ns) {
+            fprintf(stderr, "OOM in bench_emit_json_result_split\n");
+            exit(2);
+        }
+        for (size_t i = 0; i < num_accepted_samples; ++i) {
+            acc_ns[i] = ((double)accepted_cycles[i] / (double)batch_frames) / tsc_ghz;
+        }
+        qsort(acc_ns, num_accepted_samples, sizeof(double), bench_cmp_double);
+        const size_t a50 = num_accepted_samples / 2u;
+        size_t a99 = (size_t)ceil(0.99 * (double)num_accepted_samples);
+        if (a99 > 0u) a99 -= 1u;
+        if (a99 >= num_accepted_samples) a99 = num_accepted_samples - 1u;
+        if (a99 < a50) a99 = a50;
+        acc_p50 = floor(acc_ns[a50] * 10.0 + 0.5) / 10.0;
+        acc_p99 = floor(acc_ns[a99] * 10.0 + 0.5) / 10.0;
+        if (acc_p99 < acc_p50) acc_p99 = acc_p50;
+        acc_cnt = num_accepted_samples;
+        free(acc_ns);
+    }
+
     printf("{\"workload\":\"%s\",\"impl\":\"%s\",\"simd_isa\":\"%s\",\"license\":\"%s\","
            "\"repo\":\"%s\",\"sha\":\"%s\",\"frames_verified\":%u,"
            "\"accepted_frames\":%u,\"rejected_frames\":%u,\"wrong_frames\":%u,"
-           "\"samples\":%zu,\"batch\":%u,"
-           "\"median_ns\":%.1f,\"p99_ns\":%.1f,\"cycles_p50\":%.1f,\"tsc_ghz\":%.4f,"
+           "\"samples\":%zu,\"accepted_samples\":%zu,\"batch\":%u,"
+           "\"median_ns\":%.1f,\"p99_ns\":%.1f,\"accepted_median_ns\":%.1f,\"accepted_p99_ns\":%.1f,"
+           "\"cycles_p50\":%.1f,\"tsc_ghz\":%.4f,"
            "\"decoded_sha256\":\"%s\"}\n",
            workload, impl, simd_isa, license, repo, sha,
            frames_verified, accepted_frames, rejected_frames, wrong_frames,
-           num_samples, batch_frames,
-           r_p50, r_p99, cyc_p50, tsc_ghz, sha256_hex);
+           num_samples, acc_cnt, batch_frames,
+           r_p50, r_p99, acc_p50, acc_p99, cyc_p50, tsc_ghz, sha256_hex);
 
     free(ns_arr);
     free(cyc_arr);
+}
+
+static inline void bench_emit_json_result_ex(
+    const char *workload,
+    const char *impl,
+    const char *simd_isa,
+    const char *license,
+    const char *repo,
+    const char *sha,
+    uint32_t frames_verified,
+    uint32_t accepted_frames,
+    uint32_t rejected_frames,
+    uint32_t wrong_frames,
+    uint32_t batch_frames,
+    const uint64_t *raw_cycles,
+    size_t num_samples,
+    double tsc_ghz,
+    const uint8_t *all_decoded_msgs,
+    size_t all_decoded_bytes) {
+    bench_emit_json_result_split(
+        workload, impl, simd_isa, license, repo, sha,
+        frames_verified, accepted_frames, rejected_frames, wrong_frames,
+        batch_frames, raw_cycles, num_samples, NULL, 0u, tsc_ghz,
+        all_decoded_msgs, all_decoded_bytes);
 }
 
 static inline void bench_emit_json_result(

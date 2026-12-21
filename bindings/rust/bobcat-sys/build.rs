@@ -656,6 +656,83 @@ fn run_jobs_parallel(
     });
 }
 
+fn probe_prebuilt_abi_symbol(
+    out_dir: &Path,
+    lib_dir: &str,
+    force_static: bool,
+    target_os: &str,
+    target_env: &str,
+) {
+    let probe_c = out_dir.join("bobcat_abi_probe.c");
+    let probe_bin = out_dir.join(if target_os == "windows" {
+        "bobcat_abi_probe.exe"
+    } else {
+        "bobcat_abi_probe"
+    });
+    let src = r#"
+#include <stddef.h>
+#include <stdint.h>
+extern int bobcat_context_init_abi(void *out, uint32_t requested, uint32_t flags, uint32_t abi_version);
+int main(void) {
+    return bobcat_context_init_abi(NULL, 0u, 0u, 1u);
+}
+"#;
+    fs::write(&probe_c, src).expect("write bobcat_abi_probe.c");
+
+    let mut cmd = if target_env == "msvc" {
+        let cc = env::var("CC").unwrap_or_else(|_| "clang-cl".to_string());
+        let mut c = Command::new(&cc);
+        c.arg(&probe_c)
+            .arg(format!("/Fe{}", probe_bin.display()))
+            .arg("/link")
+            .arg(format!("/LIBPATH:{lib_dir}"))
+            .arg(if force_static {
+                "bobcat_static.lib"
+            } else {
+                "bobcat.lib"
+            });
+        c
+    } else {
+        let cc = env::var("CC").unwrap_or_else(|_| {
+            if target_os == "macos" {
+                "clang".to_string()
+            } else {
+                "cc".to_string()
+            }
+        });
+        let mut c = Command::new(&cc);
+        c.arg(&probe_c)
+            .arg("-o")
+            .arg(&probe_bin)
+            .arg(format!("-L{lib_dir}"));
+        if force_static {
+            c.arg("-lbobcat_static");
+            if target_os == "macos" {
+                c.arg("-lc++");
+            } else if target_os != "windows" {
+                c.arg("-lstdc++").arg("-lm");
+            }
+        } else {
+            c.arg("-lbobcat");
+        }
+        c
+    };
+
+    let output = cmd.output().unwrap_or_else(|e| {
+        panic!("failed to invoke C linker to probe BOBCAT_LIB_DIR={lib_dir} for bobcat_context_init_abi: {e}")
+    });
+    let _ = fs::remove_file(&probe_bin);
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        panic!(
+            "BOBCAT_LIB_DIR={lib_dir} failed ABI link probe for required Wave-4 symbol `bobcat_context_init_abi`              (stale pre-Wave-4 library or mismatched static/shared archive):
+stdout: {stdout}
+stderr: {stderr}"
+        );
+    }
+}
+
 fn main() {
     let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
     let out_dir = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR"));
@@ -671,8 +748,9 @@ fn main() {
     println!("cargo:rerun-if-env-changed=AR");
 
     if let Ok(lib_dir) = env::var("BOBCAT_LIB_DIR") {
-        println!("cargo:rustc-link-search=native={lib_dir}");
         let force_static = env::var("BOBCAT_STATIC").ok().as_deref() == Some("1");
+        probe_prebuilt_abi_symbol(&out_dir, &lib_dir, force_static, &target_os, &target_env);
+        println!("cargo:rustc-link-search=native={lib_dir}");
         if force_static {
             println!("cargo:rustc-link-lib=static=bobcat_static");
             if target_os == "macos" {

@@ -346,6 +346,7 @@ bobcat_status_t rs1b_decode_planned(
     if (st != BOBCAT_OK) {
         return st;
     }
+    clear_workspace_diag(workspace);
 
     const uint8_t *er_in = static_cast<const uint8_t *>(erased.data);
     if (er_in != nullptr) {
@@ -361,8 +362,6 @@ bobcat_status_t rs1b_decode_planned(
     if (kt == nullptr) {
         return BOBCAT_ERR_INTERNAL;
     }
-
-    clear_workspace_diag(workspace);
 
     ArenaCursor arena{};
     if (!ArenaCursor::init(&arena, workspace)) {

@@ -552,21 +552,28 @@ const _: () = {
     assert!(size_of::<bobcat_geometry_t>() == 40);
 };
 
-/// Forces an unconditional link-time reference to `bobcat_context_init_abi` so linking against
-/// a stale pre-Wave-4 `BOBCAT_LIB_DIR` library fails at link time instead of resolving an
-/// incompatible 64-byte/2-arg `bobcat_verify_policy_init`.
-#[inline(always)]
-pub fn enforce_abi_link_guard() {
-    core::hint::black_box(bobcat_context_init_abi as *const () as usize);
-}
+static ABI_GUARD_VERIFIED: core::sync::atomic::AtomicBool =
+    core::sync::atomic::AtomicBool::new(false);
 
-#[used]
-static BOBCAT_ABI_LINK_ANCHOR: unsafe extern "C" fn(
-    *mut bobcat_context_t,
-    bobcat_isa_t,
-    u32,
-    u32,
-) -> bobcat_status_t = bobcat_context_init_abi;
+/// Forces a guaranteed live link-time dependency on `bobcat_context_init_abi` so linking
+/// against a stale pre-Wave-4 library fails at link time (even under `-O3`, LTO, and
+/// `--gc-sections`, without relying on `#[used]` or `black_box`).
+#[inline]
+pub fn enforce_abi_link_guard() {
+    if !ABI_GUARD_VERIFIED.load(core::sync::atomic::Ordering::Relaxed) {
+        // SAFETY: Passing `NULL` `out` is a documented read-only validation path that
+        // returns `BOBCAT_ERR_INVALID_ARG` without touching memory or global state.
+        let _ = unsafe {
+            bobcat_context_init_abi(
+                core::ptr::null_mut(),
+                BOBCAT_ISA_SCALAR,
+                0,
+                BOBCAT_ABI_VERSION,
+            )
+        };
+        ABI_GUARD_VERIFIED.store(true, core::sync::atomic::Ordering::Relaxed);
+    }
+}
 
 /// Inline wrapper matching the C macro `#define bobcat_context_init(...)`.
 ///
@@ -581,20 +588,110 @@ pub unsafe fn bobcat_context_init(
     unsafe { bobcat_context_init_abi(out, requested, flags, BOBCAT_ABI_VERSION) }
 }
 
+/// Guarded wrapper ensuring a live link dependency on `bobcat_context_init_abi`.
+///
+/// # Safety
+/// Identical to C99 `bobcat_version_string`.
+#[inline]
+pub unsafe fn bobcat_version_string() -> *const c_char {
+    enforce_abi_link_guard();
+    unsafe { bobcat_version_string_raw() }
+}
+
+/// Guarded wrapper ensuring a live link dependency on `bobcat_context_init_abi`.
+///
+/// # Safety
+/// Identical to C99 `bobcat_abi_version`.
+#[inline]
+pub unsafe fn bobcat_abi_version() -> u32 {
+    enforce_abi_link_guard();
+    unsafe { bobcat_abi_version_raw() }
+}
+
+/// Guarded wrapper ensuring a live link dependency on `bobcat_context_init_abi`.
+///
+/// # Safety
+/// Identical to C99 `bobcat_status_string`.
+#[inline]
+pub unsafe fn bobcat_status_string(status: bobcat_status_t) -> *const c_char {
+    enforce_abi_link_guard();
+    unsafe { bobcat_status_string_raw(status) }
+}
+
+/// Guarded wrapper ensuring a live link dependency on `bobcat_context_init_abi`.
+///
+/// # Safety
+/// Identical to C99 `bobcat_isa_name`.
+#[inline]
+pub unsafe fn bobcat_isa_name(isa: bobcat_isa_t) -> *const c_char {
+    enforce_abi_link_guard();
+    unsafe { bobcat_isa_name_raw(isa) }
+}
+
+/// Guarded wrapper ensuring a live link dependency on `bobcat_context_init_abi`.
+///
+/// # Safety
+/// Identical to C99 `bobcat_detected_isa`.
+#[inline]
+pub unsafe fn bobcat_detected_isa() -> bobcat_isa_t {
+    enforce_abi_link_guard();
+    unsafe { bobcat_detected_isa_raw() }
+}
+
+/// Guarded wrapper ensuring a live link dependency on `bobcat_context_init_abi`.
+///
+/// # Safety
+/// Identical to C99 `bobcat_workspace_alignment`.
+#[inline]
+pub unsafe fn bobcat_workspace_alignment() -> usize {
+    enforce_abi_link_guard();
+    unsafe { bobcat_workspace_alignment_raw() }
+}
+
+/// Guarded wrapper ensuring a live link dependency on `bobcat_context_init_abi`
+/// so linking against a stale 64-byte `bobcat_verify_policy_init` fails at link time.
+///
+/// # Safety
+/// `out` must point to a valid writable `bobcat_verify_policy_t` (`40 B`).
+#[inline]
+pub unsafe fn bobcat_verify_policy_init(out: *mut bobcat_verify_policy_t) -> bobcat_status_t {
+    enforce_abi_link_guard();
+    unsafe { bobcat_verify_policy_init_raw(out) }
+}
+
+/// Guarded wrapper ensuring a live link dependency on `bobcat_context_init_abi`.
+///
+/// # Safety
+/// `spec` and `bytes` must satisfy the C99 `bobcat_plan_storage_bytes` contract.
+#[inline]
+pub unsafe fn bobcat_plan_storage_bytes(
+    spec: *const bobcat_plan_spec_t,
+    bytes: *mut usize,
+) -> bobcat_status_t {
+    enforce_abi_link_guard();
+    unsafe { bobcat_plan_storage_bytes_raw(spec, bytes) }
+}
+
 extern "C" {
     // 01-09. Version, dispatch, storage and workspace diagnostics
-    pub fn bobcat_version_string() -> *const c_char;
-    pub fn bobcat_abi_version() -> u32;
-    pub fn bobcat_status_string(status: bobcat_status_t) -> *const c_char;
-    pub fn bobcat_isa_name(isa: bobcat_isa_t) -> *const c_char;
-    pub fn bobcat_detected_isa() -> bobcat_isa_t;
+    #[link_name = "bobcat_version_string"]
+    fn bobcat_version_string_raw() -> *const c_char;
+    #[link_name = "bobcat_abi_version"]
+    fn bobcat_abi_version_raw() -> u32;
+    #[link_name = "bobcat_status_string"]
+    fn bobcat_status_string_raw(status: bobcat_status_t) -> *const c_char;
+    #[link_name = "bobcat_isa_name"]
+    fn bobcat_isa_name_raw(isa: bobcat_isa_t) -> *const c_char;
+    #[link_name = "bobcat_detected_isa"]
+    fn bobcat_detected_isa_raw() -> bobcat_isa_t;
     pub fn bobcat_context_init_abi(
         out: *mut bobcat_context_t,
         requested: bobcat_isa_t,
         flags: u32,
         abi_version: u32,
     ) -> bobcat_status_t;
-    pub fn bobcat_workspace_alignment() -> usize;
+    #[link_name = "bobcat_workspace_alignment"]
+    fn bobcat_workspace_alignment_raw() -> usize;
     pub fn bobcat_workspace_soft_diag(
         workspace: bobcat_ro_t,
         out: *mut bobcat_soft_result_t,
@@ -607,7 +704,8 @@ extern "C" {
     ) -> bobcat_status_t;
 
     // 10-15. Compiled immutable codec plan API
-    pub fn bobcat_plan_storage_bytes(
+    #[link_name = "bobcat_plan_storage_bytes"]
+    fn bobcat_plan_storage_bytes_raw(
         spec: *const bobcat_plan_spec_t,
         bytes: *mut usize,
     ) -> bobcat_status_t;
@@ -647,7 +745,8 @@ extern "C" {
     ) -> bobcat_status_t;
 
     // 16-21. Calibration, LLR stacking and common acceptance
-    pub fn bobcat_verify_policy_init(out: *mut bobcat_verify_policy_t) -> bobcat_status_t;
+    #[link_name = "bobcat_verify_policy_init"]
+    fn bobcat_verify_policy_init_raw(out: *mut bobcat_verify_policy_t) -> bobcat_status_t;
     pub fn bobcat_quantize(
         ctx: *const bobcat_context_t,
         channel: *const bobcat_channel_model_t,

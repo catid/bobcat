@@ -68,20 +68,67 @@ def clean_cmake_env() -> dict[str, str]:
     return env
 
 
-def _split_compiler_env(env: dict[str, str], env_var: str, cmake_compiler_var: str, cmake_launcher_var: str) -> list[str]:
+_KNOWN_COMPILER_LAUNCHERS = {
+    "ccache",
+    "sccache",
+    "distcc",
+    "icecc",
+    "buildcache",
+    "clcache",
+    "env",
+}
+
+
+def _split_compiler_env(
+    env: dict[str, str],
+    env_var: str,
+    cmake_compiler_var: str,
+    cmake_launcher_var: str,
+    flags_env_var: str | None = None,
+) -> list[str]:
     raw = env.get(env_var, "").strip()
     if not raw or pathlib.Path(raw).exists():
         return []
     toks = shlex.split(raw, posix=(os.name != "nt"))
     if len(toks) <= 1:
         return []
+
+    launchers: list[str] = []
+    idx = 0
+    while idx < len(toks):
+        tok = toks[idx]
+        base = pathlib.Path(tok).name.lower()
+        if base.endswith(".exe"):
+            base = base[:-4]
+        if base in _KNOWN_COMPILER_LAUNCHERS:
+            launchers.append(tok)
+            idx += 1
+            if base == "env":
+                while idx < len(toks) and ("=" in toks[idx] and not toks[idx].startswith("-")):
+                    launchers.append(toks[idx])
+                    idx += 1
+            continue
+        break
+
+    if idx >= len(toks):
+        return []
+
+    compiler = toks[idx]
+    extra_args = toks[idx + 1 :]
+    if not launchers and not extra_args:
+        return []
+
     env.pop(env_var, None)
-    launcher = ";".join(toks[:-1])
-    compiler = toks[-1]
-    return [
-        f"-D{cmake_launcher_var}={launcher}",
-        f"-D{cmake_compiler_var}={compiler}",
-    ]
+    defs: list[str] = [f"-D{cmake_compiler_var}={compiler}"]
+    if launchers:
+        defs.append(f"-D{cmake_launcher_var}=" + ";".join(launchers))
+    if extra_args:
+        cleaned_extra = sanitize_flag_string(" ".join(extra_args))
+        if cleaned_extra:
+            target_flags_var = flags_env_var or ("CFLAGS" if env_var == "CC" else "CXXFLAGS")
+            prev = env.get(target_flags_var, "").strip()
+            env[target_flags_var] = f"{prev} {cleaned_extra}".strip() if prev else cleaned_extra
+    return defs
 
 
 def shared_lib_filename() -> str:

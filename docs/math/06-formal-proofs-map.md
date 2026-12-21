@@ -2,9 +2,9 @@
 
 *Parent index: [`math_details.md`](../../math_details.md) · Overview: [`math.md`](../../math.md) · Proof Suite: [`proofs/bobcat_bounds/README.md`](../../proofs/bobcat_bounds/README.md)*
 
-Every core algebraic, combinatorial, statistical, and transactional safety bound documented in Chapters 1–5 is formalized and machine-checked in a self-contained, zero-Mathlib **Lean 4 (`leanprover/lean4:v4.35.0-rc2`)** proof suite under `proofs/bobcat_bounds/`. All **64 public theorems (`01–64`)** across **9 proof modules** close strictly inside Lean's trusted kernel with zero external packages, zero custom axioms, zero unfinished proofs, and zero compiler-trust reductions.
+Sixty-four named algebraic, combinatorial, statistical, and transactional specification statements referenced in Chapters 1–5 are formalized and machine-checked in a self-contained, zero-Mathlib **Lean 4 (`leanprover/lean4:v4.35.0-rc2`)** proof suite under `proofs/bobcat_bounds/`. All **64 public theorems (`01–64`)** across **9 proof modules** close strictly inside Lean's trusted kernel with zero external packages, zero custom axioms, zero unfinished proofs, and zero compiler-trust reductions.
 
-**Exact Formal Verification Scope:** The 64 theorems prove the mathematical, algebraic, and fixed-point algorithmic invariants of the pure Lean specification models in `BobcatBounds/*.lean` (including exact finite-field transport matrices, polynomial generators, syndrome-cut width sums, directed rational `Q16` log-sum-exp enclosures, and `VerifiedTicket` state-machine contracts). Rather than performing machine-checked C++20/SIMD translation validation or compiled binary extraction, Bobcat couples the C++20/SIMD implementation to these Lean models mechanically via **`8,193`-entry byte-for-byte table parity** (`Fixtures.lean == src/generated/logadd.inc` enforced fail-closed by `scripts/verify_perf_gates.py --check-source`), pinned generator/trellis constants, per-TU ISA/spill auditing (`scripts/audit_isa.py`), and cross-ISA differential and KAT suites across all 8 `bobcat_isa_t` selectors.
+**Exact Formal Verification Scope:** Each theorem proves its stated conclusion under its explicit Lean premises for the pure specification models in `BobcatBounds/*.lean` (exact finite-field transport matrices, polynomial generators, syndrome-cut width sums, directed rational `Q16` log-sum-exp enclosures, and `VerifiedTicket` state-machine contracts). Bobcat does not perform machine-checked C++20/SIMD translation validation or compiled binary extraction; C++20/SIMD correspondence is validated via mechanical **`8,193`-entry integer-entry table equality** (`Fixtures.lean == src/generated/logadd.inc` enforced fail-closed by `scripts/verify_perf_gates.py --check-source`), pinned generator/trellis constants, per-TU ISA/spill auditing (`scripts/audit_isa.py`), and cross-ISA differential and KAT suites across all 8 `bobcat_isa_t` selectors.
 
 ---
 
@@ -120,7 +120,7 @@ cd ../.. && python3 -B scripts/verify_perf_gates.py --self-test --check-source .
 | `51` | `wava_trace_closed` | `Trellis.lean` | Circular tail-biting re-encoding, 4-pass ($`4T`$) WAVA closure, and periodic fixed-point preservation |
 | `52` | `wava_fixed_point_sound` | `Trellis.lean` | Native survivor traceback tie-bit correspondence, equal-distance witness, `BOBCAT_V_TIE` rejection & circular ML |
 | `53` | `line_trellis_ml` | `Trellis.lean` | 2-state FM0 and 4-state Miller half-symbol bijection and exact trellis ML |
-| `54` | `ldpc_systematic_kernel` | `HF.lean` | Permuted systematic $`\mathrm{Im}(G) = \ker(H)`$, `TC128`, and 6 shortened FreeDV profiles |
+| `54` | `ldpc_systematic_kernel` | `HF.lean` | Permuted systematic $`\mathrm{Im}(G) = \ker(H)`$, `TC128`, and 6 FreeDV profiles (`3` with nonzero shortening) |
 | `55` | `minsum_layer_bounded` | `HF.lean` | Clamp-for-min-only min-sum, `-16384`-pinned `[-23242, 6985]` `int16` bounds, and 2/3/list-row dual parity LB |
 | `56` | `qrn_bounded_odd_monotone` | `HF.lean` | QRN $`81 v_{\mathrm{nom}} / 4`$ blanking, oddness, monotonicity, and `[-4096, 4096]` cap |
 | `57` | `qc_systematic_unique` | `HF.lean` | Lower-bidiagonal VARA QC-LDPC recurrence yields unique zero-syndrome parity |
@@ -148,7 +148,7 @@ M(r) = \prod_{b=0}^{15} \begin{cases} R_b & \text{if } (r \gg b) \mathbin{\&} 1 
 
 ### 4.2 CSR Single/2-Row & Shortened Dual Check Reweighting (`55`)
 
-`BobcatBounds.dual_check_reweighting_lb` certifies `compute_ldpc_dual_reweight_q8` for any candidate $`c'`$ and reference $`\hat{c}`$ ($`d = c' \oplus \hat{c}`$):
+`BobcatBounds.dual_check_reweighting_lb` proves the specification lower bound mirrored by `compute_ldpc_dual_reweight_q8` for any candidate $`c'`$ and reference $`\hat{c}`$ ($`d = c' \oplus \hat{c}`$) satisfying the theorem's parity-compatible difference, shortening-consistency, and residual-budget premises:
 
 ```math
 \Phi(F, \mathrm{err}, \mathrm{clean}; d) = F + \sum_{j : d_j = 0} \mathrm{err}_j + \sum_{j : d_j = 1} \mathrm{clean}_j \le D(\ell, c'),

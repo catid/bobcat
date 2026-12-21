@@ -135,10 +135,10 @@ func (c *Context) GolayShortEncode(
 	ws *Workspace,
 	codeword []byte,
 ) error {
+	ws.invalidateDiag()
 	if c == nil || c.state == nil || ws == nil || ws.state == nil {
 		return ErrBadState
 	}
-	ws.invalidateDiag()
 	reqData, reqCW, _, gErr := golayShortGeometry(p)
 	if gErr != nil {
 		return gErr
@@ -183,10 +183,10 @@ func (c *Context) GolayShortDecode(
 	ws *Workspace,
 	data []byte,
 ) (HardResult, error) {
+	ws.invalidateDiag()
 	if c == nil || c.state == nil || ws == nil || ws.state == nil {
 		return HardResult{}, ErrBadState
 	}
-	ws.invalidateDiag()
 	reqData, reqCW, _, gErr := golayShortGeometry(p)
 	if gErr != nil {
 		return HardResult{}, gErr
@@ -221,7 +221,7 @@ func (c *Context) GolayShortDecode(
 	runtime.KeepAlive(data)
 	runtime.KeepAlive(cst)
 	runtime.KeepAlive(wst)
-	if err := checkStatus(res.status); err != nil {
+	if err := wst.recordHardStatusLocked(res.status); err != nil {
 		return HardResult{}, err
 	}
 	return hardResultFromC(res.result), nil
@@ -234,10 +234,10 @@ func (c *Context) GolayShortDecodeSoft(
 	ws *Workspace,
 	data []byte,
 ) (SoftResult, error) {
+	ws.invalidateDiag()
 	if c == nil || c.state == nil || ws == nil || ws.state == nil {
 		return SoftResult{}, ErrBadState
 	}
-	ws.invalidateDiag()
 	reqData, _, reqBits, gErr := golayShortGeometry(p)
 	if gErr != nil {
 		return SoftResult{}, gErr
@@ -280,7 +280,7 @@ func (c *Context) GolayShortDecodeSoft(
 	runtime.KeepAlive(data)
 	runtime.KeepAlive(cst)
 	runtime.KeepAlive(wst)
-	if err := checkStatus(res.status); err != nil {
+	if err := wst.recordSoftStatusLocked(res.status); err != nil {
 		return SoftResult{}, err
 	}
 	return softResultFromC(res.result), nil
@@ -353,10 +353,10 @@ func (c *Context) ShortDecodeBatch(
 	data []byte,
 	lookReports []ShortLook,
 ) (ShortBatchResult, error) {
+	ws.invalidateDiag()
 	if c == nil || c.state == nil || ws == nil || ws.state == nil {
 		return ShortBatchResult{}, ErrBadState
 	}
-	ws.invalidateDiag()
 	if looks < 1 || looks > maxShortBatchLooks {
 		return ShortBatchResult{}, ErrInvalidArg
 	}
@@ -421,7 +421,7 @@ func (c *Context) ShortDecodeBatch(
 	runtime.KeepAlive(data)
 	runtime.KeepAlive(cst)
 	runtime.KeepAlive(wst)
-	if err := checkStatus(res.status); err != nil {
+	if err := wst.recordSoftStatusLocked(res.status); err != nil {
 		return ShortBatchResult{}, err
 	}
 	if lookReports != nil && cLooksPtr != nil {

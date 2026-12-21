@@ -1321,6 +1321,10 @@ struct BulkDecodeWorkspace {
     alignas(64) uint8_t verify_ws[8192];
 };
 
+static_assert(
+    sizeof(BulkDecodeWorkspace) + 512u + static_cast<size_t>(32u * 2048u) + 65536u <= kVaraWorkspaceBytes,
+    "kVaraWorkspaceBytes must cover BulkDecodeWorkspace (incl. BP snapshots) + k=2048 planned state + headroom");
+
 static inline int16_t quantize_harq_sum_to_bp(int32_t sum_q8, uint32_t visits) noexcept {
     if (visits == 0u || sum_q8 == 0) {
         return 0;
@@ -3255,6 +3259,11 @@ bobcat_status_t combine_entry(
         state->has_policy == 0u) {
         return BOBCAT_ERR_BAD_STATE;
     }
+    uint32_t st_lift = 0u;
+    if (!lift_index_for_k(state->k, &st_lift) || state->lift_index != st_lift ||
+        state->rate > BOBCAT_RATE_1_4 || state->max_parity_len > 3u * state->k) {
+        return BOBCAT_ERR_BAD_STATE;
+    }
     const size_t expected_state_bytes = 512u + static_cast<size_t>(32u * state->k);
     if (state->total_bytes != expected_state_bytes) {
         return BOBCAT_ERR_BAD_STATE;
@@ -3467,7 +3476,8 @@ bobcat_status_t decode_entry(
         return BOBCAT_ERR_BAD_STATE;
     }
     uint32_t lift = 0u;
-    if (!lift_index_for_k(state->k, &lift) || state->lift_index != lift || state->rate > BOBCAT_RATE_1_4) {
+    if (!lift_index_for_k(state->k, &lift) || state->lift_index != lift ||
+        state->rate > BOBCAT_RATE_1_4 || state->max_parity_len > 3u * state->k) {
         return BOBCAT_ERR_BAD_STATE;
     }
     const size_t expected_state_bytes = 512u + static_cast<size_t>(32u * state->k);
@@ -3485,10 +3495,10 @@ bobcat_status_t decode_entry(
     if (st != BOBCAT_OK) {
         return st;
     }
-    clear_workspace_diag(workspace);
     if (workspace.bytes < kVaraWorkspaceBytes) {
         return BOBCAT_ERR_WORKSPACE_TOO_SMALL;
     }
+    clear_workspace_diag(workspace);
     if (state->combine_count == 0u || state->has_policy == 0u) {
         return BOBCAT_ERR_NEED_MORE;
     }
@@ -3541,7 +3551,8 @@ bobcat_status_t ack_entry(
         return BOBCAT_ERR_BAD_STATE;
     }
     uint32_t lift = 0u;
-    if (!lift_index_for_k(state->k, &lift) || state->lift_index != lift || state->rate > BOBCAT_RATE_1_4 ||
+    if (!lift_index_for_k(state->k, &lift) || state->lift_index != lift ||
+        state->rate > BOBCAT_RATE_1_4 || state->max_parity_len > 3u * state->k ||
         (state->control != BOBCAT_CONTROL_WAVA && state->control != BOBCAT_CONTROL_EBCH)) {
         return BOBCAT_ERR_BAD_STATE;
     }
@@ -3563,6 +3574,7 @@ bobcat_status_t ack_entry(
     if (workspace.bytes < kVaraWorkspaceBytes) {
         return BOBCAT_ERR_WORKSPACE_TOO_SMALL;
     }
+    clear_workspace_diag(workspace);
     if (state->combine_count == 0u || state->has_policy == 0u) {
         return BOBCAT_ERR_NEED_MORE;
     }
@@ -3657,6 +3669,7 @@ bobcat_status_t single_round_decode_planned(
     if (st != BOBCAT_OK) {
         return st;
     }
+    clear_workspace_diag(workspace);
     if (data.bytes < req_data_bytes) {
         return BOBCAT_ERR_BUFFER_TOO_SMALL;
     }

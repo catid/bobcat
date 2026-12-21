@@ -373,7 +373,7 @@ func (p *Plan) Decode(
 	rxBuf, rxBytes := byteSliceForCgo(received)
 	erBuf, erBytes := byteSliceForCgo(erased)
 	outBuf, outBytes := byteSliceForCgo(decoded)
-	err = checkStatus(C.bobcat_go_plan_decode(
+	err = wst.recordHardStatusLocked(C.bobcat_go_plan_decode(
 		pst.handle,
 		unsafe.Pointer(&rxBuf[0]), rxBytes,
 		unsafe.Pointer(&erBuf[0]), erBytes,
@@ -441,7 +441,7 @@ func (pst *planState) decodeSoftOneLocked(
 	runtime.KeepAlive(decoded)
 	runtime.KeepAlive(pst)
 	runtime.KeepAlive(wst)
-	if err := checkStatus(res.status); err != nil {
+	if err := wst.recordSoftStatusLocked(res.status); err != nil {
 		return SoftResult{}, err
 	}
 	return softResultFromC(res.result), nil
@@ -496,7 +496,11 @@ func (p *Plan) DecodeAdsb(
 		ws.invalidateDiag()
 		return SoftResult{}, ErrInvalidArg
 	}
-	sumsBuf, sumsBytes := int16SliceForCgo(sumsQ12)
+	sumsBuf, sumsBytes, err := int16SliceForCgo(sumsQ12)
+	if err != nil {
+		ws.invalidateDiag()
+		return SoftResult{}, err
+	}
 	rep, err := pst.decodeSoftOneLocked(rx, sumsBuf, sumsBytes, ws, frame)
 	runtime.KeepAlive(sumsQ12)
 	return rep, err
@@ -568,7 +572,7 @@ func (p *Plan) DecodeSoft(
 	}
 	auxBuf, auxBytes := byteSliceForCgo(aux)
 	outBuf, outBytes := byteSliceForCgo(decoded)
-	err = checkStatus(C.bobcat_go_plan_decode_soft_batch(
+	err = wst.recordSoftStatusLocked(C.bobcat_go_plan_decode_soft_batch(
 		pst.handle, C.size_t(wordBits), rx.Policy.toC(),
 		unsafe.Pointer(&dataBuf[0]), dataWidth,
 		unsafe.Pointer(&refBuf[0]), refCount, refWidth,

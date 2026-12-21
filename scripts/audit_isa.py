@@ -1084,7 +1084,10 @@ def audit_wasm_obj(
     return errors
 
 
-def audit_compile_commands(build_dir: Path) -> Tuple[List[Path], Dict[Path, Set[str]], List[str]]:
+def audit_compile_commands(
+    build_dir: Path,
+    repo_root: Optional[Path] = None,
+) -> Tuple[List[Path], Dict[Path, Set[str]], List[str]]:
     """Verify compile_commands.json flags across all src/ Bobcat library translation units."""
     errors: List[str] = []
     expected_objs: List[Path] = []
@@ -1093,22 +1096,29 @@ def audit_compile_commands(build_dir: Path) -> Tuple[List[Path], Dict[Path, Set[
     if not cc_path.exists():
         return [], {}, [f"Missing {cc_path}"]
     entries = json.loads(cc_path.read_text(encoding="utf-8"))
-    repo_root_hint = Path(__file__).resolve().parent.parent
-    def _is_lib_src_file(raw_path: str) -> bool:
-        norm = raw_path.replace("\\", "/")
-        try:
-            rel_parts = Path(raw_path).resolve().relative_to(repo_root_hint).parts
-            return len(rel_parts) >= 2 and rel_parts[0] == "src"
-        except Exception:
-            pass
-        if any(seg in norm for seg in ("/tests/", "/bench/", "/examples/", "/fuzz/", "/bindings/")):
+    repo_root_hint = (repo_root if repo_root is not None else Path(__file__).resolve().parent.parent).resolve()
+    def _is_lib_src_file(entry_obj: Dict[str, Any]) -> bool:
+        raw_path = str(entry_obj.get("file", ""))
+        if not raw_path:
             return False
-        parts = [p for p in norm.split("/") if p]
-        return "src" in parts and parts[-1].endswith((".c", ".cpp", ".cc", ".cxx"))
+        fp = Path(raw_path)
+        if not fp.is_absolute():
+            entry_dir = entry_obj.get("directory")
+            base_dir = Path(str(entry_dir)) if entry_dir else build_dir
+            fp = base_dir / fp
+        try:
+            rel_parts = fp.resolve().relative_to(repo_root_hint).parts
+            return (
+                len(rel_parts) >= 2
+                and rel_parts[0] == "src"
+                and rel_parts[-1].endswith((".c", ".cpp", ".cc", ".cxx"))
+            )
+        except Exception:
+            return False
 
     lib_entries = [
         e for e in entries
-        if _is_lib_src_file(str(e.get("file", "")))
+        if isinstance(e, dict) and _is_lib_src_file(e)
     ]
     if not lib_entries:
         return [], {}, ["No src/ Bobcat library translation units found in compile_commands.json"]
@@ -2191,9 +2201,26 @@ def run_selftest() -> None:
             }]),
             encoding="utf-8",
         )
-        _, _, cc_errs = audit_compile_commands(td_p)
+        _, _, cc_errs = audit_compile_commands(td_p, repo_root=Path("/repo"))
         expect(any("-march=native" in e for e in cc_errs), f"missed -march=native inside @rsp: {cc_errs}")
         expect(any("-fstack-usage" in e for e in cc_errs), f"missed missing -fstack-usage in compile_commands: {cc_errs}")
+        # Verify strict repo containment & entry-directory relative path resolution (R2-P2-06)
+        cc_rel = td_p / "compile_commands.json"
+        cc_rel.write_text(
+            json.dumps([{
+                "directory": td,
+                "file": "src/bobcat_abi_version.cpp",
+                "command": "clang++ @flags.rsp -o bobcat_abi_version.cpp.o -c src/bobcat_abi_version.cpp",
+            }, {
+                "directory": "/outside/build",
+                "file": "../src/fake.cpp",
+                "command": "clang++ -march=native -o fake.o -c ../src/fake.cpp",
+            }]),
+            encoding="utf-8",
+        )
+        _, _, rel_errs = audit_compile_commands(td_p, repo_root=td_p)
+        expect(any("-march=native" in e for e in rel_errs), f"missed relative entry['directory'] resolution: {rel_errs}")
+        expect(not any("fake.cpp" in e for e in rel_errs), f"leaked out-of-repo src/ file into audit: {rel_errs}")
         expect(bool(audit_su_for_obj(td_p / "missing_su.o", 12288, require_su=True)),
                "audit_su_for_obj did not fail closed on missing .su")
 

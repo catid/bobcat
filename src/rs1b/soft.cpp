@@ -1491,7 +1491,6 @@ bobcat_status_t rs1b_decode_soft_planned(
     if (st != BOBCAT_OK) {
         return st;
     }
-    clear_workspace_diag(workspace);
 
     const size_t expected_bits = static_cast<size_t>(8u) * static_cast<size_t>(p->n);
     for (size_t w = 0u; w < words; ++w) {
@@ -1543,6 +1542,8 @@ bobcat_status_t rs1b_decode_soft_planned(
             return st;
         }
     }
+
+    clear_workspace_diag(workspace);
 
     const uint8_t *er_in = static_cast<const uint8_t *>(erased.data);
     if ((p->soft_mode == BOBCAT_RS_GMD_CHASE || p->soft_mode == BOBCAT_RS_GRAY_CHASE2) && er_in != nullptr) {

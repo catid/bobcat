@@ -926,8 +926,17 @@ int main() {
             for (size_t i = 0u; i < 56u; ++i) rmsg[i] = static_cast<uint8_t>(0x31u + i);
             CHECK(rs_plan.encode(std::span<const uint8_t>(rmsg, 56u), ws_c, std::span<uint8_t>(rcw, 88u)) == BOBCAT_OK);
             bobcat_hard_result_t hreps[2]{};
-            CHECK(rs_plan.decode(std::span<const uint8_t>(rcw, 88u), ws_c, std::span<uint8_t>(rhdec, 88u), std::span<bobcat_hard_result_t>(hreps, 2u)) == BOBCAT_OK);
+            CHECK(rs_plan.decode_batch(std::span<const uint8_t>(rcw, 88u), ws_c, std::span<uint8_t>(rhdec, 88u), std::span<bobcat_hard_result_t>(hreps, 2u)) == BOBCAT_OK);
             CHECK(memcmp(rhdec, rcw, 88u) == 0);
+
+            /* R2-P2-01 + R2-P1-03: Unambiguous 4-arg decode(..., {}) AND copied PlanView live geometry check across Plan reinit! */
+            bobcat::Plan<4096u> rs1_plan;
+            CHECK(rs1_plan.init(ctmp, bobcat_plan_for_rs1b(&prs, 1u)) == BOBCAT_OK);
+            const bobcat::PlanView stale_view = rs1_plan.view();
+            const bobcat::HardOutcome ho_unamb = rs1_plan.decode(std::span<const uint8_t>(rcw, 44u), ws_c, std::span<uint8_t>(rhdec, 44u), {});
+            CHECK(ho_unamb.ok() && memcmp(rhdec, rcw, 44u) == 0);
+            CHECK(rs1_plan.init(ctmp, bobcat_plan_for_rs1b(&prs, 2u)) == BOBCAT_OK);
+
             int16_t rllr[2][44 * 8];
             for (size_t w = 0u; w < 2u; ++w) {
                 for (size_t b = 0u; b < 44u * 8u; ++b) {
@@ -942,15 +951,36 @@ int main() {
                 { &rpol, { rllr[1], 352u, 16u }, { ref128, 32u, 16u } }
             };
             bobcat_soft_result_t sreps[2]{};
-            CHECK(rs_plan.decode_soft(std::span<const bobcat_rx_t>(rxs, 2u), ws_c, std::span<uint8_t>(rsdec, 88u), std::span<bobcat_soft_result_t>(sreps, 2u)) == BOBCAT_OK);
+            /* Stale copied PlanView (cached max_batch=1) must query live max_batch=2 and reject rx_batch size 1! */
+            CHECK(stale_view.decode_soft_batch(std::span<const bobcat_rx_t>(rxs, 1u), ws_c, std::span<uint8_t>(rsdec, 88u), std::span<bobcat_soft_result_t>(sreps, 2u)) == BOBCAT_ERR_INVALID_ARG);
+            CHECK(rs_plan.decode_soft_batch(std::span<const bobcat_rx_t>(rxs, 2u), ws_c, std::span<uint8_t>(rsdec, 88u), std::span<bobcat_soft_result_t>(sreps, 2u)) == BOBCAT_OK);
             CHECK(memcmp(rsdec, rcw, 88u) == 0 && sreps[0].verify.accepted == 1u && sreps[1].verify.accepted == 1u);
             /* Wrong rx_batch length must fail closed without OOB */
-            CHECK(rs_plan.decode_soft(std::span<const bobcat_rx_t>(rxs, 1u), ws_c, std::span<uint8_t>(rsdec, 88u), std::span<bobcat_soft_result_t>(sreps, 2u)) == BOBCAT_ERR_INVALID_ARG);
+            CHECK(rs_plan.decode_soft_batch(std::span<const bobcat_rx_t>(rxs, 1u), ws_c, std::span<uint8_t>(rsdec, 88u), std::span<bobcat_soft_result_t>(sreps, 2u)) == BOBCAT_ERR_INVALID_ARG);
 
-            /* R1-P1-08: Stale workspace diagnostics cleared on subsequent early error AND bobcat_verify! */
+            /* R2-P1-01: Nested RS1B soft LLR aliasing workspace prefix must NOT zero workspace bytes before returning OVERLAP! */
+            uint8_t ws_alias_snap[16]{};
+            memset(ws_c.rw().data, 0x7Eu, 16u);
+            memcpy(ws_alias_snap, ws_c.rw().data, 16u);
+            bobcat_rx_t rx_alias[2] = {
+                { &rpol, { ws_c.rw().data, 352u, 16u }, { ref128, 32u, 16u } },
+                { &rpol, { rllr[1], 352u, 16u }, { ref128, 32u, 16u } }
+            };
+            CHECK(rs_plan.decode_soft_batch(std::span<const bobcat_rx_t>(rx_alias, 2u), ws_c, std::span<uint8_t>(rsdec, 88u), std::span<bobcat_soft_result_t>(sreps, 2u)) == BOBCAT_ERR_OVERLAP);
+            CHECK(memcmp(ws_c.rw().data, ws_alias_snap, 16u) == 0);
+
+            /* R1-P1-08 & R2-P1-02: Stale workspace diagnostics cleared on bobcat_verify AND planned RS1B invalid erasure / VARA early error! */
             rpol.odds_bits = 30u;
-            CHECK(rs_plan.decode_soft(std::span<const bobcat_rx_t>(rxs, 2u), ws_c, std::span<uint8_t>(rsdec, 88u), std::span<bobcat_soft_result_t>(sreps, 2u)) == BOBCAT_ERR_REJECTED_UNVERIFIED);
+            CHECK(rs_plan.decode_soft_batch(std::span<const bobcat_rx_t>(rxs, 2u), ws_c, std::span<uint8_t>(rsdec, 88u), std::span<bobcat_soft_result_t>(sreps, 2u)) == BOBCAT_ERR_REJECTED_UNVERIFIED);
             bobcat_soft_result_t sdiag{};
+            CHECK(bobcat_workspace_soft_diag(ws_c.ro(), &sdiag) == BOBCAT_OK);
+            uint8_t bad_er[88]{};
+            bad_er[5] = 0x42u;
+            CHECK(rs_plan.decode_batch(std::span<const uint8_t>(rcw, 88u), ws_c, std::span<uint8_t>(rhdec, 88u), std::span<bobcat_hard_result_t>(hreps, 2u), std::span<const uint8_t>(bad_er, 88u)) == BOBCAT_ERR_INVALID_ARG);
+            CHECK(bobcat_workspace_soft_diag(ws_c.ro(), &sdiag) == BOBCAT_ERR_BAD_STATE);
+
+            /* Re-seed stale diag then verify bobcat_verify clears it too */
+            CHECK(rs_plan.decode_soft_batch(std::span<const bobcat_rx_t>(rxs, 2u), ws_c, std::span<uint8_t>(rsdec, 88u), std::span<bobcat_soft_result_t>(sreps, 2u)) == BOBCAT_ERR_REJECTED_UNVERIFIED);
             CHECK(bobcat_workspace_soft_diag(ws_c.ro(), &sdiag) == BOBCAT_OK);
             bobcat_candidate_t vc[2] = { { 0, 0, 0u, BOBCAT_CHECK_REENCODE, 0u, 0u }, { -1310720, -1310720, 1u, BOBCAT_CHECK_REENCODE, 0u, 0u } };
             bobcat_evidence_t vev{ BOBCAT_V_COMPLETE, BOBCAT_LOG_ZERO, 1310720 };
@@ -958,6 +988,13 @@ int main() {
             vpol2.odds_bits = 19u;
             bobcat_verify_result_t vres{};
             CHECK(bobcat_verify(ctmp.raw(), &vpol2, &vev, vc, 2u, ws_c.rw(), &vres) == BOBCAT_OK && vres.accepted == 1u);
+            CHECK(bobcat_workspace_soft_diag(ws_c.ro(), &sdiag) == BOBCAT_ERR_BAD_STATE);
+
+            /* R2-P1-06: OSD encode with payload matching soft diag magic (0x4243534F46544447) must NOT forge workspace diagnostics! */
+            bobcat_osd_params_t op_mag{ BOBCAT_OSD_EBCH128, 2u, 128u, 64u, 0u, { nullptr, 0u } };
+            const uint8_t magic_pay[8] = { 0x47u, 0x44u, 0x54u, 0x46u, 0x4Fu, 0x53u, 0x43u, 0x42u };
+            uint8_t magic_cw[16]{};
+            CHECK(bobcat_osd_encode(ctmp.raw(), &op_mag, { magic_pay, 8u }, ws_c.rw(), { magic_cw, 16u }) == BOBCAT_OK);
             CHECK(bobcat_workspace_soft_diag(ws_c.ro(), &sdiag) == BOBCAT_ERR_BAD_STATE);
         }
 
@@ -972,13 +1009,17 @@ int main() {
             CHECK(bobcat_plan_storage_bytes(&cspec, reinterpret_cast<size_t *>(gen_bytes)) == BOBCAT_ERR_OVERLAP);
             /* Overlap between storage and custom generator in plan_init -> BOBCAT_ERR_OVERLAP */
             alignas(64) uint8_t overlap_buf[16384];
+            alignas(64) uint8_t overlap_snap[16384];
             CHECK(pbytes <= sizeof(overlap_buf));
+            memset(overlap_buf, 0x5Du, sizeof(overlap_buf));
             memcpy(overlap_buf, gen_bytes, sizeof(gen_bytes));
+            memcpy(overlap_snap, overlap_buf, sizeof(overlap_buf));
             bobcat_osd_params_t cop_ov = cop;
             cop_ov.generator = { overlap_buf, sizeof(gen_bytes) };
             const bobcat_plan_spec_t cspec_ov = bobcat_plan_for_osd(&cop_ov);
             const bobcat_plan_t *bad_p = nullptr;
             CHECK(bobcat_plan_init(&ctx_auto, &cspec_ov, { overlap_buf, sizeof(overlap_buf) }, &bad_p) == BOBCAT_ERR_OVERLAP && bad_p == nullptr);
+            CHECK(memcmp(overlap_buf, overlap_snap, sizeof(overlap_buf)) == 0);
 
             /* Invalid arenas: undersized, misaligned, overlapping out_plan */
             alignas(64) uint8_t pbuf[16384];

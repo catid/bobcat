@@ -104,22 +104,68 @@ def _require_c_flags(
     return list(mandatory_flags)
 
 
-def _detect_msvc_clang_cl(compiler_obj: object) -> tuple[bool, str]:
+_MSVC_LTO_FLAG_TOKENS = {"/gl", "-gl", "/ltcg", "-ltcg", "/clang:-flto", "-flto"}
+
+
+def _scrub_msvc_lto_flags(flags: list[str]) -> list[str]:
+    out: list[str] = []
+    for tok in flags:
+        low = tok.strip().lower()
+        if low in _MSVC_LTO_FLAG_TOKENS or low.startswith("/ltcg:") or low.startswith("-ltcg:") or low.startswith("/clang:-flto=") or low.startswith("-flto="):
+            continue
+        out.append(tok)
+    return out
+
+
+def _resolve_requested_clang_cl() -> str:
+    for var in ("CC", "CXX"):
+        raw = os.environ.get(var, "").strip()
+        if not raw:
+            continue
+        toks = shlex.split(raw, posix=False)
+        for tok in toks:
+            tok_clean = tok.strip('"')
+            if "clang-cl" in pathlib.Path(tok_clean).name.lower():
+                found = shutil.which(tok_clean) or (tok_clean if pathlib.Path(tok_clean).is_file() else "")
+                if found:
+                    return found
+    return shutil.which("clang-cl") or ""
+
+
+def _configure_msvc_clang_cl(compiler_obj: object) -> tuple[bool, str]:
     init_fn = getattr(compiler_obj, "initialize", None)
     if callable(init_fn) and not getattr(compiler_obj, "initialized", False):
         init_fn()
     cc_exe = str(getattr(compiler_obj, "cc", "") or "")
     base = pathlib.Path(cc_exe).name.lower()
-    if "clang-cl" in base:
-        return True, cc_exe
-    if cc_exe:
+    is_clang = "clang-cl" in base
+    if not is_clang:
+        requested_clang_cl = _resolve_requested_clang_cl()
+        if requested_clang_cl:
+            cc_exe = requested_clang_cl
+            setattr(compiler_obj, "cc", cc_exe)
+            is_clang = True
+    if not is_clang and cc_exe:
         try:
             res = subprocess.run([cc_exe, "--version"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
             if res.returncode == 0 and "clang" in (res.stdout + res.stderr).lower():
-                return True, cc_exe
+                is_clang = True
         except OSError:
             pass
-    return False, cc_exe
+    if is_clang:
+        for attr in (
+            "compile_options",
+            "compile_options_debug",
+            "ldflags_shared",
+            "ldflags_shared_debug",
+            "ldflags_exe",
+            "ldflags_exe_debug",
+            "ldflags_static_debug",
+        ):
+            cur = getattr(compiler_obj, attr, None)
+            if isinstance(cur, list):
+                setattr(compiler_obj, attr, _scrub_msvc_lto_flags(list(cur)))
+    return is_clang, cc_exe
 
 
 class BobcatBuildExt(build_ext):
@@ -153,7 +199,7 @@ class BobcatBuildExt(build_ext):
 
         mach = platform.machine().lower()
         if os.name == "nt" and getattr(self.compiler, "compiler_type", "") == "msvc":
-            is_clang_cl, cc_exe = _detect_msvc_clang_cl(self.compiler)
+            is_clang_cl, cc_exe = _configure_msvc_clang_cl(self.compiler)
             if not is_clang_cl:
                 raise RuntimeError(
                     "Native MSVC cl.exe cannot enforce BOBCAT_1.0 per-TU ISA isolation "
@@ -165,9 +211,9 @@ class BobcatBuildExt(build_ext):
                 cl_flags.extend(f"/clang:{f}" for f in _X86_BASELINE_FLAGS)
             elif mach in ("aarch64", "arm64"):
                 cl_flags.extend(f"/clang:{f}" for f in _ARM64_BASELINE_FLAGS)
-            ext.extra_compile_args.extend(
-                _require_c_flags([cc_exe], cl_flags, build_temp, is_clang_cl=True)
-            )
+            base_opts = list(getattr(self.compiler, "compile_options", []) or [])
+            _require_c_flags([cc_exe], base_opts + cl_flags, build_temp, is_clang_cl=True)
+            ext.extra_compile_args.extend(cl_flags)
         else:
             raw_cc = list(getattr(self.compiler, "compiler_so", ["cc"]))
             cc_cmd = _compiler_probe_prefix(_scrub_compiler_tokens(raw_cc))
@@ -212,6 +258,10 @@ def _stage_csrc(repo_root: pathlib.Path, stage_dir: pathlib.Path) -> None:
     stage_dir.mkdir(parents=True, exist_ok=True)
     ignore = shutil.ignore_patterns("*.o", "*.a", "*.so", "*.dylib", "*.dll", "*.su", "*.pyc", "__pycache__")
     shutil.copy2(repo_root / "CMakeLists.txt", stage_dir / "CMakeLists.txt")
+    exports_src = repo_root / "abi" / "exports.txt"
+    if exports_src.is_file():
+        (stage_dir / "abi").mkdir(parents=True, exist_ok=True)
+        shutil.copy2(exports_src, stage_dir / "abi" / "exports.txt")
     for dname in ("cmake", "include", "src"):
         src_d = repo_root / dname
         if src_d.is_dir():

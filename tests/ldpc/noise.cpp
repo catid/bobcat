@@ -98,6 +98,7 @@ int main() {
         { BOBCAT_LDPC_DATAC13,   16u, 0u, 0u, 384u, 14u, true  },
     };
 
+    std::atomic<uint64_t> completed{0ULL};
     std::atomic<uint64_t> false_accepts{0ULL};
     std::atomic<uint64_t> mutations{0ULL};
 
@@ -198,6 +199,7 @@ int main() {
                 const bobcat_status_t st = bobcat_ldpc_hf_decode(
                     &shared_ctx, &p, &rx, { ws, kLdpcWorkspaceBytes }, { out_buf, c.u_bytes }, &rep_buf);
 
+                completed.fetch_add(1ULL, std::memory_order_relaxed);
                 if (st == BOBCAT_OK) {
                     false_accepts.fetch_add(1ULL, std::memory_order_relaxed);
                     std::memset(out_buf, 0xA7, sizeof(out_buf));
@@ -225,6 +227,7 @@ int main() {
                 static_cast<unsigned long long>(kTotalTrials),
                 static_cast<unsigned long long>(fa),
                 static_cast<unsigned long long>(mut));
+    CHECK(completed.load() == kTotalTrials);
     CHECK(fa == 0ULL);
     CHECK(mut == 0ULL);
     std::printf("[test_ldpc_noise] PASS\n");

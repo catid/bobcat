@@ -914,6 +914,7 @@ bobcat_status_t osd_encode_planned(
     fast_pack_limbs_to_msb_bytes(cw_limbs, np.n, staged_cw);
 
     commit_bytes_exact(codeword, staged_cw, req_cw_bytes);
+    clear_workspace_diag(workspace);
     return BOBCAT_OK;
 }
 

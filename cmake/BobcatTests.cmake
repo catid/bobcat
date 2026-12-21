@@ -1,13 +1,32 @@
 enable_testing()
 find_package(Threads REQUIRED)
 
+set(BOBCAT_TEST_C_FLAGS "")
+set(BOBCAT_TEST_CXX_FLAGS "")
+if(BOBCAT_IS_CLANG_CL)
+    set(BOBCAT_TEST_C_FLAGS
+        /W4
+        $<$<BOOL:${BOBCAT_WARNINGS_AS_ERRORS}>:/WX>
+    )
+    set(BOBCAT_TEST_CXX_FLAGS
+        /W4 /EHs-c- /GR- /D_HAS_EXCEPTIONS=0 /clang:-fno-lto
+        $<$<BOOL:${BOBCAT_WARNINGS_AS_ERRORS}>:/WX>
+    )
+elseif(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    set(BOBCAT_TEST_C_FLAGS
+        -Wall -Wextra -Wpedantic -Wpadded -fshort-enums
+        $<$<BOOL:${BOBCAT_WARNINGS_AS_ERRORS}>:-Werror>
+    )
+    set(BOBCAT_TEST_CXX_FLAGS
+        -Wall -Wextra -Wpedantic -fno-exceptions -fno-rtti -fno-lto
+        $<$<BOOL:${BOBCAT_WARNINGS_AS_ERRORS}>:-Werror>
+    )
+endif()
+
 if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_c99_abi.c")
     add_executable(test_c99_abi tests/test_c99_abi.c)
-    if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
-        target_compile_options(test_c99_abi PRIVATE
-            -Wall -Wextra -Wpedantic -Wpadded -fshort-enums
-            $<$<BOOL:${BOBCAT_WARNINGS_AS_ERRORS}>:-Werror>
-        )
+    if(BOBCAT_TEST_C_FLAGS)
+        target_compile_options(test_c99_abi PRIVATE ${BOBCAT_TEST_C_FLAGS})
     endif()
     if(TARGET bobcat_shared)
         target_link_libraries(test_c99_abi PRIVATE bobcat::bobcat_shared)
@@ -28,11 +47,8 @@ foreach(_cxx_test IN ITEMS
 )
     if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/${_cxx_test}.cpp")
         add_executable(${_cxx_test} "tests/${_cxx_test}.cpp")
-        if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
-            target_compile_options(${_cxx_test} PRIVATE
-                -Wall -Wextra -Wpedantic -fno-exceptions -fno-rtti -fno-lto
-                $<$<BOOL:${BOBCAT_WARNINGS_AS_ERRORS}>:-Werror>
-            )
+        if(BOBCAT_TEST_CXX_FLAGS)
+            target_compile_options(${_cxx_test} PRIVATE ${BOBCAT_TEST_CXX_FLAGS})
         endif()
         target_include_directories(${_cxx_test} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
         target_link_libraries(${_cxx_test} PRIVATE bobcat::bobcat Threads::Threads)
@@ -51,11 +67,8 @@ foreach(_verify_test IN ITEMS
 )
     if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/verify/${_verify_test}.cpp")
         add_executable(test_verify_${_verify_test} "tests/verify/${_verify_test}.cpp")
-        if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
-            target_compile_options(test_verify_${_verify_test} PRIVATE
-                -Wall -Wextra -Wpedantic -fno-exceptions -fno-rtti -fno-lto
-                $<$<BOOL:${BOBCAT_WARNINGS_AS_ERRORS}>:-Werror>
-            )
+        if(BOBCAT_TEST_CXX_FLAGS)
+            target_compile_options(test_verify_${_verify_test} PRIVATE ${BOBCAT_TEST_CXX_FLAGS})
         endif()
         target_include_directories(test_verify_${_verify_test} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
         target_link_libraries(test_verify_${_verify_test} PRIVATE bobcat::bobcat Threads::Threads)
@@ -91,11 +104,8 @@ endif()
 
 if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/fuzz/fuzz_bobcat_c_api.cpp")
     add_executable(test_fuzz_c_api "fuzz/fuzz_bobcat_c_api.cpp")
-    if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
-        target_compile_options(test_fuzz_c_api PRIVATE
-            -Wall -Wextra -Wpedantic -fno-exceptions -fno-rtti -fno-lto
-            $<$<BOOL:${BOBCAT_WARNINGS_AS_ERRORS}>:-Werror>
-        )
+    if(BOBCAT_TEST_CXX_FLAGS)
+        target_compile_options(test_fuzz_c_api PRIVATE ${BOBCAT_TEST_CXX_FLAGS})
     endif()
     target_include_directories(test_fuzz_c_api PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
     target_link_libraries(test_fuzz_c_api PRIVATE bobcat::bobcat Threads::Threads)

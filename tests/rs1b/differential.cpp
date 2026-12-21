@@ -69,13 +69,14 @@ static bool qr_hard_seq_bdd(uint32_t prof, const int16_t *llrs_q8, uint8_t *out_
     return false;
 }
 
-// Linear interpolation in log10(FER) to locate Eb/N0 crossing at target_fer
-static double estimate_crossing_db(
+// Linear interpolation in log10(FER) to locate Eb/N0 crossing at target_fer; returns false if unbracketed.
+static bool estimate_crossing_db(
     const double *snrs_db,
     const uint32_t *errs,
     size_t n_pts,
     uint32_t frames,
-    double target_fer) noexcept {
+    double target_fer,
+    double *out_db) noexcept {
     const double target_log = std::log10(target_fer);
     for (size_t i = 0u; i + 1u < n_pts; ++i) {
         const double f0 = (static_cast<double>(errs[i]) + 0.5) / (static_cast<double>(frames) + 1.0);
@@ -84,13 +85,16 @@ static double estimate_crossing_db(
             const double l0 = std::log10(f0);
             const double l1 = std::log10(f1);
             if (std::fabs(l0 - l1) < 1e-12) {
-                return snrs_db[i];
+                *out_db = snrs_db[i];
+                return true;
             }
             const double frac = (target_log - l0) / (l1 - l0);
-            return snrs_db[i] + frac * (snrs_db[i + 1u] - snrs_db[i]);
+            *out_db = snrs_db[i] + frac * (snrs_db[i + 1u] - snrs_db[i]);
+            return true;
         }
     }
-    return snrs_db[n_pts - 1u];
+    *out_db = 0.0;
+    return false;
 }
 
 } // namespace
@@ -273,8 +277,8 @@ int main() {
     }
 
     // -------------------------------------------------------------------------
-    // Part 2a: Section 5.4 Sensitivity Gate — Dual QR Format & Version Soft-ML
-    //          vs sequential hard two-copy fallback (>= 1.0 dB K, >= 0.8 dB A)
+    // Part 2a: Section 5.4 Sensitivity Gate — Dual QR Format & Version verified
+    //          public Soft-ML vs sequential hard two-copy fallback (>= 1.0 dB A gain)
     // -------------------------------------------------------------------------
     {
         const bobcat_context_t &ctx = ctxs[0];
@@ -364,8 +368,9 @@ int main() {
                 }
             }
 
-            const double h_cross = estimate_crossing_db(snrs, hard_err, kPts, kFrames, 0.01);
-            const double a_cross = estimate_crossing_db(snrs, soft_a_err, kPts, kFrames, 0.01);
+            double h_cross = 0.0, a_cross = 0.0;
+            CHECK(estimate_crossing_db(snrs, hard_err, kPts, kFrames, 0.01, &h_cross));
+            CHECK(estimate_crossing_db(snrs, soft_a_err, kPts, kFrames, 0.01, &a_cross));
             const double a_gain = h_cross - a_cross;
             std::printf("  QR %s FER=0.01 crossing: hard=%.2f dB, verified_soft=%.2f dB -> A_gain=+%.2f dB\n",
                 (prof == BOBCAT_SHORT_QR_FORMAT) ? "FORMAT " : "VERSION", h_cross, a_cross, a_gain);
@@ -474,8 +479,9 @@ int main() {
             }
         }
 
-        const double bdd_cross = estimate_crossing_db(snrs, bdd_err, kPts, kFrames, 0.01);
-        const double soft_cross = estimate_crossing_db(snrs, soft_a_err, kPts, kFrames, 0.01);
+        double bdd_cross = 0.0, soft_cross = 0.0;
+        CHECK(estimate_crossing_db(snrs, bdd_err, kPts, kFrames, 0.01, &bdd_cross));
+        CHECK(estimate_crossing_db(snrs, soft_a_err, kPts, kFrames, 0.01, &soft_cross));
         const double gain_db = bdd_cross - soft_cross;
         std::printf("  QR 44/28 FER=0.01 crossing: hard_BDD=%.2f dB, soft_64lane_A=%.2f dB -> A_gain=+%.2f dB\n",
             bdd_cross, soft_cross, gain_db);

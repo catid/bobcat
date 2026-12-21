@@ -612,8 +612,19 @@ def main() -> int:
                         f"{rec['impl']} produced {dec_sha}, expected {ref_decoded_sha}"
                     )
 
+            acc_p50 = float(rec.get("accepted_median_ns", p50))
+            acc_p99 = float(rec.get("accepted_p99_ns", p99))
+            if not (acc_p50 > 0.0 and acc_p99 >= acc_p50):
+                raise AssertionError(
+                    f"{workload}/{rec['impl']}: invalid accepted percentiles {acc_p50}/{acc_p99}"
+                )
+            rec["accepted_median_ns"] = acc_p50
+            rec["accepted_p99_ns"] = acc_p99
+
             if is_primary_b1:
                 bobcat_b1_median = p50
+                bobcat_b1_acc_median = acc_p50
+                bobcat_b1_acc_frames = acc_f
 
             wl_records.append((rec, is_bobcat, is_primary_b1))
 
@@ -625,8 +636,13 @@ def main() -> int:
         for rec, is_bobcat, is_primary_b1 in wl_records:
             p50 = float(rec["median_ns"])
             p99 = float(rec["p99_ns"])
+            acc_p50 = float(rec["accepted_median_ns"])
+            acc_p99 = float(rec["accepted_p99_ns"])
+            acc_f = int(rec["accepted_frames"])
             batch = int(rec["batch"])
+            matched_outcomes = (acc_f == bobcat_b1_acc_frames and int(rec["wrong_frames"]) == 0)
             speedup = round(p50 / bobcat_b1_median, 3)
+            matched_speedup = round(acc_p50 / bobcat_b1_acc_median, 3) if matched_outcomes else None
 
             if is_primary_b1:
                 bobcat_p99 = p99
@@ -653,8 +669,11 @@ def main() -> int:
                     "samples": int(rec["samples"]),
                     "median_ns": f"{p50:.1f}",
                     "p99_ns": f"{p99:.1f}",
+                    "accepted_median_ns": f"{acc_p50:.1f}",
+                    "accepted_p99_ns": f"{acc_p99:.1f}",
                     "cycles_p50": f"{float(rec['cycles_p50']):.1f}",
                     "bobcat_b1_speedup_x": f"{speedup:.3f}",
+                    "matched_accepted_speedup_x": f"{matched_speedup:.3f}" if matched_speedup is not None else "NA",
                     "decoded_sha256": str(rec["decoded_sha256"]).lower(),
                 }
             )
@@ -691,8 +710,11 @@ def main() -> int:
         "samples",
         "median_ns",
         "p99_ns",
+        "accepted_median_ns",
+        "accepted_p99_ns",
         "cycles_p50",
         "bobcat_b1_speedup_x",
+        "matched_accepted_speedup_x",
         "decoded_sha256",
     ]
     with args.out.open("w", newline="", encoding="utf-8") as f:

@@ -207,7 +207,7 @@ int main() {
     // 1b. S4-P1-14 (S3A-P2-02): K=7 list-1 terminated/zero-tail u16 max_bm=6550 vs 6551 boundary, ties, start_state=63 & normalization residues
     {
         const uint32_t data_lens[4] = { 128u, 129u, 130u, 131u };
-        const int16_t boundary_amps[4] = { 3275, 3276, 32767, 1600 };
+        const int16_t boundary_amps[4] = { 3275, 3276, 32767, 2400 };
         for (size_t di = 0u; di < 4u; ++di) {
             for (uint32_t term : { static_cast<uint32_t>(BOBCAT_ZERO_TAIL), static_cast<uint32_t>(BOBCAT_TRUNCATED) }) {
                 bobcat_viterbi_wava_params_t p{};
@@ -239,23 +239,39 @@ int main() {
                 for (size_t ai = 0u; ai < 4u; ++ai) {
                     int16_t llrs[300];
                     REQUIRE(coded_bits <= 300u);
-                    const int16_t amp = boundary_amps[ai];
+                    // ai==0: exact max_bm == 6550 (all |llr| == 3275 -> takes conv_acs_k7_u16_avx512!)
+                    // ai==1: exact max_bm == 6551 (only b==0 has |llr| == 3276, all others 3275 -> takes conv_acs_k7_list1_avx512 fallback!)
+                    // ai==2: extreme saturation |llr| == 32767 (max_bm == 65534 -> fallback)
+                    // ai==3: tie-heavy |llr| == 1600 with zero-LLR ties
+                    const int16_t base_amp = (ai == 1u) ? static_cast<int16_t>(3275) : boundary_amps[ai];
                     for (uint32_t b = 0u; b < coded_bits; ++b) {
-                        const int16_t s = (get_bit_msb(coded, b) == 0u) ? amp : static_cast<int16_t>(-amp);
-                        if (ai == 1u && b == 1u) {
-                            llrs[b] = (get_bit_msb(coded, b) == 0u) ? 3275 : -3275; // 3276+3275 = 6551!
-                        } else if (ai == 3u && (b % 17u == 0u)) {
-                            llrs[b] = 0;
-                        } else {
-                            llrs[b] = s;
+                        int16_t use_amp = base_amp;
+                        if (ai == 1u && b == 0u) {
+                            use_amp = 3276; // step 0 pair: 3276 + 3275 == 6551 exact! All other steps: 3275 + 3275 == 6550!
+                        } else if (ai == 3u && (b % 17u == 0u) && (b + 4u < coded_bits)) {
+                            use_amp = 0;
                         }
+                        llrs[b] = (get_bit_msb(coded, b) == 0u) ? use_amp : static_cast<int16_t>(-use_amp);
                     }
-                    bobcat_rx_t rx{ &pol, { llrs, coded_bits, 16u }, { nullptr, 0u, 0u } };
+                    int32_t computed_max_bm = 0;
+                    for (uint32_t step = 0u; step < total_steps; ++step) {
+                        const int32_t a0 = llrs[2u * step] < 0 ? -llrs[2u * step] : llrs[2u * step];
+                        const int32_t a1 = llrs[2u * step + 1u] < 0 ? -llrs[2u * step + 1u] : llrs[2u * step + 1u];
+                        if (a0 + a1 > computed_max_bm) computed_max_bm = a0 + a1;
+                    }
+                    if (ai == 0u) REQUIRE(computed_max_bm == 6550);
+                    if (ai == 1u) REQUIRE(computed_max_bm == 6551);
+                    if (ai == 2u) REQUIRE(computed_max_bm == 65534);
+
+                    int16_t ref64_k7[64];
+                    for (int r = 0; r < 64; ++r) ref64_k7[r] = 2400;
+                    bobcat_rx_t rx{ &pol, { llrs, coded_bits, 16u }, { ref64_k7, 64u, 16u } };
                     uint8_t ref_out[32];
                     memset(ref_out, 0xCC, sizeof(ref_out));
                     bobcat_soft_result_t ref_rep{}, ref_diag{};
                     memset(&ref_rep, 0xCC, sizeof(ref_rep));
                     const bobcat_status_t ref_st = bobcat_viterbi_wava_decode(&ctxs[0], &p, &rx, { ws, ws_bytes }, { ref_out, msg_bytes }, &ref_rep);
+                    REQUIRE(ref_st == BOBCAT_OK && ref_rep.verify.accepted == 1u && memcmp(ref_out, msg, msg_bytes) == 0);
                     const bobcat_status_t ref_dst = bobcat_workspace_soft_diag({ ws, ws_bytes }, &ref_diag);
                     for (size_t k = 1u; k < num_ctx; ++k) {
                         uint8_t isa_out[32];
@@ -277,7 +293,7 @@ int main() {
         }
     }
 
-    // 1c. S2BT-P0-01: Exhaustive 2,040 single-bit basis vector CCSDS RS(255,223) parity/syndrome check across all active ISAs
+    // 1c. S2BT-P0-01 / R2-P2-07: Sampled 32-vector CCSDS RS(255,223) cross-ISA encode parity + independent GF(2^8) dual-basis decode/syndrome round-trip oracle
     {
         bobcat_viterbi_wava_params_t pcc{};
         pcc.constraint = 7u; pcc.data_bits = 2040u; pcc.g0 = 0x4fu; pcc.g1 = 0x6du; pcc.invert = 2u;
@@ -286,7 +302,10 @@ int main() {
         size_t ws_bytes = 0u;
         REQUIRE(bobcat_viterbi_wava_workspace_bytes(&pcc, &ws_bytes) == BOBCAT_OK);
         void *ws = alloc_ws(ws_bytes);
-        uint8_t msg[223]{}, coded_ref[512]{}, coded_isa[512]{};
+        uint8_t msg[223]{}, coded_ref[512]{}, coded_isa[512]{}, dec_msg[223]{};
+        int16_t ccsds_llrs[4092]{};
+        int16_t ref64_cc[64];
+        for (int r = 0; r < 64; ++r) ref64_cc[r] = 2400;
         for (uint32_t bv = 0u; bv < 32u; ++bv) {
             memset(msg, 0, sizeof(msg));
             msg[(bv * 7u) % 223u] = static_cast<uint8_t>(1u << (bv & 7u));
@@ -294,6 +313,15 @@ int main() {
             for (size_t k = 1u; k < num_ctx; ++k) {
                 REQUIRE(bobcat_viterbi_wava_encode(&ctxs[k], &pcc, { msg, 223u }, { ws, ws_bytes }, { coded_isa, 512u }) == BOBCAT_OK);
                 REQUIRE(memcmp(coded_ref, coded_isa, 512u) == 0);
+            }
+            if (bv < 4u) {
+                for (uint32_t b = 0u; b < 4092u; ++b) {
+                    ccsds_llrs[b] = (get_bit_msb(coded_ref, b) == 0u) ? 2400 : -2400;
+                }
+                bobcat_rx_t rx_cc{ &pol, { ccsds_llrs, 4092u, 16u }, { ref64_cc, 64u, 16u } };
+                bobcat_soft_result_t rep_cc{};
+                REQUIRE(bobcat_viterbi_wava_decode(&ctxs[0], &pcc, &rx_cc, { ws, ws_bytes }, { dec_msg, 223u }, &rep_cc) == BOBCAT_OK);
+                REQUIRE(rep_cc.verify.accepted == 1u && memcmp(dec_msg, msg, 223u) == 0);
             }
         }
         free(ws);

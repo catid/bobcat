@@ -1845,3 +1845,66 @@ fn wave4_r2_dmin_tail_31v32_adsb_plan_diag_invalidation_and_edge_guards() {
         );
     }
 }
+
+#[test]
+fn osd_encode_magic_collision_and_zero_ws_status() {
+    let ctx = Context::new(Isa::Auto).unwrap();
+
+    // 1. eBCH128 direct and compiled-plan encode with soft-diag magic prefix 0x4243534F46544447
+    let ebch = OsdParams::ebch128(2);
+    let ebch_ws_bytes = osd_workspace_bytes(&ebch).unwrap();
+    let mut ws = Workspace::new(ebch_ws_bytes).unwrap();
+    let soft_magic_payload = 0x4243_534F_4654_4447u64.to_ne_bytes();
+    let mut ebch_cw = [0u8; 16];
+    ctx.osd_encode(&ebch, &soft_magic_payload, &mut ws, &mut ebch_cw)
+        .unwrap();
+    assert_eq!(ws.soft_diag().unwrap_err().status(), Some(Status::BadState));
+    assert_eq!(
+        ws.hard_diag_count().unwrap_err().status(),
+        Some(Status::BadState)
+    );
+
+    let ebch_plan = Plan::new(&ctx, &PlanSpec::osd(&ebch)).unwrap();
+    ebch_plan
+        .encode(&soft_magic_payload, &mut ws, &mut ebch_cw)
+        .unwrap();
+    assert_eq!(ws.soft_diag().unwrap_err().status(), Some(Status::BadState));
+
+    // 2. QR2H encode with hard-diag magic prefix (0x4243484152444447, 1)
+    let qr2h = OsdParams::qr2h(2);
+    let qr2h_ws_bytes = osd_workspace_bytes(&qr2h).unwrap();
+    ws.ensure_len(qr2h_ws_bytes).unwrap();
+    let mut qr2h_payload = [0u8; 16];
+    qr2h_payload[..8].copy_from_slice(&0x4243_4841_5244_4447u64.to_ne_bytes());
+    qr2h_payload[8..16].copy_from_slice(&1u64.to_ne_bytes());
+    let mut qr2h_cw = [0u8; 44];
+    ctx.osd_encode(&qr2h, &qr2h_payload, &mut ws, &mut qr2h_cw)
+        .unwrap();
+    assert_eq!(ws.soft_diag().unwrap_err().status(), Some(Status::BadState));
+    assert_eq!(
+        ws.hard_diag_count().unwrap_err().status(),
+        Some(Status::BadState)
+    );
+    let mut hbuf = [HardResult::default(); 2];
+    assert_eq!(
+        ws.hard_diag(&mut hbuf).unwrap_err().status(),
+        Some(Status::BadState)
+    );
+
+    // 3. Zero-capacity workspace preserves aligned non-null pointer -> BadState on diag, WorkspaceTooSmall on encode
+    let mut zero_ws = Workspace::new(0).unwrap();
+    assert_eq!(
+        zero_ws.soft_diag().unwrap_err().status(),
+        Some(Status::BadState)
+    );
+    assert_eq!(
+        zero_ws.hard_diag_count().unwrap_err().status(),
+        Some(Status::BadState)
+    );
+    assert_eq!(
+        ctx.osd_encode(&ebch, &soft_magic_payload, &mut zero_ws, &mut ebch_cw)
+            .unwrap_err()
+            .status(),
+        Some(Status::WorkspaceTooSmall)
+    );
+}

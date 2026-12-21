@@ -64,11 +64,11 @@ func (c *Context) Rs1bEncode(
 	ws *Workspace,
 	codewords []byte,
 ) error {
+	ws.invalidateDiag()
 	if c == nil || c.state == nil || ws == nil || ws.state == nil {
 		return ErrBadState
 	}
-	ws.invalidateDiag()
-	if words < 1 || words > MaxWords || p.N == 0 || p.K == 0 || p.K >= p.N {
+	if words < 1 || words > MaxWords || p.N == 0 || p.N > 255 || p.K == 0 || p.K >= p.N {
 		return ErrInvalidArg
 	}
 	reqMsg := words * int(p.K)
@@ -118,11 +118,11 @@ func (c *Context) Rs1bDecode(
 	corrected []byte,
 	reports []HardResult,
 ) error {
+	ws.invalidateDiag()
 	if c == nil || c.state == nil || ws == nil || ws.state == nil {
 		return ErrBadState
 	}
-	ws.invalidateDiag()
-	if words < 1 || words > MaxWords || p.N == 0 || p.K == 0 || p.K >= p.N {
+	if words < 1 || words > MaxWords || p.N == 0 || p.N > 255 || p.K == 0 || p.K >= p.N {
 		return ErrInvalidArg
 	}
 	reqCW := words * int(p.N)
@@ -159,7 +159,7 @@ func (c *Context) Rs1bDecode(
 	erBuf, erBytes := byteSliceForCgo(erased)
 	outBuf, outBytes := byteSliceForCgo(corrected)
 
-	err = checkStatus(C.bobcat_go_rs1b_decode(
+	err = wst.recordHardStatusLocked(C.bobcat_go_rs1b_decode(
 		cst.raw, p.toC(), C.size_t(words),
 		unsafe.Pointer(&rxBuf[0]), rxBytes, unsafe.Pointer(&erBuf[0]), erBytes,
 		wst.ptr, wst.bytes, unsafe.Pointer(&outBuf[0]), outBytes,
@@ -191,11 +191,11 @@ func (c *Context) Rs1bDecodeSoft(
 	corrected []byte,
 	reports []SoftResult,
 ) error {
+	ws.invalidateDiag()
 	if c == nil || c.state == nil || ws == nil || ws.state == nil {
 		return ErrBadState
 	}
-	ws.invalidateDiag()
-	if words < 1 || words > MaxWords || p.N == 0 || p.K == 0 || p.K >= p.N {
+	if words < 1 || words > MaxWords || p.N == 0 || p.N > 255 || p.K == 0 || p.K >= p.N {
 		return ErrInvalidArg
 	}
 	dataBuf, dataCount, dataWidth, err := rx.Data.sliceForCgo()
@@ -240,7 +240,7 @@ func (c *Context) Rs1bDecodeSoft(
 	erBuf, erBytes := byteSliceForCgo(erased)
 	outBuf, outBytes := byteSliceForCgo(corrected)
 
-	err = checkStatus(C.bobcat_go_rs1b_decode_soft(
+	err = wst.recordSoftStatusLocked(C.bobcat_go_rs1b_decode_soft(
 		cst.raw, p.toC(), rx.Policy.toC(),
 		unsafe.Pointer(&dataBuf[0]), dataCount, dataWidth,
 		unsafe.Pointer(&refBuf[0]), refCount, refWidth,

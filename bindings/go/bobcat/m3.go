@@ -214,10 +214,10 @@ func LdpcHfWorkspaceBytes(p LdpcHfParams) (int, error) {
 
 // LdpcHfEncode encodes an HF LDPC payload into codeword.
 func (c *Context) LdpcHfEncode(p LdpcHfParams, data []byte, ws *Workspace, codeword []byte) error {
+	ws.invalidateDiag()
 	if c == nil || c.state == nil || ws == nil || ws.state == nil {
 		return ErrBadState
 	}
-	ws.invalidateDiag()
 	if len(data) == 0 {
 		return ErrInvalidArg
 	}
@@ -252,10 +252,10 @@ func (c *Context) LdpcHfEncode(p LdpcHfParams, data []byte, ws *Workspace, codew
 
 // LdpcHfDecode performs verified soft-decision HF LDPC decoding.
 func (c *Context) LdpcHfDecode(p LdpcHfParams, rx Rx, ws *Workspace, data []byte) (SoftResult, error) {
+	ws.invalidateDiag()
 	if c == nil || c.state == nil || ws == nil || ws.state == nil {
 		return SoftResult{}, ErrBadState
 	}
-	ws.invalidateDiag()
 	dataBuf, dataCount, dataWidth, err := rx.Data.sliceForCgo()
 	if err != nil || dataCount == 0 {
 		return SoftResult{}, ErrInvalidArg
@@ -293,7 +293,7 @@ func (c *Context) LdpcHfDecode(p LdpcHfParams, rx Rx, ws *Workspace, data []byte
 	runtime.KeepAlive(data)
 	runtime.KeepAlive(cst)
 	runtime.KeepAlive(wst)
-	if err := checkStatus(res.status); err != nil {
+	if err := wst.recordSoftStatusLocked(res.status); err != nil {
 		return SoftResult{}, err
 	}
 	return softResultFromC(res.result), nil
@@ -420,12 +420,28 @@ func (c *Context) VaraHfQrn(
 	if err := cst.ensureOpenRLocked(); err != nil {
 		return err
 	}
-	resBuf, resBytes := int16SliceForCgo(residualsQ12)
-	matBuf, matBytes := int16SliceForCgo(matchedQ12)
-	varBuf, varBytes := uint32SliceForCgo(varianceQ24)
-	llrBuf, llrBytes := int16SliceForCgo(llrsQ8)
-	err := checkStatus(C.bobcat_go_vara_hf_qrn(
-		cst.raw, p.toC(), unsafe.Pointer(&resBuf[0]), resBytes, unsafe.Pointer(&matBuf[0]), matBytes, unsafe.Pointer(&varBuf[0]), varBytes, unsafe.Pointer(&llrBuf[0]), llrBytes,
+	resBuf, resBytes, err := int16TypedForCgo(residualsQ12)
+	if err != nil {
+		return err
+	}
+	matBuf, matBytes, err := int16TypedForCgo(matchedQ12)
+	if err != nil {
+		return err
+	}
+	varBuf, varBytes, err := uint32TypedForCgo(varianceQ24)
+	if err != nil {
+		return err
+	}
+	llrBuf, llrBytes, err := int16TypedForCgo(llrsQ8)
+	if err != nil {
+		return err
+	}
+	err = checkStatus(C.bobcat_go_vara_hf_qrn(
+		cst.raw, p.toC(),
+		(*C.int16_t)(unsafe.Pointer(&resBuf[0])), resBytes,
+		(*C.int16_t)(unsafe.Pointer(&matBuf[0])), matBytes,
+		(*C.uint32_t)(unsafe.Pointer(&varBuf[0])), varBytes,
+		(*C.int16_t)(unsafe.Pointer(&llrBuf[0])), llrBytes,
 	))
 	runtime.KeepAlive(residualsQ12)
 	runtime.KeepAlive(matchedQ12)
@@ -437,10 +453,10 @@ func (c *Context) VaraHfQrn(
 
 // VaraHfControlEncode encodes an open HF control frame for the given round.
 func (c *Context) VaraHfControlEncode(p VaraHfParams, round Round, ws *Workspace, coded []byte) error {
+	ws.invalidateDiag()
 	if c == nil || c.state == nil || ws == nil || ws.state == nil {
 		return ErrBadState
 	}
-	ws.invalidateDiag()
 	if len(coded) == 0 {
 		return ErrBufferTooSmall
 	}
@@ -470,10 +486,10 @@ func (c *Context) VaraHfControlEncode(p VaraHfParams, round Round, ws *Workspace
 
 // VaraHfControlDecode decodes a verified open HF control frame.
 func (c *Context) VaraHfControlDecode(p VaraHfParams, rx Rx, ws *Workspace) (Round, SoftResult, error) {
+	ws.invalidateDiag()
 	if c == nil || c.state == nil || ws == nil || ws.state == nil {
 		return Round{}, SoftResult{}, ErrBadState
 	}
-	ws.invalidateDiag()
 	dataBuf, dataCount, dataWidth, err := rx.Data.sliceForCgo()
 	if err != nil || dataCount == 0 {
 		return Round{}, SoftResult{}, ErrInvalidArg
@@ -506,7 +522,7 @@ func (c *Context) VaraHfControlDecode(p VaraHfParams, rx Rx, ws *Workspace) (Rou
 	rx.Reference.keepAlive()
 	runtime.KeepAlive(cst)
 	runtime.KeepAlive(wst)
-	if err := checkStatus(res.status); err != nil {
+	if err := wst.recordSoftStatusLocked(res.status); err != nil {
 		return Round{}, SoftResult{}, err
 	}
 	return roundFromC(res.round), softResultFromC(res.result), nil
@@ -520,10 +536,10 @@ func (c *Context) VaraHfEncode(
 	ws *Workspace,
 	transmitted []byte,
 ) error {
+	ws.invalidateDiag()
 	if c == nil || c.state == nil || ws == nil || ws.state == nil {
 		return ErrBadState
 	}
-	ws.invalidateDiag()
 	if len(data) == 0 {
 		return ErrInvalidArg
 	}
@@ -559,10 +575,10 @@ func (c *Context) VaraHfEncode(
 // VaraHfCombine combines a received round transactionally into state.
 // Set rx.OmitPolicy = true to pass a NULL policy (using the session policy pinned at NewVaraState).
 func (c *Context) VaraHfCombine(state *VaraState, round Round, rx Rx, ws *Workspace) error {
+	ws.invalidateDiag()
 	if c == nil || c.state == nil || state == nil || state.state == nil || ws == nil || ws.state == nil {
 		return ErrBadState
 	}
-	ws.invalidateDiag()
 	dataBuf, dataCount, dataWidth, err := rx.Data.sliceForCgo()
 	if err != nil || dataCount == 0 {
 		return ErrInvalidArg
@@ -612,10 +628,10 @@ func (c *Context) VaraHfCombine(state *VaraState, round Round, rx Rx, ws *Worksp
 
 // VaraHfDecode attempts verified decoding of accumulated incremental-redundancy state.
 func (c *Context) VaraHfDecode(state *VaraState, ws *Workspace, data []byte) (SoftResult, error) {
+	ws.invalidateDiag()
 	if c == nil || c.state == nil || state == nil || state.state == nil || ws == nil || ws.state == nil {
 		return SoftResult{}, ErrBadState
 	}
-	ws.invalidateDiag()
 	if len(data) == 0 {
 		return SoftResult{}, ErrBufferTooSmall
 	}
@@ -648,7 +664,7 @@ func (c *Context) VaraHfDecode(state *VaraState, ws *Workspace, data []byte) (So
 	runtime.KeepAlive(cst)
 	runtime.KeepAlive(vst)
 	runtime.KeepAlive(wst)
-	if err := checkStatus(res.status); err != nil {
+	if err := wst.recordSoftStatusLocked(res.status); err != nil {
 		return SoftResult{}, err
 	}
 	return softResultFromC(res.result), nil
@@ -656,10 +672,10 @@ func (c *Context) VaraHfDecode(state *VaraState, ws *Workspace, data []byte) (So
 
 // VaraHfAck emits a verified ACK frame tied to an independent trusted payload reference.
 func (c *Context) VaraHfAck(state *VaraState, trustedPayload []byte, ws *Workspace, coded []byte) error {
+	ws.invalidateDiag()
 	if c == nil || c.state == nil || state == nil || state.state == nil || ws == nil || ws.state == nil {
 		return ErrBadState
 	}
-	ws.invalidateDiag()
 	if len(trustedPayload) == 0 {
 		return ErrInvalidArg
 	}
@@ -717,10 +733,10 @@ func (c *Context) AdsbDecode(
 	ws *Workspace,
 	frame []byte,
 ) (SoftResult, error) {
+	ws.invalidateDiag()
 	if c == nil || c.state == nil || ws == nil || ws.state == nil {
 		return SoftResult{}, ErrBadState
 	}
-	ws.invalidateDiag()
 	dataBuf, dataCount, dataWidth, err := rx.Data.sliceForCgo()
 	if err != nil || dataCount == 0 {
 		return SoftResult{}, ErrInvalidArg
@@ -749,13 +765,16 @@ func (c *Context) AdsbDecode(
 	if err := wst.prepareUseLocked(); err != nil {
 		return SoftResult{}, err
 	}
-	sumsBuf, sumsBytes := int16SliceForCgo(sumsQ12)
+	sumsBuf, sumsBytes, err := int16TypedForCgo(sumsQ12)
+	if err != nil {
+		return SoftResult{}, err
+	}
 	outBuf, outBytes := byteSliceForCgo(frame)
 	res := C.bobcat_go_adsb_decode(
 		cst.raw, p.toC(), rx.Policy.toC(),
 		unsafe.Pointer(&dataBuf[0]), dataCount, dataWidth,
 		unsafe.Pointer(&refBuf[0]), refCount, refWidth,
-		unsafe.Pointer(&sumsBuf[0]), sumsBytes,
+		(*C.int16_t)(unsafe.Pointer(&sumsBuf[0])), sumsBytes,
 		wst.ptr, wst.bytes, unsafe.Pointer(&outBuf[0]), outBytes,
 	)
 	rx.Data.keepAlive()
@@ -764,7 +783,7 @@ func (c *Context) AdsbDecode(
 	runtime.KeepAlive(frame)
 	runtime.KeepAlive(cst)
 	runtime.KeepAlive(wst)
-	if err := checkStatus(res.status); err != nil {
+	if err := wst.recordSoftStatusLocked(res.status); err != nil {
 		return SoftResult{}, err
 	}
 	return softResultFromC(res.result), nil
@@ -781,10 +800,10 @@ func BleWorkspaceBytes(p BleParams) (int, error) {
 
 // BleEncode encodes a BLE Coded PHY PDU into spread chips.
 func (c *Context) BleEncode(p BleParams, pdu []byte, ws *Workspace, chips []byte) error {
+	ws.invalidateDiag()
 	if c == nil || c.state == nil || ws == nil || ws.state == nil {
 		return ErrBadState
 	}
-	ws.invalidateDiag()
 	if len(pdu) == 0 {
 		return ErrInvalidArg
 	}
@@ -819,10 +838,10 @@ func (c *Context) BleEncode(p BleParams, pdu []byte, ws *Workspace, chips []byte
 
 // BleDecode performs verified soft-decision BLE Coded PHY decoding.
 func (c *Context) BleDecode(p BleParams, rx Rx, ws *Workspace, pdu []byte) (SoftResult, error) {
+	ws.invalidateDiag()
 	if c == nil || c.state == nil || ws == nil || ws.state == nil {
 		return SoftResult{}, ErrBadState
 	}
-	ws.invalidateDiag()
 	dataBuf, dataCount, dataWidth, err := rx.Data.sliceForCgo()
 	if err != nil || dataCount == 0 {
 		return SoftResult{}, ErrInvalidArg
@@ -860,7 +879,7 @@ func (c *Context) BleDecode(p BleParams, rx Rx, ws *Workspace, pdu []byte) (Soft
 	runtime.KeepAlive(pdu)
 	runtime.KeepAlive(cst)
 	runtime.KeepAlive(wst)
-	if err := checkStatus(res.status); err != nil {
+	if err := wst.recordSoftStatusLocked(res.status); err != nil {
 		return SoftResult{}, err
 	}
 	return softResultFromC(res.result), nil
@@ -877,10 +896,10 @@ func RfidWorkspaceBytes(p RfidParams) (int, error) {
 
 // RfidDecode performs verified soft-decision UHF RFID Gen2 EPC/Query decoding.
 func (c *Context) RfidDecode(p RfidParams, rx Rx, ws *Workspace, data []byte) (SoftResult, error) {
+	ws.invalidateDiag()
 	if c == nil || c.state == nil || ws == nil || ws.state == nil {
 		return SoftResult{}, ErrBadState
 	}
-	ws.invalidateDiag()
 	dataBuf, dataCount, dataWidth, err := rx.Data.sliceForCgo()
 	if err != nil || dataCount == 0 {
 		return SoftResult{}, ErrInvalidArg
@@ -918,7 +937,7 @@ func (c *Context) RfidDecode(p RfidParams, rx Rx, ws *Workspace, data []byte) (S
 	runtime.KeepAlive(data)
 	runtime.KeepAlive(cst)
 	runtime.KeepAlive(wst)
-	if err := checkStatus(res.status); err != nil {
+	if err := wst.recordSoftStatusLocked(res.status); err != nil {
 		return SoftResult{}, err
 	}
 	return softResultFromC(res.result), nil
@@ -926,10 +945,10 @@ func (c *Context) RfidDecode(p RfidParams, rx Rx, ws *Workspace, data []byte) (S
 
 // AdsbEncode generates Mode-S CRC-24 parity onto an 11-byte (112-bit DF17/DF18 -> 14 B) payload.
 func (c *Context) AdsbEncode(p AdsbParams, payload []byte, ws *Workspace, frame []byte) error {
+	ws.invalidateDiag()
 	if c == nil || c.state == nil || ws == nil || ws.state == nil {
 		return ErrBadState
 	}
-	ws.invalidateDiag()
 	if len(payload) == 0 {
 		return ErrInvalidArg
 	}
@@ -964,10 +983,10 @@ func (c *Context) AdsbEncode(p AdsbParams, payload []byte, ws *Workspace, frame 
 
 // RfidEncode encodes an EPC Gen2 Query (3 B -> 3 B CRC-5) or EPC (14 B -> 32 B CRC-16 + FM0/Miller half-symbols) frame.
 func (c *Context) RfidEncode(p RfidParams, payload []byte, ws *Workspace, coded []byte) error {
+	ws.invalidateDiag()
 	if c == nil || c.state == nil || ws == nil || ws.state == nil {
 		return ErrBadState
 	}
-	ws.invalidateDiag()
 	if len(payload) == 0 {
 		return ErrInvalidArg
 	}
