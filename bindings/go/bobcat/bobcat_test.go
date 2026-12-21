@@ -2075,8 +2075,9 @@ func TestWave4R2DminTail31v32AdsbPlanCloseRaceAndEmbeddedCgocheck(t *testing.T) 
 		ready := make(chan struct{}, workers)
 		firstDone := make(chan struct{}, workers)
 		start := make(chan struct{})
+		cancel := make(chan struct{})
 		roundTimer := time.NewTimer(10 * time.Second)
-		wg.Add(workers + 1)
+		wg.Add(workers)
 		for g := 0; g < workers; g++ {
 			localWS := workerWS[g]
 			go func() {
@@ -2085,7 +2086,11 @@ func TestWave4R2DminTail31v32AdsbPlanCloseRaceAndEmbeddedCgocheck(t *testing.T) 
 				outBuf := make([]byte, 8)
 				reps := make([]bobcat.SoftResult, 1)
 				ready <- struct{}{}
-				<-start
+				select {
+				case <-start:
+				case <-cancel:
+					return
+				}
 				for it := 0; it < 20; it++ {
 					dErr := racePlan.DecodeSoft(rxClean, nil, localWS, outBuf, reps)
 					if dErr == nil {
@@ -2107,10 +2112,13 @@ func TestWave4R2DminTail31v32AdsbPlanCloseRaceAndEmbeddedCgocheck(t *testing.T) 
 			select {
 			case <-ready:
 			case <-roundTimer.C:
-				close(start)
+				close(cancel)
+				wg.Wait()
+				racePlan.Close()
 				t.Fatalf("concurrent Plan.DecodeSoft worker readiness timed out on round %d", round)
 			}
 		}
+		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			select {

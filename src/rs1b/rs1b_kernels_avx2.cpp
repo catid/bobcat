@@ -145,7 +145,7 @@ struct Backend {
     }
 
     // Self-reciprocal polynomial constant-sharing & 64 B paired-YMM circular ring LFSR:
-    // Correspondence with Jeff Reid <jeffareid@jeffareid.net>
+    // Correspondence with Jeff Reid
     template <uint32_t R, bool Full64>
     __attribute__((noinline)) static void encode_batch64_sr_ring(
         const Gf8Tables &gf, const Rs1bPlan &plan, Rs1bBatch64Scratch *sc) noexcept {

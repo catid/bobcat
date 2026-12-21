@@ -216,7 +216,7 @@ func (c *Context) MlseDecode(
 	if err != nil {
 		return SoftResult{}, err
 	}
-	if int(dataCount) != int(p.DataBits)*2 {
+	if uint64(dataCount) != uint64(p.DataBits)*2 {
 		return SoftResult{}, ErrInvalidArg
 	}
 	refBuf, refCount, refWidth, err := rx.Reference.sliceForCgo()

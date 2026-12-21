@@ -121,11 +121,19 @@ def _resolve_requested_clang_cl(env: dict[str, str] | None = None) -> str:
     return build_native.resolve_windows_clang_cl(env)
 
 
-def _configure_msvc_clang_cl(compiler_obj: object, env: dict[str, str] | None = None) -> tuple[bool, str]:
+def _configure_msvc_clang_cl(
+    compiler_obj: object,
+    env: dict[str, str] | None = None,
+    resolved_clang_cl: str | None = None,
+) -> tuple[bool, str]:
     init_fn = getattr(compiler_obj, "initialize", None)
     if callable(init_fn) and not getattr(compiler_obj, "initialized", False):
         init_fn()
-    requested_clang_cl = _resolve_requested_clang_cl(env)
+    requested_clang_cl = (
+        _resolve_requested_clang_cl(env)
+        if resolved_clang_cl is None
+        else resolved_clang_cl
+    )
     cc_exe = str(getattr(compiler_obj, "cc", "") or "")
     base = pathlib.Path(cc_exe).name.lower()
     is_clang = "clang-cl" in base
@@ -179,10 +187,12 @@ class BobcatBuildExt(build_ext):
         ext_fullpath = pathlib.Path(self.get_ext_fullpath(ext.name)).resolve()
         ext_pkg_dir = ext_fullpath.parent
 
+        win_clang_cl = build_native.resolve_windows_clang_cl() if os.name == "nt" else None
         build_native.build_shared_lib(
             csrc_root=csrc_root,
             build_dir=cmake_bdir,
             out_dir=ext_pkg_dir,
+            resolved_win_clang_cl=win_clang_cl,
         )
 
         ext.include_dirs.append(str(csrc_root / "include"))
@@ -194,7 +204,7 @@ class BobcatBuildExt(build_ext):
 
         mach = platform.machine().lower()
         if os.name == "nt" and getattr(self.compiler, "compiler_type", "") == "msvc":
-            is_clang_cl, cc_exe = _configure_msvc_clang_cl(self.compiler)
+            is_clang_cl, cc_exe = _configure_msvc_clang_cl(self.compiler, resolved_clang_cl=win_clang_cl)
             if not is_clang_cl:
                 raise RuntimeError(
                     "Native MSVC cl.exe cannot enforce BOBCAT_1.0 per-TU ISA isolation "

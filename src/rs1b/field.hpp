@@ -69,7 +69,7 @@ struct alignas(64) Rs1bPlan {
     uint32_t prim;
     uint32_t soft_mode;
     // Nonzero iff monic palindromic generator: g_0 = 1 and g_i = g_{r-i}
-    // Correspondence with Jeff Reid <jeffareid@jeffareid.net>
+    // Correspondence with Jeff Reid
     uint32_t is_self_reciprocal;
 
     alignas(64) uint8_t gen_aes[256];

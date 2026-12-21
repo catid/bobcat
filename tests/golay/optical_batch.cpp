@@ -1042,12 +1042,28 @@ int main(int argc, char **argv) {
                     }
                 }
                 const bobcat_rx_t rx_rej{ &pol_m17, { tie_sweep16.data(), tie_sweep16.size(), 16u }, { nullptr, 0u, 0u } };
+                uint8_t rej_out_stream[2] = { 0x5Au, 0xA5u };
+                uint8_t rej_out_staged[2] = { 0x5Au, 0xA5u };
+                bobcat_short_batch_result_t rej_rep_stream{}, rej_rep_staged{};
+                std::memset(&rej_rep_stream, 0x5Au, sizeof(rej_rep_stream));
+                std::memset(&rej_rep_staged, 0x5Au, sizeof(rej_rep_staged));
+                const uint8_t rej_out_snap[2] = { 0x5Au, 0xA5u };
+                const bobcat_short_batch_result_t rej_rep_snap = rej_rep_stream;
                 bobcat_soft_result_t diag_stream{}, diag_staged{};
-                CHECK(bobcat_short_decode_batch(&auto_ctx, &g_m17_c, &rx_rej, kDispLooks, ws_span_a, { out_stream, 2u }, &rep_stream, nullptr, 0u) == BOBCAT_ERR_REJECTED_UNVERIFIED);
+                CHECK(bobcat_short_decode_batch(&auto_ctx, &g_m17_c, &rx_rej, kDispLooks, ws_span_a, { rej_out_stream, 2u }, &rej_rep_stream, nullptr, 0u) == BOBCAT_ERR_REJECTED_UNVERIFIED);
+                CHECK(std::memcmp(rej_out_stream, rej_out_snap, 2u) == 0);
+                CHECK(std::memcmp(&rej_rep_stream, &rej_rep_snap, sizeof(rej_rep_snap)) == 0);
                 CHECK(bobcat_workspace_soft_diag({ ws_span_a.data, ws_span_a.bytes }, &diag_stream) == BOBCAT_OK);
-                CHECK(bobcat_short_decode_batch(&auto_ctx, &g_m17_c, &rx_rej, kDispLooks, { ws_big_ptr, 2097152u }, { out_staged, 2u }, &rep_staged, nullptr, 0u) == BOBCAT_ERR_REJECTED_UNVERIFIED);
+                CHECK(bobcat_short_decode_batch(&auto_ctx, &g_m17_c, &rx_rej, kDispLooks, { ws_big_ptr, 2097152u }, { rej_out_staged, 2u }, &rej_rep_staged, nullptr, 0u) == BOBCAT_ERR_REJECTED_UNVERIFIED);
+                CHECK(std::memcmp(rej_out_staged, rej_out_snap, 2u) == 0);
+                CHECK(std::memcmp(&rej_rep_staged, &rej_rep_snap, sizeof(rej_rep_snap)) == 0);
                 CHECK(bobcat_workspace_soft_diag({ ws_big_ptr, 2097152u }, &diag_staged) == BOBCAT_OK);
                 CHECK(std::memcmp(&diag_stream, &diag_staged, sizeof(diag_stream)) == 0);
+                // R4-P1-01: All 8,191 rival looks must contribute to competing mass & tie detection even on NP failure!
+                CHECK(diag_stream.verify.accepted == 0u);
+                CHECK((diag_stream.verify.flags & BOBCAT_V_TIE) != 0u);
+                CHECK((diag_stream.verify.flags & BOBCAT_V_FORNEY_PASS) == 0u);
+                CHECK(diag_stream.verify.log_post_ratio <= -12 * 65536);
             }
         }
 

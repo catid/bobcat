@@ -292,7 +292,7 @@ struct Backend {
     }
 
     // 4-step streaming self-reciprocal circular-ring LFSR (r=16 & r=32, vpshufb):
-    // Correspondence with Jeff Reid <jeffareid@jeffareid.net>
+    // Correspondence with Jeff Reid
     // Halves vpshufb multiplies, cuts vbroadcasti32x4 table loads 8x, keeps a 1-2 KiB
     // hot L1D ring, and guarantees 0 ZMM register spills on both GCC-13 and Clang-20.
     static inline Vec mul_nib_512(Vec lo, Vec hi, Vec tlo, Vec thi) noexcept {

@@ -61,55 +61,74 @@ static void ad_init_allocs() noexcept {
 }
 } // namespace
 
+struct alignas(16) AdBootHdr {
+    size_t size;
+    size_t pad;
+};
+static_assert(sizeof(AdBootHdr) == 16u, "AdBootHdr must be 16-byte aligned");
+
 alignas(16) static unsigned char g_ad_boot_buf[8192];
 static size_t g_ad_boot_off = 0u;
 
 static inline bool ad_is_boot_ptr(const void *ptr) noexcept {
     const uintptr_t p = reinterpret_cast<uintptr_t>(ptr);
-    const uintptr_t lo = reinterpret_cast<uintptr_t>(g_ad_boot_buf);
-    return (p >= lo) && (p < lo + sizeof(g_ad_boot_buf));
+    const uintptr_t lo = reinterpret_cast<uintptr_t>(g_ad_boot_buf) + sizeof(AdBootHdr);
+    const uintptr_t hi = reinterpret_cast<uintptr_t>(g_ad_boot_buf) + sizeof(g_ad_boot_buf);
+    return (p >= lo) && (p < hi);
 }
 
 extern "C" {
 void *malloc(size_t sz) {
-    if (!g_ad_malloc) ad_init_allocs();
     if (g_ad_trap_armed) g_ad_trap_hits = g_ad_trap_hits + 1ULL;
+    if (!g_ad_malloc) ad_init_allocs();
     return g_ad_malloc(sz);
 }
 void *calloc(size_t n, size_t sz) {
+    if (g_ad_trap_armed) g_ad_trap_hits = g_ad_trap_hits + 1ULL;
     if (sz != 0u && n > SIZE_MAX / sz) return nullptr;
     const size_t tot = n * sz;
     if (!g_ad_calloc) {
-        if (tot <= sizeof(g_ad_boot_buf) - g_ad_boot_off) {
-            void *p = g_ad_boot_buf + g_ad_boot_off;
-            const size_t adv = (tot > sizeof(g_ad_boot_buf) - 15u) ? tot : ((tot + 15u) & ~size_t{15u});
-            g_ad_boot_off = (adv <= sizeof(g_ad_boot_buf) - g_ad_boot_off) ? (g_ad_boot_off + adv) : sizeof(g_ad_boot_buf);
-            std::memset(p, 0, tot);
-            return p;
+        const size_t alloc_sz = (tot == 0u) ? size_t{16} : tot;
+        if (alloc_sz <= sizeof(g_ad_boot_buf) - sizeof(AdBootHdr) - 15u) {
+            const size_t aligned_sz = (alloc_sz + 15u) & ~size_t{15u};
+            const size_t total_need = sizeof(AdBootHdr) + aligned_sz;
+            if (total_need <= sizeof(g_ad_boot_buf) - g_ad_boot_off) {
+                unsigned char *base = g_ad_boot_buf + g_ad_boot_off;
+                auto *hdr = reinterpret_cast<AdBootHdr *>(base);
+                hdr->size = tot;
+                hdr->pad = 0u;
+                void *p = base + sizeof(AdBootHdr);
+                g_ad_boot_off += total_need;
+                std::memset(p, 0, aligned_sz);
+                return p;
+            }
         }
         ad_init_allocs();
     }
-    if (g_ad_trap_armed) g_ad_trap_hits = g_ad_trap_hits + 1ULL;
     return g_ad_calloc(n, sz);
 }
 void *realloc(void *ptr, size_t sz) {
-    if (!g_ad_realloc) ad_init_allocs();
     if (g_ad_trap_armed) g_ad_trap_hits = g_ad_trap_hits + 1ULL;
+    if (!g_ad_realloc) ad_init_allocs();
     if (ad_is_boot_ptr(ptr)) {
         if (sz == 0u) return nullptr;
         void *np = g_ad_malloc(sz);
         if (!np) return nullptr;
+        const auto *hdr = reinterpret_cast<const AdBootHdr *>(
+            static_cast<const unsigned char *>(ptr) - sizeof(AdBootHdr));
         const size_t avail = static_cast<size_t>(
             (g_ad_boot_buf + sizeof(g_ad_boot_buf)) - static_cast<const unsigned char *>(ptr));
-        std::memcpy(np, ptr, (sz < avail) ? sz : avail);
+        const size_t orig_sz = (hdr->size < avail) ? hdr->size : avail;
+        std::memcpy(np, ptr, (sz < orig_sz) ? sz : orig_sz);
         return np;
     }
     return g_ad_realloc(ptr, sz);
 }
 void free(void *ptr) {
-    if (!ptr || ad_is_boot_ptr(ptr)) return;
-    if (!g_ad_free) ad_init_allocs();
+    if (!ptr) return;
     if (g_ad_trap_armed) g_ad_trap_hits = g_ad_trap_hits + 1ULL;
+    if (ad_is_boot_ptr(ptr)) return;
+    if (!g_ad_free) ad_init_allocs();
     g_ad_free(ptr);
 }
 int posix_memalign(void **memptr, size_t alignment, size_t size) {
@@ -1028,6 +1047,7 @@ static int run_bobcat_workload(
 #endif
     std::vector<uint64_t> cycles(BOBCAT_BENCH_SAMPLES);
     std::vector<uint64_t> split_accepted_cycles;
+    std::vector<uint8_t> accepted_frame_mask(F, 1u);
     split_accepted_cycles.reserve(BOBCAT_BENCH_SAMPLES);
     uint32_t batch_frames = 1u;
     uint32_t accepted_frames = F;
@@ -1050,22 +1070,35 @@ static int run_bobcat_workload(
         p.polynomial = rs_match->poly; p.fcr = rs_match->fcr;
         p.prim = rs_match->prim; p.basis = rs_match->basis;
 
+        std::vector<uint8_t> expected_cws(static_cast<size_t>(F) * rs_match->n, 0u);
+        {
+            size_t enc_ws = 0u;
+            if (api.rs1b_ws(&p, 1u, &enc_ws) != BOBCAT_OK) BOBCAT_ADAPTER_FAIL();
+            for (uint32_t f = 0; f < F; ++f) {
+                if (api.rs1b_encode(&ctx, &p, 1u, { bank.expected_msgs + f * rs_match->k, rs_match->k },
+                                    ws.rw(enc_ws), { expected_cws.data() + f * rs_match->n, rs_match->n }) != BOBCAT_OK) {
+                    BOBCAT_ADAPTER_FAIL();
+                }
+            }
+        }
         if (variant == "b64") {
             batch_frames = 64u;
             impl_name = "bobcat_b64";
             size_t wbytes = 0u;
             if (api.rs1b_ws(&p, 64u, &wbytes) != BOBCAT_OK || F != 64u) BOBCAT_ADAPTER_FAIL();
-            std::vector<uint8_t> out64(64u * rs_match->n);
+            std::vector<uint8_t> out64(64u * rs_match->n, 0u);
             std::vector<bobcat_hard_result_t> rep64(64u);
             if (api.rs1b_decode(&ctx, &p, 64u, { bank.inputs, 64u * rs_match->n }, { nullptr, 0u },
                                 ws.rw(wbytes), { out64.data(), out64.size() }, rep64.data(), 64u) != BOBCAT_OK) BOBCAT_ADAPTER_FAIL();
-            for (uint32_t f = 0; f < 64u; ++f) {
-                std::memcpy(all_decoded.data() + f * rs_match->k, out64.data() + f * rs_match->n, rs_match->k);
-            }
-            if (std::memcmp(all_decoded.data(), bank.expected_msgs, all_decoded.size()) != 0) {
-                std::fprintf(stderr, "Bobcat B=64 message mismatch on %s\n", workload.c_str());
+            if (std::memcmp(out64.data(), expected_cws.data(), out64.size()) != 0) {
+                std::fprintf(stderr, "Bobcat B=64 full-codeword mismatch on %s\n", workload.c_str());
                 BOBCAT_ADAPTER_FAIL();
             }
+            for (uint32_t f = 0; f < 64u; ++f) {
+                if (rep64[f].status != BOBCAT_OK) BOBCAT_ADAPTER_FAIL();
+                std::memcpy(all_decoded.data() + f * rs_match->k, out64.data() + f * rs_match->n, rs_match->k);
+            }
+            const std::vector<bobcat_hard_result_t> expected_rep64 = rep64;
             for (uint32_t i = 0; i < BOBCAT_BENCH_WARMUP; ++i) {
                 (void)api.rs1b_decode(&ctx, &p, 64u, { bank.inputs, 64u * rs_match->n }, { nullptr, 0u },
                                       ws.rw(wbytes), { out64.data(), out64.size() }, rep64.data(), 64u);
@@ -1073,6 +1106,8 @@ static int run_bobcat_workload(
             {
                 AdapterAllocGuard guard;
                 for (uint32_t s = 0; s < BOBCAT_BENCH_SAMPLES; ++s) {
+                    std::memset(out64.data(), 0xA5, out64.size());
+                    std::memset(rep64.data(), 0xA5, rep64.size() * sizeof(bobcat_hard_result_t));
                     const uint64_t c0 = bench_tsc_start();
                     const bobcat_status_t st = api.rs1b_decode(&ctx, &p, 64u, { bank.inputs, 64u * rs_match->n },
                                                                { nullptr, 0u }, ws.rw(wbytes),
@@ -1080,8 +1115,9 @@ static int run_bobcat_workload(
                     const uint64_t c1 = bench_tsc_stop();
                     if (st != BOBCAT_OK) BOBCAT_ADAPTER_FAIL();
                     cycles[s] = c1 - c0;
+                    if (std::memcmp(out64.data(), expected_cws.data(), out64.size()) != 0) BOBCAT_ADAPTER_FAIL();
+                    if (std::memcmp(rep64.data(), expected_rep64.data(), rep64.size() * sizeof(bobcat_hard_result_t)) != 0) BOBCAT_ADAPTER_FAIL();
                     for (uint32_t f = 0; f < 64u; ++f) {
-                        if (std::memcmp(out64.data() + f * rs_match->n, bank.expected_msgs + f * rs_match->k, rs_match->k) != 0) BOBCAT_ADAPTER_FAIL();
                         std::memcpy(all_decoded.data() + f * rs_match->k, out64.data() + f * rs_match->n, rs_match->k);
                     }
                 }
@@ -1092,10 +1128,14 @@ static int run_bobcat_workload(
             if (api.rs1b_ws(&p, 1u, &wbytes) != BOBCAT_OK) BOBCAT_ADAPTER_FAIL();
             uint8_t out1[255]{};
             bobcat_hard_result_t rep1{};
+            std::vector<bobcat_hard_result_t> expected_rep1(F);
             for (uint32_t f = 0; f < F; ++f) {
                 const uint8_t *rx = bank.inputs + f * rs_match->n;
                 if (api.rs1b_decode(&ctx, &p, 1u, { rx, rs_match->n }, { nullptr, 0u },
                                     ws.rw(wbytes), { out1, rs_match->n }, &rep1, 1u) != BOBCAT_OK) BOBCAT_ADAPTER_FAIL();
+                if (rep1.status != BOBCAT_OK) BOBCAT_ADAPTER_FAIL();
+                if (std::memcmp(out1, expected_cws.data() + f * rs_match->n, rs_match->n) != 0) BOBCAT_ADAPTER_FAIL();
+                expected_rep1[f] = rep1;
                 std::memcpy(all_decoded.data() + f * rs_match->k, out1, rs_match->k);
             }
             if (std::memcmp(all_decoded.data(), bank.expected_msgs, all_decoded.size()) != 0) BOBCAT_ADAPTER_FAIL();
@@ -1109,13 +1149,16 @@ static int run_bobcat_workload(
                 for (uint32_t s = 0; s < BOBCAT_BENCH_SAMPLES; ++s) {
                     const uint32_t fi = s % F;
                     const uint8_t *rx = bank.inputs + fi * rs_match->n;
+                    std::memset(out1, 0xA5, rs_match->n);
+                    std::memset(&rep1, 0xA5, sizeof(rep1));
                     const uint64_t c0 = bench_tsc_start();
                     const bobcat_status_t st = api.rs1b_decode(&ctx, &p, 1u, { rx, rs_match->n }, { nullptr, 0u },
                                                                ws.rw(wbytes), { out1, rs_match->n }, &rep1, 1u);
                     const uint64_t c1 = bench_tsc_stop();
                     if (st != BOBCAT_OK) BOBCAT_ADAPTER_FAIL();
                     cycles[s] = c1 - c0;
-                    if (std::memcmp(out1, bank.expected_msgs + fi * rs_match->k, rs_match->k) != 0) BOBCAT_ADAPTER_FAIL();
+                    if (std::memcmp(out1, expected_cws.data() + fi * rs_match->n, rs_match->n) != 0) BOBCAT_ADAPTER_FAIL();
+                    if (std::memcmp(&rep1, &expected_rep1[fi], sizeof(rep1)) != 0) BOBCAT_ADAPTER_FAIL();
                     std::memcpy(all_decoded.data() + fi * rs_match->k, out1, rs_match->k);
                 }
                 if (!guard.zero_delta()) BOBCAT_ADAPTER_FAIL();
@@ -1128,8 +1171,16 @@ static int run_bobcat_workload(
         p.basis = BOBCAT_BASIS_POLY; p.soft_mode = BOBCAT_RS_GMD_CHASE;
         size_t wbytes = 0u;
         if (api.rs1b_ws(&p, 1u, &wbytes) != BOBCAT_OK) BOBCAT_ADAPTER_FAIL();
+        std::vector<uint8_t> expected_cws(static_cast<size_t>(F) * 44u, 0u);
+        for (uint32_t f = 0; f < F; ++f) {
+            if (api.rs1b_encode(&ctx, &p, 1u, { bank.expected_msgs + f * 28u, 28u },
+                                ws.rw(wbytes), { expected_cws.data() + f * 44u, 44u }) != BOBCAT_OK) {
+                BOBCAT_ADAPTER_FAIL();
+            }
+        }
         uint8_t out44[44]{};
         bobcat_soft_result_t rep{};
+        std::vector<bobcat_soft_result_t> expected_reps(F);
         const int16_t *in_llrs = reinterpret_cast<const int16_t *>(bank.inputs);
         bobcat_verify_policy_t pol{};
         if (!bind_preregistered_cell_policy(
@@ -1137,7 +1188,9 @@ static int run_bobcat_workload(
                 BOBCAT_MODEL_SIGN, 20u, 8u, 1u, 800, &pol)) BOBCAT_ADAPTER_FAIL();
         for (uint32_t f = 0; f < F; ++f) {
             bobcat_rx_t rx{ &pol, { in_llrs + f * 352u, 352u, 16u }, { nullptr, 0u, 0u } };
-            if (api.rs1b_decode_soft(&ctx, &p, &rx, 1u, { nullptr, 0u }, ws.rw(wbytes), { out44, 44u }, &rep, 1u) != BOBCAT_OK || !rep.verify.accepted) BOBCAT_ADAPTER_FAIL();
+            if (api.rs1b_decode_soft(&ctx, &p, &rx, 1u, { nullptr, 0u }, ws.rw(wbytes), { out44, 44u }, &rep, 1u) != BOBCAT_OK || rep.verify.accepted != 1u) BOBCAT_ADAPTER_FAIL();
+            if (std::memcmp(out44, expected_cws.data() + f * 44u, 44u) != 0) BOBCAT_ADAPTER_FAIL();
+            expected_reps[f] = rep;
             std::memcpy(all_decoded.data() + f * 28u, out44, 28u);
         }
         if (std::memcmp(all_decoded.data(), bank.expected_msgs, all_decoded.size()) != 0) BOBCAT_ADAPTER_FAIL();
@@ -1150,12 +1203,15 @@ static int run_bobcat_workload(
             for (uint32_t s = 0; s < BOBCAT_BENCH_SAMPLES; ++s) {
                 const uint32_t fi = s % F;
                 bobcat_rx_t rx{ &pol, { in_llrs + fi * 352u, 352u, 16u }, { nullptr, 0u, 0u } };
+                std::memset(out44, 0xA5, sizeof(out44));
+                std::memset(&rep, 0xA5, sizeof(rep));
                 const uint64_t c0 = bench_tsc_start();
                 const bobcat_status_t st = api.rs1b_decode_soft(&ctx, &p, &rx, 1u, { nullptr, 0u }, ws.rw(wbytes), { out44, 44u }, &rep, 1u);
                 const uint64_t c1 = bench_tsc_stop();
-                if (st != BOBCAT_OK || !rep.verify.accepted) BOBCAT_ADAPTER_FAIL();
+                if (st != BOBCAT_OK || rep.verify.accepted != 1u) BOBCAT_ADAPTER_FAIL();
                 cycles[s] = c1 - c0;
-                if (std::memcmp(out44, bank.expected_msgs + fi * 28u, 28u) != 0) BOBCAT_ADAPTER_FAIL();
+                if (std::memcmp(out44, expected_cws.data() + fi * 44u, 44u) != 0) BOBCAT_ADAPTER_FAIL();
+                if (std::memcmp(&rep, &expected_reps[fi], sizeof(rep)) != 0) BOBCAT_ADAPTER_FAIL();
                 std::memcpy(all_decoded.data() + fi * 28u, out44, 28u);
             }
             if (!guard.zero_delta()) BOBCAT_ADAPTER_FAIL();
@@ -1381,26 +1437,33 @@ static int run_bobcat_workload(
         rejected_cycles.reserve(BOBCAT_BENCH_SAMPLES);
         std::vector<uint8_t> measured_decoded(all_decoded.size(), 0u);
         {
+            uint8_t poison_m[1024];
+            std::memset(poison_m, 0xA5, m_bytes);
+            bobcat_soft_result_t poison_rep{};
+            std::memset(&poison_rep, 0xA5, sizeof(poison_rep));
             AdapterAllocGuard guard;
             for (uint32_t s = 0; s < BOBCAT_BENCH_SAMPLES; ++s) {
                 const uint32_t fi = s % F;
                 bobcat_rx_t rx{ &pol, { in_llrs + fi * n_llr, n_llr, 16u }, { ref128, 64u, 16u } };
+                std::memcpy(out_m, poison_m, m_bytes);
+                rep = poison_rep;
                 const uint64_t c0 = bench_tsc_start();
                 const bobcat_status_t st = api.ldpc_decode(&ctx, &pl, &rx, ws.rw(wbytes), { out_m, m_bytes }, &rep);
                 const uint64_t c1 = bench_tsc_stop();
-                if (st != BOBCAT_OK &&
-                    !(is_noisy && (st == BOBCAT_ERR_REJECTED_UNVERIFIED || st == BOBCAT_ERR_UNCORRECTABLE))) {
-                    BOBCAT_ADAPTER_FAIL();
-                }
                 const uint64_t dt = c1 - c0;
                 cycles[s] = dt;
-                const bool got_acc = (st == BOBCAT_OK && rep.verify.accepted != 0u);
-                if (got_acc != (preflight_acc[fi] != 0u)) BOBCAT_ADAPTER_FAIL();
-                if (got_acc) {
+                if (st == BOBCAT_OK) {
+                    if (rep.verify.accepted != 1u || preflight_acc[fi] == 0u) BOBCAT_ADAPTER_FAIL();
                     if (std::memcmp(out_m, all_decoded.data() + fi * m_bytes, m_bytes) != 0) BOBCAT_ADAPTER_FAIL();
                     accepted_cycles.push_back(dt);
                     std::memcpy(measured_decoded.data() + fi * m_bytes, out_m, m_bytes);
                 } else {
+                    if (!is_noisy || (st != BOBCAT_ERR_REJECTED_UNVERIFIED && st != BOBCAT_ERR_UNCORRECTABLE)) {
+                        BOBCAT_ADAPTER_FAIL();
+                    }
+                    if (preflight_acc[fi] != 0u) BOBCAT_ADAPTER_FAIL();
+                    if (std::memcmp(out_m, poison_m, m_bytes) != 0) BOBCAT_ADAPTER_FAIL();
+                    if (std::memcmp(&rep, &poison_rep, sizeof(rep)) != 0) BOBCAT_ADAPTER_FAIL();
                     rejected_cycles.push_back(dt);
                 }
             }
@@ -1408,6 +1471,7 @@ static int run_bobcat_workload(
         }
         if (std::memcmp(measured_decoded.data(), all_decoded.data(), all_decoded.size()) != 0) BOBCAT_ADAPTER_FAIL();
         split_accepted_cycles = accepted_cycles;
+        accepted_frame_mask = preflight_acc;
         if (is_noisy && !accepted_cycles.empty()) {
             std::vector<uint64_t> acc_sorted = accepted_cycles;
             std::sort(acc_sorted.begin(), acc_sorted.end());
@@ -1471,12 +1535,16 @@ static int run_bobcat_workload(
         BOBCAT_ADAPTER_FAIL();
     }
 
-    bench_emit_json_result_split(
+    if (split_accepted_cycles.empty() && rejected_frames == 0u && wrong_frames == 0u && accepted_frames == F) {
+        split_accepted_cycles = cycles;
+    }
+    bench_emit_json_result_split_masked(
         workload.c_str(), impl_name.c_str(), active_isa, "BSD-3-Clause",
         "catid/bobcat", git_sha.c_str(), F, accepted_frames, rejected_frames, wrong_frames,
         batch_frames, cycles.data(), cycles.size(),
         split_accepted_cycles.empty() ? nullptr : split_accepted_cycles.data(),
         split_accepted_cycles.size(),
+        accepted_frame_mask.data(), accepted_frame_mask.size(),
         tsc_ghz, all_decoded.data(), all_decoded.size());
     bench_free_vec_bank(&bank);
     return 0;

@@ -2384,6 +2384,7 @@ bobcat_status_t viterbi_wava_decode_entry(
                     ? (int64_t{1} << 60)
                     : ((norm_top + static_cast<int64_t>(hs->metric_a[top_s_end])) * static_cast<int64_t>(tb_bm_unit));
                 if (closed_top < top_dis) {
+                    preprune_tie = true;
                     circular_ml_certified = false;
                 } else if (closed_top == top_dis) {
                     uint32_t cur_s = top_s_end;

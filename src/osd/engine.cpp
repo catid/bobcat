@@ -338,8 +338,13 @@ static int64_t compute_unvisited_tail_hi_q16(
     uint32_t q,
     uint64_t visited_count,
     int64_t orig_common_hi_q16) noexcept {
+    static constexpr uint32_t kOsdMaxOrder = 3u;
     if (q >= k) {
         return BOBCAT_LOG_ZERO;
+    }
+    if (q > kOsdMaxOrder) {
+        // Fail closed to trivial full-codebook upper bound if an unsupported order ever reaches this helper.
+        return orig_common_hi_q16;
     }
     const U128 all_ones{ ~uint64_t{0}, ~uint64_t{0} };
     const U128 total_words = (k < 128u) ? u128_shl(u128_from_u64(1ULL), k) : all_ones;
@@ -359,7 +364,7 @@ static int64_t compute_unvisited_tail_hi_q16(
     const int64_t bq_bound_q16 = orig_common_hi_q16 - bq_q8 * int64_t{256} + log_unseen_q16 - prior_q16;
 
     const uint32_t *floor_tbl = verify::logadd_floor_table();
-    int64_t dp[4] = { 0, BOBCAT_LOG_ZERO, BOBCAT_LOG_ZERO, BOBCAT_LOG_ZERO };
+    int64_t dp[kOsdMaxOrder + 1u] = { 0, BOBCAT_LOG_ZERO, BOBCAT_LOG_ZERO, BOBCAT_LOG_ZERO };
     int64_t dp_tail = BOBCAT_LOG_ZERO;
     for (uint32_t r = 0u; r < k; ++r) {
         const uint16_t a_q8 = ws->piv_mag[r];

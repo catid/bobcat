@@ -923,6 +923,10 @@
       ]
     },
     {
+      "allowed_preceding_return_predicates": [
+        "arena_ptr == nullptr",
+        "ws == nullptr"
+      ],
       "callee_function": "run_k128_osd2_rescue",
       "file": "src/vara_hf/engine.cpp",
       "kind": "callgraph_function",

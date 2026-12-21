@@ -47,9 +47,11 @@ extern "C" {
  * to `-127`); width 16 is symmetric Q8 (`[-32767, +32767]`, `-32768` clamped
  * to `-32767`). Single-word `rx.data` and all `rx.reference` spans accept up to
  * `BOBCAT_MAX_OBSERVATIONS` (`32,768`) samples; `bobcat_short_decode_batch`
- * accepts aggregate `rx.data` of `looks * obs_bits` samples for up to
- * `1,048,576` looks (with `rx.policy->looks >= looks`, `rx.reference.count <=
- * 32,768`). `bobcat_llr_i16` accepts arbitrary byte alignment safely.
+ * accepts aggregate `rx.data` of `looks * obs_bits` samples for `looks *
+ * pol_mult <= 1,048,576` (`pol_mult = 2` with `BOBCAT_SHORT_FLAG_POLARITY_INVARIANT`,
+ * capping `looks <= 524,288`; `effective_looks = max(rx.policy->looks, looks *
+ * pol_mult)`, `rx.reference.count <= 32,768`). `bobcat_llr_i16` accepts
+ * arbitrary byte alignment safely.
  *
  * Writable ranges do not overlap any other argument. On any decoder error or
  * rejection, caller decoder output buffers and decoder result structs remain
@@ -666,9 +668,11 @@ BOBCAT_API bobcat_status_t bobcat_golay_short_decode_soft(
     const bobcat_context_t *ctx, const bobcat_golay_short_params_t *p,
     const bobcat_rx_t *rx, bobcat_rw_t workspace, bobcat_rw_t data,
     bobcat_soft_result_t *report);
-/* `looks` in [1, 1048576] (`rx->data.count == looks * obs_bits`, `rx->policy->looks >= looks`).
+/* `looks >= 1` with `looks * pol_mult <= 1048576` (`pol_mult = 2` when
+ * `BOBCAT_SHORT_FLAG_POLARITY_INVARIANT` is set -> `looks <= 524288`, else `1`;
+ * `rx->data.count == looks * obs_bits`, `effective_looks = max(rx->policy->looks, looks * pol_mult)`).
  * When `look_reports == NULL`, `look_report_count` must be 0 and the base
- * `bobcat_golay_short_workspace_bytes` (`512 KiB`) suffices for any `looks`.
+ * `bobcat_golay_short_workspace_bytes` (`512 KiB`) suffices for any legal `looks`.
  * When `look_reports != NULL`, `look_report_count` must equal `looks`, and a
  * conservative sufficient workspace is `base_bytes + align64(looks * sizeof(bobcat_short_look_t))`. */
 BOBCAT_API bobcat_status_t bobcat_short_decode_batch(

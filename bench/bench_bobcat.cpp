@@ -2564,6 +2564,11 @@ int main(int argc, char **argv) {
                          64u * 64u, sizeof(ref_odds), reps, 300u * scale,
                          cands64, sizeof(cands64), &ref_odds, sizeof(ref_odds), true, [&]() {
             (void)ref_verifier_lse_scalar(&pol, &ev64, cands64, 64u, &ref_odds);
+        }, {}, [&]() {
+            Sha256 eh;
+            eh.update(&ev64, sizeof(ev64));
+            eh.update(&pol, sizeof(pol));
+            return eh.hex();
         });
     }
 
@@ -6138,6 +6143,8 @@ int main(int argc, char **argv) {
                     ext_h.update(ack16, 16u);
                     ext_h.update(vs, req_vst);
                 } else {
+                    // R4-P2-05: Whitelist valid rejection statuses before asserting ACK parity.
+                    BENCH_CHECK(st == BOBCAT_ERR_REJECTED_UNVERIFIED || st == BOBCAT_ERR_UNCORRECTABLE);
                     if (st == BOBCAT_ERR_REJECTED_UNVERIFIED) ++rej_c; else ++err_c;
                     check_and_hash_canary(out6, 6u, store_err, ext_h);
                     check_and_hash_canary(&rep, sizeof(rep), store_err, ext_h);
@@ -6558,7 +6565,14 @@ int main(int argc, char **argv) {
                     }
                 },
                 [&]() { return sha256_bytes_hex(vq_out, sizeof(vq_out)); },
-                [&]() { Sha256 h; h.update(vq_in, sizeof(vq_in)); h.update(vc64, sizeof(vc64)); return h.hex(); }
+                [&]() {
+                    Sha256 h;
+                    h.update(vq_in, sizeof(vq_in));
+                    h.update(vc64, sizeof(vc64));
+                    h.update(&pol, sizeof(pol));
+                    h.update(&vev64, sizeof(vev64));
+                    return h.hex();
+                }
             },
             {
                 "rs1b_qr_44_28_b64", "RS1B", "RS(44,28) B=64 Hard", 64u, 80u * scale, 44u * 8u,

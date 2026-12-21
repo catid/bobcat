@@ -2315,6 +2315,15 @@ static int64_t compute_osd_unvisited_bound_q16(
         return (base == BOBCAT_LOG_ZERO || delta == BOBCAT_LOG_ZERO) ? BOBCAT_LOG_ZERO : (base + delta);
     };
 
+    if (order > 3u) {
+        int64_t full_q16 = 0;
+        for (uint32_t i = 0u; i < k_eff; ++i) {
+            const int64_t neg_m = -static_cast<int64_t>(piv_abs[i]) * int64_t{256};
+            full_q16 = add_q16(full_q16, verify::logadd_hi_q16(int64_t{0}, neg_m));
+        }
+        return common_minus_prior_hi_q16 + full_q16;
+    }
+
     int64_t b0 = 0;
     int64_t b1 = BOBCAT_LOG_ZERO;
     int64_t b2 = BOBCAT_LOG_ZERO;
@@ -2331,7 +2340,10 @@ static int64_t compute_osd_unvisited_bound_q16(
 
         int64_t next_unseen = add_q16(unseen, both_q16);
 
-        if (order == 1u) {
+        if (order == 0u) {
+            next_unseen = verify::logadd_hi_q16(next_unseen, add_q16(b0, flip_q16));
+            b0 = add_q16(b0, keep_q16);
+        } else if (order == 1u) {
             next_unseen = verify::logadd_hi_q16(next_unseen, add_q16(b1, flip_q16));
             b1 = verify::logadd_hi_q16(add_q16(b1, keep_q16), add_q16(b0, flip_q16));
             b0 = add_q16(b0, keep_q16);

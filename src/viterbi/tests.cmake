@@ -37,4 +37,5 @@ if(BOBCAT_IS_X86_64 AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/viterbi/k7_wit
     target_include_directories(viterbi_k7_witness PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
     target_link_libraries(viterbi_k7_witness PRIVATE bobcat::bobcat)
     add_test(NAME test_viterbi_k7_witness COMMAND viterbi_k7_witness)
+    set_tests_properties(test_viterbi_k7_witness PROPERTIES SKIP_RETURN_CODE 77)
 endif()

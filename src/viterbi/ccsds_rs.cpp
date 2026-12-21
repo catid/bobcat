@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: BSD-3-Clause
  *
  * Self-reciprocal CCSDS RS(255, 223) SIMD delegation via rs1b per-ISA kernels:
- * Correspondence with Jeff Reid <jeffareid@jeffareid.net>
+ * Correspondence with Jeff Reid
  */
 
 #include <string.h>

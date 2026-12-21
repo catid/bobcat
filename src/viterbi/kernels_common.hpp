@@ -402,10 +402,12 @@ inline constexpr DualBasisLuts kDualLuts = build_dual_basis_luts();
     uint8_t *orig_scratch,
     uint8_t *closed_out) noexcept {
     const uint32_t half = num_states >> 1u;
+    const size_t pass_bytes = static_cast<size_t>(total_steps) * num_states;
+    const uint32_t n_passes = (pass_bytes > 0u && pass_win_out[2u * pass_bytes] == 0xFFu) ? 2u : 4u;
     uint8_t *cur = orig_scratch;
     uint8_t *nxt = orig_scratch + num_states;
-    for (uint32_t pass = 0u; pass < 4u; ++pass) {
-        const uint8_t *pw = pass_win_out + static_cast<size_t>(pass) * total_steps * num_states;
+    for (uint32_t pass = 0u; pass < n_passes; ++pass) {
+        const uint8_t *pw = pass_win_out + static_cast<size_t>(pass) * pass_bytes;
         BOBCAT_VIT_NO_AUTOVEC
         for (uint32_t s = 0u; s < num_states; ++s) {
             cur[s] = static_cast<uint8_t>(s);
@@ -416,8 +418,8 @@ inline constexpr DualBasisLuts kDualLuts = build_dual_basis_luts();
             for (uint32_t u = 0u; u < half; ++u) {
                 const uint8_t o0 = cur[u];
                 const uint8_t o1 = cur[u + half];
-                nxt[2u * u]      = (w_row[2u * u] == 0u)      ? o0 : o1;
-                nxt[2u * u + 1u] = (w_row[2u * u + 1u] == 0u) ? o0 : o1;
+                nxt[2u * u]      = ((w_row[2u * u] & 1u) == 0u)      ? o0 : o1;
+                nxt[2u * u + 1u] = ((w_row[2u * u + 1u] & 1u) == 0u) ? o0 : o1;
             }
             uint8_t *tmp = cur;
             cur = nxt;
@@ -427,6 +429,15 @@ inline constexpr DualBasisLuts kDualLuts = build_dual_basis_luts();
         BOBCAT_VIT_NO_AUTOVEC
         for (uint32_t s = 0u; s < num_states; ++s) {
             c_dst[s] = (cur[s] == static_cast<uint8_t>(s)) ? 1u : 0u;
+        }
+        if (n_passes == 2u && pass == 1u) {
+            for (uint32_t dp = 2u; dp < 4u; ++dp) {
+                uint8_t *dup = closed_out + static_cast<size_t>(dp) * num_states;
+                BOBCAT_VIT_NO_AUTOVEC
+                for (uint32_t s = 0u; s < num_states; ++s) {
+                    dup[s] = c_dst[s];
+                }
+            }
         }
     }
 }

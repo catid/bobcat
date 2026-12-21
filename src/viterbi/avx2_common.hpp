@@ -682,9 +682,11 @@ static inline void wava_closed_origins_avx2(
         };
         const __m256i v_zero = _mm256_setzero_si256();
         const __m256i v_one  = _mm256_set1_epi8(1);
+        const size_t pass_bytes = static_cast<size_t>(total_steps) * 256u;
+        const uint32_t n_passes = (pass_bytes > 0u && pass_win_out[2u * pass_bytes] == 0xFFu) ? 2u : 4u;
 
-        for (uint32_t pass = 0u; pass < 4u; ++pass) {
-            const uint8_t *pw = pass_win_out + static_cast<size_t>(pass) * total_steps * 256u;
+        for (uint32_t pass = 0u; pass < n_passes; ++pass) {
+            const uint8_t *pw = pass_win_out + static_cast<size_t>(pass) * pass_bytes;
             __m256i oy0 = _mm256_load_si256(reinterpret_cast<const __m256i *>(kId256 + 0u));
             __m256i oy1 = _mm256_load_si256(reinterpret_cast<const __m256i *>(kId256 + 32u));
             __m256i oy2 = _mm256_load_si256(reinterpret_cast<const __m256i *>(kId256 + 64u));
@@ -703,9 +705,9 @@ static inline void wava_closed_origins_avx2(
                         const __m256i plo = _mm256_permute4x64_epi64(O_LO, 0xD8);                \
                         const __m256i phi = _mm256_permute4x64_epi64(O_HI, 0xD8);                \
                         const __m256i eq_a = _mm256_cmpeq_epi8(                                  \
-                            _mm256_loadu_si256(reinterpret_cast<const __m256i *>(w_row + (BASE))), v_zero); \
+                            _mm256_and_si256(_mm256_loadu_si256(reinterpret_cast<const __m256i *>(w_row + (BASE))), v_one), v_zero); \
                         const __m256i eq_b = _mm256_cmpeq_epi8(                                  \
-                            _mm256_loadu_si256(reinterpret_cast<const __m256i *>(w_row + (BASE) + 32u)), v_zero); \
+                            _mm256_and_si256(_mm256_loadu_si256(reinterpret_cast<const __m256i *>(w_row + (BASE) + 32u)), v_one), v_zero); \
                         NO_A = _mm256_blendv_epi8(_mm256_unpacklo_epi8(phi, phi), _mm256_unpacklo_epi8(plo, plo), eq_a); \
                         NO_B = _mm256_blendv_epi8(_mm256_unpackhi_epi8(phi, phi), _mm256_unpackhi_epi8(plo, plo), eq_b); \
                     } while (0)
@@ -733,6 +735,15 @@ static inline void wava_closed_origins_avx2(
             BOBCAT_STORE_CLOSED_AVX2(oy6, 192u);
             BOBCAT_STORE_CLOSED_AVX2(oy7, 224u);
             #undef BOBCAT_STORE_CLOSED_AVX2
+            if (n_passes == 2u && pass == 1u) {
+                for (uint32_t dp = 2u; dp < 4u; ++dp) {
+                    uint8_t *dup = closed_out + static_cast<size_t>(dp) * 256u;
+                    for (uint32_t off = 0u; off < 256u; off += 32u) {
+                        _mm256_storeu_si256(reinterpret_cast<__m256i *>(dup + off),
+                            _mm256_loadu_si256(reinterpret_cast<const __m256i *>(c_dst + off)));
+                    }
+                }
+            }
         }
         return;
     }

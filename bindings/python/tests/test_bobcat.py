@@ -4039,6 +4039,7 @@ def test_wave4_r2_posix_fork_handle_invalidation_and_child_recovery() -> None:
             with pytest.raises(bobcat.BobcatUncorrectableError):
                 rs_seed.decode(bytes(cw_seed), workspace=parent_ws)
 
+            parent_pid = os.getpid()
             child_pid_box: list[int] = []
 
             class _ForkingIndex:
@@ -4051,15 +4052,15 @@ def test_wave4_r2_posix_fork_handle_invalidation_and_child_recovery() -> None:
             try:
                 parent_diags = parent_ws.hard_diag(max_words=_ForkingIndex())
             except bobcat.BobcatStateError as exc:
-                if not child_pid_box:
+                if os.getpid() != parent_pid:
                     msg = str(exc).lower()
                     os._exit(0 if ("fork" in msg or "inherited" in msg) else 11)
                 raise
             else:
-                if not child_pid_box:
+                if os.getpid() != parent_pid:
                     os._exit(9)
                 assert len(parent_diags) == 1
-            if not child_pid_box:
+            if os.getpid() != parent_pid:
                 os._exit(10)
             st2 = _waitpid_bounded(child_pid_box[0], timeout_s=10.0)
             assert os.WIFEXITED(st2) and os.WEXITSTATUS(st2) == 0, f"__index__-forked child failed: status={st2}"
@@ -4081,12 +4082,12 @@ def test_wave4_r2_posix_fork_handle_invalidation_and_child_recovery() -> None:
                     else:
                         obj = bobcat.Workspace(_CtorForkIndex())  # type: ignore[arg-type]
                 except bobcat.BobcatStateError as exc:
-                    if not ctor_child:
+                    if os.getpid() != parent_pid:
                         msg = str(exc).lower()
                         os._exit(0 if ("fork" in msg or "inherited" in msg) else 12)
                     raise
                 else:
-                    if not ctor_child:
+                    if os.getpid() != parent_pid:
                         os._exit(13)
                     obj.close()
                 st_ctor = _waitpid_bounded(ctor_child[0], timeout_s=10.0)
@@ -4213,3 +4214,42 @@ def test_wave4_r4_windows_toolchain_in_place_scrub_and_quoted_flags() -> None:
     assert "/LTCG" not in fake._ldflags[("static", False)]
     assert "/GL" not in fake.compile_options
     assert "/GL" not in fake.compile_options_debug
+
+    # R4-P1-03: Mixed CC=clang-cl + CXX=sccache cl.exe MUST be rejected (no short-circuit on CC!)
+    with pytest.raises(RuntimeError, match="native MSVC"):
+        bn_mod.resolve_windows_clang_cl({"CC": "clang-cl", "CXX": "sccache cl.exe"})
+
+    # R4-P1-05: Windows attached quotes & backslashes stay intact in Windows tokenizer
+    win_toks = bn_mod._split_cmd_tokens(r'/I"C:\Program Files\SDK\include" /O2 -flto', posix=False)
+    assert win_toks == [r"/IC:\Program Files\SDK\include", "/O2", "-flto"]
+    win_san = bn_mod.sanitize_flag_string(r'/I"C:\Program Files\SDK\include" -flto /O2', posix=False)
+    assert bn_mod._split_cmd_tokens(win_san, posix=False) == [r"/IC:\Program Files\SDK\include", "/O2"]
+
+    # R4-P1-04: Only Visual Studio generators get -T ClangCL; Ninja Multi-Config & NMake receive compiler paths
+    for gen in ("Ninja Multi-Config", "NMake Makefiles"):
+        e_gen = {"CMAKE_GENERATOR": gen}
+        defs_g = bn_mod._configure_windows_clang_cl_cmake_defs(e_gen, [], r"C:\LLVM\bin\clang-cl.exe", has_ninja=True)
+        assert "-T" not in defs_g and "ClangCL" not in defs_g
+        assert r"-DCMAKE_C_COMPILER=C:\LLVM\bin\clang-cl.exe" in defs_g
+        assert r"-DCMAKE_CXX_COMPILER=C:\LLVM\bin\clang-cl.exe" in defs_g
+    e_vs = {"CMAKE_GENERATOR": "Visual Studio 17 2022"}
+    defs_vs = bn_mod._configure_windows_clang_cl_cmake_defs(e_vs, [r"-DCMAKE_C_COMPILER=C:\LLVM\bin\clang-cl.exe"], r"C:\LLVM\bin\clang-cl.exe", has_ninja=False)
+    assert "-T" in defs_vs and "ClangCL" in defs_vs
+    assert not any(d.startswith("-DCMAKE_C_COMPILER=") for d in defs_vs)
+
+    # R4-P1-06 + R4-P2-13 + R4-P2-14: Config signature includes compiler launchers & purges stale Release/bobcat.dll
+    import tempfile
+    sig_a = bn_mod._compute_cfg_sig(py_root, [], {"CMAKE_C_COMPILER_LAUNCHER": "ccache"})
+    sig_b = bn_mod._compute_cfg_sig(py_root, [], {"CMAKE_C_COMPILER_LAUNCHER": "sccache"})
+    assert sig_a != sig_b
+    with tempfile.TemporaryDirectory() as td_w:
+        bdir_w = pathlib.Path(td_w)
+        (bdir_w / "Release").mkdir()
+        stale_dll = bdir_w / "Release" / "bobcat.dll"
+        stale_dll.write_bytes(b"stale")
+        (bdir_w / "CMakeCache.txt").write_text("old", encoding="utf-8")
+        (bdir_w / ".bobcat_cfg_sig").write_text(sig_a + "\n", encoding="utf-8")
+        sig_p = bn_mod._prepare_build_dir_for_sig(bdir_w, sig_b)
+        assert not stale_dll.exists()
+        assert not (bdir_w / "CMakeCache.txt").exists()
+        assert not sig_p.exists()

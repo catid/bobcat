@@ -154,7 +154,7 @@ constexpr void populate_plan_constexpr(
         out_plan->gen_step4_aes[3][i] = poly[i + 1u];
     }
     // Self-reciprocal polynomial detection (g_0 = 1 and g_i = g_{r-i} in descending gen_aes[0..r-1]):
-    // Correspondence with Jeff Reid <jeffareid@jeffareid.net>
+    // Correspondence with Jeff Reid
     uint32_t self_recip = (r >= 2u && out_plan->gen_aes[r - 1u] == 1u) ? 1u : 0u;
     if (self_recip != 0u) {
         const uint32_t half_pairs = (r - 1u) >> 1u;

@@ -533,6 +533,11 @@ def main() -> int:
         wl_records: list[tuple[dict[str, Any], bool, bool]] = []
         ref_decoded_sha: str | None = None
         bobcat_b1_median: float | None = None
+        bobcat_b1_acc_median: float | None = None
+        bobcat_b1_acc_frames: int = 0
+        bobcat_b1_decoded_sha: str = ""
+        bobcat_b1_acc_mask: str | None = None
+        bobcat_b1_acc_samples: int = 0
 
         for bin_name, variant, is_primary_b1 in targets:
             is_bobcat = bin_name == "bobcat-bench-bobcat"
@@ -613,12 +618,28 @@ def main() -> int:
                     )
 
             raw_acc_samples = int(rec.get("accepted_samples", 0) or 0)
+            raw_samples = int(rec["samples"])
             raw_acc_p50 = rec.get("accepted_median_ns")
             raw_acc_p99 = rec.get("accepted_p99_ns")
-            # R3-P1-16: Only accept split accepted percentiles when actual accepted_samples > 0
-            # (or 100% of verified frames succeeded with zero rejections/wrong frames).
-            if raw_acc_p50 is not None and raw_acc_p99 is not None and (
-                raw_acc_samples > 0 or (rej_f == 0 and wrg_f == 0 and acc_f == int(rec["frames_verified"]))
+            raw_acc_mask = rec.get("accepted_mask")
+            frames_v = int(rec["frames_verified"])
+            valid_mask: str | None = None
+            if isinstance(raw_acc_mask, str):
+                exp_hex_len = ((frames_v + 7) // 8) * 2
+                m_low = raw_acc_mask.lower()
+                if len(m_low) == exp_hex_len and all(c in "0123456789abcdef" for c in m_low):
+                    mask_bytes = bytes.fromhex(m_low)
+                    popcnt = sum(b.bit_count() for b in mask_bytes)
+                    if popcnt == acc_f:
+                        valid_mask = m_low
+            # R4-P1-12: Require explicit measured accepted_samples > 0 (never fabricate accepted
+            # percentiles from unsplit attempted timings).
+            if (
+                raw_acc_p50 is not None
+                and raw_acc_p99 is not None
+                and raw_acc_samples > 0
+                and raw_acc_samples <= raw_samples
+                and valid_mask is not None
             ):
                 acc_p50: float | None = float(raw_acc_p50)
                 acc_p99: float | None = float(raw_acc_p99)
@@ -631,12 +652,16 @@ def main() -> int:
                 acc_p99 = None
             rec["accepted_median_ns"] = acc_p50
             rec["accepted_p99_ns"] = acc_p99
+            rec["accepted_mask_valid"] = valid_mask
+            rec["accepted_samples_valid"] = raw_acc_samples
 
             if is_primary_b1:
                 bobcat_b1_median = p50
                 bobcat_b1_acc_median = acc_p50
                 bobcat_b1_acc_frames = acc_f
                 bobcat_b1_decoded_sha = dec_sha
+                bobcat_b1_acc_mask = valid_mask
+                bobcat_b1_acc_samples = raw_acc_samples
 
             wl_records.append((rec, is_bobcat, is_primary_b1))
 
@@ -652,11 +677,15 @@ def main() -> int:
             acc_p99 = rec["accepted_p99_ns"]
             acc_f = int(rec["accepted_frames"])
             batch = int(rec["batch"])
-            # R3-P1-16: Match BOTH accepted count AND frame identity (decoded_sha256 over all F slots) + split accepted timing
+            # R4-P1-12: Require exact accepted-frame bitmask, measured sample count, frame identity, and split accepted timing
             matched_outcomes = (
                 acc_f == bobcat_b1_acc_frames
                 and int(rec["wrong_frames"]) == 0
                 and str(rec["decoded_sha256"]).lower() == bobcat_b1_decoded_sha
+                and rec["accepted_mask_valid"] is not None
+                and rec["accepted_mask_valid"] == bobcat_b1_acc_mask
+                and int(rec["accepted_samples_valid"]) > 0
+                and int(rec["accepted_samples_valid"]) == bobcat_b1_acc_samples
                 and acc_p50 is not None
                 and bobcat_b1_acc_median is not None
             )
@@ -691,7 +720,7 @@ def main() -> int:
                     "accepted_median_ns": f"{acc_p50:.1f}" if acc_p50 is not None else "NA",
                     "accepted_p99_ns": f"{acc_p99:.1f}" if acc_p99 is not None else "NA",
                     "cycles_p50": f"{float(rec['cycles_p50']):.1f}",
-                    "bobcat_b1_speedup_x": f"{speedup:.3f}",
+                    "bobcat_b1_attempted_speedup_x": f"{speedup:.3f}",
                     "matched_accepted_speedup_x": f"{matched_speedup:.3f}" if matched_speedup is not None else "NA",
                     "decoded_sha256": str(rec["decoded_sha256"]).lower(),
                 }
@@ -732,7 +761,7 @@ def main() -> int:
         "accepted_median_ns",
         "accepted_p99_ns",
         "cycles_p50",
-        "bobcat_b1_speedup_x",
+        "bobcat_b1_attempted_speedup_x",
         "matched_accepted_speedup_x",
         "decoded_sha256",
     ]

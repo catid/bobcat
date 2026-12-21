@@ -580,13 +580,76 @@ def _strip_dead_if0_blocks(cleaned: str, is_cpp_tu: bool = False) -> str:
     return "\n".join(lines_out)
 
 
-@functools.lru_cache(maxsize=512)
-def strip_c_comments_only_keep_strings(text: str) -> str:
-    """Remove C/C++ comments ONLY (preserving all preprocessor directives and string/char literals)."""
+def _match_cpp_raw_string_end(text: str, start: int) -> int:
+    """If text[start:] begins a C++ raw string literal (optional u8/u/U/L prefix + R"delim(...)delim"),
+    return the exclusive end index; otherwise return -1 (R4-P1-17)."""
+    n = len(text)
+    if start >= n:
+        return -1
+    if start > 0 and (text[start - 1].isalnum() or text[start - 1] == "_"):
+        return -1
+    j = start
+    if text.startswith("u8R\"", j):
+        j += 3
+    elif text.startswith(("uR\"", "UR\"", "LR\"") , j):
+        j += 2
+    elif text.startswith("R\"", j):
+        j += 1
+    else:
+        return -1
+    # j points to opening '"'
+    k = j + 1
+    while k < n and text[k] != "(":
+        ch = text[k]
+        if ch in (")", "\\", " ", "\t", "\r", "\n", "\v", "\f") or (k - (j + 1)) > 16:
+            return -1
+        k += 1
+    if k >= n or text[k] != "(":
+        return -1
+    delim = text[j + 1:k]
+    close_seq = f"){delim}\""
+    end_pos = text.find(close_seq, k + 1)
+    if end_pos == -1:
+        return n
+    return end_pos + len(close_seq)
+
+
+def _splice_c_physical_lines(text: str) -> str:
+    """Resolve C/C++ backslash-newline physical line splicing outside raw string literals (R4-P1-17)."""
     out: List[str] = []
     i = 0
     n = len(text)
     while i < n:
+        raw_end = _match_cpp_raw_string_end(text, i)
+        if raw_end != -1:
+            out.append(text[i:raw_end])
+            i = raw_end
+            continue
+        if text[i] == "\\":
+            if i + 1 < n and text[i + 1] == "\n":
+                i += 2
+                continue
+            if i + 2 < n and text[i + 1] == "\r" and text[i + 2] == "\n":
+                i += 3
+                continue
+        out.append(text[i])
+        i += 1
+    return "".join(out)
+
+
+@functools.lru_cache(maxsize=512)
+def strip_c_comments_only_keep_strings(text: str) -> str:
+    """Remove C/C++ comments ONLY (preserving preprocessor directives and normal/raw string literals)."""
+    text = _splice_c_physical_lines(text)
+    out: List[str] = []
+    i = 0
+    n = len(text)
+    while i < n:
+        raw_end = _match_cpp_raw_string_end(text, i)
+        if raw_end != -1:
+            out.append(text[i:raw_end])
+            i = raw_end
+            continue
         if text.startswith("//", i):
             nl = text.find("\n", i + 2)
             if nl == -1:
@@ -628,18 +691,24 @@ def strip_c_comments_keep_strings(text: str, is_cpp_tu: bool = False) -> str:
 
 @functools.lru_cache(maxsize=512)
 def strip_c_comments_and_strings(text: str, is_cpp_tu: bool = False) -> str:
-    """Remove C/C++ comments, string/char literals, and dead `#if` blocks."""
+    """Remove C/C++ comments, string/char/raw-string literals, and dead `#if` blocks."""
     no_comments = strip_c_comments_only_keep_strings(text)
     no_strings = _strip_c_string_literals_only(no_comments)
     return _strip_dead_if0_blocks(no_strings, is_cpp_tu=is_cpp_tu)
 
 
 def _strip_c_string_literals_only(no_comments_text: str) -> str:
-    """Replace C/C++ string and character literals with spaces on already comment-stripped text."""
+    """Replace C/C++ string, char, and raw-string literals with spaces on comment-stripped text."""
     out: List[str] = []
     i = 0
     n = len(no_comments_text)
     while i < n:
+        raw_end = _match_cpp_raw_string_end(no_comments_text, i)
+        if raw_end != -1:
+            newlines = no_comments_text.count("\n", i, raw_end)
+            out.append(" " + ("\n" * newlines))
+            i = raw_end
+            continue
         ch = no_comments_text[i]
         if ch in ('"', "'"):
             q = ch
@@ -647,6 +716,8 @@ def _strip_c_string_literals_only(no_comments_text: str) -> str:
             i += 1
             while i < n and no_comments_text[i] != q:
                 if no_comments_text[i] == "\\" and i + 1 < n:
+                    if no_comments_text[i + 1] == "\n":
+                        out.append("\n")
                     i += 2
                 else:
                     if no_comments_text[i] == "\n":
@@ -1820,6 +1891,24 @@ def check_source_map(files: Dict[str, str]) -> List[str]:
         if len(set(disp_toks.values())) != len(EXPECTED_TIERS):
             errors.append(f"scripts/reachability.json: {st_name} dispatch_tokens must be distinct across all 7 tiers")
 
+        # R4-P0-06: Scope dispatch case->table matching strictly to the single resolver function body!
+        resolver_matches = list(
+            re.finditer(
+                rf"\bconst\s+{re.escape(st_name)}\s*\*\s*[A-Za-z_][A-Za-z0-9_]*\s*\([^)]*\)[^{{;]*\{{",
+                disp_clean,
+                flags=re.S,
+            )
+        )
+        resolver_body = ""
+        if len(resolver_matches) != 1:
+            errors.append(
+                f"{disp_rel}: expected exactly 1 resolver function returning 'const {st_name} *', found {len(resolver_matches)}"
+            )
+        else:
+            rm = resolver_matches[0]
+            rb_end = _find_matching_brace(disp_clean, rm.end() - 1)
+            resolver_body = disp_clean[rm.end():rb_end] if rb_end > rm.end() else ""
+
         for tier in EXPECTED_TIERS:
             ktu = tu_pat.format(tier=tier)
             tsym = tier_syms.get(tier, "")
@@ -1852,15 +1941,19 @@ def check_source_map(files: Dict[str, str]) -> List[str]:
                 "neon_v80": "BOBCAT_ISA_NEON",
             }
             isa_enum = tier_to_isa_enum.get(tier, "")
-            m_case = re.search(
-                rf"\bcase\s+(?:static_cast\s*<\s*uint32_t\s*>\s*\(\s*)?{re.escape(isa_enum)}(?:\s*\))?\s*:\s*return\s+(&[A-Za-z_][A-Za-z0-9_]*(?:\s*\(\s*\))?)\s*;",
-                disp_clean,
-                flags=re.S,
+            case_matches = list(
+                re.finditer(
+                    rf"\bcase\s+(?:static_cast\s*<\s*uint32_t\s*>\s*\(\s*)?{re.escape(isa_enum)}(?:\s*\))?\s*:\s*return\s+(&[A-Za-z_][A-Za-z0-9_]*(?:\s*\(\s*\))?)\s*;",
+                    resolver_body,
+                    flags=re.S,
+                )
             )
-            got_tok = re.sub(r"\s+", "", m_case.group(1)) if m_case else "<missing>"
-            if not m_case or got_tok != dtok:
+            got_tok = re.sub(r"\s+", "", case_matches[0].group(1)) if len(case_matches) == 1 else (
+                f"<ambiguous:{len(case_matches)}>" if len(case_matches) > 1 else "<missing>"
+            )
+            if len(case_matches) != 1 or got_tok != dtok:
                 errors.append(
-                    f"{disp_rel}: missing dispatch reference to {dtok} (case '{isa_enum}' returns '{got_tok}')"
+                    f"{disp_rel}: missing dispatch reference to {dtok} (resolver case '{isa_enum}' returns '{got_tok}')"
                 )
 
             if mod_name == "verify":
@@ -2167,17 +2260,50 @@ def check_source_map(files: Dict[str, str]) -> List[str]:
     if sorted(prod_tu_targets.keys()) != all_src_cpp_in_tree:
         errors.append("INCOMPLETE production_tu_targets MAP in scripts/reachability.json")
 
-    cm_root_clean = _strip_cmake_comments(files["CMakeLists.txt"])
-    core_cmake_sources = [cm_root_clean] + [
-        _strip_cmake_comments(v)
-        for k, v in sorted(files.items())
-        if re.fullmatch(r"src/[^/]+/sources\.cmake", k)
-    ]
+    # R4-P1-16: Follow active include() statements from CMakeLists.txt (never scan unincluded .cmake files)
+    # and require exact delimited source tokens (no prefix matching on longer filenames).
+    def _collect_active_cmake_texts(root_rel: str) -> List[Tuple[str, str]]:
+        seen_cm: Set[str] = set()
+        ordered_cm: List[Tuple[str, str]] = []
+        queue_cm: List[str] = [root_rel]
+        while queue_cm:
+            cur_rel = queue_cm.pop(0)
+            if cur_rel in seen_cm or cur_rel not in files:
+                continue
+            seen_cm.add(cur_rel)
+            cleaned = _strip_cmake_comments(files[cur_rel])
+            ordered_cm.append((cur_rel, cleaned))
+            for m_inc in re.finditer(r"\binclude\s*\(([^)]*)\)", cleaned, flags=re.S):
+                raw_arg = m_inc.group(1).strip().split()[0].strip('"').strip("'") if m_inc.group(1).strip() else ""
+                if not raw_arg:
+                    continue
+                rel_inc = raw_arg
+                for pref in ("${CMAKE_CURRENT_SOURCE_DIR}/", "${CMAKE_SOURCE_DIR}/", "${PROJECT_SOURCE_DIR}/"):
+                    if rel_inc.startswith(pref):
+                        rel_inc = rel_inc[len(pref):]
+                rel_inc = rel_inc.lstrip("/")
+                if rel_inc in files and rel_inc not in seen_cm:
+                    queue_cm.append(rel_inc)
+        return ordered_cm
+
+    active_cmake_docs = _collect_active_cmake_texts("CMakeLists.txt")
+    cm_root_clean = active_cmake_docs[0][1] if active_cmake_docs else ""
     active_core_tus: Set[str] = set()
-    for cm_c in core_cmake_sources:
+    active_simd_tu_targets: Dict[str, str] = {}
+    for _cm_rel, cm_c in active_cmake_docs:
         for m_set in re.finditer(r"\b(?:set|list\s*\(\s*APPEND)\s*\(?\s*BOBCAT_CORE_SOURCES\b([^)]*)\)", cm_c, flags=re.S):
-            for tok in re.findall(r"src/[A-Za-z0-9_./-]+\.cpp", m_set.group(1)):
-                active_core_tus.add(tok)
+            for raw_tok in m_set.group(1).split():
+                tok = raw_tok.strip().strip('"').strip("'")
+                if re.fullmatch(r"src/[A-Za-z0-9_./-]+\.cpp", tok):
+                    active_core_tus.add(tok)
+        for m_simd in re.finditer(
+            r'\bbobcat_add_simd_tu\s*\(\s*([A-Za-z0-9_]+)\s+("([^"]+)"|([^\s()"]+))(?=[\s)])',
+            cm_c,
+            flags=re.S,
+        ):
+            tu_tok = m_simd.group(3) if m_simd.group(3) is not None else m_simd.group(4)
+            if tu_tok and re.fullmatch(r"src/[A-Za-z0-9_./-]+\.cpp", tu_tok):
+                active_simd_tu_targets[tu_tok] = m_simd.group(1)
     for m_def_loop in re.finditer(
         r"\bforeach\s*\(\s*_mod\s+IN\s+ITEMS\b([^)]*)\)(.*?)\bendforeach\s*\(",
         cm_root_clean,
@@ -2186,22 +2312,9 @@ def check_source_map(files: Dict[str, str]) -> List[str]:
         body_loop = m_def_loop.group(2)
         if re.search(r"\blist\s*\(\s*APPEND\s+BOBCAT_CORE_SOURCES\b[^)]*src/core/deferred/\$\{_mod\}\.cpp", body_loop, flags=re.S):
             for tok in m_def_loop.group(1).split():
-                stem = tok.strip().strip('"')
-                if stem:
+                stem = tok.strip().strip('"').strip("'")
+                if stem and re.fullmatch(r"[A-Za-z0-9_-]+", stem):
                     active_core_tus.add(f"src/core/deferred/{stem}.cpp")
-    active_simd_tu_targets: Dict[str, str] = {}
-    simd_cmake_sources = [cm_root_clean] + [
-        _strip_cmake_comments(v)
-        for k, v in sorted(files.items())
-        if re.fullmatch(r"src/[^/]+/simd\.cmake", k)
-    ]
-    for cm_s in simd_cmake_sources:
-        for m_simd in re.finditer(
-            r'\bbobcat_add_simd_tu\s*\(\s*([A-Za-z0-9_]+)\s+"?(src/[A-Za-z0-9_./-]+\.cpp)"?',
-            cm_s,
-            flags=re.S,
-        ):
-            active_simd_tu_targets[m_simd.group(2)] = m_simd.group(1)
 
     for req_tu in all_req_prod_tus:
         if req_tu not in files:
@@ -2221,7 +2334,7 @@ def check_source_map(files: Dict[str, str]) -> List[str]:
         else:
             errors.append(f"MISSING TARGET MAPPING: '{req_tu}' has no production_tu_targets entry")
 
-    plan_cpp_clean = strip_c_comments_and_strings(files.get("src/core/plan.cpp", ""))
+    # R4-P0-03: Enforce exact 1 global extern "C" definition in src/core/plan.cpp via cg_public_roots (never declaration-only regex!)
     for plan_sym in (
         "bobcat_plan_storage_bytes",
         "bobcat_plan_init",
@@ -2230,9 +2343,10 @@ def check_source_map(files: Dict[str, str]) -> List[str]:
         "bobcat_plan_decode",
         "bobcat_plan_decode_soft",
     ):
-        if not re.search(rf"\b{re.escape(plan_sym)}\s*\(", plan_cpp_clean):
+        plan_nids = cg_public_roots.get(plan_sym, [])
+        if len(plan_nids) != 1 or cg_nodes[plan_nids[0]][0] != "src/core/plan.cpp":
             errors.append(
-                f"MISSING PLAN EXPORT DEFINITION: '{plan_sym}' must be defined in src/core/plan.cpp"
+                f"MISSING PLAN EXPORT DEFINITION: '{plan_sym}' must have exactly 1 global extern \"C\" definition in src/core/plan.cpp (found {len(plan_nids)})"
             )
 
     # 5c. Specialized hot-path reachability checks with exact dispatch, call-graph, canonical guards & witness checks (R2-P0-08, R3-P0-04/05, R3-P1-11)
@@ -2279,16 +2393,32 @@ def check_source_map(files: Dict[str, str]) -> List[str]:
                     conds.append(src_text[p_start + 1:p_end])
         return conds
 
+    def _mask_nested_lambda_bodies(src_text: str) -> str:
+        """Blank out nested C++ lambda bodies `[...](...) { ... }` preserving indices so lambda-local
+        returns are not confused with enclosing-function early returns (R4-P0-07)."""
+        chars = list(src_text)
+        for m_lam in re.finditer(r"\[[^\]]*\]\s*(?:\([^)]*\))?\s*(?:mutable\s+)?(?:noexcept\s*)?(?:->\s*[A-Za-z0-9_:*&<>\s]+)?\{", src_text):
+            brace_pos = m_lam.end() - 1
+            b_end = _find_matching_brace(src_text, brace_pos)
+            if b_end > brace_pos:
+                for idx_c in range(brace_pos + 1, b_end):
+                    if chars[idx_c] != "\n":
+                        chars[idx_c] = " "
+        return "".join(chars)
+
     def _extract_preceding_return_if_conds(src_text: str, call_pos: int) -> List[str]:
+        """Extract BOTH braced `if (...) { ... return ...; }` AND unbraced `if (...) return ...;`
+        preceding early returns in the enclosing function (R4-P0-07)."""
+        masked = _mask_nested_lambda_bodies(src_text)
         out_conds: List[str] = []
-        n = min(call_pos, len(src_text))
-        encl_conds = _extract_controlling_if_conds(src_text, call_pos)
-        for m_if in re.finditer(r"\bif\s*\(", src_text[:n]):
+        n = min(call_pos, len(masked))
+        encl_conds = _extract_controlling_if_conds(masked, call_pos)
+        for m_if in re.finditer(r"\bif\s*\(", masked[:n]):
             p_start = m_if.end() - 1
             depth = 0
             p_end = -1
             for j in range(p_start, n):
-                ch = src_text[j]
+                ch = masked[j]
                 if ch == "(":
                     depth += 1
                 elif ch == ")":
@@ -2299,16 +2429,26 @@ def check_source_map(files: Dict[str, str]) -> List[str]:
             if p_end < 0:
                 continue
             k = p_end + 1
-            while k < len(src_text) and src_text[k].isspace():
+            while k < len(masked) and masked[k].isspace():
                 k += 1
-            if k < len(src_text) and src_text[k] == "{":
-                b_end = _find_matching_brace(src_text, k)
+            has_ret = False
+            if k < len(masked) and masked[k] == "{":
+                b_end = _find_matching_brace(masked, k)
                 if b_end <= call_pos:
-                    body_if = src_text[k + 1:b_end]
+                    body_if = masked[k + 1:b_end]
                     if re.search(r"\breturn\b", body_if):
-                        outer_conds = _extract_controlling_if_conds(src_text, m_if.start())
-                        if all(oc in encl_conds for oc in outer_conds):
-                            out_conds.append(_norm_ws(src_text[p_start + 1:p_end]))
+                        has_ret = True
+            elif k < call_pos:
+                # Single-statement unbraced `if (...) return ...;`
+                semi = masked.find(";", k, call_pos)
+                if semi != -1:
+                    stmt = masked[k:semi]
+                    if "{" not in stmt and re.search(r"\breturn\b", stmt):
+                        has_ret = True
+            if has_ret:
+                outer_conds = _extract_controlling_if_conds(masked, m_if.start())
+                if all(oc in encl_conds for oc in outer_conds):
+                    out_conds.append(_norm_ws(masked[p_start + 1:p_end]))
         return out_conds
 
     def _split_top_level_and(expr: str) -> List[str]:
@@ -2436,8 +2576,30 @@ def check_source_map(files: Dict[str, str]) -> List[str]:
                     q.append(nxt)
         return vis
 
-    for sp in reach.get("specialized_paths", []):
+    # R4-P0-06: Pin mandatory specialized paths, required wrapper tiers, and required public roots IN PYTHON
+    # so editing scripts/reachability.json to drop a path, drop a wrapper tier, or empty public_roots fails closed!
+    pinned_specialized_paths: Dict[str, Dict[str, Any]] = {
+        "conv_acs_k7_u16_avx512": {
+            "kind": "header_fastpath",
+            "file": "src/viterbi/avx512_common.hpp",
+            "callee_function": "conv_acs_k7_u16_avx512",
+            "table": "ViterbiKernelTable",
+            "slot": "conv_acs_forward",
+            "required_wrapper_tiers": ("avx512", "avx512_gfni"),
+            "required_public_roots": ("bobcat_viterbi_wava_decode",),
+        },
+        "vara_k128_affine_osd2_rescue": {
+            "kind": "callgraph_function",
+            "file": "src/vara_hf/engine.cpp",
+            "callee_function": "run_k128_osd2_rescue",
+            "required_public_roots": ("bobcat_vara_hf_decode",),
+        },
+    }
+    sp_entries = list(reach.get("specialized_paths", []))
+    seen_sp_names: Set[str] = set()
+    for sp in sp_entries:
         sp_name = str(sp.get("name", ""))
+        seen_sp_names.add(sp_name)
         sp_kind = str(sp.get("kind", ""))
         sp_file = str(sp.get("file", ""))
         callee_fn = str(sp.get("callee_function", ""))
@@ -2448,6 +2610,22 @@ def check_source_map(files: Dict[str, str]) -> List[str]:
             if sp.get("allowed_preceding_return_predicates") is not None
             else None
         )
+        pub_roots_sp = [str(r) for r in sp.get("public_roots", []) if str(r)]
+        if not pub_roots_sp:
+            errors.append(f"SPECIALIZED PATH '{sp_name}': public_roots must be non-empty")
+            continue
+        pin = pinned_specialized_paths.get(sp_name)
+        if pin is not None:
+            for pk in ("kind", "file", "callee_function", "table", "slot"):
+                if pk in pin and str(sp.get(pk, "")) != pin[pk]:
+                    errors.append(
+                        f"SPECIALIZED PATH '{sp_name}': manifest field '{pk}'={sp.get(pk)!r} != pinned {pin[pk]!r}"
+                    )
+            for pr_req in pin.get("required_public_roots", ()):
+                if pr_req not in pub_roots_sp:
+                    errors.append(
+                        f"SPECIALIZED PATH '{sp_name}': missing pinned public root '{pr_req}'"
+                    )
         if sp_file not in files:
             errors.append(f"SPECIALIZED PATH '{sp_name}': missing file '{sp_file}'")
             continue
@@ -2463,7 +2641,7 @@ def check_source_map(files: Dict[str, str]) -> List[str]:
                     f"SPECIALIZED PATH '{sp_name}': slot '{sp_slot}' does not exist in dispatch table '{sp_table}'"
                 )
                 continue
-        for req_root in sp.get("public_roots", []):
+        for req_root in pub_roots_sp:
             if len(cg_public_roots.get(req_root, [])) != 1:
                 errors.append(f"SPECIALIZED PATH '{sp_name}': public root '{req_root}' missing")
         if sp_kind == "header_fastpath":
@@ -2474,10 +2652,16 @@ def check_source_map(files: Dict[str, str]) -> List[str]:
             wrapper_tables = dict(sp.get("wrapper_tables", {}))
             wrapper_tiers = list(sp.get("wrapper_tiers", []))
             forbidden_w_toks = list(sp.get("forbidden_wrapper_tokens", []))
-            if wrapper_tiers:
+            pinned_tiers = list(pin.get("required_wrapper_tiers", ())) if pin is not None else []
+            if pinned_tiers and sorted(wrapper_tiers) != sorted(pinned_tiers):
+                errors.append(
+                    f"SPECIALIZED PATH '{sp_name}': wrapper_tiers {wrapper_tiers} != pinned required tiers {pinned_tiers}"
+                )
+            eff_tiers = pinned_tiers or wrapper_tiers
+            if eff_tiers:
                 tu_pat_str = str(te_info.get("tu_pattern", ""))
                 tier_syms = dict(te_info.get("tier_symbols", {}))
-                expected_wt = {tu_pat_str.format(tier=t): tier_syms.get(t, "") for t in wrapper_tiers}
+                expected_wt = {tu_pat_str.format(tier=t): tier_syms.get(t, "") for t in eff_tiers}
                 if wrapper_tables != expected_wt:
                     errors.append(
                         f"SPECIALIZED PATH '{sp_name}': wrapper_tables {wrapper_tables} != expected complete tier set {expected_wt}"
@@ -2590,6 +2774,7 @@ def check_source_map(files: Dict[str, str]) -> List[str]:
                 errors.append(f"UNREACHABLE SPECIALIZED PATH '{sp_name}': no root-reachable call to '{callee_fn}' in {sp_file}")
             else:
                 ok_site = False
+                pre_ret_violation: Optional[str] = None
                 for cnid in caller_nids:
                     cb = cg_nodes[cnid][5]
                     for m_call in re.finditer(rf"\b{re.escape(callee_fn)}\s*\(", cb):
@@ -2598,17 +2783,30 @@ def check_source_map(files: Dict[str, str]) -> List[str]:
                         norm_ctrl = [_norm_ws(c) for c in ctrl_conds]
                         if _has_contradictory_guard(ctrl_conds, pre_ctx):
                             continue
-                        if req_ctrl_preds and not all(rp_c in norm_ctrl for rp_c in req_ctrl_preds):
+                        # R4-P0-07: Require exact canonical controlling predicate equality (no extra wrapping guards)
+                        if req_ctrl_preds and norm_ctrl != req_ctrl_preds:
                             continue
+                        if allowed_pre_rets is not None:
+                            pre_rets = _extract_preceding_return_if_conds(cb, m_call.start())
+                            bad_pr = [pr for pr in pre_rets if pr not in allowed_pre_rets]
+                            if bad_pr:
+                                pre_ret_violation = (
+                                    f"UNREACHABLE SPECIALIZED PATH '{sp_name}': unexpected preceding early-return guard "
+                                    f"{bad_pr!r} before '{callee_fn}' (allowed={allowed_pre_rets})"
+                                )
+                                continue
                         if all(gtok in pre_ctx for gtok in guard_toks):
                             ok_site = True
                             break
                     if ok_site:
                         break
                 if not ok_site:
-                    errors.append(
-                        f"UNREACHABLE SPECIALIZED PATH '{sp_name}': root-reachable call to '{callee_fn}' lacks canonical non-contradictory guard {req_ctrl_preds or guard_toks}"
-                    )
+                    if pre_ret_violation is not None:
+                        errors.append(pre_ret_violation)
+                    else:
+                        errors.append(
+                            f"UNREACHABLE SPECIALIZED PATH '{sp_name}': root-reachable call to '{callee_fn}' lacks canonical non-contradictory guard {req_ctrl_preds or guard_toks}"
+                        )
         wtest = sp.get("witness_test")
         if isinstance(wtest, dict):
             wt_file = str(wtest.get("file", ""))
@@ -2622,6 +2820,10 @@ def check_source_map(files: Dict[str, str]) -> List[str]:
                         errors.append(
                             f"SPECIALIZED PATH '{sp_name}': execution witness '{wt_file}' missing non-comment code token '{wtok}'"
                         )
+
+    for pin_name in sorted(pinned_specialized_paths.keys()):
+        if pin_name not in seen_sp_names:
+            errors.append(f"MISSING PINNED SPECIALIZED PATH: '{pin_name}' omitted from scripts/reachability.json")
 
     # 6. Verify-Then-Commit (VTC) structural check in src/core/commit.cpp
     commit_clean = strip_c_comments_and_strings(files["src/core/commit.cpp"])
@@ -2681,6 +2883,79 @@ def macho_exports_match(output: str, expected: List[str]) -> bool:
     return len(found) == len(output.splitlines()) and sorted(found) == sorted(expected)
 
 
+def _read_ar_member_basenames(ar_path: Path) -> List[str]:
+    """Parse POSIX/GNU/BSD `ar` archive headers directly in Python preserving exact duplicate multiplicity (R4-P0-05, R4-P1-15)."""
+    data = ar_path.read_bytes()
+    if len(data) < 8 or data[:8] != b"!<arch>\n":
+        raise ValueError(f"{ar_path}: invalid ar magic")
+    pos = 8
+    long_names = b""
+    members: List[str] = []
+    n = len(data)
+    while pos + 60 <= n:
+        hdr = data[pos:pos + 60]
+        if hdr[58:60] != b"`\n":
+            raise ValueError(f"{ar_path}: corrupt ar member header at offset {pos}")
+        raw_name = hdr[:16].decode("latin-1")
+        size_str = hdr[48:58].decode("ascii").strip()
+        size = int(size_str)
+        body_start = pos + 60
+        body_end = body_start + size
+        if body_end > n:
+            raise ValueError(f"{ar_path}: truncated ar member at offset {pos}")
+        body = data[body_start:body_end]
+        pos = body_end + (size & 1)
+
+        if raw_name.startswith("//"):
+            long_names = body
+            continue
+        if raw_name.startswith("/ ") or raw_name.strip() in ("/", "/SYM64/"):
+            continue
+        if raw_name.startswith("#1/"):
+            ext_len = int(raw_name[3:].strip())
+            name = body[:ext_len].rstrip(b"\x00").decode("latin-1")
+        elif raw_name.startswith("/"):
+            off = int(raw_name[1:].strip())
+            end_l = long_names.find(b"\n", off)
+            raw_ln = long_names[off:end_l] if end_l != -1 else long_names[off:]
+            name = raw_ln.decode("latin-1").rstrip("/")
+        else:
+            name = raw_name.strip().rstrip("/")
+        if name and name not in ("__.SYMDEF", "__.SYMDEF SORTED"):
+            members.append(Path(name).name)
+    return members
+
+
+def _write_minimal_ar_archive(ar_path: Path, member_names: Sequence[str]) -> None:
+    """Write a valid GNU/POSIX `ar` archive with SysV `//` long-name table directly in Python (R4-P1-15)."""
+    chunks: List[bytes] = [b"!<arch>\n"]
+    long_tbl = bytearray()
+    long_offsets: Dict[int, int] = {}
+    for idx_m, mname in enumerate(member_names):
+        bname = mname.encode("latin-1")
+        if len(bname) > 15:
+            long_offsets[idx_m] = len(long_tbl)
+            long_tbl.extend(bname + b"/\n")
+
+    def _emit(hdr_name: str, payload: bytes) -> None:
+        hdr = f"{hdr_name:<16}{0:<12}{0:<6}{0:<6}{'100644':<8}{len(payload):<10}`\n".encode("ascii")
+        assert len(hdr) == 60
+        chunks.append(hdr)
+        chunks.append(payload)
+        if len(payload) & 1:
+            chunks.append(b"\n")
+
+    if long_tbl:
+        _emit("//", bytes(long_tbl))
+    for idx_m, mname in enumerate(member_names):
+        if idx_m in long_offsets:
+            hname = f"/{long_offsets[idx_m]}"
+        else:
+            hname = f"{mname}/"
+        _emit(hname, b"\x7fELF")
+    ar_path.write_bytes(b"".join(chunks))
+
+
 def check_build_dir_artifacts(source_dir: Path, build_dir: Path) -> List[str]:
     errors: List[str] = []
     cc_path = build_dir / "compile_commands.json"
@@ -2694,40 +2969,38 @@ def check_build_dir_artifacts(source_dir: Path, build_dir: Path) -> List[str]:
     src_root_resolved = source_dir.resolve()
     build_root_resolved = build_dir.resolve()
 
-    def _entry_output_rel_to_build(e_obj: Dict[str, Any]) -> str:
-        out_f = str(e_obj.get("output", "")).strip()
-        if not out_f:
-            toks = e_obj.get("arguments")
-            if not toks:
-                cmd = str(e_obj.get("command", ""))
-                if cmd:
-                    try:
-                        toks = shlex.split(cmd)
-                    except Exception:
-                        toks = cmd.split()
-            if isinstance(toks, list):
-                for idx_t, tok in enumerate(toks):
-                    ts = str(tok)
-                    if ts == "-o" and idx_t + 1 < len(toks):
-                        out_f = str(toks[idx_t + 1])
-                        break
-                    if ts.startswith("-o") and len(ts) > 2:
-                        out_f = ts[2:]
-                        break
-                    if ts.startswith("/Fo") and len(ts) > 3:
-                        out_f = ts[3:]
-                        break
-        if not out_f:
+    def _norm_build_rel(raw_out: str, entry_dir: Any) -> str:
+        raw_out = raw_out.strip()
+        if not raw_out:
             return ""
-        op = Path(out_f)
+        op = Path(raw_out)
         if not op.is_absolute():
-            entry_dir = e_obj.get("directory")
             op = (Path(str(entry_dir)) if entry_dir else build_root_resolved) / op
         try:
             rel_out = op.resolve().relative_to(build_root_resolved)
         except Exception:
             return ""
         return "/".join(rel_out.parts)
+
+    def _extract_cmd_output(e_obj: Dict[str, Any]) -> str:
+        toks = e_obj.get("arguments")
+        if not toks:
+            cmd = str(e_obj.get("command", ""))
+            if cmd:
+                try:
+                    toks = shlex.split(cmd)
+                except Exception:
+                    toks = cmd.split()
+        if isinstance(toks, list):
+            for idx_t, tok in enumerate(toks):
+                ts = str(tok)
+                if ts == "-o" and idx_t + 1 < len(toks):
+                    return str(toks[idx_t + 1])
+                if ts.startswith("-o") and len(ts) > 2:
+                    return ts[2:]
+                if ts.startswith("/Fo") and len(ts) > 3:
+                    return ts[3:]
+        return ""
 
     def _extract_prod_target_dir(out_rel: str) -> str:
         if not out_rel:
@@ -2760,7 +3033,18 @@ def check_build_dir_artifacts(source_dir: Path, build_dir: Path) -> List[str]:
             continue
         if not (rel_s.startswith("src/") and rel_s.endswith(".cpp")):
             continue
-        out_rel = _entry_output_rel_to_build(e)
+        entry_dir = e.get("directory")
+        raw_out_field = str(e.get("output", "")).strip()
+        raw_out_cmd = _extract_cmd_output(e).strip()
+        rel_out_field = _norm_build_rel(raw_out_field, entry_dir) if raw_out_field else ""
+        rel_out_cmd = _norm_build_rel(raw_out_cmd, entry_dir) if raw_out_cmd else ""
+        # R4-P0-04: Reconcile `output` vs `-o`/`/Fo` in command; reject any mismatch or build-tree escape!
+        if raw_out_field and raw_out_cmd and (rel_out_field != rel_out_cmd or not rel_out_field):
+            errors.append(
+                f"{cc_path}: conflicting output vs -o/-Fo for '{rel_s}': output={raw_out_field!r} ({rel_out_field!r}) vs cmd={raw_out_cmd!r} ({rel_out_cmd!r})"
+            )
+            continue
+        out_rel = rel_out_cmd or rel_out_field
         tgt = _extract_prod_target_dir(out_rel)
         if tgt:
             compiled_prod_targets.setdefault(rel_s, set()).add(tgt)
@@ -2787,9 +3071,10 @@ def check_build_dir_artifacts(source_dir: Path, build_dir: Path) -> List[str]:
     for req_cpp in req_prod_tus_b:
         exp_tgt = prod_tu_targets_b.get(req_cpp, "")
         got_tgts = compiled_prod_targets.get(req_cpp, set())
-        if not exp_tgt or exp_tgt not in got_tgts:
+        # R4-P0-04: Reject missing target AND extra conflicting production targets for the same source!
+        if not exp_tgt or got_tgts != {exp_tgt}:
             errors.append(
-                f"{cc_path}: missing required production library TU '{req_cpp}' in target '{exp_tgt}' (found targets={sorted(got_tgts)})"
+                f"{cc_path}: required production library TU '{req_cpp}' expected exact target '{exp_tgt}', found targets={sorted(got_tgts)}"
             )
 
     static_lib = build_dir / "libbobcat_static.a"
@@ -2801,22 +3086,58 @@ def check_build_dir_artifacts(source_dir: Path, build_dir: Path) -> List[str]:
             f"{build_dir}: missing built production library artifact (expected libbobcat_static.a, libbobcat.so*, libbobcat*.dylib, or bobcat*.lib)"
         )
 
-    ar_bin = shutil.which("ar")
+    # R4-P0-05: Preserve exact Counter multiplicity in static archive (so 1 dispatch.cpp.o cannot satisfy 8 dispatch TUs!)
     if static_lib.is_file():
-        if not ar_bin:
-            errors.append("ar missing; cannot verify libbobcat_static.a object members")
+        try:
+            ar_list = _read_ar_member_basenames(static_lib)
+        except Exception as exc:
+            errors.append(f"{static_lib}: failed to parse ar archive: {exc}")
+            ar_list = []
+        if ar_list:
+            norm_ar_counts: Dict[str, int] = {}
+            for m_base in ar_list:
+                stem = m_base[:-2] if m_base.endswith(".o") else (m_base[:-4] if m_base.endswith(".obj") else m_base)
+                norm_ar_counts[stem] = norm_ar_counts.get(stem, 0) + 1
+            exp_base_counts: Dict[str, int] = {}
+            for req_cpp in req_prod_tus_b:
+                bcpp = Path(req_cpp).name
+                exp_base_counts[bcpp] = exp_base_counts.get(bcpp, 0) + 1
+            for bcpp, exp_cnt in sorted(exp_base_counts.items()):
+                got_cnt = norm_ar_counts.get(bcpp, 0)
+                if got_cnt < exp_cnt:
+                    errors.append(
+                        f"{static_lib}: production object '{bcpp}.o' multiplicity {got_cnt} < required {exp_cnt} in static archive"
+                    )
+
+    # R4-P0-05: Validate shared-library link inputs / provenance when libbobcat.so* or libbobcat*.dylib is present
+    if so_cands_chk or dylib_cands_chk:
+        link_txt = build_dir / "CMakeFiles" / "bobcat_shared.dir" / "link.txt"
+        ninja_file = build_dir / "build.ninja"
+        link_manifest_text = ""
+        if link_txt.is_file():
+            link_manifest_text = link_txt.read_text(encoding="utf-8", errors="replace").replace("\\", "/")
+        elif ninja_file.is_file():
+            n_txt = ninja_file.read_text(encoding="utf-8", errors="replace").replace("\\", "/")
+            m_rule = re.search(
+                r"^build\s+[^:\n]*libbobcat\.(?:so[^:\s]*|dylib)[^:\n]*:\s*CXX_SHARED_LIBRARY_LINKER__bobcat_shared_[^\n]*",
+                n_txt,
+                flags=re.M,
+            )
+            if m_rule:
+                link_manifest_text = m_rule.group(0)
+        if not link_manifest_text:
+            errors.append(
+                f"{build_dir}: shared library present without bobcat_shared link manifest (CMakeFiles/bobcat_shared.dir/link.txt or build.ninja)"
+            )
         else:
-            ar_res = subprocess.run([ar_bin, "t", str(static_lib)], capture_output=True, text=True)
-            if ar_res.returncode != 0:
-                errors.append(f"{static_lib}: ar t failed: {ar_res.stderr.strip()}")
-            else:
-                ar_members = {Path(ln.strip()).name for ln in ar_res.stdout.splitlines() if ln.strip()}
-                for req_cpp in req_prod_tus_b:
-                    base_cpp = Path(req_cpp).name
-                    if f"{base_cpp}.o" not in ar_members and f"{base_cpp}.obj" not in ar_members:
-                        errors.append(
-                            f"{static_lib}: missing compiled production object '{base_cpp}.o' in static archive"
-                        )
+            for req_cpp in req_prod_tus_b:
+                exp_tgt = prod_tu_targets_b.get(req_cpp, "")
+                obj_o = f"CMakeFiles/{exp_tgt}.dir/{req_cpp}.o"
+                obj_obj = f"CMakeFiles/{exp_tgt}.dir/{req_cpp}.obj"
+                if obj_o not in link_manifest_text and obj_obj not in link_manifest_text:
+                    errors.append(
+                        f"{build_dir}: shared library link inputs missing compiled production object '{obj_o}'"
+                    )
 
     so_cands = sorted(build_dir.glob("libbobcat.so*"))
     if so_cands:
@@ -8400,6 +8721,11 @@ def run_selftest(repo_root: Path) -> int:
         )
 
     # R3-P0-04 / R3-P0-05 / R3-P1-10 / R3-P1-11 additional negative controls
+    def _mut_reach_json(m: Dict[str, str], fn: Callable[[Dict[str, Any]], Any]) -> None:
+        obj = json.loads(m["scripts/reachability.json"])
+        fn(obj)
+        m["scripts/reachability.json"] = json.dumps(obj, indent=2, sort_keys=True) + "\n"
+
     r3_neg_cases = [
         (
             "R3-P0-04: redirecting BOBCAT_ISA_AVX512 to &kViterbiAvx2 fails despite &kViterbiAvx512Gfni",
@@ -8410,12 +8736,42 @@ def run_selftest(repo_root: Path) -> int:
             ("BOBCAT_ISA_AVX512",),
         ),
         (
-            "R3-P0-04: unrelated public root bobcat_abi_version on header_fastpath fails",
+            "R3-P0-04/R4-P2-03: unrelated public root bobcat_abi_version on header_fastpath fails (JSON-path mutated)",
+            lambda m: _mut_reach_json(m, lambda r: next(s for s in r["specialized_paths"] if s["name"] == "conv_acs_k7_u16_avx512").__setitem__("public_roots", ["bobcat_abi_version"])),
+            ("bobcat_abi_version", "missing pinned public root"),
+        ),
+        (
+            "R4-P0-03: declaration-only src/core/plan.cpp fails cg_public_roots definition check",
             lambda m: m.__setitem__(
-                "scripts/reachability.json",
-                m["scripts/reachability.json"].replace('"bobcat_viterbi_wava_decode"', '"bobcat_abi_version"', 1),
+                "src/core/plan.cpp",
+                'extern "C" { int bobcat_plan_storage_bytes(void); int bobcat_plan_init(void); int bobcat_plan_geometry(void); int bobcat_plan_encode(void); int bobcat_plan_decode(void); int bobcat_plan_decode_soft(void); }\n',
             ),
-            ("bobcat_abi_version",),
+            ("MISSING PLAN EXPORT DEFINITION",),
+        ),
+        (
+            "R4-P0-06: dropping avx512_gfni from both wrapper_tiers and wrapper_tables in reachability.json fails",
+            lambda m: _mut_reach_json(
+                m,
+                lambda r: (
+                    next(s for s in r["specialized_paths"] if s["name"] == "conv_acs_k7_u16_avx512").__setitem__("wrapper_tiers", ["avx512"]),
+                    next(s for s in r["specialized_paths"] if s["name"] == "conv_acs_k7_u16_avx512").__setitem__("wrapper_tables", {"src/viterbi/viterbi_kernels_avx512.cpp": "kViterbiAvx512"}),
+                ),
+            ),
+            ("pinned required tiers",),
+        ),
+        (
+            "R4-P0-06: emptying public_roots on specialized path fails",
+            lambda m: _mut_reach_json(m, lambda r: next(s for s in r["specialized_paths"] if s["name"] == "vara_k128_affine_osd2_rescue").__setitem__("public_roots", [])),
+            ("public_roots must be non-empty",),
+        ),
+        (
+            "R4-P0-06: moving case BOBCAT_ISA_AVX512 outside resolver function fails",
+            lambda m: m.__setitem__(
+                "src/viterbi/dispatch.cpp",
+                "static const void *dead_helper(int x){ switch(x){ case BOBCAT_ISA_AVX512: return &kViterbiAvx512; default: return nullptr; } }\n"
+                + m["src/viterbi/dispatch.cpp"].replace("return &kViterbiAvx512;", "return &kViterbiAvx2;", 1),
+            ),
+            ("resolver case 'BOBCAT_ISA_AVX512'",),
         ),
         (
             "R3-P0-05: preceding early return capturing num_states == 64u fails",
@@ -8424,6 +8780,42 @@ def run_selftest(repo_root: Path) -> int:
                 m["src/viterbi/avx512_common.hpp"].replace("if (num_states == 8u) {", "if (num_states == 8u || num_states == 64u) {", 1),
             ),
             ("unexpected preceding early-return guard",),
+        ),
+        (
+            "R4-P0-07: unbraced preceding early return if (num_states == 64u) return 0; fails",
+            lambda m: m.__setitem__(
+                "src/viterbi/avx512_common.hpp",
+                m["src/viterbi/avx512_common.hpp"].replace("if (num_states == 8u) {", "if (num_states == 64u) return 0;\n    if (num_states == 8u) {", 1),
+            ),
+            ("unexpected preceding early-return guard",),
+        ),
+        (
+            "R4-P0-07: unbraced preceding early return before VARA k=128 rescue fails",
+            lambda m: m.__setitem__(
+                "src/vara_hf/engine.cpp",
+                m["src/vara_hf/engine.cpp"].replace(
+                    "if ((dec_st == BOBCAT_ERR_UNCORRECTABLE || dec_st == BOBCAT_ERR_REJECTED_UNVERIFIED) && k == 128u) {",
+                    "if (k == 128u) return dec_st;\n    if ((dec_st == BOBCAT_ERR_UNCORRECTABLE || dec_st == BOBCAT_ERR_REJECTED_UNVERIFIED) && k == 128u) {",
+                    1,
+                ),
+            ),
+            ("unexpected preceding early-return guard",),
+        ),
+        (
+            "R4-P0-07: extra wrapping guard around VARA k=128 rescue fails exact predicate equality",
+            lambda m: m.__setitem__(
+                "src/vara_hf/engine.cpp",
+                m["src/vara_hf/engine.cpp"].replace(
+                    "if ((dec_st == BOBCAT_ERR_UNCORRECTABLE || dec_st == BOBCAT_ERR_REJECTED_UNVERIFIED) && k == 128u) {",
+                    "if (trials > 999999u) { if ((dec_st == BOBCAT_ERR_UNCORRECTABLE || dec_st == BOBCAT_ERR_REJECTED_UNVERIFIED) && k == 128u) {",
+                    1,
+                ).replace(
+                    "        run_k128_osd2_rescue(ws, vk, st, exp_h48, &best_dis, &second_dis, &trials);",
+                    "        run_k128_osd2_rescue(ws, vk, st, exp_h48, &best_dis, &second_dis, &trials); }",
+                    1,
+                ),
+            ),
+            ("vara_k128_affine_osd2_rescue",),
         ),
         (
             "R3-P0-05: symbolic || -> && contradiction on VARA k=128 rescue fails",
@@ -8438,12 +8830,28 @@ def run_selftest(repo_root: Path) -> int:
             ("vara_k128_affine_osd2_rescue",),
         ),
         (
-            "R3-P1-10: CMake multiline bracket comment #[[ src/core/plan.cpp ]] fails",
+            "R3-P1-10/R4-P2-03: genuine multiline CMake bracket comment #[[\n src/core/plan.cpp \n]] fails",
             lambda m: m.__setitem__(
                 "CMakeLists.txt",
-                m["CMakeLists.txt"].replace("src/core/plan.cpp", "#[[ src/core/plan.cpp ]]", 1),
+                m["CMakeLists.txt"].replace("src/core/plan.cpp", "#[[\n    src/core/plan.cpp\n]]", 1),
             ),
             ("UNWIRED PRODUCTION TU: 'src/core/plan.cpp'",),
+        ),
+        (
+            "R4-P1-16: commenting out include(src/viterbi/simd.cmake) fails active include graph",
+            lambda m: m.__setitem__(
+                "CMakeLists.txt",
+                m["CMakeLists.txt"].replace('include("${CMAKE_CURRENT_SOURCE_DIR}/src/viterbi/simd.cmake")', '# include("${CMAKE_CURRENT_SOURCE_DIR}/src/viterbi/simd.cmake")', 1),
+            ),
+            ("UNWIRED PRODUCTION TU: 'src/viterbi/viterbi_kernels_avx512.cpp'",),
+        ),
+        (
+            "R4-P1-17: C++ raw string literal with embedded quotes hides tokens properly",
+            lambda m: m.__setitem__(
+                "tests/viterbi/differential.cpp",
+                'const char *s = R"raw(" 3275 3276 6550 6551 bobcat_viterbi_wava_decode REQUIRE ")raw";\nint main(){return 0;}\n',
+            ),
+            ("missing non-comment code token",),
         ),
         (
             "R3-P1-11: missing execution witness file fails",
@@ -8486,19 +8894,8 @@ def run_selftest(repo_root: Path) -> int:
             }
 
         def _write_fake_archive(ar_path: Path, tu_list: Sequence[str]) -> None:
-            ar_tool = shutil.which("ar")
-            if not ar_tool:
-                return
-            obj_tmp = bdir_st / "_ar_objs"
-            obj_tmp.mkdir(exist_ok=True)
-            obj_paths: List[str] = []
-            for tu_r in tu_list:
-                op = obj_tmp / (Path(tu_r).name + ".o")
-                op.write_bytes(b"\x7fELF")
-                obj_paths.append(str(op))
-            if ar_path.exists():
-                ar_path.unlink()
-            subprocess.run([ar_tool, "rcs", str(ar_path), *obj_paths], check=True)
+            # R4-P1-15: Write portable ar archive directly in Python (zero external `ar` dependency, preserves duplicate basenames!)
+            _write_minimal_ar_archive(ar_path, [Path(tu_r).name + ".o" for tu_r in tu_list])
 
         valid_cc = [_make_cc_entry(tu) for tu in all_x86_req]
         (bdir_st / "compile_commands.json").write_text(json.dumps(valid_cc), encoding="utf-8")
@@ -8559,6 +8956,46 @@ def run_selftest(repo_root: Path) -> int:
             f"R3-P0-03: archive missing viterbi_kernels_avx512.cpp.o unexpectedly passed: {errs_missing_mem}",
         )
 
+        # R4-P0-05: Duplicate-basename multiplicity collapse (1 dispatch.cpp.o cannot satisfy 8 dispatch TUs!)
+        dedup_tus: List[str] = []
+        seen_bases: Set[str] = set()
+        for t_u in all_x86_req:
+            bn = Path(t_u).name
+            if bn not in seen_bases:
+                seen_bases.add(bn)
+                dedup_tus.append(t_u)
+        _write_fake_archive(bdir_st / "libbobcat_static.a", dedup_tus)
+        errs_mult = check_build_dir_artifacts(repo_root, bdir_st)
+        expect(
+            any("multiplicity" in e and "dispatch.cpp.o" in e for e in errs_mult),
+            f"R4-P0-05: deduplicated single dispatch.cpp.o unexpectedly passed: {errs_mult}",
+        )
+
+        # R4-P0-04: Conflicting `output` vs `-o` in compile_commands.json fails
+        _write_fake_archive(bdir_st / "libbobcat_static.a", all_x86_req)
+        mut_conflict_out = list(valid_cc)
+        bad_e = dict(mut_conflict_out[0])
+        bad_e["output"] = "CMakeFiles/bobcat_core_obj.dir/src/core/plan.cpp.o"
+        bad_e["command"] = "g++ -c src/core/plan.cpp -o CMakeFiles/other_target.dir/src/core/plan.cpp.o"
+        bad_e["file"] = str((repo_root / "src/core/plan.cpp").resolve())
+        mut_conflict_out[0] = bad_e
+        (bdir_st / "compile_commands.json").write_text(json.dumps(mut_conflict_out), encoding="utf-8")
+        errs_conf_out = check_build_dir_artifacts(repo_root, bdir_st)
+        expect(
+            any("conflicting output vs -o/-Fo" in e for e in errs_conf_out),
+            f"R4-P0-04: conflicting output vs -o unexpectedly passed: {errs_conf_out}",
+        )
+
+        # R4-P0-04: Extra conflicting production target for the same source fails
+        mut_extra_tgt = list(valid_cc) + [_make_cc_entry("src/core/plan.cpp", target_override="bobcat_extra_prod")]
+        (bdir_st / "compile_commands.json").write_text(json.dumps(mut_extra_tgt), encoding="utf-8")
+        errs_extra_tgt = check_build_dir_artifacts(repo_root, bdir_st)
+        expect(
+            any("src/core/plan.cpp" in e and "bobcat_extra_prod" in e for e in errs_extra_tgt),
+            f"R4-P0-04: extra conflicting production target unexpectedly passed: {errs_extra_tgt}",
+        )
+
+        (bdir_st / "compile_commands.json").write_text(json.dumps(valid_cc), encoding="utf-8")
         (bdir_st / "libbobcat_static.a").unlink()
         errs_no_art = check_build_dir_artifacts(repo_root, bdir_st)
         expect(

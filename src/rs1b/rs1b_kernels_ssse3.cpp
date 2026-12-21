@@ -118,7 +118,7 @@ struct Backend {
     }
 
     // Self-reciprocal polynomial constant-sharing & paired-XMM ring LFSR + 128-bit palindromic B=1:
-    // Correspondence with Jeff Reid <jeffareid@jeffareid.net>
+    // Correspondence with Jeff Reid
     template <uint32_t R, bool Full64>
     __attribute__((noinline)) static void encode_batch64_sr_ring(
         const Gf8Tables &gf, const Rs1bPlan &plan, Rs1bBatch64Scratch *sc) noexcept {
@@ -259,7 +259,7 @@ struct Backend {
         if (plan.r >= 4u) {
             // 4-byte-step branchless SSSE3 LFSR (breaks serial movd dependency 4x);
             // when r==32 & self-reciprocal, u3*g3_hi reuses palindromic reverse of u3*g3_lo:
-            // Correspondence with Jeff Reid <jeffareid@jeffareid.net>
+            // Correspondence with Jeff Reid
             alignas(16) static constexpr uint8_t kRev15[16] = {
                 14u, 13u, 12u, 11u, 10u, 9u, 8u, 7u, 6u, 5u, 4u, 3u, 2u, 1u, 0u, 0x80u
             };

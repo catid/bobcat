@@ -869,6 +869,9 @@ static void NativeContext_dealloc(NativeContextObj *self) {
     Py_TYPE(self)->tp_free((PyObject *)self);
 }
 
+struct RawSyncState;
+static int bc_ensure_raw_sync_ready(struct RawSyncState **out_sync);
+
 static int NativeContext_init(NativeContextObj *self, PyObject *args, PyObject *kwds) {
     if (self->owner_pid != bc_current_pid()) {
         raise_bobcat_status(BOBCAT_ERR_BAD_STATE, "Context inherited across fork() cannot be used in child process");
@@ -901,6 +904,13 @@ static int NativeContext_init(NativeContextObj *self, PyObject *args, PyObject *
     }
     if (self->owner_pid != bc_current_pid()) {
         raise_bobcat_status(BOBCAT_ERR_BAD_STATE, "Context inherited across fork() cannot be used in child process");
+        return -1;
+    }
+    /* R4-P0-02: Eagerly initialize post-fork global raw sync state during child Context construction
+     * so subsequent preallocated fast-path encode/decode calls remain strictly 0-alloc. */
+    struct RawSyncState *raw_sync_ready = NULL;
+    if (bc_ensure_raw_sync_ready(&raw_sync_ready) != 0) {
+        raise_bobcat_status(BOBCAT_ERR_INTERNAL, "Failed to initialize post-fork synchronization state");
         return -1;
     }
     bobcat_context_t *c = (bobcat_context_t *)alloc_aligned_64(sizeof(bobcat_context_t));
@@ -1080,7 +1090,7 @@ static int batch_scratch_has_dup_results(BatchScratch *scr, PyObject *const *ite
     return 0;
 }
 
-typedef struct {
+typedef struct RawSyncState {
     bc_static_mutex_t batch_mu;
     bc_cond_t batch_cv;
     bc_static_mutex_t ws_mu;
@@ -1122,7 +1132,8 @@ enum {
     LOCK_CTX_FORKED = 8,
     LOCK_WS_FORKED = 9,
     LOCK_STATE_FORKED = 10,
-    LOCK_PLAN_FORKED = 11
+    LOCK_PLAN_FORKED = 11,
+    LOCK_SYNC_INIT_FAILED = 12
 };
 
 #define RAW_WS_REGISTRY_SLOTS 256
@@ -1134,8 +1145,6 @@ typedef struct {
 } RawWsClaim;
 
 static RawWsClaim g_raw_ws_claims[RAW_WS_REGISTRY_SLOTS];
-
-static int bc_ensure_raw_sync_ready(RawSyncState **out_sync);
 
 static int raw_ws_try_claim_nogil(const void *buf, size_t len, int *out_slot) {
     *out_slot = -1;
@@ -1149,7 +1158,7 @@ static int raw_ws_try_claim_nogil(const void *buf, size_t len, int *out_slot) {
     }
     RawSyncState *sync = NULL;
     if (bc_ensure_raw_sync_ready(&sync) != 0) {
-        return LOCK_WS_FORKED;
+        return LOCK_SYNC_INIT_FAILED;
     }
     bc_static_mutex_lock(&sync->ws_mu);
     int free_slot = -1;
@@ -1277,6 +1286,8 @@ static PyObject *raise_lock_error(int lock_err) {
             return raise_bobcat_status(BOBCAT_ERR_OVERFLOW, "workspace address range overflow");
         case LOCK_WS_REGISTRY_FULL:
             return raise_bobcat_status(BOBCAT_ERR_BAD_STATE, "too many concurrent workspace buffers");
+        case LOCK_SYNC_INIT_FAILED:
+            return raise_bobcat_status(BOBCAT_ERR_INTERNAL, "Failed to initialize post-fork synchronization state");
         default:
             return raise_bobcat_status(BOBCAT_ERR_INTERNAL, "unexpected workspace lock status");
     }
@@ -1868,6 +1879,13 @@ static int NativeWorkspace_init(NativeWorkspaceObj *self, PyObject *args, PyObje
     }
     if (self->owner_pid != bc_current_pid()) {
         raise_bobcat_status(BOBCAT_ERR_BAD_STATE, "Workspace inherited across fork() cannot be used in child process");
+        return -1;
+    }
+    /* R4-P0-02: Eagerly initialize post-fork global raw sync state during child Workspace construction
+     * so preallocated fast-path encode/decode calls remain strictly 0-alloc. */
+    struct RawSyncState *raw_sync_ready = NULL;
+    if (bc_ensure_raw_sync_ready(&raw_sync_ready) != 0) {
+        raise_bobcat_status(BOBCAT_ERR_INTERNAL, "Failed to initialize post-fork synchronization state");
         return -1;
     }
 

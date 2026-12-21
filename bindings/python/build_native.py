@@ -64,11 +64,63 @@ def sanitize_flag_tokens(tokens: list[str]) -> list[str]:
     return kept
 
 
+def _split_windows_cmdline(raw: str) -> list[str]:
+    """Windows CommandLineToArgvW-compatible tokenizer preserving attached quotes and backslashes."""
+    tokens: list[str] = []
+    cur: list[str] = []
+    in_quotes = False
+    in_token = False
+    i = 0
+    n = len(raw)
+    while i < n:
+        ch = raw[i]
+        if ch in (" ", "\t", "\r", "\n") and not in_quotes:
+            if in_token:
+                tokens.append("".join(cur))
+                cur = []
+                in_token = False
+            i += 1
+            continue
+        in_token = True
+        if ch == "\\":
+            bs_count = 0
+            while i < n and raw[i] == "\\":
+                bs_count += 1
+                i += 1
+            if i < n and raw[i] == '"':
+                cur.append("\\" * (bs_count // 2))
+                if bs_count % 2 == 1:
+                    cur.append('"')
+                else:
+                    in_quotes = not in_quotes
+                i += 1
+            else:
+                cur.append("\\" * bs_count)
+            continue
+        if ch == '"':
+            if in_quotes and i + 1 < n and raw[i + 1] == '"':
+                cur.append('"')
+                i += 2
+            else:
+                in_quotes = not in_quotes
+                i += 1
+            continue
+        cur.append(ch)
+        i += 1
+    if in_token:
+        tokens.append("".join(cur))
+    return tokens
+
+
+def _split_cmd_tokens(raw: str, *, posix: bool) -> list[str]:
+    if posix:
+        return shlex.split(raw, posix=True)
+    return _split_windows_cmdline(raw)
+
+
 def sanitize_flag_string(raw: str, *, posix: bool | None = None) -> str:
     use_posix = (os.name != "nt") if posix is None else posix
-    toks = shlex.split(raw, posix=use_posix)
-    if not use_posix:
-        toks = [t[1:-1] if len(t) >= 2 and t[0] == '"' and t[-1] == '"' else t for t in toks]
+    toks = _split_cmd_tokens(raw, posix=use_posix)
     return _join_flags_for_platform(sanitize_flag_tokens(toks), posix=use_posix)
 
 
@@ -101,9 +153,7 @@ def _extract_compiler_binary(raw: str, *, posix: bool) -> str:
         return ""
     if pathlib.Path(raw).exists():
         return raw
-    toks = shlex.split(raw, posix=posix)
-    if not posix:
-        toks = [t[1:-1] if len(t) >= 2 and t[0] == '"' and t[-1] == '"' else t for t in toks]
+    toks = _split_cmd_tokens(raw, posix=posix)
     idx = 0
     while idx < len(toks):
         base = pathlib.Path(toks[idx]).name.lower()
@@ -122,18 +172,18 @@ def _extract_compiler_binary(raw: str, *, posix: bool) -> str:
 def resolve_windows_clang_cl(env: dict[str, str] | None = None) -> str:
     """Resolve Windows compiler selection once for both CMake and setuptools.
 
-    - Explicitly rejects native MSVC cl.exe (never silently falls back to PATH clang-cl).
-    - Resolves explicit clang-cl in CC/CXX.
-    - Returns "" for non-MSVC toolchains (e.g. MinGW-w64 gcc/clang).
+    - Validates BOTH CC and CXX completely (never short-circuiting on CC before inspecting CXX).
+    - Explicitly rejects native MSVC cl.exe in either CC or CXX.
+    - Rejects mixed clang-cl + non-clang-cl CC/CXX pairs.
+    - Returns "" for pure non-MSVC toolchains (e.g. MinGW-w64 gcc/g++).
     - Falls back to PATH clang-cl only when neither CC nor CXX was explicitly set.
     """
     src_env = os.environ if env is None else env
-    saw_explicit = False
+    parsed_vars: list[tuple[str, str, str, str]] = []
     for var in ("CC", "CXX"):
         raw = src_env.get(var, "").strip()
         if not raw:
             continue
-        saw_explicit = True
         cc_bin = _extract_compiler_binary(raw, posix=False)
         base = pathlib.Path(cc_bin).name.lower()
         if base in ("cl", "cl.exe"):
@@ -141,11 +191,25 @@ def resolve_windows_clang_cl(env: dict[str, str] | None = None) -> str:
                 f"Explicit native MSVC {var}={raw!r} cannot enforce BOBCAT_1.0 per-TU ISA isolation "
                 "(-mno-sse/-mno-sse2 baseline). Use clang-cl or MinGW-w64 GCC/Clang."
             )
+        parsed_vars.append((var, raw, cc_bin, base))
+    saw_explicit = bool(parsed_vars)
+    resolved_clang_cl = ""
+    saw_non_clang_cl = False
+    for var, raw, cc_bin, base in parsed_vars:
         if "clang-cl" in base:
             found = shutil.which(cc_bin) or (cc_bin if pathlib.Path(cc_bin).is_file() else "")
             if not found:
                 raise RuntimeError(f"Requested {var}={raw!r} (clang-cl) was not found on PATH or disk.")
-            return found
+            if not resolved_clang_cl:
+                resolved_clang_cl = found
+        else:
+            saw_non_clang_cl = True
+    if resolved_clang_cl and saw_non_clang_cl:
+        raise RuntimeError(
+            "Mixed Windows toolchain: CC and CXX must both target clang-cl or both target MinGW-w64 GCC/Clang."
+        )
+    if resolved_clang_cl:
+        return resolved_clang_cl
     if saw_explicit:
         return ""
     return shutil.which("clang-cl") or ""
@@ -164,9 +228,7 @@ def _split_compiler_env(
     if not raw or pathlib.Path(raw).exists():
         return []
     use_posix = (os.name != "nt") if posix is None else posix
-    toks = shlex.split(raw, posix=use_posix)
-    if not use_posix:
-        toks = [t[1:-1] if len(t) >= 2 and t[0] == '"' and t[-1] == '"' else t for t in toks]
+    toks = _split_cmd_tokens(raw, posix=use_posix)
     if len(toks) <= 1:
         return []
 
@@ -259,50 +321,73 @@ def _find_cmake_shared_output(build_dir: pathlib.Path) -> pathlib.Path:
     raise FileNotFoundError(f"Built Release Bobcat shared library not found under {build_dir}")
 
 
-def build_shared_lib(
-    csrc_root: pathlib.Path | None = None,
-    build_dir: pathlib.Path | None = None,
-    out_dir: pathlib.Path | None = None,
-) -> pathlib.Path:
-    root = (csrc_root or resolve_csrc_root()).resolve()
-    bdir = (build_dir or (HERE / "build" / "cmake_native")).resolve()
-    odir = (out_dir or (HERE / "bobcat")).resolve()
+_WINDOWS_COMPILER_PATH_GENERATORS = frozenset({
+    "ninja",
+    "ninja multi-config",
+    "nmake makefiles",
+    "nmake makefiles jom",
+    "unix makefiles",
+    "mingw makefiles",
+    "msys makefiles",
+})
 
-    bdir.mkdir(parents=True, exist_ok=True)
-    odir.mkdir(parents=True, exist_ok=True)
 
-    import hashlib
-    import json
-
-    env = clean_cmake_env()
-    extra_cmake_defs: list[str] = []
-    win_clang_cl = resolve_windows_clang_cl(env) if os.name == "nt" else ""
-    extra_cmake_defs.extend(_split_compiler_env(env, "CC", "CMAKE_C_COMPILER", "CMAKE_C_COMPILER_LAUNCHER"))
-    extra_cmake_defs.extend(_split_compiler_env(env, "CXX", "CMAKE_CXX_COMPILER", "CMAKE_CXX_COMPILER_LAUNCHER"))
-
-    if os.name == "nt" and win_clang_cl:
-        gen_env = env.get("CMAKE_GENERATOR", "")
-        use_ninja = bool(shutil.which("ninja")) and (not gen_env or gen_env.lower() == "ninja")
-        if use_ninja:
-            if not gen_env:
-                extra_cmake_defs.extend(["-G", "Ninja"])
-            if not any(d.startswith("-DCMAKE_C_COMPILER=") for d in extra_cmake_defs):
-                extra_cmake_defs.append(f"-DCMAKE_C_COMPILER={win_clang_cl}")
-            if not any(d.startswith("-DCMAKE_CXX_COMPILER=") for d in extra_cmake_defs):
-                extra_cmake_defs.append(f"-DCMAKE_CXX_COMPILER={win_clang_cl}")
+def _configure_windows_clang_cl_cmake_defs(
+    env: dict[str, str],
+    extra_cmake_defs: list[str],
+    win_clang_cl: str,
+    *,
+    has_ninja: bool | None = None,
+) -> list[str]:
+    """Select Windows CMake generator/toolset flags cleanly for clang-cl (R4-P1-04)."""
+    defs = list(extra_cmake_defs)
+    gen_env = env.get("CMAKE_GENERATOR", "").strip()
+    gen_low = gen_env.lower()
+    ninja_avail = bool(shutil.which("ninja")) if has_ninja is None else has_ninja
+    if not gen_env:
+        if ninja_avail:
+            defs.extend(["-G", "Ninja"])
+            if not any(d.startswith("-DCMAKE_C_COMPILER=") for d in defs):
+                defs.append(f"-DCMAKE_C_COMPILER={win_clang_cl}")
+            if not any(d.startswith("-DCMAKE_CXX_COMPILER=") for d in defs):
+                defs.append(f"-DCMAKE_CXX_COMPILER={win_clang_cl}")
             env.pop("CC", None)
             env.pop("CXX", None)
         else:
-            # Visual Studio generators ignore CC/CXX and require -T ClangCL.
-            extra_cmake_defs = [
-                d for d in extra_cmake_defs
+            defs = [
+                d for d in defs
                 if not d.startswith("-DCMAKE_C_COMPILER=") and not d.startswith("-DCMAKE_CXX_COMPILER=")
             ]
             env.pop("CC", None)
             env.pop("CXX", None)
-            extra_cmake_defs.extend(["-T", "ClangCL"])
+            defs.extend(["-T", "ClangCL"])
+    elif gen_low.startswith("visual studio"):
+        defs = [
+            d for d in defs
+            if not d.startswith("-DCMAKE_C_COMPILER=") and not d.startswith("-DCMAKE_CXX_COMPILER=")
+        ]
+        env.pop("CC", None)
+        env.pop("CXX", None)
+        defs.extend(["-T", "ClangCL"])
+    elif gen_low in _WINDOWS_COMPILER_PATH_GENERATORS:
+        if not any(d.startswith("-DCMAKE_C_COMPILER=") for d in defs):
+            defs.append(f"-DCMAKE_C_COMPILER={win_clang_cl}")
+        if not any(d.startswith("-DCMAKE_CXX_COMPILER=") for d in defs):
+            defs.append(f"-DCMAKE_CXX_COMPILER={win_clang_cl}")
+        env.pop("CC", None)
+        env.pop("CXX", None)
+    else:
+        raise RuntimeError(
+            f"Unsupported Windows CMAKE_GENERATOR={gen_env!r} with clang-cl; "
+            "use Ninja, Ninja Multi-Config, NMake Makefiles, or a Visual Studio generator."
+        )
+    return defs
 
-    # R3-P2-13: Invalidate stale CMake cache whenever compiler, launcher, generator, or flag env changes.
+
+def _compute_cfg_sig(root: pathlib.Path, extra_cmake_defs: list[str], env: dict[str, str]) -> str:
+    import hashlib
+    import json
+
     cfg_sig_payload = json.dumps(
         {
             "root": str(root),
@@ -313,17 +398,61 @@ def build_shared_lib(
             "CXXFLAGS": env.get("CXXFLAGS", ""),
             "LDFLAGS": env.get("LDFLAGS", ""),
             "CMAKE_GENERATOR": env.get("CMAKE_GENERATOR", ""),
+            "CMAKE_GENERATOR_TOOLSET": env.get("CMAKE_GENERATOR_TOOLSET", ""),
+            "CMAKE_GENERATOR_PLATFORM": env.get("CMAKE_GENERATOR_PLATFORM", ""),
+            "CMAKE_C_COMPILER_LAUNCHER": env.get("CMAKE_C_COMPILER_LAUNCHER", ""),
+            "CMAKE_CXX_COMPILER_LAUNCHER": env.get("CMAKE_CXX_COMPILER_LAUNCHER", ""),
         },
         sort_keys=True,
     ).encode("utf-8")
-    cfg_sig = hashlib.sha256(cfg_sig_payload).hexdigest()
+    return hashlib.sha256(cfg_sig_payload).hexdigest()
+
+
+def _prepare_build_dir_for_sig(bdir: pathlib.Path, cfg_sig: str) -> pathlib.Path:
+    """Clean stale CMake cache AND stale built binaries whenever config signature changes (R4-P1-06, R4-P2-14)."""
     sig_file = bdir / ".bobcat_cfg_sig"
-    cache_file = bdir / "CMakeCache.txt"
-    if cache_file.exists():
-        prev_sig = sig_file.read_text(encoding="utf-8").strip() if sig_file.is_file() else ""
-        if prev_sig != cfg_sig:
-            cache_file.unlink(missing_ok=True)
-            shutil.rmtree(bdir / "CMakeFiles", ignore_errors=True)
+    prev_sig = sig_file.read_text(encoding="utf-8").strip() if sig_file.is_file() else ""
+    if prev_sig != cfg_sig:
+        sig_file.unlink(missing_ok=True)
+        for child in list(bdir.iterdir()):
+            if child.is_dir():
+                shutil.rmtree(child, ignore_errors=True)
+            else:
+                child.unlink(missing_ok=True)
+    return sig_file
+
+
+def build_shared_lib(
+    csrc_root: pathlib.Path | None = None,
+    build_dir: pathlib.Path | None = None,
+    out_dir: pathlib.Path | None = None,
+    resolved_win_clang_cl: str | None = None,
+) -> pathlib.Path:
+    root = (csrc_root or resolve_csrc_root()).resolve()
+    bdir = (build_dir or (HERE / "build" / "cmake_native")).resolve()
+    odir = (out_dir or (HERE / "bobcat")).resolve()
+
+    bdir.mkdir(parents=True, exist_ok=True)
+    odir.mkdir(parents=True, exist_ok=True)
+
+    env = clean_cmake_env()
+    extra_cmake_defs: list[str] = []
+    if os.name == "nt":
+        win_clang_cl = (
+            resolve_windows_clang_cl(env)
+            if resolved_win_clang_cl is None
+            else resolved_win_clang_cl
+        )
+    else:
+        win_clang_cl = ""
+    extra_cmake_defs.extend(_split_compiler_env(env, "CC", "CMAKE_C_COMPILER", "CMAKE_C_COMPILER_LAUNCHER"))
+    extra_cmake_defs.extend(_split_compiler_env(env, "CXX", "CMAKE_CXX_COMPILER", "CMAKE_CXX_COMPILER_LAUNCHER"))
+
+    if os.name == "nt" and win_clang_cl:
+        extra_cmake_defs = _configure_windows_clang_cl_cmake_defs(env, extra_cmake_defs, win_clang_cl)
+
+    cfg_sig = _compute_cfg_sig(root, extra_cmake_defs, env)
+    sig_file = _prepare_build_dir_for_sig(bdir, cfg_sig)
 
     cfg_cmd = [
         "cmake",
@@ -337,7 +466,9 @@ def build_shared_lib(
         *extra_cmake_defs,
     ]
     subprocess.run(cfg_cmd, env=env, check=True)
-    sig_file.write_text(cfg_sig + "\n", encoding="utf-8")
+    tmp_sig = bdir / ".bobcat_cfg_sig.tmp"
+    tmp_sig.write_text(cfg_sig + "\n", encoding="utf-8")
+    os.replace(tmp_sig, sig_file)
 
     jobs = env.get("CMAKE_BUILD_PARALLEL_LEVEL")
     if not jobs:

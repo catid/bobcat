@@ -1246,9 +1246,9 @@ bobcat_status_t short_decode_batch_entry(
         memset(all_looks, 0, look_rep_bytes);
     }
 
-    // For M17 Turyn fast path, stage all canonical Q8 looks when workspace permits so H0 rejects skip competing-mass work
-    // without ever rereading raw caller memory. For all other profiles (or huge M17 batches), run strictly single-pass
-    // over 256-look chunks using two canonical ascending prefix trees (full prefix + excluding current winner).
+    // For M17 Turyn fast path, stage all canonical Q8 looks when workspace permits so Pass 2 computes competing mass
+    // from workspace without rereading raw caller memory. For all other profiles (or huge M17 batches), run strictly
+    // single-pass over 256-look chunks using two canonical ascending prefix trees (full prefix + excluding current winner).
     bool staged_all_q8 = false;
     int16_t *all_q8 = nullptr;
     if (use_m17_turyn_fast) {
@@ -1501,50 +1501,26 @@ bobcat_status_t short_decode_batch_entry(
     int64_t comp_best_cand_hi = BOBCAT_LOG_ZERO;
     int64_t comp_total_mass_hi = BOBCAT_LOG_ZERO;
     if (looks > 1u && cand_failed == 0u) {
-        bool eval_comp_mass = true;
-        if (use_m17_turyn_fast) {
-            // Apply identical NP pre-gate in both staged and streaming M17 Turyn modes so H0 NP failures
-            // skip competing-mass accumulation identically across workspace sizes (bit-exact rejected diagnostics).
-            int64_t win_score_lo = best_score_lo;
-            bool win_adm = best_adm;
-            int64_t dummy_margin = 0;
-            st = summarize_look_generic(
-                *tbl, *gk, np, geom, *rx->policy, best_raw_q8, cand_checked, cand_failed,
-                arena, &win_adm, &win_score_lo, &dummy_margin, nullptr);
-            if (st != BOBCAT_OK) {
-                return st;
-            }
-            const int64_t eff_prior_lo =
-                (strict_half_only && is_antipodal_short_profile(np.profile))
-                    ? (geom.prior_lo_q16 - int64_t{65536})
-                    : geom.prior_lo_q16;
-            const int64_t win_e_np_q16 = (rx->policy->model == BOBCAT_MODEL_SIGN)
-                ? (ref_lo + win_score_lo - eff_prior_lo)
-                : ref_lo;
-            const uint32_t j_looks = bobcat::ceil_log2_u32(eff_looks);
-            const int64_t np_thresh_q16 =
-                static_cast<int64_t>(rx->policy->fa_bits + j_looks) * int64_t{65536};
-            eval_comp_mass = (win_adm && win_e_np_q16 >= np_thresh_q16);
-        }
-        if (eval_comp_mass) {
-            if (track_comp_pass1) {
-                comp_best_cand_hi = (top0_idx != best_s) ? top0_hi : top1_hi;
-                comp_total_mass_hi = excl_tree.finalize();
-            } else {
-                for (size_t s = 0u; s < looks; ++s) {
-                    if (s == best_s) {
-                        continue;
-                    }
-                    int64_t lk_best_hi = BOBCAT_LOG_ZERO;
-                    int64_t lk_tot_hi = BOBCAT_LOG_ZERO;
-                    compute_m17_comp(all_q8 + s * 24u, &lk_best_hi, &lk_tot_hi);
-                    if (comp_best_cand_hi == BOBCAT_LOG_ZERO || lk_best_hi > comp_best_cand_hi) {
-                        comp_best_cand_hi = lk_best_hi;
-                    }
-                    excl_tree.push(lk_tot_hi);
+        // R4-P1-01: Always finalize competing mass and tie detection in BOTH staged and streaming
+        // modes regardless of NP outcome so rejected diagnostics accurately include all rival looks
+        // and stay 100% bit-exact across workspace sizes.
+        if (track_comp_pass1) {
+            comp_best_cand_hi = (top0_idx != best_s) ? top0_hi : top1_hi;
+            comp_total_mass_hi = excl_tree.finalize();
+        } else {
+            for (size_t s = 0u; s < looks; ++s) {
+                if (s == best_s) {
+                    continue;
                 }
-                comp_total_mass_hi = excl_tree.finalize();
+                int64_t lk_best_hi = BOBCAT_LOG_ZERO;
+                int64_t lk_tot_hi = BOBCAT_LOG_ZERO;
+                compute_m17_comp(all_q8 + s * 24u, &lk_best_hi, &lk_tot_hi);
+                if (comp_best_cand_hi == BOBCAT_LOG_ZERO || lk_best_hi > comp_best_cand_hi) {
+                    comp_best_cand_hi = lk_best_hi;
+                }
+                excl_tree.push(lk_tot_hi);
             }
+            comp_total_mass_hi = excl_tree.finalize();
         }
     }
 

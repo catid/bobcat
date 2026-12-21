@@ -181,7 +181,7 @@ struct Backend {
     }
 
     // 4-step streaming self-reciprocal circular-ring LFSR (r=16 & r=32, AVX2+GFNI):
-    // Correspondence with Jeff Reid <jeffareid@jeffareid.net>
+    // Correspondence with Jeff Reid
     // Halves vgf2p8mulb vs baseline 4-step, cuts vpbroadcastb 8x, keeps a 1-2 KiB hot L1D ring,
     // and fits in 13 YMM registers with 0 spills on both GCC-13 and Clang-20.
     template <uint32_t R, bool Full64>

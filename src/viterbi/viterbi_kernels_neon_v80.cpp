@@ -346,11 +346,14 @@ static void wava_closed_origins_impl(
     uint8_t *orig_scratch, uint8_t *closed_out) noexcept {
     if (num_states >= 16u) {
         const uint32_t half = num_states >> 1u;
+        const size_t pass_bytes = static_cast<size_t>(total_steps) * num_states;
+        const uint32_t n_passes = (pass_bytes > 0u && pass_win_out[2u * pass_bytes] == 0xFFu) ? 2u : 4u;
         const uint8x16_t v_zero = vdupq_n_u8(0u);
+        const uint8x16_t v_one = vdupq_n_u8(1u);
         uint8_t *cur = orig_scratch;
         uint8_t *nxt = orig_scratch + num_states;
-        for (uint32_t pass = 0u; pass < 4u; ++pass) {
-            const uint8_t *pw = pass_win_out + static_cast<size_t>(pass) * total_steps * num_states;
+        for (uint32_t pass = 0u; pass < n_passes; ++pass) {
+            const uint8_t *pw = pass_win_out + static_cast<size_t>(pass) * pass_bytes;
             BOBCAT_VIT_NO_AUTOVEC
             for (uint32_t s = 0u; s < num_states; ++s) {
                 cur[s] = static_cast<uint8_t>(s);
@@ -363,7 +366,7 @@ static void wava_closed_origins_impl(
                     const uint8x8_t o1 = vld1_u8(cur + u + half);
                     const uint8x16_t p0_dup = vcombine_u8(vzip1_u8(o0, o0), vzip2_u8(o0, o0));
                     const uint8x16_t p1_dup = vcombine_u8(vzip1_u8(o1, o1), vzip2_u8(o1, o1));
-                    const uint8x16_t eq0 = vceqq_u8(vld1q_u8(w_row + s), v_zero);
+                    const uint8x16_t eq0 = vceqq_u8(vandq_u8(vld1q_u8(w_row + s), v_one), v_zero);
                     vst1q_u8(nxt + s, vbslq_u8(eq0, p0_dup, p1_dup));
                 }
                 uint8_t *tmp = cur; cur = nxt; nxt = tmp;
@@ -372,6 +375,15 @@ static void wava_closed_origins_impl(
             BOBCAT_VIT_NO_AUTOVEC
             for (uint32_t s = 0u; s < num_states; ++s) {
                 c_dst[s] = (cur[s] == static_cast<uint8_t>(s)) ? 1u : 0u;
+            }
+            if (n_passes == 2u && pass == 1u) {
+                for (uint32_t dp = 2u; dp < 4u; ++dp) {
+                    uint8_t *dup = closed_out + static_cast<size_t>(dp) * num_states;
+                    BOBCAT_VIT_NO_AUTOVEC
+                    for (uint32_t s = 0u; s < num_states; ++s) {
+                        dup[s] = c_dst[s];
+                    }
+                }
             }
         }
         return;

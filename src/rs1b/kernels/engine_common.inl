@@ -111,7 +111,7 @@ __attribute__((noinline)) static inline void encode_1cw_sr_scalar(
     const uint32_t r = plan.r;
     if (r == 16u || r == 32u) {
         // 4-step streaming self-reciprocal circular-ring scalar encoder (r=16 & r=32):
-        // Correspondence with Jeff Reid <jeffareid@jeffareid.net>
+        // Correspondence with Jeff Reid
         const uint32_t H = r >> 1u;
         const uint32_t M = r - 1u;
         uint8_t ring[32] = {};
@@ -899,7 +899,7 @@ static bool decode_1cw_aes_impl(
 __attribute__((noinline)) static inline void encode_batch64_sr4_scalar(
     const Gf8Tables &gf, const Rs1bPlan &plan, size_t lanes, Rs1bBatch64Scratch *sc) noexcept {
     // 4-step streaming self-reciprocal circular-ring scalar batch encoder (r=16 & r=32):
-    // Correspondence with Jeff Reid <jeffareid@jeffareid.net>
+    // Correspondence with Jeff Reid
     const uint32_t k = plan.k;
     const uint32_t r = plan.r;
     const uint32_t H = r >> 1u;
@@ -1039,7 +1039,7 @@ static void encode_batch64_aes_impl(
     }
 
     // Self-reciprocal polynomial constant-sharing & 4-step streaming ring LFSR:
-    // Correspondence with Jeff Reid <jeffareid@jeffareid.net>
+    // Correspondence with Jeff Reid
     if (plan.is_self_reciprocal != 0u) {
         if constexpr (Backend::has_batch64_sr_fast) {
             if (r == 16u || r == 32u) {

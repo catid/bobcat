@@ -690,17 +690,154 @@ fn resolve_prebuilt_artifact(
     );
 }
 
-fn is_bare_linker_name(cmd: &str) -> bool {
+fn split_command_tokens(raw: &str, windows_mode: bool) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut in_token = false;
+    let mut quote: Option<char> = None;
+    let mut chars = raw.chars().peekable();
+    while let Some(ch) = chars.next() {
+        match quote {
+            Some(q) => {
+                if ch == q {
+                    quote = None;
+                } else if ch == '\\' && (!windows_mode || matches!(chars.peek(), Some('"') | Some('\\'))) {
+                    if let Some(nxt) = chars.next() {
+                        cur.push(nxt);
+                    } else {
+                        cur.push(ch);
+                    }
+                } else {
+                    cur.push(ch);
+                }
+            }
+            None => {
+                if ch.is_whitespace() {
+                    if in_token {
+                        out.push(std::mem::take(&mut cur));
+                        in_token = false;
+                    }
+                } else if ch == '"' || (!windows_mode && ch == '\'') {
+                    quote = Some(ch);
+                    in_token = true;
+                } else if ch == '\\' && !windows_mode {
+                    in_token = true;
+                    if let Some(nxt) = chars.next() {
+                        cur.push(nxt);
+                    } else {
+                        cur.push(ch);
+                    }
+                } else {
+                    in_token = true;
+                    cur.push(ch);
+                }
+            }
+        }
+    }
+    if in_token {
+        out.push(cur);
+    }
+    out
+}
+
+fn is_bare_or_prefixed_raw_linker(cmd: &str) -> bool {
     let base = Path::new(cmd)
         .file_name()
         .and_then(|s| s.to_str())
         .unwrap_or(cmd)
         .to_ascii_lowercase();
+    let stripped = base.strip_suffix(".exe").unwrap_or(&base);
+    const RAW_LINKERS: &[&str] = &[
+        "ld", "ld.bfd", "ld.gold", "ld.lld", "lld", "lld-link", "link", "mold", "ld64.lld",
+    ];
+    if RAW_LINKERS.contains(&stripped) {
+        return true;
+    }
+    RAW_LINKERS
+        .iter()
+        .any(|name| stripped.ends_with(&format!("-{name}")))
+}
+
+fn is_unsafe_probe_flag(tok: &str) -> bool {
+    let low = tok.to_ascii_lowercase();
     matches!(
-        base.as_str(),
-        "ld" | "ld.bfd" | "ld.gold" | "ld.lld" | "lld" | "lld-link" | "lld-link.exe"
-            | "link" | "link.exe" | "mold" | "ld64.lld"
-    )
+        low.as_str(),
+        "-c" | "/c" | "-s" | "-e" | "/e" | "-fsyntax-only" | "-shared" | "-dylib" | "/dll" | "/ld" | "/ldd"
+    ) || low.contains("unresolved-symbols=ignore")
+        || low.contains("undefined=dynamic_lookup")
+        || low == "-undefined"
+        || low == "dynamic_lookup"
+}
+
+fn parse_compiler_driver(raw: &str, windows_mode: bool) -> Option<(String, Vec<String>)> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if Path::new(trimmed).exists() {
+        if is_bare_or_prefixed_raw_linker(trimmed) {
+            return None;
+        }
+        return Some((trimmed.to_string(), Vec::new()));
+    }
+    let toks = split_command_tokens(trimmed, windows_mode);
+    if toks.is_empty() {
+        return None;
+    }
+    let mut idx = 0usize;
+    while idx < toks.len() {
+        let b = Path::new(&toks[idx])
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or(&toks[idx])
+            .to_ascii_lowercase();
+        let stem = b.strip_suffix(".exe").unwrap_or(&b);
+        if matches!(stem, "ccache" | "sccache" | "distcc" | "icecc" | "buildcache" | "clcache") {
+            idx += 1;
+            continue;
+        }
+        break;
+    }
+    if idx >= toks.len() {
+        return None;
+    }
+    let bin = toks[idx].clone();
+    if is_bare_or_prefixed_raw_linker(&bin) {
+        return None;
+    }
+    // R4-P0-01: Keep only safe target/sysroot driver arguments from compiler strings; never allow
+    // compile-only, shared-library, or undefined-symbol-ignoring flags to weaken the ABI link probe.
+    let mut safe_args = Vec::new();
+    let mut i = idx + 1;
+    while i < toks.len() {
+        let t = &toks[i];
+        if is_unsafe_probe_flag(t) {
+            i += 1;
+            continue;
+        }
+        if matches!(t.as_str(), "-target" | "--target" | "--sysroot" | "-isysroot" | "-B") {
+            if i + 1 < toks.len() {
+                safe_args.push(t.clone());
+                safe_args.push(toks[i + 1].clone());
+                i += 2;
+                continue;
+            }
+        } else if t.starts_with("--target=")
+            || t.starts_with("--sysroot=")
+            || t == "-m32"
+            || t == "-m64"
+            || t.starts_with("--gcc-toolchain=")
+        {
+            safe_args.push(t.clone());
+        } else if t == "-arch" && i + 1 < toks.len() {
+            safe_args.push(t.clone());
+            safe_args.push(toks[i + 1].clone());
+            i += 2;
+            continue;
+        }
+        i += 1;
+    }
+    Some((bin, safe_args))
 }
 
 fn select_probe_compiler(
@@ -715,67 +852,76 @@ fn select_probe_compiler(
     let cc_under_key = format!("CC_{target_under}");
     let cc_dash_key = format!("CC_{target}");
     let linker_key = format!("CARGO_TARGET_{target_upper}_LINKER");
-    let cflags_under_key = format!("CFLAGS_{target_under}");
-    let cflags_dash_key = format!("CFLAGS_{target}");
+    let windows_mode = cfg!(windows);
 
     println!("cargo:rerun-if-env-changed=CC");
     println!("cargo:rerun-if-env-changed=TARGET_CC");
     println!("cargo:rerun-if-env-changed={cc_under_key}");
     println!("cargo:rerun-if-env-changed={cc_dash_key}");
     println!("cargo:rerun-if-env-changed={linker_key}");
-    println!("cargo:rerun-if-env-changed=CFLAGS");
-    println!("cargo:rerun-if-env-changed={cflags_under_key}");
-    println!("cargo:rerun-if-env-changed={cflags_dash_key}");
+    println!("cargo:rerun-if-env-changed=RUSTC_LINKER");
 
-    let raw_cc = env::var(&cc_under_key)
-        .ok()
-        .filter(|s| !s.trim().is_empty())
-        .or_else(|| env::var(&cc_dash_key).ok().filter(|s| !s.trim().is_empty()))
-        .or_else(|| env::var("TARGET_CC").ok().filter(|s| !s.trim().is_empty()))
-        .or_else(|| {
-            if target != host {
-                env::var(&linker_key)
-                    .ok()
-                    .filter(|s| !s.trim().is_empty() && !is_bare_linker_name(s.trim()))
-            } else {
-                None
+    let mut chosen: Option<(String, Vec<String>)> = None;
+    for key in [&cc_under_key, &cc_dash_key, "TARGET_CC"] {
+        if let Ok(v) = env::var(key) {
+            if let Some(pair) = parse_compiler_driver(&v, windows_mode) {
+                chosen = Some(pair);
+                break;
             }
-        })
-        .or_else(|| env::var("CC").ok().filter(|s| !s.trim().is_empty()))
-        .unwrap_or_else(|| {
-            if target_env == "msvc" {
-                "clang-cl".to_string()
-            } else if target != host && target_os == "linux" {
-                let cross_cc = match target_arch {
-                    "aarch64" => "aarch64-linux-gnu-gcc",
-                    "arm" => "arm-linux-gnueabihf-gcc",
-                    "x86" => "i686-linux-gnu-gcc",
-                    _ => "clang",
-                };
-                if Command::new(cross_cc).arg("--version").output().is_ok() {
-                    cross_cc.to_string()
-                } else if Command::new("clang").arg("--version").output().is_ok() {
-                    "clang".to_string()
-                } else {
-                    "cc".to_string()
+        }
+    }
+    if chosen.is_none() {
+        for key in [&linker_key, "RUSTC_LINKER"] {
+            if let Ok(v) = env::var(key) {
+                if let Some(pair) = parse_compiler_driver(&v, windows_mode) {
+                    chosen = Some(pair);
+                    break;
                 }
-            } else if target_os == "macos" {
-                "clang".to_string()
-            } else {
-                "cc".to_string()
             }
-        });
+        }
+    }
+    if chosen.is_none() && target == host {
+        if let Ok(v) = env::var("CC") {
+            chosen = parse_compiler_driver(&v, windows_mode);
+        }
+    }
 
-    let mut args: Vec<String> = Vec::new();
-    let cc_trimmed = raw_cc.trim();
-    let cc_bin = if Path::new(cc_trimmed).exists() {
-        cc_trimmed.to_string()
-    } else {
-        let mut parts = cc_trimmed.split_whitespace();
-        let bin = parts.next().unwrap_or("cc").to_string();
-        args.extend(parts.map(ToString::to_string));
-        bin
-    };
+    let (cc_bin, mut args) = chosen.unwrap_or_else(|| {
+        if target_env == "msvc" {
+            ("clang-cl".to_string(), Vec::new())
+        } else if target != host && target_os == "linux" {
+            let mut cands: Vec<String> = Vec::new();
+            cands.push(format!("{target}-gcc"));
+            cands.push(format!("{target}-cc"));
+            match (target_arch, target_env) {
+                ("aarch64", "musl") => cands.push("aarch64-linux-musl-gcc".to_string()),
+                ("aarch64", "gnu") => cands.push("aarch64-linux-gnu-gcc".to_string()),
+                ("x86_64", "musl") => cands.push("x86_64-linux-musl-gcc".to_string()),
+                ("x86_64", "gnu") => cands.push("x86_64-linux-gnu-gcc".to_string()),
+                ("arm", "musleabihf") => cands.push("arm-linux-musleabihf-gcc".to_string()),
+                ("arm", "gnueabihf") => cands.push("arm-linux-gnueabihf-gcc".to_string()),
+                ("x86", "musl") => cands.push("i686-linux-musl-gcc".to_string()),
+                ("x86", "gnu") => cands.push("i686-linux-gnu-gcc".to_string()),
+                _ => {}
+            }
+            for cand in cands {
+                if Command::new(&cand).arg("--version").output().is_ok() {
+                    return (cand, Vec::new());
+                }
+            }
+            if Command::new("clang").arg("--version").output().is_ok() {
+                ("clang".to_string(), Vec::new())
+            } else if let Ok(v) = env::var("CC") {
+                parse_compiler_driver(&v, windows_mode).unwrap_or_else(|| ("cc".to_string(), Vec::new()))
+            } else {
+                ("cc".to_string(), Vec::new())
+            }
+        } else if target_os == "macos" {
+            ("clang".to_string(), Vec::new())
+        } else {
+            ("cc".to_string(), Vec::new())
+        }
+    });
 
     let base = Path::new(&cc_bin)
         .file_name()
@@ -793,20 +939,16 @@ fn select_probe_compiler(
             && !args.iter().any(|a| a == "-m32")
         {
             args.push("-m32".to_string());
+        } else if target_env != "msvc"
+            && target_arch == "x86_64"
+            && host.starts_with("i686")
+            && !args.iter().any(|a| a == "-m64")
+        {
+            args.push("-m64".to_string());
         }
     }
 
-    if let Some(extra_cflags) = env::var(&cflags_under_key)
-        .ok()
-        .filter(|s| !s.trim().is_empty())
-        .or_else(|| env::var(&cflags_dash_key).ok().filter(|s| !s.trim().is_empty()))
-        .or_else(|| env::var("CFLAGS").ok().filter(|s| !s.trim().is_empty()))
-    {
-        for tok in extra_cflags.split_whitespace() {
-            args.push(tok.to_string());
-        }
-    }
-
+    // R4-P0-01: Never forward raw CFLAGS / CFLAGS_* into the ABI link probe.
     (cc_bin, args)
 }
 
@@ -824,11 +966,12 @@ fn probe_prebuilt_abi_symbol(
 ) {
     let probe_c = out_dir.join("bobcat_abi_probe.c");
     let probe_obj = out_dir.join("bobcat_abi_probe.obj");
-    let probe_bin = out_dir.join(if target_os == "windows" {
-        "bobcat_abi_probe.exe"
+    let probe_neg_obj = out_dir.join("bobcat_abi_probe_neg.obj");
+    let (probe_bin, probe_neg_bin) = if target_os == "windows" {
+        (out_dir.join("bobcat_abi_probe.exe"), out_dir.join("bobcat_abi_probe_neg.exe"))
     } else {
-        "bobcat_abi_probe"
-    });
+        (out_dir.join("bobcat_abi_probe"), out_dir.join("bobcat_abi_probe_neg"))
+    };
     let src = r#"
 #include <stddef.h>
 #include <stdint.h>
@@ -840,9 +983,44 @@ int main(void) {
     fs::write(&probe_c, src).expect("write bobcat_abi_probe.c");
 
     let (cc, cc_args) = select_probe_compiler(target, host, target_arch, target_os, target_env);
+
+    // R4-P0-01 Negative control: linking the probe WITHOUT the Bobcat archive MUST fail with an
+    // unresolved symbol error (guarantees the driver performs a strict executable link rather than
+    // silently passing under compile-only/shared/unresolved-symbol modes).
+    let _ = fs::remove_file(&probe_neg_bin);
+    let _ = fs::remove_file(&probe_neg_obj);
+    let mut neg_cmd = Command::new(&cc);
+    neg_cmd.args(&cc_args);
+    if target_env == "msvc" {
+        neg_cmd
+            .arg(&probe_c)
+            .arg(format!("/Fo{}", probe_neg_obj.display()))
+            .arg(format!("/Fe{}", probe_neg_bin.display()));
+    } else {
+        neg_cmd
+            .arg(&probe_c)
+            .arg("-o")
+            .arg(&probe_neg_bin);
+        if target_os == "linux" {
+            neg_cmd.arg("-Wl,--no-undefined");
+        }
+    }
+    let neg_out = neg_cmd.output().unwrap_or_else(|e| {
+        panic!("failed to invoke C linker `{cc}` for ABI negative-control probe: {e}")
+    });
+    let _ = fs::remove_file(&probe_neg_bin);
+    let _ = fs::remove_file(&probe_neg_obj);
+    if neg_out.status.success() {
+        panic!(
+            "ABI link probe negative control unexpectedly succeeded WITHOUT Bobcat archive using `{cc}` \
+             (compiler/linker did not enforce unresolved-symbol rejection for `bobcat_context_init_abi`)"
+        );
+    }
+
+    let _ = fs::remove_file(&probe_bin);
+    let _ = fs::remove_file(&probe_obj);
     let mut cmd = Command::new(&cc);
     cmd.args(&cc_args);
-
     if target_env == "msvc" {
         cmd.arg(&probe_c)
             .arg(format!("/Fo{}", probe_obj.display()))
@@ -854,14 +1032,15 @@ int main(void) {
             .arg("-o")
             .arg(&probe_bin)
             .arg(artifact_path);
+        if target_os == "linux" {
+            cmd.arg("-Wl,--no-undefined");
+        }
         if force_static {
             if target_os == "macos" {
                 cmd.arg("-lc++");
             } else if target_os != "windows" {
                 cmd.arg("-lstdc++").arg("-lm");
             }
-        } else if target_os == "linux" {
-            cmd.arg(format!("-Wl,-rpath,{lib_dir}"));
         }
     }
 
@@ -871,15 +1050,16 @@ int main(void) {
             artifact_path.display()
         )
     });
+    let produced = probe_bin.is_file();
     let _ = fs::remove_file(&probe_bin);
     let _ = fs::remove_file(&probe_obj);
-    if !output.status.success() {
+    if !output.status.success() || !produced {
         let stderr = String::from_utf8_lossy(&output.stderr);
         let stdout = String::from_utf8_lossy(&output.stdout);
         panic!(
             "prebuilt artifact {} (BOBCAT_LIB_DIR={lib_dir}) failed ABI link probe for required \
              Wave-4 symbol `bobcat_context_init_abi` (stale pre-Wave-4 library or mismatched \
-             static/shared archive):\nstdout: {stdout}\nstderr: {stderr}",
+             static/shared archive; produced={produced}):\nstdout: {stdout}\nstderr: {stderr}",
             artifact_path.display()
         );
     }

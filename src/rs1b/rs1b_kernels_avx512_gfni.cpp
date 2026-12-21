@@ -342,7 +342,7 @@ struct Backend {
     }
 
     // Self-reciprocal 27/32-ZMM pinned, retimed vpternlogq & statically-rotated r=16 LFSR:
-    // Correspondence with Jeff Reid <jeffareid@jeffareid.net>
+    // Correspondence with Jeff Reid
     // Pins all 8 symmetric GFNI constants (vc0..vc7) + 16 parity state vectors (x0..x15) in ZMMs
     // across the 16-way statically rotated main loop (27/32 ZMMs peak, 0 spills, 0 vmovdqa64 shift
     // copies), retimes rx_T[j+1] into vpternlogq(x1, m0, d_next, 0x96) (5c -> 4c critical path,
@@ -479,7 +479,7 @@ struct Backend {
     }
 
     // 4-step streaming self-reciprocal circular-ring LFSR (r=32):
-    // Correspondence with Jeff Reid <jeffareid@jeffareid.net>
+    // Correspondence with Jeff Reid
     // Reuses all 6 cross-step feedback multiplies, halves vgf2p8mulb vs baseline 4-step
     // (64 vs 128 per 4 message bytes), cuts vpbroadcastb 8x (16 vs 128), keeps a 2 KiB
     // hot L1D ring, and uses ~15 ZMMs -> 0 ZMM spills on both GCC-13 and Clang-20.
