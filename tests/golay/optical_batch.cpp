@@ -323,8 +323,12 @@ int main(int argc, char **argv) {
         };
 
 #if BOBCAT_HAS_MPROTECT
-        const size_t page_sz = static_cast<size_t>(sysconf(_SC_PAGESIZE));
-        const size_t map_bytes = ((kLooks * sizeof(bobcat_short_look_t) + 4096u + page_sz - 1u) / page_sz) * page_sz;
+        const long ps = sysconf(_SC_PAGESIZE);
+        CHECK(ps > 0);
+        const size_t page_sz = static_cast<size_t>(ps);
+        constexpr size_t kLooksOffset = 256u;
+        const size_t bytes = kLooksOffset + kLooks * sizeof(bobcat_short_look_t);
+        const size_t map_bytes = ((bytes + page_sz - 1u) / page_sz) * page_sz;
         void *ro_mem = mmap(nullptr, map_bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         CHECK(ro_mem != MAP_FAILED);
         std::memset(ro_mem, 0xDD, map_bytes);
@@ -332,7 +336,7 @@ int main(int argc, char **argv) {
 
         uint8_t *ro_data = static_cast<uint8_t *>(ro_mem);
         auto *ro_brep = reinterpret_cast<bobcat_short_batch_result_t *>(ro_data + 64u);
-        auto *ro_looks = reinterpret_cast<bobcat_short_look_t *>(ro_data + 256u);
+        auto *ro_looks = reinterpret_cast<bobcat_short_look_t *>(ro_data + kLooksOffset);
 
         for (const auto &sw : dc_sweeps) {
             const bobcat_rx_t rx = { &pol, { sw.data(), sw.size(), 8u }, { ref8, 32u, 8u } };
@@ -931,7 +935,8 @@ int main(int argc, char **argv) {
             #if defined(__linux__) || defined(__APPLE__)
             const long pg = sysconf(_SC_PAGESIZE);
             if (pg > 0) {
-                const size_t map_len = (static_cast<size_t>(pg) < 4096u) ? 4096u : static_cast<size_t>(pg);
+                const size_t page = static_cast<size_t>(pg);
+                const size_t map_len = ((10u * sizeof(bobcat_short_look_t) + page - 1u) / page) * page;
                 void *ro_mem = mmap(nullptr, map_len, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
                 if (ro_mem != MAP_FAILED) {
                     std::memset(ro_mem, 0xA5, map_len);

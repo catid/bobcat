@@ -54,7 +54,7 @@ int main(int argc, char **argv) {
     const char *impl_name = use_ldpc ? "ft8_lib_ldpc_decode" : "ft8_lib_bp_decode";
 
     /* Convert Q8 log2(P(0)/P(1)) to ft8_lib natural-log log(P(1)/P(0)) outside timed loop */
-    float *llr_bank = (float *)aligned_alloc(64u, ((size_t)F * 174u * sizeof(float) + 63u) & ~63ULL);
+    float *llr_bank = (float *)bench_alloc64((size_t)F * 174u * sizeof(float));
     const int16_t *in_q8 = (const int16_t *)bank.inputs;
     const float scale = -(0.69314718056f / 256.0f);
     for (size_t i = 0; i < (size_t)F * 174u; ++i) {

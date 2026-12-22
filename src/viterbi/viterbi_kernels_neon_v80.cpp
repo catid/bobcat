@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: BSD-3-Clause
  */
 
+#if defined(__aarch64__) || defined(_M_ARM64)
 #include <string.h>
 #include <arm_neon.h>
 #include "viterbi/kernels_common.hpp"
@@ -423,3 +424,5 @@ extern const ViterbiKernelTable kViterbiNeonV80 = {
 };
 
 } // namespace bobcat::viterbi
+#endif
+namespace bobcat { using bobcat_tu_anchor_viterbi_kernels_neon_v80 = int; }

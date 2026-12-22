@@ -4,11 +4,16 @@
  * SPDX-License-Identifier: BSD-3-Clause
  */
 
+#if defined(__x86_64__) || defined(_M_X64)
+
 #define BOBCAT_GOLAY_KERN_NS golay_kern_ssse3
 #include <tmmintrin.h>
 #include "golay/kernels.hpp"
 #include "golay/kernels/common.hpp"
 
+#if defined(__clang__) && !defined(BOBCAT_HAS_TU_TARGET_FLAGS)
+#pragma clang attribute push(__attribute__((target("ssse3"))), apply_to=function)
+#endif
 namespace bobcat::golay {
 namespace {
 namespace isa_ssse3 {
@@ -84,3 +89,8 @@ const GolayKernelTable kGolayKernelsSsse3 = {
 };
 
 } // namespace bobcat::golay
+#if defined(__clang__) && !defined(BOBCAT_HAS_TU_TARGET_FLAGS)
+#pragma clang attribute pop
+#endif
+#endif
+namespace bobcat { using bobcat_tu_anchor_golay_kernels_ssse3 = int; }

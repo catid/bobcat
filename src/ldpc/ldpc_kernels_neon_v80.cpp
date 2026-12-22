@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: BSD-3-Clause
  */
 
+#if defined(__aarch64__) || defined(_M_ARM64)
 #include "core/checked.hpp"
 #include <string.h>
 #include "ldpc/kernels_common.hpp"
@@ -52,7 +53,6 @@ static inline void init_segment_neon(
     int16_t *var_tot,
     uint64_t *chan_hard_words,
     uint16_t *chan_abs_q8) noexcept {
-    const int16x8_t v_min_clamp = vdupq_n_s16(-32767);
     const int16x8_t v_4096      = vdupq_n_s16(4096);
     const int16x8_t v_15        = vdupq_n_s16(15);
     const int16x8_t v_1         = vdupq_n_s16(1);
@@ -66,8 +66,8 @@ static inline void init_segment_neon(
         const int16x8_t x0 = vld1q_s16(llrs_q8 + w);
         const int16x8_t x1 = vld1q_s16(llrs_q8 + w + 8u);
 
-        const int16x8_t u0 = vabsq_s16(vmaxq_s16(x0, v_min_clamp));
-        const int16x8_t u1 = vabsq_s16(vmaxq_s16(x1, v_min_clamp));
+        const int16x8_t u0 = vqabsq_s16(x0);
+        const int16x8_t u1 = vqabsq_s16(x1);
         vst1q_u16(chan_abs_q8 + v, vreinterpretq_u16_s16(u0));
         vst1q_u16(chan_abs_q8 + v + 8u, vreinterpretq_u16_s16(u1));
 
@@ -631,3 +631,5 @@ extern const LdpcKernelTable kLdpcTableNeonV80 = {
 };
 
 } // namespace bobcat::ldpc
+#endif
+namespace bobcat { using bobcat_tu_anchor_ldpc_kernels_neon_v80 = int; }

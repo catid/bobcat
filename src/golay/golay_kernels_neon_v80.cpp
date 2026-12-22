@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: BSD-3-Clause
  */
 
+#if defined(__aarch64__) || defined(_M_ARM64)
 #define BOBCAT_GOLAY_KERN_NS golay_kern_neon_v80
 #include <arm_neon.h>
 #include "golay/kernels.hpp"
@@ -81,3 +82,5 @@ const GolayKernelTable kGolayKernelsNeonV80 = {
 };
 
 } // namespace bobcat::golay
+#endif
+namespace bobcat { using bobcat_tu_anchor_golay_kernels_neon_v80 = int; }

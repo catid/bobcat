@@ -5,11 +5,23 @@
  */
 
 #include "bobcat/bobcat.h"
+#include "core/dispatch.hpp"
 #include "viterbi/kernels.hpp"
 
 namespace bobcat::viterbi {
 
 const ViterbiKernelTable *resolve_viterbi_kernels(uint32_t active_isa) noexcept {
+#if defined(BOBCAT_HAS_VITERBI_KERNEL_NEON_V80)
+    if (active_isa == static_cast<uint32_t>(BOBCAT_ISA_NEON)) {
+        const Arm64Subtier sub = active_arm64_subtier();
+#if defined(BOBCAT_HAS_VITERBI_KERNEL_NEON_SHA3)
+        if (sub >= Arm64Subtier::kNeonSha3) {
+            return &kViterbiNeonSha3;
+        }
+#endif
+        (void)sub;
+    }
+#endif
     switch (active_isa) {
         case static_cast<uint32_t>(BOBCAT_ISA_SCALAR):
             return &kViterbiScalar;

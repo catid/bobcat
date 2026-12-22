@@ -4,6 +4,15 @@
  * SPDX-License-Identifier: BSD-3-Clause
  */
 
+#if defined(__x86_64__) || defined(_M_X64)
+
+#include <string.h>
+#include <immintrin.h>
+#include "viterbi/kernels_common.hpp"
+#define BOBCAT_HAS_TU_GFNI 1
+#if defined(__clang__) && !defined(BOBCAT_HAS_TU_TARGET_FLAGS)
+#pragma clang attribute push(__attribute__((target("avx512f,avx512bw,avx512vl,gfni"))), apply_to=function)
+#endif
 #include "viterbi/avx512_common.hpp"
 
 namespace bobcat::viterbi {
@@ -135,3 +144,9 @@ extern const ViterbiKernelTable kViterbiAvx512Gfni = {
 };
 
 } // namespace bobcat::viterbi
+#if defined(__clang__) && !defined(BOBCAT_HAS_TU_TARGET_FLAGS)
+#pragma clang attribute pop
+#endif
+#undef BOBCAT_HAS_TU_GFNI
+#endif
+namespace bobcat { using bobcat_tu_anchor_viterbi_kernels_avx512_gfni = int; }

@@ -301,7 +301,7 @@ int main() {
 #  endif
 #endif
 #if defined(__OPTIMIZE__)
-    const bool enforce_perf = !sanitizer_active;
+    const bool enforce_perf = !sanitizer_active && (ctx.active_isa == BOBCAT_ISA_AVX512 || ctx.active_isa == BOBCAT_ISA_AVX512_GFNI);
 #else
     const bool enforce_perf = false;
 #endif

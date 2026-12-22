@@ -4,10 +4,15 @@
  * SPDX-License-Identifier: BSD-3-Clause
  */
 
+#if defined(__x86_64__) || defined(_M_X64)
+
 #include <tmmintrin.h>
 #include "rs1b/kernels.hpp"
 #include <string.h>
 
+#if defined(__clang__) && !defined(BOBCAT_HAS_TU_TARGET_FLAGS)
+#pragma clang attribute push(__attribute__((target("ssse3"))), apply_to=function)
+#endif
 namespace bobcat::rs1b {
 
 namespace k_ssse3 {
@@ -466,3 +471,8 @@ const Rs1bKernelTable kRs1bKernelsSsse3 = {
 };
 
 } // namespace bobcat::rs1b
+#if defined(__clang__) && !defined(BOBCAT_HAS_TU_TARGET_FLAGS)
+#pragma clang attribute pop
+#endif
+#endif
+namespace bobcat { using bobcat_tu_anchor_rs1b_kernels_ssse3 = int; }

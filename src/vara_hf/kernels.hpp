@@ -9,6 +9,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include "../core/simd_defaults.hpp"
 
 namespace bobcat::vara_hf {
 
@@ -58,6 +59,12 @@ extern const VaraKernelTable kVaraTableAvx512Gfni;
 #endif
 #if defined(BOBCAT_HAS_VARA_NEON_V80)
 extern const VaraKernelTable kVaraTableNeonV80;
+#endif
+#if defined(BOBCAT_HAS_VARA_NEON_DOTPROD)
+extern const VaraKernelTable kVaraTableNeonDotprod;
+#endif
+#if defined(BOBCAT_HAS_VARA_NEON_SHA3)
+extern const VaraKernelTable kVaraTableNeonSha3;
 #endif
 
 const VaraKernelTable *resolve_vara_kernels(uint32_t active_isa) noexcept;

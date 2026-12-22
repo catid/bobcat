@@ -588,8 +588,10 @@ BOBCAT_API const char *bobcat_isa_name(bobcat_isa_t isa);
 BOBCAT_API bobcat_isa_t bobcat_detected_isa(void);
 BOBCAT_API bobcat_status_t bobcat_context_init_abi(
     bobcat_context_t *out, bobcat_isa_t requested, uint32_t flags, uint32_t abi_version);
-#define bobcat_context_init(out, requested, flags) \
-    bobcat_context_init_abi((out), (requested), (flags), BOBCAT_ABI_VERSION)
+static inline bobcat_status_t bobcat_context_init(
+    bobcat_context_t *out, bobcat_isa_t requested, uint32_t flags) {
+    return bobcat_context_init_abi(out, requested, flags, BOBCAT_ABI_VERSION);
+}
 BOBCAT_API size_t bobcat_workspace_alignment(void);
 BOBCAT_API bobcat_status_t bobcat_workspace_soft_diag(
     bobcat_ro_t workspace, bobcat_soft_result_t *out);

@@ -4,12 +4,19 @@
  * SPDX-License-Identifier: BSD-3-Clause
  */
 
+#if defined(__x86_64__) || defined(_M_X64)
+
 #define BOBCAT_GOLAY_KERN_NS golay_kern_avx512
 #define BOBCAT_GOLAY_AVX2_NS golay_avx2_in512
 #define BOBCAT_GOLAY_AVX512_NS golay_avx512_base
 #include <immintrin.h>
 #include "golay/kernels.hpp"
 #include "golay/kernels/common.hpp"
+#include <string.h>
+#include "core/checked.hpp"
+#if defined(__clang__) && !defined(BOBCAT_HAS_TU_TARGET_FLAGS)
+#pragma clang attribute push(__attribute__((target("avx512f,avx512bw,avx512vl"))), apply_to=function)
+#endif
 #include "golay/kernels/avx2_common.hpp"
 #include "golay/kernels/avx512_common.hpp"
 #include "core/checked.hpp"
@@ -137,3 +144,8 @@ const GolayKernelTable kGolayKernelsAvx512 = {
 };
 
 } // namespace bobcat::golay
+#if defined(__clang__) && !defined(BOBCAT_HAS_TU_TARGET_FLAGS)
+#pragma clang attribute pop
+#endif
+#endif
+namespace bobcat { using bobcat_tu_anchor_golay_kernels_avx512 = int; }

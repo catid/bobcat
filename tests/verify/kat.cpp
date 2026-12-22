@@ -37,6 +37,7 @@ static int16_t ref_quantize_q12_to_q8(int16_t y_q12, uint32_t sigma2_q20) noexce
     }
     const bool neg = (y_q12 < 0);
     const uint64_t abs_y = static_cast<uint64_t>(neg ? -static_cast<int32_t>(y_q12) : static_cast<int32_t>(y_q12));
+#if defined(__SIZEOF_INT128__)
     const __uint128_t num =
         static_cast<__uint128_t>(abs_y) *
         static_cast<__uint128_t>(512ULL * 256ULL * 1549082005ULL);
@@ -51,6 +52,21 @@ static int16_t ref_quantize_q12_to_q8(int16_t y_q12, uint32_t sigma2_q20) noexce
         q = 32767u;
     }
     const int32_t sv = neg ? -static_cast<int32_t>(q) : static_cast<int32_t>(q);
+#else
+    // Cancel exact common factor 2^17 (512 * 256 == 2^17): num64 < 2^46, den64 < 2^45.
+    const uint64_t num64 = abs_y * 1549082005ULL;
+    const uint64_t den64 = static_cast<uint64_t>(sigma2_q20) << 13u;
+    uint64_t q64 = num64 / den64;
+    const uint64_t rem64 = num64 % den64;
+    const uint64_t twice_rem64 = rem64 << 1u;
+    if (twice_rem64 > den64 || (twice_rem64 == den64 && ((q64 & 1ULL) != 0ULL))) {
+        ++q64;
+    }
+    if (q64 > 32767ULL) {
+        q64 = 32767ULL;
+    }
+    const int32_t sv = neg ? -static_cast<int32_t>(q64) : static_cast<int32_t>(q64);
+#endif
     return static_cast<int16_t>(sv);
 }
 

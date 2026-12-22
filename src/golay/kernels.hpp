@@ -8,6 +8,7 @@
 #define BOBCAT_GOLAY_KERNELS_HPP
 
 #include "bobcat/bobcat.h"
+#include "../core/simd_defaults.hpp"
 
 namespace bobcat::golay {
 
@@ -66,6 +67,8 @@ extern const GolayKernelTable kGolayKernelsAvx2Gfni;
 extern const GolayKernelTable kGolayKernelsAvx512;
 extern const GolayKernelTable kGolayKernelsAvx512Gfni;
 extern const GolayKernelTable kGolayKernelsNeonV80;
+extern const GolayKernelTable kGolayKernelsNeonPmull;
+extern const GolayKernelTable kGolayKernelsNeonSha3;
 
 const GolayKernelTable *select_golay_kernels(uint32_t active_isa) noexcept;
 

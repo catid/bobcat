@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: BSD-3-Clause
  */
 
+#if defined(__aarch64__) || defined(_M_ARM64)
 #include "vara_hf/kernels_common.hpp"
 #include <arm_neon.h>
 
@@ -553,3 +554,5 @@ extern const VaraKernelTable kVaraTableNeonV80 = {
 };
 
 } // namespace bobcat::vara_hf
+#endif
+namespace bobcat { using bobcat_tu_anchor_vara_kernels_neon_v80 = int; }

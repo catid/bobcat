@@ -26,5 +26,9 @@ if(BOBCAT_IS_X86_64)
 elseif(BOBCAT_IS_ARM64)
     bobcat_add_simd_tu(bobcat_viterbi_k_neon_v80
         src/viterbi/viterbi_kernels_neon_v80.cpp BOBCAT_HAS_VITERBI_KERNEL_NEON_V80
-        -march=armv8-a+simd+nocrypto -mno-outline-atomics)
+        ${BOBCAT_NEON_V80_FLAGS})
+
+    bobcat_add_simd_tu(bobcat_viterbi_k_neon_sha3
+        src/viterbi/viterbi_kernels_neon_sha3.cpp BOBCAT_HAS_VITERBI_KERNEL_NEON_SHA3
+        ${BOBCAT_NEON_SHA3_FLAGS})
 endif()

@@ -7,6 +7,7 @@
 #ifndef BOBCAT_RS1B_KERNELS_HPP
 #define BOBCAT_RS1B_KERNELS_HPP
 
+#include "../core/simd_defaults.hpp"
 #include "rs1b/field.hpp"
 #include "rs1b/cantor11b.hpp"
 #include "rs1b/tower16_11b.hpp"
@@ -132,6 +133,8 @@ extern const Rs1bKernelTable kRs1bKernelsAvx2Gfni;
 extern const Rs1bKernelTable kRs1bKernelsAvx512;
 extern const Rs1bKernelTable kRs1bKernelsAvx512Gfni;
 extern const Rs1bKernelTable kRs1bKernelsNeonV80;
+extern const Rs1bKernelTable kRs1bKernelsNeonPmull;
+extern const Rs1bKernelTable kRs1bKernelsNeonSha3;
 
 const Rs1bKernelTable *select_rs1b_kernels(uint32_t active_isa) noexcept;
 

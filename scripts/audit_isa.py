@@ -167,15 +167,15 @@ FORBIDDEN_POST_ICELAKE_AVX512 = re.compile(
 # AVX-512CD instructions (allowed ONLY when -mavx512cd is explicitly configured)
 AVX512CD_MNEM = re.compile(r"^(?:vplzcnt[dq]|vpconflict[dq])$")
 
-# ARM64 non-v8.0 mnemonics forbidden on ALL ARM64 TUs (even neon_pmull)
+# ARM64 non-v8.0 mnemonics forbidden on ALL ARM64 TUs (even neon_sha3)
 FORBIDDEN_ARM_COMMON_MNEMONIC = re.compile(
     r"^(?:"
-    r"eor3|rax1|xar|bcax|sha1[a-z0-9]*|sha256[a-z0-9]*|"
+    r"sha1[a-z0-9]*|sha256[a-z0-9]*|"
     r"sha512[a-z0-9]*|sm3[a-z0-9]*|sm4[a-z0-9]*|crc32[a-z0-9]*|"
     r"ldapr[bh]?|ldapur(?:s?[bh]|sw)?|stlur[bh]?|"
     r"sqrdmlah|sqrdmlsh|fjcvtzs|fcmla|fcadd|fmlal2?|fmlsl2?|"
     r"cfinv|rmif|setf8|setf16|axflag|xaflag|"
-    r"sdot|udot|usdot|sudot|bfdot|bfmmla|bfmlal[bt]|bfcvtn?2?|smmla|ummla|usmmla|"
+    r"usdot|sudot|bfdot|bfmmla|bfmlal[bt]|bfcvtn?2?|smmla|ummla|usmmla|"
     r"(?:ld|st)(?:add|clr|eor|set|smax|smin|umax|umin)[a-z]*|swp[a-z]*|cas[a-z]*|"
     r"whilel[teos]|whilewr|whilerw|ptrue|pfalse|"
     r"cnt[bhwdp]|inc[bhwdp]|dec[bhwdp]|sqinc[bhwdp]|uqinc[bhwdp]|sqdec[bhwdp]|uqdec[bhwdp]|"
@@ -183,8 +183,12 @@ FORBIDDEN_ARM_COMMON_MNEMONIC = re.compile(
     r"frint32[xz]|frint64[xz]|wfet|wfit|sb|ld64b|st64b|st64bv0?|cpyfp[a-z]*|cpyp[a-z]*|setgp[a-z]*"
     r")$"
 )
-# ARM64 AES crypto instructions (forbidden on baseline ARMv8.0-A; permitted on runtime-gated neon_pmull)
+# ARM64 AES crypto instructions (forbidden on baseline ARMv8.0-A; permitted on runtime-gated neon_pmull/dotprod/sha3)
 ARM_AES_CRYPTO_MNEMONIC = re.compile(r"^(?:aese|aesd|aesmc|aesimc)$")
+# ARM64 DotProd instructions (permitted strictly on runtime-gated neon_dotprod & neon_sha3)
+ARM_DOTPROD_MNEMONIC = re.compile(r"^(?:sdot|udot)$")
+# ARM64 FEAT_SHA3 instructions (permitted strictly on runtime-gated neon_sha3)
+ARM_SHA3_MNEMONIC = re.compile(r"^(?:eor3|bcax|rax1|xar)$")
 
 ARM_FP16_MNEM_RE = re.compile(
     r"^(?:"
@@ -313,6 +317,10 @@ def classify_tu_tier(tu_name: str) -> str:
     low = tu_name.lower()
     if "wasm_simd128" in low or "wasm" in low:
         return "WASM_SIMD128"
+    if "neon_sha3" in low:
+        return "NEON_SHA3"
+    if "neon_dotprod" in low:
+        return "NEON_DOTPROD"
     if "neon_pmull" in low or "pmull_aes" in low:
         return "NEON_PMULL"
     if "neon_v80" in low or "neon" in low:
@@ -823,11 +831,13 @@ def check_arm64_disassembly_rules(
     asm: str,
     *,
     allow_crypto_pmull_aes: bool = False,
+    allow_dotprod: bool = False,
+    allow_sha3: bool = False,
     check_q_spills: bool = True,
     forbid_all_simd: bool = False,
 ) -> List[str]:
     """Audit ARM64 disassembly for strict baseline ARMv8.0-A (NEON or -mgeneral-regs-only)
-    or runtime-gated FEAT_PMULL + FEAT_AES, plus 0 Q-spills."""
+    or runtime-gated FEAT_PMULL/AES, FEAT_DotProd, FEAT_SHA3 sub-tiers, plus 0 Q-spills."""
     errors: List[str] = []
     if not mnemonics:
         return [f"{label}: disassembly produced 0 instructions"]
@@ -843,6 +853,12 @@ def check_arm64_disassembly_rules(
             break
         if not allow_crypto_pmull_aes and ARM_AES_CRYPTO_MNEMONIC.match(ml):
             errors.append(f"{label}: forbidden Crypto AES instruction '{m}' in baseline ARMv8.0-A TU")
+            break
+        if not allow_dotprod and ARM_DOTPROD_MNEMONIC.match(ml):
+            errors.append(f"{label}: forbidden DotProd instruction '{m}' without FEAT_DotProd tier")
+            break
+        if not allow_sha3 and ARM_SHA3_MNEMONIC.match(ml):
+            errors.append(f"{label}: forbidden FEAT_SHA3 instruction '{m}' without NEON_SHA3 tier")
             break
 
     for raw_line in asm.splitlines():
@@ -1029,6 +1045,8 @@ def audit_arm64_obj(
     obj_path: Path,
     *,
     allow_crypto_pmull_aes: bool = False,
+    allow_dotprod: bool = False,
+    allow_sha3: bool = False,
     check_q_spills: bool = True,
     forbid_all_simd: bool = False,
     max_stack_bytes: int = 12288,
@@ -1053,6 +1071,8 @@ def audit_arm64_obj(
             mnemonics,
             asm,
             allow_crypto_pmull_aes=allow_crypto_pmull_aes,
+            allow_dotprod=allow_dotprod,
+            allow_sha3=allow_sha3,
             check_q_spills=check_q_spills,
             forbid_all_simd=forbid_all_simd,
         )
@@ -1195,6 +1215,20 @@ def audit_compile_commands(
             ]
             if bad_isa_flags:
                 errors.append(f"{f}: forbidden SIMD compiler flags on {tier} TU: {bad_isa_flags}")
+        elif tier in ("NEON_V80", "NEON_PMULL", "NEON_DOTPROD", "NEON_SHA3"):
+            forbid_arm_exts = ["+sve", "+fp16", "+lse", "+bf16", "+i8mm"]
+            if tier == "NEON_V80":
+                forbid_arm_exts.extend(["+crypto", "+dotprod", "+sha3"])
+            elif tier == "NEON_PMULL":
+                forbid_arm_exts.extend(["+dotprod", "+sha3"])
+            elif tier == "NEON_DOTPROD":
+                forbid_arm_exts.extend(["+sha3"])
+            bad_arm_flags = [
+                t for t in tokens
+                if t.startswith("-march=") and any(ext in t.lower() for ext in forbid_arm_exts)
+            ]
+            if bad_arm_flags:
+                errors.append(f"{f}: forbidden ARM64 extension compiler flags on {tier} TU: {bad_arm_flags}")
 
         if "msse2avx" in " ".join(tokens):
             errors.append(f"{f}: forbidden -Wa,-msse2avx flag found")
@@ -1579,12 +1613,15 @@ def audit_objects(
             continue
 
         obj_hdr = subprocess.run([objdump_hdr_bin, "-h", str(obj)], check=True, capture_output=True, text=True)
-        hdr_low = obj_hdr.stdout.lower()
-        if any(k in hdr_low for k in ("aarch64", "arm64")) or tier in ("NEON_V80", "NEON_PMULL"):
+        fmt_m = re.search(r"file format\s+([^\r\n]+)", obj_hdr.stdout, re.IGNORECASE)
+        fmt_low = fmt_m.group(1).strip().lower() if fmt_m else ""
+        if any(k in fmt_low for k in ("aarch64", "arm64")) or tier in ("NEON_V80", "NEON_PMULL", "NEON_DOTPROD", "NEON_SHA3"):
             errors.extend(
                 audit_arm64_obj(
                     obj,
-                    allow_crypto_pmull_aes=(tier == "NEON_PMULL"),
+                    allow_crypto_pmull_aes=(tier in ("NEON_PMULL", "NEON_DOTPROD", "NEON_SHA3")),
+                    allow_dotprod=(tier in ("NEON_DOTPROD", "NEON_SHA3")),
+                    allow_sha3=(tier == "NEON_SHA3"),
                     check_q_spills=(not is_o0_relaxed),
                     forbid_all_simd=(tier in ("BASELINE", "SCALAR")),
                     max_stack_bytes=max_stack_bytes,
@@ -1593,7 +1630,11 @@ def audit_objects(
             )
             continue
 
-        is_x86_64 = any(k in hdr_low for k in ("x86-64", "x86_64", "amd64"))
+        if "littlearm" in fmt_low or "elf32-arm" in fmt_low:
+            errors.extend(audit_obj_hygiene(obj, use_llvm=True))
+            continue
+
+        is_x86_64 = any(k in fmt_low for k in ("x86-64", "x86_64", "amd64"))
         errors.extend(audit_obj_hygiene(obj))
         objdump_x86 = pick_tool("objdump", "llvm-objdump-20", "llvm-objdump")
         dis_raw = subprocess.run([objdump_x86, "-d", "-C", str(obj)], check=True, capture_output=True, text=True).stdout
@@ -1785,7 +1826,9 @@ def audit_arm64_linked_disassembly(
         count += len(mnemonics)
         errors.extend(check_arm64_disassembly_rules(
             f"{label}: <{sym}>", mnemonics, asm,
-            allow_crypto_pmull_aes=tier == "NEON_PMULL",
+            allow_crypto_pmull_aes=tier in ("NEON_PMULL", "NEON_DOTPROD", "NEON_SHA3"),
+            allow_dotprod=tier in ("NEON_DOTPROD", "NEON_SHA3"),
+            allow_sha3=tier == "NEON_SHA3",
             check_q_spills=tier != "HOST_BASELINE",
             forbid_all_simd=tier in ("BASELINE", "SCALAR"),
         ))
@@ -1901,6 +1944,41 @@ def run_selftest() -> None:
            "neon_v80 failed to reject Crypto pmull.1q / aese")
     expect(not check_arm64_disassembly_rules("pmull_allows_crypto", m_cr, a_cr, allow_crypto_pmull_aes=True),
            "neon_pmull falsely rejected legitimate Crypto pmull.1q / aese / aesmc")
+
+    expect(classify_tu_tier("osd_kernels_neon_v80.cpp.o") == "NEON_V80", "classify NEON_V80 failed")
+    expect(classify_tu_tier("osd_kernels_neon_pmull.cpp.o") == "NEON_PMULL", "classify NEON_PMULL failed")
+    expect(classify_tu_tier("osd_kernels_neon_dotprod.cpp.o") == "NEON_DOTPROD", "classify NEON_DOTPROD failed")
+    expect(classify_tu_tier("osd_kernels_neon_sha3.cpp.o") == "NEON_SHA3", "classify NEON_SHA3 failed")
+
+    arm_dp_dis = (
+        "0000000000000000 <neon_dotprod_ok>:\n"
+        "       0:\t4e829420\tsdot\tv0.4s, v1.16b, v2.16b\n"
+        "       4:\t6e829420\tudot\tv0.4s, v1.16b, v2.16b\n"
+        "       8:\td65f03c0\tret\n"
+    )
+    m_dp, a_dp, _ = parse_disassembly_text(arm_dp_dis)
+    expect(bool(check_arm64_disassembly_rules("v80_rejects_dp", m_dp, a_dp, allow_crypto_pmull_aes=False)),
+           "neon_v80 failed to reject sdot/udot")
+    expect(bool(check_arm64_disassembly_rules("pmull_rejects_dp", m_dp, a_dp, allow_crypto_pmull_aes=True)),
+           "neon_pmull failed to reject sdot/udot")
+    expect(not check_arm64_disassembly_rules("dp_allows_dp", m_dp, a_dp, allow_crypto_pmull_aes=True, allow_dotprod=True),
+           "neon_dotprod falsely rejected sdot/udot")
+
+    arm_sha3_dis = (
+        "0000000000000000 <neon_sha3_ok>:\n"
+        "       0:\tce020c20\teor3\tv0.16b, v1.16b, v2.16b, v3.16b\n"
+        "       4:\tce220c20\tbcax\tv0.16b, v1.16b, v2.16b, v3.16b\n"
+        "       8:\t6e829420\tudot\tv0.4s, v1.16b, v2.16b\n"
+        "       c:\td65f03c0\tret\n"
+    )
+    m_s3, a_s3, _ = parse_disassembly_text(arm_sha3_dis)
+    expect(bool(check_arm64_disassembly_rules("dp_rejects_sha3", m_s3, a_s3, allow_crypto_pmull_aes=True, allow_dotprod=True)),
+           "neon_dotprod failed to reject eor3/bcax")
+    expect(not check_arm64_disassembly_rules("sha3_allows_sha3", m_s3, a_s3, allow_crypto_pmull_aes=True, allow_dotprod=True, allow_sha3=True),
+           "neon_sha3 falsely rejected eor3/bcax/udot")
+    m_i8, a_i8, _ = parse_disassembly_text("0000000000000000 <f>:\n   0:\t4e82a420\tsmmla\tv0.4s, v1.16b, v2.16b\n")
+    expect(bool(check_arm64_disassembly_rules("sha3_rejects_i8mm", m_i8, a_i8, allow_crypto_pmull_aes=True, allow_dotprod=True, allow_sha3=True)),
+           "neon_sha3 failed to reject I8MM smmla")
 
     bad_arm_common = [
         ("q_spill_fp", "0000000000000000 <f>:\n   0:\tadbf6fbc\tstp\tq28, q27, [x29, #-192]\n"),
@@ -2325,6 +2403,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     ap.add_argument("--arm64-obj", action="append", default=[], type=Path, help="Baseline ARMv8.0-A NEON .o to audit.")
     ap.add_argument("--arm64-baseline-obj", action="append", default=[], type=Path, help="Baseline ARMv8.0-A core/scalar .o to audit.")
     ap.add_argument("--arm64-pmull-obj", action="append", default=[], type=Path, help="Runtime-gated ARM64 +crypto PMULL/AES .o to audit.")
+    ap.add_argument("--arm64-dotprod-obj", action="append", default=[], type=Path, help="Runtime-gated ARM64 +crypto+dotprod .o to audit.")
+    ap.add_argument("--arm64-sha3-obj", action="append", default=[], type=Path, help="Runtime-gated ARM64 +crypto+dotprod+sha3 .o to audit.")
     ap.add_argument("--wasm-obj", action="append", default=[], type=Path, help="Cross-compiled wasm32 SIMD128 .o to audit.")
     ap.add_argument("--wasm-baseline-obj", action="append", default=[], type=Path, help="Cross-compiled baseline non-SIMD wasm32 .o to audit.")
     ap.add_argument("--max-stack-bytes", default=12288, type=int, help="Maximum allowed .su stack frame bytes (default 12288).")
@@ -2350,6 +2430,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         and not args.arm64_obj
         and not args.arm64_baseline_obj
         and not args.arm64_pmull_obj
+        and not args.arm64_dotprod_obj
+        and not args.arm64_sha3_obj
         and not args.wasm_obj
         and not args.wasm_baseline_obj
         and args.shared_lib is None
@@ -2471,6 +2553,33 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             audit_arm64_obj(
                 arm_pmull,
                 allow_crypto_pmull_aes=True,
+                check_q_spills=True,
+                forbid_all_simd=False,
+                max_stack_bytes=args.max_stack_bytes,
+                require_su=True,
+            )
+        )
+    for arm_dp in args.arm64_dotprod_obj:
+        n_objs += 1
+        errs.extend(
+            audit_arm64_obj(
+                arm_dp,
+                allow_crypto_pmull_aes=True,
+                allow_dotprod=True,
+                check_q_spills=True,
+                forbid_all_simd=False,
+                max_stack_bytes=args.max_stack_bytes,
+                require_su=True,
+            )
+        )
+    for arm_sha3 in args.arm64_sha3_obj:
+        n_objs += 1
+        errs.extend(
+            audit_arm64_obj(
+                arm_sha3,
+                allow_crypto_pmull_aes=True,
+                allow_dotprod=True,
+                allow_sha3=True,
                 check_q_spills=True,
                 forbid_all_simd=False,
                 max_stack_bytes=args.max_stack_bytes,

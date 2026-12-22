@@ -4,9 +4,14 @@
  * SPDX-License-Identifier: BSD-3-Clause
  */
 
+#if defined(__x86_64__) || defined(_M_X64)
+
 #include <immintrin.h>
 #include "osd/kernels.hpp"
 
+#if defined(__clang__) && !defined(BOBCAT_HAS_TU_TARGET_FLAGS)
+#pragma clang attribute push(__attribute__((target("avx512f,avx512bw,avx512vl,gfni"))), apply_to=function)
+#endif
 namespace bobcat::osd {
 
 namespace k_avx512_gfni {
@@ -364,3 +369,8 @@ const OsdKernelSet &osd_kernels_avx512_gfni() noexcept {
 }
 
 } // namespace bobcat::osd
+#if defined(__clang__) && !defined(BOBCAT_HAS_TU_TARGET_FLAGS)
+#pragma clang attribute pop
+#endif
+#endif
+namespace bobcat { using bobcat_tu_anchor_osd_kernels_avx512_gfni = int; }

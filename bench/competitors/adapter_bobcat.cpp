@@ -33,14 +33,16 @@ using AdCallocFn = void *(*)(size_t, size_t);
 using AdReallocFn = void *(*)(void *, size_t);
 using AdFreeFn = void (*)(void *);
 using AdPosixMemalignFn = int (*)(void **, size_t, size_t);
-using AdAlignedAllocFn = void *(*)(size_t, size_t);
 
 static AdMallocFn g_ad_malloc = nullptr;
 static AdCallocFn g_ad_calloc = nullptr;
 static AdReallocFn g_ad_realloc = nullptr;
 static AdFreeFn g_ad_free = nullptr;
 static AdPosixMemalignFn g_ad_posix_memalign = nullptr;
+#if BOBCAT_BENCH_HAS_ALIGNED_ALLOC
+using AdAlignedAllocFn = void *(*)(size_t, size_t);
 static AdAlignedAllocFn g_ad_aligned_alloc = nullptr;
+#endif
 static volatile uint64_t g_ad_trap_armed = 0u;
 static volatile uint64_t g_ad_trap_hits = 0u;
 
@@ -57,7 +59,9 @@ static void ad_init_allocs() noexcept {
     if (!g_ad_realloc) g_ad_realloc = ad_resolve_next<AdReallocFn>("realloc");
     if (!g_ad_free) g_ad_free = ad_resolve_next<AdFreeFn>("free");
     if (!g_ad_posix_memalign) g_ad_posix_memalign = ad_resolve_next<AdPosixMemalignFn>("posix_memalign");
+#if BOBCAT_BENCH_HAS_ALIGNED_ALLOC
     if (!g_ad_aligned_alloc) g_ad_aligned_alloc = ad_resolve_next<AdAlignedAllocFn>("aligned_alloc");
+#endif
 }
 } // namespace
 
@@ -136,11 +140,13 @@ int posix_memalign(void **memptr, size_t alignment, size_t size) {
     if (g_ad_trap_armed) g_ad_trap_hits = g_ad_trap_hits + 1ULL;
     return g_ad_posix_memalign(memptr, alignment, size);
 }
+#if BOBCAT_BENCH_HAS_ALIGNED_ALLOC
 void *aligned_alloc(size_t alignment, size_t size) {
     if (!g_ad_aligned_alloc) ad_init_allocs();
     if (g_ad_trap_armed) g_ad_trap_hits = g_ad_trap_hits + 1ULL;
     return g_ad_aligned_alloc(alignment, size);
 }
+#endif
 } // extern "C"
 #endif
 
@@ -272,7 +278,7 @@ struct AlignedBuf {
     explicit AlignedBuf(size_t bytes) {
         cap = ((bytes + 63u) / 64u) * 64u;
         if (cap == 0u) cap = 64u;
-        ptr = static_cast<uint8_t *>(std::aligned_alloc(64u, cap));
+        ptr = static_cast<uint8_t *>(bench_alloc64(bytes));
         if (!ptr) {
             std::fprintf(stderr, "OOM AlignedBuf(%zu)\n", bytes);
             std::exit(2);

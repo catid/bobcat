@@ -26,5 +26,17 @@ if(BOBCAT_IS_X86_64)
 elseif(BOBCAT_IS_ARM64)
     bobcat_add_simd_tu(bobcat_ldpc_k_neon_v80
         src/ldpc/ldpc_kernels_neon_v80.cpp BOBCAT_HAS_LDPC_NEON_V80
-        -march=armv8-a+simd+nocrypto -mno-outline-atomics)
+        ${BOBCAT_NEON_V80_FLAGS})
+
+    bobcat_add_simd_tu(bobcat_ldpc_k_neon_pmull
+        src/ldpc/ldpc_kernels_neon_pmull.cpp BOBCAT_HAS_LDPC_NEON_PMULL
+        ${BOBCAT_NEON_PMULL_FLAGS})
+
+    bobcat_add_simd_tu(bobcat_ldpc_k_neon_dotprod
+        src/ldpc/ldpc_kernels_neon_dotprod.cpp BOBCAT_HAS_LDPC_NEON_DOTPROD
+        ${BOBCAT_NEON_DOTPROD_FLAGS})
+
+    bobcat_add_simd_tu(bobcat_ldpc_k_neon_sha3
+        src/ldpc/ldpc_kernels_neon_sha3.cpp BOBCAT_HAS_LDPC_NEON_SHA3
+        ${BOBCAT_NEON_SHA3_FLAGS})
 endif()

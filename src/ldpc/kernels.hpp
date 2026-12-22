@@ -9,6 +9,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include "../core/simd_defaults.hpp"
 
 namespace bobcat::ldpc {
 
@@ -109,6 +110,9 @@ extern const LdpcKernelTable kLdpcTableAvx2Gfni;
 extern const LdpcKernelTable kLdpcTableAvx512;
 extern const LdpcKernelTable kLdpcTableAvx512Gfni;
 extern const LdpcKernelTable kLdpcTableNeonV80;
+extern const LdpcKernelTable kLdpcTableNeonPmull;
+extern const LdpcKernelTable kLdpcTableNeonDotprod;
+extern const LdpcKernelTable kLdpcTableNeonSha3;
 
 const LdpcKernelTable *resolve_ldpc_kernel_table(uint32_t active_isa) noexcept;
 

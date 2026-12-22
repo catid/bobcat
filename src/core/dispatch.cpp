@@ -1,5 +1,5 @@
 /*
- * Bobcat (BOBCAT_1.0) — Runtime CPUID/XGETBV & AT_HWCAP ISA dispatch
+ * Bobcat (BOBCAT_1.0) — Runtime CPUID/XGETBV, Apple sysctlbyname & Linux/Android AT_HWCAP ISA dispatch
  * Copyright (c) 2026 Christopher A. Taylor.  All rights reserved.
  * SPDX-License-Identifier: BSD-3-Clause
  */
@@ -13,21 +13,29 @@
 #endif
 #endif
 
-#if (defined(__aarch64__) || defined(_M_ARM64)) && defined(__linux__) && defined(__STDC_HOSTED__) && (__STDC_HOSTED__ == 1)
+#if (defined(__aarch64__) || defined(_M_ARM64)) && defined(__APPLE__)
+#include <errno.h>
+#include <sys/sysctl.h>
+#elif (defined(__aarch64__) || defined(_M_ARM64)) && defined(_WIN32)
+#include <windows.h>
+#elif (defined(__aarch64__) || defined(_M_ARM64)) && defined(__linux__) && defined(__STDC_HOSTED__) && (__STDC_HOSTED__ == 1)
 #include <sys/auxv.h>
-#ifndef HWCAP_ASIMD
-#define HWCAP_ASIMD (1UL << 1)
-#endif
 #endif
 
 namespace bobcat {
 
 namespace {
 
+static constexpr uint32_t kArm64OverrideAuto = 0xFFu;
+
 #if defined(_MSC_VER) && !defined(__clang__)
 static std::atomic<uint32_t> g_cached_isa_mask{0u};
+static std::atomic<uint32_t> g_cached_arm64_feats{0u};
+static std::atomic<uint32_t> g_arm64_subtier_override{kArm64OverrideAuto};
 #else
 static uint32_t g_cached_isa_mask = 0u;
+static uint32_t g_cached_arm64_feats = 0u;
+static uint32_t g_arm64_subtier_override = kArm64OverrideAuto;
 #endif
 
 #if defined(__x86_64__) || defined(_M_X64)
@@ -65,6 +73,103 @@ static inline uint64_t xgetbv_u64(uint32_t idx) noexcept {
 #endif
 }
 #endif
+
+#if (defined(__aarch64__) || defined(_M_ARM64)) && defined(__APPLE__)
+static inline bool apple_sysctl_bool(const char *key) noexcept {
+    int val = 0;
+    size_t len = sizeof(val);
+    return (sysctlbyname(key, &val, &len, nullptr, 0u) == 0) && (len == sizeof(val)) && (val == 1);
+}
+static inline bool apple_sysctl_v80_crypto(const char *key) noexcept {
+    int val = 1;
+    size_t len = sizeof(val);
+    errno = 0;
+    if (sysctlbyname(key, &val, &len, nullptr, 0u) == 0) {
+        return (len == sizeof(val)) && (val == 1);
+    }
+    return errno == ENOENT;
+}
+#endif
+
+static uint32_t compute_arm64_feature_bitmask() noexcept {
+    uint32_t feats = (1u << 31u); // initialized sentinel bit
+
+#if defined(__aarch64__) || defined(_M_ARM64)
+#if defined(__APPLE__)
+    feats |= kArm64FeatAsimd;
+    const bool has_pmull  = apple_sysctl_v80_crypto("hw.optional.arm.FEAT_PMULL");
+    const bool has_aes    = apple_sysctl_v80_crypto("hw.optional.arm.FEAT_AES");
+    const bool has_sha256 = apple_sysctl_v80_crypto("hw.optional.arm.FEAT_SHA256");
+    const bool has_sha3 =
+        apple_sysctl_bool("hw.optional.arm.FEAT_SHA3") ||
+        apple_sysctl_bool("hw.optional.armv8_2_sha3");
+    const bool has_dotprod =
+        apple_sysctl_bool("hw.optional.arm.FEAT_DotProd") ||
+        apple_sysctl_bool("hw.optional.armv8_2_dp");
+    const bool has_i8mm =
+        apple_sysctl_bool("hw.optional.arm.FEAT_I8MM");
+
+    if (has_pmull)   { feats |= kArm64FeatPmull; }
+    if (has_aes)     { feats |= kArm64FeatAes; }
+    if (has_sha256)  { feats |= kArm64FeatSha256; }
+    if (has_dotprod) { feats |= kArm64FeatDotprod; }
+    if (has_sha3)    { feats |= kArm64FeatSha3; }
+    if (has_i8mm)    { feats |= kArm64FeatI8mm; }
+#elif defined(_WIN32)
+    if (IsProcessorFeaturePresent(24u) != 0) { feats |= kArm64FeatAsimd; }
+    if (IsProcessorFeaturePresent(30u) != 0) { feats |= (kArm64FeatPmull | kArm64FeatAes | kArm64FeatSha256); }
+    if (IsProcessorFeaturePresent(43u) != 0) { feats |= kArm64FeatDotprod; }
+    if (IsProcessorFeaturePresent(64u) != 0) { feats |= kArm64FeatSha3; }
+    if (IsProcessorFeaturePresent(46u) != 0) { feats |= kArm64FeatSve2; }
+#elif defined(__linux__) && defined(__STDC_HOSTED__) && (__STDC_HOSTED__ == 1)
+    // Frozen Linux & Android Bionic AArch64 UAPI auxvec & hwcap bit positions (zero /proc/cpuinfo reads).
+    static constexpr unsigned long kAtHwcap      = 16UL;
+    static constexpr unsigned long kAtHwcap2     = 26UL;
+    static constexpr unsigned long kHwcapAsimd   = (1UL << 1u);
+    static constexpr unsigned long kHwcapAes     = (1UL << 3u);
+    static constexpr unsigned long kHwcapPmull   = (1UL << 4u);
+    static constexpr unsigned long kHwcapSha2    = (1UL << 6u);
+    static constexpr unsigned long kHwcapSha3    = (1UL << 17u);
+    static constexpr unsigned long kHwcapAsimdDp = (1UL << 20u);
+    static constexpr unsigned long kHwcap2Sve2   = (1UL << 1u);
+    static constexpr unsigned long kHwcap2I8mm   = (1UL << 13u);
+
+    const unsigned long hwcap  = getauxval(kAtHwcap);
+    const unsigned long hwcap2 = getauxval(kAtHwcap2);
+
+    if ((hwcap & kHwcapAsimd) != 0UL)   { feats |= kArm64FeatAsimd; }
+    if ((hwcap & kHwcapPmull) != 0UL)   { feats |= kArm64FeatPmull; }
+    if ((hwcap & kHwcapAes) != 0UL)     { feats |= kArm64FeatAes; }
+    if ((hwcap & kHwcapSha2) != 0UL)    { feats |= kArm64FeatSha256; }
+    if ((hwcap & kHwcapAsimdDp) != 0UL) { feats |= kArm64FeatDotprod; }
+    if ((hwcap & kHwcapSha3) != 0UL)    { feats |= kArm64FeatSha3; }
+    if ((hwcap2 & kHwcap2I8mm) != 0UL)  { feats |= kArm64FeatI8mm; }
+    if ((hwcap2 & kHwcap2Sve2) != 0UL)  { feats |= kArm64FeatSve2; }
+#endif
+#endif
+
+    return feats;
+}
+
+static uint32_t load_arm64_feats_raw() noexcept {
+#if defined(_MSC_VER) && !defined(__clang__)
+    uint32_t f = g_cached_arm64_feats.load(std::memory_order_acquire);
+    if (f != 0u) {
+        return f;
+    }
+    f = compute_arm64_feature_bitmask();
+    g_cached_arm64_feats.store(f, std::memory_order_release);
+    return f;
+#else
+    uint32_t f = __atomic_load_n(&g_cached_arm64_feats, __ATOMIC_ACQUIRE);
+    if (f != 0u) {
+        return f;
+    }
+    f = compute_arm64_feature_bitmask();
+    __atomic_store_n(&g_cached_arm64_feats, f, __ATOMIC_RELEASE);
+    return f;
+#endif
+}
 
 static uint32_t compute_isa_bitmask() noexcept {
     uint32_t mask = (1u << static_cast<uint32_t>(BOBCAT_ISA_SCALAR));
@@ -134,14 +239,9 @@ static uint32_t compute_isa_bitmask() noexcept {
     }
 #elif defined(__aarch64__) || defined(_M_ARM64)
 #if defined(BOBCAT_HAS_KERNEL_NEON_V80)
-#if defined(__APPLE__) || defined(_WIN32)
-    mask |= (1u << static_cast<uint32_t>(BOBCAT_ISA_NEON));
-#elif defined(__linux__) && defined(__STDC_HOSTED__) && (__STDC_HOSTED__ == 1)
-    const unsigned long hwcap = getauxval(AT_HWCAP);
-    if ((hwcap & HWCAP_ASIMD) != 0UL) {
+    if ((load_arm64_feats_raw() & kArm64FeatAsimd) != 0u) {
         mask |= (1u << static_cast<uint32_t>(BOBCAT_ISA_NEON));
     }
-#endif
 #endif
 #endif
 
@@ -149,6 +249,97 @@ static uint32_t compute_isa_bitmask() noexcept {
 }
 
 } // namespace
+
+uint32_t arm64_feature_bitmask() noexcept {
+    return load_arm64_feats_raw() & 0x7FFFFFFFu;
+}
+
+bool is_arm64_subtier_supported(Arm64Subtier sub) noexcept {
+#if defined(__aarch64__) || defined(_M_ARM64)
+#if defined(BOBCAT_HAS_KERNEL_NEON_V80)
+    const uint32_t f = arm64_feature_bitmask();
+    if ((f & kArm64FeatAsimd) == 0u) {
+        return false;
+    }
+    const bool ok_pmull = ((f & (kArm64FeatPmull | kArm64FeatAes)) == (kArm64FeatPmull | kArm64FeatAes));
+    const bool ok_dp    = ok_pmull && ((f & kArm64FeatDotprod) != 0u);
+    const bool ok_sha3  = ok_dp && ((f & kArm64FeatSha3) != 0u);
+    switch (sub) {
+        case Arm64Subtier::kNeonV80:     return true;
+        case Arm64Subtier::kNeonPmull:   return ok_pmull;
+        case Arm64Subtier::kNeonDotprod: return ok_dp;
+        case Arm64Subtier::kNeonSha3:    return ok_sha3;
+        default:                         return false;
+    }
+#else
+    (void)sub;
+    return false;
+#endif
+#else
+    (void)sub;
+    return false;
+#endif
+}
+
+Arm64Subtier detected_arm64_subtier() noexcept {
+    if (is_arm64_subtier_supported(Arm64Subtier::kNeonSha3)) {
+        return Arm64Subtier::kNeonSha3;
+    }
+    if (is_arm64_subtier_supported(Arm64Subtier::kNeonDotprod)) {
+        return Arm64Subtier::kNeonDotprod;
+    }
+    if (is_arm64_subtier_supported(Arm64Subtier::kNeonPmull)) {
+        return Arm64Subtier::kNeonPmull;
+    }
+    return Arm64Subtier::kNeonV80;
+}
+
+Arm64Subtier active_arm64_subtier() noexcept {
+    const Arm64Subtier hw = detected_arm64_subtier();
+#if defined(_MSC_VER) && !defined(__clang__)
+    const uint32_t ov = g_arm64_subtier_override.load(std::memory_order_acquire);
+#else
+    const uint32_t ov = __atomic_load_n(&g_arm64_subtier_override, __ATOMIC_ACQUIRE);
+#endif
+    if (ov <= static_cast<uint32_t>(Arm64Subtier::kNeonSha3)) {
+        const Arm64Subtier req = static_cast<Arm64Subtier>(ov);
+        if (static_cast<uint32_t>(req) <= static_cast<uint32_t>(hw) && is_arm64_subtier_supported(req)) {
+            return req;
+        }
+    }
+    return hw;
+}
+
+bool set_arm64_subtier_override(Arm64Subtier sub) noexcept {
+    if (!is_arm64_subtier_supported(sub)) {
+        return false;
+    }
+    const uint32_t v = static_cast<uint32_t>(sub);
+#if defined(_MSC_VER) && !defined(__clang__)
+    g_arm64_subtier_override.store(v, std::memory_order_release);
+#else
+    __atomic_store_n(&g_arm64_subtier_override, v, __ATOMIC_RELEASE);
+#endif
+    return true;
+}
+
+void clear_arm64_subtier_override() noexcept {
+#if defined(_MSC_VER) && !defined(__clang__)
+    g_arm64_subtier_override.store(kArm64OverrideAuto, std::memory_order_release);
+#else
+    __atomic_store_n(&g_arm64_subtier_override, kArm64OverrideAuto, __ATOMIC_RELEASE);
+#endif
+}
+
+const char *arm64_subtier_name(Arm64Subtier sub) noexcept {
+    switch (sub) {
+        case Arm64Subtier::kNeonV80:     return "NEON_V80";
+        case Arm64Subtier::kNeonPmull:   return "NEON_PMULL";
+        case Arm64Subtier::kNeonDotprod: return "NEON_DOTPROD";
+        case Arm64Subtier::kNeonSha3:    return "NEON_SHA3";
+        default:                         return "UNKNOWN";
+    }
+}
 
 uint32_t supported_isa_bitmask() noexcept {
 #if defined(_MSC_VER) && !defined(__clang__)
@@ -207,6 +398,21 @@ const KernelTable *resolve_kernel_table(uint32_t active_isa) noexcept {
     if (!is_isa_supported(static_cast<bobcat_isa_t>(active_isa))) {
         return nullptr;
     }
+#if defined(BOBCAT_HAS_KERNEL_NEON_V80)
+    if (active_isa == static_cast<uint32_t>(BOBCAT_ISA_NEON)) {
+        const Arm64Subtier sub = active_arm64_subtier();
+#if defined(BOBCAT_HAS_KERNEL_NEON_SHA3)
+        if (sub >= Arm64Subtier::kNeonSha3) {
+            return &kTableNeonSha3;
+        }
+#endif
+#if defined(BOBCAT_HAS_KERNEL_NEON_DOTPROD)
+        if (sub >= Arm64Subtier::kNeonDotprod) {
+            return &kTableNeonDotprod;
+        }
+#endif
+    }
+#endif
     switch (static_cast<bobcat_isa_t>(active_isa)) {
         case BOBCAT_ISA_SCALAR:
             return &kTableScalar;

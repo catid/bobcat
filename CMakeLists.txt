@@ -13,6 +13,12 @@ option(BOBCAT_BUILD_COMPAT "Build opt-in libcorrect/libfec shim DSOs" OFF)
 option(BOBCAT_ENABLE_PGO "Enable Profile-Guided Optimization (OFF by default per AGENTS.md)" OFF)
 option(BOBCAT_TEST_HOOKS "Enable internal fault-injection test hooks (OFF in production)" OFF)
 option(BOBCAT_BUILD_FUZZERS "Build isolated Clang libFuzzer targets (OFF in production)" OFF)
+if(ANDROID)
+    set(_bobcat_default_16k_pages ON)
+else()
+    set(_bobcat_default_16k_pages OFF)
+endif()
+option(BOBCAT_ANDROID_16K_PAGES "Align ELF LOAD segments to 16 KiB pages for Android 15+" ${_bobcat_default_16k_pages})
 
 set(CMAKE_C_STANDARD 99)
 set(CMAKE_C_STANDARD_REQUIRED ON)
@@ -88,7 +94,7 @@ target_include_directories(bobcat_core_obj PUBLIC
     $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
 )
 target_include_directories(bobcat_core_obj PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
-target_compile_definitions(bobcat_core_obj PRIVATE BOBCAT_BUILDING $<$<BOOL:${WIN32}>:BOBCAT_STATIC>)
+target_compile_definitions(bobcat_core_obj PRIVATE BOBCAT_BUILDING BOBCAT_HAS_TU_TARGET_FLAGS=1 $<$<BOOL:${WIN32}>:BOBCAT_STATIC>)
 if(BOBCAT_TEST_HOOKS)
     target_compile_definitions(bobcat_core_obj PRIVATE BOBCAT_ENABLE_TEST_HOOKS=1)
 endif()
@@ -125,7 +131,15 @@ if(BOBCAT_IS_X86_64)
 elseif(BOBCAT_IS_ARM64)
     bobcat_add_simd_tu(bobcat_k_neon_v80
         src/kernels/bobcat_kernels_neon_v80.cpp BOBCAT_HAS_KERNEL_NEON_V80
-        -march=armv8-a+simd+nocrypto -mno-outline-atomics)
+        ${BOBCAT_NEON_V80_FLAGS})
+
+    bobcat_add_simd_tu(bobcat_k_neon_dotprod
+        src/kernels/bobcat_kernels_neon_dotprod.cpp BOBCAT_HAS_KERNEL_NEON_DOTPROD
+        ${BOBCAT_NEON_DOTPROD_FLAGS})
+
+    bobcat_add_simd_tu(bobcat_k_neon_sha3
+        src/kernels/bobcat_kernels_neon_sha3.cpp BOBCAT_HAS_KERNEL_NEON_SHA3
+        ${BOBCAT_NEON_SHA3_FLAGS})
 endif()
 
 if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/rs1b/simd.cmake")
@@ -152,6 +166,14 @@ endif()
 
 if(BOBCAT_DISPATCH_DEFS)
     target_compile_definitions(bobcat_core_obj PRIVATE ${BOBCAT_DISPATCH_DEFS})
+endif()
+
+if(NOT APPLE AND NOT WIN32 AND NOT MSVC)
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND BOBCAT_IS_ARM64)
+        add_link_options("-Wl,-z,max-page-size=65536")
+    elseif(ANDROID OR BOBCAT_ANDROID_16K_PAGES)
+        add_link_options("-Wl,-z,max-page-size=16384")
+    endif()
 endif()
 
 add_library(bobcat STATIC ${BOBCAT_OBJ_TARGETS})
@@ -185,12 +207,16 @@ if(BOBCAT_BUILD_SHARED)
     add_library(bobcat::bobcat_shared ALIAS bobcat_shared)
     set_target_properties(bobcat_shared PROPERTIES
         OUTPUT_NAME bobcat
-        VERSION ${PROJECT_VERSION}
-        SOVERSION ${PROJECT_VERSION_MAJOR}
         LINKER_LANGUAGE CXX
         CXX_VISIBILITY_PRESET hidden
         VISIBILITY_INLINES_HIDDEN YES
     )
+    if(NOT ANDROID)
+        set_target_properties(bobcat_shared PROPERTIES
+            VERSION ${PROJECT_VERSION}
+            SOVERSION ${PROJECT_VERSION_MAJOR}
+        )
+    endif()
     target_include_directories(bobcat_shared PUBLIC
         $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
         $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
@@ -201,7 +227,27 @@ if(BOBCAT_BUILD_SHARED)
     if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang" AND NOT BOBCAT_IS_CLANG_CL)
         target_link_options(bobcat_shared PRIVATE -fno-lto)
     endif()
-    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    if(APPLE)
+        set(BOBCAT_MACHO_EXPORT_LIST "${CMAKE_CURRENT_SOURCE_DIR}/src/bobcat.exports")
+        target_link_options(bobcat_shared PRIVATE "LINKER:-exported_symbols_list,${BOBCAT_MACHO_EXPORT_LIST}")
+        set_property(TARGET bobcat_shared APPEND PROPERTY LINK_DEPENDS "${BOBCAT_MACHO_EXPORT_LIST}")
+    elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux" OR ANDROID)
+        include(CheckLinkerFlag)
+        if(ANDROID)
+            set(_bobcat_elf_page_size 16384)
+        elseif(BOBCAT_IS_ARM64)
+            # 64 KiB (0x10000) is an exact multiple of 4 KiB (Pi 3/4), 16 KiB
+            # (Pi 5 kernel_2712), AND 64 KiB (Grace/RHEL 64K kernels).
+            set(_bobcat_elf_page_size 65536)
+        else()
+            set(_bobcat_elf_page_size 16384)
+        endif()
+        check_linker_flag(CXX "LINKER:-z,max-page-size=${_bobcat_elf_page_size}" BOBCAT_LINKER_HAS_PAGE_ALIGN)
+        if(BOBCAT_LINKER_HAS_PAGE_ALIGN)
+            target_link_options(bobcat_shared PRIVATE "LINKER:-z,max-page-size=${_bobcat_elf_page_size}")
+        elseif(ANDROID)
+            message(FATAL_ERROR "The Android shared library requires 16 KiB ELF page alignment")
+        endif()
         set(BOBCAT_VERSION_SCRIPT "${CMAKE_CURRENT_SOURCE_DIR}/src/bobcat.map")
         target_link_options(bobcat_shared PRIVATE
             "LINKER:--version-script=${BOBCAT_VERSION_SCRIPT}"

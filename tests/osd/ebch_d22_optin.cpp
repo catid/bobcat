@@ -38,46 +38,103 @@ static inline uint64_t factor_q64(uint32_t cost) noexcept {
     return (kFloorsQ64[j_rem] >> k_int) + 1ULL;
 }
 
+struct RefU128 {
+    uint64_t lo;
+    uint64_t hi;
+};
+
+static inline RefU128 ref_mul64(uint64_t a, uint64_t b) noexcept {
+#if defined(__SIZEOF_INT128__)
+    const __uint128_t p = static_cast<__uint128_t>(a) * static_cast<__uint128_t>(b);
+    return { static_cast<uint64_t>(p), static_cast<uint64_t>(p >> 64u) };
+#else
+    const uint64_t a_lo = a & 0xFFFFFFFFULL;
+    const uint64_t a_hi = a >> 32u;
+    const uint64_t b_lo = b & 0xFFFFFFFFULL;
+    const uint64_t b_hi = b >> 32u;
+    const uint64_t p0 = a_lo * b_lo;
+    const uint64_t p1 = a_lo * b_hi;
+    const uint64_t p2 = a_hi * b_lo;
+    const uint64_t p3 = a_hi * b_hi;
+    const uint64_t mid = (p0 >> 32u) + (p1 & 0xFFFFFFFFULL) + (p2 & 0xFFFFFFFFULL);
+    const uint64_t lo = (p0 & 0xFFFFFFFFULL) | (mid << 32u);
+    const uint64_t hi = p3 + (p1 >> 32u) + (p2 >> 32u) + (mid >> 32u);
+    return { lo, hi };
+#endif
+}
+
+static inline void ref_u128_add_u64(RefU128 *acc, uint64_t v) noexcept {
+    const uint64_t old = acc->lo;
+    acc->lo += v;
+    if (acc->lo < old) {
+        acc->hi += 1ULL;
+    }
+}
+
+static inline uint64_t ref_u128_shr_to_u64(RefU128 x, uint32_t shr) noexcept {
+    if (shr == 0u) return x.lo;
+    if (shr < 64u) return (x.lo >> shr) | (x.hi << (64u - shr));
+    if (shr == 64u) return x.hi;
+    return x.hi >> (shr - 64u);
+}
+
+static inline bool ref_u128_low_bits_nonzero(RefU128 x, uint32_t bits) noexcept {
+    if (bits == 0u) return false;
+    if (bits < 64u) return (x.lo & ((uint64_t{1} << bits) - 1ULL)) != 0ULL;
+    if (bits == 64u) return x.lo != 0ULL;
+    return x.lo != 0ULL || (x.hi & ((uint64_t{1} << (bits - 64u)) - 1ULL)) != 0ULL;
+}
+
 static inline uint64_t upmul_q64(uint64_t x, uint64_t factor) noexcept {
     if (factor == 0ULL) {
         return x;
     }
-    const __uint128_t y = static_cast<__uint128_t>(x) * static_cast<__uint128_t>(factor);
-    return static_cast<uint64_t>(y >> 64u) + (static_cast<uint64_t>(y) != 0ULL ? 1ULL : 0ULL);
+    const RefU128 y = ref_mul64(x, factor);
+    return y.hi + (y.lo != 0ULL ? 1ULL : 0ULL);
 }
 
-static int64_t ceil_log2_u128_q16_ref(__uint128_t x) noexcept {
-    if (x <= 1u) {
+static int64_t ceil_log2_u128_q16_ref(RefU128 x) noexcept {
+    if (x.hi == 0ULL && x.lo <= 1ULL) {
         return 0;
     }
     uint32_t msb = 0u;
-    __uint128_t tmp = x >> 1u;
-    while (tmp != 0u) {
-        tmp >>= 1u;
-        ++msb;
+    if (x.hi != 0ULL) {
+        msb = 64u;
+        uint64_t t = x.hi >> 1u;
+        while (t != 0ULL) {
+            t >>= 1u;
+            ++msb;
+        }
+    } else {
+        uint64_t t = x.lo >> 1u;
+        while (t != 0ULL) {
+            t >>= 1u;
+            ++msb;
+        }
     }
-    if (x == (__uint128_t{1} << msb)) {
+    const bool is_pow2 = (msb < 64u)
+        ? (x.hi == 0ULL && x.lo == (uint64_t{1} << msb))
+        : (x.lo == 0ULL && x.hi == (uint64_t{1} << (msb - 64u)));
+    if (is_pow2) {
         return static_cast<int64_t>(msb) * int64_t{65536};
     }
     uint64_t m_q60 = 0ULL;
     if (msb > 60u) {
         const uint32_t shr = msb - 60u;
-        const __uint128_t mask = (__uint128_t{1} << shr) - 1u;
-        m_q60 = static_cast<uint64_t>((x >> shr) + ((x & mask) != 0u ? 1u : 0u));
+        m_q60 = ref_u128_shr_to_u64(x, shr) + (ref_u128_low_bits_nonzero(x, shr) ? 1ULL : 0ULL);
         if (m_q60 >= (uint64_t{1} << 61u)) {
             return static_cast<int64_t>(msb + 1u) * int64_t{65536};
         }
     } else {
-        m_q60 = static_cast<uint64_t>(x << (60u - msb));
+        m_q60 = x.lo << (60u - msb);
     }
     uint32_t frac_q16 = 0u;
     uint64_t cur = m_q60;
     bool exact_one = (cur == (uint64_t{1} << 60u));
     for (uint32_t bit = 0u; bit < 16u; ++bit) {
         frac_q16 <<= 1u;
-        const __uint128_t sq = static_cast<__uint128_t>(cur) * static_cast<__uint128_t>(cur);
-        const __uint128_t mask60 = (__uint128_t{1} << 60u) - 1u;
-        uint64_t sq_ceil = static_cast<uint64_t>((sq >> 60u) + ((sq & mask60) != 0u ? 1u : 0u));
+        const RefU128 sq = ref_mul64(cur, cur);
+        uint64_t sq_ceil = ref_u128_shr_to_u64(sq, 60u) + (ref_u128_low_bits_nonzero(sq, 60u) ? 1ULL : 0ULL);
         if (sq_ceil >= (uint64_t{1} << 61u)) {
             frac_q16 |= 1u;
             cur = (sq_ceil + 1ULL) >> 1u;
@@ -288,7 +345,7 @@ static void test_exhaustive_small_ebch_16_7_6() {
                 }
             }
             if (!ov) {
-                __uint128_t total = 0u;
+                RefU128 total{ 0ULL, 0ULL };
                 bool fallback = false;
                 for (uint32_t w = q + 1u; w <= cap; ++w) {
                     const int req = d_rem - static_cast<int>(w);
@@ -296,9 +353,9 @@ static void test_exhaustive_small_ebch_16_7_6() {
                         fallback = true;
                         break;
                     }
-                    total += upmul_q64(dp[w], factor_q64(req > 0 ? need[req] : 0u));
+                    ref_u128_add_u64(&total, upmul_q64(dp[w], factor_q64(req > 0 ? need[req] : 0u)));
                 }
-                if (!fallback && total > 0u) {
+                if (!fallback && (total.hi != 0ULL || total.lo != 0ULL)) {
                     const int64_t upper_q16 =
                         -static_cast<int64_t>(7u + 60u) * int64_t{65536} + ceil_log2_u128_q16_ref(total);
                     const long double true_bits = -7.0L + log2l(unseen_sum);

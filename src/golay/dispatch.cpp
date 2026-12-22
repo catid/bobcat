@@ -4,11 +4,27 @@
  * SPDX-License-Identifier: BSD-3-Clause
  */
 
+#include "core/dispatch.hpp"
 #include "golay/kernels.hpp"
 
 namespace bobcat::golay {
 
 const GolayKernelTable *select_golay_kernels(uint32_t active_isa) noexcept {
+#if defined(BOBCAT_HAS_GOLAY_KERNEL_NEON_V80)
+    if (active_isa == static_cast<uint32_t>(BOBCAT_ISA_NEON)) {
+        const Arm64Subtier sub = active_arm64_subtier();
+#if defined(BOBCAT_HAS_GOLAY_KERNEL_NEON_SHA3)
+        if (sub >= Arm64Subtier::kNeonSha3) {
+            return &kGolayKernelsNeonSha3;
+        }
+#endif
+#if defined(BOBCAT_HAS_GOLAY_KERNEL_NEON_PMULL)
+        if (sub >= Arm64Subtier::kNeonPmull) {
+            return &kGolayKernelsNeonPmull;
+        }
+#endif
+    }
+#endif
     switch (active_isa) {
 #if defined(BOBCAT_HAS_GOLAY_KERNEL_AVX512_GFNI)
         case BOBCAT_ISA_AVX512_GFNI:

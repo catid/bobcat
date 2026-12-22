@@ -9,6 +9,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include "../core/simd_defaults.hpp"
 
 namespace bobcat {
 
@@ -34,6 +35,12 @@ extern const KernelTable kTableAvx512Gfni;
 #endif
 #if defined(BOBCAT_HAS_KERNEL_NEON_V80)
 extern const KernelTable kTableNeonV80;
+#endif
+#if defined(BOBCAT_HAS_KERNEL_NEON_DOTPROD)
+extern const KernelTable kTableNeonDotprod;
+#endif
+#if defined(BOBCAT_HAS_KERNEL_NEON_SHA3)
+extern const KernelTable kTableNeonSha3;
 #endif
 
 } // namespace bobcat

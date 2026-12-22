@@ -31,7 +31,7 @@ int main(int argc, char **argv) {
     const uint32_t F = bank.hdr.num_frames;
     const double tsc_ghz = bench_measure_tsc_ghz();
 
-    uint16_t *soft_bank = (uint16_t *)aligned_alloc(64u, ((size_t)F * 24u * sizeof(uint16_t) + 63u) & ~63ULL);
+    uint16_t *soft_bank = (uint16_t *)bench_alloc64((size_t)F * 24u * sizeof(uint16_t));
     const int16_t *in_q8 = (const int16_t *)bank.inputs;
     for (size_t i = 0; i < (size_t)F * 24u; ++i) {
         soft_bank[i] = q8_to_m17_soft(in_q8[i]);

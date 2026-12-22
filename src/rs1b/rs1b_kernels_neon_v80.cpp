@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: BSD-3-Clause
  */
 
+#if defined(__aarch64__) || defined(_M_ARM64)
 #include <arm_neon.h>
 #include "rs1b/kernels.hpp"
 #include <string.h>
@@ -81,23 +82,16 @@ struct Backend {
         return reduce(gf, product(a, b));
     }
 
-    static inline Vec inv_aes(const Gf8Tables &gf, Vec x) noexcept {
-        Vec acc = zero();
-        #if defined(__clang__)
-        #pragma clang loop unroll(disable)
-        #endif
-        for (uint32_t c = 0u; c < 4u; ++c) {
-            const uint8_t *base = gf.inv_tbl + (c << 6u);
-            const uint8x16x4_t tbl = {{
-                vld1q_u8(base + 0u),
-                vld1q_u8(base + 16u),
-                vld1q_u8(base + 32u),
-                vld1q_u8(base + 48u)
-            }};
-            const Vec idx = veorq_u8(x, vdupq_n_u8(static_cast<uint8_t>(c << 6u)));
-            acc = veorq_u8(acc, vqtbl4q_u8(tbl, idx));
-        }
-        return acc;
+    // Inversion is nonlinear. Work in GF(16)^2 so each lookup fits one
+    // register. Saturated log sums stay out of range and TBL returns zero.
+    static inline Vec adds_u8(Vec a, Vec b) noexcept { return vqaddq_u8(a, b); }
+    static inline Vec min_u8(Vec a, Vec b) noexcept { return vminq_u8(a, b); }
+    static inline Vec srli4_nib(Vec x, Vec) noexcept { return vshrq_n_u8(x, 4); }
+    static inline Vec shuf16(const uint8_t *tbl, Vec idx) noexcept {
+        return vqtbl1q_u8(loadu(tbl), idx);
+    }
+    static inline Vec inv_aes(const Gf8Tables &, Vec x) noexcept {
+        return tower_inv_aes<Backend>(x);
     }
 
     static inline Vec map_basis_vec(const Gf8Tables &gf, Vec x, uint32_t rep_id, bool to_aes) noexcept {
@@ -197,11 +191,21 @@ struct Backend {
             rlo = veorq_u8(s_lo, mul_const(gf, g3_lo, fb));
             rhi = veorq_u8(s_hi, mul_const(gf, g3_hi, fb));
         }
+        uint32_t i = 0u;
+        if (plan.r >= 16u) {
+            storeu(parity_aes, rlo);
+            i = 16u;
+        }
+        if (plan.r == 32u) {
+            storeu(parity_aes + 16u, rhi);
+            return;
+        }
+        const Vec tail = (i == 0u) ? rlo : rhi;
         #if defined(__clang__)
         #pragma clang loop vectorize(disable) unroll(disable)
         #endif
-        for (uint32_t i = 0u; i < plan.r; ++i) {
-            parity_aes[i] = extract_byte16((i < 16u) ? rlo : rhi, i);
+        for (; i < plan.r; ++i) {
+            parity_aes[i] = extract_byte16(tail, i);
         }
     }
 
@@ -321,3 +325,5 @@ const Rs1bKernelTable kRs1bKernelsNeonV80 = {
 };
 
 } // namespace bobcat::rs1b
+#endif
+namespace bobcat { using bobcat_tu_anchor_rs1b_kernels_neon_v80 = int; }

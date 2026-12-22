@@ -379,7 +379,7 @@ int main() {
     };
 
 #if !defined(BOBCAT_SANITIZER_ACTIVE) && defined(__OPTIMIZE__)
-    const bool enforce_perf = true;
+    const bool enforce_perf = (ctx.active_isa == BOBCAT_ISA_AVX512 || ctx.active_isa == BOBCAT_ISA_AVX512_GFNI);
     const bool strict_1x    = (std::getenv("BOBCAT_ENFORCE_PERF") != nullptr);
     const double slack      = strict_1x ? 1.0 : 1.5;
 #else

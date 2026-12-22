@@ -45,7 +45,8 @@ struct ReadOnlyPageSpan {
 
     bool alloc_ro(size_t min_bytes, uint8_t fill_byte) noexcept {
         const long ps = ::sysconf(_SC_PAGESIZE);
-        const size_t page = (ps > 0) ? static_cast<size_t>(ps) : 4096u;
+        if (ps <= 0) return false;
+        const size_t page = static_cast<size_t>(ps);
         map_bytes = ((min_bytes + page - 1u) / page) * page;
         void *p = ::mmap(nullptr, map_bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         if (p == MAP_FAILED) {

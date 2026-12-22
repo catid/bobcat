@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: BSD-3-Clause
  */
 
+#if defined(__aarch64__) || defined(_M_ARM64)
 #include "wireless/kernels_common.hpp"
 #include <arm_neon.h>
 
@@ -13,15 +14,16 @@ namespace {
 
 static uint32_t adsb_count_valid_sums_neon(
     const int16_t *sums_q12, uint32_t burst_start, uint32_t burst_bits) noexcept {
-    const int16x8_t lo = vdupq_n_s16(2048);
-    const int16x8_t hi = vdupq_n_s16(6144);
+    const uint16x8_t lo = vdupq_n_u16(2048);
+    const uint16x8_t width = vdupq_n_u16(6144 - 2048);
     uint16x8_t acc = vdupq_n_u16(0);
     #if defined(__clang__)
     #pragma clang loop unroll(disable)
     #endif
     for (uint32_t i = 0u; i < 112u; i += 8u) {
-        const int16x8_t v = vld1q_s16(sums_q12 + i);
-        const uint16x8_t m = vandq_u16(vcgeq_s16(v, lo), vcleq_s16(v, hi));
+        // Subtract modulo 2^16 so values below the interval wrap above width.
+        const uint16x8_t v = vreinterpretq_u16_s16(vld1q_s16(sums_q12 + i));
+        const uint16x8_t m = vcleq_u16(vsubq_u16(v, lo), width);
         acc = vsubq_u16(acc, m); // m is 0xFFFF (-1) when true -> subtracting -1 adds +1!
     }
     uint32_t good = static_cast<uint32_t>(vaddvq_u16(acc));
@@ -36,16 +38,16 @@ static uint32_t adsb_count_valid_sums_neon(
 
 static void ble_demap_p4_q8_neon(
     const int16_t *chip_llrs_q8, size_t coded_count, int32_t *out_coded_q8) noexcept {
-    static const int16_t kW[8] = { 1, 1, -1, -1, 1, 1, -1, -1 };
-    const int16x8_t w = vld1q_s16(kW);
     size_t i = 0u;
     #if defined(__clang__)
     #pragma clang loop unroll(disable)
     #endif
     for (; i + 4u <= coded_count; i += 4u) {
-        const int32x4_t s0 = vpaddlq_s16(vmulq_s16(vld1q_s16(chip_llrs_q8 + (i << 2u)), w));
-        const int32x4_t s1 = vpaddlq_s16(vmulq_s16(vld1q_s16(chip_llrs_q8 + (i << 2u) + 8u), w));
-        vst1q_s32(out_coded_q8 + i, vpaddq_s32(s0, s1));
+        // Widen the pairs before subtracting so INT16_MIN is exact too.
+        const int16_t *p = chip_llrs_q8 + (i << 2u);
+        const int32x4_t a = vpaddlq_s16(vld1q_s16(p));
+        const int32x4_t b = vpaddlq_s16(vld1q_s16(p + 8u));
+        vst1q_s32(out_coded_q8 + i, vsubq_s32(vuzp1q_s32(a, b), vuzp2q_s32(a, b)));
     }
     for (; i < coded_count; ++i) {
         const int16_t *p = chip_llrs_q8 + (i << 2u);
@@ -83,10 +85,7 @@ static void ble_k4_forward_acs_8_neon(
         ce = vsetq_lane_s32(bm3, ce, 2);
         ce = vsetq_lane_s32(bm1, ce, 3);
 
-        int32x4_t cc = vdupq_n_s32(bm3);
-        cc = vsetq_lane_s32(bm1, cc, 1);
-        cc = vsetq_lane_s32(bm0, cc, 2);
-        cc = vsetq_lane_s32(bm2, cc, 3);
+        const int32x4_t cc = vextq_s32(ce, ce, 2);
 
         const uint32x4_t lo_unr = vcgeq_s32(m_lo, vinf);
         const uint32x4_t hi_unr = vcgeq_s32(m_hi, vinf);
@@ -157,3 +156,5 @@ extern const WirelessKernelTable kWirelessTableNeonV80 = {
 };
 
 } // namespace bobcat::wireless
+#endif
+namespace bobcat { using bobcat_tu_anchor_wireless_kernels_neon_v80 = int; }

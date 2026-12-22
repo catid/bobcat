@@ -17,6 +17,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#if defined(__aarch64__) && (defined(__linux__) || defined(__ANDROID__)) && !defined(__APPLE__)
+#include <sys/auxv.h>
+#endif
 
 #define CHECK(cond)                                                            \
     do {                                                                       \
@@ -76,6 +79,25 @@ static void check_simd_dispatch(uint32_t active) {
 }
 
 int main() {
+    const uint32_t arm = bobcat::arm64_feature_bitmask();
+    CHECK(arm == bobcat::arm64_feature_bitmask());
+#if defined(__aarch64__) || defined(_M_ARM64)
+    CHECK(bobcat::is_isa_supported(BOBCAT_ISA_NEON) == ((arm & bobcat::kArm64FeatAsimd) != 0u));
+#if (defined(__linux__) || defined(__ANDROID__)) && !defined(__APPLE__)
+    const unsigned long hw = getauxval(16UL);
+    const unsigned long hw2 = getauxval(26UL);
+    CHECK(bool(arm & bobcat::kArm64FeatAsimd)   == bool(hw & (1UL << 1)));
+    CHECK(bool(arm & bobcat::kArm64FeatAes)     == bool(hw & (1UL << 3)));
+    CHECK(bool(arm & bobcat::kArm64FeatPmull)   == bool(hw & (1UL << 4)));
+    CHECK(bool(arm & bobcat::kArm64FeatSha256)  == bool(hw & (1UL << 6)));
+    CHECK(bool(arm & bobcat::kArm64FeatSha3)    == bool(hw & (1UL << 17)));
+    CHECK(bool(arm & bobcat::kArm64FeatDotprod) == bool(hw & (1UL << 20)));
+    CHECK(bool(arm & bobcat::kArm64FeatI8mm)    == bool(hw2 & (1UL << 13)));
+    CHECK(bool(arm & bobcat::kArm64FeatSve2)    == bool(hw2 & (1UL << 1)));
+#endif
+#else
+    CHECK(arm == 0u);
+#endif
     const bobcat_isa_t best = bobcat_detected_isa();
     CHECK(best >= BOBCAT_ISA_SCALAR && best <= BOBCAT_ISA_NEON);
     CHECK(bobcat::is_isa_supported(BOBCAT_ISA_SCALAR));
@@ -120,6 +142,71 @@ int main() {
             CHECK(st == BOBCAT_ERR_UNSUPPORTED_ISA);
         }
     }
+
+#if defined(__aarch64__) || defined(_M_ARM64)
+    {
+        using namespace bobcat;
+        const Arm64Subtier det_sub = detected_arm64_subtier();
+        CHECK(active_arm64_subtier() == det_sub);
+        CHECK(is_arm64_subtier_supported(Arm64Subtier::kNeonV80));
+        CHECK(arm64_subtier_name(det_sub) != nullptr);
+
+        const Arm64Subtier kAllSubs[4] = {
+            Arm64Subtier::kNeonV80,
+            Arm64Subtier::kNeonPmull,
+            Arm64Subtier::kNeonDotprod,
+            Arm64Subtier::kNeonSha3,
+        };
+
+        CHECK(set_arm64_subtier_override(Arm64Subtier::kNeonV80));
+        CHECK(active_arm64_subtier() == Arm64Subtier::kNeonV80);
+        const KernelTable *v80_verify = resolve_kernel_table(BOBCAT_ISA_NEON);
+        const rs1b::Rs1bKernelTable *v80_rs1b = rs1b::select_rs1b_kernels(BOBCAT_ISA_NEON);
+        const golay::GolayKernelTable *v80_golay = golay::select_golay_kernels(BOBCAT_ISA_NEON);
+        const viterbi::ViterbiKernelTable *v80_vit = viterbi::resolve_viterbi_kernels(BOBCAT_ISA_NEON);
+        const osd::OsdKernelSet *v80_osd = osd::resolve_osd_kernels(BOBCAT_ISA_NEON);
+        const ldpc::LdpcKernelTable *v80_ldpc = ldpc::resolve_ldpc_kernel_table(BOBCAT_ISA_NEON);
+        const vara_hf::VaraKernelTable *v80_vara = vara_hf::resolve_vara_kernels(BOBCAT_ISA_NEON);
+        const wireless::WirelessKernelTable *v80_wl = wireless::resolve_wireless_kernels(BOBCAT_ISA_NEON);
+
+        for (Arm64Subtier sub : kAllSubs) {
+            if (is_arm64_subtier_supported(sub)) {
+                CHECK(set_arm64_subtier_override(sub));
+                CHECK(active_arm64_subtier() == sub);
+                check_simd_dispatch(BOBCAT_ISA_NEON);
+
+                if (sub == Arm64Subtier::kNeonPmull) {
+                    CHECK(rs1b::select_rs1b_kernels(BOBCAT_ISA_NEON) != v80_rs1b);
+                    CHECK(golay::select_golay_kernels(BOBCAT_ISA_NEON) != v80_golay);
+                    CHECK(osd::resolve_osd_kernels(BOBCAT_ISA_NEON) != v80_osd);
+                    CHECK(ldpc::resolve_ldpc_kernel_table(BOBCAT_ISA_NEON) != v80_ldpc);
+                } else if (sub == Arm64Subtier::kNeonDotprod) {
+                    CHECK(resolve_kernel_table(BOBCAT_ISA_NEON) != v80_verify);
+                    CHECK(osd::resolve_osd_kernels(BOBCAT_ISA_NEON) != v80_osd);
+                    CHECK(ldpc::resolve_ldpc_kernel_table(BOBCAT_ISA_NEON) != v80_ldpc);
+                    CHECK(vara_hf::resolve_vara_kernels(BOBCAT_ISA_NEON) != v80_vara);
+                    CHECK(wireless::resolve_wireless_kernels(BOBCAT_ISA_NEON) != v80_wl);
+                } else if (sub == Arm64Subtier::kNeonSha3) {
+                    CHECK(resolve_kernel_table(BOBCAT_ISA_NEON) != v80_verify);
+                    CHECK(rs1b::select_rs1b_kernels(BOBCAT_ISA_NEON) != v80_rs1b);
+                    CHECK(golay::select_golay_kernels(BOBCAT_ISA_NEON) != v80_golay);
+                    CHECK(viterbi::resolve_viterbi_kernels(BOBCAT_ISA_NEON) != v80_vit);
+                    CHECK(osd::resolve_osd_kernels(BOBCAT_ISA_NEON) != v80_osd);
+                    CHECK(ldpc::resolve_ldpc_kernel_table(BOBCAT_ISA_NEON) != v80_ldpc);
+                    CHECK(vara_hf::resolve_vara_kernels(BOBCAT_ISA_NEON) != v80_vara);
+                    CHECK(wireless::resolve_wireless_kernels(BOBCAT_ISA_NEON) != v80_wl);
+                }
+            } else {
+                CHECK(!set_arm64_subtier_override(sub));
+            }
+        }
+
+        clear_arm64_subtier_override();
+        CHECK(active_arm64_subtier() == det_sub);
+        printf("ARM64 sub-tier dispatch verified (detected=%s, mask=0x%x)\n",
+               arm64_subtier_name(det_sub), arm64_feature_bitmask());
+    }
+#endif
 
     printf("PASS: test_dispatch (best=%s)\n", bobcat_isa_name(best));
     return 0;

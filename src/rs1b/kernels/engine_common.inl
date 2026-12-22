@@ -1767,7 +1767,7 @@ static void cantor_basis_cvt_and_afft256_fwd_stripe(
     }
 
     // Fused Column BasisCvt(16) + Pass-1 Radix-8 (stages 7, 6, 5; stride 32) on 32-reg GFNI (<= 23 ZMMs; non-GFNI split-nibble keeps 2-pass L1 to avoid 14-LUT + 16-data spill)
-#if defined(__GFNI__)
+#if defined(__GFNI__) || defined(BOBCAT_HAS_TU_GFNI)
     constexpr bool kFuseColPass1 = (Backend::kVecBytes == 64u);
 #else
     constexpr bool kFuseColPass1 = (Backend::kVecBytes == 1u);
@@ -2129,7 +2129,7 @@ static void chien_forney_batch64_stripe_step(
     apply_forney_batch64_hit(gf, sc, j, off, xi, pref, e_max, om_top, ok_m, root_m, od);
 }
 
-#if !defined(__GFNI__)
+#if !defined(__GFNI__) && !defined(BOBCAT_HAS_TU_GFNI)
 __attribute__((noinline))
 #endif
 static void chien_forney_batch64_cantor_run(
@@ -2189,7 +2189,7 @@ static void chien_forney_batch64_phase(
     const uint32_t om_top = deg_lam_max - 1u;
 
     bool use_cantor_chien = false;
-#if defined(__GFNI__)
+#if defined(__GFNI__) || defined(BOBCAT_HAS_TU_GFNI)
     use_cantor_chien = (Backend::kVecBytes >= 32u) && (deg_lam_max >= 15u) && (deg_lam_max * n >= 2200u);
 #else
     use_cantor_chien = (Backend::kVecBytes >= 16u) &&
@@ -2434,7 +2434,7 @@ static bool compute_batch64_syndromes(
     bool any_nz = false;
 
     bool use_cantor_syn = false;
-#if defined(__GFNI__)
+#if defined(__GFNI__) || defined(BOBCAT_HAS_TU_GFNI)
     use_cantor_syn = (Backend::kVecBytes >= 32u) && (r >= 20u) && (n >= 128u);
 #else
     use_cantor_syn = (Backend::kVecBytes >= 16u) && (r * n >= 3600u);

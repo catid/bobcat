@@ -4,11 +4,16 @@
  * SPDX-License-Identifier: BSD-3-Clause
  */
 
+#if defined(__x86_64__) || defined(_M_X64)
+
 #include "ldpc/kernels_common.hpp"
 #include <immintrin.h>
 
 #define BOBCAT_LDPC_USE_ZMM_GAUSS 1
 
+#if defined(__clang__) && !defined(BOBCAT_HAS_TU_TARGET_FLAGS)
+#pragma clang attribute push(__attribute__((target("avx512f,avx512bw,avx512vl"))), apply_to=function)
+#endif
 namespace bobcat::ldpc {
 
 namespace k_avx512 {
@@ -65,3 +70,8 @@ extern const LdpcKernelTable kLdpcTableAvx512 = {
 };
 
 } // namespace bobcat::ldpc
+#if defined(__clang__) && !defined(BOBCAT_HAS_TU_TARGET_FLAGS)
+#pragma clang attribute pop
+#endif
+#endif
+namespace bobcat { using bobcat_tu_anchor_ldpc_kernels_avx512 = int; }

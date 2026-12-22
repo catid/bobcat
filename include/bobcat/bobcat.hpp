@@ -127,6 +127,9 @@ private:
     std::span<std::byte> span_{};
 };
 
+/* Storage is inline. Do not place the 512 KiB default on a thread stack: it
+ * equals the whole default stack of an iOS secondary thread. Use static
+ * storage, or wrap a 64-byte-aligned heap buffer in WorkspaceView. */
 template <size_t CapacityBytes = 524288u>
 class Workspace {
     static_assert((CapacityBytes % BOBCAT_WORKSPACE_ALIGN) == 0u,

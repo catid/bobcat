@@ -4,6 +4,14 @@
  * SPDX-License-Identifier: BSD-3-Clause
  */
 
+#if defined(__x86_64__) || defined(_M_X64)
+
+#include <string.h>
+#include <immintrin.h>
+#include "viterbi/kernels_common.hpp"
+#if defined(__clang__) && !defined(BOBCAT_HAS_TU_TARGET_FLAGS)
+#pragma clang attribute push(__attribute__((target("avx2"))), apply_to=function)
+#endif
 #include "viterbi/avx2_common.hpp"
 
 namespace bobcat::viterbi {
@@ -156,3 +164,8 @@ extern const ViterbiKernelTable kViterbiAvx2 = {
 };
 
 } // namespace bobcat::viterbi
+#if defined(__clang__) && !defined(BOBCAT_HAS_TU_TARGET_FLAGS)
+#pragma clang attribute pop
+#endif
+#endif
+namespace bobcat { using bobcat_tu_anchor_viterbi_kernels_avx2 = int; }

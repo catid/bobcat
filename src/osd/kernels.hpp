@@ -8,6 +8,7 @@
 #define BOBCAT_OSD_KERNELS_HPP
 
 #include "bobcat/bobcat.h"
+#include "../core/simd_defaults.hpp"
 #include "osd/presets.hpp"
 
 namespace bobcat::osd {
@@ -74,6 +75,15 @@ const OsdKernelSet &osd_kernels_avx512_gfni() noexcept;
 #endif
 #if defined(BOBCAT_HAS_OSD_NEON_V80)
 const OsdKernelSet &osd_kernels_neon_v80() noexcept;
+#endif
+#if defined(BOBCAT_HAS_OSD_NEON_PMULL)
+const OsdKernelSet &osd_kernels_neon_pmull() noexcept;
+#endif
+#if defined(BOBCAT_HAS_OSD_NEON_DOTPROD)
+const OsdKernelSet &osd_kernels_neon_dotprod() noexcept;
+#endif
+#if defined(BOBCAT_HAS_OSD_NEON_SHA3)
+const OsdKernelSet &osd_kernels_neon_sha3() noexcept;
 #endif
 
 const OsdKernelSet *resolve_osd_kernels(uint32_t active_isa) noexcept;

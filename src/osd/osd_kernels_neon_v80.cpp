@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: BSD-3-Clause
  */
 
+#if defined(__aarch64__) || defined(_M_ARM64)
 #include <arm_neon.h>
 #include "osd/kernels.hpp"
 
@@ -228,3 +229,5 @@ const OsdKernelSet &osd_kernels_neon_v80() noexcept {
 }
 
 } // namespace bobcat::osd
+#endif
+namespace bobcat { using bobcat_tu_anchor_osd_kernels_neon_v80 = int; }

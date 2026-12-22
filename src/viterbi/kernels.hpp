@@ -9,6 +9,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include "../core/simd_defaults.hpp"
 
 namespace bobcat::viterbi {
 
@@ -127,6 +128,9 @@ extern const ViterbiKernelTable kViterbiAvx512Gfni;
 #endif
 #if defined(BOBCAT_HAS_VITERBI_KERNEL_NEON_V80)
 extern const ViterbiKernelTable kViterbiNeonV80;
+#endif
+#if defined(BOBCAT_HAS_VITERBI_KERNEL_NEON_SHA3)
+extern const ViterbiKernelTable kViterbiNeonSha3;
 #endif
 
 int64_t scalar_line_acs_entry(

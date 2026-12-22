@@ -47,9 +47,9 @@ _X86_BASELINE_FLAGS = [
 ]
 
 _ARM64_BASELINE_FLAGS = [
+    "-mcpu=generic" if sys.platform in ("darwin", "ios") else "-mno-outline-atomics",
     "-march=armv8-a+nosimd+nocrypto",
     "-mgeneral-regs-only",
-    "-mno-outline-atomics",
 ]
 
 
@@ -214,7 +214,7 @@ class BobcatBuildExt(build_ext):
             cl_flags = ["/std:c11", "/O2", "/DNDEBUG", "/W4", "/WX", "/clang:-fno-lto"]
             if mach in ("x86_64", "amd64"):
                 cl_flags.extend(f"/clang:{f}" for f in _X86_BASELINE_FLAGS)
-            elif mach in ("aarch64", "arm64"):
+            elif mach in ("aarch64", "arm64", "arm64e"):
                 cl_flags.extend(f"/clang:{f}" for f in _ARM64_BASELINE_FLAGS)
             opt_attr = "compile_options_debug" if self.debug else "compile_options"
             base_opts = list(getattr(self.compiler, opt_attr, []) or [])
@@ -235,9 +235,7 @@ class BobcatBuildExt(build_ext):
             ]
             if mach in ("x86_64", "amd64"):
                 mandatory.extend(_X86_BASELINE_FLAGS)
-            elif mach in ("aarch64", "arm64"):
-                if sys.platform == "darwin":
-                    mandatory.append("-mcpu=generic")
+            elif mach in ("aarch64", "arm64", "arm64e"):
                 mandatory.extend(_ARM64_BASELINE_FLAGS)
 
             ext.extra_compile_args.extend(_require_c_flags(cc_cmd, mandatory, build_temp))

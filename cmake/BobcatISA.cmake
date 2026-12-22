@@ -2,13 +2,62 @@ set(BOBCAT_COMMON_CXX_FLAGS "")
 set(BOBCAT_BASELINE_ISA_FLAGS "")
 set(BOBCAT_SIMD_TU_SPECS "")
 
-string(TOLOWER "${CMAKE_SYSTEM_PROCESSOR}" BOBCAT_PROC_LOWER)
+set(_bobcat_effective_proc "${CMAKE_SYSTEM_PROCESSOR}")
+if(APPLE)
+    if(CMAKE_OSX_ARCHITECTURES)
+        list(LENGTH CMAKE_OSX_ARCHITECTURES _bobcat_osx_arch_count)
+        if(_bobcat_osx_arch_count EQUAL 1)
+            set(_bobcat_effective_proc "${CMAKE_OSX_ARCHITECTURES}")
+        elseif(_bobcat_osx_arch_count GREATER 1)
+            set(_bobcat_effective_proc "multi_arch")
+            message(WARNING "Bobcat: universal multi-arch build detected; building scalar only. Configure one architecture per build tree and combine with lipo.")
+        endif()
+    elseif(NOT _bobcat_effective_proc AND CMAKE_SYSTEM_NAME MATCHES "^(iOS|tvOS|watchOS|visionOS)$")
+        set(_bobcat_effective_proc "arm64")
+    endif()
+endif()
+if(DEFINED CMAKE_SIZEOF_VOID_P AND CMAKE_SIZEOF_VOID_P EQUAL 4 AND _bobcat_effective_proc MATCHES "^([Aa][Aa][Rr][Cc][Hh]64|[Aa][Rr][Mm]64|[Aa][Rr][Mm]64[Ee])$")
+    set(_bobcat_effective_proc "armv7l")
+endif()
+string(TOLOWER "${_bobcat_effective_proc}" BOBCAT_PROC_LOWER)
+if(NOT MSVC AND DEFINED CMAKE_SIZEOF_VOID_P AND CMAKE_SIZEOF_VOID_P EQUAL 8 AND
+   NOT BOBCAT_PROC_LOWER MATCHES "^(x86_64|amd64|aarch64|arm64|arm64e|multi_arch)$")
+    include(CheckCXXSourceCompiles)
+    function(bobcat_probe_target _var _cond)
+        set(CMAKE_TRY_COMPILE_TARGET_TYPE STATIC_LIBRARY)
+        check_cxx_source_compiles("
+#if !(${_cond})
+#error target mismatch
+#endif
+int bobcat_target_probe(void) { return 0; }
+" ${_var})
+    endfunction()
+    bobcat_probe_target(BOBCAT_TARGET_ARM64 "defined(__aarch64__) || defined(_M_ARM64)")
+    if(BOBCAT_TARGET_ARM64)
+        set(BOBCAT_PROC_LOWER "aarch64")
+    else()
+        bobcat_probe_target(BOBCAT_TARGET_X86_64 "defined(__x86_64__) || defined(_M_X64)")
+        if(BOBCAT_TARGET_X86_64)
+            set(BOBCAT_PROC_LOWER "x86_64")
+        endif()
+    endif()
+endif()
 set(BOBCAT_IS_X86_64 FALSE)
 set(BOBCAT_IS_ARM64 FALSE)
 if(BOBCAT_PROC_LOWER MATCHES "^(x86_64|amd64)$")
     set(BOBCAT_IS_X86_64 TRUE)
-elseif(BOBCAT_PROC_LOWER MATCHES "^(aarch64|arm64)$")
+elseif(BOBCAT_PROC_LOWER MATCHES "^(aarch64|arm64|arm64e)$")
     set(BOBCAT_IS_ARM64 TRUE)
+    if(NOT APPLE)
+        set(BOBCAT_ARM64_FLAGS -mno-outline-atomics)
+    else()
+        # Override AppleClang's CPU defaults on both core and SIMD objects.
+        set(BOBCAT_ARM64_FLAGS -mcpu=generic)
+    endif()
+    set(BOBCAT_NEON_V80_FLAGS ${BOBCAT_ARM64_FLAGS} -march=armv8-a+simd+nocrypto)
+    set(BOBCAT_NEON_PMULL_FLAGS ${BOBCAT_ARM64_FLAGS} -march=armv8-a+simd+crypto)
+    set(BOBCAT_NEON_DOTPROD_FLAGS ${BOBCAT_ARM64_FLAGS} -march=armv8-a+simd+crypto+dotprod)
+    set(BOBCAT_NEON_SHA3_FLAGS ${BOBCAT_ARM64_FLAGS} -march=armv8-a+simd+crypto+dotprod+sha3)
 endif()
 
 set(BOBCAT_IS_CLANG_CL FALSE)
@@ -46,9 +95,9 @@ if(BOBCAT_IS_CLANG_CL)
         endforeach()
     elseif(BOBCAT_IS_ARM64)
         foreach(_f IN ITEMS
+            ${BOBCAT_ARM64_FLAGS}
             -march=armv8-a+nosimd+nocrypto
             -mgeneral-regs-only
-            -mno-outline-atomics
         )
             list(APPEND BOBCAT_BASELINE_ISA_FLAGS "/clang:${_f}")
         endforeach()
@@ -78,13 +127,10 @@ elseif(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
             ${BOBCAT_X86_TAIL_DISABLES}
         )
     elseif(BOBCAT_IS_ARM64)
-        if(APPLE AND CMAKE_CXX_COMPILER_ID MATCHES "Clang")
-            list(APPEND BOBCAT_COMMON_CXX_FLAGS -mcpu=generic)
-        endif()
         list(APPEND BOBCAT_BASELINE_ISA_FLAGS
+            ${BOBCAT_ARM64_FLAGS}
             -march=armv8-a+nosimd+nocrypto
             -mgeneral-regs-only
-            -mno-outline-atomics
         )
     endif()
 elseif(MSVC)
@@ -108,7 +154,7 @@ macro(bobcat_add_simd_tu _name _src_rel _def_name)
         "${CMAKE_CURRENT_SOURCE_DIR}/include"
         "${CMAKE_CURRENT_SOURCE_DIR}/src"
     )
-    target_compile_definitions(${_name} PRIVATE BOBCAT_BUILDING $<$<BOOL:${WIN32}>:BOBCAT_STATIC>)
+    target_compile_definitions(${_name} PRIVATE BOBCAT_BUILDING BOBCAT_HAS_TU_TARGET_FLAGS=1 $<$<BOOL:${WIN32}>:BOBCAT_STATIC>)
     if(BOBCAT_TEST_HOOKS)
         target_compile_definitions(${_name} PRIVATE BOBCAT_ENABLE_TEST_HOOKS=1)
     endif()

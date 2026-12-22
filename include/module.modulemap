@@ -1,0 +1,4 @@
+module Bobcat {
+    header "bobcat/bobcat.h"
+    export *
+}

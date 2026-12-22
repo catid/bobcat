@@ -5,11 +5,28 @@
  */
 
 #include "bobcat/bobcat.h"
+#include "core/dispatch.hpp"
 #include "vara_hf/kernels.hpp"
 
 namespace bobcat::vara_hf {
 
 const VaraKernelTable *resolve_vara_kernels(uint32_t active_isa) noexcept {
+#if defined(BOBCAT_HAS_VARA_NEON_V80)
+    if (active_isa == static_cast<uint32_t>(BOBCAT_ISA_NEON)) {
+        const Arm64Subtier sub = active_arm64_subtier();
+#if defined(BOBCAT_HAS_VARA_NEON_SHA3)
+        if (sub >= Arm64Subtier::kNeonSha3) {
+            return &kVaraTableNeonSha3;
+        }
+#endif
+#if defined(BOBCAT_HAS_VARA_NEON_DOTPROD)
+        if (sub >= Arm64Subtier::kNeonDotprod) {
+            return &kVaraTableNeonDotprod;
+        }
+#endif
+        (void)sub;
+    }
+#endif
     switch (active_isa) {
         case BOBCAT_ISA_SCALAR:
             return &kVaraTableScalar;

@@ -17,6 +17,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include "../bench_alloc.h"
 
 #if defined(__x86_64__) || defined(_M_X64)
 #include <x86intrin.h>
@@ -49,7 +50,11 @@ typedef struct BobcatVecBank {
 
 static inline uint64_t bench_monotonic_ns(void) {
     struct timespec ts;
+#if defined(CLOCK_MONOTONIC_RAW)
     clock_gettime(CLOCK_MONOTONIC_RAW, &ts);
+#else
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+#endif
     return (uint64_t)ts.tv_sec * 1000000000ULL + (uint64_t)ts.tv_nsec;
 }
 
@@ -215,8 +220,8 @@ static inline int bench_read_vec_bank(const char *path, BobcatVecBank *out) {
     }
     const size_t in_total = (size_t)out->hdr.num_frames * (size_t)out->hdr.in_elems * (size_t)out->hdr.elem_bytes;
     const size_t msg_total = (size_t)out->hdr.num_frames * (size_t)out->hdr.msg_bytes;
-    out->inputs = (uint8_t *)aligned_alloc(64u, ((in_total + 63u) / 64u) * 64u);
-    out->expected_msgs = (uint8_t *)aligned_alloc(64u, ((msg_total + 63u) / 64u) * 64u);
+    out->inputs = (uint8_t *)bench_alloc64(in_total);
+    out->expected_msgs = (uint8_t *)bench_alloc64(msg_total);
     if (!out->inputs || !out->expected_msgs) {
         fclose(fp);
         return -1;

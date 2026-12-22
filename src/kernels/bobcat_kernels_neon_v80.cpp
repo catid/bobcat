@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: BSD-3-Clause
  */
 
+#if defined(__aarch64__) || defined(_M_ARM64)
 #include "kernels/table.hpp"
 #include "verify/kernels/common.hpp"
 #include <arm_neon.h>
@@ -25,3 +26,5 @@ extern const KernelTable kTableNeonV80 = {
 };
 
 } // namespace bobcat
+#endif
+namespace bobcat { using bobcat_tu_anchor_bobcat_kernels_neon_v80 = int; }

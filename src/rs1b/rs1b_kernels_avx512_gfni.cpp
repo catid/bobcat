@@ -4,9 +4,19 @@
  * SPDX-License-Identifier: BSD-3-Clause
  */
 
+#if defined(__x86_64__) || defined(_M_X64)
+
 #include <immintrin.h>
-#include "rs1b/kernels.hpp"
 #include <string.h>
+#include "../core/simd_defaults.hpp"
+#include "rs1b/field.hpp"
+#include "rs1b/cantor11b.hpp"
+
+#define BOBCAT_HAS_TU_GFNI 1
+#if defined(__clang__) && !defined(BOBCAT_HAS_TU_TARGET_FLAGS)
+#pragma clang attribute push(__attribute__((target("avx512f,avx512bw,avx512vl,gfni"))), apply_to=function)
+#endif
+#include "rs1b/kernels.hpp"
 
 namespace bobcat::rs1b {
 
@@ -835,3 +845,9 @@ const Rs1bKernelTable kRs1bKernelsAvx512Gfni = {
 };
 
 } // namespace bobcat::rs1b
+#if defined(__clang__) && !defined(BOBCAT_HAS_TU_TARGET_FLAGS)
+#pragma clang attribute pop
+#endif
+#undef BOBCAT_HAS_TU_GFNI
+#endif
+namespace bobcat { using bobcat_tu_anchor_rs1b_kernels_avx512_gfni = int; }

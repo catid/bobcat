@@ -21,6 +21,7 @@
 #endif
 
 #include "bobcat/bobcat.h"
+#include "bench_alloc.h"
 #include "../src/verify/cell_registry.hpp"
 #include "../src/golay/kernels.hpp"
 
@@ -95,14 +96,16 @@ using CallocFn = void *(*)(size_t, size_t);
 using ReallocFn = void *(*)(void *, size_t);
 using FreeFn = void (*)(void *);
 using PosixMemalignFn = int (*)(void **, size_t, size_t);
-using AlignedAllocFn = void *(*)(size_t, size_t);
 
 static MallocFn g_real_malloc = nullptr;
 static CallocFn g_real_calloc = nullptr;
 static ReallocFn g_real_realloc = nullptr;
 static FreeFn g_real_free = nullptr;
 static PosixMemalignFn g_real_posix_memalign = nullptr;
+#if BOBCAT_BENCH_HAS_ALIGNED_ALLOC
+using AlignedAllocFn = void *(*)(size_t, size_t);
 static AlignedAllocFn g_real_aligned_alloc = nullptr;
+#endif
 
 static volatile uint64_t g_alloc_trap_armed = 0u;
 static volatile uint64_t g_alloc_trap_hits = 0u;
@@ -123,9 +126,11 @@ static void init_real_allocators() noexcept {
     if (!g_real_posix_memalign) {
         g_real_posix_memalign = resolve_next_sym<PosixMemalignFn>("posix_memalign");
     }
+#if BOBCAT_BENCH_HAS_ALIGNED_ALLOC
     if (!g_real_aligned_alloc) {
         g_real_aligned_alloc = resolve_next_sym<AlignedAllocFn>("aligned_alloc");
     }
+#endif
 }
 
 } // namespace
@@ -174,6 +179,7 @@ int posix_memalign(void **memptr, size_t alignment, size_t size) {
     return g_real_posix_memalign(memptr, alignment, size);
 }
 
+#if BOBCAT_BENCH_HAS_ALIGNED_ALLOC
 void *aligned_alloc(size_t alignment, size_t size) {
     if (__atomic_load_n(&g_alloc_trap_armed, __ATOMIC_RELAXED) != 0u) {
         __atomic_fetch_add(&g_alloc_trap_hits, 1u, __ATOMIC_RELAXED);
@@ -183,6 +189,7 @@ void *aligned_alloc(size_t alignment, size_t size) {
     }
     return g_real_aligned_alloc(alignment, size);
 }
+#endif
 
 } // extern "C"
 #else
@@ -488,10 +495,9 @@ struct AlignedWorkspace {
 
     explicit AlignedWorkspace(size_t bytes) {
         cap = (bytes < 64u) ? 64u : ((bytes + 63u) & ~size_t{63u});
-        void *p = nullptr;
-        BENCH_CHECK(::posix_memalign(&p, 64u, cap) == 0 && p != nullptr);
-        std::memset(p, 0, cap);
-        ptr = p;
+        ptr = bench_alloc64(bytes);
+        BENCH_CHECK(ptr != nullptr);
+        std::memset(ptr, 0, cap);
     }
     ~AlignedWorkspace() {
         if (ptr) ::free(ptr);
@@ -686,7 +692,7 @@ static uint64_t read_ctxt_switches() noexcept {
 }
 
 static uint64_t read_cpu_clock_khz(int cpu) noexcept {
-#if defined(__linux__)
+#if defined(__linux__) && !defined(__ANDROID__) && !defined(__APPLE__)
     char path[128];
     std::snprintf(path, sizeof(path),
                   "/sys/devices/system/cpu/cpu%d/cpufreq/scaling_cur_freq", cpu);

@@ -9,6 +9,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include "../core/simd_defaults.hpp"
 
 namespace bobcat::wireless {
 
@@ -55,6 +56,9 @@ extern const WirelessKernelTable kWirelessTableAvx512Gfni;
 #endif
 #if defined(BOBCAT_HAS_WIRELESS_NEON_V80)
 extern const WirelessKernelTable kWirelessTableNeonV80;
+#endif
+#if defined(BOBCAT_HAS_WIRELESS_NEON_DOTPROD)
+extern const WirelessKernelTable kWirelessTableNeonDotprod;
 #endif
 
 const WirelessKernelTable *resolve_wireless_kernels(uint32_t active_isa) noexcept;

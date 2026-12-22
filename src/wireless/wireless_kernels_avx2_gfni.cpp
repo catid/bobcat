@@ -1,3 +1,5 @@
+
+#if defined(__x86_64__) || defined(_M_X64)
 #define BOBCAT_WL_USE_GFNI 1
 #define BOBCAT_WL_TABLE_SYM kWirelessTableAvx2Gfni
 /*
@@ -9,6 +11,9 @@
 #include "wireless/kernels_common.hpp"
 #include <immintrin.h>
 
+#if defined(__clang__) && !defined(BOBCAT_HAS_TU_TARGET_FLAGS)
+#pragma clang attribute push(__attribute__((target("avx2,gfni"))), apply_to=function)
+#endif
 namespace bobcat::wireless {
 
 namespace {
@@ -170,3 +175,8 @@ extern const WirelessKernelTable BOBCAT_WL_TABLE_SYM = {
 };
 
 } // namespace bobcat::wireless
+#if defined(__clang__) && !defined(BOBCAT_HAS_TU_TARGET_FLAGS)
+#pragma clang attribute pop
+#endif
+#endif
+namespace bobcat { using bobcat_tu_anchor_wireless_kernels_avx2_gfni = int; }

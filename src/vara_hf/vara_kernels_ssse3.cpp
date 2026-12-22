@@ -4,9 +4,14 @@
  * SPDX-License-Identifier: BSD-3-Clause
  */
 
+#if defined(__x86_64__) || defined(_M_X64)
+
 #include "vara_hf/kernels_common.hpp"
 #include <tmmintrin.h>
 
+#if defined(__clang__) && !defined(BOBCAT_HAS_TU_TARGET_FLAGS)
+#pragma clang attribute push(__attribute__((target("ssse3"))), apply_to=function)
+#endif
 namespace bobcat::vara_hf {
 
 namespace {
@@ -343,3 +348,8 @@ extern const VaraKernelTable kVaraTableSsse3 = {
 };
 
 } // namespace bobcat::vara_hf
+#if defined(__clang__) && !defined(BOBCAT_HAS_TU_TARGET_FLAGS)
+#pragma clang attribute pop
+#endif
+#endif
+namespace bobcat { using bobcat_tu_anchor_vara_kernels_ssse3 = int; }

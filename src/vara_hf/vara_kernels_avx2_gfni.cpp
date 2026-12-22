@@ -1,3 +1,5 @@
+
+#if defined(__x86_64__) || defined(_M_X64)
 #define BOBCAT_VARA_USE_GFNI 1
 #define BOBCAT_VARA_TABLE_SYM kVaraTableAvx2Gfni
 /*
@@ -9,6 +11,9 @@
 #include "vara_hf/kernels_common.hpp"
 #include <immintrin.h>
 
+#if defined(__clang__) && !defined(BOBCAT_HAS_TU_TARGET_FLAGS)
+#pragma clang attribute push(__attribute__((target("avx2,gfni"))), apply_to=function)
+#endif
 namespace bobcat::vara_hf {
 
 namespace {
@@ -361,3 +366,8 @@ extern const VaraKernelTable BOBCAT_VARA_TABLE_SYM = {
 };
 
 } // namespace bobcat::vara_hf
+#if defined(__clang__) && !defined(BOBCAT_HAS_TU_TARGET_FLAGS)
+#pragma clang attribute pop
+#endif
+#endif
+namespace bobcat { using bobcat_tu_anchor_vara_kernels_avx2_gfni = int; }

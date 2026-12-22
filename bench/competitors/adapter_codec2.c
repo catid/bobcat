@@ -55,7 +55,7 @@ int main(int argc, char **argv) {
     if ((int)N != ldpc.CodeLength) return 1;
     const double tsc_ghz = bench_measure_tsc_ghz();
 
-    float *llr_bank = (float *)aligned_alloc(64u, ((size_t)F * N * sizeof(float) + 63u) & ~63ULL);
+    float *llr_bank = (float *)bench_alloc64((size_t)F * N * sizeof(float));
     const int16_t *in_q8 = (const int16_t *)bank.inputs;
     float sd_tmp[512];
     for (uint32_t f = 0; f < F; ++f) {

@@ -31,7 +31,7 @@ static inline void avx512_store_win_eq16(
     _mm_storeu_si128(reinterpret_cast<__m128i *>(dst16), _mm512_cvtepi32_epi8(w32));
 }
 
-#if defined(__GFNI__)
+#if defined(__GFNI__) || defined(BOBCAT_HAS_TU_GFNI)
 #define BOBCAT_VIT_AVX512_TIER_NS avx512_gfni_detail
 #else
 #define BOBCAT_VIT_AVX512_TIER_NS avx512_detail

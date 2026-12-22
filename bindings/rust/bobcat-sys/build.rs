@@ -111,7 +111,10 @@ fn eval_cmake_if_cond(cond: &str, target_arch: &str, target_os: &str, is_clang: 
         };
     }
     if trimmed.contains("APPLE") {
-        let os_ok = target_os == "macos";
+        let os_ok = matches!(target_os, "macos" | "ios" | "tvos" | "watchos" | "visionos");
+        if trimmed == "NOT APPLE" {
+            return !os_ok;
+        }
         let compiler_ok = !trimmed.contains("Clang") || is_clang;
         return os_ok && compiler_ok;
     }
@@ -1266,13 +1269,13 @@ fn main() {
     let mut seen_simd = BTreeSet::new();
     simd_tus.retain(|t| seen_simd.insert(t.rel_path.clone()));
 
-    if target_os != "macos" {
+    if !matches!(target_os.as_str(), "macos" | "ios" | "tvos" | "watchos" | "visionos") {
         isa_cfg.common_flags.retain(|f| f != "-mcpu=generic");
         isa_cfg.baseline_flags.retain(|f| f != "-mcpu=generic");
         for tu in &mut simd_tus {
             tu.flags.retain(|f| f != "-mcpu=generic");
         }
-    } else if target_arch == "aarch64" && is_clang && !isa_cfg.common_flags.iter().any(|f| f == "-mcpu=generic") {
+    } else if target_arch == "aarch64" && is_clang && !isa_cfg.baseline_flags.iter().any(|f| f == "-mcpu=generic") {
         isa_cfg.common_flags.push("-mcpu=generic".to_string());
     }
 

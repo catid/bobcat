@@ -6,6 +6,7 @@
  */
 
 #include "bobcat/bobcat.h"
+#include "wireless/kernels.hpp"
 
 #include <pthread.h>
 #include <stdint.h>
@@ -192,8 +193,9 @@ struct ReadOnlyPage {
     void *ptr;
     size_t page_sz;
     int init() {
-        page_sz = static_cast<size_t>(sysconf(_SC_PAGESIZE));
-        if (page_sz < 4096u) page_sz = 4096u;
+        const long ps = sysconf(_SC_PAGESIZE);
+        if (ps <= 0) return -1;
+        page_sz = static_cast<size_t>(ps);
         ptr = mmap(nullptr, page_sz, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         if (ptr == MAP_FAILED) return -1;
         memset(ptr, 0xA5, page_sz);
@@ -207,6 +209,31 @@ struct ReadOnlyPage {
         }
     }
 };
+
+static int test_kernel_boundaries() {
+    const auto *kernels = bobcat::wireless::resolve_wireless_kernels(bobcat_detected_isa());
+    const auto &scalar = bobcat::wireless::kWirelessTableScalar;
+    static constexpr int16_t limits[] = {INT16_MIN, 2047, 2048, 2049, 6143, 6144, 6145, INT16_MAX};
+    int16_t sums[112];
+    for (size_t i = 0; i < 112; ++i) sums[i] = limits[i % 8];
+    for (uint32_t start = 0; start <= 96; ++start) {
+        CHECK(kernels->adsb_count_valid_sums(sums, start, 13) ==
+              scalar.adsb_count_valid_sums(sums, start, 13));
+    }
+
+    // Exercise every sign pattern plus a scalar tail at the full int16 limits.
+    int16_t chips[19 * 4];
+    for (size_t i = 0; i < 19; ++i) {
+        for (size_t j = 0; j < 4; ++j) {
+            chips[4 * i + j] = (i & (1u << j)) ? INT16_MIN : INT16_MAX;
+        }
+    }
+    int32_t actual[19]{}, expected[19]{};
+    scalar.ble_demap_p4_q8(chips, 19, expected);
+    kernels->ble_demap_p4_q8(chips, 19, actual);
+    CHECK(memcmp(expected, actual, sizeof(actual)) == 0);
+    return 0;
+}
 
 static int test_adsb_suite(ReadOnlyPage &ro) {
     bobcat_context_t ctx_no_opt{}, ctx_opt{};
@@ -803,6 +830,7 @@ static void *concurrent_worker(void *arg) {
 } // namespace
 
 int main() {
+    CHECK(test_kernel_boundaries() == 0);
     ReadOnlyPage ro{};
     CHECK(ro.init() == 0);
 

@@ -4,9 +4,14 @@
  * SPDX-License-Identifier: BSD-3-Clause
  */
 
+#if defined(__x86_64__) || defined(_M_X64)
+
 #include "wireless/kernels_common.hpp"
 #include <tmmintrin.h>
 
+#if defined(__clang__) && !defined(BOBCAT_HAS_TU_TARGET_FLAGS)
+#pragma clang attribute push(__attribute__((target("ssse3"))), apply_to=function)
+#endif
 namespace bobcat::wireless {
 
 namespace {
@@ -162,3 +167,8 @@ extern const WirelessKernelTable kWirelessTableSsse3 = {
 };
 
 } // namespace bobcat::wireless
+#if defined(__clang__) && !defined(BOBCAT_HAS_TU_TARGET_FLAGS)
+#pragma clang attribute pop
+#endif
+#endif
+namespace bobcat { using bobcat_tu_anchor_wireless_kernels_ssse3 = int; }
