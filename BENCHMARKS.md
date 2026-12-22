@@ -1,8 +1,8 @@
 # Bobcat (`BOBCAT_1.0`) — Certified Benchmarks & Verification Evidence
 
-*Overview: [`README.md`](README.md) · Math Overview: [`math.md`](math.md) · Full Derivations: [`math_details.md`](math_details.md) · SIMD & Kernel Notes: [`code_math.md`](code_math.md) · Lean 4 Proofs (`64 / 64`): [`proofs/bobcat_bounds/README.md`](proofs/bobcat_bounds/README.md)*
+*Overview: [`README.md`](README.md) · Usage Guide: [`docs/USAGE.md`](docs/USAGE.md) · Math Overview: [`math.md`](math.md) · Full Derivations: [`math_details.md`](math_details.md) · SIMD & Kernel Notes: [`code_math.md`](code_math.md) · Lean 4 Proofs (`64 / 64`): [`proofs/bobcat_bounds/README.md`](proofs/bobcat_bounds/README.md)*
 
-All numbers and embedded charts in Sections 1, 2, 3 (table), and 4 are computed directly from the certified **AMD Ryzen Threadripper 9980X** (`Zen 5`, `AVX512_GFNI`, `5.027 GHz` median settled single-core clock [`5,026,950 kHz` median across `latency.csv`, `5.021–5.031 GHz` range, `0.20%` spread, `0` core migrations], `0` hot-path heap allocations, `BOBCAT_TEST_HOOKS=OFF`, `PGO=OFF`; timed single-core runs pinned to `CPU 16`) verification bundle in `results/` (`latency.csv`, `quality.csv`, `alarms.csv`, `isa_scaling.csv`, `golden.csv`, built from `98ad90ce488b`); Section 3.1 reports supplemental multi-hypothesis short-block & optical stacking runs executed directly by `test_golay_optical_batch` (outside `results/*.csv`). Section 5 reports the 20-workload out-of-tree open-source competitor shootout (`results/oss_competitors.csv`, `c8f1606de4b0`, `AVX512_GFNI`). All `33 / 33` latency cells, `20 / 20` quality pairs, `18 / 18` H₀ null-noise suites (`0 / 150,994,944` false accepts), and `84 / 84` cross-ISA golden rows pass `scripts/verify_perf_gates.py`.
+All numbers and embedded charts in Sections 1, 2, 3 (table), and 4 are computed directly from the certified **AMD Ryzen Threadripper 9980X** (`Zen 5`, `AVX512_GFNI`, `5.026 GHz` median settled single-core clock [`5,026,037 kHz` median across `latency.csv`, `4.971–5.045 GHz` range, `1.50%` spread, `0` core migrations], `0` hot-path heap allocations, `BOBCAT_TEST_HOOKS=OFF`, `PGO=OFF`; timed single-core runs pinned to `CPU 16`) verification bundle in `results/` (`latency.csv`, `quality.csv`, `alarms.csv`, `isa_scaling.csv`, `golden.csv`, built from `ca7a1754e6e1`); Section 3.1 reports supplemental multi-hypothesis short-block & optical stacking runs executed directly by `test_golay_optical_batch` (outside `results/*.csv`). Section 5 reports the 20-workload out-of-tree open-source competitor shootout (`results/oss_competitors.csv`, `c8f1606de4b0`, `AVX512_GFNI`). All `33 / 33` latency cells, `20 / 20` quality pairs, `18 / 18` H₀ null-noise suites (`0 / 150,994,944` false accepts), and `84 / 84` cross-ISA golden rows pass `scripts/verify_perf_gates.py`.
 
 ---
 
@@ -14,39 +14,39 @@ Every Bobcat soft-decision decoder `A_*` call below measures the **full end-to-e
 
 | Workload (`cell`) | Bobcat Median (`p50`) | Bobcat `p99` | TSC ticks / job | Matched Reference | Speedup |
 | :--- | ---: | ---: | ---: | ---: | ---: |
-| Quantize 128 `Q12 -> Q8` (`A_quantize_128_q12_q8`) | **16.3 ns** | 41.0 ns | 52 | 116.2 ns | **7.1×** |
-| Verify 64 Pre-Scored Candidates, standalone (`A_verify_64cand_analytic`) | **208.4 ns** | 221.0 ns | 666 | 12.69 µs | **60.9×** |
-| QR `RS(26,19)` Hard `B=1` (`A_rs1b_qr_26_19_b1`) | **134.8 ns** | 251.0 ns | 431 | 700.8 ns | **5.2×** |
-| QR `RS(26,19)` Hard `B=64`/word (`A_rs1b_qr_26_19_b64`) | **12.8 ns** | 21.0 ns | 41 | 740.3 ns | **58.0×** |
-| QR `RS(44,28)` Hard `B=1` (`A_rs1b_qr_44_28_b1`) | **205.9 ns** | 351.0 ns | 658 | 3.15 µs | **15.3×** |
-| QR `RS(44,28)` Hard `B=64`/word (`A_rs1b_qr_44_28_b64`) | **24.1 ns** | 40.0 ns | 77 | 3.25 µs | **134.8×** |
-| DataMatrix `RS(60,36)` Hard `B=1` (`A_rs1b_dm_60_36_b1`) | **278.9 ns** | 451.0 ns | 891 | 7.34 µs | **26.3×** |
-| DataMatrix `RS(60,36)` Hard `B=64`/word (`A_rs1b_dm_60_36_b64`) | **38.8 ns** | 62.0 ns | 124 | 7.50 µs | **193.2×** |
-| Cimbar `RS(155,125)` Max-Radius `B=1` (`A_rs1b_cimbar_155_125_b1`) | **447.6 ns** | 1.13 µs | 1,430 | 26.41 µs | **59.0×** |
-| Cimbar `RS(155,125)` Max-Radius `B=64`/word (`A_rs1b_cimbar_155_125_b64`) | **85.7 ns** | 87.0 ns | 274 | 26.82 µs | **313.0×** |
-| Cimbar `RS(155,125)` Clean `B=1` (`A_rs1b_cimbar_155_125_clean_b1`) | **137.6 ns** | 241.0 ns | 440 | 10.61 µs | **77.1×** |
-| Cimbar `RS(155,125)` Clean `B=64`/word (`A_rs1b_cimbar_155_125_clean_b64`) | **23.1 ns** | 37.0 ns | 74 | 10.78 µs | **466.8×** |
-| Cimbar `RS(155,125)` 64-Lane GMD-Chase (`A_rs1b_soft_cimbar_155_125`) | **6.89 µs** | 11.08 µs | 22,023 | 1.59 ms | **231.3×** |
-| QR `RS(44,28)` 64-Lane GMD-Chase (`A_rs1b_soft_qr_44_28`) | **2.79 µs** | 4.59 µs | 8,922 | 197.96 µs | **70.9×** |
-| QR Format `(30,5)` 2-Copy ML (`A_qr_header_format_2copy`) | **410.2 ns** | 692.0 ns | 1,311 | 3.92 µs | **9.6×** |
-| M17 Golay `(24,12)` Soft ML Analytic Gate (`A_golay_m17_soft_ml`) | **1.45 µs** | 2.94 µs | 4,641 | 233.28 µs | **160.6×** |
-| M17 Golay `(24,12)` Turyn ML Kernel (`K_golay_turyn_ml`) | **20.84 ns** | 61.0 ns | 67 | 230.18 µs | **11,046.2×** |
-| Viterbi `K=7` `1024b` Soft (`A_viterbi_k7_1024_l1`) | **7.64 µs** | 12.10 µs | 24,406 | 150.16 µs | **19.7×** |
-| WAVA `K=9` `(128,64)` 4-Pass (`A_wava_k9_64_4pass`) | **2.29 µs** | 3.70 µs | 7,326 | 155.87 µs | **68.0×** |
-| FM0 Trellis MLSE `128b` (`A_mlse_fm0_128`) | **1.06 µs** | 1.75 µs | 3,377 | 3.23 µs | **3.1×** |
-| `eBCH(128,64)` MRB OSD-2 (`A_osd_ebch128_ord2`) | **12.85 µs** | 20.37 µs | 41,069 | 568.94 µs | **44.3×** |
-| `eBCH(128,64)` MRB OSD-3 (`A_osd_ebch128_ord3`) | **67.86 µs** | 106.52 µs | 216,820 | — | — |
-| QR `1-H` `(208,72)` Bit OSD-2 Kernel (`K_osd_qr1h_ord2`) | **10.14 µs** | 16.30 µs | 32,394 | 47.55 µs | **4.7×** |
-| FT8 `(174,91)` Layered BP-25 (`A_ldpc_ft8_bp25`) | **1.49 µs** | 2.56 µs | 4,767 | 9.75 µs | **6.5×** |
-| FT8 `(174,91)` Multi-Iter BP-25 (`A_ldpc_ft8_bp25_multi`) | **3.82 µs** | 6.26 µs | 12,219 | 91.30 µs | **23.9×** |
-| FT8 `(174,91)` Hybrid BP+OSD-2 (`A_ldpc_ft8_osd2`) | **2.07 µs** | 3.39 µs | 6,603 | — | — |
-| CCSDS `TC128` `(128,64)` BP+OSD-3 (`A_ldpc_tc128_osd3`) | **1.27 µs** | 2.12 µs | 4,050 | — | — |
-| FreeDV `DATAC0` `(256,112)` OSD-2 (`A_ldpc_datac0_osd2`) | **2.86 µs** | 4.62 µs | 9,151 | — | — |
-| HF QRN Blanking `16×32` (`A_vara_qrn_16x32`) | **214.3 ns** | 371.0 ns | 685 | 1.12 µs | **5.2×** |
-| HF IR-HARQ `k=512` 2-RV (`A_vara_ir_k512_2rv`) | **53.43 µs** | 84.10 µs | 170,725 | — | — |
-| BLE Coded `S=2` `128b` List-8 (`A_ble_s2_128_l8`) | **3.62 µs** | 5.77 µs | 11,560 | — | — |
-| RFID Gen2 EPC FM0 List-16 (`A_rfid_epc_fm0_l16`) | **12.78 µs** | 20.22 µs | 40,825 | — | — |
-| ADS-B DF17 14-Col Elimination, opt-in (`A_adsb_df17_repair`) | **4.98 µs** | 8.02 µs | 15,909 | — | — |
+| Quantize 128 `Q12 -> Q8` (`A_quantize_128_q12_q8`) | **14.5 ns** | 41.0 ns | 46 | 110.7 ns | **7.6×** |
+| Verify 64 Pre-Scored Candidates, standalone (`A_verify_64cand_analytic`) | **203.1 ns** | 221.0 ns | 649 | 12.63 µs | **62.2×** |
+| QR `RS(26,19)` Hard `B=1` (`A_rs1b_qr_26_19_b1`) | **130.8 ns** | 251.0 ns | 418 | 699.8 ns | **5.4×** |
+| QR `RS(26,19)` Hard `B=64`/word (`A_rs1b_qr_26_19_b64`) | **12.2 ns** | 20.0 ns | 39 | 743.8 ns | **61.0×** |
+| QR `RS(44,28)` Hard `B=1` (`A_rs1b_qr_44_28_b1`) | **201.7 ns** | 341.0 ns | 645 | 3.14 µs | **15.6×** |
+| QR `RS(44,28)` Hard `B=64`/word (`A_rs1b_qr_44_28_b64`) | **23.1 ns** | 38.0 ns | 74 | 3.24 µs | **140.3×** |
+| DataMatrix `RS(60,36)` Hard `B=1` (`A_rs1b_dm_60_36_b1`) | **272.1 ns** | 441.0 ns | 869 | 7.29 µs | **26.8×** |
+| DataMatrix `RS(60,36)` Hard `B=64`/word (`A_rs1b_dm_60_36_b64`) | **37.6 ns** | 61.0 ns | 120 | 7.45 µs | **198.2×** |
+| Cimbar `RS(155,125)` Max-Radius `B=1` (`A_rs1b_cimbar_155_125_b1`) | **440.9 ns** | 722.0 ns | 1,409 | 26.40 µs | **59.9×** |
+| Cimbar `RS(155,125)` Max-Radius `B=64`/word (`A_rs1b_cimbar_155_125_b64`) | **86.7 ns** | 139.0 ns | 277 | 26.75 µs | **308.5×** |
+| Cimbar `RS(155,125)` Clean `B=1` (`A_rs1b_cimbar_155_125_clean_b1`) | **130.4 ns** | 221.0 ns | 417 | 10.60 µs | **81.3×** |
+| Cimbar `RS(155,125)` Clean `B=64`/word (`A_rs1b_cimbar_155_125_clean_b64`) | **18.4 ns** | 30.0 ns | 59 | 10.78 µs | **586.3×** |
+| Cimbar `RS(155,125)` 64-Lane GMD-Chase (`A_rs1b_soft_cimbar_155_125`) | **6.62 µs** | 10.51 µs | 21,159 | 1.59 ms | **240.7×** |
+| QR `RS(44,28)` 64-Lane GMD-Chase (`A_rs1b_soft_qr_44_28`) | **2.66 µs** | 4.26 µs | 8,501 | 197.49 µs | **74.2×** |
+| QR Format `(30,5)` 2-Copy ML (`A_qr_header_format_2copy`) | **373.1 ns** | 651.0 ns | 1,192 | 4.35 µs | **11.7×** |
+| M17 Golay `(24,12)` Soft ML Analytic Gate (`A_golay_m17_soft_ml`) | **1.45 µs** | 1.48 µs | 4,619 | 230.94 µs | **159.8×** |
+| M17 Golay `(24,12)` Turyn ML Kernel (`K_golay_turyn_ml`) | **20.78 ns** | 61.0 ns | 66 | 228.59 µs | **11,001.6×** |
+| Viterbi `K=7` `1024b` Soft (`A_viterbi_k7_1024_l1`) | **6.13 µs** | 10.17 µs | 19,574 | 141.42 µs | **23.1×** |
+| WAVA `K=9` `(128,64)` 4-Pass (`A_wava_k9_64_4pass`) | **2.28 µs** | 3.71 µs | 7,284 | 126.37 µs | **55.4×** |
+| FM0 Trellis MLSE `128b` (`A_mlse_fm0_128`) | **1.00 µs** | 1.66 µs | 3,201 | 3.24 µs | **3.2×** |
+| `eBCH(128,64)` MRB OSD-2 (`A_osd_ebch128_ord2`) | **12.79 µs** | 20.01 µs | 40,879 | 578.94 µs | **45.3×** |
+| `eBCH(128,64)` MRB OSD-3 (`A_osd_ebch128_ord3`) | **66.77 µs** | 105.30 µs | 213,324 | — | — |
+| QR `1-H` `(208,72)` Bit OSD-2 Kernel (`K_osd_qr1h_ord2`) | **10.22 µs** | 16.20 µs | 32,650 | 48.07 µs | **4.7×** |
+| FT8 `(174,91)` Layered BP-25 (`A_ldpc_ft8_bp25`) | **1.48 µs** | 2.40 µs | 4,722 | 9.61 µs | **6.5×** |
+| FT8 `(174,91)` Multi-Iter BP-25 (`A_ldpc_ft8_bp25_multi`) | **3.67 µs** | 7.26 µs | 11,739 | 97.56 µs | **26.6×** |
+| FT8 `(174,91)` Hybrid BP+OSD-2 (`A_ldpc_ft8_osd2`) | **1.92 µs** | 3.14 µs | 6,134 | — | — |
+| CCSDS `TC128` `(128,64)` BP+OSD-3 (`A_ldpc_tc128_osd3`) | **1.24 µs** | 2.00 µs | 3,960 | — | — |
+| FreeDV `DATAC0` `(256,112)` OSD-2 (`A_ldpc_datac0_osd2`) | **2.81 µs** | 4.62 µs | 8,983 | — | — |
+| HF QRN Blanking `16×32` (`A_vara_qrn_16x32`) | **195.8 ns** | 341.0 ns | 626 | 1.12 µs | **5.7×** |
+| HF IR-HARQ `k=512` 2-RV (`A_vara_ir_k512_2rv`) | **27.04 µs** | 45.12 µs | 86,390 | — | — |
+| BLE Coded `S=2` `128b` List-8 (`A_ble_s2_128_l8`) | **3.60 µs** | 5.78 µs | 11,500 | — | — |
+| RFID Gen2 EPC FM0 List-16 (`A_rfid_epc_fm0_l16`) | **13.07 µs** | 21.16 µs | 41,774 | — | — |
+| ADS-B DF17 14-Col Elimination, opt-in (`A_adsb_df17_repair`) | **4.95 µs** | 7.96 µs | 15,818 | — | — |
 
 ---
 
@@ -120,8 +120,8 @@ In addition to the 18 canonical `results/alarms.csv` suites above, the standalon
 | `batch_L256_pol_inv` | `gaussian_q3_null` (`width = 8`) | `0x208104`, `POLARITY_INVARIANT \| ANTIPODAL_HALF_SPACE` | 3,000,000 | `256` (`512`) | `24` / `6` | `c5ef45986053155e` | **0** | **0** |
 
 Supplemental single-core pinned `AVX512_GFNI` microbenchmark (`9980X`, status-checked on every call via `taskset -c 16 ./build/test_golay_optical_batch --smoke --bench`, separate from `results/latency.csv`):
-- **`bobcat_short_decode_batch` (`M17` `Golay(24,12)`, `coset = 0x208104`, `POLARITY_INVARIANT | ANTIPODAL_HALF_SPACE`, `Q3`, `fa_bits = 24`, `odds_bits = 8`, median of `501` eight-call block averages, payload & acceptance verified, competing-look partition fold + `bobcat_verify`):** `L = 129` (`258` effective looks) **`138.52 µs`** (`1.074 µs`/look); `L = 256` (`512` effective looks) **`295.64 µs`** (`1.155 µs`/look).
-- **`bobcat_llr_accumulate` & `bobcat_llr_finalize_i8` (amortized per-call `p50`, computed as the median of `1,001` 8-call block averages across 8-frame bursts with `12.5%` glare-masked pixels, unsaturated `w = 4` vs saturated `w = 64`):** `N = 3,096` accumulate **`131.4 ns`** unsaturated / **`133.9 ns`** saturated, finalize **`111.4 ns`**; `N = 6,144` accumulate **`240.4 ns`** unsaturated / **`237.9 ns`** saturated, finalize **`177.8 ns`**.
+- **`bobcat_short_decode_batch` (`M17` `Golay(24,12)`, `coset = 0x208104`, `POLARITY_INVARIANT | ANTIPODAL_HALF_SPACE`, `Q3`, `fa_bits = 24`, `odds_bits = 8`, median of `501` eight-call block averages, payload & acceptance verified, competing-look partition fold + `bobcat_verify`):** `L = 129` (`258` effective looks) **`131.83 µs`** (`1.022 µs`/look); `L = 256` (`512` effective looks) **`260.06 µs`** (`1.016 µs`/look).
+- **`bobcat_llr_accumulate` & `bobcat_llr_finalize_i8` (amortized per-call `p50`, computed as the median of `1,001` 8-call block averages across 8-frame bursts with `12.5%` glare-masked pixels, unsaturated `w = 4` vs saturated `w = 64`):** `N = 3,096` accumulate **`120.1 ns`** unsaturated / **`120.1 ns`** saturated, finalize **`111.4 ns`**; `N = 6,144` accumulate **`221.6 ns`** unsaturated / **`219.1 ns`** saturated, finalize **`172.8 ns`**.
 
 ---
 
@@ -133,16 +133,16 @@ Bobcat ships **`7` concrete backends** (`Scalar` plus `6` SIMD backends: `SSSE3`
 
 | Kernel (`isa_scaling.csv`) | `Scalar` | `SSSE3` | `AVX2` | `AVX2+GFNI` | `AVX-512` | `AVX-512+GFNI` | `AVX-512+GFNI` vs `Scalar` |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| RS(44,28) `B=64` Hard (`rs1b_qr_44_28_b64`) | 2.34 µs | 271.6 ns | 118.2 ns | 39.2 ns | 58.5 ns | **24.3 ns** | **96.47×** |
-| `K=9` `(128,64)` 4-Pass WAVA (`wava_k9_64`) | 103.19 µs | 25.83 µs | 8.83 µs | 8.84 µs | 2.51 µs | **2.51 µs** | **41.18×** |
-| HF IR-HARQ `k=512` 2-RV (`vara_ir_k512_dec`) | 273.88 µs | 70.73 µs | 56.73 µs | 56.92 µs | **53.14 µs** | 53.54 µs | **5.12×** |
-| HF QRN Blanking `16×32` (`vara_qrn_16x32`) | 1.03 µs | 690.1 ns | 260.9 ns | 260.8 ns | 215.9 ns | **211.1 ns** | **4.86×** |
-| M17 Golay `(24,12)` Cell-Gated ML (`golay_m17_turyn`) | 1.51 µs | 1.21 µs | 444.8 ns | 436.6 ns | 392.1 ns | **369.3 ns** | **4.08×** |
-| `eBCH(128,64)` MRB OSD-2 (`osd_ebch128_ord2`) | 28.99 µs | 16.12 µs | 13.77 µs | 13.89 µs | **13.41 µs** | 13.43 µs | **2.16×** |
-| FT8 `(174,91)` Layered BP-25 (`ldpc_ft8_bp25`) | 2.78 µs | 3.19 µs | **1.42 µs** | 1.46 µs | 1.53 µs | 1.48 µs | **1.88×** |
-| BLE Coded `S=8` `128b` List-8 (`ble_s8_128_l8`) | 7.39 µs | 5.88 µs | 4.14 µs | 4.14 µs | 4.06 µs | **4.06 µs** | **1.82×** |
-| Quantize + 64-Cand Verify (`verify_quant_post`) | 389.8 ns | 288.3 ns | 225.8 ns | 225.6 ns | **213.1 ns** | 220.6 ns | **1.77×** |
-| ADS-B DF17 14-Col Repair (`adsb_df17_repair`) | 5.13 µs | 5.01 µs | **4.94 µs** | 4.96 µs | 5.01 µs | 5.01 µs | **1.02×** |
+| RS(44,28) `B=64` Hard (`rs1b_qr_44_28_b64`) | 2.35 µs | 271.9 ns | 116.8 ns | 38.8 ns | 57.8 ns | **23.2 ns** | **101.27×** |
+| `K=9` `(128,64)` 4-Pass WAVA (`wava_k9_64`) | 103.31 µs | 27.14 µs | 8.91 µs | 8.85 µs | **2.51 µs** | 2.52 µs | **40.98×** |
+| HF QRN Blanking `16×32` (`vara_qrn_16x32`) | 1.03 µs | 706.4 ns | 270.5 ns | 261.0 ns | **201.8 ns** | 201.9 ns | **5.10×** |
+| M17 Golay `(24,12)` Cell-Gated ML (`golay_m17_turyn`) | 1.48 µs | 1.15 µs | 398.8 ns | 400.2 ns | 364.4 ns | **343.2 ns** | **4.32×** |
+| HF IR-HARQ `k=512` 2-RV (`vara_ir_k512_dec`) | 95.72 µs | 32.00 µs | 28.35 µs | 28.25 µs | **26.79 µs** | 26.94 µs | **3.55×** |
+| `eBCH(128,64)` MRB OSD-2 (`osd_ebch128_ord2`) | 28.24 µs | 15.81 µs | 13.48 µs | 13.51 µs | 12.86 µs | **12.84 µs** | **2.20×** |
+| FT8 `(174,91)` Layered BP-25 (`ldpc_ft8_bp25`) | 2.80 µs | 3.15 µs | **1.38 µs** | 1.41 µs | 1.45 µs | 1.49 µs | **1.88×** |
+| Quantize + 64-Cand Verify (`verify_quant_post`) | 383.0 ns | 291.5 ns | 222.8 ns | 224.3 ns | 209.2 ns | **207.1 ns** | **1.85×** |
+| BLE Coded `S=8` `128b` List-8 (`ble_s8_128_l8`) | 7.34 µs | 5.87 µs | 4.11 µs | 4.12 µs | 4.06 µs | **4.03 µs** | **1.82×** |
+| ADS-B DF17 14-Col Repair (`adsb_df17_repair`) | 5.18 µs | 5.02 µs | 4.96 µs | **4.93 µs** | 4.96 µs | 4.95 µs | **1.05×** |
 
 ---
 

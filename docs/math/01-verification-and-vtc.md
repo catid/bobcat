@@ -130,7 +130,7 @@ Under **Forney's erasure rule** (`BobcatBounds.forney_erasure_optimal`), accepti
 
 **Three Analytic Tail Constructions:**
 
-1. **Exhaustive & Block-Folded Enumeration:** Small codes (`QR_FORMAT`, `QR_VERSION`, `BT_HEC`, `P25_NID`, `DMR_QR16`, VARA control) fold all non-retained codewords directly into `omitted_hi`. `M17` Turyn Golay soft-ML retains the **top 2** distinct codewords and block-folds the remaining **4,094** across 64 eight-term quotient groups (skipping any 8-term group $`\gt 32`$ octaves below the running accumulator via `acc_rel - group_max >= 8193 * 256`, which is 100% bit-exact).
+1. **Exhaustive & Block-Folded Enumeration:** Small codes (`QR_FORMAT`, `QR_VERSION`, `BT_HEC`, `P25_NID`, `DMR_QR16`, VARA control) fold all non-retained codewords directly into `omitted_hi`. `M17` Turyn Golay soft-ML retains the **top 2** distinct codewords and folds the remaining **4,094** across 64 unrolled eight-term quotient groups via `fast_lse_hi_nz` in `m17_propose_soft_turyn` (while multi-look competing-mass folding in `m17_look_competing_bounds` retains the bit-exact 8-term `acc_rel - group_max >= 8193 * 256` group skip).
 2. **Sum-Product Trellis Dual Pass:** Syndrome-cut and convolutional trellises run outward-rounded sum-product partition accumulation alongside min-sum list search, or bound discarded frontier partitions via `ctz64`-indexed disjoint prefix groups.
 3. **Sorted-Pivot, `d_min` DP-Shell & Dual Check Reweighting Bounds:** Incomplete linear decoders (`OSD`, `LDPC_HF`) combine sorted-pivot shells (tightened on `EBCH128`/`QR1H`/`QR2H` when `BOBCAT_OSD_FLAG_DMIN_TAIL` is enabled with $`\ge 32`$ nonzero reference samples) with CSR 1-row and 2-row XOR parity-check dual reweighting (`BobcatBounds.dual_check_reweighting_lb`).
 

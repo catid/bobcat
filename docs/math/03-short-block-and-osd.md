@@ -54,7 +54,7 @@ Turyn's construction partitions the 24 integer bit positions (LSB `0` to MSB `23
 \Bigr).
 ```
 
-The per-ISA `turyn_ml` kernel writes the three 64-entry octet Walsh blocks (`out_w3x64[192]`), the winning 24-bit codeword and 9-bit triple index (`out_summary_u32`), and the winning triple correlation (`out_metrics_s32[0]`, with `golay_kernels_avx512.cpp` selecting a narrow packed-key fast path when magnitude bounds fit); `turyn_runner_up` then extracts the distinct runner-up (`dis_q8 = (sum_abs_q8 - corr) >> 1` in `src/golay/turyn.cpp`), retaining the top-2 distinct codewords and block-folding the remaining `4,094` codewords into `omitted_hi` across 64 groups of eight quotient triples and their sign combinations (short-circuiting 8-term blocks $`\gt 32`$ octaves below the running total).
+The per-ISA `turyn_ml` kernel writes the three 64-entry octet Walsh blocks (`out_w3x64[192]`), the winning 24-bit codeword and 9-bit triple index (`out_summary_u32`), and the winning triple correlation (`out_metrics_s32[0]`, with `golay_kernels_avx512.cpp` selecting a narrow packed-key fast path when magnitude bounds fit); `turyn_runner_up` then extracts the distinct runner-up (`dis_q8 = (sum_abs_q8 - corr) >> 1` in `src/golay/turyn.cpp`), retaining the top-2 distinct codewords and folding the remaining `4,094` codewords into `omitted_hi` across 64 unrolled groups of eight quotient triples and their sign combinations via `fast_lse_hi_nz` (while `m17_look_competing_bounds` retains the bit-exact 8-term group skip for multi-look batching).
 
 ---
 

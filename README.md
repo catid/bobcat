@@ -1,64 +1,70 @@
 # <img src="docs/logo.svg" alt="Bobcat logo" width="64" height="64" align="absmiddle">&nbsp; Bobcat — Soft-Decision Wireless & Radio FEC
 
-**Bobcat is a clean-room, zero-allocation C99/C++20 soft-decision error-correction and frame-verification library (with Rust, Go, and Python bindings).** By preserving per-bit receiver confidence (`+LLR => bit 0`, `-LLR => bit 1`, `0 => erasure`) instead of slicing noisy samples into hard `0` or `1` bits early, Bobcat recovers weak radio, satellite, wireless, and 2D optical packets **`+0.25` to `+5.16 dB`** deeper into the noise than standard decoders while rejecting pure static.
+**Bobcat is a clean-room, zero-allocation C99/C++20 library (with Rust, Go, and Python bindings) for soft-decision error correction and frame verification.** Instead of throwing away receiver confidence by slicing noisy samples into hard `0` or `1` bits up front, Bobcat preserves per-bit integer log-likelihood ratios (`+LLR → bit 0`, `-LLR → bit 1`, `0 → erasure`) to recover weak radio, satellite, IoT, and 2D optical packets **+0.25 to +5.16 dB** deeper into the noise while rejecting pure static.
 
 ![Bobcat soft-decision FEC animation: noise burst rejected by H0 verification gate while weak corrupted signal is recovered via Soft-ML and verified](docs/charts/bobcat_soft_demo.gif)
 
-## How It Works
+---
 
-A receiver knows more than whether each bit looks like a zero or a one. It also knows how confident each measurement is. Bobcat keeps that signed integer confidence across **7 concrete bit-identical backends** (`Scalar` plus 6 SIMD tiers: `SSSE3`, `AVX2`, `AVX2+GFNI`, `AVX-512`, `AVX-512+GFNI`, and baseline `ARMv8.0-A NEON`, plus `Auto` runtime dispatch) so uncertain bits are corrected using stronger evidence elsewhere in the frame. Deterministic fixed-point codecs cover convolutional trellises (including unified concatenated `CCSDS K=7 + RS(255,223)`), LDPC codes (including `FT8`, `CCSDS TC128`, and `FreeDV DATAC0`, with ordered-statistics rescue), short Golay and BCH block codes (single-vector, 1/2-copy QR headers, and multi-hypothesis batch sweeps), integer multi-frame LLR combining, and byte-level Reed–Solomon (`GMD-Chase`, `Gray-Chase2`, and bit-erasure glare rescue).
+## Why Soft-Decision + Verification Matters
 
-Real radio channels also suffer lightning static (`QRN`) and ignition bursts that corrupt soft confidence scaling. Before decoding or incremental-redundancy HARQ combining, a branchless pilot-median filter (`214 ns` per `16×32` OFDM grid, zero `libm` calls) estimates per-symbol noise power, clips impulsive spikes, and blanks burst-hit tones.
+**Keep the confidence, not just the coin flip.** A demodulator or camera sensor knows when a bit is rock-solid versus barely above the noise floor. Bobcat keeps that signed integer confidence all the way through decoding across **7 bit-identical backends** (`Scalar`, `SSSE3`, `AVX2`, `AVX2+GFNI`, `AVX-512`, `AVX-512+GFNI`, and baseline `ARMv8.0-A NEON`, selected automatically at runtime) so strong bits rescue weak ones.
 
-Before any soft, list, or multi-hypothesis batch decoder returns a message, Bobcat re-encodes the candidate to wire bits and checks how well it explains the received signal (standalone `bobcat_verify` posterior evaluation runs in `208 ns` for 64 pre-scored candidates); hard-input bounded-distance decoders separately return `bobcat_hard_result_t` (`20 B`, carrying no soft posterior claim). If pure noise ($`H_0`$) or unsearched rival codewords explain the observation nearly as well, Bobcat rejects the frame without touching caller output buffers (staging post-rejection diagnostics at the disposable workspace prefix for `bobcat_workspace_soft_diag` / `bobcat_workspace_hard_diag`). Under the declared noise model, independent reference observations (up to `32,768` samples), and search look budget, acceptance thresholds enforce $`2^{-20}`$ to $`2^{-24}`$ false-accept bounds with zero empirical false accepts across null-noise verification. Dive deeper in [`math.md`](math.md), [`math_details.md`](math_details.md), [`code_math.md`](code_math.md), and [`proofs/`](proofs/bobcat_bounds/README.md).
+**Never hallucinate packets out of static.** Soft decoders are famous for turning pure radio noise into plausible-looking garbage. Before any soft or list decoder accepts a frame, Bobcat re-encodes the candidate to wire bits and checks whether pure noise (`H₀`) or rival codewords explain the observation nearly as well. Acceptance thresholds enforce **2⁻²⁰ to 2⁻²⁴** false-accept bounds (0 empirical false accepts across 150,994,944 null-noise trials), and rejected frames leave caller output buffers untouched.
 
-## Where It's Useful
+**Built for real-time radios and cameras.** Every codec runs in deterministic fixed-point integer math with zero hot-path heap allocations, `≤ 12 KiB` stack frames, and caller-owned workspaces. For HF and bursty channels, a branchless pilot-median `QRN` filter blanks lightning spikes in **195.8 ns** per `16×32` OFDM grid with zero `libm` calls.
 
-Every measurement below comes from the single-core `AMD Ryzen Threadripper 9980X` suite in **[BENCHMARKS.md](BENCHMARKS.md)**:
-- **Coding gain (`dB` at `FER = 0.01`):** How much less signal-to-noise ratio ($`E_b/N_0`$) Bobcat needs to deliver 99% error-free verified frames (1% combined erasure and error rate) than the matched hard-decision or 25-sweep belief-propagation baseline (computed from unrounded isotonic PAVA `log10(FER)` crossings before `0.01 dB` display rounding).
-- **Decode latency (`ns` or `µs` per job):** Median (`p50`) of per-block single-core `ns/jobs` values per codeword or frame; public soft-decode timings include wire re-encoding, `bobcat_verify` acceptance gating, and atomic output commit, whereas kernel figures measure inner search loops.
-- **False-accept bound ($`H_0`$):** Statistical ceiling ($`2^{-20}`$ to $`2^{-24}`$) on accepting pure noise under conditional joint sign independence, independent reference observations, and declared search look budget.
+---
 
-**HF digital radio & emergency messaging**
+## Codecs Included
 
-Ionospheric fading and lightning static drop weak keyboard and digital-voice packets when standard 25-sweep belief propagation fails to converge. Over FreeDV `DATAC0` (256,112) frames, Bobcat's verified `BP+OSD-2` decoder gains **`+1.14 dB`** over 25-sweep belief propagation at a 1% frame error rate.
+- **Short block & optical headers:** Extended `Golay(24,12)` (`M17`), `POCSAG`, `BCH`, `CCSDS TC63`, `P25 NID`, `DMR QR16`, 1/2-copy `QR Format` / `Version`, multi-hypothesis batch sweeps, and multi-frame optical LLR stacking.
+- **Convolutional & line trellises:** Rate-1/2 `Viterbi` (`K = 4, 5, 7, 9`), 4-pass tail-biting `WAVA`, unified concatenated `CCSDS K=7 + RS(255,223)`, and `FM0` / `Miller` line MLSE.
+- **LDPC & ordered statistics (`OSD`):** `FT8`, `MSK144`, `CCSDS TC128`, `FreeDV DATAC0`, and HF IR-HARQ QC-LDPC with hybrid `BP+OSD` rescue.
+- **Byte-level Reed–Solomon:** `QR`, `DataMatrix`, `Cimbar`, and `CCSDS` hard batching (`B = 1` / `B = 64`), plus soft `GMD-Chase`, `Gray-Chase2`, and glare bit-erasure decoding.
+- **Wireless protocol adapters:** `BLE Coded PHY`, `UHF RFID Gen2`, and opt-in track-confirmed `ADS-B DF17` soft repair.
 
-**Satellite & CubeSat telecommand links**
+---
 
-Short spacecraft uplink blocks lose several decibels of link margin when receivers slice noisy BPSK symbols into hard bits before decoding. On `(128,64)` tail-biting frames, Bobcat's verified 4-pass `K=9 WAVA` decoder gains **`+4.76 dB`** over hard circular decoding, decoding shootout frames in `6.83 µs` (**`1.18×` as fast** as [libcorrect](https://github.com/quiet/libcorrect)).
+## Headline Performance (Single-Core 9980X, AVX-512+GFNI)
 
-**VHF/UHF digital voice & paging**
+Every figure below comes directly from the verified `AMD Ryzen Threadripper 9980X` suite in **[BENCHMARKS.md](BENCHMARKS.md)** (`0` hot-path allocations, `0` false accepts across `150,994,944` `H₀` trials, `0` bit mismatches across `43,008` cross-ISA golden cases):
 
-Handheld radios at repeater fringe drop link-setup headers whenever burst noise flips more than three bits in extended `Golay(24,12)`. On `M17` headers, Bobcat's verified soft maximum-likelihood decoder gains **`+1.90 dB`** over matched-null hard `t=3` decoding (`+1.25 dB` against ungated hard `t=3`), and its single-frame analytic-gate decode runs in `1.45 µs`.
-
-**Short-range IoT, BLE, UHF RFID & Mode S**
-
-Backscatter readers and wireless gateways lose weak tags when half-symbol confidence is discarded before trellis decoding. `UHF RFID Gen2 EPC` list-16 soft decoding gains **`+5.16 dB`** over hard pair slicing at 1% FER. In an offline known-address, confirmed-track `ADS-B DF17` fixture, experimental soft repair gains **`+3.22 dB`** over hard CRC-24 (default-disabled; requires explicit `BOBCAT_EXPERIMENTAL_ADSB` dual opt-in and independent track confirmation).
-
-**2D barcodes & animated optical links**
-
-Camera glare and motion blur corrupt bit patches that overwhelm hard byte-level decoders in [zxing-cpp](https://github.com/zxing-cpp/zxing-cpp), [quirc](https://github.com/dlbeer/quirc), and [libdmtx](https://github.com/dmtx/libdmtx). Bobcat's verified 2-copy `QR Format (30,5)` soft maximum-likelihood decoder (`BOBCAT_SHORT_QR_FORMAT` with `copies = 2`) gains **`+3.34 dB`** over hard decoding at 1% FER, and 64-word `Cimbar RS(155,125)` hard batching runs at `103.3 ns/word` (**`70.5×`** vs [libcorrect](https://github.com/quiet/libcorrect)). For multi-frame optical receivers, Bobcat also provides pure-integer glare-masked LLR stacking (`bobcat_llr_accumulate` / `bobcat_llr_finalize_i8`) and polarity-aware SIMD multi-hypothesis short-code sweeps (`bobcat_short_decode_batch`).
-
-## Verified AWGN Coding Gains
+| Domain & Workload | Coding Gain @ 1% FER | Verified Latency (`p50`) | Speedup vs Matched Ref |
+| :--- | :---: | ---: | ---: |
+| **UHF RFID Gen2 EPC** (`FM0` List-16 vs pair slicer) | **+5.16 dB** | 13.07 µs | — |
+| **Satellite / CubeSat** (`K=9` `(128,64)` 4-Pass `WAVA`) | **+4.76 dB** | 2.28 µs | **55.4×** |
+| **2D Optical QR** (`Format (30,5)` 2-Copy Soft ML) | **+3.34 dB** | 373.1 ns | **11.7×** |
+| **VHF/UHF Voice** (`M17` `Golay(24,12)` Soft ML) | **+1.90 dB** | 1.45 µs | **159.8×** |
+| **Deep-Space Convolutional** (`K=7` `1024b` Soft Viterbi) | **+1.74 dB** | 6.13 µs | **23.1×** |
+| **HF Digital Radio** (`FreeDV DATAC0` `(256,112)` `BP+OSD-2`) | **+1.14 dB** | 2.81 µs | — |
+| **HF IR-HARQ** (`k=512` 2-RV QC-LDPC Combine + Decode) | — | 27.04 µs | — |
+| **Optical Byte RS** (`Cimbar RS(155,125)` Clean `B=64`/word) | — | 18.4 ns | **586.3×** |
 
 ![Bobcat Verified AWGN Soft-Decision Coding Gains](docs/charts/bobcat_coding_gains.png)
 
-Full `9980X` waterfall curves, single-core latency breakdowns, `SIMD` scaling, and the `10`-library open-source shootout are tabulated in **[BENCHMARKS.md](BENCHMARKS.md)**.
+See **[BENCHMARKS.md](BENCHMARKS.md)** for full latency tables, AWGN waterfall curves, `H₀` false-accept tables, 6-tier `SIMD` scaling (`101.3×` on `RS(44,28)` `B=64`), and the 10-library open-source competitor shootout.
+
+---
 
 ## Quick Start
+
+Build and run the test suite:
 
 ```bash
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release && cmake --build build --parallel && ctest --test-dir build --output-on-failure
 ```
 
-Downstream CMake projects locate installed headers and libraries via `find_package(Bobcat REQUIRED)` (note the capital `B` in `BobcatConfig.cmake` on case-sensitive filesystems; imported targets use the lowercase `bobcat::` namespace, and a `pkg-config` `bobcat` package is also installed):
+Link from CMake (`pkg-config` `bobcat` is also installed — see [`docs/USAGE.md`](docs/USAGE.md)):
 
 ```cmake
 find_package(Bobcat REQUIRED)
 target_link_libraries(my_receiver PRIVATE bobcat::bobcat) # or bobcat::bobcat_shared
 ```
 
-Encode a `12`-bit `M17` `Golay(24,12)` block via an immutable precompiled `bobcat_plan_t`, flip `4` weak bits ($`\gt t = 3`$ hard limit), and verify soft `ML` recovery in C99:
+### C99 Example — Soft-ML `M17` `Golay(24,12)` Recovery Beyond Hard Limit
+
+Encode a 12-bit `M17` block with a reusable `bobcat_plan_t`, corrupt **4 weak bits** (`> t = 3`, where any hard Golay decoder fails), and recover + verify it in C99:
 
 ```c
 #include <bobcat/bobcat.h>
@@ -121,7 +127,9 @@ done:
 }
 ```
 
-C++20 applications (`-fno-exceptions -fno-rtti`) can use the zero-heap `std::span` wrapper in [`include/bobcat/bobcat.hpp`](include/bobcat/bobcat.hpp):
+### C++20 Example (`-fno-exceptions -fno-rtti`)
+
+C++20 callers can use the zero-heap `std::span` header wrapper in [`include/bobcat/bobcat.hpp`](include/bobcat/bobcat.hpp):
 
 ```cpp
 #include <bobcat/bobcat.hpp>
@@ -158,14 +166,19 @@ int main() {
 }
 ```
 
-> **Production integration contract:**
-> - **Reuse one `bobcat_plan_t` across threads & one 64B-aligned workspace per thread:** Plans and contexts are immutable after init; per-thread scratch eliminates hot-path `malloc`, keeps stack frames $`\le 12\text{ KiB}`$, and stages post-rejection or batch-failure diagnostics at the workspace prefix (`bobcat_workspace_soft_diag`, `bobcat_workspace_hard_diag`).
-> - **Reference spans, `looks` minimums & framing flags:** Individual observation/reference spans accept up to `BOBCAT_MAX_OBSERVATIONS = 32,768` samples (pass $`\ge 1`$ nonzero post-scale reference observation with `ref_lo >= 0` whenever `BOBCAT_CHECK_SYNC` is required; `POCSAG31/32` requires $`\ge 32`$ reference samples with $`\ge 1`$ nonzero observation in the first `32` sync positions, and **`BOBCAT_OSD_FLAG_DMIN_TAIL` requires `>= 32` nonzero post-scale reference observations**). Declare `policy.looks >= 2` when enabling LDPC OSD rescue (`order >= 1`, with explicit `1 <= iterations <= 32` in C), `policy.looks >= words` on `rs1b` soft batches, and `looks >= (k == 128 ? 8 : 4) * (5 - rate)` on VARA-HF sessions. `bobcat_short_decode_batch` accepts aggregate `looks * obs_bits` spans (up to `looks * pol_mult <= 1,048,576`), streaming single-pass in `O(1)` memory inside `512 KiB` when `look_reports == NULL` and privately staging all `looks * 24 B` reports inside workspace before commit whenever `look_reports != NULL`. For CCSDS `TC63`, wire bit `63` is a 1-bit zero filler (`BOBCAT_SHORT_FLAG_TC63_IGNORE_FILLER` ignores it on decode); on QR headers, `copies = 2` evaluates the 30/36-sample two-copy `MODEL_SIGN` normalizer directly, whereas `bobcat_llr_accumulate` stacks arbitrary multi-frame bursts into a single combined vector.
+For multi-threaded plan/workspace reuse, `policy.looks` minimums, post-rejection diagnostics, and profile flags, see **[`docs/USAGE.md`](docs/USAGE.md)**.
 
-- **[BENCHMARKS.md](BENCHMARKS.md)** — `9980X` latency, AWGN coding gains, $`H_0`$ null-noise verification, `SIMD` scaling, and `10`-library OSS shootout.
-- **[math.md](math.md)**, **[math_details.md](math_details.md)**, **[code_math.md](code_math.md)** & **[proofs/](proofs/bobcat_bounds/README.md)** — `5`-minute overview, [`docs/math/`](docs/math/01-verification-and-vtc.md) chapters, 8-table SIMD kernel notes, and `64 / 64` Lean 4 formal proofs.
-- **[Whitepaper / Defensive Prior Art](docs/papers/04_cleanroom_wireless_radio_fec.pdf)** ([Zenodo DOI 10.5281/zenodo.25472467](https://doi.org/10.5281/zenodo.25472467), [Markdown](docs/papers/04_cleanroom_wireless_radio_fec.md), [LaTeX](docs/papers/04_cleanroom_wireless_radio_fec.tex)) — `42`-page clean-room wireless & optical short-block FEC technical whitepaper and open defensive publication (`INV-B1..B6`).
+---
+
+## Documentation, Proofs & Bindings
+
+- **[docs/USAGE.md](docs/USAGE.md)** — CMake/`pkg-config`, multi-threaded plans & workspaces, verification policy rules, and profile flags.
+- **[BENCHMARKS.md](BENCHMARKS.md)** — Full `9980X` latency tables, AWGN coding gains, `H₀` null-noise certification, `SIMD` scaling, and the 10-library OSS shootout.
+- **[math.md](math.md)**, **[math_details.md](math_details.md)**, **[code_math.md](code_math.md)** & **[proofs/](proofs/bobcat_bounds/README.md)** — 5-minute mathematical overview, chapter derivations in [`docs/math/`](docs/math/01-verification-and-vtc.md), SIMD kernel notes, and **64 / 64** Lean 4 formal proofs.
+- **[Whitepaper / Defensive Prior Art](docs/papers/04_cleanroom_wireless_radio_fec.pdf)** ([Zenodo DOI 10.5281/zenodo.25472467](https://doi.org/10.5281/zenodo.25472467), [TDCommons #14144](https://www.tdcommons.org/dpubs_series/14144), [LaTeX](docs/papers/04_cleanroom_wireless_radio_fec.tex)) — 42-page clean-room wireless and optical short-block FEC technical whitepaper and open defensive publication.
 - **[bindings/](bindings/)** — Zero-allocation **[Rust](bindings/rust/README.md)** (`bobcat` / `bobcat-sys`), **[Go](bindings/go/README.md)** (`cgo`), and **[Python](bindings/python/README.md)** (`bobcat-fec`) bindings.
+
+---
 
 ## Credits, Prior Art & References
 
