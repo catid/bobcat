@@ -1,6 +1,6 @@
 # Bobcat — Integration & Usage Guide
 
-*Overview: [`README.md`](../README.md) · Benchmarks: [`BENCHMARKS.md`](../BENCHMARKS.md) · Math: [`math.md`](../math.md) · Bindings: [`Rust`](../bindings/rust/README.md) · [`Go`](../bindings/go/README.md) · [`Python`](../bindings/python/README.md)*
+*Overview: [`README.md`](../README.md) · Benchmarks: [`BENCHMARKS.md`](../BENCHMARKS.md) · Math: [`math.md`](../math.md) · Bindings: [`Rust`](../bindings/rust/README.md) · [`Go`](../bindings/go/README.md) · [`Python`](../bindings/python/README.md) · [`WebAssembly`](../bindings/wasm/)*
 
 This guide covers build integration, multi-threaded plan/workspace reuse, verification policy settings, and profile-specific flags for production receivers.
 
@@ -31,6 +31,12 @@ cc -std=c99 -O2 my_receiver.c `pkg-config --cflags --libs bobcat` -o my_receiver
 ```
 
 All C++ translation units compile with `-fno-exceptions -fno-rtti -fno-lto`, and the public C++20 wrapper (`<bobcat/bobcat.hpp>`) works cleanly with exceptions and RTTI disabled.
+
+### Mobile, Edge ARM64 & WebAssembly Targets
+
+- **iOS / macOS (SwiftPM & XCFramework):** Add [`Package.swift`](../Package.swift) directly in SwiftPM, or run `scripts/build_ios_xcframework.sh` to produce an `XCFramework` exporting the 60-symbol `BOBCAT_1.0` C99 ABI with runtime ARM64 `NEON` / `PMULL` / `DotProd` / `SHA3` dispatch.
+- **Android (NDK, 16 KiB pages) & Raspberry Pi:** Run `ANDROID_NDK_HOME=/path/to/ndk scripts/build_android.sh` for Android 15+ 16 KiB-aligned `PT_LOAD` builds. Native Linux `aarch64` builds align ELF segments to `64 KiB` (compatible with 4 KiB, 16 KiB Raspberry Pi 5, and 64 KiB kernels).
+- **WebAssembly SIMD128 (zero-import reactor):** Run `WASI_SDK_PATH=/path/to/wasi-sdk scripts/build_wasm.sh` to build `bobcat_simd128.wasm` and `bobcat_scalar.wasm` (zero host imports, `256 KiB` `--stack-first` stack guard, zero floating-point opcodes) and run `node bindings/wasm/test_node.mjs build-wasm` to verify bit-exact parity.
 
 ---
 
@@ -90,3 +96,4 @@ Zero-allocation language bindings wrap the versioned `BOBCAT_1.0` C99 ABI:
 - **Rust:** [`bindings/rust/README.md`](../bindings/rust/README.md) (`bobcat` safe crate + `bobcat-sys` FFI)
 - **Go:** [`bindings/go/README.md`](../bindings/go/README.md) (`cgo` wrapper, verified with `GOEXPERIMENT=cgocheck2` and `-race`)
 - **Python:** [`bindings/python/README.md`](../bindings/python/README.md) (`bobcat-fec` native C extension with `os.fork()` safety)
+- **WebAssembly (ESM / TypeScript):** [`bindings/wasm/`](../bindings/wasm/) (`bobcat.mjs` and `bobcat.d.ts`, freestanding zero-import reactor wrapper with `SIMD128` and scalar builds for browsers, Web Workers, Deno, Cloudflare Workers, and Node V8 without Emscripten or `SharedArrayBuffer`)
