@@ -1,6 +1,8 @@
 # <img src="docs/logo.svg" alt="Bobcat logo" width="64" height="64" align="absmiddle">&nbsp; Bobcat — Soft-Decision Wireless & Radio FEC
 
-**Bobcat is a clean-room, zero-allocation C99/C++20 library (with Rust, Go, and Python bindings) for soft-decision error correction and frame verification.** Instead of throwing away receiver confidence by slicing noisy samples into hard `0` or `1` bits up front, Bobcat preserves per-bit integer log-likelihood ratios (`+LLR → bit 0`, `-LLR → bit 1`, `0 → erasure`) to recover weak radio, satellite, IoT, and 2D optical packets **+0.25 to +5.16 dB** deeper into the noise while rejecting pure static.
+Weak radio links, CubeSat downlinks, warehouse RFID tags, battery-powered IoT sensors, aircraft transponders, and blurry or glare-hit QR codes all share the same problem: slicing noisy samples into hard `0` or `1` bits up front throws away which bits were rock-solid and which were buried in static.
+
+**Bobcat** keeps that per-bit receiver confidence all the way through error correction — pulling real packets **+0.25 to +5.16 dB** deeper out of noise across satellite (`CCSDS`), HF/VHF digital radio (`FT8`, `FreeDV`, `M17`, `P25`, `DMR`, `POCSAG`), short-range wireless (`BLE Coded PHY`, `UHF RFID`, `ADS-B`), and 2D optical codes (`QR`, `DataMatrix`, `Cimbar`) while rejecting pure static before it reaches your app. It is written in zero-allocation fixed-point C99/C++20 (`SIMD`-accelerated across x86-64 and ARM64) with Rust, Go, and Python bindings.
 
 ![Bobcat soft-decision FEC animation: noise burst rejected by H0 verification gate while weak corrupted signal is recovered via Soft-ML and verified](docs/charts/bobcat_soft_demo.gif)
 
