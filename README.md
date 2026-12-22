@@ -8,13 +8,12 @@ Weak radio links, CubeSat downlinks, warehouse RFID tags, battery-powered IoT se
 
 ---
 
-## Why Soft-Decision + Verification Matters
+## What Makes Bobcat Different
 
-**Keep the confidence, not just the coin flip.** A demodulator or camera sensor knows when a bit is rock-solid versus barely above the noise floor. Bobcat keeps that signed integer confidence all the way through decoding across **7 bit-identical backends** (`Scalar`, `SSSE3`, `AVX2`, `AVX2+GFNI`, `AVX-512`, `AVX-512+GFNI`, and baseline `ARMv8.0-A NEON`, selected automatically at runtime) so strong bits rescue weak ones.
-
-**Never hallucinate packets out of static.** Soft decoders are famous for turning pure radio noise into plausible-looking garbage. Before any soft or list decoder accepts a frame, Bobcat re-encodes the candidate to wire bits and checks whether pure noise (`H₀`) or rival codewords explain the observation nearly as well. Acceptance thresholds enforce **2⁻²⁰ to 2⁻²⁴** false-accept bounds (0 empirical false accepts across 150,994,944 null-noise trials), and rejected frames leave caller output buffers untouched.
-
-**Built for real-time radios and cameras.** Every codec runs in deterministic fixed-point integer math with zero hot-path heap allocations, `≤ 12 KiB` stack frames, and caller-owned workspaces. For HF and bursty channels, a branchless pilot-median `QRN` filter blanks lightning spikes in **195.8 ns** per `16×32` OFDM grid with zero `libm` calls.
+- **Up to +5.16 dB of extra link margin at microsecond speed:** Standard hard-decision readers give up as soon as a weak satellite pass, UHF RFID inventory scan, or HF digital radio signal drops near the noise floor. Bobcat runs narrow-width soft-ML, 4-pass tail-biting WAVA (`+4.76 dB` in `2.28 µs`, `55.4×` faster than scalar reference), and `BP+OSD` LDPC rescue in fixed-point SIMD — letting embedded radios, SDRs, and CubeSat ground stations hold lock over longer range or lower transmit power without burning CPU.
+- **Lightning-spike blanking for real HF & urban interference:** Classical wireless decoders collapse when an impulsive burst or lightning strike hits a few OFDM pilots. Bobcat includes a branchless impulse-robust pilot normalizer (`195.8 ns` per `16×32` grid, zero `libm`) that keeps HF (`FT8`, `FreeDV`, `IR-HARQ`) and noisy ISM-band receivers decoding cleanly through static bursts.
+- **586× faster optical Reed–Solomon plus soft glare recovery:** Camera-based decoders (`QR`, `DataMatrix`, `Cimbar`) can drop Bobcat in to sweep `64` codewords at once (`18.4 ns` per `Cimbar RS(155,125)` codeword) or recover scratched and glare-washed headers `+3.34 dB` deeper (`373 ns`) — even combining multiple noisy video frames before decoding.
+- **False-accept rejection without a fat outer CRC:** Soft and list decoders normally emit false packets when fed pure radio noise, which breaks framing on short links (`M17`, `POCSAG`, `BLE Coded PHY`, `ADS-B`) with thin or missing outer checksums. Bobcat’s verify-then-commit gate re-checks every candidate against the raw channel signal and rival codewords (`0` false accepts across `150,994,944` pure-noise trials), leaving caller buffers untouched unless a real packet is actually there.
 
 ---
 
