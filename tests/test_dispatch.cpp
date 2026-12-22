@@ -99,7 +99,7 @@ int main() {
     CHECK(arm == 0u);
 #endif
     const bobcat_isa_t best = bobcat_detected_isa();
-    CHECK(best >= BOBCAT_ISA_SCALAR && best <= BOBCAT_ISA_NEON);
+    CHECK(best >= BOBCAT_ISA_SCALAR && best <= BOBCAT_ISA_WASM_SIMD128);
     CHECK(bobcat::is_isa_supported(BOBCAT_ISA_SCALAR));
     CHECK(bobcat::is_isa_supported(best));
 
@@ -129,7 +129,7 @@ int main() {
     }
 #endif
 
-    for (int t = static_cast<int>(BOBCAT_ISA_SCALAR); t <= static_cast<int>(BOBCAT_ISA_NEON); ++t) {
+    for (int t = static_cast<int>(BOBCAT_ISA_SCALAR); t <= static_cast<int>(BOBCAT_ISA_WASM_SIMD128); ++t) {
         const auto isa = static_cast<bobcat_isa_t>(t);
         bobcat_context_t c{};
         const bobcat_status_t st = bobcat_context_init(&c, isa, 0u);

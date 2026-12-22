@@ -66,6 +66,9 @@ extern const VaraKernelTable kVaraTableNeonDotprod;
 #if defined(BOBCAT_HAS_VARA_NEON_SHA3)
 extern const VaraKernelTable kVaraTableNeonSha3;
 #endif
+#if defined(BOBCAT_HAS_VARA_WASM_SIMD128)
+extern const VaraKernelTable kVaraTableWasmSimd128;
+#endif
 
 const VaraKernelTable *resolve_vara_kernels(uint32_t active_isa) noexcept;
 

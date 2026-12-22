@@ -132,6 +132,9 @@ extern const ViterbiKernelTable kViterbiNeonV80;
 #if defined(BOBCAT_HAS_VITERBI_KERNEL_NEON_SHA3)
 extern const ViterbiKernelTable kViterbiNeonSha3;
 #endif
+#if defined(BOBCAT_HAS_VITERBI_KERNEL_WASM_SIMD128)
+extern const ViterbiKernelTable kViterbiWasmSimd128;
+#endif
 
 int64_t scalar_line_acs_entry(
     const int32_t *step_bm4,

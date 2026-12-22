@@ -107,7 +107,7 @@ consteval Cantor11BTables build_cantor11b_tables() noexcept {
     return t;
 }
 
-alignas(64) inline constexpr Cantor11BTables kCantor11B = build_cantor11b_tables();
+alignas(64) [[maybe_unused]] static constexpr Cantor11BTables kCantor11B = build_cantor11b_tables();
 
 static_assert(kCantor11B.omega[0] == 0x00u && kCantor11B.omega[1] == 0x01u);
 static_assert(kCantor11B.inv_omega[kCantor11B.omega[217]] == 217u);

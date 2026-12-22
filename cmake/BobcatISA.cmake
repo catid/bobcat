@@ -44,7 +44,10 @@ int bobcat_target_probe(void) { return 0; }
 endif()
 set(BOBCAT_IS_X86_64 FALSE)
 set(BOBCAT_IS_ARM64 FALSE)
-if(BOBCAT_PROC_LOWER MATCHES "^(x86_64|amd64)$")
+set(BOBCAT_IS_WASM32 FALSE)
+if((EMSCRIPTEN OR BOBCAT_PROC_LOWER MATCHES "^wasm") AND CMAKE_SIZEOF_VOID_P EQUAL 4)
+    set(BOBCAT_IS_WASM32 TRUE)
+elseif(BOBCAT_PROC_LOWER MATCHES "^(x86_64|amd64)$")
     set(BOBCAT_IS_X86_64 TRUE)
 elseif(BOBCAT_PROC_LOWER MATCHES "^(aarch64|arm64|arm64e)$")
     set(BOBCAT_IS_ARM64 TRUE)
@@ -58,6 +61,17 @@ elseif(BOBCAT_PROC_LOWER MATCHES "^(aarch64|arm64|arm64e)$")
     set(BOBCAT_NEON_PMULL_FLAGS ${BOBCAT_ARM64_FLAGS} -march=armv8-a+simd+crypto)
     set(BOBCAT_NEON_DOTPROD_FLAGS ${BOBCAT_ARM64_FLAGS} -march=armv8-a+simd+crypto+dotprod)
     set(BOBCAT_NEON_SHA3_FLAGS ${BOBCAT_ARM64_FLAGS} -march=armv8-a+simd+crypto+dotprod+sha3)
+endif()
+
+option(BOBCAT_WASM_SIMD128 "Build WebAssembly SIMD128 kernel TUs on wasm32" ON)
+option(BOBCAT_WASM_RELAXED_SIMD "Enable opt-in WebAssembly Relaxed SIMD on SIMD128 kernel TUs" OFF)
+set(BOBCAT_USE_WASM_SIMD128 FALSE)
+if(BOBCAT_IS_WASM32)
+    string(TOUPPER "${CMAKE_BUILD_TYPE}" _bobcat_cfg_upper)
+    set(_bobcat_active_cxx_flags "${CMAKE_CXX_FLAGS} ${CMAKE_CXX_FLAGS_${_bobcat_cfg_upper}}")
+    if(BOBCAT_WASM_SIMD128 AND NOT _bobcat_active_cxx_flags MATCHES "(^| )-mno-simd128( |$)")
+        set(BOBCAT_USE_WASM_SIMD128 TRUE)
+    endif()
 endif()
 
 set(BOBCAT_IS_CLANG_CL FALSE)
@@ -132,6 +146,20 @@ elseif(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
             -march=armv8-a+nosimd+nocrypto
             -mgeneral-regs-only
         )
+    elseif(BOBCAT_IS_WASM32)
+        list(APPEND BOBCAT_COMMON_CXX_FLAGS
+            -DBOBCAT_HAS_WASM32=1
+            -Wno-unused-command-line-argument
+        )
+        list(APPEND BOBCAT_BASELINE_ISA_FLAGS
+            -mno-simd128
+            -mno-relaxed-simd
+        )
+        if(BOBCAT_WASM_RELAXED_SIMD)
+            set(BOBCAT_WASM_SIMD_FLAGS -msimd128 -mrelaxed-simd -DBOBCAT_HAS_WASM_RELAXED_SIMD=1)
+        else()
+            set(BOBCAT_WASM_SIMD_FLAGS -msimd128 -mno-relaxed-simd)
+        endif()
     endif()
 elseif(MSVC)
     message(FATAL_ERROR
@@ -163,4 +191,10 @@ macro(bobcat_add_simd_tu _name _src_rel _def_name)
     list(APPEND BOBCAT_DISPATCH_DEFS "${_def_name}=1")
     string(JOIN "|" _bobcat_simd_spec "${_name}" "${_src_rel}" ${_bobcat_tu_flags})
     list(APPEND BOBCAT_SIMD_TU_SPECS "${_bobcat_simd_spec}")
+endmacro()
+
+macro(bobcat_add_wasm_tu _name _stem _def_name)
+    set(_bobcat_wasm_src "${CMAKE_CURRENT_BINARY_DIR}/${_stem}.cpp")
+    configure_file("${CMAKE_CURRENT_SOURCE_DIR}/${_stem}.inl" "${_bobcat_wasm_src}" COPYONLY)
+    bobcat_add_simd_tu(${_name} "${_bobcat_wasm_src}" ${_def_name} ${BOBCAT_WASM_SIMD_FLAGS})
 endmacro()

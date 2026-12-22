@@ -49,6 +49,10 @@ const ViterbiKernelTable *resolve_viterbi_kernels(uint32_t active_isa) noexcept 
         case static_cast<uint32_t>(BOBCAT_ISA_NEON):
             return &kViterbiNeonV80;
 #endif
+#if defined(BOBCAT_HAS_VITERBI_KERNEL_WASM_SIMD128)
+        case static_cast<uint32_t>(BOBCAT_ISA_WASM_SIMD128):
+            return &kViterbiWasmSimd128;
+#endif
         default:
             return nullptr;
     }

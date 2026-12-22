@@ -620,7 +620,7 @@ int main() {
     }
 
     size_t tiers_tested = 0u;
-    for (int t = static_cast<int>(BOBCAT_ISA_AUTO); t <= static_cast<int>(BOBCAT_ISA_NEON); ++t) {
+    for (int t = static_cast<int>(BOBCAT_ISA_AUTO); t <= static_cast<int>(BOBCAT_ISA_WASM_SIMD128); ++t) {
         const auto isa = static_cast<bobcat_isa_t>(t);
         if (isa != BOBCAT_ISA_AUTO && !bobcat::is_isa_supported(isa)) {
             continue;

@@ -213,9 +213,18 @@ ARM_SIMD_FP_REG_RE = re.compile(
     r"(?<![0-9a-zA-Z_.#<])[vqdsbh](?:[0-9]|[12][0-9]|3[01])(?:\.(?:16b|8b|8h|4h|4s|2s|2d|1d|1q|[bhsd]))?(?![0-9a-zA-Z_])"
 )
 
-# WASM SIMD128 vector opcodes
+# WASM SIMD128 integer vector opcodes & forbidden WASM floating-point opcodes
 WASM_SIMD128_OP_RE = re.compile(
-    r"^(?:v128\.|i8x16\.|i16x8\.|i32x4\.|i64x2\.|f32x4\.|f64x2\.)[a-z0-9_]+$"
+    r"^(?:v128\.|i8x16\.|i16x8\.|i32x4\.|i64x2\.|u8x16\.|u16x8\.|u32x4\.|u64x2\.|f32x4\.|f64x2\.)[a-z0-9_]+$"
+)
+# Note: WebAssembly Core 1.0 opcode 0x1B is untyped polymorphic `select`, which llvm-objdump-20
+# disassembles via its tablegen alias `f32.select` even for pure i32/i64 code.
+FORBIDDEN_WASM_FLOAT_OP_RE = re.compile(
+    r"^(?!f32\.select$)(?:f32\.|f64\.|f32x4\.|f64x2\.)[a-z0-9_]+$"
+    r"|^(?:i32|i64|u32|u64|i32x4|u32x4)\.(?:trunc|convert|demote|promote|reinterpret)[a-z0-9_]*f(?:32|64)[a-z0-9_]*$"
+)
+WASM_RELAXED_SIMD_OP_RE = re.compile(
+    r"^(?:v128\.|i8x16\.|i16x8\.|i32x4\.|i64x2\.|u8x16\.|u16x8\.|u32x4\.|u64x2\.)relaxed_[a-z0-9_]+$"
 )
 
 ZMM_MOVE_MNEM_RE = re.compile(r"^vmov(?:dqa(?:32|64)|dqu(?:8|16|32|64)|ap[sd]|up[sd]|ntdq[a]?)\b")
@@ -315,7 +324,7 @@ def pick_tool(*names: str) -> str:
 
 def classify_tu_tier(tu_name: str) -> str:
     low = tu_name.lower()
-    if "wasm_simd128" in low or "wasm" in low:
+    if "wasm_simd128" in low:
         return "WASM_SIMD128"
     if "neon_sha3" in low:
         return "NEON_SHA3"
@@ -913,27 +922,197 @@ def parse_wasm_disassembly(text: str) -> Tuple[List[str], int]:
     """Parse llvm-objdump -d output for wasm32 objects; return (all_opcodes, simd128_count)."""
     ops: List[str] = []
     simd_count = 0
-    wasm_insn_re = re.compile(r"^\s*[0-9a-fA-F]+:\s+[0-9a-fA-F]{2}(?:\s+[0-9a-fA-F]{2})*\s+([a-z][a-z0-9_.]*)")
+    wasm_insn_re = re.compile(r"^\s*[0-9a-fA-F]+:\s+([0-9a-fA-F]{2}(?:\s+[0-9a-fA-F]{2})*)\s+(<unknown>|[a-z][a-z0-9_.]*)")
     for raw in text.splitlines():
         m = wasm_insn_re.match(raw)
         if not m:
             continue
-        op = m.group(1).lower()
+        hex_b = " ".join(m.group(1).lower().split())
+        op = m.group(2).lower()
+        # W3C Relaxed-SIMD i8x16.relaxed_swizzle is 0xFD uLEB128(0x100) == 'fd 80 02'
+        # (llvm-objdump prints <unknown> after --strip-all strips target_features).
+        if op == "<unknown>" and hex_b == "fd 80 02":
+            op = "i8x16.relaxed_swizzle"
         ops.append(op)
         if WASM_SIMD128_OP_RE.match(op):
             simd_count += 1
     return ops, simd_count
 
 
-def check_wasm_simd128_disassembly_rules(label: str, text: str, require_simd_ops: bool = True) -> List[str]:
+def _wasm_read_uleb(buf: bytes, pos: int) -> Tuple[int, int]:
+    val = 0
+    shift = 0
+    n = len(buf)
+    while True:
+        if pos >= n:
+            raise ValueError("truncated LEB128 in WebAssembly binary")
+        b = buf[pos]
+        pos += 1
+        val |= (b & 0x7F) << shift
+        if (b & 0x80) == 0:
+            return val, pos
+        shift += 7
+        if shift > 35:
+            raise ValueError("overlong LEB128 in WebAssembly binary")
+
+
+def parse_wasm_binary_metadata(wasm_bytes: bytes) -> Dict[str, Any]:
+    """Parse WASM binary sections: imports, exports, has_start, comdats, init_funcs, bad_segments."""
+    if len(wasm_bytes) < 8 or wasm_bytes[:8] != b"\x00asm\x01\x00\x00\x00":
+        raise ValueError("invalid WebAssembly binary header (expected \\0asm v1)")
+    pos = 8
+    n = len(wasm_bytes)
+    imports: List[Tuple[str, str, int]] = []
+    exports: List[Tuple[str, int]] = []
+    has_start = False
+    comdats: List[str] = []
+    init_funcs: List[int] = []
+    bad_segments: List[str] = []
+    memories: List[Tuple[int, int, Optional[int]]] = []
+
+    while pos < n:
+        sec_id = wasm_bytes[pos]
+        pos += 1
+        sec_len, pos = _wasm_read_uleb(wasm_bytes, pos)
+        sec_end = pos + sec_len
+        if sec_end > n:
+            raise ValueError("truncated WebAssembly section")
+        p = pos
+        if sec_id == 0:
+            name_len, p = _wasm_read_uleb(wasm_bytes, p)
+            sec_name = wasm_bytes[p : p + name_len].decode("utf-8", errors="replace")
+            p += name_len
+            if sec_name == "linking" and p < sec_end:
+                _ver, p = _wasm_read_uleb(wasm_bytes, p)
+                while p < sec_end:
+                    sub_ty = wasm_bytes[p]
+                    p += 1
+                    sub_len, p = _wasm_read_uleb(wasm_bytes, p)
+                    sub_end = p + sub_len
+                    if sub_end > sec_end:
+                        raise ValueError("truncated WASM linking subsection")
+                    sp = p
+                    if sub_ty == 5:  # WASM_SEGMENT_INFO
+                        cnt, sp = _wasm_read_uleb(wasm_bytes, sp)
+                        for _ in range(cnt):
+                            slen, sp = _wasm_read_uleb(wasm_bytes, sp)
+                            sname = wasm_bytes[sp : sp + slen].decode("utf-8", errors="replace")
+                            sp += slen
+                            _align, sp = _wasm_read_uleb(wasm_bytes, sp)
+                            _flags, sp = _wasm_read_uleb(wasm_bytes, sp)
+                            if any(sname.startswith(pref) for pref in (".init_array", ".preinit_array", ".ctors")):
+                                bad_segments.append(sname)
+                    elif sub_ty == 6:  # WASM_INIT_FUNCS
+                        cnt, sp = _wasm_read_uleb(wasm_bytes, sp)
+                        if cnt == 0:
+                            init_funcs.append(-1)
+                        for _ in range(cnt):
+                            _prio, sp = _wasm_read_uleb(wasm_bytes, sp)
+                            sym_idx, sp = _wasm_read_uleb(wasm_bytes, sp)
+                            init_funcs.append(sym_idx)
+                    elif sub_ty == 7:  # WASM_COMDAT_INFO
+                        cnt, sp = _wasm_read_uleb(wasm_bytes, sp)
+                        if cnt == 0:
+                            comdats.append("<empty-WASM_COMDAT_INFO-subsection-7>")
+                        for _ in range(cnt):
+                            clen, sp = _wasm_read_uleb(wasm_bytes, sp)
+                            cname = wasm_bytes[sp : sp + clen].decode("utf-8", errors="replace")
+                            sp += clen
+                            _flags, sp = _wasm_read_uleb(wasm_bytes, sp)
+                            scnt, sp = _wasm_read_uleb(wasm_bytes, sp)
+                            for _ in range(scnt):
+                                if sp >= sub_end:
+                                    raise ValueError("truncated WASM COMDAT sym")
+                                sp += 1
+                                _idx, sp = _wasm_read_uleb(wasm_bytes, sp)
+                            comdats.append(cname or "<unnamed-wasm-comdat>")
+                    p = sub_end
+        elif sec_id == 2:  # Import section
+            cnt, p = _wasm_read_uleb(wasm_bytes, p)
+            for _ in range(cnt):
+                mlen, p = _wasm_read_uleb(wasm_bytes, p)
+                mod_name = wasm_bytes[p : p + mlen].decode("utf-8", errors="replace")
+                p += mlen
+                flen, p = _wasm_read_uleb(wasm_bytes, p)
+                fld_name = wasm_bytes[p : p + flen].decode("utf-8", errors="replace")
+                p += flen
+                kind = wasm_bytes[p]
+                p += 1
+                if kind == 0:
+                    _, p = _wasm_read_uleb(wasm_bytes, p)
+                elif kind == 1:
+                    p += 1
+                    lim_flags, p = _wasm_read_uleb(wasm_bytes, p)
+                    _, p = _wasm_read_uleb(wasm_bytes, p)
+                    if lim_flags & 1:
+                        _, p = _wasm_read_uleb(wasm_bytes, p)
+                elif kind == 2:
+                    lim_flags, p = _wasm_read_uleb(wasm_bytes, p)
+                    _, p = _wasm_read_uleb(wasm_bytes, p)
+                    if lim_flags & 1:
+                        _, p = _wasm_read_uleb(wasm_bytes, p)
+                elif kind == 3:
+                    p += 2
+                imports.append((mod_name, fld_name, kind))
+        elif sec_id == 5:  # Memory section
+            cnt, p = _wasm_read_uleb(wasm_bytes, p)
+            for _ in range(cnt):
+                lim_flags, p = _wasm_read_uleb(wasm_bytes, p)
+                mem_init, p = _wasm_read_uleb(wasm_bytes, p)
+                mem_max: Optional[int] = None
+                if lim_flags & 1:
+                    mem_max, p = _wasm_read_uleb(wasm_bytes, p)
+                memories.append((lim_flags, mem_init, mem_max))
+        elif sec_id == 7:  # Export section
+            cnt, p = _wasm_read_uleb(wasm_bytes, p)
+            for _ in range(cnt):
+                elen, p = _wasm_read_uleb(wasm_bytes, p)
+                ename = wasm_bytes[p : p + elen].decode("utf-8", errors="replace")
+                p += elen
+                ekind = wasm_bytes[p]
+                p += 1
+                _, p = _wasm_read_uleb(wasm_bytes, p)
+                exports.append((ename, ekind))
+        elif sec_id == 8:  # Start section
+            has_start = True
+        pos = sec_end
+    return {
+        "imports": imports,
+        "exports": exports,
+        "has_start": has_start,
+        "comdats": comdats,
+        "init_funcs": init_funcs,
+        "bad_segments": bad_segments,
+        "memories": memories,
+    }
+
+
+def check_wasm_simd128_disassembly_rules(label: str, text: str, require_simd_ops: bool = True, allow_relaxed_simd: bool = False) -> List[str]:
     ops, simd_count = parse_wasm_disassembly(text)
     if not ops:
         return [f"{label}: WASM disassembly produced 0 instructions"]
+    errors: List[str] = []
+    bad_unknown = [op for op in ops if op == "<unknown>"]
+    if bad_unknown:
+        errors.append(f"{label}: WASM disassembly contains {len(bad_unknown)} undecoded <unknown> opcode(s)")
+    bad_floats = [op for op in ops if FORBIDDEN_WASM_FLOAT_OP_RE.match(op)]
+    if bad_floats:
+        errors.append(
+            f"{label}: WASM binary contains {len(bad_floats)} forbidden floating-point instruction(s) "
+            f"(first: {bad_floats[0]!r})"
+        )
+    if not allow_relaxed_simd:
+        bad_relaxed = [op for op in ops if WASM_RELAXED_SIMD_OP_RE.match(op)]
+        if bad_relaxed:
+            errors.append(
+                f"{label}: WASM binary contains {len(bad_relaxed)} opt-in Relaxed-SIMD instruction(s) "
+                f"without --allow-wasm-relaxed-simd / -mrelaxed-simd (first: {bad_relaxed[0]!r})"
+            )
     if require_simd_ops and simd_count == 0:
-        return [f"{label}: WASM SIMD128 object contains 0 v128/i*x* SIMD instructions"]
+        errors.append(f"{label}: WASM SIMD128 binary contains 0 v128/i*x* SIMD instructions")
     if not require_simd_ops and simd_count > 0:
-        return [f"{label}: baseline non-SIMD WASM object contains {simd_count} forbidden v128/i*x* SIMD instruction(s)"]
-    return []
+        errors.append(f"{label}: baseline non-SIMD WASM binary contains {simd_count} forbidden v128/i*x* SIMD instruction(s)")
+    return errors
 
 
 # ============================================================================
@@ -968,6 +1147,19 @@ def audit_obj_hygiene(obj_path: Path, use_llvm: bool = False) -> List[str]:
                 if len(parts) >= 8 and parts[3] == "FUNC" and parts[4] in ("WEAK", "UNIQUE") and parts[6] != "UND":
                     errors.append(f"{obj_path}: forbidden weak/unique FUNC symbol: '{line.strip()}'")
                     break
+    elif raw_magic == b"\x00asm":
+        try:
+            wmeta = parse_wasm_binary_metadata(obj_path.read_bytes())
+        except ValueError as exc:
+            errors.append(f"{obj_path}: invalid WebAssembly binary metadata: {exc}")
+        else:
+            if wmeta["comdats"]:
+                errors.append(f"{obj_path}: forbidden WASM COMDAT group(s): {wmeta['comdats'][:4]}")
+            if wmeta["init_funcs"] or wmeta["bad_segments"] or wmeta["has_start"]:
+                errors.append(
+                    f"{obj_path}: forbidden WASM static constructor "
+                    f"(init_funcs={wmeta['init_funcs']}, segments={wmeta['bad_segments']}, start={wmeta['has_start']})"
+                )
 
     undef = subprocess.run([nm_bin, "-u", str(obj_path)], check=True, capture_output=True, text=True)
     for line in undef.stdout.splitlines():
@@ -1086,11 +1278,69 @@ def audit_wasm_obj(
     *,
     max_stack_bytes: int = 12288,
     require_su: bool = True,
+    allow_relaxed_simd: bool = False,
 ) -> List[str]:
     errors: List[str] = []
     if not obj_path.exists():
         return [f"Missing WASM object {obj_path}"]
-    raw_magic = obj_path.read_bytes()[:4]
+    raw_bytes = obj_path.read_bytes()
+    if raw_bytes[:8] == b"!<arch>\n":
+        pos = 8
+        n = len(raw_bytes)
+        ext_names = b""
+        extracted: List[Tuple[str, bytes]] = []
+        while pos + 60 <= n:
+            hdr = raw_bytes[pos : pos + 60]
+            pos += 60
+            name_field = hdr[:16].decode("latin1")
+            sz = int(hdr[48:58].decode("latin1").strip() or "0")
+            body = raw_bytes[pos : pos + sz]
+            pos += sz + (sz & 1)
+            s_name = name_field.strip()
+            if s_name in ("/", "/SYM64/"):
+                continue
+            if s_name == "//":
+                ext_names = body
+                continue
+            if s_name.startswith("#1/"):
+                nlen = int(s_name[3:])
+                mname = body[:nlen].rstrip(b"\x00").decode("utf-8", errors="replace")
+                body = body[nlen:]
+            elif s_name.startswith("/") and s_name[1:].isdigit():
+                off = int(s_name[1:])
+                end = ext_names.find(b"/\n", off)
+                if end == -1:
+                    end = ext_names.find(b"\n", off)
+                raw_n = ext_names[off : (end if end != -1 else len(ext_names))]
+                mname = raw_n.rstrip(b"/\x00 ").decode("utf-8", errors="replace")
+            else:
+                mname = s_name.rstrip("/")
+            base_m = Path(mname).name
+            if base_m.endswith((".o", ".obj")):
+                extracted.append((base_m, body))
+        if not extracted:
+            return [f"{obj_path}: WASM archive contains 0 .o/.obj members"]
+        with tempfile.TemporaryDirectory() as td:
+            saw_simd_tu = False
+            for idx_m, (base_m, body_m) in enumerate(extracted):
+                mem_path = Path(td) / f"{idx_m:03d}_{base_m}"
+                mem_path.write_bytes(body_m)
+                mem_is_simd = require_simd_ops and (classify_tu_tier(base_m) == "WASM_SIMD128")
+                if mem_is_simd:
+                    saw_simd_tu = True
+                errors.extend(
+                    audit_wasm_obj(
+                        mem_path,
+                        require_simd_ops=mem_is_simd,
+                        max_stack_bytes=max_stack_bytes,
+                        require_su=False,
+                        allow_relaxed_simd=allow_relaxed_simd and mem_is_simd,
+                    )
+                )
+            if require_simd_ops and not saw_simd_tu:
+                errors.append(f"{obj_path}: expected >= 1 WASM_SIMD128 member in archive, found 0")
+        return errors
+    raw_magic = raw_bytes[:4]
     if raw_magic != b"\x00asm":
         return [f"{obj_path}: expected WebAssembly magic \\0asm, got {raw_magic!r}"]
     objdump_bin = pick_tool("llvm-objdump-20", "llvm-objdump")
@@ -1099,9 +1349,65 @@ def audit_wasm_obj(
         return [f"{obj_path}: expected wasm object format from {objdump_bin} -h"]
     errors.extend(audit_su_for_obj(obj_path, max_stack_bytes=max_stack_bytes, require_su=require_su))
     errors.extend(audit_obj_hygiene(obj_path, use_llvm=True))
-    res = subprocess.run([objdump_bin, "-d", str(obj_path)], check=True, capture_output=True, text=True)
-    errors.extend(check_wasm_simd128_disassembly_rules(str(obj_path), res.stdout, require_simd_ops=require_simd_ops))
+    res = subprocess.run([objdump_bin, "--mattr=+simd128,+relaxed-simd", "-d", str(obj_path)], check=True, capture_output=True, text=True)
+    errors.extend(check_wasm_simd128_disassembly_rules(str(obj_path), res.stdout, require_simd_ops=require_simd_ops, allow_relaxed_simd=allow_relaxed_simd))
     return errors
+
+
+def check_wasm_reactor_metadata(
+    label: str,
+    meta: Dict[str, Any],
+    expected_c_exports: FrozenSet[str] = FROZEN_BOBCAT_1_0_EXPORTS,
+) -> List[str]:
+    errors: List[str] = []
+    if meta["imports"]:
+        errors.append(
+            f"{label}: expected 0 WASM imports (freestanding reactor), found {len(meta['imports'])}: {meta['imports'][:5]}"
+        )
+    if meta["has_start"] or meta["init_funcs"] or meta["bad_segments"]:
+        errors.append(f"{label}: forbidden WASM start/init constructor metadata")
+    if meta["comdats"]:
+        errors.append(f"{label}: forbidden WASM COMDAT groups: {meta['comdats'][:4]}")
+    exports_list: List[Tuple[str, int]] = meta["exports"]
+    func_exports = {name for name, kind in exports_list if kind == 0}
+    mem_exports = {name for name, kind in exports_list if kind == 2}
+    if mem_exports != {"memory"}:
+        errors.append(f"{label}: expected single memory export 'memory', got {sorted(mem_exports)}")
+    memories_list = meta.get("memories", [])
+    if memories_list:
+        if len(memories_list) != 1:
+            errors.append(f"{label}: expected 1 WASM linear memory definition, found {len(memories_list)}")
+        for m_idx, (m_flags, _m_init, _m_max) in enumerate(memories_list):
+            if m_flags & 0x02:
+                errors.append(f"{label}: memory[{m_idx}] has forbidden shared flag (0x{m_flags:x}); SharedArrayBuffer must not be required")
+            if m_flags & 0x04:
+                errors.append(f"{label}: memory[{m_idx}] has forbidden memory64 flag (0x{m_flags:x}); expected wasm32")
+    required_funcs = set(expected_c_exports) | {"malloc", "free"}
+    allowed_optional_funcs = {"_initialize"}
+    missing_funcs = sorted(required_funcs - func_exports)
+    unexpected_funcs = sorted(func_exports - (required_funcs | allowed_optional_funcs))
+    if missing_funcs:
+        errors.append(f"{label}: missing required WASM exports: {missing_funcs}")
+    if unexpected_funcs:
+        errors.append(f"{label}: unexpected leaked WASM exports: {unexpected_funcs}")
+    return errors
+
+
+def audit_wasm_module(wasm_path: Path, expect_simd128: bool = True, allow_relaxed_simd: bool = False) -> Tuple[int, int, List[str]]:
+    label = str(wasm_path)
+    if not wasm_path.is_file():
+        return 0, 0, [f"Missing WASM module {wasm_path}"]
+    raw = wasm_path.read_bytes()
+    try:
+        meta = parse_wasm_binary_metadata(raw)
+    except ValueError as exc:
+        return 0, 0, [f"{label}: {exc}"]
+    errors = check_wasm_reactor_metadata(label, meta, FROZEN_BOBCAT_1_0_EXPORTS)
+    objdump_bin = pick_tool("llvm-objdump-20", "llvm-objdump")
+    res = subprocess.run([objdump_bin, "--mattr=+simd128,+relaxed-simd", "-d", str(wasm_path)], check=True, capture_output=True, text=True)
+    ops, simd_cnt = parse_wasm_disassembly(res.stdout)
+    errors.extend(check_wasm_simd128_disassembly_rules(label, res.stdout, require_simd_ops=expect_simd128, allow_relaxed_simd=allow_relaxed_simd and expect_simd128))
+    return len(ops), simd_cnt, errors
 
 
 def audit_compile_commands(
@@ -1126,15 +1432,19 @@ def audit_compile_commands(
             entry_dir = entry_obj.get("directory")
             base_dir = Path(str(entry_dir)) if entry_dir else build_dir
             fp = base_dir / fp
-        try:
-            rel_parts = fp.resolve().relative_to(repo_root_hint).parts
-            return (
-                len(rel_parts) >= 2
-                and rel_parts[0] == "src"
-                and rel_parts[-1].endswith((".c", ".cpp", ".cc", ".cxx"))
-            )
-        except Exception:
-            return False
+        fp_res = fp.resolve()
+        for cand_root in (repo_root_hint, build_dir.resolve()):
+            try:
+                rel_parts = fp_res.relative_to(cand_root).parts
+                if (
+                    len(rel_parts) >= 2
+                    and rel_parts[0] == "src"
+                    and rel_parts[-1].endswith((".c", ".cpp", ".cc", ".cxx"))
+                ):
+                    return True
+            except Exception:
+                pass
+        return False
 
     lib_entries = [
         e for e in entries
@@ -1206,7 +1516,7 @@ def audit_compile_commands(
                 if t.startswith((
                     "-mavx", "-msse3", "-mssse3", "-msse4", "-mgfni", "-mfma", "-mf16c",
                     "-mpclmul", "-mvpclmul", "-maes", "-mvaes", "-mpopcnt", "-mbmi", "-mlzcnt", "-madx",
-                    "-msimd128",
+                    "-msimd128", "-mrelaxed-simd",
                 ))
                 or (
                     t.startswith("-march=")
@@ -1238,11 +1548,14 @@ def audit_compile_commands(
 def audit_hooks_off_symbols(artifacts: Iterable[Path]) -> Tuple[int, List[str]]:
     errors: List[str] = []
     checked = 0
-    nm_bin = pick_tool("nm", "llvm-nm-20", "llvm-nm")
+    nm_elf = pick_tool("nm", "llvm-nm-20", "llvm-nm")
+    nm_llvm = pick_tool("llvm-nm-20", "llvm-nm", "nm")
     for art in artifacts:
         if not art.is_file():
             continue
         checked += 1
+        head = art.read_bytes()[:4096]
+        nm_bin = nm_llvm if b"\x00asm" in head else nm_elf
         out = subprocess.run([nm_bin, "-C", str(art)], check=True, capture_output=True, text=True).stdout
         if art.suffix == ".so" or ".so." in art.name:
             out += "\n" + subprocess.run([nm_bin, "-D", "-C", str(art)], check=True, capture_output=True, text=True).stdout
@@ -1608,6 +1921,7 @@ def audit_objects(
                     require_simd_ops=(tier == "WASM_SIMD128"),
                     max_stack_bytes=max_stack_bytes,
                     require_su=False,  # already checked above
+                    allow_relaxed_simd=(tier == "WASM_SIMD128" and "-mrelaxed-simd" in flags),
                 )
             )
             continue
@@ -2206,6 +2520,46 @@ def run_selftest() -> None:
            "no_simd_wasm not caught for SIMD128 TU")
     expect(not check_wasm_simd128_disassembly_rules("good_wasm_base", no_simd_wasm, require_simd_ops=False),
            "baseline non-SIMD WASM falsely rejected pure scalar i64.xor")
+    untyped_select_wasm = "00000001 <f>:\n   2: 20 00 \tlocal.get\t0\n   4: 1b \tf32.select\n   5: 0b \tend\n"
+    expect(not check_wasm_simd128_disassembly_rules("untyped_select_wasm", untyped_select_wasm, require_simd_ops=False),
+           "WASM untyped 0x1B select falsely rejected as float")
+    for bad_fop in ("92 \tf32.add", "a2 \tf64.mul", "fd e4 01 \tf32x4.add", "a8 \ti32.trunc_f32_s", "fd f8 01 \ti32x4.trunc_sat_f32x4_s"):
+        bad_float_wasm = f"00000001 <f>:\n   2: fd 51 \tv128.xor\n   4: {bad_fop}\n   8: 0b \tend\n"
+        expect(bool(check_wasm_simd128_disassembly_rules("bad_float_wasm", bad_float_wasm, require_simd_ops=True)),
+               f"WASM float leak not caught: {bad_fop}")
+    wasm_comdat_payload = b"\x07linking\x02\x07\x01\x00"
+    wasm_comdat_bin = b"\x00asm\x01\x00\x00\x00\x00" + bytes([len(wasm_comdat_payload)]) + wasm_comdat_payload
+    expect(bool(parse_wasm_binary_metadata(wasm_comdat_bin)["comdats"]), "WASM parser missed WASM_COMDAT_INFO subsection 7")
+    wasm_ctor_payload = b"\x07linking\x02\x06\x03\x01\x41\x00"
+    wasm_ctor_bin = b"\x00asm\x01\x00\x00\x00\x00" + bytes([len(wasm_ctor_payload)]) + wasm_ctor_payload
+    expect(bool(parse_wasm_binary_metadata(wasm_ctor_bin)["init_funcs"]), "WASM parser missed WASM_INIT_FUNCS subsection 6")
+    good_reactor_meta = {
+        "imports": [],
+        "exports": [("memory", 2), ("malloc", 0), ("free", 0), ("_initialize", 0)] + [(s, 0) for s in sorted(FROZEN_BOBCAT_1_0_EXPORTS)],
+        "has_start": False,
+        "comdats": [],
+        "init_funcs": [],
+        "bad_segments": [],
+    }
+    expect(not check_wasm_reactor_metadata("good.wasm", good_reactor_meta), "good WASM reactor falsely rejected")
+    expect(bool(check_wasm_reactor_metadata("imp.wasm", {**good_reactor_meta, "imports": [("wasi_snapshot_preview1", "fd_write", 0)]})),
+           "WASM import leak not rejected")
+    expect(bool(check_wasm_reactor_metadata("miss.wasm", {**good_reactor_meta, "exports": good_reactor_meta["exports"][:-1]})),
+           "WASM missing ABI export not rejected")
+    expect(bool(check_wasm_reactor_metadata("extra.wasm", {**good_reactor_meta, "exports": good_reactor_meta["exports"] + [("rogue_fn", 0)]})),
+           "WASM leaked extra export not rejected")
+    expect(bool(check_wasm_reactor_metadata("shared_mem.wasm", {**good_reactor_meta, "memories": [(3, 2, 16)]})),
+           "WASM shared memory flag (SharedArrayBuffer) not rejected")
+    expect(bool(check_wasm_reactor_metadata("mem64.wasm", {**good_reactor_meta, "memories": [(4, 2, None)]})),
+           "WASM memory64 flag not rejected")
+    relaxed_wasm = "00000001 <f>:\n   2: fd 00 01 \ti8x16.relaxed_swizzle\n   8: 0b \tend\n"
+    expect(bool(check_wasm_simd128_disassembly_rules("relaxed_off", relaxed_wasm, require_simd_ops=True, allow_relaxed_simd=False)),
+           "WASM relaxed_swizzle not rejected when allow_relaxed_simd=False")
+    expect(not check_wasm_simd128_disassembly_rules("relaxed_on", relaxed_wasm, require_simd_ops=True, allow_relaxed_simd=True),
+           "WASM relaxed_swizzle falsely rejected when allow_relaxed_simd=True")
+    unk_wasm = "00000001 <f>:\n   2: fd 99 02 \t<unknown>\n   8: 0b \tend\n"
+    expect(bool(check_wasm_simd128_disassembly_rules("unk_wasm", unk_wasm, require_simd_ops=False, allow_relaxed_simd=True)),
+           "WASM <unknown> opcode not rejected")
 
     # 5. Stack-usage (.su) parser fixtures (fail-closed on empty/missing/dynamic,unbounded)
     expect(not parse_su_text("ok.su", "src/a.cpp:10:1:void f()\t4096\tstatic\n", 12288), "4096 B .su falsely rejected")
@@ -2405,8 +2759,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     ap.add_argument("--arm64-pmull-obj", action="append", default=[], type=Path, help="Runtime-gated ARM64 +crypto PMULL/AES .o to audit.")
     ap.add_argument("--arm64-dotprod-obj", action="append", default=[], type=Path, help="Runtime-gated ARM64 +crypto+dotprod .o to audit.")
     ap.add_argument("--arm64-sha3-obj", action="append", default=[], type=Path, help="Runtime-gated ARM64 +crypto+dotprod+sha3 .o to audit.")
-    ap.add_argument("--wasm-obj", action="append", default=[], type=Path, help="Cross-compiled wasm32 SIMD128 .o to audit.")
-    ap.add_argument("--wasm-baseline-obj", action="append", default=[], type=Path, help="Cross-compiled baseline non-SIMD wasm32 .o to audit.")
+    ap.add_argument("--wasm-obj", action="append", default=[], type=Path, help="Cross-compiled wasm32 SIMD128 .o/.a to audit.")
+    ap.add_argument("--wasm-baseline-obj", action="append", default=[], type=Path, help="Cross-compiled baseline non-SIMD wasm32 .o/.a to audit.")
+    ap.add_argument("--wasm-module", action="append", default=[], type=Path, help="Linked freestanding wasm32 SIMD128 reactor .wasm module to audit.")
+    ap.add_argument("--wasm-scalar-module", action="append", default=[], type=Path, help="Linked freestanding wasm32 scalar reactor .wasm module to audit.")
+    ap.add_argument("--allow-wasm-relaxed-simd", action="store_true", help="Allow opt-in WebAssembly Relaxed-SIMD opcodes in SIMD128 binaries.")
     ap.add_argument("--max-stack-bytes", default=12288, type=int, help="Maximum allowed .su stack frame bytes (default 12288).")
     ap.add_argument(
         "--allow-o0-debug",
@@ -2434,6 +2791,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         and not args.arm64_sha3_obj
         and not args.wasm_obj
         and not args.wasm_baseline_obj
+        and not args.wasm_module
+        and not args.wasm_scalar_module
         and args.shared_lib is None
     ):
         ap.error("must specify --build-dir (or positional build_dir), --shared-lib, --arm64-obj, --arm64-pmull-obj, and/or --wasm-obj")
@@ -2593,7 +2952,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 wasm_obj,
                 require_simd_ops=True,
                 max_stack_bytes=args.max_stack_bytes,
-                require_su=True,
+                require_su=(wasm_obj.read_bytes()[:8] != b"!<arch>\n") if wasm_obj.is_file() else True,
+                allow_relaxed_simd=args.allow_wasm_relaxed_simd,
             )
         )
     for wasm_base in args.wasm_baseline_obj:
@@ -2603,9 +2963,20 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 wasm_base,
                 require_simd_ops=False,
                 max_stack_bytes=args.max_stack_bytes,
-                require_su=True,
+                require_su=(wasm_base.read_bytes()[:8] != b"!<arch>\n") if wasm_base.is_file() else True,
             )
         )
+    wasm_mod_summaries: List[str] = []
+    for wm in args.wasm_module:
+        tot_i, simd_i, wm_errs = audit_wasm_module(wm, expect_simd128=True, allow_relaxed_simd=args.allow_wasm_relaxed_simd)
+        errs.extend(wm_errs)
+        if not wm_errs:
+            wasm_mod_summaries.append(f"{wm.name} (0 imports, 60/60 BOBCAT_1.0+malloc/free, {simd_i}/{tot_i} v128 insns, 0 float)")
+    for wsm in args.wasm_scalar_module:
+        tot_i, simd_i, wm_errs = audit_wasm_module(wsm, expect_simd128=False)
+        errs.extend(wm_errs)
+        if not wm_errs:
+            wasm_mod_summaries.append(f"{wsm.name} (0 imports, 60/60 BOBCAT_1.0+malloc/free, {simd_i}/{tot_i} v128 insns, 0 float)")
 
     if args.require_shared and not verified_shared:
         errs.append("--require-shared specified, but no shared library was audited")
@@ -2627,6 +2998,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         parts.append(f"shared-lib ABI verified ({n_exports}/{len(FROZEN_BOBCAT_1_0_EXPORTS)} {abi} exports)")
     if verified_linked > 0:
         parts.append(f"linked per-symbol ISA verified ({verified_linked} binary/binaries)")
+    if wasm_mod_summaries:
+        parts.append("WASM reactor modules verified: " + ", ".join(wasm_mod_summaries))
 
     print("PASS: " + "; ".join(parts) + ".")
     return 0

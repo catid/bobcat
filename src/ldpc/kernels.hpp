@@ -113,6 +113,7 @@ extern const LdpcKernelTable kLdpcTableNeonV80;
 extern const LdpcKernelTable kLdpcTableNeonPmull;
 extern const LdpcKernelTable kLdpcTableNeonDotprod;
 extern const LdpcKernelTable kLdpcTableNeonSha3;
+extern const LdpcKernelTable kLdpcTableWasmSimd128;
 
 const LdpcKernelTable *resolve_ldpc_kernel_table(uint32_t active_isa) noexcept;
 

@@ -42,6 +42,9 @@ extern const KernelTable kTableNeonDotprod;
 #if defined(BOBCAT_HAS_KERNEL_NEON_SHA3)
 extern const KernelTable kTableNeonSha3;
 #endif
+#if defined(BOBCAT_HAS_KERNEL_WASM_SIMD128)
+extern const KernelTable kTableWasmSimd128;
+#endif
 
 } // namespace bobcat
 

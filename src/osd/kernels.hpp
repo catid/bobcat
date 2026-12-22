@@ -85,6 +85,9 @@ const OsdKernelSet &osd_kernels_neon_dotprod() noexcept;
 #if defined(BOBCAT_HAS_OSD_NEON_SHA3)
 const OsdKernelSet &osd_kernels_neon_sha3() noexcept;
 #endif
+#if defined(BOBCAT_HAS_OSD_WASM_SIMD128)
+const OsdKernelSet &osd_kernels_wasm_simd128() noexcept;
+#endif
 
 const OsdKernelSet *resolve_osd_kernels(uint32_t active_isa) noexcept;
 

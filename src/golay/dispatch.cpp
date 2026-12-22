@@ -50,6 +50,10 @@ const GolayKernelTable *select_golay_kernels(uint32_t active_isa) noexcept {
         case BOBCAT_ISA_NEON:
             return &kGolayKernelsNeonV80;
 #endif
+#if defined(BOBCAT_HAS_GOLAY_KERNEL_WASM_SIMD128)
+        case BOBCAT_ISA_WASM_SIMD128:
+            return &kGolayKernelsWasmSimd128;
+#endif
         case BOBCAT_ISA_SCALAR:
             return &kGolayKernelsScalar;
         default:

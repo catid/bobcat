@@ -58,6 +58,10 @@ const OsdKernelSet *resolve_osd_kernels(uint32_t active_isa) noexcept {
         case BOBCAT_ISA_NEON:
             return &osd_kernels_neon_v80();
 #endif
+#if defined(BOBCAT_HAS_OSD_WASM_SIMD128)
+        case BOBCAT_ISA_WASM_SIMD128:
+            return &osd_kernels_wasm_simd128();
+#endif
         default:
             return nullptr;
     }

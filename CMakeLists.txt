@@ -5,8 +5,12 @@ project(bobcat
     LANGUAGES C CXX
 )
 
-option(BOBCAT_BUILD_SHARED "Build shared library libbobcat.so with BOBCAT_1.0 version script" ON)
-option(BOBCAT_BUILD_TESTS "Build C99 ABI & C++20 unit/differential/null test suite" ON)
+set(_bobcat_native_default ON)
+if(EMSCRIPTEN OR CMAKE_SYSTEM_PROCESSOR MATCHES "^(wasm32|wasm)")
+    set(_bobcat_native_default OFF)
+endif()
+option(BOBCAT_BUILD_SHARED "Build shared library libbobcat.so with BOBCAT_1.0 version script" ${_bobcat_native_default})
+option(BOBCAT_BUILD_TESTS "Build C99 ABI & C++20 unit/differential/null test suite" ${_bobcat_native_default})
 option(BOBCAT_WARNINGS_AS_ERRORS "Treat compiler warnings as errors" ON)
 option(BOBCAT_BUILD_BENCH "Build pinned benchmark adapters" OFF)
 option(BOBCAT_BUILD_COMPAT "Build opt-in libcorrect/libfec shim DSOs" OFF)
@@ -27,7 +31,9 @@ set(CMAKE_C_EXTENSIONS OFF)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
-set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+if(NOT (EMSCRIPTEN OR CMAKE_SYSTEM_PROCESSOR MATCHES "^(wasm32|wasm)"))
+    set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+endif()
 set(CMAKE_INTERPROCEDURAL_OPTIMIZATION OFF)
 set(CMAKE_UNITY_BUILD OFF)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
@@ -140,6 +146,9 @@ elseif(BOBCAT_IS_ARM64)
     bobcat_add_simd_tu(bobcat_k_neon_sha3
         src/kernels/bobcat_kernels_neon_sha3.cpp BOBCAT_HAS_KERNEL_NEON_SHA3
         ${BOBCAT_NEON_SHA3_FLAGS})
+elseif(BOBCAT_USE_WASM_SIMD128)
+    bobcat_add_wasm_tu(bobcat_k_wasm_simd128
+        src/kernels/bobcat_kernels_wasm_simd128 BOBCAT_HAS_KERNEL_WASM_SIMD128)
 endif()
 
 if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/rs1b/simd.cmake")

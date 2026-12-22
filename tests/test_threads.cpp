@@ -47,7 +47,7 @@ static void *worker_fn(void *arg) {
 
     for (size_t it = 0u; it < 4000u; ++it) {
         const bobcat_isa_t det = bobcat_detected_isa();
-        CHECK(det >= BOBCAT_ISA_SCALAR && det <= BOBCAT_ISA_NEON);
+        CHECK(det >= BOBCAT_ISA_SCALAR && det <= BOBCAT_ISA_WASM_SIMD128);
 
         bobcat_context_t own_ctx{};
         CHECK(bobcat_context_init(&own_ctx, BOBCAT_ISA_AUTO, 0u) == BOBCAT_OK);

@@ -57,9 +57,10 @@ int main(void) {
     CHECK(strcmp(bobcat_isa_name(BOBCAT_ISA_SCALAR), "Scalar") == 0);
     CHECK(strcmp(bobcat_isa_name(BOBCAT_ISA_AVX512_GFNI), "AVX512_GFNI") == 0);
     CHECK(strcmp(bobcat_isa_name(BOBCAT_ISA_NEON), "NEON") == 0);
+    CHECK(strcmp(bobcat_isa_name(BOBCAT_ISA_WASM_SIMD128), "WASM_SIMD128") == 0);
     CHECK(strcmp(bobcat_isa_name(BOBCAT_ISA_PADDING), "UNKNOWN") == 0);
 
-    CHECK(bobcat_detected_isa() >= BOBCAT_ISA_SCALAR && bobcat_detected_isa() <= BOBCAT_ISA_NEON);
+    CHECK(bobcat_detected_isa() >= BOBCAT_ISA_SCALAR && bobcat_detected_isa() <= BOBCAT_ISA_WASM_SIMD128);
 
     /* Context & policy trailing-byte preservation & ABI version guard */
     memset(ctx_u.raw, 0xA5, sizeof(ctx_u.raw));

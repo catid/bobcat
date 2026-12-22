@@ -135,6 +135,7 @@ extern const Rs1bKernelTable kRs1bKernelsAvx512Gfni;
 extern const Rs1bKernelTable kRs1bKernelsNeonV80;
 extern const Rs1bKernelTable kRs1bKernelsNeonPmull;
 extern const Rs1bKernelTable kRs1bKernelsNeonSha3;
+extern const Rs1bKernelTable kRs1bKernelsWasmSimd128;
 
 const Rs1bKernelTable *select_rs1b_kernels(uint32_t active_isa) noexcept;
 

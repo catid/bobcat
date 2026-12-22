@@ -60,7 +60,7 @@ static consteval DualBasisLuts build_dual_basis_luts() noexcept {
     return t;
 }
 
-inline constexpr DualBasisLuts kDualLuts = build_dual_basis_luts();
+[[maybe_unused]] static constexpr DualBasisLuts kDualLuts = build_dual_basis_luts();
 
 [[maybe_unused]] static inline void scalar_ccsds_dual_range(
     const uint8_t *src,

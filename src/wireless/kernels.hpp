@@ -60,6 +60,9 @@ extern const WirelessKernelTable kWirelessTableNeonV80;
 #if defined(BOBCAT_HAS_WIRELESS_NEON_DOTPROD)
 extern const WirelessKernelTable kWirelessTableNeonDotprod;
 #endif
+#if defined(BOBCAT_HAS_WIRELESS_WASM_SIMD128)
+extern const WirelessKernelTable kWirelessTableWasmSimd128;
+#endif
 
 const WirelessKernelTable *resolve_wireless_kernels(uint32_t active_isa) noexcept;
 

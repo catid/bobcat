@@ -109,6 +109,7 @@ typedef enum bobcat_isa_t {
     BOBCAT_ISA_AVX512      = 5,
     BOBCAT_ISA_AVX512_GFNI = 6,
     BOBCAT_ISA_NEON        = 7,
+    BOBCAT_ISA_WASM_SIMD128 = 8,
     BOBCAT_ISA_PADDING     = 0x7FFFFFFF
 } bobcat_isa_t;
 

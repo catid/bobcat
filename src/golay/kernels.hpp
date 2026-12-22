@@ -69,6 +69,7 @@ extern const GolayKernelTable kGolayKernelsAvx512Gfni;
 extern const GolayKernelTable kGolayKernelsNeonV80;
 extern const GolayKernelTable kGolayKernelsNeonPmull;
 extern const GolayKernelTable kGolayKernelsNeonSha3;
+extern const GolayKernelTable kGolayKernelsWasmSimd128;
 
 const GolayKernelTable *select_golay_kernels(uint32_t active_isa) noexcept;
 

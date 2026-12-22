@@ -50,6 +50,10 @@ const Rs1bKernelTable *select_rs1b_kernels(uint32_t active_isa) noexcept {
         case BOBCAT_ISA_NEON:
             return &kRs1bKernelsNeonV80;
 #endif
+#if defined(BOBCAT_HAS_RS1B_KERNEL_WASM_SIMD128) || defined(BOBCAT_HAS_KERNEL_WASM_SIMD128)
+        case BOBCAT_ISA_WASM_SIMD128:
+            return &kRs1bKernelsWasmSimd128;
+#endif
         case BOBCAT_ISA_SCALAR:
             return &kRs1bKernelsScalar;
         default:

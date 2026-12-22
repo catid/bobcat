@@ -54,6 +54,10 @@ const VaraKernelTable *resolve_vara_kernels(uint32_t active_isa) noexcept {
         case BOBCAT_ISA_NEON:
             return &kVaraTableNeonV80;
 #endif
+#if defined(BOBCAT_HAS_VARA_WASM_SIMD128)
+        case BOBCAT_ISA_WASM_SIMD128:
+            return &kVaraTableWasmSimd128;
+#endif
         default:
             return &kVaraTableScalar;
     }

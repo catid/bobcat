@@ -59,6 +59,10 @@ const LdpcKernelTable *resolve_ldpc_kernel_table(uint32_t active_isa) noexcept {
         case BOBCAT_ISA_NEON:
             return &kLdpcTableNeonV80;
 #endif
+#if defined(BOBCAT_HAS_LDPC_WASM_SIMD128)
+        case BOBCAT_ISA_WASM_SIMD128:
+            return &kLdpcTableWasmSimd128;
+#endif
         default:
             return &kLdpcTableScalar;
     }

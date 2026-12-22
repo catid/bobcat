@@ -60,9 +60,9 @@ struct SpanRef {
     if ((ctx->flags & ~BOBCAT_EXPERIMENTAL_ADSB) != 0u) {
         return BOBCAT_ERR_INVALID_ARG;
     }
-    if (ctx->requested_isa > static_cast<uint32_t>(BOBCAT_ISA_NEON) ||
+    if (ctx->requested_isa > static_cast<uint32_t>(BOBCAT_ISA_WASM_SIMD128) ||
         ctx->active_isa < static_cast<uint32_t>(BOBCAT_ISA_SCALAR) ||
-        ctx->active_isa > static_cast<uint32_t>(BOBCAT_ISA_NEON)) {
+        ctx->active_isa > static_cast<uint32_t>(BOBCAT_ISA_WASM_SIMD128)) {
         return BOBCAT_ERR_INVALID_ARG;
     }
     if (ctx->requested_isa != static_cast<uint32_t>(BOBCAT_ISA_AUTO) &&

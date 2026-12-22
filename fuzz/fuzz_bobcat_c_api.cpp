@@ -482,7 +482,7 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
     const char *isa_nm = bobcat_isa_name(static_cast<bobcat_isa_t>(cur.u8() % 10u));
     const char *st_nm = bobcat_status_string(static_cast<bobcat_status_t>(static_cast<int>(cur.u8() % 24u) - 20));
     if (ver == nullptr || abi != BOBCAT_ABI_VERSION || align_req != BOBCAT_WORKSPACE_ALIGN ||
-        static_cast<uint32_t>(det_isa) > BOBCAT_ISA_NEON || isa_nm == nullptr || st_nm == nullptr) {
+        static_cast<uint32_t>(det_isa) > BOBCAT_ISA_WASM_SIMD128 || isa_nm == nullptr || st_nm == nullptr) {
         std::abort();
     }
 

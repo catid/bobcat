@@ -55,6 +55,7 @@ const char *bobcat_isa_name(bobcat_isa_t isa) {
         case BOBCAT_ISA_AVX512:       return "AVX512";
         case BOBCAT_ISA_AVX512_GFNI:  return "AVX512_GFNI";
         case BOBCAT_ISA_NEON:         return "NEON";
+        case BOBCAT_ISA_WASM_SIMD128: return "WASM_SIMD128";
         default:                      return "UNKNOWN";
     }
 }
@@ -79,7 +80,7 @@ bobcat_status_t bobcat_context_init_abi(
     }
     const int32_t req_i = static_cast<int32_t>(requested);
     if (req_i < static_cast<int32_t>(BOBCAT_ISA_AUTO) ||
-        req_i > static_cast<int32_t>(BOBCAT_ISA_NEON)) {
+        req_i > static_cast<int32_t>(BOBCAT_ISA_WASM_SIMD128)) {
         return BOBCAT_ERR_INVALID_ARG;
     }
 

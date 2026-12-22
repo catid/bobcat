@@ -243,6 +243,10 @@ static uint32_t compute_isa_bitmask() noexcept {
         mask |= (1u << static_cast<uint32_t>(BOBCAT_ISA_NEON));
     }
 #endif
+#elif defined(BOBCAT_HAS_WASM32)
+#if defined(BOBCAT_HAS_KERNEL_WASM_SIMD128)
+    mask |= (1u << static_cast<uint32_t>(BOBCAT_ISA_WASM_SIMD128));
+#endif
 #endif
 
     return mask;
@@ -364,7 +368,7 @@ uint32_t supported_isa_bitmask() noexcept {
 bool is_isa_supported(bobcat_isa_t isa) noexcept {
     const uint32_t idx = static_cast<uint32_t>(isa);
     if (idx < static_cast<uint32_t>(BOBCAT_ISA_SCALAR) ||
-        idx > static_cast<uint32_t>(BOBCAT_ISA_NEON)) {
+        idx > static_cast<uint32_t>(BOBCAT_ISA_WASM_SIMD128)) {
         return false;
     }
     return ((supported_isa_bitmask() >> idx) & 1u) != 0u;
@@ -375,6 +379,10 @@ bobcat_isa_t detect_best_isa() noexcept {
 #if defined(__aarch64__) || defined(_M_ARM64)
     if ((m & (1u << static_cast<uint32_t>(BOBCAT_ISA_NEON))) != 0u) {
         return BOBCAT_ISA_NEON;
+    }
+#elif defined(BOBCAT_HAS_WASM32)
+    if ((m & (1u << static_cast<uint32_t>(BOBCAT_ISA_WASM_SIMD128))) != 0u) {
+        return BOBCAT_ISA_WASM_SIMD128;
     }
 #else
     static constexpr bobcat_isa_t kOrder[] = {
@@ -439,6 +447,10 @@ const KernelTable *resolve_kernel_table(uint32_t active_isa) noexcept {
 #if defined(BOBCAT_HAS_KERNEL_NEON_V80)
         case BOBCAT_ISA_NEON:
             return &kTableNeonV80;
+#endif
+#if defined(BOBCAT_HAS_KERNEL_WASM_SIMD128)
+        case BOBCAT_ISA_WASM_SIMD128:
+            return &kTableWasmSimd128;
 #endif
         default:
             return nullptr;

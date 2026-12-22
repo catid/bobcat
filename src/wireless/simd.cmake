@@ -31,4 +31,7 @@ elseif(BOBCAT_IS_ARM64)
     bobcat_add_simd_tu(bobcat_wireless_neon_dotprod
         src/wireless/wireless_kernels_neon_dotprod.cpp BOBCAT_HAS_WIRELESS_NEON_DOTPROD
         ${BOBCAT_NEON_DOTPROD_FLAGS})
+elseif(BOBCAT_USE_WASM_SIMD128)
+    bobcat_add_wasm_tu(bobcat_wireless_wasm_simd128
+        src/wireless/wireless_kernels_wasm_simd128 BOBCAT_HAS_WIRELESS_WASM_SIMD128)
 endif()

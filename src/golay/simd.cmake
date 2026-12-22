@@ -35,4 +35,7 @@ elseif(BOBCAT_IS_ARM64)
     bobcat_add_simd_tu(bobcat_golay_k_neon_sha3
         src/golay/golay_kernels_neon_sha3.cpp BOBCAT_HAS_GOLAY_KERNEL_NEON_SHA3
         ${BOBCAT_NEON_SHA3_FLAGS})
+elseif(BOBCAT_USE_WASM_SIMD128)
+    bobcat_add_wasm_tu(bobcat_golay_k_wasm_simd128
+        src/golay/golay_kernels_wasm_simd128 BOBCAT_HAS_GOLAY_KERNEL_WASM_SIMD128)
 endif()

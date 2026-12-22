@@ -49,6 +49,10 @@ const WirelessKernelTable *resolve_wireless_kernels(uint32_t active_isa) noexcep
         case BOBCAT_ISA_NEON:
             return &kWirelessTableNeonV80;
 #endif
+#if defined(BOBCAT_HAS_WIRELESS_WASM_SIMD128)
+        case BOBCAT_ISA_WASM_SIMD128:
+            return &kWirelessTableWasmSimd128;
+#endif
         default:
             return &kWirelessTableScalar;
     }

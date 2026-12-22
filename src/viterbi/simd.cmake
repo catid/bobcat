@@ -31,4 +31,7 @@ elseif(BOBCAT_IS_ARM64)
     bobcat_add_simd_tu(bobcat_viterbi_k_neon_sha3
         src/viterbi/viterbi_kernels_neon_sha3.cpp BOBCAT_HAS_VITERBI_KERNEL_NEON_SHA3
         ${BOBCAT_NEON_SHA3_FLAGS})
+elseif(BOBCAT_USE_WASM_SIMD128)
+    bobcat_add_wasm_tu(bobcat_viterbi_k_wasm_simd128
+        src/viterbi/viterbi_kernels_wasm_simd128 BOBCAT_HAS_VITERBI_KERNEL_WASM_SIMD128)
 endif()
