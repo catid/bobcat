@@ -2907,8 +2907,8 @@ def verify_elf_dynsyms(dyn_stdout: str, expected_exports: Set[str], so_label: st
         saw_row = True
         _num, sym_type, bind, vis, ndx, raw_name = m.groups()
         name = raw_name.strip().split()[0] if raw_name.strip() else ""
-        # R6-P1-01: Skip ONLY undefined or LOCAL entries so GLOBAL, WEAK, UNIQUE, and any other binding are audited.
-        if ndx == "UND" or bind == "LOCAL" or not name:
+        # R6-P1-01 / R7-P1-01: Skip ONLY undefined or LOCAL entries so GLOBAL, WEAK, UNIQUE, and unnamed non-LOCAL rows are audited.
+        if ndx == "UND" or bind == "LOCAL":
             continue
         if (
             name == "BOBCAT_1.0"
@@ -3233,8 +3233,8 @@ def check_build_dir_artifacts(source_dir: Path, build_dir: Path) -> List[str]:
             except Exception:
                 toks_l = raw_link.split()
             for t_l in toks_l:
-                if t_l.endswith((".o", ".obj")):
-                    # R6-P1-02: Normalize strictly inside build_dir so ./../ escapes cannot spoof in-tree objects.
+                if not t_l.startswith("-") and t_l.endswith((".o", ".obj")):
+                    # R6-P1-02 / R7-P1-02: Skip linker flags and normalize strictly inside build_dir.
                     norm_t = _norm_build_rel(t_l, build_root_resolved)
                     if norm_t:
                         link_tokens.add(norm_t)
@@ -3253,7 +3253,7 @@ def check_build_dir_artifacts(source_dir: Path, build_dir: Path) -> List[str]:
                 explicit_part = rhs.split("||", 1)[0].split("|", 1)[0]
                 for t_n in explicit_part.split():
                     tn_norm = t_n.replace("$ ", " ").replace("$:", ":")
-                    if tn_norm.endswith((".o", ".obj")):
+                    if not tn_norm.startswith("-") and "$" not in tn_norm and tn_norm.endswith((".o", ".obj")):
                         norm_t = _norm_build_rel(tn_norm, build_root_resolved)
                         if norm_t:
                             link_tokens.add(norm_t)
@@ -9240,7 +9240,27 @@ def run_selftest(repo_root: Path) -> int:
             not any("link manifest" in e or "link inputs missing" in e for e in errs_link_ok),
             f"R6-P1-02: valid in-tree ./CMakeFiles/... object in link.txt falsely rejected: {errs_link_ok}",
         )
+        # R7-P1-02: Linker flag token ending in .o (-Wl,...plan.cpp.o) and unresolved Ninja $var MUST NOT satisfy link inputs!
+        link_txt_st.write_text(
+            f"g++ -shared -o libbobcat.1.0.0.dylib {rest_obj_toks} -Wl,--foo={plan_obj_tok}\n",
+            encoding="utf-8",
+        )
+        errs_flag_o = check_build_dir_artifacts(repo_root, bdir_st)
+        expect(
+            any("link inputs missing" in e and "src/core/plan.cpp.o" in e for e in errs_flag_o),
+            f"R7-P1-02: linker flag ending in .o unexpectedly satisfied link inputs: {errs_flag_o}",
+        )
         link_txt_st.unlink()
+        (bdir_st / "build.ninja").write_text(
+            f"build libbobcat.1.0.0.dylib: CXX_SHARED_LIBRARY_LINKER__bobcat_shared_Release {rest_obj_toks} $out/{plan_obj_tok}\n",
+            encoding="utf-8",
+        )
+        errs_ninja_var = check_build_dir_artifacts(repo_root, bdir_st)
+        expect(
+            any("link inputs missing" in e and "src/core/plan.cpp.o" in e for e in errs_ninja_var),
+            f"R7-P1-02: unresolved Ninja $var token unexpectedly satisfied link inputs: {errs_ninja_var}",
+        )
+        (bdir_st / "build.ninja").unlink()
         ver_dylib.unlink()
 
         errs_no_art = check_build_dir_artifacts(repo_root, bdir_st)
@@ -9294,6 +9314,13 @@ def run_selftest(repo_root: Path) -> int:
     expect(
         any("_end@@BOBCAT_1.0" in e for e in verify_elf_dynsyms(ver_end_dyn, exp_exports_st, "libbobcat.so")),
         "R6-P1-01: versioned _end@@BOBCAT_1.0 linker-data symbol unexpectedly passed",
+    )
+    unnamed_dyn = "\n".join(clean_dyn_lines + [
+        "    99: 0000000000002000    16 FUNC    GLOBAL DEFAULT   14 ",
+    ])
+    expect(
+        any("unexpected defined dynamic symbol ''" in e for e in verify_elf_dynsyms(unnamed_dyn, exp_exports_st, "libbobcat.so")),
+        "R7-P1-01: unnamed defined GLOBAL dynamic symbol unexpectedly passed",
     )
 
     # S2: Unbraced `if (num_states == 64u) return {};` early return caught on AVX-512 K=7 path

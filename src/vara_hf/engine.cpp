@@ -2339,6 +2339,7 @@ static bobcat_status_t run_bulk_decode_internal(
         return false;
     };
 
+    const uint32_t z_mask = Z - 1u;  // Z = k >> 3 is always power of two in {16, 32, 64, 128, 256}
     auto check_all_qc_parities = [&]() noexcept -> bool {
         for (uint32_t r = 0u; r < active_rows; ++r) {
             const uint8_t *d = kQcSysOffsets[r >> 3u];
@@ -2346,17 +2347,20 @@ static bobcat_status_t run_bulk_decode_internal(
             const uint32_t b0 = ((r + d[0]) & 7u) * Z;
             const uint32_t b1 = ((r + d[1]) & 7u) * Z;
             const uint32_t b2 = ((r + d[2]) & 7u) * Z;
-            const uint32_t s0 = s[0] % Z;
-            const uint32_t s1 = s[1] % Z;
-            const uint32_t s2 = s[2] % Z;
+            const uint32_t s0 = static_cast<uint32_t>(s[0]) & z_mask;
+            const uint32_t s1 = static_cast<uint32_t>(s[1]) & z_mask;
+            const uint32_t s2 = static_cast<uint32_t>(s[2]) & z_mask;
             const int16_t *p_cur = ws->bp_par + r * Z;
             const int16_t *p_prv = (r > 0u) ? (ws->bp_par + (r - 1u) * Z) : nullptr;
+            const int16_t *sys0 = ws->bp_sys + b0;
+            const int16_t *sys1 = ws->bp_sys + b1;
+            const int16_t *sys2 = ws->bp_sys + b2;
             for (uint32_t t = 0u; t < Z; ++t) {
                 int16_t x = p_cur[t];
                 if (p_prv != nullptr) x = static_cast<int16_t>(x ^ p_prv[t]);
-                x = static_cast<int16_t>(x ^ ws->bp_sys[b0 + ((t + s0) % Z)]);
-                x = static_cast<int16_t>(x ^ ws->bp_sys[b1 + ((t + s1) % Z)]);
-                x = static_cast<int16_t>(x ^ ws->bp_sys[b2 + ((t + s2) % Z)]);
+                x = static_cast<int16_t>(x ^ sys0[(t + s0) & z_mask]);
+                x = static_cast<int16_t>(x ^ sys1[(t + s1) & z_mask]);
+                x = static_cast<int16_t>(x ^ sys2[(t + s2) & z_mask]);
                 if (x < 0) {
                     return false;
                 }
@@ -2366,11 +2370,15 @@ static bobcat_status_t run_bulk_decode_internal(
     };
 
     (void)check_current_hard_sys();
-    bool prev_valid = false;
+    bool prev_valid_and_qc = false;
     memset(ws->prev_u_bits, 0, k);
 
     for (uint32_t sweep = 1u; sweep <= 25u; ++sweep) {
-        if (sweep >= 2u) {
+        // Only snapshot BP state when the previous completed sweep already satisfied H48+CRC32C and
+        // all active QC parity checks: an exact fixed point S_t == S_{t-1} with zero QC parities at
+        // sweep t is mathematically impossible unless sweep t-1 also had zero QC parities.
+        const bool check_fp_this_sweep = (sweep >= 2u && prev_valid_and_qc);
+        if (check_fp_this_sweep) {
             memcpy(ws->prev_bp_sys, ws->bp_sys, static_cast<size_t>(k) * sizeof(int16_t));
             memcpy(ws->prev_bp_par, ws->bp_par, static_cast<size_t>(active_rows) * static_cast<size_t>(Z) * sizeof(int16_t));
             for (uint32_t r = 0u; r < active_rows; ++r) {
@@ -2380,59 +2388,55 @@ static bobcat_status_t run_bulk_decode_internal(
                 }
             }
         }
+        // Contiguous cyclic rotation into L1-resident rot_buf so qc_ldpc_row_minsum executes
+        // full-width SIMD (Z=64 -> two 32-wide AVX-512 passes, zero scalar segment fragmentation).
         for (uint32_t r = 0u; r < active_rows; ++r) {
             const uint8_t *d = kQcSysOffsets[r >> 3u];
             const uint16_t *s = kQcShifts[r];
-            const uint32_t b0 = ((r + d[0]) & 7u) * Z;
-            const uint32_t b1 = ((r + d[1]) & 7u) * Z;
-            const uint32_t b2 = ((r + d[2]) & 7u) * Z;
-            const uint32_t sh0 = s[0] % Z;
-            const uint32_t sh1 = s[1] % Z;
-            const uint32_t sh2 = s[2] % Z;
-
-            uint32_t cuts[5] = { 0u, Z - sh0, Z - sh1, Z - sh2, Z };
-            for (uint32_t i = 1u; i < 5u; ++i) {
-                const uint32_t key = cuts[i];
-                uint32_t p = i;
-                while (p > 0u && cuts[p - 1u] > key) {
-                    cuts[p] = cuts[p - 1u];
-                    --p;
+            for (uint32_t j = 0u; j < 3u; ++j) {
+                const uint32_t blk = (r + d[j]) & 7u;
+                const uint32_t sh = static_cast<uint32_t>(s[j]) & z_mask;
+                const int16_t *src = ws->bp_sys + blk * Z;
+                memcpy(ws->rot_buf[j], src + sh, static_cast<size_t>(Z - sh) * sizeof(int16_t));
+                if (sh > 0u) {
+                    memcpy(ws->rot_buf[j] + (Z - sh), src, static_cast<size_t>(sh) * sizeof(int16_t));
                 }
-                cuts[p] = key;
             }
-
-            const uint32_t deg = (r == 0u) ? 4u : 5u;
-            int16_t *p3_base = (r == 0u) ? ws->bp_par : (ws->bp_par + (r - 1u) * Z);
-            int16_t *p4_base = (r == 0u) ? nullptr    : (ws->bp_par + r * Z);
-
-            for (uint32_t seg = 0u; seg < 4u; ++seg) {
-                const uint32_t c0 = cuts[seg];
-                const uint32_t c1 = cuts[seg + 1u];
-                if (c0 == c1) {
-                    continue;
+            int16_t *var_ptrs[5];
+            int8_t *msg_ptrs[5];
+            var_ptrs[0] = ws->rot_buf[0];
+            var_ptrs[1] = ws->rot_buf[1];
+            var_ptrs[2] = ws->rot_buf[2];
+            msg_ptrs[0] = ws->bp_msgs[r][0];
+            msg_ptrs[1] = ws->bp_msgs[r][1];
+            msg_ptrs[2] = ws->bp_msgs[r][2];
+            uint32_t deg = 4u;
+            if (r == 0u) {
+                var_ptrs[3] = ws->bp_par;
+                msg_ptrs[3] = ws->bp_msgs[0][3];
+            } else {
+                var_ptrs[3] = ws->bp_par + (r - 1u) * Z;
+                var_ptrs[4] = ws->bp_par + r * Z;
+                msg_ptrs[3] = ws->bp_msgs[r][3];
+                msg_ptrs[4] = ws->bp_msgs[r][4];
+                deg = 5u;
+            }
+            vk.qc_ldpc_row_minsum(var_ptrs, msg_ptrs, deg, Z);
+            for (uint32_t j = 0u; j < 3u; ++j) {
+                const uint32_t blk = (r + d[j]) & 7u;
+                const uint32_t sh = static_cast<uint32_t>(s[j]) & z_mask;
+                int16_t *dst = ws->bp_sys + blk * Z;
+                memcpy(dst + sh, ws->rot_buf[j], static_cast<size_t>(Z - sh) * sizeof(int16_t));
+                if (sh > 0u) {
+                    memcpy(dst, ws->rot_buf[j] + (Z - sh), static_cast<size_t>(sh) * sizeof(int16_t));
                 }
-                const uint32_t len = c1 - c0;
-                int16_t *var_ptrs[5] = {
-                    ws->bp_sys + b0 + ((c0 + sh0 >= Z) ? (c0 + sh0 - Z) : (c0 + sh0)),
-                    ws->bp_sys + b1 + ((c0 + sh1 >= Z) ? (c0 + sh1 - Z) : (c0 + sh1)),
-                    ws->bp_sys + b2 + ((c0 + sh2 >= Z) ? (c0 + sh2 - Z) : (c0 + sh2)),
-                    p3_base + c0,
-                    (deg == 5u) ? (p4_base + c0) : nullptr
-                };
-                int8_t *msg_ptrs[5] = {
-                    ws->bp_msgs[r][0] + c0,
-                    ws->bp_msgs[r][1] + c0,
-                    ws->bp_msgs[r][2] + c0,
-                    ws->bp_msgs[r][3] + c0,
-                    (deg == 5u) ? (ws->bp_msgs[r][4] + c0) : nullptr
-                };
-                vk.qc_ldpc_row_minsum(var_ptrs, msg_ptrs, deg, len);
             }
         }
         sweeps_done = sweep;
         const bool cur_valid = check_current_hard_sys();
-        if (sweep >= 2u && cur_valid && prev_valid && ws->num_cands >= 1u &&
-            memcmp(ws->u_bits, ws->prev_u_bits, k) == 0 && check_all_qc_parities()) {
+        const bool cur_valid_and_qc = cur_valid && check_all_qc_parities();
+        if (check_fp_this_sweep && cur_valid_and_qc && ws->num_cands >= 1u &&
+            memcmp(ws->u_bits, ws->prev_u_bits, k) == 0) {
             bool fixed_point =
                 (memcmp(ws->bp_sys, ws->prev_bp_sys, static_cast<size_t>(k) * sizeof(int16_t)) == 0) &&
                 (memcmp(ws->bp_par, ws->prev_bp_par, static_cast<size_t>(active_rows) * static_cast<size_t>(Z) * sizeof(int16_t)) == 0);
@@ -2449,8 +2453,10 @@ static bobcat_status_t run_bulk_decode_internal(
                 break;
             }
         }
-        prev_valid = cur_valid;
-        memcpy(ws->prev_u_bits, ws->u_bits, k);
+        prev_valid_and_qc = cur_valid_and_qc;
+        if (cur_valid_and_qc) {
+            memcpy(ws->prev_u_bits, ws->u_bits, k);
+        }
     }
 
     auto evaluate_current_cands = [&](bobcat_verify_result_t *out_vr) noexcept -> bobcat_status_t {

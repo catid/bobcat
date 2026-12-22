@@ -289,9 +289,16 @@ uint32_t slice_and_check_syndrome(
             cw_words[v >> 6u] |= (uint64_t{1} << (v & 63u));
         }
     }
+    uint32_t shortened_changed = 0u;
     for (uint32_t sv = s_sent; sv < k_parent; ++sv) {
+        shortened_changed |= static_cast<uint32_t>(hard_bits[sv] ^ 1u);
         hard_bits[sv] = 1u;
         cw_words[sv >> 6u] |= (uint64_t{1} << (sv & 63u));
+    }
+    // Pre-check above already verified all m_rows parity equations on var_tot sign bits;
+    // when no shortened bit changed value, a second syndrome pass is 100% redundant.
+    if (BOBCAT_LIKELY(shortened_changed == 0u)) {
+        return 1u;
     }
     for (uint32_t r = 0u; r < m_rows; ++r) {
         uint8_t acc = 0u;

@@ -181,6 +181,7 @@ bobcat_status_t stream_score_reference_q8(
     alignas(64) int16_t strip_q8[256];
     const uint8_t *raw = static_cast<const uint8_t *>(ref_span.data);
     int64_t total_ref_lo = 0;
+    const uint32_t nz_target = (opt_nonzero_ref_sat32 != nullptr) ? 32u : 1u;
     uint32_t nz_count_sat32 = 0u;
     for (size_t off = 0u; off < ref_span.count; off += 256u) {
         const size_t cur = ((ref_span.count - off) < 256u) ? (ref_span.count - off) : 256u;
@@ -193,11 +194,11 @@ bobcat_status_t stream_score_reference_q8(
             const size_t cpy = (cur < 32u) ? cur : 32u;
             memcpy(opt_first32_q8, strip_q8, cpy * sizeof(int16_t));
         }
-        if (nz_count_sat32 < 32u) {
+        if (nz_count_sat32 < nz_target) {
             for (size_t i = 0u; i < cur; ++i) {
                 if (strip_q8[i] != 0) {
                     ++nz_count_sat32;
-                    if (nz_count_sat32 >= 32u) {
+                    if (nz_count_sat32 >= nz_target) {
                         break;
                     }
                 }

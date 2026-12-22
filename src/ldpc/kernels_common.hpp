@@ -160,15 +160,19 @@ static BOBCAT_FORCEINLINE uint32_t scalar_slice_and_check_syndrome(
     for (uint32_t w = 0u; w < num_words; ++w) {
         cw_words[w] = 0ULL;
     }
+    uint32_t shortened_changed = 0u;
     BOBCAT_NO_AUTOVEC
     for (uint32_t v = 0u; v < n_parent; ++v) {
-        const uint8_t bit = (v >= s_sent && v < k_parent)
-            ? uint8_t{1}
-            : static_cast<uint8_t>(var_tot[v] < 0 ? 1u : 0u);
+        const uint8_t raw_bit = static_cast<uint8_t>(var_tot[v] < 0 ? 1u : 0u);
+        const uint8_t bit = (v >= s_sent && v < k_parent) ? uint8_t{1} : raw_bit;
+        shortened_changed |= static_cast<uint32_t>(bit ^ raw_bit);
         hard_bits[v] = bit;
         if (bit != 0u) {
             cw_words[v >> 6u] |= (uint64_t{1} << (v & 63u));
         }
+    }
+    if (BOBCAT_LIKELY(shortened_changed == 0u)) {
+        return 1u;
     }
     BOBCAT_NO_AUTOVEC
     for (uint32_t r = 0u; r < m_rows; ++r) {

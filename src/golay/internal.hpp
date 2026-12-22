@@ -162,7 +162,8 @@ bobcat_status_t short_propose_soft_profile(
     uint32_t cand_failed_mask,
     ArenaCursor &arena,
     bobcat_candidate_t *out_cands,
-    SoftProposalOutput *out_prop) noexcept;
+    SoftProposalOutput *out_prop,
+    int64_t precomputed_zero_dis_q8 = -1) noexcept;
 
 } // namespace bobcat::golay
 
