@@ -256,6 +256,9 @@ func (c *Context) LdpcHfDecode(p LdpcHfParams, rx Rx, ws *Workspace, data []byte
 	if c == nil || c.state == nil || ws == nil || ws.state == nil {
 		return SoftResult{}, ErrBadState
 	}
+	if rx.OmitPolicy {
+		return SoftResult{}, ErrInvalidArg
+	}
 	dataBuf, dataCount, dataWidth, err := rx.Data.sliceForCgo()
 	if err != nil {
 		return SoftResult{}, err
@@ -492,6 +495,9 @@ func (c *Context) VaraHfControlDecode(p VaraHfParams, rx Rx, ws *Workspace) (Rou
 	ws.invalidateDiag()
 	if c == nil || c.state == nil || ws == nil || ws.state == nil {
 		return Round{}, SoftResult{}, ErrBadState
+	}
+	if rx.OmitPolicy {
+		return Round{}, SoftResult{}, ErrInvalidArg
 	}
 	dataBuf, dataCount, dataWidth, err := rx.Data.sliceForCgo()
 	if err != nil {
@@ -746,6 +752,9 @@ func (c *Context) AdsbDecode(
 	if c == nil || c.state == nil || ws == nil || ws.state == nil {
 		return SoftResult{}, ErrBadState
 	}
+	if rx.OmitPolicy {
+		return SoftResult{}, ErrInvalidArg
+	}
 	dataBuf, dataCount, dataWidth, err := rx.Data.sliceForCgo()
 	if err != nil {
 		return SoftResult{}, err
@@ -854,6 +863,9 @@ func (c *Context) BleDecode(p BleParams, rx Rx, ws *Workspace, pdu []byte) (Soft
 	if c == nil || c.state == nil || ws == nil || ws.state == nil {
 		return SoftResult{}, ErrBadState
 	}
+	if rx.OmitPolicy {
+		return SoftResult{}, ErrInvalidArg
+	}
 	dataBuf, dataCount, dataWidth, err := rx.Data.sliceForCgo()
 	if err != nil {
 		return SoftResult{}, err
@@ -914,6 +926,9 @@ func (c *Context) RfidDecode(p RfidParams, rx Rx, ws *Workspace, data []byte) (S
 	ws.invalidateDiag()
 	if c == nil || c.state == nil || ws == nil || ws.state == nil {
 		return SoftResult{}, ErrBadState
+	}
+	if rx.OmitPolicy {
+		return SoftResult{}, ErrInvalidArg
 	}
 	dataBuf, dataCount, dataWidth, err := rx.Data.sliceForCgo()
 	if err != nil {

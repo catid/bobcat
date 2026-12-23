@@ -142,6 +142,9 @@ func (c *Context) ViterbiWavaDecode(
 	if c == nil || c.state == nil || ws == nil || ws.state == nil {
 		return SoftResult{}, ErrBadState
 	}
+	if rx.OmitPolicy {
+		return SoftResult{}, ErrInvalidArg
+	}
 	dataBuf, dataCount, dataWidth, err := rx.Data.sliceForCgo()
 	if err != nil {
 		return SoftResult{}, err
@@ -208,6 +211,9 @@ func (c *Context) MlseDecode(
 	ws.invalidateDiag()
 	if c == nil || c.state == nil || ws == nil || ws.state == nil {
 		return SoftResult{}, ErrBadState
+	}
+	if rx.OmitPolicy {
+		return SoftResult{}, ErrInvalidArg
 	}
 	if p.DataBits == 0 {
 		return SoftResult{}, ErrInvalidArg

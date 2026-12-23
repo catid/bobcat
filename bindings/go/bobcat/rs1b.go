@@ -195,6 +195,9 @@ func (c *Context) Rs1bDecodeSoft(
 	if c == nil || c.state == nil || ws == nil || ws.state == nil {
 		return ErrBadState
 	}
+	if rx.OmitPolicy {
+		return ErrInvalidArg
+	}
 	if words < 1 || words > MaxWords || p.N == 0 || p.N > 255 || p.K == 0 || p.K >= p.N {
 		return ErrInvalidArg
 	}

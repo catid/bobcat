@@ -148,6 +148,9 @@ func (c *Context) OsdDecode(
 	if c == nil || c.state == nil || ws == nil || ws.state == nil {
 		return SoftResult{}, ErrBadState
 	}
+	if rx.OmitPolicy {
+		return SoftResult{}, ErrInvalidArg
+	}
 	n, k, dErr := osdResolveDims(p)
 	if dErr != nil {
 		return SoftResult{}, dErr

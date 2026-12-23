@@ -84,7 +84,7 @@ func (st *planState) ensureOpenRLocked() error {
 	return nil
 }
 
-// Plan holds an immutable precompiled BOBCAT_1.0 codec plan (exports 10..15).
+// Plan holds an immutable precompiled BOBCAT_2.0 codec plan (exports 10..15).
 // A single *Plan may be shared safely across concurrent goroutines (each using its own *Workspace).
 type Plan struct {
 	state *planState
@@ -242,6 +242,22 @@ func (c *Context) NewPlanBle(p BleParams) (*Plan, error) {
 func (c *Context) NewPlanRfid(p RfidParams) (*Plan, error) {
 	raw := p.toC()
 	pl, err := initPlanGeneric(c, C.BOBCAT_CODEC_RFID, 1, unsafe.Pointer(&raw))
+	runtime.KeepAlive(&raw)
+	return pl, err
+}
+
+// NewPlanTpc compiles an immutable Rectangular eBCH Turbo Product Code plan.
+func (c *Context) NewPlanTpc(p TpcParams) (*Plan, error) {
+	raw := p.toC()
+	pl, err := initPlanGeneric(c, C.BOBCAT_CODEC_TPC, 1, unsafe.Pointer(&raw))
+	runtime.KeepAlive(&raw)
+	return pl, err
+}
+
+// NewPlanQrModel2 compiles an immutable QR Model 2 multi-block soft RS plan.
+func (c *Context) NewPlanQrModel2(p QrModel2Params) (*Plan, error) {
+	raw := p.toC()
+	pl, err := initPlanGeneric(c, C.BOBCAT_CODEC_QR_MODEL2, 1, unsafe.Pointer(&raw))
 	runtime.KeepAlive(&raw)
 	return pl, err
 }
@@ -405,6 +421,10 @@ func (pst *planState) decodeSoftOneLocked(
 	ws *Workspace,
 	decoded []byte,
 ) (SoftResult, error) {
+	if rx.OmitPolicy {
+		ws.invalidateDiag()
+		return SoftResult{}, ErrInvalidArg
+	}
 	dataBuf, dataCount, dataWidth, err := rx.Data.sliceForCgo()
 	if err != nil {
 		ws.invalidateDiag()
@@ -521,6 +541,10 @@ func (p *Plan) DecodeSoft(
 	if p == nil || p.state == nil || ws == nil || ws.state == nil {
 		ws.invalidateDiag()
 		return ErrBadState
+	}
+	if rx.OmitPolicy {
+		ws.invalidateDiag()
+		return ErrInvalidArg
 	}
 	dataBuf, dataCount, dataWidth, err := rx.Data.sliceForCgo()
 	if err != nil {

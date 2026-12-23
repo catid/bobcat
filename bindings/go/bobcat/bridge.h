@@ -901,4 +901,105 @@ static inline bobcat_go_soft_res_t bobcat_go_rfid_decode(
     return out;
 }
 
+
+typedef struct {
+    bobcat_status_t status;
+    bobcat_qr_model2_geometry_t geom;
+} bobcat_go_qr_geom_res_t;
+
+static inline bobcat_go_size_res_t bobcat_go_tpc_workspace_bytes(bobcat_tpc_params_t p) {
+    bobcat_go_size_res_t out = { BOBCAT_OK, 0u };
+    out.status = bobcat_tpc_workspace_bytes(&p, &out.bytes);
+    return out;
+}
+
+static inline bobcat_status_t bobcat_go_tpc_encode(
+    const bobcat_context_t *ctx,
+    bobcat_tpc_params_t p,
+    const void *data_ptr, size_t data_bytes,
+    void *ws_ptr, size_t ws_bytes,
+    void *cw_ptr, size_t cw_bytes
+) {
+    bobcat_ro_t data = bobcat_go_ro(data_ptr, data_bytes);
+    bobcat_rw_t ws = bobcat_go_ws_rw(ws_ptr, ws_bytes);
+    bobcat_rw_t cw = bobcat_go_rw(cw_ptr, cw_bytes);
+    return bobcat_tpc_encode(ctx, &p, data, ws, cw);
+}
+
+static inline bobcat_go_hard_res_t bobcat_go_tpc_decode(
+    const bobcat_context_t *ctx,
+    bobcat_tpc_params_t p,
+    const void *rx_ptr, size_t rx_bytes,
+    void *ws_ptr, size_t ws_bytes,
+    void *out_ptr, size_t out_bytes
+) {
+    bobcat_go_hard_res_t out;
+    memset(&out, 0, sizeof(out));
+    bobcat_ro_t rx = bobcat_go_ro(rx_ptr, rx_bytes);
+    bobcat_rw_t ws = bobcat_go_ws_rw(ws_ptr, ws_bytes);
+    bobcat_rw_t data = bobcat_go_rw(out_ptr, out_bytes);
+    out.status = bobcat_tpc_decode(ctx, &p, rx, ws, data, &out.result);
+    return out;
+}
+
+static inline bobcat_go_soft_res_t bobcat_go_tpc_decode_soft(
+    const bobcat_context_t *ctx,
+    bobcat_tpc_params_t p,
+    bobcat_verify_policy_t policy,
+    const void *rx_data_ptr, size_t rx_data_count, uint32_t rx_data_width,
+    const void *rx_ref_ptr, size_t rx_ref_count, uint32_t rx_ref_width,
+    void *ws_ptr, size_t ws_bytes,
+    void *out_ptr, size_t out_bytes
+) {
+    bobcat_go_soft_res_t out;
+    memset(&out, 0, sizeof(out));
+    bobcat_rx_t rx = bobcat_go_make_rx(
+        &policy, rx_data_ptr, rx_data_count, rx_data_width,
+        rx_ref_ptr, rx_ref_count, rx_ref_width);
+    bobcat_rw_t ws = bobcat_go_ws_rw(ws_ptr, ws_bytes);
+    bobcat_rw_t data = bobcat_go_rw(out_ptr, out_bytes);
+    out.status = bobcat_tpc_decode_soft(ctx, &p, &rx, ws, data, &out.result);
+    return out;
+}
+
+static inline bobcat_go_qr_geom_res_t bobcat_go_qr_model2_geometry(bobcat_qr_model2_params_t p) {
+    bobcat_go_qr_geom_res_t out;
+    memset(&out, 0, sizeof(out));
+    out.status = bobcat_qr_model2_geometry(&p, &out.geom);
+    return out;
+}
+
+static inline bobcat_status_t bobcat_go_qr_model2_encode(
+    const bobcat_context_t *ctx,
+    bobcat_qr_model2_params_t p,
+    const void *data_ptr, size_t data_bytes,
+    void *ws_ptr, size_t ws_bytes,
+    void *out_ptr, size_t out_bytes
+) {
+    bobcat_ro_t data = bobcat_go_ro(data_ptr, data_bytes);
+    bobcat_rw_t ws = bobcat_go_ws_rw(ws_ptr, ws_bytes);
+    bobcat_rw_t out = bobcat_go_rw(out_ptr, out_bytes);
+    return bobcat_qr_model2_encode(ctx, &p, data, ws, out);
+}
+
+static inline bobcat_go_soft_res_t bobcat_go_qr_model2_decode_soft(
+    const bobcat_context_t *ctx,
+    bobcat_qr_model2_params_t p,
+    bobcat_verify_policy_t policy,
+    const void *rx_data_ptr, size_t rx_data_count, uint32_t rx_data_width,
+    const void *rx_ref_ptr, size_t rx_ref_count, uint32_t rx_ref_width,
+    void *ws_ptr, size_t ws_bytes,
+    void *out_ptr, size_t out_bytes
+) {
+    bobcat_go_soft_res_t out;
+    memset(&out, 0, sizeof(out));
+    bobcat_rx_t rx = bobcat_go_make_rx(
+        &policy, rx_data_ptr, rx_data_count, rx_data_width,
+        rx_ref_ptr, rx_ref_count, rx_ref_width);
+    bobcat_rw_t ws = bobcat_go_ws_rw(ws_ptr, ws_bytes);
+    bobcat_rw_t data = bobcat_go_rw(out_ptr, out_bytes);
+    out.status = bobcat_qr_model2_decode_soft(ctx, &p, &rx, ws, data, &out.result);
+    return out;
+}
+
 #endif /* BOBCAT_GO_BRIDGE_H */

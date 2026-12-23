@@ -1,5 +1,5 @@
 // Package bobcat provides safe, idiomatic, zero-hot-allocation Go bindings for
-// catid/bobcat (BOBCAT_2.0, all 60 C99 exports across 28 public types).
+// catid/bobcat (BOBCAT_2.0, all 67 C99 exports across 31 public types).
 package bobcat
 
 //go:generate bash ../build_native.sh
@@ -123,6 +123,8 @@ const (
 	CodecAdsb        Codec = C.BOBCAT_CODEC_ADSB
 	CodecBle         Codec = C.BOBCAT_CODEC_BLE
 	CodecRfid        Codec = C.BOBCAT_CODEC_RFID
+	CodecTpc         Codec = C.BOBCAT_CODEC_TPC
+	CodecQrModel2    Codec = C.BOBCAT_CODEC_QR_MODEL2
 )
 
 // Verification check bitmasks.
@@ -410,7 +412,8 @@ func (p VerifyPolicy) toC() C.bobcat_verify_policy_t {
 }
 
 // Rx bundles a VerifyPolicy, soft channel data LLRs, and optional reference LLRs.
-// Set OmitPolicy to true on VaraHfCombine to pass a NULL policy (inheriting VaraState's pinned policy).
+// Set OmitPolicy to true ONLY on VaraHfCombine to pass a NULL policy (inheriting VaraState's pinned policy).
+// All other soft decode entry points return ErrInvalidArg when OmitPolicy is true.
 type Rx struct {
 	Policy     VerifyPolicy
 	OmitPolicy bool

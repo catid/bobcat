@@ -238,6 +238,9 @@ func (c *Context) GolayShortDecodeSoft(
 	if c == nil || c.state == nil || ws == nil || ws.state == nil {
 		return SoftResult{}, ErrBadState
 	}
+	if rx.OmitPolicy {
+		return SoftResult{}, ErrInvalidArg
+	}
 	reqData, _, reqBits, gErr := golayShortGeometry(p)
 	if gErr != nil {
 		return SoftResult{}, gErr
@@ -359,6 +362,9 @@ func (c *Context) ShortDecodeBatch(
 	ws.invalidateDiag()
 	if c == nil || c.state == nil || ws == nil || ws.state == nil {
 		return ShortBatchResult{}, ErrBadState
+	}
+	if rx.OmitPolicy {
+		return ShortBatchResult{}, ErrInvalidArg
 	}
 	if looks < 1 || looks > maxShortBatchLooks {
 		return ShortBatchResult{}, ErrInvalidArg
