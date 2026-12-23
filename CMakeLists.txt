@@ -64,6 +64,8 @@ foreach(_mod IN ITEMS
     adsb
     ble
     rfid
+    tpc
+    qr_model2
 )
     if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/${_mod}/api.cpp")
         list(APPEND BOBCAT_CORE_SOURCES "src/${_mod}/api.cpp")
@@ -92,6 +94,12 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/vara_hf/sources.cmake")
 endif()
 if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/wireless/sources.cmake")
     include("${CMAKE_CURRENT_SOURCE_DIR}/src/wireless/sources.cmake")
+endif()
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/tpc/sources.cmake")
+    include("${CMAKE_CURRENT_SOURCE_DIR}/src/tpc/sources.cmake")
+endif()
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/qr_model2/sources.cmake")
+    include("${CMAKE_CURRENT_SOURCE_DIR}/src/qr_model2/sources.cmake")
 endif()
 
 add_library(bobcat_core_obj OBJECT ${BOBCAT_CORE_SOURCES})
@@ -171,6 +179,9 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/vara_hf/simd.cmake")
 endif()
 if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/wireless/simd.cmake")
     include("${CMAKE_CURRENT_SOURCE_DIR}/src/wireless/simd.cmake")
+endif()
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/tpc/simd.cmake")
+    include("${CMAKE_CURRENT_SOURCE_DIR}/src/tpc/simd.cmake")
 endif()
 
 if(BOBCAT_DISPATCH_DEFS)

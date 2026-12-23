@@ -1,0 +1,66 @@
+/*
+ * Bobcat (BOBCAT_2.0) — Runtime ISA Kernel Resolver for Rectangular TPC
+ * Copyright (c) 2026 Christopher A. Taylor.  All rights reserved.
+ * SPDX-License-Identifier: BSD-3-Clause
+ */
+
+#include "bobcat/bobcat.h"
+#include "core/dispatch.hpp"
+#include "tpc/kernels.hpp"
+
+namespace bobcat::tpc {
+
+const TpcKernelTable *resolve_tpc_kernels(uint32_t active_isa) noexcept {
+#if defined(BOBCAT_HAS_TPC_NEON_V80)
+    if (active_isa == static_cast<uint32_t>(BOBCAT_ISA_NEON)) {
+        const Arm64Subtier sub = active_arm64_subtier();
+#if defined(BOBCAT_HAS_TPC_NEON_SHA3)
+        if (sub >= Arm64Subtier::kNeonSha3) {
+            return &kTpcTableNeonSha3;
+        }
+#endif
+#if defined(BOBCAT_HAS_TPC_NEON_PMULL)
+        if (sub >= Arm64Subtier::kNeonPmull) {
+            return &kTpcTableNeonPmull;
+        }
+#endif
+        (void)sub;
+    }
+#endif
+    switch (active_isa) {
+        case BOBCAT_ISA_SCALAR:
+            return &kTpcTableScalar;
+#if defined(BOBCAT_HAS_TPC_SSSE3)
+        case BOBCAT_ISA_SSSE3:
+            return &kTpcTableSsse3;
+#endif
+#if defined(BOBCAT_HAS_TPC_AVX2)
+        case BOBCAT_ISA_AVX2:
+            return &kTpcTableAvx2;
+#endif
+#if defined(BOBCAT_HAS_TPC_AVX2_GFNI)
+        case BOBCAT_ISA_AVX2_GFNI:
+            return &kTpcTableAvx2Gfni;
+#endif
+#if defined(BOBCAT_HAS_TPC_AVX512)
+        case BOBCAT_ISA_AVX512:
+            return &kTpcTableAvx512;
+#endif
+#if defined(BOBCAT_HAS_TPC_AVX512_GFNI)
+        case BOBCAT_ISA_AVX512_GFNI:
+            return &kTpcTableAvx512Gfni;
+#endif
+#if defined(BOBCAT_HAS_TPC_NEON_V80)
+        case BOBCAT_ISA_NEON:
+            return &kTpcTableNeonV80;
+#endif
+#if defined(BOBCAT_HAS_TPC_WASM_SIMD128)
+        case BOBCAT_ISA_WASM_SIMD128:
+            return &kTpcTableWasmSimd128;
+#endif
+        default:
+            return &kTpcTableScalar;
+    }
+}
+
+} // namespace bobcat::tpc

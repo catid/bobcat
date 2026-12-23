@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Strict Per-TU 7-ISA Isolation, GFNI, ARM64 v8.0 NEON, .su Stack Ceiling,
--fno-lto, Hooks-OFF, Zero-Alloc, Linked-ELF & Frozen 60-Symbol BOBCAT_2.0 ABI Auditor."""
+-fno-lto, Hooks-OFF, Zero-Alloc, Linked-ELF & Frozen 67-Symbol BOBCAT_2.0 ABI Auditor."""
 
 from __future__ import annotations
 
@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any, Dict, FrozenSet, Iterable, List, Optional, Sequence, Set, Tuple
 
 # ============================================================================
-# 1. Frozen 60-Symbol BOBCAT_2.0 C99 ABI Manifest (Zero Drift Allowed)
+# 1. Frozen 67-Symbol BOBCAT_2.0 C99 ABI Manifest (Zero Drift Allowed)
 # ============================================================================
 
 EXPECTED_ELF_VERSION_NODE = "BOBCAT_2.0"
@@ -54,6 +54,9 @@ FROZEN_BOBCAT_2_0_EXPORTS: FrozenSet[str] = frozenset({
     "bobcat_plan_geometry",
     "bobcat_plan_init",
     "bobcat_plan_storage_bytes",
+    "bobcat_qr_model2_decode_soft",
+    "bobcat_qr_model2_encode",
+    "bobcat_qr_model2_geometry",
     "bobcat_quantize",
     "bobcat_rfid_decode",
     "bobcat_rfid_encode",
@@ -64,6 +67,10 @@ FROZEN_BOBCAT_2_0_EXPORTS: FrozenSet[str] = frozenset({
     "bobcat_rs1b_workspace_bytes",
     "bobcat_short_decode_batch",
     "bobcat_status_string",
+    "bobcat_tpc_decode",
+    "bobcat_tpc_decode_soft",
+    "bobcat_tpc_encode",
+    "bobcat_tpc_workspace_bytes",
     "bobcat_vara_hf_ack",
     "bobcat_vara_hf_combine",
     "bobcat_vara_hf_control_decode",
@@ -86,7 +93,7 @@ FROZEN_BOBCAT_2_0_EXPORTS: FrozenSet[str] = frozenset({
     "bobcat_workspace_soft_diag",
 })
 
-if len(FROZEN_BOBCAT_2_0_EXPORTS) != 60:
+if len(FROZEN_BOBCAT_2_0_EXPORTS) != 67:
     raise RuntimeError(f"Corrupted FROZEN_BOBCAT_2_0_EXPORTS count: {len(FROZEN_BOBCAT_2_0_EXPORTS)}")
 
 # ============================================================================
@@ -1785,7 +1792,7 @@ def audit_shared_lib(so_path: Path, source_dir: Path) -> Tuple[int, List[str]]:
     errors.extend(map_errs)
     if exp_map != FROZEN_BOBCAT_2_0_EXPORTS:
         errors.append(
-            f"{map_path}: BOBCAT_2.0 manifest drift vs frozen 60-symbol ABI! "
+            f"{map_path}: BOBCAT_2.0 manifest drift vs frozen 67-symbol ABI! "
             f"missing={sorted(FROZEN_BOBCAT_2_0_EXPORTS - exp_map)}, "
             f"extra={sorted(exp_map - FROZEN_BOBCAT_2_0_EXPORTS)}"
         )
@@ -1796,7 +1803,7 @@ def audit_shared_lib(so_path: Path, source_dir: Path) -> Tuple[int, List[str]]:
     else:
         pinned_syms = {ln.strip() for ln in exp_txt_path.read_text(encoding="utf-8").splitlines() if ln.strip()}
         if pinned_syms != FROZEN_BOBCAT_2_0_EXPORTS:
-            errors.append(f"{exp_txt_path}: ABI inventory drift vs frozen 60-symbol BOBCAT_2.0 set")
+            errors.append(f"{exp_txt_path}: ABI inventory drift vs frozen 67-symbol BOBCAT_2.0 set")
 
     manifest_rules = {
         "cargo.toml": ("bindings", "rust"),
@@ -1817,7 +1824,7 @@ def audit_shared_lib(so_path: Path, source_dir: Path) -> Tuple[int, List[str]]:
     hdr_syms = parse_header_c_exports(hdr_path)
     if hdr_syms != FROZEN_BOBCAT_2_0_EXPORTS:
         errors.append(
-            f"{hdr_path}: BOBCAT_2.0 header drift vs frozen 60-symbol ABI! "
+            f"{hdr_path}: BOBCAT_2.0 header drift vs frozen 67-symbol ABI! "
             f"missing={sorted(FROZEN_BOBCAT_2_0_EXPORTS - hdr_syms)}, "
             f"extra={sorted(hdr_syms - FROZEN_BOBCAT_2_0_EXPORTS)}"
         )
@@ -2570,7 +2577,7 @@ def run_selftest() -> None:
     expect(bool(parse_su_text("dyn_unb.su", "src/a.cpp:10:1:void f()\t128\tdynamic,unbounded\n", 12288)), "dynamic,unbounded .su not caught")
     expect(bool(parse_su_text("empty.su", "   \n\n", 12288)), "empty .su not caught")
 
-    # 6. Frozen 60-export ELF readelf --dyn-syms / -V + Mach-O + bobcat.map fixtures
+    # 6. Frozen 67-export ELF readelf --dyn-syms / -V + Mach-O + bobcat.map fixtures
     sorted_exports = sorted(FROZEN_BOBCAT_2_0_EXPORTS)
     dynsym_lines = ["   0: 0000000000000000     0 NOTYPE  LOCAL  DEFAULT  UND "]
     versym_entries = ["0 (*local*)"]
@@ -2739,7 +2746,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     run_selftest()
 
     ap = argparse.ArgumentParser(
-        description="Audit Bobcat 7-ISA per-TU isolation, .su stack ceiling, Hooks-OFF, linked ELFs & 60-symbol BOBCAT_2.0 ABI."
+        description="Audit Bobcat 7-ISA per-TU isolation, .su stack ceiling, Hooks-OFF, linked ELFs & 67-symbol BOBCAT_2.0 ABI."
     )
     ap.add_argument("build_dir_pos", nargs="?", type=Path, help="Optional positional CMake build directory.")
     ap.add_argument("--build-dir", default=None, type=Path, help="CMake build directory.")
@@ -2971,12 +2978,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         tot_i, simd_i, wm_errs = audit_wasm_module(wm, expect_simd128=True, allow_relaxed_simd=args.allow_wasm_relaxed_simd)
         errs.extend(wm_errs)
         if not wm_errs:
-            wasm_mod_summaries.append(f"{wm.name} (0 imports, 60/60 BOBCAT_2.0+malloc/free, {simd_i}/{tot_i} v128 insns, 0 float)")
+            wasm_mod_summaries.append(f"{wm.name} (0 imports, 67/67 BOBCAT_2.0+malloc/free, {simd_i}/{tot_i} v128 insns, 0 float)")
     for wsm in args.wasm_scalar_module:
         tot_i, simd_i, wm_errs = audit_wasm_module(wsm, expect_simd128=False)
         errs.extend(wm_errs)
         if not wm_errs:
-            wasm_mod_summaries.append(f"{wsm.name} (0 imports, 60/60 BOBCAT_2.0+malloc/free, {simd_i}/{tot_i} v128 insns, 0 float)")
+            wasm_mod_summaries.append(f"{wsm.name} (0 imports, 67/67 BOBCAT_2.0+malloc/free, {simd_i}/{tot_i} v128 insns, 0 float)")
 
     if args.require_shared and not verified_shared:
         errs.append("--require-shared specified, but no shared library was audited")

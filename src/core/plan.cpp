@@ -16,6 +16,8 @@
 #include "rs1b/internal.hpp"
 #include "vara_hf/internal.hpp"
 #include "viterbi/internal.hpp"
+#include "qr_model2/internal.hpp"
+#include "tpc/internal.hpp"
 #include "wireless/internal.hpp"
 
 #include <stddef.h>
@@ -42,6 +44,8 @@ struct alignas(64) bobcat_plan_t {
         bobcat_adsb_params_t adsb;
         bobcat_ble_params_t ble;
         bobcat_rfid_params_t rfid;
+        bobcat_tpc_params_t tpc;
+        bobcat_qr_model2_params_t qr_model2;
     } u;
 
     const bobcat::rs1b::Rs1bPlan *rs1b_plan_ptr;
@@ -95,7 +99,7 @@ static bobcat_status_t validate_plan_handle(const bobcat_plan_t *plan) noexcept 
     if (plan->self_addr != static_cast<uint64_t>(reinterpret_cast<uintptr_t>(plan)) ||
         plan->abi_cookie != BOBCAT_ABI_VERSION ||
         plan->codec < static_cast<uint32_t>(BOBCAT_CODEC_RS1B) ||
-        plan->codec > static_cast<uint32_t>(BOBCAT_CODEC_RFID)) {
+        plan->codec > static_cast<uint32_t>(BOBCAT_CODEC_QR_MODEL2)) {
         return BOBCAT_ERR_BAD_STATE;
     }
     const size_t expected_plan_bytes =
@@ -479,6 +483,54 @@ static bobcat_status_t compute_spec_geometry(
             break;
         }
 
+        case BOBCAT_CODEC_TPC: {
+            if (spec->batch != 1u) {
+                return BOBCAT_ERR_INVALID_ARG;
+            }
+            const auto *p = static_cast<const bobcat_tpc_params_t *>(spec->params);
+            tpc::TpcProfileGeometry tg{};
+            const bobcat_status_t st = tpc::validate_tpc_params(p, &tg);
+            if (st != BOBCAT_OK) {
+                return st;
+            }
+            *out_params_bytes = sizeof(*p);
+            g.min_looks = 1u;
+            g.mandatory_checks = tg.mandatory_checks;
+            g.max_batch = 1u;
+            g.data_bits = tg.data_bits;
+            g.wire_bits = tg.wire_bits;
+            g.data_bytes = tg.data_bytes;
+            g.wire_bytes = tg.wire_bytes;
+            g.workspace_bytes = tg.workspace_bytes;
+            g.plan_bytes = kBasePlanBytes;
+            break;
+        }
+
+        case BOBCAT_CODEC_QR_MODEL2: {
+            if (spec->batch != 1u) {
+                return BOBCAT_ERR_INVALID_ARG;
+            }
+            const auto *p = static_cast<const bobcat_qr_model2_params_t *>(spec->params);
+            bobcat_qr_model2_geometry_t qg{};
+            const bobcat_status_t st = qr_model2::qr_model2_geometry_entry(p, &qg);
+            if (st != BOBCAT_OK) {
+                return st;
+            }
+            *out_params_bytes = sizeof(*p);
+            g.min_looks = qg.total_blocks;
+            g.mandatory_checks = BOBCAT_CHECK_SYNDROME | BOBCAT_CHECK_REENCODE;
+            g.max_batch = 1u;
+            g.data_bits = qg.data_bytes * 8u;
+            g.wire_bits = qg.expected_llr_count;
+            g.data_bytes = qg.data_bytes;
+            g.wire_bytes = (p->input_kind == BOBCAT_QR_INPUT_GRID_LLRS)
+                ? (static_cast<size_t>(qg.dimension) * qg.dimension)
+                : qg.total_codewords;
+            g.workspace_bytes = qg.workspace_bytes;
+            g.plan_bytes = kBasePlanBytes;
+            break;
+        }
+
         default:
             return BOBCAT_ERR_UNSUPPORTED_PROFILE;
     }
@@ -635,6 +687,12 @@ bobcat_status_t bobcat_plan_init(
         case BOBCAT_CODEC_RFID:
             plan->u.rfid = *static_cast<const bobcat_rfid_params_t *>(spec->params);
             break;
+        case BOBCAT_CODEC_TPC:
+            plan->u.tpc = *static_cast<const bobcat_tpc_params_t *>(spec->params);
+            break;
+        case BOBCAT_CODEC_QR_MODEL2:
+            plan->u.qr_model2 = *static_cast<const bobcat_qr_model2_params_t *>(spec->params);
+            break;
         default:
             return BOBCAT_ERR_UNSUPPORTED_PROFILE;
     }
@@ -728,6 +786,12 @@ bobcat_status_t bobcat_plan_encode(
         case BOBCAT_CODEC_RFID:
             return bobcat::wireless::rfid_encode_entry(
                 &plan->ctx, &plan->u.rfid, data, workspace, coded);
+        case BOBCAT_CODEC_TPC:
+            return bobcat::tpc::tpc_encode_entry(
+                &plan->ctx, &plan->u.tpc, data, workspace, coded);
+        case BOBCAT_CODEC_QR_MODEL2:
+            return bobcat::qr_model2::qr_model2_encode_entry(
+                &plan->ctx, &plan->u.qr_model2, data, workspace, coded);
         default:
             return BOBCAT_ERR_UNSUPPORTED_PROFILE;
     }
@@ -779,6 +843,13 @@ bobcat_status_t bobcat_plan_decode(
             }
             return bobcat::golay::golay_short_decode_entry(
                 &plan->ctx, &plan->u.golay_short, received, workspace, decoded, &reports[0]);
+        case BOBCAT_CODEC_TPC:
+            if (erased.data != nullptr || erased.bytes != 0u ||
+                reports == nullptr || report_count != 1u) {
+                return BOBCAT_ERR_INVALID_ARG;
+            }
+            return bobcat::tpc::tpc_decode_entry(
+                &plan->ctx, &plan->u.tpc, received, workspace, decoded, &reports[0]);
         default:
             return BOBCAT_ERR_UNSUPPORTED_PROFILE;
     }
@@ -861,6 +932,12 @@ bobcat_status_t bobcat_plan_decode_soft(
         case BOBCAT_CODEC_RFID:
             return bobcat::wireless::rfid_decode_entry(
                 &plan->ctx, &plan->u.rfid, rx, workspace, decoded, &reports[0]);
+        case BOBCAT_CODEC_TPC:
+            return bobcat::tpc::tpc_decode_soft_entry(
+                &plan->ctx, &plan->u.tpc, rx, workspace, decoded, &reports[0]);
+        case BOBCAT_CODEC_QR_MODEL2:
+            return bobcat::qr_model2::qr_model2_decode_soft_entry(
+                &plan->ctx, &plan->u.qr_model2, rx, workspace, decoded, &reports[0]);
         default:
             return BOBCAT_ERR_UNSUPPORTED_PROFILE;
     }

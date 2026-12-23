@@ -295,5 +295,29 @@ int main() {
     }
 
     printf("PASS: test_layout (all 28 struct sizes, alignments & field offsets verified; ptr=%zu align64=%zu)\n", kPtr, kA64);
+
+    CHECK(sizeof(bobcat_tpc_params_t) == 16u);
+    CHECK(alignof(bobcat_tpc_params_t) == 4u);
+    CHECK(offsetof(bobcat_tpc_params_t, profile) == 0u);
+    CHECK(offsetof(bobcat_tpc_params_t, half_iterations) == 4u);
+    CHECK(offsetof(bobcat_tpc_params_t, chase_bits) == 8u);
+    CHECK(offsetof(bobcat_tpc_params_t, flags) == 12u);
+
+    CHECK(sizeof(bobcat_qr_model2_params_t) == 24u);
+    CHECK(alignof(bobcat_qr_model2_params_t) == 4u);
+    CHECK(offsetof(bobcat_qr_model2_params_t, version) == 0u);
+    CHECK(offsetof(bobcat_qr_model2_params_t, ec_level) == 4u);
+    CHECK(offsetof(bobcat_qr_model2_params_t, mask_pattern) == 8u);
+    CHECK(offsetof(bobcat_qr_model2_params_t, input_kind) == 12u);
+    CHECK(offsetof(bobcat_qr_model2_params_t, soft_mode) == 16u);
+    CHECK(offsetof(bobcat_qr_model2_params_t, flags) == 20u);
+
+    CHECK(sizeof(bobcat_qr_model2_geometry_t) == 40u + 4u * kPtr);
+    CHECK(alignof(bobcat_qr_model2_geometry_t) == kPtr);
+    CHECK(offsetof(bobcat_qr_model2_geometry_t, dimension) == 0u);
+    CHECK(offsetof(bobcat_qr_model2_geometry_t, remainder_bits) == 36u);
+    CHECK(offsetof(bobcat_qr_model2_geometry_t, total_codewords) == 40u);
+    CHECK(offsetof(bobcat_qr_model2_geometry_t, workspace_bytes) == 40u + 3u * kPtr);
+
     return 0;
 }

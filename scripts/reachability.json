@@ -1,7 +1,7 @@
 {
   "active_milestone": "BOBCAT_2.0",
   "milestone_slot_counts": {
-    "BOBCAT_2.0": 44,
+    "BOBCAT_2.0": 48,
     "M0": 2,
     "M1": 11,
     "M2": 24,
@@ -17,8 +17,10 @@
     "src/core/deferred/ldpc_hf.cpp": "bobcat_core_obj",
     "src/core/deferred/mlse.cpp": "bobcat_core_obj",
     "src/core/deferred/osd.cpp": "bobcat_core_obj",
+    "src/core/deferred/qr_model2.cpp": "bobcat_core_obj",
     "src/core/deferred/rfid.cpp": "bobcat_core_obj",
     "src/core/deferred/rs1b.cpp": "bobcat_core_obj",
+    "src/core/deferred/tpc.cpp": "bobcat_core_obj",
     "src/core/deferred/vara_hf.cpp": "bobcat_core_obj",
     "src/core/deferred/viterbi_wava.cpp": "bobcat_core_obj",
     "src/core/dispatch.cpp": "bobcat_core_obj",
@@ -72,6 +74,7 @@
     "src/osd/osd_kernels_scalar.cpp": "bobcat_core_obj",
     "src/osd/osd_kernels_ssse3.cpp": "bobcat_osd_ssse3",
     "src/osd/presets.cpp": "bobcat_core_obj",
+    "src/qr_model2/engine.cpp": "bobcat_core_obj",
     "src/rs1b/dispatch.cpp": "bobcat_core_obj",
     "src/rs1b/engine.cpp": "bobcat_core_obj",
     "src/rs1b/field.cpp": "bobcat_core_obj",
@@ -85,6 +88,17 @@
     "src/rs1b/rs1b_kernels_scalar.cpp": "bobcat_core_obj",
     "src/rs1b/rs1b_kernels_ssse3.cpp": "bobcat_rs1b_k_ssse3",
     "src/rs1b/soft.cpp": "bobcat_core_obj",
+    "src/tpc/dispatch.cpp": "bobcat_core_obj",
+    "src/tpc/engine.cpp": "bobcat_core_obj",
+    "src/tpc/tpc_kernels_avx2.cpp": "bobcat_tpc_avx2",
+    "src/tpc/tpc_kernels_avx2_gfni.cpp": "bobcat_tpc_avx2_gfni",
+    "src/tpc/tpc_kernels_avx512.cpp": "bobcat_tpc_avx512",
+    "src/tpc/tpc_kernels_avx512_gfni.cpp": "bobcat_tpc_avx512_gfni",
+    "src/tpc/tpc_kernels_neon_pmull.cpp": "bobcat_tpc_neon_pmull",
+    "src/tpc/tpc_kernels_neon_sha3.cpp": "bobcat_tpc_neon_sha3",
+    "src/tpc/tpc_kernels_neon_v80.cpp": "bobcat_tpc_neon_v80",
+    "src/tpc/tpc_kernels_scalar.cpp": "bobcat_core_obj",
+    "src/tpc/tpc_kernels_ssse3.cpp": "bobcat_tpc_ssse3",
     "src/vara_hf/dispatch.cpp": "bobcat_core_obj",
     "src/vara_hf/engine.cpp": "bobcat_core_obj",
     "src/vara_hf/vara_kernels_avx2.cpp": "bobcat_vara_avx2",
@@ -130,8 +144,10 @@
     "src/core/deferred/ldpc_hf.cpp",
     "src/core/deferred/mlse.cpp",
     "src/core/deferred/osd.cpp",
+    "src/core/deferred/qr_model2.cpp",
     "src/core/deferred/rfid.cpp",
     "src/core/deferred/rs1b.cpp",
+    "src/core/deferred/tpc.cpp",
     "src/core/deferred/vara_hf.cpp",
     "src/core/deferred/viterbi_wava.cpp",
     "src/core/dispatch.cpp",
@@ -151,11 +167,15 @@
     "src/osd/engine.cpp",
     "src/osd/osd_kernels_scalar.cpp",
     "src/osd/presets.cpp",
+    "src/qr_model2/engine.cpp",
     "src/rs1b/dispatch.cpp",
     "src/rs1b/engine.cpp",
     "src/rs1b/field.cpp",
     "src/rs1b/rs1b_kernels_scalar.cpp",
     "src/rs1b/soft.cpp",
+    "src/tpc/dispatch.cpp",
+    "src/tpc/engine.cpp",
+    "src/tpc/tpc_kernels_scalar.cpp",
     "src/vara_hf/dispatch.cpp",
     "src/vara_hf/engine.cpp",
     "src/vara_hf/vara_kernels_scalar.cpp",
@@ -188,6 +208,9 @@
     "src/rs1b/rs1b_kernels_neon_pmull.cpp",
     "src/rs1b/rs1b_kernels_neon_sha3.cpp",
     "src/rs1b/rs1b_kernels_neon_v80.cpp",
+    "src/tpc/tpc_kernels_neon_pmull.cpp",
+    "src/tpc/tpc_kernels_neon_sha3.cpp",
+    "src/tpc/tpc_kernels_neon_v80.cpp",
     "src/vara_hf/vara_kernels_neon_dotprod.cpp",
     "src/vara_hf/vara_kernels_neon_sha3.cpp",
     "src/vara_hf/vara_kernels_neon_v80.cpp",
@@ -222,6 +245,11 @@
     "src/rs1b/rs1b_kernels_avx512.cpp",
     "src/rs1b/rs1b_kernels_avx512_gfni.cpp",
     "src/rs1b/rs1b_kernels_ssse3.cpp",
+    "src/tpc/tpc_kernels_avx2.cpp",
+    "src/tpc/tpc_kernels_avx2_gfni.cpp",
+    "src/tpc/tpc_kernels_avx512.cpp",
+    "src/tpc/tpc_kernels_avx512_gfni.cpp",
+    "src/tpc/tpc_kernels_ssse3.cpp",
     "src/vara_hf/vara_kernels_avx2.cpp",
     "src/vara_hf/vara_kernels_avx2_gfni.cpp",
     "src/vara_hf/vara_kernels_avx512.cpp",
@@ -919,6 +947,70 @@
       "slot": "reverse_bytes_lsb_msb",
       "table": "WirelessKernelTable",
       "table_slot_index": 3
+    },
+    {
+      "byte_offset_lp64": 0,
+      "index": 44,
+      "internal_callers": [
+        "src/tpc/engine.cpp"
+      ],
+      "milestone": "BOBCAT_2.0",
+      "module": "tpc",
+      "public_roots": [
+        "bobcat_tpc_encode",
+        "bobcat_tpc_decode",
+        "bobcat_tpc_decode_soft"
+      ],
+      "slot": "encode_rows",
+      "table": "TpcKernelTable",
+      "table_slot_index": 0
+    },
+    {
+      "byte_offset_lp64": 8,
+      "index": 45,
+      "internal_callers": [
+        "src/tpc/engine.cpp"
+      ],
+      "milestone": "BOBCAT_2.0",
+      "module": "tpc",
+      "public_roots": [
+        "bobcat_tpc_encode",
+        "bobcat_tpc_decode",
+        "bobcat_tpc_decode_soft"
+      ],
+      "slot": "transpose_bits",
+      "table": "TpcKernelTable",
+      "table_slot_index": 1
+    },
+    {
+      "byte_offset_lp64": 16,
+      "index": 46,
+      "internal_callers": [
+        "src/tpc/engine.cpp"
+      ],
+      "milestone": "BOBCAT_2.0",
+      "module": "tpc",
+      "public_roots": [
+        "bobcat_tpc_decode_soft"
+      ],
+      "slot": "transpose_i16",
+      "table": "TpcKernelTable",
+      "table_slot_index": 2
+    },
+    {
+      "byte_offset_lp64": 24,
+      "index": 47,
+      "internal_callers": [
+        "src/tpc/engine.cpp"
+      ],
+      "milestone": "BOBCAT_2.0",
+      "module": "tpc",
+      "public_roots": [
+        "bobcat_tpc_decode_soft"
+      ],
+      "slot": "chase_pyndiah_half_iter",
+      "table": "TpcKernelTable",
+      "table_slot_index": 3
     }
   ],
   "specialized_paths": [
@@ -1217,6 +1309,33 @@
         "ssse3": "kWirelessTableSsse3"
       },
       "tu_pattern": "src/wireless/wireless_kernels_{tier}.cpp"
+    },
+    {
+      "dispatch_cpp": "src/tpc/dispatch.cpp",
+      "dispatch_tokens": {
+        "avx2": "&kTpcTableAvx2",
+        "avx2_gfni": "&kTpcTableAvx2Gfni",
+        "avx512": "&kTpcTableAvx512",
+        "avx512_gfni": "&kTpcTableAvx512Gfni",
+        "neon_v80": "&kTpcTableNeonV80",
+        "scalar": "&kTpcTableScalar",
+        "ssse3": "&kTpcTableSsse3"
+      },
+      "header": "src/tpc/kernels.hpp",
+      "leading_data_fields": 0,
+      "milestone": "BOBCAT_2.0",
+      "module": "tpc",
+      "struct_name": "TpcKernelTable",
+      "tier_symbols": {
+        "avx2": "kTpcTableAvx2",
+        "avx2_gfni": "kTpcTableAvx2Gfni",
+        "avx512": "kTpcTableAvx512",
+        "avx512_gfni": "kTpcTableAvx512Gfni",
+        "neon_v80": "kTpcTableNeonV80",
+        "scalar": "kTpcTableScalar",
+        "ssse3": "kTpcTableSsse3"
+      },
+      "tu_pattern": "src/tpc/tpc_kernels_{tier}.cpp"
     }
   ],
   "tiers": [

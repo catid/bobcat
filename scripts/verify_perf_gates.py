@@ -1706,8 +1706,8 @@ def check_source_map(files: Dict[str, str]) -> List[str]:
         ):
             errors.append("abi/layout.json: public enums (status/isa/codec) must all be 4 bytes")
         layout_structs = layout.get("structs", {})
-        if len(layout_structs) != 28:
-            errors.append(f"abi/layout.json: expected 28 public structs, got {len(layout_structs)}")
+        if len(layout_structs) != 31:
+            errors.append(f"abi/layout.json: expected 31 public structs, got {len(layout_structs)}")
         parsed_hdr_structs, hdr_st_errs = parse_bobcat_h_structs_lp64(hdr_clean)
         errors.extend(hdr_st_errs)
         if set(parsed_hdr_structs.keys()) != set(layout_structs.keys()):
@@ -1732,8 +1732,8 @@ def check_source_map(files: Dict[str, str]) -> List[str]:
             ("structs_ilp32_align8", 4, 8),
         ):
             ilp_expected = layout.get(ilp_key, {})
-            if len(ilp_expected) != 28:
-                errors.append(f"abi/layout.json: {ilp_key} must contain 28 structs, got {len(ilp_expected)}")
+            if len(ilp_expected) != 31:
+                errors.append(f"abi/layout.json: {ilp_key} must contain 31 structs, got {len(ilp_expected)}")
                 continue
             ilp_got, ilp_errs = parse_bobcat_h_structs_abi(hdr_clean, ptr_sz, u64_al)
             errors.extend(ilp_errs)
@@ -1787,7 +1787,7 @@ def check_source_map(files: Dict[str, str]) -> List[str]:
         if m_bad:
             errors.append(f"{path_k}: forbidden allocator/exception/float/STL construct '{m_bad.group(0).strip()}'")
 
-    # 5. Full BOBCAT_2.0 8-Table (43/43-Slot, 56/56-TU) KernelTable Liveness & Production Reachability Gate
+    # 5. Full BOBCAT_2.0 9-Table (48/48-Slot, 66/66-TU) KernelTable Liveness & Production Reachability Gate
     try:
         reach = json.loads(files["scripts/reachability.json"])
     except Exception as exc:
@@ -1803,8 +1803,8 @@ def check_source_map(files: Dict[str, str]) -> List[str]:
         errors.append(f"scripts/reachability.json: slot count {len(slot_entries)} != milestone {ms} count {expected_slot_count}")
     if tuple(reach.get("tiers", [])) != EXPECTED_TIERS:
         errors.append(f"scripts/reachability.json: tiers {reach.get('tiers')} != {list(EXPECTED_TIERS)}")
-    if len(table_entries) != 8:
-        errors.append(f"scripts/reachability.json: expected 8 kernel tables, found {len(table_entries)}")
+    if len(table_entries) != 9:
+        errors.append(f"scripts/reachability.json: expected 9 kernel tables, found {len(table_entries)}")
 
     registered_structs = {str(te.get("struct_name", "")) for te in table_entries}
     for path_k, content in sorted(files.items()):
@@ -5784,7 +5784,7 @@ def run_selftest(repo_root: Path) -> int:
         ("AGENTS.md anchor tamper", lambda m: m.__setitem__("AGENTS.md", m["AGENTS.md"] + "\ndrift\n"),
             ("AGENTS.md Spec Anchor drift vs scripts/anchor.json",)),
         ("P0-2: anchor.json abi_export_count drift 56->50", lambda m: m.__setitem__(
-            "scripts/anchor.json", m["scripts/anchor.json"].replace('"abi_export_count": 60', '"abi_export_count": 50', 1)),
+            "scripts/anchor.json", m["scripts/anchor.json"].replace('"abi_export_count": 67', '"abi_export_count": 50', 1)),
             ("AGENTS.md Spec Anchor export count mismatch vs scripts/anchor.json",)),
         ("A1 P2-1: bobcat.h struct alignment/field drift vs abi/layout.json", lambda m: m.__setitem__(
             "include/bobcat/bobcat.h",
@@ -6076,7 +6076,7 @@ def run_selftest(repo_root: Path) -> int:
             ("AGENTS.md must contain exactly 1 column-0 '### Repo Spec Anchor",)),
         ("missing export in bobcat.map", lambda m: m.__setitem__(
             "src/bobcat.map", m["src/bobcat.map"].replace("bobcat_verify;", "")),
-            ("4-way ABI symbol mismatch (expected 60): header=60, map=59",)),
+            ("4-way ABI symbol mismatch (expected 67): header=67, map=66",)),
         ("wildcard in bobcat.map global", lambda m: m.__setitem__(
             "src/bobcat.map", m["src/bobcat.map"].replace("bobcat_verify;", "bobcat_*;")),
             ("src/bobcat.map: forbidden wildcard in global section",)),
@@ -9349,7 +9349,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         return 1
 
     ap = argparse.ArgumentParser(description="BOBCAT_2.0 Spec-Anchor, 8-Table Reachability & CSV Ratchet Verifier.")
-    ap.add_argument("--check-source", type=Path, default=None, help="Verify source tree against Spec Anchor & 43/43 reachability.")
+    ap.add_argument("--check-source", type=Path, default=None, help="Verify source tree against Spec Anchor & 48/48 reachability.")
     ap.add_argument("--build-dir", type=Path, default=None, help="Optional CMake build directory to cross-check.")
     ap.add_argument("--baseline-dir", type=Path, default=None)
     ap.add_argument("--candidate-dir", type=Path, default=None)
@@ -9403,9 +9403,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 return 2
             errors.extend(check_build_dir_artifacts(sdir, bdir))
         summaries.append(
-            "Spec Anchor, 60-symbol 4-way ABI, zero-alloc/zero-float source, VTC, "
+            "Spec Anchor, 67-symbol 4-way ABI, zero-alloc/zero-float source, VTC, "
             "8193-entry Fixtures.lean==logadd.inc parity & "
-            "43/43 KernelTable reachability across 8 tables (56/56 ISA TUs) verified"
+            "48/48 KernelTable reachability across 9 tables (66/66 ISA TUs) verified"
         )
 
     if args.baseline_dir is not None or args.candidate_dir is not None:

@@ -124,6 +124,8 @@ typedef enum bobcat_codec_t {
     BOBCAT_CODEC_ADSB         = 8u,
     BOBCAT_CODEC_BLE          = 9u,
     BOBCAT_CODEC_RFID         = 10u,
+    BOBCAT_CODEC_TPC          = 11u,
+    BOBCAT_CODEC_QR_MODEL2    = 12u,
     BOBCAT_CODEC_PADDING      = 0x7FFFFFFFu
 } bobcat_codec_t;
 
@@ -477,6 +479,39 @@ typedef struct bobcat_rfid_params_t {
     bobcat_mlse_params_t line;
 } bobcat_rfid_params_t;
 
+typedef enum bobcat_tpc_profile_t {
+    BOBCAT_TPC_128X128        = 1u,
+    BOBCAT_TPC_128X128_CRC32C = 2u,
+    BOBCAT_TPC_256X256        = 3u,
+    BOBCAT_TPC_256X256_CRC32C = 4u
+} bobcat_tpc_profile_t;
+
+typedef struct bobcat_tpc_params_t {
+    uint32_t profile, half_iterations, chase_bits, flags;
+} bobcat_tpc_params_t;
+
+typedef enum bobcat_qr_ec_level_t {
+    BOBCAT_QR_EC_L = 0u,
+    BOBCAT_QR_EC_M = 1u,
+    BOBCAT_QR_EC_Q = 2u,
+    BOBCAT_QR_EC_H = 3u
+} bobcat_qr_ec_level_t;
+
+typedef enum bobcat_qr_input_kind_t {
+    BOBCAT_QR_INPUT_CODEWORD_LLRS = 0u,
+    BOBCAT_QR_INPUT_GRID_LLRS     = 1u
+} bobcat_qr_input_kind_t;
+
+typedef struct bobcat_qr_model2_params_t {
+    uint32_t version, ec_level, mask_pattern, input_kind, soft_mode, flags;
+} bobcat_qr_model2_params_t;
+
+typedef struct bobcat_qr_model2_geometry_t {
+    uint32_t dimension, total_blocks, group1_blocks, group2_blocks;
+    uint32_t group1_n, group1_k, group2_n, group2_k, parity_bytes, remainder_bits;
+    size_t total_codewords, data_bytes, expected_llr_count, workspace_bytes;
+} bobcat_qr_model2_geometry_t;
+
 /* Immutable precompiled codec plan handle stored in 64-byte-aligned caller arena. */
 typedef struct bobcat_plan_t bobcat_plan_t;
 
@@ -546,6 +581,16 @@ static inline bobcat_plan_spec_t bobcat_plan_for_rfid(
     bobcat_plan_spec_t s = { BOBCAT_CODEC_RFID, 0u, 1u, (const void *)p };
     return s;
 }
+static inline bobcat_plan_spec_t bobcat_plan_for_tpc(
+    const bobcat_tpc_params_t *p) {
+    bobcat_plan_spec_t s = { BOBCAT_CODEC_TPC, 0u, 1u, (const void *)p };
+    return s;
+}
+static inline bobcat_plan_spec_t bobcat_plan_for_qr_model2(
+    const bobcat_qr_model2_params_t *p) {
+    bobcat_plan_spec_t s = { BOBCAT_CODEC_QR_MODEL2, 0u, 1u, (const void *)p };
+    return s;
+}
 
 #if defined(__GNUC__) || defined(__clang__)
 #  pragma GCC diagnostic pop
@@ -579,6 +624,9 @@ typedef char bobcat_abi_checks[
      sizeof(bobcat_short_look_t) == 24u &&
      sizeof(bobcat_short_batch_result_t) == 72u + offsetof(bobcat_evidence_t, omitted_hi) &&
      sizeof(bobcat_viterbi_wava_params_t) == 48u + offsetof(bobcat_evidence_t, omitted_hi) &&
+     sizeof(bobcat_tpc_params_t) == 16u &&
+     sizeof(bobcat_qr_model2_params_t) == 24u &&
+     sizeof(bobcat_qr_model2_geometry_t) == 40u + 4u * sizeof(void *) &&
      offsetof(bobcat_verify_result_t, flags) == 20u) ? 1 : -1];
 
 /* 01–09. Version, dispatch, storage and workspace diagnostics */
@@ -783,6 +831,32 @@ BOBCAT_API bobcat_status_t bobcat_rfid_decode(
     const bobcat_context_t *ctx, const bobcat_rfid_params_t *p,
     const bobcat_rx_t *rx, bobcat_rw_t workspace, bobcat_rw_t data,
     bobcat_soft_result_t *report);
+
+/* 61–64. Rectangular Extended-BCH Turbo Product Codes (TPC) */
+BOBCAT_API bobcat_status_t bobcat_tpc_workspace_bytes(
+    const bobcat_tpc_params_t *p, size_t *bytes);
+BOBCAT_API bobcat_status_t bobcat_tpc_encode(
+    const bobcat_context_t *ctx, const bobcat_tpc_params_t *p,
+    bobcat_ro_t data, bobcat_rw_t workspace, bobcat_rw_t codeword);
+BOBCAT_API bobcat_status_t bobcat_tpc_decode(
+    const bobcat_context_t *ctx, const bobcat_tpc_params_t *p,
+    bobcat_ro_t received, bobcat_rw_t workspace, bobcat_rw_t data,
+    bobcat_hard_result_t *report);
+BOBCAT_API bobcat_status_t bobcat_tpc_decode_soft(
+    const bobcat_context_t *ctx, const bobcat_tpc_params_t *p,
+    const bobcat_rx_t *rx, bobcat_rw_t workspace, bobcat_rw_t data,
+    bobcat_soft_result_t *report);
+
+/* 65–67. ISO/IEC 18004 QR Model 2 (Versions 1..40, L/M/Q/H) Soft Deinterleaver & Multi-Block RS Helper */
+BOBCAT_API bobcat_status_t bobcat_qr_model2_geometry(
+    const bobcat_qr_model2_params_t *p, bobcat_qr_model2_geometry_t *out);
+BOBCAT_API bobcat_status_t bobcat_qr_model2_encode(
+    const bobcat_context_t *ctx, const bobcat_qr_model2_params_t *p,
+    bobcat_ro_t data, bobcat_rw_t workspace, bobcat_rw_t output);
+BOBCAT_API bobcat_status_t bobcat_qr_model2_decode_soft(
+    const bobcat_context_t *ctx, const bobcat_qr_model2_params_t *p,
+    const bobcat_rx_t *rx, bobcat_rw_t workspace, bobcat_rw_t data,
+    bobcat_soft_result_t *aggregate_report);
 
 #ifdef __cplusplus
 }

@@ -447,6 +447,90 @@ private:
     bool has_ctx_ = false;
 };
 
+
+inline bobcat_status_t tpc_workspace_bytes(
+    const bobcat_tpc_params_t &p,
+    size_t *bytes) noexcept {
+    return bobcat_tpc_workspace_bytes(&p, bytes);
+}
+
+inline bobcat_status_t tpc_encode(
+    const Context &ctx,
+    const bobcat_tpc_params_t &p,
+    std::span<const uint8_t> data,
+    WorkspaceView ws,
+    std::span<uint8_t> codeword) noexcept {
+    return bobcat_tpc_encode(ctx.raw(), &p, as_ro(data), ws.rw(), as_rw(codeword));
+}
+
+inline HardOutcome tpc_decode(
+    const Context &ctx,
+    const bobcat_tpc_params_t &p,
+    std::span<const uint8_t> received,
+    WorkspaceView ws,
+    std::span<uint8_t> data) noexcept {
+    HardOutcome out{};
+    out.status = bobcat_tpc_decode(ctx.raw(), &p, as_ro(received), ws.rw(), as_rw(data), &out.report);
+    if (out.status == BOBCAT_OK) {
+        out.has_diag = true;
+    } else if (out.status == BOBCAT_ERR_UNCORRECTABLE) {
+        size_t cnt = 0u;
+        if (bobcat_workspace_hard_diag(ws.ro(), &out.report, 1u, &cnt) == BOBCAT_OK && cnt > 0u) {
+            out.has_diag = true;
+        }
+    }
+    return out;
+}
+
+inline SoftOutcome tpc_decode_soft(
+    const Context &ctx,
+    const bobcat_tpc_params_t &p,
+    const bobcat_rx_t &rx,
+    WorkspaceView ws,
+    std::span<uint8_t> data) noexcept {
+    SoftOutcome out{};
+    out.status = bobcat_tpc_decode_soft(ctx.raw(), &p, &rx, ws.rw(), as_rw(data), &out.report);
+    if (out.status == BOBCAT_OK) {
+        out.has_diag = true;
+    } else if ((out.status == BOBCAT_ERR_REJECTED_UNVERIFIED || out.status == BOBCAT_ERR_UNCORRECTABLE) &&
+               bobcat_workspace_soft_diag(ws.ro(), &out.report) == BOBCAT_OK) {
+        out.has_diag = true;
+    }
+    return out;
+}
+
+inline bobcat_status_t qr_model2_geometry(
+    const bobcat_qr_model2_params_t &p,
+    bobcat_qr_model2_geometry_t *out) noexcept {
+    return bobcat_qr_model2_geometry(&p, out);
+}
+
+inline bobcat_status_t qr_model2_encode(
+    const Context &ctx,
+    const bobcat_qr_model2_params_t &p,
+    std::span<const uint8_t> data,
+    WorkspaceView ws,
+    std::span<uint8_t> output) noexcept {
+    return bobcat_qr_model2_encode(ctx.raw(), &p, as_ro(data), ws.rw(), as_rw(output));
+}
+
+inline SoftOutcome qr_model2_decode_soft(
+    const Context &ctx,
+    const bobcat_qr_model2_params_t &p,
+    const bobcat_rx_t &rx,
+    WorkspaceView ws,
+    std::span<uint8_t> data) noexcept {
+    SoftOutcome out{};
+    out.status = bobcat_qr_model2_decode_soft(ctx.raw(), &p, &rx, ws.rw(), as_rw(data), &out.report);
+    if (out.status == BOBCAT_OK) {
+        out.has_diag = true;
+    } else if ((out.status == BOBCAT_ERR_REJECTED_UNVERIFIED || out.status == BOBCAT_ERR_UNCORRECTABLE) &&
+               bobcat_workspace_soft_diag(ws.ro(), &out.report) == BOBCAT_OK) {
+        out.has_diag = true;
+    }
+    return out;
+}
+
 } // namespace bobcat
 
 #endif // BOBCAT_HPP

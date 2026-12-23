@@ -486,6 +486,61 @@ static void verify_all_codecs_against_scalar(
         CHECK(bobcat_ble_decode(&ctx, &bp, &brx, ws_got.rw(bws), { bdec_g, 11u }, &brep_g) == BOBCAT_OK);
         CHECK(memcmp(bdec_r, bdec_g, 11u) == 0 && memcmp(&brep_r, &brep_g, sizeof(brep_r)) == 0);
     }
+
+    // 9. TPC 128x128+CRC32C (10-ISA Chien-free Artin-Schreier Chase-Pyndiah + transpose)
+    {
+        bobcat_tpc_params_t tp{ BOBCAT_TPC_128X128_CRC32C, 6u, 4u, 0u };
+        size_t tws = 0u;
+        CHECK(bobcat_tpc_workspace_bytes(&tp, &tws) == BOBCAT_OK);
+        uint8_t tmsg[1593], tcw_r[2048]{}, tcw_g[2048]{}, tdec_r[1593]{}, tdec_g[1593]{};
+        for (size_t i = 0u; i < 1593u; ++i) tmsg[i] = static_cast<uint8_t>(splitmix64(&rng) & 0xFFu);
+        tmsg[1592] &= 0x80u;
+        CHECK(bobcat_tpc_encode(&scalar_ctx, &tp, { tmsg, 1593u }, ws_ref.rw(tws), { tcw_r, 2048u }) == BOBCAT_OK);
+        CHECK(bobcat_tpc_encode(&ctx, &tp, { tmsg, 1593u }, ws_got.rw(tws), { tcw_g, 2048u }) == BOBCAT_OK);
+        CHECK(memcmp(tcw_r, tcw_g, 2048u) == 0);
+
+        static int16_t tllrs[16384];
+        for (uint32_t b = 0u; b < 16384u; ++b) {
+            int16_t v = get_bit_msb(tcw_r, b) ? -1850 : 1850;
+            if ((b % 131u) == 7u) v = static_cast<int16_t>(-v / 4);
+            tllrs[b] = v;
+        }
+        bobcat_verify_policy_t tpol = pol;
+        tpol.fa_bits = 24u;
+        tpol.odds_bits = 8u;
+        bobcat_rx_t trx{ &tpol, bobcat_llr_i16(tllrs, 16384u), bobcat_llr_empty() };
+        bobcat_soft_result_t trep_r{}, trep_g{};
+        CHECK(bobcat_tpc_decode_soft(&scalar_ctx, &tp, &trx, ws_ref.rw(tws), { tdec_r, 1593u }, &trep_r) == BOBCAT_OK);
+        CHECK(bobcat_tpc_decode_soft(&ctx, &tp, &trx, ws_got.rw(tws), { tdec_g, 1593u }, &trep_g) == BOBCAT_OK);
+        CHECK(memcmp(tdec_r, tdec_g, 1593u) == 0 && memcmp(&trep_r, &trep_g, sizeof(trep_r)) == 0);
+    }
+
+    // 10. QR-Model2 V5-Q (unequal Group-1/Group-2 soft RS1B + 2D grid unmasking)
+    {
+        bobcat_qr_model2_params_t qp{ 5u, BOBCAT_QR_EC_Q, 2u, BOBCAT_QR_INPUT_GRID_LLRS, 0u, 0u };
+        bobcat_qr_model2_geometry_t qg{};
+        CHECK(bobcat_qr_model2_geometry(&qp, &qg) == BOBCAT_OK);
+        uint8_t qmsg[62], qgrid_r[1369]{}, qgrid_g[1369]{}, qdec_r[62]{}, qdec_g[62]{};
+        for (size_t i = 0u; i < 62u; ++i) qmsg[i] = static_cast<uint8_t>(splitmix64(&rng) & 0xFFu);
+        CHECK(bobcat_qr_model2_encode(&scalar_ctx, &qp, { qmsg, 62u }, ws_ref.rw(qg.workspace_bytes), { qgrid_r, 1369u }) == BOBCAT_OK);
+        CHECK(bobcat_qr_model2_encode(&ctx, &qp, { qmsg, 62u }, ws_got.rw(qg.workspace_bytes), { qgrid_g, 1369u }) == BOBCAT_OK);
+        CHECK(memcmp(qgrid_r, qgrid_g, 1369u) == 0);
+
+        int16_t qllrs[1369];
+        for (size_t i = 0u; i < 1369u; ++i) {
+            qllrs[i] = (qgrid_r[i] != 0u) ? -6400 : 6400;
+            if (i >= 520u && i < 536u) qllrs[i] = 0; // glare strip
+        }
+        bobcat_verify_policy_t qpol = pol;
+        qpol.looks = qg.total_blocks;
+        qpol.fa_bits = 24u;
+        qpol.odds_bits = 8u;
+        bobcat_rx_t qrx{ &qpol, bobcat_llr_i16(qllrs, 1369u), bobcat_llr_empty() };
+        bobcat_soft_result_t qrep_r{}, qrep_g{};
+        CHECK(bobcat_qr_model2_decode_soft(&scalar_ctx, &qp, &qrx, ws_ref.rw(qg.workspace_bytes), { qdec_r, 62u }, &qrep_r) == BOBCAT_OK);
+        CHECK(bobcat_qr_model2_decode_soft(&ctx, &qp, &qrx, ws_got.rw(qg.workspace_bytes), { qdec_g, 62u }, &qrep_g) == BOBCAT_OK);
+        CHECK(memcmp(qdec_r, qdec_g, 62u) == 0 && memcmp(&qrep_r, &qrep_g, sizeof(qrep_r)) == 0);
+    }
 }
 
 static void run_verify_vector_suite(
@@ -658,6 +713,6 @@ int main() {
     }
 #endif
 
-    printf("PASS: test_cross_isa (%zu selectors/sub-tiers verified bit-exact across >70,656 golden vectors + all 8 codec families)\n", tiers_tested);
+    printf("PASS: test_cross_isa (%zu selectors/sub-tiers verified bit-exact across >70,656 golden vectors + all 10 codec families)\n", tiers_tested);
     return 0;
 }

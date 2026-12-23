@@ -12,6 +12,7 @@
 #include "osd/kernels.hpp"
 #include "ldpc/kernels.hpp"
 #include "vara_hf/kernels.hpp"
+#include "tpc/kernels.hpp"
 #include "wireless/kernels.hpp"
 
 #include <stdio.h>
@@ -76,6 +77,11 @@ static void check_simd_dispatch(uint32_t active) {
         &wireless::WirelessKernelTable::ble_demap_p4_q8,
         &wireless::WirelessKernelTable::ble_k4_forward_acs_8,
         &wireless::WirelessKernelTable::reverse_bytes_lsb_msb);
+    check_simd_table(active, tpc::resolve_tpc_kernels,
+        &tpc::TpcKernelTable::encode_rows,
+        &tpc::TpcKernelTable::transpose_bits,
+        &tpc::TpcKernelTable::transpose_i16,
+        &tpc::TpcKernelTable::chase_pyndiah_half_iter);
 }
 
 int main() {

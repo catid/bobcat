@@ -513,6 +513,21 @@ int main(void) {
         }
     }
 
-    printf("PASS: test_c99_abi (60/60 BOBCAT_2.0 symbols, KAT fixtures, Plan, Diag & VTC non-mutation)\n");
+        {
+        bobcat_tpc_params_t tp;
+        bobcat_qr_model2_params_t qp;
+        bobcat_qr_model2_geometry_t qg;
+        size_t tws = 0u;
+        memset(&tp, 0, sizeof(tp));
+        tp.profile = BOBCAT_TPC_128X128;
+        CHECK(bobcat_tpc_workspace_bytes(&tp, &tws) == BOBCAT_OK && tws == 524288u);
+        memset(&qp, 0, sizeof(qp));
+        qp.version = 5u;
+        qp.ec_level = BOBCAT_QR_EC_Q;
+        CHECK(bobcat_qr_model2_geometry(&qp, &qg) == BOBCAT_OK);
+        CHECK(qg.total_blocks == 4u && qg.group1_blocks == 2u && qg.group2_blocks == 2u);
+        CHECK(qg.group1_n == 33u && qg.group1_k == 15u && qg.group2_n == 34u && qg.group2_k == 16u);
+    }
+    printf("PASS: test_c99_abi (67/67 BOBCAT_2.0 symbols, KAT fixtures, Plan, Diag & VTC non-mutation)\n");
     return 0;
 }

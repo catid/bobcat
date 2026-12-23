@@ -159,6 +159,38 @@
       },
       "sizeof_lp64": 24
     },
+    "bobcat_qr_model2_geometry_t": {
+      "alignof_lp64": 8,
+      "offsets": {
+        "data_bytes": 48,
+        "dimension": 0,
+        "expected_llr_count": 56,
+        "group1_blocks": 8,
+        "group1_k": 20,
+        "group1_n": 16,
+        "group2_blocks": 12,
+        "group2_k": 28,
+        "group2_n": 24,
+        "parity_bytes": 32,
+        "remainder_bits": 36,
+        "total_blocks": 4,
+        "total_codewords": 40,
+        "workspace_bytes": 64
+      },
+      "sizeof_lp64": 72
+    },
+    "bobcat_qr_model2_params_t": {
+      "alignof_lp64": 4,
+      "offsets": {
+        "ec_level": 4,
+        "flags": 20,
+        "input_kind": 12,
+        "mask_pattern": 8,
+        "soft_mode": 16,
+        "version": 0
+      },
+      "sizeof_lp64": 24
+    },
     "bobcat_qrn_params_t": {
       "alignof_lp64": 4,
       "offsets": {
@@ -266,6 +298,16 @@
         "verify": 0
       },
       "sizeof_lp64": 64
+    },
+    "bobcat_tpc_params_t": {
+      "alignof_lp64": 4,
+      "offsets": {
+        "chase_bits": 8,
+        "flags": 12,
+        "half_iterations": 4,
+        "profile": 0
+      },
+      "sizeof_lp64": 16
     },
     "bobcat_vara_hf_params_t": {
       "alignof_lp64": 4,
@@ -480,6 +522,38 @@
       },
       "sizeof": 16
     },
+    "bobcat_qr_model2_geometry_t": {
+      "alignof": 4,
+      "offsets": {
+        "data_bytes": 44,
+        "dimension": 0,
+        "expected_llr_count": 48,
+        "group1_blocks": 8,
+        "group1_k": 20,
+        "group1_n": 16,
+        "group2_blocks": 12,
+        "group2_k": 28,
+        "group2_n": 24,
+        "parity_bytes": 32,
+        "remainder_bits": 36,
+        "total_blocks": 4,
+        "total_codewords": 40,
+        "workspace_bytes": 52
+      },
+      "sizeof": 56
+    },
+    "bobcat_qr_model2_params_t": {
+      "alignof": 4,
+      "offsets": {
+        "ec_level": 4,
+        "flags": 20,
+        "input_kind": 12,
+        "mask_pattern": 8,
+        "soft_mode": 16,
+        "version": 0
+      },
+      "sizeof": 24
+    },
     "bobcat_qrn_params_t": {
       "alignof": 4,
       "offsets": {
@@ -587,6 +661,16 @@
         "verify": 0
       },
       "sizeof": 64
+    },
+    "bobcat_tpc_params_t": {
+      "alignof": 4,
+      "offsets": {
+        "chase_bits": 8,
+        "flags": 12,
+        "half_iterations": 4,
+        "profile": 0
+      },
+      "sizeof": 16
     },
     "bobcat_vara_hf_params_t": {
       "alignof": 4,
@@ -801,6 +885,38 @@
       },
       "sizeof": 16
     },
+    "bobcat_qr_model2_geometry_t": {
+      "alignof": 4,
+      "offsets": {
+        "data_bytes": 44,
+        "dimension": 0,
+        "expected_llr_count": 48,
+        "group1_blocks": 8,
+        "group1_k": 20,
+        "group1_n": 16,
+        "group2_blocks": 12,
+        "group2_k": 28,
+        "group2_n": 24,
+        "parity_bytes": 32,
+        "remainder_bits": 36,
+        "total_blocks": 4,
+        "total_codewords": 40,
+        "workspace_bytes": 52
+      },
+      "sizeof": 56
+    },
+    "bobcat_qr_model2_params_t": {
+      "alignof": 4,
+      "offsets": {
+        "ec_level": 4,
+        "flags": 20,
+        "input_kind": 12,
+        "mask_pattern": 8,
+        "soft_mode": 16,
+        "version": 0
+      },
+      "sizeof": 24
+    },
     "bobcat_qrn_params_t": {
       "alignof": 4,
       "offsets": {
@@ -908,6 +1024,16 @@
         "verify": 0
       },
       "sizeof": 64
+    },
+    "bobcat_tpc_params_t": {
+      "alignof": 4,
+      "offsets": {
+        "chase_bits": 8,
+        "flags": 12,
+        "half_iterations": 4,
+        "profile": 0
+      },
+      "sizeof": 16
     },
     "bobcat_vara_hf_params_t": {
       "alignof": 4,
