@@ -738,7 +738,8 @@ theorem failure_no_store
     1. **Abstract `B`-Lane Atomic Batch Specification (`runAtomicBatch`):** Any failing lane
        leaves all `B` caller output buffers and reports unchanged; an `OpStatus.ok` batch writes
        exact declared prefixes on every lane under hard validity or full VTC soft verification.
-    2. **Issuance vs Commit-Validation Separation (`src/core/commit.cpp:26-41` vs `53-65`):**
+    2. **Issuance vs Commit-Validation Separation (`VerifiedTicket::issue` at `src/core/commit.cpp:17-45`
+       vs `VerifiedTicket::validate_soft` at `src/core/commit.cpp:47-69`):**
        `VerifiedTicketSlot.issue` enforces full verification acceptance (`accepted = true`,
        `w < candidateCount`, `logPostRatio != LOG_ZERO`, `!hasTie`, mandatory flags, non-null
        `stagedPtr`) at token issuance; `VerifiedTicketSlot.validateSoft` verifies active single-use
@@ -746,7 +747,8 @@ theorem failure_no_store
        profile-cookie / generation-epoch identity at commit validation without re-checking
        issuance-only `winner < candidateCount` or `logPostRatio != LOG_ZERO`.
     3. **RS1B Batch Preparation, Pre-Validation & Sequential Commit-Loop Refinement
-       (`rs1bPrepareBatchCommits` + `rs1bSoftBatchExec`, `src/rs1b/soft.cpp:1365-1505`):**
+       (`rs1bPrepareBatchCommits` + `rs1bSoftBatchExec`, `rs1b_decode_soft_planned` at
+       `src/rs1b/soft.cpp:1407-1651` with `validate_soft`/`commit_soft` loops at `1620-1648`):**
        Batch preparation checks non-null/distinct output & report buffers and per-lane issuance;
        if any word fails status or `validateSoft`, `0` caller outputs or reports are touched; when
        `rs1bPrepareBatchCommits` succeeds, `rs1bSoftBatchExec` passes pre-validation, commits all

@@ -197,24 +197,30 @@ private theorem signed_scaled_bounds (v : Int) (s : Nat) (hs : s ≤ 32767) :
       refine ⟨⟨by omega, by omega⟩, fun h => False.elim (hv0 h), ?_, ?_⟩ <;> omega
 
 /-- Theorem 31 (`llr_clamp_safe`):
-    Promotion, widened minimum handling (`-128 -> -127`, `-32768 -> -32767`), RNE scaling, and
-    saturation yield normalized Q8 LLRs strictly within `[-32767, 32767]`, preserve zero and sign
-    monotonicity, keep intermediate products in signed 64-bit bounds, and ensure every allowed
-    Q8 disagreement total (and its Q16-scaled `256 * D` distance) fits signed 64 bits. -/
+    For width-valid `int8_t` (`width = 8`, `[-128, 127]`) and `int16_t` (`width = 16`,
+    `[-32768, 32767]`) raw channel inputs, promotion, widened minimum handling (`-128 -> -127`,
+    `-32768 -> -32767`), RNE scaling, and saturation yield normalized Q8 LLRs strictly within
+    `[-32767, 32767]`, preserve zero and sign monotonicity, keep intermediate products and RNE
+    rounding numerators in signed 64-bit bounds, and ensure every allowed Q8 disagreement total
+    (and its Q16-scaled `256 * D` distance) fits signed 64 bits. -/
 theorem llr_clamp_safe
     (rawVal : Int) (width : Nat) (scaleQ16 : Nat)
-    (_hScaleLo : 1 ≤ scaleQ16) (_hScaleHi : scaleQ16 ≤ kBobcatMaxLlrScaleQ16)
+    (hRaw : (width = 8 ∧ -128 ≤ rawVal ∧ rawVal ≤ 127) ∨
+            (width = 16 ∧ -32768 ≤ rawVal ∧ rawVal ≤ 32767))
+    (_hScaleLo : 1 ≤ scaleQ16) (hScaleHi : scaleQ16 ≤ kBobcatMaxLlrScaleQ16)
     (obsCount visits : Nat)
     (hObs : obsCount ≤ kBobcatMaxObservations)
     (hVis : visits ≤ kBobcatMaxHarqVisits)
     (disagree : Fin obsCount → Int)
     (hDis : ∀ i : Fin obsCount, 0 ≤ disagree i ∧ disagree i ≤ Int.ofNat (visits * kBobcatMaxQ8Mag)) :
     let out := normalizeOneLlrQ8 rawVal width scaleQ16
+    let prod := normalizeOneLlrIntermProd rawVal width scaleQ16
     let totalDisQ8 := (List.finRange obsCount).foldl (fun acc i => acc + disagree i) 0
     (-32767 ≤ out ∧ out ≤ 32767) ∧
     (rawVal = 0 → out = 0) ∧
     (0 ≤ rawVal → 0 ≤ out) ∧
     (rawVal ≤ 0 → out ≤ 0) ∧
+    (Int.ofNat prod ≤ kInt64MaxVal ∧ Int.ofNat (prod + 32768) ≤ kInt64MaxVal) ∧
     (kInt64MinVal ≤ totalDisQ8 ∧ totalDisQ8 ≤ kInt64MaxVal) ∧
     (kInt64MinVal ≤ 256 * totalDisQ8 ∧ 256 * totalDisQ8 ≤ kInt64MaxVal) := by
   dsimp only
@@ -237,6 +243,21 @@ theorem llr_clamp_safe
         refine ⟨?_, ?_, ?_⟩ <;> omega
       · simp only [↓reduceIte, hm]
         refine ⟨?_, ?_, ?_⟩ <;> omega
+  have hv_abs : v.natAbs ≤ 32767 := by
+    dsimp only [v]
+    rcases hRaw with ⟨rfl, hLo, hHi⟩ | ⟨rfl, hLo, hHi⟩
+    · simp only [beq_self_eq_true, ↓reduceIte]
+      by_cases hm : rawVal ≤ -128 <;> simp only [hm, ↓reduceIte] <;> omega
+    · have hbf : ((16 : Nat) == 8) = false := by decide
+      rw [hbf]
+      simp only [Bool.false_eq_true, ↓reduceIte]
+      by_cases hm : rawVal ≤ -32768 <;> simp only [hm, ↓reduceIte] <;> omega
+  have hProdEq : normalizeOneLlrIntermProd rawVal width scaleQ16 = v.natAbs * scaleQ16 := rfl
+  have hProdBound : normalizeOneLlrIntermProd rawVal width scaleQ16 ≤ 32767 * 262144 := by
+    rw [hProdEq]
+    have hMaxSc : kBobcatMaxLlrScaleQ16 = 262144 := rfl
+    rw [hMaxSc] at hScaleHi
+    exact Nat.mul_le_mul hv_abs hScaleHi
   have hout_eq : normalizeOneLlrQ8 rawVal width scaleQ16 =
       (if v == 0 then 0 else if v < 0 then -Int.ofNat s else Int.ofNat s) := rfl
   have hs_le : s ≤ 32767 := Nat.min_le_right _ _
@@ -254,13 +275,18 @@ theorem llr_clamp_safe
     exact Nat.mul_le_mul_right kBobcatMaxQ8Mag hVis
   have hmax_val : kBobcatMaxObservations * (kBobcatMaxHarqVisits * kBobcatMaxQ8Mag) = 17179344896 := rfl
   rw [hmax_val] at hmax_prod
-  have hmax_int : ((obsCount * (visits * kBobcatMaxQ8Mag) : Nat) : Int) ≤ 8589672448 := by
+  have hmax_int : ((obsCount * (visits * kBobcatMaxQ8Mag) : Nat) : Int) ≤ 17179344896 := by
     exact Int.ofNat_le.mpr hmax_prod
+  have hProd64 : Int.ofNat (normalizeOneLlrIntermProd rawVal width scaleQ16) ≤ kInt64MaxVal :=
+    Int.ofNat_le.mpr (Nat.le_trans hProdBound (by decide))
+  have hProdRne64 : Int.ofNat (normalizeOneLlrIntermProd rawVal width scaleQ16 + 32768) ≤ kInt64MaxVal :=
+    Int.ofNat_le.mpr (Nat.le_trans (Nat.add_le_add_right hProdBound 32768) (by decide))
   unfold kInt64MinVal kInt64MaxVal
   refine ⟨hsc.1,
           fun h0 => hsc.2.1 (hv_sign.1 h0),
           fun hp => hsc.2.2.1 (hv_sign.2.1 hp),
           fun hn => hsc.2.2.2 (hv_sign.2.2 hn),
+          ⟨hProd64, hProdRne64⟩,
           ⟨by omega, by omega⟩,
           ⟨by omega, by omega⟩⟩
 
@@ -445,26 +471,353 @@ theorem np_pfa_bound_log2
 
 /-! ### Theorem 41: `decision_cell_posterior` (`Q_cell`) -/
 
-/-- Theorem 41 (`decision_cell_posterior`):
-    Under certified lower bound `P(T | H_1) >= l / Q`, omission/list-loss upper bounds
-    `P(omitted | H_1, T) <= u_m / Q` and `P(listed_lost | H_1, T) <= u_w / Q` (`u = u_m + u_w < Q`),
-    null false-alarm bound `P_0(T) <= 2^(-F)`, and prior odds `pi_0 / pi_1 <= 2^h`, the posterior
-    correct-to-incorrect odds on decision event `T` satisfy the `Q_cell` lower bound
-    `((1 - u/Q) * (l/Q)) / ((u/Q)*(l/Q) + 2^(h - F))`. -/
-theorem decision_cell_posterior
+private theorem ceil_div_mul_ge (a D : Nat) (hD : 0 < D) :
+    a ≤ ((a + (D - 1)) / D) * D := by
+  have hMod := Nat.div_add_mod (a + (D - 1)) D
+  have hLt := Nat.mod_lt (a + (D - 1)) hD
+  have hComm : D * ((a + (D - 1)) / D) = ((a + (D - 1)) / D) * D := Nat.mul_comm _ _
+  rw [hComm] at hMod
+  generalize (a + (D - 1)) / D * D = qD at hMod
+  generalize (a + (D - 1)) % D = rD at hMod hLt
+  omega
+
+private def q96SqLo : Nat → Nat → Nat
+  | 0, x => x
+  | k + 1, x => q96SqLo k ((x * x) / (2 ^ 96))
+
+private def q96SqHi : Nat → Nat → Nat
+  | 0, x => x
+  | k + 1, x => q96SqHi k ((x * x) / (2 ^ 96) + 1)
+
+private theorem q96SqLo_bound (B : Nat) (hB : 2 ^ 96 = B) :
+    ∀ (k x : Nat), q96SqLo k x * B ^ (2 ^ k - 1) ≤ x ^ (2 ^ k)
+  | 0, x => by
+      dsimp only [q96SqLo]
+      have h0 : 2 ^ 0 - 1 = 0 := rfl
+      have h1 : 2 ^ 0 = 1 := rfl
+      rw [h0, h1, Nat.pow_zero, Nat.pow_one, Nat.mul_one]
+      exact Nat.le_refl x
+  | k + 1, x => by
+      dsimp only [q96SqLo]
+      let y := (x * x) / (2 ^ 96)
+      have hy : y * B ≤ x * x := by
+        rw [← hB]
+        exact Nat.div_mul_le_self (x * x) (2 ^ 96)
+      have hPowY : (y * B) ^ (2 ^ k) ≤ (x * x) ^ (2 ^ k) := Nat.pow_le_pow_left hy (2 ^ k)
+      have hRhs : (x * x) ^ (2 ^ k) = x ^ (2 ^ (k + 1)) := by
+        rw [← Nat.pow_two, ← Nat.pow_mul, Nat.pow_succ, Nat.mul_comm 2 (2 ^ k)]
+      have hLhsY : (y * B) ^ (2 ^ k) = y ^ (2 ^ k) * B ^ (2 ^ k) :=
+        Nat.mul_pow y B (2 ^ k)
+      rw [hLhsY, hRhs] at hPowY
+      have ih := Nat.mul_le_mul_right (B ^ (2 ^ k)) (q96SqLo_bound B hB k y)
+      have hExp : (2 ^ k - 1) + 2 ^ k = 2 ^ (k + 1) - 1 := by
+        have hkPos : 1 ≤ 2 ^ k := Nat.two_pow_pos k
+        rw [Nat.pow_succ]; omega
+      have hAssoc :
+          (q96SqLo k y * B ^ (2 ^ k - 1)) * B ^ (2 ^ k) =
+            q96SqLo k y * B ^ (2 ^ (k + 1) - 1) := by
+        rw [Nat.mul_assoc, ← Nat.pow_add, hExp]
+      rw [hAssoc] at ih
+      exact Nat.le_trans ih hPowY
+
+private theorem q96SqHi_bound (B : Nat) (hB : 2 ^ 96 = B) (hBPos : 0 < B) :
+    ∀ (k x : Nat), x ^ (2 ^ k) ≤ q96SqHi k x * B ^ (2 ^ k - 1)
+  | 0, x => by
+      dsimp only [q96SqHi]
+      have h0 : 2 ^ 0 - 1 = 0 := rfl
+      have h1 : 2 ^ 0 = 1 := rfl
+      rw [h0, h1, Nat.pow_zero, Nat.pow_one, Nat.mul_one]
+      exact Nat.le_refl x
+  | k + 1, x => by
+      dsimp only [q96SqHi]
+      let y := (x * x) / (2 ^ 96) + 1
+      have hy : x * x ≤ y * B := by
+        dsimp only [y]
+        have hDivMod : B * ((x * x) / B) + (x * x) % B = x * x := Nat.div_add_mod (x * x) B
+        have hModLt : (x * x) % B < B := Nat.mod_lt (x * x) hBPos
+        have hB2 : (x * x) / (2 ^ 96) = (x * x) / B := by rw [hB]
+        rw [hB2, Nat.add_mul, Nat.one_mul, Nat.mul_comm ((x * x) / B) B]
+        generalize B * ((x * x) / B) = qB at hDivMod ⊢
+        generalize (x * x) % B = rB at hDivMod hModLt
+        omega
+      have hPowY : (x * x) ^ (2 ^ k) ≤ (y * B) ^ (2 ^ k) := Nat.pow_le_pow_left hy (2 ^ k)
+      have hLhs : (x * x) ^ (2 ^ k) = x ^ (2 ^ (k + 1)) := by
+        rw [← Nat.pow_two, ← Nat.pow_mul, Nat.pow_succ, Nat.mul_comm 2 (2 ^ k)]
+      have hRhsY : (y * B) ^ (2 ^ k) = y ^ (2 ^ k) * B ^ (2 ^ k) :=
+        Nat.mul_pow y B (2 ^ k)
+      rw [hLhs, hRhsY] at hPowY
+      have ih := Nat.mul_le_mul_right (B ^ (2 ^ k)) (q96SqHi_bound B hB hBPos k y)
+      have hExp : (2 ^ k - 1) + 2 ^ k = 2 ^ (k + 1) - 1 := by
+        have hkPos : 1 ≤ 2 ^ k := Nat.two_pow_pos k
+        rw [Nat.pow_succ]; omega
+      have hAssoc :
+          (q96SqHi k y * B ^ (2 ^ k - 1)) * B ^ (2 ^ k) =
+            q96SqHi k y * B ^ (2 ^ (k + 1) - 1) := by
+        rw [Nat.mul_assoc, ← Nat.pow_add, hExp]
+      rw [hAssoc] at ih
+      exact Nat.le_trans hPowY ih
+
+private theorem kPow2NegKCeilQ60_check_lo :
+    ∀ bit : Fin 16, 2 * 2 ^ 96 ≤ q96SqLo (bit.val + 1) (kPow2NegKCeilQ60 bit * 2 ^ 36) := by
+  decide
+
+private theorem kPow2NegKCeilQ60_check_hi :
+    ∀ bit : Fin 16, q96SqHi (bit.val + 1) ((kPow2NegKCeilQ60 bit - 1) * 2 ^ 36) < 2 * 2 ^ 96 := by
+  decide
+
+private theorem kPow2NegKCeilQ60_exact_enclosure_aux
+    (B P60 P36 : Nat)
+    (hB : 2 ^ 96 = B) (hBPos : 0 < B)
+    (hP36 : 2 ^ 36 = P36) (hP36Pos : 0 < P36)
+    (hMul : P60 * P36 = B)
+    (bit : Fin 16) :
+    (kPow2NegKCeilQ60 bit - 1) ^ (2 ^ (bit.val + 1)) < 2 * P60 ^ (2 ^ (bit.val + 1)) ∧
+    2 * P60 ^ (2 ^ (bit.val + 1)) ≤ (kPow2NegKCeilQ60 bit) ^ (2 ^ (bit.val + 1)) := by
+  let k := bit.val + 1
+  have hkPos : 1 ≤ 2 ^ k := Nat.two_pow_pos k
+  have hPowB : B ^ (2 ^ k) = P60 ^ (2 ^ k) * P36 ^ (2 ^ k) := by
+    rw [← hMul, Nat.mul_pow]
+  have hPowBSplit : B * B ^ (2 ^ k - 1) = B ^ (2 ^ k) := by
+    have h1 : 1 + (2 ^ k - 1) = 2 ^ k := by omega
+    calc
+      B * B ^ (2 ^ k - 1) = B ^ 1 * B ^ (2 ^ k - 1) := by rw [Nat.pow_one]
+      _ = B ^ (1 + (2 ^ k - 1)) := (Nat.pow_add B 1 (2 ^ k - 1)).symm
+      _ = B ^ (2 ^ k) := by rw [h1]
+  have h36PowPos : 0 < P36 ^ (2 ^ k) := Nat.pow_pos hP36Pos
+  have hBRemPos : 0 < B ^ (2 ^ k - 1) := Nat.pow_pos hBPos
+  constructor
+  · have h1 := q96SqHi_bound B hB hBPos k ((kPow2NegKCeilQ60 bit - 1) * P36)
+    have hChk : q96SqHi k ((kPow2NegKCeilQ60 bit - 1) * P36) < 2 * B := by
+      rw [← hP36, ← hB]
+      exact kPow2NegKCeilQ60_check_hi bit
+    have h2 := Nat.mul_lt_mul_of_pos_right hChk hBRemPos
+    have h3 : ((kPow2NegKCeilQ60 bit - 1) * P36) ^ (2 ^ k) <
+        (2 * P60 ^ (2 ^ k)) * P36 ^ (2 ^ k) := by
+      calc
+        ((kPow2NegKCeilQ60 bit - 1) * P36) ^ (2 ^ k)
+            ≤ q96SqHi k ((kPow2NegKCeilQ60 bit - 1) * P36) * B ^ (2 ^ k - 1) := h1
+        _ < (2 * B) * B ^ (2 ^ k - 1) := h2
+        _ = 2 * (B * B ^ (2 ^ k - 1)) := by rw [Nat.mul_assoc]
+        _ = 2 * (P60 ^ (2 ^ k) * P36 ^ (2 ^ k)) := by rw [hPowBSplit, hPowB]
+        _ = (2 * P60 ^ (2 ^ k)) * P36 ^ (2 ^ k) := by rw [Nat.mul_assoc]
+    rw [Nat.mul_pow] at h3
+    exact Nat.lt_of_mul_lt_mul_right h3
+  · have h1 := q96SqLo_bound B hB k (kPow2NegKCeilQ60 bit * P36)
+    have hChk : 2 * B ≤ q96SqLo k (kPow2NegKCeilQ60 bit * P36) := by
+      rw [← hP36, ← hB]
+      exact kPow2NegKCeilQ60_check_lo bit
+    have h2 := Nat.mul_le_mul_right (B ^ (2 ^ k - 1)) hChk
+    have h3 : (2 * P60 ^ (2 ^ k)) * P36 ^ (2 ^ k) ≤
+        (kPow2NegKCeilQ60 bit * P36) ^ (2 ^ k) := by
+      calc
+        (2 * P60 ^ (2 ^ k)) * P36 ^ (2 ^ k)
+            = 2 * (P60 ^ (2 ^ k) * P36 ^ (2 ^ k)) := by rw [Nat.mul_assoc]
+        _ = 2 * (B * B ^ (2 ^ k - 1)) := by rw [← hPowB, ← hPowBSplit]
+        _ = (2 * B) * B ^ (2 ^ k - 1) := by rw [Nat.mul_assoc]
+        _ ≤ q96SqLo k (kPow2NegKCeilQ60 bit * P36) * B ^ (2 ^ k - 1) := h2
+        _ ≤ (kPow2NegKCeilQ60 bit * P36) ^ (2 ^ k) := h1
+    rw [Nat.mul_pow] at h3
+    exact Nat.le_of_mul_le_mul_right h3 h36PowPos
+
+private theorem kPow2NegKCeilQ60_exact_enclosure (bit : Fin 16) :
+    (kPow2NegKCeilQ60 bit - 1) ^ (2 ^ (bit.val + 1)) < 2 * (2 ^ 60) ^ (2 ^ (bit.val + 1)) ∧
+    2 * (2 ^ 60) ^ (2 ^ (bit.val + 1)) ≤ (kPow2NegKCeilQ60 bit) ^ (2 ^ (bit.val + 1)) :=
+  kPow2NegKCeilQ60_exact_enclosure_aux (2 ^ 96) (2 ^ 60) (2 ^ 36)
+    rfl (Nat.two_pow_pos 96) rfl (Nat.two_pow_pos 36) (by rw [← Nat.pow_add]) bit
+
+private def exp2FracLoopStep (fracQ16 : Nat) (acc : Nat) (i : Nat) : Nat :=
+  if h : i < 16 then
+    let oneQ60 := 1 <<< 60
+    if ((fracQ16 >>> (15 - i)) &&& 1) != 0 then
+      (acc * kPow2NegKCeilQ60 ⟨i, h⟩ + (oneQ60 - 1)) / oneQ60
+    else
+      acc
+  else
+    acc
+
+private theorem exp2FracLoop_prefix_enclosure_aux
+    (M P60 : Nat) (hM : 2 ^ 16 = M) (hP60 : 2 ^ 60 = P60) (hP60Pos : 0 < P60)
+    (fracQ16 : Nat) (hFracLt : fracQ16 < 65536) :
+    ∀ (n : Nat), n ≤ 16 →
+      let acc := (List.range n).foldl (exp2FracLoopStep fracQ16) P60
+      let pref := (fracQ16 >>> (16 - n)) <<< (16 - n)
+      2 ^ pref * P60 ^ M ≤ acc ^ M
+  | 0, _ => by
+      dsimp only
+      rw [List.range_zero, List.foldl_nil, Nat.sub_zero]
+      have hShr0 : fracQ16 >>> 16 = 0 := by
+        rw [Nat.shiftRight_eq_div_pow]
+        exact Nat.div_eq_of_lt hFracLt
+      have h0Shl : (0 <<< 16 : Nat) = 0 := rfl
+      rw [hShr0, h0Shl, Nat.pow_zero, Nat.one_mul]
+      exact Nat.le_refl _
+  | n + 1, hnLe => by
+      dsimp only
+      have hnLt : n < 16 := by omega
+      rw [List.range_succ, List.foldl_append, List.foldl_cons, List.foldl_nil]
+      let accPrev := (List.range n).foldl (exp2FracLoopStep fracQ16) P60
+      have ih : 2 ^ ((fracQ16 >>> (16 - n)) <<< (16 - n)) * P60 ^ M ≤ accPrev ^ M :=
+        exp2FracLoop_prefix_enclosure_aux M P60 hM hP60 hP60Pos fracQ16 hFracLt n (by omega)
+      let sh := 15 - n
+      have hSub1 : 16 - n = sh + 1 := by omega
+      have hSub2 : 16 - (n + 1) = sh := by omega
+      rw [hSub1] at ih
+      rw [hSub2]
+      have hBitSplit :
+          (fracQ16 >>> sh) <<< sh =
+            ((fracQ16 >>> (sh + 1)) <<< (sh + 1)) + (((fracQ16 >>> sh) % 2) * (2 ^ sh)) := by
+        simp only [Nat.shiftRight_eq_div_pow, Nat.shiftLeft_eq]
+        have hDiv2 : fracQ16 / (2 ^ (sh + 1)) = (fracQ16 / (2 ^ sh)) / 2 := by
+          rw [Nat.pow_succ, ← Nat.div_div_eq_div_mul]
+        rw [hDiv2, Nat.pow_succ]
+        let u := fracQ16 / (2 ^ sh)
+        change u * 2 ^ sh = (u / 2) * (2 ^ sh * 2) + (u % 2) * 2 ^ sh
+        have hDm : 2 * (u / 2) + u % 2 = u := Nat.div_add_mod u 2
+        calc
+          u * 2 ^ sh = (2 * (u / 2) + u % 2) * 2 ^ sh := by congr 1; exact hDm.symm
+          _ = (u / 2) * (2 ^ sh * 2) + (u % 2) * 2 ^ sh := by
+                rw [Nat.add_mul]
+                congr 1
+                ac_rfl
+      have hAnd1 : ((fracQ16 >>> sh) &&& 1) = (fracQ16 >>> sh) % 2 := Nat.and_one_is_mod _
+      unfold exp2FracLoopStep
+      simp only [hnLt, ↓reduceDIte]
+      change 2 ^ ((fracQ16 >>> sh) <<< sh) * P60 ^ M ≤
+        (if (((fracQ16 >>> sh) &&& 1) != 0) = true then
+          (accPrev * kPow2NegKCeilQ60 ⟨n, hnLt⟩ + ((1 <<< 60) - 1)) / (1 <<< 60)
+         else accPrev) ^ M
+      rw [hAnd1]
+      have hModCases : (fracQ16 >>> sh) % 2 = 0 ∨ (fracQ16 >>> sh) % 2 = 1 := by omega
+      rcases hModCases with hM0 | hM1
+      · rw [hBitSplit, hM0, Nat.zero_mul, Nat.add_zero]
+        have hBne0 : ((0 : Nat) != 0) = false := rfl
+        rw [hBne0]
+        exact ih
+      · rw [hBitSplit, hM1, Nat.one_mul]
+        have hBne1 : ((1 : Nat) != 0) = true := rfl
+        rw [hBne1]
+        simp only [↓reduceIte]
+        let tBit := kPow2NegKCeilQ60 ⟨n, hnLt⟩
+        let accNext := (accPrev * tBit + ((1 <<< 60) - 1)) / (1 <<< 60)
+        have hCeil0 : accPrev * tBit ≤ accNext * (1 <<< 60) :=
+          ceil_div_mul_ge (accPrev * tBit) (1 <<< 60) (by decide)
+        have hOne60 : (1 <<< 60 : Nat) = P60 := by rw [Nat.shiftLeft_eq, Nat.one_mul, hP60]
+        have hCeil : accPrev * tBit ≤ accNext * P60 := by rw [← hOne60]; exact hCeil0
+        have hCeilPow : (accPrev ^ M) * (tBit ^ M) ≤ (accNext ^ M) * (P60 ^ M) := by
+          rw [← Nat.mul_pow, ← Nat.mul_pow]
+          exact Nat.pow_le_pow_left hCeil M
+        have hTab : 2 * P60 ^ (2 ^ (n + 1)) ≤ tBit ^ (2 ^ (n + 1)) := by
+          rw [← hP60]
+          exact (kPow2NegKCeilQ60_exact_enclosure ⟨n, hnLt⟩).2
+        have hTabM : 2 ^ (2 ^ sh) * P60 ^ M ≤ tBit ^ M := by
+          have hPowW := Nat.pow_le_pow_left hTab (2 ^ sh)
+          have hExp16 : (2 ^ (n + 1)) * (2 ^ sh) = M := by
+            rw [← Nat.pow_add]
+            have h16 : (n + 1) + sh = 16 := by omega
+            rw [h16, hM]
+          rw [Nat.mul_pow, ← Nat.pow_mul, ← Nat.pow_mul, hExp16] at hPowW
+          exact hPowW
+        have hProd := Nat.mul_le_mul ih hTabM
+        have hRearr :
+            (2 ^ ((fracQ16 >>> (sh + 1)) <<< (sh + 1)) * P60 ^ M) *
+              (2 ^ (2 ^ sh) * P60 ^ M) =
+            (2 ^ (((fracQ16 >>> (sh + 1)) <<< (sh + 1)) + 2 ^ sh) * P60 ^ M) *
+              (P60 ^ M) := by
+          rw [Nat.pow_add]
+          ac_rfl
+        rw [hRearr] at hProd
+        have hComb := Nat.le_trans hProd hCeilPow
+        exact Nat.le_of_mul_le_mul_right hComb (Nat.pow_pos hP60Pos)
+
+private theorem finRange_foldl_eq_range :
+    ∀ (m : Nat) {α : Type} (f : α → Fin m → α) (g : α → Nat → α) (init : α),
+      (∀ (a : α) (i : Fin m), f a i = g a i.val) →
+      (List.finRange m).foldl f init = (List.range m).foldl g init := by
+  intro m α f g init hfg
+  have hMap : List.range m = (List.finRange m).map Fin.val := by
+    apply List.ext_getElem
+    · simp
+    · intro i _ _; simp
+  rw [hMap, List.foldl_map]
+  have hGen : ∀ (xs : List (Fin m)) (acc : α),
+      xs.foldl f acc = xs.foldl (fun a x => g a x.val) acc := by
+    intro xs
+    induction xs with
+    | nil => intro acc; rfl
+    | cons x xr ih => intro acc; simp [hfg, ih]
+  exact hGen (List.finRange m) init
+
+private theorem exp2FracCeilQ60_pow_ge
+    (M P60 : Nat) (hM : 2 ^ 16 = M) (hP60 : 2 ^ 60 = P60) (hP60Pos : 0 < P60)
+    (fracQ16 : Nat) (hFracLt : fracQ16 < 65536) :
+    2 ^ fracQ16 * P60 ^ M ≤ (exp2FracCeilQ60 fracQ16) ^ M := by
+  unfold exp2FracCeilQ60
+  dsimp only
+  have hOne60 : (1 <<< 60 : Nat) = P60 := by rw [Nat.shiftLeft_eq, Nat.one_mul, hP60]
+  by_cases h0 : fracQ16 = 0
+  · subst h0
+    have hBeq0 : ((0 : Nat) == 0) = true := rfl
+    rw [hBeq0]
+    simp only [↓reduceIte]
+    rw [hOne60, Nat.pow_zero, Nat.one_mul]
+    exact Nat.le_refl _
+  · have hbf : (fracQ16 == 0) = false := beq_false_of_ne h0
+    rw [hbf]
+    let stepFn := fun acc (bit : Fin 16) =>
+      if ((fracQ16 >>> (15 - bit.val)) &&& 1) != 0 then
+        (acc * kPow2NegKCeilQ60 bit + ((1 <<< 60) - 1)) / (1 <<< 60)
+      else acc
+    change 2 ^ fracQ16 * P60 ^ M ≤
+      ((if false = true then (1 <<< 60) else (List.finRange 16).foldl stepFn (1 <<< 60)) ^ M)
+    simp only [Bool.false_eq_true, ↓reduceIte]
+    rw [hOne60]
+    have hFoldEq :
+        (List.finRange 16).foldl stepFn P60 =
+          (List.range 16).foldl (exp2FracLoopStep fracQ16) P60 := by
+      apply finRange_foldl_eq_range
+      intro a bit
+      dsimp only [stepFn, exp2FracLoopStep]
+      simp only [bit.isLt, ↓reduceDIte]
+    rw [hFoldEq]
+    have h16 := exp2FracLoop_prefix_enclosure_aux M P60 hM hP60 hP60Pos fracQ16 hFracLt 16 (Nat.le_refl 16)
+    dsimp only at h16
+    have hSub0 : 16 - 16 = 0 := rfl
+    rw [hSub0, Nat.shiftRight_zero, Nat.shiftLeft_zero] at h16
+    exact h16
+
+private theorem pow_strict_mono_pos {a b : Nat} (hLt : b < a) :
+    ∀ {n : Nat}, 1 ≤ n → b ^ n < a ^ n
+  | 0, hn => by omega
+  | 1, _ => by rw [Nat.pow_one, Nat.pow_one]; exact hLt
+  | m + 2, _ => by
+      have ih := pow_strict_mono_pos hLt (n := m + 1) (by omega)
+      rw [Nat.pow_succ b (m + 1), Nat.pow_succ a (m + 1)]
+      have haPos : 0 < a := by omega
+      calc
+        b ^ (m + 1) * b ≤ b ^ (m + 1) * a := Nat.mul_le_mul_left _ (Nat.le_of_lt hLt)
+        _ < a ^ (m + 1) * a := Nat.mul_lt_mul_of_pos_right ih haPos
+
+private theorem le_of_pow_le {a b n : Nat} (hn : 1 ≤ n) (h : a ^ n ≤ b ^ n) : a ≤ b := by
+  apply Classical.byContradiction
+  intro hNot
+  have hLt : b < a := by omega
+  exact Nat.not_le_of_gt (pow_strict_mono_pos hLt hn) h
+
+private theorem decision_cell_posterior_rat
     (c : CellDecisionMasses)
-    (Q l u_m u_w h F : Nat)
+    (Q l u_m u_w pNum pDen F : Nat)
     (hQPos : 0 < Q)
     (_hlPos : 0 < l)
     (huLt : u_m + u_w < Q)
-    (hPrior : c.pi0 ≤ 2 ^ h * c.pi1)
+    (_hpDenPos : 0 < pDen)
+    (hPrior : pDen * c.pi0 ≤ pNum * c.pi1)
     (hPfa : 2 ^ F * c.h0Accept ≤ c.h0Total)
     (hSignalL : l * c.h1Total ≤ Q * c.h1EventT)
     (hOmitU : Q * c.mOmitted ≤ u_m * c.h1EventT)
     (hLostU : Q * c.mListedLost ≤ u_w * c.h1EventT) :
     let u := u_m + u_w
-    c.wrongJointScaled * (2 ^ F * (Q - u) * l) ≤
-      c.correctJointScaled * (2 ^ F * u * l + 2 ^ h * Q * Q) := by
+    c.wrongJointScaled * (2 ^ F * pDen * (Q - u) * l) ≤
+      c.correctJointScaled * (2 ^ F * pDen * u * l + pNum * Q * Q) := by
   dsimp only
   let u := u_m + u_w
   let E1 := c.h1EventT
@@ -484,56 +837,311 @@ theorem decision_cell_posterior
       have hqu : u + (Q - u) = Q := by omega
       rw [hqu]
     omega
-  -- Multiply desired inequality by positive `Q` and cancel `Q` at the end
   have hScaledByQ :
-      (c.wrongJointScaled * (2 ^ F * (Q - u) * l)) * Q ≤
-        (c.correctJointScaled * (2 ^ F * u * l + 2 ^ h * Q * Q)) * Q := by
+      (c.wrongJointScaled * (2 ^ F * pDen * (Q - u) * l)) * Q ≤
+        (c.correctJointScaled * (2 ^ F * pDen * u * l + pNum * Q * Q)) * Q := by
     unfold CellDecisionMasses.wrongJointScaled CellDecisionMasses.correctJointScaled
     have hSplitLhs :
         ((c.pi1 * (c.mOmitted + c.mListedLost) * c.h0Total + c.pi0 * c.h0Accept * c.h1Total) *
-          (2 ^ F * (Q - u) * l)) * Q =
-        (c.pi1 * c.h0Total * (2 ^ F * (Q - u) * l)) * (Q * (c.mOmitted + c.mListedLost)) +
-        (Q * (Q - u)) * (c.pi0 * (2 ^ F * c.h0Accept) * (l * c.h1Total)) := by
-      have h1 : (c.pi1 * (c.mOmitted + c.mListedLost) * c.h0Total + c.pi0 * c.h0Accept * c.h1Total) *
-          (2 ^ F * (Q - u) * l) * Q =
-          (c.pi1 * (c.mOmitted + c.mListedLost) * c.h0Total) * (2 ^ F * (Q - u) * l) * Q +
-          (c.pi0 * c.h0Accept * c.h1Total) * (2 ^ F * (Q - u) * l) * Q := by
-        rw [Nat.add_mul, Nat.add_mul]
-      rw [h1]
-      congr 1
-      · ac_rfl
-      · ac_rfl
+          (2 ^ F * pDen * (Q - u) * l)) * Q =
+        (c.pi1 * c.h0Total * (2 ^ F * pDen * (Q - u) * l)) * (Q * (c.mOmitted + c.mListedLost)) +
+        (Q * (Q - u)) * ((pDen * c.pi0) * (2 ^ F * c.h0Accept) * (l * c.h1Total)) := by
+      rw [Nat.add_mul, Nat.add_mul]
+      congr 1 <;> ac_rfl
     have hSplitRhs :
-        ((c.pi1 * c.mCorrect * c.h0Total) * (2 ^ F * u * l + 2 ^ h * Q * Q)) * Q =
-        (c.pi1 * c.h0Total * (2 ^ F * u * l)) * (Q * c.mCorrect) +
-        (c.pi1 * c.h0Total * (2 ^ h * Q * Q)) * (Q * c.mCorrect) := by
+        ((c.pi1 * c.mCorrect * c.h0Total) * (2 ^ F * pDen * u * l + pNum * Q * Q)) * Q =
+        (c.pi1 * c.h0Total * (2 ^ F * pDen * u * l)) * (Q * c.mCorrect) +
+        (c.pi1 * c.h0Total * (pNum * Q * Q)) * (Q * c.mCorrect) := by
       rw [Nat.mul_add, Nat.add_mul]
-      congr 1
-      · ac_rfl
-      · ac_rfl
+      congr 1 <;> ac_rfl
     rw [hSplitLhs, hSplitRhs]
     apply Nat.add_le_add
     · calc
-        (c.pi1 * c.h0Total * (2 ^ F * (Q - u) * l)) * (Q * (c.mOmitted + c.mListedLost))
-            ≤ (c.pi1 * c.h0Total * (2 ^ F * (Q - u) * l)) * (u * E1) :=
+        (c.pi1 * c.h0Total * (2 ^ F * pDen * (Q - u) * l)) * (Q * (c.mOmitted + c.mListedLost))
+            ≤ (c.pi1 * c.h0Total * (2 ^ F * pDen * (Q - u) * l)) * (u * E1) :=
               Nat.mul_le_mul_left _ hBadSum
-        _ = (c.pi1 * c.h0Total * (2 ^ F * u * l)) * ((Q - u) * E1) := by ac_rfl
-        _ ≤ (c.pi1 * c.h0Total * (2 ^ F * u * l)) * (Q * c.mCorrect) :=
+        _ = (c.pi1 * c.h0Total * (2 ^ F * pDen * u * l)) * ((Q - u) * E1) := by ac_rfl
+        _ ≤ (c.pi1 * c.h0Total * (2 ^ F * pDen * u * l)) * (Q * c.mCorrect) :=
               Nat.mul_le_mul_left _ hGoodLo
     · have hProd3 :
-          c.pi0 * (2 ^ F * c.h0Accept) * (l * c.h1Total) ≤
-            (2 ^ h * c.pi1) * c.h0Total * (Q * E1) := by
-        apply Nat.mul_le_mul
-        · exact Nat.mul_le_mul hPrior hPfa
-        · exact hSignalL
+          (pDen * c.pi0) * (2 ^ F * c.h0Accept) * (l * c.h1Total) ≤
+            (pNum * c.pi1) * c.h0Total * (Q * E1) :=
+        Nat.mul_le_mul (Nat.mul_le_mul hPrior hPfa) hSignalL
       calc
-        (Q * (Q - u)) * (c.pi0 * (2 ^ F * c.h0Accept) * (l * c.h1Total))
-            ≤ (Q * (Q - u)) * ((2 ^ h * c.pi1) * c.h0Total * (Q * E1)) :=
+        (Q * (Q - u)) * ((pDen * c.pi0) * (2 ^ F * c.h0Accept) * (l * c.h1Total))
+            ≤ (Q * (Q - u)) * ((pNum * c.pi1) * c.h0Total * (Q * E1)) :=
               Nat.mul_le_mul_left _ hProd3
-        _ = (c.pi1 * c.h0Total * (2 ^ h * Q * Q)) * ((Q - u) * E1) := by ac_rfl
-        _ ≤ (c.pi1 * c.h0Total * (2 ^ h * Q * Q)) * (Q * c.mCorrect) :=
+        _ = (c.pi1 * c.h0Total * (pNum * Q * Q)) * ((Q - u) * E1) := by ac_rfl
+        _ ≤ (c.pi1 * c.h0Total * (pNum * Q * Q)) * (Q * c.mCorrect) :=
               Nat.mul_le_mul_left _ hGoodLo
   exact Nat.le_of_mul_le_mul_right hScaledByQ hQPos
+
+private theorem cellForneyPassQ96_implies_pow_le
+    {lLoQ48 uHiQ48 logH0H1Q16 F b : Nat}
+    (hPass : cellForneyPassQ96 lLoQ48 uHiQ48 logH0H1Q16 F b = true) :
+    let q48 := 2 ^ 48
+    let num96 := (q48 - uHiQ48) * lLoQ48
+    let den96 := uHiQ48 * lLoQ48 + cellNoiseTerm96 logH0H1Q16 F
+    0 < den96 ∧ 2 ^ b * den96 ≤ num96 := by
+  unfold cellForneyPassQ96 at hPass
+  have hQ48Eq : (1 <<< 48 : Nat) = 2 ^ 48 := by rw [Nat.shiftLeft_eq, Nat.one_mul]
+  dsimp only at hPass ⊢
+  rw [hQ48Eq] at hPass
+  split at hPass
+  · cases hPass
+  · split at hPass
+    · cases hPass
+    · rename_i _ hNotGuard2
+      let num96 := (2 ^ 48 - uHiQ48) * lLoQ48
+      let den96 := uHiQ48 * lLoQ48 + cellNoiseTerm96 logH0H1Q16 F
+      have hDenPos : 0 < den96 := by
+        apply Classical.byContradiction
+        intro hNot
+        have hDen0 : den96 = 0 := by omega
+        apply hNotGuard2
+        change ((num96 == 0 || den96 == 0) || decide (128 ≤ b)) = true
+        rw [hDen0]
+        cases (num96 == 0) <;> rfl
+      have hShrGe : den96 ≤ num96 / (2 ^ b) := by
+        have hOneB : (1 <<< b : Nat) = 2 ^ b := by rw [Nat.shiftLeft_eq, Nat.one_mul]
+        rw [hOneB] at hPass
+        exact of_decide_eq_true hPass
+      have hPowBLe : 2 ^ b * den96 ≤ num96 := by
+        calc
+          2 ^ b * den96 ≤ 2 ^ b * (num96 / 2 ^ b) := Nat.mul_le_mul_left _ hShrGe
+          _ ≤ num96 := Nat.mul_div_le num96 (2 ^ b)
+      exact ⟨hDenPos, hPowBLe⟩
+
+private theorem decision_cell_posterior_q96_aux
+    (M P36 Q48 P60 : Nat)
+    (hM : 2 ^ 16 = M) (hMVal : M = 65536) (hM1 : 1 ≤ M)
+    (hP36 : 2 ^ 36 = P36)
+    (hQ48Pos : 0 < Q48)
+    (hP60 : 2 ^ 60 = P60) (hP60Pos : 0 < P60)
+    (hNoisePow : Q48 * Q48 = P36 * P60)
+    (c : CellDecisionMasses)
+    (lLoQ48 u_m u_w uHiQ48 logH0H1Q16 F : Nat)
+    (hlLoGe1 : 1 ≤ lLoQ48)
+    (_hlLoLe : lLoQ48 ≤ Q48)
+    (huLeHi : u_m + u_w ≤ uHiQ48)
+    (huHiLt : uHiQ48 < Q48)
+    (_hLogHi : logH0H1Q16 ≤ 32 * 65536)
+    (_hF20 : 20 ≤ F)
+    (_hF60 : F ≤ 60)
+    (hPriorQ16 : c.pi0 ^ M ≤ 2 ^ logH0H1Q16 * c.pi1 ^ M)
+    (hPfa : 2 ^ F * c.h0Accept ≤ c.h0Total)
+    (hSignalL : lLoQ48 * c.h1Total ≤ Q48 * c.h1EventT)
+    (hOmitU : Q48 * c.mOmitted ≤ u_m * c.h1EventT)
+    (hLostU : Q48 * c.mListedLost ≤ u_w * c.h1EventT) :
+    let hInt := logH0H1Q16 >>> 16
+    let hFrac := logH0H1Q16 &&& 0xFFFF
+    let fracQ60 := exp2FracCeilQ60 hFrac
+    let num96 := (Q48 - uHiQ48) * lLoQ48
+    let den96 := uHiQ48 * lLoQ48 + cellNoiseTerm96 logH0H1Q16 F
+    P60 * c.pi0 ≤ (2 ^ hInt * fracQ60) * c.pi1 ∧
+    c.wrongJointScaled * num96 ≤ c.correctJointScaled * den96 := by
+  dsimp only
+  have hhIntDiv : (logH0H1Q16 >>> 16) = logH0H1Q16 / 65536 := Nat.shiftRight_eq_div_pow logH0H1Q16 16
+  have hhFracMod : (logH0H1Q16 &&& 0xFFFF) = logH0H1Q16 % 65536 := Nat.and_two_pow_sub_one_eq_mod logH0H1Q16 16
+  have hhFracLt : (logH0H1Q16 &&& 0xFFFF) < 65536 := by
+    rw [hhFracMod]; exact Nat.mod_lt _ (by decide)
+  have hLogDecomp : M * (logH0H1Q16 >>> 16) + (logH0H1Q16 &&& 0xFFFF) = logH0H1Q16 := by
+    rw [hMVal, hhIntDiv, hhFracMod]; exact Nat.div_add_mod logH0H1Q16 65536
+  have hFracEnc : 2 ^ (logH0H1Q16 &&& 0xFFFF) * P60 ^ M ≤ (exp2FracCeilQ60 (logH0H1Q16 &&& 0xFFFF)) ^ M :=
+    exp2FracCeilQ60_pow_ge M P60 hM hP60 hP60Pos (logH0H1Q16 &&& 0xFFFF) hhFracLt
+  have hNoiseDef :
+      cellNoiseTerm96 logH0H1Q16 F =
+        (if F ≤ 36 + (logH0H1Q16 >>> 16) then
+           exp2FracCeilQ60 (logH0H1Q16 &&& 0xFFFF) <<< ((36 + (logH0H1Q16 >>> 16)) - F)
+         else
+           (exp2FracCeilQ60 (logH0H1Q16 &&& 0xFFFF) + (1 <<< (F - (36 + (logH0H1Q16 >>> 16)))) - 1) /
+             (1 <<< (F - (36 + (logH0H1Q16 >>> 16))))) := rfl
+  generalize exp2FracCeilQ60 (logH0H1Q16 &&& 0xFFFF) = fq at hFracEnc hNoiseDef ⊢
+  generalize cellNoiseTerm96 logH0H1Q16 F = nt at hNoiseDef ⊢
+  generalize (logH0H1Q16 >>> 16) = hInt at hLogDecomp hNoiseDef ⊢
+  generalize (logH0H1Q16 &&& 0xFFFF) = hFrac at hLogDecomp hFracEnc
+  have hPrior60 : P60 * c.pi0 ≤ (2 ^ hInt * fq) * c.pi1 := by
+    have hIntPow : (2 ^ hInt) ^ M = 2 ^ (M * hInt) := by
+      rw [← Nat.pow_mul, Nat.mul_comm]
+    have hFullEnc : 2 ^ logH0H1Q16 * P60 ^ M ≤ (2 ^ hInt * fq) ^ M := by
+      rw [Nat.mul_pow, hIntPow, ← hLogDecomp, Nat.pow_add, Nat.mul_assoc]
+      exact Nat.mul_le_mul_left (2 ^ (M * hInt)) hFracEnc
+    have hPiPow : (P60 * c.pi0) ^ M ≤ ((2 ^ hInt * fq) * c.pi1) ^ M := by
+      calc
+        (P60 * c.pi0) ^ M
+            = P60 ^ M * c.pi0 ^ M := Nat.mul_pow _ _ _
+        _ ≤ P60 ^ M * (2 ^ logH0H1Q16 * c.pi1 ^ M) :=
+              Nat.mul_le_mul_left _ hPriorQ16
+        _ = (2 ^ logH0H1Q16 * P60 ^ M) * c.pi1 ^ M := by ac_rfl
+        _ ≤ (2 ^ hInt * fq) ^ M * c.pi1 ^ M :=
+              Nat.mul_le_mul_right _ hFullEnc
+        _ = ((2 ^ hInt * fq) * c.pi1) ^ M := (Nat.mul_pow _ _ _).symm
+    exact le_of_pow_le hM1 hPiPow
+  let uExtra := uHiQ48 - (u_m + u_w)
+  have huSum : u_m + (u_w + uExtra) = uHiQ48 := by omega
+  have hLostHi : Q48 * c.mListedLost ≤ (u_w + uExtra) * c.h1EventT :=
+    Nat.le_trans hLostU (Nat.mul_le_mul_right _ (Nat.le_add_right u_w uExtra))
+  have hRatInst := decision_cell_posterior_rat c Q48 lLoQ48 u_m (u_w + uExtra)
+    (2 ^ hInt * fq) P60 F
+    hQ48Pos (by omega) (by omega) hP60Pos
+    hPrior60 hPfa hSignalL hOmitU hLostHi
+  dsimp only at hRatInst
+  rw [huSum] at hRatInst
+  have hNoiseEnc :
+      (2 ^ hInt * fq) * Q48 * Q48 ≤ 2 ^ F * P60 * nt := by
+    have h36PowEq : P36 * 2 ^ hInt = 2 ^ (36 + hInt) := by
+      rw [← hP36, ← Nat.pow_add]
+    have hLhsP60 : (2 ^ hInt * fq) * Q48 * Q48 = (P36 * 2 ^ hInt) * P60 * fq := by
+      calc
+        (2 ^ hInt * fq) * Q48 * Q48
+            = 2 ^ hInt * (Q48 * Q48) * fq := by ac_rfl
+        _ = 2 ^ hInt * (P36 * P60) * fq := by rw [hNoisePow]
+        _ = (P36 * 2 ^ hInt) * P60 * fq := by ac_rfl
+    rw [hLhsP60, hNoiseDef]
+    generalize 36 + hInt = s36 at h36PowEq ⊢
+    rw [h36PowEq]
+    by_cases hFLe : F ≤ s36
+    · simp only [hFLe, ↓reduceIte, Nat.shiftLeft_eq]
+      have hExpEq : 2 ^ F * 2 ^ (s36 - F) = 2 ^ s36 := by
+        rw [← Nat.pow_add]; congr 1; omega
+      have hEqAll :
+          2 ^ F * P60 * (fq * 2 ^ (s36 - F)) =
+            2 ^ s36 * P60 * fq := by
+        calc
+          2 ^ F * P60 * (fq * 2 ^ (s36 - F))
+              = (2 ^ F * 2 ^ (s36 - F)) * P60 * fq := by ac_rfl
+          _ = 2 ^ s36 * P60 * fq := by rw [hExpEq]
+      rw [hEqAll]
+      exact Nat.le_refl _
+    · simp only [hFLe, ↓reduceIte]
+      let rsh := F - s36
+      have hOneRsh : (1 <<< rsh : Nat) = 2 ^ rsh := by
+        rw [Nat.shiftLeft_eq, Nat.one_mul]
+      rw [hOneRsh]
+      have hCeilRsh : fq ≤ ((fq + 2 ^ rsh - 1) / (2 ^ rsh)) * (2 ^ rsh) := by
+        have hPosR : 0 < 2 ^ rsh := Nat.two_pow_pos rsh
+        generalize 2 ^ rsh = DR at hPosR ⊢
+        have hSubEq : fq + DR - 1 = fq + (DR - 1) := by omega
+        rw [hSubEq]
+        exact ceil_div_mul_ge fq DR hPosR
+      generalize (fq + 2 ^ rsh - 1) / (2 ^ rsh) = qCeil at hCeilRsh ⊢
+      have hExpR : 2 ^ s36 * 2 ^ rsh = 2 ^ F := by
+        dsimp only [rsh]
+        rw [← Nat.pow_add]; congr 1; omega
+      generalize 2 ^ rsh = DR at hCeilRsh hExpR ⊢
+      generalize 2 ^ s36 = PS at hExpR ⊢
+      calc
+        PS * P60 * fq
+            ≤ PS * P60 * (qCeil * DR) :=
+              Nat.mul_le_mul_left _ hCeilRsh
+        _ = (PS * DR) * P60 * qCeil := by ac_rfl
+        _ = 2 ^ F * P60 * qCeil := by rw [hExpR]
+  let num96 := (Q48 - uHiQ48) * lLoQ48
+  let den96 := uHiQ48 * lLoQ48 + nt
+  have hNum96 : c.wrongJointScaled * num96 ≤ c.correctJointScaled * den96 := by
+    have hFactorPos : 0 < 2 ^ F * P60 := Nat.mul_pos (Nat.two_pow_pos F) hP60Pos
+    have hSc :
+        (c.wrongJointScaled * num96) * (2 ^ F * P60) ≤
+          (c.correctJointScaled * den96) * (2 ^ F * P60) := by
+      have hLhsEq :
+          (c.wrongJointScaled * num96) * (2 ^ F * P60) =
+            c.wrongJointScaled * (2 ^ F * P60 * (Q48 - uHiQ48) * lLoQ48) := by
+        dsimp only [num96]; ac_rfl
+      have hRhsLe :
+          c.correctJointScaled * (2 ^ F * P60 * uHiQ48 * lLoQ48 + (2 ^ hInt * fq) * Q48 * Q48) ≤
+            (c.correctJointScaled * den96) * (2 ^ F * P60) := by
+        have hDenExpand :
+            (c.correctJointScaled * den96) * (2 ^ F * P60) =
+              c.correctJointScaled * (2 ^ F * P60 * uHiQ48 * lLoQ48 + 2 ^ F * P60 * nt) := by
+          dsimp only [den96]
+          rw [Nat.mul_assoc, Nat.add_mul]
+          congr 1
+          congr 1 <;> ac_rfl
+        rw [hDenExpand]
+        exact Nat.mul_le_mul_left _ (Nat.add_le_add_left hNoiseEnc _)
+      rw [hLhsEq]
+      exact Nat.le_trans hRatInst hRhsLe
+    exact Nat.le_of_mul_le_mul_right hSc hFactorPos
+  exact ⟨hPrior60, hNum96⟩
+
+/-- Theorem 41 (`decision_cell_posterior`):
+    1. **Rational Prior-Odds `Q_cell` Lower Bound:** Under certified signal floor `P(T | H_1) >= l / Q`,
+       omission/list-loss ceilings `P(omitted | H_1, T) <= u_m / Q` and
+       `P(listed_lost | H_1, T) <= u_w / Q` (`u = u_m + u_w < Q`), null false-alarm bound
+       `P_0(T) <= 2^(-F)`, and arbitrary rational prior odds `pDen * pi_0 <= pNum * pi_1`,
+       `wrongJointScaled * (2^F * pDen * (Q - u) * l) <= correctJointScaled * (2^F * pDen * u * l + pNum * Q^2)`.
+    2. **Exact 1-ULP Q60 Table & C++ Fractional Q16 `log_h0_h1_q16 in [0, 32 * 65536]` Coverage (`B2-23`):**
+       Every `kPow2NegKCeilQ60` entry is the exact 1-ULP upward Q60 ceiling of `2^(2^-(bit+1))`, and
+       for any permitted fractional Q16 prior `logH0H1Q16 <= 32 * 65536` (`pi_0^65536 <= 2^logH0H1Q16 * pi_1^65536`),
+       C++'s `exp2FracCeilQ60`, Q96 `cellNoiseTerm96`, and `cellForneyPassQ96` conservatively bound the
+       posterior odds ratio and enforce `2^b * wrongJointScaled <= correctJointScaled`. -/
+theorem decision_cell_posterior :
+    (∀ (c : CellDecisionMasses)
+       (Q l u_m u_w pNum pDen F : Nat),
+      0 < Q →
+      0 < l →
+      u_m + u_w < Q →
+      0 < pDen →
+      pDen * c.pi0 ≤ pNum * c.pi1 →
+      2 ^ F * c.h0Accept ≤ c.h0Total →
+      l * c.h1Total ≤ Q * c.h1EventT →
+      Q * c.mOmitted ≤ u_m * c.h1EventT →
+      Q * c.mListedLost ≤ u_w * c.h1EventT →
+      let u := u_m + u_w
+      c.wrongJointScaled * (2 ^ F * pDen * (Q - u) * l) ≤
+        c.correctJointScaled * (2 ^ F * pDen * u * l + pNum * Q * Q)) ∧
+    (∀ bit : Fin 16,
+      (kPow2NegKCeilQ60 bit - 1) ^ (2 ^ (bit.val + 1)) < 2 * (2 ^ 60) ^ (2 ^ (bit.val + 1)) ∧
+      2 * (2 ^ 60) ^ (2 ^ (bit.val + 1)) ≤ (kPow2NegKCeilQ60 bit) ^ (2 ^ (bit.val + 1))) ∧
+    (∀ (c : CellDecisionMasses)
+       (lLoQ48 u_m u_w uHiQ48 logH0H1Q16 F b : Nat),
+      1 ≤ lLoQ48 →
+      lLoQ48 ≤ 2 ^ 48 →
+      u_m + u_w ≤ uHiQ48 →
+      uHiQ48 < 2 ^ 48 →
+      logH0H1Q16 ≤ 32 * 65536 →
+      20 ≤ F →
+      F ≤ 60 →
+      c.pi0 ^ 65536 ≤ 2 ^ logH0H1Q16 * c.pi1 ^ 65536 →
+      2 ^ F * c.h0Accept ≤ c.h0Total →
+      lLoQ48 * c.h1Total ≤ 2 ^ 48 * c.h1EventT →
+      2 ^ 48 * c.mOmitted ≤ u_m * c.h1EventT →
+      2 ^ 48 * c.mListedLost ≤ u_w * c.h1EventT →
+      let hInt := logH0H1Q16 >>> 16
+      let hFrac := logH0H1Q16 &&& 0xFFFF
+      let fracQ60 := exp2FracCeilQ60 hFrac
+      let num96 := (2 ^ 48 - uHiQ48) * lLoQ48
+      let den96 := uHiQ48 * lLoQ48 + cellNoiseTerm96 logH0H1Q16 F
+      2 ^ 60 * c.pi0 ≤ (2 ^ hInt * fracQ60) * c.pi1 ∧
+      c.wrongJointScaled * num96 ≤ c.correctJointScaled * den96 ∧
+      (cellForneyPassQ96 lLoQ48 uHiQ48 logH0H1Q16 F b = true →
+        2 ^ b * c.wrongJointScaled ≤ c.correctJointScaled)) := by
+  refine ⟨decision_cell_posterior_rat, kPow2NegKCeilQ60_exact_enclosure, ?_⟩
+  intro c lLoQ48 u_m u_w uHiQ48 logH0H1Q16 F b
+    hl1 hl2 hu1 hu2 hLog hF1 hF2 hPrior hPfa hSig hOm hLo
+  dsimp only
+  have hPow96Eq : (2 ^ 48 : Nat) * (2 ^ 48) = (2 ^ 36) * (2 ^ 60) :=
+    (Nat.pow_add 2 48 48).symm.trans (Nat.pow_add 2 36 60)
+  rcases decision_cell_posterior_q96_aux 65536 (2 ^ 36) (2 ^ 48) (2 ^ 60)
+    (by decide) rfl (by decide) rfl (Nat.two_pow_pos 48) rfl (Nat.two_pow_pos 60)
+    hPow96Eq
+    c lLoQ48 u_m u_w uHiQ48 logH0H1Q16 F
+    hl1 hl2 hu1 hu2 hLog hF1 hF2 hPrior hPfa hSig hOm hLo with ⟨hP60, hNumDen⟩
+  refine ⟨hP60, hNumDen, ?_⟩
+  intro hPass
+  have hForney := cellForneyPassQ96_implies_pow_le hPass
+  rcases hForney with ⟨hDenPos, hPowBLe⟩
+  generalize cellNoiseTerm96 logH0H1Q16 F = nt at hNumDen hDenPos hPowBLe
+  generalize (2 ^ 48 : Nat) = Q48 at hNumDen hDenPos hPowBLe
+  let num96 := (Q48 - uHiQ48) * lLoQ48
+  let den96 := uHiQ48 * lLoQ48 + nt
+  have hMulDen : (2 ^ b * c.wrongJointScaled) * den96 ≤ c.correctJointScaled * den96 := by
+    calc
+      (2 ^ b * c.wrongJointScaled) * den96
+          = c.wrongJointScaled * (2 ^ b * den96) := by ac_rfl
+      _ ≤ c.wrongJointScaled * num96 := Nat.mul_le_mul_left _ hPowBLe
+      _ ≤ c.correctJointScaled * den96 := hNumDen
+  exact Nat.le_of_mul_le_mul_right hMulDen hDenPos
 
 /-! ### Theorem 42: `verified_commit_required` (VTC Soft Finish Gate) -/
 

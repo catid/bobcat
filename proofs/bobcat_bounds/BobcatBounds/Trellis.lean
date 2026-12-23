@@ -702,20 +702,21 @@ private theorem syndromeCutPathCheck_iff :
             exact hT
         exact ⟨⟨hInPref, hInSuff⟩, hBsLen, hSynRest⟩
 
-private theorem cert_pocsag32_edges :
-    syndromeCutSectionEdges kPocsag32PermutedCols = 14972 :=
+private theorem cert_pocsag32_inc_rank :
+    syndromeCutInclusiveRankSum kPocsag32PermutedCols = 14972 :=
   @Eq.refl Nat 14972
 
-private theorem cert_bt15_edges :
-    syndromeCutSectionEdges kBt15PermutedCols = 220 :=
+private theorem cert_bt15_inc_rank :
+    syndromeCutInclusiveRankSum kBt15PermutedCols = 220 :=
   @Eq.refl Nat 220
 
-/-- Enumerate all `2^m` binary bitlists of exact length `m`. -/
-private def allBoolLists : Nat → List (List Bool)
-  | 0 => [[]]
-  | m + 1 =>
-      (allBoolLists m).map (false :: ·) ++
-      (allBoolLists m).map (true :: ·)
+private theorem cert_pocsag32_exec_branches :
+    syndromeCutExecutedBranches kPocsag32PermutedCols = 21756 :=
+  @Eq.refl Nat 21756
+
+private theorem cert_bt15_exec_branches :
+    syndromeCutExecutedBranches kBt15PermutedCols = 316 :=
+  @Eq.refl Nat 316
 
 private theorem allBoolLists_mem_iff :
     ∀ (m : Nat) (bs : List Bool), bs ∈ allBoolLists m ↔ bs.length = m
@@ -738,6 +739,543 @@ private theorem allBoolLists_mem_iff :
             cases b
             · exact Or.inl ⟨u, hu, rfl⟩
             · exact Or.inr ⟨u, hu, rfl⟩
+
+private theorem allBoolLists_length : ∀ m : Nat, (allBoolLists m).length = 2 ^ m
+  | 0 => rfl
+  | m + 1 => by
+      simp only [allBoolLists, List.length_append, List.length_map, allBoolLists_length m]
+      rw [Nat.pow_succ]
+      omega
+
+private theorem nodup_map_inj_on_local {α β : Type} (f : α → β) :
+    ∀ (xs : List α), xs.Nodup → (∀ x ∈ xs, ∀ y ∈ xs, f x = f y → x = y) → (xs.map f).Nodup
+  | [], _, _ => List.Pairwise.nil
+  | x :: xr, hNd, hInj => by
+      rw [List.nodup_cons] at hNd
+      rw [List.map_cons, List.nodup_cons]
+      refine ⟨?_, nodup_map_inj_on_local f xr hNd.2
+        (fun a ha b hb => hInj a (by simp [ha]) b (by simp [hb]))⟩
+      intro hMem
+      rw [List.mem_map] at hMem
+      rcases hMem with ⟨y, hy, hEq⟩
+      have hxy : y = x := hInj y (by simp [hy]) x (by simp) hEq
+      exact hNd.1 (hxy ▸ hy)
+
+private theorem allBoolLists_nodup : ∀ m : Nat, (allBoolLists m).Nodup
+  | 0 => by simp [allBoolLists, List.Nodup]
+  | m + 1 => by
+      simp only [allBoolLists]
+      rw [List.nodup_append]
+      refine ⟨nodup_map_inj_on_local (false :: ·) _ (allBoolLists_nodup m)
+                (fun _ _ _ _ h => (List.cons.inj h).2),
+              nodup_map_inj_on_local (true :: ·) _ (allBoolLists_nodup m)
+                (fun _ _ _ _ h => (List.cons.inj h).2),
+              ?_⟩
+      intro x hx y hy hxy
+      rw [List.mem_map] at hx hy
+      rcases hx with ⟨_, _, rfl⟩
+      rcases hy with ⟨_, _, rfl⟩
+      nomatch hxy
+
+private theorem filter_len_le_local {α : Type} (p : α → Bool) :
+    ∀ (xs : List α), (xs.filter p).length ≤ xs.length
+  | [] => Nat.zero_le _
+  | x :: xr => by
+      simp only [List.filter]
+      cases p x <;> simp only [List.length_cons] <;> have := filter_len_le_local p xr <;> omega
+
+private theorem nodup_filter_ne_nat (a : Nat) :
+    ∀ (ys : List Nat), ys.Nodup → (ys.filter (· != a)).Nodup
+  | [], _ => List.Pairwise.nil
+  | y :: yr, h => by
+      rw [List.nodup_cons] at h
+      simp only [List.filter]
+      cases y != a
+      · exact nodup_filter_ne_nat a yr h.2
+      · rw [List.nodup_cons]
+        refine ⟨fun hm => h.1 (List.mem_filter.mp hm).1, nodup_filter_ne_nat a yr h.2⟩
+
+private theorem length_filter_ne_lt_of_mem (a : Nat) :
+    ∀ (ys : List Nat), a ∈ ys → (ys.filter (· != a)).length + 1 ≤ ys.length
+  | [], hm => nomatch hm
+  | y :: yr, hm => by
+      rcases List.mem_cons.mp hm with rfl | hTail
+      · simp only [List.filter, bne_self_eq_false, List.length_cons]
+        have hSub := filter_len_le_local (· != a) yr
+        omega
+      · have ih := length_filter_ne_lt_of_mem a yr hTail
+        simp only [List.filter, List.length_cons]
+        cases y != a <;> simp only [List.length_cons] <;> omega
+
+private theorem nodup_length_le_of_subset_nat :
+    ∀ (xs ys : List Nat), xs.Nodup → ys.Nodup → (∀ x ∈ xs, x ∈ ys) → xs.length ≤ ys.length
+  | [], _, _, _, _ => Nat.zero_le _
+  | x :: xr, ys, hx, hy, hSub => by
+      rw [List.nodup_cons] at hx
+      have hxMem : x ∈ ys := hSub x (by simp)
+      have hSubRest : ∀ z ∈ xr, z ∈ ys.filter (· != x) := by
+        intro z hz
+        rw [List.mem_filter]
+        exact ⟨hSub z (by simp [hz]), bne_iff_ne.mpr (fun hEq => hx.1 (hEq ▸ hz))⟩
+      have hLe := nodup_length_le_of_subset_nat xr (ys.filter (· != x)) hx.2
+        (nodup_filter_ne_nat x ys hy) hSubRest
+      have hFilt := length_filter_ne_lt_of_mem x ys hxMem
+      simp only [List.length_cons]
+      omega
+
+private theorem two_pow_pos_local : ∀ n : Nat, 0 < 2 ^ n
+  | 0 => by decide
+  | n + 1 => by rw [Nat.pow_succ]; have := two_pow_pos_local n; omega
+
+private theorem two_pow_inj_local : ∀ a b : Nat, 2 ^ a = 2 ^ b → a = b
+  | 0, 0, _ => rfl
+  | 0, b + 1, h => by rw [Nat.pow_succ] at h; have := two_pow_pos_local b; omega
+  | a + 1, 0, h => by rw [Nat.pow_succ] at h; have := two_pow_pos_local a; omega
+  | a + 1, b + 1, h => by
+      rw [Nat.pow_succ, Nat.pow_succ] at h
+      exact congrArg (· + 1) (two_pow_inj_local a b (by omega))
+
+private theorem boolListXor_all_false_eq :
+    ∀ (b1 b2 : List Bool),
+      b1.length = b2.length →
+      (∀ c ∈ boolListXor b1 b2, c = false) →
+      b1 = b2
+  | [], [], _, _ => rfl
+  | x :: xs, y :: ys, hL, hAll => by
+      simp only [List.length_cons] at hL
+      have hHead : xor x y = false := hAll (xor x y) (by simp [boolListXor])
+      have hEqHead : x = y := by cases x <;> cases y <;> simp at hHead <;> rfl
+      have hEqTail : xs = ys :=
+        boolListXor_all_false_eq xs ys (by omega) (fun c hc => hAll c (by simp [boolListXor, hc]))
+      rw [hEqHead, hEqTail]
+  | [], _ :: _, hL, _ => by simp at hL
+  | _ :: _, [], hL, _ => by simp at hL
+
+private theorem indep_rank_eq_length (B C : List Nat)
+    (hIndep : ∀ coeff : List Bool, coeff.length = B.length →
+      directColsSyndrome B coeff = 0 → ∀ c ∈ coeff, c = false)
+    (hSpanEq : ∀ x : Nat, inColSpan B x ↔ inColSpan C x) :
+    B.length = gf2RankCols C := by
+  let BC := gf2BasisOfCols C
+  rcases gf2BasisOfCols_spec C with ⟨psC, hEchC, hSpanBC⟩
+  have hIndepC : ∀ coeff : List Bool, coeff.length = BC.length →
+      directColsSyndrome BC coeff = 0 → ∀ c ∈ coeff, c = false :=
+    fun coeff hL hS => echelon_indep hEchC coeff hL (fun q _ => by rw [hS, Nat.zero_testBit])
+  let LB := (allBoolLists B.length).map (directColsSyndrome B)
+  let LC := (allBoolLists BC.length).map (directColsSyndrome BC)
+  have hNdB : LB.Nodup := by
+    apply nodup_map_inj_on_local (directColsSyndrome B) _ (allBoolLists_nodup B.length)
+    intro u1 hu1 u2 hu2 hSynEq
+    have hL1 : u1.length = B.length := (allBoolLists_mem_iff B.length u1).mp hu1
+    have hL2 : u2.length = B.length := (allBoolLists_mem_iff B.length u2).mp hu2
+    have hXorLen : (boolListXor u1 u2).length = B.length :=
+      (boolListXor_length u1 u2 (hL1.trans hL2.symm)).trans hL1
+    have hXorSyn : directColsSyndrome B (boolListXor u1 u2) = 0 := by
+      rw [directColsSyndrome_xor B u1 u2 hL1 hL2, hSynEq, Nat.xor_self]
+    exact boolListXor_all_false_eq u1 u2 (hL1.trans hL2.symm) (hIndep _ hXorLen hXorSyn)
+  have hNdC : LC.Nodup := by
+    apply nodup_map_inj_on_local (directColsSyndrome BC) _ (allBoolLists_nodup BC.length)
+    intro u1 hu1 u2 hu2 hSynEq
+    have hL1 : u1.length = BC.length := (allBoolLists_mem_iff BC.length u1).mp hu1
+    have hL2 : u2.length = BC.length := (allBoolLists_mem_iff BC.length u2).mp hu2
+    have hXorLen : (boolListXor u1 u2).length = BC.length :=
+      (boolListXor_length u1 u2 (hL1.trans hL2.symm)).trans hL1
+    have hXorSyn : directColsSyndrome BC (boolListXor u1 u2) = 0 := by
+      rw [directColsSyndrome_xor BC u1 u2 hL1 hL2, hSynEq, Nat.xor_self]
+    exact boolListXor_all_false_eq u1 u2 (hL1.trans hL2.symm) (hIndepC _ hXorLen hXorSyn)
+  have hMemIff : ∀ x : Nat, x ∈ LB ↔ x ∈ LC := by
+    intro x
+    have hB : x ∈ LB ↔ inColSpan B x := by
+      dsimp only [LB]
+      rw [List.mem_map]
+      constructor
+      · rintro ⟨u, hu, rfl⟩
+        exact ⟨u, (allBoolLists_mem_iff B.length u).mp hu, rfl⟩
+      · rintro ⟨u, hLu, rfl⟩
+        exact ⟨u, (allBoolLists_mem_iff B.length u).mpr hLu, rfl⟩
+    have hC : x ∈ LC ↔ inColSpan BC x := by
+      dsimp only [LC]
+      rw [List.mem_map]
+      constructor
+      · rintro ⟨u, hu, rfl⟩
+        exact ⟨u, (allBoolLists_mem_iff BC.length u).mp hu, rfl⟩
+      · rintro ⟨u, hLu, rfl⟩
+        exact ⟨u, (allBoolLists_mem_iff BC.length u).mpr hLu, rfl⟩
+    rw [hB, hC, hSpanEq x, hSpanBC x]
+  have hLe1 : LB.length ≤ LC.length :=
+    nodup_length_le_of_subset_nat LB LC hNdB hNdC (fun x hx => (hMemIff x).mp hx)
+  have hLe2 : LC.length ≤ LB.length :=
+    nodup_length_le_of_subset_nat LC LB hNdC hNdB (fun x hx => (hMemIff x).mpr hx)
+  have hLenEq : LB.length = LC.length := Nat.le_antisymm hLe1 hLe2
+  dsimp only [LB, LC] at hLenEq
+  rw [List.length_map, List.length_map, allBoolLists_length, allBoolLists_length] at hLenEq
+  exact two_pow_inj_local B.length BC.length hLenEq
+
+private theorem gf2RankCols_eq_of_span_eq (A C : List Nat)
+    (hSpanEq : ∀ x : Nat, inColSpan A x ↔ inColSpan C x) :
+    gf2RankCols A = gf2RankCols C := by
+  rcases gf2BasisOfCols_spec A with ⟨psA, hEchA, hSpanBA⟩
+  unfold gf2RankCols
+  exact indep_rank_eq_length (gf2BasisOfCols A) C
+    (fun coeff hL hS => echelon_indep hEchA coeff hL (fun q _ => by rw [hS, Nat.zero_testBit]))
+    (fun x => (hSpanBA x).trans (hSpanEq x))
+
+private theorem gf2RankCols_basis_self (cols : List Nat) :
+    gf2RankCols (gf2BasisOfCols cols) = (gf2BasisOfCols cols).length := by
+  rcases gf2BasisOfCols_spec cols with ⟨_, _, hSpan⟩
+  calc
+    gf2RankCols (gf2BasisOfCols cols) = gf2RankCols cols := gf2RankCols_eq_of_span_eq _ _ hSpan
+    _ = (gf2BasisOfCols cols).length := rfl
+
+private theorem gf2RankCols_cons_not_mem (c : Nat) (cs : List Nat)
+    (hNotIn : ¬ inColSpan cs c) :
+    gf2RankCols (c :: cs) = gf2RankCols cs + 1 := by
+  rcases gf2BasisOfCols_spec cs with ⟨ps, hEch, hSpanB⟩
+  have hEq := indep_rank_eq_length (c :: gf2BasisOfCols cs) (c :: cs)
+    (by
+      intro coeff hLen hSyn0
+      cases coeff with
+      | nil => simp at hLen
+      | cons b br =>
+          simp only [List.length_cons] at hLen
+          simp only [directColsSyndrome, nat_xor_def] at hSyn0
+          cases b with
+          | true =>
+              simp only [↓reduceIte] at hSyn0
+              have hcEq : c = directColsSyndrome (gf2BasisOfCols cs) br := by
+                have hT := congrArg (c ^^^ ·) hSyn0
+                rw [← Nat.xor_assoc, Nat.xor_self, Nat.zero_xor, Nat.xor_zero] at hT
+                exact hT.symm
+              exact False.elim (hNotIn ((hSpanB c).mp ⟨br, by omega, hcEq.symm⟩))
+          | false =>
+              simp only [Bool.false_eq_true, ↓reduceIte, Nat.zero_xor] at hSyn0
+              have hAllRest := echelon_indep hEch br (by omega)
+                (fun q _ => by rw [hSyn0, Nat.zero_testBit])
+              intro x hx
+              rcases List.mem_cons.mp hx with rfl | hTail
+              · rfl
+              · exact hAllRest x hTail)
+    (by
+      intro x
+      constructor
+      · exact inColSpan_mono (fun d hd => by
+          rcases List.mem_cons.mp hd with rfl | hdB
+          · exact inColSpan_mem (List.mem_cons_self)
+          · exact inColSpan_mono (fun e he => inColSpan_mem (List.mem_cons_of_mem c he))
+              ((hSpanB d).mp (inColSpan_mem hdB)))
+      · exact inColSpan_mono (fun d hd => by
+          rcases List.mem_cons.mp hd with rfl | hdCs
+          · exact inColSpan_mem (List.mem_cons_self)
+          · exact inColSpan_mono (fun e he => inColSpan_mem (List.mem_cons_of_mem c he))
+              ((hSpanB d).mpr (inColSpan_mem hdCs))))
+  simp only [List.length_cons] at hEq
+  exact hEq.symm
+
+private theorem gf2RankCols_le_length : ∀ cols : List Nat, gf2RankCols cols ≤ cols.length
+  | [] => Nat.zero_le _
+  | c :: cs => by
+      have ih := gf2RankCols_le_length cs
+      by_cases hIn : inColSpan cs c
+      · have hEq : gf2RankCols (c :: cs) = gf2RankCols cs :=
+          gf2RankCols_eq_of_span_eq (c :: cs) cs (fun x =>
+            ⟨inColSpan_mono (fun d hd => by
+               rcases List.mem_cons.mp hd with rfl | hTail
+               · exact hIn
+               · exact inColSpan_mem hTail),
+             inColSpan_mono (fun d hd => inColSpan_mem (by simp [hd]))⟩)
+        simp only [List.length_cons]
+        omega
+      · rw [gf2RankCols_cons_not_mem c cs hIn, List.length_cons]
+        omega
+
+private def synZeroCount (M : List Nat) (t : Nat) : Nat :=
+  ((allBoolLists M.length).filter (fun w => directColsSyndrome M w == t)).length
+
+private theorem filter_map_len_local {α β : Type} (f : α → β) (p : β → Bool) :
+    ∀ (xs : List α), ((xs.map f).filter p).length = (xs.filter (fun x => p (f x))).length
+  | [] => rfl
+  | x :: xr => by
+      simp only [List.map_cons, List.filter]
+      cases p (f x) <;> simp [filter_map_len_local f p xr]
+
+private theorem synZeroCount_cons (c : Nat) (cs : List Nat) (t : Nat) :
+    synZeroCount (c :: cs) t = synZeroCount cs t + synZeroCount cs (c ^^^ t) := by
+  unfold synZeroCount
+  simp only [List.length_cons, allBoolLists, List.filter_append, List.length_append,
+             filter_map_len_local]
+  congr 1
+  · congr 1; congr 1
+    funext u
+    simp [directColsSyndrome]
+  · congr 1; congr 1
+    funext u
+    simp only [directColsSyndrome, ↓reduceIte, nat_xor_def]
+    cases h1 : (c ^^^ directColsSyndrome cs u == t)
+    · cases h2 : (directColsSyndrome cs u == c ^^^ t)
+      · rfl
+      · exfalso
+        have he := beq_iff_eq.mp h2
+        have he' : c ^^^ directColsSyndrome cs u = t := by
+          rw [he, ← Nat.xor_assoc, Nat.xor_self, Nat.zero_xor]
+        rw [beq_iff_eq.mpr he'] at h1
+        nomatch h1
+    · have he := beq_iff_eq.mp h1
+      have he' : directColsSyndrome cs u = c ^^^ t := by
+        rw [← he, ← Nat.xor_assoc, Nat.xor_self, Nat.zero_xor]
+      exact (beq_iff_eq.mpr he').symm
+
+private theorem synZeroCount_eq :
+    ∀ (M : List Nat) (t : Nat),
+      synZeroCount M t = if gf2InSpan M t then 2 ^ (M.length - gf2RankCols M) else 0
+  | [], t => by
+      by_cases ht : t = 0
+      · subst ht
+        have hIn : gf2InSpan [] 0 = true := (gf2InSpan_iff [] 0).mpr (inColSpan_zero [])
+        rw [hIn]
+        rfl
+      · have hNotIn : gf2InSpan [] t = false := by
+          cases hB : gf2InSpan [] t with
+          | false => rfl
+          | true =>
+              rcases (gf2InSpan_iff [] t).mp hB with ⟨bs, hL, hS⟩
+              cases bs with
+              | nil => exact False.elim (ht hS.symm)
+              | cons _ _ => simp at hL
+        rw [hNotIn]
+        simp only [Bool.false_eq_true, ↓reduceIte, synZeroCount, List.length_nil, allBoolLists,
+                   List.filter, directColsSyndrome, beq_false_of_ne (Ne.symm ht), List.length_nil]
+  | c :: cs, t => by
+      rw [synZeroCount_cons c cs t, synZeroCount_eq cs t, synZeroCount_eq cs (c ^^^ t)]
+      have hRankLe : gf2RankCols cs ≤ cs.length := gf2RankCols_le_length cs
+      by_cases hCIn : inColSpan cs c
+      · have hSpanEq : ∀ x : Nat, inColSpan (c :: cs) x ↔ inColSpan cs x := fun x =>
+          ⟨inColSpan_mono (fun d hd => by
+             rcases List.mem_cons.mp hd with rfl | hTail
+             · exact hCIn
+             · exact inColSpan_mem hTail),
+           inColSpan_mono (fun d hd => inColSpan_mem (by simp [hd]))⟩
+        have hRankEq : gf2RankCols (c :: cs) = gf2RankCols cs :=
+          gf2RankCols_eq_of_span_eq (c :: cs) cs hSpanEq
+        by_cases hTIn : inColSpan cs t
+        · have hCTIn : inColSpan cs (c ^^^ t) := inColSpan_xor hCIn hTIn
+          have h1 : gf2InSpan cs t = true := (gf2InSpan_iff cs t).mpr hTIn
+          have h2 : gf2InSpan cs (c ^^^ t) = true := (gf2InSpan_iff cs (c ^^^ t)).mpr hCTIn
+          have h3 : gf2InSpan (c :: cs) t = true := (gf2InSpan_iff (c :: cs) t).mpr ((hSpanEq t).mpr hTIn)
+          rw [h1, h2, h3, hRankEq]
+          simp only [↓reduceIte, List.length_cons]
+          have hSub : cs.length + 1 - gf2RankCols cs = (cs.length - gf2RankCols cs) + 1 := by omega
+          rw [hSub, Nat.pow_succ]
+          omega
+        · have hCTNotIn : ¬ inColSpan cs (c ^^^ t) := fun hCT => by
+            have hT : inColSpan cs (c ^^^ (c ^^^ t)) := inColSpan_xor hCIn hCT
+            rw [← Nat.xor_assoc, Nat.xor_self, Nat.zero_xor] at hT
+            exact hTIn hT
+          have h1 : gf2InSpan cs t = false :=
+            Bool.eq_false_iff.mpr (fun h => hTIn ((gf2InSpan_iff cs t).mp h))
+          have h2 : gf2InSpan cs (c ^^^ t) = false :=
+            Bool.eq_false_iff.mpr (fun h => hCTNotIn ((gf2InSpan_iff cs (c ^^^ t)).mp h))
+          have h3 : gf2InSpan (c :: cs) t = false :=
+            Bool.eq_false_iff.mpr (fun h => hTIn ((hSpanEq t).mp ((gf2InSpan_iff (c :: cs) t).mp h)))
+          rw [h1, h2, h3]
+          rfl
+      · have hRankSucc : gf2RankCols (c :: cs) = gf2RankCols cs + 1 :=
+          gf2RankCols_cons_not_mem c cs hCIn
+        by_cases hAllIn : inColSpan (c :: cs) t
+        · have h3 : gf2InSpan (c :: cs) t = true := (gf2InSpan_iff (c :: cs) t).mpr hAllIn
+          rw [h3, hRankSucc]
+          simp only [↓reduceIte, List.length_cons, Nat.add_sub_add_right]
+          rcases hAllIn with ⟨bs, hL, hS⟩
+          cases bs with
+          | nil => simp at hL
+          | cons b br =>
+              simp only [List.length_cons] at hL
+              simp only [directColsSyndrome, nat_xor_def] at hS
+              cases b with
+              | false =>
+                  simp only [Bool.false_eq_true, ↓reduceIte, Nat.zero_xor] at hS
+                  have hTIn : inColSpan cs t := ⟨br, by omega, hS⟩
+                  have hCTNotIn : ¬ inColSpan cs (c ^^^ t) := fun hCT => by
+                    have hC : inColSpan cs ((c ^^^ t) ^^^ t) := inColSpan_xor hCT hTIn
+                    rw [Nat.xor_assoc, Nat.xor_self, Nat.xor_zero] at hC
+                    exact hCIn hC
+                  have h1 : gf2InSpan cs t = true := (gf2InSpan_iff cs t).mpr hTIn
+                  have h2 : gf2InSpan cs (c ^^^ t) = false :=
+                    Bool.eq_false_iff.mpr (fun h => hCTNotIn ((gf2InSpan_iff cs (c ^^^ t)).mp h))
+                  rw [h1, h2]
+                  simp
+              | true =>
+                  simp only [↓reduceIte] at hS
+                  have hCTIn : inColSpan cs (c ^^^ t) := ⟨br, by omega, by
+                    rw [← hS, ← Nat.xor_assoc, Nat.xor_self, Nat.zero_xor]⟩
+                  have hTNotIn : ¬ inColSpan cs t := fun hT => by
+                    have hC : inColSpan cs ((c ^^^ t) ^^^ t) := inColSpan_xor hCTIn hT
+                    rw [Nat.xor_assoc, Nat.xor_self, Nat.xor_zero] at hC
+                    exact hCIn hC
+                  have h1 : gf2InSpan cs t = false :=
+                    Bool.eq_false_iff.mpr (fun h => hTNotIn ((gf2InSpan_iff cs t).mp h))
+                  have h2 : gf2InSpan cs (c ^^^ t) = true := (gf2InSpan_iff cs (c ^^^ t)).mpr hCTIn
+                  rw [h1, h2]
+                  simp
+        · have hTNotIn : ¬ inColSpan cs t := fun hT =>
+            hAllIn (inColSpan_mono (fun d hd => inColSpan_mem (by simp [hd])) hT)
+          have hCTNotIn : ¬ inColSpan cs (c ^^^ t) := fun hCT => by
+            have hSub : inColSpan (c :: cs) (c ^^^ (c ^^^ t)) :=
+              inColSpan_xor (inColSpan_mem (by simp))
+                (inColSpan_mono (fun d hd => inColSpan_mem (by simp [hd])) hCT)
+            rw [← Nat.xor_assoc, Nat.xor_self, Nat.zero_xor] at hSub
+            exact hAllIn hSub
+          have h1 : gf2InSpan cs t = false :=
+            Bool.eq_false_iff.mpr (fun h => hTNotIn ((gf2InSpan_iff cs t).mp h))
+          have h2 : gf2InSpan cs (c ^^^ t) = false :=
+            Bool.eq_false_iff.mpr (fun h => hCTNotIn ((gf2InSpan_iff cs (c ^^^ t)).mp h))
+          have h3 : gf2InSpan (c :: cs) t = false :=
+            Bool.eq_false_iff.mpr (fun h => hAllIn ((gf2InSpan_iff (c :: cs) t).mp h))
+          rw [h1, h2, h3]
+          rfl
+
+private def sumNatMap {α : Type} (f : α → Nat) : List α → Nat
+  | [] => 0
+  | x :: xr => f x + sumNatMap f xr
+
+private theorem sumNatMap_append {α : Type} (f : α → Nat) :
+    ∀ (xs ys : List α), sumNatMap f (xs ++ ys) = sumNatMap f xs + sumNatMap f ys
+  | [], _ => by simp [sumNatMap]
+  | x :: xr, ys => by simp only [List.cons_append, sumNatMap, sumNatMap_append f xr ys]; omega
+
+private theorem sumNatMap_map {α β : Type} (g : α → β) (f : β → Nat) :
+    ∀ (xs : List α), sumNatMap f (xs.map g) = sumNatMap (fun x => f (g x)) xs
+  | [] => rfl
+  | x :: xr => by simp [sumNatMap, sumNatMap_map g f xr]
+
+private theorem sumNatMap_congr {α : Type} {f1 f2 : α → Nat} :
+    ∀ (xs : List α), (∀ x ∈ xs, f1 x = f2 x) → sumNatMap f1 xs = sumNatMap f2 xs
+  | [], _ => rfl
+  | x :: xr, h => by
+      simp only [sumNatMap, h x (by simp),
+                 sumNatMap_congr xr (fun y hy => h y (by simp [hy]))]
+
+private theorem flatMap_length_eq_sumNatMap {α β : Type} (g : α → List β) :
+    ∀ (xs : List α), (xs.flatMap g).length = sumNatMap (fun x => (g x).length) xs
+  | [] => rfl
+  | x :: xr => by
+      rw [List.flatMap_cons, List.length_append, flatMap_length_eq_sumNatMap g xr]
+      rfl
+
+private theorem synZeroCount_append :
+    ∀ (A B : List Nat) (t : Nat),
+      sumNatMap (fun u => synZeroCount B (directColsSyndrome A u ^^^ t)) (allBoolLists A.length) =
+        synZeroCount (A ++ B) t
+  | [], B, t => by
+      simp [allBoolLists, sumNatMap, directColsSyndrome]
+  | a :: ar, B, t => by
+      simp only [List.length_cons, allBoolLists, sumNatMap_append, sumNatMap_map, List.cons_append]
+      rw [synZeroCount_cons a (ar ++ B) t, ← synZeroCount_append ar B t,
+          ← synZeroCount_append ar B (a ^^^ t)]
+      congr 1
+      · apply sumNatMap_congr
+        intro u _
+        simp [directColsSyndrome]
+      · apply sumNatMap_congr
+        intro u _
+        simp only [directColsSyndrome, ↓reduceIte, nat_xor_def]
+        rw [← Nat.xor_assoc, Nat.xor_comm a (directColsSyndrome ar u), Nat.xor_assoc]
+
+private theorem take_getD_drop_local :
+    ∀ (cs : List Nat) (i : Nat), i < cs.length →
+      cs.take i ++ cs.getD i 0 :: cs.drop (i + 1) = cs
+  | [], _, hi => by simp at hi
+  | _ :: _, 0, _ => rfl
+  | c :: cr, i + 1, hi => by
+      simp only [List.length_cons] at hi
+      have ih := take_getD_drop_local cr i (by omega)
+      simp only [List.take, List.drop, List.getD_cons_succ, List.cons_append, ih]
+
+private theorem syndromeCutValidBranchesAt_eq (cols : List Nat) (i : Nat) (hi : i < cols.length) :
+    syndromeCutValidBranchesAt cols i =
+      2 ^ (gf2RankCols (cols.take i) + 1 + gf2RankCols (cols.drop (i + 1)) - gf2RankCols cols) := by
+  unfold syndromeCutValidBranchesAt
+  let bp := gf2BasisOfCols (cols.take i)
+  let h := cols.getD i 0
+  let suff := cols.drop (i + 1)
+  let bs := gf2BasisOfCols suff
+  rcases gf2BasisOfCols_spec (cols.take i) with ⟨_, _, hSpanBp⟩
+  rcases gf2BasisOfCols_spec suff with ⟨_, _, hSpanBs⟩
+  have hBsRank : gf2RankCols bs = bs.length := gf2RankCols_basis_self suff
+  have hBsCount : ∀ x : Nat, synZeroCount bs x = if gf2InSpan suff x then 1 else 0 := by
+    intro x
+    rw [synZeroCount_eq bs x, hBsRank, Nat.sub_self, Nat.pow_zero]
+    have hEqSpan : gf2InSpan bs x = gf2InSpan suff x := by
+      cases h1 : gf2InSpan bs x <;> cases h2 : gf2InSpan suff x
+      · rfl
+      · exfalso
+        have hx := (hSpanBs x).mpr ((gf2InSpan_iff suff x).mp h2)
+        rw [(gf2InSpan_iff bs x).mpr hx] at h1; nomatch h1
+      · exfalso
+        have hx := (hSpanBs x).mp ((gf2InSpan_iff bs x).mp h1)
+        rw [(gf2InSpan_iff suff x).mpr hx] at h2; nomatch h2
+      · rfl
+    rw [hEqSpan]
+  dsimp only
+  rw [flatMap_length_eq_sumNatMap]
+  have hEach : ∀ u ∈ allBoolLists bp.length,
+      ([false, true].filter (fun b =>
+        gf2InSpan suff (if b then Nat.xor (directColsSyndrome bp u) h else directColsSyndrome bp u))).length =
+      synZeroCount (h :: bs) (directColsSyndrome bp u ^^^ 0) := by
+    intro u _
+    rw [Nat.xor_zero, synZeroCount_cons h bs (directColsSyndrome bp u),
+        Nat.xor_comm h (directColsSyndrome bp u), hBsCount, hBsCount]
+    simp only [List.filter, Bool.false_eq_true, ↓reduceIte, nat_xor_def]
+    cases gf2InSpan suff (directColsSyndrome bp u) <;>
+    cases gf2InSpan suff (directColsSyndrome bp u ^^^ h) <;> rfl
+  rw [sumNatMap_congr _ hEach, synZeroCount_append bp (h :: bs) 0, synZeroCount_eq (bp ++ h :: bs) 0]
+  have hZeroIn : gf2InSpan (bp ++ h :: bs) 0 = true :=
+    (gf2InSpan_iff (bp ++ h :: bs) 0).mpr (inColSpan_zero _)
+  rw [hZeroIn]
+  simp only [↓reduceIte, List.length_append, List.length_cons]
+  have hDecomp : cols.take i ++ h :: suff = cols := take_getD_drop_local cols i hi
+  have hRankAll : gf2RankCols (bp ++ h :: bs) = gf2RankCols cols := by
+    apply gf2RankCols_eq_of_span_eq
+    intro x
+    rw [← hDecomp]
+    constructor
+    · exact inColSpan_mono (fun d hd => by
+        rw [List.mem_append] at hd
+        rcases hd with hdBp | hdRest
+        · exact inColSpan_mono (fun e he => inColSpan_mem (List.mem_append.mpr (Or.inl he)))
+            ((hSpanBp d).mp (inColSpan_mem hdBp))
+        · rcases List.mem_cons.mp hdRest with rfl | hdBs
+          · exact inColSpan_mem (List.mem_append.mpr (Or.inr (List.mem_cons_self)))
+          · exact inColSpan_mono
+              (fun e he => inColSpan_mem (List.mem_append.mpr (Or.inr (List.mem_cons_of_mem h he))))
+              ((hSpanBs d).mp (inColSpan_mem hdBs)))
+    · exact inColSpan_mono (fun d hd => by
+        rw [List.mem_append] at hd
+        rcases hd with hdPref | hdRest
+        · exact inColSpan_mono (fun e he => inColSpan_mem (List.mem_append.mpr (Or.inl he)))
+            ((hSpanBp d).mpr (inColSpan_mem hdPref))
+        · rcases List.mem_cons.mp hdRest with rfl | hdSuff
+          · exact inColSpan_mem (List.mem_append.mpr (Or.inr (List.mem_cons_self)))
+          · exact inColSpan_mono
+              (fun e he => inColSpan_mem (List.mem_append.mpr (Or.inr (List.mem_cons_of_mem h he))))
+              ((hSpanBs d).mpr (inColSpan_mem hdSuff)))
+  rw [hRankAll]
+  have hLenEq : bp.length + (bs.length + 1) =
+      gf2RankCols (cols.take i) + 1 + gf2RankCols (cols.drop (i + 1)) := by
+    change gf2RankCols (cols.take i) + (gf2RankCols (cols.drop (i + 1)) + 1) = _
+    omega
+  rw [hLenEq]
+
+private theorem one_shiftLeft_eq_two_pow (e : Nat) : (1 <<< e) = 2 ^ e := by
+  rw [Nat.shiftLeft_eq, Nat.one_mul]
+
+private theorem foldl_congr_mem_local {α β : Type} (f g : β → α → β) :
+    ∀ (xs : List α) (init : β),
+      (∀ x ∈ xs, ∀ acc : β, f acc x = g acc x) →
+      xs.foldl f init = xs.foldl g init
+  | [], _, _ => rfl
+  | x :: xr, init, h => by
+      simp only [List.foldl_cons, h x (by simp) init]
+      exact foldl_congr_mem_local f g xr (g init x) (fun y hy => h y (by simp [hy]))
 
 private theorem exists_min_on_nonempty_list {α : Type} (cost : α → Int) :
     ∀ (xs : List α), xs ≠ [] →
@@ -764,10 +1302,13 @@ private theorem exists_min_on_nonempty_list {α : Type} (cost : α → Int) :
        (`directColsSyndrome cols bits = 0`).
     2. For every integer path cost `costFn : List Bool → Int`, the set of valid reduced-trellis
        paths is non-empty and attains the exact minimum cost across all zero-syndrome codewords.
-    3. `gf2InSpan cols s` decides exact `GF(2)` column-span membership, `gf2BasisOfCols cols` is
-       `GF(2)`-linearly independent of rank `gf2RankCols cols`, and the pinned `Section 3.3`
-       permuted column orders achieve exact section edge totals `14,972` (`POCSAG32`) and `220`
-       (`BT15`). -/
+    3. `gf2InSpan cols s` decides exact `GF(2)` column-span membership and `gf2BasisOfCols cols` is
+       `GF(2)`-linearly independent of rank `gf2RankCols cols`.
+    4. At every section `i < cols.length`, the actual executed reduced-trellis branch count
+       `syndromeCutValidBranchesAt cols i` equals
+       `2 ^ (gf2RankCols (cols.take i) + 1 + gf2RankCols (cols.drop (i + 1)) - gf2RankCols cols)`
+       (`B2-28`, `src/golay/syndrome.cpp:302-339`), summing to `syndromeCutExecutedBranches cols`
+       (`21,756` on `POCSAG32`, `316` on `BT15`, vs inclusive-rank cut sums `14,972` and `220`). -/
 theorem syndrome_cut_ml (cols : List Nat) (costFn : List Bool → Int) :
     (∀ bits : List Bool,
       syndromeCutPathCheck [] cols 0 bits = true ↔
@@ -782,13 +1323,19 @@ theorem syndrome_cut_ml (cols : List Nat) (costFn : List Bool → Int) :
       coeff.length = gf2RankCols cols →
       directColsSyndrome (gf2BasisOfCols cols) coeff = 0 →
       ∀ c ∈ coeff, c = false) ∧
-    syndromeCutSectionEdges kPocsag32PermutedCols = 14972 ∧
-    syndromeCutSectionEdges kBt15PermutedCols = 220 := by
+    (∀ i : Nat, i < cols.length →
+      syndromeCutValidBranchesAt cols i =
+        2 ^ (gf2RankCols (cols.take i) + 1 + gf2RankCols (cols.drop (i + 1)) - gf2RankCols cols)) ∧
+    syndromeCutExecutedBranches cols =
+      (List.range cols.length).foldl (fun acc i => acc + syndromeCutValidBranchesAt cols i) 0 ∧
+    syndromeCutExecutedBranches kPocsag32PermutedCols = 21756 ∧
+    syndromeCutExecutedBranches kBt15PermutedCols = 316 ∧
+    syndromeCutInclusiveRankSum kPocsag32PermutedCols = 14972 ∧
+    syndromeCutInclusiveRankSum kBt15PermutedCols = 220 := by
   have hCutIff : ∀ bits : List Bool,
       syndromeCutPathCheck [] cols 0 bits = true ↔
         (bits.length = cols.length ∧ directColsSyndrome cols bits = 0) :=
     fun bits => syndromeCutPathCheck_iff cols [] 0 bits (inColSpan_zero [])
-  -- Non-empty finite valid path list via filter over allBoolLists cols.length
   let validPaths := (allBoolLists cols.length).filter (syndromeCutPathCheck [] cols 0)
   have hZeroMem : List.replicate cols.length false ∈ validPaths := by
     dsimp only [validPaths]
@@ -808,7 +1355,9 @@ theorem syndrome_cut_ml (cols : List Nat) (costFn : List Bool → Int) :
   rcases exists_min_on_nonempty_list costFn validPaths hValidNe with ⟨bestBits, hBestMem, hBestLe⟩
   rw [List.mem_filter] at hBestMem
   refine ⟨hCutIff, ⟨bestBits, hBestMem.2, ?_⟩, gf2InSpan_iff cols, ?_,
-          cert_pocsag32_edges, cert_bt15_edges⟩
+          syndromeCutValidBranchesAt_eq cols, ?_,
+          cert_pocsag32_exec_branches, cert_bt15_exec_branches,
+          cert_pocsag32_inc_rank, cert_bt15_inc_rank⟩
   · intro bits hLen hSyn0
     apply hBestLe bits
     dsimp only [validPaths]
@@ -818,6 +1367,12 @@ theorem syndrome_cut_ml (cols : List Nat) (costFn : List Bool → Int) :
     rcases gf2BasisOfCols_spec cols with ⟨ps, hEch, _⟩
     unfold gf2RankCols at hLen
     exact echelon_indep hEch coeff hLen (fun q _ => by rw [hSyn0, Nat.zero_testBit])
+  · unfold syndromeCutExecutedBranches
+    apply foldl_congr_mem_local
+    intro i hi acc
+    have hiLt : i < cols.length := List.mem_range.mp hi
+    dsimp only
+    rw [syndromeCutValidBranchesAt_eq cols i hiLt, one_shiftLeft_eq_two_pow]
 
 /-! ### 2. Acyclic Trellis ACS Optimality & Last-Deviation List Partition (Theorem 50) -/
 
@@ -2054,8 +2609,22 @@ theorem wava_trace_closed :
             dpPass dst =
               match wavaPassRunTie nextSt branchCost T pot dst with
               | none => none
-              | some (c, orig, bits, tie) => some (c + Int.ofNat k * mu, orig, bits, tie)))) := by
-  refine ⟨?_, ?_, ?_, ?_⟩
+              | some (c, orig, bits, tie) => some (c + Int.ofNat k * mu, orig, bits, tie)))) ∧
+    (∀ {S : Nat} (nextSt : Fin S → Bool → Fin S)
+       (branchCost : Nat → Fin S → Bool → Int)
+       (T : Nat) (initPot : Fin S → Int),
+      let (pShort, sShort, dpShort) := wavaRun2PassShortcut nextSt branchCost T initPot
+      let (_, _, passTables, _) := wavaRun4Passes nextSt branchCost T initPot
+      ((pShort = 2 ∧ sShort = 2 * T) ∨ (pShort = 4 ∧ sShort = 4 * T)) ∧
+      ∃ dp4 : Fin S → Option (Int × Fin S × List Bool × Bool),
+        passTables.getLast? = some dp4 ∧
+        ∃ shift : Int, ∀ dst : Fin S,
+          wavaStateClosed dp4 dst = wavaStateClosed dpShort dst ∧
+          dp4 dst =
+            match dpShort dst with
+            | none => none
+            | some (c, orig, bits, tie) => some (c + shift, orig, bits, tie)) := by
+  refine ⟨?_, ?_, ?_, ?_, ?_⟩
   · intro K bits s0 hmPos hmLe hClosed
     let m := K - 1
     have hBitsPos : 0 < bits.length := Nat.lt_of_lt_of_le hmPos hmLe
@@ -2142,6 +2711,115 @@ theorem wava_trace_closed :
       | some entry =>
           rcases entry with ⟨_, _, _, _⟩
           rfl
+  · intro S nextSt branchCost T initPot
+    let dp1 := wavaPassRunTie nextSt branchCost T initPot
+    let pot1 := wavaExtractPot initPot dp1
+    let dp2 := wavaPassRunTie nextSt branchCost T pot1
+    let pot2 := wavaExtractPot pot1 dp2
+    let dp3 := wavaPassRunTie nextSt branchCost T pot2
+    let pot3 := wavaExtractPot pot2 dp3
+    let dp4 := wavaPassRunTie nextSt branchCost T pot3
+    have hRun4 : (wavaRun4Passes nextSt branchCost T initPot).2.2.1 = [dp1, dp2, dp3, dp4] := rfl
+    unfold wavaRun2PassShortcut
+    dsimp only
+    cases hRange : List.finRange S with
+    | nil =>
+        have hEmpty : ∀ dst : Fin S, False := fun dst => by
+          have hm : dst ∈ List.finRange S := List.mem_finRange dst
+          rw [hRange] at hm
+          nomatch hm
+        refine ⟨Or.inl ⟨rfl, rfl⟩, dp4, by rw [hRun4]; rfl, 0, ?_⟩
+        intro dst
+        exact False.elim (hEmpty dst)
+    | cons s0 rest =>
+        dsimp only
+        let mu := pot2 s0 - pot1 s0
+        by_cases hConv :
+            (((List.finRange S).all (fun s => (dp2 s).isSome) &&
+              rest.all (fun s => decide (pot2 s == pot1 s + mu))) = true)
+        · have hGoalTrue :
+              (((s0 :: rest).all (fun s => (dp2 s).isSome) &&
+                rest.all (fun s => decide (pot2 s == pot1 s + mu))) = true) := by
+            rw [← hRange]; exact hConv
+          dsimp only [dp1, pot1, dp2, pot2, mu] at hGoalTrue
+          simp only [hGoalTrue, ↓reduceIte]
+          rw [Bool.and_eq_true] at hConv
+          rcases hConv with ⟨hAllSome, hRestShift⟩
+          rw [List.all_eq_true] at hAllSome hRestShift
+          have hPot2Eq : pot2 = fun s => pot1 s + mu := by
+            funext s
+            have hsMem : s ∈ s0 :: rest := hRange ▸ List.mem_finRange s
+            rcases List.mem_cons.mp hsMem with rfl | hsRest
+            · dsimp only [mu]; omega
+            · exact beq_iff_eq.mp (of_decide_eq_true (hRestShift s hsRest))
+          have hDp2Fix : ∀ s : Fin S, ∃ (orig : Fin S) (bits : List Bool) (tie : Bool),
+              dp2 s = some (pot1 s + mu, orig, bits, tie) := by
+            intro s
+            have hIsSome := hAllSome s (List.mem_finRange s)
+            cases hD2 : dp2 s with
+            | none => rw [hD2] at hIsSome; nomatch hIsSome
+            | some entry =>
+                rcases entry with ⟨c2, o2, b2, t2⟩
+                have hP2 : pot2 s = c2 := by
+                  dsimp only [pot2, wavaExtractPot]
+                  rw [hD2]
+                have hP2Val : pot2 s = pot1 s + mu := congrFun hPot2Eq s
+                have hc2 : c2 = pot1 s + mu := by omega
+                subst hc2
+                exact ⟨o2, b2, t2, rfl⟩
+          have hDp3Eq : ∀ dst : Fin S, dp3 dst = shiftAcsTieEntry mu (dp2 dst) := by
+            intro dst
+            dsimp only [dp3, dp2]
+            rw [hPot2Eq]
+            exact wavaPassRunTie_add_const nextSt branchCost T pot1 mu dst
+          have hPot3Eq : pot3 = fun s => pot1 s + (mu + mu) := by
+            funext s
+            dsimp only [pot3, wavaExtractPot]
+            rw [hDp3Eq s]
+            rcases hDp2Fix s with ⟨_, _, _, hS2⟩
+            rw [hS2]
+            dsimp only [shiftAcsTieEntry]
+            omega
+          have hDp4Eq : ∀ dst : Fin S, dp4 dst = shiftAcsTieEntry (mu + mu) (dp2 dst) := by
+            intro dst
+            dsimp only [dp4, dp2]
+            rw [hPot3Eq]
+            exact wavaPassRunTie_add_const nextSt branchCost T pot1 (mu + mu) dst
+          refine ⟨Or.inl ⟨trivial, trivial⟩, dp4, by rw [hRun4]; rfl, mu + mu, ?_⟩
+          intro dst
+          change wavaStateClosed dp4 dst = wavaStateClosed dp2 dst ∧
+                 dp4 dst =
+                   match dp2 dst with
+                   | none => none
+                   | some (c, orig, bits, tie) => some (c + (mu + mu), orig, bits, tie)
+          refine ⟨?_, by rw [hDp4Eq dst]; cases dp2 dst with | none => rfl | some e => rcases e with ⟨_, _, _, _⟩; rfl⟩
+          unfold wavaStateClosed
+          rw [hDp4Eq dst]
+          cases dp2 dst with
+          | none => rfl
+          | some entry =>
+              rcases entry with ⟨_, _, _, _⟩
+              rfl
+        · have hConvF :
+              (((s0 :: rest).all (fun s => (dp2 s).isSome) &&
+                rest.all (fun s => decide (pot2 s == pot1 s + mu))) = false) := by
+            rw [← hRange]; exact Bool.eq_false_iff.mpr hConv
+          dsimp only [dp1, pot1, dp2, pot2, mu] at hConvF
+          simp only [hConvF, Bool.false_eq_true, ↓reduceIte]
+          refine ⟨Or.inr ⟨trivial, trivial⟩, dp4, by rw [hRun4]; rfl, 0, ?_⟩
+          intro dst
+          change wavaStateClosed dp4 dst = wavaStateClosed dp4 dst ∧
+                 dp4 dst =
+                   match dp4 dst with
+                   | none => none
+                   | some (c, orig, bits, tie) => some (c + 0, orig, bits, tie)
+          refine ⟨rfl, ?_⟩
+          cases dp4 dst with
+          | none => rfl
+          | some entry =>
+              rcases entry with ⟨_, _, _, _⟩
+              dsimp only
+              rw [Int.add_zero]
 
 /-! ### 4. Tie-Aware ACS, Native Traceback Tie-Bit Correspondence & Circular ML Certification (Theorem 52) -/
 
@@ -3449,10 +4127,10 @@ theorem wava_fixed_point_sound :
           trellisPathCost (convNextFin m) branchCost 0 sTwin bitsTwin ≤ topDis →
           (∀ (initCert : Bool),
             wavaPostPassCertified m branchCost T pass0Norm topDis pass1End topSEnd initCert = false) ∧
-          ((∀ (bits : List Bool),
+          ((∀ (s0 : Fin (2 ^ m)) (bits : List Bool),
               bits.length = T →
-              trellisEndState (convNextFin m) topSEnd bits = topSEnd →
-              topDis ≤ trellisPathCost (convNextFin m) branchCost 0 topSEnd bits) →
+              trellisEndState (convNextFin m) s0 bits = s0 →
+              topDis ≤ trellisPathCost (convNextFin m) branchCost 0 s0 bits) →
             wavaDetectCircularTie m branchCost T pass0Norm topDis pass1End topSEnd = true)) ∧
          ((∀ (s0 : Fin (2 ^ m)) (bits : List Bool),
             bits.length = T →
@@ -3701,8 +4379,8 @@ theorem wava_fixed_point_sound :
               rcases hTieCond with hLt | ⟨hEq, hTTrue⟩
               · simp [hLt]
               · simp [hEq, hTTrue]
-            · intro hOptSame
-              have hGeBest := hOptSame pBest hBestLen hBestEnd
+            · intro hOptAll
+              have hGeBest := hOptAll topSEnd pBest hBestLen hBestEnd
               have hNotLtBest : ¬(cBest < topDis) := by omega
               rcases hTieCond with hLt | ⟨hEq, hTTrue⟩
               · exact False.elim (hNotLtBest hLt)
@@ -3715,41 +4393,45 @@ theorem wava_fixed_point_sound :
                 have hSameTrue : (decide (cBest = topDis) && tie) = true := by
                   simp [hEq, hTTrue]
                 simp only [hSameTrue, ↓reduceIte]
-      · have hAnyTrue :
-            ((List.finRange (2 ^ m)).any fun sOther =>
-              if sOther == topSEnd then false
-              else if decide (pass0Norm + pass1End sOther ≤ topDis) then
-                match (convNativeForwardWin m branchCost T sOther).1 sOther with
-                | some cO => decide (cO ≤ topDis)
-                | none => false
-              else false) = true := by
-          rw [List.any_eq_true]
-          refine ⟨sTwin, List.mem_finRange sTwin, ?_⟩
-          have hBeqF : (sTwin == topSEnd) = false := beq_false_of_ne hNeTwin
-          have hDecLb : decide (pass0Norm + pass1End sTwin ≤ topDis) = true := decide_eq_true hLbTwin
-          rw [hBeqF, hDecLb]
-          simp only [Bool.false_eq_true, ↓reduceIte]
-          have hFwdO := convNativeForwardWin_spec m hPos branchCost T sTwin sTwin
-          rcases hFO : convNativeForwardWin m branchCost T sTwin with ⟨endO, winO⟩
-          try rw [hFO] at hFwdO
-          dsimp only at hFwdO ⊢
-          rcases hTbO : convNativeTraceback m winO sTwin with ⟨origO, bitsO, tieO⟩
-          try rw [hTbO] at hFwdO
-          dsimp only at hFwdO
-          cases hEndO : endO sTwin with
-          | none =>
-              have hNone := hFwdO.2.1 hEndO
-              rw [hNone] at hOSome
-              nomatch hOSome
-          | some cValO =>
-              have hEqO := (hFwdO.2.2 cValO hEndO).2
-              rw [hOSome] at hEqO
-              injection hEqO with hTupO
-              rcases Prod.mk.inj hTupO with ⟨hCEqO, _⟩
-              subst hCEqO
-              exact decide_eq_true hOLe
-        have hDetCross :
+      · rcases trellisSingleSourceRunTie_spec (convNextFin m) branchCost T sTwin sTwin
+            cO sTwin pO tO hOSome with
+          ⟨_, hpOLen, hpOEnd, hcOCost, _, _, _⟩
+        have hDetOfEq : cO = topDis →
             wavaDetectCircularTie m branchCost T pass0Norm topDis pass1End topSEnd = true := by
+          intro hcOEqTop
+          have hAnyEqTrue :
+              ((List.finRange (2 ^ m)).any fun sOther =>
+                if sOther == topSEnd then false
+                else if decide (pass0Norm + pass1End sOther ≤ topDis) then
+                  match (convNativeForwardWin m branchCost T sOther).1 sOther with
+                  | some cO => decide (cO = topDis)
+                  | none => false
+                else false) = true := by
+            rw [List.any_eq_true]
+            refine ⟨sTwin, List.mem_finRange sTwin, ?_⟩
+            have hBeqF : (sTwin == topSEnd) = false := beq_false_of_ne hNeTwin
+            have hDecLb : decide (pass0Norm + pass1End sTwin ≤ topDis) = true := decide_eq_true hLbTwin
+            rw [hBeqF, hDecLb]
+            simp only [Bool.false_eq_true, ↓reduceIte]
+            have hFwdO := convNativeForwardWin_spec m hPos branchCost T sTwin sTwin
+            rcases hFO : convNativeForwardWin m branchCost T sTwin with ⟨endO, winO⟩
+            try rw [hFO] at hFwdO
+            dsimp only at hFwdO ⊢
+            rcases hTbO : convNativeTraceback m winO sTwin with ⟨origO, bitsO, tieO⟩
+            try rw [hTbO] at hFwdO
+            dsimp only at hFwdO
+            cases hEndO : endO sTwin with
+            | none =>
+                have hNone := hFwdO.2.1 hEndO
+                rw [hNone] at hOSome
+                nomatch hOSome
+            | some cValO =>
+                have hEqO := (hFwdO.2.2 cValO hEndO).2
+                rw [hOSome] at hEqO
+                injection hEqO with hTupO
+                rcases Prod.mk.inj hTupO with ⟨hCEqO, _⟩
+                subst hCEqO
+                exact decide_eq_true hcOEqTop
           unfold wavaDetectCircularTie
           rw [hFT]
           dsimp only
@@ -3758,18 +4440,57 @@ theorem wava_fixed_point_sound :
           cases hEndTop : endTop topSEnd with
           | none =>
               dsimp only
-              exact hAnyTrue
+              exact hAnyEqTrue
           | some cTop =>
               dsimp only
               by_cases hCond : (decide (cTop = topDis) && tieTb) = true
               · simp only [hCond, ↓reduceIte]
               · simp only [hCond]
-                exact hAnyTrue
-        refine ⟨?_, fun _ => hDetCross⟩
-        intro initCert
-        unfold wavaPostPassCertified
-        rw [hDetCross]
-        simp
+                exact hAnyEqTrue
+        refine ⟨?_, ?_⟩
+        · intro initCert
+          by_cases hcOLt : cO < topDis
+          · apply Bool.eq_false_iff.mpr
+            intro hPost
+            unfold wavaPostPassCertified at hPost
+            rw [hFT] at hPost
+            dsimp only at hPost
+            simp only [Bool.and_eq_true, Bool.not_eq_true'] at hPost
+            have hSubF := hPost.1.2
+            have hNotSub := Bool.eq_false_iff.mp hSubF
+            apply hNotSub
+            rw [List.any_eq_true]
+            refine ⟨sTwin, List.mem_finRange sTwin, ?_⟩
+            have hBeqF : (sTwin == topSEnd) = false := beq_false_of_ne hNeTwin
+            have hDecLb : decide (pass0Norm + pass1End sTwin ≤ topDis) = true := decide_eq_true hLbTwin
+            rw [hBeqF, hDecLb]
+            simp only [Bool.false_eq_true, ↓reduceIte]
+            have hFwdO := convNativeForwardWin_spec m hPos branchCost T sTwin sTwin
+            rcases hFO : convNativeForwardWin m branchCost T sTwin with ⟨endO, winO⟩
+            try rw [hFO] at hFwdO
+            dsimp only at hFwdO ⊢
+            rcases hTbO : convNativeTraceback m winO sTwin with ⟨origO, bitsO, tieO⟩
+            try rw [hTbO] at hFwdO
+            dsimp only at hFwdO
+            cases hEndO : endO sTwin with
+            | none =>
+                have hNone := hFwdO.2.1 hEndO
+                rw [hNone] at hOSome
+                nomatch hOSome
+            | some cValO =>
+                have hEqO := (hFwdO.2.2 cValO hEndO).2
+                rw [hOSome] at hEqO
+                injection hEqO with hTupO
+                rcases Prod.mk.inj hTupO with ⟨hCEqO, _⟩
+                subst hCEqO
+                exact decide_eq_true hcOLt
+          · have hDet := hDetOfEq (by omega)
+            unfold wavaPostPassCertified
+            rw [hDet]
+            simp
+        · intro hOptAll
+          have hGeO := hOptAll sTwin pO hpOLen hpOEnd
+          exact hDetOfEq (by omega)
     · intro hOptAll hDetectTrue
       refine ⟨?_, ?_⟩
       · have hFwdTop := convNativeForwardWin_spec m hPos branchCost T topSEnd topSEnd
@@ -3787,7 +4508,7 @@ theorem wava_fixed_point_sound :
               if sOther == topSEnd then false
               else if decide (pass0Norm + pass1End sOther ≤ topDis) then
                 match (convNativeForwardWin m branchCost T sOther).1 sOther with
-                | some cO => decide (cO ≤ topDis)
+                | some cO => decide (cO = topDis)
                 | none => false
               else false) = true →
             ∃ (s1 s2 : Fin (2 ^ m)) (p1 p2 : List Bool),
@@ -3822,7 +4543,7 @@ theorem wava_fixed_point_sound :
                   nomatch hOtherCond
               | some cO =>
                   rw [hEndO] at hOtherCond
-                  have hcOLe : cO ≤ topDis := of_decide_eq_true hOtherCond
+                  have hcOLe : cO = topDis := of_decide_eq_true hOtherCond
                   have hOSome := (hFwdO.2.2 cO hEndO).2
                   rcases trellisSingleSourceRunTie_spec (convNextFin m) branchCost T sOther sOther
                       cO sOther bitsO tieO hOSome with
@@ -5307,77 +6028,63 @@ theorem wava_second_path_gap_ml :
                 have hGt := hStrictMl topSEnd pTwin hTwinLen hTwinEnd (Or.inr hTwinNe)
                 omega
           simp [hTieF]
-    have hOtherFalse : ∀ sOther : Fin (2 ^ m),
-        (if sOther == topSEnd then false
-         else if decide (pass0Norm + pass1End sOther ≤ topDis) then
-           let (endO, _) := convNativeForwardWin m branchCost T sOther
-           match endO sOther with
-           | some cO => decide (cO ≤ topDis)
-           | none => false
-         else false) = false := by
-      intro sOther
-      by_cases hs : sOther == topSEnd
-      · simp [hs]
-      · simp only [hs, Bool.false_eq_true, ↓reduceIte]
-        have hNeS : sOther ≠ topSEnd := fun hEq => by
-          have : (sOther == topSEnd) = true := beq_iff_eq.mpr hEq
-          exact hs this
-        by_cases hGuard : decide (pass0Norm + pass1End sOther ≤ topDis) = true
-        · simp only [hGuard, ↓reduceIte]
-          have hOFwd := hNatSpec sOther sOther
-          dsimp only at hOFwd
-          rcases hFwdO : convNativeForwardWin m branchCost T sOther with ⟨endO, winO⟩
-          rw [hFwdO] at hOFwd
-          rcases hTbO : convNativeTraceback m winO sOther with ⟨oO, bO, tO⟩
-          rw [hTbO] at hOFwd
-          dsimp only at hOFwd ⊢
-          cases hEndO : endO sOther with
-          | none => rfl
-          | some cO =>
-              have hSingO := (hOFwd.2.2 cO hEndO).2
-              rcases hSingSpec sOther sOther cO sOther bO tO hSingO with
-                ⟨_, hbOLen, hbOEnd, hcOVal, _, _, _⟩
-              have hGt := hStrictMl sOther bO hbOLen hbOEnd (Or.inl hNeS)
-              have hNotLe : ¬(cO ≤ topDis) := by omega
-              exact decide_eq_false hNotLe
-        · simp [hGuard]
-    have hAnyFalse :
+    have hOtherGt : ∀ sOther : Fin (2 ^ m),
+        sOther ≠ topSEnd →
+        ∀ cO : Int, (convNativeForwardWin m branchCost T sOther).1 sOther = some cO →
+        topDis < cO := by
+      intro sOther hNeS cO hEndO
+      have hOFwd := hNatSpec sOther sOther
+      dsimp only at hOFwd
+      rcases hFwdO : convNativeForwardWin m branchCost T sOther with ⟨endO, winO⟩
+      rw [hFwdO] at hOFwd hEndO
+      rcases hTbO : convNativeTraceback m winO sOther with ⟨oO, bO, tO⟩
+      rw [hTbO] at hOFwd
+      dsimp only at hOFwd hEndO
+      have hSingO := (hOFwd.2.2 cO hEndO).2
+      rcases hSingSpec sOther sOther cO sOther bO tO hSingO with
+        ⟨_, hbOLen, hbOEnd, hcOVal, _, _, _⟩
+      have hGt := hStrictMl sOther bO hbOLen hbOEnd (Or.inl hNeS)
+      omega
+    have hAnyPredFalse : ∀ (pred : Int → Bool),
+        (∀ cO : Int, topDis < cO → pred cO = false) →
         (List.finRange (2 ^ m)).any (fun sOther =>
           if sOther == topSEnd then false
           else if decide (pass0Norm + pass1End sOther ≤ topDis) then
-            let (endO, _) := convNativeForwardWin m branchCost T sOther
-            match endO sOther with
-            | some cO => decide (cO ≤ topDis)
+            match (convNativeForwardWin m branchCost T sOther).1 sOther with
+            | some cO => pred cO
             | none => false
           else false) = false := by
+      intro pred hPred
       cases hAny : (List.finRange (2 ^ m)).any (fun sOther =>
           if sOther == topSEnd then false
           else if decide (pass0Norm + pass1End sOther ≤ topDis) then
-            let (endO, _) := convNativeForwardWin m branchCost T sOther
-            match endO sOther with
-            | some cO => decide (cO ≤ topDis)
+            match (convNativeForwardWin m branchCost T sOther).1 sOther with
+            | some cO => pred cO
             | none => false
           else false) with
       | false => rfl
       | true =>
           rcases List.any_eq_true.mp hAny with ⟨sOther, _, hsT⟩
-          have hF := hOtherFalse sOther
-          cases hFO : convNativeForwardWin m branchCost T sOther with
-          | mk endO winO =>
-              rw [hFO] at hsT hF
-              dsimp only at hsT hF
-              by_cases hsEq : sOther == topSEnd
-              · simp [hsEq] at hsT
-              · simp only [hsEq, Bool.false_eq_true, ↓reduceIte] at hsT hF
-                by_cases hGd : decide (pass0Norm + pass1End sOther ≤ topDis) = true
-                · simp only [hGd, ↓reduceIte] at hsT hF
+          by_cases hsEq : sOther == topSEnd
+          · simp [hsEq] at hsT
+          · have hNeS : sOther ≠ topSEnd := fun h => hsEq (beq_iff_eq.mpr h)
+            simp only [hsEq, Bool.false_eq_true, ↓reduceIte] at hsT
+            by_cases hGd : decide (pass0Norm + pass1End sOther ≤ topDis) = true
+            · simp only [hGd, ↓reduceIte] at hsT
+              cases hFO : convNativeForwardWin m branchCost T sOther with
+              | mk endO winO =>
+                  have hEndFn : (convNativeForwardWin m branchCost T sOther).1 = endO := by rw [hFO]
+                  rw [hFO] at hsT
+                  dsimp only at hsT
                   cases hEO : endO sOther with
                   | none => rw [hEO] at hsT; cases hsT
                   | some cO =>
-                      rw [hEO] at hsT hF
-                      dsimp only at hsT hF
-                      rw [hF] at hsT; cases hsT
-                · simp [hGd] at hsT
+                      rw [hEO] at hsT
+                      dsimp only at hsT
+                      have hGt := hOtherGt sOther hNeS cO (by rw [hEndFn]; exact hEO)
+                      rw [hPred cO hGt] at hsT
+                      cases hsT
+            · simp [hGd] at hsT
     have hDetFalse : wavaDetectCircularTie m branchCost T pass0Norm topDis pass1End topSEnd = false := by
       unfold wavaDetectCircularTie
       rw [hFwdTop]
@@ -5385,27 +6092,60 @@ theorem wava_second_path_gap_ml :
       rw [hTbTop]
       dsimp only
       have hS1 := hTopSame.1
+      have hEqF : ∀ (f : Fin (2 ^ m) → Bool),
+          (∀ sOther : Fin (2 ^ m), f sOther =
+            if sOther == topSEnd then false
+            else if decide (pass0Norm + pass1End sOther ≤ topDis) then
+              match (convNativeForwardWin m branchCost T sOther).1 sOther with
+              | some cO => decide (cO = topDis)
+              | none => false
+            else false) →
+          (List.finRange (2 ^ m)).any f = false := by
+        intro f hf
+        have hFun : f = fun sOther =>
+            if sOther == topSEnd then false
+            else if decide (pass0Norm + pass1End sOther ≤ topDis) then
+              match (convNativeForwardWin m branchCost T sOther).1 sOther with
+              | some cO => decide (cO = topDis)
+              | none => false
+            else false := funext hf
+        rw [hFun]
+        exact hAnyPredFalse (fun cO => decide (cO = topDis)) (fun _ hGt => decide_eq_false (by omega))
       cases hET : endTop topSEnd with
       | none =>
           dsimp only
-          exact hAnyFalse
+          exact hEqF _ (fun _ => rfl)
       | some cTop =>
           rw [hET] at hS1
           dsimp only at hS1 ⊢
           simp only [hS1, Bool.false_eq_true, ↓reduceIte]
-          exact hAnyFalse
+          exact hEqF _ (fun _ => rfl)
     have hPostTrue : wavaPostPassCertified m branchCost T pass0Norm topDis pass1End topSEnd true = true := by
       unfold wavaPostPassCertified
       rw [hFwdTop, hDetFalse]
       dsimp only
-      have hS2 := hTopSame.2
-      cases hET : endTop topSEnd with
-      | none => rfl
-      | some cTop =>
-          rw [hET] at hS2
-          dsimp only at hS2 ⊢
-          rw [hS2]
-          rfl
+      simp only [Bool.and_eq_true, Bool.not_eq_true']
+      refine ⟨⟨⟨trivial, hTopSame.2⟩, ?_⟩, trivial⟩
+      have hLtF : ∀ (f : Fin (2 ^ m) → Bool),
+          (∀ sOther : Fin (2 ^ m), f sOther =
+            if sOther == topSEnd then false
+            else if decide (pass0Norm + pass1End sOther ≤ topDis) then
+              match (convNativeForwardWin m branchCost T sOther).1 sOther with
+              | some cO => decide (cO < topDis)
+              | none => false
+            else false) →
+          (List.finRange (2 ^ m)).any f = false := by
+        intro f hf
+        have hFun : f = fun sOther =>
+            if sOther == topSEnd then false
+            else if decide (pass0Norm + pass1End sOther ≤ topDis) then
+              match (convNativeForwardWin m branchCost T sOther).1 sOther with
+              | some cO => decide (cO < topDis)
+              | none => false
+            else false := funext hf
+        rw [hFun]
+        exact hAnyPredFalse (fun cO => decide (cO < topDis)) (fun _ hGt => decide_eq_false (by omega))
+      exact hLtF _ (fun _ => rfl)
     exact ⟨hDetFalse, hPostTrue⟩
 
 end BobcatBounds

@@ -1,21 +1,21 @@
 /-
   AxiomAudit.lean
-  Compile-time metaprogramming audit for `bobcat_bounds` (Section 6.1, Milestone M0-M4 66/66 Closure).
+  Compile-time metaprogramming audit for `bobcat_bounds` (Section 6.1, Milestone M0-M4 + BOBCAT_2.0 71/71 Closure).
   Enforces six fail-closed kernel invariants:
     1. Presence, uniqueness, `ConstantInfo.thmInfo`, and syntactic non-vacuity (`type != True`) for
-       all 66 closed public theorems (`01..66` across all 9 proof modules).
+       all 71 closed public theorems (`01..71` across all 10 proof modules).
     2. Strict `Challenge` import isolation (`Init`, `BobcatBounds.Defs`, `BobcatBounds.Fixtures` only).
     3. Kernel/Meta definitional equality (`isDefEq`) between every `BobcatBounds.<thm>` type,
-       `Challenge.stmt_<id>_<thm>` value, and `Solution.sol_<id>_<thm>` theorem binding.
+       `Challenge.stmt_<id>_<thm>` value, and `Solution.sol_<id>_<thm>` wrapper-free direct proof-term binding (`B2-46`).
     4. Transitive `Lean.collectAxioms` subset of `{propext, Quot.sound, Classical.choice}` ONLY.
     5. Full-module scan across `BobcatBounds*`, `Challenge`, `Solution`, and `AxiomAudit` rejecting
        any custom axiomInfo, opaqueInfo, unsafe declaration, compiler-trust reduction (`ofReduceBool`,
        `trustCompiler`), proof hole, or vacuous `True` theorem.
     6. Semantic non-vacuity & constructive premise-satisfiability audit (`verifyAuxiliaryExports` +
        `verifyNonVacuousWitnesses`): verifies `BobcatBounds.validQ16RatLogAddScale_canonical` and
-       `BobcatBounds.dual_check_reweighting_lb`, plus 32 unconditional ground witness theorems across
+       `BobcatBounds.dual_check_reweighting_lb`, plus 37 unconditional ground witness theorems across
        conditional/universal/state-machine obligations (`09, 17, 24, 30, 31, 33..44, 46, 48, 50..52,
-       54..56, 60..66`) proving every premise set is jointly inhabited in Lean's kernel.
+       54..56, 60..71`) proving every premise set is jointly inhabited in Lean's kernel.
 -/
 
 import Lean
@@ -24,6 +24,8 @@ import Challenge
 import Solution
 
 namespace BobcatBounds.AxiomAudit
+
+set_option maxRecDepth 200000
 
 open Lean Meta Elab Command
 open BobcatBounds
@@ -69,11 +71,15 @@ theorem witness_30 :
 
 theorem witness_31 :
     (-32767 : Int) ≤ normalizeOneLlrQ8 (-128) 8 65536 ∧
-    normalizeOneLlrQ8 (-128) 8 65536 ≤ 0 := by
-  have h := BobcatBounds.llr_clamp_safe (-128) 8 65536
-    (by decide) (by decide) 1 1 (by decide) (by decide)
-    (fun _ => 100) (fun _ => ⟨by decide, by decide⟩)
-  exact ⟨h.1.1, h.2.2.2.1 (by decide)⟩
+    normalizeOneLlrQ8 (-128) 8 65536 ≤ 0 ∧
+    Int.ofNat (normalizeOneLlrIntermProd (-32768) 16 kBobcatMaxLlrScaleQ16 + 32768) ≤ kInt64MaxVal := by
+  have h8 := BobcatBounds.llr_clamp_safe (-128) 8 65536
+    (Or.inl ⟨rfl, by decide, by decide⟩) (by decide) (by decide)
+    1 1 (by decide) (by decide) (fun _ => 100) (fun _ => ⟨by decide, by decide⟩)
+  have h16 := BobcatBounds.llr_clamp_safe (-32768) 16 kBobcatMaxLlrScaleQ16
+    (Or.inr ⟨rfl, by decide, by decide⟩) (by decide) (by decide)
+    1 1 (by decide) (by decide) (fun _ => 100) (fun _ => ⟨by decide, by decide⟩)
+  exact ⟨h8.1.1, h8.2.2.2.1 (by decide), h16.2.2.2.2.1.2⟩
 
 theorem witness_33 :
     ∃ (s : Q16RatScale) (u W : Nat),
@@ -211,11 +217,11 @@ theorem witness_40 :
   exact h.2.2.2.1
 
 private def kAuditCell0 : CellDecisionMasses where
-  pi0 := 1
-  pi1 := 1
+  pi0 := 3
+  pi1 := 2
   h0Accept := 1
-  h0Total := 8
-  mCorrect := 6
+  h0Total := 2 ^ 30
+  mCorrect := 14
   mOmitted := 1
   mListedLost := 1
   h1Total := 16
@@ -224,10 +230,34 @@ private def kAuditCell0 : CellDecisionMasses where
   h_h1_pos := by decide
 
 theorem witness_41 :
-    kAuditCell0.wrongJointScaled * (2 ^ 3 * (8 - (1 + 1)) * 4) ≤
-      kAuditCell0.correctJointScaled * (2 ^ 3 * (1 + 1) * 4 + 2 ^ 0 * 8 * 8) := by
-  exact BobcatBounds.decision_cell_posterior kAuditCell0 8 4 1 1 0 3
-    (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide)
+    kAuditCell0.wrongJointScaled * (2 ^ 30 * 2 * (8 - (1 + 1)) * 8) ≤
+      kAuditCell0.correctJointScaled * (2 ^ 30 * 2 * (1 + 1) * 8 + 3 * 8 * 8) ∧
+    cellForneyPassQ96 (2 ^ 48) (2 ^ 45) 49152 30 2 = true ∧
+    2 ^ 2 * kAuditCell0.wrongJointScaled ≤ kAuditCell0.correctJointScaled := by
+  have hRat := (BobcatBounds.decision_cell_posterior).1 kAuditCell0 8 8 1 1 3 2 30
+    (by decide) (by decide) (by decide) (by decide) (by decide)
+    (by decide) (by decide) (by decide) (by decide)
+  have hPowFrac : kAuditCell0.pi0 ^ 65536 ≤ 2 ^ 49152 * kAuditCell0.pi1 ^ 65536 := by
+    have hPi0 : kAuditCell0.pi0 = 3 := rfl
+    have hPi1 : kAuditCell0.pi1 = 2 := rfl
+    rw [hPi0, hPi1]
+    have hGen : ∀ e : Nat, 3 ^ (4 * e) ≤ 2 ^ (3 * e) * 2 ^ (4 * e) := fun e => by
+      have h81 : 3 ^ 4 ≤ 2 ^ 3 * 2 ^ 4 := by decide
+      calc 3 ^ (4 * e) = (3 ^ 4) ^ e := Nat.pow_mul 3 4 e
+        _ ≤ (2 ^ 3 * 2 ^ 4) ^ e := Nat.pow_le_pow_left h81 e
+        _ = (2 ^ 3) ^ e * (2 ^ 4) ^ e := Nat.mul_pow (2 ^ 3) (2 ^ 4) e
+        _ = 2 ^ (3 * e) * 2 ^ (4 * e) := by rw [← Nat.pow_mul, ← Nat.pow_mul]
+    have hInst := hGen 16384
+    have hM3 : 3 * 16384 = 49152 := by decide
+    have hM4 : 4 * 16384 = 65536 := by decide
+    rw [hM3, hM4] at hInst
+    exact hInst
+  have hPass : cellForneyPassQ96 (2 ^ 48) (2 ^ 45) 49152 30 2 = true := by decide
+  have hQ96 := ((BobcatBounds.decision_cell_posterior).2.2 kAuditCell0
+    (2 ^ 48) (2 ^ 44) (2 ^ 44) (2 ^ 45) 49152 30 2
+    (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide)
+    hPowFrac (by decide) (by decide) (by decide) (by decide)).2.2 hPass
+  exact ⟨hRat, hPass, hQ96⟩
 
 private def kAuditVrOk : VerifyOutcome where
   logPostRatio := some 65536
@@ -392,6 +422,8 @@ theorem witness_51 :
     tailBitingInitState 2 [true, false] = 0 ∧
     (wavaRun4Passes (convNextFin 1) kAuditWavaCost4 2 (fun _ => 0)).1 = 4 ∧
     (wavaRun4Passes (convNextFin 1) kAuditWavaCost4 2 (fun _ => 0)).2.1 = 8 ∧
+    ((wavaRun2PassShortcut (convNextFin 1) kAuditWavaCost4 2 kAuditWavaPot2).1 = 2 ∧
+     (wavaRun2PassShortcut (convNextFin 1) kAuditWavaCost4 2 kAuditWavaPot2).2.1 = 4) ∧
     wavaStateClosed (wavaPassRunTie (convNextFin 1) kAuditWavaCost4 2 (fun _ => 0)) ⟨0, by decide⟩ = false ∧
     wavaStateClosed (wavaPassRunTie (convNextFin 1) kAuditWavaCost4 2 (fun _ => 0)) ⟨1, by decide⟩ = false ∧
     trellisPathCost (convNextFin 1) kAuditWavaCost4 0 ⟨0, by decide⟩ [true, false] = 2 ∧
@@ -400,6 +432,15 @@ theorem witness_51 :
   have h := BobcatBounds.wava_trace_closed
   have hTb := (h.1 2 [true, false] 0 (by decide) (by decide) rfl).1.symm
   have hRun4 := h.2.1 (convNextFin 1) kAuditWavaCost4 2 (fun _ => 0)
+  have hShort := h.2.2.2.2 (convNextFin 1) kAuditWavaCost4 2 kAuditWavaPot2
+  have hShort2 :
+      (wavaRun2PassShortcut (convNextFin 1) kAuditWavaCost4 2 kAuditWavaPot2).1 = 2 ∧
+      (wavaRun2PassShortcut (convNextFin 1) kAuditWavaCost4 2 kAuditWavaPot2).2.1 = 4 := by
+    have hNot4 : ¬((wavaRun2PassShortcut (convNextFin 1) kAuditWavaCost4 2 kAuditWavaPot2).1 = 4) := by
+      decide
+    rcases hShort.1 with h2 | h4
+    · exact h2
+    · exact False.elim (hNot4 h4.1)
   have hFix : ∀ s : Fin (2 ^ 1), ∃ (orig : Fin (2 ^ 1)) (bits : List Bool) (tie : Bool),
       wavaPassRunTie (convNextFin 1) kAuditWavaCost4 2 kAuditWavaPot2 s =
         some (kAuditWavaPot2 s + 2, orig, bits, tie) := by
@@ -408,11 +449,11 @@ theorem witness_51 :
     | 0 => exact ⟨⟨0, by decide⟩, [true, false], false, rfl⟩
     | 1 => exact ⟨⟨0, by decide⟩, [true, true], false, rfl⟩
     | _ + 2 => omega
-  have hFp := h.2.2.2 (convNextFin 1) kAuditWavaCost4 2 kAuditWavaPot2 2 hFix
+  have hFp := h.2.2.2.1 (convNextFin 1) kAuditWavaCost4 2 kAuditWavaPot2 2 hFix
   have hOpt := (hFp.2.1 ⟨0, by decide⟩ [true, false] false rfl).2.2
   have hLb := hFp.1 ⟨1, by decide⟩ [true, true] rfl rfl
   have hPres := (hFp.2.2 2).2.2.1 ⟨0, by decide⟩
-  exact ⟨hTb, hRun4.2.1, hRun4.2.2.1, rfl, rfl, hOpt, hLb, hPres⟩
+  exact ⟨hTb, hRun4.2.1, hRun4.2.2.1, hShort2, rfl, rfl, hOpt, hLb, hPres⟩
 
 private def kAuditTieCost : Nat → Fin (2 ^ 1) → Bool → Int :=
   fun t _ b =>
@@ -489,11 +530,6 @@ theorem witness_52 :
                     rw [hS1]
                     cases b0 <;> cases b1 <;> decide
                 | _ + 2 => omega
-  have hOptSame0 : ∀ (bits : List Bool),
-      bits.length = 2 →
-      trellisEndState (convNextFin 1) ⟨0, by decide⟩ bits = ⟨0, by decide⟩ →
-      (5 : Int) ≤ trellisPathCost (convNextFin 1) kAuditTieCost 0 ⟨0, by decide⟩ bits :=
-    hOptAll ⟨0, by decide⟩
   have hNatSpec := (BobcatBounds.wava_fixed_point_sound).2.2.2 1 kAuditTieCost 2 (by decide)
   have hSync := (hNatSpec.1 ⟨0, by decide⟩ ⟨0, by decide⟩).2.2 5 rfl
   have hTbTrue :
@@ -512,7 +548,7 @@ theorem witness_52 :
     (by decide) rfl rfl rfl hDecomp
   have hDetTrue :
       wavaDetectCircularTie 1 kAuditTieCost 2 5 5 pass1End ⟨0, by decide⟩ = true :=
-    (hCirc.1 ⟨0, by decide⟩ [true, false] rfl rfl (Or.inr (by decide)) (by decide)).2 hOptSame0
+    (hCirc.1 ⟨0, by decide⟩ [true, false] rfl rfl (Or.inr (by decide)) (by decide)).2 hOptAll
   have hSound := hCirc.2 hOptAll hDetTrue
   have hRej := hSound.2 ⟨[0xAA#8], kAuditVrFail, [], []⟩ [0xBB#8] 1 1 kAuditVrOk
   let pass1Sub : Fin (2 ^ 1) → Int := fun s => if s.val == 0 then 0 else 7
@@ -656,43 +692,86 @@ theorem witness_56 :
          by decide,
          h.2.2.2.2 (-5) 5 (by decide), (h.2.2.1 (-5)).1⟩
 
-private def kAuditHarqSt0 : HarqCombineState 128 :=
-  harqZeroState 128 7 3 128 0 40
+private def kAuditHarqObs128R1Rv0 : List (Fin 512 × Int) :=
+  (varaRvExpectedCoords 128 1 0).map (fun c => (⟨c % 512, Nat.mod_lt c (by decide)⟩, (100 : Int)))
 
-private def kAuditHarqInp0 : HarqRoundInput 128 where
+private def kAuditHarqSt0 : HarqCombineState 512 :=
+  harqZeroState 512 7 3 128 1 32
+
+private def kAuditHarqInp0 : HarqRoundInput 512 where
   kind := 0
   rv := 0
   rep := 0
   session := 7
   sequence := 3
   k := 128
-  rate := 0
-  looks := 40
-  obs := [(⟨0, by decide⟩, 100)]
+  rate := 1
+  looks := 32
+  obs := kAuditHarqObs128R1Rv0
   roundNormQ16 := 256
 
-private def kAuditHarqSt1 : HarqCombineState 128 :=
+private def kAuditHarqSt1 : HarqCombineState 512 :=
   (harqCombineStep kAuditHarqSt0 kAuditHarqInp0).2
 
 theorem witness_60 :
+    kAuditHarqSt1.k = 128 ∧
     kAuditHarqSt1.sumQ8 ⟨0, by decide⟩ = 100 ∧
     kAuditHarqSt1.visits ⟨0, by decide⟩ = 1 ∧
     kAuditHarqSt1.normOffsetQ16 = 256 := by
-  have hInit : HarqReachable 7 3 128 0 40 kAuditHarqSt0 [] [] :=
-    HarqReachable.init (by decide) (by decide)
-  have hStepOk : harqCombineStep kAuditHarqSt0 kAuditHarqInp0 = (HarqStatus.ok, kAuditHarqSt1) := rfl
+  have hInit : HarqReachable 7 3 128 1 32 kAuditHarqSt0 [] [] :=
+    HarqReachable.init rfl rfl (by decide) (by decide)
+  have hStepOk : harqCombineStep kAuditHarqSt0 kAuditHarqInp0 = (HarqStatus.ok, kAuditHarqSt1) := by
+    apply Prod.ext
+    · decide
+    · rfl
   have hReach1 := HarqReachable.step kAuditHarqInp0 hInit hStepOk
-  have h := BobcatBounds.harq_merge_likelihood 7 3 128 0 40 kAuditHarqSt1
-    [(⟨0, by decide⟩, 100)] [256] hReach1
-  exact ⟨h.2.2.2.1 ⟨0, by decide⟩, h.2.2.2.2.1 ⟨0, by decide⟩, h.2.2.2.2.2.2.1⟩
+  have h := BobcatBounds.harq_merge_likelihood 7 3 128 1 32 kAuditHarqSt1
+    kAuditHarqObs128R1Rv0 [256] hReach1
+  have hSum0 :
+      kAuditHarqObs128R1Rv0.foldl (fun acc (j, x) => if j == (⟨0, by decide⟩ : Fin 512) then acc + x else acc) 0 =
+        100 := by decide
+  have hVis0 :
+      kAuditHarqObs128R1Rv0.foldl (fun acc (j, _) => if j == (⟨0, by decide⟩ : Fin 512) then acc + 1 else acc) 0 =
+        1 := by decide
+  exact ⟨h.2.2.1, (h.2.2.2.2.2.1 ⟨0, by decide⟩).trans hSum0,
+         (h.2.2.2.2.2.2.1 ⟨0, by decide⟩).trans hVis0, h.2.2.2.2.2.2.2.2.1⟩
+
+private def kAuditHarqStSeen : HarqCombineState 512 :=
+  { harqZeroState 512 7 3 128 1 32 with lastRound := some (1, 0), seenMask := 0x11 }
 
 theorem witness_61 :
-    harqCombineStep (harqZeroState 128 7 3 128 0 39)
-      ⟨0, 0, 0, 7, 3, 128, 0, 39, [], 0⟩ =
-    (HarqStatus.errInvalidArg, harqZeroState 128 7 3 128 0 39) := by
-  have h := BobcatBounds.harq_replay_no_change
-    (harqZeroState 128 7 3 128 0 39) ⟨0, 0, 0, 7, 3, 128, 0, 39, [], 0⟩
-  exact h.2.1 (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl (by decide))))))))
+    harqCombineStep (harqZeroState 512 7 3 128 1 32)
+      ⟨0, 0, 0, 99, 3, 128, 1, 32, kAuditHarqObs128R1Rv0, 0⟩ =
+      (HarqStatus.errBadState, harqZeroState 512 7 3 128 1 32) ∧
+    harqCombineStep (harqZeroState 512 7 3 128 1 31)
+      ⟨0, 0, 0, 7, 3, 128, 1, 31, kAuditHarqObs128R1Rv0, 0⟩ =
+      (HarqStatus.errCalibration, harqZeroState 512 7 3 128 1 31) ∧
+    harqCombineStep kAuditHarqStSeen
+      ⟨0, 0, 0, 7, 3, 128, 1, 32, kAuditHarqObs128R1Rv0, 0⟩ =
+      (HarqStatus.errDuplicate, kAuditHarqStSeen) ∧
+    harqCombineStep kAuditHarqStSeen
+      ⟨0, 0, 1, 7, 3, 128, 1, 32, kAuditHarqObs128R1Rv0, 0⟩ =
+      (HarqStatus.errBadState, kAuditHarqStSeen) := by
+  have hSess := (BobcatBounds.harq_replay_no_change
+    (harqZeroState 512 7 3 128 1 32)
+    ⟨0, 0, 0, 99, 3, 128, 1, 32, kAuditHarqObs128R1Rv0, 0⟩).2.2.1
+    rfl (Or.inl (by decide))
+  have hCal := ((BobcatBounds.harq_replay_no_change
+    (harqZeroState 512 7 3 128 1 31)
+    ⟨0, 0, 0, 7, 3, 128, 1, 31, kAuditHarqObs128R1Rv0, 0⟩).2.2.2.2.2.2
+    rfl rfl rfl rfl rfl rfl rfl (by decide) rfl).2.1
+    (by decide) (Or.inl (by decide))
+  have hDup := ((BobcatBounds.harq_replay_no_change
+    kAuditHarqStSeen
+    ⟨0, 0, 0, 7, 3, 128, 1, 32, kAuditHarqObs128R1Rv0, 0⟩).2.2.2.2.1 1 0
+    rfl rfl rfl rfl rfl rfl rfl (by decide) (by decide) (by decide) rfl).1
+    (by decide)
+  have hUnseenBad := ((BobcatBounds.harq_replay_no_change
+    kAuditHarqStSeen
+    ⟨0, 0, 1, 7, 3, 128, 1, 32, kAuditHarqObs128R1Rv0, 0⟩).2.2.2.2.1 1 0
+    rfl rfl rfl rfl rfl rfl rfl (by decide) (by decide) (by decide) rfl).2
+    (by decide) (by decide)
+  exact ⟨hSess, hCal, hDup, hUnseenBad⟩
 
 private def kAuditBatchInit2 : BatchCallerState 2 :=
   ⟨fun _ => [0x00#8, 0xFF#8], fun _ => kAuditVrFail, []⟩
@@ -876,6 +955,190 @@ theorem witness_66 :
     ⟨0, by decide⟩ [false, false] 2 (by decide) hCert
   exact ⟨rfl, hMl, hNat.1, hNat.2⟩
 
+theorem witness_67 :
+    ebchIsT2Syn7 false (0x02#7 ^^^ 0x04#7) (gf7Pow 0x02#7 3 ^^^ gf7Pow 0x04#7 3) = true ∧
+    ebchQuadEval7 (0x02#7 ^^^ 0x04#7) (gf7Pow 0x02#7 3 ^^^ gf7Pow 0x04#7 3) 0x02#7 = 0#7 ∧
+    ebchIsT2Syn8 false (0x02#8 ^^^ 0x04#8)
+      (gf8Pow 0x11D#16 0x02#8 3 ^^^ gf8Pow 0x11D#16 0x04#8 3) = true ∧
+    ebchQuadEval8 (0x02#8 ^^^ 0x04#8)
+      (gf8Pow 0x11D#16 0x02#8 3 ^^^ gf8Pow 0x11D#16 0x04#8 3) 0x04#8 = 0#8 := by
+  have h := (BobcatBounds.ebch_t2_quadratic_locator_iff).2.2.2.2
+  have h7 := h.2.1 0x02#7 0x04#7 (by decide) (by decide) (by decide)
+  have h8 := h.2.2.2 0x02#8 0x04#8 (by decide) (by decide) (by decide)
+  exact ⟨h7.2.1, h7.2.2.1, h8.2.1, h8.2.2.2⟩
+
+private def kAuditEbch128Cw6 : Fin 128 → Bool :=
+  fun j => j.val == 0 || j.val == 1 || j.val == 4 || j.val == 9 || j.val == 13 || j.val == 22
+
+private def kAuditTpc128Rank1 : Fin 128 → Fin 128 → Bool :=
+  fun i j => kAuditEbch128Cw6 i && kAuditEbch128Cw6 j
+
+theorem witness_68 :
+    6 ≤ tpcVecWeight kAuditEbch128Cw6 ∧
+    36 ≤ tpcArrayDist kAuditTpc128Rank1 (fun _ _ => false) := by
+  have hCw6 : ebch128T2Codeword kAuditEbch128Cw6 := rfl
+  have hCw0 : ebch128T2Codeword (fun _ : Fin 128 => false) := rfl
+  have hP := BobcatBounds.tpc_product_distance_36
+  have hW6 : 6 ≤ tpcVecWeight kAuditEbch128Cw6 :=
+    hP.2.1.2.1 kAuditEbch128Cw6 hCw6 ⟨⟨0, by decide⟩, rfl⟩
+  have hRow1 : ∀ i : Fin 128, ebch128T2Codeword (kAuditTpc128Rank1 i) := by
+    intro i
+    unfold kAuditTpc128Rank1
+    cases kAuditEbch128Cw6 i
+    · exact hCw0
+    · exact hCw6
+  have hCol1 : ∀ j : Fin 128, ebch128T2Codeword (fun i => kAuditTpc128Rank1 i j) := by
+    intro j
+    unfold kAuditTpc128Rank1
+    cases kAuditEbch128Cw6 j
+    · have hEq0 : (fun i : Fin 128 => kAuditEbch128Cw6 i && false) = (fun _ => false) := by
+        funext i; exact Bool.and_false _
+      rw [hEq0]; exact hCw0
+    · have hEq6 : (fun i : Fin 128 => kAuditEbch128Cw6 i && true) = kAuditEbch128Cw6 := by
+        funext i; exact Bool.and_true _
+      rw [hEq6]; exact hCw6
+  have hNe : kAuditTpc128Rank1 ≠ (fun _ _ => false) := by
+    intro hEq
+    have h00 := congrFun (congrFun hEq ⟨0, by decide⟩) ⟨0, by decide⟩
+    nomatch h00
+  have hD36 : 36 ≤ tpcArrayDist kAuditTpc128Rank1 (fun _ _ => false) :=
+    hP.2.2.1 kAuditTpc128Rank1 (fun _ _ => false) hRow1 hCol1 (fun _ => hCw0) (fun _ => hCw0) hNe
+  exact ⟨hW6, hD36⟩
+
+private def kAuditGrayLoc8 (j : Fin 8) : BitVec 7 :=
+  BitVec.ofNat 7 (j.val + 1)
+
+private def kAuditGrayLrp4 (b : Fin 4) : Fin 8 :=
+  ⟨b.val, Nat.lt_trans b.isLt (by decide)⟩
+
+theorem witness_69 :
+    tpcGrayWalkSyndrome kAuditGrayLoc8 kAuditGrayLoc8 (fun _ => false) kAuditGrayLrp4 5 =
+      ebchSyndrome kAuditGrayLoc8 kAuditGrayLoc8
+        (tpcApplyChaseMask4 (fun _ => false) kAuditGrayLrp4 (tpcGray4 ⟨5, by decide⟩)) ∧
+    tpcPyndiahExtrinsic 80 16 5 10 4096 = tpcPyndiahExtrinsicTdiv 80 16 5 10 4096 ∧
+    (-10240 : Int) ≤ 1500 + tpcPyndiahExtrinsicTdiv 80 16 5 10 4096 +
+      tpcPyndiahExtrinsicTdiv 64 8 5 4 4096 ∧
+    1500 + tpcPyndiahExtrinsicTdiv 80 16 5 10 4096 +
+      tpcPyndiahExtrinsicTdiv 64 8 5 4 4096 ≤ 10240 := by
+  have h := BobcatBounds.tpc_gray_syndrome_extrinsic_sound
+  have hWalk := h.2.1.2 kAuditGrayLoc8 kAuditGrayLoc8 (fun _ => false) kAuditGrayLrp4 ⟨5, by decide⟩
+  have hTdiv := (h.2.2.1 80 16 5 10 4096).2.2.2.2 (by decide) (by decide)
+  have hDual := h.2.2.2 1500 80 16 5 10 64 8 5 4 4096 (by decide) (by decide) (by decide)
+  exact ⟨hWalk, hTdiv, hDual.2.2.1, hDual.2.2.2.1⟩
+
+private def kAuditTpcArr2 : Fin 2 → (Fin 6 → Fin 6 → Bool) :=
+  fun m _ _ => m.val == 1
+
+theorem witness_70 :
+    2 ^ 2 * npFalseAlarmMass (fun _ : Fin 2 => 4)
+      (fun _ : Fin 2 => fun ω : Fin 2 => if ω.val == 0 then 2 else 0)
+      (fun _ _ => true) 2 1 1 ≤ sumFinNat (fun _ : Fin 2 => 4) ∧
+    acceptOddsBits 0 4 2 ∧
+    (1 + 2 ^ 0) * 2 ≤ 4 + 2 := by
+  have h := BobcatBounds.tpc_dual_tail_vtc_sound
+  have hNp := (h.2.2.1 (L := 2) (N := 2) 2 1 1 (by decide) (by decide)
+    (fun _ => 4) (by decide)
+    (fun _ ω => if ω.val == 0 then 2 else 0)
+    (fun _ ω => if ω.val == 0 then 2 else 0)
+    (fun _ _ => true)
+    (fun _ _ => Nat.le_refl _)
+    (fun _ => by decide)).1
+  rcases (BobcatBounds.posterior_tail_conservative).1 with ⟨s, _, hValid, h0Eq, _⟩
+  let cm : Fin 2 → Nat := fun j => if j.val == 0 then 4 else 1
+  let w0 : Fin 2 := ⟨0, by decide⟩
+  have hWin : s.num 65536 * 1 ≤ cm w0 * s.den 65536 := by
+    have hLeAdd := hValid.2.2.1 0 0 (Int.le_refl 0)
+    dsimp only at hLeAdd
+    have hFl0 : (0 + (if ((0 - 0 : Int).toNat + 255) / 256 ≤ 8192 then
+      Int.ofNat (kLogAddFloorQ16 (((0 - 0 : Int).toNat + 255) / 256)) else 0)) = 65536 := rfl
+    rw [hFl0] at hLeAdd
+    unfold q16RatLeAdd at hLeAdd
+    have hD0Pos : 0 < s.den 0 * s.den 0 := Nat.mul_pos (s.den_pos 0) (s.den_pos 0)
+    have h2 : s.num 65536 ≤ 2 * s.den 65536 := by
+      have hSc : s.num 65536 * (s.den 0 * s.den 0) ≤ (2 * s.den 65536) * (s.den 0 * s.den 0) := by
+        calc
+          s.num 65536 * (s.den 0 * s.den 0)
+              ≤ (s.num 0 * s.den 0 + s.num 0 * s.den 0) * s.den 65536 := hLeAdd
+          _ = (2 * s.den 65536) * (s.den 0 * s.den 0) := by
+                rw [h0Eq]; simp only [Nat.two_mul, Nat.add_mul]; congr 1 <;> ac_rfl
+      exact Nat.le_of_mul_le_mul_right hSc hD0Pos
+    have hCm0 : cm w0 = 4 := rfl
+    rw [hCm0]
+    omega
+  have hNull : 1 * s.den 0 ≤ s.num 0 * 1 := by omega
+  have hDist36 : ∀ j : Fin 2, j ≠ w0 → true = true → 36 ≤ tpcArrayDist (kAuditTpcArr2 w0) (kAuditTpcArr2 j) := by
+    intro ⟨jv, hjLt⟩ hjNe _
+    match jv with
+    | 0 => exact False.elim (hjNe rfl)
+    | 1 =>
+        have hEq1 : (⟨1, hjLt⟩ : Fin 2) = ⟨1, by decide⟩ := rfl
+        rw [hEq1]
+        decide
+    | _ + 2 => omega
+  have hTailComp :
+      tpcCompetingMass cm w0 (fun j => decide (36 ≤ tpcArrayDist (kAuditTpcArr2 w0) (kAuditTpcArr2 j))) = 1 := by
+    decide
+  have hTailEnc :
+      q16RatMassEnclosed s 1
+        (tpcCompetingMass cm w0 (fun j => decide (36 ≤ tpcArrayDist (kAuditTpcArr2 w0) (kAuditTpcArr2 j))))
+        none (some 0) := by
+    rw [hTailComp]
+    exact ⟨Nat.zero_lt_one, trivial, hNull⟩
+  rcases h.2.2.2.1 s hValid kAuditTpcArr2 cm w0 (fun _ => true)
+      1 0 1 65536 0 0 Nat.zero_lt_one (by decide) hDist36 hWin hNull hTailEnc
+    with ⟨acc, hFoldAcc, _, hImp⟩
+  have hAcc : acc = 65536 := by
+    have hEval : lseFoldHiWith kLogAddCeilQ16 [some (0 : Int), some 0] = some 65536 := rfl
+    rw [hEval] at hFoldAcc
+    injection hFoldAcc with hEq
+    exact hEq.symm
+  have hDtrue : 1 + tpcCompetingMass cm w0 (fun _ => true) = 2 := by decide
+  have hCmW0 : cm w0 = 4 := rfl
+  rw [hDtrue, hCmW0] at hImp
+  have hOdds := hImp (by rw [hAcc]; decide)
+  exact ⟨hNp, hOdds.1, hOdds.2⟩
+
+private def kAuditQrGoodBlock (kLen idx : Nat) : QrStagedBlock where
+  dataBytes := List.replicate kLen (UInt8.ofNat (idx + 1))
+  report := kAuditVrOk
+  ticketSlot := (VerifiedTicketSlot.issue (some (idx + 1)) kLen 77 (idx + 1) kAuditVrOk).2
+  dstReportPtr := some 0x9000
+
+private def kAuditQrG1Good : List QrStagedBlock :=
+  [kAuditQrGoodBlock 15 0, kAuditQrGoodBlock 15 1]
+
+private def kAuditQrG2Good : List QrStagedBlock :=
+  [kAuditQrGoodBlock 16 2, kAuditQrGoodBlock 16 3]
+
+private def kAuditQrG2Bad : List QrStagedBlock :=
+  [kAuditQrGoodBlock 16 2,
+   { kAuditQrGoodBlock 16 3 with ticketSlot := { (kAuditQrGoodBlock 16 3).ticketSlot with consumed := true } }]
+
+theorem witness_71 :
+    (qrModel2Deinterleave 2 15 2 16 18
+      (qrModel2Interleave 2 15 2 16 18
+        ((fun _ _ => (0x11 : UInt8)),
+         (fun b c => if b.val == 1 && c.val == 15 then (0xA5 : UInt8) else 0x22)))).2
+      ⟨1, by decide⟩ ⟨15, by decide⟩ = (0xA5 : UInt8) ∧
+    (qrModel2AtomicCommit 2 15 2 16 4 77 kAuditQrG1Good kAuditQrG2Good [0xEE]).1 = OpStatus.ok ∧
+    (qrModel2AtomicCommit 2 15 2 16 4 77 kAuditQrG1Good kAuditQrG2Good [0xEE]).2.1.length = 62 ∧
+    (qrModel2AtomicCommit 2 15 2 16 4 77 kAuditQrG1Good kAuditQrG2Bad [0xEE]).2.1 = [0xEE] := by
+  have h := BobcatBounds.qr_model2_deinterleave_bijection_atomic
+  have hBij := ((h.1 2 15 2 16 18 (by decide) (Or.inr rfl)).1
+    (fun _ _ => (0x11 : UInt8))
+    (fun b c => if b.val == 1 && c.val == 15 then (0xA5 : UInt8) else 0x22)).2
+    ⟨1, by decide⟩ ⟨15, by decide⟩
+  have hOkSpec := h.2 2 15 2 16 4 77 kAuditQrG1Good kAuditQrG2Good [0xEE]
+  dsimp only at hOkSpec
+  have hStOk : (qrModel2AtomicCommit 2 15 2 16 4 77 kAuditQrG1Good kAuditQrG2Good [0xEE]).1 =
+      OpStatus.ok :=
+    hOkSpec.2.1.mpr ⟨rfl, rfl, by decide, by decide⟩
+  have hLen62 := (hOkSpec.2.2 hStOk).2.1
+  have hBadSpec := h.2 2 15 2 16 4 77 kAuditQrG1Good kAuditQrG2Bad [0xEE]
+  dsimp only at hBadSpec
+  have hRollback := (hBadSpec.1 (by decide)).1
+  exact ⟨hBij, hStOk, hLen62, hRollback⟩
+
 /-! ### Compile-Time Metaprogramming Audit Ledger & Verifiers -/
 
 structure AuditedObligation where
@@ -950,7 +1213,12 @@ def allMilestoneObligations : List AuditedObligation := [
   ⟨63, `BobcatBounds.batch_commit_atomic,          `Challenge.stmt_63_batch_commit_atomic,          `Solution.sol_63_batch_commit_atomic⟩,
   ⟨64, `BobcatBounds.ack_reference_sound,          `Challenge.stmt_64_ack_reference_sound,          `Solution.sol_64_ack_reference_sound⟩,
   ⟨65, `BobcatBounds.osd_byte_dp_tail_conservative, `Challenge.stmt_65_osd_byte_dp_tail_conservative, `Solution.sol_65_osd_byte_dp_tail_conservative⟩,
-  ⟨66, `BobcatBounds.wava_second_path_gap_ml,      `Challenge.stmt_66_wava_second_path_gap_ml,      `Solution.sol_66_wava_second_path_gap_ml⟩
+  ⟨66, `BobcatBounds.wava_second_path_gap_ml,      `Challenge.stmt_66_wava_second_path_gap_ml,      `Solution.sol_66_wava_second_path_gap_ml⟩,
+  ⟨67, `BobcatBounds.ebch_t2_quadratic_locator_iff, `Challenge.stmt_67_ebch_t2_quadratic_locator_iff, `Solution.sol_67_ebch_t2_quadratic_locator_iff⟩,
+  ⟨68, `BobcatBounds.tpc_product_distance_36,      `Challenge.stmt_68_tpc_product_distance_36,      `Solution.sol_68_tpc_product_distance_36⟩,
+  ⟨69, `BobcatBounds.tpc_gray_syndrome_extrinsic_sound, `Challenge.stmt_69_tpc_gray_syndrome_extrinsic_sound, `Solution.sol_69_tpc_gray_syndrome_extrinsic_sound⟩,
+  ⟨70, `BobcatBounds.tpc_dual_tail_vtc_sound,      `Challenge.stmt_70_tpc_dual_tail_vtc_sound,      `Solution.sol_70_tpc_dual_tail_vtc_sound⟩,
+  ⟨71, `BobcatBounds.qr_model2_deinterleave_bijection_atomic, `Challenge.stmt_71_qr_model2_deinterleave_bijection_atomic, `Solution.sol_71_qr_model2_deinterleave_bijection_atomic⟩
 ]
 
 structure AuditedWitness where
@@ -960,7 +1228,8 @@ structure AuditedWitness where
 
 def mandatoryWitnessLedgerIds : List Nat := [
   9, 17, 24, 30, 31, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42,
-  43, 44, 46, 48, 50, 51, 52, 54, 55, 56, 60, 61, 62, 63, 64, 65, 66
+  43, 44, 46, 48, 50, 51, 52, 54, 55, 56, 60, 61, 62, 63, 64, 65, 66,
+  67, 68, 69, 70, 71
 ]
 
 def auditedWitnesses : List AuditedWitness := [
@@ -995,7 +1264,12 @@ def auditedWitnesses : List AuditedWitness := [
   ⟨63, `BobcatBounds.batch_commit_atomic,          `BobcatBounds.AxiomAudit.witness_63⟩,
   ⟨64, `BobcatBounds.ack_reference_sound,          `BobcatBounds.AxiomAudit.witness_64⟩,
   ⟨65, `BobcatBounds.osd_byte_dp_tail_conservative, `BobcatBounds.AxiomAudit.witness_65⟩,
-  ⟨66, `BobcatBounds.wava_second_path_gap_ml,      `BobcatBounds.AxiomAudit.witness_66⟩
+  ⟨66, `BobcatBounds.wava_second_path_gap_ml,      `BobcatBounds.AxiomAudit.witness_66⟩,
+  ⟨67, `BobcatBounds.ebch_t2_quadratic_locator_iff, `BobcatBounds.AxiomAudit.witness_67⟩,
+  ⟨68, `BobcatBounds.tpc_product_distance_36,      `BobcatBounds.AxiomAudit.witness_68⟩,
+  ⟨69, `BobcatBounds.tpc_gray_syndrome_extrinsic_sound, `BobcatBounds.AxiomAudit.witness_69⟩,
+  ⟨70, `BobcatBounds.tpc_dual_tail_vtc_sound,      `BobcatBounds.AxiomAudit.witness_70⟩,
+  ⟨71, `BobcatBounds.qr_model2_deinterleave_bijection_atomic, `BobcatBounds.AxiomAudit.witness_71⟩
 ]
 
 def permittedStandardFoundations : List Name := [
@@ -1111,6 +1385,28 @@ private def collectDomainSymbolsAux (env : Environment) : Nat → Expr → NameS
         acc
     direct
 
+private def stripOuterLambdas : Nat → Expr → Nat × Expr
+  | k, .mdata _ inner => stripOuterLambdas k inner
+  | k, .lam _ _ body _ => stripOuterLambdas (k + 1) body
+  | k, e => (k, e)
+
+private def isExactEtaBVarSpine (k : Nat) (args : Array Expr) : Bool :=
+  if args.size != k then
+    false
+  else
+    (List.range k).all fun idx =>
+      match args[idx]! with
+      | .bvar b => b == k - 1 - idx
+      | .mdata _ (.bvar b) => b == k - 1 - idx
+      | _ => false
+
+/-- B2-46: Verifies `Solution.sol_*` proof term `sv.value` binds directly to `BobcatBounds.<thm>`
+    (either `Expr.const target _` or pure eta-expanded `fun x₁ ... xₖ => @target x₁ ... xₖ`),
+    rejecting any wrapper such as `id (@target)`, `(fun _ => @target) ...`, or projections. -/
+private def isDirectWrapperFreeBinding (target : Name) (e : Expr) : Bool :=
+  let (k, core) := stripOuterLambdas 0 e
+  core.getAppFn.isConstOf target && isExactEtaBVarSpine k core.getAppArgs
+
 private def verifyWitnessAuditSelfTests : CommandElabM Unit := do
   -- Negative control 1 (R3-P2-07): `∃ x : Nat, x = x` MUST be rejected as trivial
   let natTy := mkConst ``Nat
@@ -1129,6 +1425,13 @@ private def verifyWitnessAuditSelfTests : CommandElabM Unit := do
   let deadBeta := Expr.app (Expr.lam `_ natTy (mkConst ``Nat.zero) .default) (mkConst fakeThm)
   if (collectLiveUsedConstants deadBeta).contains fakeThm then
     throwError "AxiomAudit self-test failed: dead `(fun _ => body) thm` leaked into collectLiveUsedConstants"
+
+  -- Negative control 4 (B2-46): `id (@BobcatBounds.wava_trace_closed)` wrapper MUST be rejected
+  let wrappedId := mkApp2 (mkConst ``id [Level.zero]) (mkSort Level.zero) (mkConst fakeThm)
+  if isDirectWrapperFreeBinding fakeThm wrappedId then
+    throwError "AxiomAudit self-test failed: `id (@thm)` wrapper was not rejected by isDirectWrapperFreeBinding"
+  if !isDirectWrapperFreeBinding fakeThm (mkConst fakeThm) then
+    throwError "AxiomAudit self-test failed: direct constant binding was rejected by isDirectWrapperFreeBinding"
 
 private def isProjectModule (modName : Name) : Bool :=
   modName == `BobcatBounds ||
@@ -1207,6 +1510,9 @@ def verifyObligations (items : List AuditedObligation) (expectedCount : Nat) : C
     let solMatchesChallenge ← liftTermElabM (Meta.isDefEq sv.type (mkConst ob.stmtName))
     if !solMatchesChallenge then
       throwError "AxiomAudit: '{ob.solName}' does not bind directly to '{ob.stmtName}'"
+
+    if !isDirectWrapperFreeBinding ob.thmName sv.value then
+      throwError "AxiomAudit: Solution entry '{ob.solName}' does not bind wrapper-free directly to '{ob.thmName}'"
 
     for checkName in [ob.thmName, ob.solName] do
       let axs ← liftCoreM (Lean.collectAxioms checkName)
@@ -1328,12 +1634,12 @@ def scanAllProjectModules : CommandElabM Unit := do
         auditSingleConstant mName ci
   for (_, ci) in env.constants.map₂.toList do
     auditSingleConstant `AxiomAudit ci
-  if scannedModules < 14 then
-    throwError "AxiomAudit: expected at least 14 project modules scanned, got {scannedModules}"
+  if scannedModules < 15 then
+    throwError "AxiomAudit: expected at least 15 project modules scanned, got {scannedModules}"
 
 elab "#run_bobcat_axiom_audit" : command => do
   verifyChallengeImports
-  verifyObligations allMilestoneObligations 66
+  verifyObligations allMilestoneObligations 71
   verifyAuxiliaryExports
   verifyNonVacuousWitnesses allMilestoneObligations auditedWitnesses mandatoryWitnessLedgerIds
   scanAllProjectModules

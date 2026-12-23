@@ -2338,6 +2338,23 @@ private theorem poly8ModZr_scale_eq (m16 : BitVec 16) (r : Nat) (c : BitVec 8) (
   intro d _
   exact poly8Coeff_scale m16 c P d
 
+private theorem rsBmDiscrepancy_congr (m16 : BitVec 16) (P Q : Poly8) (L : Nat)
+    (s : List (BitVec 8)) (i : Nat)
+    (hEq : ∀ d, poly8Coeff P d = poly8Coeff Q d) :
+    rsBmDiscrepancy m16 P L s i = rsBmDiscrepancy m16 Q L s i := by
+  unfold rsBmDiscrepancy
+  apply foldl_xor_congr
+  intro j _
+  rw [hEq j]
+
+private theorem poly8Shift_coeff_congr (m : Nat) (P Q : Poly8)
+    (hEq : ∀ d, poly8Coeff P d = poly8Coeff Q d) (d : Nat) :
+    poly8Coeff (poly8Shift m P) d = poly8Coeff (poly8Shift m Q) d := by
+  by_cases hlt : d < m
+  · rw [poly8Shift_coeff_lt m P hlt, poly8Shift_coeff_lt m Q hlt]
+  · have hd : d = m + (d - m) := by omega
+    rw [hd, poly8Shift_coeff_add, poly8Shift_coeff_add, hEq (d - m)]
+
 private theorem rsInvFreeBmPrefix_invariant
     {m16 : BitVec 16} (hm : ValidRSModulus m16)
     (s : List (BitVec 8)) (k : Nat) :
@@ -2349,16 +2366,16 @@ private theorem rsInvFreeBmPrefix_invariant
       uf.L = st.L ∧
       uf.m = st.m ∧
       uf.b = gf8Mul m16 β st.b ∧
-      uf.C = poly8Scale m16 α st.C ∧
-      uf.B = poly8Scale m16 β st.B := by
+      (∀ d : Nat, poly8Coeff uf.C d = gf8Mul m16 α (poly8Coeff st.C d)) ∧
+      (∀ d : Nat, poly8Coeff uf.B d = gf8Mul m16 β (poly8Coeff st.B d)) := by
   have hmem := validRSModulus_mem hm
   induction k with
   | zero =>
     dsimp only [rsBmPrefix, rsInvFreeBmPrefix, rsBmInit, rsInvFreeBmInit]
     refine ⟨1#8, 1#8, by decide, by decide, rfl, rfl, ?_, ?_, ?_⟩
     · simp [gf8Mul_one_left]
-    · simp [poly8Scale_one]
-    · simp [poly8Scale_one]
+    · intro d; simp [gf8Mul_one_left]
+    · intro d; simp [gf8Mul_one_left]
   | succ k ih =>
     dsimp only [rsBmPrefix, rsInvFreeBmPrefix] at ih ⊢
     have hstBm := bm_prefix_minimal hm s k
@@ -2371,63 +2388,78 @@ private theorem rsInvFreeBmPrefix_invariant
     let duf := rsBmDiscrepancy m16 uf.C uf.L s k
     have hdufEq : duf = gf8Mul m16 α dst := by
       dsimp only [duf, dst]
-      rw [hCeq, hLeq, rsBmDiscrepancy_scale]
+      rw [hLeq,
+          rsBmDiscrepancy_congr m16 uf.C (poly8Scale m16 α st.C) st.L s k
+            (fun d => by rw [hCeq d, poly8Coeff_scale]),
+          rsBmDiscrepancy_scale]
+    let αNext := gf8Mul m16 (gf8Mul m16 β st.b) α
+    have hufbNz : gf8Mul m16 β st.b ≠ 0#8 := by
+      intro h0
+      rcases (gf8Mul_eq_zero_iff hmem β st.b).mp h0 with rfl | h0'
+      · exact hβ rfl
+      · exact hstbNz h0'
+    have hαNextNz : αNext ≠ 0#8 := by
+      intro h0
+      rcases (gf8Mul_eq_zero_iff hmem _ α).mp h0 with h1 | rfl
+      · exact hufbNz h1
+      · exact hα rfl
+    let cNextUf := poly8Add (poly8Scale m16 uf.b uf.C) (poly8Scale m16 duf (poly8Shift uf.m uf.B))
     by_cases hdst0 : dst = 0#8
     · have hduf0 : duf = 0#8 := by rw [hdufEq, hdst0, gf8Mul_zero_right]
       have hStStep : rsBmStep m16 s k st = { st with m := st.m + 1 } := by
         unfold rsBmStep; dsimp only; rw [beq_iff_eq.mpr hdst0]; rfl
-      have hUfStep : rsInvFreeBmStep m16 s k uf = { uf with m := uf.m + 1 } := by
-        unfold rsInvFreeBmStep; dsimp only; rw [beq_iff_eq.mpr hduf0]; rfl
+      have hUfBne : (duf != 0#8) = false := by simp [hduf0]
+      have hUfStep : rsInvFreeBmStep m16 s k uf = { uf with C := cNextUf, m := uf.m + 1 } := by
+        unfold rsInvFreeBmStep
+        change (if ((duf != 0#8) && decide (2 * uf.L ≤ k)) = true then _ else _) = _
+        rw [hUfBne]; rfl
       rw [hStStep, hUfStep]
       dsimp only
-      exact ⟨α, β, hα, hβ, hLeq, by omega, hbEq, hCeq, hBeq⟩
+      refine ⟨αNext, β, hαNextNz, hβ, hLeq, by omega, hbEq, ?_, hBeq⟩
+      intro d
+      dsimp only [cNextUf, αNext]
+      rw [poly8Coeff_add, poly8Coeff_scale, poly8Coeff_scale, hduf0, gf8Mul_zero_left,
+          BitVec.xor_zero, hbEq, hCeq d, ← gf8Mul_assoc]
     · have hdufNz : duf ≠ 0#8 := by
         rw [hdufEq]
         intro h0
         rcases (gf8Mul_eq_zero_iff hmem α dst).mp h0 with rfl | h0'
         · exact hα rfl
         · exact hdst0 h0'
-      let αNext := gf8Mul m16 (gf8Mul m16 β st.b) α
-      have hufbNz : gf8Mul m16 β st.b ≠ 0#8 := by
-        intro h0
-        rcases (gf8Mul_eq_zero_iff hmem β st.b).mp h0 with rfl | h0'
-        · exact hβ rfl
-        · exact hstbNz h0'
-      have hαNextNz : αNext ≠ 0#8 := by
-        intro h0
-        rcases (gf8Mul_eq_zero_iff hmem _ α).mp h0 with h1 | rfl
-        · exact hufbNz h1
-        · exact hα rfl
       let coef := gf8Mul m16 dst (gf8Inv m16 st.b)
       let cNextSt := poly8Add st.C (poly8Scale m16 coef (poly8Shift st.m st.B))
-      let cNextUf := poly8Add (poly8Scale m16 uf.b uf.C) (poly8Scale m16 duf (poly8Shift uf.m uf.B))
-      have hcNextScale : cNextUf = poly8Scale m16 αNext cNextSt := by
+      have hcNextScale : ∀ d : Nat, poly8Coeff cNextUf d = gf8Mul m16 αNext (poly8Coeff cNextSt d) := by
+        intro d
         dsimp only [cNextUf, cNextSt]
-        rw [hbEq, hCeq, poly8Scale_comp, hdufEq, hmEq, hBeq, poly8Scale_shift,
-            poly8Scale_comp]
-        have hScEq :
-            gf8Mul m16 (gf8Mul m16 α dst) β = gf8Mul m16 αNext coef := by
-          dsimp only [αNext, coef]
-          have hbinv : gf8Mul m16 st.b (gf8Inv m16 st.b) = 1#8 :=
+        rw [poly8Coeff_add, poly8Coeff_add, poly8Coeff_scale, poly8Coeff_scale, poly8Coeff_scale,
+            hbEq, hCeq d, hmEq,
+            poly8Shift_coeff_congr st.m uf.B (poly8Scale m16 β st.B)
+              (fun t => by rw [hBeq t, poly8Coeff_scale]) d,
+            poly8Scale_shift, poly8Coeff_scale, hdufEq, gf8Mul_xor_right]
+        congr 1
+        · dsimp only [αNext]; rw [← gf8Mul_assoc]
+        · have hbinv : gf8Mul m16 st.b (gf8Inv m16 st.b) = 1#8 :=
             gf8_inv_valid_of_mem hmem st.b hstbNz
-          calc
-            gf8Mul m16 (gf8Mul m16 α dst) β
-                = gf8Mul m16 (gf8Mul m16 (gf8Mul m16 α β) dst) 1#8 := by
-                  rw [gf8Mul_one_right, gf8Mul_assoc, gf8Mul_comm m16 dst β, ← gf8Mul_assoc]
-            _ = gf8Mul m16 (gf8Mul m16 (gf8Mul m16 α β) dst) (gf8Mul m16 st.b (gf8Inv m16 st.b)) := by
-                  rw [hbinv]
-            _ = gf8Mul m16 (gf8Mul m16 (gf8Mul m16 β st.b) α) (gf8Mul m16 dst (gf8Inv m16 st.b)) := by
-                  -- pure associative/commutative rearrangement in GF(2^8)
-                  have hc1 : gf8Mul m16 (gf8Mul m16 β st.b) α = gf8Mul m16 (gf8Mul m16 α β) st.b := by
-                    rw [gf8Mul_comm m16 _ α, ← gf8Mul_assoc]
-                  rw [hc1, gf8Mul_assoc m16 (gf8Mul m16 α β) st.b,
-                      ← gf8Mul_assoc m16 st.b dst (gf8Inv m16 st.b),
-                      gf8Mul_comm m16 st.b dst,
-                      gf8Mul_assoc m16 dst st.b (gf8Inv m16 st.b),
-                      ← gf8Mul_assoc m16 (gf8Mul m16 α β)]
-        rw [hScEq, ← poly8Scale_comp m16 αNext coef, poly8Scale_add]
+          have hScEq :
+              gf8Mul m16 (gf8Mul m16 α dst) β = gf8Mul m16 αNext coef := by
+            dsimp only [αNext, coef]
+            calc
+              gf8Mul m16 (gf8Mul m16 α dst) β
+                  = gf8Mul m16 (gf8Mul m16 (gf8Mul m16 α β) dst) 1#8 := by
+                    rw [gf8Mul_one_right, gf8Mul_assoc, gf8Mul_comm m16 dst β, ← gf8Mul_assoc]
+              _ = gf8Mul m16 (gf8Mul m16 (gf8Mul m16 α β) dst) (gf8Mul m16 st.b (gf8Inv m16 st.b)) := by
+                    rw [hbinv]
+              _ = gf8Mul m16 (gf8Mul m16 (gf8Mul m16 β st.b) α) (gf8Mul m16 dst (gf8Inv m16 st.b)) := by
+                    have hc1 : gf8Mul m16 (gf8Mul m16 β st.b) α = gf8Mul m16 (gf8Mul m16 α β) st.b := by
+                      rw [gf8Mul_comm m16 _ α, ← gf8Mul_assoc]
+                    rw [hc1, gf8Mul_assoc m16 (gf8Mul m16 α β) st.b,
+                        ← gf8Mul_assoc m16 st.b dst (gf8Inv m16 st.b),
+                        gf8Mul_comm m16 st.b dst,
+                        gf8Mul_assoc m16 dst st.b (gf8Inv m16 st.b),
+                        ← gf8Mul_assoc m16 (gf8Mul m16 α β)]
+          rw [← gf8Mul_assoc, hScEq, gf8Mul_assoc]
       have hbeqSt : (dst == 0#8) = false := beq_false_of_ne hdst0
-      have hbeqUf : (duf == 0#8) = false := beq_false_of_ne hdufNz
+      have hbneUf : (duf != 0#8) = true := bne_iff_ne.mpr hdufNz
       by_cases hJump : 2 * st.L ≤ k
       · have hJumpUf : 2 * uf.L ≤ k := by rw [hLeq]; exact hJump
         have hStStep : rsBmStep m16 s k st =
@@ -2435,7 +2467,7 @@ private theorem rsInvFreeBmPrefix_invariant
           unfold rsBmStep; simp [dst, hbeqSt, hJump, coef, cNextSt]
         have hUfStep : rsInvFreeBmStep m16 s k uf =
             { C := cNextUf, B := uf.C, L := k + 1 - uf.L, m := 1, b := duf } := by
-          unfold rsInvFreeBmStep; simp [duf, hbeqUf, hJumpUf, cNextUf]
+          unfold rsInvFreeBmStep; simp [duf, hbneUf, hJumpUf, cNextUf]
         rw [hStStep, hUfStep]
         exact ⟨αNext, α, hαNextNz, hα, by rw [hLeq], rfl, hdufEq, hcNextScale, hCeq⟩
       · have hJumpUf : ¬(2 * uf.L ≤ k) := by rw [hLeq]; exact hJump
@@ -2445,19 +2477,22 @@ private theorem rsInvFreeBmPrefix_invariant
           rw [hbeqSt]; simp only [Bool.false_eq_true, ↓reduceIte, hJump]; rfl
         have hUfStep : rsInvFreeBmStep m16 s k uf = { uf with C := cNextUf, m := uf.m + 1 } := by
           unfold rsInvFreeBmStep
-          change (if (duf == 0#8) = true then _ else _) = _
-          rw [hbeqUf]; simp only [Bool.false_eq_true, ↓reduceIte, hJumpUf]; rfl
+          change (if ((duf != 0#8) && decide (2 * uf.L ≤ k)) = true then _ else _) = _
+          rw [hbneUf]; simp only [Bool.true_and, decide_eq_false hJumpUf, Bool.false_eq_true, ↓reduceIte]; rfl
         rw [hStStep, hUfStep]
         dsimp only
         exact ⟨αNext, β, hαNextNz, hβ, hLeq, by omega, hbEq, hcNextScale, hBeq⟩
 
 /-- Theorem 13 (`ribm_scaled_equivalence`):
-    At every syndrome prefix `k` (including full `rsInvFreeBmRun`), the division-free unnormalized
-    recurrence has nonzero common scale `scale = uf.C_0 != 0`, the exact same span `uf.L = st.L`
-    as normalized Berlekamp-Massey, and identically scaled connection, total locator, and syndrome
-    evaluator polynomials; furthermore, under the Section 3.2 fast-layout capacity guard
-    `r <= 32 /\ degBound <= 16`, the 49-byte packed vector `rsFast49Pack` has length `49` and its
-    evaluator and locator projections recover `omegaUf` and `poly8ModZr (degBound + 1) lambdaUf`. -/
+    At every syndrome prefix `k` (including full `rsInvFreeBmRun` with C++'s unconditional
+    `b * V ^ d * W` update even on `d = 0`, `B2-25`), the division-free recurrence maintains a
+    nonzero projective scale `scale = uf.C_0 != 0`, identical span `uf.L = st.L` and shift `uf.m = st.m`
+    as normalized Berlekamp-Massey, identically scaled connection, total locator, and syndrome
+    evaluator polynomials, and identical Chien roots; furthermore, under the Section 3.2 fast-layout
+    capacity guard `r <= 32 /\ uf.L <= degBound <= 16`, C++'s 49-byte packed vector
+    `rsFast49Pack r omegaUf uf.C` (`B2-24`) stores `omegaUf` in bytes `0..31` and `uf.C` in bytes
+    `32..48`, and its post-kernel `Gamma * C` convolution (`engine_common.inl:658-673`) recovers
+    `scale * lambdaNorm` with identical Chien root positions. -/
 theorem ribm_scaled_equivalence
     {m16 : BitVec 16} (hm : ValidRSModulus m16)
     (n fcr prim r : Nat)
@@ -2476,47 +2511,87 @@ theorem ribm_scaled_equivalence
     scale ≠ 0#8 ∧
     uf.L = st.L ∧
     uf.m = st.m ∧
-    uf.C = poly8Scale m16 scale st.C ∧
-    lambdaUf = poly8Scale m16 scale lambdaNorm ∧
+    (∀ d : Nat, poly8Coeff uf.C d = gf8Mul m16 scale (poly8Coeff st.C d)) ∧
+    (∀ d : Nat, poly8Coeff lambdaUf d = gf8Mul m16 scale (poly8Coeff lambdaNorm d)) ∧
     omegaUf = poly8Scale m16 scale omegaNorm ∧
-    (∀ degBound : Nat, r ≤ 32 → degBound ≤ 16 →
-      let vec49 := rsFast49Pack r omegaUf lambdaUf
+    rsChienRoots m16 n prim lambdaUf = rsChienRoots m16 n prim lambdaNorm ∧
+    (∀ degBound : Nat, r ≤ 32 → uf.L ≤ degBound → degBound ≤ 16 →
+      let vec49 := rsFast49Pack r omegaUf uf.C
+      let cFast := rsFast49ExtractLoc degBound vec49
+      let lambdaPost := poly8Mul m16 gamma cFast
       vec49.length = 49 ∧
       rsFast49ExtractEval r vec49 = omegaUf ∧
-      rsFast49ExtractLoc degBound vec49 = poly8ModZr (degBound + 1) lambdaUf) := by
+      cFast = poly8ModZr (degBound + 1) uf.C ∧
+      cFast = poly8Scale m16 scale (poly8ModZr (degBound + 1) st.C) ∧
+      (∀ d : Nat, poly8Coeff lambdaPost d = gf8Mul m16 scale (poly8Coeff lambdaNorm d)) ∧
+      (∀ z : BitVec 8, poly8Eval m16 lambdaPost z = gf8Mul m16 scale (poly8Eval m16 lambdaNorm z)) ∧
+      rsChienRoots m16 n prim lambdaPost = rsChienRoots m16 n prim lambdaNorm) := by
+  have hmem := validRSModulus_mem hm
   dsimp only
   let st := rsBmPrefix m16 s k
   let uf := rsInvFreeBmPrefix m16 s k
   rcases rsInvFreeBmPrefix_invariant hm s k with ⟨α, _β, hα, _hβ, hLeq, hmEq, _hbEq, hCeq, _hBeq⟩
-  have hst0 : poly8Coeff st.C 0 = 1#8 := (bm_prefix_minimal hm s k).2.2.1.1
+  have hBm := bm_prefix_minimal hm s k
+  dsimp only at hBm
+  have hst0 : poly8Coeff st.C 0 = 1#8 := hBm.2.2.1.1
+  have hstLen : st.C.length ≤ st.L + 1 := hBm.2.2.1.2.1
   have hScaleEq : poly8Coeff uf.C 0 = α := by
-    rw [hCeq, poly8Coeff_scale, hst0, gf8Mul_one_right]
+    rw [hCeq 0, hst0, gf8Mul_one_right]
   rw [hScaleEq]
   let gamma := rsLocatorPoly m16 n prim erasures
   let S := rsSyndromePoly m16 fcr prim r y
   let lambdaNorm := poly8Mul m16 gamma st.C
   let lambdaUf := poly8Mul m16 gamma uf.C
-  have hLamEq : lambdaUf = poly8Scale m16 α lambdaNorm := by
+  have hLamCoeff : ∀ d : Nat, poly8Coeff lambdaUf d = gf8Mul m16 α (poly8Coeff lambdaNorm d) := by
+    intro d
     dsimp only [lambdaUf, lambdaNorm]
-    rw [hCeq, poly8Mul_scale_right_eq]
+    have hCongr := poly8Mul_coeff_congr_right m16 gamma uf.C (poly8Scale m16 α st.C) d
+      (fun m _ => by rw [hCeq m, poly8Coeff_scale]) d (Nat.le_refl d)
+    rw [hCongr, poly8Mul_scale_right_eq, poly8Coeff_scale]
   let omegaNorm := poly8ModZr r (poly8Mul m16 S lambdaNorm)
   let omegaUf := poly8ModZr r (poly8Mul m16 S lambdaUf)
   have hOmEq : omegaUf = poly8Scale m16 α omegaNorm := by
     dsimp only [omegaUf, omegaNorm]
-    rw [hLamEq, poly8Mul_scale_right_eq, poly8ModZr_scale_eq]
-  refine ⟨hα, hLeq, hmEq, hCeq, hLamEq, hOmEq, ?_⟩
-  intro degBound hr32 hd16
-  let vec49 := rsFast49Pack r omegaUf lambdaUf
+    rw [← poly8ModZr_scale_eq]
+    apply poly8ModZr_congr
+    intro d _
+    have hCongr := poly8Mul_coeff_congr_right m16 S lambdaUf (poly8Scale m16 α lambdaNorm) d
+      (fun m _ => by rw [hLamCoeff m, poly8Coeff_scale]) d (Nat.le_refl d)
+    rw [hCongr, poly8Mul_scale_right_eq]
+  have hChienEq : ∀ (lam : Poly8),
+      (∀ z : BitVec 8, poly8Eval m16 lam z = gf8Mul m16 α (poly8Eval m16 lambdaNorm z)) →
+      rsChienRoots m16 n prim lam = rsChienRoots m16 n prim lambdaNorm := by
+    intro lam hEval
+    unfold rsChienRoots
+    congr 1
+    funext j
+    rw [hEval]
+    by_cases hz : poly8Eval m16 lambdaNorm (gf8Inv m16 (rsWireLoc m16 n prim j)) = 0#8
+    · rw [hz, gf8Mul_zero_right]
+    · have hNz : gf8Mul m16 α (poly8Eval m16 lambdaNorm (gf8Inv m16 (rsWireLoc m16 n prim j))) ≠ 0#8 := by
+        intro h0
+        rcases (gf8Mul_eq_zero_iff hmem α _).mp h0 with rfl | h1
+        · exact hα rfl
+        · exact hz h1
+      rw [beq_false_of_ne hNz, beq_false_of_ne hz]
+  have hLamUfEval : ∀ z : BitVec 8, poly8Eval m16 lambdaUf z = gf8Mul m16 α (poly8Eval m16 lambdaNorm z) := by
+    intro z
+    rw [poly8Eval_congr m16 lambdaUf (poly8Scale m16 α lambdaNorm) z
+          (fun d => by rw [hLamCoeff d, poly8Coeff_scale]),
+        poly8Eval_scale]
+  refine ⟨hα, hLeq, hmEq, hCeq, hLamCoeff, hOmEq, hChienEq lambdaUf hLamUfEval, ?_⟩
+  intro degBound hr32 hLDeg hd16
+  let vec49 := rsFast49Pack r omegaUf uf.C
+  let cFast := rsFast49ExtractLoc degBound vec49
+  let lambdaPost := poly8Mul m16 gamma cFast
   have hlen49 : vec49.length = 49 := by
-    dsimp only [vec49, rsFast49Pack]
-    simp
+    dsimp only [vec49, rsFast49Pack]; simp
   have hOmLen : omegaUf.length = r := by
-    dsimp only [omegaUf, poly8ModZr]
-    simp
+    dsimp only [omegaUf, poly8ModZr]; simp
   have hEvalProj : rsFast49ExtractEval r vec49 = omegaUf := by
     apply List.ext_getElem
     · simp [rsFast49ExtractEval, vec49, rsFast49Pack, hOmLen, hr32]
-    · intro d h1 h2
+    · intro d _ h2
       have hdLtR : d < r := by rw [hOmLen] at h2; exact h2
       have hdLt32 : d < 32 := Nat.lt_of_lt_of_le hdLtR hr32
       simp only [rsFast49ExtractEval, vec49, rsFast49Pack, List.getElem_take]
@@ -2525,17 +2600,50 @@ theorem ribm_scaled_equivalence
       unfold poly8Coeff
       rw [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem h2]
       rfl
-  have hLocProj : rsFast49ExtractLoc degBound vec49 = poly8ModZr (degBound + 1) lambdaUf := by
+  have hLocProj : cFast = poly8ModZr (degBound + 1) uf.C := by
     apply List.ext_getElem
-    · simp [rsFast49ExtractLoc, vec49, rsFast49Pack, poly8ModZr]; omega
-    · intro d h1 h2
+    · simp [cFast, rsFast49ExtractLoc, vec49, rsFast49Pack, poly8ModZr]; omega
+    · intro d _ h2
       have hdLt17 : d < 17 := by simp [poly8ModZr] at h2; omega
-      simp only [rsFast49ExtractLoc, vec49, rsFast49Pack, poly8ModZr,
+      simp only [cFast, rsFast49ExtractLoc, vec49, rsFast49Pack, poly8ModZr,
                  List.getElem_take, List.getElem_drop, List.getElem_map, List.getElem_range]
       rw [List.getElem_append_right (by simp)]
       simp only [List.length_map, List.length_range, Nat.add_sub_cancel_left,
                  List.getElem_map, List.getElem_range]
-  exact ⟨hlen49, hEvalProj, hLocProj⟩
+  have hLocScaled : cFast = poly8Scale m16 α (poly8ModZr (degBound + 1) st.C) := by
+    rw [hLocProj, ← poly8ModZr_scale_eq]
+    apply poly8ModZr_congr
+    intro d _
+    rw [hCeq d, poly8Coeff_scale]
+  have hcFastCoeff : ∀ d : Nat, poly8Coeff cFast d = gf8Mul m16 α (poly8Coeff st.C d) := by
+    intro d
+    rw [hLocScaled, poly8Coeff_scale]
+    congr 1
+    by_cases hdLt : d < degBound + 1
+    · unfold poly8ModZr
+      have hMapLt : d < ((List.range (degBound + 1)).map (poly8Coeff st.C)).length := by simp [hdLt]
+      change ((List.range (degBound + 1)).map (poly8Coeff st.C)).getD d 0#8 = poly8Coeff st.C d
+      rw [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hMapLt]
+      simp
+    · have h1 : poly8Coeff (poly8ModZr (degBound + 1) st.C) d = 0#8 :=
+        poly8Coeff_high_zero _ d (by simp [poly8ModZr]; omega)
+      have hStLDeg : st.L ≤ degBound := hLeq ▸ hLDeg
+      have h2 : poly8Coeff st.C d = 0#8 :=
+        poly8Coeff_high_zero st.C d (by omega)
+      rw [h1, h2]
+  have hLamPostCoeff : ∀ d : Nat, poly8Coeff lambdaPost d = gf8Mul m16 α (poly8Coeff lambdaNorm d) := by
+    intro d
+    dsimp only [lambdaPost, lambdaNorm]
+    have hCongr := poly8Mul_coeff_congr_right m16 gamma cFast (poly8Scale m16 α st.C) d
+      (fun m _ => by rw [hcFastCoeff m, poly8Coeff_scale]) d (Nat.le_refl d)
+    rw [hCongr, poly8Mul_scale_right_eq, poly8Coeff_scale]
+  have hLamPostEval : ∀ z : BitVec 8, poly8Eval m16 lambdaPost z = gf8Mul m16 α (poly8Eval m16 lambdaNorm z) := by
+    intro z
+    rw [poly8Eval_congr m16 lambdaPost (poly8Scale m16 α lambdaNorm) z
+          (fun d => by rw [hLamPostCoeff d, poly8Coeff_scale]),
+        poly8Eval_scale]
+  exact ⟨hlen49, hEvalProj, hLocProj, hLocScaled, hLamPostCoeff, hLamPostEval,
+         hChienEq lambdaPost hLamPostEval⟩
 
 /-! ### 9. Theorem 14: `bm_locator_exact` -/
 

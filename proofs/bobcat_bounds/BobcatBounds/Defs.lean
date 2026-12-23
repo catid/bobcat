@@ -406,6 +406,16 @@ def normalizeOneLlrQ8 (rawVal : Int) (width : Nat) (scaleQ16 : Nat) : Int :=
     let scaled : Nat := min (rneShr16 prod) 32767
     if v < 0 then -Int.ofNat scaled else Int.ofNat scaled
 
+/-- Unsigned intermediate product `|v| * scaleQ16` before `rneShr16` in `normalizeOneLlrQ8`
+    (`src/core/metrics.hpp:normalize_one_llr_q8`, Theorem 31 `B2-44`). -/
+def normalizeOneLlrIntermProd (rawVal : Int) (width : Nat) (scaleQ16 : Nat) : Nat :=
+  let v : Int :=
+    if width == 8 then
+      (if rawVal ≤ -128 then -127 else rawVal) * 32
+    else
+      (if rawVal ≤ -32768 then -32767 else rawVal)
+  v.natAbs * scaleQ16
+
 /-- Sum of `Nat`-valued weights over `Fin n`. -/
 def sumFinNat {n : Nat} (f : Fin n → Nat) : Nat :=
   (List.finRange n).foldl (fun acc i => acc + f i) 0
@@ -480,6 +490,69 @@ def CellDecisionMasses.correctJointScaled (c : CellDecisionMasses) : Nat :=
     plus `H0` false-alarm acceptance), cleared by `h0Total * h1Total`. -/
 def CellDecisionMasses.wrongJointScaled (c : CellDecisionMasses) : Nat :=
   c.pi1 * (c.mOmitted + c.mListedLost) * c.h0Total + c.pi0 * c.h0Accept * c.h1Total
+
+/-- Pinned 16-entry upward-rounded Q60 table `ceil(2^(2^-(bit+1)) * 2^60)`
+    (`src/verify/calibration.cpp:113-130`, Theorem 41 `B2-23`). -/
+def kPow2NegKCeilQ60 : Fin 16 → Nat
+  | ⟨0, _⟩  => 1630477228166597777
+  | ⟨1, _⟩  => 1371062456318104878
+  | ⟨2, _⟩  => 1257269815929830109
+  | ⟨3, _⟩  => 1203965700457697123
+  | ⟨4, _⟩  => 1178167198179750971
+  | ⟨5, _⟩  => 1165475996665667823
+  | ⟨6, _⟩  => 1159181754367685998
+  | ⟨7, _⟩  => 1156047391917129431
+  | ⟨8, _⟩  => 1154483390303177195
+  | ⟨9, _⟩  => 1153702183144312518
+  | ⟨10, _⟩ => 1153311777820267003
+  | ⟨11, _⟩ => 1153116624702523244
+  | ⟨12, _⟩ => 1153019060527275927
+  | ⟨13, _⟩ => 1152970281535252810
+  | ⟨14, _⟩ => 1152945892813103189
+  | ⟨15, _⟩ => 1152933698645489089
+  | ⟨_ + 16, h⟩ => False.elim (by omega)
+
+/-- Pure-integer upward-rounded Q60 enclosure of `2^(fracQ16 / 65536)` for `fracQ16 in 0..65535`
+    (`src/verify/calibration.cpp:107-140`, Theorem 41 `B2-23`). -/
+def exp2FracCeilQ60 (fracQ16 : Nat) : Nat :=
+  let oneQ60 := 1 <<< 60
+  if fracQ16 == 0 then
+    oneQ60
+  else
+    (List.finRange 16).foldl
+      (fun acc (bit : Fin 16) =>
+        if ((fracQ16 >>> (15 - bit.val)) &&& 1) != 0 then
+          (acc * kPow2NegKCeilQ60 bit + (oneQ60 - 1)) / oneQ60
+        else
+          acc)
+      oneQ60
+
+/-- Upward-rounded Q96 noise term `ceil(2^(96 + log_h0_h1_q16/65536 - F))` computed from Q60
+    `exp2FracCeilQ60` and exact left/ceiling-right shifts (`src/verify/calibration.cpp:292-311`). -/
+def cellNoiseTerm96 (logH0H1Q16 F : Nat) : Nat :=
+  let hInt := logH0H1Q16 >>> 16
+  let hFrac := logH0H1Q16 &&& 0xFFFF
+  let fracQ60 := exp2FracCeilQ60 hFrac
+  if F ≤ 36 + hInt then
+    fracQ60 <<< ((36 + hInt) - F)
+  else
+    let rsh := F - (36 + hInt)
+    (fracQ60 + (1 <<< rsh) - 1) / (1 <<< rsh)
+
+/-- Exact C++ calibrated cell Forney odds acceptance gate `(num96 >> odds_bits) >= den96`
+    for `log_h0_h1_q16 in [0, 32 * 65536]` (`src/verify/calibration.cpp:265-329`). -/
+def cellForneyPassQ96 (lLoQ48 uHiQ48 logH0H1Q16 F b : Nat) : Bool :=
+  let q48 := 1 <<< 48
+  if lLoQ48 == 0 || decide (q48 < lLoQ48) || decide (q48 ≤ uHiQ48) ||
+     decide (32 * 65536 < logH0H1Q16) || decide (F < 20) || decide (60 < F) then
+    false
+  else
+    let num96 := (q48 - uHiQ48) * lLoQ48
+    let den96 := uHiQ48 * lLoQ48 + cellNoiseTerm96 logH0H1Q16 F
+    if num96 == 0 || den96 == 0 || decide (128 ≤ b) then
+      false
+    else
+      decide (den96 ≤ (num96 / (1 <<< b)))
 
 /-! ### 6. Verify-Then-Commit (`VTC`) Ticket & Non-Mutation State Machine (`src/core/commit.cpp`) -/
 
@@ -677,14 +750,11 @@ def rsInvFreeBmInit : RsInvFreeBmState :=
 def rsInvFreeBmStep (m16 : BitVec 16) (s : List (BitVec 8)) (i : Nat) (st : RsInvFreeBmState) :
     RsInvFreeBmState :=
   let d := rsBmDiscrepancy m16 st.C st.L s i
-  if d == 0#8 then
-    { st with m := st.m + 1 }
+  let cNext := poly8Add (poly8Scale m16 st.b st.C) (poly8Scale m16 d (poly8Shift st.m st.B))
+  if d != 0#8 && decide (2 * st.L ≤ i) then
+    { C := cNext, B := st.C, L := i + 1 - st.L, m := 1, b := d }
   else
-    let cNext := poly8Add (poly8Scale m16 st.b st.C) (poly8Scale m16 d (poly8Shift st.m st.B))
-    if 2 * st.L ≤ i then
-      { C := cNext, B := st.C, L := i + 1 - st.L, m := 1, b := d }
-    else
-      { st with C := cNext, m := st.m + 1 }
+    { st with C := cNext, m := st.m + 1 }
 
 def rsInvFreeBmPrefix (m16 : BitVec 16) (s : List (BitVec 8)) : Nat → RsInvFreeBmState
   | 0 => rsInvFreeBmInit
@@ -694,10 +764,11 @@ def rsInvFreeBmRun (m16 : BitVec 16) (s : List (BitVec 8)) : RsInvFreeBmState :=
   rsInvFreeBmPrefix m16 s s.length
 
 /-- Section 3.2 49-byte active RiBM fast-layout vector (`r <= 32` evaluator/recurrence bytes `0..31`
-    followed by `17` locator bytes `32..48` for locator degrees `0..16`). -/
-def rsFast49Pack (r : Nat) (omega lambda : Poly8) : List (BitVec 8) :=
+    followed by `17` unknown-error locator bytes `32..48` storing `uf.C` for degrees `0..16`,
+    prior to post-kernel `Gamma * C` convolution at `engine_common.inl:658-673`). -/
+def rsFast49Pack (r : Nat) (omega cLoc : Poly8) : List (BitVec 8) :=
   (List.range 32).map (fun d => if d < r then poly8Coeff omega d else 0#8) ++
-  (List.range 17).map (fun d => poly8Coeff lambda d)
+  (List.range 17).map (fun d => poly8Coeff cLoc d)
 
 def rsFast49ExtractEval (r : Nat) (vec49 : List (BitVec 8)) : Poly8 :=
   (vec49.take 32).take r
@@ -1078,9 +1149,9 @@ def gf2ReduceByBasis (x : Nat) (basis : List Nat) : Nat :=
 def gf2InSpan (cols : List Nat) (s : Nat) : Bool :=
   gf2ReduceByBasis s (gf2BasisOfCols cols) == 0
 
-/-- Total section edges `\sum_{i=0}^{n-1} 2^{rank(prefix_{i+1}) + rank(suffix_i) - rank(all)}`
-    of a reduced intersection-of-spans syndrome trellis (`Section 3.3`). -/
-def syndromeCutSectionEdges (cols : List Nat) : Nat :=
+/-- Inclusive-rank cut sum `\sum_{i=0}^{n-1} 2^{rank(prefix_{i+1}) + rank(suffix_i) - rank(all)}`
+    of a reduced intersection-of-spans syndrome trellis (`Section 3.3`, renamed per `B2-28`). -/
+def syndromeCutInclusiveRankSum (cols : List Nat) : Nat :=
   let rTot := gf2RankCols cols
   (List.range cols.length).foldl
     (fun acc i =>
@@ -1088,6 +1159,25 @@ def syndromeCutSectionEdges (cols : List Nat) : Nat :=
       let b := gf2RankCols (cols.drop i)
       acc + (1 <<< (a + b - rTot)))
     0
+
+/-- Actual executed reduced-trellis branch count
+    `\sum_{i=0}^{n-1} 2^{rank(prefix_i) + 1 + rank(suffix_{i+1}) - rank(all)}`
+    (`src/golay/syndrome.cpp:302-339`, `BT15 = 316`, `POCSAG32 = 21,756`, `B2-28`). -/
+def syndromeCutExecutedBranches (cols : List Nat) : Nat :=
+  let rTot := gf2RankCols cols
+  (List.range cols.length).foldl
+    (fun acc i =>
+      let a := gf2RankCols (cols.take i)
+      let b := gf2RankCols (cols.drop (i + 1))
+      acc + (1 <<< (a + 1 + b - rTot)))
+    0
+
+/-- Enumerate all `2^m` binary bitlists of exact length `m`. -/
+def allBoolLists : Nat → List (List Bool)
+  | 0 => [[]]
+  | m + 1 =>
+      (allBoolLists m).map (false :: ·) ++
+      (allBoolLists m).map (true :: ·)
 
 /-- Valid path through the intersection-of-spans reduced syndrome trellis from `0` to `0`. -/
 def syndromeCutPathCheck : List Nat → List Nat → Nat → List Bool → Bool
@@ -1454,7 +1544,21 @@ def varaRvParityInterval (k q rv : Nat) : Nat × Nat :=
     else
       (0, 0)
 
-/-- Persistent HARQ combining state (`Section 3.7`). -/
+/-- Supported VARA QC-LDPC systematic block sizes `k in {128, 256, 512, 1024, 2048}`
+    (`src/vara_hf/engine.cpp:70-79`). -/
+def varaValidK (k : Nat) : Bool :=
+  k == 128 || k == 256 || k == 512 || k == 1024 || k == 2048
+
+/-- Exact RV mother-codeword coordinate schedule `m_coords[0 .. exp_tx_bits - 1]`
+    (systematic slice followed by parity slice `k + [p_start, p_end)`,
+    `src/vara_hf/engine.cpp:89-95, 3327-3329, 3375-3403`, `B2-26`). -/
+def varaRvExpectedCoords (k rate rv : Nat) : List Nat :=
+  let (sLo, sHi) := varaRvSysInterval k rv
+  let (pLo, pHi) := varaRvParityInterval k rate rv
+  ((List.range (sHi - sLo)).map (fun i => sLo + i)) ++
+  ((List.range (pHi - pLo)).map (fun i => k + pLo + i))
+
+/-- Persistent HARQ combining state (`Section 3.7` & `src/vara_hf/engine.cpp:2685-2709`). -/
 structure HarqCombineState (motherLen : Nat) where
   session : Nat
   sequence : Nat
@@ -1462,6 +1566,7 @@ structure HarqCombineState (motherLen : Nat) where
   rate : Nat
   looksBudget : Nat
   lastRound : Option (Nat × Nat)  -- `(rv, repeat)`
+  seenMask : Nat                  -- `1 <<< (rv * 4 + rep)` bitmask (`engine.cpp:3310, 3439`)
   sumQ8 : Fin motherLen → Int
   visits : Fin motherLen → Nat
   totalAbsQ8 : Int
@@ -1484,58 +1589,75 @@ inductive HarqStatus where
   | errDuplicate
   | errBadState
   | errInvalidArg
+  | errCalibration
   deriving DecidableEq, Repr
 
-/-- Legal next `(rv, repeat)` predicate (`Section 3.7` bullet 1:
-    starts at `(0, 0)`, thereafter accepts only `(rv, rep + 1)` or `(rv + 1, 0)`). -/
-def harqNextRoundStatus (q : Nat) (last : Option (Nat × Nat)) (rv rep : Nat) : HarqStatus :=
+/-- Legal next `(rv, repeat)` predicate with `seen_mask` pair tracking
+    (`src/vara_hf/engine.cpp:3306-3325`, `B2-27` / `BOB-09`):
+    checks `rv <= 4 - q && rep <= 3` (`errInvalidArg`), initial `(0, 0)` (`errBadState`),
+    `(seenMask & (1 <<< (rv * 4 + rep))) != 0` (`errDuplicate`), and adjacent
+    `(lastRv, lastRep + 1)` or `(lastRv + 1, 0)` progression (`errBadState`). -/
+def harqNextRoundStatus (q : Nat) (last : Option (Nat × Nat)) (seenMask : Nat) (rv rep : Nat) :
+    HarqStatus :=
   if !(decide (rv ≤ 4 - q) && decide (rep ≤ 3)) then
     HarqStatus.errInvalidArg
   else
+    let pairBit := 1 <<< (rv * 4 + rep)
     match last with
     | none =>
         if rv == 0 && rep == 0 then HarqStatus.ok else HarqStatus.errBadState
     | some (lastRv, lastRep) =>
-        if decide (rv < lastRv) || (rv == lastRv && decide (rep ≤ lastRep)) then
+        if (seenMask &&& pairBit) != 0 then
           HarqStatus.errDuplicate
         else if (rv == lastRv && rep == lastRep + 1) || (rv == lastRv + 1 && rep == 0) then
           HarqStatus.ok
         else
           HarqStatus.errBadState
 
-/-- Validate-before-write HARQ `combine` step (`Section 3.7` bullets 1 & 3). -/
+/-- Validate-before-write HARQ `combine` step mirroring production guard order and status codes
+    (`src/vara_hf/engine.cpp:3297-3442`, `B2-26`, `B2-27`, `BOB-09`). -/
 def harqCombineStep {motherLen : Nat}
     (st : HarqCombineState motherLen)
     (inp : HarqRoundInput motherLen) : HarqStatus × HarqCombineState motherLen :=
-  if !(inp.kind == 0 &&
-       inp.session == st.session &&
-       inp.sequence == st.sequence &&
-       inp.k == st.k &&
-       inp.rate == st.rate &&
-       decide (st.rate ≤ 4) &&
-       decide (((if st.k == 128 then 8 else 4) * (5 - st.rate)) ≤ inp.looks) &&
-       inp.looks == st.looksBudget &&
-       decide ((inp.obs.map Prod.fst).Nodup) &&
-       inp.obs.all (fun (idx, x) =>
-         decide (-32767 ≤ x ∧ x ≤ 32767) &&
-         decide (st.visits idx + 1 ≤ (if idx.val < st.k then 8 else 4)))) then
+  if inp.kind != 0 then
     (HarqStatus.errInvalidArg, st)
+  else if !(inp.session == st.session &&
+            inp.sequence == st.sequence &&
+            inp.k == st.k &&
+            inp.rate == st.rate &&
+            decide (motherLen = 4 * st.k) &&
+            varaValidK st.k &&
+            decide (st.rate ≤ 4)) then
+    (HarqStatus.errBadState, st)
   else
-    match harqNextRoundStatus st.rate st.lastRound inp.rv inp.rep with
+    match harqNextRoundStatus st.rate st.lastRound st.seenMask inp.rv inp.rep with
     | HarqStatus.ok =>
-        let newSum : Fin motherLen → Int := fun idx =>
-          inp.obs.foldl (fun acc (j, x) => if j == idx then acc + x else acc) (st.sumQ8 idx)
-        let newVis : Fin motherLen → Nat := fun idx =>
-          inp.obs.foldl (fun acc (j, _) => if j == idx then acc + 1 else acc) (st.visits idx)
-        let addAbs : Int :=
-          inp.obs.foldl (fun acc (_, x) => acc + Int.ofNat x.natAbs) 0
-        (HarqStatus.ok,
-         { st with
-           lastRound := some (inp.rv, inp.rep),
-           sumQ8 := newSum,
-           visits := newVis,
-           totalAbsQ8 := st.totalAbsQ8 + addAbs,
-           normOffsetQ16 := st.normOffsetQ16 + inp.roundNormQ16 })
+        if (inp.obs.map (fun p => p.1.val)) != varaRvExpectedCoords st.k st.rate inp.rv then
+          (HarqStatus.errInvalidArg, st)
+        else if !(decide (((if st.k == 128 then 8 else 4) * (5 - st.rate)) ≤ st.looksBudget) &&
+                  inp.looks == st.looksBudget) then
+          (HarqStatus.errCalibration, st)
+        else if !inp.obs.all (fun (_, x) => decide (-32767 ≤ x ∧ x ≤ 32767)) then
+          (HarqStatus.errInvalidArg, st)
+        else if !inp.obs.all (fun (idx, _) =>
+                   decide (st.visits idx + 1 ≤ (if idx.val < st.k then 8 else 4))) then
+          (HarqStatus.errBadState, st)
+        else
+          let pairBit := 1 <<< (inp.rv * 4 + inp.rep)
+          let newSum : Fin motherLen → Int := fun idx =>
+            inp.obs.foldl (fun acc (j, x) => if j == idx then acc + x else acc) (st.sumQ8 idx)
+          let newVis : Fin motherLen → Nat := fun idx =>
+            inp.obs.foldl (fun acc (j, _) => if j == idx then acc + 1 else acc) (st.visits idx)
+          let addAbs : Int :=
+            inp.obs.foldl (fun acc (_, x) => acc + Int.ofNat x.natAbs) 0
+          (HarqStatus.ok,
+           { st with
+             lastRound := some (inp.rv, inp.rep),
+             seenMask := st.seenMask ||| pairBit,
+             sumQ8 := newSum,
+             visits := newVis,
+             totalAbsQ8 := st.totalAbsQ8 + addAbs,
+             normOffsetQ16 := st.normOffsetQ16 + inp.roundNormQ16 })
     | errSt => (errSt, st)
 
 /-- General two-phase public operation execution (`Section 2.4`):
@@ -1977,7 +2099,9 @@ def lastDevChildren (baseBits : List Bool) (freePrefixLen : Nat) : List (List Bo
   (List.range freePrefixLen).map (fun d => (flipBoolListAt baseBits d, d))
 
 /-- Insert `item` into `xs` before the first element `x` with `cost item < cost x`
-    (preserving stable order among equal-cost entries, `src/viterbi/engine.cpp:850-871`). -/
+    (abstracting bounded nondecreasing `cost` priority-queue ordering; production C++ refines
+    equal-cost ties deterministically by `(descending split_t, ascending alt_pred, ascending parent_ord)`
+    at `src/viterbi/engine.cpp:864-904`, `B2-40`). -/
 def listFrontierInsertAux {α : Type} (cost : α → Int) (item : α) : List α → List α
   | [] => [item]
   | x :: xs =>
@@ -2126,13 +2250,39 @@ def wavaUnwrappedPasses {S : Nat} (nextSt : Fin S → Bool → Fin S)
         wavaUnwrappedPasses nextSt branchCost T rem nextPot
       (1 + pRest, T + sRest, dpPass :: tablesRest, finalPot)
 
-/-- Production unconditional 4-pass (`kWavaMaxPasses = 4`, `4 * T` sections) unwrapped circular
-    WAVA runner (`circular_acs_wava4` + 4-pass closed-survivor sweep in
-    `src/viterbi/engine.cpp:2121, 2134-2165`). -/
+/-- 4-pass (`kWavaMaxPasses = 4`, `4 * T` sections) unwrapped circular WAVA logical reference
+    (`src/viterbi/engine.cpp:2121, 2134-2165`; AVX-512 adds a 2-pass normalized-potential
+    fixed-point early-exit shortcut modeled by `wavaRun2PassShortcut` below, `B2-41`). -/
 def wavaRun4Passes {S : Nat} (nextSt : Fin S → Bool → Fin S)
     (branchCost : Nat → Fin S → Bool → Int) (T : Nat) (initPot : Fin S → Int) :
     Nat × Nat × List (Fin S → Option (Int × Fin S × List Bool × Bool)) × (Fin S → Int) :=
   wavaUnwrappedPasses nextSt branchCost T kWavaMaxPasses initPot
+
+/-- AVX-512 2-pass fixed-point early-exit WAVA runner (`src/viterbi/avx512_common.hpp:1033-1047`,
+    `B2-41`): exits after `2` passes (`2 * T` steps) when Pass 2's extracted potential differs from
+    Pass 1's by a uniform scalar shift across all reachable states, and otherwise runs all `4`
+    passes (`4 * T` steps). -/
+def wavaRun2PassShortcut {S : Nat} (nextSt : Fin S → Bool → Fin S)
+    (branchCost : Nat → Fin S → Bool → Int) (T : Nat) (initPot : Fin S → Int) :
+    Nat × Nat × (Fin S → Option (Int × Fin S × List Bool × Bool)) :=
+  let dp1 := wavaPassRunTie nextSt branchCost T initPot
+  let pot1 := wavaExtractPot initPot dp1
+  let dp2 := wavaPassRunTie nextSt branchCost T pot1
+  let pot2 := wavaExtractPot pot1 dp2
+  let converged : Bool :=
+    match List.finRange S with
+    | [] => true
+    | s0 :: rest =>
+        let mu := pot2 s0 - pot1 s0
+        (List.finRange S).all (fun s => (dp2 s).isSome) &&
+        rest.all (fun s => decide (pot2 s == pot1 s + mu))
+  if converged then
+    (2, 2 * T, dp2)
+  else
+    let dp3 := wavaPassRunTie nextSt branchCost T pot2
+    let pot3 := wavaExtractPot pot2 dp3
+    let dp4 := wavaPassRunTie nextSt branchCost T pot3
+    (4, 4 * T, dp4)
 
 /-- Shift-register trellis transition on `Fin (2 ^ m)` (`m = K - 1`, `S = 2 ^ m` states),
     matching `convNextState (m + 1)` (`src/viterbi/kernels_common.hpp:138-139`). -/
@@ -2266,14 +2416,15 @@ def wavaDetectCircularTie (m : Nat)
       else if decide (pass0Norm + pass1End sOther ≤ topDis) then
         let (endO, _) := convNativeForwardWin m branchCost T sOther
         match endO sOther with
-        | some cO => decide (cO ≤ topDis)
+        | some cO => decide (cO = topDis)
         | none => false
       else
         false)
 
-/-- Native post-pass circular ML certification flag (`src/viterbi/engine.cpp:2320-2355`,
-    corresponding to `circular_ml_certified`): retains `initCertified` iff `closedTop >= topDis`
-    (so `!(cTop < topDis)`) and `!wavaDetectCircularTie`. -/
+/-- Native post-pass circular ML certification flag (`src/viterbi/engine.cpp:2386-2428`,
+    corresponding to `circular_ml_certified`, `B2-05` / `B2-42`): drops certification when either
+    `closed_top < top_dis` (`sameStateSubopt`), any eligible `s_other != top_s_end` has
+    `closed_o < top_dis` (`otherStateSubopt`), or `wavaDetectCircularTie` raises `preprune_tie`. -/
 def wavaPostPassCertified (m : Nat)
     (branchCost : Nat → Fin (2 ^ m) → Bool → Int)
     (T : Nat) (pass0Norm topDis : Int) (pass1End : Fin (2 ^ m) → Int)
@@ -2283,7 +2434,18 @@ def wavaPostPassCertified (m : Nat)
     match endTop topSEnd with
     | some cTop => decide (cTop < topDis)
     | none => false
-  initCertified && !sameStateSubopt &&
+  let otherStateSubopt : Bool :=
+    (List.finRange (2 ^ m)).any (fun sOther =>
+      if sOther == topSEnd then
+        false
+      else if decide (pass0Norm + pass1End sOther ≤ topDis) then
+        let (endO, _) := convNativeForwardWin m branchCost T sOther
+        match endO sOther with
+        | some cO => decide (cO < topDis)
+        | none => false
+      else
+        false)
+  initCertified && !sameStateSubopt && !otherStateSubopt &&
     !wavaDetectCircularTie m branchCost T pass0Norm topDis pass1End topSEnd
 
 /-- Apply circular WAVA `BOBCAT_V_TIE` (`preprune_tie`) evidence gate to a verification outcome
@@ -2329,6 +2491,18 @@ def bvEval7 {w : Nat} (v : BitVec w) (z : BitVec 7) : BitVec 7 :=
 /-- `inColSpan cols s`: `s` is a `GF(2)` linear combination of `cols` (`Theorem 49`). -/
 def inColSpan (cols : List Nat) (s : Nat) : Prop :=
   ∃ bits : List Bool, bits.length = cols.length ∧ directColsSyndrome cols bits = s
+
+/-- Direct enumeration count of valid reduced-trellis transitions `(s, b)` at section `i`,
+    where `s` ranges over the `2^{rank(prefix_i)}` distinct reachable prefix syndromes
+    (uniquely parameterized by `gf2BasisOfCols (cols.take i)`) and `b in {false, true}` lands in
+    `span(suffix_{i+1})` (`B2-28`). -/
+def syndromeCutValidBranchesAt (cols : List Nat) (i : Nat) : Nat :=
+  let bp := gf2BasisOfCols (cols.take i)
+  let h := cols.getD i 0
+  let suff := cols.drop (i + 1)
+  ((allBoolLists bp.length).flatMap (fun u =>
+    let s := directColsSyndrome bp u
+    [false, true].filter (fun b => gf2InSpan suff (if b then Nat.xor s h else s)))).length
 
 /-- Invariant satisfied by `dp` after `steps` forward ACS sections from `initActive` (`Theorem 50`). -/
 def AcyclicDpValid {S : Nat}
@@ -2443,15 +2617,19 @@ def harqZeroState (motherLen session sequence k rate looksBudget : Nat) :
     rate := rate,
     looksBudget := looksBudget,
     lastRound := none,
+    seenMask := 0,
     sumQ8 := fun _ => 0,
     visits := fun _ => 0,
     totalAbsQ8 := 0,
     normOffsetQ16 := 0 }
 
-/-- Reachable HARQ combining state along a trace of accepted `harqCombineStep` rounds (`Theorem 60`). -/
+/-- Reachable HARQ combining state along a trace of accepted `harqCombineStep` rounds
+    with `motherLen = 4 * k` and supported `varaValidK k` (`Theorem 60`, `B2-26`). -/
 inductive HarqReachable {motherLen : Nat} (session sequence k rate looksBudget : Nat) :
     HarqCombineState motherLen → List (Fin motherLen × Int) → List Int → Prop where
   | init :
+      motherLen = 4 * k →
+      varaValidK k = true →
       rate ≤ 4 →
       ((if k == 128 then 8 else 4) * (5 - rate)) ≤ looksBudget →
       HarqReachable session sequence k rate looksBudget
@@ -2729,5 +2907,317 @@ def wavaGapCertifiesUniqueCircularMl {S : Nat}
   wavaSameStateUniqueGap dpStar potStar sStar pStar cStar &&
     (List.finRange S).all (fun u =>
       if u == sStar then true else wavaDiagLbExceeds cStar (lbEnv u))
+
+
+/-! ### 15. `BOBCAT_2.0` Turbo Product Code (`eBCH` Chase-Pyndiah) & QR Model 2 Multi-Block Primitives (`Theorems 67..71`) -/
+
+/-- Degree-14 binary BCH generator `g(x) = 0x4377` of `eBCH(128, 113, 6)` over `GF(2^7)` (`0x89`). -/
+def kEbch128T2Gen15 : BitVec 15 := 0x4377#15
+
+/-- Degree-16 binary BCH generator `g(x) = 0x16F63` of `eBCH(256, 239, 6)` over `GF(2^8)` (`0x11D`). -/
+def kEbch256T2Gen17 : BitVec 17 := 0x16F63#17
+
+def bvEval8Aux (m16 : BitVec 16) {w : Nat} (v : BitVec w) (z : BitVec 8) : Nat → BitVec 8
+  | 0 => 0#8
+  | m + 1 => bvEval8Aux m16 v z m ^^^ (if v.getLsbD m then gf8Pow m16 z m else 0#8)
+
+/-- Polynomial evaluation `\bigoplus_{i=0}^{w-1} v_i * z^i` of `v : BitVec w` at `z : BitVec 8`
+    over `GF(2^8)` modulus `m16` (`Theorem 67`). -/
+def bvEval8 (m16 : BitVec 16) {w : Nat} (v : BitVec w) (z : BitVec 8) : BitVec 8 :=
+  bvEval8Aux m16 v z w
+
+/-- Multiplicative inverse `x^126` in `GF(2^7)` modulo `0x89` (`0 |-> 0`). -/
+def gf7Inv (x : BitVec 7) : BitVec 7 :=
+  if x == 0#7 then 0#7 else gf7Pow x 126
+
+/-- Absolute field trace `\bigoplus_{k=0}^{6} x^{2^k}` in `GF(2^7)` (`0x89`). -/
+def gf7TraceElem (x : BitVec 7) : BitVec 7 :=
+  (List.range 7).foldl (fun acc k => acc ^^^ gf7Pow x (1 <<< k)) 0#7
+
+def gf7Trace (x : BitVec 7) : Bool :=
+  gf7TraceElem x != 0#7
+
+/-- Boolean absolute field trace `\bigoplus_{k=0}^{7} x^{2^k} != 0` in `GF(2^8)` (`0x11D`). -/
+def gf8Trace11D (x : BitVec 8) : Bool :=
+  gf8TraceByte 0x11D#16 x != 0#8
+
+/-- Canonical `z_0 = 0` Artin-Schreier basis images solving `z^2 ^ z = (2^k & ~1)` over `GF(2^7)` (`0x89`). -/
+def kGf7ArtinBasis : Fin 7 → BitVec 7
+  | ⟨0, _⟩ => 0x00#7
+  | ⟨1, _⟩ => 0x10#7
+  | ⟨2, _⟩ => 0x12#7
+  | ⟨3, _⟩ => 0x66#7
+  | ⟨4, _⟩ => 0x16#7
+  | ⟨5, _⟩ => 0x28#7
+  | ⟨6, _⟩ => 0x6e#7
+  | ⟨_ + 7, h⟩ => False.elim (by omega)
+
+/-- Canonical `z_0 = 0` Artin-Schreier basis images solving `z^2 ^ z = (2^k & ~0x20)` over `GF(2^8)` (`0x11D`). -/
+def kGf8ArtinBasis11D : Fin 8 → BitVec 8
+  | ⟨0, _⟩ => 0xd6#8
+  | ⟨1, _⟩ => 0xe8#8
+  | ⟨2, _⟩ => 0xea#8
+  | ⟨3, _⟩ => 0x2c#8
+  | ⟨4, _⟩ => 0xee#8
+  | ⟨5, _⟩ => 0x00#8
+  | ⟨6, _⟩ => 0x24#8
+  | ⟨7, _⟩ => 0x50#8
+  | ⟨_ + 8, h⟩ => False.elim (by omega)
+
+/-- Canonical `z_0 = 0` Artin-Schreier linear root operator over `GF(2^7)` (`0x89`). -/
+def gf7ArtinRootZ0 (c : BitVec 7) : BitVec 7 :=
+  (List.finRange 7).foldl
+    (fun acc k => if c.getLsbD k.val then acc ^^^ kGf7ArtinBasis k else acc)
+    0#7
+
+/-- Combined canonical `z_0 = 0` Artin-Schreier root + trace linear map `c |-> (z, Tr(c))` over `GF(2^7)` (`0x89`). -/
+def gf7ArtinTraceMap (c : BitVec 7) : BitVec 7 × Bool :=
+  (gf7ArtinRootZ0 c, c.getLsbD 0)
+
+/-- Canonical `z_0 = 0` Artin-Schreier linear root operator over `GF(2^8)` (`0x11D`). -/
+def gf8ArtinRootZ0_11D (c : BitVec 8) : BitVec 8 :=
+  (List.finRange 8).foldl
+    (fun acc k => if c.getLsbD k.val then acc ^^^ kGf8ArtinBasis11D k else acc)
+    0#8
+
+/-- Combined canonical `z_0 = 0` Artin-Schreier root + trace linear map `c |-> (z, Tr(c))` over `GF(2^8)` (`0x11D`). -/
+def gf8ArtinTraceMap11D (c : BitVec 8) : BitVec 8 × Bool :=
+  (gf8ArtinRootZ0_11D c, c.getLsbD 5)
+
+def ebchDisc7 (s1 s3 : BitVec 7) : BitVec 7 :=
+  gf7Pow s1 3 ^^^ s3
+
+def ebchNormC7 (s1 s3 : BitVec 7) : BitVec 7 :=
+  gf7Mul (ebchDisc7 s1 s3) (gf7Inv (gf7Pow s1 3))
+
+def ebchQuadEval7 (s1 s3 x : BitVec 7) : BitVec 7 :=
+  gf7Mul x x ^^^ gf7Mul s1 x ^^^ gf7Mul (ebchDisc7 s1 s3) (gf7Inv s1)
+
+def ebchIsT1Syn7 (pAll : Bool) (s1 s3 : BitVec 7) : Bool :=
+  pAll && (s1 != 0#7) && (ebchDisc7 s1 s3 == 0#7)
+
+def ebchIsT2Syn7 (pAll : Bool) (s1 s3 : BitVec 7) : Bool :=
+  (!pAll) && (s1 != 0#7) && (ebchDisc7 s1 s3 != 0#7) && !(gf7Trace (ebchNormC7 s1 s3))
+
+def ebchDisc8 (s1 s3 : BitVec 8) : BitVec 8 :=
+  gf8Pow 0x11D#16 s1 3 ^^^ s3
+
+def ebchNormC8 (s1 s3 : BitVec 8) : BitVec 8 :=
+  gf8Mul 0x11D#16 (ebchDisc8 s1 s3) (gf8Inv 0x11D#16 (gf8Pow 0x11D#16 s1 3))
+
+def ebchQuadEval8 (s1 s3 x : BitVec 8) : BitVec 8 :=
+  gf8Mul 0x11D#16 x x ^^^ gf8Mul 0x11D#16 s1 x ^^^ gf8Mul 0x11D#16 (ebchDisc8 s1 s3) (gf8Inv 0x11D#16 s1)
+
+def ebchIsT1Syn8 (pAll : Bool) (s1 s3 : BitVec 8) : Bool :=
+  pAll && (s1 != 0#8) && (ebchDisc8 s1 s3 == 0#8)
+
+def ebchIsT2Syn8 (pAll : Bool) (s1 s3 : BitVec 8) : Bool :=
+  (!pAll) && (s1 != 0#8) && (ebchDisc8 s1 s3 != 0#8) && !(gf8Trace11D (ebchNormC8 s1 s3))
+
+/-- Hamming weight of a 1D binary vector `v : Fin n -> Bool`. -/
+def tpcVecWeight {n : Nat} (v : Fin n → Bool) : Nat :=
+  ((List.finRange n).filter (fun i => v i)).length
+
+def tpcVecXor {n : Nat} (u v : Fin n → Bool) : Fin n → Bool :=
+  fun i => xor (u i) (v i)
+
+/-- Total Hamming weight of a 2D binary array `W : Fin nc -> Fin nr -> Bool`. -/
+def tpcArrayWeight {nc nr : Nat} (W : Fin nc → Fin nr → Bool) : Nat :=
+  sumFinNat (fun i => tpcVecWeight (W i))
+
+def tpcArrayXor {nc nr : Nat} (A B : Fin nc → Fin nr → Bool) : Fin nc → Fin nr → Bool :=
+  fun i j => xor (A i j) (B i j)
+
+def tpcArrayDist {nc nr : Nat} (A B : Fin nc → Fin nr → Bool) : Nat :=
+  tpcArrayWeight (tpcArrayXor A B)
+
+/-- Distinct `GF(2^7)` field locators for `eBCH(128, 113, 6)` (`0..126 |-> alpha^j`, `127 |-> 0`). -/
+def ebch128Loc (j : Fin 128) : BitVec 7 :=
+  if j.val < 127 then gf7Pow 0x02#7 j.val else 0#7
+
+def ebch128Loc3 (j : Fin 128) : BitVec 7 :=
+  gf7Pow (ebch128Loc j) 3
+
+/-- Distinct `GF(2^8)` (`0x11D`) field locators for `eBCH(256, 239, 6)` (`0..254 |-> alpha^j`, `255 |-> 0`). -/
+def ebch256Loc (j : Fin 256) : BitVec 8 :=
+  if j.val < 255 then gf8Pow 0x11D#16 0x02#8 j.val else 0#8
+
+def ebch256Loc3 (j : Fin 256) : BitVec 8 :=
+  gf8Pow 0x11D#16 (ebch256Loc j) 3
+
+/-- Full `(S_1, S_3, parity)` syndrome evaluation over `n`-bit component word `word` (`Theorems 68..69`). -/
+def ebchSyndrome {n w : Nat} (loc loc3 : Fin n → BitVec w) (word : Fin n → Bool) :
+    BitVec w × BitVec w × Bool :=
+  ((List.finRange n).foldl (fun acc j => if word j then acc ^^^ loc j else acc) 0#w,
+   (List.finRange n).foldl (fun acc j => if word j then acc ^^^ loc3 j else acc) 0#w,
+   (List.finRange n).foldl (fun acc j => if word j then xor acc true else acc) false)
+
+/-- `eBCH(128, 113, 6)` parity-check membership (`S_1 = 0`, `S_3 = 0`, overall even parity). -/
+def ebch128T2Codeword (word : Fin 128 → Bool) : Prop :=
+  ebchSyndrome ebch128Loc ebch128Loc3 word = (0#7, 0#7, false)
+
+/-- `eBCH(256, 239, 6)` parity-check membership (`S_1 = 0`, `S_3 = 0`, overall even parity). -/
+def ebch256T2Codeword (word : Fin 256 → Bool) : Prop :=
+  ebchSyndrome ebch256Loc ebch256Loc3 word = (0#8, 0#8, false)
+
+/-- 4-bit reflected Gray code `g(s) = s ^^^ (s >>> 1)` for `s : Fin 16` (`Theorem 69`). -/
+def tpcGray4 (s : Fin 16) : BitVec 4 :=
+  BitVec.ofNat 4 (s.val ^^^ (s.val >>> 1))
+
+/-- Unique bit index `0..3` (`ctz(step + 1)`) flipped from `tpcGray4 step` to `tpcGray4 (step + 1)`. -/
+def tpcGrayStepBit (step : Fin 15) : Fin 4 :=
+  let v := step.val + 1
+  if v % 2 == 1 then ⟨0, by decide⟩
+  else if v % 4 == 2 then ⟨1, by decide⟩
+  else if v % 8 == 4 then ⟨2, by decide⟩
+  else ⟨3, by decide⟩
+
+/-- Flip a single bit at coordinate `p : Fin n` of `word : Fin n -> Bool`. -/
+def tpcFlipBitAt {n : Nat} (word : Fin n → Bool) (p : Fin n) : Fin n → Bool :=
+  fun j => if j == p then !(word j) else word j
+
+/-- Apply a 4-bit Chase test pattern `mask` across 4 least-reliable coordinates `lrp : Fin 4 -> Fin n`. -/
+def tpcApplyChaseMask4 {n : Nat} (base : Fin n → Bool) (lrp : Fin 4 → Fin n) (mask : BitVec 4) :
+    Fin n → Bool :=
+  (List.finRange 4).foldl
+    (fun w b => if mask.getLsbD b.val then tpcFlipBitAt w (lrp b) else w)
+    base
+
+/-- One incremental syndrome update `(S_1 ^^^ a_p, S_3 ^^^ a3_p, par ^^^ true)` at coordinate `p`. -/
+def ebchSyndromeStep {n w : Nat} (loc loc3 : Fin n → BitVec w)
+    (syn : BitVec w × BitVec w × Bool) (p : Fin n) : BitVec w × BitVec w × Bool :=
+  (syn.1 ^^^ loc p, syn.2.1 ^^^ loc3 p, xor syn.2.2 true)
+
+/-- 16-state incremental Gray-walk syndrome sequence starting from `ebchSyndrome loc loc3 base` (`s = 0..15`). -/
+def tpcGrayWalkSyndrome {n w : Nat} (loc loc3 : Fin n → BitVec w)
+    (base : Fin n → Bool) (lrp : Fin 4 → Fin n) : Nat → BitVec w × BitVec w × Bool
+  | 0 => ebchSyndrome loc loc3 base
+  | s + 1 =>
+      if h : s < 15 then
+        ebchSyndromeStep loc loc3 (tpcGrayWalkSyndrome loc loc3 base lrp s) (lrp (tpcGrayStepBit ⟨s, h⟩))
+      else
+        tpcGrayWalkSyndrome loc loc3 base lrp s
+
+/-- Symmetric/interval integer clamp `clamp(x, lo, hi) = max(lo, min(hi, x))`. -/
+def tpcClampInt (x lo hi : Int) : Int :=
+  max lo (min hi x)
+
+/-- Clamped two-polarity integer Pyndiah extrinsic `clamp(((mComp - mWin) * alphaQ3) / 8 - lIn, -eMax, eMax)`
+    (`Theorem 69`). -/
+def tpcPyndiahExtrinsic (mComp mWin alphaQ3 lIn : Int) (eMax : Nat) : Int :=
+  let eMaxI := Int.ofNat eMax
+  tpcClampInt (((mComp - mWin) * alphaQ3) / 8 - lIn) (-eMaxI) eMaxI
+
+/-- Clamped two-polarity integer Pyndiah extrinsic under C99/C++ truncated division `Int.tdiv · 8`. -/
+def tpcPyndiahExtrinsicTdiv (mComp mWin alphaQ3 lIn : Int) (eMax : Nat) : Int :=
+  let eMaxI := Int.ofNat eMax
+  tpcClampInt (Int.tdiv ((mComp - mWin) * alphaQ3) 8 - lIn) (-eMaxI) eMaxI
+
+/-- Total competing likelihood mass over all ambient words `j != w` satisfying `pred j = true` (`Theorem 70`). -/
+def tpcCompetingMass {M : Nat} (candMass : Fin M → Nat) (w : Fin M) (pred : Fin M → Bool) : Nat :=
+  ((List.finRange M).filter (fun j => (j != w) && pred j)).foldl (fun acc j => acc + candMass j) 0
+
+/-- ISO/IEC 18004 Section 8.6 QR Model 2 codeword-stream interleaving from unpadded per-block
+    codewords `(G1 : Fin g1 -> Fin (k1 + ec) -> UInt8, G2 : Fin g2 -> Fin (k2 + ec) -> UInt8)`
+    into the flat stream `Fin (g1 * (k1 + ec) + g2 * (k2 + ec)) -> UInt8` (`Theorem 71`). -/
+def qrModel2Interleave (g1 k1 g2 k2 ec : Nat)
+    (blocks : (Fin g1 → Fin (k1 + ec) → UInt8) × (Fin g2 → Fin (k2 + ec) → UInt8))
+    (idx : Fin (g1 * (k1 + ec) + g2 * (k2 + ec))) : UInt8 :=
+  let (G1, G2) := blocks
+  let B := g1 + g2
+  let dataTot := g1 * k1 + g2 * k2
+  let i := idx.val
+  if 0 < B then
+    if i < k1 * B then
+      let col := i / B
+      let rem := i % B
+      if hr1 : rem < g1 then
+        if hc1 : col < k1 + ec then G1 ⟨rem, hr1⟩ ⟨col, hc1⟩ else 0
+      else
+        if hr2 : rem - g1 < g2 then
+          if hc2 : col < k2 + ec then G2 ⟨rem - g1, hr2⟩ ⟨col, hc2⟩ else 0
+        else 0
+    else if i < dataTot then
+      let b2 := i - k1 * B
+      if hb2 : b2 < g2 then
+        if hk1 : k1 < k2 + ec then G2 ⟨b2, hb2⟩ ⟨k1, hk1⟩ else 0
+      else 0
+    else
+      let ecOff := i - dataTot
+      let eCol := ecOff / B
+      let rem := ecOff % B
+      if hr1 : rem < g1 then
+        if he1 : k1 + eCol < k1 + ec then G1 ⟨rem, hr1⟩ ⟨k1 + eCol, he1⟩ else 0
+      else
+        if hr2 : rem - g1 < g2 then
+          if he2 : k2 + eCol < k2 + ec then G2 ⟨rem - g1, hr2⟩ ⟨k2 + eCol, he2⟩ else 0
+        else 0
+  else 0
+
+/-- ISO/IEC 18004 Section 8.6 QR Model 2 codeword-stream de-interleaving from flat stream
+    `Fin (g1 * (k1 + ec) + g2 * (k2 + ec)) -> UInt8` back into unpadded per-block codewords
+    `(G1, G2)` (`Theorem 71`). -/
+def qrModel2Deinterleave (g1 k1 g2 k2 ec : Nat)
+    (stream : Fin (g1 * (k1 + ec) + g2 * (k2 + ec)) → UInt8) :
+    (Fin g1 → Fin (k1 + ec) → UInt8) × (Fin g2 → Fin (k2 + ec) → UInt8) :=
+  let B := g1 + g2
+  let dataTot := g1 * k1 + g2 * k2
+  let tot := g1 * (k1 + ec) + g2 * (k2 + ec)
+  let G1 : Fin g1 → Fin (k1 + ec) → UInt8 := fun b1 c1 =>
+    let pos :=
+      if c1.val < k1 then
+        c1.val * B + b1.val
+      else
+        dataTot + (c1.val - k1) * B + b1.val
+    if hPos : pos < tot then stream ⟨pos, hPos⟩ else 0
+  let G2 : Fin g2 → Fin (k2 + ec) → UInt8 := fun b2 c2 =>
+    let pos :=
+      if c2.val < k1 then
+        c2.val * B + g1 + b2.val
+      else if c2.val < k2 then
+        k1 * B + (c2.val - k1) * g2 + b2.val
+      else
+        dataTot + (c2.val - k2) * B + g1 + b2.val
+    if hPos : pos < tot then stream ⟨pos, hPos⟩ else 0
+  (G1, G2)
+
+/-- Staged per-block decoded QR Model 2 payload + single-use `VerifiedTicketSlot` (`Theorem 71`). -/
+structure QrStagedBlock where
+  dataBytes : List UInt8
+  report : VerifyOutcome
+  ticketSlot : VerifiedTicketSlot
+  dstReportPtr : Option Nat
+
+def qrBlockTicketValid (expectedDataLen profileTag blockIdx : Nat) (blk : QrStagedBlock) : Bool :=
+  decide (blk.dataBytes.length = expectedDataLen) &&
+  (blk.ticketSlot.validateSoft
+     (some 1) expectedDataLen (some (blockIdx + 1))
+     expectedDataLen profileTag (blockIdx + 1)
+     blk.report blk.dstReportPtr == OpStatus.ok)
+
+/-- Two-phase atomic QR Model 2 multi-block commit (`g1` Group-1 blocks of `k1` data bytes +
+    `g2` Group-2 blocks of `k2` data bytes): validates `looks >= g1 + g2` and `List.all` of all
+    `g1 + g2` block `VerifiedTicketSlot` checks before committing the concatenated `g1 * k1 + g2 * k2`
+    data bytes, leaving `callerOut` and ticket slots untouched if any check fails (`Theorem 71`). -/
+def qrModel2AtomicCommit
+    (g1 k1 g2 k2 looks profileTag : Nat)
+    (g1Blocks : List QrStagedBlock)
+    (g2Blocks : List QrStagedBlock)
+    (callerOut : List UInt8) :
+    OpStatus × List UInt8 × List VerifiedTicketSlot :=
+  let allBlocks := g1Blocks ++ g2Blocks
+  let indexedChecks : List (Nat × Nat × QrStagedBlock) :=
+    ((List.range g1Blocks.length).zip g1Blocks).map (fun (i, b) => (i, k1, b)) ++
+    ((List.range g2Blocks.length).zip g2Blocks).map (fun (i, b) => (g1 + i, k2, b))
+  if !(decide (g1Blocks.length = g1) &&
+       decide (g2Blocks.length = g2) &&
+       decide (g1 + g2 ≤ looks)) then
+    (OpStatus.errInvalidArg, callerOut, allBlocks.map QrStagedBlock.ticketSlot)
+  else if !indexedChecks.all (fun (idx, kExp, blk) => qrBlockTicketValid kExp profileTag idx blk) then
+    (OpStatus.errRejectedUnverified, callerOut, allBlocks.map QrStagedBlock.ticketSlot)
+  else
+    let committed := allBlocks.flatMap QrStagedBlock.dataBytes
+    let consumedSlots := allBlocks.map (fun b => { b.ticketSlot with consumed := true })
+    (OpStatus.ok, committed, consumedSlots)
 
 end BobcatBounds

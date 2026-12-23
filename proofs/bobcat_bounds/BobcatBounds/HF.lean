@@ -3247,10 +3247,55 @@ where
     rw [List.reverse_reverse] at h
     exact h
 
+private theorem range_add_nodup (base : Nat) :
+    ∀ (n : Nat), ((List.range n).map (fun i => base + i)).Nodup
+  | 0 => by simp
+  | n + 1 => by
+      rw [List.range_succ, List.map_append, List.map_singleton]
+      rw [List.nodup_append]
+      refine ⟨range_add_nodup base n, by simp [List.Nodup], ?_⟩
+      intro x hx y hy _
+      rw [List.mem_singleton] at hy
+      subst hy
+      rw [List.mem_map] at hx
+      rcases hx with ⟨i, hi, rfl⟩
+      have hiLt : i < n := List.mem_range.mp hi
+      omega
+
+private theorem nodup_of_map_nodup {α β : Type} (f : α → β) :
+    ∀ (xs : List α), (xs.map f).Nodup → xs.Nodup
+  | [], _ => List.Pairwise.nil
+  | x :: xr, h => by
+      simp only [List.map_cons, List.nodup_cons] at h
+      exact List.nodup_cons.mpr
+        ⟨fun hMem => h.1 (List.mem_map_of_mem hMem), nodup_of_map_nodup f xr h.2⟩
+
+private theorem varaRvExpectedCoords_nodup (k rate rv : Nat) (hrv : rv ≤ 4) :
+    (varaRvExpectedCoords k rate rv).Nodup := by
+  unfold varaRvExpectedCoords
+  have hsHiLe : (varaRvSysInterval k rv).2 ≤ k := by
+    unfold varaRvSysInterval
+    by_cases h0 : rv == 0
+    · simp [h0]
+    · simp only [h0, Bool.false_eq_true, ↓reduceIte]
+      calc
+        rv * (k / 4) ≤ 4 * (k / 4) := Nat.mul_le_mul_right _ hrv
+        _ ≤ k := Nat.mul_div_le k 4
+  dsimp only
+  rw [List.nodup_append]
+  refine ⟨range_add_nodup _ _, range_add_nodup _ _, ?_⟩
+  intro x hx y hy hxy
+  rw [List.mem_map] at hx hy
+  rcases hx with ⟨i, hi, rfl⟩
+  rcases hy with ⟨j, _, rfl⟩
+  have hiLt : i < (varaRvSysInterval k rv).2 - (varaRvSysInterval k rv).1 := List.mem_range.mp hi
+  omega
+
 /-- Theorem 60 (`harq_merge_likelihood`):
-    Along every accepted HARQ combining trace `HarqReachable session sequence k rate looksBudget st allObs allNorms`:
-    1. **Visit Caps:** Every coordinate satisfies `st.visits idx <= (if idx < st.k then 8 else 4)`
-       (in particular `<= 8`), and `st.k = k`.
+    Along every accepted HARQ combining trace
+    `HarqReachable session sequence k rate looksBudget st allObs allNorms`:
+    1. **Mother Length, Valid Lift & Visit Caps (`B2-26`):** `motherLen = 4 * k`, `varaValidK k = true`,
+       `st.k = k`, and every coordinate satisfies `st.visits idx <= (if idx < k then 8 else 4)`.
     2. **No `int32` Sum Overflow:** Every signed Q8 accumulator satisfies
        `-262136 <= st.sumQ8 idx <= 262136` (`8 * 32767 = 262136 < 2^31 - 1`).
     3. **Direct Observation Equivalence:** `st.sumQ8`, `st.visits`, `st.totalAbsQ8`, and
@@ -3264,6 +3309,8 @@ theorem harq_merge_likelihood {motherLen : Nat}
     (allObs : List (Fin motherLen × Int))
     (allNorms : List Int)
     (hReach : HarqReachable session sequence k rate looksBudget st allObs allNorms) :
+    motherLen = 4 * k ∧
+    varaValidK k = true ∧
     st.k = k ∧
     (∀ idx : Fin motherLen, st.visits idx ≤ (if idx.val < k then 8 else 4)) ∧
     (∀ idx : Fin motherLen, -262136 ≤ st.sumQ8 idx ∧ st.sumQ8 idx ≤ 262136) ∧
@@ -3276,8 +3323,9 @@ theorem harq_merge_likelihood {motherLen : Nat}
     (∀ cand : Fin motherLen → Bool,
       st.totalAbsQ8 - sumFinInt (fun idx => if cand idx then -(st.sumQ8 idx) else st.sumQ8 idx) =
         2 * allObs.foldl (fun acc (idx, x) => acc + llrBitDisagree x (cand idx)) 0) := by
-  -- Strengthened induction tracking per-observation LLR bound |x| <= 32767
   have hStrong :
+      motherLen = 4 * k ∧
+      varaValidK k = true ∧
       st.k = k ∧
       (∀ p ∈ allObs, -32767 ≤ p.2 ∧ p.2 ≤ 32767) ∧
       (∀ idx : Fin motherLen, st.visits idx ≤ (if idx.val < k then 8 else 4)) ∧
@@ -3288,115 +3336,152 @@ theorem harq_merge_likelihood {motherLen : Nat}
       st.totalAbsQ8 = allObs.foldl (fun acc (_, x) => acc + Int.ofNat x.natAbs) 0 ∧
       st.normOffsetQ16 = allNorms.foldl (· + ·) 0 := by
     induction hReach with
-    | init _ _ =>
+    | init hMLen hValK _ _ =>
         dsimp only [harqZeroState]
-        refine ⟨rfl, (fun _ h => nomatch h), (fun _ => Nat.zero_le _),
+        refine ⟨hMLen, hValK, rfl, (fun _ h => nomatch h), (fun _ => Nat.zero_le _),
                 (fun _ => rfl), (fun _ => rfl), rfl, rfl⟩
     | @step stPrev stNext obsPrev normsPrev inp _ hStep ih =>
-        rcases ih with ⟨hkEq, hObsPrevBnd, hVisCapPrev, hSumPrev, hVisPrev, hAbsPrev, hNormPrev⟩
+        rcases ih with ⟨hMLen, hValK, hkEq, hObsPrevBnd, hVisCapPrev, hSumPrev, hVisPrev, hAbsPrev, hNormPrev⟩
         unfold harqCombineStep at hStep
-        by_cases hInvalid :
-            !(inp.kind == 0 &&
-              inp.session == stPrev.session &&
-              inp.sequence == stPrev.sequence &&
-              inp.k == stPrev.k &&
-              inp.rate == stPrev.rate &&
-              decide (stPrev.rate ≤ 4) &&
-              decide (((if stPrev.k == 128 then 8 else 4) * (5 - stPrev.rate)) ≤ inp.looks) &&
-              inp.looks == stPrev.looksBudget &&
-              decide ((inp.obs.map Prod.fst).Nodup) &&
-              inp.obs.all (fun (idx, x) =>
-                decide (-32767 ≤ x ∧ x ≤ 32767) &&
-                decide (stPrev.visits idx + 1 ≤ (if idx.val < stPrev.k then 8 else 4))))
-        · simp only [hInvalid, ↓reduceIte] at hStep
-          injection hStep with hSt _
-          nomatch hSt
-        · simp only [hInvalid, Bool.false_eq_true, ↓reduceIte] at hStep
-          have hGuardTrue :
-              (inp.kind == 0 &&
-               inp.session == stPrev.session &&
-               inp.sequence == stPrev.sequence &&
-               inp.k == stPrev.k &&
-               inp.rate == stPrev.rate &&
-               decide (stPrev.rate ≤ 4) &&
-               decide (((if stPrev.k == 128 then 8 else 4) * (5 - stPrev.rate)) ≤ inp.looks) &&
-               inp.looks == stPrev.looksBudget &&
-               decide ((inp.obs.map Prod.fst).Nodup) &&
-               inp.obs.all (fun (idx, x) =>
-                 decide (-32767 ≤ x ∧ x ≤ 32767) &&
-                 decide (stPrev.visits idx + 1 ≤ (if idx.val < stPrev.k then 8 else 4)))) = true := by
-            cases h : (inp.kind == 0 &&
-              inp.session == stPrev.session &&
-              inp.sequence == stPrev.sequence &&
-              inp.k == stPrev.k &&
-              inp.rate == stPrev.rate &&
-              decide (stPrev.rate ≤ 4) &&
-              decide (((if stPrev.k == 128 then 8 else 4) * (5 - stPrev.rate)) ≤ inp.looks) &&
-              inp.looks == stPrev.looksBudget &&
-              decide ((inp.obs.map Prod.fst).Nodup) &&
-              inp.obs.all (fun (idx, x) =>
-                decide (-32767 ≤ x ∧ x ≤ 32767) &&
-                decide (stPrev.visits idx + 1 ≤ (if idx.val < stPrev.k then 8 else 4))))
-            · exfalso; apply hInvalid; rw [h]; rfl
-            · rfl
-          simp only [Bool.and_eq_true] at hGuardTrue
-          rcases hGuardTrue with ⟨⟨_, hNdDec⟩, hAllObs⟩
-          have hInpNd : (inp.obs.map Prod.fst).Nodup := of_decide_eq_true hNdDec
-          rw [List.all_eq_true] at hAllObs
-          cases hNextSt : harqNextRoundStatus stPrev.rate stPrev.lastRound inp.rv inp.rep with
-          | errDuplicate => rw [hNextSt] at hStep; injection hStep with hE _; nomatch hE
-          | errBadState => rw [hNextSt] at hStep; injection hStep with hE _; nomatch hE
-          | errInvalidArg => rw [hNextSt] at hStep; injection hStep with hE _; nomatch hE
-          | ok =>
-              rw [hNextSt] at hStep
-              dsimp only at hStep
-              injection hStep with _ hStEq
-              subst hStEq
-              dsimp only
-              refine ⟨hkEq, ?_, ?_, ?_, ?_, ?_, ?_⟩
-              · intro p hp
-                rw [List.mem_append] at hp
-                rcases hp with hpOld | hpNew
-                · exact hObsPrevBnd p hpOld
-                · have hP := hAllObs p hpNew
-                  rcases p with ⟨idx, x⟩
-                  dsimp only at hP ⊢
-                  rw [Bool.and_eq_true] at hP
-                  exact of_decide_eq_true hP.1
-              · intro idx
-                apply foldl_vis_nodup_cap idx (if idx.val < k then 8 else 4) inp.obs
-                  (stPrev.visits idx) hInpNd (hVisCapPrev idx)
-                intro p hp hEqIdx
-                have hP := hAllObs p hp
-                rcases p with ⟨j, x⟩
-                dsimp only at hEqIdx hP
-                subst hEqIdx
-                rw [Bool.and_eq_true] at hP
-                have hCap := of_decide_eq_true hP.2
-                rw [hkEq] at hCap
-                exact hCap
-              · intro idx
-                rw [List.foldl_append, ← hSumPrev idx]
-              · intro idx
-                rw [List.foldl_append, ← hVisPrev idx]
-              · rw [List.foldl_append, hAbsPrev]
-                have hEqFold :
-                    inp.obs.foldl (fun acc (p : Fin motherLen × Int) => acc + Int.ofNat p.2.natAbs)
-                      (obsPrev.foldl (fun acc (p : Fin motherLen × Int) => acc + Int.ofNat p.2.natAbs) 0) =
-                    obsPrev.foldl (fun acc (p : Fin motherLen × Int) => acc + Int.ofNat p.2.natAbs) 0 +
-                    inp.obs.foldl (fun acc (p : Fin motherLen × Int) => acc + Int.ofNat p.2.natAbs) 0 :=
-                  foldl_int_add_shift (fun p : Fin motherLen × Int => Int.ofNat p.2.natAbs) inp.obs _
-                exact hEqFold.symm
-              · rw [List.foldl_append, List.foldl_cons, List.foldl_nil, hNormPrev]
-  rcases hStrong with ⟨hkEq, hAllBnd, hVisCap, hSumEq, hVisEq, hAbsEq, hNormEq⟩
-  -- Deduce |sumQ8 idx| <= 32767 * visits idx <= 32767 * 8 = 262136
+        split at hStep
+        · injection hStep with hE _; nomatch hE
+        · split at hStep
+          · injection hStep with hE _; nomatch hE
+          · cases hNextSt : harqNextRoundStatus stPrev.rate stPrev.lastRound stPrev.seenMask inp.rv inp.rep with
+            | errDuplicate => rw [hNextSt] at hStep; injection hStep with hE _; nomatch hE
+            | errBadState => rw [hNextSt] at hStep; injection hStep with hE _; nomatch hE
+            | errInvalidArg => rw [hNextSt] at hStep; injection hStep with hE _; nomatch hE
+            | errCalibration => rw [hNextSt] at hStep; injection hStep with hE _; nomatch hE
+            | ok =>
+                rw [hNextSt] at hStep
+                dsimp only at hStep
+                have hUnpack :
+                    ¬(inp.obs.map (fun p => p.1.val) !=
+                        varaRvExpectedCoords stPrev.k stPrev.rate inp.rv) = true ∧
+                    ¬(!inp.obs.all (fun (_, x) => decide (-32767 ≤ x ∧ x ≤ 32767))) = true ∧
+                    ¬(!inp.obs.all (fun (idx, _) =>
+                        decide (stPrev.visits idx + 1 ≤ (if idx.val < stPrev.k then 8 else 4)))) = true ∧
+                    { session := stPrev.session, sequence := stPrev.sequence,
+                      k := stPrev.k, rate := stPrev.rate, looksBudget := stPrev.looksBudget,
+                      lastRound := some (inp.rv, inp.rep),
+                      seenMask := stPrev.seenMask ||| (1 <<< (inp.rv * 4 + inp.rep)),
+                      sumQ8 := fun idx =>
+                        inp.obs.foldl (fun acc (j, x) => if j == idx then acc + x else acc)
+                          (stPrev.sumQ8 idx),
+                      visits := fun idx =>
+                        inp.obs.foldl (fun acc (j, _) => if j == idx then acc + 1 else acc)
+                          (stPrev.visits idx),
+                      totalAbsQ8 :=
+                        stPrev.totalAbsQ8 + inp.obs.foldl (fun acc (_, x) => acc + Int.ofNat x.natAbs) 0,
+                      normOffsetQ16 := stPrev.normOffsetQ16 + inp.roundNormQ16 } = stNext := by
+                  revert hStep
+                  cases (inp.obs.map (fun p => p.1.val) !=
+                         varaRvExpectedCoords stPrev.k stPrev.rate inp.rv) with
+                  | true =>
+                      intro hS; simp only [↓reduceIte] at hS; injection hS with hE _; nomatch hE
+                  | false =>
+                      cases (!(decide (((if stPrev.k == 128 then 8 else 4) * (5 - stPrev.rate)) ≤ stPrev.looksBudget) &&
+                               inp.looks == stPrev.looksBudget)) with
+                      | true =>
+                          intro hS; simp only [Bool.false_eq_true, ↓reduceIte] at hS; injection hS with hE _; nomatch hE
+                      | false =>
+                          cases (!inp.obs.all (fun (_, x) => decide (-32767 ≤ x ∧ x ≤ 32767))) with
+                          | true =>
+                              intro hS; simp only [Bool.false_eq_true, ↓reduceIte] at hS; injection hS with hE _; nomatch hE
+                          | false =>
+                              cases (!inp.obs.all (fun (idx, _) =>
+                                       decide (stPrev.visits idx + 1 ≤ (if idx.val < stPrev.k then 8 else 4)))) with
+                              | true =>
+                                  intro hS; simp only [Bool.false_eq_true, ↓reduceIte] at hS; injection hS with hE _; nomatch hE
+                              | false =>
+                                  intro hS
+                                  simp only [Bool.false_eq_true, ↓reduceIte] at hS
+                                  injection hS with _ hStEq
+                                  exact ⟨by decide, by decide, by decide, hStEq⟩
+                rcases hUnpack with ⟨hNotBadCoords, hNotBadLlr, hNotBadVis, hStEq⟩
+                subst hStEq
+                have hCoordsEq :
+                    inp.obs.map (fun p => p.1.val) =
+                      varaRvExpectedCoords stPrev.k stPrev.rate inp.rv := by
+                  cases hBne : (inp.obs.map (fun p => p.1.val) !=
+                      varaRvExpectedCoords stPrev.k stPrev.rate inp.rv) with
+                  | true => exact False.elim (hNotBadCoords hBne)
+                  | false => exact bne_eq_false_iff_eq.mp hBne
+                have hRvLe4 : inp.rv ≤ 4 := by
+                  unfold harqNextRoundStatus at hNextSt
+                  split at hNextSt
+                  · nomatch hNextSt
+                  · rename_i hNotRvBad
+                    cases hRvB : (decide (inp.rv ≤ 4 - stPrev.rate) && decide (inp.rep ≤ 3)) with
+                    | false =>
+                        exfalso; apply hNotRvBad; rw [hRvB]; rfl
+                    | true =>
+                        rw [Bool.and_eq_true] at hRvB
+                        have h1 := of_decide_eq_true hRvB.1
+                        omega
+                have hInpNd : (inp.obs.map Prod.fst).Nodup := by
+                  have hMapEq :
+                      (inp.obs.map Prod.fst).map Fin.val =
+                        inp.obs.map (fun p => p.1.val) := by
+                    rw [List.map_map]; rfl
+                  apply nodup_of_map_nodup Fin.val
+                  rw [hMapEq, hCoordsEq]
+                  exact varaRvExpectedCoords_nodup stPrev.k stPrev.rate inp.rv hRvLe4
+                have hAllLlr : ∀ p ∈ inp.obs, -32767 ≤ p.2 ∧ p.2 ≤ 32767 := by
+                  cases hA : inp.obs.all (fun (_, x) => decide (-32767 ≤ x ∧ x ≤ 32767)) with
+                  | false => exfalso; apply hNotBadLlr; rw [hA]; rfl
+                  | true =>
+                      rw [List.all_eq_true] at hA
+                      intro p hp
+                      exact of_decide_eq_true (hA p hp)
+                have hAllVis :
+                    ∀ p ∈ inp.obs,
+                      stPrev.visits p.1 + 1 ≤ (if p.1.val < stPrev.k then 8 else 4) := by
+                  cases hA : inp.obs.all (fun (idx, _) =>
+                      decide (stPrev.visits idx + 1 ≤ (if idx.val < stPrev.k then 8 else 4))) with
+                  | false => exfalso; apply hNotBadVis; rw [hA]; rfl
+                  | true =>
+                      rw [List.all_eq_true] at hA
+                      intro p hp
+                      exact of_decide_eq_true (hA p hp)
+                dsimp only
+                refine ⟨hMLen, hValK, hkEq, ?_, ?_, ?_, ?_, ?_, ?_⟩
+                · intro p hp
+                  rw [List.mem_append] at hp
+                  rcases hp with hpOld | hpNew
+                  · exact hObsPrevBnd p hpOld
+                  · exact hAllLlr p hpNew
+                · intro idx
+                  apply foldl_vis_nodup_cap idx (if idx.val < k then 8 else 4) inp.obs
+                    (stPrev.visits idx) hInpNd (hVisCapPrev idx)
+                  intro p hp hEqIdx
+                  have hCap := hAllVis p hp
+                  rcases p with ⟨j, x⟩
+                  dsimp only at hEqIdx hCap
+                  subst hEqIdx
+                  rw [hkEq] at hCap
+                  exact hCap
+                · intro idx
+                  rw [List.foldl_append, ← hSumPrev idx]
+                · intro idx
+                  rw [List.foldl_append, ← hVisPrev idx]
+                · rw [List.foldl_append, hAbsPrev]
+                  have hEqFold :
+                      inp.obs.foldl (fun acc (p : Fin motherLen × Int) => acc + Int.ofNat p.2.natAbs)
+                        (obsPrev.foldl (fun acc (p : Fin motherLen × Int) => acc + Int.ofNat p.2.natAbs) 0) =
+                      obsPrev.foldl (fun acc (p : Fin motherLen × Int) => acc + Int.ofNat p.2.natAbs) 0 +
+                      inp.obs.foldl (fun acc (p : Fin motherLen × Int) => acc + Int.ofNat p.2.natAbs) 0 :=
+                    foldl_int_add_shift (fun p : Fin motherLen × Int => Int.ofNat p.2.natAbs) inp.obs _
+                  exact hEqFold.symm
+                · rw [List.foldl_append, List.foldl_cons, List.foldl_nil, hNormPrev]
+  rcases hStrong with ⟨hMLen, hValK, hkEq, hAllBnd, hVisCap, hSumEq, hVisEq, hAbsEq, hNormEq⟩
   have hSumNoOverflow : ∀ idx : Fin motherLen, -262136 ≤ st.sumQ8 idx ∧ st.sumQ8 idx ≤ 262136 := by
     intro idx
     have hFoldBound : ∀ (xs : List (Fin motherLen × Int)),
         (∀ p ∈ xs, -32767 ≤ p.2 ∧ p.2 ≤ 32767) →
-        let s : Int := xs.foldl (fun acc (j, x) => if j == idx then acc + x else acc) 0;
-        let v : Nat := xs.foldl (fun acc (j, _) => if j == idx then acc + 1 else acc) 0;
-        -(32767 * (v : Int)) ≤ s ∧ s ≤ 32767 * (v : Int) := by
+        let s : Int := xs.foldl (fun acc (j, x) => if j == idx then acc + x else acc) 0
+        let v : Nat := xs.foldl (fun acc (j, _) => if j == idx then acc + 1 else acc) 0
+        0 - 32767 * (v : Int) ≤ s ∧ s ≤ 32767 * (v : Int) := by
       intro xs
       induction xs with
       | nil => intro _; simp
@@ -3454,7 +3539,7 @@ theorem harq_merge_likelihood {motherLen : Nat}
       have hc := hVisCap idx
       split at hc <;> omega
     omega
-  refine ⟨hkEq, hVisCap, hSumNoOverflow, hSumEq, hVisEq, hAbsEq, hNormEq, ?_⟩
+  refine ⟨hMLen, hValK, hkEq, hVisCap, hSumNoOverflow, hSumEq, hVisEq, hAbsEq, hNormEq, ?_⟩
   intro cand
   have hId := obs_fold_mismatch_identity cand allObs
   dsimp only at hId
@@ -3463,203 +3548,252 @@ theorem harq_merge_likelihood {motherLen : Nat}
   rw [hAbsEq, hFnEq]
   exact hId
 
-/-! ### 8. HARQ Validate-Before-Write & Replay No-Change Guarantee (Theorem 61) -/
+/-! ### 8. HARQ Validate-Before-Write & Exact Production Status Mapping (Theorem 61) -/
 
 /-- Theorem 61 (`harq_replay_no_change`):
+    Mirrors `bobcat_vara_hf_combine` (`src/vara_hf/engine.cpp:3297-3442`, `B2-27` / `BOB-09`):
     1. **Universal Validate-Before-Write Preservation:** Whenever `(harqCombineStep st inp).1 != .ok`,
-       the entire persistent HARQ state `(harqCombineStep st inp).2` equals `st` unchanged.
-    2. **Invalid Tuple / Non-DATA / Duplicate-Index / Out-of-Range / Visit-Cap Rejection:** Any
-       round descriptor violating `kind = 0`, matching `(session, sequence, k, rate, looksBudget)`,
-       `rate <= 4`, `((if k == 128 then 8 else 4) * (5 - rate)) <= looks`, `obs` index uniqueness, LLR range `[-32767, 32767]`,
-       visit cap `8`/`4`, or `rv <= 4 - rate ∧ rep <= 3` returns `(.errInvalidArg, st)`.
-    3. **Replay & Out-of-Order Immunity:** Any replay (`rv < lastRv ∨ (rv = lastRv ∧ rep <= lastRep)`),
-       missing initial `(0, 0)` (`lastRound = none ∧ (rv != 0 ∨ rep != 0)`), or skipped round
-       rejects with status `!= .ok` (`errDuplicate` or `errBadState` when arguments are valid) and
-       leaves `st` unchanged. -/
+       the persistent HARQ state `(harqCombineStep st inp).2` equals `st` unchanged.
+    2. **Exact Production Guard Order & Status Codes:**
+       - Non-DATA `kind != 0` returns `(.errInvalidArg, st)`.
+       - Session/sequence/`k`/rate/`motherLen = 4 * k` mismatch returns `(.errBadState, st)`.
+       - Out-of-range `(rv, rep)` returns `(.errInvalidArg, st)`.
+       - Previously seen `(rv, rep)` in `st.seenMask` returns `(.errDuplicate, st)`, whereas
+         missing initial `(0, 0)` or any unseen non-adjacent `(rv, rep)` (including unseen lower-RV
+         `(0, 1)` after `(0, 0), (1, 0)`) returns `(.errBadState, st)`.
+       - Malformed RV coordinate count/schedule (`!= varaRvExpectedCoords`) returns `(.errInvalidArg, st)`.
+       - Insufficient `looksBudget` (`< (k == 128 ? 8 : 4) * (5 - rate)`) or policy `looks != st.looksBudget`
+         returns `(.errCalibration, st)`.
+       - Out-of-range LLR returns `(.errInvalidArg, st)`, and visit-cap overflow (`8` sys / `4` par)
+         returns `(.errBadState, st)`. -/
 theorem harq_replay_no_change {motherLen : Nat}
     (st : HarqCombineState motherLen)
     (inp : HarqRoundInput motherLen) :
     ((harqCombineStep st inp).1 ≠ HarqStatus.ok → (harqCombineStep st inp).2 = st) ∧
-    ((inp.kind ≠ 0 ∨ inp.session ≠ st.session ∨ inp.sequence ≠ st.sequence ∨
-      inp.k ≠ st.k ∨ inp.rate ≠ st.rate ∨ ¬(st.rate ≤ 4) ∨
-      ¬(((if st.k == 128 then 8 else 4) * (5 - st.rate)) ≤ inp.looks) ∨ inp.looks ≠ st.looksBudget ∨
-      ¬(inp.obs.map Prod.fst).Nodup ∨
-      ¬(inp.rv ≤ 4 - st.rate ∧ inp.rep ≤ 3)) →
-     harqCombineStep st inp = (HarqStatus.errInvalidArg, st)) ∧
+    (inp.kind ≠ 0 → harqCombineStep st inp = (HarqStatus.errInvalidArg, st)) ∧
+    (inp.kind = 0 →
+      (inp.session ≠ st.session ∨ inp.sequence ≠ st.sequence ∨
+       inp.k ≠ st.k ∨ inp.rate ≠ st.rate ∨
+       motherLen ≠ 4 * st.k ∨ varaValidK st.k = false ∨ ¬(st.rate ≤ 4)) →
+      harqCombineStep st inp = (HarqStatus.errBadState, st)) ∧
+    (inp.kind = 0 →
+      inp.session = st.session → inp.sequence = st.sequence →
+      inp.k = st.k → inp.rate = st.rate →
+      motherLen = 4 * st.k → varaValidK st.k = true → st.rate ≤ 4 →
+      ¬(inp.rv ≤ 4 - st.rate ∧ inp.rep ≤ 3) →
+      harqCombineStep st inp = (HarqStatus.errInvalidArg, st)) ∧
     (∀ lastRv lastRep : Nat,
+      inp.kind = 0 →
+      inp.session = st.session → inp.sequence = st.sequence →
+      inp.k = st.k → inp.rate = st.rate →
+      motherLen = 4 * st.k → varaValidK st.k = true → st.rate ≤ 4 →
+      inp.rv ≤ 4 - st.rate → inp.rep ≤ 3 →
       st.lastRound = some (lastRv, lastRep) →
-      (inp.rv < lastRv ∨ (inp.rv = lastRv ∧ inp.rep ≤ lastRep)) →
-      (harqCombineStep st inp).1 ≠ HarqStatus.ok ∧ (harqCombineStep st inp).2 = st) ∧
-    ((st.lastRound = none ∧ (inp.rv ≠ 0 ∨ inp.rep ≠ 0)) →
-     (harqCombineStep st inp).1 ≠ HarqStatus.ok ∧ (harqCombineStep st inp).2 = st) ∧
-    (∀ lastRv lastRep : Nat,
-      st.lastRound = some (lastRv, lastRep) →
-      ¬(inp.rv < lastRv ∨ (inp.rv = lastRv ∧ inp.rep ≤ lastRep)) →
-      ¬((inp.rv = lastRv ∧ inp.rep = lastRep + 1) ∨ (inp.rv = lastRv + 1 ∧ inp.rep = 0)) →
-      (harqCombineStep st inp).1 ≠ HarqStatus.ok ∧ (harqCombineStep st inp).2 = st) := by
+      ((st.seenMask &&& (1 <<< (inp.rv * 4 + inp.rep))) ≠ 0 →
+        harqCombineStep st inp = (HarqStatus.errDuplicate, st)) ∧
+      ((st.seenMask &&& (1 <<< (inp.rv * 4 + inp.rep))) = 0 →
+        ¬((inp.rv = lastRv ∧ inp.rep = lastRep + 1) ∨ (inp.rv = lastRv + 1 ∧ inp.rep = 0)) →
+        harqCombineStep st inp = (HarqStatus.errBadState, st))) ∧
+    (inp.kind = 0 →
+      inp.session = st.session → inp.sequence = st.sequence →
+      inp.k = st.k → inp.rate = st.rate →
+      motherLen = 4 * st.k → varaValidK st.k = true → st.rate ≤ 4 →
+      inp.rv ≤ 4 - st.rate → inp.rep ≤ 3 →
+      st.lastRound = none → (inp.rv ≠ 0 ∨ inp.rep ≠ 0) →
+      harqCombineStep st inp = (HarqStatus.errBadState, st)) ∧
+    (inp.kind = 0 →
+      inp.session = st.session → inp.sequence = st.sequence →
+      inp.k = st.k → inp.rate = st.rate →
+      motherLen = 4 * st.k → varaValidK st.k = true → st.rate ≤ 4 →
+      harqNextRoundStatus st.rate st.lastRound st.seenMask inp.rv inp.rep = HarqStatus.ok →
+      ((inp.obs.map (fun p => p.1.val) ≠ varaRvExpectedCoords st.k st.rate inp.rv →
+         harqCombineStep st inp = (HarqStatus.errInvalidArg, st)) ∧
+       (inp.obs.map (fun p => p.1.val) = varaRvExpectedCoords st.k st.rate inp.rv →
+         (¬(((if st.k == 128 then 8 else 4) * (5 - st.rate)) ≤ st.looksBudget) ∨
+          inp.looks ≠ st.looksBudget) →
+         harqCombineStep st inp = (HarqStatus.errCalibration, st)) ∧
+       (inp.obs.map (fun p => p.1.val) = varaRvExpectedCoords st.k st.rate inp.rv →
+         ((if st.k == 128 then 8 else 4) * (5 - st.rate)) ≤ st.looksBudget →
+         inp.looks = st.looksBudget →
+         (∀ p ∈ inp.obs, -32767 ≤ p.2 ∧ p.2 ≤ 32767) →
+         (∃ p ∈ inp.obs, ¬(st.visits p.1 + 1 ≤ (if p.1.val < st.k then 8 else 4))) →
+         harqCombineStep st inp = (HarqStatus.errBadState, st)))) := by
   have hNoChange : (harqCombineStep st inp).1 ≠ HarqStatus.ok → (harqCombineStep st inp).2 = st := by
-    intro hNeOk
-    unfold harqCombineStep at hNeOk ⊢
-    cases hK : (st.k == 128) <;> simp only [hK, Bool.false_eq_true, ↓reduceIte] at hNeOk ⊢
-    · split
-      · rfl
-      · rename_i hNotInvalid
-        simp only [hNotInvalid] at hNeOk
-        cases hNext : harqNextRoundStatus st.rate st.lastRound inp.rv inp.rep <;>
-          rw [hNext] at hNeOk <;> try rfl
-        exact False.elim (hNeOk rfl)
-    · split
-      · rfl
-      · rename_i hNotInvalid
-        simp only [hNotInvalid] at hNeOk
-        cases hNext : harqNextRoundStatus st.rate st.lastRound inp.rv inp.rep <;>
-          rw [hNext] at hNeOk <;> try rfl
-        exact False.elim (hNeOk rfl)
-  have hStepNeOkOfNext :
-      harqNextRoundStatus st.rate st.lastRound inp.rv inp.rep ≠ HarqStatus.ok →
-      (harqCombineStep st inp).1 ≠ HarqStatus.ok := by
-    intro hNextNe
     unfold harqCombineStep
-    cases (st.k == 128) <;> simp only [Bool.false_eq_true, ↓reduceIte]
-    · split
-      · intro h; nomatch h
-      · cases hNext : harqNextRoundStatus st.rate st.lastRound inp.rv inp.rep
-        · exact False.elim (hNextNe hNext)
-        · intro h; nomatch h
-        · intro h; nomatch h
-        · intro h; nomatch h
-    · split
-      · intro h; nomatch h
-      · cases hNext : harqNextRoundStatus st.rate st.lastRound inp.rv inp.rep
-        · exact False.elim (hNextNe hNext)
-        · intro h; nomatch h
-        · intro h; nomatch h
-        · intro h; nomatch h
-  refine ⟨hNoChange, ?_, ?_, ?_, ?_⟩
-  · intro hBad
+    cases (inp.kind != 0) with
+    | true => intro _; rfl
+    | false =>
+        simp only [Bool.false_eq_true, ↓reduceIte]
+        cases (!(inp.session == st.session &&
+                 inp.sequence == st.sequence &&
+                 inp.k == st.k &&
+                 inp.rate == st.rate &&
+                 decide (motherLen = 4 * st.k) &&
+                 varaValidK st.k &&
+                 decide (st.rate ≤ 4))) with
+        | true => intro _; rfl
+        | false =>
+            simp only [Bool.false_eq_true, ↓reduceIte]
+            cases harqNextRoundStatus st.rate st.lastRound st.seenMask inp.rv inp.rep with
+            | errDuplicate => intro _; rfl
+            | errBadState => intro _; rfl
+            | errInvalidArg => intro _; rfl
+            | errCalibration => intro _; rfl
+            | ok =>
+                dsimp only
+                cases (inp.obs.map (fun p => p.1.val) != varaRvExpectedCoords st.k st.rate inp.rv) with
+                | true => intro _; rfl
+                | false =>
+                    simp only [Bool.false_eq_true, ↓reduceIte]
+                    cases (!(decide (((if st.k == 128 then 8 else 4) * (5 - st.rate)) ≤ st.looksBudget) &&
+                             inp.looks == st.looksBudget)) with
+                    | true => intro _; rfl
+                    | false =>
+                        simp only [Bool.false_eq_true, ↓reduceIte]
+                        cases (!inp.obs.all (fun (_, x) => decide (-32767 ≤ x ∧ x ≤ 32767))) with
+                        | true => intro _; rfl
+                        | false =>
+                            simp only [Bool.false_eq_true, ↓reduceIte]
+                            cases (!inp.obs.all (fun (idx, _) =>
+                                     decide (st.visits idx + 1 ≤ (if idx.val < st.k then 8 else 4)))) with
+                            | true => intro _; rfl
+                            | false =>
+                                simp only [Bool.false_eq_true, ↓reduceIte]
+                                intro hNeOk
+                                exact False.elim (hNeOk rfl)
+  have hHdrTrue :
+      inp.session = st.session → inp.sequence = st.sequence →
+      inp.k = st.k → inp.rate = st.rate →
+      motherLen = 4 * st.k → varaValidK st.k = true → st.rate ≤ 4 →
+      (!(inp.session == st.session &&
+         inp.sequence == st.sequence &&
+         inp.k == st.k &&
+         inp.rate == st.rate &&
+         decide (motherLen = 4 * st.k) &&
+         varaValidK st.k &&
+         decide (st.rate ≤ 4))) = false := by
+    intro h1 h2 h3 h4 h5 h6 h7
+    simp [h1, h2, h3, h4, h5, h6, h7]
+  refine ⟨hNoChange, ?_, ?_, ?_, ?_, ?_, ?_⟩
+  · intro hkNe
     unfold harqCombineStep
-    by_cases hOuter :
-        !(inp.kind == 0 &&
-          inp.session == st.session &&
-          inp.sequence == st.sequence &&
-          inp.k == st.k &&
-          inp.rate == st.rate &&
-          decide (st.rate ≤ 4) &&
-          decide (((if st.k == 128 then 8 else 4) * (5 - st.rate)) ≤ inp.looks) &&
-          inp.looks == st.looksBudget &&
-          decide ((inp.obs.map Prod.fst).Nodup) &&
-          inp.obs.all (fun (idx, x) =>
-            decide (-32767 ≤ x ∧ x ≤ 32767) &&
-            decide (st.visits idx + 1 ≤ (if idx.val < st.k then 8 else 4))))
-    · simp only [hOuter, ↓reduceIte]
-    · simp only [Bool.not_eq_true'] at hOuter
-      have hG :
-          (inp.kind == 0 &&
-           inp.session == st.session &&
+    rw [bne_iff_ne.mpr hkNe]
+    rfl
+  · intro hk0 hBad
+    unfold harqCombineStep
+    have hkF : (inp.kind != 0) = false := bne_eq_false_iff_eq.mpr hk0
+    rw [hkF]
+    have hBadT :
+        (!(inp.session == st.session &&
            inp.sequence == st.sequence &&
            inp.k == st.k &&
            inp.rate == st.rate &&
-           decide (st.rate ≤ 4) &&
-           decide (((if st.k == 128 then 8 else 4) * (5 - st.rate)) ≤ inp.looks) &&
-           inp.looks == st.looksBudget &&
-           decide ((inp.obs.map Prod.fst).Nodup) &&
-           inp.obs.all (fun (idx, x) =>
-             decide (-32767 ≤ x ∧ x ≤ 32767) &&
-             decide (st.visits idx + 1 ≤ (if idx.val < st.k then 8 else 4)))) = true := by
-        cases h : (inp.kind == 0 &&
-          inp.session == st.session &&
-          inp.sequence == st.sequence &&
-          inp.k == st.k &&
-          inp.rate == st.rate &&
-          decide (st.rate ≤ 4) &&
-          decide (((if st.k == 128 then 8 else 4) * (5 - st.rate)) ≤ inp.looks) &&
-          inp.looks == st.looksBudget &&
-          decide ((inp.obs.map Prod.fst).Nodup) &&
-          inp.obs.all (fun (idx, x) =>
-            decide (-32767 ≤ x ∧ x ≤ 32767) &&
-            decide (st.visits idx + 1 ≤ (if idx.val < st.k then 8 else 4))))
-        · rw [h] at hOuter; nomatch hOuter
+           decide (motherLen = 4 * st.k) &&
+           varaValidK st.k &&
+           decide (st.rate ≤ 4))) = true := by
+      rcases hBad with h | h | h | h | h | h | h
+      · simp [beq_false_of_ne h]
+      · simp [beq_false_of_ne h]
+      · simp [beq_false_of_ne h]
+      · simp [beq_false_of_ne h]
+      · simp [decide_eq_false h]
+      · simp [h]
+      · simp [decide_eq_false h]
+    simp only [Bool.false_eq_true, ↓reduceIte, hBadT]
+  · intro hk0 h1 h2 h3 h4 h5 h6 h7 hRvBad
+    unfold harqCombineStep
+    rw [bne_eq_false_iff_eq.mpr hk0, hHdrTrue h1 h2 h3 h4 h5 h6 h7]
+    simp only [Bool.false_eq_true, ↓reduceIte]
+    have hNext : harqNextRoundStatus st.rate st.lastRound st.seenMask inp.rv inp.rep = HarqStatus.errInvalidArg := by
+      unfold harqNextRoundStatus
+      have hDecF : (decide (inp.rv ≤ 4 - st.rate) && decide (inp.rep ≤ 3)) = false := by
+        cases hc1 : decide (inp.rv ≤ 4 - st.rate) <;> cases hc2 : decide (inp.rep ≤ 3)
         · rfl
-      simp only [hG, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
-      simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at hG
-      rcases hG with ⟨⟨⟨⟨⟨⟨⟨⟨⟨hk0, hSess⟩, hSeq⟩, hkEq⟩, hRateEq⟩, hR4⟩, hLooksGe⟩, hLooksEq⟩, hNd⟩, _⟩
-      have hRvBad : ¬(inp.rv ≤ 4 - st.rate ∧ inp.rep ≤ 3) := by
-        rcases hBad with h | h | h | h | h | h | h | h | h | h
-        · exact False.elim (h hk0)
-        · exact False.elim (h hSess)
-        · exact False.elim (h hSeq)
-        · exact False.elim (h hkEq)
-        · exact False.elim (h hRateEq)
-        · exact False.elim (h hR4)
-        · exact False.elim (h (by simpa [beq_iff_eq] using hLooksGe))
-        · exact False.elim (h hLooksEq)
-        · exact False.elim (h hNd)
-        · exact h
-      have hNext : harqNextRoundStatus st.rate st.lastRound inp.rv inp.rep = HarqStatus.errInvalidArg := by
+        · rfl
+        · rfl
+        · exact False.elim (hRvBad ⟨of_decide_eq_true hc1, of_decide_eq_true hc2⟩)
+      simp [hDecF]
+    rw [hNext]
+  · intro lastRv lastRep hk0 h1 h2 h3 h4 h5 h6 h7 hRvLe hRepLe hLast
+    constructor
+    · intro hSeenNz
+      unfold harqCombineStep
+      rw [bne_eq_false_iff_eq.mpr hk0, hHdrTrue h1 h2 h3 h4 h5 h6 h7]
+      simp only [Bool.false_eq_true, ↓reduceIte]
+      have hNext : harqNextRoundStatus st.rate st.lastRound st.seenMask inp.rv inp.rep = HarqStatus.errDuplicate := by
         unfold harqNextRoundStatus
-        have hDecF : (decide (inp.rv ≤ 4 - st.rate) && decide (inp.rep ≤ 3)) = false := by
-          cases h1 : decide (inp.rv ≤ 4 - st.rate) <;> cases h2 : decide (inp.rep ≤ 3)
-          · rfl
-          · rfl
-          · rfl
-          · exfalso; exact hRvBad ⟨of_decide_eq_true h1, of_decide_eq_true h2⟩
-        simp [hDecF]
+        simp [hRvLe, hRepLe, hLast, bne_iff_ne.mpr hSeenNz]
       rw [hNext]
-  · intro lastRv lastRep hLast hReplay
-    have hNextNe : harqNextRoundStatus st.rate st.lastRound inp.rv inp.rep ≠ HarqStatus.ok := by
+    · intro hSeenZero hNotAdj
+      unfold harqCombineStep
+      rw [bne_eq_false_iff_eq.mpr hk0, hHdrTrue h1 h2 h3 h4 h5 h6 h7]
+      simp only [Bool.false_eq_true, ↓reduceIte]
+      have hNext : harqNextRoundStatus st.rate st.lastRound st.seenMask inp.rv inp.rep = HarqStatus.errBadState := by
+        unfold harqNextRoundStatus
+        have hSeenF : ((st.seenMask &&& (1 <<< (inp.rv * 4 + inp.rep))) != 0) = false :=
+          bne_eq_false_iff_eq.mpr hSeenZero
+        have hAdjF : ((inp.rv == lastRv && inp.rep == lastRep + 1) || (inp.rv == lastRv + 1 && inp.rep == 0)) = false := by
+          cases ha : (inp.rv == lastRv && inp.rep == lastRep + 1) <;>
+          cases hb : (inp.rv == lastRv + 1 && inp.rep == 0)
+          · rfl
+          · exfalso; rw [Bool.and_eq_true, beq_iff_eq, beq_iff_eq] at hb; exact hNotAdj (Or.inr hb)
+          · exfalso; rw [Bool.and_eq_true, beq_iff_eq, beq_iff_eq] at ha; exact hNotAdj (Or.inl ha)
+          · exfalso; rw [Bool.and_eq_true, beq_iff_eq, beq_iff_eq] at ha; exact hNotAdj (Or.inl ha)
+        simp [hRvLe, hRepLe, hLast, hSeenF, hAdjF]
+      rw [hNext]
+  · intro hk0 h1 h2 h3 h4 h5 h6 h7 hRvLe hRepLe hNone hNot00
+    unfold harqCombineStep
+    rw [bne_eq_false_iff_eq.mpr hk0, hHdrTrue h1 h2 h3 h4 h5 h6 h7]
+    simp only [Bool.false_eq_true, ↓reduceIte]
+    have hNext : harqNextRoundStatus st.rate st.lastRound st.seenMask inp.rv inp.rep = HarqStatus.errBadState := by
       unfold harqNextRoundStatus
-      rw [hLast]
-      split
-      · intro h; nomatch h
-      · have hRepTrue : (decide (inp.rv < lastRv) || (inp.rv == lastRv && decide (inp.rep ≤ lastRep))) = true := by
-          rcases hReplay with hLt | ⟨hEq, hLe⟩
-          · simp [hLt]
-          · simp [hEq, hLe]
-        simp only [hRepTrue, ↓reduceIte]
-        intro h; nomatch h
-    have hNe := hStepNeOkOfNext hNextNe
-    exact ⟨hNe, hNoChange hNe⟩
-  · rintro ⟨hNone, hNot00⟩
-    have hNextNe : harqNextRoundStatus st.rate st.lastRound inp.rv inp.rep ≠ HarqStatus.ok := by
-      unfold harqNextRoundStatus
-      rw [hNone]
-      split
-      · intro h; nomatch h
-      · have h00F : (inp.rv == 0 && inp.rep == 0) = false := by
-          rcases hNot00 with h1 | h2
-          · simp [beq_false_of_ne h1]
-          · simp [beq_false_of_ne h2]
-        simp only [h00F, Bool.false_eq_true, ↓reduceIte]
-        intro h; nomatch h
-    have hNe := hStepNeOkOfNext hNextNe
-    exact ⟨hNe, hNoChange hNe⟩
-  · intro lastRv lastRep hLast hNotReplay hNotAdj
-    have hNextNe : harqNextRoundStatus st.rate st.lastRound inp.rv inp.rep ≠ HarqStatus.ok := by
-      unfold harqNextRoundStatus
-      rw [hLast]
-      split
-      · intro h; nomatch h
-      · have hRepF : (decide (inp.rv < lastRv) || (inp.rv == lastRv && decide (inp.rep ≤ lastRep))) = false := by
-          cases h1 : decide (inp.rv < lastRv)
-          · simp only [Bool.false_or]
-            by_cases hEq : inp.rv = lastRv
-            · have hLeF : decide (inp.rep ≤ lastRep) = false :=
-                decide_eq_false (fun hLe => hNotReplay (Or.inr ⟨hEq, hLe⟩))
-              simp [hEq, hLeF]
-            · simp [beq_false_of_ne hEq]
-          · exfalso; exact hNotReplay (Or.inl (of_decide_eq_true h1))
-        have hAdjF : ((inp.rv == lastRv && inp.rep == lastRep + 1) ||
-                      (inp.rv == lastRv + 1 && inp.rep == 0)) = false := by
-          cases hA : (inp.rv == lastRv && inp.rep == lastRep + 1)
-          · cases hB : (inp.rv == lastRv + 1 && inp.rep == 0)
-            · rfl
-            · rw [Bool.and_eq_true, beq_iff_eq, beq_iff_eq] at hB
-              exact False.elim (hNotAdj (Or.inr hB))
-          · rw [Bool.and_eq_true, beq_iff_eq, beq_iff_eq] at hA
-            exact False.elim (hNotAdj (Or.inl hA))
-        simp only [hRepF, hAdjF, Bool.false_eq_true, ↓reduceIte]
-        intro h; nomatch h
-    have hNe := hStepNeOkOfNext hNextNe
-    exact ⟨hNe, hNoChange hNe⟩
+      have h00F : (inp.rv == 0 && inp.rep == 0) = false := by
+        rcases hNot00 with hne | hne
+        · simp [beq_false_of_ne hne]
+        · simp [beq_false_of_ne hne]
+      simp [hRvLe, hRepLe, hNone, h00F]
+    rw [hNext]
+  · intro hk0 h1 h2 h3 h4 h5 h6 h7 hNextOk
+    refine ⟨?_, ?_, ?_⟩
+    · intro hCoordsNe
+      unfold harqCombineStep
+      rw [bne_eq_false_iff_eq.mpr hk0, hHdrTrue h1 h2 h3 h4 h5 h6 h7]
+      simp only [Bool.false_eq_true, ↓reduceIte, hNextOk, bne_iff_ne.mpr hCoordsNe]
+    · intro hCoordsEq hCalBad
+      unfold harqCombineStep
+      rw [bne_eq_false_iff_eq.mpr hk0, hHdrTrue h1 h2 h3 h4 h5 h6 h7]
+      simp only [Bool.false_eq_true, ↓reduceIte, hNextOk, bne_eq_false_iff_eq.mpr hCoordsEq]
+      have hCalT :
+          (!(decide (((if st.k == 128 then 8 else 4) * (5 - st.rate)) ≤ st.looksBudget) &&
+             inp.looks == st.looksBudget)) = true := by
+        rcases hCalBad with hL | hNe
+        · rw [decide_eq_false hL]; rfl
+        · rw [beq_false_of_ne hNe, Bool.and_false]; rfl
+      rw [hCalT]; simp only [↓reduceIte]
+    · intro hCoordsEq hLooksGe hLooksEq hLlrOk hVisOverflow
+      unfold harqCombineStep
+      rw [bne_eq_false_iff_eq.mpr hk0, hHdrTrue h1 h2 h3 h4 h5 h6 h7]
+      simp only [Bool.false_eq_true, ↓reduceIte, hNextOk, bne_eq_false_iff_eq.mpr hCoordsEq]
+      have hCalF :
+          (!(decide (((if st.k == 128 then 8 else 4) * (5 - st.rate)) ≤ st.looksBudget) &&
+             inp.looks == st.looksBudget)) = false := by
+        rw [decide_eq_true hLooksGe, beq_iff_eq.mpr hLooksEq]; rfl
+      have hLlrF : (!inp.obs.all (fun (_, x) => decide (-32767 ≤ x ∧ x ≤ 32767))) = false := by
+        have hAllT : inp.obs.all (fun (_, x) => decide (-32767 ≤ x ∧ x ≤ 32767)) = true := by
+          rw [List.all_eq_true]
+          intro p hp
+          exact decide_eq_true (hLlrOk p hp)
+        rw [hAllT]; rfl
+      have hVisT :
+          (!inp.obs.all (fun (idx, _) =>
+             decide (st.visits idx + 1 ≤ (if idx.val < st.k then 8 else 4)))) = true := by
+        rcases hVisOverflow with ⟨p, hp, hNotCap⟩
+        cases hAllV : inp.obs.all (fun (idx, _) =>
+            decide (st.visits idx + 1 ≤ (if idx.val < st.k then 8 else 4))) with
+        | false => rfl
+        | true =>
+            rw [List.all_eq_true] at hAllV
+            exact False.elim (hNotCap (of_decide_eq_true (hAllV p hp)))
+      rw [hCalF, hLlrF, hVisT]; simp only [Bool.false_eq_true, ↓reduceIte]
 
 end BobcatBounds

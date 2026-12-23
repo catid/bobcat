@@ -23,7 +23,7 @@ Every non-kernel core translation unit compiles with baseline general-purpose-re
 | `7` (`NEON`) | `neon_{v80,pmull,dotprod,sha3}` | `-march=armv8-a+simd+nocrypto` baseline + runtime `HWCAP` `+crypto`/`+dotprod`/`+sha3` subtiers | 128-bit `VMULL.P8` + `VTBL`, `UDOT`/`SDOT`, `EOR3` |
 | `8` (`WASM_SIMD128`) | `wasm_simd128` | `-msimd128 -mno-relaxed-simd` (baseline core `-mno-simd128`, `0` float opcodes) | 128-bit `i8x16.swizzle` split-nibble GF/Artin–Schreier LUTs & `i16x8` ACS/BP |
 
-Notice `-mno-avx512dq` is explicitly enforced on both AVX-512 tiers. Every library build compiles **`98` objects on x86-64** (`53` baseline/scalar TUs + `45` x86 SIMD leaf TUs across `9` subsystems $`\times`$ `5` x86 SIMD tiers) and **`74` objects on ARM64** (`53` baseline/scalar TUs + `21` runtime-isolated `ARMv8.0-A NEON` / `PMULL` / `DotProd` / `SHA3` leaf TUs), plus **`62` objects on `wasm32` `SIMD128`** (`53` `-mno-simd128` core TUs + `9` `-msimd128` leaf TUs), all obeying `.su <= 12,288 B` per-function stack usage with `0` hot-loop `%zmm` or ARM64 `Q`-register spills.
+Notice `-mno-avx512dq` is explicitly enforced on both AVX-512 tiers. Every library build compiles **`98` objects on x86-64** (`53` baseline/scalar TUs + `45` x86 SIMD leaf TUs across `9` subsystems $`\times`$ `5` x86 SIMD tiers) and **`80` objects on ARM64** (`53` baseline/scalar TUs + `27` runtime-isolated `ARMv8.0-A NEON` / `PMULL` / `DotProd` / `SHA3` leaf TUs), plus **`62` objects on `wasm32` `SIMD128`** (`53` `-mno-simd128` core TUs + `9` `-msimd128` leaf TUs), all obeying `.su <= 12,288 B` per-function stack usage with `0` hot-loop `%zmm` or ARM64 `Q`-register spills.
 
 ### 1.2 Precompiled `bobcat_plan_t` & Workspace-Prefix Diagnostics
 

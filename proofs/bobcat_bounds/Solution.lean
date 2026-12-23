@@ -1,6 +1,6 @@
 /-
   Solution.lean
-  Binds all 66 machine-checked `BobcatBounds` public theorem constants (`01..66`) directly to the
+  Binds all 71 machine-checked `BobcatBounds` public theorem constants (`01..71`) directly to the
   definition-only `Challenge` propositions, enforcing kernel definitional equality (`isDefEq`)
   on every theorem statement (Section 6.1).
 -/
@@ -228,4 +228,22 @@ theorem sol_65_osd_byte_dp_tail_conservative : Challenge.stmt_65_osd_byte_dp_tai
 theorem sol_66_wava_second_path_gap_ml : Challenge.stmt_66_wava_second_path_gap_ml := by
   exact @BobcatBounds.wava_second_path_gap_ml
 
+/-! ### 11. `BOBCAT_2.0` `BobcatBounds/TPC.lean` (IDs `67..71`) -/
+
+theorem sol_67_ebch_t2_quadratic_locator_iff : Challenge.stmt_67_ebch_t2_quadratic_locator_iff := by
+  exact @BobcatBounds.ebch_t2_quadratic_locator_iff
+
+theorem sol_68_tpc_product_distance_36 : Challenge.stmt_68_tpc_product_distance_36 := by
+  exact @BobcatBounds.tpc_product_distance_36
+
+theorem sol_69_tpc_gray_syndrome_extrinsic_sound : Challenge.stmt_69_tpc_gray_syndrome_extrinsic_sound := by
+  exact @BobcatBounds.tpc_gray_syndrome_extrinsic_sound
+
+theorem sol_70_tpc_dual_tail_vtc_sound : Challenge.stmt_70_tpc_dual_tail_vtc_sound := by
+  exact @BobcatBounds.tpc_dual_tail_vtc_sound
+
+theorem sol_71_qr_model2_deinterleave_bijection_atomic : Challenge.stmt_71_qr_model2_deinterleave_bijection_atomic := by
+  exact @BobcatBounds.qr_model2_deinterleave_bijection_atomic
+
 end Solution
+

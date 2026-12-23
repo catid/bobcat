@@ -4256,6 +4256,13 @@ private theorem osd_logaddHi_isSome_right (a : Option Int) (y : Int) :
 
 /-! ### Theorem 65 (`osd_byte_dp_tail_conservative`) -/
 
+/-- Theorem 65 (`osd_byte_dp_tail_conservative`):
+    RS physical wire-byte grouping (`byte_idx = col >> 3`, pure-pivot wire bytes `= +∞`) dominates
+    bit-distance parameters, excludes impossible unvisited shells `(d_byte - h_byte) - w > n_avail`,
+    and feeds a subtraction-free `(cap + 1)`-state (`cap = max(d_rem, q + 1)`, i.e.
+    `max(d_rem, q + 1) + 1` states `0..cap`, whereas the stock bit-level tail DP uses `q + 2` states)
+    `Q16RatScale` `logaddHiWith` dynamic program (`osdLogDpRunHiWith`, `osdByteTailFoldHiWith`) whose
+    `min(upper_q16, stock_hi_q16)` clamp conservatively encloses omitted likelihood mass. -/
 theorem osd_byte_dp_tail_conservative :
     (∃ (s : Q16RatScale) (q2 : Int),
       ValidQ16RatLogAddScale s ∧
