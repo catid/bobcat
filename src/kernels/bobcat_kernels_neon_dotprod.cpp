@@ -55,6 +55,7 @@ static void score_terms_impl(
     int64_t hi = 0;
     size_t i = 0u;
 
+    const bool need_common = (skip_idx != ~size_t{0});
     for (; i + 16u <= count; i += 16u) {
         const int16x8_t ell0 = vld1q_s16(llrs_q8 + i);
         const int16x8_t ell1 = vld1q_s16(llrs_q8 + i + 8u);
@@ -81,6 +82,7 @@ static void score_terms_impl(
         dis_lo32 = vdotq_u32(dis_lo32, vuzp1q_u8(d0_u8, d1_u8), ones_u8);
         dis_hi32 = vdotq_u32(dis_hi32, vuzp2q_u8(d0_u8, d1_u8), ones_u8);
 
+        if (need_common) {
         const uint64x2_t m64_0 = vreinterpretq_u64_u16(mag0);
         const uint64x2_t m64_1 = vreinterpretq_u64_u16(mag1);
         uint64_t w0 = vgetq_lane_u64(m64_0, 0);
@@ -109,12 +111,13 @@ static void score_terms_impl(
                 hi += (int64_t{65536} - ((a3 <= 8192u) ? static_cast<int64_t>(logadd_floor_q16[a3]) : int64_t{0}));
             }
         }
+        }
     }
 
     int64_t dis = static_cast<int64_t>(vaddlvq_u32(dis_lo32)) +
                   (static_cast<int64_t>(vaddlvq_u32(dis_hi32)) << 8u);
     bobcat::verify_kern::scalar_score_obs_range(
-        llrs_q8, template_bits_msb, i, count, logadd_floor_q16, logadd_ceil_q16, &lo, &hi, &dis);
+        llrs_q8, template_bits_msb, i, count, logadd_floor_q16, logadd_ceil_q16, &lo, &hi, &dis, need_common);
     *out_lo_q16 = lo;
     *out_hi_q16 = hi;
     *out_aux_q8 = dis;

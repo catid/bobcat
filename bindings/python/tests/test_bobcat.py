@@ -1,6 +1,6 @@
 # Copyright (c) 2026 Christopher A. Taylor.  All rights reserved.
 # SPDX-License-Identifier: BSD-3-Clause
-"""Comprehensive test suite for catid/bobcat (BOBCAT_1.0) Python bindings."""
+"""Comprehensive test suite for catid/bobcat (BOBCAT_2.0) Python bindings."""
 
 from __future__ import annotations
 
@@ -103,7 +103,7 @@ def _bits_to_llrs(packed: bytes, n_bits: int, mag: int = 1536, width: int = 16) 
 
 
 def test_abi_and_60_symbol_header_parity() -> None:
-    assert bobcat.abi_version() == bobcat.BOBCAT_ABI_VERSION == 0x00010000
+    assert bobcat.abi_version() == bobcat.BOBCAT_ABI_VERSION == 0x00020000
     assert bobcat.workspace_alignment() == 64
     assert bobcat.version_string().startswith("1.0.")
     det = bobcat.detected_isa()

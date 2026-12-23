@@ -23,7 +23,7 @@ elif command -v ninja >/dev/null 2>&1; then
   GEN_ARGS=(-G Ninja)
 fi
 
-cmake -S "$REPO_ROOT" -B "$BUILD_DIR" "${GEN_ARGS[@]}" \
+cmake -S "$REPO_ROOT" -B "$BUILD_DIR" ${GEN_ARGS[@]+"${GEN_ARGS[@]}"} \
   -DCMAKE_BUILD_TYPE=Release \
   -DBOBCAT_BUILD_SHARED=OFF \
   -DBOBCAT_BUILD_TESTS=OFF \

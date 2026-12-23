@@ -1,17 +1,17 @@
-//! Low-level C99 FFI bindings to all 60 `BOBCAT_1.0` exports in `include/bobcat/bobcat.h`.
+//! Low-level C99 FFI bindings to all 60 `BOBCAT_2.0` exports in `include/bobcat/bobcat.h`.
 #![allow(non_camel_case_types)]
 
 use core::ffi::{c_char, c_void};
 use core::mem::{align_of, offset_of, size_of};
 
-pub const BOBCAT_VERSION_MAJOR: u32 = 1;
+pub const BOBCAT_VERSION_MAJOR: u32 = 2;
 pub const BOBCAT_VERSION_MINOR: u32 = 0;
 pub const BOBCAT_VERSION_PATCH: u32 = 0;
-pub const BOBCAT_ABI_VERSION: u32 = 0x0001_0000;
+pub const BOBCAT_ABI_VERSION: u32 = 0x0002_0000;
 pub const BOBCAT_WORKSPACE_ALIGN: usize = 64;
 pub const BOBCAT_MAX_WORDS: u32 = 4096;
 pub const BOBCAT_MAX_CANDIDATES: u32 = 64;
-pub const BOBCAT_MAX_OBSERVATIONS: u32 = 32768;
+pub const BOBCAT_MAX_OBSERVATIONS: u32 = 65536;
 pub const BOBCAT_LOG_ZERO: i64 = i64::MIN;
 pub const BOBCAT_NO_INDEX: u32 = u32::MAX;
 pub const BOBCAT_EXPERIMENTAL_ADSB: u32 = 0x0000_0001;
@@ -38,7 +38,7 @@ pub const BOBCAT_ERR_CALIBRATION: bobcat_status_t = -15;
 pub const BOBCAT_ERR_INTERNAL: bobcat_status_t = -16;
 pub const BOBCAT_ERR_ABI_MISMATCH: bobcat_status_t = -17;
 
-// bobcat_isa_t (4-byte C enum: 7 concrete ISA tiers + Auto runtime dispatch)
+// bobcat_isa_t (4-byte C enum: 8 concrete ISA tiers + Auto runtime dispatch)
 pub type bobcat_isa_t = u32;
 pub const BOBCAT_ISA_AUTO: bobcat_isa_t = 0;
 pub const BOBCAT_ISA_SCALAR: bobcat_isa_t = 1;
@@ -48,6 +48,7 @@ pub const BOBCAT_ISA_AVX2_GFNI: bobcat_isa_t = 4;
 pub const BOBCAT_ISA_AVX512: bobcat_isa_t = 5;
 pub const BOBCAT_ISA_AVX512_GFNI: bobcat_isa_t = 6;
 pub const BOBCAT_ISA_NEON: bobcat_isa_t = 7;
+pub const BOBCAT_ISA_WASM_SIMD128: bobcat_isa_t = 8;
 
 // bobcat_codec_t (4-byte C enum)
 pub type bobcat_codec_t = u32;

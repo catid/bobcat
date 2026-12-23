@@ -116,11 +116,18 @@ static uint32_t compute_arm64_feature_bitmask() noexcept {
     if (has_sha3)    { feats |= kArm64FeatSha3; }
     if (has_i8mm)    { feats |= kArm64FeatI8mm; }
 #elif defined(_WIN32)
-    if (IsProcessorFeaturePresent(24u) != 0) { feats |= kArm64FeatAsimd; }
+    // Official Windows SDK winnt.h PF_ARM_* constants:
+    //   29 = PF_ARM_V8_INSTRUCTIONS_AVAILABLE (architectural AdvSIMD on _M_ARM64)
+    //   30 = PF_ARM_V8_CRYPTO_INSTRUCTIONS_AVAILABLE
+    //   43 = PF_ARM_V82_DP_INSTRUCTIONS_AVAILABLE
+    //   47 = PF_ARM_SVE2_INSTRUCTIONS_AVAILABLE
+    //   64 = PF_ARM_SHA3_INSTRUCTIONS_AVAILABLE
+    feats |= kArm64FeatAsimd;
+    if (IsProcessorFeaturePresent(29u) != 0) { feats |= kArm64FeatAsimd; }
     if (IsProcessorFeaturePresent(30u) != 0) { feats |= (kArm64FeatPmull | kArm64FeatAes | kArm64FeatSha256); }
     if (IsProcessorFeaturePresent(43u) != 0) { feats |= kArm64FeatDotprod; }
     if (IsProcessorFeaturePresent(64u) != 0) { feats |= kArm64FeatSha3; }
-    if (IsProcessorFeaturePresent(46u) != 0) { feats |= kArm64FeatSve2; }
+    if (IsProcessorFeaturePresent(47u) != 0) { feats |= kArm64FeatSve2; }
 #elif defined(__linux__) && defined(__STDC_HOSTED__) && (__STDC_HOSTED__ == 1)
     // Frozen Linux & Android Bionic AArch64 UAPI auxvec & hwcap bit positions (zero /proc/cpuinfo reads).
     static constexpr unsigned long kAtHwcap      = 16UL;

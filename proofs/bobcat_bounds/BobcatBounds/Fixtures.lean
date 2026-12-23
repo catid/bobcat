@@ -268,7 +268,7 @@ def packQuotComplement (q3 : BitVec 3) (comp : Bool) : BitVec 4 :=
 
 /-! ### 3. `bobcat_verify` Normative Limits (`bobcat.h` & Section 3.1) -/
 
-def kBobcatMaxObservations : Nat := 32768
+def kBobcatMaxObservations : Nat := 65536
 def kBobcatMaxLlrScaleQ16  : Nat := 262144
 def kBobcatMaxQ8Mag        : Nat := 32767
 def kBobcatMaxHarqVisits   : Nat := 8

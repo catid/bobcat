@@ -989,7 +989,7 @@ static inline void sort_u64_asc(uint64_t *arr, uint32_t cnt) noexcept {
  * id16 — factoring out all 7 DUID cosets into one shared 8 KiB nac_soa8k[4096] permutation.
  *
  * TAIL_ANALYTIC 0-ULP Determinism:
- * Bobcat's upward-rounded logadd_hi_q16 uses (diff + 255) >> 8, which has a 126-ULP step at
+ * Bobcat's upward-rounded logadd_hi_q16 uses gap >> 8, which has a 126-ULP step at
  * diff = 256 (making multi-term LSE folding non-associative at the Q16 ULP level). Therefore:
  *   - BOBCAT_TAIL_CELL (!analytic) prunes directly on the 64th largest 256-coset column maximum
  *     tau = sorted_asc(bmax_256)[192], guaranteeing >= 64 hypotheses satisfy s >= tau.

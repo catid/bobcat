@@ -58,7 +58,8 @@ static void normalize_llr_impl(
             const int16_t *in = static_cast<const int16_t *>(src);
             const int16x8_t limit = vdupq_n_s16(-32767);
             int16x8_t lowest = zero_s16;
-            for (; i + 8u <= count; i += 8u) {
+            const bool need_common = (skip_idx != ~size_t{0});
+    for (; i + 8u <= count; i += 8u) {
                 const int16x8_t x = vld1q_s16(in + i);
                 lowest = vminq_s16(lowest, x);
                 vst1q_s16(out + i, vmaxq_s16(x, limit));
@@ -201,6 +202,7 @@ static void score_terms_impl(
         const uint16x8_t dis16 = vandq_u16(mag16, disagree_mask);
         dis_acc64 = vpadalq_u32(dis_acc64, vpaddlq_u16(dis16));
 
+        if (need_common) {
         const uint64x2_t mag_u64 = vreinterpretq_u64_u16(mag16);
         uint64_t w0 = vgetq_lane_u64(mag_u64, 0);
         uint64_t w1 = vgetq_lane_u64(mag_u64, 1);
@@ -222,11 +224,12 @@ static void score_terms_impl(
                 hi += (int64_t{65536} - ff1);
             }
         }
+        }
     }
 
     int64_t dis = static_cast<int64_t>(vgetq_lane_u64(dis_acc64, 0) + vgetq_lane_u64(dis_acc64, 1));
     bobcat::verify_kern::scalar_score_obs_range(
-        llrs_q8, template_bits_msb, i, count, logadd_floor_q16, logadd_ceil_q16, &lo, &hi, &dis);
+        llrs_q8, template_bits_msb, i, count, logadd_floor_q16, logadd_ceil_q16, &lo, &hi, &dis, need_common);
     *out_lo_q16 = lo;
     *out_hi_q16 = hi;
     *out_aux_q8 = dis;

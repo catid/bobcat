@@ -103,7 +103,7 @@ void sha256_tagged_words4(
 namespace {
 
 
-// Pure-integer upward-rounded Q64 enclosure of 2^(frac_q16 / 65536) for frac_q16 in 0..65535.
+// Pure-integer upward-rounded Q60 enclosure of 2^(frac_q16 / 65536) for frac_q16 in 0..65535.
 static uint64_t exp2_frac_ceil_q60(uint32_t frac_q16) noexcept {
     static constexpr uint64_t kOneQ60 = (uint64_t{1} << 60u);
     if (frac_q16 == 0u) {

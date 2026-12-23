@@ -1,5 +1,5 @@
 /*
- * Bobcat (BOBCAT_1.0) — Short-frame soft-decision FEC
+ * Bobcat (BOBCAT_2.0) — Short-frame soft-decision FEC
  * Copyright (c) 2026 Christopher A. Taylor.  All rights reserved.
  * SPDX-License-Identifier: BSD-3-Clause
  */
@@ -30,7 +30,7 @@ extern "C" {
 #endif
 
 /* --------------------------------------------------------------------------
- * BOBCAT_1.0 clean-slate caller contract
+ * BOBCAT_2.0 clean-slate caller contract
  * --------------------------------------------------------------------------
  * All pointers are borrowed. A context and a compiled plan are immutable after
  * successful init and safe to share concurrently across threads. Zero-init (`= {0}`)
@@ -46,11 +46,11 @@ extern "C" {
  * -LLR favors bit 1). Width 8 is symmetric Q3 (`[-127, +127]`, `-128` clamped
  * to `-127`); width 16 is symmetric Q8 (`[-32767, +32767]`, `-32768` clamped
  * to `-32767`). Single-word `rx.data` and all `rx.reference` spans accept up to
- * `BOBCAT_MAX_OBSERVATIONS` (`32,768`) samples; `bobcat_short_decode_batch`
+ * `BOBCAT_MAX_OBSERVATIONS` (`65,536`) samples; `bobcat_short_decode_batch`
  * accepts aggregate `rx.data` of `looks * obs_bits` samples for `looks *
  * pol_mult <= 1,048,576` (`pol_mult = 2` with `BOBCAT_SHORT_FLAG_POLARITY_INVARIANT`,
  * capping `looks <= 524,288`; `effective_looks = max(rx.policy->looks, looks *
- * pol_mult)`, `rx.reference.count <= 32,768`). `bobcat_llr_i16` accepts
+ * pol_mult)`, `rx.reference.count <= 65,536`). `bobcat_llr_i16` accepts
  * arbitrary byte alignment safely.
  *
  * Writable ranges do not overlap any other argument. On any decoder error or
@@ -64,14 +64,14 @@ extern "C" {
  * acting on `out->winner`.
  * -------------------------------------------------------------------------- */
 
-#define BOBCAT_VERSION_MAJOR            1u
+#define BOBCAT_VERSION_MAJOR            2u
 #define BOBCAT_VERSION_MINOR            0u
 #define BOBCAT_VERSION_PATCH            0u
-#define BOBCAT_ABI_VERSION              0x00010000u
+#define BOBCAT_ABI_VERSION              0x00020000u
 #define BOBCAT_WORKSPACE_ALIGN          64u
 #define BOBCAT_MAX_WORDS                4096u
 #define BOBCAT_MAX_CANDIDATES           64u
-#define BOBCAT_MAX_OBSERVATIONS         32768u
+#define BOBCAT_MAX_OBSERVATIONS         65536u
 #define BOBCAT_LOG_ZERO                 INT64_MIN
 #define BOBCAT_NO_INDEX                 UINT32_MAX
 #define BOBCAT_EXPERIMENTAL_ADSB        0x00000001u
@@ -99,7 +99,7 @@ typedef enum bobcat_status_t {
     BOBCAT_STATUS_PADDING                    = 0x7FFFFFFF
 } bobcat_status_t;
 
-/* 7 concrete ISA tiers + Auto runtime dispatch */
+/* 8 concrete ISA tiers + Auto runtime dispatch */
 typedef enum bobcat_isa_t {
     BOBCAT_ISA_AUTO        = 0,
     BOBCAT_ISA_SCALAR      = 1,

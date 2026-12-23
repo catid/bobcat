@@ -1081,9 +1081,10 @@ int main(void) {
             cmd.arg("-Wl,--no-undefined");
         }
         if force_static {
-            if target_os == "macos" {
+            let is_apple = matches!(target_os.as_str(), "macos" | "ios" | "tvos" | "watchos" | "visionos");
+            if is_apple || matches!(target_os.as_str(), "android" | "freebsd") {
                 cmd.arg("-lc++");
-            } else if target_os != "windows" {
+            } else if !matches!(target_os.as_str(), "windows" | "wasm32" | "wasm64" | "unknown") {
                 cmd.arg("-lstdc++").arg("-lm");
             }
         }
@@ -1147,9 +1148,10 @@ fn main() {
         println!("cargo:rustc-link-search=native={lib_dir}");
         if force_static {
             println!("cargo:rustc-link-lib=static=bobcat_static");
-            if target_os == "macos" {
+            let is_apple = matches!(target_os.as_str(), "macos" | "ios" | "tvos" | "watchos" | "visionos");
+            if is_apple || matches!(target_os.as_str(), "android" | "freebsd") {
                 println!("cargo:rustc-link-lib=c++");
-            } else if target_os != "windows" {
+            } else if !matches!(target_os.as_str(), "windows" | "wasm32" | "wasm64" | "unknown") {
                 println!("cargo:rustc-link-lib=stdc++");
             }
         } else {
@@ -1350,9 +1352,12 @@ fn main() {
 
     println!("cargo:rustc-link-search=native={}", out_dir.display());
     println!("cargo:rustc-link-lib=static=bobcat");
-    if target_os == "macos" {
+    let is_apple = matches!(target_os.as_str(), "macos" | "ios" | "tvos" | "watchos" | "visionos");
+    if is_apple {
         println!("cargo:rustc-link-lib=c++");
-    } else if target_os != "windows" {
+    } else if matches!(target_os.as_str(), "android" | "freebsd") {
+        println!("cargo:rustc-link-lib=c++");
+    } else if !matches!(target_os.as_str(), "windows" | "wasm32" | "wasm64" | "unknown") {
         println!("cargo:rustc-link-lib=stdc++");
     }
 }

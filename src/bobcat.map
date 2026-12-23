@@ -1,4 +1,4 @@
-BOBCAT_1.0 {
+BOBCAT_2.0 {
   global:
     bobcat_version_string;
     bobcat_abi_version;

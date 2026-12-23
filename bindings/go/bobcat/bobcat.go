@@ -1,5 +1,5 @@
 // Package bobcat provides safe, idiomatic, zero-hot-allocation Go bindings for
-// catid/bobcat (BOBCAT_1.0, all 60 C99 exports across 28 public types).
+// catid/bobcat (BOBCAT_2.0, all 60 C99 exports across 28 public types).
 package bobcat
 
 //go:generate bash ../build_native.sh
@@ -34,7 +34,7 @@ const (
 	FlagExperimentalADSB uint32 = C.BOBCAT_EXPERIMENTAL_ADSB
 )
 
-// Status represents a BOBCAT_1.0 status code.
+// Status represents a BOBCAT_2.0 status code.
 type Status int32
 
 const (
@@ -94,7 +94,7 @@ var (
 	ErrABIMismatch          = StatusError{Code: StatusABIMismatch}
 )
 
-// ISA identifies a runtime SIMD dispatch selector (7 concrete ISAs + Auto).
+// ISA identifies a runtime SIMD dispatch selector (8 concrete ISAs + Auto).
 type ISA uint32
 
 const (
@@ -105,10 +105,11 @@ const (
 	ISAAVX2GFNI   ISA = C.BOBCAT_ISA_AVX2_GFNI
 	ISAAVX512     ISA = C.BOBCAT_ISA_AVX512
 	ISAAVX512GFNI ISA = C.BOBCAT_ISA_AVX512_GFNI
-	ISANEON       ISA = C.BOBCAT_ISA_NEON
+	ISANEON        ISA = C.BOBCAT_ISA_NEON
+	ISAWASMSIMD128 ISA = C.BOBCAT_ISA_WASM_SIMD128
 )
 
-// Codec identifies a BOBCAT_1.0 codec family.
+// Codec identifies a BOBCAT_2.0 codec family.
 type Codec uint32
 
 const (
@@ -265,7 +266,7 @@ func packedBitBytes(bits uint32) int {
 	return int((uint64(bits) + 7) / 8)
 }
 
-// VersionString returns the compiled library semantic version string ("1.0.0").
+// VersionString returns the compiled library semantic version string ("2.0.0").
 func VersionString() string {
 	return C.GoString(C.bobcat_version_string())
 }
@@ -555,7 +556,7 @@ func (st *contextState) ensureOpenRLocked() error {
 	return nil
 }
 
-// Context holds an immutable initialized BOBCAT_1.0 dispatch context.
+// Context holds an immutable initialized BOBCAT_2.0 dispatch context.
 type Context struct {
 	state *contextState
 }

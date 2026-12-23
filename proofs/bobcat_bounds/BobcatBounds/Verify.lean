@@ -252,7 +252,7 @@ theorem llr_clamp_safe
       kBobcatMaxObservations * (kBobcatMaxHarqVisits * kBobcatMaxQ8Mag) := by
     apply Nat.mul_le_mul hObs
     exact Nat.mul_le_mul_right kBobcatMaxQ8Mag hVis
-  have hmax_val : kBobcatMaxObservations * (kBobcatMaxHarqVisits * kBobcatMaxQ8Mag) = 8589672448 := rfl
+  have hmax_val : kBobcatMaxObservations * (kBobcatMaxHarqVisits * kBobcatMaxQ8Mag) = 17179344896 := rfl
   rw [hmax_val] at hmax_prod
   have hmax_int : ((obsCount * (visits * kBobcatMaxQ8Mag) : Nat) : Int) ≤ 8589672448 := by
     exact Int.ofNat_le.mpr hmax_prod

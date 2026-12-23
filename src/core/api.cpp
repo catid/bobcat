@@ -14,7 +14,7 @@
 extern "C" {
 
 const char *bobcat_version_string(void) {
-    return "1.0.0";
+    return "2.0.0";
 }
 
 uint32_t bobcat_abi_version(void) {

@@ -1,7 +1,7 @@
 {
-  "active_milestone": "BOBCAT_1.0",
+  "active_milestone": "BOBCAT_2.0",
   "milestone_slot_counts": {
-    "BOBCAT_1.0": 44,
+    "BOBCAT_2.0": 44,
     "M0": 2,
     "M1": 11,
     "M2": 24,

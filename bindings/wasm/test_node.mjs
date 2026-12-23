@@ -3,7 +3,7 @@
  * Bobcat WebAssembly SIMD128 vs Scalar Verification & Node V8 Benchmark Suite.
  *
  * Verifies:
- *   1. Zero WASM imports & exact 60/60 BOBCAT_1.0 C99 ABI + malloc + free exports.
+ *   1. Zero WASM imports & exact 60/60 BOBCAT_2.0 C99 ABI + malloc + free exports.
  *   2. Normative KATs & 100% bit-exact parity between bobcat_simd128.wasm and
  *      bobcat_scalar.wasm across all 8 Bobcat subsystems.
  *   3. Measured Node V8 SIMD128 vs Scalar latency/throughput speedup table.
@@ -54,7 +54,7 @@ const scalarBytes = fs.readFileSync(scalarPath);
 const simdMod = new WebAssembly.Module(simdBytes);
 const scalarMod = new WebAssembly.Module(scalarBytes);
 
-// 1. Zero imports & exact 60/60 BOBCAT_1.0 C99 ABI + malloc + free exports.
+// 1. Zero imports & exact 60/60 BOBCAT_2.0 C99 ABI + malloc + free exports.
 assert.deepEqual(WebAssembly.Module.imports(simdMod), [], "bobcat_simd128.wasm must have 0 imports");
 assert.deepEqual(WebAssembly.Module.imports(scalarMod), [], "bobcat_scalar.wasm must have 0 imports");
 
@@ -70,8 +70,8 @@ const scalar = await loadBobcatWasm(scalarMod);
 
 assert.equal(simd.abiVersion, BOBCAT_ABI_VERSION);
 assert.equal(scalar.abiVersion, BOBCAT_ABI_VERSION);
-assert.equal(simd.version, "1.0.0");
-assert.equal(scalar.version, "1.0.0");
+assert.equal(simd.version, "2.0.0");
+assert.equal(scalar.version, "2.0.0");
 assert.equal(simd.workspaceAlignment, BOBCAT_WORKSPACE_ALIGN);
 assert.equal(simd.detectedIsa, BobcatIsa.WASM_SIMD128, "SIMD128 build must detect BOBCAT_ISA_WASM_SIMD128 (8)");
 assert.equal(scalar.detectedIsa, BobcatIsa.SCALAR, "Scalar build must detect BOBCAT_ISA_SCALAR (1)");
@@ -80,7 +80,7 @@ assert.equal(scalar.isaName(scalar.detectedIsa), "Scalar");
 
 console.log(
   `[Bobcat WASM] Loaded zero-import reactor modules: bobcat_simd128.wasm (${simdBytes.length.toLocaleString()} B, ISA=${simd.detectedIsa} ${simd.isaName(simd.detectedIsa)}) ` +
-  `& bobcat_scalar.wasm (${scalarBytes.length.toLocaleString()} B, ISA=${scalar.detectedIsa} ${scalar.isaName(scalar.detectedIsa)}), exports=${bobcatFnCount}/60 BOBCAT_1.0`
+  `& bobcat_scalar.wasm (${scalarBytes.length.toLocaleString()} B, ISA=${scalar.detectedIsa} ${scalar.isaName(scalar.detectedIsa)}), exports=${bobcatFnCount}/60 BOBCAT_2.0`
 );
 
 function getBitMsb(u8, bitIdx) {

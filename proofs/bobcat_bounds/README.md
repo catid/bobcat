@@ -54,7 +54,7 @@ For valid RS parameters $`(n, k, \mathrm{fcr}, \mathrm{prim})`$ with $`1 \le k \
 
 ### 2.4 `bobcat_verify` Q16 Enclosure, Statistical Calibration & `VTC` (`Verify.lean`, `31..42`; `Commit.lean`, `62..64`)
 
-- **Q8 Ingest & Q16 Log-Sum-Exp Enclosure (`31..35`):** Clamped ties-to-even ingest prevents `Int64` overflow up to $`32768`$ observations and $`8`$ HARQ visits; the 8193-entry `logadd` table encloses $`65536 \log_2(1 + 2^{-j/256})`$ (bound byte-for-byte to `src/generated/logadd.inc` by `verify_perf_gates.py`), and constructive positive-rational `Q16RatScale` (`canonicalQ16RatScale`, `validQ16RatLogAddScale_canonical`) certifies non-vacuous directed LSE folds and conservative alternative-mass bounds $`D_{\mathrm{exact}}`$.
+- **Q8 Ingest & Q16 Log-Sum-Exp Enclosure (`31..35`):** Clamped ties-to-even ingest prevents `Int64` overflow up to $`65536`$ observations and $`8`$ HARQ visits; the 8193-entry `logadd` table encloses $`65536 \log_2(1 + 2^{-j/256})`$ (bound byte-for-byte to `src/generated/logadd.inc` by `verify_perf_gates.py`), and constructive positive-rational `Q16RatScale` (`canonicalQ16RatScale`, `validQ16RatLogAddScale_canonical`) certifies non-vacuous directed LSE folds and conservative alternative-mass bounds $`D_{\mathrm{exact}}`$.
 - **Forney, Neyman–Pearson, No-Double-Credit & `Q_cell` (`36..41`):** Threshold $`W \ge 2^b D`$ minimizes posterior Bayes risk; finite LR tests maximize detection power; fair-coin sign mixtures satisfy $`\mathbb{E}_0[\mathrm{LR}] \le 1`$, multi-look union bounds yield $`2^F P_0(\text{any accept}) \le 1`$, deterministic CRC folding is idempotent (`0` extra credit), and calibrated cell masses satisfy:
 
 ```math

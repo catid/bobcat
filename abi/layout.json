@@ -1,5 +1,5 @@
 {
-  "abi_version": 65536,
+  "abi_version": 131072,
   "enums": {
     "bobcat_codec_t": 4,
     "bobcat_isa_t": 4,

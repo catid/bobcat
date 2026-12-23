@@ -1,12 +1,12 @@
 /**
- * TypeScript declarations for Bobcat Zero-Copy WebAssembly Bindings (BOBCAT_1.0 C99 ABI).
+ * TypeScript declarations for Bobcat Zero-Copy WebAssembly Bindings (BOBCAT_2.0 C99 ABI).
  */
 
-export const BOBCAT_ABI_VERSION: 0x00010000;
+export const BOBCAT_ABI_VERSION: 0x00020000;
 export const BOBCAT_WORKSPACE_ALIGN: 64;
 export const BOBCAT_MAX_WORDS: 4096;
 export const BOBCAT_MAX_CANDIDATES: 64;
-export const BOBCAT_MAX_OBSERVATIONS: 32768;
+export const BOBCAT_MAX_OBSERVATIONS: 65536;
 export const BOBCAT_NO_INDEX: number;
 export const BOBCAT_EXPERIMENTAL_ADSB: 1;
 export const BOBCAT_LOG_ZERO: bigint;

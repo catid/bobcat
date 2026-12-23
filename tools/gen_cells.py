@@ -886,7 +886,7 @@ def build_cell_specs() -> List[Dict[str, Any]]:
         1, 24, 20, 16,
         es_n0_cdb=-250, cal_ref_bits=256,
     )
-    vara_rate_tags = [(0, "R34"), (1, "R58"), (2, "R12"), (3, "R38"), (4, "R14")]
+    vara_rate_tags = [(0, "R78"), (1, "R34"), (2, "R12"), (3, "R13"), (4, "R14")]
     for ctrl, cname in [(1, "WAVA"), (2, "EBCH")]:
         for rate_id, rtag in vara_rate_tags:
             prof_name = (

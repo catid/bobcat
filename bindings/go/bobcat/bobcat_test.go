@@ -48,8 +48,8 @@ func allBytesEqual(b []byte, v byte) bool {
 }
 
 func TestVersionISAContextAndQuantizeKAT(t *testing.T) {
-	if got := bobcat.VersionString(); got != "1.0.0" {
-		t.Fatalf("VersionString = %q, want 1.0.0", got)
+	if got := bobcat.VersionString(); got != "2.0.0" {
+		t.Fatalf("VersionString = %q, want 2.0.0", got)
 	}
 	if got := bobcat.ABIVersion(); got != bobcat.ABIVersionConst {
 		t.Fatalf("ABIVersion = %#x, want %#x", got, bobcat.ABIVersionConst)
@@ -64,7 +64,7 @@ func TestVersionISAContextAndQuantizeKAT(t *testing.T) {
 		t.Fatalf("ISAName(Scalar) = %q", got)
 	}
 	det := bobcat.DetectedISA()
-	if det < bobcat.ISAScalar || det > bobcat.ISANEON {
+	if det < bobcat.ISAScalar || det > bobcat.ISAWASMSIMD128 {
 		t.Fatalf("unexpected DetectedISA = %d", det)
 	}
 

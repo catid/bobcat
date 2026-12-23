@@ -1,5 +1,5 @@
 /*
- * Bobcat (BOBCAT_1.0) — Freestanding C++20 std::span / zero-heap / zero-exception wrapper
+ * Bobcat (BOBCAT_2.0) — Freestanding C++20 std::span / zero-heap / zero-exception wrapper
  * Copyright (c) 2026 Christopher A. Taylor.  All rights reserved.
  * SPDX-License-Identifier: BSD-3-Clause
  */

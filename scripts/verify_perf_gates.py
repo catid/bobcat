@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Machine-checked BOBCAT_1.0 Repo Spec Anchor, KernelTable Liveness/Reachability,
+"""Machine-checked BOBCAT_2.0 Repo Spec Anchor, KernelTable Liveness/Reachability,
 Zero-Alloc/Zero-Float Wire Source Gate & Full-Matrix CSV Performance/Integrity Ratchet."""
 
 from __future__ import annotations
@@ -1638,7 +1638,7 @@ def check_source_map(files: Dict[str, str]) -> List[str]:
                 f"core_invariants={c99_cnts}, primary_floors={exp_cnts}"
             )
 
-    # 2. 4-Way Frozen 56-Symbol BOBCAT_1.0 ABI check
+    # 2. 4-Way Frozen 56-Symbol BOBCAT_2.0 ABI check
     hdr_clean = strip_c_comments_and_strings(files["include/bobcat/bobcat.h"])
     hdr_decls = re.findall(r"\bBOBCAT_API\b[^;{}]*?\b(bobcat_[A-Za-z0-9_]+)\s*\(", hdr_clean, flags=re.S)
     if len(hdr_decls) != expected_abi_exports or len(set(hdr_decls)) != expected_abi_exports:
@@ -1653,10 +1653,10 @@ def check_source_map(files: Dict[str, str]) -> List[str]:
             errors.append("include/bobcat/bobcat.h: forbidden bare enum inside public struct")
 
     map_txt = files["src/bobcat.map"]
-    m_blk = re.search(r"BOBCAT_1\.0\s*\{([^}]*)\}", map_txt, flags=re.S)
+    m_blk = re.search(r"BOBCAT_2\.0\s*\{([^}]*)\}", map_txt, flags=re.S)
     map_syms: List[str] = []
     if not m_blk:
-        errors.append("src/bobcat.map: missing BOBCAT_1.0 version node")
+        errors.append("src/bobcat.map: missing BOBCAT_2.0 version node")
     else:
         in_glob = False
         saw_local_star = False
@@ -1696,8 +1696,8 @@ def check_source_map(files: Dict[str, str]) -> List[str]:
 
     try:
         layout = json.loads(files["abi/layout.json"])
-        if layout.get("abi_version") != 0x00010000:
-            errors.append("abi/layout.json: abi_version != 0x00010000")
+        if layout.get("abi_version") != 0x00020000:
+            errors.append("abi/layout.json: abi_version != 0x00020000")
         enums_l = layout.get("enums", {})
         if (
             enums_l.get("bobcat_status_t") != 4
@@ -1787,7 +1787,7 @@ def check_source_map(files: Dict[str, str]) -> List[str]:
         if m_bad:
             errors.append(f"{path_k}: forbidden allocator/exception/float/STL construct '{m_bad.group(0).strip()}'")
 
-    # 5. Full BOBCAT_1.0 8-Table (43/43-Slot, 56/56-TU) KernelTable Liveness & Production Reachability Gate
+    # 5. Full BOBCAT_2.0 8-Table (43/43-Slot, 56/56-TU) KernelTable Liveness & Production Reachability Gate
     try:
         reach = json.loads(files["scripts/reachability.json"])
     except Exception as exc:
@@ -1797,8 +1797,8 @@ def check_source_map(files: Dict[str, str]) -> List[str]:
     expected_slot_count = reach.get("milestone_slot_counts", {}).get(ms)
     slot_entries = reach.get("slots", [])
     table_entries = reach.get("tables", [])
-    if ms != "BOBCAT_1.0":
-        errors.append(f"scripts/reachability.json: active_milestone '{ms}' != 'BOBCAT_1.0'")
+    if ms != "BOBCAT_2.0":
+        errors.append(f"scripts/reachability.json: active_milestone '{ms}' != 'BOBCAT_2.0'")
     if expected_slot_count is None or len(slot_entries) != expected_slot_count:
         errors.append(f"scripts/reachability.json: slot count {len(slot_entries)} != milestone {ms} count {expected_slot_count}")
     if tuple(reach.get("tiers", [])) != EXPECTED_TIERS:
@@ -2053,7 +2053,7 @@ def check_source_map(files: Dict[str, str]) -> List[str]:
                 cg_public_roots.setdefault(fn_name, []).append(nid)
             elif fn_name in exp_txt_syms:
                 errors.append(
-                    f"{pk}: function '{'::'.join(ns_tup + (fn_name,))}' shadows exported BOBCAT_1.0 C ABI symbol "
+                    f"{pk}: function '{'::'.join(ns_tup + (fn_name,))}' shadows exported BOBCAT_2.0 C ABI symbol "
                     f"'{fn_name}' outside global extern \"C\" scope"
                 )
             for vis_ns in _visible_ns_variants(ns_tup):
@@ -2069,7 +2069,7 @@ def check_source_map(files: Dict[str, str]) -> List[str]:
     for exp_sym, exp_nids in sorted(cg_public_roots.items()):
         if exp_sym in exp_txt_syms and len(exp_nids) > 1:
             errors.append(
-                f"Exported BOBCAT_1.0 C ABI symbol '{exp_sym}' has {len(exp_nids)} global extern \"C\" definitions in src/"
+                f"Exported BOBCAT_2.0 C ABI symbol '{exp_sym}' has {len(exp_nids)} global extern \"C\" definitions in src/"
             )
 
     # First resolve all candidate target sets without ANY arity guessing (0 heuristics),
@@ -2194,7 +2194,7 @@ def check_source_map(files: Dict[str, str]) -> List[str]:
         union_reachable_files: Set[str] = set()
         for req_root in pub_roots:
             if req_root not in exp_txt_syms:
-                errors.append(f"Public root '{req_root}' for '{st_name}::{slot_name}' is not an exported BOBCAT_1.0 symbol")
+                errors.append(f"Public root '{req_root}' for '{st_name}::{slot_name}' is not an exported BOBCAT_2.0 symbol")
             root_nids = cg_public_roots.get(req_root, [])
             if len(root_nids) != 1:
                 errors.append(
@@ -2911,14 +2911,14 @@ def verify_elf_dynsyms(dyn_stdout: str, expected_exports: Set[str], so_label: st
         if ndx == "UND" or bind == "LOCAL":
             continue
         if (
-            name == "BOBCAT_1.0"
+            name == "BOBCAT_2.0"
             and sym_type == "OBJECT"
             and bind == "GLOBAL"
             and vis == "DEFAULT"
             and ndx == "ABS"
         ):
             continue
-        # R6-P1-01: Permit unversioned linker-synthesized section markers ONLY (never versioned e.g. _end@@BOBCAT_1.0, never non-GLOBAL).
+        # R6-P1-01: Permit unversioned linker-synthesized section markers ONLY (never versioned e.g. _end@@BOBCAT_2.0, never non-GLOBAL).
         if (
             name in _ELF_IGNORED_LINKER_DATA_SYMS
             and bind == "GLOBAL"
@@ -2931,14 +2931,14 @@ def verify_elf_dynsyms(dyn_stdout: str, expected_exports: Set[str], so_label: st
             or bind != "GLOBAL"
             or vis != "DEFAULT"
             or not ndx.isdigit()
-            or not name.endswith("@@BOBCAT_1.0")
+            or not name.endswith("@@BOBCAT_2.0")
         ):
             errs.append(
                 f"{so_label}: unexpected defined dynamic symbol '{name}' "
                 f"(type={sym_type}, bind={bind}, vis={vis}, ndx={ndx})"
             )
             continue
-        sym_unver = name[:-len("@@BOBCAT_1.0")]
+        sym_unver = name[:-len("@@BOBCAT_2.0")]
         if sym_unver not in expected_exports:
             errs.append(f"{so_label}: unexpected exported symbol '{name}' not in abi/exports.txt")
             continue
@@ -2948,7 +2948,7 @@ def verify_elf_dynsyms(dyn_stdout: str, expected_exports: Set[str], so_label: st
     missing = sorted(expected_exports - found_exports)
     if missing:
         errs.append(
-            f"{so_label}: missing {len(missing)} required @@BOBCAT_1.0 exports "
+            f"{so_label}: missing {len(missing)} required @@BOBCAT_2.0 exports "
             f"(e.g. {', '.join(missing[:5])})"
         )
     return errs
@@ -5777,7 +5777,7 @@ def run_selftest(repo_root: Path) -> int:
     expect(not macho_exports_match(macho + "0000000000001010 D _extra\n", exports),
            "unexpected Mach-O data export accepted")
     clean_errs = check_source_map(base_files)
-    expect(not clean_errs, f"Clean BOBCAT_1.0 repository failed check_source_map: {clean_errs}")
+    expect(not clean_errs, f"Clean BOBCAT_2.0 repository failed check_source_map: {clean_errs}")
 
     # Negative source mutations across M0..M3-B (every single mutation must independently force errors!)
     mutations: List[Tuple[str, Callable[[Dict[str, str]], None], Tuple[str, ...]]] = [
@@ -5895,7 +5895,7 @@ def run_selftest(repo_root: Path) -> int:
                 "(void)tbl;",
                 1)
             + '\nextern "C" "++" void bobcat_llr_accumulate(const bobcat::KernelTable *t) {\n    t->llr_accumulate(nullptr, nullptr, nullptr, 0u, 0u);\n}\n'),
-            ("Adjacent concatenated string literals in extern linkage specification are forbidden", "shadows exported BOBCAT_1.0 C ABI symbol 'bobcat_llr_accumulate'", "UNREACHABLE KERNEL SLOT")),
+            ("Adjacent concatenated string literals in extern linkage specification are forbidden", "shadows exported BOBCAT_2.0 C ABI symbol 'bobcat_llr_accumulate'", "UNREACHABLE KERNEL SLOT")),
         ("R4 P0-2: inline namespace detail shadow of public root bobcat_llr_accumulate", lambda m: m.__setitem__(
             "src/verify/api.cpp",
             m["src/verify/api.cpp"].replace(
@@ -5903,7 +5903,7 @@ def run_selftest(repo_root: Path) -> int:
                 "(void)tbl;",
                 1)
             + "\ninline namespace detail {\nvoid bobcat_llr_accumulate(const bobcat::KernelTable *t) {\n    t->llr_accumulate(nullptr, nullptr, nullptr, 0u, 0u);\n}\n}\n"),
-            ("shadows exported BOBCAT_1.0 C ABI symbol 'bobcat_llr_accumulate'", "UNREACHABLE KERNEL SLOT")),
+            ("shadows exported BOBCAT_2.0 C ABI symbol 'bobcat_llr_accumulate'", "UNREACHABLE KERNEL SLOT")),
         ("R4 P0-2: non-extern-C global C++ overload shadow of public root bobcat_llr_accumulate", lambda m: m.__setitem__(
             "src/verify/api.cpp",
             m["src/verify/api.cpp"].replace(
@@ -5911,7 +5911,7 @@ def run_selftest(repo_root: Path) -> int:
                 "(void)tbl;",
                 1)
             + "\nvoid bobcat_llr_accumulate(const bobcat::KernelTable *t) {\n    t->llr_accumulate(nullptr, nullptr, nullptr, 0u, 0u);\n}\n"),
-            ("shadows exported BOBCAT_1.0 C ABI symbol 'bobcat_llr_accumulate'", "UNREACHABLE KERNEL SLOT")),
+            ("shadows exported BOBCAT_2.0 C ABI symbol 'bobcat_llr_accumulate'", "UNREACHABLE KERNEL SLOT")),
         ("R4 P0-2: extern \"C\" inside inline namespace detail rejected", lambda m: m.__setitem__(
             "src/verify/api.cpp",
             m["src/verify/api.cpp"].replace(
@@ -5929,7 +5929,7 @@ def run_selftest(repo_root: Path) -> int:
             m.__setitem__("src/verify/internal.hpp",
                 m["src/verify/internal.hpp"]
                 + "\nstatic inline void bobcat_llr_accumulate(const bobcat::KernelTable *t) { (void)bobcat_llr_accumulate_renamed; (void)t; }\n")),
-            ("src/verify/internal.hpp: function 'bobcat_llr_accumulate' shadows exported BOBCAT_1.0 C ABI symbol", "must have exactly 1 global extern \"C\" definition in src/, found 0")),
+            ("src/verify/internal.hpp: function 'bobcat_llr_accumulate' shadows exported BOBCAT_2.0 C ABI symbol", "must have exactly 1 global extern \"C\" definition in src/, found 0")),
         ("R5 P0-2: extern \"C\" inline function in .hpp header rejected as public C ABI root", lambda m: (
             m.__setitem__("src/verify/api.cpp",
                 m["src/verify/api.cpp"].replace(
@@ -5939,12 +5939,12 @@ def run_selftest(repo_root: Path) -> int:
             m.__setitem__("src/verify/internal.hpp",
                 m["src/verify/internal.hpp"]
                 + '\nextern "C" inline void bobcat_llr_accumulate(const bobcat::KernelTable *t) { (void)t; }\n')),
-            ("src/verify/internal.hpp: function 'bobcat_llr_accumulate' shadows exported BOBCAT_1.0 C ABI symbol", "must have exactly 1 global extern \"C\" definition in src/, found 0")),
+            ("src/verify/internal.hpp: function 'bobcat_llr_accumulate' shadows exported BOBCAT_2.0 C ABI symbol", "must have exactly 1 global extern \"C\" definition in src/, found 0")),
         ("R5 P0-3: extern \"C++\" function inside extern \"C\" { ... } block rejected as public root", lambda m: m.__setitem__(
             "src/verify/api.cpp",
             m["src/verify/api.cpp"]
                 .replace("bobcat_status_t bobcat_llr_accumulate(", 'extern "C++" bobcat_status_t bobcat_llr_accumulate(', 1)),
-            ("shadows exported BOBCAT_1.0 C ABI symbol 'bobcat_llr_accumulate'", "must have exactly 1 global extern \"C\" definition in src/, found 0")),
+            ("shadows exported BOBCAT_2.0 C ABI symbol 'bobcat_llr_accumulate'", "must have exactly 1 global extern \"C\" definition in src/, found 0")),
         ("R5 P0-3: #define UNUSED_C extern \"C\" before plain C++ function does not grant C linkage", lambda m: m.__setitem__(
             "src/verify/api.cpp",
             m["src/verify/api.cpp"].replace(
@@ -5952,7 +5952,7 @@ def run_selftest(repo_root: Path) -> int:
                 "(void)tbl;",
                 1)
             + '\n#define UNUSED_C extern "C"\nvoid bobcat_llr_accumulate(const bobcat::KernelTable *t) {\n    t->llr_accumulate(nullptr, nullptr, nullptr, 0u, 0u);\n}\n'),
-            ("Macro 'UNUSED_C' aliasing 'extern' linkage is forbidden", "shadows exported BOBCAT_1.0 C ABI symbol 'bobcat_llr_accumulate'", "UNREACHABLE KERNEL SLOT")),
+            ("Macro 'UNUSED_C' aliasing 'extern' linkage is forbidden", "shadows exported BOBCAT_2.0 C ABI symbol 'bobcat_llr_accumulate'", "UNREACHABLE KERNEL SLOT")),
         ("R3 P0-2: comment containing '{}' inside KernelTable before unregistered '= nullptr' slot", lambda m: m.__setitem__(
             "src/kernels/table.hpp",
             m["src/kernels/table.hpp"].replace(
@@ -9277,11 +9277,11 @@ def run_selftest(repo_root: Path) -> int:
         "Symbol table '.dynsym' contains 65 entries:",
         "   Num:    Value          Size Type    Bind   Vis      Ndx Name",
         "     0: 0000000000000000     0 NOTYPE  LOCAL  DEFAULT  UND ",
-        "     1: 0000000000000000     0 OBJECT  GLOBAL DEFAULT  ABS BOBCAT_1.0",
+        "     1: 0000000000000000     0 OBJECT  GLOBAL DEFAULT  ABS BOBCAT_2.0",
         "     2: 0000000000010000     0 NOTYPE  GLOBAL DEFAULT   25 _end",
     ]
     for idx_e, sym_e in enumerate(sorted(exp_exports_st), start=3):
-        clean_dyn_lines.append(f"  {idx_e:4d}: 0000000000001000    32 FUNC    GLOBAL DEFAULT   14 {sym_e}@@BOBCAT_1.0")
+        clean_dyn_lines.append(f"  {idx_e:4d}: 0000000000001000    32 FUNC    GLOBAL DEFAULT   14 {sym_e}@@BOBCAT_2.0")
     expect(
         verify_elf_dynsyms("\n".join(clean_dyn_lines), exp_exports_st, "libbobcat.so") == [],
         "R5-P1-10: clean 60-symbol dynsym table unexpectedly failed",
@@ -9300,7 +9300,7 @@ def run_selftest(repo_root: Path) -> int:
         any("stray_weak_obj" in e for e in verify_elf_dynsyms(weak_dyn, exp_exports_st, "libbobcat.so")),
         "R5-P1-10: stray WEAK global object unexpectedly passed",
     )
-    # R6-P1-01: GNU UNIQUE binding and versioned linker-data symbols (_end@@BOBCAT_1.0) MUST be rejected!
+    # R6-P1-01: GNU UNIQUE binding and versioned linker-data symbols (_end@@BOBCAT_2.0) MUST be rejected!
     unique_dyn = "\n".join(clean_dyn_lines + [
         "    99: 0000000000002000    16 OBJECT  UNIQUE DEFAULT   24 _ZZN6bobcat3fooEvE5cache",
     ])
@@ -9309,11 +9309,11 @@ def run_selftest(repo_root: Path) -> int:
         "R6-P1-01: GNU UNIQUE defined dynamic symbol unexpectedly passed",
     )
     ver_end_dyn = "\n".join(clean_dyn_lines + [
-        "    99: 0000000000010000     0 NOTYPE  GLOBAL DEFAULT   25 _end@@BOBCAT_1.0",
+        "    99: 0000000000010000     0 NOTYPE  GLOBAL DEFAULT   25 _end@@BOBCAT_2.0",
     ])
     expect(
-        any("_end@@BOBCAT_1.0" in e for e in verify_elf_dynsyms(ver_end_dyn, exp_exports_st, "libbobcat.so")),
-        "R6-P1-01: versioned _end@@BOBCAT_1.0 linker-data symbol unexpectedly passed",
+        any("_end@@BOBCAT_2.0" in e for e in verify_elf_dynsyms(ver_end_dyn, exp_exports_st, "libbobcat.so")),
+        "R6-P1-01: versioned _end@@BOBCAT_2.0 linker-data symbol unexpectedly passed",
     )
     unnamed_dyn = "\n".join(clean_dyn_lines + [
         "    99: 0000000000002000    16 FUNC    GLOBAL DEFAULT   14 ",
@@ -9348,14 +9348,14 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         print(f"SELF-TEST FAILURE: {exc}", file=sys.stderr)
         return 1
 
-    ap = argparse.ArgumentParser(description="BOBCAT_1.0 Spec-Anchor, 8-Table Reachability & CSV Ratchet Verifier.")
+    ap = argparse.ArgumentParser(description="BOBCAT_2.0 Spec-Anchor, 8-Table Reachability & CSV Ratchet Verifier.")
     ap.add_argument("--check-source", type=Path, default=None, help="Verify source tree against Spec Anchor & 43/43 reachability.")
     ap.add_argument("--build-dir", type=Path, default=None, help="Optional CMake build directory to cross-check.")
     ap.add_argument("--baseline-dir", type=Path, default=None)
     ap.add_argument("--candidate-dir", type=Path, default=None)
     ap.add_argument("--grid", type=Path, default=None)
     ap.add_argument("--floors", type=Path, default=None)
-    ap.add_argument("--milestone", type=str, default="BOBCAT_1.0")
+    ap.add_argument("--milestone", type=str, default="BOBCAT_2.0")
     ap.add_argument("--max-regression-pct", type=str, default="5")
     ap.add_argument("--expected-h0-sha", type=str, default=None, help="Optional expected 40-hex or 64-hex revision SHA for candidate alarms.csv.")
     ap.add_argument("--allow-cross-host", action="store_true", help="Explicitly permit cross-host/compiler/CPU/clock latency comparison (fail-closed OFF by default).")

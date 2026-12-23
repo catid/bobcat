@@ -1,5 +1,5 @@
 /*
- * Bobcat (BOBCAT_1.0) — Pure C99 (-std=c99 -Wpadded -fshort-enums) 60-symbol ABI & KAT test
+ * Bobcat (BOBCAT_2.0) — Pure C99 (-std=c99 -Wpadded -fshort-enums) 60-symbol ABI & KAT test
  * Copyright (c) 2026 Christopher A. Taylor.  All rights reserved.
  * SPDX-License-Identifier: BSD-3-Clause
  */
@@ -46,7 +46,7 @@ int main(void) {
     size_t ws_bytes = 0u;
 
     /* 01–07: Version, status, ISA & context */
-    CHECK(strcmp(bobcat_version_string(), "1.0.0") == 0);
+    CHECK(strcmp(bobcat_version_string(), "2.0.0") == 0);
     CHECK(bobcat_abi_version() == BOBCAT_ABI_VERSION);
     CHECK(bobcat_workspace_alignment() == 64u);
     CHECK(strcmp(bobcat_status_string(BOBCAT_OK), "BOBCAT_OK") == 0);
@@ -513,6 +513,6 @@ int main(void) {
         }
     }
 
-    printf("PASS: test_c99_abi (60/60 BOBCAT_1.0 symbols, KAT fixtures, Plan, Diag & VTC non-mutation)\n");
+    printf("PASS: test_c99_abi (60/60 BOBCAT_2.0 symbols, KAT fixtures, Plan, Diag & VTC non-mutation)\n");
     return 0;
 }

@@ -1,6 +1,6 @@
-# Bobcat Go Bindings (`BOBCAT_1.0`)
+# Bobcat Go Bindings (`BOBCAT_2.0`)
 
-Self-contained, zero-third-party-dependency Go (`cgo`) bindings for `catid/bobcat` covering all 60 `BOBCAT_1.0` C99 exports across 28 public record structures, two opaque handles, and eight ISA selectors (`ISAAuto` plus seven concrete backends; sign convention `+LLR => bit 0`, `-LLR => bit 1`):
+Self-contained, zero-third-party-dependency Go (`cgo`) bindings for `catid/bobcat` covering all 60 `BOBCAT_2.0` C99 exports across 28 public record structures, two opaque handles, and nine ISA selectors (`ISAAuto` plus eight concrete backends; sign convention `+LLR => bit 0`, `-LLR => bit 1`):
 
 - **Context, Precompiled Plans, Diagnostics & Posterior Verification:** `Context`, `Plan` (`NewPlanRs1b`, `NewPlanGolayShort`, `NewPlanViterbiWava`, `NewPlanMlse`, `NewPlanOsd`, `NewPlanLdpcHf`, `NewPlanVaraHf`, `NewPlanAdsb`, `NewPlanBle`, `NewPlanRfid`), `Geometry`, `Workspace` (`SoftDiag`, `HardDiag`, `ReserveShortLooks`), `ChannelModel`, `VerifyPolicy`, `VerifyResult`, `HardResult`, `SoftResult`, `QuantizeInt8`, `QuantizeInt16`, `LlrAccumulate`, `LlrFinalizeInt8`, `Verify`
 - **Cyclic Byte Reed-Solomon:** `Rs1b` (hard bounded-distance/erasure returning `[]HardResult` + soft `RsGmdChase`, `RsGrayChase2`, and `RsBitErasures` returning `[]SoftResult`)

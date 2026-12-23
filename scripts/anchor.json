@@ -1,8 +1,8 @@
 {
   "abi_export_count": 60,
-  "abi_version_node": "BOBCAT_1.0",
+  "abi_version_node": "BOBCAT_2.0",
   "anchor_heading": "### Repo Spec Anchor (Compaction-Proof \u2014 Edit Only on Explicit User Instruction)",
-  "anchor_section_sha256": "4aa4f99c5b2d0c993d26176425bdcda809322549cfc57d663514f9e893b341c4",
+  "anchor_section_sha256": "02ae56ca33f4aac161876a0435ab51a3437c67b3ba6e15ed410f196b942b5acf",
   "required_bullets": [
     "- **Core Invariants.**",
     "- **Acceptance invariant.**",
@@ -19,7 +19,8 @@
     "AVX2_GFNI",
     "AVX512",
     "AVX512_GFNI",
-    "ARMv8.0-A NEON"
+    "ARMv8.0-A NEON",
+    "WASM_SIMD128"
   ],
   "version": 1
 }

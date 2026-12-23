@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.22)
 
 project(bobcat
-    VERSION 1.0.0
+    VERSION 2.0.0
     LANGUAGES C CXX
 )
 
@@ -9,7 +9,7 @@ set(_bobcat_native_default ON)
 if(EMSCRIPTEN OR CMAKE_SYSTEM_PROCESSOR MATCHES "^(wasm32|wasm)")
     set(_bobcat_native_default OFF)
 endif()
-option(BOBCAT_BUILD_SHARED "Build shared library libbobcat.so with BOBCAT_1.0 version script" ${_bobcat_native_default})
+option(BOBCAT_BUILD_SHARED "Build shared library libbobcat.so with BOBCAT_2.0 version script" ${_bobcat_native_default})
 option(BOBCAT_BUILD_TESTS "Build C99 ABI & C++20 unit/differential/null test suite" ${_bobcat_native_default})
 option(BOBCAT_WARNINGS_AS_ERRORS "Treat compiler warnings as errors" ON)
 option(BOBCAT_BUILD_BENCH "Build pinned benchmark adapters" OFF)
@@ -17,6 +17,7 @@ option(BOBCAT_BUILD_COMPAT "Build opt-in libcorrect/libfec shim DSOs" OFF)
 option(BOBCAT_ENABLE_PGO "Enable Profile-Guided Optimization (OFF by default per AGENTS.md)" OFF)
 option(BOBCAT_TEST_HOOKS "Enable internal fault-injection test hooks (OFF in production)" OFF)
 option(BOBCAT_BUILD_FUZZERS "Build isolated Clang libFuzzer targets (OFF in production)" OFF)
+option(BOBCAT_BUILD_CALIBRATION_RUNNER "Build holdout cell calibration runner" OFF)
 if(ANDROID)
     set(_bobcat_default_16k_pages ON)
 else()
@@ -177,11 +178,12 @@ if(BOBCAT_DISPATCH_DEFS)
     target_compile_definitions(bobcat_core_obj PRIVATE ${BOBCAT_DISPATCH_DEFS})
 endif()
 
+set(BOBCAT_PAGE_LINK_OPTS "")
 if(NOT APPLE AND NOT WIN32 AND NOT MSVC)
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND BOBCAT_IS_ARM64)
-        add_link_options("-Wl,-z,max-page-size=65536")
+        set(BOBCAT_PAGE_LINK_OPTS "-Wl,-z,max-page-size=65536")
     elseif(ANDROID OR BOBCAT_ANDROID_16K_PAGES)
-        add_link_options("-Wl,-z,max-page-size=16384")
+        set(BOBCAT_PAGE_LINK_OPTS "-Wl,-z,max-page-size=16384")
     endif()
 endif()
 
@@ -213,6 +215,9 @@ if(BOBCAT_BUILD_SHARED)
         list(APPEND BOBCAT_SHARED_EXTRA_SRCS "${BOBCAT_WIN_DEF}")
     endif()
     add_library(bobcat_shared SHARED ${BOBCAT_OBJ_TARGETS} ${BOBCAT_SHARED_EXTRA_SRCS})
+    if(BOBCAT_PAGE_LINK_OPTS)
+        target_link_options(bobcat_shared PRIVATE ${BOBCAT_PAGE_LINK_OPTS})
+    endif()
     add_library(bobcat::bobcat_shared ALIAS bobcat_shared)
     set_target_properties(bobcat_shared PROPERTIES
         OUTPUT_NAME bobcat
@@ -360,4 +365,31 @@ endif()
 
 if(BOBCAT_BUILD_FUZZERS)
     include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/BobcatFuzz.cmake")
+endif()
+
+if(BOBCAT_BUILD_CALIBRATION_RUNNER)
+    find_package(Python3 REQUIRED COMPONENTS Interpreter)
+    set(BOBCAT_RUNNER_TABLE_INC "${CMAKE_CURRENT_BINARY_DIR}/runner_cells.inc")
+    add_custom_command(
+        OUTPUT "${BOBCAT_RUNNER_TABLE_INC}"
+        COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tools/gen_cells.py"
+                --emit-runner-table "${BOBCAT_RUNNER_TABLE_INC}"
+        DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/tools/gen_cells.py"
+        VERBATIM
+    )
+    add_executable(calibrate_cells_runner
+        tools/calibrate_cells_runner.cpp
+        "${BOBCAT_RUNNER_TABLE_INC}"
+    )
+    target_include_directories(calibrate_cells_runner PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/include"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src"
+    )
+    target_compile_definitions(calibrate_cells_runner PRIVATE
+        BOBCAT_RUNNER_TABLE_PATH="${BOBCAT_RUNNER_TABLE_INC}"
+    )
+    target_link_libraries(calibrate_cells_runner PRIVATE bobcat Threads::Threads)
+    if(BOBCAT_PAGE_LINK_OPTS)
+        target_link_options(calibrate_cells_runner PRIVATE ${BOBCAT_PAGE_LINK_OPTS})
+    endif()
 endif()

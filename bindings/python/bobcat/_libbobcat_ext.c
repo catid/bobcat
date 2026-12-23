@@ -213,10 +213,10 @@ _Static_assert(sizeof(bobcat_verify_result_t) == 32, "bobcat_verify_result_t siz
 _Static_assert(sizeof(bobcat_hard_result_t) == 20, "bobcat_hard_result_t size");
 _Static_assert(sizeof(bobcat_soft_result_t) == 64, "bobcat_soft_result_t size");
 _Static_assert(sizeof(bobcat_rs1b_params_t) == 28, "bobcat_rs1b_params_t size");
-_Static_assert(sizeof(bobcat_golay_short_params_t) == 32, "bobcat_golay_short_params_t size");
+_Static_assert(sizeof(bobcat_golay_short_params_t) == 24 + offsetof(bobcat_evidence_t, omitted_hi), "bobcat_golay_short_params_t size");
 _Static_assert(sizeof(bobcat_short_look_t) == 24, "bobcat_short_look_t size");
-_Static_assert(sizeof(bobcat_short_batch_result_t) == 80, "bobcat_short_batch_result_t size");
-_Static_assert(sizeof(bobcat_viterbi_wava_params_t) == 56, "bobcat_viterbi_wava_params_t size");
+_Static_assert(sizeof(bobcat_short_batch_result_t) == 72 + offsetof(bobcat_evidence_t, omitted_hi), "bobcat_short_batch_result_t size");
+_Static_assert(sizeof(bobcat_viterbi_wava_params_t) == 48 + offsetof(bobcat_evidence_t, omitted_hi), "bobcat_viterbi_wava_params_t size");
 _Static_assert(sizeof(bobcat_mlse_params_t) == 24, "bobcat_mlse_params_t size");
 _Static_assert(sizeof(bobcat_ldpc_hf_params_t) == 16, "bobcat_ldpc_hf_params_t size");
 _Static_assert(sizeof(bobcat_vara_hf_params_t) == 20, "bobcat_vara_hf_params_t size");
@@ -1073,11 +1073,11 @@ static int batch_scratch_has_dup_results(BatchScratch *scr, PyObject *const *ite
     const uint32_t gen = scr->rep_seen_gen;
     for (size_t i = 0u; i < words; ++i) {
         const void *p = (const void *)items[i];
-        uintptr_t h = (uintptr_t)p;
-        h ^= h >> 16;
-        h *= (uintptr_t)0x9e3779b97f4a7c15ULL;
-        h ^= h >> 32;
-        size_t slot = (size_t)(h & (uintptr_t)BATCH_REP_HASH_MASK);
+        uint64_t h = (uint64_t)(uintptr_t)p;
+        h ^= h >> 16u;
+        h *= UINT64_C(0x9e3779b97f4a7c15);
+        h ^= h >> 32u;
+        size_t slot = (size_t)(h & (uint64_t)BATCH_REP_HASH_MASK);
         while (scr->rep_seen_stamp[slot] == gen) {
             if (scr->rep_seen_ptr[slot] == p) {
                 return 1;
@@ -2089,11 +2089,11 @@ static int hard_diag_has_dup_targets(PyObject *const *items, size_t cap) {
     memset(seen, 0, BATCH_REP_HASH_CAP * sizeof(const void *));
     for (size_t i = 0u; i < cap; ++i) {
         const void *p = (const void *)items[i];
-        uintptr_t h = (uintptr_t)p;
-        h ^= h >> 16;
-        h *= (uintptr_t)0x9e3779b97f4a7c15ULL;
-        h ^= h >> 32;
-        size_t slot = (size_t)(h & (uintptr_t)BATCH_REP_HASH_MASK);
+        uint64_t h = (uint64_t)(uintptr_t)p;
+        h ^= h >> 16u;
+        h *= UINT64_C(0x9e3779b97f4a7c15);
+        h ^= h >> 32u;
+        size_t slot = (size_t)(h & (uint64_t)BATCH_REP_HASH_MASK);
         while (seen[slot] != NULL) {
             if (seen[slot] == p) {
                 bc_aligned_free_raw((void *)seen);

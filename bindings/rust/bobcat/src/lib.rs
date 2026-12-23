@@ -1,7 +1,7 @@
-//! Safe, zero-allocation Rust bindings for `catid/bobcat` (`BOBCAT_1.0`).
+//! Safe, zero-allocation Rust bindings for `catid/bobcat` (`BOBCAT_2.0`).
 //!
-//! Covers all 60 `BOBCAT_1.0` C99 ABI functions with:
-//! - Immutable [`Context`] and compiled [`Plan`] (`Send + Sync`) across all 7 concrete ISA tiers + `Auto`.
+//! Covers all 60 `BOBCAT_2.0` C99 ABI functions with:
+//! - Immutable [`Context`] and compiled [`Plan`] (`Send + Sync`) across all 8 concrete ISA tiers + `Auto`.
 //! - Reusable 64-byte-aligned [`Workspace`] (`Send`, intentionally `!Sync`) with lazy RS1B batch
 //!   descriptor allocation and post-rejection diagnostic queries (`soft_diag`, `hard_diag`).
 //! - Exact preservation of `bobcat_verify` verify-then-commit (VTC) non-mutation semantics:
@@ -251,7 +251,7 @@ fn rw_u32_slice(s: &mut [u32]) -> Result<sys::bobcat_rw_t> {
     })
 }
 
-/// CPU ISA selector mirroring `bobcat_isa_t` (7 concrete ISA tiers + `Auto` runtime dispatch).
+/// CPU ISA selector mirroring `bobcat_isa_t` (8 concrete ISA tiers + `Auto` runtime dispatch).
 #[repr(u32)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Isa {
@@ -263,6 +263,7 @@ pub enum Isa {
     Avx512 = sys::BOBCAT_ISA_AVX512,
     Avx512Gfni = sys::BOBCAT_ISA_AVX512_GFNI,
     Neon = sys::BOBCAT_ISA_NEON,
+    WasmSimd128 = sys::BOBCAT_ISA_WASM_SIMD128,
 }
 
 impl Isa {
@@ -277,6 +278,7 @@ impl Isa {
             sys::BOBCAT_ISA_AVX512 => Some(Self::Avx512),
             sys::BOBCAT_ISA_AVX512_GFNI => Some(Self::Avx512Gfni),
             sys::BOBCAT_ISA_NEON => Some(Self::Neon),
+            sys::BOBCAT_ISA_WASM_SIMD128 => Some(Self::WasmSimd128),
             _ => None,
         }
     }
@@ -329,7 +331,7 @@ impl Codec {
     }
 }
 
-/// Returns the Bobcat library version string (`"1.0.0"`).
+/// Returns the Bobcat library version string (`"2.0.0"`).
 pub fn version_string() -> &'static str {
     sys::enforce_abi_link_guard();
     let ptr = unsafe { sys::bobcat_version_string() };

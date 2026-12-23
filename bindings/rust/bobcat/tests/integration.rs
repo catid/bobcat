@@ -202,7 +202,7 @@ fn diagnostics_bounds_and_all_isa_selectors() {
     assert_send::<Workspace>();
     assert_send::<VaraState>();
 
-    assert_eq!(version_string(), "1.0.0");
+    assert_eq!(version_string(), "2.0.0");
     assert_eq!(abi_version(), BOBCAT_ABI_VERSION);
     assert_eq!(workspace_alignment(), BOBCAT_WORKSPACE_ALIGN);
 
