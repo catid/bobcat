@@ -51,8 +51,14 @@ const FALLBACK_ARM64_BASELINE_FLAGS: &[&str] = &[
     "-mno-outline-atomics",
 ];
 
+const FALLBACK_WASM32_BASELINE_FLAGS: &[&str] = &[
+    "-mno-simd128",
+    "-mno-relaxed-simd",
+];
+
 struct SimdTu {
     rel_path: String,
+    src_override: Option<PathBuf>,
     define: String,
     flags: Vec<String>,
 }
@@ -83,13 +89,30 @@ fn detect_is_clang(cxx: &str, target_os: &str) -> bool {
     cxx.to_ascii_lowercase().contains("clang") || target_os == "macos"
 }
 
-fn eval_cmake_if_cond(cond: &str, target_arch: &str, target_os: &str, is_clang: bool) -> bool {
+fn eval_cmake_if_cond(
+    cond: &str,
+    target_arch: &str,
+    target_os: &str,
+    is_clang: bool,
+    has_wasm_simd128: bool,
+) -> bool {
     let trimmed = cond.trim();
     if trimmed == "BOBCAT_IS_X86_64" {
         return target_arch == "x86_64";
     }
     if trimmed == "BOBCAT_IS_ARM64" {
         return target_arch == "aarch64";
+    }
+    if trimmed == "BOBCAT_IS_WASM32" {
+        return target_arch == "wasm32";
+    }
+    if trimmed == "BOBCAT_USE_WASM_SIMD128"
+        || (trimmed.contains("BOBCAT_IS_WASM32") && trimmed.contains("BOBCAT_USE_WASM_SIMD128"))
+    {
+        return target_arch == "wasm32" && has_wasm_simd128;
+    }
+    if trimmed == "BOBCAT_WASM_RELAXED_SIMD" {
+        return false;
     }
     if trimmed == "BOBCAT_IS_CLANG_CL" || trimmed.contains("CMAKE_CXX_SIMULATE_ID") {
         return false;
@@ -106,6 +129,8 @@ fn eval_cmake_if_cond(cond: &str, target_arch: &str, target_os: &str, is_clang: 
             target_arch == "x86_64"
         } else if lower.contains("aarch64") || lower.contains("arm64") {
             target_arch == "aarch64"
+        } else if lower.contains("wasm") {
+            target_arch == "wasm32"
         } else {
             false
         };
@@ -207,7 +232,13 @@ fn parse_cmake_statements(text: &str) -> Vec<CmakeStmt> {
     stmts
 }
 
-fn parse_bobcat_isa_cmake(path: &Path, target_arch: &str, target_os: &str, is_clang: bool) -> IsaConfig {
+fn parse_bobcat_isa_cmake(
+    path: &Path,
+    target_arch: &str,
+    target_os: &str,
+    is_clang: bool,
+    has_wasm_simd128: bool,
+) -> IsaConfig {
     let mut vars: BTreeMap<String, Vec<String>> = BTreeMap::new();
     vars.insert(
         "BOBCAT_X86_TAIL_DISABLES".to_string(),
@@ -232,7 +263,7 @@ fn parse_bobcat_isa_cmake(path: &Path, target_arch: &str, target_os: &str, is_cl
             match stmt.cmd.as_str() {
                 "if" => {
                     let parent = is_active(&cond_stack);
-                    let c = eval_cmake_if_cond(&stmt.args, target_arch, target_os, is_clang);
+                    let c = eval_cmake_if_cond(&stmt.args, target_arch, target_os, is_clang, has_wasm_simd128);
                     cond_stack.push((parent, c, parent && c));
                 }
                 "elseif" => {
@@ -240,7 +271,7 @@ fn parse_bobcat_isa_cmake(path: &Path, target_arch: &str, target_os: &str, is_cl
                         if taken {
                             cond_stack.push((parent, true, false));
                         } else {
-                            let c = eval_cmake_if_cond(&stmt.args, target_arch, target_os, is_clang);
+                            let c = eval_cmake_if_cond(&stmt.args, target_arch, target_os, is_clang, has_wasm_simd128);
                             cond_stack.push((parent, c, parent && c));
                         }
                     }
@@ -294,6 +325,10 @@ fn parse_bobcat_isa_cmake(path: &Path, target_arch: &str, target_os: &str, is_cl
                 .map(|s| (*s).to_string())
                 .collect(),
             "aarch64" => FALLBACK_ARM64_BASELINE_FLAGS
+                .iter()
+                .map(|s| (*s).to_string())
+                .collect(),
+            "wasm32" => FALLBACK_WASM32_BASELINE_FLAGS
                 .iter()
                 .map(|s| (*s).to_string())
                 .collect(),
@@ -366,6 +401,8 @@ fn parse_root_modules(path: &Path) -> Vec<String> {
             "adsb",
             "ble",
             "rfid",
+            "tpc",
+            "qr_model2",
         ] {
             mods.push(m.to_string());
         }
@@ -374,11 +411,15 @@ fn parse_root_modules(path: &Path) -> Vec<String> {
 }
 
 /// Parses `bobcat_add_simd_tu(...)` calls inside arch-guarded blocks from `CMakeLists.txt` or `simd.cmake`.
+#[allow(clippy::too_many_arguments)]
 fn parse_simd_cmake(
     path: &Path,
+    repo_root: &Path,
+    wasm_gen_dir: &Path,
     target_arch: &str,
     target_os: &str,
     is_clang: bool,
+    has_wasm_simd128: bool,
     vars: &BTreeMap<String, Vec<String>>,
     out: &mut Vec<SimdTu>,
 ) {
@@ -394,7 +435,7 @@ fn parse_simd_cmake(
         match stmt.cmd.as_str() {
             "if" => {
                 let parent = is_active(&cond_stack);
-                let c = eval_cmake_if_cond(&stmt.args, target_arch, target_os, is_clang);
+                let c = eval_cmake_if_cond(&stmt.args, target_arch, target_os, is_clang, has_wasm_simd128);
                 cond_stack.push((parent, c, parent && c));
             }
             "elseif" => {
@@ -402,7 +443,7 @@ fn parse_simd_cmake(
                     if taken {
                         cond_stack.push((parent, true, false));
                     } else {
-                        let c = eval_cmake_if_cond(&stmt.args, target_arch, target_os, is_clang);
+                        let c = eval_cmake_if_cond(&stmt.args, target_arch, target_os, is_clang, has_wasm_simd128);
                         cond_stack.push((parent, c, parent && c));
                     }
                 }
@@ -428,6 +469,39 @@ fn parse_simd_cmake(
                     let flags = expand_cmake_tokens(&tokens[3..], vars);
                     out.push(SimdTu {
                         rel_path,
+                        src_override: None,
+                        define,
+                        flags,
+                    });
+                }
+            }
+            "bobcat_add_wasm_tu" if is_active(&cond_stack) => {
+                let tokens: Vec<&str> = stmt.args.split_whitespace().collect();
+                if tokens.len() >= 3 {
+                    let stem = tokens[1].trim_matches('"');
+                    let def_name = tokens[2].trim_matches('"');
+                    let define = if def_name.contains('=') {
+                        def_name.to_string()
+                    } else {
+                        format!("{def_name}=1")
+                    };
+                    let inl_src = repo_root.join(format!("{stem}.inl"));
+                    let gen_cpp = wasm_gen_dir.join(format!("{stem}.cpp"));
+                    if let Some(parent) = gen_cpp.parent() {
+                        fs::create_dir_all(parent).expect("create wasm_gen subdir");
+                    }
+                    fs::copy(&inl_src, &gen_cpp).unwrap_or_else(|e| {
+                        panic!("failed to stage {} -> {}: {e}", inl_src.display(), gen_cpp.display())
+                    });
+                    let flags = vars
+                        .get("BOBCAT_WASM_SIMD_FLAGS")
+                        .cloned()
+                        .unwrap_or_else(|| {
+                            vec!["-msimd128".to_string(), "-mno-relaxed-simd".to_string()]
+                        });
+                    out.push(SimdTu {
+                        rel_path: format!("{stem}.cpp"),
+                        src_override: Some(gen_cpp),
                         define,
                         flags,
                     });
@@ -458,6 +532,8 @@ fn emit_rerun_tree(dir: &Path) {
 #[allow(clippy::too_many_arguments)]
 fn build_tu_args(
     cxx: &str,
+    cxx_extra_args: &[String],
+    target_arch: &str,
     common_flags: &[String],
     enable_werror: bool,
     enable_stack_usage: bool,
@@ -468,13 +544,15 @@ fn build_tu_args(
     extra_defs: &[String],
     isa_flags: &[String],
 ) -> Vec<String> {
-    let mut args: Vec<String> = vec![
-        cxx.to_string(),
-        "-std=c++20".to_string(),
-        "-O3".to_string(),
-        "-DNDEBUG".to_string(),
-        "-fPIC".to_string(),
-    ];
+    let mut args: Vec<String> = Vec::with_capacity(32);
+    args.push(cxx.to_string());
+    args.extend(cxx_extra_args.iter().cloned());
+    args.push("-std=c++20".to_string());
+    args.push("-O3".to_string());
+    args.push("-DNDEBUG".to_string());
+    if target_arch != "wasm32" {
+        args.push("-fPIC".to_string());
+    }
     args.extend(common_flags.iter().cloned());
     if enable_werror {
         args.push("-Werror".to_string());
@@ -485,6 +563,9 @@ fn build_tu_args(
     args.push("-DBOBCAT_BUILDING=1".to_string());
     args.push("-DBOBCAT_STATIC=1".to_string());
     args.push("-DBOBCAT_ENABLE_TEST_HOOKS=0".to_string());
+    if !isa_flags.is_empty() {
+        args.push("-DBOBCAT_HAS_TU_TARGET_FLAGS=1".to_string());
+    }
     for d in extra_defs {
         args.push(format!("-D{d}"));
     }
@@ -503,6 +584,8 @@ fn build_tu_args(
 #[allow(clippy::too_many_arguments)]
 fn compile_tu(
     cxx: &str,
+    cxx_extra_args: &[String],
+    target_arch: &str,
     common_flags: &[String],
     enable_werror: bool,
     enable_stack_usage: bool,
@@ -515,6 +598,8 @@ fn compile_tu(
 ) {
     let args = build_tu_args(
         cxx,
+        cxx_extra_args,
+        target_arch,
         common_flags,
         enable_werror,
         enable_stack_usage,
@@ -555,6 +640,8 @@ fn json_escape(s: &str) -> String {
 fn write_compile_commands(
     out_dir: &Path,
     cxx: &str,
+    cxx_extra_args: &[String],
+    target_arch: &str,
     common_flags: &[String],
     enable_werror: bool,
     enable_stack_usage: bool,
@@ -566,6 +653,8 @@ fn write_compile_commands(
     for (idx, j) in jobs.iter().enumerate() {
         let args = build_tu_args(
             cxx,
+            cxx_extra_args,
+            target_arch,
             common_flags,
             enable_werror,
             enable_stack_usage,
@@ -613,8 +702,11 @@ struct CompileJob {
     flags: Vec<String>,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn run_jobs_parallel(
     cxx: &str,
+    cxx_extra_args: &[String],
+    target_arch: &str,
     common_flags: &[String],
     enable_werror: bool,
     enable_stack_usage: bool,
@@ -644,6 +736,8 @@ fn run_jobs_parallel(
                 let j = &jobs[idx];
                 compile_tu(
                     cxx,
+                    cxx_extra_args,
+                    target_arch,
                     common_flags,
                     enable_werror,
                     enable_stack_usage,
@@ -1081,10 +1175,10 @@ int main(void) {
             cmd.arg("-Wl,--no-undefined");
         }
         if force_static {
-            let is_apple = matches!(target_os.as_str(), "macos" | "ios" | "tvos" | "watchos" | "visionos");
-            if is_apple || matches!(target_os.as_str(), "android" | "freebsd") {
+            let is_apple = matches!(target_os, "macos" | "ios" | "tvos" | "watchos" | "visionos");
+            if is_apple || matches!(target_os, "android" | "freebsd" | "openbsd") {
                 cmd.arg("-lc++");
-            } else if !matches!(target_os.as_str(), "windows" | "wasm32" | "wasm64" | "unknown") {
+            } else if !matches!(target_os, "windows" | "wasm32" | "wasm64" | "unknown") {
                 cmd.arg("-lstdc++").arg("-lm");
             }
         }
@@ -1109,6 +1203,214 @@ int main(void) {
             artifact_path.display()
         );
     }
+}
+
+
+fn parse_tool_command(raw: &str, windows_mode: bool) -> Option<(String, Vec<String>)> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if Path::new(trimmed).exists() {
+        return Some((trimmed.to_string(), Vec::new()));
+    }
+    let toks = split_command_tokens(trimmed, windows_mode);
+    if toks.is_empty() {
+        return None;
+    }
+    let mut idx = 0usize;
+    while idx < toks.len() {
+        let b = Path::new(&toks[idx])
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or(&toks[idx])
+            .to_ascii_lowercase();
+        let stem = b.strip_suffix(".exe").unwrap_or(&b);
+        if matches!(stem, "ccache" | "sccache" | "distcc" | "icecc" | "buildcache" | "clcache") {
+            idx += 1;
+            continue;
+        }
+        break;
+    }
+    if idx >= toks.len() {
+        return None;
+    }
+    Some((toks[idx].clone(), toks[idx + 1..].to_vec()))
+}
+
+fn select_cxx_compiler(
+    target: &str,
+    host: &str,
+    target_arch: &str,
+    target_os: &str,
+    target_env: &str,
+    target_abi: &str,
+) -> (String, Vec<String>) {
+    let target_under = target.replace('-', "_");
+    let cxx_under_key = format!("CXX_{target_under}");
+    let cxx_dash_key = format!("CXX_{target}");
+    let cxxflags_under_key = format!("CXXFLAGS_{target_under}");
+    let cxxflags_dash_key = format!("CXXFLAGS_{target}");
+    let windows_mode = cfg!(windows);
+
+    println!("cargo:rerun-if-env-changed={cxx_under_key}");
+    println!("cargo:rerun-if-env-changed={cxx_dash_key}");
+    println!("cargo:rerun-if-env-changed=TARGET_CXX");
+    println!("cargo:rerun-if-env-changed=CXX");
+    println!("cargo:rerun-if-env-changed={cxxflags_under_key}");
+    println!("cargo:rerun-if-env-changed={cxxflags_dash_key}");
+    println!("cargo:rerun-if-env-changed=TARGET_CXXFLAGS");
+    println!("cargo:rerun-if-env-changed=WASI_SYSROOT");
+    println!("cargo:rerun-if-env-changed=WASI_SDK_PATH");
+
+    let mut chosen: Option<(String, Vec<String>)> = None;
+    for key in [&cxx_under_key, &cxx_dash_key, "TARGET_CXX"] {
+        if let Ok(v) = env::var(key) {
+            if let Some(pair) = parse_tool_command(&v, windows_mode) {
+                chosen = Some(pair);
+                break;
+            }
+        }
+    }
+    if chosen.is_none() && target == host {
+        if let Ok(v) = env::var("CXX") {
+            chosen = parse_tool_command(&v, windows_mode);
+        }
+    }
+
+    let (cxx_bin, mut args) = chosen.unwrap_or_else(|| {
+        if target_arch == "wasm32" {
+            for cand in ["clang++-20", "clang++-19", "clang++-18", "clang++"] {
+                if Command::new(cand).arg("--version").output().is_ok() {
+                    return (cand.to_string(), Vec::new());
+                }
+            }
+            ("clang++".to_string(), Vec::new())
+        } else if target != host && target_os == "linux" {
+            let mut cands: Vec<String> = vec![
+                format!("{target}-g++"),
+                format!("{target}-c++"),
+            ];
+            match (target_arch, target_env, target_abi) {
+                ("aarch64", "musl", _) => cands.push("aarch64-linux-musl-g++".to_string()),
+                ("aarch64", "gnu", _) => cands.push("aarch64-linux-gnu-g++".to_string()),
+                ("x86_64", "musl", _) => cands.push("x86_64-linux-musl-g++".to_string()),
+                ("x86_64", "gnu", _) => cands.push("x86_64-linux-gnu-g++".to_string()),
+                ("arm", "musl", "eabihf") => cands.push("arm-linux-musleabihf-g++".to_string()),
+                ("arm", "gnu", "eabihf") => cands.push("arm-linux-gnueabihf-g++".to_string()),
+                ("arm", "musl", "eabi") => cands.push("arm-linux-musleabi-g++".to_string()),
+                ("arm", "gnu", "eabi") => cands.push("arm-linux-gnueabi-g++".to_string()),
+                ("x86", "musl", _) => cands.push("i686-linux-musl-g++".to_string()),
+                ("x86", "gnu", _) => cands.push("i686-linux-gnu-g++".to_string()),
+                _ => {}
+            }
+            for cand in cands {
+                if Command::new(&cand).arg("--version").output().is_ok() {
+                    return (cand, Vec::new());
+                }
+            }
+            if Command::new("clang++").arg("--version").output().is_ok() {
+                ("clang++".to_string(), Vec::new())
+            } else if let Ok(v) = env::var("CXX") {
+                parse_tool_command(&v, windows_mode).unwrap_or_else(|| ("c++".to_string(), Vec::new()))
+            } else {
+                ("c++".to_string(), Vec::new())
+            }
+        } else if target_os == "macos" {
+            ("clang++".to_string(), Vec::new())
+        } else {
+            ("c++".to_string(), Vec::new())
+        }
+    });
+
+    for key in [&cxxflags_under_key, &cxxflags_dash_key, "TARGET_CXXFLAGS"] {
+        if let Ok(v) = env::var(key) {
+            let extra = split_command_tokens(&v, windows_mode);
+            if !extra.is_empty() {
+                args.extend(extra);
+                break;
+            }
+        }
+    }
+
+    let base = Path::new(&cxx_bin)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or(&cxx_bin)
+        .to_ascii_lowercase();
+    if target != host && base.contains("clang") && !args.iter().any(|a| a.starts_with("--target=") || a == "-target") {
+        let clang_target = if target == "wasm32-unknown-unknown" {
+            "wasm32-wasi".to_string()
+        } else {
+            target.to_string()
+        };
+        args.push(format!("--target={clang_target}"));
+    }
+    if target_arch == "wasm32" && !args.iter().any(|a| a.starts_with("--sysroot")) {
+        let sysroot_opt = env::var("WASI_SYSROOT")
+            .ok()
+            .map(PathBuf::from)
+            .filter(|p| p.is_dir())
+            .or_else(|| {
+                env::var("WASI_SDK_PATH")
+                    .ok()
+                    .map(|p| PathBuf::from(p).join("share/wasi-sysroot"))
+                    .filter(|p| p.is_dir())
+            })
+            .or_else(|| {
+                for cand in ["/opt/wasi-sdk/share/wasi-sysroot", "/usr/share/wasi-sysroot"] {
+                    let p = PathBuf::from(cand);
+                    if p.is_dir() {
+                        return Some(p);
+                    }
+                }
+                None
+            });
+        if let Some(sr) = sysroot_opt {
+            args.push(format!("--sysroot={}", sr.display()));
+        }
+    }
+
+    (cxx_bin, args)
+}
+
+fn select_ar_tool(target: &str, host: &str, target_arch: &str) -> String {
+    let target_under = target.replace('-', "_");
+    let ar_under_key = format!("AR_{target_under}");
+    let ar_dash_key = format!("AR_{target}");
+    println!("cargo:rerun-if-env-changed={ar_under_key}");
+    println!("cargo:rerun-if-env-changed={ar_dash_key}");
+    println!("cargo:rerun-if-env-changed=TARGET_AR");
+    println!("cargo:rerun-if-env-changed=AR");
+
+    for key in [&ar_under_key, &ar_dash_key, "TARGET_AR"] {
+        if let Ok(v) = env::var(key) {
+            let trimmed = v.trim();
+            if !trimmed.is_empty() {
+                return trimmed.to_string();
+            }
+        }
+    }
+    if target == host {
+        if let Ok(v) = env::var("AR") {
+            let trimmed = v.trim();
+            if !trimmed.is_empty() {
+                return trimmed.to_string();
+            }
+        }
+    } else if target_arch == "wasm32" {
+        for cand in ["llvm-ar-20", "llvm-ar-19", "llvm-ar-18", "llvm-ar"] {
+            if Command::new(cand).arg("--version").output().is_ok() {
+                return cand.to_string();
+            }
+        }
+    } else {
+        let prefixed = format!("{target}-ar");
+        if Command::new(&prefixed).arg("--version").output().is_ok() {
+            return prefixed;
+        }
+    }
+    "ar".to_string()
 }
 
 fn main() {
@@ -1149,7 +1451,7 @@ fn main() {
         if force_static {
             println!("cargo:rustc-link-lib=static=bobcat_static");
             let is_apple = matches!(target_os.as_str(), "macos" | "ios" | "tvos" | "watchos" | "visionos");
-            if is_apple || matches!(target_os.as_str(), "android" | "freebsd") {
+            if is_apple || matches!(target_os.as_str(), "android" | "freebsd" | "openbsd") {
                 println!("cargo:rustc-link-lib=c++");
             } else if !matches!(target_os.as_str(), "windows" | "wasm32" | "wasm64" | "unknown") {
                 println!("cargo:rustc-link-lib=stdc++");
@@ -1188,18 +1490,29 @@ fn main() {
     emit_rerun_tree(&inc_dir);
     emit_rerun_tree(&src_dir);
 
-    let cxx = env::var("CXX").unwrap_or_else(|_| "c++".to_string());
-    let ar = env::var("AR").unwrap_or_else(|_| "ar".to_string());
+    let (cxx, cxx_extra_args) =
+        select_cxx_compiler(&target, &host, &target_arch, &target_os, &target_env, &target_abi);
+    let ar = select_ar_tool(&target, &host, &target_arch);
     let enable_werror = env::var("BOBCAT_RUST_WERROR").ok().as_deref() == Some("1");
     let enable_stack_usage = env::var("BOBCAT_RUST_STACK_USAGE").ok().as_deref() == Some("1");
+    let target_features = env::var("CARGO_CFG_TARGET_FEATURE").unwrap_or_default();
+    let has_wasm_simd128 = target_arch == "wasm32"
+        && target_features.split(',').any(|f| f.trim() == "simd128")
+        && !cxx_extra_args.iter().any(|f| f == "-mno-simd128");
 
     let obj_dir = out_dir.join("bobcat_objs");
     let _ = fs::remove_dir_all(&obj_dir);
     fs::create_dir_all(&obj_dir).expect("create bobcat_objs dir");
+    let wasm_gen_dir = out_dir.join("bobcat_wasm_gen");
+    let _ = fs::remove_dir_all(&wasm_gen_dir);
+    if has_wasm_simd128 {
+        fs::create_dir_all(&wasm_gen_dir).expect("create bobcat_wasm_gen dir");
+    }
 
     let is_clang = detect_is_clang(&cxx, &target_os);
-    let mut isa_cfg = parse_bobcat_isa_cmake(&isa_cmake, &target_arch, &target_os, is_clang);
-    if matches!(target_arch.as_str(), "x86_64" | "aarch64") {
+    let mut isa_cfg =
+        parse_bobcat_isa_cmake(&isa_cmake, &target_arch, &target_os, is_clang, has_wasm_simd128);
+    if matches!(target_arch.as_str(), "x86_64" | "aarch64" | "wasm32") {
         assert!(
             !isa_cfg.baseline_flags.is_empty(),
             "parsed empty baseline ISA flags for {target_arch}"
@@ -1238,7 +1551,7 @@ fn main() {
 
     let mut simd_tus: Vec<SimdTu> = Vec::new();
     if root_cmake.is_file() {
-        parse_simd_cmake(&root_cmake, &target_arch, &target_os, is_clang, &isa_cfg.vars, &mut simd_tus);
+        parse_simd_cmake(&root_cmake, &repo_root, &wasm_gen_dir, &target_arch, &target_os, is_clang, has_wasm_simd128, &isa_cfg.vars, &mut simd_tus);
     }
     let mut subdirs: Vec<PathBuf> = fs::read_dir(&src_dir)
         .expect("read src/")
@@ -1255,11 +1568,11 @@ fn main() {
         }
         let simd_cmake = sub.join("simd.cmake");
         if simd_cmake.is_file() {
-            parse_simd_cmake(&simd_cmake, &target_arch, &target_os, is_clang, &isa_cfg.vars, &mut simd_tus);
+            parse_simd_cmake(&simd_cmake, &repo_root, &wasm_gen_dir, &target_arch, &target_os, is_clang, has_wasm_simd128, &isa_cfg.vars, &mut simd_tus);
         }
     }
 
-    if matches!(target_arch.as_str(), "x86_64" | "aarch64") {
+    if matches!(target_arch.as_str(), "x86_64" | "aarch64") || has_wasm_simd128 {
         assert!(
             !simd_tus.is_empty(),
             "parsed zero SIMD TUs from CMakeLists.txt / simd.cmake for {target_arch}"
@@ -1286,7 +1599,10 @@ fn main() {
     let mut objs: Vec<PathBuf> = Vec::new();
 
     for tu in &simd_tus {
-        let src = repo_root.join(&tu.rel_path);
+        let src = tu
+            .src_override
+            .clone()
+            .unwrap_or_else(|| repo_root.join(&tu.rel_path));
         if src.is_file() {
             let obj_name = tu.rel_path.replace('/', "_").replace(".cpp", ".o");
             let obj = obj_dir.join(obj_name);
@@ -1319,6 +1635,8 @@ fn main() {
     write_compile_commands(
         &out_dir,
         &cxx,
+        &cxx_extra_args,
+        &target_arch,
         &isa_cfg.common_flags,
         enable_werror,
         enable_stack_usage,
@@ -1328,6 +1646,8 @@ fn main() {
     );
     run_jobs_parallel(
         &cxx,
+        &cxx_extra_args,
+        &target_arch,
         &isa_cfg.common_flags,
         enable_werror,
         enable_stack_usage,
@@ -1353,9 +1673,7 @@ fn main() {
     println!("cargo:rustc-link-search=native={}", out_dir.display());
     println!("cargo:rustc-link-lib=static=bobcat");
     let is_apple = matches!(target_os.as_str(), "macos" | "ios" | "tvos" | "watchos" | "visionos");
-    if is_apple {
-        println!("cargo:rustc-link-lib=c++");
-    } else if matches!(target_os.as_str(), "android" | "freebsd") {
+    if is_apple || matches!(target_os.as_str(), "android" | "freebsd" | "openbsd") {
         println!("cargo:rustc-link-lib=c++");
     } else if !matches!(target_os.as_str(), "windows" | "wasm32" | "wasm64" | "unknown") {
         println!("cargo:rustc-link-lib=stdc++");

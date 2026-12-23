@@ -310,6 +310,8 @@ pub enum Codec {
     Adsb = sys::BOBCAT_CODEC_ADSB,
     Ble = sys::BOBCAT_CODEC_BLE,
     Rfid = sys::BOBCAT_CODEC_RFID,
+    Tpc = sys::BOBCAT_CODEC_TPC,
+    QrModel2 = sys::BOBCAT_CODEC_QR_MODEL2,
 }
 
 impl Codec {
@@ -326,6 +328,8 @@ impl Codec {
             sys::BOBCAT_CODEC_ADSB => Some(Self::Adsb),
             sys::BOBCAT_CODEC_BLE => Some(Self::Ble),
             sys::BOBCAT_CODEC_RFID => Some(Self::Rfid),
+            sys::BOBCAT_CODEC_TPC => Some(Self::Tpc),
+            sys::BOBCAT_CODEC_QR_MODEL2 => Some(Self::QrModel2),
             _ => None,
         }
     }
@@ -1356,6 +1360,30 @@ impl<'a> PlanSpec<'a> {
         }
     }
 
+    pub const fn tpc(params: &'a TpcParams) -> Self {
+        Self {
+            raw: sys::bobcat_plan_spec_t {
+                codec: sys::BOBCAT_CODEC_TPC,
+                flags: 0,
+                batch: 1,
+                params: (params as *const TpcParams).cast::<c_void>(),
+            },
+            _lt: PhantomData,
+        }
+    }
+
+    pub const fn qr_model2(params: &'a QrModel2Params) -> Self {
+        Self {
+            raw: sys::bobcat_plan_spec_t {
+                codec: sys::BOBCAT_CODEC_QR_MODEL2,
+                flags: 0,
+                batch: 1,
+                params: (params as *const QrModel2Params).cast::<c_void>(),
+            },
+            _lt: PhantomData,
+        }
+    }
+
     pub const fn as_raw(&self) -> &sys::bobcat_plan_spec_t {
         &self.raw
     }
@@ -1502,6 +1530,12 @@ impl Plan {
         decoded: &mut [u8],
         report: &mut SoftResult,
     ) -> Result<()> {
+        ws.invalidate_diag();
+        if self.batch != 1 {
+            return Err(Error {
+                code: sys::BOBCAT_ERR_INVALID_ARG,
+            });
+        }
         let rw_ws = ws.as_rw();
         let raw_rx = rx.to_raw();
         let st = unsafe {
@@ -3273,6 +3307,282 @@ impl Context {
                 rw_ws,
                 rw_slice(data),
                 &mut report.0,
+            )
+        };
+        ws.record_soft_status(st)
+    }
+}
+
+
+// ============================================================================
+// Rectangular Extended-BCH Turbo Product Codes (TPC) & QR Model 2 Soft Helper
+// ============================================================================
+
+/// Rectangular `t = 2` Extended-BCH (`d_min = 6` -> 2D `d_min = 36`) Turbo Product Code profile.
+#[repr(u32)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum TpcProfile {
+    /// `eBCH(128,113,6)^2` (`12,769-bit (1,597 B)` payload -> `2,048 B` `16,384`-bit 2D codeword).
+    Tpc128x128 = sys::BOBCAT_TPC_128X128,
+    /// `eBCH(128,113,6)^2` with internal `CRC-32C` (`12,737-bit (1,593 B)` payload -> `2,048 B` codeword).
+    Tpc128x128Crc32c = sys::BOBCAT_TPC_128X128_CRC32C,
+    /// `eBCH(256,239,6)^2` (`57,121-bit (7,141 B)` payload -> `8,192 B` `65,536`-bit 2D codeword).
+    Tpc256x256 = sys::BOBCAT_TPC_256X256,
+    /// `eBCH(256,239,6)^2` with internal `CRC-32C` (`57,089-bit (7,137 B)` payload -> `8,192 B` codeword).
+    Tpc256x256Crc32c = sys::BOBCAT_TPC_256X256_CRC32C,
+}
+
+/// Parameters for [`Context::tpc_encode`], [`Context::tpc_decode`], and [`Context::tpc_decode_soft`].
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TpcParams(sys::bobcat_tpc_params_t);
+
+impl TpcParams {
+    /// Constructs TPC parameters (`half_iterations = 0` defaults to `8`, `chase_bits = 0` defaults to `4`).
+    pub const fn new(profile: TpcProfile, half_iterations: u32, chase_bits: u32) -> Self {
+        Self(sys::bobcat_tpc_params_t {
+            profile: profile as u32,
+            half_iterations,
+            chase_bits,
+            flags: 0,
+        })
+    }
+
+    /// Default configuration (`8` half-iterations, `p = 4` Gray-code Chase patterns per row/col).
+    pub const fn default_for(profile: TpcProfile) -> Self {
+        Self::new(profile, 0, 0)
+    }
+
+    pub const fn with_flags(mut self, flags: u32) -> Self {
+        self.0.flags = flags;
+        self
+    }
+
+    pub const fn as_raw(&self) -> &sys::bobcat_tpc_params_t {
+        &self.0
+    }
+}
+
+/// Queries required 64-byte-aligned workspace size for `TPC` operations.
+pub fn tpc_workspace_bytes(params: &TpcParams) -> Result<usize> {
+    let mut bytes = 0usize;
+    check(unsafe { sys::bobcat_tpc_workspace_bytes(params.as_raw(), &mut bytes) })?;
+    Ok(bytes)
+}
+
+/// ISO/IEC 18004 QR Model 2 Error Correction Level (`L`, `M`, `Q`, `H`).
+#[repr(u32)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum QrEcLevel {
+    L = sys::BOBCAT_QR_EC_L,
+    M = sys::BOBCAT_QR_EC_M,
+    Q = sys::BOBCAT_QR_EC_Q,
+    H = sys::BOBCAT_QR_EC_H,
+}
+
+/// Soft LLR input layout for [`Context::qr_model2_decode_soft`].
+#[repr(u32)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum QrInputKind {
+    /// Interleaved codeword-stream LLRs (`total_codewords * 8 + remainder_bits`, unmasked).
+    CodewordLlrs = sys::BOBCAT_QR_INPUT_CODEWORD_LLRS,
+    /// Full `dimension * dimension` row-major masked QR module grid LLRs (`+LLR -> white 0`, `-LLR -> dark 1`).
+    GridLlrs = sys::BOBCAT_QR_INPUT_GRID_LLRS,
+}
+
+/// Parameters for [`qr_model2_geometry`], [`Context::qr_model2_encode`], and [`Context::qr_model2_decode_soft`].
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct QrModel2Params(sys::bobcat_qr_model2_params_t);
+
+impl QrModel2Params {
+    /// Constructs QR Model 2 parameters (`version` in `1..=40`, `mask_pattern` in `0..=7`).
+    pub const fn new(
+        version: u32,
+        ec_level: QrEcLevel,
+        mask_pattern: u32,
+        input_kind: QrInputKind,
+        soft_mode: Rs1bSoftMode,
+    ) -> Self {
+        Self(sys::bobcat_qr_model2_params_t {
+            version,
+            ec_level: ec_level as u32,
+            mask_pattern,
+            input_kind: input_kind as u32,
+            soft_mode: soft_mode as u32,
+            flags: 0,
+        })
+    }
+
+    /// Masked `dimension * dimension` QR module grid configuration using `GmdChase` soft RS decoding.
+    pub const fn masked_grid(version: u32, ec_level: QrEcLevel, mask_pattern: u32) -> Self {
+        Self::new(
+            version,
+            ec_level,
+            mask_pattern,
+            QrInputKind::GridLlrs,
+            Rs1bSoftMode::GmdChase,
+        )
+    }
+
+    /// Interleaved codeword-stream LLR configuration using `GmdChase` soft RS decoding.
+    pub const fn codeword_llrs(version: u32, ec_level: QrEcLevel) -> Self {
+        Self::new(
+            version,
+            ec_level,
+            0,
+            QrInputKind::CodewordLlrs,
+            Rs1bSoftMode::GmdChase,
+        )
+    }
+
+    pub const fn with_flags(mut self, flags: u32) -> Self {
+        self.0.flags = flags;
+        self
+    }
+
+    pub const fn as_raw(&self) -> &sys::bobcat_qr_model2_params_t {
+        &self.0
+    }
+}
+
+/// ISO/IEC 18004 Table 9 + Table E.1 geometry for a QR Model 2 `(version, ec_level)` configuration.
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct QrModel2Geometry(sys::bobcat_qr_model2_geometry_t);
+
+impl QrModel2Geometry {
+    pub const fn dimension(&self) -> u32 { self.0.dimension }
+    pub const fn total_blocks(&self) -> u32 { self.0.total_blocks }
+    pub const fn group1_blocks(&self) -> u32 { self.0.group1_blocks }
+    pub const fn group2_blocks(&self) -> u32 { self.0.group2_blocks }
+    pub const fn group1_n(&self) -> u32 { self.0.group1_n }
+    pub const fn group1_k(&self) -> u32 { self.0.group1_k }
+    pub const fn group2_n(&self) -> u32 { self.0.group2_n }
+    pub const fn group2_k(&self) -> u32 { self.0.group2_k }
+    pub const fn parity_bytes(&self) -> u32 { self.0.parity_bytes }
+    pub const fn remainder_bits(&self) -> u32 { self.0.remainder_bits }
+    pub const fn total_codewords(&self) -> usize { self.0.total_codewords }
+    pub const fn data_bytes(&self) -> usize { self.0.data_bytes }
+    pub const fn expected_llr_count(&self) -> usize { self.0.expected_llr_count }
+    pub const fn workspace_bytes(&self) -> usize { self.0.workspace_bytes }
+}
+
+/// Queries exact ISO/IEC 18004 QR Model 2 geometry and workspace requirements (`Versions 1..=40`).
+pub fn qr_model2_geometry(params: &QrModel2Params) -> Result<QrModel2Geometry> {
+    let mut geom = QrModel2Geometry::default();
+    check(unsafe { sys::bobcat_qr_model2_geometry(params.as_raw(), &mut geom.0) })?;
+    Ok(geom)
+}
+
+impl Context {
+    /// Encodes a Rectangular eBCH Turbo Product Code frame (`128x128` or `256x256`, optional `CRC-32C`).
+    pub fn tpc_encode(
+        &self,
+        params: &TpcParams,
+        data: &[u8],
+        ws: &mut Workspace,
+        codeword: &mut [u8],
+    ) -> Result<()> {
+        check(unsafe {
+            sys::bobcat_tpc_encode(
+                &self.0,
+                params.as_raw(),
+                ro_slice(data),
+                ws.as_rw(),
+                rw_slice(codeword),
+            )
+        })
+    }
+
+    /// Iterative bounded-distance row/column hard ping-pong TPC decode.
+    pub fn tpc_decode(
+        &self,
+        params: &TpcParams,
+        received: &[u8],
+        ws: &mut Workspace,
+        data: &mut [u8],
+        report: &mut HardResult,
+    ) -> Result<()> {
+        ws.invalidate_diag();
+        let rw_ws = ws.as_rw();
+        let st = unsafe {
+            sys::bobcat_tpc_decode(
+                &self.0,
+                params.as_raw(),
+                ro_slice(received),
+                rw_ws,
+                rw_slice(data),
+                &mut report.0,
+            )
+        };
+        ws.record_hard_status(st)
+    }
+
+    /// Verified Chase-Pyndiah turbo soft-decision TPC decode with 2D `d_min = 36` analytic VTC gate.
+    pub fn tpc_decode_soft(
+        &self,
+        params: &TpcParams,
+        rx: &Rx<'_>,
+        ws: &mut Workspace,
+        data: &mut [u8],
+        report: &mut SoftResult,
+    ) -> Result<()> {
+        ws.invalidate_diag();
+        let raw_rx = rx.to_raw();
+        let rw_ws = ws.as_rw();
+        let st = unsafe {
+            sys::bobcat_tpc_decode_soft(
+                &self.0,
+                params.as_raw(),
+                &raw_rx,
+                rw_ws,
+                rw_slice(data),
+                &mut report.0,
+            )
+        };
+        ws.record_soft_status(st)
+    }
+
+    /// Encodes a QR Model 2 payload into either an interleaved codeword stream or a full masked module grid.
+    pub fn qr_model2_encode(
+        &self,
+        params: &QrModel2Params,
+        data: &[u8],
+        ws: &mut Workspace,
+        output: &mut [u8],
+    ) -> Result<()> {
+        check(unsafe {
+            sys::bobcat_qr_model2_encode(
+                &self.0,
+                params.as_raw(),
+                ro_slice(data),
+                ws.as_rw(),
+                rw_slice(output),
+            )
+        })
+    }
+
+    /// Verified soft-decision QR Model 2 multi-block RS decode (`looks >= total_blocks`, atomic 2-phase commit).
+    pub fn qr_model2_decode_soft(
+        &self,
+        params: &QrModel2Params,
+        rx: &Rx<'_>,
+        ws: &mut Workspace,
+        data: &mut [u8],
+        aggregate_report: &mut SoftResult,
+    ) -> Result<()> {
+        ws.invalidate_diag();
+        let raw_rx = rx.to_raw();
+        let rw_ws = ws.as_rw();
+        let st = unsafe {
+            sys::bobcat_qr_model2_decode_soft(
+                &self.0,
+                params.as_raw(),
+                &raw_rx,
+                rw_ws,
+                rw_slice(data),
+                &mut aggregate_report.0,
             )
         };
         ws.record_soft_status(st)

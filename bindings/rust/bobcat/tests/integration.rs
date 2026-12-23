@@ -1908,3 +1908,171 @@ fn osd_encode_magic_collision_and_zero_ws_status() {
         Some(Status::WorkspaceTooSmall)
     );
 }
+
+
+#[test]
+fn c_header_enum_and_67_export_parity() {
+    use bobcat::{
+        abi_version, QrEcLevel, QrInputKind, TpcProfile,
+    };
+    let manifest_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let repo_root = manifest_dir.join("../../..");
+    let exports_txt = std::fs::read_to_string(repo_root.join("abi/exports.txt")).unwrap();
+    let exports: Vec<&str> = exports_txt
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .collect();
+    assert_eq!(exports.len(), 67, "BOBCAT_2.0 must export exact 67 C99 symbols");
+    assert!(exports.contains(&"bobcat_tpc_decode_soft"));
+    assert!(exports.contains(&"bobcat_qr_model2_decode_soft"));
+
+    let hdr = std::fs::read_to_string(repo_root.join("include/bobcat/bobcat.h")).unwrap();
+    assert_eq!(abi_version(), 0x0002_0000);
+    assert!(hdr.contains("BOBCAT_CODEC_TPC          = 11u"));
+    assert!(hdr.contains("BOBCAT_CODEC_QR_MODEL2    = 12u"));
+    assert_eq!(Codec::Tpc as u32, 11);
+    assert_eq!(Codec::QrModel2 as u32, 12);
+    assert_eq!(TpcProfile::Tpc128x128 as u32, 1);
+    assert_eq!(TpcProfile::Tpc256x256Crc32c as u32, 4);
+    assert_eq!(QrEcLevel::L as u32, 0);
+    assert_eq!(QrEcLevel::H as u32, 3);
+    assert_eq!(QrInputKind::CodewordLlrs as u32, 0);
+    assert_eq!(QrInputKind::GridLlrs as u32, 1);
+}
+
+#[test]
+fn plan_decode_soft_one_rejects_multiword_batch_b2_02() {
+    let ctx = Context::new(Isa::Auto).unwrap();
+    let rs_params = Rs1bParams::new(15, 9, 0x11d, 1, 1, Rs1bBasis::Poly).with_soft_mode(Rs1bSoftMode::GmdChase);
+    // Multi-word RS1B plan (batch = 2): decode_soft_one MUST reject with Status::InvalidArg
+    // instead of reading a second bobcat_rx_t out-of-bounds off the stack!
+    let plan2 = Plan::new(&ctx, &PlanSpec::rs1b(&rs_params, 2)).unwrap();
+    let mut ws = plan2.new_workspace().unwrap();
+    let pol = VerifyPolicy::new().unwrap().with_looks(2);
+    let llrs = vec![1600i16; 15 * 8];
+    let rx = Rx::new(&pol, LlrSlice::I16(&llrs));
+    let mut decoded = vec![0u8; 30];
+    let mut rep = SoftResult::default();
+    let err = plan2
+        .decode_soft_one(&rx, None, &mut ws, &mut decoded, &mut rep)
+        .unwrap_err();
+    assert_eq!(err.status(), Some(Status::InvalidArg));
+    assert_eq!(ws.soft_diag().unwrap_err().status(), Some(Status::BadState));
+}
+
+#[test]
+fn tpc_128x128_crc32c_hard_soft_and_plan_roundtrip() {
+    use bobcat::{tpc_workspace_bytes, TpcParams, TpcProfile};
+
+    let ctx = Context::new(Isa::Auto).unwrap();
+    let p = TpcParams::default_for(TpcProfile::Tpc128x128Crc32c);
+    let mut ws = Workspace::new(tpc_workspace_bytes(&p).unwrap()).unwrap();
+
+    let mut msg = vec![0u8; 1593];
+    for (i, b) in msg.iter_mut().enumerate() {
+        *b = ((i * 73 + 19) & 0xff) as u8;
+    }
+    msg[1592] &= 0x80; // 12,737 bits = 1,592 full bytes + 1 MSB bit
+    let mut cw = vec![0u8; 2048];
+    ctx.tpc_encode(&p, &msg, &mut ws, &mut cw).unwrap();
+
+    // Hard decode with 1 flipped bit
+    let mut rx_hard = cw.clone();
+    rx_hard[17] ^= 0x40;
+    let mut dec = vec![0u8; 1593];
+    let mut hrep = HardResult::default();
+    ctx.tpc_decode(&p, &rx_hard, &mut ws, &mut dec, &mut hrep).unwrap();
+    assert_eq!(dec, msg);
+    assert_eq!(hrep.corrected(), 1);
+
+    // Soft Chase-Pyndiah recovery over a 3x3 erased stopping set (uncorrectable by hard ping-pong!)
+    let mut llrs = vec![0i16; 16384];
+    for bit in 0..16384usize {
+        let b = (cw[bit >> 3] >> (7 - (bit & 7))) & 1;
+        llrs[bit] = if b != 0 { -2048 } else { 2048 };
+    }
+    for r in [5usize, 19, 44] {
+        for c in [7usize, 33, 91] {
+            llrs[r * 128 + c] = 0; // erased!
+        }
+    }
+    let pol = VerifyPolicy::new().unwrap().with_fa_bits(24).with_odds_bits(8).with_looks(1);
+    dec.fill(0);
+    let mut srep = SoftResult::default();
+    ctx.tpc_decode_soft(&p, &Rx::new(&pol, LlrSlice::I16(&llrs)), &mut ws, &mut dec, &mut srep)
+        .unwrap();
+    assert!(srep.verify().is_accepted());
+    assert_eq!(dec, msg);
+
+    // Compiled PlanSpec::tpc parity
+    let plan = Plan::new(&ctx, &PlanSpec::tpc(&p)).unwrap();
+    assert_eq!(plan.codec(), Some(Codec::Tpc));
+    let mut pws = plan.new_workspace().unwrap();
+    let mut cw2 = vec![0u8; 2048];
+    plan.encode(&msg, &mut pws, &mut cw2).unwrap();
+    assert_eq!(cw2, cw);
+    dec.fill(0);
+    let mut srep2 = SoftResult::default();
+    plan.decode_soft_one(&Rx::new(&pol, LlrSlice::I16(&llrs)), None, &mut pws, &mut dec, &mut srep2)
+        .unwrap();
+    assert_eq!(dec, msg);
+}
+
+#[test]
+fn qr_model2_v5_q_masked_grid_soft_and_plan_roundtrip() {
+    use bobcat::{qr_model2_geometry, QrEcLevel, QrModel2Params};
+
+    let ctx = Context::new(Isa::Auto).unwrap();
+    let p = QrModel2Params::masked_grid(5, QrEcLevel::Q, 3);
+    let geom = qr_model2_geometry(&p).unwrap();
+    assert_eq!(geom.dimension(), 37);
+    assert_eq!(geom.total_blocks(), 4);
+    assert_eq!(geom.data_bytes(), 62);
+    assert_eq!(geom.expected_llr_count(), 37 * 37);
+
+    let mut ws = Workspace::new(geom.workspace_bytes()).unwrap();
+    let mut msg = vec![0u8; 62];
+    for (i, b) in msg.iter_mut().enumerate() {
+        *b = ((i * 53 + 11) & 0xff) as u8;
+    }
+    let mut grid = vec![0u8; 37 * 37];
+    ctx.qr_model2_encode(&p, &msg, &mut ws, &mut grid).unwrap();
+
+    let mut llrs = vec![0i16; 37 * 37];
+    for i in 0..(37 * 37) {
+        llrs[i] = if grid[i] != 0 { -6400 } else { 6400 };
+    }
+    // 4x4 specular glare erasure patch in the center of the QR symbol
+    for r in 14..18usize {
+        for c in 14..18usize {
+            llrs[r * 37 + c] = 0;
+        }
+    }
+
+    // looks < total_blocks -> Status::Calibration
+    let bad_pol = VerifyPolicy::new().unwrap().with_looks(3);
+    let mut dec = vec![0xA5u8; 62];
+    let mut rep = SoftResult::default();
+    let cal_err = ctx
+        .qr_model2_decode_soft(&p, &Rx::new(&bad_pol, LlrSlice::I16(&llrs)), &mut ws, &mut dec, &mut rep)
+        .unwrap_err();
+    assert_eq!(cal_err.status(), Some(Status::Calibration));
+    assert!(dec.iter().all(|&b| b == 0xA5), "atomic VTC must not mutate output on error");
+
+    let pol = VerifyPolicy::new().unwrap().with_fa_bits(24).with_odds_bits(8).with_looks(geom.total_blocks());
+    ctx.qr_model2_decode_soft(&p, &Rx::new(&pol, LlrSlice::I16(&llrs)), &mut ws, &mut dec, &mut rep)
+        .unwrap();
+    assert!(rep.verify().is_accepted());
+    assert_eq!(dec, msg);
+
+    // Compiled PlanSpec::qr_model2 parity
+    let plan = Plan::new(&ctx, &PlanSpec::qr_model2(&p)).unwrap();
+    assert_eq!(plan.codec(), Some(Codec::QrModel2));
+    let mut pws = plan.new_workspace().unwrap();
+    dec.fill(0);
+    let mut rep2 = SoftResult::default();
+    plan.decode_soft_one(&Rx::new(&pol, LlrSlice::I16(&llrs)), None, &mut pws, &mut dec, &mut rep2)
+        .unwrap();
+    assert_eq!(dec, msg);
+}

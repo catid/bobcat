@@ -1,4 +1,4 @@
-//! Low-level C99 FFI bindings to all 60 `BOBCAT_2.0` exports in `include/bobcat/bobcat.h`.
+//! Low-level C99 FFI bindings to all 67 `BOBCAT_2.0` exports in `include/bobcat/bobcat.h`.
 #![allow(non_camel_case_types)]
 
 use core::ffi::{c_char, c_void};
@@ -62,6 +62,26 @@ pub const BOBCAT_CODEC_VARA_HF: bobcat_codec_t = 7;
 pub const BOBCAT_CODEC_ADSB: bobcat_codec_t = 8;
 pub const BOBCAT_CODEC_BLE: bobcat_codec_t = 9;
 pub const BOBCAT_CODEC_RFID: bobcat_codec_t = 10;
+pub const BOBCAT_CODEC_TPC: bobcat_codec_t = 11;
+pub const BOBCAT_CODEC_QR_MODEL2: bobcat_codec_t = 12;
+
+// bobcat_tpc_profile_t
+pub type bobcat_tpc_profile_t = u32;
+pub const BOBCAT_TPC_128X128: bobcat_tpc_profile_t = 1;
+pub const BOBCAT_TPC_128X128_CRC32C: bobcat_tpc_profile_t = 2;
+pub const BOBCAT_TPC_256X256: bobcat_tpc_profile_t = 3;
+pub const BOBCAT_TPC_256X256_CRC32C: bobcat_tpc_profile_t = 4;
+
+// bobcat_qr_ec_level_t & bobcat_qr_input_kind_t
+pub type bobcat_qr_ec_level_t = u32;
+pub const BOBCAT_QR_EC_L: bobcat_qr_ec_level_t = 0;
+pub const BOBCAT_QR_EC_M: bobcat_qr_ec_level_t = 1;
+pub const BOBCAT_QR_EC_Q: bobcat_qr_ec_level_t = 2;
+pub const BOBCAT_QR_EC_H: bobcat_qr_ec_level_t = 3;
+
+pub type bobcat_qr_input_kind_t = u32;
+pub const BOBCAT_QR_INPUT_CODEWORD_LLRS: bobcat_qr_input_kind_t = 0;
+pub const BOBCAT_QR_INPUT_GRID_LLRS: bobcat_qr_input_kind_t = 1;
 
 // Verification structural check flags
 pub const BOBCAT_CHECK_SYNDROME: u32 = 1;
@@ -459,6 +479,45 @@ pub struct bobcat_rfid_params_t {
 }
 
 #[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct bobcat_tpc_params_t {
+    pub profile: u32,
+    pub half_iterations: u32,
+    pub chase_bits: u32,
+    pub flags: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct bobcat_qr_model2_params_t {
+    pub version: u32,
+    pub ec_level: u32,
+    pub mask_pattern: u32,
+    pub input_kind: u32,
+    pub soft_mode: u32,
+    pub flags: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct bobcat_qr_model2_geometry_t {
+    pub dimension: u32,
+    pub total_blocks: u32,
+    pub group1_blocks: u32,
+    pub group2_blocks: u32,
+    pub group1_n: u32,
+    pub group1_k: u32,
+    pub group2_n: u32,
+    pub group2_k: u32,
+    pub parity_bytes: u32,
+    pub remainder_bits: u32,
+    pub total_codewords: usize,
+    pub data_bytes: usize,
+    pub expected_llr_count: usize,
+    pub workspace_bytes: usize,
+}
+
+#[repr(C)]
 pub struct bobcat_plan_t {
     _private: [u8; 0],
 }
@@ -527,6 +586,10 @@ const _: () = {
     assert!(size_of::<bobcat_adsb_params_t>() == 20);
     assert!(size_of::<bobcat_ble_params_t>() == 24);
     assert!(size_of::<bobcat_rfid_params_t>() == 28);
+    assert!(size_of::<bobcat_tpc_params_t>() == 16);
+    assert!(size_of::<bobcat_qr_model2_params_t>() == 24);
+    assert!(size_of::<bobcat_qr_model2_geometry_t>() == 40 + 4 * size_of::<usize>());
+    assert!(offset_of!(bobcat_qr_model2_geometry_t, total_codewords) == 40);
 };
 
 #[cfg(target_pointer_width = "64")]
@@ -1057,5 +1120,55 @@ extern "C" {
         workspace: bobcat_rw_t,
         data: bobcat_rw_t,
         report: *mut bobcat_soft_result_t,
+    ) -> bobcat_status_t;
+
+    // 61-64. Rectangular Extended-BCH Turbo Product Codes (TPC)
+    pub fn bobcat_tpc_workspace_bytes(
+        p: *const bobcat_tpc_params_t,
+        bytes: *mut usize,
+    ) -> bobcat_status_t;
+    pub fn bobcat_tpc_encode(
+        ctx: *const bobcat_context_t,
+        p: *const bobcat_tpc_params_t,
+        data: bobcat_ro_t,
+        workspace: bobcat_rw_t,
+        codeword: bobcat_rw_t,
+    ) -> bobcat_status_t;
+    pub fn bobcat_tpc_decode(
+        ctx: *const bobcat_context_t,
+        p: *const bobcat_tpc_params_t,
+        received: bobcat_ro_t,
+        workspace: bobcat_rw_t,
+        data: bobcat_rw_t,
+        report: *mut bobcat_hard_result_t,
+    ) -> bobcat_status_t;
+    pub fn bobcat_tpc_decode_soft(
+        ctx: *const bobcat_context_t,
+        p: *const bobcat_tpc_params_t,
+        rx: *const bobcat_rx_t,
+        workspace: bobcat_rw_t,
+        data: bobcat_rw_t,
+        report: *mut bobcat_soft_result_t,
+    ) -> bobcat_status_t;
+
+    // 65-67. ISO/IEC 18004 QR Model 2 (Versions 1..40, L/M/Q/H) Soft Deinterleaver & Multi-Block RS Helper
+    pub fn bobcat_qr_model2_geometry(
+        p: *const bobcat_qr_model2_params_t,
+        out: *mut bobcat_qr_model2_geometry_t,
+    ) -> bobcat_status_t;
+    pub fn bobcat_qr_model2_encode(
+        ctx: *const bobcat_context_t,
+        p: *const bobcat_qr_model2_params_t,
+        data: bobcat_ro_t,
+        workspace: bobcat_rw_t,
+        output: bobcat_rw_t,
+    ) -> bobcat_status_t;
+    pub fn bobcat_qr_model2_decode_soft(
+        ctx: *const bobcat_context_t,
+        p: *const bobcat_qr_model2_params_t,
+        rx: *const bobcat_rx_t,
+        workspace: bobcat_rw_t,
+        data: bobcat_rw_t,
+        aggregate_report: *mut bobcat_soft_result_t,
     ) -> bobcat_status_t;
 }
