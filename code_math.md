@@ -1,16 +1,16 @@
-# Bobcat (`BOBCAT_1.0`) — SIMD Kernel Tables, Arena Layout & Implementation Notes
+# Bobcat (`BOBCAT_2.0`) — SIMD Kernel Tables, Arena Layout & Implementation Notes
 
-*Overview: [`math.md`](math.md) · Chapter Index & 60-Symbol ABI Map: [`math_details.md`](math_details.md) · Public Headers: [`include/bobcat/bobcat.h`](include/bobcat/bobcat.h), [`include/bobcat/bobcat.hpp`](include/bobcat/bobcat.hpp)*
+*Overview: [`math.md`](math.md) · Chapter Index & 67-Symbol ABI Map: [`math_details.md`](math_details.md) · Public Headers: [`include/bobcat/bobcat.h`](include/bobcat/bobcat.h), [`include/bobcat/bobcat.hpp`](include/bobcat/bobcat.hpp)*
 
-This document maps the equations in [`docs/math/`](docs/math/01-verification-and-vtc.md) onto Bobcat's runtime dispatch architecture, caller-owned 64-byte-aligned arenas (`bobcat_plan_t`, `bobcat_vara_state_t`, and disposable workspace diagnostic headers at the workspace prefix), and the **8 per-TU SIMD kernel tables (`44` live function slots across `7` concrete ISA tiers)** enforced mechanically by `scripts/audit_isa.py` and `scripts/verify_perf_gates.py --check-source`.
+This document maps the equations in [`docs/math/`](docs/math/01-verification-and-vtc.md) onto Bobcat's runtime dispatch architecture, caller-owned 64-byte-aligned arenas (`bobcat_plan_t`, `bobcat_vara_state_t`, and disposable workspace diagnostic headers at the workspace prefix), and the **9 per-TU SIMD kernel tables (`48` live function slots across `8` concrete ISA tiers + `Auto` = `9` `bobcat_isa_t` selectors)** enforced mechanically by `scripts/audit_isa.py` and `scripts/verify_perf_gates.py --check-source`.
 
 ---
 
 ## 1. Per-TU SIMD Isolation, `bobcat_plan_t` & Workspace-Prefix Diagnostics
 
-### 1.1 Seven Concrete ISA Tiers & Compiler Isolation
+### 1.1 Eight Concrete ISA Tiers (`9` `bobcat_isa_t` Selectors incl. `Auto`) & Compiler Isolation
 
-Every non-kernel core translation unit compiles with baseline general-purpose-register flags (`-fno-exceptions -fno-rtti -fno-lto`; `-march=x86-64 -mno-mmx -mno-sse -mno-sse2 ...` with tail extensions disabled on x86-64; `-march=armv8-a+nosimd+nocrypto -mgeneral-regs-only -mno-outline-atomics` on ARM64, plus `-mcpu=generic` on Apple Clang so host extensions such as SVE, SHA3, LSE, or 64-bit crypto `PMULL` never leak into baseline objects). Each of the **8 subsystems** compiles isolated kernel TUs (`5` x86-64 SIMD tiers or `1` ARM64 NEON tier, plus baseline `Scalar` inside core) corresponding to the 7 concrete `bobcat_isa_t` selectors (`BOBCAT_ISA_AUTO = 0` resolves at `bobcat_context_init` via CPUID/`XGETBV` or `HWCAP` to the highest supported tier):
+Every non-kernel core translation unit compiles with baseline general-purpose-register flags (`-fno-exceptions -fno-rtti -fno-lto`; `-march=x86-64 -mno-mmx -mno-sse -mno-sse2 ...` with tail extensions disabled on x86-64; `-march=armv8-a+nosimd+nocrypto -mgeneral-regs-only -mno-outline-atomics` on ARM64, plus `-mcpu=generic` on Apple Clang so host extensions such as SVE, SHA3, LSE, or 64-bit crypto `PMULL` never leak into baseline objects). Each of the **9 SIMD subsystems** compiles isolated kernel TUs (`5` x86-64 SIMD tiers, runtime-dispatched `ARM64` `NEON` subtiers, or freestanding `WASM_SIMD128`, plus baseline `Scalar` inside core) corresponding to the 8 concrete `bobcat_isa_t` selectors (`9` total enum selectors including `BOBCAT_ISA_AUTO = 0`) (`BOBCAT_ISA_AUTO = 0` resolves at `bobcat_context_init` via CPUID/`XGETBV` or `HWCAP` to the highest supported tier):
 
 | `bobcat_isa_t` | Tier Token | Target Per-TU Flags (`cmake/BobcatISA.cmake` & `simd.cmake`) | Vector Width & Primary Arithmetic Primitives |
 |---:|---|---|---|
@@ -20,9 +20,10 @@ Every non-kernel core translation unit compiles with baseline general-purpose-re
 | `4` (`AVX2_GFNI`) | `avx2_gfni` | `-march=x86-64 -mavx2 -mgfni -mno-avx512f -mno-fma -mno-f16c` | 256-bit `VGF2P8AFFINEQB` / `VGF2P8AFFINEINVQB` + `VGF2P8MULB` (`0x11B`) |
 | `5` (`AVX512`) | `avx512` | `-march=x86-64 -mavx512f -mavx512bw -mavx512vl -mno-avx512dq -mno-gfni` | 512-bit `VPTERNLOGQ`, `k`-mask predicates, 16/32-bit ZMM ACS & BP |
 | `6` (`AVX512_GFNI`) | `avx512_gfni` | `-march=x86-64 -mavx512f -mavx512bw -mavx512vl -mno-avx512dq -mgfni` | 512-bit 64-lane `VGF2P8AFFINEQB` + `VGF2P8MULB`, 1-ZMM (`r<=32`) & 2-ZMM (`r<=128`) RiBM |
-| `7` (`NEON`) | `neon_v80` | `-march=armv8-a+simd+nocrypto -mno-outline-atomics` (`0` crypto/SVE/LSE) | 128-bit `VMULL.P8` polynomial byte products + `VTBL` nibble reduction |
+| `7` (`NEON`) | `neon_{v80,pmull,dotprod,sha3}` | `-march=armv8-a+simd+nocrypto` baseline + runtime `HWCAP` `+crypto`/`+dotprod`/`+sha3` subtiers | 128-bit `VMULL.P8` + `VTBL`, `UDOT`/`SDOT`, `EOR3` |
+| `8` (`WASM_SIMD128`) | `wasm_simd128` | `-msimd128 -mno-relaxed-simd` (baseline core `-mno-simd128`, `0` float opcodes) | 128-bit `i8x16.swizzle` split-nibble GF/Artin–Schreier LUTs & `i16x8` ACS/BP |
 
-Notice `-mno-avx512dq` is explicitly enforced on both AVX-512 tiers. Every library build compiles **`87` objects on x86-64** (`47` baseline/scalar TUs + `40` x86 SIMD leaf TUs across `8` subsystems $`\times`$ `5` x86 SIMD tiers) and **`55` objects on ARM64** (`47` baseline/scalar TUs + `8` baseline `ARMv8.0-A NEON` leaf TUs), all obeying `.su <= 12,288 B` per-function stack usage with `0` hot-loop `%zmm` or ARM64 `Q`-register spills.
+Notice `-mno-avx512dq` is explicitly enforced on both AVX-512 tiers. Every library build compiles **`98` objects on x86-64** (`53` baseline/scalar TUs + `45` x86 SIMD leaf TUs across `9` subsystems $`\times`$ `5` x86 SIMD tiers) and **`74` objects on ARM64** (`53` baseline/scalar TUs + `21` runtime-isolated `ARMv8.0-A NEON` / `PMULL` / `DotProd` / `SHA3` leaf TUs), plus **`62` objects on `wasm32` `SIMD128`** (`53` `-mno-simd128` core TUs + `9` `-msimd128` leaf TUs), all obeying `.su <= 12,288 B` per-function stack usage with `0` hot-loop `%zmm` or ARM64 `Q`-register spills.
 
 ### 1.2 Precompiled `bobcat_plan_t` & Workspace-Prefix Diagnostics
 
@@ -31,9 +32,9 @@ Notice `-mno-avx512dq` is explicitly enforced on both AVX-512 tiers. Every libra
 
 ---
 
-## 2. Complete 8-Table, 44-Slot SIMD Kernel Map (`scripts/reachability.json`)
+## 2. Complete 9-Table, 48-Slot SIMD Kernel Map (`scripts/reachability.json`)
 
-Every slot in every table is populated for all 7 concrete tiers and mechanically verified to have $`\ge 1`$ production caller reachable from the 60 C99 exports (`0` dead slots):
+Every slot in every table is populated across all 8 concrete ISA tiers (`66` SIMD/scalar kernel TUs) and mechanically verified to have $`\ge 1`$ production caller reachable from the 67 C99 exports (`0` dead slots):
 
 | Table Struct (`header`) | Slots | Slot Names & Primary Mathematical Roles |
 |---|---:|---|
@@ -45,6 +46,7 @@ Every slot in every table is populated for all 7 concrete tiers and mechanically
 | **`LdpcKernelTable`** (`src/ldpc/kernels.hpp`) | `8` | `init_var_totals_q8`, `bp_layered_sweep` (row-layered normalized min-sum total/edge update), `slice_and_check_syndrome` (hard slice + full row-parity check), `gauss_jordan_rref_256`, `tep_score_batch16`, `osd_prep_gnp_luts`, `osd_feed_prefix`, `pack_le64_to_msb` |
 | **`VaraKernelTable`** (`src/vara_hf/kernels.hpp`) | `4` | `qrn_scale_tones` (winsorized `Q24` pilot-median tone scaler + blanking), `wava_k9_pass_64` (byte/halfword/32-bit 256-state control WAVA), `qc_ldpc_row_minsum` (contiguous unaligned SIMD QC-LDPC interval min-sum), `dot_codeword_llr_q8` |
 | **`WirelessKernelTable`** (`src/wireless/kernels.hpp`) | `4` | `adsb_count_valid_sums` (PPM `[2048, 6144]` sum-band check), `ble_demap_p4_q8` (`L0 + L1 - L2 - L3` `S=8` chip combiner), `ble_k4_forward_acs_8` (`K=4` 8-state Viterbi), `reverse_bytes_lsb_msb` |
+| **`TpcKernelTable`** (`src/tpc/kernels.hpp`) | `4` | `encode_rows` (byte-parallel degree-14/16 LFSR + even parity), `transpose_bits` (`8x8` bit-tile 2D matrix transpose), `transpose_i16` (`8x8` SIMD `int16` extrinsic transpose), `chase_pyndiah_half_iter` (Chien-free `VGF2P8AFFINEQB` / LUT Artin–Schreier `t=2` solver + Gray-code Chase–Pyndiah extrinsic half-iteration) |
 
 ---
 
@@ -53,7 +55,7 @@ Every slot in every table is populated for all 7 concrete tiers and mechanically
 ### 3.1 Verification, Quantization & LLR Stacking (`KernelTable`)
 
 - **Unit-Gain & Scaled Ingest (`normalize_llr`):** At unit `Q16` gain (`65536`), signed minima clip symmetrically to `-127` (`width = 8`, widened and shifted left 5 bits into `Q8`) or `-32767` (`width = 16`). Vector minimum reductions across full vectors plus scalar tail checks set `BOBCAT_V_CLAMPED` without branches. Non-dyadic `bobcat_quantize` (`bobcat_channel_model_t.sigma2_q20`) vectorizes exact `RNE` division on `AVX2`/`AVX-512` via precomputed 64-bit reciprocal multiplication plus exact remainder tie-to-even correction.
-- **Streamed Reference Counting & Multi-Look Batch Staging:** `stream_score_reference_q8` (`256`-sample stack strips up to `BOBCAT_MAX_OBSERVATIONS = 32,768`) counts nonzero post-scale reference samples (saturating at `32` to enforce `>= 32` nonzero observations on `BOBCAT_OSD_FLAG_DMIN_TAIL` and first-`32` nonzero sync checks on `POCSAG31/32`). `bobcat_short_decode_batch` (`src/golay/api.cpp`) accepts aggregate `looks * obs_bits` input spans (`looks * pol_mult <= 1,048,576`, ingesting bounded strips `<= 32,768` samples): when `look_reports == NULL`, it streams strictly single-pass in `O(1)` memory inside the default `512 KiB` workspace over 256-look chunks using dual canonical ascending `logadd_hi_q16` prefix trees (`full_tree` + `excl_tree`); when `look_reports != NULL`, it verifies private workspace staging capacity for all `looks * 24 B` `bobcat_short_look_t` records plus chunk scratch and `160 KiB` headroom **before** clearing disposable workspace diagnostics (failing closed with `BOBCAT_ERR_WORKSPACE_TOO_SMALL` without mutating caller buffers or workspace diagnostics if insufficient) and copies reports to caller memory only after `commit_soft()` succeeds. On `M17` Turyn batches (excluding strict `ANTIPODAL_HALF_SPACE`-only mode), when headroom fits all `looks * 24` canonical `Q8` samples, Pass 1 stages them in-arena and Pass 2 folds all `looks - 1` rivals in ascending order via `excl_tree`, whereas streaming mode maintains dual `full_tree` + `excl_tree` prefix trees in Pass 1; both modes always finalize competing mass and tie detection regardless of NP outcome, yielding bit-exact committed outputs and bit-exact rejected workspace diagnostics (caller buffers remain untouched; rejected diagnostics stage at `ws.data` offset `0`).
+- **Streamed Reference Counting & Multi-Look Batch Staging:** `stream_score_reference_q8` (`256`-sample stack strips up to `BOBCAT_MAX_OBSERVATIONS = 65,536`) counts nonzero post-scale reference samples (saturating at `32` to enforce `>= 32` nonzero observations on `BOBCAT_OSD_FLAG_DMIN_TAIL` and first-`32` nonzero sync checks on `POCSAG31/32`). `bobcat_short_decode_batch` (`src/golay/api.cpp`) accepts aggregate `looks * obs_bits` input spans (`looks * pol_mult <= 1,048,576`, ingesting bounded strips `<= 32,768` samples): when `look_reports == NULL`, it streams strictly single-pass in `O(1)` memory inside the default `512 KiB` workspace over 256-look chunks using dual canonical ascending `logadd_hi_q16` prefix trees (`full_tree` + `excl_tree`); when `look_reports != NULL`, it verifies private workspace staging capacity for all `looks * 24 B` `bobcat_short_look_t` records plus chunk scratch and `160 KiB` headroom **before** clearing disposable workspace diagnostics (failing closed with `BOBCAT_ERR_WORKSPACE_TOO_SMALL` without mutating caller buffers or workspace diagnostics if insufficient) and copies reports to caller memory only after `commit_soft()` succeeds. On `M17` Turyn batches (excluding strict `ANTIPODAL_HALF_SPACE`-only mode), when headroom fits all `looks * 24` canonical `Q8` samples, Pass 1 stages them in-arena and Pass 2 folds all `looks - 1` rivals in ascending order via `excl_tree`, whereas streaming mode maintains dual `full_tree` + `excl_tree` prefix trees in Pass 1; both modes always finalize competing mass and tie detection regardless of NP outcome, yielding bit-exact committed outputs and bit-exact rejected workspace diagnostics (caller buffers remain untouched; rejected diagnostics stage at `ws.data` offset `0`).
 
 ### 3.2 Cyclic Reed–Solomon (`Rs1bKernelTable`)
 
@@ -86,3 +88,9 @@ Every slot in every table is populated for all 7 concrete tiers and mechanically
 ### 3.7 Wireless Adapters (`WirelessKernelTable`)
 
 `adsb_count_valid_sums` vectorizes coherent PPM `[2048, 6144]` sum-band validation outside declared bursts; `ble_demap_p4_q8` widens and combines `L0 + L1 - L2 - L3` in `int32` for `S = 8` chip proposals while `ble_k4_forward_acs_8` runs 8-state `K = 4` butterfly ACS in a single vector register and `reverse_bytes_lsb_msb` converts BLE PDU byte bit-ordering via nibble shuffles.
+
+
+### 3.8 Rectangular `eBCH` TPC & `QR Model 2` (`TpcKernelTable`, `src/qr_model2/`)
+
+- **Chien-Free `GFNI` Artin–Schreier Solver & Zero-Spill `min4_stage` (`src/tpc/tpc_kernels_*.cpp`):** On `AVX2_GFNI` and `AVX512_GFNI`, solving $`u^2 + u = D`$ over $`\mathbb{F}_{2^7}`$ (`0x83`) and $`\mathbb{F}_{2^8}`$ (`0x11B`) executes a single `VGF2P8AFFINEQB` (`0x015C586016684800` / `0x2015591E815E9717`), while `SSSE3`, `AVX2`, `AVX512`, `NEON`, and `WASM_SIMD128` vectorize 1D syndrome accumulation and `8x8` `int16` extrinsic transposes (`transpose_i16`). Vector horizontal least-reliable-4 selection stages directly into 64-byte-aligned `TpcRowScratch::min4_stage[256]` (`BOBCAT_TPC_NOINLINE` leaf isolation), guaranteeing `0` `%zmm` or ARM64 `Q`-register stack spills across all 10 kernel TUs.
+- **Unpadded Multi-Block `QR Model 2` Delegation (`src/qr_model2/engine.cpp`):** Generates all `160` ISO/IEC 18004 Table 9 + Table E.1 geometries from a `600 B` `.rodata` descriptor table, unmasks and zig-zag-deinterleaves `D x D` module grids into Group-1 `(n1, k1)` and Group-2 `(n2, k2)` `0x11D` (`fcr = 0, prim = 1`) soft `RS1B` blocks inside caller workspace scratch, and commits all decoded payload bytes atomically under a single aggregate `VerifiedTicket`.

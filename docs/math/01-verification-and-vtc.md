@@ -10,10 +10,10 @@ Every Bobcat soft decoder (`rs1b`, `golay_short`, `viterbi_wava`, `mlse`, `osd`,
 
 ### 1.1 Canonical LLR Units and Symmetric Clamping
 
-Bobcat enforces one wire-bit sign convention across all **60** C99 exports (`7` concrete backends — `Scalar` plus `6` SIMD tiers — and `Auto` dispatch):
+Bobcat enforces one wire-bit sign convention across all **67** C99 exports (`8` concrete backends — `Scalar` plus `7` SIMD tiers incl. `WASM_SIMD128` — and `Auto` dispatch):
 
 - **Positive** LLR (`+LLR`) favors wire bit $`0`$; **negative** LLR (`-LLR`) favors wire bit $`1`$; exact $`0`$ is an erasure (sliced deterministically to $`0`$ for tie ordering).
-- Public `bobcat_llr_t` views (`bobcat_llr_i8`, arbitrary-byte-alignment-safe `bobcat_llr_i16`) carry `width = 8` (`int8_t` in `Q3`, $`1/8`$ bit of $`\log_2(P(0)/P(1))`$) or `width = 16` (`int16_t` in `Q8`, $`1/256`$ bit), up to `BOBCAT_MAX_OBSERVATIONS = 32768` samples per observation/reference span (and per chunk strip on `bobcat_short_decode_batch`, whose aggregate batch span may be larger).
+- Public `bobcat_llr_t` views (`bobcat_llr_i8`, arbitrary-byte-alignment-safe `bobcat_llr_i16`) carry `width = 8` (`int8_t` in `Q3`, $`1/8`$ bit of $`\log_2(P(0)/P(1))`$) or `width = 16` (`int16_t` in `Q8`, $`1/256`$ bit), up to `BOBCAT_MAX_OBSERVATIONS = 65536` samples per observation/reference span (and per chunk strip on `bobcat_short_decode_batch`, whose aggregate batch span may be larger).
 
 Before negation, scaling, or magnitude extraction, two's-complement minima are clamped symmetrically so $`\lvert x \rvert`$ never overflows:
 
@@ -29,7 +29,7 @@ Every sample converts to canonical signed `Q8` (`int16_t` in $`[-32767, +32767]`
 u_i = \begin{cases} 32\,\tilde{x}_{8,i}, & \text{width} = 8, \\ \tilde{x}_{16,i}, & \text{width} = 16, \end{cases}
 ```
 
-where `llr_scale_q16` $`= s_{\mathrm{q16}} \in [1, 262144]`$ (default $`65536 = 1.0`$). Any modification from the minimum clamp or post-scale saturation sets `BOBCAT_V_CLAMPED`. Scaling applies **once on ingest**; final scoring runs on canonical `Q8`. For multi-frame optical stacking (`1 <= len <= 32768`), `bobcat_llr_accumulate` adds glare-unmasked weighted frames ($`\mathrm{sat}_{[-32767,32767]}(a_i + w \cdot \max(-127,f_i))`$) and `bobcat_llr_finalize_i8` rescales $`\tilde{a}_i = \max(-32767,a_i)`$ when $`M = \max_i \lvert \tilde{a}_i \rvert \gt 127`$ via sign-preserving `Q15` round-half-up ($`\mu = \lfloor(127 \cdot 2^{15} + \lfloor M/2 \rfloor)/M\rfloor`$, $`(\lvert \tilde{a}_i \rvert \mu + 2^{14}) \gg 15`$).
+where `llr_scale_q16` $`= s_{\mathrm{q16}} \in [1, 262144]`$ (default $`65536 = 1.0`$). Any modification from the minimum clamp or post-scale saturation sets `BOBCAT_V_CLAMPED`. Scaling applies **once on ingest**; final scoring runs on canonical `Q8`. For multi-frame optical stacking (`1 <= len <= 65536`), `bobcat_llr_accumulate` adds glare-unmasked weighted frames ($`\mathrm{sat}_{[-32767,32767]}(a_i + w \cdot \max(-127,f_i))`$) and `bobcat_llr_finalize_i8` rescales $`\tilde{a}_i = \max(-32767,a_i)`$ when $`M = \max_i \lvert \tilde{a}_i \rvert \gt 127`$ via sign-preserving `Q15` round-half-up ($`\mu = \lfloor(127 \cdot 2^{15} + \lfloor M/2 \rfloor)/M\rfloor`$, $`(\lvert \tilde{a}_i \rvert \mu + 2^{14}) \gg 15`$).
 
 ### 1.2 Coherent BPSK Quantizer (`bobcat_quantize`, `bobcat_channel_model_t`)
 
@@ -43,7 +43,7 @@ clamping to $`[-127, 127]`$ / $`[-32767, 32767]`$. At `sigma2_q20 = 524288` ($`\
 
 ### 1.3 `Int64` Accumulation Headroom (Theorem `31`)
 
-Up to `BOBCAT_MAX_OBSERVATIONS = 32768` samples enter one codeword or reference span (`bobcat_short_decode_batch` strip-ingests `looks * obs_bits` in bounded chunks), and in IR-HARQ a mother coordinate receives up to $`8`$ visits. Since $`8 \times 32767 = 262136`$ and $`32768 \times 32767 = 1{,}073{,}709{,}056 \lt 2^{30}`$, all summed magnitudes and `Q16` intermediates stay strictly inside signed 64-bit bounds (`BobcatBounds.llr_clamp_safe`).
+Up to `BOBCAT_MAX_OBSERVATIONS = 65536` samples enter one codeword or reference span (`bobcat_short_decode_batch` strip-ingests `looks * obs_bits` in bounded chunks), and in IR-HARQ a mother coordinate receives up to $`8`$ visits. Since $`8 \times 32767 = 262136`$ and $`65536 \times 32767 = 2{,}147{,}418{,}112 \lt 2^{31}`$, all summed magnitudes and `Q16` intermediates stay strictly inside signed 64-bit bounds (`BobcatBounds.llr_clamp_safe`).
 
 ---
 

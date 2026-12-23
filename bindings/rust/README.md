@@ -1,6 +1,6 @@
 # Bobcat Rust Bindings (`bobcat` / `bobcat-sys`)
 
-Self-contained, zero-external-dependency Rust bindings for `catid/bobcat` (`BOBCAT_2.0`, all 60 C99 ABI functions across 28 public record structures, two opaque handles, and nine ISA selectors including `Auto` and eight concrete backends).
+Self-contained, zero-external-dependency Rust bindings for `catid/bobcat` (`BOBCAT_2.0`, all 67 C99 ABI functions across 31 public record structures, two opaque handles, and nine ISA selectors including `Auto` and eight concrete backends).
 
 ## Build & Test
 

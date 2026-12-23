@@ -1,13 +1,13 @@
 # Bobcat Go Bindings (`BOBCAT_2.0`)
 
-Self-contained, zero-third-party-dependency Go (`cgo`) bindings for `catid/bobcat` covering all 60 `BOBCAT_2.0` C99 exports across 28 public record structures, two opaque handles, and nine ISA selectors (`ISAAuto` plus eight concrete backends; sign convention `+LLR => bit 0`, `-LLR => bit 1`):
+Self-contained, zero-third-party-dependency Go (`cgo`) bindings for `catid/bobcat` covering all 67 `BOBCAT_2.0` C99 exports across 31 public record structures, two opaque handles, and nine ISA selectors (`ISAAuto` plus eight concrete backends; sign convention `+LLR => bit 0`, `-LLR => bit 1`):
 
-- **Context, Precompiled Plans, Diagnostics & Posterior Verification:** `Context`, `Plan` (`NewPlanRs1b`, `NewPlanGolayShort`, `NewPlanViterbiWava`, `NewPlanMlse`, `NewPlanOsd`, `NewPlanLdpcHf`, `NewPlanVaraHf`, `NewPlanAdsb`, `NewPlanBle`, `NewPlanRfid`), `Geometry`, `Workspace` (`SoftDiag`, `HardDiag`, `ReserveShortLooks`), `ChannelModel`, `VerifyPolicy`, `VerifyResult`, `HardResult`, `SoftResult`, `QuantizeInt8`, `QuantizeInt16`, `LlrAccumulate`, `LlrFinalizeInt8`, `Verify`
+- **Context, Precompiled Plans, Diagnostics & Posterior Verification:** `Context`, `Plan` (`NewPlanRs1b`, `NewPlanGolayShort`, `NewPlanViterbiWava`, `NewPlanMlse`, `NewPlanOsd`, `NewPlanLdpcHf`, `NewPlanVaraHf`, `NewPlanAdsb`, `NewPlanBle`, `NewPlanRfid`, `NewPlanTpc`, `NewPlanQrModel2`), `Geometry`, `Workspace` (`SoftDiag`, `HardDiag`, `ReserveShortLooks`), `ChannelModel`, `VerifyPolicy`, `VerifyResult`, `HardResult`, `SoftResult`, `QuantizeInt8`, `QuantizeInt16`, `LlrAccumulate`, `LlrFinalizeInt8`, `Verify`
 - **Cyclic Byte Reed-Solomon:** `Rs1b` (hard bounded-distance/erasure returning `[]HardResult` + soft `RsGmdChase`, `RsGrayChase2`, and `RsBitErasures` returning `[]SoftResult`)
 - **Short Block Codes & Optical QR Headers:** `GolayShort` (all 10 profiles: `M17` Turyn Golay, `POCSAG31/32`, `BT15`, `BT_HEC`, `TC63` with `ShortFlagTC63IgnoreFiller`, `P25_NID`, `DMR_QR16`, and `QR_FORMAT` / `QR_VERSION` with `Copies` in `{1, 2}`; single-frame + multi-look `ShortDecodeBatch`)
 - **Convolutional & Line Codes:** `ViterbiWava` (`K` in `{4, 5, 7, 9}`: zero-tail, truncated, and `List=1` tail-biting WAVA incl. `K=9`, serial list-Viterbi on `K in {4, 5, 7}`, `TrellisM17LSF` with `K=5, DataBits=240`, and unified unpunctured `K=7` `TrellisCCSDSRS` concatenated RS with `Interleave` in `1..5`), `Mlse` (`FM0`, `Miller`)
 - **Binary Block Soft Decoding:** `Osd` (`eBCH(128,64)`, `QR1H`, `QR2H`, `IL2P15` with optional `N=0, K=0` preset inference, custom generator matrices, orders `0..3`, and `OsdFlagDminTail` distance-certified omitted-tail tightening)
-- **HF & Wireless Surfaces:** `LdpcHf`, `VaraHf` (`NewVaraState(ctx, params, policy)`, QRN, control, incremental-redundancy combining with `Rx.OmitPolicy`, ACK), `Adsb` (`Encode` + `Decode`, explicit dual opt-in), `Ble` (`Encode` + `Decode`), `Rfid` (`Encode` + `Decode`)
+- **HF & Wireless Surfaces:** `LdpcHf`, `VaraHf` (`NewVaraState(ctx, params, policy)`, QRN, control, incremental-redundancy combining with `Rx.OmitPolicy`, ACK), `Adsb` (`Encode` + `Decode`, explicit dual opt-in), `Ble` (`Encode` + `Decode`), `Rfid` (`Encode` + `Decode`), `Tpc` (`TpcEncode`, `TpcDecode`, `TpcDecodeSoft`), and `QrModel2` (`QrModel2GeometryFor`, `QrModel2Encode`, `QrModel2DecodeSoft`)
 
 ## Quick Start
 
