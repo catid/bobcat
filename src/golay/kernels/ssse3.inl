@@ -218,3 +218,113 @@ static void turyn_runner_up_impl(
     golay_kern::turyn_runner_up_base(
         w3x64, summary_flag16, cw0_in, tr_win, corr0, out_cw0, out_cw1, out_corr1);
 }
+
+static int32_t p25_nid_propose_impl(
+    const int16_t *llr_q8_64,
+    int32_t *scratch_tbin384,
+    int32_t *out_nested_scores,
+    int32_t *out_bmax_256) noexcept {
+    const int32_t sum_abs = golay_kern::prep_p25_tbin(llr_q8_64, scratch_tbin384, true);
+    if (__builtin_expect(sum_abs > 32767, 0)) {
+        return golay_kern::scalar_p25_nid_propose_from_tbin(
+            llr_q8_64, sum_abs,
+            reinterpret_cast<const int32_t (*)[16]>(scratch_tbin384),
+            out_nested_scores, out_bmax_256);
+    }
+
+    int16_t c0_di[7];
+    for (uint32_t di = 0u; di < 7u; ++di) {
+        c0_di[di] = static_cast<int16_t>(golay_kern::p25_duid_zero_bias(llr_q8_64, di));
+    }
+
+    const uint8_t (*lohi)[32] = reinterpret_cast<const uint8_t (*)[32]>(scratch_tbin384 + 256);
+    __m128i *s1_buf = reinterpret_cast<__m128i *>(scratch_tbin384);
+
+    auto load_bin8 = [&](uint32_t g, uint8_t dm_g, uint32_t b) noexcept -> __m128i {
+        const __m128i idx8 = _mm_xor_si128(
+            _mm_loadl_epi64(reinterpret_cast<const __m128i *>(bobcat::golay::kP25Nested.v_mask_u8[g] + b)),
+            _mm_set1_epi8(static_cast<char>(dm_g)));
+        const __m128i lo = _mm_shuffle_epi8(
+            _mm_load_si128(reinterpret_cast<const __m128i *>(lohi[g] + 0)), idx8);
+        const __m128i hi = _mm_shuffle_epi8(
+            _mm_load_si128(reinterpret_cast<const __m128i *>(lohi[g] + 16)), idx8);
+        return _mm_unpacklo_epi8(lo, hi);
+    };
+
+    auto fwht4_16 = [](__m128i &x0, __m128i &x1, __m128i &x2, __m128i &x3) noexcept {
+        const __m128i s0 = _mm_add_epi16(x0, x1);
+        const __m128i d0 = _mm_sub_epi16(x0, x1);
+        const __m128i s1 = _mm_add_epi16(x2, x3);
+        const __m128i d1 = _mm_sub_epi16(x2, x3);
+        x0 = _mm_add_epi16(s0, s1);
+        x1 = _mm_add_epi16(d0, d1);
+        x2 = _mm_sub_epi16(s0, s1);
+        x3 = _mm_sub_epi16(d0, d1);
+    };
+
+    auto store_widen8 = [](int32_t *dst, __m128i v) noexcept {
+        const __m128i lo32 = _mm_srai_epi32(_mm_unpacklo_epi16(v, v), 16);
+        const __m128i hi32 = _mm_srai_epi32(_mm_unpackhi_epi16(v, v), 16);
+        _mm_store_si128(reinterpret_cast<__m128i *>(dst + 0), lo32);
+        _mm_store_si128(reinterpret_cast<__m128i *>(dst + 4), hi32);
+    };
+
+    for (uint32_t b = 0u; b < 256u; b += 8u) {
+        __m128i bmax_v = _mm_set1_epi16(-32768);
+        for (uint32_t di = 0u; di < 7u; ++di) {
+            const uint8_t *dm = bobcat::golay::kP25Nested.duid_mask[di];
+            int32_t *dst_di = out_nested_scores + di * 4096u + b;
+
+            {
+                __m128i x0 = _mm_set1_epi16(c0_di[di]);
+                __m128i x1 = load_bin8(1u, dm[1], b);
+                __m128i x2 = load_bin8(2u, dm[2], b);
+                __m128i x3 = load_bin8(3u, dm[3], b);
+                fwht4_16(x0, x1, x2, x3);
+                _mm_store_si128(s1_buf + 0, x0);
+                _mm_store_si128(s1_buf + 1, x1);
+                _mm_store_si128(s1_buf + 2, x2);
+                _mm_store_si128(s1_buf + 3, x3);
+            }
+            {
+                __m128i x0 = load_bin8(4u, dm[4], b);
+                __m128i x1 = load_bin8(5u, dm[5], b);
+                __m128i x2 = load_bin8(6u, dm[6], b);
+                __m128i x3 = load_bin8(7u, dm[7], b);
+                fwht4_16(x0, x1, x2, x3);
+                _mm_store_si128(s1_buf + 4, x0);
+                _mm_store_si128(s1_buf + 5, x1);
+                _mm_store_si128(s1_buf + 6, x2);
+                _mm_store_si128(s1_buf + 7, x3);
+            }
+            {
+                __m128i x0 = load_bin8(8u, dm[8], b);
+                __m128i x1 = load_bin8(9u, dm[9], b);
+                __m128i x2 = load_bin8(10u, dm[10], b);
+                __m128i x3 = load_bin8(11u, dm[11], b);
+                fwht4_16(x0, x1, x2, x3);
+                _mm_store_si128(s1_buf + 8, x0);
+                _mm_store_si128(s1_buf + 9, x1);
+                _mm_store_si128(s1_buf + 10, x2);
+                _mm_store_si128(s1_buf + 11, x3);
+            }
+
+            __m128i q3_0 = load_bin8(12u, dm[12], b);
+            __m128i q3_1 = load_bin8(13u, dm[13], b);
+            __m128i q3_2 = load_bin8(14u, dm[14], b);
+            __m128i q3_3 = load_bin8(15u, dm[15], b);
+            fwht4_16(q3_0, q3_1, q3_2, q3_3);
+
+            #define SSSE3_STAGE2_COL(R, Q3R) do {                 __m128i c0_ = _mm_load_si128(s1_buf + 0 + (R));                 __m128i c1_ = _mm_load_si128(s1_buf + 4 + (R));                 __m128i c2_ = _mm_load_si128(s1_buf + 8 + (R));                 __m128i c3_ = (Q3R);                 fwht4_16(c0_, c1_, c2_, c3_);                 store_widen8(dst_di + (0u + (R)) * 256u, c0_);                 store_widen8(dst_di + (4u + (R)) * 256u, c1_);                 store_widen8(dst_di + (8u + (R)) * 256u, c2_);                 store_widen8(dst_di + (12u + (R)) * 256u, c3_);                 if (out_bmax_256 != nullptr) {                     const __m128i m01_ = _mm_max_epi16(c0_, c1_);                     const __m128i m23_ = _mm_max_epi16(c2_, c3_);                     bmax_v = _mm_max_epi16(bmax_v, _mm_max_epi16(m01_, m23_));                 }             } while (0)
+            SSSE3_STAGE2_COL(0u, q3_0);
+            SSSE3_STAGE2_COL(1u, q3_1);
+            SSSE3_STAGE2_COL(2u, q3_2);
+            SSSE3_STAGE2_COL(3u, q3_3);
+            #undef SSSE3_STAGE2_COL
+        }
+        if (out_bmax_256 != nullptr) {
+            store_widen8(out_bmax_256 + b, bmax_v);
+        }
+    }
+    return sum_abs;
+}

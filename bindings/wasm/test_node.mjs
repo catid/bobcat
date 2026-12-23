@@ -363,6 +363,75 @@ function makeRefBuf(mod, count = 128, val = 2800) {
     sIn.free(); cIn.free(); sCw.free(); cCw.free(); sOut.free(); cOut.free(); sLlr.free(); cLlr.free(); sRef.free(); cRef.free();
     sPl.dispose(); cPl.dispose();
   }
+
+  // P25_NID (64, 16) Nested_8K 16-pt SIMD Walsh: sum_abs <= 32767 (int16) & sum_abs > 32767 (int32) + TAIL_CELL & TAIL_ANALYTIC
+  {
+    const gp = { profile: BobcatShortProfile.P25_NID, algorithm: BobcatShortAlg.ML };
+    const sPl = simd.createPlan(BobcatCodec.GOLAY_SHORT, gp, 1);
+    const cPl = scalar.createPlan(BobcatCodec.GOLAY_SHORT, gp, 1);
+    const sIn = simd.allocAligned(2), cIn = scalar.allocAligned(2);
+    const sCw = simd.allocAligned(8), cCw = scalar.allocAligned(8);
+    const sOut = simd.allocAligned(2), cOut = scalar.allocAligned(2);
+    const sLlr = simd.allocAligned(64 * 2), cLlr = scalar.allocAligned(64 * 2);
+    const sRef = makeRefBuf(simd, 48, 2600), cRef = makeRefBuf(scalar, 48, 2600);
+    // NAC = 0x293, legal DUID = 0x5 -> 0x2935
+    sIn.u8[0] = 0x29; sIn.u8[1] = 0x35;
+    cIn.u8.set(sIn.u8.subarray(0, 2));
+    sPl.encode(sIn, sCw, 2, 8);
+    cPl.encode(cIn, cCw, 2, 8);
+    assertTypedEqual(sCw.u8.subarray(0, 8), cCw.u8.subarray(0, 8), "P25_NID encode");
+
+    for (const [baseMag, tailMode, calId, oddsBits] of [
+      [420, 1, 0, 8],            // sum_abs <= 32767, BOBCAT_TAIL_ANALYTIC (1)
+      [420, 2, 3251454749, 10],  // sum_abs <= 32767, BOBCAT_TAIL_CELL (2) SHORT_P25_NID_ML_B10_L1
+      [2400, 1, 0, 10],          // sum_abs > 32767, BOBCAT_TAIL_ANALYTIC (1)
+      [2400, 2, 3251454749, 10], // sum_abs > 32767, BOBCAT_TAIL_CELL (2)
+    ]) {
+      for (let b = 0; b < 64; b++) {
+        let v = getBitMsb(sCw.u8, b) ? -baseMag : baseMag;
+        if (b === 3 || b === 19 || b === 41 || b === 63) v = (-v / 3) | 0;
+        sLlr.i16[b] = v; cLlr.i16[b] = v;
+      }
+      const pol = { tailMode, faBits: 20, oddsBits, looks: 1, calibrationId: calId, esN0Q20: tailMode === 2 ? 3166648 : 0 };
+      const srS = sPl.decodeSoft({ policy: pol, dataBuf: sLlr, count: 64, width: 16, refBuf: sRef, refCount: 48 }, sOut, null, 2);
+      const srC = cPl.decodeSoft({ policy: pol, dataBuf: cLlr, count: 64, width: 16, refBuf: cRef, refCount: 48 }, cOut, null, 2);
+      assert.deepEqual(srS, srC, `P25_NID Nested_8K mag=${baseMag} tail=${tailMode} parity`);
+      assert.equal(srS[0].verify.accepted, 1);
+      assertTypedEqual(sOut.u8.subarray(0, 2), sIn.u8.subarray(0, 2), `P25_NID Nested_8K mag=${baseMag} tail=${tailMode} recovery`);
+    }
+    sIn.free(); cIn.free(); sCw.free(); cCw.free(); sOut.free(); cOut.free(); sLlr.free(); cLlr.free(); sRef.free(); cRef.free();
+    sPl.dispose(); cPl.dispose();
+  }
+
+  // QR1H(208, 72) Order-2 with BOBCAT_OSD_FLAG_DMIN_TAIL (Cheap Byte Bound U + pure-pivot bytes + 8 zero-LLR erasures)
+  {
+    const op = { profile: BobcatOsdProfile.QR1H, order: 2, n: 208, k: 72, flags: 1 };
+    const sPl = simd.createPlan(BobcatCodec.OSD, op, 1);
+    const cPl = scalar.createPlan(BobcatCodec.OSD, op, 1);
+    const sIn = simd.allocAligned(9), cIn = scalar.allocAligned(9);
+    const sCw = simd.allocAligned(26), cCw = scalar.allocAligned(26);
+    const sOut = simd.allocAligned(9), cOut = scalar.allocAligned(9);
+    const sLlr = simd.allocAligned(208 * 2), cLlr = scalar.allocAligned(208 * 2);
+    const sRef = makeRefBuf(simd, 32, 2400), cRef = makeRefBuf(scalar, 32, 2400);
+    for (let i = 0; i < 9; i++) { sIn.u8[i] = (0xa5 ^ (i * 17)) & 0xff; cIn.u8[i] = sIn.u8[i]; }
+    sPl.encode(sIn, sCw, 9, 26);
+    cPl.encode(cIn, cCw, 9, 26);
+    for (let j = 0; j < 208; j++) {
+      const bit = getBitMsb(sCw.u8, j);
+      const mag = (j >>> 3) < 8 ? 3800 : 1050;
+      sLlr.i16[j] = bit ? -mag : mag;
+    }
+    for (let e = 0; e < 8; e++) sLlr.i16[72 + e * 13] = 0;
+    cLlr.i16.set(sLlr.i16.subarray(0, 208));
+    const pol = { faBits: 20, oddsBits: 12, looks: 1, requiredChecks: BobcatCheckFlag.SYNC };
+    const srS = sPl.decodeSoft({ policy: pol, dataBuf: sLlr, count: 208, width: 16, refBuf: sRef, refCount: 32 }, sOut, null, 9);
+    const srC = cPl.decodeSoft({ policy: pol, dataBuf: cLlr, count: 208, width: 16, refBuf: cRef, refCount: 32 }, cOut, null, 9);
+    assert.deepEqual(srS, srC, "OSD QR1H CheapByte DMIN_TAIL report parity");
+    assert.equal(srS[0].verify.accepted, 1);
+    assertTypedEqual(sOut.u8.subarray(0, 9), sIn.u8.subarray(0, 9), "OSD QR1H CheapByte DMIN_TAIL recovery");
+    sIn.free(); cIn.free(); sCw.free(); cCw.free(); sOut.free(); cOut.free(); sLlr.free(); cLlr.free(); sRef.free(); cRef.free();
+    sPl.dispose(); cPl.dispose();
+  }
 }
 
 // --- Subsystem 4: Viterbi / WAVA / CCSDS-RS & MLSE (FM0 / Miller) ---

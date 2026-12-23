@@ -1,9 +1,9 @@
 /-
   AxiomAudit.lean
-  Compile-time metaprogramming audit for `bobcat_bounds` (Section 6.1, Milestone M0-M4 64/64 Closure).
+  Compile-time metaprogramming audit for `bobcat_bounds` (Section 6.1, Milestone M0-M4 66/66 Closure).
   Enforces six fail-closed kernel invariants:
     1. Presence, uniqueness, `ConstantInfo.thmInfo`, and syntactic non-vacuity (`type != True`) for
-       all 64 closed public theorems (`01..64` across all 9 proof modules).
+       all 66 closed public theorems (`01..66` across all 9 proof modules).
     2. Strict `Challenge` import isolation (`Init`, `BobcatBounds.Defs`, `BobcatBounds.Fixtures` only).
     3. Kernel/Meta definitional equality (`isDefEq`) between every `BobcatBounds.<thm>` type,
        `Challenge.stmt_<id>_<thm>` value, and `Solution.sol_<id>_<thm>` theorem binding.
@@ -13,9 +13,9 @@
        `trustCompiler`), proof hole, or vacuous `True` theorem.
     6. Semantic non-vacuity & constructive premise-satisfiability audit (`verifyAuxiliaryExports` +
        `verifyNonVacuousWitnesses`): verifies `BobcatBounds.validQ16RatLogAddScale_canonical` and
-       `BobcatBounds.dual_check_reweighting_lb`, plus 30 unconditional ground witness theorems across
+       `BobcatBounds.dual_check_reweighting_lb`, plus 32 unconditional ground witness theorems across
        conditional/universal/state-machine obligations (`09, 17, 24, 30, 31, 33..44, 46, 48, 50..52,
-       54..56, 60..64`) proving every premise set is jointly inhabited in Lean's kernel.
+       54..56, 60..66`) proving every premise set is jointly inhabited in Lean's kernel.
 -/
 
 import Lean
@@ -810,6 +810,72 @@ theorem witness_64 :
     (by decide)
   exact ⟨hPayPos, hNeg.2.1⟩
 
+private def kAuditPiv8_24 : Fin 8 → Fin (8 * 3) :=
+  fun m => ⟨m.val, Nat.lt_of_lt_of_le m.isLt (by decide)⟩
+
+private def kAuditG8_24 : BinMat 8 (8 * 3) :=
+  fun i col => if col.val < 8 then i.val == col.val else i.val == 0
+
+private def kAuditLlr24 : Fin (8 * 3) → Int :=
+  fun _ => 7
+
+private def kAuditGapCost : Nat → Fin (2 ^ 1) → Bool → Int :=
+  fun _ st b => if st.val == 0 && !b then 1 else 4
+
+theorem witness_65 :
+    osdByteMinNonPiv kAuditLlr24 kAuditPiv8_24 ⟨0, by decide⟩ = none ∧
+    Int.ofNat (osdPrefixSumNat (osdCleanByteMinima kAuditLlr24 kAuditPiv8_24 (fun _ => false)) 2) ≤
+      osdNonPivotDisagree kAuditLlr24 kAuditPiv8_24
+        (binVecMatMul (fun i : Fin 8 => i.val == 0) kAuditG8_24) ∧
+    ∃ (s : Q16RatScale) (q2 : Int),
+      2 ^ 64 < (List.range 3).foldl
+        (fun acc w => acc + osdMassDpRun 2 1 (List.replicate 65 1) osdMassDpInit w) 0 ∧
+      osdLogDpRunHiWith kLogAddCeilQ16 2 (List.replicate 65 0) osdLogDpInit 2 = some q2 ∧
+      q16RatMassEnclosed s 1
+        (osdMassDpRun 2 1 (List.replicate 65 1) osdMassDpInit 2)
+        none (some q2) := by
+  have hPivInj : ∀ m1 m2 : Fin 8, kAuditPiv8_24 m1 = kAuditPiv8_24 m2 → m1 = m2 := by
+    intro m1 m2 hEq
+    have hVal : (kAuditPiv8_24 m1).val = (kAuditPiv8_24 m2).val := congrArg Fin.val hEq
+    exact Fin.ext hVal
+  have hSys : ∀ i m : Fin 8, kAuditG8_24 i (kAuditPiv8_24 m) = (i == m) := by
+    intro i m
+    unfold kAuditG8_24 kAuditPiv8_24
+    dsimp only
+    have hmLt : m.val < 8 := m.isLt
+    simp only [hmLt, ↓reduceIte]
+    rfl
+  have hComb := (BobcatBounds.osd_byte_dp_tail_conservative).2.1
+    kAuditG8_24 kAuditLlr24 kAuditPiv8_24 (fun _ => false) hPivInj hSys
+  have hPure0 : osdByteMinNonPiv kAuditLlr24 kAuditPiv8_24 ⟨0, by decide⟩ = none :=
+    (hComb.2.2.1 ⟨0, by decide⟩).mpr (by decide)
+  have hBnd := hComb.2.2.2.2.2.2 (fun i : Fin 8 => i.val == 0) 3 (by decide)
+  have hReqEq : (3 - osdDirtyByteCount kAuditLlr24 (fun _ => false)) -
+      osdPivotDiffCount kAuditLlr24 kAuditPiv8_24 (fun i : Fin 8 => i.val == 0) = 2 := by decide
+  have hNpLe := hBnd.2.1
+  rw [hReqEq] at hNpLe
+  rcases (BobcatBounds.osd_byte_dp_tail_conservative).1 with ⟨s, q2, _, _, hGt, hLog, hEnc⟩
+  exact ⟨hPure0, hNpLe, s, q2, hGt, hLog, hEnc⟩
+
+theorem witness_66 :
+    wavaStateDiagLbGap (fun _ : Fin (2 ^ 1) => 0)
+      (wavaPassRunGap (convNextFin 1) kAuditGapCost 2 (fun _ => 0)) ⟨1, by decide⟩ =
+      some 8 ∧
+    (2 : Int) < trellisPathCost (convNextFin 1) kAuditGapCost 0 ⟨1, by decide⟩ [true, true] ∧
+    wavaDetectCircularTie 1 kAuditGapCost 2 2 2 (fun _ => 0) ⟨0, by decide⟩ = false ∧
+    wavaPostPassCertified 1 kAuditGapCost 2 2 2 (fun _ => 0) ⟨0, by decide⟩ true = true := by
+  have hCert :
+      wavaGapCertifiesUniqueCircularMl (convNextFin 1) kAuditGapCost 2
+        (fun _ => 0) (fun _ => 0) [] ⟨0, by decide⟩ [false, false] 2 = true := rfl
+  have hMl := ((BobcatBounds.wava_second_path_gap_ml).2.2.2.1
+    (convNextFin 1) kAuditGapCost 2 (fun _ => 0) (fun _ => 0) []
+    ⟨0, by decide⟩ [false, false] 2 hCert).2.2.2
+    ⟨1, by decide⟩ [true, true] rfl rfl (Or.inl (by decide))
+  have hNat := (BobcatBounds.wava_second_path_gap_ml).2.2.2.2
+    1 kAuditGapCost 2 (fun _ => 0) (fun _ => 0) [] 2 (fun _ => 0)
+    ⟨0, by decide⟩ [false, false] 2 (by decide) hCert
+  exact ⟨rfl, hMl, hNat.1, hNat.2⟩
+
 /-! ### Compile-Time Metaprogramming Audit Ledger & Verifiers -/
 
 structure AuditedObligation where
@@ -882,7 +948,9 @@ def allMilestoneObligations : List AuditedObligation := [
   ⟨61, `BobcatBounds.harq_replay_no_change,        `Challenge.stmt_61_harq_replay_no_change,        `Solution.sol_61_harq_replay_no_change⟩,
   ⟨62, `BobcatBounds.failure_no_store,             `Challenge.stmt_62_failure_no_store,             `Solution.sol_62_failure_no_store⟩,
   ⟨63, `BobcatBounds.batch_commit_atomic,          `Challenge.stmt_63_batch_commit_atomic,          `Solution.sol_63_batch_commit_atomic⟩,
-  ⟨64, `BobcatBounds.ack_reference_sound,          `Challenge.stmt_64_ack_reference_sound,          `Solution.sol_64_ack_reference_sound⟩
+  ⟨64, `BobcatBounds.ack_reference_sound,          `Challenge.stmt_64_ack_reference_sound,          `Solution.sol_64_ack_reference_sound⟩,
+  ⟨65, `BobcatBounds.osd_byte_dp_tail_conservative, `Challenge.stmt_65_osd_byte_dp_tail_conservative, `Solution.sol_65_osd_byte_dp_tail_conservative⟩,
+  ⟨66, `BobcatBounds.wava_second_path_gap_ml,      `Challenge.stmt_66_wava_second_path_gap_ml,      `Solution.sol_66_wava_second_path_gap_ml⟩
 ]
 
 structure AuditedWitness where
@@ -892,7 +960,7 @@ structure AuditedWitness where
 
 def mandatoryWitnessLedgerIds : List Nat := [
   9, 17, 24, 30, 31, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42,
-  43, 44, 46, 48, 50, 51, 52, 54, 55, 56, 60, 61, 62, 63, 64
+  43, 44, 46, 48, 50, 51, 52, 54, 55, 56, 60, 61, 62, 63, 64, 65, 66
 ]
 
 def auditedWitnesses : List AuditedWitness := [
@@ -925,7 +993,9 @@ def auditedWitnesses : List AuditedWitness := [
   ⟨61, `BobcatBounds.harq_replay_no_change,        `BobcatBounds.AxiomAudit.witness_61⟩,
   ⟨62, `BobcatBounds.failure_no_store,             `BobcatBounds.AxiomAudit.witness_62⟩,
   ⟨63, `BobcatBounds.batch_commit_atomic,          `BobcatBounds.AxiomAudit.witness_63⟩,
-  ⟨64, `BobcatBounds.ack_reference_sound,          `BobcatBounds.AxiomAudit.witness_64⟩
+  ⟨64, `BobcatBounds.ack_reference_sound,          `BobcatBounds.AxiomAudit.witness_64⟩,
+  ⟨65, `BobcatBounds.osd_byte_dp_tail_conservative, `BobcatBounds.AxiomAudit.witness_65⟩,
+  ⟨66, `BobcatBounds.wava_second_path_gap_ml,      `BobcatBounds.AxiomAudit.witness_66⟩
 ]
 
 def permittedStandardFoundations : List Name := [
@@ -1263,7 +1333,7 @@ def scanAllProjectModules : CommandElabM Unit := do
 
 elab "#run_bobcat_axiom_audit" : command => do
   verifyChallengeImports
-  verifyObligations allMilestoneObligations 64
+  verifyObligations allMilestoneObligations 66
   verifyAuxiliaryExports
   verifyNonVacuousWitnesses allMilestoneObligations auditedWitnesses mandatoryWitnessLedgerIds
   scanAllProjectModules

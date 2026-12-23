@@ -1517,6 +1517,104 @@ template <bool NeedSecond>
         out_bits_wire, out_best_disagree_q8, out_second_bits_wire, out_second_disagree_q8);
 }
 
+
+[[maybe_unused]] static inline int32_t p25_nid_propose_avx512_core(
+    const int16_t *llr_q8_64,
+    int32_t *scratch_tbin384,
+    int32_t *out_nested_scores,
+    int32_t *out_bmax_256) noexcept {
+    const int32_t sum_abs = golay_kern::prep_p25_tbin(llr_q8_64, scratch_tbin384, false);
+    const int32_t (*tbin)[16] = reinterpret_cast<const int32_t (*)[16]>(scratch_tbin384);
+
+    if (out_bmax_256 != nullptr) {
+        const __m512i neg_inf = _mm512_set1_epi32(-0x3fffffff);
+        for (uint32_t b = 0u; b < 256u; b += 16u) {
+            _mm512_store_si512(out_bmax_256 + b, neg_inf);
+        }
+    }
+
+    auto perm_bin = [&](uint32_t g, uint8_t dm_g, uint32_t b) noexcept -> __m512i {
+        const __m128i idx16 = _mm_xor_si128(
+            _mm_load_si128(reinterpret_cast<const __m128i *>(bobcat::golay::kP25Nested.v_mask_u8[g] + b)),
+            _mm_set1_epi8(static_cast<char>(dm_g)));
+        return _mm512_permutexvar_epi32(_mm512_cvtepu8_epi32(idx16), _mm512_load_si512(tbin[g]));
+    };
+
+    auto fwht4_32 = [](__m512i &x0, __m512i &x1, __m512i &x2, __m512i &x3) noexcept {
+        const __m512i s0 = _mm512_add_epi32(x0, x1);
+        const __m512i d0 = _mm512_sub_epi32(x0, x1);
+        const __m512i s1 = _mm512_add_epi32(x2, x3);
+        const __m512i d1 = _mm512_sub_epi32(x2, x3);
+        x0 = _mm512_add_epi32(s0, s1);
+        x1 = _mm512_add_epi32(d0, d1);
+        x2 = _mm512_sub_epi32(s0, s1);
+        x3 = _mm512_sub_epi32(d0, d1);
+    };
+
+    for (uint32_t di = 0u; di < 7u; ++di) {
+        const __m512i vc0 = _mm512_set1_epi32(golay_kern::p25_duid_zero_bias(llr_q8_64, di));
+        const uint8_t *dm = bobcat::golay::kP25Nested.duid_mask[di];
+        int32_t *base_di = out_nested_scores + di * 4096u;
+
+        for (uint32_t b = 0u; b < 256u; b += 16u) {
+            __m512i h0  = vc0;
+            __m512i h1  = perm_bin(1u,  dm[1],  b);
+            __m512i h2  = perm_bin(2u,  dm[2],  b);
+            __m512i h3  = perm_bin(3u,  dm[3],  b);
+            __m512i h4  = perm_bin(4u,  dm[4],  b);
+            __m512i h5  = perm_bin(5u,  dm[5],  b);
+            __m512i h6  = perm_bin(6u,  dm[6],  b);
+            __m512i h7  = perm_bin(7u,  dm[7],  b);
+            __m512i h8  = perm_bin(8u,  dm[8],  b);
+            __m512i h9  = perm_bin(9u,  dm[9],  b);
+            __m512i h10 = perm_bin(10u, dm[10], b);
+            __m512i h11 = perm_bin(11u, dm[11], b);
+            __m512i h12 = perm_bin(12u, dm[12], b);
+            __m512i h13 = perm_bin(13u, dm[13], b);
+            __m512i h14 = perm_bin(14u, dm[14], b);
+            __m512i h15 = perm_bin(15u, dm[15], b);
+
+            fwht4_32(h0,  h1,  h2,  h3);
+            fwht4_32(h4,  h5,  h6,  h7);
+            fwht4_32(h8,  h9,  h10, h11);
+            fwht4_32(h12, h13, h14, h15);
+
+            fwht4_32(h0, h4, h8,  h12);
+            fwht4_32(h1, h5, h9,  h13);
+            fwht4_32(h2, h6, h10, h14);
+            fwht4_32(h3, h7, h11, h15);
+
+            int32_t *dst_di = base_di + b;
+            _mm512_store_si512(dst_di +  0u * 256u, h0);
+            _mm512_store_si512(dst_di +  1u * 256u, h1);
+            _mm512_store_si512(dst_di +  2u * 256u, h2);
+            _mm512_store_si512(dst_di +  3u * 256u, h3);
+            _mm512_store_si512(dst_di +  4u * 256u, h4);
+            _mm512_store_si512(dst_di +  5u * 256u, h5);
+            _mm512_store_si512(dst_di +  6u * 256u, h6);
+            _mm512_store_si512(dst_di +  7u * 256u, h7);
+            _mm512_store_si512(dst_di +  8u * 256u, h8);
+            _mm512_store_si512(dst_di +  9u * 256u, h9);
+            _mm512_store_si512(dst_di + 10u * 256u, h10);
+            _mm512_store_si512(dst_di + 11u * 256u, h11);
+            _mm512_store_si512(dst_di + 12u * 256u, h12);
+            _mm512_store_si512(dst_di + 13u * 256u, h13);
+            _mm512_store_si512(dst_di + 14u * 256u, h14);
+            _mm512_store_si512(dst_di + 15u * 256u, h15);
+
+            if (out_bmax_256 != nullptr) {
+                const __m512i m0 = _mm512_max_epi32(_mm512_max_epi32(h0, h1), _mm512_max_epi32(h2, h3));
+                const __m512i m1 = _mm512_max_epi32(_mm512_max_epi32(h4, h5), _mm512_max_epi32(h6, h7));
+                const __m512i m2 = _mm512_max_epi32(_mm512_max_epi32(h8, h9), _mm512_max_epi32(h10, h11));
+                const __m512i m3 = _mm512_max_epi32(_mm512_max_epi32(h12, h13), _mm512_max_epi32(h14, h15));
+                const __m512i mm = _mm512_max_epi32(_mm512_max_epi32(m0, m1), _mm512_max_epi32(m2, m3));
+                _mm512_store_si512(out_bmax_256 + b, _mm512_max_epi32(_mm512_load_si512(out_bmax_256 + b), mm));
+            }
+        }
+    }
+    return sum_abs;
+}
+
 } // namespace BOBCAT_GOLAY_AVX512_NS
 namespace golay_avx512 = BOBCAT_GOLAY_AVX512_NS;
 

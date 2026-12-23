@@ -1,7 +1,7 @@
 {
   "active_milestone": "BOBCAT_1.0",
   "milestone_slot_counts": {
-    "BOBCAT_1.0": 43,
+    "BOBCAT_1.0": 44,
     "M0": 2,
     "M1": 11,
     "M2": 24,
@@ -512,8 +512,24 @@
       "table_slot_index": 3
     },
     {
-      "byte_offset_lp64": 0,
+      "byte_offset_lp64": 32,
       "index": 17,
+      "internal_callers": [
+        "src/golay/syndrome.cpp"
+      ],
+      "milestone": "BOBCAT_1.0",
+      "module": "golay",
+      "public_roots": [
+        "bobcat_golay_short_decode_soft",
+        "bobcat_short_decode_batch"
+      ],
+      "slot": "p25_nid_propose",
+      "table": "GolayKernelTable",
+      "table_slot_index": 4
+    },
+    {
+      "byte_offset_lp64": 0,
+      "index": 18,
       "internal_callers": [
         "src/viterbi/engine.cpp"
       ],
@@ -528,7 +544,7 @@
     },
     {
       "byte_offset_lp64": 8,
-      "index": 18,
+      "index": 19,
       "internal_callers": [
         "src/viterbi/engine.cpp"
       ],
@@ -543,7 +559,7 @@
     },
     {
       "byte_offset_lp64": 16,
-      "index": 19,
+      "index": 20,
       "internal_callers": [
         "src/viterbi/engine.cpp"
       ],
@@ -558,7 +574,7 @@
     },
     {
       "byte_offset_lp64": 24,
-      "index": 20,
+      "index": 21,
       "internal_callers": [
         "src/viterbi/engine.cpp"
       ],
@@ -573,7 +589,7 @@
     },
     {
       "byte_offset_lp64": 32,
-      "index": 21,
+      "index": 22,
       "internal_callers": [
         "src/viterbi/ccsds_rs.cpp"
       ],
@@ -588,7 +604,7 @@
     },
     {
       "byte_offset_lp64": 40,
-      "index": 22,
+      "index": 23,
       "internal_callers": [
         "src/viterbi/engine.cpp"
       ],
@@ -603,7 +619,7 @@
     },
     {
       "byte_offset_lp64": 48,
-      "index": 23,
+      "index": 24,
       "internal_callers": [
         "src/viterbi/engine.cpp"
       ],
@@ -618,7 +634,7 @@
     },
     {
       "byte_offset_lp64": 8,
-      "index": 24,
+      "index": 25,
       "internal_callers": [
         "src/osd/engine.cpp"
       ],
@@ -633,7 +649,7 @@
     },
     {
       "byte_offset_lp64": 16,
-      "index": 25,
+      "index": 26,
       "internal_callers": [
         "src/osd/engine.cpp"
       ],
@@ -649,7 +665,7 @@
     },
     {
       "byte_offset_lp64": 24,
-      "index": 26,
+      "index": 27,
       "internal_callers": [
         "src/osd/engine.cpp"
       ],
@@ -664,7 +680,7 @@
     },
     {
       "byte_offset_lp64": 0,
-      "index": 27,
+      "index": 28,
       "internal_callers": [
         "src/ldpc/engine.cpp"
       ],
@@ -679,7 +695,7 @@
     },
     {
       "byte_offset_lp64": 8,
-      "index": 28,
+      "index": 29,
       "internal_callers": [
         "src/ldpc/engine.cpp"
       ],
@@ -694,7 +710,7 @@
     },
     {
       "byte_offset_lp64": 16,
-      "index": 29,
+      "index": 30,
       "internal_callers": [
         "src/ldpc/engine.cpp"
       ],
@@ -709,7 +725,7 @@
     },
     {
       "byte_offset_lp64": 24,
-      "index": 30,
+      "index": 31,
       "internal_callers": [
         "src/ldpc/engine.cpp"
       ],
@@ -724,7 +740,7 @@
     },
     {
       "byte_offset_lp64": 32,
-      "index": 31,
+      "index": 32,
       "internal_callers": [
         "src/ldpc/engine.cpp"
       ],
@@ -739,7 +755,7 @@
     },
     {
       "byte_offset_lp64": 40,
-      "index": 32,
+      "index": 33,
       "internal_callers": [
         "src/ldpc/engine.cpp"
       ],
@@ -754,7 +770,7 @@
     },
     {
       "byte_offset_lp64": 48,
-      "index": 33,
+      "index": 34,
       "internal_callers": [
         "src/ldpc/engine.cpp"
       ],
@@ -769,7 +785,7 @@
     },
     {
       "byte_offset_lp64": 56,
-      "index": 34,
+      "index": 35,
       "internal_callers": [
         "src/ldpc/engine.cpp"
       ],
@@ -785,7 +801,7 @@
     },
     {
       "byte_offset_lp64": 0,
-      "index": 35,
+      "index": 36,
       "internal_callers": [
         "src/vara_hf/engine.cpp"
       ],
@@ -800,7 +816,7 @@
     },
     {
       "byte_offset_lp64": 8,
-      "index": 36,
+      "index": 37,
       "internal_callers": [
         "src/vara_hf/engine.cpp"
       ],
@@ -815,7 +831,7 @@
     },
     {
       "byte_offset_lp64": 16,
-      "index": 37,
+      "index": 38,
       "internal_callers": [
         "src/vara_hf/engine.cpp"
       ],
@@ -830,7 +846,7 @@
     },
     {
       "byte_offset_lp64": 24,
-      "index": 38,
+      "index": 39,
       "internal_callers": [
         "src/vara_hf/engine.cpp"
       ],
@@ -845,7 +861,7 @@
     },
     {
       "byte_offset_lp64": 0,
-      "index": 39,
+      "index": 40,
       "internal_callers": [
         "src/wireless/engine.cpp"
       ],
@@ -860,7 +876,7 @@
     },
     {
       "byte_offset_lp64": 8,
-      "index": 40,
+      "index": 41,
       "internal_callers": [
         "src/wireless/engine.cpp"
       ],
@@ -875,7 +891,7 @@
     },
     {
       "byte_offset_lp64": 16,
-      "index": 41,
+      "index": 42,
       "internal_callers": [
         "src/wireless/engine.cpp"
       ],
@@ -890,7 +906,7 @@
     },
     {
       "byte_offset_lp64": 24,
-      "index": 42,
+      "index": 43,
       "internal_callers": [
         "src/wireless/engine.cpp"
       ],

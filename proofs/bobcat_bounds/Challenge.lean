@@ -1,9 +1,9 @@
 /-
   Challenge.lean
-  Definition-only specification ledger for `bobcat_bounds` (Section 6.1, Milestone M0-M4 64/64 Closure).
+  Definition-only specification ledger for `bobcat_bounds` (Section 6.1, Milestone M0-M4 66/66 Closure).
   Imports `BobcatBounds.Defs` and `BobcatBounds.Fixtures` ONLY (`0` implementation imports,
-  `0` custom postulates, `0` unfinished proof holes). Stores all 64 closed public theorem
-  statements (`01..64` across all 9 proof modules) as named `Prop` definitions.
+  `0` custom postulates, `0` unfinished proof holes). Stores all 66 closed public theorem
+  statements (`01..66` across all 9 proof modules) as named `Prop` definitions.
 -/
 
 import BobcatBounds.Defs
@@ -1550,5 +1550,197 @@ def stmt_64_ack_reference_sound : Prop :=
       finalMem.protectedPayload = initMem.protectedPayload ∧
       finalMem.protectedReport = initMem.protectedReport ∧
       finalMem.protectedStoreTrace = initMem.protectedStoreTrace)
+
+/-! ### 10. Wave-6 OSD Wire-Byte Capped Q16 DP & WAVA Second-Path Gap (`IDs 65..66`) -/
+
+/-- Specification `65` (`osd_byte_dp_tail_conservative`): RS physical wire-byte grouping
+    (`byte_idx = col >> 3`, pure-pivot wire bytes `= +∞`) dominates bit-distance parameters,
+    excludes impossible unvisited shells `(d_byte - h_byte) - w > n_avail`, and feeds a
+    subtraction-free capped `Q16RatScale` `logaddHiWith` dynamic program (`osdLogDpRunHiWith`,
+    `osdByteTailFoldHiWith`) whose `min(upper_q16, stock_hi_q16)` clamp conservatively encloses
+    unvisited omitted likelihood mass for `posterior_tail_conservative`. -/
+def stmt_65_osd_byte_dp_tail_conservative : Prop :=
+    (∃ (s : Q16RatScale) (q2 : Int),
+      ValidQ16RatLogAddScale s ∧
+      s.num 0 = s.den 0 ∧
+      2 ^ 64 < (List.range 3).foldl
+        (fun acc w => acc + osdMassDpRun 2 1 (List.replicate 65 1) osdMassDpInit w) 0 ∧
+      osdLogDpRunHiWith kLogAddCeilQ16 2 (List.replicate 65 0) osdLogDpInit 2 = some q2 ∧
+      q16RatMassEnclosed s 1
+        (osdMassDpRun 2 1 (List.replicate 65 1) osdMassDpInit 2)
+        none (some q2)) ∧
+    (∀ {k nBytes : Nat}
+       (G' : BinMat k (8 * nBytes))
+       (llrs : Fin (8 * nBytes) → Int)
+       (piv : Fin k → Fin (8 * nBytes))
+       (cStar : Fin (8 * nBytes) → Bool),
+      (∀ m1 m2 : Fin k, piv m1 = piv m2 → m1 = m2) →
+      (∀ i m : Fin k, G' i (piv m) = (i == m)) →
+      (∀ (b : Fin nBytes) (r : Fin 8),
+        osdColByteIdx (osdByteBitIdx b r) = b ∧
+        osdColBitInByte (osdByteBitIdx b r) = r) ∧
+      (∀ col : Fin (8 * nBytes),
+        osdByteBitIdx (osdColByteIdx col) (osdColBitInByte col) = col) ∧
+      (∀ b : Fin nBytes,
+        osdByteMinNonPiv llrs piv b = none ↔
+          ∀ r : Fin 8, osdIsPivotCol piv (osdByteBitIdx b r) = true) ∧
+      osdDirtyByteCount llrs cStar ≤ osdDirtyBitCount llrs cStar ∧
+      (osdCleanByteMinima llrs piv cStar).length ≤
+        (osdCleanNonPivBitMinima llrs piv cStar).length ∧
+      (∀ req : Nat,
+        req ≤ (osdCleanByteMinima llrs piv cStar).length →
+        osdPrefixSumNat (osdCleanNonPivBitMinima llrs piv cStar) req ≤
+          osdPrefixSumNat (osdCleanByteMinima llrs piv cStar) req) ∧
+      (∀ (u : Fin k → Bool) (dByte : Nat),
+        let c := binVecMatMul u G'
+        let w := osdPivotDiffCount llrs piv u
+        let hByte := osdDirtyByteCount llrs cStar
+        let req := (dByte - hByte) - w
+        let avail := osdCleanByteMinima llrs piv cStar
+        dByte ≤ osdByteHammingDist c cStar →
+        req ≤ avail.length ∧
+        Int.ofNat (osdPrefixSumNat avail req) ≤ osdNonPivotDisagree llrs piv c ∧
+        osdPivotDisagree llrs piv c + Int.ofNat (osdPrefixSumNat avail req) ≤
+          llrDisagreeVec llrs c)) ∧
+    (∀ (s : Q16RatScale),
+      ValidQ16RatLogAddScale s →
+      s.den 0 ≤ s.num 0 →
+      ∀ (q cap stepDen : Nat),
+        q + 1 ≤ cap →
+        0 < stepDen →
+        ∀ (pivots : List (Nat × Int)),
+          (∀ p ∈ pivots, q16RatStepEncloses s stepDen p.1 p.2) →
+          let dpMass := osdMassDpRun cap stepDen (pivots.map Prod.fst) osdMassDpInit
+          let dpLog := osdLogDpRunHiWith kLogAddCeilQ16 cap (pivots.map Prod.snd) osdLogDpInit
+          let dpDen := stepDen ^ pivots.length
+          (∀ w : Nat, q16RatMassEnclosed s dpDen (dpMass w) none (dpLog w)) ∧
+          (∀ (dRem nAvail extraDen : Nat)
+             (extraNum : Nat → Nat) (extraStepQ16 : Nat → Int)
+             (shellMass : Nat → Nat),
+            (∀ r : Nat, q16RatStepEncloses s extraDen (extraNum r) (extraStepQ16 r)) →
+            (∀ w : Nat, q + 1 ≤ w → w < cap → nAvail < dRem - w → shellMass w = 0) →
+            (∀ w : Nat, q + 1 ≤ w → w ≤ cap → shellMass w ≤ dpMass w * extraNum (dRem - w)) →
+            let omittedMass :=
+              (osdByteTailShellIndices q cap).foldl (fun acc w => acc + shellMass w) 0
+            let tailHi := osdByteTailFoldHiWith kLogAddCeilQ16 q cap dRem nAvail extraStepQ16 dpLog
+            q16RatMassEnclosed s (dpDen * extraDen) omittedMass none tailHi) ∧
+          (∀ (unitDen omittedMass : Nat) (candHi : Option Int) (stockHi : Int),
+            q16RatMassEnclosed s unitDen omittedMass none candHi →
+            q16RatMassEnclosed s unitDen omittedMass none (some stockHi) →
+            q16RatMassEnclosed s unitDen omittedMass none
+              (osdClampToStockHi candHi (some stockHi)) ∧
+            q16RatMassEnclosed s unitDen omittedMass none
+              (some (osdClampToStockFallbackHi candHi stockHi)) ∧
+            osdClampToStockFallbackHi candHi stockHi ≤ stockHi ∧
+            q16RatLe s (osdClampToStockFallbackHi candHi stockHi) stockHi))
+
+/-- Specification `66` (`wava_second_path_gap_ml`): Path-distinct `1T`-pass WAVA second-path
+    gap tracking (`wavaPassRunGap`) commutes identically with `wavaPassRunTie` /
+    `trellisSingleSourceRunTie`, maintains `cost(p) >= best[u] + gap[u]` with exact attainment
+    across all non-winning paths `p -> u`, yields forced-start diagonal lower bounds
+    `best[u] - pot[u] + gap[u]` on open survivors (`orig[u] != u`), and certifies unique
+    global circular-ML codewords across all states with native tie-free `stmt_52` soundness. -/
+def stmt_66_wava_second_path_gap_ml : Prop :=
+    (∀ {S : Nat}
+       (nextSt : Fin S → Bool → Fin S)
+       (branchCost : Nat → Fin S → Bool → Int)
+       (T : Nat)
+       (dp0 : Fin S → Option (Int × Fin S × List Bool × Option Nat))
+       (pot : Fin S → Int)
+       (sStart dst : Fin S),
+      gapEntryToTie (trellisAcsRunGap nextSt branchCost 0 T dp0 dst) =
+        trellisAcsRunTie nextSt branchCost 0 T (fun s => gapEntryToTie (dp0 s)) dst ∧
+      dropAcsGap (trellisAcsRunGap nextSt branchCost 0 T dp0 dst) =
+        trellisAcsRun nextSt branchCost 0 T (fun s => dropAcsGap (dp0 s)) dst ∧
+      gapEntryToTie (wavaPassRunGap nextSt branchCost T pot dst) =
+        wavaPassRunTie nextSt branchCost T pot dst ∧
+      gapEntryToTie (trellisSingleSourceRunGap nextSt branchCost T sStart dst) =
+        trellisSingleSourceRunTie nextSt branchCost T sStart dst) ∧
+    (∀ {S : Nat}
+       (nextSt : Fin S → Bool → Fin S)
+       (branchCost : Nat → Fin S → Bool → Int)
+       (t0 steps : Nat)
+       (initPot : Fin S → Option Int)
+       (dst : Fin S),
+      let dp := trellisAcsRunGap nextSt branchCost t0 steps
+        (fun s => Option.map (fun v0 => (v0, s, [], none)) (initPot s))
+      (dp dst = none →
+        ∀ (s0 : Fin S) (v0 : Int) (bits : List Bool),
+          initPot s0 = some v0 →
+          bits.length = steps →
+          trellisEndState nextSt s0 bits ≠ dst) ∧
+      (∀ (cBest : Int) (winOrig : Fin S) (pBest : List Bool) (gapOpt : Option Nat),
+        dp dst = some (cBest, winOrig, pBest, gapOpt) →
+        (∃ vWin : Int,
+          initPot winOrig = some vWin ∧
+          pBest.length = steps ∧
+          trellisEndState nextSt winOrig pBest = dst ∧
+          cBest = vWin + trellisPathCost nextSt branchCost t0 winOrig pBest) ∧
+        (∀ (s0 : Fin S) (v0 : Int) (bits : List Bool),
+          initPot s0 = some v0 →
+          bits.length = steps →
+          trellisEndState nextSt s0 bits = dst →
+          cBest ≤ v0 + trellisPathCost nextSt branchCost t0 s0 bits ∧
+          ((s0 ≠ winOrig ∨ bits ≠ pBest) →
+            ∃ g : Nat,
+              gapOpt = some g ∧
+              cBest + Int.ofNat g ≤ v0 + trellisPathCost nextSt branchCost t0 s0 bits)) ∧
+        (∀ g : Nat,
+          gapOpt = some g →
+          ∃ (sAlt : Fin S) (vAlt : Int) (pAlt : List Bool),
+            initPot sAlt = some vAlt ∧
+            pAlt.length = steps ∧
+            trellisEndState nextSt sAlt pAlt = dst ∧
+            (sAlt ≠ winOrig ∨ pAlt ≠ pBest) ∧
+            vAlt + trellisPathCost nextSt branchCost t0 sAlt pAlt = cBest + Int.ofNat g))) ∧
+    (∀ {S : Nat}
+       (nextSt : Fin S → Bool → Fin S)
+       (branchCost : Nat → Fin S → Bool → Int)
+       (T : Nat)
+       (pot0 : Fin S → Int)
+       (morePots : List (Fin S → Int))
+       (u : Fin S)
+       (bits : List Bool),
+      bits.length = T →
+      trellisEndState nextSt u bits = u →
+      (∃ lb0 : Int,
+        wavaStateDiagLbGap pot0 (wavaPassRunGap nextSt branchCost T pot0) u = some lb0 ∧
+        lb0 ≤ trellisPathCost nextSt branchCost 0 u bits) ∧
+      (∃ lbEnv : Int,
+        wavaMultiPassDiagLbGap nextSt branchCost T pot0 morePots u = some lbEnv ∧
+        lbEnv ≤ trellisPathCost nextSt branchCost 0 u bits)) ∧
+    ((∀ {S : Nat}
+        (nextSt : Fin S → Bool → Fin S)
+        (branchCost : Nat → Fin S → Bool → Int)
+        (T : Nat)
+        (potStar pot0 : Fin S → Int)
+        (morePots : List (Fin S → Int))
+        (sStar : Fin S)
+        (pStar : List Bool)
+        (cStar : Int),
+       wavaGapCertifiesUniqueCircularMl nextSt branchCost T potStar pot0 morePots sStar pStar cStar = true →
+       pStar.length = T ∧
+       trellisEndState nextSt sStar pStar = sStar ∧
+       trellisPathCost nextSt branchCost 0 sStar pStar = cStar ∧
+       ∀ (u : Fin S) (bits : List Bool),
+         bits.length = T →
+         trellisEndState nextSt u bits = u →
+         (u ≠ sStar ∨ bits ≠ pStar) →
+         cStar < trellisPathCost nextSt branchCost 0 u bits) ∧
+     (∀ (m : Nat)
+        (branchCost : Nat → Fin (2 ^ m) → Bool → Int)
+        (T : Nat)
+        (potStar pot0 : Fin (2 ^ m) → Int)
+        (morePots : List (Fin (2 ^ m) → Int))
+        (pass0Norm : Int)
+        (pass1End : Fin (2 ^ m) → Int)
+        (topSEnd : Fin (2 ^ m))
+        (topBits : List Bool)
+        (topDis : Int),
+       1 ≤ m →
+       wavaGapCertifiesUniqueCircularMl (convNextFin m) branchCost T potStar pot0 morePots
+         topSEnd topBits topDis = true →
+       wavaDetectCircularTie m branchCost T pass0Norm topDis pass1End topSEnd = false ∧
+       wavaPostPassCertified m branchCost T pass0Norm topDis pass1End topSEnd true = true))
 
 end Challenge

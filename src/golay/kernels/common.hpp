@@ -825,6 +825,189 @@ template <typename MlFn, typename RuFn, typename PrepFn>
     *out_common_lo = common_lo;
 }
 
+
+[[maybe_unused]] static inline int32_t prep_p25_tbin(
+    const int16_t *llr_q8_64,
+    int32_t *scratch_tbin384,
+    bool pack_u8_lohi) noexcept {
+    int32_t sum_abs = 0;
+    #if defined(__clang__)
+    #pragma clang loop vectorize(disable) unroll(disable)
+    #endif
+    for (uint32_t i = 0u; i < 64u; ++i) {
+        const int32_t ell = static_cast<int32_t>(llr_q8_64[i]);
+        sum_abs += (ell < 0) ? -ell : ell;
+    }
+
+    int32_t (*tbin)[16] = reinterpret_cast<int32_t (*)[16]>(scratch_tbin384);
+    #if defined(__clang__)
+    #pragma clang loop vectorize(disable) unroll(disable)
+    #endif
+    for (uint32_t m = 0u; m < 16u; ++m) {
+        tbin[0][m] = 0;
+    }
+
+    #if defined(__clang__)
+    #pragma clang loop vectorize(disable) unroll(disable)
+    #endif
+    for (uint32_t g = 1u; g < 16u; ++g) {
+        const uint32_t sz = bobcat::golay::kP25Nested.bin_sz[g];
+        const int32_t y0 = static_cast<int32_t>(llr_q8_64[bobcat::golay::kP25Nested.bin_cols[g][0]]);
+        const int32_t y1 = static_cast<int32_t>(llr_q8_64[bobcat::golay::kP25Nested.bin_cols[g][1]]);
+        const int32_t y2 = static_cast<int32_t>(llr_q8_64[bobcat::golay::kP25Nested.bin_cols[g][2]]);
+        const int32_t y3 = (sz == 4u) ? static_cast<int32_t>(llr_q8_64[bobcat::golay::kP25Nested.bin_cols[g][3]]) : 0;
+        const int32_t s00 = y0 + y1;
+        const int32_t s01 = -y0 + y1;
+        const int32_t s10 = y0 - y1;
+        const int32_t s11 = -y0 - y1;
+        const int32_t t00 = y2 + y3;
+        const int32_t t01 = -y2 + y3;
+        const int32_t t10 = y2 - y3;
+        const int32_t t11 = -y2 - y3;
+        int32_t *dst = tbin[g];
+        dst[0]  = s00 + t00; dst[1]  = s01 + t00; dst[2]  = s10 + t00; dst[3]  = s11 + t00;
+        dst[4]  = s00 + t01; dst[5]  = s01 + t01; dst[6]  = s10 + t01; dst[7]  = s11 + t01;
+        dst[8]  = s00 + t10; dst[9]  = s01 + t10; dst[10] = s10 + t10; dst[11] = s11 + t10;
+        dst[12] = s00 + t11; dst[13] = s01 + t11; dst[14] = s10 + t11; dst[15] = s11 + t11;
+    }
+
+    if (pack_u8_lohi && sum_abs <= 32767) {
+        uint8_t (*lohi)[32] = reinterpret_cast<uint8_t (*)[32]>(scratch_tbin384 + 256);
+        #if defined(__clang__)
+        #pragma clang loop vectorize(disable) unroll(disable)
+        #endif
+        for (uint32_t g = 1u; g < 16u; ++g) {
+            const int32_t *src = tbin[g];
+            uint8_t *lo = lohi[g];
+            uint8_t *hi = lohi[g] + 16;
+            #if defined(__clang__)
+            #pragma clang loop vectorize(disable) unroll(disable)
+            #endif
+            for (uint32_t m = 0u; m < 16u; ++m) {
+                const uint16_t u = static_cast<uint16_t>(static_cast<int16_t>(src[m]));
+                lo[m] = static_cast<uint8_t>(u & 0xFFu);
+                hi[m] = static_cast<uint8_t>((u >> 8u) & 0xFFu);
+            }
+        }
+    }
+    return sum_abs;
+}
+
+[[maybe_unused]] static inline int32_t p25_duid_zero_bias(
+    const int16_t *llr_q8_64, uint32_t di) noexcept {
+    int32_t c0 = 0;
+    #if defined(__clang__)
+    #pragma clang loop vectorize(disable) unroll(disable)
+    #endif
+    for (uint32_t z = 0u; z < bobcat::golay::kP25Nested.zero_cnt; ++z) {
+        const int32_t ell = static_cast<int32_t>(llr_q8_64[bobcat::golay::kP25Nested.zero_cols[z]]);
+        c0 += (bobcat::golay::kP25Nested.duid_zero_sign[di][z] != 0u) ? -ell : ell;
+    }
+    return c0;
+}
+
+[[maybe_unused]] static inline int32_t scalar_p25_nid_propose_from_tbin(
+    const int16_t *llr_q8_64,
+    int32_t sum_abs,
+    const int32_t (*tbin)[16],
+    int32_t *out_nested_scores,
+    int32_t *out_bmax_256) noexcept {
+    if (out_bmax_256 != nullptr) {
+        #if defined(__clang__)
+        #pragma clang loop vectorize(disable) unroll(disable)
+        #endif
+        for (uint32_t b = 0u; b < 256u; ++b) {
+            out_bmax_256[b] = -0x3fffffff;
+        }
+    }
+
+    for (uint32_t di = 0u; di < 7u; ++di) {
+        const int32_t c0 = p25_duid_zero_bias(llr_q8_64, di);
+        int32_t *dst_di = out_nested_scores + di * 4096u;
+        const uint8_t *dm = bobcat::golay::kP25Nested.duid_mask[di];
+
+        #if defined(__clang__)
+        #pragma clang loop vectorize(disable) unroll(disable)
+        #endif
+        for (uint32_t b = 0u; b < 256u; ++b) {
+            int32_t h0  = c0;
+            int32_t h1  = tbin[1][bobcat::golay::kP25Nested.v_mask_u8[1][b] ^ dm[1]];
+            int32_t h2  = tbin[2][bobcat::golay::kP25Nested.v_mask_u8[2][b] ^ dm[2]];
+            int32_t h3  = tbin[3][bobcat::golay::kP25Nested.v_mask_u8[3][b] ^ dm[3]];
+            int32_t h4  = tbin[4][bobcat::golay::kP25Nested.v_mask_u8[4][b] ^ dm[4]];
+            int32_t h5  = tbin[5][bobcat::golay::kP25Nested.v_mask_u8[5][b] ^ dm[5]];
+            int32_t h6  = tbin[6][bobcat::golay::kP25Nested.v_mask_u8[6][b] ^ dm[6]];
+            int32_t h7  = tbin[7][bobcat::golay::kP25Nested.v_mask_u8[7][b] ^ dm[7]];
+            int32_t h8  = tbin[8][bobcat::golay::kP25Nested.v_mask_u8[8][b] ^ dm[8]];
+            int32_t h9  = tbin[9][bobcat::golay::kP25Nested.v_mask_u8[9][b] ^ dm[9]];
+            int32_t h10 = tbin[10][bobcat::golay::kP25Nested.v_mask_u8[10][b] ^ dm[10]];
+            int32_t h11 = tbin[11][bobcat::golay::kP25Nested.v_mask_u8[11][b] ^ dm[11]];
+            int32_t h12 = tbin[12][bobcat::golay::kP25Nested.v_mask_u8[12][b] ^ dm[12]];
+            int32_t h13 = tbin[13][bobcat::golay::kP25Nested.v_mask_u8[13][b] ^ dm[13]];
+            int32_t h14 = tbin[14][bobcat::golay::kP25Nested.v_mask_u8[14][b] ^ dm[14]];
+            int32_t h15 = tbin[15][bobcat::golay::kP25Nested.v_mask_u8[15][b] ^ dm[15]];
+
+            auto fwht4 = [](int32_t &x0, int32_t &x1, int32_t &x2, int32_t &x3) noexcept {
+                const int32_t s0 = x0 + x1, d0 = x0 - x1;
+                const int32_t s1 = x2 + x3, d1 = x2 - x3;
+                x0 = s0 + s1; x1 = d0 + d1;
+                x2 = s0 - s1; x3 = d0 - d1;
+            };
+            fwht4(h0, h1, h2, h3);
+            fwht4(h4, h5, h6, h7);
+            fwht4(h8, h9, h10, h11);
+            fwht4(h12, h13, h14, h15);
+
+            fwht4(h0, h4, h8, h12);
+            fwht4(h1, h5, h9, h13);
+            fwht4(h2, h6, h10, h14);
+            fwht4(h3, h7, h11, h15);
+
+            dst_di[0u  * 256u + b] = h0;  dst_di[1u  * 256u + b] = h1;
+            dst_di[2u  * 256u + b] = h2;  dst_di[3u  * 256u + b] = h3;
+            dst_di[4u  * 256u + b] = h4;  dst_di[5u  * 256u + b] = h5;
+            dst_di[6u  * 256u + b] = h6;  dst_di[7u  * 256u + b] = h7;
+            dst_di[8u  * 256u + b] = h8;  dst_di[9u  * 256u + b] = h9;
+            dst_di[10u * 256u + b] = h10; dst_di[11u * 256u + b] = h11;
+            dst_di[12u * 256u + b] = h12; dst_di[13u * 256u + b] = h13;
+            dst_di[14u * 256u + b] = h14; dst_di[15u * 256u + b] = h15;
+
+            if (out_bmax_256 != nullptr) {
+                int32_t m = out_bmax_256[b];
+                m = (h0 > m) ? h0 : m;
+                m = (h1 > m) ? h1 : m;
+                m = (h2 > m) ? h2 : m;
+                m = (h3 > m) ? h3 : m;
+                m = (h4 > m) ? h4 : m;
+                m = (h5 > m) ? h5 : m;
+                m = (h6 > m) ? h6 : m;
+                m = (h7 > m) ? h7 : m;
+                m = (h8 > m) ? h8 : m;
+                m = (h9 > m) ? h9 : m;
+                m = (h10 > m) ? h10 : m;
+                m = (h11 > m) ? h11 : m;
+                m = (h12 > m) ? h12 : m;
+                m = (h13 > m) ? h13 : m;
+                m = (h14 > m) ? h14 : m;
+                m = (h15 > m) ? h15 : m;
+                out_bmax_256[b] = m;
+            }
+        }
+    }
+    return sum_abs;
+}
+
+[[maybe_unused]] static inline int32_t scalar_p25_nid_propose_core(
+    const int16_t *llr_q8_64,
+    int32_t *scratch_tbin384,
+    int32_t *out_nested_scores,
+    int32_t *out_bmax_256) noexcept {
+    const int32_t sum_abs = prep_p25_tbin(llr_q8_64, scratch_tbin384, false);
+    const int32_t (*tbin)[16] = reinterpret_cast<const int32_t (*)[16]>(scratch_tbin384);
+    return scalar_p25_nid_propose_from_tbin(
+        llr_q8_64, sum_abs, tbin, out_nested_scores, out_bmax_256);
+}
+
 } // namespace BOBCAT_GOLAY_KERN_NS
 namespace golay_kern = BOBCAT_GOLAY_KERN_NS;
 

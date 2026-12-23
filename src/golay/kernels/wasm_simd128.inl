@@ -240,3 +240,171 @@ static void turyn_runner_up_impl(
     golay_kern::turyn_runner_up_base(
         w3x64, summary_flag16, cw0_in, tr_win, corr0, out_cw0, out_cw1, out_corr1);
 }
+
+static int32_t p25_nid_propose_impl(
+    const int16_t *llr_q8_64,
+    int32_t *scratch_tbin384,
+    int32_t *out_nested_scores,
+    int32_t *out_bmax_256) noexcept {
+    const int32_t sum_abs = golay_kern::prep_p25_tbin(llr_q8_64, scratch_tbin384, true);
+    if (__builtin_expect(sum_abs > 32767, 0)) {
+        const int32_t (*tbin)[16] = reinterpret_cast<const int32_t (*)[16]>(scratch_tbin384);
+        int32_t c0_s32[7];
+        for (uint32_t di = 0u; di < 7u; ++di) {
+            c0_s32[di] = golay_kern::p25_duid_zero_bias(llr_q8_64, di);
+        }
+        auto load_bin4_s32 = [&](uint32_t g, uint8_t dm_g, uint32_t b) noexcept -> v128_t {
+            const uint8_t *vm = bobcat::golay::kP25Nested.v_mask_u8[g] + b;
+            const int32_t *tg = tbin[g];
+            return wasm_i32x4_make(
+                tg[vm[0] ^ dm_g], tg[vm[1] ^ dm_g], tg[vm[2] ^ dm_g], tg[vm[3] ^ dm_g]);
+        };
+        auto fwht4_32 = [](v128_t &x0, v128_t &x1, v128_t &x2, v128_t &x3) noexcept {
+            const v128_t s0 = wasm_i32x4_add(x0, x1), d0 = wasm_i32x4_sub(x0, x1);
+            const v128_t s1 = wasm_i32x4_add(x2, x3), d1 = wasm_i32x4_sub(x2, x3);
+            x0 = wasm_i32x4_add(s0, s1); x1 = wasm_i32x4_add(d0, d1);
+            x2 = wasm_i32x4_sub(s0, s1); x3 = wasm_i32x4_sub(d0, d1);
+        };
+        auto max_s32_wasm = [](v128_t a, v128_t b) noexcept -> v128_t {
+            return wasm_v128_bitselect(a, b, wasm_i32x4_gt(a, b));
+        };
+        for (uint32_t b = 0u; b < 256u; b += 4u) {
+            v128_t bmax_v = wasm_i32x4_splat(-0x3fffffff);
+            for (uint32_t di = 0u; di < 7u; ++di) {
+                const uint8_t *dm = bobcat::golay::kP25Nested.duid_mask[di];
+                int32_t *dst_di = out_nested_scores + di * 4096u + b;
+                {
+                    v128_t x0 = wasm_i32x4_splat(c0_s32[di]);
+                    v128_t x1 = load_bin4_s32(1u, dm[1], b);
+                    v128_t x2 = load_bin4_s32(2u, dm[2], b);
+                    v128_t x3 = load_bin4_s32(3u, dm[3], b);
+                    fwht4_32(x0, x1, x2, x3);
+                    wasm_v128_store(dst_di + 0u * 256u, x0); wasm_v128_store(dst_di + 1u * 256u, x1);
+                    wasm_v128_store(dst_di + 2u * 256u, x2); wasm_v128_store(dst_di + 3u * 256u, x3);
+                }
+                {
+                    v128_t x0 = load_bin4_s32(4u, dm[4], b);
+                    v128_t x1 = load_bin4_s32(5u, dm[5], b);
+                    v128_t x2 = load_bin4_s32(6u, dm[6], b);
+                    v128_t x3 = load_bin4_s32(7u, dm[7], b);
+                    fwht4_32(x0, x1, x2, x3);
+                    wasm_v128_store(dst_di + 4u * 256u, x0); wasm_v128_store(dst_di + 5u * 256u, x1);
+                    wasm_v128_store(dst_di + 6u * 256u, x2); wasm_v128_store(dst_di + 7u * 256u, x3);
+                }
+                {
+                    v128_t x0 = load_bin4_s32(8u, dm[8], b);
+                    v128_t x1 = load_bin4_s32(9u, dm[9], b);
+                    v128_t x2 = load_bin4_s32(10u, dm[10], b);
+                    v128_t x3 = load_bin4_s32(11u, dm[11], b);
+                    fwht4_32(x0, x1, x2, x3);
+                    wasm_v128_store(dst_di + 8u * 256u, x0);  wasm_v128_store(dst_di + 9u * 256u, x1);
+                    wasm_v128_store(dst_di + 10u * 256u, x2); wasm_v128_store(dst_di + 11u * 256u, x3);
+                }
+                v128_t q3_0 = load_bin4_s32(12u, dm[12], b);
+                v128_t q3_1 = load_bin4_s32(13u, dm[13], b);
+                v128_t q3_2 = load_bin4_s32(14u, dm[14], b);
+                v128_t q3_3 = load_bin4_s32(15u, dm[15], b);
+                fwht4_32(q3_0, q3_1, q3_2, q3_3);
+                #define WASM_S32_COL(R, Q3R) do {                     v128_t c0_ = wasm_v128_load(dst_di + (0u + (R)) * 256u);                     v128_t c1_ = wasm_v128_load(dst_di + (4u + (R)) * 256u);                     v128_t c2_ = wasm_v128_load(dst_di + (8u + (R)) * 256u);                     v128_t c3_ = (Q3R);                     fwht4_32(c0_, c1_, c2_, c3_);                     wasm_v128_store(dst_di + (0u + (R)) * 256u, c0_);                     wasm_v128_store(dst_di + (4u + (R)) * 256u, c1_);                     wasm_v128_store(dst_di + (8u + (R)) * 256u, c2_);                     wasm_v128_store(dst_di + (12u + (R)) * 256u, c3_);                     if (out_bmax_256 != nullptr) {                         bmax_v = max_s32_wasm(bmax_v, max_s32_wasm(max_s32_wasm(c0_, c1_), max_s32_wasm(c2_, c3_)));                     }                 } while (0)
+                WASM_S32_COL(0u, q3_0); WASM_S32_COL(1u, q3_1); WASM_S32_COL(2u, q3_2); WASM_S32_COL(3u, q3_3);
+                #undef WASM_S32_COL
+            }
+            if (out_bmax_256 != nullptr) {
+                wasm_v128_store(out_bmax_256 + b, bmax_v);
+            }
+        }
+        return sum_abs;
+    }
+
+    int16_t c0_di[7];
+    for (uint32_t di = 0u; di < 7u; ++di) {
+        c0_di[di] = static_cast<int16_t>(golay_kern::p25_duid_zero_bias(llr_q8_64, di));
+    }
+
+    const uint8_t (*lohi)[32] = reinterpret_cast<const uint8_t (*)[32]>(scratch_tbin384 + 256);
+    v128_t *s1_buf = reinterpret_cast<v128_t *>(scratch_tbin384);
+
+    auto load_bin8 = [&](uint32_t g, uint8_t dm_g, uint32_t b) noexcept -> v128_t {
+        const v128_t idx8 = wasm_v128_xor(
+            wasm_v128_load64_zero(bobcat::golay::kP25Nested.v_mask_u8[g] + b),
+            wasm_i8x16_splat(static_cast<int8_t>(dm_g)));
+        const v128_t lo = wasm_i8x16_swizzle(wasm_v128_load(lohi[g] + 0), idx8);
+        const v128_t hi = wasm_i8x16_swizzle(wasm_v128_load(lohi[g] + 16), idx8);
+        return wasm_i8x16_shuffle(lo, hi, 0, 16, 1, 17, 2, 18, 3, 19, 4, 20, 5, 21, 6, 22, 7, 23);
+    };
+
+    auto fwht4_16 = [](v128_t &x0, v128_t &x1, v128_t &x2, v128_t &x3) noexcept {
+        const v128_t s0 = wasm_i16x8_add(x0, x1);
+        const v128_t d0 = wasm_i16x8_sub(x0, x1);
+        const v128_t s1 = wasm_i16x8_add(x2, x3);
+        const v128_t d1 = wasm_i16x8_sub(x2, x3);
+        x0 = wasm_i16x8_add(s0, s1);
+        x1 = wasm_i16x8_add(d0, d1);
+        x2 = wasm_i16x8_sub(s0, s1);
+        x3 = wasm_i16x8_sub(d0, d1);
+    };
+
+    auto store_widen8 = [](int32_t *dst, v128_t v) noexcept {
+        wasm_v128_store(dst + 0, wasm_i32x4_extend_low_i16x8(v));
+        wasm_v128_store(dst + 4, wasm_i32x4_extend_high_i16x8(v));
+    };
+
+    for (uint32_t b = 0u; b < 256u; b += 8u) {
+        v128_t bmax_v = wasm_i16x8_splat(-32768);
+        for (uint32_t di = 0u; di < 7u; ++di) {
+            const uint8_t *dm = bobcat::golay::kP25Nested.duid_mask[di];
+            int32_t *dst_di = out_nested_scores + di * 4096u + b;
+
+            {
+                v128_t x0 = wasm_i16x8_splat(c0_di[di]);
+                v128_t x1 = load_bin8(1u, dm[1], b);
+                v128_t x2 = load_bin8(2u, dm[2], b);
+                v128_t x3 = load_bin8(3u, dm[3], b);
+                fwht4_16(x0, x1, x2, x3);
+                wasm_v128_store(s1_buf + 0, x0);
+                wasm_v128_store(s1_buf + 1, x1);
+                wasm_v128_store(s1_buf + 2, x2);
+                wasm_v128_store(s1_buf + 3, x3);
+            }
+            {
+                v128_t x0 = load_bin8(4u, dm[4], b);
+                v128_t x1 = load_bin8(5u, dm[5], b);
+                v128_t x2 = load_bin8(6u, dm[6], b);
+                v128_t x3 = load_bin8(7u, dm[7], b);
+                fwht4_16(x0, x1, x2, x3);
+                wasm_v128_store(s1_buf + 4, x0);
+                wasm_v128_store(s1_buf + 5, x1);
+                wasm_v128_store(s1_buf + 6, x2);
+                wasm_v128_store(s1_buf + 7, x3);
+            }
+            {
+                v128_t x0 = load_bin8(8u, dm[8], b);
+                v128_t x1 = load_bin8(9u, dm[9], b);
+                v128_t x2 = load_bin8(10u, dm[10], b);
+                v128_t x3 = load_bin8(11u, dm[11], b);
+                fwht4_16(x0, x1, x2, x3);
+                wasm_v128_store(s1_buf + 8, x0);
+                wasm_v128_store(s1_buf + 9, x1);
+                wasm_v128_store(s1_buf + 10, x2);
+                wasm_v128_store(s1_buf + 11, x3);
+            }
+
+            v128_t q3_0 = load_bin8(12u, dm[12], b);
+            v128_t q3_1 = load_bin8(13u, dm[13], b);
+            v128_t q3_2 = load_bin8(14u, dm[14], b);
+            v128_t q3_3 = load_bin8(15u, dm[15], b);
+            fwht4_16(q3_0, q3_1, q3_2, q3_3);
+
+            #define WASM_STAGE2_COL(R, Q3R) do {                 v128_t c0_ = wasm_v128_load(s1_buf + 0 + (R));                 v128_t c1_ = wasm_v128_load(s1_buf + 4 + (R));                 v128_t c2_ = wasm_v128_load(s1_buf + 8 + (R));                 v128_t c3_ = (Q3R);                 fwht4_16(c0_, c1_, c2_, c3_);                 store_widen8(dst_di + (0u + (R)) * 256u, c0_);                 store_widen8(dst_di + (4u + (R)) * 256u, c1_);                 store_widen8(dst_di + (8u + (R)) * 256u, c2_);                 store_widen8(dst_di + (12u + (R)) * 256u, c3_);                 if (out_bmax_256 != nullptr) {                     const v128_t m01_ = wasm_i16x8_max(c0_, c1_);                     const v128_t m23_ = wasm_i16x8_max(c2_, c3_);                     bmax_v = wasm_i16x8_max(bmax_v, wasm_i16x8_max(m01_, m23_));                 }             } while (0)
+            WASM_STAGE2_COL(0u, q3_0);
+            WASM_STAGE2_COL(1u, q3_1);
+            WASM_STAGE2_COL(2u, q3_2);
+            WASM_STAGE2_COL(3u, q3_3);
+            #undef WASM_STAGE2_COL
+        }
+        if (out_bmax_256 != nullptr) {
+            store_widen8(out_bmax_256 + b, bmax_v);
+        }
+    }
+    return sum_abs;
+}

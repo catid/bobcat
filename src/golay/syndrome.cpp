@@ -967,12 +967,55 @@ static inline void sort_u64_asc(uint64_t *arr, uint32_t cnt) noexcept {
 }
 
 
-struct P25FwhtColumns {
-    uint16_t col12[64];
-};
+/*
+ * P25 NID Nested_8K 16-Point SIMD Walsh Factorization (GolayKernelTable::p25_nid_propose)
+ * =======================================================================================
+ * The 64-bit P25 NID codeword w(x, di) = kP25NacHi6[hi] ^ kP25NacLo6[lo] ^ kP25DuidCw64[duid]
+ * spans 7 legal DUID cosets of a 12-bit linear NAC subspace (x = (hi << 6) | lo in F_2^12,
+ * 7 * 4,096 = 28,672 total hypotheses). Five wire bit indices [12, 13, 14, 15, 63] have zero
+ * NAC projection (c_i = 0) and contribute only a per-DUID constant bias c0(di).
+ *
+ * Partitioning the remaining 59 non-zero columns c_i in F_2^12 by their 4-bit inner-product
+ * signature g_i = (<c_i, r_0>, <c_i, r_1>, <c_i, r_2>, <c_i, r_3>) against the rank-4 dual
+ * subspace U = span(1751, 391, 1968, 3245) yields 15 non-empty quotient bins (bin 0 empty,
+ * bin 11 size 3, remaining 14 bins size 4; coset occupancy spectrum [0: 199, 1: 40, 2: 3, 3: 16]).
+ *
+ *   64-bit P25 frame -> XOR kP25DuidCw64[di] -> puncture [12..15, 63] (59 active cols)
+ *     -> 15 shared 16-entry bin LUTs T_bin[g] -> 256 U-cosets b in F_2^8 x 16-pt Walsh over a in F_2^4
+ *     -> id16 = kP25Nested.nac_soa8k[(a << 8) | b] | kP25LegalDuids[di]   [8 KiB shared .rodata]
+ *
+ * Because the 12-bit NAC subspace is identical across all 7 legal DUIDs, each DUID merely XORs a
+ * 4-bit mask duid_mask[di][g] into the bin LUT index and ORs its 4-bit DUID into bits 0..3 of
+ * id16 — factoring out all 7 DUID cosets into one shared 8 KiB nac_soa8k[4096] permutation.
+ *
+ * TAIL_ANALYTIC 0-ULP Determinism:
+ * Bobcat's upward-rounded logadd_hi_q16 uses (diff + 255) >> 8, which has a 126-ULP step at
+ * diff = 256 (making multi-term LSE folding non-associative at the Q16 ULP level). Therefore:
+ *   - BOBCAT_TAIL_CELL (!analytic) prunes directly on the 64th largest 256-coset column maximum
+ *     tau = sorted_asc(bmax_256)[192], guaranteeing >= 64 hypotheses satisfy s >= tau.
+ *   - BOBCAT_TAIL_ANALYTIC scatters the 28,672 SIMD Walsh scores back into canonical (x, di)
+ *     order (x = nac_soa8k[so] >> 4) before folding inline_logadd_hi_q16 for 0-ULP parity.
+ */
+constexpr uint32_t ce_parity12(uint32_t x) noexcept {
+    uint32_t p = 0u;
+    for (uint32_t b = 0u; b < 12u; ++b) {
+        p ^= ((x >> b) & 1u);
+    }
+    return p;
+}
 
-consteval P25FwhtColumns build_p25_fwht_columns() noexcept {
-    P25FwhtColumns out{};
+constexpr int ce_msb12(uint16_t x) noexcept {
+    for (int b = 11; b >= 0; --b) {
+        if (((x >> static_cast<uint32_t>(b)) & 1u) != 0u) {
+            return b;
+        }
+    }
+    return -1;
+}
+
+consteval P25NestedTables build_p25_nested_tables() noexcept {
+    P25NestedTables t{};
+    uint16_t col12[64]{};
     for (uint32_t i = 0u; i < 64u; ++i) {
         const uint32_t sh = 63u - i;
         uint16_t c = 0u;
@@ -984,38 +1027,127 @@ consteval P25FwhtColumns build_p25_fwht_columns() noexcept {
                 c = static_cast<uint16_t>(c | (1u << (6u + b)));
             }
         }
-        out.col12[i] = c;
+        col12[i] = c;
     }
-    return out;
-}
 
-static constexpr P25FwhtColumns kP25FwhtCols = build_p25_fwht_columns();
-
-static void fwht4096_radix4_s32(int32_t *f) noexcept {
-    for (uint32_t step = 1u; step < 4096u; step <<= 2u) {
-        const uint32_t step2 = step << 1u;
-        const uint32_t step3 = step + step2;
-        const uint32_t step4 = step << 2u;
-        for (uint32_t base = 0u; base < 4096u; base += step4) {
-            for (uint32_t j = base; j < base + step; ++j) {
-                const int32_t a0 = f[j];
-                const int32_t a1 = f[j + step];
-                const int32_t a2 = f[j + step2];
-                const int32_t a3 = f[j + step3];
-                const int32_t s0 = a0 + a1;
-                const int32_t d0 = a0 - a1;
-                const int32_t s1 = a2 + a3;
-                const int32_t d1 = a2 - a3;
-                f[j]         = s0 + s1;
-                f[j + step]  = d0 + d1;
-                f[j + step2] = s0 - s1;
-                f[j + step3] = d0 - d1;
+    constexpr uint16_t dirs[4] = { 1751u, 391u, 1968u, 3245u };
+    uint16_t basis12[12] = { dirs[0], dirs[1], dirs[2], dirs[3] };
+    uint16_t rref[12]{};
+    uint32_t rank = 0u;
+    auto try_insert = [&](uint16_t vec) noexcept -> bool {
+        uint16_t v = vec;
+        for (uint32_t r = 0u; r < rank; ++r) {
+            const int hb = ce_msb12(rref[r]);
+            if (hb >= 0 && ((v >> static_cast<uint32_t>(hb)) & 1u) != 0u) {
+                v = static_cast<uint16_t>(v ^ rref[r]);
             }
         }
+        if (v == 0u) {
+            return false;
+        }
+        rref[rank++] = v;
+        return true;
+    };
+    for (uint32_t j = 0u; j < 4u; ++j) {
+        (void)try_insert(dirs[j]);
     }
+    uint32_t comp_idx = 4u;
+    for (uint32_t bit = 0u; bit < 12u && comp_idx < 12u; ++bit) {
+        const uint16_t cand = static_cast<uint16_t>(1u << bit);
+        if (try_insert(cand)) {
+            basis12[comp_idx++] = cand;
+        }
+    }
+
+    uint16_t v_vec[256]{};
+    for (uint32_t b = 0u; b < 256u; ++b) {
+        uint16_t v = 0u;
+        for (uint32_t k = 0u; k < 8u; ++k) {
+            if (((b >> k) & 1u) != 0u) {
+                v = static_cast<uint16_t>(v ^ basis12[4u + k]);
+            }
+        }
+        v_vec[b] = v;
+        for (uint32_t a = 0u; a < 16u; ++a) {
+            uint16_t m = v;
+            for (uint32_t j = 0u; j < 4u; ++j) {
+                if (((a >> j) & 1u) != 0u) {
+                    m = static_cast<uint16_t>(m ^ dirs[j]);
+                }
+            }
+            t.nac_soa8k[a * 256u + b] = static_cast<uint16_t>(m << 4u);
+        }
+    }
+
+    for (uint32_t i = 0u; i < 64u; ++i) {
+        const uint16_t c = col12[i];
+        if (c == 0u) {
+            t.zero_cols[t.zero_cnt++] = static_cast<uint8_t>(i);
+            continue;
+        }
+        uint32_t g = 0u;
+        for (uint32_t j = 0u; j < 4u; ++j) {
+            g |= (ce_parity12(static_cast<uint32_t>(c) & static_cast<uint32_t>(dirs[j])) << j);
+        }
+        const uint8_t pos = t.bin_sz[g]++;
+        t.bin_cols[g][pos] = static_cast<uint8_t>(i);
+    }
+
+    for (uint32_t g = 1u; g < 16u; ++g) {
+        for (uint32_t b = 0u; b < 256u; ++b) {
+            uint32_t mask = 0u;
+            for (uint32_t k = 0u; k < t.bin_sz[g]; ++k) {
+                const uint16_t c = col12[t.bin_cols[g][k]];
+                if (ce_parity12(static_cast<uint32_t>(c) & static_cast<uint32_t>(v_vec[b])) != 0u) {
+                    mask |= (1u << k);
+                }
+            }
+            t.v_mask_u8[g][b] = static_cast<uint8_t>(mask);
+        }
+    }
+
+    for (uint32_t di = 0u; di < 7u; ++di) {
+        const uint64_t dcw = kP25DuidCw64[kP25LegalDuids[di]];
+        for (uint32_t z = 0u; z < t.zero_cnt; ++z) {
+            t.duid_zero_sign[di][z] =
+                static_cast<uint8_t>((dcw >> (63u - t.zero_cols[z])) & 1ULL);
+        }
+        for (uint32_t g = 1u; g < 16u; ++g) {
+            uint32_t dmask = 0u;
+            for (uint32_t k = 0u; k < t.bin_sz[g]; ++k) {
+                const uint32_t col = t.bin_cols[g][k];
+                if (((dcw >> (63u - col)) & 1ULL) != 0ULL) {
+                    dmask |= (1u << k);
+                }
+            }
+            t.duid_mask[di][g] = static_cast<uint8_t>(dmask);
+        }
+    }
+    return t;
+}
+
+static inline int32_t select_bmax256_top64_floor(int32_t *bmax_256) noexcept {
+    static constexpr uint32_t kGaps[6] = { 132u, 57u, 23u, 10u, 4u, 1u };
+    for (uint32_t gi = 0u; gi < 6u; ++gi) {
+        const uint32_t gap = kGaps[gi];
+        for (uint32_t i = gap; i < 256u; ++i) {
+            const int32_t v = bmax_256[i];
+            uint32_t j = i;
+            while (j >= gap && bmax_256[j - gap] > v) {
+                bmax_256[j] = bmax_256[j - gap];
+                j -= gap;
+            }
+            bmax_256[j] = v;
+        }
+    }
+    return bmax_256[256u - 64u];
 }
 
 } // namespace
+
+extern constexpr P25NestedTables kP25Nested = build_p25_nested_tables();
+static_assert(kP25Nested.zero_cnt == 5u && kP25Nested.bin_sz[0] == 0u && kP25Nested.bin_sz[11] == 3u,
+              "P25 Nested_8K algebraic U-quotient invariants violated");
 
 bool get_profile_geometry(uint32_t profile, ProfileGeometry *out, uint32_t copies) noexcept {
     if (out == nullptr) {
@@ -1808,97 +1940,71 @@ bobcat_status_t short_propose_soft_profile(
         out_prop->best_data_msb[0] = static_cast<uint8_t>((win_m10 >> 2u) & 0xFFu);
         out_prop->best_data_msb[1] = static_cast<uint8_t>((win_m10 & 3u) << 6u);
     } else if (p.profile == BOBCAT_SHORT_P25_NID) {
-        int32_t *fwht_all = arena.alloc_array<int32_t>(7u * 4096u);
-        if (fwht_all == nullptr) {
+        int32_t *tbin_scratch = arena.alloc_array<int32_t>(384u);
+        int32_t *nested_scores = arena.alloc_array<int32_t>(7u * 4096u);
+        int32_t *bmax_256 = (!analytic) ? arena.alloc_array<int32_t>(256u) : nullptr;
+        int32_t *canon_sc = analytic ? arena.alloc_array<int32_t>(7u * 4096u) : nullptr;
+        if (tbin_scratch == nullptr || nested_scores == nullptr ||
+            (!analytic && bmax_256 == nullptr) || (analytic && canon_sc == nullptr)) {
             (void)arena.rewind(saved);
             return BOBCAT_ERR_WORKSPACE_TOO_SMALL;
         }
-        int32_t sum_abs = 0;
-        for (uint32_t i = 0u; i < 64u; ++i) {
-            const int32_t ell = static_cast<int32_t>(llr_q8[i]);
-            sum_abs += (ell < 0) ? -ell : ell;
-        }
-        for (uint32_t di = 0u; di < 7u; ++di) {
-            int32_t *f = fwht_all + di * 4096u;
-            memset(f, 0, 4096u * sizeof(int32_t));
-            const uint64_t dcw = kP25DuidCw64[kP25LegalDuids[di]];
-            for (uint32_t i = 0u; i < 64u; ++i) {
-                const int32_t ell = static_cast<int32_t>(llr_q8[i]);
-                f[kP25FwhtCols.col12[i]] += (((dcw >> (63u - i)) & 1ULL) != 0ULL) ? -ell : ell;
-            }
-            fwht4096_radix4_s32(f);
-        }
+
+        const int32_t sum_abs = gk.p25_nid_propose(llr_q8, tbin_scratch, nested_scores, bmax_256);
 
         if (!analytic) {
-            uint16_t hist_hi[256]{};
+            const int32_t tau = select_bmax256_top64_floor(bmax_256);
             for (uint32_t di = 0u; di < 7u; ++di) {
-                const int32_t *f = fwht_all + di * 4096u;
-                for (uint32_t x = 0u; x < 4096u; ++x) {
-                    const uint32_t dis = static_cast<uint32_t>((sum_abs - f[x]) >> 1);
-                    const uint32_t bh = (dis >> 13u);
-                    ++hist_hi[(bh < 256u) ? bh : 255u];
-                }
-            }
-            uint32_t acc_cnt = 0u;
-            uint32_t bin_hi = 255u;
-            for (uint32_t b = 0u; b < 256u; ++b) {
-                acc_cnt += hist_hi[b];
-                if (acc_cnt >= 64u) {
-                    bin_hi = b;
-                    break;
-                }
-            }
-            uint32_t cutoff_dis = (bin_hi + 1u) << 13u;
-            if (hist_hi[bin_hi] > 128u && bin_hi < 255u) {
-                const uint32_t base_cnt = acc_cnt - hist_hi[bin_hi];
-                uint16_t hist_lo[256]{};
-                for (uint32_t di = 0u; di < 7u; ++di) {
-                    const int32_t *f = fwht_all + di * 4096u;
-                    for (uint32_t x = 0u; x < 4096u; ++x) {
-                        const uint32_t dis = static_cast<uint32_t>((sum_abs - f[x]) >> 1);
-                        if ((dis >> 13u) == bin_hi) {
-                            ++hist_lo[(dis >> 5u) & 0xFFu];
-                        }
+                const uint16_t duid = static_cast<uint16_t>(kP25LegalDuids[di]);
+                const int32_t *sc = nested_scores + di * 4096u;
+                for (uint32_t so = 0u; so < 4096u; ++so) {
+                    const int32_t s = sc[so];
+                    if (s < tau) {
+                        continue;
                     }
-                }
-                uint32_t sub_acc = base_cnt;
-                for (uint32_t s = 0u; s < 256u; ++s) {
-                    sub_acc += hist_lo[s];
-                    if (sub_acc >= 64u) {
-                        cutoff_dis = (bin_hi << 13u) + ((s + 1u) << 5u);
-                        break;
+                    const uint32_t dis = static_cast<uint32_t>((sum_abs - s) >> 1);
+                    const uint16_t id16 = static_cast<uint16_t>(kP25Nested.nac_soa8k[so] | duid);
+                    const uint64_t key = (static_cast<uint64_t>(dis) << 16u) | static_cast<uint64_t>(id16);
+                    if (top_cnt == 64u && key >= top_keys[0]) {
+                        continue;
                     }
-                }
-            }
-            for (uint32_t hi = 0u; hi < 64u; ++hi) {
-                for (uint32_t lo = 0u; lo < 64u; ++lo) {
-                    const uint32_t x = (hi << 6u) | lo;
-                    const uint32_t nac_m = (hi << 10u) | (lo << 4u);
-                    for (uint32_t di = 0u; di < 7u; ++di) {
-                        const uint32_t dis = static_cast<uint32_t>((sum_abs - fwht_all[di * 4096u + x]) >> 1);
-                        if (dis >= cutoff_dis) {
-                            continue;
-                        }
-                        const uint64_t key = (static_cast<uint64_t>(dis) << 16u) | static_cast<uint64_t>(nac_m | kP25LegalDuids[di]);
-                        heap64_push_or_fold(ceil_tbl, top_keys, &top_cnt, key, false, &omitted_rel);
-                    }
+                    heap64_push_or_fold(ceil_tbl, top_keys, &top_cnt, key, false, &omitted_rel);
                 }
             }
         } else {
-            for (uint32_t hi = 0u; hi < 64u; ++hi) {
-                for (uint32_t lo = 0u; lo < 64u; ++lo) {
-                    const uint32_t x = (hi << 6u) | lo;
-                    const uint32_t nac_m = (hi << 10u) | (lo << 4u);
-                    for (uint32_t di = 0u; di < 7u; ++di) {
-                        const uint32_t dis = static_cast<uint32_t>((sum_abs - fwht_all[di * 4096u + x]) >> 1);
-                        const uint64_t key = (static_cast<uint64_t>(dis) << 16u) | static_cast<uint64_t>(nac_m | kP25LegalDuids[di]);
-                        if (top_cnt == 64u && key >= top_keys[0]) {
-                            omitted_rel = inline_logadd_hi_q16(
-                                omitted_rel, -static_cast<int64_t>(dis) * int64_t{256}, ceil_tbl);
-                            continue;
-                        }
-                        heap64_push_or_fold(ceil_tbl, top_keys, &top_cnt, key, true, &omitted_rel);
+            // Scatter SoA [di * 4096 + so] into contiguous canonical (x * 7 + di) order so the
+            // upward-rounded inline_logadd_hi_q16 fold visits all 28,672 hypotheses in exact
+            // canonical (hi, lo, di) order with 0-ULP drift.
+            const int32_t *s0 = nested_scores + 0u * 4096u;
+            const int32_t *s1 = nested_scores + 1u * 4096u;
+            const int32_t *s2 = nested_scores + 2u * 4096u;
+            const int32_t *s3 = nested_scores + 3u * 4096u;
+            const int32_t *s4 = nested_scores + 4u * 4096u;
+            const int32_t *s5 = nested_scores + 5u * 4096u;
+            const int32_t *s6 = nested_scores + 6u * 4096u;
+            for (uint32_t so = 0u; so < 4096u; ++so) {
+                int32_t *dst = canon_sc + static_cast<uint32_t>(kP25Nested.nac_soa8k[so] >> 4u) * 7u;
+                dst[0] = s0[so];
+                dst[1] = s1[so];
+                dst[2] = s2[so];
+                dst[3] = s3[so];
+                dst[4] = s4[so];
+                dst[5] = s5[so];
+                dst[6] = s6[so];
+            }
+            for (uint32_t x = 0u; x < 4096u; ++x) {
+                const uint32_t nac_m = x << 4u;
+                const int32_t *row7 = canon_sc + x * 7u;
+                for (uint32_t di = 0u; di < 7u; ++di) {
+                    const uint32_t dis = static_cast<uint32_t>((sum_abs - row7[di]) >> 1);
+                    const uint64_t key = (static_cast<uint64_t>(dis) << 16u) |
+                                         static_cast<uint64_t>(nac_m | kP25LegalDuids[di]);
+                    if (top_cnt == 64u && key >= top_keys[0]) {
+                        omitted_rel = inline_logadd_hi_q16(
+                            omitted_rel, -static_cast<int64_t>(dis) * int64_t{256}, ceil_tbl);
+                        continue;
                     }
+                    heap64_push_or_fold(ceil_tbl, top_keys, &top_cnt, key, true, &omitted_rel);
                 }
             }
         }

@@ -64,7 +64,9 @@
     "BobcatBounds.harq_replay_no_change",
     "BobcatBounds.failure_no_store",
     "BobcatBounds.batch_commit_atomic",
-    "BobcatBounds.ack_reference_sound"
+    "BobcatBounds.ack_reference_sound",
+    "BobcatBounds.osd_byte_dp_tail_conservative",
+    "BobcatBounds.wava_second_path_gap_ml"
   ],
   "definition_names": [],
   "permitted_axioms": [

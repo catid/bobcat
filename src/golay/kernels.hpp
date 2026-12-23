@@ -12,6 +12,19 @@
 
 namespace bobcat::golay {
 
+struct alignas(64) P25NestedTables {
+    uint16_t nac_soa8k[4096];       // [a * 256 + b] -> (canonical_nac12 << 4) (8 KiB)
+    uint8_t v_mask_u8[16][256];     // [bin g][coset b] in 0..15 (4 KiB, 64B-aligned rows)
+    uint8_t duid_mask[7][16];       // [di][bin g] in 0..15
+    uint8_t duid_zero_sign[7][8];   // [di][z] sign bit on zero-NAC columns
+    uint8_t bin_cols[16][4];        // wire bit indices per U-quotient bin g (1..15)
+    uint8_t bin_sz[16];             // 0 for g=0, 3 for g=11, 4 for remaining g in 1..15
+    uint8_t zero_cols[8];           // [12, 13, 14, 15, 63, 0, 0, 0]
+    uint32_t zero_cnt;              // 5 punctured zero-NAC columns
+};
+
+extern const P25NestedTables kP25Nested;
+
 struct GolayKernelTable {
     void (*turyn_ml)(
         const int16_t *llr_q8_24,
@@ -58,6 +71,12 @@ struct GolayKernelTable {
         int32_t *scratch_w3x64,
         bobcat_short_look_t *out_looks,
         size_t *out_best_idx) noexcept;
+
+    int32_t (*p25_nid_propose)(
+        const int16_t *llr_q8_64,
+        int32_t *scratch_tbin384,
+        int32_t *out_nested_scores,
+        int32_t *out_bmax_256) noexcept;
 };
 
 extern const GolayKernelTable kGolayKernelsScalar;

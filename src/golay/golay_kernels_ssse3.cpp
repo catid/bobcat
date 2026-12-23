@@ -86,6 +86,7 @@ const GolayKernelTable kGolayKernelsSsse3 = {
     isa_ssse3::turyn_runner_up_impl,
     isa_ssse3::syndrome_acs_impl,
     isa_ssse3::turyn_batch_scan_impl,
+    isa_ssse3::p25_nid_propose_impl,
 };
 
 } // namespace bobcat::golay

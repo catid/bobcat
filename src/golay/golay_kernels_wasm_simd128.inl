@@ -84,6 +84,7 @@ const GolayKernelTable kGolayKernelsWasmSimd128 = {
     isa_wasm_simd128::turyn_runner_up_impl,
     isa_wasm_simd128::syndrome_acs_impl,
     isa_wasm_simd128::turyn_batch_scan_impl,
+    isa_wasm_simd128::p25_nid_propose_impl,
 };
 
 } // namespace bobcat::golay

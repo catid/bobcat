@@ -183,6 +183,359 @@ static void sort_u16(uint16_t *arr, uint32_t count) noexcept {
 }
 
 // Exhaustive 2^7 = 128-codeword conservatism test on eBCH[16, 7, 6] (d_min = 6)
+
+// Wave-6 QR_CheapByte_PurePivot_And_Erasures:
+// 1. Exhaustive 2^16 = 65,536-codeword RS(6, 2) over GF(2^8) (0x11D, n = 48 bits, k = 16 bits, d_byte = 5 bytes)
+//    with 2 complete pure-pivot wire bytes (all 16 pivot bits occupying bytes B_0 and B_3 so B_j \ P == empty)
+//    plus >= 8 zero-LLR erasures (forcing both Q60 and Q16 erasure-overflow DP paths): verifies 0 under-bounds
+//    against exact brute-force sum_{c in C \ Visited} 2^{-k} * 2^{-dis(c)/256}.
+// 2. Live E2E BOBCAT_OSD_QR1H (d_byte = 18) and BOBCAT_OSD_QR2H (d_byte = 29) tests with forced pure-pivot
+//    wire bytes + 8..14 zero-LLR erasures across AUTO and SCALAR ISAs (0 false accepts, 0 overflows, bit-exact).
+static void test_qr_cheap_byte_pure_pivot_and_erasures() {
+    uint8_t exp_t[512]{}, log_t[256]{};
+    uint32_t x = 1u;
+    for (uint32_t i = 0u; i < 255u; ++i) {
+        exp_t[i] = static_cast<uint8_t>(x);
+        log_t[x] = static_cast<uint8_t>(i);
+        x <<= 1u;
+        if ((x & 0x100u) != 0u) x ^= 0x11Du;
+    }
+    for (uint32_t i = 255u; i < 512u; ++i) exp_t[i] = exp_t[i - 255u];
+    auto gf_mul = [&](uint8_t a, uint8_t b) -> uint8_t {
+        return (a == 0u || b == 0u) ? 0u : exp_t[static_cast<uint32_t>(log_t[a]) + static_cast<uint32_t>(log_t[b])];
+    };
+
+    uint8_t poly[5] = { 1u, 0u, 0u, 0u, 0u };
+    for (uint32_t i = 0u; i < 4u; ++i) {
+        const uint8_t r = exp_t[i];
+        for (uint32_t d = i + 1u; d >= 1u; --d) poly[d] = static_cast<uint8_t>(poly[d - 1u] ^ gf_mul(poly[d], r));
+        poly[0] = gf_mul(poly[0], r);
+    }
+    uint8_t gen_desc[4] = { poly[3], poly[2], poly[1], poly[0] };
+
+    uint64_t g_rows[16]{};
+    for (uint32_t bit = 0u; bit < 16u; ++bit) {
+        uint8_t cw[6]{};
+        cw[bit >> 3u] = static_cast<uint8_t>(1u << (7u - (bit & 7u)));
+        uint8_t rem[4]{};
+        for (uint32_t s = 0u; s < 2u; ++s) {
+            const uint8_t fb = static_cast<uint8_t>(cw[s] ^ rem[0]);
+            rem[0] = static_cast<uint8_t>(rem[1] ^ gf_mul(gen_desc[0], fb));
+            rem[1] = static_cast<uint8_t>(rem[2] ^ gf_mul(gen_desc[1], fb));
+            rem[2] = static_cast<uint8_t>(rem[3] ^ gf_mul(gen_desc[2], fb));
+            rem[3] = gf_mul(gen_desc[3], fb);
+        }
+        for (uint32_t j = 0u; j < 4u; ++j) cw[2u + j] = rem[j];
+        uint64_t w48 = 0ULL;
+        for (uint32_t j = 0u; j < 48u; ++j) {
+            const uint64_t b = static_cast<uint64_t>((cw[j >> 3u]) >> (7u - (j & 7u))) & 1ULL;
+            w48 |= (b << j);
+        }
+        g_rows[bit] = w48;
+    }
+
+    static uint64_t all_rs_cws[65536];
+    uint32_t min_byte_wt = 99u;
+    for (uint32_t u = 0u; u < 65536u; ++u) {
+        uint64_t cw = 0ULL;
+        for (uint32_t r = 0u; r < 16u; ++r) {
+            if (((u >> r) & 1u) != 0u) cw ^= g_rows[r];
+        }
+        all_rs_cws[u] = cw;
+        if (u != 0u) {
+            uint32_t bw = 0u;
+            for (uint32_t b = 0u; b < 6u; ++b) {
+                if (((cw >> (b * 8u)) & 0xFFULL) != 0ULL) ++bw;
+            }
+            if (bw < min_byte_wt) min_byte_wt = bw;
+        }
+    }
+    CHECK(min_byte_wt == 5u);
+
+    const uint32_t piv_cols[16] = {
+        0u, 1u, 2u, 3u, 4u, 5u, 6u, 7u,
+        24u, 25u, 26u, 27u, 28u, 29u, 30u, 31u
+    };
+    const uint64_t piv_mask = 0x00000000FF0000FFULL;
+    uint32_t nonpiv_cols[32]{};
+    uint32_t np_cnt = 0u;
+    for (uint32_t c = 0u; c < 48u; ++c) {
+        if (((piv_mask >> c) & 1ULL) == 0ULL) nonpiv_cols[np_cnt++] = c;
+    }
+    CHECK(np_cnt == 32u);
+
+    auto q16_logadd_hi = [](int64_t a, int64_t b) -> int64_t {
+        if (a == BOBCAT_LOG_ZERO) return b;
+        if (b == BOBCAT_LOG_ZERO) return a;
+        const int64_t hi = (a >= b) ? a : b;
+        const int64_t lo = (a >= b) ? b : a;
+        const uint64_t diff = static_cast<uint64_t>(hi - lo);
+        if (diff == 0ULL) return hi + 65536;
+        const long double exact_add = log2l(1.0L + exp2l(-static_cast<long double>(diff) / 65536.0L)) * 65536.0L;
+        return hi + static_cast<int64_t>(ceill(exact_add));
+    };
+
+    uint64_t rng = 0x20261223CAFEB0B0ULL;
+    for (uint32_t trial = 0u; trial < 100u; ++trial) {
+        const uint64_t tx_cw = all_rs_cws[splitmix64(&rng) & 0xFFFFULL];
+        uint16_t mag[48]{};
+        uint64_t hard_mask = 0ULL;
+        for (uint32_t j = 0u; j < 48u; ++j) {
+            const uint64_t cb = (tx_cw >> j) & 1ULL;
+            const double rx_v = (cb != 0ULL ? -1.0 : 1.0) + 0.68 * rand_normal(&rng);
+            if (rx_v < 0.0) hard_mask |= (1ULL << j);
+            int32_t m_q8 = static_cast<int32_t>(lrint(fabs(rx_v) * 650.0));
+            if (m_q8 > 4096) m_q8 = 4096;
+            mag[j] = static_cast<uint16_t>(m_q8);
+        }
+        const uint32_t n_piv_eras = ((trial & 1u) != 0u) ? 6u : 2u;
+        for (uint32_t e = 0u; e < n_piv_eras; ++e) {
+            mag[piv_cols[(trial * 3u + e * 5u) & 15u]] = 0u;
+        }
+        for (uint32_t e = 0u; e < 8u; ++e) {
+            mag[nonpiv_cols[(trial * 7u + e * 3u) & 31u]] = 0u;
+        }
+
+        for (uint32_t q = 0u; q <= 2u; ++q) {
+            uint64_t win_cw = 0ULL;
+            uint32_t best_dis = 0xFFFFFFFFu;
+            long double unvis_sum = 0.0L;
+            for (uint32_t u = 0u; u < 65536u; ++u) {
+                const uint64_t cw = all_rs_cws[u];
+                const uint64_t diff = cw ^ hard_mask;
+                const uint32_t wp_u = static_cast<uint32_t>(__builtin_popcountll(diff & piv_mask));
+                uint32_t dis = 0u;
+                for (uint32_t j = 0u; j < 48u; ++j) {
+                    if (((diff >> j) & 1ULL) != 0ULL) dis += mag[j];
+                }
+                if (wp_u <= q) {
+                    if (dis < best_dis) {
+                        best_dis = dis;
+                        win_cw = cw;
+                    }
+                } else {
+                    unvis_sum += exp2l(-static_cast<long double>(dis) / 256.0L);
+                }
+            }
+            const long double exact_log2_q16 = (log2l(unvis_sum) - 16.0L) * 65536.0L;
+
+            const uint64_t win_diff = win_cw ^ hard_mask;
+            const uint32_t wp = static_cast<uint32_t>(__builtin_popcountll(win_diff & piv_mask));
+            CHECK(wp <= q);
+
+            uint16_t byte_min_np[6] = { 0xFFFFu, 0xFFFFu, 0xFFFFu, 0xFFFFu, 0xFFFFu, 0xFFFFu };
+            for (uint32_t s = 0u; s < 32u; ++s) {
+                const uint32_t col = nonpiv_cols[s];
+                if (mag[col] < byte_min_np[col >> 3u]) byte_min_np[col >> 3u] = mag[col];
+            }
+            CHECK(byte_min_np[0] == 0xFFFFu && byte_min_np[3] == 0xFFFFu);
+
+            int d_rem_byte = 5;
+            uint16_t agree_byte[6]{};
+            uint32_t n_avail_byte = 0u;
+            for (uint32_t b = 0u; b < 6u; ++b) {
+                if (((win_diff >> (b * 8u)) & 0xFFULL) != 0ULL) {
+                    --d_rem_byte;
+                } else if (byte_min_np[b] != 0xFFFFu) {
+                    agree_byte[n_avail_byte++] = byte_min_np[b];
+                }
+            }
+            sort_u16(agree_byte, n_avail_byte);
+            uint32_t need_byte[8]{};
+            for (uint32_t t = 0u; t < n_avail_byte; ++t) need_byte[t + 1u] = need_byte[t] + agree_byte[t];
+
+            const uint32_t cap = (d_rem_byte > static_cast<int>(q + 1u)) ? static_cast<uint32_t>(d_rem_byte) : (q + 1u);
+            uint64_t dp[8]{};
+            dp[0] = (uint64_t{1} << 60u);
+            bool overflow = false;
+            for (uint32_t i = 0u; i < 16u; ++i) {
+                const uint64_t f = factor_q64(mag[piv_cols[i]]);
+                auto upmul = [&](uint64_t xv, uint64_t fv) -> uint64_t {
+                    if (fv == 0ULL) return xv;
+                    const RefU128 p = ref_mul64(xv, fv);
+                    return p.hi + (p.lo != 0ULL ? 1ULL : 0ULL);
+                };
+                if (i >= cap) {
+                    const uint64_t prev = dp[cap];
+                    dp[cap] = prev + upmul(dp[cap], f);
+                    overflow |= (dp[cap] < prev);
+                }
+                const uint32_t hi_w = ((i + 1u) < cap) ? (i + 1u) : cap;
+                for (uint32_t w = hi_w; w > 0u; --w) {
+                    const uint64_t prev = dp[w];
+                    dp[w] = prev + upmul(dp[w - 1u], f);
+                    overflow |= (dp[w] < prev);
+                }
+            }
+
+            int64_t cheap_byte_rel_q16 = 0;
+            if (overflow) {
+                int64_t ldp[8];
+                ldp[0] = 0;
+                for (uint32_t w = 1u; w <= cap; ++w) ldp[w] = BOBCAT_LOG_ZERO;
+                for (uint32_t i = 0u; i < 16u; ++i) {
+                    const int64_t st = -static_cast<int64_t>(mag[piv_cols[i]]) * 256;
+                    if (i >= cap && ldp[cap] != BOBCAT_LOG_ZERO) ldp[cap] = q16_logadd_hi(ldp[cap], ldp[cap] + st);
+                    const uint32_t hi_w = ((i + 1u) < cap) ? (i + 1u) : cap;
+                    for (uint32_t w = hi_w; w > 0u; --w) {
+                        if (ldp[w - 1u] != BOBCAT_LOG_ZERO) ldp[w] = q16_logadd_hi(ldp[w], ldp[w - 1u] + st);
+                    }
+                }
+                int64_t ltot = BOBCAT_LOG_ZERO;
+                for (uint32_t w = q + 1u; w <= cap; ++w) {
+                    const int req = d_rem_byte - static_cast<int>(w);
+                    if (w < cap && req > static_cast<int>(n_avail_byte)) continue;
+                    const int64_t ex = (req > 0) ? (-static_cast<int64_t>(need_byte[req]) * 256) : 0;
+                    ltot = q16_logadd_hi(ltot, ldp[w] + ex);
+                }
+                cheap_byte_rel_q16 = -16 * 65536 + ltot;
+            } else {
+                RefU128 tot{ 0ULL, 0ULL };
+                for (uint32_t w = q + 1u; w <= cap; ++w) {
+                    const int req = d_rem_byte - static_cast<int>(w);
+                    if (w < cap && req > static_cast<int>(n_avail_byte)) continue;
+                    const uint32_t ex = (req > 0) ? need_byte[req] : 0u;
+                    const uint64_t f = factor_q64(ex);
+                    const uint64_t term = (f == 0ULL) ? dp[w] : (ref_mul64(dp[w], f).hi + (ref_mul64(dp[w], f).lo != 0ULL ? 1ULL : 0ULL));
+                    const uint64_t nlo = tot.lo + term;
+                    tot.hi += (nlo < tot.lo ? 1ULL : 0ULL);
+                    tot.lo = nlo;
+                }
+                const long double tot_ld = ldexpl(static_cast<long double>(tot.hi), 64) + static_cast<long double>(tot.lo);
+                cheap_byte_rel_q16 = -76 * 65536 + static_cast<int64_t>(ceill(log2l(tot_ld) * 65536.0L));
+            }
+            CHECK(static_cast<long double>(cheap_byte_rel_q16) + 0.5L >= exact_log2_q16);
+        }
+    }
+
+    // 2. Live E2E BOBCAT_OSD_QR1H and BOBCAT_OSD_QR2H with forced pure-pivot wire bytes + >= 8 zero-LLR erasures
+    bobcat_context_t ctx_auto{}, ctx_sc{};
+    CHECK(bobcat_context_init(&ctx_auto, BOBCAT_ISA_AUTO, 0u) == BOBCAT_OK);
+    CHECK(bobcat_context_init(&ctx_sc, BOBCAT_ISA_SCALAR, 0u) == BOBCAT_OK);
+    alignas(64) static uint8_t qr_ws[1048576];
+    const uint32_t kQrProfs[2] = {
+        static_cast<uint32_t>(BOBCAT_OSD_QR1H),
+        static_cast<uint32_t>(BOBCAT_OSD_QR2H),
+    };
+
+    for (uint32_t pi = 0u; pi < 2u; ++pi) {
+        const uint32_t prof = kQrProfs[pi];
+        const uint32_t n = (prof == BOBCAT_OSD_QR1H) ? 208u : 352u;
+        const uint32_t k = (prof == BOBCAT_OSD_QR1H) ? 72u : 128u;
+        const uint32_t k_bytes = k >> 3u;
+        const uint32_t n_bytes = n >> 3u;
+        bobcat_osd_params_t p_stock{};
+        p_stock.profile = prof;
+        p_stock.order = 2u;
+        p_stock.n = n;
+        p_stock.k = k;
+        p_stock.flags = 0u;
+        bobcat_osd_params_t p_cheap = p_stock;
+        p_cheap.flags = BOBCAT_OSD_FLAG_DMIN_TAIL;
+
+        bobcat_verify_policy_t pol{};
+        CHECK(bobcat_verify_policy_init(&pol) == BOBCAT_OK);
+        pol.fa_bits = 20u;
+        pol.odds_bits = 12u;
+        pol.looks = 1u;
+        pol.required_checks |= BOBCAT_CHECK_SYNC;
+
+        alignas(64) int16_t ref32[32];
+        for (uint32_t i = 0u; i < 32u; ++i) ref32[i] = 2400;
+
+        uint32_t cheap_ok = 0u, stock_ok = 0u;
+        for (uint32_t f = 0u; f < 48u; ++f) {
+            uint8_t msg[16]{};
+            for (uint32_t i = 0u; i < k_bytes; ++i) msg[i] = static_cast<uint8_t>(splitmix64(&rng) & 0xFFULL);
+            uint8_t cw[44]{};
+            CHECK(bobcat_osd_encode(&ctx_auto, &p_cheap, { msg, k_bytes }, { qr_ws, sizeof(qr_ws) }, { cw, n_bytes }) == BOBCAT_OK);
+
+            alignas(64) int16_t llrs[352]{};
+            for (uint32_t j = 0u; j < n; ++j) {
+                const uint32_t cb = (static_cast<uint32_t>(cw[j >> 3u]) >> (7u - (j & 7u))) & 1u;
+                const uint32_t b_idx = j >> 3u;
+                const double base_mag = (b_idx + 1u < k_bytes) ? 3800.0 : 950.0;
+                const double noisy = (cb != 0u ? -base_mag : base_mag) + 320.0 * rand_normal(&rng);
+                int32_t v = static_cast<int32_t>(lrint(noisy));
+                if (v > 4096) v = 4096;
+                if (v < -4096) v = -4096;
+                llrs[j] = static_cast<int16_t>(v);
+            }
+            // Force pure-pivot bytes on 1..k_bytes-2 (mag=3800), plus 6 zero-LLR erasures in byte 0
+            // (binom(6,3)=20 >= 16 -> deterministic Q60 overflow into Q16 logadd_hi_q16 DP fallback)
+            // and 2..4 non-pivot zero-LLR erasures (>= 8 total zero-LLR erasures).
+            for (uint32_t e = 0u; e < 6u; ++e) {
+                llrs[e] = 0;
+            }
+            const uint32_t extra_np_eras = ((f & 1u) != 0u) ? 4u : 2u;
+            for (uint32_t e = 0u; e < extra_np_eras; ++e) {
+                llrs[k + ((f * 13u + e * 23u) % (n - k))] = 0;
+            }
+
+            bobcat_rx_t rx{}; rx.policy = &pol; rx.data = bobcat_llr_i16(llrs, n); rx.reference = bobcat_llr_i16(ref32, 32u);
+            uint8_t out_s[16], out_a[16], out_c[16];
+            memset(out_s, 0x5A, sizeof(out_s));
+            memset(out_a, 0x5A, sizeof(out_a));
+            memset(out_c, 0x5A, sizeof(out_c));
+            bobcat_soft_result_t rep_s{}, rep_a{}, rep_c{};
+
+            const bobcat_status_t st_s = bobcat_osd_decode(&ctx_auto, &p_stock, &rx, { qr_ws, sizeof(qr_ws) }, { out_s, k_bytes }, &rep_s);
+            const bobcat_status_t st_a = bobcat_osd_decode(&ctx_auto, &p_cheap, &rx, { qr_ws, sizeof(qr_ws) }, { out_a, k_bytes }, &rep_a);
+            const bobcat_status_t st_c = bobcat_osd_decode(&ctx_sc, &p_cheap, &rx, { qr_ws, sizeof(qr_ws) }, { out_c, k_bytes }, &rep_c);
+
+            CHECK(st_a == st_c);
+            CHECK(memcmp(out_a, out_c, k_bytes) == 0);
+            CHECK(rep_a.verify.log_post_ratio == rep_c.verify.log_post_ratio);
+
+            if (st_s == BOBCAT_OK) {
+                CHECK(memcmp(out_s, msg, k_bytes) == 0);
+                ++stock_ok;
+                CHECK(st_a == BOBCAT_OK);
+            }
+            if (st_a == BOBCAT_OK) {
+                CHECK(memcmp(out_a, msg, k_bytes) == 0);
+                ++cheap_ok;
+            }
+        }
+        printf("QR_CheapByte_PurePivot_And_Erasures (%s): stock=%u/48, cheap_byte=%u/48 (0 wrong, cross-ISA exact)\n",
+               prof == BOBCAT_OSD_QR1H ? "QR1H" : "QR2H", stock_ok, cheap_ok);
+        CHECK(cheap_ok >= stock_ok && cheap_ok > 0u);
+    }
+
+    // 3. Live E2E Q60 -> Q16 logadd_hi_q16 overflow fallback stress (144 zero-LLR erasures on QR1H -> >= 8 zero-LLR pivots)
+    {
+        bobcat_osd_params_t p_cheap{};
+        p_cheap.profile = BOBCAT_OSD_QR1H;
+        p_cheap.order = 2u;
+        p_cheap.n = 208u;
+        p_cheap.k = 72u;
+        p_cheap.flags = BOBCAT_OSD_FLAG_DMIN_TAIL;
+        bobcat_verify_policy_t pol{};
+        CHECK(bobcat_verify_policy_init(&pol) == BOBCAT_OK);
+        pol.fa_bits = 20u;
+        pol.odds_bits = 12u;
+        pol.looks = 1u;
+        pol.required_checks |= BOBCAT_CHECK_SYNC;
+        alignas(64) int16_t ref32[32];
+        for (uint32_t i = 0u; i < 32u; ++i) ref32[i] = 2400;
+        const uint8_t msg[9] = { 0x12, 0x34, 0x56, 0x78, 0x9A, 0xBC, 0xDE, 0xF0, 0x55 };
+        uint8_t cw[26]{};
+        CHECK(bobcat_osd_encode(&ctx_auto, &p_cheap, { msg, 9u }, { qr_ws, sizeof(qr_ws) }, { cw, 26u }) == BOBCAT_OK);
+        alignas(64) int16_t llrs[208]{};
+        for (uint32_t j = 0u; j < 208u; ++j) {
+            const uint32_t cb = (static_cast<uint32_t>(cw[j >> 3u]) >> (7u - (j & 7u))) & 1u;
+            llrs[j] = (j < 64u) ? static_cast<int16_t>(cb ? -3800 : 3800) : 0; // 144 erasures -> 8 zero-LLR pivots!
+        }
+        bobcat_rx_t rx{}; rx.policy = &pol; rx.data = bobcat_llr_i16(llrs, 208u); rx.reference = bobcat_llr_i16(ref32, 32u);
+        uint8_t out_a[9]{}, out_c[9]{};
+        bobcat_soft_result_t rep_a{}, rep_c{};
+        const bobcat_status_t st_a = bobcat_osd_decode(&ctx_auto, &p_cheap, &rx, { qr_ws, sizeof(qr_ws) }, { out_a, 9u }, &rep_a);
+        const bobcat_status_t st_c = bobcat_osd_decode(&ctx_sc, &p_cheap, &rx, { qr_ws, sizeof(qr_ws) }, { out_c, 9u }, &rep_c);
+        CHECK(st_a == st_c);
+        CHECK(rep_a.verify.log_post_ratio == rep_c.verify.log_post_ratio);
+    }
+}
+
 static void test_exhaustive_small_ebch_16_7_6() {
     uint32_t g_rows[7];
     const uint32_t g_poly = 0x1D1u; // cyclic BCH(15, 7, 5) extended by even parity bit 15
@@ -376,6 +729,7 @@ static inline int sync32_bit(uint32_t m) noexcept {
 
 int main() {
     test_exhaustive_small_ebch_16_7_6();
+    test_qr_cheap_byte_pure_pivot_and_erasures();
 
     bobcat_context_t ctx{};
     CHECK(bobcat_context_init(&ctx, BOBCAT_ISA_AUTO, 0u) == BOBCAT_OK);

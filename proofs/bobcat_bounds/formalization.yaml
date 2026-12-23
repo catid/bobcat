@@ -6,7 +6,7 @@ project:
   description: >-
     Complete zero-Mathlib Lean 4 formalization of the BOBCAT_1.0 algebraic,
     combinatorial, statistical, and memory-safety specification ledger across
-    Milestones M0 through M4 (all 64 public theorems 01..64 across all 9 proof
+    Milestones M0 through M4 (all 66 public theorems 01..66 across all 9 proof
     modules), covering GF(2^8) polynomial field arithmetic and Intel GFNI
     four-representation transport groupoids, cyclic Reed-Solomon encoding,
     shortening, modified syndromes, Berlekamp-Massey/RiBM locator synthesis,
@@ -31,7 +31,10 @@ project:
     4-cycle freedom, RV0 distance, nested IR-HARQ prefixes, incremental LLR
     combining, and replay immunity, and Verify-Then-Commit (VTC) non-mutation,
     RS1B multi-word pre-validated sequential commit-loop refinement, and
-    trusted-reference ACK soundness.
+    trusted-reference ACK soundness, RS physical wire-byte OSD grouping with
+    pure-pivot +infinity exclusions and subtraction-free Q16RatScale capped DP
+    omitted-likelihood bounds, and path-distinct 1T-pass WAVA second-path gap
+    invariants with global circular-ML optimality certificates across all states.
   authors:
     - "Christopher A. Taylor"
   license: "BSD-3-Clause"
@@ -421,6 +424,14 @@ alignment:
     - source: "Ledger 64 (M4): Trusted-Reference bobcat_vara_hf_ack (ack_entry) Gate and Zero False-ACK Soundness"
       lean: "BobcatBounds.ack_reference_sound"
       module: "BobcatBounds.Commit"
+      status: "proved"
+    - source: "Ledger 65 (M4): RS Physical Wire-Byte Grouping (col >> 3, Pure-Pivot +Infinity) and Subtraction-Free Q16RatScale Capped DP Omitted-Likelihood Dominance and Conservativeness"
+      lean: "BobcatBounds.osd_byte_dp_tail_conservative"
+      module: "BobcatBounds.OSD"
+      status: "proved"
+    - source: "Ledger 66 (M4): Path-Distinct 1T-Pass WAVA Second-Path Gap Invariant (cost(p) >= best[u] + gap[u]) and Global Circular-ML Optimality Certificate Across All States"
+      lean: "BobcatBounds.wava_second_path_gap_ml"
+      module: "BobcatBounds.Trellis"
       status: "proved"
 
 acknowledgements: >-

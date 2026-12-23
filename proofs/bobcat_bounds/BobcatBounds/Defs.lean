@@ -2464,4 +2464,270 @@ inductive HarqReachable {motherLen : Nat} (session sequence k rate looksBudget :
       HarqReachable session sequence k rate looksBudget st'
         (allObs ++ inp.obs) (allNorms ++ [inp.roundNormQ16])
 
+/-! ### 14. Wave-6 RS Wire-Byte OSD Capped Q16 DP & WAVA Second-Path Gap Primitives (`Theorems 65..66`) -/
+
+def optNatMin : Option Nat → Option Nat → Option Nat
+  | none, y => y
+  | x, none => x
+  | some a, some b => some (min a b)
+
+def osdByteBitIdx {nBytes : Nat} (b : Fin nBytes) (r : Fin 8) : Fin (8 * nBytes) :=
+  ⟨8 * b.val + r.val, by have hb := b.isLt; have hr := r.isLt; omega⟩
+
+def osdColByteIdx {nBytes : Nat} (col : Fin (8 * nBytes)) : Fin nBytes :=
+  ⟨col.val >>> 3, by
+    have hc := col.isLt
+    have hShr : col.val >>> 3 = col.val / 8 := Nat.shiftRight_eq_div_pow col.val 3
+    omega⟩
+
+def osdColBitInByte {nBytes : Nat} (col : Fin (8 * nBytes)) : Fin 8 :=
+  ⟨col.val % 8, Nat.mod_lt col.val (by decide)⟩
+
+def osdIsPivotCol {k n : Nat} (piv : Fin k → Fin n) (col : Fin n) : Bool :=
+  (List.finRange k).any (fun m => piv m == col)
+
+def osdPivotDisagree {k n : Nat} (llrs : Fin n → Int) (piv : Fin k → Fin n)
+    (w : Fin n → Bool) : Int :=
+  ((List.finRange n).filter (fun col => osdIsPivotCol piv col)).foldl
+    (fun acc col => acc + llrBitDisagree (llrs col) (w col)) 0
+
+def osdNonPivotDisagree {k n : Nat} (llrs : Fin n → Int) (piv : Fin k → Fin n)
+    (w : Fin n → Bool) : Int :=
+  ((List.finRange n).filter (fun col => !osdIsPivotCol piv col)).foldl
+    (fun acc col => acc + llrBitDisagree (llrs col) (w col)) 0
+
+def osdByteDiffers {nBytes : Nat} (u v : Fin (8 * nBytes) → Bool) (b : Fin nBytes) : Bool :=
+  (List.finRange 8).any (fun r => u (osdByteBitIdx b r) != v (osdByteBitIdx b r))
+
+def osdByteHammingDist {nBytes : Nat} (u v : Fin (8 * nBytes) → Bool) : Nat :=
+  ((List.finRange nBytes).filter (fun b => osdByteDiffers u v b)).length
+
+def osdByteDirty {nBytes : Nat} (llrs : Fin (8 * nBytes) → Int)
+    (cStar : Fin (8 * nBytes) → Bool) (b : Fin nBytes) : Bool :=
+  osdByteDiffers cStar (fun col => llrHardBit (llrs col)) b
+
+def osdDirtyByteCount {nBytes : Nat} (llrs : Fin (8 * nBytes) → Int)
+    (cStar : Fin (8 * nBytes) → Bool) : Nat :=
+  ((List.finRange nBytes).filter (fun b => osdByteDirty llrs cStar b)).length
+
+def osdDirtyBitCount {n : Nat} (llrs : Fin n → Int) (cStar : Fin n → Bool) : Nat :=
+  ((List.finRange n).filter (fun col => cStar col != llrHardBit (llrs col))).length
+
+def osdByteMinNonPiv {k nBytes : Nat} (llrs : Fin (8 * nBytes) → Int)
+    (piv : Fin k → Fin (8 * nBytes)) (b : Fin nBytes) : Option Nat :=
+  (List.finRange 8).foldl
+    (fun acc r =>
+      let col := osdByteBitIdx b r
+      if osdIsPivotCol piv col then acc
+      else optNatMin acc (some (llrs col).natAbs))
+    none
+
+def osdInsertNat (x : Nat) : List Nat → List Nat
+  | [] => [x]
+  | y :: ys => if x ≤ y then x :: y :: ys else y :: osdInsertNat x ys
+
+def osdSortNat : List Nat → List Nat
+  | [] => []
+  | x :: xs => osdInsertNat x (osdSortNat xs)
+
+def osdCleanByteMinima {k nBytes : Nat} (llrs : Fin (8 * nBytes) → Int)
+    (piv : Fin k → Fin (8 * nBytes)) (cStar : Fin (8 * nBytes) → Bool) : List Nat :=
+  osdSortNat
+    ((List.finRange nBytes).filterMap (fun b =>
+      if osdByteDirty llrs cStar b then none
+      else osdByteMinNonPiv llrs piv b))
+
+def osdCleanNonPivBitMinima {k n : Nat} (llrs : Fin n → Int)
+    (piv : Fin k → Fin n) (cStar : Fin n → Bool) : List Nat :=
+  osdSortNat
+    ((List.finRange n).filterMap (fun col =>
+      if (cStar col != llrHardBit (llrs col)) || osdIsPivotCol piv col then none
+      else some (llrs col).natAbs))
+
+def osdPrefixSumNat (xs : List Nat) (req : Nat) : Nat :=
+  (xs.take req).foldl (· + ·) 0
+
+def q16RatStepEncloses (s : Q16RatScale) (factorDen factorNum : Nat) (stepQ16 : Int) : Prop :=
+  0 < factorDen ∧
+  ∀ q : Int,
+    (s.num q * factorNum) * s.den (q + stepQ16) ≤
+      s.num (q + stepQ16) * (s.den q * factorDen)
+
+def osdMassDpInit (w : Nat) : Nat :=
+  if w == 0 then 1 else 0
+
+def osdMassDpStep (cap stepDen a : Nat) (mass : Nat → Nat) (w : Nat) : Nat :=
+  if w == 0 then
+    mass 0 * stepDen
+  else if w < cap then
+    mass w * stepDen + mass (w - 1) * a
+  else if w == cap then
+    (mass cap * stepDen + mass cap * a) + mass (cap - 1) * a
+  else
+    0
+
+def osdMassDpRun (cap stepDen : Nat) : List Nat → (Nat → Nat) → (Nat → Nat)
+  | [], mass => mass
+  | a :: rest, mass => osdMassDpRun cap stepDen rest (osdMassDpStep cap stepDen a mass)
+
+def osdLogDpInit (w : Nat) : Option Int :=
+  if w == 0 then some 0 else none
+
+def osdLogDpStepHiWith (ceilTable : Nat → Nat) (cap : Nat) (stepQ16 : Int)
+    (dp : Nat → Option Int) (w : Nat) : Option Int :=
+  if w == 0 then
+    dp 0
+  else if w < cap then
+    logaddHiWith ceilTable (dp w) (Option.map (· + stepQ16) (dp (w - 1)))
+  else if w == cap then
+    logaddHiWith ceilTable
+      (logaddHiWith ceilTable (dp cap) (Option.map (· + stepQ16) (dp cap)))
+      (Option.map (· + stepQ16) (dp (cap - 1)))
+  else
+    none
+
+def osdLogDpRunHiWith (ceilTable : Nat → Nat) (cap : Nat) :
+    List Int → (Nat → Option Int) → (Nat → Option Int)
+  | [], dp => dp
+  | stepQ16 :: rest, dp =>
+      osdLogDpRunHiWith ceilTable cap rest (osdLogDpStepHiWith ceilTable cap stepQ16 dp)
+
+def osdByteTailShellIndices (q cap : Nat) : List Nat :=
+  (List.range (cap + 1 - (q + 1))).map (fun off => q + 1 + off)
+
+def osdByteTailFoldHiWith (ceilTable : Nat → Nat) (q cap dRem nAvail : Nat)
+    (extraStepQ16 : Nat → Int) (dp : Nat → Option Int) : Option Int :=
+  lseFoldHiWith ceilTable
+    ((osdByteTailShellIndices q cap).map (fun w =>
+      let req := dRem - w
+      if w < cap && decide (nAvail < req) then
+        none
+      else
+        Option.map (· + extraStepQ16 req) (dp w)))
+
+def osdClampToStockHi (candHi stockHi : Option Int) : Option Int :=
+  match candHi, stockHi with
+  | none, _ => none
+  | x, none => x
+  | some u, some st => some (min u st)
+
+def osdClampToStockFallbackHi (candHi : Option Int) (stockHi : Int) : Int :=
+  match candHi with
+  | none => stockHi
+  | some u => min u stockHi
+
+def optMinOriginPathGap {Orig : Type}
+    (a b : Option (Int × Orig × List Bool × Option Nat)) :
+    Option (Int × Orig × List Bool × Option Nat) :=
+  match a, b with
+  | none, y => y
+  | x, none => x
+  | some (ca, oa, pa, ga), some (cb, ob, pb, gb) =>
+      if ca ≤ cb then
+        some (ca, oa, pa, optNatMin ga (some (cb - ca).toNat))
+      else
+        some (cb, ob, pb, optNatMin gb (some (ca - cb).toNat))
+
+def gapEntryToTie {Orig : Type} :
+    Option (Int × Orig × List Bool × Option Nat) → Option (Int × Orig × List Bool × Bool)
+  | none => none
+  | some (c, o, p, gOpt) => some (c, o, p, gOpt == some 0)
+
+def dropAcsGap {Orig : Type} :
+    Option (Int × Orig × List Bool × Option Nat) → Option (Int × Orig × List Bool)
+  | none => none
+  | some (c, o, p, _) => some (c, o, p)
+
+def trellisAcsStepGap {S : Nat} (nextSt : Fin S → Bool → Fin S)
+    (branchCost : Nat → Fin S → Bool → Int) (t : Nat)
+    (dp : Fin S → Option (Int × Fin S × List Bool × Option Nat)) :
+    Fin S → Option (Int × Fin S × List Bool × Option Nat) :=
+  fun dst =>
+    (List.finRange S).foldl
+      (fun best src =>
+        let tryBit (b : Bool) : Option (Int × Fin S × List Bool × Option Nat) :=
+          if nextSt src b == dst then
+            match dp src with
+            | none => none
+            | some (cPrev, orig, pPrev, gapPrev) =>
+                some (cPrev + branchCost t src b, orig, pPrev ++ [b], gapPrev)
+          else
+            none
+        optMinOriginPathGap (optMinOriginPathGap best (tryBit false)) (tryBit true))
+      none
+
+def trellisAcsRunGap {S : Nat} (nextSt : Fin S → Bool → Fin S)
+    (branchCost : Nat → Fin S → Bool → Int) :
+    Nat → Nat → (Fin S → Option (Int × Fin S × List Bool × Option Nat)) →
+      (Fin S → Option (Int × Fin S × List Bool × Option Nat))
+  | _, 0, dp => dp
+  | t, steps + 1, dp =>
+      trellisAcsRunGap nextSt branchCost (t + 1) steps (trellisAcsStepGap nextSt branchCost t dp)
+
+def wavaPassRunGap {S : Nat} (nextSt : Fin S → Bool → Fin S)
+    (branchCost : Nat → Fin S → Bool → Int) (T : Nat) (pot : Fin S → Int) :
+    Fin S → Option (Int × Fin S × List Bool × Option Nat) :=
+  trellisAcsRunGap nextSt branchCost 0 T (fun s => some (pot s, s, [], none))
+
+def trellisSingleSourceRunGap {S : Nat} (nextSt : Fin S → Bool → Fin S)
+    (branchCost : Nat → Fin S → Bool → Int) (T : Nat) (sStart : Fin S) :
+    Fin S → Option (Int × Fin S × List Bool × Option Nat) :=
+  trellisAcsRunGap nextSt branchCost 0 T
+    (fun s => if s == sStart then some (0, s, [], none) else none)
+
+def wavaDiagLbMax : Option Int → Option Int → Option Int
+  | none, _ => none
+  | _, none => none
+  | some a, some b => some (max a b)
+
+def wavaDiagLbExceeds (cStar : Int) : Option Int → Bool
+  | none => true
+  | some lb => decide (cStar < lb)
+
+def wavaDiagLbAtLeast (cStar : Int) : Option Int → Bool
+  | none => true
+  | some lb => decide (cStar ≤ lb)
+
+def wavaStateDiagLbGap {S : Nat} (pot : Fin S → Int)
+    (dp : Fin S → Option (Int × Fin S × List Bool × Option Nat))
+    (u : Fin S) : Option Int :=
+  match dp u with
+  | none => none
+  | some (cBest, orig, _, gapOpt) =>
+      if orig == u then
+        some (cBest - pot u)
+      else
+        match gapOpt with
+        | some g => some (cBest - pot u + Int.ofNat g)
+        | none => none
+
+def wavaMultiPassDiagLbGap {S : Nat} (nextSt : Fin S → Bool → Fin S)
+    (branchCost : Nat → Fin S → Bool → Int) (T : Nat)
+    (pot0 : Fin S → Int) (morePots : List (Fin S → Int)) (u : Fin S) : Option Int :=
+  morePots.foldl
+    (fun acc pot =>
+      wavaDiagLbMax acc (wavaStateDiagLbGap pot (wavaPassRunGap nextSt branchCost T pot) u))
+    (wavaStateDiagLbGap pot0 (wavaPassRunGap nextSt branchCost T pot0) u)
+
+def wavaSameStateUniqueGap {S : Nat}
+    (dpStar : Fin S → Option (Int × Fin S × List Bool × Option Nat))
+    (potStar : Fin S → Int) (sStar : Fin S) (pStar : List Bool) (cStar : Int) : Bool :=
+  match dpStar sStar with
+  | some (cBest, orig, pBest, some g) =>
+      (orig == sStar) && (pBest == pStar) &&
+        decide (cBest - potStar sStar = cStar) && decide (0 < g)
+  | _ => false
+
+def wavaGapCertifiesUniqueCircularMl {S : Nat}
+    (nextSt : Fin S → Bool → Fin S)
+    (branchCost : Nat → Fin S → Bool → Int)
+    (T : Nat) (potStar : Fin S → Int)
+    (pot0 : Fin S → Int) (morePots : List (Fin S → Int))
+    (sStar : Fin S) (pStar : List Bool) (cStar : Int) : Bool :=
+  let dpStar := wavaPassRunGap nextSt branchCost T potStar
+  let lbEnv := wavaMultiPassDiagLbGap nextSt branchCost T pot0 morePots
+  wavaSameStateUniqueGap dpStar potStar sStar pStar cStar &&
+    (List.finRange S).all (fun u =>
+      if u == sStar then true else wavaDiagLbExceeds cStar (lbEnv u))
+
 end BobcatBounds

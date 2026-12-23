@@ -98,6 +98,7 @@ const GolayKernelTable kGolayKernelsNeonPmull = {
     isa_neon_pmull::turyn_runner_up_impl,
     isa_neon_pmull::syndrome_acs_impl,
     isa_neon_pmull::turyn_batch_scan_impl,
+    isa_neon_pmull::p25_nid_propose_impl,
 };
 
 } // namespace bobcat::golay

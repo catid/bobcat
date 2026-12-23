@@ -79,6 +79,7 @@ const GolayKernelTable kGolayKernelsNeonV80 = {
     isa_neon_v80::turyn_runner_up_impl,
     isa_neon_v80::syndrome_acs_impl,
     isa_neon_v80::turyn_batch_scan_impl,
+    isa_neon_v80::p25_nid_propose_impl,
 };
 
 } // namespace bobcat::golay

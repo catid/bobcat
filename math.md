@@ -1,6 +1,6 @@
 # Bobcat (`BOBCAT_1.0`) — Mathematical Overview
 
-*Five-minute architectural overview · Full derivations: [`math_details.md`](math_details.md) · Implementation & Kernel Map: [`code_math.md`](code_math.md) · Formal proofs (`64 / 64` Lean 4 theorems): [`proofs/bobcat_bounds/README.md`](proofs/bobcat_bounds/README.md)*
+*Five-minute architectural overview · Full derivations: [`math_details.md`](math_details.md) · Implementation & Kernel Map: [`code_math.md`](code_math.md) · Formal proofs (`66 / 66` Lean 4 theorems): [`proofs/bobcat_bounds/README.md`](proofs/bobcat_bounds/README.md)*
 
 **Bobcat** is a clean-room, BSD-3-Clause C++20 short-frame soft-decision forward error correction (FEC) library exposed through **60** C99 functions and **28** public C structs (`BOBCAT_1.0`, plus zero-exception C++20 `bobcat.hpp`) across **7** concrete bit-identical backends (`Scalar` plus 6 SIMD tiers: `SSSE3`, `AVX2`, `AVX2+GFNI`, `AVX-512`, `AVX-512+GFNI`, `ARMv8.0-A NEON`, plus `Auto` runtime dispatch). Every hot path runs with zero dynamic heap allocations inside caller-owned 64-byte-aligned workspaces and immutable precompiled `bobcat_plan_t` arenas.
 
@@ -12,7 +12,7 @@ Where conventional short-frame decoders return whichever candidate happens to cl
             ┌────────────────────────────────────────────────┴────────────────────────────────────────────────┐
             │            Clean-Room Proposal Engines (Precompiled bobcat_plan_t + 64B Scratch)                │
             │  • rs1b (GFNI 0x11B Transport, 49B RiBM, GMD-Chase & 64-Lane Gray-Chase2  , Glare Bit-Erasures) │
-            │  • golay_short (Turyn 512-Triple Walsh ML, Syndrome Trellis, 7x4096-FWHT P25, 1/2-Copy QR ML)   │
+            │  • golay_short (Turyn 512-Triple Walsh ML, Syndrome Trellis, Nested_8K P25, 1/2-Copy QR ML)     │
             │  • osd (Bit-Sliced MRIP Gauss-Jordan + Reflected-Gray OSD-0..3 + Opt-In DMIN_TAIL DP Bound)     │
             │  • viterbi_wava / mlse (u16 K=7 ACS, ctz64 List, 4-Pass WAVA, CCSDS_RS, FM0/Miller MLSE)        │
             │  • ldpc_hf / vara_hf (Layered Min-Sum BP, QRN, 5-Lift QC-LDPC HARQ, 48-D k=128 Affine Rescue)   │
@@ -88,8 +88,8 @@ Bobcat maps all four 1-byte $`\mathbb{F}_{2^8}`$ wire representations (`0x11D`, 
 \Bigr).
 ```
 
-- **Unified Short Profiles, Radix-4 `FWHT` & Multi-Hypothesis Batch Sweeps:** Covers `POCSAG32` (`21,756`-edge single-bridge SIMD trellis; `14,972` inclusive-rank cut sum), `BT15` (`316`-edge reduced trellis; `190` cut states; `220` inclusive-rank cut sum), `POCSAG31`, `TC63` (16-coset XOR trellis, `BOBCAT_SHORT_FLAG_TC63_IGNORE_FILLER`), `P25_NID` (`7` length-`4,096` radix-4 `int32` FWHTs over the 12-bit NAC subspace across 7 legal DUIDs), `BT_HEC` (`1,024`), `DMR_QR16` (`128`), and 1- or 2-copy `QR_FORMAT` (`32`, hard radii `3`/`6`) / `QR_VERSION` (`34`, hard radii `3`/`6`), plus workspace-staged `bobcat_short_decode_batch` sweeps.
-- **Bit-Sliced MRIP + Reflected-Gray OSD (`bobcat_osd`):** Greedy 64-bit-limb Gauss–Jordan selects a maximum-reliability basis $`I`$ (`QR1H`, `QR2H`, `eBCH(128, 64)` $`d_{\min} = 22`$, `IL2P15`, or cached custom $`n \le 512, k \le 128`$), advancing Gray shells in **two** SIMD row XORs with opt-in sync-gated `BOBCAT_OSD_FLAG_DMIN_TAIL` (`>= 32` nonzero post-scale reference observations) `Q60` DP shell bounds on `EBCH128`/`QR1H`/`QR2H`.
+- **Unified Short Profiles, Radix-4 `FWHT` & Multi-Hypothesis Batch Sweeps:** Covers `POCSAG32` (`21,756`-edge single-bridge SIMD trellis; `14,972` inclusive-rank cut sum), `BT15` (`316`-edge reduced trellis; `190` cut states; `220` inclusive-rank cut sum), `POCSAG31`, `TC63` (16-coset XOR trellis, `BOBCAT_SHORT_FLAG_TC63_IGNORE_FILLER`), `P25_NID` (`Nested_8K` 16-pt SIMD Walsh across `256 x 7` NAC-coset/DUID blocks), `BT_HEC` (`1,024`), `DMR_QR16` (`128`), and 1- or 2-copy `QR_FORMAT` (`32`, hard radii `3`/`6`) / `QR_VERSION` (`34`, hard radii `3`/`6`), plus workspace-staged `bobcat_short_decode_batch` sweeps.
+- **Bit-Sliced MRIP + Reflected-Gray OSD (`bobcat_osd`):** Greedy 64-bit-limb Gauss–Jordan selects a maximum-reliability basis $`I`$ (`QR1H`, `QR2H`, `eBCH(128, 64)` $`d_{\min} = 22`$, `IL2P15`, or cached custom $`n \le 512, k \le 128`$), advancing Gray shells in **two** SIMD row XORs with opt-in sync-gated `BOBCAT_OSD_FLAG_DMIN_TAIL` (`>= 32` nonzero post-scale reference observations) bit/`Cheap Byte` DP shell bounds on `EBCH128`/`QR1H`/`QR2H`.
 
 ---
 
@@ -115,9 +115,9 @@ Bobcat maps all four 1-byte $`\mathbb{F}_{2^8}`$ wire representations (`0x11D`, 
 |---|---|---|---|
 | Verification & `VTC` | Directed `Q16` LSE, Forney, NP union, `Q_cell` | 8,193-entry table, `161` cells, $`\le 64`$ cands, atomic commit | `Verify`, `Commit` (`31–42`, `62–64`) |
 | `rs1b` & QR Headers | `GFNI` `0x11B` groupoid, 49B RiBM, 64-lane soft RS | 4 wire fields, $`O(r)`$ $`S\Gamma`$ delta, `32/34` QR ML | `GF8`, `CyclicRS`, `OSD` (`01–18`, `48`) |
-| `golay_short` & `osd` | Turyn Walsh ML, syndrome trellis, MRIP Gray OSD | `512` triples, `21,756`/`316` edges, `7x4096` FWHT, `DMIN_TAIL` | `Golay`, `OSD`, `Trellis` (`19–24`, `43–47`, `49`) |
-| `viterbi_wava` & `mlse` | Min-sub ACS, `ctz64` list, 4-pass WAVA, `CCSDS_RS` | $`K \in \{4,5,7,9\}`$, $`L \le 32`$, $`4T`$ WAVA, 2/4-state line | `Trellis` (`50–53`) |
+| `golay_short` & `osd` | Turyn Walsh ML, syndrome trellis, MRIP Gray OSD | `512` triples, `21,756`/`316` edges, `Nested_8K` Walsh, `DMIN_TAIL` | `Golay`, `OSD`, `Trellis` (`19–24`, `43–47`, `49`, `65`) |
+| `viterbi_wava` & `mlse` | Min-sub ACS, `ctz64` list, 4-pass WAVA, `CCSDS_RS` | $`K \in \{4,5,7,9\}`$, $`L \le 32`$, $`4T`$ WAVA, 2/4-state line | `Trellis` (`50–53`, `66`) |
 | `ldpc_hf` & `vara_hf` | Layered min-sum, QRN blanking, 5-lift QC-LDPC | `22` profiles, $`Z \in \{16..256\}`$, `1,177`-prop `k=128`, ACK | `HF`, `Commit` (`54–61`, `64`) |
 | Gated Wireless | Mode S affine erasure, BLE `K=4`, Gen2 FM0/Miller | Mode S $`d_{\min}=6, A_6=224`$, dual opt-in + track | `ADSB`, `OSD`, `Trellis` (`25–30`, `48`, `53`) |
 
-All **64 / 64** Lean 4 theorems compile with zero external packages and zero custom axioms (`AxiomAudit.lean`), proving the 64 named specification statements for the mathematical and fixed-point models in `proofs/bobcat_bounds/` (coupled to C++ via integer-entry `8,193`-entry `Fixtures.lean == logadd.inc` parity and differential test suites). Proceed to [`math_details.md`](math_details.md) and [`code_math.md`](code_math.md) for the complete chapter index, 60-symbol ABI map, and 8-table SIMD kernel architecture.
+All **66 / 66** Lean 4 theorems compile with zero external packages and zero custom axioms (`AxiomAudit.lean`), proving the 66 named specification statements for the mathematical and fixed-point models in `proofs/bobcat_bounds/` (coupled to C++ via integer-entry `8,193`-entry `Fixtures.lean == logadd.inc` parity and differential test suites). Proceed to [`math_details.md`](math_details.md) and [`code_math.md`](code_math.md) for the complete chapter index, 60-symbol ABI map, and 8-table SIMD kernel architecture.

@@ -133,6 +133,16 @@ static void turyn_batch_scan_impl(
         turyn_ml_impl, turyn_runner_up_impl, avx512_prep_look24);
 }
 
+
+static int32_t p25_nid_propose_impl(
+    const int16_t *llr_q8_64,
+    int32_t *scratch_tbin384,
+    int32_t *out_nested_scores,
+    int32_t *out_bmax_256) noexcept {
+    return golay_avx512::p25_nid_propose_avx512_core(
+        llr_q8_64, scratch_tbin384, out_nested_scores, out_bmax_256);
+}
+
 } // namespace isa_avx512
 } // namespace
 
@@ -141,6 +151,7 @@ const GolayKernelTable kGolayKernelsAvx512 = {
     isa_avx512::turyn_runner_up_impl,
     isa_avx512::syndrome_acs_impl,
     isa_avx512::turyn_batch_scan_impl,
+    isa_avx512::p25_nid_propose_impl,
 };
 
 } // namespace bobcat::golay

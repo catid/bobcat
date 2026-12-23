@@ -581,6 +581,185 @@ alignas(32) static constexpr TurynPrioTable512 kTurynPrio512 = make_turyn_prio51
     }
 }
 
+
+[[maybe_unused]] static inline int32_t p25_nid_propose_avx2_core(
+    const int16_t *llr_q8_64,
+    int32_t *scratch_tbin384,
+    int32_t *out_nested_scores,
+    int32_t *out_bmax_256) noexcept {
+    const int32_t sum_abs = golay_kern::prep_p25_tbin(llr_q8_64, scratch_tbin384, true);
+    if (__builtin_expect(sum_abs > 32767, 0)) {
+        const int32_t (*tbin)[16] = reinterpret_cast<const int32_t (*)[16]>(scratch_tbin384);
+        int32_t c0_s32[7];
+        for (uint32_t di = 0u; di < 7u; ++di) {
+            c0_s32[di] = golay_kern::p25_duid_zero_bias(llr_q8_64, di);
+        }
+        auto load_bin8_s32 = [&](uint32_t g, uint8_t dm_g, uint32_t b) noexcept -> __m256i {
+            const __m256i idx8 = _mm256_xor_si256(
+                _mm256_cvtepu8_epi32(_mm_loadl_epi64(reinterpret_cast<const __m128i *>(bobcat::golay::kP25Nested.v_mask_u8[g] + b))),
+                _mm256_set1_epi32(static_cast<int32_t>(dm_g)));
+            return _mm256_i32gather_epi32(tbin[g], idx8, 4);
+        };
+        auto fwht4_32 = [](__m256i &x0, __m256i &x1, __m256i &x2, __m256i &x3) noexcept {
+            const __m256i s0 = _mm256_add_epi32(x0, x1), d0 = _mm256_sub_epi32(x0, x1);
+            const __m256i s1 = _mm256_add_epi32(x2, x3), d1 = _mm256_sub_epi32(x2, x3);
+            x0 = _mm256_add_epi32(s0, s1); x1 = _mm256_add_epi32(d0, d1);
+            x2 = _mm256_sub_epi32(s0, s1); x3 = _mm256_sub_epi32(d0, d1);
+        };
+        for (uint32_t b = 0u; b < 256u; b += 8u) {
+            __m256i bmax_v = _mm256_set1_epi32(-0x3fffffff);
+            for (uint32_t di = 0u; di < 7u; ++di) {
+                const uint8_t *dm = bobcat::golay::kP25Nested.duid_mask[di];
+                int32_t *dst_di = out_nested_scores + di * 4096u + b;
+                {
+                    __m256i x0 = _mm256_set1_epi32(c0_s32[di]);
+                    __m256i x1 = load_bin8_s32(1u, dm[1], b);
+                    __m256i x2 = load_bin8_s32(2u, dm[2], b);
+                    __m256i x3 = load_bin8_s32(3u, dm[3], b);
+                    fwht4_32(x0, x1, x2, x3);
+                    _mm256_store_si256(reinterpret_cast<__m256i *>(dst_di + 0u * 256u), x0);
+                    _mm256_store_si256(reinterpret_cast<__m256i *>(dst_di + 1u * 256u), x1);
+                    _mm256_store_si256(reinterpret_cast<__m256i *>(dst_di + 2u * 256u), x2);
+                    _mm256_store_si256(reinterpret_cast<__m256i *>(dst_di + 3u * 256u), x3);
+                }
+                {
+                    __m256i x0 = load_bin8_s32(4u, dm[4], b);
+                    __m256i x1 = load_bin8_s32(5u, dm[5], b);
+                    __m256i x2 = load_bin8_s32(6u, dm[6], b);
+                    __m256i x3 = load_bin8_s32(7u, dm[7], b);
+                    fwht4_32(x0, x1, x2, x3);
+                    _mm256_store_si256(reinterpret_cast<__m256i *>(dst_di + 4u * 256u), x0);
+                    _mm256_store_si256(reinterpret_cast<__m256i *>(dst_di + 5u * 256u), x1);
+                    _mm256_store_si256(reinterpret_cast<__m256i *>(dst_di + 6u * 256u), x2);
+                    _mm256_store_si256(reinterpret_cast<__m256i *>(dst_di + 7u * 256u), x3);
+                }
+                {
+                    __m256i x0 = load_bin8_s32(8u, dm[8], b);
+                    __m256i x1 = load_bin8_s32(9u, dm[9], b);
+                    __m256i x2 = load_bin8_s32(10u, dm[10], b);
+                    __m256i x3 = load_bin8_s32(11u, dm[11], b);
+                    fwht4_32(x0, x1, x2, x3);
+                    _mm256_store_si256(reinterpret_cast<__m256i *>(dst_di + 8u * 256u), x0);
+                    _mm256_store_si256(reinterpret_cast<__m256i *>(dst_di + 9u * 256u), x1);
+                    _mm256_store_si256(reinterpret_cast<__m256i *>(dst_di + 10u * 256u), x2);
+                    _mm256_store_si256(reinterpret_cast<__m256i *>(dst_di + 11u * 256u), x3);
+                }
+                __m256i q3_0 = load_bin8_s32(12u, dm[12], b);
+                __m256i q3_1 = load_bin8_s32(13u, dm[13], b);
+                __m256i q3_2 = load_bin8_s32(14u, dm[14], b);
+                __m256i q3_3 = load_bin8_s32(15u, dm[15], b);
+                fwht4_32(q3_0, q3_1, q3_2, q3_3);
+                #define AVX2_S32_COL(R, Q3R) do {                     __m256i c0_ = _mm256_load_si256(reinterpret_cast<const __m256i *>(dst_di + (0u + (R)) * 256u));                     __m256i c1_ = _mm256_load_si256(reinterpret_cast<const __m256i *>(dst_di + (4u + (R)) * 256u));                     __m256i c2_ = _mm256_load_si256(reinterpret_cast<const __m256i *>(dst_di + (8u + (R)) * 256u));                     __m256i c3_ = (Q3R);                     fwht4_32(c0_, c1_, c2_, c3_);                     _mm256_store_si256(reinterpret_cast<__m256i *>(dst_di + (0u + (R)) * 256u), c0_);                     _mm256_store_si256(reinterpret_cast<__m256i *>(dst_di + (4u + (R)) * 256u), c1_);                     _mm256_store_si256(reinterpret_cast<__m256i *>(dst_di + (8u + (R)) * 256u), c2_);                     _mm256_store_si256(reinterpret_cast<__m256i *>(dst_di + (12u + (R)) * 256u), c3_);                     if (out_bmax_256 != nullptr) {                         bmax_v = _mm256_max_epi32(bmax_v, _mm256_max_epi32(_mm256_max_epi32(c0_, c1_), _mm256_max_epi32(c2_, c3_)));                     }                 } while (0)
+                AVX2_S32_COL(0u, q3_0); AVX2_S32_COL(1u, q3_1); AVX2_S32_COL(2u, q3_2); AVX2_S32_COL(3u, q3_3);
+                #undef AVX2_S32_COL
+            }
+            if (out_bmax_256 != nullptr) {
+                _mm256_store_si256(reinterpret_cast<__m256i *>(out_bmax_256 + b), bmax_v);
+            }
+        }
+        return sum_abs;
+    }
+
+    int16_t c0_di[7];
+    for (uint32_t di = 0u; di < 7u; ++di) {
+        c0_di[di] = static_cast<int16_t>(golay_kern::p25_duid_zero_bias(llr_q8_64, di));
+    }
+
+    const uint8_t (*lohi)[32] = reinterpret_cast<const uint8_t (*)[32]>(scratch_tbin384 + 256);
+    __m256i *s1_buf = reinterpret_cast<__m256i *>(scratch_tbin384);
+
+    auto load_bin16 = [&](uint32_t g, uint8_t dm_g, uint32_t b) noexcept -> __m256i {
+        const __m128i raw16 = _mm_xor_si128(
+            _mm_load_si128(reinterpret_cast<const __m128i *>(bobcat::golay::kP25Nested.v_mask_u8[g] + b)),
+            _mm_set1_epi8(static_cast<char>(dm_g)));
+        const __m256i idx256 = _mm256_permute4x64_epi64(_mm256_castsi128_si256(raw16), 0x50);
+        const __m256i t_lo = _mm256_broadcastsi128_si256(
+            _mm_load_si128(reinterpret_cast<const __m128i *>(lohi[g] + 0)));
+        const __m256i t_hi = _mm256_broadcastsi128_si256(
+            _mm_load_si128(reinterpret_cast<const __m128i *>(lohi[g] + 16)));
+        const __m256i lo = _mm256_shuffle_epi8(t_lo, idx256);
+        const __m256i hi = _mm256_shuffle_epi8(t_hi, idx256);
+        return _mm256_unpacklo_epi8(lo, hi);
+    };
+
+    auto fwht4_16 = [](__m256i &x0, __m256i &x1, __m256i &x2, __m256i &x3) noexcept {
+        const __m256i s0 = _mm256_add_epi16(x0, x1);
+        const __m256i d0 = _mm256_sub_epi16(x0, x1);
+        const __m256i s1 = _mm256_add_epi16(x2, x3);
+        const __m256i d1 = _mm256_sub_epi16(x2, x3);
+        x0 = _mm256_add_epi16(s0, s1);
+        x1 = _mm256_add_epi16(d0, d1);
+        x2 = _mm256_sub_epi16(s0, s1);
+        x3 = _mm256_sub_epi16(d0, d1);
+    };
+
+    auto store_widen16 = [](int32_t *dst, __m256i v) noexcept {
+        const __m256i lo32 = _mm256_cvtepi16_epi32(_mm256_castsi256_si128(v));
+        const __m256i hi32 = _mm256_cvtepi16_epi32(_mm256_extracti128_si256(v, 1));
+        _mm256_store_si256(reinterpret_cast<__m256i *>(dst + 0), lo32);
+        _mm256_store_si256(reinterpret_cast<__m256i *>(dst + 8), hi32);
+    };
+
+    for (uint32_t b = 0u; b < 256u; b += 16u) {
+        __m256i bmax_v = _mm256_set1_epi16(-32768);
+        for (uint32_t di = 0u; di < 7u; ++di) {
+            const uint8_t *dm = bobcat::golay::kP25Nested.duid_mask[di];
+            int32_t *dst_di = out_nested_scores + di * 4096u + b;
+
+            {
+                __m256i x0 = _mm256_set1_epi16(c0_di[di]);
+                __m256i x1 = load_bin16(1u, dm[1], b);
+                __m256i x2 = load_bin16(2u, dm[2], b);
+                __m256i x3 = load_bin16(3u, dm[3], b);
+                fwht4_16(x0, x1, x2, x3);
+                _mm256_store_si256(s1_buf + 0, x0);
+                _mm256_store_si256(s1_buf + 1, x1);
+                _mm256_store_si256(s1_buf + 2, x2);
+                _mm256_store_si256(s1_buf + 3, x3);
+            }
+            {
+                __m256i x0 = load_bin16(4u, dm[4], b);
+                __m256i x1 = load_bin16(5u, dm[5], b);
+                __m256i x2 = load_bin16(6u, dm[6], b);
+                __m256i x3 = load_bin16(7u, dm[7], b);
+                fwht4_16(x0, x1, x2, x3);
+                _mm256_store_si256(s1_buf + 4, x0);
+                _mm256_store_si256(s1_buf + 5, x1);
+                _mm256_store_si256(s1_buf + 6, x2);
+                _mm256_store_si256(s1_buf + 7, x3);
+            }
+            {
+                __m256i x0 = load_bin16(8u, dm[8], b);
+                __m256i x1 = load_bin16(9u, dm[9], b);
+                __m256i x2 = load_bin16(10u, dm[10], b);
+                __m256i x3 = load_bin16(11u, dm[11], b);
+                fwht4_16(x0, x1, x2, x3);
+                _mm256_store_si256(s1_buf + 8, x0);
+                _mm256_store_si256(s1_buf + 9, x1);
+                _mm256_store_si256(s1_buf + 10, x2);
+                _mm256_store_si256(s1_buf + 11, x3);
+            }
+
+            __m256i q3_0 = load_bin16(12u, dm[12], b);
+            __m256i q3_1 = load_bin16(13u, dm[13], b);
+            __m256i q3_2 = load_bin16(14u, dm[14], b);
+            __m256i q3_3 = load_bin16(15u, dm[15], b);
+            fwht4_16(q3_0, q3_1, q3_2, q3_3);
+
+            #define AVX2_STAGE2_COL(R, Q3R) do {                 __m256i c0_ = _mm256_load_si256(s1_buf + 0 + (R));                 __m256i c1_ = _mm256_load_si256(s1_buf + 4 + (R));                 __m256i c2_ = _mm256_load_si256(s1_buf + 8 + (R));                 __m256i c3_ = (Q3R);                 fwht4_16(c0_, c1_, c2_, c3_);                 store_widen16(dst_di + (0u + (R)) * 256u, c0_);                 store_widen16(dst_di + (4u + (R)) * 256u, c1_);                 store_widen16(dst_di + (8u + (R)) * 256u, c2_);                 store_widen16(dst_di + (12u + (R)) * 256u, c3_);                 if (out_bmax_256 != nullptr) {                     const __m256i m01_ = _mm256_max_epi16(c0_, c1_);                     const __m256i m23_ = _mm256_max_epi16(c2_, c3_);                     bmax_v = _mm256_max_epi16(bmax_v, _mm256_max_epi16(m01_, m23_));                 }             } while (0)
+            AVX2_STAGE2_COL(0u, q3_0);
+            AVX2_STAGE2_COL(1u, q3_1);
+            AVX2_STAGE2_COL(2u, q3_2);
+            AVX2_STAGE2_COL(3u, q3_3);
+            #undef AVX2_STAGE2_COL
+        }
+        if (out_bmax_256 != nullptr) {
+            store_widen16(out_bmax_256 + b, bmax_v);
+        }
+    }
+    return sum_abs;
+}
+
 } // namespace BOBCAT_GOLAY_AVX2_NS
 namespace golay_avx2 = BOBCAT_GOLAY_AVX2_NS;
 

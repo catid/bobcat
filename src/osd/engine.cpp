@@ -243,11 +243,39 @@ static inline uint32_t preset_known_dmin(uint32_t profile) noexcept {
     return 0u;
 }
 
-// B-22: Generalized Q64 DP unvisited-shell upper bound for presets with proven d_min:
-// EBCH128 (d_min = 22), QR1H (d_min >= 18), and QR2H (d_min >= 29).
-// Falls back cleanly to stock_hi_q16 on carry overflow.
+/*
+ * Unvisited-Shell Upper Bound: Binary Bit-Distance (EBCH128) & Cheap Byte Bound U (QR1H / QR2H)
+ * =============================================================================================
+ * For BOBCAT_OSD_QR1H (26 GF(256) bytes, d_byte = 18) and BOBCAT_OSD_QR2H (44 GF(256) bytes,
+ * d_byte = 29), each physical Reed-Solomon symbol occupies 8 contiguous wire bits B_j = [8j..8j+7]
+ * (byte_idx = col >> 3). MRIP Gaussian elimination partitions the n bit columns arbitrarily across
+ * the physical wire bytes into pivot bits P (ws->piv_cols[0..k-1]) and non-pivot bits P^c:
+ *
+ *   Wire byte B_0 [col 0..7]     Wire byte B_1 [col 8..15]    Wire byte B_2 [col 16..23]
+ *   +--+--+--+--+--+--+--+--+    +--+--+--+--+--+--+--+--+    +--+--+--+--+--+--+--+--+
+ *   |P |P |NP|P |NP|NP|P |NP|    |P |P |P |P |P |P |P |P |    |NP|NP|P |NP|NP|NP|NP|NP|
+ *   +--+--+--+--+--+--+--+--+    +--+--+--+--+--+--+--+--+    +--+--+--+--+--+--+--+--+
+ *    min_{i in B_0 \ P} |ell_i|   B_1 \ P = empty (+inf!)     min_{i in B_2 \ P} |ell_i|
+ *
+ * Let H_byte be the h_byte wire bytes where c* (win_limbs) disagrees with hard_limbs on >= 1 bit,
+ * and A_byte be the remaining N_bytes - h_byte wire bytes where c* == hard on all 8 bits. Any
+ * competing RS codeword c != c* in unvisited pivot shell w >= q + 1 differs from c* on >= d_byte
+ * wire bytes, so at least (d_byte - h_byte) differing bytes lie in A_byte. At most w of those
+ * bytes can contain a pivot flip of c; the remaining req(w) = d_byte - h_byte - w distinct bytes
+ * must each incur >= 1 non-pivot bit flip of cost >= m_j = min_{i in B_j \ P} mag_q8[i].
+ *
+ *   - Pure-pivot bytes (B_j \ P == empty) cannot flip without flipping a pivot bit, so they carry
+ *     effective non-pivot cost +inf and are omitted from agree_mags[] (n_avail). If req(w) > n_avail
+ *     for an exact shell w < cap, pigeonhole proves zero codewords exist in shell w (continue).
+ *   - Dominance over retired bit-distance bound: h_byte <= w_p + h_np_bit implies req_byte(w) >=
+ *     req_bit(w), and the req smallest disjoint byte minima lower-bound any req distinct bit flips.
+ *   - Erasure-proof fallback: when >= 4 zero-LLR pivot erasures overflow Q60 uint64_t, an exact
+ *     subtraction-free Q16 verify::logadd_hi_q16 DP computes the certified upper bound with 0
+ *     overflows across up to all 352 zero-LLR bits.
+ */
 static int64_t compute_dmin_unvisited_hi_q16(
     const OsdDecodeWorkspace *ws,
+    uint32_t profile,
     uint32_t n,
     uint32_t k,
     uint32_t d_min,
@@ -272,17 +300,51 @@ static int64_t compute_dmin_unvisited_hi_q16(
         return stock_hi_q16;
     }
 
-    int d_rem = static_cast<int>(d_min) - static_cast<int>(wp);
+    int d_rem = 0;
     uint16_t agree_mags[kOsdMaxN];
     uint32_t n_avail = 0u;
-    for (uint32_t s = 0u; s < m; ++s) {
-        const uint32_t np_col = ws->nonpiv_cols[s];
-        if (disagree_at(np_col) != 0ULL) {
-            --d_rem;
-        } else {
-            agree_mags[n_avail++] = ws->mag_q8[np_col];
+
+    if (profile == BOBCAT_OSD_QR1H || profile == BOBCAT_OSD_QR2H) {
+        if ((n & 7u) != 0u || (n >> 3u) > (kOsdMaxN >> 3u)) {
+            return stock_hi_q16;
         }
+        static constexpr uint16_t kPurePivotInf = 0xFFFFu;
+        const uint32_t n_bytes = n >> 3u;
+        uint16_t byte_min_np[kOsdMaxN >> 3u];
+        for (uint32_t b = 0u; b < n_bytes; ++b) {
+            byte_min_np[b] = kPurePivotInf;
+        }
+        for (uint32_t s = 0u; s < m; ++s) {
+            const uint32_t np_col = ws->nonpiv_cols[s];
+            const uint32_t b_idx = np_col >> 3u;
+            const uint16_t mag = ws->mag_q8[np_col];
+            if (mag < byte_min_np[b_idx]) {
+                byte_min_np[b_idx] = mag;
+            }
+        }
+        d_rem = static_cast<int>(d_min);
+        for (uint32_t b = 0u; b < n_bytes; ++b) {
+            const uint64_t diff_limb = win_limbs[b >> 3u] ^ ws->hard_limbs[b >> 3u];
+            if (((diff_limb >> ((b & 7u) * 8u)) & 0xFFULL) != 0ULL) {
+                --d_rem;
+            } else if (byte_min_np[b] != kPurePivotInf) {
+                agree_mags[n_avail++] = byte_min_np[b];
+            }
+        }
+    } else if (profile == BOBCAT_OSD_EBCH128) {
+        d_rem = static_cast<int>(d_min) - static_cast<int>(wp);
+        for (uint32_t s = 0u; s < m; ++s) {
+            const uint32_t np_col = ws->nonpiv_cols[s];
+            if (disagree_at(np_col) != 0ULL) {
+                --d_rem;
+            } else {
+                agree_mags[n_avail++] = ws->mag_q8[np_col];
+            }
+        }
+    } else {
+        return stock_hi_q16;
     }
+
     insertion_sort_u16(agree_mags, n_avail);
 
     uint32_t need_q8[32] = {};
@@ -310,13 +372,56 @@ static int64_t compute_dmin_unvisited_hi_q16(
             overflow |= (dp[w] < prev);
         }
     }
+
     if (overflow) {
-        return stock_hi_q16;
+        // Subtraction-free upward-rounded Q16 log2 DP fallback for heavy zero-LLR erasure frames.
+        int64_t log_dp[32];
+        log_dp[0] = 0;
+        for (uint32_t w = 1u; w <= cap; ++w) {
+            log_dp[w] = BOBCAT_LOG_ZERO;
+        }
+        for (uint32_t i = 0u; i < k; ++i) {
+            const int64_t step_q16 = -static_cast<int64_t>(ws->piv_mag[i]) * int64_t{256};
+            if (i >= cap && log_dp[cap] != BOBCAT_LOG_ZERO) {
+                log_dp[cap] = verify::logadd_hi_q16(log_dp[cap], log_dp[cap] + step_q16);
+            }
+            const uint32_t hi_w = ((i + 1u) < cap) ? (i + 1u) : cap;
+            for (uint32_t w = hi_w; w > 0u; --w) {
+                if (log_dp[w - 1u] != BOBCAT_LOG_ZERO) {
+                    log_dp[w] = verify::logadd_hi_q16(log_dp[w], log_dp[w - 1u] + step_q16);
+                }
+            }
+        }
+        int64_t log_total = BOBCAT_LOG_ZERO;
+        for (uint32_t w = q + 1u; w <= cap; ++w) {
+            const int req = d_rem - static_cast<int>(w);
+            if (w < cap && req > static_cast<int>(n_avail)) {
+                continue;
+            }
+            if (req > static_cast<int>(max_need)) {
+                return stock_hi_q16;
+            }
+            if (log_dp[w] == BOBCAT_LOG_ZERO) {
+                continue;
+            }
+            const int64_t extra_q16 =
+                (req > 0) ? (-static_cast<int64_t>(need_q8[req]) * int64_t{256}) : int64_t{0};
+            log_total = verify::logadd_hi_q16(log_total, log_dp[w] + extra_q16);
+        }
+        if (log_total == BOBCAT_LOG_ZERO) {
+            return stock_hi_q16;
+        }
+        const int64_t upper_q16 =
+            orig_common_hi_q16 - static_cast<int64_t>(k) * int64_t{65536} + log_total;
+        return (upper_q16 < stock_hi_q16) ? upper_q16 : stock_hi_q16;
     }
 
     U128 total{ 0ULL, 0ULL };
     for (uint32_t w = q + 1u; w <= cap; ++w) {
         const int req = d_rem - static_cast<int>(w);
+        if (w < cap && req > static_cast<int>(n_avail)) {
+            continue;
+        }
         if (req > static_cast<int>(max_need)) {
             return stock_hi_q16;
         }
@@ -330,6 +435,7 @@ static int64_t compute_dmin_unvisited_hi_q16(
         orig_common_hi_q16 - static_cast<int64_t>(k + kUnitBit) * int64_t{65536} + ceil_log2_u128_q16(total);
     return (upper_q16 < stock_hi_q16) ? upper_q16 : stock_hi_q16;
 }
+
 
 static int64_t compute_unvisited_tail_hi_q16(
     const OsdDecodeWorkspace *ws,
@@ -1561,7 +1667,7 @@ bobcat_status_t osd_decode_planned(
                 const int64_t stock_hi = compute_unvisited_tail_hi_q16(
                     ws, n, k, w, visited_count, orig_common_hi);
                 const int64_t dm_hi = compute_dmin_unvisited_hi_q16(
-                    ws, n, k, dmin_tail, cw_prov, w, orig_common_hi, stock_hi);
+                    ws, p->profile, n, k, dmin_tail, cw_prov, w, orig_common_hi, stock_hi);
                 bobcat_verify_policy_t stricter = pol;
                 stricter.odds_bits += 1u;
                 if (analytic_early_stop_ready(
@@ -1617,7 +1723,7 @@ bobcat_status_t osd_decode_planned(
             (ref_lo + orig_common_lo - tr.best_dis_q8 * int64_t{256} - prior_q16) >=
                 static_cast<int64_t>(pol.fa_bits + ceil_log2_u32(pol.looks)) * int64_t{65536}) {
             unvisited_hi = compute_dmin_unvisited_hi_q16(
-                ws, n, k, dmin_tail, win_cw_limbs, completed_shell, orig_common_hi, unvisited_hi);
+                ws, p->profile, n, k, dmin_tail, win_cw_limbs, completed_shell, orig_common_hi, unvisited_hi);
         }
         ev.omitted_hi = verify::logadd_hi_q16(tr.omitted_visited_hi, unvisited_hi);
         if (completed_shell >= k && tr.omitted_visited_hi == BOBCAT_LOG_ZERO && ev.omitted_hi == BOBCAT_LOG_ZERO) {

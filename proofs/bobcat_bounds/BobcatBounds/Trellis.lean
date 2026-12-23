@@ -8,6 +8,7 @@
     - 51 `wava_trace_closed`
     - 52 `wava_fixed_point_sound`
     - 53 `line_trellis_ml`
+    - 66 `wava_second_path_gap_ml`
 -/
 
 import BobcatBounds.Defs
@@ -4259,5 +4260,1152 @@ theorem line_trellis_ml :
       exact h1
     rw [← hCostBest, ← hPCost, ← hCostBits]
     exact hMin bits hBLen
+
+/-! ### Private Proof Helpers for `wava_second_path_gap_ml` -/
+
+private theorem gap_trellisEndState_append {S : Nat} (nextSt : Fin S → Bool → Fin S) :
+    ∀ (xs ys : List Bool) (s0 : Fin S),
+      trellisEndState nextSt s0 (xs ++ ys) =
+        trellisEndState nextSt (trellisEndState nextSt s0 xs) ys
+  | [], _, _ => rfl
+  | b :: bs, ys, s0 => gap_trellisEndState_append nextSt bs ys (nextSt s0 b)
+
+private theorem gap_trellisPathCost_append {S : Nat}
+    (nextSt : Fin S → Bool → Fin S)
+    (branchCost : Nat → Fin S → Bool → Int) :
+    ∀ (xs ys : List Bool) (t : Nat) (s0 : Fin S),
+      trellisPathCost nextSt branchCost t s0 (xs ++ ys) =
+        trellisPathCost nextSt branchCost t s0 xs +
+          trellisPathCost nextSt branchCost (t + xs.length) (trellisEndState nextSt s0 xs) ys
+  | [], ys, t, s0 => by
+      simp [trellisPathCost, trellisEndState]
+  | b :: bs, ys, t, s0 => by
+      simp only [List.cons_append, trellisPathCost, List.length_cons]
+      rw [gap_trellisPathCost_append nextSt branchCost bs ys (t + 1) (nextSt s0 b)]
+      have hT : (t + 1) + bs.length = t + (bs.length + 1) := by omega
+      rw [hT]
+      dsimp only [trellisEndState]
+      omega
+
+private theorem gap_list_snoc_bool :
+    ∀ {xs : List Bool} {n : Nat}, xs.length = n + 1 →
+      ∃ (init : List Bool) (last : Bool), xs = init ++ [last] ∧ init.length = n
+  | [], _, h => nomatch h
+  | [b], 0, _ => ⟨[], b, rfl, rfl⟩
+  | [_], _ + 1, h => by simp at h
+  | a :: b :: rest, 0, h => by simp at h
+  | a :: b :: rest, n + 1, h => by
+      have hTail : (b :: rest).length = n + 1 := by simpa using h
+      rcases gap_list_snoc_bool hTail with ⟨initT, lastT, hEqT, hLenT⟩
+      refine ⟨a :: initT, lastT, ?_, by simp [hLenT]⟩
+      rw [hEqT, List.cons_append]
+
+private theorem gap_list_snoc_inj {α : Type} :
+    ∀ {xs ys : List α} {a b : α}, xs ++ [a] = ys ++ [b] → xs = ys ∧ a = b
+  | [], [], a, b, h => by
+      simp at h
+      exact ⟨rfl, h⟩
+  | [], y :: yr, a, b, h => by
+      cases yr <;> simp at h
+  | x :: xr, [], a, b, h => by
+      cases xr <;> simp at h
+  | x :: xr, y :: yr, a, b, h => by
+      simp only [List.cons_append, List.cons.injEq] at h
+      rcases gap_list_snoc_inj h.2 with ⟨rfl, rfl⟩
+      exact ⟨h.1 ▸ rfl, rfl⟩
+
+private theorem gapEntryToTie_optMinOriginPathGap {Orig : Type}
+    (a b : Option (Int × Orig × List Bool × Option Nat)) :
+    gapEntryToTie (optMinOriginPathGap a b) =
+      optMinOriginPathTie (gapEntryToTie a) (gapEntryToTie b) := by
+  cases a with
+  | none => cases b <;> rfl
+  | some va =>
+      rcases va with ⟨ca, oa, pa, ga⟩
+      cases b with
+      | none => rfl
+      | some vb =>
+          rcases vb with ⟨cb, ob, pb, gb⟩
+          unfold optMinOriginPathGap optMinOriginPathTie gapEntryToTie
+          by_cases hLt1 : ca < cb
+          · have hLe : ca ≤ cb := Int.le_of_lt hLt1
+            have hPos : 0 < (cb - ca).toNat := by omega
+            simp only [hLe, hLt1, ↓reduceIte]
+            cases ga with
+            | none =>
+                dsimp only [optNatMin]
+                have hF : (some (cb - ca).toNat == some 0) = false := by
+                  cases hB : (some (cb - ca).toNat == some 0) with
+                  | false => rfl
+                  | true =>
+                      have hEq := beq_iff_eq.mp hB
+                      injection hEq with h0
+                      omega
+                rw [hF]; rfl
+            | some g1 =>
+                dsimp only [optNatMin]
+                have hEqB : (some (min g1 (cb - ca).toNat) == some 0) = (some g1 == some 0) := by
+                  by_cases hg0 : g1 = 0
+                  · subst hg0; simp
+                  · have hMinPos : 0 < min g1 (cb - ca).toNat := by omega
+                    have hL : (some (min g1 (cb - ca).toNat) == some 0) = false :=
+                      beq_eq_false_iff_ne.mpr (fun h => by injection h with hZ; omega)
+                    have hR : (some g1 == some 0) = false :=
+                      beq_eq_false_iff_ne.mpr (fun h => by injection h with hZ; omega)
+                    rw [hL, hR]
+                rw [hEqB]
+          · by_cases hLt2 : cb < ca
+            · have hNotLe : ¬(ca ≤ cb) := by omega
+              have hPos : 0 < (ca - cb).toNat := by omega
+              simp only [hNotLe, hLt1, hLt2, ↓reduceIte]
+              cases gb with
+              | none =>
+                  dsimp only [optNatMin]
+                  have hF : (some (ca - cb).toNat == some 0) = false :=
+                    beq_eq_false_iff_ne.mpr (fun h => by injection h with hZ; omega)
+                  rw [hF]; rfl
+              | some g2 =>
+                  dsimp only [optNatMin]
+                  have hEqB : (some (min g2 (ca - cb).toNat) == some 0) = (some g2 == some 0) := by
+                    by_cases hg0 : g2 = 0
+                    · subst hg0; simp
+                    · have hMinPos : 0 < min g2 (ca - cb).toNat := by omega
+                      have hL : (some (min g2 (ca - cb).toNat) == some 0) = false :=
+                        beq_eq_false_iff_ne.mpr (fun h => by injection h with hZ; omega)
+                      have hR : (some g2 == some 0) = false :=
+                        beq_eq_false_iff_ne.mpr (fun h => by injection h with hZ; omega)
+                      rw [hL, hR]
+                  rw [hEqB]
+            · have hEqC : ca = cb := by omega
+              subst hEqC
+              simp only [Int.le_refl, hLt1, ↓reduceIte, Int.sub_self, Int.toNat_zero]
+              cases ga with
+              | none => rfl
+              | some g1 =>
+                  dsimp only [optNatMin]
+                  have hM0 : min g1 0 = 0 := by omega
+                  rw [hM0]; rfl
+
+private theorem dropAcsGap_eq_dropAcsTie {Orig : Type}
+    (x : Option (Int × Orig × List Bool × Option Nat)) :
+    dropAcsGap x = dropAcsTie (gapEntryToTie x) := by
+  cases x <;> rfl
+
+private theorem gapEntryToTie_step {S : Nat}
+    (nextSt : Fin S → Bool → Fin S)
+    (branchCost : Nat → Fin S → Bool → Int)
+    (t : Nat)
+    (dp : Fin S → Option (Int × Fin S × List Bool × Option Nat))
+    (dst : Fin S) :
+    gapEntryToTie (trellisAcsStepGap nextSt branchCost t dp dst) =
+      trellisAcsStepTie nextSt branchCost t (fun s => gapEntryToTie (dp s)) dst := by
+  unfold trellisAcsStepGap trellisAcsStepTie
+  let stepG (best : Option (Int × Fin S × List Bool × Option Nat)) (src : Fin S) :=
+    let tryBit (b : Bool) : Option (Int × Fin S × List Bool × Option Nat) :=
+      if nextSt src b == dst then
+        match dp src with
+        | none => none
+        | some (cPrev, orig, pPrev, gapPrev) =>
+            some (cPrev + branchCost t src b, orig, pPrev ++ [b], gapPrev)
+      else none
+    optMinOriginPathGap (optMinOriginPathGap best (tryBit false)) (tryBit true)
+  let stepT (best : Option (Int × Fin S × List Bool × Bool)) (src : Fin S) :=
+    let tryBit (b : Bool) : Option (Int × Fin S × List Bool × Bool) :=
+      if nextSt src b == dst then
+        match gapEntryToTie (dp src) with
+        | none => none
+        | some (cPrev, orig, pPrev, tiePrev) =>
+            some (cPrev + branchCost t src b, orig, pPrev ++ [b], tiePrev)
+      else none
+    optMinOriginPathTie (optMinOriginPathTie best (tryBit false)) (tryBit true)
+  have hTry : ∀ (src : Fin S) (b : Bool),
+      gapEntryToTie
+        (if nextSt src b == dst then
+          match dp src with
+          | none => none
+          | some (cPrev, orig, pPrev, gapPrev) =>
+              some (cPrev + branchCost t src b, orig, pPrev ++ [b], gapPrev)
+        else none) =
+      (if nextSt src b == dst then
+        match gapEntryToTie (dp src) with
+        | none => none
+        | some (cPrev, orig, pPrev, tiePrev) =>
+            some (cPrev + branchCost t src b, orig, pPrev ++ [b], tiePrev)
+      else none) := by
+    intro src b
+    by_cases hEq : nextSt src b == dst
+    · simp only [hEq, ↓reduceIte]
+      cases dp src <;> rfl
+    · simp only [hEq, Bool.false_eq_true, ↓reduceIte]; rfl
+  have hFold : ∀ (xs : List (Fin S)) (acc : Option (Int × Fin S × List Bool × Option Nat)),
+      gapEntryToTie (xs.foldl stepG acc) = xs.foldl stepT (gapEntryToTie acc) := by
+    intro xs
+    induction xs with
+    | nil => intro _; rfl
+    | cons src rest ih =>
+        intro acc
+        simp only [List.foldl_cons]
+        rw [ih (stepG acc src)]
+        dsimp only [stepG, stepT]
+        rw [gapEntryToTie_optMinOriginPathGap, gapEntryToTie_optMinOriginPathGap,
+            hTry src false, hTry src true]
+  exact hFold (List.finRange S) none
+
+private theorem gapEntryToTie_run {S : Nat}
+    (nextSt : Fin S → Bool → Fin S)
+    (branchCost : Nat → Fin S → Bool → Int) :
+    ∀ (steps t : Nat) (dp : Fin S → Option (Int × Fin S × List Bool × Option Nat)) (dst : Fin S),
+      gapEntryToTie (trellisAcsRunGap nextSt branchCost t steps dp dst) =
+        trellisAcsRunTie nextSt branchCost t steps (fun s => gapEntryToTie (dp s)) dst
+  | 0, _, _, _ => rfl
+  | steps + 1, t, dp, dst => by
+      simp only [trellisAcsRunGap, trellisAcsRunTie]
+      rw [gapEntryToTie_run nextSt branchCost steps (t + 1) (trellisAcsStepGap nextSt branchCost t dp) dst]
+      have hFn :
+          (fun s => gapEntryToTie (trellisAcsStepGap nextSt branchCost t dp s)) =
+            trellisAcsStepTie nextSt branchCost t (fun s => gapEntryToTie (dp s)) :=
+        funext (gapEntryToTie_step nextSt branchCost t dp)
+      rw [hFn]
+
+/-! ### Disjoint-Pool Second-Path Gap Abstraction -/
+
+private def GapPoolValid {Orig : Type}
+    (Pool : Orig → List Bool → Int → Prop)
+    (entry : Option (Int × Orig × List Bool × Option Nat)) : Prop :=
+  (entry = none → ∀ o p c, ¬Pool o p c) ∧
+  (∀ (cBest : Int) (oWin : Orig) (pWin : List Bool) (gOpt : Option Nat),
+    entry = some (cBest, oWin, pWin, gOpt) →
+    Pool oWin pWin cBest ∧
+    (∀ (o : Orig) (p : List Bool) (c : Int),
+      Pool o p c →
+      cBest ≤ c ∧
+      ((o ≠ oWin ∨ p ≠ pWin) →
+        ∃ g : Nat, gOpt = some g ∧ cBest + Int.ofNat g ≤ c)) ∧
+    (∀ g : Nat,
+      gOpt = some g →
+      ∃ (oAlt : Orig) (pAlt : List Bool) (cAlt : Int),
+        Pool oAlt pAlt cAlt ∧
+        (oAlt ≠ oWin ∨ pAlt ≠ pWin) ∧
+        cAlt = cBest + Int.ofNat g))
+
+private theorem optMinOriginPathGap_disjoint_pool {Orig : Type}
+    {PoolA PoolB : Orig → List Bool → Int → Prop}
+    {entryA entryB : Option (Int × Orig × List Bool × Option Nat)}
+    (hDisj : ∀ o p ca cb, PoolA o p ca → PoolB o p cb → False)
+    (hA : GapPoolValid PoolA entryA)
+    (hB : GapPoolValid PoolB entryB) :
+    GapPoolValid (fun o p c => PoolA o p c ∨ PoolB o p c)
+      (optMinOriginPathGap entryA entryB) := by
+  cases hEa : entryA with
+  | none =>
+      rw [hEa] at hA
+      dsimp only [optMinOriginPathGap]
+      refine ⟨?_, ?_⟩
+      · intro hN o p c hOr
+        rcases hOr with hPa | hPb
+        · exact hA.1 rfl o p c hPa
+        · exact hB.1 hN o p c hPb
+      · intro cBest oWin pWin gOpt hSome
+        rcases hB.2 cBest oWin pWin gOpt hSome with ⟨hWinB, hAllB, hAttB⟩
+        refine ⟨Or.inr hWinB, ?_, ?_⟩
+        · intro o p c hOr
+          rcases hOr with hPa | hPb
+          · exact False.elim (hA.1 rfl o p c hPa)
+          · exact hAllB o p c hPb
+        · intro g hg
+          rcases hAttB g hg with ⟨oAlt, pAlt, cAlt, hPb, hNe, hEq⟩
+          exact ⟨oAlt, pAlt, cAlt, Or.inr hPb, hNe, hEq⟩
+  | some va =>
+      rcases va with ⟨ca, oa, pa, ga⟩
+      cases hEb : entryB with
+      | none =>
+          rw [hEb] at hB
+          dsimp only [optMinOriginPathGap]
+          refine ⟨(by intro h; cases h), ?_⟩
+          intro cBest oWin pWin gOpt hSome
+          rcases hA.2 cBest oWin pWin gOpt (by rw [hEa]; exact hSome) with ⟨hWinA, hAllA, hAttA⟩
+          refine ⟨Or.inl hWinA, ?_, ?_⟩
+          · intro o p c hOr
+            rcases hOr with hPa | hPb
+            · exact hAllA o p c hPa
+            · exact False.elim (hB.1 rfl o p c hPb)
+          · intro g hg
+            rcases hAttA g hg with ⟨oAlt, pAlt, cAlt, hPa, hNe, hEq⟩
+            exact ⟨oAlt, pAlt, cAlt, Or.inl hPa, hNe, hEq⟩
+      | some vb =>
+          rcases vb with ⟨cb, ob, pb, gb⟩
+          rcases hA.2 ca oa pa ga hEa with ⟨hWinA, hAllA, hAttA⟩
+          rcases hB.2 cb ob pb gb hEb with ⟨hWinB, hAllB, hAttB⟩
+          have hDiffAB : ob ≠ oa ∨ pb ≠ pa := by
+            by_cases hEo : ob = oa
+            · by_cases hEp : pb = pa
+              · subst hEo; subst hEp
+                exact False.elim (hDisj ob pb ca cb hWinA hWinB)
+              · exact Or.inr hEp
+            · exact Or.inl hEo
+          have hDiffBA : oa ≠ ob ∨ pa ≠ pb := by
+            rcases hDiffAB with h1 | h2
+            · exact Or.inl h1.symm
+            · exact Or.inr h2.symm
+          unfold optMinOriginPathGap
+          by_cases hLe : ca ≤ cb
+          · simp only [hLe, ↓reduceIte]
+            refine ⟨(by intro h; cases h), ?_⟩
+            intro cBest oWin pWin gOpt hSome
+            injection hSome with hT
+            rcases Prod.mk.inj hT with ⟨hC, hT1⟩
+            rcases Prod.mk.inj hT1 with ⟨hO, hT2⟩
+            rcases Prod.mk.inj hT2 with ⟨hP, hG⟩
+            subst hC; subst hO; subst hP; subst hG
+            let dNat := (cb - ca).toNat
+            have hCbEq : cb = ca + Int.ofNat dNat := by
+              dsimp only [dNat]; simp only [Int.ofNat_eq_natCast]; omega
+            refine ⟨Or.inl hWinA, ?_, ?_⟩
+            · intro o p c hOr
+              rcases hOr with hPa | hPb
+              · rcases hAllA o p c hPa with ⟨hCaLe, hGapA⟩
+                refine ⟨hCaLe, ?_⟩
+                intro hNe
+                rcases hGapA hNe with ⟨gaVal, hGaEq, hGaLe⟩
+                rw [hGaEq]
+                dsimp only [optNatMin]
+                refine ⟨min gaVal dNat, rfl, ?_⟩
+                have hMinLe : min gaVal dNat ≤ gaVal := Nat.min_le_left _ _
+                have hIntLe : Int.ofNat (min gaVal dNat) ≤ Int.ofNat gaVal := Int.ofNat_le.mpr hMinLe
+                omega
+              · rcases hAllB o p c hPb with ⟨hCbLe, _⟩
+                refine ⟨Int.le_trans hLe hCbLe, ?_⟩
+                intro _
+                cases ga with
+                | none =>
+                    dsimp only [optNatMin]
+                    exact ⟨dNat, rfl, by omega⟩
+                | some gaVal =>
+                    dsimp only [optNatMin]
+                    have hMinLe : min gaVal dNat ≤ dNat := Nat.min_le_right _ _
+                    have hIntLe : Int.ofNat (min gaVal dNat) ≤ Int.ofNat dNat := Int.ofNat_le.mpr hMinLe
+                    exact ⟨min gaVal dNat, rfl, by omega⟩
+            · intro g hg
+              cases hGa : ga with
+              | none =>
+                  rw [hGa] at hg
+                  dsimp only [optNatMin] at hg
+                  injection hg with hGEq
+                  subst hGEq
+                  exact ⟨ob, pb, cb, Or.inr hWinB, hDiffAB, hCbEq⟩
+              | some gaVal =>
+                  rw [hGa] at hg
+                  dsimp only [optNatMin] at hg
+                  injection hg with hGEq
+                  by_cases hCmp : gaVal ≤ dNat
+                  · have hMinL : min gaVal dNat = gaVal := Nat.min_eq_left hCmp
+                    have hgEqGa : g = gaVal := by rw [← hGEq, hMinL]
+                    subst hgEqGa
+                    rcases hAttA g hGa with ⟨oAlt, pAlt, cAlt, hPa, hNe, hEq⟩
+                    exact ⟨oAlt, pAlt, cAlt, Or.inl hPa, hNe, hEq⟩
+                  · have hMinR : min gaVal dNat = dNat := Nat.min_eq_right (by omega)
+                    have hgEqD : g = dNat := by rw [← hGEq, hMinR]
+                    subst hgEqD
+                    exact ⟨ob, pb, cb, Or.inr hWinB, hDiffAB, hCbEq⟩
+          · simp only [hLe, ↓reduceIte]
+            have hLt : cb < ca := by omega
+            refine ⟨(by intro h; cases h), ?_⟩
+            intro cBest oWin pWin gOpt hSome
+            injection hSome with hT
+            rcases Prod.mk.inj hT with ⟨hC, hT1⟩
+            rcases Prod.mk.inj hT1 with ⟨hO, hT2⟩
+            rcases Prod.mk.inj hT2 with ⟨hP, hG⟩
+            subst hC; subst hO; subst hP; subst hG
+            let dNat := (ca - cb).toNat
+            have hCaEq : ca = cb + Int.ofNat dNat := by
+              dsimp only [dNat]; simp only [Int.ofNat_eq_natCast]; omega
+            refine ⟨Or.inr hWinB, ?_, ?_⟩
+            · intro o p c hOr
+              rcases hOr with hPa | hPb
+              · rcases hAllA o p c hPa with ⟨hCaLe, _⟩
+                refine ⟨Int.le_trans (Int.le_of_lt hLt) hCaLe, ?_⟩
+                intro _
+                cases gb with
+                | none =>
+                    dsimp only [optNatMin]
+                    exact ⟨dNat, rfl, by omega⟩
+                | some gbVal =>
+                    dsimp only [optNatMin]
+                    have hMinLe : min gbVal dNat ≤ dNat := Nat.min_le_right _ _
+                    have hIntLe : Int.ofNat (min gbVal dNat) ≤ Int.ofNat dNat := Int.ofNat_le.mpr hMinLe
+                    exact ⟨min gbVal dNat, rfl, by omega⟩
+              · rcases hAllB o p c hPb with ⟨hCbLe, hGapB⟩
+                refine ⟨hCbLe, ?_⟩
+                intro hNe
+                rcases hGapB hNe with ⟨gbVal, hGbEq, hGbLe⟩
+                rw [hGbEq]
+                dsimp only [optNatMin]
+                refine ⟨min gbVal dNat, rfl, ?_⟩
+                have hMinLe : min gbVal dNat ≤ gbVal := Nat.min_le_left _ _
+                have hIntLe : Int.ofNat (min gbVal dNat) ≤ Int.ofNat gbVal := Int.ofNat_le.mpr hMinLe
+                omega
+            · intro g hg
+              cases hGb : gb with
+              | none =>
+                  rw [hGb] at hg
+                  dsimp only [optNatMin] at hg
+                  injection hg with hGEq
+                  subst hGEq
+                  exact ⟨oa, pa, ca, Or.inl hWinA, hDiffBA, hCaEq⟩
+              | some gbVal =>
+                  rw [hGb] at hg
+                  dsimp only [optNatMin] at hg
+                  injection hg with hGEq
+                  by_cases hCmp : gbVal ≤ dNat
+                  · have hMinL : min gbVal dNat = gbVal := Nat.min_eq_left hCmp
+                    have hgEqGb : g = gbVal := by rw [← hGEq, hMinL]
+                    subst hgEqGb
+                    rcases hAttB g hGb with ⟨oAlt, pAlt, cAlt, hPb, hNe, hEq⟩
+                    exact ⟨oAlt, pAlt, cAlt, Or.inr hPb, hNe, hEq⟩
+                  · have hMinR : min gbVal dNat = dNat := Nat.min_eq_right (by omega)
+                    have hgEqD : g = dNat := by rw [← hGEq, hMinR]
+                    subst hgEqD
+                    exact ⟨oa, pa, ca, Or.inl hWinA, hDiffBA, hCaEq⟩
+
+private def PathPoolAt {S : Nat}
+    (nextSt : Fin S → Bool → Fin S)
+    (branchCost : Nat → Fin S → Bool → Int)
+    (initPot : Fin S → Option Int)
+    (t0 steps : Nat) (dst : Fin S)
+    (s0 : Fin S) (bits : List Bool) (c : Int) : Prop :=
+  ∃ v0 : Int,
+    initPot s0 = some v0 ∧
+    bits.length = steps ∧
+    trellisEndState nextSt s0 bits = dst ∧
+    c = v0 + trellisPathCost nextSt branchCost t0 s0 bits
+
+private def EdgePoolAt {S : Nat}
+    (nextSt : Fin S → Bool → Fin S)
+    (branchCost : Nat → Fin S → Bool → Int)
+    (initPot : Fin S → Option Int)
+    (t0 steps : Nat) (dst src : Fin S) (b : Bool)
+    (s0 : Fin S) (bits : List Bool) (c : Int) : Prop :=
+  nextSt src b = dst ∧
+  ∃ (pPrev : List Bool) (cPrev : Int),
+    bits = pPrev ++ [b] ∧
+    PathPoolAt nextSt branchCost initPot t0 steps src s0 pPrev cPrev ∧
+    c = cPrev + branchCost (t0 + steps) src b
+
+private theorem trellisAcsStepGap_preserves {S : Nat}
+    (nextSt : Fin S → Bool → Fin S)
+    (branchCost : Nat → Fin S → Bool → Int)
+    (initPot : Fin S → Option Int)
+    (t0 steps : Nat)
+    (dp : Fin S → Option (Int × Fin S × List Bool × Option Nat))
+    (hInv : ∀ s : Fin S, GapPoolValid (PathPoolAt nextSt branchCost initPot t0 steps s) (dp s)) :
+    ∀ dst : Fin S,
+      GapPoolValid (PathPoolAt nextSt branchCost initPot t0 (steps + 1) dst)
+        (trellisAcsStepGap nextSt branchCost (t0 + steps) dp dst) := by
+  intro dst
+  let tCur := t0 + steps
+  let tryEdge (src : Fin S) (b : Bool) : Option (Int × Fin S × List Bool × Option Nat) :=
+    if nextSt src b == dst then
+      match dp src with
+      | none => none
+      | some (cPrev, orig, pPrev, gapPrev) =>
+          some (cPrev + branchCost tCur src b, orig, pPrev ++ [b], gapPrev)
+    else none
+  have hEdgeValid : ∀ (src : Fin S) (b : Bool),
+      GapPoolValid (EdgePoolAt nextSt branchCost initPot t0 steps dst src b) (tryEdge src b) := by
+    intro src b
+    dsimp only [tryEdge]
+    by_cases hEqB : nextSt src b == dst
+    · have hNextEq : nextSt src b = dst := beq_iff_eq.mp hEqB
+      simp only [hEqB, ↓reduceIte]
+      rcases hInv src with ⟨hNoneSrc, hSomeSrc⟩
+      cases hDpSrc : dp src with
+      | none =>
+          refine ⟨?_, (by intro _ _ _ _ h; cases h)⟩
+          intro _ o p c ⟨_, pPrev, cPrev, _, hPoolPrev, _⟩
+          exact hNoneSrc hDpSrc o pPrev cPrev hPoolPrev
+      | some vSrc =>
+          rcases vSrc with ⟨cPrev, oWin, pPrev, gPrev⟩
+          rcases hSomeSrc cPrev oWin pPrev gPrev hDpSrc with ⟨hWinPrev, hAllPrev, hAttPrev⟩
+          refine ⟨(by intro h; cases h), ?_⟩
+          intro cBest oW pW gO hEqSome
+          injection hEqSome with hT
+          rcases Prod.mk.inj hT with ⟨hC, hT1⟩
+          rcases Prod.mk.inj hT1 with ⟨hO, hT2⟩
+          rcases Prod.mk.inj hT2 with ⟨hP, hG⟩
+          subst hC; subst hO; subst hP; subst hG
+          refine ⟨⟨hNextEq, pPrev, cPrev, rfl, hWinPrev, rfl⟩, ?_, ?_⟩
+          · intro o p c ⟨_, p0, c0, hpEq, hPool0, hcEq⟩
+            rcases hAllPrev o p0 c0 hPool0 with ⟨hLe0, hGap0⟩
+            dsimp only [tCur] at hcEq ⊢
+            refine ⟨by omega, ?_⟩
+            intro hNeExt
+            have hNe0 : o ≠ oWin ∨ p0 ≠ pPrev := by
+              rcases hNeExt with hNo | hNp
+              · exact Or.inl hNo
+              · exact Or.inr (fun hEqP => hNp (by rw [hpEq, hEqP]))
+            rcases hGap0 hNe0 with ⟨gVal, hgEq, hgLe⟩
+            exact ⟨gVal, hgEq, by omega⟩
+          · intro g hg
+            rcases hAttPrev g hg with ⟨oAlt, pAlt, cAlt, hPoolAlt, hNeAlt, hEqAlt⟩
+            refine ⟨oAlt, pAlt ++ [b], cAlt + branchCost tCur src b,
+              ⟨hNextEq, pAlt, cAlt, rfl, hPoolAlt, rfl⟩, ?_, by omega⟩
+            rcases hNeAlt with hNo | hNp
+            · exact Or.inl hNo
+            · exact Or.inr (fun hEqApp => hNp (gap_list_snoc_inj hEqApp).1)
+    · simp only [hEqB, Bool.false_eq_true, ↓reduceIte]
+      refine ⟨?_, (by intro _ _ _ _ h; cases h)⟩
+      intro _ o p c ⟨hNextEq, _⟩
+      have : (nextSt src b == dst) = true := beq_iff_eq.mpr hNextEq
+      exact hEqB this
+  have hEdgeDisj : ∀ (src1 : Fin S) (b1 : Bool) (src2 : Fin S) (b2 : Bool),
+      (src1 ≠ src2 ∨ b1 ≠ b2) →
+      ∀ o p c1 c2,
+        EdgePoolAt nextSt branchCost initPot t0 steps dst src1 b1 o p c1 →
+        EdgePoolAt nextSt branchCost initPot t0 steps dst src2 b2 o p c2 →
+        False := by
+    intro src1 b1 src2 b2 hNeEdge o p c1 c2 hE1 hE2
+    rcases hE1 with ⟨_, p1, _, hp1, hPool1, _⟩
+    rcases hE2 with ⟨_, p2, _, hp2, hPool2, _⟩
+    rw [hp1] at hp2
+    rcases gap_list_snoc_inj hp2.symm with ⟨hPEq, hBEq⟩
+    subst hPEq; subst hBEq
+    rcases hPool1 with ⟨_, _, _, hEnd1, _⟩
+    rcases hPool2 with ⟨_, _, _, hEnd2, _⟩
+    have hSrcEq : src1 = src2 := hEnd1.symm.trans hEnd2
+    rcases hNeEdge with hNs | hNb
+    · exact hNs hSrcEq
+    · exact hNb rfl
+  let stepFold (best : Option (Int × Fin S × List Bool × Option Nat)) (src : Fin S) :=
+    optMinOriginPathGap (optMinOriginPathGap best (tryEdge src false)) (tryEdge src true)
+  have hFoldPool : ∀ (srcs : List (Fin S)) (visited : List (Fin S))
+      (acc : Option (Int × Fin S × List Bool × Option Nat)),
+      srcs.Nodup →
+      (∀ x ∈ srcs, x ∉ visited) →
+      GapPoolValid
+        (fun o p c => ∃ s ∈ visited, ∃ b : Bool,
+          EdgePoolAt nextSt branchCost initPot t0 steps dst s b o p c)
+        acc →
+      GapPoolValid
+        (fun o p c => ∃ s ∈ visited ++ srcs, ∃ b : Bool,
+          EdgePoolAt nextSt branchCost initPot t0 steps dst s b o p c)
+        (srcs.foldl stepFold acc) := by
+    intro srcs
+    induction srcs with
+    | nil =>
+        intro visited acc _ _ hAcc
+        simpa using hAcc
+    | cons src rest ih =>
+        intro visited acc hNd hDisjVis hAcc
+        rw [List.nodup_cons] at hNd
+        have hSrcNotVis : src ∉ visited := hDisjVis src List.mem_cons_self
+        have hAccF := optMinOriginPathGap_disjoint_pool
+          (by
+            intro o p ca cb ⟨sV, hsV, bV, hEV⟩ hEF
+            have hNeS : sV ≠ src := fun hEq => hSrcNotVis (hEq ▸ hsV)
+            exact hEdgeDisj sV bV src false (Or.inl hNeS) o p ca cb hEV hEF)
+          hAcc (hEdgeValid src false)
+        have hAccFT := optMinOriginPathGap_disjoint_pool
+          (by
+            intro o p ca cb hPrev hET
+            rcases hPrev with ⟨sV, hsV, bV, hEV⟩ | hEF
+            · have hNeS : sV ≠ src := fun hEq => hSrcNotVis (hEq ▸ hsV)
+              exact hEdgeDisj sV bV src true (Or.inl hNeS) o p ca cb hEV hET
+            · exact hEdgeDisj src false src true (Or.inr (by decide)) o p ca cb hEF hET)
+          hAccF (hEdgeValid src true)
+        -- Equivalently rewrite pool predicate of `hAccFT` to `s ∈ visited ++ [src]`
+        have hEquivPool : ∀ (Pool1 Pool2 : Fin S → List Bool → Int → Prop)
+            (e : Option (Int × Fin S × List Bool × Option Nat)),
+            (∀ o p c, Pool1 o p c ↔ Pool2 o p c) →
+            GapPoolValid Pool1 e → GapPoolValid Pool2 e := by
+          intro P1 P2 e hIff ⟨hN1, hS1⟩
+          refine ⟨fun hN o p c hP2 => hN1 hN o p c ((hIff o p c).mpr hP2), ?_⟩
+          intro cB oW pW gO hSm
+          rcases hS1 cB oW pW gO hSm with ⟨hW, hAll, hAtt⟩
+          refine ⟨(hIff oW pW cB).mp hW, ?_, ?_⟩
+          · intro o p c hP2
+            exact hAll o p c ((hIff o p c).mpr hP2)
+          · intro g hg
+            rcases hAtt g hg with ⟨oA, pA, cA, hPA, hNe, hEq⟩
+            exact ⟨oA, pA, cA, (hIff oA pA cA).mp hPA, hNe, hEq⟩
+        have hAccNext : GapPoolValid
+            (fun o p c => ∃ s ∈ visited ++ [src], ∃ b : Bool,
+              EdgePoolAt nextSt branchCost initPot t0 steps dst s b o p c)
+            (stepFold acc src) := by
+          apply hEquivPool _ _ _ _ hAccFT
+          intro o p c
+          constructor
+          · rintro ((⟨s, hs, b, hE⟩ | hEF) | hET)
+            · exact ⟨s, List.mem_append_left [src] hs, b, hE⟩
+            · exact ⟨src, List.mem_append_right visited (@List.mem_singleton_self _ src), false, hEF⟩
+            · exact ⟨src, List.mem_append_right visited (@List.mem_singleton_self _ src), true, hET⟩
+          · rintro ⟨s, hs, b, hE⟩
+            rcases List.mem_append.mp hs with hsV | hsS
+            · exact Or.inl (Or.inl ⟨s, hsV, b, hE⟩)
+            · rcases List.mem_singleton.mp hsS with rfl
+              cases b with
+              | false => exact Or.inl (Or.inr hE)
+              | true => exact Or.inr hE
+        have hDisjRest : ∀ x ∈ rest, x ∉ visited ++ [src] := by
+          intro x hx hIn
+          rcases List.mem_append.mp hIn with hxV | hxS
+          · exact hDisjVis x (List.mem_cons_of_mem src hx) hxV
+          · rcases List.mem_singleton.mp hxS with rfl
+            exact hNd.1 hx
+        simp only [List.foldl_cons]
+        have hRec := ih (visited ++ [src]) (stepFold acc src) hNd.2 hDisjRest hAccNext
+        simpa only [List.append_assoc, List.singleton_append] using hRec
+  have hEmpty : GapPoolValid
+      (fun o p c => ∃ s ∈ ([] : List (Fin S)), ∃ b : Bool,
+        EdgePoolAt nextSt branchCost initPot t0 steps dst s b o p c)
+      none := by
+    refine ⟨?_, (by intro _ _ _ _ h; cases h)⟩
+    intro _ _ _ _ ⟨_, hs, _⟩
+    nomatch hs
+  have hAllEdges := hFoldPool (List.finRange S) [] none (List.nodup_finRange S)
+    (fun _ _ h => nomatch h) hEmpty
+  simp only [List.nil_append] at hAllEdges
+  -- Bijection between union of all `EdgePoolAt` and `PathPoolAt ... (steps + 1) dst`
+  have hPoolIff : ∀ o p c,
+      (∃ s ∈ List.finRange S, ∃ b : Bool,
+        EdgePoolAt nextSt branchCost initPot t0 steps dst s b o p c) ↔
+      PathPoolAt nextSt branchCost initPot t0 (steps + 1) dst o p c := by
+    intro o p c
+    constructor
+    · rintro ⟨src, _, b, hNextEq, pPrev, cPrev, rfl, ⟨v0, hInit0, hLenPrev, hEndPrev, rfl⟩, rfl⟩
+      refine ⟨v0, hInit0, by simp [hLenPrev], ?_, ?_⟩
+      · rw [gap_trellisEndState_append, hEndPrev]; exact hNextEq
+      · rw [gap_trellisPathCost_append, hLenPrev, hEndPrev]
+        dsimp only [trellisPathCost, tCur]
+        omega
+    · rintro ⟨v0, hInit0, hLen1, hEnd1, hc1⟩
+      rcases gap_list_snoc_bool hLen1 with ⟨pPrev, bLast, rfl, hLenPrev⟩
+      let src := trellisEndState nextSt o pPrev
+      have hNextEq : nextSt src bLast = dst := by
+        rw [gap_trellisEndState_append] at hEnd1
+        exact hEnd1
+      refine ⟨src, List.mem_finRange src, bLast, hNextEq, pPrev,
+        v0 + trellisPathCost nextSt branchCost t0 o pPrev, rfl,
+        ⟨v0, hInit0, hLenPrev, rfl, rfl⟩, ?_⟩
+      rw [gap_trellisPathCost_append, hLenPrev] at hc1
+      dsimp only [trellisPathCost, src, tCur] at hc1 ⊢
+      omega
+  rcases hAllEdges with ⟨hN, hS⟩
+  unfold trellisAcsStepGap
+  refine ⟨fun hNone o p c hP => hN hNone o p c ((hPoolIff o p c).mpr hP), ?_⟩
+  intro cB oW pW gO hSm
+  rcases hS cB oW pW gO hSm with ⟨hW, hAll, hAtt⟩
+  refine ⟨(hPoolIff oW pW cB).mp hW, ?_, ?_⟩
+  · intro o p c hP
+    exact hAll o p c ((hPoolIff o p c).mpr hP)
+  · intro g hg
+    rcases hAtt g hg with ⟨oA, pA, cA, hPA, hNe, hEq⟩
+    exact ⟨oA, pA, cA, (hPoolIff oA pA cA).mp hPA, hNe, hEq⟩
+
+private theorem trellisAcsRunGap_preserves {S : Nat}
+    (nextSt : Fin S → Bool → Fin S)
+    (branchCost : Nat → Fin S → Bool → Int)
+    (initPot : Fin S → Option Int) :
+    ∀ (steps rem t0 : Nat) (dp : Fin S → Option (Int × Fin S × List Bool × Option Nat)),
+      (∀ s : Fin S, GapPoolValid (PathPoolAt nextSt branchCost initPot t0 steps s) (dp s)) →
+      ∀ dst : Fin S,
+        GapPoolValid (PathPoolAt nextSt branchCost initPot t0 (steps + rem) dst)
+          (trellisAcsRunGap nextSt branchCost (t0 + steps) rem dp dst)
+  | steps, 0, t0, dp, hInv, dst => by
+      simp only [Nat.add_zero, trellisAcsRunGap]
+      exact hInv dst
+  | steps, rem + 1, t0, dp, hInv, dst => by
+      simp only [trellisAcsRunGap]
+      have hNext := trellisAcsStepGap_preserves nextSt branchCost initPot t0 steps dp hInv
+      have hRec := trellisAcsRunGap_preserves nextSt branchCost initPot (steps + 1) rem t0
+        (trellisAcsStepGap nextSt branchCost (t0 + steps) dp) hNext dst
+      have hT : t0 + (steps + 1) = (t0 + steps) + 1 := by omega
+      have hS : (steps + 1) + rem = steps + (rem + 1) := by omega
+      rw [hT, hS] at hRec
+      exact hRec
+
+private theorem trellisAcsRunGap_from_init {S : Nat}
+    (nextSt : Fin S → Bool → Fin S)
+    (branchCost : Nat → Fin S → Bool → Int)
+    (initPot : Fin S → Option Int)
+    (t0 steps : Nat) (dst : Fin S) :
+    GapPoolValid (PathPoolAt nextSt branchCost initPot t0 steps dst)
+      (trellisAcsRunGap nextSt branchCost t0 steps
+        (fun s => Option.map (fun v0 => (v0, s, [], none)) (initPot s)) dst) := by
+  have hBase : ∀ s : Fin S,
+      GapPoolValid (PathPoolAt nextSt branchCost initPot t0 0 s)
+        (Option.map (fun v0 => (v0, s, [], none)) (initPot s)) := by
+    intro s
+    cases hInit : initPot s with
+    | none =>
+        dsimp only [Option.map]
+        refine ⟨?_, (by intro _ _ _ _ h; cases h)⟩
+        intro _ s0 bits _ ⟨v0, hv0, hLen, hEnd, _⟩
+        cases bits with
+        | nil =>
+            dsimp only [trellisEndState] at hEnd
+            subst hEnd
+            rw [hInit] at hv0; cases hv0
+        | cons _ _ => nomatch hLen
+    | some vS =>
+        dsimp only [Option.map]
+        refine ⟨(by intro h; cases h), ?_⟩
+        intro cB oW pW gO hSm
+        injection hSm with hT
+        rcases Prod.mk.inj hT with ⟨hC, hT1⟩
+        rcases Prod.mk.inj hT1 with ⟨hO, hT2⟩
+        rcases Prod.mk.inj hT2 with ⟨hP, hG⟩
+        subst hC; subst hO; subst hP; subst hG
+        refine ⟨⟨vS, hInit, rfl, rfl, by simp [trellisPathCost]⟩, ?_, by intro _ h; cases h⟩
+        intro s0 bits c ⟨v0, hv0, hLen, hEnd, hcEq⟩
+        cases bits with
+        | cons _ _ => nomatch hLen
+        | nil =>
+            dsimp only [trellisEndState, trellisPathCost] at hEnd hcEq
+            subst hEnd
+            rw [hInit] at hv0
+            injection hv0 with hvEq
+            subst hvEq
+            refine ⟨by omega, ?_⟩
+            intro hNe
+            rcases hNe with h1 | h2
+            · exact False.elim (h1 rfl)
+            · exact False.elim (h2 rfl)
+  have hRun := trellisAcsRunGap_preserves nextSt branchCost initPot 0 steps t0
+    (fun s => Option.map (fun v0 => (v0, s, [], none)) (initPot s)) hBase dst
+  simpa only [Nat.zero_add, Nat.add_zero] using hRun
+
+private theorem wavaStateDiagLbGap_sound {S : Nat}
+    (nextSt : Fin S → Bool → Fin S)
+    (branchCost : Nat → Fin S → Bool → Int)
+    (T : Nat) (pot : Fin S → Int) (u : Fin S)
+    (bits : List Bool) (hLen : bits.length = T)
+    (hClosed : trellisEndState nextSt u bits = u) :
+    ∃ lb : Int,
+      wavaStateDiagLbGap pot (wavaPassRunGap nextSt branchCost T pot) u = some lb ∧
+      lb ≤ trellisPathCost nextSt branchCost 0 u bits := by
+  have hValid := trellisAcsRunGap_from_init nextSt branchCost (fun s => some (pot s)) 0 T u
+  dsimp only [Option.map] at hValid
+  have hInPool : PathPoolAt nextSt branchCost (fun s => some (pot s)) 0 T u
+      u bits (pot u + trellisPathCost nextSt branchCost 0 u bits) :=
+    ⟨pot u, rfl, hLen, hClosed, rfl⟩
+  unfold wavaStateDiagLbGap wavaPassRunGap
+  cases hDp : trellisAcsRunGap nextSt branchCost 0 T (fun s => some (pot s, s, [], none)) u with
+  | none =>
+      exact False.elim (hValid.1 hDp u bits _ hInPool)
+  | some entry =>
+      rcases entry with ⟨cBest, orig, pBest, gapOpt⟩
+      rcases hValid.2 cBest orig pBest gapOpt hDp with ⟨_, hAll, _⟩
+      rcases hAll u bits (pot u + trellisPathCost nextSt branchCost 0 u bits) hInPool with ⟨hLe, hGap⟩
+      by_cases hOrig : orig == u
+      · simp only [hOrig, ↓reduceIte]
+        exact ⟨cBest - pot u, rfl, by omega⟩
+      · simp only [hOrig, Bool.false_eq_true, ↓reduceIte]
+        have hNeU : u ≠ orig := fun hEq => by
+          have : (orig == u) = true := beq_iff_eq.mpr hEq.symm
+          exact hOrig this
+        rcases hGap (Or.inl hNeU) with ⟨g, hgEq, hgLe⟩
+        rw [hgEq]
+        exact ⟨cBest - pot u + Int.ofNat g, rfl, by omega⟩
+
+private theorem wavaMultiPassDiagLbGap_sound {S : Nat}
+    (nextSt : Fin S → Bool → Fin S)
+    (branchCost : Nat → Fin S → Bool → Int)
+    (T : Nat) (pot0 : Fin S → Int) (morePots : List (Fin S → Int))
+    (u : Fin S) (bits : List Bool) (hLen : bits.length = T)
+    (hClosed : trellisEndState nextSt u bits = u) :
+    ∃ lbEnv : Int,
+      wavaMultiPassDiagLbGap nextSt branchCost T pot0 morePots u = some lbEnv ∧
+      lbEnv ≤ trellisPathCost nextSt branchCost 0 u bits := by
+  unfold wavaMultiPassDiagLbGap
+  have hFold : ∀ (ps : List (Fin S → Int)) (acc : Option Int),
+      (∃ lb : Int, acc = some lb ∧ lb ≤ trellisPathCost nextSt branchCost 0 u bits) →
+      ∃ lbEnd : Int,
+        ps.foldl (fun a pot =>
+          wavaDiagLbMax a (wavaStateDiagLbGap pot (wavaPassRunGap nextSt branchCost T pot) u)) acc =
+          some lbEnd ∧
+        lbEnd ≤ trellisPathCost nextSt branchCost 0 u bits := by
+    intro ps
+    induction ps with
+    | nil => intro acc hAcc; exact hAcc
+    | cons pot rest ih =>
+        intro acc ⟨lbA, hAccEq, hLbALe⟩
+        rcases wavaStateDiagLbGap_sound nextSt branchCost T pot u bits hLen hClosed with ⟨lbP, hPEq, hLbPLe⟩
+        simp only [List.foldl_cons, hAccEq, hPEq, wavaDiagLbMax]
+        apply ih (some (max lbA lbP))
+        refine ⟨max lbA lbP, rfl, ?_⟩
+        by_cases hCmp : lbA ≤ lbP
+        · have : max lbA lbP = lbP := Int.max_eq_right hCmp
+          rw [this]; exact hLbPLe
+        · have : max lbA lbP = lbA := Int.max_eq_left (by omega)
+          rw [this]; exact hLbALe
+  exact hFold morePots _ (wavaStateDiagLbGap_sound nextSt branchCost T pot0 u bits hLen hClosed)
+
+private theorem wavaGapCertifiesUniqueCircularMl_sound {S : Nat}
+    (nextSt : Fin S → Bool → Fin S)
+    (branchCost : Nat → Fin S → Bool → Int)
+    (T : Nat) (potStar pot0 : Fin S → Int)
+    (morePots : List (Fin S → Int))
+    (sStar : Fin S) (pStar : List Bool) (cStar : Int)
+    (hCert : wavaGapCertifiesUniqueCircularMl nextSt branchCost T potStar pot0 morePots sStar pStar cStar = true) :
+    pStar.length = T ∧
+    trellisEndState nextSt sStar pStar = sStar ∧
+    trellisPathCost nextSt branchCost 0 sStar pStar = cStar ∧
+    ∀ (u : Fin S) (bits : List Bool),
+      bits.length = T →
+      trellisEndState nextSt u bits = u →
+      (u ≠ sStar ∨ bits ≠ pStar) →
+      cStar < trellisPathCost nextSt branchCost 0 u bits := by
+  unfold wavaGapCertifiesUniqueCircularMl at hCert
+  rcases Bool.and_eq_true_iff.mp hCert with ⟨hSame, hOthers⟩
+  unfold wavaSameStateUniqueGap at hSame
+  have hValidStar := trellisAcsRunGap_from_init nextSt branchCost (fun s => some (potStar s)) 0 T sStar
+  dsimp only [Option.map] at hValidStar
+  unfold wavaPassRunGap at hSame
+  cases hDpStar : trellisAcsRunGap nextSt branchCost 0 T (fun s => some (potStar s, s, [], none)) sStar with
+  | none => rw [hDpStar] at hSame; cases hSame
+  | some entryS =>
+      rcases entryS with ⟨cBest, orig, pBest, gapOpt⟩
+      rw [hDpStar] at hSame
+      cases gapOpt with
+      | none => cases hSame
+      | some gStar =>
+          dsimp only at hSame
+          rcases Bool.and_eq_true_iff.mp hSame with ⟨hSame12, hGPosB⟩
+          rcases Bool.and_eq_true_iff.mp hSame12 with ⟨hSame1, hCostEqB⟩
+          rcases Bool.and_eq_true_iff.mp hSame1 with ⟨hOrigEqB, hPathEqB⟩
+          have hOrigEq : orig = sStar := beq_iff_eq.mp hOrigEqB
+          have hPathEq : pBest = pStar := beq_iff_eq.mp hPathEqB
+          have hCostEq : cBest - potStar sStar = cStar := of_decide_eq_true hCostEqB
+          have hGPos : 0 < gStar := of_decide_eq_true hGPosB
+          subst hOrigEq; subst hPathEq
+          rcases hValidStar.2 cBest orig pBest (some gStar) hDpStar with ⟨⟨vWin, hvWin, hLenStar, hEndStar, hcBestEq⟩, hAllStar, _⟩
+          injection hvWin with hvEq
+          subst hvEq
+          have hcStarVal : trellisPathCost nextSt branchCost 0 orig pBest = cStar := by omega
+          refine ⟨hLenStar, hEndStar, hcStarVal, ?_⟩
+          intro u bits hLenU hClosedU hDiff
+          by_cases hu : u = orig
+          · subst hu
+            have hNeBits : bits ≠ pBest := by
+              rcases hDiff with h1 | h2
+              · exact False.elim (h1 rfl)
+              · exact h2
+            have hInPoolU : PathPoolAt nextSt branchCost (fun s => some (potStar s)) 0 T u
+                u bits (potStar u + trellisPathCost nextSt branchCost 0 u bits) :=
+              ⟨potStar u, rfl, hLenU, hClosedU, rfl⟩
+            rcases (hAllStar u bits _ hInPoolU).2 (Or.inr hNeBits) with ⟨g2, hg2Eq, hg2Le⟩
+            injection hg2Eq with hgEq
+            subst hgEq
+            simp only [Int.ofNat_eq_natCast] at hg2Le
+            omega
+          · have hAllFn := List.all_eq_true.mp hOthers u (List.mem_finRange u)
+            have hBeqF : (u == orig) = false := beq_eq_false_iff_ne.mpr hu
+            rw [hBeqF] at hAllFn
+            simp only [Bool.false_eq_true, ↓reduceIte] at hAllFn
+            rcases wavaMultiPassDiagLbGap_sound nextSt branchCost T pot0 morePots u bits hLenU hClosedU
+              with ⟨lbU, hLbUEq, hLbULe⟩
+            rw [hLbUEq] at hAllFn
+            dsimp only [wavaDiagLbExceeds] at hAllFn
+            have hLtLb : cStar < lbU := of_decide_eq_true hAllFn
+            omega
+
+/-! ### Theorem 66 (`wava_second_path_gap_ml`) -/
+
+theorem wava_second_path_gap_ml :
+    (∀ {S : Nat}
+       (nextSt : Fin S → Bool → Fin S)
+       (branchCost : Nat → Fin S → Bool → Int)
+       (T : Nat)
+       (dp0 : Fin S → Option (Int × Fin S × List Bool × Option Nat))
+       (pot : Fin S → Int)
+       (sStart dst : Fin S),
+      gapEntryToTie (trellisAcsRunGap nextSt branchCost 0 T dp0 dst) =
+        trellisAcsRunTie nextSt branchCost 0 T (fun s => gapEntryToTie (dp0 s)) dst ∧
+      dropAcsGap (trellisAcsRunGap nextSt branchCost 0 T dp0 dst) =
+        trellisAcsRun nextSt branchCost 0 T (fun s => dropAcsGap (dp0 s)) dst ∧
+      gapEntryToTie (wavaPassRunGap nextSt branchCost T pot dst) =
+        wavaPassRunTie nextSt branchCost T pot dst ∧
+      gapEntryToTie (trellisSingleSourceRunGap nextSt branchCost T sStart dst) =
+        trellisSingleSourceRunTie nextSt branchCost T sStart dst) ∧
+    (∀ {S : Nat}
+       (nextSt : Fin S → Bool → Fin S)
+       (branchCost : Nat → Fin S → Bool → Int)
+       (t0 steps : Nat)
+       (initPot : Fin S → Option Int)
+       (dst : Fin S),
+      let dp := trellisAcsRunGap nextSt branchCost t0 steps
+        (fun s => Option.map (fun v0 => (v0, s, [], none)) (initPot s))
+      (dp dst = none →
+        ∀ (s0 : Fin S) (v0 : Int) (bits : List Bool),
+          initPot s0 = some v0 →
+          bits.length = steps →
+          trellisEndState nextSt s0 bits ≠ dst) ∧
+      (∀ (cBest : Int) (winOrig : Fin S) (pBest : List Bool) (gapOpt : Option Nat),
+        dp dst = some (cBest, winOrig, pBest, gapOpt) →
+        (∃ vWin : Int,
+          initPot winOrig = some vWin ∧
+          pBest.length = steps ∧
+          trellisEndState nextSt winOrig pBest = dst ∧
+          cBest = vWin + trellisPathCost nextSt branchCost t0 winOrig pBest) ∧
+        (∀ (s0 : Fin S) (v0 : Int) (bits : List Bool),
+          initPot s0 = some v0 →
+          bits.length = steps →
+          trellisEndState nextSt s0 bits = dst →
+          cBest ≤ v0 + trellisPathCost nextSt branchCost t0 s0 bits ∧
+          ((s0 ≠ winOrig ∨ bits ≠ pBest) →
+            ∃ g : Nat,
+              gapOpt = some g ∧
+              cBest + Int.ofNat g ≤ v0 + trellisPathCost nextSt branchCost t0 s0 bits)) ∧
+        (∀ g : Nat,
+          gapOpt = some g →
+          ∃ (sAlt : Fin S) (vAlt : Int) (pAlt : List Bool),
+            initPot sAlt = some vAlt ∧
+            pAlt.length = steps ∧
+            trellisEndState nextSt sAlt pAlt = dst ∧
+            (sAlt ≠ winOrig ∨ pAlt ≠ pBest) ∧
+            vAlt + trellisPathCost nextSt branchCost t0 sAlt pAlt = cBest + Int.ofNat g))) ∧
+    (∀ {S : Nat}
+       (nextSt : Fin S → Bool → Fin S)
+       (branchCost : Nat → Fin S → Bool → Int)
+       (T : Nat)
+       (pot0 : Fin S → Int)
+       (morePots : List (Fin S → Int))
+       (u : Fin S)
+       (bits : List Bool),
+      bits.length = T →
+      trellisEndState nextSt u bits = u →
+      (∃ lb0 : Int,
+        wavaStateDiagLbGap pot0 (wavaPassRunGap nextSt branchCost T pot0) u = some lb0 ∧
+        lb0 ≤ trellisPathCost nextSt branchCost 0 u bits) ∧
+      (∃ lbEnv : Int,
+        wavaMultiPassDiagLbGap nextSt branchCost T pot0 morePots u = some lbEnv ∧
+        lbEnv ≤ trellisPathCost nextSt branchCost 0 u bits)) ∧
+    ((∀ {S : Nat}
+        (nextSt : Fin S → Bool → Fin S)
+        (branchCost : Nat → Fin S → Bool → Int)
+        (T : Nat)
+        (potStar pot0 : Fin S → Int)
+        (morePots : List (Fin S → Int))
+        (sStar : Fin S)
+        (pStar : List Bool)
+        (cStar : Int),
+       wavaGapCertifiesUniqueCircularMl nextSt branchCost T potStar pot0 morePots sStar pStar cStar = true →
+       pStar.length = T ∧
+       trellisEndState nextSt sStar pStar = sStar ∧
+       trellisPathCost nextSt branchCost 0 sStar pStar = cStar ∧
+       ∀ (u : Fin S) (bits : List Bool),
+         bits.length = T →
+         trellisEndState nextSt u bits = u →
+         (u ≠ sStar ∨ bits ≠ pStar) →
+         cStar < trellisPathCost nextSt branchCost 0 u bits) ∧
+     (∀ (m : Nat)
+        (branchCost : Nat → Fin (2 ^ m) → Bool → Int)
+        (T : Nat)
+        (potStar pot0 : Fin (2 ^ m) → Int)
+        (morePots : List (Fin (2 ^ m) → Int))
+        (pass0Norm : Int)
+        (pass1End : Fin (2 ^ m) → Int)
+        (topSEnd : Fin (2 ^ m))
+        (topBits : List Bool)
+        (topDis : Int),
+       1 ≤ m →
+       wavaGapCertifiesUniqueCircularMl (convNextFin m) branchCost T potStar pot0 morePots
+         topSEnd topBits topDis = true →
+       wavaDetectCircularTie m branchCost T pass0Norm topDis pass1End topSEnd = false ∧
+       wavaPostPassCertified m branchCost T pass0Norm topDis pass1End topSEnd true = true)) := by
+  refine ⟨?_, ?_, ?_, ?_⟩
+  · -- Clause 1: Commutation with `trellisAcsRunTie`, `trellisAcsRun`, `wavaPassRunTie`, `trellisSingleSourceRunTie`
+    intro S nextSt branchCost T dp0 pot sStart dst
+    have hTie := gapEntryToTie_run nextSt branchCost T 0 dp0 dst
+    have hDrop : dropAcsGap (trellisAcsRunGap nextSt branchCost 0 T dp0 dst) =
+        trellisAcsRun nextSt branchCost 0 T (fun s => dropAcsGap (dp0 s)) dst := by
+      rw [dropAcsGap_eq_dropAcsTie, hTie, (wava_fixed_point_sound).1]
+      have hFn : (fun s => dropAcsTie (gapEntryToTie (dp0 s))) = (fun s => dropAcsGap (dp0 s)) :=
+        funext (fun s => (dropAcsGap_eq_dropAcsTie (dp0 s)).symm)
+      rw [hFn]
+    have hWava : gapEntryToTie (wavaPassRunGap nextSt branchCost T pot dst) =
+        wavaPassRunTie nextSt branchCost T pot dst := by
+      unfold wavaPassRunGap wavaPassRunTie
+      rw [gapEntryToTie_run]
+      rfl
+    have hSing : gapEntryToTie (trellisSingleSourceRunGap nextSt branchCost T sStart dst) =
+        trellisSingleSourceRunTie nextSt branchCost T sStart dst := by
+      unfold trellisSingleSourceRunGap trellisSingleSourceRunTie
+      rw [gapEntryToTie_run]
+      have hInit : (fun s : Fin S =>
+          gapEntryToTie (if s == sStart then some (0, s, [], (none : Option Nat)) else none)) =
+          (fun s : Fin S => if s == sStart then some (0, s, [], false) else none) := by
+        funext s
+        by_cases hs : s == sStart <;> simp [hs, gapEntryToTie]
+      rw [hInit]
+    exact ⟨hTie, hDrop, hWava, hSing⟩
+  · -- Clause 2: Path-distinct `1T`-pass WAVA second-path gap invariant & attainment
+    intro S nextSt branchCost t0 steps initPot dst
+    dsimp only
+    rcases trellisAcsRunGap_from_init nextSt branchCost initPot t0 steps dst with ⟨hNone, hSome⟩
+    refine ⟨?_, ?_⟩
+    · intro hDpNone s0 v0 bits hv0 hLen hEnd
+      exact hNone hDpNone s0 bits (v0 + trellisPathCost nextSt branchCost t0 s0 bits)
+        ⟨v0, hv0, hLen, hEnd, rfl⟩
+    · intro cBest winOrig pBest gapOpt hDpSome
+      rcases hSome cBest winOrig pBest gapOpt hDpSome with ⟨hWinPool, hAllPool, hAttPool⟩
+      refine ⟨hWinPool, ?_, ?_⟩
+      · intro s0 v0 bits hv0 hLen hEnd
+        exact hAllPool s0 bits (v0 + trellisPathCost nextSt branchCost t0 s0 bits)
+          ⟨v0, hv0, hLen, hEnd, rfl⟩
+      · intro g hg
+        rcases hAttPool g hg with ⟨sAlt, pAlt, cAlt, ⟨vAlt, hvAlt, hLenAlt, hEndAlt, hcAlt⟩, hNe, hEqC⟩
+        exact ⟨sAlt, vAlt, pAlt, hvAlt, hLenAlt, hEndAlt, hNe, by omega⟩
+  · -- Clause 3: Per-state forced-start diagonal lower bound & multi-pass envelope
+    intro S nextSt branchCost T pot0 morePots u bits hLen hClosed
+    exact ⟨wavaStateDiagLbGap_sound nextSt branchCost T pot0 u bits hLen hClosed,
+           wavaMultiPassDiagLbGap_sound nextSt branchCost T pot0 morePots u bits hLen hClosed⟩
+  · -- Clause 4: Global Circular-ML Optimality Certificate & Native `stmt_52` Bridge
+    refine ⟨@wavaGapCertifiesUniqueCircularMl_sound, ?_⟩
+    intro m branchCost T potStar pot0 morePots pass0Norm pass1End topSEnd topBits topDis hm hCert
+    rcases wavaGapCertifiesUniqueCircularMl_sound (convNextFin m) branchCost T potStar pot0 morePots
+      topSEnd topBits topDis hCert with ⟨hTopLen, hTopEnd, hTopCost, hStrictMl⟩
+    have hNatSpec := ((wava_fixed_point_sound).2.2.2 m branchCost T hm).1
+    have hSingSpec := (wava_fixed_point_sound).2.1 (convNextFin m) branchCost T
+    -- Analyze `convNativeForwardWin m branchCost T topSEnd` at `topSEnd`
+    have hTopFwdSpec := hNatSpec topSEnd topSEnd
+    dsimp only at hTopFwdSpec
+    rcases hFwdTop : convNativeForwardWin m branchCost T topSEnd with ⟨endTop, winTop⟩
+    rw [hFwdTop] at hTopFwdSpec
+    rcases hTbTop : convNativeTraceback m winTop topSEnd with ⟨origTb, bitsTb, tieTb⟩
+    rw [hTbTop] at hTopFwdSpec
+    dsimp only at hTopFwdSpec
+    have hTopSame :
+        (match endTop topSEnd with
+         | some cTop => decide (cTop = topDis) && tieTb
+         | none => false) = false ∧
+        (match endTop topSEnd with
+         | some cTop => decide (cTop < topDis)
+         | none => false) = false := by
+      cases hEndTop : endTop topSEnd with
+      | none => simp
+      | some cTop =>
+          have hSingEq := (hTopFwdSpec.2.2 cTop hEndTop).2
+          rcases hSingSpec topSEnd topSEnd cTop topSEnd bitsTb tieTb hSingEq with
+            ⟨_, hTbLen, hTbEnd, hcTopVal, hOptTop, _, hTieIff⟩
+          have hcTopLe : cTop ≤ topDis := by
+            rw [← hTopCost]
+            exact hOptTop topBits hTopLen hTopEnd
+          have hBitsEq : bitsTb = topBits := by
+            by_cases hEqB : bitsTb = topBits
+            · exact hEqB
+            · have hGt := hStrictMl topSEnd bitsTb hTbLen hTbEnd (Or.inr hEqB)
+              omega
+          subst hBitsEq
+          have hcTopEq : cTop = topDis := by rw [hcTopVal, hTopCost]
+          subst hcTopEq
+          have hTieF : tieTb = false := by
+            cases hT : tieTb with
+            | false => rfl
+            | true =>
+                rcases hTieIff.mp hT with ⟨pTwin, hTwinLen, hTwinEnd, hTwinNe, hTwinCost⟩
+                have hGt := hStrictMl topSEnd pTwin hTwinLen hTwinEnd (Or.inr hTwinNe)
+                omega
+          simp [hTieF]
+    have hOtherFalse : ∀ sOther : Fin (2 ^ m),
+        (if sOther == topSEnd then false
+         else if decide (pass0Norm + pass1End sOther ≤ topDis) then
+           let (endO, _) := convNativeForwardWin m branchCost T sOther
+           match endO sOther with
+           | some cO => decide (cO ≤ topDis)
+           | none => false
+         else false) = false := by
+      intro sOther
+      by_cases hs : sOther == topSEnd
+      · simp [hs]
+      · simp only [hs, Bool.false_eq_true, ↓reduceIte]
+        have hNeS : sOther ≠ topSEnd := fun hEq => by
+          have : (sOther == topSEnd) = true := beq_iff_eq.mpr hEq
+          exact hs this
+        by_cases hGuard : decide (pass0Norm + pass1End sOther ≤ topDis) = true
+        · simp only [hGuard, ↓reduceIte]
+          have hOFwd := hNatSpec sOther sOther
+          dsimp only at hOFwd
+          rcases hFwdO : convNativeForwardWin m branchCost T sOther with ⟨endO, winO⟩
+          rw [hFwdO] at hOFwd
+          rcases hTbO : convNativeTraceback m winO sOther with ⟨oO, bO, tO⟩
+          rw [hTbO] at hOFwd
+          dsimp only at hOFwd ⊢
+          cases hEndO : endO sOther with
+          | none => rfl
+          | some cO =>
+              have hSingO := (hOFwd.2.2 cO hEndO).2
+              rcases hSingSpec sOther sOther cO sOther bO tO hSingO with
+                ⟨_, hbOLen, hbOEnd, hcOVal, _, _, _⟩
+              have hGt := hStrictMl sOther bO hbOLen hbOEnd (Or.inl hNeS)
+              have hNotLe : ¬(cO ≤ topDis) := by omega
+              exact decide_eq_false hNotLe
+        · simp [hGuard]
+    have hAnyFalse :
+        (List.finRange (2 ^ m)).any (fun sOther =>
+          if sOther == topSEnd then false
+          else if decide (pass0Norm + pass1End sOther ≤ topDis) then
+            let (endO, _) := convNativeForwardWin m branchCost T sOther
+            match endO sOther with
+            | some cO => decide (cO ≤ topDis)
+            | none => false
+          else false) = false := by
+      cases hAny : (List.finRange (2 ^ m)).any (fun sOther =>
+          if sOther == topSEnd then false
+          else if decide (pass0Norm + pass1End sOther ≤ topDis) then
+            let (endO, _) := convNativeForwardWin m branchCost T sOther
+            match endO sOther with
+            | some cO => decide (cO ≤ topDis)
+            | none => false
+          else false) with
+      | false => rfl
+      | true =>
+          rcases List.any_eq_true.mp hAny with ⟨sOther, _, hsT⟩
+          have hF := hOtherFalse sOther
+          cases hFO : convNativeForwardWin m branchCost T sOther with
+          | mk endO winO =>
+              rw [hFO] at hsT hF
+              dsimp only at hsT hF
+              by_cases hsEq : sOther == topSEnd
+              · simp [hsEq] at hsT
+              · simp only [hsEq, Bool.false_eq_true, ↓reduceIte] at hsT hF
+                by_cases hGd : decide (pass0Norm + pass1End sOther ≤ topDis) = true
+                · simp only [hGd, ↓reduceIte] at hsT hF
+                  cases hEO : endO sOther with
+                  | none => rw [hEO] at hsT; cases hsT
+                  | some cO =>
+                      rw [hEO] at hsT hF
+                      dsimp only at hsT hF
+                      rw [hF] at hsT; cases hsT
+                · simp [hGd] at hsT
+    have hDetFalse : wavaDetectCircularTie m branchCost T pass0Norm topDis pass1End topSEnd = false := by
+      unfold wavaDetectCircularTie
+      rw [hFwdTop]
+      dsimp only
+      rw [hTbTop]
+      dsimp only
+      have hS1 := hTopSame.1
+      cases hET : endTop topSEnd with
+      | none =>
+          dsimp only
+          exact hAnyFalse
+      | some cTop =>
+          rw [hET] at hS1
+          dsimp only at hS1 ⊢
+          simp only [hS1, Bool.false_eq_true, ↓reduceIte]
+          exact hAnyFalse
+    have hPostTrue : wavaPostPassCertified m branchCost T pass0Norm topDis pass1End topSEnd true = true := by
+      unfold wavaPostPassCertified
+      rw [hFwdTop, hDetFalse]
+      dsimp only
+      have hS2 := hTopSame.2
+      cases hET : endTop topSEnd with
+      | none => rfl
+      | some cTop =>
+          rw [hET] at hS2
+          dsimp only at hS2 ⊢
+          rw [hS2]
+          rfl
+    exact ⟨hDetFalse, hPostTrue⟩
 
 end BobcatBounds

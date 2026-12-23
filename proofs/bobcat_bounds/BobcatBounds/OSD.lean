@@ -8,11 +8,13 @@
     - 46 `osd_ml_stop_sufficient`
     - 47 `ebch128_distance_22`
     - 48 `restricted_erasure_exact`
+    - 65 `osd_byte_dp_tail_conservative`
 -/
 
 import BobcatBounds.Defs
 import BobcatBounds.Fixtures
 import BobcatBounds.GF8
+import BobcatBounds.Verify
 
 namespace BobcatBounds
 
@@ -3447,5 +3449,1534 @@ theorem restricted_erasure_exact :
         simp [hst, hValNe, beq_false_of_ne]
     rw [hCong, binDot_delta_left] at hBitT
     exact hBitT
+
+/-! ### Private Proof Helpers for `osd_byte_dp_tail_conservative` -/
+
+private theorem osd_foldl_add_init {α : Type} (f : α → Nat) (xs : List α) (init : Nat) :
+    xs.foldl (fun acc x => acc + f x) init = init + xs.foldl (fun acc x => acc + f x) 0 := by
+  induction xs generalizing init with
+  | nil => simp
+  | cons x xr ih =>
+      simp only [List.foldl_cons, Nat.zero_add]
+      rw [ih (init + f x), ih (f x)]
+      omega
+
+private theorem osd_foldl_nat_init (xs : List Nat) (init : Nat) :
+    xs.foldl (· + ·) init = init + xs.foldl (· + ·) 0 :=
+  osd_foldl_add_init id xs init
+
+private theorem osd_foldl_int_init {α : Type} (f : α → Int) (xs : List α) (init : Int) :
+    xs.foldl (fun acc x => acc + f x) init = init + xs.foldl (fun acc x => acc + f x) 0 := by
+  induction xs generalizing init with
+  | nil => simp
+  | cons x xr ih =>
+      simp only [List.foldl_cons, Int.zero_add]
+      rw [ih (init + f x), ih (f x)]
+      omega
+
+private theorem osd_llrBitDisagree_eq_natAbs (ell : Int) (bit : Bool) :
+    llrBitDisagree ell bit =
+      if bit != llrHardBit ell then Int.ofNat ell.natAbs else 0 := by
+  unfold llrBitDisagree llrHardBit
+  cases bit <;> by_cases hlt : ell < 0 <;> by_cases hgt : ell > 0 <;>
+    simp [hlt, hgt] <;> omega
+
+private theorem osd_llrBitDisagree_nonneg (ell : Int) (bit : Bool) :
+    0 ≤ llrBitDisagree ell bit := by
+  rw [osd_llrBitDisagree_eq_natAbs]
+  split
+  · exact Int.natCast_nonneg _
+  · exact Int.le_refl 0
+
+private theorem osd_erase_first {α : Type} [DecidableEq α] (a : α) :
+    ∀ {ys : List α}, a ∈ ys → ys.Nodup →
+      ∃ zs : List α, zs.Nodup ∧ zs.length + 1 = ys.length ∧
+        ∀ x : α, x ∈ zs ↔ (x ∈ ys ∧ x ≠ a)
+  | [], hMem, _ => nomatch hMem
+  | y :: yr, hMem, hNd => by
+      rw [List.nodup_cons] at hNd
+      by_cases hEq : a = y
+      · subst hEq
+        refine ⟨yr, hNd.2, rfl, ?_⟩
+        intro x
+        simp only [List.mem_cons]
+        constructor
+        · intro hx; exact ⟨Or.inr hx, fun h => hNd.1 (h ▸ hx)⟩
+        · rintro ⟨rfl | hx, hNe⟩
+          · exact False.elim (hNe rfl)
+          · exact hx
+      · rcases List.mem_cons.mp hMem with hAy | hInYr
+        · exact False.elim (hEq hAy)
+        · rcases osd_erase_first a hInYr hNd.2 with ⟨zs, hZsNd, hZsLen, hZsMem⟩
+          refine ⟨y :: zs, ?_, by simp [hZsLen], ?_⟩
+          · rw [List.nodup_cons]
+            refine ⟨fun hy => hNd.1 ((hZsMem y).mp hy).1, hZsNd⟩
+          · intro x
+            simp only [List.mem_cons, hZsMem]
+            constructor
+            · rintro (rfl | ⟨hx, hNe⟩)
+              · exact ⟨Or.inl rfl, fun h => hEq h.symm⟩
+              · exact ⟨Or.inr hx, hNe⟩
+            · rintro ⟨rfl | hx, hNe⟩
+              · exact Or.inl rfl
+              · exact Or.inr ⟨hx, hNe⟩
+
+private theorem osd_nodup_length_le_of_subset {α : Type} [DecidableEq α] :
+    ∀ {xs ys : List α}, xs.Nodup → ys.Nodup → (∀ x ∈ xs, x ∈ ys) → xs.length ≤ ys.length
+  | [], _, _, _, _ => Nat.zero_le _
+  | x :: xr, ys, hNdX, hNdY, hSub => by
+      rw [List.nodup_cons] at hNdX
+      have hxIn : x ∈ ys := hSub x List.mem_cons_self
+      rcases osd_erase_first x hxIn hNdY with ⟨zs, hZsNd, hZsLen, hZsMem⟩
+      have hSubXr : ∀ z ∈ xr, z ∈ zs := by
+        intro z hz
+        have hzNe : z ≠ x := fun hEq => hNdX.1 (hEq ▸ hz)
+        exact (hZsMem z).mpr ⟨hSub z (List.mem_cons_of_mem x hz), hzNe⟩
+      have hLe := osd_nodup_length_le_of_subset hNdX.2 hZsNd hSubXr
+      simp only [List.length_cons]
+      omega
+
+private theorem osd_nodup_sum_le_of_subset {α : Type} [DecidableEq α] (f : α → Nat) :
+    ∀ {xs ys : List α}, xs.Nodup → ys.Nodup → (∀ x ∈ xs, x ∈ ys) →
+      xs.foldl (fun acc x => acc + f x) 0 ≤ ys.foldl (fun acc x => acc + f x) 0
+  | [], _, _, _, _ => Nat.zero_le _
+  | x :: xr, ys, hNdX, hNdY, hSub => by
+      rw [List.nodup_cons] at hNdX
+      have hxIn : x ∈ ys := hSub x List.mem_cons_self
+      have hEraseSum : ∀ {ws : List α}, x ∈ ws → ws.Nodup →
+          ∃ zs : List α, zs.Nodup ∧
+            ws.foldl (fun acc w => acc + f w) 0 = f x + zs.foldl (fun acc w => acc + f w) 0 ∧
+            ∀ z : α, z ∈ zs ↔ (z ∈ ws ∧ z ≠ x) := by
+        intro ws hIn hW
+        induction ws with
+        | nil => nomatch hIn
+        | cons w wr ih =>
+            rw [List.nodup_cons] at hW
+            by_cases hEq : x = w
+            · subst hEq
+              refine ⟨wr, hW.2, ?_, ?_⟩
+              · simp only [List.foldl_cons, Nat.zero_add]
+                exact osd_foldl_add_init f wr (f x)
+              · intro z
+                simp only [List.mem_cons]
+                constructor
+                · intro hz; exact ⟨Or.inr hz, fun h => hW.1 (h ▸ hz)⟩
+                · rintro ⟨rfl | hz, hNe⟩
+                  · exact False.elim (hNe rfl)
+                  · exact hz
+            · rcases List.mem_cons.mp hIn with hXw | hInWr
+              · exact False.elim (hEq hXw)
+              · rcases ih hInWr hW.2 with ⟨zs, hZNd, hZSum, hZMem⟩
+                refine ⟨w :: zs, ?_, ?_, ?_⟩
+                · rw [List.nodup_cons]
+                  exact ⟨fun hw => hW.1 ((hZMem w).mp hw).1, hZNd⟩
+                · simp only [List.foldl_cons, Nat.zero_add]
+                  rw [osd_foldl_add_init f wr (f w), osd_foldl_add_init f zs (f w), hZSum]
+                  omega
+                · intro z
+                  simp only [List.mem_cons, hZMem]
+                  constructor
+                  · rintro (rfl | ⟨hz, hNe⟩)
+                    · exact ⟨Or.inl rfl, fun h => hEq h.symm⟩
+                    · exact ⟨Or.inr hz, hNe⟩
+                  · rintro ⟨rfl | hz, hNe⟩
+                    · exact Or.inl rfl
+                    · exact Or.inr ⟨hz, hNe⟩
+      rcases hEraseSum hxIn hNdY with ⟨zs, hZsNd, hYsSum, hZsMem⟩
+      have hSubXr : ∀ z ∈ xr, z ∈ zs := by
+        intro z hz
+        exact (hZsMem z).mpr ⟨hSub z (List.mem_cons_of_mem x hz), fun hEq => hNdX.1 (hEq ▸ hz)⟩
+      have hLe := osd_nodup_sum_le_of_subset f hNdX.2 hZsNd hSubXr
+      simp only [List.foldl_cons, Nat.zero_add]
+      rw [osd_foldl_add_init f xr (f x), hYsSum]
+      omega
+
+private theorem osd_nodup_map_of_inj {α β : Type} (f : α → β) :
+    ∀ {xs : List α}, xs.Nodup → (∀ a ∈ xs, ∀ b ∈ xs, f a = f b → a = b) → (xs.map f).Nodup
+  | [], _, _ => List.Pairwise.nil
+  | x :: xr, hNd, hInj => by
+      rw [List.nodup_cons] at hNd
+      simp only [List.map_cons, List.nodup_cons]
+      refine ⟨?_, osd_nodup_map_of_inj f hNd.2 (fun a ha b hb =>
+        hInj a (List.mem_cons_of_mem x ha) b (List.mem_cons_of_mem x hb))⟩
+      intro hIn
+      rcases List.mem_map.mp hIn with ⟨y, hyIn, hEq⟩
+      have hyx : y = x := hInj y (List.mem_cons_of_mem x hyIn) x List.mem_cons_self hEq
+      exact hNd.1 (hyx ▸ hyIn)
+
+private theorem osdInsertNat_length (x : Nat) :
+    ∀ ys : List Nat, (osdInsertNat x ys).length = ys.length + 1
+  | [] => rfl
+  | y :: yr => by
+      simp only [osdInsertNat]
+      split
+      · rfl
+      · simp [osdInsertNat_length x yr]
+
+private theorem osdSortNat_length : ∀ xs : List Nat, (osdSortNat xs).length = xs.length
+  | [] => rfl
+  | x :: xr => by simp [osdSortNat, osdInsertNat_length, osdSortNat_length xr]
+
+private theorem osdInsertNat_mem (x z : Nat) :
+    ∀ ys : List Nat, z ∈ osdInsertNat x ys ↔ (z = x ∨ z ∈ ys)
+  | [] => by simp [osdInsertNat]
+  | y :: yr => by
+      simp only [osdInsertNat]
+      split
+      · simp
+      · simp only [List.mem_cons, osdInsertNat_mem x z yr]
+        constructor
+        · rintro (rfl | rfl | h); exact Or.inr (Or.inl rfl); exact Or.inl rfl; exact Or.inr (Or.inr h)
+        · rintro (rfl | rfl | h); exact Or.inr (Or.inl rfl); exact Or.inl rfl; exact Or.inr (Or.inr h)
+
+private theorem osdInsertNat_pairwise (x : Nat) :
+    ∀ {ys : List Nat}, ys.Pairwise (· ≤ ·) → (osdInsertNat x ys).Pairwise (· ≤ ·)
+  | [], _ => List.Pairwise.cons (fun _ h => nomatch h) List.Pairwise.nil
+  | y :: yr, hPw => by
+      have hPwFull : (y :: yr).Pairwise (· ≤ ·) := hPw
+      rcases List.pairwise_cons.mp hPw with ⟨hHead, hTail⟩
+      simp only [osdInsertNat]
+      by_cases hle : x ≤ y
+      · simp only [hle, ↓reduceIte]
+        apply List.Pairwise.cons _ hPwFull
+        intro z hz
+        rcases List.mem_cons.mp hz with rfl | hIn
+        · exact hle
+        · exact Nat.le_trans hle (hHead z hIn)
+      · simp only [hle, ↓reduceIte]
+        apply List.Pairwise.cons _ (osdInsertNat_pairwise x hTail)
+        intro z hz
+        rcases (osdInsertNat_mem x z yr).mp hz with rfl | hIn
+        · omega
+        · exact hHead z hIn
+
+private theorem osdSortNat_pairwise : ∀ xs : List Nat, (osdSortNat xs).Pairwise (· ≤ ·)
+  | [] => List.Pairwise.nil
+  | x :: xr => osdInsertNat_pairwise x (osdSortNat_pairwise xr)
+
+private theorem osdInsertNat_sum (x : Nat) :
+    ∀ ys : List Nat, (osdInsertNat x ys).foldl (· + ·) 0 = x + ys.foldl (· + ·) 0
+  | [] => by simp [osdInsertNat]
+  | y :: yr => by
+      simp only [osdInsertNat]
+      split
+      · simp only [List.foldl_cons, Nat.zero_add]
+        rw [osd_foldl_nat_init yr (x + y), osd_foldl_nat_init yr y]
+        omega
+      · simp only [List.foldl_cons, Nat.zero_add]
+        rw [osd_foldl_nat_init (osdInsertNat x yr) y, osdInsertNat_sum x yr, osd_foldl_nat_init yr y]
+        omega
+
+private theorem osdSortNat_sum :
+    ∀ xs : List Nat, (osdSortNat xs).foldl (· + ·) 0 = xs.foldl (· + ·) 0
+  | [] => rfl
+  | x :: xr => by
+      simp only [osdSortNat, List.foldl_cons, Nat.zero_add]
+      rw [osdInsertNat_sum, osdSortNat_sum xr]; exact (osd_foldl_nat_init xr x).symm
+
+private theorem osdInsertNat_countP (p : Nat → Bool) (x : Nat) :
+    ∀ ys : List Nat, (osdInsertNat x ys).countP p = (if p x then 1 else 0) + ys.countP p
+  | [] => by simp [osdInsertNat]
+  | y :: yr => by
+      simp only [osdInsertNat]
+      split
+      · simp only [List.countP_cons]
+        omega
+      · simp only [List.countP_cons, osdInsertNat_countP p x yr]
+        omega
+
+private theorem osdSortNat_countP (p : Nat → Bool) :
+    ∀ xs : List Nat, (osdSortNat xs).countP p = xs.countP p
+  | [] => rfl
+  | x :: xr => by
+      simp only [osdSortNat, osdInsertNat_countP, osdSortNat_countP p xr, List.countP_cons]
+      omega
+
+private theorem osd_sorted_countP_ge_succ {xs : List Nat} (hPw : xs.Pairwise (· ≤ ·))
+    (i : Nat) (hi : i < xs.length) :
+    i + 1 ≤ xs.countP (fun z => decide (z ≤ xs[i]'hi)) := by
+  induction xs generalizing i with
+  | nil => nomatch hi
+  | cons x xr ih =>
+      rw [List.pairwise_cons] at hPw
+      cases i with
+      | zero =>
+          simp only [List.countP_cons, List.getElem_cons_zero, Nat.le_refl, decide_true, ↓reduceIte]
+          omega
+      | succ i' =>
+          have hi' : i' < xr.length := Nat.lt_of_succ_lt_succ hi
+          have hHeadLe : x ≤ xr[i']'hi' := hPw.1 _ (List.getElem_mem _)
+          simp only [List.countP_cons, List.getElem_cons_succ, hHeadLe, decide_true, ↓reduceIte]
+          have hRec := ih hPw.2 i' hi'
+          omega
+
+private theorem osd_countP_eq_zero_of_all_gt (t : Nat) :
+    ∀ {ys : List Nat}, (∀ z ∈ ys, t < z) → ys.countP (fun z => decide (z ≤ t)) = 0
+  | [], _ => rfl
+  | y :: yr, hAll => by
+      have hy : ¬(y ≤ t) := by have := hAll y List.mem_cons_self; omega
+      simp only [List.countP_cons, hy, decide_false, Bool.false_eq_true, ↓reduceIte, Nat.add_zero]
+      exact osd_countP_eq_zero_of_all_gt t (fun z hz => hAll z (List.mem_cons_of_mem y hz))
+
+private theorem osd_sorted_countP_le_idx {xs : List Nat} (hPw : xs.Pairwise (· ≤ ·))
+    (i t : Nat) (hi : i < xs.length) (hLt : t < xs[i]'hi) :
+    xs.countP (fun z => decide (z ≤ t)) ≤ i := by
+  induction xs generalizing i with
+  | nil => nomatch hi
+  | cons x xr ih =>
+      rw [List.pairwise_cons] at hPw
+      cases i with
+      | zero =>
+          apply Nat.le_of_eq
+          apply osd_countP_eq_zero_of_all_gt t
+          intro z hz
+          rcases List.mem_cons.mp hz with rfl | hIn
+          · simpa using hLt
+          · exact Nat.lt_of_lt_of_le (by simpa using hLt) (hPw.1 z hIn)
+      | succ i' =>
+          have hi' : i' < xr.length := Nat.lt_of_succ_lt_succ hi
+          have hRec := ih hPw.2 i' hi' (by simpa using hLt)
+          simp only [List.countP_cons]
+          split <;> omega
+
+private theorem osd_take_sum_pointwise_le :
+    ∀ (req : Nat) {as bs : List Nat} (_hReqA : req ≤ as.length) (_hReqB : req ≤ bs.length),
+      (∀ (i : Nat) (hiA : i < as.length) (hiB : i < bs.length), i < req → bs[i]'hiB ≤ as[i]'hiA) →
+      osdPrefixSumNat bs req ≤ osdPrefixSumNat as req
+  | 0, _, _, _, _, _ => Nat.le_refl _
+  | _ + 1, [], _, hReqA, _, _ => nomatch hReqA
+  | _ + 1, _ :: _, [], _, hReqB, _ => nomatch hReqB
+  | req + 1, a :: ar, b :: br, hReqA, hReqB, hPt => by
+      unfold osdPrefixSumNat
+      simp only [List.take_succ_cons, List.foldl_cons, Nat.zero_add]
+      rw [osd_foldl_nat_init (br.take req) b, osd_foldl_nat_init (ar.take req) a]
+      have h0 : b ≤ a := hPt 0 (Nat.zero_lt_succ _) (Nat.zero_lt_succ _) (Nat.zero_lt_succ _)
+      have hTail : osdPrefixSumNat br req ≤ osdPrefixSumNat ar req :=
+        osd_take_sum_pointwise_le req
+          (Nat.le_of_succ_le_succ hReqA) (Nat.le_of_succ_le_succ hReqB)
+          (fun i hiA hiB hiR => hPt (i + 1) (Nat.succ_lt_succ hiA) (Nat.succ_lt_succ hiB) (Nat.succ_lt_succ hiR))
+      unfold osdPrefixSumNat at hTail
+      omega
+
+private theorem osdPrefixSumNat_mono (xs : List Nat) {r1 r2 : Nat} (hle : r1 ≤ r2) :
+    osdPrefixSumNat xs r1 ≤ osdPrefixSumNat xs r2 := by
+  unfold osdPrefixSumNat
+  induction xs generalizing r1 r2 with
+  | nil => simp
+  | cons x xr ih =>
+      cases r1 with
+      | zero => simp
+      | succ r1' =>
+          cases r2 with
+          | zero => nomatch hle
+          | succ r2' =>
+              simp only [List.take_succ_cons, List.foldl_cons, Nat.zero_add]
+              rw [osd_foldl_nat_init (xr.take r1') x, osd_foldl_nat_init (xr.take r2') x]
+              have hRec := ih (Nat.le_of_succ_le_succ hle)
+              omega
+
+private theorem osd_sorted_dominates_of_inj {α β : Type} [DecidableEq α] [DecidableEq β]
+    (us : List α) (vs : List β) (keyU : α → Nat) (keyV : β → Nat) (f : α → β)
+    (hNdU : us.Nodup) (hNdV : vs.Nodup)
+    (hMapMem : ∀ u ∈ us, f u ∈ vs)
+    (hInj : ∀ u1 ∈ us, ∀ u2 ∈ us, f u1 = f u2 → u1 = u2)
+    (hKeyLe : ∀ u ∈ us, keyV (f u) ≤ keyU u) :
+    let sortU := osdSortNat (us.map keyU)
+    let sortV := osdSortNat (vs.map keyV)
+    sortU.length ≤ sortV.length ∧
+    ∀ req : Nat, req ≤ sortU.length → osdPrefixSumNat sortV req ≤ osdPrefixSumNat sortU req := by
+  dsimp only
+  have hLenU : (osdSortNat (us.map keyU)).length = us.length := by
+    rw [osdSortNat_length, List.length_map]
+  have hLenV : (osdSortNat (vs.map keyV)).length = vs.length := by
+    rw [osdSortNat_length, List.length_map]
+  have hSubLen : us.length ≤ vs.length := by
+    have hMapNd : (us.map f).Nodup := osd_nodup_map_of_inj f hNdU hInj
+    have hLenMap : (us.map f).length = us.length := List.length_map _
+    rw [← hLenMap]
+    exact osd_nodup_length_le_of_subset hMapNd hNdV (by
+      intro b hb
+      rcases List.mem_map.mp hb with ⟨u, hu, rfl⟩
+      exact hMapMem u hu)
+  have hCountLe : ∀ t : Nat,
+      (osdSortNat (us.map keyU)).countP (fun z => decide (z ≤ t)) ≤
+        (osdSortNat (vs.map keyV)).countP (fun z => decide (z ≤ t)) := by
+    intro t
+    rw [osdSortNat_countP, osdSortNat_countP]
+    have hCountMap : ∀ {γ : Type} (g : γ → Nat) (ws : List γ),
+        (ws.map g).countP (fun z => decide (z ≤ t)) =
+          (ws.filter (fun w => decide (g w ≤ t))).length := by
+      intro γ g ws
+      induction ws with
+      | nil => rfl
+      | cons w wr ih =>
+          simp only [List.map_cons, List.countP_cons, List.filter_cons]
+          cases decide (g w ≤ t) <;> simp [ih] <;> omega
+    rw [hCountMap keyU us, hCountMap keyV vs]
+    let uSub := us.filter (fun u => decide (keyU u ≤ t))
+    let vSub := vs.filter (fun v => decide (keyV v ≤ t))
+    have hUNd : uSub.Nodup := List.Pairwise.sublist List.filter_sublist hNdU
+    have hVNd : vSub.Nodup := List.Pairwise.sublist List.filter_sublist hNdV
+    have hMapSubNd : (uSub.map f).Nodup :=
+      osd_nodup_map_of_inj f hUNd (fun u1 h1 u2 h2 =>
+        hInj u1 (List.mem_filter.mp h1).1 u2 (List.mem_filter.mp h2).1)
+    have hSubIn : ∀ b ∈ uSub.map f, b ∈ vSub := by
+      intro b hb
+      rcases List.mem_map.mp hb with ⟨u, hu, rfl⟩
+      rcases List.mem_filter.mp hu with ⟨huIn, huLeB⟩
+      have huLe : keyU u ≤ t := of_decide_eq_true huLeB
+      have hvLe : keyV (f u) ≤ t := Nat.le_trans (hKeyLe u huIn) huLe
+      exact List.mem_filter.mpr ⟨hMapMem u huIn, decide_eq_true hvLe⟩
+    have hLen := osd_nodup_length_le_of_subset hMapSubNd hVNd hSubIn
+    simpa using hLen
+  refine ⟨by omega, ?_⟩
+  intro req hReqU
+  have hReqV : req ≤ (osdSortNat (vs.map keyV)).length := by omega
+  apply osd_take_sum_pointwise_le req hReqU hReqV
+  intro i hiU hiV _
+  let valU := (osdSortNat (us.map keyU))[i]'hiU
+  let valV := (osdSortNat (vs.map keyV))[i]'hiV
+  by_cases hLe : valV ≤ valU
+  · exact hLe
+  · have hLt : valU < valV := by omega
+    have hGe1 := osd_sorted_countP_ge_succ (osdSortNat_pairwise (us.map keyU)) i hiU
+    have hLe2 := osd_sorted_countP_le_idx (osdSortNat_pairwise (vs.map keyV)) i valU hiV hLt
+    have hMid := hCountLe valU
+    dsimp only [valU] at hMid hLe2
+    omega
+
+private theorem osdColByteIdx_byteBit {nBytes : Nat} (b : Fin nBytes) (r : Fin 8) :
+    osdColByteIdx (osdByteBitIdx b r) = b ∧
+    osdColBitInByte (osdByteBitIdx b r) = r := by
+  constructor
+  · apply Fin.ext
+    unfold osdColByteIdx osdByteBitIdx
+    dsimp only
+    have hb := b.isLt
+    have hr := r.isLt
+    have hShr := Nat.shiftRight_eq_div_pow (8 * b.val + r.val) 3
+    omega
+  · apply Fin.ext
+    unfold osdColBitInByte osdByteBitIdx
+    dsimp only
+    have hr := r.isLt
+    omega
+
+private theorem osdByteBitIdx_colSplit {nBytes : Nat} (col : Fin (8 * nBytes)) :
+    osdByteBitIdx (osdColByteIdx col) (osdColBitInByte col) = col := by
+  apply Fin.ext
+  unfold osdByteBitIdx osdColByteIdx osdColBitInByte
+  dsimp only
+  have hShr := Nat.shiftRight_eq_div_pow col.val 3
+  omega
+
+private theorem osdByteMinNonPiv_spec {k nBytes : Nat} (llrs : Fin (8 * nBytes) → Int)
+    (piv : Fin k → Fin (8 * nBytes)) (b : Fin nBytes) :
+    (osdByteMinNonPiv llrs piv b = none ↔
+      ∀ r : Fin 8, osdIsPivotCol piv (osdByteBitIdx b r) = true) ∧
+    (∀ m : Nat, osdByteMinNonPiv llrs piv b = some m →
+      (∃ r : Fin 8,
+        osdIsPivotCol piv (osdByteBitIdx b r) = false ∧
+        (llrs (osdByteBitIdx b r)).natAbs = m) ∧
+      (∀ r : Fin 8,
+        osdIsPivotCol piv (osdByteBitIdx b r) = false →
+        m ≤ (llrs (osdByteBitIdx b r)).natAbs)) := by
+  let stepFn (acc : Option Nat) (r : Fin 8) : Option Nat :=
+    let col := osdByteBitIdx b r
+    if osdIsPivotCol piv col then acc
+    else optNatMin acc (some (llrs col).natAbs)
+  have hFold : ∀ (rs : List (Fin 8)) (visited : List (Fin 8)) (acc : Option Nat),
+      ((acc = none ↔ ∀ r ∈ visited, osdIsPivotCol piv (osdByteBitIdx b r) = true) ∧
+       (∀ m : Nat, acc = some m →
+         (∃ r ∈ visited, osdIsPivotCol piv (osdByteBitIdx b r) = false ∧
+           (llrs (osdByteBitIdx b r)).natAbs = m) ∧
+         (∀ r ∈ visited, osdIsPivotCol piv (osdByteBitIdx b r) = false →
+           m ≤ (llrs (osdByteBitIdx b r)).natAbs))) →
+      let res := rs.foldl stepFn acc
+      (res = none ↔ ∀ r ∈ visited ++ rs, osdIsPivotCol piv (osdByteBitIdx b r) = true) ∧
+      (∀ m : Nat, res = some m →
+        (∃ r ∈ visited ++ rs, osdIsPivotCol piv (osdByteBitIdx b r) = false ∧
+          (llrs (osdByteBitIdx b r)).natAbs = m) ∧
+        (∀ r ∈ visited ++ rs, osdIsPivotCol piv (osdByteBitIdx b r) = false →
+          m ≤ (llrs (osdByteBitIdx b r)).natAbs)) := by
+    intro rs
+    induction rs with
+    | nil =>
+        intro visited acc hInv
+        simpa using hInv
+    | cons r rest ih =>
+        intro visited acc ⟨hNone, hSome⟩
+        dsimp only [List.foldl_cons]
+        let acc1 := stepFn acc r
+        have hRIn : r ∈ visited ++ [r] := List.mem_append_right visited (@List.mem_singleton_self _ r)
+        have hInv1 :
+            (acc1 = none ↔ ∀ x ∈ visited ++ [r], osdIsPivotCol piv (osdByteBitIdx b x) = true) ∧
+            (∀ m : Nat, acc1 = some m →
+              (∃ x ∈ visited ++ [r], osdIsPivotCol piv (osdByteBitIdx b x) = false ∧
+                (llrs (osdByteBitIdx b x)).natAbs = m) ∧
+              (∀ x ∈ visited ++ [r], osdIsPivotCol piv (osdByteBitIdx b x) = false →
+                m ≤ (llrs (osdByteBitIdx b x)).natAbs)) := by
+          dsimp only [acc1, stepFn]
+          cases hPiv : osdIsPivotCol piv (osdByteBitIdx b r) with
+          | true =>
+              simp only [↓reduceIte]
+              refine ⟨?_, ?_⟩
+              · constructor
+                · intro hA x hx
+                  rcases List.mem_append.mp hx with hV | hR
+                  · exact hNone.mp hA x hV
+                  · rcases List.mem_singleton.mp hR with rfl; exact hPiv
+                · intro hAll
+                  exact hNone.mpr (fun x hx => hAll x (List.mem_append_left [r] hx))
+              · intro m hA
+                rcases hSome m hA with ⟨⟨w, hwIn, hwF, hwEq⟩, hLeAll⟩
+                refine ⟨⟨w, List.mem_append_left [r] hwIn, hwF, hwEq⟩, ?_⟩
+                intro x hx hxF
+                rcases List.mem_append.mp hx with hV | hR
+                · exact hLeAll x hV hxF
+                · rcases List.mem_singleton.mp hR with rfl
+                  rw [hPiv] at hxF; cases hxF
+          | false =>
+              simp only [Bool.false_eq_true, ↓reduceIte]
+              cases hAcc : acc with
+              | none =>
+                  dsimp only [optNatMin]
+                  refine ⟨?_, ?_⟩
+                  · constructor
+                    · intro h; cases h
+                    · intro hAll
+                      have := hAll r hRIn
+                      rw [hPiv] at this; cases this
+                  · intro m hEq
+                    injection hEq with hM
+                    subst hM
+                    refine ⟨⟨r, hRIn, hPiv, rfl⟩, ?_⟩
+                    intro x hx hxF
+                    rcases List.mem_append.mp hx with hV | hR
+                    · have hT := hNone.mp hAcc x hV
+                      rw [hT] at hxF; cases hxF
+                    · rcases List.mem_singleton.mp hR with rfl
+                      exact Nat.le_refl _
+              | some m0 =>
+                  dsimp only [optNatMin]
+                  rcases hSome m0 hAcc with ⟨⟨w, hwIn, hwF, hwEq⟩, hLeAll⟩
+                  refine ⟨?_, ?_⟩
+                  · constructor
+                    · intro h; cases h
+                    · intro hAll
+                      have := hAll r hRIn
+                      rw [hPiv] at this; cases this
+                  · intro m hEq
+                    injection hEq with hM
+                    subst hM
+                    let mr := (llrs (osdByteBitIdx b r)).natAbs
+                    by_cases hCmp : m0 ≤ mr
+                    · have hMinEq : min m0 mr = m0 := Nat.min_eq_left hCmp
+                      refine ⟨⟨w, List.mem_append_left [r] hwIn, hwF, by rw [hMinEq]; exact hwEq⟩, ?_⟩
+                      intro x hx hxF
+                      rw [hMinEq]
+                      rcases List.mem_append.mp hx with hV | hR
+                      · exact hLeAll x hV hxF
+                      · rcases List.mem_singleton.mp hR with rfl
+                        exact hCmp
+                    · have hMinEq : min m0 mr = mr := Nat.min_eq_right (by omega)
+                      refine ⟨⟨r, hRIn, hPiv, hMinEq.symm⟩, ?_⟩
+                      intro x hx hxF
+                      rw [hMinEq]
+                      rcases List.mem_append.mp hx with hV | hR
+                      · have h0 := hLeAll x hV hxF
+                        omega
+                      · rcases List.mem_singleton.mp hR with rfl
+                        exact Nat.le_refl _
+        have hStep := ih (visited ++ [r]) acc1 hInv1
+        simpa [List.append_assoc] using hStep
+  have hBase := hFold (List.finRange 8) [] none
+    ⟨Iff.intro (fun _ r hr => nomatch hr) (fun _ => rfl), fun _ h => nomatch h⟩
+  simp only [List.nil_append] at hBase
+  unfold osdByteMinNonPiv
+  refine ⟨?_, ?_⟩
+  · constructor
+    · intro hN r; exact hBase.1.mp hN r (List.mem_finRange r)
+    · intro hAll; exact hBase.1.mpr (fun r _ => hAll r)
+  · intro m hSm
+    rcases hBase.2 m hSm with ⟨⟨r, _, hrF, hrEq⟩, hAll⟩
+    exact ⟨⟨r, hrF, hrEq⟩, fun r' hr' => hAll r' (List.mem_finRange r') hr'⟩
+
+private theorem osd_list_find_some {α : Type} (p : α → Bool) :
+    ∀ {xs : List α}, xs.any p = true → ∃ x : α, xs.find? p = some x ∧ x ∈ xs ∧ p x = true
+  | [], h => nomatch h
+  | x :: xr, h => by
+      simp only [List.any_cons] at h
+      cases hpx : p x with
+      | true =>
+          exact ⟨x, by simp [List.find?, hpx], List.mem_cons_self, hpx⟩
+      | false =>
+          simp only [hpx, Bool.false_or] at h
+          rcases osd_list_find_some p h with ⟨y, hyF, hyIn, hyP⟩
+          exact ⟨y, by simp [List.find?, hpx, hyF], List.mem_cons_of_mem x hyIn, hyP⟩
+
+private theorem osd_filterMap_eq_filter_map {α β : Type} (f : α → Option β) (dflt : β) :
+    ∀ xs : List α,
+      xs.filterMap f = (xs.filter (fun x => (f x).isSome)).map (fun x => (f x).getD dflt)
+  | [] => rfl
+  | x :: xr => by
+      cases hfx : f x with
+      | none =>
+          simp [List.filterMap, List.filter, hfx, osd_filterMap_eq_filter_map f dflt xr]
+      | some v =>
+          simp [List.filterMap, List.filter, hfx, osd_filterMap_eq_filter_map f dflt xr]
+
+private theorem osd_filter_partition_length {α : Type} (p : α → Bool) :
+    ∀ xs : List α, (xs.filter p).length + (xs.filter (fun x => !p x)).length = xs.length
+  | [] => rfl
+  | x :: xr => by
+      have ih := osd_filter_partition_length p xr
+      cases hpx : p x with
+      | true =>
+          simp only [List.filter_cons, hpx, ↓reduceIte, Bool.not_true, Bool.false_eq_true, List.length_cons]
+          omega
+      | false =>
+          simp only [List.filter_cons, hpx, Bool.false_eq_true, ↓reduceIte, Bool.not_false, List.length_cons]
+          omega
+
+private theorem osd_filter_partition_sum_int {α : Type} (p : α → Bool) (f : α → Int) :
+    ∀ xs : List α,
+      (xs.filter p).foldl (fun acc x => acc + f x) 0 +
+        (xs.filter (fun x => !p x)).foldl (fun acc x => acc + f x) 0 =
+      xs.foldl (fun acc x => acc + f x) 0
+  | [] => rfl
+  | x :: xr => by
+      have ih := osd_filter_partition_sum_int p f xr
+      cases hpx : p x with
+      | true =>
+          simp only [List.filter_cons, hpx, ↓reduceIte, Bool.not_true, Bool.false_eq_true, List.foldl_cons, Int.zero_add]
+          rw [osd_foldl_int_init f (xr.filter p) (f x), osd_foldl_int_init f xr (f x), ← ih]
+          omega
+      | false =>
+          simp only [List.filter_cons, hpx, Bool.false_eq_true, ↓reduceIte, Bool.not_false, List.foldl_cons, Int.zero_add]
+          rw [osd_foldl_int_init f (xr.filter (fun y => !p y)) (f x), osd_foldl_int_init f xr (f x), ← ih]
+          omega
+
+private theorem osd_finRange_nodup (m : Nat) : (List.finRange m).Nodup :=
+  List.nodup_finRange m
+
+/-! ### Part 3 Helpers: `Q16RatScale` Subtraction-Free Capped DP & Tail Fold -/
+
+private theorem osd_logaddHi_encloses (s : Q16RatScale) (hScale : ValidQ16RatLogAddScale s)
+    (unitDen w1 w2 : Nat) (hi1 hi2 : Option Int)
+    (h1 : q16RatMassEnclosed s unitDen w1 none hi1)
+    (h2 : q16RatMassEnclosed s unitDen w2 none hi2) :
+    q16RatMassEnclosed s unitDen (w1 + w2) none (logaddHiWith kLogAddCeilQ16 hi1 hi2) := by
+  have hUnit : 0 < unitDen := h1.1
+  have hFold := ((lse_fold_sound).2 s hScale unitDen hUnit [(w1, none, hi1), (w2, none, hi2)]
+    (by
+      intro item hMem
+      simp only [List.mem_cons, List.mem_nil_iff, or_false] at hMem
+      rcases hMem with rfl | rfl
+      · exact h1
+      · exact h2)).1
+  have hEq : lseFoldHiWith kLogAddCeilQ16 [hi1, hi2] = logaddHiWith kLogAddCeilQ16 hi1 hi2 := by
+    unfold lseFoldHiWith
+    cases hi1 <;> rfl
+  rcases hFold with ⟨_, _, hHi⟩
+  dsimp only [List.map, List.foldl] at hHi
+  have hW : 0 + w1 + w2 = w1 + w2 := by omega
+  rw [hW, hEq] at hHi
+  exact ⟨hUnit, trivial, hHi⟩
+
+private theorem osd_stay_encloses (s : Q16RatScale)
+    (unitDen stepDen m : Nat) (hStepPos : 0 < stepDen) (hi : Option Int)
+    (hEnc : q16RatMassEnclosed s unitDen m none hi) :
+    q16RatMassEnclosed s (unitDen * stepDen) (m * stepDen) none hi := by
+  rcases hEnc with ⟨hUnit, _, hHi⟩
+  refine ⟨Nat.mul_pos hUnit hStepPos, trivial, ?_⟩
+  cases hi with
+  | none =>
+      subst hHi; simp
+  | some q =>
+      dsimp only at hHi ⊢
+      calc
+        (m * stepDen) * s.den q = (m * s.den q) * stepDen := by ac_rfl
+        _ ≤ (s.num q * unitDen) * stepDen := Nat.mul_le_mul_right stepDen hHi
+        _ = s.num q * (unitDen * stepDen) := by ac_rfl
+
+private theorem osd_flip_encloses (s : Q16RatScale)
+    (unitDen stepDen a m : Nat) (stepQ16 : Int) (hi : Option Int)
+    (hEnc : q16RatMassEnclosed s unitDen m none hi)
+    (hStep : q16RatStepEncloses s stepDen a stepQ16) :
+    q16RatMassEnclosed s (unitDen * stepDen) (m * a) none (Option.map (· + stepQ16) hi) := by
+  rcases hEnc with ⟨hUnit, _, hHi⟩
+  rcases hStep with ⟨hStepPos, hProp⟩
+  refine ⟨Nat.mul_pos hUnit hStepPos, trivial, ?_⟩
+  cases hi with
+  | none =>
+      subst hHi; simp
+  | some q =>
+      dsimp only [Option.map] at hHi ⊢
+      have hDenPos : 0 < s.den q := s.den_pos q
+      have hSc : ((m * a) * s.den (q + stepQ16)) * s.den q ≤
+          (s.num (q + stepQ16) * (unitDen * stepDen)) * s.den q := by
+        calc
+          ((m * a) * s.den (q + stepQ16)) * s.den q
+              = (m * s.den q) * (a * s.den (q + stepQ16)) := by ac_rfl
+          _ ≤ (s.num q * unitDen) * (a * s.den (q + stepQ16)) :=
+                Nat.mul_le_mul_right _ hHi
+          _ = ((s.num q * a) * s.den (q + stepQ16)) * unitDen := by ac_rfl
+          _ ≤ (s.num (q + stepQ16) * (s.den q * stepDen)) * unitDen :=
+                Nat.mul_le_mul_right unitDen (hProp q)
+          _ = (s.num (q + stepQ16) * (unitDen * stepDen)) * s.den q := by ac_rfl
+      exact Nat.le_of_mul_le_mul_right hSc hDenPos
+
+private theorem osd_dp_step_encloses (s : Q16RatScale) (hScale : ValidQ16RatLogAddScale s)
+    (cap unitDen stepDen a : Nat) (_hCap : 1 ≤ cap) (stepQ16 : Int)
+    (mass : Nat → Nat) (dp : Nat → Option Int)
+    (hInv : ∀ w : Nat, q16RatMassEnclosed s unitDen (mass w) none (dp w))
+    (hStep : q16RatStepEncloses s stepDen a stepQ16) :
+    ∀ w : Nat,
+      q16RatMassEnclosed s (unitDen * stepDen)
+        (osdMassDpStep cap stepDen a mass w) none
+        (osdLogDpStepHiWith kLogAddCeilQ16 cap stepQ16 dp w) := by
+  intro w
+  unfold osdMassDpStep osdLogDpStepHiWith
+  by_cases hw0 : w == 0
+  · simp only [hw0, ↓reduceIte]
+    exact osd_stay_encloses s unitDen stepDen (mass 0) hStep.1 (dp 0) (hInv 0)
+  · simp only [hw0, Bool.false_eq_true, ↓reduceIte]
+    by_cases hwLt : w < cap
+    · simp only [hwLt, ↓reduceIte]
+      have hStay := osd_stay_encloses s unitDen stepDen (mass w) hStep.1 (dp w) (hInv w)
+      have hFlip := osd_flip_encloses s unitDen stepDen a (mass (w - 1)) stepQ16 (dp (w - 1)) (hInv (w - 1)) hStep
+      exact osd_logaddHi_encloses s hScale (unitDen * stepDen) _ _ _ _ hStay hFlip
+    · simp only [hwLt, ↓reduceIte]
+      by_cases hwEq : w == cap
+      · simp only [hwEq, ↓reduceIte]
+        have hStayC := osd_stay_encloses s unitDen stepDen (mass cap) hStep.1 (dp cap) (hInv cap)
+        have hFlipC := osd_flip_encloses s unitDen stepDen a (mass cap) stepQ16 (dp cap) (hInv cap) hStep
+        have hEnter := osd_flip_encloses s unitDen stepDen a (mass (cap - 1)) stepQ16 (dp (cap - 1)) (hInv (cap - 1)) hStep
+        have h12 := osd_logaddHi_encloses s hScale (unitDen * stepDen) _ _ _ _ hStayC hFlipC
+        exact osd_logaddHi_encloses s hScale (unitDen * stepDen) _ _ _ _ h12 hEnter
+      · simp only [hwEq, Bool.false_eq_true, ↓reduceIte]
+        exact ⟨Nat.mul_pos (hInv 0).1 hStep.1, trivial, rfl⟩
+
+private theorem osd_dp_run_encloses (s : Q16RatScale) (hScale : ValidQ16RatLogAddScale s)
+    (cap stepDen : Nat) (hCap : 1 ≤ cap) (hStepPos : 0 < stepDen) :
+    ∀ (pivots : List (Nat × Int)) (unitDen : Nat) (mass : Nat → Nat) (dp : Nat → Option Int),
+      (∀ w : Nat, q16RatMassEnclosed s unitDen (mass w) none (dp w)) →
+      (∀ p ∈ pivots, q16RatStepEncloses s stepDen p.1 p.2) →
+      ∀ w : Nat,
+        q16RatMassEnclosed s (unitDen * stepDen ^ pivots.length)
+          (osdMassDpRun cap stepDen (pivots.map Prod.fst) mass w) none
+          (osdLogDpRunHiWith kLogAddCeilQ16 cap (pivots.map Prod.snd) dp w)
+  | [], unitDen, mass, dp, hInv, _, w => by
+      simp only [List.length_nil, Nat.pow_zero, Nat.mul_one, List.map_nil, osdMassDpRun, osdLogDpRunHiWith]
+      exact hInv w
+  | (a, stepQ16) :: rest, unitDen, mass, dp, hInv, hAll, w => by
+      simp only [List.map_cons, osdMassDpRun, osdLogDpRunHiWith, List.length_cons]
+      have hHead : q16RatStepEncloses s stepDen a stepQ16 := hAll (a, stepQ16) List.mem_cons_self
+      have hNext := osd_dp_step_encloses s hScale cap unitDen stepDen a hCap stepQ16 mass dp hInv hHead
+      have hRec := osd_dp_run_encloses s hScale cap stepDen hCap hStepPos rest (unitDen * stepDen)
+        (osdMassDpStep cap stepDen a mass) (osdLogDpStepHiWith kLogAddCeilQ16 cap stepQ16 dp)
+        hNext (fun p hp => hAll p (List.mem_cons_of_mem _ hp)) w
+      have hPow : (unitDen * stepDen) * stepDen ^ rest.length = unitDen * stepDen ^ (rest.length + 1) := by
+        rw [Nat.pow_succ]; ac_rfl
+      rw [← hPow]
+      exact hRec
+
+private theorem osd_mass_sum_step (cap : Nat) (hCap : 1 ≤ cap) (stepDen a : Nat) (mass : Nat → Nat) :
+    ((List.range (cap + 1)).foldl (fun acc w => acc + osdMassDpStep cap stepDen a mass w) 0) =
+      ((List.range (cap + 1)).foldl (fun acc w => acc + mass w) 0) * (stepDen + a) := by
+  have hSplit : ∀ n : Nat, n ≤ cap →
+      (List.range n).foldl (fun acc w => acc + osdMassDpStep cap stepDen a mass w) 0 =
+        (if n == 0 then 0
+         else
+           ((List.range n).foldl (fun acc w => acc + mass w) 0) * stepDen +
+           ((List.range (n - 1)).foldl (fun acc w => acc + mass w) 0) * a) := by
+    intro n
+    induction n with
+    | zero => intro _; rfl
+    | succ m ih =>
+        intro hmLe
+        have hRm1 : List.range (m + 1) = List.range m ++ [m] := List.range_succ
+        rw [hRm1, List.foldl_append, List.foldl_cons, List.foldl_nil]
+        cases m with
+        | zero =>
+            simp only [List.range_zero, List.foldl_nil, Nat.zero_add, osdMassDpStep]
+            simp
+        | succ m' =>
+            have hmLt : m' + 1 < cap := hmLe
+            have hPrev := ih (Nat.le_of_lt hmLt)
+            have hNe0 : ((m' + 1 == 0) = false) := rfl
+            rw [hNe0] at hPrev
+            simp only [Bool.false_eq_true, ↓reduceIte] at hPrev
+            rw [hPrev]
+            have hStepVal : osdMassDpStep cap stepDen a mass (m' + 1) =
+                mass (m' + 1) * stepDen + mass m' * a := by
+              unfold osdMassDpStep
+              simp [hmLt]
+            rw [hStepVal]
+            have hNe02 : ((m' + 1 + 1 == 0) = false) := rfl
+            rw [hNe02]
+            simp only [Bool.false_eq_true, ↓reduceIte, Nat.add_sub_cancel,
+              List.foldl_append, List.foldl_cons, List.foldl_nil]
+            have hRm0 : List.range (m' + 1) = List.range m' ++ [m'] := List.range_succ
+            rw [hRm0, List.foldl_append, List.foldl_cons, List.foldl_nil]
+            simp only [Nat.add_mul]
+            omega
+  have hRC1 : List.range (cap + 1) = List.range cap ++ [cap] := List.range_succ
+  rw [hRC1, List.foldl_append, List.foldl_cons, List.foldl_nil]
+  rw [hSplit cap (Nat.le_refl cap)]
+  have hCapNe0 : (cap == 0) = false := by cases cap with | zero => nomatch hCap | succ _ => rfl
+  rw [hCapNe0]
+  simp only [Bool.false_eq_true, ↓reduceIte]
+  have hCapVal : osdMassDpStep cap stepDen a mass cap =
+      (mass cap * stepDen + mass cap * a) + mass (cap - 1) * a := by
+    unfold osdMassDpStep
+    simp [hCapNe0]
+  rw [hCapVal]
+  have hSubSucc : (cap - 1) + 1 = cap := by omega
+  have hRangeCap : List.range cap = List.range (cap - 1) ++ [cap - 1] := by
+    have hR : List.range ((cap - 1) + 1) = List.range (cap - 1) ++ [cap - 1] := List.range_succ
+    simpa only [hSubSucc] using hR
+  have hFoldSplit : (List.range cap).foldl (fun acc w => acc + mass w) 0 =
+      (List.range (cap - 1)).foldl (fun acc w => acc + mass w) 0 + mass (cap - 1) := by
+    have hTmp := congrArg (fun xs => xs.foldl (fun acc w => acc + mass w) 0) hRangeCap
+    simpa only [List.foldl_append, List.foldl_cons, List.foldl_nil] using hTmp
+  simp only [List.foldl_append, List.foldl_cons, List.foldl_nil]
+  rw [hFoldSplit]
+  simp only [Nat.add_mul, Nat.mul_add]
+  omega
+
+private theorem osd_logaddHi_isSome_left (x : Int) (b : Option Int) :
+    (logaddHiWith kLogAddCeilQ16 (some x) b).isSome = true := by
+  cases b <;> rfl
+
+private theorem osd_logaddHi_isSome_right (a : Option Int) (y : Int) :
+    (logaddHiWith kLogAddCeilQ16 a (some y)).isSome = true := by
+  cases a <;> rfl
+
+/-! ### Theorem 65 (`osd_byte_dp_tail_conservative`) -/
+
+theorem osd_byte_dp_tail_conservative :
+    (∃ (s : Q16RatScale) (q2 : Int),
+      ValidQ16RatLogAddScale s ∧
+      s.num 0 = s.den 0 ∧
+      2 ^ 64 < (List.range 3).foldl
+        (fun acc w => acc + osdMassDpRun 2 1 (List.replicate 65 1) osdMassDpInit w) 0 ∧
+      osdLogDpRunHiWith kLogAddCeilQ16 2 (List.replicate 65 0) osdLogDpInit 2 = some q2 ∧
+      q16RatMassEnclosed s 1
+        (osdMassDpRun 2 1 (List.replicate 65 1) osdMassDpInit 2)
+        none (some q2)) ∧
+    (∀ {k nBytes : Nat}
+       (G' : BinMat k (8 * nBytes))
+       (llrs : Fin (8 * nBytes) → Int)
+       (piv : Fin k → Fin (8 * nBytes))
+       (cStar : Fin (8 * nBytes) → Bool),
+      (∀ m1 m2 : Fin k, piv m1 = piv m2 → m1 = m2) →
+      (∀ i m : Fin k, G' i (piv m) = (i == m)) →
+      (∀ (b : Fin nBytes) (r : Fin 8),
+        osdColByteIdx (osdByteBitIdx b r) = b ∧
+        osdColBitInByte (osdByteBitIdx b r) = r) ∧
+      (∀ col : Fin (8 * nBytes),
+        osdByteBitIdx (osdColByteIdx col) (osdColBitInByte col) = col) ∧
+      (∀ b : Fin nBytes,
+        osdByteMinNonPiv llrs piv b = none ↔
+          ∀ r : Fin 8, osdIsPivotCol piv (osdByteBitIdx b r) = true) ∧
+      osdDirtyByteCount llrs cStar ≤ osdDirtyBitCount llrs cStar ∧
+      (osdCleanByteMinima llrs piv cStar).length ≤
+        (osdCleanNonPivBitMinima llrs piv cStar).length ∧
+      (∀ req : Nat,
+        req ≤ (osdCleanByteMinima llrs piv cStar).length →
+        osdPrefixSumNat (osdCleanNonPivBitMinima llrs piv cStar) req ≤
+          osdPrefixSumNat (osdCleanByteMinima llrs piv cStar) req) ∧
+      (∀ (u : Fin k → Bool) (dByte : Nat),
+        let c := binVecMatMul u G'
+        let w := osdPivotDiffCount llrs piv u
+        let hByte := osdDirtyByteCount llrs cStar
+        let req := (dByte - hByte) - w
+        let avail := osdCleanByteMinima llrs piv cStar
+        dByte ≤ osdByteHammingDist c cStar →
+        req ≤ avail.length ∧
+        Int.ofNat (osdPrefixSumNat avail req) ≤ osdNonPivotDisagree llrs piv c ∧
+        osdPivotDisagree llrs piv c + Int.ofNat (osdPrefixSumNat avail req) ≤
+          llrDisagreeVec llrs c)) ∧
+    (∀ (s : Q16RatScale),
+      ValidQ16RatLogAddScale s →
+      s.den 0 ≤ s.num 0 →
+      ∀ (q cap stepDen : Nat),
+        q + 1 ≤ cap →
+        0 < stepDen →
+        ∀ (pivots : List (Nat × Int)),
+          (∀ p ∈ pivots, q16RatStepEncloses s stepDen p.1 p.2) →
+          let dpMass := osdMassDpRun cap stepDen (pivots.map Prod.fst) osdMassDpInit
+          let dpLog := osdLogDpRunHiWith kLogAddCeilQ16 cap (pivots.map Prod.snd) osdLogDpInit
+          let dpDen := stepDen ^ pivots.length
+          (∀ w : Nat, q16RatMassEnclosed s dpDen (dpMass w) none (dpLog w)) ∧
+          (∀ (dRem nAvail extraDen : Nat)
+             (extraNum : Nat → Nat) (extraStepQ16 : Nat → Int)
+             (shellMass : Nat → Nat),
+            (∀ r : Nat, q16RatStepEncloses s extraDen (extraNum r) (extraStepQ16 r)) →
+            (∀ w : Nat, q + 1 ≤ w → w < cap → nAvail < dRem - w → shellMass w = 0) →
+            (∀ w : Nat, q + 1 ≤ w → w ≤ cap → shellMass w ≤ dpMass w * extraNum (dRem - w)) →
+            let omittedMass :=
+              (osdByteTailShellIndices q cap).foldl (fun acc w => acc + shellMass w) 0
+            let tailHi := osdByteTailFoldHiWith kLogAddCeilQ16 q cap dRem nAvail extraStepQ16 dpLog
+            q16RatMassEnclosed s (dpDen * extraDen) omittedMass none tailHi) ∧
+          (∀ (unitDen omittedMass : Nat) (candHi : Option Int) (stockHi : Int),
+            q16RatMassEnclosed s unitDen omittedMass none candHi →
+            q16RatMassEnclosed s unitDen omittedMass none (some stockHi) →
+            q16RatMassEnclosed s unitDen omittedMass none
+              (osdClampToStockHi candHi (some stockHi)) ∧
+            q16RatMassEnclosed s unitDen omittedMass none
+              (some (osdClampToStockFallbackHi candHi stockHi)) ∧
+            osdClampToStockFallbackHi candHi stockHi ≤ stockHi ∧
+            q16RatLe s (osdClampToStockFallbackHi candHi stockHi) stockHi)) := by
+  refine ⟨?_, ?_, ?_⟩
+  · -- Part 1: Constructive 65-pivot zero-LLR erasure non-vacuity witness on `canonicalQ16RatScale`
+    have hScale : ValidQ16RatLogAddScale canonicalQ16RatScale := validQ16RatLogAddScale_canonical
+    have hZeroEq : canonicalQ16RatScale.num 0 = canonicalQ16RatScale.den 0 := by
+      unfold canonicalQ16RatScale canonicalQ16RatNum canonicalQ16RatDen
+      dsimp only
+      have h0 : (0 : Int) / 65536 = 0 := rfl
+      have hr0 : ((0 : Int) % 65536).toNat = 0 := rfl
+      rw [h0, hr0]
+      simp only [Int.le_refl, ↓reduceIte, Int.toNat_zero, Nat.pow_zero, Nat.mul_one]
+      have hAux : ∀ n b, q16DyadicMantissaAux n b 0 = (1 <<< 60) ^ n := by
+        intro n
+        induction n with
+        | zero => intro _; rfl
+        | succ m ih =>
+            intro b
+            unfold q16DyadicMantissaAux q16DyadicFactor
+            have hMod : (0 % 2 == 1) = false := rfl
+            have hDiv : 0 / 2 = 0 := rfl
+            rw [hMod, hDiv]
+            simp only [Bool.false_eq_true, ↓reduceIte, ih (b + 1), Nat.pow_succ]
+            ac_rfl
+      unfold q16DyadicMantissa kQ16BaseDen
+      exact hAux 16 0
+    have hStep0 : q16RatStepEncloses canonicalQ16RatScale 1 1 0 := by
+      refine ⟨Nat.zero_lt_one, ?_⟩
+      intro q
+      simp only [Int.add_zero, Nat.mul_one]
+      exact Nat.le_refl _
+    have hSumPow : ∀ (m : Nat) (mass : Nat → Nat),
+        (List.range 3).foldl
+          (fun acc w => acc + osdMassDpRun 2 1 (List.replicate m 1) mass w) 0 =
+        ((List.range 3).foldl (fun acc w => acc + mass w) 0) * 2 ^ m := by
+      intro m
+      induction m with
+      | zero => intro mass; simp [osdMassDpRun]
+      | succ m' ih =>
+          intro mass
+          simp only [List.replicate_succ, osdMassDpRun]
+          rw [ih (osdMassDpStep 2 1 1 mass), osd_mass_sum_step 2 (by decide) 1 1 mass]
+          have h11 : 1 + 1 = 2 := rfl
+          rw [h11, Nat.pow_succ]
+          ac_rfl
+    have hInitSum : (List.range 3).foldl (fun acc w => acc + osdMassDpInit w) 0 = 1 := by decide
+    have hGt64 :
+        2 ^ 64 < (List.range 3).foldl
+          (fun acc w => acc + osdMassDpRun 2 1 (List.replicate 65 1) osdMassDpInit w) 0 := by
+      rw [hSumPow 65 osdMassDpInit, hInitSum, Nat.one_mul]
+      decide
+    have hSomeRun : ∀ (m : Nat) (dp : Nat → Option Int),
+        (dp 2).isSome = true →
+        (osdLogDpRunHiWith kLogAddCeilQ16 2 (List.replicate m 0) dp 2).isSome = true := by
+      intro m
+      induction m with
+      | zero => intro dp h; exact h
+      | succ m' ih =>
+          intro dp h
+          simp only [List.replicate_succ, osdLogDpRunHiWith]
+          apply ih
+          unfold osdLogDpStepHiWith
+          simp only [show (2 == 0) = false from rfl, Bool.false_eq_true, ↓reduceIte,
+            show ¬(2 < 2) by omega, show (2 == 2) = true from rfl]
+          cases h2 : dp 2 with
+          | none => rw [h2] at h; cases h
+          | some v2 =>
+              have hInner : (logaddHiWith kLogAddCeilQ16 (some v2) (Option.map (· + 0) (some v2))).isSome = true :=
+                osd_logaddHi_isSome_left v2 _
+              cases hInEq : logaddHiWith kLogAddCeilQ16 (some v2) (Option.map (· + 0) (some v2)) with
+              | none => rw [hInEq] at hInner; cases hInner
+              | some vIn => exact osd_logaddHi_isSome_left vIn _
+    have hStep2Some : (osdLogDpRunHiWith kLogAddCeilQ16 2 (List.replicate 2 0) osdLogDpInit 2).isSome = true := by decide
+    have h65Split : List.replicate 65 (0 : Int) = List.replicate 2 0 ++ List.replicate 63 0 := rfl
+    have hRunAppend : ∀ (xs ys : List Int) (dp : Nat → Option Int),
+        osdLogDpRunHiWith kLogAddCeilQ16 2 (xs ++ ys) dp = osdLogDpRunHiWith kLogAddCeilQ16 2 ys (osdLogDpRunHiWith kLogAddCeilQ16 2 xs dp) := by
+      intro xs
+      induction xs with
+      | nil => intro _ _; rfl
+      | cons x xr ih => intro ys dp; exact ih ys (osdLogDpStepHiWith kLogAddCeilQ16 2 x dp)
+    have h65Some : (osdLogDpRunHiWith kLogAddCeilQ16 2 (List.replicate 65 0) osdLogDpInit 2).isSome = true := by
+      rw [h65Split, hRunAppend]
+      exact hSomeRun 63 _ hStep2Some
+    cases hQ2 : osdLogDpRunHiWith kLogAddCeilQ16 2 (List.replicate 65 0) osdLogDpInit 2 with
+    | none => rw [hQ2] at h65Some; cases h65Some
+    | some q2 =>
+        let piv65 : List (Nat × Int) := List.replicate 65 (1, 0)
+        have hMapFst : piv65.map Prod.fst = List.replicate 65 1 := by decide
+        have hMapSnd : piv65.map Prod.snd = List.replicate 65 0 := by decide
+        have hInitEnc : ∀ w : Nat, q16RatMassEnclosed canonicalQ16RatScale 1 (osdMassDpInit w) none (osdLogDpInit w) := by
+          intro w
+          unfold osdMassDpInit osdLogDpInit
+          by_cases hw : w == 0
+          · simp only [hw, ↓reduceIte]
+            exact ⟨Nat.zero_lt_one, trivial, by dsimp only; rw [hZeroEq]; omega⟩
+          · simp only [hw, Bool.false_eq_true, ↓reduceIte]
+            exact ⟨Nat.zero_lt_one, trivial, rfl⟩
+        have hAll65 : ∀ p ∈ piv65, q16RatStepEncloses canonicalQ16RatScale 1 p.1 p.2 := by
+          intro p hp
+          have hEqP : p = (1, 0) := List.eq_of_mem_replicate hp
+          rw [hEqP]
+          exact hStep0
+        have hEnc65 := osd_dp_run_encloses canonicalQ16RatScale hScale 2 1 (by decide) Nat.zero_lt_one
+          piv65 1 osdMassDpInit osdLogDpInit hInitEnc hAll65 2
+        rw [hMapFst, hMapSnd, hQ2] at hEnc65
+        have hDen1 : 1 * 1 ^ piv65.length = 1 := by simp
+        rw [hDen1] at hEnc65
+        exact ⟨canonicalQ16RatScale, q2, hScale, hZeroEq, hGt64, rfl, hEnc65⟩
+  · -- Part 2: RS Physical Wire-Byte Grouping, Pure-Pivot +∞, Dominance, & Cheap Byte Bound
+    intro k nBytes G' llrs piv cStar _hPivInj hSys
+    have hByteDomBit :
+        (osdCleanByteMinima llrs piv cStar).length ≤
+          (osdCleanNonPivBitMinima llrs piv cStar).length ∧
+        (∀ req : Nat,
+          req ≤ (osdCleanByteMinima llrs piv cStar).length →
+          osdPrefixSumNat (osdCleanNonPivBitMinima llrs piv cStar) req ≤
+            osdPrefixSumNat (osdCleanByteMinima llrs piv cStar) req) := by
+      let fByte (b : Fin nBytes) : Option Nat :=
+        if osdByteDirty llrs cStar b then none else osdByteMinNonPiv llrs piv b
+      let fBit (col : Fin (8 * nBytes)) : Option Nat :=
+        if (cStar col != llrHardBit (llrs col)) || osdIsPivotCol piv col then none
+        else some (llrs col).natAbs
+      let cleanBytes := (List.finRange nBytes).filter (fun b => (fByte b).isSome)
+      let cleanCols := (List.finRange (8 * nBytes)).filter (fun col => (fBit col).isSome)
+      let keyByte (b : Fin nBytes) : Nat := (fByte b).getD 0
+      let keyCol (col : Fin (8 * nBytes)) : Nat := (fBit col).getD 0
+      let witnessCol (b : Fin nBytes) : Fin (8 * nBytes) :=
+        match (List.finRange 8).find? (fun r =>
+          !osdIsPivotCol piv (osdByteBitIdx b r) &&
+          ((llrs (osdByteBitIdx b r)).natAbs == keyByte b)) with
+        | some r => osdByteBitIdx b r
+        | none => osdByteBitIdx b ⟨0, by decide⟩
+      have hWit : ∀ b ∈ cleanBytes,
+          witnessCol b ∈ cleanCols ∧
+          osdColByteIdx (witnessCol b) = b ∧
+          keyCol (witnessCol b) ≤ keyByte b := by
+        intro b hb
+        have hIsSome : (fByte b).isSome = true := (List.mem_filter.mp hb).2
+        dsimp only [fByte] at hIsSome
+        cases hDirty : osdByteDirty llrs cStar b with
+        | true => rw [hDirty] at hIsSome; cases hIsSome
+        | false =>
+            rw [hDirty] at hIsSome
+            simp only [Bool.false_eq_true, ↓reduceIte] at hIsSome
+            cases hMin : osdByteMinNonPiv llrs piv b with
+            | none => rw [hMin] at hIsSome; cases hIsSome
+            | some m =>
+                have hKeyB : keyByte b = m := by dsimp only [keyByte, fByte]; simp [hDirty, hMin]
+                rcases ((osdByteMinNonPiv_spec llrs piv b).2 m hMin).1 with ⟨r0, hr0Piv, hr0Mag⟩
+                have hAny : (List.finRange 8).any (fun r =>
+                    !osdIsPivotCol piv (osdByteBitIdx b r) &&
+                    ((llrs (osdByteBitIdx b r)).natAbs == keyByte b)) = true := by
+                  apply List.any_eq_true.mpr
+                  refine ⟨r0, List.mem_finRange r0, ?_⟩
+                  simp [hr0Piv, hKeyB, hr0Mag]
+                rcases osd_list_find_some _ hAny with ⟨rW, hrWFind, _, hrWProp⟩
+                have hWitEq : witnessCol b = osdByteBitIdx b rW := by
+                  dsimp only [witnessCol]; rw [hrWFind]
+                rcases Bool.and_eq_true_iff.mp hrWProp with ⟨hNotPivW, hMagEqB⟩
+                have hPivFalse : osdIsPivotCol piv (osdByteBitIdx b rW) = false := by
+                  cases hP : osdIsPivotCol piv (osdByteBitIdx b rW) with
+                  | false => rfl
+                  | true => rw [hP] at hNotPivW; cases hNotPivW
+                have hMagEq : (llrs (osdByteBitIdx b rW)).natAbs = keyByte b := beq_iff_eq.mp hMagEqB
+                have hCleanBit : (cStar (osdByteBitIdx b rW) != llrHardBit (llrs (osdByteBitIdx b rW))) = false := by
+                  unfold osdByteDirty osdByteDiffers at hDirty
+                  cases hBitD : (cStar (osdByteBitIdx b rW) != llrHardBit (llrs (osdByteBitIdx b rW))) with
+                  | false => rfl
+                  | true =>
+                      have hAnyD : (List.finRange 8).any
+                          (fun r => cStar (osdByteBitIdx b r) != llrHardBit (llrs (osdByteBitIdx b r))) = true :=
+                        List.any_eq_true.mpr ⟨rW, List.mem_finRange rW, hBitD⟩
+                      rw [hDirty] at hAnyD; cases hAnyD
+                have hInCols : osdByteBitIdx b rW ∈ cleanCols := by
+                  apply List.mem_filter.mpr
+                  refine ⟨List.mem_finRange _, ?_⟩
+                  dsimp only [fBit]
+                  simp [hCleanBit, hPivFalse]
+                have hKeyC : keyCol (osdByteBitIdx b rW) = (llrs (osdByteBitIdx b rW)).natAbs := by
+                  dsimp only [keyCol, fBit]
+                  simp [hCleanBit, hPivFalse]
+                rw [hWitEq]
+                exact ⟨hInCols, (osdColByteIdx_byteBit b rW).1, by rw [hKeyC, hMagEq]; exact Nat.le_refl _⟩
+      have hDom := osd_sorted_dominates_of_inj cleanBytes cleanCols keyByte keyCol witnessCol
+        (List.Pairwise.sublist List.filter_sublist (osd_finRange_nodup nBytes))
+        (List.Pairwise.sublist List.filter_sublist (osd_finRange_nodup (8 * nBytes)))
+        (fun b hb => (hWit b hb).1)
+        (fun b1 h1 b2 h2 hEq => by
+          have := congrArg osdColByteIdx hEq
+          rw [(hWit b1 h1).2.1, (hWit b2 h2).2.1] at this
+          exact this)
+        (fun b hb => (hWit b hb).2.2)
+      have hEqByte : osdCleanByteMinima llrs piv cStar = osdSortNat (cleanBytes.map keyByte) := by
+        unfold osdCleanByteMinima
+        rw [osd_filterMap_eq_filter_map fByte 0]
+      have hEqBit : osdCleanNonPivBitMinima llrs piv cStar = osdSortNat (cleanCols.map keyCol) := by
+        unfold osdCleanNonPivBitMinima
+        rw [osd_filterMap_eq_filter_map fBit 0]
+      rw [hEqByte, hEqBit]
+      exact hDom
+    refine ⟨osdColByteIdx_byteBit, osdByteBitIdx_colSplit,
+      fun b => (osdByteMinNonPiv_spec llrs piv b).1, ?_, hByteDomBit.1, hByteDomBit.2, ?_⟩
+    · -- `osdDirtyByteCount llrs cStar ≤ osdDirtyBitCount llrs cStar`
+      unfold osdDirtyByteCount osdDirtyBitCount
+      let dirtyBytes := (List.finRange nBytes).filter (fun b => osdByteDirty llrs cStar b)
+      let dirtyBits := (List.finRange (8 * nBytes)).filter (fun col => cStar col != llrHardBit (llrs col))
+      let pickDirtyCol (b : Fin nBytes) : Fin (8 * nBytes) :=
+        match (List.finRange 8).find? (fun r => cStar (osdByteBitIdx b r) != llrHardBit (llrs (osdByteBitIdx b r))) with
+        | some r => osdByteBitIdx b r
+        | none => osdByteBitIdx b ⟨0, by decide⟩
+      have hPickSpec : ∀ b ∈ dirtyBytes,
+          pickDirtyCol b ∈ dirtyBits ∧ osdColByteIdx (pickDirtyCol b) = b := by
+        intro b hb
+        have hDirty : osdByteDirty llrs cStar b = true := (List.mem_filter.mp hb).2
+        unfold osdByteDirty osdByteDiffers at hDirty
+        rcases osd_list_find_some _ hDirty with ⟨r, hrFind, _, hrDiff⟩
+        have hPickEq : pickDirtyCol b = osdByteBitIdx b r := by
+          dsimp only [pickDirtyCol]; rw [hrFind]
+        rw [hPickEq]
+        exact ⟨List.mem_filter.mpr ⟨List.mem_finRange _, hrDiff⟩, (osdColByteIdx_byteBit b r).1⟩
+      have hDbNd : dirtyBytes.Nodup := List.Pairwise.sublist List.filter_sublist (osd_finRange_nodup nBytes)
+      have hDbitNd : dirtyBits.Nodup := List.Pairwise.sublist List.filter_sublist (osd_finRange_nodup (8 * nBytes))
+      have hMapNd : (dirtyBytes.map pickDirtyCol).Nodup :=
+        osd_nodup_map_of_inj pickDirtyCol hDbNd (fun b1 h1 b2 h2 hEq => by
+          have := congrArg osdColByteIdx hEq
+          rw [(hPickSpec b1 h1).2, (hPickSpec b2 h2).2] at this
+          exact this)
+      have hLenEq : (dirtyBytes.map pickDirtyCol).length = dirtyBytes.length := List.length_map _
+      rw [← hLenEq]
+      exact osd_nodup_length_le_of_subset hMapNd hDbitNd (by
+        intro col hCol
+        rcases List.mem_map.mp hCol with ⟨b, hb, rfl⟩
+        exact (hPickSpec b hb).1)
+    · -- Cheap Byte Bound `U` & Pure-Pivot Impossibility
+      intro u dByte
+      dsimp only
+      intro hDist
+      let c := binVecMatMul u G'
+      let w := osdPivotDiffCount llrs piv u
+      let hByte := osdDirtyByteCount llrs cStar
+      let req := (dByte - hByte) - w
+      let avail := osdCleanByteMinima llrs piv cStar
+      have hcPiv : ∀ m : Fin k, c (piv m) = u m := by
+        intro m
+        dsimp only [c, binVecMatMul]
+        have hCol : (fun i : Fin k => G' i (piv m)) = (fun i : Fin k => i == m) :=
+          funext (fun i => hSys i m)
+        rw [hCol]
+        unfold binDot
+        have hFoldDelta : ∀ (xs : List (Fin k)) (init : Bool),
+            xs.Nodup →
+            xs.foldl (fun acc i => xor acc (u i && (i == m))) init =
+              if m ∈ xs then xor init (u m) else init := by
+          intro xs
+          induction xs with
+          | nil => intro init _; simp
+          | cons x xr ih =>
+              intro init hNd
+              rw [List.nodup_cons] at hNd
+              simp only [List.foldl_cons, List.mem_cons]
+              by_cases hxm : x = m
+              · subst hxm
+                simp only [beq_self_eq_true, Bool.and_true, true_or, ↓reduceIte]
+                rw [ih (xor init (u x)) hNd.2]
+                simp [hNd.1]
+              · have hBeqF : (x == m) = false := beq_eq_false_iff_ne.mpr hxm
+                have hNeSymm : m ≠ x := fun h => hxm h.symm
+                simp only [hBeqF, Bool.and_false, Bool.bne_false, hNeSymm, false_or]
+                exact ih init hNd.2
+        rw [hFoldDelta (List.finRange k) false (osd_finRange_nodup k)]
+        simp [List.mem_finRange m]
+      let diffBytes := (List.finRange nBytes).filter (fun b => osdByteDiffers c cStar b)
+      have hDiffLen : dByte ≤ diffBytes.length := hDist
+      let dirtyInDiff := diffBytes.filter (fun b => osdByteDirty llrs cStar b)
+      let cleanDiff := diffBytes.filter (fun b => !osdByteDirty llrs cStar b)
+      have hPart1 : dirtyInDiff.length + cleanDiff.length = diffBytes.length :=
+        osd_filter_partition_length (fun b => osdByteDirty llrs cStar b) diffBytes
+      have hDirtySub : dirtyInDiff.length ≤ hByte := by
+        apply osd_nodup_length_le_of_subset
+          (List.Pairwise.sublist List.filter_sublist
+            (List.Pairwise.sublist List.filter_sublist (osd_finRange_nodup nBytes)))
+          (List.Pairwise.sublist List.filter_sublist (osd_finRange_nodup nBytes))
+        intro b hb
+        exact List.mem_filter.mpr ⟨List.mem_finRange b, (List.mem_filter.mp hb).2⟩
+      let hasFlippedPiv (b : Fin nBytes) : Bool :=
+        (List.finRange k).any (fun m =>
+          (osdColByteIdx (piv m) == b) && (u m != llrHardBit (llrs (piv m))))
+      let pivDiffBytes := cleanDiff.filter hasFlippedPiv
+      let npFlipBytes := cleanDiff.filter (fun b => !hasFlippedPiv b)
+      have hPart2 : pivDiffBytes.length + npFlipBytes.length = cleanDiff.length :=
+        osd_filter_partition_length hasFlippedPiv cleanDiff
+      have hPivBytesLeW : pivDiffBytes.length ≤ w := by
+        let flippedPivs := (List.finRange k).filter (fun m => u m != llrHardBit (llrs (piv m)))
+        let pickPiv (b : Fin nBytes) : Option (Fin k) :=
+          (List.finRange k).find? (fun m =>
+            (osdColByteIdx (piv m) == b) && (u m != llrHardBit (llrs (piv m))))
+        have hPdbNd : pivDiffBytes.Nodup :=
+          List.Pairwise.sublist List.filter_sublist
+            (List.Pairwise.sublist List.filter_sublist
+              (List.Pairwise.sublist List.filter_sublist (osd_finRange_nodup nBytes)))
+        cases hPdb : pivDiffBytes with
+        | nil => exact Nat.zero_le _
+        | cons bHead bTail =>
+            have hHeadHas : hasFlippedPiv bHead = true := by
+              have hIn : bHead ∈ pivDiffBytes := by rw [hPdb]; exact List.mem_cons_self
+              exact (List.mem_filter.mp hIn).2
+            rcases osd_list_find_some _ hHeadHas with ⟨mDflt, _, _, _⟩
+            let mapPiv (b : Fin nBytes) : Fin k := (pickPiv b).getD mDflt
+            have hMapSpec : ∀ b ∈ pivDiffBytes,
+                mapPiv b ∈ flippedPivs ∧ osdColByteIdx (piv (mapPiv b)) = b := by
+              intro b hb
+              have hHas : hasFlippedPiv b = true := (List.mem_filter.mp hb).2
+              rcases osd_list_find_some _ hHas with ⟨mW, hmFind, _, hmProp⟩
+              have hEqM : mapPiv b = mW := by dsimp only [mapPiv, pickPiv]; rw [hmFind]; rfl
+              rcases Bool.and_eq_true_iff.mp hmProp with ⟨hByteEq, hFlipEq⟩
+              rw [hEqM]
+              exact ⟨List.mem_filter.mpr ⟨List.mem_finRange _, hFlipEq⟩, beq_iff_eq.mp hByteEq⟩
+            have hPdbNd' : (bHead :: bTail).Nodup := hPdb ▸ hPdbNd
+            have hFpNd : flippedPivs.Nodup :=
+              List.Pairwise.sublist List.filter_sublist (osd_finRange_nodup k)
+            have hMapNd : ((bHead :: bTail).map mapPiv).Nodup :=
+              osd_nodup_map_of_inj mapPiv hPdbNd' (fun b1 h1 b2 h2 hEq => by
+                have h1' : b1 ∈ pivDiffBytes := by rw [hPdb]; exact h1
+                have h2' : b2 ∈ pivDiffBytes := by rw [hPdb]; exact h2
+                have := congrArg (fun m => osdColByteIdx (piv m)) hEq
+                rw [(hMapSpec b1 h1').2, (hMapSpec b2 h2').2] at this
+                exact this)
+            have hLenMap : ((bHead :: bTail).map mapPiv).length = (bHead :: bTail).length :=
+              List.length_map _
+            rw [← hLenMap]
+            exact osd_nodup_length_le_of_subset hMapNd hFpNd (by
+              intro m hm
+              rcases List.mem_map.mp hm with ⟨b, hb, rfl⟩
+              exact (hMapSpec b (by rw [hPdb]; exact hb)).1)
+      have hReqLeNp : req ≤ npFlipBytes.length := by omega
+      let fByte (b : Fin nBytes) : Option Nat :=
+        if osdByteDirty llrs cStar b then none else osdByteMinNonPiv llrs piv b
+      let cleanAvailBytes := (List.finRange nBytes).filter (fun b => (fByte b).isSome)
+      let keyByte (b : Fin nBytes) : Nat := (fByte b).getD 0
+      let pickNpR (b : Fin nBytes) : Fin 8 :=
+        match (List.finRange 8).find? (fun r =>
+          (c (osdByteBitIdx b r) != llrHardBit (llrs (osdByteBitIdx b r))) &&
+          !osdIsPivotCol piv (osdByteBitIdx b r)) with
+        | some r => r
+        | none => ⟨0, by decide⟩
+      have hNpSpec : ∀ b ∈ npFlipBytes,
+          b ∈ cleanAvailBytes ∧
+          let col := osdByteBitIdx b (pickNpR b)
+          osdIsPivotCol piv col = false ∧
+          (c col != llrHardBit (llrs col)) = true ∧
+          keyByte b ≤ (llrs col).natAbs := by
+        intro b hb
+        rcases List.mem_filter.mp hb with ⟨hbCleanDiff, hbNoPivB⟩
+        rcases List.mem_filter.mp hbCleanDiff with ⟨hbDiff, hbCleanB⟩
+        have hDiff : osdByteDiffers c cStar b = true := (List.mem_filter.mp hbDiff).2
+        have hDirtyF : osdByteDirty llrs cStar b = false := by
+          cases hD : osdByteDirty llrs cStar b with
+          | false => rfl
+          | true => rw [hD] at hbCleanB; cases hbCleanB
+        have hNoPiv : hasFlippedPiv b = false := by
+          cases hF : hasFlippedPiv b with
+          | false => rfl
+          | true => rw [hF] at hbNoPivB; cases hbNoPivB
+        unfold osdByteDiffers at hDiff
+        rcases osd_list_find_some _ hDiff with ⟨r0, _, _, hr0Diff⟩
+        have hStarHard : cStar (osdByteBitIdx b r0) = llrHardBit (llrs (osdByteBitIdx b r0)) := by
+          unfold osdByteDirty osdByteDiffers at hDirtyF
+          cases hCmp : (cStar (osdByteBitIdx b r0) != llrHardBit (llrs (osdByteBitIdx b r0))) with
+          | false =>
+              cases b1 : cStar (osdByteBitIdx b r0) <;>
+                cases b2 : llrHardBit (llrs (osdByteBitIdx b r0)) <;>
+                rw [b1, b2] at hCmp <;> first | rfl | cases hCmp
+          | true =>
+              have hAnyD : (List.finRange 8).any
+                  (fun r => cStar (osdByteBitIdx b r) != llrHardBit (llrs (osdByteBitIdx b r))) = true :=
+                List.any_eq_true.mpr ⟨r0, List.mem_finRange r0, hCmp⟩
+              rw [hDirtyF] at hAnyD; cases hAnyD
+        rw [hStarHard] at hr0Diff
+        have hr0NotPiv : osdIsPivotCol piv (osdByteBitIdx b r0) = false := by
+          cases hP0 : osdIsPivotCol piv (osdByteBitIdx b r0) with
+          | false => rfl
+          | true =>
+              unfold osdIsPivotCol at hP0
+              rcases List.any_eq_true.mp hP0 with ⟨m0, _, hm0EqB⟩
+              have hm0Eq : piv m0 = osdByteBitIdx b r0 := beq_iff_eq.mp hm0EqB
+              have hByteM0 : osdColByteIdx (piv m0) = b := by
+                rw [hm0Eq]; exact (osdColByteIdx_byteBit b r0).1
+              have hFlipM0 : (u m0 != llrHardBit (llrs (piv m0))) = true := by
+                rw [← hcPiv m0, hm0Eq]; exact hr0Diff
+              have hHasT : hasFlippedPiv b = true :=
+                List.any_eq_true.mpr ⟨m0, List.mem_finRange m0, by simp [hByteM0, hFlipM0]⟩
+              rw [hNoPiv] at hHasT; cases hHasT
+        have hAnyNp : (List.finRange 8).any (fun r =>
+            (c (osdByteBitIdx b r) != llrHardBit (llrs (osdByteBitIdx b r))) &&
+            !osdIsPivotCol piv (osdByteBitIdx b r)) = true :=
+          List.any_eq_true.mpr ⟨r0, List.mem_finRange r0, by simp [hr0Diff, hr0NotPiv]⟩
+        rcases osd_list_find_some _ hAnyNp with ⟨rW, hrWFind, _, hrWProp⟩
+        have hPickEq : pickNpR b = rW := by dsimp only [pickNpR]; rw [hrWFind]
+        rcases Bool.and_eq_true_iff.mp hrWProp with ⟨hrWDiff, hrWNotPivB⟩
+        have hrWNotPiv : osdIsPivotCol piv (osdByteBitIdx b rW) = false := by
+          cases hPW : osdIsPivotCol piv (osdByteBitIdx b rW) with
+          | false => rfl
+          | true => rw [hPW] at hrWNotPivB; cases hrWNotPivB
+        cases hMin : osdByteMinNonPiv llrs piv b with
+        | none =>
+            have hAllPiv := ((osdByteMinNonPiv_spec llrs piv b).1).mp hMin rW
+            rw [hAllPiv] at hrWNotPiv; cases hrWNotPiv
+        | some mVal =>
+            have hInAvail : b ∈ cleanAvailBytes := by
+              apply List.mem_filter.mpr
+              refine ⟨List.mem_finRange b, ?_⟩
+              dsimp only [fByte]; simp [hDirtyF, hMin]
+            have hKeyEq : keyByte b = mVal := by
+              dsimp only [keyByte, fByte]; simp [hDirtyF, hMin]
+            have hMinLe : mVal ≤ (llrs (osdByteBitIdx b rW)).natAbs :=
+              ((osdByteMinNonPiv_spec llrs piv b).2 mVal hMin).2 rW hrWNotPiv
+            refine ⟨hInAvail, ?_⟩
+            dsimp only
+            rw [hPickEq, hKeyEq]
+            exact ⟨hrWNotPiv, hrWDiff, hMinLe⟩
+      have hNpNd : npFlipBytes.Nodup :=
+        List.Pairwise.sublist List.filter_sublist
+          (List.Pairwise.sublist List.filter_sublist
+            (List.Pairwise.sublist List.filter_sublist (osd_finRange_nodup nBytes)))
+      have hAvailNd : cleanAvailBytes.Nodup :=
+        List.Pairwise.sublist List.filter_sublist (osd_finRange_nodup nBytes)
+      have hDomAvail := osd_sorted_dominates_of_inj npFlipBytes cleanAvailBytes keyByte keyByte id
+        hNpNd hAvailNd (fun b hb => (hNpSpec b hb).1) (fun _ _ _ _ h => h) (fun _ _ => Nat.le_refl _)
+      have hAvailEq : avail = osdSortNat (cleanAvailBytes.map keyByte) := by
+        dsimp only [avail]
+        unfold osdCleanByteMinima
+        rw [osd_filterMap_eq_filter_map fByte 0]
+      have hSortNpLen : (osdSortNat (npFlipBytes.map keyByte)).length = npFlipBytes.length := by
+        rw [osdSortNat_length, List.length_map]
+      have hReqLeAvail : req ≤ avail.length := by
+        rw [hAvailEq]
+        exact Nat.le_trans (by rw [hSortNpLen]; exact hReqLeNp) hDomAvail.1
+      have hPrefLeNpSum : osdPrefixSumNat avail req ≤
+          npFlipBytes.foldl (fun acc b => acc + keyByte b) 0 := by
+        have h1 : osdPrefixSumNat avail req ≤ osdPrefixSumNat (osdSortNat (npFlipBytes.map keyByte)) req := by
+          rw [hAvailEq]
+          exact hDomAvail.2 req (by rw [hSortNpLen]; exact hReqLeNp)
+        have h2 : osdPrefixSumNat (osdSortNat (npFlipBytes.map keyByte)) req ≤
+            osdPrefixSumNat (osdSortNat (npFlipBytes.map keyByte)) npFlipBytes.length :=
+          osdPrefixSumNat_mono _ hReqLeNp
+        have h3 : osdPrefixSumNat (osdSortNat (npFlipBytes.map keyByte)) npFlipBytes.length =
+            (npFlipBytes.map keyByte).foldl (· + ·) 0 := by
+          unfold osdPrefixSumNat
+          rw [List.take_of_length_le (Nat.le_of_eq hSortNpLen), osdSortNat_sum]
+        have h4 : (npFlipBytes.map keyByte).foldl (· + ·) 0 =
+            npFlipBytes.foldl (fun acc b => acc + keyByte b) 0 := by
+          have hMapFold : ∀ (xs : List (Fin nBytes)) (init : Nat),
+              (xs.map keyByte).foldl (· + ·) init = xs.foldl (fun acc b => acc + keyByte b) init := by
+            intro xs
+            induction xs with
+            | nil => intro _; rfl
+            | cons x xr ih =>
+                intro init
+                simp only [List.map_cons, List.foldl_cons]
+                exact ih (init + keyByte x)
+          exact hMapFold npFlipBytes 0
+        omega
+      let npCols := (List.finRange (8 * nBytes)).filter (fun col => !osdIsPivotCol piv col)
+      let mapNpCol (b : Fin nBytes) : Fin (8 * nBytes) := osdByteBitIdx b (pickNpR b)
+      have hMapColNd : (npFlipBytes.map mapNpCol).Nodup :=
+        osd_nodup_map_of_inj mapNpCol hNpNd (fun b1 _ b2 _ hEq => by
+          have := congrArg osdColByteIdx hEq
+          rw [(osdColByteIdx_byteBit b1 _).1, (osdColByteIdx_byteBit b2 _).1] at this
+          exact this)
+      have hNpColsNd : npCols.Nodup :=
+        List.Pairwise.sublist List.filter_sublist (osd_finRange_nodup (8 * nBytes))
+      let colDisNat (col : Fin (8 * nBytes)) : Nat :=
+        if c col != llrHardBit (llrs col) then (llrs col).natAbs else 0
+      have hSumByteLeCol : npFlipBytes.foldl (fun acc b => acc + keyByte b) 0 ≤
+          (npFlipBytes.map mapNpCol).foldl (fun acc col => acc + colDisNat col) 0 := by
+        have hGen : ∀ xs : List (Fin nBytes),
+            (∀ b ∈ xs, b ∈ npFlipBytes) →
+            xs.foldl (fun acc b => acc + keyByte b) 0 ≤
+              (xs.map mapNpCol).foldl (fun acc col => acc + colDisNat col) 0 := by
+          intro xs
+          induction xs with
+          | nil => intro _; exact Nat.le_refl 0
+          | cons x xr ih =>
+              intro hSub
+              simp only [List.map_cons, List.foldl_cons, Nat.zero_add]
+              rw [osd_foldl_add_init keyByte xr (keyByte x),
+                  osd_foldl_add_init colDisNat (xr.map mapNpCol) (colDisNat (mapNpCol x))]
+              rcases (hNpSpec x (hSub x List.mem_cons_self)) with ⟨_, _, hxDiff, hxLe⟩
+              have hxEq : colDisNat (mapNpCol x) = (llrs (mapNpCol x)).natAbs := by
+                dsimp only [colDisNat, mapNpCol]; simp [hxDiff]
+              have hxLe' : keyByte x ≤ colDisNat (mapNpCol x) := by
+                rw [hxEq]; exact hxLe
+              have hRec := ih (fun b hb => hSub b (List.mem_cons_of_mem x hb))
+              omega
+        exact hGen npFlipBytes (fun _ h => h)
+      have hSubColsLe : (npFlipBytes.map mapNpCol).foldl (fun acc col => acc + colDisNat col) 0 ≤
+          npCols.foldl (fun acc col => acc + colDisNat col) 0 :=
+        osd_nodup_sum_le_of_subset colDisNat hMapColNd hNpColsNd (by
+          intro col hCol
+          rcases List.mem_map.mp hCol with ⟨b, hb, rfl⟩
+          apply List.mem_filter.mpr
+          refine ⟨List.mem_finRange _, ?_⟩
+          have hFalse := (hNpSpec b hb).2.1
+          dsimp only [mapNpCol]
+          rw [hFalse]
+          rfl)
+      have hNatToIntFold : ∀ (xs : List (Fin (8 * nBytes))),
+          Int.ofNat (xs.foldl (fun acc col => acc + colDisNat col) 0) =
+            xs.foldl (fun acc col => acc + llrBitDisagree (llrs col) (c col)) 0 := by
+        intro xs
+        induction xs with
+        | nil => rfl
+        | cons x xr ih =>
+            simp only [List.foldl_cons, Nat.zero_add, Int.zero_add]
+            rw [osd_foldl_add_init colDisNat xr (colDisNat x),
+                osd_foldl_int_init (fun col => llrBitDisagree (llrs col) (c col)) xr
+                  (llrBitDisagree (llrs x) (c x))]
+            have hAddCast : Int.ofNat (colDisNat x + xr.foldl (fun acc col => acc + colDisNat col) 0) =
+                Int.ofNat (colDisNat x) + Int.ofNat (xr.foldl (fun acc col => acc + colDisNat col) 0) := by
+              simp only [Int.ofNat_eq_natCast, Int.natCast_add]
+            rw [hAddCast, ih]
+            have hBitEq : Int.ofNat (colDisNat x) = llrBitDisagree (llrs x) (c x) := by
+              dsimp only [colDisNat]
+              rw [osd_llrBitDisagree_eq_natAbs]
+              split <;> rfl
+            rw [hBitEq]
+      have hNpDisGe : Int.ofNat (osdPrefixSumNat avail req) ≤ osdNonPivotDisagree llrs piv c := by
+        unfold osdNonPivotDisagree
+        rw [← hNatToIntFold npCols]
+        exact Int.ofNat_le.mpr (Nat.le_trans hPrefLeNpSum (Nat.le_trans hSumByteLeCol hSubColsLe))
+      have hSplitDis : osdPivotDisagree llrs piv c + osdNonPivotDisagree llrs piv c =
+          llrDisagreeVec llrs c := by
+        unfold osdPivotDisagree osdNonPivotDisagree llrDisagreeVec
+        exact osd_filter_partition_sum_int (fun col => osdIsPivotCol piv col)
+          (fun col => llrBitDisagree (llrs col) (c col)) (List.finRange (8 * nBytes))
+      exact ⟨hReqLeAvail, hNpDisGe, by
+        rw [← hSplitDis]
+        exact Int.add_le_add_left hNpDisGe _⟩
+  · -- Part 3: Subtraction-free `Q16RatScale` DP, `osdByteTailFoldHiWith`, and `osdClampToStockHi`
+    intro s hScale hZeroLe q cap stepDen hQCap hStepPos pivots hPivSteps
+    have hCap1 : 1 ≤ cap := by omega
+    have hInitEnc : ∀ w : Nat, q16RatMassEnclosed s 1 (osdMassDpInit w) none (osdLogDpInit w) := by
+      intro w
+      unfold osdMassDpInit osdLogDpInit
+      by_cases hw : w == 0
+      · simp only [hw, ↓reduceIte]
+        exact ⟨Nat.zero_lt_one, trivial, by dsimp only; omega⟩
+      · simp only [hw, Bool.false_eq_true, ↓reduceIte]
+        exact ⟨Nat.zero_lt_one, trivial, rfl⟩
+    have hDpAll : ∀ w : Nat,
+        q16RatMassEnclosed s (stepDen ^ pivots.length)
+          (osdMassDpRun cap stepDen (pivots.map Prod.fst) osdMassDpInit w) none
+          (osdLogDpRunHiWith kLogAddCeilQ16 cap (pivots.map Prod.snd) osdLogDpInit w) := by
+      intro w
+      have hRun := osd_dp_run_encloses s hScale cap stepDen hCap1 hStepPos pivots 1
+        osdMassDpInit osdLogDpInit hInitEnc hPivSteps w
+      simpa only [Nat.one_mul] using hRun
+    refine ⟨hDpAll, ?_, ?_⟩
+    · -- `osdByteTailFoldHiWith` encloses `omittedMass`
+      intro dRem nAvail extraDen extraNum extraStepQ16 shellMass hExtra hSkipZero hShellLe
+      dsimp only
+      let dpMass := osdMassDpRun cap stepDen (pivots.map Prod.fst) osdMassDpInit
+      let dpLog := osdLogDpRunHiWith kLogAddCeilQ16 cap (pivots.map Prod.snd) osdLogDpInit
+      let dpDen := stepDen ^ pivots.length
+      have hDpDenPos : 0 < dpDen := (hDpAll 0).1
+      have hExtraDenPos : 0 < extraDen := (hExtra 0).1
+      let idxs := osdByteTailShellIndices q cap
+      let itemOf (w : Nat) : Nat × Option Int × Option Int :=
+        let req := dRem - w
+        let hiW : Option Int :=
+          if w < cap && decide (nAvail < req) then none
+          else Option.map (· + extraStepQ16 req) (dpLog w)
+        (shellMass w, none, hiW)
+      have hItemsEnc : ∀ item ∈ idxs.map itemOf,
+          q16RatMassEnclosed s (dpDen * extraDen) item.1 item.2.1 item.2.2 := by
+        intro item hMem
+        rcases List.mem_map.mp hMem with ⟨w, hwIn, rfl⟩
+        dsimp only [idxs, osdByteTailShellIndices] at hwIn
+        rcases List.mem_map.mp hwIn with ⟨off, hOffIn, rfl⟩
+        have hOffLt : off < cap + 1 - (q + 1) := List.mem_range.mp hOffIn
+        have hwLo : q + 1 ≤ q + 1 + off := by omega
+        have hwHi : q + 1 + off ≤ cap := by omega
+        dsimp only [itemOf]
+        by_cases hSkip : ((decide (q + 1 + off < cap)) && decide (nAvail < dRem - (q + 1 + off))) = true
+        · rcases Bool.and_eq_true_iff.mp hSkip with ⟨hwLtCap, hGtB⟩
+          have hZero := hSkipZero (q + 1 + off) hwLo (of_decide_eq_true hwLtCap) (of_decide_eq_true hGtB)
+          simp only [hSkip, ↓reduceIte, hZero]
+          exact ⟨Nat.mul_pos hDpDenPos hExtraDenPos, trivial, rfl⟩
+        · simp only [hSkip, Bool.false_eq_true, ↓reduceIte]
+          have hFlip := osd_flip_encloses s dpDen extraDen (extraNum (dRem - (q + 1 + off)))
+            (dpMass (q + 1 + off)) (extraStepQ16 (dRem - (q + 1 + off))) (dpLog (q + 1 + off))
+            (hDpAll (q + 1 + off)) (hExtra (dRem - (q + 1 + off)))
+          rcases hFlip with ⟨hUnit2, _, hHi2⟩
+          refine ⟨hUnit2, trivial, ?_⟩
+          have hLeM : shellMass (q + 1 + off) ≤ dpMass (q + 1 + off) * extraNum (dRem - (q + 1 + off)) :=
+            hShellLe (q + 1 + off) hwLo hwHi
+          cases hOpt : Option.map (· + extraStepQ16 (dRem - (q + 1 + off))) (dpLog (q + 1 + off)) with
+          | none =>
+              rw [hOpt] at hHi2
+              dsimp only at hHi2
+              omega
+          | some qVal =>
+              rw [hOpt] at hHi2
+              dsimp only at hHi2
+              exact Nat.le_trans (Nat.mul_le_mul_right _ hLeM) hHi2
+      have hFold := ((lse_fold_sound).2 s hScale (dpDen * extraDen)
+        (Nat.mul_pos hDpDenPos hExtraDenPos) (idxs.map itemOf) hItemsEnc).1
+      have hWeightEq : (idxs.map itemOf).foldl (fun acc item => acc + item.1) 0 =
+          idxs.foldl (fun acc w => acc + shellMass w) 0 := by
+        have hGen : ∀ (ws : List Nat) (init : Nat),
+            (ws.map itemOf).foldl (fun acc item => acc + item.1) init =
+              ws.foldl (fun acc w => acc + shellMass w) init := by
+          intro ws
+          induction ws with
+          | nil => intro _; rfl
+          | cons x xr ih =>
+              intro init
+              simp only [List.map_cons, List.foldl_cons]
+              exact ih (init + shellMass x)
+        exact hGen idxs 0
+      have hMapHiEq : (idxs.map itemOf).map (fun item => item.2.2) =
+          idxs.map (fun w =>
+            let req := dRem - w
+            if w < cap && decide (nAvail < req) then none
+            else Option.map (· + extraStepQ16 req) (dpLog w)) := by
+        rw [List.map_map]
+        rfl
+      rcases hFold with ⟨hU, _, hHi⟩
+      rw [hWeightEq, hMapHiEq] at hHi
+      exact ⟨hU, trivial, hHi⟩
+    · -- Stock-bound dominance & conservativeness (`min(upper_q16, stock_hi_q16)`)
+      intro unitDen omittedMass candHi stockHi hCand hStock
+      cases candHi with
+      | none =>
+          rcases hCand with ⟨hUnit, _, hZero⟩
+          subst hZero
+          unfold osdClampToStockHi osdClampToStockFallbackHi
+          exact ⟨⟨hUnit, trivial, rfl⟩, hStock, Int.le_refl stockHi, hScale.1 stockHi stockHi (Int.le_refl _)⟩
+      | some u =>
+          unfold osdClampToStockHi osdClampToStockFallbackHi
+          dsimp only
+          have hMinLe : min u stockHi ≤ stockHi := Int.min_le_right u stockHi
+          have hRatLe : q16RatLe s (min u stockHi) stockHi := hScale.1 _ _ hMinLe
+          have hMinEnc : q16RatMassEnclosed s unitDen omittedMass none (some (min u stockHi)) := by
+            by_cases hCmp : u ≤ stockHi
+            · have hEq : min u stockHi = u := Int.min_eq_left hCmp
+              rw [hEq]; exact hCand
+            · have hEq : min u stockHi = stockHi := Int.min_eq_right (by omega)
+              rw [hEq]; exact hStock
+          exact ⟨hMinEnc, hMinEnc, hMinLe, hRatLe⟩
 
 end BobcatBounds

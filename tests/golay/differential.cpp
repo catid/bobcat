@@ -368,6 +368,249 @@ int main() {
         }
     }
 
+    // 5. P25_Nested8K_BitExact: All-28,672 score + bmax_256 + tie-order + 0-ULP TAIL_ANALYTIC parity
+    //    across 0-LLR, single-look Q8 (sum_abs <= 32767), boundary 32767/32768, and stacked HARQ
+    //    (sum_abs > 32767, LLR = +/-32767, -32768 clamp) across all active ISA backends.
+    {
+        std::vector<const bobcat::golay::GolayKernelTable *> p25_kts;
+        for (bobcat_isa_t isa : kAllIsas) {
+            if (isa == BOBCAT_ISA_AUTO || !bobcat::is_isa_supported(isa)) {
+                continue;
+            }
+            const bobcat::golay::GolayKernelTable *kt =
+                bobcat::golay::select_golay_kernels(static_cast<uint32_t>(isa));
+            CHECK(kt != nullptr && kt->p25_nid_propose != nullptr);
+            p25_kts.push_back(kt);
+        }
+#if defined(__aarch64__) || defined(_M_ARM64)
+        p25_kts.push_back(&bobcat::golay::kGolayKernelsNeonV80);
+#if defined(BOBCAT_HAS_GOLAY_KERNEL_NEON_PMULL)
+        if (bobcat::active_arm64_subtier() >= bobcat::Arm64Subtier::kNeonPmull) {
+            p25_kts.push_back(&bobcat::golay::kGolayKernelsNeonPmull);
+        }
+#endif
+#if defined(BOBCAT_HAS_GOLAY_KERNEL_NEON_SHA3)
+        if (bobcat::active_arm64_subtier() >= bobcat::Arm64Subtier::kNeonSha3) {
+            p25_kts.push_back(&bobcat::golay::kGolayKernelsNeonSha3);
+        }
+#endif
+#endif
+
+        alignas(64) int32_t tbin_ref[384]{}, tbin_got[384]{};
+        std::vector<int32_t> sc_ref_v(28672u + 32u), sc_got_v(28672u + 32u);
+        int32_t *sc_ref = reinterpret_cast<int32_t *>((reinterpret_cast<uintptr_t>(sc_ref_v.data()) + 63u) & ~uintptr_t{63u});
+        int32_t *sc_got = reinterpret_cast<int32_t *>((reinterpret_cast<uintptr_t>(sc_got_v.data()) + 63u) & ~uintptr_t{63u});
+        alignas(64) int32_t bmax_ref[256]{}, bmax_got[256]{};
+
+        bobcat_golay_short_params_t p25_params{ BOBCAT_SHORT_P25_NID, BOBCAT_SHORT_ML, 0u, 0u, 1u, 0ULL };
+        size_t ws_req = 0u;
+        CHECK(bobcat_golay_short_workspace_bytes(&p25_params, &ws_req) == BOBCAT_OK);
+        std::vector<uint8_t> ws_a(ws_req + 128u, 0u), ws_b(ws_req + 128u, 0u);
+        uint8_t *wsp_a = reinterpret_cast<uint8_t *>((reinterpret_cast<uintptr_t>(ws_a.data()) + 63u) & ~uintptr_t{63u});
+        uint8_t *wsp_b = reinterpret_cast<uint8_t *>((reinterpret_cast<uintptr_t>(ws_b.data()) + 63u) & ~uintptr_t{63u});
+        alignas(64) int16_t ref32[32];
+        for (uint32_t i = 0u; i < 32u; ++i) {
+            ref32[i] = 2048;
+        }
+
+        bobcat_verify_policy_t pol_an{};
+        CHECK(bobcat_verify_policy_init(&pol_an) == BOBCAT_OK);
+        pol_an.fa_bits = 20u;
+        pol_an.odds_bits = 8u;
+
+        bobcat_verify_policy_t pol_cell{};
+        CHECK(bobcat_verify_policy_init(&pol_cell) == BOBCAT_OK);
+        pol_cell.fa_bits = 20u;
+        pol_cell.odds_bits = 8u;
+        CHECK(bobcat::verify::bind_calibrated_cell_at_floor(
+                  bobcat::verify::make_golay_short_cell_tag(p25_params), &pol_cell) != 0u);
+
+        for (uint32_t tc = 0u; tc < 96u; ++tc) {
+            bobcat::test_util::SplitMix64 rng(bobcat::test_util::b1_trial_seed("w6_p25_nested8k", "p25", 0, "diff", tc));
+            alignas(64) int16_t llr64[64]{};
+            if (tc == 0u) {
+                std::memset(llr64, 0, sizeof(llr64));
+            } else if (tc == 1u) {
+                for (uint32_t i = 0u; i < 63u; ++i) {
+                    llr64[i] = ((i & 1u) != 0u) ? static_cast<int16_t>(-520) : static_cast<int16_t>(520);
+                }
+                llr64[63] = 7;
+            } else if (tc == 2u) {
+                for (uint32_t i = 0u; i < 63u; ++i) {
+                    llr64[i] = ((i & 1u) != 0u) ? static_cast<int16_t>(-520) : static_cast<int16_t>(520);
+                }
+                llr64[63] = -8;
+            } else if (tc == 3u) {
+                for (uint32_t i = 0u; i < 64u; ++i) {
+                    llr64[i] = ((rng.next() & 1ULL) != 0ULL) ? static_cast<int16_t>(32767) : static_cast<int16_t>(-32767);
+                }
+            } else if (tc == 4u) {
+                for (uint32_t i = 0u; i < 64u; ++i) {
+                    llr64[i] = ((i & 3u) == 0u) ? static_cast<int16_t>(-32768) : static_cast<int16_t>(32767);
+                }
+            } else if (tc < 48u) {
+                for (uint32_t i = 0u; i < 64u; ++i) {
+                    llr64[i] = static_cast<int16_t>(static_cast<int32_t>(rng.next() % 1001ULL) - 500);
+                }
+            } else {
+                for (uint32_t i = 0u; i < 64u; ++i) {
+                    llr64[i] = static_cast<int16_t>(static_cast<int32_t>(rng.next() % 65535ULL) - 32767);
+                }
+            }
+
+            alignas(64) int16_t llr_clamped[64];
+            int32_t exp_sum_abs = 0;
+            for (uint32_t i = 0u; i < 64u; ++i) {
+                int32_t v = static_cast<int32_t>(llr64[i]);
+                if (v < -32767) v = -32767;
+                llr_clamped[i] = static_cast<int16_t>(v);
+                exp_sum_abs += (v < 0) ? -v : v;
+            }
+
+            for (uint32_t b = 0u; b < 256u; ++b) {
+                bmax_ref[b] = -0x3fffffff;
+            }
+            for (uint32_t di = 0u; di < 7u; ++di) {
+                const uint64_t dcw = diff_inc::kP25DuidCw64[diff_inc::kP25LegalDuids[di]];
+                for (uint32_t so = 0u; so < 4096u; ++so) {
+                    const uint32_t x = static_cast<uint32_t>(bobcat::golay::kP25Nested.nac_soa8k[so] >> 4u);
+                    const uint64_t w64 =
+                        diff_inc::kP25NacHi6[(x >> 6u) & 63u] ^
+                        diff_inc::kP25NacLo6[x & 63u] ^
+                        dcw;
+                    int32_t corr = 0;
+                    for (uint32_t i = 0u; i < 64u; ++i) {
+                        const int32_t e = static_cast<int32_t>(llr_clamped[i]);
+                        corr += (((w64 >> (63u - i)) & 1ULL) != 0ULL) ? -e : e;
+                    }
+                    sc_ref[di * 4096u + so] = corr;
+                    const uint32_t b = so & 255u;
+                    if (corr > bmax_ref[b]) {
+                        bmax_ref[b] = corr;
+                    }
+                }
+            }
+
+            for (const bobcat::golay::GolayKernelTable *kt : p25_kts) {
+                std::memset(sc_got, 0, 28672u * sizeof(int32_t));
+                std::memset(bmax_got, 0, sizeof(bmax_got));
+                const int32_t got_sum = kt->p25_nid_propose(llr_clamped, tbin_got, sc_got, bmax_got);
+                CHECK(got_sum == exp_sum_abs);
+                CHECK(std::memcmp(sc_ref, sc_got, 28672u * sizeof(int32_t)) == 0);
+                CHECK(std::memcmp(bmax_ref, bmax_got, 256u * sizeof(int32_t)) == 0);
+
+                std::memset(sc_got, 0, 28672u * sizeof(int32_t));
+                const int32_t got_sum_an = kt->p25_nid_propose(llr_clamped, tbin_ref, sc_got, nullptr);
+                CHECK(got_sum_an == exp_sum_abs);
+                CHECK(std::memcmp(sc_ref, sc_got, 28672u * sizeof(int32_t)) == 0);
+            }
+
+            for (const bobcat_verify_policy_t *pol_p : { &pol_an, &pol_cell }) {
+                bobcat_rx_t rx{ pol_p, bobcat_llr_i16(llr64, 64u), bobcat_llr_i16(ref32, 32u) };
+                uint8_t out_sc[2]{ 0xA5u, 0x5Au };
+                bobcat_soft_result_t rep_sc{};
+                const bobcat_status_t st_sc = bobcat_golay_short_decode_soft(
+                    &scalar_ctx, &p25_params, &rx, { wsp_a, ws_req }, { out_sc, 2u }, &rep_sc);
+                bobcat_soft_result_t diag_sc{};
+                if (st_sc != BOBCAT_OK) {
+                    CHECK(bobcat_workspace_soft_diag({ wsp_a, ws_req }, &diag_sc) == BOBCAT_OK);
+                }
+
+                for (const bobcat_context_t &c : active_ctxs) {
+                    uint8_t out_c[2]{ 0xA5u, 0x5Au };
+                    bobcat_soft_result_t rep_c{};
+                    const bobcat_status_t st_c = bobcat_golay_short_decode_soft(
+                        &c, &p25_params, &rx, { wsp_b, ws_req }, { out_c, 2u }, &rep_c);
+                    CHECK(st_c == st_sc);
+                    CHECK(std::memcmp(out_c, out_sc, 2u) == 0);
+                    if (st_c == BOBCAT_OK) {
+                        CHECK(std::memcmp(&rep_c, &rep_sc, sizeof(rep_sc)) == 0);
+                    } else {
+                        bobcat_soft_result_t diag_c{};
+                        CHECK(bobcat_workspace_soft_diag({ wsp_b, ws_req }, &diag_c) == BOBCAT_OK);
+                        CHECK(diag_c.verify.log_post_ratio == diag_sc.verify.log_post_ratio);
+                        CHECK(diag_c.best_metric == diag_sc.best_metric);
+                        CHECK(diag_c.second_metric == diag_sc.second_metric);
+                        CHECK(diag_c.verify.flags == diag_sc.verify.flags);
+                    }
+                }
+            }
+        }
+    }
+
+    // 6. P25_TailCell_Calibration: 10^5 pure-noise H0 gate (0 false accepts) + signal recovery on B8_L1 & B10_L1
+    {
+        bobcat_golay_short_params_t p25_params{ BOBCAT_SHORT_P25_NID, BOBCAT_SHORT_ML, 0u, 0u, 1u, 0ULL };
+        size_t ws_req = 0u;
+        CHECK(bobcat_golay_short_workspace_bytes(&p25_params, &ws_req) == BOBCAT_OK);
+        std::vector<uint8_t> ws_v(ws_req + 128u, 0u);
+        uint8_t *wsp = reinterpret_cast<uint8_t *>((reinterpret_cast<uintptr_t>(ws_v.data()) + 63u) & ~uintptr_t{63u});
+
+        bobcat_verify_policy_t pol_b8{}, pol_b10{};
+        CHECK(bobcat_verify_policy_init(&pol_b8) == BOBCAT_OK);
+        CHECK(bobcat_verify_policy_init(&pol_b10) == BOBCAT_OK);
+        pol_b8.fa_bits = 20u;
+        pol_b8.odds_bits = 8u;
+        pol_b10.fa_bits = 20u;
+        pol_b10.odds_bits = 10u;
+        const auto p25_tag = bobcat::verify::make_golay_short_cell_tag(p25_params);
+        CHECK(bobcat::verify::bind_calibrated_cell_at_floor(p25_tag, &pol_b8) != 0u);
+        CHECK(bobcat::verify::bind_calibrated_cell_at_floor(p25_tag, &pol_b10) != 0u);
+        CHECK(pol_b8.tail_mode == BOBCAT_TAIL_CELL && pol_b10.tail_mode == BOBCAT_TAIL_CELL);
+
+        bobcat_context_t auto_ctx{};
+        CHECK(bobcat_context_init(&auto_ctx, BOBCAT_ISA_AUTO, 0u) == BOBCAT_OK);
+
+        bobcat::test_util::SplitMix64 h0_rng(0x2026122350323548ULL);
+        uint32_t false_accepts = 0u;
+        alignas(64) int16_t h0_data[64];
+        alignas(64) int16_t h0_ref[32];
+        uint8_t h0_out[2]{};
+        bobcat_soft_result_t h0_rep{};
+        for (uint32_t f = 0u; f < 100000u; ++f) {
+            for (uint32_t i = 0u; i < 64u; ++i) {
+                const uint64_t r = h0_rng.next();
+                const int32_t mag = static_cast<int32_t>((r >> 8u) % 1800ULL) + 1;
+                h0_data[i] = static_cast<int16_t>(((r & 1ULL) != 0ULL) ? -mag : mag);
+            }
+            for (uint32_t i = 0u; i < 32u; ++i) {
+                const uint64_t r = h0_rng.next();
+                const int32_t mag = static_cast<int32_t>((r >> 8u) % 1800ULL) + 1;
+                h0_ref[i] = static_cast<int16_t>(((r & 1ULL) != 0ULL) ? -mag : mag);
+            }
+            const bobcat_verify_policy_t *pol = ((f & 1u) == 0u) ? &pol_b8 : &pol_b10;
+            bobcat_rx_t rx{ pol, bobcat_llr_i16(h0_data, 64u), bobcat_llr_i16(h0_ref, 32u) };
+            if (bobcat_golay_short_decode_soft(&auto_ctx, &p25_params, &rx, { wsp, ws_req }, { h0_out, 2u }, &h0_rep) == BOBCAT_OK) {
+                ++false_accepts;
+            }
+        }
+        CHECK(false_accepts == 0u);
+
+        uint8_t tx_msg[2] = { 0x29u, 0x35u };
+        uint8_t tx_cw[8]{};
+        CHECK(bobcat_golay_short_encode(&auto_ctx, &p25_params, { tx_msg, 2u }, { wsp, ws_req }, { tx_cw, 8u }) == BOBCAT_OK);
+        for (uint32_t i = 0u; i < 32u; ++i) {
+            h0_ref[i] = 1400;
+        }
+        uint32_t sig_ok = 0u;
+        for (uint32_t f = 0u; f < 128u; ++f) {
+            for (uint32_t i = 0u; i < 64u; ++i) {
+                const uint32_t bit = (static_cast<uint32_t>(tx_cw[i >> 3u]) >> (7u - (i & 7u))) & 1u;
+                const int32_t noise = static_cast<int32_t>(h0_rng.next() % 1101ULL) - 550;
+                h0_data[i] = static_cast<int16_t>((bit != 0u ? -900 : 900) + noise);
+            }
+            bobcat_rx_t rx{ &pol_b10, bobcat_llr_i16(h0_data, 64u), bobcat_llr_i16(h0_ref, 32u) };
+            uint8_t rx_msg[2]{};
+            bobcat_soft_result_t srep{};
+            if (bobcat_golay_short_decode_soft(&auto_ctx, &p25_params, &rx, { wsp, ws_req }, { rx_msg, 2u }, &srep) == BOBCAT_OK) {
+                CHECK(std::memcmp(rx_msg, tx_msg, 2u) == 0);
+                CHECK((srep.verify.flags & BOBCAT_V_CALIBRATED) != 0u);
+                ++sig_ok;
+            }
+        }
+        CHECK(sig_ok >= 120u);
+    }
+
     std::printf("PASS: test_golay_differential (%zu active ISAs bit-exact across 4,096 cases + 64-thread shared context)\n",
                 active_ctxs.size());
     return 0;

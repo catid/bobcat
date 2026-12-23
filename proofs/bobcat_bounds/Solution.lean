@@ -1,6 +1,6 @@
 /-
   Solution.lean
-  Binds all 64 machine-checked `BobcatBounds` public theorem constants (`01..64`) directly to the
+  Binds all 66 machine-checked `BobcatBounds` public theorem constants (`01..66`) directly to the
   definition-only `Challenge` propositions, enforcing kernel definitional equality (`isDefEq`)
   on every theorem statement (Section 6.1).
 -/
@@ -219,5 +219,13 @@ theorem sol_63_batch_commit_atomic : Challenge.stmt_63_batch_commit_atomic := by
 
 theorem sol_64_ack_reference_sound : Challenge.stmt_64_ack_reference_sound := by
   exact @BobcatBounds.ack_reference_sound
+
+/-! ### 10. Wave-6 `BobcatBounds/{OSD,Trellis}.lean` (IDs `65..66`) -/
+
+theorem sol_65_osd_byte_dp_tail_conservative : Challenge.stmt_65_osd_byte_dp_tail_conservative := by
+  exact @BobcatBounds.osd_byte_dp_tail_conservative
+
+theorem sol_66_wava_second_path_gap_ml : Challenge.stmt_66_wava_second_path_gap_ml := by
+  exact @BobcatBounds.wava_second_path_gap_ml
 
 end Solution
