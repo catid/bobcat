@@ -1,4 +1,4 @@
-use bobcat::*;
+use purrfec_bobcat::*;
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicUsize, Ordering};
 

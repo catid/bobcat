@@ -5,7 +5,7 @@
 //!   4. eBCH(128, 64) OSD-2 soft decode (`BOBCAT_OSD_FLAG_DMIN_TAIL`)
 //!   5. Standalone `bobcat_verify` acceptance + null-noise rejection, VTC non-mutation & `soft_diag`
 
-use bobcat::{
+use purrfec_bobcat::{
     abi_version, golay_short_workspace_bytes, osd_workspace_bytes, rs1b_workspace_bytes,
     verify_workspace_bytes, version_string, viterbi_wava_workspace_bytes, Candidate, Context,
     Evidence, GolayShortParams, HardResult, Isa, LlrSlice, OsdParams, Plan, PlanSpec, Rs1bParams,

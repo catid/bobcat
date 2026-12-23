@@ -1,10 +1,24 @@
 [package]
-name = "bobcat-sys"
+name = "purrfec-bobcat-sys"
 version = "2.0.0"
 edition = "2021"
 license = "BSD-3-Clause"
-description = "Low-level C99 FFI bindings to libbobcat (BOBCAT_2.0)"
+repository = "https://github.com/catid/bobcat"
+homepage = "https://purrfec.com"
+documentation = "https://docs.rs/purrfec-bobcat-sys"
+readme = "README.md"
+description = "Low-level C99 FFI bindings to libbobcat (BOBCAT_2.0), compiled from bundled C++20 sources without CMake"
+keywords = ["fec", "error-correction", "ldpc", "qr-code", "simd"]
+categories = ["external-ffi-bindings", "algorithms", "encoding"]
 links = "bobcat"
 build = "build.rs"
+include = [
+    "Cargo.toml",
+    "README.md",
+    "LICENSE",
+    "build.rs",
+    "src/**",
+    "_csrc/**",
+]
 
 [dependencies]

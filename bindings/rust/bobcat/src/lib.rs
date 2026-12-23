@@ -9,7 +9,7 @@
 
 #![deny(missing_debug_implementations)]
 
-use bobcat_sys as sys;
+use purrfec_bobcat_sys as sys;
 use core::ffi::{c_void, CStr};
 use core::fmt;
 use core::marker::PhantomData;

@@ -1470,9 +1470,17 @@ fn main() {
     }
 
     let repo_root = {
-        let staged = manifest_dir.join("csrc");
-        if staged.join("include/bobcat/bobcat.h").is_file() {
-            staged
+        let staged_u = manifest_dir.join("_csrc");
+        let staged_c = manifest_dir.join("csrc");
+        if staged_u.join("include/bobcat/bobcat.h").is_file() {
+            staged_u
+        } else if staged_c.join("include/bobcat/bobcat.h").is_file() {
+            staged_c
+        } else if manifest_dir.parent().and_then(|p| p.file_name()) == Some(std::ffi::OsStr::new("package")) {
+            panic!(
+                "Bundled _csrc not found under {} during cargo package/publish verification. Run bindings/rust/stage_csrc.sh first.",
+                manifest_dir.display()
+            );
         } else {
             manifest_dir
                 .join("../../..")

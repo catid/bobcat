@@ -37,3 +37,7 @@ __pycache__/
 *.py[cod]
 .pytest_cache/
 **/.pytest_cache/
+
+bindings/rust/bobcat-sys/_csrc/
+bindings/rust/bobcat-sys/LICENSE
+bindings/rust/bobcat/LICENSE

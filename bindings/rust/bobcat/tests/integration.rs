@@ -1,5 +1,5 @@
-use bobcat::*;
-use bobcat::{
+use purrfec_bobcat::*;
+use purrfec_bobcat::{
     abi_version, adsb_workspace_bytes, ble_workspace_bytes, detected_isa,
     golay_short_workspace_bytes, ldpc_hf_workspace_bytes, mlse_workspace_bytes,
     osd_workspace_bytes, rfid_workspace_bytes, rs1b_workspace_bytes,
@@ -589,48 +589,48 @@ fn negative_truncation_unaligned_and_overlap_guards() {
         } else {
             unaligned.as_mut_ptr()
         };
-        let st_unalign = bobcat_sys::bobcat_rs1b_encode(
+        let st_unalign = purrfec_bobcat_sys::bobcat_rs1b_encode(
             ctx.as_raw(),
             rs_p.as_raw(),
             1,
-            bobcat_sys::bobcat_ro_t {
+            purrfec_bobcat_sys::bobcat_ro_t {
                 data: msg.as_ptr().cast(),
                 bytes: msg.len(),
             },
-            bobcat_sys::bobcat_rw_t {
+            purrfec_bobcat_sys::bobcat_rw_t {
                 data: bad_ptr.cast(),
                 bytes: ws_need,
             },
-            bobcat_sys::bobcat_rw_t {
+            purrfec_bobcat_sys::bobcat_rw_t {
                 data: cw.as_mut_ptr().cast(),
                 bytes: cw.len(),
             },
         );
-        assert_eq!(st_unalign, bobcat_sys::BOBCAT_ERR_UNALIGNED_WORKSPACE);
+        assert_eq!(st_unalign, purrfec_bobcat_sys::BOBCAT_ERR_UNALIGNED_WORKSPACE);
 
         let mut overlap_buf = [0u8; 26];
         overlap_buf[..9].copy_from_slice(&msg);
         let mut aligned_ws = vec![0u8; ws_need + 64];
         let align_off = (64 - (aligned_ws.as_ptr() as usize % 64)) % 64;
         let ws_ptr = aligned_ws.as_mut_ptr().add(align_off);
-        let st_overlap = bobcat_sys::bobcat_rs1b_encode(
+        let st_overlap = purrfec_bobcat_sys::bobcat_rs1b_encode(
             ctx.as_raw(),
             rs_p.as_raw(),
             1,
-            bobcat_sys::bobcat_ro_t {
+            purrfec_bobcat_sys::bobcat_ro_t {
                 data: overlap_buf.as_ptr().cast(),
                 bytes: 9,
             },
-            bobcat_sys::bobcat_rw_t {
+            purrfec_bobcat_sys::bobcat_rw_t {
                 data: ws_ptr.cast(),
                 bytes: ws_need,
             },
-            bobcat_sys::bobcat_rw_t {
+            purrfec_bobcat_sys::bobcat_rw_t {
                 data: overlap_buf.as_mut_ptr().cast(),
                 bytes: 26,
             },
         );
-        assert_eq!(st_overlap, bobcat_sys::BOBCAT_ERR_OVERLAP);
+        assert_eq!(st_overlap, purrfec_bobcat_sys::BOBCAT_ERR_OVERLAP);
     }
 }
 
@@ -692,7 +692,7 @@ fn multithreaded_shared_context_and_m3_surface_link_cleanly() {
         let mut out = [0xEEu8; 8];
         let mut rep = DecodeResult::default();
         let err = ctx.osd_decode(&osd_p, &rx, &mut ws, &mut out, &mut rep).unwrap_err();
-        assert_eq!(err.code(), bobcat_sys::BOBCAT_ERR_CALIBRATION);
+        assert_eq!(err.code(), purrfec_bobcat_sys::BOBCAT_ERR_CALIBRATION);
         assert_eq!(out, [0xEEu8; 8]);
     }
 
@@ -1912,7 +1912,7 @@ fn osd_encode_magic_collision_and_zero_ws_status() {
 
 #[test]
 fn c_header_enum_and_67_export_parity() {
-    use bobcat::{
+    use purrfec_bobcat::{
         abi_version, QrEcLevel, QrInputKind, TpcProfile,
     };
     let manifest_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
@@ -1963,7 +1963,7 @@ fn plan_decode_soft_one_rejects_multiword_batch_b2_02() {
 
 #[test]
 fn tpc_128x128_crc32c_hard_soft_and_plan_roundtrip() {
-    use bobcat::{tpc_workspace_bytes, TpcParams, TpcProfile};
+    use purrfec_bobcat::{tpc_workspace_bytes, TpcParams, TpcProfile};
 
     let ctx = Context::new(Isa::Auto).unwrap();
     let p = TpcParams::default_for(TpcProfile::Tpc128x128Crc32c);
@@ -2021,7 +2021,7 @@ fn tpc_128x128_crc32c_hard_soft_and_plan_roundtrip() {
 
 #[test]
 fn qr_model2_v5_q_masked_grid_soft_and_plan_roundtrip() {
-    use bobcat::{qr_model2_geometry, QrEcLevel, QrModel2Params};
+    use purrfec_bobcat::{qr_model2_geometry, QrEcLevel, QrModel2Params};
 
     let ctx = Context::new(Isa::Auto).unwrap();
     let p = QrModel2Params::masked_grid(5, QrEcLevel::Q, 3);

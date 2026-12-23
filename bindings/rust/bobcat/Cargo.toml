@@ -1,9 +1,22 @@
 [package]
-name = "bobcat"
+name = "purrfec-bobcat"
 version = "2.0.0"
 edition = "2021"
 license = "BSD-3-Clause"
-description = "Safe, zero-allocation Rust bindings for catid/bobcat (BOBCAT_2.0) short-frame soft-decision FEC"
+repository = "https://github.com/catid/bobcat"
+homepage = "https://purrfec.com"
+documentation = "https://docs.rs/purrfec-bobcat"
+readme = "README.md"
+description = "Safe, zero-allocation Rust bindings for Bobcat (BOBCAT_2.0) short-frame soft-decision FEC, TPC, and QR Model 2"
+keywords = ["fec", "error-correction", "ldpc", "qr-code", "simd"]
+categories = ["algorithms", "encoding", "network-programming", "api-bindings"]
+include = [
+    "Cargo.toml",
+    "README.md",
+    "LICENSE",
+    "src/**",
+    "examples/**",
+]
 
 [dependencies]
-bobcat-sys = { path = "../bobcat-sys" }
+purrfec-bobcat-sys = { version = "2.0.0", path = "../bobcat-sys" }
