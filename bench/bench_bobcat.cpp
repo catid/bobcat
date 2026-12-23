@@ -6065,7 +6065,7 @@ int main(int argc, char **argv) {
                     in_h.update(l0, sizeof(l0));
                 } else {
                     const uint32_t qrn_cfg_words[14] = {
-                        32u, BOBCAT_ABI_VERSION, qp.symbols, qp.tones,
+                        32u, 0x00010000u, qp.symbols, qp.tones,
                         qp.pilots, qp.floor_q24, qp.nominal_q24, 0u,
                         vp.k, vp.rate, vp.control, vp.session,
                         vp.sequence, 0u
