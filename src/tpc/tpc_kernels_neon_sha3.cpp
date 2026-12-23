@@ -95,7 +95,7 @@ struct BackendNeonSha3 {
             const int16x8_t d_cand = vminq_s16(vsubq_s16(opp, vmwin), vdmax);
             const int16x8_t delta = vbslq_s16(is_inf, vfb, d_cand);
             const int16x8_t sm = ([](uint8_t hb) noexcept -> int16x8_t {
-                static constexpr poly64_t kSpread = static_cast<poly64_t>(0x0102040810204080ULL);
+                static constexpr poly64_t kSpread = static_cast<poly64_t>(0x8040201008040201ULL);
                 const uint64_t prod = static_cast<uint64_t>(vmull_p64(static_cast<poly64_t>(hb), kSpread));
                 const uint8x8_t b7 = vshr_n_u8(vreinterpret_u8_u64(vcreate_u64(prod)), 7);
                 return vreinterpretq_s16_u16(vceqq_u16(vmovl_u8(b7), vdupq_n_u16(1u)));
