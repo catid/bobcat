@@ -727,7 +727,70 @@ static inline int sync32_bit(uint32_t m) noexcept {
 
 } // namespace
 
+
+// BOB-14: Independent pure-ISO-C++ 16,448-bit verification that kFloorsQ64[j] == floor(2^(64 - j/256))
+static void verify_kfloors_q64_exact_integer_256th_power() noexcept {
+    struct BigU16448 {
+        uint32_t w[514];
+        uint32_t len;
+    };
+    auto pow256_u96 = [](uint64_t base_lo, uint32_t base_hi) noexcept -> BigU16448 {
+        BigU16448 cur{};
+        cur.w[0] = static_cast<uint32_t>(base_lo);
+        cur.w[1] = static_cast<uint32_t>(base_lo >> 32u);
+        cur.w[2] = base_hi;
+        cur.len = (base_hi != 0u) ? 3u : 2u;
+        for (int sq = 0; sq < 8; ++sq) {
+            BigU16448 nxt{};
+            const uint32_t n = cur.len;
+            for (uint32_t i = 0u; i < n; ++i) {
+                uint64_t carry = 0ULL;
+                const uint64_t ai = cur.w[i];
+                for (uint32_t j = 0u; j < n; ++j) {
+                    const uint64_t prod = ai * cur.w[j] + nxt.w[i + j] + carry;
+                    nxt.w[i + j] = static_cast<uint32_t>(prod);
+                    carry = prod >> 32u;
+                }
+                nxt.w[i + n] += static_cast<uint32_t>(carry);
+            }
+            uint32_t nl = 2u * n;
+            while (nl > 1u && nxt.w[nl - 1u] == 0u) {
+                --nl;
+            }
+            nxt.len = nl;
+            cur = nxt;
+        }
+        return cur;
+    };
+    auto cmp_pow2 = [](const BigU16448 &x, uint32_t bit_pos) noexcept -> int {
+        const uint32_t target_w = bit_pos >> 5u;
+        const uint32_t target_v = uint32_t{1} << (bit_pos & 31u);
+        const uint32_t top = (x.len > target_w + 1u) ? x.len : (target_w + 1u);
+        for (uint32_t k = top; k > 0u; --k) {
+            const uint32_t idx = k - 1u;
+            const uint32_t xv = (idx < x.len) ? x.w[idx] : 0u;
+            const uint32_t tv = (idx == target_w) ? target_v : 0u;
+            if (xv < tv) return -1;
+            if (xv > tv) return 1;
+        }
+        return 0;
+    };
+
+    CHECK(kFloorsQ64[0] == 0ULL);
+    for (uint32_t j = 1u; j < 256u; ++j) {
+        const uint64_t x = kFloorsQ64[j];
+        const uint32_t target_exp = 16384u - j;
+        const BigU16448 lo256 = pow256_u96(x, 0u);
+        CHECK(cmp_pow2(lo256, target_exp) <= 0);
+        const uint64_t xp1_lo = x + 1ULL;
+        const uint32_t xp1_hi = (xp1_lo == 0ULL) ? 1u : 0u;
+        const BigU16448 hi256 = pow256_u96(xp1_lo, xp1_hi);
+        CHECK(cmp_pow2(hi256, target_exp) > 0);
+    }
+}
+
 int main() {
+    verify_kfloors_q64_exact_integer_256th_power();
     test_exhaustive_small_ebch_16_7_6();
     test_qr_cheap_byte_pure_pivot_and_erasures();
 

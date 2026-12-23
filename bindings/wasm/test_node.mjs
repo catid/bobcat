@@ -37,6 +37,11 @@ import {
   BobcatTrellisProfile,
   BobcatVaraControl,
   BobcatVaraRate,
+  BobcatError,
+  BobcatQrEcLevel,
+  BobcatQrInputKind,
+  BobcatStatus,
+  BobcatTpcProfile,
   BobcatVerifyFlag,
   loadBobcatWasm,
 } from "./bobcat.mjs";
@@ -61,8 +66,16 @@ assert.deepEqual(WebAssembly.Module.imports(scalarMod), [], "bobcat_scalar.wasm 
 const simdExports = WebAssembly.Module.exports(simdMod).map((e) => e.name).sort();
 const scalarExports = WebAssembly.Module.exports(scalarMod).map((e) => e.name).sort();
 assert.deepEqual(simdExports, scalarExports, "SIMD128 and Scalar export sets must match identically");
-const bobcatFnCount = simdExports.filter((n) => n.startsWith("bobcat_")).length;
-assert.equal(bobcatFnCount, 60, `Expected exact 60 bobcat_* C99 ABI exports, got ${bobcatFnCount}`);
+const repoRootDir = path.resolve(path.dirname(new URL(import.meta.url).pathname), "../..");
+const manifestSyms = fs.readFileSync(path.join(repoRootDir, "abi/exports.txt"), "utf8")
+  .split(/\r?\n/)
+  .map((l) => l.trim())
+  .filter((l) => l.length > 0)
+  .sort();
+const wasmBobcatSyms = simdExports.filter((n) => n.startsWith("bobcat_")).sort();
+assert.equal(manifestSyms.length, 67, "abi/exports.txt must contain exact 67 BOBCAT_2.0 symbols");
+assert.deepEqual(wasmBobcatSyms, manifestSyms, "WASM bobcat_* exports must match abi/exports.txt 1:1");
+const bobcatFnCount = wasmBobcatSyms.length;
 assert.ok(simdExports.includes("malloc") && simdExports.includes("free") && simdExports.includes("memory"));
 
 const simd = await loadBobcatWasm(simdMod);
@@ -80,7 +93,7 @@ assert.equal(scalar.isaName(scalar.detectedIsa), "Scalar");
 
 console.log(
   `[Bobcat WASM] Loaded zero-import reactor modules: bobcat_simd128.wasm (${simdBytes.length.toLocaleString()} B, ISA=${simd.detectedIsa} ${simd.isaName(simd.detectedIsa)}) ` +
-  `& bobcat_scalar.wasm (${scalarBytes.length.toLocaleString()} B, ISA=${scalar.detectedIsa} ${scalar.isaName(scalar.detectedIsa)}), exports=${bobcatFnCount}/60 BOBCAT_2.0`
+  `& bobcat_scalar.wasm (${scalarBytes.length.toLocaleString()} B, ISA=${scalar.detectedIsa} ${scalar.isaName(scalar.detectedIsa)}), exports=${bobcatFnCount}/67 BOBCAT_2.0`
 );
 
 function getBitMsb(u8, bitIdx) {
@@ -1024,8 +1037,8 @@ runPairedBench("OSD eBCH(128,64) Order-2 Soft Decode", 0, 25, 9, 80, (mod) => {
   };
 });
 
-// B7. LDPC_HF: FreeDV DATAC0 (290,128) BP + Order-2 OSD Rescue
-runPairedBench("LDPC_HF DATAC0 (290,128) BP+OSD-2", 0, 15, 9, 30, (mod) => {
+// B7. LDPC_HF: FreeDV DATAC0 (256,128), 112 payload bits BP + Order-2 OSD Rescue
+runPairedBench("LDPC_HF DATAC0 (256,128) 112b BP+OSD-2", 0, 15, 9, 30, (mod) => {
   const lp = { graph: BobcatLdpcGraph.DATAC0, iterations: 25, order: 2, foldCrc: 0 };
   const pl = mod.createPlan(BobcatCodec.LDPC_HF, lp, 1);
   const dBytes = pl.geometry.dataBytes, wBytes = pl.geometry.wireBytes, wBits = pl.geometry.wireBits, dBits = pl.geometry.dataBits;
@@ -1151,7 +1164,7 @@ console.log(
 console.log("-".repeat(111));
 for (const r of benchRows) {
   const tp = r.simdMbs !== null
-    ? `${r.simdMbs.toFixed(1)} vs ${r.scalarMbs.toFixed(1)} MB/s`
+    ? `${r.simdMbs.toFixed(1)} vs ${r.scalarMbs.toFixed(1)} MiB/s`
     : `${(1e6 / r.simdUs).toFixed(0)} vs ${(1e6 / r.scalarUs).toFixed(0)} frames/s`;
   console.log(
     r.name.padEnd(42) +
@@ -1161,3 +1174,198 @@ for (const r of benchRows) {
     tp.padStart(30)
   );
 }
+
+
+// ============================================================================
+// 4. BOBCAT_2.0 Subsystems 9 & 10 (TPC + QR-Model2 SIMD128 == Scalar Parity)
+// ============================================================================
+{
+  // 9. TPC 128x128+CRC32C hard & soft 3x3 stopping-set recovery (SIMD128 vs Scalar bit-exact)
+  const tp = { profile: BobcatTpcProfile.P128X128_CRC32C, halfIterations: 8, chaseBits: 4, flags: 0 };
+  const wsBytes = simd.tpcWorkspaceBytes(tp);
+  assert.equal(wsBytes, scalar.tpcWorkspaceBytes(tp));
+  const sWs = simd.allocAligned(wsBytes), cWs = scalar.allocAligned(wsBytes);
+  const sMsg = simd.allocAligned(1593), cMsg = scalar.allocAligned(1593);
+  const sCw = simd.allocAligned(2048), cCw = scalar.allocAligned(2048);
+  const sDec = simd.allocAligned(1593), cDec = scalar.allocAligned(1593);
+  const sLlr = simd.allocAligned(16384 * 2), cLlr = scalar.allocAligned(16384 * 2);
+
+  for (let i = 0; i < 1593; i++) {
+    const v = (i * 73 + 19) & 0xff;
+    sMsg.u8[i] = v;
+    cMsg.u8[i] = v;
+  }
+  sMsg.u8[1592] &= 0x80;
+  cMsg.u8[1592] &= 0x80;
+
+  simd.tpcEncode(tp, sMsg, sWs, sCw);
+  scalar.tpcEncode(tp, cMsg, cWs, cCw);
+  assertTypedEqual(sCw.u8, cCw.u8, "TPC 128x128+CRC32C encode parity");
+
+  for (let b = 0; b < 16384; b++) {
+    const v = getBitMsb(sCw.u8, b) ? -1850 : 1850;
+    sLlr.i16[b] = v;
+    cLlr.i16[b] = v;
+  }
+  for (let dr = 0; dr < 3; dr++) {
+    for (let dc = 0; dc < 3; dc++) {
+      const idx = (12 + dr) * 128 + (18 + dc);
+      sLlr.i16[idx] = (-sLlr.i16[idx] / 6) | 0;
+      cLlr.i16[idx] = (-cLlr.i16[idx] / 6) | 0;
+    }
+  }
+  const tpol = { faBits: 24, oddsBits: 8, looks: 1 };
+  const sRep = simd.tpcDecodeSoft(tp, { policy: tpol, dataBuf: sLlr, count: 16384, width: 16 }, sWs, sDec);
+  const cRep = scalar.tpcDecodeSoft(tp, { policy: tpol, dataBuf: cLlr, count: 16384, width: 16 }, cWs, cDec);
+  assert.deepEqual(sRep, cRep, "TPC 128x128+CRC32C soft report parity");
+  assert.equal(sRep.verify.accepted, 1);
+  assertTypedEqual(sDec.u8, sMsg.u8, "TPC 128x128+CRC32C soft recovery");
+
+  sWs.free(); cWs.free(); sMsg.free(); cMsg.free(); sCw.free(); cCw.free(); sDec.free(); cDec.free(); sLlr.free(); cLlr.free();
+
+  // 10. QR-Model2 V5-Q GRID_LLRS 4x4 glare + 8 smudged modules recovery (SIMD128 vs Scalar bit-exact)
+  const qp = { version: 5, ecLevel: BobcatQrEcLevel.Q, maskPattern: 3, inputKind: BobcatQrInputKind.GRID_LLRS };
+  const qg = simd.qrModel2Geometry(qp);
+  assert.deepEqual(qg, scalar.qrModel2Geometry(qp));
+  assert.equal(qg.dimension, 37);
+  assert.equal(qg.totalBlocks, 4);
+  assert.equal(qg.dataBytes, 62);
+
+  const sqWs = simd.allocAligned(qg.workspaceBytes), cqWs = scalar.allocAligned(qg.workspaceBytes);
+  const sqMsg = simd.allocAligned(62), cqMsg = scalar.allocAligned(62);
+  const sqGrid = simd.allocAligned(qg.expectedLlrCount), cqGrid = scalar.allocAligned(qg.expectedLlrCount);
+  const sqDec = simd.allocAligned(62), cqDec = scalar.allocAligned(62);
+  const sqLlr = simd.allocAligned(qg.expectedLlrCount * 2), cqLlr = scalar.allocAligned(qg.expectedLlrCount * 2);
+
+  for (let i = 0; i < 62; i++) {
+    const v = (i * 41 + 7) & 0xff;
+    sqMsg.u8[i] = v;
+    cqMsg.u8[i] = v;
+  }
+  simd.qrModel2Encode(qp, sqMsg, sqWs, sqGrid);
+  scalar.qrModel2Encode(qp, cqMsg, cqWs, cqGrid);
+  assertTypedEqual(sqGrid.u8, cqGrid.u8, "QR-Model2 V5-Q grid encode parity");
+
+  for (let i = 0; i < qg.expectedLlrCount; i++) {
+    const v = sqGrid.u8[i] ? -6400 : 6400;
+    sqLlr.i16[i] = v;
+    cqLlr.i16[i] = v;
+  }
+  for (let r = 14; r < 18; r++) {
+    for (let c = 14; c < 18; c++) {
+      const idx = r * 37 + c;
+      sqLlr.i16[idx] = 0;
+      cqLlr.i16[idx] = 0;
+    }
+  }
+  const qpol = { faBits: 24, oddsBits: 8, looks: qg.totalBlocks };
+  const sqRep = simd.qrModel2DecodeSoft(qp, { policy: qpol, dataBuf: sqLlr, count: qg.expectedLlrCount, width: 16 }, sqWs, sqDec);
+  const cqRep = scalar.qrModel2DecodeSoft(qp, { policy: qpol, dataBuf: cqLlr, count: qg.expectedLlrCount, width: 16 }, cqWs, cqDec);
+  assert.deepEqual(sqRep, cqRep, "QR-Model2 V5-Q soft report parity");
+  assert.equal(sqRep.verify.accepted, 1);
+  assertTypedEqual(sqDec.u8, sqMsg.u8, "QR-Model2 V5-Q soft recovery");
+
+  sqWs.free(); cqWs.free(); sqMsg.free(); cqMsg.free(); sqGrid.free(); cqGrid.free(); sqDec.free(); cqDec.free(); sqLlr.free(); cqLlr.free();
+}
+
+// ============================================================================
+// 5. #4606 Hostile WASM Contract & Round-2 Regression Suite
+// ============================================================================
+async function runHostileWasmContractSuite() {
+  // 5a. Header & .d.ts constant/declaration parity (testHeaderAndDtsParity)
+  const hdrText = fs.readFileSync(path.join(repoRootDir, "include/bobcat/bobcat.h"), "utf8");
+  const dtsText = fs.readFileSync(path.join(repoRootDir, "bindings/wasm/bobcat.d.ts"), "utf8");
+  for (const fnName of ["packVerifyResult", "packHardResult", "packSoftResult", "packShortBatchResult", "tpcDecodeSoft", "qrModel2DecodeSoft", "dispose"]) {
+    assert.ok(dtsText.includes(fnName), `bobcat.d.ts missing declaration for ${fnName}`);
+  }
+  assert.match(hdrText, /#define\s+BOBCAT_ABI_VERSION\s+0x00020000u/);
+  assert.match(hdrText, /BOBCAT_CODEC_QR_MODEL2\s*=\s*12u/);
+
+  // 5b. Logical byteLength & post-free UAF rejection (B2-16, BOB-01: testHostileAllocAlignedAndPostFree)
+  const b11 = simd.allocAligned(11);
+  assert.equal(b11.byteLength, 11, "BobcatBuffer.byteLength must equal exact requested byteLength (B2-16)");
+  assert.equal(b11.u8.length, 11);
+  assert.equal(b11.ptr & 63, 0);
+  b11.free();
+  assert.equal(b11.byteLength, 0);
+  assert.equal(b11.ptr, 0);
+  b11.free(); // idempotent double-free safe
+  assert.throws(() => b11.u8, /freed/);
+  assert.throws(() => b11.view, /freed/);
+  assert.throws(() => b11.i16, /freed/);
+
+  for (const badAlloc of [-1, 1.5, NaN, Infinity, 0x7fffff01, 0x100000000]) {
+    assert.throws(() => simd.allocAligned(badAlloc), RangeError, `allocAligned(${badAlloc}) must reject`);
+  }
+
+  // 5c. Buffer capacity & u16/u32 integer bounds checks (B2-17, B2-18, RB2-1: testBufferCapacityBounds)
+  const smallAcc = simd.allocAligned(16); // holds 8 int16s
+  const smallI8 = simd.allocAligned(8);
+  assert.throws(() => simd.llrAccumulate(smallAcc, smallI8, null, 9, 100), RangeError);
+  assert.throws(() => simd.llrAccumulate(smallAcc, smallI8, null, 8, 0x10000), RangeError); // B2-18 no & 0xffff wrap!
+  assert.throws(() => simd.llrAccumulate(smallAcc, smallI8, null, 8, -1), RangeError);
+  assert.throws(() => simd.llrFinalizeI8(smallAcc, smallI8, 9), RangeError);
+
+  // shortDecodeBatch lookReportsBuf capacity check (looks * 24 B)
+  const sWs = simd.allocAligned(4096), sOut = simd.allocAligned(4), tooSmallLooks = simd.allocAligned(47), sLlr = simd.allocAligned(48 * 2);
+  assert.throws(
+    () => simd.shortDecodeBatch({ profile: 1 }, { dataBuf: sLlr, count: 48, width: 16 }, 2, sWs, sOut, 2, tooSmallLooks),
+    RangeError
+  );
+  sWs.free(); sOut.free(); tooSmallLooks.free(); sLlr.free();
+  smallAcc.free(); smallI8.free();
+
+  // 5d. ADS-B opt-in enforcement & knownAddress = BOBCAT_NO_INDEX default (B2-21, RB2-4)
+  assert.throws(
+    () => simd.createPlan(BobcatCodec.ADSB, {}),
+    (err) => err instanceof BobcatError && err.code === BobcatStatus.ERR_EXPERIMENTAL_OPT_IN_REQUIRED
+  );
+  const adPl = simd.createPlan(BobcatCodec.ADSB, { flags: BOBCAT_EXPERIMENTAL_ADSB });
+  adPl.dispose();
+
+  // 5e. VARA_HF k=128 default looks & null-policy combine + OSD generatorBuf (B2-19, B2-20, RB2-3, RB2-7)
+  const sess128 = simd.createVaraSession({ k: 128, rate: BobcatVaraRate.RATE_1_2 });
+  const rnd0 = { kind: BobcatHfRoundKind.DATA, rv: 0, repeat: 0, session: 0, sequence: 0, k: 128, rate: BobcatVaraRate.RATE_1_2 };
+  const pay6 = simd.allocAligned(6), tx32 = simd.allocAligned(32), l256 = simd.allocAligned(256 * 2), ref128 = makeRefBuf(simd, 128, 3200);
+  sess128.encode(rnd0, pay6, tx32, 6, 32);
+  for (let i = 0; i < 256; i++) l256.i16[i] = getBitMsb(tx32.u8, i) ? -3200 : 3200;
+  // Combine WITHOUT rxSpec.policy -> passes NULL policy pointer cleanly!
+  sess128.combine(rnd0, { dataBuf: l256, count: 256, width: 16, refBuf: ref128, refCount: 128 });
+  const dec6 = simd.allocAligned(6);
+  const vrep128 = sess128.decode(dec6, 6);
+  assert.equal(vrep128.verify.accepted, 1);
+  pay6.free(); tx32.free(); l256.free(); ref128.free(); dec6.free(); sess128.dispose();
+
+  // OSD custom generatorBuf support (RB2-7)
+  const genBuf = simd.allocAligned(8 * 2); // k=8 rows x 2 bytes (n=16)
+  for (let r = 0; r < 8; r++) {
+    genBuf.u8[r * 2 + 0] = 0x80 >>> r;
+    genBuf.u8[r * 2 + 1] = (0x80 >>> r) ^ 0xff;
+  }
+  const customOsd = simd.createPlan(BobcatCodec.OSD, { profile: 0, order: 1, n: 16, k: 8, generatorBuf: genBuf });
+  customOsd.dispose();
+  genBuf.free();
+
+  // 5f. Multi-word RS1B Plan.decodeSoft bounds check (testMultiWordPlanDecodeSoft)
+  const rs2 = simd.createPlan(BobcatCodec.RS1B, { n: 15, k: 9, polynomial: 0x11d, softMode: 1 }, 2);
+  const shortLlr = simd.allocAligned(15 * 8 * 2); // only 1 word instead of 2!
+  const out2 = simd.allocAligned(30);
+  assert.throws(
+    () => rs2.decodeSoft({ policy: { looks: 2 }, dataBuf: shortLlr, count: 2 * 15 * 8, width: 16 }, out2),
+    RangeError
+  );
+  shortLlr.free(); out2.free(); rs2.dispose();
+
+  // 5g. Fresh BobcatWasm instance post-dispose lifecycle rejection (BOB-01, BOB-02: testPostDisposeLifecycle)
+  const tmpWasm = await loadBobcatWasm(scalarMod);
+  const tmpBuf = tmpWasm.allocAligned(32);
+  tmpWasm.dispose();
+  tmpWasm.dispose(); // idempotent
+  assert.throws(() => tmpWasm.allocAligned(32), /disposed/);
+  assert.throws(() => tmpWasm.statusString(0), /disposed/);
+  assert.throws(() => tmpBuf.u8, /disposed|freed/);
+
+  console.log("[Bobcat WASM] Hostile Contract & Round-2 Regression Suite: ALL PASS!");
+}
+
+await runHostileWasmContractSuite();

@@ -1,5 +1,5 @@
 /**
- * TypeScript declarations for Bobcat Zero-Copy WebAssembly Bindings (BOBCAT_2.0 C99 ABI).
+ * TypeScript declarations for Bobcat (BOBCAT_2.0) zero-copy WebAssembly bindings.
  */
 
 export const BOBCAT_ABI_VERSION: 0x00020000;
@@ -7,11 +7,31 @@ export const BOBCAT_WORKSPACE_ALIGN: 64;
 export const BOBCAT_MAX_WORDS: 4096;
 export const BOBCAT_MAX_CANDIDATES: 64;
 export const BOBCAT_MAX_OBSERVATIONS: 65536;
-export const BOBCAT_NO_INDEX: number;
-export const BOBCAT_EXPERIMENTAL_ADSB: 1;
-export const BOBCAT_LOG_ZERO: bigint;
+export const BOBCAT_NO_INDEX: 0xffffffff;
+export const BOBCAT_EXPERIMENTAL_ADSB: 0x00000001;
+export const BOBCAT_LOG_ZERO: -9223372036854775808n;
 
-export const BobcatStatus: Readonly<Record<string, number>>;
+export const BobcatStatus: Readonly<{
+  OK: 0;
+  ERR_REJECTED_UNVERIFIED: -1;
+  ERR_UNCORRECTABLE: -2;
+  ERR_INVALID_ARG: -3;
+  ERR_BUFFER_TOO_SMALL: -4;
+  ERR_WORKSPACE_TOO_SMALL: -5;
+  ERR_UNALIGNED_WORKSPACE: -6;
+  ERR_UNSUPPORTED_ISA: -7;
+  ERR_EXPERIMENTAL_OPT_IN_REQUIRED: -8;
+  ERR_UNSUPPORTED_PROFILE: -9;
+  ERR_OVERLAP: -10;
+  ERR_OVERFLOW: -11;
+  ERR_BAD_STATE: -12;
+  ERR_DUPLICATE: -13;
+  ERR_NEED_MORE: -14;
+  ERR_CALIBRATION: -15;
+  ERR_INTERNAL: -16;
+  ERR_ABI_MISMATCH: -17;
+}>;
+
 export const BobcatIsa: Readonly<{
   AUTO: 0;
   SCALAR: 1;
@@ -23,6 +43,7 @@ export const BobcatIsa: Readonly<{
   NEON: 7;
   WASM_SIMD128: 8;
 }>;
+
 export const BobcatCodec: Readonly<{
   RS1B: 1;
   GOLAY_SHORT: 2;
@@ -34,12 +55,28 @@ export const BobcatCodec: Readonly<{
   ADSB: 8;
   BLE: 9;
   RFID: 10;
+  TPC: 11;
+  QR_MODEL2: 12;
 }>;
+
+export const BobcatVerifyModel: Readonly<{ SIGN: 1; REFERENCE: 2 }>;
+export const BobcatTailMode: Readonly<{ ANALYTIC: 1; CELL: 2 }>;
+export const BobcatResultKind: Readonly<{
+  ORIGINAL_VALID: 1;
+  ALGEBRAIC_CORRECTED: 2;
+  SOFT_ML_CONFIRMED: 3;
+  SOFT_LIST_CONFIRMED: 4;
+  ERASURE_RECOVERED: 5;
+}>;
+
 export const BobcatRsBasis: Readonly<{ POLY: 0; CCSDS_DUAL: 1 }>;
 export const BobcatRsSoftMode: Readonly<{ GMD_CHASE: 1; BIT_ERASURES: 2; GRAY_CHASE2: 3 }>;
-export const BobcatShortProfile: Readonly<Record<string, number>>;
+export const BobcatShortProfile: Readonly<{
+  M17: 1; POCSAG31: 2; POCSAG32: 3; BT15: 4; BT_HEC: 5;
+  TC63: 6; P25_NID: 7; DMR_QR16: 8; QR_FORMAT: 9; QR_VERSION: 10;
+}>;
 export const BobcatShortAlg: Readonly<{ ML: 1; CHASE: 2 }>;
-export const BobcatShortFlag: Readonly<Record<string, number>>;
+export const BobcatShortFlag: Readonly<{ POLARITY_INVARIANT: 1; ANTIPODAL_HALF_SPACE: 2; TC63_IGNORE_FILLER: 4 }>;
 export const BobcatTermination: Readonly<{ ZERO_TAIL: 1; TRUNCATED: 2; TAIL_BITING: 3 }>;
 export const BobcatTrellisProfile: Readonly<{ RAW: 0; M17_LSF: 1; CCSDS_RS: 2 }>;
 export const BobcatLineCode: Readonly<{ FM0: 1; MILLER: 2 }>;
@@ -47,9 +84,21 @@ export const BobcatOsdProfile: Readonly<{ CUSTOM: 0; QR1H: 1; QR2H: 2; EBCH128: 
 export const BobcatOsdFlag: Readonly<{ DMIN_TAIL: 1 }>;
 export const BobcatLdpcGraph: Readonly<Record<string, number>>;
 export const BobcatVaraControl: Readonly<{ WAVA: 1; EBCH: 2 }>;
-export const BobcatVaraRate: Readonly<Record<string, number>>;
+export const BobcatVaraRate: Readonly<{ RATE_7_8: 0; RATE_3_4: 1; RATE_1_2: 2; RATE_1_3: 3; RATE_1_4: 4 }>;
 export const BobcatHfRoundKind: Readonly<{ DATA: 0; NAK: 1; ACK: 2 }>;
 export const BobcatRfidProfile: Readonly<{ EPC: 1; QUERY: 2 }>;
+export const BobcatTpcProfile: Readonly<{
+  P128X128: 1;
+  P128X128_CRC32C: 2;
+  P256X256: 3;
+  P256X256_CRC32C: 4;
+  EBCH_128X128: 1;
+  EBCH_128X128_CRC32C: 2;
+  EBCH_256X256: 3;
+  EBCH_256X256_CRC32C: 4;
+}>;
+export const BobcatQrEcLevel: Readonly<{ L: 0; M: 1; Q: 2; H: 3 }>;
+export const BobcatQrInputKind: Readonly<{ CODEWORD_LLRS: 0; GRID_LLRS: 1 }>;
 export const BobcatCheckFlag: Readonly<Record<string, number>>;
 export const BobcatVerifyFlag: Readonly<Record<string, number>>;
 
@@ -66,17 +115,19 @@ export interface BobcatVerifyPolicy {
   logH0H1Q16?: number;
 }
 
-export interface BobcatRxSpec {
-  policy?: BobcatVerifyPolicy;
-  dataBuf?: BobcatBuffer;
+export interface BobcatRxItemSpec {
+  policy?: BobcatVerifyPolicy | null;
+  dataBuf?: BobcatBuffer | null;
   dataPtr?: number;
   count: number;
   width?: 8 | 16;
-  refBuf?: BobcatBuffer;
+  refBuf?: BobcatBuffer | null;
   refPtr?: number;
   refCount?: number;
   refWidth?: 8 | 16;
 }
+
+export type BobcatRxSpec = BobcatRxItemSpec | ReadonlyArray<BobcatRxItemSpec>;
 
 export interface BobcatVerifyResult {
   logPostRatio: bigint;
@@ -131,6 +182,44 @@ export interface BobcatGeometry {
   planBytes: number;
 }
 
+export interface BobcatTpcParams {
+  profile: number;
+  halfIterations?: number;
+  chaseBits?: number;
+  flags?: number;
+}
+
+export interface BobcatQrModel2Params {
+  version: number;
+  ecLevel: number;
+  maskPattern?: number;
+  inputKind?: number;
+  softMode?: number;
+  flags?: number;
+}
+
+export interface BobcatQrModel2Geometry {
+  dimension: number;
+  totalBlocks: number;
+  group1Blocks: number;
+  group2Blocks: number;
+  group1N: number;
+  group1K: number;
+  group2N: number;
+  group2K: number;
+  parityBytes: number;
+  remainderBits: number;
+  totalCodewords: number;
+  dataBytes: number;
+  expectedLlrCount: number;
+  workspaceBytes: number;
+}
+
+export function packVerifyResult(dv: DataView, off: number): BobcatVerifyResult;
+export function packHardResult(dv: DataView, off: number): BobcatHardResult;
+export function packSoftResult(dv: DataView, off: number): BobcatSoftResult;
+export function packShortBatchResult(dv: DataView, off: number): BobcatShortBatchResult;
+
 export class BobcatError extends Error {
   readonly code: number;
 }
@@ -174,7 +263,7 @@ export class BobcatVaraSession {
   readonly statePtr: number;
   readonly workspace: BobcatBuffer;
   encode(roundObj: Record<string, number>, dataBuf: BobcatBuffer, txBuf: BobcatBuffer, dataBytes?: number, txBytes?: number): void;
-  combine(roundObj: Record<string, number>, rxSpec: BobcatRxSpec): void;
+  combine(roundObj: Record<string, number>, rxSpec: BobcatRxItemSpec): void;
   decode(outBuf: BobcatBuffer, outBytes?: number): BobcatSoftResult;
   ack(trustedPayloadBuf: BobcatBuffer, codedBuf: BobcatBuffer, payloadBytes?: number, codedBytes?: number): void;
   dispose(): void;
@@ -190,6 +279,7 @@ export class BobcatWasm {
   readonly detectedIsa: number;
   readonly workspaceAlignment: number;
 
+  dispose(): void;
   statusString(code: number): string;
   isaName(isa: number): string;
   allocAligned(byteLength: number): BobcatBuffer;
@@ -225,7 +315,7 @@ export class BobcatWasm {
   createPlan(codec: number, params: Record<string, unknown>, batch?: number, flags?: number): BobcatPlan;
   shortDecodeBatch(
     params: Record<string, unknown>,
-    rxSpec: BobcatRxSpec,
+    rxSpec: BobcatRxItemSpec,
     looks: number,
     workspaceBuf: BobcatBuffer,
     outDataBuf: BobcatBuffer,
@@ -248,10 +338,50 @@ export class BobcatWasm {
   ): void;
   varaHfControlDecode(
     varaParams: Record<string, unknown>,
-    rxSpec: BobcatRxSpec,
+    rxSpec: BobcatRxItemSpec,
     workspaceBuf: BobcatBuffer
   ): { round: Record<string, number>; report: BobcatSoftResult };
   createVaraSession(varaParams: Record<string, unknown>, policyObj?: BobcatVerifyPolicy): BobcatVaraSession;
+  tpcWorkspaceBytes(tpcParams: BobcatTpcParams): number;
+  tpcEncode(
+    tpcParams: BobcatTpcParams,
+    dataBuf: BobcatBuffer,
+    workspaceBuf: BobcatBuffer,
+    codewordBuf: BobcatBuffer,
+    dataBytes?: number,
+    codewordBytes?: number
+  ): void;
+  tpcDecode(
+    tpcParams: BobcatTpcParams,
+    receivedBuf: BobcatBuffer,
+    workspaceBuf: BobcatBuffer,
+    outDataBuf: BobcatBuffer,
+    receivedBytes?: number,
+    outDataBytes?: number
+  ): BobcatHardResult;
+  tpcDecodeSoft(
+    tpcParams: BobcatTpcParams,
+    rxSpec: BobcatRxItemSpec,
+    workspaceBuf: BobcatBuffer,
+    outDataBuf: BobcatBuffer,
+    outDataBytes?: number
+  ): BobcatSoftResult;
+  qrModel2Geometry(qrParams: BobcatQrModel2Params): BobcatQrModel2Geometry;
+  qrModel2Encode(
+    qrParams: BobcatQrModel2Params,
+    dataBuf: BobcatBuffer,
+    workspaceBuf: BobcatBuffer,
+    outputBuf: BobcatBuffer,
+    dataBytes?: number,
+    outputBytes?: number
+  ): void;
+  qrModel2DecodeSoft(
+    qrParams: BobcatQrModel2Params,
+    rxSpec: BobcatRxItemSpec,
+    workspaceBuf: BobcatBuffer,
+    outDataBuf: BobcatBuffer,
+    outDataBytes?: number
+  ): BobcatSoftResult;
 }
 
 export function loadBobcatWasm(source: WebAssembly.Module | BufferSource | Response): Promise<BobcatWasm>;

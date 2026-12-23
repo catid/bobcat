@@ -1,5 +1,5 @@
 /*
- * Bobcat (BOBCAT_1.0) — Upward-rounded Q64 floor table floor(2^(64 - j/256)) for j = 0..255
+ * Bobcat (BOBCAT_2.0) — Exact Q64 floor table floor(2^(64 - j/256)) for j = 0..255
  * Copyright (c) 2026 Christopher A. Taylor.  All rights reserved.
  * SPDX-License-Identifier: BSD-3-Clause
  */

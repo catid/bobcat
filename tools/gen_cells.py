@@ -15,6 +15,7 @@ import argparse
 from decimal import Decimal, ROUND_CEILING, ROUND_FLOOR, localcontext
 import hashlib
 import json
+import math
 from pathlib import Path
 import struct
 from typing import Any, Dict, List, Tuple
@@ -920,7 +921,9 @@ def _betacf_dec(a: Decimal, b: Decimal, x: Decimal) -> Decimal:
         d = tiny
     d = Decimal(1) / d
     h = d
-    for m in range(1, 400):
+    max_iters = 10 * int(math.isqrt(max(0, int(qab)) + 1)) + 400
+    converged = False
+    for m in range(1, max_iters + 1):
         md = Decimal(m)
         m2 = Decimal(2 * m)
         aa = md * (b - md) * x / ((qam + m2) * (a + m2))
@@ -943,7 +946,12 @@ def _betacf_dec(a: Decimal, b: Decimal, x: Decimal) -> Decimal:
         delt = d * c
         h *= delt
         if abs(delt - Decimal(1)) < eps:
+            converged = True
             break
+    if not converged:
+        raise ArithmeticError(
+            f"_betacf_dec failed to converge within {max_iters} iterations (a={a}, b={b}, x={x})"
+        )
     return h
 
 

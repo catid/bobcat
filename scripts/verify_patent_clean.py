@@ -429,21 +429,40 @@ def scan_elf_artifact(
         sec_out = subprocess.run([readelf_bin, "-SW", str(elf_path)], capture_output=True, text=True, encoding="utf-8", errors="replace")
         if sec_out.returncode != 0 or not sec_out.stdout.strip():
             return [f"{elf_path}: readelf -SW failed"]
-        for sec_name in (".rodata", ".data", ".comment"):
-            p_out = subprocess.run([readelf_bin, "-p", sec_name, str(elf_path)], capture_output=True, text=True, encoding="utf-8", errors="replace")
-            if p_out.returncode == 0 and p_out.stdout:
-                for ln in p_out.stdout.splitlines():
-                    for m in WORD_SPAN_RE.finditer(ln):
-                        fam = classify_subtokens(
-                            split_subtokens(m.group(0)),
-                            is_prose_outside_code=False,
-                            sentence_folded_words=set(),
-                            disambiguated_subtokens=disambiguated_subtokens,
-                        )
-                        if fam is not None:
-                            errors.append(f"{elf_path.name}({sec_name}): forbidden {fam} string '{m.group(0)}'")
-                            if len(errors) >= 10:
-                                return errors
+        target_secs: List[str] = []
+        for sln in sec_out.stdout.splitlines():
+            sm = re.search(r"\[\s*\d+\]\s+(\S+)\s+(PROGBITS|NOTE)\b", sln)
+            if not sm:
+                continue
+            sname = sm.group(1)
+            if sname.startswith((".rodata", ".data", ".comment", ".sdata", ".lrodata")):
+                if sname not in target_secs:
+                    target_secs.append(sname)
+        if target_secs:
+            p_cmd: List[str] = [readelf_bin]
+            for sname in target_secs:
+                p_cmd.extend(["-p", sname])
+            p_cmd.append(str(elf_path))
+            p_out = subprocess.run(p_cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
+            if p_out.returncode != 0:
+                return [f"{elf_path}: readelf -p failed ({p_out.returncode}): {p_out.stderr.strip()}"]
+            cur_sec = target_secs[0]
+            for ln in p_out.stdout.splitlines():
+                hdr_m = re.match(r"String dump of section '([^']+)'", ln.strip())
+                if hdr_m:
+                    cur_sec = hdr_m.group(1)
+                    continue
+                for m in WORD_SPAN_RE.finditer(ln):
+                    fam = classify_subtokens(
+                        split_subtokens(m.group(0)),
+                        is_prose_outside_code=False,
+                        sentence_folded_words=set(),
+                        disambiguated_subtokens=disambiguated_subtokens,
+                    )
+                    if fam is not None:
+                        errors.append(f"{elf_path.name}({cur_sec}): forbidden {fam} string '{m.group(0)}'")
+                        if len(errors) >= 10:
+                            return errors
 
     return errors
 
@@ -527,7 +546,7 @@ def audit_tree(
     for p in sorted(source_dir.rglob("*")):
         if p.is_symlink():
             target = p.resolve()
-            if not str(target).startswith(str(source_dir)):
+            if not target.is_relative_to(source_dir):
                 errors.append(f"Symlink escapes repository root: {p} -> {target}")
                 continue
         if not p.is_file():

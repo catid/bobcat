@@ -109,7 +109,7 @@ STUBEOF
     -O3 -mno-simd128 -mno-relaxed-simd -ffunction-sections -fdata-sections -fno-exceptions \
     -c "${STUBS_C}" -o "${STUBS_O}"
 
-# Exact 60 BOBCAT_1.0 C99 ABI symbols + malloc + free
+# Exact 67 BOBCAT_2.0 C99 ABI symbols + malloc + free
 BOBCAT_ABI_EXPORTS=(
     bobcat_abi_version
     bobcat_adsb_decode
@@ -141,6 +141,9 @@ BOBCAT_ABI_EXPORTS=(
     bobcat_plan_geometry
     bobcat_plan_init
     bobcat_plan_storage_bytes
+    bobcat_qr_model2_decode_soft
+    bobcat_qr_model2_encode
+    bobcat_qr_model2_geometry
     bobcat_quantize
     bobcat_rfid_decode
     bobcat_rfid_encode
@@ -151,6 +154,10 @@ BOBCAT_ABI_EXPORTS=(
     bobcat_rs1b_workspace_bytes
     bobcat_short_decode_batch
     bobcat_status_string
+    bobcat_tpc_decode
+    bobcat_tpc_decode_soft
+    bobcat_tpc_encode
+    bobcat_tpc_workspace_bytes
     bobcat_vara_hf_ack
     bobcat_vara_hf_combine
     bobcat_vara_hf_control_decode
