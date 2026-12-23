@@ -58,8 +58,7 @@ static void normalize_llr_impl(
             const int16_t *in = static_cast<const int16_t *>(src);
             const int16x8_t limit = vdupq_n_s16(-32767);
             int16x8_t lowest = zero_s16;
-            const bool need_common = (skip_idx != ~size_t{0});
-    for (; i + 8u <= count; i += 8u) {
+            for (; i + 8u <= count; i += 8u) {
                 const int16x8_t x = vld1q_s16(in + i);
                 lowest = vminq_s16(lowest, x);
                 vst1q_s16(out + i, vmaxq_s16(x, limit));
@@ -182,6 +181,7 @@ static void score_terms_impl(
     int64_t lo = 0;
     int64_t hi = 0;
     size_t i = 0u;
+    const bool need_common = (skip_idx != ~size_t{0});
 
     for (; i + 8u <= count; i += 8u) {
         const int16x8_t ell = vld1q_s16(llrs_q8 + i);
