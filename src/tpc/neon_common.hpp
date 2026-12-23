@@ -12,7 +12,7 @@
 
 namespace bobcat::tpc::neon_detail {
 
-static inline void neon_transpose_8x8_i16(
+static BOBCAT_TPC_FORCEINLINE void neon_transpose_8x8_i16(
     const int16_t *src, size_t src_stride,
     int16_t *dst, size_t dst_stride) noexcept {
     const int16x8_t r0 = vld1q_s16(src + 0u * src_stride);
@@ -52,21 +52,21 @@ static inline void neon_transpose_8x8_i16(
     vst1q_s16(dst + 7u * dst_stride, vreinterpretq_s16_s64(vtrn2q_s64(b3, b7)));
 }
 
-static inline void reduce_min4_neon(int16x8_t keys, int16_t *buf, int16_t &k0, int16_t &k1, int16_t &k2, int16_t &k3) noexcept {
+static BOBCAT_TPC_FORCEINLINE void reduce_min4_neon(int16x8_t keys, int16_t *buf, int16_t &k0, int16_t &k1, int16_t &k2, int16_t &k3) noexcept {
     vst1q_s16(buf, keys);
     for (uint32_t i = 0u; i < 8u; ++i) {
         min4_insert_key16(buf[i], k0, k1, k2, k3);
     }
 }
 
-static inline uint8_t pack_sign_msb8_neon(int16x8_t lin8) noexcept {
+static BOBCAT_TPC_FORCEINLINE uint8_t pack_sign_msb8_neon(int16x8_t lin8) noexcept {
     static constexpr uint16_t kWeights[8] = { 0x80u, 0x40u, 0x20u, 0x10u, 0x08u, 0x04u, 0x02u, 0x01u };
     const uint16x8_t neg = vcltq_s16(lin8, vdupq_n_s16(0));
     const uint16x8_t w = vld1q_u16(kWeights);
     return static_cast<uint8_t>(vaddvq_u16(vandq_u16(neg, w)));
 }
 
-static inline int16x8_t unpack_sign_msb8_neon(uint8_t hb) noexcept {
+static BOBCAT_TPC_FORCEINLINE int16x8_t unpack_sign_msb8_neon(uint8_t hb) noexcept {
     static constexpr uint16_t kWeights[8] = { 0x80u, 0x40u, 0x20u, 0x10u, 0x08u, 0x04u, 0x02u, 0x01u };
     const uint16x8_t w = vld1q_u16(kWeights);
     const uint16x8_t b = vdupq_n_u16(hb);

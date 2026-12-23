@@ -13,15 +13,18 @@
 
 #if defined(_MSC_VER)
 #  define BOBCAT_TPC_NOINLINE __declspec(noinline)
+#  define BOBCAT_TPC_FORCEINLINE __forceinline
 #elif defined(__GNUC__) || defined(__clang__)
 #  define BOBCAT_TPC_NOINLINE __attribute__((noinline))
+#  define BOBCAT_TPC_FORCEINLINE __attribute__((always_inline)) inline
 #else
 #  define BOBCAT_TPC_NOINLINE
+#  define BOBCAT_TPC_FORCEINLINE inline
 #endif
 
 namespace bobcat::tpc {
 
-static inline void min4_insert_key16(int16_t v, int16_t &k0, int16_t &k1, int16_t &k2, int16_t &k3) noexcept {
+static BOBCAT_TPC_FORCEINLINE void min4_insert_key16(int16_t v, int16_t &k0, int16_t &k1, int16_t &k2, int16_t &k3) noexcept {
     if (v < k0) { const int16_t t = k0; k0 = v; v = t; }
     if (v < k1) { const int16_t t = k1; k1 = v; v = t; }
     if (v < k2) { const int16_t t = k2; k2 = v; v = t; }
@@ -31,7 +34,7 @@ static inline void min4_insert_key16(int16_t v, int16_t &k0, int16_t &k1, int16_
 // Portable 64-bit SWAR 8x8 MSB-first bit-block transpose:
 // Input: 8 rows src[0..7 * row_stride], bit (r, c) is (src[r * row_stride] >> (7 - c)) & 1.
 // Output: 8 rows dst[0..7 * dst_stride], bit (c, r) is (dst[c * dst_stride] >> (7 - r)) & 1.
-static inline void swar_transpose_8x8_msb(
+static BOBCAT_TPC_FORCEINLINE void swar_transpose_8x8_msb(
     const uint8_t *src, size_t src_stride,
     uint8_t *dst, size_t dst_stride) noexcept {
     uint64_t x =
@@ -60,7 +63,7 @@ static inline void swar_transpose_8x8_msb(
 }
 
 // Shared exact 1D eBCH(N, K, 6) row encoder (used by all backends after ISA parity reduction)
-static inline void encode_one_row_128(const uint8_t *in_row, uint8_t *out_row) noexcept {
+static BOBCAT_TPC_FORCEINLINE void encode_one_row_128(const uint8_t *in_row, uint8_t *out_row) noexcept {
     memcpy(out_row, in_row, 14u);
     const uint8_t b14 = static_cast<uint8_t>(in_row[14] & 0x80u); // bit 112
     uint16_t rem = kEbch128.enc_byte_rem[14][b14];
@@ -73,7 +76,7 @@ static inline void encode_one_row_128(const uint8_t *in_row, uint8_t *out_row) n
     out_row[15] = static_cast<uint8_t>((rem & 0x7Fu) << 1u);
 }
 
-static inline void encode_one_row_256(const uint8_t *in_row, uint8_t *out_row) noexcept {
+static BOBCAT_TPC_FORCEINLINE void encode_one_row_256(const uint8_t *in_row, uint8_t *out_row) noexcept {
     memcpy(out_row, in_row, 29u);
     const uint8_t b29 = static_cast<uint8_t>(in_row[29] & 0xFEu); // bits 232..238 (7 bits)
     uint16_t rem = kEbch256.enc_byte_rem[29][b29];

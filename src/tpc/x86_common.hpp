@@ -13,7 +13,7 @@
 namespace bobcat::tpc::x86_detail {
 
 // 15-instruction 8x8 MSB-first bit-block transpose via _mm_movemask_epi8 + _mm_add_epi8
-static inline void sse2_transpose_8x8_msb(
+static BOBCAT_TPC_FORCEINLINE void sse2_transpose_8x8_msb(
     const uint8_t *src, size_t src_stride,
     uint8_t *dst, size_t dst_stride) noexcept {
     __m128i v = _mm_set_epi8(
@@ -32,7 +32,7 @@ static inline void sse2_transpose_8x8_msb(
     }
 }
 
-static inline void sse2_transpose_8x8_i16(
+static BOBCAT_TPC_FORCEINLINE void sse2_transpose_8x8_i16(
     const int16_t *src, size_t src_stride,
     int16_t *dst, size_t dst_stride) noexcept {
     const __m128i r0 = _mm_loadu_si128(reinterpret_cast<const __m128i *>(src + 0u * src_stride));
@@ -73,7 +73,7 @@ static inline void sse2_transpose_8x8_i16(
 }
 
 // Merge 8 distinct keys from __m128i into sorted scalar min4 (k0 < k1 < k2 < k3)
-static inline void reduce_min4_m128i(__m128i keys, int16_t &k0, int16_t &k1, int16_t &k2, int16_t &k3) noexcept {
+static BOBCAT_TPC_FORCEINLINE void reduce_min4_m128i(__m128i keys, int16_t &k0, int16_t &k1, int16_t &k2, int16_t &k3) noexcept {
     alignas(16) int16_t buf[8];
     _mm_store_si128(reinterpret_cast<__m128i *>(buf), keys);
     for (uint32_t i = 0u; i < 8u; ++i) {
@@ -81,7 +81,7 @@ static inline void reduce_min4_m128i(__m128i keys, int16_t &k0, int16_t &k1, int
     }
 }
 
-static inline uint8_t pack_sign_msb8_m128i(__m128i lin8) noexcept {
+static BOBCAT_TPC_FORCEINLINE uint8_t pack_sign_msb8_m128i(__m128i lin8) noexcept {
     // Lane 0 -> bit 7 (MSB), ..., lane 7 -> bit 0 (LSB)
     const __m128i neg = _mm_srai_epi16(lin8, 15);
     const __m128i rev_shuf = _mm_set_epi8(
@@ -91,7 +91,7 @@ static inline uint8_t pack_sign_msb8_m128i(__m128i lin8) noexcept {
     return static_cast<uint8_t>(_mm_movemask_epi8(packed) & 0xFF);
 }
 
-static inline __m128i unpack_sign_msb8_m128i(uint8_t hb) noexcept {
+static BOBCAT_TPC_FORCEINLINE __m128i unpack_sign_msb8_m128i(uint8_t hb) noexcept {
     const __m128i bvec = _mm_set1_epi16(static_cast<int16_t>(hb));
     const __m128i masks = _mm_set_epi16(0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80);
     return _mm_cmpeq_epi16(_mm_and_si128(bvec, masks), masks);
