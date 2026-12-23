@@ -296,6 +296,13 @@ typedef bobcat_status_t (*fn_57_ble_decode_t)(const bobcat_context_t *, const bo
 typedef bobcat_status_t (*fn_58_rfid_workspace_bytes_t)(const bobcat_rfid_params_t *, size_t *);
 typedef bobcat_status_t (*fn_59_rfid_encode_t)(const bobcat_context_t *, const bobcat_rfid_params_t *, bobcat_ro_t, bobcat_rw_t, bobcat_rw_t);
 typedef bobcat_status_t (*fn_60_rfid_decode_t)(const bobcat_context_t *, const bobcat_rfid_params_t *, const bobcat_rx_t *, bobcat_rw_t, bobcat_rw_t, bobcat_soft_result_t *);
+typedef bobcat_status_t (*fn_61_tpc_workspace_bytes_t)(const bobcat_tpc_params_t *, size_t *);
+typedef bobcat_status_t (*fn_62_tpc_encode_t)(const bobcat_context_t *, const bobcat_tpc_params_t *, bobcat_ro_t, bobcat_rw_t, bobcat_rw_t);
+typedef bobcat_status_t (*fn_63_tpc_decode_t)(const bobcat_context_t *, const bobcat_tpc_params_t *, bobcat_ro_t, bobcat_rw_t, bobcat_rw_t, bobcat_hard_result_t *);
+typedef bobcat_status_t (*fn_64_tpc_decode_soft_t)(const bobcat_context_t *, const bobcat_tpc_params_t *, const bobcat_rx_t *, bobcat_rw_t, bobcat_rw_t, bobcat_soft_result_t *);
+typedef bobcat_status_t (*fn_65_qr_model2_geometry_t)(const bobcat_qr_model2_params_t *, bobcat_qr_model2_geometry_t *);
+typedef bobcat_status_t (*fn_66_qr_model2_encode_t)(const bobcat_context_t *, const bobcat_qr_model2_params_t *, bobcat_ro_t, bobcat_rw_t, bobcat_rw_t);
+typedef bobcat_status_t (*fn_67_qr_model2_decode_soft_t)(const bobcat_context_t *, const bobcat_qr_model2_params_t *, const bobcat_rx_t *, bobcat_rw_t, bobcat_rw_t, bobcat_soft_result_t *);
 
 #define BOBCAT_ASSERT_FN(sym, ty) \
     _Static_assert(_Generic(&(sym), ty: 1, default: 0), "ABI signature mismatch: " #sym)
@@ -360,6 +367,13 @@ BOBCAT_ASSERT_FN(bobcat_ble_decode, fn_57_ble_decode_t);
 BOBCAT_ASSERT_FN(bobcat_rfid_workspace_bytes, fn_58_rfid_workspace_bytes_t);
 BOBCAT_ASSERT_FN(bobcat_rfid_encode, fn_59_rfid_encode_t);
 BOBCAT_ASSERT_FN(bobcat_rfid_decode, fn_60_rfid_decode_t);
+BOBCAT_ASSERT_FN(bobcat_tpc_workspace_bytes, fn_61_tpc_workspace_bytes_t);
+BOBCAT_ASSERT_FN(bobcat_tpc_encode, fn_62_tpc_encode_t);
+BOBCAT_ASSERT_FN(bobcat_tpc_decode, fn_63_tpc_decode_t);
+BOBCAT_ASSERT_FN(bobcat_tpc_decode_soft, fn_64_tpc_decode_soft_t);
+BOBCAT_ASSERT_FN(bobcat_qr_model2_geometry, fn_65_qr_model2_geometry_t);
+BOBCAT_ASSERT_FN(bobcat_qr_model2_encode, fn_66_qr_model2_encode_t);
+BOBCAT_ASSERT_FN(bobcat_qr_model2_decode_soft, fn_67_qr_model2_decode_soft_t);
 
 #undef BOBCAT_ASSERT_FN
 
@@ -424,6 +438,13 @@ typedef struct {
     fn_58_rfid_workspace_bytes_t rfid_workspace_bytes;
     fn_59_rfid_encode_t rfid_encode;
     fn_60_rfid_decode_t rfid_decode;
+    fn_61_tpc_workspace_bytes_t tpc_workspace_bytes;
+    fn_62_tpc_encode_t tpc_encode;
+    fn_63_tpc_decode_t tpc_decode;
+    fn_64_tpc_decode_soft_t tpc_decode_soft;
+    fn_65_qr_model2_geometry_t qr_model2_geometry;
+    fn_66_qr_model2_encode_t qr_model2_encode;
+    fn_67_qr_model2_decode_soft_t qr_model2_decode_soft;
 } BobcatFnTable;
 
 static BobcatFnTable g_fn;
@@ -3197,23 +3218,23 @@ static BOBCAT_NOINLINE void cleanup_batch_with_retained_reps(
  * Fastcall hot-path entrypoints (0 B / 0 B tracemalloc & 0 C malloc)
  * -------------------------------------------------------------------------- */
 
-/* _bind_fn_table(tuple_of_60_ints, exc_tuple_of_6) */
+/* _bind_fn_table(tuple_of_67_ints, exc_tuple_of_6) */
 static PyObject *py_bind_fn_table(PyObject *Py_UNUSED(self), PyObject *args) {
     PyObject *fn_seq = NULL;
     PyObject *exc_seq = NULL;
     if (!PyArg_ParseTuple(args, "OO", &fn_seq, &exc_seq)) {
         return NULL;
     }
-    if (!PyTuple_Check(fn_seq) || PyTuple_GET_SIZE(fn_seq) != 60) {
-        PyErr_SetString(PyExc_ValueError, "fn_seq must be a 60-element tuple of function addresses");
+    if (!PyTuple_Check(fn_seq) || PyTuple_GET_SIZE(fn_seq) != 67) {
+        PyErr_SetString(PyExc_ValueError, "fn_seq must be a 67-element tuple of function addresses");
         return NULL;
     }
     if (!PyTuple_Check(exc_seq) || PyTuple_GET_SIZE(exc_seq) != 6) {
         PyErr_SetString(PyExc_ValueError, "exc_seq must be a 6-element tuple of exception classes");
         return NULL;
     }
-    uintptr_t addrs[60];
-    for (int i = 0; i < 60; ++i) {
+    uintptr_t addrs[67];
+    for (int i = 0; i < 67; ++i) {
         unsigned long long v = PyLong_AsUnsignedLongLong(PyTuple_GET_ITEM(fn_seq, i));
         if (PyErr_Occurred() || v == 0ULL) {
             if (!PyErr_Occurred()) {
@@ -3225,7 +3246,7 @@ static PyObject *py_bind_fn_table(PyObject *Py_UNUSED(self), PyObject *args) {
     }
 
     BobcatFnTable tbl;
-    _Static_assert(sizeof(BobcatFnTable) == 60 * sizeof(void *), "BobcatFnTable must have 60 pointers");
+    _Static_assert(sizeof(BobcatFnTable) == 67 * sizeof(void *), "BobcatFnTable must have 67 pointers");
     memcpy(&tbl, addrs, sizeof(tbl));
 
     uint32_t abi = tbl.abi_version();
@@ -3488,6 +3509,8 @@ static PyObject *py_encode_fast(PyObject *Py_UNUSED(self), PyObject *const *args
         bobcat_ble_params_t ble;
         bobcat_adsb_params_t adsb;
         bobcat_rfid_params_t rfid;
+        bobcat_tpc_params_t tpc;
+        bobcat_qr_model2_params_t qr;
     } p;
     memset(&p, 0, sizeof(p));
 
@@ -3590,6 +3613,16 @@ static PyObject *py_encode_fast(PyObject *Py_UNUSED(self), PyObject *const *args
             }
             break;
         }
+        case 9u: {
+            if (extract_params_bytes(args[2], &p.tpc, sizeof(p.tpc), "tpc_params") < 0) return NULL;
+            has_req_dims = 0;
+            break;
+        }
+        case 10u: {
+            if (extract_params_bytes(args[2], &p.qr, sizeof(p.qr), "qr_model2_params") < 0) return NULL;
+            has_req_dims = 0;
+            break;
+        }
         default:
             PyErr_SetString(PyExc_ValueError, "Unknown encode kind");
             return NULL;
@@ -3647,6 +3680,8 @@ static PyObject *py_encode_fast(PyObject *Py_UNUSED(self), PyObject *const *args
                 case 6u: st = g_fn.ble_encode(ctx_obj->ctx, &p.ble, ro_in, rw_ws, rw_out); break;
                 case 7u: st = g_fn.adsb_encode(ctx_obj->ctx, &p.adsb, ro_in, rw_ws, rw_out); break;
                 case 8u: st = g_fn.rfid_encode(ctx_obj->ctx, &p.rfid, ro_in, rw_ws, rw_out); break;
+                case 9u: st = g_fn.tpc_encode(ctx_obj->ctx, &p.tpc, ro_in, rw_ws, rw_out); break;
+                case 10u: st = g_fn.qr_model2_encode(ctx_obj->ctx, &p.qr, ro_in, rw_ws, rw_out); break;
                 default: st = BOBCAT_ERR_INVALID_ARG; break;
             }
             ws_leave_nogil(&wsh);
@@ -3691,6 +3726,7 @@ static PyObject *py_decode_hard_fast(PyObject *Py_UNUSED(self), PyObject *const 
     union {
         bobcat_rs1b_params_t rs1b;
         bobcat_golay_short_params_t golay;
+        bobcat_tpc_params_t tpc;
     } p;
     memset(&p, 0, sizeof(p));
 
@@ -3727,6 +3763,15 @@ static PyObject *py_decode_hard_fast(PyObject *Py_UNUSED(self), PyObject *const 
             return raise_bobcat_status(BOBCAT_ERR_INVALID_ARG, "invalid GolayShort copies parameter");
         }
         has_req_dims = gd_rc;
+    } else if (kind == 3u) {
+        if (words != 1u) {
+            return raise_bobcat_status(BOBCAT_ERR_INVALID_ARG, "words must be 1 for TPC");
+        }
+        if (args[6] != Py_None) {
+            return raise_bobcat_status(BOBCAT_ERR_INVALID_ARG, "TPC hard decode does not accept erasure mask");
+        }
+        if (extract_params_bytes(args[2], &p.tpc, sizeof(p.tpc), "tpc_params") < 0) return NULL;
+        has_req_dims = 0;
     } else {
         PyErr_SetString(PyExc_ValueError, "Unknown hard decode kind");
         return NULL;
@@ -3753,7 +3798,7 @@ static PyObject *py_decode_hard_fast(PyObject *Py_UNUSED(self), PyObject *const 
     int deferred_lock_err = LOCK_OK;
     const char *deferred_detail = NULL;
 
-    if (kind == 2u || (words == 1u && !PyTuple_Check(args[10]) && !PyList_Check(args[10]))) {
+    if (kind == 2u || kind == 3u || (words == 1u && !PyTuple_Check(args[10]) && !PyList_Check(args[10]))) {
         if (!PyObject_TypeCheck(args[10], &NativeHardResultType)) {
             PyErr_SetString(PyExc_TypeError, "report must be a HardResult instance");
             return NULL;
@@ -3874,8 +3919,10 @@ static PyObject *py_decode_hard_fast(PyObject *Py_UNUSED(self), PyObject *const 
                 if (st == BOBCAT_OK) {
                     if (kind == 1u) {
                         st = g_fn.rs1b_decode(ctx_obj->ctx, &p.rs1b, words, ro_rx, ro_er, rw_ws, rw_out, rep_ptr, words);
-                    } else {
+                    } else if (kind == 2u) {
                         st = g_fn.golay_short_decode(ctx_obj->ctx, &p.golay, ro_rx, rw_ws, rw_out, rep_ptr);
+                    } else {
+                        st = g_fn.tpc_decode(ctx_obj->ctx, &p.tpc, ro_rx, rw_ws, rw_out, rep_ptr);
                     }
                 }
                 ws_leave_nogil(&wsh);
@@ -3970,6 +4017,8 @@ static PyObject *py_decode_soft_fast(PyObject *Py_UNUSED(self), PyObject *const 
         bobcat_adsb_params_t adsb;
         bobcat_ble_params_t ble;
         bobcat_rfid_params_t rfid;
+        bobcat_tpc_params_t tpc;
+        bobcat_qr_model2_params_t qr;
     } p;
     memset(&p, 0, sizeof(p));
 
@@ -4127,6 +4176,14 @@ static PyObject *py_decode_soft_fast(PyObject *Py_UNUSED(self), PyObject *const 
                 has_req_llr = 1;
                 has_req_out = 1;
             }
+            break;
+        }
+        case 12u: {
+            if (extract_params_bytes(args[2], &p.tpc, sizeof(p.tpc), "tpc_params") < 0) return NULL;
+            break;
+        }
+        case 13u: {
+            if (extract_params_bytes(args[2], &p.qr, sizeof(p.qr), "qr_model2_params") < 0) return NULL;
             break;
         }
         default:
@@ -4370,6 +4427,12 @@ static PyObject *py_decode_soft_fast(PyObject *Py_UNUSED(self), PyObject *const 
                             break;
                         case 11u:
                             st = g_fn.rfid_decode(ctx_obj->ctx, &p.rfid, &rx, rw_ws, rw_out, rep_ptr);
+                            break;
+                        case 12u:
+                            st = g_fn.tpc_decode_soft(ctx_obj->ctx, &p.tpc, &rx, rw_ws, rw_out, rep_ptr);
+                            break;
+                        case 13u:
+                            st = g_fn.qr_model2_decode_soft(ctx_obj->ctx, &p.qr, &rx, rw_ws, rw_out, rep_ptr);
                             break;
                         default:
                             st = BOBCAT_ERR_INVALID_ARG;
@@ -5227,6 +5290,8 @@ static PyObject *py_plan_create(PyObject *Py_UNUSED(self), PyObject *const *args
         _Alignas(8) bobcat_adsb_params_t adsb;
         _Alignas(8) bobcat_ble_params_t ble;
         _Alignas(8) bobcat_rfid_params_t rfid;
+        _Alignas(8) bobcat_tpc_params_t tpc;
+        _Alignas(8) bobcat_qr_model2_params_t qr;
         _Alignas(8) uint8_t raw[64];
     } p;
     memset(&p, 0, sizeof(p));
@@ -5273,6 +5338,12 @@ static PyObject *py_plan_create(PyObject *Py_UNUSED(self), PyObject *const *args
             break;
         case BOBCAT_CODEC_RFID:
             if (extract_params_bytes(args[4], &p.rfid, sizeof(p.rfid), "rfid_params") < 0) return NULL;
+            break;
+        case BOBCAT_CODEC_TPC:
+            if (extract_params_bytes(args[4], &p.tpc, sizeof(p.tpc), "tpc_params") < 0) return NULL;
+            break;
+        case BOBCAT_CODEC_QR_MODEL2:
+            if (extract_params_bytes(args[4], &p.qr, sizeof(p.qr), "qr_model2_params") < 0) return NULL;
             break;
         default:
             break;
@@ -5549,7 +5620,7 @@ static PyObject *py_plan_decode_fast(PyObject *Py_UNUSED(self), PyObject *const 
                     ? pl->geom.wire_bytes
                     : pl->geom.data_bytes;
                 if (ro_rx.bytes != pl->geom.wire_bytes ||
-                    rw_out.bytes != exp_dec ||
+                    rw_out.bytes < exp_dec ||
                     (has_er && ro_er.bytes != pl->geom.wire_bytes)) {
                     st = (ro_rx.bytes < pl->geom.wire_bytes || rw_out.bytes < exp_dec)
                         ? BOBCAT_ERR_BUFFER_TOO_SMALL : BOBCAT_ERR_INVALID_ARG;
@@ -5750,7 +5821,7 @@ static PyObject *py_plan_decode_soft_fast(PyObject *Py_UNUSED(self), PyObject *c
                 const size_t exp_dec = (pl->geom.codec == BOBCAT_CODEC_RS1B || pl->geom.codec == BOBCAT_CODEC_ADSB)
                     ? pl->geom.wire_bytes
                     : pl->geom.data_bytes;
-                if (llr_data.count != pl->geom.wire_bits || rw_out.bytes != exp_dec) {
+                if (llr_data.count != pl->geom.wire_bits || rw_out.bytes < exp_dec) {
                     st = (llr_data.count < pl->geom.wire_bits || rw_out.bytes < exp_dec)
                         ? BOBCAT_ERR_BUFFER_TOO_SMALL : BOBCAT_ERR_INVALID_ARG;
                 } else {
@@ -5951,7 +6022,7 @@ static PyTypeObject NativePlanType = {
 };
 
 static PyMethodDef ext_methods[] = {
-    {"_bind_fn_table", py_bind_fn_table, METH_VARARGS, "Bind 60 BOBCAT_1.0 C function pointers."},
+    {"_bind_fn_table", py_bind_fn_table, METH_VARARGS, "Bind 67 BOBCAT_2.0 C function pointers."},
     {"quantize_fast", (PyCFunction)(void (*)(void))py_quantize_fast, METH_FASTCALL, "Zero-alloc bobcat_quantize."},
     {"llr_accumulate_fast", (PyCFunction)(void (*)(void))py_llr_accumulate_fast, METH_FASTCALL, "Zero-alloc bobcat_llr_accumulate."},
     {"llr_finalize_i8_fast", (PyCFunction)(void (*)(void))py_llr_finalize_i8_fast, METH_FASTCALL, "Zero-alloc bobcat_llr_finalize_i8."},
@@ -5974,7 +6045,7 @@ static PyMethodDef ext_methods[] = {
 static struct PyModuleDef ext_module = {
     PyModuleDef_HEAD_INIT,
     .m_name = "bobcat._libbobcat_ext",
-    .m_doc = "Baseline-ISA zero-allocation CPython bridge for BOBCAT_1.0.",
+    .m_doc = "Baseline-ISA zero-allocation CPython bridge for BOBCAT_2.0.",
     .m_size = -1,
     .m_methods = ext_methods,
 };

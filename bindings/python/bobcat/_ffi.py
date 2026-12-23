@@ -1,9 +1,9 @@
 # Copyright (c) 2026 Christopher A. Taylor.  All rights reserved.
 # SPDX-License-Identifier: BSD-3-Clause
-"""Low-level ctypes declarations & layout verification for all 60 BOBCAT_1.0 C99 exports.
+"""Low-level ctypes declarations & layout verification for all 67 BOBCAT_2.0 C99 exports.
 
 High-level `bobcat.codec` requires the compiled `_libbobcat_ext` CPython C extension
-for zero-allocation buffer-protocol hot paths, while `bobcat._ffi.lib` binds all 60
+for zero-allocation buffer-protocol hot paths, while `bobcat._ffi.lib` binds all 67
 exported C99 functions directly via `ctypes` for FFI verification and low-level interop.
 """
 
@@ -83,6 +83,8 @@ class Codec(enum.IntEnum):
     ADSB = 8
     BLE = 9
     RFID = 10
+    TPC = 11
+    QR_MODEL2 = 12
 
 
 class CheckFlag(enum.IntFlag):
@@ -250,8 +252,27 @@ class RfidProfile(enum.IntEnum):
     QUERY = 2
 
 
+class TpcProfile(enum.IntEnum):
+    TPC_128X128 = 1
+    TPC_128X128_CRC32C = 2
+    TPC_256X256 = 3
+    TPC_256X256_CRC32C = 4
+
+
+class QrEcLevel(enum.IntEnum):
+    L = 0
+    M = 1
+    Q = 2
+    H = 3
+
+
+class QrInputKind(enum.IntEnum):
+    CODEWORD_LLRS = 0
+    GRID_LLRS = 1
+
+
 class BobcatError(Exception):
-    """Base exception for BOBCAT_1.0 operational errors."""
+    """Base exception for BOBCAT_2.0 operational errors."""
 
     status: int = int(Status.ERR_INTERNAL)
 
@@ -584,6 +605,45 @@ class RfidParamsC(ctypes.Structure):
     ]
 
 
+class TpcParamsC(ctypes.Structure):
+    _fields_ = [
+        ("profile", ctypes.c_uint32),
+        ("half_iterations", ctypes.c_uint32),
+        ("chase_bits", ctypes.c_uint32),
+        ("flags", ctypes.c_uint32),
+    ]
+
+
+class QrModel2ParamsC(ctypes.Structure):
+    _fields_ = [
+        ("version", ctypes.c_uint32),
+        ("ec_level", ctypes.c_uint32),
+        ("mask_pattern", ctypes.c_uint32),
+        ("input_kind", ctypes.c_uint32),
+        ("soft_mode", ctypes.c_uint32),
+        ("flags", ctypes.c_uint32),
+    ]
+
+
+class QrModel2GeometryC(ctypes.Structure):
+    _fields_ = [
+        ("dimension", ctypes.c_uint32),
+        ("total_blocks", ctypes.c_uint32),
+        ("group1_blocks", ctypes.c_uint32),
+        ("group2_blocks", ctypes.c_uint32),
+        ("group1_n", ctypes.c_uint32),
+        ("group1_k", ctypes.c_uint32),
+        ("group2_n", ctypes.c_uint32),
+        ("group2_k", ctypes.c_uint32),
+        ("parity_bytes", ctypes.c_uint32),
+        ("remainder_bits", ctypes.c_uint32),
+        ("total_codewords", ctypes.c_size_t),
+        ("data_bytes", ctypes.c_size_t),
+        ("expected_llr_count", ctypes.c_size_t),
+        ("workspace_bytes", ctypes.c_size_t),
+    ]
+
+
 class PlanSpecC(ctypes.Structure):
     _fields_ = [
         ("codec", ctypes.c_uint32),
@@ -610,7 +670,7 @@ class GeometryC(ctypes.Structure):
 
 def _require_abi_layout(cond: bool, label: str) -> None:
     if not cond:
-        raise RuntimeError(f"BOBCAT_1.0 ctypes ABI layout mismatch: {label}")
+        raise RuntimeError(f"BOBCAT_2.0 ctypes ABI layout mismatch: {label}")
 
 
 _U64_PAD = ctypes.alignment(ctypes.c_uint64) - 4
@@ -640,6 +700,9 @@ _require_abi_layout(ctypes.sizeof(QrnParamsC) == 20, "QrnParamsC size")
 _require_abi_layout(ctypes.sizeof(AdsbParamsC) == 20, "AdsbParamsC size")
 _require_abi_layout(ctypes.sizeof(BleParamsC) == 24, "BleParamsC size")
 _require_abi_layout(ctypes.sizeof(RfidParamsC) == 28, "RfidParamsC size")
+_require_abi_layout(ctypes.sizeof(TpcParamsC) == 16, "TpcParamsC size")
+_require_abi_layout(ctypes.sizeof(QrModel2ParamsC) == 24, "QrModel2ParamsC size")
+_require_abi_layout(ctypes.sizeof(QrModel2GeometryC) == 40 + 4 * ctypes.sizeof(ctypes.c_size_t), "QrModel2GeometryC size")
 if ctypes.sizeof(ctypes.c_void_p) == 8:
     _require_abi_layout(ctypes.sizeof(RoSpanC) == 16, "RoSpanC LP64 size")
     _require_abi_layout(ctypes.sizeof(RwSpanC) == 16, "RwSpanC LP64 size")
@@ -811,9 +874,16 @@ SYMBOL_SPECS = [
     ("bobcat_rfid_workspace_bytes", [ctypes.POINTER(RfidParamsC), _p_sz], _c_status),
     ("bobcat_rfid_encode", [_p_ctx, ctypes.POINTER(RfidParamsC), RoSpanC, RwSpanC, RwSpanC], _c_status),
     ("bobcat_rfid_decode", [_p_ctx, ctypes.POINTER(RfidParamsC), _p_rx, RwSpanC, RwSpanC, _p_sres], _c_status),
+    ("bobcat_tpc_workspace_bytes", [ctypes.POINTER(TpcParamsC), _p_sz], _c_status),
+    ("bobcat_tpc_encode", [_p_ctx, ctypes.POINTER(TpcParamsC), RoSpanC, RwSpanC, RwSpanC], _c_status),
+    ("bobcat_tpc_decode", [_p_ctx, ctypes.POINTER(TpcParamsC), RoSpanC, RwSpanC, RwSpanC, _p_hres], _c_status),
+    ("bobcat_tpc_decode_soft", [_p_ctx, ctypes.POINTER(TpcParamsC), _p_rx, RwSpanC, RwSpanC, _p_sres], _c_status),
+    ("bobcat_qr_model2_geometry", [ctypes.POINTER(QrModel2ParamsC), ctypes.POINTER(QrModel2GeometryC)], _c_status),
+    ("bobcat_qr_model2_encode", [_p_ctx, ctypes.POINTER(QrModel2ParamsC), RoSpanC, RwSpanC, RwSpanC], _c_status),
+    ("bobcat_qr_model2_decode_soft", [_p_ctx, ctypes.POINTER(QrModel2ParamsC), _p_rx, RwSpanC, RwSpanC, _p_sres], _c_status),
 ]
 
-_require_abi_layout(len(SYMBOL_SPECS) == 60, "SYMBOL_SPECS count != 60")
+_require_abi_layout(len(SYMBOL_SPECS) == 67, "SYMBOL_SPECS count != 67")
 
 _fn_addrs = []
 for _sym_name, _argtypes, _restype in SYMBOL_SPECS:

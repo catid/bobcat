@@ -1,6 +1,6 @@
 # Copyright (c) 2026 Christopher A. Taylor.  All rights reserved.
 # SPDX-License-Identifier: BSD-3-Clause
-"""Safe zero-allocation Python bindings for catid/bobcat (BOBCAT_1.0)."""
+"""Safe zero-allocation Python bindings for catid/bobcat (BOBCAT_2.0)."""
 
 from ._ffi import (
     BOBCAT_ABI_VERSION,
@@ -36,7 +36,10 @@ from ._ffi import (
     OsdFlag,
     OsdProfile,
     QrProfile,
+    QrEcLevel,
+    QrInputKind,
     RfidProfile,
+    TpcProfile,
     RsBasis,
     RsSoftMode,
     ShortAlgorithm,
@@ -76,7 +79,10 @@ from .codec import (
     QrHeader,
     QrnParams,
     Result,
+    QrModel2,
+    QrModel2Geometry,
     Rfid,
+    Tpc,
     Rs1b,
     ShortBatchDecoded,
     ShortBatchResult,
@@ -96,7 +102,7 @@ from .codec import (
     short_encode,
 )
 
-__version__ = "1.0.0"
+__version__ = "2.0.0"
 
 __all__ = [
     "__version__",
@@ -143,6 +149,9 @@ __all__ = [
     "VaraRate",
     "VaraRoundKind",
     "RfidProfile",
+    "TpcProfile",
+    "QrEcLevel",
+    "QrInputKind",
     "BobcatError",
     "BobcatRejectedError",
     "BobcatUncorrectableError",
@@ -182,6 +191,9 @@ __all__ = [
     "Adsb",
     "Ble",
     "Rfid",
+    "Tpc",
+    "QrModel2",
+    "QrModel2Geometry",
     "ShortLook",
     "ShortBatchResult",
     "ShortBatchDecoded",

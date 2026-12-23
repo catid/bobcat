@@ -28,7 +28,10 @@ from ._ffi import (
     OsdFlag,
     OsdProfile,
     QrProfile,
+    QrEcLevel,
+    QrInputKind,
     RfidProfile,
+    TpcProfile,
     RsBasis,
     RsSoftMode,
     ShortAlgorithm,
@@ -117,10 +120,18 @@ def _count_kept_coded_bits(total_steps: int, period: int, puncture: int) -> int:
 
 
 def _coerce_llr_buffer(llrs: Union[BufferLike, Sequence[int]], width: int) -> BufferLike:
+    code = "b" if width == 8 else "h"
     if isinstance(llrs, (list, tuple)):
-        code = "b" if width == 8 else "h"
         return array.array(code, llrs)
-    return llrs
+    try:
+        mv = memoryview(llrs)  # type: ignore[arg-type]
+    except TypeError:
+        if isinstance(llrs, Sequence):
+            return array.array(code, llrs)
+        return llrs  # type: ignore[return-value]
+    else:
+        mv.release()
+        return llrs  # type: ignore[return-value]
 
 
 @dataclass(frozen=True)
@@ -244,7 +255,19 @@ class Context:
         samples_q12: Union[BufferLike, Sequence[int]],
         width: int = 16,
     ) -> "array.array[int]":
-        src = array.array("h", samples_q12) if isinstance(samples_q12, (list, tuple)) else samples_q12
+        if isinstance(samples_q12, (list, tuple)):
+            src: BufferLike = array.array("h", samples_q12)
+        else:
+            try:
+                _probe_mv = memoryview(samples_q12)  # type: ignore[arg-type]
+            except TypeError:
+                if isinstance(samples_q12, Sequence):
+                    src = array.array("h", samples_q12)
+                else:
+                    raise TypeError("samples_q12 must be an int16 (h) buffer or sequence of int") from None
+            else:
+                _probe_mv.release()
+                src = samples_q12  # type: ignore[assignment]
         with memoryview(src) as mv:
             if _norm_pep3118_fmt(mv.format) != "h" or mv.itemsize != 2:
                 raise TypeError("samples_q12 must be an int16 (h) buffer or sequence of int")
@@ -1661,13 +1684,14 @@ class GolayShort:
         ref_width: int = 16,
     ) -> Tuple[bytes, SoftResult]:
         llr_buf = _coerce_llr_buffer(llrs, llr_width)
+        ref_buf = _coerce_llr_buffer(reference_llrs, ref_width) if reference_llrs is not None else None
         out = bytearray(self._data_bytes)
         rep = SoftResult()
         if workspace is None:
             with self.new_workspace() as ws:
-                self.decode_soft_into(llr_buf, ws, out, rep, llr_width, policy, reference_llrs, ref_width)
+                self.decode_soft_into(llr_buf, ws, out, rep, llr_width, policy, ref_buf, ref_width)
         else:
-            self.decode_soft_into(llr_buf, workspace, out, rep, llr_width, policy, reference_llrs, ref_width)
+            self.decode_soft_into(llr_buf, workspace, out, rep, llr_width, policy, ref_buf, ref_width)
         return bytes(out), rep
 
     def decode_batch_into(
@@ -3245,7 +3269,7 @@ class Ble:
         access_address: int = 0x8E89BED6,
         crc_init: int = 0x555555,
         channel: int = 37,
-        list_size: int = 4,
+        list_size: int = 8,
         policy: Optional[VerifyPolicy] = None,
     ) -> None:
         if not isinstance(ctx, Context):
@@ -3470,6 +3494,319 @@ class Rfid:
             self.encode_into(payload, workspace, out)
         return bytes(out)
 
+
+
+class Tpc:
+    """Zero-allocation Rectangular t=2 Extended-BCH (2D d_min = 36) Turbo Product Code (exports 61..64)."""
+
+    __slots__ = ("_ctx", "_params_c", "_params_bytes", "_default_policy", "_data_bytes", "_wire_bytes", "_wire_bits")
+
+    def __init__(
+        self,
+        ctx: Context,
+        profile: Union[TpcProfile, int] = TpcProfile.TPC_128X128_CRC32C,
+        *,
+        half_iterations: int = 0,
+        chase_bits: int = 0,
+        flags: int = 0,
+        policy: Optional[VerifyPolicy] = None,
+    ) -> None:
+        if not isinstance(ctx, Context):
+            raise TypeError("ctx must be a Context")
+        prof_u32 = _u32(profile, "profile")
+        raw = _ffi.TpcParamsC()
+        raw.profile = prof_u32
+        raw.half_iterations = _u32(half_iterations, "half_iterations")
+        raw.chase_bits = _u32(chase_bits, "chase_bits")
+        raw.flags = _u32(flags, "flags")
+
+        ws_sz = ctypes.c_size_t(0)
+        st = int(_ffi.lib.bobcat_tpc_workspace_bytes(ctypes.byref(raw), ctypes.byref(ws_sz)))
+        raise_for_status(st, "bobcat_tpc_workspace_bytes")
+
+        self._ctx = ctx
+        self._params_c = raw
+        self._params_bytes = ctypes.string_at(ctypes.addressof(raw), ctypes.sizeof(raw))
+        pol_snap = _snapshot_policy(policy)
+        self._default_policy = pol_snap if pol_snap is not None else VerifyPolicy(looks=1)
+        if prof_u32 == int(TpcProfile.TPC_128X128):
+            self._data_bytes, self._wire_bytes, self._wire_bits = 1597, 2048, 16384
+        elif prof_u32 == int(TpcProfile.TPC_128X128_CRC32C):
+            self._data_bytes, self._wire_bytes, self._wire_bits = 1593, 2048, 16384
+        elif prof_u32 == int(TpcProfile.TPC_256X256):
+            self._data_bytes, self._wire_bytes, self._wire_bits = 7141, 8192, 65536
+        else:
+            self._data_bytes, self._wire_bytes, self._wire_bits = 7137, 8192, 65536
+
+    @property
+    def data_bytes(self) -> int:
+        return self._data_bytes
+
+    @property
+    def wire_bytes(self) -> int:
+        return self._wire_bytes
+
+    @property
+    def wire_bits(self) -> int:
+        return self._wire_bits
+
+    def workspace_bytes(self) -> int:
+        out = ctypes.c_size_t(0)
+        st = int(_ffi.lib.bobcat_tpc_workspace_bytes(ctypes.byref(self._params_c), ctypes.byref(out)))
+        raise_for_status(st, "bobcat_tpc_workspace_bytes")
+        return int(out.value)
+
+    def new_workspace(self) -> Workspace:
+        return Workspace(self.workspace_bytes())
+
+    def compile_plan(self, *, batch: int = 1, policy: Optional[VerifyPolicy] = None) -> Plan:
+        eff_pol = policy if policy is not None else self._default_policy
+        return Plan(self._ctx, Codec.TPC, self._params_bytes, batch=batch, policy=eff_pol)
+
+    def encode_into(self, data: BufferLike, workspace: BufferLike, codeword_out: BufferLike) -> None:
+        _ext.encode_fast(9, self._ctx._native, self._params_bytes, None, 1, data, 0, workspace, codeword_out, 0)
+
+    def encode(self, data: BufferLike, workspace: Optional[BufferLike] = None) -> bytes:
+        out = bytearray(self._wire_bytes)
+        if workspace is None:
+            with self.new_workspace() as ws:
+                self.encode_into(data, ws, out)
+        else:
+            self.encode_into(data, workspace, out)
+        return bytes(out)
+
+    def decode_into(
+        self,
+        received: BufferLike,
+        workspace: BufferLike,
+        data_out: BufferLike,
+        report: HardResult,
+    ) -> None:
+        _ext.decode_hard_fast(
+            3, self._ctx._native, self._params_bytes, 1, received, 0, None, workspace, data_out, 0, report, 1
+        )
+
+    def decode(
+        self,
+        received: BufferLike,
+        workspace: Optional[BufferLike] = None,
+    ) -> Tuple[bytes, HardResult]:
+        out = bytearray(self._data_bytes)
+        rep = HardResult()
+        if workspace is None:
+            with self.new_workspace() as ws:
+                self.decode_into(received, ws, out, rep)
+        else:
+            self.decode_into(received, workspace, out, rep)
+        return bytes(out), rep
+
+    def decode_soft_into(
+        self,
+        llrs: BufferLike,
+        workspace: BufferLike,
+        data_out: BufferLike,
+        report: SoftResult,
+        llr_width: int = 16,
+        policy: Optional[VerifyPolicy] = None,
+        reference_llrs: Optional[BufferLike] = None,
+        ref_width: int = 16,
+    ) -> None:
+        pol = policy if policy is not None else self._default_policy
+        _ext.decode_soft_fast(
+            12,
+            self._ctx._native,
+            self._params_bytes,
+            None,
+            pol,
+            llrs,
+            llr_width,
+            0,
+            reference_llrs,
+            ref_width,
+            1,
+            workspace,
+            data_out,
+            0,
+            report,
+            1,
+        )
+
+    def decode_soft(
+        self,
+        llrs: Union[BufferLike, Sequence[int]],
+        workspace: Optional[BufferLike] = None,
+        llr_width: int = 16,
+        policy: Optional[VerifyPolicy] = None,
+        reference_llrs: Optional[Union[BufferLike, Sequence[int]]] = None,
+        ref_width: int = 16,
+    ) -> Tuple[bytes, SoftResult]:
+        llr_buf = _coerce_llr_buffer(llrs, llr_width)
+        ref_buf = _coerce_llr_buffer(reference_llrs, ref_width) if reference_llrs is not None else None
+        out = bytearray(self._data_bytes)
+        rep = SoftResult()
+        if workspace is None:
+            with self.new_workspace() as ws:
+                self.decode_soft_into(llr_buf, ws, out, rep, llr_width, policy, ref_buf, ref_width)
+        else:
+            self.decode_soft_into(llr_buf, workspace, out, rep, llr_width, policy, ref_buf, ref_width)
+        return bytes(out), rep
+
+
+@dataclass(frozen=True)
+class QrModel2Geometry:
+    """ISO/IEC 18004 Table 9 + Table E.1 geometry for QR Model 2 (Versions 1..40, L/M/Q/H)."""
+
+    dimension: int
+    total_blocks: int
+    group1_blocks: int
+    group2_blocks: int
+    group1_n: int
+    group1_k: int
+    group2_n: int
+    group2_k: int
+    parity_bytes: int
+    remainder_bits: int
+    total_codewords: int
+    data_bytes: int
+    expected_llr_count: int
+    workspace_bytes: int
+
+
+class QrModel2:
+    """Zero-allocation ISO/IEC 18004 QR Model 2 (Versions 1..40, L/M/Q/H) Soft RS Helper (exports 65..67)."""
+
+    __slots__ = ("_ctx", "_params_c", "_params_bytes", "_geom", "_default_policy")
+
+    def __init__(
+        self,
+        ctx: Context,
+        version: int,
+        ec_level: Union[QrEcLevel, int] = QrEcLevel.M,
+        *,
+        mask_pattern: int = 0,
+        input_kind: Union[QrInputKind, int] = QrInputKind.GRID_LLRS,
+        soft_mode: Union[RsSoftMode, int] = RsSoftMode.GMD_CHASE,
+        flags: int = 0,
+        policy: Optional[VerifyPolicy] = None,
+    ) -> None:
+        if not isinstance(ctx, Context):
+            raise TypeError("ctx must be a Context")
+        raw = _ffi.QrModel2ParamsC()
+        raw.version = _u32(version, "version")
+        raw.ec_level = _u32(ec_level, "ec_level")
+        raw.mask_pattern = _u32(mask_pattern, "mask_pattern")
+        raw.input_kind = _u32(input_kind, "input_kind")
+        raw.soft_mode = _u32(soft_mode, "soft_mode")
+        raw.flags = _u32(flags, "flags")
+
+        gc = _ffi.QrModel2GeometryC()
+        st = int(_ffi.lib.bobcat_qr_model2_geometry(ctypes.byref(raw), ctypes.byref(gc)))
+        raise_for_status(st, "bobcat_qr_model2_geometry")
+
+        geom = QrModel2Geometry(
+            dimension=int(gc.dimension),
+            total_blocks=int(gc.total_blocks),
+            group1_blocks=int(gc.group1_blocks),
+            group2_blocks=int(gc.group2_blocks),
+            group1_n=int(gc.group1_n),
+            group1_k=int(gc.group1_k),
+            group2_n=int(gc.group2_n),
+            group2_k=int(gc.group2_k),
+            parity_bytes=int(gc.parity_bytes),
+            remainder_bits=int(gc.remainder_bits),
+            total_codewords=int(gc.total_codewords),
+            data_bytes=int(gc.data_bytes),
+            expected_llr_count=int(gc.expected_llr_count),
+            workspace_bytes=int(gc.workspace_bytes),
+        )
+        self._ctx = ctx
+        self._params_c = raw
+        self._params_bytes = ctypes.string_at(ctypes.addressof(raw), ctypes.sizeof(raw))
+        self._geom = geom
+        pol_snap = _snapshot_policy(policy)
+        self._default_policy = pol_snap if pol_snap is not None else VerifyPolicy(looks=geom.total_blocks)
+
+    @property
+    def geometry(self) -> QrModel2Geometry:
+        return self._geom
+
+    def workspace_bytes(self) -> int:
+        return self._geom.workspace_bytes
+
+    def new_workspace(self) -> Workspace:
+        return Workspace(self._geom.workspace_bytes)
+
+    def compile_plan(self, *, batch: int = 1, policy: Optional[VerifyPolicy] = None) -> Plan:
+        eff_pol = policy if policy is not None else self._default_policy
+        return Plan(self._ctx, Codec.QR_MODEL2, self._params_bytes, batch=batch, policy=eff_pol)
+
+    def encode_into(self, data: BufferLike, workspace: BufferLike, output: BufferLike) -> None:
+        _ext.encode_fast(10, self._ctx._native, self._params_bytes, None, 1, data, 0, workspace, output, 0)
+
+    def encode(self, data: BufferLike, workspace: Optional[BufferLike] = None) -> bytes:
+        out_len = (
+            self._geom.dimension * self._geom.dimension
+            if int(self._params_c.input_kind) == int(QrInputKind.GRID_LLRS)
+            else self._geom.total_codewords
+        )
+        out = bytearray(out_len)
+        if workspace is None:
+            with self.new_workspace() as ws:
+                self.encode_into(data, ws, out)
+        else:
+            self.encode_into(data, workspace, out)
+        return bytes(out)
+
+    def decode_soft_into(
+        self,
+        llrs: BufferLike,
+        workspace: BufferLike,
+        data_out: BufferLike,
+        report: SoftResult,
+        llr_width: int = 16,
+        policy: Optional[VerifyPolicy] = None,
+        reference_llrs: Optional[BufferLike] = None,
+        ref_width: int = 16,
+    ) -> None:
+        pol = policy if policy is not None else self._default_policy
+        _ext.decode_soft_fast(
+            13,
+            self._ctx._native,
+            self._params_bytes,
+            None,
+            pol,
+            llrs,
+            llr_width,
+            0,
+            reference_llrs,
+            ref_width,
+            1,
+            workspace,
+            data_out,
+            0,
+            report,
+            1,
+        )
+
+    def decode_soft(
+        self,
+        llrs: Union[BufferLike, Sequence[int]],
+        workspace: Optional[BufferLike] = None,
+        llr_width: int = 16,
+        policy: Optional[VerifyPolicy] = None,
+        reference_llrs: Optional[Union[BufferLike, Sequence[int]]] = None,
+        ref_width: int = 16,
+    ) -> Tuple[bytes, SoftResult]:
+        llr_buf = _coerce_llr_buffer(llrs, llr_width)
+        ref_buf = _coerce_llr_buffer(reference_llrs, ref_width) if reference_llrs is not None else None
+        out = bytearray(self._geom.data_bytes)
+        rep = SoftResult()
+        if workspace is None:
+            with self.new_workspace() as ws:
+                self.decode_soft_into(llr_buf, ws, out, rep, llr_width, policy, ref_buf, ref_width)
+        else:
+            self.decode_soft_into(llr_buf, workspace, out, rep, llr_width, policy, ref_buf, ref_width)
+        return bytes(out), rep
 
 # ---------------------------------------------------------------------------
 # Top-level functional helpers (short_encode, short_decode_batch,

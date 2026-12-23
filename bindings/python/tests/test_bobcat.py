@@ -105,12 +105,12 @@ def _bits_to_llrs(packed: bytes, n_bits: int, mag: int = 1536, width: int = 16) 
 def test_abi_and_60_symbol_header_parity() -> None:
     assert bobcat.abi_version() == bobcat.BOBCAT_ABI_VERSION == 0x00020000
     assert bobcat.workspace_alignment() == 64
-    assert bobcat.version_string().startswith("1.0.")
+    assert bobcat.version_string().startswith("2.0.")
     det = bobcat.detected_isa()
     assert isinstance(det, bobcat.Isa)
     assert len(bobcat.isa_name(det)) > 0
     assert bobcat.status_string(bobcat.Status.OK) == "BOBCAT_OK"
-    assert len(_ffi.SYMBOL_SPECS) == 60
+    assert len(_ffi.SYMBOL_SPECS) == 67
 
     repo_hdr = pathlib.Path(__file__).resolve().parents[3] / "include" / "bobcat" / "bobcat.h"
     if repo_hdr.is_file():
@@ -2300,7 +2300,7 @@ def test_r3_p0_07_08_and_p1_08_09_python_ext_hardening() -> None:
         dec_512, rep_512 = golay.decode_soft(llr_g, reference_llrs=ref_512_ok)
         assert dec_512 == b"\x12\x30" and rep_512.accepted
 
-        oversized_ref = array.array("h", [2048] * 32769)
+        oversized_ref = array.array("h", [2048] * 65537)
         with golay.new_workspace() as gws:
             with pytest.raises(bobcat.BobcatInvalidArgError) as exc_ref:
                 _ext.decode_soft_fast(
@@ -2670,7 +2670,7 @@ def test_r4_p1_04_05_06_and_boundary_hardening() -> None:
 
         vit = bobcat.ViterbiWava.k9_wava(ctx, data_bits=64)
         with vit.new_workspace() as vws:
-            over_obs_ref = array.array("h", [1024] * 32769)
+            over_obs_ref = array.array("h", [1024] * 65537)
             with pytest.raises(bobcat.BobcatInvalidArgError) as exc_32k:
                 _ext.decode_soft_fast(
                     4, ctx._native, vit._params_bytes, None, bobcat.VerifyPolicy(),
@@ -4312,3 +4312,135 @@ def test_wave4_r4_windows_toolchain_in_place_scrub_and_quoted_flags() -> None:
         e_vs_auto = {"VisualStudioVersion": "17.0"}
         defs_vs_auto = bn_mod._configure_windows_clang_cl_cmake_defs(e_vs_auto, [], str(cl1), has_ninja=False)
         assert "-G" in defs_vs_auto and "Visual Studio 17 2022" in defs_vs_auto and "-T" in defs_vs_auto and "ClangCL" in defs_vs_auto
+
+
+import array
+import unittest
+from pathlib import Path
+
+
+class TestBobcatV2AndRound2Regressions(unittest.TestCase):
+    def test_c_header_enum_and_67_export_parity(self) -> None:
+        repo_root = Path(__file__).resolve().parents[3]
+        exports = [
+            line.strip()
+            for line in (repo_root / "abi/exports.txt").read_text(encoding="utf-8").splitlines()
+            if line.strip() and not line.strip().startswith("#")
+        ]
+        self.assertEqual(len(exports), 67)
+        self.assertEqual(len(bobcat._ffi.SYMBOL_SPECS), 67)
+        self.assertEqual(sorted(name for name, _, _ in bobcat._ffi.SYMBOL_SPECS), sorted(exports))
+        self.assertEqual(bobcat.__version__, "2.0.0")
+        self.assertEqual(bobcat.abi_version(), 0x00020000)
+        self.assertEqual(int(bobcat.Codec.TPC), 11)
+        self.assertEqual(int(bobcat.Codec.QR_MODEL2), 12)
+
+    def test_ble_default_list_size_8_rb2_2(self) -> None:
+        with bobcat.Context() as ctx:
+            ble = bobcat.Ble(ctx, pdu_bits=16)
+            self.assertEqual(int(ble._params_c.list), 8)
+
+    def test_plan_oversized_output_buffer_accepted_b2_33(self) -> None:
+        with bobcat.Context() as ctx:
+            rs = bobcat.Rs1b(ctx, n=15, k=9, polynomial=0x11D, prim=1, soft_mode=bobcat.RsSoftMode.GMD_CHASE)
+            pl = rs.compile_plan()
+            msg = bytes(range(1, 10))
+            cw = rs.encode(msg)
+            with pl.new_workspace() as ws:
+                oversized = bytearray(b"\xA5" * 31)
+                hrep = bobcat.HardResult()
+                pl.decode_into(cw, ws, oversized, hrep)
+                self.assertEqual(bytes(oversized[:15]), cw)
+                self.assertEqual(bytes(oversized[15:]), b"\xA5" * 16)
+
+                llrs = [(-6400 if ((cw[i >> 3] >> (7 - (i & 7))) & 1) else 6400) for i in range(15 * 8)]
+                llr_arr = array.array("h", llrs)
+                oversized_soft = bytearray(b"\x5A" * 31)
+                srep = bobcat.SoftResult()
+                pl.decode_soft_into(llr_arr, ws, oversized_soft, srep, policy=bobcat.VerifyPolicy(fa_bits=24, odds_bits=8, looks=1))
+                self.assertEqual(bytes(oversized_soft[:15]), cw)
+                self.assertEqual(bytes(oversized_soft[15:]), b"\x5A" * 16)
+
+    def test_quantize_and_decode_accept_general_sequence_b2_34(self) -> None:
+        import collections.abc
+
+        class CustomIntSeq(collections.abc.Sequence):
+            def __init__(self, items):
+                self._items = list(items)
+            def __getitem__(self, idx):
+                return self._items[idx]
+            def __len__(self) -> int:
+                return len(self._items)
+
+        with bobcat.Context() as ctx:
+            cm = bobcat.ChannelModel(4096)
+            seq = CustomIntSeq([4096, -4096, 2048, -2048])
+            q16 = ctx.quantize(cm, seq, width=16)
+            self.assertEqual(len(q16), 4)
+            self.assertGreater(q16[0], 0)
+            self.assertLess(q16[1], 0)
+
+            gs = bobcat.GolayShort(ctx, bobcat.ShortProfile.M17)
+            cw = gs.encode(b"\x12\x30")
+            llr_seq = CustomIntSeq([(-2048 if ((cw[i >> 3] >> (7 - (i & 7))) & 1) else 2048) for i in range(24)])
+            ref_seq = CustomIntSeq([2048] * 24)
+            dec, rep = gs.decode_soft(llr_seq, reference_llrs=ref_seq)
+            self.assertTrue(rep.accepted)
+            self.assertEqual(dec, b"\x12\x30")
+
+    def test_tpc_and_qr_model2_roundtrip_and_plan(self) -> None:
+        with bobcat.Context() as ctx:
+            # 1. TPC 128x128+CRC32C hard, soft (3x3 stopping set), and Plan
+            tpc = bobcat.Tpc(ctx, bobcat.TpcProfile.TPC_128X128_CRC32C)
+            tmsg_ba = bytearray(((i * 73 + 19) & 0xFF) for i in range(1593))
+            tmsg_ba[1592] &= 0x80
+            tmsg = bytes(tmsg_ba)
+            tcw = tpc.encode(tmsg)
+            self.assertEqual(len(tcw), 2048)
+
+            rx_hard = bytearray(tcw)
+            rx_hard[17] ^= 0x40
+            hdec, hrep = tpc.decode(rx_hard)
+            self.assertEqual(hdec, tmsg)
+            self.assertEqual(hrep.corrected, 1)
+
+            tllrs = [(-2048 if ((tcw[i >> 3] >> (7 - (i & 7))) & 1) else 2048) for i in range(16384)]
+            for r in (5, 19, 44):
+                for c in (7, 33, 91):
+                    tllrs[r * 128 + c] = 0
+            tpol = bobcat.VerifyPolicy(fa_bits=24, odds_bits=8, looks=1)
+            sdec, srep = tpc.decode_soft(tllrs, policy=tpol)
+            self.assertTrue(srep.accepted)
+            self.assertEqual(sdec, tmsg)
+
+            tpl = tpc.compile_plan(policy=tpol)
+            self.assertEqual(tpl.codec, bobcat.Codec.TPC)
+            pdec, prep = tpl.decode_soft(tllrs)
+            self.assertTrue(prep.accepted)
+            self.assertEqual(pdec, tmsg)
+            tpl.close()
+
+            # 2. QR-Model2 V5-Q masked grid soft decode & Plan
+            qr = bobcat.QrModel2(ctx, version=5, ec_level=bobcat.QrEcLevel.Q, mask_pattern=3)
+            self.assertEqual(qr.geometry.dimension, 37)
+            self.assertEqual(qr.geometry.total_blocks, 4)
+            self.assertEqual(qr.geometry.data_bytes, 62)
+            qmsg = bytes(((i * 53 + 11) & 0xFF) for i in range(62))
+            qgrid = qr.encode(qmsg)
+            self.assertEqual(len(qgrid), 37 * 37)
+
+            qllrs = [(-6400 if b else 6400) for b in qgrid]
+            for r in range(14, 18):
+                for c in range(14, 18):
+                    qllrs[r * 37 + c] = 0
+            qpol = bobcat.VerifyPolicy(fa_bits=24, odds_bits=8, looks=qr.geometry.total_blocks)
+            qdec, qrep = qr.decode_soft(qllrs, policy=qpol)
+            self.assertTrue(qrep.accepted)
+            self.assertEqual(qdec, qmsg)
+
+            qpl = qr.compile_plan(policy=qpol)
+            self.assertEqual(qpl.codec, bobcat.Codec.QR_MODEL2)
+            qpdec, qprep = qpl.decode_soft(qllrs)
+            self.assertTrue(qprep.accepted)
+            self.assertEqual(qpdec, qmsg)
+            qpl.close()
