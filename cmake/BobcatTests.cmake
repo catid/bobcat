@@ -51,6 +51,7 @@ foreach(_cxx_test IN ITEMS
     test_alloc
     test_threads
     test_adversarial
+    test_round2_regressions
 )
     if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/${_cxx_test}.cpp")
         add_executable(${_cxx_test} "tests/${_cxx_test}.cpp")
@@ -118,6 +119,13 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/fuzz/fuzz_bobcat_c_api.cpp")
     target_link_libraries(test_fuzz_c_api PRIVATE bobcat::bobcat Threads::Threads)
     add_test(NAME test_fuzz_c_api COMMAND test_fuzz_c_api)
 endif()
+
+get_property(_bobcat_all_tests DIRECTORY PROPERTY TESTS)
+foreach(_test IN LISTS _bobcat_all_tests)
+    if(TARGET ${_test} AND NOT _test STREQUAL "test_c99_abi")
+        target_compile_definitions(${_test} PRIVATE BOBCAT_HAS_TU_TARGET_FLAGS=1 ${BOBCAT_DISPATCH_DEFS})
+    endif()
+endforeach()
 
 # Keep libgcc's runtime-selected LSE helpers out of the linked ARMv8.0 tests.
 if(BOBCAT_IS_ARM64 AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang" AND NOT BOBCAT_IS_CLANG_CL)

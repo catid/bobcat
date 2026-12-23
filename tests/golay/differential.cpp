@@ -382,7 +382,7 @@ int main() {
             CHECK(kt != nullptr && kt->p25_nid_propose != nullptr);
             p25_kts.push_back(kt);
         }
-#if defined(__aarch64__) || defined(_M_ARM64)
+#if (defined(__aarch64__) || defined(_M_ARM64)) && (!defined(BOBCAT_HAS_TU_TARGET_FLAGS) || defined(BOBCAT_HAS_GOLAY_KERNEL_NEON_V80))
         p25_kts.push_back(&bobcat::golay::kGolayKernelsNeonV80);
 #if defined(BOBCAT_HAS_GOLAY_KERNEL_NEON_PMULL)
         if (bobcat::active_arm64_subtier() >= bobcat::Arm64Subtier::kNeonPmull) {

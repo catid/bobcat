@@ -883,14 +883,24 @@ static bool analytic_early_stop_ready(
         return false;
     }
 
+    int64_t sorted_dis[BOBCAT_MAX_CANDIDATES];
+    for (uint32_t i = 0u; i < tr.list_len; ++i) {
+        const int64_t d = ws->light_list[i].disagree_q8;
+        uint32_t j = i;
+        while (j > 0u && d < sorted_dis[j - 1u]) {
+            sorted_dis[j] = sorted_dis[j - 1u];
+            --j;
+        }
+        sorted_dis[j] = d;
+    }
     int64_t acc = static_cast<int64_t>(pol.log_h0_h1_q16) - ref_lo;
     bool skipped_best = false;
     for (uint32_t j = 0u; j < tr.list_len; ++j) {
-        if (!skipped_best && ws->light_list[j].disagree_q8 == tr.best_dis_q8) {
+        if (!skipped_best && sorted_dis[j] == tr.best_dis_q8) {
             skipped_best = true;
             continue;
         }
-        const int64_t r_hi = orig_common_hi_q16 - ws->light_list[j].disagree_q8 * int64_t{256} - prior_q16;
+        const int64_t r_hi = orig_common_hi_q16 - sorted_dis[j] * int64_t{256} - prior_q16;
         acc = verify::logadd_hi_q16(acc, r_hi);
     }
     const int64_t om_hi = verify::logadd_hi_q16(tr.omitted_visited_hi, unvisited_hi_q16);

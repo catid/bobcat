@@ -1,5 +1,7 @@
 // swift-tools-version: 5.9
-// Bobcat (BOBCAT_2.0) — Swift Package Manager manifest (zero unsafe compiler flags)
+// Bobcat (BOBCAT_2.0) — Swift Package Manager manifest (zero unsafeFlags per SwiftPM remote-dependency rules;
+// per-function SIMD target attributes activate via src/core/simd_defaults.hpp; for strict -fno-exceptions/-fno-rtti
+// and -mgeneral-regs-only/-mno-sse baseline TU isolation, build via CMake / audited XCFramework)
 // Copyright (c) 2026 Christopher A. Taylor.  All rights reserved.
 // SPDX-License-Identifier: BSD-3-Clause
 

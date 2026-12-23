@@ -674,7 +674,7 @@ fn resolve_prebuilt_artifact(
         }
     } else if target_env == "msvc" {
         &["bobcat.lib"]
-    } else if target_os == "macos" {
+    } else if matches!(target_os, "macos" | "ios" | "tvos" | "watchos" | "visionos") {
         &["libbobcat.dylib"]
     } else if target_os == "windows" {
         &["libbobcat.dll.a", "bobcat.dll.a", "bobcat.dll"]

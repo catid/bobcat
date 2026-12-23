@@ -1274,8 +1274,10 @@ static void ribm_batch64_stripe_step(
 
     const typename Backend::Vec d_is_zero = Backend::cmpeq_mask(d_vec, Backend::zero());
     const typename Backend::Vec d_nz = Backend::bit_andnot(d_is_zero, step_act);
+    const typename Backend::Vec l_lt_128 =
+        Backend::cmpeq_mask(Backend::bit_and(l_vec, Backend::set1(0x80u)), Backend::zero());
     const typename Backend::Vec swap_m =
-        Backend::bit_and(d_nz, Backend::cmple_u8_mask(two_l, i_loc));
+        Backend::bit_and(d_nz, Backend::bit_and(l_lt_128, Backend::cmple_u8_mask(two_l, i_loc)));
 
     const bool full_stripe = (e_min == e_max) && !Backend::any_nonzero(
         Backend::cmpeq_mask(step_act, Backend::zero()));

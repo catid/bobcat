@@ -5780,7 +5780,7 @@ bobcat_status_t ldpc_hf_decode_entry(
             }
             const bool no_better_evicted =
                 (hs.len < BOBCAT_MAX_CANDIDATES) ||
-                (win.dis_q8 < shortlist[hs.len - 1u].dis_q8);
+                (win.dis_q8 < shortlist[0].dis_q8);
             if (no_better_evicted && second_dis > win.dis_q8 && win.dis_q8 < fl_bound_q8) {
                 ml_confirmed = true;
             }

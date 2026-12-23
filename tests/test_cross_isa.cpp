@@ -632,7 +632,7 @@ int main() {
         ++tiers_tested;
     }
 
-#if defined(__aarch64__) || defined(_M_ARM64)
+#if (defined(__aarch64__) || defined(_M_ARM64)) && (!defined(BOBCAT_HAS_TU_TARGET_FLAGS) || defined(BOBCAT_HAS_KERNEL_NEON_V80))
     {
         using namespace bobcat;
         const Arm64Subtier kAllSubs[4] = {

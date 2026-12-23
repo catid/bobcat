@@ -2024,6 +2024,7 @@ bobcat_status_t viterbi_wava_decode_entry(
     uint32_t trials_done = 0u;
     uint32_t iterations_done = 1u;
     bool preprune_tie = false;
+    bool unextracted_better_closed = false;
     bool circular_ml_certified = false;
     uint8_t cand_closed_tiefree[64]{};
     int64_t pass0_norm = 0;
@@ -2384,7 +2385,7 @@ bobcat_status_t viterbi_wava_decode_entry(
                     ? (int64_t{1} << 60)
                     : ((norm_top + static_cast<int64_t>(hs->metric_a[top_s_end])) * static_cast<int64_t>(tb_bm_unit));
                 if (closed_top < top_dis) {
-                    preprune_tie = true;
+                    unextracted_better_closed = true;
                     circular_ml_certified = false;
                 } else if (closed_top == top_dis) {
                     uint32_t cur_s = top_s_end;
@@ -2416,7 +2417,10 @@ bobcat_status_t viterbi_wava_decode_entry(
                     const int64_t closed_o = (hs->metric_a[s_other] >= kInfMetric)
                         ? (int64_t{1} << 60)
                         : ((norm_o + static_cast<int64_t>(hs->metric_a[s_other])) * static_cast<int64_t>(tb_bm_unit));
-                    if (closed_o <= top_dis) {
+                    if (closed_o < top_dis) {
+                        unextracted_better_closed = true;
+                        circular_ml_certified = false;
+                    } else if (closed_o == top_dis) {
                         preprune_tie = true;
                         circular_ml_certified = false;
                         break;
@@ -2506,6 +2510,14 @@ bobcat_status_t viterbi_wava_decode_entry(
         static_cast<uint32_t>(rx->reference.count));
     if (st != BOBCAT_OK) {
         return st;
+    }
+    if (unextracted_better_closed) {
+        vr.flags &= ~(static_cast<uint32_t>(BOBCAT_V_CALIBRATED) |
+                      static_cast<uint32_t>(BOBCAT_V_TAIL_BOUND) |
+                      static_cast<uint32_t>(BOBCAT_V_FORNEY_PASS));
+        vr.accepted = 0u;
+        vr.winner = BOBCAT_NO_INDEX;
+        vr.log_post_ratio = BOBCAT_LOG_ZERO;
     }
 
     int64_t best_admissible = INT64_MAX;

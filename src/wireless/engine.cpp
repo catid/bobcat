@@ -1086,7 +1086,6 @@ bobcat_status_t adsb_decode_entry(
     if (st != BOBCAT_OK) {
         return st;
     }
-    clear_workspace_diag(workspace);
     st = validate_adsb_params_domain(p, /*is_query=*/false);
     if (st != BOBCAT_OK) {
         return st;
@@ -1105,6 +1104,7 @@ bobcat_status_t adsb_decode_entry(
     if (rx->policy->fa_bits < 24u || rx->policy->odds_bits < 10u || rx->policy->looks < 1u) {
         return BOBCAT_ERR_CALIBRATION;
     }
+    clear_workspace_diag(workspace);
 
     ArenaCursor arena{};
     if (!ArenaCursor::init(&arena, workspace)) {
@@ -1621,8 +1621,6 @@ bobcat_status_t ble_decode_entry(
         ranges_overlap(rx->policy, sizeof(*rx->policy), report, sizeof(*report))) {
         return BOBCAT_ERR_OVERLAP;
     }
-    clear_workspace_diag(workspace);
-
     st = validate_ble_params(p);
     if (st != BOBCAT_OK) {
         return st;
@@ -1644,6 +1642,7 @@ bobcat_status_t ble_decode_entry(
     if (pdu.bytes < pdu_bytes) {
         return BOBCAT_ERR_BUFFER_TOO_SMALL;
     }
+    clear_workspace_diag(workspace);
 
     ArenaCursor arena{};
     if (!ArenaCursor::init(&arena, workspace)) {
@@ -2375,8 +2374,6 @@ bobcat_status_t rfid_decode_entry(
         return st;
     }
 
-    clear_workspace_diag(workspace);
-
     size_t req_ws = 0u;
     st = validate_rfid_params(p, &req_ws);
     if (st != BOBCAT_OK) {
@@ -2385,10 +2382,6 @@ bobcat_status_t rfid_decode_entry(
     if (workspace.bytes < req_ws) {
         return BOBCAT_ERR_WORKSPACE_TOO_SMALL;
     }
-
-    // ------------------------------------------------------------------------
-    // Mode A: Reader Query (22 PIE-demodulated LLRs, detect-only CRC-5, 17 bits out)
-    // ------------------------------------------------------------------------
     if (p->profile == BOBCAT_RFID_QUERY) {
         if (rx->data.count != 22u) {
             return BOBCAT_ERR_INVALID_ARG;
@@ -2396,6 +2389,20 @@ bobcat_status_t rfid_decode_entry(
         if (data.bytes < 3u) {
             return BOBCAT_ERR_BUFFER_TOO_SMALL;
         }
+    } else {
+        if (rx->data.count != 256u) {
+            return BOBCAT_ERR_INVALID_ARG;
+        }
+        if (data.bytes < 14u) {
+            return BOBCAT_ERR_BUFFER_TOO_SMALL;
+        }
+    }
+    clear_workspace_diag(workspace);
+
+    // ------------------------------------------------------------------------
+    // Mode A: Reader Query (22 PIE-demodulated LLRs, detect-only CRC-5, 17 bits out)
+    // ------------------------------------------------------------------------
+    if (p->profile == BOBCAT_RFID_QUERY) {
         ArenaCursor arena{};
         if (!ArenaCursor::init(&arena, workspace)) {
             return BOBCAT_ERR_INTERNAL;

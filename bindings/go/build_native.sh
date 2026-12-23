@@ -32,10 +32,12 @@ cmake -S "$REPO_ROOT" -B "$BUILD_DIR" ${GEN_ARGS[@]+"${GEN_ARGS[@]}"} \
   -DBOBCAT_TEST_HOOKS=OFF \
   -DBOBCAT_WARNINGS_AS_ERRORS=ON
 
-cmake --build "$BUILD_DIR" --target bobcat --parallel "$JOBS"
+cmake --build "$BUILD_DIR" --config Release --target bobcat --parallel "$JOBS"
 
 if [ -f "$BUILD_DIR/libbobcat_static.a" ]; then
   cp -f "$BUILD_DIR/libbobcat_static.a" "$OUT_DIR/libbobcat.a"
+elif [ -f "$BUILD_DIR/Release/libbobcat_static.a" ]; then
+  cp -f "$BUILD_DIR/Release/libbobcat_static.a" "$OUT_DIR/libbobcat.a"
 elif [ -f "$BUILD_DIR/Release/bobcat_static.lib" ]; then
   cp -f "$BUILD_DIR/Release/bobcat_static.lib" "$OUT_DIR/libbobcat.a"
 else

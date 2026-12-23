@@ -108,7 +108,7 @@ int main() {
     CHECK(auto_ctx.requested_isa == static_cast<uint32_t>(BOBCAT_ISA_AUTO));
     CHECK(auto_ctx.active_isa == static_cast<uint32_t>(best));
 
-#if defined(__APPLE__) && defined(__aarch64__)
+#if defined(__APPLE__) && defined(__aarch64__) && (!defined(BOBCAT_HAS_TU_TARGET_FLAGS) || defined(BOBCAT_HAS_KERNEL_NEON_V80))
     CHECK(best == BOBCAT_ISA_NEON);
 #endif
 

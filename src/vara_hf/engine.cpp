@@ -1084,6 +1084,8 @@ static bobcat_status_t evaluate_ctrl_complete_set(
     }
     const uint32_t win_orig = ws->legal_order[out_vr->winner];
     if (!ws->legal_was_proposed[win_orig]) {
+        out_vr->accepted = 0u;
+        out_vr->winner = BOBCAT_NO_INDEX;
         return BOBCAT_ERR_REJECTED_UNVERIFIED;
     }
     store_be64_bytes(ws->legal_cw_hi[win_orig], ws->legal_cw16[win_orig]);
@@ -2970,8 +2972,6 @@ bobcat_status_t control_decode_entry(
     if (st != BOBCAT_OK) {
         return st;
     }
-    clear_workspace_diag(workspace);
-
     uint32_t lift = 0u;
     st = validate_vara_params_profile(p, &lift);
     if (st != BOBCAT_OK) {
@@ -2987,6 +2987,7 @@ bobcat_status_t control_decode_entry(
     if (rx->policy->fa_bits < 24u || rx->policy->odds_bits < 20u || rx->policy->looks < min_looks) {
         return BOBCAT_ERR_CALIBRATION;
     }
+    clear_workspace_diag(workspace);
 
     ArenaCursor arena{};
     if (!ArenaCursor::init(&arena, workspace)) {

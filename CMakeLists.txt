@@ -13,7 +13,6 @@ option(BOBCAT_BUILD_SHARED "Build shared library libbobcat.so with BOBCAT_2.0 ve
 option(BOBCAT_BUILD_TESTS "Build C99 ABI & C++20 unit/differential/null test suite" ${_bobcat_native_default})
 option(BOBCAT_WARNINGS_AS_ERRORS "Treat compiler warnings as errors" ON)
 option(BOBCAT_BUILD_BENCH "Build pinned benchmark adapters" OFF)
-option(BOBCAT_BUILD_COMPAT "Build opt-in libcorrect/libfec shim DSOs" OFF)
 option(BOBCAT_ENABLE_PGO "Enable Profile-Guided Optimization (OFF by default per AGENTS.md)" OFF)
 option(BOBCAT_TEST_HOOKS "Enable internal fault-injection test hooks (OFF in production)" OFF)
 option(BOBCAT_BUILD_FUZZERS "Build isolated Clang libFuzzer targets (OFF in production)" OFF)

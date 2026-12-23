@@ -998,10 +998,19 @@ bobcat_status_t golay_short_decode_soft_entry(
     }
 
     uint32_t clamped = 0u;
+    const bool ignore_tc63_filler =
+        (np.profile == BOBCAT_SHORT_TC63) && ((np.flags & BOBCAT_SHORT_FLAG_TC63_IGNORE_FILLER) != 0u);
+    bobcat_llr_t eff_rx_data = rx->data;
+    if (ignore_tc63_filler) {
+        eff_rx_data.count = 63u;
+    }
     st = bobcat::verify::ingest_llr_span_q8(
-        *tbl, rx->data, rx->policy->llr_scale_q16, llr_data_q8, &clamped);
+        *tbl, eff_rx_data, rx->policy->llr_scale_q16, llr_data_q8, &clamped);
     if (st != BOBCAT_OK) {
         return st;
+    }
+    if (ignore_tc63_filler) {
+        llr_data_q8[63] = 0;
     }
 
     int64_t ref_lo = 0;
@@ -1231,8 +1240,11 @@ bobcat_status_t short_decode_batch_entry(
         ((np.flags & BOBCAT_SHORT_FLAG_POLARITY_INVARIANT) == 0u);
     const bool use_m17_turyn_fast = (np.profile == BOBCAT_SHORT_M17) && !strict_half_only;
 
-    static constexpr size_t kMinSubroutineHeadroom = 163840u;
     static constexpr size_t kChunkLooks = 256u;
+    const size_t min_subroutine_headroom =
+        (np.profile == BOBCAT_SHORT_P25_NID && rx->policy->tail_mode == BOBCAT_TAIL_ANALYTIC)
+            ? 262144u
+            : 163840u;
 
     // Single-pass atomic staging contract:
     // - When look_reports == nullptr, arbitrarily large batches (up to 1,048,576 looks)
@@ -1241,21 +1253,24 @@ bobcat_status_t short_decode_batch_entry(
     //   workspace during Pass 1 and published to caller memory ONLY after commit_soft()
     //   succeeds (returning BOBCAT_ERR_WORKSPACE_TOO_SMALL without touching caller memory
     //   when workspace cannot stage looks * sizeof(bobcat_short_look_t) plus headroom).
-    bobcat_short_look_t *all_looks = nullptr;
-    if (look_reports != nullptr) {
-        const size_t saved_lk = arena.mark();
+    {
+        const size_t saved_pre = arena.mark();
         const size_t min_chunk_looks = (looks < kChunkLooks) ? looks : kChunkLooks;
         size_t need_lk_bytes = 0u;
         size_t min_chunk_bytes = 0u;
         size_t need_min = 0u;
-        if (!bobcat::checked_mul_size(looks, sizeof(bobcat_short_look_t), &need_lk_bytes) ||
+        if ((look_reports != nullptr &&
+             !bobcat::checked_mul_size(looks, sizeof(bobcat_short_look_t), &need_lk_bytes)) ||
             !bobcat::checked_mul_size(min_chunk_looks * static_cast<size_t>(geom.obs_bits), sizeof(int16_t), &min_chunk_bytes) ||
             !bobcat::checked_add_size(need_lk_bytes, min_chunk_bytes, &need_min) ||
-            !bobcat::checked_add_size(need_min, kMinSubroutineHeadroom, &need_min) ||
-            saved_lk >= workspace.bytes ||
-            (workspace.bytes - saved_lk) < need_min) {
+            !bobcat::checked_add_size(need_min, min_subroutine_headroom, &need_min) ||
+            saved_pre >= workspace.bytes ||
+            (workspace.bytes - saved_pre) < need_min) {
             return BOBCAT_ERR_WORKSPACE_TOO_SMALL;
         }
+    }
+    bobcat_short_look_t *all_looks = nullptr;
+    if (look_reports != nullptr) {
         all_looks = arena.alloc_array<bobcat_short_look_t>(looks);
         if (all_looks == nullptr) {
             return BOBCAT_ERR_WORKSPACE_TOO_SMALL;
@@ -1276,7 +1291,7 @@ bobcat_status_t short_decode_batch_entry(
         size_t need_q8_bytes = 0u;
         size_t need_tot = 0u;
         if (bobcat::checked_mul_size(expected_samples, sizeof(int16_t), &need_q8_bytes) &&
-            bobcat::checked_add_size(need_q8_bytes, kMinSubroutineHeadroom, &need_tot) &&
+            bobcat::checked_add_size(need_q8_bytes, min_subroutine_headroom, &need_tot) &&
             (workspace.bytes > saved_try) &&
             ((workspace.bytes - saved_try) >= need_tot)) {
             all_q8 = arena.alloc_array<int16_t>(expected_samples);
@@ -1401,16 +1416,33 @@ bobcat_status_t short_decode_batch_entry(
 
     for (size_t base_s = 0u; base_s < looks; base_s += chunk_cap_looks) {
         const size_t cur_looks = ((looks - base_s) < chunk_cap_looks) ? (looks - base_s) : chunk_cap_looks;
-        const size_t cur_samples = cur_looks * static_cast<size_t>(geom.obs_bits);
-        bobcat_llr_t sub_span{};
-        sub_span.data = raw_bytes + base_s * static_cast<size_t>(geom.obs_bits) * elem_bytes;
-        sub_span.count = cur_samples;
-        sub_span.width = rx->data.width;
+        const bool batch_ignore_tc63_filler =
+            (np.profile == BOBCAT_SHORT_TC63) && ((np.flags & BOBCAT_SHORT_FLAG_TC63_IGNORE_FILLER) != 0u);
+        if (batch_ignore_tc63_filler) {
+            for (size_t lk = 0u; lk < cur_looks; ++lk) {
+                bobcat_llr_t lk_span{};
+                lk_span.data = raw_bytes + (base_s + lk) * 64u * elem_bytes;
+                lk_span.count = 63u;
+                lk_span.width = rx->data.width;
+                st = ingest_batch_llr_q8(
+                    *tbl, lk_span, rx->policy->llr_scale_q16, chunk_q8 + lk * 64u, &clamped);
+                if (st != BOBCAT_OK) {
+                    return st;
+                }
+                chunk_q8[lk * 64u + 63u] = 0;
+            }
+        } else {
+            const size_t cur_samples = cur_looks * static_cast<size_t>(geom.obs_bits);
+            bobcat_llr_t sub_span{};
+            sub_span.data = raw_bytes + base_s * static_cast<size_t>(geom.obs_bits) * elem_bytes;
+            sub_span.count = cur_samples;
+            sub_span.width = rx->data.width;
 
-        st = ingest_batch_llr_q8(
-            *tbl, sub_span, rx->policy->llr_scale_q16, chunk_q8, &clamped);
-        if (st != BOBCAT_OK) {
-            return st;
+            st = ingest_batch_llr_q8(
+                *tbl, sub_span, rx->policy->llr_scale_q16, chunk_q8, &clamped);
+            if (st != BOBCAT_OK) {
+                return st;
+            }
         }
 
         if (use_m17_turyn_fast) {

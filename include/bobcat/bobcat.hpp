@@ -203,6 +203,18 @@ public:
         std::span<uint8_t> decoded,
         std::span<const uint8_t> erased = {}) const noexcept {
         HardOutcome out{};
+        if (plan_ != nullptr) {
+            bobcat_geometry_t live_geom{};
+            const bobcat_status_t gst = bobcat_plan_geometry(plan_, &live_geom);
+            if (gst != BOBCAT_OK) {
+                out.status = gst;
+                return out;
+            }
+            if (live_geom.max_batch != 1u) {
+                out.status = BOBCAT_ERR_INVALID_ARG;
+                return out;
+            }
+        }
         out.status = bobcat_plan_decode(
             plan_, as_ro(received), as_ro(erased), ws.rw(), as_rw(decoded), &out.report, 1u);
         if (out.status == BOBCAT_OK) {
@@ -238,6 +250,18 @@ public:
         std::span<uint8_t> decoded,
         std::span<const uint8_t> aux = {}) const noexcept {
         SoftOutcome out{};
+        if (plan_ != nullptr) {
+            bobcat_geometry_t live_geom{};
+            const bobcat_status_t gst = bobcat_plan_geometry(plan_, &live_geom);
+            if (gst != BOBCAT_OK) {
+                out.status = gst;
+                return out;
+            }
+            if (live_geom.max_batch != 1u) {
+                out.status = BOBCAT_ERR_INVALID_ARG;
+                return out;
+            }
+        }
         out.status = bobcat_plan_decode_soft(
             plan_, &rx, as_ro(aux), ws.rw(), as_rw(decoded), &out.report, 1u);
         if (out.status == BOBCAT_OK) {
