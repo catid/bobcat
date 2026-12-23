@@ -1,13 +1,54 @@
 [build-system]
-requires = ["setuptools>=64"]
+requires = ["setuptools>=77", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "bobcat-fec"
+name = "purrfec-bobcat"
 version = "2.0.0"
-description = "Safe zero-allocation Python bindings for catid/bobcat (BOBCAT_2.0) short-frame soft-decision FEC"
-license = { text = "BSD-3-Clause" }
+description = "Zero-allocation short-frame soft-decision FEC and calibrated posterior verification (BOBCAT_2.0)"
+readme = "README.md"
+license = "BSD-3-Clause"
+license-files = ["LICENSE"]
 requires-python = ">=3.9"
+authors = [
+    { name = "Christopher A. Taylor" },
+]
+keywords = [
+    "fec",
+    "forward-error-correction",
+    "soft-decision",
+    "ldpc",
+    "viterbi",
+    "golay",
+    "bch",
+    "reed-solomon",
+    "osd",
+    "tpc",
+]
+classifiers = [
+    "Development Status :: 5 - Production/Stable",
+    "Intended Audience :: Developers",
+    "Intended Audience :: Science/Research",
+    "Operating System :: POSIX :: Linux",
+    "Operating System :: MacOS",
+    "Operating System :: Microsoft :: Windows",
+    "Programming Language :: C",
+    "Programming Language :: C++",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.9",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Communications :: Ham Radio",
+    "Topic :: Scientific/Engineering",
+    "Topic :: Software Development :: Libraries",
+]
+
+[project.urls]
+Homepage = "https://purrfec.com"
+Repository = "https://github.com/catid/bobcat"
+Issues = "https://github.com/catid/bobcat/issues"
 
 [tool.setuptools.packages.find]
 where = ["."]

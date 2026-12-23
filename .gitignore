@@ -41,3 +41,4 @@ __pycache__/
 bindings/rust/bobcat-sys/_csrc/
 bindings/rust/bobcat-sys/LICENSE
 bindings/rust/bobcat/LICENSE
+bindings/python/_csrc/

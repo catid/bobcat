@@ -1,8 +1,10 @@
-include build_native.py
-include demo.py
+include LICENSE
 include README.md
 include pyproject.toml
+include setup.py
+include build_native.py
+include demo.py
 recursive-include bobcat *.py *.c
 recursive-include tests *.py
 graft _csrc
-global-exclude *.pyc *.pyo *.o *.a *.so *.dylib *.dll *.su
+global-exclude *.pyc *.pyo *.o *.a *.so *.dylib *.dll *.pyd *.su __pycache__
