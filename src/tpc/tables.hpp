@@ -50,10 +50,6 @@ alignas(16) inline constexpr uint8_t kGrayCode16[16] = {
     0u, 1u, 3u, 2u, 6u, 7u, 5u, 4u,
     12u, 13u, 15u, 14u, 10u, 11u, 9u, 8u
 };
-alignas(16) inline constexpr uint8_t kGrayParity16[16] = {
-    0u, 1u, 0u, 1u, 0u, 1u, 0u, 1u,
-    0u, 1u, 0u, 1u, 0u, 1u, 0u, 1u
-};
 alignas(16) inline constexpr uint8_t kGrayStepFlipBit[16] = {
     0u, 0u, 1u, 0u, 2u, 0u, 1u, 0u,
     3u, 0u, 1u, 0u, 2u, 0u, 1u, 0u

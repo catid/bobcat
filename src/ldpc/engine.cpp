@@ -2507,18 +2507,18 @@ static void osd_shortlist_try_insert(
         return;
     }
 
+    // Fast 4-limb dedup check against current shortlist (<= 64 entries) BEFORE outer CRC/syntax unpack!
+    for (uint32_t i = 0u; i < hs->len; ++i) {
+        if (cw4_equal(hs->entries[i].cw_4w, cw_4w)) {
+            return;
+        }
+    }
+
     // Verify outer check (CRC / MSK80 hash / FT8 Type-1 syntax) BEFORE admitting into shortlist
     // so invalid words never evict valid codewords!
     uint8_t user_buf[16] = { 0u };
     if (fold_crc || spec.outer_kind != kOuterNone) {
         if (!extract_and_verify_outer(spec, fold_crc, cw_4w, user_buf)) {
-            return;
-        }
-    }
-
-    // Dedup check against current shortlist (<= 64 entries)
-    for (uint32_t i = 0u; i < hs->len; ++i) {
-        if (cw4_equal(hs->entries[i].cw_4w, cw_4w)) {
             return;
         }
     }
@@ -3091,6 +3091,10 @@ bobcat_status_t ldpc_hf_decode_entry(
         { report, sizeof(*report), true },
     };
     st = check_no_writable_overlaps(spans, 9u);
+    if (st != BOBCAT_OK) {
+        return st;
+    }
+    st = check_rx_data_ref_disjoint(*rx);
     if (st != BOBCAT_OK) {
         return st;
     }

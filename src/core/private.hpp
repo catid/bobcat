@@ -49,6 +49,20 @@ struct SpanRef {
     return BOBCAT_OK;
 }
 
+[[maybe_unused]] static inline bobcat_status_t check_rx_data_ref_disjoint(
+    const bobcat_rx_t &rx) noexcept {
+    if (rx.data.data == nullptr || rx.data.count == 0u ||
+        rx.reference.data == nullptr || rx.reference.count == 0u) {
+        return BOBCAT_OK;
+    }
+    const size_t data_bytes = rx.data.count * ((rx.data.width == 16u) ? 2u : 1u);
+    const size_t ref_bytes  = rx.reference.count * ((rx.reference.width == 16u) ? 2u : 1u);
+    if (ranges_overlap(rx.data.data, data_bytes, rx.reference.data, ref_bytes)) {
+        return BOBCAT_ERR_INVALID_ARG;
+    }
+    return BOBCAT_OK;
+}
+
 [[maybe_unused]] static inline bobcat_status_t validate_context(
     const bobcat_context_t *ctx, const KernelTable **out_table = nullptr) noexcept {
     if (ctx == nullptr || !is_aligned_ptr(ctx, alignof(bobcat_context_t))) {

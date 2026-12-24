@@ -29,6 +29,40 @@ struct BackendAvx2Gfni {
         _mm_store_si128(reinterpret_cast<__m128i *>(out_zt), _mm256_castsi256_si128(res));
     }
 
+    static BOBCAT_TPC_NOINLINE void rescan_min4_u32(
+        uint32_t n_dim, const int16_t *abs_l,
+        uint32_t &sel0, uint32_t &sel1, uint32_t &sel2, uint32_t &sel3) noexcept {
+        const __m256i inf = _mm256_set1_epi32(-1);
+        __m256i m0 = inf, m1 = inf, m2 = inf, m3 = inf;
+        __m256i idx_v = _mm256_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7);
+        const __m256i step8 = _mm256_set1_epi32(8);
+        for (uint32_t j = 0u; j < n_dim; j += 8u) {
+            const __m128i a16 = _mm_loadu_si128(reinterpret_cast<const __m128i *>(abs_l + j));
+            __m256i v = _mm256_or_si256(_mm256_slli_epi32(_mm256_cvtepu16_epi32(a16), 8), idx_v);
+            __m256i t = _mm256_min_epu32(v, m0); v = _mm256_max_epu32(v, m0); m0 = t;
+            t = _mm256_min_epu32(v, m1); v = _mm256_max_epu32(v, m1); m1 = t;
+            t = _mm256_min_epu32(v, m2); v = _mm256_max_epu32(v, m2); m2 = t;
+            m3 = _mm256_min_epu32(v, m3);
+            idx_v = _mm256_add_epi32(idx_v, step8);
+        }
+        alignas(32) uint32_t buf0[8], buf1[8], buf2[8], buf3[8];
+        _mm256_store_si256(reinterpret_cast<__m256i *>(buf0), m0);
+        _mm256_store_si256(reinterpret_cast<__m256i *>(buf1), m1);
+        _mm256_store_si256(reinterpret_cast<__m256i *>(buf2), m2);
+        _mm256_store_si256(reinterpret_cast<__m256i *>(buf3), m3);
+        uint32_t s0 = 0xFFFFFFFFu, s1 = 0xFFFFFFFFu, s2 = 0xFFFFFFFFu, s3 = 0xFFFFFFFFu;
+        auto ins = [&](uint32_t v) noexcept {
+            if (v < s3) {
+                const uint32_t l2 = (v < s2) ? v : s2; s3 = (v < s2) ? s2 : v;
+                const uint32_t l1 = (l2 < s1) ? l2 : s1; s2 = (l2 < s1) ? s1 : l2;
+                const uint32_t l0 = (l1 < s0) ? l1 : s0; s1 = (l1 < s0) ? s0 : l1;
+                s0 = l0;
+            }
+        };
+        for (int i = 0; i < 8; ++i) { ins(buf0[i]); ins(buf1[i]); ins(buf2[i]); ins(buf3[i]); }
+        sel0 = s0; sel1 = s1; sel2 = s2; sel3 = s3;
+    }
+
     static BOBCAT_TPC_NOINLINE void prep_row_pass1(
         uint32_t n_dim,
         const int16_t *w_ch,
@@ -60,12 +94,17 @@ struct BackendAvx2Gfni {
             m3 = _mm256_min_epi16(v, m3);
             idx_v = _mm256_add_epi16(idx_v, step16);
         }
-        const __m256i *const mvs[4] = { &m0, &m1, &m2, &m3 };
-        for (uint32_t mi = 0u; mi < 4u; ++mi) {
-            const __m256i *mv = mvs[mi];
-            x86_detail::reduce_min4_m128i(_mm256_castsi256_si128(*mv), k0, k1, k2, k3);
-            x86_detail::reduce_min4_m128i(_mm256_extracti128_si256(*mv, 1), k0, k1, k2, k3);
-                }
+        __m128i a0 = _mm256_castsi256_si128(m0);
+        __m128i a1 = _mm256_castsi256_si128(m1);
+        __m128i a2 = _mm256_castsi256_si128(m2);
+        __m128i a3 = _mm256_castsi256_si128(m3);
+        x86_detail::merge_sorted_min4_m128i(
+            a0, a1, a2, a3,
+            _mm256_extracti128_si256(m0, 1),
+            _mm256_extracti128_si256(m1, 1),
+            _mm256_extracti128_si256(m2, 1),
+            _mm256_extracti128_si256(m3, 1));
+        x86_detail::finish_sorted_min4_m128i(a0, a1, a2, a3, k0, k1, k2, k3);
     }
 
     static BOBCAT_TPC_NOINLINE void finish_row_pass3(
@@ -94,7 +133,7 @@ struct BackendAvx2Gfni {
             const __m128i sm1 = x86_detail::unpack_sign_msb8_m128i(hard_row[(j >> 3u) + 1u]);
             const __m256i sm = _mm256_inserti128_si256(_mm256_castsi128_si256(sm0), sm1, 1);
             const __m256i soft = _mm256_sub_epi16(_mm256_xor_si256(delta, sm), sm);
-            const __m256i lin = _mm256_load_si256(reinterpret_cast<const __m256i *>(sc->l_in + j));
+            const __m256i lin = _mm256_andnot_si256(is_inf, _mm256_load_si256(reinterpret_cast<const __m256i *>(sc->l_in + j)));
             const __m256i prod = _mm256_mullo_epi16(_mm256_sub_epi16(soft, lin), valpha);
             const __m256i scaled = _mm256_srai_epi16(_mm256_add_epi16(prod, vfour), 3);
             _mm256_storeu_si256(
@@ -153,10 +192,67 @@ static void transpose_bits_avx2_gfni(uint32_t n_dim, const uint8_t *src, uint8_t
     }
 }
 
+static BOBCAT_TPC_FORCEINLINE void avx2_transpose_8x16_to_16x8_i16(
+    const int16_t *src, size_t src_stride,
+    int16_t *dst, size_t dst_stride) noexcept {
+    const __m256i r0 = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(src + 0u * src_stride));
+    const __m256i r1 = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(src + 1u * src_stride));
+    const __m256i r2 = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(src + 2u * src_stride));
+    const __m256i r3 = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(src + 3u * src_stride));
+    const __m256i r4 = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(src + 4u * src_stride));
+    const __m256i r5 = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(src + 5u * src_stride));
+    const __m256i r6 = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(src + 6u * src_stride));
+    const __m256i r7 = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(src + 7u * src_stride));
+
+    const __m256i a0 = _mm256_unpacklo_epi16(r0, r1);
+    const __m256i a1 = _mm256_unpackhi_epi16(r0, r1);
+    const __m256i a2 = _mm256_unpacklo_epi16(r2, r3);
+    const __m256i a3 = _mm256_unpackhi_epi16(r2, r3);
+    const __m256i a4 = _mm256_unpacklo_epi16(r4, r5);
+    const __m256i a5 = _mm256_unpackhi_epi16(r4, r5);
+    const __m256i a6 = _mm256_unpacklo_epi16(r6, r7);
+    const __m256i a7 = _mm256_unpackhi_epi16(r6, r7);
+
+    const __m256i b0 = _mm256_unpacklo_epi32(a0, a2);
+    const __m256i b1 = _mm256_unpackhi_epi32(a0, a2);
+    const __m256i b2 = _mm256_unpacklo_epi32(a1, a3);
+    const __m256i b3 = _mm256_unpackhi_epi32(a1, a3);
+    const __m256i b4 = _mm256_unpacklo_epi32(a4, a6);
+    const __m256i b5 = _mm256_unpackhi_epi32(a4, a6);
+    const __m256i b6 = _mm256_unpacklo_epi32(a5, a7);
+    const __m256i b7 = _mm256_unpackhi_epi32(a5, a7);
+
+    const __m256i c0 = _mm256_unpacklo_epi64(b0, b4);
+    const __m256i c1 = _mm256_unpackhi_epi64(b0, b4);
+    const __m256i c2 = _mm256_unpacklo_epi64(b1, b5);
+    const __m256i c3 = _mm256_unpackhi_epi64(b1, b5);
+    const __m256i c4 = _mm256_unpacklo_epi64(b2, b6);
+    const __m256i c5 = _mm256_unpackhi_epi64(b2, b6);
+    const __m256i c6 = _mm256_unpacklo_epi64(b3, b7);
+    const __m256i c7 = _mm256_unpackhi_epi64(b3, b7);
+
+    _mm_storeu_si128(reinterpret_cast<__m128i *>(dst +  0u * dst_stride), _mm256_castsi256_si128(c0));
+    _mm_storeu_si128(reinterpret_cast<__m128i *>(dst +  1u * dst_stride), _mm256_castsi256_si128(c1));
+    _mm_storeu_si128(reinterpret_cast<__m128i *>(dst +  2u * dst_stride), _mm256_castsi256_si128(c2));
+    _mm_storeu_si128(reinterpret_cast<__m128i *>(dst +  3u * dst_stride), _mm256_castsi256_si128(c3));
+    _mm_storeu_si128(reinterpret_cast<__m128i *>(dst +  4u * dst_stride), _mm256_castsi256_si128(c4));
+    _mm_storeu_si128(reinterpret_cast<__m128i *>(dst +  5u * dst_stride), _mm256_castsi256_si128(c5));
+    _mm_storeu_si128(reinterpret_cast<__m128i *>(dst +  6u * dst_stride), _mm256_castsi256_si128(c6));
+    _mm_storeu_si128(reinterpret_cast<__m128i *>(dst +  7u * dst_stride), _mm256_castsi256_si128(c7));
+    _mm_storeu_si128(reinterpret_cast<__m128i *>(dst +  8u * dst_stride), _mm256_extracti128_si256(c0, 1));
+    _mm_storeu_si128(reinterpret_cast<__m128i *>(dst +  9u * dst_stride), _mm256_extracti128_si256(c1, 1));
+    _mm_storeu_si128(reinterpret_cast<__m128i *>(dst + 10u * dst_stride), _mm256_extracti128_si256(c2, 1));
+    _mm_storeu_si128(reinterpret_cast<__m128i *>(dst + 11u * dst_stride), _mm256_extracti128_si256(c3, 1));
+    _mm_storeu_si128(reinterpret_cast<__m128i *>(dst + 12u * dst_stride), _mm256_extracti128_si256(c4, 1));
+    _mm_storeu_si128(reinterpret_cast<__m128i *>(dst + 13u * dst_stride), _mm256_extracti128_si256(c5, 1));
+    _mm_storeu_si128(reinterpret_cast<__m128i *>(dst + 14u * dst_stride), _mm256_extracti128_si256(c6, 1));
+    _mm_storeu_si128(reinterpret_cast<__m128i *>(dst + 15u * dst_stride), _mm256_extracti128_si256(c7, 1));
+}
+
 static void transpose_i16_avx2_gfni(uint32_t n_dim, const int16_t *src, int16_t *dst) noexcept {
     for (uint32_t r0 = 0u; r0 < n_dim; r0 += 8u) {
-        for (uint32_t c0 = 0u; c0 < n_dim; c0 += 8u) {
-            x86_detail::sse2_transpose_8x8_i16(
+        for (uint32_t c0 = 0u; c0 < n_dim; c0 += 16u) {
+            avx2_transpose_8x16_to_16x8_i16(
                 src + r0 * n_dim + c0, n_dim,
                 dst + c0 * n_dim + r0, n_dim);
         }

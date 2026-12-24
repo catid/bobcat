@@ -55,38 +55,69 @@ static constexpr uint64_t kInvLn2Q30 = 1549082005ULL;
     for (size_t i = start; i < count; ++i) {
             out16[i] = normalize_one_llr_q8(static_cast<int32_t>(in16[i]), 16u, param_u32, inout_clamped);
         }
-    } else if (op_mode == 2u || op_mode == 3u) {
+    } else if ((op_mode == 2u || op_mode == 3u) && param_u32 != 0u) {
         const int16_t *in_q12 = static_cast<const int16_t *>(src);
-        const uint64_t q_mult = (op_mode == 2u) ? (512ULL * 8ULL * kInvLn2Q30) : (512ULL * 256ULL * kInvLn2Q30);
-        const uint64_t den = static_cast<uint64_t>(param_u32) << 30u;
+        const uint32_t S = (op_mode == 2u) ? 18u : 13u;
         const uint64_t sat_lim = (op_mode == 2u) ? 127ULL : 32767ULL;
+        const uint64_t den = static_cast<uint64_t>(param_u32) << S;
         int8_t *out8 = static_cast<int8_t *>(dst);
         int16_t *out16 = static_cast<int16_t *>(dst);
+        if constexpr (sizeof(void *) >= 8u) {
         #if defined(__clang__)
-    #pragma clang loop vectorize(disable) unroll(disable)
-    #endif
-    for (size_t i = start; i < count; ++i) {
+        #pragma clang loop vectorize(disable) unroll(disable)
+        #endif
+        for (size_t i = start; i < count; ++i) {
             const int32_t y = static_cast<int32_t>(in_q12[i]);
             if (y == 0) {
-                if (op_mode == 2u) {
-                    out8[i] = 0;
-                } else {
-                    out16[i] = 0;
-                }
+                if (op_mode == 2u) out8[i] = 0; else out16[i] = 0;
                 continue;
             }
             const bool neg = (y < 0);
-            const uint64_t abs_y = static_cast<uint64_t>(neg ? -y : y);
-            uint64_t qv = rne_div_u64(abs_y * q_mult, den);
-            if (qv > sat_lim) {
-                qv = sat_lim;
-            }
+            const uint64_t mag = static_cast<uint64_t>(neg ? -y : y);
+            uint64_t qv = rne_div_u64(mag * kInvLn2Q30, den);
+            if (qv > sat_lim) qv = sat_lim;
             const int32_t sv = neg ? -static_cast<int32_t>(qv) : static_cast<int32_t>(qv);
-            if (op_mode == 2u) {
-                out8[i] = static_cast<int8_t>(sv);
-            } else {
-                out16[i] = static_cast<int16_t>(sv);
+            if (op_mode == 2u) out8[i] = static_cast<int8_t>(sv); else out16[i] = static_cast<int16_t>(sv);
+        }
+        } else {
+        const uint32_t cap_shift = (op_mode == 2u) ? 25u : 28u;
+        const uint64_t u_cap64 = ((static_cast<uint64_t>(param_u32) << cap_shift) / kInvLn2Q30) + 1ULL;
+        const uint32_t u_clamp = (u_cap64 >= 32768ULL) ? 32768u : static_cast<uint32_t>(u_cap64);
+        const uint64_t M = (kInvLn2Q30 << 32u) / static_cast<uint64_t>(param_u32);
+        const uint64_t M_hi = M >> 32u;
+        const uint64_t M_lo = M & 0xFFFFFFFFULL;
+        const uint64_t d = static_cast<uint64_t>(param_u32);
+        const uint32_t half_s = 1u << (S - 1u);
+        const uint32_t mask_s = (1u << S) - 1u;
+        #if defined(__clang__)
+        #pragma clang loop vectorize(disable) unroll(disable)
+        #endif
+        for (size_t i = start; i < count; ++i) {
+            const int32_t y = static_cast<int32_t>(in_q12[i]);
+            if (y == 0) {
+                if (op_mode == 2u) out8[i] = 0; else out16[i] = 0;
+                continue;
             }
+            const bool neg = (y < 0);
+            uint32_t u = static_cast<uint32_t>(neg ? -y : y);
+            if (u > u_clamp) u = u_clamp;
+            const uint64_t N = static_cast<uint64_t>(u) * kInvLn2Q30;
+            uint64_t q0 = static_cast<uint64_t>(u) * M_hi + ((static_cast<uint64_t>(u) * M_lo) >> 32u);
+            uint64_t rem = N - q0 * d;
+            if (rem >= d) {
+                rem -= d;
+                ++q0;
+            }
+            const uint32_t q32 = static_cast<uint32_t>(q0);
+            uint32_t qv = q32 >> S;
+            const uint32_t rs = q32 & mask_s;
+            if (rs > half_s || (rs == half_s && (rem != 0ULL || (qv & 1u) != 0u))) {
+                ++qv;
+            }
+            if (qv > sat_lim) qv = static_cast<uint32_t>(sat_lim);
+            const int32_t sv = neg ? -static_cast<int32_t>(qv) : static_cast<int32_t>(qv);
+            if (op_mode == 2u) out8[i] = static_cast<int8_t>(sv); else out16[i] = static_cast<int16_t>(sv);
+        }
         }
     }
 }

@@ -525,13 +525,68 @@ static int test_ble_suite(ReadOnlyPage &ro) {
                   BOBCAT_ERR_REJECTED_UNVERIFIED);
         }
 
-        // Invalid PDU[1] length-field syntax rejection on PROT_READ!
+        // Invalid PDU[1] length-field & reserved Adv PDU type syntax rejection in encode AND decode on PROT_READ!
         {
             uint8_t bad_len_pdu[11];
             memcpy(bad_len_pdu, kKatPdu, 11u);
             bad_len_pdu[1] = 0x08u; // != 11 - 2
             uint8_t bad_chips[256] = {};
-            CHECK(bobcat_ble_encode(&ctx, &p, { bad_len_pdu, 11u }, ws, { bad_chips, chip_bytes }) == BOBCAT_OK);
+            CHECK(bobcat_ble_encode(&ctx, &p, { bad_len_pdu, 11u }, ws, { bad_chips, chip_bytes }) ==
+                  BOBCAT_ERR_INVALID_ARG);
+
+            // Synthesize valid CRC-24 + whitened + K=4 Coded PHY chips directly for bad_len_pdu to test decoder PROT_READ syntax gate
+            auto rev8 = [](uint8_t x) noexcept -> uint8_t {
+                x = static_cast<uint8_t>(((x & 0xF0u) >> 4u) | ((x & 0x0Fu) << 4u));
+                x = static_cast<uint8_t>(((x & 0xCCu) >> 2u) | ((x & 0x33u) << 2u));
+                return static_cast<uint8_t>(((x & 0xAAu) >> 1u) | ((x & 0x55u) << 1u));
+            };
+            uint8_t chron[14] = {};
+            for (size_t bi = 0u; bi < 11u; ++bi) chron[bi] = rev8(bad_len_pdu[bi]);
+            uint32_t reg = p.crc_init & 0xFFFFFFu;
+            for (size_t i = 0u; i < 88u; ++i) {
+                const uint32_t b = (chron[i >> 3u] >> (7u - (i & 7u))) & 1u;
+                const uint32_t fb = ((reg >> 23u) & 1u) ^ b;
+                reg = ((reg << 1u) & 0xFFFFFFu) ^ (fb ? 0x00065Bu : 0u);
+            }
+            chron[11] = static_cast<uint8_t>((reg >> 16u) & 0xFFu);
+            chron[12] = static_cast<uint8_t>((reg >> 8u) & 0xFFu);
+            chron[13] = static_cast<uint8_t>(reg & 0xFFu);
+            uint32_t lfsr = (1u << 6u) | (p.channel & 0x3Fu);
+            for (size_t i = 0u; i < 112u; ++i) {
+                const uint32_t wb = (lfsr >> 6u) & 1u;
+                chron[i >> 3u] ^= static_cast<uint8_t>(wb << (7u - (i & 7u)));
+                lfsr = ((lfsr << 1u) & 0x7Fu) ^ (wb ? 0x11u : 0u);
+            }
+            auto set_chip = [&](size_t idx, uint32_t val) noexcept {
+                const uint8_t m = static_cast<uint8_t>(1u << (7u - (idx & 7u)));
+                if (val) bad_chips[idx >> 3u] |= m; else bad_chips[idx >> 3u] &= static_cast<uint8_t>(~m);
+            };
+            auto emit_k4 = [&](uint32_t &st_k, uint32_t b, uint32_t S, size_t &pos) noexcept {
+                const uint32_t reg4 = ((st_k << 1u) | (b & 1u)) & 0x0Fu;
+                const uint32_t y0 = static_cast<uint32_t>(__builtin_parity(reg4 & 0x0Fu)) & 1u;
+                const uint32_t y1 = static_cast<uint32_t>(__builtin_parity(reg4 & 0x0Du)) & 1u;
+                st_k = (reg4 >> 1u) & 0x07u;
+                if (S == 2u) {
+                    set_chip(pos++, y0); set_chip(pos++, y1);
+                } else {
+                    const uint32_t syms[2] = { y0, y1 }; for (int s_i = 0; s_i < 2; ++s_i) { const uint32_t sym = syms[s_i];
+                        const uint32_t pat = sym ? 0x0Cu : 0x03u;
+                        for (uint32_t c = 0u; c < 4u; ++c) set_chip(pos++, (pat >> (3u - c)) & 1u);
+                    }
+                }
+            };
+            size_t cpos = 0u;
+            uint32_t kst = 0u;
+            for (uint32_t step = 0u; step < 37u; ++step) {
+                const uint32_t b = (step < 32u) ? ((p.access_address >> step) & 1u)
+                                                : ((step == 32u && p.spreading == 2u) ? 1u : 0u);
+                emit_k4(kst, b, 8u, cpos);
+            }
+            kst = 0u;
+            for (size_t step = 0u; step < 115u; ++step) {
+                const uint32_t b = (step < 112u) ? ((chron[step >> 3u] >> (7u - (step & 7u))) & 1u) : 0u;
+                emit_k4(kst, b, p.spreading, cpos);
+            }
             int16_t bad_llrs[1500];
             for (size_t i = 0u; i < exp_chips[si]; ++i) {
                 bad_llrs[i] = bit_get_msb(bad_chips, i) ? -1800 : 1800;

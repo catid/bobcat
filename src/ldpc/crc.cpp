@@ -107,13 +107,13 @@ static bool is_valid_wsjtx_std_call28(uint32_t n28) noexcept {
         return false;
     }
 
-    // 2. First non-space character cannot be Q (callok line 3467)
+    // 2. First non-space character cannot be Q (callok line 3467), and WSJT-X pack28 Type-1
+    // standard callsigns always require at least one suffix letter A..Z (i4 != 0).
+    if (i4 == 0u) {
+        return false;
+    }
     if (i1 == 0u) {
         if (i2 == 26u) { // Q in c2
-            return false;
-        }
-        // Minimum trimmed callsign length >= 3: " Xd" has length 2 unless i4 !=  
-        if (i4 == 0u) {
             return false;
         }
     } else {

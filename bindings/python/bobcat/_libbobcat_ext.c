@@ -225,6 +225,8 @@ _Static_assert(sizeof(bobcat_qrn_params_t) == 20, "bobcat_qrn_params_t size");
 _Static_assert(sizeof(bobcat_adsb_params_t) == 20, "bobcat_adsb_params_t size");
 _Static_assert(sizeof(bobcat_ble_params_t) == 24, "bobcat_ble_params_t size");
 _Static_assert(sizeof(bobcat_rfid_params_t) == 28, "bobcat_rfid_params_t size");
+_Static_assert(sizeof(bobcat_tpc_params_t) == 16, "bobcat_tpc_params_t size");
+_Static_assert(sizeof(bobcat_qr_model2_params_t) == 24, "bobcat_qr_model2_params_t size");
 #if INTPTR_MAX == INT64_MAX
 _Static_assert(sizeof(bobcat_ro_t) == 16, "bobcat_ro_t size");
 _Static_assert(sizeof(bobcat_rw_t) == 16, "bobcat_rw_t size");
@@ -232,8 +234,11 @@ _Static_assert(sizeof(bobcat_llr_t) == 24, "bobcat_llr_t size");
 _Static_assert(sizeof(bobcat_rx_t) == 56, "bobcat_rx_t size");
 _Static_assert(sizeof(bobcat_evidence_t) == 24, "bobcat_evidence_t size");
 _Static_assert(sizeof(bobcat_osd_params_t) == 40, "bobcat_osd_params_t size");
+_Static_assert(sizeof(bobcat_qr_model2_geometry_t) == 72, "bobcat_qr_model2_geometry_t size");
 _Static_assert(sizeof(bobcat_plan_spec_t) == 24, "bobcat_plan_spec_t size");
 _Static_assert(sizeof(bobcat_geometry_t) == 64, "bobcat_geometry_t size");
+#else
+_Static_assert(sizeof(bobcat_qr_model2_geometry_t) == 56, "bobcat_qr_model2_geometry_t size 32-bit");
 #endif
 
 typedef const char *(*fn_01_version_string_t)(void);

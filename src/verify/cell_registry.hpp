@@ -201,10 +201,6 @@ static constexpr DecoderCellSpec kVerifyStandaloneCellTag = {
     kFamilyStandalone, 0u, { 0ULL, 0ULL, 0ULL, 0ULL, 0ULL, 0ULL }, { 0ULL, 0ULL, 0ULL, 0ULL }
 };
 
-[[maybe_unused]] static BOBCAT_CELL_FORCEINLINE constexpr DecoderCellSpec make_verify_cell_tag() noexcept {
-    return kVerifyStandaloneCellTag;
-}
-
 [[maybe_unused]] static BOBCAT_CELL_FORCEINLINE constexpr DecoderCellSpec make_rs1b_cell_tag(
     uint32_t n,
     uint32_t k,

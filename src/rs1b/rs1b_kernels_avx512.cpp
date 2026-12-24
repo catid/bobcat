@@ -194,14 +194,10 @@ struct Backend {
     }
 
     static inline Vec mul_const(const Gf8Tables &gf, Vec x, uint8_t c) noexcept {
-#if 0
-        return _mm512_gf2p8mul_epi8(x, set1(c));
-#else
         if (c == 0u) {
             return zero();
         }
         return nibble_map512(x, bcast128_512(gf.mul_lo16[c]), bcast128_512(gf.mul_hi16[c]));
-#endif
     }
 
     static inline Vec adds_u8(Vec a, Vec b) noexcept { return _mm512_adds_epu8(a, b); }
@@ -215,14 +211,9 @@ struct Backend {
     static inline Vec inv_aes(const Gf8Tables &, Vec x) noexcept { return tower_inv_aes<Backend>(x); }
 
     static inline Vec map_basis_vec(const Gf8Tables &gf, Vec x, uint32_t rep_id, bool to_aes) noexcept {
-#if 0
-        const uint64_t m64 = to_aes ? gf.affine_to_aes_u64[rep_id] : gf.affine_from_aes_u64[rep_id];
-        return _mm512_gf2p8affine_epi64_epi8(x, _mm512_set1_epi64(static_cast<long long>(m64)), 0);
-#else
         const Vec tlo = bcast128_512(to_aes ? gf.to_aes_lo16[rep_id] : gf.from_aes_lo16[rep_id]);
         const Vec thi = bcast128_512(to_aes ? gf.to_aes_hi16[rep_id] : gf.from_aes_hi16[rep_id]);
         return nibble_map512(x, tlo, thi);
-#endif
     }
 
     static inline uint8_t extract_byte512(Vec v, uint32_t idx) noexcept {
@@ -232,10 +223,6 @@ struct Backend {
     }
 
     static inline __m256i mul_const_256(const Gf8Tables &gf, __m256i x, uint8_t c) noexcept {
-#if 0
-        (void)gf;
-        return _mm256_gf2p8mul_epi8(x, _mm256_set1_epi8(static_cast<char>(c)));
-#else
         if (c == 0u) {
             return _mm256_setzero_si256();
         }
@@ -247,7 +234,6 @@ struct Backend {
         const __m256i lo = _mm256_and_si256(x, m0f);
         const __m256i hi = _mm256_and_si256(_mm256_srli_epi16(x, 4), m0f);
         return _mm256_xor_si256(_mm256_shuffle_epi8(tlo, lo), _mm256_shuffle_epi8(thi, hi));
-#endif
     }
 
     struct Sub256 {

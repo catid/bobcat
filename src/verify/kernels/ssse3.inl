@@ -121,6 +121,82 @@ static void normalize_llr_impl(
                     _mm_storel_epi64(reinterpret_cast<__m128i *>(out8 + i), res8);
                 }
             }
+        } else if (param_u32 != 0u) {
+            const int16_t *in16 = static_cast<const int16_t *>(src);
+            const uint32_t S = (op_mode == 2u) ? 18u : 13u;
+            const int32_t sat_lim = (op_mode == 2u) ? 127 : 32767;
+            const uint32_t cap_shift = (op_mode == 2u) ? 25u : 28u;
+            const uint64_t C = bobcat::verify_kern::kInvLn2Q30;
+            const uint64_t u_cap64 = ((static_cast<uint64_t>(param_u32) << cap_shift) / C) + 1ULL;
+            const uint16_t u_clamp = (u_cap64 >= 32768ULL) ? 32768u : static_cast<uint16_t>(u_cap64);
+            const uint64_t M = (C << 32u) / static_cast<uint64_t>(param_u32);
+            const __m128i zero = _mm_setzero_si128();
+            const __m128i all_ones = _mm_cmpeq_epi32(zero, zero);
+            const __m128i sign16 = _mm_set1_epi16(-32768);
+            const __m128i v_uclamp_b = _mm_xor_si128(_mm_set1_epi16(static_cast<int16_t>(u_clamp)), sign16);
+            const __m128i v_C = _mm_set1_epi64x(static_cast<long long>(C));
+            const __m128i v_M_hi = _mm_set1_epi64x(static_cast<long long>(M >> 32u));
+            const __m128i v_M_lo = _mm_set1_epi64x(static_cast<long long>(M & 0xFFFFFFFFULL));
+            const __m128i v_d = _mm_set1_epi64x(static_cast<long long>(param_u32));
+            const __m128i v_one64 = _mm_set1_epi64x(1LL);
+            const __m128i v_half32 = _mm_set1_epi32(static_cast<int32_t>(1u << (S - 1u)));
+            const __m128i v_masks32 = _mm_set1_epi32(static_cast<int32_t>((1u << S) - 1u));
+            const __m128i v_one32 = _mm_set1_epi32(1);
+            const __m128i v_sat32 = _mm_set1_epi32(sat_lim);
+            const __m128i shuf_lo64 = _mm_setr_epi8(0, 1, 2, 3, 8, 9, 10, 11, -1, -1, -1, -1, -1, -1, -1, -1);
+            const __m128i shuf_hi64 = _mm_setr_epi8(-1, -1, -1, -1, -1, -1, -1, -1, 0, 1, 2, 3, 8, 9, 10, 11);
+            const __m128i v_shift_s = _mm_cvtsi32_si128(static_cast<int>(S));
+
+            auto quant8_ssse3 = [&](const __m128i v16) noexcept -> __m128i {
+                const __m128i abs16 = _mm_xor_si128(
+                    _mm_min_epi16(_mm_xor_si128(_mm_abs_epi16(v16), sign16), v_uclamp_b), sign16);
+                auto div2 = [&](__m128i u64, __m128i *out_rem) noexcept -> __m128i {
+                    const __m128i N = _mm_mul_epu32(u64, v_C);
+                    const __m128i q_est = _mm_add_epi64(
+                        _mm_mul_epu32(u64, v_M_hi),
+                        _mm_srli_epi64(_mm_mul_epu32(u64, v_M_lo), 32));
+                    const __m128i rem0 = _mm_sub_epi64(N, _mm_mul_epu32(q_est, v_d));
+                    const __m128i diff = _mm_sub_epi64(rem0, v_d);
+                    const __m128i lt_d = _mm_shuffle_epi32(_mm_srai_epi32(diff, 31), 0xF5);
+                    *out_rem = _mm_sub_epi64(rem0, _mm_andnot_si128(lt_d, v_d));
+                    return _mm_add_epi64(q_est, _mm_andnot_si128(lt_d, v_one64));
+                };
+                auto proc4 = [&](__m128i a32_4) noexcept -> __m128i {
+                    __m128i rem_a, rem_b;
+                    const __m128i q_a = div2(_mm_unpacklo_epi32(a32_4, zero), &rem_a);
+                    const __m128i q_b = div2(_mm_unpackhi_epi32(a32_4, zero), &rem_b);
+                    const __m128i q0_4 = _mm_or_si128(_mm_shuffle_epi8(q_a, shuf_lo64), _mm_shuffle_epi8(q_b, shuf_hi64));
+                    const __m128i rem_4 = _mm_or_si128(_mm_shuffle_epi8(rem_a, shuf_lo64), _mm_shuffle_epi8(rem_b, shuf_hi64));
+                    const __m128i rnz4 = _mm_xor_si128(_mm_cmpeq_epi32(rem_4, zero), all_ones);
+                    const __m128i q = _mm_srl_epi32(q0_4, v_shift_s);
+                    const __m128i rs = _mm_and_si128(q0_4, v_masks32);
+                    const __m128i gt_h = _mm_cmpgt_epi32(rs, v_half32);
+                    const __m128i eq_h = _mm_cmpeq_epi32(rs, v_half32);
+                    const __m128i q_odd = _mm_cmpeq_epi32(_mm_and_si128(q, v_one32), v_one32);
+                    const __m128i inc_m = _mm_or_si128(gt_h, _mm_and_si128(eq_h, _mm_or_si128(rnz4, q_odd)));
+                    const __m128i q_inc = _mm_sub_epi32(q, inc_m);
+                    const __m128i gt_sat = _mm_cmpgt_epi32(q_inc, v_sat32);
+                    return _mm_or_si128(_mm_andnot_si128(gt_sat, q_inc), _mm_and_si128(gt_sat, v_sat32));
+                };
+                const __m128i qv_lo = proc4(_mm_unpacklo_epi16(abs16, zero));
+                const __m128i qv_hi = proc4(_mm_unpackhi_epi16(abs16, zero));
+                return _mm_sign_epi16(_mm_packs_epi32(qv_lo, qv_hi), v16);
+            };
+
+            if (op_mode == 3u) {
+                int16_t *out16 = static_cast<int16_t *>(dst);
+                for (; i + 8u <= count; i += 8u) {
+                    const __m128i v16 = _mm_loadu_si128(reinterpret_cast<const __m128i *>(in16 + i));
+                    _mm_storeu_si128(reinterpret_cast<__m128i *>(out16 + i), quant8_ssse3(v16));
+                }
+            } else {
+                int8_t *out8 = static_cast<int8_t *>(dst);
+                for (; i + 8u <= count; i += 8u) {
+                    const __m128i v16 = _mm_loadu_si128(reinterpret_cast<const __m128i *>(in16 + i));
+                    const __m128i res16 = quant8_ssse3(v16);
+                    _mm_storel_epi64(reinterpret_cast<__m128i *>(out8 + i), _mm_packs_epi16(res16, res16));
+                }
+            }
         }
     }
 

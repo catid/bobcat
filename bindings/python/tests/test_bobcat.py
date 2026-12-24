@@ -4444,3 +4444,49 @@ class TestBobcatV2AndRound2Regressions(unittest.TestCase):
             self.assertTrue(qprep.accepted)
             self.assertEqual(qpdec, qmsg)
             qpl.close()
+
+    def test_round3_pyproject_qr_bch_and_tpc_high_snr(self) -> None:
+        # 1. B-BUG-P1-20: pyproject.toml declares cmake>=3.22 in [build-system].requires
+        pyproject = pathlib.Path(__file__).resolve().parents[1] / "pyproject.toml"
+        txt = pyproject.read_text(encoding="utf-8")
+        self.assertIn("cmake>=3.22", txt)
+
+        with bobcat.Context() as ctx:
+            # 2. B-BUG-P1-24: QR-Model2 V7-H grid mode paints dual Format BCH(15,5) and Version BCH(18,6)
+            qr7 = bobcat.QrModel2(ctx, version=7, ec_level=bobcat.QrEcLevel.H, mask_pattern=2)
+            dim = qr7.geometry.dimension
+            self.assertEqual(dim, 45)
+            qmsg = bytes(((i * 37 + 7) & 0xFF) for i in range(qr7.geometry.data_bytes))
+            grid = qr7.encode(qmsg)
+            c1 = [
+                grid[8 * dim + 0], grid[8 * dim + 1], grid[8 * dim + 2], grid[8 * dim + 3],
+                grid[8 * dim + 4], grid[8 * dim + 5], grid[8 * dim + 7], grid[8 * dim + 8],
+                grid[7 * dim + 8], grid[5 * dim + 8], grid[4 * dim + 8], grid[3 * dim + 8],
+                grid[2 * dim + 8], grid[1 * dim + 8], grid[0 * dim + 8],
+            ]
+            c2 = [grid[(dim - 1 - i) * dim + 8] for i in range(7)] + [
+                grid[8 * dim + (dim - 8 + i)] for i in range(8)
+            ]
+            self.assertEqual(c1, c2)
+            self.assertTrue(any(c1))
+            v_bl = [grid[(dim - 11 + (i % 3)) * dim + (i // 3)] for i in range(18)]
+            v_tr = [grid[(i // 3) * dim + (dim - 11 + (i % 3))] for i in range(18)]
+            self.assertEqual(v_bl, v_tr)
+            self.assertTrue(any(v_bl))
+
+            # 3. B-BUG-P1-25 + R4-BOB-P1-01: High-SNR (>126 Q5) TPC 128x128+CRC32C 3x3 stopping set
+            tpc = bobcat.Tpc(ctx, bobcat.TpcProfile.TPC_128X128_CRC32C)
+            tmsg_ba = bytearray(((i * 73 + 19) & 0xFF) for i in range(1593))
+            tmsg_ba[1592] &= 0x80
+            tmsg = bytes(tmsg_ba)
+            tcw = tpc.encode(tmsg)
+            tllrs = [(-3600 if ((tcw[i >> 3] >> (7 - (i & 7))) & 1) else 3600) for i in range(16384)]
+            for r in (21, 57, 103):
+                for c in (34, 78, 110):
+                    idx = r * 128 + c
+                    orig_b = (tcw[idx >> 3] >> (7 - (idx & 7))) & 1
+                    tllrs[idx] = 1080 if orig_b else -1080
+            tpol = bobcat.VerifyPolicy(fa_bits=20, odds_bits=8, looks=1)
+            sdec, srep = tpc.decode_soft(tllrs, policy=tpol)
+            self.assertTrue(srep.accepted)
+            self.assertEqual(sdec, tmsg)

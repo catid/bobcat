@@ -5,6 +5,7 @@
 export const BOBCAT_ABI_VERSION: 0x00020000;
 export const BOBCAT_WORKSPACE_ALIGN: 64;
 export const BOBCAT_MAX_WORDS: 4096;
+export const BOBCAT_MAX_SHORT_BATCH_LOOKS: 1048576;
 export const BOBCAT_MAX_CANDIDATES: 64;
 export const BOBCAT_MAX_OBSERVATIONS: 65536;
 export const BOBCAT_NO_INDEX: 0xffffffff;
@@ -222,6 +223,17 @@ export function packShortBatchResult(dv: DataView, off: number): BobcatShortBatc
 
 export class BobcatError extends Error {
   readonly code: number;
+  readonly op: string;
+  readonly softDiag: BobcatSoftResult | null;
+  readonly hardDiag: BobcatHardResult[] | null;
+  readonly diag: BobcatSoftResult | BobcatHardResult[] | null;
+  readonly verify: BobcatVerifyResult | null;
+  constructor(
+    code: number,
+    message: string,
+    op: string,
+    diag?: BobcatSoftResult | BobcatHardResult[] | null
+  );
 }
 
 export class BobcatBuffer {
@@ -282,6 +294,10 @@ export class BobcatWasm {
   dispose(): void;
   statusString(code: number): string;
   isaName(isa: number): string;
+  workspaceSoftDiag(workspaceBuf: BobcatBuffer): BobcatSoftResult | null;
+  softDiag(workspaceBuf: BobcatBuffer): BobcatSoftResult | null;
+  workspaceHardDiag(workspaceBuf: BobcatBuffer): BobcatHardResult[] | null;
+  hardDiag(workspaceBuf: BobcatBuffer): BobcatHardResult[] | null;
   allocAligned(byteLength: number): BobcatBuffer;
   quantize(
     sigma2Q20: number,

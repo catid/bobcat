@@ -72,13 +72,43 @@ static BOBCAT_TPC_FORCEINLINE void sse2_transpose_8x8_i16(
     _mm_storeu_si128(reinterpret_cast<__m128i *>(dst + 7u * dst_stride), _mm_unpackhi_epi64(b3, b7));
 }
 
-// Merge 8 distinct keys from __m128i into sorted scalar min4 (k0 < k1 < k2 < k3)
-static BOBCAT_TPC_FORCEINLINE void reduce_min4_m128i(__m128i keys, int16_t &k0, int16_t &k1, int16_t &k2, int16_t &k3) noexcept {
-    alignas(16) int16_t buf[8];
-    _mm_store_si128(reinterpret_cast<__m128i *>(buf), keys);
-    for (uint32_t i = 0u; i < 8u; ++i) {
-        min4_insert_key16(buf[i], k0, k1, k2, k3);
-    }
+static BOBCAT_TPC_FORCEINLINE void merge_sorted_min4_m128i(
+    __m128i &a0, __m128i &a1, __m128i &a2, __m128i &a3,
+    __m128i b0, __m128i b1, __m128i b2, __m128i b3) noexcept {
+    __m128i v = b0;
+    __m128i t = _mm_min_epi16(v, a0); v = _mm_max_epi16(v, a0); a0 = t;
+    t = _mm_min_epi16(v, a1); v = _mm_max_epi16(v, a1); a1 = t;
+    t = _mm_min_epi16(v, a2); v = _mm_max_epi16(v, a2); a2 = t;
+    a3 = _mm_min_epi16(v, a3);
+
+    v = b1;
+    t = _mm_min_epi16(v, a1); v = _mm_max_epi16(v, a1); a1 = t;
+    t = _mm_min_epi16(v, a2); v = _mm_max_epi16(v, a2); a2 = t;
+    a3 = _mm_min_epi16(v, a3);
+
+    v = b2;
+    t = _mm_min_epi16(v, a2); v = _mm_max_epi16(v, a2); a2 = t;
+    a3 = _mm_min_epi16(v, a3);
+
+    a3 = _mm_min_epi16(b3, a3);
+}
+
+static BOBCAT_TPC_FORCEINLINE void finish_sorted_min4_m128i(
+    __m128i a0, __m128i a1, __m128i a2, __m128i a3,
+    int16_t &k0, int16_t &k1, int16_t &k2, int16_t &k3) noexcept {
+    merge_sorted_min4_m128i(
+        a0, a1, a2, a3,
+        _mm_srli_si128(a0, 8), _mm_srli_si128(a1, 8), _mm_srli_si128(a2, 8), _mm_srli_si128(a3, 8));
+    merge_sorted_min4_m128i(
+        a0, a1, a2, a3,
+        _mm_srli_si128(a0, 4), _mm_srli_si128(a1, 4), _mm_srli_si128(a2, 4), _mm_srli_si128(a3, 4));
+    merge_sorted_min4_m128i(
+        a0, a1, a2, a3,
+        _mm_srli_si128(a0, 2), _mm_srli_si128(a1, 2), _mm_srli_si128(a2, 2), _mm_srli_si128(a3, 2));
+    k0 = static_cast<int16_t>(_mm_extract_epi16(a0, 0));
+    k1 = static_cast<int16_t>(_mm_extract_epi16(a1, 0));
+    k2 = static_cast<int16_t>(_mm_extract_epi16(a2, 0));
+    k3 = static_cast<int16_t>(_mm_extract_epi16(a3, 0));
 }
 
 static BOBCAT_TPC_FORCEINLINE uint8_t pack_sign_msb8_m128i(__m128i lin8) noexcept {

@@ -22,7 +22,7 @@ namespace bobcat::tpc {
 
 namespace {
 
-static constexpr uint64_t kTpcTicketTagBase = 0x5450433244565443ULL; // "TPC2DVTC"
+static constexpr uint32_t kTpcTicketTagBase = 0x54504332u; // "TPC2"
 static constexpr uint32_t kMaxTpcCands = 8u;
 
 static inline void bit_set_msb_u8(uint8_t *buf, size_t bit_idx, uint32_t val) noexcept {
@@ -301,27 +301,64 @@ struct TpcTailScratch {
 };
 
 static void sort_desc_indices(const int64_t *vals, uint32_t n, uint16_t *ord) noexcept {
-    for (uint32_t i = 0u; i < n; ++i) {
-        uint16_t cur = static_cast<uint16_t>(i);
-        const int64_t v = vals[i];
-        uint32_t j = i;
-        while (j > 0u && v > vals[ord[j - 1u]]) {
-            ord[j] = ord[j - 1u];
-            --j;
+    static constexpr uint32_t kChunk = 16u;
+    for (uint32_t base = 0u; base < n; base += kChunk) {
+        const uint32_t end = (base + kChunk < n) ? (base + kChunk) : n;
+        for (uint32_t i = base; i < end; ++i) {
+            const uint16_t cur = static_cast<uint16_t>(i);
+            const int64_t v = vals[i];
+            uint32_t j = i;
+            while (j > base && v > vals[ord[j - 1u]]) {
+                ord[j] = ord[j - 1u];
+                --j;
+            }
+            ord[j] = cur;
         }
-        ord[j] = cur;
     }
-}
-
-static void sort_asc_i64(const int64_t *src, uint32_t n, int64_t *dst) noexcept {
-    for (uint32_t i = 0u; i < n; ++i) {
-        const int64_t v = src[i];
-        uint32_t j = i;
-        while (j > 0u && v < dst[j - 1u]) {
-            dst[j] = dst[j - 1u];
-            --j;
+    bool already_sorted = true;
+    for (uint32_t m = kChunk; m < n; m += kChunk) {
+        if (vals[ord[m - 1u]] < vals[ord[m]]) {
+            already_sorted = false;
+            break;
         }
-        dst[j] = v;
+    }
+    if (already_sorted) {
+        return;
+    }
+    uint16_t tmp[256];
+    uint16_t *src = ord;
+    uint16_t *dst = tmp;
+    for (uint32_t width = kChunk; width < n; width <<= 1u) {
+        for (uint32_t left = 0u; left < n; left += (width << 1u)) {
+            const uint32_t mid = (left + width < n) ? (left + width) : n;
+            const uint32_t right = (left + (width << 1u) < n) ? (left + (width << 1u)) : n;
+            if (mid < right && vals[src[mid - 1u]] >= vals[src[mid]]) {
+                memcpy(dst + left, src + left, (right - left) * sizeof(uint16_t));
+                continue;
+            }
+            uint32_t i = left;
+            uint32_t j = mid;
+            uint32_t k = left;
+            while (i < mid && j < right) {
+                if (vals[src[i]] >= vals[src[j]]) {
+                    dst[k++] = src[i++];
+                } else {
+                    dst[k++] = src[j++];
+                }
+            }
+            while (i < mid) {
+                dst[k++] = src[i++];
+            }
+            while (j < right) {
+                dst[k++] = src[j++];
+            }
+        }
+        uint16_t *sw = src;
+        src = dst;
+        dst = sw;
+    }
+    if (src != ord) {
+        memcpy(ord, src, n * sizeof(uint16_t));
     }
 }
 
@@ -388,7 +425,9 @@ static int64_t eval_tpc_axis_mri_q16(
         }
 
         // Bound B: Steiner 2-element removal (d_min = 6 > 4 => v -> supp_sorted(v) \ {top2} is injective!)
-        sort_asc_i64(sc->line, n_dim, sc->ds_asc);
+        for (uint32_t j = 0u; j < n_dim; ++j) {
+            sc->ds_asc[j] = sc->line[sc->ord[n_dim - 1u - j]];
+        }
         int64_t dp4[5] = { 0, BOBCAT_LOG_ZERO, BOBCAT_LOG_ZERO, BOBCAT_LOG_ZERO, BOBCAT_LOG_ZERO };
         for (uint32_t j = 0u; j < n_dim - 2u; ++j) {
             const int64_t d = sc->ds_asc[j];
@@ -481,13 +520,28 @@ static void smooth_tpc_line_d6_q16(
     }
     for (uint32_t step = 0u; step < 3u; ++step) {
         uint32_t i0 = 0u;
+        int64_t t0 = sc->line[0];
+        int64_t t1 = BOBCAT_LOG_ZERO, t2 = BOBCAT_LOG_ZERO, t3 = BOBCAT_LOG_ZERO, t4 = BOBCAT_LOG_ZERO, t5 = BOBCAT_LOG_ZERO;
         for (uint32_t i = 1u; i < n_dim; ++i) {
-            if (sc->line[i] > sc->line[i0]) {
-                i0 = i;
+            const int64_t v = sc->line[i];
+            if (v >= t5) {
+                if (v > t0) {
+                    i0 = i;
+                    t5 = t4; t4 = t3; t3 = t2; t2 = t1; t1 = t0; t0 = v;
+                } else if (v >= t1) {
+                    t5 = t4; t4 = t3; t3 = t2; t2 = t1; t1 = v;
+                } else if (v >= t2) {
+                    t5 = t4; t4 = t3; t3 = t2; t2 = v;
+                } else if (v >= t3) {
+                    t5 = t4; t4 = t3; t3 = v;
+                } else if (v >= t4) {
+                    t5 = t4; t4 = v;
+                } else {
+                    t5 = v;
+                }
             }
         }
-        sort_asc_i64(sc->line, n_dim, sc->ds_asc);
-        const int64_t sixth_top = sc->ds_asc[n_dim - 6u];
+        const int64_t sixth_top = t5;
         if (sc->line[i0] <= sixth_top + int64_t{13107}) { // <= 0.2 bits above 6th top
             break;
         }
@@ -904,9 +958,6 @@ bobcat_status_t tpc_decode_soft_entry(
     if (rx->data.data == nullptr || (rx->data.width != 8u && rx->data.width != 16u)) {
         return BOBCAT_ERR_INVALID_ARG;
     }
-    if (rx->data.width == 16u && !is_aligned_ptr(rx->data.data, alignof(int16_t))) {
-        return BOBCAT_ERR_INVALID_ARG;
-    }
     if (rx->reference.count > BOBCAT_MAX_OBSERVATIONS) {
         return BOBCAT_ERR_INVALID_ARG;
     }
@@ -916,9 +967,6 @@ bobcat_status_t tpc_decode_soft_entry(
         }
     } else {
         if (rx->reference.data == nullptr || (rx->reference.width != 8u && rx->reference.width != 16u)) {
-            return BOBCAT_ERR_INVALID_ARG;
-        }
-        if (rx->reference.width == 16u && !is_aligned_ptr(rx->reference.data, alignof(int16_t))) {
             return BOBCAT_ERR_INVALID_ARG;
         }
     }
@@ -956,6 +1004,10 @@ bobcat_status_t tpc_decode_soft_entry(
         ranges_overlap(rx->data.data, data_llr_bytes, report, sizeof(*report)) ||
         ranges_overlap(rx->reference.data, ref_llr_bytes, report, sizeof(*report))) {
         return BOBCAT_ERR_OVERLAP;
+    }
+    st = check_rx_data_ref_disjoint(*rx);
+    if (st != BOBCAT_OK) {
+        return st;
     }
 
     TpcProfileGeometry geom{};
@@ -1047,13 +1099,16 @@ bobcat_status_t tpc_decode_soft_entry(
         if (l < 0) {
             hard_bits[i >> 3u] |= static_cast<uint8_t>(1u << (7u - static_cast<uint32_t>(i & 7u)));
         }
-        int32_t q5 = static_cast<int32_t>(l) >> 3;
+        const int32_t l32 = static_cast<int32_t>(l);
+        int32_t q5 = (l32 >= 0) ? ((l32 + 4) >> 3) : -((-l32 + 4) >> 3);
         if (q5 > 511) q5 = 511;
         if (q5 < -511) q5 = -511;
         w_ch[i] = static_cast<int16_t>(q5);
     }
 
     uint32_t num_cands = 0u;
+    int64_t cand_dis[kMaxTpcCands]{};
+    bool cand_crc_ok[kMaxTpcCands]{};
     auto try_add_2d_cand = [&](const uint8_t *cw) noexcept -> bool {
         if (!is_valid_2d_tpc(*kt, geom.n_dim, cw, snap_b)) {
             return false;
@@ -1063,24 +1118,58 @@ bobcat_status_t tpc_decode_soft_entry(
                 return true;
             }
         }
+        int64_t new_dis = 0;
+        verify::score_disagreement_q8(*core_tbl, llr_q8, cw, geom.wire_bits, &new_dis);
+        const bool new_crc = extract_systematic_and_check_crc(geom, cw, tmp_data);
         if (num_cands < kMaxTpcCands) {
             memcpy(cand_cws + num_cands * geom.wire_bytes, cw, geom.wire_bytes);
+            cand_dis[num_cands] = new_dis;
+            cand_crc_ok[num_cands] = new_crc;
             ++num_cands;
+            return true;
         }
+        uint32_t victim = 0u;
+        for (uint32_t c = 1u; c < kMaxTpcCands; ++c) {
+            bool c_worse = false;
+            if (cand_crc_ok[c] != cand_crc_ok[victim]) {
+                c_worse = !cand_crc_ok[c];
+            } else if (cand_dis[c] != cand_dis[victim]) {
+                c_worse = (cand_dis[c] > cand_dis[victim]);
+            } else {
+                c_worse = (memcmp(cand_cws + c * geom.wire_bytes,
+                                  cand_cws + victim * geom.wire_bytes,
+                                  geom.wire_bytes) > 0);
+            }
+            if (c_worse) {
+                victim = c;
+            }
+        }
+        bool beats_victim = false;
+        if (new_crc != cand_crc_ok[victim]) {
+            beats_victim = new_crc;
+        } else if (new_dis != cand_dis[victim]) {
+            beats_victim = (new_dis < cand_dis[victim]);
+        } else {
+            beats_victim = (memcmp(cw, cand_cws + victim * geom.wire_bytes, geom.wire_bytes) < 0);
+        }
+        if (!beats_victim) {
+            return false;
+        }
+        memcpy(cand_cws + victim * geom.wire_bytes, cw, geom.wire_bytes);
+        cand_dis[victim] = new_dis;
+        cand_crc_ok[victim] = new_crc;
         return true;
     };
 
-    // Keep raw channel hard slice in reenc_cw temporarily for corrected-bit counting later
     uint32_t used_half_iters = 0u;
     uint32_t total_trials = 1u;
 
     const bool raw_already_valid = try_add_2d_cand(hard_bits);
-    const bool raw_crc_ok = raw_already_valid && extract_systematic_and_check_crc(geom, hard_bits, tmp_data);
+    const bool raw_crc_ok = raw_already_valid && cand_crc_ok[0];
 
     if (!raw_crc_ok) {
         kt->transpose_i16(geom.n_dim, w_ch, w_ch_t);
         memset(w_ext, 0, N2 * sizeof(int16_t));
-        memset(w_ext_t, 0, N2 * sizeof(int16_t));
 
         static constexpr int16_t kAlphaQ3[16] = {
             2, 3, 4, 4, 5, 5, 6, 6, 6, 6, 7, 7, 7, 7, 7, 7
@@ -1155,13 +1244,8 @@ bobcat_status_t tpc_decode_soft_entry(
     const int64_t base_lo = (orig_common_lo + unused_zero_dis * int64_t{256}) - prior_q16;
     const int64_t base_hi = (orig_common_hi + unused_zero_dis * int64_t{256}) - prior_q16;
 
-    int64_t cand_dis[kMaxTpcCands]{};
-    bool cand_crc_ok[kMaxTpcCands]{};
     uint32_t ord[kMaxTpcCands]{};
     for (uint32_t i = 0u; i < num_cands; ++i) {
-        const uint8_t *cw = cand_cws + i * geom.wire_bytes;
-        verify::score_disagreement_q8(*core_tbl, llr_q8, cw, geom.wire_bits, &cand_dis[i]);
-        cand_crc_ok[i] = extract_systematic_and_check_crc(geom, cw, tmp_data);
         ord[i] = i;
     }
     for (uint32_t i = 1u; i < num_cands; ++i) {
@@ -1179,20 +1263,36 @@ bobcat_status_t tpc_decode_soft_entry(
         ord[j] = ki;
     }
 
-    const uint32_t sync_flag = sync_ok ? static_cast<uint32_t>(BOBCAT_CHECK_SYNC) : 0u;
-    const uint32_t sync_fail = ((pol.required_checks & BOBCAT_CHECK_SYNC) != 0u && !sync_ok)
-        ? static_cast<uint32_t>(BOBCAT_CHECK_SYNC)
+    const bool sync_req = ((pol.required_checks & BOBCAT_CHECK_SYNC) != 0u);
+    const uint32_t sync_flag = (sync_ok || sync_req) ? static_cast<uint32_t>(BOBCAT_CHECK_SYNC) : 0u;
+    const uint32_t sync_fail = (sync_req && !sync_ok) ? static_cast<uint32_t>(BOBCAT_CHECK_SYNC) : 0u;
+
+    const size_t row_stride = geom.n_dim >> 3u;
+    const uint32_t k_full_bytes = geom.k_dim >> 3u;
+    const uint8_t k_tail_mask = ((geom.k_dim & 7u) != 0u)
+        ? static_cast<uint8_t>(0xFFu << (8u - (geom.k_dim & 7u)))
         : 0u;
 
     for (uint32_t i = 0u; i < num_cands; ++i) {
         const uint32_t ci = ord[i];
         const uint8_t *cw = cand_cws + ci * geom.wire_bytes;
         const bool crc_ok = cand_crc_ok[ci];
-        bool reenc_ok = extract_systematic_and_check_crc(geom, cw, tmp_data) || !geom.has_crc32c;
-        if (reenc_ok) {
-            tpc_encode_2d_internal(*kt, geom, tmp_data, snap_a, snap_b, reenc_cw);
-            reenc_ok = (memcmp(reenc_cw, cw, geom.wire_bytes) == 0);
+
+        memset(snap_a, 0, geom.wire_bytes);
+        for (uint32_t r = 0u; r < geom.k_dim; ++r) {
+            memcpy(snap_a + r * row_stride, cw + r * row_stride, k_full_bytes);
+            if (k_tail_mask != 0u) {
+                snap_a[r * row_stride + k_full_bytes] =
+                    static_cast<uint8_t>(cw[r * row_stride + k_full_bytes] & k_tail_mask);
+            }
         }
+        memset(snap_b, 0, geom.wire_bytes);
+        kt->encode_rows(geom.n_dim, snap_a, geom.k_dim, snap_b);
+        kt->transpose_bits(geom.n_dim, snap_b, snap_a);
+        kt->encode_rows(geom.n_dim, snap_a, geom.n_dim, snap_b);
+        kt->transpose_bits(geom.n_dim, snap_b, reenc_cw);
+        const bool reenc_ok = (memcmp(reenc_cw, cw, geom.wire_bytes) == 0);
+
         uint32_t checked = geom.mandatory_checks | sync_flag;
         uint32_t failed = sync_fail;
         if (!reenc_ok) {
@@ -1209,18 +1309,25 @@ bobcat_status_t tpc_decode_soft_entry(
         cands[i].residual_rank = 0u;
     }
 
-    // Pick lowest-disagreement admissible candidate for the relative d_min = 36 analytic tail bound
     uint32_t lead_slot = 0u;
+    bool any_admissible = false;
+    bool has_tie = false;
     for (uint32_t i = 0u; i < num_cands; ++i) {
         if (cands[i].failed == 0u) {
-            lead_slot = i;
-            break;
+            if (!any_admissible) {
+                lead_slot = i;
+                any_admissible = true;
+            } else {
+                if (cand_dis[ord[i]] == cand_dis[ord[lead_slot]]) {
+                    has_tie = true;
+                }
+                break;
+            }
         }
     }
     const uint32_t lead_ci = ord[lead_slot];
     const uint8_t *lead_cw = cand_cws + lead_ci * geom.wire_bytes;
 
-    const bool has_tie = (num_cands >= 2u && cand_dis[ord[0]] == cand_dis[ord[1]]);
     bobcat_evidence_t ev{};
     ev.reference_lo = ref_lo;
     ev.flags = (clamped != 0u ? static_cast<uint32_t>(BOBCAT_V_CLAMPED) : 0u) |
@@ -1228,7 +1335,7 @@ bobcat_status_t tpc_decode_soft_entry(
                (has_tie ? static_cast<uint32_t>(BOBCAT_V_TIE) : 0u);
     ev.omitted_hi = BOBCAT_LOG_ZERO;
 
-    if (pol.tail_mode == BOBCAT_TAIL_ANALYTIC) {
+    if (pol.tail_mode == BOBCAT_TAIL_ANALYTIC && any_admissible) {
         arena.rewind(iter_scratch_mark);
         int64_t *delta_q16 = arena.alloc_array<int64_t>(N2);
         TpcTailScratch *tail_sc = arena.alloc_array<TpcTailScratch>(1u);
@@ -1266,11 +1373,22 @@ bobcat_status_t tpc_decode_soft_entry(
 
     const uint32_t win_ci = ord[vr.winner];
     const uint8_t *win_cw = cand_cws + win_ci * geom.wire_bytes;
-    if (!extract_systematic_and_check_crc(geom, win_cw, staged_data)) {
-        return BOBCAT_ERR_REJECTED_UNVERIFIED;
+    bool post_ok = extract_systematic_and_check_crc(geom, win_cw, staged_data);
+    if (post_ok) {
+        tpc_encode_2d_internal(*kt, geom, staged_data, snap_a, snap_b, reenc_cw);
+        post_ok = (memcmp(reenc_cw, win_cw, geom.wire_bytes) == 0);
     }
-    tpc_encode_2d_internal(*kt, geom, staged_data, snap_a, snap_b, reenc_cw);
-    if (memcmp(reenc_cw, win_cw, geom.wire_bytes) != 0) {
+    if (!post_ok) {
+        bobcat_soft_result_t fail_rep{};
+        fail_rep.verify = vr;
+        fail_rep.verify.accepted = 0u;
+        fail_rep.verify.winner = BOBCAT_NO_INDEX;
+        fail_rep.best_metric = best_m;
+        fail_rep.second_metric = second_m;
+        fail_rep.kind = 0u;
+        fail_rep.iterations = used_half_iters;
+        fail_rep.trials = total_trials;
+        stage_workspace_soft_diag(workspace, fail_rep);
         return BOBCAT_ERR_REJECTED_UNVERIFIED;
     }
 

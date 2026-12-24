@@ -66,14 +66,16 @@ struct ScalarBackend {
             for (uint32_t b = 0u; b < 8u; ++b) {
                 const uint32_t j = B * 8u + b;
                 const int16_t opp = sc->best_in_f[j];
-                int16_t delta = fallback_delta;
+                const int16_t sm = (((hb >> (7u - b)) & 1u) != 0u) ? int16_t{-1} : int16_t{0};
+                int16_t diff = 0;
                 if (opp != 32767) {
                     const int16_t d = static_cast<int16_t>(opp - m_win);
-                    delta = (d > 1022) ? int16_t{1022} : d;
+                    const int16_t delta = (d > 1022) ? int16_t{1022} : d;
+                    const int16_t soft = static_cast<int16_t>((delta ^ sm) - sm);
+                    diff = static_cast<int16_t>(soft - sc->l_in[j]);
+                } else {
+                    diff = static_cast<int16_t>((fallback_delta ^ sm) - sm);
                 }
-                const int16_t sm = (((hb >> (7u - b)) & 1u) != 0u) ? int16_t{-1} : int16_t{0};
-                const int16_t soft = static_cast<int16_t>((delta ^ sm) - sm);
-                const int16_t diff = static_cast<int16_t>(soft - sc->l_in[j]);
                 const int16_t prod = static_cast<int16_t>(diff * alpha_q3);
                 int16_t scaled = static_cast<int16_t>((prod + 4) >> 3);
                 if (scaled > 511) scaled = 511;

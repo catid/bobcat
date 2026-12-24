@@ -22,20 +22,26 @@ static inline const rs1b::Rs1bKernelTable &resolve_ccsds_rs_kernels(uint32_t act
 
 // GF(2^8) modulo 0x187, primitive element alpha = 0x02, CCSDS fcr = 112, prim = 11 (beta = alpha^11)
 static consteval uint8_t ce_gf187_mul(uint8_t a, uint8_t b) noexcept {
-    uint32_t x = a;
-    uint32_t y = b;
-    uint32_t res = 0u;
-    for (uint32_t bit = 0u; bit < 8u; ++bit) {
-        if ((y & 1u) != 0u) {
-            res ^= x;
-        }
-        y >>= 1u;
-        x <<= 1u;
-        if ((x & 0x100u) != 0u) {
-            x ^= 0x187u;
-        }
+    if (a == 0u || b == 0u) {
+        return 0u;
     }
-    return static_cast<uint8_t>(res & 0xFFu);
+    uint32_t p =
+        ((b & 0x01u) ? (uint32_t{a} << 0u) : 0u) ^
+        ((b & 0x02u) ? (uint32_t{a} << 1u) : 0u) ^
+        ((b & 0x04u) ? (uint32_t{a} << 2u) : 0u) ^
+        ((b & 0x08u) ? (uint32_t{a} << 3u) : 0u) ^
+        ((b & 0x10u) ? (uint32_t{a} << 4u) : 0u) ^
+        ((b & 0x20u) ? (uint32_t{a} << 5u) : 0u) ^
+        ((b & 0x40u) ? (uint32_t{a} << 6u) : 0u) ^
+        ((b & 0x80u) ? (uint32_t{a} << 7u) : 0u);
+    if ((p & 0x4000u) != 0u) p ^= (0x187u << 6u);
+    if ((p & 0x2000u) != 0u) p ^= (0x187u << 5u);
+    if ((p & 0x1000u) != 0u) p ^= (0x187u << 4u);
+    if ((p & 0x0800u) != 0u) p ^= (0x187u << 3u);
+    if ((p & 0x0400u) != 0u) p ^= (0x187u << 2u);
+    if ((p & 0x0200u) != 0u) p ^= (0x187u << 1u);
+    if ((p & 0x0100u) != 0u) p ^= (0x187u << 0u);
+    return static_cast<uint8_t>(p);
 }
 
 struct alignas(64) CcsdsGf187Tables {
@@ -55,10 +61,8 @@ struct alignas(64) CcsdsGf187Tables {
     uint8_t loc_to_pos[256];
     // Syndrome evaluation roots R_i = beta^(112 + i) for i = 0..31
     uint8_t syn_roots[32];
-    // Direct constant-multiply LUTs:
-    //   mul_root[i][v] = v * R_i          (8-way root-parallel Horner syndromes)
+    // Direct constant-multiply LUT:
     //   mul_step[d][v] = v * beta^d       (parallel Chien state step z_{j+1}^d = z_j^d * beta^d)
-    uint8_t mul_root[32][256];
     uint8_t mul_step[33][256];
 };
 
@@ -89,11 +93,6 @@ static consteval CcsdsGf187Tables build_ccsds_tables() noexcept {
                 t.gen_poly[j - 1u] ^ ce_gf187_mul(t.gen_poly[j], root));
         }
         t.gen_poly[0] = ce_gf187_mul(t.gen_poly[0], root);
-
-        t.mul_root[i][0] = 0u;
-        for (uint32_t v = 1u; v < 256u; ++v) {
-            t.mul_root[i][v] = t.exp_tbl[static_cast<uint32_t>(t.log_tbl[v]) + r_log];
-        }
     }
 
     for (uint32_t v = 0u; v < 256u; ++v) {
@@ -149,7 +148,7 @@ static consteval bool verify_ccsds_tables() noexcept {
             uint8_t horner = 0u;
             for (uint32_t j = 0u; j < 255u; ++j) {
                 horner = static_cast<uint8_t>(
-                    kCcsdsRs.mul_root[i][horner] ^ ((j == p) ? delta : 0u));
+                    ce_gf187_mul(horner, kCcsdsRs.syn_roots[i]) ^ ((j == p) ? delta : 0u));
             }
             if (kCcsdsRs.exp_tbl[cur] != horner) {
                 return false;
@@ -172,34 +171,7 @@ static inline uint8_t gf187_mul(uint8_t a, uint8_t b) noexcept {
                             static_cast<uint32_t>(kCcsdsRs.log_tbl[b])];
 }
 
-// 8-way root-parallel L1D Horner syndromes: 4 passes x 254 bytes x 8 independent chains, 0 branches.
-static void compute_syndromes_32(const uint8_t *y_conv_255, uint8_t *syn_32) noexcept {
-    const uint8_t y0 = y_conv_255[0];
-    for (uint32_t grp = 0u; grp < 32u; grp += 8u) {
-        const uint8_t (* const tbl)[256] = &kCcsdsRs.mul_root[grp];
-        uint8_t a0 = y0, a1 = y0, a2 = y0, a3 = y0;
-        uint8_t a4 = y0, a5 = y0, a6 = y0, a7 = y0;
-        for (uint32_t j = 1u; j < 255u; ++j) {
-            const uint8_t y = y_conv_255[j];
-            a0 = static_cast<uint8_t>(tbl[0][a0] ^ y);
-            a1 = static_cast<uint8_t>(tbl[1][a1] ^ y);
-            a2 = static_cast<uint8_t>(tbl[2][a2] ^ y);
-            a3 = static_cast<uint8_t>(tbl[3][a3] ^ y);
-            a4 = static_cast<uint8_t>(tbl[4][a4] ^ y);
-            a5 = static_cast<uint8_t>(tbl[5][a5] ^ y);
-            a6 = static_cast<uint8_t>(tbl[6][a6] ^ y);
-            a7 = static_cast<uint8_t>(tbl[7][a7] ^ y);
-        }
-        syn_32[grp + 0u] = a0;
-        syn_32[grp + 1u] = a1;
-        syn_32[grp + 2u] = a2;
-        syn_32[grp + 3u] = a3;
-        syn_32[grp + 4u] = a4;
-        syn_32[grp + 5u] = a5;
-        syn_32[grp + 6u] = a6;
-        syn_32[grp + 7u] = a7;
-    }
-}
+
 
 // Sparse syndrome update: XORs delta * R_i^(254 - pos) into syn_32[0..31] in 32 branchless steps.
 static inline void xor_sparse_syndrome_delta(
@@ -590,7 +562,6 @@ void ccsds_rs_init_path0_lane(
     rs_kt.map_basis(gf, st->y0_conv, y0_aes, 255u, rs1b::kRep187Poly, /*to_aes=*/true);
     rs_kt.syndromes_1cw_aes(gf, plan, y0_aes, syn_aes);
     rs_kt.map_basis(gf, syn_aes, st->syn0, 32u, rs1b::kRep187Poly, /*to_aes=*/false);
-    (void)&compute_syndromes_32;
 
     memset(st->is_erased, 0, 255u);
     memset(st->gamma, 0, 33u);

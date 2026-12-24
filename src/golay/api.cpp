@@ -974,6 +974,10 @@ bobcat_status_t golay_short_decode_soft_entry(
     if (st != BOBCAT_OK) {
         return st;
     }
+    st = bobcat::check_rx_data_ref_disjoint(*rx);
+    if (st != BOBCAT_OK) {
+        return st;
+    }
     if (data.bytes < geom.data_bytes) {
         return BOBCAT_ERR_BUFFER_TOO_SMALL;
     }
@@ -1207,6 +1211,10 @@ bobcat_status_t short_decode_batch_entry(
         { look_reports, look_rep_bytes, true },
     };
     st = bobcat::check_no_writable_overlaps(spans, 10u);
+    if (st != BOBCAT_OK) {
+        return st;
+    }
+    st = bobcat::check_rx_data_ref_disjoint(*rx);
     if (st != BOBCAT_OK) {
         return st;
     }

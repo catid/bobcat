@@ -124,11 +124,37 @@ static BOBCAT_TPC_NOINLINE void run_row_chase_pyndiah(
     }
     par_0 = kEbch128.byte_par[par_0];
 
+    uint32_t sel0 = static_cast<uint32_t>(static_cast<uint16_t>(k0));
+    uint32_t sel1 = static_cast<uint32_t>(static_cast<uint16_t>(k1));
+    uint32_t sel2 = static_cast<uint32_t>(static_cast<uint16_t>(k2));
+    uint32_t sel3 = static_cast<uint32_t>(static_cast<uint16_t>(k3));
+    if ((k3 >> 8) >= 126) {
+        if constexpr (requires { Backend::rescan_min4_u32(n_dim, sc->abs_l, sel0, sel1, sel2, sel3); }) {
+            Backend::rescan_min4_u32(n_dim, sc->abs_l, sel0, sel1, sel2, sel3);
+        } else {
+            sel0 = 0xFFFFFFFFu;
+            sel1 = 0xFFFFFFFFu;
+            sel2 = 0xFFFFFFFFu;
+            sel3 = 0xFFFFFFFFu;
+            for (uint32_t j = 0u; j < n_dim; ++j) {
+                uint32_t v = (static_cast<uint32_t>(static_cast<uint16_t>(sc->abs_l[j])) << 8u) | j;
+                if (v < sel3) {
+                    const uint32_t lo2 = (v < sel2) ? v : sel2;
+                    sel3 = (v < sel2) ? sel2 : v;
+                    const uint32_t lo1 = (lo2 < sel1) ? lo2 : sel1;
+                    sel2 = (lo2 < sel1) ? sel1 : lo2;
+                    const uint32_t lo0 = (lo1 < sel0) ? lo1 : sel0;
+                    sel1 = (lo1 < sel0) ? sel0 : lo1;
+                    sel0 = lo0;
+                }
+            }
+        }
+    }
     const uint8_t idx[4] = {
-        static_cast<uint8_t>(k0 & 0xFF),
-        static_cast<uint8_t>(k1 & 0xFF),
-        static_cast<uint8_t>(k2 & 0xFF),
-        static_cast<uint8_t>(k3 & 0xFF)
+        static_cast<uint8_t>(sel0 & 0xFFu),
+        static_cast<uint8_t>(sel1 & 0xFFu),
+        static_cast<uint8_t>(sel2 & 0xFFu),
+        static_cast<uint8_t>(sel3 & 0xFFu)
     };
     const int16_t p_cost[4] = {
         sc->abs_l[idx[0]],
@@ -318,26 +344,8 @@ static BOBCAT_TPC_NOINLINE void run_row_chase_pyndiah(
         out_hard_row[p >> 3u] ^= static_cast<uint8_t>(1u << (7u - (p & 7u)));
     }
 
-    // Find best distinct rival codeword metric m_second
-    for (uint32_t step = 0u; step < num_steps; ++step) {
-        if (sc->valid_arr[step] == 0u || step == win_step) continue;
-        bool same = (sc->flen_arr[step] == win_flen);
-        if (same) {
-            for (uint32_t u = 0u; u < win_flen; ++u) {
-                if (sc->fidx_arr[step][u] != win_f[u]) {
-                    same = false;
-                    break;
-                }
-            }
-        }
-        if (!same && sc->m_arr[step] < m_second) {
-            m_second = sc->m_arr[step];
-        }
-    }
-
-    const int16_t fallback_delta = (m_second < 32767)
-        ? static_cast<int16_t>(((m_second - m_win) + beta_q5 > 1022) ? 1022 : ((m_second - m_win) + beta_q5))
-        : beta_q5;
+    (void)m_second;
+    const int16_t fallback_delta = beta_q5;
 
     // For all j not in F_win, M_opp[j] == sc->best_in_f[j]!
     // Overwrite the <= 6 positions j in F_win with min_{valid s : j not in F_s} M_s.

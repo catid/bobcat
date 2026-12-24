@@ -392,8 +392,6 @@ static constexpr void build_conv_acs_plan(
         plan->br_p1[s] = static_cast<uint8_t>(br1);
         plan->sel32_p0[s] = static_cast<int32_t>(br0);
         plan->sel32_p1[s] = static_cast<int32_t>(br1);
-        plan->sel16_p0[s] = static_cast<uint16_t>(br0);
-        plan->sel16_p1[s] = static_cast<uint16_t>(br1);
         plan->shuf16x16_p0[2u * s]      = static_cast<uint8_t>(2u * br0);
         plan->shuf16x16_p0[2u * s + 1u] = static_cast<uint8_t>(2u * br0 + 1u);
         plan->shuf16x16_p1[2u * s]      = static_cast<uint8_t>(2u * br1);
@@ -697,6 +695,10 @@ static bobcat_status_t validate_decode_rx_and_spans(
         { report, sizeof(*report), true },
     };
     st = check_no_writable_overlaps(spans, 9u);
+    if (st != BOBCAT_OK) {
+        return st;
+    }
+    st = check_rx_data_ref_disjoint(*rx);
     if (st != BOBCAT_OK) {
         return st;
     }

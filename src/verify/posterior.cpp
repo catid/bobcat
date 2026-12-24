@@ -314,11 +314,12 @@ bobcat_status_t evaluate_candidates(
     }
 
     (void)tbl;
+    size_t req_vws = 0u;
+    const bool req_ok = (bobcat_verify_workspace_bytes(count, &req_vws) == BOBCAT_OK);
     ArenaCursor arena{};
-    const bool arena_ok = ArenaCursor::init(&arena, workspace);
-    bobcat_candidate_t *staged_cap_check = arena_ok ? arena.alloc_array<bobcat_candidate_t>(count) : nullptr;
+    const bool arena_ok = req_ok && (workspace.bytes >= req_vws) && ArenaCursor::init(&arena, workspace);
     int64_t *rival_hi = arena_ok ? arena.alloc_array<int64_t>(count) : nullptr;
-    const bool ws_ok = (staged_cap_check != nullptr && rival_hi != nullptr);
+    const bool ws_ok = (rival_hi != nullptr);
 
     const uint32_t req_checks = policy.required_checks | BOBCAT_CHECK_REENCODE;
     const bool sync_ok = ((req_checks & BOBCAT_CHECK_SYNC) == 0u) || (evidence.reference_lo >= 0);

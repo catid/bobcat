@@ -35,6 +35,17 @@ namespace {
 #endif
 #include BOBCAT_RUNNER_TABLE_PATH
 
+static inline uint64_t splitmix64_avalanche(uint64_t x) noexcept {
+    x = (x ^ (x >> 30u)) * 0xBF58476D1CE4E5B9ULL;
+    x = (x ^ (x >> 27u)) * 0x94D049BB133111EBULL;
+    return x ^ (x >> 31u);
+}
+
+// Map (seed, trial) onto provably disjoint 2^24-draw intervals along SplitMix64's single 2^64 Weyl cycle!
+static inline uint64_t disjoint_trial_rng_state(uint64_t seed, uint64_t tr) noexcept {
+    return (splitmix64_avalanche(seed) + (tr << 24u)) * 0x9E3779B97F4A7C15ULL;
+}
+
 struct SplitMix64 {
     uint64_t state;
     explicit SplitMix64(uint64_t seed) noexcept : state(seed) {}
@@ -948,8 +959,8 @@ static CellRawResult run_one_cell(
             uint64_t loc_bf = 0ULL;
 
             for (uint64_t tr = t0; tr < t1; ++tr) {
-                // Thread-independent per-trial PRNG stream keyed strictly by (spec.seed, tr)
-                SplitMix64 rng(spec.seed ^ (tr * 0x9E3779B97F4A7C15ULL));
+                // Thread-independent per-trial PRNG stream with provably disjoint 2^24-draw Weyl intervals (R4-BOB-P1-02)
+                SplitMix64 rng(disjoint_trial_rng_state(spec.seed, tr));
                 const uint32_t b_idx = static_cast<uint32_t>(tr & (kBank - 1u));
                 uint32_t flips = chan.sample_bpsk_bits_q8(rng, cw_bank[b_idx].data(), cw_bits, llrs.data());
                 if (!rs_er_mask.empty()) {

@@ -147,6 +147,75 @@ static void normalize_llr_impl(
                     vst1_s8(out8 + i, vmovn_s16(res16));
                 }
             }
+        } else if (param_u32 != 0u) {
+            const int16_t *in16 = static_cast<const int16_t *>(src);
+            const uint32_t S = (op_mode == 2u) ? 18u : 13u;
+            const uint32_t sat_lim = (op_mode == 2u) ? 127u : 32767u;
+            const uint32_t cap_shift = (op_mode == 2u) ? 25u : 28u;
+            const uint64_t C = bobcat::verify_kern::kInvLn2Q30;
+            const uint64_t u_cap64 = ((static_cast<uint64_t>(param_u32) << cap_shift) / C) + 1ULL;
+            const uint16_t u_clamp = (u_cap64 >= 32768ULL) ? 32768u : static_cast<uint16_t>(u_cap64);
+            const uint64_t M = (C << 32u) / static_cast<uint64_t>(param_u32);
+            const uint16x8_t v_uclamp = vdupq_n_u16(u_clamp);
+            const uint32x2_t v_C2 = vdup_n_u32(static_cast<uint32_t>(C));
+            const uint32x2_t v_Mhi2 = vdup_n_u32(static_cast<uint32_t>(M >> 32u));
+            const uint32x2_t v_Mlo2 = vdup_n_u32(static_cast<uint32_t>(M & 0xFFFFFFFFULL));
+            const uint32x2_t v_d2 = vdup_n_u32(param_u32);
+            const uint64x2_t v_d64 = vdupq_n_u64(param_u32);
+            const uint64x2_t v_one64 = vdupq_n_u64(1ULL);
+            const int32x4_t v_neg_s = vdupq_n_s32(-static_cast<int32_t>(S));
+            const uint32x4_t v_half32 = vdupq_n_u32(1u << (S - 1u));
+            const uint32x4_t v_masks32 = vdupq_n_u32((1u << S) - 1u);
+            const uint32x4_t v_one32 = vdupq_n_u32(1u);
+            const uint32x4_t v_sat32 = vdupq_n_u32(sat_lim);
+            const uint32x4_t v_zero32 = vdupq_n_u32(0u);
+
+            auto quant8_neon = [&](const int16x8_t v16) noexcept -> int16x8_t {
+                const uint16x8_t neg_m = vcltq_s16(v16, zero_s16);
+                const uint16x8_t vu = vreinterpretq_u16_s16(v16);
+                const uint16x8_t abs_u16 = vminq_u16(vbslq_u16(neg_m, vsubq_u16(zero_u16, vu), vu), v_uclamp);
+                auto div2 = [&](uint32x2_t u2, uint32x2_t *out_rem2) noexcept -> uint32x2_t {
+                    const uint64x2_t N = vmull_u32(u2, v_C2);
+                    const uint64x2_t q_est = vaddq_u64(vmull_u32(u2, v_Mhi2), vshrq_n_u64(vmull_u32(u2, v_Mlo2), 32));
+                    uint64x2_t rem = vsubq_u64(N, vmull_u32(vmovn_u64(q_est), v_d2));
+                    const uint64x2_t ge_d = vcgeq_u64(rem, v_d64);
+                    rem = vsubq_u64(rem, vandq_u64(ge_d, v_d64));
+                    const uint64x2_t q0 = vaddq_u64(q_est, vandq_u64(ge_d, v_one64));
+                    *out_rem2 = vmovn_u64(rem);
+                    return vmovn_u64(q0);
+                };
+                auto proc4 = [&](uint32x4_t u4) noexcept -> uint32x4_t {
+                    uint32x2_t r_lo, r_hi;
+                    const uint32x2_t q_lo = div2(vget_low_u32(u4), &r_lo);
+                    const uint32x2_t q_hi = div2(vget_high_u32(u4), &r_hi);
+                    const uint32x4_t q0_4 = vcombine_u32(q_lo, q_hi);
+                    const uint32x4_t rem_4 = vcombine_u32(r_lo, r_hi);
+                    const uint32x4_t rnz4 = vmvnq_u32(vceqq_u32(rem_4, v_zero32));
+                    const uint32x4_t q = vshlq_u32(q0_4, v_neg_s);
+                    const uint32x4_t rs = vandq_u32(q0_4, v_masks32);
+                    const uint32x4_t gt_h = vcgtq_u32(rs, v_half32);
+                    const uint32x4_t eq_h = vceqq_u32(rs, v_half32);
+                    const uint32x4_t q_odd = vtstq_u32(q, v_one32);
+                    const uint32x4_t inc_m = vorrq_u32(gt_h, vandq_u32(eq_h, vorrq_u32(rnz4, q_odd)));
+                    return vminq_u32(vsubq_u32(q, inc_m), v_sat32);
+                };
+                const uint32x4_t qv_lo = proc4(vmovl_u16(vget_low_u16(abs_u16)));
+                const uint32x4_t qv_hi = proc4(vmovl_u16(vget_high_u16(abs_u16)));
+                const int16x8_t mag_s16 = vreinterpretq_s16_u16(vcombine_u16(vmovn_u32(qv_lo), vmovn_u32(qv_hi)));
+                return vbslq_s16(neg_m, vnegq_s16(mag_s16), mag_s16);
+            };
+
+            if (op_mode == 3u) {
+                int16_t *out16 = static_cast<int16_t *>(dst);
+                for (; i + 8u <= count; i += 8u) {
+                    vst1q_s16(out16 + i, quant8_neon(vld1q_s16(in16 + i)));
+                }
+            } else {
+                int8_t *out8 = static_cast<int8_t *>(dst);
+                for (; i + 8u <= count; i += 8u) {
+                    vst1_s8(out8 + i, vmovn_s16(quant8_neon(vld1q_s16(in16 + i))));
+                }
+            }
         }
     }
 

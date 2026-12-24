@@ -1148,6 +1148,10 @@ bobcat_status_t osd_decode_planned(
     if (st != BOBCAT_OK) {
         return st;
     }
+    st = check_rx_data_ref_disjoint(*rx);
+    if (st != BOBCAT_OK) {
+        return st;
+    }
     clear_workspace_diag(workspace);
 
     ArenaCursor arena{};
@@ -1196,7 +1200,7 @@ bobcat_status_t osd_decode_planned(
         bobcat_soft_result_t fail_diag{};
         fail_diag.verify.log_post_ratio = BOBCAT_LOG_ZERO;
         fail_diag.verify.winner = BOBCAT_NO_INDEX;
-        fail_diag.best_metric = BOBCAT_LOG_ZERO;
+        fail_diag.best_metric = INT64_MAX;
         fail_diag.second_metric = INT64_MAX;
         fail_diag.kind = 0u;
         stage_workspace_soft_diag(workspace, fail_diag);
@@ -1692,7 +1696,7 @@ bobcat_status_t osd_decode_planned(
         bobcat_soft_result_t fail_diag{};
         fail_diag.verify.log_post_ratio = BOBCAT_LOG_ZERO;
         fail_diag.verify.winner = BOBCAT_NO_INDEX;
-        fail_diag.best_metric = BOBCAT_LOG_ZERO;
+        fail_diag.best_metric = INT64_MAX;
         fail_diag.second_metric = INT64_MAX;
         fail_diag.kind = 0u;
         stage_workspace_soft_diag(workspace, fail_diag);

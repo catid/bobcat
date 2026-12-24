@@ -41,8 +41,6 @@ struct alignas(64) ConvAcsPlan {
     // Branch index in 0..3 for predecessor p0 = s >> 1 and p1 = (s >> 1) + S/2
     alignas(64) int32_t sel32_p0[256];
     alignas(64) int32_t sel32_p1[256];
-    alignas(64) uint16_t sel16_p0[256];
-    alignas(64) uint16_t sel16_p1[256];
     alignas(64) uint8_t shuf16x16_p0[512];
     alignas(64) uint8_t shuf16x16_p1[512];
     // 16-byte shuffle indices (4 bytes per int32 lane) for SSSE3 pshufb & NEON tbl

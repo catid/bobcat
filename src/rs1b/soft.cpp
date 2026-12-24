@@ -26,8 +26,8 @@ static inline void fill_soft_uncorrectable_diag(
         *d = bobcat_soft_result_t{};
         d->verify.log_post_ratio = BOBCAT_LOG_ZERO;
         d->verify.winner = BOBCAT_NO_INDEX;
-        d->best_metric = BOBCAT_LOG_ZERO;
-        d->second_metric = BOBCAT_LOG_ZERO;
+        d->best_metric = INT64_MAX;
+        d->second_metric = INT64_MAX;
         d->trials = trials;
     }
 }
@@ -42,7 +42,6 @@ struct alignas(64) Rs1bSoftScratch {
     // Incremental GMD polynomials (step 0..30)
     alignas(64) uint8_t gmd_gam[32][256];
     alignas(64) uint8_t gmd_sgam[32][256];
-    uint32_t gmd_m[16];
 
     // Chase-II sparse syndrome delta vectors
     alignas(64) uint8_t chase5_dsgam[5][256];
@@ -86,7 +85,6 @@ struct alignas(64) Rs1bSoftScratch {
     uint16_t erased_bits[192];
     uint16_t untouched_bits[1248];
     uint8_t bit_is_dep[1248];
-    alignas(64) uint8_t unit_msg_wire[160];
     alignas(64) uint8_t unit_msg_aes[160];
     alignas(64) uint8_t sgam_rows[64 * 256];
     alignas(64) uint8_t unit_par_aes[256];
@@ -445,7 +443,8 @@ static bobcat_status_t decode_one_gmd_chase(
     bobcat_soft_result_t *out_staged_rep,
     bobcat_soft_result_t *out_fail_diag,
     VerifiedTicket *out_ticket,
-    uint32_t word_gen) noexcept {
+    uint32_t word_gen,
+    const PreScoredReference *opt_prescored_ref = nullptr) noexcept {
     const uint32_t n = plan.n;
     const uint32_t k = plan.k;
     const uint32_t r = plan.r;
@@ -461,10 +460,16 @@ static bobcat_status_t decode_one_gmd_chase(
 
     int64_t ref_lo = 0;
     bool has_nonzero_ref = false;
-    st = verify::stream_score_reference_q8(
-        core_tbl, rx_w.reference, pol.llr_scale_q16, &clamped, &ref_lo, &has_nonzero_ref);
-    if (st != BOBCAT_OK) {
-        return st;
+    if (opt_prescored_ref != nullptr) {
+        ref_lo = opt_prescored_ref->ref_lo_q16;
+        has_nonzero_ref = opt_prescored_ref->has_nonzero_ref;
+        clamped |= opt_prescored_ref->clamped;
+    } else {
+        st = verify::stream_score_reference_q8(
+            core_tbl, rx_w.reference, pol.llr_scale_q16, &clamped, &ref_lo, &has_nonzero_ref);
+        if (st != BOBCAT_OK) {
+            return st;
+        }
     }
 
     // Fused single-pass hard slice + pre-erasure zeroing + top-30 weakest byte tracker!
@@ -622,7 +627,6 @@ static bobcat_status_t decode_one_gmd_chase(
         for (uint32_t lane = 0u; lane < 8u; ++lane) {
             const uint32_t two_l = 2u * lane;
             const uint32_t mi = (two_l < gray_max_even) ? two_l : gray_max_even;
-            ss->gmd_m[lane] = mi;
             const uint32_t el = e_pre + mi;
             b64->e_cnt[lane] = static_cast<uint8_t>(el);
             if (el > e_max) {
@@ -686,7 +690,6 @@ static bobcat_status_t decode_one_gmd_chase(
         // Populate Lanes 0..15 (GMD): m_i = floor(i * min(30, r - e) / 15)
         for (uint32_t lane = 0u; lane < 16u; ++lane) {
             const uint32_t mi = (lane * max_extra) / 15u;
-            ss->gmd_m[lane] = mi;
             const uint32_t el = e_pre + mi;
             b64->e_cnt[lane] = static_cast<uint8_t>(el);
             if (el > e_max) {
@@ -1002,7 +1005,8 @@ static bobcat_status_t decode_one_bit_erasures(
     bobcat_soft_result_t *out_staged_rep,
     bobcat_soft_result_t *out_fail_diag,
     VerifiedTicket *out_ticket,
-    uint32_t word_gen) noexcept {
+    uint32_t word_gen,
+    const PreScoredReference *opt_prescored_ref = nullptr) noexcept {
     // Profile already validated: n=155, k=125, r=30, 0x11D, fcr=1, prim=1, POLY
     static constexpr uint32_t kN = 155u;
     static constexpr uint32_t kK = 125u;
@@ -1027,10 +1031,16 @@ static bobcat_status_t decode_one_bit_erasures(
 
     int64_t ref_lo = 0;
     bool has_nonzero_ref = false;
-    st = verify::stream_score_reference_q8(
-        core_tbl, rx_w.reference, pol.llr_scale_q16, &clamped, &ref_lo, &has_nonzero_ref);
-    if (st != BOBCAT_OK) {
-        return st;
+    if (opt_prescored_ref != nullptr) {
+        ref_lo = opt_prescored_ref->ref_lo_q16;
+        has_nonzero_ref = opt_prescored_ref->has_nonzero_ref;
+        clamped |= opt_prescored_ref->clamped;
+    } else {
+        st = verify::stream_score_reference_q8(
+            core_tbl, rx_w.reference, pol.llr_scale_q16, &clamped, &ref_lo, &has_nonzero_ref);
+        if (st != BOBCAT_OK) {
+            return st;
+        }
     }
 
     // Hard slice before erasure substitution, then zero erased bits & their LLRs
@@ -1282,7 +1292,6 @@ static bobcat_status_t decode_one_bit_erasures(
         }
 
         memset(ss->ext_basis, 0, sizeof(ss->ext_basis));
-        memset(ss->unit_msg_wire, 0, kK);
         uint32_t added = 0u;
         const uint32_t needed = 240u - e_bit;
         for (uint32_t ui = 0u; ui < n_unt && added < needed; ++ui) {
@@ -1414,7 +1423,8 @@ bobcat_status_t rs1b_decode_soft_planned(
     bobcat_rw_t workspace,
     bobcat_rw_t corrected_words,
     bobcat_soft_result_t *reports,
-    size_t report_count) noexcept {
+    size_t report_count,
+    const PreScoredReference *opt_prescored_ref) noexcept {
     const KernelTable *core_tbl = nullptr;
     bobcat_status_t st = validate_context(ctx, &core_tbl);
     if (st != BOBCAT_OK) {
@@ -1541,15 +1551,20 @@ bobcat_status_t rs1b_decode_soft_planned(
         if (st != BOBCAT_OK) {
             return st;
         }
+        st = check_rx_data_ref_disjoint(rw);
+        if (st != BOBCAT_OK) {
+            return st;
+        }
     }
 
     const uint8_t *er_in = static_cast<const uint8_t *>(erased.data);
     if ((p->soft_mode == BOBCAT_RS_GMD_CHASE || p->soft_mode == BOBCAT_RS_GRAY_CHASE2) && er_in != nullptr) {
+        uint8_t bad_er = 0u;
         for (size_t idx = 0u; idx < req_cw_bytes; ++idx) {
-            const uint8_t eb = er_in[idx];
-            if (eb != 0x00u && eb != 0xFFu) {
-                return BOBCAT_ERR_INVALID_ARG;
-            }
+            bad_er |= static_cast<uint8_t>((static_cast<uint32_t>(er_in[idx]) + 1u) & 0xFEu);
+        }
+        if (bad_er != 0u) {
+            return BOBCAT_ERR_INVALID_ARG;
         }
     } else if (p->soft_mode == BOBCAT_RS_BIT_ERASURES) {
         const size_t n_word = static_cast<size_t>(p->n);
@@ -1604,10 +1619,10 @@ bobcat_status_t rs1b_decode_soft_planned(
 
         if (p->soft_mode == BOBCAT_RS_GMD_CHASE || p->soft_mode == BOBCAT_RS_GRAY_CHASE2) {
             st = decode_one_gmd_chase(
-                *p, *core_tbl, *kt, gf, *active_plan, rx[w], er_w, sc, b64, ss, cw_w, rep_w, &fail_diag, &tickets[w], gen_w);
+                *p, *core_tbl, *kt, gf, *active_plan, rx[w], er_w, sc, b64, ss, cw_w, rep_w, &fail_diag, &tickets[w], gen_w, opt_prescored_ref);
         } else {
             st = decode_one_bit_erasures(
-                *p, *core_tbl, *kt, gf, *active_plan, rx[w], er_w, sc, ss, cw_w, rep_w, &fail_diag, &tickets[w], gen_w);
+                *p, *core_tbl, *kt, gf, *active_plan, rx[w], er_w, sc, ss, cw_w, rep_w, &fail_diag, &tickets[w], gen_w, opt_prescored_ref);
         }
         if (st != BOBCAT_OK) {
             if (st == BOBCAT_ERR_REJECTED_UNVERIFIED || st == BOBCAT_ERR_UNCORRECTABLE) {

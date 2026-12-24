@@ -1434,7 +1434,8 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
         if (valid_ble && (bws_st != BOBCAT_OK || bws > ws_valid.bytes)) {
             std::abort();
         }
-        uint8_t bpdu[2] = { cur.u8(), valid_ble ? uint8_t{0u} : cur.u8() };
+        const uint8_t raw_b0 = cur.u8();
+        uint8_t bpdu[2] = { valid_ble ? static_cast<uint8_t>((raw_b0 & 0xF0u) | (raw_b0 % 9u)) : raw_b0, valid_ble ? uint8_t{0u} : cur.u8() };
         uint8_t bchips[96], bout[2];
         const size_t exact_nchips = 296u + static_cast<size_t>(pble.spreading) * (static_cast<size_t>(pble.pdu_bits) + 27u);
         const size_t nchips = valid_ble ? exact_nchips : 576u;

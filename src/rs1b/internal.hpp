@@ -13,6 +13,12 @@ namespace bobcat::rs1b {
 
 struct Rs1bPlan;
 
+struct PreScoredReference {
+    int64_t ref_lo_q16;
+    uint32_t clamped;
+    bool has_nonzero_ref;
+};
+
 static constexpr uint32_t kProfileTagRs1bSoft = 0x52533142u; // 'RS1B'
 
 bobcat_status_t rs1b_workspace_bytes_entry(
@@ -51,7 +57,8 @@ bobcat_status_t rs1b_decode_soft_planned(
     bobcat_rw_t workspace,
     bobcat_rw_t corrected_words,
     bobcat_soft_result_t *reports,
-    size_t report_count) noexcept;
+    size_t report_count,
+    const PreScoredReference *opt_prescored_ref = nullptr) noexcept;
 
 bobcat_status_t rs1b_encode_entry(
     const bobcat_context_t *ctx,

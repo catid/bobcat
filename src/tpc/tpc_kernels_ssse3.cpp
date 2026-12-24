@@ -63,10 +63,7 @@ struct BackendSsse3 {
             m3 = _mm_min_epi16(v, m3);
             idx_v = _mm_add_epi16(idx_v, step8);
         }
-        x86_detail::reduce_min4_m128i(m0, k0, k1, k2, k3);
-        x86_detail::reduce_min4_m128i(m1, k0, k1, k2, k3);
-        x86_detail::reduce_min4_m128i(m2, k0, k1, k2, k3);
-        x86_detail::reduce_min4_m128i(m3, k0, k1, k2, k3);
+        x86_detail::finish_sorted_min4_m128i(m0, m1, m2, m3, k0, k1, k2, k3);
     }
 
     static BOBCAT_TPC_NOINLINE void finish_row_pass3(
@@ -93,7 +90,7 @@ struct BackendSsse3 {
             const __m128i delta = _mm_or_si128(_mm_and_si128(is_inf, vfb), _mm_andnot_si128(is_inf, d_cand));
             const __m128i sm = x86_detail::unpack_sign_msb8_m128i(hard_row[j >> 3u]);
             const __m128i soft = _mm_sub_epi16(_mm_xor_si128(delta, sm), sm);
-            const __m128i lin = _mm_load_si128(reinterpret_cast<const __m128i *>(sc->l_in + j));
+            const __m128i lin = _mm_andnot_si128(is_inf, _mm_load_si128(reinterpret_cast<const __m128i *>(sc->l_in + j)));
             const __m128i prod = _mm_mullo_epi16(_mm_sub_epi16(soft, lin), valpha);
             const __m128i scaled = _mm_srai_epi16(_mm_add_epi16(prod, vfour), 3);
             _mm_storeu_si128(

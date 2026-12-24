@@ -907,7 +907,6 @@ static bobcat_status_t evaluate_ctrl_complete_set(
     uint8_t base_c64[8], base_cw16[16];
     pack_c64_bytes(0u, p.session, p.sequence, lift_idx, p.rate, 0u, 0u, base_c64);
     encode_control_128(p.control, base_c64, base_cw16);
-    const uint64_t base_c64_be = load_be64_bytes(base_c64);
     const uint64_t base_cw_hi  = load_be64_bytes(base_cw16);
     const uint64_t base_cw_lo  = load_be64_bytes(base_cw16 + 8u);
 
@@ -916,14 +915,13 @@ static bobcat_status_t evaluate_ctrl_complete_set(
         {0u, 1u, 0u}, {0u, 2u, 0u}, {0u, 4u, 0u}, // rv bits 0, 1, 2
         {0u, 0u, 1u}, {0u, 0u, 2u}  // repeat bits 0, 1
     };
-    uint64_t diff_c64[7], diff_cw_hi[7], diff_cw_lo[7];
+    uint64_t diff_cw_hi[7], diff_cw_lo[7];
     for (uint32_t b = 0u; b < 7u; ++b) {
         uint8_t tc64[8], tcw16[16];
         pack_c64_bytes(
             kBasisTuple[b][0], p.session, p.sequence, lift_idx, p.rate,
             kBasisTuple[b][1], kBasisTuple[b][2], tc64);
         encode_control_128(p.control, tc64, tcw16);
-        diff_c64[b]   = load_be64_bytes(tc64) ^ base_c64_be;
         diff_cw_hi[b] = load_be64_bytes(tcw16) ^ base_cw_hi;
         diff_cw_lo[b] = load_be64_bytes(tcw16 + 8u) ^ base_cw_lo;
     }
@@ -951,26 +949,23 @@ static bobcat_status_t evaluate_ctrl_complete_set(
 
     uint32_t M = 0u;
     for (uint32_t kind = 0u; kind < 3u; ++kind) {
-        uint64_t kc = base_c64_be;
         uint64_t kh = base_cw_hi;
         uint64_t kl = base_cw_lo;
-        if ((kind & 1u) != 0u) { kc ^= diff_c64[0]; kh ^= diff_cw_hi[0]; kl ^= diff_cw_lo[0]; }
-        if ((kind & 2u) != 0u) { kc ^= diff_c64[1]; kh ^= diff_cw_hi[1]; kl ^= diff_cw_lo[1]; }
+        if ((kind & 1u) != 0u) { kh ^= diff_cw_hi[0]; kl ^= diff_cw_lo[0]; }
+        if ((kind & 2u) != 0u) { kh ^= diff_cw_hi[1]; kl ^= diff_cw_lo[1]; }
 
         for (uint32_t rv = 0u; rv <= 4u - p.rate; ++rv) {
-            uint64_t rvc = kc;
             uint64_t rvh = kh;
             uint64_t rvl = kl;
-            if ((rv & 1u) != 0u) { rvc ^= diff_c64[2]; rvh ^= diff_cw_hi[2]; rvl ^= diff_cw_lo[2]; }
-            if ((rv & 2u) != 0u) { rvc ^= diff_c64[3]; rvh ^= diff_cw_hi[3]; rvl ^= diff_cw_lo[3]; }
-            if ((rv & 4u) != 0u) { rvc ^= diff_c64[4]; rvh ^= diff_cw_hi[4]; rvl ^= diff_cw_lo[4]; }
+            if ((rv & 1u) != 0u) { rvh ^= diff_cw_hi[2]; rvl ^= diff_cw_lo[2]; }
+            if ((rv & 2u) != 0u) { rvh ^= diff_cw_hi[3]; rvl ^= diff_cw_lo[3]; }
+            if ((rv & 4u) != 0u) { rvh ^= diff_cw_hi[4]; rvl ^= diff_cw_lo[4]; }
 
             for (uint32_t rep = 0u; rep < 4u; ++rep) {
-                uint64_t fc = rvc;
                 uint64_t fh = rvh;
                 uint64_t fl = rvl;
-                if ((rep & 1u) != 0u) { fc ^= diff_c64[5]; fh ^= diff_cw_hi[5]; fl ^= diff_cw_lo[5]; }
-                if ((rep & 2u) != 0u) { fc ^= diff_c64[6]; fh ^= diff_cw_hi[6]; fl ^= diff_cw_lo[6]; }
+                if ((rep & 1u) != 0u) { fh ^= diff_cw_hi[5]; fl ^= diff_cw_lo[5]; }
+                if ((rep & 2u) != 0u) { fh ^= diff_cw_hi[6]; fl ^= diff_cw_lo[6]; }
 
                 bobcat_round_t &r = ws->legal_rounds[M];
                 r.kind = kind;
@@ -980,7 +975,6 @@ static bobcat_status_t evaluate_ctrl_complete_set(
                 r.sequence = p.sequence;
                 r.k = p.k;
                 r.rate = p.rate;
-                (void)fc;
                 ws->legal_cw_hi[M] = fh;
                 ws->legal_cw_lo[M] = fl;
 
@@ -2972,6 +2966,10 @@ bobcat_status_t control_decode_entry(
     if (st != BOBCAT_OK) {
         return st;
     }
+    st = check_rx_data_ref_disjoint(*rx);
+    if (st != BOBCAT_OK) {
+        return st;
+    }
     uint32_t lift = 0u;
     st = validate_vara_params_profile(p, &lift);
     if (st != BOBCAT_OK) {
@@ -3287,6 +3285,10 @@ bobcat_status_t combine_entry(
         { workspace.data, workspace.bytes, true }
     };
     st = check_no_writable_overlaps(full_spans, 8u);
+    if (st != BOBCAT_OK) {
+        return st;
+    }
+    st = check_rx_data_ref_disjoint(*rx);
     if (st != BOBCAT_OK) {
         return st;
     }

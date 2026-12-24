@@ -9,6 +9,7 @@
 export const BOBCAT_ABI_VERSION = 0x00020000;
 export const BOBCAT_WORKSPACE_ALIGN = 64;
 export const BOBCAT_MAX_WORDS = 4096;
+export const BOBCAT_MAX_SHORT_BATCH_LOOKS = 1048576;
 export const BOBCAT_MAX_CANDIDATES = 64;
 export const BOBCAT_MAX_OBSERVATIONS = 65536;
 export const BOBCAT_NO_INDEX = 0xffffffff;
@@ -291,11 +292,34 @@ function assertSafeU64BigInt(val, label) {
   return b;
 }
 
+function assertSafeI64BigInt(val, label) {
+  let b;
+  if (typeof val === "bigint") {
+    b = val;
+  } else if (typeof val === "number") {
+    if (!Number.isSafeInteger(val)) {
+      throw new RangeError(`Bobcat invalid ${label}: ${val}`);
+    }
+    b = BigInt(val);
+  } else {
+    throw new TypeError(`Bobcat invalid ${label}: expected number or bigint`);
+  }
+  if (b < -0x8000000000000000n || b > 0x7fffffffffffffffn) {
+    throw new RangeError(`Bobcat ${label} out of i64 range: ${b}`);
+  }
+  return b;
+}
+
 export class BobcatError extends Error {
-  constructor(code, message, op) {
+  constructor(code, message, op, diag = null) {
     super(`Bobcat ${op} failed (${code}): ${message}`);
     this.name = "BobcatError";
     this.code = code;
+    this.op = op;
+    this.softDiag = diag && !Array.isArray(diag) ? diag : null;
+    this.hardDiag = Array.isArray(diag) ? diag : null;
+    this.diag = diag;
+    this.verify = this.softDiag ? this.softDiag.verify : null;
   }
 }
 
@@ -483,7 +507,7 @@ export class BobcatPlan {
     const rwWs = b._spanSlot(2, this.workspace.ptr, this.workspace._allocByteLength);
     const rwDec = b._spanSlot(3, decodedBuf.ptr, decodedBytes);
     const st = b.exports.bobcat_plan_decode(this.ptr, roRx, roEr, rwWs, rwDec, this._repBuf.ptr, this.batch);
-    b._check(st, "bobcat_plan_decode");
+    b._check(st, "bobcat_plan_decode", this.workspace);
     const dv = b._dv();
     const out = new Array(this.batch);
     for (let i = 0; i < this.batch; i++) out[i] = packHardResult(dv, this._repBuf.ptr + i * 20);
@@ -554,7 +578,7 @@ export class BobcatPlan {
     const rwWs = b._spanSlot(1, this.workspace.ptr, this.workspace._allocByteLength);
     const rwDec = b._spanSlot(2, decodedBuf.ptr, decodedBytes);
     const st = b.exports.bobcat_plan_decode_soft(this.ptr, rxBase, roAux, rwWs, rwDec, this._repBuf.ptr, this.batch);
-    b._check(st, "bobcat_plan_decode_soft");
+    b._check(st, "bobcat_plan_decode_soft", this.workspace);
     const dv = b._dv();
     const out = new Array(this.batch);
     for (let i = 0; i < this.batch; i++) out[i] = packSoftResult(dv, this._repBuf.ptr + i * 64);
@@ -626,7 +650,8 @@ export class BobcatVaraSession {
     const repPtr = b._softRepPtr;
     b._check(
       b.exports.bobcat_vara_hf_decode(this._ctxPtr, this.statePtr, rwWs, rwOut, repPtr),
-      "bobcat_vara_hf_decode"
+      "bobcat_vara_hf_decode",
+      this.workspace
     );
     return packSoftResult(b._dv(), repPtr);
   }
@@ -768,10 +793,78 @@ export class BobcatWasm {
     return readCString(this.memory.buffer, this.exports.bobcat_isa_name(u));
   }
 
-  _check(code, op) {
+  workspaceSoftDiag(workspaceBuf) {
+    this._ensureAlive();
+    this._requireBuf(workspaceBuf, 0, "workspaceSoftDiag workspaceBuf");
+    const roWs = this._spanSlot(15, workspaceBuf.ptr, workspaceBuf._allocByteLength);
+    const st = this.exports.bobcat_workspace_soft_diag(roWs, this._softRepPtr) | 0;
+    if (st === BobcatStatus.ERR_BAD_STATE) {
+      return null;
+    }
+    this._check(st, "bobcat_workspace_soft_diag");
+    return packSoftResult(this._dv(), this._softRepPtr);
+  }
+
+  softDiag(workspaceBuf) {
+    return this.workspaceSoftDiag(workspaceBuf);
+  }
+
+  workspaceHardDiag(workspaceBuf) {
+    this._ensureAlive();
+    this._requireBuf(workspaceBuf, 0, "workspaceHardDiag workspaceBuf");
+    const roWs = this._spanSlot(15, workspaceBuf.ptr, workspaceBuf._allocByteLength);
+    const qSt = this.exports.bobcat_workspace_hard_diag(roWs, 0, 0, this._sizeOutPtr) | 0;
+    if (qSt === BobcatStatus.ERR_BAD_STATE) {
+      return null;
+    }
+    this._check(qSt, "bobcat_workspace_hard_diag");
+    const cnt = this._dv().getUint32(this._sizeOutPtr, true);
+    if (cnt === 0) {
+      return [];
+    }
+    let tmpBuf = null;
+    try {
+      const outPtr = cnt <= 3 ? this._hardRepPtr : (tmpBuf = this.allocAligned(cnt * 20)).ptr;
+      const rWs = this._spanSlot(15, workspaceBuf.ptr, workspaceBuf._allocByteLength);
+      this._check(
+        this.exports.bobcat_workspace_hard_diag(rWs, outPtr, cnt, this._sizeOutPtr),
+        "bobcat_workspace_hard_diag"
+      );
+      const dv = this._dv();
+      const out = new Array(cnt);
+      for (let i = 0; i < cnt; i++) {
+        out[i] = packHardResult(dv, outPtr + i * 20);
+      }
+      return out;
+    } finally {
+      if (tmpBuf) tmpBuf.free();
+    }
+  }
+
+  hardDiag(workspaceBuf) {
+    return this.workspaceHardDiag(workspaceBuf);
+  }
+
+  _check(code, op, diagWorkspaceBuf = null) {
     const c = code | 0;
     if (c !== BobcatStatus.OK) {
-      throw new BobcatError(c, readCString(this.memory.buffer, this.exports.bobcat_status_string(c)), op);
+      let diag = null;
+      if (
+        diagWorkspaceBuf instanceof BobcatBuffer &&
+        !this._disposed &&
+        diagWorkspaceBuf._rawPtr !== 0 &&
+        (c === BobcatStatus.ERR_REJECTED_UNVERIFIED || c === BobcatStatus.ERR_UNCORRECTABLE)
+      ) {
+        try {
+          diag = this.workspaceSoftDiag(diagWorkspaceBuf);
+          if (diag === null) {
+            diag = this.workspaceHardDiag(diagWorkspaceBuf);
+          }
+        } catch (_ignored) {
+          diag = null;
+        }
+      }
+      throw new BobcatError(c, readCString(this.memory.buffer, this.exports.bobcat_status_string(c)), op, diag);
     }
   }
 
@@ -1093,14 +1186,17 @@ export class BobcatWasm {
     zeroBytes(this._u8(), this._evPtr, 24);
     const ev = evidenceObj ?? {};
     dv.setUint32(this._evPtr + 0, assertSafeU32(ev.flags ?? 0, "evidence.flags"), true);
-    dv.setBigInt64(this._evPtr + 8, BigInt(ev.omittedHi ?? BOBCAT_LOG_ZERO), true);
-    dv.setBigInt64(this._evPtr + 16, BigInt(ev.referenceLo ?? 0n), true);
+    dv.setBigInt64(this._evPtr + 8, assertSafeI64BigInt(ev.omittedHi ?? BOBCAT_LOG_ZERO, "evidence.omittedHi"), true);
+    dv.setBigInt64(this._evPtr + 16, assertSafeI64BigInt(ev.referenceLo ?? 0n, "evidence.referenceLo"), true);
 
     for (let i = 0; i < candidates.length; i++) {
       const c = candidates[i];
+      if (!c || typeof c !== "object") {
+        throw new TypeError(`verify candidate[${i}] must be an object`);
+      }
       const off = this._candBase + i * 32;
-      dv.setBigInt64(off + 0, BigInt(c.logMassLo), true);
-      dv.setBigInt64(off + 8, BigInt(c.logMassHi), true);
+      dv.setBigInt64(off + 0, assertSafeI64BigInt(c.logMassLo, `candidate[${i}].logMassLo`), true);
+      dv.setBigInt64(off + 8, assertSafeI64BigInt(c.logMassHi, `candidate[${i}].logMassHi`), true);
       dv.setUint32(off + 16, assertSafeU32(c.index ?? i, "candidate.index"), true);
       dv.setUint32(off + 20, assertSafeU32(c.checked ?? 0, "candidate.checked"), true);
       dv.setUint32(off + 24, assertSafeU32(c.failed ?? 0, "candidate.failed"), true);
@@ -1182,7 +1278,7 @@ export class BobcatWasm {
     lookReportsBuf = null
   ) {
     this._ensureAlive();
-    const lk = assertSafeU32(looks, "shortDecodeBatch looks", 1, BOBCAT_MAX_WORDS);
+    const lk = assertSafeU32(looks, "shortDecodeBatch looks", 1, BOBCAT_MAX_SHORT_BATCH_LOOKS);
     this._requireBuf(workspaceBuf, workspaceBuf?.byteLength ?? 0, "shortDecodeBatch workspaceBuf");
     this._requireBuf(outDataBuf, outDataBytes, "shortDecodeBatch outDataBuf");
     let lookPtr = 0;
@@ -1209,7 +1305,8 @@ export class BobcatWasm {
         lookPtr,
         lookCnt
       ),
-      "bobcat_short_decode_batch"
+      "bobcat_short_decode_batch",
+      workspaceBuf
     );
     return packShortBatchResult(this._dv(), this._batchRepPtr);
   }
@@ -1265,7 +1362,8 @@ export class BobcatWasm {
     zeroBytes(this._u8(), this._roundPtr, 28);
     this._check(
       this.exports.bobcat_vara_hf_control_decode(this._ctxDefaultPtr, pPtr, rxPtr, rwWs, this._roundPtr, this._softRepPtr),
-      "bobcat_vara_hf_control_decode"
+      "bobcat_vara_hf_control_decode",
+      workspaceBuf
     );
     const dv = this._dv();
     const rOff = this._roundPtr;
@@ -1373,7 +1471,8 @@ export class BobcatWasm {
     const rwOut = this._spanSlot(2, outDataBuf.ptr, outDataBytes);
     this._check(
       this.exports.bobcat_tpc_decode(this._ctxDefaultPtr, pPtr, roRx, rwWs, rwOut, this._hardRepPtr),
-      "bobcat_tpc_decode"
+      "bobcat_tpc_decode",
+      workspaceBuf
     );
     return packHardResult(this._dv(), this._hardRepPtr);
   }
@@ -1394,7 +1493,8 @@ export class BobcatWasm {
     const rwOut = this._spanSlot(1, outDataBuf.ptr, outDataBytes);
     this._check(
       this.exports.bobcat_tpc_decode_soft(this._ctxDefaultPtr, pPtr, rxPtr, rwWs, rwOut, this._softRepPtr),
-      "bobcat_tpc_decode_soft"
+      "bobcat_tpc_decode_soft",
+      workspaceBuf
     );
     return packSoftResult(this._dv(), this._softRepPtr);
   }
@@ -1464,7 +1564,8 @@ export class BobcatWasm {
     const rwOut = this._spanSlot(1, outDataBuf.ptr, outDataBytes);
     this._check(
       this.exports.bobcat_qr_model2_decode_soft(this._ctxDefaultPtr, pPtr, rxPtr, rwWs, rwOut, this._softRepPtr),
-      "bobcat_qr_model2_decode_soft"
+      "bobcat_qr_model2_decode_soft",
+      workspaceBuf
     );
     return packSoftResult(this._dv(), this._softRepPtr);
   }

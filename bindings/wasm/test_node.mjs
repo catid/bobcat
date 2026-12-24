@@ -18,6 +18,7 @@ import {
   BOBCAT_ABI_VERSION,
   BOBCAT_EXPERIMENTAL_ADSB,
   BOBCAT_LOG_ZERO,
+  BOBCAT_MAX_SHORT_BATCH_LOOKS,
   BOBCAT_NO_INDEX,
   BOBCAT_WORKSPACE_ALIGN,
   BobcatCheckFlag,
@@ -1369,3 +1370,190 @@ async function runHostileWasmContractSuite() {
 }
 
 await runHostileWasmContractSuite();
+
+async function runRound3WasmRegressionSuite() {
+  assert.equal(BOBCAT_MAX_SHORT_BATCH_LOOKS, 1048576);
+
+  // 1. B-BUG-P2-15: verify() i64 BigInt range validation (no silent 2^64 wrap)
+  const vWs = simd.allocAligned(4096);
+  const baseCand = [{ logMassLo: -1000n, logMassHi: -1000n, index: 0, checked: BobcatCheckFlag.REENCODE, failed: 0 }];
+  for (const badBig of [1n << 63n, -(1n << 63n) - 1n, 1n << 80n, -(1n << 80n)]) {
+    assert.throws(() => simd.verify({ tailMode: 1 }, { omittedHi: badBig }, baseCand, vWs), RangeError);
+    assert.throws(() => simd.verify({ tailMode: 1 }, { referenceLo: badBig }, baseCand, vWs), RangeError);
+    assert.throws(
+      () => simd.verify({ tailMode: 1 }, { omittedHi: -2000n }, [{ ...baseCand[0], logMassHi: badBig }], vWs),
+      RangeError
+    );
+    assert.throws(
+      () => simd.verify({ tailMode: 1 }, { omittedHi: -2000n }, [{ ...baseCand[0], logMassLo: badBig }], vWs),
+      RangeError
+    );
+  }
+  vWs.free();
+
+  // 2. B-BUG-P2-41: shortDecodeBatch supports looks > 4096 (e.g. looks = 4097 on QR_FORMAT 15-bit profile = 61,455 obs)
+  {
+    const looks = 4097;
+    const obsTotal = looks * 15;
+    // QR Format (profile = 9): data5 = 0 -> 0x5412 masked 15-bit codeword (MSB-first bits 14..0 of 0x5412)
+    const fmt15 = 0x5412;
+    const llrBuf = simd.allocAligned(obsTotal * 2);
+    for (let i = 0; i < obsTotal; i++) {
+      llrBuf.i16[i] = (i & 1) ? -8000 : 8000; // alternating pattern far from all QR Format codewords
+    }
+    const winLook = 4096;
+    for (let b = 0; b < 15; b++) {
+      const bit = (fmt15 >>> (14 - b)) & 1;
+      llrBuf.i16[winLook * 15 + b] = bit ? -16000 : 16000;
+    }
+    const sRef = makeRefBuf(simd, 64, 8000);
+    const ws = simd.allocAligned(524288);
+    const out = simd.allocAligned(4);
+    const res = simd.shortDecodeBatch(
+      { profile: 9, copies: 1 },
+      { policy: { tailMode: 1, faBits: 20, oddsBits: 6, looks }, dataBuf: llrBuf, count: obsTotal, width: 16, refBuf: sRef, refCount: 64 },
+      looks,
+      ws,
+      out,
+      1
+    );
+    assert.equal(res.verify.accepted, 1);
+    assert.equal(res.hypothesisIndex, winLook);
+    assert.equal(res.effectiveLooks, looks);
+    assert.equal(out.u8[0] >>> 3, 0);
+    llrBuf.free(); sRef.free(); ws.free(); out.free();
+  }
+
+  // 3. B-BUG-P2-13: BobcatError carries .softDiag/.verify/.hardDiag + workspaceSoftDiag/workspaceHardDiag
+  {
+    const tpcParams = { profile: 2 }; // 128x128+CRC32C
+    const wsBytes = simd.tpcWorkspaceBytes(tpcParams);
+    const ws = simd.allocAligned(wsBytes);
+    // Fresh zeroed workspace has no staged diagnostics -> returns null cleanly
+    assert.equal(simd.workspaceSoftDiag(ws), null);
+    assert.equal(simd.workspaceHardDiag(ws), null);
+
+    const msg = simd.allocAligned(1593);
+    for (let i = 0; i < 1592; i++) msg.u8[i] = (i * 31 + 7) & 0xff;
+    msg.u8[1592] = 0x80;
+    const cw = simd.allocAligned(2048);
+    simd.tpcEncode(tpcParams, msg, ws, cw, 1593, 2048);
+
+    const llrs = simd.allocAligned(16384 * 2);
+    for (let i = 0; i < 16384; i++) llrs.i16[i] = getBitMsb(cw.u8, i) ? -2048 : 2048;
+    const badRef = makeRefBuf(simd, 64, -1024);
+    const dec = simd.allocAligned(1593);
+
+    let caughtSoft = null;
+    try {
+      simd.tpcDecodeSoft(
+        tpcParams,
+        {
+          policy: { tailMode: 1, faBits: 20, oddsBits: 6, looks: 1, requiredChecks: BobcatCheckFlag.SYNC },
+          dataBuf: llrs,
+          count: 16384,
+          width: 16,
+          refBuf: badRef,
+          refCount: 64
+        },
+        ws,
+        dec,
+        1593
+      );
+    } catch (err) {
+      caughtSoft = err;
+    }
+    assert.ok(caughtSoft instanceof BobcatError);
+    assert.equal(caughtSoft.code, BobcatStatus.ERR_REJECTED_UNVERIFIED);
+    assert.ok(caughtSoft.softDiag !== null && caughtSoft.verify !== null);
+    assert.equal(caughtSoft.verify.accepted, 0);
+    const wsSoft = simd.softDiag(ws);
+    assert.ok(wsSoft !== null);
+    assert.equal(wsSoft.bestMetric, caughtSoft.softDiag.bestMetric);
+
+    // Hard multi-word RS1B failure attaches .hardDiag array
+    const rsPl = simd.createPlan(BobcatCodec.RS1B, { n: 15, k: 11, polynomial: 0x11d, softMode: 1 }, 2);
+    const rsIn = simd.allocAligned(30);
+    const rsCw = simd.allocAligned(30);
+    const rsOut = simd.allocAligned(30);
+    rsPl.encode(rsIn, rsCw, 22, 30);
+    // Word 0 has 1 error (recoverable), Word 1 has 5 errors (> t = 2 -> uncorrectable)
+    rsCw.u8[0] ^= 0x55;
+    for (let j = 0; j < 5; j++) rsCw.u8[15 + j] ^= 0x33 + j;
+    let caughtHard = null;
+    try {
+      rsPl.decode(rsCw, rsOut, null, 30, 30);
+    } catch (err) {
+      caughtHard = err;
+    }
+    assert.ok(caughtHard instanceof BobcatError);
+    assert.equal(caughtHard.code, BobcatStatus.ERR_UNCORRECTABLE);
+    assert.ok(Array.isArray(caughtHard.hardDiag) && caughtHard.hardDiag.length === 2);
+    assert.equal(caughtHard.hardDiag[0].status, BobcatStatus.OK);
+    assert.equal(caughtHard.hardDiag[0].corrected, 1);
+    assert.equal(caughtHard.hardDiag[1].status, BobcatStatus.ERR_UNCORRECTABLE);
+    const wsHard = simd.hardDiag(rsPl.workspace);
+    assert.deepEqual(wsHard, caughtHard.hardDiag);
+
+    rsIn.free(); rsCw.free(); rsOut.free(); rsPl.dispose();
+    msg.free(); cw.free(); llrs.free(); badRef.free(); dec.free(); ws.free();
+  }
+
+  // 4. B-BUG-P1-25 + R4-BOB-P1-01 & Rank #19: High-SNR (>126 Q5) TPC 3x3 stopping set & exhaustive 65,536 quantize parity!
+  {
+    const tpcParams = { profile: 2 };
+    const wsS = simd.allocAligned(simd.tpcWorkspaceBytes(tpcParams));
+    const wsC = scalar.allocAligned(scalar.tpcWorkspaceBytes(tpcParams));
+    const msgS = simd.allocAligned(1593), cwS = simd.allocAligned(2048);
+    for (let i = 0; i < 1592; i++) msgS.u8[i] = (i * 73 + 19) & 0xff;
+    msgS.u8[1592] = 0x80;
+    simd.tpcEncode(tpcParams, msgS, wsS, cwS, 1593, 2048);
+
+    const llrS = simd.allocAligned(16384 * 2), llrC = scalar.allocAligned(16384 * 2);
+    for (let i = 0; i < 16384; i++) {
+      const v = getBitMsb(cwS.u8, i) ? -3600 : 3600;
+      llrS.i16[i] = v;
+      llrC.i16[i] = v;
+    }
+    for (const r of [21, 57, 103]) {
+      for (const c of [34, 78, 110]) {
+        const idx = r * 128 + c;
+        const inv = getBitMsb(cwS.u8, idx) ? 1080 : -1080;
+        llrS.i16[idx] = inv;
+        llrC.i16[idx] = inv;
+      }
+    }
+    const outS = simd.allocAligned(1593), outC = scalar.allocAligned(1593);
+    const pol = { tailMode: 1, faBits: 20, oddsBits: 8, looks: 1 };
+    const repS = simd.tpcDecodeSoft(tpcParams, { policy: pol, dataBuf: llrS, count: 16384, width: 16 }, wsS, outS, 1593);
+    const repC = scalar.tpcDecodeSoft(tpcParams, { policy: pol, dataBuf: llrC, count: 16384, width: 16 }, wsC, outC, 1593);
+    assert.deepEqual(outS.u8, msgS.u8);
+    assert.deepEqual(outC.u8, msgS.u8);
+    assert.equal(repS.verify.logPostRatio, repC.verify.logPostRatio);
+    assert.equal(repS.bestMetric, repC.bestMetric);
+    wsS.free(); wsC.free(); msgS.free(); cwS.free(); llrS.free(); llrC.free(); outS.free(); outC.free();
+
+    // Exhaustive 65,536 int16_t non-pow2 Barrett quantize parity (WASM_SIMD128 vs SCALAR)
+    const sampS = simd.allocAligned(65536 * 2), sampC = scalar.allocAligned(65536 * 2);
+    for (let v = -32768; v <= 32767; v++) {
+      sampS.i16[v + 32768] = v;
+      sampC.i16[v + 32768] = v;
+    }
+    const q16S = simd.allocAligned(65536 * 2), q16C = scalar.allocAligned(65536 * 2);
+    const q8S = simd.allocAligned(65536), q8C = scalar.allocAligned(65536);
+    for (const sig of [3, 333333, 524287, 1048573, 1549082005]) {
+      simd.quantize(sig, sampS, 16, q16S);
+      scalar.quantize(sig, sampC, 16, q16C);
+      assert.deepEqual(q16S.u8, q16C.u8, `quantize width=16 mismatch at sigma2=${sig}`);
+
+      simd.quantize(sig, sampS, 8, q8S);
+      scalar.quantize(sig, sampC, 8, q8C);
+      assert.deepEqual(q8S.u8, q8C.u8, `quantize width=8 mismatch at sigma2=${sig}`);
+    }
+    sampS.free(); sampC.free(); q16S.free(); q16C.free(); q8S.free(); q8C.free();
+  }
+
+  console.log("[Bobcat WASM] Round-3 & Round-4 Regression Suite: ALL PASS!");
+}
+
+await runRound3WasmRegressionSuite();

@@ -878,13 +878,6 @@ static bool decode_1cw_aes_impl(
         return false;
     }
 
-    syndromes_1cw_aes_impl(gf, plan, corr_aes, sc->check_syn);
-    BOBCAT_NO_AUTOVEC_LOOP
-    for (uint32_t i = 0u; i < r; ++i) {
-        if (sc->check_syn[i] != 0u) {
-            return false;
-        }
-    }
     encode_1cw_aes_impl(gf, plan, corr_aes, sc->regen_par_aes);
     if (memcmp(sc->regen_par_aes, corr_aes + k, r) != 0) {
         return false;
@@ -2605,6 +2598,7 @@ static bool decode_batch64_aes_impl(
     for (size_t l = 0u; l < 64u; ++l) {
         sc->active_mask[l] = (static_cast<uint8_t>(l) < static_cast<uint8_t>(lanes)) ? 0xFFu : 0x00u;
         sc->e_cnt[l] = 0u;
+        sc->lane_ok[l] = 0u;
     }
 
     uint32_t e_min = 0u;
@@ -2693,28 +2687,21 @@ static bool decode_batch64_aes_impl(
 
     decode_batch64_core_from_sgamma(gf, plan, e_min, e_max, sc);
 
+    encode_batch64_aes_impl(gf, plan, lanes, sc);
+    for (uint32_t i = 0u; i < r; ++i) {
+        BOBCAT_NO_UNROLL_LOOP
+        for (size_t off = 0u; off < 64u; off += Backend::kVecBytes) {
+            const typename Backend::Vec ok_v = Backend::loadu(sc->lane_ok + off);
+            const typename Backend::Vec eq_v =
+                Backend::cmpeq_mask(Backend::loadu(sc->rx_T[k + i] + off), Backend::loadu(sc->par_T[i] + off));
+            Backend::storeu(sc->lane_ok + off, Backend::bit_and(ok_v, eq_v));
+        }
+    }
+
     BOBCAT_NO_AUTOVEC_LOOP
     for (size_t l = 0u; l < lanes; ++l) {
         if (sc->lane_ok[l] == 0u) {
             return false;
-        }
-    }
-
-    if (compute_batch64_syndromes(gf, plan, sc, /*store_syn=*/false)) {
-        return false;
-    }
-
-    encode_batch64_aes_impl(gf, plan, lanes, sc);
-    for (uint32_t i = 0u; i < r; ++i) {
-        BOBCAT_NO_UNROLL_LOOP
-    for (size_t off = 0u; off < 64u; off += Backend::kVecBytes) {
-            const typename Backend::Vec act = Backend::loadu(sc->active_mask + off);
-            const typename Backend::Vec diff = Backend::bit_and(
-                act,
-                Backend::bit_xor(Backend::loadu(sc->rx_T[k + i] + off), Backend::loadu(sc->par_T[i] + off)));
-            if (Backend::any_nonzero(diff)) {
-                return false;
-            }
         }
     }
 

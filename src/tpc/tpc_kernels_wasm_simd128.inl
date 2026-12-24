@@ -177,7 +177,7 @@ struct BackendWasm {
             const v128_t delta = wasm_v128_bitselect(vfb, d_cand, is_inf);
             const v128_t sm = unpack_sign_msb8_wasm(hard_row[j >> 3u]);
             const v128_t soft = wasm_i16x8_sub(wasm_v128_xor(delta, sm), sm);
-            const v128_t lin = wasm_v128_load(sc->l_in + j);
+            const v128_t lin = wasm_v128_andnot(wasm_v128_load(sc->l_in + j), is_inf);
             const v128_t prod = wasm_i16x8_mul(wasm_i16x8_sub(soft, lin), valpha);
             const v128_t scaled = wasm_i16x8_shr(wasm_i16x8_add(prod, vfour), 3);
             wasm_v128_store(w_ext_out + j, wasm_i16x8_max(vemin, wasm_i16x8_min(vemax, scaled)));

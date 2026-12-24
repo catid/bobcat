@@ -847,7 +847,10 @@ BOBCAT_API bobcat_status_t bobcat_tpc_decode_soft(
     const bobcat_rx_t *rx, bobcat_rw_t workspace, bobcat_rw_t data,
     bobcat_soft_result_t *report);
 
-/* 65–67. ISO/IEC 18004 QR Model 2 (Versions 1..40, L/M/Q/H) Soft Deinterleaver & Multi-Block RS Helper */
+/* 65–67. ISO/IEC 18004 QR Model 2 (Versions 1..40, L/M/Q/H) Soft Deinterleaver & Multi-Block RS Helper
+ * In BOBCAT_QR_INPUT_CODEWORD_LLRS mode, bobcat_qr_model2_encode writes total_codewords interleaved RS bytes;
+ * in BOBCAT_QR_INPUT_GRID_LLRS mode, it writes dimension*dimension module bytes (0 = light, 1 = dark) with
+ * complete ISO/IEC 18004 finders, timing, alignment, dark module, dual BCH(15,5) format, and V7..V40 version bits. */
 BOBCAT_API bobcat_status_t bobcat_qr_model2_geometry(
     const bobcat_qr_model2_params_t *p, bobcat_qr_model2_geometry_t *out);
 BOBCAT_API bobcat_status_t bobcat_qr_model2_encode(

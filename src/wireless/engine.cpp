@@ -707,6 +707,21 @@ static inline bool compute_ble_ws_bytes(uint32_t pdu_bits, size_t *out_bytes) no
     return true;
 }
 
+static inline bool ble_pdu_syntax_valid(
+    const bobcat_ble_params_t &p,
+    const uint8_t *pdu_octets,
+    size_t pdu_bytes) noexcept {
+    if (pdu_bytes < 2u || pdu_octets[1] != static_cast<uint8_t>(pdu_bytes - 2u)) {
+        return false;
+    }
+    // Bluetooth Core Spec v5.x Advertising Physical Channel PDU types 0x00..0x08 (0x09..0x0F RFU);
+    // on Data Physical Channels (channel <= 36 && access_address != 0x8E89BED6u), LLID (bits 0..1) != 00.
+    if (p.access_address == 0x8E89BED6u || p.channel >= 37u) {
+        return (pdu_octets[0] & 0x0Fu) <= 0x08u;
+    }
+    return (pdu_octets[0] & 0x03u) != 0u;
+}
+
 static bobcat_status_t validate_ble_params(const bobcat_ble_params_t *p) noexcept {
     if (p->spreading == 0u) {
         return BOBCAT_ERR_UNSUPPORTED_PROFILE;
@@ -1083,6 +1098,10 @@ bobcat_status_t adsb_decode_entry(
         { report, sizeof(*report), true }
     };
     st = check_no_writable_overlaps(spans, 10u);
+    if (st != BOBCAT_OK) {
+        return st;
+    }
+    st = check_rx_data_ref_disjoint(*rx);
     if (st != BOBCAT_OK) {
         return st;
     }
@@ -1523,7 +1542,8 @@ bobcat_status_t ble_encode_entry(
     if (workspace.bytes < req_ws) {
         return BOBCAT_ERR_WORKSPACE_TOO_SMALL;
     }
-    if (pdu.bytes != (p->pdu_bits >> 3u)) {
+    if (pdu.bytes != (p->pdu_bits >> 3u) ||
+        !ble_pdu_syntax_valid(*p, static_cast<const uint8_t *>(pdu.data), pdu.bytes)) {
         return BOBCAT_ERR_INVALID_ARG;
     }
     const size_t total_chips = 296u + static_cast<size_t>(p->spreading) * (p->pdu_bits + 27u);
@@ -1550,7 +1570,6 @@ bobcat_status_t ble_encode_entry(
 
 struct BleCand {
     uint8_t pdu[264];
-    uint8_t chips_msb[2200]; // max (296 + 8*2083)/8 = 2120 bytes
     uint32_t list_slot;
     int64_t disagree_q8;
     int64_t log_mass_lo;
@@ -1621,6 +1640,10 @@ bobcat_status_t ble_decode_entry(
         ranges_overlap(rx->policy, sizeof(*rx->policy), report, sizeof(*report))) {
         return BOBCAT_ERR_OVERLAP;
     }
+    st = check_rx_data_ref_disjoint(*rx);
+    if (st != BOBCAT_OK) {
+        return st;
+    }
     st = validate_ble_params(p);
     if (st != BOBCAT_OK) {
         return st;
@@ -1655,6 +1678,7 @@ bobcat_status_t ble_decode_entry(
     int32_t *end_m = arena.alloc_array<int32_t>(8u);
     ListEntry *popped = arena.alloc_array<ListEntry>(32u);
     BleCand *cands = arena.alloc_array<BleCand>(32u);
+    uint8_t *zero_chips_msb = arena.alloc_array<uint8_t>(2200u);
     int32_t *step_dis_q8 = arena.alloc_array<int32_t>(4u * T2);
     int64_t *beta_buf = arena.alloc_array<int64_t>(8u * (T2 + 1u));
     BleAcyclicGroup *ag0 = arena.alloc_array<BleAcyclicGroup>(32u);
@@ -1724,10 +1748,13 @@ bobcat_status_t ble_decode_entry(
     // All-y=0 coded template: Block 1 (37 bytes = 296 chips) is P=4 00110011 (0x33);
     // Block 2 is 0x33 for S=8 (P=4) or 0x00 for S=2. SIMD score_template_q8 computes
     // both the exact log-channel normalizer and the exact all-y=0 chip disagreement z_dis!
-    memset(cands[0].chips_msb, 0x33, 37u);
-    memset(cands[0].chips_msb + 37u, (p->spreading == 8u) ? 0x33 : 0x00, chip_bytes - 37u);
+    if (zero_chips_msb == nullptr) {
+        return BOBCAT_ERR_WORKSPACE_TOO_SMALL;
+    }
+    memset(zero_chips_msb, 0x33, 37u);
+    memset(zero_chips_msb + 37u, (p->spreading == 8u) ? 0x33 : 0x00, chip_bytes - 37u);
     int64_t z_lo = 0, z_hi = 0, z_dis = 0;
-    verify::score_template_q8(*core_tbl, chip_q8, cands[0].chips_msb, total_chips, 0u, &z_lo, &z_hi, &z_dis);
+    verify::score_template_q8(*core_tbl, chip_q8, zero_chips_msb, total_chips, 0u, &z_lo, &z_hi, &z_dis);
     const int64_t common_lo_q16 = z_lo + z_dis * int64_t{256};
     const int64_t common_hi_q16 = z_hi + z_dis * int64_t{256};
     const int64_t prior_q16 = static_cast<int64_t>(p->pdu_bits) * int64_t{65536};
@@ -1870,7 +1897,7 @@ bobcat_status_t ble_decode_entry(
             const bool crc_ok = (exp_crc == got_crc);
 
             wk->reverse_bytes_lsb_msb(chron_tmp, cand_pdu, pdu_bytes);
-            const bool len_syntax_ok = (cand_pdu[1] == static_cast<uint8_t>(pdu_bytes - 2u));
+            const bool len_syntax_ok = ble_pdu_syntax_valid(*p, cand_pdu, pdu_bytes);
 
             bool dup = false;
             for (uint32_t k = 0u; k < num_cands; ++k) {
@@ -2370,6 +2397,10 @@ bobcat_status_t rfid_decode_entry(
         { report, sizeof(*report), true }
     };
     st = check_no_writable_overlaps(spans, 9u);
+    if (st != BOBCAT_OK) {
+        return st;
+    }
+    st = check_rx_data_ref_disjoint(*rx);
     if (st != BOBCAT_OK) {
         return st;
     }

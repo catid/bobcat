@@ -111,8 +111,6 @@ static void build_k9_acs_plan(bobcat::viterbi::ConvAcsPlan *plan) {
         plan->br_p1[s] = static_cast<uint8_t>(br1);
         plan->sel32_p0[s] = static_cast<int32_t>(br0);
         plan->sel32_p1[s] = static_cast<int32_t>(br1);
-        plan->sel16_p0[s] = static_cast<uint16_t>(br0);
-        plan->sel16_p1[s] = static_cast<uint16_t>(br1);
         plan->shuf16x16_p0[2u * s]      = static_cast<uint8_t>(2u * br0);
         plan->shuf16x16_p0[2u * s + 1u] = static_cast<uint8_t>(2u * br0 + 1u);
         plan->shuf16x16_p1[2u * s]      = static_cast<uint8_t>(2u * br1);
