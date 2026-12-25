@@ -4339,7 +4339,7 @@ class TestBobcatV2AndRound2Regressions(unittest.TestCase):
         self.assertEqual(len(exports), 67)
         self.assertEqual(len(bobcat._ffi.SYMBOL_SPECS), 67)
         self.assertEqual(sorted(name for name, _, _ in bobcat._ffi.SYMBOL_SPECS), sorted(exports))
-        self.assertEqual(bobcat.__version__, "2.0.0")
+        self.assertEqual(bobcat.__version__, "2.0.1")
         self.assertEqual(bobcat.abi_version(), 0x00020000)
         self.assertEqual(int(bobcat.Codec.TPC), 11)
         self.assertEqual(int(bobcat.Codec.QR_MODEL2), 12)

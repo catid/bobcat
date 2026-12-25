@@ -49,6 +49,69 @@ Bobcat separates one-time setup from hot-path decoding so real-time receivers ne
 - **Zero-mutation guarantees & post-failure diagnostics:** If a call fails validation or rejects a noisy frame, Bobcat leaves caller output buffers untouched. Soft and hard decoders stage structured diagnostics at the workspace prefix; inspect them after an error or rejection with `bobcat_workspace_soft_diag` or `bobcat_workspace_hard_diag`.
 - **Distinct result structs:** Soft, list, and multi-hypothesis decoders return `bobcat_soft_result_t` (carrying `bobcat_verify_result_t` posterior odds and `H₀` gate metadata). Hard-input bounded-distance decoders return `bobcat_hard_result_t` (20 bytes, with no soft posterior claim).
 
+### Standalone C99 Caller-Owned Arena Example (`M17` `Golay(24,12)`)
+
+```c
+#include <bobcat/bobcat.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+int main(void) {
+  const uint8_t tx[2] = { 0xA5u, 0x30u };
+  uint8_t cw[3] = { 0u, 0u, 0u }, out[2] = { 0u, 0u };
+  int16_t llr[24], sync[16];
+  void *raw_plan = NULL, *raw_ws = NULL;
+  size_t plan_bytes = 0u, i;
+  bobcat_context_t ctx;
+  bobcat_verify_policy_t pol;
+  bobcat_golay_short_params_t gp = { .profile = BOBCAT_SHORT_M17, .algorithm = BOBCAT_SHORT_ML };
+  bobcat_plan_spec_t spec = bobcat_plan_for_golay_short(&gp);
+  const bobcat_plan_t *plan = NULL;
+  bobcat_geometry_t geom;
+  bobcat_rx_t rx;
+  bobcat_soft_result_t rep;
+  bobcat_ro_t tx_s = { tx, sizeof(tx) }, empty_s = { NULL, 0u };
+  bobcat_rw_t cw_s = { cw, sizeof(cw) }, out_s = { out, sizeof(out) }, plan_s, ws_s;
+  int rc = 1;
+
+  if (bobcat_context_init(&ctx, BOBCAT_ISA_AUTO, 0u) != BOBCAT_OK ||
+      bobcat_verify_policy_init(&pol) != BOBCAT_OK ||
+      bobcat_plan_storage_bytes(&spec, &plan_bytes) != BOBCAT_OK ||
+      !(raw_plan = malloc(plan_bytes + 64u))) goto done;
+  plan_s.data = (void *)(((uintptr_t)raw_plan + 63u) & ~(uintptr_t)63u);
+  plan_s.bytes = plan_bytes;
+  if (bobcat_plan_init(&ctx, &spec, plan_s, &plan) != BOBCAT_OK ||
+      bobcat_plan_geometry(plan, &geom) != BOBCAT_OK ||
+      !(raw_ws = malloc(geom.workspace_bytes + 64u))) goto done;
+  ws_s.data = (void *)(((uintptr_t)raw_ws + 63u) & ~(uintptr_t)63u);
+  ws_s.bytes = geom.workspace_bytes;
+  pol.odds_bits = 6u;
+  if (bobcat_plan_encode(plan, tx_s, ws_s, cw_s) != BOBCAT_OK) goto done;
+
+  for (i = 0u; i < 24u; ++i) {
+    const uint8_t b = (uint8_t)((cw[i / 8u] >> (7u - (i % 8u))) & 1u);
+    const int16_t m = (i == 2u || i == 7u || i == 13u || i == 19u) ? (int16_t)-160 : (int16_t)1800;
+    llr[i] = b ? (int16_t)-m : m; /* +LLR => bit 0, -LLR => bit 1 */
+  }
+  for (i = 0u; i < 16u; ++i) sync[i] = 1800;
+  rx.policy = &pol;
+  rx.data = bobcat_llr_i16(llr, 24u);
+  rx.reference = bobcat_llr_i16(sync, 16u);
+  if (bobcat_plan_decode_soft(plan, &rx, empty_s, ws_s, out_s, &rep, 1u) == BOBCAT_OK &&
+      rep.verify.accepted == 1u && memcmp(tx, out, sizeof(tx)) == 0) {
+    printf("Recovered M17 Golay (%.1f bits log-odds) via %s\n",
+           (double)rep.verify.log_post_ratio / 65536.0, bobcat_isa_name((bobcat_isa_t)ctx.active_isa));
+    rc = 0;
+  }
+done:
+  free(raw_ws);
+  free(raw_plan);
+  return rc;
+}
+```
+
 ---
 
 ## 3. LLR Convention & Reference Observations
@@ -97,7 +160,7 @@ Declare honest search look counts so Bonferroni `H₀` gating accounts for every
 
 Zero-allocation language bindings wrap the versioned 67-symbol `BOBCAT_2.0` C99 ABI:
 
-- **Rust:** [`bindings/rust/README.md`](../bindings/rust/README.md) (`bobcat` safe crate + `bobcat-sys` FFI)
+- **Rust:** [`bindings/rust/README.md`](../bindings/rust/README.md) (`purrfec-bobcat` safe crate + `purrfec-bobcat-sys` FFI; `use bobcat::*`)
 - **Go:** [`bindings/go/README.md`](../bindings/go/README.md) (`cgo` wrapper, verified with `GOEXPERIMENT=cgocheck2` and `-race`)
-- **Python:** [`bindings/python/README.md`](../bindings/python/README.md) (`bobcat-fec` native C extension with `os.fork()` safety)
+- **Python:** [`bindings/python/README.md`](../bindings/python/README.md) (`purrfec-bobcat` native C extension with `os.fork()` safety; `import bobcat`)
 - **WebAssembly (ESM / TypeScript):** [`bindings/wasm/`](../bindings/wasm/) (`bobcat.mjs` and `bobcat.d.ts`, freestanding zero-import reactor wrapper with `SIMD128` and scalar builds for browsers, Web Workers, Deno, Cloudflare Workers, and Node V8 without Emscripten or `SharedArrayBuffer`)

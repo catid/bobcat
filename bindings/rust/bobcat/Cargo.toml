@@ -1,6 +1,6 @@
 [package]
 name = "purrfec-bobcat"
-version = "2.0.0"
+version = "2.0.1"
 edition = "2021"
 license = "BSD-3-Clause"
 repository = "https://github.com/catid/bobcat"
@@ -19,4 +19,4 @@ include = [
 ]
 
 [dependencies]
-purrfec-bobcat-sys = { version = "2.0.0", path = "../bobcat-sys" }
+purrfec-bobcat-sys = { version = "2.0.1", path = "../bobcat-sys" }

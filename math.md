@@ -1,4 +1,4 @@
-# Bobcat (`BOBCAT_2.0`) — Mathematical Overview
+# Bobcat — Mathematical Overview
 
 *Five-minute architectural overview · Full derivations: [`math_details.md`](math_details.md) · Implementation & Kernel Map: [`code_math.md`](code_math.md) · Formal proofs (`71 / 71` Lean 4 theorems): [`proofs/bobcat_bounds/README.md`](proofs/bobcat_bounds/README.md)*
 
@@ -11,7 +11,7 @@ Where conventional short-frame decoders return whichever candidate happens to cl
                                                              │
             ┌────────────────────────────────────────────────┴────────────────────────────────────────────────┐
             │            Clean-Room Proposal Engines (Precompiled bobcat_plan_t + 64B Scratch)                │
-            │  • rs1b (GFNI 0x11B Transport, 49B RiBM, GMD-Chase & 64-Lane Gray-Chase2  , Glare Bit-Erasures) │
+            │  • rs1b (GFNI 0x11B Transport, 49B RiBM, GMD-Chase & 64-Lane Gray-Chase2, Glare Bit-Erasures) │
             │  • golay_short (Turyn 512-Triple Walsh ML, Syndrome Trellis, Nested_8K P25, 1/2-Copy QR ML)     │
             │  • osd (Bit-Sliced MRIP Gauss-Jordan + Reflected-Gray OSD-0..3 + Opt-In DMIN_TAIL DP Bound)     │
             │  • viterbi_wava / mlse (u16 K=7 ACS, ctz64 List, 4-Pass WAVA, CCSDS_RS, FM0/Miller MLSE)        │
@@ -69,7 +69,7 @@ which guarantees $`P(\text{wrong} \mid y) \le 1 / \bigl(1 + 2^{Q_{\mathrm{q16}} 
 Bobcat maps all four 1-byte $`\mathbb{F}_{2^8}`$ wire representations (`0x11D`, `0x12D`, and `0x187` polynomial and Berlekamp trace-dual) into AES `0x11B` in a **single** `VGF2P8AFFINEQB` instruction:
 
 - **Division-Free 49-Byte RiBM & $`O(r)`$ Incremental Syndromes:** Packs 32 syndrome/evaluator lanes and 17 locator lanes into 49 bytes of one ZMM register with zero field inversions (`2`-ZMM `ribm_r128_fast` for $`r \le 128`$), updating modified syndromes $`\lfloor ((S(z)\Gamma(z)) \bmod z^r) / z^e \rfloor`$ in 1-pass $`O(r)`$ work per byte flip.
-- **Structured Soft RS (`RS_GMD_CHASE` & `RS_GRAY_CHASE2`):** `RS_GMD_CHASE` evaluates 64 lanes (`16` GMD schedules, `32` five-byte Gray flips, and `16` hybrid lanes). `RS_GRAY_CHASE2` packs 64 algebraic trials per word: the 8-lane even GMD erasure ladder $`m_i = \min\bigl(2i,\, 2\lfloor(r - e_{\mathrm{pre}})/2\rfloor\bigr)`$ ($`i \in \{0,\dots,7\}`$) plus `56` weight-`1..4` lanes emitted across the 64 states (63 single-bit reflected-Gray transitions) on the $`\min(6, n_{\mathrm{avail}})`$ weakest non-erased bytes (distinct subsets when $`n_{\mathrm{avail}} \ge 6`$; inactive dims repeat physical proposals when $`n_{\mathrm{avail}} \lt 6`$) via 1-pass $`O(r)`$ incremental syndrome recurrence (each 2-erasure step trades one unknown-error slot for two erasures, yielding net gain when the erased bytes are erroneous).
+- **Structured Soft RS (`RS_GMD_CHASE` & `RS_GRAY_CHASE2`):** `RS_GMD_CHASE` evaluates 64 lanes (`16` GMD schedules, `32` five-byte Gray flips, `16` hybrid lanes). `RS_GRAY_CHASE2` packs an 8-lane even GMD erasure ladder $`m_i = \min\bigl(2i,\, 2\lfloor(r - e_{\mathrm{pre}})/2\rfloor\bigr)`$ plus `56` weight-`1..4` reflected-Gray byte-flip trials on the $`\min(6, n_{\mathrm{avail}})`$ weakest non-erased bytes via 1-pass $`O(r)`$ incremental syndrome updates.
 - **Bit-Level Glare Rescue (`RS_BIT_ERASURES`) & `QR Model 2` (`Versions 1..40`, [Ch. 7](docs/math/07-tpc-and-qr-model2.md)):** Solves up to 192 glare-erased bits on `RS(155, 125)` over $`\mathbb{F}_2^{240 \times 1240}`$ ($`\ge 48`$ residual checks), while `bobcat_qr_model2_*` unmasks and zig-zag-deinterleaves all `160` ISO/IEC 18004 `V1..V40` (`L/M/Q/H`) grids into unpadded `0x11D` soft `RS1B` blocks (`looks >= total_blocks`, atomic 2-phase `VTC` commit).
 
 ---
@@ -104,10 +104,10 @@ Bobcat maps all four 1-byte $`\mathbb{F}_{2^8}`$ wire representations (`0x11D`, 
 
 ## 5. HF LDPC, QRN Blanking, 5-Lift QC-LDPC HARQ & Wireless Adapters ([Chapter 5](docs/math/05-ldpc-and-harq.md))
 
-- **Integer Layered Min-Sum & BP+OSD (`bobcat_ldpc_hf`):** Covers 22 LDPC profiles (`16` parent graphs; explicit `1 <= iterations <= 32`), running row-layered min-sum (`bp_layered_sweep`) followed by vectorized `slice_and_check_syndrome`, with `.rodata`-backed OSD rescue on profile IDs `1–7`, `9–11`, and `17` (ordered by $`\min(65535, \lvert \ell_j + 8 T_j \rvert)`$, except full-order `TC128` order-3 which uses pure channel reliability for MRIP pivot ordering and centering; `order == 1` stops after shell 1, folded `FT8` requires Type-1 syntax).
+- **Integer Layered Min-Sum & BP+OSD (`bobcat_ldpc_hf`):** Covers 22 LDPC profiles (`16` parent graphs; `1 <= iterations <= 32`), running row-layered min-sum followed by vectorized syndrome checks and `.rodata`-backed OSD rescue ordered by $`\min(65535, \lvert \ell_j + 8 T_j \rvert)`$ (pure channel reliability on full order-3 `TC128`; folded `FT8` enforces Type-1 syntax).
 - **QRN Blanking & Policy-Pinned 5-Lift VARA QC-LDPC (`bobcat_vara_hf`):** Blanks OFDM symbols at $`4v \gt 81 v_{\mathrm{nom}}`$, pins session `VerifyPolicy` at `bobcat_vara_hf_init`, cyclically rotates each QC-LDPC row into an L1-resident contiguous buffer `rot_buf[3][256]` (active prefix `Z`, `& (Z - 1)` mask), exits BP early only after **`>= 2` completed sweeps** at zero QC parity syndrome with exact consecutive hard-decision and BP message/total fixed-point stability, rescues `k = 128` via a **48-D affine `H48+CRC32` basis (`1,177` proposals, FNV-1a payload-deduped)**, and enforces trusted-reference byte equality on `bobcat_vara_hf_ack`.
 - **Gated Wireless (`adsb`, `ble`, `rfid`):** Dual opt-in Mode S `[112, 88, 6]` ($`d_{\min} = 6, A_6 = 224`$, track-confirmed soft decode), chip-coordinate BLE Coded PHY (`S = 2, 8`), and UHF RFID Gen2 (`EPC`, `Query`).
-- **Rectangular `t = 2` `eBCH` Turbo Product Codes (`bobcat_tpc_*`, [Chapter 7](docs/math/07-tpc-and-qr-model2.md)):** `128x128` (`eBCH(128,113,6)^2`) and `256x256` (`eBCH(256,239,6)^2`) ± `CRC-32C` ($`d_{\min} = 36`$) solve weight-$`\le 2`$ locators Chien-free via $`u^2 + u = (S_3 / S_1^3) \oplus 1`$ (`VGF2P8AFFINEQB`), step $`2^p`$ Gray Chase–Pyndiah patterns in $`O(1)`$, and certify `TAIL_ANALYTIC` via a 2D MRI + injective Steiner-4 (`d_min = 6 > 4`) `Q16` bound.
+- **Rectangular `t = 2` `eBCH` Turbo Product Codes (`bobcat_tpc_*`, [Chapter 7](docs/math/07-tpc-and-qr-model2.md)):** `128x128` (`eBCH(128,113,6)^2`) and `256x256` (`eBCH(256,239,6)^2`) ± `CRC-32C` ($`d_{\min} = 36`$) solve weight $`\le 2`$ locators Chien-free via $`u^2 + u = (S_3 / S_1^3) \oplus 1`$ (`VGF2P8AFFINEQB`), step $`2^p`$ Gray Chase–Pyndiah patterns in $`O(1)`$, and certify `TAIL_ANALYTIC` via a 2D MRI + injective Steiner-4 (`d_min = 6 > 4`) `Q16` bound.
 
 ---
 

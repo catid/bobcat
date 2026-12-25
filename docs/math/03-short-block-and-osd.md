@@ -39,7 +39,7 @@ Define systematic cyclic encoding $`\mathrm{cyc}(m, g) = (m \ll \deg g) \oplus \
 
 ## 2. Extended Golay $`(24, 12, 8)`$ & Turyn 512-Triple Soft-ML (Theorems `19–24`)
 
-The M17 Extended Golay code $`\mathcal{C}_{\mathrm{M17}} \subset \mathbb{F}_2^{24}`$ is doubly even and self-dual ($`\mathcal{C}_{\mathrm{M17}}^\perp = \mathcal{C}_{\mathrm{M17}}`$) with exact weight enumerator $`W_{\mathrm{M17}}(z) = 1 + 759 z^8 + 2576 z^{12} + 759 z^{16} + z^{24}`$ ($`d_{\min} = 8`$) and unique radius-3 syndrome coset leaders across all $`2325`$ weight-$`\le 3`$ patterns (`BobcatBounds.golay_bdd_exact`).
+The M17 Extended Golay code $`\mathcal{C}_{\mathrm{M17}} \subset \mathbb{F}_2^{24}`$ is doubly even and self-dual ($`\mathcal{C}_{\mathrm{M17}}^\perp = \mathcal{C}_{\mathrm{M17}}`$) with exact weight enumerator $`W_{\mathrm{M17}}(z) = 1 + 759 z^8 + 2576 z^{12} + 759 z^{16} + z^{24}`$ ($`d_{\min} = 8`$) and unique radius-3 syndrome coset leaders across all $`2325`$ weight $`\le 3`$ patterns (`BobcatBounds.golay_bdd_exact`).
 
 Turyn's construction partitions the 24 integer bit positions (LSB `0` to MSB `23`, wire index $`23 - i`$) into octets $`A_0 = (0,1,3,5,6,7,11,12)`$, $`A_1 = (2,9,19,16,8,4,14,13)`$, $`A_2 = (10,17,20,21,15,23,22,18)`$ and two $`(8, 4, 4)`$ subcodes $`H`$ (`0x1B, 0x2D, 0x4E, 0x87`) and $`T`$ (`0x1E, 0x2B, 0x47, 0x8D`) intersecting only in $`\{\texttt{0x00}, \texttt{0xFF}\}`$. Every codeword is uniquely $`(t \oplus a,\, t \oplus b,\, t \oplus a \oplus b)`$ (`BobcatBounds.turyn_partition_bijective`). Quotienting $`H`$ and $`T`$ by $`\mathbf{1} = \texttt{0xFF}`$ reduces exact 4,096-word soft-ML decoding to 24 length-8 Walsh transforms and **512** quotient triples (`BobcatBounds.turyn_ml_optimal`):
 

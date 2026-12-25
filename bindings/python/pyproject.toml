@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "purrfec-bobcat"
-version = "2.0.0"
+version = "2.0.1"
 description = "Zero-allocation short-frame soft-decision FEC and calibrated posterior verification (BOBCAT_2.0)"
 readme = "README.md"
 license = "BSD-3-Clause"

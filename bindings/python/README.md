@@ -1,4 +1,4 @@
-# PurrFEC Bobcat Python Bindings (`purrfec-bobcat` 2.0.0)
+# PurrFEC Bobcat Python Bindings (`purrfec-bobcat` 2.0.1)
 
 Self-contained Python bindings (`bobcat`) for **Bobcat** (`BOBCAT_2.0`, all 67 C99 ABI exports, 31 public record structures, two opaque handles, and nine ISA selectors) with steady-state zero-heap-allocation `*_into` / `try_*_into` hot-path trampolines.
 

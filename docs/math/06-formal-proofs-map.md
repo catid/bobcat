@@ -2,7 +2,7 @@
 
 *Parent index: [`math_details.md`](../../math_details.md) · Overview: [`math.md`](../../math.md) · Proof Suite: [`proofs/bobcat_bounds/README.md`](../../proofs/bobcat_bounds/README.md)*
 
-Sixty-six named algebraic, combinatorial, statistical, and transactional specification statements referenced in Chapters 1–5 are formalized and machine-checked in a self-contained, zero-Mathlib **Lean 4 (`leanprover/lean4:v4.35.0-rc2`)** proof suite under `proofs/bobcat_bounds/`. All **66 public theorems (`01–71`)** across **10 proof modules** close strictly inside Lean's trusted kernel with zero external packages, zero custom axioms, zero unfinished proofs, and zero compiler-trust reductions.
+Seventy-one named algebraic, combinatorial, statistical, and transactional specification statements referenced in Chapters 1–5 and 7 are formalized and machine-checked in a self-contained, zero-Mathlib **Lean 4 (`leanprover/lean4:v4.35.0-rc2`)** proof suite under `proofs/bobcat_bounds/`. All **71 public theorems (`01–71`)** across **10 proof modules** close strictly inside Lean's trusted kernel with zero external packages, zero custom axioms, zero unfinished proofs, and zero compiler-trust reductions.
 
 **Exact Formal Verification Scope:** Each theorem proves its stated conclusion under its explicit Lean premises for the pure specification models in `BobcatBounds/*.lean` (exact finite-field transport matrices, polynomial generators, syndrome-cut width sums, directed rational `Q16` log-sum-exp enclosures, and `VerifiedTicket` state-machine contracts). Bobcat does not perform machine-checked C++20/SIMD translation validation or compiled binary extraction; C++20/SIMD correspondence is validated via mechanical **`8,193`-entry integer-entry table equality** (`Fixtures.lean == src/generated/logadd.inc` enforced fail-closed by `scripts/verify_perf_gates.py --check-source`), pinned generator/trellis constants, per-TU ISA/spill auditing (`scripts/audit_isa.py`), and cross-ISA differential and KAT suites across all 9 `bobcat_isa_t` selectors (8 concrete ISA tiers plus `Auto`).
 
@@ -22,15 +22,15 @@ cd ../.. && python3 -B scripts/verify_perf_gates.py --self-test --check-source .
 `AxiomAudit.lean` runs automatically during `lake build` and fails closed unless all six kernel invariants hold simultaneously:
 
 1. **Definition-Only Specification Isolation:** `Challenge.lean` imports strictly `Init`, `BobcatBounds.Defs`, and `BobcatBounds.Fixtures`—zero implementation proof modules—so theorem statements cannot hide proof tricks or degenerate definitions.
-2. **Complete `71 / 71` Syntactically Non-Vacuous Ledger:** Every advertised `BobcatBounds.*` entry (`01..66`) exists, is unique, is a genuine `ConstantInfo.thmInfo`, and has a non-vacuous conclusion ($`\text{type} \ne \mathrm{True}`$).
+2. **Complete `71 / 71` Syntactically Non-Vacuous Ledger:** Every advertised `BobcatBounds.*` entry (`01..71`) exists, is unique, is a genuine `ConstantInfo.thmInfo`, and has a non-vacuous conclusion ($`\text{type} \ne \mathrm{True}`$).
 3. **Kernel Definitional Equality (`isDefEq`):** Every `BobcatBounds.<thm>` type is kernel-checked definitionally equal to `Challenge.stmt_<id>_<thm>`, and `Solution.sol_<id>_<thm>` binds the exact proof term directly.
 4. **Minimal Standard Foundations:** Transitive `Lean.collectAxioms` over all 71 public theorems, exported auxiliary lemmas, and semantic witnesses depends on at most `{propext, Quot.sound, Classical.choice}` (`0` custom axioms).
-5. **Full-Project AST Scan (`15` Modules):** Every declaration across `BobcatBounds`, all 9 submodule files, `Defs`, `Fixtures`, `Challenge`, `Solution`, and `AxiomAudit` is inspected to reject any `axiomInfo`, `opaqueInfo`, `unsafe` declaration, vacuous `True` theorem, proof hole, or compiler-trust reduction (`Lean.ofReduceBool`, `Lean.trustCompiler`).
-6. **Semantic Non-Vacuity & Constructive Premise-Satisfiability Audit:** `verifyAuxiliaryExports` and `verifyNonVacuousWitnesses` verify `BobcatBounds.validQ16RatLogAddScale_canonical` and `BobcatBounds.dual_check_reweighting_lb` alongside **32 unconditional ground witness theorems** (`09, 17, 24, 30, 31, 33–44, 46, 48, 50–52, 54–56, 60–66`). Every witness type is mechanically checked to reject `True`, uninstantiated quantifiers or implications (`Expr.forallE`), and syntactically reflexive `x = x` or `x <= x` tautologies while confirming its kernel proof term invokes the target `BobcatBounds.<thm>`.
+5. **Full-Project AST Scan (`16` Modules):** Every declaration across `BobcatBounds`, all 10 submodule files, `Defs`, `Fixtures`, `Challenge`, `Solution`, and `AxiomAudit` is inspected to reject any `axiomInfo`, `opaqueInfo`, `unsafe` declaration, vacuous `True` theorem, proof hole, or compiler-trust reduction (`Lean.ofReduceBool`, `Lean.trustCompiler`).
+6. **Semantic Non-Vacuity & Constructive Premise-Satisfiability Audit:** `verifyAuxiliaryExports` and `verifyNonVacuousWitnesses` verify `BobcatBounds.validQ16RatLogAddScale_canonical` and `BobcatBounds.dual_check_reweighting_lb` alongside **37 unconditional ground witness theorems** (`09, 17, 24, 30, 31, 33–44, 46, 48, 50–52, 54–56, 60–71`). Every witness type is mechanically checked to reject `True`, uninstantiated quantifiers or implications (`Expr.forallE`), and syntactically reflexive `x = x` or `x <= x` tautologies while confirming its kernel proof term invokes the target `BobcatBounds.<thm>`.
 
 ---
 
-## 2. Subsystem Coverage Across the 9 Proof Modules
+## 2. Subsystem Coverage Across the 10 Proof Modules
 
 | Proof Module | Theorem IDs | Count | Mathematical & Fixed-Point Model Domain | Corresponding C99 ABI Subsystem |
 |---|---|---:|---|---|
@@ -42,7 +42,8 @@ cd ../.. && python3 -B scripts/verify_perf_gates.py --self-test --check-source .
 | `OSD.lean` | `43–48, 65` | `7` | MRIP Gauss–Jordan, matroid max, Gray shells, ML stop, `eBCH(128,64)`, RS wire-byte DP tail | `bobcat_osd_*`, `RS_BIT_ERASURES`, `adsb` |
 | `Trellis.lean` | `49–53, 66` | `6` | Syndrome-cut trellises, list Viterbi, 4-pass WAVA fixed point & 2nd-path gap ML, FM0/Miller | `bobcat_golay_short_*`, `bobcat_viterbi_wava_*`, `bobcat_mlse_*` |
 | `HF.lean` | `54–61` | `8` | Systematic LDPC, layered min-sum + CSR dual LB, QRN, 5-lift QC-LDPC, IR-HARQ | `bobcat_ldpc_hf_*`, `bobcat_vara_hf_*` |
-| `Commit.lean` | `62–64` | `3` | Zero-store failure safety, atomic `B`-lane commit, trusted-ref ACK gate | All 60 `BOBCAT_1.0` exports & `bobcat_vara_hf_ack` |
+| `Commit.lean` | `62–64` | `3` | Zero-store failure safety, atomic `B`-lane commit, trusted-ref ACK gate | All 67 `BOBCAT_2.0` exports & `bobcat_vara_hf_ack` |
+| `TPC.lean` | `67–71` | `5` | Chien-free $`t = 2`$ `eBCH` quadratic locators, 2D $`d_{\min} = 36`$ product distance, reflected-Gray Chase–Pyndiah extrinsics, dual-tail `VTC`, and ISO/IEC 18004 `QR Model 2` multi-block atomic commit | `bobcat_tpc_*`, `bobcat_qr_model2_*` |
 
 ---
 
@@ -80,7 +81,7 @@ cd ../.. && python3 -B scripts/verify_perf_gates.py --self-test --check-source .
 | `21` | `golay_doubly_even_self_dual` | `Golay.lean` | Doubly-even weights ($`4 \mid \mathrm{wt}(c)`$) and self-duality ($`\mathcal{C}^\perp = \mathcal{C}`$) |
 | `22` | `turyn_partition_bijective` | `Golay.lean` | Turyn $`T \times H \times H`$ coordinate bijection and 3 independent complement signs |
 | `23` | `turyn_ml_optimal` | `Golay.lean` | 512-triple absolute-correlation exact soft-ML optimality and tie preservation |
-| `24` | `golay_bdd_exact` | `Golay.lean` | Unique weight-$`\le 3`$ syndrome coset leaders and exact hard radius-3 recovery |
+| `24` | `golay_bdd_exact` | `Golay.lean` | Unique weight $`\le 3`$ syndrome coset leaders and exact hard radius-3 recovery |
 | `25` | `mode_s_even_weight` | `ADSB.lean` | Even Hamming weight invariant on every zero-syndrome 112-bit Mode S word |
 | `26` | `mode_s_pair_injective` | `ADSB.lean` | Distinct nonzero CRC-24 syndromes across all `112` singletons and `6216` pairs |
 | `27` | `mode_s_no_weight_one_to_five` | `ADSB.lean` | Zero codewords of Hamming weight `1..5` in Mode S `[112, 88, 6]` |
@@ -105,7 +106,7 @@ cd ../.. && python3 -B scripts/verify_perf_gates.py --self-test --check-source .
 | `41` | `decision_cell_posterior` | `Verify.lean` | Calibrated observation-cell posterior odds inequality (`Q_cell`) |
 | `42` | `verified_commit_required` | `Verify.lean` | Single-use `VerifiedTicket` mandatory gate soundness for every `OK` soft commit |
 
-### 3.4 MRIP / OSD, Trellises, WAVA, HF LDPC, HARQ & Commit Safety (`43–64`, Chapters 3–5)
+### 3.4 MRIP / OSD, Trellises, WAVA, HF LDPC, HARQ, TPC, QR Model 2 & Commit Safety (`43–71`, Chapters 3–5 & 7)
 
 | ID | Lean Theorem (`BobcatBounds.*`) | Module | Certified Specification Invariant |
 |---:|---|---|---|
@@ -133,7 +134,7 @@ cd ../.. && python3 -B scripts/verify_perf_gates.py --self-test --check-source .
 | `64` | `ack_reference_sound` | `Commit.lean` | Trusted-reference `bobcat_vara_hf_ack` (`ack_entry`) VTC gate and zero false-ACK writes |
 | `65` | `osd_byte_dp_tail_conservative` | `OSD.lean` | RS physical wire-byte grouping (`col >> 3`, pure-pivot $`+\infty`$), subtraction-free `Q16RatScale` capped DP & conservative tail clamp |
 | `66` | `wava_second_path_gap_ml` | `Trellis.lean` | Path-distinct $`1T`$-pass WAVA second-path gap invariant ($`\mathrm{cost}(p) \ge \mathrm{best}[u] + \mathrm{gap}[u]`$) & global circular-ML optimality certificate |
-| `67` | `ebch_t2_quadratic_locator_iff` | `TPC.lean` | Chien-free Artin–Schreier $`u^2 + u = (S_3 / S_1^3) \oplus 1`$ (`trace == 0`) characterization of all weight-$`\le 2`$ `eBCH(128,113,6)` & `eBCH(256,239,6)` errors |
+| `67` | `ebch_t2_quadratic_locator_iff` | `TPC.lean` | Chien-free Artin–Schreier $`u^2 + u = (S_3 / S_1^3) \oplus 1`$ (`trace == 0`) characterization of all weight $`\le 2`$ `eBCH(128,113,6)` & `eBCH(256,239,6)` errors |
 | `68` | `tpc_product_distance_36` | `TPC.lean` | Tensor-product subcode characterization $`\mathcal{C}_{\mathrm{row}} \otimes \mathcal{C}_{\mathrm{col}}`$ and exact 2D minimum distance $`d_{\min} = 36`$ with constructive weight-36 witness |
 | `69` | `tpc_gray_syndrome_extrinsic_sound` | `TPC.lean` | Reflected-Gray $`O(1)`$ incremental $`(S_1, S_3, p)`$ recurrence and exact Euclidean/correlation disagreement equivalence $`M(c) = \sum_{j \in \Delta} \lvert L_j \rvert`$ |
 | `70` | `tpc_dual_tail_vtc_sound` | `TPC.lean` | 2D $`d_{\min} = 36`$ row/column dual & injective Steiner-4 (`d_min = 6 > 4`) `Q16` analytic `omitted_hi` enclosure soundness for `bobcat_verify` |
@@ -166,6 +167,6 @@ M(r) = \prod_{b=0}^{15} \begin{cases} R_b & \text{if } (r \gg b) \mathbin{\&} 1 
 
 ### 4.3 Mode S Radius-3 Impossibility, HARQ Budget, Trusted ACK & Mechanical Table Parity (`30, 60, 61, 64`)
 
-- **Mode S Universal Radius-3 Impossibility (`30`):** Proves no single-word decoder $`\{0, 1\}^{112} \to \mathrm{Option}(\{0, 1\}^{112})`$ uniquely recovers all zero-syndrome Mode S codewords under arbitrary weight-$`\le 3`$ errors.
+- **Mode S Universal Radius-3 Impossibility (`30`):** Proves no single-word decoder $`\{0, 1\}^{112} \to \mathrm{Option}(\{0, 1\}^{112})`$ uniquely recovers all zero-syndrome Mode S codewords under arbitrary weight $`\le 3`$ errors.
 - **HARQ Look Budget & Trusted ACK (`60, 61, 64`):** Enforces $`L_{\min}(k, \mathrm{rate}) = (\text{if } k = 128 \text{ then } 8 \text{ else } 4) \cdot (5 - \mathrm{rate})`$ and requires both `VerifiedTicket` acceptance and `stagedPayload = trustedRef.payloadBytes` in `bobcat_vara_hf_ack`.
 - **Mechanical 8,193-Entry Table Binding (`scripts/verify_perf_gates.py`):** `--check-source` verifies exact integer equality across all `8,193` entries between `Fixtures.lean` and `src/generated/logadd.inc`.

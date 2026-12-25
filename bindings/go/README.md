@@ -1,4 +1,4 @@
-# Bobcat Go Bindings (`BOBCAT_2.0`)
+# Bobcat Go Bindings
 
 Self-contained, zero-third-party-dependency Go (`cgo`) bindings for `catid/bobcat` covering all 67 `BOBCAT_2.0` C99 exports across 31 public record structures, two opaque handles, and nine ISA selectors (`ISAAuto` plus eight concrete backends; sign convention `+LLR => bit 0`, `-LLR => bit 1`):
 
