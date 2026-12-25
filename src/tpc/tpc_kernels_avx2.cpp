@@ -285,7 +285,83 @@ static void chase_pyndiah_half_iter_avx2(
     }
 }
 
+static BOBCAT_TPC_NOINLINE void avx2_rank_excess3_pass(
+    size_t total_bytes,
+    const int16_t *llr_q8,
+    const uint8_t *lead_cw_msb,
+    uint16_t sub0,
+    uint16_t sub1,
+    uint16_t sub2,
+    int64_t *o0,
+    int64_t *o1,
+    int64_t *o2) noexcept {
+    const __m256i zero = _mm256_setzero_si256();
+    const __m256i vmin = _mm256_set1_epi16(-32767);
+    const __m256i bias = _mm256_set1_epi16(static_cast<int16_t>(0x8000u));
+    const __m256i mask16 = _mm256_set1_epi32(0x0000FFFF);
+    const __m256i bsel = _mm256_set_epi16(
+        0x0100, 0x0200, 0x0400, 0x0800, 0x1000, 0x2000, 0x4000, static_cast<int16_t>(0x8000u),
+        0x0001, 0x0002, 0x0004, 0x0008, 0x0010, 0x0020, 0x0040, 0x0080);
+    const __m256i th0 = _mm256_set1_epi16(static_cast<int16_t>(sub0));
+    const __m256i th1 = _mm256_set1_epi16(static_cast<int16_t>(sub1));
+    const __m256i th2 = _mm256_set1_epi16(static_cast<int16_t>(sub2));
+    __m256i acc0 = zero;
+    __m256i acc1 = zero;
+    __m256i acc2 = zero;
+    for (size_t bi = 0u; bi < total_bytes; bi += 2u) {
+        const uint16_t w16 = static_cast<uint16_t>(lead_cw_msb[bi]) |
+                             static_cast<uint16_t>(static_cast<uint16_t>(lead_cw_msb[bi + 1u]) << 8u);
+        const __m256i vb = _mm256_set1_epi16(static_cast<int16_t>(w16));
+        const __m256i mneg = _mm256_cmpeq_epi16(_mm256_and_si256(vb, bsel), zero);
+        const __m256i raw = _mm256_max_epi16(
+            _mm256_loadu_si256(reinterpret_cast<const __m256i *>(llr_q8 + (bi << 3u))), vmin);
+        const __m256i d = _mm256_sub_epi16(_mm256_xor_si256(raw, mneg), mneg);
+        const __m256i u = _mm256_xor_si256(d, bias);
+
+        const __m256i e0 = _mm256_subs_epu16(u, th0);
+        acc0 = _mm256_add_epi32(acc0, _mm256_add_epi32(_mm256_and_si256(e0, mask16), _mm256_srli_epi32(e0, 16)));
+        const __m256i e1 = _mm256_subs_epu16(u, th1);
+        acc1 = _mm256_add_epi32(acc1, _mm256_add_epi32(_mm256_and_si256(e1, mask16), _mm256_srli_epi32(e1, 16)));
+        const __m256i e2 = _mm256_subs_epu16(u, th2);
+        acc2 = _mm256_add_epi32(acc2, _mm256_add_epi32(_mm256_and_si256(e2, mask16), _mm256_srli_epi32(e2, 16)));
+    }
+    uint32_t r0[8], r1[8], r2[8];
+    _mm256_storeu_si256(reinterpret_cast<__m256i *>(r0), acc0);
+    _mm256_storeu_si256(reinterpret_cast<__m256i *>(r1), acc1);
+    _mm256_storeu_si256(reinterpret_cast<__m256i *>(r2), acc2);
+    int64_t s0 = 0, s1 = 0, s2 = 0;
+    for (uint32_t k = 0u; k < 8u; ++k) {
+        s0 += r0[k];
+        s1 += r1[k];
+        s2 += r2[k];
+    }
+    *o0 = s0;
+    *o1 = s1;
+    *o2 = s2;
+}
+
 } // namespace
+
+void tpc_rank_excess6_avx2(
+    uint32_t n_dim,
+    const int16_t *llr_q8,
+    const uint8_t *lead_cw_msb,
+    const int16_t thresh_q8[6],
+    int64_t out_sm_q8[6]) noexcept {
+    const size_t total_bytes = (static_cast<size_t>(n_dim) * n_dim) >> 3u;
+    avx2_rank_excess3_pass(
+        total_bytes, llr_q8, lead_cw_msb,
+        static_cast<uint16_t>(32768 - thresh_q8[0]),
+        static_cast<uint16_t>(32768 - thresh_q8[1]),
+        static_cast<uint16_t>(32768 - thresh_q8[2]),
+        &out_sm_q8[0], &out_sm_q8[1], &out_sm_q8[2]);
+    avx2_rank_excess3_pass(
+        total_bytes, llr_q8, lead_cw_msb,
+        static_cast<uint16_t>(32768 - thresh_q8[3]),
+        static_cast<uint16_t>(32768 - thresh_q8[4]),
+        static_cast<uint16_t>(32768 - thresh_q8[5]),
+        &out_sm_q8[3], &out_sm_q8[4], &out_sm_q8[5]);
+}
 
 extern const TpcKernelTable kTpcTableAvx2 = {
     &encode_rows_avx2,

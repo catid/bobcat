@@ -13,6 +13,7 @@
 #include <stdint.h>
 #include <string.h>
 #include "bobcat/bobcat.h"
+#include "golay/kernels.hpp"
 
 #ifndef BOBCAT_GOLAY_KERN_NS
 #define BOBCAT_GOLAY_KERN_NS golay_kern_default
@@ -677,7 +678,315 @@ static constexpr int32_t kTurynBPrioSub[8] = {
 }
 
 
-template <typename MlFn, typename RuFn, typename PrepFn>
+// BC-ALG-R4-03: 16-entry upward-chord integer block-exponential Turyn partition (Eq. 22)
+// and 416 B 52-limb exact base-2^32 multi-look accumulator (Eq. 23).
+static constexpr uint16_t kTurynBlockExpC[16] = {
+    32768u, 31379u, 30049u, 28775u, 27555u, 26387u, 25268u, 24197u,
+    23171u, 22189u, 21248u, 20347u, 19484u, 18658u, 17867u, 17110u
+};
+alignas(16) static constexpr uint8_t kTurynBlockExpCLo[16] = {
+    0x00u, 0x93u, 0x61u, 0x67u, 0xA3u, 0x13u, 0xB4u, 0x85u,
+    0x83u, 0xADu, 0x00u, 0x7Bu, 0x1Cu, 0xE2u, 0xCBu, 0xD6u
+};
+alignas(16) static constexpr uint8_t kTurynBlockExpCHi[16] = {
+    0x80u, 0x7Au, 0x75u, 0x70u, 0x6Bu, 0x67u, 0x62u, 0x5Eu,
+    0x5Au, 0x56u, 0x53u, 0x4Fu, 0x4Cu, 0x48u, 0x45u, 0x42u
+};
+
+static inline uint32_t turyn_block_exp_p_q31(uint32_t d) noexcept {
+    const uint32_t idx_a = (d >> 12u) & 15u;
+    const uint32_t r = d & 4095u;
+    const uint32_t f_r = 65536u - ((2778u * r) >> 12u);
+    return static_cast<uint32_t>(kTurynBlockExpC[idx_a]) * f_r;
+}
+
+[[maybe_unused]] static inline uint64_t scalar_turyn_part512(
+    const int32_t *lblk,
+    int32_t h_anchor) noexcept {
+    uint64_t sum_y = 512ULL;
+    for (uint32_t a = 0u; a < 8u; ++a) {
+        const int32_t *la = lblk + 0u * 64u + a * 8u;
+        for (uint32_t b = 0u; b < 8u; ++b) {
+            const uint32_t c = a ^ b;
+            const int32_t *lb = lblk + 1u * 64u + b * 8u;
+            const int32_t *lc = lblk + 2u * 64u + c * 8u;
+            for (uint32_t t = 0u; t < 8u; ++t) {
+                const uint32_t d = static_cast<uint32_t>(h_anchor - (la[t] + lb[t] + lc[t]));
+                const uint32_t q = d >> 16u;
+                if (q <= 24u) {
+                    sum_y += static_cast<uint64_t>(turyn_block_exp_p_q31(d) >> (7u + q));
+                }
+            }
+        }
+    }
+    return sum_y;
+}
+
+static inline uint32_t clz32_nz_portable(uint32_t x) noexcept {
+#if defined(__GNUC__) || defined(__clang__)
+    return static_cast<uint32_t>(__builtin_clz(x));
+#else
+    uint32_t n = 0u;
+    if ((x & 0xFFFF0000u) == 0u) { n += 16u; x <<= 16u; }
+    if ((x & 0xFF000000u) == 0u) { n += 8u;  x <<= 8u;  }
+    if ((x & 0xF0000000u) == 0u) { n += 4u;  x <<= 4u;  }
+    if ((x & 0xC0000000u) == 0u) { n += 2u;  x <<= 2u;  }
+    if ((x & 0x80000000u) == 0u) { n += 1u; }
+    return n;
+#endif
+}
+
+// Sound upward-rounded Q16 fractional binary logarithm ceil(65536 * log2(mant64 / 2^63))
+// for mant64 in [2^63, 2^64 - 1], using 16 exact 64-bit integer squarings (0 floats, <= 1 ULP).
+[[maybe_unused]] static inline int64_t ceil_log2_mant64_q16(uint64_t mant64) noexcept {
+    uint64_t m = (mant64 >> 32u) + (((mant64 & 0xFFFFFFFFULL) != 0ULL) ? 1ULL : 0ULL);
+    if (m >= (uint64_t{1} << 32u)) {
+        return int64_t{65536};
+    }
+    uint32_t frac = 0u;
+    for (int bit = 15; bit >= 0; --bit) {
+        const uint64_t sq = m * m;
+        m = (sq >> 31u) + (((sq & 0x7FFFFFFFULL) != 0ULL) ? 1ULL : 0ULL);
+        if (m >= (uint64_t{1} << 32u)) {
+            frac |= (1u << static_cast<uint32_t>(bit));
+            m = (m + 1ULL) >> 1u;
+        }
+    }
+    if (m > (uint64_t{1} << 31u)) {
+        ++frac;
+    }
+    return static_cast<int64_t>(frac);
+}
+
+[[maybe_unused]] static inline int64_t ceil_log2_u64_exact_q16(uint64_t v) noexcept {
+    if (v == 0ULL) {
+        return BOBCAT_LOG_ZERO;
+    }
+    const uint32_t hi = static_cast<uint32_t>(v >> 32u);
+    if (hi != 0u) {
+        const uint32_t lz = clz32_nz_portable(hi);
+        const int64_t exp_i = static_cast<int64_t>(63u - lz);
+        const uint64_t mant64 = v << lz;
+        return exp_i * int64_t{65536} + ceil_log2_mant64_q16(mant64);
+    }
+    const uint32_t lo = static_cast<uint32_t>(v);
+    const uint32_t lz = clz32_nz_portable(lo);
+    const int64_t exp_i = static_cast<int64_t>(31u - lz);
+    const uint64_t mant64 = static_cast<uint64_t>(lo) << (32u + lz);
+    return exp_i * int64_t{65536} + ceil_log2_mant64_q16(mant64);
+}
+
+static inline void m17_split_jk_digits(
+    uint64_t j_ell,
+    int32_t k_ell,
+    uint32_t *out_word,
+    uint32_t out_d[3]) noexcept {
+    const int32_t e_s = (k_ell < -1545) ? 0 : ((k_ell > 15) ? 1560 : (k_ell + 1545));
+    const uint32_t e = static_cast<uint32_t>(e_s);
+    const uint32_t word = e >> 5u;
+    const uint32_t bit = e & 31u;
+    *out_word = word;
+    if (bit == 0u) {
+        out_d[0] = static_cast<uint32_t>(j_ell & 0xFFFFFFFFULL);
+        out_d[1] = static_cast<uint32_t>(j_ell >> 32u);
+        out_d[2] = 0u;
+    } else {
+        out_d[0] = static_cast<uint32_t>((j_ell << bit) & 0xFFFFFFFFULL);
+        out_d[1] = static_cast<uint32_t>((j_ell >> (32u - bit)) & 0xFFFFFFFFULL);
+        out_d[2] = static_cast<uint32_t>(j_ell >> (64u - bit));
+    }
+}
+
+static inline void m17_part_accum_push_best(
+    ::bobcat::golay::M17BatchPartAccum *acc,
+    size_t idx,
+    int64_t val) noexcept {
+    if (acc->top0_idx == SIZE_MAX || val > acc->top0_hi) {
+        acc->top1_hi = acc->top0_hi;
+        acc->top1_idx = acc->top0_idx;
+        acc->top0_hi = val;
+        acc->top0_idx = idx;
+    } else if (acc->top1_idx == SIZE_MAX || val > acc->top1_hi) {
+        acc->top1_hi = val;
+        acc->top1_idx = idx;
+    }
+}
+
+static inline void m17_part_accum_add(
+    ::bobcat::golay::M17BatchPartAccum *acc,
+    uint64_t j_ell,
+    int32_t k_ell) noexcept {
+    uint32_t word = 0u;
+    uint32_t d[3] = { 0u, 0u, 0u };
+    m17_split_jk_digits(j_ell, k_ell, &word, d);
+    acc->limbs[word] += d[0];
+    acc->limbs[word + 1u] += d[1];
+    acc->limbs[word + 2u] += d[2];
+}
+
+[[maybe_unused]] static inline int64_t m17_part_accum_finalize_q16(
+    const ::bobcat::golay::M17BatchPartAccum &acc,
+    uint64_t win_j,
+    int32_t win_k) noexcept {
+    uint32_t norm[52];
+    uint64_t carry = 0ULL;
+    for (uint32_t i = 0u; i < 52u; ++i) {
+        const uint64_t v = acc.limbs[i] + carry;
+        norm[i] = static_cast<uint32_t>(v & 0xFFFFFFFFULL);
+        carry = v >> 32u;
+    }
+
+    uint32_t w_word = 0u;
+    uint32_t wd[3] = { 0u, 0u, 0u };
+    m17_split_jk_digits(win_j, win_k, &w_word, wd);
+    uint64_t borrow = 0ULL;
+    for (uint32_t i = w_word; i < 52u; ++i) {
+        const uint64_t sub_v = ((i - w_word) < 3u) ? static_cast<uint64_t>(wd[i - w_word]) : 0ULL;
+        const uint64_t need = sub_v + borrow;
+        if (static_cast<uint64_t>(norm[i]) >= need) {
+            norm[i] = static_cast<uint32_t>(static_cast<uint64_t>(norm[i]) - need);
+            borrow = 0ULL;
+            if ((i - w_word) >= 2u) {
+                break;
+            }
+        } else {
+            norm[i] = static_cast<uint32_t>((uint64_t{1} << 32u) + static_cast<uint64_t>(norm[i]) - need);
+            borrow = 1ULL;
+        }
+    }
+
+    int top = 51;
+    while (top >= 0 && norm[top] == 0u) {
+        --top;
+    }
+    if (top < 0) {
+        return BOBCAT_LOG_ZERO;
+    }
+
+    const uint32_t t_idx = static_cast<uint32_t>(top);
+    const uint32_t hi = norm[t_idx];
+    const uint32_t lz = clz32_nz_portable(hi);
+    const uint32_t blen = 32u - lz;
+    int64_t msb_pos = static_cast<int64_t>(t_idx) * int64_t{32} + static_cast<int64_t>(blen - 1u);
+
+    uint64_t mant64 = 0ULL;
+    bool has_rem = false;
+    if (t_idx == 0u) {
+        mant64 = static_cast<uint64_t>(hi) << (32u + lz);
+    } else if (t_idx == 1u) {
+        mant64 = ((static_cast<uint64_t>(hi) << 32u) | static_cast<uint64_t>(norm[0])) << lz;
+    } else if (lz == 0u) {
+        mant64 = (static_cast<uint64_t>(hi) << 32u) | static_cast<uint64_t>(norm[t_idx - 1u]);
+        for (uint32_t k = 0u; k + 1u < t_idx; ++k) {
+            if (norm[k] != 0u) {
+                has_rem = true;
+                break;
+            }
+        }
+    } else {
+        const uint64_t top2 = (static_cast<uint64_t>(hi) << 32u) | static_cast<uint64_t>(norm[t_idx - 1u]);
+        const uint32_t w2 = norm[t_idx - 2u];
+        mant64 = (top2 << lz) | (static_cast<uint64_t>(w2) >> (32u - lz));
+        const uint32_t rem_mask = (uint32_t{1} << (32u - lz)) - 1u;
+        has_rem = ((w2 & rem_mask) != 0u);
+        for (uint32_t k = 0u; k + 2u < t_idx && !has_rem; ++k) {
+            if (norm[k] != 0u) {
+                has_rem = true;
+            }
+        }
+    }
+
+    if (has_rem) {
+        if (mant64 == ~uint64_t{0}) {
+            mant64 = (uint64_t{1} << 63u);
+            ++msb_pos;
+        } else {
+            ++mant64;
+        }
+    }
+
+    return (msb_pos - int64_t{1593}) * int64_t{65536} + ceil_log2_mant64_q16(mant64);
+}
+
+template <typename PartFn>
+__attribute__((noinline)) static void m17_accum_one_look_noinline(
+    ::bobcat::golay::M17BatchPartAccum *acc,
+    size_t look_idx,
+    bool sign_model,
+    const int16_t *scratch_adj32,
+    const int32_t *scratch_w3x64,
+    uint32_t flag16,
+    int32_t corr0,
+    int64_t sum_abs_q8,
+    int64_t dis0,
+    const uint32_t *logadd_ceil_q16,
+    PartFn part_fn,
+    uint64_t *out_j,
+    int32_t *out_k) noexcept {
+    int64_t common_hi = 0;
+    if (sign_model) {
+        const uint32_t *fl_tbl = acc->logadd_floor_q16;
+        #if defined(__clang__)
+        #pragma clang loop vectorize(disable) unroll(disable)
+        #endif
+        for (uint32_t i = 0u; i < 24u; ++i) {
+            const int32_t v = static_cast<int32_t>(scratch_adj32[i]);
+            const uint32_t m = static_cast<uint32_t>(v < 0 ? -v : v);
+            if (m != 0u) {
+                const int64_t ff = (m <= 8192u) ? static_cast<int64_t>(fl_tbl[m]) : int64_t{0};
+                common_hi += (int64_t{65536} - ff);
+            }
+        }
+    }
+    const int64_t base_hi =
+        (sign_model ? common_hi : int64_t{0}) - int64_t{12} * int64_t{65536};
+    const int64_t lk_best_hi = base_hi - dis0 * int64_t{256};
+    m17_part_accum_push_best(acc, look_idx, lk_best_hi);
+
+    uint64_t cur_j = 0ULL;
+    int32_t cur_k = 0;
+    if (acc->track_partition) {
+        int32_t *lblk = acc->scratch_lblk192;
+        if (flag16 != 0u) {
+            const int16_t *w16 = reinterpret_cast<const int16_t *>(scratch_w3x64);
+            #if defined(__clang__)
+            #pragma clang loop vectorize(disable) unroll(disable)
+            #endif
+            for (uint32_t idx = 0u; idx < 192u; ++idx) {
+                const int32_t w = static_cast<int32_t>(w16[idx]);
+                const uint32_t abs_w = static_cast<uint32_t>(w < 0 ? -w : w);
+                lblk[idx] = static_cast<int32_t>(
+                    (abs_w << 7u) + (abs_w <= 8192u ? logadd_ceil_q16[abs_w] : 1u));
+            }
+        } else {
+            #if defined(__clang__)
+            #pragma clang loop vectorize(disable) unroll(disable)
+            #endif
+            for (uint32_t idx = 0u; idx < 192u; ++idx) {
+                const int32_t w = scratch_w3x64[idx];
+                const uint32_t abs_w = static_cast<uint32_t>(w < 0 ? -w : w);
+                lblk[idx] = static_cast<int32_t>(
+                    (abs_w << 7u) + (abs_w <= 8192u ? logadd_ceil_q16[abs_w] : 1u));
+            }
+        }
+        const int32_t h_anchor = corr0 * 128 + 3 * 65536;
+        const uint64_t y_ell = part_fn(lblk, h_anchor);
+        const int64_t lambda_ell =
+            base_hi - sum_abs_q8 * int64_t{128} + static_cast<int64_t>(h_anchor);
+        const int64_t biased = lambda_ell + int64_t{2048} * int64_t{65536};
+        cur_k =
+            static_cast<int32_t>((static_cast<uint64_t>(biased) + 65535ULL) >> 16u) - 2048;
+        const uint32_t d_ell =
+            static_cast<uint32_t>(static_cast<int64_t>(cur_k) * int64_t{65536} - lambda_ell);
+        const uint32_t v_ell = (turyn_block_exp_p_q31(d_ell) + 127u) >> 7u;
+        cur_j = y_ell * static_cast<uint64_t>(v_ell);
+        m17_part_accum_add(acc, cur_j, cur_k);
+    }
+    *out_j = cur_j;
+    *out_k = cur_k;
+}
+
+template <typename MlFn, typename RuFn, typename PrepFn, typename PartFn>
 [[maybe_unused]] static inline void run_turyn_batch_scan_generic(
     const int16_t *looks_q8,
     size_t looks,
@@ -689,9 +998,11 @@ template <typename MlFn, typename RuFn, typename PrepFn>
     int32_t *scratch_w3x64,
     bobcat_short_look_t *out_looks,
     size_t *out_best_idx,
+    ::bobcat::golay::M17BatchPartAccum *opt_part_acc,
     MlFn ml_fn,
     RuFn ru_fn,
-    PrepFn prep_fn) noexcept {
+    PrepFn prep_fn,
+    PartFn part_fn) noexcept {
     const bool pol_inv = ((flags & BOBCAT_SHORT_FLAG_POLARITY_INVARIANT) != 0u);
     const bool strict_half_only =
         ((flags & BOBCAT_SHORT_FLAG_ANTIPODAL_HALF_SPACE) != 0u) && !pol_inv;
@@ -702,6 +1013,8 @@ template <typename MlFn, typename RuFn, typename PrepFn>
     int64_t best_score_lo = INT64_MIN;
     int64_t best_margin = INT64_MIN;
     size_t best_idx = 0u;
+    uint64_t best_part_j = 0ULL;
+    int32_t best_part_k = 0;
 
     for (size_t s = 0u; s < looks; ++s) {
         const int16_t *src24 = looks_q8 + s * 24u;
@@ -716,6 +1029,16 @@ template <typename MlFn, typename RuFn, typename PrepFn>
         const int32_t corr0 = metrics_s32[0];
         const int64_t dis0 = (sum_abs_q8 - static_cast<int64_t>(corr0)) >> 1u;
         const int64_t score_lo = (sign_model ? common_lo : int64_t{0}) - dis0 * int64_t{256};
+
+        uint64_t cur_part_j = 0ULL;
+        int32_t cur_part_k = 0;
+        if (opt_part_acc != nullptr) {
+            m17_accum_one_look_noinline(
+                opt_part_acc, opt_part_acc->base_s + s, sign_model,
+                scratch_adj32, scratch_w3x64, summary_u32[3], corr0,
+                sum_abs_q8, dis0, logadd_ceil_q16, part_fn,
+                &cur_part_j, &cur_part_k);
+        }
 
         const bool need_ru =
             (out_looks != nullptr) ||
@@ -783,10 +1106,16 @@ template <typename MlFn, typename RuFn, typename PrepFn>
             best_score_lo = score_lo;
             best_margin = margin;
             best_idx = s;
+            best_part_j = cur_part_j;
+            best_part_k = cur_part_k;
         }
     }
 
     *out_best_idx = best_idx;
+    if (opt_part_acc != nullptr) {
+        opt_part_acc->chunk_best_J = best_part_j;
+        opt_part_acc->chunk_best_k = best_part_k;
+    }
 }
 
 [[maybe_unused]] static inline void scalar_prep_look24(

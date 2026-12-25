@@ -181,7 +181,73 @@ static void chase_pyndiah_half_iter_ssse3(
     }
 }
 
+static BOBCAT_TPC_NOINLINE void ssse3_rank_excess3_pass(
+    size_t total_bytes,
+    const int16_t *llr_q8,
+    const uint8_t *lead_cw_msb,
+    uint16_t sub0,
+    uint16_t sub1,
+    uint16_t sub2,
+    int64_t *o0,
+    int64_t *o1,
+    int64_t *o2) noexcept {
+    const __m128i zero = _mm_setzero_si128();
+    const __m128i vmin = _mm_set1_epi16(-32767);
+    const __m128i bias = _mm_set1_epi16(static_cast<int16_t>(0x8000u));
+    const __m128i mask16 = _mm_set1_epi32(0x0000FFFF);
+    const __m128i bsel = _mm_set_epi16(0x0001, 0x0002, 0x0004, 0x0008, 0x0010, 0x0020, 0x0040, 0x0080);
+    const __m128i th0 = _mm_set1_epi16(static_cast<int16_t>(sub0));
+    const __m128i th1 = _mm_set1_epi16(static_cast<int16_t>(sub1));
+    const __m128i th2 = _mm_set1_epi16(static_cast<int16_t>(sub2));
+    __m128i acc0 = zero;
+    __m128i acc1 = zero;
+    __m128i acc2 = zero;
+    for (size_t bi = 0u; bi < total_bytes; ++bi) {
+        const __m128i vb = _mm_set1_epi16(static_cast<int16_t>(lead_cw_msb[bi]));
+        const __m128i mneg = _mm_cmpeq_epi16(_mm_and_si128(vb, bsel), zero);
+        const __m128i raw = _mm_max_epi16(
+            _mm_loadu_si128(reinterpret_cast<const __m128i *>(llr_q8 + (bi << 3u))), vmin);
+        const __m128i d = _mm_sub_epi16(_mm_xor_si128(raw, mneg), mneg);
+        const __m128i u = _mm_xor_si128(d, bias);
+
+        const __m128i e0 = _mm_subs_epu16(u, th0);
+        acc0 = _mm_add_epi32(acc0, _mm_add_epi32(_mm_and_si128(e0, mask16), _mm_srli_epi32(e0, 16)));
+        const __m128i e1 = _mm_subs_epu16(u, th1);
+        acc1 = _mm_add_epi32(acc1, _mm_add_epi32(_mm_and_si128(e1, mask16), _mm_srli_epi32(e1, 16)));
+        const __m128i e2 = _mm_subs_epu16(u, th2);
+        acc2 = _mm_add_epi32(acc2, _mm_add_epi32(_mm_and_si128(e2, mask16), _mm_srli_epi32(e2, 16)));
+    }
+    uint32_t r0[4], r1[4], r2[4];
+    _mm_storeu_si128(reinterpret_cast<__m128i *>(r0), acc0);
+    _mm_storeu_si128(reinterpret_cast<__m128i *>(r1), acc1);
+    _mm_storeu_si128(reinterpret_cast<__m128i *>(r2), acc2);
+    *o0 = static_cast<int64_t>(r0[0]) + r0[1] + r0[2] + r0[3];
+    *o1 = static_cast<int64_t>(r1[0]) + r1[1] + r1[2] + r1[3];
+    *o2 = static_cast<int64_t>(r2[0]) + r2[1] + r2[2] + r2[3];
+}
+
 } // namespace
+
+void tpc_rank_excess6_ssse3(
+    uint32_t n_dim,
+    const int16_t *llr_q8,
+    const uint8_t *lead_cw_msb,
+    const int16_t thresh_q8[6],
+    int64_t out_sm_q8[6]) noexcept {
+    const size_t total_bytes = (static_cast<size_t>(n_dim) * n_dim) >> 3u;
+    ssse3_rank_excess3_pass(
+        total_bytes, llr_q8, lead_cw_msb,
+        static_cast<uint16_t>(32768 - thresh_q8[0]),
+        static_cast<uint16_t>(32768 - thresh_q8[1]),
+        static_cast<uint16_t>(32768 - thresh_q8[2]),
+        &out_sm_q8[0], &out_sm_q8[1], &out_sm_q8[2]);
+    ssse3_rank_excess3_pass(
+        total_bytes, llr_q8, lead_cw_msb,
+        static_cast<uint16_t>(32768 - thresh_q8[3]),
+        static_cast<uint16_t>(32768 - thresh_q8[4]),
+        static_cast<uint16_t>(32768 - thresh_q8[5]),
+        &out_sm_q8[3], &out_sm_q8[4], &out_sm_q8[5]);
+}
 
 extern const TpcKernelTable kTpcTableSsse3 = {
     &encode_rows_ssse3,

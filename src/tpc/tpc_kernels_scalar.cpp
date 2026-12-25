@@ -155,6 +155,43 @@ static void chase_pyndiah_half_iter_scalar(
 
 } // namespace
 
+void tpc_rank_excess6_scalar(
+    uint32_t n_dim,
+    const int16_t *llr_q8,
+    const uint8_t *lead_cw_msb,
+    const int16_t thresh_q8[6],
+    int64_t out_sm_q8[6]) noexcept {
+    const size_t total_bytes = (static_cast<size_t>(n_dim) * n_dim) >> 3u;
+    const int32_t t0 = thresh_q8[0];
+    const int32_t t1 = thresh_q8[1];
+    const int32_t t2 = thresh_q8[2];
+    const int32_t t3 = thresh_q8[3];
+    const int32_t t4 = thresh_q8[4];
+    const int32_t t5 = thresh_q8[5];
+    int64_t s0 = 0, s1 = 0, s2 = 0, s3 = 0, s4 = 0, s5 = 0;
+    for (size_t bi = 0u; bi < total_bytes; ++bi) {
+        const uint32_t wb = lead_cw_msb[bi];
+        const int16_t *lp = llr_q8 + (bi << 3u);
+        for (uint32_t b = 0u; b < 8u; ++b) {
+            int32_t ell = static_cast<int32_t>(lp[b]);
+            if (ell < -32767) ell = -32767;
+            const int32_t d = (((wb >> (7u - b)) & 1u) != 0u) ? ell : -ell;
+            if (d + t0 > 0) s0 += (d + t0);
+            if (d + t1 > 0) s1 += (d + t1);
+            if (d + t2 > 0) s2 += (d + t2);
+            if (d + t3 > 0) s3 += (d + t3);
+            if (d + t4 > 0) s4 += (d + t4);
+            if (d + t5 > 0) s5 += (d + t5);
+        }
+    }
+    out_sm_q8[0] = s0;
+    out_sm_q8[1] = s1;
+    out_sm_q8[2] = s2;
+    out_sm_q8[3] = s3;
+    out_sm_q8[4] = s4;
+    out_sm_q8[5] = s5;
+}
+
 extern const TpcKernelTable kTpcTableScalar = {
     &encode_rows_scalar,
     &transpose_bits_scalar,

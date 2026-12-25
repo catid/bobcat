@@ -25,6 +25,21 @@ struct alignas(64) P25NestedTables {
 
 extern const P25NestedTables kP25Nested;
 
+// BC-ALG-R4-03: 416-byte (52 x uint64_t base-2^32) exact multi-look partition accumulator (Eq. 23)
+struct M17BatchPartAccum {
+    uint64_t limbs[52];
+    const uint32_t *logadd_floor_q16;
+    int32_t *scratch_lblk192;
+    size_t base_s;
+    int64_t top0_hi;
+    size_t top0_idx;
+    int64_t top1_hi;
+    size_t top1_idx;
+    uint64_t chunk_best_J;
+    int32_t chunk_best_k;
+    bool track_partition;
+};
+
 struct GolayKernelTable {
     void (*turyn_ml)(
         const int16_t *llr_q8_24,
@@ -70,7 +85,8 @@ struct GolayKernelTable {
         int16_t *scratch_adj32,
         int32_t *scratch_w3x64,
         bobcat_short_look_t *out_looks,
-        size_t *out_best_idx) noexcept;
+        size_t *out_best_idx,
+        M17BatchPartAccum *opt_part_acc) noexcept;
 
     int32_t (*p25_nid_propose)(
         const int16_t *llr_q8_64,

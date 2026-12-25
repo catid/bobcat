@@ -11,6 +11,8 @@
 #include "core/commit.hpp"
 #include "core/private.hpp"
 #include "golay/internal.hpp"
+#define BOBCAT_GOLAY_KERN_NS golay_kern_api
+#include "golay/kernels/common.hpp"
 #include "verify/internal.hpp"
 
 #include <string.h>
@@ -1289,32 +1291,10 @@ bobcat_status_t short_decode_batch_entry(
         memset(all_looks, 0, look_rep_bytes);
     }
 
-    // For M17 Turyn fast path, stage all canonical Q8 looks when workspace permits so Pass 2 computes competing mass
-    // from workspace without rereading raw caller memory. For all other profiles (or huge M17 batches), run strictly
-    // single-pass over 256-look chunks using two canonical ascending prefix trees (full prefix + excluding current winner).
-    bool staged_all_q8 = false;
-    int16_t *all_q8 = nullptr;
-    if (use_m17_turyn_fast) {
-        const size_t saved_try = arena.mark();
-        size_t need_q8_bytes = 0u;
-        size_t need_tot = 0u;
-        if (bobcat::checked_mul_size(expected_samples, sizeof(int16_t), &need_q8_bytes) &&
-            bobcat::checked_add_size(need_q8_bytes, min_subroutine_headroom, &need_tot) &&
-            (workspace.bytes > saved_try) &&
-            ((workspace.bytes - saved_try) >= need_tot)) {
-            all_q8 = arena.alloc_array<int16_t>(expected_samples);
-            if (all_q8 != nullptr) {
-                staged_all_q8 = true;
-            } else {
-                (void)arena.rewind(saved_try);
-            }
-        }
-    }
-
-    const size_t chunk_cap_looks = staged_all_q8 ? looks : ((looks < kChunkLooks) ? looks : kChunkLooks);
-    int16_t *chunk_q8 = staged_all_q8
-        ? all_q8
-        : arena.alloc_array<int16_t>(chunk_cap_looks * static_cast<size_t>(geom.obs_bits));
+    // BC-ALG-R4-03: All profiles (including M17 Turyn fast path) stream strictly single-pass
+    // over L1-hot 256-look chunks with zero second pass and zero all_q8 workspace staging.
+    const size_t chunk_cap_looks = (looks < kChunkLooks) ? looks : kChunkLooks;
+    int16_t *chunk_q8 = arena.alloc_array<int16_t>(chunk_cap_looks * static_cast<size_t>(geom.obs_bits));
     if (chunk_q8 == nullptr) {
         return BOBCAT_ERR_WORKSPACE_TOO_SMALL;
     }
@@ -1376,7 +1356,7 @@ bobcat_status_t short_decode_batch_entry(
             return tot;
         }
     };
-    const bool track_comp_pass1 = (!staged_all_q8) && (looks > 1u) && (cand_failed == 0u);
+    const bool track_comp_pass1 = (looks > 1u) && (cand_failed == 0u);
     CompTree full_tree{};
     CompTree excl_tree{};
     full_tree.reset();
@@ -1400,27 +1380,20 @@ bobcat_status_t short_decode_batch_entry(
         }
     };
 
-    auto compute_m17_comp = [&](const int16_t *cand_q8, int64_t *out_b, int64_t *out_t) noexcept {
-        memset(turyn_adj32, 0, 32u * sizeof(int16_t));
-        int64_t sum_abs = 0;
-        for (uint32_t i = 0u; i < 24u; ++i) {
-            int32_t v = static_cast<int32_t>(cand_q8[i]);
-            if (((coset_mask >> i) & 1ULL) != 0ULL) {
-                v = -v;
-            }
-            turyn_adj32[i] = static_cast<int16_t>(v);
-            sum_abs += static_cast<int64_t>(v < 0 ? -v : v);
-        }
-        int64_t z_lo = 0;
-        int64_t z_hi = 0;
-        int64_t z_dis = 0;
-        bobcat::verify::score_template_q8(
-            *tbl, turyn_adj32, nullptr, 24u, 0u, &z_lo, &z_hi, &z_dis);
-        const int64_t common_hi = z_hi + z_dis * int64_t{256};
-        m17_look_competing_bounds(
-            *gk, *rx->policy, turyn_adj32, sum_abs, common_hi,
-            turyn_w3x64, turyn_lblk, out_b, out_t);
-    };
+    M17BatchPartAccum m17_part_acc{};
+    memset(m17_part_acc.limbs, 0, sizeof(m17_part_acc.limbs));
+    m17_part_acc.logadd_floor_q16 = bobcat::verify::logadd_floor_table();
+    m17_part_acc.scratch_lblk192 = turyn_lblk;
+    m17_part_acc.base_s = 0u;
+    m17_part_acc.top0_hi = BOBCAT_LOG_ZERO;
+    m17_part_acc.top0_idx = SIZE_MAX;
+    m17_part_acc.top1_hi = BOBCAT_LOG_ZERO;
+    m17_part_acc.top1_idx = SIZE_MAX;
+    m17_part_acc.chunk_best_J = 0ULL;
+    m17_part_acc.chunk_best_k = 0;
+    m17_part_acc.track_partition = (rx->policy->tail_mode == BOBCAT_TAIL_ANALYTIC);
+    uint64_t global_win_J = 0ULL;
+    int32_t global_win_k = 0;
 
     for (size_t base_s = 0u; base_s < looks; base_s += chunk_cap_looks) {
         const size_t cur_looks = ((looks - base_s) < chunk_cap_looks) ? (looks - base_s) : chunk_cap_looks;
@@ -1454,6 +1427,7 @@ bobcat_status_t short_decode_batch_entry(
         }
 
         if (use_m17_turyn_fast) {
+            m17_part_acc.base_s = base_s;
             size_t chunk_best = 0u;
             gk->turyn_batch_scan(
                 chunk_q8,
@@ -1465,15 +1439,16 @@ bobcat_status_t short_decode_batch_entry(
                 turyn_adj32,
                 turyn_w3x64,
                 (all_looks != nullptr) ? (all_looks + base_s) : nullptr,
-                &chunk_best);
+                &chunk_best,
+                track_comp_pass1 ? &m17_part_acc : nullptr);
 
             const int16_t *cand_q8 = chunk_q8 + chunk_best * 24u;
-            bool became_new_best = false;
-            if (!have_best && staged_all_q8) {
+            if (!have_best && cur_looks == looks) {
                 have_best = true;
                 best_s = base_s + chunk_best;
                 memcpy(best_raw_q8, cand_q8, 24u * sizeof(int16_t));
-                became_new_best = true;
+                global_win_J = m17_part_acc.chunk_best_J;
+                global_win_k = m17_part_acc.chunk_best_k;
             } else {
                 bool c_adm = false;
                 int64_t c_score = 0;
@@ -1496,22 +1471,8 @@ bobcat_status_t short_decode_batch_entry(
                     best_margin = c_margin;
                     best_s = base_s + chunk_best;
                     memcpy(best_raw_q8, cand_q8, 24u * sizeof(int16_t));
-                    became_new_best = true;
-                }
-            }
-            if (track_comp_pass1) {
-                for (size_t ls = 0u; ls < cur_looks; ++ls) {
-                    const size_t cur_s = base_s + ls;
-                    int64_t lk_best_hi = BOBCAT_LOG_ZERO;
-                    int64_t lk_tot_hi = BOBCAT_LOG_ZERO;
-                    compute_m17_comp(chunk_q8 + ls * 24u, &lk_best_hi, &lk_tot_hi);
-                    push_comp_best(cur_s, lk_best_hi);
-                    if (became_new_best && cur_s == best_s) {
-                        excl_tree = full_tree;
-                    } else {
-                        excl_tree.push(lk_tot_hi);
-                    }
-                    full_tree.push(lk_tot_hi);
+                    global_win_J = m17_part_acc.chunk_best_J;
+                    global_win_k = m17_part_acc.chunk_best_k;
                 }
             }
         } else {
@@ -1561,25 +1522,16 @@ bobcat_status_t short_decode_batch_entry(
     int64_t comp_best_cand_hi = BOBCAT_LOG_ZERO;
     int64_t comp_total_mass_hi = BOBCAT_LOG_ZERO;
     if (looks > 1u && cand_failed == 0u) {
-        // R4-P1-01: Always finalize competing mass and tie detection in BOTH staged and streaming
-        // modes regardless of NP outcome so rejected diagnostics accurately include all rival looks
-        // and stay 100% bit-exact across workspace sizes.
-        if (track_comp_pass1) {
-            comp_best_cand_hi = (top0_idx != best_s) ? top0_hi : top1_hi;
-            comp_total_mass_hi = excl_tree.finalize();
+        // BC-ALG-R4-03 + R4-P1-01: Single-pass associative 52-limb exact base-2^32 subtraction
+        // D_competing = D_all - J_win * 2^(k_win + 1545) (100% chunk-invariant & workspace-invariant).
+        if (use_m17_turyn_fast) {
+            comp_best_cand_hi =
+                (m17_part_acc.top0_idx != best_s) ? m17_part_acc.top0_hi : m17_part_acc.top1_hi;
+            comp_total_mass_hi = m17_part_acc.track_partition
+                ? golay_kern::m17_part_accum_finalize_q16(m17_part_acc, global_win_J, global_win_k)
+                : BOBCAT_LOG_ZERO;
         } else {
-            for (size_t s = 0u; s < looks; ++s) {
-                if (s == best_s) {
-                    continue;
-                }
-                int64_t lk_best_hi = BOBCAT_LOG_ZERO;
-                int64_t lk_tot_hi = BOBCAT_LOG_ZERO;
-                compute_m17_comp(all_q8 + s * 24u, &lk_best_hi, &lk_tot_hi);
-                if (comp_best_cand_hi == BOBCAT_LOG_ZERO || lk_best_hi > comp_best_cand_hi) {
-                    comp_best_cand_hi = lk_best_hi;
-                }
-                excl_tree.push(lk_tot_hi);
-            }
+            comp_best_cand_hi = (top0_idx != best_s) ? top0_hi : top1_hi;
             comp_total_mass_hi = excl_tree.finalize();
         }
     }

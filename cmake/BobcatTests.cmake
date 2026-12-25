@@ -53,6 +53,7 @@ foreach(_cxx_test IN ITEMS
     test_adversarial
     test_round2_regressions
     test_round3_regressions
+    test_round4_breakthroughs
 )
     if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/${_cxx_test}.cpp")
         add_executable(${_cxx_test} "tests/${_cxx_test}.cpp")

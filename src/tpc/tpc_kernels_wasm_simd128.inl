@@ -268,7 +268,67 @@ static void chase_pyndiah_half_iter_wasm(
     }
 }
 
+static BOBCAT_TPC_NOINLINE void wasm_rank_excess3_pass(
+    size_t total_bytes,
+    const int16_t *llr_q8,
+    const uint8_t *lead_cw_msb,
+    uint16_t sub0,
+    uint16_t sub1,
+    uint16_t sub2,
+    int64_t *o0,
+    int64_t *o1,
+    int64_t *o2) noexcept {
+    const v128_t zero = wasm_i16x8_splat(0);
+    const v128_t vmin = wasm_i16x8_splat(-32767);
+    const v128_t bias = wasm_u16x8_splat(0x8000u);
+    const v128_t bsel = wasm_u16x8_const(0x0080, 0x0040, 0x0020, 0x0010, 0x0008, 0x0004, 0x0002, 0x0001);
+    const v128_t th0 = wasm_u16x8_splat(sub0);
+    const v128_t th1 = wasm_u16x8_splat(sub1);
+    const v128_t th2 = wasm_u16x8_splat(sub2);
+    v128_t acc0 = zero;
+    v128_t acc1 = zero;
+    v128_t acc2 = zero;
+    for (size_t bi = 0u; bi < total_bytes; ++bi) {
+        const v128_t vb = wasm_u16x8_splat(lead_cw_msb[bi]);
+        const v128_t mneg = wasm_i16x8_eq(wasm_v128_and(vb, bsel), zero);
+        const v128_t raw = wasm_i16x8_max(wasm_v128_load(llr_q8 + (bi << 3u)), vmin);
+        const v128_t d = wasm_i16x8_sub(wasm_v128_xor(raw, mneg), mneg);
+        const v128_t u = wasm_v128_xor(d, bias);
+        acc0 = wasm_i32x4_add(acc0, wasm_u32x4_extadd_pairwise_u16x8(wasm_u16x8_sub_sat(u, th0)));
+        acc1 = wasm_i32x4_add(acc1, wasm_u32x4_extadd_pairwise_u16x8(wasm_u16x8_sub_sat(u, th1)));
+        acc2 = wasm_i32x4_add(acc2, wasm_u32x4_extadd_pairwise_u16x8(wasm_u16x8_sub_sat(u, th2)));
+    }
+    uint32_t r0[4], r1[4], r2[4];
+    wasm_v128_store(r0, acc0);
+    wasm_v128_store(r1, acc1);
+    wasm_v128_store(r2, acc2);
+    *o0 = static_cast<int64_t>(r0[0]) + r0[1] + r0[2] + r0[3];
+    *o1 = static_cast<int64_t>(r1[0]) + r1[1] + r1[2] + r1[3];
+    *o2 = static_cast<int64_t>(r2[0]) + r2[1] + r2[2] + r2[3];
+}
+
 } // namespace
+
+void tpc_rank_excess6_wasm(
+    uint32_t n_dim,
+    const int16_t *llr_q8,
+    const uint8_t *lead_cw_msb,
+    const int16_t thresh_q8[6],
+    int64_t out_sm_q8[6]) noexcept {
+    const size_t total_bytes = (static_cast<size_t>(n_dim) * n_dim) >> 3u;
+    wasm_rank_excess3_pass(
+        total_bytes, llr_q8, lead_cw_msb,
+        static_cast<uint16_t>(32768 - thresh_q8[0]),
+        static_cast<uint16_t>(32768 - thresh_q8[1]),
+        static_cast<uint16_t>(32768 - thresh_q8[2]),
+        &out_sm_q8[0], &out_sm_q8[1], &out_sm_q8[2]);
+    wasm_rank_excess3_pass(
+        total_bytes, llr_q8, lead_cw_msb,
+        static_cast<uint16_t>(32768 - thresh_q8[3]),
+        static_cast<uint16_t>(32768 - thresh_q8[4]),
+        static_cast<uint16_t>(32768 - thresh_q8[5]),
+        &out_sm_q8[3], &out_sm_q8[4], &out_sm_q8[5]);
+}
 
 extern const TpcKernelTable kTpcTableWasmSimd128 = {
     &encode_rows_wasm,

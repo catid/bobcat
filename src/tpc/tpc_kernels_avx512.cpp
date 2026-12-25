@@ -343,7 +343,89 @@ static void chase_pyndiah_half_iter_avx512(
     }
 }
 
+static BOBCAT_TPC_NOINLINE void avx512_rank_excess3_pass(
+    size_t total_bytes,
+    const int16_t *llr_q8,
+    const uint8_t *lead_cw_msb,
+    uint16_t sub0,
+    uint16_t sub1,
+    uint16_t sub2,
+    int64_t *o0,
+    int64_t *o1,
+    int64_t *o2) noexcept {
+    alignas(64) static constexpr int8_t kByteShufArr[64] = {
+        0, -1, 0, -1, 0, -1, 0, -1, 0, -1, 0, -1, 0, -1, 0, -1,
+        1, -1, 1, -1, 1, -1, 1, -1, 1, -1, 1, -1, 1, -1, 1, -1,
+        2, -1, 2, -1, 2, -1, 2, -1, 2, -1, 2, -1, 2, -1, 2, -1,
+        3, -1, 3, -1, 3, -1, 3, -1, 3, -1, 3, -1, 3, -1, 3, -1,
+    };
+    const __m512i zero = _mm512_setzero_si512();
+    const __m512i vmin = _mm512_set1_epi16(-32767);
+    const __m512i bias = _mm512_set1_epi16(static_cast<int16_t>(0x8000u));
+    const __m512i mask16 = _mm512_set1_epi32(0x0000FFFF);
+    const __m512i bshuf = _mm512_load_si512(reinterpret_cast<const __m512i *>(kByteShufArr));
+    const __m512i bsel = _mm512_broadcast_i32x4(
+        _mm_set_epi16(0x0001, 0x0002, 0x0004, 0x0008, 0x0010, 0x0020, 0x0040, 0x0080));
+    const __m512i th0 = _mm512_set1_epi16(static_cast<int16_t>(sub0));
+    const __m512i th1 = _mm512_set1_epi16(static_cast<int16_t>(sub1));
+    const __m512i th2 = _mm512_set1_epi16(static_cast<int16_t>(sub2));
+    __m512i acc0 = zero;
+    __m512i acc1 = zero;
+    __m512i acc2 = zero;
+    for (size_t bi = 0u; bi < total_bytes; bi += 4u) {
+        uint32_t w32 = 0u;
+        memcpy(&w32, lead_cw_msb + bi, sizeof(uint32_t));
+        const __m512i vbytes = _mm512_shuffle_epi8(_mm512_set1_epi32(static_cast<int32_t>(w32)), bshuf);
+        const __mmask32 mzero = _mm512_cmpeq_epi16_mask(_mm512_and_si512(vbytes, bsel), zero);
+        const __m512i raw = _mm512_max_epi16(
+            _mm512_loadu_si512(reinterpret_cast<const __m512i *>(llr_q8 + (bi << 3u))), vmin);
+        const __m512i d = _mm512_mask_sub_epi16(raw, mzero, zero, raw);
+        const __m512i u = _mm512_xor_si512(d, bias);
+
+        const __m512i e0 = _mm512_subs_epu16(u, th0);
+        acc0 = _mm512_add_epi32(acc0, _mm512_add_epi32(_mm512_and_si512(e0, mask16), _mm512_srli_epi32(e0, 16)));
+        const __m512i e1 = _mm512_subs_epu16(u, th1);
+        acc1 = _mm512_add_epi32(acc1, _mm512_add_epi32(_mm512_and_si512(e1, mask16), _mm512_srli_epi32(e1, 16)));
+        const __m512i e2 = _mm512_subs_epu16(u, th2);
+        acc2 = _mm512_add_epi32(acc2, _mm512_add_epi32(_mm512_and_si512(e2, mask16), _mm512_srli_epi32(e2, 16)));
+    }
+    uint32_t r0[16], r1[16], r2[16];
+    _mm512_storeu_si512(reinterpret_cast<__m512i *>(r0), acc0);
+    _mm512_storeu_si512(reinterpret_cast<__m512i *>(r1), acc1);
+    _mm512_storeu_si512(reinterpret_cast<__m512i *>(r2), acc2);
+    int64_t s0 = 0, s1 = 0, s2 = 0;
+    for (uint32_t k = 0u; k < 16u; ++k) {
+        s0 += r0[k];
+        s1 += r1[k];
+        s2 += r2[k];
+    }
+    *o0 = s0;
+    *o1 = s1;
+    *o2 = s2;
+}
+
 } // namespace
+
+void tpc_rank_excess6_avx512(
+    uint32_t n_dim,
+    const int16_t *llr_q8,
+    const uint8_t *lead_cw_msb,
+    const int16_t thresh_q8[6],
+    int64_t out_sm_q8[6]) noexcept {
+    const size_t total_bytes = (static_cast<size_t>(n_dim) * n_dim) >> 3u;
+    avx512_rank_excess3_pass(
+        total_bytes, llr_q8, lead_cw_msb,
+        static_cast<uint16_t>(32768 - thresh_q8[0]),
+        static_cast<uint16_t>(32768 - thresh_q8[1]),
+        static_cast<uint16_t>(32768 - thresh_q8[2]),
+        &out_sm_q8[0], &out_sm_q8[1], &out_sm_q8[2]);
+    avx512_rank_excess3_pass(
+        total_bytes, llr_q8, lead_cw_msb,
+        static_cast<uint16_t>(32768 - thresh_q8[3]),
+        static_cast<uint16_t>(32768 - thresh_q8[4]),
+        static_cast<uint16_t>(32768 - thresh_q8[5]),
+        &out_sm_q8[3], &out_sm_q8[4], &out_sm_q8[5]);
+}
 
 extern const TpcKernelTable kTpcTableAvx512 = {
     &encode_rows_avx512,

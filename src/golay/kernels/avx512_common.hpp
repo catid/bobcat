@@ -1615,6 +1615,55 @@ template <bool NeedSecond>
     return sum_abs;
 }
 
+[[maybe_unused]] __attribute__((noinline)) static uint64_t avx512_turyn_part512(
+    const int32_t *lblk,
+    int32_t h_anchor) noexcept {
+    const __m512i vh = _mm512_set1_epi32(h_anchor);
+    const __m512i m15 = _mm512_set1_epi32(15);
+    const __m512i mask_hi24 = _mm512_set1_epi32(static_cast<int32_t>(0xFFFFFF00u));
+    const __m512i m4095 = _mm512_set1_epi32(4095);
+    const __m512i v2778 = _mm512_set1_epi32(2778);
+    const __m512i v65536 = _mm512_set1_epi32(65536);
+    const __m512i v7 = _mm512_set1_epi32(7);
+    const __m512i lut_lo = _mm512_broadcast_i32x4(
+        _mm_load_si128(reinterpret_cast<const __m128i *>(golay_kern::kTurynBlockExpCLo)));
+    const __m512i lut_hi = _mm512_broadcast_i32x4(
+        _mm_load_si128(reinterpret_cast<const __m128i *>(golay_kern::kTurynBlockExpCHi)));
+
+    __m512i acc = _mm512_setzero_si512();
+    for (uint32_t a = 0u; a < 8u; ++a) {
+        const __m256i la256 = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(lblk + a * 8u));
+        const __m512i la_v = _mm512_broadcast_i64x4(la256);
+        for (uint32_t b = 0u; b < 8u; b += 2u) {
+            const __m512i lb_v = _mm512_loadu_si512(reinterpret_cast<const __m512i *>(lblk + 64u + b * 8u));
+            const uint32_t c0 = a ^ b;
+            const uint32_t c1 = a ^ (b + 1u);
+            const __m256i lc0 = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(lblk + 128u + c0 * 8u));
+            const __m256i lc1 = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(lblk + 128u + c1 * 8u));
+            const __m512i lc_v = _mm512_inserti64x4(_mm512_castsi256_si512(lc0), lc1, 1);
+
+            const __m512i t_sum = _mm512_add_epi32(_mm512_add_epi32(la_v, lb_v), lc_v);
+            const __m512i d = _mm512_sub_epi32(vh, t_sum);
+            const __m512i q = _mm512_srli_epi32(d, 16);
+            const __m512i idx_a = _mm512_or_si512(_mm512_and_si512(_mm512_srli_epi32(d, 12), m15), mask_hi24);
+            const __m512i r = _mm512_and_si512(d, m4095);
+            const __m512i f_r = _mm512_sub_epi32(v65536, _mm512_srli_epi32(_mm512_mullo_epi32(r, v2778), 12));
+            const __m512i c_lo = _mm512_shuffle_epi8(lut_lo, idx_a);
+            const __m512i c_hi = _mm512_slli_epi32(_mm512_shuffle_epi8(lut_hi, idx_a), 8);
+            const __m512i p_d = _mm512_mullo_epi32(_mm512_or_si512(c_lo, c_hi), f_r);
+            const __m512i term = _mm512_srlv_epi32(p_d, _mm512_add_epi32(q, v7));
+            acc = _mm512_add_epi32(acc, term);
+        }
+    }
+    uint32_t lanes[16];
+    _mm512_storeu_si512(reinterpret_cast<__m512i *>(lanes), acc);
+    uint64_t sum_y = 512ULL;
+    for (uint32_t i = 0u; i < 16u; ++i) {
+        sum_y += lanes[i];
+    }
+    return sum_y;
+}
+
 } // namespace BOBCAT_GOLAY_AVX512_NS
 namespace golay_avx512 = BOBCAT_GOLAY_AVX512_NS;
 

@@ -457,63 +457,16 @@ void m17_look_competing_bounds(
     }
 
     const uint32_t *ceil_tbl = bobcat::verify::logadd_ceil_table();
-    auto fast_lse_hi_nz = [ceil_tbl](int64_t a, int64_t b) noexcept -> int64_t {
-        const int64_t hi = (a >= b) ? a : b;
-        const int64_t lo = (a >= b) ? b : a;
-        const uint64_t j = static_cast<uint64_t>(hi - lo) >> 8u;
-        return hi + static_cast<int64_t>(j <= 8192u ? ceil_tbl[j] : 1u);
-    };
-
     for (uint32_t idx = 0u; idx < 192u; ++idx) {
         const int32_t w = w3x64_scratch[idx];
         const uint32_t abs_w = static_cast<uint32_t>(w < 0 ? -w : w);
         l_blk_scratch[idx] = static_cast<int32_t>((abs_w << 7u) + (abs_w <= 8192u ? ceil_tbl[abs_w] : 1u));
     }
-
-    int64_t acc_rel = BOBCAT_LOG_ZERO;
-    for (uint32_t a = 0u; a < 8u; ++a) {
-        const int32_t *la = l_blk_scratch + 0u * 64u + a * 8u;
-        for (uint32_t b = 0u; b < 8u; ++b) {
-            const uint32_t c = a ^ b;
-            const int32_t *lb = l_blk_scratch + 1u * 64u + b * 8u;
-            const int32_t *lc = l_blk_scratch + 2u * 64u + c * 8u;
-            if (acc_rel != BOBCAT_LOG_ZERO) {
-                const int32_t g0 = la[0] + lb[0] + lc[0];
-                const int32_t g1 = la[1] + lb[1] + lc[1];
-                const int32_t g2 = la[2] + lb[2] + lc[2];
-                const int32_t g3 = la[3] + lb[3] + lc[3];
-                const int32_t g4 = la[4] + lb[4] + lc[4];
-                const int32_t g5 = la[5] + lb[5] + lc[5];
-                const int32_t g6 = la[6] + lb[6] + lc[6];
-                const int32_t g7 = la[7] + lb[7] + lc[7];
-                const int32_t m01 = (g0 >= g1) ? g0 : g1;
-                const int32_t m23 = (g2 >= g3) ? g2 : g3;
-                const int32_t m45 = (g4 >= g5) ? g4 : g5;
-                const int32_t m67 = (g6 >= g7) ? g6 : g7;
-                const int32_t m03 = (m01 >= m23) ? m01 : m23;
-                const int32_t m47 = (m45 >= m67) ? m45 : m67;
-                const int64_t gmax = static_cast<int64_t>((m03 >= m47) ? m03 : m47);
-                if (acc_rel >= gmax && (static_cast<uint64_t>(acc_rel - gmax) >> 8u) > 8192u) {
-                    acc_rel += 8;
-                } else {
-                    acc_rel = fast_lse_hi_nz(acc_rel, static_cast<int64_t>(g0));
-                    acc_rel = fast_lse_hi_nz(acc_rel, static_cast<int64_t>(g1));
-                    acc_rel = fast_lse_hi_nz(acc_rel, static_cast<int64_t>(g2));
-                    acc_rel = fast_lse_hi_nz(acc_rel, static_cast<int64_t>(g3));
-                    acc_rel = fast_lse_hi_nz(acc_rel, static_cast<int64_t>(g4));
-                    acc_rel = fast_lse_hi_nz(acc_rel, static_cast<int64_t>(g5));
-                    acc_rel = fast_lse_hi_nz(acc_rel, static_cast<int64_t>(g6));
-                    acc_rel = fast_lse_hi_nz(acc_rel, static_cast<int64_t>(g7));
-                }
-            } else {
-                acc_rel = static_cast<int64_t>(la[0] + lb[0] + lc[0]);
-                for (uint32_t t = 1u; t < 8u; ++t) {
-                    acc_rel = fast_lse_hi_nz(acc_rel, static_cast<int64_t>(la[t] + lb[t] + lc[t]));
-                }
-            }
-        }
-    }
-    *out_total_mass_hi_q16 = (common_hi_q16 - kPriorQ16) + acc_rel - (sum_abs_q8 * int64_t{128});
+    const int32_t h_anchor = metrics_s32[0] * 128 + 3 * 65536;
+    const uint64_t y_ell = golay_kern::scalar_turyn_part512(l_blk_scratch, h_anchor);
+    const int64_t log_y_q24_hi = golay_kern::ceil_log2_u64_exact_q16(y_ell) - int64_t{24} * int64_t{65536};
+    *out_total_mass_hi_q16 =
+        base_hi - (sum_abs_q8 * int64_t{128}) + static_cast<int64_t>(h_anchor) + log_y_q24_hi;
 }
 
 } // namespace bobcat::golay

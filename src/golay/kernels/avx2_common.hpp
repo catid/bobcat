@@ -760,6 +760,51 @@ alignas(32) static constexpr TurynPrioTable512 kTurynPrio512 = make_turyn_prio51
     return sum_abs;
 }
 
+[[maybe_unused]] static inline uint64_t avx2_turyn_part512(
+    const int32_t *lblk,
+    int32_t h_anchor) noexcept {
+    const __m256i vh = _mm256_set1_epi32(h_anchor);
+    const __m256i m15 = _mm256_set1_epi32(15);
+    const __m256i mask_hi24 = _mm256_set1_epi32(static_cast<int32_t>(0xFFFFFF00u));
+    const __m256i m4095 = _mm256_set1_epi32(4095);
+    const __m256i v2778 = _mm256_set1_epi32(2778);
+    const __m256i v65536 = _mm256_set1_epi32(65536);
+    const __m256i v7 = _mm256_set1_epi32(7);
+    const __m256i lut_lo = _mm256_broadcastsi128_si256(
+        _mm_load_si128(reinterpret_cast<const __m128i *>(golay_kern::kTurynBlockExpCLo)));
+    const __m256i lut_hi = _mm256_broadcastsi128_si256(
+        _mm_load_si128(reinterpret_cast<const __m128i *>(golay_kern::kTurynBlockExpCHi)));
+
+    __m256i acc = _mm256_setzero_si256();
+    for (uint32_t a = 0u; a < 8u; ++a) {
+        const __m256i la_v = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(lblk + a * 8u));
+        for (uint32_t b = 0u; b < 8u; ++b) {
+            const uint32_t c = a ^ b;
+            const __m256i lb_v = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(lblk + 64u + b * 8u));
+            const __m256i lc_v = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(lblk + 128u + c * 8u));
+
+            const __m256i t_sum = _mm256_add_epi32(_mm256_add_epi32(la_v, lb_v), lc_v);
+            const __m256i d = _mm256_sub_epi32(vh, t_sum);
+            const __m256i q = _mm256_srli_epi32(d, 16);
+            const __m256i idx_a = _mm256_or_si256(_mm256_and_si256(_mm256_srli_epi32(d, 12), m15), mask_hi24);
+            const __m256i r = _mm256_and_si256(d, m4095);
+            const __m256i f_r = _mm256_sub_epi32(v65536, _mm256_srli_epi32(_mm256_mullo_epi32(r, v2778), 12));
+            const __m256i c_lo = _mm256_shuffle_epi8(lut_lo, idx_a);
+            const __m256i c_hi = _mm256_slli_epi32(_mm256_shuffle_epi8(lut_hi, idx_a), 8);
+            const __m256i p_d = _mm256_mullo_epi32(_mm256_or_si256(c_lo, c_hi), f_r);
+            const __m256i term = _mm256_srlv_epi32(p_d, _mm256_add_epi32(q, v7));
+            acc = _mm256_add_epi32(acc, term);
+        }
+    }
+    uint32_t lanes[8];
+    _mm256_storeu_si256(reinterpret_cast<__m256i *>(lanes), acc);
+    uint64_t sum_y = 512ULL;
+    for (uint32_t i = 0u; i < 8u; ++i) {
+        sum_y += lanes[i];
+    }
+    return sum_y;
+}
+
 } // namespace BOBCAT_GOLAY_AVX2_NS
 namespace golay_avx2 = BOBCAT_GOLAY_AVX2_NS;
 

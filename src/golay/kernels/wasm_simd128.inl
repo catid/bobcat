@@ -408,3 +408,41 @@ static int32_t p25_nid_propose_impl(
     }
     return sum_abs;
 }
+
+
+[[maybe_unused]] static inline uint64_t wasm_turyn_part512(
+    const int32_t *lblk,
+    int32_t h_anchor) noexcept {
+    const v128_t vh = wasm_i32x4_splat(h_anchor);
+    const v128_t v25 = wasm_i32x4_splat(25);
+    uint64_t sum_y = 512ULL;
+    uint32_t d_buf[4];
+    for (uint32_t a = 0u; a < 8u; ++a) {
+        const v128_t la0 = wasm_v128_load(lblk + a * 8u);
+        const v128_t la1 = wasm_v128_load(lblk + a * 8u + 4u);
+        for (uint32_t b = 0u; b < 8u; ++b) {
+            const uint32_t c = a ^ b;
+            const v128_t d0 = wasm_i32x4_sub(vh, wasm_i32x4_add(
+                wasm_i32x4_add(la0, wasm_v128_load(lblk + 64u + b * 8u)),
+                wasm_v128_load(lblk + 128u + c * 8u)));
+            if (wasm_v128_any_true(wasm_u32x4_lt(wasm_u32x4_shr(d0, 16), v25))) {
+                wasm_v128_store(d_buf, d0);
+                for (uint32_t k = 0u; k < 4u; ++k) {
+                    const uint32_t q = d_buf[k] >> 16u;
+                    if (q <= 24u) sum_y += (golay_kern::turyn_block_exp_p_q31(d_buf[k]) >> (7u + q));
+                }
+            }
+            const v128_t d1 = wasm_i32x4_sub(vh, wasm_i32x4_add(
+                wasm_i32x4_add(la1, wasm_v128_load(lblk + 64u + b * 8u + 4u)),
+                wasm_v128_load(lblk + 128u + c * 8u + 4u)));
+            if (wasm_v128_any_true(wasm_u32x4_lt(wasm_u32x4_shr(d1, 16), v25))) {
+                wasm_v128_store(d_buf, d1);
+                for (uint32_t k = 0u; k < 4u; ++k) {
+                    const uint32_t q = d_buf[k] >> 16u;
+                    if (q <= 24u) sum_y += (golay_kern::turyn_block_exp_p_q31(d_buf[k]) >> (7u + q));
+                }
+            }
+        }
+    }
+    return sum_y;
+}

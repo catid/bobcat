@@ -328,3 +328,43 @@ static int32_t p25_nid_propose_impl(
     }
     return sum_abs;
 }
+
+
+[[maybe_unused]] static inline uint64_t ssse3_turyn_part512(
+    const int32_t *lblk,
+    int32_t h_anchor) noexcept {
+    const __m128i vh = _mm_set1_epi32(h_anchor);
+    const __m128i v25 = _mm_set1_epi32(25);
+    uint64_t sum_y = 512ULL;
+    uint32_t d_buf[4];
+    for (uint32_t a = 0u; a < 8u; ++a) {
+        const __m128i la0 = _mm_loadu_si128(reinterpret_cast<const __m128i *>(lblk + a * 8u));
+        const __m128i la1 = _mm_loadu_si128(reinterpret_cast<const __m128i *>(lblk + a * 8u + 4u));
+        for (uint32_t b = 0u; b < 8u; ++b) {
+            const uint32_t c = a ^ b;
+            const __m128i d0 = _mm_sub_epi32(vh, _mm_add_epi32(
+                _mm_add_epi32(la0, _mm_loadu_si128(reinterpret_cast<const __m128i *>(lblk + 64u + b * 8u))),
+                _mm_loadu_si128(reinterpret_cast<const __m128i *>(lblk + 128u + c * 8u))));
+            const int m0 = _mm_movemask_epi8(_mm_cmpgt_epi32(v25, _mm_srli_epi32(d0, 16)));
+            if (m0 != 0) {
+                _mm_storeu_si128(reinterpret_cast<__m128i *>(d_buf), d0);
+                for (uint32_t k = 0u; k < 4u; ++k) {
+                    const uint32_t q = d_buf[k] >> 16u;
+                    if (q <= 24u) sum_y += (golay_kern::turyn_block_exp_p_q31(d_buf[k]) >> (7u + q));
+                }
+            }
+            const __m128i d1 = _mm_sub_epi32(vh, _mm_add_epi32(
+                _mm_add_epi32(la1, _mm_loadu_si128(reinterpret_cast<const __m128i *>(lblk + 64u + b * 8u + 4u))),
+                _mm_loadu_si128(reinterpret_cast<const __m128i *>(lblk + 128u + c * 8u + 4u))));
+            const int m1 = _mm_movemask_epi8(_mm_cmpgt_epi32(v25, _mm_srli_epi32(d1, 16)));
+            if (m1 != 0) {
+                _mm_storeu_si128(reinterpret_cast<__m128i *>(d_buf), d1);
+                for (uint32_t k = 0u; k < 4u; ++k) {
+                    const uint32_t q = d_buf[k] >> 16u;
+                    if (q <= 24u) sum_y += (golay_kern::turyn_block_exp_p_q31(d_buf[k]) >> (7u + q));
+                }
+            }
+        }
+    }
+    return sum_y;
+}

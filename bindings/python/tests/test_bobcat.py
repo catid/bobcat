@@ -2372,6 +2372,15 @@ def test_r3_p0_07_08_and_p1_08_09_python_ext_hardening() -> None:
         for i in range(sat_words * sat_rs.n * 8):
             b = (sat_cws[i >> 3] >> (7 - (i & 7))) & 1
             sat_llrs[i] = -4608 if b else 4608
+        # Flip t + 1 = 9 weak bytes per RS(26, 9) word so BC-ALG-R4-01 1-word BDD
+        # fast-accept delegates to 16-trial SCALAR GMD-Chase (recovering sat_cws via
+        # 2 erasures + 7 errors: 2*7 + 2 = 16 <= 17) to keep the C call long enough
+        # for 24 threads to saturate the 16-slot raw scratch pool.
+        for w in range(sat_words):
+            base = w * sat_rs.n * 8
+            for byte_idx in range(9):
+                idx = base + byte_idx * 8
+                sat_llrs[idx] = 32 if sat_llrs[idx] < 0 else -32
 
         n_sat = 24
         sat_ws_bytes = sat_rs.workspace_bytes(sat_words)

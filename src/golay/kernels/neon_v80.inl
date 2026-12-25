@@ -415,3 +415,45 @@ static int32_t p25_nid_propose_impl(
     }
     return sum_abs;
 }
+
+
+[[maybe_unused]] __attribute__((noinline)) static uint64_t neon_turyn_part512(
+    const int32_t *lblk,
+    int32_t h_anchor) noexcept {
+    const int32x4_t vh = vdupq_n_s32(h_anchor);
+    const uint32x4_t m15 = vdupq_n_u32(15u);
+    const uint32x4_t mask_hi24 = vdupq_n_u32(0xFFFFFF00u);
+    const uint32x4_t m4095 = vdupq_n_u32(4095u);
+    const uint32x4_t v2778 = vdupq_n_u32(2778u);
+    const uint32x4_t v65536 = vdupq_n_u32(65536u);
+    const uint32x4_t v7 = vdupq_n_u32(7u);
+    const uint32x4_t v32 = vdupq_n_u32(32u);
+    const uint8x16_t lut_lo = vld1q_u8(golay_kern::kTurynBlockExpCLo);
+    const uint8x16_t lut_hi = vld1q_u8(golay_kern::kTurynBlockExpCHi);
+
+    uint32x4_t acc = vdupq_n_u32(0u);
+    for (uint32_t a = 0u; a < 8u; ++a) {
+        const int32x4_t la0 = vld1q_s32(lblk + a * 8u);
+        const int32x4_t la1 = vld1q_s32(lblk + a * 8u + 4u);
+        for (uint32_t b = 0u; b < 8u; ++b) {
+            const uint32_t c = a ^ b;
+            for (uint32_t half = 0u; half < 2u; ++half) {
+                const int32x4_t la_v = (half == 0u) ? la0 : la1;
+                const int32x4_t lb_v = vld1q_s32(lblk + 64u + b * 8u + half * 4u);
+                const int32x4_t lc_v = vld1q_s32(lblk + 128u + c * 8u + half * 4u);
+                const uint32x4_t d = vreinterpretq_u32_s32(vsubq_s32(vh, vaddq_s32(vaddq_s32(la_v, lb_v), lc_v)));
+                const uint32x4_t q = vshrq_n_u32(d, 16);
+                const uint8x16_t idx_a = vreinterpretq_u8_u32(vorrq_u32(vandq_u32(vshrq_n_u32(d, 12), m15), mask_hi24));
+                const uint32x4_t r = vandq_u32(d, m4095);
+                const uint32x4_t f_r = vsubq_u32(v65536, vshrq_n_u32(vmulq_u32(r, v2778), 12));
+                const uint32x4_t c_lo = vreinterpretq_u32_u8(vqtbl1q_u8(lut_lo, idx_a));
+                const uint32x4_t c_hi = vshlq_n_u32(vreinterpretq_u32_u8(vqtbl1q_u8(lut_hi, idx_a)), 8);
+                const uint32x4_t p_d = vmulq_u32(vorrq_u32(c_lo, c_hi), f_r);
+                const uint32x4_t sh = vminq_u32(vaddq_u32(q, v7), v32);
+                const uint32x4_t term = vshlq_u32(p_d, vnegq_s32(vreinterpretq_s32_u32(sh)));
+                acc = vaddq_u32(acc, term);
+            }
+        }
+    }
+    return 512ULL + static_cast<uint64_t>(vaddlvq_u32(acc));
+}

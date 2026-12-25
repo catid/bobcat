@@ -10,6 +10,7 @@
 #include "core/bitspan.hpp"
 #include "core/checked.hpp"
 #include "core/commit.hpp"
+#include "core/metrics.hpp"
 #include "core/private.hpp"
 #include "verify/internal.hpp"
 
@@ -89,6 +90,13 @@ struct alignas(64) Rs1bSoftScratch {
     alignas(64) uint8_t sgam_rows[64 * 256];
     alignas(64) uint8_t unit_par_aes[256];
     alignas(64) uint8_t unit_par_wire[256];
+
+    // BC-ALG-R4-01: Support-Conditioned MDS Partition DP scratch
+    int64_t mds_logB_q16[256];
+    int64_t mds_logT_q16[256];
+    int64_t mds_rho_q16[256];
+    int64_t mds_dp_q16[256];
+    uint16_t mds_ord[256];
 };
 
 static bool compute_rs1b_normative_ws(uint32_t n, size_t words, size_t *out_bytes) noexcept {
@@ -376,6 +384,252 @@ static int64_t compute_rs_analytic_omitted_hi_q16(
 }
 
 
+// BC-ALG-R4-01: Exact outward-rounded Q16 factorial log2 tables and Support-Conditioned MDS Bounds
+static constexpr uint32_t kLog2FactCeilQ16[256] = {
+    0u, 0u, 65536u, 169409u, 300481u, 452650u, 622059u, 806041u,
+    1002649u, 1210394u, 1428099u, 1654817u, 1889761u, 2132273u, 2381792u, 2637834u,
+    2899978u, 3167854u, 3441134u, 3719526u, 4002768u, 4290623u, 4582876u, 4879332u,
+    5179812u, 5484152u, 5792200u, 6103817u, 6418871u, 6737244u, 7058822u, 7383500u,
+    7711180u, 8041770u, 8375182u, 8711334u, 9050150u, 9391557u, 9735485u, 10081869u,
+    10430647u, 10781760u, 11135151u, 11490766u, 11848556u, 12208470u, 12570462u, 12934488u,
+    13300504u, 13668469u, 14038345u, 14410093u, 14783677u, 15159062u, 15536214u, 15915102u,
+    16295692u, 16677957u, 17061865u, 17447390u, 17834504u, 18223181u, 18613395u, 19005122u,
+    19398338u, 19793020u, 20189146u, 20586693u, 20985641u, 21385969u, 21787658u, 22190688u,
+    22595040u, 23000696u, 23407639u, 23815851u, 24225315u, 24636015u, 25047935u, 25461060u,
+    25875374u, 26290862u, 26707510u, 27125305u, 27544232u, 27964278u, 28385430u, 28807674u,
+    29231000u, 29655393u, 30080843u, 30507338u, 30934866u, 31363417u, 31792978u, 32223540u,
+    32655092u, 33087624u, 33521126u, 33955587u, 34390999u, 34827352u, 35264636u, 35702842u,
+    36141962u, 36581987u, 37022908u, 37464717u, 37907405u, 38350965u, 38795388u, 39240667u,
+    39686794u, 40133761u, 40581561u, 41030187u, 41479632u, 41929888u, 42380949u, 42832808u,
+    43285458u, 43738892u, 44193105u, 44648090u, 45103840u, 45560350u, 46017613u, 46475623u,
+    46934375u, 47393863u, 47854081u, 48315023u, 48776685u, 49239060u, 49702143u, 50165929u,
+    50630413u, 51095590u, 51561454u, 52028001u, 52495225u, 52963123u, 53431689u, 53900918u,
+    54370806u, 54841349u, 55312541u, 55784379u, 56256858u, 56729973u, 57203721u, 57678097u,
+    58153097u, 58628718u, 59104954u, 59581802u, 60059258u, 60537318u, 61015979u, 61495236u,
+    61975086u, 62455525u, 62936549u, 63418155u, 63900340u, 64383099u, 64866430u, 65350328u,
+    65834791u, 66319815u, 66805397u, 67291533u, 67778221u, 68265457u, 68753238u, 69241560u,
+    69730421u, 70219818u, 70709748u, 71200207u, 71691194u, 72182703u, 72674734u, 73167283u,
+    73660347u, 74153924u, 74648010u, 75142604u, 75637701u, 76133300u, 76629398u, 77125993u,
+    77623081u, 78120660u, 78618728u, 79117282u, 79616320u, 80115838u, 80615836u, 81116310u,
+    81617257u, 82118677u, 82620565u, 83122921u, 83625741u, 84129023u, 84632766u, 85136966u,
+    85641622u, 86146732u, 86652292u, 87158302u, 87664759u, 88171661u, 88679006u, 89186792u,
+    89695016u, 90203677u, 90712773u, 91222301u, 91732260u, 92242648u, 92753463u, 93264703u,
+    93776366u, 94288450u, 94800953u, 95313874u, 95827210u, 96340960u, 96855122u, 97369694u,
+    97884675u, 98400062u, 98915854u, 99432050u, 99948647u, 100465643u, 100983038u, 101500829u,
+    102019015u, 102537594u, 103056565u, 103575926u, 104095674u, 104615810u, 105136331u, 105657235u,
+    106178521u, 106700188u, 107222233u, 107744656u, 108267455u, 108790629u, 109314175u, 109838093u,
+};
+
+static constexpr uint32_t kLog2FactFloorQ16[256] = {
+    0u, 0u, 65536u, 169408u, 300480u, 452649u, 622058u, 806040u,
+    1002648u, 1210393u, 1428098u, 1654816u, 1889760u, 2132272u, 2381791u, 2637833u,
+    2899977u, 3167853u, 3441133u, 3719525u, 4002767u, 4290622u, 4582875u, 4879331u,
+    5179811u, 5484151u, 5792199u, 6103816u, 6418870u, 6737243u, 7058821u, 7383499u,
+    7711179u, 8041769u, 8375181u, 8711333u, 9050149u, 9391556u, 9735484u, 10081868u,
+    10430646u, 10781759u, 11135150u, 11490765u, 11848555u, 12208469u, 12570461u, 12934487u,
+    13300503u, 13668468u, 14038344u, 14410092u, 14783676u, 15159061u, 15536213u, 15915101u,
+    16295691u, 16677956u, 17061864u, 17447389u, 17834503u, 18223180u, 18613394u, 19005121u,
+    19398337u, 19793019u, 20189145u, 20586692u, 20985640u, 21385968u, 21787657u, 22190687u,
+    22595039u, 23000695u, 23407638u, 23815850u, 24225314u, 24636014u, 25047934u, 25461059u,
+    25875373u, 26290861u, 26707509u, 27125304u, 27544231u, 27964277u, 28385429u, 28807673u,
+    29230999u, 29655392u, 30080842u, 30507337u, 30934865u, 31363416u, 31792977u, 32223539u,
+    32655091u, 33087623u, 33521125u, 33955586u, 34390998u, 34827351u, 35264635u, 35702841u,
+    36141961u, 36581986u, 37022907u, 37464716u, 37907404u, 38350964u, 38795387u, 39240666u,
+    39686793u, 40133760u, 40581560u, 41030186u, 41479631u, 41929887u, 42380948u, 42832807u,
+    43285457u, 43738891u, 44193104u, 44648089u, 45103839u, 45560349u, 46017612u, 46475622u,
+    46934374u, 47393862u, 47854080u, 48315022u, 48776684u, 49239059u, 49702142u, 50165928u,
+    50630412u, 51095589u, 51561453u, 52028000u, 52495224u, 52963122u, 53431688u, 53900917u,
+    54370805u, 54841348u, 55312540u, 55784378u, 56256857u, 56729972u, 57203720u, 57678096u,
+    58153096u, 58628717u, 59104953u, 59581801u, 60059257u, 60537317u, 61015978u, 61495235u,
+    61975085u, 62455524u, 62936548u, 63418154u, 63900339u, 64383098u, 64866429u, 65350327u,
+    65834790u, 66319814u, 66805396u, 67291532u, 67778220u, 68265456u, 68753237u, 69241559u,
+    69730420u, 70219817u, 70709747u, 71200206u, 71691193u, 72182702u, 72674733u, 73167282u,
+    73660346u, 74153923u, 74648009u, 75142603u, 75637700u, 76133299u, 76629397u, 77125992u,
+    77623080u, 78120659u, 78618727u, 79117281u, 79616319u, 80115837u, 80615835u, 81116309u,
+    81617256u, 82118676u, 82620564u, 83122920u, 83625740u, 84129022u, 84632765u, 85136965u,
+    85641621u, 86146731u, 86652291u, 87158301u, 87664758u, 88171660u, 88679005u, 89186791u,
+    89695015u, 90203676u, 90712772u, 91222300u, 91732259u, 92242647u, 92753462u, 93264702u,
+    93776365u, 94288449u, 94800952u, 95313873u, 95827209u, 96340959u, 96855121u, 97369693u,
+    97884674u, 98400061u, 98915853u, 99432049u, 99948646u, 100465642u, 100983037u, 101500828u,
+    102019014u, 102537593u, 103056564u, 103575925u, 104095673u, 104615809u, 105136330u, 105657234u,
+    106178520u, 106700187u, 107222232u, 107744655u, 108267454u, 108790628u, 109314174u, 109838092u,
+};
+
+static constexpr int32_t kRsFastCertM[5] = { 4, 6, 8, 10, 12 };
+static constexpr int64_t kRsLogTHomCeilQ16[5] = { -44563, -191417, -326386, -458428, -589743 };
+
+static inline int64_t add_omitted_rel_clamped_q16(int64_t win_hi_q16, int64_t rel_hi_q16) noexcept {
+    if (win_hi_q16 == BOBCAT_LOG_ZERO || rel_hi_q16 == BOBCAT_LOG_ZERO) {
+        return BOBCAT_LOG_ZERO;
+    }
+    static constexpr int64_t kClampIn = int64_t{4} * kMaxFiniteLogQ16;
+    const int64_t a = (win_hi_q16 < -kClampIn) ? -kClampIn : ((win_hi_q16 > kClampIn) ? kClampIn : win_hi_q16);
+    const int64_t b = (rel_hi_q16 < -kClampIn) ? -kClampIn : ((rel_hi_q16 > kClampIn) ? kClampIn : rel_hi_q16);
+    const int64_t sum = a + b;
+    if (sum < -kMaxFiniteLogQ16) {
+        return -kMaxFiniteLogQ16;
+    }
+    if (sum > kMaxFiniteLogQ16) {
+        return kMaxFiniteLogQ16;
+    }
+    return sum;
+}
+
+// Theorem 2 (Eq. 7): Linear-Time Support-Conditioned MDS Certificate relative to win_wire in Q16.
+static int64_t compute_rs_mds_linear_fast_cert_rel_q16(
+    uint32_t n,
+    uint32_t r,
+    const int16_t *llrs_q8,
+    const uint8_t *win_wire) noexcept {
+    int64_t sm0 = 0;
+    int64_t sm1 = 0;
+    int64_t sm2 = 0;
+    int64_t sm3 = 0;
+    int64_t sm4 = 0;
+    for (uint32_t j = 0u; j < n; ++j) {
+        const uint32_t wb_byte = win_wire[j];
+        const int16_t *bl = llrs_q8 + 8u * j;
+        for (uint32_t b = 0u; b < 8u; ++b) {
+            const uint32_t wbit = (wb_byte >> (7u - b)) & 1u;
+            const int32_t ell = static_cast<int32_t>(bl[b]);
+            const int32_t delta_q8 = (wbit != 0u) ? ell : -ell;
+            const int32_t ex0 = delta_q8 + 1024;
+            if (ex0 > 0) {
+                sm0 += ex0;
+                const int32_t ex1 = delta_q8 + 1536;
+                if (ex1 > 0) sm1 += ex1;
+                const int32_t ex2 = delta_q8 + 2048;
+                if (ex2 > 0) sm2 += ex2;
+                const int32_t ex3 = delta_q8 + 2560;
+                if (ex3 > 0) sm3 += ex3;
+                const int32_t ex4 = delta_q8 + 3072;
+                if (ex4 > 0) sm4 += ex4;
+            } else {
+                const int32_t ex4 = delta_q8 + 3072;
+                if (ex4 > 0) {
+                    sm4 += ex4;
+                    const int32_t ex3 = delta_q8 + 2560;
+                    if (ex3 > 0) {
+                        sm3 += ex3;
+                        const int32_t ex2 = delta_q8 + 2048;
+                        if (ex2 > 0) {
+                            sm2 += ex2;
+                            const int32_t ex1 = delta_q8 + 1536;
+                            if (ex1 > 0) sm1 += ex1;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    const int64_t sm_arr[5] = { sm0, sm1, sm2, sm3, sm4 };
+    const int64_t fn_ceil = static_cast<int64_t>(kLog2FactCeilQ16[n]);
+    int64_t best_rel = kMaxFiniteLogQ16;
+    for (uint32_t idx = 0u; idx < 5u; ++idx) {
+        const int64_t rm_q16 =
+            static_cast<int64_t>(r) * static_cast<int64_t>(kRsFastCertM[idx]) * int64_t{65536};
+        const int64_t logT_q16 = kRsLogTHomCeilQ16[idx];
+        int64_t z0_hi = BOBCAT_LOG_ZERO;
+        for (uint32_t s = r + 1u; s <= n; ++s) {
+            const int64_t log_binom_hi =
+                fn_ceil -
+                static_cast<int64_t>(kLog2FactFloorQ16[s]) -
+                static_cast<int64_t>(kLog2FactFloorQ16[n - s]);
+            const int64_t term =
+                log_binom_hi - rm_q16 + static_cast<int64_t>(s - r) * logT_q16;
+            z0_hi = verify::logadd_hi_q16(z0_hi, term);
+        }
+        const int64_t cand_rel = z0_hi + sm_arr[idx] * int64_t{256};
+        if (cand_rel < best_rel) {
+            best_rel = cand_rel;
+        }
+    }
+    return best_rel;
+}
+
+// Theorem 1 (Eq. 5): Support-Conditioned MDS Projection DP relative to win_wire in Q16.
+static int64_t compute_rs_mds_support_dp_rel_q16(
+    uint32_t n,
+    uint32_t r,
+    const int16_t *llrs_q8,
+    const uint8_t *win_wire,
+    Rs1bSoftScratch *ss) noexcept {
+    for (uint32_t j = 0u; j < n; ++j) {
+        const uint32_t wb_byte = win_wire[j];
+        const int16_t *bl = llrs_q8 + 8u * j;
+        int64_t dj_q16 = 0;
+        int64_t min_mag_q16 = kMaxFiniteLogQ16;
+        bool has_nonneg = false;
+        int64_t t_q16 = BOBCAT_LOG_ZERO;
+        for (uint32_t b = 0u; b < 8u; ++b) {
+            const uint32_t wbit = (wb_byte >> (7u - b)) & 1u;
+            const int32_t ell = static_cast<int32_t>(bl[b]);
+            const int64_t mag_q16 = static_cast<int64_t>(ell < 0 ? -ell : ell) * int64_t{256};
+            if (mag_q16 < min_mag_q16) {
+                min_mag_q16 = mag_q16;
+            }
+            const uint32_t hard_b = (ell < 0) ? 1u : 0u;
+            const bool dis = (hard_b != wbit);
+            const int64_t delta_q16 = dis ? mag_q16 : -mag_q16;
+            if (dis || ell == 0) {
+                has_nonneg = true;
+                dj_q16 += mag_q16;
+            }
+            if (b == 0u) {
+                t_q16 = delta_q16;
+            } else {
+                const int64_t one_plus_t = verify::logadd_hi_q16(int64_t{0}, t_q16);
+                t_q16 = verify::logadd_hi_q16(t_q16, delta_q16 + one_plus_t);
+            }
+        }
+        const int64_t lb_q16 = has_nonneg ? dj_q16 : -min_mag_q16;
+        ss->mds_logB_q16[j] = lb_q16;
+        ss->mds_logT_q16[j] = t_q16;
+        ss->mds_rho_q16[j] = t_q16 - lb_q16;
+        ss->mds_ord[j] = static_cast<uint16_t>(j);
+    }
+
+    // Deterministic descending sort by rho_j = logT_j - logB_j (tie-break by ascending symbol index j)
+    for (uint32_t i = 1u; i < n; ++i) {
+        const uint16_t key_j = ss->mds_ord[i];
+        const int64_t key_rho = ss->mds_rho_q16[key_j];
+        uint32_t pos = i;
+        while (pos > 0u) {
+            const uint16_t prv_j = ss->mds_ord[pos - 1u];
+            if (ss->mds_rho_q16[prv_j] >= key_rho) {
+                break;
+            }
+            ss->mds_ord[pos] = prv_j;
+            --pos;
+        }
+        ss->mds_ord[pos] = key_j;
+    }
+
+    ss->mds_dp_q16[0] = int64_t{0};
+    for (uint32_t s = 1u; s <= r; ++s) {
+        ss->mds_dp_q16[s] = BOBCAT_LOG_ZERO;
+    }
+    int64_t H = BOBCAT_LOG_ZERO;
+    for (uint32_t i = 0u; i < n; ++i) {
+        const uint32_t j = ss->mds_ord[i];
+        const int64_t lt = ss->mds_logT_q16[j];
+        const int64_t lb = ss->mds_logB_q16[j];
+        const int64_t one_plus_lt = verify::logadd_hi_q16(int64_t{0}, lt);
+        const int64_t term_h = (H == BOBCAT_LOG_ZERO) ? BOBCAT_LOG_ZERO : (one_plus_lt + H);
+        const int64_t term_d =
+            (ss->mds_dp_q16[r] == BOBCAT_LOG_ZERO) ? BOBCAT_LOG_ZERO : (lt + ss->mds_dp_q16[r]);
+        H = verify::logadd_hi_q16(term_h, term_d);
+        for (uint32_t s = r; s >= 1u; --s) {
+            if (ss->mds_dp_q16[s - 1u] != BOBCAT_LOG_ZERO) {
+                ss->mds_dp_q16[s] =
+                    verify::logadd_hi_q16(ss->mds_dp_q16[s], lb + ss->mds_dp_q16[s - 1u]);
+            }
+        }
+    }
+    return H;
+}
+
 // Exact bit-level analytic omitted_hi given an already-certified 240-bit invertible parity set P_dep
 // (`bit_is_dep[col] != 0` for the 240 dependent columns, `== 0` for the 1000 invertible info columns).
 static int64_t compute_bit_erasure_analytic_omitted_hi_q16(
@@ -535,6 +789,143 @@ static bobcat_status_t decode_one_gmd_chase(
     // Map base hard word to AES and compute base hard syndromes ONCE
     kt.map_basis(gf, ss->hard_wire, ss->hard_aes, n, rep_id, /*to_aes=*/true);
     kt.syndromes_1cw_aes(gf, plan, ss->hard_aes, ss->base_syn);
+
+    // BC-ALG-R4-01: Single-word algebraic BDD + Eq. 7 / Eq. 5 fast-accept path under BOBCAT_TAIL_ANALYTIC.
+    // Whenever Eq. 7 / Eq. 5 certifies acceptance, the recovered codeword is provably the unique
+    // strict-ML codeword across the entire 256^k RS codebook, bypassing 64-lane GMD-Chase completely.
+    if (pol.tail_mode == BOBCAT_TAIL_ANALYTIC) {
+        uint32_t f_chk = BOBCAT_CHECK_SYNDROME | BOBCAT_CHECK_REENCODE;
+        uint32_t f_fail = 0u;
+        if ((pol.required_checks & BOBCAT_CHECK_SYNC) != 0u) {
+            f_chk |= BOBCAT_CHECK_SYNC;
+            if (!has_nonzero_ref || ref_lo < 0) {
+                f_fail |= BOBCAT_CHECK_SYNC;
+            }
+        }
+        const uint32_t req_chk = pol.required_checks | BOBCAT_CHECK_REENCODE;
+        if (f_fail == 0u && ((f_chk & req_chk) == req_chk)) {
+            bool syn_zero = (e_pre == 0u);
+            if (syn_zero) {
+                uint8_t syn_or = 0u;
+                for (uint32_t si = 0u; si < r; ++si) {
+                    syn_or |= ss->base_syn[si];
+                }
+                syn_zero = (syn_or == 0u);
+            }
+            uint32_t ec_fast = 0u;
+            uint32_t chg_fast = 0u;
+            uint32_t tot_fast = 0u;
+            bool fast_ok = false;
+            if (syn_zero) {
+                memcpy(sc->corr_aes, ss->hard_aes, n);
+                fast_ok = true;
+            } else {
+                fast_ok = kt.decode_1cw_aes(
+                    gf, plan, ss->hard_aes, (e_pre > 0u) ? er_w : nullptr,
+                    sc->corr_aes, sc, &ec_fast, &chg_fast, &tot_fast);
+            }
+            if (fast_ok) {
+                kt.map_basis(gf, sc->corr_aes, ss->surv_wire[0], n, rep_id, /*to_aes=*/false);
+                int64_t f_lo = 0;
+                int64_t f_hi = 0;
+                int64_t f_dis = 0;
+                if (pol.model == BOBCAT_MODEL_REFERENCE) {
+                    verify::score_disagreement_q8(core_tbl, ss->llrs_q8, ss->surv_wire[0], 8u * n, &f_dis);
+                    const int64_t rel = -f_dis * int64_t{256} - static_cast<int64_t>(8u * k) * int64_t{65536};
+                    f_lo = rel;
+                    f_hi = rel;
+                } else {
+                    verify::score_template_q8(
+                        core_tbl, ss->llrs_q8, ss->surv_wire[0], 8u * n, 8u * k, &f_lo, &f_hi, &f_dis);
+                }
+                const uint32_t rem_sym_rank =
+                    (2u * chg_fast + ec_fast <= r) ? (r - 2u * chg_fast - ec_fast) : 0u;
+                ss->cand_list[0].log_mass_lo = f_lo;
+                ss->cand_list[0].log_mass_hi = f_hi;
+                ss->cand_list[0].index = 0u;
+                ss->cand_list[0].checked = f_chk;
+                ss->cand_list[0].failed = 0u;
+                ss->cand_list[0].residual_rank = 8u * rem_sym_rank;
+
+                size_t req_vws1 = 0u;
+                if (bobcat_verify_workspace_bytes(1u, &req_vws1) == BOBCAT_OK) {
+                    const auto cell_spec = verify::with_rx_widths(
+                        verify::make_rs1b_cell_tag(rs_params, e_pre, (e_pre != 0u) ? er_w : nullptr), rx_w);
+                    const uint32_t obs_ref = static_cast<uint32_t>(rx_w.reference.count);
+
+                    bobcat_evidence_t fev{};
+                    fev.reference_lo = ref_lo;
+                    fev.flags = (clamped != 0u ? static_cast<uint32_t>(BOBCAT_V_CLAMPED) : 0u) |
+                                (e_pre > 0u ? static_cast<uint32_t>(BOBCAT_V_ERASURE) : 0u);
+
+                    const int64_t fast_rel =
+                        compute_rs_mds_linear_fast_cert_rel_q16(n, r, ss->llrs_q8, ss->surv_wire[0]);
+                    fev.omitted_hi = add_omitted_rel_clamped_q16(f_hi, fast_rel);
+
+                    bobcat_verify_result_t fvr{};
+                    bobcat_status_t fst = verify::evaluate_candidates(
+                        core_tbl, pol, fev, ss->cand_list, 1u, { ss->verify_ws, req_vws1 }, &fvr,
+                        cell_spec, obs_ref);
+                    if (fst != BOBCAT_OK) {
+                        return fst;
+                    }
+
+                    // For multi-block union bounds (pol.looks > 1, e.g. QR Model 2 up to 81 blocks),
+                    // require >= ceil(log2(pol.looks)) + 2 bits excess margin on Stage A (Eq. 7) so
+                    // the joint L-block union bound never loses acceptance vs Eq. 5 DP; for single-word
+                    // RS (pol.looks <= 1), Stage-A fvr.accepted == 1u suffices immediately.
+                    int64_t union_cushion_bits = 0;
+                    if (pol.looks > 1u) {
+                        uint32_t lk = pol.looks - 1u;
+                        uint32_t lg = 0u;
+                        while (lk != 0u) {
+                            ++lg;
+                            lk >>= 1u;
+                        }
+                        union_cushion_bits = static_cast<int64_t>(lg + 2u);
+                    }
+                    const int64_t safe_fast_margin_q16 =
+                        (static_cast<int64_t>(pol.odds_bits) + union_cushion_bits) * int64_t{65536};
+                    if ((fvr.flags & BOBCAT_V_NP_PASS) != 0u &&
+                        (fvr.accepted != 1u || fvr.log_post_ratio < safe_fast_margin_q16)) {
+                        const int64_t dp_rel =
+                            compute_rs_mds_support_dp_rel_q16(n, r, ss->llrs_q8, ss->surv_wire[0], ss);
+                        if (dp_rel < fast_rel) {
+                            fev.omitted_hi = add_omitted_rel_clamped_q16(f_hi, dp_rel);
+                            fst = verify::evaluate_candidates(
+                                core_tbl, pol, fev, ss->cand_list, 1u, { ss->verify_ws, req_vws1 }, &fvr,
+                                cell_spec, obs_ref);
+                            if (fst != BOBCAT_OK) {
+                                return fst;
+                            }
+                        }
+                    }
+
+                    if (fvr.accepted == 1u && fvr.winner == 0u) {
+                        memcpy(out_staged_cw, ss->surv_wire[0], n);
+                        uint32_t changed_syms = 0u;
+                        for (uint32_t j = 0u; j < n; ++j) {
+                            if (out_staged_cw[j] != ss->hard_raw_wire[j]) {
+                                ++changed_syms;
+                            }
+                        }
+                        memset(out_staged_rep, 0, sizeof(*out_staged_rep));
+                        out_staged_rep->verify = fvr;
+                        out_staged_rep->best_metric = f_dis;
+                        out_staged_rep->second_metric = INT64_MAX;
+                        out_staged_rep->kind = BOBCAT_SOFT_LIST_CONFIRMED;
+                        out_staged_rep->corrected = changed_syms;
+                        out_staged_rep->iterations = 0u;
+                        out_staged_rep->trials = 1u;
+                        if (!VerifiedTicket::issue(out_ticket, out_staged_cw, n, kProfileTagRs1bSoft, word_gen, fvr)) {
+                            return BOBCAT_ERR_REJECTED_UNVERIFIED;
+                        }
+                        return BOBCAT_OK;
+                    }
+                }
+            }
+        }
+    }
 
     // Initialize 64-lane rx_T and er_T inline without 310 memset@PLT calls!
     if (er_w == nullptr) {
@@ -937,8 +1328,11 @@ static bobcat_status_t decode_one_gmd_chase(
                (e_pre > 0u ? static_cast<uint32_t>(BOBCAT_V_ERASURE) : 0u) |
                (equal_best_tie ? static_cast<uint32_t>(BOBCAT_V_TIE) : 0u);
     if (pol.tail_mode == BOBCAT_TAIL_ANALYTIC) {
-        ev.omitted_hi = compute_rs_analytic_omitted_hi_q16(
-            n, k, ss->llrs_q8, num_surv, ss->surv_wire, ss->surv_order, ss);
+        const uint8_t *win_w = ss->surv_wire[ss->surv_order[0]];
+        const int64_t lin_rel = compute_rs_mds_linear_fast_cert_rel_q16(n, r, ss->llrs_q8, win_w);
+        const int64_t dp_rel = compute_rs_mds_support_dp_rel_q16(n, r, ss->llrs_q8, win_w, ss);
+        const int64_t best_rel = (lin_rel < dp_rel) ? lin_rel : dp_rel;
+        ev.omitted_hi = add_omitted_rel_clamped_q16(ss->cand_list[0].log_mass_hi, best_rel);
     } else {
         ev.omitted_hi = BOBCAT_LOG_ZERO;
     }
@@ -948,13 +1342,32 @@ static bobcat_status_t decode_one_gmd_chase(
     if (st != BOBCAT_OK) {
         return st;
     }
+    const auto cell_spec = verify::with_rx_widths(
+        verify::make_rs1b_cell_tag(rs_params, e_pre, (e_pre != 0u) ? er_w : nullptr), rx_w);
+    const uint32_t obs_ref = static_cast<uint32_t>(rx_w.reference.count);
     bobcat_verify_result_t vr{};
     st = verify::evaluate_candidates(
         core_tbl, pol, ev, ss->cand_list, num_surv, { ss->verify_ws, req_vws }, &vr,
-        verify::with_rx_widths(verify::make_rs1b_cell_tag(rs_params, e_pre, (e_pre != 0u) ? er_w : nullptr), rx_w),
-        static_cast<uint32_t>(rx_w.reference.count));
+        cell_spec, obs_ref);
     if (st != BOBCAT_OK) {
         return st;
+    }
+    if (pol.tail_mode == BOBCAT_TAIL_ANALYTIC &&
+        vr.accepted != 1u &&
+        num_surv >= 2u &&
+        pol.model == BOBCAT_MODEL_SIGN &&
+        (vr.flags & BOBCAT_V_NP_PASS) != 0u) {
+        const int64_t trie_hi = compute_rs_analytic_omitted_hi_q16(
+            n, k, ss->llrs_q8, num_surv, ss->surv_wire, ss->surv_order, ss);
+        if (trie_hi < ev.omitted_hi) {
+            ev.omitted_hi = trie_hi;
+            st = verify::evaluate_candidates(
+                core_tbl, pol, ev, ss->cand_list, num_surv, { ss->verify_ws, req_vws }, &vr,
+                cell_spec, obs_ref);
+            if (st != BOBCAT_OK) {
+                return st;
+            }
+        }
     }
     if (vr.accepted != 1u || vr.winner >= num_surv) {
         memset(out_fail_diag, 0, sizeof(*out_fail_diag));
@@ -1359,8 +1772,17 @@ static bobcat_status_t decode_one_bit_erasures(
         if (added != needed) {
             return BOBCAT_ERR_INTERNAL;
         }
-        ev.omitted_hi = compute_bit_erasure_analytic_omitted_hi_q16(
-            ss->llrs_q8, ss->surv_wire[0], ss->bit_is_dep, ss);
+        const int64_t dp_rel =
+            compute_rs_mds_support_dp_rel_q16(kN, kR, ss->llrs_q8, ss->surv_wire[0], ss);
+        int64_t om_hi = add_omitted_rel_clamped_q16(ss->cand_list[0].log_mass_hi, dp_rel);
+        if (pol.model == BOBCAT_MODEL_SIGN) {
+            const int64_t be_hi = compute_bit_erasure_analytic_omitted_hi_q16(
+                ss->llrs_q8, ss->surv_wire[0], ss->bit_is_dep, ss);
+            if (be_hi < om_hi) {
+                om_hi = be_hi;
+            }
+        }
+        ev.omitted_hi = om_hi;
     } else {
         ev.omitted_hi = BOBCAT_LOG_ZERO;
     }

@@ -136,11 +136,12 @@ static void turyn_batch_scan_impl(
     int16_t *scratch_adj32,
     int32_t *scratch_w3x64,
     bobcat_short_look_t *out_looks,
-    size_t *out_best_idx) noexcept {
+    size_t *out_best_idx,
+    M17BatchPartAccum *opt_part_acc) noexcept {
     golay_kern::run_turyn_batch_scan_generic(
         looks_q8, looks, coset_mask24, flags, model, logadd_ceil_q16,
-        scratch_adj32, scratch_w3x64, out_looks, out_best_idx,
-        turyn_ml_impl, turyn_runner_up_impl, avx2_prep_look24);
+        scratch_adj32, scratch_w3x64, out_looks, out_best_idx, opt_part_acc,
+        turyn_ml_impl, turyn_runner_up_impl, avx2_prep_look24, golay_avx2::avx2_turyn_part512);
 }
 
 

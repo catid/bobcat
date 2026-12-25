@@ -71,6 +71,52 @@ extern const TpcKernelTable kTpcTableWasmSimd128;
 
 const TpcKernelTable *resolve_tpc_kernels(uint32_t active_isa) noexcept;
 
+// BC-ALG-R4-02: Per-ISA 6-threshold excess sum S_m = sum_i [delta_i + m_q8]_+ for Eq. 16 Stage-1 certificate
+void tpc_rank_excess6_scalar(
+    uint32_t n_dim,
+    const int16_t *llr_q8,
+    const uint8_t *lead_cw_msb,
+    const int16_t thresh_q8[6],
+    int64_t out_sm_q8[6]) noexcept;
+void tpc_rank_excess6_ssse3(
+    uint32_t n_dim,
+    const int16_t *llr_q8,
+    const uint8_t *lead_cw_msb,
+    const int16_t thresh_q8[6],
+    int64_t out_sm_q8[6]) noexcept;
+void tpc_rank_excess6_avx2(
+    uint32_t n_dim,
+    const int16_t *llr_q8,
+    const uint8_t *lead_cw_msb,
+    const int16_t thresh_q8[6],
+    int64_t out_sm_q8[6]) noexcept;
+void tpc_rank_excess6_avx512(
+    uint32_t n_dim,
+    const int16_t *llr_q8,
+    const uint8_t *lead_cw_msb,
+    const int16_t thresh_q8[6],
+    int64_t out_sm_q8[6]) noexcept;
+void tpc_rank_excess6_neon_v80(
+    uint32_t n_dim,
+    const int16_t *llr_q8,
+    const uint8_t *lead_cw_msb,
+    const int16_t thresh_q8[6],
+    int64_t out_sm_q8[6]) noexcept;
+void tpc_rank_excess6_wasm(
+    uint32_t n_dim,
+    const int16_t *llr_q8,
+    const uint8_t *lead_cw_msb,
+    const int16_t thresh_q8[6],
+    int64_t out_sm_q8[6]) noexcept;
+
+void dispatch_tpc_rank_excess6(
+    uint32_t active_isa,
+    uint32_t n_dim,
+    const int16_t *llr_q8,
+    const uint8_t *lead_cw_msb,
+    const int16_t thresh_q8[6],
+    int64_t out_sm_q8[6]) noexcept;
+
 } // namespace bobcat::tpc
 
 #endif // BOBCAT_TPC_KERNELS_HPP

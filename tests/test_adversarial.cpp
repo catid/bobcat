@@ -973,6 +973,8 @@ int main() {
 
             /* R1-P1-08, R2-P1-02, R3-P1-01 & R3-P1-02: Diagnostic lifetime across RS1B soft invalid erasures, hard decode & planned VARA! */
             rpol.odds_bits = 30u;
+            rpol.llr_scale_q16 = 8192u;
+            rpol.log_h0_h1_q16 = 24 * 65536;
             CHECK(rs_plan.decode_soft_batch(std::span<const bobcat_rx_t>(rxs, 2u), ws_c, std::span<uint8_t>(rsdec, 88u), std::span<bobcat_soft_result_t>(sreps, 2u)) == BOBCAT_ERR_REJECTED_UNVERIFIED);
             bobcat_soft_result_t sdiag{}, sdiag_before{};
             CHECK(bobcat_workspace_soft_diag(ws_c.ro(), &sdiag_before) == BOBCAT_OK);
