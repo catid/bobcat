@@ -1,5 +1,5 @@
 /*
- * Bobcat (BOBCAT_1.0) — Per-ISA dispatch resolver for Viterbi, WAVA & MLSE
+ * Bobcat (BOBCAT_2.0) — Per-ISA dispatch resolver for Viterbi, WAVA & MLSE
  * Copyright (c) 2026 Christopher A. Taylor.  All rights reserved.
  * SPDX-License-Identifier: BSD-3-Clause
  */

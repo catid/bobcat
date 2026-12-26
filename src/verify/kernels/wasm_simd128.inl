@@ -1,5 +1,5 @@
 /*
- * Bobcat (BOBCAT_1.0) — Verify WebAssembly SIMD128 kernels (zero FP ops)
+ * Bobcat (BOBCAT_2.0) — Verify WebAssembly SIMD128 kernels (zero FP ops)
  * Copyright (c) 2026 Christopher A. Taylor.  All rights reserved.
  * SPDX-License-Identifier: BSD-3-Clause
  */

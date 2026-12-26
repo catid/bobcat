@@ -1,5 +1,5 @@
 /*
- * Bobcat (BOBCAT_1.0) — Zero-allocation baseline-ISA CPython C11 bridge
+ * Bobcat (BOBCAT_2.0) — Zero-allocation baseline-ISA CPython C11 bridge
  * Copyright (c) 2026 Christopher A. Taylor.  All rights reserved.
  * SPDX-License-Identifier: BSD-3-Clause
  *
@@ -9,7 +9,7 @@
  *
  * Provides:
  *   - Compile-time C11 _Static_assert(_Generic(...)) signature verification
- *     across all 60 BOBCAT_1.0 C99 ABI functions and 28 ABI structs.
+ *     across all 67 BOBCAT_2.0 C99 ABI functions and 28 ABI structs.
  *   - Cross-platform POSIX/Win32 NativeContext, NativePlan, NativeWorkspace
  *     (64B-aligned arena + mutex + PEP 3118 buffer + soft/hard workspace diag),
  *     NativeVaraState, ChannelModel, VerifyPolicy, VerifyResult, HardResult,
@@ -602,7 +602,7 @@ static void *alloc_aligned_64(size_t nbytes) {
 }
 
 /* --------------------------------------------------------------------------
- * Overflow-checked size arithmetic & intrinsic BOBCAT_1.0 buffer dimensions
+ * Overflow-checked size arithmetic & intrinsic BOBCAT_2.0 buffer dimensions
  * -------------------------------------------------------------------------- */
 
 static int checked_mul_sz(size_t a, size_t b, size_t *out) {
@@ -5904,7 +5904,7 @@ static PyTypeObject NativeContextType = {
     .tp_itemsize = 0,
     .tp_dealloc = (destructor)NativeContext_dealloc,
     .tp_flags = Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE,
-    .tp_doc = "Thread-safe immutable BOBCAT_1.0 execution context.",
+    .tp_doc = "Thread-safe immutable BOBCAT_2.0 execution context.",
     .tp_methods = NativeContext_methods,
     .tp_getset = NativeContext_getset,
     .tp_init = (initproc)NativeContext_init,
@@ -5932,7 +5932,7 @@ static PyTypeObject NativeChannelModelType = {
     .tp_basicsize = sizeof(NativeChannelModelObj),
     .tp_itemsize = 0,
     .tp_flags = Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE,
-    .tp_doc = "4-byte BOBCAT_1.0 channel variance model (sigma^2 in Q20).",
+    .tp_doc = "4-byte BOBCAT_2.0 channel variance model (sigma^2 in Q20).",
     .tp_methods = NativeChannelModel_methods,
     .tp_getset = NativeChannelModel_getset,
     .tp_init = (initproc)NativeChannelModel_init,
@@ -5945,7 +5945,7 @@ static PyTypeObject NativeVerifyPolicyType = {
     .tp_basicsize = sizeof(NativeVerifyPolicyObj),
     .tp_itemsize = 0,
     .tp_flags = Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE,
-    .tp_doc = "40-byte BOBCAT_1.0 verification policy.",
+    .tp_doc = "40-byte BOBCAT_2.0 verification policy.",
     .tp_methods = NativeVerifyPolicy_methods,
     .tp_getset = NativeVerifyPolicy_getset,
     .tp_init = (initproc)NativeVerifyPolicy_init,
@@ -5958,7 +5958,7 @@ static PyTypeObject NativeVerifyResultType = {
     .tp_basicsize = sizeof(NativeVerifyResultObj),
     .tp_itemsize = 0,
     .tp_flags = Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE,
-    .tp_doc = "Reusable 32-byte BOBCAT_1.0 verification report.",
+    .tp_doc = "Reusable 32-byte BOBCAT_2.0 verification report.",
     .tp_getset = NativeVerifyResult_getset,
     .tp_init = (initproc)NativeVerifyResult_init,
     .tp_new = PyType_GenericNew,
@@ -5970,7 +5970,7 @@ static PyTypeObject NativeHardResultType = {
     .tp_basicsize = sizeof(NativeHardResultObj),
     .tp_itemsize = 0,
     .tp_flags = Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE,
-    .tp_doc = "Reusable 20-byte BOBCAT_1.0 hard bounded-distance / erasure decode report.",
+    .tp_doc = "Reusable 20-byte BOBCAT_2.0 hard bounded-distance / erasure decode report.",
     .tp_getset = NativeHardResult_getset,
     .tp_init = (initproc)NativeHardResult_init,
     .tp_new = PyType_GenericNew,
@@ -5982,7 +5982,7 @@ static PyTypeObject NativeResultType = {
     .tp_basicsize = sizeof(NativeResultObj),
     .tp_itemsize = 0,
     .tp_flags = Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE,
-    .tp_doc = "Reusable 64-byte BOBCAT_1.0 verified soft-decision decode report.",
+    .tp_doc = "Reusable 64-byte BOBCAT_2.0 verified soft-decision decode report.",
     .tp_getset = NativeResult_getset,
     .tp_init = (initproc)NativeResult_init,
     .tp_new = PyType_GenericNew,
@@ -5995,7 +5995,7 @@ static PyTypeObject NativeShortBatchResultType = {
     .tp_itemsize = 0,
     .tp_as_mapping = &NativeShortBatchResult_as_mapping,
     .tp_flags = Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE,
-    .tp_doc = "Reusable 80-byte BOBCAT_1.0 multi-hypothesis short-code batch report.",
+    .tp_doc = "Reusable 80-byte BOBCAT_2.0 multi-hypothesis short-code batch report.",
     .tp_methods = NativeShortBatchResult_methods,
     .tp_getset = NativeShortBatchResult_getset,
     .tp_init = (initproc)NativeShortBatchResult_init,
@@ -6021,7 +6021,7 @@ static PyTypeObject NativePlanType = {
     .tp_itemsize = 0,
     .tp_dealloc = (destructor)NativePlan_dealloc,
     .tp_flags = Py_TPFLAGS_DEFAULT,
-    .tp_doc = "Thread-safe immutable 64-byte-aligned BOBCAT_1.0 compiled codec plan.",
+    .tp_doc = "Thread-safe immutable 64-byte-aligned BOBCAT_2.0 compiled codec plan.",
     .tp_methods = NativePlan_methods,
     .tp_getset = NativePlan_getset,
 };

@@ -2023,8 +2023,6 @@ print("ZERO_C_MALLOC_OK")
 def test_bc_p2_06_tc63_strict_vs_ignore_filler_and_singleton_tail_cell() -> None:
     assert bobcat.ShortFlag.TC63_IGNORE_FILLER == 4
     assert bobcat.BOBCAT_SHORT_FLAG_TC63_IGNORE_FILLER == 4
-    assert bobcat.TC63_IGNORE_FILLER == 4
-    assert bobcat.BOBCAT_TC63_IGNORE_FILLER == 4
 
     with bobcat.Context() as ctx:
         pol = bobcat.VerifyPolicy(odds_bits=6)
@@ -4499,3 +4497,17 @@ class TestBobcatV2AndRound2Regressions(unittest.TestCase):
             sdec, srep = tpc.decode_soft(tllrs, policy=tpol)
             self.assertTrue(srep.accepted)
             self.assertEqual(sdec, tmsg)
+
+            # 4. Round-6: version 2.0.1, Geometry.decoded_bytes, workspace_*_diag, QrModel2.auto_grid
+            self.assertEqual(bobcat.version_string(), "2.0.1")
+            rs_pl = bobcat.Rs1b(ctx, 26, 19).compile_plan()
+            self.assertEqual(rs_pl.geometry.decoded_bytes, 26)
+            self.assertEqual(bobcat.decoded_bytes(rs_pl.geometry), 26)
+            self.assertEqual(tpc.compile_plan().geometry.decoded_bytes, 1593)
+
+            qllrs7 = [(-3200 if b else 3200) for b in grid]
+            qr_auto = bobcat.QrModel2.auto_grid(ctx)
+            auto_msg, auto_rep = qr_auto.decode_soft(qllrs7)
+            self.assertTrue(auto_rep.accepted)
+            self.assertEqual(auto_msg, qmsg)
+            self.assertEqual(bobcat.qr_unpack_winner(auto_rep.verify.winner), (7, bobcat.QrEcLevel.H, 2))

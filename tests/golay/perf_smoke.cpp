@@ -1,5 +1,5 @@
 /*
- * Bobcat (BOBCAT_1.0) — M1-B Short Block & Turyn Golay §5.2 Speed-Matrix Smoke Gate
+ * Bobcat (BOBCAT_2.0) — M1-B Short Block & Turyn Golay §5.2 Speed-Matrix Smoke Gate
  * Copyright (c) 2026 Christopher A. Taylor.  All rights reserved.
  * SPDX-License-Identifier: BSD-3-Clause
  */

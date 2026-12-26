@@ -255,4 +255,49 @@ func TestTpcAndQrModel2Roundtrip(t *testing.T) {
 	if _, err := qpl.DecodeSoftOne(bobcat.Rx{Policy: qpol, Data: bobcat.LLRInt16(qllrs)}, nil, qws, qdec); err != nil || !bytes.Equal(qdec, qmsg) {
 		t.Fatalf("Plan(QrModel2).DecodeSoftOne failed: %v", err)
 	}
+
+	// Self-describing QR Model 2 (Version=0 + QrFlagAutoFormat) + zero-init Evidence{} safety
+	autoWs, err := bobcat.NewWorkspace(bobcat.QrMaxWorkspaceBytes)
+	if err != nil {
+		t.Fatalf("NewWorkspace(QrMaxWorkspaceBytes): %v", err)
+	}
+	defer autoWs.Close()
+	autoOut := make([]byte, bobcat.QrMaxDataBytes)
+	autoPol := bobcat.NewVerifyPolicy()
+	autoParams := bobcat.QrModel2Params{
+		Version:   0,
+		InputKind: bobcat.QrInputGridLLRs,
+		Flags:     bobcat.QrFlagAutoFormat,
+	}
+	autoRep, err := ctx.QrModel2DecodeSoft(autoParams, bobcat.Rx{Policy: autoPol, Data: bobcat.LLRInt16(qllrs)}, autoWs, autoOut)
+	if err != nil || !autoRep.Verify.Accepted || !bytes.Equal(autoOut[:len(qmsg)], qmsg) {
+		t.Fatalf("QrModel2DecodeSoft(auto) failed: err=%v accepted=%v", err, autoRep.Verify.Accepted)
+	}
+
+	// Zero-init Evidence{Flags: VerifyFlagComplete, ReferenceLo: ...} defaults OmittedHi to LogZero
+	verWsBytes, err := bobcat.VerifyWorkspaceBytes(2)
+	if err != nil {
+		t.Fatalf("VerifyWorkspaceBytes: %v", err)
+	}
+	verWs, err := bobcat.NewWorkspace(verWsBytes)
+	if err != nil {
+		t.Fatalf("NewWorkspace(verify): %v", err)
+	}
+	defer verWs.Close()
+	vPol := bobcat.NewVerifyPolicy()
+	vPol.OddsBits = 19
+	vPol.Looks = 1
+	cands := []bobcat.Candidate{
+		{LogMassLo: 0, LogMassHi: 0, Index: 0, Checked: bobcat.CheckReencode},
+		{LogMassLo: -1310720, LogMassHi: -1310720, Index: 1, Checked: bobcat.CheckReencode},
+	}
+	baseEv := bobcat.Evidence{Flags: bobcat.VerifyFlagComplete, ReferenceLo: 1310720}
+	vrZero, err := ctx.Verify(vPol, baseEv, cands, verWs)
+	if err != nil || !vrZero.Accepted || vrZero.Winner != 0 {
+		t.Fatalf("Verify(zero-init Evidence.OmittedHi) failed: err=%v vr=%+v", err, vrZero)
+	}
+	vrExplicit0, err := ctx.Verify(vPol, baseEv.WithOmittedHi(0), cands, verWs)
+	if err != nil || vrExplicit0.Accepted {
+		t.Fatalf("Verify(WithOmittedHi(0)) should reject 1:1 omitted mass: err=%v vr=%+v", err, vrExplicit0)
+	}
 }

@@ -1,5 +1,5 @@
 /*
- * Bobcat (BOBCAT_1.0) — M3-A LDPC_HF 7-ISA Bit-Exact Parity & Section 5.4 AWGN Sensitivity Suite
+ * Bobcat (BOBCAT_2.0) — M3-A LDPC_HF 7-ISA Bit-Exact Parity & Section 5.4 AWGN Sensitivity Suite
  * Copyright (c) 2026 Christopher A. Taylor.  All rights reserved.
  * SPDX-License-Identifier: BSD-3-Clause
  */
@@ -723,7 +723,7 @@ static void verify_section_5_4_awgn_sensitivity_gates() {
             uint32_t pt_frames = 0u;
             if (is_san_mode) {
                 pt_frames = (gc.graph_id == BOBCAT_LDPC_TC128)
-                    ? ((db < 2.00 - 1e-9) ? 80u : 320u)
+                    ? ((db < 2.00 - 1e-9) ? 80u : ((db <= 2.75 + 1e-9) ? 1500u : 320u))
                     : ((db < gc.snr_min + 1.00 - 1e-9) ? 80u : 200u);
             } else if (deep_diff) {
                 pt_frames = (gc.graph_id == BOBCAT_LDPC_TC128) ? 1500u : 800u;

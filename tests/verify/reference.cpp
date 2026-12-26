@@ -1,5 +1,5 @@
 /*
- * Bobcat (BOBCAT_1.0) — Outward-rounded Q16 log-add & TAIL_CELL enclosure tests
+ * Bobcat (BOBCAT_2.0) — Outward-rounded Q16 log-add & TAIL_CELL enclosure tests
  * Copyright (c) 2026 Christopher A. Taylor.  All rights reserved.
  * SPDX-License-Identifier: BSD-3-Clause
  */

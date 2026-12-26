@@ -1,5 +1,5 @@
 /*
- * Bobcat (BOBCAT_1.0) — Independent brute-force oracles, 9.52M M17 BDD, 2.1M POCSAG32 & K/A timing
+ * Bobcat (BOBCAT_2.0) — Independent brute-force oracles, 9.52M M17 BDD, 2.1M POCSAG32 & K/A timing
  * Copyright (c) 2026 Christopher A. Taylor.  All rights reserved.
  * SPDX-License-Identifier: BSD-3-Clause
  */

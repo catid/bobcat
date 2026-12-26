@@ -1,5 +1,5 @@
 /*
- * Bobcat (BOBCAT_1.0) — Public C99 functions (bobcat_rs1b_*)
+ * Bobcat (BOBCAT_2.0) — Public C99 functions (bobcat_rs1b_*)
  * Copyright (c) 2026 Christopher A. Taylor.  All rights reserved.
  * SPDX-License-Identifier: BSD-3-Clause
  */

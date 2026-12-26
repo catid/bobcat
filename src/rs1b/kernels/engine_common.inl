@@ -1,6 +1,6 @@
 #include <string.h>
 /*
- * Bobcat (BOBCAT_1.0) — Shared per-ISA RS1B SIMD engine (included inside per-ISA namespace)
+ * Bobcat (BOBCAT_2.0) — Shared per-ISA RS1B SIMD engine (included inside per-ISA namespace)
  * Copyright (c) 2026 Christopher A. Taylor.  All rights reserved.
  * SPDX-License-Identifier: BSD-3-Clause
  */

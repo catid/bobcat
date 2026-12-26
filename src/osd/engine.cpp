@@ -1,5 +1,5 @@
 /*
- * Bobcat (BOBCAT_1.0) — Binary Ordered Statistics Decoding (1995 Fossorier-Lin OSD-0..3) & VTC
+ * Bobcat (BOBCAT_2.0) — Binary Ordered Statistics Decoding (1995 Fossorier-Lin OSD-0..3) & VTC
  * Copyright (c) 2026 Christopher A. Taylor.  All rights reserved.
  * SPDX-License-Identifier: BSD-3-Clause
  */

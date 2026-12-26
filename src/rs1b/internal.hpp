@@ -1,5 +1,5 @@
 /*
- * Bobcat (BOBCAT_1.0) — Internal RS1B module entry points
+ * Bobcat (BOBCAT_2.0) — Internal RS1B module entry points
  * Copyright (c) 2026 Christopher A. Taylor.  All rights reserved.
  * SPDX-License-Identifier: BSD-3-Clause
  */

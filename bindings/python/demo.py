@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # Copyright (c) 2026 Christopher A. Taylor.  All rights reserved.
 # SPDX-License-Identifier: BSD-3-Clause
-"""Runnable end-to-end demonstration of catid/bobcat (BOBCAT_1.0) Python bindings."""
+"""Runnable end-to-end demonstration of catid/bobcat (BOBCAT_2.0) Python bindings."""
 
 from __future__ import annotations
 

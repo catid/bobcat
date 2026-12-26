@@ -30,7 +30,6 @@ const (
 	ShortFlagPolarityInvariant  uint32 = C.BOBCAT_SHORT_FLAG_POLARITY_INVARIANT
 	ShortFlagAntipodalHalfSpace uint32 = C.BOBCAT_SHORT_FLAG_ANTIPODAL_HALF_SPACE
 	ShortFlagTC63IgnoreFiller   uint32 = C.BOBCAT_SHORT_FLAG_TC63_IGNORE_FILLER
-	TC63IgnoreFiller            uint32 = C.BOBCAT_SHORT_FLAG_TC63_IGNORE_FILLER
 
 	Golay24CosetBalanced uint64 = C.BOBCAT_GOLAY24_COSET_BALANCED
 )

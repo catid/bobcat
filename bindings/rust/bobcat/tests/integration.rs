@@ -202,7 +202,7 @@ fn diagnostics_bounds_and_all_isa_selectors() {
     assert_send::<Workspace>();
     assert_send::<VaraState>();
 
-    assert_eq!(version_string(), "2.0.0");
+    assert_eq!(version_string(), "2.0.1");
     assert_eq!(abi_version(), BOBCAT_ABI_VERSION);
     assert_eq!(workspace_alignment(), BOBCAT_WORKSPACE_ALIGN);
 
@@ -1060,8 +1060,6 @@ fn rs1b_decode_soft_multiword_and_mismatch_guards() {
 #[test]
 fn tc63_strict_vs_ignore_filler_parity_and_singleton_tail_cell_guard() {
     assert_eq!(BOBCAT_SHORT_FLAG_TC63_IGNORE_FILLER, 4);
-    assert_eq!(TC63_IGNORE_FILLER, 4);
-    assert_eq!(BOBCAT_TC63_IGNORE_FILLER, 4);
 
     let ctx = Context::new(Isa::Auto).unwrap();
     let strict_p = GolayShortParams::new(ShortProfile::Tc63, ShortAlgorithm::Ml);
@@ -2075,4 +2073,43 @@ fn qr_model2_v5_q_masked_grid_soft_and_plan_roundtrip() {
     plan.decode_soft_one(&Rx::new(&pol, LlrSlice::I16(&llrs)), None, &mut pws, &mut dec, &mut rep2)
         .unwrap();
     assert_eq!(dec, msg);
+
+    // Self-describing QrModel2Params::auto_grid() + default Rs1bParams::qr() soft decode
+    let mut auto_ws = Workspace::new(BOBCAT_QR_MAX_WORKSPACE_BYTES).unwrap();
+    let mut auto_dec = vec![0xA5u8; BOBCAT_QR_MAX_DATA_BYTES];
+    let auto_pol = VerifyPolicy::new().unwrap();
+    let mut auto_rep = SoftResult::default();
+    ctx.qr_model2_decode_soft(
+        &QrModel2Params::auto_grid(),
+        &Rx::new(&auto_pol, LlrSlice::I16(&llrs)),
+        &mut auto_ws,
+        &mut auto_dec,
+        &mut auto_rep,
+    )
+    .unwrap();
+    assert!(auto_rep.verify().is_accepted());
+    assert_eq!(&auto_dec[..msg.len()], msg.as_slice());
+
+    // Rs1bParams::qr(26, 19) defaults to GmdChase without needing .with_soft_mode(...)
+    let rs_def = Rs1bParams::qr(26, 19);
+    let rs_pl = Plan::new(&ctx, &PlanSpec::rs1b(&rs_def, 1)).unwrap();
+    assert_eq!(rs_pl.geometry().decoded_bytes(), 26);
+    let mut rws = rs_pl.new_workspace().unwrap();
+    let rmsg = [0x42u8; 19];
+    let mut rcw = [0u8; 26];
+    rs_pl.encode(&rmsg, &mut rws, &mut rcw).unwrap();
+    let rllrs = bits_to_llrs_q8(&rcw, 26 * 8, 3200);
+    let rref = [1600i16; 32];
+    let mut rdec = [0u8; 26];
+    let mut rrep = SoftResult::default();
+    rs_pl
+        .decode_soft_one(
+            &Rx::with_reference(&auto_pol, LlrSlice::I16(&rllrs), LlrSlice::I16(&rref)),
+            None,
+            &mut rws,
+            &mut rdec,
+            &mut rrep,
+        )
+        .unwrap();
+    assert_eq!(&rdec[..19], &rmsg);
 }

@@ -1,5 +1,5 @@
 /*
- * Bobcat (BOBCAT_1.0) — Per-ISA KernelTable TU (neon_sha3: FEAT_SHA3 + FEAT_DotProd + FEAT_PMULL/AES)
+ * Bobcat (BOBCAT_2.0) — Per-ISA KernelTable TU (neon_sha3: FEAT_SHA3 + FEAT_DotProd + FEAT_PMULL/AES)
  * Copyright (c) 2026 Christopher A. Taylor.  All rights reserved.
  * SPDX-License-Identifier: BSD-3-Clause
  */

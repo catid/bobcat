@@ -1,9 +1,9 @@
 /*
- * Bobcat (BOBCAT_1.0) — Isolated 60/60 C99 ABI libFuzzer & deterministic adversarial harness
+ * Bobcat (BOBCAT_2.0) — Isolated 67/67 C99 ABI libFuzzer & deterministic adversarial harness
  * Copyright (c) 2026 Christopher A. Taylor.  All rights reserved.
  * SPDX-License-Identifier: BSD-3-Clause
  *
- * Exercises all 60 exported BOBCAT_1.0 C99 entry points across BOTH valid deep-decoder
+ * Exercises all 67 exported BOBCAT_2.0 C99 entry points across BOTH valid deep-decoder
  * transactions (with >= 4 MiB aligned scratch, valid parameter generators, and HARQ round
  * sequences reaching genuine decoder execution) AND adversarial/malformed struct sizes,
  * ABI versions, reserved words, misaligned/undersized workspaces, calibration mismatches,
@@ -42,6 +42,16 @@ alignas(64) static uint8_t g_llr_mask[128];
 alignas(64) static int8_t g_llr_final_i8[128];
 alignas(64) static int8_t g_batch_llrs_i8[512];
 alignas(64) static bobcat_short_look_t g_batch_looks[8];
+alignas(64) static uint8_t g_tpc_in[8192];
+alignas(64) static uint8_t g_tpc_cw[8192];
+alignas(64) static uint8_t g_tpc_out[8192];
+alignas(64) static uint8_t g_tpc_i16_unaligned[65536u * 2u + 64u];
+alignas(64) static int8_t g_tpc_llrs_i8[65536];
+alignas(64) static uint8_t g_qr_in[4096];
+alignas(64) static uint8_t g_qr_grid[32768];
+alignas(64) static uint8_t g_qr_out[4096];
+alignas(64) static uint8_t g_qr_i16_unaligned[32768u * 2u + 64u];
+alignas(64) static int8_t g_qr_llrs_i8[32768];
 
 struct DeepExecCounters {
     uint64_t quantize;
@@ -69,6 +79,10 @@ struct DeepExecCounters {
     uint64_t short_batch;
     uint64_t adsb_encode;
     uint64_t rfid_encode;
+    uint64_t tpc_hard;
+    uint64_t tpc_soft;
+    uint64_t qr_model2;
+    uint64_t qr_model2_auto;
 };
 
 static DeepExecCounters g_deep{};
@@ -85,7 +99,7 @@ static inline bool is_deep_decode_status(bobcat_status_t st) noexcept {
 }
 
 static void verify_all_deep_counters(const char *label) noexcept {
-    static void (*const kAll60ExportedC99Fns[60])(void) = {
+    static void (*const kAll67ExportedC99Fns[67])(void) = {
         reinterpret_cast<void (*)(void)>(&bobcat_abi_version),
         reinterpret_cast<void (*)(void)>(&bobcat_adsb_decode),
         reinterpret_cast<void (*)(void)>(&bobcat_adsb_encode),
@@ -116,6 +130,9 @@ static void verify_all_deep_counters(const char *label) noexcept {
         reinterpret_cast<void (*)(void)>(&bobcat_plan_geometry),
         reinterpret_cast<void (*)(void)>(&bobcat_plan_init),
         reinterpret_cast<void (*)(void)>(&bobcat_plan_storage_bytes),
+        reinterpret_cast<void (*)(void)>(&bobcat_qr_model2_decode_soft),
+        reinterpret_cast<void (*)(void)>(&bobcat_qr_model2_encode),
+        reinterpret_cast<void (*)(void)>(&bobcat_qr_model2_geometry),
         reinterpret_cast<void (*)(void)>(&bobcat_quantize),
         reinterpret_cast<void (*)(void)>(&bobcat_rfid_decode),
         reinterpret_cast<void (*)(void)>(&bobcat_rfid_encode),
@@ -126,6 +143,10 @@ static void verify_all_deep_counters(const char *label) noexcept {
         reinterpret_cast<void (*)(void)>(&bobcat_rs1b_workspace_bytes),
         reinterpret_cast<void (*)(void)>(&bobcat_short_decode_batch),
         reinterpret_cast<void (*)(void)>(&bobcat_status_string),
+        reinterpret_cast<void (*)(void)>(&bobcat_tpc_decode),
+        reinterpret_cast<void (*)(void)>(&bobcat_tpc_decode_soft),
+        reinterpret_cast<void (*)(void)>(&bobcat_tpc_encode),
+        reinterpret_cast<void (*)(void)>(&bobcat_tpc_workspace_bytes),
         reinterpret_cast<void (*)(void)>(&bobcat_vara_hf_ack),
         reinterpret_cast<void (*)(void)>(&bobcat_vara_hf_combine),
         reinterpret_cast<void (*)(void)>(&bobcat_vara_hf_control_decode),
@@ -147,8 +168,8 @@ static void verify_all_deep_counters(const char *label) noexcept {
         reinterpret_cast<void (*)(void)>(&bobcat_workspace_hard_diag),
         reinterpret_cast<void (*)(void)>(&bobcat_workspace_soft_diag),
     };
-    for (size_t si = 0u; si < 60u; ++si) {
-        if (kAll60ExportedC99Fns[si] == nullptr) { std::abort(); }
+    for (size_t si = 0u; si < 67u; ++si) {
+        if (kAll67ExportedC99Fns[si] == nullptr) { std::abort(); }
     }
 
     struct Entry {
@@ -182,6 +203,10 @@ static void verify_all_deep_counters(const char *label) noexcept {
         { "SHORT_BATCH",  g_deep.short_batch,  g_ok.short_batch },
         { "ADSB_ENCODE",  g_deep.adsb_encode,  g_ok.adsb_encode },
         { "RFID_ENCODE",  g_deep.rfid_encode,  g_ok.rfid_encode },
+        { "TPC_HARD",     g_deep.tpc_hard,     g_ok.tpc_hard },
+        { "TPC_SOFT",     g_deep.tpc_soft,     g_ok.tpc_soft },
+        { "QR_MODEL2",    g_deep.qr_model2,    g_ok.qr_model2 },
+        { "QR_MODEL2_AUTO", g_deep.qr_model2_auto, g_ok.qr_model2_auto },
     };
     bool any_zero = false;
     for (const auto &e : entries) {
@@ -200,7 +225,7 @@ static void verify_all_deep_counters(const char *label) noexcept {
         std::abort();
     }
     std::fprintf(stderr,
-                 "DEEP_EXEC_OK [%s] (calls=%llu, 25/25 BOBCAT_OK>0): "
+                 "DEEP_EXEC_OK [%s] (calls=%llu, 29/29 BOBCAT_OK>0): "
                  "QUANT=%llu VER=%llu RS1B=%llu/%llu(hard=%llu/%llu) QR=%llu/%llu "
                  "GOLAY=%llu/%llu(hard=%llu/%llu) VIT=%llu/%llu CCSDS=%llu/%llu MLSE=%llu/%llu "
                  "OSD=%llu/%llu LDPC=%llu/%llu VARA_QRN=%llu VARA_CTRL=%llu/%llu VARA_HF=%llu/%llu "
@@ -1902,6 +1927,393 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
                 }
             }
         }
+
+        // 57. TPC (61-64: workspace_bytes, encode, decode, decode_soft + bobcat_plan_* + extreme LLRs)
+        if (run_all_groups || (cur2.u8() & 3u) == 0u) {
+            alignas(64) static uint8_t g_tpc_plan_storage[16384];
+            const uint8_t tb = cur2.u8();
+            const bool v_tpc = force_clean_seed || ((tb & 3u) != 3u);
+            const uint32_t prof = v_tpc
+                ? (((tb & 0x3Cu) == 0x3Cu)
+                    ? static_cast<uint32_t>(BOBCAT_TPC_256X256 + ((tb >> 6u) & 1u))
+                    : static_cast<uint32_t>(BOBCAT_TPC_128X128 + ((tb >> 2u) & 1u)))
+                : ((tb & 4u) ? 0u : 99u);
+            bobcat_tpc_params_t tp{};
+            tp.profile = prof;
+            tp.half_iterations = v_tpc ? (((tb >> 4u) & 1u) ? 0u : 4u) : 3u;
+            tp.chase_bits = v_tpc ? (((tb >> 5u) & 1u) ? 0u : 3u) : 7u;
+            tp.flags = v_tpc ? 0u : ((tb & 8u) ? 1u : 0u);
+
+            size_t tws = 0xCAFEBABEu;
+            const bobcat_status_t twst = bobcat_tpc_workspace_bytes(&tp, &tws);
+            if (!v_tpc) {
+                if (twst == BOBCAT_OK || tws != 0xCAFEBABEu) std::abort();
+            } else if (twst != BOBCAT_OK || tws == 0u || tws > kFuzzWorkspaceBytes) {
+                std::abort();
+            }
+
+            const bobcat_plan_spec_t tspec = bobcat_plan_for_tpc(&tp);
+            size_t tpbytes = 0u;
+            const bobcat_plan_t *tplan = nullptr;
+            bobcat_geometry_t tgeom{};
+            if (v_tpc) {
+                if (bobcat_plan_storage_bytes(&tspec, &tpbytes) != BOBCAT_OK ||
+                    tpbytes > sizeof(g_tpc_plan_storage) ||
+                    bobcat_plan_init(&ctx, &tspec, { g_tpc_plan_storage, tpbytes }, &tplan) != BOBCAT_OK ||
+                    bobcat_plan_geometry(tplan, &tgeom) != BOBCAT_OK ||
+                    bobcat_decoded_bytes(&tgeom) != tgeom.data_bytes) {
+                    std::abort();
+                }
+                for (size_t i = 0u; i < tgeom.data_bytes; ++i) {
+                    g_tpc_in[i] = cur2.u8();
+                }
+                const uint32_t rem = tgeom.data_bits & 7u;
+                if (rem != 0u) {
+                    g_tpc_in[tgeom.data_bytes - 1u] &= static_cast<uint8_t>(0xFFu << (8u - rem));
+                }
+                std::memset(g_tpc_cw, 0xA5, tgeom.wire_bytes);
+                const bobcat_status_t test_enc = ((tb & 0x40u) != 0u)
+                    ? bobcat_plan_encode(tplan, { g_tpc_in, tgeom.data_bytes }, ws_valid, { g_tpc_cw, tgeom.wire_bytes })
+                    : bobcat_tpc_encode(&ctx, &tp, { g_tpc_in, tgeom.data_bytes }, ws_valid, { g_tpc_cw, tgeom.wire_bytes });
+                if (test_enc != BOBCAT_OK) std::abort();
+
+                const bool clean_tpc = force_clean_seed || ((cur2.u8() & 1u) != 0u);
+                if (!clean_tpc) {
+                    const uint32_t flips = 1u + (cur2.u8() & 31u);
+                    for (uint32_t f = 0u; f < flips; ++f) {
+                        g_tpc_cw[cur2.u16() % tgeom.wire_bytes] ^= static_cast<uint8_t>(1u << (cur2.u8() & 7u));
+                    }
+                } else {
+                    g_tpc_cw[0] ^= 0x80u;
+                }
+                std::memset(g_tpc_out, 0xA5, tgeom.data_bytes);
+                bobcat_hard_result_t threp;
+                std::memset(&threp, 0x5A, sizeof(threp));
+                const bobcat_status_t thst = ((tb & 0x80u) != 0u)
+                    ? bobcat_plan_decode(tplan, { g_tpc_cw, tgeom.wire_bytes }, { nullptr, 0u }, ws_valid,
+                                         { g_tpc_out, tgeom.data_bytes }, &threp, 1u)
+                    : bobcat_tpc_decode(&ctx, &tp, { g_tpc_cw, tgeom.wire_bytes }, ws_valid,
+                                        { g_tpc_out, tgeom.data_bytes }, &threp);
+                if (is_deep_decode_status(thst)) {
+                    ++g_deep.tpc_hard;
+                }
+                if (thst == BOBCAT_OK) {
+                    ++g_ok.tpc_hard;
+                    if (clean_tpc && std::memcmp(g_tpc_out, g_tpc_in, tgeom.data_bytes) != 0) {
+                        std::abort();
+                    }
+                } else {
+                    assert_all_byte(g_tpc_out, tgeom.data_bytes, 0xA5u);
+                    assert_all_byte(&threp, sizeof(threp), 0x5Au);
+                    if (clean_tpc) std::abort();
+                }
+
+                if (!clean_tpc) {
+                    (void)bobcat_tpc_encode(&ctx, &tp, { g_tpc_in, tgeom.data_bytes }, ws_valid, { g_tpc_cw, tgeom.wire_bytes });
+                } else {
+                    g_tpc_cw[0] ^= 0x80u;
+                }
+                const uint8_t s_mode = force_clean_seed ? 0u : (cur2.u8() & 7u);
+                const bool use_i8 = ((s_mode & 1u) != 0u);
+                uint8_t *unaligned_p = g_tpc_i16_unaligned + ((s_mode & 2u) ? 1u : 0u);
+                for (size_t b = 0u; b < tgeom.wire_bits; ++b) {
+                    const uint32_t bit = (g_tpc_cw[b >> 3u] >> (7u - (b & 7u))) & 1u;
+                    if (clean_tpc || s_mode < 4u) {
+                        if (use_i8) {
+                            g_tpc_llrs_i8[b] = bit ? int8_t{-96} : int8_t{96};
+                        } else {
+                            const int16_t v = bit ? int16_t{-3200} : int16_t{3200};
+                            std::memcpy(unaligned_p + b * 2u, &v, 2u);
+                        }
+                    } else if (s_mode == 4u) {
+                        if (use_i8) {
+                            g_tpc_llrs_i8[b] = (b & 1u) ? int8_t{-128} : int8_t{127};
+                        } else {
+                            const int16_t v = (b & 1u) ? INT16_MIN : INT16_MAX;
+                            std::memcpy(unaligned_p + b * 2u, &v, 2u);
+                        }
+                    } else {
+                        if (use_i8) {
+                            g_tpc_llrs_i8[b] = (s_mode == 5u) ? int8_t{0} : static_cast<int8_t>(cur2.u8());
+                        } else {
+                            const int16_t v = (s_mode == 5u) ? int16_t{0} : cur2.i16();
+                            std::memcpy(unaligned_p + b * 2u, &v, 2u);
+                        }
+                    }
+                }
+                bobcat_rx_t trx{};
+                trx.policy = &pol_valid;
+                trx.data = use_i8
+                    ? bobcat_llr_i8(g_tpc_llrs_i8, tgeom.wire_bits)
+                    : bobcat_llr_i16(reinterpret_cast<const int16_t *>(unaligned_p), tgeom.wire_bits);
+                trx.reference = { g_ref_q8, 32u, 16u };
+
+                std::memset(g_tpc_out, 0xA5, tgeom.data_bytes);
+                bobcat_soft_result_t tsrep;
+                std::memset(&tsrep, 0x5A, sizeof(tsrep));
+                const bobcat_status_t tsst = ((tb & 0x20u) != 0u)
+                    ? bobcat_plan_decode_soft(tplan, &trx, { nullptr, 0u }, ws_valid,
+                                              { g_tpc_out, tgeom.data_bytes }, &tsrep, 1u)
+                    : bobcat_tpc_decode_soft(&ctx, &tp, &trx, ws_valid,
+                                             { g_tpc_out, tgeom.data_bytes }, &tsrep);
+                assert_soft_report(tsst, g_tpc_out, tgeom.data_bytes, tsrep);
+                if (is_deep_decode_status(tsst)) {
+                    ++g_deep.tpc_soft;
+                }
+                if (tsst == BOBCAT_OK) {
+                    ++g_ok.tpc_soft;
+                    if (clean_tpc && std::memcmp(g_tpc_out, g_tpc_in, tgeom.data_bytes) != 0) {
+                        std::abort();
+                    }
+                } else if (clean_tpc) {
+                    std::abort();
+                }
+            }
+        }
+
+        // 58-59. QR Model 2 (65-67: geometry, encode, decode_soft + Plan + Self-Describing version=0 & AUTO_FORMAT)
+        if (run_all_groups || (cur2.u8() & 3u) == 1u) {
+            alignas(64) static uint8_t g_qr_plan_storage[16384];
+            const uint8_t qb = cur2.u8();
+            const bool v_qrm = force_clean_seed || ((qb & 3u) != 3u);
+            const uint32_t ver = v_qrm
+                ? (((qb & 0x3Cu) == 0x3Cu) ? (11u + (cur2.u8() % 30u)) : (1u + ((qb >> 2u) % 10u)))
+                : 99u;
+            bobcat_qr_model2_params_t qp{};
+            qp.version = ver;
+            qp.ec_level = v_qrm ? (cur2.u8() & 3u) : 9u;
+            qp.mask_pattern = v_qrm ? (cur2.u8() & 7u) : 9u;
+            // Ensure GRID_LLRS is always hit on clean seed invocations 2 and 4 so qr_model2_auto hits BOBCAT_OK>0!
+            qp.input_kind = (!force_clean_seed && ((qb & 0x40u) != 0u))
+                ? BOBCAT_QR_INPUT_CODEWORD_LLRS
+                : BOBCAT_QR_INPUT_GRID_LLRS;
+            qp.soft_mode = ((qb & 0x80u) != 0u) ? 0u : static_cast<uint32_t>(BOBCAT_RS_GMD_CHASE);
+            qp.flags = 0u;
+
+            bobcat_qr_model2_geometry_t qg;
+            std::memset(&qg, 0xA5, sizeof(qg));
+            const bobcat_status_t qgst = bobcat_qr_model2_geometry(&qp, &qg);
+            if (!v_qrm) {
+                if (qgst == BOBCAT_OK) std::abort();
+                assert_all_byte(&qg, sizeof(qg), 0xA5u);
+            } else {
+                if (qgst != BOBCAT_OK || qg.data_bytes > BOBCAT_QR_MAX_DATA_BYTES ||
+                    qg.workspace_bytes != BOBCAT_QR_MAX_WORKSPACE_BYTES) {
+                    std::abort();
+                }
+                for (size_t i = 0u; i < qg.data_bytes; ++i) {
+                    g_qr_in[i] = cur2.u8();
+                }
+                const size_t wire_out_bytes = (qp.input_kind == BOBCAT_QR_INPUT_GRID_LLRS)
+                    ? (static_cast<size_t>(qg.dimension) * qg.dimension)
+                    : qg.total_codewords;
+
+                const bobcat_plan_spec_t qpspec = bobcat_plan_for_qr_model2(&qp);
+                size_t qpbytes = 0u;
+                const bobcat_plan_t *qrplan = nullptr;
+                if (bobcat_plan_storage_bytes(&qpspec, &qpbytes) != BOBCAT_OK ||
+                    bobcat_plan_init(&ctx, &qpspec, { g_qr_plan_storage, qpbytes }, &qrplan) != BOBCAT_OK) {
+                    std::abort();
+                }
+                std::memset(g_qr_grid, 0xA5, wire_out_bytes);
+                const bobcat_status_t qest = ((cur2.u8() & 1u) != 0u)
+                    ? bobcat_plan_encode(qrplan, { g_qr_in, qg.data_bytes }, ws_valid, { g_qr_grid, wire_out_bytes })
+                    : bobcat_qr_model2_encode(&ctx, &qp, { g_qr_in, qg.data_bytes }, ws_valid, { g_qr_grid, wire_out_bytes });
+                if (qest != BOBCAT_OK) std::abort();
+
+                const uint8_t qmode = force_clean_seed ? 0u : (cur2.u8() & 7u);
+                const bool use_i8 = ((qmode & 1u) != 0u);
+                uint8_t *q_unaligned = g_qr_i16_unaligned + ((qmode & 2u) ? 1u : 0u);
+                if (qp.input_kind == BOBCAT_QR_INPUT_GRID_LLRS) {
+                    for (size_t idx = 0u; idx < qg.expected_llr_count; ++idx) {
+                        const uint32_t bit = g_qr_grid[idx] & 1u;
+                        if (qmode < 5u) {
+                            if (use_i8) g_qr_llrs_i8[idx] = bit ? int8_t{-96} : int8_t{96};
+                            else {
+                                const int16_t v = bit ? int16_t{-3200} : int16_t{3200};
+                                std::memcpy(q_unaligned + idx * 2u, &v, 2u);
+                            }
+                        } else if (qmode == 5u) {
+                            if (use_i8) g_qr_llrs_i8[idx] = bit ? int8_t{-128} : int8_t{127};
+                            else {
+                                const int16_t v = bit ? INT16_MIN : INT16_MAX;
+                                std::memcpy(q_unaligned + idx * 2u, &v, 2u);
+                            }
+                        } else {
+                            if (use_i8) g_qr_llrs_i8[idx] = static_cast<int8_t>(cur2.u8());
+                            else {
+                                const int16_t v = cur2.i16();
+                                std::memcpy(q_unaligned + idx * 2u, &v, 2u);
+                            }
+                        }
+                    }
+                } else {
+                    for (size_t b = 0u; b < qg.expected_llr_count; ++b) {
+                        const uint32_t bit = (g_qr_grid[b >> 3u] >> (7u - (b & 7u))) & 1u;
+                        if (qmode < 6u) {
+                            if (use_i8) g_qr_llrs_i8[b] = bit ? int8_t{-96} : int8_t{96};
+                            else {
+                                const int16_t v = bit ? int16_t{-3200} : int16_t{3200};
+                                std::memcpy(q_unaligned + b * 2u, &v, 2u);
+                            }
+                        } else {
+                            if (use_i8) g_qr_llrs_i8[b] = static_cast<int8_t>(cur2.u8());
+                            else {
+                                const int16_t v = cur2.i16();
+                                std::memcpy(q_unaligned + b * 2u, &v, 2u);
+                            }
+                        }
+                    }
+                }
+
+                bobcat_verify_policy_t qpol = pol_valid;
+                qpol.looks = qg.total_blocks;
+                bobcat_rx_t qrx{};
+                qrx.policy = &qpol;
+                qrx.data = use_i8
+                    ? bobcat_llr_i8(g_qr_llrs_i8, qg.expected_llr_count)
+                    : bobcat_llr_i16(reinterpret_cast<const int16_t *>(q_unaligned), qg.expected_llr_count);
+                qrx.reference = ((cur2.u8() & 1u) != 0u)
+                    ? bobcat_llr_empty()
+                    : bobcat_llr_t{ g_ref_q8, 32u, 16u };
+
+                std::memset(g_qr_out, 0xA5, qg.data_bytes);
+                bobcat_soft_result_t qsrep;
+                std::memset(&qsrep, 0x5A, sizeof(qsrep));
+                const bobcat_status_t qdst = ((cur2.u8() & 1u) != 0u)
+                    ? bobcat_plan_decode_soft(qrplan, &qrx, { nullptr, 0u }, ws_valid,
+                                              { g_qr_out, qg.data_bytes }, &qsrep, 1u)
+                    : bobcat_qr_model2_decode_soft(&ctx, &qp, &qrx, ws_valid,
+                                                   { g_qr_out, qg.data_bytes }, &qsrep);
+                assert_soft_report(qdst, g_qr_out, qg.data_bytes, qsrep);
+                if (is_deep_decode_status(qdst)) {
+                    ++g_deep.qr_model2;
+                }
+                if (qdst == BOBCAT_OK) {
+                    ++g_ok.qr_model2;
+                    if (qmode < 6u && std::memcmp(g_qr_out, g_qr_in, qg.data_bytes) != 0) {
+                        std::abort();
+                    }
+                } else if (qmode < 6u) {
+                    std::abort();
+                }
+
+                // 59. Self-describing QR Model 2 (version=0 & BOBCAT_QR_FLAG_AUTO_FORMAT)
+                if (qp.input_kind == BOBCAT_QR_INPUT_GRID_LLRS) {
+                    bobcat_qr_model2_params_t aqp{};
+                    aqp.version = 0u;
+                    aqp.ec_level = 99u;
+                    aqp.mask_pattern = 99u;
+                    aqp.input_kind = BOBCAT_QR_INPUT_GRID_LLRS;
+                    aqp.soft_mode = 0u;
+                    aqp.flags = BOBCAT_QR_FLAG_AUTO_FORMAT;
+
+                    bobcat_verify_policy_t apol{};
+                    (void)bobcat_verify_policy_init(&apol);
+                    bobcat_rx_t arx{ &apol, qrx.data, bobcat_llr_empty() };
+
+                    std::memset(g_qr_out, 0xA5, BOBCAT_QR_MAX_DATA_BYTES);
+                    bobcat_soft_result_t asrep;
+                    std::memset(&asrep, 0x5A, sizeof(asrep));
+                    const bobcat_status_t adst = bobcat_qr_model2_decode_soft(
+                        &ctx, &aqp, &arx, ws_valid,
+                        { g_qr_out, BOBCAT_QR_MAX_DATA_BYTES }, &asrep);
+                    assert_soft_report(adst, g_qr_out, BOBCAT_QR_MAX_DATA_BYTES, asrep);
+                    if (is_deep_decode_status(adst)) {
+                        ++g_deep.qr_model2_auto;
+                    }
+                    if (adst == BOBCAT_OK) {
+                        ++g_ok.qr_model2_auto;
+                        if (qmode < 6u && std::memcmp(g_qr_out, g_qr_in, qg.data_bytes) != 0) {
+                            std::abort();
+                        }
+                    } else if (qmode < 6u) {
+                        std::abort();
+                    }
+                }
+            }
+        }
+
+        // 60. Extreme Adversarial Overflow & Extreme int64 Posterior Attacks
+        if (run_all_groups || (cur2.u8() & 7u) == 2u) {
+            const size_t wrap_cnt = (SIZE_MAX >> 1u) + 1u;
+            bobcat_rx_t wrx{};
+            wrx.policy = &pol_valid;
+            wrx.data = bobcat_llr_i16(g_llrs_q8, wrap_cnt);
+            wrx.reference = bobcat_llr_empty();
+
+            uint8_t sent_out[64];
+            std::memset(sent_out, 0xA5, sizeof(sent_out));
+            bobcat_soft_result_t sent_rep;
+            std::memset(&sent_rep, 0x5A, sizeof(sent_rep));
+
+            bobcat_qr_model2_params_t w_qr{};
+            w_qr.version = 1u;
+            w_qr.ec_level = BOBCAT_QR_EC_L;
+            w_qr.input_kind = BOBCAT_QR_INPUT_GRID_LLRS;
+            if (bobcat_qr_model2_decode_soft(&ctx, &w_qr, &wrx, ws_valid, { sent_out, sizeof(sent_out) }, &sent_rep) == BOBCAT_OK) std::abort();
+            bobcat_tpc_params_t w_tpc{};
+            w_tpc.profile = BOBCAT_TPC_128X128;
+            if (bobcat_tpc_decode_soft(&ctx, &w_tpc, &wrx, ws_valid, { sent_out, sizeof(sent_out) }, &sent_rep) == BOBCAT_OK) std::abort();
+            bobcat_ble_params_t w_ble{};
+            w_ble.spreading = 8u;
+            w_ble.pdu_bits = 16u;
+            if (bobcat_ble_decode(&ctx, &w_ble, &wrx, ws_valid, { sent_out, sizeof(sent_out) }, &sent_rep) == BOBCAT_OK) std::abort();
+            bobcat_rfid_params_t w_rf{};
+            w_rf.profile = BOBCAT_RFID_QUERY;
+            if (bobcat_rfid_decode(&ctx, &w_rf, &wrx, ws_valid, { sent_out, sizeof(sent_out) }, &sent_rep) == BOBCAT_OK) std::abort();
+            bobcat_adsb_params_t w_ad{};
+            w_ad.flags = BOBCAT_EXPERIMENTAL_ADSB;
+            w_ad.known_address = BOBCAT_NO_INDEX;
+            w_ad.burst_start = BOBCAT_NO_INDEX;
+            if (bobcat_adsb_decode(&ctx_adsb, &w_ad, &wrx, { nullptr, 0u }, ws_valid, { sent_out, sizeof(sent_out) }, &sent_rep) == BOBCAT_OK) std::abort();
+            bobcat_vara_hf_params_t w_vh{};
+            w_vh.k = 128u;
+            w_vh.rate = BOBCAT_RATE_1_2;
+            w_vh.control = BOBCAT_CONTROL_WAVA;
+            w_vh.session = 0x1234u;
+            w_vh.sequence = 1u;
+            bobcat_round_t sent_rnd;
+            std::memset(&sent_rnd, 0xA5, sizeof(sent_rnd));
+            if (bobcat_vara_hf_control_decode(&ctx, &w_vh, &wrx, ws_valid, &sent_rnd, &sent_rep) == BOBCAT_OK) std::abort();
+            assert_all_byte(&sent_rnd, sizeof(sent_rnd), 0xA5u);
+            bobcat_verify_policy_t vpol_init = pol_valid;
+            vpol_init.tail_mode = BOBCAT_TAIL_ANALYTIC;
+            vpol_init.fa_bits = 24u;
+            vpol_init.odds_bits = 20u;
+            vpol_init.looks = 40u;
+            size_t vh_st_bytes = 0u;
+            if (bobcat_vara_hf_state_bytes(&w_vh, &vh_st_bytes) != BOBCAT_OK) std::abort();
+            bobcat_vara_state_t *w_vs = nullptr;
+            if (bobcat_vara_hf_init(&ctx, &w_vh, &vpol_init, { g_vara_state_storage, vh_st_bytes }, &w_vs) != BOBCAT_OK) std::abort();
+            bobcat_round_t v_rnd{ BOBCAT_HF_DATA, 0u, 0u, 0x1234u, 1u, 128u, BOBCAT_RATE_1_2 };
+            if (bobcat_vara_hf_combine(&ctx, w_vs, &v_rnd, &wrx, ws_valid) == BOBCAT_OK) std::abort();
+            assert_all_byte(sent_out, sizeof(sent_out), 0xA5u);
+            assert_all_byte(&sent_rep, sizeof(sent_rep), 0x5Au);
+
+            static constexpr int64_t kExtMass[4] = { BOBCAT_LOG_ZERO, INT64_MIN + 1, 0, INT64_MAX };
+            bobcat_candidate_t ecands[4]{};
+            for (uint32_t ci = 0u; ci < 4u; ++ci) {
+                const int64_t a = kExtMass[(cur2.u8() + ci) & 3u];
+                const int64_t b = kExtMass[(cur2.u8() + ci + 1u) & 3u];
+                ecands[ci].log_mass_lo = (a < b) ? a : b;
+                ecands[ci].log_mass_hi = (a < b) ? b : a;
+                ecands[ci].index = ci;
+                ecands[ci].checked = BOBCAT_CHECK_SYNDROME;
+                ecands[ci].failed = 0u;
+            }
+            bobcat_evidence_t eev{};
+            eev.flags = (cur2.u8() & 1u) ? static_cast<uint32_t>(BOBCAT_V_COMPLETE) : 0u;
+            eev.omitted_hi = kExtMass[cur2.u8() & 3u];
+            eev.reference_lo = kExtMass[cur2.u8() & 3u];
+            bobcat_verify_result_t evr;
+            std::memset(&evr, 0xA5, sizeof(evr));
+            const bobcat_status_t evst = bobcat_verify(
+                &ctx, &pol_valid, &eev, ecands, 4u, ws_valid, &evr);
+            if (evst != BOBCAT_OK) {
+                assert_all_byte(&evr, sizeof(evr), 0xA5u);
+            }
+        }
     }
 
     return 0;
@@ -1927,7 +2339,7 @@ int main(int argc, char **argv) {
         LLVMFuzzerTestOneInput(buf, (it & 3u) == 0u ? 16u : sizeof(buf));
     }
     verify_all_deep_counters(smoke ? "test_fuzz_c_api --smoke" : "test_fuzz_c_api");
-    std::printf("PASS: test_fuzz_c_api (%u 60/60-export deep+adversarial transactions, 0 crashes, 0 VTC leaks)\n",
+    std::printf("PASS: test_fuzz_c_api (%u 67/67-export deep+adversarial transactions, 0 crashes, 0 VTC leaks)\n",
                 iters);
     return 0;
 }

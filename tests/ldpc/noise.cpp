@@ -1,5 +1,5 @@
 /*
- * Bobcat (BOBCAT_1.0) — M3-A LDPC_HF >= 3,000,000 Independent H0 Null-Noise Certification (0 False Accepts)
+ * Bobcat (BOBCAT_2.0) — M3-A LDPC_HF >= 3,000,000 Independent H0 Null-Noise Certification (0 False Accepts)
  * Copyright (c) 2026 Christopher A. Taylor.  All rights reserved.
  * SPDX-License-Identifier: BSD-3-Clause
  */

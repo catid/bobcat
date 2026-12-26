@@ -195,6 +195,10 @@ type QrInputKind uint32
 const (
 	QrInputCodewordLLRs QrInputKind = C.BOBCAT_QR_INPUT_CODEWORD_LLRS
 	QrInputGridLLRs     QrInputKind = C.BOBCAT_QR_INPUT_GRID_LLRS
+
+	QrFlagAutoFormat    uint32 = C.BOBCAT_QR_FLAG_AUTO_FORMAT
+	QrMaxDataBytes      int    = C.BOBCAT_QR_MAX_DATA_BYTES
+	QrMaxWorkspaceBytes int    = C.BOBCAT_QR_MAX_WORKSPACE_BYTES
 )
 
 // QrModel2Params configures ISO/IEC 18004 QR Model 2 (Versions 1..40) soft RS operations (exports 65..67).

@@ -1,5 +1,5 @@
 /*
- * Bobcat (BOBCAT_1.0) — Section 3.3 smoke KATs, 45,056 golden cases, PROT_READ traps & Section 5.4 dB gains
+ * Bobcat (BOBCAT_2.0) — Section 3.3 smoke KATs, 45,056 golden cases, PROT_READ traps & Section 5.4 dB gains
  * Copyright (c) 2026 Christopher A. Taylor.  All rights reserved.
  * SPDX-License-Identifier: BSD-3-Clause
  */

@@ -1,5 +1,5 @@
 /*
- * Bobcat (BOBCAT_1.0) — Shared zero-spill 512-bit AVX-512 (F+BW+VL, no DQ) ACS/WAVA/MLSE cores
+ * Bobcat (BOBCAT_2.0) — Shared zero-spill 512-bit AVX-512 (F+BW+VL, no DQ) ACS/WAVA/MLSE cores
  * Copyright (c) 2026 Christopher A. Taylor.  All rights reserved.
  * SPDX-License-Identifier: BSD-3-Clause
  */

@@ -1,5 +1,5 @@
 /*
- * Bobcat (BOBCAT_1.0) — Runtime ISA dispatch for OSD per-TU SIMD kernels
+ * Bobcat (BOBCAT_2.0) — Runtime ISA dispatch for OSD per-TU SIMD kernels
  * Copyright (c) 2026 Christopher A. Taylor.  All rights reserved.
  * SPDX-License-Identifier: BSD-3-Clause
  */

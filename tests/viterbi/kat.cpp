@@ -1,5 +1,5 @@
 /*
- * Bobcat (BOBCAT_1.0) — Frozen KAT & Preset Wire-Vector Suite for Viterbi, WAVA, CCSDS & MLSE
+ * Bobcat (BOBCAT_2.0) — Frozen KAT & Preset Wire-Vector Suite for Viterbi, WAVA, CCSDS & MLSE
  * Copyright (c) 2026 Christopher A. Taylor.  All rights reserved.
  * SPDX-License-Identifier: BSD-3-Clause
  */

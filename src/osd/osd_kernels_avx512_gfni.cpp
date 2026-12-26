@@ -1,5 +1,5 @@
 /*
- * Bobcat (BOBCAT_1.0) — OSD AVX-512+GFNI 64-lane nibble-LUT Gray-code kernel TU (zero ZMM spills, zero AVX512DQ)
+ * Bobcat (BOBCAT_2.0) — OSD AVX-512+GFNI 64-lane nibble-LUT Gray-code kernel TU (zero ZMM spills, zero AVX512DQ)
  * Copyright (c) 2026 Christopher A. Taylor.  All rights reserved.
  * SPDX-License-Identifier: BSD-3-Clause
  */

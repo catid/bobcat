@@ -1,5 +1,5 @@
 /*
- * Bobcat (BOBCAT_1.0) — Single-use Verify-Then-Commit (VTC) barrier
+ * Bobcat (BOBCAT_2.0) — Single-use Verify-Then-Commit (VTC) barrier
  * Copyright (c) 2026 Christopher A. Taylor.  All rights reserved.
  * SPDX-License-Identifier: BSD-3-Clause
  */

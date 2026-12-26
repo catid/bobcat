@@ -1,5 +1,5 @@
 /*
- * Bobcat (BOBCAT_1.0) — OSD WebAssembly SIMD128 16-lane nibble-LUT Gray-code TU (zero FP ops)
+ * Bobcat (BOBCAT_2.0) — OSD WebAssembly SIMD128 16-lane nibble-LUT Gray-code TU (zero FP ops)
  * Copyright (c) 2026 Christopher A. Taylor.  All rights reserved.
  * SPDX-License-Identifier: BSD-3-Clause
  */

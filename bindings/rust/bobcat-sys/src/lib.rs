@@ -6,7 +6,7 @@ use core::mem::{align_of, offset_of, size_of};
 
 pub const BOBCAT_VERSION_MAJOR: u32 = 2;
 pub const BOBCAT_VERSION_MINOR: u32 = 0;
-pub const BOBCAT_VERSION_PATCH: u32 = 0;
+pub const BOBCAT_VERSION_PATCH: u32 = 1;
 pub const BOBCAT_ABI_VERSION: u32 = 0x0002_0000;
 pub const BOBCAT_WORKSPACE_ALIGN: usize = 64;
 pub const BOBCAT_MAX_WORDS: u32 = 4096;
@@ -82,6 +82,9 @@ pub const BOBCAT_QR_EC_H: bobcat_qr_ec_level_t = 3;
 pub type bobcat_qr_input_kind_t = u32;
 pub const BOBCAT_QR_INPUT_CODEWORD_LLRS: bobcat_qr_input_kind_t = 0;
 pub const BOBCAT_QR_INPUT_GRID_LLRS: bobcat_qr_input_kind_t = 1;
+pub const BOBCAT_QR_FLAG_AUTO_FORMAT: u32 = 0x0000_0001;
+pub const BOBCAT_QR_MAX_DATA_BYTES: usize = 2956;
+pub const BOBCAT_QR_MAX_WORKSPACE_BYTES: usize = 720_896;
 
 // Verification structural check flags
 pub const BOBCAT_CHECK_SYNDROME: u32 = 1;
@@ -144,7 +147,6 @@ pub const BOBCAT_SHORT_CHASE: u32 = 2;
 pub const BOBCAT_SHORT_FLAG_POLARITY_INVARIANT: u32 = 1;
 pub const BOBCAT_SHORT_FLAG_ANTIPODAL_HALF_SPACE: u32 = 2;
 pub const BOBCAT_SHORT_FLAG_TC63_IGNORE_FILLER: u32 = 4;
-pub const BOBCAT_TC63_IGNORE_FILLER: u32 = BOBCAT_SHORT_FLAG_TC63_IGNORE_FILLER;
 
 // Convolutional, concatenated & line code constants
 pub const BOBCAT_ZERO_TAIL: u32 = 1;

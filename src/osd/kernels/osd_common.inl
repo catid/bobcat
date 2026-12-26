@@ -1,5 +1,5 @@
 /*
- * Bobcat (BOBCAT_1.0) — Shared templated OSD kernel body (included per-ISA inside anonymous namespace)
+ * Bobcat (BOBCAT_2.0) — Shared templated OSD kernel body (included per-ISA inside anonymous namespace)
  * Copyright (c) 2026 Christopher A. Taylor.  All rights reserved.
  * SPDX-License-Identifier: BSD-3-Clause
  */

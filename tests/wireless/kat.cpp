@@ -1,5 +1,5 @@
 /*
- * Bobcat (BOBCAT_1.0) — Gated Wireless Normative KATs, VTC PROT_READ & Thread Stress
+ * Bobcat (BOBCAT_2.0) — Gated Wireless Normative KATs, VTC PROT_READ & Thread Stress
  * Covers ADS-B (exports 44-45), BLE Coded PHY (46-48), and RFID Gen2 (49-50).
  * Copyright (c) 2026 Christopher A. Taylor.  All rights reserved.
  * SPDX-License-Identifier: BSD-3-Clause

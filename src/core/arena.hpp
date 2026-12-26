@@ -1,5 +1,5 @@
 /*
- * Bobcat (BOBCAT_1.0) — Checked 64-byte-aligned caller workspace bump cursor
+ * Bobcat (BOBCAT_2.0) — Checked 64-byte-aligned caller workspace bump cursor
  * Copyright (c) 2026 Christopher A. Taylor.  All rights reserved.
  * SPDX-License-Identifier: BSD-3-Clause
  */

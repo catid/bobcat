@@ -1,5 +1,5 @@
 /*
- * Bobcat (BOBCAT_1.0) — BHF1 / bobcat_vara_hf Normative KATs, VTC PROT_READ & Thread Stress
+ * Bobcat (BOBCAT_2.0) — BHF1 / bobcat_vara_hf Normative KATs, VTC PROT_READ & Thread Stress
  * Copyright (c) 2026 Christopher A. Taylor.  All rights reserved.
  * SPDX-License-Identifier: BSD-3-Clause
  */

@@ -1,5 +1,5 @@
 /*
- * Bobcat (BOBCAT_1.0) — Native AES(0x11B) Cantor Subspace Tower & LCH-256 Tables
+ * Bobcat (BOBCAT_2.0) — Native AES(0x11B) Cantor Subspace Tower & LCH-256 Tables
  * Copyright (c) 2026 Christopher A. Taylor.  All rights reserved.
  * SPDX-License-Identifier: BSD-3-Clause
  *

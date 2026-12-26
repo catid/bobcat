@@ -1,5 +1,5 @@
 /*
- * Bobcat (BOBCAT_1.0) — Cleanroom scalar OSD oracle (32,768 preset encodings, recursive Gray & exhaustive ML)
+ * Bobcat (BOBCAT_2.0) — Cleanroom scalar OSD oracle (32,768 preset encodings, recursive Gray & exhaustive ML)
  * Copyright (c) 2026 Christopher A. Taylor.  All rights reserved.
  * SPDX-License-Identifier: BSD-3-Clause
  */

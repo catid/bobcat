@@ -1,5 +1,5 @@
 /*
- * Bobcat (BOBCAT_1.0) — 18,000,000-trial H0 null-noise certification (L=1,2,64 x 2 models)
+ * Bobcat (BOBCAT_2.0) — 18,000,000-trial H0 null-noise certification (L=1,2,64 x 2 models)
  * Copyright (c) 2026 Christopher A. Taylor.  All rights reserved.
  * SPDX-License-Identifier: BSD-3-Clause
  */

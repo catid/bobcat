@@ -1,5 +1,5 @@
 /*
- * Bobcat (BOBCAT_1.0) — Gated Wireless Cross-ISA Parity & Section 5.4 Sensitivity Gates
+ * Bobcat (BOBCAT_2.0) — Gated Wireless Cross-ISA Parity & Section 5.4 Sensitivity Gates
  * Verifies 0 mismatches across all supported ISAs and AWGN/PPM dB gains at FER 0.01.
  * Copyright (c) 2026 Christopher A. Taylor.  All rights reserved.
  * SPDX-License-Identifier: BSD-3-Clause

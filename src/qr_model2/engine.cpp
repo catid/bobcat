@@ -10,6 +10,7 @@
 #include "core/checked.hpp"
 #include "core/commit.hpp"
 #include "core/private.hpp"
+#include "golay/internal.hpp"
 #include "rs1b/internal.hpp"
 #include "verify/internal.hpp"
 
@@ -439,6 +440,122 @@ static uint32_t ceil_log2_blocks_u32(uint32_t v) noexcept {
     return 64u - clz64(static_cast<uint64_t>(v - 1u));
 }
 
+static inline int64_t sat_add_i64(int64_t a, int64_t b) noexcept {
+    if (b > 0 && a > INT64_MAX - b) {
+        return INT64_MAX;
+    }
+    if (b < 0 && a < INT64_MIN - b) {
+        return INT64_MIN;
+    }
+    return a + b;
+}
+
+static inline int64_t sat_gap_i64(int64_t hi, int64_t lo) noexcept {
+    const uint64_t diff = static_cast<uint64_t>(hi) - static_cast<uint64_t>(lo);
+    return (diff > static_cast<uint64_t>(INT64_MAX)) ? INT64_MAX : static_cast<int64_t>(diff);
+}
+
+static inline int32_t read_qr_grid_llr(
+    const uint8_t *raw_src,
+    const int8_t *src8,
+    uint32_t width,
+    size_t idx) noexcept {
+    return (width == 16u)
+        ? static_cast<int32_t>(load_unaligned_qr_i16(raw_src + idx * 2u))
+        : static_cast<int32_t>(src8[idx]);
+}
+
+// Extract 64 disjoint top-left 8x8 finder + white-separator LLRs sign-normalized to all-zeros
+// (+LLR = agrees with ISO/IEC 18004 finder module, -LLR = disagrees). Disjoint from BCH(15,5)
+// format strips, BCH(18,6) version blocks, and all RS data/parity codewords.
+static void extract_qr_finder_ref_llrs(
+    const uint8_t *raw_src,
+    const int8_t *src8,
+    uint32_t width,
+    uint32_t dim,
+    int16_t *out_i16,
+    int8_t *out_i8,
+    bool *out_clamped) noexcept {
+    size_t k = 0u;
+    for (uint32_t r = 0u; r < 8u; ++r) {
+        for (uint32_t c = 0u; c < 8u; ++c) {
+            const bool dark =
+                (r < 7u && c < 7u) &&
+                (r == 0u || r == 6u || c == 0u || c == 6u ||
+                 (r >= 2u && r <= 4u && c >= 2u && c <= 4u));
+            int32_t v = read_qr_grid_llr(raw_src, src8, width, static_cast<size_t>(r) * dim + c);
+            if (dark) {
+                if (width == 16u && v == -32768) {
+                    v = 32767;
+                    *out_clamped = true;
+                } else if (width == 8u && v == -128) {
+                    v = 127;
+                    *out_clamped = true;
+                } else {
+                    v = -v;
+                }
+            }
+            if (width == 16u) {
+                out_i16[k] = static_cast<int16_t>(v);
+            } else {
+                out_i8[k] = static_cast<int8_t>(v);
+            }
+            ++k;
+        }
+    }
+}
+
+// Extract both MSB-first 15-bit format strips (30 LLRs total) matching BOBCAT_SHORT_QR_FORMAT (copies=2).
+static void extract_qr_format_llrs(
+    const uint8_t *raw_src,
+    const int8_t *src8,
+    uint32_t width,
+    uint32_t dim,
+    int16_t *out_i16,
+    int8_t *out_i8) noexcept {
+    static constexpr uint8_t kCopy1R[15] = { 8, 8, 8, 8, 8, 8, 8, 8, 7, 5, 4, 3, 2, 1, 0 };
+    static constexpr uint8_t kCopy1C[15] = { 0, 1, 2, 3, 4, 5, 7, 8, 8, 8, 8, 8, 8, 8, 8 };
+    for (uint32_t j = 0u; j < 15u; ++j) {
+        const int32_t v1 = read_qr_grid_llr(
+            raw_src, src8, width, static_cast<size_t>(kCopy1R[j]) * dim + kCopy1C[j]);
+        const size_t idx2 = (j < 7u)
+            ? (static_cast<size_t>(dim - 1u - j) * dim + 8u)
+            : (8u * dim + (dim - 8u + (j - 7u)));
+        const int32_t v2 = read_qr_grid_llr(raw_src, src8, width, idx2);
+        if (width == 16u) {
+            out_i16[j] = static_cast<int16_t>(v1);
+            out_i16[15u + j] = static_cast<int16_t>(v2);
+        } else {
+            out_i8[j] = static_cast<int8_t>(v1);
+            out_i8[15u + j] = static_cast<int8_t>(v2);
+        }
+    }
+}
+
+// Extract both MSB-first 18-bit version blocks (36 LLRs total) matching BOBCAT_SHORT_QR_VERSION (copies=2).
+static void extract_qr_version_llrs(
+    const uint8_t *raw_src,
+    const int8_t *src8,
+    uint32_t width,
+    uint32_t dim,
+    int16_t *out_i16,
+    int8_t *out_i8) noexcept {
+    for (uint32_t j = 0u; j < 18u; ++j) {
+        const uint32_t bit = 17u - j;
+        const uint32_t a = dim - 11u + (bit % 3u);
+        const uint32_t b = bit / 3u;
+        const int32_t v1 = read_qr_grid_llr(raw_src, src8, width, static_cast<size_t>(a) * dim + b);
+        const int32_t v2 = read_qr_grid_llr(raw_src, src8, width, static_cast<size_t>(b) * dim + a);
+        if (width == 16u) {
+            out_i16[j] = static_cast<int16_t>(v1);
+            out_i16[18u + j] = static_cast<int16_t>(v2);
+        } else {
+            out_i8[j] = static_cast<int8_t>(v1);
+            out_i8[18u + j] = static_cast<int8_t>(v2);
+        }
+    }
+}
+
 static bobcat_status_t compute_qr_geometry_and_rs_params(
     const bobcat_qr_model2_params_t *p,
     bobcat_qr_model2_geometry_t *out_geom,
@@ -779,11 +896,17 @@ bobcat_status_t qr_model2_decode_soft_entry(
     if (st != BOBCAT_OK) {
         return st;
     }
-    const size_t elem_bytes = (rx->data.width == 16u) ? 2u : 1u;
-    const size_t data_llr_bytes = rx->data.count * elem_bytes;
-    const size_t ref_llr_bytes = rx->reference.count * (rx->reference.width == 16u ? 2u : 1u);
-    if (!span_address_valid(rx->data.data, data_llr_bytes) ||
-        (rx->reference.data != nullptr && !span_address_valid(rx->reference.data, ref_llr_bytes))) {
+    if (p == nullptr || !is_aligned_ptr(p, alignof(bobcat_qr_model2_params_t))) {
+        return BOBCAT_ERR_INVALID_ARG;
+    }
+    if (!span_address_valid(p, sizeof(*p))) {
+        return BOBCAT_ERR_OVERFLOW;
+    }
+
+    size_t data_llr_bytes = 0u;
+    size_t ref_llr_bytes = 0u;
+    if (!checked_llr_span_bytes(rx->data, &data_llr_bytes) ||
+        !checked_llr_span_bytes(rx->reference, &ref_llr_bytes)) {
         return BOBCAT_ERR_OVERFLOW;
     }
     const SpanRef spans[8] = {
@@ -815,9 +938,199 @@ bobcat_status_t qr_model2_decode_soft_entry(
         return st;
     }
 
+    if ((p->flags & ~static_cast<uint32_t>(BOBCAT_QR_FLAG_AUTO_FORMAT)) != 0u) {
+        return BOBCAT_ERR_INVALID_ARG;
+    }
+    if (p->input_kind > static_cast<uint32_t>(BOBCAT_QR_INPUT_GRID_LLRS)) {
+        return BOBCAT_ERR_INVALID_ARG;
+    }
+    const uint32_t eff_soft = (p->soft_mode == 0u)
+        ? static_cast<uint32_t>(BOBCAT_RS_GMD_CHASE)
+        : p->soft_mode;
+    if (eff_soft != static_cast<uint32_t>(BOBCAT_RS_GMD_CHASE) &&
+        eff_soft != static_cast<uint32_t>(BOBCAT_RS_GRAY_CHASE2)) {
+        return BOBCAT_ERR_INVALID_ARG;
+    }
+
+    const bool auto_version = (p->version == 0u);
+    const bool auto_format = ((p->flags & static_cast<uint32_t>(BOBCAT_QR_FLAG_AUTO_FORMAT)) != 0u);
+    if ((auto_version || auto_format) &&
+        p->input_kind != static_cast<uint32_t>(BOBCAT_QR_INPUT_GRID_LLRS)) {
+        return BOBCAT_ERR_INVALID_ARG;
+    }
+    if (!auto_version && p->version > 40u) {
+        return BOBCAT_ERR_UNSUPPORTED_PROFILE;
+    }
+    if (!auto_format &&
+        (p->ec_level > static_cast<uint32_t>(BOBCAT_QR_EC_H) || p->mask_pattern > 7u)) {
+        return BOBCAT_ERR_INVALID_ARG;
+    }
+
+    uint32_t eff_version = p->version;
+    if (auto_version) {
+        for (uint32_t vc = 1u; vc <= 40u; ++vc) {
+            const size_t d = static_cast<size_t>(17u + 4u * vc);
+            if (d * d == rx->data.count) {
+                eff_version = vc;
+                break;
+            }
+        }
+        if (eff_version == 0u) {
+            return BOBCAT_ERR_INVALID_ARG;
+        }
+    }
+
+    if (workspace.bytes < BOBCAT_QR_MAX_WORKSPACE_BYTES) {
+        return BOBCAT_ERR_WORKSPACE_TOO_SMALL;
+    }
+    if (p->input_kind == static_cast<uint32_t>(BOBCAT_QR_INPUT_GRID_LLRS)) {
+        const size_t exp_grid = static_cast<size_t>(17u + 4u * eff_version) * (17u + 4u * eff_version);
+        if (rx->data.count != exp_grid) {
+            return BOBCAT_ERR_INVALID_ARG;
+        }
+    }
+
+    const bool verify_ver_hdr = (auto_version && eff_version >= 7u);
+    const uint32_t hdr_expected = (verify_ver_hdr ? 1u : 0u) + (auto_format ? 1u : 0u);
+    const uint32_t max_rs_blocks = auto_format
+        ? static_cast<uint32_t>(kQrTable9[eff_version - 1u][BOBCAT_QR_EC_H].total_blocks)
+        : static_cast<uint32_t>(kQrTable9[eff_version - 1u][p->ec_level].total_blocks);
+
+    bobcat_verify_policy_t eff_pol = *rx->policy;
+    if (auto_version || auto_format) {
+        const uint32_t min_joint_looks = max_rs_blocks + hdr_expected;
+        if (eff_pol.looks < min_joint_looks) {
+            eff_pol.looks = min_joint_looks;
+        }
+    }
+
+    clear_workspace_diag(workspace);
+
+    uint32_t eff_ec_level = p->ec_level;
+    uint32_t eff_mask_pattern = p->mask_pattern;
+    bobcat_soft_result_t hdr_reps[2]{};
+    uint32_t hdr_rep_cnt = 0u;
+    bool finder_ref_clamped = false;
+
+    if (verify_ver_hdr || auto_format) {
+        const uint32_t dim = 17u + 4u * eff_version;
+        const uint8_t *raw_hdr = static_cast<const uint8_t *>(rx->data.data);
+        const int8_t *src8_hdr = (rx->data.width == 8u) ? static_cast<const int8_t *>(rx->data.data) : nullptr;
+
+        alignas(64) int16_t finder_i16[64];
+        alignas(64) int8_t finder_i8[64];
+        bobcat_llr_t hdr_ref = rx->reference;
+        if (hdr_ref.count == 0u) {
+            extract_qr_finder_ref_llrs(
+                raw_hdr, src8_hdr, rx->data.width, dim, finder_i16, finder_i8, &finder_ref_clamped);
+            hdr_ref = (rx->data.width == 16u)
+                ? bobcat_llr_i16(finder_i16, 64u)
+                : bobcat_llr_i8(finder_i8, 64u);
+        }
+
+        bobcat_rw_t hdr_ws{
+            static_cast<uint8_t *>(workspace.data) + 256u,
+            workspace.bytes - 256u
+        };
+
+        if (verify_ver_hdr) {
+            alignas(64) int16_t ver_i16[36];
+            alignas(64) int8_t ver_i8[36];
+            extract_qr_version_llrs(raw_hdr, src8_hdr, rx->data.width, dim, ver_i16, ver_i8);
+            bobcat_rx_t ver_rx{};
+            ver_rx.data = (rx->data.width == 16u)
+                ? bobcat_llr_i16(ver_i16, 36u)
+                : bobcat_llr_i8(ver_i8, 36u);
+            ver_rx.reference = hdr_ref;
+            ver_rx.policy = &eff_pol;
+
+            bobcat_golay_short_params_t ver_p{};
+            ver_p.profile = BOBCAT_SHORT_QR_VERSION;
+            ver_p.algorithm = BOBCAT_SHORT_ML;
+            ver_p.copies = 2u;
+
+            uint8_t ver_out = 0u;
+            bobcat_soft_result_t ver_rep{};
+            st = golay::golay_short_decode_soft_entry(
+                ctx, &ver_p, &ver_rx, hdr_ws, { &ver_out, 1u }, &ver_rep);
+            if (st != BOBCAT_OK) {
+                bobcat_soft_result_t sub_diag{};
+                if (bobcat_workspace_soft_diag({ hdr_ws.data, hdr_ws.bytes }, &sub_diag) == BOBCAT_OK) {
+                    if (finder_ref_clamped) {
+                        sub_diag.verify.flags |= BOBCAT_V_CLAMPED;
+                    }
+                    stage_workspace_soft_diag(workspace, sub_diag);
+                }
+                return st;
+            }
+            const uint32_t decoded_ver = static_cast<uint32_t>(ver_out >> 2u);
+            if (decoded_ver != eff_version) {
+                ver_rep.verify.accepted = 0u;
+                ver_rep.verify.winner = BOBCAT_NO_INDEX;
+                ver_rep.kind = 0u;
+                if (finder_ref_clamped) {
+                    ver_rep.verify.flags |= BOBCAT_V_CLAMPED;
+                }
+                stage_workspace_soft_diag(workspace, ver_rep);
+                return BOBCAT_ERR_REJECTED_UNVERIFIED;
+            }
+            if (finder_ref_clamped) {
+                ver_rep.verify.flags |= BOBCAT_V_CLAMPED;
+            }
+            hdr_reps[hdr_rep_cnt++] = ver_rep;
+        }
+
+        if (auto_format) {
+            alignas(64) int16_t fmt_i16[30];
+            alignas(64) int8_t fmt_i8[30];
+            extract_qr_format_llrs(raw_hdr, src8_hdr, rx->data.width, dim, fmt_i16, fmt_i8);
+            bobcat_rx_t fmt_rx{};
+            fmt_rx.data = (rx->data.width == 16u)
+                ? bobcat_llr_i16(fmt_i16, 30u)
+                : bobcat_llr_i8(fmt_i8, 30u);
+            fmt_rx.reference = hdr_ref;
+            fmt_rx.policy = &eff_pol;
+
+            bobcat_golay_short_params_t fmt_p{};
+            fmt_p.profile = BOBCAT_SHORT_QR_FORMAT;
+            fmt_p.algorithm = BOBCAT_SHORT_ML;
+            fmt_p.copies = 2u;
+
+            uint8_t fmt_out = 0u;
+            bobcat_soft_result_t fmt_rep{};
+            st = golay::golay_short_decode_soft_entry(
+                ctx, &fmt_p, &fmt_rx, hdr_ws, { &fmt_out, 1u }, &fmt_rep);
+            if (st != BOBCAT_OK) {
+                bobcat_soft_result_t sub_diag{};
+                if (bobcat_workspace_soft_diag({ hdr_ws.data, hdr_ws.bytes }, &sub_diag) == BOBCAT_OK) {
+                    if (finder_ref_clamped) {
+                        sub_diag.verify.flags |= BOBCAT_V_CLAMPED;
+                    }
+                    stage_workspace_soft_diag(workspace, sub_diag);
+                }
+                return st;
+            }
+            if (finder_ref_clamped) {
+                fmt_rep.verify.flags |= BOBCAT_V_CLAMPED;
+            }
+            const uint32_t m5 = static_cast<uint32_t>(fmt_out >> 3u) & 0x1Fu;
+            eff_ec_level = ((m5 >> 3u) & 3u) ^ 1u; // 01->L(0), 00->M(1), 11->Q(2), 10->H(3)
+            eff_mask_pattern = m5 & 7u;
+            hdr_reps[hdr_rep_cnt++] = fmt_rep;
+        }
+        clear_workspace_diag(workspace);
+    }
+
+    bobcat_qr_model2_params_t eff_p = *p;
+    eff_p.version = eff_version;
+    eff_p.ec_level = eff_ec_level;
+    eff_p.mask_pattern = eff_mask_pattern;
+    eff_p.soft_mode = eff_soft;
+    eff_p.flags = 0u;
+
     bobcat_qr_model2_geometry_t g{};
     bobcat_rs1b_params_t rs1{}, rs2{};
-    st = compute_qr_geometry_and_rs_params(p, &g, &rs1, &rs2);
+    st = compute_qr_geometry_and_rs_params(&eff_p, &g, &rs1, &rs2);
     if (st != BOBCAT_OK) {
         return st;
     }
@@ -830,10 +1143,9 @@ bobcat_status_t qr_model2_decode_soft_entry(
     if (data.bytes < g.data_bytes) {
         return BOBCAT_ERR_BUFFER_TOO_SMALL;
     }
-    if (rx->policy->looks < g.total_blocks) {
+    if (!auto_version && !auto_format && rx->policy->looks < g.total_blocks) {
         return BOBCAT_ERR_CALIBRATION;
     }
-    clear_workspace_diag(workspace);
 
     ArenaCursor arena{};
     if (!ArenaCursor::init(&arena, workspace)) {
@@ -855,7 +1167,8 @@ bobcat_status_t qr_model2_decode_soft_entry(
     uint8_t *staged_data = arena.alloc_array<uint8_t>(g.data_bytes);
     uint8_t *func_map = arena.alloc_array<uint8_t>(static_cast<size_t>(g.dimension) * g.dimension);
     uint32_t *cw_bit_off = arena.alloc_array<uint32_t>(g.total_codewords);
-    int64_t *err_tree = arena.alloc_array<int64_t>(g.total_blocks);
+    const uint32_t total_comp = g.total_blocks + hdr_rep_cnt;
+    int64_t *err_tree = arena.alloc_array<int64_t>(total_comp);
     bobcat_rx_t *rx_arr = arena.alloc_array<bobcat_rx_t>(g.total_blocks);
     bobcat_soft_result_t *rep_arr = arena.alloc_array<bobcat_soft_result_t>(g.total_blocks);
 
@@ -900,7 +1213,7 @@ bobcat_status_t qr_model2_decode_soft_entry(
             }
         }
     } else {
-        build_qr_function_map(p->version, func_map, nullptr);
+        build_qr_function_map(eff_p.version, func_map, nullptr);
         const uint32_t dim = g.dimension;
         const int8_t *src8 = (rx->data.width == 8u) ? static_cast<const int8_t *>(rx->data.data) : nullptr;
         size_t bit_cursor = 0u;
@@ -922,7 +1235,7 @@ bobcat_status_t qr_model2_decode_soft_entry(
                         int32_t v = (rx->data.width == 16u)
                             ? static_cast<int32_t>(load_unaligned_qr_i16(raw_src + idx * 2u))
                             : static_cast<int32_t>(src8[idx]);
-                        if (qr_mask_bit(p->mask_pattern, r, c)) {
+                        if (qr_mask_bit(eff_p.mask_pattern, r, c)) {
                             if (rx->data.width == 16u && v == -32768) {
                                 v = 32767;
                                 grid_mask_clamped = true;
@@ -953,7 +1266,7 @@ bobcat_status_t qr_model2_decode_soft_entry(
     // Populate unpadded per-block bobcat_rx_t descriptors (Group 1 at n1*8 bits, Group 2 at n2*8 bits!)
     for (uint32_t b = 0u; b < g.group1_blocks; ++b) {
         const size_t cnt = static_cast<size_t>(g.group1_n) * 8u;
-        rx_arr[b].policy = rx->policy;
+        rx_arr[b].policy = &eff_pol;
         rx_arr[b].reference = rx->reference;
         rx_arr[b].data.width = rx->data.width;
         rx_arr[b].data.count = cnt;
@@ -964,7 +1277,7 @@ bobcat_status_t qr_model2_decode_soft_entry(
     for (uint32_t b2 = 0u; b2 < g.group2_blocks; ++b2) {
         const uint32_t b = g.group1_blocks + b2;
         const size_t cnt = static_cast<size_t>(g.group2_n) * 8u;
-        rx_arr[b].policy = rx->policy;
+        rx_arr[b].policy = &eff_pol;
         rx_arr[b].reference = rx->reference;
         rx_arr[b].data.width = rx->data.width;
         rx_arr[b].data.count = cnt;
@@ -976,7 +1289,7 @@ bobcat_status_t qr_model2_decode_soft_entry(
     auto propagate_sub_diag = [&]() noexcept {
         bobcat_soft_result_t sub_diag{};
         if (bobcat_workspace_soft_diag({ sub_ws.data, sub_ws.bytes }, &sub_diag) == BOBCAT_OK) {
-            if (grid_mask_clamped) {
+            if (grid_mask_clamped || finder_ref_clamped) {
                 sub_diag.verify.flags |= BOBCAT_V_CLAMPED;
             }
             stage_workspace_soft_diag(workspace, sub_diag);
@@ -986,7 +1299,7 @@ bobcat_status_t qr_model2_decode_soft_entry(
     // Pre-score shared rx->reference ONCE for the entire QR symbol (BOBCAT-OPT-02)
     rs1b::PreScoredReference prescored{};
     st = verify::stream_score_reference_q8(
-        *core_tbl, rx->reference, rx->policy->llr_scale_q16,
+        *core_tbl, rx->reference, eff_pol.llr_scale_q16,
         &prescored.clamped, &prescored.ref_lo_q16, &prescored.has_nonzero_ref);
     if (st != BOBCAT_OK) {
         return st;
@@ -1016,7 +1329,9 @@ bobcat_status_t qr_model2_decode_soft_entry(
         BOBCAT_V_CHECKS_PASS | BOBCAT_V_TAIL_BOUND | BOBCAT_V_CALIBRATED | BOBCAT_V_COMPLETE;
 
     uint32_t and_flags = kAllMustPassMask;
-    uint32_t or_flags = grid_mask_clamped ? static_cast<uint32_t>(BOBCAT_V_CLAMPED) : 0u;
+    uint32_t or_flags = (grid_mask_clamped || finder_ref_clamped)
+        ? static_cast<uint32_t>(BOBCAT_V_CLAMPED)
+        : 0u;
     int64_t sum_best_metric = 0;
     int64_t min_rival_gap = INT64_MAX;
     uint32_t total_corrected = 0u;
@@ -1025,20 +1340,18 @@ bobcat_status_t qr_model2_decode_soft_entry(
     bool all_orig_valid = true;
     bool all_ml_conf = true;
 
-    for (uint32_t b = 0u; b < g.total_blocks; ++b) {
-        const bobcat_soft_result_t &rb = rep_arr[b];
+    auto fold_component_rep = [&](uint32_t slot, const bobcat_soft_result_t &rb) noexcept -> bool {
         if (rb.verify.accepted != 1u) {
-            stage_workspace_soft_diag(workspace, rb);
-            return BOBCAT_ERR_REJECTED_UNVERIFIED;
+            return false;
         }
         and_flags &= (rb.verify.flags & kAllMustPassMask);
         or_flags |= (rb.verify.flags & ~kAllMustPassMask);
-        err_tree[b] = (rb.verify.log_post_ratio == BOBCAT_LOG_ZERO)
+        err_tree[slot] = (rb.verify.log_post_ratio == BOBCAT_LOG_ZERO)
             ? int64_t{0}
             : -verify::logadd_lo_q16(int64_t{0}, rb.verify.log_post_ratio);
-        sum_best_metric += rb.best_metric;
+        sum_best_metric = sat_add_i64(sum_best_metric, rb.best_metric);
         if (rb.second_metric != INT64_MAX && rb.second_metric >= rb.best_metric) {
-            const int64_t gap = rb.second_metric - rb.best_metric;
+            const int64_t gap = sat_gap_i64(rb.second_metric, rb.best_metric);
             if (gap < min_rival_gap) {
                 min_rival_gap = gap;
             }
@@ -1052,12 +1365,26 @@ bobcat_status_t qr_model2_decode_soft_entry(
         if (rb.kind != BOBCAT_ORIGINAL_VALID && rb.kind != BOBCAT_SOFT_ML_CONFIRMED) {
             all_ml_conf = false;
         }
+        return true;
+    };
+
+    for (uint32_t b = 0u; b < g.total_blocks; ++b) {
+        if (!fold_component_rep(b, rep_arr[b])) {
+            stage_workspace_soft_diag(workspace, rep_arr[b]);
+            return BOBCAT_ERR_REJECTED_UNVERIFIED;
+        }
+    }
+    for (uint32_t h = 0u; h < hdr_rep_cnt; ++h) {
+        if (!fold_component_rep(g.total_blocks + h, hdr_reps[h])) {
+            stage_workspace_soft_diag(workspace, hdr_reps[h]);
+            return BOBCAT_ERR_REJECTED_UNVERIFIED;
+        }
     }
 
     int64_t joint_post_ratio = rep_arr[0].verify.log_post_ratio;
     int32_t joint_pfa_log2 = rep_arr[0].verify.pfa_bound_log2;
-    if (g.total_blocks > 1u) {
-        uint32_t tree_len = g.total_blocks;
+    if (total_comp > 1u) {
+        uint32_t tree_len = total_comp;
         while (tree_len > 1u) {
             const uint32_t pairs = tree_len >> 1u;
             for (uint32_t i = 0u; i < pairs; ++i) {
@@ -1072,30 +1399,33 @@ bobcat_status_t qr_model2_decode_soft_entry(
         }
         const int64_t e_total_hi = err_tree[0];
         joint_post_ratio = (e_total_hi >= 0) ? BOBCAT_LOG_ZERO : log2_expm1_lo_q16(-e_total_hi);
-        const uint32_t looks_bits = ceil_log2_blocks_u32(rx->policy->looks);
-        const uint32_t blk_bits = ceil_log2_blocks_u32(g.total_blocks);
-        joint_pfa_log2 = -static_cast<int32_t>(rx->policy->fa_bits + looks_bits - blk_bits);
+        const uint32_t looks_bits = ceil_log2_blocks_u32(eff_pol.looks);
+        const uint32_t blk_bits = ceil_log2_blocks_u32(total_comp);
+        joint_pfa_log2 = -static_cast<int32_t>(eff_pol.fa_bits + looks_bits - blk_bits);
     }
 
-    const int64_t req_odds_q16 = static_cast<int64_t>(rx->policy->odds_bits) * int64_t{65536};
+    const int64_t req_odds_q16 = static_cast<int64_t>(eff_pol.odds_bits) * int64_t{65536};
     const bool joint_forney_ok = (joint_post_ratio != BOBCAT_LOG_ZERO && joint_post_ratio >= req_odds_q16);
     if (!joint_forney_ok) {
         and_flags &= ~static_cast<uint32_t>(BOBCAT_V_FORNEY_PASS);
     }
 
+    const bool self_desc = (auto_version || auto_format);
+    const uint32_t self_desc_winner =
+        ((eff_p.version - 1u) << 5u) | ((eff_p.ec_level & 3u) << 3u) | (eff_p.mask_pattern & 7u);
     bobcat_verify_result_t agg_vr{};
     agg_vr.log_post_ratio = joint_post_ratio;
     agg_vr.accepted = joint_forney_ok ? 1u : 0u;
-    agg_vr.candidate_count = 1u;
+    agg_vr.candidate_count = self_desc ? 1280u : 1u;
     agg_vr.pfa_bound_log2 = joint_pfa_log2;
     agg_vr.flags = and_flags | or_flags;
-    agg_vr.winner = joint_forney_ok ? 0u : BOBCAT_NO_INDEX;
+    agg_vr.winner = joint_forney_ok ? (self_desc ? self_desc_winner : 0u) : BOBCAT_NO_INDEX;
     agg_vr.residual_rank = 0u;
 
     bobcat_soft_result_t agg_rep{};
     agg_rep.verify = agg_vr;
     agg_rep.best_metric = sum_best_metric;
-    agg_rep.second_metric = (min_rival_gap == INT64_MAX) ? INT64_MAX : (sum_best_metric + min_rival_gap);
+    agg_rep.second_metric = (min_rival_gap == INT64_MAX) ? INT64_MAX : sat_add_i64(sum_best_metric, min_rival_gap);
     agg_rep.kind = joint_forney_ok
         ? static_cast<uint32_t>(all_orig_valid
             ? BOBCAT_ORIGINAL_VALID
@@ -1121,8 +1451,8 @@ bobcat_status_t qr_model2_decode_soft_entry(
     }
 
     const uint32_t profile_tag = kQrModel2TicketTagBase ^
-                                 (static_cast<uint32_t>(p->version) << 8u) ^
-                                 static_cast<uint32_t>(p->ec_level);
+                                 (static_cast<uint32_t>(eff_p.version) << 8u) ^
+                                 static_cast<uint32_t>(eff_p.ec_level);
     VerifiedTicket ticket{};
     if (!VerifiedTicket::issue(&ticket, staged_data, g.data_bytes, profile_tag, 1u, agg_vr)) {
         stage_workspace_soft_diag(workspace, agg_rep);

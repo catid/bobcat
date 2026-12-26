@@ -268,7 +268,7 @@ func packedBitBytes(bits uint32) int {
 	return int((uint64(bits) + 7) / 8)
 }
 
-// VersionString returns the compiled library semantic version string ("2.0.0").
+// VersionString returns the compiled library semantic version string ("2.0.1").
 func VersionString() string {
 	return C.GoString(C.bobcat_version_string())
 }
@@ -422,16 +422,40 @@ type Rx struct {
 }
 
 // Evidence mirrors bobcat_evidence_t (24 B) for standalone posterior verification.
+// Zero-valued OmittedHi defaults safely to LogZero (-inf omitted mass) unless
+// ExplicitOmittedZero is true or WithOmittedHi(0) is called.
 type Evidence struct {
-	Flags       uint32
-	OmittedHi   int64
-	ReferenceLo int64
+	Flags               uint32
+	OmittedHi           int64
+	ReferenceLo         int64
+	ExplicitOmittedZero bool
+}
+
+// NewEvidence constructs an Evidence value with OmittedHi initialized to LogZero.
+func NewEvidence(flags uint32, referenceLo int64) Evidence {
+	return Evidence{
+		Flags:       flags,
+		OmittedHi:   LogZero,
+		ReferenceLo: referenceLo,
+	}
+}
+
+// WithOmittedHi sets an explicit Q16 log-mass upper bound for omitted candidates
+// (including 0 when omitted mass equals 2^0 = 1).
+func (e Evidence) WithOmittedHi(omittedHi int64) Evidence {
+	e.OmittedHi = omittedHi
+	e.ExplicitOmittedZero = (omittedHi == 0)
+	return e
 }
 
 func (e Evidence) toC() C.bobcat_evidence_t {
 	var raw C.bobcat_evidence_t
 	raw.flags = C.uint32_t(e.Flags)
-	raw.omitted_hi = C.int64_t(e.OmittedHi)
+	om := e.OmittedHi
+	if om == 0 && !e.ExplicitOmittedZero {
+		om = LogZero
+	}
+	raw.omitted_hi = C.int64_t(om)
 	raw.reference_lo = C.int64_t(e.ReferenceLo)
 	return raw
 }

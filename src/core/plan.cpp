@@ -1,5 +1,5 @@
 /*
- * Bobcat (BOBCAT_1.0) — Compiled immutable codec plan API (B-31 / B-19)
+ * Bobcat (BOBCAT_2.0) — Compiled immutable codec plan API (B-31 / B-19)
  * Copyright (c) 2026 Christopher A. Taylor.  All rights reserved.
  * SPDX-License-Identifier: BSD-3-Clause
  */
@@ -648,6 +648,9 @@ bobcat_status_t bobcat_plan_init(
         case BOBCAT_CODEC_RS1B: {
             auto *full = static_cast<bobcat::PlanWithRs1b *>(plan_storage.data);
             plan->u.rs1b = *static_cast<const bobcat_rs1b_params_t *>(spec->params);
+            if (plan->u.rs1b.soft_mode == 0u) {
+                plan->u.rs1b.soft_mode = BOBCAT_RS_GMD_CHASE;
+            }
             const bobcat::rs1b::Rs1bPlan *rp = bobcat::rs1b::resolve_rs1b_plan(
                 plan->u.rs1b, rs1b_rep_id, &full->rs1b_storage);
             plan->rs1b_plan_ptr = rp;
@@ -656,12 +659,21 @@ bobcat_status_t bobcat_plan_init(
         }
         case BOBCAT_CODEC_GOLAY_SHORT:
             plan->u.golay_short = *static_cast<const bobcat_golay_short_params_t *>(spec->params);
+            if (plan->u.golay_short.algorithm == 0u) {
+                plan->u.golay_short.algorithm = BOBCAT_SHORT_ML;
+            }
             break;
         case BOBCAT_CODEC_VITERBI_WAVA:
             plan->u.viterbi_wava = *static_cast<const bobcat_viterbi_wava_params_t *>(spec->params);
+            if (plan->u.viterbi_wava.list == 0u) {
+                plan->u.viterbi_wava.list = (plan->u.viterbi_wava.profile == BOBCAT_TRELLIS_CCSDS_RS) ? 32u : 1u;
+            }
             break;
         case BOBCAT_CODEC_MLSE:
             plan->u.mlse = *static_cast<const bobcat_mlse_params_t *>(spec->params);
+            if (plan->u.mlse.list == 0u) {
+                plan->u.mlse.list = 1u;
+            }
             break;
         case BOBCAT_CODEC_OSD: {
             auto *full = static_cast<bobcat::PlanWithOsd *>(plan_storage.data);
@@ -674,6 +686,9 @@ bobcat_status_t bobcat_plan_init(
         }
         case BOBCAT_CODEC_LDPC_HF:
             plan->u.ldpc_hf = *static_cast<const bobcat_ldpc_hf_params_t *>(spec->params);
+            if (plan->u.ldpc_hf.iterations == 0u) {
+                plan->u.ldpc_hf.iterations = 25u;
+            }
             break;
         case BOBCAT_CODEC_VARA_HF:
             plan->u.vara_hf = *static_cast<const bobcat_vara_hf_params_t *>(spec->params);
@@ -683,9 +698,15 @@ bobcat_status_t bobcat_plan_init(
             break;
         case BOBCAT_CODEC_BLE:
             plan->u.ble = *static_cast<const bobcat_ble_params_t *>(spec->params);
+            if (plan->u.ble.list == 0u) {
+                plan->u.ble.list = 1u;
+            }
             break;
         case BOBCAT_CODEC_RFID:
             plan->u.rfid = *static_cast<const bobcat_rfid_params_t *>(spec->params);
+            if (plan->u.rfid.profile == BOBCAT_RFID_EPC && plan->u.rfid.line.list == 0u) {
+                plan->u.rfid.line.list = 1u;
+            }
             break;
         case BOBCAT_CODEC_TPC:
             plan->u.tpc = *static_cast<const bobcat_tpc_params_t *>(spec->params);

@@ -1,5 +1,5 @@
 /*
- * Bobcat (BOBCAT_1.0) — Outward-rounded integer Bayesian posterior & NP gate
+ * Bobcat (BOBCAT_2.0) — Outward-rounded integer Bayesian posterior & NP gate
  * Copyright (c) 2026 Christopher A. Taylor.  All rights reserved.
  * SPDX-License-Identifier: BSD-3-Clause
  */
@@ -48,12 +48,12 @@ int64_t logadd_hi_q16(int64_t a, int64_t b) noexcept {
     }
     const int64_t hi = (a >= b) ? a : b;
     const int64_t lo = (a >= b) ? b : a;
-    const uint64_t gap = static_cast<uint64_t>(hi - lo);
+    const uint64_t gap = static_cast<uint64_t>(hi) - static_cast<uint64_t>(lo);
     const uint64_t j_floor = gap >> 8u;
     const int64_t corr = (j_floor <= 8192u)
         ? static_cast<int64_t>(kLogAddCeilQ16[j_floor])
         : int64_t{1};
-    return hi + corr;
+    return (hi > INT64_MAX - corr) ? INT64_MAX : (hi + corr);
 }
 
 int64_t logadd_lo_q16(int64_t a, int64_t b) noexcept {
@@ -65,12 +65,11 @@ int64_t logadd_lo_q16(int64_t a, int64_t b) noexcept {
     }
     const int64_t hi = (a >= b) ? a : b;
     const int64_t lo = (a >= b) ? b : a;
-    const uint64_t gap = static_cast<uint64_t>(hi - lo);
-    const uint64_t j_ceil = (gap + 255u) >> 8u;
-    const int64_t corr = (j_ceil <= 8192u)
-        ? static_cast<int64_t>(kLogAddFloorQ16[j_ceil])
+    const uint64_t gap = static_cast<uint64_t>(hi) - static_cast<uint64_t>(lo);
+    const int64_t corr = (gap <= (8192ULL << 8u))
+        ? static_cast<int64_t>(kLogAddFloorQ16[(gap + 255ULL) >> 8u])
         : int64_t{0};
-    return hi + corr;
+    return (hi > INT64_MAX - corr) ? INT64_MAX : (hi + corr);
 }
 
 // Outward-rounded pure-integer ceiling of 65536 * log2(n) for n >= 1 (zero floats, portable U128).

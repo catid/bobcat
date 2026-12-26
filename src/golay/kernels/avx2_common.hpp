@@ -1,6 +1,6 @@
 #include <string.h>
 /*
- * Bobcat (BOBCAT_1.0) — Shared AVX2 zero-spill helpers for golay_short
+ * Bobcat (BOBCAT_2.0) — Shared AVX2 zero-spill helpers for golay_short
  * Copyright (c) 2026 Christopher A. Taylor.  All rights reserved.
  * SPDX-License-Identifier: BSD-3-Clause
  */

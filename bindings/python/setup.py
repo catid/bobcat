@@ -99,7 +99,7 @@ def _require_c_flags(
     if res.returncode != 0:
         detail = (res.stderr or res.stdout or "").strip()
         raise RuntimeError(
-            f"Compiler {compiler_cmd!r} failed mandatory BOBCAT_1.0 baseline flags {mandatory_flags!r}: {detail}"
+            f"Compiler {compiler_cmd!r} failed mandatory BOBCAT_2.0 baseline flags {mandatory_flags!r}: {detail}"
         )
     return list(mandatory_flags)
 
@@ -207,7 +207,7 @@ class BobcatBuildExt(build_ext):
             is_clang_cl, cc_exe = _configure_msvc_clang_cl(self.compiler, resolved_clang_cl=win_clang_cl)
             if not is_clang_cl:
                 raise RuntimeError(
-                    "Native MSVC cl.exe cannot enforce BOBCAT_1.0 per-TU ISA isolation "
+                    "Native MSVC cl.exe cannot enforce BOBCAT_2.0 per-TU ISA isolation "
                     "(-mno-sse/-mno-sse2 baseline). Build with clang-cl (set CC=clang-cl CXX=clang-cl) "
                     "or MinGW-w64 GCC/Clang."
                 )

@@ -1,4 +1,4 @@
-//! Runnable showcase of `catid/bobcat` (`BOBCAT_1.0`) Rust bindings:
+//! Runnable showcase of `catid/bobcat` (`BOBCAT_2.0`) Rust bindings:
 //!   1. QR RS(26, 9) compiled `Plan` hard algebraic & soft-decision decode
 //!   2. M17 Turyn Golay(24, 12) soft-ML decode
 //!   3. HF-control K=9 4-pass tail-biting WAVA decode

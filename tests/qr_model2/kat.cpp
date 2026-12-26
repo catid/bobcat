@@ -319,10 +319,144 @@ static void test_qr_atomic_vtc_calibration_plan_and_h0() {
     CHECK(cg.data_bytes == 62u);
 }
 
+static void test_qr_self_describing_auto_version_and_format() {
+    bobcat_context_t auto_ctx{}, scalar_ctx{};
+    CHECK(bobcat_context_init(&auto_ctx, BOBCAT_ISA_AUTO, 0u) == BOBCAT_OK);
+    CHECK(bobcat_context_init(&scalar_ctx, BOBCAT_ISA_SCALAR, 0u) == BOBCAT_OK);
+
+    AlignedArena ws_a(BOBCAT_QR_MAX_WORKSPACE_BYTES);
+    AlignedArena ws_s(BOBCAT_QR_MAX_WORKSPACE_BYTES);
+    AlignedArena grid_ar(177u * 177u);
+    AlignedArena llr_ar((177u * 177u) * sizeof(int16_t));
+    AlignedArena msg_ar(BOBCAT_QR_MAX_DATA_BYTES);
+    AlignedArena dec_a(BOBCAT_QR_MAX_DATA_BYTES);
+    AlignedArena dec_s(BOBCAT_QR_MAX_DATA_BYTES);
+
+    struct Case {
+        uint32_t version;
+        uint32_t ec_level;
+        uint32_t mask_pattern;
+    };
+    static constexpr Case kCases[] = {
+        {  1u, BOBCAT_QR_EC_L, 0u },
+        {  5u, BOBCAT_QR_EC_Q, 3u },
+        {  7u, BOBCAT_QR_EC_M, 5u },
+        { 40u, BOBCAT_QR_EC_H, 7u },
+    };
+
+    uint64_t rng = 0x51524155544F3236ULL;
+    for (const auto &tc : kCases) {
+        bobcat_qr_model2_params_t enc_p{};
+        enc_p.version = tc.version;
+        enc_p.ec_level = tc.ec_level;
+        enc_p.mask_pattern = tc.mask_pattern;
+        enc_p.input_kind = BOBCAT_QR_INPUT_GRID_LLRS;
+        enc_p.soft_mode = 0u;
+        enc_p.flags = 0u;
+
+        bobcat_qr_model2_geometry_t g{};
+        CHECK(bobcat_qr_model2_geometry(&enc_p, &g) == BOBCAT_OK);
+        auto *mp = static_cast<uint8_t *>(msg_ar.ptr);
+        for (size_t i = 0u; i < g.data_bytes; ++i) {
+            mp[i] = static_cast<uint8_t>(splitmix64(&rng) & 0xFFu);
+        }
+        const size_t grid_n = static_cast<size_t>(g.dimension) * g.dimension;
+        CHECK(bobcat_qr_model2_encode(&auto_ctx, &enc_p, msg_ar.ro(g.data_bytes),
+                                      ws_a.rw(BOBCAT_QR_MAX_WORKSPACE_BYTES),
+                                      grid_ar.rw(grid_n)) == BOBCAT_OK);
+
+        const auto *gp = static_cast<const uint8_t *>(grid_ar.ptr);
+        auto *llr = static_cast<int16_t *>(llr_ar.ptr);
+        for (size_t i = 0u; i < grid_n; ++i) {
+            llr[i] = (gp[i] != 0u) ? int16_t{-3200} : int16_t{3200};
+        }
+        llr[8u * g.dimension + 0u] = static_cast<int16_t>(-llr[8u * g.dimension + 0u]);
+        llr[8u * g.dimension + 2u] = static_cast<int16_t>(-llr[8u * g.dimension + 2u]);
+        if (tc.version >= 7u) {
+            llr[static_cast<size_t>(g.dimension - 11u) * g.dimension + 0u] =
+                static_cast<int16_t>(-llr[static_cast<size_t>(g.dimension - 11u) * g.dimension + 0u]);
+            llr[static_cast<size_t>(g.dimension - 10u) * g.dimension + 1u] =
+                static_cast<int16_t>(-llr[static_cast<size_t>(g.dimension - 10u) * g.dimension + 1u]);
+        }
+
+        bobcat_qr_model2_params_t dec_p{};
+        dec_p.version = 0u;
+        dec_p.ec_level = 99u;
+        dec_p.mask_pattern = 99u;
+        dec_p.input_kind = BOBCAT_QR_INPUT_GRID_LLRS;
+        dec_p.soft_mode = 0u;
+        dec_p.flags = BOBCAT_QR_FLAG_AUTO_FORMAT;
+
+        bobcat_verify_policy_t pol{};
+        CHECK(bobcat_verify_policy_init(&pol) == BOBCAT_OK);
+        bobcat_rx_t rx{ &pol, bobcat_llr_i16(llr, grid_n), bobcat_llr_empty() };
+
+        memset(dec_a.ptr, 0xA5, BOBCAT_QR_MAX_DATA_BYTES);
+        memset(dec_s.ptr, 0xA5, BOBCAT_QR_MAX_DATA_BYTES);
+        bobcat_soft_result_t rep_a{}, rep_s{};
+        CHECK(bobcat_qr_model2_decode_soft(&auto_ctx, &dec_p, &rx,
+                                           ws_a.rw(BOBCAT_QR_MAX_WORKSPACE_BYTES),
+                                           dec_a.rw(BOBCAT_QR_MAX_DATA_BYTES), &rep_a) == BOBCAT_OK);
+        CHECK(bobcat_qr_model2_decode_soft(&scalar_ctx, &dec_p, &rx,
+                                           ws_s.rw(BOBCAT_QR_MAX_WORKSPACE_BYTES),
+                                           dec_s.rw(BOBCAT_QR_MAX_DATA_BYTES), &rep_s) == BOBCAT_OK);
+        CHECK(memcmp(dec_a.ptr, msg_ar.ptr, g.data_bytes) == 0);
+        CHECK(memcmp(dec_a.ptr, dec_s.ptr, g.data_bytes) == 0);
+        CHECK(memcmp(&rep_a, &rep_s, sizeof(rep_a)) == 0);
+        uint32_t u_ver = 0u, u_ec = 99u, u_mask = 99u;
+        CHECK(rep_a.verify.candidate_count == 1280u);
+        CHECK(bobcat_qr_unpack_winner(rep_a.verify.winner, &u_ver, &u_ec, &u_mask) == 1);
+        CHECK(u_ver == tc.version && u_ec == tc.ec_level && u_mask == tc.mask_pattern);
+        for (size_t i = g.data_bytes; i < BOBCAT_QR_MAX_DATA_BYTES; ++i) {
+            CHECK(static_cast<const uint8_t *>(dec_a.ptr)[i] == 0xA5u);
+        }
+
+        if (tc.version == 7u) {
+            uint32_t rem12 = 8u << 12u;
+            for (int bit = 17; bit >= 12; --bit) {
+                if (((rem12 >> static_cast<uint32_t>(bit)) & 1u) != 0u) {
+                    rem12 ^= (0x1F25u << static_cast<uint32_t>(bit - 12));
+                }
+            }
+            const uint32_t ver18_v8 = (8u << 12u) ^ rem12;
+            for (uint32_t i = 0u; i < 18u; ++i) {
+                const uint32_t vb = (ver18_v8 >> i) & 1u;
+                const uint32_t a = g.dimension - 11u + (i % 3u);
+                const uint32_t b = i / 3u;
+                llr[static_cast<size_t>(a) * g.dimension + b] = vb ? int16_t{-3200} : int16_t{3200};
+                llr[static_cast<size_t>(b) * g.dimension + a] = vb ? int16_t{-3200} : int16_t{3200};
+            }
+            memset(dec_a.ptr, 0xA5, BOBCAT_QR_MAX_DATA_BYTES);
+            bobcat_soft_result_t bad_rep{};
+            CHECK(bobcat_qr_model2_decode_soft(&auto_ctx, &dec_p, &rx,
+                                               ws_a.rw(BOBCAT_QR_MAX_WORKSPACE_BYTES),
+                                               dec_a.rw(BOBCAT_QR_MAX_DATA_BYTES), &bad_rep) == BOBCAT_ERR_REJECTED_UNVERIFIED);
+            for (size_t i = 0u; i < BOBCAT_QR_MAX_DATA_BYTES; ++i) {
+                CHECK(static_cast<const uint8_t *>(dec_a.ptr)[i] == 0xA5u);
+            }
+        }
+    }
+
+    bobcat_qr_model2_params_t bad_p{ 0u, 0u, 0u, BOBCAT_QR_INPUT_CODEWORD_LLRS, 0u, BOBCAT_QR_FLAG_AUTO_FORMAT };
+    bobcat_verify_policy_t pol{};
+    CHECK(bobcat_verify_policy_init(&pol) == BOBCAT_OK);
+    bobcat_rx_t bad_rx{ &pol, bobcat_llr_i16(static_cast<const int16_t *>(llr_ar.ptr), 441u), bobcat_llr_empty() };
+    bobcat_soft_result_t bad_rep{};
+    CHECK(bobcat_qr_model2_decode_soft(&auto_ctx, &bad_p, &bad_rx,
+                                       ws_a.rw(BOBCAT_QR_MAX_WORKSPACE_BYTES),
+                                       dec_a.rw(BOBCAT_QR_MAX_DATA_BYTES), &bad_rep) == BOBCAT_ERR_INVALID_ARG);
+    bad_p.input_kind = BOBCAT_QR_INPUT_GRID_LLRS;
+    bad_rx.data.count = 442u;
+    CHECK(bobcat_qr_model2_decode_soft(&auto_ctx, &bad_p, &bad_rx,
+                                       ws_a.rw(BOBCAT_QR_MAX_WORKSPACE_BYTES),
+                                       dec_a.rw(BOBCAT_QR_MAX_DATA_BYTES), &bad_rep) == BOBCAT_ERR_INVALID_ARG);
+}
+
 int main() {
     test_all_160_iso18004_geometries();
     test_qr_masks_glare_unequal_blocks_and_v40();
     test_qr_atomic_vtc_calibration_plan_and_h0();
-    printf("PASS: test_qr_model2_kat (160/160 V1..V40 geometries + 8 masks + V40-H 81-block glare + atomic VTC + 256 H0 trials)\n");
+    test_qr_self_describing_auto_version_and_format();
+    printf("PASS: test_qr_model2_kat (160/160 V1..V40 geometries + 8 masks + V40-H 81-block glare + self-describing auto-version/format + atomic VTC + 256 H0 trials)\n");
     return 0;
 }

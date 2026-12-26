@@ -1,5 +1,5 @@
 /*
- * Bobcat (BOBCAT_1.0) — RS1B Scalar baseline kernel TU (zero SIMD / general-regs-only safe)
+ * Bobcat (BOBCAT_2.0) — RS1B Scalar baseline kernel TU (zero SIMD / general-regs-only safe)
  * Copyright (c) 2026 Christopher A. Taylor.  All rights reserved.
  * SPDX-License-Identifier: BSD-3-Clause
  */

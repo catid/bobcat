@@ -1,5 +1,5 @@
 /*
- * Bobcat (BOBCAT_1.0) — Baseline ARMv8.0-A NEON Kernel Tier for bobcat_vara_hf
+ * Bobcat (BOBCAT_2.0) — Baseline ARMv8.0-A NEON Kernel Tier for bobcat_vara_hf
  * Copyright (c) 2026 Christopher A. Taylor.  All rights reserved.
  * SPDX-License-Identifier: BSD-3-Clause
  */

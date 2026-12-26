@@ -1,5 +1,5 @@
 /*
- * Bobcat (BOBCAT_1.0) — RS1B AVX-512 + GFNI 512-bit kernel TU (-mno-avx512dq clean, zero ZMM spills)
+ * Bobcat (BOBCAT_2.0) — RS1B AVX-512 + GFNI 512-bit kernel TU (-mno-avx512dq clean, zero ZMM spills)
  * Copyright (c) 2026 Christopher A. Taylor.  All rights reserved.
  * SPDX-License-Identifier: BSD-3-Clause
  */

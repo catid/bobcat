@@ -1,5 +1,5 @@
 /*
- * Bobcat (BOBCAT_1.0) — RS1B per-ISA kernel selector bound to ctx->active_isa
+ * Bobcat (BOBCAT_2.0) — RS1B per-ISA kernel selector bound to ctx->active_isa
  * Copyright (c) 2026 Christopher A. Taylor.  All rights reserved.
  * SPDX-License-Identifier: BSD-3-Clause
  */

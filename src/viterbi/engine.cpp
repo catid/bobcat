@@ -1,5 +1,5 @@
 /*
- * Bobcat (BOBCAT_1.0) — Convolutional, WAVA, Concatenated CCSDS & MLSE Engine
+ * Bobcat (BOBCAT_2.0) — Convolutional, WAVA, Concatenated CCSDS & MLSE Engine
  * Copyright (c) 2026 Christopher A. Taylor.  All rights reserved.
  * SPDX-License-Identifier: BSD-3-Clause
  */
@@ -161,16 +161,19 @@ static bobcat_status_t validate_viterbi_params(
         return BOBCAT_ERR_INVALID_ARG;
     }
 
+    const uint32_t eff_list = (p->list == 0u)
+        ? ((p->profile == BOBCAT_TRELLIS_CCSDS_RS) ? 32u : 1u)
+        : p->list;
     if (K == 9u) {
-        if (p->termination != BOBCAT_TAIL_BITING || p->list != 1u) {
+        if (p->termination != BOBCAT_TAIL_BITING || eff_list != 1u) {
             return BOBCAT_ERR_INVALID_ARG;
         }
     } else if (p->termination == BOBCAT_TAIL_BITING) {
-        if (p->list != 1u) {
+        if (eff_list != 1u) {
             return BOBCAT_ERR_INVALID_ARG;
         }
     } else {
-        if (!is_valid_list_k7(p->list)) {
+        if (!is_valid_list_k7(eff_list)) {
             return BOBCAT_ERR_INVALID_ARG;
         }
     }
@@ -203,7 +206,7 @@ static bobcat_status_t validate_viterbi_params(
             p->data_bits != 2040u * p->interleave ||
             p->g0 != 0x4fu || p->g1 != 0x6du || p->invert != 2u ||
             (p->termination != BOBCAT_ZERO_TAIL && p->termination != BOBCAT_TRUNCATED) ||
-            p->period != 1u || p->puncture != 1ULL || p->list != 32u) {
+            p->period != 1u || p->puncture != 1ULL || eff_list != 32u) {
             return BOBCAT_ERR_INVALID_ARG;
         }
         user_bits = 1784u * p->interleave;
@@ -252,7 +255,8 @@ static bobcat_status_t validate_mlse_params(
     if (p->last_level > 1u || p->last_bit > 1u) {
         return BOBCAT_ERR_INVALID_ARG;
     }
-    if (p->list != 1u && p->list != 2u && p->list != 4u && p->list != 8u && p->list != 16u) {
+    const uint32_t eff_list = (p->list == 0u) ? 1u : p->list;
+    if (eff_list != 1u && eff_list != 2u && eff_list != 4u && eff_list != 8u && eff_list != 16u) {
         return BOBCAT_ERR_INVALID_ARG;
     }
 
@@ -1965,6 +1969,11 @@ bobcat_status_t viterbi_wava_decode_entry(
     if (st != BOBCAT_OK) {
         return st;
     }
+    bobcat_viterbi_wava_params_t norm_p = *p;
+    if (norm_p.list == 0u) {
+        norm_p.list = (norm_p.profile == BOBCAT_TRELLIS_CCSDS_RS) ? 32u : 1u;
+    }
+    p = &norm_p;
 
     if (p->profile == BOBCAT_TRELLIS_CCSDS_RS) {
         return viterbi_wava_decode_ccsds_impl(
@@ -3305,6 +3314,11 @@ bobcat_status_t mlse_decode_entry(
     if (st != BOBCAT_OK) {
         return st;
     }
+    bobcat_mlse_params_t norm_p = *p;
+    if (norm_p.list == 0u) {
+        norm_p.list = 1u;
+    }
+    p = &norm_p;
 
     ArenaCursor arena{};
     if (!ArenaCursor::init(&arena, workspace)) {

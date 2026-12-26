@@ -1,5 +1,5 @@
 /*
- * Bobcat (BOBCAT_1.0) — Gated Wireless Adapters (ADS-B, BLE Coded PHY, RFID Gen2)
+ * Bobcat (BOBCAT_2.0) — Gated Wireless Adapters (ADS-B, BLE Coded PHY, RFID Gen2)
  * Copyright (c) 2026 Christopher A. Taylor.  All rights reserved.
  * SPDX-License-Identifier: BSD-3-Clause
  */

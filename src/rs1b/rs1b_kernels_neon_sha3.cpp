@@ -2,7 +2,7 @@ namespace bobcat {}
 
 #if defined(__aarch64__) || defined(_M_ARM64)
 /*
- * Bobcat (BOBCAT_1.0) — RS1B Baseline ARMv8.0-A NEON kernel TU (zero crypto/SVE leaks, zero Q spills)
+ * Bobcat (BOBCAT_2.0) — RS1B Baseline ARMv8.0-A NEON kernel TU (zero crypto/SVE leaks, zero Q spills)
  * Copyright (c) 2026 Christopher A. Taylor.  All rights reserved.
  * SPDX-License-Identifier: BSD-3-Clause
  */

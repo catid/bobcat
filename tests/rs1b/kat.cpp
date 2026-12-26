@@ -1,5 +1,5 @@
 /*
- * Bobcat (BOBCAT_1.0) — Section 3.2 RS1B & QR-Header KATs, 155/125 Glare, & B=4096 PROT_READ Atomicity
+ * Bobcat (BOBCAT_2.0) — Section 3.2 RS1B & QR-Header KATs, 155/125 Glare, & B=4096 PROT_READ Atomicity
  * Copyright (c) 2026 Christopher A. Taylor.  All rights reserved.
  * SPDX-License-Identifier: BSD-3-Clause
  */

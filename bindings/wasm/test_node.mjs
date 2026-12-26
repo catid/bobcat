@@ -3,7 +3,7 @@
  * Bobcat WebAssembly SIMD128 vs Scalar Verification & Node V8 Benchmark Suite.
  *
  * Verifies:
- *   1. Zero WASM imports & exact 60/60 BOBCAT_2.0 C99 ABI + malloc + free exports.
+ *   1. Zero WASM imports & exact 67/67 BOBCAT_2.0 C99 ABI + malloc + free exports.
  *   2. Normative KATs & 100% bit-exact parity between bobcat_simd128.wasm and
  *      bobcat_scalar.wasm across all 8 Bobcat subsystems.
  *   3. Measured Node V8 SIMD128 vs Scalar latency/throughput speedup table.
@@ -41,6 +41,10 @@ import {
   BobcatError,
   BobcatQrEcLevel,
   BobcatQrInputKind,
+  BobcatQrFlag,
+  BOBCAT_QR_MAX_DATA_BYTES,
+  BOBCAT_QR_MAX_WORKSPACE_BYTES,
+  decodedBytes,
   BobcatStatus,
   BobcatTpcProfile,
   BobcatVerifyFlag,
@@ -60,7 +64,7 @@ const scalarBytes = fs.readFileSync(scalarPath);
 const simdMod = new WebAssembly.Module(simdBytes);
 const scalarMod = new WebAssembly.Module(scalarBytes);
 
-// 1. Zero imports & exact 60/60 BOBCAT_2.0 C99 ABI + malloc + free exports.
+// 1. Zero imports & exact 67/67 BOBCAT_2.0 C99 ABI + malloc + free exports.
 assert.deepEqual(WebAssembly.Module.imports(simdMod), [], "bobcat_simd128.wasm must have 0 imports");
 assert.deepEqual(WebAssembly.Module.imports(scalarMod), [], "bobcat_scalar.wasm must have 0 imports");
 
@@ -84,8 +88,8 @@ const scalar = await loadBobcatWasm(scalarMod);
 
 assert.equal(simd.abiVersion, BOBCAT_ABI_VERSION);
 assert.equal(scalar.abiVersion, BOBCAT_ABI_VERSION);
-assert.equal(simd.version, "2.0.0");
-assert.equal(scalar.version, "2.0.0");
+assert.equal(simd.version, "2.0.1");
+assert.equal(scalar.version, "2.0.1");
 assert.equal(simd.workspaceAlignment, BOBCAT_WORKSPACE_ALIGN);
 assert.equal(simd.detectedIsa, BobcatIsa.WASM_SIMD128, "SIMD128 build must detect BOBCAT_ISA_WASM_SIMD128 (8)");
 assert.equal(scalar.detectedIsa, BobcatIsa.SCALAR, "Scalar build must detect BOBCAT_ISA_SCALAR (1)");
@@ -1551,6 +1555,88 @@ async function runRound3WasmRegressionSuite() {
       assert.deepEqual(q8S.u8, q8C.u8, `quantize width=8 mismatch at sigma2=${sig}`);
     }
     sampS.free(); sampC.free(); q16S.free(); q16C.free(); q8S.free(); q8C.free();
+
+    // Round-6: omitted RS1B softMode, M17_LSF preset without raw fields, self-describing QR Model 2, decodedBytes, _busy guard
+    {
+      const rsDef = simd.createPlan(BobcatCodec.RS1B, { n: 26, k: 19, polynomial: 0x11d });
+      assert.equal(decodedBytes(rsDef.geometry), 26);
+      const mBuf = simd.allocAligned(19), cBuf = simd.allocAligned(26), dBuf = simd.allocAligned(26);
+      const lBuf = simd.allocAligned(26 * 8 * 2), rBuf = makeRefBuf(simd, 32, 1600);
+      for (let i = 0; i < 19; i++) mBuf.u8[i] = (i * 13 + 7) & 0xff;
+      rsDef.encode(mBuf, cBuf);
+      for (let b = 0; b < 26 * 8; b++) {
+        lBuf.i16[b] = ((cBuf.u8[b >> 3] >> (7 - (b & 7))) & 1) ? -3200 : 3200;
+      }
+      const [sRep] = rsDef.decodeSoft({ count: 26 * 8, width: 16, dataBuf: lBuf, refBuf: rBuf, refCount: 32 }, dBuf);
+      assert.equal(sRep.verify.accepted, 1);
+      assert.deepEqual(dBuf.u8.subarray(0, 19), mBuf.u8);
+
+      // Reentrancy / dispose-while-busy guard
+      rsDef._busy = true;
+      assert.throws(() => rsDef.encode(mBuf, cBuf), /reentrant call prohibited/);
+      assert.throws(() => rsDef.dispose(), /while an operation is in progress/);
+      rsDef._busy = false;
+      rsDef.dispose();
+      mBuf.free(); cBuf.free(); dBuf.free(); lBuf.free(); rBuf.free();
+
+      // Trellis M17_LSF preset without raw constraint/g0/g1/termination fields
+      const m17Pl = simd.createPlan(BobcatCodec.VITERBI_WAVA, { profile: BobcatTrellisProfile.M17_LSF });
+      assert.equal(decodedBytes(m17Pl.geometry), 28);
+      m17Pl.dispose();
+
+      // Self-describing QR Model 2 (version=0 + BobcatQrFlag.AUTO_FORMAT)
+      const qpEnc = { version: 7, ecLevel: BobcatQrEcLevel.M, maskPattern: 5, inputKind: BobcatQrInputKind.GRID_LLRS };
+      const qg = simd.qrModel2Geometry(qpEnc);
+      const qWs = simd.allocAligned(BOBCAT_QR_MAX_WORKSPACE_BYTES);
+      const qMsg = simd.allocAligned(qg.dataBytes);
+      for (let i = 0; i < qg.dataBytes; i++) qMsg.u8[i] = (i * 29 + 11) & 0xff;
+      const gridN = qg.dimension * qg.dimension;
+      const qGrid = simd.allocAligned(gridN);
+      simd.qrModel2Encode(qpEnc, qMsg, qWs, qGrid);
+      const qLlr = simd.allocAligned(gridN * 2);
+      for (let i = 0; i < gridN; i++) qLlr.i16[i] = qGrid.u8[i] ? -3200 : 3200;
+      const qOut = simd.allocAligned(BOBCAT_QR_MAX_DATA_BYTES);
+      const qAutoRep = simd.qrModel2DecodeSoft(
+        { version: 0, inputKind: BobcatQrInputKind.GRID_LLRS, flags: BobcatQrFlag.AUTO_FORMAT },
+        { dataBuf: qLlr, count: gridN, width: 16 },
+        qWs,
+        qOut
+      );
+      assert.equal(qAutoRep.verify.accepted, 1);
+      assert.deepEqual(qOut.u8.subarray(0, qg.dataBytes), qMsg.u8);
+
+      // Raw dataPtr / refPtr / generatorPtr OOB and scratch-overlap guards
+      assert.throws(
+        () => simd.qrModel2DecodeSoft(
+          qpEnc,
+          { dataPtr: simd.memory.buffer.byteLength - 4, count: gridN, width: 16 },
+          qWs,
+          qOut
+        ),
+        /exceeds WASM linear memory/
+      );
+      assert.throws(
+        () => simd.qrModel2DecodeSoft(
+          qpEnc,
+          { dataPtr: simd._scratch.ptr + 16, count: gridN, width: 16 },
+          qWs,
+          qOut
+        ),
+        /overlaps internal BobcatWasm scratch/
+      );
+      assert.throws(
+        () => simd.createPlan(BobcatCodec.OSD, {
+          profile: BobcatOsdProfile.CUSTOM,
+          order: 1,
+          n: 16,
+          k: 4,
+          generatorPtr: simd._scratch.ptr,
+          generatorBytes: 8,
+        }),
+        /overlaps internal BobcatWasm scratch/
+      );
+      qWs.free(); qMsg.free(); qGrid.free(); qLlr.free(); qOut.free();
+    }
   }
 
   console.log("[Bobcat WASM] Round-3 & Round-4 Regression Suite: ALL PASS!");

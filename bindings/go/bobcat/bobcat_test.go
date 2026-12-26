@@ -48,8 +48,8 @@ func allBytesEqual(b []byte, v byte) bool {
 }
 
 func TestVersionISAContextAndQuantizeKAT(t *testing.T) {
-	if got := bobcat.VersionString(); got != "2.0.0" {
-		t.Fatalf("VersionString = %q, want 2.0.0", got)
+	if got := bobcat.VersionString(); got != "2.0.1" {
+		t.Fatalf("VersionString = %q, want 2.0.1", got)
 	}
 	if got := bobcat.ABIVersion(); got != bobcat.ABIVersionConst {
 		t.Fatalf("ABIVersion = %#x, want %#x", got, bobcat.ABIVersionConst)
@@ -1022,8 +1022,8 @@ func TestConcurrentCloseAndValueCopySafety(t *testing.T) {
 
 
 func TestRs1bDecodeSoftMultiWordAndTC63IgnoreFiller(t *testing.T) {
-	if bobcat.TC63IgnoreFiller != 4 || bobcat.ShortFlagTC63IgnoreFiller != 4 {
-		t.Fatalf("TC63IgnoreFiller = %d / %d, want 4", bobcat.TC63IgnoreFiller, bobcat.ShortFlagTC63IgnoreFiller)
+	if bobcat.ShortFlagTC63IgnoreFiller != 4 {
+		t.Fatalf("ShortFlagTC63IgnoreFiller = %d, want 4", bobcat.ShortFlagTC63IgnoreFiller)
 	}
 
 	ctx, err := bobcat.NewContext(bobcat.ISAAuto, 0)

@@ -1,5 +1,5 @@
 /*
- * Bobcat (BOBCAT_1.0) — Cross-ISA bit-exact parity & 64-thread TSan shared-context test
+ * Bobcat (BOBCAT_2.0) — Cross-ISA bit-exact parity & 64-thread TSan shared-context test
  * Copyright (c) 2026 Christopher A. Taylor.  All rights reserved.
  * SPDX-License-Identifier: BSD-3-Clause
  */

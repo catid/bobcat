@@ -1,5 +1,5 @@
 /*
- * Bobcat (BOBCAT_1.0) — BHF1 Open HF Control, QRN & QC-LDPC IR-HARQ Engine
+ * Bobcat (BOBCAT_2.0) — BHF1 Open HF Control, QRN & QC-LDPC IR-HARQ Engine
  * Copyright (c) 2026 Christopher A. Taylor.  All rights reserved.
  * SPDX-License-Identifier: BSD-3-Clause
  */
@@ -2955,9 +2955,17 @@ bobcat_status_t control_decode_entry(
     if (st != BOBCAT_OK) {
         return st;
     }
+    size_t rx_data_bytes = 0u;
+    size_t rx_ref_bytes = 0u;
+    if (!checked_llr_span_bytes(rx->data, &rx_data_bytes) ||
+        !checked_llr_span_bytes(rx->reference, &rx_ref_bytes) ||
+        !span_address_valid(round, sizeof(*round)) ||
+        !span_address_valid(report, sizeof(*report))) {
+        return BOBCAT_ERR_OVERFLOW;
+    }
     const SpanRef rx_spans[5] = {
-        { rx->data.data, rx->data.count * (rx->data.width == 16u ? 2u : 1u), false },
-        { rx->reference.data, rx->reference.count * (rx->reference.width == 16u ? 2u : 1u), false },
+        { rx->data.data, rx_data_bytes, false },
+        { rx->reference.data, rx_ref_bytes, false },
         { workspace.data, workspace.bytes, true },
         { round, sizeof(*round), true },
         { report, sizeof(*report), true }
@@ -3274,13 +3282,19 @@ bobcat_status_t combine_entry(
         return BOBCAT_ERR_BAD_STATE;
     }
 
+    size_t rx_data_bytes = 0u;
+    size_t rx_ref_bytes = 0u;
+    if (!checked_llr_span_bytes(rx->data, &rx_data_bytes) ||
+        !checked_llr_span_bytes(rx->reference, &rx_ref_bytes)) {
+        return BOBCAT_ERR_OVERFLOW;
+    }
     const SpanRef full_spans[8] = {
         { ctx, sizeof(*ctx), false },
         { round, sizeof(*round), false },
         { rx, sizeof(*rx), false },
         { rx->policy, rx_pol_bytes, false },
-        { rx->data.data, rx->data.count * (rx->data.width == 16u ? 2u : 1u), false },
-        { rx->reference.data, rx->reference.count * (rx->reference.width == 16u ? 2u : 1u), false },
+        { rx->data.data, rx_data_bytes, false },
+        { rx->reference.data, rx_ref_bytes, false },
         { state, expected_state_bytes, true },
         { workspace.data, workspace.bytes, true }
     };

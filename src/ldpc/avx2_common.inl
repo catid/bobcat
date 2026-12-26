@@ -1,5 +1,5 @@
 /*
- * Bobcat (BOBCAT_1.0) — Shared AVX2 internal anonymous-namespace kernel bodies for M3-A LDPC_HF
+ * Bobcat (BOBCAT_2.0) — Shared AVX2 internal anonymous-namespace kernel bodies for M3-A LDPC_HF
  * Included ONLY inside namespace k_<tier> { namespace { ... } }!
  */
 

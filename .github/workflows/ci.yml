@@ -149,7 +149,7 @@ jobs:
               assert "-O3" not in toks, f"Unexpected -O3 override in {fname}: {toks}"
           print(f"Verified {len(cmds)} TUs in compile_commands.json: all -O2, zero -O3.")
           PY
-      - name: Run CTest Suite (incl. 60/60 C99 ABI Adversarial Harness)
+      - name: Run CTest Suite (incl. 67/67 C99 ABI Adversarial Harness)
         run: ctest --test-dir build --output-on-failure
       - name: Install LLVM Objdump on Linux ARM64 (Canonical Disassembler for audit_isa.py)
         if: ${{ matrix.audit_elf && matrix.os == 'ubuntu-24.04-arm' }}
@@ -157,7 +157,7 @@ jobs:
           if ! command -v llvm-objdump >/dev/null 2>&1; then
             sudo apt-get update && sudo apt-get install -y --no-install-recommends llvm
           fi
-      - name: Audit ISA Purity, 60-Symbol BOBCAT_1.0 ABI & Compiled ELF Patent Scan (x86-64)
+      - name: Audit ISA Purity, 67-Symbol BOBCAT_2.0 ABI & Compiled ELF Patent Scan (x86-64)
         if: ${{ matrix.audit_elf && matrix.check_linked_elfs }}
         run: |
           python3 -B scripts/audit_isa.py --build-dir build --hooks-off --require-shared --check-linked-elfs
@@ -167,18 +167,18 @@ jobs:
         run: |
           python3 -B -W error scripts/verify_perf_gates.py --self-test --check-source . --build-dir build --baseline-dir results --candidate-dir results
           python3 -B -O -W error scripts/verify_perf_gates.py --self-test --check-source . --build-dir build --baseline-dir results --candidate-dir results
-      - name: Audit ISA Purity, 60-Symbol BOBCAT_1.0 ABI & Compiled ELF Patent Scan (ARM64)
+      - name: Audit ISA Purity, 67-Symbol BOBCAT_2.0 ABI & Compiled ELF Patent Scan (ARM64)
         if: ${{ matrix.audit_elf && !matrix.check_linked_elfs }}
         run: |
           python3 -B scripts/audit_isa.py --build-dir build --hooks-off --require-shared
           python3 -B scripts/verify_patent_clean.py --source-dir . --build-dir build --require-elf
-      - name: Audit macOS Mach-O 60-Symbol BOBCAT_1.0 Exports
+      - name: Audit macOS Mach-O 67-Symbol BOBCAT_2.0 Exports
         if: ${{ !matrix.audit_elf && matrix.audit_shared }}
         run: |
           python3 -B scripts/audit_isa.py --build-dir build --hooks-off --require-shared
 
   fuzz-smoke:
-    name: Isolated 60/60 C ABI libFuzzer + Production Artifact Isolation
+    name: Isolated 67/67 C ABI libFuzzer + Production Artifact Isolation
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     env:
@@ -194,14 +194,14 @@ jobs:
           cmake --build build-off -j
           cmake -S . -B build-on -G Ninja -DCMAKE_BUILD_TYPE=Release -DBOBCAT_BUILD_SHARED=ON -DBOBCAT_BUILD_TESTS=OFF -DBOBCAT_BUILD_FUZZERS=ON
           cmake --build build-on -j
-          cmp -s build-off/libbobcat.so.1.0.0 build-on/libbobcat.so.1.0.0
+          cmp -s "$(realpath build-off/libbobcat.so)" "$(realpath build-on/libbobcat.so)"
           cmp -s build-off/libbobcat_static.a build-on/libbobcat_static.a
-          if nm -A build-on/libbobcat.so.1.0.0 build-on/libbobcat_static.a | grep -E "__sanitizer_cov|LLVMFuzzer"; then
+          if nm -A "$(realpath build-on/libbobcat.so)" build-on/libbobcat_static.a | grep -E "__sanitizer_cov|LLVMFuzzer"; then
             echo "FATAL: fuzzer instrumentation leaked into production libbobcat!" >&2
             exit 1
           fi
           ctest --test-dir build-on -R fuzz_bobcat_c_api_smoke --output-on-failure
-      - name: Run 60/60 C ABI libFuzzer Under ASan + UBSan + LSan (10s Smoke)
+      - name: Run 67/67 C ABI libFuzzer Under ASan + UBSan + LSan (10s Smoke)
         run: |
           cmake -S . -B build-fuzz -G Ninja \
             -DCMAKE_BUILD_TYPE=RelWithDebInfo \

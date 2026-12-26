@@ -1,5 +1,5 @@
 /*
- * Bobcat (BOBCAT_1.0) — Deterministic B1 SHA-256 + SplitMix64 test harness PRNG
+ * Bobcat (BOBCAT_2.0) — Deterministic B1 SHA-256 + SplitMix64 test harness PRNG
  * Copyright (c) 2026 Christopher A. Taylor.  All rights reserved.
  * SPDX-License-Identifier: BSD-3-Clause
  */

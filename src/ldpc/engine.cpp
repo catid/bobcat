@@ -1,5 +1,5 @@
 /*
- * Bobcat (BOBCAT_1.0) — M3-A LDPC_HF Encoder, Layered Min-Sum BP & OSD-1..3 Rescue Engine
+ * Bobcat (BOBCAT_2.0) — M3-A LDPC_HF Encoder, Layered Min-Sum BP & OSD-1..3 Rescue Engine
  * Copyright (c) 2026 Christopher A. Taylor.  All rights reserved.
  * SPDX-License-Identifier: BSD-3-Clause
  */
@@ -76,7 +76,7 @@ static bobcat_status_t validate_ldpc_params(
     if (spec == nullptr) {
         return BOBCAT_ERR_UNSUPPORTED_PROFILE;
     }
-    if (p->iterations < 1u || p->iterations > 32u) {
+    if (p->iterations > 32u) {
         return BOBCAT_ERR_INVALID_ARG;
     }
     if (p->order > spec->max_order) {
@@ -3094,6 +3094,11 @@ bobcat_status_t ldpc_hf_decode_entry(
     if (st != BOBCAT_OK) {
         return st;
     }
+    bobcat_ldpc_hf_params_t norm_p = *p;
+    if (norm_p.iterations == 0u) {
+        norm_p.iterations = 25u;
+    }
+    p = &norm_p;
     st = check_rx_data_ref_disjoint(*rx);
     if (st != BOBCAT_OK) {
         return st;

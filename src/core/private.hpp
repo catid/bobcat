@@ -1,5 +1,5 @@
 /*
- * Bobcat (BOBCAT_1.0) — Shared API validation, overlap checks & scratch diagnostics
+ * Bobcat (BOBCAT_2.0) — Shared API validation, overlap checks & scratch diagnostics
  * Copyright (c) 2026 Christopher A. Taylor.  All rights reserved.
  * SPDX-License-Identifier: BSD-3-Clause
  */
@@ -49,14 +49,27 @@ struct SpanRef {
     return BOBCAT_OK;
 }
 
+[[maybe_unused]] static inline bool checked_llr_span_bytes(
+    bobcat_llr_t span, size_t *out_bytes) noexcept {
+    const size_t elem = (span.width == 16u) ? 2u : 1u;
+    if (!checked_mul_size(span.count, elem, out_bytes)) {
+        return false;
+    }
+    return span.data == nullptr || span_address_valid(span.data, *out_bytes);
+}
+
 [[maybe_unused]] static inline bobcat_status_t check_rx_data_ref_disjoint(
     const bobcat_rx_t &rx) noexcept {
     if (rx.data.data == nullptr || rx.data.count == 0u ||
         rx.reference.data == nullptr || rx.reference.count == 0u) {
         return BOBCAT_OK;
     }
-    const size_t data_bytes = rx.data.count * ((rx.data.width == 16u) ? 2u : 1u);
-    const size_t ref_bytes  = rx.reference.count * ((rx.reference.width == 16u) ? 2u : 1u);
+    size_t data_bytes = 0u;
+    size_t ref_bytes = 0u;
+    if (!checked_llr_span_bytes(rx.data, &data_bytes) ||
+        !checked_llr_span_bytes(rx.reference, &ref_bytes)) {
+        return BOBCAT_ERR_OVERFLOW;
+    }
     if (ranges_overlap(rx.data.data, data_bytes, rx.reference.data, ref_bytes)) {
         return BOBCAT_ERR_INVALID_ARG;
     }

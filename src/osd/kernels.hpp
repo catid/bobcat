@@ -1,5 +1,5 @@
 /*
- * Bobcat (BOBCAT_1.0) — Per-ISA OSD SIMD kernel table (MRIP Gauss-Jordan & 4-bit nibble Gray scorer)
+ * Bobcat (BOBCAT_2.0) — Per-ISA OSD SIMD kernel table (MRIP Gauss-Jordan & 4-bit nibble Gray scorer)
  * Copyright (c) 2026 Christopher A. Taylor.  All rights reserved.
  * SPDX-License-Identifier: BSD-3-Clause
  */

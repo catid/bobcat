@@ -1,5 +1,5 @@
 /*
- * Bobcat (BOBCAT_1.0) — Canonical AES(0x11B) GF(2^8) & 4-representation isomorphisms
+ * Bobcat (BOBCAT_2.0) — Canonical AES(0x11B) GF(2^8) & 4-representation isomorphisms
  * Copyright (c) 2026 Christopher A. Taylor.  All rights reserved.
  * SPDX-License-Identifier: BSD-3-Clause
  */

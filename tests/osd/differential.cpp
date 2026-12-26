@@ -1,5 +1,5 @@
 /*
- * Bobcat (BOBCAT_1.0) — Cross-ISA bit-exact OSD parity & Section 5.4 AWGN sensitivity verification
+ * Bobcat (BOBCAT_2.0) — Cross-ISA bit-exact OSD parity & Section 5.4 AWGN sensitivity verification
  * Copyright (c) 2026 Christopher A. Taylor.  All rights reserved.
  * SPDX-License-Identifier: BSD-3-Clause
  */

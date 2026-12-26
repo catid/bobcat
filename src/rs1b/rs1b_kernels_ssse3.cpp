@@ -1,5 +1,5 @@
 /*
- * Bobcat (BOBCAT_1.0) — RS1B SSSE3 128-bit pshufb kernel TU (zero SSE4.1+ leaks)
+ * Bobcat (BOBCAT_2.0) — RS1B SSSE3 128-bit pshufb kernel TU (zero SSE4.1+ leaks)
  * Copyright (c) 2026 Christopher A. Taylor.  All rights reserved.
  * SPDX-License-Identifier: BSD-3-Clause
  */

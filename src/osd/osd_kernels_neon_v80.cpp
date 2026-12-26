@@ -1,5 +1,5 @@
 /*
- * Bobcat (BOBCAT_1.0) — OSD baseline ARMv8.0-A NEON 16-lane nibble-LUT Gray-code TU (zero crypto/SVE/Q-spills)
+ * Bobcat (BOBCAT_2.0) — OSD baseline ARMv8.0-A NEON 16-lane nibble-LUT Gray-code TU (zero crypto/SVE/Q-spills)
  * Copyright (c) 2026 Christopher A. Taylor.  All rights reserved.
  * SPDX-License-Identifier: BSD-3-Clause
  */

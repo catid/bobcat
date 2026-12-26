@@ -1,5 +1,5 @@
 /*
- * Bobcat (BOBCAT_1.0) — Portable C++20 checked integer, U128 & bit helpers
+ * Bobcat (BOBCAT_2.0) — Portable C++20 checked integer, U128 & bit helpers
  * Copyright (c) 2026 Christopher A. Taylor.  All rights reserved.
  * SPDX-License-Identifier: BSD-3-Clause
  */

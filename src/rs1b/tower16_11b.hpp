@@ -1,5 +1,5 @@
 /*
- * Bobcat (BOBCAT_1.0) — Consteval GF(16)^2 composite-field tower inversion & Karatsuba SIMD arithmetic
+ * Bobcat (BOBCAT_2.0) — Consteval GF(16)^2 composite-field tower inversion & Karatsuba SIMD arithmetic
  * Copyright (c) 2026 Christopher A. Taylor.  All rights reserved.
  * SPDX-License-Identifier: BSD-3-Clause
  */

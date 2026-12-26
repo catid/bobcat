@@ -1,5 +1,5 @@
 /*
- * Bobcat (BOBCAT_1.0) — RS1B AVX2 (no GFNI) 256-bit kernel TU
+ * Bobcat (BOBCAT_2.0) — RS1B AVX2 (no GFNI) 256-bit kernel TU
  * Copyright (c) 2026 Christopher A. Taylor.  All rights reserved.
  * SPDX-License-Identifier: BSD-3-Clause
  */

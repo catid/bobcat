@@ -1,5 +1,5 @@
 /*
- * Bobcat (BOBCAT_1.0) — Gated Wireless Adapters (ADS-B, BLE Coded PHY, RFID Gen2)
+ * Bobcat (BOBCAT_2.0) — Gated Wireless Adapters (ADS-B, BLE Coded PHY, RFID Gen2)
  * Copyright (c) 2026 Christopher A. Taylor.  All rights reserved.
  * SPDX-License-Identifier: BSD-3-Clause
  */
@@ -735,7 +735,8 @@ static bobcat_status_t validate_ble_params(const bobcat_ble_params_t *p) noexcep
     if (p->channel > 39u || p->crc_init >= (uint32_t{1} << 24u)) {
         return BOBCAT_ERR_INVALID_ARG;
     }
-    if (p->list != 1u && p->list != 8u && p->list != 16u && p->list != 32u) {
+    const uint32_t eff_list = (p->list == 0u) ? 1u : p->list;
+    if (eff_list != 1u && eff_list != 8u && eff_list != 16u && eff_list != 32u) {
         return BOBCAT_ERR_INVALID_ARG;
     }
     return BOBCAT_OK;
@@ -858,7 +859,8 @@ static inline bobcat_status_t validate_rfid_params(
         if (ln.data_bits != 128u || ln.last_level > 1u || ln.last_bit > 1u) {
             return BOBCAT_ERR_INVALID_ARG;
         }
-        if (ln.list != 1u && ln.list != 2u && ln.list != 4u && ln.list != 8u && ln.list != 16u) {
+        const uint32_t eff_list = (ln.list == 0u) ? 1u : ln.list;
+        if (eff_list != 1u && eff_list != 2u && eff_list != 4u && eff_list != 8u && eff_list != 16u) {
             return BOBCAT_ERR_INVALID_ARG;
         }
         size_t S = 0u;
@@ -1085,13 +1087,22 @@ bobcat_status_t adsb_decode_entry(
     if (st != BOBCAT_OK) {
         return st;
     }
+    size_t rx_data_bytes = 0u;
+    size_t rx_ref_bytes = 0u;
+    if (!checked_llr_span_bytes(rx->data, &rx_data_bytes) ||
+        !checked_llr_span_bytes(rx->reference, &rx_ref_bytes) ||
+        !span_address_valid(sums_q12.data, sums_q12.bytes) ||
+        !span_address_valid(frame.data, frame.bytes) ||
+        !span_address_valid(report, sizeof(*report))) {
+        return BOBCAT_ERR_OVERFLOW;
+    }
     const SpanRef spans[10] = {
         { ctx, sizeof(*ctx), false },
         { p, sizeof(*p), false },
         { rx, sizeof(*rx), false },
         { rx->policy, sizeof(*rx->policy), false },
-        { rx->data.data, rx->data.count * (rx->data.width == 16u ? 2u : 1u), false },
-        { rx->reference.data, rx->reference.count * (rx->reference.width == 16u ? 2u : 1u), false },
+        { rx->data.data, rx_data_bytes, false },
+        { rx->reference.data, rx_ref_bytes, false },
         { sums_q12.data, sums_q12.bytes, false },
         { workspace.data, workspace.bytes, true },
         { frame.data, frame.bytes, true },
@@ -1535,6 +1546,11 @@ bobcat_status_t ble_encode_entry(
     if (st != BOBCAT_OK) {
         return st;
     }
+    bobcat_ble_params_t norm_p = *p;
+    if (norm_p.list == 0u) {
+        norm_p.list = 1u;
+    }
+    p = &norm_p;
     size_t req_ws = 0u;
     if (!compute_ble_ws_bytes(p->pdu_bits, &req_ws)) {
         return BOBCAT_ERR_OVERFLOW;
@@ -1609,13 +1625,21 @@ bobcat_status_t ble_decode_entry(
     if (st != BOBCAT_OK) {
         return st;
     }
+    size_t rx_data_bytes = 0u;
+    size_t rx_ref_bytes = 0u;
+    if (!checked_llr_span_bytes(rx->data, &rx_data_bytes) ||
+        !checked_llr_span_bytes(rx->reference, &rx_ref_bytes) ||
+        !span_address_valid(pdu.data, pdu.bytes) ||
+        !span_address_valid(report, sizeof(*report))) {
+        return BOBCAT_ERR_OVERFLOW;
+    }
     const SpanRef spans[8] = {
         { ctx, sizeof(*ctx), false },
         { p, sizeof(*p), false },
         { rx, sizeof(*rx), false },
         { rx->policy, sizeof(*rx->policy), false },
-        { rx->data.data, rx->data.count * (rx->data.width == 16u ? 2u : 1u), false },
-        { rx->reference.data, rx->reference.count * (rx->reference.width == 16u ? 2u : 1u), false },
+        { rx->data.data, rx_data_bytes, false },
+        { rx->reference.data, rx_ref_bytes, false },
         { workspace.data, workspace.bytes, true },
         { pdu.data, pdu.bytes, true }
     };
@@ -1626,8 +1650,8 @@ bobcat_status_t ble_decode_entry(
     const SpanRef rep_spans[5] = {
         { ctx, sizeof(*ctx), false },
         { p, sizeof(*p), false },
-        { rx->data.data, rx->data.count * (rx->data.width == 16u ? 2u : 1u), false },
-        { rx->reference.data, rx->reference.count * (rx->reference.width == 16u ? 2u : 1u), false },
+        { rx->data.data, rx_data_bytes, false },
+        { rx->reference.data, rx_ref_bytes, false },
         { report, sizeof(*report), true }
     };
     st = check_no_writable_overlaps(rep_spans, 5u);
@@ -1648,6 +1672,11 @@ bobcat_status_t ble_decode_entry(
     if (st != BOBCAT_OK) {
         return st;
     }
+    bobcat_ble_params_t norm_p = *p;
+    if (norm_p.list == 0u) {
+        norm_p.list = 1u;
+    }
+    p = &norm_p;
     size_t req_ws = 0u;
     if (!compute_ble_ws_bytes(p->pdu_bits, &req_ws)) {
         return BOBCAT_ERR_OVERFLOW;
@@ -2385,13 +2414,21 @@ bobcat_status_t rfid_decode_entry(
     if (st != BOBCAT_OK) {
         return st;
     }
+    size_t rx_data_bytes = 0u;
+    size_t rx_ref_bytes = 0u;
+    if (!checked_llr_span_bytes(rx->data, &rx_data_bytes) ||
+        !checked_llr_span_bytes(rx->reference, &rx_ref_bytes) ||
+        !span_address_valid(data.data, data.bytes) ||
+        !span_address_valid(report, sizeof(*report))) {
+        return BOBCAT_ERR_OVERFLOW;
+    }
     const SpanRef spans[9] = {
         { ctx, sizeof(*ctx), false },
         { p, sizeof(*p), false },
         { rx, sizeof(*rx), false },
         { rx->policy, sizeof(*rx->policy), false },
-        { rx->data.data, rx->data.count * (rx->data.width == 16u ? 2u : 1u), false },
-        { rx->reference.data, rx->reference.count * (rx->reference.width == 16u ? 2u : 1u), false },
+        { rx->data.data, rx_data_bytes, false },
+        { rx->reference.data, rx_ref_bytes, false },
         { workspace.data, workspace.bytes, true },
         { data.data, data.bytes, true },
         { report, sizeof(*report), true }
@@ -2410,6 +2447,11 @@ bobcat_status_t rfid_decode_entry(
     if (st != BOBCAT_OK) {
         return st;
     }
+    bobcat_rfid_params_t norm_p = *p;
+    if (norm_p.profile == BOBCAT_RFID_EPC && norm_p.line.list == 0u) {
+        norm_p.line.list = 1u;
+    }
+    p = &norm_p;
     if (workspace.bytes < req_ws) {
         return BOBCAT_ERR_WORKSPACE_TOO_SMALL;
     }

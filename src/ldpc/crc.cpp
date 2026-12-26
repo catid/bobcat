@@ -1,5 +1,5 @@
 /*
- * Bobcat (BOBCAT_1.0) — Clean-room CRCs, MSK80 lookup3 hash & FT8 Type-1 grammar
+ * Bobcat (BOBCAT_2.0) — Clean-room CRCs, MSK80 lookup3 hash & FT8 Type-1 grammar
  * Copyright (c) 2026 Christopher A. Taylor.  All rights reserved.
  * SPDX-License-Identifier: BSD-3-Clause
  */

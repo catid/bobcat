@@ -160,6 +160,13 @@ inline bobcat_verify_policy_t default_verify_policy() noexcept {
     return pol;
 }
 
+[[nodiscard]] inline constexpr size_t decoded_bytes(const bobcat_geometry_t &g) noexcept {
+    return (g.codec == static_cast<uint32_t>(BOBCAT_CODEC_RS1B) ||
+            g.codec == static_cast<uint32_t>(BOBCAT_CODEC_ADSB))
+        ? g.wire_bytes
+        : g.data_bytes;
+}
+
 class PlanView {
 public:
     constexpr PlanView() noexcept = default;
@@ -189,6 +196,7 @@ public:
 
     [[nodiscard]] const bobcat_plan_t *raw() const noexcept { return plan_; }
     [[nodiscard]] const bobcat_geometry_t &geometry() const noexcept { return geom_; }
+    [[nodiscard]] constexpr size_t decoded_bytes() const noexcept { return bobcat::decoded_bytes(geom_); }
 
     bobcat_status_t encode(
         std::span<const uint8_t> data,
@@ -324,6 +332,7 @@ public:
 
     [[nodiscard]] const PlanView &view() const noexcept { return view_; }
     [[nodiscard]] const bobcat_geometry_t &geometry() const noexcept { return view_.geometry(); }
+    [[nodiscard]] constexpr size_t decoded_bytes() const noexcept { return view_.decoded_bytes(); }
 
     bobcat_status_t encode(
         std::span<const uint8_t> data,
@@ -385,6 +394,14 @@ public:
         const Context &ctx,
         const bobcat_vara_hf_params_t &params,
         const bobcat_verify_policy_t &policy) noexcept {
+        size_t req_state_bytes = 0u;
+        const bobcat_status_t sbt = bobcat_vara_hf_state_bytes(&params, &req_state_bytes);
+        if (sbt != BOBCAT_OK) {
+            return sbt;
+        }
+        if (storage_.size() < req_state_bytes) {
+            return BOBCAT_ERR_WORKSPACE_TOO_SMALL;
+        }
         const bobcat_context_t staged_ctx = *ctx.raw();
         bobcat_vara_state_t *staged_state = nullptr;
         const bobcat_status_t st = bobcat_vara_hf_init(

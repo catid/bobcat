@@ -1,5 +1,5 @@
 /*
- * Bobcat (BOBCAT_1.0) — Shared Zero-Float Scalar Primitives for Gated Wireless
+ * Bobcat (BOBCAT_2.0) — Shared Zero-Float Scalar Primitives for Gated Wireless
  * Copyright (c) 2026 Christopher A. Taylor.  All rights reserved.
  * SPDX-License-Identifier: BSD-3-Clause
  */

@@ -1,6 +1,6 @@
 # Copyright (c) 2026 Christopher A. Taylor.  All rights reserved.
 # SPDX-License-Identifier: BSD-3-Clause
-"""Safe Pythonic & zero-hot-allocation codec wrappers for BOBCAT_1.0."""
+"""Safe Pythonic & zero-hot-allocation codec wrappers for BOBCAT_2.0."""
 
 from __future__ import annotations
 
@@ -28,7 +28,11 @@ from ._ffi import (
     OsdFlag,
     OsdProfile,
     QrProfile,
+    BOBCAT_QR_FLAG_AUTO_FORMAT,
+    BOBCAT_QR_MAX_DATA_BYTES,
+    BOBCAT_QR_MAX_WORKSPACE_BYTES,
     QrEcLevel,
+    QrFlag,
     QrInputKind,
     RfidProfile,
     TpcProfile,
@@ -183,7 +187,7 @@ def pack_candidates(candidates: Sequence[Candidate]) -> bytes:
 
 @dataclass(frozen=True)
 class Geometry:
-    """64-byte bobcat_geometry_t compiled codec geometry summary."""
+    """40-byte bobcat_geometry_t compiled codec geometry summary."""
 
     codec: Codec
     min_looks: int
@@ -196,12 +200,47 @@ class Geometry:
     workspace_bytes: int
     plan_bytes: int
 
+    @property
+    def decoded_bytes(self) -> int:
+        """Expected decoded output span bytes (`wire_bytes` for RS1B and ADSB, `data_bytes` otherwise)."""
+        return self.wire_bytes if self.codec in (Codec.RS1B, Codec.ADSB) else self.data_bytes
+
+
+def decoded_bytes(geom: Geometry) -> int:
+    """Return expected decoded output span bytes for a compiled `Geometry`."""
+    if not isinstance(geom, Geometry):
+        raise TypeError("geom must be a Geometry")
+    return geom.decoded_bytes
+
+
+def qr_unpack_winner(winner: int) -> Tuple[int, QrEcLevel, int]:
+    """Unpack `(version, ec_level, mask_pattern)` from a self-describing `QrModel2` `VerifyResult.winner`."""
+    w = _u32(winner, "winner")
+    if w >= 1280:
+        raise ValueError(f"winner {w} is out of self-describing QR Model 2 range [0, 1280)")
+    return ((w >> 5) + 1, QrEcLevel((w >> 3) & 3), w & 7)
+
+
+def workspace_soft_diag(workspace: Workspace) -> Optional[SoftResult]:
+    """Read last staged soft-decision diagnostic record from a `Workspace`, or `None` if absent."""
+    if not isinstance(workspace, Workspace):
+        raise TypeError("workspace must be a Workspace")
+    return workspace.soft_diag()
+
+
+def workspace_hard_diag(workspace: Workspace) -> List[HardResult]:
+    """Read last staged per-word hard-decision diagnostic records from a `Workspace`."""
+    if not isinstance(workspace, Workspace):
+        raise TypeError("workspace must be a Workspace")
+    res = workspace.hard_diag()
+    return list(res) if res is not None else []
+
 
 _CONTEXT_INIT_LOCK = threading.Lock()
 
 
 class Context:
-    """Immutable thread-safe BOBCAT_1.0 execution context."""
+    """Immutable thread-safe BOBCAT_2.0 execution context."""
 
     __slots__ = ("_native",)
 
@@ -384,7 +423,7 @@ class Context:
 
 
 class Plan:
-    """Thread-safe immutable precompiled BOBCAT_1.0 codec plan (exports 10..15)."""
+    """Thread-safe immutable precompiled BOBCAT_2.0 codec plan (exports 10..15)."""
 
     __slots__ = ("_native", "_default_policy")
 
@@ -3680,7 +3719,7 @@ class QrModel2:
     def __init__(
         self,
         ctx: Context,
-        version: int,
+        version: int = 0,
         ec_level: Union[QrEcLevel, int] = QrEcLevel.M,
         *,
         mask_pattern: int = 0,
@@ -3699,42 +3738,78 @@ class QrModel2:
         raw.soft_mode = _u32(soft_mode, "soft_mode")
         raw.flags = _u32(flags, "flags")
 
-        gc = _ffi.QrModel2GeometryC()
-        st = int(_ffi.lib.bobcat_qr_model2_geometry(ctypes.byref(raw), ctypes.byref(gc)))
-        raise_for_status(st, "bobcat_qr_model2_geometry")
-
-        geom = QrModel2Geometry(
-            dimension=int(gc.dimension),
-            total_blocks=int(gc.total_blocks),
-            group1_blocks=int(gc.group1_blocks),
-            group2_blocks=int(gc.group2_blocks),
-            group1_n=int(gc.group1_n),
-            group1_k=int(gc.group1_k),
-            group2_n=int(gc.group2_n),
-            group2_k=int(gc.group2_k),
-            parity_bytes=int(gc.parity_bytes),
-            remainder_bits=int(gc.remainder_bits),
-            total_codewords=int(gc.total_codewords),
-            data_bytes=int(gc.data_bytes),
-            expected_llr_count=int(gc.expected_llr_count),
-            workspace_bytes=int(gc.workspace_bytes),
-        )
+        is_self_desc = (int(raw.version) == 0) or ((int(raw.flags) & BOBCAT_QR_FLAG_AUTO_FORMAT) != 0)
+        if is_self_desc:
+            if (int(raw.flags) & ~BOBCAT_QR_FLAG_AUTO_FORMAT) != 0:
+                raise BobcatInvalidArgError(f"Unsupported QR Model 2 flags: {raw.flags:#x}")
+            if int(raw.input_kind) != int(QrInputKind.GRID_LLRS):
+                raise BobcatInvalidArgError("Self-describing QR Model 2 requires QrInputKind.GRID_LLRS")
+            if int(raw.version) > 40:
+                raise BobcatUnsupportedError(f"Unsupported QR Model 2 version: {raw.version}")
+            geom: Optional[QrModel2Geometry] = None
+        else:
+            gc = _ffi.QrModel2GeometryC()
+            st = int(_ffi.lib.bobcat_qr_model2_geometry(ctypes.byref(raw), ctypes.byref(gc)))
+            raise_for_status(st, "bobcat_qr_model2_geometry")
+            geom = QrModel2Geometry(
+                dimension=int(gc.dimension),
+                total_blocks=int(gc.total_blocks),
+                group1_blocks=int(gc.group1_blocks),
+                group2_blocks=int(gc.group2_blocks),
+                group1_n=int(gc.group1_n),
+                group1_k=int(gc.group1_k),
+                group2_n=int(gc.group2_n),
+                group2_k=int(gc.group2_k),
+                parity_bytes=int(gc.parity_bytes),
+                remainder_bits=int(gc.remainder_bits),
+                total_codewords=int(gc.total_codewords),
+                data_bytes=int(gc.data_bytes),
+                expected_llr_count=int(gc.expected_llr_count),
+                workspace_bytes=int(gc.workspace_bytes),
+            )
         self._ctx = ctx
         self._params_c = raw
         self._params_bytes = ctypes.string_at(ctypes.addressof(raw), ctypes.sizeof(raw))
         self._geom = geom
         pol_snap = _snapshot_policy(policy)
-        self._default_policy = pol_snap if pol_snap is not None else VerifyPolicy(looks=geom.total_blocks)
+        if pol_snap is not None:
+            self._default_policy = pol_snap
+        elif geom is not None:
+            self._default_policy = VerifyPolicy(looks=geom.total_blocks)
+        else:
+            self._default_policy = VerifyPolicy()
+
+    @classmethod
+    def auto_grid(
+        cls,
+        ctx: Context,
+        *,
+        soft_mode: Union[RsSoftMode, int] = RsSoftMode.GMD_CHASE,
+        policy: Optional[VerifyPolicy] = None,
+    ) -> "QrModel2":
+        """Construct a self-describing QR Model 2 decoder (`version=0`, `flags=QrFlag.AUTO_FORMAT`)."""
+        return cls(
+            ctx,
+            0,
+            QrEcLevel.L,
+            mask_pattern=0,
+            input_kind=QrInputKind.GRID_LLRS,
+            soft_mode=soft_mode,
+            flags=int(QrFlag.AUTO_FORMAT),
+            policy=policy,
+        )
 
     @property
     def geometry(self) -> QrModel2Geometry:
+        if self._geom is None:
+            raise BobcatInvalidArgError("geometry is not fixed on a self-describing QrModel2 decoder")
         return self._geom
 
     def workspace_bytes(self) -> int:
-        return self._geom.workspace_bytes
+        return self._geom.workspace_bytes if self._geom is not None else BOBCAT_QR_MAX_WORKSPACE_BYTES
 
     def new_workspace(self) -> Workspace:
-        return Workspace(self._geom.workspace_bytes)
+        return Workspace(self.workspace_bytes())
 
     def compile_plan(self, *, batch: int = 1, policy: Optional[VerifyPolicy] = None) -> Plan:
         eff_pol = policy if policy is not None else self._default_policy
@@ -3744,10 +3819,11 @@ class QrModel2:
         _ext.encode_fast(10, self._ctx._native, self._params_bytes, None, 1, data, 0, workspace, output, 0)
 
     def encode(self, data: BufferLike, workspace: Optional[BufferLike] = None) -> bytes:
+        g = self.geometry
         out_len = (
-            self._geom.dimension * self._geom.dimension
+            g.dimension * g.dimension
             if int(self._params_c.input_kind) == int(QrInputKind.GRID_LLRS)
-            else self._geom.total_codewords
+            else g.total_codewords
         )
         out = bytearray(out_len)
         if workspace is None:
@@ -3799,14 +3875,28 @@ class QrModel2:
     ) -> Tuple[bytes, SoftResult]:
         llr_buf = _coerce_llr_buffer(llrs, llr_width)
         ref_buf = _coerce_llr_buffer(reference_llrs, ref_width) if reference_llrs is not None else None
-        out = bytearray(self._geom.data_bytes)
+        alloc_len = self._geom.data_bytes if self._geom is not None else BOBCAT_QR_MAX_DATA_BYTES
+        out = bytearray(alloc_len)
         rep = SoftResult()
         if workspace is None:
             with self.new_workspace() as ws:
                 self.decode_soft_into(llr_buf, ws, out, rep, llr_width, policy, ref_buf, ref_width)
         else:
             self.decode_soft_into(llr_buf, workspace, out, rep, llr_width, policy, ref_buf, ref_width)
-        return bytes(out), rep
+        if self._geom is not None:
+            return bytes(out), rep
+        ver, ec, mask = qr_unpack_winner(rep.verify.winner)
+        resolved = _ffi.QrModel2ParamsC()
+        resolved.version = ver
+        resolved.ec_level = int(ec)
+        resolved.mask_pattern = mask
+        resolved.input_kind = int(QrInputKind.GRID_LLRS)
+        resolved.soft_mode = int(self._params_c.soft_mode)
+        resolved.flags = 0
+        gc = _ffi.QrModel2GeometryC()
+        st = int(_ffi.lib.bobcat_qr_model2_geometry(ctypes.byref(resolved), ctypes.byref(gc)))
+        raise_for_status(st, "bobcat_qr_model2_geometry")
+        return bytes(out[: int(gc.data_bytes)]), rep
 
 # ---------------------------------------------------------------------------
 # Top-level functional helpers (short_encode, short_decode_batch,

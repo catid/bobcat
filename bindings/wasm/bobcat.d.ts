@@ -1,5 +1,9 @@
 /**
- * TypeScript declarations for Bobcat (BOBCAT_2.0) zero-copy WebAssembly bindings.
+ * TypeScript declarations for Bobcat (BOBCAT_2.0 v2.0.1) zero-copy WebAssembly bindings.
+ *
+ * Note on experimental Mode S / ADS-B: `BobcatWasm` maintains an internal opt-in context
+ * and routes `createPlan(BobcatCodec.ADSB, params)` to it only when `params.flags` includes
+ * `BOBCAT_EXPERIMENTAL_ADSB` (preserving the two-key safety gate).
  */
 
 export const BOBCAT_ABI_VERSION: 0x00020000;
@@ -11,6 +15,8 @@ export const BOBCAT_MAX_OBSERVATIONS: 65536;
 export const BOBCAT_NO_INDEX: 0xffffffff;
 export const BOBCAT_EXPERIMENTAL_ADSB: 0x00000001;
 export const BOBCAT_LOG_ZERO: -9223372036854775808n;
+export const BOBCAT_QR_MAX_DATA_BYTES: 2956;
+export const BOBCAT_QR_MAX_WORKSPACE_BYTES: 720896;
 
 export const BobcatStatus: Readonly<{
   OK: 0;
@@ -73,19 +79,60 @@ export const BobcatResultKind: Readonly<{
 export const BobcatRsBasis: Readonly<{ POLY: 0; CCSDS_DUAL: 1 }>;
 export const BobcatRsSoftMode: Readonly<{ GMD_CHASE: 1; BIT_ERASURES: 2; GRAY_CHASE2: 3 }>;
 export const BobcatShortProfile: Readonly<{
-  M17: 1; POCSAG31: 2; POCSAG32: 3; BT15: 4; BT_HEC: 5;
-  TC63: 6; P25_NID: 7; DMR_QR16: 8; QR_FORMAT: 9; QR_VERSION: 10;
+  M17: 1;
+  POCSAG31: 2;
+  POCSAG32: 3;
+  BT15: 4;
+  BT_HEC: 5;
+  TC63: 6;
+  P25_NID: 7;
+  DMR_QR16: 8;
+  QR_FORMAT: 9;
+  QR_VERSION: 10;
 }>;
 export const BobcatShortAlg: Readonly<{ ML: 1; CHASE: 2 }>;
-export const BobcatShortFlag: Readonly<{ POLARITY_INVARIANT: 1; ANTIPODAL_HALF_SPACE: 2; TC63_IGNORE_FILLER: 4 }>;
+export const BobcatShortFlag: Readonly<{
+  POLARITY_INVARIANT: 1;
+  ANTIPODAL_HALF_SPACE: 2;
+  TC63_IGNORE_FILLER: 4;
+}>;
 export const BobcatTermination: Readonly<{ ZERO_TAIL: 1; TRUNCATED: 2; TAIL_BITING: 3 }>;
 export const BobcatTrellisProfile: Readonly<{ RAW: 0; M17_LSF: 1; CCSDS_RS: 2 }>;
 export const BobcatLineCode: Readonly<{ FM0: 1; MILLER: 2 }>;
 export const BobcatOsdProfile: Readonly<{ CUSTOM: 0; QR1H: 1; QR2H: 2; EBCH128: 3; IL2P15: 4 }>;
 export const BobcatOsdFlag: Readonly<{ DMIN_TAIL: 1 }>;
-export const BobcatLdpcGraph: Readonly<Record<string, number>>;
+export const BobcatLdpcGraph: Readonly<{
+  FT8: 1;
+  MSK80: 2;
+  MSK90: 3;
+  FST101: 4;
+  FST74: 5;
+  TC128: 6;
+  TC256: 7;
+  TC512: 8;
+  HRA56: 9;
+  HRA112: 10;
+  C2_128_256: 11;
+  C2_256_512: 12;
+  HRAB396: 13;
+  H2064_516: 14;
+  C2_1024_2048: 15;
+  C2_4096_8192: 16;
+  DATAC0: 17;
+  DATAC1: 18;
+  DATAC3: 19;
+  DATAC4: 20;
+  DATAC13: 21;
+  C2_2020: 22;
+}>;
 export const BobcatVaraControl: Readonly<{ WAVA: 1; EBCH: 2 }>;
-export const BobcatVaraRate: Readonly<{ RATE_7_8: 0; RATE_3_4: 1; RATE_1_2: 2; RATE_1_3: 3; RATE_1_4: 4 }>;
+export const BobcatVaraRate: Readonly<{
+  RATE_7_8: 0;
+  RATE_3_4: 1;
+  RATE_1_2: 2;
+  RATE_1_3: 3;
+  RATE_1_4: 4;
+}>;
 export const BobcatHfRoundKind: Readonly<{ DATA: 0; NAK: 1; ACK: 2 }>;
 export const BobcatRfidProfile: Readonly<{ EPC: 1; QUERY: 2 }>;
 export const BobcatTpcProfile: Readonly<{
@@ -93,15 +140,35 @@ export const BobcatTpcProfile: Readonly<{
   P128X128_CRC32C: 2;
   P256X256: 3;
   P256X256_CRC32C: 4;
-  EBCH_128X128: 1;
-  EBCH_128X128_CRC32C: 2;
-  EBCH_256X256: 3;
-  EBCH_256X256_CRC32C: 4;
 }>;
 export const BobcatQrEcLevel: Readonly<{ L: 0; M: 1; Q: 2; H: 3 }>;
 export const BobcatQrInputKind: Readonly<{ CODEWORD_LLRS: 0; GRID_LLRS: 1 }>;
-export const BobcatCheckFlag: Readonly<Record<string, number>>;
-export const BobcatVerifyFlag: Readonly<Record<string, number>>;
+export const BobcatQrFlag: Readonly<{ AUTO_FORMAT: 1 }>;
+export const BobcatCheckFlag: Readonly<{
+  SYNDROME: 1;
+  CRC: 2;
+  PARITY: 4;
+  SYNC: 8;
+  SYNTAX: 16;
+  TRACK: 32;
+  SESSION: 64;
+  REENCODE: 128;
+}>;
+export const BobcatVerifyFlag: Readonly<{
+  H0: 1;
+  NP_PASS: 2;
+  FORNEY_PASS: 4;
+  CHECKS_PASS: 8;
+  TAIL_BOUND: 16;
+  COMPLETE: 32;
+  CALIBRATED: 64;
+  TIE: 128;
+  CLAMPED: 256;
+  FOLDED: 512;
+  EXPERIMENTAL: 1024;
+  ERASURE: 2048;
+  POLARITY_FLIPPED: 4096;
+}>;
 
 export interface BobcatVerifyPolicy {
   model?: number;
@@ -183,6 +250,126 @@ export interface BobcatGeometry {
   planBytes: number;
 }
 
+export interface BobcatRs1bParams {
+  n: number;
+  k: number;
+  polynomial: number;
+  fcr?: number;
+  prim?: number;
+  basis?: number;
+  softMode?: number;
+}
+
+export interface BobcatGolayShortParams {
+  profile: number;
+  algorithm?: number;
+  uap?: number;
+  flags?: number;
+  copies?: number;
+  cosetMask?: bigint;
+}
+
+export interface BobcatViterbiWavaParams {
+  constraint?: number;
+  dataBits?: number;
+  g0?: number;
+  g1?: number;
+  invert?: number;
+  termination?: number;
+  puncture?: bigint;
+  period?: number;
+  list?: number;
+  profile?: number;
+  interleave?: number;
+  startState?: number;
+}
+
+export interface BobcatMlseParams {
+  lineCode: number;
+  dataBits: number;
+  m: number;
+  list?: number;
+  lastLevel?: number;
+  lastBit?: number;
+}
+
+export interface BobcatOsdParams {
+  profile: number;
+  order: number;
+  n?: number;
+  k?: number;
+  flags?: number;
+  generatorBuf?: BobcatBuffer | null;
+  generatorPtr?: number;
+  generatorBytes?: number;
+}
+
+export interface BobcatLdpcHfParams {
+  graph: number;
+  iterations?: number;
+  order?: number;
+  foldCrc?: number;
+}
+
+export interface BobcatVaraHfParams {
+  k: number;
+  rate: number;
+  control?: number;
+  session?: number;
+  sequence?: number;
+}
+
+export interface BobcatVaraRound {
+  kind?: number;
+  rv?: number;
+  repeat?: number;
+  session?: number;
+  sequence?: number;
+  k?: number;
+  rate?: number;
+}
+
+export interface BobcatDecodedVaraRound {
+  kind: number;
+  rv: number;
+  repeat: number;
+  session: number;
+  sequence: number;
+  k: number;
+  rate: number;
+}
+
+export interface BobcatAdsbParams {
+  flags?: number;
+  knownAddress?: number;
+  trackConfirmed?: number;
+  burstStart?: number;
+  burstBits?: number;
+}
+
+export interface BobcatBleParams {
+  spreading: number;
+  pduBits: number;
+  accessAddress: number;
+  crcInit: number;
+  channel: number;
+  list?: number;
+}
+
+export interface BobcatRfidLineParams {
+  lineCode?: number;
+  dataBits?: number;
+  m?: number;
+  list?: number;
+  lastLevel?: number;
+  lastBit?: number;
+}
+
+export interface BobcatRfidParams {
+  profile: number;
+  line?: BobcatRfidLineParams;
+}
+
 export interface BobcatTpcParams {
   profile: number;
   halfIterations?: number;
@@ -191,13 +378,27 @@ export interface BobcatTpcParams {
 }
 
 export interface BobcatQrModel2Params {
-  version: number;
-  ecLevel: number;
+  version?: number;
+  ecLevel?: number;
   maskPattern?: number;
   inputKind?: number;
   softMode?: number;
   flags?: number;
 }
+
+export type BobcatCodecParams =
+  | BobcatRs1bParams
+  | BobcatGolayShortParams
+  | BobcatViterbiWavaParams
+  | BobcatMlseParams
+  | BobcatOsdParams
+  | BobcatLdpcHfParams
+  | BobcatVaraHfParams
+  | BobcatAdsbParams
+  | BobcatBleParams
+  | BobcatRfidParams
+  | BobcatTpcParams
+  | BobcatQrModel2Params;
 
 export interface BobcatQrModel2Geometry {
   dimension: number;
@@ -216,6 +417,7 @@ export interface BobcatQrModel2Geometry {
   workspaceBytes: number;
 }
 
+export function decodedBytes(geometry: BobcatGeometry): number;
 export function packVerifyResult(dv: DataView, off: number): BobcatVerifyResult;
 export function packHardResult(dv: DataView, off: number): BobcatHardResult;
 export function packSoftResult(dv: DataView, off: number): BobcatSoftResult;
@@ -274,8 +476,8 @@ export class BobcatPlan {
 export class BobcatVaraSession {
   readonly statePtr: number;
   readonly workspace: BobcatBuffer;
-  encode(roundObj: Record<string, number>, dataBuf: BobcatBuffer, txBuf: BobcatBuffer, dataBytes?: number, txBytes?: number): void;
-  combine(roundObj: Record<string, number>, rxSpec: BobcatRxItemSpec): void;
+  encode(roundObj: BobcatVaraRound, dataBuf: BobcatBuffer, txBuf: BobcatBuffer, dataBytes?: number, txBytes?: number): void;
+  combine(roundObj: BobcatVaraRound, rxSpec: BobcatRxItemSpec): void;
   decode(outBuf: BobcatBuffer, outBytes?: number): BobcatSoftResult;
   ack(trustedPayloadBuf: BobcatBuffer, codedBuf: BobcatBuffer, payloadBytes?: number, codedBytes?: number): void;
   dispose(): void;
@@ -328,9 +530,21 @@ export class BobcatWasm {
     }>,
     workspaceBuf: BobcatBuffer
   ): BobcatVerifyResult;
-  createPlan(codec: number, params: Record<string, unknown>, batch?: number, flags?: number): BobcatPlan;
+  createPlan(codec: typeof BobcatCodec.RS1B, params: BobcatRs1bParams, batch?: number, flags?: number): BobcatPlan;
+  createPlan(codec: typeof BobcatCodec.GOLAY_SHORT, params: BobcatGolayShortParams, batch?: number, flags?: number): BobcatPlan;
+  createPlan(codec: typeof BobcatCodec.VITERBI_WAVA, params: BobcatViterbiWavaParams, batch?: number, flags?: number): BobcatPlan;
+  createPlan(codec: typeof BobcatCodec.MLSE, params: BobcatMlseParams, batch?: number, flags?: number): BobcatPlan;
+  createPlan(codec: typeof BobcatCodec.OSD, params: BobcatOsdParams, batch?: number, flags?: number): BobcatPlan;
+  createPlan(codec: typeof BobcatCodec.LDPC_HF, params: BobcatLdpcHfParams, batch?: number, flags?: number): BobcatPlan;
+  createPlan(codec: typeof BobcatCodec.VARA_HF, params: BobcatVaraHfParams, batch?: number, flags?: number): BobcatPlan;
+  createPlan(codec: typeof BobcatCodec.ADSB, params: BobcatAdsbParams, batch?: number, flags?: number): BobcatPlan;
+  createPlan(codec: typeof BobcatCodec.BLE, params: BobcatBleParams, batch?: number, flags?: number): BobcatPlan;
+  createPlan(codec: typeof BobcatCodec.RFID, params: BobcatRfidParams, batch?: number, flags?: number): BobcatPlan;
+  createPlan(codec: typeof BobcatCodec.TPC, params: BobcatTpcParams, batch?: number, flags?: number): BobcatPlan;
+  createPlan(codec: typeof BobcatCodec.QR_MODEL2, params: BobcatQrModel2Params, batch?: number, flags?: number): BobcatPlan;
+  createPlan(codec: number, params: BobcatCodecParams, batch?: number, flags?: number): BobcatPlan;
   shortDecodeBatch(
-    params: Record<string, unknown>,
+    params: BobcatGolayShortParams,
     rxSpec: BobcatRxItemSpec,
     looks: number,
     workspaceBuf: BobcatBuffer,
@@ -346,18 +560,18 @@ export class BobcatWasm {
     llrsQ8Buf: BobcatBuffer
   ): void;
   varaHfControlEncode(
-    varaParams: Record<string, unknown>,
-    roundObj: Record<string, number>,
+    varaParams: BobcatVaraHfParams,
+    roundObj: BobcatVaraRound,
     workspaceBuf: BobcatBuffer,
     codedBuf: BobcatBuffer,
     codedBytes?: number
   ): void;
   varaHfControlDecode(
-    varaParams: Record<string, unknown>,
+    varaParams: BobcatVaraHfParams,
     rxSpec: BobcatRxItemSpec,
     workspaceBuf: BobcatBuffer
-  ): { round: Record<string, number>; report: BobcatSoftResult };
-  createVaraSession(varaParams: Record<string, unknown>, policyObj?: BobcatVerifyPolicy): BobcatVaraSession;
+  ): { round: BobcatDecodedVaraRound; report: BobcatSoftResult };
+  createVaraSession(varaParams: BobcatVaraHfParams, policyObj?: BobcatVerifyPolicy): BobcatVaraSession;
   tpcWorkspaceBytes(tpcParams: BobcatTpcParams): number;
   tpcEncode(
     tpcParams: BobcatTpcParams,

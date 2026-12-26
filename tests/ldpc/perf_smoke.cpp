@@ -1,5 +1,5 @@
 /*
- * Bobcat (BOBCAT_1.0) — M3-A LDPC_HF Single-Core Latency Smoke Suite (Section 5.2 [K] & [A] Ceilings)
+ * Bobcat (BOBCAT_2.0) — M3-A LDPC_HF Single-Core Latency Smoke Suite (Section 5.2 [K] & [A] Ceilings)
  * Copyright (c) 2026 Christopher A. Taylor.  All rights reserved.
  * SPDX-License-Identifier: BSD-3-Clause
  */

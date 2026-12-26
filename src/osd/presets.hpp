@@ -1,5 +1,5 @@
 /*
- * Bobcat (BOBCAT_1.0) — Binary OSD (1995 Fossorier-Lin) presets & matrix validation
+ * Bobcat (BOBCAT_2.0) — Binary OSD (1995 Fossorier-Lin) presets & matrix validation
  * Copyright (c) 2026 Christopher A. Taylor.  All rights reserved.
  * SPDX-License-Identifier: BSD-3-Clause
  */

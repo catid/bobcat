@@ -15,6 +15,8 @@ export const BOBCAT_MAX_OBSERVATIONS = 65536;
 export const BOBCAT_NO_INDEX = 0xffffffff;
 export const BOBCAT_EXPERIMENTAL_ADSB = 0x00000001;
 export const BOBCAT_LOG_ZERO = -9223372036854775808n;
+export const BOBCAT_QR_MAX_DATA_BYTES = 2956;
+export const BOBCAT_QR_MAX_WORKSPACE_BYTES = 720896;
 
 export const BobcatStatus = Object.freeze({
   OK: 0,
@@ -200,10 +202,6 @@ export const BobcatTpcProfile = Object.freeze({
   P128X128_CRC32C: 2,
   P256X256: 3,
   P256X256_CRC32C: 4,
-  EBCH_128X128: 1,
-  EBCH_128X128_CRC32C: 2,
-  EBCH_256X256: 3,
-  EBCH_256X256_CRC32C: 4,
 });
 
 export const BobcatQrEcLevel = Object.freeze({
@@ -217,6 +215,19 @@ export const BobcatQrInputKind = Object.freeze({
   CODEWORD_LLRS: 0,
   GRID_LLRS: 1,
 });
+
+export const BobcatQrFlag = Object.freeze({
+  AUTO_FORMAT: 1,
+});
+
+export function decodedBytes(geom) {
+  if (!geom || typeof geom !== "object") {
+    throw new TypeError("geom must be a BobcatGeometry object");
+  }
+  return (geom.codec === BobcatCodec.RS1B || geom.codec === BobcatCodec.ADSB)
+    ? geom.wireBytes
+    : geom.dataBytes;
+}
 
 export const BobcatCheckFlag = Object.freeze({
   SYNDROME: 1,
@@ -456,6 +467,7 @@ export class BobcatPlan {
     this.workspace = null;
     this._repBuf = null;
     this._rxBuf = null;
+    this._busy = false;
     try {
       this.workspace = bobcat.allocAligned(geometry.workspaceBytes);
       this._repBuf = bobcat.allocAligned(this.batch * 64);
@@ -472,17 +484,25 @@ export class BobcatPlan {
     if (this.ptr === 0 || !this._bobcat || this._bobcat._disposed) {
       throw new Error("BobcatPlan has been disposed");
     }
+    if (this._busy) {
+      throw new Error("BobcatPlan workspace is already in active use (reentrant call prohibited)");
+    }
   }
 
   encode(dataBuf, codedBuf, dataBytes = dataBuf?.byteLength, codedBytes = codedBuf?.byteLength) {
     this._ensureAlive();
-    const b = this._bobcat;
-    b._requireBuf(dataBuf, dataBytes, "BobcatPlan.encode dataBuf");
-    b._requireBuf(codedBuf, codedBytes, "BobcatPlan.encode codedBuf");
-    const roData = b._spanSlot(0, dataBuf.ptr, dataBytes);
-    const rwWs = b._spanSlot(1, this.workspace.ptr, this.workspace._allocByteLength);
-    const rwCod = b._spanSlot(2, codedBuf.ptr, codedBytes);
-    b._check(b.exports.bobcat_plan_encode(this.ptr, roData, rwWs, rwCod), "bobcat_plan_encode");
+    this._busy = true;
+    try {
+      const b = this._bobcat;
+      b._requireBuf(dataBuf, dataBytes, "BobcatPlan.encode dataBuf");
+      b._requireBuf(codedBuf, codedBytes, "BobcatPlan.encode codedBuf");
+      const roData = b._spanSlot(0, dataBuf.ptr, dataBytes);
+      const rwWs = b._spanSlot(1, this.workspace.ptr, this.workspace._allocByteLength);
+      const rwCod = b._spanSlot(2, codedBuf.ptr, codedBytes);
+      b._check(b.exports.bobcat_plan_encode(this.ptr, roData, rwWs, rwCod), "bobcat_plan_encode");
+    } finally {
+      this._busy = false;
+    }
   }
 
   decode(
@@ -493,30 +513,37 @@ export class BobcatPlan {
     decodedBytes = decodedBuf?.byteLength
   ) {
     this._ensureAlive();
-    const b = this._bobcat;
-    b._requireBuf(receivedBuf, receivedBytes, "BobcatPlan.decode receivedBuf");
-    b._requireBuf(decodedBuf, decodedBytes, "BobcatPlan.decode decodedBuf");
-    let roEr;
-    if (erasedBuf !== null && erasedBuf !== undefined) {
-      b._requireBuf(erasedBuf, erasedBuf.byteLength, "BobcatPlan.decode erasedBuf");
-      roEr = b._spanSlot(1, erasedBuf.ptr, erasedBuf.byteLength);
-    } else {
-      roEr = b._spanSlot(1, 0, 0);
+    this._busy = true;
+    try {
+      const b = this._bobcat;
+      b._requireBuf(receivedBuf, receivedBytes, "BobcatPlan.decode receivedBuf");
+      b._requireBuf(decodedBuf, decodedBytes, "BobcatPlan.decode decodedBuf");
+      let roEr;
+      if (erasedBuf !== null && erasedBuf !== undefined) {
+        b._requireBuf(erasedBuf, erasedBuf.byteLength, "BobcatPlan.decode erasedBuf");
+        roEr = b._spanSlot(1, erasedBuf.ptr, erasedBuf.byteLength);
+      } else {
+        roEr = b._spanSlot(1, 0, 0);
+      }
+      const roRx = b._spanSlot(0, receivedBuf.ptr, receivedBytes);
+      const rwWs = b._spanSlot(2, this.workspace.ptr, this.workspace._allocByteLength);
+      const rwDec = b._spanSlot(3, decodedBuf.ptr, decodedBytes);
+      const st = b.exports.bobcat_plan_decode(this.ptr, roRx, roEr, rwWs, rwDec, this._repBuf.ptr, this.batch);
+      b._check(st, "bobcat_plan_decode", this.workspace);
+      const dv = b._dv();
+      const out = new Array(this.batch);
+      for (let i = 0; i < this.batch; i++) out[i] = packHardResult(dv, this._repBuf.ptr + i * 20);
+      return out;
+    } finally {
+      this._busy = false;
     }
-    const roRx = b._spanSlot(0, receivedBuf.ptr, receivedBytes);
-    const rwWs = b._spanSlot(2, this.workspace.ptr, this.workspace._allocByteLength);
-    const rwDec = b._spanSlot(3, decodedBuf.ptr, decodedBytes);
-    const st = b.exports.bobcat_plan_decode(this.ptr, roRx, roEr, rwWs, rwDec, this._repBuf.ptr, this.batch);
-    b._check(st, "bobcat_plan_decode", this.workspace);
-    const dv = b._dv();
-    const out = new Array(this.batch);
-    for (let i = 0; i < this.batch; i++) out[i] = packHardResult(dv, this._repBuf.ptr + i * 20);
-    return out;
   }
 
   decodeSoft(rxSpec, decodedBuf, auxBuf = null, decodedBytes = decodedBuf?.byteLength) {
     this._ensureAlive();
-    const b = this._bobcat;
+    this._busy = true;
+    try {
+      const b = this._bobcat;
     b._requireBuf(decodedBuf, decodedBytes, "BobcatPlan.decodeSoft decodedBuf");
     let roAux;
     if (auxBuf !== null && auxBuf !== undefined) {
@@ -554,7 +581,7 @@ export class BobcatPlan {
         b._requireBuf(rxSpec.dataBuf, totalBytes, "BobcatPlan.decodeSoft rxSpec.dataBuf");
         baseDataPtr = rxSpec.dataBuf.ptr;
       } else {
-        baseDataPtr = assertSafeU32(rxSpec.dataPtr, "rxSpec.dataPtr");
+        baseDataPtr = b._validateRawSpan(rxSpec.dataPtr, totalBytes, "rxSpec.dataPtr");
       }
       const perWordCount = (totalCount / this.batch) >>> 0;
       for (let i = 0; i < this.batch; i++) {
@@ -583,9 +610,15 @@ export class BobcatPlan {
     const out = new Array(this.batch);
     for (let i = 0; i < this.batch; i++) out[i] = packSoftResult(dv, this._repBuf.ptr + i * 64);
     return out;
+    } finally {
+      this._busy = false;
+    }
   }
 
   dispose() {
+    if (this._busy) {
+      throw new Error("Cannot dispose BobcatPlan while an operation is in progress");
+    }
     if (this._rxBuf) { this._rxBuf.free(); this._rxBuf = null; }
     if (this._repBuf) { this._repBuf.free(); this._repBuf = null; }
     if (this.workspace) { this.workspace.free(); this.workspace = null; }
@@ -605,72 +638,98 @@ export class BobcatVaraSession {
     this._stateStorage = stateStorage;
     this.statePtr = statePtr >>> 0;
     this.workspace = workspace;
+    this._busy = false;
   }
 
   _ensureAlive() {
     if (this.statePtr === 0 || !this._bobcat || this._bobcat._disposed) {
       throw new Error("BobcatVaraSession has been disposed");
     }
+    if (this._busy) {
+      throw new Error("BobcatVaraSession workspace is already in active use (reentrant call prohibited)");
+    }
   }
 
   encode(roundObj, dataBuf, txBuf, dataBytes = dataBuf?.byteLength, txBytes = txBuf?.byteLength) {
     this._ensureAlive();
-    const b = this._bobcat;
-    b._requireBuf(dataBuf, dataBytes, "BobcatVaraSession.encode dataBuf");
-    b._requireBuf(txBuf, txBytes, "BobcatVaraSession.encode txBuf");
-    const rndPtr = b._writeRound(roundObj);
-    const roData = b._spanSlot(0, dataBuf.ptr, dataBytes);
-    const rwWs = b._spanSlot(1, this.workspace.ptr, this.workspace._allocByteLength);
-    const rwTx = b._spanSlot(2, txBuf.ptr, txBytes);
-    b._check(
-      b.exports.bobcat_vara_hf_encode(this._ctxPtr, this._paramsBuf.ptr, rndPtr, roData, rwWs, rwTx),
-      "bobcat_vara_hf_encode"
-    );
+    this._busy = true;
+    try {
+      const b = this._bobcat;
+      b._requireBuf(dataBuf, dataBytes, "BobcatVaraSession.encode dataBuf");
+      b._requireBuf(txBuf, txBytes, "BobcatVaraSession.encode txBuf");
+      const rndPtr = b._writeRound(roundObj);
+      const roData = b._spanSlot(0, dataBuf.ptr, dataBytes);
+      const rwWs = b._spanSlot(1, this.workspace.ptr, this.workspace._allocByteLength);
+      const rwTx = b._spanSlot(2, txBuf.ptr, txBytes);
+      b._check(
+        b.exports.bobcat_vara_hf_encode(this._ctxPtr, this._paramsBuf.ptr, rndPtr, roData, rwWs, rwTx),
+        "bobcat_vara_hf_encode"
+      );
+    } finally {
+      this._busy = false;
+    }
   }
 
   combine(roundObj, rxSpec) {
     this._ensureAlive();
-    const b = this._bobcat;
-    const rndPtr = b._writeRound(roundObj);
-    // B2-20 / RB2-3: allow omitted/null rxSpec.policy so pinned session policy is reused cleanly!
-    const rxPtr = b._writeRxWithPol(rxSpec, b._rxPtr, b._polPtr, true);
-    const rwWs = b._spanSlot(0, this.workspace.ptr, this.workspace._allocByteLength);
-    b._check(
-      b.exports.bobcat_vara_hf_combine(this._ctxPtr, this.statePtr, rndPtr, rxPtr, rwWs),
-      "bobcat_vara_hf_combine"
-    );
+    this._busy = true;
+    try {
+      const b = this._bobcat;
+      const rndPtr = b._writeRound(roundObj);
+      const rxPtr = b._writeRxWithPol(rxSpec, b._rxPtr, b._polPtr, true);
+      const rwWs = b._spanSlot(0, this.workspace.ptr, this.workspace._allocByteLength);
+      b._check(
+        b.exports.bobcat_vara_hf_combine(this._ctxPtr, this.statePtr, rndPtr, rxPtr, rwWs),
+        "bobcat_vara_hf_combine"
+      );
+    } finally {
+      this._busy = false;
+    }
   }
 
   decode(outBuf, outBytes = outBuf?.byteLength) {
     this._ensureAlive();
-    const b = this._bobcat;
-    b._requireBuf(outBuf, outBytes, "BobcatVaraSession.decode outBuf");
-    const rwWs = b._spanSlot(0, this.workspace.ptr, this.workspace._allocByteLength);
-    const rwOut = b._spanSlot(1, outBuf.ptr, outBytes);
-    const repPtr = b._softRepPtr;
-    b._check(
-      b.exports.bobcat_vara_hf_decode(this._ctxPtr, this.statePtr, rwWs, rwOut, repPtr),
-      "bobcat_vara_hf_decode",
-      this.workspace
-    );
-    return packSoftResult(b._dv(), repPtr);
+    this._busy = true;
+    try {
+      const b = this._bobcat;
+      b._requireBuf(outBuf, outBytes, "BobcatVaraSession.decode outBuf");
+      const rwWs = b._spanSlot(0, this.workspace.ptr, this.workspace._allocByteLength);
+      const rwOut = b._spanSlot(1, outBuf.ptr, outBytes);
+      const repPtr = b._softRepPtr;
+      b._check(
+        b.exports.bobcat_vara_hf_decode(this._ctxPtr, this.statePtr, rwWs, rwOut, repPtr),
+        "bobcat_vara_hf_decode",
+        this.workspace
+      );
+      return packSoftResult(b._dv(), repPtr);
+    } finally {
+      this._busy = false;
+    }
   }
 
   ack(trustedPayloadBuf, codedBuf, payloadBytes = trustedPayloadBuf?.byteLength, codedBytes = codedBuf?.byteLength) {
     this._ensureAlive();
-    const b = this._bobcat;
-    b._requireBuf(trustedPayloadBuf, payloadBytes, "BobcatVaraSession.ack trustedPayloadBuf");
-    b._requireBuf(codedBuf, codedBytes, "BobcatVaraSession.ack codedBuf");
-    const roPay = b._spanSlot(0, trustedPayloadBuf.ptr, payloadBytes);
-    const rwWs = b._spanSlot(1, this.workspace.ptr, this.workspace._allocByteLength);
-    const rwCod = b._spanSlot(2, codedBuf.ptr, codedBytes);
-    b._check(
-      b.exports.bobcat_vara_hf_ack(this._ctxPtr, this.statePtr, roPay, rwWs, rwCod),
-      "bobcat_vara_hf_ack"
-    );
+    this._busy = true;
+    try {
+      const b = this._bobcat;
+      b._requireBuf(trustedPayloadBuf, payloadBytes, "BobcatVaraSession.ack trustedPayloadBuf");
+      b._requireBuf(codedBuf, codedBytes, "BobcatVaraSession.ack codedBuf");
+      const roPay = b._spanSlot(0, trustedPayloadBuf.ptr, payloadBytes);
+      const rwWs = b._spanSlot(1, this.workspace.ptr, this.workspace._allocByteLength);
+      const rwCod = b._spanSlot(2, codedBuf.ptr, codedBytes);
+      b._check(
+        b.exports.bobcat_vara_hf_ack(this._ctxPtr, this.statePtr, roPay, rwWs, rwCod),
+        "bobcat_vara_hf_ack"
+      );
+    } finally {
+      this._busy = false;
+    }
   }
 
   dispose() {
+    if (this._busy) {
+      throw new Error("Cannot dispose BobcatVaraSession while an operation is in progress");
+    }
     if (this.workspace) { this.workspace.free(); this.workspace = null; }
     if (this._stateStorage) { this._stateStorage.free(); this._stateStorage = null; }
     if (this._paramsBuf) { this._paramsBuf.free(); this._paramsBuf = null; }
@@ -779,6 +838,31 @@ export class BobcatWasm {
       throw new RangeError(`${label}: requested ${req} bytes exceeds buffer byteLength (${buf.byteLength})`);
     }
     return req;
+  }
+
+  _validateRawSpan(ptr, byteLen, label) {
+    this._ensureAlive();
+    const p = assertSafeU32(ptr, label);
+    const len = assertSafeU32(byteLen, `${label} byteLength`, 0, 0x7fffff00);
+    if (len === 0) {
+      return p;
+    }
+    if (p === 0) {
+      throw new RangeError(`${label}: null pointer (0) with non-zero length (${len})`);
+    }
+    const memLen = this.memory.buffer.byteLength;
+    const end = p + len;
+    if (end > memLen) {
+      throw new RangeError(`${label}: span [${p}, ${end}) exceeds WASM linear memory (${memLen})`);
+    }
+    if (this._scratch) {
+      const sLo = this._scratch.ptr;
+      const sHi = sLo + this._scratch._allocByteLength;
+      if (p < sHi && end > sLo) {
+        throw new RangeError(`${label}: raw span [${p}, ${end}) overlaps internal BobcatWasm scratch [${sLo}, ${sHi})`);
+      }
+    }
+    return p;
   }
 
   statusString(code) {
@@ -936,7 +1020,7 @@ export class BobcatWasm {
       this._requireBuf(rxSpec.dataBuf, dataCount * dataElemBytes, "rxSpec.dataBuf");
       dataPtr = rxSpec.dataBuf.ptr;
     } else {
-      dataPtr = assertSafeU32(rxSpec.dataPtr ?? 0, "rxSpec.dataPtr");
+      dataPtr = this._validateRawSpan(rxSpec.dataPtr ?? 0, dataCount * dataElemBytes, "rxSpec.dataPtr");
     }
 
     const refCount = assertSafeU32(rxSpec.refCount ?? 0, "rxSpec.refCount", 0, 0x3fffffff);
@@ -952,7 +1036,7 @@ export class BobcatWasm {
         this._requireBuf(rxSpec.refBuf, refCount * refElemBytes, "rxSpec.refBuf");
         refPtr = rxSpec.refBuf.ptr;
       } else {
-        refPtr = assertSafeU32(rxSpec.refPtr ?? 0, "rxSpec.refPtr");
+        refPtr = this._validateRawSpan(rxSpec.refPtr ?? 0, refCount * refElemBytes, "rxSpec.refPtr");
       }
     } else if (rxSpec.refBuf !== null && rxSpec.refBuf !== undefined) {
       this._requireBuf(rxSpec.refBuf, 0, "rxSpec.refBuf");
@@ -985,7 +1069,7 @@ export class BobcatWasm {
         dv.setUint32(dstPtr + 12, assertSafeU32(p.fcr ?? 0, "rs1b.fcr"), true);
         dv.setUint32(dstPtr + 16, assertSafeU32(p.prim ?? 1, "rs1b.prim"), true);
         dv.setUint32(dstPtr + 20, assertSafeU32(p.basis ?? 0, "rs1b.basis"), true);
-        dv.setUint32(dstPtr + 24, assertSafeU32(p.softMode ?? 0, "rs1b.softMode"), true);
+        dv.setUint32(dstPtr + 24, assertSafeU32(p.softMode ?? BobcatRsSoftMode.GMD_CHASE, "rs1b.softMode"), true);
         break;
       case BobcatCodec.GOLAY_SHORT:
         dv.setUint32(dstPtr + 0, assertSafeU32(p.profile, "short.profile"), true);
@@ -995,20 +1079,25 @@ export class BobcatWasm {
         dv.setUint32(dstPtr + 16, assertSafeU32(p.copies ?? 0, "short.copies"), true);
         dv.setBigUint64(dstPtr + 24, assertSafeU64BigInt(p.cosetMask ?? 0n, "short.cosetMask"), true);
         break;
-      case BobcatCodec.VITERBI_WAVA:
-        dv.setUint32(dstPtr + 0, assertSafeU32(p.constraint, "viterbi.constraint"), true);
-        dv.setUint32(dstPtr + 4, assertSafeU32(p.dataBits, "viterbi.dataBits"), true);
-        dv.setUint32(dstPtr + 8, assertSafeU32(p.g0, "viterbi.g0"), true);
-        dv.setUint32(dstPtr + 12, assertSafeU32(p.g1, "viterbi.g1"), true);
-        dv.setUint32(dstPtr + 16, assertSafeU32(p.invert ?? 0, "viterbi.invert"), true);
-        dv.setUint32(dstPtr + 20, assertSafeU32(p.termination, "viterbi.termination"), true);
-        dv.setBigUint64(dstPtr + 24, assertSafeU64BigInt(p.puncture ?? 1n, "viterbi.puncture"), true);
-        dv.setUint32(dstPtr + 32, assertSafeU32(p.period ?? 1, "viterbi.period"), true);
-        dv.setUint32(dstPtr + 36, assertSafeU32(p.list ?? 1, "viterbi.list"), true);
-        dv.setUint32(dstPtr + 40, assertSafeU32(p.profile ?? 0, "viterbi.profile"), true);
-        dv.setUint32(dstPtr + 44, assertSafeU32(p.interleave ?? 0, "viterbi.interleave"), true);
+      case BobcatCodec.VITERBI_WAVA: {
+        const prof = assertSafeU32(p.profile ?? 0, "viterbi.profile");
+        const isM17 = prof === BobcatTrellisProfile.M17_LSF;
+        const isCcsds = prof === BobcatTrellisProfile.CCSDS_RS;
+        const ilv = assertSafeU32(p.interleave ?? (isCcsds ? 1 : 0), "viterbi.interleave");
+        dv.setUint32(dstPtr + 0, assertSafeU32(p.constraint ?? (isM17 ? 5 : (isCcsds ? 7 : undefined)), "viterbi.constraint"), true);
+        dv.setUint32(dstPtr + 4, assertSafeU32(p.dataBits ?? (isM17 ? 240 : (isCcsds ? 2040 * ilv : undefined)), "viterbi.dataBits"), true);
+        dv.setUint32(dstPtr + 8, assertSafeU32(p.g0 ?? (isM17 ? 0x19 : (isCcsds ? 0x4f : undefined)), "viterbi.g0"), true);
+        dv.setUint32(dstPtr + 12, assertSafeU32(p.g1 ?? (isM17 ? 0x17 : (isCcsds ? 0x6d : undefined)), "viterbi.g1"), true);
+        dv.setUint32(dstPtr + 16, assertSafeU32(p.invert ?? (isCcsds ? 2 : 0), "viterbi.invert"), true);
+        dv.setUint32(dstPtr + 20, assertSafeU32(p.termination ?? ((isM17 || isCcsds) ? BobcatTermination.ZERO_TAIL : undefined), "viterbi.termination"), true);
+        dv.setBigUint64(dstPtr + 24, assertSafeU64BigInt(p.puncture ?? (isM17 ? 0x1bbbbbbbbbbbbbbbn : 1n), "viterbi.puncture"), true);
+        dv.setUint32(dstPtr + 32, assertSafeU32(p.period ?? (isM17 ? 61 : 1), "viterbi.period"), true);
+        dv.setUint32(dstPtr + 36, assertSafeU32(p.list ?? 0, "viterbi.list"), true);
+        dv.setUint32(dstPtr + 40, prof, true);
+        dv.setUint32(dstPtr + 44, ilv, true);
         dv.setUint32(dstPtr + 48, assertSafeU32(p.startState ?? 0, "viterbi.startState"), true);
         break;
+      }
       case BobcatCodec.MLSE:
         dv.setUint32(dstPtr + 0, assertSafeU32(p.lineCode, "mlse.lineCode"), true);
         dv.setUint32(dstPtr + 4, assertSafeU32(p.dataBits, "mlse.dataBits"), true);
@@ -1032,8 +1121,8 @@ export class BobcatWasm {
           this._requireBuf(p.generatorBuf, genBytes, "osd.generatorBuf");
           genPtr = p.generatorBuf.ptr;
         } else {
-          genPtr = assertSafeU32(p.generatorPtr ?? 0, "osd.generatorPtr");
           genBytes = assertSafeU32(p.generatorBytes ?? 0, "osd.generatorBytes");
+          genPtr = this._validateRawSpan(p.generatorPtr ?? 0, genBytes, "osd.generatorPtr");
         }
         dv.setUint32(dstPtr + 20, genPtr, true);
         dv.setUint32(dstPtr + 24, genBytes, true);
@@ -1085,14 +1174,17 @@ export class BobcatWasm {
         dv.setUint32(dstPtr + 8, assertSafeU32(p.chaseBits ?? 0, "tpc.chaseBits"), true);
         dv.setUint32(dstPtr + 12, assertSafeU32(p.flags ?? 0, "tpc.flags"), true);
         break;
-      case BobcatCodec.QR_MODEL2:
-        dv.setUint32(dstPtr + 0, assertSafeU32(p.version, "qrModel2.version"), true);
-        dv.setUint32(dstPtr + 4, assertSafeU32(p.ecLevel, "qrModel2.ecLevel"), true);
+      case BobcatCodec.QR_MODEL2: {
+        const qFlags = assertSafeU32(p.flags ?? 0, "qrModel2.flags");
+        const autoFmt = (qFlags & BobcatQrFlag.AUTO_FORMAT) !== 0;
+        dv.setUint32(dstPtr + 0, assertSafeU32(p.version ?? 0, "qrModel2.version"), true);
+        dv.setUint32(dstPtr + 4, assertSafeU32(autoFmt ? (p.ecLevel ?? 0) : p.ecLevel, "qrModel2.ecLevel"), true);
         dv.setUint32(dstPtr + 8, assertSafeU32(p.maskPattern ?? 0, "qrModel2.maskPattern"), true);
         dv.setUint32(dstPtr + 12, assertSafeU32(p.inputKind ?? 0, "qrModel2.inputKind"), true);
         dv.setUint32(dstPtr + 16, assertSafeU32(p.softMode ?? 0, "qrModel2.softMode"), true);
-        dv.setUint32(dstPtr + 20, assertSafeU32(p.flags ?? 0, "qrModel2.flags"), true);
+        dv.setUint32(dstPtr + 20, qFlags, true);
         break;
+      }
       default:
         throw new RangeError(`Unsupported Bobcat codec id: ${codec}`);
     }

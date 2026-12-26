@@ -46,7 +46,7 @@ int main(void) {
     size_t ws_bytes = 0u;
 
     /* 01–07: Version, status, ISA & context */
-    CHECK(strcmp(bobcat_version_string(), "2.0.0") == 0);
+    CHECK(strcmp(bobcat_version_string(), "2.0.1") == 0);
     CHECK(bobcat_abi_version() == BOBCAT_ABI_VERSION);
     CHECK(bobcat_workspace_alignment() == 64u);
     CHECK(strcmp(bobcat_status_string(BOBCAT_OK), "BOBCAT_OK") == 0);

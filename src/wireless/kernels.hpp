@@ -1,5 +1,5 @@
 /*
- * Bobcat (BOBCAT_1.0) — Per-ISA Kernel Table for Gated Wireless Adapters
+ * Bobcat (BOBCAT_2.0) — Per-ISA Kernel Table for Gated Wireless Adapters
  * Copyright (c) 2026 Christopher A. Taylor.  All rights reserved.
  * SPDX-License-Identifier: BSD-3-Clause
  */

@@ -1,5 +1,5 @@
 /*
- * Bobcat (BOBCAT_1.0) — Viterbi/WAVA/MLSE KernelTable TU (ARMv8.0-A NEON, 0 spills)
+ * Bobcat (BOBCAT_2.0) — Viterbi/WAVA/MLSE KernelTable TU (ARMv8.0-A NEON, 0 spills)
  * Copyright (c) 2026 Christopher A. Taylor.  All rights reserved.
  * SPDX-License-Identifier: BSD-3-Clause
  */

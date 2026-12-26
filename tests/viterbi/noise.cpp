@@ -1,5 +1,5 @@
 /*
- * Bobcat (BOBCAT_1.0) — 3,100,000-Trial H0 Null-Noise False-Acceptance Gate (Viterbi/WAVA/CCSDS/MLSE)
+ * Bobcat (BOBCAT_2.0) — 3,100,000-Trial H0 Null-Noise False-Acceptance Gate (Viterbi/WAVA/CCSDS/MLSE)
  * Copyright (c) 2026 Christopher A. Taylor.  All rights reserved.
  * SPDX-License-Identifier: BSD-3-Clause
  */

@@ -1,5 +1,5 @@
 /*
- * Bobcat (BOBCAT_1.0) — Architecture SIMD TU availability defaults for non-CMake builds (SwiftPM)
+ * Bobcat (BOBCAT_2.0) — Architecture SIMD TU availability defaults for non-CMake builds (SwiftPM)
  * Copyright (c) 2026 Christopher A. Taylor.  All rights reserved.
  * SPDX-License-Identifier: BSD-3-Clause
  */

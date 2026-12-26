@@ -1,5 +1,5 @@
 /*
- * Bobcat (BOBCAT_1.0) — M3-A LDPC_HF Graph Serialization, Layer-by-Layer BP & Adversarial Reference Suite
+ * Bobcat (BOBCAT_2.0) — M3-A LDPC_HF Graph Serialization, Layer-by-Layer BP & Adversarial Reference Suite
  * Copyright (c) 2026 Christopher A. Taylor.  All rights reserved.
  * SPDX-License-Identifier: BSD-3-Clause
  */

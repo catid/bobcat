@@ -1,5 +1,5 @@
 /*
- * Bobcat (BOBCAT_1.0) — Consteval .rodata AES(0x11B) tables & precomputed RS1B schedules
+ * Bobcat (BOBCAT_2.0) — Consteval .rodata AES(0x11B) tables & precomputed RS1B schedules
  * Copyright (c) 2026 Christopher A. Taylor.  All rights reserved.
  * SPDX-License-Identifier: BSD-3-Clause
  */
@@ -325,11 +325,9 @@ bobcat_status_t validate_rs1b_params(
         return BOBCAT_ERR_UNSUPPORTED_PROFILE;
     }
 
+    (void)require_soft_mode;
     if (p->soft_mode > BOBCAT_RS_GRAY_CHASE2) {
         return BOBCAT_ERR_UNSUPPORTED_PROFILE;
-    }
-    if (require_soft_mode && p->soft_mode == 0u) {
-        return BOBCAT_ERR_INVALID_ARG;
     }
 
     if (p->k < 1u || p->k >= p->n || p->n > 255u ||

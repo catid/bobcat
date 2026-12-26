@@ -1,5 +1,5 @@
 /*
- * Bobcat (BOBCAT_1.0) — RS1B soft-decision decoders (64-lane GMD+Chase-II & RS_BIT_ERASURES)
+ * Bobcat (BOBCAT_2.0) — RS1B soft-decision decoders (64-lane GMD+Chase-II & RS_BIT_ERASURES)
  * Copyright (c) 2026 Christopher A. Taylor.  All rights reserved.
  * SPDX-License-Identifier: BSD-3-Clause
  */
@@ -1855,9 +1855,6 @@ bobcat_status_t rs1b_decode_soft_planned(
 
     uint32_t rep_id = 0u;
     if (cached_plan != nullptr) {
-        if (p->soft_mode == 0u) {
-            return BOBCAT_ERR_INVALID_ARG;
-        }
         rep_id = cached_plan->rep_id;
     } else {
         st = validate_rs1b_params(p, /*require_soft_mode=*/true, &rep_id);
@@ -1923,6 +1920,12 @@ bobcat_status_t rs1b_decode_soft_planned(
     if (st != BOBCAT_OK) {
         return st;
     }
+
+    bobcat_rs1b_params_t norm_p = *p;
+    if (norm_p.soft_mode == 0u) {
+        norm_p.soft_mode = BOBCAT_RS_GMD_CHASE;
+    }
+    p = &norm_p;
 
     const size_t expected_bits = static_cast<size_t>(8u) * static_cast<size_t>(p->n);
     for (size_t w = 0u; w < words; ++w) {

@@ -1,5 +1,5 @@
 /*
- * Bobcat (BOBCAT_1.0) — Modular 7-ISA RS1B & QR-Header kernel dispatch table
+ * Bobcat (BOBCAT_2.0) — Modular 7-ISA RS1B & QR-Header kernel dispatch table
  * Copyright (c) 2026 Christopher A. Taylor.  All rights reserved.
  * SPDX-License-Identifier: BSD-3-Clause
  */

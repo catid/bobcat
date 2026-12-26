@@ -1025,10 +1025,10 @@ bobcat_status_t tpc_decode_soft_entry(
     if (st != BOBCAT_OK) {
         return st;
     }
-    const size_t data_llr_bytes = rx->data.count * (rx->data.width == 16u ? 2u : 1u);
-    const size_t ref_llr_bytes = rx->reference.count * (rx->reference.width == 16u ? 2u : 1u);
-    if (!span_address_valid(rx->data.data, data_llr_bytes) ||
-        (rx->reference.data != nullptr && !span_address_valid(rx->reference.data, ref_llr_bytes))) {
+    size_t data_llr_bytes = 0u;
+    size_t ref_llr_bytes = 0u;
+    if (!checked_llr_span_bytes(rx->data, &data_llr_bytes) ||
+        !checked_llr_span_bytes(rx->reference, &ref_llr_bytes)) {
         return BOBCAT_ERR_OVERFLOW;
     }
     const SpanRef spans[8] = {

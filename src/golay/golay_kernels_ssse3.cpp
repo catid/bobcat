@@ -1,5 +1,5 @@
 /*
- * Bobcat (BOBCAT_1.0) — SSSE3 kernels for bobcat_golay_short
+ * Bobcat (BOBCAT_2.0) — SSSE3 kernels for bobcat_golay_short
  * Copyright (c) 2026 Christopher A. Taylor.  All rights reserved.
  * SPDX-License-Identifier: BSD-3-Clause
  */

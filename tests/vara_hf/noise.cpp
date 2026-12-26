@@ -1,5 +1,5 @@
 /*
- * Bobcat (BOBCAT_1.0) — BHF1 / bobcat_vara_hf H0 Null-Noise & Zero-False-ACK Suite (up to 60M)
+ * Bobcat (BOBCAT_2.0) — BHF1 / bobcat_vara_hf H0 Null-Noise & Zero-False-ACK Suite (up to 60M)
  * Copyright (c) 2026 Christopher A. Taylor.  All rights reserved.
  * SPDX-License-Identifier: BSD-3-Clause
  */

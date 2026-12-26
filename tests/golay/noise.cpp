@@ -1,5 +1,5 @@
 /*
- * Bobcat (BOBCAT_1.0) — 30,000,000-trial H0 null-noise certification across all 10 short decoder cells
+ * Bobcat (BOBCAT_2.0) — 30,000,000-trial H0 null-noise certification across all 10 short decoder cells
  * Copyright (c) 2026 Christopher A. Taylor.  All rights reserved.
  * SPDX-License-Identifier: BSD-3-Clause
  */

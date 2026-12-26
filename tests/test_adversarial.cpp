@@ -1,5 +1,5 @@
 /*
- * Bobcat (BOBCAT_1.0) — Adversarial ABI, overlap, calibration, tie, Plan, Diag & C++20 matrix
+ * Bobcat (BOBCAT_2.0) — Adversarial ABI, overlap, calibration, tie, Plan, Diag & C++20 matrix
  * Copyright (c) 2026 Christopher A. Taylor.  All rights reserved.
  * SPDX-License-Identifier: BSD-3-Clause
  */
@@ -1121,6 +1121,173 @@ int main() {
             CHECK(bobcat_workspace_hard_diag({ step3_ws, sizeof(step3_ws) }, hdiag, 2u, &dcnt) == BOBCAT_OK && dcnt == 2u);
             CHECK(hdiag[0].erased_used == 2u && hdiag[0].status == static_cast<int32_t>(BOBCAT_ERR_UNCORRECTABLE));
             CHECK(hdiag[1].erased_used == 1u && hdiag[1].status == static_cast<int32_t>(BOBCAT_OK));
+        }
+        /* R6: Zero-init effort knobs, (SIZE_MAX>>1)+1 width=16 LLR wrap-around, bobcat_decoded_bytes & extreme logadd */
+        {
+            const size_t wrap_cnt = (SIZE_MAX >> 1u) + 1u;
+            bobcat_verify_policy_t wpol{};
+            CHECK(bobcat_verify_policy_init(&wpol) == BOBCAT_OK);
+            bobcat_rx_t wrx{ &wpol, { step3_ref, wrap_cnt, 16u }, bobcat_llr_empty() };
+            uint8_t wout[64];
+            memset(wout, 0xA5, sizeof(wout));
+            bobcat_soft_result_t wrep{};
+
+            bobcat_qr_model2_params_t p_qr{};
+            p_qr.version = 1u;
+            p_qr.ec_level = BOBCAT_QR_EC_L;
+            p_qr.input_kind = BOBCAT_QR_INPUT_GRID_LLRS;
+            CHECK(bobcat_qr_model2_decode_soft(&ctx_auto, &p_qr, &wrx, { step3_ws, sizeof(step3_ws) }, { wout, sizeof(wout) }, &wrep) == BOBCAT_ERR_OVERFLOW);
+
+            bobcat_tpc_params_t p_tpc{};
+            p_tpc.profile = BOBCAT_TPC_128X128;
+            CHECK(bobcat_tpc_decode_soft(&ctx_auto, &p_tpc, &wrx, { step3_ws, sizeof(step3_ws) }, { wout, sizeof(wout) }, &wrep) == BOBCAT_ERR_OVERFLOW);
+
+            bobcat_ble_params_t p_ble{};
+            p_ble.spreading = 8u;
+            p_ble.pdu_bits = 16u;
+            p_ble.access_address = 0x8E89BED6u;
+            p_ble.crc_init = 0x555555u;
+            const bobcat_status_t st_ble = bobcat_ble_decode(&ctx_auto, &p_ble, &wrx, { step3_ws, sizeof(step3_ws) }, { wout, sizeof(wout) }, &wrep);
+            CHECK(st_ble == BOBCAT_ERR_OVERFLOW || st_ble == BOBCAT_ERR_INVALID_ARG);
+
+            bobcat_rfid_params_t p_rf{};
+            p_rf.profile = BOBCAT_RFID_QUERY;
+            const bobcat_status_t st_rf = bobcat_rfid_decode(&ctx_auto, &p_rf, &wrx, { step3_ws, sizeof(step3_ws) }, { wout, sizeof(wout) }, &wrep);
+            CHECK(st_rf == BOBCAT_ERR_OVERFLOW || st_rf == BOBCAT_ERR_INVALID_ARG);
+
+            bobcat_context_t ctx_adsb_r6{};
+            CHECK(bobcat_context_init(&ctx_adsb_r6, BOBCAT_ISA_AUTO, BOBCAT_EXPERIMENTAL_ADSB) == BOBCAT_OK);
+            bobcat_adsb_params_t p_ad{};
+            p_ad.flags = BOBCAT_EXPERIMENTAL_ADSB;
+            p_ad.known_address = BOBCAT_NO_INDEX;
+            p_ad.burst_start = BOBCAT_NO_INDEX;
+            const bobcat_status_t st_ad = bobcat_adsb_decode(&ctx_adsb_r6, &p_ad, &wrx, { nullptr, 0u }, { step3_ws, sizeof(step3_ws) }, { wout, sizeof(wout) }, &wrep);
+            CHECK(st_ad == BOBCAT_ERR_OVERFLOW || st_ad == BOBCAT_ERR_INVALID_ARG);
+
+            bobcat_vara_hf_params_t p_vh{};
+            p_vh.k = 128u;
+            p_vh.rate = BOBCAT_RATE_1_2;
+            p_vh.control = BOBCAT_CONTROL_WAVA;
+            p_vh.session = 0x1234u;
+            p_vh.sequence = 1u;
+            bobcat_round_t wrnd{};
+            const bobcat_status_t st_vc = bobcat_vara_hf_control_decode(&ctx_auto, &p_vh, &wrx, { step3_ws, sizeof(step3_ws) }, &wrnd, &wrep);
+            CHECK(st_vc == BOBCAT_ERR_OVERFLOW || st_vc == BOBCAT_ERR_INVALID_ARG);
+            bobcat_verify_policy_t vpol_r6 = wpol;
+            vpol_r6.tail_mode = BOBCAT_TAIL_ANALYTIC;
+            vpol_r6.fa_bits = 24u;
+            vpol_r6.odds_bits = 20u;
+            vpol_r6.looks = 40u;
+            size_t vh_st_r6 = 0u;
+            CHECK(bobcat_vara_hf_state_bytes(&p_vh, &vh_st_r6) == BOBCAT_OK && vh_st_r6 <= 66048u);
+            alignas(64) static uint8_t s_vstate_buf[66048];
+            bobcat_vara_state_t *vstate_r6 = nullptr;
+            CHECK(bobcat_vara_hf_init(&ctx_auto, &p_vh, &vpol_r6, { s_vstate_buf, vh_st_r6 }, &vstate_r6) == BOBCAT_OK);
+            bobcat_round_t crnd{ BOBCAT_HF_DATA, 0u, 0u, 0x1234u, 1u, 128u, BOBCAT_RATE_1_2 };
+            const bobcat_status_t st_vb = bobcat_vara_hf_combine(&ctx_auto, vstate_r6, &crnd, &wrx, { step3_ws, sizeof(step3_ws) });
+            CHECK(st_vb == BOBCAT_ERR_OVERFLOW || st_vb == BOBCAT_ERR_INVALID_ARG);
+
+            bobcat_rx_t wrx_ref{ &wpol, { step3_ref, 16u, 16u }, { step3_ref, wrap_cnt, 16u } };
+            const bobcat_status_t st_qref = bobcat_qr_model2_decode_soft(&ctx_auto, &p_qr, &wrx_ref, { step3_ws, sizeof(step3_ws) }, { wout, sizeof(wout) }, &wrep); CHECK(st_qref == BOBCAT_ERR_OVERFLOW || st_qref == BOBCAT_ERR_INVALID_ARG);
+            for (size_t i = 0u; i < sizeof(wout); ++i) CHECK(wout[i] == 0xA5u);
+
+            bobcat_rs1b_params_t z_rs{ 26u, 19u, 0x11Du, 0u, 1u, BOBCAT_BASIS_POLY, 0u };
+            uint8_t rs_msg[19]{ 1, 2, 3, 4, 5 }, rs_cw[26]{}, rs_dec[26]{};
+            CHECK(bobcat_rs1b_encode(&ctx_auto, &z_rs, 1u, { rs_msg, 19u }, { step3_ws, sizeof(step3_ws) }, { rs_cw, 26u }) == BOBCAT_OK);
+            int16_t rs_llr[26 * 8];
+            for (size_t b = 0u; b < 26u * 8u; ++b) {
+                rs_llr[b] = ((rs_cw[b >> 3u] >> (7u - (b & 7u))) & 1u) ? int16_t{-3200} : int16_t{3200};
+            }
+            bobcat_rx_t z_rs_rx{ &wpol, { rs_llr, 26u * 8u, 16u }, { step3_ref, 24u, 16u } };
+            CHECK(bobcat_rs1b_decode_soft(&ctx_auto, &z_rs, &z_rs_rx, 1u, { nullptr, 0u }, { step3_ws, sizeof(step3_ws) }, { rs_dec, 26u }, &wrep, 1u) == BOBCAT_OK);
+            CHECK(memcmp(rs_dec, rs_msg, 19u) == 0);
+
+            bobcat_ldpc_hf_params_t z_ldpc{};
+            z_ldpc.graph = BOBCAT_LDPC_TC128;
+            size_t ldpc_ws = 0u;
+            CHECK(bobcat_ldpc_hf_workspace_bytes(&z_ldpc, &ldpc_ws) == BOBCAT_OK);
+
+            bobcat_viterbi_wava_params_t z_vit{};
+            z_vit.constraint = 5u;
+            z_vit.data_bits = 240u;
+            z_vit.g0 = 0x19u;
+            z_vit.g1 = 0x17u;
+            z_vit.termination = BOBCAT_ZERO_TAIL;
+            z_vit.puncture = 0x1bbbbbbbbbbbbbbbULL;
+            z_vit.period = 61u;
+            z_vit.list = 0u;
+            z_vit.profile = BOBCAT_TRELLIS_M17_LSF;
+            size_t vit_ws = 0u;
+            CHECK(bobcat_viterbi_wava_workspace_bytes(&z_vit, &vit_ws) == BOBCAT_OK);
+
+            bobcat_viterbi_wava_params_t z_ccsds{};
+            z_ccsds.constraint = 7u;
+            z_ccsds.data_bits = 2040u;
+            z_ccsds.g0 = 0x4fu;
+            z_ccsds.g1 = 0x6du;
+            z_ccsds.invert = 2u;
+            z_ccsds.termination = BOBCAT_ZERO_TAIL;
+            z_ccsds.puncture = 1ULL;
+            z_ccsds.period = 1u;
+            z_ccsds.list = 0u;
+            z_ccsds.profile = BOBCAT_TRELLIS_CCSDS_RS;
+            z_ccsds.interleave = 1u;
+            CHECK(bobcat_viterbi_wava_workspace_bytes(&z_ccsds, &vit_ws) == BOBCAT_OK);
+
+            bobcat_mlse_params_t z_mlse{};
+            z_mlse.line_code = BOBCAT_FM0;
+            z_mlse.data_bits = 32u;
+            z_mlse.m = 1u;
+            size_t mlse_ws = 0u;
+            CHECK(bobcat_mlse_workspace_bytes(&z_mlse, &mlse_ws) == BOBCAT_OK);
+
+            size_t ble_ws = 0u;
+            CHECK(bobcat_ble_workspace_bytes(&p_ble, &ble_ws) == BOBCAT_OK);
+
+            bobcat_rfid_params_t z_rf_epc{};
+            z_rf_epc.profile = BOBCAT_RFID_EPC;
+            z_rf_epc.line.line_code = BOBCAT_FM0;
+            z_rf_epc.line.data_bits = 128u;
+            z_rf_epc.line.m = 1u;
+            size_t rf_ws = 0u;
+            CHECK(bobcat_rfid_workspace_bytes(&z_rf_epc, &rf_ws) == BOBCAT_OK);
+
+            CHECK(bobcat_decoded_bytes(nullptr) == 0u);
+            bobcat_geometry_t g_test{};
+            g_test.data_bytes = 19u;
+            g_test.wire_bytes = 26u;
+            g_test.codec = BOBCAT_CODEC_RS1B;
+            CHECK(bobcat_decoded_bytes(&g_test) == 26u && bobcat::decoded_bytes(g_test) == 26u);
+            g_test.codec = BOBCAT_CODEC_ADSB;
+            CHECK(bobcat_decoded_bytes(&g_test) == 26u && bobcat::decoded_bytes(g_test) == 26u);
+            g_test.codec = BOBCAT_CODEC_TPC;
+            CHECK(bobcat_decoded_bytes(&g_test) == 19u && bobcat::decoded_bytes(g_test) == 19u);
+            g_test.codec = BOBCAT_CODEC_QR_MODEL2;
+            CHECK(bobcat_decoded_bytes(&g_test) == 19u && bobcat::decoded_bytes(g_test) == 19u);
+
+            bobcat_candidate_t ext_cands[3]{};
+            ext_cands[0].log_mass_lo = INT64_MAX;
+            ext_cands[0].log_mass_hi = INT64_MAX;
+            ext_cands[0].index = 0u;
+            ext_cands[0].checked = BOBCAT_CHECK_SYNDROME;
+            ext_cands[1].log_mass_lo = INT64_MIN + 1;
+            ext_cands[1].log_mass_hi = INT64_MIN + 1;
+            ext_cands[1].index = 1u;
+            ext_cands[1].checked = BOBCAT_CHECK_SYNDROME;
+            ext_cands[2].log_mass_lo = 0;
+            ext_cands[2].log_mass_hi = INT64_MAX;
+            ext_cands[2].index = 2u;
+            ext_cands[2].checked = BOBCAT_CHECK_SYNDROME;
+            bobcat_evidence_t ext_ev{};
+            ext_ev.flags = BOBCAT_V_COMPLETE;
+            ext_ev.omitted_hi = INT64_MIN + 1;
+            ext_ev.reference_lo = INT64_MIN + 1;
+            bobcat_verify_policy_t apol_ext = wpol;
+            apol_ext.tail_mode = BOBCAT_TAIL_ANALYTIC;
+            bobcat_verify_result_t ext_vr;
+            memset(&ext_vr, 0xA5, sizeof(ext_vr));
+            CHECK(bobcat_verify(&ctx_auto, &apol_ext, &ext_ev, ext_cands, 3u, { step3_ws, sizeof(step3_ws) }, &ext_vr) == BOBCAT_ERR_INVALID_ARG);
+            for (size_t i = 0u; i < sizeof(ext_vr); ++i) CHECK(reinterpret_cast<const uint8_t *>(&ext_vr)[i] == 0xA5u);
         }
     }
 

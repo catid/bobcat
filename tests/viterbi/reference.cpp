@@ -1,5 +1,5 @@
 /*
- * Bobcat (BOBCAT_1.0) — Viterbi, WAVA, CCSDS & MLSE Reference Oracle & VTC Red-Team Suite
+ * Bobcat (BOBCAT_2.0) — Viterbi, WAVA, CCSDS & MLSE Reference Oracle & VTC Red-Team Suite
  * Copyright (c) 2026 Christopher A. Taylor.  All rights reserved.
  * SPDX-License-Identifier: BSD-3-Clause
  */

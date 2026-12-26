@@ -1,5 +1,5 @@
 /*
- * Bobcat (BOBCAT_1.0) — 100,000-transaction deterministic & libFuzzer-compatible harness for golay_short
+ * Bobcat (BOBCAT_2.0) — 100,000-transaction deterministic & libFuzzer-compatible harness for golay_short
  * Copyright (c) 2026 Christopher A. Taylor.  All rights reserved.
  * SPDX-License-Identifier: BSD-3-Clause
  */

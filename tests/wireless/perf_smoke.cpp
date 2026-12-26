@@ -1,5 +1,5 @@
 /*
- * Bobcat (BOBCAT_1.0) — Gated Wireless Section 5.2 Latency Ceiling Benchmark
+ * Bobcat (BOBCAT_2.0) — Gated Wireless Section 5.2 Latency Ceiling Benchmark
  * Verifies Zen x64 latency limits:
  *   - ADS-B gated repair <= 6.0 us
  *   - BLE 128-bit PDU (S=2 & S=8) list=1 <= 5.0 us, full list=32 expansion <= 48.0 us

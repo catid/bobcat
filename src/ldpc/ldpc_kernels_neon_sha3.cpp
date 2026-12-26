@@ -2,7 +2,7 @@ namespace bobcat {}
 
 #if defined(__aarch64__) || defined(_M_ARM64)
 /*
- * Bobcat (BOBCAT_1.0) — Baseline ARMv8.0-A NEON Kernel TU for M3-A LDPC_HF
+ * Bobcat (BOBCAT_2.0) — Baseline ARMv8.0-A NEON Kernel TU for M3-A LDPC_HF
  * Copyright (c) 2026 Christopher A. Taylor.  All rights reserved.
  * SPDX-License-Identifier: BSD-3-Clause
  */

@@ -3,7 +3,7 @@
 #define BOBCAT_VARA_USE_GFNI 1
 #define BOBCAT_VARA_TABLE_SYM kVaraTableAvx2Gfni
 /*
- * Bobcat (BOBCAT_1.0) — AVX2 / AVX2+GFNI Kernel Tier for bobcat_vara_hf
+ * Bobcat (BOBCAT_2.0) — AVX2 / AVX2+GFNI Kernel Tier for bobcat_vara_hf
  * Copyright (c) 2026 Christopher A. Taylor.  All rights reserved.
  * SPDX-License-Identifier: BSD-3-Clause
  */

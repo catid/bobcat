@@ -1,5 +1,5 @@
 /*
- * Bobcat (BOBCAT_1.0) — Gated Wireless H0 Null-Noise & Interference Suite
+ * Bobcat (BOBCAT_2.0) — Gated Wireless H0 Null-Noise & Interference Suite
  * Covers 60,000,000 trials per ADS-B repair family and 3,000,000 trials per BLE & RFID cell.
  * Copyright (c) 2026 Christopher A. Taylor.  All rights reserved.
  * SPDX-License-Identifier: BSD-3-Clause

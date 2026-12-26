@@ -3,7 +3,7 @@
 #define BOBCAT_WL_USE_GFNI 0
 #define BOBCAT_WL_TABLE_SYM kWirelessTableAvx2
 /*
- * Bobcat (BOBCAT_1.0) — AVX2 / AVX2+GFNI Kernel Tier for Gated Wireless Adapters
+ * Bobcat (BOBCAT_2.0) — AVX2 / AVX2+GFNI Kernel Tier for Gated Wireless Adapters
  * Copyright (c) 2026 Christopher A. Taylor.  All rights reserved.
  * SPDX-License-Identifier: BSD-3-Clause
  */

@@ -1,5 +1,5 @@
 /*
- * Bobcat (BOBCAT_1.0) — Internal declarations for M3-A LDPC_HF (22 profiles, 16 parent graphs)
+ * Bobcat (BOBCAT_2.0) — Internal declarations for M3-A LDPC_HF (22 profiles, 16 parent graphs)
  * Copyright (c) 2026 Christopher A. Taylor.  All rights reserved.
  * SPDX-License-Identifier: BSD-3-Clause
  */

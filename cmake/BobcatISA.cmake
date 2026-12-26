@@ -206,7 +206,7 @@ elseif(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     endif()
 elseif(MSVC)
     message(FATAL_ERROR
-        "Native MSVC cl.exe cannot enforce BOBCAT_1.0 per-TU ISA isolation "
+        "Native MSVC cl.exe cannot enforce BOBCAT_2.0 per-TU ISA isolation "
         "(-mno-sse/-mno-sse2 baseline, AVX2 without FMA, AVX512 without DQ). "
         "Build with Clang (clang-cl or clang++) or GCC.")
 endif()

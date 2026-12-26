@@ -1,5 +1,5 @@
 /*
- * Bobcat (BOBCAT_1.0) — White-box K=7 AVX-512 u16 vs list1 threshold dispatch witness (R3-P1-19)
+ * Bobcat (BOBCAT_2.0) — White-box K=7 AVX-512 u16 vs list1 threshold dispatch witness (R3-P1-19)
  * Production libbobcat remains 100% hooks-OFF; this test compiles avx512_common.hpp in an isolated TU.
  * Copyright (c) 2026 Christopher A. Taylor.  All rights reserved.
  * SPDX-License-Identifier: BSD-3-Clause

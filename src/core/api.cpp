@@ -1,5 +1,5 @@
 /*
- * Bobcat (BOBCAT_1.0) — Public C99 functions 01–09 (Version, Dispatch, Diagnostics)
+ * Bobcat (BOBCAT_2.0) — Public C99 functions 01–09 (Version, Dispatch, Diagnostics)
  * Copyright (c) 2026 Christopher A. Taylor.  All rights reserved.
  * SPDX-License-Identifier: BSD-3-Clause
  */
@@ -14,7 +14,7 @@
 extern "C" {
 
 const char *bobcat_version_string(void) {
-    return "2.0.0";
+    return "2.0.1";
 }
 
 uint32_t bobcat_abi_version(void) {

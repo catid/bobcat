@@ -20,7 +20,7 @@ from . import _libbobcat_ext as _ext
 
 BOBCAT_VERSION_MAJOR = 2
 BOBCAT_VERSION_MINOR = 0
-BOBCAT_VERSION_PATCH = 0
+BOBCAT_VERSION_PATCH = 1
 BOBCAT_ABI_VERSION = 0x00020000
 BOBCAT_WORKSPACE_ALIGN = 64
 BOBCAT_MAX_WORDS = 4096
@@ -32,9 +32,10 @@ BOBCAT_EXPERIMENTAL_ADSB = 0x00000001
 BOBCAT_SHORT_FLAG_POLARITY_INVARIANT = 1
 BOBCAT_SHORT_FLAG_ANTIPODAL_HALF_SPACE = 2
 BOBCAT_SHORT_FLAG_TC63_IGNORE_FILLER = 4
-BOBCAT_TC63_IGNORE_FILLER = 4
-TC63_IGNORE_FILLER = 4
 BOBCAT_OSD_FLAG_DMIN_TAIL = 1
+BOBCAT_QR_FLAG_AUTO_FORMAT = 0x00000001
+BOBCAT_QR_MAX_DATA_BYTES = 2956
+BOBCAT_QR_MAX_WORKSPACE_BYTES = 720896
 BOBCAT_GOLAY24_COSET_BALANCED = 0x0000000000208104
 GOLAY24_COSET_BALANCED = 0x0000000000208104
 
@@ -269,6 +270,11 @@ class QrEcLevel(enum.IntEnum):
 class QrInputKind(enum.IntEnum):
     CODEWORD_LLRS = 0
     GRID_LLRS = 1
+
+
+class QrFlag(enum.IntFlag):
+    NONE = 0
+    AUTO_FORMAT = 1
 
 
 class BobcatError(Exception):
@@ -763,7 +769,7 @@ _p_sz = ctypes.POINTER(ctypes.c_size_t)
 _p_vara_state = ctypes.c_void_p
 _p_plan = ctypes.c_void_p
 
-# All 60 BOBCAT_1.0 C99 exports in exact header declaration order:
+# All 67 BOBCAT_2.0 C99 exports in exact header declaration order:
 SYMBOL_SPECS = [
     ("bobcat_version_string", [], ctypes.c_char_p),
     ("bobcat_abi_version", [], ctypes.c_uint32),

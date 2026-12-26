@@ -1,5 +1,5 @@
 /*
- * Bobcat (BOBCAT_1.0) — 9,000,000-trial M1-A H0 null-noise certification (0 false accepts!)
+ * Bobcat (BOBCAT_2.0) — 9,000,000-trial M1-A H0 null-noise certification (0 false accepts!)
  * Copyright (c) 2026 Christopher A. Taylor.  All rights reserved.
  * SPDX-License-Identifier: BSD-3-Clause
  */

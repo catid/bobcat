@@ -1,5 +1,5 @@
 /*
- * Bobcat (BOBCAT_1.0) — Wireless Reference Oracles & Algebraic Certificates
+ * Bobcat (BOBCAT_2.0) — Wireless Reference Oracles & Algebraic Certificates
  * Exhaustive verification of Mode-S [112, 88, 6] Theorems 25-30 & 48,
  * BLE Coded PHY CRC/Whitening, and FM0/Miller Exact MLSE (Theorem 53).
  * Copyright (c) 2026 Christopher A. Taylor.  All rights reserved.

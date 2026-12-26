@@ -1,5 +1,5 @@
 /*
- * Bobcat (BOBCAT_1.0) — Per-ISA SIMD Kernel Table for M3-A LDPC_HF
+ * Bobcat (BOBCAT_2.0) — Per-ISA SIMD Kernel Table for M3-A LDPC_HF
  * Copyright (c) 2026 Christopher A. Taylor.  All rights reserved.
  * SPDX-License-Identifier: BSD-3-Clause
  */

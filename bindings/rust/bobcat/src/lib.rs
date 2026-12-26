@@ -1,6 +1,6 @@
 //! Safe, zero-allocation Rust bindings for `catid/bobcat` (`BOBCAT_2.0`).
 //!
-//! Covers all 60 `BOBCAT_2.0` C99 ABI functions with:
+//! Covers all 67 `BOBCAT_2.0` C99 ABI functions with:
 //! - Immutable [`Context`] and compiled [`Plan`] (`Send + Sync`) across all 8 concrete ISA tiers + `Auto`.
 //! - Reusable 64-byte-aligned [`Workspace`] (`Send`, intentionally `!Sync`) with lazy RS1B batch
 //!   descriptor allocation and post-rejection diagnostic queries (`soft_diag`, `hard_diag`).
@@ -23,16 +23,15 @@ pub use sys::{
     BOBCAT_MAX_CANDIDATES, BOBCAT_MAX_OBSERVATIONS, BOBCAT_MAX_WORDS, BOBCAT_MODEL_REFERENCE,
     BOBCAT_MODEL_SIGN, BOBCAT_NO_INDEX, BOBCAT_OSD_FLAG_DMIN_TAIL,
     BOBCAT_SHORT_FLAG_ANTIPODAL_HALF_SPACE, BOBCAT_SHORT_FLAG_POLARITY_INVARIANT,
+    BOBCAT_QR_FLAG_AUTO_FORMAT, BOBCAT_QR_MAX_DATA_BYTES, BOBCAT_QR_MAX_WORKSPACE_BYTES,
     BOBCAT_SHORT_FLAG_TC63_IGNORE_FILLER, BOBCAT_TAIL_ANALYTIC, BOBCAT_TAIL_CELL,
-    BOBCAT_TC63_IGNORE_FILLER, BOBCAT_VERSION_MAJOR, BOBCAT_VERSION_MINOR, BOBCAT_VERSION_PATCH,
+    BOBCAT_VERSION_MAJOR, BOBCAT_VERSION_MINOR, BOBCAT_VERSION_PATCH,
     BOBCAT_V_CALIBRATED, BOBCAT_V_CHECKS_PASS, BOBCAT_V_CLAMPED, BOBCAT_V_COMPLETE,
     BOBCAT_V_ERASURE, BOBCAT_V_EXPERIMENTAL, BOBCAT_V_FOLDED, BOBCAT_V_FORNEY_PASS, BOBCAT_V_H0,
     BOBCAT_V_NP_PASS, BOBCAT_V_POLARITY_FLIPPED, BOBCAT_V_TAIL_BOUND, BOBCAT_V_TIE,
     BOBCAT_WORKSPACE_ALIGN,
 };
 
-/// Ignore-filler flag for `ShortProfile::Tc63` (`GolayShortParams::with_flags(TC63_IGNORE_FILLER)`).
-pub const TC63_IGNORE_FILLER: u32 = sys::BOBCAT_SHORT_FLAG_TC63_IGNORE_FILLER;
 
 /// Typed Bobcat status code mirroring `bobcat_status_t`.
 #[repr(i32)]
@@ -335,7 +334,7 @@ impl Codec {
     }
 }
 
-/// Returns the Bobcat library version string (`"2.0.0"`).
+/// Returns the Bobcat library version string (`"2.0.1"`).
 pub fn version_string() -> &'static str {
     sys::enforce_abi_link_guard();
     let ptr = unsafe { sys::bobcat_version_string() };
@@ -1797,7 +1796,6 @@ pub enum Rs1bBasis {
 #[repr(u32)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Rs1bSoftMode {
-    HardOnly = 0,
     GmdChase = sys::BOBCAT_RS_GMD_CHASE,
     BitErasures = sys::BOBCAT_RS_BIT_ERASURES,
     GrayChase2 = sys::BOBCAT_RS_GRAY_CHASE2,
@@ -1823,7 +1821,7 @@ impl Rs1bParams {
             fcr,
             prim,
             basis: basis as u32,
-            soft_mode: 0,
+            soft_mode: sys::BOBCAT_RS_GMD_CHASE,
         })
     }
 
@@ -3434,6 +3432,20 @@ impl QrModel2Params {
             QrInputKind::CodewordLlrs,
             Rs1bSoftMode::GmdChase,
         )
+    }
+
+    /// Self-describing QR Model 2 module-grid configuration (`version = 0` inferred from grid
+    /// dimension and soft-verified against `BCH(18,6)` for `V >= 7`, plus `BOBCAT_QR_FLAG_AUTO_FORMAT`
+    /// soft-ML recovery of `(ec_level, mask_pattern)` from dual `BCH(15,5)` format strips).
+    pub const fn auto_grid() -> Self {
+        Self(sys::bobcat_qr_model2_params_t {
+            version: 0,
+            ec_level: 0,
+            mask_pattern: 0,
+            input_kind: QrInputKind::GridLlrs as u32,
+            soft_mode: Rs1bSoftMode::GmdChase as u32,
+            flags: sys::BOBCAT_QR_FLAG_AUTO_FORMAT,
+        })
     }
 
     pub const fn with_flags(mut self, flags: u32) -> Self {

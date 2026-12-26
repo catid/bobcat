@@ -1,5 +1,5 @@
 /*
- * Bobcat (BOBCAT_1.0) — OSD single-core latency smoke test (K kernel & A verified API)
+ * Bobcat (BOBCAT_2.0) — OSD single-core latency smoke test (K kernel & A verified API)
  * Copyright (c) 2026 Christopher A. Taylor.  All rights reserved.
  * SPDX-License-Identifier: BSD-3-Clause
  */

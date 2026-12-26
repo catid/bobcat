@@ -1,5 +1,5 @@
 /*
- * Bobcat (BOBCAT_1.0) — Per-ISA KernelTable TU (avx512_gfni)
+ * Bobcat (BOBCAT_2.0) — Per-ISA KernelTable TU (avx512_gfni)
  * Copyright (c) 2026 Christopher A. Taylor.  All rights reserved.
  * SPDX-License-Identifier: BSD-3-Clause
  */

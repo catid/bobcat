@@ -1,5 +1,5 @@
 /*
- * Bobcat (BOBCAT_1.0) — Exhaustive GF(2^8)/CCSDS-dual isomorphism, riBM step oracle & libfec/libcorrect parity
+ * Bobcat (BOBCAT_2.0) — Exhaustive GF(2^8)/CCSDS-dual isomorphism, riBM step oracle & libfec/libcorrect parity
  * Copyright (c) 2026 Christopher A. Taylor.  All rights reserved.
  * SPDX-License-Identifier: BSD-3-Clause
  */

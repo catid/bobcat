@@ -36,9 +36,10 @@ extern "C" {
  * successful init and safe to share concurrently across threads. Zero-init (`= {0}`)
  * or C99 designated initializers (`{ .graph = BOBCAT_LDPC_FT8, .iterations = 25u }`)
  * are the starting point for every configuration struct before populating any
- * required fields (for example, `bobcat_ldpc_hf_params_t` requires a valid `graph`
- * and `1 <= iterations <= 32`); ABI compatibility is checked once via
- * `bobcat_context_init`. Arrays count records except ro/rw spans (bytes) and
+ * required wire-format fields; zero-valued decoder-local effort fields (`soft_mode`,
+ * `algorithm`, `iterations`, `list`, `half_iterations`, `chase_bits`) automatically
+ * select calibrated defaults (`GMD_CHASE`, `ML`, `25`, `1` [`32` on `CCSDS_RS`], `8`, `4`).
+ * ABI compatibility is checked once via `bobcat_context_init`. Arrays count records except ro/rw spans (bytes) and
  * llr spans (samples). A missing optional span is `{ NULL, 0 }`. Pack
  * chronological bits MSB first (`bit 0` -> mask `0x80`) with low pad bits zero.
  *
@@ -66,7 +67,7 @@ extern "C" {
 
 #define BOBCAT_VERSION_MAJOR            2u
 #define BOBCAT_VERSION_MINOR            0u
-#define BOBCAT_VERSION_PATCH            0u
+#define BOBCAT_VERSION_PATCH            1u
 #define BOBCAT_ABI_VERSION              0x00020000u
 #define BOBCAT_WORKSPACE_ALIGN          64u
 #define BOBCAT_MAX_WORDS                4096u
@@ -284,6 +285,11 @@ typedef enum bobcat_rs_basis_t {
     BOBCAT_BASIS_CCSDS_DUAL = 1u
 } bobcat_rs_basis_t;
 
+/* `soft_mode == 0` selects `BOBCAT_RS_GMD_CHASE` during soft decoding and is
+ * ignored by `bobcat_rs1b_encode` / `bobcat_rs1b_decode`. `BOBCAT_RS_BIT_ERASURES`
+ * is supported exclusively on the Cimbar RS(155, 125) profile (`n = 155, k = 125,
+ * polynomial = 0x11D, fcr = 1, prim = 1, basis = BOBCAT_BASIS_POLY`) and returns
+ * `BOBCAT_ERR_UNSUPPORTED_PROFILE` on all other RS configurations. */
 typedef enum bobcat_rs_soft_mode_t {
     BOBCAT_RS_GMD_CHASE    = 1u,
     BOBCAT_RS_BIT_ERASURES = 2u,
@@ -422,7 +428,7 @@ typedef enum bobcat_ldpc_graph_t {
     BOBCAT_LDPC_C2_2020      = 22u
 } bobcat_ldpc_graph_t;
 
-/* `1 <= iterations <= 32` is required (typical: `25u`). */
+/* `1 <= iterations <= 32` (or `0u` for default `25u`). */
 typedef struct bobcat_ldpc_hf_params_t {
     uint32_t graph, iterations, order, fold_crc;
 } bobcat_ldpc_hf_params_t;
@@ -461,6 +467,9 @@ typedef struct bobcat_qrn_params_t {
 /* Immovable 64-byte-aligned session state view. */
 typedef struct bobcat_vara_state_t bobcat_vara_state_t;
 
+/* Experimental Mode S / ADS-B requires two-key opt-in: `BOBCAT_EXPERIMENTAL_ADSB`
+ * must be set in BOTH `bobcat_context_init(..., flags)` AND `bobcat_adsb_params_t.flags`
+ * (otherwise encode/decode/plan_init return `BOBCAT_ERR_EXPERIMENTAL_OPT_IN_REQUIRED`). */
 typedef struct bobcat_adsb_params_t {
     uint32_t flags, known_address, track_confirmed, burst_start, burst_bits;
 } bobcat_adsb_params_t;
@@ -502,6 +511,34 @@ typedef enum bobcat_qr_input_kind_t {
     BOBCAT_QR_INPUT_GRID_LLRS     = 1u
 } bobcat_qr_input_kind_t;
 
+/* Self-describing `BOBCAT_QR_INPUT_GRID_LLRS` flags & upper bounds for `bobcat_qr_model2_decode_soft`:
+ * - `version == 0` infers `1 <= version <= 40` from `rx->data.count == (17 + 4*version)^2`
+ *   and, for `version >= 7`, soft-verifies both ISO/IEC 18004 `BCH(18,6)` version blocks.
+ * - `BOBCAT_QR_FLAG_AUTO_FORMAT` soft-ML decodes both `BCH(15,5)` format strips to recover
+ *   `(ec_level, mask_pattern)` and folds header posterior error bounds into the atomic
+ *   multi-block union bound. Allocate `BOBCAT_QR_MAX_WORKSPACE_BYTES` (`704 KiB`) and up to
+ *   `BOBCAT_QR_MAX_DATA_BYTES` (`2,956 B`, V40-L) when version/format are unknown ahead of time. */
+#define BOBCAT_QR_FLAG_AUTO_FORMAT      0x00000001u
+#define BOBCAT_QR_MAX_DATA_BYTES        2956u
+#define BOBCAT_QR_MAX_WORKSPACE_BYTES   720896u
+
+/* When `version == 0` or `BOBCAT_QR_FLAG_AUTO_FORMAT` is active on `bobcat_qr_model2_decode_soft`,
+ * `report->verify.candidate_count == 1280u` and `report->verify.winner` packs the verified
+ * `(version, ec_level, mask_pattern)` header hypothesis (`((version - 1) << 5) | (ec << 3) | mask`). */
+static inline int bobcat_qr_unpack_winner(
+    uint32_t winner,
+    uint32_t *out_version,
+    uint32_t *out_ec_level,
+    uint32_t *out_mask_pattern) {
+    if (winner >= 1280u) {
+        return 0;
+    }
+    if (out_version) *out_version = (winner >> 5u) + 1u;
+    if (out_ec_level) *out_ec_level = (winner >> 3u) & 3u;
+    if (out_mask_pattern) *out_mask_pattern = winner & 7u;
+    return 1;
+}
+
 typedef struct bobcat_qr_model2_params_t {
     uint32_t version, ec_level, mask_pattern, input_kind, soft_mode, flags;
 } bobcat_qr_model2_params_t;
@@ -521,15 +558,27 @@ typedef struct bobcat_plan_spec_t {
     const void *params;
 } bobcat_plan_spec_t;
 
-/* Note: `bobcat_plan_decode` / `bobcat_plan_decode_soft` writes `wire_bytes`
- * for `BOBCAT_CODEC_RS1B` (`batch * n` corrected codeword bytes) and
+/* Note: `bobcat_plan_init` deep-copies `*ctx` and `bobcat_osd_params_t.generator`
+ * into `plan_storage`, so temporary parameter/generator buffers need not outlive
+ * `bobcat_plan_init`. `bobcat_plan_decode` / `bobcat_plan_decode_soft` writes
+ * `wire_bytes` for `BOBCAT_CODEC_RS1B` (`batch * n` corrected codeword bytes) and
  * `BOBCAT_CODEC_ADSB` (`14`-byte CRC-24 verified frame), and `data_bytes` for
- * all other codecs. */
+ * all other codecs; use `bobcat_decoded_bytes(&geom)` to size generic Plan outputs. */
 typedef struct bobcat_geometry_t {
     uint32_t codec, min_looks, mandatory_checks, max_batch;
     size_t data_bits, wire_bits, data_bytes, wire_bytes;
     size_t workspace_bytes, plan_bytes;
 } bobcat_geometry_t;
+
+static inline size_t bobcat_decoded_bytes(const bobcat_geometry_t *g) {
+    if (g == (const bobcat_geometry_t *)0) {
+        return 0u;
+    }
+    return (g->codec == (uint32_t)BOBCAT_CODEC_RS1B ||
+            g->codec == (uint32_t)BOBCAT_CODEC_ADSB)
+        ? g->wire_bytes
+        : g->data_bytes;
+}
 
 static inline bobcat_plan_spec_t bobcat_plan_for_rs1b(
     const bobcat_rs1b_params_t *p, size_t words) {
