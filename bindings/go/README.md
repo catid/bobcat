@@ -1,69 +1,128 @@
-# Bobcat Go Bindings
+# Bobcat for Go
 
-Self-contained, zero-third-party-dependency Go (`cgo`) bindings for `catid/bobcat` covering all 67 `BOBCAT_2.0` C99 exports across 31 public record structures, two opaque handles, and nine ISA selectors (`ISAAuto` plus eight concrete backends; sign convention `+LLR => bit 0`, `-LLR => bit 1`):
+Three bytes go in, five come out. Change the third byte from `03` to `07` and the example below prints `01 02 03 04 04 (1 corrected)`.
 
-- **Context, Precompiled Plans, Diagnostics & Posterior Verification:** `Context`, `Plan` (`NewPlanRs1b`, `NewPlanGolayShort`, `NewPlanViterbiWava`, `NewPlanMlse`, `NewPlanOsd`, `NewPlanLdpcHf`, `NewPlanVaraHf`, `NewPlanAdsb`, `NewPlanBle`, `NewPlanRfid`, `NewPlanTpc`, `NewPlanQrModel2`), `Geometry`, `Workspace` (`SoftDiag`, `HardDiag`, `ReserveShortLooks`), `ChannelModel`, `VerifyPolicy`, `VerifyResult`, `HardResult`, `SoftResult`, `QuantizeInt8`, `QuantizeInt16`, `LlrAccumulate`, `LlrFinalizeInt8`, `Verify`
-- **Cyclic Byte Reed-Solomon:** `Rs1b` (hard bounded-distance/erasure returning `[]HardResult` + soft `RsGmdChase`, `RsGrayChase2`, and `RsBitErasures` returning `[]SoftResult`)
-- **Short Block Codes & Optical QR Headers:** `GolayShort` (all 10 profiles: `M17` Turyn Golay, `POCSAG31/32`, `BT15`, `BT_HEC`, `TC63` with `ShortFlagTC63IgnoreFiller`, `P25_NID`, `DMR_QR16`, and `QR_FORMAT` / `QR_VERSION` with `Copies` in `{1, 2}`; single-frame + multi-look `ShortDecodeBatch`)
-- **Convolutional & Line Codes:** `ViterbiWava` (`K` in `{4, 5, 7, 9}`: zero-tail, truncated, and `List=1` tail-biting WAVA incl. `K=9`, serial list-Viterbi on `K in {4, 5, 7}`, `TrellisM17LSF` with `K=5, DataBits=240`, and unified unpunctured `K=7` `TrellisCCSDSRS` concatenated RS with `Interleave` in `1..5`), `Mlse` (`FM0`, `Miller`)
-- **Binary Block Soft Decoding:** `Osd` (`eBCH(128,64)`, `QR1H`, `QR2H`, `IL2P15` with optional `N=0, K=0` preset inference, custom generator matrices, orders `0..3`, and `OsdFlagDminTail` distance-certified omitted-tail tightening)
-- **HF & Wireless Surfaces:** `LdpcHf`, `VaraHf` (`NewVaraState(ctx, params, policy)`, QRN, control, incremental-redundancy combining with `Rx.OmitPolicy`, ACK), `Adsb` (`Encode` + `Decode`, explicit dual opt-in), `Ble` (`Encode` + `Decode`), `Rfid` (`Encode` + `Decode`), `Tpc` (`TpcEncode`, `TpcDecode`, `TpcDecodeSoft`), and `QrModel2` (`QrModel2GeometryFor`, `QrModel2Encode`, `QrModel2DecodeSoft`)
+The last two bytes are parity. A Reed–Solomon decode returns the **whole corrected word**.
 
-## Quick Start
+## How do I build the native part?
+
+Use a checkout of the repository with Go 1.22 or newer, cgo enabled, Bash, CMake 3.22 or newer, and C and C++20 compilers. From the repository root, run
+
+```sh
+cd bindings/go
+go generate ./...
+go run ./cmd/demo
+```
+
+[Generation](build_native.sh) builds `native/libbobcat.a` from the repository sources. The [cgo package](bobcat/bobcat.go) also includes the root C header.
+
+Run generation again after native source or compiler changes. `go build` alone skips that step.
+
+## How do I correct the damaged byte?
+
+Save this as `main.go` in `bindings/go` and run `go run main.go` there. The final argument to `NewPlanRs1b` is the number of words per call.
 
 ```go
 package main
 
 import (
 	"fmt"
-	"log"
 
 	"github.com/catid/bobcat/bindings/go/bobcat"
 )
 
-func main() {
+func run() error {
 	ctx, err := bobcat.NewContext(bobcat.ISAAuto, 0)
 	if err != nil {
-		log.Fatal(err)
+		return err
 	}
 	defer ctx.Close()
 
-	plan, err := ctx.NewPlanOsd(bobcat.OsdParams{
-		Profile: bobcat.OsdEBCH128,
-		Order:   2,
-		Flags:   bobcat.OsdFlagDminTail,
-	})
+	plan, err := ctx.NewPlanRs1b(bobcat.Rs1bParams{
+		N: 5, K: 3, Polynomial: 0x11d, FCR: 0, Prim: 1,
+		Basis: bobcat.BasisPoly, SoftMode: bobcat.RsGmdChase,
+	}, 1)
 	if err != nil {
-		log.Fatal(err)
+		return err
 	}
 	defer plan.Close()
 
 	ws, err := plan.NewWorkspace()
 	if err != nil {
-		log.Fatal(err)
+		return err
 	}
 	defer ws.Close()
 
-	fmt.Printf("Plan ready: %d -> %d bits (ISA=%s)\n",
-		plan.Geometry().DataBits, plan.Geometry().WireBits, bobcat.ISAName(ctx.ActiveISA()))
+	wire := make([]byte, plan.Geometry().WireBytes)
+	out := make([]byte, plan.Geometry().DecodedBytes())
+	report := make([]bobcat.HardResult, plan.Batch())
+	if err := plan.Encode([]byte{1, 2, 3}, ws, wire); err != nil {
+		return err
+	}
+	wire[2] ^= 4
+	if err := plan.Decode(wire, nil, ws, out, report); err != nil {
+		return err
+	}
+	fmt.Printf("% x (%d corrected)\n", out, report[0].Corrected)
+	return nil
+}
+
+func main() {
+	if err := run(); err != nil {
+		panic(err)
+	}
 }
 ```
 
-## Concurrency & Memory Safety
+The `nil` argument means there are no declared erasures. Two parity bytes can correct one unknown bad byte.
 
-- `Context` and `Plan` hold immutable native dispatch/plan tables behind private pointer-backed `RWMutex` owners: multiple goroutines may share one `*Context` and `*Plan` concurrently (each with its own `*Workspace`) while `Close()` synchronizes with all in-flight cgo calls (zero TOCTOU use-after-free and zero recursive `RLock` deadlock).
-- `Workspace` owns a reusable 64-byte-aligned native scratch arena (plus pre-allocated `MaxCandidates`, `MaxWords` RS1B batch, and 4,096-look `ShortDecodeBatch` staging extendable upfront via `ReserveShortLooks`) protected by a private pointer-backed `Mutex`, achieving **0 Go heap allocations and 0 native heap allocations per prepared steady-state encode/decode/verify call** (`testing.AllocsPerRun == 0`).
-- All cgo calls pass direct `&slice[0]` element addresses into C99 stack trampolines (`bridge.h`), passing `GOEXPERIMENT=cgocheck2` and `-race` cleanly even for slices backed by embedded arrays inside pointer-bearing Go structs.
+Outside that radius, a hard call can return a different valid word. See the [hand calculation](../../codec_details.md).
 
-## Build & Test
+## What changes with soft input?
 
-Requires a C++20 compiler, CMake (`>= 3.22`), and Go (`>= 1.22`).
+Start with `bobcat.NewVerifyPolicy()`. Build a `bobcat.Rx` with that `Policy` and `Data` from `bobcat.LLRInt8` (Q3) or `bobcat.LLRInt16` (Q8).
 
-```bash
-cd bindings/go
-go generate ./...                               # builds bindings/go/native/libbobcat.a via CMake
+Each sample represents one bit. Positive favors zero, negative favors one, and zero expresses no preference.
+
+Provide independent sign-aligned observations of known bits in `Reference` when available. The five-byte example takes **40** data samples. Keep input, output and report slices separate.
+
+| Task | Call and buffer rule |
+| --- | --- |
+| One word | `plan.DecodeSoftOne(rx, aux, ws, out)` returns a `SoftResult` and an error. Pass `nil` for unused auxiliary data. |
+| Multiple RS words | `plan.DecodeSoft(rx, aux, ws, out, reports)` splits one contiguous data slice by word and shares the policy and reference. Provide `plan.Batch()` reports. |
+| Several possible alignments of one short word | `ctx.ShortDecodeBatch` tests competing looks. Pass `nil` or exactly one `ShortLook` per position. |
+| HF retransmissions | Initialize `NewVaraState` with the session policy. Only `VaraHfCombine` accepts `Rx.OmitPolicy` to inherit it. |
+| Experimental DF17 | Set `FlagExperimentalADSB` in context and parameters. `plan.DecodeAdsb` takes typed Q12 sums and returns a complete frame through its output slice. |
+
+Check the error before reading output. Use `errors.Is` with `bobcat.ErrRejectedUnverified` or `bobcat.ErrUncorrectable` to distinguish a failed decision from a call error.
+
+If a diagnostic was staged, call `ws.SoftDiag()` or `ws.HardDiag(dst)` before reusing the workspace. `HardDiag(nil)` queries the number of records.
+
+## What can goroutines share?
+
+Share a `*Context` or a compiled `*Plan`. Give each active goroutine its own `*Workspace` and output slices.
+
+Operations on one workspace serialize, and another operation can invalidate a pending diagnostic. Close each native owner when finished.
+
+<details>
+<summary>How much memory should I prepare?</summary>
+
+`plan.Geometry()` gives aggregate sizes for the batch. `DecodedBytes()` equals `WireBytes` for RS and ADS-B and `DataBytes` otherwise.
+
+`plan.NewWorkspace()` sizes the aligned scratch for that plan. `ws.Ensure(n)` can grow it for a different job.
+
+Go also allocates native staging for candidates, RS descriptors and reports, and 4,096 optional look reports. For more reports, call `ws.ReserveShortLooks(looks)` in advance and size scratch separately for the [short-block batch](../../docs/USAGE.md). Reserving reports leaves the scratch length unchanged.
+
+The [demo](cmd/demo/main.go) covers soft RS, M17, WAVA, OSD and rejection. The [plan constructors](bobcat/plan.go) also cover MLSE, LDPC, HF, BLE, RFID, TPC and QR Model 2. See [usage](../../docs/USAGE.md) for which calls each family supports.
+
+</details>
+
+## How do I run the checks?
+
+Run these from `bindings/go` after generation.
+
+```sh
 go vet ./...
-go test -race -count=1 -v ./...
-GOEXPERIMENT=cgocheck2 go test -count=1 -v ./...
-go run ./cmd/demo
+go test -race -count=1 ./...
+GOEXPERIMENT=cgocheck2 go test -count=1 ./...
 ```

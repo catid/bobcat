@@ -1,127 +1,229 @@
-# Chapter 2: Cyclic Reed–Solomon (`rs1b`), `GFNI` Transport & Multi-Copy QR Headers
+# How do the check bytes locate an error?
 
-*Parent index: [`math_details.md`](../../math_details.md) · Overview: [`math.md`](../../math.md) · Header: [`include/bobcat/bobcat.h`](../../include/bobcat/bobcat.h)*
+[Overview](../../math.md) · [Previous — Verification](01-verification-and-vtc.md) · [Next — Short codes](03-short-block-and-osd.md) · [QR grids](07-tpc-and-qr-model2.md)
 
-Short-frame optical, satellite, and packet-radio links rely on 1-byte Reed–Solomon codes over $`\mathbb{F}_{2^8}`$, yet standards disagree on both the defining degree-8 irreducible polynomial (`0x11D`, `0x12D`, `0x187`) and the coordinate basis (conventional polynomial vs Berlekamp trace-dual). Bobcat unifies all four wire representations behind one hardware-accelerated algebraic engine (`bobcat_rs1b_*` and `BOBCAT_CODEC_RS1B` in `bobcat_plan_*`) using single-instruction `GFNI` field-isomorphism transport into the AES modulus `0x11B`, division-free 49-byte RiBM decoding, 64-lane `RS_GMD_CHASE`, `RS_GRAY_CHASE2`, and `RS_BIT_ERASURES` soft decoding, alongside unified multi-copy QR Format and Version soft-ML headers (`BOBCAT_SHORT_QR_FORMAT`, `BOBCAT_SHORT_QR_VERSION` with `copies` $`\in \{1, 2\}`$).
+Take the [five-byte example](../../codec_details.md#4-how-do-you-correct-a-whole-byte). At the two check points 1 and 2, `01 02 03 04 04` evaluates to zero.
 
-The core field, transport, and bounded-distance theorems are formally closed in Lean 4 theorems **`01–18`** and **`48`**.
+Change `03` to `07`. The two evaluations, or **syndromes**, become `04` and `10` in hex.
 
----
+Their ratio in the byte field is `04`. This identifies the coefficient of $`x^2`$, two positions from the right. XOR the first syndrome into that position to recover `03`.
 
-## 1. The Four Wire Fields & `GFNI` Transport Groupoid
+With several errors we need a polynomial to locate them all.
 
-### 1.1 Supported $`\mathbb{F}_{2^8}`$ Representations (Theorems `01–02`)
+## 1. Which field and roots should I use?
 
-Every allowed RS parameter set obeys $`1 \le k \lt n \le 255`$, parity width $`r = n - k`$, $`0 \le \mathrm{fcr} \lt 255`$, and $`1 \le \mathrm{prim} \lt 255`$ with $`\gcd(\mathrm{prim}, 255) = 1`$. Shortening prepends $`255 - n`$ virtual zero symbols. Defining $`\alpha = \texttt{0x02}`$ ($`x`$) and $`\beta = \alpha^{\mathrm{prim}}`$, systematic encoding appends the remainder of $`m(x) x^r`$ divided by the generator polynomial:
+RS-1B uses one byte per symbol. Choose $`1\le k\lt n\le255`$ and write $`r=n-k`$ for the parity count.
 
-```math
-g(x) = \prod_{i=0}^{r-1} \bigl(x + \beta^{\mathrm{fcr} + i}\bigr),
-\qquad
-\text{wire locator } X_j = \beta^{n - 1 - j}, \quad 0 \le j \lt n.
-```
+Shortening omits $`255-n`$ leading zeros. The first transmitted symbol is the coefficient of $`x^{n-1}`$.
 
-| Standard Profile | Modulus | `fcr`, `prim` | Basis | Notes |
-|---|---:|---|---|---|
-| QR Code, IL2P header | `0x11D` | `0, 1` | `POLY` | All 160 QR splits; IL2P `RS(15, 13)` on scrambled octets |
-| libcimbar, FX.25 | `0x11D` | `1, 1` | `POLY` | `RS(155, 125)` and shortened parity $`r \in \{16, 32, 64\}`$ |
-| ISO Data Matrix ECC 200, Aztec-8 | `0x12D` | `1, 1` | `POLY` | Includes `RS(243, 175)` and both 144-square parity layouts |
-| CCSDS TM Space Data | `0x187` | `112, 11` (`r=32`) / `120, 11` (`r=16`) | `POLY` or `CCSDS_DUAL` | Dual conversion covers both data and parity octets |
-
-All four moduli $`\{\texttt{0x11B}, \texttt{0x11D}, \texttt{0x12D}, \texttt{0x187}\}`$ are irreducible over $`\mathbb{F}_2[x]`$, and every nonzero byte satisfies $`x \cdot x^{254} = 1`$ (`BobcatBounds.gf8_moduli_irreducible`, `BobcatBounds.gf8_mul_inverse`).
-
-### 1.2 Berlekamp Trace-Dual Basis for CCSDS `0x187` (Theorem `06`)
-
-Under `BOBCAT_BASIS_CCSDS_DUAL`, a polynomial field element $`x \in \mathbb{F}_{2^8} = \mathbb{F}_2[\alpha]/(\texttt{0x187})`$ is transmitted in the Berlekamp trace-dual coordinates matching `libfec` `Taltab` ordering:
+Use `fcr` from 0 to 254 and `prim` from 1 to 254 coprime to 255. In the polynomial basis let $`\alpha`$ be `02`, $`\beta=\alpha^{\mathrm{prim}}`$ and $`f=\mathrm{fcr}`$. The [field setup](../../src/rs1b/field.cpp) uses
 
 ```math
-u_j = \mathrm{Tr}_{\mathbb{F}_{2^8}/\mathbb{F}_2}\!\bigl(x\,\alpha^{117(7 - j)}\bigr)
-= \sum_{s=0}^{7} \bigl(x\,\alpha^{117(7 - j)}\bigr)^{2^s},
-\qquad 0 \le j \lt 8.
+g(x)=\prod_{i=0}^{r-1}(x+\beta^{f+i}),\qquad X_j=\beta^{n-1-j}.
 ```
 
-Mapping polynomial basis to dual basis takes unit columns `0x01, 0x02, ..., 0x80` to `7b, af, 99, fa, 86, ec, ef, 8d`. Dual multiplicative identity is `0x7b` and dual $`\alpha`$ (the dual-basis wire representation of polynomial `0x02`) is `0xaf`.
+Append the remainder of $`m(x)x^r`$ modulo $`g`$ to the $`k`$ message bytes. In characteristic two, adding the remainder cancels it. Both RS decoders return the **entire corrected word**, including these parity bytes.
 
-### 1.3 Single-Instruction `VGF2P8AFFINEQB` Transport Groupoid (Theorems `03–08`)
+| Example | Modulus | `fcr` | `prim` | Basis |
+| --- | --- | ---: | ---: | --- |
+| QR blocks, IL2P RS(15,13) | `0x11d` | 0 | 1 | Polynomial |
+| Cimbar RS(155,125) | `0x11d` | 1 | 1 | Polynomial |
+| Data Matrix ECC 200, including RS(243,175) | `0x12d` | 1 | 1 | Polynomial |
+| CCSDS RS(255,223) | `0x187` | 112 | 11 | Polynomial or CCSDS dual |
+| CCSDS RS(255,239) | `0x187` | 120 | 11 | Polynomial or CCSDS dual |
 
-Because Intel `GFNI` (`VGF2P8MULB`) multiplies bytes natively modulo the AES polynomial `0x11B`, Bobcat's `map_basis` kernel transports any wire representation $`s \in \{\texttt{11D}, \texttt{12D}, \texttt{187-poly}, \texttt{187-dual}\}`$ into `0x11B` in a **single** `VGF2P8AFFINEQB` instruction using an $`8 \times 8`$ binary matrix packed into a 64-bit integer $`M`$:
+Other lengths are possible within the size limits. Use `BOBCAT_BASIS_POLY` for polynomial coordinates. Only `0x187` supports `BOBCAT_BASIS_CCSDS_DUAL`.
+
+The basis choice affects both data and parity. Framing, scrambling and interleaving outside this word belong to the enclosing protocol.
+
+### Why does the CCSDS dual representation of one look like 7b?
+
+For a polynomial-basis element $`x`$ modulo `0x187`, bit $`j`$ of the dual byte, numbered from the least significant end, is
 
 ```math
-F_M(x)_i = \operatorname{parity}\!\Bigl(x \mathbin{\&} \bigl((M \mathbin{\gg} (56 - 8i)) \mathbin{\&} 255\bigr)\Bigr),
-\qquad 0 \le i \lt 8.
+u_j=\operatorname{Tr}\bigl(x\alpha^{117(7-j)}\bigr),\qquad
+\operatorname{Tr}(v)=\sum_{s=0}^7 v^{2^s}.
 ```
 
-The identity matrix is `0x0102040810204080` (used with `VGF2P8AFFINEINVQB` for single-instruction `0x11B` field inversion on `AVX2_GFNI` and `AVX512_GFNI`, while 64-codeword batch paths run separate `8x8` SIMD tile transposes via `transpose_rows_to_b64` / `transpose_b64_to_rows`). Matching `src/rs1b/field.cpp`, the verified 64-bit direct-operand transport tables map each source representation's primitive element $`\alpha`$ (`0x02` in polynomial bases, `0xaf` in `0x187` dual basis) as follows:
+The unit columns `01 02 04 08 10 20 40 80` map to `7b af 99 fa 86 ec ef 8d`. Thus `7b` and `af` represent one and $`\alpha`$.
 
-| Transport Map $`s \to t`$ | Source $`\alpha`$ Byte | Target $`\alpha`$ Byte in $`t`$ | Forward $`F : s \to t`$ | Inverse $`F^{-1} : t \to s`$ |
-|---|---:|---:|---:|---:|
-| `0x11D` poly $`\to`$ `0x11B` | `0x02` | `0x03` (`0x11B`) | `0xffaacc88f0a0c080` | `0xffaacc88f0a0c080` |
-| `0x12D` poly $`\to`$ `0x11B` | `0x02` | `0x09` (`0x11B`) | `0xef18a8fa08980cf0` | `0x4b98501012368622` |
-| `0x187` poly $`\to`$ `0x11B` | `0x02` | `0x27` (`0x11B`) | `0x9f829abc34466cb8` | `0x8dfe88e4e27a56fc` |
-| `0x187` dual $`\to`$ `0x11B` | `0xaf` | `0x27` (`0x11B`) | `0xf7fbd03d910e678e` | `0x5123cccfe1bb45a0` |
-| `0x187` poly $`\to`$ `0x187` dual | `0x02` | `0xaf` (`0x187` dual) | `0xc75bf2ef0d6b69fe` | `0x9460b3371c3edd9b` |
+For example, polynomial `03` maps to `7b ⊕ af = d4`. XOR addition is unchanged.
 
-Because each $`F_s : s \to \texttt{0x11B}`$ is a field isomorphism, composing $`\phi_{s,t} = F_t^{-1} \circ F_s`$ forms a coherent transport groupoid across all four wire representations. Notably, `0x187 -> 0x11D` (`0x9dc0f204a6fed4b8`) sends `0x02` to $`\texttt{0x34} = \texttt{0x02}^{106}`$ in `0x11D`, mapping CCSDS `prim = 11` to $`\mathrm{prim}' = 106 \cdot 11 \bmod 255 = 146`$ (`BobcatBounds.gf8_transport_groupoid`).
+### How do the four wire representations share one multiplication?
 
----
+Internally Bobcat can compute in the field defined by `0x11b`. Choose a supported wire polynomial from the table above.
 
-## 2. Algebraic Bounded-Distance Decoding & Division-Free 49-Byte RiBM
+A binary linear map $`F_s`$ changes representation, preserving both addition and multiplication. The map from representation $`s`$ to $`t`$ is $`F_t^{-1}\circ F_s`$.
 
-### 2.1 Syndromes, Erasure Convolution & Berlekamp–Massey (Theorems `09–12`)
+| Wire representation | Image of $`\alpha`$ | To `0x11b` | From `0x11b` |
+| --- | --- | --- | --- |
+| `0x11d` | `03` | `ffaacc88f0a0c080` | `ffaacc88f0a0c080` |
+| `0x12d` | `09` | `ef18a8fa08980cf0` | `4b98501012368622` |
+| `0x187` polynomial | `27` | `9f829abc34466cb8` | `8dfe88e4e27a56fc` |
+| `0x187` dual | `27` | `f7fbd03d910e678e` | `5123cccfe1bb45a0` |
 
-Given received symbols $`y_0, \dots, y_{n-1}`$ and declared erasure set $`E \subseteq \{0, \dots, n-1\}`$ (`0x00`/`0xFF` byte mask) with $`e = \lvert E \rvert \le r`$:
-
-1. **Horner Syndromes:** Compute $`S_i = \sum_{j=0}^{n-1} y_j X_j^{\mathrm{fcr} + i}`$ for $`0 \le i \lt r`$, where $`X_j = \beta^{n-1-j}`$ are nonzero and pairwise distinct (`BobcatBounds.rs_roots_distinct`).
-2. **Erasure Locator & Floor-Shifted Modified Syndromes:** In the formal power series ring $`\mathbb{F}_{2^8}[[z]]`$, $`S(z) = \sum_{i=0}^{r-1} S_i z^i \equiv \sum_{m \in E \cup U} e_m X_m^{\mathrm{fcr}} (1 + X_m z)^{-1} \pmod{z^r}`$, where $`U`$ is the unknown error support outside $`E`$. Multiplying by the degree $`e`$ erasure locator $`\Gamma(z) = \prod_{j \in E} (1 + X_j z)`$ clears every denominator $`(1 + X_m z)^{-1}`$ for $`m \in E`$ into a polynomial of degree **at most $`e - 1`$**. Consequently, while the low coefficients $`[z^0]\dots[z^{e-1}]`$ of $`T(z) = (S(z)\Gamma(z)) \bmod z^r`$ are generally nonzero (so $`T(z)`$ is *not* algebraically divisible by $`z^e`$), discarding the first $`e`$ coefficients via **floor polynomial division (coefficient right-shift by $`e`$)** isolates the $`r - e`$ modified syndromes:
+Each matrix is written as a hexadecimal 64-bit operand. For output bit $`i`$ take the parity of the input byte AND the corresponding row, starting with the high byte of $`M`$.
 
 ```math
-\widetilde{S}(z) = \left\lfloor \frac{\bigl(S(z)\,\Gamma(z)\bigr) \bmod z^r}{z^e} \right\rfloor
-= \sum_{i=0}^{r - e - 1} T_{e + i}\, z^i
-= \sum_{i=0}^{r - e - 1} \tilde{s}_i\, z^i.
+F_M(x)_i=\operatorname{parity}
+  \bigl(x\mathbin{\&}((M\gg(56-8i))\mathbin{\&}255)\bigr).
 ```
 
-Because every erased position $`m \in E`$ contributes zero to $`T_k`$ for all $`e \le k \lt r`$, $`\tilde{s}_0, \dots, \tilde{s}_{r-e-1}`$ depend solely on unknown errors outside $`E`$ (`BobcatBounds.rs_modified_syndromes`). Furthermore, modifying a non-erased byte $`j`$ by byte delta $`d_{\mathrm{aes}}`$ (scaled by $`a = d_{\mathrm{aes}} \cdot X_j^{\mathrm{fcr}}`$) updates $`T(z) = (S(z)\Gamma(z)) \bmod z^r`$ in **$`O(r)`$ work** (independent of $`e`$) via the 1-pass geometric-convolution recurrence $`B_0 = a \Gamma_0`$, $`B_i = X_j B_{i-1} \oplus a \Gamma_i`$ for $`1 \le i \lt r`$, followed by $`T'_i = T_i \oplus B_i`$.
+The identity is `0102040810204080`. The direct polynomial-to-dual map is `c75bf2ef0d6b69fe` and its inverse is `9460b3371c3edd9b`.
 
-3. **Division-Free 49-Byte RiBM (Theorem `13`):** For $`r \le 32`$, all $`32`$ syndrome/evaluator lanes and $`17`$ locator coefficients pack inside **49 active bytes of a single 512-bit vector register** (with a 2-ZMM `ribm_r128_fast` path for $`32 \lt r \le 128`$ on AVX-512). Updating $`C \leftarrow b \cdot C \oplus d \cdot z^m B`$ preserves a nonzero common scalar $`\alpha = C_0 \ne 0`$ across $`(C, \Lambda, \Omega)`$ that cancels identically in Forney's ratio (`BobcatBounds.ribm_scaled_equivalence`). Precompiled `bobcat_plan_t` (`BOBCAT_CODEC_RS1B`) caches the non-preset `Rs1bPlan` root/locator tables upfront across calls.
+Converting `0x187` polynomial to `0x11d` sends `02` to `34`, the 106th power of `02` in that field. The exponent step 11 becomes $`106\cdot11\bmod255=146`$.
 
-### 2.2 Chien Search, Forney Magnitudes & Hard Diagnostics (Theorems `14–18`)
+[Lean fixtures](../../proofs/bobcat_bounds/BobcatBounds/Fixtures.lean) · [Field proofs](../../proofs/bobcat_bounds/BobcatBounds/GF8.lean) · [Machine implementation](../../simd_details.md)
 
-Form $`\Lambda(z) = \Gamma(z) C(z)`$ and $`\Omega(z) = (S(z)\Lambda(z)) \bmod z^r`$. At every simple reciprocal root $`X_j^{-1}`$ over the $`n`$ transmitted wire positions (requiring root count $`= L + e`$), Forney's formula recovers:
+## 2. Why does an erasure cost one parity byte?
+
+Let $`E`$ be the known erasure positions, $`e=\lvert E\rvert`$, and $`t`$ the number of wrong symbols **outside** those positions. The guarantee is
 
 ```math
-\Delta_j = X_j^{1 - \mathrm{fcr}} \frac{\Omega(X_j^{-1})}{\Lambda'(X_j^{-1})},
-\qquad
-y'_j = y_j \oplus \Delta_j.
+2t+e\le r.
 ```
 
-Whenever $`2t + e \le r`$, recovery is unique (`BobcatBounds.rs_decode_radius`) and commutes with `GFNI` transport (`BobcatBounds.rs_decode_transport`). On `BOBCAT_OK`, `bobcat_rs1b_decode` writes `words` `bobcat_hard_result_t` records (`report_count >= words`, populating exact `corrected` and `erased_used`). If any word in a batch is uncorrectable, zero caller bytes are mutated and per-word failure records (`failing_word_index = w` with validated `erased_used`) are staged at the workspace prefix for `bobcat_workspace_hard_diag`.
+An RS code has minimum symbol distance $`r+1`$. Two different explanations within the budget could differ in at most $`2t+e`$ places, which is too few. Beyond that limit an algebraic decoder can fail or find a different valid word.
 
----
+### How can known positions be removed?
 
-## 3. Soft Reed–Solomon Modes (`RS_GMD_CHASE`, `RS_GRAY_CHASE2` & `RS_BIT_ERASURES`)
+For received bytes $`y_j`$, compute $`S_i=\sum_j y_j X_j^{f+i}`$ for $`0\le i\lt r`$. A single error of size $`d`$ at $`j`$ contributes $`d X_j^f`$ times the geometric sequence $`1,X_j,X_j^2,\ldots`$.
 
-### 3.1 64-Lane Structured GMD + Chase-II (`BOBCAT_RS_GMD_CHASE` & `BOBCAT_RS_GRAY_CHASE2`)
+Form the syndrome polynomial $`S(z)=\sum_i S_i z^i`$ and the erasure locator
 
-Each codeword supplies $`8n`$ canonical wire-bit LLRs (requiring `policy.looks >= words`) and $`e_{\mathrm{pre}} = \lvert E \rvert \le r`$ pre-declared byte erasures. Non-erased symbols are ranked by weakest bit magnitude $`\Delta_j = \min_b \lvert \ell_{j,b} \rvert`$, and each `64`-lane SIMD batch (`decode_gmd64_from_sgamma_aes`) executes **64 deterministic algebraic BDD proposals** using the 1-pass $`O(r)`$ incremental $`S\Gamma`$ recurrence:
+```math
+\Gamma(z)=\prod_{j\in E}(1+X_jz),\qquad T(z)=S(z)\Gamma(z)\bmod z^r.
+```
 
-| Mode | Lanes | Count | Algebraic Proposal Family (`src/rs1b/soft.cpp`) |
-|---|---|---:|---|
-| **`RS_GMD_CHASE`** (`1`) | `0..15` | `16` | **GMD Erasures:** Adds $`\lfloor i \cdot \min(30, r - e_{\mathrm{pre}}) / 15 \rfloor`$ weakest bytes to $`E`$ ($`i \in \{0,\dots,15\}`$). |
-| | `16..47` | `32` | **5-Byte Gray Chase-II:** All $`2^5 = 32`$ reflected-Gray flips of the weakest bit in the 5 weakest bytes. |
-| | `48..63` | `16` | **Hybrid GMD + Chase-II:** Erases $`\min(4, r - e_{\mathrm{pre}})`$ weakest bytes + 4-bit Gray flips on the next 4 weakest bytes. |
-| **`RS_GRAY_CHASE2`** (`3`) | `0..7` | `8` | **Even GMD Ladder:** Adds $`m_i = \min\bigl(2i,\, 2\lfloor(r - e_{\mathrm{pre}})/2\rfloor\bigr)`$ weakest bytes to $`E`$ for $`i \in \{0,\dots,7\}`$ (even counts $`0, 2, \dots, \le 14`$; erasing 2 symbols consumes 1 unknown-error slot, yielding net radius gain when both erased symbols are actual errors). |
-| | `8..63` | `56` | **6-Byte Weight-`1..4` Gray Chase-II:** Visits all $`2^6 = 64`$ states across `63` reflected-Gray transitions over the weakest bit of the $`p = \min(6, n_{\mathrm{avail}})`$ weakest non-erased bytes via $`O(r)`$ incremental syndrome recurrence, emitting `56` weight-`1..4` lanes (all $`\sum_{w=1}^{4} \binom{6}{w} = 6 + 15 + 20 + 15 = 56`$ distinct subsets when $`n_{\mathrm{avail}} \ge 6`$; inactive dimensions repeat physical proposals when $`n_{\mathrm{avail}} \lt 6`$). |
+Multiplication cancels the geometric denominator of each known erasure. Its remaining contribution has degree at most $`e-1`$.
 
-Distinct valid codewords are scored on the original $`8n`$ canonical `Q8` LLRs ($`u = 8k`$, `SYNDROME | REENCODE`) and gated atomically through `bobcat_verify`.
+Discard the first $`e`$ coefficients and give $`T_e,\ldots,T_{r-1}`$ to the unknown-error locator. This is a coefficient shift. The discarded coefficients need not be zero.
 
-### 3.2 Bit-Level Glare Erasure Rescue (`BOBCAT_RS_BIT_ERASURES`, Theorem `48`)
+### How do locations become corrections?
 
-For optical `RS(155, 125)` (`0x11D, fcr=1, prim=1`), scattered specular glare erases bits across $`\gt 30`$ bytes while erasing $`\le 192`$ bits total. Expanding the systematic RS parity check matrix $`H \in \mathbb{F}_2^{240 \times 1240}`$, Bobcat solves $`H_{E_{\mathrm{bit}}} x_{E_{\mathrm{bit}}} = H_{\overline{E_{\mathrm{bit}}}} y_{\overline{E_{\mathrm{bit}}}}`$ via bit-sliced Gauss–Jordan elimination, requiring unique full column rank $`\lvert E_{\mathrm{bit}} \rvert`$, `residual_rank >= 48` (`BobcatBounds.restricted_erasure_exact`), zero re-encoded RS syndrome, and `bobcat_verify` acceptance.
+Berlekamp–Massey finds a recurrence for the remaining syndromes. Write its locator as $`C`$.
 
----
+The inversionless update $`C\gets bC+d z^m B`$ scales by a nonzero backup discrepancy $`b`$ instead of dividing by it. A common nonzero factor in locator and evaluator cancels in the final quotient.
 
-## 4. Unified Multi-Copy QR Headers (`BOBCAT_SHORT_QR_FORMAT`, `BOBCAT_SHORT_QR_VERSION`)
+```math
+\Lambda=\Gamma C,\qquad \Omega=S\Lambda\bmod z^r,\qquad
+d_j=X_j^{1-f}\frac{\Omega(X_j^{-1})}{\Lambda'(X_j^{-1})}.
+```
 
-QR Code Format and Version headers are unified directly into `bobcat_golay_short_*` (and `BOBCAT_CODEC_GOLAY_SHORT` plans) via `bobcat_golay_short_params_t.copies` $`\in \{1, 2\}`$ (`0` defaults to `1`), with copy-dependent hard BDD radii (`3` bit errors for `copies = 1`, `6` bit errors across the concatenated double placement for `copies = 2`) and exhaustive zero-omitted-mass analytic soft-ML verification (`BOBCAT_V_COMPLETE`, `omitted_hi = BOBCAT_LOG_ZERO`):
+A Chien search tests reciprocal locations in the transmitted range. Forney's formula above applies at simple roots. XOR $`d_j`$ into $`y_j`$.
 
-- **Format (`BOBCAT_SHORT_QR_FORMAT`, `copies = 1 -> 15b` $`d_{\min} = 7`$, `copies = 2 -> 30b` $`d_{\min} = 14`$):** 15-bit BCH$`(15, 5)`$ code ($`M = 32`$, $`0 \le a \le 31`$ packed in MSB bits `7..3` of byte `0`), generator `0x537`, ISO mask `0x5412` ($`\mathrm{format}(0) = \texttt{0x5412}`$, packed 1-copy `0xA824`, 2-copy `0xA8255048`), mandatory checks `SYNDROME | SYNTAX | REENCODE`.
-- **Version (`BOBCAT_SHORT_QR_VERSION`, `copies = 1 -> 18b` $`d_{\min} = 8`$, `copies = 2 -> 36b` $`d_{\min} = 16`$):** 18-bit $`(18, 6)`$ code over the $`M = 34`$ valid versions $`7 \le v \le 40`$ (packed in MSB bits `7..2` of byte `0`, exact `Q16` prior $`65536 \log_2 34 \in [333411, 333412]`$), generator `0x1F25` ($`\mathrm{version}(7) = \texttt{0x07C94}`$, packed 1-copy `0x1F2500`, 2-copy `0x1F2507C940`), mandatory checks `SYNDROME | SYNTAX | REENCODE`.
+The [implementation](../../src/rs1b/kernels/engine_common.inl) also checks the root count, coverage of declared erasures and correction budget.
+
+The stored Forney prefactor is $`X_j^{-f}`$. The denominator computed from odd coefficients is $`z\Lambda'(z)`$ at $`z=X_j^{-1}`$. Together they give the factor $`X_j^{1-f}`$ in the formula.
+
+[Algebraic proofs](../../proofs/bobcat_bounds/BobcatBounds/CyclicRS.lean) · [Hard decoder](../../src/rs1b/engine.cpp)
+
+## 3. When does soft RS need 64 trials?
+
+Each word supplies $`8n`$ LLRs in wire order. Use one `bobcat_rx_t` per word. For a batch of 1–4,096 words, `looks` must cover the batch.
+
+Use a common verification policy. The [batch comparison](../../src/rs1b/soft.cpp) permits per-word `llr_scale_q16` and `es_n0_q20` subject to individual validation.
+
+For ordinary RS, pass an empty erasure span or one byte per wire symbol, `00` for known or `ff` for erased. Soft decoding zeros the evidence for caller-erased bytes.
+
+A trial's *additional* erasures only affect its algebraic search. They do not erase inconvenient evidence from final scoring.
+
+Both Chase modes can take a shortcut in analytic mode. Try the hard slice with the declared erasures and bound the total weight of all competing words.
+
+If the single candidate passes verification, the report has `trials = 1`, `kind = BOBCAT_SOFT_LIST_CONFIRMED` and `second_metric = INT64_MAX`. The sentinel means no explicit runner-up was scored.
+
+Otherwise the decoder ranks available bytes by their weakest bit magnitude, breaking ties by original position. Write $`a=r-e`$ for the remaining erasure budget.
+
+One **trial** means one algebraic input. Several trials can yield the same corrected word.
+
+| `BOBCAT_RS_` mode | Trial indices | Change to the hard input |
+| --- | --- | --- |
+| `GMD_CHASE` (default) | 0–15 | Erase $`\lfloor i\min(30,a)/15\rfloor`$ weakest available bytes for trial $`i`$ |
+| | 16–47 | Try the weakest bit in each of five weakest bytes in all 32 combinations |
+| | 48–63 | Erase $`\min(4,a)`$ bytes, then try 16 combinations on the next four |
+| `GRAY_CHASE2` | 0–7 | Erase $`2\min(i,\lfloor a/2\rfloor)`$ weakest available bytes |
+| | 8–63 | Change one to four of six weak bits in distinct bytes |
+
+There are $`6+15+20+15=56`$ subsets in the last row. Missing dimensions on small words repeat inputs.
+
+The verifier compares distinct valid survivors with an $`8k`$-bit message prior. A word with no surviving proposal is uncorrectable.
+
+### How can the decoder update a trial without rescanning the word?
+
+With $`\Gamma`$ fixed, change one byte by $`d`$. Set $`a_j=dX_j^f`$ and take $`\Gamma_i=0`$ above its degree. The change in $`T`$ obeys
+
+```math
+B_0=a_j\Gamma_0,\qquad B_i=X_j B_{i-1}+a_j\Gamma_i,\qquad T'_i=T_i+B_i.
+```
+
+One change costs $`O(r)`$ field operations. Consecutive states in a reflected Gray traversal differ in one choice. The decoder can XOR the corresponding precomputed update even when only a subset of traversal states becomes trials.
+
+### How can one proposal bound every other word?
+
+The **support** of a difference is the set of bytes where a rival differs from the proposed word. Its size $`s`$ is at least $`r+1`$.
+
+Fix the support. Any $`s-r`$ of those bytes plus the $`n-s`$ unchanged bytes specify $`k`$ coordinates and therefore at most one RS word. This is the maximum distance separable (MDS) property.
+
+Let $`\delta_{jb}`$ be the log-likelihood gain in bits for changing bit $`b`$ of byte $`j`$ relative to the proposal. Write $`B_j`$ for the largest relative weight of a **different** byte and $`T_j`$ for the sum over its 255 alternatives.
+
+```math
+T_j=\prod_{b=0}^{7}(1+2^{\delta_{jb}})-1.
+```
+
+For a given support, sum over $`s-r`$ free bytes with factors $`T_j`$. Charge at most $`B_j`$ for each of the remaining $`r`$ determined bytes.
+
+Choosing the largest $`T_j/B_j`$ ratios for the determined positions makes this product smallest. `compute_rs_mds_support_dp_rel_q16` sorts by that ratio and sums over supports by dynamic programming.
+
+A cheaper first bound uses $`m\in\{4,6,8,10,12\}`$. For each flipped bit, cap its baseline log-weight at $`-m`$ and pay the positive excess once across the entire word.
+
+Define $`P_m=\sum_{j,b}\max(0,\delta_{jb}+m)`$. For each $`m`$ the total rival weight relative to the proposal is at most
+
+```math
+2^{P_m}\sum_{s=r+1}^{n}\binom ns\,2^{-mr}
+   \bigl((1+2^{-m})^8-1\bigr)^{s-r}.
+```
+
+`compute_rs_mds_linear_fast_cert_rel_q16` takes the tightest of the five bounds. After the noise test passes, the decoder can refine a weak margin with the support calculation.
+
+After the 64 trials it can also tighten a rejected multi-candidate result by partitioning prefixes of a reliable information set. These bounds affect whether Bobcat delivers the word.
+
+## 4. What if glare affects more bytes than there are check symbols?
+
+`BOBCAT_RS_BIT_ERASURES` applies only to Cimbar RS(155,125) with the exact parameters in section 1. Its soft mask is mandatory.
+
+Use 155 bytes per word, **one bit per wire bit**, MSB first. A one marks an unknown bit. Mark 1–192 bits per word.
+
+Expand the 30 check bytes into a binary matrix $`H`$ with 240 rows and 1,240 columns. For unknown positions $`E`$ and known hard slice $`y_{\bar E}`$, solve
+
+```math
+H_E x_E=H_{\bar E} y_{\bar E}.
+```
+
+The erased columns must be independent and the remaining equations consistent. After elimination $`240-\lvert E\rvert\ge48`$ check dimensions remain.
+
+Forty missing bits in forty different bytes might therefore be recoverable. The count alone cannot establish rank or protect against arbitrary errors in the known part.
+
+Bobcat verifies regenerated parity and syndrome, then scores with zero weight on erased bits. In analytic mode it completes the erased columns to an independent 240-column set for bounding omitted mass. On success `corrected` counts changed **bytes** relative to the original hard slice.
+
+## 5. How are the QR headers packed?
+
+Use [the short-code API](../../src/golay/syndrome.cpp) for the headers. Set `copies` to 0 or 1 for a single strip, 2 for both.
+
+For a pair, concatenate the two bit strings before padding the last byte. The two fields below are separate examples.
+
+| Field and input byte | Code bits per copy | One copy | Two copies |
+| --- | ---: | --- | --- |
+| Format 0, `00` | 15 | `a8 24` | `a8 25 50 48` |
+| Version 7, `1c` | 18 | `1f 25 00` | `1f 25 07 c9 40` |
+
+Format uses the high five input bits, generator `0x537` and mask `0x5412`. Version uses the high six bits, generator `0x1f25` and values 7–40.
+
+The uniform prior costs five bits for format and $`\log_2 34`$ for version. The latter lies between 333,411 and 333,412 in Q16.
+
+The single-strip distances are seven and eight. Repetition doubles them. The hard decoder tests at most three errors for one copy or six across two.
+
+The ordinary soft ML search includes all legal headers. It can sum corresponding LLRs in 32 bits for ranking while retaining all 30 or 36 observations for the sign normalizer.
+
+For an entire sampled symbol, use [QR Model 2](07-tpc-and-qr-model2.md). Its header extraction, module unmasking, interleaving and joint decision sit above the individual block decoders.
+
+[Scalar examples](../../codec_details.md) · [Next — Short codes](03-short-block-and-osd.md)

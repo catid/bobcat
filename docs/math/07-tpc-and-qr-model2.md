@@ -1,123 +1,311 @@
-# Chapter 7 — Rectangular Extended-BCH Turbo Product Codes & QR Model 2 Soft Deinterleaving
+# How do product codes and QR symbols use two dimensions?
 
-*Back to Index: [`math_details.md`](../../math_details.md) · Previous: [Chapter 6 — Formal Proofs Map](06-formal-proofs-map.md) · Implementation & Kernel Map: [`code_math.md`](../../code_math.md)*
+[Overview](../../math.md) · [Previous — Proofs](06-formal-proofs-map.md) · [API guide](../USAGE.md) · [Implementation](../../code_math.md)
 
-This chapter specifies the two `BOBCAT_2.0` multidimensional block-code additions (`exports 61–67`):
+In a turbo product code (TPC), a bit belongs to **two codes**, its row and its column. In a QR Model 2 symbol, a data module belongs to **one RS block**. The geometry tells you where to send its reading.
 
-1. **Rectangular `t = 2` Extended-BCH Turbo Product Codes (`BOBCAT_CODEC_TPC`, `src/tpc/`):** Chien-free Artin–Schreier quadratic root solving over $`\mathbb{F}_{2^7}`$ and $`\mathbb{F}_{2^8}`$, reflected-Gray $`O(1)`$ incremental syndrome Chase–Pyndiah soft decoding, and an exact 2D $`d_{\min} = 36`$ MRI + Steiner-4 analytic `VTC` tail bound (`BobcatBounds` theorems `67–70`).
-2. **ISO/IEC 18004 `QR Model 2` (`Versions 1..40`, `L/M/Q/H`, `BOBCAT_CODEC_QR_MODEL2`, `src/qr_model2/`):** Exact `160`-geometry masked module-grid deinterleaving into unpadded `0x11D` Reed–Solomon blocks with 2-phase atomic multi-block `VerifiedTicket` commit (`BobcatBounds` theorem `71`).
+[Product layout](#1-how-many-bits-fit-in-a-product-code) · [Two-error solver](#2-how-can-two-syndromes-locate-two-errors) · [Soft iterations](#3-what-does-a-row-pass-to-a-column) · [Verification](#4-how-much-weight-can-unseen-squares-have) · [QR layout](#5-how-many-bytes-fit-in-a-qr-symbol) · [Automatic headers](#6-what-can-the-grid-tell-us) · [Joint decision](#7-when-do-the-bytes-become-visible)
 
----
+## 1. How many bits fit in a product code?
 
-## 1. Rectangular `t = 2` Extended-BCH Product Codes (`BOBCAT_TPC_*`)
+The [TPC encoder](../../src/tpc/engine.cpp) fills the upper-left $`k\times k`$ square in row order. Encode those rows to length $`n`$, then encode all $`n`$ columns. The result is a packed, MSB-first $`n\times n`$ square.
 
-### 1.1 2D Tensor Product Geometry & Optional `CRC-32C` Outer Check (`68`)
+| `BOBCAT_TPC_` profile | Payload bits | Input bytes | Wire bytes | Scratch |
+| --- | ---: | ---: | ---: | ---: |
+| `128X128` | 12,769 | 1,597 | 2,048 | 512 KiB |
+| `128X128_CRC32C` | 12,737 | 1,593 | 2,048 | 512 KiB |
+| `256X256` | 57,121 | 7,141 | 8,192 | 1 MiB |
+| `256X256_CRC32C` | 57,089 | 7,137 | 8,192 | 1 MiB |
 
-Each 2D codeword $`C \in \mathbb{F}_2^{n \times n}`$ is a matrix whose every row and every column belongs to the narrow-sense $`t = 2`$ extended primitive BCH code $`\mathcal{C}_{\mathrm{1D}} = \mathrm{eBCH}(n, k, 6)`$:
+All four payloads end one bit into the last byte. **Zero the seven low bits.**
 
-| `bobcat_tpc_profile_t` | Component $`(n, k, d_{\mathrm{1D}})`$ | Primitive Field Polynomial | 2D Wire Bits / Bytes | Payload Bits / Bytes | Mandatory `VTC` Checks |
-|---|---|---|---|---|---|
-| `BOBCAT_TPC_128X128` (`1`) | $`(128, 113, 6)`$ ($`m = 7`$) | $`x^7 + x + 1`$ (`0x83`) | $`16{,}384`$ / $`2{,}048\text{ B}`$ | $`12{,}769`$ / $`1{,}597\text{ B}`$ | `SYNDROME \| PARITY \| REENCODE` |
-| `BOBCAT_TPC_128X128_CRC32C` (`2`) | $`(128, 113, 6)`$ ($`m = 7`$) | $`x^7 + x + 1`$ (`0x83`) | $`16{,}384`$ / $`2{,}048\text{ B}`$ | $`12{,}737`$ / $`1{,}593\text{ B}`$ | `SYNDROME \| PARITY \| CRC \| REENCODE` |
-| `BOBCAT_TPC_256X256` (`3`) | $`(256, 239, 6)`$ ($`m = 8`$) | $`x^8 + x^4 + x^3 + x + 1`$ (`0x11B`) | $`65{,}536`$ / $`8{,}192\text{ B}`$ | $`57{,}121`$ / $`7{,}141\text{ B}`$ | `SYNDROME \| PARITY \| REENCODE` |
-| `BOBCAT_TPC_256X256_CRC32C` (`4`) | $`(256, 239, 6)`$ ($`m = 8`$) | $`x^8 + x^4 + x^3 + x + 1`$ (`0x11B`) | $`65{,}536`$ / $`8{,}192\text{ B}`$ | $`57{,}089`$ / $`7{,}137\text{ B}`$ | `SYNDROME \| PARITY \| CRC \| REENCODE` |
+The CRC profiles run reflected CRC-32C (`0x82f63b78`, all-one seed and final XOR) over all input bytes, including that padded byte. Insert the 32 result bits MSB first immediately after the payload bits, without a gap.
 
-Let $`g(x) = \mathrm{lcm}(m_1(x), m_3(x))`$ have degree $`2m`$ over $`\mathbb{F}_2`$ (degree $`14`$ for $`m = 7`$, degree $`16`$ for $`m = 8`$). Systematic 1D encoding places message bits in coordinates $`0 \dots k - 1`$, remainders mod $`g(x)`$ in $`k \dots n - 2`$, and an overall even-parity check bit in coordinate $`n - 1`$ (which sits at $`0 \in \mathbb{F}_{2^m}`$, while coordinates $`j \in \{0, \dots, n - 2\}`$ carry distinct nonzero locators $`X_j = \alpha^j \in \mathbb{F}_{2^m}^\times`$).
+### Which component code is on the wire?
 
-Because every nonzero $`v \in \mathcal{C}_{\mathrm{1D}}`$ has even weight and BCH distance $`\ge 5`$, $`d_{\min}(\mathcal{C}_{\mathrm{1D}}) = 6`$. In any nonzero 2D codeword $`C \in \mathcal{C}_{\mathrm{1D}} \otimes \mathcal{C}_{\mathrm{1D}}`$, at least one row is nonzero and therefore contains at least $`6`$ nonzero column indices; each of those $`\ge 6`$ columns is itself a nonzero codeword of $`\mathcal{C}_{\mathrm{1D}}`$ of weight $`\ge 6`$, establishing exact 2D minimum distance $`d_{\min}(\mathcal{C}_{\mathrm{2D}}) = 36`$ (`BobcatBounds.tpc_product_distance_36`, witnessed constructively by $`u v^\top`$ for any weight $`6`$ $`u, v \in \mathcal{C}_{\mathrm{1D}}`$). On `_CRC32C` profiles, a big-endian `CRC-32C` (Castagnoli polynomial `0x1EDC6F41`) is appended across bits $`k^2 - 32 \dots k^2 - 1`$ before 2D systematic encoding (`TpcKernelTable::encode_rows` + `transpose_bits`), rejecting valid-2D-codeword masquerades at $`2^{-32}`$ structural rate on top of `bobcat_verify`.
+Each line is a systematic extended BCH code. The first $`k`$ bits carry the message, followed by $`2m`$ remainder bits and one overall even-parity bit.
 
----
+| n | k | Field | Field polynomial | Binary generator |
+| ---: | ---: | --- | --- | --- |
+| 128 | 113 | GF(2⁷) | `0x89` | `0x4377` |
+| 256 | 239 | GF(2⁸) | `0x11d` | `0x16f63` |
 
-### 1.2 Chien-Free Artin–Schreier `t = 2` Algebraic Solver (`67`)
-
-For a received $`n`$-bit word $`y \in \mathbb{F}_2^n`$, define overall parity $`p = \bigoplus_{j=0}^{n-1} y_j \in \{0, 1\}`$ and odd-power syndromes over $`\mathbb{F}_{2^m}`$:
-
-```math
-S_1 = \sum_{j=0}^{n-2} y_j X_j,
-\qquad
-S_3 = \sum_{j=0}^{n-2} y_j X_j^3,
-\qquad
-X_j = \alpha^j \in \mathbb{F}_{2^m}^\times.
-```
-
-Instead of scanning all $`n`$ coordinates via Chien search on every Chase trial, Bobcat solves all weight $`\le 2`$ error patterns algebraically in **$`O(1)`$ operations** (`BobcatBounds.ebch_t2_quadratic_locator_iff`):
-
-1. **Zero errors ($`p = 0, S_1 = 0, S_3 = 0`$):** $`y \in \mathcal{C}_{\mathrm{1D}}`$ immediately ($`0`$ flips).
-2. **Single error ($`p = 1`$):**
-   - If $`S_1 = 0`$ and $`S_3 = 0`$, the unique single-bit flip is the overall parity coordinate $`j_1 = n - 1`$ ($`X_{n-1} = 0`$).
-   - If $`S_1 \ne 0`$ and $`S_3 = S_1^3`$, the unique single-bit flip is $`j_1 = \log_\alpha(S_1) \in \{0, \dots, n - 2\}`$; if $`S_3 \ne S_1^3`$, $`\mathrm{wt}(e) \ge 3`$ (algebraically uncorrectable).
-3. **Double error ($`p = 0, (S_1, S_3) \ne (0, 0)`$):**
-   - **One cyclic + overall parity ($`S_1 \ne 0, S_3 = S_1^3`$):** Flips $`j_1 = \log_\alpha(S_1)`$ and $`j_2 = n - 1`$.
-   - **Two distinct cyclic errors ($`S_1 \ne 0, S_3 \ne S_1^3`$):** Let $`x_1 = X_{j_1}, x_2 = X_{j_2}`$ with $`x_1 \ne x_2 \in \mathbb{F}_{2^m}^\times`$. Then $`x_1 + x_2 = S_1`$ and $`x_1^3 + x_2^3 = S_3`$. Expanding $`S_1^3 = x_1^3 + x_2^3 + x_1 x_2 (x_1 + x_2) = S_3 + \sigma_2 S_1`$ gives $`\sigma_2 = x_1 x_2 = (S_1^3 \oplus S_3) / S_1`$. Substituting $`x_i = S_1 u_i`$ yields the normalized Artin–Schreier quadratic:
+[The tables](../../src/tpc/tables.hpp) use $`\alpha=x`$ modulo the field polynomial. Coordinate zero has the **highest** exponent. Coordinate $`n-2`$ has locator one and the last bit has locator zero.
 
 ```math
-u^2 + u = D,
-\qquad
-D = \frac{S_3}{S_1^3} \oplus 1 \in \mathbb{F}_{2^m}^\times.
+X_j=\alpha^{n-2-j}\quad(0\le j\le n-2),\qquad X_{n-1}=0.
 ```
 
-Because $`L : \mathbb{F}_{2^m} \to \mathbb{F}_{2^m}`$, $`L(u) = u^2 + u`$, is an **$`\mathbb{F}_2`$-linear operator** with $`\ker(L) = \mathbb{F}_2 = \{0, 1\}`$, $`u^2 + u = D`$ admits roots in $`\mathbb{F}_{2^m}`$ if and only if $`\mathrm{Tr}_{\mathbb{F}_{2^m}/\mathbb{F}_2}(D) = 0`$ (and $`D \ne 0`$ ensures distinct nonzero roots $`u_1 \in \mathbb{F}_{2^m} \setminus \{0, 1\}`$ and $`u_2 = u_1 \oplus 1`$). Choosing a fixed right-inverse matrix $`M_{\mathrm{AS}} \in \mathbb{F}_2^{8 \times 8}`$ on the trace-zero hyperplane recovers $`u_1 = M_{\mathrm{AS}} D`$ in a **single** x86-64 `VGF2P8AFFINEQB` instruction (`0x015C586016684800` for $`m = 7`$, `0x2015591E815E9717` for $`m = 8`$, or a 256-byte table lookup on non-GFNI tiers), followed by $`x_1 = S_1 u_1`$, $`x_2 = x_1 \oplus S_1`$, and $`j_i = \log_\alpha(x_i)`$.
+Each component has distance six. A nonzero square has a nonzero row, so at least six columns are nonzero and each has weight at least six. An outer product of two weight-six lines attains 36.
 
----
+This is the distance of the product code before restricting the data by a CRC.
 
-### 1.3 Reflected-Gray Chase–Pyndiah Soft Half-Iterations (`69`)
+**Distance 36 does not promise that the iterative decoder corrects every 17-error pattern.** For example, nine flips in a 3 × 3 square give every affected line three errors. A two-error component decoder can stall immediately.
 
-During soft half-iteration $`h \in \{0, \dots, H - 1\}`$ (`half_iterations` $`H \in \{2, 4, \dots, 16\}`$, default $`8`$), each row (even $`h`$) or transposed column (odd $`h`$) receives composite soft input $`L_j = \mathrm{sat}_{[-30000, 30000]}\bigl(\ell_{\mathrm{ch}, j} + (\alpha_h \cdot W_{\mathrm{in}, j} \gg 3)\bigr)`$ in `Q8`, with integer `Q3` damping schedule $`\alpha_h \in \{4, 5, 6, 7\}`$ ($`0.50, 0.625, 0.75, 0.875`$) and fallback reliability weight $`\beta_h`$ (`0` `float`/`double`).
+## 2. How can two syndromes locate two errors?
 
-For each row/column, `TpcKernelTable::chase_pyndiah_half_iter` identifies the $`p \in \{3, 4\}`$ (default $`4`$) least-reliable coordinates $`i_0, \dots, i_{p-1}`$ ($`\lvert L_{i_0} \rvert \le \dots \le \lvert L_{i_{p-1}} \rvert`$, staged via 64-byte-aligned `TpcRowScratch::min4_stage` with `0` vector stack spills) and steps through all $`2^p \in \{8, 16\}`$ test patterns in reflected-Gray order $`g(t) = t \oplus (t \gg 1)`$:
-
-- Transition $`t - 1 \to t`$ flips bit $`r = \mathrm{ctz}(t) \in \{0, \dots, p - 1\}`$ at coordinate $`q = i_r`$, updating $`(S_1, S_3, p)`$ and base pattern cost in **$`O(1)`$**:
+Compute the parity $`p`$ and the first and third power sums for the received line $`y`$.
 
 ```math
-S_1^{(t)} = S_1^{(t-1)} \oplus X_q,
-\qquad
-S_3^{(t)} = S_3^{(t-1)} \oplus X_q^3,
-\qquad
-p^{(t)} = p^{(t-1)} \oplus 1.
+p=\bigoplus_j y_j,\qquad
+S_1=\sum_j y_j X_j,\qquad S_3=\sum_j y_j X_j^3.
 ```
 
-- Each Gray state invokes the $`O(1)`$ Artin–Schreier solver; every valid decoded codeword $`c^{(t)} \in \mathcal{C}_{\mathrm{1D}}`$ (differing from hard slice $`\hat{y}`$ on $`\Delta^{(t)}`$ of size $`\le p + 2 \le 6`$) is scored by exact Euclidean/correlation disagreement $`M(c^{(t)}) = \sum_{j \in \Delta^{(t)}} \lvert L_j \rvert`$ (`BobcatBounds.tpc_gray_syndrome_extrinsic_sound`).
-- Tracking global best metric $`M_{\min}`$, winning codeword $`\hat{c}`$, and per-bit best competing metric $`M_{\mathrm{comp}, j}`$ across all valid Chase competitors updates extrinsic `Q8` information $`W_{\mathrm{out}, j} = (1 - 2\hat{c}_j)(M_{\mathrm{comp}, j} - M_{\min}) - L_j`$ (or $`(1 - 2\hat{c}_j)\beta_h`$ when no competitor differs at bit $`j`$). After each column half-iteration whose hard decisions satisfy all row and column syndromes (and `CRC-32C` when configured), the distinct 2D codeword is added to the candidate list ($`\le 8`$ proposals).
+On the 128-bit line, flip positions 125 and 126 of a valid word. The locators are 2 and 1.
 
----
+So $`S_1=2\oplus1=3`$, $`S_3=8\oplus1=9`$ and parity stays even. We need a pair whose sum is 3 and whose cubes sum to 9.
 
-### 1.4 Exact 2D `d_min = 36` Dual / MRI + Steiner-4 Analytic `VTC` Bound (`70`)
+| Parity | Syndromes | Correction within radius two |
+| --- | --- | --- |
+| Even | Both zero | None needed |
+| Odd | Both zero | Last bit |
+| Odd | $`S_1\ne0,\ S_3=S_1^3`$ | Locator $`S_1`$ |
+| Even | $`S_1\ne0,\ S_3=S_1^3`$ | Locator $`S_1`$ and last bit |
+| Even | $`S_1\ne0,\ S_3\ne S_1^3`$ | Solve for two nonzero locators |
+| Other | Any remaining combination | No solution |
 
-Naively scoring `BOBCAT_TAIL_ANALYTIC` omitted mass over an unconstrained $`k^2`$-bit systematic basis ignores all $`n^2 - k^2`$ row/column parity checks and leaves $`\gt 150`$ bits of posterior slack at moderate SNR. Conversely, any distinct rival 2D codeword $`C' \ne \hat{C}`$ differs from $`\hat{C}`$ by a nonzero 2D codeword $`E = C' \oplus \hat{C} \in \mathcal{C}_{\mathrm{2D}} \setminus \{0\}`$ of total Hamming weight $`\mathrm{wt}(E) \ge 36`$, where every nonzero row and every nonzero column of $`E`$ belongs to $`\mathcal{C}_{\mathrm{1D}} \setminus \{0\}`$ (weight $`\ge 6`$).
+### How does the quadratic solver avoid a scan?
 
-For each row $`r`$ (and symmetrically each column $`c`$) with agreeing magnitudes ($`\mathrm{hard}(\ell_{r,j}) = \hat{C}_{r,j}`$) and disagreeing magnitudes ($`\mathrm{hard}(\ell_{r,j}) \ne \hat{C}_{r,j}`$), `compute_tpc_2d_bound_q16` (`src/tpc/engine.cpp`) constructs an outward-rounded `Q16` upper bound $`U_{\mathrm{row}}(r)`$ on the relative log-mass of all nonzero 1D row differences $`v \in \mathcal{C}_{\mathrm{1D}} \setminus \{0\}`$ (`BobcatBounds.tpc_dual_tail_vtc_sound`):
-
-1. **MRI $`(2m+1)`$ Pivot Parity-Basis Bound (`pick_ebch_parity_basis`):** Selects $`n - k = 2m + 1`$ linearly independent columns of $`H_{\mathrm{1D}}`$ maximizing agreeing `Q8` reliability (`greedy matroid basis`), partitions the remaining $`k`$ free columns into agreeing and disagreeing factors, runs an outward-rounded `Q16` elementary-symmetric-polynomial DP over shells $`s \in \{0, \dots, 6\}`$, and adds the least-cost $`\max(0, 6 - s)`$ pivot flips required by $`d_{\min}(\mathcal{C}_{\mathrm{1D}}) = 6`$.
-2. **Steiner 2-Element Removal Bound:** Because $`d_{\min}(\mathcal{C}_{\mathrm{1D}}) = 6 \gt 4`$, removing the two largest-index support elements from every $`v \in \mathcal{C}_{\mathrm{1D}} \setminus \{0\}`$ defines an **injective** map $`\pi : \mathcal{C}_{\mathrm{1D}} \setminus \{0\} \hookrightarrow \{S \subseteq \{0, \dots, n-1\} : \lvert S \rvert \ge 4\}`$ (if $`\pi(v_1) = \pi(v_2)`$, then $`\mathrm{wt}(v_1 \oplus v_2) \le 4 \lt 6 \implies v_1 = v_2`$), while dropping two non-negative agreeing penalties (`or` loosening at most two disagreeing rewards, already bounded via the top-2 disagreeing bits) upper-bounds every codeword's relative mass by the shell $`\ge 4`$ subset DP!
-3. **$`d_{\min} = 6`$ Integer Smoothing & 2D Row/Column Combination:** Taking $`U_0(r) = \min(U_{\mathrm{MRI}}(r), U_{\mathrm{Steiner4}}(r))`$ and applying one non-decreasing integer $`(-5a, +a)`$ dual shift across coordinates (`any weight->=6 vector has >=6 ones, so subtracting 5a from one bit and adding +a to the other n-1 bits adds >= 0 to every valid 1D codeword weight`), any nonzero 2D difference $`E \in \mathcal{C}_{\mathrm{2D}} \setminus \{0\}`$ has $`\ge 6`$ nonzero rows (each paying $`U_{\mathrm{row}}(r)`$) AND $`\ge 6`$ nonzero columns (each paying $`U_{\mathrm{col}}(c)`$). Thus `omitted_hi` takes the minimum of the row-factored and column-factored $`\ge 6`$-active-line `Q16` subset DPs (`0.000` bits slack on pure erasures, `+34..+52` bits posterior margin on AWGN + `3x3` fading waterfalls, with `+0 B` extra workspace via rewound Chase–Pyndiah arena reuse).
-
----
-
-## 2. ISO/IEC 18004 `QR Model 2` Soft Deinterleaver (`BOBCAT_CODEC_QR_MODEL2`, `71`)
-
-### 2.1 Compact `160`-Configuration Table 9 + Table E.1 Geometry (`Versions 1..40`, `L/M/Q/H`)
-
-A QR Model 2 symbol of version $`V \in \{1, \dots, 40\}`$ has grid dimension $`D = 4V + 17 \in \{21, \dots, 177\}`$ ($`D^2 \le 31{,}329 \le \texttt{BOBCAT\_MAX\_OBSERVATIONS}`$). Storing total data codewords, parity bytes per block $`r`$, and block counts $`(B_1, B_2)`$ across all $`40 \times 4 = 160`$ `(version, ec_level)` pairs in a compact `600 B` `.rodata` table uniquely determines (`bobcat_qr_model2_geometry`):
+Write the locators as $`x_1,x_2`$. Expanding their sum cubed in characteristic two gives
 
 ```math
-W_{\mathrm{tot}} = \text{available data/ECC bytes}(V),
-\qquad
-k_1 = \left\lfloor \frac{W_{\mathrm{tot}}}{B_1 + B_2} \right\rfloor - r,
-\qquad
-k_2 = k_1 + 1,
-\qquad
-n_1 = k_1 + r,
-\qquad
-n_2 = k_2 + r,
+S_1^3=S_3+x_1x_2 S_1,\qquad
+x_1x_2=(S_1^3+S_3)/S_1.
 ```
 
-with total payload capacity $`K_{\mathrm{tot}} = B_1 k_1 + B_2 k_2`$ bytes (`19 B` on `V1-L` up to `2,956 B` across `81` blocks on `V40-H`) and $`R_{\mathrm{rem}} \in \{0, 3, 4, 7\}`$ trailing remainder bits.
+Put $`x_1=S_1z`$ and $`x_2=S_1(z+1)`$. This gives the Artin–Schreier equation
 
-### 2.2 Function-Module Reserve Map, Mask Inversion & Unpadded Multi-Block Atomic `VTC` (`71`)
+```math
+z^2+z=D,\qquad D=1+S_3/S_1^3.
+```
 
-When `input_kind == BOBCAT_QR_INPUT_GRID_LLRS` (`expected_llr_count == D^2`), `src/qr_model2/engine.cpp` constructs the exact ISO/IEC 18004 function-module reserve bitmap (three $`8 \times 8`$ finder + separator corners, row-6 and col-6 timing lines, dark module $`(4V + 9, 8)`$, dual 15-bit format strips, dual $`3 \times 6`$ version blocks for $`V \ge 7`$, and Table E.1 $`5 \times 5`$ alignment rings excluding finder overlaps). Sweeping two-column vertical bands right-to-left (skipping col `6`) in alternating upward/downward zig-zag order visits exactly $`8 W_{\mathrm{tot}} + R_{\mathrm{rem}}`$ non-reserved modules, inverting the data-mask sign `(mask_eval(mask_pattern, row, col) ? -llr : +llr)` across all 8 ISO/IEC 18004 mask formulas `0..7` (`+LLR -> white 0`, `-LLR -> dark 1`).
+The binary linear map $`z\mapsto z^2+z`$ has kernel $`\{0,1\}`$. Its image consists of the trace-zero field elements.
 
-Bytewise deinterleaving routes the first $`B_1 k_1 + B_2 k_2`$ interleaved data bytes (emitting $`k_1`$ full rounds across all $`B = B_1 + B_2`$ blocks, then one final data byte into each Group-2 block $`B_1 \dots B - 1`$) followed by $`r`$ interleaved parity rounds into $`B`$ true unpadded `0x11D` (`fcr = 0, prim = 1, BOBCAT_BASIS_POLY`) soft `RS1B` blocks (`BobcatBounds.qr_model2_deinterleave_bijection_atomic`):
+A trace test and a fixed linear map give a root when one exists. The other root differs by one.
 
-1. **Multi-Block Bonferroni Budget:** Requires `policy.looks >= B` (`BOBCAT_ERR_CALIBRATION` otherwise), so the aggregate false-accept probability across all $`B`$ blocks satisfies $`P_0(\text{any block false-accepts}) \le B \cdot 2^{-(F + \lceil \log_2(\texttt{looks}) \rceil)} \le 2^{-F}`$.
-2. **2-Phase Atomic `VerifiedTicket` Commit:** Every block $`b \in \{0, \dots, B - 1\}`$ is decoded into private workspace staging (`staged_data[0..K_tot-1]`), tracking the minimum (worst-case) posterior log-odds $`Q_{\min,\mathrm{q16}} = \min_b Q_{\mathrm{q16}}(b)`$ and maximum $`P_{\mathrm{FA}}`$ exponent across all $`B`$ blocks. If **any** block fails or rejects (`accepted == 0`), `bobcat_qr_model2_decode_soft` stages diagnostics at the workspace prefix and returns the failure status with **zero bytes mutated** in `data`; only when all $`B`$ blocks pass does a freshly issued aggregate `VerifiedTicket` commit the $`K_{\mathrm{tot}}`$-byte concatenated payload atomically.
+Multiply back by $`S_1`$ and look up each coordinate in `pos_of`. For the example, $`3^3=15`$ in the field, so the product is $`(15\oplus9)/3=2`$. The roots in locator coordinates are 1 and 2.
+
+The hard decoder checks the original square, then alternates row and column correction. It stops on full validity, a column pass with no flips or the iteration limit. It checks the optional CRC and re-encodes the entire square before returning data.
+
+## 3. What does a row pass to a column?
+
+`half_iterations` is even from 2 to 16. Zero selects 8. `chase_bits` is 3 or 4, with zero selecting 4.
+
+Keep `flags = 0`. One half-iteration processes every line in one direction, starting with rows.
+
+The soft decoder first tries the original hard slice. A valid square with all required checks can go straight to verification. Otherwise [Chase–Pyndiah](../../src/tpc/kernels_common.hpp) works in **Q5** while the original Q8 readings remain available for scoring complete squares.
+
+For Q8 input $`\ell`$, let $`C`$ be the Q5 channel value and $`W`$ the previous direction's advice, initially zero.
+
+```math
+C=\operatorname{sgn}(\ell)\min\left(511,
+\left\lfloor\frac{\lvert\ell\rvert+4}{8}\right\rfloor\right).
+```
+
+Add the advice to form $`L=\operatorname{clip}_{[-1022,1022]}(C+W)`$. Pick the $`b`$ smallest values of $`\lvert L\rvert`$, breaking ties by position. Try all $`2^b`$ subsets in reflected Gray order.
+
+For three bits the order is `000 001 011 010 110 111 101 100`. Each step toggles one position $`q`$.
+
+```math
+S_1\gets S_1\oplus X_q,\quad
+S_3\gets S_3\oplus X_q^3,\quad p\gets p\oplus1.
+```
+
+Correct the resulting line algebraically. Score each successful word by summing $`\lvert L_j\rvert`$ where it differs from the original line slice.
+
+At most $`b+2`$ positions differ. A trial flip and a correction at the same position cancel.
+
+### How much confidence does a competitor contribute?
+
+Let $`M`$ be the winning cost and $`M_j`$ the cheapest cost with bit $`j`$ opposite to the winner. Write $`s_j=1-2\hat c_j`$. [The scalar update](../../src/tpc/tpc_kernels_scalar.cpp) subtracts the input when a competitor exists.
+
+```math
+d_j=
+\begin{cases}
+s_j\min(1022,M_j-M)-L_j\quad\text{with a competitor},\\
+s_j\beta_h\quad\text{otherwise}.
+\end{cases}
+```
+
+Damp the new advice before the next direction uses it.
+
+```math
+W'_j=\operatorname{clip}_{[-511,511]}
+\left(\left\lfloor\frac{\alpha_h d_j+4}{8}\right\rfloor\right).
+```
+
+For the [row example](../../codec_details.md#8-why-decode-both-rows-and-columns), $`\hat c_9=0`$, $`L_9=4`$ and $`M_9-M=17-5=12`$. On the first pass $`d_9=12-4=8`$ gives $`W'_9=\lfloor(2\cdot8+4)/8\rfloor=2`$.
+
+If no trial produces a valid line, keep the line slice and send zero advice. The schedules start at half-iteration zero.
+
+| Parameter | First eight passes | Next eight passes |
+| --- | --- | --- |
+| $`\alpha_h`$, numerator over 8 | 2, 3, 4, 4, 5, 5, 6, 6 | 6, 6, 7, 7, 7, 7, 7, 7 |
+| $`\beta_h`$, Q5 units | 12, 16, 20, 24, 28, 32, 36, 40 | 44, 48, 52, 56, 60, 64, 64, 64 |
+
+After either direction the decoder considers both the hard result and the signs of $`C+W'`$. After columns it can also try up to two algebraic row-and-column sweeps on that slice. It retains at most eight distinct valid squares, preferring CRC success, then lower channel cost, then byte order when the list fills.
+
+A CRC failure can stay on the list but cannot win. The reported trial count is $`1+Hn2^b`$ for $`H`$ completed half-iterations. That counts line trials, including repeated outcomes.
+
+## 4. How much weight can unseen squares have?
+
+Every candidate must pass syndrome, parity and re-encoding, plus CRC on the CRC profiles. The score uses the original Q8 readings and prior $`2^{-k^2}`$ even with a CRC. The reported residual rank is zero.
+
+The analytic path first tries a **binary-rank bound**. For a leading square $`w`$, define the Q8 log-weight change on flipping position $`i`$ by $`d_i=(2w_i-1)\ell_i`$. For each of six thresholds $`t`$ with precomputed Q16 constant $`K_t`$, bound relative rival log-mass by
+
+```math
+U=\min_t\left(K_t+256\sum_i\max(0,d_i+t)\right).
+```
+
+The thresholds in log-likelihood bits are 4, 5, 7, 9, 11, 13 at size 128 and 5, 6, 8, 10, 12, 14 at size 256. Multiply by 256 for Q8. Add $`U`$ to the leader's upper log-mass.
+
+If verification still rejects, the engine reuses iteration scratch for a two-dimensional bound. It retries the same decision only if the bound improves.
+
+<details>
+<summary>How do the two-dimensional bounds exploit distance six?</summary>
+
+Work with Q16 flip weights $`256d_i`$. For each line compute two upper bounds and keep the smaller.
+
+**Independent parity positions.** Visit the columns of the check matrix in descending flip weight and choose $`n-k`$ independent columns. The other $`k`$ bits determine the parity bits.
+
+Group subsets of free bits by size 1 through 5 and 6 or more. For size $`s`$, include the best possible contributions from at least $`\max(0,6-s)`$ parity flips.
+
+**Remove two positions.** Order coordinates by weight and remove the two highest-ranked members of each nonzero support. At least four positions remain.
+
+If two remainders matched, the original words would differ in at most four positions, contradicting distance six. Sum over subsets of size at least four among the lowest $`n-2`$ coordinates, then allow the two largest weights for the removed pair.
+
+Apply the independent-position argument again to whole lines. At least six must be active. Use a maximum single-line weight for each dependent line and a sum over alternatives for each free line.
+
+Compute the bound along both axes. Repeat after smoothing rows then columns.
+
+Subtracting $`5a`$ from one log weight and adding $`a\ge0`$ to every other cannot decrease the weight of a valid nonzero support. If it contains the first position, at least five other positions compensate.
+
+Take the least of the four upper bounds. See `eval_tpc_axis_mri_q16` and `compute_tpc_2d_bound_q16` in [the engine](../../src/tpc/engine.cpp).
+
+</details>
+
+## 5. How many bytes fit in a QR symbol?
+
+[QR Model 2](../../src/qr_model2/engine.cpp) supports versions 1–40 and error-correction levels L, M, Q and H. These give **160 geometries**.
+
+The side length is $`D=17+4V`$ modules without a quiet zone. The caller supplies the data codewords, including segment framing and padding.
+
+| Symbol | Side | Total codewords | Blocks | Data per block | Parity per block | Data bytes |
+| --- | ---: | ---: | ---: | --- | ---: | ---: |
+| V1-L | 21 | 26 | 1 | 19 | 7 | 19 |
+| V1-H | 21 | 26 | 1 | 9 | 17 | 9 |
+| V5-Q | 37 | 134 | 4 | 2 × 15 and 2 × 16 | 18 | 62 |
+| V40-L | 177 | 3,706 | 25 | 19 × 118 and 6 × 119 | 30 | 2,956 |
+| V40-H | 177 | 3,706 | 81 | 20 × 15 and 61 × 16 | 30 | 1,276 |
+
+Call `bobcat_qr_model2_geometry` with a specified version, level, `mask_pattern = 0..7` and `flags = 0`. Encoding and plan creation also need fixed geometry. `soft_mode` accepts `BOBCAT_RS_GMD_CHASE` (default when zero) and `BOBCAT_RS_GRAY_CHASE2`.
+
+| `input_kind` | Encoder writes | Soft decoder reads |
+| --- | --- | --- |
+| `BOBCAT_QR_INPUT_CODEWORD_LLRS` | Interleaved, unmasked RS bytes | Eight LLRs per codeword, MSB first |
+| `BOBCAT_QR_INPUT_GRID_LLRS` | One **byte** per module, 0 light and 1 dark | One LLR per module in row order, positive for light |
+
+### How do unequal blocks interleave?
+
+Let $`W`$ be `total_codewords`, $`B`$ the block count and $`r`$ parity bytes per block. The total data length is $`K=W-Br`$. Split by quotient and remainder.
+
+```math
+k_1=\lfloor K/B\rfloor,\quad B_2=K\bmod B,\quad B_1=B-B_2.
+```
+
+The first $`B_1`$ blocks have $`k_1`$ data bytes each. The last $`B_2`$ have one more. If $`B_2=0`$, the returned `group2_k` and `group2_n` are both zero.
+
+Interleave the first $`k_1`$ bytes across all blocks, then one more byte from each longer block, then $`r`$ parity rounds across all blocks. Every data or parity byte appears exactly once. Each [RS-1B](02-rs1b-and-qr-headers.md) call uses the actual block length, polynomial basis, `0x11d`, `fcr = 0` and `prim = 1`.
+
+## 6. What can the grid tell us?
+
+Only direct `bobcat_qr_model2_decode_soft` on a grid supports the following two options. They work independently.
+
+| Option | How Bobcat resolves the missing information |
+| --- | --- |
+| `version = 0` | Match `rx.data.count` to $`(17+4V)^2`$. For V7–V40 score both version strips jointly. The winner must match the inferred size. |
+| `BOBCAT_QR_FLAG_AUTO_FORMAT` | Score both format strips together to recover the level and mask. |
+
+When resolving a header, the decoder uses `rx.reference` if supplied. Otherwise it takes 64 sign-adjusted samples from the top-left 8 × 8 finder and separator.
+
+Those samples serve the header checks only. RS blocks use the caller's reference span.
+
+Reserve `BOBCAT_QR_MAX_WORKSPACE_BYTES` (720,896 bytes) for decoding and up to `BOBCAT_QR_MAX_DATA_BYTES` (2,956 bytes) for unknown capacity. On success with either option, `verify.candidate_count` is 1,280, the size of the header index space.
+
+Pass `verify.winner` to [`bobcat_qr_unpack_winner`](../../include/bobcat/bobcat.h) for the version, level and mask. Query geometry with those values and cleared flags to get the actual byte count.
+
+The packed index is $`32(V-1)+8e+m`$, where $`m`$ is the mask number. The API uses $`e=0,1,2,3`$ for L, M, Q, H. The [format strip](02-rs1b-and-qr-headers.md#5-how-are-the-qr-headers-packed) uses the bit pairs `01`, `00`, `11`, `10` respectively.
+
+<details>
+<summary>How does the placement walk undo a mask?</summary>
+
+Reserve the finder and separator areas, timing lines, alignment patterns, dark module, format copies and any version copies.
+
+Start at the bottom right. In each two-column band read the right module first and alternate the vertical direction between bands. Skip timing column 6.
+
+For zero-based row $`i`$ and column $`j`$, let $`a=(ij)\bmod2`$ and $`b=(ij)\bmod3`$. Invert a data bit when the indicated expression is zero.
+
+| Mask | Expression | Mask | Expression |
+| ---: | --- | ---: | --- |
+| 0 | $`(i+j)\bmod2`$ | 4 | $`(\lfloor i/2\rfloor+\lfloor j/3\rfloor)\bmod2`$ |
+| 1 | $`i\bmod2`$ | 5 | $`a+b`$ |
+| 2 | $`j\bmod3`$ | 6 | $`(a+b)\bmod2`$ |
+| 3 | $`(i+j)\bmod3`$ | 7 | $`((i+j)\bmod2+b)\bmod2`$ |
+
+On input, negate the LLR at each inverted position. Saturate −128 or −32,768 on negation and flag clamping.
+
+The first $`8W`$ positions feed RS. The last 0, 3, 4 or 7 positions carry masked remainder zeros and are ignored on decode.
+
+</details>
+
+## 7. When do the bytes become visible?
+
+With fixed parameters, `policy.looks` must cover all $`B`$ RS blocks. A smaller value gives `BOBCAT_ERR_CALIBRATION`. With either automatic option, Bobcat raises a local copy to at least the selected block budget plus one for each decoded header.
+
+For automatic format the implementation uses the **H** block count for that version when setting this minimum. Some levels have more blocks. For example V7-Q has six and V7-H has five.
+
+Budget for the largest applicable count yourself. **83 looks** covers 81 blocks and two headers for one unknown symbol. Include additional hypotheses if the receiver searches multiple grids.
+
+### Why can apparently good blocks still fail together?
+
+Suppose two blocks each have an error bound of 1%. The chance of at least one error can be as high as 2%. Taking the worse individual bound would still say 1%.
+
+Each accepted component contributes a lower log₂ odds bound $`q_i`$ in bits. For several components, the decoder bounds the probability of any error by adding upper bounds, including the decoded headers.
+
+```math
+E=\sum_i\frac{1}{1+2^{q_i}},\qquad
+q_{\rm joint}=\log_2(1/E-1)\quad(0\lt E\lt1).
+```
+
+The integer calculation rounds error upward and odds downward. If $`E\ge1`$ or the joint odds fall below the policy threshold, the entire symbol fails. This union bound requires no independence between components.
+
+For $`N`$ components, false-accept budget $`F`$ and effective looks $`L`$, the multi-component report gives the conservative base-two exponent
+
+```math
+-F-\lceil\log_2 L\rceil+\lceil\log_2 N\rceil.
+```
+
+A single component retains its own odds and false-accept bound. The aggregate best metric sums component costs. The second adds the smallest available rival gap, or is `INT64_MAX` if none is available.
+
+Fixed geometry reports one candidate with winner zero. The `corrected` field adds changed RS **bytes** and any changed header **bits**.
+
+<details>
+<summary>Why do three bad modules give two corrections?</summary>
+
+Use the [V5-Q example](../../codec_details.md#9-how-does-a-qr-grid-become-bytes) with mask 3. Encode 62 data bytes `00 01 … 3d` into a grid. Assign Q3 samples +96 to light modules and −96 to dark ones, except at these zero-based coordinates.
+
+| Row, column | Sent | Sample | What changes? |
+| --- | --- | ---: | --- |
+| 8, 0 | Light | −1 | One format bit |
+| 36, 36 | Dark | +1 | First bit of the first RS byte |
+| 36, 35 | Light | −1 | Second bit of the same byte |
+
+Use the default policy with `looks = 83`, an empty reference, `version = 0` and `BOBCAT_QR_FLAG_AUTO_FORMAT`. The decoder restores the 62 bytes and reports `winner = 147`, since 4 × 32 + 2 × 8 + 3 = 147.
+
+All three weak sign disagreements contribute to `best_metric = 96` in Q8. The two RS differences count as **one byte**, so `corrected = 2`. Four blocks and one header give `pfa_bound_log2 = −24` from −20 − 7 + 3.
+
+</details>
+
+**No partial payload is returned.** Only after all checks pass does the decoder concatenate the systematic prefixes in block order and commit the data and report together.
+
+[Back to the equation index](../../math_details.md) · [Worked example](../../codec_details.md#9-how-does-a-qr-grid-become-bytes)

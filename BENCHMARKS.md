@@ -1,236 +1,389 @@
-# Bobcat Benchmarks
+# What did Bobcat measure?
 
-*Overview: [`README.md`](README.md) · Usage Guide: [`docs/USAGE.md`](docs/USAGE.md) · Math Overview: [`math.md`](math.md) · Full Derivations: [`math_details.md`](math_details.md) · SIMD & Kernel Notes: [`code_math.md`](code_math.md) · Lean 4 Proofs (`71 / 71`): [`proofs/bobcat_bounds/README.md`](proofs/bobcat_bounds/README.md)*
+A receiver waiting for **one** damaged Cimbar RS(155,125) word spent about **441 ns** correcting 15 bad bytes. With **64** words already in memory, one call took **5.55 µs**, or **86.73 ns per word**. A caller that waits to fill the batch also pays for that wait.
 
-All numbers and embedded charts below come from single-core and multi-thread runs on an idle **AMD Ryzen Threadripper 9980X** (`Zen 5`, `AVX512_GFNI`, `5.026 GHz` median settled single-core clock, `0` hot-path heap allocations, `BOBCAT_TEST_HOOKS=OFF`, `PGO=OFF`, timed single-core runs pinned to `CPU 16`):
+These are warm, single-core measurements on a Threadripper 9980X. Pick the experiment that answers your question.
 
-- **Checked-in `results/` bundle (`latency.csv`, `quality.csv`, `alarms.csv`, `isa_scaling.csv`, `golden.csv`):** Covers all `33` latency cells (§1), `20` AWGN coding-gain pairs (§2), `18` `H₀` null-noise suites (`0 / 150,994,944` false accepts, §3), and `84` cross-ISA golden parity rows (§4), verified by `scripts/verify_perf_gates.py`.
-- **Supplemental batch, `TPC` & `QR Model 2` benchmarks (§3.1–§3.2):** Multi-hypothesis short-block and optical stacking runs (`test_golay_optical_batch`), plus single-core multi-ISA throughput and `221,184`-attempt `H₀` null-noise verification (`0` false accepts) for `BOBCAT_CODEC_TPC` and `BOBCAT_CODEC_QR_MODEL2`.
-- **Open-source competitor shootout (`results/oss_competitors.csv`, §5):** Out-of-process single-core `AVX512_GFNI` comparison against `10` pinned open-source FEC and optical/radio libraries.
+| Question | Data | What to compare |
+| --- | --- | --- |
+| [How long does a call take?](#how-long-does-a-call-take) | [latency.csv](results/latency.csv) | Same batch, errors and processing steps |
+| [How much signal do I need?](#how-much-signal-do-i-need) | [quality.csv](results/quality.csv) | Two decoders on paired noisy frames |
+| [Can noise pass the checks?](#can-noise-pass-the-checks) | [alarms.csv](results/alarms.csv) | One noise law and decision budget at a time |
+| [What does SIMD buy?](#what-does-simd-buy) | [isa_scaling.csv](results/isa_scaling.csv) and [golden.csv](results/golden.csv) | Same job on different instruction sets |
+| [How do other libraries compare?](#how-do-other-libraries-compare) | [oss_competitors.csv](results/oss_competitors.csv) | Same input bank, potentially different output guarantees |
 
----
+The [benchmark program](bench/bench_bobcat.cpp) defines the jobs. The CSVs identify the measurements.
 
-## 1. Single-Core Latency & Tail Profile (`latency.csv`)
+Latency, quality, alarms and golden rows carry the source ID beginning `ca7a1754`, the external comparison records `c8f1606d` for Bobcat, and the scaling file carries no source ID. Rerun on your target before budgeting real-time work.
 
-Every soft-decision `A_*` row below times the **full end-to-end verified API** (ingest, proposal search, wire re-encoding, `bobcat_verify` gating, and staged `VTC` commit), while `A_quantize_128_q12_q8` and `A_verify_64cand_analytic` measure standalone BPSK quantization and `64`-candidate posterior verification. Two inner kernel rows (`K_golay_turyn_ml`, `K_osd_qr1h_ord2`) benchmark raw search against matched single-core scalar/float references (`870` rows across `33` cells, `15` timed blocks/cell, `0` heap allocations).
+## How long does a call take?
 
-![Bobcat Single-Core Latency and Tail Profile](docs/charts/bobcat_latency_overview.png)
+| Warm job | Single call | Per word in a 64-word call |
+| --- | ---: | ---: |
+| Hard RS(155,125), clean | 130.39 ns | 18.38 ns |
+| Hard RS(155,125), 15 bad bytes | 440.86 ns | 86.73 ns |
+| Soft RS(155,125), 64 hypotheses | 6.62 µs | — |
+| Soft RS(44,28), 64 hypotheses | 2.66 µs | — |
 
-| Workload (`cell`) | Bobcat Median (`p50`) | Bobcat `p99` | TSC ticks / job | Matched Reference | Speedup |
-| :--- | ---: | ---: | ---: | ---: | ---: |
-| Quantize 128 `Q12 -> Q8` (`A_quantize_128_q12_q8`) | **14.5 ns** | 41.0 ns | 46 | 110.7 ns | **7.6×** |
-| Verify 64 Pre-Scored Candidates, standalone (`A_verify_64cand_analytic`) | **203.1 ns** | 221.0 ns | 649 | 12.63 µs | **62.2×** |
-| QR `RS(26,19)` Hard `B=1` (`A_rs1b_qr_26_19_b1`) | **130.8 ns** | 251.0 ns | 418 | 699.8 ns | **5.4×** |
-| QR `RS(26,19)` Hard `B=64`/word (`A_rs1b_qr_26_19_b64`) | **12.2 ns** | 20.0 ns | 39 | 743.8 ns | **61.0×** |
-| QR `RS(44,28)` Hard `B=1` (`A_rs1b_qr_44_28_b1`) | **201.7 ns** | 341.0 ns | 645 | 3.14 µs | **15.6×** |
-| QR `RS(44,28)` Hard `B=64`/word (`A_rs1b_qr_44_28_b64`) | **23.1 ns** | 38.0 ns | 74 | 3.24 µs | **140.3×** |
-| DataMatrix `RS(60,36)` Hard `B=1` (`A_rs1b_dm_60_36_b1`) | **272.1 ns** | 441.0 ns | 869 | 7.29 µs | **26.8×** |
-| DataMatrix `RS(60,36)` Hard `B=64`/word (`A_rs1b_dm_60_36_b64`) | **37.6 ns** | 61.0 ns | 120 | 7.45 µs | **198.2×** |
-| Cimbar `RS(155,125)` Max-Radius `B=1` (`A_rs1b_cimbar_155_125_b1`) | **440.9 ns** | 722.0 ns | 1,409 | 26.40 µs | **59.9×** |
-| Cimbar `RS(155,125)` Max-Radius `B=64`/word (`A_rs1b_cimbar_155_125_b64`) | **86.7 ns** | 139.0 ns | 277 | 26.75 µs | **308.5×** |
-| Cimbar `RS(155,125)` Clean `B=1` (`A_rs1b_cimbar_155_125_clean_b1`) | **130.4 ns** | 221.0 ns | 417 | 10.60 µs | **81.3×** |
-| Cimbar `RS(155,125)` Clean `B=64`/word (`A_rs1b_cimbar_155_125_clean_b64`) | **18.4 ns** | 30.0 ns | 59 | 10.78 µs | **586.3×** |
-| Cimbar `RS(155,125)` 64-Lane GMD-Chase (`A_rs1b_soft_cimbar_155_125`) | **6.62 µs** | 10.51 µs | 21,159 | 1.59 ms | **240.7×** |
-| QR `RS(44,28)` 64-Lane GMD-Chase (`A_rs1b_soft_qr_44_28`) | **2.66 µs** | 4.26 µs | 8,501 | 197.49 µs | **74.2×** |
-| QR Format `(30,5)` 2-Copy ML (`A_qr_header_format_2copy`) | **373.1 ns** | 651.0 ns | 1,192 | 4.35 µs | **11.7×** |
-| M17 Golay `(24,12)` Soft ML Analytic Gate (`A_golay_m17_soft_ml`) | **1.45 µs** | 1.48 µs | 4,619 | 230.94 µs | **159.8×** |
-| M17 Golay `(24,12)` Turyn ML Kernel (`K_golay_turyn_ml`) | **20.78 ns** | 61.0 ns | 66 | 228.59 µs | **11,001.6×** |
-| Viterbi `K=7` `1024b` Soft (`A_viterbi_k7_1024_l1`) | **6.13 µs** | 10.17 µs | 19,574 | 141.42 µs | **23.1×** |
-| WAVA `K=9` `(128,64)` 4-Pass (`A_wava_k9_64_4pass`) | **2.28 µs** | 3.71 µs | 7,284 | 126.37 µs | **55.4×** |
-| FM0 Trellis MLSE `128b` (`A_mlse_fm0_128`) | **1.00 µs** | 1.66 µs | 3,201 | 3.24 µs | **3.2×** |
-| `eBCH(128,64)` MRB OSD-2 (`A_osd_ebch128_ord2`) | **12.79 µs** | 20.01 µs | 40,879 | 578.94 µs | **45.3×** |
-| `eBCH(128,64)` MRB OSD-3 (`A_osd_ebch128_ord3`) | **66.77 µs** | 105.30 µs | 213,324 | — | — |
-| QR `1-H` `(208,72)` Bit OSD-2 Kernel (`K_osd_qr1h_ord2`) | **10.22 µs** | 16.20 µs | 32,650 | 48.07 µs | **4.7×** |
-| FT8 `(174,91)` Layered BP-25 (`A_ldpc_ft8_bp25`) | **1.48 µs** | 2.40 µs | 4,722 | 9.61 µs | **6.5×** |
-| FT8 `(174,91)` Multi-Iter BP-25 (`A_ldpc_ft8_bp25_multi`) | **3.67 µs** | 7.26 µs | 11,739 | 97.56 µs | **26.6×** |
-| FT8 `(174,91)` Hybrid BP+OSD-2 (`A_ldpc_ft8_osd2`) | **1.92 µs** | 3.14 µs | 6,134 | — | — |
-| CCSDS `TC128` `(128,64)` BP+OSD-3 (`A_ldpc_tc128_osd3`) | **1.24 µs** | 2.00 µs | 3,960 | — | — |
-| FreeDV `DATAC0` `(256,112)` OSD-2 (`A_ldpc_datac0_osd2`) | **2.81 µs** | 4.62 µs | 8,983 | — | — |
-| HF QRN Blanking `16×32` (`A_vara_qrn_16x32`) | **195.8 ns** | 341.0 ns | 626 | 1.12 µs | **5.7×** |
-| HF IR-HARQ `k=512` 2-RV (`A_vara_ir_k512_2rv`) | **27.04 µs** | 45.12 µs | 86,390 | — | — |
-| BLE Coded `S=2` `128b` List-8 (`A_ble_s2_128_l8`) | **3.60 µs** | 5.78 µs | 11,500 | — | — |
-| RFID Gen2 EPC FM0 List-16 (`A_rfid_epc_fm0_l16`) | **13.07 µs** | 21.16 µs | 41,774 | — | — |
-| ADS-B DF17 14-Col Elimination, opt-in (`A_adsb_df17_repair`) | **4.95 µs** | 7.96 µs | 15,818 | — | — |
+A hypothesis is one attempt to recover the **same** word. A batch supplies **different** words.
 
----
+The hard calls use algebraic decoding. The soft times include the decision to deliver.
 
-## 2. AWGN Soft-Decision Coding Gains (`quality.csv`)
+![Warm single-core time per job with tail estimates and internal reference comparisons](docs/charts/bobcat_latency_overview.png)
 
-This suite evaluates **`19` verified public-API decoder comparisons plus `1` ungated search-only inner-kernel comparison** (`P_golay_m17_search`, which invokes the raw Turyn search and runner-up kernels directly without `bobcat_verify`) against matched hard-decision or `25`-sweep belief-propagation baselines across seeded coherent AWGN frames (`N = 4,500` frames per SNR step, `514` rows; `P_adsb_df17` supplies a known `24`-bit address and confirmed-track flag in the offline evaluation fixture). Sensitivity gains at `FER = 0.01` subtract **unrounded** `log10(FER)` crossings after isotonic PAVA monotonicity smoothing (`bench/scripts/plot_bobcat_benchmarks.py`) before rounding each column independently to `0.01 dB`, so `Baseline - Bobcat` in the rounded columns may differ by `±0.01 dB` from the unrounded `Sensitivity Gain` column (for example, `12.53 - 7.36 = 5.17` vs `+5.16 dB`, `7.95 - 4.60 = 3.35` vs `+3.34 dB`, and `4.28 - 3.13 = 1.15` vs `+1.14 dB`).
+Read both panels by job. `A_` can mean a public decoder, a hard correction, quantization, a standalone verification or a residual estimator. `K_` measures search work alone.
 
-![Bobcat Verified AWGN Coding Gains](docs/charts/bobcat_coding_gains.png)
+* The M17 Turyn kernel finds the best score in **20.78 ns**. The public M17 job with 64 reference samples and six bits of required odds takes **1.45 µs**. [Why a winner can still fail](codec_details.md).
+* The QR V1-H order-two job takes **10.22 µs** for basis construction and evaluation of 1 + 72 + 2,556 proposals. It stops before the public acceptance test.
+* The K=9, 64-bit WAVA row is a **public** call with four logical passes. Convergence can shorten the actual work.
 
-| Profile & Baseline Comparison (`pair`) | Bobcat @ `FER=0.01` | Baseline @ `FER=0.01` | Sensitivity Gain | Wrong Decisions | Frames / Pt |
-| :--- | ---: | ---: | ---: | ---: | ---: |
-| RFID Gen2 EPC List-16 vs Pair Slicer (`P_rfid_epc_l16`) | **7.36 dB** | 12.53 dB | **+5.16 dB** | **0** | 4,500 |
-| WAVA `K=9` `(128,64)` Soft vs Hard Circular (`P_wava_k9`) | **2.89 dB** | 7.65 dB | **+4.76 dB** | 18 | 4,500 |
-| QR `1-H` `(208,72)` Bit OSD-2 vs Byte RS (`P_osd_qr1h`) | **3.44 dB** | 7.86 dB | **+4.42 dB** | 500 | 4,500 |
-| BLE Coded `S=2` List-16 vs Hard (`P_ble_s2_l8`) | **7.12 dB** | 10.55 dB | **+3.43 dB** | **0** | 4,500 |
-| QR Format `(30,5)` 2-Copy ML vs Hard (`P_qr_format_2copy`) | **4.60 dB** | 7.95 dB | **+3.34 dB** | 98 | 4,500 |
-| ADS-B DF17 Soft Repair vs Hard CRC-24, opt-in (`P_adsb_df17`) | **6.21 dB** | 9.43 dB | **+3.22 dB** | **0** | 4,500 |
-| QR Version `(36,6)` 2-Copy ML vs Hard (`P_qr_version_2copy`) | **4.15 dB** | 7.12 dB | **+2.97 dB** | 86 | 4,500 |
-| `eBCH(128,64)` OSD-3 vs Hard BDD `t=10` (`P_osd_ebch128`) | **2.31 dB** | 4.97 dB | **+2.66 dB** | 34 | 4,500 |
-| FM0 `(128b)` Trellis MLSE vs Pair Slicer (`P_mlse_fm0`) | **9.65 dB** | 11.86 dB | **+2.21 dB** | 192 | 4,500 |
-| M17 Golay `(24,12)` Turyn Search vs Hard `t=3`, search-only (`P_golay_m17_search`) | **3.10 dB** | 5.07 dB | **+1.97 dB** | 751\* | 4,500 |
-| M17 Golay `(24,12)` Public NP vs Matched-`H0` Hard `t=3` (`P_golay_m17_public_np`) | **3.15 dB** | 5.05 dB | **+1.90 dB** | 518 | 4,500 |
-| Open HF Control `(128,64)` WAVA vs Hard (`P_vara_ctrl_wava`) | **2.16 dB** | 3.96 dB | **+1.80 dB** | **0** | 4,500 |
-| Viterbi `K=7` `(144b)` Soft vs Hard-Input (`P_viterbi_k7`) | **3.63 dB** | 5.37 dB | **+1.74 dB** | 85 | 4,500 |
-| M17 Golay `(24,12)` `16:1`-Odds vs Ungated Hard `t=3` (`P_golay_m17`) | **3.92 dB** | 5.17 dB | **+1.25 dB** | 60 | 4,500 |
-| CCSDS `TC128` `(128,64)` OSD-3 vs BP-25 (`P_ldpc_tc128`) | **3.01 dB** | 4.20 dB | **+1.19 dB** | **0** | 4,500 |
-| FreeDV `DATAC0` `(256,112)` OSD-2 vs BP-25 (`P_ldpc_datac0`) | **3.13 dB** | 4.28 dB | **+1.14 dB** | **0** | 4,500 |
-| QR `RS(44,28)` 64-Lane GMD-Chase vs Hard `t=8` (`P_rs1b_qr44`) | **5.48 dB** | 6.19 dB | **+0.71 dB** | **0** | 4,500 |
-| FT8 `(174,91)` BP+OSD-3 vs 25-Sweep BP (`P_ldpc_ft8`) | **2.69 dB** | 3.29 dB | **+0.60 dB** | **0** | 4,500 |
-| POCSAG `(32,21)` Soft ML vs Hard `t=2` (`P_pocsag32`) | **5.66 dB** | 6.02 dB | **+0.36 dB** | 82 | 4,500 |
-| MSK144 `(128,80)` BP+OSD-2 vs BP-25 (`P_ldpc_msk80`) | **3.58 dB** | 3.83 dB | **+0.25 dB** | **0** | 4,500 |
+<details>
+<summary>All 33 jobs, in nanoseconds per job</summary>
 
-*\*`P_golay_m17_search` classifies raw inner-kernel Turyn search separation without invoking `bobcat_verify`; its `751` wrong decisions are ungated kernel outcomes rather than public API releases (`P_golay_m17_public_np` and `P_golay_m17` measure the verified public decoder).*
+The reference is the matching implementation inside the benchmark, usually a direct scalar algorithm. “Ratio” divides its median by Bobcat's.
 
----
+A large ratio against exhaustive enumeration includes algorithm choice as well as vectorization. A dash means there is no paired timing.
 
-## 3. Null-Noise (`H₀`) False-Acceptance Gate (`alarms.csv`)
+| CSV cell | Median | p99 | Reference | Ratio |
+| --- | ---: | ---: | ---: | ---: |
+| `A_quantize_128_q12_q8` | 14.54 | 41 | 110.74 | 7.62× |
+| `A_verify_64cand_analytic` | 203.13 | 221 | 12,634.95 | 62.20× |
+| `A_rs1b_qr_26_19_b1` | 130.77 | 251 | 699.84 | 5.35× |
+| `A_rs1b_qr_26_19_b64` | 12.19 | 20 | 743.82 | 61.04× |
+| `A_rs1b_qr_44_28_b1` | 201.72 | 341 | 3,137.88 | 15.56× |
+| `A_rs1b_qr_44_28_b64` | 23.08 | 38 | 3,238.82 | 140.33× |
+| `A_rs1b_dm_60_36_b1` | 272.14 | 441 | 7,293.96 | 26.80× |
+| `A_rs1b_dm_60_36_b64` | 37.61 | 61 | 7,454.54 | 198.19× |
+| `A_rs1b_cimbar_155_125_b1` | 440.86 | 722 | 26,398.84 | 59.88× |
+| `A_rs1b_cimbar_155_125_b64` | 86.73 | 139 | 26,752.02 | 308.46× |
+| `A_rs1b_cimbar_155_125_clean_b1` | 130.39 | 221 | 10,600.14 | 81.29× |
+| `A_rs1b_cimbar_155_125_clean_b64` | 18.38 | 30 | 10,778.81 | 586.29× |
+| `A_rs1b_soft_cimbar_155_125` | 6,622.25 | 10,506 | 1,594,150.12 | 240.73× |
+| `A_rs1b_soft_qr_44_28` | 2,660.57 | 4,257 | 197,494.85 | 74.23× |
+| `A_qr_header_format_2copy` | 373.07 | 651 | 4,351.63 | 11.66× |
+| `A_golay_m17_soft_ml` | 1,445.55 | 1,483 | 230,938.83 | 159.76× |
+| `K_golay_turyn_ml` | 20.78 | 61 | 228,585.71 | 11,001.62× |
+| `A_viterbi_k7_1024_l1` | 6,126.25 | 10,166 | 141,424.42 | 23.08× |
+| `A_wava_k9_64_4pass` | 2,279.87 | 3,706 | 126,371.90 | 55.43× |
+| `A_mlse_fm0_128` | 1,001.75 | 1,663 | 3,237.86 | 3.23× |
+| `A_osd_ebch128_ord2` | 12,793.88 | 20,011 | 578,942.38 | 45.25× |
+| `A_osd_ebch128_ord3` | 66,765.18 | 105,299 | — | — |
+| `K_osd_qr1h_ord2` | 10,218.69 | 16,195 | 48,065.17 | 4.70× |
+| `A_ldpc_ft8_bp25` | 1,478.07 | 2,395 | 9,614.97 | 6.51× |
+| `A_ldpc_ft8_bp25_multi` | 3,674.21 | 7,262 | 97,559.69 | 26.55× |
+| `A_ldpc_ft8_osd2` | 1,920.27 | 3,136 | — | — |
+| `A_ldpc_tc128_osd3` | 1,239.78 | 2,004 | — | — |
+| `A_ldpc_datac0_osd2` | 2,811.80 | 4,618 | — | — |
+| `A_vara_qrn_16x32` | 195.83 | 341 | 1,119.95 | 5.72× |
+| `A_vara_ir_k512_2rv` | 27,037.73 | 45,119 | — | — |
+| `A_ble_s2_128_l8` | 3,599.36 | 5,779 | — | — |
+| `A_rfid_epc_fm0_l16` | 13,074.20 | 21,163 | — | — |
+| `A_adsb_df17_repair` | 4,950.68 | 7,963 | — | — |
 
-Under conditional joint sign independence, independent reference observations, and declared search look budget, `bobcat_verify` enforces `2^(-fa_bits)` false-accept ceilings. Pure random noise (`0` data signal across **`150,994,944`** independent attempts in `18` canonical suites via `bench_bobcat --certify-h0`, which restores initial CPU affinity across up to `16` workers with deterministic chunked SHA-256 input and decision provenance) was fed into all decoder families: `95,944,704` zero-mean reference exposures (`40,894,464` across the 13 single-law suites — `gaussian_q8_null`, `impulsive_5pct_12x_null`, and `3,145,728` `dc_biased_data_unbiased_ref_null` trials adding `+256` Q8 DC bias to data LLRs alongside unbiased zero-mean references — plus `55,050,240` even-indexed zero-mean trials in the 5 mixed suites) and `55,050,240` post-trigger constant-reference exposures on odd-indexed trials (`29,884,416` odd HF trials with `+2800` Q8 post-sync references and `25,165,824` odd known-address, confirmed-track ADS-B fixture trials with `+3200` Q8 preamble-trigger references). All `18` suites recorded **`0`** false packet accepts and **`0`** unverified commits, and the dedicated `H0_vara_ack` suite recorded **`0`** false ACKs across `3,145,728` attempts (`ack_accepts = 0` across all rows).
+The hard QR(26,19), QR(44,28) and Data Matrix (60,36) fixtures have 3, 8 and 12 damaged bytes respectively. The soft Cimbar and QR fixtures invert 12 and 9 weak bits in separate bytes and exercise all 64 trials.
 
-| Null-Noise Certification Cell | Law | Trials | Looks | `fa_bits` | `calibration_id` | False Accepts | False ACKs | Unverified |
-| :--- | :--- | ---: | ---: | ---: | :--- | ---: | ---: | ---: |
-| `H0_rs1b_soft_qr44` | `gaussian_q8_null` | 3,145,728 | `2` | `20` | `0x57e62290` | **0** | **0** | **0** |
-| `H0_qr_header_format` | `gaussian_q8_null` | 3,145,728 | `2` | `20` | `analytic` | **0** | **0** | **0** |
-| `H0_golay_m17_cell` | `gaussian_q8_null` | 3,145,728 | `2` | `20` | `0x177de961` | **0** | **0** | **0** |
-| `H0_golay_m17_public_np` | `gaussian_q8_null` | 3,145,728 | `1` | `20` | `analytic` | **0** | **0** | **0** |
-| `H0_wava_k9_128` | `gaussian_q8_null` | 3,145,728 | `2` | `20` | `analytic` | **0** | **0** | **0** |
-| `H0_mlse_fm0_128` | `gaussian_q8_null` | 3,145,728 | `2` | `20` | `analytic` | **0** | **0** | **0** |
-| `H0_osd_ebch128_ord1` | `gaussian_q8_null` | 3,145,728 | `2` | `20` | `0x8459be5b` | **0** | **0** | **0** |
-| `H0_ldpc_ft8_folded` | `gaussian_q8_null` | 3,145,728 | `2` | `20` | `analytic` | **0** | **0** | **0** |
-| `H0_ldpc_datac0_bp` | `gaussian_q8_null` | 3,145,728 | `2` | `20` | `0x37310079` | **0** | **0** | **0** |
-| `H0_ldpc_ft8_impulsive_qrn` | `impulsive_5pct_12x_null` | 3,145,728 | `2` | `20` | `analytic` | **0** | **0** | **0** |
-| `H0_ldpc_ft8_ref_dcbias` | `dc_biased_data_unbiased_ref_null` | 3,145,728 | `2` | `20` | `0x52c6f17a` | **0** | **0** | **0** |
-| `H0_vara_ctrl_wava` | `gaussian_q8_50pct_sync2800_ref_null` | 50,331,648 | `16` | `24` | `analytic` | **0** | **0** | **0** |
-| `H0_vara_ctrl_ebch` | `gaussian_q8_50pct_sync2800_ref_null` | 3,145,728 | `16` | `24` | `analytic` | **0** | **0** | **0** |
-| `H0_vara_bulk_combine_decode` | `gaussian_q8_50pct_sync2800_ref_null` | 3,145,728 | `40` | `24` | `analytic` | **0** | **0** | **0** |
-| `H0_vara_ack` | `gaussian_q8_50pct_sync2800_ref_null` | 3,145,728 | `40` | `24` | `analytic` | **0** | **0** | **0** |
-| `H0_adsb_df17_repair` | `gaussian_q8_50pct_trig3200_ref_null` | 50,331,648 | `1` | `24` | `analytic` | **0** | **0** | **0** |
-| `H0_ble_s2_128` | `gaussian_q8_null` | 3,145,728 | `2` | `20` | `analytic` | **0** | **0** | **0** |
-| `H0_rfid_epc_fm0` | `gaussian_q8_null` | 3,145,728 | `2` | `20` | `analytic` | **0** | **0** | **0** |
+`bp25` caps iterations at 25. The multi-iteration FT8 fixture needs at least two. Enabling OSD leaves the fast exit after successful belief propagation available.
 
-### 3.1 Multi-Hypothesis Short-Block & Optical Stacking Certification (`test_golay_optical_batch --cert`)
+The HF incremental-redundancy job initializes the receiver, combines two transmissions and decodes.
 
-In addition to the 18 canonical `results/alarms.csv` suites above, the standalone `test_golay_optical_batch --cert` harness (reported separately from `results/*.csv`) certifies multi-hypothesis `M17` `bobcat_short_decode_batch` (`BOBCAT_SHORT_ML`, balanced competing-look partition folding + Bonferroni `effective_looks` NP gating at `fa_bits = 24`, `odds_bits = 6`, zero-mean Gaussian `Q3` `width = 8` observations at `σ = √0.5` paired with `128` independently sampled zero-mean Gaussian `Q3` reference observations) across **`12,000,000`** independent multi-look null-noise decisions (`3,000,000` decisions per cell, **`2,310,000,000`** raw hypothesis looks / **`3,465,000,000`** effective polarity looks, thread-count-independent full-tensor provenance digests over all `looks * 24` data bytes, all `128` reference bytes, trial index, and status, one-sided 95% empirical ceiling `1 - 0.05^(1/3,000,000) = 9.986e-7 < 1e-6` per cell) with **`0`** false accepts and **`0`** caller-buffer/report mutations:
+</details>
 
-| Multi-Hypothesis `H0` Cell | Law (`Gaussian Q3`, `σ = √0.5`, `128` `Q3` noise refs) | Coset & Flags | Decisions | Raw Looks (`eff`) | `fa` / `odds` | Full-Tensor Digest | False Accepts | Mutations |
-| :--- | :--- | :--- | ---: | ---: | :---: | :--- | ---: | ---: |
-| `batch_L129_plain` | `gaussian_q3_null` (`width = 8`) | `coset = 0`, `flags = 0` | 3,000,000 | `129` (`129`) | `24` / `6` | `8ce382984e8f5c96` | **0** | **0** |
-| `batch_L129_pol_inv` | `gaussian_q3_null` (`width = 8`) | `0x208104`, `POLARITY_INVARIANT \| ANTIPODAL_HALF_SPACE` | 3,000,000 | `129` (`258`) | `24` / `6` | `27793ab41c0abc31` | **0** | **0** |
-| `batch_L256_plain` | `gaussian_q3_null` (`width = 8`) | `coset = 0`, `flags = 0` | 3,000,000 | `256` (`256`) | `24` / `6` | `e47025d57ff6b26f` | **0** | **0** |
-| `batch_L256_pol_inv` | `gaussian_q3_null` (`width = 8`) | `0x208104`, `POLARITY_INVARIANT \| ANTIPODAL_HALF_SPACE` | 3,000,000 | `256` (`512`) | `24` / `6` | `c5ef45986053155e` | **0** | **0** |
+<details>
+<summary>How are the median and tail computed?</summary>
 
-Supplemental single-core pinned `AVX512_GFNI` microbenchmark (`9980X`, status-checked on every call via `taskset -c 16 ./build/test_golay_optical_batch --smoke --bench`, separate from `results/latency.csv`):
-- **`bobcat_short_decode_batch` (`M17` `Golay(24,12)`, `coset = 0x208104`, `POLARITY_INVARIANT | ANTIPODAL_HALF_SPACE`, `Q3`, `fa_bits = 24`, `odds_bits = 8`, median of `501` eight-call block averages, payload & acceptance verified, competing-look partition fold + `bobcat_verify`):** `L = 129` (`258` effective looks) **`131.83 µs`** (`1.022 µs`/look); `L = 256` (`512` effective looks) **`260.06 µs`** (`1.016 µs`/look).
-- **`bobcat_llr_accumulate` & `bobcat_llr_finalize_i8` (amortized per-call `p50`, computed as the median of `1,001` 8-call block averages across 8-frame bursts with `12.5%` glare-masked pixels, unsaturated `w = 4` vs saturated `w = 64`):** `N = 3,096` accumulate **`120.1 ns`** unsaturated / **`120.1 ns`** saturated, finalize **`111.4 ns`**; `N = 6,144` accumulate **`221.6 ns`** unsaturated / **`219.1 ns`** saturated, finalize **`172.8 ns`**.
+There are 870 rows, with 15 timed blocks for each of 33 Bobcat and 25 reference jobs. Take the median of `ns / jobs` across blocks.
 
-### 3.2 Turbo Product Codes (`TPC`) & `QR Model 2` (`V1..V40`)
+In a batch, `jobs` counts words. Multiply the result by the batch size for time per call.
 
-Single-core **AMD Ryzen Threadripper 9980X** (`CPU 2` Gold core `5.421 GHz`; settled `CPU 16` throughput in brackets where noted, `0` hot-path heap allocations, `100%` cross-ISA bit-exact across all `6` `x86-64` tiers, `4` `ARM64 NEON` subtiers, and freestanding `WASM_SIMD128`) plus a `16`-thread **`221,184`-attempt** `fa_bits = 20` `H₀` pure-noise gate across all four `TPC` profiles and `QR_Model2` `V1-L` / `V5-Q` / `V7-H` / `V40-H` (**`0` false accepts, `0` canary mutations, `0` allocations, `8 / 8 PASS`**):
+Before the blocks, the harness times 512 individual calls, subtracts timer overhead and normalizes by batch. It takes sorted index 506 (zero-based) and converts timestamp-counter ticks to nanoseconds using total block time and ticks, rounding up.
 
-| `BOBCAT_CODEC_TPC` Profile | Payload | `AVX-512+GFNI` Encode (`CPU 16`) | Hard Decode (`0` err / `(1,1)`) | Soft `3×3` (`8` half-iters, `p = 4`) | `AVX2` Enc / Soft | `Scalar` Enc / Soft |
-| :--- | ---: | ---: | ---: | ---: | ---: | ---: |
-| `BOBCAT_TPC_128X128` (`2 KiB` frame) | 1,597 B | **9.83 µs** (**1,299.2 Mb/s** [1,203.8 Mb/s]) | 19.10 / 20.65 µs | **4,878.4 µs** | 9.84 / 4,846.1 µs | 9.23 / 5,051.6 µs |
-| `BOBCAT_TPC_128X128_CRC32C` (`2 KiB` frame) | 1,593 B | **12.19 µs** (**1,044.9 Mb/s** [969.5 Mb/s]) | 24.51 / 26.19 µs | **4,884.6 µs** | — | — |
-| `BOBCAT_TPC_256X256` (`8 KiB` frame) | 7,141 B | **145.67 µs** (**392.1 Mb/s** [365.0 Mb/s]) | 357.4 / 375.3 µs | **27.01 ms** | — | 346.4 Mb/s (`CPU 16`) |
-| `BOBCAT_TPC_256X256_CRC32C` (`8 KiB` frame) | 7,137 B | **155.68 µs** (**366.7 Mb/s** [339.3 Mb/s]) | 381.6 / 400.4 µs | **27.25 ms** | — | 324.5 Mb/s (`CPU 16`) |
+Each `p99_ns` entry is the largest of that estimate, the row's integer average and the median integer average across blocks. The table uses the median of those entries. This estimates a warm tail from a short sample.
 
-| `BOBCAT_CODEC_QR_MODEL2` (`160 / 160` `V1..V40` Verified) | Payload & Blocks | Grid `AVX-512+GFNI` Encode | Grid `AVX-512+GFNI` Soft Decode | Grid `AVX2` Soft Decode | Grid `Scalar` Soft Decode | `AVX-512+GFNI` vs `Scalar` |
-| :--- | :--- | ---: | ---: | ---: | ---: | ---: |
-| `V1-L` (`21×21` grid; `CW` Enc `0.08 µs`, Dec `3.50 µs`) | 19 B (`1` blk) | **0.43 µs** (357.5 Mb/s) | **3.70 µs** (41.1 Mb/s) | 4.81 µs | 14.45 µs | **3.91×** |
-| `V5-Q` (`37×37` grid, glare + flips) | 62 B (`4` unequal blks) | **2.28 µs** (`7.34×` vs `Scalar`) | **19.01 µs** | 40.16 µs | 215.16 µs | **11.32×** |
-| `V7-H` (`45×45` grid, glare + flips) | 66 B (`5` unequal blks) | **3.07 µs** | **28.82 µs** | 80.43 µs | 482.20 µs | **16.73×** |
-| `V20-M` (`97×97` grid, glare + flips) | 669 B (`16` blks) | **12.10 µs** (442.3 Mb/s) | **162.82 µs** | 327.9 µs | 2,000.7 µs | **12.29×** |
-| `V40-H` (`177×177` + `16×16` glare; `CW` Enc `6.52 µs`, Dec `519.57 µs`) | 1,276 B (`81` unequal blks) | **38.91 µs** (262.3 Mb/s) | **542.13 µs** | 1,630.0 µs (`3.01×`) | 10,208.2 µs | **18.83×** |
+The rows report GCC 13.3 on CPU 16, Auto selecting AVX512_GFNI for Bobcat, a median sampled clock near 5.03 GHz and zero migrations. There are 23 rows with context switches. The `cycles` column counts timestamp-counter ticks, whose frequency can differ from the sampled core clock.
 
----
+</details>
 
-## 4. Multi-Tier Runtime SIMD Scaling & Bit-Exact Parity (`isa_scaling.csv`, `golden.csv`)
+## How much signal do I need?
 
-Bobcat ships **`8` concrete ISA backends** (`Scalar` plus `7` SIMD backends: `SSSE3`, `AVX2`, `AVX2_GFNI`, `AVX512`, `AVX512_GFNI`, `ARMv8.0-A NEON` [with runtime-dispatched `PMULL` / `DotProd` / `SHA3` subtiers], and freestanding `WASM_SIMD128`) plus the `Auto` runtime selector (`9` `bobcat_isa_t` values total), each compiled as an isolated translation unit (`-fno-exceptions -fno-rtti -fno-lto`, `0` baseline SIMD leaks, `0` hot-loop `ZMM` or `ARM64 Q`-register stack spills audited by `scripts/audit_isa.py`, `≤ 12 KiB` stack frames). On **`x86-64`**, across all **`12`** profile fixture sets and **`7`** `x86-64`-exercised selectors (`Auto`, `Scalar`, `SSSE3`, `AVX2`, `AVX2_GFNI`, `AVX512`, `AVX512_GFNI`; `84` rows × `512` cases in `golden.csv`), **`43,008`** `x86-64` golden test cases produced **`0` bit mismatches**, **`0` VTC `stores_on_error`**, and **`0` hot-path allocations** (`1` unique output hash per kernel across all `x86-64` selectors). Separately on **`aarch64`**, `test_cross_isa` verifies bit-exact equivalence across `Auto`, `Scalar`, and all four `NEON` hardware subtiers (`NEON_V80`, `NEON_PMULL`, `NEON_DOTPROD`, `NEON_SHA3`), and on **`wasm32`**, `bindings/wasm/test_node.mjs` verifies bit-exact equivalence between `WASM_SIMD128` and `Scalar` across all ten codec families.
+At 3.00 dB in `P_golay_m17`, Bobcat returned 4,311 correct words, rejected 184 and delivered 5 wrong words. The frame error rate (FER) was **(184 + 5) / 4,500 = 4.2%**. A receiver that retries on rejection will also want those last two counts separately.
 
-![Bobcat Multi-Tier SIMD Scaling and Bit-Exact Parity](docs/charts/bobcat_isa_scaling.png)
+The chart asks where each curve reaches **1% FER**. A gain of +0.71 dB for RS(44,28) means that the reference needed about 6.19 dB and Bobcat needed 5.48 dB under the same channel model. The gain is the difference before rounding.
 
-| Kernel (`isa_scaling.csv`) | `Scalar` | `SSSE3` | `AVX2` | `AVX2+GFNI` | `AVX-512` | `AVX-512+GFNI` | `AVX-512+GFNI` vs `Scalar` |
-| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| RS(44,28) `B=64` Hard (`rs1b_qr_44_28_b64`) | 2.35 µs | 271.9 ns | 116.8 ns | 38.8 ns | 57.8 ns | **23.2 ns** | **101.27×** |
-| `K=9` `(128,64)` 4-Pass WAVA (`wava_k9_64`) | 103.31 µs | 27.14 µs | 8.91 µs | 8.85 µs | **2.51 µs** | 2.52 µs | **40.98×** |
-| HF QRN Blanking `16×32` (`vara_qrn_16x32`) | 1.03 µs | 706.4 ns | 270.5 ns | 261.0 ns | **201.8 ns** | 201.9 ns | **5.10×** |
-| M17 Golay `(24,12)` Cell-Gated ML (`golay_m17_turyn`) | 1.48 µs | 1.15 µs | 398.8 ns | 400.2 ns | 364.4 ns | **343.2 ns** | **4.32×** |
-| HF IR-HARQ `k=512` 2-RV (`vara_ir_k512_dec`) | 95.72 µs | 32.00 µs | 28.35 µs | 28.25 µs | **26.79 µs** | 26.94 µs | **3.55×** |
-| `eBCH(128,64)` MRB OSD-2 (`osd_ebch128_ord2`) | 28.24 µs | 15.81 µs | 13.48 µs | 13.51 µs | 12.86 µs | **12.84 µs** | **2.20×** |
-| FT8 `(174,91)` Layered BP-25 (`ldpc_ft8_bp25`) | 2.80 µs | 3.15 µs | **1.38 µs** | 1.41 µs | 1.45 µs | 1.49 µs | **1.88×** |
-| Quantize + 64-Cand Verify (`verify_quant_post`) | 383.0 ns | 291.5 ns | 222.8 ns | 224.3 ns | 209.2 ns | **207.1 ns** | **1.85×** |
-| BLE Coded `S=8` `128b` List-8 (`ble_s8_128_l8`) | 7.34 µs | 5.87 µs | 4.11 µs | 4.12 µs | 4.06 µs | **4.03 µs** | **1.82×** |
-| ADS-B DF17 14-Col Repair (`adsb_df17_repair`) | 5.18 µs | 5.02 µs | 4.96 µs | **4.93 µs** | 4.96 µs | 4.95 µs | **1.05×** |
+![Difference in Eb/N0 at 1% frame errors for twenty paired AWGN sweeps, including one search-only comparison](docs/charts/bobcat_coding_gains.png)
 
----
+### Why are there three M17 numbers?
 
-## 5. Out-of-Tree Open-Source Competitor Shootout (`results/oss_competitors.csv`)
+| Experiment | Bobcat | Reference | Gain |
+| --- | --- | --- | ---: |
+| `P_golay_m17` | Public call, four bits of odds | Hard radius three | +1.25 dB |
+| `P_golay_m17_public_np` | Public call, zero bits of odds and a no-signal test | Hard radius three with at least 94 positive signs out of 128 references | +1.90 dB |
+| `P_golay_m17_search` | Best Golay word, reject on a tie, **no verification** | Hard radius three | +1.97 dB |
 
-To complement the matched internal scalar/float baselines above, `bench/scripts/run_oss_shootout.py` benchmarks **`libbobcat.so`** out-of-process against **10 pinned open-source FEC and domain libraries** compiled in an isolated `/tmp/bobcat_competitors` sandbox (zero GPL/LGPL linkage into Bobcat): `aff3ct/aff3ct` (`MIT`, `89800611`), `Opendigitalradio/ka9q-fec` (`LGPL-2.1+`, `8b843ea0`), `quiet/libcorrect` (`BSD-3-Clause`, `ee82e667`), `kgoba/ft8_lib` (`MIT`, `9fec6ca3`), `drowe67/codec2` (`LGPL-2.1`, `e04e2e5a`), `M17-Project/libm17` (`GPL-2.0`, `c749bb40`), `zxing-cpp/zxing-cpp` (`Apache-2.0`, `e6498184`), `dlbeer/quirc` (`ISC`, `92ebeb54`), `dmtx/libdmtx` (`BSD-2-Clause`, `55720382`), and `flightaware/dump1090` (`GPL-2.0+`, `465e0633`). Each 64-frame vector bank uses deterministic decoder-independent seeded synthesis matched to the workload class, measured over `512` single-call timestamp-counter samples (`AVX512_GFNI`) with `0` wrong frames across all Bobcat rows and bit-exact `decoded_sha256` parity across all `64/64`-accepted rows.
+The search row alone gave 751 wrong words and one tie in 58,500 trials across its sweep. Each pair has its own seed. The rows illustrate different tradeoffs and cannot be subtracted to isolate the cost of one check.
 
-| Workload (`64` Seeded Frames) | Bobcat (`B=1` / `B=64`) | Bobcat `p50` (`p99`) | Fastest `B=1` OSS Competitor (Repo & ISA) | OSS `p50` (`p99`) | `B=1` Speedup, Acceptance & Scope Note |
-| :--- | :--- | ---: | :--- | :--- | :--- |
-| `viterbi_k7_1024_soft` | `bobcat` | **11.86 µs** (14.23 µs) | `aff3ct_viterbi_intra_mipp` (`aff3ct`, `AVX-512-MIPP`) | 8.61 µs (8.68 µs) | Verified `bobcat_verify` gate (`64/64`; `2.10×` vs `libcorrect`, `4.62×` vs `ka9q-fec`; unverified MIPP `0.73×`) |
-| `wava_k9_64_soft` | `bobcat` | **6.83 µs** (7.10 µs) | `libcorrect_viterbi_k9_sse41` (`libcorrect`, `SSE4.1`) | 8.04 µs (8.22 µs) | **`1.18×`** vs `libcorrect` (`14.9×` vs `ka9q-fec`, `33.9×` vs `aff3ct`; `64/64` verified) |
-| `ldpc_ft8_174_91_clean` | `bobcat_bp25` | **1.77 µs** (1.83 µs) | `ft8_lib_bp_decode` (`ft8_lib`, `AVX-512-autovec`) | 240.4 ns (310.5 ns) | Full `bobcat_verify` + sync gate (`2.66×` vs `ft8_lib_ldpc`, `1.13×` vs `aff3ct` `B=1`; unverified early-exit `ft8_lib_bp` `0.14×`) |
-| `ldpc_ft8_174_91_noisy` | `bobcat_bp25` | **1.78 µs** (2.33 µs) | `aff3ct_ldpc_layered_nms_b1` (`aff3ct`, `AVX-512-autovec`) | 2.40 µs (4.67 µs) | **`1.35×`** vs `aff3ct` `B=1` (**`1.92×`** vs `ft8_lib_bp`, **`3.02×`** vs `ft8_lib_ldpc`; `64/64` verified) |
-| `ldpc_datac0_256_112_clean` | `bobcat_bp25` | **3.31 µs** (3.37 µs) | `aff3ct_ldpc_layered_nms_b1` (`aff3ct`, `AVX-512-autovec`) | 3.76 µs (4.35 µs) | **`1.14×`** vs `aff3ct` `B=1` (**`4.16×`** vs `codec2_mpdecode`) |
-| `ldpc_datac0_256_112_noisy` | `bobcat_bp25` | **3.31 µs** (4.85 µs) | `aff3ct_ldpc_layered_nms_b1` (`aff3ct`, `AVX-512-autovec`) | 5.28 µs (10.96 µs) | **`1.59×`** vs `aff3ct` `B=1` (**`15.8×`** vs `codec2_mpdecode`; Bobcat `64/64` vs `codec2` `63/64`) |
-| `ldpc_hra112_224_112_clean` | `bobcat_bp25` | **2.80 µs** (2.86 µs) | `aff3ct_ldpc_layered_nms_b1` (`aff3ct`, `AVX-512-autovec`) | 2.54 µs (2.93 µs) | Verified `bobcat_verify` gate (**`3.06×`** vs `codec2_mpdecode`; unverified `aff3ct` `B=1` `0.91×`) |
-| `ldpc_hra112_224_112_noisy` | `bobcat_bp25` | **2.80 µs** (4.26 µs) | `aff3ct_ldpc_layered_nms_b1` (`aff3ct`, `AVX-512-autovec`) | 3.27 µs (6.49 µs) | **`1.17×`** vs `aff3ct` `B=1` (**`11.7×`** vs `codec2_mpdecode`; Bobcat `64/64` vs `codec2` `63/64`) |
-| `ldpc_tc128_128_64_clean` | `bobcat_bp25` | **1.48 µs** (1.56 µs) | `aff3ct_ldpc_layered_nms_b1` (`aff3ct`, `AVX-512-autovec`) | 1.97 µs (2.23 µs) | **`1.33×`** vs `aff3ct` `B=1` + `bobcat_verify` (`64/64`; `OSD` disabled here, `bobcat_bp_osd3` measured separately at `1.49 µs`) |
-| `ldpc_tc128_128_64_noisy` | `bobcat_bp25` | **1.48 µs** (2.13 µs) | `aff3ct_ldpc_layered_nms_b1` (`aff3ct`, `AVX-512-autovec`) | 2.07 µs (4.56 µs) | **`1.40×`** vs `aff3ct` `B=1` (`64/64` verified; `OSD` disabled here, `bobcat_bp_osd3` measured separately at `1.48 µs`) |
-| `golay_m17_24_12_soft` | `bobcat` | **550.8 ns** (580.9 ns) | `libm17_golay24_sdecode` (`libm17`, `POPCNT-SWAR`) | 190.3 ns (490.7 ns) | **`478.5×`** vs `aff3ct` soft ML (`libm17` `190.3 ns` runs without an `H₀` acceptance gate; `0.35×`) |
-| `ebch_128_64_soft` | `bobcat_osd2` | **22.64 µs** (25.60 µs) | `aff3ct_chase_fast_p4` (`aff3ct`, `AVX-512-MIPP`) | 50.08 µs (55.70 µs) | **`2.21×`** vs `aff3ct` Chase-`p=4` (full MRB OSD-2 + `bobcat_verify`, `64/64`) |
-| `qr_format_30_5` | `bobcat` | **781.2 ns** (841.3 ns) | `zxing_qr_format` (`zxing-cpp`, `AVX2-autovec`) | 200.3 ns (220.3 ns) | Soft 2-copy ML + `bobcat_verify` (`zxing-cpp` and `quirc` decode hard-sliced bits without `H₀` gating; `0.26×`) |
-| `rs_qr_26_19_hard` | `bobcat` (`B=64`: `12.7 ns`/w) | **180.3 ns** (190.3 ns) | `ka9q_decode_rs_char` (`ka9q-fec`, `Scalar`) | 901.4 ns (941.4 ns) | **`5.00×`** `B=1` (**`71.0×`** at `B=64` vs `ka9q_decode_rs_char`) |
-| `rs_qr_44_28_hard` | `bobcat` (`B=64`: `24.1 ns`/w) | **260.4 ns** (270.4 ns) | `ka9q_decode_rs_char` (`ka9q-fec`, `Scalar`) | 2.47 µs (3.10 µs) | **`9.50×`** `B=1` (**`102.6×`** at `B=64` vs `ka9q_decode_rs_char`) |
-| `rs_qr_44_28_soft` | `bobcat_chase64` | **3.53 µs** (4.00 µs) | `ka9q_decode_rs_char` (`ka9q-fec`, `Scalar`) | 1.98 µs (2.40 µs) | 64-hypothesis soft GMD-Chase + `bobcat_verify` (`+0.71 dB` in §2 AWGN; OSS rows are hard-only `t=8` RS; `0.56×`) |
-| `rs_dm_60_36_hard` | `bobcat` (`B=64`: `40.2 ns`/w) | **330.5 ns** (350.5 ns) | `libcorrect_rs` (`libcorrect`, `AVX2-autovec`) | 4.88 µs (5.62 µs) | **`14.8×`** `B=1` (**`121.3×`** at `B=64` vs `libcorrect_rs`; `17.2×` `B=1` / `141.3×` `B=64` vs `libdmtx`) |
-| `rs_cimbar_155_125_hard` | `bobcat` (`B=64`: `103.3 ns`/w) | **570.9 ns** (600.9 ns) | `libcorrect_rs` (`libcorrect`, `AVX2-autovec`) | 7.28 µs (7.93 µs) | **`12.8×`** `B=1` (**`70.5×`** at `B=64` vs `libcorrect_rs`) |
-| `rs_ccsds_255_223_hard` | `bobcat` (`B=64`: `158.7 ns`/w) | **861.3 ns** (911.4 ns) | `ka9q_decode_rs_ccsds` (`ka9q-fec`, `Scalar`) | 11.85 µs (13.56 µs) | **`13.8×`** `B=1` (**`74.7×`** at `B=64` vs `ka9q-fec`) |
-| `adsb_df17_112_2err` | `bobcat` | **8.24 µs** (9.20 µs) | `dump1090_crc24_fix2` (`dump1090`, `Scalar-LUT`) | 40.1 ns (90.1 ns) | Full 14-col soft elimination + `F=24` `bobcat_verify` (`+3.22 dB` vs hard-decision CRC-24 in §2 AWGN; timed here against `dump1090` hard 2-bit fix) |
+Across the **19 public** sweeps, Bobcat delivered 981,359 correct and 1,673 wrong frames and rejected 114,968 out of 1,098,000 trials. Those counts span *all* sampled SNRs, including very weak signals. The noise-only experiment below answers a different question.
 
-*Architectural scope note:* Every Bobcat soft-decision call above executes full wire re-encoding, `bobcat_verify` Neyman–Pearson `H₀` false-acceptance and Bayesian posterior gating, and staged `VTC` commit, whereas OSS decoders emit raw unverified codeword decisions (`aff3ct` additionally offers a 16-frame inter-frame SIMD batch mode `aff3ct_ldpc_onms_inter_b16` recorded in `results/oss_competitors.csv` at `137.7–433.2 ns`/frame when 16 independent LDPC frames are buffered simultaneously).
+<details>
+<summary>All 20 crossings and Bobcat outcomes across each sweep</summary>
 
----
+The first three numeric columns are in dB. “Frames” counts one side of a pair.
 
-## 6. Reproducing the Certification Suite
+Both sides see the same transmitted frames and channel draws. The file has 257 paired points, 4,500 frames per side at each point.
 
-For ARM64 runs, record the host, compiler, CPU affinity, and active selector in a separate output directory so certified grids retain exact provenance. Count a batch of 64 as one timed call and 64 codewords for per-word latency. The [SIMD & kernel implementation notes](code_math.md) describe the per-TU x86-64 and baseline ARMv8.0-A NEON vector transformations.
+| CSV pair | Bobcat | Reference | Gain | Frames | Rejected | Wrong |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `P_rs1b_qr44` | 5.48 | 6.19 | +0.71 | 54,000 | 8,157 | 0 |
+| `P_qr_format_2copy` | 4.60 | 7.95 | +3.34 | 72,000 | 4,490 | 98 |
+| `P_qr_version_2copy` | 4.15 | 7.12 | +2.97 | 63,000 | 3,048 | 86 |
+| `P_golay_m17` | 3.92 | 5.17 | +1.25 | 58,500 | 2,582 | 60 |
+| `P_golay_m17_search` | 3.10 | 5.07 | +1.97 | 58,500 | 1 | 751 |
+| `P_golay_m17_public_np` | 3.15 | 5.05 | +1.90 | 58,500 | 457 | 518 |
+| `P_pocsag32` | 5.66 | 6.02 | +0.36 | 54,000 | 4,708 | 82 |
+| `P_viterbi_k7` | 3.63 | 5.37 | +1.74 | 58,500 | 5,385 | 85 |
+| `P_wava_k9` | 2.89 | 7.65 | +4.76 | 67,500 | 4,698 | 18 |
+| `P_mlse_fm0` | 9.65 | 11.86 | +2.21 | 72,000 | 19,502 | 192 |
+| `P_osd_qr1h` | 3.44 | 7.86 | +4.42 | 67,500 | 1,728 | 500 |
+| `P_osd_ebch128` | 2.31 | 4.97 | +2.66 | 49,500 | 1,626 | 34 |
+| `P_ldpc_ft8` | 2.69 | 3.29 | +0.60 | 40,500 | 5,296 | 0 |
+| `P_ldpc_msk80` | 3.58 | 3.83 | +0.25 | 40,500 | 4,826 | 0 |
+| `P_ldpc_tc128` | 3.01 | 4.20 | +1.19 | 45,000 | 6,883 | 0 |
+| `P_ldpc_datac0` | 3.13 | 4.28 | +1.14 | 45,000 | 11,027 | 0 |
+| `P_vara_ctrl_wava` | 2.16 | 3.96 | +1.80 | 67,500 | 295 | 0 |
+| `P_ble_s2_l8` | 7.12 | 10.55 | +3.43 | 58,500 | 18,611 | 0 |
+| `P_rfid_epc_l16` | 7.36 | 12.53 | +5.16 | 54,000 | 4,797 | 0 |
+| `P_adsb_df17` | 6.21 | 9.43 | +3.22 | 72,000 | 6,852 | 0 |
 
-```bash
+The CSV's `acks` column tracks correct frames here. For an actual ACK decision under noise, see `H0_vara_ack`.
+
+</details>
+
+<details>
+<summary>What was the reference decoder in each comparison?</summary>
+
+| Pair | Reference and limits |
+| --- | --- |
+| RS(44,28) | Hard byte decoder, radius eight. The soft job supplies no separate sync samples. |
+| QR format and version | Try the first strip at radius three, then the second if necessary. Bobcat scores the two copies jointly. |
+| POCSAG32 | Radius two after at most two negative signs in 32 sync samples. Bobcat gets 128 reference samples including those 32 and requires two bits of odds. |
+| K=7 and K=9 | Hard branch metrics for 144 zero-terminated and 64 tail-biting data bits respectively. Both references always deliver a path. |
+| FM0 | Slice pairs of half-bits independently. The soft decoder accounts for the boundary between pairs. |
+| QR V1-H | Hard RS(26,9) at radius eight versus order-two binary OSD over 208 bits. The grid and headers are outside this test. |
+| Extended BCH(128,64) | Count whether the hard slice is within ten bits of the **known transmitted word**. This idealized test cannot miscorrect. Bobcat runs order three. |
+| LDPC | Both arms run Bobcat with up to 25 BP iterations and 64 references. The reference has one look. The second look allows OSD of order 3, 2, 3 or 2 for FT8, MSK80, TC128 or DATAC0 respectively. |
+| HF control | Compare soft WAVA with fixed-magnitude signed inputs. The success counter checks the returned sequence. |
+| BLE S=2 | Hard-input list one versus soft list **16** despite the CSV key `P_ble_s2_l8`. The latency test uses S=2, list eight. |
+| RFID | FM0 slicing and a check on the EPC frame versus a list of 16. |
+| ADS-B | Hard DF17 with CRC versus repair given a known address, confirmed track and fixed pulse sums. |
+
+For the public M17, QR header, POCSAG, trellis, FM0 and standalone OSD jobs, Bobcat gets 128 noisy references at the data channel's symbol SNR. The LDPC jobs use 64. RS(44,28) gets none.
+
+The HF control, BLE, RFID and DF17 sweeps supply 128, 64, 64 and 16 reference values respectively, all +3200 in Q8. Their curves are conditional on strong acquisition evidence. A real receiver must supply measured evidence.
+
+</details>
+
+### How can I reproduce a point on the chart?
+
+The channel sends a zero as +1 and a one as −1 with additive white Gaussian noise (AWGN). For rate $`R`$ and $`E_b/N_0`$ in dB, the harness uses
+
+```math
+s=R\,10^{(E_b/N_0)_{\mathrm{dB}}/10},\qquad
+\sigma^2=\frac{1}{2s},\qquad
+L(y)=\frac{2y}{\sigma^2\ln 2}.
+```
+
+It rounds $`256L(y)`$ and clips to ±4096. The rate excludes reference samples.
+
+For example, the LDPC numerators include check bits where applicable. FT8, MSK80, TC128 and DATAC0 use 91/174, 80/128, 64/128 and 128/256, even though they carry 77, 72, 64 and 112 user bits.
+
+The encoder rate in the simulation also depends on what the harness counts. HF control uses 64/128, BLE uses 128/606, RFID uses 112/256 and DF17 uses 88/112.
+
+Three jobs use the known simulated SNR to choose a [calibrated decision](docs/math/01-verification-and-vtc.md#6-what-does-calibration-certify). The harness computes $`\lfloor 2^{20}s\rfloor`$ and falls back to analytic verification below the registered minimum. Even the lowest SNRs in the CSV clear the corresponding minima with the [supplied cells](data/calibration.json).
+
+| Job | Cell ID | Minimum Q20 | First point in dB | Q20 at that point |
+| --- | --- | ---: | ---: | ---: |
+| RS(44,28) | `0xf2b6ff54` | 1,481,152 | 3.50 | 1,493,844 |
+| QR V1-H OSD order 2 | `0x9d420302` | 511,210 | 1.50 | 512,706 |
+| Extended BCH OSD order 3 | `0x5a1ac431` | 654,033 | 1.00 | 660,039 |
+
+For each decoder, sort by `snr_cdb / 100`. Estimate each FER as $`(e+0.5)/(N+1)`$ with $`e`$ equal to rejections plus wrong deliveries.
+
+The [plotter](bench/scripts/plot_bobcat_benchmarks.py) pools adjacent points that violate a nonincreasing fit, weighting by frame count. It interpolates linearly in log₁₀ FER around 0.01.
+
+These are estimates on a discrete grid. Two decimal places let you reproduce the plot. They give no confidence interval on a difference between curves.
+
+## Can noise pass the checks?
+
+The 18 rows in [alarms.csv](results/alarms.csv) record **0 accepts and 0 unverified deliveries in 150,994,944 attempts**. The dedicated HF ACK test records **0 false ACKs in 3,145,728 attempts**. A single total cannot establish the rate for each decoder.
+
+Of those attempts, 95,944,704 used zero-mean references. In the other 55,050,240 the harness simulated a trigger by giving noise data a strong, constant reference. This stresses a receiver that has already decided it sees sync.
+
+<details>
+<summary>Which profiles and budgets were tested?</summary>
+
+All rows have zero in `accepts`, `ack_accepts` and `unverified`. “ID” is `calibration_id` in hexadecimal. Zero selects the analytic policy in these rows.
+
+| CSV cell | Law | Attempts | Looks | `fa_bits` | ID |
+| --- | --- | ---: | ---: | ---: | --- |
+| `H0_rs1b_soft_qr44` | Gaussian | 3,145,728 | 2 | 20 | `0x57e62290` |
+| `H0_qr_header_format` | Gaussian | 3,145,728 | 2 | 20 | `0x00000000` |
+| `H0_golay_m17_cell` | Gaussian | 3,145,728 | 2 | 20 | `0x177de961` |
+| `H0_golay_m17_public_np` | Gaussian | 3,145,728 | 1 | 20 | `0x00000000` |
+| `H0_wava_k9_128` | Gaussian | 3,145,728 | 2 | 20 | `0x00000000` |
+| `H0_mlse_fm0_128` | Gaussian | 3,145,728 | 2 | 20 | `0x00000000` |
+| `H0_osd_ebch128_ord1` | Gaussian | 3,145,728 | 2 | 20 | `0x8459be5b` |
+| `H0_ldpc_ft8_folded` | Gaussian | 3,145,728 | 2 | 20 | `0x00000000` |
+| `H0_ldpc_datac0_bp` | Gaussian | 3,145,728 | 2 | 20 | `0x37310079` |
+| `H0_ldpc_ft8_impulsive_qrn` | Impulses | 3,145,728 | 2 | 20 | `0x00000000` |
+| `H0_ldpc_ft8_ref_dcbias` | DC bias | 3,145,728 | 2 | 20 | `0x52c6f17a` |
+| `H0_vara_ctrl_wava` | HF mix | 50,331,648 | 16 | 24 | `0x00000000` |
+| `H0_vara_ctrl_ebch` | HF mix | 3,145,728 | 16 | 24 | `0x00000000` |
+| `H0_vara_bulk_combine_decode` | HF mix | 3,145,728 | 40 | 24 | `0x00000000` |
+| `H0_vara_ack` | HF mix | 3,145,728 | 40 | 24 | `0x00000000` |
+| `H0_adsb_df17_repair` | DF17 mix | 50,331,648 | 1 | 24 | `0x00000000` |
+| `H0_ble_s2_128` | Gaussian | 3,145,728 | 2 | 20 | `0x00000000` |
+| `H0_rfid_epc_fm0` | Gaussian | 3,145,728 | 2 | 20 | `0x00000000` |
+
+* Gaussian rows use Q8 noise. The impulse test amplifies 5% of draws by 12. The DC test adds +256 Q8 to data and leaves references unbiased.
+* In mixed rows, even attempts use zero-mean references. Odd attempts get +2800 Q8 for HF or +3200 for DF17. The DF17 scenario includes a known address and a confirmed track.
+
+</details>
+
+With zero events in $`N`$ independent trials at the same probability, a one-sided 95% upper confidence limit is $`1-0.05^{1/N}`$. That gives approximately 9.52 × 10⁻⁷ at 3,145,728 trials and 5.95 × 10⁻⁸ at 50,331,648 trials. Use a separate denominator if you condition on just one half of a mixed row.
+
+The [decision rule](docs/math/01-verification-and-vtc.md) has its own hypotheses about the noise, independent evidence and the number of opportunities to accept. Simulations cannot establish those assumptions on your channel.
+
+### Where are the optical and product-code tests?
+
+The CSVs cover neither full QR Model 2 grids nor turbo product codes (TPC) nor the optical batch experiment. Run those tests separately.
+
+* [Optical batches](tests/golay/optical_batch.cpp) test 129 and 256 positions with and without a second polarity. `--smoke` uses 25,000 decisions per setting, `--cert` uses 3,000,000.
+* [TPC noise tests](tests/tpc/noise.cpp) and [QR grid tests](tests/qr_model2/kat.cpp) exercise their own fixtures. A byte-RS result or a format-strip result alone says little about an entire grid.
+
+## What does SIMD buy?
+
+The 64-word RS(44,28) job falls from **2,351.72 ns/word** with Scalar to **23.22 ns/word** with AVX512_GFNI. FT8 goes from 2,801.66 to 1,488.71 ns, with AVX2 faster still at 1,376.47 ns. The [data layout and operations](simd_details.md) help explain the difference.
+
+![Speed relative to the scalar implementation for ten jobs on six x86 instruction sets](docs/charts/bobcat_isa_scaling.png)
+
+<details>
+<summary>Median nanoseconds per job, by forced selector</summary>
+
+| Job | Scalar | SSSE3 | AVX2 | AVX2_GFNI | AVX512 | AVX512_GFNI |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `verify_quant_post` | 383.01 | 291.52 | 222.76 | 224.31 | 209.15 | 207.11 |
+| `rs1b_qr_44_28_b64` | 2,351.72 | 271.90 | 116.85 | 38.79 | 57.76 | 23.22 |
+| `golay_m17_turyn` | 1,482.73 | 1,147.30 | 398.77 | 400.17 | 364.43 | 343.19 |
+| `wava_k9_64` | 103,314.03 | 27,144.71 | 8,905.19 | 8,846.69 | 2,507.80 | 2,521.24 |
+| `osd_ebch128_ord2` | 28,237.48 | 15,806.38 | 13,476.66 | 13,505.32 | 12,861.46 | 12,842.88 |
+| `ldpc_ft8_bp25` | 2,801.66 | 3,154.70 | 1,376.47 | 1,405.36 | 1,447.53 | 1,488.71 |
+| `vara_qrn_16x32` | 1,028.60 | 706.40 | 270.54 | 261.02 | 201.85 | 201.86 |
+| `vara_ir_k512_dec` | 95,723.22 | 31,998.88 | 28,352.61 | 28,248.12 | 26,785.45 | 26,940.35 |
+| `ble_s8_128_l8` | 7,337.91 | 5,865.90 | 4,108.40 | 4,117.28 | 4,061.59 | 4,029.31 |
+| `adsb_df17_repair` | 5,182.69 | 5,021.22 | 4,957.56 | 4,933.87 | 4,957.20 | 4,951.55 |
+
+These are independent fixtures. In particular, `golay_m17_turyn` calls the **public** decoder with a calibrated policy. The latency experiment times both an isolated kernel and a public call with a different policy.
+
+The BLE scaling job uses S=8, list eight.
+
+</details>
+
+Each job has one output hash across all six selectors. A separate check adds Auto and runs 512 cases × 12 fixture sets × 7 selectors.
+
+Of those 43,008 executions, 37,170 succeeded, 3,619 rejected and 2,219 returned errors. The recorded counts of mismatches, stores on error and allocations are all zero.
+
+These two files cover x86. To evaluate NEON or WebAssembly SIMD128, run on the corresponding target and keep the results separate.
+
+## How do other libraries compare?
+
+The [comparison runner](bench/scripts/run_oss_shootout.py) uses separate executables for Bobcat and ten external libraries. Each of the 90 rows checks 64 frames and measures 512 samples.
+
+Two Codec2 rows, noisy DATAC0 and noisy HRA112, accepted 63/64. All others accepted 64/64. There were no recorded wrong frames.
+
+Even with identical inputs, the work can differ. The QR(44,28) soft comparison gives Bobcat reliability values and times a hard RS call in the other library.
+
+For DF17, the external adapter uses a CRC lookup to fix two errors. Bobcat runs a verified soft repair. Neither ratio measures the cost of interchangeable receivers.
+
+<details>
+<summary>All 20 workloads, one frame per call</summary>
+
+Each row shows the primary Bobcat configuration and the fastest external batch-one median in nanoseconds. The ratio is external time divided by Bobcat time. Below 1×, the external call was faster.
+
+| Workload | Bobcat | External implementation | External | Ratio |
+| --- | ---: | --- | ---: | ---: |
+| `viterbi_k7_1024_soft` | 11,858.0 | `aff3ct_viterbi_intra_mipp` | 8,613.1 | 0.73× |
+| `wava_k9_64_soft` | 6,830.3 | `libcorrect_viterbi_k9_sse41` | 8,042.2 | 1.18× |
+| `ldpc_ft8_174_91_clean` | 1,772.7 | `ft8_lib_bp_decode` | 240.4 | 0.14× |
+| `ldpc_ft8_174_91_noisy` | 1,782.7 | `aff3ct_ldpc_layered_nms_b1` | 2,403.6 | 1.35× |
+| `ldpc_datac0_256_112_clean` | 3,305.0 | `aff3ct_ldpc_layered_nms_b1` | 3,755.7 | 1.14× |
+| `ldpc_datac0_256_112_noisy` | 3,315.0 | `aff3ct_ldpc_layered_nms_b1` | 5,278.0 | 1.59× |
+| `ldpc_hra112_224_112_clean` | 2,804.3 | `aff3ct_ldpc_layered_nms_b1` | 2,543.9 | 0.91× |
+| `ldpc_hra112_224_112_noisy` | 2,804.2 | `aff3ct_ldpc_layered_nms_b1` | 3,275.0 | 1.17× |
+| `ldpc_tc128_128_64_clean` | 1,482.2 | `aff3ct_ldpc_layered_nms_b1` | 1,973.0 | 1.33× |
+| `ldpc_tc128_128_64_noisy` | 1,482.2 | `aff3ct_ldpc_layered_nms_b1` | 2,073.1 | 1.40× |
+| `golay_m17_24_12_soft` | 550.8 | `libm17_golay24_sdecode` | 190.3 | 0.35× |
+| `ebch_128_64_soft` | 22,644.4 | `aff3ct_chase_fast_p4` | 50,076.0 | 2.21× |
+| `qr_format_30_5` | 781.2 | `zxing_qr_format` | 200.3 | 0.26× |
+| `rs_qr_26_19_hard` | 180.3 | `ka9q_decode_rs_char` | 901.4 | 5.00× |
+| `rs_qr_44_28_hard` | 260.4 | `ka9q_decode_rs_char` | 2,473.8 | 9.50× |
+| `rs_qr_44_28_soft` | 3,525.3 | `ka9q_decode_rs_char` | 1,983.0 | 0.56× |
+| `rs_dm_60_36_hard` | 330.5 | `libcorrect_rs` | 4,877.4 | 14.76× |
+| `rs_cimbar_155_125_hard` | 570.9 | `libcorrect_rs` | 7,281.0 | 12.75× |
+| `rs_ccsds_255_223_hard` | 861.3 | `ka9q_decode_rs_ccsds` | 11,848.0 | 13.76× |
+| `adsb_df17_112_2err` | 8,242.5 | `dump1090_crc24_fix2` | 40.1 | 0.005× |
+
+The primary LDPC row uses BP, and extended BCH uses OSD order two. The [CSV](results/oss_competitors.csv) also lists the alternative decoders, AFF3CT batches of 16 and Bobcat batches of 64, with repository, source and binary identifiers. A batch time per word measures throughput once that many words are available.
+
+</details>
+
+## How can I repeat the measurements?
+
+Build from the repository root. Use an idle, allowed CPU in place of `16`. Choose a fresh output directory for each run.
+
+A smoke run checks the harness with fewer samples.
+
+```sh
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release \
-  -DBOBCAT_BUILD_SHARED=ON -DBOBCAT_BUILD_BENCH=ON \
-  -DBOBCAT_TEST_HOOKS=OFF -DBOBCAT_WARNINGS_AS_ERRORS=ON
+  -DBOBCAT_BUILD_TESTS=ON -DBOBCAT_BUILD_BENCH=ON \
+  -DBOBCAT_BUILD_SHARED=ON -DBOBCAT_ENABLE_PGO=OFF -DBOBCAT_TEST_HOOKS=OFF
 cmake --build build --parallel
 ctest --test-dir build --output-on-failure
-
-# Run 12,000,000-decision (3,000,000/cell, 2.31B-look) multi-hypothesis H0 certification & pinned 1-core bench
-./build/test_golay_optical_batch --cert && taskset -c 16 ./build/test_golay_optical_batch --smoke --bench
-
-# Supply an independently certified, protocol-compatible main bundle in results_pinned_main:
-# ./build_main/bench/bench_bobcat --full --certify-h0 --cpu 16 --out-dir results_pinned_main
-
-# Run single-core timed benchmarks pinned to CPU 16 + 18-suite (150,994,944-attempt) H0 certification
-./build/bench/bench_bobcat --full --certify-h0 --cpu 16 --out-dir results
-
-# Enforce non-regression & source invariants against the immutable pinned baseline directory
-python3 -B scripts/verify_perf_gates.py --self-test --check-source . --build-dir build \
-  --baseline-dir results_pinned_main --candidate-dir results
-
-# Regenerate all 3 publication charts (zero warnings)
-python3 -B -W error::UserWarning bench/scripts/plot_bobcat_benchmarks.py \
-  --input-dir results --out-dir docs/charts \
-  --host-label "AMD Ryzen Threadripper 9980X, AVX-512+GFNI"
-
-# Build out-of-tree OSS competitors in /tmp/bobcat_competitors & run 20-workload shootout on pinned core 40
-bash bench/scripts/fetch_and_build_competitors.sh --sandbox /tmp/bobcat_competitors --skip-bobcat --libbobcat build/libbobcat.so
-python3 -B bench/scripts/run_oss_shootout.py --libbobcat build/libbobcat.so \
-  --competitors-dir /tmp/bobcat_competitors --cpu 40 --out results/oss_competitors.csv
+./build/bench/bench_bobcat --smoke --cpu 16 --out-dir build/smoke
 ```
+
+For the full data set, allow time for the noise experiments. The timed work runs on the selected CPU. The noise trials can use additional workers.
+
+```sh
+./build/bench/bench_bobcat --full --certify-h0 --cpu 16 --out-dir build/measured
+python3 -B -W error::UserWarning bench/scripts/plot_bobcat_benchmarks.py \
+  --input-dir build/measured --out-dir build/plots
+```
+
+To redraw the published plots using only the included measurements, supply the recorded host label.
+
+```sh
+python3 -B -W error::UserWarning bench/scripts/plot_bobcat_benchmarks.py \
+  --input-dir results --out-dir build/published-plots \
+  --host-label "AMD Ryzen Threadripper 9980X, AVX-512+GFNI"
+```
+
+<details>
+<summary>Optional optical and external runs</summary>
+
+```sh
+./build/test_golay_optical_batch --cert
+taskset -c 16 ./build/test_golay_optical_batch --smoke --bench
+```
+
+The external run downloads and builds pinned third-party sources in a separate directory. Use a dedicated sandbox and an absolute path to the shared library. Keep the runner's full output, including any additional timing fields.
+
+```sh
+bash bench/scripts/fetch_and_build_competitors.sh \
+  --sandbox /tmp/bobcat_competitors --libbobcat "$(pwd)/build/libbobcat.so"
+python3 -B bench/scripts/run_oss_shootout.py \
+  --libbobcat "$(pwd)/build/libbobcat.so" --competitors-dir /tmp/bobcat_competitors \
+  --cpu 16 --out build/oss_competitors.csv
+```
+
+</details>
+
+Before comparing runs, match the host, compiler, enabled profiles, input hashes, scope, cache state, batch size, reference model and decision budget. The [comparison script](scripts/verify_perf_gates.py) accepts separate `--baseline-dir` and `--candidate-dir` inputs for paired runs.

@@ -1,191 +1,243 @@
-# Chapter 1: Integer Verification, Posterior Bounds & Verify-Then-Commit
+# When should a decoder stay silent?
 
-*Parent index: [`math_details.md`](../../math_details.md) · Overview: [`math.md`](../../math.md) · Header: [`include/bobcat/bobcat.h`](../../include/bobcat/bobcat.h)*
+[Overview](../../math.md) · [Notation and API](../../math_details.md) · [Worked example](../../codec_details.md) · [Next — Reed–Solomon](02-rs1b-and-qr-headers.md)
 
-Every Bobcat soft decoder (`rs1b`, `golay_short`, `viterbi_wava`, `mlse`, `osd`, `ldpc_hf`, `vara_hf`, wireless adapters, direct or via `bobcat_plan_t`) gates output behind **`bobcat_verify`**: re-encoding candidate wire coordinates, bounding null ($`H_0`$) and rival mass, clearing Neyman–Pearson and Forney gates, and committing staged bytes via a single-use **Verify-Then-Commit (`VTC`)** ticket (Lean 4 theorems **`31–42`**, **`62–64`**).
+A receiver has a best word, a runner-up with one millionth of its weight, and a plausible explanation involving noise alone. Is the best word safe to deliver?
 
----
+## 1. Add the alternatives by hand
 
-## 1. Sign Convention, Quantization & Overflow-Safe `Q8` Ingest
+Take [this exact verifier test](../../tests/verify/kat.cpp). Set the winner's log-mass to 0 bits, the runner-up's to −20, the known reference evidence to +20 and the prior log-odds of noise to 0.
 
-### 1.1 Canonical LLR Units and Symmetric Clamping
+Both candidates pass re-encoding. The list is complete.
 
-Bobcat enforces one wire-bit sign convention across all **67** C99 exports (`8` concrete backends — `Scalar` plus `7` SIMD tiers incl. `WASM_SIMD128` — and `Auto` dispatch):
+Relative to the winner, the runner-up has weight $`2^{-20}`$. So does noise after crediting the reference.
 
-- **Positive** LLR (`+LLR`) favors wire bit $`0`$; **negative** LLR (`-LLR`) favors wire bit $`1`$; exact $`0`$ is an erasure (sliced deterministically to $`0`$ for tie ordering).
-- Public `bobcat_llr_t` views (`bobcat_llr_i8`, arbitrary-byte-alignment-safe `bobcat_llr_i16`) carry `width = 8` (`int8_t` in `Q3`, $`1/8`$ bit of $`\log_2(P(0)/P(1))`$) or `width = 16` (`int16_t` in `Q8`, $`1/256`$ bit), up to `BOBCAT_MAX_OBSERVATIONS = 65536` samples per observation/reference span (and per chunk strip on `bobcat_short_decode_batch`, whose aggregate batch span may be larger).
+Together they weigh $`2^{-19}`$. The winner has **19 bits of posterior log-odds**, even though it leads the runner-up by 20.
 
-Before negation, scaling, or magnitude extraction, two's-complement minima are clamped symmetrically so $`\lvert x \rvert`$ never overflows:
+| `fa_bits` | `odds_bits` | `looks` | Noise test | Posterior test | `accepted` |
+| ---: | ---: | ---: | --- | --- | ---: |
+| 20 | 19 | 1 | 20 ≥ 20 | 19 ≥ 19 | 1 |
+| 20 | 20 | 1 | 20 ≥ 20 | 19 < 20 | 0 |
+| 20 | 19 | 2 | 20 < 21 | 19 ≥ 19 | 0 |
 
-```math
-\tilde{x}_8 = \max(-127,\, x_8), \qquad
-\tilde{x}_{16} = \max(-32767,\, x_{16}).
-```
+All three standalone `bobcat_verify` calls return `BOBCAT_OK`. It means the calculation finished.
 
-Every sample converts to canonical signed `Q8` (`int16_t` in $`[-32767, +32767]`$) via 64-bit integer multiplication, round-to-nearest ties-to-even (`RNE`), and explicit sign restoration (zero FP ops, zero implementation-defined signed shifts):
+Only the first result authorizes using `winner`. A soft **decoder** with a rejected proposal withholds its output and reports failure.
 
-```math
-\ell_i = \mathrm{sat}_{32767}\!\left(\mathrm{RNE}\!\left(\frac{s_{\mathrm{q16}} \cdot u_i}{2^{16}}\right)\right), \qquad
-u_i = \begin{cases} 32\,\tilde{x}_{8,i}, & \text{width} = 8, \\ \tilde{x}_{16,i}, & \text{width} = 16, \end{cases}
-```
+## 2. What numbers enter the calculation?
 
-where `llr_scale_q16` $`= s_{\mathrm{q16}} \in [1, 262144]`$ (default $`65536 = 1.0`$). Any modification from the minimum clamp or post-scale saturation sets `BOBCAT_V_CLAMPED`. Scaling applies **once on ingest**; final scoring runs on canonical `Q8`. For multi-frame optical stacking (`1 <= len <= 65536`), `bobcat_llr_accumulate` adds glare-unmasked weighted frames ($`\mathrm{sat}_{[-32767,32767]}(a_i + w \cdot \max(-127,f_i))`$) and `bobcat_llr_finalize_i8` rescales $`\tilde{a}_i = \max(-32767,a_i)`$ when $`M = \max_i \lvert \tilde{a}_i \rvert \gt 127`$ via sign-preserving `Q15` round-half-up ($`\mu = \lfloor(127 \cdot 2^{15} + \lfloor M/2 \rfloor)/M\rfloor`$, $`(\lvert \tilde{a}_i \rvert \mu + 2^{14}) \gg 15`$).
+Bobcat uses base-two log-likelihood ratios (LLRs). Positive favors wire bit 0, negative favors 1.
 
-### 1.2 Coherent BPSK Quantizer (`bobcat_quantize`, `bobcat_channel_model_t`)
+Zero contributes no evidence to either. A hard slice based on `ell < 0` breaks a zero tie toward 0.
 
-`bobcat_channel_model_t` (`4 B`, `sigma2_q20 > 0`) separates quantization from `bobcat_verify_policy_t` (`40 B`, `es_n0_q20 = 0` default). For unit-amplitude coherent BPSK $`y_{\mathrm{real}} = y / 4096`$ (`int16_t` Q12) and $`\sigma^2 = s / 2^{20}`$, $`L = 2 y_{\mathrm{real}} / (\sigma^2 \ln 2)`$; with $`C_{\ln 2} = 1549082005 = \mathrm{round}(2^{30}/\ln 2)`$ and $`q \in \{8, 256\}`$ (`width` $`8`$ or $`16`$), `bobcat_quantize` computes:
+| Quantity | Representation | Units per bit |
+| --- | --- | ---: |
+| `bobcat_llr_i8` input | Signed Q3 | 8 |
+| `bobcat_llr_i16` input and normalized samples | Signed Q8 | 256 |
+| `log_mass_lo`, `log_mass_hi`, `reference_lo`, `omitted_hi`, `log_post_ratio` | Signed Q16 | 65,536 |
+| `fa_bits`, `odds_bits`, `pfa_bound_log2` | Whole bits | 1 |
 
-```math
-\ell_q = \mathrm{sat}_{q}\!\left(\mathrm{RNE}\!\left(\frac{512\, y\, q \cdot 1549082005}{s \cdot 2^{30}}\right)\right),
-```
-
-clamping to $`[-127, 127]`$ / $`[-32767, 32767]`$. At `sigma2_q20 = 524288` ($`\sigma^2 = 0.5`$), Q12 $`\{0, 256, 4096, -4096, 32767, -32768\}`$ maps bit-exactly to `Q3` $`\{0, 3, 46, -46, 127, -127\}`$ and `Q8` $`\{0, 92, 1477, -1477, 11818, -11819\}`$ (Q12 `-32768` is a valid amplitude; raw LLR `INT16_MIN` clamps on ingest).
-
-### 1.3 `Int64` Accumulation Headroom (Theorem `31`)
-
-Up to `BOBCAT_MAX_OBSERVATIONS = 65536` samples enter one codeword or reference span (`bobcat_short_decode_batch` strip-ingests `looks * obs_bits` in bounded chunks), and in IR-HARQ a mother coordinate receives up to $`8`$ visits. Since $`8 \times 32767 = 262136`$ and $`65536 \times 32767 = 2{,}147{,}418{,}112 \lt 2^{31}`$, all summed magnitudes and `Q16` intermediates stay strictly inside signed 64-bit bounds (`BobcatBounds.llr_clamp_safe`).
-
----
-
-## 2. Null-Hypothesis Model & Neyman–Pearson False-Acceptance Gate
-
-### 2.1 Conditional Joint Sign Model (`BOBCAT_MODEL_SIGN`) & Bit vs `Q16` Units
-
-Condition on the full vector of canonical LLR magnitudes $`\mathbf{m} = (m_1, \dots, m_N)`$ with $`m_i = \lvert \ell_i \rvert / 256 \ge 0`$ (in **bits**), and let $`S = \{i : m_i \gt 0\}`$:
-
-- **Null hypothesis ($`H_0`$):** Conditioned on $`\mathbf{m}`$, signs across all $`i \in S`$ are **conditionally jointly independent fair coins** ($`P_0(\mathbf{s}_S \mid \mathbf{m}) = 2^{-\lvert S \rvert}`$).
-- **Signal hypothesis ($`H_1`$ for wire template $`c \in \{0, 1\}^N`$):** Conditioned on $`(c, \mathbf{m})`$ for $`c`$ drawn from a predeclared codebook $`\mathcal{C}`$ of $`M`$ equiprobable messages, agreement indicators across $`i \in S`$ are **also conditionally jointly independent**, with per-coordinate probabilities:
+For sample $`x`$, first remove the asymmetric minimum, then scale once. Here $`s`$ is `llr_scale_q16`, from 1 to 262,144, with default 65,536. RNE rounds to nearest with ties to even.
 
 ```math
-P_1(\text{agree}_i \mid c_i, \mathbf{m}) = \frac{1}{1 + 2^{-m_i}}, \qquad
-P_1(\text{disagree}_i \mid c_i, \mathbf{m}) = \frac{2^{-m_i}}{1 + 2^{-m_i}}.
+u_8=32\max(x,-127),\qquad u_{16}=\max(x,-32767).
 ```
-
-Because both $`H_0`$ and $`H_1`$ factorize over $`i \in S`$ given $`\mathbf{m}`$, dividing by $`P_0(\text{sign}_i \mid \mathbf{m}) = 1/2`$ yields the exact per-coordinate base-2 log-likelihood ratio (in **bits**):
 
 ```math
-\log_2 \frac{P_1(\ell_i \mid c_i, \mathbf{m})}{P_0(\ell_i \mid \mathbf{m})}
-= 1 - \log_2\!\bigl(1 + 2^{-m_i}\bigr) - m_i \cdot \mathbf{1}\bigl[\mathrm{hard}(\ell_i) \ne c_i\bigr].
+\ell=\operatorname{clip}_{[-32767,32767]}
+  \left(\operatorname{RNE}\left(\frac{s\,u_{\mathrm{width}}}{65536}\right)\right).
 ```
 
-Zero observations ($`m_i = 0`$) and punctured positions contribute $`0`$. Defining disagreement cost $`D(c) = \sum_{i : \mathrm{hard}(\ell_i) \ne c_i} m_i`$ (in bits; $`D_{\mathrm{q8}}(c) = 256\,D(c)`$ in `Q8`) against the **re-encoded transmitted** template, the bit-valued prior-weighted candidate evidence $`A(c)`$ and held-out reference evidence $`R`$ ($`M = 1`$, $`0`$–$`32{,}768`$ disjoint sign-aligned known symbols streamed across all soft decoders) are:
+[Normalization](../../src/core/metrics.hpp) multiplies unsigned magnitudes in 64 bits and restores the sign. Clamping a minimum or saturating a scaled value sets the clamp indicator.
+
+For one pass, even 65,536 magnitudes of 32,767 sum to 2,147,418,112. The [Lean bound](../../proofs/bobcat_bounds/BobcatBounds/Verify.lean) covers the wider Q16 distance and up to eight visits per coordinate.
+
+### How does the sample quantizer get a log-likelihood?
+
+For unit-amplitude coherent BPSK with samples $`y/4096`$ and positive noise variance $`v/2^{20}`$, the real-valued LLR is $`2(y/4096)/((v/2^{20})\ln 2)`$. Pass signed 16-bit Q12 samples and `sigma2_q20 = v` to `bobcat_quantize`. Use $`q=8`$ or $`256`$ to select the output units.
 
 ```math
-A(c) = \sum_{i} \Bigl(1 - \log_2\bigl(1 + 2^{-m_i}\bigr)\Bigr) - D(c) - \log_2 M, \qquad
-R = A(\text{reference})\big|_{M = 1}.
+x=\operatorname{clip}\left(\operatorname{RNE}
+  \left(\frac{512\,y\,q\cdot1549082005}{v\cdot 2^{30}}\right)\right).
 ```
 
-**Units (`bits` vs `Q16`, `65,536 = 1` bit):** C99 log-masses/log-odds are signed 64-bit **`Q16`** integers with outward brackets $`A_{\mathrm{lo,q16}}(c) \le 65536\,A(c) \le A_{\mathrm{hi,q16}}(c)`$ and $`R_{\mathrm{lo,q16}} \le 65536\,R`$. `BOBCAT_CHECK_SYNC` requires $`\ge 1`$ nonzero post-scale `Q8` reference sample with $`R_{\mathrm{lo,q16}} \ge 0`$; `POCSAG31/32` requires $`\ge 32`$ reference samples with $`\ge 1`$ nonzero post-scale sample in the first `32` sync positions (`<= 2` negative); **`BOBCAT_OSD_FLAG_DMIN_TAIL` requires `>= 32` nonzero post-scale reference samples** with $`R_{\mathrm{lo,q16}} \ge 0`$. On 2-copy `QR_FORMAT`/`QR_VERSION`, Bobcat sums placements in `int32` for ranking while scoring all $`2n`$ samples separately under `MODEL_SIGN` (pre-stacked `copies = 1` uses an $`n`$-sample normalizer).
+The [scalar implementation](../../src/verify/kernels/common.hpp) cancels powers of two before the multiply. At `sigma2_q20 = 524288` the [test vector](../../tests/verify/kat.cpp) is
 
-**Coordinate Independence, Conditional Symmetry & Zero-CRC Guard:** The `MODEL_SIGN` factorization requires **two distinct properties** given $`\mathbf{m}`$: (1) **conditional fair-coin sign symmetry** ($`P_0(s_i = +1 \mid \mathbf{m}) = 1/2`$), which residual DC bias breaks even if coordinates remain independent; and (2) **mutual coordinate independence** *within* $`H_0`$ given $`\mathbf{m}`$ (and of agreement indicators *within* $`H_1`$ given $`(c, \mathbf{m})`$), which marginal symmetry alone does not imply (e.g. one shared sign $`S \in \{\pm 1\}`$) and which correlated demappers or tone jammers violate. Pilot-median-normalized `QRN` qualifies for `MODEL_SIGN` under these declared conditional symmetry, independence, and signal-likelihood channel assumptions; biased or correlated channels must gate via `BOBCAT_MODEL_REFERENCE` on independent pilots (paired with `TAIL_CELL`). Zero-seeded CRCs (`FT8`, `MSK90`, `FST101`, `FST74`) also reject all-zero payloads.
+| Q12 sample | 0 | 256 | 4,096 | −4,096 | 32,767 | −32,768 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Q3 output | 0 | 3 | 46 | −46 | 127 | −127 |
+| Q8 output | 0 | 92 | 1,477 | −1,477 | 11,818 | −11,819 |
 
-### 2.2 Fair-Coin Mixture Mean & Multi-Look Union Bound (Theorems `37–39`)
+The minimum Q12 **amplitude** is valid. The symmetric input clamp applies to **LLRs**.
 
-Let $`F = \texttt{fa\_bits} \in [20, 60]`$ (bits) and $`J = \lceil \log_2(\texttt{looks}) \rceil \in \{0, \dots, 20\}`$ be the **whole-bit** Bonferroni penalty for `looks` $`\in [1, 1048576]`$. In **`Q16` units**, the Neyman–Pearson gate requires winner $`w`$ to satisfy:
+### How does camera stacking affect the scale?
+
+For 1–65,536 coordinates, `bobcat_llr_accumulate` adds $`w\max(-127,f_i)`$ to each signed 16-bit accumulator, saturating to ±32,767. The unsigned 16-bit weight applies to the frame. A nonzero glare byte suppresses that contribution.
+
+Let $`M`$ be the largest magnitude after clamping −32,768 to −32,767. `bobcat_llr_finalize_i8` copies values when $`M\le127`$. Otherwise it restores signs after rounding the scaled magnitudes with
 
 ```math
-E_{\mathrm{q16}} = \begin{cases} R_{\mathrm{lo,q16}} + A_{\mathrm{lo,q16}}(w), & \texttt{BOBCAT\_MODEL\_SIGN}, \\ R_{\mathrm{lo,q16}}, & \texttt{BOBCAT\_MODEL\_REFERENCE}, \end{cases}
-\qquad
-E_{\mathrm{q16}} \ge (F + J) \cdot 65536.
+\mu=\left\lfloor\frac{127\cdot 2^{15}+\lfloor M/2\rfloor}{M}\right\rfloor,\qquad
+r_i=\left\lfloor\frac{\lvert a_i\rvert\mu+2^{14}}{2^{15}}\right\rfloor.
 ```
 
-**Theorem (Dependency-Free Multi-Look False-Acceptance Bound).** Under conditional coordinate independence within $`H_0`$ given $`\mathbf{m}`$ and within $`H_1`$ given $`(c, \mathbf{m})`$, for any fixed codebook $`\mathcal{C}`$ of size $`M`$ and independent reference sequence, since $`R_{\mathrm{lo,q16}} + A_{\mathrm{lo,q16}}(w) \le 65536\,(R + A(w))`$:
+This conversion uses half-up magnitude rounding. It cannot undo saturation. Calibrate the combined observations on the scale you actually feed to the decoder.
+
+## 3. How much evidence does a sign supply?
+
+Write $`m_i=\lvert\ell_i\rvert/256`$ in bits. Under `BOBCAT_MODEL_SIGN`, condition on the **entire** magnitude vector.
+
+Under the null hypothesis $`H_0`$ (noise), the nonzero signs must be mutually independent fair coins. A shared random sign can be individually fair at every position and still violate this assumption.
+
+For a transmitted word $`c`$ under $`H_1`$, model independent agreements given the word and magnitudes. The probabilities of agreement and disagreement are proportional to $`1`$ and $`2^{-m_i}`$. Dividing by the fair-coin probability gives the contribution
 
 ```math
-2^{(R_{\mathrm{lo,q16}} + A_{\mathrm{lo,q16}}(w))/65536} \le 2^{R + A(w)} \le \sum_{c \in \mathcal{C}} \frac{1}{M}\frac{P_1(\ell_{\mathrm{ref}}, \ell_{\mathrm{data}} \mid c, \mathbf{m})}{P_0(\ell_{\mathrm{ref}}, \ell_{\mathrm{data}} \mid \mathbf{m})}, \qquad
-\mathbb{E}_0\!\left[\sum_{c \in \mathcal{C}} \frac{1}{M}\frac{P_1(\ell_{\mathrm{ref}}, \ell_{\mathrm{data}} \mid c, \mathbf{m})}{P_0(\ell_{\mathrm{ref}}, \ell_{\mathrm{data}} \mid \mathbf{m})}\right] \le 1.
+a_i(c_i)=1-\log_2(1+2^{-m_i})
+          -m_i\,\mathbf{1}\{\operatorname{hard}(\ell_i)\ne c_i\}.
 ```
 
-By Markov's inequality on each look and a union bound across all $`\texttt{looks}`$ trials (requiring **no independence** between looks, and immune to list pruning or CRC folding):
+At zero this is zero. A strong match approaches **one bit** against noise. A strong mismatch costs almost the full magnitude.
+
+This explains why a word can beat a rival by dozens of bits and still fail the noise test.
+
+For $`M`$ equiprobable messages, re-encode each candidate in transmission order. Let $`A(c)`$ include its prior.
+
+Sign-align each independently observed reference against the known sequence, so agreement is positive. The reference has just one possible template.
 
 ```math
-P_0(\text{any accept})
-\le \texttt{looks} \cdot 2^{-(F + J)}
-\le 2^{-F}.
+A(c)=\sum_i a_i(c_i)-\log_2 M,\qquad R=\sum_{i\in\mathrm{ref}}a_i(0).
 ```
 
-At default `fa_bits = 20`, $`P_0(\text{any accept}) \le 2^{-20} \approx 9.5367 \times 10^{-7}`$. Structurally, an **extended Golay $`(24, 12, 8)`$** word (`M17`) alone yields at most $`24 - 12 = 12`$ bits in `MODEL_SIGN`, so meeting `fa_bits >= 20` requires genuine held-out reference symbols (`rx.reference`) rather than lowering $`F`$.
+Data and reference samples must be disjoint. Do not reuse a sync observation or count a CRC twice.
 
----
+A check already built into the codebook changes the prior once. Passing that check supplies no additional independent likelihood.
 
-## 3. Forney Bayes-Risk Rule, Omitted Mass & Calibrated Cells
+### How many reference signs are enough?
 
-### 3.1 Analytic Posterior Bound & Multi-Look Polarity Penalties (Theorems `34–36`)
+A normal M17 word can supply at most $`24-12=12`$ bits on its own. `fa_bits` starts at 20. Even perfect ranking cannot make up that shortfall.
 
-Passing the null test blocks false alarms on pure noise, not wrong-codeword delivery when signal is present. Let $`h_{\mathrm{q16}} \in [0, 32 \cdot 65536]`$ (`log_h0_h1_q16`, `Q16`), $`b = \texttt{odds\_bits} \in [0, 30]`$ (bits), and $`U_{\mathrm{q16}} = \texttt{omitted\_hi}`$ upper-bound the prior-weighted `Q16` log-mass of all valid codewords **not** retained in the deduplicated candidate list (`<= 64`), prior to multiplying by $`2^{R_{\mathrm{lo,q16}}/65536}`$.
+There is no fixed sufficient sync length independent of signal quality.
 
-With winner lower bound $`A_{\mathrm{lo,q16}}(w)`$, surviving non-winning rival upper bounds $`A_{\mathrm{hi,q16}}(j)`$, reference bound $`R_{\mathrm{lo,q16}}`$, and null shift $`\Delta_{\mathrm{null,q16}} \ge 0`$ (`0` except on multi-look batches and polarity-invariant Class B calls, including 1-look Class B calls where $`\Delta_{\mathrm{null,q16}} = 65536`$), `bobcat_verify` folds alternative `Q16` log-mass $`B_{\mathrm{q16}}`$ in exact executable order—null term first, surviving rivals (excluding exact-membership failures) in strict ascending index order, then `omitted_hi` ($`U_{\mathrm{q16}}`$) last—because outward-rounded `Q16` `logadd_hi` is non-associative at the ULP level:
+- For a requested `BOBCAT_CHECK_SYNC`, supply genuine nonzero post-scale evidence with a nonnegative lower reference score. Profiles can require more.
+- Both POCSAG profiles inspect the first 32 reference samples. At least one must be nonzero and at most two may be negative.
+- The optional [distance bound for OSD](03-short-block-and-osd.md) needs at least 32 nonzero samples after scaling.
+
+The reference span limit is 65,536 samples. [Reference scoring](../../src/verify/posterior.cpp) streams 256 samples at a time.
+
+A standalone verifier receives a bound and check flags from its caller. It has no raw reference to inspect.
+
+## 4. How do several chances to accept affect the noise test?
+
+Let $`F`$ be `fa_bits` (20–60), $`L`$ the effective `looks` (1–1,048,576), and $`J=\lceil\log_2 L\rceil`$. In bits, the Neyman–Pearson test is
 
 ```math
-B_{\mathrm{q16}} = \mathrm{LSE}_{\mathrm{hi}}\!\Bigl(h_{\mathrm{q16}} + \Delta_{\mathrm{null,q16}} - R_{\mathrm{lo,q16}},\; \bigl\{A_{\mathrm{hi,q16}}(j)\bigr\}_{j \ne w,\,\text{valid}},\; U_{\mathrm{q16}}\Bigr),
-\qquad
-Q_{\mathrm{q16}} = A_{\mathrm{lo,q16}}(w) - B_{\mathrm{q16}}.
+E\ge F+J,\qquad
+E=\begin{cases}
+R_{\rm lo}+A_{\rm lo}(w)\quad\text{sign model},\\
+R_{\rm lo}\quad\text{reference model}.
+\end{cases}
 ```
 
-**Exact Multi-Look & Polarity Penalties (`N * pol_mult` in `src/golay/api.cpp`):** For any $`N`$-look short-block call (`N = 1` on `bobcat_golay_short_decode_soft` or `N >= 1` on `bobcat_short_decode_batch`), let `pol_mult` $`= 2`$ when `BOBCAT_SHORT_FLAG_POLARITY_INVARIANT` is set and $`1`$ otherwise ($`N \cdot \mathrm{pol\_mult} \le 1{,}048{,}576`$):
-- **Neyman–Pearson Gate:** Automatically raises `effective_looks = max(policy.looks, N * pol_mult)` with whole-bit penalty $`J = \lceil \log_2(\texttt{effective\_looks}) \rceil`$.
-- **Forney Posterior Gate:** On **non-antipodal (Class B)** profiles, `POLARITY_INVARIANT` merges $`+\ell`$ and $`-\ell`$ lists ($`2M`$ templates/look), adding $`\Delta_{\mathrm{null,q16}} = \lceil 65536 \log_2(N \cdot \mathrm{pol\_mult}) \rceil`$ (`+65,536` even when $`N = 1`$). On **antipodal (Class A)** profiles ($`\mathbf{1} \in \mathcal{C}`$, where `msb == 0` half-space $`M/2`$ across $`2`$ polarities equals the $`M`$-codeword prior), $`\Delta_{\mathrm{null,q16}} = \lceil 65536 \log_2(N) \rceil`$, while `ANTIPODAL_HALF_SPACE` *without* `POLARITY_INVARIANT` halves the codebook to $`M/2`$ (`prior_q16 -= 65536`).
+`BOBCAT_MODEL_REFERENCE` requires a matching calibrated cell. Its noise test rests on independent reference evidence. The option alone cannot validate biased or correlated receiver data.
 
-Under **Forney's erasure rule** (`BobcatBounds.forney_erasure_optimal`), accepting iff $`Q_{\mathrm{q16}} \ge b \cdot 65536`$ ensures $`P(\text{wrong} \mid y) \le 1 / (1 + 2^{Q_{\mathrm{q16}}/65536}) \le 1 / (1 + 2^b)`$. `omitted_hi = BOBCAT_LOG_ZERO` is valid in analytic mode **only** when `BOBCAT_V_COMPLETE` is set.
+### Why does the bound hold even if the search prunes candidates?
 
-**Three Analytic Tail Constructions:**
-
-1. **Exhaustive & Block-Folded Enumeration:** Small codes (`QR_FORMAT`, `QR_VERSION`, `BT_HEC`, `P25_NID`, `DMR_QR16`, VARA control) fold all non-retained codewords directly into `omitted_hi`. `M17` Turyn Golay soft-ML retains the **top 2** distinct codewords and folds the remaining **4,094** across 64 unrolled eight-term quotient groups via `fast_lse_hi_nz` in `m17_propose_soft_turyn` (while multi-look competing-mass folding in `m17_look_competing_bounds` retains the bit-exact 8-term `acc_rel - group_max >= 8193 * 256` group skip).
-2. **Sum-Product Trellis Dual Pass:** Syndrome-cut and convolutional trellises run outward-rounded sum-product partition accumulation alongside min-sum list search, or bound discarded frontier partitions via `ctz64`-indexed disjoint prefix groups.
-3. **Sorted-Pivot, `d_min` DP-Shell & Dual Check Reweighting Bounds:** Incomplete linear decoders (`OSD`, `LDPC_HF`) combine sorted-pivot shells (tightened on `EBCH128`/`QR1H`/`QR2H` when `BOBCAT_OSD_FLAG_DMIN_TAIL` is enabled with $`\ge 32`$ nonzero reference samples) with CSR 1-row and 2-row XOR parity-check dual reweighting (`BobcatBounds.dual_check_reweighting_lb`).
-
-### 3.2 Calibrated Observation-Cell Bound (`BOBCAT_TAIL_CELL`, Theorem `41`)
-
-External `bobcat_verify` calls reject `BOBCAT_TAIL_CELL` (`BOBCAT_ERR_CALIBRATION`); it is reserved strictly for internal single-decision decoders matching **`C = 161` holdout-certified cells** in `data/calibration.json` (**`678,000,000` noisy $`H_1`$ trials** across `looks = 1` [`79`], `2` [`68`], `12` [`12`], `16` [`2`]; multi-look `bobcat_short_decode_batch` `looks > 1` rejects with `BOBCAT_ERR_CALIBRATION`). Letting $`Q_{\mathrm{dom}} = 2^{48}`$, each cell pins outward `Q48` Clopper–Pearson bounds $`l_{\mathrm{q48}} = \lfloor Q_{\mathrm{dom}} l \rfloor`$ ($`l \le P(T \mid H_1)`$) and $`u_{\mathrm{q48}} = \lceil Q_{\mathrm{dom}} u \rceil`$ ($`u \ge P(\text{wrong} \mid H_1, T)`$, combining omitted and listed-lost errors) at familywise $`\alpha_{\mathrm{total}} = 10^{-3}`$.
-
-- **Cell Registration Lookup (`calibration.cpp`):** Matches structural cell spec, nonzero `calibration_id`, `model`, `fa_bits`, `odds_bits`, `looks`, `llr_scale_q16` in `[min_llr_scale_q16, max_llr_scale_q16]`, and nonzero `es_n0_q20` meeting the cell SNR floor.
-- **Calibrated Event $`T`$ (`posterior.cpp`):** Requires the full conjunction: `CHECKS_PASS`, `NP_PASS`, no `TIE`, `count >= cell.min_cands`, `observed_ref_bits >= max(cell.cal_ref_bits, cell.min_ref_bits)`, `e_np - np_req >= cell.min_np_excess_q16`, and either no surviving rival or truncated-list margin $`\ge (\texttt{odds\_bits} + 1) \cdot 65536`$.
-- **Lean Integer Theorem vs Fractional Extension vs Runtime Fixed-Point:** `BobcatBounds.decision_cell_posterior` proves the integer $`h`$ inequality with separate omitted/listed-lost bounds $`u_m, u_w`$ under premise `hBadSum` ($`u_m + u_w \lt Q_{\mathrm{dom}}`$). Runtime `u_q48` represents the combined aggregate upper bound $`u_m + u_w`$ (`hBadSum`); extending to fractional $`h = h_{\mathrm{q16}} / 65536`$ yields $`P(\text{wrong} \mid T) \le 1/(1 + 2^{Q_{\mathrm{cell}}})`$:
+Fix the codebook and the observation model before looking at the data. For any selected winner $`w`$, its weighted likelihood ratio is at most the full mixture
 
 ```math
-Q_{\mathrm{cell}} = \log_2 \frac{(Q_{\mathrm{dom}} - u_{\mathrm{q48}})\, l_{\mathrm{q48}}}{u_{\mathrm{q48}}\, l_{\mathrm{q48}} + 2^{h - F} Q_{\mathrm{dom}}^2},
-\qquad
-M_{\mathrm{wrong}}(T) \cdot 2^F (Q_{\mathrm{dom}} - u_m - u_w)\, l_{\mathrm{q48}}
-\le M_{\mathrm{correct}}(T) \cdot \bigl(2^F (u_m + u_w)\, l_{\mathrm{q48}} + 2^h Q_{\mathrm{dom}}^2\bigr).
+2^{R_{\rm lo}+A_{\rm lo}(w)}
+\le \sum_{c\in\mathcal C}\frac{1}{M}
+   \frac{P_1(y_{\rm ref},y_{\rm data}\mid c,\mathbf m)}
+        {P_0(y_{\rm ref},y_{\rm data}\mid\mathbf m)}.
 ```
 
-At runtime (`calibration.cpp`), upward-rounded `Q60` fractional exponential factors and directed ratio arithmetic conservatively lower-bound `log_post_ratio` ($`\le \lfloor 65536\, Q_{\mathrm{cell}} \rfloor`$), while `BOBCAT_V_FORNEY_PASS` performs the exact 128-bit integer comparison $`\mathrm{den}_{96} \le (\mathrm{num}_{96} \gg b)`$.
-
-### 3.3 No Double Credit & Hard vs Soft Result Separation (Theorem `40`)
-
-A deterministic CRC or parity check enforced during proposal search (CRC-folded FT8 OSD or 48-D affine VARA `k=128` rescue) renormalizes over valid messages once and yields **zero** extra evidence bits (`BobcatBounds.joint_check_no_double_credit`). Surviving unconsumed check rank is reported in `bobcat_verify_result_t.residual_rank` strictly on **soft** results (`bobcat_soft_result_t`, `64 B`). By contrast, **hard** BDD decoders (`bobcat_rs1b_decode`, `bobcat_golay_short_decode`, `bobcat_plan_decode`) return `bobcat_hard_result_t` (`20 B`: `{status, kind, corrected, erased_used, failing_word_index}`), carrying **no** `bobcat_verify_result_t`, no `residual_rank`, and no posterior claim.
-
----
-
-## 4. Exact `Q16` Directed Log-Sum-Exp Arithmetic (Theorems `32–33`)
-
-To eliminate `libm` divergence across x86-64 and ARM64, `bobcat_verify` evaluates base-2 log-sum-exp strictly in signed `Q16` (`1 bit = 65536`) using an 8,193-entry table:
+The mixture has null expectation at most one under the stated model. Markov's inequality bounds a single opportunity by $`2^{-(F+J)}`$. A union bound over the opportunities gives
 
 ```math
-f(j) = 65536 \log_2\!\bigl(1 + 2^{-j / 256}\bigr), \qquad 0 \le j \le 8192, \qquad f(0) = 65536.
+P_0(\text{any acceptance})\le L\,2^{-(F+J)}\le 2^{-F}.
 ```
 
-Both `floor` and `ceil` tables are stored (`BobcatBounds.logadd_table_encloses`). For `Q16` log-masses $`a, b`$ with $`\delta = \lvert a - b \rvert`$:
+The looks can be dependent. The assumptions **within** a look still matter.
 
-- **Upper fold (`logadd_hi`):** $`\max(a, b) + \mathrm{ceil\_tab}[\lfloor \delta / 256 \rfloor]`$ for $`\lfloor \delta / 256 \rfloor \le 8192`$, else $`\max(a, b) + 1`$.
-- **Lower fold (`logadd_lo`):** $`\max(a, b) + \mathrm{floor\_tab}[\lceil \delta / 256 \rceil]`$ for $`\lceil \delta / 256 \rceil \le 8192`$, else $`\max(a, b)`$.
+The default bound of about 0.000000954 concerns pure noise under this model. It does not bound every wrong delivery when a signal is present.
 
-`BOBCAT_LOG_ZERO` (`INT64_MIN`) is the additive identity. In the standalone boundary fixture (`fa_bits = 20`, `odds_bits = 19`, `looks = 1`, candidates `(0, 0)` and `(-1310720, -1310720)`, `reference_lo = 1310720`, `COMPLETE`), null term $`2^{-20}`$ plus runner-up $`2^{-20}`$ gives $`B_{\mathrm{q16}} = -1245184`$ and $`Q_{\mathrm{q16}} = +1245184`$ (`accepted = 1`, `flags = 63`); raising `odds_bits` to `20` clears `FORNEY_PASS`, and raising `looks` to `2` lifts the NP threshold to `21` bits, clearing `NP_PASS`.
+An RS batch needs at least one look per word, even though each soft word can try many hypotheses. A short-code batch takes the maximum of the declared count and the actual number of alignments times the polarity count. See [the policy table](../USAGE.md) for LDPC, HF sessions and QR symbols.
 
----
+## 5. When is erasure cheaper than choosing?
 
-## 5. Look Budgets, Workspace-Prefix Diagnostics & `VTC` Safety (Theorems `42`, `62–64`)
+Let $`h`$ be `log_h0_h1_q16` divided by 65,536 (0–32), $`b`$ be `odds_bits` (0–30), and $`U`$ an upper log-bound on the total prior-weighted mass outside the retained list. Let $`\Delta`$ be the shift for competing alignments, zero for an ordinary single word. In bits the log-weight of all alternatives is
 
-| Decision Path | Minimum Predeclared `looks` |
-|---|---|
-| Single proposal family + one gate (1-word RS 64 lanes, QR `copies=1..2`, trellis list, 4-pass WAVA, 1 OSD order) | `1` (effective `max(policy.looks, N * pol_mult)` on short-block calls, `pol_mult = 2` if `POLARITY_INVARIANT` else `1`) |
-| Jointly accepted `words`-codeword `bobcat_rs1b_decode_soft` batch | `words` (`policy.looks >= words`) |
-| `bobcat_ldpc_hf_decode` with OSD rescue (`order >= 1`) | `2` (`1` when `order == 0`) |
-| VARA HF `eBCH` control (`OSD-2` then `OSD-3`) / bulk IR-HARQ (`rate = q in 0..4`) | `2` (control) / `(k == 128 ? 8 : 4) * (5 - q)` (bulk) |
-| BLE Coded PHY (`1 -> 8 -> 16 -> 32` CRC list) / experimental ADS-B | `1` per preselected window and mode |
+```math
+B=\log_2\left(2^{h+\Delta-R_{\rm lo}}+
+      \sum_{j\ne w,\;\mathrm{possible}}2^{A_{\rm hi}(j)}+2^U\right).
+```
 
-Every soft and batch decoder stages candidates strictly inside the caller's 64-byte-aligned workspace:
+Forney's erasure decision requires $`Q=A_{\rm lo}(w)-B\ge b`$. With valid bounds and model, the alternative posterior probability is at most $`1/(1+2^b)`$ on acceptance. Increasing `odds_bits` can turn a plausible decode into an erasure without changing the winner.
 
-1. **Mandatory Gate (`verified_commit_required`):** Commit helpers require a single-use `VerifiedTicket` issued only when `H0 | NP_PASS | FORNEY_PASS | CHECKS_PASS | TAIL_BOUND` are set and `TIE` is clear. (Standalone `bobcat_verify` returns `BOBCAT_OK` whenever evaluation completes; callers must check `out->accepted != 0`.)
-2. **Zero Speculative Stores & Workspace Diagnostics (`failure_no_store`):** Non-`BOBCAT_OK` decoder calls leave caller outputs, reports, and HARQ state **byte-for-byte untouched**. Post-rejection soft (`WsSoftDiagBlock`) or hard (`WsHardDiagHeader`) diagnostics stage at `ws.data` offset `0` (`bobcat_workspace_soft_diag` / `bobcat_workspace_hard_diag`) and are cleared on validated decoder entry, `BOBCAT_OK`, and `bobcat_verify` entry (pre-workspace, overlap, and RS soft-erasure syntax errors leave workspace untouched; hard RS clears stale diagnostics before per-byte erasure checks).
-3. **Atomic Batch Commit (`batch_commit_atomic`):** Multi-word `rs1b` calls verify all `words` lanes before writing outputs (`report_count >= words` writes strictly the first `words` records).
+For a short-code batch with $`N`$ alignments, the null shift $`\Delta`$ is $`\log_2 N`$, rounded upward in Q16. If both polarities are searched on a code whose complements are **not** already in its codebook, use $`\log_2(2N)`$. This prior adjustment is separate from the whole-bit noise penalty.
+
+### What belongs in a standalone candidate list?
+
+[`evaluate_candidates`](../../src/verify/posterior.cpp) reads 1–64 entries. Supply indices `0..count−1` in order. Both lower and upper log-mass sequences must be nonincreasing.
+
+Each interval must be ordered, with finite endpoints in ±2⁴⁵ Q16 units. The same finite range applies to the reference and finite tail.
+
+1. The first candidate passing all required checks, including re-encoding, with no failed check is the provisional winner. Failed checks must have been performed.
+2. A later admissible upper bound reaching the winner's lower bound sets `BOBCAT_V_TIE`. A tie blocks delivery even if a deterministic ordering picked a winner.
+3. Failed syndrome, CRC, parity, syntax, session or re-encoding checks exclude a rival from the sum. Failing just sync or track keeps its weight in the denominator.
+4. In analytic mode supply a finite `omitted_hi` unless the list is complete. With `BOBCAT_LOG_ZERO` and no `BOBCAT_V_COMPLETE`, the verifier withholds tail coverage. It cannot infer completeness from the list length.
+
+### Why does addition order matter in fixed point?
+
+For Q16 log-masses $`a,b`$, add to their maximum a correction depending on $`d=\lvert a-b\rvert`$. [The tables](../../src/generated/logadd.inc) enclose
+
+```math
+f(j)=65536\log_2(1+2^{-j/256}),\qquad 0\le j\le8192.
+```
+
+| Fold | Table index | Correction | Beyond the table |
+| --- | --- | --- | ---: |
+| Upper | $`\lfloor d/256\rfloor`$ | Ceiling entry | 1 |
+| Lower | $`\lceil d/256\rceil`$ | Floor entry | 0 |
+
+`BOBCAT_LOG_ZERO` represents zero weight. The upper fold is conservative but can decrease across a bin boundary as an input rises. It is also nonassociative.
+
+The analytic verifier starts with the null term, adds surviving rivals by increasing index and adds the omitted bound last.
+
+In the opening test the result is `19 × 65536 = 1245184`. Add one more unlisted alternative of weight $`2^{-20}`$ and the reported lower bound falls to `1206847`. A 19-bit policy now rejects.
+
+## 6. What does calibration certify?
+
+`BOBCAT_TAIL_CELL` uses an empirical bound for a specific decision event. It is available only inside matching codec paths. Standalone verification and short batches with more than one alignment reject it with `BOBCAT_ERR_CALIBRATION`.
+
+The [holdout data](../../data/calibration.json) record **161 cells and 678,000,000 signal trials**. Of those cells, 146 use the sign model and 15 use the reference model. [The generator](../../tools/gen_cells.py) computes outward Clopper–Pearson intervals with familywise error budget 0.001 split across two sides per cell.
+
+[Lookup](../../src/verify/calibration.cpp) matches the nonzero ID, decoder specification, model, thresholds, look count and scale interval. `es_n0_q20` must be nonzero and reach the cell's floor. An ID from a similar codec is insufficient.
+
+### Which event and which odds does the table bound?
+
+Event $`T`$ needs passed checks, a passed noise test with the registered excess, no tie, enough candidates and enough reference observations. With surviving rivals, the listed-only log-odds must reach $`b+1`$. The decoder supplies no analytic completeness claim or finite omitted term in this mode.
+
+Let $`l`$ lower-bound $`P(T\mid H_1)`$ and $`u`$ upper-bound $`P(\text{wrong}\mid T,H_1)`$ including omitted and listed losses. The calibrated log-odds bound is
+
+```math
+Q_{\rm cell}=\log_2\frac{(1-u)l}{ul+2^{h-F}}.
+```
+
+For Q48 integers $`l_q,u_q`$, the numerator becomes $`(2^{48}-u_q)l_q`$. The denominator is $`u_q l_q`$ plus an upper bound on $`2^{96+h-F}`$ built with upward-rounded Q60 factors. The pass test compares that denominator with the numerator shifted right by $`b`$ in 128-bit arithmetic.
+
+`decision_cell_posterior` in [Verify.lean](../../proofs/bobcat_bounds/BobcatBounds/Verify.lean) covers the rational inequality, fractional factors and integer decision under stated premises. It does not establish that a given receiver matches the holdout distribution.
+
+## 7. Which bytes can change?
+
+A [verification ticket](../../src/core/commit.cpp) binds the staged storage, length, profile, generation and winner. It requires acceptance, a valid winner, finite reported odds, the `H0`, `NP_PASS`, `FORNEY_PASS`, `CHECKS_PASS` and `TAIL_BOUND` flags and no tie. A successful soft commit consumes the ticket.
+
+The decoder publishes the staged bytes and report only on success. RS batches validate every word first. [QR Model 2](07-tpc-and-qr-model2.md) also checks the combined bound.
+
+[HF combining](05-ldpc-and-harq.md) is an explicit state update, separate from decoding.
+
+A rejection can leave diagnostics in scratch. Read them before reusing the workspace. Early argument errors can leave an older diagnostic intact.
+
+Hard decoders return `bobcat_hard_result_t` with correction information and no posterior claim.
+
+[Implementation map](../../code_math.md) · [Proof scope](06-formal-proofs-map.md) · [Next — Reed–Solomon](02-rs1b-and-qr-headers.md)

@@ -1,30 +1,48 @@
-# Bobcat Rust Bindings (`purrfec-bobcat` / `purrfec-bobcat-sys`)
+# Bobcat for Rust
 
-Self-contained, zero-external-dependency Rust bindings for `catid/bobcat` (`BOBCAT_2.0`, all 67 C99 ABI functions across 31 public record structures, two opaque handles, and nine ISA selectors including `Auto` and eight concrete backends).
+Use [`purrfec-bobcat`](bobcat/README.md) for normal Rust code. It gives you typed parameters, borrowed slices, aligned scratch and `Result`. The [`purrfec-bobcat-sys` crate](bobcat-sys/README.md) exposes the C records and functions for FFI users.
 
-## Build & Test
+| I want to… | Start here |
+| --- | --- |
+| Correct a damaged byte | [Five-byte example](bobcat/README.md#how-do-i-correct-one-byte) |
+| Handle a soft rejection | [M17 example](bobcat/README.md#what-can-i-learn-from-a-rejection) |
+| See several codecs in one application | [Runnable demo](bobcat/examples/demo.rs) |
+| Check dimensions, packing or required evidence | [Usage](../../docs/USAGE.md) and [codec guide](../../codec_details.md) |
+| Supply a native library or cross-compile | [Native build options](bobcat-sys/README.md#where-does-the-native-code-come-from) |
 
-From the repository root (no crates.io network access required):
+## How do I run the examples and tests?
 
-```bash
+Start at the repository root with a Rust toolchain, a C++20 compiler and an archiver. The workspace uses Rust 2021. Its only crate dependency is the local `purrfec-bobcat-sys` package.
+
+```sh
 cd bindings/rust
-cargo clippy --workspace --all-targets -- -D warnings
-BOBCAT_RUST_WERROR=1 cargo test --workspace --release
-cargo run --release --example demo
+cargo run --offline --release --example demo
+BOBCAT_RUST_WERROR=1 cargo test --offline --workspace --release
+cargo clippy --offline --workspace --all-targets -- -D warnings
 ```
 
-`purrfec-bobcat-sys` (`build.rs`) compiles `libbobcat` from source with exact per-TU ISA isolation matching `CMakeLists.txt` (`-fno-exceptions -fno-rtti -fno-lto`, baseline/scalar general-register isolation, and isolated x86_64/ARM64 SIMD object TUs across 7 concrete backends + `Auto`). Set `BOBCAT_LIB_DIR` to link against a pre-built CMake library instead.
+The demo corrects eight bytes in a QR RS(26,9) word, then uses M17 Golay, a tail-biting trellis, extended BCH and standalone verification. The last test checks that a failed decision leaves the caller's bytes alone.
 
-## Codec Surfaces
+## How do I use the checkout from another crate?
 
-- **Compiled Immutable Plans & Diagnostics:** `Plan` (`Send + Sync`, steady-state zero-allocation `encode`, `decode`, `decode_soft`, `decode_adsb`), `PlanSpec` (borrowed construction descriptor; intentionally `!Send + !Sync`), `Geometry`, `Workspace::soft_diag`, `Workspace::hard_diag`
-- **Verification, Channel Model & LLR Stacking:** `Context` (`quantize_i8`, `quantize_i16` via `ChannelModel`, `llr_accumulate`, `llr_finalize_i8`, `verify`), `Workspace` (lazy RS1B descriptor staging + `reserve_rs1b_rx`), `VerifyPolicy`, `VerifyResult`, `HardResult`, `SoftResult`
-- **Reed–Solomon (`Rs1b`):** Hard bounded-distance/erasure, 64-lane soft `GmdChase`, reflected-Gray `GrayChase2`, and `BitErasures`
-- **Short Block & QR Header Codes (`GolayShort` & `short_decode_batch`):** All 10 profiles (`M17`, `POCSAG31`, `POCSAG32`, `BT15`, `BT_HEC`, `TC63` with `BOBCAT_SHORT_FLAG_TC63_IGNORE_FILLER`, `P25_NID`, `DMR_QR16`, `QR_FORMAT` & `QR_VERSION` with `copies = 1` or `2`)
-- **Trellis, OSD, HF LDPC & Wireless:** Unified `ViterbiWava` (including `TrellisProfile::CcsdsRs`), `Mlse`, `Osd` (preset dimension inference + `BOBCAT_OSD_FLAG_DMIN_TAIL`), `LdpcHf`, `VaraHf` (session-pinned `VerifyPolicy`), `Adsb` (explicit dual opt-in), `Ble`, `Rfid`
+For a project next to the Bobcat checkout, add this entry under your existing `[dependencies]` in `Cargo.toml`. Adjust the path relative to that manifest.
 
-## Safety & Zero-Allocation Contract
+```toml
+purrfec-bobcat = { path = "../bobcat/bindings/rust/bobcat" }
+```
 
-- `Context` and compiled `Plan` are immutable after initialization (`Send + Sync`) and safe to share across threads; `PlanSpec` borrows its parameter pointer for the lifetime of the `PlanSpec` descriptor (used for `plan_storage_bytes` and `Plan::new`) and is `!Send + !Sync`, while the compiled `Plan` owns an independent snapshot with no borrow of `PlanSpec`.
-- `Workspace` owns a 64-byte-aligned reusable scratch arena (`Send`, `!Sync`). Single-frame operations perform zero heap allocations on a sized `Workspace`, and multi-word RS1B soft batch calls (`Context::rs1b_decode_soft`, `Plan::decode_soft`) perform zero heap allocations in steady state when using `Plan::new_workspace()` or pre-reserving descriptors once via `Workspace::reserve_rs1b_rx()`.
-- Hard decoders return `HardResult` (`20 B`, no soft posterior claim); soft decoders return `SoftResult` (`64 B`, verified posterior log-odds & false-alarm bound) and preserve `bobcat_verify` verify-then-commit (VTC) non-mutation on any error or rejection.
+Use `purrfec_bobcat` with underscores in Rust code. The default native build reads the repository's source and ISA lists directly. Cargo invokes the compiler and archiver without running CMake.
+
+<details>
+<summary>How do I check that the raw crate contains its native sources?</summary>
+
+From `bindings/rust`, run
+
+```sh
+bash stage_csrc.sh
+cargo package --offline -p purrfec-bobcat-sys
+```
+
+[The staging script](stage_csrc.sh) recreates `bobcat-sys/_csrc` and copies the repository license into both crate directories. A staged tree takes precedence over the repository sources during a local build. Refresh the copy after native changes or use a clean checkout for development.
+
+</details>

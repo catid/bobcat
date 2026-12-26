@@ -1,126 +1,185 @@
-# Bobcat — Mathematical Overview
+# How much evidence does Bobcat need?
 
-*Five-minute architectural overview · Full derivations: [`math_details.md`](math_details.md) · Implementation & Kernel Map: [`code_math.md`](code_math.md) · Formal proofs (`71 / 71` Lean 4 theorems): [`proofs/bobcat_bounds/README.md`](proofs/bobcat_bounds/README.md)*
+A message beats its nearest rival by a factor of more than ten million. Why would a receiver throw it away?
 
-**Bobcat** is a clean-room, BSD-3-Clause C++20 short-frame soft-decision forward error correction (FEC) library exposed through **67** C99 functions and **31** public C structs (`BOBCAT_2.0`, plus zero-exception C++20 `bobcat.hpp`) across **8** concrete bit-identical backends (`Scalar` plus 7 SIMD tiers: `SSSE3`, `AVX2`, `AVX2+GFNI`, `AVX-512`, `AVX-512+GFNI`, `ARM64 NEON`, `WASM SIMD128`, plus `Auto` runtime dispatch = `9` `bobcat_isa_t` selectors). Every hot path runs with zero dynamic heap allocations inside caller-owned 64-byte-aligned workspaces and immutable precompiled `bobcat_plan_t` arenas.
+**The comparison left out noise.** Even a receiver listening to an empty channel can find a closest message. To decide whether to deliver it, Bobcat asks how well the readings support that message against *all* the alternatives, including no transmission.
 
-Where conventional short-frame decoders return whichever candidate happens to clear a CRC or converge in belief propagation, Bobcat enforces a single mathematical safety invariant across every soft decoder: **Verify-Then-Commit (`VTC`)**. No syndrome zero, CRC pass, or iterative fixed point can authorize output on its own. Every soft candidate must be re-encoded into exact transmitted wire coordinates, scored in fixed-point integer arithmetic against both the no-signal hypothesis $`H_0`$ and all unsearched rival mass, and approved by `bobcat_verify` before a single byte is written to caller buffers.
+[Work the bits by hand](codec_details.md) · [Equation and API index](math_details.md) · [SIMD guide](simd_details.md) · [Source map](code_math.md) · [Proofs](proofs/bobcat_bounds/README.md)
+
+## 1. What do the readings say?
+
+Take the [M17 example](codec_details.md#1-which-bits-would-you-change). The transmitted word was `00 18 eb`. Slicing each reading at zero gives `00 00 0b`.
+
+There are 19 strong readings of magnitude 8 and five weak readings of magnitude ⅛, in bits of log-likelihood.
+
+A log-likelihood ratio (LLR) compares the two possible wire bits. Write $`\ell_i`$ for the LLR in bits. Its sign picks the favored bit and its magnitude $`m_i`$ measures the cost of disagreeing.
+
+```math
+\ell_i=\log_2\frac{P(y_i\mid c_i=0)}{P(y_i\mid c_i=1)},\qquad
+h_i=\mathbf{1}\{\ell_i\lt0\},\qquad m_i=\lvert\ell_i\rvert.
+```
+
+For a proposed word $`c`$, add the magnitudes where it disagrees with the signs.
+
+```math
+D(c)=\sum_{i:\,c_i\ne h_i}m_i.
+```
+
+| Word | Differences | Cost in bits | Cost in Q8 |
+| --- | --- | ---: | ---: |
+| `00 18 eb` | Five weak positions | 0.625 | 160 |
+| `00 00 00` | Three strong positions | 24 | 6,144 |
+
+Their difference is 23.375 bits. With equal priors and independent readings under the signal model, the first word is $`2^{23.375}`$ times as likely as the second. Counting just the differences would choose the second word.
+
+<details>
+<summary>Why is that the nearest rival?</summary>
+
+The extended Golay code has minimum distance eight. A different word must change at least eight positions of `00 18 eb`.
+
+Even if it changes all five weak positions to agree with the receiver, it must change at least three strong ones. Those cost 24 bits.
+
+The all-zero word attains that bound. The [Turyn calculation](docs/math/03-short-block-and-osd.md#2-how-do-512-triples-cover-all-4096-golay-words) finds the best word and a distinct runner-up without building a table of all 4,096 words.
+
+</details>
+
+## 2. Could these readings be noise?
+
+In the default sign model, condition on the **entire vector of magnitudes**. In noise alone, the nonzero signs must be independent fair coins. With a transmitted word, the agreements are independent given the word and magnitudes, with probability $`1/(1+2^{-m_i})`$.
+
+A sign that agrees with the proposed bit therefore contributes $`g(m_i)`$ bits against noise. A disagreement contributes $`g(m_i)-m_i`$.
+
+```math
+g(m)=\log_2\frac{1/(1+2^{-m})}{1/2}
+    =1-\log_2(1+2^{-m}).
+```
+
+When $`m=0`$, the contribution is zero. As $`m`$ grows, even a perfect match can supply at most **one bit** against a fair coin. Its advantage against a particular wrong bit can be much larger.
+
+For $`M`$ equally likely messages, a particular message starts with weight $`1/M`$. Its log-weight against noise is
+
+```math
+A(c)=\sum_i g(m_i)-D(c)-\log_2 M.
+```
+
+For the M17 winner, the 19 strong and five weak readings give
+
+```math
+A(w)=19g(8)+5g(1/8)-0.625-12\approx6.574.
+```
+
+Even an ideal set of 24 signs could give at most $`24-12=12`$ bits. The default noise threshold is **20**.
+
+### What can a known sync pattern add?
+
+Suppose the receiver measured 16 other bits at known positions. After sign alignment to the known sequence, all 16 agree at magnitude 8.
+
+Only one sync pattern was expected, so there is no codebook penalty. The separate reference score is $`R=16g(8)\approx15.910`$ bits.
+
+| Observations used | Winner against noise | One-look threshold | Result |
+| --- | ---: | ---: | --- |
+| Codeword alone | 6.574 | 20 | Below |
+| Codeword and sync | 22.484 | 20 | Pass |
+| Same evidence in a search budgeted for eight looks | 22.484 | 23 | Below |
+
+The sync readings help decide whether a transmission occurred. They do not change the 23.375-bit margin between messages. The [receiver example](docs/USAGE.md) shows how to pass them separately.
+
+### Why do eight looks cost three bits?
+
+A **look** is an opportunity to accept. A receiver trying multiple alignments has more chances to find a convincing noise pattern. For $`L`$ looks and `fa_bits` equal to $`F`$, the Neyman–Pearson test in the sign model requires
+
+```math
+R_{\rm lo}+A_{\rm lo}(w)\ge F+\lceil\log_2 L\rceil.
+```
+
+The subscripts mark lower bounds. Under the model, a union bound limits the probability of accepting noise anywhere in the budget to $`2^{-F}`$.
+
+At 20 bits this is about 0.000000954. It is a bound on **noise-only decisions**, conditional on the assumptions in [Chapter 1](docs/math/01-verification-and-vtc.md).
+
+Trying 4,096 messages within a single Golay comparison already pays the 12-bit prior cost. It does not create 4,096 independent decoder calls. Set `looks` for the actual search and respect the [minimum for the selected profile](docs/USAGE.md).
+
+## 3. Could the answer still be wrong?
+
+Yes. A second test compares the winner with the **sum** of the alternatives. If each of 1,024 other messages has one millionth of the winner's weight, together they cost about ten bits of the margin over a single rival.
+
+For one look, let $`h`$ be the prior log-odds of no transmission versus a signal. Let $`U`$ be an upper log-bound on the combined weight outside the list. In the analytic model the lower bound on posterior log-odds is
+
+```math
+Q=A_{\rm lo}(w)-
+\log_2\left(
+  2^{h-R_{\rm lo}}+
+  \sum_{j\ne w}2^{A_{\rm hi}(j)}+
+  2^U
+\right).
+```
+
+The terms inside the logarithm represent noise, the remaining possible listed words and the unseen words. Forney's erasure rule requires $`Q\ge b`$ for `odds_bits` equal to $`b`$. With valid bounds and model, that limits the posterior probability of an alternative to $`1/(1+2^b)`$.
+
+**Back to M17.** With equal prior odds, all 4,095 rivals and the 16 sync readings, the reported lower bound is `1430294 / 65536 ≈ 21.825` bits. It passes the example's six-bit requirement.
+
+With no reference the bound is about 6.574 bits. That still passes six, but fails the noise test.
+
+### What changes in the integer calculation?
+
+A signed byte supplies Q3 units and a signed halfword supplies Q8 units. Bobcat clamps the asymmetric negative limit, applies the configured gain with round-to-nearest-even and keeps normalized Q8 observations. The likelihood calculation uses signed Q16 logarithms.
+
+Adding two positive weights in log coordinates means adding a small correction to the larger logarithm.
+
+```math
+\log_2(2^a+2^b)=\max(a,b)+\log_2(1+2^{-\lvert a-b\rvert}).
+```
+
+[Two tables](src/generated/logadd.inc) enclose the correction. The verifier rounds conservatively and uses a fixed order.
+
+For the example, summing the real weights directly gives about 21.82517 bits. The integer result is 21.82455 bits.
+
+Multi-look prior shifts, structural exclusions and registration for calibrated decisions are specified in [the verification chapter](docs/math/01-verification-and-vtc.md). A registered cell bounds error over a specified **event** under its calibration assumptions. The analytic formula above concerns an individual observation.
+
+## 4. Where do the alternatives come from?
+
+The receiver can sometimes score a whole codebook. For longer messages it must exploit structure or bound what it has left out.
+
+A more thorough search costs time. A loose bound can make the decoder withhold a correct message.
+
+| Family | What reduces the search? | Limit to remember |
+| --- | --- | --- |
+| [RS-1B](docs/math/02-rs1b-and-qr-headers.md) | Syndrome equations locate errors. Soft trials erase unreliable bytes or change weak bits. | Algebraic recovery is guaranteed for $`2t+e\le n-k`$ with $`t`$ errors outside $`e`$ erasures. |
+| [Short codes](docs/math/03-short-block-and-osd.md) | A Golay search reuses octet scores. A syndrome trellis shares equivalent prefixes. | The exact best score can be tied or too weak. |
+| [Ordered statistics](docs/math/03-short-block-and-osd.md#5-which-positions-can-determine-the-whole-word) | Independent pivot columns determine the rest of a codeword. | Order two on 72 pivots covers 2,629 proposals, a fraction of the codebook. |
+| [Viterbi and MLSE](docs/math/04-viterbi-wava-and-mlse.md) | Paths reaching the same state share their possible futures. | A bounded list can leave valid alternatives off the list. |
+| [Tail biting](docs/math/04-viterbi-wava-and-mlse.md#3-how-does-tail-biting-work-without-a-known-start) | WAVA passes end metrics around the circle. | A reported path must close. Four passes alone do not certify an optimum. |
+| [LDPC and HF sessions](docs/math/05-ldpc-and-harq.md) | Local checks exchange reliability. A second search or a retransmission can supply more information. | Messages computed from a reading cannot be counted again as independent evidence. |
+| [Product codes](docs/math/07-tpc-and-qr-model2.md) | Each row and column constrains the same bit. A nonzero product difference has at least 36 bits. | A valid line alone says little about the full square. |
+| [QR Model 2](docs/math/07-tpc-and-qr-model2.md#7-when-do-the-bytes-become-visible) | Undo the mask and interleaver, then decode each actual RS block. | Individual successes still need a combined error bound. |
+
+## 5. When do bytes reach the application?
+
+A soft decoder reconstructs what the receiver should have observed, in transmission order. That means retaining puncture patterns, bit ordering, masks and any repeated observations.
+
+Checks such as syntax, parity and CRC restrict the possible messages. They do not establish the likelihood on their own.
 
 ```text
-  Q12 Samples + ChannelModel ──► bobcat_quantize ──► Canonical Q8 LLRs (bit 0 > 0)
-                                                             │
-            ┌────────────────────────────────────────────────┴────────────────────────────────────────────────┐
-            │            Clean-Room Proposal Engines (Precompiled bobcat_plan_t + 64B Scratch)                │
-            │  • rs1b (GFNI 0x11B Transport, 49B RiBM, GMD-Chase & 64-Lane Gray-Chase2, Glare Bit-Erasures) │
-            │  • golay_short (Turyn 512-Triple Walsh ML, Syndrome Trellis, Nested_8K P25, 1/2-Copy QR ML)     │
-            │  • osd (Bit-Sliced MRIP Gauss-Jordan + Reflected-Gray OSD-0..3 + Opt-In DMIN_TAIL DP Bound)     │
-            │  • viterbi_wava / mlse (u16 K=7 ACS, ctz64 List, 4-Pass WAVA, CCSDS_RS, FM0/Miller MLSE)        │
-            │  • ldpc_hf / vara_hf (Layered Min-Sum BP, QRN, 5-Lift QC-LDPC HARQ, 48-D k=128 Affine Rescue)   │
-            │  • tpc / qr_model2 (Chien-Free GFNI eBCH^2 Chase-Pyndiah d=36, V1..V40 Unpadded Multi-Block QR) │
-            └────────────────────────────────────────────────┬────────────────────────────────────────────────┘
-                                                             ▼
-                    Full Wire Re-Encoding + Structural Checks (SYNDROME/CRC/PARITY/SYNC/SYNTAX)
-                                                             │
-                                                             ▼
-            ┌─────────────────────────────────────────────────────────────────────────────────────────────────┐
-            │                     bobcat_verify (Integer Q16 Directed LSE + Tail Bounds)                      │
-            │   1. Neyman-Pearson Null Gate:   E_q16 >= (F + ceil(log2(looks))) * 65536                       │
-            │   2. Forney Bayes-Risk Gate:     Q_q16 >= odds_bits * 65536  (analytic or internal cell)        │
-            │   3. Structural & Uniqueness:    all required checks pass, zero equal-metric ties               │
-            └───────────────────────┬─────────────────────────────────────────────────┬───────────────────────┘
-                           accepted == 0                                     accepted == 1
-                                    │                                                 │
-                                    ▼                                                 ▼
-             ZERO writes to caller outputs/state;                        Single-Use VerifiedTicket
-          stage prefix workspace_soft_diag record                       Atomic Commit -> BOBCAT_OK
+Q12 samples → quantize ┐
+                       ├→ Q8 readings → search → re-encode and check
+Q3 or Q8 LLRs ─────────┘                               │
+                                                       ▼
+Known reference ──────────→ noise test and posterior comparison
+Alternatives and bounds ──→              │
+                          ┌──────────────┴──────────────┐
+                     Rejected                       Accepted
+                          │                             │
+                 Keep caller outputs             Commit staged data
+                 Inspect scratch                 and the report
 ```
 
----
+The [shared evaluator](src/verify/posterior.cpp) also serves the standalone `bobcat_verify` function.
 
-## 1. Integer Verification, Posterior Bounds & `VTC` ([Chapter 1](docs/math/01-verification-and-vtc.md))
+For that function `BOBCAT_OK` means evaluation completed. Check `accepted`. A soft decoder returns `BOBCAT_OK` only when it delivers verified output.
 
-All Bobcat soft engines share one wire sign convention (`+LLR` favors wire bit $`0`$, `-LLR` favors bit $`1`$, `0` is erasure) and convert `int8_t` (`Q3`) or `int16_t` (`Q8`) inputs up to `BOBCAT_MAX_OBSERVATIONS = 65,536` samples per observation/reference span (or per chunk strip on `bobcat_short_decode_batch`, whose aggregate `looks * obs_bits` span may be larger) via symmetric clamping and ties-to-even integer scaling into canonical `Q8` ($`1/256`$ bit).
+A hard decoder has a separate correction contract. It can return a valid word without evidence of a signal. The [opening example](codec_details.md) shows exactly when that distinction matters.
 
-Conditioned on the full vector of observed LLR magnitudes $`\mathbf{m}`$ ($`m_i = \lvert \ell_i \rvert / 256`$), under `BOBCAT_MODEL_SIGN` the nonzero coordinate signs are **conditionally jointly independent fair coins** under $`H_0`$, and the coordinate agreement indicators are **conditionally jointly independent** with $`P_1(\text{agree}_i \mid c_i, \mathbf{m}) = 1/(1 + 2^{-m_i})`$ under $`H_1`$ for a fixed re-encoded wire template $`c`$ from an $`M`$-word equiprobable codebook. In **bit** units, candidate $`c`$ carries prior-weighted log-likelihood ratio $`A(c)`$ plus disjoint reference evidence $`R`$:
+## 6. What has been proved or measured?
 
-```math
-A(c) = \sum_{i}\Bigl(1 - \log_2\bigl(1 + 2^{-m_i}\bigr)\Bigr) - D(c) - \log_2 M,
-\qquad
-R = A(\text{reference})\big|_{M = 1},
-```
+The [71 Lean statements](docs/math/06-formal-proofs-map.md) cover specified field operations, decoding arguments, integer bounds and models of output behavior. Each statement has premises. The proofs do not establish that a radio supplies independent signs or that every compiled instruction implements the model.
 
-where $`D(c) = \sum_{i : \mathrm{hard}(\ell_i) \ne c_i} m_i`$. `bobcat_verify` represents all base-2 log-masses as outward-rounded signed **`Q16` fixed-point integers (`65,536 = 1` bit)**: $`A_{\mathrm{lo,q16}}(c) \le 65536\,A(c) \le A_{\mathrm{hi,q16}}(c)`$ and $`R_{\mathrm{lo,q16}} \le 65536\,R`$. Two coupled gates control acceptance:
-
-1. **Neyman–Pearson Multi-Look False-Acceptance Gate:** Requiring $`E_{\mathrm{q16}} \ge (F + \lceil \log_2(\texttt{looks}) \rceil) \cdot 65536`$ guarantees $`P_0(\text{any accept}) \le 2^{-F}`$ across all declared looks without assuming independence between looks (in `POLARITY_INVARIANT` $`N`$-look short-block batches, `effective_looks = max(policy.looks, 2 * N)`).
-2. **Forney Bayes-Risk Posterior Gate:** Folding the shifted `Q16` null term $`h_{\mathrm{q16}} + \Delta_{\mathrm{null,q16}} - R_{\mathrm{lo,q16}}`$ (`Delta_null_q16 = ceil_log2_u64_q16(N * pol_mult)` on Class B profiles — including `+65,536` on 1-look polarity-invariant Class B calls — and `ceil_log2_u64_q16(N)` on Class A), then every surviving non-winning rival's $`A_{\mathrm{hi,q16}}(j)`$ in ascending index order (excluding exact-membership failures), then `omitted_hi` ($`U_{\mathrm{q16}}`$) via outward-rounded `Q16` log-sum-exp $`\mathrm{LSE}_{\mathrm{hi}}`$ yields:
-
-```math
-B_{\mathrm{q16}} = \mathrm{LSE}_{\mathrm{hi}}\!\Bigl(h_{\mathrm{q16}} + \Delta_{\mathrm{null,q16}} - R_{\mathrm{lo,q16}},\; \bigl\{A_{\mathrm{hi,q16}}(j)\bigr\}_{j \ne w},\; U_{\mathrm{q16}}\Bigr),
-\qquad
-Q_{\mathrm{q16}} = A_{\mathrm{lo,q16}}(w) - B_{\mathrm{q16}} \ge \texttt{odds\_bits} \cdot 65536,
-```
-
-which guarantees $`P(\text{wrong} \mid y) \le 1 / \bigl(1 + 2^{Q_{\mathrm{q16}} / 65536}\bigr) \le 1 / (1 + 2^{\texttt{odds\_bits}})`$ per observation under `BOBCAT_TAIL_ANALYTIC` (whereas internal `BOBCAT_TAIL_CELL` bounds the event-conditional posterior $`P(\text{wrong} \mid T)`$ over `161` holdout-certified cells via `Q48` Clopper–Pearson bounds). Hard decoders return `bobcat_hard_result_t` (`20 B`, no soft posterior claim), while soft decoders return `bobcat_soft_result_t` (`64 B`). Rejected or uncorrectable calls leave caller outputs untouched and stage diagnostics at the 64-byte-aligned **workspace prefix** queryable via `bobcat_workspace_soft_diag` / `bobcat_workspace_hard_diag` (invalidated on validated decoder entry and `BOBCAT_OK`).
-
----
-
-## 2. Unified $`\mathbb{F}_{2^8}`$ `GFNI` Transport & Cyclic RS ([Chapter 2](docs/math/02-rs1b-and-qr-headers.md))
-
-Bobcat maps all four 1-byte $`\mathbb{F}_{2^8}`$ wire representations (`0x11D`, `0x12D`, and `0x187` polynomial and Berlekamp trace-dual) into AES `0x11B` in a **single** `VGF2P8AFFINEQB` instruction:
-
-- **Division-Free 49-Byte RiBM & $`O(r)`$ Incremental Syndromes:** Packs 32 syndrome/evaluator lanes and 17 locator lanes into 49 bytes of one ZMM register with zero field inversions (`2`-ZMM `ribm_r128_fast` for $`r \le 128`$), updating modified syndromes $`\lfloor ((S(z)\Gamma(z)) \bmod z^r) / z^e \rfloor`$ in 1-pass $`O(r)`$ work per byte flip.
-- **Structured Soft RS (`RS_GMD_CHASE` & `RS_GRAY_CHASE2`):** `RS_GMD_CHASE` evaluates 64 lanes (`16` GMD schedules, `32` five-byte Gray flips, `16` hybrid lanes). `RS_GRAY_CHASE2` packs an 8-lane even GMD erasure ladder $`m_i = \min\bigl(2i,\, 2\lfloor(r - e_{\mathrm{pre}})/2\rfloor\bigr)`$ plus `56` weight-`1..4` reflected-Gray byte-flip trials on the $`\min(6, n_{\mathrm{avail}})`$ weakest non-erased bytes via 1-pass $`O(r)`$ incremental syndrome updates.
-- **Bit-Level Glare Rescue (`RS_BIT_ERASURES`) & `QR Model 2` (`Versions 1..40`, [Ch. 7](docs/math/07-tpc-and-qr-model2.md)):** Solves up to 192 glare-erased bits on `RS(155, 125)` over $`\mathbb{F}_2^{240 \times 1240}`$ ($`\ge 48`$ residual checks), while `bobcat_qr_model2_*` unmasks and zig-zag-deinterleaves all `160` ISO/IEC 18004 `V1..V40` (`L/M/Q/H`) grids into unpadded `0x11D` soft `RS1B` blocks (`looks >= total_blocks`, atomic 2-phase `VTC` commit).
-
----
-
-## 3. Turyn Golay ML, Syndrome Trellises & Bit-Sliced OSD ([Chapter 3](docs/math/03-short-block-and-osd.md))
-
-- **Turyn 512-Triple Extended Golay ML (`M17`):** Partitions the $`(24, 12, 8)`$ code into three octets $`(A_0, A_1, A_2)`$ under $`T \times H \times H`$ mod $`\mathbf{1}`$, evaluating exact 4,096-word soft-ML in **512** quotient triples (in `Q8` disagreement $`D_{\mathrm{q8}}`$), retaining top-2 candidates, and block-folding the remaining `4,094` codewords across 64 groups of eight quotient triples (each with its own sign combinations):
-
-```math
-2 \min_{c \in \mathcal{C}_{\mathrm{M17}}} D_{\mathrm{q8}}(\ell, c)
-= \sum_{i=0}^{23} \lvert \ell_i \rvert
-- \max_{(\bar{t}, \bar{a}, \bar{b}) \in (T/\mathbf{1}) \times (H/\mathbf{1})^2}
-\Bigl(
-  \lvert S_{A_0}(\bar{t} \oplus \bar{a}) \rvert
-+ \lvert S_{A_1}(\bar{t} \oplus \bar{b}) \rvert
-+ \lvert S_{A_2}(\bar{t} \oplus \bar{a} \oplus \bar{b}) \rvert
-\Bigr).
-```
-
-- **Unified Short Profiles, Radix-4 `FWHT` & Multi-Hypothesis Batch Sweeps:** Covers `POCSAG32` (`21,756`-edge single-bridge SIMD trellis; `14,972` inclusive-rank cut sum), `BT15` (`316`-edge reduced trellis; `190` cut states; `220` inclusive-rank cut sum), `POCSAG31`, `TC63` (16-coset XOR trellis, `BOBCAT_SHORT_FLAG_TC63_IGNORE_FILLER`), `P25_NID` (`Nested_8K` 16-pt SIMD Walsh across `256 x 7` NAC-coset/DUID blocks), `BT_HEC` (`1,024`), `DMR_QR16` (`128`), and 1- or 2-copy `QR_FORMAT` (`32`, hard radii `3`/`6`) / `QR_VERSION` (`34`, hard radii `3`/`6`), plus workspace-staged `bobcat_short_decode_batch` sweeps.
-- **Bit-Sliced MRIP + Reflected-Gray OSD (`bobcat_osd`):** Greedy 64-bit-limb Gauss–Jordan selects a maximum-reliability basis $`I`$ (`QR1H`, `QR2H`, `eBCH(128, 64)` $`d_{\min} = 22`$, `IL2P15`, or cached custom $`n \le 512, k \le 128`$), advancing Gray shells in **two** SIMD row XORs with opt-in sync-gated `BOBCAT_OSD_FLAG_DMIN_TAIL` (`>= 32` nonzero post-scale reference observations) bit/`Cheap Byte` DP shell bounds on `EBCH128`/`QR1H`/`QR2H`.
-
----
-
-## 4. List Viterbi, 4-Pass Tail-Biting WAVA & Line MLSE ([Chapter 4](docs/math/04-viterbi-wava-and-mlse.md))
-
-- **Overflow-Free ACS (`conv_acs_k7_u16_avx512`) & `ctz64` List Viterbi (`L <= 32`):** Supports $`K \in \{4, 5, 7, 9\}`$, skips `delta_out` when `list == 1`, runs a zero-spill 16-bit 2-ZMM `K = 7, list = 1` fast path when `max_bm <= 6550` ($`(6 + 4) \cdot 6550 = 65{,}500 \lt 65{,}535`$), evaluates child path costs in $`O(1)`$ via `delta` with $`O(L)`$ bounded sorted-frontier insertion, and folds prefix-group omitted mass in $`O(TL)`$ via `ctz64(gmask)`.
-- **4-Pass Tail-Biting WAVA (`BOBCAT_TAIL_BITING`, zero flush bits):** Runs four circular passes ($`4T`$ steps) with a verified 2-pass potential-shift shortcut on implementing `AVX-512` `circular_acs_wava4` and VARA `wava_k9_pass_64` paths when Pass 2's normalized terminal vector matches Pass 1's across all 256 states (plus `K = 9` single-source forward ACS during tie verification).
-- **Unified `BOBCAT_TRELLIS_CCSDS_RS` & Half-Symbol Line MLSE:** Decodes $`I`$-way (`I = 1..5`) interleaved dual `RS(255, 223)` + `K = 7` frames via `bobcat_viterbi_wava_decode` by delegating outer `0x187 -> 0x11B` syndromes/BDD to `Rs1bKernelTable` plus sparse `0x187` log/antilog GMD deltas across up to 40 whole-frame re-encoded proposals, alongside bijective 2-state `FM0` and 4-state `Miller` MLSE.
-
----
-
-## 5. HF LDPC, QRN Blanking, 5-Lift QC-LDPC HARQ & Wireless Adapters ([Chapter 5](docs/math/05-ldpc-and-harq.md))
-
-- **Integer Layered Min-Sum & BP+OSD (`bobcat_ldpc_hf`):** Covers 22 LDPC profiles (`16` parent graphs; `1 <= iterations <= 32`), running row-layered min-sum followed by vectorized syndrome checks and `.rodata`-backed OSD rescue ordered by $`\min(65535, \lvert \ell_j + 8 T_j \rvert)`$ (pure channel reliability on full order-3 `TC128`; folded `FT8` enforces Type-1 syntax).
-- **QRN Blanking & Policy-Pinned 5-Lift VARA QC-LDPC (`bobcat_vara_hf`):** Blanks OFDM symbols at $`4v \gt 81 v_{\mathrm{nom}}`$, pins session `VerifyPolicy` at `bobcat_vara_hf_init`, cyclically rotates each QC-LDPC row into an L1-resident contiguous buffer `rot_buf[3][256]` (active prefix `Z`, `& (Z - 1)` mask), exits BP early only after **`>= 2` completed sweeps** at zero QC parity syndrome with exact consecutive hard-decision and BP message/total fixed-point stability, rescues `k = 128` via a **48-D affine `H48+CRC32` basis (`1,177` proposals, FNV-1a payload-deduped)**, and enforces trusted-reference byte equality on `bobcat_vara_hf_ack`.
-- **Gated Wireless (`adsb`, `ble`, `rfid`):** Dual opt-in Mode S `[112, 88, 6]` ($`d_{\min} = 6, A_6 = 224`$, track-confirmed soft decode), chip-coordinate BLE Coded PHY (`S = 2, 8`), and UHF RFID Gen2 (`EPC`, `Query`).
-- **Rectangular `t = 2` `eBCH` Turbo Product Codes (`bobcat_tpc_*`, [Chapter 7](docs/math/07-tpc-and-qr-model2.md)):** `128x128` (`eBCH(128,113,6)^2`) and `256x256` (`eBCH(256,239,6)^2`) ± `CRC-32C` ($`d_{\min} = 36`$) solve weight $`\le 2`$ locators Chien-free via $`u^2 + u = (S_3 / S_1^3) \oplus 1`$ (`VGF2P8AFFINEQB`), step $`2^p`$ Gray Chase–Pyndiah patterns in $`O(1)`$, and certify `TAIL_ANALYTIC` via a 2D MRI + injective Steiner-4 (`d_min = 6 > 4`) `Q16` bound.
-
----
-
-## 6. Complexity & Formal Proof Coverage ([Chapter 6](docs/math/06-formal-proofs-map.md))
-
-| Subsystem | Core Mathematical Method | Structural Budget / Exact Scope | Lean 4 Modules & Theorems |
-|---|---|---|---|
-| Verification & `VTC` | Directed `Q16` LSE, Forney, NP union, `Q_cell` | 8,193-entry table, `161` cells, $`\le 64`$ cands, atomic commit | `Verify`, `Commit` (`31–42`, `62–64`) |
-| `rs1b` & QR Headers | `GFNI` `0x11B` groupoid, 49B RiBM, 64-lane soft RS | 4 wire fields, $`O(r)`$ $`S\Gamma`$ delta, `32/34` QR ML | `GF8`, `CyclicRS`, `OSD` (`01–18`, `48`) |
-| `golay_short` & `osd` | Turyn Walsh ML, syndrome trellis, MRIP Gray OSD | `512` triples, `21,756`/`316` edges, `Nested_8K` Walsh, `DMIN_TAIL` | `Golay`, `OSD`, `Trellis` (`19–24`, `43–47`, `49`, `65`) |
-| `viterbi_wava` & `mlse` | Min-sub ACS, `ctz64` list, 4-pass WAVA, `CCSDS_RS` | $`K \in \{4,5,7,9\}`$, $`L \le 32`$, $`4T`$ WAVA, 2/4-state line | `Trellis` (`50–53`, `66`) |
-| `ldpc_hf` & `vara_hf` | Layered min-sum, QRN blanking, 5-lift QC-LDPC | `22` profiles, $`Z \in \{16..256\}`$, `1,177`-prop `k=128`, ACK | `HF`, `Commit` (`54–61`, `64`) |
-| Gated Wireless | Mode S affine erasure, BLE `K=4`, Gen2 FM0/Miller | Mode S $`d_{\min}=6, A_6=224`$, dual opt-in + track | `ADSB`, `OSD`, `Trellis` (`25–30`, `48`, `53`) |
-| `tpc` & `qr_model2` | Chien-free `eBCH^2` Chase–Pyndiah, `V1..V40` QR | 2D $`d_{\min}=36`$, MRI+Steiner-4 `Q16`, `160` QR grids | `TPC`, `Commit` (`67–71`, `62–63`) |
-
-All **71 / 71** Lean 4 theorems compile with zero external packages and zero custom axioms (`AxiomAudit.lean`), proving the 71 named specification statements for the mathematical and fixed-point models in `proofs/bobcat_bounds/` (coupled to C++ via integer-entry `8,193`-entry `Fixtures.lean == logadd.inc` parity and differential test suites). Proceed to [`math_details.md`](math_details.md) and [`code_math.md`](code_math.md) for the complete chapter index, 67-symbol ABI map, and 9-table SIMD kernel architecture.
+[Benchmarks](BENCHMARKS.md) report latency, search quality, verified delivery and finite noise trials separately. Use the [equation index](math_details.md) for units and the [implementation guide](code_math.md) to trace a particular path.
