@@ -7,12 +7,12 @@ The primary and companion libraries expose `BOBCAT_1.0` and `BOBCAT_SOFT_DECISIO
 * **Speed.** The independent quiet timing test measured 2,664 ns for AVX2 and 2,774 ns for scalar at 512/256 ULTRA_FAST. The [test](results/timing_gate.csv) requires a twofold speedup. Sibling 82 recorded 0 busy and 133 idle ticks during this failure. Separate clean DEEP measurements exceeded the 2 µs target at several convolutional shapes, including 512/256 and 640/320.
 * **Register spills.** The linked auditor passed its ZMM and Q checks. A [GCC spill-slot audit](results/compiler_spills.csv) reproduced all three x86 SIMD object files byte for byte and found vector or mask spill-slot traffic in each one.
 
-The channel measurements below are finite samples. A sensitivity threshold, an error floor, and latency under a noisy channel each require additional measurements.
+The channel measurements below are finite samples. The measured noise levels and latency percentiles describe these samples. Certifying sensitivity thresholds and error floors requires larger, independent trials.
 
 ## Source and binary indexes
 
-* [File inventory](results/source_files.csv) covers 483 entries of source, binding, test, build and proof paths with line counts, byte sizes and SHA-256 digests.
-* [Source definitions](results/source_symbols.csv) covers 6,434 entries of C and C++ syntax with inclusive line ranges and conditional implementations.
+* [File inventory](results/source_files.csv) covers 487 entries of source, binding, test, build and proof paths with line counts, byte sizes and SHA-256 digests.
+* [Source definitions](results/source_symbols.csv) covers 6,451 entries of C and C++ syntax with inclusive line ranges and conditional implementations.
 * [Linked definitions](results/linked_symbols.csv) covers 2,285 entries of addresses, sizes and demangled names from the two release ELF libraries.
 
 Use the source index for navigation and the linked index for emitted definitions. Preprocessing, inlining and templates can change the correspondence. [The indexer](scripts/index_codec.py) uses Git, Python, tree-sitter-cpp and GNU nm. Rerun it after staging source changes and rebuilding.
@@ -353,6 +353,34 @@ All signal levels and reference values are Es/N0 in dB. The [5G NR controls](res
 | 32768 | 16384 | Standard | -2.37 | 1 of 250 | 0.40% | 0.07% to 2.23% | -2.8232 | — | — |
 | 65536 | 32768 | Standard | -2.43 | 7 of 250 | 2.80% | 1.36% to 5.67% | -2.8232 | — | — |
 
+## Quiet noisy-channel decode measurements
+
+The [native and freestanding replay](tests/fec/channel_latency.cpp) uses the first 128 inputs at each middle level above, or 64 for the two longest blocks. All three targets used the same packed message and signed Q4 observation bytes. These 1,792 frames are part of the channel sample. The [per-frame records](results/noisy_frames.csv) agree on all return codes and callback counts across Zen 5 AVX-512, Grace NEON and V8 SIMD128. The 18 missed frames on each target left output unchanged. All misses contribute to latency.
+
+Each cell shows **median / 95th percentile in µs**. The median averages the two middle values. The 95th percentile uses rank `ceil(0.95 × count)` starting from one. The [summary](results/noisy_decode.csv) includes maxima and the sum of verifier calls. The sample sizes make the upper tail sensitive to individual frames. The default DEEP search stops at the first exact match. Planning and verification occur inside the timed call. Loading channel data and checking the result occur outside it.
+
+| n | k | Memory | Es/N0 dB | Misses / frames | Zen 5 µs | Grace µs | V8 µs |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 96 | 48 | Standard | -1.82 | 1 / 128 | 43.80 / 46.76 | 55.36 / 57.63 | 57.19 / 90.44 |
+| 128 | 64 | Standard | -1.80 | 1 / 128 | 13.43 / 19.49 | 24.40 / 31.10 | 25.81 / 156.55 |
+| 128 | 64 | 32 KiB | -1.79 | 1 / 128 | 26.05 / 129.11 | 99.27 / 214.69 | 74.48 / 308.37 |
+| 512 | 172 | Standard | -4.14 | 3 / 128 | 54.59 / 68.14 | 240.67 / 250.75 | 187.80 / 1,444.20 |
+| 512 | 256 | Standard | -1.87 | 0 / 128 | 72.26 / 90.41 | 326.02 / 338.98 | 254.22 / 873.17 |
+| 512 | 256 | 32 KiB | -1.83 | 0 / 128 | 126.18 / 185.67 | 444.80 / 505.70 | 287.28 / 1,175.68 |
+| 640 | 320 | Standard | -1.85 | 0 / 128 | 86.34 / 98.18 | 392.10 / 401.86 | 306.00 / 390.59 |
+| 1024 | 512 | Standard | -1.87 | 1 / 128 | 42.31 / 60.20 | 75.79 / 114.21 | 100.88 / 1,139.03 |
+| 2048 | 1024 | Standard | -1.98 | 2 / 128 | 63.62 / 82.24 | 124.43 / 167.04 | 132.42 / 752.53 |
+| 3072 | 1536 | Standard | -2.01 | 4 / 128 | 46.97 / 297.17 | 77.25 / 598.28 | 69.33 / 903.29 |
+| 4096 | 2048 | Standard | -2.05 | 1 / 128 | 63.19 / 103.11 | 103.33 / 184.61 | 92.73 / 218.16 |
+| 8192 | 4096 | Standard | -2.15 | 1 / 128 | 130.72 / 163.28 | 265.15 / 342.08 | 216.57 / 289.87 |
+| 8192 | 4096 | 32 KiB | -1.99 | 0 / 128 | 2,339.67 / 3,028.67 | 2,095.57 / 2,712.40 | 1,397.33 / 2,089.24 |
+| 32768 | 16384 | Standard | -2.37 | 0 / 64 | 1,408.04 / 2,396.98 | 3,108.85 / 5,503.62 | 2,291.74 / 4,089.65 |
+| 65536 | 32768 | Standard | -2.43 | 3 / 64 | 4,806.45 / 6,072.06 | 10,323.56 / 13,664.60 | 7,567.63 / 10,183.84 |
+
+The [window log](results/noisy_windows.csv) includes one discarded V8 run at 640/320 with a busy sibling. All accepted Zen and V8 windows used CPU 18 with zero busy ticks and at least two idle ticks on CPU 82. Grace used CPU 4 with at most one busy tick beyond child CPU time. Native warmup repeated the first input at least eight times and for at least 25 ms. Native calls interrupted by a context switch retried the same frame with a limit of 64 attempts. Grace retried one frame at 8,192/4,096 in low memory and one at 65,536/32,768. Zen had zero retries. The [V8 host](tests/fec/channel_latency.js) used 32 warmup calls per point, a whole-process quiet window, and no per-call filtering. Its measurements include the JavaScript call boundary and any runtime scheduling or compilation.
+
+At 8,192/4,096 the compact decoder took a median 2.34 ms on Zen at −1.99 dB. The standard decoder took 0.13 ms at −2.15 dB. The memory profiles were sampled at different signal levels, so their ratio does not isolate the effect of storage.
+
 ## Verification record
 
 | Check | Evidence and scope |
@@ -419,6 +447,20 @@ python3 -B scripts/quiet_frames.py 18 82 build/test_fec_timing
 ```
 
 The native Grace measurement command is `python3 -B scripts/quiet_frames.py 4 -1 build/check 7 measure`. The channel script emits the measured columns. Join the reference columns by n, k and control decoder. Use [the source index](results/source_symbols.csv) to look up individual definitions within these primary files.
+
+### Replaying the noisy channel
+
+After building the native and WebAssembly probes, use the [build script](scripts/build_channel_latency.sh) to link the timing harnesses to those codec objects. Run the following on the Zen host.
+
+```sh
+scripts/build_channel_latency.sh native
+scripts/build_channel_latency.sh wasm
+python3 -B scripts/channel_latency.py generate
+python3 -B scripts/channel_latency.py Zen
+python3 -B scripts/channel_latency.py V8
+```
+
+Copy `build-channel/data/` and `results/channel_samples.csv` to the corresponding paths in the native Grace checkout. Build the NEON probe as above, then run `scripts/build_channel_latency.sh neon` and `python3 -B scripts/channel_latency.py Grace`. Copy `build-channel/Grace.csv` and `build-channel/Grace.windows` back to the Zen host. The [comparison script](scripts/channel_latency.py) checks the SHA-256 digests of the fixture bytes, the quiet windows, frame order, statuses and verification counts before writing the three CSV files. Run it with `python3 -B scripts/channel_latency.py compare`.
 
 ## Primary translation units and headers
 

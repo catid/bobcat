@@ -2,11 +2,13 @@
 
 A receiver needs to know how quickly clean frames finish, how long difficult frames can take, and how often a frame is actually recovered. The tables below keep those questions separate. Each table links to the recorded inputs and results.
 
-[Latency](#bit-fec-latency) · [Effort scaling](#effort-scaling-across-20-shapes) · [Search cost](#cost-of-more-search) · [Block errors](#block-error-rate) · [Companion](#companion-latency) · [Noise trials](#noise-and-integrity) · [Reproduction](#reproduce-the-checks)
+[Bit FEC](#bit-fec) · [Companion](#companion-latency) · [Noise trials](#noise-and-integrity) · [Reproduction](#reproduce-the-checks)
 
 ## Bit FEC
 
 [Clean decode measurements](results/clean_decode.csv) report nanoseconds per public soft decode at Q4 magnitude 64, including exact comparison against the input message. [Channel samples](results/channel_samples.csv) report observed block errors for deterministic noisy frames. [Verification records](results/ordered_candidates.csv) identify each ordered list by its digest and count.
+
+[Noisy decode latency](results/noisy_decode.csv) includes the median, 95th percentile and maximum over matched DEEP inputs on Zen 5, Grace and V8. The [frame log](results/noisy_frames.csv) includes rejected frames and the [window log](results/noisy_windows.csv) records the CPU checks.
 
 See [the build manifest](CODE_MANIFEST.md) for the measurement procedure, processor isolation, confidence limits and release status. The [5G NR comparison data](research/5g_extended_controls.csv) describe external control decoders.
 
@@ -75,6 +77,6 @@ python3 -B -W error::UserWarning bench/scripts/plot_bobcat_benchmarks.py \
   --host-label "AMD Ryzen Threadripper 9980X, AVX-512+GFNI"
 ```
 
-That plotter reads the matched companion data. The three cross-platform tables above can be checked directly against the supplied CSVs by matching the shape, mode, channel and ISA or the companion cell ID. The separate cross-platform measurement harness is outside this repository.
+That plotter reads the matched companion data. The [bit FEC reproduction instructions](CODE_MANIFEST.md#reproduction) cover clean frames and noisy-channel replay on the three timing targets.
 
 [Bit API](docs/USAGE.md) · [Companion API](docs/SOFT_DECISION.md) · [SIMD design](simd_details.md) · [Decision math](docs/math/01-verification-and-vtc.md)
