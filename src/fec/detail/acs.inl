@@ -17,7 +17,11 @@ struct alignas(64) Layout {
             for(int i=0;i<j;++i) pattern[j+i]=U8(pattern[i]^p);
         }
         c.puncture_masks([&](int i,int first,unsigned omit){
+#if BOBCAT_FEC_TU_ISA != 4
+            at[i].first=U16(c.wire(first)); at[i].omitted=U8(omit);
+#else
             at[i].first=U16(first); at[i].omitted=U8(omit);
+#endif
         });
         unsigned r=c.r?1:0;
         for(int t=c.length()-1;t>=0;--t){
@@ -46,10 +50,16 @@ struct Input {
         return i<c.k && mask && test(mask,i) ? int(test(bits,i)) : -1;
     }
     BOBCAT_FEC_SCALAR_FN Metric metric(int t) const noexcept {
+#if BOBCAT_FEC_TU_ISA != 4
+        Metric z{};
+        const auto a=map.at[t];
+        int j=a.first;
+#else
         Metric z;
         zero_bytes_novec(&z, sizeof(z));
         const auto a=map.at[t];
         int j=c.wire(a.first);
+#endif
         if(c.m==2){
             // Patterns for a pair have only two bits. A missing leg has
             // weight zero and consumes no channel byte.
@@ -66,8 +76,12 @@ struct Input {
             return z;
         }
         const int clip=120/c.m;
+#if BOBCAT_FEC_TU_ISA != 4
+        int base=0,total=0,diff[8]{};
+#else
         int base=0,total=0,diff[8];
         zero_bytes_novec(diff, sizeof(diff));
+#endif
         BOBCAT_FEC_NOVEC_LOOP
         for(int b=0;b<c.m;++b){
             if(a.omitted&(1u<<b))continue;

@@ -153,7 +153,11 @@ struct alignas(64) HighRate256T {
                 for (int i = 0; i < j; ++i) pattern[j + i] = U8(pattern[i] ^ p);
             }
             c.puncture_masks([&](int i, int first, unsigned omit) {
+#if BOBCAT_FEC_TU_ISA != 4
+                at[i].first = U16(c.wire(first));
+#else
                 at[i].first = U16(first);
+#endif
                 at[i].omitted = U8(omit);
             });
             unsigned r = c.r ? 1u : 0u;
@@ -180,6 +184,15 @@ struct alignas(64) HighRate256T {
         }
         BOBCAT_FEC_SCALAR_FN Metric metric(int t) const noexcept {
             const auto a = map.at[t];
+#if BOBCAT_FEC_TU_ISA != 4
+            int j = a.first;
+            const int x = (a.omitted & 1) ? 0 : rx[j];
+            if (!(a.omitted & 1)) { j += c.stride_s; if (j >= c.n) j -= c.n; }
+            const int y = (a.omitted & 2) ? 0 : rx[j];
+            const int u = mn(60, (mag(x) * scale + 4) / 8), v = mn(60, (mag(y) * scale + 4) / 8);
+            const int lo = x < 0 ? u : 0, hi = y < 0 ? v : 0;
+            Metric z{};
+#else
             int j = c.wire(a.first);
             const int x = (a.omitted & 1) ? 0 : rx[j];
             if (!(a.omitted & 1)) { j += c.stride_s; if (j >= c.n) j -= c.n; }
@@ -188,6 +201,7 @@ struct alignas(64) HighRate256T {
             const int lo = x < 0 ? u : 0, hi = y < 0 ? v : 0;
             Metric z;
             zero_bytes_novec(&z, sizeof(z));
+#endif
             z.w[0][0] = U8(lo + hi);
             z.w[0][1] = U8(u - lo + hi);
             z.w[0][2] = U8(lo + v - hi);

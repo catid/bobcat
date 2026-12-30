@@ -299,3 +299,103 @@ __attribute__((always_inline)) inline void select(U32 *dst, const U32 *src, S m,
 
 } // namespace v128
 #endif
+
+// Single-pass 6-ISA Q4 LLR clamping (`-128 -> -127`) + magnitude sum + erasure count.
+__attribute__((noinline)) inline void sanitize_rx_and_stats(
+    const I8 *src, I8 *dst, int n, int &sum_mag_out, int &zero_cnt_out) noexcept {
+    int sum_m = 0;
+    int z_cnt = 0;
+    int j = 0;
+#if BOBCAT_FEC_TU_ISA == 3
+    const __m512i vmin127 = _mm512_set1_epi8(-127);
+    const __m512i vzero   = _mm512_setzero_si512();
+    const __m512i vone    = _mm512_set1_epi8(1);
+    __m512i vsum_m = vzero;
+    __m512i vsum_z = vzero;
+    for (; j + 64 <= n; j += 64) {
+        const __m512i raw = _mm512_loadu_si512(src + j);
+        const __m512i cl  = _mm512_max_epi8(raw, vmin127);
+        _mm512_storeu_si512(dst + j, cl);
+        vsum_m = _mm512_add_epi64(vsum_m, _mm512_sad_epu8(_mm512_abs_epi8(cl), vzero));
+        const __mmask64 zm = _mm512_cmpeq_epi8_mask(cl, vzero);
+        vsum_z = _mm512_add_epi64(vsum_z, _mm512_maskz_mov_epi8(zm, vone));
+    }
+    vsum_z = _mm512_sad_epu8(vsum_z, vzero);
+    const __m256i m256 = _mm256_add_epi64(_mm512_castsi512_si256(vsum_m), _mm512_extracti64x4_epi64(vsum_m, 1));
+    const __m128i m128 = _mm_add_epi64(_mm256_castsi256_si128(m256), _mm256_extracti128_si256(m256, 1));
+    sum_m = static_cast<int>(_mm_cvtsi128_si64(_mm_add_epi64(m128, _mm_srli_si128(m128, 8))));
+    const __m256i z256 = _mm256_add_epi64(_mm512_castsi512_si256(vsum_z), _mm512_extracti64x4_epi64(vsum_z, 1));
+    const __m128i z128 = _mm_add_epi64(_mm256_castsi256_si128(z256), _mm256_extracti128_si256(z256, 1));
+    z_cnt = static_cast<int>(_mm_cvtsi128_si64(_mm_add_epi64(z128, _mm_srli_si128(z128, 8))));
+#elif BOBCAT_FEC_TU_ISA == 2
+    const __m256i vmin127 = _mm256_set1_epi8(-127);
+    const __m256i vzero   = _mm256_setzero_si256();
+    __m256i vsum_m = vzero;
+    __m256i vsum_z = vzero;
+    for (; j + 32 <= n; j += 32) {
+        const __m256i raw = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(src + j));
+        const __m256i cl  = _mm256_max_epi8(raw, vmin127);
+        _mm256_storeu_si256(reinterpret_cast<__m256i *>(dst + j), cl);
+        vsum_m = _mm256_add_epi64(vsum_m, _mm256_sad_epu8(_mm256_abs_epi8(cl), vzero));
+        const __m256i zb = _mm256_sub_epi8(vzero, _mm256_cmpeq_epi8(cl, vzero));
+        vsum_z = _mm256_add_epi64(vsum_z, _mm256_sad_epu8(zb, vzero));
+    }
+    const __m128i m128 = _mm_add_epi64(_mm256_castsi256_si128(vsum_m), _mm256_extracti128_si256(vsum_m, 1));
+    sum_m = static_cast<int>(_mm_cvtsi128_si64(_mm_add_epi64(m128, _mm_srli_si128(m128, 8))));
+    const __m128i z128 = _mm_add_epi64(_mm256_castsi256_si128(vsum_z), _mm256_extracti128_si256(vsum_z, 1));
+    z_cnt = static_cast<int>(_mm_cvtsi128_si64(_mm_add_epi64(z128, _mm_srli_si128(z128, 8))));
+#elif BOBCAT_FEC_TU_ISA == 1
+    const __m128i vm128 = _mm_set1_epi8(-128);
+    const __m128i vzero = _mm_setzero_si128();
+    __m128i vsum_m = vzero;
+    __m128i vsum_z = vzero;
+    for (; j + 16 <= n; j += 16) {
+        const __m128i raw = _mm_loadu_si128(reinterpret_cast<const __m128i *>(src + j));
+        const __m128i cl  = _mm_sub_epi8(raw, _mm_cmpeq_epi8(raw, vm128));
+        _mm_storeu_si128(reinterpret_cast<__m128i *>(dst + j), cl);
+        vsum_m = _mm_add_epi64(vsum_m, _mm_sad_epu8(_mm_abs_epi8(cl), vzero));
+        const __m128i zb = _mm_sub_epi8(vzero, _mm_cmpeq_epi8(cl, vzero));
+        vsum_z = _mm_add_epi64(vsum_z, _mm_sad_epu8(zb, vzero));
+    }
+    sum_m = static_cast<int>(_mm_cvtsi128_si64(_mm_add_epi64(vsum_m, _mm_srli_si128(vsum_m, 8))));
+    z_cnt = static_cast<int>(_mm_cvtsi128_si64(_mm_add_epi64(vsum_z, _mm_srli_si128(vsum_z, 8))));
+#elif BOBCAT_FEC_TU_ISA == 4
+    const int8x16_t  vmin127 = vdupq_n_s8(-127);
+    const uint8x16_t vone    = vdupq_n_u8(1u);
+    for (; j + 16 <= n; j += 16) {
+        const int8x16_t raw = vld1q_s8(src + j);
+        const int8x16_t cl  = vmaxq_s8(raw, vmin127);
+        vst1q_s8(dst + j, cl);
+        sum_m += static_cast<int>(vaddlvq_u8(vreinterpretq_u8_s8(vabsq_s8(cl))));
+        z_cnt += static_cast<int>(vaddlvq_u8(vandq_u8(vceqzq_s8(cl), vone)));
+    }
+#elif BOBCAT_FEC_TU_ISA == 5
+    const v128_t vmin127 = wasm_i8x16_splat(-127);
+    const v128_t vzero   = wasm_i8x16_splat(0);
+    const v128_t vone    = wasm_i8x16_splat(1);
+    v128_t vsum_m = vzero;
+    v128_t vsum_z = vzero;
+    for (; j + 16 <= n; j += 16) {
+        const v128_t raw = wasm_v128_load(src + j);
+        const v128_t cl  = wasm_i8x16_max(raw, vmin127);
+        wasm_v128_store(dst + j, cl);
+        vsum_m = wasm_i32x4_add(vsum_m, wasm_u32x4_extadd_pairwise_u16x8(wasm_u16x8_extadd_pairwise_u8x16(wasm_i8x16_abs(cl))));
+        const v128_t zb = wasm_v128_and(wasm_i8x16_eq(cl, vzero), vone);
+        vsum_z = wasm_i32x4_add(vsum_z, wasm_u32x4_extadd_pairwise_u16x8(wasm_u16x8_extadd_pairwise_u8x16(zb)));
+    }
+    sum_m = wasm_i32x4_extract_lane(vsum_m, 0) + wasm_i32x4_extract_lane(vsum_m, 1) +
+            wasm_i32x4_extract_lane(vsum_m, 2) + wasm_i32x4_extract_lane(vsum_m, 3);
+    z_cnt = wasm_i32x4_extract_lane(vsum_z, 0) + wasm_i32x4_extract_lane(vsum_z, 1) +
+            wasm_i32x4_extract_lane(vsum_z, 2) + wasm_i32x4_extract_lane(vsum_z, 3);
+#endif
+    BOBCAT_FEC_NOVEC_LOOP
+    for (; j < n; ++j) {
+        const I8 v = src[j];
+        const I8 c = (v == static_cast<I8>(-128)) ? static_cast<I8>(-127) : v;
+        dst[j] = c;
+        sum_m += mag(static_cast<int>(c));
+        z_cnt += static_cast<int>(c == 0);
+    }
+    sum_mag_out  = sum_m;
+    zero_cnt_out = z_cnt;
+}

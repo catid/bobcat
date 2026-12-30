@@ -323,6 +323,13 @@ static inline void store_le32(uint8_t *p, uint32_t v) noexcept {
     p[3] = static_cast<uint8_t>((v >> 24u) & 0xFFu);
 }
 
+static inline uint32_t load_le32(const uint8_t *p) noexcept {
+    return static_cast<uint32_t>(p[0]) |
+           (static_cast<uint32_t>(p[1]) << 8u) |
+           (static_cast<uint32_t>(p[2]) << 16u) |
+           (static_cast<uint32_t>(p[3]) << 24u);
+}
+
 static inline void sipround(uint64_t &v0, uint64_t &v1, uint64_t &v2, uint64_t &v3) noexcept {
     v0 += v1;
     v1 = rotl64(v1, 13u);
@@ -356,7 +363,7 @@ static uint64_t siphash24_two_part(
 
     const size_t total_len = prefix_len + body_len;
     auto byte_at = [&](size_t idx) noexcept -> uint8_t {
-        return (idx < prefix_len) ? prefix[idx] : body[idx - prefix_len];
+        return (idx < prefix_len) ? prefix[idx] : (body != nullptr ? body[idx - prefix_len] : 0u);
     };
 
     const size_t full_blocks = total_len >> 3u;
@@ -398,28 +405,61 @@ static void sip40_fill_whitening_byte_stream(
     const uint8_t whiten_key[16],
     uint8_t *xor_dst,
     size_t k_bytes) noexcept {
-    uint8_t whdr[16] = {};
-    whdr[0] = 'A';
-    whdr[1] = 'G';
-    whdr[2] = '4';
-    whdr[3] = 'W';
-    whdr[4] = static_cast<uint8_t>(n_bits & 0xFFu);
-    whdr[5] = static_cast<uint8_t>((n_bits >> 8u) & 0xFFu);
-    whdr[6] = static_cast<uint8_t>(k_bits & 0xFFu);
-    whdr[7] = static_cast<uint8_t>((k_bits >> 8u) & 0xFFu);
-    store_le32(whdr + 8u, frame_id);
+    const uint64_t k0 = load_le64(whiten_key);
+    const uint64_t k1 = load_le64(whiten_key + 8u);
+    const uint64_t m0 = 0x57344741ULL |
+                        (static_cast<uint64_t>(n_bits & 0xFFFFu) << 32u) |
+                        (static_cast<uint64_t>(k_bits & 0xFFFFu) << 48u);
+    uint64_t b0 = 0x736f6d6570736575ULL ^ k0;
+    uint64_t b1 = 0x646f72616e646f6dULL ^ k1;
+    uint64_t b2 = 0x6c7967656e657261ULL ^ k0;
+    uint64_t b3 = 0x7465646279746573ULL ^ k1;
+    b3 ^= m0;
+    sipround(b0, b1, b2, b3);
+    sipround(b0, b1, b2, b3);
+    b0 ^= m0;
 
     const size_t n_words = (k_bytes + 7u) >> 3u;
     for (size_t w = 0u; w < n_words; ++w) {
-        store_le32(whdr + 12u, static_cast<uint32_t>(w));
-        const size_t hdr_len = (w < 256u) ? 13u : 16u;
-        const uint64_t stream_w = siphash24_two_part(whiten_key, whdr, hdr_len, nullptr, 0u);
-        uint8_t sb[8];
-        store_le64(sb, stream_w);
+        uint64_t v0 = b0, v1 = b1, v2 = b2, v3 = b3;
+        if (w < 256u) {
+            const uint64_t last = (13ULL << 56u) |
+                                  (static_cast<uint64_t>(w) << 32u) |
+                                  static_cast<uint64_t>(frame_id);
+            v3 ^= last;
+            sipround(v0, v1, v2, v3);
+            sipround(v0, v1, v2, v3);
+            v0 ^= last;
+        } else {
+            const uint64_t m1 = (static_cast<uint64_t>(static_cast<uint32_t>(w)) << 32u) |
+                                static_cast<uint64_t>(frame_id);
+            v3 ^= m1;
+            sipround(v0, v1, v2, v3);
+            sipround(v0, v1, v2, v3);
+            v0 ^= m1;
+            const uint64_t last = 16ULL << 56u;
+            v3 ^= last;
+            sipround(v0, v1, v2, v3);
+            sipround(v0, v1, v2, v3);
+            v0 ^= last;
+        }
+        v2 ^= 0xFFULL;
+        sipround(v0, v1, v2, v3);
+        sipround(v0, v1, v2, v3);
+        sipround(v0, v1, v2, v3);
+        sipround(v0, v1, v2, v3);
+        const uint64_t stream_w = v0 ^ v1 ^ v2 ^ v3;
+
         const size_t base = w << 3u;
-        const size_t chunk = ((k_bytes - base) < 8u) ? (k_bytes - base) : 8u;
-        for (size_t j = 0u; j < chunk; ++j) {
-            xor_dst[base + j] ^= sb[j];
+        if (base + 8u <= k_bytes) {
+            store_le64(xor_dst + base, load_le64(xor_dst + base) ^ stream_w);
+        } else {
+            uint8_t sb[8];
+            store_le64(sb, stream_w);
+            const size_t chunk = k_bytes - base;
+            for (size_t j = 0u; j < chunk; ++j) {
+                xor_dst[base + j] ^= sb[j];
+            }
         }
     }
     if (k_bytes > 0u) {
@@ -434,21 +474,75 @@ static uint64_t sip40_compute_tag40(
     const uint8_t mac_key[16],
     const uint8_t *payload_bytes,
     size_t p_bytes) noexcept {
-    uint8_t pfx[20] = {};
-    pfx[0] = 'A';
-    pfx[1] = 'G';
-    pfx[2] = '4';
-    pfx[3] = 'M';
-    pfx[4] = 0x10u;
-    pfx[5] = 4u;
-    pfx[8] = static_cast<uint8_t>((n_bits >> 16u) & 0xFFu);
-    pfx[9] = static_cast<uint8_t>((k_bits >> 16u) & 0xFFu);
-    pfx[10] = static_cast<uint8_t>(n_bits & 0xFFu);
-    pfx[11] = static_cast<uint8_t>((n_bits >> 8u) & 0xFFu);
-    pfx[12] = static_cast<uint8_t>(k_bits & 0xFFu);
-    pfx[15] = static_cast<uint8_t>((k_bits >> 8u) & 0xFFu);
-    store_le32(pfx + 16u, frame_id);
-    return siphash24_two_part(mac_key, pfx, sizeof(pfx), payload_bytes, p_bytes) & 0xFFFFFFFFFFULL;
+    const uint64_t k0 = load_le64(mac_key);
+    const uint64_t k1 = load_le64(mac_key + 8u);
+    uint64_t v0 = 0x736f6d6570736575ULL ^ k0;
+    uint64_t v1 = 0x646f72616e646f6dULL ^ k1;
+    uint64_t v2 = 0x6c7967656e657261ULL ^ k0;
+    uint64_t v3 = 0x7465646279746573ULL ^ k1;
+
+    static constexpr uint64_t kPfx0 = 0x000004104D344741ULL;
+    v3 ^= kPfx0;
+    sipround(v0, v1, v2, v3);
+    sipround(v0, v1, v2, v3);
+    v0 ^= kPfx0;
+
+    const uint64_t pfx1 =
+        static_cast<uint64_t>((n_bits >> 16u) & 0xFFu) |
+        (static_cast<uint64_t>((k_bits >> 16u) & 0xFFu) << 8u) |
+        (static_cast<uint64_t>(n_bits & 0xFFFFu) << 16u) |
+        (static_cast<uint64_t>(k_bits & 0xFFu) << 32u) |
+        (static_cast<uint64_t>((k_bits >> 8u) & 0xFFu) << 56u);
+    v3 ^= pfx1;
+    sipround(v0, v1, v2, v3);
+    sipround(v0, v1, v2, v3);
+    v0 ^= pfx1;
+
+    const size_t total_len = 20u + p_bytes;
+    size_t pos = 0u;
+    uint32_t carry = frame_id;
+    while (pos + 4u <= p_bytes) {
+        const uint32_t next32 = load_le32(payload_bytes + pos);
+        const uint64_t m = static_cast<uint64_t>(carry) | (static_cast<uint64_t>(next32) << 32u);
+        v3 ^= m;
+        sipround(v0, v1, v2, v3);
+        sipround(v0, v1, v2, v3);
+        v0 ^= m;
+        pos += 4u;
+        if (pos + 4u <= p_bytes) {
+            carry = load_le32(payload_bytes + pos);
+            pos += 4u;
+        } else {
+            uint64_t last = static_cast<uint64_t>(total_len & 0xFFu) << 56u;
+            for (size_t j = 0u; pos + j < p_bytes; ++j) {
+                last |= static_cast<uint64_t>(payload_bytes[pos + j]) << (8u * j);
+            }
+            v3 ^= last;
+            sipround(v0, v1, v2, v3);
+            sipround(v0, v1, v2, v3);
+            v0 ^= last;
+            v2 ^= 0xFFULL;
+            sipround(v0, v1, v2, v3);
+            sipround(v0, v1, v2, v3);
+            sipround(v0, v1, v2, v3);
+            sipround(v0, v1, v2, v3);
+            return (v0 ^ v1 ^ v2 ^ v3) & 0xFFFFFFFFFFULL;
+        }
+    }
+    uint64_t last = (static_cast<uint64_t>(total_len & 0xFFu) << 56u) | static_cast<uint64_t>(carry);
+    for (size_t j = 0u; pos + j < p_bytes; ++j) {
+        last |= static_cast<uint64_t>(payload_bytes[pos + j]) << (32u + 8u * j);
+    }
+    v3 ^= last;
+    sipround(v0, v1, v2, v3);
+    sipround(v0, v1, v2, v3);
+    v0 ^= last;
+    v2 ^= 0xFFULL;
+    sipround(v0, v1, v2, v3);
+    sipround(v0, v1, v2, v3);
+    sipround(v0, v1, v2, v3);
+    sipround(v0, v1, v2, v3);
+    return (v0 ^ v1 ^ v2 ^ v3) & 0xFFFFFFFFFFULL;
 }
 
 /* Arbitrary-length `k_bits == n_bits` (`1 .. 65,536` bits) identity decode + ordered Chase bit-flip */
@@ -1758,17 +1852,14 @@ bobcat_status_t bobcat_sip40_open(
     const size_t k_bytes = bobcat_packed_bytes(k_bits);
 
     if (k_bytes <= 128u) {
-        uint8_t unwhitened[128] = {};
+        uint8_t unwhitened[136] = {};
         memcpy(unwhitened, framed_msg_bytes, k_bytes);
         unwhitened[k_bytes - 1u] &= bobcat::fec_detail::tail_byte_mask(k_bits);
         bobcat::fec_detail::sip40_fill_whitening_byte_stream(
             n_bits, k_bits, frame_id, whiten_key, unwhitened, k_bytes);
 
-        uint64_t rx_tag = 0ULL;
-        for (uint32_t t = 0u; t < BOBCAT_SIP40_TAG_BITS; ++t) {
-            rx_tag |= static_cast<uint64_t>(
-                bobcat::fec_detail::get_bit_lsb(unwhitened, p_bits + t)) << t;
-        }
+        const uint64_t rx_tag =
+            (bobcat::fec_detail::load_le64(unwhitened + (p_bits >> 3u)) >> (p_bits & 7u)) & 0xFFFFFFFFFFULL;
         unwhitened[p_bytes - 1u] &= bobcat::fec_detail::tail_byte_mask(p_bits);
         const uint64_t calc_tag = bobcat::fec_detail::sip40_compute_tag40(
             n_bits, k_bits, frame_id, mac_key, unwhitened, p_bytes);

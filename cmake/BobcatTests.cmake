@@ -38,6 +38,18 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/fec/test_fec_dogfood_regressions.cp
     add_test(NAME test_fec_dogfood_regressions COMMAND test_fec_dogfood_regressions)
 endif()
 
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/fec/test_fec_trellis_order.cpp")
+    add_executable(test_fec_trellis_order tests/fec/test_fec_trellis_order.cpp)
+    if(BOBCAT_TEST_CXX_FLAGS)
+        target_compile_options(test_fec_trellis_order PRIVATE ${BOBCAT_TEST_CXX_FLAGS})
+    endif()
+    if(BOBCAT_SLIM_ZT)
+        target_compile_definitions(test_fec_trellis_order PRIVATE BOBCAT_SLIM_ZT_TEST=1)
+    endif()
+    target_link_libraries(test_fec_trellis_order PRIVATE bobcat::bobcat Threads::Threads)
+    add_test(NAME test_fec_trellis_order COMMAND test_fec_trellis_order)
+endif()
+
 if(NOT BOBCAT_SLIM_ZT)
 if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/fec/test_fec_c99_abi.c")
     add_executable(test_fec_c99_abi tests/fec/test_fec_c99_abi.c)
@@ -270,12 +282,14 @@ endif()
 
 set(_bobcat_pure_abi_tests
     test_fec_dogfood_regressions
+    test_fec_trellis_order
     test_fec_c99_abi
     test_fec_6isa_parity
     test_fec_cxx20_alloc
     test_fec_domain_linearity
     test_fec_contracts_security
     test_fec_wrap_alloc
+    test_fec_short_and_osd_decoders
     test_c99_abi
     test_coexistence_c99
     test_coexistence_c99_static

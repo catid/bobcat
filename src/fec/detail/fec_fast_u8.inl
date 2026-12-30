@@ -528,6 +528,8 @@ static_assert(sizeof(FanoScratch) <= 20480);
 // 1-Pass Zero-Backtrack Direct-Wire Greedy Shortcut (~0.6-1.9 us on clean frames!):
 // When `strict_zero_err == true` (`3*k > 2*n` or `guard.remaining_calls() <= 1`), accepts ONLY
 // exact zero-disagreement, zero-erasure codewords (guaranteed unique global ML optimum!).
+#include "fec_deconvolution.inl"
+
 template <class FormatT, class SeenT, class GuardT>
 BOBCAT_FEC_SCALAR_FN static bool try_greedy_direct_u8(
     const FormatT &c, const PlaceOnWire *at, const I8 *rx,
@@ -544,6 +546,22 @@ BOBCAT_FEC_SCALAR_FN static bool try_greedy_direct_u8(
   const bool is_m2      = (c.m == 2);
   const unsigned g0     = c.g.g[0];
   const unsigned g1     = c.g.g[1];
+
+  if (is_m2 && !known_mask) {
+    bool valid = false;
+#if O14A_ZEN
+    if (!strict_zero_err) {
+      if (const auto *layout = half_rate_map(c)) valid = invert_bytes(c, *layout, rx, u_cand);
+    }
+#endif
+    if (!valid) {
+      valid = strict_zero_err ? invert_two<true>(c, at, rx, u_cand)
+                              : invert_two<false>(c, at, rx, u_cand);
+    }
+    if (!valid || seen.contains(u_cand, nw)) return guard.stop_stage();
+    seen.insert(u_cand, nw);
+    return guard.submit_candidate(u_cand, c.k) || guard.stop_stage();
+  }
 
   zero_bytes_u8(u_cand, static_cast<size_t>(nw) * sizeof(U64));
   unsigned st  = 0u;
@@ -849,6 +867,7 @@ BOBCAT_FEC_SCALAR_FN static bool try_fano_1963_fast(
 struct ScalarOps {
   using W  = U8;
   using WS = I8;
+  using W0 = U32;
   static constexpr int width = 1;
 
   static W  splat(int v) noexcept { return static_cast<W>(v); }
@@ -885,10 +904,13 @@ struct ScalarOps {
     return static_cast<U8>(m.w[0][p & 15u] + m.w[1][(p >> 4u) & 15u]);
   }
   static W cost4(const StepMetric &m, W p) noexcept { return m.w[0][p]; }
+  static W0 splat_w0(U32 w0) noexcept { return w0; }
+  static W cost_w0(W0 v_mw0, W p) noexcept { return static_cast<U8>((v_mw0 >> (8u * (p & 3u))) & 0xFFu); }
   static W even_lane(W x, W) noexcept { return x; }
   static W odd_lane(W, W y) noexcept  { return y; }
   static void deinterleave(W x, W y, W &ev, W &od) noexcept { ev = x; od = y; }
   static void interleave(U8 *p, W x, W y) noexcept { p[0] = x; p[1] = y; }
+  static void interleave_regs(W x, W y, W &out0, W &out1) noexcept { out0 = x; out1 = y; }
 
   static void store_pred_pair(U64 *dst_words, int j, U64 b_even, U64 b_odd) noexcept {
     if ((j & 63) == 0) {
@@ -908,6 +930,12 @@ struct ScalarOps {
   static U64 win(W x, W y) noexcept { return static_cast<U64>(x > y); }
   static U64 forks(W x, int gate) noexcept { return static_cast<U64>(x <= gate); }
   static U64 ge_mask(W x, int cut) noexcept { return static_cast<U64>(x >= cut); }
+  static void link8_pair(U8 *d0, U8 *d1, const U8 *src, U64 w0, U64 w1, U8 col8) noexcept {
+    const U8 es = src[0];
+    const U8 os = static_cast<U8>(src[1] ^ col8);
+    d0[0] = (w0 & 1ULL) ? os : es;
+    d1[0] = (w1 & 1ULL) ? os : es;
+  }
   static void link16(U16 *d, const U16 *src, U64 pick_one, U16 col) noexcept {
     const U64 b = pick_one & 1ULL;
     d[0] = static_cast<U16>(src[b] ^ (b ? col : U16{0}));
@@ -935,6 +963,10 @@ struct alignas(64) Avx512TablesU8 {
   U8  deint16[64];
   U16 pick_w[2][32];
   U32 pick_d[2][16];
+  U32 ev_zip_lo[16];
+  U32 ev_zip_hi[16];
+  U32 id_inc16[16];
+  U8  popcnt8[256];
 
   consteval Avx512TablesU8()
       : q_ziplo{0, 1, 8, 9, 2, 3, 10, 11},
@@ -943,7 +975,11 @@ struct alignas(64) Avx512TablesU8 {
         q_deint_od{1, 3, 5, 7, 9, 11, 13, 15},
         deint16{},
         pick_w{},
-        pick_d{} {
+        pick_d{},
+        ev_zip_lo{0, 16, 1, 17, 2, 18, 3, 19, 4, 20, 5, 21, 6, 22, 7, 23},
+        ev_zip_hi{8, 24, 9, 25, 10, 26, 11, 27, 12, 28, 13, 29, 14, 30, 15, 31},
+        id_inc16{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16},
+        popcnt8{} {
     for (int lane = 0; lane < 4; ++lane) {
       for (int k = 0; k < 8; ++k) {
         deint16[16 * lane + k]     = static_cast<U8>(2 * k);
@@ -958,6 +994,11 @@ struct alignas(64) Avx512TablesU8 {
       pick_d[0][j] = static_cast<U32>(2 * j);
       pick_d[1][j] = static_cast<U32>(2 * j + 1);
     }
+    for (int m = 0; m < 256; ++m) {
+      int c = 0;
+      for (int b = 0; b < 8; ++b) c += (m >> b) & 1;
+      popcnt8[m] = static_cast<U8>(c);
+    }
   }
 };
 inline constexpr Avx512TablesU8 kAvx512TabU8{};
@@ -965,6 +1006,7 @@ inline constexpr Avx512TablesU8 kAvx512TabU8{};
 struct WideOps {
   using W  = __m512i;
   using WS = __m512i;
+  using W0 = __m512i;
   static constexpr int width = 64;
 
   static W  splat(int v) noexcept { return _mm512_set1_epi8(static_cast<char>(v)); }
@@ -1007,6 +1049,8 @@ struct WideOps {
     const auto a = _mm512_broadcast_i32x4(_mm_loadu_si128(reinterpret_cast<const __m128i *>(m.w[0])));
     return _mm512_shuffle_epi8(a, p);
   }
+  static W0 splat_w0(U32 w0) noexcept { return _mm512_set1_epi32(static_cast<int>(w0)); }
+  static W cost_w0(W0 v_mw0, W p) noexcept { return _mm512_shuffle_epi8(v_mw0, p); }
   static void deinterleave(W x, W y, W &ev, W &od) noexcept {
     const W vd = _mm512_load_si512(kAvx512TabU8.deint16);
     const W sx = _mm512_shuffle_epi8(x, vd);
@@ -1032,6 +1076,12 @@ struct WideOps {
     store(p,      _mm512_permutex2var_epi64(lo, _mm512_load_si512(kAvx512TabU8.q_ziplo), hi));
     store(p + 64, _mm512_permutex2var_epi64(lo, _mm512_load_si512(kAvx512TabU8.q_ziphi), hi));
   }
+  static void interleave_regs(W x, W y, W &out0, W &out1) noexcept {
+    const W lo = _mm512_unpacklo_epi8(x, y);
+    const W hi = _mm512_unpackhi_epi8(x, y);
+    out0 = _mm512_permutex2var_epi64(lo, _mm512_load_si512(kAvx512TabU8.q_ziplo), hi);
+    out1 = _mm512_permutex2var_epi64(lo, _mm512_load_si512(kAvx512TabU8.q_ziphi), hi);
+  }
   static void store_pred_pair(U64 *dst_words, int j, U64 b_even, U64 b_odd) noexcept {
     dst_words[j >> 6]                  = b_even;
     dst_words[(kMaxH >> 6) + (j >> 6)] = b_odd;
@@ -1049,15 +1099,19 @@ struct WideOps {
   static U8 reduce(W x) noexcept {
     const __m256i q = _mm256_min_epu8(_mm512_castsi512_si256(x), _mm512_extracti64x4_epi64(x, 1));
     __m128i p = _mm_min_epu8(_mm256_castsi256_si128(q), _mm256_extracti128_si256(q, 1));
-    p = _mm_min_epu8(p, _mm_srli_si128(p, 8));
-    p = _mm_min_epu8(p, _mm_srli_si128(p, 4));
-    p = _mm_min_epu8(p, _mm_srli_si128(p, 2));
-    p = _mm_min_epu8(p, _mm_srli_si128(p, 1));
-    return static_cast<U8>(_mm_cvtsi128_si32(p) & 0xFF);
+    p = _mm_min_epu8(p, _mm_srli_epi16(p, 8));
+    return static_cast<U8>(_mm_cvtsi128_si32(_mm_minpos_epu16(p)));
   }
   static U64 win(W x, W y) noexcept { return _mm512_cmpgt_epu8_mask(x, y); }
   static U64 forks(W x, int gate) noexcept { return _mm512_cmple_epu8_mask(x, splat(gate)); }
   static U64 ge_mask(W x, int cut) noexcept { return _mm512_cmpge_epu8_mask(x, splat(cut)); }
+  static void link8_pair(U8 *dst0, U8 *dst1, const U8 *src, U64 w0, U64 w1, U8 col8) noexcept {
+    W ev, od_raw;
+    deinterleave(load(src), load(src + 64), ev, od_raw);
+    const W od = bxor(od_raw, splat(col8));
+    store(dst0, _mm512_mask_blend_epi8(w0, ev, od));
+    store(dst1, _mm512_mask_blend_epi8(w1, ev, od));
+  }
   static void link16(U16 *dst, const U16 *src, U64 pick_one, U16 col) noexcept {
     const auto p0 = _mm512_load_si512(kAvx512TabU8.pick_w[0]);
     const auto p1 = _mm512_load_si512(kAvx512TabU8.pick_w[1]);
@@ -1104,6 +1158,7 @@ struct WideOps {
 struct WideOps {
   using W  = __m256i;
   using WS = __m256i;
+  using W0 = __m256i;
   static constexpr int width = 32;
 
   static W  splat(int v) noexcept { return _mm256_set1_epi8(static_cast<char>(v)); }
@@ -1146,6 +1201,8 @@ struct WideOps {
     const auto a = _mm256_broadcastsi128_si256(_mm_loadu_si128(reinterpret_cast<const __m128i *>(m.w[0])));
     return _mm256_shuffle_epi8(a, p);
   }
+  static W0 splat_w0(U32 w0) noexcept { return _mm256_set1_epi32(static_cast<int>(w0)); }
+  static W cost_w0(W0 v_mw0, W p) noexcept { return _mm256_shuffle_epi8(v_mw0, p); }
   static void deinterleave(W x, W y, W &ev, W &od) noexcept {
     const auto deint = _mm256_setr_epi8(0,2,4,6,8,10,12,14, 1,3,5,7,9,11,13,15,
                                         0,2,4,6,8,10,12,14, 1,3,5,7,9,11,13,15);
@@ -1172,6 +1229,12 @@ struct WideOps {
     store(p,      _mm256_permute2x128_si256(lo, hi, 0x20));
     store(p + 32, _mm256_permute2x128_si256(lo, hi, 0x31));
   }
+  static void interleave_regs(W x, W y, W &out0, W &out1) noexcept {
+    const auto lo = _mm256_unpacklo_epi8(x, y);
+    const auto hi = _mm256_unpackhi_epi8(x, y);
+    out0 = _mm256_permute2x128_si256(lo, hi, 0x20);
+    out1 = _mm256_permute2x128_si256(lo, hi, 0x31);
+  }
   static void store_pred_pair(U64 *dst_words, int j, U64 b_even, U64 b_odd) noexcept {
     if ((j & 63) == 0) {
       dst_words[j >> 6] = 0ULL;
@@ -1191,11 +1254,8 @@ struct WideOps {
   }
   static U8 reduce(W x) noexcept {
     __m128i p = _mm_min_epu8(_mm256_castsi256_si128(x), _mm256_extracti128_si256(x, 1));
-    p = _mm_min_epu8(p, _mm_srli_si128(p, 8));
-    p = _mm_min_epu8(p, _mm_srli_si128(p, 4));
-    p = _mm_min_epu8(p, _mm_srli_si128(p, 2));
-    p = _mm_min_epu8(p, _mm_srli_si128(p, 1));
-    return static_cast<U8>(_mm_cvtsi128_si32(p) & 0xFF);
+    p = _mm_min_epu8(p, _mm_srli_epi16(p, 8));
+    return static_cast<U8>(_mm_cvtsi128_si32(_mm_minpos_epu16(p)));
   }
   static U64 win(W x, W y) noexcept {
     return static_cast<U32>(~static_cast<U32>(_mm256_movemask_epi8(_mm256_cmpeq_epi8(_mm256_min_epu8(x, y), x))));
@@ -1205,6 +1265,19 @@ struct WideOps {
   }
   static U64 ge_mask(W x, int cut) noexcept {
     return static_cast<U32>(_mm256_movemask_epi8(_mm256_cmpeq_epi8(_mm256_max_epu8(x, splat(cut)), x)));
+  }
+  static void link8_pair(U8 *dst0, U8 *dst1, const U8 *src, U64 w0, U64 w1, U8 col8) noexcept {
+    W ev, od_raw;
+    deinterleave(load(src), load(src + 32), ev, od_raw);
+    const W od      = bxor(od_raw, splat(col8));
+    const W shuf_pk = _mm256_setr_epi8(0,0,0,0,0,0,0,0, 1,1,1,1,1,1,1,1,
+                                       2,2,2,2,2,2,2,2, 3,3,3,3,3,3,3,3);
+    const W bit8    = _mm256_setr_epi8(1,2,4,8,16,32,64,-128, 1,2,4,8,16,32,64,-128,
+                                       1,2,4,8,16,32,64,-128, 1,2,4,8,16,32,64,-128);
+    const W m0 = _mm256_cmpeq_epi8(_mm256_and_si256(_mm256_shuffle_epi8(_mm256_set1_epi32(static_cast<int>(w0)), shuf_pk), bit8), bit8);
+    const W m1 = _mm256_cmpeq_epi8(_mm256_and_si256(_mm256_shuffle_epi8(_mm256_set1_epi32(static_cast<int>(w1)), shuf_pk), bit8), bit8);
+    store(dst0, _mm256_blendv_epi8(ev, od, m0));
+    store(dst1, _mm256_blendv_epi8(ev, od, m1));
   }
   static void link16(U16 *dst, const U16 *src, U64 pick_one, U16 col) noexcept {
     const W shuf_w  = _mm256_setr_epi8(0,1, 4,5, 8,9, 12,13,  2,3, 6,7, 10,11, 14,15,
@@ -1278,6 +1351,7 @@ struct WideOps {
 struct WideOps {
   using W  = __m128i;
   using WS = __m128i;
+  using W0 = __m128i;
   static constexpr int width = 16;
 
   static W  splat(int v) noexcept { return _mm_set1_epi8(static_cast<char>(v)); }
@@ -1322,6 +1396,8 @@ struct WideOps {
   static W cost4(const StepMetric &m, W p) noexcept {
     return _mm_shuffle_epi8(_mm_loadu_si128(reinterpret_cast<const __m128i *>(m.w[0])), p);
   }
+  static W0 splat_w0(U32 w0) noexcept { return _mm_set1_epi32(static_cast<int>(w0)); }
+  static W cost_w0(W0 v_mw0, W p) noexcept { return _mm_shuffle_epi8(v_mw0, p); }
   static void deinterleave(W x, W y, W &ev, W &od) noexcept {
     const W deint = _mm_setr_epi8(0,2,4,6,8,10,12,14, 1,3,5,7,9,11,13,15);
     const W sx    = _mm_shuffle_epi8(x, deint);
@@ -1340,6 +1416,10 @@ struct WideOps {
   static void interleave(U8 *p, W x, W y) noexcept {
     store(p,      _mm_unpacklo_epi8(x, y));
     store(p + 16, _mm_unpackhi_epi8(x, y));
+  }
+  static void interleave_regs(W x, W y, W &out0, W &out1) noexcept {
+    out0 = _mm_unpacklo_epi8(x, y);
+    out1 = _mm_unpackhi_epi8(x, y);
   }
   static void store_pred_pair(U64 *dst_words, int j, U64 b_even, U64 b_odd) noexcept {
     if ((j & 63) == 0) {
@@ -1372,6 +1452,17 @@ struct WideOps {
   }
   static U64 ge_mask(W x, int cut) noexcept {
     return static_cast<U16>(static_cast<unsigned>(_mm_movemask_epi8(_mm_cmpeq_epi8(_mm_max_epu8(x, splat(cut)), x))) & 0xFFFFu);
+  }
+  static void link8_pair(U8 *dst0, U8 *dst1, const U8 *src, U64 w0, U64 w1, U8 col8) noexcept {
+    W ev, od_raw;
+    deinterleave(load(src), load(src + 16), ev, od_raw);
+    const W od      = bxor(od_raw, splat(col8));
+    const W shuf_pk = _mm_setr_epi8(0,0,0,0,0,0,0,0, 1,1,1,1,1,1,1,1);
+    const W bit8    = _mm_setr_epi8(1,2,4,8,16,32,64,-128, 1,2,4,8,16,32,64,-128);
+    const W m0 = _mm_cmpeq_epi8(_mm_and_si128(_mm_shuffle_epi8(_mm_cvtsi32_si128(static_cast<int>(w0 & 0xFFFFu)), shuf_pk), bit8), bit8);
+    const W m1 = _mm_cmpeq_epi8(_mm_and_si128(_mm_shuffle_epi8(_mm_cvtsi32_si128(static_cast<int>(w1 & 0xFFFFu)), shuf_pk), bit8), bit8);
+    store(dst0, blend_mask(ev, od, m0));
+    store(dst1, blend_mask(ev, od, m1));
   }
   static void link16(U16 *dst, const U16 *src, U64 pick_one, U16 col) noexcept {
     const W shuf_w = _mm_setr_epi8(0,1, 4,5, 8,9, 12,13,  2,3, 6,7, 10,11, 14,15);
@@ -1533,6 +1624,7 @@ inline constexpr B kBitW16Pair = {1,1, 2,2, 4,4, 8,8, 16,16, 32,32, 64,64, 128,1
 struct WideOps {
   using W  = v128u8::B;
   using WS = v128u8::S;
+  using W0 = v128u8::B;
   static constexpr int width = 16;
 
   static W  splat(int v) noexcept { return v128u8::splat(static_cast<U8>(v)); }
@@ -1565,6 +1657,14 @@ struct WideOps {
            v128u8::perm(load(m.w[1]), (p >> 4) & splat(15));
   }
   static W cost4(const StepMetric &m, W p) noexcept { return v128u8::perm(load(m.w[0]), p); }
+  static W0 splat_w0(U32 w0) noexcept {
+    const U8 c0 = static_cast<U8>(w0 & 0xFFu);
+    const U8 c1 = static_cast<U8>((w0 >> 8u) & 0xFFu);
+    const U8 c2 = static_cast<U8>((w0 >> 16u) & 0xFFu);
+    const U8 c3 = static_cast<U8>((w0 >> 24u) & 0xFFu);
+    return W{c0,c1,c2,c3, c0,c1,c2,c3, c0,c1,c2,c3, c0,c1,c2,c3};
+  }
+  static W cost_w0(W0 v_mw0, W p) noexcept { return v128u8::perm(v_mw0, p); }
   static void deinterleave(W x, W y, W &ev, W &od) noexcept {
     ev = v128u8::left(x, y);
     od = v128u8::right(x, y);
@@ -1574,6 +1674,10 @@ struct WideOps {
   static void interleave(U8 *p, W x, W y) noexcept {
     store(p,      v128u8::low(x, y));
     store(p + 16, v128u8::high(x, y));
+  }
+  static void interleave_regs(W x, W y, W &out0, W &out1) noexcept {
+    out0 = v128u8::low(x, y);
+    out1 = v128u8::high(x, y);
   }
   static void store_pred_pair(U64 *dst_words, int j, U64 b_even, U64 b_odd) noexcept {
     if ((j & 63) == 0) {
@@ -1593,6 +1697,20 @@ struct WideOps {
   static U64 win(W x, W y) noexcept { return v128u8::bits(reinterpret_cast<WS>(x > y)); }
   static U64 forks(W x, int gate) noexcept { return v128u8::bits(reinterpret_cast<WS>(x <= splat(gate))); }
   static U64 ge_mask(W x, int cut) noexcept { return v128u8::bits(reinterpret_cast<WS>(x >= splat(cut))); }
+  static void link8_pair(U8 *dst0, U8 *dst1, const U8 *src, U64 w0, U64 w1, U8 col8) noexcept {
+    W ev, od_raw;
+    deinterleave(load(src), load(src + 16), ev, od_raw);
+    const W eo   = ev ^ (od_raw ^ splat(col8));
+    const W bit8 = {1,2,4,8,16,32,64,128, 1,2,4,8,16,32,64,128};
+    const W pk0  = __builtin_shufflevector(splat(static_cast<int>(w0 & 0xFFu)), splat(static_cast<int>((w0 >> 8) & 0xFFu)),
+                                           0,1,2,3,4,5,6,7, 16,17,18,19,20,21,22,23);
+    const W pk1  = __builtin_shufflevector(splat(static_cast<int>(w1 & 0xFFu)), splat(static_cast<int>((w1 >> 8) & 0xFFu)),
+                                           0,1,2,3,4,5,6,7, 16,17,18,19,20,21,22,23);
+    const W m0   = reinterpret_cast<W>((pk0 & bit8) == bit8);
+    const W m1   = reinterpret_cast<W>((pk1 & bit8) == bit8);
+    store(dst0, ev ^ (eo & m0));
+    store(dst1, ev ^ (eo & m1));
+  }
   static void link16(U16 *dst, const U16 *src, U64 pick_one, U16 col) noexcept {
     for (int half = 0; half < 2; ++half) {
       const auto x   = v128u8::rd<v128u8::W>(src + 16 * half);
@@ -1672,6 +1790,43 @@ BOBCAT_FAST_U8_STEP_ATTR static Level forward_step(
   const auto total = Ops::splat(m.total);
   auto best = inf;
   if constexpr (UnpinnedFast) {
+#if BOBCAT_FEC_TU_ISA == 3
+    if constexpr (MLe4 && Ops::width == 64) {
+      const __m512i v_mw0 = _mm512_broadcast_i32x4(_mm_loadu_si128(reinterpret_cast<const __m128i *>(m.w[0])));
+      const __m512i v_zlo = _mm512_load_si512(kAvx512TabU8.q_ziplo);
+      const __m512i v_zhi = _mm512_load_si512(kAvx512TabU8.q_ziphi);
+      const __m512i v_254 = _mm512_set1_epi8(static_cast<char>(254));
+      for (int j = 0; j < h; j += 64) {
+        const __m512i x = _mm512_sub_epi8(_mm512_loadu_si512(src + j),     low);
+        const __m512i y = _mm512_sub_epi8(_mm512_loadu_si512(src + h + j), low);
+        const __m512i q = _mm512_shuffle_epi8(v_mw0, _mm512_loadu_si512(pattern + j));
+        const __m512i r = _mm512_sub_epi8(total, q);
+        if constexpr (SavePred) {
+          const __m512i c00 = _mm512_min_epu8(_mm512_adds_epu8(x, q), v_254);
+          const __m512i c10 = _mm512_min_epu8(_mm512_adds_epu8(y, r), v_254);
+          const __m512i c01 = _mm512_min_epu8(_mm512_adds_epu8(x, r), v_254);
+          const __m512i c11 = _mm512_min_epu8(_mm512_adds_epu8(y, q), v_254);
+          const __m512i z   = _mm512_min_epu8(c00, c10);
+          const __m512i o   = _mm512_min_epu8(c01, c11);
+          Ops::store_pred_pair(pred_bits, j, _mm512_cmpgt_epu8_mask(c00, c10), _mm512_cmpgt_epu8_mask(c01, c11));
+          best = _mm512_min_epu8(best, _mm512_min_epu8(z, o));
+          const __m512i ilo = _mm512_unpacklo_epi8(z, o);
+          const __m512i ihi = _mm512_unpackhi_epi8(z, o);
+          _mm512_storeu_si512(dst + 2 * j,      _mm512_permutex2var_epi64(ilo, v_zlo, ihi));
+          _mm512_storeu_si512(dst + 2 * j + 64, _mm512_permutex2var_epi64(ilo, v_zhi, ihi));
+        } else {
+          const __m512i z = _mm512_min_epu8(_mm512_min_epu8(_mm512_adds_epu8(x, q), _mm512_adds_epu8(y, r)), v_254);
+          const __m512i o = _mm512_min_epu8(_mm512_min_epu8(_mm512_adds_epu8(x, r), _mm512_adds_epu8(y, q)), v_254);
+          best = _mm512_min_epu8(best, _mm512_min_epu8(z, o));
+          const __m512i ilo = _mm512_unpacklo_epi8(z, o);
+          const __m512i ihi = _mm512_unpackhi_epi8(z, o);
+          _mm512_storeu_si512(dst + 2 * j,      _mm512_permutex2var_epi64(ilo, v_zlo, ihi));
+          _mm512_storeu_si512(dst + 2 * j + 64, _mm512_permutex2var_epi64(ilo, v_zhi, ihi));
+        }
+      }
+      return {prev.offset + prev.least, Ops::reduce(best)};
+    }
+#endif
     BOBCAT_FEC_NOVEC_LOOP
     for (int j = 0; j < h; j += Ops::width) {
       const auto x   = Ops::minus(Ops::load(src + j),     low);
@@ -1726,6 +1881,30 @@ BOBCAT_FAST_U8_STEP_ATTR static Level forward_gap_step(
   const auto low   = Ops::splat(prev.least);
   const auto total = Ops::splat(m.total);
   auto best        = Ops::splat(255);
+#if BOBCAT_FEC_TU_ISA == 3
+  if constexpr (!Start && MLe4 && Ops::width == 64) {
+    const __m512i v_mw0  = _mm512_broadcast_i32x4(_mm_loadu_si128(reinterpret_cast<const __m128i *>(m.w[0])));
+    const __m512i v_zlo  = _mm512_load_si512(kAvx512TabU8.q_ziplo);
+    const __m512i v_zhi  = _mm512_load_si512(kAvx512TabU8.q_ziphi);
+    const __m512i v_bias = _mm512_set1_epi8(-128);
+    const __m512i v_254  = _mm512_set1_epi8(static_cast<char>(254));
+    for (int j = 0; j < h; j += 64) {
+      const __m512i a = _mm512_sub_epi8(_mm512_loadu_si512(src + j),     low);
+      const __m512i b = _mm512_sub_epi8(_mm512_loadu_si512(src + h + j), low);
+      const __m512i q = _mm512_shuffle_epi8(v_mw0, _mm512_loadu_si512(pattern + j));
+      const __m512i r = _mm512_sub_epi8(total, q);
+      _mm512_storeu_si512(gap_out + j, _mm512_subs_epi8(_mm512_xor_si512(b, v_bias), _mm512_xor_si512(a, v_bias)));
+      const __m512i z = _mm512_min_epu8(_mm512_min_epu8(_mm512_adds_epu8(a, q), _mm512_adds_epu8(b, r)), v_254);
+      const __m512i o = _mm512_min_epu8(_mm512_min_epu8(_mm512_adds_epu8(a, r), _mm512_adds_epu8(b, q)), v_254);
+      best = _mm512_min_epu8(best, _mm512_min_epu8(z, o));
+      const __m512i ilo = _mm512_unpacklo_epi8(z, o);
+      const __m512i ihi = _mm512_unpackhi_epi8(z, o);
+      _mm512_storeu_si512(dst + 2 * j,      _mm512_permutex2var_epi64(ilo, v_zlo, ihi));
+      _mm512_storeu_si512(dst + 2 * j + 64, _mm512_permutex2var_epi64(ilo, v_zhi, ihi));
+    }
+    return {prev.offset + prev.least, Ops::reduce(best)};
+  }
+#endif
   BOBCAT_FEC_NOVEC_LOOP
   for (int j = 0; j < h; j += Ops::width) {
     const auto a = Start ? Ops::sub(Ops::load(src + j),     low)
@@ -1944,11 +2123,204 @@ struct alignas(64) GraphSearchT {
   U16            path[MaxStack];
 
   template <int GCap>
-  void prepare(const EventGraphT<GCap, EventT> &g) noexcept {
+  __attribute__((noinline)) void prepare(const EventGraphT<GCap, EventT> &g) noexcept {
+    const int prep_n = mn_i(g.n, g.root);
     static_assert(Cap <= GCap);
     fill_bytes_u8(lower[0], 255u, SynDim);
     skip[0] = 0;
-    for (int i = 1; i <= g.n; ++i) {
+    if (prep_n <= 0 || g.root <= 0 || g.root > g.n) return;
+    if constexpr (SynDim >= 64) {
+      zero_bytes_u8(skip, static_cast<size_t>(prep_n + 1) * sizeof(U16));
+      skip[g.root] = 1u;
+      for (int i = prep_n; i >= 1; --i) {
+        if (skip[i]) {
+          const EventT ev = g.e[i];
+          skip[ev.win_id()]  = 1u;
+          skip[ev.lose_id()] = 1u;
+        }
+      }
+      skip[0] = 0u;
+    }
+#if BOBCAT_FEC_TU_ISA == 3
+    if constexpr (SynDim >= 64) {
+      const __m128i b16     = _mm_setr_epi8(0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15);
+      const __m512i b16_512 = _mm512_broadcast_i32x4(b16);
+      const __m512i base_q  = _mm512_setr_epi64(0, 1, 2, 3, 4, 5, 6, 7);
+      __m512i prev_v0       = _mm512_set1_epi8(-1);
+      __m512i prev_v1       = _mm512_set1_epi8(-1);
+      int prev_i            = -1;
+      for (int i = 1; i <= prep_n; ++i) {
+        if (!skip[i]) continue;
+        const EventT a = g.e[i];
+        const U16 aw   = a.win_id();
+        const U16 al   = a.lose_id();
+        const U8  adel = a.delta_val();
+        const int x    = a.diff_val() & kSynMask;
+        const U8 *l    = lower[aw];
+        const U8 *r    = lower[al];
+        U8 *v          = lower[i];
+        const __m512i ix512  = _mm512_xor_si512(b16_512, _mm512_set1_epi8(static_cast<char>(x & 15)));
+        const __m512i dv512  = _mm512_set1_epi8(static_cast<char>(adel));
+        const __m512i perm_q = _mm512_xor_si512(base_q,
+                                                _mm512_set1_epi64(static_cast<long long>((x >> 3) & 6)));
+        const int     x_b64  = x >> 6;
+        const __mmask64 xm   = 1ULL << (x & 63);
+        if constexpr (SynDim == 64) {
+          const __m512i r_raw = (static_cast<int>(al) == prev_i) ? prev_v0 : _mm512_load_si512(r);
+          const __m512i lc    = (static_cast<int>(aw) == prev_i) ? prev_v0 : _mm512_load_si512(l);
+          const __m512i rc    = _mm512_permutexvar_epi64(perm_q, r_raw);
+          __m512i out = _mm512_min_epu8(lc, _mm512_adds_epu8(_mm512_shuffle_epi8(rc, ix512), dv512));
+          out = _mm512_mask_min_epu8(out, xm, out, dv512);
+          prev_v0 = out;
+          prev_i  = i;
+          _mm512_store_si512(v, out);
+        } else {
+          const __m512i r0_raw = (static_cast<int>(al) == prev_i) ? (x_b64 ? prev_v1 : prev_v0) : _mm512_load_si512(r + 64 * x_b64);
+          const __m512i r1_raw = (static_cast<int>(al) == prev_i) ? (x_b64 ? prev_v0 : prev_v1) : _mm512_load_si512(r + 64 * (1 ^ x_b64));
+          const __m512i lc0    = (static_cast<int>(aw) == prev_i) ? prev_v0 : _mm512_load_si512(l);
+          const __m512i lc1    = (static_cast<int>(aw) == prev_i) ? prev_v1 : _mm512_load_si512(l + 64);
+          __m512i out0 = _mm512_min_epu8(lc0, _mm512_adds_epu8(_mm512_shuffle_epi8(_mm512_permutexvar_epi64(perm_q, r0_raw), ix512), dv512));
+          __m512i out1 = _mm512_min_epu8(lc1, _mm512_adds_epu8(_mm512_shuffle_epi8(_mm512_permutexvar_epi64(perm_q, r1_raw), ix512), dv512));
+          if (x_b64 == 0) out0 = _mm512_mask_min_epu8(out0, xm, out0, dv512);
+          else            out1 = _mm512_mask_min_epu8(out1, xm, out1, dv512);
+          prev_v0 = out0;
+          prev_v1 = out1;
+          prev_i  = i;
+          _mm512_store_si512(v,      out0);
+          _mm512_store_si512(v + 64, out1);
+        }
+        U16 z = aw;
+        while (z != 0u && g.e[z].delta_val() >= adel) z = skip[z];
+        skip[i] = z;
+      }
+    } else if constexpr (SynDim == 32) {
+      const __m128i b16      = _mm_setr_epi8(0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15);
+      const __m256i b16_256  = _mm256_broadcastsi128_si256(b16);
+      const __m256i base_q32 = _mm256_setr_epi64x(0, 1, 2, 3);
+      __m256i prev_v         = _mm256_set1_epi8(-1);
+      for (int i = 1; i <= prep_n; ++i) {
+        const EventT a = g.e[i];
+        const U16 aw   = a.win_id();
+        const U16 al   = a.lose_id();
+        const U8  adel = a.delta_val();
+        const int x    = a.diff_val() & kSynMask;
+        const U8 *l    = lower[aw];
+        const U8 *r    = lower[al];
+        U8 *v          = lower[i];
+        const __m256i ix256  = _mm256_xor_si256(b16_256, _mm256_set1_epi8(static_cast<char>(x & 15)));
+        const __m256i dv256  = _mm256_set1_epi8(static_cast<char>(adel));
+        const __m256i perm_q = _mm256_xor_si256(base_q32, _mm256_set1_epi64x((x >> 3) & 2));
+        const __m256i r_raw  = (al == i - 1) ? prev_v : _mm256_load_si256(reinterpret_cast<const __m256i *>(r));
+        const __m256i lc     = (aw == i - 1) ? prev_v : _mm256_load_si256(reinterpret_cast<const __m256i *>(l));
+        const __m256i rc     = _mm256_permutexvar_epi64(perm_q, r_raw);
+        __m256i out = _mm256_min_epu8(lc, _mm256_adds_epu8(_mm256_shuffle_epi8(rc, ix256), dv256));
+        out = _mm256_mask_min_epu8(out, static_cast<__mmask32>(1u << x), out, dv256);
+        prev_v = out;
+        _mm256_store_si256(reinterpret_cast<__m256i *>(v), out);
+        U16 z = aw;
+        while (z != 0u && g.e[z].delta_val() >= adel) z = skip[z];
+        skip[i] = z;
+      }
+    } else {
+      const __m128i base_ix = _mm_setr_epi8(0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15);
+      __m128i prev_v        = _mm_set1_epi8(-1);
+      for (int i = 1; i <= prep_n; ++i) {
+        const EventT a = g.e[i];
+        const U16 aw   = a.win_id();
+        const U16 al   = a.lose_id();
+        const U8  adel = a.delta_val();
+        const int x    = a.diff_val() & kSynMask;
+        const U8 *l    = lower[aw];
+        const U8 *r    = lower[al];
+        U8 *v          = lower[i];
+        const __m128i ix  = _mm_xor_si128(base_ix, _mm_set1_epi8(static_cast<char>(x & 15)));
+        const __m128i dv  = _mm_set1_epi8(static_cast<char>(adel));
+        const __m128i rc  = (al == i - 1) ? prev_v : _mm_load_si128(reinterpret_cast<const __m128i *>(r));
+        const __m128i lc  = (aw == i - 1) ? prev_v : _mm_load_si128(reinterpret_cast<const __m128i *>(l));
+        __m128i out = _mm_min_epu8(lc, _mm_adds_epu8(_mm_shuffle_epi8(rc, ix), dv));
+        out = _mm_mask_min_epu8(out, static_cast<__mmask16>(1u << x), out, dv);
+        prev_v = out;
+        _mm_store_si128(reinterpret_cast<__m128i *>(v), out);
+        U16 z = aw;
+        while (z != 0u && g.e[z].delta_val() >= adel) z = skip[z];
+        skip[i] = z;
+      }
+    }
+#elif BOBCAT_FEC_TU_ISA == 2
+    if constexpr (SynDim >= 32) {
+      const __m128i b16      = _mm_setr_epi8(0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15);
+      const __m256i b16_256  = _mm256_broadcastsi128_si256(b16);
+      const __m256i base_d32 = _mm256_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7);
+      const __m256i idx32    = _mm256_setr_epi8(
+          0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,
+          16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31);
+      __m256i prev_v         = _mm256_set1_epi8(-1);
+      for (int i = 1; i <= prep_n; ++i) {
+        if constexpr (SynDim >= 64) { if (!skip[i]) continue; }
+        const EventT a = g.e[i];
+        const U16 aw   = a.win_id();
+        const U16 al   = a.lose_id();
+        const U8  adel = a.delta_val();
+        const int x    = a.diff_val() & kSynMask;
+        const U8 *l    = lower[aw];
+        const U8 *r    = lower[al];
+        U8 *v          = lower[i];
+        const __m256i ix256  = _mm256_xor_si256(b16_256, _mm256_set1_epi8(static_cast<char>(x & 15)));
+        const __m256i dv256  = _mm256_set1_epi8(static_cast<char>(adel));
+        const __m256i perm_d = _mm256_xor_si256(base_d32, _mm256_set1_epi32((x >> 2) & 4));
+        const __m256i eq_x   = _mm256_cmpeq_epi8(idx32, _mm256_set1_epi8(static_cast<char>(x & 31)));
+        const int     x_b32  = x >> 5;
+        if constexpr (SynDim == 32) {
+          const __m256i r_raw = (al == i - 1) ? prev_v : _mm256_load_si256(reinterpret_cast<const __m256i *>(r));
+          const __m256i lc    = (aw == i - 1) ? prev_v : _mm256_load_si256(reinterpret_cast<const __m256i *>(l));
+          const __m256i rc    = _mm256_permutevar8x32_epi32(r_raw, perm_d);
+          __m256i out = _mm256_min_epu8(lc, _mm256_adds_epu8(_mm256_shuffle_epi8(rc, ix256), dv256));
+          out = _mm256_blendv_epi8(out, _mm256_min_epu8(out, dv256), eq_x);
+          prev_v = out;
+          _mm256_store_si256(reinterpret_cast<__m256i *>(v), out);
+        } else {
+          for (int b = 0; b < SynDim / 32; ++b) {
+            const __m256i r_raw = _mm256_load_si256(reinterpret_cast<const __m256i *>(r + 32 * (b ^ x_b32)));
+            const __m256i rc    = _mm256_permutevar8x32_epi32(r_raw, perm_d);
+            const __m256i lc    = _mm256_load_si256(reinterpret_cast<const __m256i *>(l + 32 * b));
+            __m256i out = _mm256_min_epu8(lc, _mm256_adds_epu8(_mm256_shuffle_epi8(rc, ix256), dv256));
+            if (b == x_b32) out = _mm256_blendv_epi8(out, _mm256_min_epu8(out, dv256), eq_x);
+            _mm256_store_si256(reinterpret_cast<__m256i *>(v + 32 * b), out);
+          }
+        }
+        U16 z = aw;
+        while (z != 0u && g.e[z].delta_val() >= adel) z = skip[z];
+        skip[i] = z;
+      }
+    } else {
+      const __m128i base_ix = _mm_setr_epi8(0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15);
+      __m128i prev_v        = _mm_set1_epi8(-1);
+      for (int i = 1; i <= prep_n; ++i) {
+        const EventT a = g.e[i];
+        const U16 aw   = a.win_id();
+        const U16 al   = a.lose_id();
+        const U8  adel = a.delta_val();
+        const int x    = a.diff_val() & kSynMask;
+        const U8 *l    = lower[aw];
+        const U8 *r    = lower[al];
+        U8 *v          = lower[i];
+        const __m128i ix   = _mm_xor_si128(base_ix, _mm_set1_epi8(static_cast<char>(x & 15)));
+        const __m128i dv   = _mm_set1_epi8(static_cast<char>(adel));
+        const __m128i eq_x = _mm_cmpeq_epi8(base_ix, _mm_set1_epi8(static_cast<char>(x & 15)));
+        const __m128i rc   = (al == i - 1) ? prev_v : _mm_load_si128(reinterpret_cast<const __m128i *>(r));
+        const __m128i lc   = (aw == i - 1) ? prev_v : _mm_load_si128(reinterpret_cast<const __m128i *>(l));
+        __m128i out = _mm_min_epu8(lc, _mm_adds_epu8(_mm_shuffle_epi8(rc, ix), dv));
+        out = _mm_blendv_epi8(out, _mm_min_epu8(out, dv), eq_x);
+        prev_v = out;
+        _mm_store_si128(reinterpret_cast<__m128i *>(v), out);
+        U16 z = aw;
+        while (z != 0u && g.e[z].delta_val() >= adel) z = skip[z];
+        skip[i] = z;
+      }
+    }
+#else
+    for (int i = 1; i <= prep_n; ++i) {
+      if constexpr (SynDim >= 64) { if (!skip[i]) continue; }
       const EventT a = g.e[i];
       const U16 aw   = a.win_id();
       const U16 al   = a.lose_id();
@@ -1957,74 +2329,18 @@ struct alignas(64) GraphSearchT {
       const U8 *l    = lower[aw];
       const U8 *r    = lower[al];
       U8 *v          = lower[i];
-#if BOBCAT_FEC_TU_ISA == 3
-      if constexpr (SynDim >= 64) {
-        const __m128i b16    = _mm_setr_epi8(0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15);
-        const __m512i ix512  = _mm512_xor_si512(_mm512_broadcast_i32x4(b16),
-                                                _mm512_set1_epi8(static_cast<char>(x & 15)));
-        const __m512i dv512  = _mm512_set1_epi8(static_cast<char>(adel));
-        const __m512i base_q = _mm512_setr_epi64(0, 1, 2, 3, 4, 5, 6, 7);
-        const __m512i perm_q = _mm512_xor_si512(base_q,
-                                                _mm512_set1_epi64(static_cast<long long>((x >> 3) & 6)));
-        const int     x_b64  = x >> 6;
-        for (int b = 0; b < SynDim / 64; ++b) {
-          const __m512i rc = _mm512_permutexvar_epi64(perm_q, _mm512_load_si512(r + 64 * (b ^ x_b64)));
-          const __m512i lc = _mm512_load_si512(l + 64 * b);
-          _mm512_store_si512(v + 64 * b,
-                             _mm512_min_epu8(lc, _mm512_adds_epu8(_mm512_shuffle_epi8(rc, ix512), dv512)));
-        }
-      } else if constexpr (SynDim == 32) {
-        const __m128i b16   = _mm_setr_epi8(0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15);
-        const __m256i ix256 = _mm256_xor_si256(_mm256_broadcastsi128_si256(b16),
-                                               _mm256_set1_epi8(static_cast<char>(x & 15)));
-        const __m256i dv256 = _mm256_set1_epi8(static_cast<char>(adel));
-        __m256i rc = _mm256_load_si256(reinterpret_cast<const __m256i *>(r));
-        if (x & 16) rc = _mm256_permute4x64_epi64(rc, 0x4E);
-        const __m256i lc = _mm256_load_si256(reinterpret_cast<const __m256i *>(l));
-        _mm256_store_si256(reinterpret_cast<__m256i *>(v),
-                           _mm256_min_epu8(lc, _mm256_adds_epu8(_mm256_shuffle_epi8(rc, ix256), dv256)));
-      } else {
-        const __m128i base_ix = _mm_setr_epi8(0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15);
-        const __m128i ix      = _mm_xor_si128(base_ix, _mm_set1_epi8(static_cast<char>(x & 15)));
-        const __m128i dv      = _mm_set1_epi8(static_cast<char>(adel));
-        const __m128i rc      = _mm_load_si128(reinterpret_cast<const __m128i *>(r));
-        const __m128i lc      = _mm_load_si128(reinterpret_cast<const __m128i *>(l));
-        _mm_store_si128(reinterpret_cast<__m128i *>(v),
-                        _mm_min_epu8(lc, _mm_adds_epu8(_mm_shuffle_epi8(rc, ix), dv)));
-      }
-#elif BOBCAT_FEC_TU_ISA == 2
-      if constexpr (SynDim >= 32) {
-        const __m128i b16   = _mm_setr_epi8(0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15);
-        const __m256i ix256 = _mm256_xor_si256(_mm256_broadcastsi128_si256(b16),
-                                               _mm256_set1_epi8(static_cast<char>(x & 15)));
-        const __m256i dv256 = _mm256_set1_epi8(static_cast<char>(adel));
-        const int     x_b32 = x >> 5;
-        for (int b = 0; b < SynDim / 32; ++b) {
-          __m256i rc = _mm256_load_si256(reinterpret_cast<const __m256i *>(r + 32 * (b ^ x_b32)));
-          if (x & 16) rc = _mm256_permute4x64_epi64(rc, 0x4E);
-          const __m256i lc = _mm256_load_si256(reinterpret_cast<const __m256i *>(l + 32 * b));
-          _mm256_store_si256(reinterpret_cast<__m256i *>(v + 32 * b),
-                             _mm256_min_epu8(lc, _mm256_adds_epu8(_mm256_shuffle_epi8(rc, ix256), dv256)));
-        }
-      } else {
-        const __m128i base_ix = _mm_setr_epi8(0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15);
-        const __m128i ix      = _mm_xor_si128(base_ix, _mm_set1_epi8(static_cast<char>(x & 15)));
-        const __m128i dv      = _mm_set1_epi8(static_cast<char>(adel));
-        const __m128i rc      = _mm_load_si128(reinterpret_cast<const __m128i *>(r));
-        const __m128i lc      = _mm_load_si128(reinterpret_cast<const __m128i *>(l));
-        _mm_store_si128(reinterpret_cast<__m128i *>(v),
-                        _mm_min_epu8(lc, _mm_adds_epu8(_mm_shuffle_epi8(rc, ix), dv)));
-      }
-#elif BOBCAT_FEC_TU_ISA == 1
+#if BOBCAT_FEC_TU_ISA == 1
       const __m128i base_ix = _mm_setr_epi8(0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15);
       const __m128i ix      = _mm_xor_si128(base_ix, _mm_set1_epi8(static_cast<char>(x & 15)));
       const __m128i dv      = _mm_set1_epi8(static_cast<char>(adel));
+      const __m128i eq_x    = _mm_cmpeq_epi8(base_ix, _mm_set1_epi8(static_cast<char>(x & 15)));
       const int     x_hi    = x >> 4;
       for (int c = 0; c < kChunks; ++c) {
         const __m128i rc = _mm_load_si128(reinterpret_cast<const __m128i *>(r + 16 * (c ^ x_hi)));
         const __m128i lc = _mm_load_si128(reinterpret_cast<const __m128i *>(l + 16 * c));
-        _mm_store_si128(reinterpret_cast<__m128i *>(v + 16 * c),
-                        _mm_min_epu8(lc, _mm_adds_epu8(_mm_shuffle_epi8(rc, ix), dv)));
+        __m128i out = _mm_min_epu8(lc, _mm_adds_epu8(_mm_shuffle_epi8(rc, ix), dv));
+        if (c == x_hi) out = _mm_min_epu8(out, _mm_or_si128(dv, _mm_andnot_si128(eq_x, _mm_set1_epi8(-1))));
+        _mm_store_si128(reinterpret_cast<__m128i *>(v + 16 * c), out);
       }
 #elif (BOBCAT_FEC_TU_ISA == 4) || (BOBCAT_FEC_TU_ISA == 5)
       const v128u8::B ix = v128u8::kIdx16 ^ v128u8::splat(static_cast<U8>(x & 15));
@@ -2035,6 +2351,7 @@ struct alignas(64) GraphSearchT {
         const v128u8::B lc = v128u8::rd(l + 16 * c);
         v128u8::wr(v + 16 * c, v128u8::vmin(lc, v128u8::adds(v128u8::perm(rc, ix), dv)));
       }
+      v[x] = static_cast<U8>(mn_i(v[x], adel));
 #else
       #if defined(__clang__)
       #pragma clang loop vectorize(disable)
@@ -2042,12 +2359,13 @@ struct alignas(64) GraphSearchT {
       for (int j = 0; j < SynDim; ++j) {
         v[j] = static_cast<U8>(mn_i(l[j], static_cast<int>(r[j ^ x]) + static_cast<int>(adel)));
       }
-#endif
       v[x] = static_cast<U8>(mn_i(v[x], adel));
-      int z = aw;
-      for (int j = 0; j < 4 && z && g.e[z].delta_val() >= adel; ++j) z = skip[z];
-      skip[i] = static_cast<U16>(z);
+#endif
+      U16 z = aw;
+      while (z != 0u && g.e[z].delta_val() >= adel) z = skip[z];
+      skip[i] = z;
     }
+#endif
   }
 
   template <int GCap, class Emit>
@@ -2059,29 +2377,36 @@ struct alignas(64) GraphSearchT {
       const int hi = mn_i(radius, lo + band - 1);
       if (lower[g.root][g.syndrome & kSynMask] > hi) continue;
       int top = 0;
-      stack[0] = {static_cast<U16>(g.root), static_cast<U8>(g.syndrome), static_cast<U8>(hi)};
-      while (top >= 0) {
-        auto &f = stack[top];
-        if (!f.id || lower[f.id][f.syndrome & kSynMask] > f.left) {
-          --top;
-          continue;
+      unsigned cur_id  = static_cast<unsigned>(g.root);
+      unsigned cur_syn = static_cast<unsigned>(g.syndrome);
+      int cur_left     = hi;
+      for (;;) {
+        while (cur_id && lower[cur_id][cur_syn & kSynMask] <= cur_left) {
+          ++visits;
+          if (visits > max_steps) return false;
+          const EventT a = g.e[cur_id];
+          const int rem  = cur_left - static_cast<int>(a.delta_val());
+          if (rem < 0) {
+            cur_id = skip[cur_id];
+            continue;
+          }
+          cur_id    = a.win_id();
+          path[top] = static_cast<U16>(a.tick());
+          const unsigned nxt_syn = cur_syn ^ static_cast<unsigned>(a.diff_val());
+          if (nxt_syn == 0u && (hi - rem) >= lo && emit(path, top + 1)) return true;
+          const unsigned al = a.lose_id();
+          if (al && (top + 1 < MaxStack) && lower[al][nxt_syn & kSynMask] <= rem) {
+            stack[top++] = {static_cast<U16>(cur_id), static_cast<U8>(cur_syn), static_cast<U8>(cur_left)};
+            cur_id   = al;
+            cur_syn  = nxt_syn;
+            cur_left = rem;
+          }
         }
-        if (++visits > max_steps) return false;
-        const EventT a = g.e[f.id];
-        const U8 adel  = a.delta_val();
-        if (f.left < adel) {
-          f.id = skip[f.id];
-          continue;
-        }
-        f.id      = a.win_id();
-        path[top] = static_cast<U16>(a.tick());
-        const int rem = f.left - adel;
-        const int syn = f.syndrome ^ a.diff_val();
-        if (syn == 0 && (hi - rem) >= lo && emit(path, top + 1)) return true;
-        const U16 al = a.lose_id();
-        if (al && (top + 1 < MaxStack) && lower[al][syn & kSynMask] <= rem) {
-          stack[++top] = {al, static_cast<U8>(syn), static_cast<U8>(rem)};
-        }
+        if (top == 0) break;
+        const VisitFrame pf = stack[--top];
+        cur_id   = pf.id;
+        cur_syn  = pf.syndrome;
+        cur_left = pf.left;
       }
     }
     return false;
@@ -2239,6 +2564,7 @@ struct alignas(64) C1WorkspaceT {
     alignas(64) U64 dec_tmp[kMaxS / 64];
     Level           stripe_cost[20];
     int             fold_hist[64];
+    alignas(64) U16 fold_hist4[4][64];
     U16             remap_buf[Cap + 1];
   };
 
@@ -2316,8 +2642,26 @@ struct alignas(64) C1WorkspaceT {
   template <bool UseLink16 = false>
   __attribute__((noinline)) void fold_halfgap_events(
       BuildScratch &b, int t, int s, int cap, int radius, int keep16, int &base_cut) noexcept {
-    zero_bytes_u8(b.fold_hist, sizeof(b.fold_hist));
-    for (int i = 1; i <= graph.n; ++i) ++b.fold_hist[graph.e[i].score()];
+    const int n_ev = graph.n;
+    zero_bytes_u8(b.fold_hist4, sizeof(b.fold_hist4));
+    U16 *h0 = b.fold_hist4[0];
+    U16 *h1 = b.fold_hist4[1];
+    U16 *h2 = b.fold_hist4[2];
+    U16 *h3 = b.fold_hist4[3];
+    int idx = 1;
+    for (; idx + 3 <= n_ev; idx += 4) {
+      ++h0[graph.e[idx    ].score()];
+      ++h1[graph.e[idx + 1].score()];
+      ++h2[graph.e[idx + 2].score()];
+      ++h3[graph.e[idx + 3].score()];
+    }
+    for (; idx <= n_ev; ++idx) {
+      ++h0[graph.e[idx].score()];
+    }
+    for (int k = 0; k < 64; ++k) {
+      b.fold_hist[k] = static_cast<int>(h0[k]) + static_cast<int>(h1[k]) +
+                       static_cast<int>(h2[k]) + static_cast<int>(h3[k]);
+    }
     int left = (cap * keep16) >> 4;
     int threshold = 0;
     while (threshold < 64 && b.fold_hist[threshold] <= left) left -= b.fold_hist[threshold++];
@@ -2325,23 +2669,19 @@ struct alignas(64) C1WorkspaceT {
     U16 *remap = b.remap_buf;
     int write = 0;
     remap[0] = 0;
-    for (int i = 1; i <= graph.n; ++i) {
+    for (int i = 1; i <= n_ev; ++i) {
       Event64 ev = graph.e[i];
       const U16 nw_id = remap[ev.win_id()];
       const U16 nl_id = remap[ev.lose_id()];
       ev.retarget(nw_id, nl_id);
-      const int sc = ev.score();
-      bool keep = (sc < threshold);
-      if (!keep && sc == threshold && tie_keep > 0) {
-        keep = true;
-        --tie_keep;
-      }
-      if (keep) {
-        graph.e[++write] = ev;
-        remap[i] = static_cast<U16>(write);
-      } else {
-        remap[i] = nw_id;
-      }
+      const int sc    = ev.score();
+      const int is_lt = static_cast<int>(sc < threshold);
+      const int is_eq = static_cast<int>((sc == threshold) & (tie_keep > 0));
+      tie_keep -= is_eq;
+      const int keep  = is_lt | is_eq;
+      graph.e[write + 1] = ev;
+      write += keep;
+      remap[i] = keep ? static_cast<U16>(write) : nw_id;
     }
     if constexpr (UseLink16) {
       static constexpr U16 kIdMask16 = 0x01FFu;
@@ -2356,6 +2696,22 @@ struct alignas(64) C1WorkspaceT {
     } else {
       static constexpr U32 kIdMask32 = 0xFFFFu;
       U32 *p_cur = paths32_buf(b, t);
+#if BOBCAT_FEC_TU_ISA == 3
+      const __m512i v_idmsk = _mm512_set1_epi32(0x0000FFFF);
+      const __m512i v_himsk = _mm512_set1_epi32(static_cast<int>(0xFFFF0000u));
+      const int *remap_i32  = reinterpret_cast<const int *>(remap);
+      int j = 0;
+      for (; j + 16 <= s; j += 16) {
+        const __m512i vp   = _mm512_loadu_si512(p_cur + j);
+        const __m512i vids = _mm512_and_si512(vp, v_idmsk);
+        const __m512i vg   = _mm512_and_si512(_mm512_i32gather_epi32(vids, remap_i32, 2), v_idmsk);
+        _mm512_storeu_si512(p_cur + j, _mm512_or_si512(_mm512_and_si512(vp, v_himsk), vg));
+      }
+      for (; j < s; ++j) {
+        const U32 p = p_cur[j];
+        p_cur[j] = (p & ~kIdMask32) | static_cast<U32>(remap[p & kIdMask32]);
+      }
+#else
 #if BOBCAT_FEC_TU_ISA == 0 && defined(__clang__)
       #pragma clang loop vectorize(disable)
 #endif
@@ -2363,6 +2719,7 @@ struct alignas(64) C1WorkspaceT {
         const U32 p = p_cur[j];
         p_cur[j] = (p & ~kIdMask32) | static_cast<U32>(remap[p & kIdMask32]);
       }
+#endif
     }
     graph.n = write;
     if (threshold < 64) {
@@ -2385,6 +2742,63 @@ struct alignas(64) C1WorkspaceT {
     U8       *dst       = ping_buf(b, t);
     const StepMetric &m = b.obs_lo[t];
     U64 any_fork        = 0ULL;
+
+#if BOBCAT_FEC_TU_ISA == 3
+    if constexpr (MLe4 && Ops::width == 64) {
+      if (h >= 64 && grow != nullptr) {
+        const __m512i v_vd   = _mm512_load_si512(kAvx512TabU8.deint16);
+        const __m512i v_dev  = _mm512_load_si512(kAvx512TabU8.q_deint_ev);
+        const __m512i v_dod  = _mm512_load_si512(kAvx512TabU8.q_deint_od);
+        const __m512i v_cut  = _mm512_set1_epi8(static_cast<char>(cut));
+        const __m512i v_mw0  = _mm512_broadcast_i32x4(_mm_loadu_si128(reinterpret_cast<const __m128i *>(m.w[0])));
+        const __m512i v_tot  = _mm512_set1_epi8(static_cast<char>(m.total));
+        const __m512i v_bias = _mm512_set1_epi8(-128);
+        for (int j = 0; j < h; j += 64) {
+          const __m512i sx = _mm512_shuffle_epi8(_mm512_loadu_si512(src + 2 * j),      v_vd);
+          const __m512i sy = _mm512_shuffle_epi8(_mm512_loadu_si512(src + 2 * j + 64), v_vd);
+          const __m512i l  = _mm512_permutex2var_epi64(sx, v_dev, sy);
+          const __m512i r  = _mm512_permutex2var_epi64(sx, v_dod, sy);
+          const __m512i q  = _mm512_shuffle_epi8(v_mw0, _mm512_loadu_si512(map.pattern + j));
+          const __m512i df = _mm512_sub_epi8(_mm512_sub_epi8(v_tot, q), q);
+          const __m512i g  = _mm512_loadu_si512(grow + j);
+          const __m512i ub = _mm512_xor_si512(_mm512_adds_epi8(g, df), v_bias);
+          const __m512i vb = _mm512_xor_si512(_mm512_subs_epi8(g, df), v_bias);
+
+          const __m512i x0  = _mm512_subs_epu8(l, _mm512_subs_epu8(v_bias, ub));
+          const __m512i y0  = _mm512_subs_epu8(r, _mm512_subs_epu8(v_bias, vb));
+          const __m512i lo0 = _mm512_min_epu8(x0, y0);
+          const __m512i hi0 = _mm512_max_epu8(x0, y0);
+          const U64 w0      = _mm512_cmpgt_epu8_mask(y0, x0);
+          const U64 fm0     = _mm512_cmpge_epu8_mask(lo0, v_cut);
+          _mm512_storeu_si512(dst + j, hi0);
+          if (fm0 != 0ULL) _mm512_storeu_si512(b.room + j, lo0);
+          dec_out[j >> 6]     = w0;
+          b.fork_mask[j >> 6] = fm0;
+
+          const __m512i x1  = _mm512_subs_epu8(l, _mm512_subs_epu8(ub, v_bias));
+          const __m512i y1  = _mm512_subs_epu8(r, _mm512_subs_epu8(vb, v_bias));
+          const __m512i lo1 = _mm512_min_epu8(x1, y1);
+          const __m512i hi1 = _mm512_max_epu8(x1, y1);
+          const U64 w1      = _mm512_cmpgt_epu8_mask(y1, x1);
+          const U64 fm1     = _mm512_cmpge_epu8_mask(lo1, v_cut);
+          _mm512_storeu_si512(dst + h + j, hi1);
+          if (fm1 != 0ULL) _mm512_storeu_si512(b.room + h + j, lo1);
+          dec_out[(h + j) >> 6]     = w1;
+          b.fork_mask[(h + j) >> 6] = fm1;
+          any_fork |= (fm0 | fm1);
+
+          if constexpr (UseLink16) {
+            Ops::link16_pair(paths16_buf(b, t) + j, paths16_buf(b, t) + h + j,
+                             paths16_buf(b, t + 1) + 2 * j, w0, w1, static_cast<U16>(col_shifted));
+          } else {
+            Ops::link32_pair(paths32_buf(b, t) + j, paths32_buf(b, t) + h + j,
+                             paths32_buf(b, t + 1) + 2 * j, w0, w1, col_shifted);
+          }
+        }
+        return any_fork;
+      }
+    }
+#endif
 
     if (grow != nullptr) {
       const auto v_tot  = Ops::splat(m.total);
@@ -2504,8 +2918,73 @@ struct alignas(64) C1WorkspaceT {
       U16       *p_dst = paths16_buf(b, t);
       const U16 *p_src = paths16_buf(b, t + 1);
       const U16  col16 = static_cast<U16>(col_shifted);
+#if BOBCAT_FEC_TU_ISA == 3
+      const __m512i zip_lo  = _mm512_load_si512(kAvx512TabU8.ev_zip_lo);
+      const __m512i zip_hi  = _mm512_load_si512(kAvx512TabU8.ev_zip_hi);
+      const __m512i inc16   = _mm512_load_si512(kAvx512TabU8.id_inc16);
+      const __m512i v_col16 = _mm512_set1_epi32(static_cast<int>(col16));
+      const __m512i v_idmsk = _mm512_set1_epi32(0x01FF);
+      const __m512i v_himsk = _mm512_set1_epi32(0xFE00);
+      const __m512i v_u16m  = _mm512_set1_epi32(0xFFFF);
+      const __m512i v_rad1  = _mm512_set1_epi32(radius + 1);
+      const __m512i v_63    = _mm512_set1_epi32(63);
+      const __m512i v_127   = _mm512_set1_epi32(127);
+      const __m512i v_255   = _mm512_set1_epi32(255);
+      const __m512i v_tick  = _mm512_set1_epi32(mn_i(1023, t) & 1023);
+      const __m512i v_zero  = _mm512_setzero_si512();
+#endif
       for (int w = 0; w < fwords && graph.n < cap; ++w) {
         U64 fm = b.fork_mask[w];
+        if (fm == 0ULL) continue;
+#if BOBCAT_FEC_TU_ISA == 3
+        if (s >= 64 && graph.n + 64 <= cap) {
+          const U64 w_dec  = dec_out[w];
+          const int base_j = w << 6;
+          const int half_j = base_j & (h - 1);
+          for (int c = 0; c < 4; ++c) {
+            const unsigned m16_u = static_cast<unsigned>((fm >> (16 * c)) & 0xFFFFu);
+            if (m16_u == 0u) continue;
+            const __mmask16 m16 = static_cast<__mmask16>(m16_u);
+            const __mmask16 w16 = static_cast<__mmask16>((w_dec >> (16 * c)) & 0xFFFFu);
+            const int cnt = static_cast<int>(kAvx512TabU8.popcnt8[m16_u & 0xFFu] +
+                                             kAvx512TabU8.popcnt8[m16_u >> 8u]);
+            const int off   = base_j + 16 * c;
+            const int p_off = 2 * (half_j + 16 * c);
+
+            const __m512i x   = _mm512_loadu_si512(p_src + p_off);
+            const __m512i ev  = _mm512_and_si512(x, v_u16m);
+            const __m512i od  = _mm512_xor_si512(_mm512_srli_epi32(x, 16), v_col16);
+            const __m512i nrm = _mm512_mask_blend_epi32(w16, ev, od);
+            const __m512i alt = _mm512_mask_blend_epi32(w16, od, ev);
+
+            const __m512i vlo = _mm512_cvtepu8_epi32(_mm_loadu_si128(reinterpret_cast<const __m128i *>(b.room + off)));
+            const __m512i vhi = _mm512_cvtepu8_epi32(_mm_loadu_si128(reinterpret_cast<const __m128i *>(dst + off)));
+            const __m512i vdl = _mm512_and_si512(_mm512_sub_epi32(vhi, vlo), v_255);
+            const __m512i vsc = _mm512_min_epi32(v_63, _mm512_srli_epi32(_mm512_max_epi32(v_zero, _mm512_sub_epi32(v_rad1, vlo)), 1));
+            const __m512i vdf = _mm512_and_si512(_mm512_srli_epi32(_mm512_xor_si512(nrm, alt), 9), v_127);
+
+            const __m512i dw_lo = _mm512_or_si512(_mm512_and_si512(nrm, v_idmsk),
+                                                  _mm512_slli_epi32(_mm512_and_si512(alt, v_idmsk), 16));
+            const __m512i dw_hi = _mm512_or_si512(
+                _mm512_or_si512(v_tick, _mm512_slli_epi32(vsc, 10)),
+                _mm512_or_si512(_mm512_slli_epi32(vdl, 16), _mm512_slli_epi32(vdf, 24)));
+
+            const __m512i c_lo = _mm512_maskz_compress_epi32(m16, dw_lo);
+            const __m512i c_hi = _mm512_maskz_compress_epi32(m16, dw_hi);
+            _mm512_storeu_si512(graph.e + graph.n + 1, _mm512_permutex2var_epi32(c_lo, zip_lo, c_hi));
+            if (cnt > 8) {
+              _mm512_storeu_si512(graph.e + graph.n + 9, _mm512_permutex2var_epi32(c_lo, zip_hi, c_hi));
+            }
+
+            const __m512i vids = _mm512_add_epi32(_mm512_set1_epi32(graph.n), inc16);
+            const __m512i vexp = _mm512_maskz_expand_epi32(m16, vids);
+            const __m512i pupd = _mm512_mask_or_epi32(nrm, m16, _mm512_and_si512(nrm, v_himsk), vexp);
+            _mm256_storeu_si256(reinterpret_cast<__m256i *>(p_dst + off), _mm512_cvtepi32_epi16(pupd));
+            graph.n += cnt;
+          }
+          continue;
+        }
+#endif
         while (fm != 0ULL && graph.n < cap) {
           const int bit_i = ctz64_u8(fm);
           fm &= fm - 1ULL;
@@ -2532,8 +3011,74 @@ struct alignas(64) C1WorkspaceT {
       static constexpr U32 kIdMask32 = 0xFFFFu;
       U32       *p_dst = paths32_buf(b, t);
       const U32 *p_src = paths32_buf(b, t + 1);
+#if BOBCAT_FEC_TU_ISA == 3
+      const __m512i pick_d0 = _mm512_load_si512(kAvx512TabU8.pick_d[0]);
+      const __m512i pick_d1 = _mm512_load_si512(kAvx512TabU8.pick_d[1]);
+      const __m512i zip_lo  = _mm512_load_si512(kAvx512TabU8.ev_zip_lo);
+      const __m512i zip_hi  = _mm512_load_si512(kAvx512TabU8.ev_zip_hi);
+      const __m512i inc16   = _mm512_load_si512(kAvx512TabU8.id_inc16);
+      const __m512i vcol    = _mm512_set1_epi32(static_cast<int>(col_shifted));
+      const __m512i v_idmsk = _mm512_set1_epi32(0x0000FFFF);
+      const __m512i v_himsk = _mm512_set1_epi32(static_cast<int>(0xFFFF0000u));
+      const __m512i v_rad1  = _mm512_set1_epi32(radius + 1);
+      const __m512i v_63    = _mm512_set1_epi32(63);
+      const __m512i v_127   = _mm512_set1_epi32(127);
+      const __m512i v_255   = _mm512_set1_epi32(255);
+      const __m512i v_tick  = _mm512_set1_epi32(mn_i(1023, t) & 1023);
+      const __m512i v_zero  = _mm512_setzero_si512();
+#endif
       for (int w = 0; w < fwords && graph.n < cap; ++w) {
         U64 fm = b.fork_mask[w];
+        if (fm == 0ULL) continue;
+#if BOBCAT_FEC_TU_ISA == 3
+        if (s >= 64 && graph.n + 64 <= cap) {
+          const U64 w_dec  = dec_out[w];
+          const int base_j = w << 6;
+          const int half_j = base_j & (h - 1);
+          for (int c = 0; c < 4; ++c) {
+            const unsigned m16_u = static_cast<unsigned>((fm >> (16 * c)) & 0xFFFFu);
+            if (m16_u == 0u) continue;
+            const __mmask16 m16 = static_cast<__mmask16>(m16_u);
+            const __mmask16 w16 = static_cast<__mmask16>((w_dec >> (16 * c)) & 0xFFFFu);
+            const int cnt = static_cast<int>(kAvx512TabU8.popcnt8[m16_u & 0xFFu] +
+                                             kAvx512TabU8.popcnt8[m16_u >> 8u]);
+            const int off   = base_j + 16 * c;
+            const int p_off = 2 * (half_j + 16 * c);
+
+            const __m512i x0  = _mm512_loadu_si512(p_src + p_off);
+            const __m512i x1  = _mm512_loadu_si512(p_src + p_off + 16);
+            const __m512i ev  = _mm512_permutex2var_epi32(x0, pick_d0, x1);
+            const __m512i od  = _mm512_xor_si512(_mm512_permutex2var_epi32(x0, pick_d1, x1), vcol);
+            const __m512i nrm = _mm512_mask_blend_epi32(w16, ev, od);
+            const __m512i alt = _mm512_mask_blend_epi32(w16, od, ev);
+
+            const __m512i vlo = _mm512_cvtepu8_epi32(_mm_loadu_si128(reinterpret_cast<const __m128i *>(b.room + off)));
+            const __m512i vhi = _mm512_cvtepu8_epi32(_mm_loadu_si128(reinterpret_cast<const __m128i *>(dst + off)));
+            const __m512i vdl = _mm512_and_si512(_mm512_sub_epi32(vhi, vlo), v_255);
+            const __m512i vsc = _mm512_min_epi32(v_63, _mm512_srli_epi32(_mm512_max_epi32(v_zero, _mm512_sub_epi32(v_rad1, vlo)), 1));
+            const __m512i vdf = _mm512_and_si512(_mm512_srli_epi32(_mm512_xor_si512(nrm, alt), 16), v_127);
+
+            const __m512i dw_lo = _mm512_or_si512(_mm512_and_si512(nrm, v_idmsk), _mm512_slli_epi32(alt, 16));
+            const __m512i dw_hi = _mm512_or_si512(
+                _mm512_or_si512(v_tick, _mm512_slli_epi32(vsc, 10)),
+                _mm512_or_si512(_mm512_slli_epi32(vdl, 16), _mm512_slli_epi32(vdf, 24)));
+
+            const __m512i c_lo = _mm512_maskz_compress_epi32(m16, dw_lo);
+            const __m512i c_hi = _mm512_maskz_compress_epi32(m16, dw_hi);
+            _mm512_storeu_si512(graph.e + graph.n + 1, _mm512_permutex2var_epi32(c_lo, zip_lo, c_hi));
+            if (cnt > 8) {
+              _mm512_storeu_si512(graph.e + graph.n + 9, _mm512_permutex2var_epi32(c_lo, zip_hi, c_hi));
+            }
+
+            const __m512i vids = _mm512_add_epi32(_mm512_set1_epi32(graph.n), inc16);
+            const __m512i vexp = _mm512_maskz_expand_epi32(m16, vids);
+            const __m512i pupd = _mm512_mask_or_epi32(nrm, m16, _mm512_and_si512(nrm, v_himsk), vexp);
+            _mm512_storeu_si512(p_dst + off, pupd);
+            graph.n += cnt;
+          }
+          continue;
+        }
+#endif
         while (fm != 0ULL && graph.n < cap) {
           const int bit_i = ctz64_u8(fm);
           fm &= fm - 1ULL;
@@ -3092,12 +3637,21 @@ struct alignas(64) C1WorkspaceT {
     if (base_ready) return;
     const int s_mask = (1 << c.v) - 1;
     const int nw     = words_for_bits_u8(c.k);
+    const U8 *dec0   = reinterpret_cast<const U8 *>(decision_row(c.k, 0));
     zero_bytes_u8(u_base, static_cast<size_t>(nw) * sizeof(U64));
     st_base[0] = 0;
     int st = 0;
+    const bool pf9 = (c.v == 11);
     for (int i = 0; i < c.k; ++i) {
-      const int d = static_cast<int>(test_bit(decision_row(c.k, i), st));
-      if (d) u_base[i >> 6] |= bit64(i);
+#if BOBCAT_FEC_TU_ISA != 0
+      if (pf9 && i + 9 < c.k) {
+        __builtin_prefetch(dec0 + (static_cast<size_t>(i + 9) << 8u) + ((st & 3) << 6), 0, 1);
+      }
+#else
+      (void)pf9;
+#endif
+      const int d = static_cast<int>((dec0[(static_cast<size_t>(i) << 8u) + (st >> 3)] >> (st & 7)) & 1u);
+      u_base[i >> 6] |= static_cast<U64>(d) << (i & 63);
       st = ((st << 1) | d) & s_mask;
       st_base[i + 1] = static_cast<U16>(st);
     }
@@ -3163,6 +3717,8 @@ struct alignas(64) C1WorkspaceT {
     const int cand_lim = (pol.max_cands > 0) ? static_cast<int>(pol.max_cands) : 64;
     int       emitted  = 0;
     auto *srch         = reinterpret_cast<SearchT *>(arena);
+    const U8 *dec0     = reinterpret_cast<const U8 *>(decision_row(c.k, 0));
+    const bool pf9     = (c.v == 11);
     srch->walk(graph, mn_i(125, pol.radius), pol.band, pol.max_steps, [&](const U16 *path, int depth) -> bool {
       ensure_base_ready(c);
       copy_bytes_u8(u_cand, u_base, static_cast<size_t>(nw) * sizeof(U64));
@@ -3171,13 +3727,20 @@ struct alignas(64) C1WorkspaceT {
         int st = static_cast<int>(st_base[i]);
         int at = 0;
         for (; i < c.k; ++i) {
-          int d = static_cast<int>(test_bit(decision_row(c.k, i), st));
+#if BOBCAT_FEC_TU_ISA != 0
+          if (pf9 && i + 9 < c.k) {
+            __builtin_prefetch(dec0 + (static_cast<size_t>(i + 9) << 8u) + ((st & 3) << 6), 0, 1);
+          }
+#else
+          (void)pf9;
+#endif
+          int d = static_cast<int>((dec0[(static_cast<size_t>(i) << 8u) + (st >> 3)] >> (st & 7)) & 1u);
           if (at < depth && path[at] == i) {
             d ^= 1;
             ++at;
           }
           const int d_base = static_cast<int>((u_base[i >> 6] >> (i & 63)) & 1ULL);
-          if (d != d_base) u_cand[i >> 6] ^= bit64(i);
+          u_cand[i >> 6] ^= static_cast<U64>(d ^ d_base) << (i & 63);
           st = ((st << 1) | d) & s_mask;
           if (st == static_cast<int>(st_base[i + 1])) {
             if (at >= depth || path[at] >= c.k) break;
@@ -3189,8 +3752,9 @@ struct alignas(64) C1WorkspaceT {
           }
         }
       }
-      if (seen.contains(u_cand, nw)) return guard.stop_stage();
-      seen.insert(u_cand, nw);
+      const bool dup = seen.contains(u_cand, nw);
+      if (!dup) seen.insert(u_cand, nw);
+      if (dup) return guard.stop_stage();
       ++emitted;
       return guard.submit_candidate(u_cand, c.k) || guard.stop_stage() || (emitted >= cand_lim);
     });
@@ -3225,7 +3789,6 @@ struct alignas(64) C1WorkspaceT {
       int sum_mag_hint = -1, bool reset_seen = true,
       bool skip_clean_shortcuts = false) noexcept {
     if (reset_seen) seen.reset();
-    map.init_puncture_only(c);
 
     int sum_mag = sum_mag_hint;
     if (sum_mag < 0) {
@@ -3236,20 +3799,25 @@ struct alignas(64) C1WorkspaceT {
       for (int i = 0; i < c.n; ++i) sum_mag += abs_i(static_cast<int>(rx[i]));
     }
 
+    const auto *cached = half_rate_map(c);
+    if (!cached) map.init_puncture_only(c);
+    const auto *positions = cached ? cached->at : map.at;
+
     if (!skip_clean_shortcuts && sum_mag >= 42 * c.n) {
       const bool strict_zero_err = (3 * c.k > 2 * c.n) || (guard.remaining_calls() <= 1);
-      if (try_greedy_direct_u8(c, map.at, rx, known_mask, known_bits, u_cand, seen, guard, strict_zero_err)) {
+      if (try_greedy_direct_u8(c, positions, rx, known_mask, known_bits, u_cand, seen, guard, strict_zero_err)) {
         return true;
       }
       if (guard.stop_stage()) return true;
       if (sum_mag >= 72 * c.n && guard.remaining_calls() >= 2) {
         auto &fs = activate_at<FanoScratch>(arena);
-        if (try_fano_1963_fast(c, map.at, rx, known_mask, known_bits, pol.scale, fs, seen, guard)) {
+        if (try_fano_1963_fast(c, positions, rx, known_mask, known_bits, pol.scale, fs, seen, guard)) {
           return true;
         }
         if (guard.stop_stage()) return true;
       }
     }
+    if (cached) copy_bytes_u8(map.at, cached->at, static_cast<size_t>(c.length()) * sizeof(PlaceOnWire));
 
     const int h         = 1 << (c.v - 1);
     const int rows      = c.rows();
@@ -3412,8 +3980,6 @@ struct alignas(64) C2L1WorkspaceT {
   static constexpr int Cap      = 511; // 9-bit ID + 7-bit syndrome in `U16` (`0` syn6!)
   static constexpr int Depth    = 4;
   static constexpr int Lanes    = 64;  // Full B = 64 candidate recovery inside 32 KiB!
-  static constexpr int Window   = 12;
-  static constexpr int Anchors  = 3;
   static constexpr int MaxStack = 160;
 
   struct SeenCacheL1 {
@@ -3431,10 +3997,7 @@ struct alignas(64) C2L1WorkspaceT {
     }
     void insert(const U64 *u, int nw) noexcept {
       if (count >= 8) return;
-#if BOBCAT_FEC_TU_ISA == 0 && defined(__clang__)
-      #pragma clang loop vectorize(disable)
-#endif
-      for (int w = 0; w < nw; ++w) words[count][w] = u[w];
+      copy_u64_n_novec(words[count], u, nw);
       ++count;
     }
   };
@@ -3714,7 +4277,12 @@ struct alignas(64) C2L1WorkspaceT {
     }
   };
 
+  // With up to eight candidates each row of toggle bits needs one byte,
+  // freeing space for a fourth checkpoint and a wider traceback window.
+  template <class Plane>
   struct alignas(64) TraceL1 {
+    static constexpr int Window  = (sizeof(Plane) == 1) ? 29 : 12;
+    static constexpr int Anchors = (sizeof(Plane) == 1) ? 4  : 3;
     U8         beta[2][kMaxS];
     U8         saved[Anchors][kMaxS];
     U64        choice[Window][kMaxS / 64];
@@ -3723,7 +4291,7 @@ struct alignas(64) C2L1WorkspaceT {
     U16        state[Lanes];
 
     template <class Ops, bool Unp, bool M4>
-    void recover(const L1FastInput &in, U64 *toggle, int count) noexcept {
+    void recover(const L1FastInput &in, Plane *toggle, int count) noexcept {
       const int k_len  = in.c.k;
       const int end    = in.c.length();
       const int s      = 1 << in.c.v;
@@ -3762,14 +4330,14 @@ struct alignas(64) C2L1WorkspaceT {
           else     lv = backward_visit_step<Ops, MarkVisitor, false, M4>(s, in.map.pattern, cur_sm, beta[(j + 1) & 1], beta[j & 1], lv, mark);
         }
         for (int i = lo; i < hi; ++i) {
-          const U64 tog = toggle[i];
-          U64 out_mask  = 0ULL;
+          const Plane tog = toggle[i];
+          Plane out_mask  = Plane{0};
           BOBCAT_FEC_NOVEC_LOOP
           for (int lane = 0; lane < count; ++lane) {
             int st = state[lane];
             const int d = static_cast<int>(test_bit(choice[i - lo], st)) ^
-                          static_cast<int>((tog >> lane) & 1ULL);
-            if (d) out_mask |= (U64{1} << lane);
+                          static_cast<int>((tog >> lane) & Plane{1});
+            if (d) out_mask = static_cast<Plane>(out_mask | (Plane{1} << lane));
             state[lane] = static_cast<U16>(((st << 1) | d) & (s - 1));
           }
           toggle[i] = out_mask;
@@ -3778,12 +4346,13 @@ struct alignas(64) C2L1WorkspaceT {
     }
   };
 
+  template <class Plane>
   struct CandidatesL1 {
-    U64 toggle[kMaxK];
-    U64 u_cand[16];
+    Plane toggle[kMaxK];
+    U64   u_cand[16];
     union {
       GraphSearch48<Cap, 16, MaxStack> search;
-      TraceL1                          trace;
+      TraceL1<Plane>                   trace;
     };
   };
 
@@ -3794,7 +4363,8 @@ struct alignas(64) C2L1WorkspaceT {
   union {
     FanoScratch        fano;        // 20,104 B (`0` stack arrays!)
     BuildL1            build;       // 21,184 B
-    CandidatesL1       candidates;  // 20,736 B
+    CandidatesL1<U64>  candidates;  // 20,736 B
+    CandidatesL1<U8>   narrow;
   };
 
   C2L1WorkspaceT() noexcept {}
@@ -3806,7 +4376,6 @@ struct alignas(64) C2L1WorkspaceT {
       const C2L1Policy &pol, GuardT &guard,
       int sum_mag_hint = -1, bool reset_seen = true) noexcept {
     if (reset_seen) seen.reset();
-    map.init_puncture_only(c);
 
     int sum_mag = sum_mag_hint;
     if (sum_mag < 0) {
@@ -3817,20 +4386,25 @@ struct alignas(64) C2L1WorkspaceT {
       for (int i = 0; i < c.n; ++i) sum_mag += abs_i(static_cast<int>(rx[i]));
     }
 
+    const auto *cached = half_rate_map(c);
+    if (!cached) map.init_puncture_only(c);
+    const auto *positions = cached ? cached->at : map.at;
+
     if (sum_mag >= 42 * c.n) {
       auto &fs = activate(fano);
       const bool strict_zero_err = (3 * c.k > 2 * c.n) || (guard.remaining_calls() <= 1);
-      if (try_greedy_direct_u8(c, map.at, rx, known_mask, known_bits, fs.u_cand, seen, guard, strict_zero_err)) {
+      if (try_greedy_direct_u8(c, positions, rx, known_mask, known_bits, fs.u_cand, seen, guard, strict_zero_err)) {
         return;
       }
       if (guard.stop_stage()) return;
       if (sum_mag >= 72 * c.n && guard.remaining_calls() >= 2) {
-        if (try_fano_1963_fast(c, map.at, rx, known_mask, known_bits, pol.scale, fs, seen, guard, 120)) {
+        if (try_fano_1963_fast(c, positions, rx, known_mask, known_bits, pol.scale, fs, seen, guard, 120)) {
           return;
         }
         if (guard.stop_stage()) return;
       }
     }
+    if (cached) copy_bytes_u8(map.at, cached->at, static_cast<size_t>(c.length()) * sizeof(PlaceOnWire));
 
     map.init_pattern_and_cols(c);
 
@@ -3879,21 +4453,33 @@ struct alignas(64) C2L1WorkspaceT {
       }
     }
 
-    auto &cand = activate(candidates);
-    zero_bytes_u8(cand.toggle, static_cast<size_t>(c.k) * sizeof(U64));
     const int rem_budget = guard.live_verifier
                                ? static_cast<int>(guard.stage_cap - guard.calls_used)
                                : 1;
     const int max_lanes = mn_i(Lanes, mx_i(0, rem_budget + seen.count));
     if (max_lanes <= 0) return;
 
+    if (max_lanes <= 8) {
+      walk_lanes(activate(narrow), in, pol, guard, max_lanes, use_wide, known_mask);
+    } else {
+      walk_lanes(activate(candidates), in, pol, guard, max_lanes, use_wide, known_mask);
+    }
+  }
+
+  template <class Plane, class GuardT>
+  BOBCAT_FEC_SCALAR_FN void walk_lanes(
+      CandidatesL1<Plane> &cand, const L1FastInput &in,
+      const C2L1Policy &pol, GuardT &guard, int max_lanes,
+      bool use_wide, const U64 *known_mask) noexcept {
+    const auto &c = in.c;
+    zero_bytes_u8(cand.toggle, static_cast<size_t>(c.k) * sizeof(Plane));
     int count = 0;
     {
       auto &srch = activate(cand.search);
       srch.prepare(graph);
       srch.walk(graph, mn_i(125, pol.radius), pol.band, pol.max_steps, [&](const U16 *path, int depth) -> bool {
         for (int i = 0; i < depth && path[i] < c.k; ++i) {
-          cand.toggle[path[i]] |= (U64{1} << count);
+          cand.toggle[path[i]] = static_cast<Plane>(cand.toggle[path[i]] | (Plane{1} << count));
         }
         return (++count >= max_lanes);
       });
@@ -3923,7 +4509,7 @@ struct alignas(64) C2L1WorkspaceT {
     for (int lane = 0; lane < count && !guard.stop_stage(); ++lane) {
       zero_bytes_u8(cand.u_cand, static_cast<size_t>(nw) * sizeof(U64));
       for (int i = 0; i < c.k; ++i) {
-        if ((cand.toggle[i] >> lane) & 1ULL) cand.u_cand[i >> 6] |= bit64(i);
+        if ((cand.toggle[i] >> lane) & Plane{1}) cand.u_cand[i >> 6] |= bit64(i);
       }
       if (seen.contains(cand.u_cand, nw)) continue;
       seen.insert(cand.u_cand, nw);
@@ -3932,17 +4518,7 @@ struct alignas(64) C2L1WorkspaceT {
   }
 };
 
-
-
-
-
-
-
-
-
-
-
-
+#include "fec_fixed_1024.inl"
 
 #undef BOBCAT_FAST_U8_STEP_ATTR
 } // namespace fast_u8

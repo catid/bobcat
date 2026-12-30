@@ -85,6 +85,8 @@ inline constexpr zt_impl::Limits kHr24Deep{108, 223, 3200, 7, 7, 0, 0};
 static_assert(sizeof(zt_impl::multirate::Small) <= 32768u);
 static_assert(sizeof(zt_impl::multirate::Scheduled64) <= 32768u);
 static_assert(sizeof(fast_u8::C2L1WorkspaceT<wire::Format>) <= 32768u);
+static_assert(sizeof(fast_u8::Quick32_1024) <= 32768u);
+static_assert(sizeof(fast_u8::FixedL1_1024) <= 32768u);
 #if !defined(BOBCAT_SLIM_ZT)
 static_assert(sizeof(ebch_impl::EbchShortWorkspaceL1) <= 32768u);
 static_assert(sizeof(zt_impl::Compact) <= 32768u);
@@ -97,6 +99,8 @@ static_assert(sizeof(zt_impl::multirate::Large) <= 504064u);
 static_assert(sizeof(fast_u8::C1WorkspaceT<wire::Format>) <= 520192u);
 static_assert(sizeof(fast_u8::C1WorkspaceT<wire::Format>) <= 522240u,
               "C1WorkspaceT must leave >= 2 KiB stack margin inside 512 KiB");
+static_assert(sizeof(fast_u8::Fixed1024Workspace<8703>) <= 522240u);
+static_assert(sizeof(fast_u8::Fixed1024DialWorkspace) <= 522240u);
 #endif
 
 // Progressive 4-tier `max_effort` ceiling policy (`ULTRA_FAST=0, FAST=1, BALANCED=2, DEEP=3`):
@@ -282,13 +286,24 @@ struct BlockJudge {
         }
 
         if (live) {
-            uint8_t cand_bytes[128];
-            zero_bytes_novec(cand_bytes, sizeof(cand_bytes));
-            pack_u64_to_bytes_lsb(u_clean, req.k, cand_bytes);
-            ++checks_used;
-            if (!req.verify_cb(cand_bytes, static_cast<uint32_t>(req.k), req.verify_ctx)) {
-                if (checks_used >= total_cap) budget_stopped = true;
-                return false;
+#if defined(__BYTE_ORDER__) && (__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__)
+            if ((req.k & 63) == 0) {
+                ++checks_used;
+                if (!req.verify_cb(reinterpret_cast<const uint8_t *>(u_clean), static_cast<uint32_t>(req.k), req.verify_ctx)) {
+                    if (checks_used >= total_cap) budget_stopped = true;
+                    return false;
+                }
+            } else
+#endif
+            {
+                uint8_t cand_bytes[128];
+                zero_bytes_novec(cand_bytes, sizeof(cand_bytes));
+                pack_u64_to_bytes_lsb(u_clean, req.k, cand_bytes);
+                ++checks_used;
+                if (!req.verify_cb(cand_bytes, static_cast<uint32_t>(req.k), req.verify_ctx)) {
+                    if (checks_used >= total_cap) budget_stopped = true;
+                    return false;
+                }
             }
         } else {
             ++checks_used;
@@ -924,11 +939,15 @@ BOBCAT_FEC_SCALAR_FN __attribute__((noinline)) void solve_trellis_highk_block(
     const I8 *rx_use,
     const U64 *mask_use,
     const U64 *bits_use,
-    BlockJudge &judge) noexcept {
-    int sum_mag_hint = 0;
-    BOBCAT_FEC_NOVEC_LOOP
-    for (int i = 0; i < c.n; ++i) {
-        sum_mag_hint += mag(static_cast<int>(rx_use[i]));
+    BlockJudge &judge,
+    int pre_sum_mag = -1) noexcept {
+    int sum_mag_hint = pre_sum_mag;
+    if (sum_mag_hint < 0) {
+        sum_mag_hint = 0;
+        BOBCAT_FEC_NOVEC_LOOP
+        for (int i = 0; i < c.n; ++i) {
+            sum_mag_hint += mag(static_cast<int>(rx_use[i]));
+        }
     }
 
     const bool sub24 = req.scratch_bytes < 32768u;
@@ -1032,6 +1051,8 @@ struct FastU8JudgeAdapter {
         return ok;
     }
 };
+
+#include "fec_treetrellis.inl"
 
 struct FastU8BuildJudgeAdapter {
     BlockJudge &judge;
@@ -1228,11 +1249,15 @@ BOBCAT_FEC_SCALAR_FN __attribute__((noinline)) void solve_zt_greedy_only(
     const I8 *rx_use,
     const U64 *mask_use,
     const U64 *bits_use,
-    BlockJudge &judge) noexcept {
+    BlockJudge &judge,
+    int pre_sum_mag = -1) noexcept {
     if (req.scratch_bytes < sizeof(CleanGreedyOnlyScratch)) return;
-    int sum_mag = 0;
-    BOBCAT_FEC_NOVEC_LOOP
-    for (int i = 0; i < c.n; ++i) sum_mag += mag(static_cast<int>(rx_use[i]));
+    int sum_mag = pre_sum_mag;
+    if (sum_mag < 0) {
+        sum_mag = 0;
+        BOBCAT_FEC_NOVEC_LOOP
+        for (int i = 0; i < c.n; ++i) sum_mag += mag(static_cast<int>(rx_use[i]));
+    }
     if (sum_mag < c.n) return;
 
     auto &gonly = create<CleanGreedyOnlyScratch>(req.scratch);
@@ -1288,7 +1313,9 @@ BOBCAT_FEC_SCALAR_FN __attribute__((noinline)) void solve_trellis_core_block(
     const I8 *rx_use,
     const U64 *mask_use,
     const U64 *bits_use,
-    BlockJudge &judge) noexcept {
+    BlockJudge &judge,
+    int pre_sum_mag = -1,
+    int pre_zero_cnt = -1) noexcept {
     using TinyGeneric = zt_impl::multirate::Small;
     using FastL1 = fast_u8::C2L1WorkspaceT<wire::Format>;
 #if !defined(BOBCAT_SLIM_ZT)
@@ -1314,12 +1341,16 @@ BOBCAT_FEC_SCALAR_FN __attribute__((noinline)) void solve_trellis_core_block(
     const zt_impl::Format p7_prof{is_p7 ? mask_use : nullptr, bits_use};
 #endif
 
-    int sum_mag_hint = 0;
-    int zero_count_hint = 0;
-    BOBCAT_FEC_NOVEC_LOOP
-    for (int i = 0; i < c.n; ++i) {
-        sum_mag_hint += mag(static_cast<int>(rx_use[i]));
-        zero_count_hint += static_cast<int>(rx_use[i] == 0);
+    int sum_mag_hint = pre_sum_mag;
+    int zero_count_hint = pre_zero_cnt;
+    if (sum_mag_hint < 0 || zero_count_hint < 0) {
+        sum_mag_hint = 0;
+        zero_count_hint = 0;
+        BOBCAT_FEC_NOVEC_LOOP
+        for (int i = 0; i < c.n; ++i) {
+            sum_mag_hint += mag(static_cast<int>(rx_use[i]));
+            zero_count_hint += static_cast<int>(rx_use[i] == 0);
+        }
     }
 
     // Frame-local immutable high-rate policy refinement for N = 256 (R >= 1/2, non-erasure):
@@ -1354,6 +1385,75 @@ BOBCAT_FEC_SCALAR_FN __attribute__((noinline)) void solve_trellis_core_block(
                               : kGeneralMid256Tbl[mode_256];
     const auto &deep_lim = kGeneralDeep256Tbl[mode_256];
 #endif
+
+    // 1b. Specialized frozen-wire (1024, 512) 6-ISA bit-exact fast engine (`<= 32 KiB` L1 / `<= 512 KiB` L2):
+    if (c.n == 1024 && c.k == 512 && mask_use == nullptr && !req.capture_alts &&
+        c.stride_s == fast_u8::kFmt1024.stride_s) {
+        if (use_l1_32k) {
+            if (req.effort == BOBCAT_EFFORT_DEEP || req.effort == BOBCAT_EFFORT_BALANCED) {
+                const fast_u8::C2L1Policy l1_pol =
+                    (req.effort == BOBCAT_EFFORT_DEEP)
+                        ? fast_u8::C2L1Policy{94, 1023, 7200, 6, 7}
+                        : fast_u8::C2L1Policy{88, 1023, 3600, 6, 7};
+                if (judge.live) {
+                    int uf_cap = 0, fast_cap = 0, bal_cap = 0, deep_cap = 0;
+                    compute_max_effort_stage_caps(req.effort, judge.total_cap, uf_cap, fast_cap, bal_cap, deep_cap);
+                    FastU8BuildJudgeAdapter g_l1(judge, uf_cap, fast_cap, bal_cap, deep_cap);
+                    U64 prior_msg[8];
+                    bool has_prior = false;
+                    if (sum_mag_hint < 42 * 1024 && g_l1.remaining_calls() > 0) {
+                        auto &q32 = create<fast_u8::Quick32_1024>(req.scratch);
+                        const int before_c = judge.checks_used;
+                        if (q32.try_path(rx_use, 7, g_l1)) return;
+                        if (judge.checks_used > before_c) {
+                            copy_u64_n_novec(prior_msg, q32.msg, 8);
+                            has_prior = true;
+                        }
+                        if (g_l1.stop_stage()) return;
+                    }
+                    auto &fl1 = create<fast_u8::FixedL1_1024>(req.scratch);
+                    fl1.seen.reset();
+                    if (has_prior) fl1.seen.insert(prior_msg);
+                    fl1.decode_fixed_l1(rx_use, l1_pol, g_l1, sum_mag_hint, false);
+                    return;
+                }
+                if (!judge.open(req.effort, judge.total_cap)) return;
+                FastU8JudgeAdapter g_l1(judge);
+                create<fast_u8::FixedL1_1024>(req.scratch).decode_fixed_l1(rx_use, l1_pol, g_l1, sum_mag_hint, true);
+                return;
+            }
+        }
+#if !defined(BOBCAT_SLIM_ZT)
+        else {
+            const int eff_idx = static_cast<int>(req.effort);
+            if (judge.live) {
+                int uf_cap = 0, fast_cap = 0, bal_cap = 0, deep_cap = 0;
+                compute_max_effort_stage_caps(req.effort, judge.total_cap, uf_cap, fast_cap, bal_cap, deep_cap);
+                FastU8BuildJudgeAdapter g_l2(judge, uf_cap, fast_cap, bal_cap, deep_cap);
+                if (eff_idx == 0 || eff_idx == 1) {
+                    create<fast_u8::Fixed1024DialWorkspace>(req.scratch).decode_dial_1024(
+                        rx_use, fast_u8::kDial1024Policies[eff_idx], g_l2, sum_mag_hint);
+                } else {
+                    const auto pol = fast_u8::kFixed1024Policies[(eff_idx >= 0 && eff_idx < 4) ? eff_idx : 3];
+                    create<fast_u8::Fixed1024Workspace<8703>>(req.scratch).decode_fixed_1024(
+                        rx_use, pol, g_l2, sum_mag_hint);
+                }
+                return;
+            }
+            if (!judge.open(req.effort, judge.total_cap)) return;
+            FastU8JudgeAdapter g_l2(judge);
+            if (eff_idx == 0 || eff_idx == 1) {
+                create<fast_u8::Fixed1024DialWorkspace>(req.scratch).decode_dial_1024(
+                    rx_use, fast_u8::kDial1024Policies[eff_idx], g_l2, sum_mag_hint);
+            } else {
+                const auto pol = fast_u8::kFixed1024Policies[(eff_idx >= 0 && eff_idx < 4) ? eff_idx : 3];
+                create<fast_u8::Fixed1024Workspace<8703>>(req.scratch).decode_fixed_1024(
+                    rx_use, pol, g_l2, sum_mag_hint);
+            }
+            return;
+        }
+#endif
+    }
 
     // 2. Single-block 32K L1 mode (`S == 1` with `BOBCAT_FLAG_LOW_RAM_32K` or `BOBCAT_SLIM_ZT`)
     if (use_l1_32k) {
@@ -1392,17 +1492,28 @@ BOBCAT_FEC_SCALAR_FN __attribute__((noinline)) void solve_trellis_core_block(
                 }
             }
             {
-                auto &ws_l1 = create<FastL1>(req.scratch);
                 bool l1_inited = false;
                 if (uf_cap > 0 && judge.open(BOBCAT_EFFORT_ULTRA_FAST, uf_cap)) {
                     FastU8JudgeAdapter g_uf(judge);
-                    ws_l1.decode_c2(c, rx_use, mask_use, bits_use,
-                                    tune_256_highrate(fast_u8::policy_for_c2_ultra_nk(c.n, c.k)),
-                                    g_uf, sum_mag_hint, true);
+                    const auto pol = tune_256_highrate(fast_u8::policy_for_c2_ultra_nk(c.n, c.k));
+                    U64 first[16];
+                    static constexpr int kQuick32MinK = (BOBCAT_FEC_TU_ISA == 4) ? 384 : 192;
+                    const bool probe = (c.k >= kQuick32MinK) && (c.v == 11) && (c.m == 2) && (uf_cap <= 8) &&
+                                       (mask_use == nullptr) && (pol.scale == 8) && (sum_mag_hint < 42 * c.n);
+                    const bool checked = probe && tree_trellis::first_path(c, rx_use, req.scratch, first);
+                    if (checked && g_uf.submit_candidate(first, c.k)) return;
+
+                    auto &ws_l1 = create<FastL1>(req.scratch);
+                    ws_l1.seen.reset();
+                    if (checked) ws_l1.seen.insert(first, judge.words);
+                    if (!g_uf.stop_stage()) {
+                        ws_l1.decode_c2(c, rx_use, mask_use, bits_use, pol, g_uf, sum_mag_hint, false);
+                    }
                     l1_inited = true;
                 }
                 if (!judge.accepted && fast_cap > judge.checks_used && judge.open(BOBCAT_EFFORT_FAST, fast_cap)) {
                     FastU8JudgeAdapter g_fast(judge);
+                    auto &ws_l1 = create<FastL1>(req.scratch);
                     ws_l1.decode_c2(c, rx_use, mask_use, bits_use,
                                     tune_256_highrate(fast_u8::policy_for_c2_nk(c.n, c.k)),
                                     g_fast, sum_mag_hint, !l1_inited);
@@ -1757,11 +1868,9 @@ BOBCAT_FEC_SCALAR_FN void decode_single_block_impl(
     }
 
     alignas(64) I8 clean_rx[wire::kMaxBlockN];
-    BOBCAT_FEC_NOVEC_LOOP
-    for (int j = 0; j < req.n; ++j) {
-        const I8 v = req.llr_q4[j];
-        clean_rx[j] = (v == static_cast<I8>(-128)) ? static_cast<I8>(-127) : v;
-    }
+    int pre_sum_mag = 0;
+    int pre_zero_cnt = 0;
+    sanitize_rx_and_stats(req.llr_q4, clean_rx, req.n, pre_sum_mag, pre_zero_cnt);
 
     BlockJudge judge(req, out, clean_rx);
     if (judge.live && req.max_verify_calls == 0u) {
@@ -1908,16 +2017,16 @@ BOBCAT_FEC_SCALAR_FN void decode_single_block_impl(
     }
 #endif
     if (req.greedy_only) {
-        solve_zt_greedy_only(c, req, clean_rx, mask_use, bits_use, judge);
+        solve_zt_greedy_only(c, req, clean_rx, mask_use, bits_use, judge, pre_sum_mag);
     } else if (kind == wire::BlockKind::kTrellisHighK) {
 #if defined(BOBCAT_SLIM_ZT)
         out.status = BlockSolveStatus::kInvalidArgs;
         return;
 #else
-        solve_trellis_highk_block(c, req, clean_rx, mask_use, bits_use, judge);
+        solve_trellis_highk_block(c, req, clean_rx, mask_use, bits_use, judge, pre_sum_mag);
 #endif
     } else {
-        solve_trellis_core_block(c, req, clean_rx, mask_use, bits_use, judge);
+        solve_trellis_core_block(c, req, clean_rx, mask_use, bits_use, judge, pre_sum_mag, pre_zero_cnt);
     }
     judge.finalize_out();
 }
