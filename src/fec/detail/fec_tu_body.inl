@@ -335,6 +335,8 @@ struct BlockJudge {
 };
 
 #if !defined(BOBCAT_SLIM_ZT)
+#include "fec_short32_ml.inl"
+
 BOBCAT_FEC_SCALAR_FN void drain_ebch_unique(
     const ebch_impl::EbchShortWorkspaceL1 &ws,
     BlockJudge &judge,
@@ -1645,7 +1647,11 @@ BOBCAT_FEC_SCALAR_FN void decode_single_block_impl(
         out.status = BlockSolveStatus::kInvalidArgs;
         return;
 #else
-        solve_short_ebch_block(req, clean_rx, judge);
+        if (req.n <= 32) {
+            short32_impl::solve_short32_block(req, clean_rx, judge);
+        } else {
+            solve_short_ebch_block(req, clean_rx, judge);
+        }
         judge.finalize_out();
         return;
 #endif

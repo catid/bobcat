@@ -118,6 +118,15 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/fec/test_fec_wrap_alloc.cpp")
     endif()
     add_test(NAME test_fec_wrap_alloc COMMAND test_fec_wrap_alloc)
 endif()
+
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/fec/test_fec_short_and_osd_decoders.cpp")
+    add_executable(test_fec_short_and_osd_decoders tests/fec/test_fec_short_and_osd_decoders.cpp)
+    if(BOBCAT_TEST_CXX_FLAGS)
+        target_compile_options(test_fec_short_and_osd_decoders PRIVATE ${BOBCAT_TEST_CXX_FLAGS})
+    endif()
+    target_link_libraries(test_fec_short_and_osd_decoders PRIVATE bobcat::bobcat Threads::Threads)
+    add_test(NAME test_fec_short_and_osd_decoders COMMAND test_fec_short_and_osd_decoders)
+endif()
 endif() # NOT BOBCAT_SLIM_ZT
 
 # ----------------------------------------------------------------------------
