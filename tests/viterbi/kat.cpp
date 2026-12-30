@@ -496,7 +496,7 @@ int main() {
     test_fm0_miller_128_kat(&ctx);
     test_wava_same_state_tie_rejection(&ctx);
     {
-        // BC-P0-02 regression: K=9, 64-bit tail-biting exact circular tie where
+        // BC-regression: K=9, 64-bit tail-biting exact circular tie where
         // pass-0 unconstrained minimum states (states 2, 3) differ from equal-cost
         // closed circular minima (states 0, 1 both at dis=1600).
         bobcat_viterbi_wava_params_t pk9{};
@@ -556,7 +556,7 @@ int main() {
         bobcat_rx_t rx_c{ &pol_c, { llrs, 128u, 16u }, { ref32, 32u, 16u } };
         REQUIRE(bobcat_viterbi_wava_decode(&ctx, &pk9, &rx_c, { wsk9, wk9 }, { out, 8u }, &rep) == BOBCAT_ERR_REJECTED_UNVERIFIED);
         for (int i = 0; i < 8; ++i) REQUIRE(out[i] == 0xEEu);
-        // BC-P0-03 regression: weak d_min=2 trellis (g0=0x100, g1=0x001) reusing (0x1AF, 0x11D) cal_id MUST fail closed!
+        // BC-regression: weak d_min=2 trellis (g0=0x100, g1=0x001) reusing (0x1AF, 0x11D) cal_id MUST fail closed!
         bobcat_viterbi_wava_params_t pweak = pk9;
         pweak.g0 = 0x100u;
         pweak.g1 = 0x001u;
@@ -566,7 +566,7 @@ int main() {
         REQUIRE(bobcat_viterbi_wava_decode(&ctx, &pweak, &rx_weak, { wsk9, wk9 }, { out, 8u }, &rep) == BOBCAT_ERR_CALIBRATION);
         for (int i = 0; i < 8; ++i) REQUIRE(out[i] == 0xEEu);
 
-        // R2-P0-01: MLSE last_level / last_bit mismatch MUST fail closed under BOBCAT_TAIL_CELL!
+        // MLSE last_level / last_bit mismatch MUST fail closed under BOBCAT_TAIL_CELL!
         bobcat_mlse_params_t pml_ok{ BOBCAT_FM0, 128u, 1u, 1u, 1u, 0u };
         bobcat_verify_policy_t pol_ml{};
         REQUIRE(bobcat_verify_policy_init(&pol_ml) == BOBCAT_OK);
@@ -585,7 +585,7 @@ int main() {
         bobcat_rx_t rx_ml{ &pol_ml, { ml_llrs, 256u, 16u }, { ref32, 32u, 16u } };
         REQUIRE(bobcat_mlse_decode(&ctx, &pml_bad, &rx_ml, { wsk9, wk9 }, { out_ml, 16u }, &rep) == BOBCAT_ERR_CALIBRATION);
         for (int i = 0; i < 16; ++i) REQUIRE(out_ml[i] == 0xEEu);
-        // R3-P0-01: Default 0.00 dB (es_n0_q20 == 1048576u) and es_n0_q20 == 0u MUST fail closed on FM0!
+        // Default 0.00 dB (es_n0_q20 == 1048576u) and es_n0_q20 == 0u MUST fail closed on FM0!
         // Encode a valid FM0 codeword from last_level = 1 so valid SNR accepts while 0 dB / Q3 reject:
         for (int t = 0; t < 128; ++t) {
             // FM0 all-zero data from l = 1: a = l ^ 1, d = a ^ 1 = l => alternating (0,1), (0,1), ...
@@ -600,7 +600,7 @@ int main() {
         pol_ml_0db.es_n0_q20 = 0u;
         REQUIRE(bobcat_mlse_decode(&ctx, &pml_ok, &rx_ml_0db, { wsk9, wk9 }, { out_ml, 16u }, &rep) == BOBCAT_ERR_CALIBRATION);
         for (int i = 0; i < 16; ++i) REQUIRE(out_ml[i] == 0xEEu);
-        // R3-P0-03: 8-bit Q3 LLRs under valid >= floor SNR MUST fail closed on FM0 under BOBCAT_TAIL_CELL!
+        // 8-bit Q3 LLRs under valid >= floor SNR MUST fail closed on FM0 under BOBCAT_TAIL_CELL!
         int8_t fm0_q3[256];
         for (int i = 0; i < 256; ++i) fm0_q3[i] = (ml_llrs[i] < 0) ? int8_t{-96} : int8_t{96};
         bobcat_rx_t rx_ml_q3{ &pol_ml, { fm0_q3, 256u, 8u }, { ref32, 32u, 16u } };

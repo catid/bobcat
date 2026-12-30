@@ -932,7 +932,7 @@ fn parse_compiler_driver(raw: &str, windows_mode: bool) -> Option<(String, Vec<S
     if is_bare_or_prefixed_raw_linker(&bin) {
         return None;
     }
-    // R4-P0-01: Keep only safe target/sysroot driver arguments from compiler strings; never allow
+    // Keep only safe target/sysroot driver arguments from compiler strings; never allow
     // compile-only, shared-library, or undefined-symbol-ignoring flags to weaken the ABI link probe.
     let mut safe_args = Vec::new();
     let mut i = idx + 1;
@@ -1021,7 +1021,7 @@ fn select_probe_compiler(
             let mut cands: Vec<String> = Vec::new();
             cands.push(format!("{target}-gcc"));
             cands.push(format!("{target}-cc"));
-            // R5-P1-02: Rust splits CARGO_CFG_TARGET_ENV (gnu/musl) from CARGO_CFG_TARGET_ABI (eabihf/eabi);
+            // Rust splits CARGO_CFG_TARGET_ENV (gnu/musl) from CARGO_CFG_TARGET_ABI (eabihf/eabi);
             // match both (target_arch, target_env, target_abi) and full TARGET triple suffix.
             match (target_arch, target_env, target_abi) {
                 ("aarch64", "musl", _) => cands.push("aarch64-linux-musl-gcc".to_string()),
@@ -1092,7 +1092,7 @@ fn select_probe_compiler(
         }
     }
 
-    // R4-P0-01: Never forward raw CFLAGS / CFLAGS_* into the ABI link probe.
+    // Never forward raw CFLAGS / CFLAGS_* into the ABI link probe.
     (cc_bin, args)
 }
 
@@ -1117,7 +1117,7 @@ fn probe_prebuilt_abi_symbol(
     } else {
         (out_dir.join("bobcat_abi_probe"), out_dir.join("bobcat_abi_probe_neg"))
     };
-    // R5-P1-03: Guard with extern "C" when invoked via a C++ driver (e.g. RUSTC_LINKER=g++/clang++).
+    // Guard with extern "C" when invoked via a C++ driver (e.g. RUSTC_LINKER=g++/clang++).
     let src = r#"
 #include <stdbool.h>
 #include <stddef.h>
@@ -1137,7 +1137,7 @@ int main(void) {
     let (cc, cc_args) =
         select_probe_compiler(target, host, target_arch, target_os, target_env, target_abi);
 
-    // R4-P0-01 Negative control: linking the probe WITHOUT the Bobcat archive MUST fail with an
+    // Negative control: linking the probe WITHOUT the Bobcat archive MUST fail with an
     // unresolved symbol error (guarantees the driver performs a strict executable link rather than
     // silently passing under compile-only/shared/unresolved-symbol modes).
     let _ = fs::remove_file(&probe_neg_bin);
@@ -1166,7 +1166,7 @@ int main(void) {
     if neg_out.status.success() {
         panic!(
             "ABI link probe negative control unexpectedly succeeded WITHOUT Bobcat archive using `{cc}` \
-             (compiler/linker did not enforce unresolved-symbol rejection for `bobcat_context_init_abi`)"
+             (compiler/linker did not enforce unresolved-symbol rejection for `bobcat_params_valid`)"
         );
     }
 
@@ -1200,7 +1200,7 @@ int main(void) {
 
     let output = cmd.output().unwrap_or_else(|e| {
         panic!(
-            "failed to invoke C linker `{cc}` to probe {} for bobcat_context_init_abi: {e}",
+            "failed to invoke C linker `{cc}` to probe {} for bobcat_params_valid: {e}",
             artifact_path.display()
         )
     });
@@ -1211,8 +1211,8 @@ int main(void) {
         let stderr = String::from_utf8_lossy(&output.stderr);
         let stdout = String::from_utf8_lossy(&output.stdout);
         panic!(
-            "prebuilt artifact {} (BOBCAT_LIB_DIR={lib_dir}) failed ABI link probe for required \
-             Wave-4 symbol `bobcat_context_init_abi` (stale pre-Wave-4 library or mismatched \
+            "prebuilt artifact {} (BOBCAT_LIB_DIR={lib_dir}) failed ABI link probe for \
+             required symbol `bobcat_params_valid` (incompatible library or mismatched \
              static/shared archive; produced={produced}):\nstdout: {stdout}\nstderr: {stderr}",
             artifact_path.display()
         );
@@ -1742,6 +1742,7 @@ fn main() {
         }
     }
 
+    let fec_simd_count = jobs.len();
     for rel in &fec_core_sources {
         let src = repo_root.join(rel);
         if src.is_file() {
@@ -1755,6 +1756,27 @@ fn main() {
                 defs: fec_dispatch_defs.clone(),
                 flags: isa_cfg.baseline_flags.clone(),
             });
+        }
+    }
+
+    // Keep the FEC assertion and vectorization contract aligned with CMake.
+    // The jobs collected so far belong exclusively to the primary library.
+    let release_build = env::var("PROFILE").as_deref() == Ok("release");
+    for (index, job) in jobs.iter_mut().enumerate() {
+        job.flags.extend([
+            "-UNDEBUG".to_string(),
+            "-fno-strict-aliasing".to_string(),
+            "-fno-tree-vectorize".to_string(),
+            "-fno-tree-slp-vectorize".to_string(),
+        ]);
+        if index >= fec_simd_count || is_clang {
+            continue;
+        }
+        if release_build && target_arch == "x86_64" {
+            job.defs.push("BOBCAT_FEC_GCC_X86_RELEASE=1".to_string());
+        }
+        if target_arch == "aarch64" {
+            job.flags.extend((8..=15).map(|reg| format!("-ffixed-v{reg}")));
         }
     }
 

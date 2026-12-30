@@ -415,15 +415,15 @@ static void wava_k9_pass_64_wasm(
 }
 
 static void qc_ldpc_row_deg4_wasm(
-    int16_t *v0, int16_t *v1, int16_t *v2, int16_t *v3,
+    int16_t *v0, int16_t *lane_word_1, int16_t *lane_word_2, int16_t *v3,
     int8_t *m0, int8_t *m1, int8_t *m2, int8_t *m3, uint32_t Z) noexcept {
     const v128_t c127 = wasm_i16x8_const_splat(127);
     const v128_t c7 = wasm_i16x8_const_splat(7);
 
     for (uint32_t t = 0u; t < Z; t += 8u) {
         const v128_t u0 = wasm_i16x8_sub(wasm_v128_load(v0 + t), wasm_i16x8_load8x8(m0 + t));
-        const v128_t u1 = wasm_i16x8_sub(wasm_v128_load(v1 + t), wasm_i16x8_load8x8(m1 + t));
-        const v128_t u2 = wasm_i16x8_sub(wasm_v128_load(v2 + t), wasm_i16x8_load8x8(m2 + t));
+        const v128_t u1 = wasm_i16x8_sub(wasm_v128_load(lane_word_1 + t), wasm_i16x8_load8x8(m1 + t));
+        const v128_t u2 = wasm_i16x8_sub(wasm_v128_load(lane_word_2 + t), wasm_i16x8_load8x8(m2 + t));
         const v128_t u3 = wasm_i16x8_sub(wasm_v128_load(v3 + t), wasm_i16x8_load8x8(m3 + t));
 
         const v128_t a0 = wasm_u16x8_min(wasm_i16x8_abs(u0), c127);
@@ -451,23 +451,23 @@ static void qc_ldpc_row_deg4_wasm(
             wasm_v128_store(vp, wasm_i16x8_add(ue, nm));
         };
         emit(v0 + t, m0 + t, u0, a0);
-        emit(v1 + t, m1 + t, u1, a1);
-        emit(v2 + t, m2 + t, u2, a2);
+        emit(lane_word_1 + t, m1 + t, u1, a1);
+        emit(lane_word_2 + t, m2 + t, u2, a2);
         emit(v3 + t, m3 + t, u3, a3);
     }
 }
 
 [[maybe_unused]] BOBCAT_NOINLINE
 static void qc_ldpc_row_deg5_wasm(
-    int16_t *v0, int16_t *v1, int16_t *v2, int16_t *v3, int16_t *v4,
+    int16_t *v0, int16_t *lane_word_1, int16_t *lane_word_2, int16_t *v3, int16_t *v4,
     int8_t *m0, int8_t *m1, int8_t *m2, int8_t *m3, int8_t *m4, uint32_t Z) noexcept {
     const v128_t c127 = wasm_i16x8_const_splat(127);
     const v128_t c7 = wasm_i16x8_const_splat(7);
 
     for (uint32_t t = 0u; t < Z; t += 8u) {
         const v128_t u0 = wasm_i16x8_sub(wasm_v128_load(v0 + t), wasm_i16x8_load8x8(m0 + t));
-        const v128_t u1 = wasm_i16x8_sub(wasm_v128_load(v1 + t), wasm_i16x8_load8x8(m1 + t));
-        const v128_t u2 = wasm_i16x8_sub(wasm_v128_load(v2 + t), wasm_i16x8_load8x8(m2 + t));
+        const v128_t u1 = wasm_i16x8_sub(wasm_v128_load(lane_word_1 + t), wasm_i16x8_load8x8(m1 + t));
+        const v128_t u2 = wasm_i16x8_sub(wasm_v128_load(lane_word_2 + t), wasm_i16x8_load8x8(m2 + t));
         const v128_t u3 = wasm_i16x8_sub(wasm_v128_load(v3 + t), wasm_i16x8_load8x8(m3 + t));
         const v128_t u4 = wasm_i16x8_sub(wasm_v128_load(v4 + t), wasm_i16x8_load8x8(m4 + t));
 
@@ -501,8 +501,8 @@ static void qc_ldpc_row_deg5_wasm(
             wasm_v128_store(vp, wasm_i16x8_add(ue, nm));
         };
         emit(v0 + t, m0 + t, u0, a0);
-        emit(v1 + t, m1 + t, u1, a1);
-        emit(v2 + t, m2 + t, u2, a2);
+        emit(lane_word_1 + t, m1 + t, u1, a1);
+        emit(lane_word_2 + t, m2 + t, u2, a2);
         emit(v3 + t, m3 + t, u3, a3);
         emit(v4 + t, m4 + t, u4, a4);
     }

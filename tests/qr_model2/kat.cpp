@@ -1,5 +1,5 @@
 /*
- * Bobcat (BOBCAT_SOFT_DECISION_1.0) — ISO/IEC 18004 QR Model 2 (V1..V40, L/M/Q/H) KAT & VTC suite
+ * Bobcat (BOBCAT_SOFT_DECISION_1.0) — ISO/IEC 18004 QR Model 2 (LaneWord1..V40, L/M/Q/H) KAT & VTC suite
  * Copyright (c) 2026 Christopher A. Taylor.  All rights reserved.
  * SPDX-License-Identifier: BSD-3-Clause
  */
@@ -283,7 +283,7 @@ static void test_qr_atomic_vtc_calibration_plan_and_h0() {
     CHECK(memcmp(dec_r.ptr, dec_g.ptr, g.data_bytes) == 0);
     CHECK(memcmp(&rep_r, &rep_g, sizeof(rep_r)) == 0);
 
-    // 3. Atomic 2-Phase Non-Mutation: blocks 0..2 are 100% clean, ONLY block 3 has 22 hard symbol inversions (> d_min = 19)!
+    // 3. Atomic 2-Step Non-Mutation: blocks 0..2 are 100% clean, ONLY block 3 has 22 hard symbol inversions (> d_min = 19)!
     for (size_t b = 0u; b < g.expected_llr_count; ++b) {
         llr[b] = get_bit_msb(cwp, b) ? -2400 : 2400;
     }
@@ -457,6 +457,6 @@ int main() {
     test_qr_masks_glare_unequal_blocks_and_v40();
     test_qr_atomic_vtc_calibration_plan_and_h0();
     test_qr_self_describing_auto_version_and_format();
-    printf("PASS: test_qr_model2_kat (160/160 V1..V40 geometries + 8 masks + V40-H 81-block glare + self-describing auto-version/format + atomic VTC + 256 H0 trials)\n");
+    printf("PASS: test_qr_model2_kat (160/160 LaneWord1..V40 geometries + 8 masks + V40-H 81-block glare + self-describing auto-version/format + atomic VTC + 256 H0 trials)\n");
     return 0;
 }

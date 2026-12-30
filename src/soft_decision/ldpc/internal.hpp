@@ -123,7 +123,7 @@ bobcat_status_t ldpc_hf_encode_entry(
     const bobcat_context_t *ctx, const bobcat_ldpc_hf_params_t *p,
     bobcat_ro_t data, bobcat_rw_t workspace, bobcat_rw_t codeword) noexcept;
 
-// Production W=5 / W=6 deep multi-basis metadata packing & visited-union deduplication (R2-P2-01)
+// Production W=5 / W=6 deep multi-basis metadata packing & visited-union deduplication
 [[maybe_unused]] static inline constexpr uint64_t pack_deep_w5_meta(
     uint32_t r5, uint32_t q, uint32_t l, uint32_t j, uint32_t i) noexcept {
     return 0x80000000ULL |

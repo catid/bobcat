@@ -436,7 +436,7 @@ uint32_t gauss_jordan_rref_256(
             if (r == piv) {
                 continue;
             }
-            // FEAT_SHA3 BCAX: row ^ (vp & ~vm_inv) in 1 single-cycle instruction per 128b half
+            // FEAT_SHA3 BCAX: row ^ (vp & ~vm_inv) in 1 instruction per 128b half
             const uint64_t m_inv = ((rows_4w[4u * r + w] >> b) & 1ULL) - uint64_t{1};
             const uint64x2_t vm_inv = vdupq_n_u64(m_inv);
             vst1q_u64(rows_4w + 4u * r, vbcaxq_u64(vld1q_u64(rows_4w + 4u * r), vp0, vm_inv));

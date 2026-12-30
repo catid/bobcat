@@ -133,7 +133,7 @@ static void ble_k4_forward_acs_8_neon(
 
 static void reverse_bytes_lsb_msb_neon(
     const uint8_t *src, uint8_t *dst, size_t byte_count) noexcept {
-    // ARMv8.0-A baseline NEON has hardware 1-cycle per-byte bit-reversal instruction: vrbitq_u8!
+    // ARMv8.0-A baseline NEON has hardware per-byte bit-reversal instruction: vrbitq_u8!
     size_t i = 0u;
     #if defined(__clang__)
     #pragma clang loop unroll(disable)

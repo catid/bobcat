@@ -1,5 +1,5 @@
 /*
- * Bobcat (BOBCAT_1.0 v1.0.1) — Multi-threaded Holdout H1 Cell Calibration Runner
+ * Bobcat (BOBCAT_1.0) — Multi-threaded Holdout H1 Cell Calibration Runner
  * Copyright (c) 2026 Christopher A. Taylor.  All rights reserved.
  * SPDX-License-Identifier: BSD-3-Clause
  *
@@ -41,7 +41,7 @@ static inline uint64_t splitmix64_avalanche(uint64_t x) noexcept {
     return x ^ (x >> 31u);
 }
 
-// Map (seed, trial) onto provably disjoint 2^24-draw intervals along SplitMix64's single 2^64 Weyl cycle!
+// Map (seed, trial) onto provably disjoint 2^24-draw intervals along SplitMix64's single 2^64 Weyl sequence!
 static inline uint64_t disjoint_trial_rng_state(uint64_t seed, uint64_t tr) noexcept {
     return (splitmix64_avalanche(seed) + (tr << 24u)) * 0x9E3779B97F4A7C15ULL;
 }
@@ -89,7 +89,7 @@ static inline void set_bit_msb(uint8_t *buf, uint32_t i, uint32_t b) noexcept {
     else buf[i >> 3u] &= static_cast<uint8_t>(~mask);
 }
 
-// Untruncated IEEE-754 double-precision Box-Muller BPSK AWGN Q8 LLR channel (BC-P0-05)
+// Untruncated IEEE-754 double-precision Box-Muller BPSK AWGN Q8 LLR channel
 struct AwgnBoxMullerQ8 {
     double mean_q8 = 0.0;
     double std_q8 = 0.0;
@@ -363,8 +363,10 @@ static std::string compute_runtime_experiment_sha256(
     uint64_t n_trials,
     uint64_t forced_erasures) {
     uint8_t msg[18u + 160u]{};
-    static_assert(sizeof(msg) + 9u <= 192u, "BOBCAT-CAL-EXP-V2 preimage must fit 3 SHA-256 blocks");
-    std::memcpy(msg, "BOBCAT-CAL-EXP-V2", 17u);
+    static_assert(sizeof(msg) + 9u <= 192u, "Calibration preimage must fit 3 SHA-256 blocks");
+    constexpr unsigned schema = 2;
+    std::memcpy(msg, "BOBCAT-CAL-EXP-V", 16u);
+    msg[16] = '0' + schema;
     msg[17] = 0u;
     size_t off = 18u;
     auto put_u32 = [&](uint32_t v) {
@@ -959,12 +961,12 @@ static CellRawResult run_one_cell(
             uint64_t loc_bf = 0ULL;
 
             for (uint64_t tr = t0; tr < t1; ++tr) {
-                // Thread-independent per-trial PRNG stream with provably disjoint 2^24-draw Weyl intervals (R4-BOB-P1-02)
+                // Thread-independent per-trial PRNG stream with provably disjoint 2^24-draw Weyl intervals
                 SplitMix64 rng(disjoint_trial_rng_state(spec.seed, tr));
                 const uint32_t b_idx = static_cast<uint32_t>(tr & (kBank - 1u));
                 uint32_t flips = chan.sample_bpsk_bits_q8(rng, cw_bank[b_idx].data(), cw_bits, llrs.data());
                 if (!rs_er_mask.empty()) {
-                    // Exclude forced erasure positions from AWGN bit-flip count (R2-P2-03)
+                    // Exclude forced erasure positions from AWGN bit-flip count
                     uint32_t awgn_non_erased_flips = 0u;
                     for (uint32_t i = rs_erased_bits; i < cw_bits; ++i) {
                         const uint32_t tx_b = get_bit_msb(cw_bank[b_idx].data(), i);

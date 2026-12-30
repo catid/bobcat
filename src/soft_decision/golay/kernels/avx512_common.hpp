@@ -31,7 +31,7 @@ static inline void walsh8_zmm_s16(
     const __m512i v0 = _mm512_add_epi16(
         _mm512_mask_sub_epi16(u0, 0xFFFF0000u, zero, u0),
         _mm512_shuffle_i32x4(u0, u0, 0x4E));
-    const __m512i v1 = _mm512_add_epi16(
+    const __m512i lane_word_1 = _mm512_add_epi16(
         _mm512_mask_sub_epi16(u1, 0xFFFF0000u, zero, u1),
         _mm512_shuffle_i32x4(u1, u1, 0x4E));
 
@@ -39,8 +39,8 @@ static inline void walsh8_zmm_s16(
         _mm512_mask_sub_epi16(v0, 0xFF00FF00u, zero, v0),
         _mm512_shuffle_i32x4(v0, v0, 0xB1));
     out_4567 = _mm512_add_epi16(
-        _mm512_mask_sub_epi16(v1, 0xFF00FF00u, zero, v1),
-        _mm512_shuffle_i32x4(v1, v1, 0xB1));
+        _mm512_mask_sub_epi16(lane_word_1, 0xFF00FF00u, zero, lane_word_1),
+        _mm512_shuffle_i32x4(lane_word_1, lane_word_1, 0xB1));
 }
 
 [[maybe_unused]] static inline void turyn_avx512_fast16(
@@ -1426,9 +1426,9 @@ template <bool NeedSecond>
                 for (uint32_t i = 0u; i < nxt_sz; i += 16u) {
                     const __m512i v0 = _mm512_add_epi32(_mm512_load_si512(reinterpret_cast<const __m512i *>(cur + i)), vc0);
                     const __m512i raw1 = _mm512_load_si512(reinterpret_cast<const __m512i *>(cur + (i ^ vec_xor)));
-                    const __m512i v1 = _mm512_add_epi32(_mm512_permutexvar_epi32(perm, raw1), vc1);
-                    const __mmask16 pick1 = _mm512_cmpgt_epi32_mask(v0, v1);
-                    const __m512i mn = _mm512_min_epi32(v0, v1);
+                    const __m512i lane_word_1 = _mm512_add_epi32(_mm512_permutexvar_epi32(perm, raw1), vc1);
+                    const __mmask16 pick1 = _mm512_cmpgt_epi32_mask(v0, lane_word_1);
+                    const __m512i mn = _mm512_min_epi32(v0, lane_word_1);
                     _mm512_store_si512(reinterpret_cast<__m512i *>(nxt + i), mn);
                     const __m128i s16 = _mm_maskz_mov_epi8(pick1, ones16);
                     _mm_storeu_si128(reinterpret_cast<__m128i *>(surv + i), s16);
@@ -1441,9 +1441,9 @@ template <bool NeedSecond>
             #endif
             for (; i + 16u <= nxt_sz; i += 16u) {
                 const __m512i v0 = _mm512_add_epi32(_mm512_load_si512(reinterpret_cast<const __m512i *>(cur + i)), vc0);
-                const __m512i v1 = _mm512_add_epi32(_mm512_loadu_si512(reinterpret_cast<const __m512i *>(cur + nxt_sz + i)), vc1);
-                const __mmask16 pick1 = _mm512_cmpgt_epi32_mask(v0, v1);
-                const __m512i mn = _mm512_min_epi32(v0, v1);
+                const __m512i lane_word_1 = _mm512_add_epi32(_mm512_loadu_si512(reinterpret_cast<const __m512i *>(cur + nxt_sz + i)), vc1);
+                const __mmask16 pick1 = _mm512_cmpgt_epi32_mask(v0, lane_word_1);
+                const __m512i mn = _mm512_min_epi32(v0, lane_word_1);
                 _mm512_store_si512(reinterpret_cast<__m512i *>(nxt + i), mn);
                 const __m128i s16 = _mm_maskz_mov_epi8(pick1, ones16);
                 _mm_storeu_si128(reinterpret_cast<__m128i *>(surv + i), s16);

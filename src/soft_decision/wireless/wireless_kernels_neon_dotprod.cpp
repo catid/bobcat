@@ -30,9 +30,9 @@ static uint32_t adsb_count_valid_sums_dotprod(
     #endif
     for (uint32_t i = 0u; i < 112u; i += 16u) {
         const int16x8_t v0 = vld1q_s16(sums_q12 + i);
-        const int16x8_t v1 = vld1q_s16(sums_q12 + i + 8u);
+        const int16x8_t lane_word_1 = vld1q_s16(sums_q12 + i + 8u);
         const uint16x8_t m0 = vandq_u16(vcgeq_s16(v0, lo), vcleq_s16(v0, hi));
-        const uint16x8_t m1 = vandq_u16(vcgeq_s16(v1, lo), vcleq_s16(v1, hi));
+        const uint16x8_t m1 = vandq_u16(vcgeq_s16(lane_word_1, lo), vcleq_s16(lane_word_1, hi));
         const uint8x16_t pk = vuzp1q_u8(vreinterpretq_u8_u16(m0), vreinterpretq_u8_u16(m1));
         acc32 = vdotq_u32(acc32, vandq_u8(pk, one8), one8);
     }

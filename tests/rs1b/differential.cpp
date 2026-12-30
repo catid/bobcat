@@ -278,7 +278,7 @@ int main() {
 
     // -------------------------------------------------------------------------
     // Part 2a: Section 5.4 Sensitivity Gate — Dual QR Format & Version verified
-    //          public Soft-ML vs sequential hard two-copy fallback (>= 1.0 dB A gain)
+    // public Soft-ML vs sequential hard two-copy fallback (>= 1.0 dB A gain)
     // -------------------------------------------------------------------------
     {
         const bobcat_context_t &ctx = ctxs[0];
@@ -380,7 +380,7 @@ int main() {
 
     // -------------------------------------------------------------------------
     // Part 2b: Section 5.4 Sensitivity Gate — QR 44/28 64-lane RS_GMD_CHASE vs Hard BDD
-    //          (>= 0.50 dB K gain, >= 0.35 dB A gain at FER = 0.01)
+    // (>= 0.50 dB K gain, >= 0.35 dB A gain at FER = 0.01)
     // -------------------------------------------------------------------------
     {
         const bobcat_context_t &ctx = ctxs[0];
@@ -423,7 +423,7 @@ int main() {
                 bobcat::verify::make_rs1b_cell_tag(p), pol);
             CHECK(pol.calibration_id != 0u);
             if (si == 0u) {
-                // R2-P0-03: BOBCAT_TAIL_CELL with explicit es_n0_q20 below calibrated 2.25 dB floor (e.g. 1.50 dB) MUST fail closed!
+                // BOBCAT_TAIL_CELL with explicit es_n0_q20 below calibrated 2.25 dB floor (e.g. 1.50 dB) MUST fail closed!
                 bobcat_verify_policy_t low_snr_cell = pol;
                 low_snr_cell.es_n0_q20 = 1481120u; // ~1.50 dB < 2.25 dB calibrated floor
                 alignas(64) int16_t dummy_q8[44 * 8] = {};
@@ -432,7 +432,7 @@ int main() {
                 uint8_t dout[44] = {};
                 bobcat_soft_result_t drep{};
                 CHECK(bobcat_rs1b_decode_soft(&ctx, &p, &drx, 1u, { nullptr, 0u }, { ws64, req_ws }, { dout, 44u }, &drep, 1u) == BOBCAT_ERR_CALIBRATION);
-                // R3-P0-01: Default 0 dB (1048576u) and 0u MUST also fail closed!
+                // Default 0 dB (1048576u) and 0u MUST also fail closed!
                 low_snr_cell.es_n0_q20 = 1048576u;
                 CHECK(bobcat_rs1b_decode_soft(&ctx, &p, &drx, 1u, { nullptr, 0u }, { ws64, req_ws }, { dout, 44u }, &drep, 1u) == BOBCAT_ERR_CALIBRATION);
                 low_snr_cell.es_n0_q20 = 0u;
@@ -488,7 +488,7 @@ int main() {
         CHECK(gain_db >= 0.50);
     }
 
-    // P0-03 regression: RS(255,126) r=129 parity general RiBM fallback across all active ISAs with poisoned scratch
+    // regression: RS(255,126) r=129 parity general RiBM fallback across all active ISAs with poisoned scratch
     {
         bobcat_rs1b_params_t p129{};
         p129.n = 255u;

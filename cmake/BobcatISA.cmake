@@ -244,8 +244,16 @@ macro(bobcat_add_fec_simd_tu _name _src_rel _def_name)
         BOBCAT_FEC_SIMD_TU_SPECS
         "${CMAKE_CURRENT_SOURCE_DIR}/src/fec"
         ${_name} "${_src_rel}" ${_def_name} ${ARGN})
-    if(BOBCAT_SLIM_ZT)
-        target_compile_definitions(${_name} PRIVATE BOBCAT_SLIM_ZT=1)
+    if(BOBCAT_IS_X86_64 AND CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+        target_compile_definitions(${_name} PRIVATE "$<$<CONFIG:Release>:BOBCAT_FEC_GCC_X86_RELEASE=1>")
+    endif()
+    if(BOBCAT_IS_ARM64 AND CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+        foreach(reg RANGE 8 15)
+            target_compile_options(${_name} PRIVATE "-ffixed-v${reg}")
+        endforeach()
+    endif()
+    if(NOT MSVC)
+        target_compile_options(${_name} PRIVATE -UNDEBUG -fno-strict-aliasing -fno-tree-vectorize -fno-tree-slp-vectorize)
     endif()
 endmacro()
 

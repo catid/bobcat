@@ -403,7 +403,7 @@ int main() {
         }
     }
 
-    // P2-01 Regression KAT: Per-lane overflow clamping parity across all active ISAs
+    // Regression KAT: Per-lane overflow clamping parity across all active ISAs
     // (one extreme overflowing lane in an 8/16-lane vector must NEVER saturate non-zero neighbors!)
     {
         bobcat_context_t ctx_scal{};

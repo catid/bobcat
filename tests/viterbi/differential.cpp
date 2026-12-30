@@ -204,7 +204,7 @@ int main() {
         free(ws);
     }
 
-    // 1b. S4-P1-14 (S3A-P2-02): K=7 list-1 terminated/zero-tail u16 max_bm=6550 vs 6551 boundary, ties, start_state=63 & normalization residues
+    // 1b. S4-(S3A-): K=7 list-1 terminated/zero-tail u16 max_bm=6550 vs 6551 boundary, ties, start_state=63 & normalization residues
     {
         const uint32_t data_lens[4] = { 128u, 129u, 130u, 131u };
         const int16_t boundary_amps[4] = { 3275, 3276, 32767, 2400 };
@@ -293,7 +293,7 @@ int main() {
         }
     }
 
-    // 1c. S2BT-P0-01 / R3-P2-07: Sampled 32-vector CCSDS RS(255,223) cross-ISA encode parity +
+    // 1c. S2BT-/ Sampled 32-vector CCSDS RS(255,223) cross-ISA encode parity +
     // independent rate-1/2 K=7 de-convolution & GF(2^8)/0x187 dual-basis 32-syndrome oracle
     {
         auto ccsds_gf_mul = [](uint8_t a, uint8_t b) noexcept -> uint8_t {

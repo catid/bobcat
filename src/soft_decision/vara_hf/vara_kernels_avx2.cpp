@@ -211,8 +211,8 @@ static void qc_ldpc_row_minsum_avx2(
     const __m256i c7 = _mm256_set1_epi16(7);
 
     int16_t *v0 = var_ptrs[0];
-    int16_t *v1 = var_ptrs[1];
-    int16_t *v2 = var_ptrs[2];
+    int16_t *lane_word_1 = var_ptrs[1];
+    int16_t *lane_word_2 = var_ptrs[2];
     int16_t *v3 = var_ptrs[3];
     int16_t *v4 = (deg == 5u) ? var_ptrs[4] : nullptr;
     int8_t *m0 = msg_ptrs[0];
@@ -228,10 +228,10 @@ static void qc_ldpc_row_minsum_avx2(
             _mm256_loadu_si256(reinterpret_cast<const __m256i *>(v0 + t)),
             _mm256_cvtepi8_epi16(_mm_loadu_si128(reinterpret_cast<const __m128i *>(m0 + t))));
         const __m256i u1 = _mm256_sub_epi16(
-            _mm256_loadu_si256(reinterpret_cast<const __m256i *>(v1 + t)),
+            _mm256_loadu_si256(reinterpret_cast<const __m256i *>(lane_word_1 + t)),
             _mm256_cvtepi8_epi16(_mm_loadu_si128(reinterpret_cast<const __m128i *>(m1 + t))));
         const __m256i u2 = _mm256_sub_epi16(
-            _mm256_loadu_si256(reinterpret_cast<const __m256i *>(v2 + t)),
+            _mm256_loadu_si256(reinterpret_cast<const __m256i *>(lane_word_2 + t)),
             _mm256_cvtepi8_epi16(_mm_loadu_si128(reinterpret_cast<const __m128i *>(m2 + t))));
         const __m256i u3 = _mm256_sub_epi16(
             _mm256_loadu_si256(reinterpret_cast<const __m256i *>(v3 + t)),
@@ -276,15 +276,15 @@ static void qc_ldpc_row_minsum_avx2(
         };
 
         emit_edge(v0 + t, m0 + t, u0, a0);
-        emit_edge(v1 + t, m1 + t, u1, a1);
-        emit_edge(v2 + t, m2 + t, u2, a2);
+        emit_edge(lane_word_1 + t, m1 + t, u1, a1);
+        emit_edge(lane_word_2 + t, m2 + t, u2, a2);
         emit_edge(v3 + t, m3 + t, u3, a3);
         if (deg == 5u) {
             emit_edge(v4 + t, m4 + t, u4, a4);
         }
     }
     if (t < Z) {
-        int16_t *tv[5] = { v0 + t, v1 + t, v2 + t, v3 + t, (deg == 5u) ? (v4 + t) : nullptr };
+        int16_t *tv[5] = { v0 + t, lane_word_1 + t, lane_word_2 + t, v3 + t, (deg == 5u) ? (v4 + t) : nullptr };
         int8_t *tm[5]  = { m0 + t, m1 + t, m2 + t, m3 + t, (deg == 5u) ? (m4 + t) : nullptr };
         qc_ldpc_row_minsum_scalar_impl(tv, tm, deg, Z - t);
     }

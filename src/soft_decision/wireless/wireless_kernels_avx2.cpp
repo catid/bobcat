@@ -51,9 +51,9 @@ static void ble_demap_p4_q8_avx2(
     #pragma GCC unroll 1
     for (; i + 8u <= coded_count; i += 8u) {
         const __m256i v0 = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(chip_llrs_q8 + (i << 2u)));
-        const __m256i v1 = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(chip_llrs_q8 + (i << 2u) + 16u));
+        const __m256i lane_word_1 = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(chip_llrs_q8 + (i << 2u) + 16u));
         const __m256i h = _mm256_permute4x64_epi64(
-            _mm256_hadd_epi32(_mm256_madd_epi16(v0, w), _mm256_madd_epi16(v1, w)), 0xD8);
+            _mm256_hadd_epi32(_mm256_madd_epi16(v0, w), _mm256_madd_epi16(lane_word_1, w)), 0xD8);
         _mm256_storeu_si256(reinterpret_cast<__m256i *>(out_coded_q8 + i), h);
     }
     for (; i < coded_count; ++i) {

@@ -83,7 +83,7 @@ static uint32_t ref_conv_encode(
 
     memset(out_coded_msb, 0, (2u * T + 7u) / 8u);
     uint32_t out_idx = 0u;
-    uint32_t phase = 0u;
+    uint32_t position = 0u;
     const uint32_t inv0 = p.invert & 1u;
     const uint32_t inv1 = (p.invert >> 1u) & 1u;
 
@@ -95,11 +95,11 @@ static uint32_t ref_conv_encode(
             (parity32(v & p.g1) ^ inv1) & 1u,
         };
         for (uint32_t g = 0u; g < 2u; ++g) {
-            if (((p.puncture >> phase) & 1ULL) != 0ULL) {
+            if (((p.puncture >> position) & 1ULL) != 0ULL) {
                 set_bit_msb(out_coded_msb, out_idx++, y[g]);
             }
-            if (++phase == p.period) {
-                phase = 0u;
+            if (++position == p.period) {
+                position = 0u;
             }
         }
         state = v & (S - 1u);

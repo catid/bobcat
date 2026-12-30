@@ -18,51 +18,15 @@ Before clipping, rounding changes a reading by at most half a unit, or **1/16 na
 
 ## One API, several codes
 
-The sender takes $`k`$ message bits and sends $`n`$ bits, packed low bit first. Both ends derive the same code from the sizes. The receiver's effort and scratch limit never appear on the wire.
-
-| First applicable case | Wire rule and decoding idea |
+| Dimensions in bits | Transmitted code |
 | --- | --- |
-| $`k=n`$ | Identity. Slice the observations and honor known message bits. |
-| $`k=1`$ | Repetition. The sign of the sum selects the more likely bit. |
-| $`n\le96`$ | Synthesize a short extended BCH check matrix on the fly with zero stored code tables. Use 4-octad Walsh–Hadamard / nibble-LUT exact ML and ranked list search through 32 bits, or reliability-ordered OSD and Order-4 Box-and-Match through 96 bits. |
-| $`97\le n\le1024`$, one redundant bit | Even parity. For an odd hard slice, the cheapest free change restores parity. |
-| Other blocks through 1,024 bits | A zero-tail convolutional code with memory at most 11, punctured or repeated to the exact length. Tight-parity two-leg blocks use backward-adjoint systematic OSD and Box-and-Match; wider redundancy uses a half-gap detour DAG and syndrome-bounded IDA*. |
-| Longer frames through 65,536 bits | Split into balanced blocks (using a parity-deficit split whenever floor partitioning would make $`k_b\gt n_b`$), interleave, then verify a complete assembled message. |
+| Any length with `k = 1`, `k = n − 1` or `k = n` | Repetition, single parity or identity |
+| Through 96 | Shortened or extended binary BCH |
+| 97 through 640 | Tail-biting convolutional code with a dimension-dependent puncture pattern |
+| 641 through 2,048 | Plotkin construction with length-32 constituent codes |
+| 2,049 through 65,536 | Systematic quasi-cyclic parity checks with shortening, puncturing or repetition |
 
-### How does the short code fit?
-
-Row reduction picks $`n-k`$ independent checks on the fly (`0` bytes of static generator catalogs) and turns them into a systematic encoder. Every message determines its parity by XOR. Known message bits move their contribution to the right-hand side, reducing the number of free choices.
-
-The decoder tries a clean syndrome shortcut first. Through $`n=32`$, transposed nibble lookup tables and a 4-octad Walsh–Hadamard RM(2,5) decomposition evaluate exact Q4 ML and ranked top-64 lists inside `4 KiB` of workspace. For $`33\le n\le 96`$, at most 13 free bits are enumerated in Gray order, while larger searches combine reliability-ordered OSD-2/OSD-3 with Order-4 Box-and-Match inside `32 KiB`.
-
-### How does a trellis become a list?
-
-With memory $`v`$, each state remembers the last $`v`$ inputs. A zero start and $`v`$ zero tail bits fix both ends. The body carries the message and $`r`$ internal CRC bits, so $`T=k+r+v`$. At $`v=11`$ the two-output ODP pair is `04325` and `06747` in octal.
-
-The base CRC length depends on the available redundancy. A middle band of the high-rate two-output puncturing schedule can add one more check bit, subject to the CRC length cap. Edge-tapered puncturing spends more of the deletion budget near the ends. The [wire derivation](docs/math/08-general-bit-fec-and-list-search.md#zero-tail-wire-format) gives the exact inequalities and multipliers.
-
-Let $`\alpha_t(s)`$ be the cheapest prefix ending in state $`s`$, and $`b_t(s,u)`$ the cost of the emitted bits that survive puncturing. Paths sharing an endpoint have identical future choices.
-
-```math
-\alpha_{t+1}(z)=\min_{(s,u):f(s,u)=z}
-       \bigl(\alpha_t(s)+b_t(s,u)\bigr).
-```
-
-Keeping only one survivor loses the next choice when a CRC or external check fails. The fast byte kernel stores one signed **half-gap** per pair of predecessor states. A backward pass reconstructs the two branch comparisons from this difference and the complementary branch costs. The signed saturation and tie rules match across instruction sets.
-
-A recorded fork carries a nonnegative extra cost and a syndrome difference. A min-plus table on the low syndrome bits gives a lower bound on the cost of clearing the full syndrome. Banded iterative deepening (IDA*) skips unaffordable branches and emits only full-syndrome matches. Bounded graph size and visit limits make this a list search. On tight-parity two-leg blocks ($`n-k\le 20`$ for $`k\le 896`$, or $`n-k\le 34`$ for $`897\le k\le 1022`$), unit-triangular deconvolution and backward-adjoint parity extraction turn the same frozen wire into an exact systematic check matrix for on-the-fly OSD and Order-4 Box-and-Match inside `32 KiB`.
-
-### What does the memory limit change?
-
-For eligible blocks, `build_graph_only` prepares the target graph once. Successive `walk_prepared` calls change the search budget, while a 128-entry 128-bit candidate fingerprint table suppresses duplicate `verify_cb` submissions across clean probes and progressive escalation stages. Some shapes, including `(1024, 512)`, have dedicated Dial, half-gap `Cap = 8,703`, and `Quick32` solvers. The default ceiling is `DEEP`.
-
-The 512 KiB mode holds windows of half-gaps and packed decisions. The 32 KiB mode saves checkpoints and replays short intervals during traceback. It can change which alternatives fit. See the [actual offsets](code_math.md#bit-fec-scratch-layout) and [SIMD implementation](simd_details.md#bit-fec-kernels).
-
-### How do blocks share a check?
-
-For $`S=\lceil n/1024\rceil`$, cut the coded frame at $`N_b=\lfloor bn/S\rfloor`$ and the message at $`K_b=\lfloor bk/S\rfloor`$ whenever $`K_{b+1}-K_b\le N_{b+1}-N_b`$ holds on every block, switching to the parity-deficit split $`K_b=N_b-\lfloor b(n-k)/S\rfloor`$ on high-rate shapes where independent floor cuts would overfill a block. A coprime stride permutes the coded positions. Each block supplies a local best word and possibly alternatives. A deduplicated Chase search combines selected alternatives before checking the whole message.
-
-Every candidate must satisfy known bits. For coded frames the caller must also verify the candidate unless the receiver explicitly requests unverified results. A CRC or keyed tag belongs inside the message if the application sends it. Internal checks constrain the code and cannot substitute for the application's decision.
+Consider a 512-bit frame carrying 256 message bits. The convolutional encoder closes the register by using the end of the input as its initial state. At 1,024 bits and 512 message bits the receiver instead inverts a binary transform and checks its constituent codewords. In both cases, one successful callback releases the entire message.
 
 ## What changes for a radio or optical standard?
 

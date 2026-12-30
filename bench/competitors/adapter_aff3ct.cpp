@@ -362,7 +362,7 @@ int main(int argc, char **argv) {
                     for (uint32_t b = 0; b < u_bits; ++b) {
                         if (v_out[static_cast<size_t>(l) * gd.k + b]) bench_set_bit_msb(dst, b, 1u);
                     }
-                    // R2-P1-08: Check per-frame decoder syndrome status cwd[l] (1 = syndrome satisfied, 0 = rejected)
+                    // Check per-frame decoder syndrome status cwd[l] (1 = syndrome satisfied, 0 = rejected)
                     if (cwd[l] == 0) {
                         if (!is_noisy) return 1;
                         ++rej_frames;

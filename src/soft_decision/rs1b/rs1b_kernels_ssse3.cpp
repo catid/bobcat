@@ -390,28 +390,28 @@ struct Backend {
         const Vec z = zero();
 
         Vec v0 = loadu(sc->v_ribm);
-        Vec v1 = loadu(sc->v_ribm + 16u);
-        Vec v2 = loadu(sc->v_ribm + 32u);
+        Vec lane_word_1 = loadu(sc->v_ribm + 16u);
+        Vec lane_word_2 = loadu(sc->v_ribm + 32u);
         Vec v3 = loadu(sc->v_ribm + 48u);
 
         Vec w0 = _mm_and_si128(m_om0, _mm_slli_si128(v0, 1));
-        Vec w1 = _mm_and_si128(m_om1, _mm_alignr_epi8(v1, v0, 15));
-        Vec w2 = _mm_slli_si128(v2, 1);
-        Vec w3 = _mm_alignr_epi8(v3, v2, 15);
+        Vec w1 = _mm_and_si128(m_om1, _mm_alignr_epi8(lane_word_1, v0, 15));
+        Vec w2 = _mm_slli_si128(lane_word_2, 1);
+        Vec w3 = _mm_alignr_epi8(v3, lane_word_2, 15);
 
         uint8_t b = 1u;
         uint32_t L = 0u;
         for (uint32_t i = 0u; i < r - e; ++i) {
             const uint32_t idx = e + i;
-            const Vec d_src = (idx < 16u) ? v0 : v1;
+            const Vec d_src = (idx < 16u) ? v0 : lane_word_1;
             const Vec d_shf = _mm_shuffle_epi8(d_src, _mm_cvtsi32_si128(static_cast<int>(idx & 15u)));
             const uint8_t d = static_cast<uint8_t>(_mm_cvtsi128_si32(d_shf) & 0xFF);
 
             const Vec blo = loadu(gf.mul_lo16[b]);
             const Vec bhi = loadu(gf.mul_hi16[b]);
             Vec n0 = nibble_map(v0, blo, bhi);
-            Vec n1 = nibble_map(v1, blo, bhi);
-            Vec n2 = nibble_map(v2, blo, bhi);
+            Vec n1 = nibble_map(lane_word_1, blo, bhi);
+            Vec n2 = nibble_map(lane_word_2, blo, bhi);
             Vec n3 = nibble_map(v3, blo, bhi);
 
             if (d != 0u) {
@@ -425,8 +425,8 @@ struct Backend {
 
             const bool swap = (d != 0u) && (2u * L <= i);
             const Vec b0 = swap ? v0 : w0;
-            const Vec b1 = swap ? v1 : w1;
-            const Vec b2 = swap ? v2 : w2;
+            const Vec b1 = swap ? lane_word_1 : w1;
+            const Vec b2 = swap ? lane_word_2 : w2;
             if (swap) {
                 L = i + 1u - L;
                 b = d;
@@ -437,15 +437,15 @@ struct Backend {
             w3 = _mm_and_si128(_mm_set_epi32(0, 0, 0, 0xFF), _mm_srli_si128(b2, 15));
 
             v0 = n0;
-            v1 = n1;
-            v2 = n2;
+            lane_word_1 = n1;
+            lane_word_2 = n2;
             v3 = _mm_and_si128(_mm_set_epi32(0, 0, 0, 0xFF), n3);
             (void)z;
         }
 
         storeu(sc->v_ribm, v0);
-        storeu(sc->v_ribm + 16u, v1);
-        storeu(sc->v_ribm + 32u, v2);
+        storeu(sc->v_ribm + 16u, lane_word_1);
+        storeu(sc->v_ribm + 32u, lane_word_2);
         storeu(sc->v_ribm + 48u, v3);
         return L;
     }

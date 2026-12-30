@@ -5,11 +5,11 @@
  *
  * Links strictly against public include/bobcat/bobcat.h + libbobcat_static.a.
  * Emits RFC-4180 LF-only CSV bundles verified by scripts/verify_perf_gates.py:
- *   - latency.csv     (LATENCY_COLS, pinned-core, 0 migrations, 0 hot allocs)
- *   - quality.csv     (QUALITY_COLS, paired seeded AWGN Eb/N0 sweeps @ FER=0.01)
- *   - alarms.csv      (ALARMS_COLS, multi-million H0 null-noise verification)
- *   - golden.csv      (GOLDEN_COLS, cross-ISA bit-exact + VTC + 0-alloc checks)
- *   - isa_scaling.csv (per-tier SIMD runtime dispatch scaling across kernels)
+ * - latency.csv     (LATENCY_COLS, pinned-core, 0 migrations, 0 hot allocs)
+ * - quality.csv     (QUALITY_COLS, paired seeded AWGN Eb/N0 sweeps @ FER=0.01)
+ * - alarms.csv      (ALARMS_COLS, multi-million H0 null-noise verification)
+ * - golden.csv      (GOLDEN_COLS, cross-ISA bit-exact + VTC + 0-alloc checks)
+ * - isa_scaling.csv (per-tier SIMD runtime dispatch scaling across kernels)
  *
  * Forward-compatible with M3-B (bobcat_vara_hf, bobcat_adsb, bobcat_ble,
  * bobcat_rfid): probes each entry point via bobcat.h and includes full M3-B
@@ -486,7 +486,7 @@ struct GaussQ8Lut {
 };
 
 // ============================================================================
-// 3. Hardware Pinning, Cycle Counter, Monotonic Clock & Linux Sysfs Telemetry
+// 3. Hardware Pinning, Hardware Timestamp Counter, Monotonic Clock & Linux Sysfs Telemetry
 // ============================================================================
 
 struct AlignedWorkspace {
@@ -2104,8 +2104,8 @@ static void run_latency_cell(
     JobFn &&job_fn,
     const std::function<std::string()> &ext_prov_fn = {},
     const std::function<std::string()> &ext_in_fn = {}) {
-    (void)enforce_zero_alloc; // R3-P1-12: Zero-alloc trapping is unconditional on all timed loops
-    // R3-P1-14: Snapshot every consumed input BEFORE warmup and verify post-measurement immutability
+    (void)enforce_zero_alloc; // Zero-alloc trapping is unconditional on all timed loops
+    // Snapshot every consumed input BEFORE warmup and verify post-measurement immutability
     const std::string pre_in_hash = sha256_bytes_hex(in_ptr, in_len);
     const std::string pre_ext_in_hash = ext_in_fn ? ext_in_fn() : std::string();
 
@@ -2442,7 +2442,7 @@ int main(int argc, char **argv) {
     (void)spin;
 
     bobcat_context_t ctx_auto{};
-    // Self-check that call-counting AllocTrapScope catches balanced malloc+free (R2-P1-17)
+    // Self-check that call-counting AllocTrapScope catches balanced malloc+free
 #if defined(__linux__) && !defined(BOBCAT_BENCH_SANITIZER)
     {
         AllocTrapScope probe;
@@ -2511,7 +2511,7 @@ int main(int argc, char **argv) {
     });
 
     // ========================================================================
-    // PHASE 1: Pinned Single-Core Latency Matrix (latency.csv)
+    // Section 1: Pinned Single-Core Latency Matrix (latency.csv)
     // ========================================================================
     if (!cfg.alarms_only) {
     std::printf("[1/5] Running pinned single-core latency matrix...\n");
@@ -3916,7 +3916,7 @@ int main(int argc, char **argv) {
     }
 
     // ========================================================================
-    // PHASE 2: Paired Seeded AWGN Sensitivity Sweeps @ FER = 0.01 (quality.csv)
+    // Section 2: Paired Seeded AWGN Sensitivity Sweeps @ FER = 0.01 (quality.csv)
     // ========================================================================
     std::printf("[2/5] Running paired AWGN sensitivity sweeps (@ FER = 0.01)...\n");
     {
@@ -3973,7 +3973,7 @@ int main(int argc, char **argv) {
                 st != BOBCAT_ERR_REJECTED_UNVERIFIED &&
                 st != BOBCAT_ERR_UNCORRECTABLE &&
                 st != BOBCAT_ERR_NEED_MORE) {
-                std::fprintf(stderr, "FATAL: Phase 2 %s failed with configuration/API status %d\n",
+                std::fprintf(stderr, "FATAL: Step 2 %s failed with configuration/API status %d\n",
                              pair_name, static_cast<int>(st));
                 std::exit(1);
             }
@@ -4001,7 +4001,7 @@ int main(int argc, char **argv) {
             bobcat::verify::make_rs1b_cell_tag(44u, 28u, 0x11Du, 0u, 1u, BOBCAT_BASIS_POLY, BOBCAT_RS_GMD_CHASE);
         const auto spec_q_qr1h = bobcat::verify::make_osd_cell_tag(BOBCAT_OSD_QR1H, 208u, 72u, 2u);
         const auto spec_q_ebch3 = bobcat::verify::make_osd_cell_tag(BOBCAT_OSD_EBCH128, 128u, 64u, 3u);
-        auto make_phase2_cell_policy = [&](const bobcat::verify::DecoderCellSpec &spec,
+        auto make_quality_cell_policy = [&](const bobcat::verify::DecoderCellSpec &spec,
                                            double code_rate,
                                            int32_t ebn0_cdb) noexcept -> bobcat_verify_policy_t {
             const double esn0 = std::pow(10.0, static_cast<double>(ebn0_cdb) / 1000.0) * code_rate;
@@ -4064,7 +4064,7 @@ int main(int argc, char **argv) {
                 gen_q8_channel(rng, cw, 352u, 28.0 / 44.0, snr_cdb, llrs, ref128);
                 in_sha.update(llrs, sizeof(llrs));
 
-                const bobcat_verify_policy_t pol_pt = make_phase2_cell_policy(spec_q_rs44, 28.0 / 44.0, snr_cdb);
+                const bobcat_verify_policy_t pol_pt = make_quality_cell_policy(spec_q_rs44, 28.0 / 44.0, snr_cdb);
                 bobcat_rx_t rx{ &pol_pt, { llrs, 352u, 16u }, { nullptr, 0u, 0u } };
                 bobcat_soft_result_t rep{};
                 const bobcat_status_t st = bobcat_rs1b_decode_soft(&ctx_auto, &p_rs, &rx, 1u,
@@ -4404,7 +4404,7 @@ int main(int argc, char **argv) {
                 int16_t llrs[208], ref128[128];
                 gen_q8_channel(rng, cw, 208u, 72.0 / 208.0, snr_cdb, llrs, ref128);
 
-                const bobcat_verify_policy_t pol_pt = make_phase2_cell_policy(spec_q_qr1h, 72.0 / 208.0, snr_cdb);
+                const bobcat_verify_policy_t pol_pt = make_quality_cell_policy(spec_q_qr1h, 72.0 / 208.0, snr_cdb);
                 bobcat_rx_t rx{ &pol_pt, { llrs, 208u, 16u }, { ref128, 128u, 16u } };
                 hash_rx_inputs(in_sha, rx);
                 uint8_t dec[9]{};
@@ -4432,7 +4432,7 @@ int main(int argc, char **argv) {
                 int16_t llrs[128], ref128[128];
                 gen_q8_channel(rng, cw, 128u, 0.5, snr_cdb, llrs, ref128);
 
-                const bobcat_verify_policy_t pol_pt = make_phase2_cell_policy(spec_q_ebch3, 0.5, snr_cdb);
+                const bobcat_verify_policy_t pol_pt = make_quality_cell_policy(spec_q_ebch3, 0.5, snr_cdb);
                 bobcat_rx_t rx{ &pol_pt, { llrs, 128u, 16u }, { ref128, 128u, 16u } };
                 hash_rx_inputs(in_sha, rx);
                 uint8_t dec[8]{};
@@ -4707,7 +4707,10 @@ int main(int argc, char **argv) {
             });
         }
 
-        const std::string qual_protocol_split = cfg.baseline_fixture_mode ? "release" : "release_v2";
+        // The quality split contributes to the deterministic simulation seed.
+        constexpr int quality_schema = 2;
+        const std::string qual_protocol_split =
+            cfg.baseline_fixture_mode ? "release" : "release_v" + std::to_string(quality_schema);
         for (const QualityPairSpec &qs : qspecs) {
             uint64_t sweep_b_corr = 0u, sweep_r_corr = 0u, last_b_corr = 0u, last_r_corr = 0u;
             for (int32_t snr = qs.snr_min_cdb; snr <= qs.snr_max_cdb; snr += qs.snr_step_cdb) {
@@ -4780,7 +4783,7 @@ int main(int argc, char **argv) {
             if (sweep_b_corr == 0u || sweep_r_corr == 0u || sweep_b_corr <= sweep_r_corr ||
                 last_b_corr * 100u < frames_per_pt * 98u || last_r_corr * 100u < frames_per_pt * 98u) {
                 std::fprintf(stderr,
-                             "FATAL: Phase 2 %s degenerate sweep (sweep_b=%llu, sweep_r=%llu, last_b=%llu/%u, last_r=%llu/%u)\n",
+                             "FATAL: Step 2 %s degenerate sweep (sweep_b=%llu, sweep_r=%llu, last_b=%llu/%u, last_r=%llu/%u)\n",
                              qs.pair.c_str(),
                              static_cast<unsigned long long>(sweep_b_corr),
                              static_cast<unsigned long long>(sweep_r_corr),
@@ -4794,7 +4797,7 @@ int main(int argc, char **argv) {
     } // !cfg.alarms_only (Phases 1-2)
 
     // ========================================================================
-    // PHASE 3: H0 Null-Noise False-Accept Certification (alarms.csv)
+    // Section 3: H0 Null-Noise False-Accept Certification (alarms.csv)
     // ========================================================================
     std::printf("[3/5] Running H0 null-noise false-accept verification...\n");
     {
@@ -5116,7 +5119,7 @@ int main(int argc, char **argv) {
         });
 
         if (m3b.vara_hf) {
-            // R2-P1-02: 4 distinct, non-overwriting H0 rows for VARA control WAVA, control eBCH, bulk combine+decode, and ACK,
+            // 4 distinct, non-overwriting H0 rows for VARA control WAVA, control eBCH, bulk combine+decode, and ACK,
             // each hashing strictly the exact LLR/reference/trusted-payload slice consumed by that operation!
             nsuites.push_back({
                 "H0_vara_ctrl_wava", "gaussian_q8_50pct_sync2800_ref_null", 16u, 24u, 0u, 128u,
@@ -5374,7 +5377,7 @@ int main(int argc, char **argv) {
                     Sha256 c_in, c_dec;
 
                     for (uint64_t t = t_beg; t < t_end; ++t) {
-                        // Deterministic per-trial PRNG keyed strictly by global trial index t (BC-P0-10)
+                        // Deterministic per-trial PRNG keyed strictly by global trial index t
                         SplitMix64 trng(seed0 ^ (t * 0x9E3779B97F4A7C15ULL));
                         uint32_t idx = 0u;
                         while (idx + 4u <= ns.n_llrs) {
@@ -5472,7 +5475,7 @@ int main(int argc, char **argv) {
     }
 
     // ========================================================================
-    // PHASE 4: Cross-ISA Bit-Exact Golden, VTC & 0-Alloc Matrix (golden.csv)
+    // Section 4: Cross-ISA Bit-Exact Golden, VTC & 0-Alloc Matrix (golden.csv)
     if (!cfg.alarms_only) {
     // ========================================================================
     std::printf("[4/5] Running cross-ISA bit-exact golden & VTC matrix...\n");
@@ -6128,7 +6131,7 @@ int main(int argc, char **argv) {
                 bobcat_soft_result_t rep{};
                 std::memset(&rep, 0xCC, sizeof(rep));
                 const bobcat_status_t st = bobcat_vara_hf_decode(&ctx, vs, ws.rw(), { out6, 6u }, &rep);
-                // R3-P0-06: Compare complete persistent HARQ state unconditionally after decode & hash into ext_h
+                // Compare complete persistent HARQ state unconditionally after decode & hash into ext_h
                 if (std::memcmp(st_snap, vs, req_vst) != 0) ++store_err;
                 ext_h.update(vs, req_vst);
                 const int32_t st32 = static_cast<int32_t>(st);
@@ -6149,14 +6152,14 @@ int main(int argc, char **argv) {
                     ext_h.update(ack16, 16u);
                     ext_h.update(vs, req_vst);
                 } else {
-                    // R4-P2-05: Whitelist valid rejection statuses before asserting ACK parity.
+                    // Whitelist valid rejection statuses before asserting ACK parity.
                     BENCH_CHECK(st == BOBCAT_ERR_REJECTED_UNVERIFIED || st == BOBCAT_ERR_UNCORRECTABLE);
                     if (st == BOBCAT_ERR_REJECTED_UNVERIFIED) ++rej_c; else ++err_c;
                     check_and_hash_canary(out6, 6u, store_err, ext_h);
                     check_and_hash_canary(&rep, sizeof(rep), store_err, ext_h);
                     hash_ws_soft_diag(ws.rw(), st, ext_h);
                     const bobcat_status_t ast = bobcat_vara_hf_ack(&ctx, vs, { pay6, 6u }, ws.rw(), { ack16, 16u });
-                    // R3-P0-06: Require exact expected ACK status matching bulk decode rejection status
+                    // Require exact expected ACK status matching bulk decode rejection status
                     BENCH_CHECK(ast == st);
                     if (std::memcmp(st_snap, vs, req_vst) != 0) ++store_err;
                     const int32_t ast32 = static_cast<int32_t>(ast);
@@ -6360,7 +6363,7 @@ int main(int argc, char **argv) {
     }
 
     // ========================================================================
-    // PHASE 5: Per-Tier SIMD Runtime Dispatch Scaling (isa_scaling.csv)
+    // Section 5: Per-Tier SIMD Runtime Dispatch Scaling (isa_scaling.csv)
     // ========================================================================
     std::printf("[5/5] Running per-tier SIMD runtime ISA scaling sweep...\n");
     {

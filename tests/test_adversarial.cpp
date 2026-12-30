@@ -251,7 +251,7 @@ int main() {
         CHECK(hout.accepted() && memcmp(hdec, hmsg, 6u) == 0);
     }
 
-    /* 4. Explicit Wave-4 Regression Suite (B-1..B-5, B-9, B-10, B-22) */
+    /* 4. Boundary regression suite */
     {
         alignas(64) static uint8_t w4_ws[2097152];
         alignas(64) static int16_t max_ref32k[BOBCAT_MAX_OBSERVATIONS];
@@ -303,7 +303,7 @@ int main() {
             CHECK(qdec == 0xEEu);
         }
 
-        /* B-2 & R1-P0-02: BOBCAT_CHECK_SYNC nonempty all-zero & split-sync rejection + positive control across POCSAG32, LDPC DATAC0, RFID Query & EPC */
+        /* B-2 & BOBCAT_CHECK_SYNC nonempty all-zero & split-sync rejection + positive control across POCSAG32, LDPC DATAC0, RFID Query & EPC */
         {
             int16_t zero_ref64[64]{};
             int16_t pos_ref64[64];
@@ -316,7 +316,7 @@ int main() {
             CHECK(bobcat_verify_policy_init(&spol) == BOBCAT_OK);
             spol.odds_bits = 4u;
 
-            /* 1) POCSAG32: null ref, all-zero 32-ref, AND R1-P0-02 (32 zero sync + 32 positive trailing) MUST reject; positive control accepts */
+            /* 1) POCSAG32: null ref, all-zero 32-ref, AND (32 zero sync + 32 positive trailing) MUST reject; positive control accepts */
             bobcat_golay_short_params_t ppoc{ BOBCAT_SHORT_POCSAG32, BOBCAT_SHORT_ML, 0u, 0u, 0u, 0ULL };
             const uint8_t m3[3] = { 0x12u, 0x34u, 0x50u };
             uint8_t cw4[4]{};
@@ -615,7 +615,7 @@ int main() {
             CHECK(bobcat_rs1b_decode_soft(&ctx_auto, &prs_gray, &rx, 1u, { nullptr, 0u }, { step3_ws, sizeof(step3_ws) }, { sdec, 160u }, &srep, 1u) == BOBCAT_OK);
             CHECK(memcmp(sdec, cw, 160u) == 0 && srep.verify.accepted == 1u && srep.corrected == 52u && srep.trials == 64u);
 
-            /* R1-P0-07: 49-error RS(160,64) requiring even erasure count e=2 (2*47 + 2 = 96 = r) across ALL supported ISAs! */
+            /* 49-error RS(160,64) requiring even erasure count e=2 (2*47 + 2 = 96 = r) across ALL supported ISAs! */
             static int16_t llrs49[160 * 8];
             for (size_t sym = 0u; sym < 160u; ++sym) {
                 for (uint32_t b = 0u; b < 8u; ++b) {
@@ -711,8 +711,8 @@ int main() {
             for (size_t i = 0u; i < sizeof(vrep); ++i) CHECK(reinterpret_cast<const uint8_t *>(&vrep)[i] == 0x5Au);
         }
 
-        /* 5. Wave-4 R2 Comprehensive P0/P1 Regression Suite */
-        /* R1-P0-01: OSD BOBCAT_OSD_FLAG_DMIN_TAIL requires >= 32 post-scale nonzero reference observations (all 3 presets, direct & Plan) */
+        /* 5. Extended regression suite */
+        /* OSD BOBCAT_OSD_FLAG_DMIN_TAIL requires >= 32 post-scale nonzero reference observations (all 3 presets, direct & Plan) */
         {
             const uint32_t dmin_profs[3] = { BOBCAT_OSD_EBCH128, BOBCAT_OSD_QR1H, BOBCAT_OSD_QR2H };
             const uint32_t dmin_ns[3]    = { 128u, 208u, 352u };
@@ -742,7 +742,7 @@ int main() {
                     llrs[b] = ((cw[b >> 3u] >> (7u - (b & 7u))) & 1u) ? -4096 : 4096;
                 }
 
-                /* Plan geometry must include BOBCAT_CHECK_SYNC (R1-P1-04) */
+                /* Plan geometry must include BOBCAT_CHECK_SYNC () */
                 const bobcat_plan_spec_t dspec = bobcat_plan_for_osd(&op);
                 size_t pbytes = 0u;
                 CHECK(bobcat_plan_storage_bytes(&dspec, &pbytes) == BOBCAT_OK && pbytes <= 16384u);
@@ -786,7 +786,7 @@ int main() {
             }
         }
 
-        /* R1-P0-08: Freeze canonical BT15 Vector A (+61, accept) & Vector B (-8, reject) across all supported ISAs */
+        /* Freeze canonical BT15 Vector A (+61, accept) & Vector B (-8, reject) across all supported ISAs */
         {
             const int16_t vec_a[15] = { 565, 588, 425, 536, 163, 594, 305, 577, 558, 553, 358, 288, 656, 285, 673 };
             const int16_t vec_b[15] = { 405, 1076, 192, 507, 579, 630, 307, 729, 223, 261, 785, 342, 394, 1000, 300 };
@@ -817,7 +817,7 @@ int main() {
             }
         }
 
-        /* R1-P0-09: VARA k=128 rate 1/2 sweep-1 counterexample MUST complete >= 2 sweeps before early exit */
+        /* VARA k=128 rate 1/2 sweep-1 counterexample MUST complete >= 2 sweeps before early exit */
         {
             bobcat_vara_hf_params_t vp{ 128u, BOBCAT_RATE_1_2, BOBCAT_CONTROL_WAVA, 0x55AAu, 9u };
             bobcat_verify_policy_t vpol{};
@@ -854,7 +854,7 @@ int main() {
             }
         }
 
-        /* R1-P0-11: ADS-B weight-6 rival counterexample (1024:1 gate MUST reject because weight-6 valid rival caps odds <= 64:1) */
+        /* ADS-B weight-6 rival counterexample (1024:1 gate MUST reject because weight-6 valid rival caps odds <= 64:1) */
         {
             bobcat_context_t ctx_adsb{};
             CHECK(bobcat_context_init(&ctx_adsb, BOBCAT_ISA_AUTO, BOBCAT_EXPERIMENTAL_ADSB) == BOBCAT_OK);
@@ -886,7 +886,7 @@ int main() {
             CHECK(adiag.verify.accepted == 0u && adiag.verify.log_post_ratio <= (7LL * 65536LL));
         }
 
-        /* R1-P0-06, R1-P1-07/08/09: HfSession failed re-init preserves live state + temp Context + C++20 multi-word RS Plan + stale diag clearing */
+        /* , /08/09: HfSession failed re-init preserves live state + temp Context + C++20 multi-word RS Plan + stale diag clearing */
         {
             bobcat::soft_decision::Context ctmp;
             CHECK(bobcat::soft_decision::Context::create(&ctmp) == BOBCAT_OK);
@@ -917,7 +917,7 @@ int main() {
             const bobcat::soft_decision::SoftOutcome ho = sess.decode(ws_c, std::span<uint8_t>(dec6, 6u));
             CHECK(ho.accepted() && memcmp(dec6, msg, 6u) == 0);
 
-            /* C++20 multi-word RS Plan + min_looks == words (R1-P1-04, R1-P1-07) */
+            /* C++20 multi-word RS Plan + min_looks == words (, ) */
             bobcat_rs1b_params_t prs{ 44u, 28u, 0x11Du, 0u, 1u, BOBCAT_BASIS_POLY, BOBCAT_RS_GMD_CHASE };
             bobcat::soft_decision::Plan<4096u> rs_plan;
             CHECK(rs_plan.init(ctmp, bobcat_plan_for_rs1b(&prs, 2u)) == BOBCAT_OK);
@@ -929,7 +929,7 @@ int main() {
             CHECK(rs_plan.decode_batch(std::span<const uint8_t>(rcw, 88u), ws_c, std::span<uint8_t>(rhdec, 88u), std::span<bobcat_hard_result_t>(hreps, 2u)) == BOBCAT_OK);
             CHECK(memcmp(rhdec, rcw, 88u) == 0);
 
-            /* R2-P2-01 + R2-P1-03: Unambiguous 4-arg decode(..., {}) AND copied PlanView live geometry check across Plan reinit! */
+            /* + Unambiguous 4-arg decode(..., {}) AND copied PlanView live geometry check across Plan reinit! */
             bobcat::soft_decision::Plan<4096u> rs1_plan;
             CHECK(rs1_plan.init(ctmp, bobcat_plan_for_rs1b(&prs, 1u)) == BOBCAT_OK);
             const bobcat::soft_decision::PlanView stale_view = rs1_plan.view();
@@ -958,7 +958,7 @@ int main() {
             /* Wrong rx_batch length must fail closed without OOB */
             CHECK(rs_plan.decode_soft_batch(std::span<const bobcat_rx_t>(rxs, 1u), ws_c, std::span<uint8_t>(rsdec, 88u), std::span<bobcat_soft_result_t>(sreps, 2u)) == BOBCAT_ERR_INVALID_ARG);
 
-            /* R2-P1-01 / R3-P2-05: Nested RS1B soft LLR aliasing workspace must preserve ALL 704 aliased bytes! */
+            /* / Nested RS1B soft LLR aliasing workspace must preserve ALL 704 aliased bytes! */
             uint8_t ws_alias_snap[704]{};
             for (size_t i = 0u; i < sizeof(ws_alias_snap); ++i) {
                 static_cast<uint8_t *>(ws_c.rw().data)[i] = static_cast<uint8_t>((i * 37u + 0x7Eu) & 0xFFu);
@@ -971,7 +971,7 @@ int main() {
             CHECK(rs_plan.decode_soft_batch(std::span<const bobcat_rx_t>(rx_alias, 2u), ws_c, std::span<uint8_t>(rsdec, 88u), std::span<bobcat_soft_result_t>(sreps, 2u)) == BOBCAT_ERR_OVERLAP);
             CHECK(memcmp(ws_c.rw().data, ws_alias_snap, sizeof(ws_alias_snap)) == 0);
 
-            /* R1-P1-08, R2-P1-02, R3-P1-01 & R3-P1-02: Diagnostic lifetime across RS1B soft invalid erasures, hard decode & planned VARA! */
+            /* , , & Diagnostic lifetime across RS1B soft invalid erasures, hard decode & planned VARA! */
             rpol.odds_bits = 30u;
             rpol.llr_scale_q16 = 8192u;
             rpol.log_h0_h1_q16 = 24 * 65536;
@@ -979,7 +979,7 @@ int main() {
             bobcat_soft_result_t sdiag{}, sdiag_before{};
             CHECK(bobcat_workspace_soft_diag(ws_c.ro(), &sdiag_before) == BOBCAT_OK);
 
-            /* R3-P1-01: Invalid RS1B soft erasure mask (0x42 in GMD & 0-bit mask in BIT_ERASURES) returns INVALID_ARG WITHOUT clobbering workspace diag! */
+            /* Invalid RS1B soft erasure mask (0x42 in GMD & 0-bit mask in BIT_ERASURES) returns INVALID_ARG WITHOUT clobbering workspace diag! */
             uint8_t bad_er[88]{};
             bad_er[5] = 0x42u;
             CHECK(bobcat_rs1b_decode_soft(ctmp.raw(), &prs, rxs, 2u, { bad_er, 88u }, ws_c.rw(), { rsdec, 88u }, sreps, 2u) == BOBCAT_ERR_INVALID_ARG);
@@ -991,7 +991,7 @@ int main() {
             CHECK(bobcat_rs1b_decode_soft(ctmp.raw(), &rsp_bit, &rx155, 1u, { zero_er, 155u }, ws_c.rw(), { out155, 155u }, &sreps[0], 1u) == BOBCAT_ERR_INVALID_ARG);
             CHECK(bobcat_workspace_soft_diag(ws_c.ro(), &sdiag) == BOBCAT_OK && memcmp(&sdiag, &sdiag_before, sizeof(sdiag)) == 0);
 
-            /* R3-P1-02: Planned VARA-HF decode checks overlap before workspace diag clear, and clears diag on semantic INVALID_ARG (255 != 256 obs)! */
+            /* Planned VARA-HF decode checks overlap before workspace diag clear, and clears diag on semantic INVALID_ARG (255 != 256 obs)! */
             {
                 bobcat_vara_hf_params_t vp_pl{ 128u, BOBCAT_RATE_1_2, BOBCAT_CONTROL_WAVA, 0x1122u, 0x3344u };
                 const bobcat_plan_spec_t vspec = bobcat_plan_for_vara_hf(&vp_pl);
@@ -1031,7 +1031,7 @@ int main() {
             CHECK(bobcat_verify(ctmp.raw(), &vpol2, &vev, vc, 2u, ws_c.rw(), &vres) == BOBCAT_OK && vres.accepted == 1u);
             CHECK(bobcat_workspace_soft_diag(ws_c.ro(), &sdiag) == BOBCAT_ERR_BAD_STATE);
 
-            /* R2-P1-06: OSD encode with payload matching soft diag magic (0x4243534F46544447) must NOT forge workspace diagnostics! */
+            /* OSD encode with payload matching soft diag magic (0x4243534F46544447) must NOT forge workspace diagnostics! */
             bobcat_osd_params_t op_mag{ BOBCAT_OSD_EBCH128, 2u, 128u, 64u, 0u, { nullptr, 0u } };
             const uint8_t magic_pay[8] = { 0x47u, 0x44u, 0x54u, 0x46u, 0x4Fu, 0x53u, 0x43u, 0x42u };
             uint8_t magic_cw[16]{};
@@ -1039,7 +1039,7 @@ int main() {
             CHECK(bobcat_workspace_soft_diag(ws_c.ro(), &sdiag) == BOBCAT_ERR_BAD_STATE);
         }
 
-        /* R1-P1-02/03 & S4-P1-16: Custom OSD plan generator overlap, custom cell 0x7e7fd086 calibration digest & invalid plan arenas */
+        /* /03 & S4-Custom OSD plan generator overlap, custom cell 0x7e7fd086 calibration digest & invalid plan arenas */
         {
             alignas(8) uint8_t gen_bytes[8] = { 0xFFu, 0x81u, 0x00u, 0x43u, 0x00u, 0x25u, 0x00u, 0x19u };
             bobcat_osd_params_t cop{ BOBCAT_OSD_CUSTOM, 0u, 16u, 4u, 0u, { gen_bytes, sizeof(gen_bytes) } };
@@ -1062,7 +1062,7 @@ int main() {
             CHECK(bobcat_plan_init(&ctx_auto, &cspec_ov, { overlap_buf, sizeof(overlap_buf) }, &bad_p) == BOBCAT_ERR_OVERLAP && bad_p == nullptr);
             CHECK(memcmp(overlap_buf, overlap_snap, sizeof(overlap_buf)) == 0);
 
-            /* Invalid arenas: undersized, misaligned, overlapping out_plan (R3-P2-05: check ALL bytes!) */
+            /* Invalid arenas: undersized, misaligned, overlapping out_plan (check ALL bytes!) */
             alignas(64) uint8_t pbuf[16384];
             alignas(64) uint8_t pbuf_snap[16384];
             CHECK(pbytes <= sizeof(pbuf));
@@ -1073,7 +1073,7 @@ int main() {
             CHECK(bobcat_plan_init(&ctx_auto, &cspec, { pbuf, pbytes }, reinterpret_cast<const bobcat_plan_t **>(pbuf)) == BOBCAT_ERR_OVERLAP);
             CHECK(memcmp(pbuf, pbuf_snap, sizeof(pbuf)) == 0);
 
-            /* Registered OSD_CUSTOM_16_4_O0_B2_L1 cell via Plan TAIL_CELL (R1-P1-03) */
+            /* Registered OSD_CUSTOM_16_4_O0_B2_L1 cell via Plan TAIL_CELL () */
             bobcat_verify_policy_t cpol{};
             CHECK(bobcat_verify_policy_init(&cpol) == BOBCAT_OK);
             cpol.tail_mode = BOBCAT_TAIL_CELL;
@@ -1100,7 +1100,7 @@ int main() {
             CHECK(cdec == cmsg && crep.verify.accepted == 1u);
         }
 
-        /* R1-P1-13: RS1B single-word & 2-word batch failure diagnostics report exact erased_used (incl. e > r excess erasures) */
+        /* RS1B single-word & 2-word batch failure diagnostics report exact erased_used (incl. e > r excess erasures) */
         {
             bobcat_rs1b_params_t prs{ 16u, 10u, 0x11Du, 0u, 1u, BOBCAT_BASIS_POLY, 0u };
             uint8_t cw[32]{}, er[32]{}, out[32]{};

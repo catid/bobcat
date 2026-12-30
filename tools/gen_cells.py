@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Holdout Clopper-Pearson calibrated cell table generator & verifier (BOBCAT_1.0 v1.0.1).
+"""Holdout Clopper-Pearson calibrated cell table generator & verifier (BOBCAT_1.0).
 
 Modes:
   python3 tools/gen_cells.py                      # Verify data/calibration.json & emit src/generated/cell_bounds.inc
@@ -24,7 +24,7 @@ ONE_Q48 = 1 << 48
 ONE_Q60 = 1 << 60
 ALPHA_TOTAL_STR = "0.001"
 SAMPLER_ID = "box_muller_f64_untruncated"
-CALIBRATED_LLR_SCALE_Q16 = 65536  # Exact 1.0x calibrated LLR scale (R2-P0-03)
+CALIBRATED_LLR_SCALE_Q16 = 65536  # Exact 1.0x calibrated LLR scale
 
 POW2_NEG_K_CEIL_Q60 = [
     1630477228166597777,
@@ -181,7 +181,9 @@ def canonical_experiment_sha256(s: Dict[str, Any], n_trials_override: int | None
     exp_fe = int(s.get("expected_forced_erasures", 0))
     if n_trials_override is not None and int(s.get("erased_bits_per_trial", 0)) > 0:
         exp_fe = int(s["erased_bits_per_trial"]) * n_tr
-    preimage = b"BOBCAT-CAL-EXP-V2\x00" + struct.pack(
+    schema = 2
+    domain = f"BOBCAT-CAL-EXP-V{schema}\x00".encode("ascii")
+    preimage = domain + struct.pack(
         "<II6Q4QIIIIIIIIIIiIQ2Q",
         int(spec["family"]) & 0xFFFFFFFF,
         int(spec.get("llr_widths", 0)) & 0xFFFFFFFF,
@@ -389,9 +391,9 @@ def build_cell_specs() -> List[Dict[str, Any]]:
         min_np_excess_q16: int = 16384,
     ) -> None:
         if spec_obj["family"] == FAMILY_STANDALONE:
-            raise RuntimeError("Standalone external bobcat_verify cells are forbidden (R2-P0-02)")
+            raise RuntimeError("Standalone external bobcat_verify cells are forbidden")
         if min_np_excess_q16 <= 0:
-            raise RuntimeError(f"{name}: min_np_excess_q16 must be > 0 (R2-P0-03)")
+            raise RuntimeError(f"{name}: min_np_excess_q16 must be > 0")
         skey = (_spec_key(spec_obj), model, fa_bits, odds_bits, looks)
         if skey in seen_keys:
             return
@@ -409,7 +411,7 @@ def build_cell_specs() -> List[Dict[str, Any]]:
             else 0
         )
         expected_forced_erasures = erased_bits_per_trial * n_trials
-        # Exact regime equality: min_ref_bits == cal_ref_bits and [min,max]_llr_scale_q16 == 65536 (R2-P0-03)
+        # Exact regime equality: min_ref_bits == cal_ref_bits and [min,max]_llr_scale_q16 == 65536
         entry = {
             "profile": name,
             "family": family,
@@ -1259,20 +1261,20 @@ def validate_and_enrich_raw_doc(specs: List[Dict[str, Any]], raw_doc: Dict[str, 
         if s["profile"] not in by_prof:
             raise RuntimeError(f"Missing raw calibration result for {s['profile']}")
         r = by_prof[s["profile"]]
-        # R4-P1-01: Verify exact spec acceptance thresholds & recompute BOBCAT-CAL-EXP-V2 digest from s
+        # Verify exact spec acceptance thresholds & recompute experiment digest from s
         if s["cal_ref_bits"] != s["min_ref_bits"]:
             raise RuntimeError(f"{s['profile']}: spec min_ref_bits ({s['min_ref_bits']}) != cal_ref_bits ({s['cal_ref_bits']})")
         if s["min_cands"] <= 0 or s["min_np_excess_q16"] <= 0:
             raise RuntimeError(f"{s['profile']}: invalid min_cands/min_np_excess_q16")
-        exp_v2_sha = canonical_experiment_sha256(s)
-        if exp_v2_sha != s["experiment_sha256"]:
-            raise RuntimeError(f"{s['profile']}: spec experiment_sha256 drift ({s['experiment_sha256']} != {exp_v2_sha})")
-        if r.get("experiment_sha256") != exp_v2_sha:
+        computed_experiment_sha = canonical_experiment_sha256(s)
+        if computed_experiment_sha != s["experiment_sha256"]:
+            raise RuntimeError(f"{s['profile']}: spec experiment_sha256 drift ({s['experiment_sha256']} != {computed_experiment_sha})")
+        if r.get("experiment_sha256") != computed_experiment_sha:
             raise RuntimeError(
                 f"{s['profile']}: experiment_sha256 mismatch "
-                f"(got {r.get('experiment_sha256')}, expected {exp_v2_sha})"
+                f"(got {r.get('experiment_sha256')}, expected {computed_experiment_sha})"
             )
-        # Verify runner-reported acceptance thresholds if present (and require them in V2 raw docs)
+        # Verify runner-reported acceptance thresholds if present (and require them in schema 2 input)
         for tk in ("min_cands", "min_np_excess_q16", "cal_ref_bits", "min_ref_bits"):
             if tk not in r:
                 raise RuntimeError(f"{s['profile']}: missing required raw field {tk!r}")
@@ -1355,10 +1357,10 @@ def run_self_test() -> None:
     m = len(specs)
     if not (m >= 150):
         raise RuntimeError(f"Expected >= 150 cells, got {m}")
-    # R2-P0-02: Zero standalone verify cells permitted
+    # Zero standalone verify cells permitted
     if any(s["spec"]["family"] == FAMILY_STANDALONE for s in specs):
         raise RuntimeError("Standalone external cell leaked into specs!")
-    # R2-P0-03: 100% of cells enforce cal_ref_bits == min_ref_bits, scale == 65536, min_np_excess_q16 > 0
+    # 100% of cells enforce cal_ref_bits == min_ref_bits, scale == 65536, min_np_excess_q16 > 0
     for s in specs:
         if s["cal_ref_bits"] != s["min_ref_bits"]:
             raise RuntimeError(f"{s['profile']}: cal_ref_bits != min_ref_bits")
@@ -1366,7 +1368,7 @@ def run_self_test() -> None:
             raise RuntimeError(f"{s['profile']}: non-exact scale bounds")
         if s["min_np_excess_q16"] <= 0:
             raise RuntimeError(f"{s['profile']}: min_np_excess_q16 <= 0")
-    # R2-P0-01: Verify exact parameter sensitivity (0 folding!)
+    # Verify exact parameter sensitivity (0 folding!)
     assert spec_viterbi_wava(9, 64, 0x100, 0x001, 0, 3, 0, 1, 1, 1, 0) != spec_viterbi_wava(9, 64, 0x1AF, 0x11D, 0, 3, 0, 1, 1, 1, 0)
     assert spec_rs1b(155, 125, 0x11D, 0, 1, 0, 1) != spec_rs1b(155, 125, 0x11D, 1, 1, 0, 1)
     assert spec_rs1b(44, 28, 0x11D, 0, 1, 0, 1, 0) != spec_rs1b(44, 28, 0x11D, 0, 1, 0, 1, 1, b"\xff" + b"\x00" * 43)
@@ -1381,25 +1383,25 @@ def run_self_test() -> None:
         0, 16, 4, 0, bytes([0x80, 0x01, 0x40, 0x03, 0x20, 0x05, 0x10, 0x09])
     )
     assert spec_ldpc_hf(1, 1, 3, 0) != spec_ldpc_hf(1, 25, 3, 0)
-    # R3-P0-02: VARA control binds all 5 rate regimes (0..4) distinctly
+    # VARA control binds all 5 rate regimes (0..4) distinctly
     for r_a in range(5):
         for r_b in range(r_a + 1, 5):
             assert spec_vara_ctrl(1, r_a) != spec_vara_ctrl(1, r_b)
             assert spec_vara_ctrl(2, r_a) != spec_vara_ctrl(2, r_b)
-    # R3-P0-03: LLR width encoding distinguishes 16-bit Q8/Q8 from any 8-bit Q3 width
+    # LLR width encoding distinguishes 16-bit Q8/Q8 from any 8-bit Q3 width
     assert encode_llr_widths(16, 16) == 0
     assert encode_llr_widths(8, 16) != 0 and encode_llr_widths(16, 8) != 0 and encode_llr_widths(8, 8) != 0
     assert _spec_key(_make_spec(FAMILY_MLSE, (1, 0, 0, 0, 0, 0), llr_widths=0)) != _spec_key(
         _make_spec(FAMILY_MLSE, (1, 0, 0, 0, 0, 0), llr_widths=encode_llr_widths(8, 16))
     )
-    # R3-P0-01 / R4-NIT-01: 100% of calibrated cells enforce min_es_n0_q20 > 0, and all 155 non-waterfall-B4 cells > 1048576 (0 dB)
+    # 100% of calibrated cells enforce min_es_n0_q20 > 0, and all 155 non-waterfall-B4 cells > 1048576 (0 dB)
     neg_esn0_waterfall_b4 = {"OSD_QR1H_O2_B4_L1", "OSD_QR2H_O2_B4_L1", "OSD_EBCH128_O2_B4_L1", "OSD_EBCH128_O3_B4_L1", "VARA_BULK_K512_R12_F24_B20_L12", "VARA_BULK_K512_R12_2RV_F24_B20_L16"}
     for s in specs:
         if s["min_es_n0_q20"] <= 0:
             raise RuntimeError(f"{s['profile']}: min_es_n0_q20={s['min_es_n0_q20']} <= 0")
         if s["profile"] not in neg_esn0_waterfall_b4 and s["min_es_n0_q20"] <= 1048576:
             raise RuntimeError(f"{s['profile']}: min_es_n0_q20={s['min_es_n0_q20']} <= 1048576")
-    # R3-P1-01: Negative tamper tests for validate_and_enrich_raw_doc (stale/relabeled experiment rejection)
+    # Negative tamper tests for validate_and_enrich_raw_doc (stale/relabeled experiment rejection)
     valid_raw = {
         "sampler": SAMPLER_ID,
         "results": [
@@ -1440,7 +1442,7 @@ def run_self_test() -> None:
     _expect_ingest_fail(lambda d: d["results"][er_idx].__setitem__("seed_hex", "0x0000000000000001"))
     _expect_ingest_fail(lambda d: d["results"].append(dict(d["results"][0])))
 
-    # R4-P1-01: Mutating min_cands, min_np_excess_q16, or min_ref_bits MUST change BOBCAT-CAL-EXP-V2 digest & fail ingestion!
+    # Mutating min_cands, min_np_excess_q16, or min_ref_bits MUST change experiment digest & fail ingestion!
     vc_idx = next(i for i, s in enumerate(specs) if s["profile"] == "VARA_CTRL_EBCH_R14_F24_B20_L12")
     vc_spec = specs[vc_idx]
     for field_mut, new_val in (
@@ -1451,9 +1453,9 @@ def run_self_test() -> None:
         mut_spec = dict(vc_spec)
         mut_spec[field_mut] = new_val
         if canonical_experiment_sha256(mut_spec) == vc_spec["experiment_sha256"]:
-            raise RuntimeError(f"R4-P1-01 regression: mutating {field_mut} left experiment_sha256 unchanged!")
+            raise RuntimeError(f"regression: mutating {field_mut} left experiment_sha256 unchanged!")
         _expect_ingest_fail(lambda d, fm=field_mut, nv=new_val: d["results"][vc_idx].__setitem__(fm, nv))
-        # Also test spec-side mutation with stale V1/unchanged runner digest
+        # Also test spec-side mutation with stale unchanged runner digest
         mut_specs = list(specs)
         mut_specs[vc_idx] = dict(mut_spec)
         mut_specs[vc_idx]["experiment_sha256"] = canonical_experiment_sha256(mut_spec)
@@ -1462,7 +1464,7 @@ def run_self_test() -> None:
         except RuntimeError:
             pass
         else:
-            raise RuntimeError(f"R4-P1-01 regression: spec mutation on {field_mut} was not rejected!")
+            raise RuntimeError(f"regression: spec mutation on {field_mut} was not rejected!")
 
     # Reject min_ref_bits != cal_ref_bits even when raw hash is recomputed to match the mismatched spec
     bad_ref_specs = list(specs)
@@ -1478,9 +1480,9 @@ def run_self_test() -> None:
     except RuntimeError:
         pass
     else:
-        raise RuntimeError("R4-P1-01 regression: min_ref_bits != cal_ref_bits was not rejected during ingestion!")
+        raise RuntimeError("regression: min_ref_bits != cal_ref_bits was not rejected during ingestion!")
 
-    # R4-P2-02: Strict integer coercion, counter invariants, uint64 bounds & duplicate JSON key rejection
+    # Strict integer coercion, counter invariants, uint64 bounds & duplicate JSON key rejection
     _expect_ingest_fail(lambda d: d["results"][er_idx].__setitem__("n_corrupted_frames", d["results"][er_idx]["n_trials"] + 1))
     _expect_ingest_fail(lambda d: d["results"][er_idx].__setitem__("n_false_event_t", d["results"][er_idx]["n_event_t"] + 1))
     _expect_ingest_fail(lambda d: d["results"][er_idx].__setitem__("n_total_bit_flips", d["results"][er_idx]["n_corrupted_frames"] - 1))
@@ -1493,13 +1495,13 @@ def run_self_test() -> None:
     except RuntimeError:
         pass
     else:
-        raise RuntimeError("R4-P2-02 regression: duplicate JSON keys were not rejected!")
+        raise RuntimeError("regression: duplicate JSON keys were not rejected!")
 
     # Clopper-Pearson outward monotonicity spot check
     l0, u0 = clopper_pearson_q48(3_000_000, 2_900_000, 0, m)
     l1, u1 = clopper_pearson_q48(3_000_000, 2_900_000, 5, m)
     assert l0 == l1 and u1 > u0
-    print(f"PASS: tools/gen_cells.py --self-test ({m} lossless structural cells + R3-P1-01 tamper checks verified)")
+    print(f"PASS: tools/gen_cells.py --self-test ({m} lossless structural cells + tamper checks verified)")
 
 
 def main() -> None:

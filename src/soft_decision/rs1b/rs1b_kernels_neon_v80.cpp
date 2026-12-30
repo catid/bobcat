@@ -254,14 +254,14 @@ struct Backend {
         const Vec z = zero();
 
         Vec v0 = loadu(sc->v_ribm);
-        Vec v1 = loadu(sc->v_ribm + 16u);
-        Vec v2 = loadu(sc->v_ribm + 32u);
+        Vec lane_word_1 = loadu(sc->v_ribm + 16u);
+        Vec lane_word_2 = loadu(sc->v_ribm + 32u);
         Vec v3 = loadu(sc->v_ribm + 48u);
 
         Vec w0 = vandq_u8(m_om0, vextq_u8(z, v0, 15));
-        Vec w1 = vandq_u8(m_om1, vextq_u8(v0, v1, 15));
-        Vec w2 = vextq_u8(z, v2, 15);
-        Vec w3 = vandq_u8(m_hi1, vextq_u8(v2, v3, 15));
+        Vec w1 = vandq_u8(m_om1, vextq_u8(v0, lane_word_1, 15));
+        Vec w2 = vextq_u8(z, lane_word_2, 15);
+        Vec w3 = vandq_u8(m_hi1, vextq_u8(lane_word_2, v3, 15));
 
         uint8_t b = 1u;
         uint32_t L = 0u;
@@ -270,19 +270,19 @@ struct Backend {
         #endif
         for (uint32_t i = 0u; i < r - e; ++i) {
             const uint32_t idx = e + i;
-            const uint8_t d = extract_byte16((idx < 16u) ? v0 : v1, idx);
+            const uint8_t d = extract_byte16((idx < 16u) ? v0 : lane_word_1, idx);
 
             const Vec bv = set1(b);
             const Vec dv = set1(d);
             const Vec n0 = reduce(gf, sum(product(v0, bv), product(w0, dv)));
-            const Vec n1 = reduce(gf, sum(product(v1, bv), product(w1, dv)));
-            const Vec n2 = reduce(gf, sum(product(v2, bv), product(w2, dv)));
+            const Vec n1 = reduce(gf, sum(product(lane_word_1, bv), product(w1, dv)));
+            const Vec n2 = reduce(gf, sum(product(lane_word_2, bv), product(w2, dv)));
             const Vec n3 = reduce(gf, sum(product(v3, bv), product(w3, dv)));
 
             const bool swap = (d != 0u) && (2u * L <= i);
             const Vec b0 = swap ? v0 : w0;
-            const Vec b1 = swap ? v1 : w1;
-            const Vec b2 = swap ? v2 : w2;
+            const Vec b1 = swap ? lane_word_1 : w1;
+            const Vec b2 = swap ? lane_word_2 : w2;
             const Vec b3 = swap ? v3 : w3;
             if (swap) {
                 L = i + 1u - L;
@@ -294,14 +294,14 @@ struct Backend {
             w3 = vandq_u8(m_hi1, vextq_u8(b2, b3, 15));
 
             v0 = n0;
-            v1 = n1;
-            v2 = n2;
+            lane_word_1 = n1;
+            lane_word_2 = n2;
             v3 = vandq_u8(m_hi1, n3);
         }
 
         storeu(sc->v_ribm, v0);
-        storeu(sc->v_ribm + 16u, v1);
-        storeu(sc->v_ribm + 32u, v2);
+        storeu(sc->v_ribm + 16u, lane_word_1);
+        storeu(sc->v_ribm + 32u, lane_word_2);
         storeu(sc->v_ribm + 48u, v3);
         return L;
     }

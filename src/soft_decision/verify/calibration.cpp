@@ -235,7 +235,7 @@ bool lookup_calibrated_cell(
                 policy.llr_scale_q16 > rec.max_llr_scale_q16) {
                 return false;
             }
-            // Enforce calibrated SNR floor unconditionally (zero 0u or 0 dB placeholder exemptions; R3-P0-01).
+            // Enforce calibrated SNR floor unconditionally (zero 0u or 0 dB placeholder exemptions; ).
             if (policy.es_n0_q20 == 0u || policy.es_n0_q20 < rec.min_es_n0_q20) {
                 return false;
             }
@@ -277,8 +277,8 @@ bool compute_cell_posterior_q16(
 
     // Q_cell = log2( ((1 - u) * l) / (u * l + 2^(h - F)) )
     // Scale both numerator and denominator by 2^96:
-    //   num96 = (2^48 - u_q48) * l_q48
-    //   den96 = u_q48 * l_q48 + ceil(2^(96 + h_q16/65536 - F))
+    // num96 = (2^48 - u_q48) * l_q48
+    // den96 = u_q48 * l_q48 + ceil(2^(96 + h_q16/65536 - F))
     const U128 num96 = u128_mul64(kOneQ48 - cell.u_hi_q48, cell.l_lo_q48);
     if (u128_is_zero(num96)) {
         return false;

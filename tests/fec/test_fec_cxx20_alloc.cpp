@@ -88,7 +88,7 @@ alignas(64) static bobcat::WorkspaceL1 g_ws_threads[4];
 } // namespace
 
 int main() {
-    // 1. Hot-path zero-heap-allocation verification across all 5 regimes & Layer-2 helpers
+    // 1. Hot-path zero-heap-allocation verification across all four regimes & Layer-2 helpers
     {
         std::array<uint8_t, 16> mac_key{};
         std::array<uint8_t, 16> wht_key{};
@@ -121,15 +121,16 @@ int main() {
         __atomic_store_n(&g_fec_arm_trap, 1u, __ATOMIC_SEQ_CST);
 #endif
 
-        static constexpr uint32_t kShapes[5][2] = {
+        static constexpr uint32_t kShapes[][2] = {
             { 64u, 64u },     // Identity
             { 64u, 1u },      // Repetition
             { 64u, 32u },     // Short eBCH-BMA
-            { 512u, 256u },   // ZT wire/rc3 P7
-            { 2048u, 1024u }, // Multi-sub-block interleaved wire/rc3
+            { 512u, 256u },   // TBCC
+            { 2048u, 1024u }, // Plotkin
+            { 4096u, 2048u }, // Multi-hub
         };
 
-        for (size_t s = 0u; s < 5u; ++s) {
+        for (size_t s = 0u; s < sizeof(kShapes) / sizeof(kShapes[0]); ++s) {
             const uint32_t n = kShapes[s][0];
             const uint32_t k = kShapes[s][1];
             const size_t kb = bobcat::packed_bytes(k);

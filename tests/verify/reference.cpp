@@ -90,9 +90,9 @@ int main() {
     CHECK(bobcat::verify::logadd_hi_q16(0, -3000000) == 1);
     CHECK(bobcat::verify::logadd_lo_q16(0, -3000000) == 0);
 
-    // 4. Verify lossless structural DecoderCellSpec lookup, R2-P0-01..03 regime invariants & Q_cell enclosure
+    // 4. Verify lossless structural DecoderCellSpec lookup, ..03 regime invariants & Q_cell enclosure
     {
-        // Global table audit across 100% of registered cells (R2-P0-02 & R2-P0-03)
+        // Global table audit across 100% of registered cells
         CHECK(bobcat::verify::kCalibratedCellCount == 161u);
         size_t above_0db_cells = 0u;
         for (size_t i = 0u; i < bobcat::verify::kCalibratedCellCount; ++i) {
@@ -108,7 +108,7 @@ int main() {
 
         CHECK(above_0db_cells == 155u);
 
-        // R2-P0-02: Standalone kVerifyStandaloneCellTag is forbidden in both registry & external bobcat_verify()
+        // Standalone kVerifyStandaloneCellTag is forbidden in both registry & external bobcat_verify()
         CHECK(bobcat::verify::find_calibrated_cell_id(
             bobcat::verify::kVerifyStandaloneCellTag, BOBCAT_MODEL_SIGN, 20u, 10u, 1u) == 0u);
         CHECK(bobcat::verify::find_calibrated_cell_id(
@@ -135,14 +135,14 @@ int main() {
             pol.looks = 1u;
 
             bobcat::verify::CalibratedCellInfo cell{};
-            // R3-P0-01: Unmodified default es_n0_q20 == 1048576u (0 dB) and es_n0_q20 == 0u MUST fail closed!
+            // Unmodified default es_n0_q20 == 1048576u (0 dB) and es_n0_q20 == 0u MUST fail closed!
             CHECK(!bobcat::verify::lookup_calibrated_cell(pol.calibration_id, specs[m], pol, &cell));
             pol.es_n0_q20 = 0u;
             CHECK(!bobcat::verify::lookup_calibrated_cell(pol.calibration_id, specs[m], pol, &cell));
             (void)bobcat::verify::bind_calibrated_cell_at_floor(specs[m], &pol);
             CHECK(pol.calibration_id == cid);
             CHECK(bobcat::verify::lookup_calibrated_cell(pol.calibration_id, specs[m], pol, &cell));
-            // R3-P0-03: Non-Q8 8-bit data or reference width MUST fail closed!
+            // Non-Q8 8-bit data or reference width MUST fail closed!
             CHECK(!bobcat::verify::lookup_calibrated_cell(pol.calibration_id, bobcat::verify::with_llr_widths(specs[m], 8u, 16u), pol, &cell));
             CHECK(!bobcat::verify::lookup_calibrated_cell(pol.calibration_id, bobcat::verify::with_llr_widths(specs[m], 16u, 8u), pol, &cell));
 
@@ -176,14 +176,14 @@ int main() {
             CHECK(!bobcat::verify::lookup_calibrated_cell(pol.calibration_id, specs[m], pol, &cell));
             pol.model = models[m];
 
-            // R2-P0-03: Strict 1.0x calibrated llr_scale_q16 == 65536 (even +-1 Q16 off fails closed!)
+            // Strict 1.0x calibrated llr_scale_q16 == 65536 (even +-1 Q16 off fails closed!)
             pol.llr_scale_q16 = 65535u;
             CHECK(!bobcat::verify::lookup_calibrated_cell(pol.calibration_id, specs[m], pol, &cell));
             pol.llr_scale_q16 = 65537u;
             CHECK(!bobcat::verify::lookup_calibrated_cell(pol.calibration_id, specs[m], pol, &cell));
             pol.llr_scale_q16 = 65536u;
 
-            // R2-P0-03: Explicit es_n0_q20 below calibrated SNR floor fails closed
+            // Explicit es_n0_q20 below calibrated SNR floor fails closed
             pol.es_n0_q20 = cell.min_es_n0_q20 - 1u;
             CHECK(!bobcat::verify::lookup_calibrated_cell(pol.calibration_id, specs[m], pol, &cell));
             pol.es_n0_q20 = 0u;
@@ -193,7 +193,7 @@ int main() {
             pol.es_n0_q20 = cell.min_es_n0_q20;
             CHECK(bobcat::verify::lookup_calibrated_cell(pol.calibration_id, specs[m], pol, &cell));
 
-            // R2-P0-02: Standalone external bobcat_verify() MUST reject BOBCAT_TAIL_CELL with BOBCAT_ERR_CALIBRATION
+            // Standalone external bobcat_verify() MUST reject BOBCAT_TAIL_CELL with BOBCAT_ERR_CALIBRATION
             {
                 bobcat_context_t vctx{};
                 CHECK(bobcat_context_init(&vctx, BOBCAT_ISA_AUTO, 0u) == BOBCAT_OK);
@@ -233,7 +233,7 @@ int main() {
             }
         }
 
-        // R2-P0-01: Lossless parameter & SHA-256 binding checks across BT_HEC uap, MLSE initial state,
+        // Lossless parameter & SHA-256 binding checks across BT_HEC uap, MLSE initial state,
         // RS1B erasure count + mask SHA-256, VARA HARQ history, and custom OSD full generator SHA-256!
         {
             bobcat::verify::CalibratedCellInfo cell{};

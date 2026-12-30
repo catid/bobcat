@@ -225,7 +225,7 @@ func ParamsValid(nBits, kBits uint32) bool {
 	return bool(C.bobcat_params_valid(C.uint32_t(nBits), C.uint32_t(kBits)))
 }
 
-// ScratchBytes queries the required 64-byte-aligned scratch size in bytes (32,768 or 524,288).
+// ScratchBytes queries the required 64-byte-aligned scratch size in bytes (8,192, 32,768 or 524,288).
 func ScratchBytes(nBits, kBits uint32, effort Effort, flags uint32) (int, error) {
 	req := C.bobcat_scratch_bytes(
 		C.uint32_t(nBits),

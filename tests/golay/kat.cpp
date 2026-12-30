@@ -373,7 +373,7 @@ int main() {
         }
         for (uint32_t i = 0u; i < 32u; ++i) strong_ref16[i] = 2800;
         rx.policy = &pol_cell;
-        // R3-P0-03: 8-bit Q3 LLRs MUST fail closed with BOBCAT_ERR_CALIBRATION under BOBCAT_TAIL_CELL!
+        // 8-bit Q3 LLRs MUST fail closed with BOBCAT_ERR_CALIBRATION under BOBCAT_TAIL_CELL!
         rx.data = { clean_m17_q3, 24u, 8u };
         rx.reference = { strong_ref16, 32u, 16u };
         CHECK(bobcat_golay_short_decode_soft(&ctx, &p, &rx, ws, { ro_page, 16u },
@@ -394,7 +394,7 @@ int main() {
         rx.data = { clean_poc32_neg, 32u, 16u };
         CHECK(bobcat_golay_short_decode_soft(&ctx, &p_poc32, &rx, ws, { ro_page, 16u },
                                              ro_rep) == BOBCAT_ERR_CALIBRATION);
-        // R2-P0-01: BT_HEC calibrated at uap=0x47 MUST reject uap=0x48 under BOBCAT_TAIL_CELL!
+        // BT_HEC calibrated at uap=0x47 MUST reject uap=0x48 under BOBCAT_TAIL_CELL!
         bobcat_golay_short_params_t p_bt47{ BOBCAT_SHORT_BT_HEC, BOBCAT_SHORT_ML, 0x47u, 0u, 0u, 0ULL };
         bobcat_golay_short_params_t p_bt48 = p_bt47;
         p_bt48.uap = 0x48u;

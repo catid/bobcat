@@ -778,7 +778,7 @@ def run_selftest() -> None:
                 expect(any("forbidden" in e for e in scan_elf_artifact(obj)),
                        "Mach-O denied symbol or string missed")
 
-        # P2-01: 64-bit universal Mach-O executables (CAFEBABF & BFBAFECA) in build_dir must be discovered & rejected
+        # 64-bit universal Mach-O executables (CAFEBABF & BFBAFECA) in build_dir must be discovered & rejected
         fat_bdir = troot / "fat64_build"
         fat_bdir.mkdir(parents=True, exist_ok=True)
         for tag, mag in (("be", b"\xca\xfe\xba\xbf"), ("le", b"\xbf\xba\xfe\xca")):

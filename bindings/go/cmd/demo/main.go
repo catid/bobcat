@@ -71,7 +71,7 @@ func main() {
 			diag.Verified(), diag.EffortUsed, bobcat.ISAName(diag.ISAUsed), diag.VerifyCalls, string(decPayload))
 	}
 
-	// 2. Multi-sub-block (2048, 1024) in 32 KiB L1 scratch + GlareFilterQ4
+	// 2. Plotkin (2048, 1024) in 32 KiB L1 scratch + GlareFilterQ4
 	{
 		const nBits, kBits uint32 = 2048, 1024
 		msg := make([]byte, bobcat.PackedBytes(kBits))
@@ -111,7 +111,7 @@ func main() {
 		out := make([]byte, bobcat.PackedBytes(kBits))
 		diag, err := bobcat.DecodeSoft(nBits, kBits, llr, &opts, scratch, out)
 		if err != nil || !bytes.Equal(out, msg) {
-			log.Fatalf("multi-subblock decode failed: %v", err)
+			log.Fatalf("Plotkin decode failed: %v", err)
 		}
 		fmt.Printf("  [2/3 BOBCAT_1.0 (2048,1024) 32K] subblocks=%d/%d low_ram_32k=%v calls=%d\n",
 			diag.SubblocksVerified, diag.Subblocks, diag.LowRAM32K(), diag.VerifyCalls)

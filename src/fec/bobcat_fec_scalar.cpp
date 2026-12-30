@@ -6,7 +6,9 @@
 
 #include "internal.hpp"
 #define BOBCAT_WIRE_TU_NS wire_scalar
-#include "fec_wire_rc2.hpp"
+#include "fec_short_wire.hpp"
+
+#include "detail/fec_platform.hpp"
 
 namespace bobcat::fec_detail {
 

@@ -500,7 +500,7 @@ int main() {
             }
         }
 
-        // S4-P1-12 (B-3): Deterministic BT-HEC odd-bin carry regression (18 reps of [910, -910, 0] -> disagree=16380, cutoff=16384, sub-bin 255)
+        // S4-(B-3): Deterministic BT-HEC odd-bin carry regression (18 reps of [910, -910, 0] -> disagree=16380, cutoff=16384, sub-bin 255)
         {
             const bobcat_golay_short_params_t p_hec = make_params(BOBCAT_SHORT_BT_HEC, BOBCAT_SHORT_ML, 0x5Au);
             bobcat::golay::ProfileGeometry g_hec{};

@@ -271,7 +271,7 @@ int main() {
         CHECK(bobcat_osd_decode(&ctx, &p, &rx, { ws, sizeof(ws) }, { &dec_in, 1u }, &rep) == BOBCAT_OK);
         CHECK(rep.best_metric == 2047);
         CHECK(rep.kind == BOBCAT_SOFT_ML_CONFIRMED);
-        // BC-P0-03: Different full-rank (16,4) custom generator matrix reusing cpol.calibration_id MUST fail closed!
+        // BC-Different full-rank (16,4) custom generator matrix reusing cpol.calibration_id MUST fail closed!
         {
             uint8_t alt_gen[4 * 2] = { 0x80, 0x01, 0x40, 0x03, 0x20, 0x05, 0x10, 0x09 };
             bobcat_osd_params_t p_alt = p;

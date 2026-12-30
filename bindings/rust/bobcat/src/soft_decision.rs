@@ -3381,7 +3381,7 @@ impl Context {
         })
     }
 
-    /// Verified soft-decision QR Model 2 multi-block RS decode (`looks >= total_blocks`, atomic 2-phase commit).
+    /// Verified soft-decision QR Model 2 multi-block RS decode (`looks >= total_blocks`, atomic 2-position commit).
     pub fn qr_model2_decode_soft(
         &self,
         params: &QrModel2Params,

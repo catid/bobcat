@@ -614,7 +614,7 @@ private theorem rs1bBatchBuffersValid_spec {B : Nat}
 
 /-- Theorem 62 (`failure_no_store`):
     For every completed public operation (`runPublicOp`, `softFinishStep`, single-word
-    `VerifiedTicketSlot.commitSoft`, and the 3-phase multi-word RS1B staged validation/commit
+    `VerifiedTicketSlot.commitSoft`, and the 3-step multi-word RS1B staged validation/commit
     pipeline `rs1bSoftBatchExec`) returning status other than `OpStatus.ok`, zero tickets are
     consumed, no store is appended to the protected caller store trace, and all protected caller
     output buffers and reports remain byte-identical to their initial values. -/

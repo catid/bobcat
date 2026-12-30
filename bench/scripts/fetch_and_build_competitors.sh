@@ -134,7 +134,7 @@ fetch_pinned "quirc"      "https://github.com/dlbeer/quirc.git"              "${
 fetch_pinned "libdmtx"    "https://github.com/dmtx/libdmtx.git"              "${SHA_LIBDMTX}"
 fetch_pinned "dump1090"   "https://github.com/flightaware/dump1090.git"      "${SHA_DUMP1090}"
 
-# R3-P1-05 + R4-P1-03: Invalidate cached archive/object builds whenever dependency git SHA, compiler/flags,
+# Invalidate cached archive/object builds whenever dependency git SHA, compiler/flags,
 # OR the on-disk archive/object SHA-256 digest changes (so replaced archives are never reused)!
 hash_artifact_file() {
   sha256sum "$1" | awk '{print $1}'
@@ -408,7 +408,7 @@ ADAPTER_DIR="${REPO_ROOT}/bench/competitors"
   "${OBJ}/dump1090_crc.o" -lm \
   -o "${BIN}/bobcat-bench-dump1090"
 
-# 13. Emit build-time binary provenance manifest binding each compiled adapter SHA-256 & libbobcat.so to its exact checkout SHA (R2-P1-08 + R4-P1-03)
+# 13. Emit build-time binary provenance manifest binding each compiled adapter SHA-256 & libbobcat.so to its exact checkout SHA
 python3 -B - "${SANDBOX}" "${CC}" "${CXX}" "${OPT_FLAGS}" "${TARGET_LIBBOBCAT}" "${REPO_ROOT}" << 'PY'
 import hashlib, json, subprocess, sys
 from pathlib import Path

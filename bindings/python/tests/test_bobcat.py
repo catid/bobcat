@@ -1059,7 +1059,7 @@ def test_v101_multithreaded_shared_result_and_raw_ws_guard():
     assert shared_res.accepted
 
     # 2. Overlapping raw memoryview workspace guard: bobcat.soft_decision.Workspace enforces per-instance lock,
-    #    and raw aligned buffer registry rejects concurrent overlapping claims with OverlapError / BobcatError.
+    # and raw aligned buffer registry rejects concurrent overlapping claims with OverlapError / BobcatError.
     with gol.new_workspace() as raw_owner:
         raw_mv = memoryview(raw_owner)
         # While raw_owner is NOT locked by Python Workspace lock, two threads hammering the exact same raw_mv
@@ -1120,7 +1120,7 @@ def test_calibrated_cell_exact_decoder_and_budget_binding() -> None:
 
 
 # ---------------------------------------------------------------------------
-# 8. v1.0.1 R2 Binding Regression Tests (BC-P0-07, BC-P0-08, BC-P0-09, BC-P2-06, BC-P0-04)
+# 8.  R2 Binding Regression Tests (BC-, BC-, BC-, BC-, BC-)
 # ---------------------------------------------------------------------------
 
 
@@ -1300,7 +1300,7 @@ def test_bc_p0_08_reinit_rejection_and_unified_ws_vs_memoryview_exclusion() -> N
             shared_ws.close()
         assert not errs, f"Concurrent re-init errors: {errs}"
 
-        # 3. Unified native Workspace vs exported memoryview(ws) exclusion (R2-P1-05 deterministic overlap_count > 0)
+        # 3. Unified native Workspace vs exported memoryview(ws) exclusion (deterministic overlap_count > 0)
         c_words = 256
         heavy_pol = bobcat.soft_decision.VerifyPolicy(odds_bits=8, looks=c_words)
         heavy_rs = bobcat.soft_decision.Rs1b.qr_v1h(live_ctx, policy=heavy_pol)
@@ -1315,7 +1315,7 @@ def test_bc_p0_08_reinit_rejection_and_unified_ws_vs_memoryview_exclusion() -> N
         count_lock = threading.Lock()
         ws_errs: list[str] = []
 
-        # R3-P1-10: (a) 4 native Workspace callers with 0 raw memoryview threads MUST serialize cleanly with 0 ERR_OVERLAP,
+        # (a) 4 native Workspace callers with 0 raw memoryview threads MUST serialize cleanly with 0 ERR_OVERLAP,
         # and (b) 1 native Workspace caller vs 1 raw memoryview caller (making raw-vs-raw collisions impossible!)
         # MUST observe cross-path ERR_OVERLAP > 0 with 0 payload corruption!
         native_only_overlaps = 0
@@ -1900,8 +1900,8 @@ with bobcat.soft_decision.Context() as ctx:
             if bytes(out) != bytes(cws) or not all(r.accepted for r in reps):
                 raise RuntimeError(f"words={{words}} decode verification mismatch")
 
-    # 3. R2-P0-04: Multi-threaded concurrent batches across BOTH a shared Workspace AND 24 distinct raw bytearray
-    #    workspaces (> 16 static BSS pool slots and >> 8 raw workspaces) with strictly 0 C heap calls!
+    # 3. Multi-threaded concurrent batches across BOTH a shared Workspace AND 24 distinct raw bytearray
+    # workspaces (> 16 static BSS pool slots and >> 8 raw workspaces) with strictly 0 C heap calls!
     n_threads = 24
     mt_words = 128
     mt_pol = bobcat.soft_decision.VerifyPolicy(odds_bits=8, looks=mt_words)
@@ -2089,7 +2089,7 @@ def test_bc_p2_06_tc63_strict_vs_ignore_filler_and_singleton_tail_cell() -> None
             ctx.verify(_cell_policy(_CELL_RS26_L1), ev, singleton)
         assert exc_cal.value.status == bobcat.Status.ERR_CALIBRATION
 
-        # Standalone VERIFY cell on singleton count == 1 must fail closed once BC-P0-04 is active
+        # Standalone VERIFY cell on singleton count == 1 must fail closed once BC-is active
         if _CELL_VERIFY_B10_L1 is None or int(_CELL_VERIFY_B10_L1.get("min_cands", 2)) >= 2 or int(
             _CELL_VERIFY_B10_L1["calibration_id"]
         ) != 3402200036:
@@ -2102,10 +2102,10 @@ def test_bc_p2_06_tc63_strict_vs_ignore_filler_and_singleton_tail_cell() -> None
                     pass
 
 
-def test_r2_p0_05_ext_untrusted_length_hints_and_bounds_no_oob() -> None:
-    """Regression test for R2-P0-05: _libbobcat_ext must derive exact buffer bounds from native params and reject spoofed exp_* hints with ValueError (0 OOB under ASan+UBSan)."""
+def test_ext_untrusted_length_hints_and_bounds_no_oob() -> None:
+    """Regression test for _libbobcat_ext must derive exact buffer bounds from native params and reject spoofed exp_* hints with ValueError (0 OOB under ASan+UBSan)."""
     with bobcat.soft_decision.Context() as ctx:
-        # 1. Exact Astra R2-P0-05 live reproducer #1: words=2, n=26, tiny 16-LLR (32 B) buffer with spoofed exp_llr=16
+        # 1. Exact Channel live reproducer #1: words=2, n=26, tiny 16-LLR (32 B) buffer with spoofed exp_llr=16
         pol2 = bobcat.soft_decision.VerifyPolicy(odds_bits=8, looks=2)
         rs26 = bobcat.soft_decision.Rs1b.qr_v1h(ctx, policy=pol2)
         tiny_llrs = array.array("h", [4608] * 16)
@@ -2140,7 +2140,7 @@ def test_r2_p0_05_ext_untrusted_length_hints_and_bounds_no_oob() -> None:
                     1, ctx._native, rs26._params_bytes, 2, b"A" * 26, 26, None, ws2, out2, 2 * rs26.n, hreps2, 1,
                 )
 
-        # 2. Exact Astra R2-P0-05 live reproducer #2: words=4096, n=255 (8.35 MB span) with tiny 16-LLR buffer & exp_llr=16
+        # 2. Exact Channel live reproducer #2: words=4096, n=255 (8.35 MB span) with tiny 16-LLR buffer & exp_llr=16
         pol4096 = bobcat.soft_decision.VerifyPolicy(odds_bits=8, looks=4096)
         rs255 = bobcat.soft_decision.Rs1b(ctx, n=255, k=223, polynomial=0x187, fcr=112, prim=11, policy=pol4096)
         reps4096 = [bobcat.soft_decision.Result() for _ in range(4096)]
@@ -2258,7 +2258,7 @@ def test_r2_p0_05_ext_untrusted_length_hints_and_bounds_no_oob() -> None:
                 _ext.verify_fast(ctx._native, bobcat.soft_decision.VerifyPolicy(), ev_b, cand_b, 4, vf_ws, bobcat.soft_decision.VerifyResult())
 
 
-def test_r3_p0_07_08_and_p1_08_09_python_ext_hardening() -> None:
+def test_python_ext_hardening() -> None:
     import ctypes
     from bobcat import _libbobcat_ext as _ext
 
@@ -2272,8 +2272,8 @@ def test_r3_p0_07_08_and_p1_08_09_python_ext_hardening() -> None:
         return backing, memoryview(backing)[off : off + req_bytes]
 
     with bobcat.soft_decision.Context() as ctx:
-        # 1. R3-P0-07: Stack-staged VARA control_decode & verify_fast MUST reject caller views inside workspace
-        #    (explicitly testing 32 B view at offset 18,944 where CtrlWorkspace.data_q8 resides) with 0 bytes mutated!
+        # 1. Stack-staged VARA control_decode & verify_fast MUST reject caller views inside workspace
+        # (explicitly testing 32 B view at offset 18,944 where CtrlWorkspace.data_q8 resides) with 0 bytes mutated!
         vara = bobcat.soft_decision.VaraHf(ctx, k=512, rate=bobcat.soft_decision.VaraRate.R_1_2, control=bobcat.soft_decision.VaraControl.WAVA)
         vpol = bobcat.soft_decision.VerifyPolicy(tail_mode=bobcat.soft_decision.TailMode.ANALYTIC, fa_bits=24, odds_bits=20, looks=12)
         bad_ctrl_llrs = array.array("h", [15 if (i & 1) else -15 for i in range(128)])
@@ -2303,7 +2303,7 @@ def test_r3_p0_07_08_and_p1_08_09_python_ext_hardening() -> None:
             cand_in_ws.release()
             mv_ws.release()
 
-        # 2. R3-P1-09 + B-34: Full-span reference_llrs (up to 32,768 across all soft decoders, 32,769 rejected)
+        # 2. + B-34: Full-span reference_llrs (up to 32,768 across all soft decoders, 32,769 rejected)
         golay = bobcat.soft_decision.GolayShort(ctx, bobcat.soft_decision.ShortProfile.M17, bobcat.soft_decision.ShortAlgorithm.ML)
         cw_g = golay.encode(b"\x12\x30")
         llr_g = _bits_to_llrs_q8(cw_g, 24, mag=2048)
@@ -2350,7 +2350,7 @@ def test_r3_p0_07_08_and_p1_08_09_python_ext_hardening() -> None:
                     ctx._native, bobcat.soft_decision.VerifyPolicy(), ev_b2, bytearray(65 * 32), 65, vf_ws2, bobcat.soft_decision.VerifyResult(),
                 )
 
-        # 3. R3-P1-08: Reentrant custom __buffer__ exporter targeting the same Workspace MUST NOT self-deadlock!
+        # 3. Reentrant custom __buffer__ exporter targeting the same Workspace MUST NOT self-deadlock!
         rs_re = bobcat.soft_decision.Rs1b.qr_v1h(ctx, policy=bobcat.soft_decision.VerifyPolicy(odds_bits=8, looks=2))
         re_msgs = (b"BOBCAT-QR" * 2)[: 2 * rs_re.k]
         re_cws = rs_re.encode(re_msgs, words=2)
@@ -2372,8 +2372,8 @@ def test_r3_p0_07_08_and_p1_08_09_python_ext_hardening() -> None:
                 assert len(re_entered) == 1 and re_entered[0] == bytes(re_cws)
                 assert bytes(re_out_outer) == bytes(re_cws)
 
-        # 4. R3-P0-08: Deterministic 24-thread Barrier(24) saturation of the 16-slot static .bss raw scratch pool
-        #    proving immediate non-blocking ERR_BAD_STATE busy return and full 16/16 slot recovery afterward!
+        # 4. Deterministic 24-thread Barrier(24) saturation of the 16-slot static .bss raw scratch pool
+        # proving immediate non-blocking ERR_BAD_STATE busy return and full 16/16 slot recovery afterward!
         sat_words = 1024
         sat_ctx = bobcat.soft_decision.Context(bobcat.Isa.SCALAR)
         sat_rs = bobcat.soft_decision.Rs1b.qr_v1h(sat_ctx, policy=bobcat.soft_decision.VerifyPolicy(odds_bits=8, looks=sat_words))
@@ -2383,7 +2383,7 @@ def test_r3_p0_07_08_and_p1_08_09_python_ext_hardening() -> None:
         for i in range(sat_words * sat_rs.n * 8):
             b = (sat_cws[i >> 3] >> (7 - (i & 7))) & 1
             sat_llrs[i] = -4608 if b else 4608
-        # Flip t + 1 = 9 weak bytes per RS(26, 9) word so BC-ALG-R4-01 1-word BDD
+        # Flip t + 1 = 9 weak bytes per RS(26, 9) word so 1-word BDD
         # fast-accept delegates to 16-trial SCALAR GMD-Chase (recovering sat_cws via
         # 2 erasures + 7 errors: 2*7 + 2 = 16 <= 17) to keep the C call long enough
         # for 24 threads to saturate the 16-slot raw scratch pool.
@@ -2472,7 +2472,7 @@ def test_r3_p0_07_08_and_p1_08_09_python_ext_hardening() -> None:
                 mv.release()
             sat_ctx.close()
 
-        # 5. R3-P0-01 & R3-P0-03: Default 0 dB (1048576) policy and 8-bit Q3 width MUST fail closed under TAIL_CELL
+        # 5. & Default 0 dB (1048576) policy and 8-bit Q3 width MUST fail closed under TAIL_CELL
         pol_0db = _cell_policy(_CELL_RS26_L1, es_n0_q20=1048576)
         rs_cell = bobcat.soft_decision.Rs1b.qr_v1h(ctx, policy=pol_0db)
         cw26 = rs_cell.encode(b"BOBCAT-QR")
@@ -2488,7 +2488,7 @@ def test_r3_p0_07_08_and_p1_08_09_python_ext_hardening() -> None:
         assert exc_q3.value.status == bobcat.Status.ERR_CALIBRATION
 
 
-def test_r4_p1_04_05_06_and_boundary_hardening() -> None:
+def test_boundary_hardening() -> None:
     from bobcat import _libbobcat_ext as _ext
 
     def _bits_to_llrs_q8(packed: bytes, n_bits: int, mag: int = 2048) -> array.array:
@@ -2504,8 +2504,8 @@ def test_r4_p1_04_05_06_and_boundary_hardening() -> None:
         cws3 = rs.encode(msgs3, words=3)
         llrs3 = _bits_to_llrs_q8(cws3, 3 * rs.n * 8, mag=4096)
 
-        # 1. R4-P1-05: Duplicate Result objects ([r, r] and (r1, r2, r1)) MUST raise ERR_OVERLAP
-        #    on BOTH hard and soft batch decoders with ZERO output or report mutation!
+        # 1. Duplicate Result objects ([r, r] and (r1, r2, r1)) MUST raise ERR_OVERLAP
+        # on BOTH hard and soft batch decoders with ZERO output or report mutation!
         with rs.new_workspace(3) as ws:
             hr_dup = bobcat.soft_decision.HardResult()
             hr_other = bobcat.soft_decision.HardResult()
@@ -2551,7 +2551,7 @@ def test_r4_p1_04_05_06_and_boundary_hardening() -> None:
             rs.decode_into(cws2, ws, ok_out, ok_reps, words=2)
             assert bytes(ok_out) == bytes(cws2)
 
-        # 2. R4-P1-04: verify_fast rejects aliased candidate buffer inside active workspace WITHOUT copying first
+        # 2. verify_fast rejects aliased candidate buffer inside active workspace WITHOUT copying first
         ev_ok = bobcat.soft_decision.Evidence(omitted_hi=-(40 << 16), reference_lo=0).to_bytes()
         with bobcat.soft_decision.Workspace(8192) as vf_ws:
             mv_ws = memoryview(vf_ws)
@@ -2571,8 +2571,8 @@ def test_r4_p1_04_05_06_and_boundary_hardening() -> None:
             _ext.verify_fast(ctx._native, bobcat.soft_decision.VerifyPolicy(odds_bits=8), ev_ok, cand_valid, 1, vf_ws, vr_ok)
             assert vr_ok.accepted == 1
 
-        # 3. R4-P1-06: Bounded cross-thread __release_buffer__ AND Result finalizer hooks targeting the SAME
-        #    NativeWorkspace MUST NOT deadlock (ws->scratch_in_use released before PyBuffer_Release & Py_XDECREF)!
+        # 3. Bounded cross-thread __release_buffer__ AND Result finalizer hooks targeting the SAME
+        # NativeWorkspace MUST NOT deadlock (ws->scratch_in_use released before PyBuffer_Release & Py_XDECREF)!
         if sys.version_info >= (3, 12):
             with rs.new_workspace(2) as rel_ws:
                 cross_errs: list[str] = []
@@ -2643,12 +2643,12 @@ def test_r4_p1_04_05_06_and_boundary_hardening() -> None:
                     bobcat.soft_decision.VerifyPolicy(odds_bits=8, looks=2),
                 )
                 assert bytes(s_out) == bytes(cws2)
-                assert not cross_errs, f"R4-P1-06 cross-thread release/finalizer errors: {cross_errs}"
+                assert not cross_errs, f"cross-thread release/finalizer errors: {cross_errs}"
                 assert "hard_release_buf" in cross_hits
                 assert "soft_release_buf" in cross_hits
                 assert cross_hits.count("result_finalizer") == 4
 
-        # 4. R4-NIT-05: Negative boundary tests for short/overlong RS masks, empty references, and 32,769-element ref limit
+        # 4. Negative boundary tests for short/overlong RS masks, empty references, and 32,769-element ref limit
         rs_bit_er = bobcat.soft_decision.Rs1b(
             ctx, n=155, k=125, polynomial=0x11D, fcr=1, prim=1,
             soft_mode=bobcat.soft_decision.RsSoftMode.BIT_ERASURES,
@@ -2700,8 +2700,8 @@ def test_r4_p1_04_05_06_and_boundary_hardening() -> None:
             assert exc_32k.value.status == bobcat.Status.ERR_INVALID_ARG
 
 
-def test_r4_p1_06_error_exit_scratch_release_ordering() -> None:
-    """R4-P1-06: Hard and soft batch error exits MUST detach & release scratch (and raw pool/ws claims)
+def test_error_exit_scratch_release_ordering() -> None:
+    """Hard and soft batch error exits MUST detach & release scratch (and raw pool/ws claims)
     and release caller buffers STRICTLY BEFORE Python exception construction runs."""
 
     def _bits_to_llrs_q8(packed: bytes, n_bits: int, mag: int = 4096) -> array.array:
@@ -2981,7 +2981,7 @@ def test_r4_p1_06_error_exit_scratch_release_ordering() -> None:
                     assert "release_buffer:soft_type" in events
 
                 # 9. Raw aligned memoryview workspace hard & soft duplicate exits:
-                #    proves BOTH raw scratch pool slot AND g_raw_ws_claims slot are released before exc_init!
+                # proves BOTH raw scratch pool slot AND g_raw_ws_claims slot are released before exc_init!
                 _raw_bk, raw_mv = _aligned_raw(rs.workspace_bytes(2))
                 try:
                     events.clear()
@@ -3018,7 +3018,7 @@ def test_r4_p1_06_error_exit_scratch_release_ordering() -> None:
                 finally:
                     raw_mv.release()
 
-            assert not order_errs, f"R4-P1-06 error-exit ordering violations: {order_errs}"
+            assert not order_errs, f"error-exit ordering violations: {order_errs}"
         finally:
             active_case.update(tag="", ws=None, in_hook=False)
             for cls, orig in saved_inits.items():
@@ -3236,7 +3236,7 @@ def test_qr_header_adsb_and_rfid_symmetry_encoders() -> None:
                 assert bytes(out14) == epc14 and rep.accepted
 
 
-def test_r2_short_batch_bayesian_validation_and_direct_ctypes_parity() -> None:
+def test_short_batch_bayesian_validation_and_direct_ctypes_parity() -> None:
     # 1. Exact QR Format & QR Version wire KATs + short profiles 9 & 10 round-trip + invalid version rejection
     assert bobcat.soft_decision.short_encode(0, profile=bobcat.soft_decision.ShortProfile.QR_FORMAT) == bytes.fromhex("a824")
     assert bobcat.soft_decision.short_encode(7, profile=bobcat.soft_decision.ShortProfile.QR_VERSION) == bytes.fromhex("1f2500")
@@ -3269,7 +3269,7 @@ def test_r2_short_batch_bayesian_validation_and_direct_ctypes_parity() -> None:
             dec_s, rep_s = gs.decode_soft(llr, policy=pol_q, reference_llrs=ref16)
             assert dec_s == msg_b and rep_s.accepted
 
-        # 2. P0-4: 2-look tied QR Format 0 vs QR Format 1 MUST fail closed (log_post_ratio <= 0)
+        # 2. 2-look tied QR Format 0 vs QR Format 1 MUST fail closed (log_post_ratio <= 0)
         cw_f0 = bobcat.soft_decision.short_encode(0, profile=bobcat.soft_decision.ShortProfile.QR_FORMAT)
         cw_f1 = bobcat.soft_decision.short_encode(1, profile=bobcat.soft_decision.ShortProfile.QR_FORMAT)
         tied_2look = _bits_to_llrs(cw_f0, 15, mag=4096) + _bits_to_llrs(cw_f1, 15, mag=4096)
@@ -3282,7 +3282,7 @@ def test_r2_short_batch_bayesian_validation_and_direct_ctypes_parity() -> None:
                 reference_llrs=ref16,
             )
 
-        # 3. P0-5 & P1-3: Class B QR_VERSION 7 POLARITY_INVARIANT joint prior & runner-up margin 24576
+        # 3. & Class B QR_VERSION 7 POLARITY_INVARIANT joint prior & runner-up margin 24576
         cw_v7 = bobcat.soft_decision.short_encode(7, profile=bobcat.soft_decision.ShortProfile.QR_VERSION)
         llr_v7 = _bits_to_llrs(cw_v7, 18, mag=4096)
         ref10 = array.array("h", [4096] * 10)
@@ -3308,7 +3308,7 @@ def test_r2_short_batch_bayesian_validation_and_direct_ctypes_parity() -> None:
         assert ok_v7.report.second_metric == 24576 and ok_v7.llr_margin == 24576
         assert ok_v7.looks is not None and ok_v7.looks[0].second_metric == 24576
 
-        # 4. P1-7: Bonferroni effective_looks NP acceptance/rejection boundary (64 looks * 2 pol = 128 -> J=7 bits)
+        # 4. Bonferroni effective_looks NP acceptance/rejection boundary (64 looks * 2 pol = 128 -> J=7 bits)
         cw_m17 = bobcat.soft_decision.short_encode(42, profile=bobcat.soft_decision.ShortProfile.M17, flags=bobcat.soft_decision.ShortFlag.POLARITY_INVARIANT)
         bonf_sweep = array.array("h")
         for s in range(64):
@@ -3363,14 +3363,14 @@ def test_r2_short_batch_bayesian_validation_and_direct_ctypes_parity() -> None:
                 reference_llrs=ref14,
             )
 
-        # R2 P1-1: unsigned 2D ("B", (3, 16)) memoryview & float llr_width=8.0 MUST be rejected
+        # unsigned 2D ("B", (3, 16)) memoryview & float llr_width=8.0 MUST be rejected
         mv_bad_u8_2d = memoryview(bytearray(48)).cast("B", (3, 16))
         with pytest.raises(bobcat.BobcatInvalidArgError):
             bobcat.soft_decision.short_decode_batch(mv_bad_u8_2d, looks=2, llr_width=8, profile=bobcat.soft_decision.ShortProfile.M17)
         with pytest.raises(TypeError):
             bobcat.soft_decision.short_decode_batch(bytearray(48), looks=2, llr_width=8.0, profile=bobcat.soft_decision.ShortProfile.M17)  # type: ignore[arg-type]
 
-        # 5. P0-8: try_decode_batch_into MUST NOT mutate ShortBatchResult on rejection
+        # 5. try_decode_batch_into MUST NOT mutate ShortBatchResult on rejection
         gs_m17 = bobcat.soft_decision.GolayShort(ctx, bobcat.soft_decision.ShortProfile.M17, flags=bobcat.soft_decision.ShortFlag.POLARITY_INVARIANT)
         pre_rep = bobcat.soft_decision.ShortBatchResult()
         out_ok = bytearray(2)
@@ -3406,7 +3406,7 @@ def test_r2_short_batch_bayesian_validation_and_direct_ctypes_parity() -> None:
             )
             assert snap_after == snap_before
 
-        # 6. P1-5, P1-6, B P2-2: looks & 2D ragged & glare_erasure_mask strict validation
+        # 6. , , B looks & 2D ragged & glare_erasure_mask strict validation
         for bad_looks in (0, -3, 1_048_577, 10**12):
             with pytest.raises(bobcat.BobcatInvalidArgError):
                 bobcat.soft_decision.short_decode_batch(llr_v7, looks=bad_looks, profile=bobcat.soft_decision.ShortProfile.QR_VERSION, return_looks=True)
@@ -3427,7 +3427,7 @@ def test_r2_short_batch_bayesian_validation_and_direct_ctypes_parity() -> None:
         with pytest.raises(TypeError):
             ctx.llr_accumulate(acc, frm, glare_erasure_mask=[True, 0, 0, 0])  # type: ignore[list-item]
 
-        # 7. B P2-6: Direct _ffi.lib ctypes parity across clean-slate 60-symbol C99 ABI
+        # 7. B Direct _ffi.lib ctypes parity across clean-slate 60-symbol C99 ABI
         import ctypes
         ffi = bobcat._ffi
         c_ctx = ffi.ContextC()
@@ -3526,11 +3526,11 @@ def test_r2_short_batch_bayesian_validation_and_direct_ctypes_parity() -> None:
 
 
 # ---------------------------------------------------------------------------
-# 10. Wave 4 Clean-Slate API, Plan, Workspace Diagnostics, Defaults & Algos
+# 10. API, Plan, Workspace Diagnostics, Defaults & Algos
 # ---------------------------------------------------------------------------
 
 
-def test_wave4_plan_diag_defaults_gray_chase2_and_dmin_tail() -> None:
+def test_plan_diag_defaults_gray_chase2_and_dmin_tail() -> None:
     with bobcat.soft_decision.Context(flags=bobcat.soft_decision.BOBCAT_EXPERIMENTAL_ADSB) as ctx:
         ref32 = array.array("h", [2400] * 32)
         ref128 = array.array("h", [2400] * 128)
@@ -3711,8 +3711,8 @@ def test_wave4_plan_diag_defaults_gray_chase2_and_dmin_tail() -> None:
 
 
 
-def test_wave4_r2_hard_diag_race_and_duplicate_guard() -> None:
-    """R1-P0-03 / S5P-P0-01: Workspace.hard_diag(out=...) retains targets across GIL release and rejects duplicates."""
+def test_hard_diag_race_and_duplicate_guard() -> None:
+    """Workspace.hard_diag(out=...) retains targets across GIL release and rejects duplicates."""
     with bobcat.soft_decision.Context() as ctx:
         rs = bobcat.soft_decision.Rs1b.qr_v1h(ctx)
         words = 8
@@ -3782,9 +3782,9 @@ def test_wave4_r2_hard_diag_race_and_duplicate_guard() -> None:
             assert not race_errs, f"hard_diag GIL race errors: {race_errs}"
 
 
-def test_wave4_r2_dmin_tail_31v32_adsb_plan_vara_ebch_and_policy_snapshots() -> None:
-    """R1-P0-01, R1-P1-01, R1-P1-04, R1-P1-17, R1-P1-19, R1-P1-20, R1-P2-21..22 regressions."""
-    # 1. R1-P1-20 & S5P-P2-07: Zero ast.Assert nodes in bobcat/_ffi.py and demo.py (safe under python -O)
+def test_dmin_tail_31v32_adsb_plan_vara_ebch_and_policy_snapshots() -> None:
+    """Check native argument validation and workspace ownership."""
+    # 1. Zero ast.Assert nodes in bobcat/_ffi.py and demo.py (safe under python -O)
     py_root = pathlib.Path(__file__).resolve().parent.parent
     for rel in ("bobcat/_ffi.py", "demo.py"):
         src_p = py_root / rel
@@ -3793,9 +3793,9 @@ def test_wave4_r2_dmin_tail_31v32_adsb_plan_vara_ebch_and_policy_snapshots() -> 
         assert not assert_lines, f"{rel} contains runtime assert statements at lines {assert_lines}"
 
     with bobcat.soft_decision.Context(flags=bobcat.soft_decision.BOBCAT_EXPERIMENTAL_ADSB) as ctx:
-        # 2. R1-P0-01: DMIN_TAIL requires >= 32 nonzero post-scale reference samples
+        # 2. DMIN_TAIL requires >= 32 nonzero post-scale reference samples
         osd_tail = bobcat.soft_decision.Osd.ebch128(ctx, order=2, flags=bobcat.soft_decision.OsdFlag.DMIN_TAIL)
-        msg8 = b"WAVE4OSD"
+        msg8 = b"FRAMEOSD"
         cw16 = osd_tail.encode(msg8)
         llrs128 = _bits_to_llrs(cw16, 128, mag=2400)
         pol_tail = bobcat.soft_decision.VerifyPolicy(odds_bits=6)
@@ -3819,7 +3819,7 @@ def test_wave4_r2_dmin_tail_31v32_adsb_plan_vara_ebch_and_policy_snapshots() -> 
             rec_pl, rep_pl = osd_plan.decode_soft(llrs128, policy=pol_tail, reference_llrs=ref_32p)
             assert rec_pl == msg8 and rep_pl.accepted
 
-        # 3. R1-P1-01 / S5P-P1-01: Compiled ADS-B DF17 Plan round-trip (14 wire bytes)
+        # 3. Compiled ADS-B DF17 Plan round-trip (14 wire bytes)
         adsb_pol = bobcat.soft_decision.VerifyPolicy(fa_bits=24, odds_bits=10, looks=1)
         adsb = bobcat.soft_decision.Adsb(ctx, flags=bobcat.soft_decision.BOBCAT_EXPERIMENTAL_ADSB, policy=adsb_pol)
         df17 = _make_modes_df17(0x8D, 0xABCDEF, bytes.fromhex("58c382d690c8ac"))
@@ -3843,7 +3843,7 @@ def test_wave4_r2_dmin_tail_31v32_adsb_plan_vara_ebch_and_policy_snapshots() -> 
                 )
                 assert bytes(out14) == df17 and rep14.accepted
 
-        # 4. R1-P1-17 / S5P-P1-02: Default-policy VaraHf eBCH control_encode -> control_decode round-trip
+        # 4. Default-policy VaraHf eBCH control_encode -> control_decode round-trip
         vara_ebch = bobcat.soft_decision.VaraHf(ctx, k=128, rate=bobcat.soft_decision.VaraRate.R_1_2, control=bobcat.soft_decision.VaraControl.EBCH, session=7, sequence=3)
         rnd_in = bobcat.soft_decision.VaraRound(
             kind=bobcat.soft_decision.VaraRoundKind.DATA,
@@ -3860,7 +3860,7 @@ def test_wave4_r2_dmin_tail_31v32_adsb_plan_vara_ebch_and_policy_snapshots() -> 
         rnd_dec, rep_ctrl = vara_ebch.control_decode(ctrl_llrs, reference_llrs=ctrl_ref)
         assert rep_ctrl.accepted and rnd_dec.session == 7 and rnd_dec.sequence == 3 and rnd_dec.k == 128
 
-        # 5. R1-P1-19 / S5P-P1-04: VerifyPolicy defensive snapshotting across codec & Plan constructors
+        # 5. VerifyPolicy defensive snapshotting across codec & Plan constructors
         caller_pol = bobcat.soft_decision.VerifyPolicy(fa_bits=20, odds_bits=6, looks=1)
         m17 = bobcat.soft_decision.GolayShort(ctx, bobcat.soft_decision.ShortProfile.M17, policy=caller_pol)
         with m17.compile_plan() as m17_plan:
@@ -3878,7 +3878,7 @@ def test_wave4_r2_dmin_tail_31v32_adsb_plan_vara_ebch_and_policy_snapshots() -> 
             with pytest.raises(bobcat.BobcatInvalidArgError):
                 m17_plan.decode_soft(llrs_m17, policy=caller_pol, reference_llrs=ref_32p)
 
-        # 6. S5P-P2-01..05: QR compat copies=0 & non-QR rejection, bool/float flags, 2D quantize, BLE/VARA/RS bounds
+        # 6. QR compat copies=0 & non-QR rejection, bool/float flags, 2D quantize, BLE/VARA/RS bounds
         gp_qr0 = _ffi.GolayShortParamsC(int(bobcat.soft_decision.ShortProfile.QR_FORMAT), int(bobcat.soft_decision.ShortAlgorithm.ML), 0, 0, 0, 0)
         gp_qr0_b = _ffi.ctypes.string_at(_ffi.ctypes.addressof(gp_qr0), _ffi.ctypes.sizeof(gp_qr0))
         gp_m17 = _ffi.GolayShortParamsC(int(bobcat.soft_decision.ShortProfile.M17), int(bobcat.soft_decision.ShortAlgorithm.ML), 0, 0, 1, 0)
@@ -3954,8 +3954,8 @@ def _waitpid_bounded(pid: int, timeout_s: float = 10.0) -> int:
 
 
 @pytest.mark.skipif(not hasattr(os, "fork"), reason="POSIX os.fork() required")
-def test_wave4_r2_posix_fork_handle_invalidation_and_child_recovery() -> None:
-    """R1-P1-18 / R2-P1-10 / R2-P2-16: os.fork() invalidates inherited handles safely, recovers locked Python mutexes, and revalidates PID after __index__ callbacks."""
+def test_posix_fork_handle_invalidation_and_child_recovery() -> None:
+    """os.fork() invalidates inherited handles safely, recovers locked Python mutexes, and revalidates PID after __index__ callbacks."""
     import threading
     from bobcat import codec as _codec
 
@@ -4050,7 +4050,7 @@ def test_wave4_r2_posix_fork_handle_invalidation_and_child_recovery() -> None:
             status = _waitpid_bounded(pid, timeout_s=10.0)
             assert os.WIFEXITED(status) and os.WEXITSTATUS(status) == 0, f"forked child failed: status={status}"
 
-            # R2-P1-10 / R3-P2-14: Seed a REAL hard-decode diagnostic into parent_ws first, then fork INSIDE
+            # Seed a REAL hard-decode diagnostic into parent_ws first, then fork INSIDE
             # __index__() during hard_diag(max_words=...). Parent must retrieve the real diagnostic while child
             # specifically hits inherited-workspace ownership BobcatStateError!
             cw_seed = bytearray(rs_seed.encode(bytes(range(rs_seed.k)), workspace=parent_ws))
@@ -4085,7 +4085,7 @@ def test_wave4_r2_posix_fork_handle_invalidation_and_child_recovery() -> None:
             st2 = _waitpid_bounded(child_pid_box[0], timeout_s=10.0)
             assert os.WIFEXITED(st2) and os.WEXITSTATUS(st2) == 0, f"__index__-forked child failed: status={st2}"
 
-            # R3-P1-07: Fork INSIDE __index__() during NativeContext_init & NativeWorkspace_init!
+            # Fork INSIDE __index__() during NativeContext_init & NativeWorkspace_init!
             for ctor_case in ("ctx", "ws"):
                 ctor_child: list[int] = []
 
@@ -4123,8 +4123,8 @@ def test_wave4_r2_posix_fork_handle_invalidation_and_child_recovery() -> None:
             parent_ctx.close()
 
 
-def test_wave4_r3_qr_header_compat_and_compiler_env_parsing() -> None:
-    """R2-P2-15 & R2-P1-13: QrHeader(copies=0) normalization, foreign enum rejection, and build_native compiler parser."""
+def test_qr_header_compat_and_compiler_env_parsing() -> None:
+    """QrHeader(copies=0) normalization, foreign enum rejection, and build_native compiler parser."""
     with bobcat.soft_decision.Context() as ctx:
         q0 = bobcat.soft_decision.QrHeader(ctx, profile=bobcat.soft_decision.QrProfile.FORMAT, copies=0)
         assert q0._copies == 1
@@ -4164,19 +4164,19 @@ def test_wave4_r3_qr_header_compat_and_compiler_env_parsing() -> None:
         d4 = bn_mod._split_compiler_env(e4, "CXX", "CMAKE_CXX_COMPILER", "CMAKE_CXX_COMPILER_LAUNCHER")
         assert d4 == ["-DCMAKE_CXX_COMPILER=clang++"]
         assert e4.get("CXXFLAGS") == "--target=aarch64-linux-gnu"
-def test_wave4_r4_windows_toolchain_in_place_scrub_and_quoted_flags() -> None:
-    """R3-P0-02 / R3-P1-08 / R3-P1-09: In-place _ldflags scrubbing, explicit cl.exe rejection, and quoted flag preservation."""
+def test_windows_toolchain_in_place_scrub_and_quoted_flags() -> None:
+    """In-place _ldflags scrubbing, explicit cl.exe rejection, and quoted flag preservation."""
     import importlib.util
     import pathlib
     import shlex
 
     py_root = pathlib.Path(__file__).resolve().parents[1]
-    bn_spec = importlib.util.spec_from_file_location("_bobcat_build_native_r4", py_root / "build_native.py")
+    bn_spec = importlib.util.spec_from_file_location("_bobcat_test_build_native", py_root / "build_native.py")
     assert bn_spec is not None and bn_spec.loader is not None
     bn_mod = importlib.util.module_from_spec(bn_spec)
     bn_spec.loader.exec_module(bn_mod)
 
-    # R3-P1-09: Preserves quoted argument boundaries with spaces without losing them via join+reparse
+    # Preserves quoted argument boundaries with spaces without losing them via join+reparse
     env_q = {"CC": 'ccache gcc -I"/opt/SDK A/include" -O2 -flto'}
     defs_q = bn_mod._split_compiler_env(env_q, "CC", "CMAKE_C_COMPILER", "CMAKE_C_COMPILER_LAUNCHER", posix=True)
     assert "-DCMAKE_C_COMPILER=gcc" in defs_q
@@ -4186,14 +4186,14 @@ def test_wave4_r4_windows_toolchain_in_place_scrub_and_quoted_flags() -> None:
     assert "-O2" in parsed_cflags
     assert "-flto" not in parsed_cflags
 
-    # R3-P1-08: Explicit native cl.exe is rejected instead of falling back to PATH clang-cl
+    # Explicit native cl.exe is rejected instead of falling back to PATH clang-cl
     with pytest.raises(RuntimeError, match="cl.exe"):
         bn_mod.resolve_windows_clang_cl({"CC": "cl.exe"})
     with pytest.raises(RuntimeError, match="native MSVC"):
         bn_mod.resolve_windows_clang_cl({"CXX": "sccache cl"})
 
-    # R3-P0-02: _configure_msvc_clang_cl mutates option lists AND cached _ldflags values IN PLACE
-    setup_spec = importlib.util.spec_from_file_location("_bobcat_setup_r4", py_root / "setup.py")
+    # _configure_msvc_clang_cl mutates option lists AND cached _ldflags values IN PLACE
+    setup_spec = importlib.util.spec_from_file_location("_bobcat_test_setup", py_root / "setup.py")
     assert setup_spec is not None and setup_spec.loader is not None
     setup_mod = importlib.util.module_from_spec(setup_spec)
     import setuptools
@@ -4235,17 +4235,17 @@ def test_wave4_r4_windows_toolchain_in_place_scrub_and_quoted_flags() -> None:
     assert "/GL" not in fake.compile_options
     assert "/GL" not in fake.compile_options_debug
 
-    # R4-P1-03: Mixed CC=clang-cl + CXX=sccache cl.exe MUST be rejected (no short-circuit on CC!)
+    # Mixed CC=clang-cl + CXX=sccache cl.exe MUST be rejected (no short-circuit on CC!)
     with pytest.raises(RuntimeError, match="native MSVC"):
         bn_mod.resolve_windows_clang_cl({"CC": "clang-cl", "CXX": "sccache cl.exe"})
 
-    # R4-P1-05: Windows attached quotes & backslashes stay intact in Windows tokenizer
+    # Windows attached quotes & backslashes stay intact in Windows tokenizer
     win_toks = bn_mod._split_cmd_tokens(r'/I"C:\Program Files\SDK\include" /O2 -flto', posix=False)
     assert win_toks == [r"/IC:\Program Files\SDK\include", "/O2", "-flto"]
     win_san = bn_mod.sanitize_flag_string(r'/I"C:\Program Files\SDK\include" -flto /O2', posix=False)
     assert bn_mod._split_cmd_tokens(win_san, posix=False) == [r"/IC:\Program Files\SDK\include", "/O2"]
 
-    # R4-P1-04: Only Visual Studio generators get -T ClangCL; Ninja Multi-Config & NMake receive compiler paths
+    # Only Visual Studio generators get -T ClangCL; Ninja Multi-Config & NMake receive compiler paths
     for gen in ("Ninja Multi-Config", "NMake Makefiles"):
         e_gen = {"CMAKE_GENERATOR": gen}
         defs_g = bn_mod._configure_windows_clang_cl_cmake_defs(e_gen, [], r"C:\LLVM\bin\clang-cl.exe", has_ninja=True)
@@ -4257,7 +4257,7 @@ def test_wave4_r4_windows_toolchain_in_place_scrub_and_quoted_flags() -> None:
     assert "-T" in defs_vs and "ClangCL" in defs_vs
     assert not any(d.startswith("-DCMAKE_C_COMPILER=") for d in defs_vs)
 
-    # R5-P0-01 + R5-P1-01 + R5-P1-04 + R5-P2-03/04: Safe signature-keyed build subdirs, no sibling deletion,
+    # Safe signature-keyed build subdirs, no sibling deletion,
     # conflicting clang-cl detection, normalized C/C++ compiler paths preserving launchers.
     import tempfile
     sig_a = bn_mod._compute_cfg_sig(py_root, [], {"CMAKE_C_COMPILER_LAUNCHER": "ccache"})
@@ -4301,7 +4301,7 @@ def test_wave4_r4_windows_toolchain_in_place_scrub_and_quoted_flags() -> None:
         with pytest.raises(RuntimeError, match="unmanaged path"):
             bn_mod._prepare_build_dir_for_sig(bdir_w, sig_b)
 
-        # R5-P1-04: Conflicting CC vs CXX clang-cl installations MUST be rejected
+        # Conflicting CC vs CXX clang-cl installations MUST be rejected
         d1 = bdir_w / "llvm18"
         d2 = bdir_w / "llvm19"
         d1.mkdir()
@@ -4314,7 +4314,7 @@ def test_wave4_r4_windows_toolchain_in_place_scrub_and_quoted_flags() -> None:
             bn_mod.resolve_windows_clang_cl({"CC": str(cl1), "CXX": f"sccache {cl2}"})
         assert bn_mod.resolve_windows_clang_cl({"CC": str(cl1), "CXX": f"sccache {cl1}"}) == str(cl1.resolve())
 
-        # R5-P1-04: Compiler-path generators normalize BOTH C/C++ compiler paths while preserving launchers
+        # Compiler-path generators normalize BOTH C/C++ compiler paths while preserving launchers
         env_norm = {"CMAKE_GENERATOR": "Ninja"}
         defs_in = [
             "-DCMAKE_C_COMPILER=clang-cl",
@@ -4328,7 +4328,7 @@ def test_wave4_r4_windows_toolchain_in_place_scrub_and_quoted_flags() -> None:
         assert "-DCMAKE_C_COMPILER=clang-cl" not in defs_out
         assert "-DCMAKE_CXX_COMPILER=clang-cl.exe" not in defs_out
 
-        # R5-P2-03: Without Ninja or CMAKE_GENERATOR, VisualStudioVersion picks explicit -G <VS> -T ClangCL
+        # Without Ninja or CMAKE_GENERATOR, VisualStudioVersion picks explicit -G <VS> -T ClangCL
         e_vs_auto = {"VisualStudioVersion": "17.0"}
         defs_vs_auto = bn_mod._configure_windows_clang_cl_cmake_defs(e_vs_auto, [], str(cl1), has_ninja=False)
         assert "-G" in defs_vs_auto and "Visual Studio 17 2022" in defs_vs_auto and "-T" in defs_vs_auto and "ClangCL" in defs_vs_auto
@@ -4477,13 +4477,13 @@ class TestBobcatStandardsAndParity(unittest.TestCase):
             qpl.close()
 
     def test_pyproject_qr_bch_and_tpc_high_snr(self) -> None:
-        # 1. B-BUG-P1-20: pyproject.toml declares cmake>=3.22 in [build-system].requires
+        # 1. pyproject.toml declares cmake>=3.22 in [build-system].requires
         pyproject = pathlib.Path(__file__).resolve().parents[1] / "pyproject.toml"
         txt = pyproject.read_text(encoding="utf-8")
         self.assertIn("cmake>=3.22", txt)
 
         with bobcat.soft_decision.Context() as ctx:
-            # 2. B-BUG-P1-24: QR-Model2 V7-H grid mode paints dual Format BCH(15,5) and Version BCH(18,6)
+            # 2. QR-Model2 V7-H grid mode paints dual Format BCH(15,5) and Version BCH(18,6)
             qr7 = bobcat.soft_decision.QrModel2(ctx, version=7, ec_level=bobcat.soft_decision.QrEcLevel.H, mask_pattern=2)
             dim = qr7.geometry.dimension
             self.assertEqual(dim, 45)
@@ -4505,7 +4505,7 @@ class TestBobcatStandardsAndParity(unittest.TestCase):
             self.assertEqual(v_bl, v_tr)
             self.assertTrue(any(v_bl))
 
-            # 3. B-BUG-P1-25 + R4-BOB-P1-01: High-SNR (>126 Q5) TPC 128x128+CRC32C 3x3 stopping set
+            # 3. + High-SNR (>126 Q5) TPC 128x128+CRC32C 3x3 stopping set
             tpc = bobcat.soft_decision.Tpc(ctx, bobcat.soft_decision.TpcProfile.TPC_128X128_CRC32C)
             tmsg_ba = bytearray(((i * 73 + 19) & 0xFF) for i in range(1593))
             tmsg_ba[1592] &= 0x80
@@ -4545,7 +4545,7 @@ def test_fec_arbitrary_nk_layer2_and_zero_alloc() -> None:
     ver = bobcat.Sip40Verifier(77, mac_key, whiten_key)
     assert ver.frame_id == 77
 
-    # 1. All 5 regimes (1..65,536 bits), efforts, LOW_RAM_32K, soft + hard round-trips
+    # 1. All four regimes (1..65,536 bits), efforts, LOW_RAM_32K, soft + hard round-trips
     for n_bits, k_bits, flags, flips in (
         (64, 64, 0, ()),
         (64, 1, 0, (3, 19, 44)),
@@ -4559,7 +4559,12 @@ def test_fec_arbitrary_nk_layer2_and_zero_alloc() -> None:
     ):
         assert bobcat.params_valid(n_bits, k_bits)
         req_ws = bobcat.scratch_bytes(n_bits, k_bits, flags=flags)
-        assert req_ws in (32768, 524288)
+        if k_bits in (1, n_bits - 1, n_bits):
+            assert req_ws == 8192
+        elif n_bits <= 96 or flags & int(bobcat.DecodeFlag.LOW_RAM_32K):
+            assert req_ws == 32768
+        else:
+            assert req_ws == 524288
         if k_bits >= 48:
             p_bits = k_bits - 40
             p_bytes = bobcat.packed_bytes(p_bits)

@@ -4,7 +4,9 @@
 
 A radio has room for 96 bits. Your message takes 48, and the receiver knows which readings were faint. **Bobcat** uses the spare bits and those confidence readings to recover the message, then asks your verifier before delivering it.
 
-Choose any **1 ≤ k ≤ n ≤ 65,536**, where `k` is your message length in bits and `n` is the coded length in bits sent over the channel (with `n − k` redundancy bits). The same API handles one block up to 1,024 bits and interleaves longer frames internally. You can also pass hard bits when your receiver has no confidence measurements.
+Choose any **1 ≤ k ≤ n ≤ 65,536**, where `k` is your message length in bits and `n` is the coded length in bits sent over the channel (with `n − k` redundancy bits). The receiver selects a code from the two lengths. [The source map](CODE_MANIFEST.md) lists the four ranges and measurement limits.
+
+You can also pass hard bits when your receiver has no confidence measurements.
 
 ![Bobcat Bit-FEC animation: corrupt noise bursts are rejected by verify_cb, while noisy n-bit Q4 channel readings (k data + n−k parity) are recovered via trellis list search and verified before delivering the k message bits](docs/charts/bobcat_fec_demo.gif)
 
@@ -83,29 +85,13 @@ A CRC detects accidental errors. For a keyed check, use your own MAC callback or
 ## Set a receiver budget
 
 - **Max effort** sets a ceiling. Start with `DEEP`, the default, or choose `BALANCED`, `FAST` or `ULTRA_FAST`. A verified candidate can end the search early.
-- **Memory** belongs to the caller. Reserve up to 512 KiB per active decode, request `BOBCAT_FLAG_LOW_RAM_32K` for a 32 KiB limit, or pass `BOBCAT_FLAG_GREEDY_ONLY` for a clean-link pre-pass. That pre-pass needs 8 KiB for single-block frames (`97 ≤ n ≤ 1,024`, `k == 1` or `k == n`) and 32 KiB for `n ≤ 96` and `n > 1,024`, so always size scratch with `bobcat_scratch_bytes`. The primary `libbobcat` static archive emits `0 B` of `.bss`, makes no heap allocations, and support `-DBOBCAT_SLIM_ZT=ON` (`208.3 KiB` raw / `52.8 KiB` Brotli-11 freestanding WASM SIMD128 at `-Oz`).
+- **Memory** belongs to the caller. Use `bobcat_scratch_bytes` to select 8, 32 or 512 KiB of aligned workspace. The encoder needs the two lengths and the message.
+
 - **Portability** comes from six bit-FEC implementations. Automatic dispatch selects scalar, SSSE3, AVX2, AVX-512BW, ARMv8.0-A NEON or freestanding WebAssembly SIMD128 as available, with bit-exact cross-target output parity.
 
 ## Measurements
 
-Median soft decode time in **µs per frame** at +6 dB, with the default deep ceiling and verification enabled. The [single-core measurements](results/bobcat_fec_latency_3isa.csv) cover AMD Ryzen Threadripper 9980X, Arm Neoverse-V2 and WebAssembly SIMD128 in V8 on the same AMD processor, matching bit for bit across all 330 rows.
-
-| n/k in bits | AVX-512 | NEON | SIMD128 |
-| --- | ---: | ---: | ---: |
-| 96/48 | 3.535 | 4.832 | 3.665 |
-| 512/256 | 0.851 | 1.632 | 1.241 |
-| 1024/512 | 2.564 | 2.272 | 2.073 |
-| 4096/2048 | 64.205 | 70.624 | 61.432 |
-
-Across [865,000 block-error trials](results/bobcat_fec_api_bler.csv), Bobcat delivered 832,155 correct messages and rejected 32,845 frames. The run recorded **zero wrong deliveries and zero hot allocations**. Across [20 shapes and five receiver modes](results/bobcat_fec_effort_scaling.csv), the median gap to the PPV-List64 finite-blocklength limit at 1% block error rate is +0.10 dB for `DEEP`, +0.13 dB for `BALANCED`, +0.21 dB for `FAST`, +0.30 dB for `LOW_RAM_32K`, and +0.33 dB for `ULTRA_FAST`.
-
-Against an external [3GPP TS 38.212 5G NR control-channel list reference](research/5g_reference_comparison.md) across [33 shapes from `2/1` to `2048/1920`](research/5g_extended_controls.csv), `DEEP`, `BALANCED`, `FAST`, and `LOW_RAM_32K` (in 9.3× less memory, 32 KiB) all sweep all 22 in-spec 5G NR shapes (`64/48` to `1024/896`) at a matched 64-call Sip40 budget over `L = 32` (299 KiB), and `LOW_RAM_32K` also sweeps all 7 non-power-of-2 fractional shapes (`96/48` to `768/512`) against full-list `L = 128` (1.16 MiB). `DEEP` and `BALANCED` (512 KiB) sweep `L = 128` 22 of 22 at matched `B = 64` (20 of 22 for `DEEP` vs full-list `B = 129`), `DEEP` cuts 1024/512 waterfall p99 latency from 2,085 µs to 499 µs (`FAST` finishes `1024/512` in 175 µs and `96/48` in 72 µs), and the same API extends down to `2/1` (`0.03 µs` exact ML) and `32/16` (`0.67 µs` exact ML p99), up to rate `63/64` (`1024/1008`, +0.10 dB from PPV-List64 in 389 µs p99), and out to `n = 2,048` (`2048/1024` `FAST` 462 µs p99) beyond 5G NR's `R ≤ 7/8` and `N_max = 1,024` control-channel limits.
-
-![Effort scaling across 33 code shapes from n = 2 to 2,048 (R = 1/8 to 63/64) against finite-blocklength PPV bounds, 3GPP 5G NR controls, and quiet single-core latency](docs/charts/bobcat_fec_effort_scaling.png)
-
-![Bit-FEC latency across frame sizes and search settings](docs/charts/bobcat_fec_latency_3isa.png)
-
-![Measured block error rates at different code rates and signal levels](docs/charts/bobcat_fec_api_bler.png)
+The [measurement record](CODE_MANIFEST.md) separates verified clean decoding, deterministic noise samples, candidate parity and outstanding performance checks. Check those limits before choosing a receiver budget.
 
 [All measurements and methods](BENCHMARKS.md) · [How decoding works](codec_details.md) · [Memory layouts](code_math.md) · [SIMD kernels](simd_details.md)
 

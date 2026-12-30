@@ -1563,14 +1563,14 @@ __attribute__((always_inline)) static inline void cantor_basis_cvt_4_strided(
     const uint32_t i1 = base + stride;
     const uint32_t i2 = base + 2u * stride;
     const uint32_t i3 = base + 3u * stride;
-    const typename Backend::Vec v2 =
+    const typename Backend::Vec lane_word_2 =
         Backend::bit_xor(Backend::loadu(buf[i2] + off), Backend::loadu(buf[i3] + off));
-    Backend::storeu(buf[i2] + off, v2);
-    Backend::storeu(buf[i1] + off, Backend::bit_xor(Backend::loadu(buf[i1] + off), v2));
+    Backend::storeu(buf[i2] + off, lane_word_2);
+    Backend::storeu(buf[i1] + off, Backend::bit_xor(Backend::loadu(buf[i1] + off), lane_word_2));
 }
 
 __attribute__((always_inline)) static inline void cantor_basis_cvt_16_regs(
-    typename Backend::Vec &v1, typename Backend::Vec &v2, typename Backend::Vec &v3,
+    typename Backend::Vec &lane_word_1, typename Backend::Vec &lane_word_2, typename Backend::Vec &v3,
     typename Backend::Vec &v4, typename Backend::Vec &v5, typename Backend::Vec &v6,
     typename Backend::Vec &v7, typename Backend::Vec &v8, typename Backend::Vec &v9,
     typename Backend::Vec &v10, typename Backend::Vec &v11, typename Backend::Vec &v12,
@@ -1582,20 +1582,20 @@ __attribute__((always_inline)) static inline void cantor_basis_cvt_16_regs(
     v5 = Backend::bit_xor(v5, v11);
     v4 = Backend::bit_xor(v4, v10);
     v3 = Backend::bit_xor(v3, v9);
-    v2 = Backend::bit_xor(v2, v8);
+    lane_word_2 = Backend::bit_xor(lane_word_2, v8);
 
     v4 = Backend::bit_xor(v4, v7);
     v3 = Backend::bit_xor(v3, v6);
-    v2 = Backend::bit_xor(v2, v5);
-    v1 = Backend::bit_xor(v1, v4);
+    lane_word_2 = Backend::bit_xor(lane_word_2, v5);
+    lane_word_1 = Backend::bit_xor(lane_word_1, v4);
 
     v12 = Backend::bit_xor(v12, v15);
     v11 = Backend::bit_xor(v11, v14);
     v10 = Backend::bit_xor(v10, v13);
     v9 = Backend::bit_xor(v9, v12);
 
-    v2 = Backend::bit_xor(v2, v3);
-    v1 = Backend::bit_xor(v1, v2);
+    lane_word_2 = Backend::bit_xor(lane_word_2, v3);
+    lane_word_1 = Backend::bit_xor(lane_word_1, lane_word_2);
     v6 = Backend::bit_xor(v6, v7);
     v5 = Backend::bit_xor(v5, v6);
     v10 = Backend::bit_xor(v10, v11);
@@ -1621,8 +1621,8 @@ static void cantor_basis_cvt_16_strided(
     constexpr bool kHas32VecRegs = (Backend::kVecBytes == 64u) || (Backend::kVecBytes == 1u);
 #endif
     if constexpr (kHas32VecRegs) {
-        typename Backend::Vec v1 = Backend::loadu(buf[base + 1u * stride] + off);
-        typename Backend::Vec v2 = Backend::loadu(buf[base + 2u * stride] + off);
+        typename Backend::Vec lane_word_1 = Backend::loadu(buf[base + 1u * stride] + off);
+        typename Backend::Vec lane_word_2 = Backend::loadu(buf[base + 2u * stride] + off);
         typename Backend::Vec v3 = Backend::loadu(buf[base + 3u * stride] + off);
         typename Backend::Vec v4 = Backend::loadu(buf[base + 4u * stride] + off);
         typename Backend::Vec v5 = Backend::loadu(buf[base + 5u * stride] + off);
@@ -1637,10 +1637,10 @@ static void cantor_basis_cvt_16_strided(
         typename Backend::Vec v14 = Backend::loadu(buf[base + 14u * stride] + off);
         typename Backend::Vec v15 = Backend::loadu(buf[base + 15u * stride] + off);
 
-        cantor_basis_cvt_16_regs(v1, v2, v3, v4, v5, v6, v7, v8, v9, v10, v11, v12, v13, v14, v15);
+        cantor_basis_cvt_16_regs(lane_word_1, lane_word_2, v3, v4, v5, v6, v7, v8, v9, v10, v11, v12, v13, v14, v15);
 
-        Backend::storeu(buf[base + 1u * stride] + off, v1);
-        Backend::storeu(buf[base + 2u * stride] + off, v2);
+        Backend::storeu(buf[base + 1u * stride] + off, lane_word_1);
+        Backend::storeu(buf[base + 2u * stride] + off, lane_word_2);
         Backend::storeu(buf[base + 3u * stride] + off, v3);
         Backend::storeu(buf[base + 4u * stride] + off, v4);
         Backend::storeu(buf[base + 5u * stride] + off, v5);
@@ -1655,7 +1655,7 @@ static void cantor_basis_cvt_16_strided(
         Backend::storeu(buf[base + 14u * stride] + off, v14);
         Backend::storeu(buf[base + 15u * stride] + off, v15);
     } else {
-        // 16-register x86-64 (AVX2 / SSSE3): 2-phase 8-register split (zero YMM/XMM spills)
+        // 16-register x86-64 (AVX2 / SSSE3): 2-position 8-register split (zero YMM/XMM spills)
         typename Backend::Vec v8 = Backend::loadu(buf[base + 8u * stride] + off);
         typename Backend::Vec v9 = Backend::loadu(buf[base + 9u * stride] + off);
         typename Backend::Vec v10 = Backend::loadu(buf[base + 10u * stride] + off);
@@ -1705,8 +1705,8 @@ static void cantor_basis_cvt_16_strided(
         Backend::storeu(buf[base + 14u * stride] + off, v14);
         Backend::storeu(buf[base + 15u * stride] + off, v15);
 
-        typename Backend::Vec v1 = Backend::loadu(buf[base + 1u * stride] + off);
-        typename Backend::Vec v2 = Backend::loadu(buf[base + 2u * stride] + off);
+        typename Backend::Vec lane_word_1 = Backend::loadu(buf[base + 1u * stride] + off);
+        typename Backend::Vec lane_word_2 = Backend::loadu(buf[base + 2u * stride] + off);
         typename Backend::Vec v3 = Backend::loadu(buf[base + 3u * stride] + off);
         typename Backend::Vec v4 = Backend::loadu(buf[base + 4u * stride] + off);
         typename Backend::Vec v5 = Backend::loadu(buf[base + 5u * stride] + off);
@@ -1715,11 +1715,11 @@ static void cantor_basis_cvt_16_strided(
 
         v4 = Backend::bit_xor(v4, v7);
         v3 = Backend::bit_xor(v3, v6);
-        v2 = Backend::bit_xor(v2, v5);
-        v1 = Backend::bit_xor(v1, v4);
+        lane_word_2 = Backend::bit_xor(lane_word_2, v5);
+        lane_word_1 = Backend::bit_xor(lane_word_1, v4);
 
-        v2 = Backend::bit_xor(v2, v3);
-        v1 = Backend::bit_xor(v1, v2);
+        lane_word_2 = Backend::bit_xor(lane_word_2, v3);
+        lane_word_1 = Backend::bit_xor(lane_word_1, lane_word_2);
         v6 = Backend::bit_xor(v6, v7);
         v5 = Backend::bit_xor(v5, v6);
 
@@ -1728,8 +1728,8 @@ static void cantor_basis_cvt_16_strided(
         v6 = Backend::bit_xor(v6, Backend::loadu(buf[base + 10u * stride] + off));
         v7 = Backend::bit_xor(v7, Backend::loadu(buf[base + 11u * stride] + off));
 
-        Backend::storeu(buf[base + 1u * stride] + off, v1);
-        Backend::storeu(buf[base + 2u * stride] + off, v2);
+        Backend::storeu(buf[base + 1u * stride] + off, lane_word_1);
+        Backend::storeu(buf[base + 2u * stride] + off, lane_word_2);
         Backend::storeu(buf[base + 3u * stride] + off, v3);
         Backend::storeu(buf[base + 4u * stride] + off, v4);
         Backend::storeu(buf[base + 5u * stride] + off, v5);
@@ -1771,8 +1771,8 @@ static void cantor_basis_cvt_and_afft256_fwd_stripe(
         BOBCAT_NO_UNROLL_LOOP
         for (uint32_t p = 0u; p < 16u; ++p) {
             typename Backend::Vec v0 = Backend::loadu(buf[p + 16u * 0u] + off);
-            typename Backend::Vec v1 = Backend::loadu(buf[p + 16u * 1u] + off);
-            typename Backend::Vec v2 = Backend::loadu(buf[p + 16u * 2u] + off);
+            typename Backend::Vec lane_word_1 = Backend::loadu(buf[p + 16u * 1u] + off);
+            typename Backend::Vec lane_word_2 = Backend::loadu(buf[p + 16u * 2u] + off);
             typename Backend::Vec v3 = Backend::loadu(buf[p + 16u * 3u] + off);
             typename Backend::Vec v4 = Backend::loadu(buf[p + 16u * 4u] + off);
             typename Backend::Vec v5 = Backend::loadu(buf[p + 16u * 5u] + off);
@@ -1787,14 +1787,14 @@ static void cantor_basis_cvt_and_afft256_fwd_stripe(
             typename Backend::Vec v14 = Backend::loadu(buf[p + 16u * 14u] + off);
             typename Backend::Vec v15 = Backend::loadu(buf[p + 16u * 15u] + off);
 
-            cantor_basis_cvt_16_regs(v1, v2, v3, v4, v5, v6, v7, v8, v9, v10, v11, v12, v13, v14, v15);
+            cantor_basis_cvt_16_regs(lane_word_1, lane_word_2, v3, v4, v5, v6, v7, v8, v9, v10, v11, v12, v13, v14, v15);
 
             cantor_radix8_fwd(
-                gf, v0, v2, v4, v6, v8, v10, v12, v14,
+                gf, v0, lane_word_2, v4, v6, v8, v10, v12, v14,
                 kCantor11B.tw7[0], kCantor11B.tw6[0], kCantor11B.tw6[1],
                 kCantor11B.tw5[0], kCantor11B.tw5[1], kCantor11B.tw5[2], kCantor11B.tw5[3]);
             Backend::storeu(buf[p + 32u * 0u] + off, v0);
-            Backend::storeu(buf[p + 32u * 1u] + off, v2);
+            Backend::storeu(buf[p + 32u * 1u] + off, lane_word_2);
             Backend::storeu(buf[p + 32u * 2u] + off, v4);
             Backend::storeu(buf[p + 32u * 3u] + off, v6);
             Backend::storeu(buf[p + 32u * 4u] + off, v8);
@@ -1803,10 +1803,10 @@ static void cantor_basis_cvt_and_afft256_fwd_stripe(
             Backend::storeu(buf[p + 32u * 7u] + off, v14);
 
             cantor_radix8_fwd(
-                gf, v1, v3, v5, v7, v9, v11, v13, v15,
+                gf, lane_word_1, v3, v5, v7, v9, v11, v13, v15,
                 kCantor11B.tw7[0], kCantor11B.tw6[0], kCantor11B.tw6[1],
                 kCantor11B.tw5[0], kCantor11B.tw5[1], kCantor11B.tw5[2], kCantor11B.tw5[3]);
-            Backend::storeu(buf[p + 16u + 32u * 0u] + off, v1);
+            Backend::storeu(buf[p + 16u + 32u * 0u] + off, lane_word_1);
             Backend::storeu(buf[p + 16u + 32u * 1u] + off, v3);
             Backend::storeu(buf[p + 16u + 32u * 2u] + off, v5);
             Backend::storeu(buf[p + 16u + 32u * 3u] + off, v7);

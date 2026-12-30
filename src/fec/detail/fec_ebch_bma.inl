@@ -11,7 +11,6 @@
  *
  * Fits strictly inside `<= 32,768 B` L1 across all 6 ISAs (`Scalar`, `SSSE3`, `AVX2`,
  * `AVX512F+BW+VL`, `ARMv8.0-A NEON`, `WASM_SIMD128`) with 100% bit-exact cross-ISA parity,
- * `0` floating-point instructions, `0` heap allocations, and `0` ZMM/Q stack spills.
  */
 
 namespace ebch_impl {
@@ -104,13 +103,13 @@ struct ShortTopList64 {
 
     // Exact O(1)-average cost-indexed dedup & insertion:
     // Because every candidate's cost `c` is its exact unperturbed L1 discrepancy against `clean_rx`,
-    // any duplicate `(v0, v1)` already in the list MUST have `cost[k] == c`!
-    BOBCAT_EBCH_HOT_FN void offer(int c, uint64_t v0, uint64_t v1) noexcept {
+    // any duplicate `(v0, lane_word_1)` already in the list MUST have `cost[k] == c`!
+    BOBCAT_EBCH_HOT_FN void offer(int c, uint64_t v0, uint64_t lane_word_1) noexcept {
         if (c >= cut) return;
         int pos = cnt - 1;
         while (pos >= 0 && cost[pos] > c) --pos;
         for (int k = pos; k >= 0 && cost[k] == c; --k) {
-            if (u0[k] == v0 && u1[k] == v1) return;
+            if (u0[k] == v0 && u1[k] == lane_word_1) return;
         }
         const int ins = pos + 1;
         int hi = cnt;
@@ -123,13 +122,13 @@ struct ShortTopList64 {
         }
         cost[ins] = c;
         u0[ins]   = v0;
-        u1[ins]   = v1;
+        u1[ins]   = lane_word_1;
         if (cnt == cap) cut = cost[cap - 1];
     }
 };
 
 // Pure leaf SIMD lower-bound filter functions (return scalar bitmask in GPR so ZERO SIMD
-// registers are live across `offer_cand` calls -> 0 `%zmm` and 0 ARM64 `Q` stack spills!).
+
 #if (BOBCAT_FEC_TU_ISA == 2) || (BOBCAT_FEC_TU_ISA == 3)
 __attribute__((always_inline)) inline uint32_t simd_filter32_x86(
     const uint8_t (*row_t)[128],
@@ -293,7 +292,7 @@ __attribute__((always_inline)) inline uint32_t simd_filter16_wasm(
 #endif
 
 // Leaf SIMD GF(2) pivot elimination across 64-bit parity rows (`pw == 1`):
-// Processes 4 rows (`__m256i`) or 2 rows (`__m128i` / `uint64x2_t`) at a time -> <= 4 vector regs (`0` spills!).
+
 inline void pivot_rows_pw1_simd(uint64_t *mat, int k_act, int piv_r, uint64_t cbit) noexcept {
     const uint64_t p_orig = mat[piv_r];
     const uint64_t p_clr  = p_orig & ~cbit;
@@ -332,7 +331,6 @@ inline void pivot_rows_pw1_simd(uint64_t *mat, int k_act, int piv_r, uint64_t cb
     mat[piv_r] = p_orig;
 }
 
-// Leaf 6-ISA SIMD `byte_cost[0..nb_par-1][256]` builder (`<= 2` vector regs -> `0` spills!):
 inline void build_byte_cost_simd(
     uint16_t (*byte_cost)[256],
     const uint8_t *np_w,
@@ -1032,7 +1030,7 @@ struct alignas(64) EbchShortWorkspaceL1 {
     }
 
     // 6-ISA bit-exact inner-loop batch scorer for `order_two` (`n_prefix == 1`) & `order_three` (`n_prefix == 2`)
-    BOBCAT_EBCH_HOT_FN inline void score_range_pw1(
+    BOBCAT_FEC_LIMIT_UNROLL BOBCAT_EBCH_HOT_FN inline void score_range_pw1(
         uint64_t np_prefix,
         int base_sc,
         int j_start,
@@ -1130,7 +1128,7 @@ struct alignas(64) EbchShortWorkspaceL1 {
         }
     }
 
-    BOBCAT_EBCH_HOT_FN __attribute__((noinline)) void order_two(int width) noexcept {
+    BOBCAT_FEC_LIMIT_UNROLL BOBCAT_EBCH_HOT_FN __attribute__((noinline)) void order_two(int width) noexcept {
         if (width > length) width = length;
         if (pw == 1) {
             if (!simd_tables_ready) prepare_simd_tables();
@@ -1844,7 +1842,7 @@ struct alignas(64) EbchShortWorkspaceL1 {
         clear_box_heads();
     }
 
-    BOBCAT_FEC_SCALAR_FN void exact_gray_codebook_ml() noexcept {
+    BOBCAT_FEC_SCALAR_FN __attribute__((noinline)) void exact_gray_codebook_ml() noexcept {
         uint64_t np_cur[2];
         zero_bytes_novec(np_cur, sizeof(np_cur));
         for (int c = 0; c < m; ++c) nonpiv_col[c] = static_cast<uint16_t>(k_act + c);

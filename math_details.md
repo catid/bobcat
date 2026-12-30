@@ -1,6 +1,6 @@
 # Bobcat 1.0.0 equations and API index
 
-For a custom frame length, start with [general bit FEC](docs/math/08-general-bit-fec-and-list-search.md). Chapters 1–7 cover the companion. Chapter 8 follows the bit encoder, trellis and verifier callback.
+For a custom frame length, start with [general bit FEC](docs/math/08-general-bit-fec-and-list-search.md). Chapters 1–7 cover the companion. Chapter 8 follows the frame encoder, soft observations and verifier.
 
 A QR symbol can lead you to three different decoders. Choose by the part of the symbol you have in hand.
 
@@ -21,7 +21,7 @@ Use this page to go from a quantity, a wire format or a C function to its defini
 | How do parity checks, pilots and repeat transmissions help? | [5. LDPC, HF combining and wireless adapters](docs/math/05-ldpc-and-harq.md) |
 | Which conclusions depend on a model or an explicit premise? | [6. Scope of the 71 Lean statements](docs/math/06-formal-proofs-map.md) |
 | How do row and column decisions or several RS blocks give one result? | [7. Turbo product codes and QR Model 2](docs/math/07-tpc-and-qr-model2.md) |
-| How do I choose any message and wire sizes? | [8. Bit FEC, short ML/BMA, backward-adjoint OSD, half-gaps and list search](docs/math/08-general-bit-fec-and-list-search.md) |
+| How do I choose any message and wire sizes? | [8. Bit FEC, tail biting, Plotkin and sparse checks](docs/math/08-general-bit-fec-and-list-search.md) |
 
 For an introduction, read [a noisy word by hand](codec_details.md) and the [mathematical overview](math.md). For the implementation, follow the [SIMD examples](simd_details.md) and [kernel table map](code_math.md).
 
@@ -53,7 +53,7 @@ The lower and upper subscripts describe the direction of rounding. Giving the wi
 
 ## 3. How are bits counted?
 
-**General bit FEC.** Put bit i at shift `i % 8` in byte `i / 8`, and clear high padding. The same convention covers payloads, codewords and pinned positions. The [bit kernel](src/fec/detail/fec_tu_body.inl#L1659-L1747) prepares a target graph once, reuses its bound table as the effort ceiling permits, and deduplicates up to 128 candidate fingerprints so `verify_cb` is never invoked twice on the same message. Its [two scratch layouts](code_math.md#bit-fec-scratch-layout) use 256-byte decision rows at full width in the larger arena and checkpoint replay in the smaller one.
+**General bit FEC** uses the least significant bit first in each byte. Clear unused high bits. The [source map](CODE_MANIFEST.md) gives the length boundaries and public entry points.
 
 **Companion.** For a packed string with $`n`$ bits, use $`\lceil n/8\rceil`$ bytes. Store chronological bit $`i`$ in byte $`\lfloor i/8\rfloor`$, at shift $`7-(i\bmod 8)`$. Clear unused low bits in the last byte.
 

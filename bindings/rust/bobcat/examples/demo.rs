@@ -1,6 +1,6 @@
 //! Runnable showcase of `catid/bobcat` (`BOBCAT_1.0` + companion `soft_decision`) Rust bindings:
 //!   1. Arbitrary-`(n = 512, k = 256)` Bit-FEC + `Sip40` authenticated soft-decision rescue
-//!   2. Multi-sub-block `(n = 2048, k = 1024)` inside `32 KiB` L1 scratch + Layer-2 `glare_filter_q4`
+//!   2. Plotkin `(n = 2048, k = 1024)` inside `32 KiB` L1 scratch + Layer-2 `glare_filter_q4`
 //!   3. Companion `BOBCAT_SOFT_DECISION_1.0` QR RS(26, 9) + M17 Golay(24, 12) (when `soft-decision` enabled)
 
 use purrfec_bobcat::{
@@ -84,7 +84,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         );
     }
 
-    // 2. Multi-sub-block (2048, 1024) inside 32 KiB L1 scratch + Layer-2 glare_filter_q4
+    // 2. Plotkin (2048, 1024) inside 32 KiB L1 scratch + Layer-2 glare_filter_q4
     {
         let n_bits = 2048u32;
         let k_bits = 1024u32;

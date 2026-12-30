@@ -6,7 +6,9 @@
 
 #include "internal.hpp"
 #define BOBCAT_WIRE_TU_NS wire_api
-#include "fec_wire_rc2.hpp"
+#include "fec_short_wire.hpp"
+#include "detail/fec_platform.hpp"
+#include "detail/fec_encoder.inl"
 
 #if __has_include(<string.h>)
 #include <string.h>
@@ -38,11 +40,6 @@ namespace {
 static constexpr uint32_t kKnownDecodeFlags =
     BOBCAT_FLAG_LOW_RAM_32K | BOBCAT_FLAG_ALLOW_UNVERIFIED | BOBCAT_FLAG_GREEDY_ONLY;
 
-#if defined(BOBCAT_SLIM_ZT)
-static constexpr bool kIsSlimZtBuild = true;
-#else
-static constexpr bool kIsSlimZtBuild = false;
-#endif
 
 #if !(defined(BOBCAT_HAS_WASM32) || defined(__wasm__))
 #if defined(_MSC_VER) && !defined(__clang__)
@@ -93,7 +90,7 @@ static inline uint64_t fec_xgetbv_u64(uint32_t idx) noexcept {
 #endif
 
 static uint32_t compute_fec_isa_mask() noexcept {
-#if defined(BOBCAT_SLIM_ZT) && defined(BOBCAT_HAS_FEC_WASM_SIMD128)
+#if defined(BOBCAT_WASM_ONLY)
     uint32_t mask = (1u << 31u);
 #else
     uint32_t mask = (1u << 31u) | (1u << static_cast<uint32_t>(BOBCAT_ISA_SCALAR));
@@ -205,10 +202,9 @@ static inline bool effort_valid(bobcat_effort_t effort) noexcept {
     }
 }
 
-static inline void compute_multi_sb_stage_caps(
+static inline void identity_stage_caps(
     bobcat_effort_t max_eff, uint32_t total,
-    uint32_t &uf_cap, uint32_t &fast_cap, uint32_t &bal_cap, uint32_t &deep_cap,
-    uint32_t subblocks = 1u) noexcept {
+    uint32_t &uf_cap, uint32_t &fast_cap, uint32_t &bal_cap, uint32_t &deep_cap) noexcept {
     uf_cap = 0u;
     fast_cap = 0u;
     bal_cap = 0u;
@@ -217,7 +213,7 @@ static inline void compute_multi_sb_stage_caps(
         uf_cap = total;
         return;
     }
-    const uint32_t wide_uf = (subblocks >= 4u && total >= 32u) ? 12u : 4u;
+    const uint32_t wide_uf = 4u;
     if (max_eff == BOBCAT_EFFORT_FAST) {
         uf_cap = (total > 4u) ? wide_uf : ((total > 1u) ? (total / 2u) : 0u);
         fast_cap = total;
@@ -267,27 +263,6 @@ static inline void set_bit_lsb(uint8_t *buf, uint32_t bit_idx, uint8_t bit_val) 
     }
 }
 
-static inline void xor_subblock_u64_into_bytes(
-    const uint64_t u_xor[16],
-    uint32_t k_off,
-    uint32_t k_len,
-    uint8_t *msg_buf) noexcept {
-    if (k_len == 0u) return;
-    if ((k_off & 7u) == 0u && (k_len & 7u) == 0u) {
-        uint8_t *dst = msg_buf + (k_off >> 3u);
-        const uint32_t nb = k_len >> 3u;
-        for (uint32_t b = 0u; b < nb; ++b) {
-            dst[b] ^= static_cast<uint8_t>((u_xor[b >> 3u] >> ((b & 7u) * 8u)) & 0xFFu);
-        }
-        return;
-    }
-    for (uint32_t i = 0u; i < k_len; ++i) {
-        if (((u_xor[i >> 6u] >> (i & 63u)) & 1ULL) != 0ULL) {
-            const uint32_t bi = k_off + i;
-            msg_buf[bi >> 3u] ^= static_cast<uint8_t>(1u << (bi & 7u));
-        }
-    }
-}
 
 static inline int8_t sample_channel_llr(
     const int8_t *llr_q4,
@@ -332,21 +307,21 @@ static inline uint32_t load_le32(const uint8_t *p) noexcept {
            (static_cast<uint32_t>(p[3]) << 24u);
 }
 
-static inline void sipround(uint64_t &v0, uint64_t &v1, uint64_t &v2, uint64_t &v3) noexcept {
-    v0 += v1;
-    v1 = rotl64(v1, 13u);
-    v1 ^= v0;
+static inline void sipround(uint64_t &v0, uint64_t &lane_word_1, uint64_t &lane_word_2, uint64_t &v3) noexcept {
+    v0 += lane_word_1;
+    lane_word_1 = rotl64(lane_word_1, 13u);
+    lane_word_1 ^= v0;
     v0 = rotl64(v0, 32u);
-    v2 += v3;
+    lane_word_2 += v3;
     v3 = rotl64(v3, 16u);
-    v3 ^= v2;
+    v3 ^= lane_word_2;
     v0 += v3;
     v3 = rotl64(v3, 21u);
     v3 ^= v0;
-    v2 += v1;
-    v1 = rotl64(v1, 17u);
-    v1 ^= v2;
-    v2 = rotl64(v2, 32u);
+    lane_word_2 += lane_word_1;
+    lane_word_1 = rotl64(lane_word_1, 17u);
+    lane_word_1 ^= lane_word_2;
+    lane_word_2 = rotl64(lane_word_2, 32u);
 }
 
 /* CC0 SipHash-2-4 (Aumasson & Bernstein, 2012) over `prefix[0..prefix_len-1] || body[0..body_len-1]` */
@@ -359,8 +334,8 @@ static uint64_t siphash24_two_part(
     const uint64_t k0 = load_le64(key);
     const uint64_t k1 = load_le64(key + 8u);
     uint64_t v0 = 0x736f6d6570736575ULL ^ k0;
-    uint64_t v1 = 0x646f72616e646f6dULL ^ k1;
-    uint64_t v2 = 0x6c7967656e657261ULL ^ k0;
+    uint64_t lane_word_1 = 0x646f72616e646f6dULL ^ k1;
+    uint64_t lane_word_2 = 0x6c7967656e657261ULL ^ k0;
     uint64_t v3 = 0x7465646279746573ULL ^ k1;
 
     const size_t total_len = prefix_len + body_len;
@@ -376,8 +351,8 @@ static uint64_t siphash24_two_part(
             m |= static_cast<uint64_t>(byte_at(base + j)) << (8u * j);
         }
         v3 ^= m;
-        sipround(v0, v1, v2, v3);
-        sipround(v0, v1, v2, v3);
+        sipround(v0, lane_word_1, lane_word_2, v3);
+        sipround(v0, lane_word_1, lane_word_2, v3);
         v0 ^= m;
     }
 
@@ -388,16 +363,16 @@ static uint64_t siphash24_two_part(
         last |= static_cast<uint64_t>(byte_at(tail_base + j)) << (8u * j);
     }
     v3 ^= last;
-    sipround(v0, v1, v2, v3);
-    sipround(v0, v1, v2, v3);
+    sipround(v0, lane_word_1, lane_word_2, v3);
+    sipround(v0, lane_word_1, lane_word_2, v3);
     v0 ^= last;
 
-    v2 ^= 0xFFULL;
-    sipround(v0, v1, v2, v3);
-    sipround(v0, v1, v2, v3);
-    sipround(v0, v1, v2, v3);
-    sipround(v0, v1, v2, v3);
-    return v0 ^ v1 ^ v2 ^ v3;
+    lane_word_2 ^= 0xFFULL;
+    sipround(v0, lane_word_1, lane_word_2, v3);
+    sipround(v0, lane_word_1, lane_word_2, v3);
+    sipround(v0, lane_word_1, lane_word_2, v3);
+    sipround(v0, lane_word_1, lane_word_2, v3);
+    return v0 ^ lane_word_1 ^ lane_word_2 ^ v3;
 }
 
 static void sip40_fill_whitening_byte_stream(
@@ -423,34 +398,34 @@ static void sip40_fill_whitening_byte_stream(
 
     const size_t n_words = (k_bytes + 7u) >> 3u;
     for (size_t w = 0u; w < n_words; ++w) {
-        uint64_t v0 = b0, v1 = b1, v2 = b2, v3 = b3;
+        uint64_t v0 = b0, lane_word_1 = b1, lane_word_2 = b2, v3 = b3;
         if (w < 256u) {
             const uint64_t last = (13ULL << 56u) |
                                   (static_cast<uint64_t>(w) << 32u) |
                                   static_cast<uint64_t>(frame_id);
             v3 ^= last;
-            sipround(v0, v1, v2, v3);
-            sipround(v0, v1, v2, v3);
+            sipround(v0, lane_word_1, lane_word_2, v3);
+            sipround(v0, lane_word_1, lane_word_2, v3);
             v0 ^= last;
         } else {
             const uint64_t m1 = (static_cast<uint64_t>(static_cast<uint32_t>(w)) << 32u) |
                                 static_cast<uint64_t>(frame_id);
             v3 ^= m1;
-            sipround(v0, v1, v2, v3);
-            sipround(v0, v1, v2, v3);
+            sipround(v0, lane_word_1, lane_word_2, v3);
+            sipround(v0, lane_word_1, lane_word_2, v3);
             v0 ^= m1;
             const uint64_t last = 16ULL << 56u;
             v3 ^= last;
-            sipround(v0, v1, v2, v3);
-            sipround(v0, v1, v2, v3);
+            sipround(v0, lane_word_1, lane_word_2, v3);
+            sipround(v0, lane_word_1, lane_word_2, v3);
             v0 ^= last;
         }
-        v2 ^= 0xFFULL;
-        sipround(v0, v1, v2, v3);
-        sipround(v0, v1, v2, v3);
-        sipround(v0, v1, v2, v3);
-        sipround(v0, v1, v2, v3);
-        const uint64_t stream_w = v0 ^ v1 ^ v2 ^ v3;
+        lane_word_2 ^= 0xFFULL;
+        sipround(v0, lane_word_1, lane_word_2, v3);
+        sipround(v0, lane_word_1, lane_word_2, v3);
+        sipround(v0, lane_word_1, lane_word_2, v3);
+        sipround(v0, lane_word_1, lane_word_2, v3);
+        const uint64_t stream_w = v0 ^ lane_word_1 ^ lane_word_2 ^ v3;
 
         const size_t base = w << 3u;
         if (base + 8u <= k_bytes) {
@@ -479,14 +454,14 @@ static uint64_t sip40_compute_tag40(
     const uint64_t k0 = load_le64(mac_key);
     const uint64_t k1 = load_le64(mac_key + 8u);
     uint64_t v0 = 0x736f6d6570736575ULL ^ k0;
-    uint64_t v1 = 0x646f72616e646f6dULL ^ k1;
-    uint64_t v2 = 0x6c7967656e657261ULL ^ k0;
+    uint64_t lane_word_1 = 0x646f72616e646f6dULL ^ k1;
+    uint64_t lane_word_2 = 0x6c7967656e657261ULL ^ k0;
     uint64_t v3 = 0x7465646279746573ULL ^ k1;
 
     static constexpr uint64_t kPfx0 = 0x000004104D344741ULL;
     v3 ^= kPfx0;
-    sipround(v0, v1, v2, v3);
-    sipround(v0, v1, v2, v3);
+    sipround(v0, lane_word_1, lane_word_2, v3);
+    sipround(v0, lane_word_1, lane_word_2, v3);
     v0 ^= kPfx0;
 
     const uint64_t pfx1 =
@@ -496,8 +471,8 @@ static uint64_t sip40_compute_tag40(
         (static_cast<uint64_t>(k_bits & 0xFFu) << 32u) |
         (static_cast<uint64_t>((k_bits >> 8u) & 0xFFu) << 56u);
     v3 ^= pfx1;
-    sipround(v0, v1, v2, v3);
-    sipround(v0, v1, v2, v3);
+    sipround(v0, lane_word_1, lane_word_2, v3);
+    sipround(v0, lane_word_1, lane_word_2, v3);
     v0 ^= pfx1;
 
     const size_t total_len = 20u + p_bytes;
@@ -507,8 +482,8 @@ static uint64_t sip40_compute_tag40(
         const uint32_t next32 = load_le32(payload_bytes + pos);
         const uint64_t m = static_cast<uint64_t>(carry) | (static_cast<uint64_t>(next32) << 32u);
         v3 ^= m;
-        sipround(v0, v1, v2, v3);
-        sipround(v0, v1, v2, v3);
+        sipround(v0, lane_word_1, lane_word_2, v3);
+        sipround(v0, lane_word_1, lane_word_2, v3);
         v0 ^= m;
         pos += 4u;
         if (pos + 4u <= p_bytes) {
@@ -520,15 +495,15 @@ static uint64_t sip40_compute_tag40(
                 last |= static_cast<uint64_t>(payload_bytes[pos + j]) << (8u * j);
             }
             v3 ^= last;
-            sipround(v0, v1, v2, v3);
-            sipround(v0, v1, v2, v3);
+            sipround(v0, lane_word_1, lane_word_2, v3);
+            sipround(v0, lane_word_1, lane_word_2, v3);
             v0 ^= last;
-            v2 ^= 0xFFULL;
-            sipround(v0, v1, v2, v3);
-            sipround(v0, v1, v2, v3);
-            sipround(v0, v1, v2, v3);
-            sipround(v0, v1, v2, v3);
-            return (v0 ^ v1 ^ v2 ^ v3) & 0xFFFFFFFFFFULL;
+            lane_word_2 ^= 0xFFULL;
+            sipround(v0, lane_word_1, lane_word_2, v3);
+            sipround(v0, lane_word_1, lane_word_2, v3);
+            sipround(v0, lane_word_1, lane_word_2, v3);
+            sipround(v0, lane_word_1, lane_word_2, v3);
+            return (v0 ^ lane_word_1 ^ lane_word_2 ^ v3) & 0xFFFFFFFFFFULL;
         }
     }
     uint64_t last = (static_cast<uint64_t>(total_len & 0xFFu) << 56u) | static_cast<uint64_t>(carry);
@@ -536,15 +511,15 @@ static uint64_t sip40_compute_tag40(
         last |= static_cast<uint64_t>(payload_bytes[pos + j]) << (32u + 8u * j);
     }
     v3 ^= last;
-    sipround(v0, v1, v2, v3);
-    sipround(v0, v1, v2, v3);
+    sipround(v0, lane_word_1, lane_word_2, v3);
+    sipround(v0, lane_word_1, lane_word_2, v3);
     v0 ^= last;
-    v2 ^= 0xFFULL;
-    sipround(v0, v1, v2, v3);
-    sipround(v0, v1, v2, v3);
-    sipround(v0, v1, v2, v3);
-    sipround(v0, v1, v2, v3);
-    return (v0 ^ v1 ^ v2 ^ v3) & 0xFFFFFFFFFFULL;
+    lane_word_2 ^= 0xFFULL;
+    sipround(v0, lane_word_1, lane_word_2, v3);
+    sipround(v0, lane_word_1, lane_word_2, v3);
+    sipround(v0, lane_word_1, lane_word_2, v3);
+    sipround(v0, lane_word_1, lane_word_2, v3);
+    return (v0 ^ lane_word_1 ^ lane_word_2 ^ v3) & 0xFFFFFFFFFFULL;
 }
 
 /* Arbitrary-length `k_bits == n_bits` (`1 .. 65,536` bits) identity decode + ordered Chase bit-flip */
@@ -644,7 +619,7 @@ __attribute__((noinline)) static bobcat_status_t decode_identity_all_n(
     }
 
     uint32_t uf_cap = 0u, fast_cap = 0u, bal_cap = 0u, deep_cap = 0u;
-    compute_multi_sb_stage_caps(eff_opts.effort, verify_cap, uf_cap, fast_cap, bal_cap, deep_cap);
+    identity_stage_caps(eff_opts.effort, verify_cap, uf_cap, fast_cap, bal_cap, deep_cap);
 
     for (int m_i = 0; m_i < total_m; ++m_i) {
         if (diag.verify_calls >= verify_cap) break;
@@ -769,552 +744,6 @@ static bobcat_status_t decode_repetition1_all_n(
     }
     return BOBCAT_ERR_REJECTED_UNVERIFIED;
 }
-
-struct SubChaseMove {
-    int32_t cost;
-    uint8_t n_flips;
-    uint8_t slot[3];
-    uint8_t alt_idx[3];
-};
-
-struct MultiSbWeakPool {
-    int      n_weak = 0;
-    uint16_t weak_sb[8] = {};
-    uint8_t  weak_nalts[8] = {};
-    int32_t  weak_delta[8][3] = {};
-    int32_t  sb_margin[64] = {};
-};
-
-struct CandFingerprint128 {
-    uint64_t h0; // 64-bit FNV-1a
-    uint64_t h1; // secondary 64-bit polynomial mix
-};
-
-static inline CandFingerprint128 hash_cand_bytes_128(const uint8_t *buf, size_t n) noexcept {
-    uint64_t h0 = 14695981039346656037ULL;
-    uint64_t h1 = 0x9E3779B97F4A7C15ULL ^ static_cast<uint64_t>(n);
-    for (size_t i = 0u; i < n; ++i) {
-        const uint64_t b = static_cast<uint64_t>(buf[i]);
-        h0 = (h0 ^ b) * 1099511628211ULL;
-        h1 = rotl64(h1, 7u) ^ (b * 0xBF58476D1CE4E5B9ULL);
-    }
-    return CandFingerprint128{h0, h1};
-}
-
-__attribute__((noinline)) static bool solve_one_subblock_helper(
-    const fec::wire_rc2::PartitionGeometry &geom,
-    uint32_t sb,
-    bobcat_effort_t stage_eff,
-    bool low_ram,
-    bool live,
-    bool greedy_only,
-    bool single_best_only,
-    const int8_t *llr_q4,
-    const uint8_t *hard_cw,
-    const bobcat_decode_opts_t &eff_opts,
-    const FecKernelTable *kt,
-    uint8_t *solver_raw,
-    size_t solver_bytes,
-    uint8_t *cand_msg,
-    uint64_t (*alt_pool)[16],
-    int max_weak_slots,
-    int max_alts_per_slot,
-    MultiSbWeakPool &wp) noexcept {
-    alignas(64) int8_t sub_rx[1024];
-    uint64_t sub_mask[16];
-    uint64_t sub_bits[16];
-
-    const uint32_t ni = geom.block_n_len(sb);
-    const uint32_t ki = geom.block_k_len(sb);
-    const uint32_t noff = geom.block_n_offset(sb);
-    const uint32_t koff = geom.block_k_offset(sb);
-
-    for (uint32_t j = 0u; j < ni; ++j) {
-        const uint32_t phys = geom.phys_wire_pos(noff + j);
-        sub_rx[j] = sample_channel_llr(llr_q4, hard_cw, phys);
-    }
-
-    const uint64_t *pmask = nullptr;
-    const uint64_t *pbits = nullptr;
-    if (eff_opts.known_mask != nullptr && ki > 0u) {
-        fec::wire_rc2::load_subblock_u64(eff_opts.known_mask, koff, ki, sub_mask);
-        fec::wire_rc2::load_subblock_u64(eff_opts.known_bits, koff, ki, sub_bits);
-        pmask = sub_mask;
-        pbits = sub_bits;
-    }
-
-    SingleBlockDecodeReq sreq{};
-    sreq.n = static_cast<int>(ni);
-    sreq.k = static_cast<int>(ki);
-    sreq.llr_q4 = sub_rx;
-    sreq.effort = greedy_only ? BOBCAT_EFFORT_ULTRA_FAST : stage_eff;
-    sreq.low_ram_32k = low_ram;
-    sreq.allow_unverified = true;
-    sreq.max_verify_calls = greedy_only
-                                ? (single_best_only ? 1u : 2u)
-                                : ((live && !single_best_only) ? 4u : 1u);
-    sreq.verify_cb = nullptr;
-    sreq.verify_ctx = nullptr;
-    sreq.known_mask = pmask;
-    sreq.known_bits = pbits;
-    sreq.scratch = solver_raw;
-    sreq.scratch_bytes = solver_bytes;
-    sreq.capture_alts = live && !greedy_only && !single_best_only;
-    sreq.greedy_only = greedy_only;
-    sreq.allow_greedy_fano = greedy_only && !single_best_only;
-
-    SingleBlockDecodeOut sout{};
-    kt->decode_single_block(sreq, sout);
-    if (sout.status != BlockSolveStatus::kUnverifiedBest &&
-        sout.status != BlockSolveStatus::kVerified) {
-        return false;
-    }
-    fec::wire_rc2::store_subblock_u64(sout.u_best, koff, ki, cand_msg);
-    if (greedy_only || single_best_only) return true;
-    wp.sb_margin[sb] = sout.margin;
-
-    if (!live || sout.n_alts == 0u) return true;
-
-    for (int s = 0; s < wp.n_weak; ++s) {
-        if (wp.weak_sb[s] == sb) {
-            for (int t = s; t + 1 < wp.n_weak; ++t) {
-                wp.weak_sb[t] = wp.weak_sb[t + 1];
-                wp.weak_nalts[t] = wp.weak_nalts[t + 1];
-                for (int a = 0; a < max_alts_per_slot; ++a) {
-                    wp.weak_delta[t][a] = wp.weak_delta[t + 1][a];
-                    memcpy(alt_pool[t * max_alts_per_slot + a],
-                           alt_pool[(t + 1) * max_alts_per_slot + a],
-                           128u);
-                }
-            }
-            --wp.n_weak;
-            break;
-        }
-    }
-    const int32_t m = sout.margin;
-    int pos = wp.n_weak;
-    if (wp.n_weak < max_weak_slots) {
-        ++wp.n_weak;
-    } else if (m >= wp.weak_delta[max_weak_slots - 1][0]) {
-        return true;
-    } else {
-        pos = max_weak_slots - 1;
-    }
-    while (pos > 0 && m < wp.weak_delta[pos - 1][0]) {
-        wp.weak_sb[pos] = wp.weak_sb[pos - 1];
-        wp.weak_nalts[pos] = wp.weak_nalts[pos - 1];
-        for (int a = 0; a < max_alts_per_slot; ++a) {
-            wp.weak_delta[pos][a] = wp.weak_delta[pos - 1][a];
-            memcpy(alt_pool[pos * max_alts_per_slot + a],
-                   alt_pool[(pos - 1) * max_alts_per_slot + a],
-                   128u);
-        }
-        --pos;
-    }
-    wp.weak_sb[pos] = static_cast<uint16_t>(sb);
-    const uint8_t keep = (sout.n_alts < uint8_t(max_alts_per_slot))
-                             ? sout.n_alts
-                             : static_cast<uint8_t>(max_alts_per_slot);
-    wp.weak_nalts[pos] = keep;
-    for (uint8_t a = 0u; a < keep; ++a) {
-        wp.weak_delta[pos][a] = sout.alt_delta[a];
-        uint64_t *dst_xor = alt_pool[pos * max_alts_per_slot + a];
-        for (int w = 0; w < 16; ++w) {
-            dst_xor[w] = sout.u_best[w] ^ sout.u_alt[a][w];
-        }
-    }
-    return true;
-}
-
-__attribute__((noinline)) static bool try_multi_subblock_chase(
-    const fec::wire_rc2::PartitionGeometry &geom,
-    size_t k_bytes,
-    uint32_t stage_cap,
-    const bobcat_decode_opts_t &eff_opts,
-    uint8_t *cand_msg,
-    const uint64_t (*alt_pool)[16],
-    int max_alts_per_slot,
-    const MultiSbWeakPool &wp,
-    CandFingerprint128 *seen_fps,
-    int &n_seen_fps,
-    bobcat_diag_t &diag) noexcept {
-    auto check_and_record_seen = [&]() noexcept -> bool {
-        const CandFingerprint128 fp = hash_cand_bytes_128(cand_msg, k_bytes);
-        for (int i = 0; i < n_seen_fps; ++i) {
-            if (seen_fps[i].h0 == fp.h0 && seen_fps[i].h1 == fp.h1) {
-                return true;
-            }
-        }
-        if (n_seen_fps < 128) {
-            seen_fps[n_seen_fps++] = fp;
-        }
-        return false;
-    };
-
-    cand_msg[k_bytes - 1u] &= tail_byte_mask(geom.k_bits);
-    if (diag.verify_calls < stage_cap && !check_and_record_seen()) {
-        ++diag.verify_calls;
-        if (eff_opts.verify_cb(cand_msg, geom.k_bits, eff_opts.verify_ctx)) {
-            return true;
-        }
-    }
-    if (diag.verify_calls >= stage_cap || wp.n_weak == 0) return false;
-
-    SubChaseMove moves[96];
-    int n_moves = 0;
-    auto push_move = [&](const SubChaseMove &mv) noexcept {
-        int pos = n_moves;
-        if (n_moves < 96) ++n_moves;
-        else if (mv.cost >= moves[95].cost) return;
-        else pos = 95;
-        while (pos > 0 && mv.cost < moves[pos - 1].cost) {
-            moves[pos] = moves[pos - 1];
-            --pos;
-        }
-        moves[pos] = mv;
-    };
-
-    for (int s0 = 0; s0 < wp.n_weak; ++s0) {
-        for (uint8_t a0 = 0u; a0 < wp.weak_nalts[s0]; ++a0) {
-            SubChaseMove mv{};
-            mv.cost = wp.weak_delta[s0][a0];
-            mv.n_flips = 1u;
-            mv.slot[0] = static_cast<uint8_t>(s0);
-            mv.alt_idx[0] = a0;
-            push_move(mv);
-        }
-    }
-    for (int s0 = 0; s0 < wp.n_weak; ++s0) {
-        for (int s1 = s0 + 1; s1 < wp.n_weak; ++s1) {
-            for (uint8_t a0 = 0u; a0 < wp.weak_nalts[s0]; ++a0) {
-                for (uint8_t a1 = 0u; a1 < wp.weak_nalts[s1]; ++a1) {
-                    SubChaseMove mv{};
-                    mv.cost = wp.weak_delta[s0][a0] + wp.weak_delta[s1][a1];
-                    mv.n_flips = 2u;
-                    mv.slot[0] = static_cast<uint8_t>(s0);
-                    mv.alt_idx[0] = a0;
-                    mv.slot[1] = static_cast<uint8_t>(s1);
-                    mv.alt_idx[1] = a1;
-                    push_move(mv);
-                }
-            }
-        }
-    }
-    const int trip_lim = (wp.n_weak < 6) ? wp.n_weak : 6;
-    for (int s0 = 0; s0 < trip_lim; ++s0) {
-        for (int s1 = s0 + 1; s1 < trip_lim; ++s1) {
-            for (int s2 = s1 + 1; s2 < trip_lim; ++s2) {
-                SubChaseMove mv{};
-                mv.cost = wp.weak_delta[s0][0] + wp.weak_delta[s1][0] + wp.weak_delta[s2][0];
-                mv.n_flips = 3u;
-                mv.slot[0] = static_cast<uint8_t>(s0);
-                mv.slot[1] = static_cast<uint8_t>(s1);
-                mv.slot[2] = static_cast<uint8_t>(s2);
-                push_move(mv);
-            }
-        }
-    }
-
-    for (int mi = 0; mi < n_moves && diag.verify_calls < stage_cap; ++mi) {
-        const SubChaseMove &mv = moves[mi];
-        for (uint8_t f = 0u; f < mv.n_flips; ++f) {
-            const uint32_t sb = wp.weak_sb[mv.slot[f]];
-            const uint64_t *ux = alt_pool[int(mv.slot[f]) * max_alts_per_slot + int(mv.alt_idx[f])];
-            xor_subblock_u64_into_bytes(ux, geom.block_k_offset(sb), geom.block_k_len(sb), cand_msg);
-        }
-        cand_msg[k_bytes - 1u] &= tail_byte_mask(geom.k_bits);
-        bool accepted = false;
-        if (!check_and_record_seen()) {
-            ++diag.verify_calls;
-            accepted = eff_opts.verify_cb(cand_msg, geom.k_bits, eff_opts.verify_ctx);
-        }
-        if (accepted) {
-            return true;
-        }
-        for (uint8_t f = 0u; f < mv.n_flips; ++f) {
-            const uint32_t sb = wp.weak_sb[mv.slot[f]];
-            const uint64_t *ux = alt_pool[int(mv.slot[f]) * max_alts_per_slot + int(mv.alt_idx[f])];
-            xor_subblock_u64_into_bytes(ux, geom.block_k_offset(sb), geom.block_k_len(sb), cand_msg);
-        }
-    }
-    return false;
-}
-
-/* Multi-sub-block (`S in [2, 64]`, `1,025 <= n_bits <= 65,536`) interleaved decode + lowest-margin Chase */
-__attribute__((noinline)) static bobcat_status_t decode_multi_subblocks(
-    const fec::wire_rc2::PartitionGeometry &geom,
-    const int8_t *llr_q4,
-    const uint8_t *hard_cw,
-    const bobcat_decode_opts_t &eff_opts,
-    uint32_t verify_cap,
-    const FecKernelTable *kt,
-    void *scratch,
-    uint8_t *msg_out,
-    bobcat_diag_t &diag) noexcept {
-    const bool low_ram = (eff_opts.flags & BOBCAT_FLAG_LOW_RAM_32K) != 0u;
-    const bool greedy_flag = (eff_opts.flags & BOBCAT_FLAG_GREEDY_ONLY) != 0u;
-    const bool use_l1_layout = low_ram || greedy_flag;
-    const bool live = (eff_opts.verify_cb != nullptr);
-    const size_t k_bytes = bobcat_packed_bytes(geom.k_bits);
-
-    // Bounded constant-workspace layout (verified <= 32,768 B in L1 and <= 524,288 B in L2):
-    //   L1 (32,768 B): [0..23,807] solver (23,808 B) | [23,808..31,999] cand_msg (8,192 B) | [32,000..32,767] 6x128B XOR alts
-    //   L2 (524,288 B): [0..521,215] solver (521,216 B >= C1WorkspaceT) | [521,216..524,287] 8x3x128B XOR alts; cand_msg on stack
-    uint8_t cand_msg_l2[8192];
-    auto *raw = static_cast<uint8_t *>(scratch);
-    const size_t solver_bytes = use_l1_layout ? 23808u : 521216u;
-    uint8_t *cand_msg = use_l1_layout ? (raw + solver_bytes) : cand_msg_l2;
-    auto *alt_pool = reinterpret_cast<uint64_t (*)[16]>(
-        use_l1_layout ? (raw + solver_bytes + 8192u) : (raw + solver_bytes));
-    const int max_weak_slots = use_l1_layout ? 6 : 8;
-    const int max_alts_per_slot = use_l1_layout ? 1 : 3;
-
-    memset(cand_msg, 0, k_bytes);
-
-    MultiSbWeakPool wp{};
-    for (uint32_t sb = 0u; sb < geom.subblocks; ++sb) wp.sb_margin[sb] = 32767;
-
-    if (greedy_flag) {
-        for (uint32_t sb = 0u; sb < geom.subblocks; ++sb) {
-            if (!solve_one_subblock_helper(
-                    geom, sb, BOBCAT_EFFORT_ULTRA_FAST, true /* low_ram */, live,
-                    true /* greedy_only */, true /* strict_only: 0 Fano! */,
-                    llr_q4, hard_cw, eff_opts, kt,
-                    raw, solver_bytes, cand_msg, alt_pool, max_weak_slots, max_alts_per_slot, wp)) {
-                return live ? BOBCAT_ERR_REJECTED_UNVERIFIED : BOBCAT_ERR_UNCORRECTABLE;
-            }
-        }
-        cand_msg[k_bytes - 1u] &= tail_byte_mask(geom.k_bits);
-        if (!live) {
-            diag.effort_used = BOBCAT_EFFORT_ULTRA_FAST;
-            diag.flags_out |= BOBCAT_DIAG_FLAG_UNVERIFIED_BEST;
-            memcpy(msg_out, cand_msg, k_bytes);
-            return BOBCAT_OK;
-        }
-        if (diag.verify_calls >= verify_cap) {
-            diag.flags_out |= BOBCAT_DIAG_FLAG_BUDGET_HIT;
-            return BOBCAT_ERR_BUDGET_EXHAUSTED;
-        }
-        ++diag.verify_calls;
-        if (eff_opts.verify_cb(cand_msg, geom.k_bits, eff_opts.verify_ctx)) {
-            diag.effort_used = BOBCAT_EFFORT_ULTRA_FAST;
-            diag.subblocks_verified = geom.subblocks;
-            diag.flags_out |= BOBCAT_DIAG_FLAG_VERIFIED;
-            memcpy(msg_out, cand_msg, k_bytes);
-            return BOBCAT_OK;
-        }
-        if (diag.verify_calls >= verify_cap) {
-            diag.flags_out |= BOBCAT_DIAG_FLAG_BUDGET_HIT;
-            return BOBCAT_ERR_BUDGET_EXHAUSTED;
-        }
-        return BOBCAT_ERR_REJECTED_UNVERIFIED;
-    }
-
-    auto solve_one_sb = [&](uint32_t sb, bobcat_effort_t stage_eff) noexcept -> bool {
-        return solve_one_subblock_helper(
-            geom, sb, stage_eff, low_ram, live, false /* greedy_only */, false /* single_best_only */,
-            llr_q4, hard_cw, eff_opts, kt,
-            raw, solver_bytes, cand_msg, alt_pool, max_weak_slots, max_alts_per_slot, wp);
-    };
-
-    CandFingerprint128 seen_fps[128];
-    int n_seen_fps = 0;
-
-    auto try_chase_up_to = [&](uint32_t stage_cap) noexcept -> bool {
-        return try_multi_subblock_chase(
-            geom, k_bytes, stage_cap, eff_opts, cand_msg, alt_pool, max_alts_per_slot, wp,
-            seen_fps, n_seen_fps, diag);
-    };
-
-    if (!live) {
-        diag.effort_used = eff_opts.effort;
-        for (uint32_t sb = 0u; sb < geom.subblocks; ++sb) {
-            if (!solve_one_sb(sb, eff_opts.effort)) {
-                return BOBCAT_ERR_UNCORRECTABLE;
-            }
-        }
-        cand_msg[k_bytes - 1u] &= tail_byte_mask(geom.k_bits);
-        diag.flags_out |= BOBCAT_DIAG_FLAG_UNVERIFIED_BEST;
-        memcpy(msg_out, cand_msg, k_bytes);
-        return BOBCAT_OK;
-    }
-
-    // 1-Pass Clean-Frame Pre-Check across all `S` sub-blocks (`~4 us * S`, bails immediately on 2nd
-    // non-coherent sub-block, rescuing at most 1 non-greedy sub-block when `S >= 4` so even `65536/32768`
-    // p95/p99 stays ~350-400 us; records `skip_fp` on rejection for `0` duplicate verify calls!).
-    if (diag.verify_calls < verify_cap) {
-        const uint32_t max_rescues = (!low_ram && geom.subblocks >= 4u && verify_cap >= 2u) ? 1u : 0u;
-        const bool allow_greedy_fano = (verify_cap >= 2u);
-        uint32_t n_fail = 0u;
-        uint32_t failed_sb = 0u;
-        for (uint32_t sb = 0u; sb < geom.subblocks; ++sb) {
-            if (!solve_one_subblock_helper(
-                    geom, sb, BOBCAT_EFFORT_ULTRA_FAST, low_ram, live,
-                    true /* greedy_only */, !allow_greedy_fano /* single_best_only: carries strict_only flag */,
-                    llr_q4, hard_cw, eff_opts, kt,
-                    raw, solver_bytes, cand_msg, alt_pool, max_weak_slots, max_alts_per_slot, wp)) {
-                failed_sb = sb;
-                ++n_fail;
-                if (n_fail > max_rescues) {
-                    break;
-                }
-            }
-        }
-        bool greedy_all_ok = (n_fail == 0u);
-        if (n_fail == 1u && n_fail <= max_rescues) {
-            greedy_all_ok = solve_one_subblock_helper(
-                geom, failed_sb, BOBCAT_EFFORT_ULTRA_FAST, low_ram, live,
-                false /* greedy_only */, true /* single_best_only */,
-                llr_q4, hard_cw, eff_opts, kt,
-                raw, solver_bytes, cand_msg, alt_pool, max_weak_slots, max_alts_per_slot, wp);
-        }
-        if (greedy_all_ok) {
-            cand_msg[k_bytes - 1u] &= tail_byte_mask(geom.k_bits);
-            ++diag.verify_calls;
-            if (eff_opts.verify_cb(cand_msg, geom.k_bits, eff_opts.verify_ctx)) {
-                diag.effort_used = BOBCAT_EFFORT_ULTRA_FAST;
-                diag.subblocks_verified = geom.subblocks;
-                diag.flags_out |= BOBCAT_DIAG_FLAG_VERIFIED;
-                memcpy(msg_out, cand_msg, k_bytes);
-                return BOBCAT_OK;
-            }
-            if (diag.verify_calls >= verify_cap) {
-                diag.effort_used = eff_opts.effort;
-                diag.flags_out |= BOBCAT_DIAG_FLAG_BUDGET_HIT;
-                return BOBCAT_ERR_BUDGET_EXHAUSTED;
-            }
-            seen_fps[n_seen_fps++] = hash_cand_bytes_128(cand_msg, k_bytes);
-        }
-        memset(cand_msg, 0, k_bytes);
-    }
-
-    uint32_t ufast_cap = 0u, fast_cap = 0u, bal_cap = 0u, deep_cap = 0u;
-    compute_multi_sb_stage_caps(eff_opts.effort, verify_cap, ufast_cap, fast_cap, bal_cap, deep_cap, geom.subblocks);
-    if (eff_opts.effort == BOBCAT_EFFORT_DEEP && geom.subblocks >= 4u && verify_cap > 24u) {
-        // Reserve 16 whole-frame checks (>= 8) for DEEP while giving BALANCED Chase enough headroom
-        // before DEEP overwrites `wp` across multi-subblock frames (`S >= 4`).
-        const uint32_t want_bal = (verify_cap <= 64u) ? (verify_cap - 16u) : 48u;
-        if (want_bal > bal_cap) bal_cap = want_bal;
-    }
-
-    const bobcat_effort_t init_eff =
-        (ufast_cap > 0u) ? BOBCAT_EFFORT_ULTRA_FAST
-                         : ((fast_cap > 0u) ? BOBCAT_EFFORT_FAST
-                                            : ((bal_cap > 0u) ? BOBCAT_EFFORT_BALANCED : eff_opts.effort));
-    bobcat_effort_t stage_used = init_eff;
-    bobcat_effort_t sb_eff[64];
-    for (uint32_t sb = 0u; sb < geom.subblocks; ++sb) {
-        bobcat_effort_t cur_e = init_eff;
-        bool ok = solve_one_sb(sb, cur_e);
-        if (!ok && cur_e == BOBCAT_EFFORT_ULTRA_FAST && eff_opts.effort == BOBCAT_EFFORT_FAST) {
-            cur_e = BOBCAT_EFFORT_FAST;
-            ok = solve_one_sb(sb, cur_e);
-        }
-        if (!ok && static_cast<int>(cur_e) < static_cast<int>(BOBCAT_EFFORT_BALANCED) &&
-            static_cast<int>(eff_opts.effort) >= static_cast<int>(BOBCAT_EFFORT_BALANCED)) {
-            cur_e = BOBCAT_EFFORT_BALANCED;
-            ok = solve_one_sb(sb, cur_e);
-        }
-        if (!ok && cur_e != BOBCAT_EFFORT_DEEP && eff_opts.effort == BOBCAT_EFFORT_DEEP) {
-            cur_e = BOBCAT_EFFORT_DEEP;
-            ok = solve_one_sb(sb, cur_e);
-        }
-        if (!ok) {
-            diag.effort_used = eff_opts.effort;
-            return BOBCAT_ERR_REJECTED_UNVERIFIED;
-        }
-        sb_eff[sb] = cur_e;
-        if (static_cast<int>(cur_e) > static_cast<int>(stage_used)) {
-            stage_used = cur_e;
-        }
-    }
-    const uint32_t init_cap =
-        (init_eff == BOBCAT_EFFORT_ULTRA_FAST)
-            ? ufast_cap
-            : ((init_eff == BOBCAT_EFFORT_FAST)
-                   ? fast_cap
-                   : ((init_eff == BOBCAT_EFFORT_BALANCED) ? bal_cap : verify_cap));
-    if (try_chase_up_to(init_cap)) {
-        diag.effort_used = stage_used;
-        diag.subblocks_verified = geom.subblocks;
-        diag.flags_out |= BOBCAT_DIAG_FLAG_VERIFIED;
-        memcpy(msg_out, cand_msg, k_bytes);
-        return BOBCAT_OK;
-    }
-
-    auto escalate_weakest = [&](bobcat_effort_t next_eff) noexcept {
-        uint32_t order[64];
-        for (uint32_t sb = 0u; sb < geom.subblocks; ++sb) order[sb] = sb;
-        for (uint32_t i = 1u; i < geom.subblocks; ++i) {
-            const uint32_t cur = order[i];
-            const int32_t m_cur = wp.sb_margin[cur];
-            uint32_t j = i;
-            while (j > 0u && wp.sb_margin[order[j - 1u]] > m_cur) {
-                order[j] = order[j - 1u];
-                --j;
-            }
-            order[j] = cur;
-        }
-        const uint32_t lim = (geom.subblocks < uint32_t(max_weak_slots))
-                                 ? geom.subblocks
-                                 : static_cast<uint32_t>(max_weak_slots);
-        for (uint32_t i = 0u; i < lim; ++i) {
-            const uint32_t sb = order[i];
-            if (static_cast<int>(sb_eff[sb]) < static_cast<int>(next_eff)) {
-                if (solve_one_sb(sb, next_eff)) {
-                    sb_eff[sb] = next_eff;
-                }
-            }
-        }
-    };
-
-    if (fast_cap > diag.verify_calls && static_cast<int>(init_eff) < static_cast<int>(BOBCAT_EFFORT_FAST)) {
-        if (static_cast<int>(stage_used) < static_cast<int>(BOBCAT_EFFORT_FAST)) {
-            stage_used = BOBCAT_EFFORT_FAST;
-        }
-        escalate_weakest(BOBCAT_EFFORT_FAST);
-        if (try_chase_up_to(fast_cap)) {
-            diag.effort_used = stage_used;
-            diag.subblocks_verified = geom.subblocks;
-            diag.flags_out |= BOBCAT_DIAG_FLAG_VERIFIED;
-            memcpy(msg_out, cand_msg, k_bytes);
-            return BOBCAT_OK;
-        }
-    }
-    if (bal_cap > diag.verify_calls && static_cast<int>(init_eff) < static_cast<int>(BOBCAT_EFFORT_BALANCED)) {
-        if (static_cast<int>(stage_used) < static_cast<int>(BOBCAT_EFFORT_BALANCED)) {
-            stage_used = BOBCAT_EFFORT_BALANCED;
-        }
-        escalate_weakest(BOBCAT_EFFORT_BALANCED);
-        if (try_chase_up_to(bal_cap)) {
-            diag.effort_used = stage_used;
-            diag.subblocks_verified = geom.subblocks;
-            diag.flags_out |= BOBCAT_DIAG_FLAG_VERIFIED;
-            memcpy(msg_out, cand_msg, k_bytes);
-            return BOBCAT_OK;
-        }
-    }
-    if (deep_cap > diag.verify_calls && init_eff != BOBCAT_EFFORT_DEEP) {
-        stage_used = BOBCAT_EFFORT_DEEP;
-        escalate_weakest(BOBCAT_EFFORT_DEEP);
-        if (try_chase_up_to(deep_cap)) {
-            diag.effort_used = stage_used;
-            diag.subblocks_verified = geom.subblocks;
-            diag.flags_out |= BOBCAT_DIAG_FLAG_VERIFIED;
-            memcpy(msg_out, cand_msg, k_bytes);
-            return BOBCAT_OK;
-        }
-    }
-
-    diag.effort_used = eff_opts.effort;
-
-    if (diag.verify_calls >= verify_cap) {
-        diag.flags_out |= BOBCAT_DIAG_FLAG_BUDGET_HIT;
-        return BOBCAT_ERR_BUDGET_EXHAUSTED;
-    }
-    return BOBCAT_ERR_REJECTED_UNVERIFIED;
-}
-
 static bobcat_status_t decode_common_entry(
     uint32_t n_bits,
     uint32_t k_bits,
@@ -1354,11 +783,6 @@ static bobcat_status_t decode_common_entry(
     if (kt == nullptr) {
         return BOBCAT_ERR_UNSUPPORTED_ISA;
     }
-    if constexpr (kIsSlimZtBuild) {
-        if (!fec::wire_rc2::slim_zt_shape_supported(n_bits, k_bits)) {
-            return BOBCAT_ERR_UNSUPPORTED_PROFILE;
-        }
-    }
 
     const size_t req_scratch = bobcat_scratch_bytes(
         n_bits, k_bits, eff_opts.effort, eff_opts.flags);
@@ -1385,12 +809,11 @@ static bobcat_status_t decode_common_entry(
         return BOBCAT_ERR_OVERLAP;
     }
 
-    const fec::wire_rc2::PartitionGeometry geom(n_bits, k_bits);
     const uint32_t verify_cap =
         (eff_opts.max_verify_calls == 0u) ? BOBCAT_DEFAULT_VERIFY_CALLS : eff_opts.max_verify_calls;
 
     bobcat_diag_t diag{};
-    diag.subblocks = geom.subblocks;
+    diag.subblocks = 1;
     diag.effort_used = eff_opts.effort;
     diag.isa_used = resolved_isa;
     if ((eff_opts.flags & BOBCAT_FLAG_LOW_RAM_32K) != 0u) {
@@ -1404,11 +827,12 @@ static bobcat_status_t decode_common_entry(
     } else if (k_bits == 1u) {
         status = decode_repetition1_all_n(
             n_bits, llr_q4, hard_cw, eff_opts, verify_cap, msg_out, diag);
-    } else if (!kIsSlimZtBuild && geom.subblocks > 1u) {
-        status = decode_multi_subblocks(
-            geom, llr_q4, hard_cw, eff_opts, verify_cap, kt, scratch, msg_out, diag);
+
+    } else if (n_bits > 96u || (n_bits > 32u && k_bits + 1u == n_bits)) {
+        status = kt->decode_frame(n_bits, k_bits, llr_q4, hard_cw, eff_opts,
+                                  static_cast<uint8_t *>(scratch), msg_out, diag);
     } else {
-        int8_t hard_llr[1024];
+        int8_t hard_llr[96];
         const int8_t *rx_ptr = llr_q4;
         if (rx_ptr == nullptr) {
             for (uint32_t j = 0u; j < n_bits; ++j) {
@@ -1423,8 +847,8 @@ static bobcat_status_t decode_common_entry(
         const uint64_t *pmask = nullptr;
         const uint64_t *pbits = nullptr;
         if (eff_opts.known_mask != nullptr) {
-            fec::wire_rc2::load_subblock_u64(eff_opts.known_mask, 0u, k_bits, mask_u64);
-            fec::wire_rc2::load_subblock_u64(eff_opts.known_bits, 0u, k_bits, bits_u64);
+            fec::short_wire::load_subblock_u64(eff_opts.known_mask, 0u, k_bits, mask_u64);
+            fec::short_wire::load_subblock_u64(eff_opts.known_bits, 0u, k_bits, bits_u64);
             pmask = mask_u64;
             pbits = bits_u64;
         }
@@ -1443,9 +867,7 @@ static bobcat_status_t decode_common_entry(
         sreq.known_bits = pbits;
         sreq.scratch = scratch;
         sreq.scratch_bytes = scratch_bytes;
-        sreq.capture_alts = false;
         sreq.greedy_only = (eff_opts.flags & BOBCAT_FLAG_GREEDY_ONLY) != 0u;
-        sreq.allow_greedy_fano = false;
 
         SingleBlockDecodeOut sout{};
         kt->decode_single_block(sreq, sout);
@@ -1456,13 +878,13 @@ static bobcat_status_t decode_common_entry(
             diag.subblocks_verified = 1u;
             diag.flags_out |= BOBCAT_DIAG_FLAG_VERIFIED;
             memset(msg_out, 0, k_bytes);
-            fec::wire_rc2::store_subblock_u64(sout.u_best, 0u, k_bits, msg_out);
+            fec::short_wire::store_subblock_u64(sout.u_best, 0u, k_bits, msg_out);
             msg_out[k_bytes - 1u] &= tail_byte_mask(k_bits);
             status = BOBCAT_OK;
         } else if (sout.status == BlockSolveStatus::kUnverifiedBest) {
             diag.flags_out |= BOBCAT_DIAG_FLAG_UNVERIFIED_BEST;
             memset(msg_out, 0, k_bytes);
-            fec::wire_rc2::store_subblock_u64(sout.u_best, 0u, k_bits, msg_out);
+            fec::short_wire::store_subblock_u64(sout.u_best, 0u, k_bits, msg_out);
             msg_out[k_bytes - 1u] &= tail_byte_mask(k_bits);
             status = BOBCAT_OK;
         } else if (sout.status == BlockSolveStatus::kBudgetExhausted) {
@@ -1549,7 +971,7 @@ const FecKernelTable *resolve_fec_kernels(
         case BOBCAT_ISA_WASM_SIMD128:
             return fec_kernels_wasm_simd128();
 #endif
-#if !(defined(BOBCAT_SLIM_ZT) && defined(BOBCAT_HAS_FEC_WASM_SIMD128))
+#if !defined(BOBCAT_WASM_ONLY)
         case BOBCAT_ISA_SCALAR:
         default:
             return fec_kernels_scalar();
@@ -1634,29 +1056,12 @@ size_t bobcat_scratch_bytes(
         (flags & ~bobcat::fec_detail::kKnownDecodeFlags) != 0u) {
         return 0u;
     }
-    if constexpr (bobcat::fec_detail::kIsSlimZtBuild) {
-        if (!bobcat::fec::wire_rc2::slim_zt_shape_supported(n_bits, k_bits)) {
-            return 0u;
-        }
-        return ((flags & BOBCAT_FLAG_GREEDY_ONLY) != 0u)
-                   ? bobcat::fec_detail::kFecScratchGreedyBytes
-                   : bobcat::fec_detail::kFecScratchL1Bytes;
-    }
-    if ((flags & BOBCAT_FLAG_GREEDY_ONLY) != 0u) {
-        const bool single_block_8k =
-            (n_bits <= 1024u && n_bits >= 97u) ||
-            (k_bits == 1u) ||
-            (k_bits == n_bits);
-        return single_block_8k
-                   ? bobcat::fec_detail::kFecScratchGreedyBytes
-                   : bobcat::fec_detail::kFecScratchL1Bytes;
-    }
-    if ((flags & BOBCAT_FLAG_LOW_RAM_32K) != 0u ||
-        n_bits <= 96u ||
-        k_bits == 1u ||
-        k_bits == n_bits) {
+
+    if ((flags & BOBCAT_FLAG_GREEDY_ONLY) || k_bits == 1 ||
+        k_bits == n_bits || k_bits + 1 == n_bits)
+        return bobcat::fec_detail::kFecScratchGreedyBytes;
+    if ((flags & BOBCAT_FLAG_LOW_RAM_32K) || n_bits <= 96)
         return bobcat::fec_detail::kFecScratchL1Bytes;
-    }
     return bobcat::fec_detail::kFecScratchL2Bytes;
 }
 
@@ -1675,14 +1080,8 @@ bobcat_status_t bobcat_encode(
     if (bobcat::fec_detail::ranges_overlap(msg_bytes, k_bytes, codeword_bytes, n_bytes)) {
         return BOBCAT_ERR_OVERLAP;
     }
-    if constexpr (bobcat::fec_detail::kIsSlimZtBuild) {
-        if (!bobcat::fec::wire_rc2::slim_zt_shape_supported(n_bits, k_bits)) {
-            return BOBCAT_ERR_UNSUPPORTED_PROFILE;
-        }
-    }
-    return bobcat::fec::wire_rc2::encode_packed_bits(n_bits, k_bits, msg_bytes, codeword_bytes)
-               ? BOBCAT_OK
-               : BOBCAT_ERR_INVALID_ARG;
+
+    return bobcat::fec_detail::encode_frame(n_bits,k_bits,msg_bytes,codeword_bytes);
 }
 
 bobcat_status_t bobcat_decode_soft(
@@ -1936,8 +1335,8 @@ bobcat_status_t bobcat_sip40_open(
     const uint64_t k0 = bobcat::fec_detail::load_le64(mac_key);
     const uint64_t k1 = bobcat::fec_detail::load_le64(mac_key + 8u);
     uint64_t v0 = 0x736f6d6570736575ULL ^ k0;
-    uint64_t v1 = 0x646f72616e646f6dULL ^ k1;
-    uint64_t v2 = 0x6c7967656e657261ULL ^ k0;
+    uint64_t lane_word_1 = 0x646f72616e646f6dULL ^ k1;
+    uint64_t lane_word_2 = 0x6c7967656e657261ULL ^ k0;
     uint64_t v3 = 0x7465646279746573ULL ^ k1;
     const size_t total_len = sizeof(pfx) + p_bytes;
     auto msg_byte = [&](size_t idx) noexcept -> uint8_t {
@@ -1959,8 +1358,8 @@ bobcat_status_t bobcat_sip40_open(
             m |= static_cast<uint64_t>(msg_byte(base + j)) << (8u * j);
         }
         v3 ^= m;
-        bobcat::fec_detail::sipround(v0, v1, v2, v3);
-        bobcat::fec_detail::sipround(v0, v1, v2, v3);
+        bobcat::fec_detail::sipround(v0, lane_word_1, lane_word_2, v3);
+        bobcat::fec_detail::sipround(v0, lane_word_1, lane_word_2, v3);
         v0 ^= m;
     }
     uint64_t last = static_cast<uint64_t>(total_len & 0xFFu) << 56u;
@@ -1969,15 +1368,15 @@ bobcat_status_t bobcat_sip40_open(
         last |= static_cast<uint64_t>(msg_byte(tail_base + j)) << (8u * j);
     }
     v3 ^= last;
-    bobcat::fec_detail::sipround(v0, v1, v2, v3);
-    bobcat::fec_detail::sipround(v0, v1, v2, v3);
+    bobcat::fec_detail::sipround(v0, lane_word_1, lane_word_2, v3);
+    bobcat::fec_detail::sipround(v0, lane_word_1, lane_word_2, v3);
     v0 ^= last;
-    v2 ^= 0xFFULL;
-    bobcat::fec_detail::sipround(v0, v1, v2, v3);
-    bobcat::fec_detail::sipround(v0, v1, v2, v3);
-    bobcat::fec_detail::sipround(v0, v1, v2, v3);
-    bobcat::fec_detail::sipround(v0, v1, v2, v3);
-    const uint64_t calc_tag = (v0 ^ v1 ^ v2 ^ v3) & 0xFFFFFFFFFFULL;
+    lane_word_2 ^= 0xFFULL;
+    bobcat::fec_detail::sipround(v0, lane_word_1, lane_word_2, v3);
+    bobcat::fec_detail::sipround(v0, lane_word_1, lane_word_2, v3);
+    bobcat::fec_detail::sipround(v0, lane_word_1, lane_word_2, v3);
+    bobcat::fec_detail::sipround(v0, lane_word_1, lane_word_2, v3);
+    const uint64_t calc_tag = (v0 ^ lane_word_1 ^ lane_word_2 ^ v3) & 0xFFFFFFFFFFULL;
     if (((calc_tag ^ rx_tag) & 0xFFFFFFFFFFULL) != 0ULL) {
         return BOBCAT_ERR_REJECTED_UNVERIFIED;
     }

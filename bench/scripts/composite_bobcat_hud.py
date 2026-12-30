@@ -156,7 +156,7 @@ def status_bar(draw, state):
     _, badge_width, gap = status_metrics(state)
     if gap < 12:
         raise ValueError(f"Frame {state.frame}: status gap is only {gap:g} px")
-    theme = THEMES[state.phase]
+    theme = THEMES[state.position]
     rounded(draw, (14, 242, 826, 268), 6, "#162033", theme[1])
     label(draw, 26, 255, state.narrative, state.color, 10.5, align="left")
     pill(draw, 820-badge_width/2, 255, state.badge, theme, 10, MONO, h=18, pad=10)

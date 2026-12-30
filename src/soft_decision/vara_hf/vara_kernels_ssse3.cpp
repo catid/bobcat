@@ -218,8 +218,8 @@ static void qc_ldpc_row_minsum_ssse3(
     const __m128i z = _mm_setzero_si128();
 
     int16_t *v0 = var_ptrs[0];
-    int16_t *v1 = var_ptrs[1];
-    int16_t *v2 = var_ptrs[2];
+    int16_t *lane_word_1 = var_ptrs[1];
+    int16_t *lane_word_2 = var_ptrs[2];
     int16_t *v3 = var_ptrs[3];
     int16_t *v4 = (deg == 5u) ? var_ptrs[4] : nullptr;
     int8_t *m0 = msg_ptrs[0];
@@ -246,9 +246,9 @@ static void qc_ldpc_row_minsum_ssse3(
 
         const __m128i u0 = _mm_sub_epi16(_mm_loadu_si128(reinterpret_cast<const __m128i *>(v0 + t)),
                                          _mm_srai_epi16(_mm_unpacklo_epi8(b0, b0), 8));
-        const __m128i u1 = _mm_sub_epi16(_mm_loadu_si128(reinterpret_cast<const __m128i *>(v1 + t)),
+        const __m128i u1 = _mm_sub_epi16(_mm_loadu_si128(reinterpret_cast<const __m128i *>(lane_word_1 + t)),
                                          _mm_srai_epi16(_mm_unpacklo_epi8(b1, b1), 8));
-        const __m128i u2 = _mm_sub_epi16(_mm_loadu_si128(reinterpret_cast<const __m128i *>(v2 + t)),
+        const __m128i u2 = _mm_sub_epi16(_mm_loadu_si128(reinterpret_cast<const __m128i *>(lane_word_2 + t)),
                                          _mm_srai_epi16(_mm_unpacklo_epi8(b2, b2), 8));
         const __m128i u3 = _mm_sub_epi16(_mm_loadu_si128(reinterpret_cast<const __m128i *>(v3 + t)),
                                          _mm_srai_epi16(_mm_unpacklo_epi8(b3, b3), 8));
@@ -290,15 +290,15 @@ static void qc_ldpc_row_minsum_ssse3(
         };
 
         emit_edge(v0 + t, m0 + t, u0, a0);
-        emit_edge(v1 + t, m1 + t, u1, a1);
-        emit_edge(v2 + t, m2 + t, u2, a2);
+        emit_edge(lane_word_1 + t, m1 + t, u1, a1);
+        emit_edge(lane_word_2 + t, m2 + t, u2, a2);
         emit_edge(v3 + t, m3 + t, u3, a3);
         if (deg == 5u) {
             emit_edge(v4 + t, m4 + t, u4, a4);
         }
     }
     if (t < Z) {
-        int16_t *tv[5] = { v0 + t, v1 + t, v2 + t, v3 + t, (deg == 5u) ? (v4 + t) : nullptr };
+        int16_t *tv[5] = { v0 + t, lane_word_1 + t, lane_word_2 + t, v3 + t, (deg == 5u) ? (v4 + t) : nullptr };
         int8_t *tm[5]  = { m0 + t, m1 + t, m2 + t, m3 + t, (deg == 5u) ? (m4 + t) : nullptr };
         qc_ldpc_row_minsum_scalar_impl(tv, tm, deg, Z - t);
     }

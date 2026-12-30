@@ -3,7 +3,6 @@
  *   1. `boxplus_q4_array_impl` (`FNV-1a = 0x836152349828b74b` exact zero-table integer Jacobian)
  *   2. `combine_xor_q4_impl` (`C_P = C_A ^ C_B` soft LLR combining with `kCap = 60` peak normalization)
  *   3. `glare_filter_q4_impl` (`0`-float, `0`-div integer Huber/Tukey saturation attenuation,
- *      `0` NEON q-spills, `0` AVX-512 %zmm-spills, 100% bit-exact across all 6 ISAs!)
  */
 
 namespace layer2_impl {
@@ -143,23 +142,23 @@ void glare_filter_q4_impl(
     if (sat_mask_bytes == nullptr) {
         for (; i + 16u <= count; i += 16u) {
             const v128_t v0  = wasm_v128_load(raw_samples_q3 + i);
-            const v128_t v1  = wasm_v128_load(raw_samples_q3 + i + 8u);
+            const v128_t lane_word_1  = wasm_v128_load(raw_samples_q3 + i + 8u);
             const v128_t mg0 = wasm_i16x8_abs(v0);
-            const v128_t mg1 = wasm_i16x8_abs(v1);
+            const v128_t mg1 = wasm_i16x8_abs(lane_word_1);
             const v128_t om0 = wasm_v128_and(wasm_u16x8_min(mg0, wasm_i16x8_sub(v_144, wasm_u16x8_shr(mg0, 1))),
                                              wasm_u16x8_le(mg0, v_192));
             const v128_t om1 = wasm_v128_and(wasm_u16x8_min(mg1, wasm_i16x8_sub(v_144, wasm_u16x8_shr(mg1, 1))),
                                              wasm_u16x8_le(mg1, v_192));
             const v128_t s0  = wasm_v128_bitselect(wasm_i16x8_neg(om0), om0, wasm_i16x8_lt(v0, v_zero));
-            const v128_t s1  = wasm_v128_bitselect(wasm_i16x8_neg(om1), om1, wasm_i16x8_lt(v1, v_zero));
+            const v128_t s1  = wasm_v128_bitselect(wasm_i16x8_neg(om1), om1, wasm_i16x8_lt(lane_word_1, v_zero));
             wasm_v128_store(out_llr_q4 + i, wasm_i8x16_narrow_i16x8(s0, s1));
         }
     } else {
         for (; i + 16u <= count; i += 16u) {
             const v128_t v0  = wasm_v128_load(raw_samples_q3 + i);
-            const v128_t v1  = wasm_v128_load(raw_samples_q3 + i + 8u);
+            const v128_t lane_word_1  = wasm_v128_load(raw_samples_q3 + i + 8u);
             const v128_t mg0 = wasm_i16x8_abs(v0);
-            const v128_t mg1 = wasm_i16x8_abs(v1);
+            const v128_t mg1 = wasm_i16x8_abs(lane_word_1);
             const size_t mb  = i >> 3u;
             const v128_t sm0 = wasm_i16x8_splat(static_cast<int16_t>(sat_mask_bytes[mb]));
             const v128_t sm1 = wasm_i16x8_splat(static_cast<int16_t>(sat_mask_bytes[mb + 1u]));
@@ -170,7 +169,7 @@ void glare_filter_q4_impl(
             const v128_t om0 = wasm_v128_and(wasm_u16x8_min(mg0, wasm_i16x8_sub(v_144, wasm_u16x8_shr(mg0, 1))), kp0);
             const v128_t om1 = wasm_v128_and(wasm_u16x8_min(mg1, wasm_i16x8_sub(v_144, wasm_u16x8_shr(mg1, 1))), kp1);
             const v128_t s0  = wasm_v128_bitselect(wasm_i16x8_neg(om0), om0, wasm_i16x8_lt(v0, v_zero));
-            const v128_t s1  = wasm_v128_bitselect(wasm_i16x8_neg(om1), om1, wasm_i16x8_lt(v1, v_zero));
+            const v128_t s1  = wasm_v128_bitselect(wasm_i16x8_neg(om1), om1, wasm_i16x8_lt(lane_word_1, v_zero));
             wasm_v128_store(out_llr_q4 + i, wasm_i8x16_narrow_i16x8(s0, s1));
         }
     }
@@ -320,7 +319,7 @@ BOBCAT_FEC_SCALAR_FN void combine_xor_q4_impl(
 //    14x8 Batcher Odd-Even Merge Sort order statistics (Batcher 1968; Tukey 1977) +
 //    Box-Tiao (1968) two-component Gaussian/Cauchy Bayesian mixture LUT + 2x2-quad
 //    halo pedestal subtraction / steep-slope blanking + fused symmetric Q5->Q4 output.
-//    0 floats, 0 divs, 0 allocs, 0 %zmm spills, 0 ARM64 Q-spills, 6-ISA bit-exact!
+
 // ============================================================================
 
 namespace quads224_detail {
@@ -595,12 +594,7 @@ static void prep224_neon_emit(
         const int16x8_t  v_inv_scale = vdupq_n_s16(inv_scale_s16);
         const uint8x16_t v_63_8      = vdupq_n_u8(63);
         const uint8x16_t u_zero8     = vdupq_n_u8(0);
-        const uint8x16x4_t lut64{
-            vld1q_u8(lut_ptr + 0),
-            vld1q_u8(lut_ptr + 16),
-            vld1q_u8(lut_ptr + 32),
-            vld1q_u8(lut_ptr + 48)
-        };
+        const uint8x16x4_t lut64 = vld1q_u8_x4(lut_ptr);
         for (int r = 0; r < 14; ++r) {
             const int16x8_t  vlo   = vmaxq_s16(vld1q_s16(raw_q3 + r * 16), v_min16);
             const int16x8_t  vhi   = vmaxq_s16(vld1q_s16(raw_q3 + r * 16 + 8), v_min16);
@@ -666,12 +660,7 @@ static void prep224_neon_emit(
         const int16x8_t  u_lo     = vqrdmulhq_s16(vshlq_n_s16(a8_lo, 5), v_inv);
         const int16x8_t  u_hi     = vqrdmulhq_s16(vshlq_n_s16(a8_hi, 5), v_inv);
         const uint8x16_t u8       = vminq_u8(vcombine_u8(vqmovun_s16(u_lo), vqmovun_s16(u_hi)), vdupq_n_u8(63));
-        const uint8x16x4_t lut64{
-            vld1q_u8(lut_ptr + 0),
-            vld1q_u8(lut_ptr + 16),
-            vld1q_u8(lut_ptr + 32),
-            vld1q_u8(lut_ptr + 48)
-        };
+        const uint8x16x4_t lut64 = vld1q_u8_x4(lut_ptr);
         const uint8x16_t mag_q5    = vbicq_u8(vqtbl4q_u8(lut64, u8), is_z8);
         const int8x16_t  mag_q4    = vreinterpretq_s8_u8(vrhaddq_u8(mag_q5, vdupq_n_u8(0)));
         const int8x16_t  signed_q4 = vsubq_s8(veorq_s8(mag_q4, sgn8), sgn8);
@@ -684,7 +673,7 @@ template <bool HasSat>
 #if defined(__GNUC__) || defined(__clang__)
 __attribute__((noinline))
 #endif
-static void prep224_q4_core(
+BOBCAT_FEC_COMPACT_SORT static void prep224_q4_core(
     const int16_t *raw_q3,
     const uint8_t *sat_mask28,
     int8_t *out_q4) noexcept {

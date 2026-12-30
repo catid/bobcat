@@ -219,7 +219,7 @@ def block_pose(i, t):
 @dataclass(frozen=True)
 class HudState:
     frame: int
-    phase: str
+    position: str
     narrative: str
     color: str
     badge: str
@@ -248,11 +248,11 @@ CALLOUTS = (("reject", 48, 84), ("errors", 104, 133), ("correlate", 136, 171),
 
 def get_hud_state(f):
     s = timeline(f)
-    _, phase, text, color, badge = next(row for row in STATUS if f < row[0])
+    _, position, text, color, badge = next(row for row in STATUS if f < row[0])
     calls = tuple(name for name, a, b in CALLOUTS if a <= f <= b)
     faces = [add(block_pose(i, t), mul(BAY.axes[1], -17*t))
              for i, t in enumerate(s.blocks) if i in (1, 2)]
-    return HudState(f, phase, text, color, badge, calls,
+    return HudState(f, position, text, color, badge, calls,
                     project(s.sled.origin), project(mul(add(*faces), .5)))
 
 
@@ -365,8 +365,8 @@ def clipped(c):
             (d, .5), (-d, .5), (-.5, d), (-.5, -d))
 
 
-def circle(n, phase=0.):
-    return tuple((cos(2*pi*i/n+phase), sin(2*pi*i/n+phase)) for i in range(n))
+def circle(n, position=0.):
+    return tuple((cos(2*pi*i/n+position), sin(2*pi*i/n+position)) for i in range(n))
 
 
 def bezel(n, profile):

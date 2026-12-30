@@ -484,9 +484,9 @@ int main() {
             CHECK(memcmp(dec_q, pay, 22u) == 0);
         }
 
-        // R2-P0-03 & R2-P0-01 live regression test:
+        // live regression test:
         // (1) VARA_CTRL_WAVA_F24_B20_L12 (cal_ref_bits == min_ref_bits == 128) MUST reject rx_ref=1 and rx_ref=31
-        //     with BOBCAT_ERR_REJECTED_UNVERIFIED (accepted=0, calibrated=0) and accept rx_ref=128!
+        // with BOBCAT_ERR_REJECTED_UNVERIFIED (accepted=0, calibrated=0) and accept rx_ref=128!
         {
             bobcat_verify_policy_t pol_ctrl{};
             CHECK(bobcat_verify_policy_init(&pol_ctrl) == BOBCAT_OK);
@@ -519,7 +519,7 @@ int main() {
             CHECK(bobcat_vara_hf_control_decode(&ctx, &vp, &crx128, ws, &out_rnd, &crep) == BOBCAT_OK);
             CHECK(crep.verify.accepted == 1u && (crep.verify.flags & BOBCAT_V_CALIBRATED) != 0u);
 
-            // R3-P0-02: All 5 VARA control rate regimes (0..4) have distinct calibrated IDs & cross-rate mismatches fail closed!
+            // All 5 VARA control rate regimes (0..4) have distinct calibrated IDs & cross-rate mismatches fail closed!
             static constexpr uint32_t kCtrlRates[5] = { 0u, 1u, 2u, 3u, 4u };
             static constexpr uint32_t kCtrlAlgs[2] = { BOBCAT_CONTROL_WAVA, BOBCAT_CONTROL_EBCH };
             for (uint32_t ctrl_alg : kCtrlAlgs) {
@@ -555,8 +555,8 @@ int main() {
         }
 
         // (2) VARA_BULK_K256_R12_F24_B20_L12 (1-RV, cal_ref_bits == min_ref_bits == 128):
-        //     insufficient ref_total_obs (<128) MUST reject, and uncalibrated repeat round (seen_mask=3, combine_count=2)
-        //     reusing 1-RV calibration_id MUST fail closed with BOBCAT_ERR_CALIBRATION!
+        // insufficient ref_total_obs (<128) MUST reject, and uncalibrated repeat round (seen_mask=3, combine_count=2)
+        // reusing 1-RV calibration_id MUST fail closed with BOBCAT_ERR_CALIBRATION!
         {
             bobcat_verify_policy_t pol_bcell{};
             CHECK(bobcat_verify_policy_init(&pol_bcell) == BOBCAT_OK);
@@ -576,7 +576,7 @@ int main() {
             bobcat_rx_t brx64{ &pol_bcell, { dllrs, 512u, 16u }, { ref128, 64u, 16u } };
             CHECK(bobcat_vara_hf_combine(&ctx, st_c, &rnd, &brx64, ws) == BOBCAT_OK);
             CHECK(bobcat_vara_hf_decode(&ctx, st_c, ws, { guard, 22u }, &rep) == BOBCAT_ERR_REJECTED_UNVERIFIED);
-            // R3-P0-03: 8-bit Q3 round combined into HARQ state MUST fail closed on BOBCAT_TAIL_CELL decode!
+            // 8-bit Q3 round combined into HARQ state MUST fail closed on BOBCAT_TAIL_CELL decode!
             CHECK(bobcat_vara_hf_init(&ctx, &vp, &pol_bcell, { st_mem, st_sz }, &st_c) == BOBCAT_OK);
             int8_t dllrs_q3[512];
             for (int i = 0; i < 512; ++i) dllrs_q3[i] = (dllrs[i] < 0) ? int8_t{-100} : int8_t{100};

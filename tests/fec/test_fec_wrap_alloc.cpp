@@ -1,6 +1,6 @@
 /*
  * Bobcat 1.0.0 — Linker `--wrap=malloc/calloc/realloc/aligned_alloc/posix_memalign/free`
- * Zero-Heap-Allocation Verification Across All 5 Bit-FEC Regimes & Layer-2 Helpers
+ * Zero-Heap-Allocation Verification Across Four Bit-FEC Regimes & Layer-2 Helpers
  * Copyright (c) 2026 Christopher A. Taylor.  All rights reserved.
  * SPDX-License-Identifier: BSD-3-Clause
  */

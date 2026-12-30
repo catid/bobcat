@@ -244,7 +244,7 @@ int main() {
         ref_vit_spec, BOBCAT_MODEL_REFERENCE, 20u, 10u, 1u);
     CHECK(ref_vit_cid != 0u);
 
-    // Verify R2-P0-02: standalone external bobcat_verify() strictly rejects BOBCAT_TAIL_CELL (for any list size 1..64)
+    // Verify standalone external bobcat_verify() strictly rejects BOBCAT_TAIL_CELL (for any list size 1..64)
     {
         const CellSpec ext_cell_l1{ "ext_cell_L1_rejected", BOBCAT_MODEL_SIGN, BOBCAT_TAIL_CELL, ref_vit_cid, 10u, bobcat::verify::kVerifyStandaloneCellTag, 1u, 0u };
         const CellSpec ext_cell_l64{ "ext_cell_L64_rejected", BOBCAT_MODEL_REFERENCE, BOBCAT_TAIL_CELL, ref_vit_cid, 10u, bobcat::verify::kVerifyStandaloneCellTag, 64u, 6u };

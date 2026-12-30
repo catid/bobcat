@@ -7,11 +7,13 @@
 
 #include "internal.hpp"
 #define BOBCAT_WIRE_TU_NS wire_wasm128
-#include "fec_wire_rc2.hpp"
+#include "fec_short_wire.hpp"
 
 #if defined(__wasm_simd128__)
 #include <wasm_simd128.h>
 #endif
+
+#include "detail/fec_platform.hpp"
 
 namespace bobcat::fec_detail {
 
@@ -35,3 +37,7 @@ using bobcat_fec_wasm_simd128_empty_tu_anchor_ = int;
 #endif
 
 } // namespace bobcat::fec_detail
+
+#if defined(BOBCAT_WASM_ONLY)
+#include "detail/fec_wasm_memory.inl"
+#endif

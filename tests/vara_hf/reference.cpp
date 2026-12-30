@@ -41,7 +41,7 @@ static void gen_bhf1_ref_bytes(uint8_t seed, uint8_t out16[16]) {
     }
 }
 
-// Verify Theorem 58 (no lifted 4-cycles, distinct weight-3 p[7] columns) and roadmap 6-cycle counts
+// Verify Theorem 58 (no lifted 4-cycles, distinct weight-3 p[7] columns) and roadmap counts of length-six closed walks
 static int check_qc_graph_properties() {
     static constexpr uint32_t kLifts[5] = { 128u, 256u, 512u, 1024u, 2048u };
     static constexpr uint32_t kExpected6Cycles[5] = { 18u, 8u, 2u, 1u, 0u };
@@ -91,7 +91,7 @@ static int check_qc_graph_properties() {
                         for (uint32_t c1 = c0 + 1u; c1 < 32u; ++c1) {
                             for (uint32_t c2 = c1 + 1u; c2 < 32u; ++c2) {
                                 const uint32_t cs[3] = { c0, c1, c2 };
-                                // Two undirected 6-cycle orientations on K_{3,3}:
+                                // Two undirected closed walks of length six on K_{3,3}:
                                 // Orientation A: (r0,c0)-(r0,c1)-(r1,c1)-(r1,c2)-(r2,c2)-(r2,c0)
                                 // Orientation B: (r0,c0)-(r0,c2)-(r1,c2)-(r1,c1)-(r2,c1)-(r2,c0)
                                 static constexpr uint8_t perms[6][3] = {
@@ -238,15 +238,15 @@ int main() {
             sym_pos[i] = y;
             sym_neg[i] = static_cast<int16_t>(-y);
         }
-        uint32_t v1 = 0u;
-        CHECK(bobcat_vara_hf_qrn(&ctx, &qp, { pilots, 9u * sizeof(int16_t) }, { sym_pos, sizeof(sym_pos) }, { &v1, sizeof(v1) }, { out_pos, sizeof(out_pos) }) == BOBCAT_OK);
-        CHECK(bobcat_vara_hf_qrn(&ctx, &qp, { pilots, 9u * sizeof(int16_t) }, { sym_neg, sizeof(sym_neg) }, { &v1, sizeof(v1) }, { out_neg, sizeof(out_neg) }) == BOBCAT_OK);
+        uint32_t lane_word_1 = 0u;
+        CHECK(bobcat_vara_hf_qrn(&ctx, &qp, { pilots, 9u * sizeof(int16_t) }, { sym_pos, sizeof(sym_pos) }, { &lane_word_1, sizeof(lane_word_1) }, { out_pos, sizeof(out_pos) }) == BOBCAT_OK);
+        CHECK(bobcat_vara_hf_qrn(&ctx, &qp, { pilots, 9u * sizeof(int16_t) }, { sym_neg, sizeof(sym_neg) }, { &lane_word_1, sizeof(lane_word_1) }, { out_neg, sizeof(out_neg) }) == BOBCAT_OK);
         for (uint32_t i = 0u; i < 128u; ++i) {
             CHECK(out_neg[i] == -out_pos[i]);
         }
     }
 
-    // 4. Exact finite-sample P=9 QRN scale (1910338) & blanking-boundary vectors (P0-02)
+    // 4. Exact finite-sample P=9 QRN scale (1910338) & blanking-boundary vectors
     {
         bobcat_context_t ctx{};
         CHECK(bobcat_context_init(&ctx, BOBCAT_ISA_SCALAR, 0u) == BOBCAT_OK);

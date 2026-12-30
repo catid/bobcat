@@ -1135,14 +1135,14 @@ fn tc63_strict_vs_ignore_filler_parity_and_singleton_tail_cell_guard() {
         Some(Status::Calibration | Status::InvalidArg)
     ));
 
-    // R3-NIT-03: String-literal-aware JSON brace parser handles embedded '{', '}', and '\"' inside strings
+    // String-literal-aware JSON brace parser handles embedded '{', '}', and '\"' inside strings
     let synthetic_json = r#"{"cells":[{"note":"braces { } and \"escaped } {\" inside string","profile":"SYN_TEST","calibration_id":12345,"model":1,"fa_bits":20,"odds_bits":8,"looks":1,"es_n0_q20":2097152,"sigma2_q20":262144}]}"#;
     let syn_rec = parse_calibration_cell_from_json(synthetic_json, "SYN_TEST").expect("parsed synthetic record");
     assert_eq!(syn_rec.calibration_id, 12345);
     assert_eq!(syn_rec.es_n0_q20, Some(2_097_152));
     assert_eq!(syn_rec.sigma2_q20, Some(262_144));
 
-    // R3-P0-01: Default 0 dB (es_n0_q20 = 1_048_576, sigma2_q20 = 524_288) MUST fail closed under BOBCAT_TAIL_CELL
+    // Default 0 dB (es_n0_q20 = 1_048_576, sigma2_q20 = 524_288) MUST fail closed under BOBCAT_TAIL_CELL
     let m17_cell = lookup_calibration_cell("SHORT_M17_ML_B8_L1").expect("SHORT_M17_ML_B8_L1 cell");
     let m17_p = GolayShortParams::new(ShortProfile::M17, ShortAlgorithm::Ml);
     let m17_msg = [0xA5u8, 0x70u8];
@@ -1347,7 +1347,7 @@ fn optical_short_batch_llr_stacker_and_symmetry_encoders() {
     assert_eq!(brep.second_metric(), 24576);
     assert_eq!(brep.llr_margin(), 24576);
 
-    // R2 P1-2: 1-bit Bonferroni boundary (F=20 accepts vs F=21 rejects at eff=128 -> J=7,
+    // 1-bit Bonferroni boundary (F=20 accepts vs F=21 rejects at eff=128 -> J=7,
     // plus non-power-of-two looks=32 -> J=5 accepts vs looks=33 -> J=6 rejects at F=20)
     let p_m17_pol = GolayShortParams::new(ShortProfile::M17, ShortAlgorithm::Ml)
         .with_flags(BOBCAT_SHORT_FLAG_POLARITY_INVARIANT);
@@ -1389,7 +1389,7 @@ fn optical_short_batch_llr_stacker_and_symmetry_encoders() {
 
 
 #[test]
-fn wave4_plan_diag_lazy_ws_gray_chase2_ccsds_and_dmin_tail() {
+fn plan_diag_lazy_ws_gray_chase2_ccsds_and_dmin_tail() {
     let ctx = Context::with_flags(Isa::Auto, BOBCAT_EXPERIMENTAL_ADSB).unwrap();
 
     // 1. B-19 + B-31: Lazy Workspace rx_scratch & multithreaded shared Plan (`Send + Sync`)
@@ -1568,10 +1568,10 @@ fn wave4_plan_diag_lazy_ws_gray_chase2_ccsds_and_dmin_tail() {
 
 
 #[test]
-fn wave4_r2_dmin_tail_31v32_adsb_plan_diag_invalidation_and_edge_guards() {
+fn dmin_tail_31v32_adsb_plan_diag_invalidation_and_edge_guards() {
     let ctx = Context::with_flags(Isa::Auto, BOBCAT_EXPERIMENTAL_ADSB).unwrap();
 
-    // 1. R1-P0-01 + R1-P1-04: DMIN_TAIL 31-vs-32 nonzero post-scale reference gate & geometry metadata
+    // 1. + DMIN_TAIL 31-vs-32 nonzero post-scale reference gate & geometry metadata
     let osd_stock = OsdParams::ebch128(2);
     let osd_dmin = OsdParams::ebch128(2).with_flags(BOBCAT_OSD_FLAG_DMIN_TAIL);
     let dmin_plan = Plan::new(&ctx, &PlanSpec::osd(&osd_dmin)).unwrap();
@@ -1660,7 +1660,7 @@ fn wave4_r2_dmin_tail_31v32_adsb_plan_diag_invalidation_and_edge_guards() {
     assert_eq!(rep_stock.flags() & BOBCAT_V_EXPERIMENTAL, 0);
     assert!(rep_dmin.log_post_ratio() >= rep_stock.log_post_ratio());
 
-    // 2. R1-P1-04: Multi-word RS1B Plan geometry advertises min_looks == batch
+    // 2. Multi-word RS1B Plan geometry advertises min_looks == batch
     let rs_p = Rs1bParams::qr(26, 9).with_soft_mode(Rs1bSoftMode::GmdChase);
     let rs_plan4 = Plan::new(&ctx, &PlanSpec::rs1b(&rs_p, 4)).unwrap();
     assert_eq!(rs_plan4.geometry().min_looks(), 4);
@@ -1684,7 +1684,7 @@ fn wave4_r2_dmin_tail_31v32_adsb_plan_diag_invalidation_and_edge_guards() {
         .unwrap();
     assert_eq!(&dec4[..], &cw4[..]);
 
-    // 3. R1-P1-01 + R1-P1-14: Compiled ADS-B Plan decoded_bytes() == 14 round-trip & wrong-codec rejection
+    // 3. + Compiled ADS-B Plan decoded_bytes() == 14 round-trip & wrong-codec rejection
     let adsb_p = AdsbParams::new(
         BOBCAT_EXPERIMENTAL_ADSB,
         BOBCAT_NO_INDEX,
@@ -1738,7 +1738,7 @@ fn wave4_r2_dmin_tail_31v32_adsb_plan_diag_invalidation_and_edge_guards() {
     );
     assert_eq!(wrong_out, [0xAAu8; 26]);
 
-    // 4. R1-P1-08: Stale workspace soft_diag invalidated by standalone verify AND early validation failure
+    // 4. Stale workspace soft_diag invalidated by standalone verify AND early validation failure
     ws.ensure_len(verify_workspace_bytes(4).unwrap()).unwrap();
     assert_eq!(
         dmin_plan
@@ -1784,7 +1784,7 @@ fn wave4_r2_dmin_tail_31v32_adsb_plan_diag_invalidation_and_edge_guards() {
         "early validation failure on Workspace must clear prior soft_diag"
     );
 
-    // 5. R1-P2-16 + R1-P2-17 + R1-P2-19: Empty LLR slice width=0, oversized single-frame reports, checked ccsds_rs
+    // 5. + + Empty LLR slice width=0, oversized single-frame reports, checked ccsds_rs
     let gp = GolayShortParams::new(ShortProfile::M17, ShortAlgorithm::Ml);
     let g_plan = Plan::new(&ctx, &PlanSpec::golay_short(&gp)).unwrap();
     let mut g_ws = g_plan.new_workspace().unwrap();
@@ -2081,7 +2081,7 @@ fn qr_model2_v5_q_masked_grid_soft_and_plan_roundtrip() {
         .unwrap();
     assert_eq!(dec, msg);
 
-    // Self-describing QrModel2Params::auto_grid() + default Rs1bParams::qr() soft decode
+    // Self-describing QrModel2Params::auto_grid + default Rs1bParams::qr soft decode
     let mut auto_ws = Workspace::new(BOBCAT_QR_MAX_WORKSPACE_BYTES).unwrap();
     let mut auto_dec = vec![0xA5u8; BOBCAT_QR_MAX_DATA_BYTES];
     let auto_pol = VerifyPolicy::new().unwrap();

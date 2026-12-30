@@ -21,9 +21,7 @@ static inline void fill_bytes(void *dst, uint8_t val, size_t n) noexcept {
 }
 
 alignas(64) uint8_t scratch[32768];
-#if !defined(BOBCAT_SLIM_ZT_TEST)
 alignas(64) uint8_t large[524288];
-#endif
 
 struct Trace {
     uint64_t h = 14695981039346656037ULL;
@@ -114,7 +112,6 @@ uint64_t run_l1_suite(bobcat_isa_t isa, bool include_1024_512) {
     return trace.h;
 }
 
-#if !defined(BOBCAT_SLIM_ZT_TEST)
 uint64_t l2_trace_all_efforts(bobcat_isa_t isa, uint8_t fill) {
     Trace trace;
     uint32_t seed = 518;
@@ -149,7 +146,6 @@ uint64_t l2_trace_all_efforts(bobcat_isa_t isa, uint8_t fill) {
     }
     return trace.h;
 }
-#endif
 
 } // namespace
 
@@ -160,11 +156,9 @@ extern "C" __attribute__((visibility("default"))) uint64_t wasm_trellis_l1_gen(u
 extern "C" __attribute__((visibility("default"))) uint64_t wasm_trellis_l1_full(uint32_t isa_id) {
     return run_l1_suite(static_cast<bobcat_isa_t>(isa_id), true);
 }
-#if !defined(BOBCAT_SLIM_ZT_TEST)
 extern "C" __attribute__((visibility("default"))) uint64_t wasm_trellis_l2(uint32_t isa_id, uint32_t fill) {
     return l2_trace_all_efforts(static_cast<bobcat_isa_t>(isa_id), static_cast<uint8_t>(fill));
 }
-#endif
 #else
 int main() {
     constexpr bobcat_isa_t tiers[] = {
@@ -180,10 +174,8 @@ int main() {
     if (!ref_l1_general || ref_l1_general == 1 || !ref_l1_full || ref_l1_full == 1) {
         return 1;
     }
-#if !defined(BOBCAT_SLIM_ZT_TEST)
     const uint64_t ref_l2 = l2_trace_all_efforts(BOBCAT_ISA_SCALAR, 0x00);
     if (!ref_l2 || ref_l2 == 1) return 1;
-#endif
     for (auto isa : tiers) {
         const uint64_t d_gen  = run_l1_suite(isa, false);
         if (d_gen == 1 && isa != BOBCAT_ISA_SCALAR) continue;
@@ -193,7 +185,6 @@ int main() {
                     static_cast<unsigned long long>(d_gen),
                     static_cast<unsigned long long>(d_full));
         if (d_gen != ref_l1_general || d_full != ref_l1_full) return 1;
-#if !defined(BOBCAT_SLIM_ZT_TEST)
         const uint64_t d_l2_00 = l2_trace_all_efforts(isa, 0x00);
         const uint64_t d_l2_55 = l2_trace_all_efforts(isa, 0x55);
         const uint64_t d_l2_a6 = l2_trace_all_efforts(isa, 0xa6);
@@ -201,7 +192,6 @@ int main() {
         if (d_l2_00 != ref_l2 || d_l2_55 != ref_l2 || d_l2_a6 != ref_l2) {
             return 1;
         }
-#endif
     }
     return 0;
 }

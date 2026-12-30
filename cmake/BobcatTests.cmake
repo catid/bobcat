@@ -1,3 +1,10 @@
+add_executable(test_tbcc_rank tests/fec/test_tbcc_rank.cpp)
+target_compile_features(test_tbcc_rank PRIVATE cxx_std_20)
+target_compile_options(test_tbcc_rank PRIVATE -UNDEBUG)
+foreach(length IN ITEMS 97 128 512 513 640)
+    add_test(NAME test_fec_rank_${length} COMMAND test_tbcc_rank ${length} ${length})
+endforeach()
+
 enable_testing()
 find_package(Threads REQUIRED)
 
@@ -31,9 +38,6 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/fec/test_fec_dogfood_regressions.cp
     if(BOBCAT_TEST_CXX_FLAGS)
         target_compile_options(test_fec_dogfood_regressions PRIVATE ${BOBCAT_TEST_CXX_FLAGS})
     endif()
-    if(BOBCAT_SLIM_ZT)
-        target_compile_definitions(test_fec_dogfood_regressions PRIVATE BOBCAT_SLIM_ZT_TEST=1)
-    endif()
     target_link_libraries(test_fec_dogfood_regressions PRIVATE bobcat::bobcat Threads::Threads)
     add_test(NAME test_fec_dogfood_regressions COMMAND test_fec_dogfood_regressions)
 endif()
@@ -43,14 +47,10 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/fec/test_fec_trellis_order.cpp")
     if(BOBCAT_TEST_CXX_FLAGS)
         target_compile_options(test_fec_trellis_order PRIVATE ${BOBCAT_TEST_CXX_FLAGS})
     endif()
-    if(BOBCAT_SLIM_ZT)
-        target_compile_definitions(test_fec_trellis_order PRIVATE BOBCAT_SLIM_ZT_TEST=1)
-    endif()
     target_link_libraries(test_fec_trellis_order PRIVATE bobcat::bobcat Threads::Threads)
     add_test(NAME test_fec_trellis_order COMMAND test_fec_trellis_order)
 endif()
 
-if(NOT BOBCAT_SLIM_ZT)
 if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/fec/test_fec_c99_abi.c")
     add_executable(test_fec_c99_abi tests/fec/test_fec_c99_abi.c)
     if(BOBCAT_TEST_C_FLAGS)
@@ -78,6 +78,12 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/fec/test_fec_6isa_parity.cpp")
     endif()
     target_link_libraries(test_fec_6isa_parity PRIVATE bobcat::bobcat Threads::Threads)
     add_test(NAME test_fec_6isa_parity COMMAND test_fec_6isa_parity)
+    add_executable(test_fec_timing EXCLUDE_FROM_ALL tests/fec/test_fec_6isa_parity.cpp)
+    target_compile_definitions(test_fec_timing PRIVATE BOBCAT_TIMING_TEST=1)
+    target_link_libraries(test_fec_timing PRIVATE bobcat::bobcat Threads::Threads)
+    add_executable(test_fec_frames tests/fec/frame_probe.cpp)
+    target_link_libraries(test_fec_frames PRIVATE bobcat::bobcat)
+    add_test(NAME test_fec_frames COMMAND test_fec_frames 1 check)
 endif()
 
 if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/fec/test_fec_cxx20_alloc.cpp")
@@ -139,7 +145,6 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/fec/test_fec_short_and_osd_decoders
     target_link_libraries(test_fec_short_and_osd_decoders PRIVATE bobcat::bobcat Threads::Threads)
     add_test(NAME test_fec_short_and_osd_decoders COMMAND test_fec_short_and_osd_decoders)
 endif()
-endif() # NOT BOBCAT_SLIM_ZT
 
 # ----------------------------------------------------------------------------
 # 1. Dual-Library Coexistence Tests (`libbobcat` + `libbobcat_soft_decision`)
@@ -228,9 +233,9 @@ if(BOBCAT_BUILD_SOFT_DECISION)
         test_alloc
         test_threads
         test_adversarial
-        test_round2_regressions
-        test_round3_regressions
-        test_round4_breakthroughs
+        test_decoder_contracts
+        test_companion_validation
+        test_companion_bounds
     )
         if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/${_cxx_test}.cpp")
             add_executable(${_cxx_test} "tests/${_cxx_test}.cpp")

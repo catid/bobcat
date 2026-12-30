@@ -149,7 +149,7 @@ def _configure_msvc_clang_cl(
         except OSError:
             pass
     if is_clang:
-        # R3-P0-02: Mutate option lists IN PLACE so setuptools' cached _ldflags references stay scrubbed!
+        # Mutate option lists IN PLACE so setuptools' cached _ldflags references stay scrubbed!
         for attr in (
             "compile_options",
             "compile_options_debug",

@@ -284,7 +284,7 @@ def verify_build_manifest(
     bobcat_sha: str,
     git_sha_resolver=resolve_git_sha,
 ) -> tuple[Path, dict[str, Any]]:
-    """R2-P1-08 + R4-P1-03: Unconditionally verify schema-v2 manifest, libbobcat.so SHA-256,
+    """Unconditionally verify schema 2 manifest, libbobcat.so SHA-256,
     bobcat_git_sha, KA9Q libfec.so, and every competitor binary/archive/checkout."""
     bin_dir = sandbox / "bin"
     manifest_path = sandbox / "build_manifest.json"
@@ -308,7 +308,7 @@ def verify_build_manifest(
         raise AssertionError(
             f"bobcat-bench-bobcat binary drift vs build_manifest.json ({act_bobcat_adapter_sha} != {exp_bobcat_adapter_sha!r})"
         )
-    # R4-P1-03: Unconditionally verify the selected libbobcat.so digest regardless of path spelling!
+    # Unconditionally verify the selected libbobcat.so digest regardless of path spelling!
     exp_libbobcat_path = str(build_manifest.get("libbobcat_so_path", "")).strip()
     exp_libbobcat_sha = str(build_manifest.get("libbobcat_so_sha256", "")).strip()
     if not exp_libbobcat_path or len(exp_libbobcat_sha) != 64:
@@ -410,18 +410,18 @@ def run_manifest_self_test() -> None:
                 verify_build_manifest(sb, lib_p or (sb / "build_bobcat/libbobcat.so"), sha, fake_git)
             except AssertionError:
                 return
-            raise RuntimeError(f"R4-P1-03 self-test failed to reject: {label}")
+            raise RuntimeError(f"self-test failed to reject: {label}")
 
         # 2. Tampered libbobcat.so at a DIFFERENT path MUST FAIL (previously bypassed!)
         _expect_fail("different-path tampered libbobcat.so", lib_p=sb / "alt_build/libbobcat_tampered.so")
         # 3. Empty libbobcat_so_path / libbobcat_so_sha256 MUST FAIL
         _expect_fail("empty libbobcat_so_path", lambda m: m.__setitem__("libbobcat_so_path", ""))
         _expect_fail("empty libbobcat_so_sha256", lambda m: m.__setitem__("libbobcat_so_sha256", ""))
-        # 4. Schema v1 MUST FAIL
+        # 4. Schema 1 MUST FAIL
         _expect_fail("schema_version=1", lambda m: m.__setitem__("schema_version", 1))
         # 5. Mismatched bobcat_git_sha MUST FAIL
         _expect_fail("bobcat_git_sha mismatch", sha="c" * 40)
-    print("PASS: run_oss_shootout.py --self-test (R4-P1-03 unconditional manifest/digest/SHA checks verified)")
+    print("PASS: run_oss_shootout.py --self-test (unconditional manifest/digest/SHA checks verified)")
 
 
 def main() -> int:
@@ -633,7 +633,7 @@ def main() -> int:
                     popcnt = sum(b.bit_count() for b in mask_bytes)
                     if popcnt == acc_f:
                         valid_mask = m_low
-            # R5-P1-05: Enforce exact schedule-derived accepted_samples (uniform s % F on B=1,
+            # Enforce exact schedule-derived accepted_samples (uniform s % F on B=1,
             # or all samples on fully accepted B=F batches) before publishing split accepted percentiles.
             if frames_v <= 0 or raw_samples <= 0 or (raw_samples % frames_v) != 0:
                 raise AssertionError(
@@ -689,7 +689,7 @@ def main() -> int:
             acc_p99 = rec["accepted_p99_ns"]
             acc_f = int(rec["accepted_frames"])
             batch = int(rec["batch"])
-            # R4-P1-12: Require exact accepted-frame bitmask, measured sample count, frame identity, and split accepted timing
+            # Require exact accepted-frame bitmask, measured sample count, frame identity, and split accepted timing
             matched_outcomes = (
                 acc_f == bobcat_b1_acc_frames
                 and int(rec["wrong_frames"]) == 0

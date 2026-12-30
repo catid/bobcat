@@ -8,16 +8,16 @@
  * instructions exist in the Python extension wrapper.
  *
  * Provides:
- *   - Compile-time C11 _Static_assert(_Generic(...)) signature verification
- *     across all 67 BOBCAT_SOFT_DECISION_1.0 C99 ABI functions and 28 ABI structs.
- *   - Cross-platform POSIX/Win32 NativeContext, NativePlan, NativeWorkspace
- *     (64B-aligned arena + mutex + PEP 3118 buffer + soft/hard workspace diag),
- *     NativeVaraState, ChannelModel, VerifyPolicy, VerifyResult, HardResult,
- *     SoftResult (Result), and ShortBatchResult.
- *   - METH_FASTCALL zero-heap-allocation hot-path trampolines (0 B current /
- *     0 B peak in Python tracemalloc, 0 C malloc) with GIL release, strict
- *     C-contiguous stride/dtype/alignment validation, and immediate
- *     PyBuffer_Release before exception materialization.
+ * - Compile-time C11 _Static_assert(_Generic(...)) signature verification
+ * across all 67 BOBCAT_SOFT_DECISION_1.0 C99 ABI functions and 28 ABI structs.
+ * - Cross-platform POSIX/Win32 NativeContext, NativePlan, NativeWorkspace
+ * (64B-aligned arena + mutex + PEP 3118 buffer + soft/hard workspace diag),
+ * NativeVaraState, ChannelModel, VerifyPolicy, VerifyResult, HardResult,
+ * SoftResult (Result), and ShortBatchResult.
+ * - METH_FASTCALL zero-heap-allocation hot-path trampolines (0 B current /
+ * 0 B peak in Python tracemalloc, 0 C malloc) with GIL release, strict
+ * C-contiguous stride/dtype/alignment validation, and immediate
+ * PyBuffer_Release before exception materialization.
  */
 
 #if !defined(_WIN32)
@@ -1027,7 +1027,7 @@ static int NativeContext_init(NativeContextObj *self, PyObject *args, PyObject *
         raise_bobcat_status(BOBCAT_ERR_BAD_STATE, "Context inherited across fork() cannot be used in child process");
         return -1;
     }
-    /* R4-P0-02: Eagerly initialize post-fork global raw sync state during child Context construction
+    /* Eagerly initialize post-fork global raw sync state during child Context construction
      * so subsequent preallocated fast-path encode/decode calls remain strictly 0-alloc. */
     struct RawSyncState *raw_sync_ready = NULL;
     if (bc_ensure_raw_sync_ready(&raw_sync_ready) != 0) {
@@ -2002,7 +2002,7 @@ static int NativeWorkspace_init(NativeWorkspaceObj *self, PyObject *args, PyObje
         raise_bobcat_status(BOBCAT_ERR_BAD_STATE, "Workspace inherited across fork() cannot be used in child process");
         return -1;
     }
-    /* R4-P0-02: Eagerly initialize post-fork global raw sync state during child Workspace construction
+    /* Eagerly initialize post-fork global raw sync state during child Workspace construction
      * so preallocated fast-path encode/decode calls remain strictly 0-alloc. */
     struct RawSyncState *raw_sync_ready = NULL;
     if (bc_ensure_raw_sync_ready(&raw_sync_ready) != 0) {
@@ -6030,8 +6030,8 @@ static PyObject *NativeFecDiag_get(NativeFecDiagObj *self, void *closure) {
 
 static PyGetSetDef NativeFecDiag_getset[] = {
     {"verify_calls", (getter)NativeFecDiag_get, NULL, "External verify_cb invocations", (void *)(uintptr_t)0u},
-    {"subblocks", (getter)NativeFecDiag_get, NULL, "Interleaved sub-block count S (1..64)", (void *)(uintptr_t)1u},
-    {"subblocks_verified", (getter)NativeFecDiag_get, NULL, "Verified sub-blocks", (void *)(uintptr_t)2u},
+    {"subblocks", (getter)NativeFecDiag_get, NULL, "Number of complete frames presented for decoding", (void *)(uintptr_t)1u},
+    {"subblocks_verified", (getter)NativeFecDiag_get, NULL, "Number of complete frames verified", (void *)(uintptr_t)2u},
     {"effort_used", (getter)NativeFecDiag_get, NULL, "Resolved bobcat_effort_t", (void *)(uintptr_t)3u},
     {"isa_used", (getter)NativeFecDiag_get, NULL, "Resolved bobcat_isa_t", (void *)(uintptr_t)4u},
     {"flags_out", (getter)NativeFecDiag_get, NULL, "BOBCAT_DIAG_FLAG_* bitmask", (void *)(uintptr_t)5u},
@@ -6262,8 +6262,8 @@ static PyObject *py_fec_encode_fast(PyObject *Py_UNUSED(self), PyObject *const *
 }
 
 /* fec_decode_fast(is_hard, n_bits, k_bits, rx_buf, effort, flags, max_verify_calls, isa,
- *                 verify_obj_or_none, known_mask_or_none, known_bits_or_none,
- *                 ws_obj, out_msg_buf, diag_or_none, raise_flag) */
+ * verify_obj_or_none, known_mask_or_none, known_bits_or_none,
+ * ws_obj, out_msg_buf, diag_or_none, raise_flag) */
 static PyObject *py_fec_decode_fast(PyObject *Py_UNUSED(self), PyObject *const *args, Py_ssize_t nargs) {
     if (ensure_fec_bound() < 0) return NULL;
     if (nargs != 15) {

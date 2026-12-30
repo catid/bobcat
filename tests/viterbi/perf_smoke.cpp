@@ -24,7 +24,7 @@
 #  define BOBCAT_VIT_SANITIZER_ACTIVE 1
 #elif defined(__has_feature)
 #  if __has_feature(thread_sanitizer) || __has_feature(address_sanitizer)
-#    define BOBCAT_VIT_SANITIZER_ACTIVE 1
+# define BOBCAT_VIT_SANITIZER_ACTIVE 1
 #  endif
 #endif
 
@@ -102,11 +102,11 @@ static void build_k9_acs_plan(bobcat::viterbi::ConvAcsPlan *plan) {
     std::memset(plan, 0, sizeof(*plan));
     for (uint32_t s = 0u; s < 256u; ++s) {
         const uint32_t v0 = s;
-        const uint32_t v1 = s | 256u;
+        const uint32_t lane_word_1 = s | 256u;
         const uint32_t br0 = ((static_cast<uint32_t>(__builtin_parity(v0 & 0x1afu)) & 1u) << 1u) |
                              (static_cast<uint32_t>(__builtin_parity(v0 & 0x11du)) & 1u);
-        const uint32_t br1 = ((static_cast<uint32_t>(__builtin_parity(v1 & 0x1afu)) & 1u) << 1u) |
-                             (static_cast<uint32_t>(__builtin_parity(v1 & 0x11du)) & 1u);
+        const uint32_t br1 = ((static_cast<uint32_t>(__builtin_parity(lane_word_1 & 0x1afu)) & 1u) << 1u) |
+                             (static_cast<uint32_t>(__builtin_parity(lane_word_1 & 0x11du)) & 1u);
         plan->br_p0[s] = static_cast<uint8_t>(br0);
         plan->br_p1[s] = static_cast<uint8_t>(br1);
         plan->sel32_p0[s] = static_cast<int32_t>(br0);

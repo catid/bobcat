@@ -1,49 +1,12 @@
 # Bobcat 1.0.0 · SIMD implementation
 
-Bobcat isolates every vector backend into its own per-ISA translation unit ([`cmake/BobcatISA.cmake`](cmake/BobcatISA.cmake), `-fno-exceptions -fno-rtti -fno-lto`, `0 B` `.bss`, `0` baseline SIMD leaks, `0` `%zmm` or ARM64 `Q`-register hot-loop spills) behind **53 function-pointer slots across 10 dispatch tables** ([`code_math.md`](code_math.md#3-where-is-each-operation-implemented)), gated at runtime by `CPUID` + `XGETBV` on x86-64 and hardware capability bits on ARM64. In **[`libbobcat`](include/bobcat/bobcat.h)** (`5` slots across 6 ISAs: Scalar, SSSE3, AVX2, AVX-512BW, baseline `ARMv8.0-A` NEON `+simd+nocrypto`, freestanding WASM32 SIMD128), all targets execute bit-identical integer algebra: `0x80`-biased signed saturating byte subtraction (`vpsubsb` / `vqsubq_s8` / `i8x16.sub_sat`) for 64-lane `int8_t` trellis half-gaps, 64-bit lane-group permutations fused with in-lane byte XOR shuffles (`pshufb` / `vqtbl1q_u8` / `i8x16.swizzle`) for `32/64/128`-syndrome min-plus `IDA*` lower bounds, exact piecewise-constant Jacobian `boxplus_q4`, and `14×8` Batcher odd-even merge sort + Box–Tiao mixture conditioning in `glare_filter_quads224_q4`. In **[`libbobcat_soft_decision`](include/bobcat/soft_decision.h)** (`48` slots across 9 ISAs, adding `AVX2+GFNI` and `AVX-512+GFNI`), kernels switch between intra-word state parallelism (narrow `u8`/`u16` circular WAVA ACS, `3×8` Walsh-Hadamard Turyn correlation, 8-lane tournament-minimum LDPC min-sum) and 64-word/64-proposal transposed byte-plane parallelism (`VGF2P8AFFINEQB` `0x11d ↔ 0x11b` field isomorphism, Cantor additive FFT, 4-bit-grouped OSD cost LUTs, and widening Q8 disagreement scorers).
+Bobcat isolates every vector backend into its own per-ISA translation unit ([`cmake/BobcatISA.cmake`](cmake/BobcatISA.cmake), `-fno-exceptions -fno-rtti -fno-lto`, `0 B` `.bss` in the primary `libbobcat` archive, `0` baseline SIMD leaks, `0` `%zmm` or ARM64 `Q`-register hot-loop spills) behind **53 function-pointer slots across 10 dispatch tables** ([`code_math.md`](code_math.md#3-where-is-each-operation-implemented)), gated at runtime by `CPUID` + `XGETBV` on x86-64 and hardware capability bits on ARM64. In **[`libbobcat`](include/bobcat/bobcat.h)** (`5` slots across 6 ISAs: Scalar, SSSE3, AVX2, AVX-512BW, baseline `ARMv8.0-A` NEON `+simd+nocrypto`, freestanding WASM32 SIMD128), all targets execute bit-identical integer algebra: `0x80`-biased signed saturating byte subtraction (`vpsubsb` / `vqsubq_s8` / `i8x16.sub_sat`) for 64-lane `int8_t` trellis half-gaps, 64-bit lane-group permutations fused with in-lane byte XOR shuffles (`pshufb` / `vqtbl1q_u8` / `i8x16.swizzle`) for `32/64/128`-syndrome min-plus `IDA*` lower bounds, exact piecewise-constant Jacobian `boxplus_q4`, and `14×8` Batcher odd-even merge sort + Box–Tiao mixture conditioning in `glare_filter_quads224_q4`. In **[`libbobcat_soft_decision`](include/bobcat/soft_decision.h)** (`48` slots across 9 ISAs, adding `AVX2+GFNI` and `AVX-512+GFNI`), kernels switch between intra-word state parallelism (narrow `u8`/`u16` circular WAVA ACS, `3×8` Walsh-Hadamard Turyn correlation, 8-lane tournament-minimum LDPC min-sum) and 64-word/64-proposal transposed byte-plane parallelism (`VGF2P8AFFINEQB` `0x11d ↔ 0x11b` field isomorphism, Cantor additive FFT, 4-bit-grouped OSD cost LUTs, and widening Q8 disagreement scorers).
 
 ## Bit FEC kernels
 
-In [`libbobcat`](include/bobcat/bobcat.h), `opts.isa` selects a [kernel table](src/fec/internal.hpp#L56-L82) per decode. `BOBCAT_ISA_AUTO` resolves a supported implementation. Read `diag.isa_used` after a decode to see which one ran. The two GFNI selectors in [the common header](include/bobcat/common.h) belong to the companion.
+The [dispatcher](src/fec/api.cpp) checks the selected implementation before entering a kernel. The x86 variants use SSSE3, AVX2 and AVX-512F+BW+VL. SSSE3 supplies comparisons and shuffles for operations that have dedicated instructions in SSE4.1. Native ARM uses the ARMv8.0-A NEON baseline. The [freestanding build](scripts/build_freestanding.sh) links SIMD128 code, memory routines and the C exports into one module.
 
-The same [trellis body](src/fec/detail/fec_tu_body.inl) is compiled separately for each of six targets. The widths below count byte lanes in the wide half-gap operation. Small state sets can use a narrower operation.
-
-| Target | Lanes | How the kernel handles byte differences and lookups |
-| --- | ---: | --- |
-| [Scalar](src/fec/detail/fec_fast_u8.inl#L849-L905) | 1 | Widen to integers and clamp the signed difference explicitly. |
-| [SSSE3](src/fec/detail/fec_fast_u8.inl#L1275-L1325) | 16 | Signed saturated subtraction on biased bytes and `pshufb` within a register. |
-| [AVX2](src/fec/detail/fec_fast_u8.inl#L1101-L1150) | 32 | Two 16-byte shuffle domains. Permute 64-bit groups to exchange halves when needed. |
-| [AVX-512BW](src/fec/detail/fec_fast_u8.inl#L927-L1015) | 64 | F, BW and VL. Combine 64-bit permutations with lane-local byte shuffles and mask comparisons. No VBMI or vector popcount is required. |
-| [ARMv8.0-A NEON](src/fec/detail/fec_fast_u8.inl#L1495-L1545) | 16 | `vqsubq_s8` for signed saturation and `vqtbl1q_u8` for lookup on the `+simd+nocrypto` baseline. |
-| [WASM32 SIMD128](src/fec/detail/fec_fast_u8.inl#L1460-L1494) | 16 | `wasm_i8x16_sub_sat` and `wasm_i8x16_swizzle` in a freestanding module. |
-
-### Why bias the prefix bytes?
-
-An unsigned prefix cost of 200 would become −56 under a plain signed reinterpretation. XORing its high bit first maps 200 to 72 and maps 100 to −28. The signed difference is now 100, exactly the unsigned costs' difference. A signed saturating subtraction also defines the answer at both limits.
-
-The [forward butterfly](src/fec/detail/fec_fast_u8.inl#L1720-L1750) loads the two halves of a state row and interleaves successor minima. Saving one difference per pair takes half a row of bytes. The [backward pass](src/fec/detail/fec_fast_u8.inl#L2381-L2435) deinterleaves continuations, forms the two branch differences and packs one decision bit per state. Clamping, comparison direction and tie handling must agree across targets.
-
-### How does a syndrome index become a shuffle?
-
-The [min-plus recurrence](docs/math/08-general-bit-fec-and-list-search.md#projected-syndromes-and-ida) reads a competing row at index $`j\oplus x`$. Split $`x`$ into its low nibble and the remaining bits. XOR on the low nibble selects a byte within a 16-byte group. The high bits select the group.
-
-For example, $`x=19=16+3`$ exchanges neighboring groups and XORs each in-group index with three. The [AVX-512 implementation](src/fec/detail/fec_fast_u8.inl#L1960-L1993) permutes pairs of 64-bit lanes, then shuffles bytes. This produces the same permutation as scalar indexing without a cross-register byte lookup. Saturating addition of the fork cost and an unsigned minimum complete the update.
-
-The [main arena](code_math.md#bit-fec-scratch-layout) retains this table for `walk_prepared` after `build_graph_only`. Compact decoding trades storage for replay. The [short-code implementation](src/fec/detail/fec_ebch_bma.inl#L48-L66) uses arithmetic and byte operations to count bits on AVX-512BW.
-
-### Which binary should I test?
-
-The [WASM build](scripts/build_wasm.sh) produces scalar and SIMD128 modules for each library. The [Node test](bindings/wasm/test_node.mjs) checks imports, manifests and decoded results. A scalar selector inside a SIMD module still requires a runtime capable of loading that module.
-
-```sh
-bash scripts/build_wasm.sh build-wasm
-node bindings/wasm/test_node.mjs build-wasm
-```
-
-Use the [ISA audit](code_math.md#6-how-can-i-check-a-build) on each native compiler and optimization level. Source-level intrinsics alone cannot establish spill counts. The [latency study](BENCHMARKS.md) covers three of the six bit-FEC targets.
-
-> [!TIP]
-> Readers familiar with the per-TU kernel tables and byte-shuffle algebra above can jump straight to [`code_math.md`](code_math.md) or [`BENCHMARKS.md`](BENCHMARKS.md); the sections below walk through companion SIMD kernels with small worked examples.
+The [measurement record](CODE_MANIFEST.md) distinguishes the linked ISA auditor from the additional stack-access scan. The [transcript probe](tests/fec/frame_probe.cpp) records the bytes and order of every callback after an exact clean round trip.
 
 ## Companion kernels
 

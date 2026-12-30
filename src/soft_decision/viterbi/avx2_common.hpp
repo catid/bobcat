@@ -476,16 +476,16 @@ static inline int64_t line_acs_avx2(
             for (; t + 1u < t_end; t += 2u) {
                 const __m128i v0 = _mm_loadu_si128(
                     reinterpret_cast<const __m128i *>(step_bm4 + static_cast<size_t>(t) * 4u));
-                const __m128i v1 = _mm_loadu_si128(
+                const __m128i lane_word_1 = _mm_loadu_si128(
                     reinterpret_cast<const __m128i *>(step_bm4 + static_cast<size_t>(t + 1u) * 4u));
 
                 // Precompute 2-step tropical matrix E2 = {e00, e01, e10, e11} independent of cur!
                 const __m128i via0 = _mm_add_epi32(
                     _mm_shuffle_epi32(v0, _MM_SHUFFLE(0, 0, 2, 2)),
-                    _mm_shuffle_epi32(v1, _MM_SHUFFLE(3, 2, 3, 2)));
+                    _mm_shuffle_epi32(lane_word_1, _MM_SHUFFLE(3, 2, 3, 2)));
                 const __m128i via1 = _mm_add_epi32(
                     _mm_shuffle_epi32(v0, _MM_SHUFFLE(1, 1, 3, 3)),
-                    _mm_shuffle_epi32(v1, _MM_SHUFFLE(1, 0, 1, 0)));
+                    _mm_shuffle_epi32(lane_word_1, _MM_SHUFFLE(1, 0, 1, 0)));
                 const __m128i e2 = _mm_min_epi32(via0, via1);
 
                 // Off-critical-path win_out for t and t+1 from old cur
@@ -498,7 +498,7 @@ static inline int64_t line_acs_avx2(
 
                 const __m128i ct1 = _mm_add_epi32(
                     _mm_shuffle_epi32(mid, _MM_SHUFFLE(1, 1, 0, 0)),
-                    _mm_shuffle_epi32(v1, _MM_SHUFFLE(1, 0, 3, 2)));
+                    _mm_shuffle_epi32(lane_word_1, _MM_SHUFFLE(1, 0, 3, 2)));
                 const __m128i ct1_hi = _mm_shuffle_epi32(ct1, _MM_SHUFFLE(3, 2, 3, 2));
                 const __m128i w32_1 = _mm_sub_epi32(_mm_and_si128(_mm_cmpeq_epi32(ct1, ct1_hi), v_two32),
                                                     _mm_cmpgt_epi32(ct1, ct1_hi));

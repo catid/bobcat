@@ -739,8 +739,8 @@ uint32_t osd_feed_prefix(
 
     auto hmin16_u32 = [&]() noexcept -> uint32_t {
         const __m256i v0 = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(od + 0));
-        const __m256i v1 = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(od + 8));
-        const __m256i vm = _mm256_min_epu32(v0, v1);
+        const __m256i lane_word_1 = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(od + 8));
+        const __m256i vm = _mm256_min_epu32(v0, lane_word_1);
         const __m128i m4 = _mm_min_epu32(_mm256_castsi256_si128(vm), _mm256_extracti128_si256(vm, 1));
         const __m128i m2 = _mm_min_epu32(m4, _mm_shuffle_epi32(m4, 0x4E));
         const __m128i m1 = _mm_min_epu32(m2, _mm_shuffle_epi32(m2, 0xB1));

@@ -192,8 +192,8 @@ The side length is $`D=17+4V`$ modules without a quiet zone. The caller supplies
 
 | Symbol | Side | Total codewords | Blocks | Data per block | Parity per block | Data bytes |
 | --- | ---: | ---: | ---: | --- | ---: | ---: |
-| V1-L | 21 | 26 | 1 | 19 | 7 | 19 |
-| V1-H | 21 | 26 | 1 | 9 | 17 | 9 |
+| 1-L | 21 | 26 | 1 | 19 | 7 | 19 |
+| 1-H | 21 | 26 | 1 | 9 | 17 | 9 |
 | V5-Q | 37 | 134 | 4 | 2 × 15 and 2 × 16 | 18 | 62 |
 | V40-L | 177 | 3,706 | 25 | 19 × 118 and 6 × 119 | 30 | 2,956 |
 | V40-H | 177 | 3,706 | 81 | 20 × 15 and 61 × 16 | 30 | 1,276 |

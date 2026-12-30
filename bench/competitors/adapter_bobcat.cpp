@@ -413,8 +413,8 @@ static std::vector<ParsedCellRecord> load_cell_records(const std::string &inc_pa
             }
         }
         // Layout: [0]=cal_id, [1]=family, [2]=llr_widths, [3..8]=param[6], [9..12]=digest[4],
-        //         [13]=model, [14]=fa, [15]=odds, [16]=looks, [17]=min_cands, [18]=min_np_excess_q16,
-        //         [19]=l_lo_q48, [20]=u_hi_q48, [21]=es_n0_cdb, [22]=min_es_n0_q20
+        // [13]=model, [14]=fa, [15]=odds, [16]=looks, [17]=min_cands, [18]=min_np_excess_q16,
+        // [19]=l_lo_q48, [20]=u_hi_q48, [21]=es_n0_cdb, [22]=min_es_n0_q20
         if (nums.size() >= 23u) {
             ParsedCellRecord pr{};
             pr.calibration_id = static_cast<uint32_t>(nums[0]);
@@ -904,7 +904,7 @@ static int generate_all_vectors(const BobcatApi &api, const std::string &dir) {
                 }
             }
 
-            /* Decoder-independent single-draw Box-Muller AWGN noisy frame (ZERO decoder conditioning! BC-P1-05) */
+            /* Decoder-independent single-draw Box-Muller AWGN noisy frame (ZERO decoder conditioning! BC-) */
             int16_t *nllr = noisy_in.data() + f * lp.n_bits;
             (void)lp.min_flips;
             (void)lp.max_flips;
@@ -1014,7 +1014,7 @@ static int generate_all_vectors(const BobcatApi &api, const std::string &dir) {
 }
 
 static bool validate_workload_bank_dims(const std::string &workload, const BobcatVecBank &bank) {
-    // R5-P1-07: Validate reused vector-bank dimensions against the selected workload before any
+    // Validate reused vector-bank dimensions against the selected workload before any
     // indexed read/write into bank.inputs, bank.expected_msgs, or fixed-size decode buffers.
     uint32_t exp_in_elems = 0u;
     uint32_t exp_elem_bytes = 0u;
@@ -1479,7 +1479,7 @@ static int run_bobcat_workload(
         rejected_frames = 0u;
         wrong_frames = 0u;
         std::vector<uint8_t> preflight_acc(F, 0u);
-        // R5-P1-06: Share exact accepted == 1 and poisoned output/report rejection checks with measured loop.
+        // Share exact accepted == 1 and poisoned output/report rejection checks with measured loop.
         for (uint32_t f = 0; f < F; ++f) {
             bobcat_rx_t rx{ &pol, { in_llrs + f * n_llr, n_llr, 16u }, { ref128, 64u, 16u } };
             std::memcpy(out_m, poison_m, m_bytes);

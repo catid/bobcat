@@ -29,7 +29,7 @@
   #define O14A_V128 0
 #endif
 
-namespace wire = ::bobcat::fec::wire_rc2;
+namespace wire = ::bobcat::fec::short_wire;
 using U8  = uint8_t;
 using U16 = uint16_t;
 using U32 = uint32_t;
@@ -399,3 +399,23 @@ __attribute__((noinline)) inline void sanitize_rx_and_stats(
     sum_mag_out  = sum_m;
     zero_cnt_out = z_cnt;
 }
+
+// Limit live vector ranges in GCC's x86 release kernels. The 14-row
+// sorting network benefits from keeping the loop body compact.
+#if defined(BOBCAT_FEC_GCC_X86_RELEASE)
+#define BOBCAT_FEC_COMPACT_SORT __attribute__((optimize("Os")))
+#define BOBCAT_FEC_LIMIT_UNROLL __attribute__((optimize("O2")))
+#else
+#define BOBCAT_FEC_COMPACT_SORT
+#define BOBCAT_FEC_LIMIT_UNROLL
+#endif
+#if defined(BOBCAT_FEC_GCC_X86_RELEASE) && BOBCAT_FEC_TU_ISA == 1
+#define BOBCAT_FEC_SSSE3_LEAF BOBCAT_FEC_LIMIT_UNROLL
+#else
+#define BOBCAT_FEC_SSSE3_LEAF
+#endif
+#if defined(BOBCAT_FEC_GCC_X86_RELEASE) && BOBCAT_FEC_TU_ISA == 2
+#define BOBCAT_FEC_AVX2_OCTAD BOBCAT_FEC_LIMIT_UNROLL
+#else
+#define BOBCAT_FEC_AVX2_OCTAD
+#endif

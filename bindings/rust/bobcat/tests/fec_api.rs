@@ -60,7 +60,7 @@ fn metadata_bounds_and_scratch_sizing() {
 }
 
 #[test]
-fn all_regimes_roundtrip_and_sip40_multi_subblock_max() {
+fn all_regimes_roundtrip_and_sip40_full_frame_max() {
     let mut scratch = FecScratch::l2_512k().unwrap();
     let mac_key = [0x31u8; 16];
     let wht_key = [0xA7u8; 16];
@@ -126,8 +126,8 @@ fn all_regimes_roundtrip_and_sip40_multi_subblock_max() {
         };
         assert_eq!(out, msg, "roundtrip mismatch on ({n}, {k})");
         if n == 65536 {
-            assert_eq!(diag.subblocks(), 64);
-            assert_eq!(diag.subblocks_verified(), 64);
+            assert_eq!(diag.subblocks(), 1);
+            assert_eq!(diag.subblocks_verified(), 1);
         }
     }
 

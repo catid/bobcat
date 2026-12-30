@@ -189,9 +189,9 @@ static void syndrome_acs_impl(
                 for (uint32_t i = 0u; i < nxt_sz; i += 4u) {
                     const v128_t v0 = wasm_i32x4_add(wasm_v128_load(cur + i), vc0);
                     const v128_t raw1 = wasm_v128_load(cur + (i ^ vec_xor));
-                    const v128_t v1 = wasm_i32x4_add(wasm_i8x16_swizzle(raw1, shuf), vc1);
-                    const v128_t gt = wasm_i32x4_gt(v0, v1);
-                    wasm_v128_store(nxt + i, wasm_i32x4_min(v0, v1));
+                    const v128_t lane_word_1 = wasm_i32x4_add(wasm_i8x16_swizzle(raw1, shuf), vc1);
+                    const v128_t gt = wasm_i32x4_gt(v0, lane_word_1);
+                    wasm_v128_store(nxt + i, wasm_i32x4_min(v0, lane_word_1));
                     const v128_t b32 = wasm_v128_and(gt, one32);
                     const v128_t p16 = wasm_i16x8_narrow_i32x4(b32, b32);
                     const v128_t p8 = wasm_u8x16_narrow_i16x8(p16, p16);
@@ -202,9 +202,9 @@ static void syndrome_acs_impl(
             uint32_t i = 0u;
             for (; i + 4u <= nxt_sz; i += 4u) {
                 const v128_t v0 = wasm_i32x4_add(wasm_v128_load(cur + i), vc0);
-                const v128_t v1 = wasm_i32x4_add(wasm_v128_load(cur + nxt_sz + i), vc1);
-                const v128_t gt = wasm_i32x4_gt(v0, v1);
-                wasm_v128_store(nxt + i, wasm_i32x4_min(v0, v1));
+                const v128_t lane_word_1 = wasm_i32x4_add(wasm_v128_load(cur + nxt_sz + i), vc1);
+                const v128_t gt = wasm_i32x4_gt(v0, lane_word_1);
+                wasm_v128_store(nxt + i, wasm_i32x4_min(v0, lane_word_1));
                 const v128_t b32 = wasm_v128_and(gt, one32);
                 const v128_t p16 = wasm_i16x8_narrow_i32x4(b32, b32);
                 const v128_t p8 = wasm_u8x16_narrow_i16x8(p16, p16);

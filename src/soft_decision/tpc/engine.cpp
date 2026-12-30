@@ -509,7 +509,7 @@ static int64_t eval_tpc_axis_mri_q16(
 
 // Exact integer (-5*a, +a) d_min = 6 non-decreasing smoothing on 1 row or 1 column:
 // For any binary vector v with wt(v) = 0 or wt(v) >= 6 and any integer a >= 0:
-//   -5*a*v_{i0} + a * sum_{j != i0} v_j >= 0!
+// -5*a*v_{i0} + a * sum_{j != i0} v_j >= 0!
 static void smooth_tpc_line_d6_q16(
     uint32_t n_dim,
     int64_t *delta_q16,
@@ -559,7 +559,7 @@ static void smooth_tpc_line_d6_q16(
     }
 }
 
-// BC-ALG-R4-02: Binary-Rank Eq. 16 Linear Product-Code Certificate (Stage-1 ~1-3 us SIMD pre-filter).
+// Binary-Rank Eq. 16 Linear Product-Code Certificate (Stage-1 ~1-3 us SIMD pre-filter).
 // Exact 100-digit outward-rounded Q16 constants K_n(m) = ceil(65536 * log2(Z_1(m) + Z_{>=2}(m)))
 // for d_min = 6 eBCH(128,113,6) and eBCH(256,239,6) product codes (Eqs. 10-16).
 static constexpr int16_t kTpc128RankThreshQ8[6] = {

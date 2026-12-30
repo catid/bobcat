@@ -323,7 +323,7 @@ struct Short32JudgeAdapter {
             pin_bits = static_cast<uint32_t>(j.req.known_bits[0]) & pin_mask;
             has_pins = (pin_mask != 0u);
         }
-        if (j.live && !j.req.capture_alts && !j.req.greedy_only) {
+        if (j.live && !j.req.greedy_only) {
             compute_max_effort_stage_caps(
                 j.req.effort, j.total_cap, uf_cap, fast_cap, bal_cap, deep_cap);
         } else if (j.req.greedy_only) {
@@ -342,7 +342,7 @@ struct Short32JudgeAdapter {
     }
 
     BOBCAT_FEC_SCALAR_FN inline void advance_open() noexcept {
-        if (judge.accepted || !judge.live || judge.req.capture_alts || judge.req.greedy_only) {
+        if (judge.accepted || !judge.live || judge.req.greedy_only) {
             return;
         }
         if (uf_cap > judge.checks_used) {
@@ -598,11 +598,11 @@ BOBCAT_SHORT32_SIMD_LEAF void compute_one_octad_v128(
         const V16 v = sp16(val);
         return sub16(xor16(v, s), s);
     };
-    const V16 v0 = sp16(y[base + 0]), v1 = sp16(y[base + 1]), v2 = sp16(y[base + 2]), v3 = sg(y[base + 3], qs0);
+    const V16 v0 = sp16(y[base + 0]), lane_word_1 = sp16(y[base + 1]), lane_word_2 = sp16(y[base + 2]), v3 = sg(y[base + 3], qs0);
     const V16 v4 = sp16(y[base + 4]), v5 = sg(y[base + 5], qs1), v6 = sg(y[base + 6], qs2), v7 = sg(y[base + 7], qs3);
 
-    const V16 a0 = add16(v0, v1), a1 = sub16(v0, v1);
-    const V16 a2 = add16(v2, v3), a3 = sub16(v2, v3);
+    const V16 a0 = add16(v0, lane_word_1), a1 = sub16(v0, lane_word_1);
+    const V16 a2 = add16(lane_word_2, v3), a3 = sub16(lane_word_2, v3);
     const V16 a4 = add16(v4, v5), a5 = sub16(v4, v5);
     const V16 a6 = add16(v6, v7), a7 = sub16(v6, v7);
 
@@ -678,7 +678,7 @@ BOBCAT_FEC_SCALAR_FN inline void init_rm25_bijection_ws(
     }
 }
 
-BOBCAT_SHORT32_SIMD_LEAF void compute_4octad_walsh_tables(
+BOBCAT_FEC_AVX2_OCTAD BOBCAT_SHORT32_SIMD_LEAF void compute_4octad_walsh_tables(
     const int8_t rx_wire[32],
     Short32Workspace &ws,
     int32_t &sum_abs_out,
@@ -743,16 +743,16 @@ BOBCAT_SHORT32_SIMD_LEAF void compute_4octad_walsh_tables(
     };
 
     const __m512i v0 = make_oct4_vec(0);
-    const __m512i v1 = make_oct4_vec(1);
-    const __m512i v2 = make_oct4_vec(2);
+    const __m512i lane_word_1 = make_oct4_vec(1);
+    const __m512i lane_word_2 = make_oct4_vec(2);
     const __m512i v3 = apply_sgn(make_oct4_vec(3), sgn3);
     const __m512i v4 = make_oct4_vec(4);
     const __m512i v5 = apply_sgn(make_oct4_vec(5), sgn5);
     const __m512i v6 = apply_sgn(make_oct4_vec(6), sgn6);
     const __m512i v7 = apply_sgn(make_oct4_vec(7), sgn7);
 
-    const __m512i a0 = _mm512_add_epi16(v0, v1), a1 = _mm512_sub_epi16(v0, v1);
-    const __m512i a2 = _mm512_add_epi16(v2, v3), a3 = _mm512_sub_epi16(v2, v3);
+    const __m512i a0 = _mm512_add_epi16(v0, lane_word_1), a1 = _mm512_sub_epi16(v0, lane_word_1);
+    const __m512i a2 = _mm512_add_epi16(lane_word_2, v3), a3 = _mm512_sub_epi16(lane_word_2, v3);
     const __m512i a4 = _mm512_add_epi16(v4, v5), a5 = _mm512_sub_epi16(v4, v5);
     const __m512i a6 = _mm512_add_epi16(v6, v7), a7 = _mm512_sub_epi16(v6, v7);
 
@@ -846,11 +846,11 @@ BOBCAT_SHORT32_SIMD_LEAF void compute_4octad_walsh_tables(
         auto sg = [](const __m256i v, const __m256i s) -> __m256i {
             return _mm256_sub_epi16(_mm256_xor_si256(v, s), s);
         };
-        const __m256i v0 = mk(0), v1 = mk(1), v2 = mk(2), v3 = sg(mk(3), sgn3);
+        const __m256i v0 = mk(0), lane_word_1 = mk(1), lane_word_2 = mk(2), v3 = sg(mk(3), sgn3);
         const __m256i v4 = mk(4), v5 = sg(mk(5), sgn5), v6 = sg(mk(6), sgn6), v7 = sg(mk(7), sgn7);
 
-        const __m256i a0 = _mm256_add_epi16(v0, v1), a1 = _mm256_sub_epi16(v0, v1);
-        const __m256i a2 = _mm256_add_epi16(v2, v3), a3 = _mm256_sub_epi16(v2, v3);
+        const __m256i a0 = _mm256_add_epi16(v0, lane_word_1), a1 = _mm256_sub_epi16(v0, lane_word_1);
+        const __m256i a2 = _mm256_add_epi16(lane_word_2, v3), a3 = _mm256_sub_epi16(lane_word_2, v3);
         const __m256i a4 = _mm256_add_epi16(v4, v5), a5 = _mm256_sub_epi16(v4, v5);
         const __m256i a6 = _mm256_add_epi16(v6, v7), a7 = _mm256_sub_epi16(v6, v7);
 
@@ -971,8 +971,8 @@ BOBCAT_SHORT32_SIMD_LEAF void compute_4octad_walsh_tables(
         BOBCAT_FEC_NOVEC_LOOP
         for (int q3 = 0; q3 < 8; ++q3) {
             const int16_t v0 = y[base + 0];
-            const int16_t v1 = y[base + 1];
-            const int16_t v2 = y[base + 2];
+            const int16_t lane_word_1 = y[base + 1];
+            const int16_t lane_word_2 = y[base + 2];
             const int16_t v3 = (q3 & 1) ? static_cast<int16_t>(-y[base + 3]) : static_cast<int16_t>(y[base + 3]);
             const int16_t v4 = y[base + 4];
             const int16_t v5 = (q3 & 2) ? static_cast<int16_t>(-y[base + 5]) : static_cast<int16_t>(y[base + 5]);
@@ -981,7 +981,7 @@ BOBCAT_SHORT32_SIMD_LEAF void compute_4octad_walsh_tables(
                                    ? static_cast<int16_t>(-y[base + 7])
                                    : static_cast<int16_t>(y[base + 7]);
 
-            const int16_t a0 = v0 + v1, a1 = v0 - v1, a2 = v2 + v3, a3 = v2 - v3;
+            const int16_t a0 = v0 + lane_word_1, a1 = v0 - lane_word_1, a2 = lane_word_2 + v3, a3 = lane_word_2 - v3;
             const int16_t a4 = v4 + v5, a5 = v4 - v5, a6 = v6 + v7, a7 = v6 - v7;
             const int16_t b0 = a0 + a2, b2 = a0 - a2, b1 = a1 + a3, b3 = a1 - a3;
             const int16_t b4 = a4 + a6, b6 = a4 - a6, b5 = a5 + a7, b7 = a5 - a7;
@@ -1039,7 +1039,7 @@ inline uint16_t rm_tuple_to_sys_msg(
     return msg;
 }
 
-BOBCAT_FEC_SCALAR_FN __attribute__((noinline)) bool solve_rm25_4octad(
+BOBCAT_FEC_AVX2_OCTAD BOBCAT_FEC_SCALAR_FN __attribute__((noinline)) bool solve_rm25_4octad(
     const Ebch32Spec &spec,
     const int8_t rx_clamped[32],
     Short32Workspace &ws,
@@ -1092,7 +1092,7 @@ BOBCAT_FEC_SCALAR_FN __attribute__((noinline)) bool solve_rm25_4octad(
             }
         }
 
-        if (unique_ml && !adapter.judge.req.capture_alts) {
+        if (unique_ml) {
             const uint16_t msg16 = rm_tuple_to_sys_msg(
                 ws, static_cast<unsigned>(best_q3), m0, m1, m2,
                 (w0 < 0) ? 1u : 0u, (w1 < 0) ? 1u : 0u,
@@ -1441,7 +1441,7 @@ BOBCAT_FEC_SCALAR_FN inline void score_batch16_xor(
 // 4. Sub-Engine 2: Exact SIMD Gray Codebook (`k_act <= 15`: 8/4, 16/8, 24/12, pinned 32/16)
 // ============================================================================
 
-BOBCAT_FEC_SCALAR_FN void solve_ebch32_exact_codebook(
+BOBCAT_FEC_SCALAR_FN __attribute__((noinline)) void solve_ebch32_exact_codebook(
     const Ebch32Spec &spec,
     const int8_t rx_clamped[32],
     uint32_t pinned_msg,
@@ -1461,7 +1461,7 @@ BOBCAT_FEC_SCALAR_FN void solve_ebch32_exact_codebook(
     }
 
     // For `n <= 8` (`k_act <= 4`, e.g. `8/4`), enumerate in canonical Gray order with first-seen
-    // tie-breaking on equal Q4 integer cost, preserving bit-exact `v1.0.0` `8/4` ML decisions.
+    // Break equal Q4 costs by unsigned message value.
     if (spec.n <= 8u && k_act <= 4) {
         const int n_lo = 1 << k_act;
         alignas(8) uint32_t sub_msg[16];
@@ -1559,7 +1559,7 @@ BOBCAT_FEC_SCALAR_FN void solve_ebch32_exact_codebook(
 //    Covers `17 <= k_act <= 31, n <= 32` (`32/21`, `32/26`, and all high-rate `n <= 32`)
 // ============================================================================
 
-BOBCAT_FEC_SCALAR_FN void solve_ebch32_simd_osd(
+BOBCAT_FEC_SCALAR_FN __attribute__((noinline)) void solve_ebch32_simd_osd(
     const Ebch32Spec &spec,
     const int8_t rx_clamped[32],
     uint32_t pinned_msg,
@@ -1698,6 +1698,37 @@ BOBCAT_FEC_SCALAR_FN void solve_ebch32_simd_osd(
     }
     flush_batch();
 
+    // A reduced generator changes exactly one pivot per row. Every
+    // extension pays at least the accumulated pivot disagreement plus
+    // the cost of the fixed coordinates. Search remaining subsets only
+    // while this lower bound can improve the best order-two word.
+    int fixed_cost = 0;
+    for (uint32_t j = 0; j < spec.n; ++j) {
+        if (((active_wire_mask >> j) & 1u) == 0u &&
+            ((pinned_cw >> j) & 1u) != unsigned(rx_clamped[j] < 0))
+            fixed_cost += mag(int(rx_clamped[j]));
+    }
+    struct Node { uint32_t cw, msg; int cost, next; };
+    Node path[33];
+    path[0] = {base_cw, base_msg, fixed_cost, 0};
+    int depth = 0;
+    while (depth >= 0) {
+        Node &parent = path[depth];
+        const int j = parent.next++;
+        if (j >= n_piv || parent.cost + mrb_w[j] >= int(ws.top.keys[0] >> 32)) {
+            --depth;
+            continue;
+        }
+        Node &child = path[++depth];
+        child = {parent.cw ^ mrb_cw[j], parent.msg ^ mrb_msg[j],
+                 parent.cost + mrb_w[j], j + 1};
+        if (depth >= 3) {
+            const int cost = score_single_cw32(ws, child.cw, n_nibs);
+            if (cost < int(ws.top.keys[0] >> 32)) ws.top.offer(cost, child.msg);
+        }
+    }
+    if (adapter.test_candidate(uint32_t(ws.top.keys[0])) || !adapter.remaining()) return;
+
     const bobcat_effort_t eff = adapter.judge.req.effort;
     if (eff == BOBCAT_EFFORT_ULTRA_FAST ||
         (target_b == 1 && n_piv >= 3 && ws.top.cut_cost <= (mrb_w[0] + mrb_w[1] + mrb_w[2]))) {
@@ -1707,7 +1738,7 @@ BOBCAT_FEC_SCALAR_FN void solve_ebch32_simd_osd(
         return;
     }
 
-    if (adapter.judge.live && !adapter.judge.req.capture_alts) {
+    if (adapter.judge.live) {
         const int pre_lim = (eff == BOBCAT_EFFORT_FAST) ? adapter.judge.total_cap : mx(adapter.uf_cap, 4);
         for (int i = 0; i < ws.top.cnt && adapter.judge.checks_used < pre_lim && adapter.remaining(); ++i) {
             if (adapter.test_candidate(static_cast<uint32_t>(ws.top.keys[i] & 0xFFFFFFFFULL))) return;
@@ -1748,59 +1779,13 @@ BOBCAT_FEC_SCALAR_FN void solve_ebch32_simd_osd(
 // 6. Top-Level `solve_short32_block` Entry Point (`2 <= k < n <= 32`)
 // ============================================================================
 
-BOBCAT_FEC_SCALAR_FN __attribute__((noinline)) void solve_short32_block(
+// Search half of the entry point, kept out of line so the clean hard-syndrome path stays a small
+// function (cheap first-call compilation and fast tier-up under JIT runtimes such as V8).
+BOBCAT_FEC_SCALAR_FN __attribute__((noinline)) void solve_short32_search(
     const SingleBlockDecodeReq &req,
-    const I8 *clean_rx,
-    BlockJudge &judge) noexcept {
-    Short32JudgeAdapter adapter(judge);
-    auto &ws = create<Short32Workspace>(req.scratch);
-
-    uint32_t zero_mask32 = 0u;
-    uint32_t hard32      = 0u;
-    extract_hard_and_erasure32(clean_rx, req.n, ws.rx_clamped, zero_mask32, hard32);
-
-    const Ebch32Spec &spec = resolve_ebch32_spec(req.n, req.k, ws.spec_storage);
-
-    // Fast-Path A: General `n <= 32` Clean Hard-Syndrome Shortcut (supports pinned coordinates even if erased)
-    if (!req.capture_alts) {
-        uint32_t pinned_wire_mask = 0u;
-        uint32_t u_hard  = 0u;
-        uint32_t cw_hard = 0u;
-        bool unpinned_erasure = false;
-
-        for (uint32_t i = 0; i < spec.k; ++i) {
-            const uint32_t ibit = uint32_t{1} << i;
-            const uint32_t wbit = uint32_t{1} << spec.sys_perm[i];
-            bool b_val = false;
-            if (adapter.has_pins && (adapter.pin_mask & ibit)) {
-                pinned_wire_mask |= wbit;
-                b_val = ((adapter.pin_bits & ibit) != 0u);
-            } else {
-                if (zero_mask32 & wbit) {
-                    unpinned_erasure = true;
-                    break;
-                }
-                b_val = ((hard32 & wbit) != 0u);
-            }
-            if (b_val) {
-                u_hard  |= ibit;
-                cw_hard ^= spec.gen_wire[i];
-            }
-        }
-
-        const uint32_t n_mask = (spec.n == 32u) ? 0xFFFFFFFFu : ((uint32_t{1} << spec.n) - 1u);
-        const uint32_t unpinned_mask = n_mask & ~pinned_wire_mask;
-        if (!unpinned_erasure && (zero_mask32 & unpinned_mask) == 0u &&
-            ((cw_hard ^ hard32) & unpinned_mask) == 0u) {
-            if (adapter.test_candidate(u_hard) || !adapter.remaining() || req.greedy_only) {
-                return;
-            }
-        }
-    }
-    if (req.greedy_only) {
-        return;
-    }
-
+    const Ebch32Spec &spec,
+    Short32Workspace &ws,
+    Short32JudgeAdapter &adapter) noexcept {
     // Fast-Path B: 4-Octad Walsh-Trellis for `(32, 16)` (zero `.rodata` code tables, isolated `noinline` frame)
     if (req.n == 32 && req.k == 16) {
         const int npins = adapter.has_pins ? popcnt32_swar(adapter.pin_mask) : 0;
@@ -1838,6 +1823,61 @@ BOBCAT_FEC_SCALAR_FN __attribute__((noinline)) void solve_short32_block(
         solve_ebch32_simd_osd(
             spec, ws.rx_clamped, pinned_msg, pinned_cw, act_gen_cw, act_msg_bit, k_act, ws, adapter);
     }
+}
+
+BOBCAT_FEC_SCALAR_FN __attribute__((noinline)) void solve_short32_block(
+    const SingleBlockDecodeReq &req,
+    const I8 *clean_rx,
+    BlockJudge &judge) noexcept {
+    Short32JudgeAdapter adapter(judge);
+    auto &ws = create<Short32Workspace>(req.scratch);
+
+    uint32_t zero_mask32 = 0u;
+    uint32_t hard32      = 0u;
+    extract_hard_and_erasure32(clean_rx, req.n, ws.rx_clamped, zero_mask32, hard32);
+
+    const Ebch32Spec &spec = resolve_ebch32_spec(req.n, req.k, ws.spec_storage);
+
+    // Fast-Path A: General `n <= 32` Clean Hard-Syndrome Shortcut (supports pinned coordinates even if erased)
+    {
+        uint32_t pinned_wire_mask = 0u;
+        uint32_t u_hard  = 0u;
+        uint32_t cw_hard = 0u;
+        bool unpinned_erasure = false;
+
+        for (uint32_t i = 0; i < spec.k; ++i) {
+            const uint32_t ibit = uint32_t{1} << i;
+            const uint32_t wbit = uint32_t{1} << spec.sys_perm[i];
+            bool b_val = false;
+            if (adapter.has_pins && (adapter.pin_mask & ibit)) {
+                pinned_wire_mask |= wbit;
+                b_val = ((adapter.pin_bits & ibit) != 0u);
+            } else {
+                if (zero_mask32 & wbit) {
+                    unpinned_erasure = true;
+                    break;
+                }
+                b_val = ((hard32 & wbit) != 0u);
+            }
+            if (b_val) {
+                u_hard  |= ibit;
+                cw_hard ^= spec.gen_wire[i];
+            }
+        }
+
+        const uint32_t n_mask = (spec.n == 32u) ? 0xFFFFFFFFu : ((uint32_t{1} << spec.n) - 1u);
+        const uint32_t unpinned_mask = n_mask & ~pinned_wire_mask;
+        if (!unpinned_erasure && (zero_mask32 & unpinned_mask) == 0u &&
+            ((cw_hard ^ hard32) & unpinned_mask) == 0u) {
+            if (adapter.test_candidate(u_hard) || !adapter.remaining() || req.greedy_only) {
+                return;
+            }
+        }
+    }
+    if (req.greedy_only) {
+        return;
+    }
+    solve_short32_search(req, spec, ws, adapter);
 }
 
 } // namespace short32_impl

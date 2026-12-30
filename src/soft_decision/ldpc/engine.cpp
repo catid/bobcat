@@ -1018,14 +1018,14 @@ static int64_t compute_disjoint_check_rival_bound_q16(
         eff_hard_words, eff_abs_q8, base_hi_q16, min_flips, 1u, false, true, col_flags, rem_par_abs, row_used);
     for (uint32_t ci = 0u; ci < 3u; ++ci) {
         const uint32_t mc = kColors[ci];
-        const int64_t v1 = compute_holder_check_rival_bound_impl_q16(
+        const int64_t lane_word_1 = compute_holder_check_rival_bound_impl_q16(
             parent, s_sent, info_cols, k_info, cstar_parent_words,
             eff_hard_words, eff_abs_q8, base_hi_q16, min_flips, mc, false, mc > 1u, col_flags, rem_par_abs, row_used);
-        if (v1 < best) best = v1;
-        const int64_t v2 = compute_holder_check_rival_bound_impl_q16(
+        if (lane_word_1 < best) best = lane_word_1;
+        const int64_t lane_word_2 = compute_holder_check_rival_bound_impl_q16(
             parent, s_sent, info_cols, k_info, cstar_parent_words,
             eff_hard_words, eff_abs_q8, base_hi_q16, min_flips, mc, true, mc > 1u, col_flags, rem_par_abs, row_used);
-        if (v2 < best) best = v2;
+        if (lane_word_2 < best) best = lane_word_2;
     }
     return best;
 }
@@ -1422,14 +1422,14 @@ static int64_t compute_disjoint_check_osd3_unvisited_q16(
         eff_hard_words, eff_abs_q8, base_hi_q16, 1u, false, 1u, col_flags, rem_par_abs, row_used, m3_cap);
     for (uint32_t ci = 0u; ci < 4u; ++ci) {
         const uint32_t mc = kColors[ci];
-        const int64_t v1 = compute_holder_check_osd3_unvisited_impl_q16(
+        const int64_t lane_word_1 = compute_holder_check_osd3_unvisited_impl_q16(
             parent, s_sent, piv_cols, k_eff, cstar_parent_words,
             eff_hard_words, eff_abs_q8, base_hi_q16, mc, false, 2u, col_flags, rem_par_abs, row_used, m3_cap);
-        if (v1 < best) best = v1;
-        const int64_t v2 = compute_holder_check_osd3_unvisited_impl_q16(
+        if (lane_word_1 < best) best = lane_word_1;
+        const int64_t lane_word_2 = compute_holder_check_osd3_unvisited_impl_q16(
             parent, s_sent, piv_cols, k_eff, cstar_parent_words,
             eff_hard_words, eff_abs_q8, base_hi_q16, mc, true, 2u, col_flags, rem_par_abs, row_used, m3_cap);
-        if (v2 < best) best = v2;
+        if (lane_word_2 < best) best = lane_word_2;
     }
     return best;
 }
@@ -2029,15 +2029,15 @@ BOBCAT_NOINLINE static int64_t compute_disjoint_check_osd4_unvisited_q16(
         eff_hard_words, eff_abs_q8, base_hi_q16, 1u, false, 0u, col_flags, rem_par_abs, row_used, m4_cap, nullptr, 0u, nullptr, m5_cap);
     for (uint32_t ci = 0u; ci < base_nc; ++ci) {
         const uint32_t mc = kColors[ci];
-        const int64_t v1 = compute_holder_check_osd4_unvisited_impl_q16(
+        const int64_t lane_word_1 = compute_holder_check_osd4_unvisited_impl_q16(
             parent, s_sent, piv_cols, k_eff, cstar_parent_words,
             eff_hard_words, eff_abs_q8, base_hi_q16, mc, false, (mc > 1u ? 2u : 0u), col_flags, rem_par_abs, row_used, m4_cap, nullptr, 0u, nullptr, m5_cap);
-        if (v1 < best) best = v1;
+        if (lane_word_1 < best) best = lane_word_1;
         if (mc <= 4u) {
-            const int64_t v2 = compute_holder_check_osd4_unvisited_impl_q16(
+            const int64_t lane_word_2 = compute_holder_check_osd4_unvisited_impl_q16(
                 parent, s_sent, piv_cols, k_eff, cstar_parent_words,
                 eff_hard_words, eff_abs_q8, base_hi_q16, mc, false, 1u, col_flags, rem_par_abs, row_used, m4_cap, nullptr, 0u, nullptr, m5_cap);
-            if (v2 < best) best = v2;
+            if (lane_word_2 < best) best = lane_word_2;
         }
     }
     if (parent.n <= 256u && parent.m <= 192u) {
@@ -2166,9 +2166,9 @@ static int64_t compute_ra_firstrow_wge2_bound_q16(
     }
 
     // States across buckets r = 0 .. parent.m - 1:
-    //   dp0:   0 systematic flips in buckets 0..r-1 (so d_{k+r-1} == 0 holds!)
-    //   dp1:   exactly 1 systematic flip in buckets 0..r-1
-    //   dp_ge2: >= 2 systematic flips in buckets 0..r-1
+    // dp0:   0 systematic flips in buckets 0..r-1 (so d_{k+r-1} == 0 holds!)
+    // dp1:   exactly 1 systematic flip in buckets 0..r-1
+    // dp_ge2: >= 2 systematic flips in buckets 0..r-1
     int64_t dp0 = 0;
     int64_t dp1 = BOBCAT_LOG_ZERO;
     int64_t dp_ge2 = BOBCAT_LOG_ZERO;
@@ -2500,7 +2500,7 @@ static void osd_shortlist_try_insert(
         return;
     }
 
-    // Fast 3-cycle tie-reject before outer check & 64-entry dedup when !tail_analytic and heap is full!
+    // Fast three-iteration tie rejection before outer check & 64-entry dedup when !tail_analytic and heap is full!
     if (!hs->tail_analytic && hs->len == BOBCAT_MAX_CANDIDATES &&
         dis_q8 == hs->entries[0].dis_q8 &&
         !wire_lex_less(ltbl, hs->n_wire, hs->n_bytes, cw_4w, hs->entries[0].cw_4w)) {
@@ -3191,7 +3191,7 @@ bobcat_status_t ldpc_hf_decode_entry(
         (fold_crc      ? static_cast<uint32_t>(BOBCAT_V_FOLDED)  : 0u);
 
     // -------------------------------------------------------------------------
-    // Phase 1: Layered Normalized Min-Sum BP (1 .. p->iterations)
+    // Step 1: Layered Normalized Min-Sum BP (1 .. p->iterations)
     // -------------------------------------------------------------------------
     memset(edge_msg, 0, parent.num_edges + 16u);
     ltbl->init_var_totals_q8(
@@ -3243,7 +3243,7 @@ bobcat_status_t ldpc_hf_decode_entry(
     const int64_t common_minus_prior_hi = true_c_minus_p_hi;
 
     // -------------------------------------------------------------------------
-    // Phase 2 (Look 1): Immediate VTC Verification of BP-Valid Proposal
+    // Step 2 (Look 1): Immediate VTC Verification of BP-Valid Proposal
     // -------------------------------------------------------------------------
     int64_t bp_lo = BOBCAT_LOG_ZERO;
     int64_t bp_hi = BOBCAT_LOG_ZERO;
@@ -3802,7 +3802,7 @@ bobcat_status_t ldpc_hf_decode_entry(
     }
 
     // -------------------------------------------------------------------------
-    // Phase 3 (Look 2): MRIP Ordered Statistics Rescue (OSD-1..3, n <= 256)
+    // Step 3 (Look 2): MRIP Ordered Statistics Rescue (OSD-1..3, n <= 256)
     // -------------------------------------------------------------------------
     const uint32_t k_rows = fold_crc ? 77u : parent.k;
     const uint32_t n_cols = parent.n; // For all OSD profiles (max_order >= 1), fixed_ones == 0 && n_cols == n_wire <= 256

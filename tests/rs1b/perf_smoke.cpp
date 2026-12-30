@@ -160,7 +160,7 @@ int main() {
             (void)bobcat_rs1b_decode_soft(&ctx, &p, &rx, 1u, { nullptr, 0u }, { ws64, req_ws }, { out_cw, 155u }, &rep, 1u);
         }) / 1000.0;
 
-        // 155/125 Glare 160 erasures (bound to exact 160-bit mask SHA-256, R2-P0-01)
+        // 155/125 Glare 160 erasures (bound to exact 160-bit mask SHA-256, )
         uint8_t er160[155] = {};
         for (uint32_t b = 0u; b < 20u; ++b) er160[b] = 0xFFu;
         p.soft_mode = BOBCAT_RS_BIT_ERASURES;

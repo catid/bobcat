@@ -124,7 +124,7 @@ static AwgnEval eval_osd_snr_point(
             ref_llrs[r + 1u] = clamp_q8((1.0 + ref_sigma * z1) * ref_mult_q8);
         }
 
-        // R3-P0-01: Bind true physical channel Es/N0 (TAIL_CELL at/above calibrated floor, TAIL_ANALYTIC below floor)
+        // Bind true physical channel Es/N0 (TAIL_CELL at/above calibrated floor, TAIL_ANALYTIC below floor)
         bobcat_verify_policy_t pol_a_pt = *cell_pol;
         const uint32_t true_es_q20 = static_cast<uint32_t>(floor((rate * eb_n0_lin) * 1048576.0));
         bobcat::verify::set_policy_es_n0_q20(&pol_a_pt, true_es_q20 > 0u ? true_es_q20 : 1u);

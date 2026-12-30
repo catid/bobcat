@@ -212,7 +212,7 @@ static void verify_ft8_folded_crc_and_type1_grammar() {
     pol.calibration_id = bobcat::verify::bind_calibrated_cell_at_floor(bobcat::verify::make_ldpc_hf_cell_tag(p_unfold), &pol);
     CHECK(pol.calibration_id != 0u);
     CHECK(bobcat_ldpc_hf_decode(&ctx, &p_unfold, &rx, { ws, sizeof(ws) }, { dec, 10u }, &rep_unf) == BOBCAT_OK);
-    // BC-P0-03: Mismatched iterations budget (2 vs calibrated 1) MUST fail closed with BOBCAT_ERR_CALIBRATION!
+    // BC-Mismatched iterations budget (2 vs calibrated 1) MUST fail closed with BOBCAT_ERR_CALIBRATION!
     {
         bobcat_ldpc_hf_params_t p_bad_it = p_unfold;
         p_bad_it.iterations = 2u;
@@ -453,7 +453,7 @@ static void verify_v101_hardening_regressions() {
     for (int i = 0; i < 64; ++i) ref64[i] = 2048;
 
     // 1. Rank 5: Zero-seeded outer CRCs (FT8, MSK90, FST101, FST74) MUST reject all-zero payload
-    //    AND all-positive DC-biased noise (+1200 -> all-zero hard decision)!
+    // AND all-positive DC-biased noise (+1200 -> all-zero hard decision)!
     const uint32_t kZeroSeedGraphs[4] = {
         BOBCAT_LDPC_FT8, BOBCAT_LDPC_MSK90, BOBCAT_LDPC_FST101, BOBCAT_LDPC_FST74
     };
@@ -488,7 +488,7 @@ static void verify_v101_hardening_regressions() {
     }
 
     // 2. Rank 11: Live upstream WSJT-X f2c90ec1:lib/genmsk144.f90:101-103 MSK80 8-bit polynomial hash KAT
-    //    Independent clean-room reimplementation of WSJT-X's 80-bit shift register (poly 0x97, seed 0x16):
+    // Independent clean-room reimplementation of WSJT-X's 80-bit shift register (poly 0x97, seed 0x16):
     {
         const uint8_t msk_msg[9] = { 0x4Bu, 0x1Du, 0x92u, 0xE7u, 0x3Au, 0x55u, 0xC1u, 0x08u, 0xF3u };
         auto rotl32_ref = [](uint32_t x, uint32_t k) -> uint32_t { return (x << k) | (x >> (32u - k)); };
@@ -533,8 +533,8 @@ static void verify_v101_hardening_regressions() {
     }
 
     // 3. Rank 1: Negative-LLR BOBCAT_TAIL_ANALYTIC soundness check (high-weight '1'-heavy codeword + ambiguous frame):
-    //    If unused_zero_dis * 256 were omitted from common_minus_prior_hi, an all-zero-LLR / near-zero-LLR negative
-    //    frame would fabricate huge positive posterior log-odds. Verify ambiguous negative-LLR frame is REJECTED!
+    // If unused_zero_dis * 256 were omitted from common_minus_prior_hi, an all-zero-LLR / near-zero-LLR negative
+    // frame would fabricate huge positive posterior log-odds. Verify ambiguous negative-LLR frame is REJECTED!
     {
         const uint8_t ones_msg[10] = { 0xFFu,0xFFu,0xFFu,0xFFu,0xFFu,0xFFu,0xFFu,0xFFu,0xFFu,0xF8u };
         bobcat_ldpc_hf_params_t pf{};
@@ -558,7 +558,7 @@ static void verify_v101_hardening_regressions() {
         CHECK(bobcat_ldpc_hf_decode(&ctx, &pf, &rx_tiny, { ws, sizeof(ws) }, { guard10, 10u }, &rep_tiny) == BOBCAT_ERR_REJECTED_UNVERIFIED);
         for (int i = 0; i < 10; ++i) CHECK(guard10[i] == 0xDDu);
     }
-    // 4. BC-P0-01 / R2-P2-01: Production deep_batch_meta (pack_deep_w{5,6}_meta + unpack_and_dedup_deep_batch_meta)
+    // 4. BC-/ Production deep_batch_meta (pack_deep_w{5,6}_meta + unpack_and_dedup_deep_batch_meta)
     // verified exhaustively against an exact GF(2) multi-basis visited-union set oracle (incl. s6 >= 32 up to 39)
     {
         // Build a deterministic full-rank k=40, n=80 systematic binary code and 3 distinct information-set bases
@@ -648,7 +648,7 @@ static void verify_v101_hardening_regressions() {
 
         // Exhaustively sweep W=6 shells across s6 in [31..39] (straddling 32 and m6_cap_bm[0]=38) in basis m_new = 2
         // and verify production `deep_batch_meta[16]` batching + `unpack_and_dedup_deep_batch_meta` matches the oracle!
-        // R3-P2-01: Compute expected codeword XOR independently from the requested row indices (NEVER from production diff_c!)
+        // Compute expected codeword XOR independently from the requested row indices (NEVER from production diff_c!)
         uint64_t deep_batch_meta[16] = {};
         uint64_t indep_expected_diff[16][4] = {};
         uint32_t bcnt = 0u;
@@ -820,7 +820,7 @@ int main() {
     std::printf("[test_ldpc_kat] Verifying 8-thread concurrent encode/decode with shared immutable context...\n");
     verify_concurrent_threads_shared_immutable_context();
 
-    std::printf("[test_ldpc_kat] Verifying v1.0.1 Rank 1/5/11 regressions (zero-seed CRC, WSJT-X MSK80, neg-LLR tail)...\n");
+    std::printf("[test_ldpc_kat] Verifying  Rank 1/5/11 regressions (zero-seed CRC, WSJT-X MSK80, neg-LLR tail)...\n");
     verify_v101_hardening_regressions();
 
     verify_tc128_order3_8basis_regression();

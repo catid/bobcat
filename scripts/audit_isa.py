@@ -993,7 +993,7 @@ def _wasm_read_uleb(buf: bytes, pos: int) -> Tuple[int, int]:
 def parse_wasm_binary_metadata(wasm_bytes: bytes) -> Dict[str, Any]:
     """Parse WASM binary sections: imports, exports, has_start, comdats, init_funcs, bad_segments."""
     if len(wasm_bytes) < 8 or wasm_bytes[:8] != b"\x00asm\x01\x00\x00\x00":
-        raise ValueError("invalid WebAssembly binary header (expected \\0asm v1)")
+        raise ValueError("invalid WebAssembly binary header (expected \\0asm format 1)")
     pos = 8
     n = len(wasm_bytes)
     imports: List[Tuple[str, str, int]] = []
@@ -1392,6 +1392,7 @@ def check_wasm_reactor_metadata(
     label: str,
     meta: Dict[str, Any],
     expected_c_exports: FrozenSet[str] = FROZEN_BOBCAT_1_0_EXPORTS,
+    *, caller_memory: bool = False,
 ) -> List[str]:
     errors: List[str] = []
     if meta["imports"]:
@@ -1416,8 +1417,15 @@ def check_wasm_reactor_metadata(
                 errors.append(f"{label}: memory[{m_idx}] has forbidden shared flag (0x{m_flags:x}); SharedArrayBuffer must not be required")
             if m_flags & 0x04:
                 errors.append(f"{label}: memory[{m_idx}] has forbidden memory64 flag (0x{m_flags:x}); expected wasm32")
-    required_funcs = set(expected_c_exports) | {"malloc", "free"}
-    allowed_optional_funcs = {"_initialize"}
+    if caller_memory:
+        required_funcs = set(expected_c_exports)
+        allowed_optional_funcs = set()
+        non_functions = {(name, kind) for name, kind in exports_list if kind != 0}
+        if non_functions != {("memory", 2), ("__heap_base", 3), ("__indirect_function_table", 1)}:
+            errors.append(f"{label}: unexpected linear memory or callback interface {non_functions}")
+    else:
+        required_funcs = set(expected_c_exports) | {"malloc", "free"}
+        allowed_optional_funcs = {"_initialize"}
     missing_funcs = sorted(required_funcs - func_exports)
     unexpected_funcs = sorted(func_exports - (required_funcs | allowed_optional_funcs))
     if missing_funcs:
@@ -1427,7 +1435,7 @@ def check_wasm_reactor_metadata(
     return errors
 
 
-def audit_wasm_module(wasm_path: Path, expect_simd128: bool = True, allow_relaxed_simd: bool = False) -> Tuple[int, int, int, List[str]]:
+def audit_wasm_module(wasm_path: Path, expect_simd128: bool = True, allow_relaxed_simd: bool = False, *, caller_memory: bool = False) -> Tuple[int, int, int, List[str]]:
     label = str(wasm_path)
     if not wasm_path.is_file():
         return 0, 0, 0, [f"Missing WASM module {wasm_path}"]
@@ -1441,7 +1449,7 @@ def audit_wasm_module(wasm_path: Path, expect_simd128: bool = True, allow_relaxe
         if "soft_decision" in wasm_path.name.lower()
         else FROZEN_BOBCAT_1_0_EXPORTS
     )
-    errors = check_wasm_reactor_metadata(label, meta, exp_set)
+    errors = check_wasm_reactor_metadata(label, meta, exp_set, caller_memory=caller_memory)
     objdump_bin = pick_tool("llvm-objdump-20", "llvm-objdump")
     res = subprocess.run([objdump_bin, "--mattr=+simd128,+relaxed-simd", "-d", str(wasm_path)], check=True, capture_output=True, text=True)
     ops, simd_cnt = parse_wasm_disassembly(res.stdout)
@@ -2293,9 +2301,9 @@ def run_selftest() -> None:
     # 1. ARM64 baseline v8.0 vs runtime-gated neon_pmull fixtures
     good_v80 = (
         "0000000000000000 <neon_v80_ok>:\n"
-        "       0:\t0e210400\teor\tv0.16b, v0.16b, v1.16b\n"
-        "       4:\t0ee1e000\tpmull\tv0.8h, v0.8b, v1.8b\n"
-        "       8:\t4ee1e000\tpmull2\tv0.8h, v0.16b, v1.16b\n"
+        "       0:\t0e210400\teor\tv0.16b, v0.16b, v5.16b\n"
+        "       4:\t0ee1e000\tpmull\tv0.8h, v0.8b, v5.8b\n"
+        "       8:\t4ee1e000\tpmull2\tv0.8h, v0.16b, v5.16b\n"
         "       c:\t6dba7bfd\tstp\td8, d9, [sp, #-16]!\n"
         "      10:\td65f03c0\tret\n"
     )
@@ -2305,8 +2313,8 @@ def run_selftest() -> None:
 
     good_macho_v80 = (
         "_neon_v80_macho_ok:\n"
-        "       0:\t0e210400\teor.16b\tv0, v0, v1\n"
-        "       4:\t0ee1e000\tpmull.8h\tv0, v0, v1\n"
+        "       0:\t0e210400\teor.16b\tv0, v0, v5\n"
+        "       4:\t0ee1e000\tpmull.8h\tv0, v0, v5\n"
         "       8:\td65f03c0\tret\n"
     )
     m_mo, a_mo, _ = parse_disassembly_text(good_macho_v80)
@@ -2316,9 +2324,9 @@ def run_selftest() -> None:
     # Crypto PMULL64 + AESE/AESMC must FAIL on neon_v80 and PASS on neon_pmull!
     crypto_pmull_aes = (
         "0000000000000000 <neon_pmull_ok>:\n"
-        "       0:\t0ee1e000\tpmull\tv0.1q, v0.1d, v1.1d\n"
-        "       4:\t4ee1e000\tpmull2\tv0.1q, v0.2d, v1.2d\n"
-        "       8:\t4e284820\taese\tv0.16b, v1.16b\n"
+        "       0:\t0ee1e000\tpmull\tv0.1q, v0.1d, v5.1d\n"
+        "       4:\t4ee1e000\tpmull2\tv0.1q, v0.2d, v5.2d\n"
+        "       8:\t4e284820\taese\tv0.16b, v5.16b\n"
         "       c:\t4e286800\taesmc\tv0.16b, v0.16b\n"
         "      10:\td65f03c0\tret\n"
     )
@@ -2335,8 +2343,8 @@ def run_selftest() -> None:
 
     arm_dp_dis = (
         "0000000000000000 <neon_dotprod_ok>:\n"
-        "       0:\t4e829420\tsdot\tv0.4s, v1.16b, v2.16b\n"
-        "       4:\t6e829420\tudot\tv0.4s, v1.16b, v2.16b\n"
+        "       0:\t4e829420\tsdot\tv0.4s, v5.16b, v6.16b\n"
+        "       4:\t6e829420\tudot\tv0.4s, v5.16b, v6.16b\n"
         "       8:\td65f03c0\tret\n"
     )
     m_dp, a_dp, _ = parse_disassembly_text(arm_dp_dis)
@@ -2349,9 +2357,9 @@ def run_selftest() -> None:
 
     arm_sha3_dis = (
         "0000000000000000 <neon_sha3_ok>:\n"
-        "       0:\tce020c20\teor3\tv0.16b, v1.16b, v2.16b, v3.16b\n"
-        "       4:\tce220c20\tbcax\tv0.16b, v1.16b, v2.16b, v3.16b\n"
-        "       8:\t6e829420\tudot\tv0.4s, v1.16b, v2.16b\n"
+        "       0:\tce020c20\teor3\tv0.16b, v5.16b, v6.16b, v3.16b\n"
+        "       4:\tce220c20\tbcax\tv0.16b, v5.16b, v6.16b, v3.16b\n"
+        "       8:\t6e829420\tudot\tv0.4s, v5.16b, v6.16b\n"
         "       c:\td65f03c0\tret\n"
     )
     m_s3, a_s3, _ = parse_disassembly_text(arm_sha3_dis)
@@ -2359,7 +2367,7 @@ def run_selftest() -> None:
            "neon_dotprod failed to reject eor3/bcax")
     expect(not check_arm64_disassembly_rules("sha3_allows_sha3", m_s3, a_s3, allow_crypto_pmull_aes=True, allow_dotprod=True, allow_sha3=True),
            "neon_sha3 falsely rejected eor3/bcax/udot")
-    m_i8, a_i8, _ = parse_disassembly_text("0000000000000000 <f>:\n   0:\t4e82a420\tsmmla\tv0.4s, v1.16b, v2.16b\n")
+    m_i8, a_i8, _ = parse_disassembly_text("0000000000000000 <f>:\n   0:\t4e82a420\tsmmla\tv0.4s, v5.16b, v6.16b\n")
     expect(bool(check_arm64_disassembly_rules("sha3_rejects_i8mm", m_i8, a_i8, allow_crypto_pmull_aes=True, allow_dotprod=True, allow_sha3=True)),
            "neon_sha3 failed to reject I8MM smmla")
 
@@ -2369,10 +2377,10 @@ def run_selftest() -> None:
         ("q_spill_stnp", "0000000000000000 <f>:\n   0:\tac0007e0\tstnp\tq0, q1, [sp]\n"),
         ("q_spill_st1", "0000000000000000 <f>:\n   0:\t4c007fe0\tst1\t{ v0.16b }, [sp]\n"),
         ("q_spill_macho_st1", "_f:\n       0:\t4c007fe0\tst1.16b\t{ v0 }, [sp]\n"),
-        ("q_spill_macho_ld1", "_f:\n       0:\t4c407fe1\tld1.16b\t{ v1 }, [sp]\n"),
-        ("macho_eor3", "_f:\n       0:\tce020820\teor3.16b\tv0, v1, v2, v3\n"),
-        ("sha3_xar", "0000000000000000 <f>:\n   0:\tce821c20\txar\tv0.2d, v1.2d, v2.2d, #7\n"),
-        ("fp16_vec", "0000000000000000 <f>:\n   0:\t0e411400\tfadd\tv0.8h, v0.8h, v1.8h\n"),
+        ("q_spill_macho_ld1", "_f:\n       0:\t4c407fe1\tld1.16b\t{ v5 }, [sp]\n"),
+        ("macho_eor3", "_f:\n       0:\tce020820\teor3.16b\tv0, v5, v6, v3\n"),
+        ("sha3_xar", "0000000000000000 <f>:\n   0:\tce821c20\txar\tv0.2d, v5.2d, v6.2d, #7\n"),
+        ("fp16_vec", "0000000000000000 <f>:\n   0:\t0e411400\tfadd\tv0.8h, v0.8h, v5.8h\n"),
         ("fp16_scalar_h", "0000000000000000 <f>:\n   0:\t1e612800\tfadd\th0, h1, h2\n"),
         ("sve_zreg", "0000000000000000 <f>:\n   0:\t04a13000\teor\tz0.d, z0.d, z1.d\n"),
         ("sme_addsvl", "0000000000000000 <f>:\n   0:\t04215820\taddsvl\tx0, x1, #1\n"),
@@ -2388,7 +2396,7 @@ def run_selftest() -> None:
                f"neon_pmull missed forbidden fixture '{name}'")
 
     # Baseline -mgeneral-regs-only ARM64 must reject NEON vector arithmetic while accepting GPRs
-    arm_base_bad = "0000000000000000 <f>:\n   0:\t0e210400\teor\tv0.16b, v0.16b, v1.16b\n"
+    arm_base_bad = "0000000000000000 <f>:\n   0:\t0e210400\teor\tv0.16b, v0.16b, v5.16b\n"
     m_ab, a_ab, _ = parse_disassembly_text(arm_base_bad)
     expect(bool(check_arm64_disassembly_rules("arm_base_bad", m_ab, a_ab, forbid_all_simd=True)),
            "ARM64 baseline failed to reject NEON eor v0.16b")
@@ -2415,7 +2423,7 @@ def run_selftest() -> None:
 
     # The Mach-O symbol map uses raw names, including the external prefix.
     mo_dis = ("00000000 <_core>:\n  0:\td65f03c0\tret\n"
-              "00000004 <_leaf>:\n  4:\t4e221c20\tand.16b\tv0, v1, v2\n")
+              "00000004 <_leaf>:\n  4:\t4e221c20\tand.16b\tv0, v5, v6\n")
     mo_errors: List[str] = []
     count = audit_arm64_linked_disassembly(
         "dylib", mo_dis, {"_leaf": "NEON_V80"}, mo_errors, is_library_so=True, macho=True)
@@ -2610,6 +2618,17 @@ def run_selftest() -> None:
         "init_funcs": [],
         "bad_segments": [],
     }
+    caller_meta = {**good_reactor_meta, "exports": [
+        ("memory", 2), ("__indirect_function_table", 1), ("__heap_base", 3),
+        *[(s, 0) for s in sorted(FROZEN_BOBCAT_1_0_EXPORTS)]]}
+    expect(not check_wasm_reactor_metadata("caller.wasm", caller_meta, caller_memory=True),
+           "Caller-memory module rejected")
+    expect(bool(check_wasm_reactor_metadata("caller.wasm", caller_meta)),
+           "Hosted reactor accepted without allocator exports")
+    for extra in ("malloc", "free", "_initialize"):
+        bad = {**caller_meta, "exports": caller_meta["exports"] + [(extra, 0)]}
+        expect(bool(check_wasm_reactor_metadata("caller.wasm", bad, caller_memory=True)),
+               "Unexpected runtime export accepted in caller-memory module")
     expect(not check_wasm_reactor_metadata("good.wasm", good_reactor_meta), "good WASM reactor falsely rejected")
     expect(bool(check_wasm_reactor_metadata("imp.wasm", {**good_reactor_meta, "imports": [("wasi_snapshot_preview1", "fd_write", 0)]})),
            "WASM import leak not rejected")
@@ -2709,7 +2728,7 @@ def run_selftest() -> None:
         _, _, cc_errs = audit_compile_commands(td_p, repo_root=Path("/repo"))
         expect(any("-march=native" in e for e in cc_errs), f"missed -march=native inside @rsp: {cc_errs}")
         expect(any("-fstack-usage" in e for e in cc_errs), f"missed missing -fstack-usage in compile_commands: {cc_errs}")
-        # Verify strict repo containment & entry-directory relative path resolution (R2-P2-06)
+        # Verify strict repo containment & entry-directory relative path resolution
         cc_rel = td_p / "compile_commands.json"
         cc_rel.write_text(
             json.dumps([{
@@ -2784,7 +2803,7 @@ def run_selftest() -> None:
                 errs_elf = audit_arm64_obj(elf_p, allow_crypto_pmull_aes=False, require_su=False)
                 expect(bool(errs_elf), f"Encoded AArch64 ELF negative fixture #{idx_op} (0x{word:08x}) was NOT caught!")
 
-    # P2-01: Verify 64-bit universal Mach-O magics (CAFEBABF & BFBAFECA) are discovered and rejected fail-closed
+    # Verify 64-bit universal Mach-O magics (CAFEBABF & BFBAFECA) are discovered and rejected fail-closed
     with tempfile.TemporaryDirectory() as td_fat64:
         for tag, mag in (("be", b"\xca\xfe\xba\xbf"), ("le", b"\xbf\xba\xfe\xca")):
             expect(mag in ANY_MACHO_MAGICS, f"64-bit fat Mach-O magic {mag.hex()} missing from ANY_MACHO_MAGICS")
@@ -2834,6 +2853,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     ap.add_argument("--arm64-sha3-obj", action="append", default=[], type=Path, help="Runtime-gated ARM64 +crypto+dotprod+sha3 .o to audit.")
     ap.add_argument("--wasm-obj", action="append", default=[], type=Path, help="Cross-compiled wasm32 SIMD128 .o/.a to audit.")
     ap.add_argument("--wasm-baseline-obj", action="append", default=[], type=Path, help="Cross-compiled baseline non-SIMD wasm32 .o/.a to audit.")
+    ap.add_argument("--wasm-caller-memory", action="store_true", help="Require the allocator-free ABI with a callback table and heap base for SIMD128 modules.")
     ap.add_argument("--wasm-module", action="append", default=[], type=Path, help="Linked freestanding wasm32 SIMD128 reactor .wasm module to audit.")
     ap.add_argument("--wasm-scalar-module", action="append", default=[], type=Path, help="Linked freestanding wasm32 scalar reactor .wasm module to audit.")
     ap.add_argument("--allow-wasm-relaxed-simd", action="store_true", help="Allow opt-in WebAssembly Relaxed-SIMD opcodes in SIMD128 binaries.")
@@ -3059,10 +3079,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         )
     wasm_mod_summaries: List[str] = []
     for wm in args.wasm_module:
-        tot_i, simd_i, n_exp_w, wm_errs = audit_wasm_module(wm, expect_simd128=True, allow_relaxed_simd=args.allow_wasm_relaxed_simd)
+        tot_i, simd_i, n_exp_w, wm_errs = audit_wasm_module(wm, expect_simd128=True, allow_relaxed_simd=args.allow_wasm_relaxed_simd, caller_memory=args.wasm_caller_memory)
         errs.extend(wm_errs)
         if not wm_errs:
-            wasm_mod_summaries.append(f"{wm.name} (0 imports, {n_exp_w}/{n_exp_w} ABI+malloc/free, {simd_i}/{tot_i} v128 insns, 0 float)")
+            runtime = "caller memory" if args.wasm_caller_memory else "malloc/free"
+            wasm_mod_summaries.append(f"{wm.name} (0 imports, {n_exp_w}/{n_exp_w} ABI, {runtime}, {simd_i}/{tot_i} v128 insns, 0 float)")
     for wsm in args.wasm_scalar_module:
         tot_i, simd_i, n_exp_w, wm_errs = audit_wasm_module(wsm, expect_simd128=False)
         errs.extend(wm_errs)

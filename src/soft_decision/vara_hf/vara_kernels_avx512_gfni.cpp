@@ -202,8 +202,8 @@ static void wava_k9_pass_64_avx512_gfni(
 static void qc_ldpc_row_minsum_avx512_gfni(
     int16_t * const *var_ptrs, int8_t * const *msg_ptrs, uint32_t deg, uint32_t Z) noexcept {
     int16_t *v0 = var_ptrs[0];
-    int16_t *v1 = var_ptrs[1];
-    int16_t *v2 = var_ptrs[2];
+    int16_t *lane_word_1 = var_ptrs[1];
+    int16_t *lane_word_2 = var_ptrs[2];
     int16_t *v3 = var_ptrs[3];
     int16_t *v4 = (deg == 5u) ? var_ptrs[4] : nullptr;
     int8_t *m0 = msg_ptrs[0];
@@ -218,9 +218,9 @@ static void qc_ldpc_row_minsum_avx512_gfni(
         const __m256i c7 = _mm256_set1_epi16(7);
         const __m256i u0 = _mm256_sub_epi16(_mm256_loadu_si256(reinterpret_cast<const __m256i *>(v0)),
                                             _mm256_cvtepi8_epi16(_mm_loadu_si128(reinterpret_cast<const __m128i *>(m0))));
-        const __m256i u1 = _mm256_sub_epi16(_mm256_loadu_si256(reinterpret_cast<const __m256i *>(v1)),
+        const __m256i u1 = _mm256_sub_epi16(_mm256_loadu_si256(reinterpret_cast<const __m256i *>(lane_word_1)),
                                             _mm256_cvtepi8_epi16(_mm_loadu_si128(reinterpret_cast<const __m128i *>(m1))));
-        const __m256i u2 = _mm256_sub_epi16(_mm256_loadu_si256(reinterpret_cast<const __m256i *>(v2)),
+        const __m256i u2 = _mm256_sub_epi16(_mm256_loadu_si256(reinterpret_cast<const __m256i *>(lane_word_2)),
                                             _mm256_cvtepi8_epi16(_mm_loadu_si128(reinterpret_cast<const __m128i *>(m2))));
         const __m256i u3 = _mm256_sub_epi16(_mm256_loadu_si256(reinterpret_cast<const __m256i *>(v3)),
                                             _mm256_cvtepi8_epi16(_mm_loadu_si128(reinterpret_cast<const __m128i *>(m3))));
@@ -261,8 +261,8 @@ static void qc_ldpc_row_minsum_avx512_gfni(
             _mm256_storeu_si256(reinterpret_cast<__m256i *>(vp), _mm256_add_epi16(ue, nm));
         };
         emit16(v0, m0, u0, a0);
-        emit16(v1, m1, u1, a1);
-        emit16(v2, m2, u2, a2);
+        emit16(lane_word_1, m1, u1, a1);
+        emit16(lane_word_2, m2, u2, a2);
         emit16(v3, m3, u3, a3);
         if (deg == 5u) emit16(v4, m4, u4, a4);
         return;
@@ -278,7 +278,7 @@ static void qc_ldpc_row_minsum_avx512_gfni(
             _mm512_loadu_si512(v0 + t),
             _mm512_cvtepi8_epi16(_mm256_loadu_si256(reinterpret_cast<const __m256i *>(m0 + t))));
         const __m512i u1 = _mm512_sub_epi16(
-            _mm512_loadu_si512(v1 + t),
+            _mm512_loadu_si512(lane_word_1 + t),
             _mm512_cvtepi8_epi16(_mm256_loadu_si256(reinterpret_cast<const __m256i *>(m1 + t))));
         __m512i min1 = _mm512_min_epi16(_mm512_min_epi16(_mm512_abs_epi16(u0), c127),
                                         _mm512_min_epi16(_mm512_abs_epi16(u1), c127));
@@ -286,7 +286,7 @@ static void qc_ldpc_row_minsum_avx512_gfni(
                                         _mm512_min_epi16(_mm512_abs_epi16(u1), c127));
 
         const __m512i u2 = _mm512_sub_epi16(
-            _mm512_loadu_si512(v2 + t),
+            _mm512_loadu_si512(lane_word_2 + t),
             _mm512_cvtepi8_epi16(_mm256_loadu_si256(reinterpret_cast<const __m256i *>(m2 + t))));
         {
             const __m512i a2 = _mm512_min_epi16(_mm512_abs_epi16(u2), c127);
@@ -329,8 +329,8 @@ static void qc_ldpc_row_minsum_avx512_gfni(
             emit32(v4 + t, m4 + t, u4);
         }
         emit32(v0 + t, m0 + t, u0);
-        emit32(v1 + t, m1 + t, u1);
-        emit32(v2 + t, m2 + t, u2);
+        emit32(lane_word_1 + t, m1 + t, u1);
+        emit32(lane_word_2 + t, m2 + t, u2);
         emit32(v3 + t, m3 + t, u3);
     }
     if (t < Z) {

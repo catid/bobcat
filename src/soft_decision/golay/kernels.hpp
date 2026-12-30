@@ -25,7 +25,7 @@ struct alignas(64) P25NestedTables {
 
 extern const P25NestedTables kP25Nested;
 
-// BC-ALG-R4-03: 416-byte (52 x uint64_t base-2^32) exact multi-look partition accumulator (Eq. 23)
+// 416-byte (52 x uint64_t base-2^32) exact multi-look partition accumulator (Eq. 23)
 struct M17BatchPartAccum {
     uint64_t limbs[52];
     const uint32_t *logadd_floor_q16;

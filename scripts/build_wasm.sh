@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Build freestanding zero-import WebAssembly reactor modules for Bobcat 1.0.0:
-#   <out_dir>/bobcat_simd128.wasm               (Primary BOBCAT_1.0 18-symbol Bit-FEC, SIMD128)
-#   <out_dir>/bobcat_scalar.wasm                (Primary BOBCAT_1.0 18-symbol Bit-FEC, Scalar)
-#   <out_dir>/bobcat_soft_decision_simd128.wasm (Companion BOBCAT_SOFT_DECISION_1.0 67-symbol suite, SIMD128)
-#   <out_dir>/bobcat_soft_decision_scalar.wasm  (Companion BOBCAT_SOFT_DECISION_1.0 67-symbol suite, Scalar)
+# <out_dir>/bobcat_simd128.wasm               (Primary BOBCAT_1.0 18-symbol Bit-FEC, SIMD128)
+# <out_dir>/bobcat_scalar.wasm                (Primary BOBCAT_1.0 18-symbol Bit-FEC, Scalar)
+# <out_dir>/bobcat_soft_decision_simd128.wasm (Companion BOBCAT_SOFT_DECISION_1.0 67-symbol suite, SIMD128)
+# <out_dir>/bobcat_soft_decision_scalar.wasm  (Companion BOBCAT_SOFT_DECISION_1.0 67-symbol suite, Scalar)
 #
 # Usage: scripts/build_wasm.sh [out_dir]
 set -euo pipefail
@@ -19,8 +19,6 @@ if [[ -z "${WASI_SYSROOT:-}" ]]; then
         WASI_SYSROOT="${WASI_SDK_PATH}/share/wasi-sysroot"
     elif [[ -d "/opt/wasi-sdk/share/wasi-sysroot" ]]; then
         WASI_SYSROOT="/opt/wasi-sdk/share/wasi-sysroot"
-    elif [[ -d "/home/catid/wasm_simd128/carbon_tools/wasi-sysroot" ]]; then
-        WASI_SYSROOT="/home/catid/wasm_simd128/carbon_tools/wasi-sysroot"
     elif [[ -d "/usr/share/wasi-sysroot" ]]; then
         WASI_SYSROOT="/usr/share/wasi-sysroot"
     else
@@ -45,8 +43,6 @@ fi
 RES_FLAG=""
 if [[ -n "${WASI_CLANG_RESOURCE_DIR:-}" && -d "${WASI_CLANG_RESOURCE_DIR}" ]]; then
     RES_FLAG="-resource-dir=${WASI_CLANG_RESOURCE_DIR}"
-elif [[ -d "/home/catid/wasm_simd128/carbon_tools/clang-resource" ]]; then
-    RES_FLAG="-resource-dir=/home/catid/wasm_simd128/carbon_tools/clang-resource"
 fi
 
 JOBS="${JOBS:-8}"
@@ -185,37 +181,3 @@ build_one() {
 
 build_one simd128 ON
 build_one scalar  OFF
-
-if [[ "${BOBCAT_BUILD_SLIM_WASM:-0}" == "1" ]]; then
-    for opt_lvl in O3 Oz; do
-        bdir="${OUT_DIR}/build_slim_simd128_${opt_lvl}"
-        out_slim="${OUT_DIR}/bobcat_slim_zt_simd128_${opt_lvl}.wasm"
-        cmake -S "${REPO_ROOT}" -B "${bdir}" \
-            -DCMAKE_TOOLCHAIN_FILE="${REPO_ROOT}/cmake/wasm32.toolchain.cmake" \
-            -DWASI_SYSROOT="${WASI_SYSROOT}" \
-            -DCMAKE_BUILD_TYPE=Release \
-            -DCMAKE_C_FLAGS_RELEASE="-${opt_lvl} -DNDEBUG" \
-            -DCMAKE_CXX_FLAGS_RELEASE="-${opt_lvl} -DNDEBUG" \
-            -DBOBCAT_WASM_SIMD128=ON \
-            -DBOBCAT_WASM_RELAXED_SIMD="${BOBCAT_WASM_RELAXED_SIMD:-OFF}" \
-            -DBOBCAT_SLIM_ZT=ON \
-            -DBOBCAT_BUILD_SHARED=OFF \
-            -DBOBCAT_BUILD_SOFT_DECISION=OFF \
-            -DBOBCAT_BUILD_TESTS=OFF \
-            -DBOBCAT_BUILD_BENCH=OFF \
-            -DBOBCAT_ENABLE_PGO=OFF \
-            -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
-        cmake --build "${bdir}" -j"${JOBS}"
-        "${CLANGXX_BIN}" --target=wasm32-wasi --sysroot="${WASI_SYSROOT}" ${RES_FLAG} \
-            "-${opt_lvl}" -fno-exceptions -fno-rtti -mexec-model=reactor \
-            -Wl,--no-entry -Wl,--gc-sections -Wl,--strip-all \
-            -Wl,--export-table -Wl,--growable-table \
-            -Wl,--stack-first -Wl,-z,stack-size=131072 \
-            "${FEC_EXPORT_FLAGS[@]}" \
-            "${bdir}/libbobcat_static.a" \
-            "${STUBS_O}" \
-            -o "${out_slim}"
-        sz_slim="$(wc -c < "${out_slim}")"
-        echo "[build_wasm] Built ${out_slim} (${sz_slim} bytes, SLIM_ZT SIMD128 -${opt_lvl})"
-    done
-fi

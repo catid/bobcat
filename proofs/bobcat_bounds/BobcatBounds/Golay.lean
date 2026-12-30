@@ -206,9 +206,9 @@ theorem golay_systematic_bijection (m m1 m2 : BitVec 12) :
 
 /-- Branchless SWAR popcount on `BitVec 8` and 3-byte sum on `BitVec 24` for fast kernel evaluation. -/
 private def swarPop8 (b : BitVec 8) : Nat :=
-  let v1 := (b &&& 0x55#8) + ((b >>> 1) &&& 0x55#8)
-  let v2 := (v1 &&& 0x33#8) + ((v1 >>> 2) &&& 0x33#8)
-  let v3 := (v2 + (v2 >>> 4)) &&& 0x0F#8
+  let value_1 := (b &&& 0x55#8) + ((b >>> 1) &&& 0x55#8)
+  let value_2 := (value_1 &&& 0x33#8) + ((value_1 >>> 2) &&& 0x33#8)
+  let v3 := (value_2 + (value_2 >>> 4)) &&& 0x0F#8
   v3.toNat
 
 private def swarPop24 (v : BitVec 24) : Nat :=
@@ -1509,8 +1509,8 @@ theorem turyn_ml_optimal (llrs : Fin 24 → Int) :
       generalize llrDisagree24 llrs w = dw at hwc hle_star
       generalize turynTripleAbsCorr llrs t3 a3 b3 = trCorr at htr htr_def ⊢
       generalize (if u0 then -s0 else s0) = v0 at hwc hs0 ⊢
-      generalize (if u1 then -s1 else s1) = v1 at hwc hs1 ⊢
-      generalize (if u2 then -s2 else s2) = v2 at hwc hs2 ⊢
+      generalize (if u1 then -s1 else s1) = value_1 at hwc hs1 ⊢
+      generalize (if u2 then -s2 else s2) = value_2 at hwc hs2 ⊢
       generalize Int.ofNat s0.natAbs = a0 at hs0 htr_def ⊢
       generalize Int.ofNat s1.natAbs = a1 at hs1 htr_def ⊢
       generalize Int.ofNat s2.natAbs = a2 at hs2 htr_def ⊢

@@ -333,9 +333,9 @@ static bobcat_status_t trellis_omitted_analytic_only(
                     bridge_out[s1 * 2u + 1u] = static_cast<int16_t>(dst);
                 }
                 const int32_t v0 = add_edge_bwd(e0_hi, nxt_l[dst]);
-                const int32_t v1 = add_edge_bwd(e1_hi, nxt_l[dst]);
+                const int32_t lane_word_1 = add_edge_bwd(e1_hi, nxt_l[dst]);
                 cur_l[s0] = lse_bwd(cur_l[s0], v0);
-                cur_l[s1] = lse_bwd(cur_l[s1], v1);
+                cur_l[s1] = lse_bwd(cur_l[s1], lane_word_1);
             }
         }
     }
@@ -454,25 +454,25 @@ static void syndrome_acs_halfspace_bit0(
             const uint32_t delta = tr.step_delta[t];
             for (uint32_t i = 0u; i < nxt_sz; ++i) {
                 const int32_t v0 = cur[i] + c0;
-                const int32_t v1 = cur[i ^ delta] + c1;
-                const bool p1 = (v1 < v0);
-                nxt[i] = p1 ? v1 : v0;
+                const int32_t lane_word_1 = cur[i ^ delta] + c1;
+                const bool p1 = (lane_word_1 < v0);
+                nxt[i] = p1 ? lane_word_1 : v0;
                 surv[i] = p1 ? 1u : 0u;
             }
         } else if (op == 2u) {
             for (uint32_t i = 0u; i < nxt_sz; ++i) {
                 const int32_t v0 = cur[i] + c0;
-                const int32_t v1 = cur[i + nxt_sz] + c1;
-                const bool p1 = (v1 < v0);
-                nxt[i] = p1 ? v1 : v0;
+                const int32_t lane_word_1 = cur[i + nxt_sz] + c1;
+                const bool p1 = (lane_word_1 < v0);
+                nxt[i] = p1 ? lane_word_1 : v0;
                 surv[i] = p1 ? 1u : 0u;
             }
         } else {
             for (uint32_t i = 0u; i < nxt_sz; ++i) {
                 const int32_t v0 = cur[tr.bridge_src0[i]] + c0;
-                const int32_t v1 = cur[tr.bridge_src1[i]] + c1;
-                const bool p1 = (v1 < v0);
-                nxt[i] = p1 ? v1 : v0;
+                const int32_t lane_word_1 = cur[tr.bridge_src1[i]] + c1;
+                const bool p1 = (lane_word_1 < v0);
+                nxt[i] = p1 ? lane_word_1 : v0;
                 surv[i] = p1 ? 1u : 0u;
             }
         }
@@ -980,9 +980,9 @@ static inline void sort_u64_asc(uint64_t *arr, uint32_t cnt) noexcept {
  * subspace U = span(1751, 391, 1968, 3245) yields 15 non-empty quotient bins (bin 0 empty,
  * bin 11 size 3, remaining 14 bins size 4; coset occupancy spectrum [0: 199, 1: 40, 2: 3, 3: 16]).
  *
- *   64-bit P25 frame -> XOR kP25DuidCw64[di] -> puncture [12..15, 63] (59 active cols)
- *     -> 15 shared 16-entry bin LUTs T_bin[g] -> 256 U-cosets b in F_2^8 x 16-pt Walsh over a in F_2^4
- *     -> id16 = kP25Nested.nac_soa8k[(a << 8) | b] | kP25LegalDuids[di]   [8 KiB shared .rodata]
+ * 64-bit P25 frame -> XOR kP25DuidCw64[di] -> puncture [12..15, 63] (59 active cols)
+ * -> 15 shared 16-entry bin LUTs T_bin[g] -> 256 U-cosets b in F_2^8 x 16-pt Walsh over a in F_2^4
+ * -> id16 = kP25Nested.nac_soa8k[(a << 8) | b] | kP25LegalDuids[di]   [8 KiB shared .rodata]
  *
  * Because the 12-bit NAC subspace is identical across all 7 legal DUIDs, each DUID merely XORs a
  * 4-bit mask duid_mask[di][g] into the bin LUT index and ORs its 4-bit DUID into bits 0..3 of
@@ -991,10 +991,10 @@ static inline void sort_u64_asc(uint64_t *arr, uint32_t cnt) noexcept {
  * TAIL_ANALYTIC 0-ULP Determinism:
  * Bobcat's upward-rounded logadd_hi_q16 uses gap >> 8, which has a 126-ULP step at
  * diff = 256 (making multi-term LSE folding non-associative at the Q16 ULP level). Therefore:
- *   - BOBCAT_TAIL_CELL (!analytic) prunes directly on the 64th largest 256-coset column maximum
- *     tau = sorted_asc(bmax_256)[192], guaranteeing >= 64 hypotheses satisfy s >= tau.
- *   - BOBCAT_TAIL_ANALYTIC scatters the 28,672 SIMD Walsh scores back into canonical (x, di)
- *     order (x = nac_soa8k[so] >> 4) before folding inline_logadd_hi_q16 for 0-ULP parity.
+ * - BOBCAT_TAIL_CELL (!analytic) prunes directly on the 64th largest 256-coset column maximum
+ * tau = sorted_asc(bmax_256)[192], guaranteeing >= 64 hypotheses satisfy s >= tau.
+ * - BOBCAT_TAIL_ANALYTIC scatters the 28,672 SIMD Walsh scores back into canonical (x, di)
+ * order (x = nac_soa8k[so] >> 4) before folding inline_logadd_hi_q16 for 0-ULP parity.
  */
 constexpr uint32_t ce_parity12(uint32_t x) noexcept {
     uint32_t p = 0u;

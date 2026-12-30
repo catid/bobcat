@@ -184,13 +184,13 @@ static void sort_u16(uint16_t *arr, uint32_t count) noexcept {
 
 // Exhaustive 2^7 = 128-codeword conservatism test on eBCH[16, 7, 6] (d_min = 6)
 
-// Wave-6 QR_CheapByte_PurePivot_And_Erasures:
+// QR_CheapByte_PurePivot_And_Erasures:
 // 1. Exhaustive 2^16 = 65,536-codeword RS(6, 2) over GF(2^8) (0x11D, n = 48 bits, k = 16 bits, d_byte = 5 bytes)
-//    with 2 complete pure-pivot wire bytes (all 16 pivot bits occupying bytes B_0 and B_3 so B_j \ P == empty)
-//    plus >= 8 zero-LLR erasures (forcing both Q60 and Q16 erasure-overflow DP paths): verifies 0 under-bounds
-//    against exact brute-force sum_{c in C \ Visited} 2^{-k} * 2^{-dis(c)/256}.
+// with 2 complete pure-pivot wire bytes (all 16 pivot bits occupying bytes B_0 and B_3 so B_j \ P == empty)
+// plus >= 8 zero-LLR erasures (forcing both Q60 and Q16 erasure-overflow DP paths): verifies 0 under-bounds
+// against exact brute-force sum_{c in C \ Visited} 2^{-k} * 2^{-dis(c)/256}.
 // 2. Live E2E BOBCAT_OSD_QR1H (d_byte = 18) and BOBCAT_OSD_QR2H (d_byte = 29) tests with forced pure-pivot
-//    wire bytes + 8..14 zero-LLR erasures across AUTO and SCALAR ISAs (0 false accepts, 0 overflows, bit-exact).
+// wire bytes + 8..14 zero-LLR erasures across AUTO and SCALAR ISAs (0 false accepts, 0 overflows, bit-exact).
 static void test_qr_cheap_byte_pure_pivot_and_erasures() {
     uint8_t exp_t[512]{}, log_t[256]{};
     uint32_t x = 1u;

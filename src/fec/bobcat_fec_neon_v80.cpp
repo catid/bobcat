@@ -1,17 +1,18 @@
 /*
  * Bobcat (BOBCAT_1.0) — ARMv8.0-A AdvSIMD (`+simd+nocrypto`) isolated SIMD TU for `src/fec/`
- * (`0` Crypto / `0` DotProd / `0` SHA3 / `0` SVE / `0` FP / `0` Q-register stack spills)
  * Copyright (c) 2026 Christopher A. Taylor.  All rights reserved.
  * SPDX-License-Identifier: BSD-3-Clause
  */
 
 #include "internal.hpp"
 #define BOBCAT_WIRE_TU_NS wire_neon_v80
-#include "fec_wire_rc2.hpp"
+#include "fec_short_wire.hpp"
 
 #if defined(__aarch64__) || defined(_M_ARM64)
 #include <arm_neon.h>
 #endif
+
+#include "detail/fec_platform.hpp"
 
 namespace bobcat::fec_detail {
 

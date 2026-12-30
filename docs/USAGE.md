@@ -22,7 +22,7 @@ From a parent CMake project use `add_subdirectory(bobcat)`. For an installed pac
 | Bit FEC | `bobcat::bobcat` / `bobcat::bobcat_shared` | `bobcat::bobcat` / `bobcat::bobcat_shared` |
 | [Companion](SOFT_DECISION.md) | `bobcat::soft_decision` / `bobcat::soft_decision_shared` | `bobcat::soft_decision` / `bobcat::soft_decision_shared` (and `bobcat::bobcat_soft_decision` aliases) |
 
-Use `target_link_libraries(receiver PRIVATE bobcat::bobcat)`. For shared linkage on Linux use `-lbobcat` or the `bobcat` pkg-config file. The primary `libbobcat` static archive emits `0 B` of `.bss` across x86-64, ARM64 and WebAssembly (the optional `libbobcat_soft_decision` companion keeps an `8 B` dispatch cache). Set `BOBCAT_BUILD_SHARED=OFF` for static only, `BOBCAT_BUILD_SOFT_DECISION=OFF` to omit the 67-export companion, and `BOBCAT_SLIM_ZT=ON` for an opt-in static-only short-code Zero-Tail build (`97 ≤ n ≤ 1,024` with `k ≤ 896`, plus `k == 1` and `k == n` up to `n ≤ 1,024`; compiles freestanding zero-import WASM SIMD128 to `208.3 KiB` raw and `52.8 KiB` Brotli-11 at `-Oz`).
+Use `target_link_libraries(receiver PRIVATE bobcat::bobcat)`. Link a shared Linux build with `-lbobcat`. Set `BOBCAT_BUILD_SHARED=OFF` for static linkage or `BOBCAT_BUILD_SOFT_DECISION=OFF` to omit the companion. The [freestanding script](../scripts/build_freestanding.sh) builds the primary WebAssembly module.
 
 ## C99 Quick Start
 
@@ -147,11 +147,9 @@ Call `bobcat_scratch_bytes(n, k, opts.effort, opts.flags)` with the options you 
 
 | Condition | Bytes | C++ storage |
 | --- | ---: | --- |
-| Single-block `97 ≤ n ≤ 1,024`, `k == 1` or `k == n` with `BOBCAT_FLAG_GREEDY_ONLY` | 8,192 | 64-byte-aligned 8 KiB buffer or `bobcat::WorkspaceL1` |
-| `n ≤ 96`, `k == 1` or `k == n` | 32,768 | `bobcat::WorkspaceL1` |
-| Any valid shape with `BOBCAT_FLAG_LOW_RAM_32K`, or `BOBCAT_SLIM_ZT=ON` | 32,768 | `bobcat::WorkspaceL1` |
-| `n ≤ 96` or `n > 1,024` with `BOBCAT_FLAG_GREEDY_ONLY` | 32,768 | `bobcat::WorkspaceL1` |
-| Other shapes | 524,288 | `bobcat::WorkspaceL2` |
+| Greedy only or any repetition, single parity or identity | 8,192 | Aligned byte array |
+| Remaining short words through 96 bits or any remaining low-memory request | 32,768 | `bobcat::WorkspaceL1` |
+| All other frames | 524,288 | `bobcat::WorkspaceL2` |
 
 Use `bobcat::WorkspaceView` to borrow aligned storage. Keep large buffers off small thread stacks and give concurrent calls separate scratch. Encoding needs only the message and wire buffers.
 
@@ -166,11 +164,7 @@ Initialize with `bobcat_decode_opts_default()`. The increasing ceilings trade se
 | `BOBCAT_EFFORT_BALANCED` | `Balanced` | More time for weaker signals |
 | `BOBCAT_EFFORT_DEEP` | `Deep` | Default, widest search |
 
-The ceiling permits an early return. For a typical single-block deep search with 64 checks, the early and intermediate stages may spend up to 4 and 16 checks **cumulatively**. The last stage can spend the balance. When `max_verify_calls ≤ 8`, `DEEP` reserves its budget for final rescue escalation after running the zero-disagreement clean shortcut when mean `|llr_q4| ≥ 42`.
-
-Single-attempt `ULTRA_FAST` (`max_verify_calls = 1`) requires zero soft-decision disagreements before testing a direct greedy codeword, falling back to full trellis recovery when disagreements exist so speculative guesses never burn the sole check; give `ULTRA_FAST` at least `max_verify_calls = 2` to enable sequential trellis search before escalating. Set `BOBCAT_FLAG_GREEDY_ONLY` (`bobcat::kFlagGreedyOnly`) for an `O(n)` clean-link pre-pass that accepts only exact zero-disagreement hard decisions (plus single-flip Wagner on parity-only profiles) without building a trellis or candidate graph.
-
-The [measured recovery curves](../BENCHMARKS.md) describe populations of frames. Search limits, memory mode and the check function all influence the result on a particular frame. Use `max_verify_calls` to bound calls to your verifier, independent of the effort ceiling. Zero selects the default of 64.
+A receiver can return after its first accepted candidate. Set `max_verify_calls` to limit attempts across the entire frame. Zero selects 64. A one-call budget can change which candidate a decoder proposes. With the default budget the [parity probe](../tests/fec/frame_probe.cpp) checks the ordered prefixes from one effort to the next.
 
 ## Verification and diagnostics
 
@@ -193,7 +187,8 @@ Read `msg_out` only on `BOBCAT_OK`. Rejection, exhaustion and errors preserve it
 | --- | --- |
 | `INVALID_ARG`, `BUFFER_TOO_SMALL` | Dimensions, option flags, callback, paired masks and span lengths |
 | `OVERLAP`, `UNALIGNED_WORKSPACE`, `WORKSPACE_TOO_SMALL` | Addresses, alignment and the exact size query |
-| `UNSUPPORTED_ISA`, `UNSUPPORTED_PROFILE` | Select `BOBCAT_ISA_AUTO` or a supported tier; in `BOBCAT_SLIM_ZT` builds keep coded shapes within `97 ≤ n ≤ 1,024` and `k ≤ 896` |
+| `UNSUPPORTED_ISA`, `UNSUPPORTED_PROFILE` | Select `BOBCAT_ISA_AUTO` or an implementation supported on the host |
+
 | `BUDGET_EXHAUSTED` | No acceptance within the check budget |
 | `REJECTED_UNVERIFIED`, `UNCORRECTABLE` | No acceptable message. Discard the frame or collect better observations. |
 
@@ -201,9 +196,7 @@ Use `bobcat_status_string` for diagnostics. `bobcat_abi_version`, `bobcat_versio
 
 ## Long frames
 
-Pass the full lengths to `bobcat_encode` and either decoder. For example, `(2049, 1000)` uses three 683-bit blocks carrying 333, 333 and 334 message bits. A coprime permutation spreads neighboring wire errors across the frame.
-
-The receiver can combine alternate block candidates and passes the **whole 1,000-bit message** to your callback. Scratch stays bounded as n grows. For messages beyond 65,536 transmitted bits, define independent application frames with their own lengths, identifiers and checks.
+Pass the full lengths to the encoder and either decoder. At `(2049, 1000)` the receiver checks a single 1,000-bit proposal. All memory profiles receive the same packed bits. The callback always sees a complete message, even when the decoder processes several groups of parity checks.
 
 ## Framing and channel helpers
 

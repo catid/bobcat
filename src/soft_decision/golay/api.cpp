@@ -1258,11 +1258,11 @@ bobcat_status_t short_decode_batch_entry(
 
     // Single-pass atomic staging contract:
     // - When look_reports == nullptr, arbitrarily large batches (up to 1,048,576 looks)
-    //   stream strictly single-pass in O(1) memory inside the default 512 KiB workspace.
+    // stream strictly single-pass in O(1) memory inside the default 512 KiB workspace.
     // - When look_reports != nullptr, ALL requested reports are staged privately inside
-    //   workspace during Pass 1 and published to caller memory ONLY after commit_soft()
-    //   succeeds (returning BOBCAT_ERR_WORKSPACE_TOO_SMALL without touching caller memory
-    //   when workspace cannot stage looks * sizeof(bobcat_short_look_t) plus headroom).
+    // workspace during Pass 1 and published to caller memory ONLY after commit_soft()
+    // succeeds (returning BOBCAT_ERR_WORKSPACE_TOO_SMALL without touching caller memory
+    // when workspace cannot stage looks * sizeof(bobcat_short_look_t) plus headroom).
     {
         const size_t saved_pre = arena.mark();
         const size_t min_chunk_looks = (looks < kChunkLooks) ? looks : kChunkLooks;
@@ -1291,7 +1291,7 @@ bobcat_status_t short_decode_batch_entry(
         memset(all_looks, 0, look_rep_bytes);
     }
 
-    // BC-ALG-R4-03: All profiles (including M17 Turyn fast path) stream strictly single-pass
+    // All profiles (including M17 Turyn fast path) stream strictly single-pass
     // over L1-hot 256-look chunks with zero second pass and zero all_q8 workspace staging.
     const size_t chunk_cap_looks = (looks < kChunkLooks) ? looks : kChunkLooks;
     int16_t *chunk_q8 = arena.alloc_array<int16_t>(chunk_cap_looks * static_cast<size_t>(geom.obs_bits));
@@ -1522,7 +1522,7 @@ bobcat_status_t short_decode_batch_entry(
     int64_t comp_best_cand_hi = BOBCAT_LOG_ZERO;
     int64_t comp_total_mass_hi = BOBCAT_LOG_ZERO;
     if (looks > 1u && cand_failed == 0u) {
-        // BC-ALG-R4-03 + R4-P1-01: Single-pass associative 52-limb exact base-2^32 subtraction
+        // Single-pass associative 52-limb exact base-2^32 subtraction
         // D_competing = D_all - J_win * 2^(k_win + 1545) (100% chunk-invariant & workspace-invariant).
         if (use_m17_turyn_fast) {
             comp_best_cand_hi =

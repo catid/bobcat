@@ -37,11 +37,11 @@ static void encode_rows_neon_sha3(
             uint8_t *dst = out_rows + r * stride;
             encode_one_row_256(in_rows + r * stride, dst);
             const uint8x16_t v0 = vld1q_u8(dst);
-            const uint8x16_t v1 = vld1q_u8(dst + 16u);
+            const uint8x16_t lane_word_1 = vld1q_u8(dst + 16u);
             const uint8x16_t p0_lo = vqtbl1q_u8(par_lut, vandq_u8(v0, m0f));
             const uint8x16_t p0_hi = vqtbl1q_u8(par_lut, vshrq_n_u8(v0, 4));
-            const uint8x16_t p1_lo = vqtbl1q_u8(par_lut, vandq_u8(v1, m0f));
-            const uint8x16_t p1_hi = vqtbl1q_u8(par_lut, vshrq_n_u8(v1, 4));
+            const uint8x16_t p1_lo = vqtbl1q_u8(par_lut, vandq_u8(lane_word_1, m0f));
+            const uint8x16_t p1_hi = vqtbl1q_u8(par_lut, vshrq_n_u8(lane_word_1, 4));
             const uint8x16_t p = veorq_u8(veor3q_u8(p0_lo, p0_hi, p1_lo), p1_hi);
             dst[31] |= static_cast<uint8_t>(vaddvq_u8(p) & 1u);
         }

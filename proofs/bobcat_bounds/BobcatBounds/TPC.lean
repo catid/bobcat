@@ -2343,7 +2343,7 @@ private theorem zip_range_all_dataLen (kExp profileTag baseIdx : Nat) :
        `g2 = 0 ∨ k2 = k1 + 1`), `qrModel2Deinterleave` and `qrModel2Interleave` are exact
        two-sided inverses between unpadded per-block codewords `(G1, G2)` and the flat
        `(g1 * (k1 + ec) + g2 * (k2 + ec))`-byte stream.
-    2. **Two-Phase Atomic Multi-Block Commit (`qrModel2AtomicCommit`):**
+    2. **Two-Step Atomic Multi-Block Commit (`qrModel2AtomicCommit`):**
        - On any failure (`st != .ok`), `callerOut` and every `VerifiedTicketSlot` remain untouched;
        - `st = .ok` holds iff `g1Blocks.length = g1`, `g2Blocks.length = g2`, `g1 + g2 <= looks`,
          and every one of the `g1 + g2` block `VerifiedTicketSlot` checks passes;

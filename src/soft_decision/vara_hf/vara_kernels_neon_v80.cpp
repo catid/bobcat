@@ -391,7 +391,7 @@ static void wava_k9_pass_64_neon(
 }
 
 static void qc_ldpc_row_deg4_neon(
-    int16_t *v0, int16_t *v1, int16_t *v2, int16_t *v3,
+    int16_t *v0, int16_t *lane_word_1, int16_t *lane_word_2, int16_t *v3,
     int8_t *m0, int8_t *m1, int8_t *m2, int8_t *m3, uint32_t Z) noexcept {
     const int16x8_t c127 = vdupq_n_s16(127);
     const int16x8_t c7 = vdupq_n_s16(7);
@@ -402,8 +402,8 @@ static void qc_ldpc_row_deg4_neon(
     #endif
     for (uint32_t t = 0u; t < Z; t += 8u) {
         const int16x8_t u0 = vsubq_s16(vld1q_s16(v0 + t), vmovl_s8(vld1_s8(m0 + t)));
-        const int16x8_t u1 = vsubq_s16(vld1q_s16(v1 + t), vmovl_s8(vld1_s8(m1 + t)));
-        const int16x8_t u2 = vsubq_s16(vld1q_s16(v2 + t), vmovl_s8(vld1_s8(m2 + t)));
+        const int16x8_t u1 = vsubq_s16(vld1q_s16(lane_word_1 + t), vmovl_s8(vld1_s8(m1 + t)));
+        const int16x8_t u2 = vsubq_s16(vld1q_s16(lane_word_2 + t), vmovl_s8(vld1_s8(m2 + t)));
         const int16x8_t u3 = vsubq_s16(vld1q_s16(v3 + t), vmovl_s8(vld1_s8(m3 + t)));
 
         const int16x8_t a0 = vminq_s16(vabsq_s16(u0), c127);
@@ -431,15 +431,15 @@ static void qc_ldpc_row_deg4_neon(
             vst1q_s16(vp, vaddq_s16(ue, nm));
         };
         emit(v0 + t, m0 + t, u0, a0);
-        emit(v1 + t, m1 + t, u1, a1);
-        emit(v2 + t, m2 + t, u2, a2);
+        emit(lane_word_1 + t, m1 + t, u1, a1);
+        emit(lane_word_2 + t, m2 + t, u2, a2);
         emit(v3 + t, m3 + t, u3, a3);
     }
 }
 
 [[maybe_unused]] BOBCAT_NOINLINE
 static void qc_ldpc_row_deg5_neon(
-    int16_t *v0, int16_t *v1, int16_t *v2, int16_t *v3, int16_t *v4,
+    int16_t *v0, int16_t *lane_word_1, int16_t *lane_word_2, int16_t *v3, int16_t *v4,
     int8_t *m0, int8_t *m1, int8_t *m2, int8_t *m3, int8_t *m4, uint32_t Z) noexcept {
     const int16x8_t c127 = vdupq_n_s16(127);
     const int16x8_t c7 = vdupq_n_s16(7);
@@ -450,8 +450,8 @@ static void qc_ldpc_row_deg5_neon(
     #endif
     for (uint32_t t = 0u; t < Z; t += 8u) {
         const int16x8_t u0 = vsubq_s16(vld1q_s16(v0 + t), vmovl_s8(vld1_s8(m0 + t)));
-        const int16x8_t u1 = vsubq_s16(vld1q_s16(v1 + t), vmovl_s8(vld1_s8(m1 + t)));
-        const int16x8_t u2 = vsubq_s16(vld1q_s16(v2 + t), vmovl_s8(vld1_s8(m2 + t)));
+        const int16x8_t u1 = vsubq_s16(vld1q_s16(lane_word_1 + t), vmovl_s8(vld1_s8(m1 + t)));
+        const int16x8_t u2 = vsubq_s16(vld1q_s16(lane_word_2 + t), vmovl_s8(vld1_s8(m2 + t)));
         const int16x8_t u3 = vsubq_s16(vld1q_s16(v3 + t), vmovl_s8(vld1_s8(m3 + t)));
         const int16x8_t u4 = vsubq_s16(vld1q_s16(v4 + t), vmovl_s8(vld1_s8(m4 + t)));
 
@@ -488,8 +488,8 @@ static void qc_ldpc_row_deg5_neon(
             vst1q_s16(vp, vaddq_s16(ue, nm));
         };
         emit(v0 + t, m0 + t, u0);
-        emit(v1 + t, m1 + t, u1);
-        emit(v2 + t, m2 + t, u2);
+        emit(lane_word_1 + t, m1 + t, u1);
+        emit(lane_word_2 + t, m2 + t, u2);
         emit(v3 + t, m3 + t, u3);
         emit(v4 + t, m4 + t, u4);
     }

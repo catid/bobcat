@@ -16,9 +16,9 @@ extern "C" {
 /* --------------------------------------------------------------------------
  * BOBCAT_1.0 Bit-FEC Caller Contract
  * --------------------------------------------------------------------------
- * - Units are bits: `n_bits >= 1`, `1 <= k_bits <= n_bits` (up to `BOBCAT_MAX_N_BITS`),
- *   covering `1 .. 1,024` bits directly and `> 1,024` bits via deterministic
- *   interleaved sub-blocks within bounded constant workspace.
+ * - One frame carries 1 <= k_bits <= n_bits <= 65536. The encoder selects
+ *   the wire from the dimensions alone. The scratch profile and the receiver
+ *   effort never change the bits on the wire.
  * - Bit arrays (`msg_bytes`, `codeword_bytes`, `msg_out`, `known_mask`, `known_bits`,
  *   and `candidate_msg_bytes` passed to `bobcat_verify_fn`) are packed LSB-first:
  *   bit `i` resides at `(bytes[i >> 3] >> (i & 7)) & 1u`. Unused high bits in the
@@ -27,20 +27,13 @@ extern "C" {
  *   ratios (`round(8 * ln(P(bit = 0) / P(bit = 1)))` clipped to `-127 .. +127`;
  *   for BPSK `y = (1 - 2*b) + z` with variance `sigma^2`, `llr_q4 = round(16 * y / sigma^2)`):
  *   `+` favors bit `0`, `-` favors bit `1`, and `0` denotes an erasure (`-128` is
- *   clamped safely to `-127`). Clean frames with mean `|llr_q4| >= 42` (e.g. `+/-64`
- *   hard-mapped inputs) unlock the single-pass exact zero-error greedy fast-path.
- * - Single-attempt & progressive effort caps: for minimum single-shot latency use
- *   `BOBCAT_EFFORT_ULTRA_FAST` with `max_verify_calls = 1` (exact zero-error greedy
- *   on clean frames, exact Viterbi ML on noisy frames; `max_verify_calls >= 2` adds
- *   a fast high-SNR sequential pre-check before Viterbi ML). `BOBCAT_EFFORT_DEEP`
- *   reserves `8` checks for the final deep search (`uf_cap = 0` and `bal_cap = 0`
- *   when `max_verify_calls <= 8`) while preserving the clean zero-error shortcut.
- *   Setting `BOBCAT_FLAG_GREEDY_ONLY` in `opts->flags` runs only the O(N) strict
- *   zero-disagreement clean-frame pass and rejects noisy frames immediately without
- *   trellis search. It needs 8 KiB of scratch for single-block `97 <= n_bits <= 1,024`,
- *   `k_bits == 1` or `k_bits == n_bits`, and 32 KiB for `2 <= k_bits < n_bits <= 96`
- *   and `n_bits > 1,024`; always size scratch with `bobcat_scratch_bytes`.
- * - Stateless & thread-safe: zero global mutable state, zero heap allocations.
+ *   clamped safely to `-127`).
+ * - Set max_verify_calls to bound verification attempts. Zero selects the
+ *   default of 64. GREEDY_ONLY stops after checking the hard decision.
+ * - Scratch is 8 KiB for GREEDY_ONLY, identity, repetition or single parity.
+ *   Otherwise it is 32 KiB for LOW_RAM_32K or n_bits <= 96 and 512 KiB
+ *   for all remaining frames. Use bobcat_scratch_bytes to query it.
+ * - The caller provides all per-frame workspace. No heap allocation is needed.
  *   Scratch memory must be 64-byte aligned (`BOBCAT_WORKSPACE_ALIGN`) and sized
  *   to at least `bobcat_scratch_bytes(n_bits, k_bits, effort, flags)`.
  * - Fail-closed verification: unless `BOBCAT_FLAG_ALLOW_UNVERIFIED` is set in

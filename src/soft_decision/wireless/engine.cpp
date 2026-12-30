@@ -2565,15 +2565,15 @@ bobcat_status_t rfid_decode_entry(
                 const int64_t bs1 = bit_neg_dis_q16(i, 1u);
                 for (uint32_t u = 0u; u < 16u; ++u) {
                     const int64_t v0 = cur_dp[u];
-                    const int64_t v1 = cur_dp[u | 16u];
+                    const int64_t lane_word_1 = cur_dp[u | 16u];
                     nxt_dp[2u * u] = logadd_hi_fast(
                         ceil_tbl,
                         (v0 != BOBCAT_LOG_ZERO) ? (v0 + bs0) : BOBCAT_LOG_ZERO,
-                        (v1 != BOBCAT_LOG_ZERO) ? (v1 + bs1) : BOBCAT_LOG_ZERO);
+                        (lane_word_1 != BOBCAT_LOG_ZERO) ? (lane_word_1 + bs1) : BOBCAT_LOG_ZERO);
                     nxt_dp[(2u * u) ^ 0x09u] = logadd_hi_fast(
                         ceil_tbl,
                         (v0 != BOBCAT_LOG_ZERO) ? (v0 + bs1) : BOBCAT_LOG_ZERO,
-                        (v1 != BOBCAT_LOG_ZERO) ? (v1 + bs0) : BOBCAT_LOG_ZERO);
+                        (lane_word_1 != BOBCAT_LOG_ZERO) ? (lane_word_1 + bs0) : BOBCAT_LOG_ZERO);
                 }
                 if (same_val != BOBCAT_LOG_ZERO) {
                     const uint32_t qb = bit_get_msb(q22_msb, i);
@@ -2975,7 +2975,7 @@ bobcat_status_t rfid_decode_entry(
         // Sound 5*S-state product trellis enforcing:
         //  1) Fixed PC syntax bits (bits 0..4 == 00110, bit 6 == 0), and
         //  2) Complemented CRC-16-CCITT (0x1021, period 32767 > 128) minimum bit-Hamming distance d_min = 4
-        //     around a bona fide valid reference EPC codeword c_ref (w_H(c ^ c_ref) in {0} U [4, 128]).
+        // around a bona fide valid reference EPC codeword c_ref (w_H(c ^ c_ref) in {0} U [4, 128]).
         // This eliminates unphysical 1-bit Miller half-symbol detours (w_H in {1,2,3}) while remaining
         // strictly outward-rounded over all 2^106 valid EPC codewords outside ws->cands.
         uint8_t c_ref[16] = {};
@@ -3022,7 +3022,7 @@ bobcat_status_t rfid_decode_entry(
                 line_edge(s, 0u, &ns0, &br0);
                 line_edge(s, 1u, &ns1, &br1);
                 const int64_t v0 = ws->step_log_hi[t][br0];
-                const int64_t v1 = ws->step_log_hi[t][br1];
+                const int64_t lane_word_1 = ws->step_log_hi[t][br1];
                 const int64_t *nb0 = nxt_beta + ns0 * 5u;
                 const int64_t *nb1 = nxt_beta + ns1 * 5u;
                 const uint32_t inc0 = (ref_b != 0u) ? 1u : 0u;
@@ -3032,7 +3032,7 @@ bobcat_status_t rfid_decode_entry(
                     const uint32_t nd0 = (d + inc0 >= 4u) ? 4u : (d + inc0);
                     const uint32_t nd1 = (d + inc1 >= 4u) ? 4u : (d + inc1);
                     const int64_t a0 = (allow0 && nb0[nd0] != BOBCAT_LOG_ZERO) ? (nb0[nd0] + v0) : BOBCAT_LOG_ZERO;
-                    const int64_t a1 = (allow1 && nb1[nd1] != BOBCAT_LOG_ZERO) ? (nb1[nd1] + v1) : BOBCAT_LOG_ZERO;
+                    const int64_t a1 = (allow1 && nb1[nd1] != BOBCAT_LOG_ZERO) ? (nb1[nd1] + lane_word_1) : BOBCAT_LOG_ZERO;
                     dst[d] = logadd_hi_fast(ceil_tbl, a0, a1);
                 }
             }

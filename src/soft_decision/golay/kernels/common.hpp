@@ -391,9 +391,9 @@ static constexpr int32_t kTurynBPrioSub[8] = {
     #endif
     for (uint32_t i = start; i < nxt_sz; ++i) {
         const int32_t v0 = cur[i] + c0;
-        const int32_t v1 = cur[i ^ delta] + c1;
-        const bool p1 = (v1 < v0);
-        nxt[i] = p1 ? v1 : v0;
+        const int32_t lane_word_1 = cur[i ^ delta] + c1;
+        const bool p1 = (lane_word_1 < v0);
+        nxt[i] = p1 ? lane_word_1 : v0;
         surv[i] = p1 ? 1u : 0u;
     }
 }
@@ -406,9 +406,9 @@ static constexpr int32_t kTurynBPrioSub[8] = {
     #endif
     for (uint32_t i = start; i < nxt_sz; ++i) {
         const int32_t v0 = cur[i] + c0;
-        const int32_t v1 = cur[i + nxt_sz] + c1;
-        const bool p1 = (v1 < v0);
-        nxt[i] = p1 ? v1 : v0;
+        const int32_t lane_word_1 = cur[i + nxt_sz] + c1;
+        const bool p1 = (lane_word_1 < v0);
+        nxt[i] = p1 ? lane_word_1 : v0;
         surv[i] = p1 ? 1u : 0u;
     }
 }
@@ -422,9 +422,9 @@ static constexpr int32_t kTurynBPrioSub[8] = {
     #endif
     for (uint32_t i = 0u; i < nxt_sz; ++i) {
         const int32_t v0 = cur[src0[i]] + c0;
-        const int32_t v1 = cur[src1[i]] + c1;
-        const bool p1 = (v1 < v0);
-        nxt[i] = p1 ? v1 : v0;
+        const int32_t lane_word_1 = cur[src1[i]] + c1;
+        const bool p1 = (lane_word_1 < v0);
+        nxt[i] = p1 ? lane_word_1 : v0;
         surv[i] = p1 ? 1u : 0u;
     }
 }
@@ -678,7 +678,7 @@ static constexpr int32_t kTurynBPrioSub[8] = {
 }
 
 
-// BC-ALG-R4-03: 16-entry upward-chord integer block-exponential Turyn partition (Eq. 22)
+// 16-entry upward-chord integer block-exponential Turyn partition (Eq. 22)
 // and 416 B 52-limb exact base-2^32 multi-look accumulator (Eq. 23).
 static constexpr uint16_t kTurynBlockExpC[16] = {
     32768u, 31379u, 30049u, 28775u, 27555u, 26387u, 25268u, 24197u,

@@ -31,15 +31,13 @@ struct SingleBlockDecodeReq {
     bool             low_ram_32k;
     bool             allow_unverified;
     uint32_t         max_verify_calls;
-    bobcat_verify_fn verify_cb;    // optional when allow_unverified || k == n || capture_list_only
+    bobcat_verify_fn verify_cb;    // optional when allow_unverified || k == n
     void            *verify_ctx;
     const uint64_t  *known_mask;   // nullptr or ceil(k/64) words
     const uint64_t  *known_bits;   // nullptr or ceil(k/64) words
     void            *scratch;      // 64B-aligned
     size_t           scratch_bytes;
-    bool             capture_alts;      // true on S >= 2 multi-sub-block passes
-    bool             greedy_only;       // true on O(N) clean-frame shortcut / BOBCAT_FLAG_GREEDY_ONLY
-    bool             allow_greedy_fano; // true only on internal S >= 2 pre-check when verify_cap >= 2
+    bool             greedy_only;
 };
 
 struct SingleBlockDecodeOut {
@@ -47,10 +45,6 @@ struct SingleBlockDecodeOut {
     bobcat_effort_t  effort_used;
     uint32_t         verify_calls;
     uint64_t         u_best[16];
-    int32_t          margin;       // cost(alt[0]) - cost(best), or 32767 if none
-    uint8_t          n_alts;       // 0..3 runner-up candidates for S >= 2 Chase escalation
-    int32_t          alt_delta[3];
-    uint64_t         u_alt[3][16];
 };
 
 struct FecKernelTable {
@@ -58,6 +52,8 @@ struct FecKernelTable {
     void (*decode_single_block)(
         const SingleBlockDecodeReq &req,
         SingleBlockDecodeOut &out) noexcept;
+    bobcat_status_t (*decode_frame)(int, int, const int8_t *, const uint8_t *,
+        const bobcat_decode_opts_t &, uint8_t *, uint8_t *, bobcat_diag_t &) noexcept;
     void (*boxplus_q4_array)(
         const int8_t *a_q4,
         const int8_t *b_q4,

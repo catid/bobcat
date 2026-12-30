@@ -116,7 +116,8 @@ ALLOWED_FIXED_PP_MACROS: Set[str] = {
     "BOBCAT_STANDALONE_ADAPTER",
     "BOBCAT_TPC_NEON_DETAIL_NS",
     "BOBCAT_FEC_TU_ISA",
-    "BOBCAT_SLIM_ZT",
+    "BOBCAT_FEC_GCC_X86_RELEASE",
+    "BOBCAT_WASM_ONLY", "NDEBUG", "PLT_MODE", "SCALAR", "WIDE", "STAGED", "__SSE4_1__",
     "BOBCAT_WIRE_TU_NS",
     "__wasm__",
     "__wasm_simd128__",
@@ -463,7 +464,7 @@ def _classify_pp_conditional(directive: str, expr: str, is_cpp_tu: bool) -> str:
             domains.append((None, 1234))
         elif fv == "__cplusplus":
             domains.append((None, 202002))
-        elif fv in ("BOBCAT_FEC_TU_ISA", "O14J3_ISA_MODE"):
+        elif fv in ("BOBCAT_FEC_TU_ISA", "PLT_MODE", "O14J3_ISA_MODE"):
             domains.append((None, 0, 1, 2, 3, 4, 5))
         else:
             domains.append((None, 1))
@@ -638,7 +639,7 @@ def _strip_dead_if0_blocks(cleaned: str, is_cpp_tu: bool = False) -> str:
 
 def _match_cpp_raw_string_end(text: str, start: int) -> int:
     """If text[start:] begins a C++ raw string literal (optional u8/u/U/L prefix + R"delim(...)delim"),
-    return the exclusive end index; otherwise return -1 (R4-P1-17)."""
+    return the exclusive end index; otherwise return -1."""
     n = len(text)
     if start >= n:
         return -1
@@ -671,7 +672,7 @@ def _match_cpp_raw_string_end(text: str, start: int) -> int:
 
 
 def _splice_c_physical_lines(text: str) -> str:
-    """Resolve C/C++ backslash-newline physical line splicing outside raw string literals (R4-P1-17)."""
+    """Resolve C/C++ backslash-newline physical line splicing outside raw string literals."""
     out: List[str] = []
     i = 0
     n = len(text)
@@ -1044,7 +1045,7 @@ def verify_lean_logadd_fixture_parity(logadd_inc_raw: str, fixtures_lean_raw: st
 
 def verify_lean_qrn_scale_parity(vara_engine_raw: str, defs_lean_raw: str) -> List[str]:
     """Verify exact 65-entry integer equality between kQrnPilotScaleQ20[65] in src/soft_decision/vara_hf/engine.cpp
-    and qrnPilotScaleQ20 (0..64) in proofs/bobcat_bounds/BobcatBounds/Defs.lean (P0-02)."""
+    and qrnPilotScaleQ20 (0..64) in proofs/bobcat_bounds/BobcatBounds/Defs.lean."""
     errs: List[str] = []
     clean_cpp = strip_c_comments_and_strings(vara_engine_raw)
     c_scale = _parse_c_u32_array(clean_cpp, "kQrnPilotScaleQ20", 65, errs)
@@ -1998,7 +1999,7 @@ def check_source_map(files: Dict[str, str]) -> List[str]:
         if len(set(disp_toks.values())) != len(tbl_tiers):
             errors.append(f"scripts/reachability.json: {st_name} dispatch_tokens must be distinct across all {len(tbl_tiers)} tiers")
 
-        # R4-P0-06: Scope dispatch case->table matching strictly to the single resolver function body!
+        # Scope dispatch case->table matching strictly to the single resolver function body!
         resolver_matches = list(
             re.finditer(
                 rf"\bconst\s+{re.escape(st_name)}\s*\*\s*[A-Za-z_][A-Za-z0-9_]*\s*\([^)]*\)[^{{;]*\{{",
@@ -2354,7 +2355,7 @@ def check_source_map(files: Dict[str, str]) -> List[str]:
                     f"Declared internal_caller '{req_caller}' for '{st_name}::{slot_name}' is not transitively reachable from public_roots {pub_roots}"
                 )
 
-    # 5b. Complete production TU inventory in comment-stripped CMakeLists.txt / src/*/simd.cmake (R2-P0-07, R3-P1-10)
+    # 5b. Complete production TU inventory in comment-stripped CMakeLists.txt / src/*/simd.cmake
     def _strip_cmake_comments(raw_cmake: str) -> str:
         no_br = re.sub(
             r"#\[(=*)\[.*?\]\1\]",
@@ -2379,7 +2380,7 @@ def check_source_map(files: Dict[str, str]) -> List[str]:
     if sorted(prod_tu_targets.keys()) != all_src_cpp_in_tree:
         errors.append("INCOMPLETE production_tu_targets MAP in scripts/reachability.json")
 
-    # R4-P1-16: Follow active include() statements (and foreach(... IN ITEMS ...) include() loops) from CMakeLists.txt
+    # Follow active include() statements (and foreach(... IN ITEMS ...) include() loops) from CMakeLists.txt
     def _norm_cmake_inc(raw_arg: str) -> str:
         rel_inc = raw_arg.strip().strip('"').strip("'")
         for pref in ("${CMAKE_CURRENT_SOURCE_DIR}/", "${CMAKE_SOURCE_DIR}/", "${PROJECT_SOURCE_DIR}/"):
@@ -2488,7 +2489,7 @@ def check_source_map(files: Dict[str, str]) -> List[str]:
         else:
             errors.append(f"MISSING TARGET MAPPING: '{req_tu}' has no production_tu_targets entry")
 
-    # R4-P0-03: Enforce exact 1 global extern "C" definition in src/soft_decision/core/plan.cpp via cg_public_roots
+    # Enforce exact 1 global extern "C" definition in src/soft_decision/core/plan.cpp via cg_public_roots
     for plan_sym in (
         "bobcat_plan_storage_bytes",
         "bobcat_plan_init",
@@ -2503,7 +2504,7 @@ def check_source_map(files: Dict[str, str]) -> List[str]:
                 f"MISSING PLAN EXPORT DEFINITION: '{plan_sym}' must have exactly 1 global extern \"C\" definition in src/soft_decision/core/plan.cpp (found {len(plan_nids)})"
             )
 
-    # 5c. Specialized hot-path reachability checks with exact dispatch, call-graph, canonical guards & witness checks (R2-P0-08, R3-P0-04/05, R3-P1-11)
+    # 5c. Specialized hot-path reachability checks with exact dispatch, call-graph, canonical guards & witness checks (, /05, )
     declared_slots_by_table: Dict[str, List[str]] = {}
     for _st_t, _sl_n in all_declared_slots:
         declared_slots_by_table.setdefault(_st_t, []).append(_sl_n)
@@ -2549,7 +2550,7 @@ def check_source_map(files: Dict[str, str]) -> List[str]:
 
     def _mask_nested_lambda_bodies(src_text: str) -> str:
         """Blank out nested C++ lambda bodies `[...](...) { ... }` preserving indices so lambda-local
-        returns are not confused with enclosing-function early returns (R4-P0-07)."""
+        returns are not confused with enclosing-function early returns."""
         chars = list(src_text)
         for m_lam in re.finditer(r"\[[^\]]*\]\s*(?:\([^)]*\))?\s*(?:mutable\s+)?(?:noexcept\s*)?(?:->\s*[A-Za-z0-9_:*&<>\s]+)?\{", src_text):
             brace_pos = m_lam.end() - 1
@@ -2562,7 +2563,7 @@ def check_source_map(files: Dict[str, str]) -> List[str]:
 
     def _extract_preceding_return_if_conds(src_text: str, call_pos: int) -> List[str]:
         """Extract BOTH braced `if (...) { ... return ...; }` AND unbraced `if (...) return ...;`
-        preceding early returns in the enclosing function (R4-P0-07)."""
+        preceding early returns in the enclosing function."""
         masked = _mask_nested_lambda_bodies(src_text)
         out_conds: List[str] = []
         n = min(call_pos, len(masked))
@@ -2730,7 +2731,7 @@ def check_source_map(files: Dict[str, str]) -> List[str]:
                     q.append(nxt)
         return vis
 
-    # R4-P0-06: Pin mandatory specialized paths, required wrapper tiers, and required public roots IN PYTHON
+    # Pin mandatory specialized paths, required wrapper tiers, and required public roots IN PYTHON
     # so editing scripts/reachability.json to drop a path, drop a wrapper tier, or empty public_roots fails closed!
     pinned_specialized_paths: Dict[str, Dict[str, Any]] = {
         "conv_acs_k7_u16_avx512": {
@@ -2937,7 +2938,7 @@ def check_source_map(files: Dict[str, str]) -> List[str]:
                         norm_ctrl = [_norm_ws(c) for c in ctrl_conds]
                         if _has_contradictory_guard(ctrl_conds, pre_ctx):
                             continue
-                        # R4-P0-07: Require exact canonical controlling predicate equality (no extra wrapping guards)
+                        # Require exact canonical controlling predicate equality (no extra wrapping guards)
                         if req_ctrl_preds and norm_ctrl != req_ctrl_preds:
                             continue
                         if allowed_pre_rets is not None:
@@ -2994,7 +2995,7 @@ def check_source_map(files: Dict[str, str]) -> List[str]:
             errors.append(f"src/soft_decision/core/commit.cpp missing mandatory VTC guard '{req_vtc}'")
 
     # 7. Formal Proof Fixture Binding: Fixtures.lean == src/soft_decision/generated/logadd.inc (8,193 entries)
-    #    and Defs.lean qrnPilotScaleQ20 == src/soft_decision/vara_hf/engine.cpp kQrnPilotScaleQ20 (65 entries)
+    # and Defs.lean qrnPilotScaleQ20 == src/soft_decision/vara_hf/engine.cpp kQrnPilotScaleQ20 (65 entries)
     errors.extend(
         verify_lean_logadd_fixture_parity(
             files["src/soft_decision/generated/logadd.inc"],
@@ -3058,7 +3059,7 @@ def verify_elf_dynsyms(
     so_label: str,
     version_node: str = "BOBCAT_1.0",
 ) -> List[str]:
-    """Enumerate ALL defined non-LOCAL dynamic symbols (incl. GLOBAL, WEAK, UNIQUE) from readelf --dyn-syms -W (R5-P1-10, R6-P1-01)."""
+    """Enumerate ALL defined non-LOCAL dynamic symbols (incl. GLOBAL, WEAK, UNIQUE) from readelf --dyn-syms -W."""
     errs: List[str] = []
     found_exports: Set[str] = set()
     saw_row = False
@@ -3070,7 +3071,7 @@ def verify_elf_dynsyms(
         saw_row = True
         _num, sym_type, bind, vis, ndx, raw_name = m.groups()
         name = raw_name.strip().split()[0] if raw_name.strip() else ""
-        # R6-P1-01 / R7-P1-01: Skip ONLY undefined or LOCAL entries so GLOBAL, WEAK, UNIQUE, and unnamed non-LOCAL rows are audited.
+        # Skip ONLY undefined or LOCAL entries so GLOBAL, WEAK, UNIQUE, and unnamed non-LOCAL rows are audited.
         if ndx == "UND" or bind == "LOCAL":
             continue
         if (
@@ -3081,7 +3082,7 @@ def verify_elf_dynsyms(
             and ndx == "ABS"
         ):
             continue
-        # R6-P1-01: Permit unversioned linker-synthesized section markers ONLY.
+        # Permit unversioned linker-synthesized section markers ONLY.
         if (
             name in _ELF_IGNORED_LINKER_DATA_SYMS
             and bind == "GLOBAL"
@@ -3118,7 +3119,7 @@ def verify_elf_dynsyms(
 
 
 def _read_ar_member_basenames(ar_path: Path) -> List[str]:
-    """Parse POSIX/GNU/BSD `ar` archive headers directly in Python preserving exact duplicate multiplicity (R4-P0-05, R5-P1-09)."""
+    """Parse POSIX/GNU/BSD `ar` archive headers directly in Python preserving exact duplicate multiplicity."""
     data = ar_path.read_bytes()
     if len(data) < 8 or data[:8] != b"!<arch>\n":
         raise ValueError(f"{ar_path}: invalid ar magic")
@@ -3178,7 +3179,7 @@ def _read_ar_member_basenames(ar_path: Path) -> List[str]:
 
 
 def _write_minimal_ar_archive(ar_path: Path, member_names: Sequence[str]) -> None:
-    """Write a valid GNU/POSIX `ar` archive with SysV `//` long-name table directly in Python (R4-P1-15)."""
+    """Write a valid GNU/POSIX `ar` archive with SysV `//` long-name table directly in Python."""
     chunks: List[bytes] = [b"!<arch>\n"]
     long_tbl = bytearray()
     long_offsets: Dict[int, int] = {}
@@ -3301,7 +3302,7 @@ def check_build_dir_artifacts(source_dir: Path, build_dir: Path) -> List[str]:
         raw_out_cmd = raw_cmd_outs[0] if raw_cmd_outs else ""
         rel_out_field = _norm_build_rel(raw_out_field, entry_dir) if raw_out_field else ""
         rel_out_cmd = norm_cmd_outs[0] if norm_cmd_outs else ""
-        # R4-P0-04: Reconcile `output` vs `-o`/`/Fo` in command; reject any mismatch or build-tree escape!
+        # Reconcile `output` vs `-o`/`/Fo` in command; reject any mismatch or build-tree escape!
         if raw_out_field and raw_out_cmd and (rel_out_field != rel_out_cmd or not rel_out_field):
             errors.append(
                 f"{cc_path}: conflicting output vs -o/-Fo for '{rel_s}': output={raw_out_field!r} ({rel_out_field!r}) vs cmd={raw_out_cmd!r} ({rel_out_cmd!r})"
@@ -3342,7 +3343,7 @@ def check_build_dir_artifacts(source_dir: Path, build_dir: Path) -> List[str]:
     for req_cpp in req_prod_tus_b:
         exp_tgt = prod_tu_targets_b.get(req_cpp, "")
         got_tgts = compiled_prod_targets.get(req_cpp, set())
-        # R4-P0-04: Reject missing target AND extra conflicting production targets for the same source!
+        # Reject missing target AND extra conflicting production targets for the same source!
         if not exp_tgt or got_tgts != {exp_tgt}:
             errors.append(
                 f"{cc_path}: required production library TU '{req_cpp}' expected exact target '{exp_tgt}', found targets={sorted(got_tgts)}"
@@ -3589,7 +3590,7 @@ LEGACY_BASELINE_ALARM_SHAS: Tuple[str, ...] = (
     LEGACY_V101_ALARMS_BASELINE_SHA64,
 )
 
-# Canonical 3,145,728-trial H0_golay_m17_public_np digests binding 24 data + 128 ref LLRs & 0 accepts (R4 P0-04).
+# Canonical 3,145,728-trial H0_golay_m17_public_np digests binding 24 data + 128 ref LLRs & 0 accepts.
 PINNED_H0_M17_PUBLIC_NP_3M_INPUT_HASH = "43a4b81946907ea1abca9977eb7c56891b5bee2fef2f52e144dceb10ef6c0008"
 PINNED_H0_M17_PUBLIC_NP_3M_DECISIONS_HASH = "c84271e9d288f50b3d4c7be66c609fe9f97cf0995f2b09f7ab20ed733f6cb6ac"
 
@@ -3613,7 +3614,11 @@ def compute_latency_trace_hash(
 
 
 # Independently pinned canonical (jobs, bytes_out, output_hash) execution & output identities across all
-# 60 release/release_v2 (cell, impl) latency pairs at full release scale=6 (R4 P0-02 & R6 Nit-01).
+# The quality CSV split is part of the deterministic simulation seed.
+QUALITY_SCHEMA = 2
+EXTENDED_SPLIT = f"release_v{QUALITY_SCHEMA}"
+
+# 60 release/release_extended (cell, impl) latency pairs at full release scale=6.
 PINNED_RELEASE_LATENCY_EXECUTIONS: Dict[Tuple[str, str], Tuple[int, str, str]] = {
     ("A_quantize_128_q12_q8", "bobcat"): (4800, "256", "cfbdad0732273763e44184dd81fcd0ff7b00522323804ee8a0cbf341d2e9e63c"),
     ("A_quantize_128_q12_q8", "ref_quantize_scalar"): (2400, "256", "8001da22af08bb2e9791bdfa162b6cfd3833bc89e04a721f7f3f5ec71ed7624b"),
@@ -3678,8 +3683,8 @@ PINNED_RELEASE_LATENCY_EXECUTIONS: Dict[Tuple[str, str], Tuple[int, str, str]] =
 }
 
 # Independently pinned quality SNR grid & aggregated per-point exposure inventory across all 20 release pairs:
-#   pair -> (snr_min_cdb, snr_max_v1_cdb, snr_max_v2_cdb, snr_step_cdb, frames_per_pt, tx_bits_per_pt, rounds_per_pt)
-# Defeats self-compared frame-doubling or SNR-point deletion (R4 P0-01).
+# pair -> (snr_min_cdb, snr_max_basic_cdb, snr_max_extended_cdb, snr_step_cdb, frames_per_pt, tx_bits_per_pt, rounds_per_pt)
+# Defeats self-compared frame-doubling or SNR-point deletion.
 PINNED_RELEASE_QUALITY_EXPOSURE: Dict[str, Tuple[int, int, int, int, int, int, int]] = {
     "P_adsb_df17":           (400, 1150, 1150, 50, 4500,  504000, 4500),
     "P_ble_s2_l8":           (300, 1200, 1200, 75, 4500, 2727000, 4500),
@@ -3703,16 +3708,16 @@ PINNED_RELEASE_QUALITY_EXPOSURE: Dict[str, Tuple[int, int, int, int, int, int, i
     "P_wava_k9":             (100,  800,  800, 50, 4500,  576000, 4500),
 }
 
-# Canonical 512-case vara_hf_ir_ctrl_qrn_fs digests (R3 P1-01):
+# Canonical 512-case vara_hf_ir_ctrl_qrn_fs digests ():
 # input_hash serializes QRN geometry + floor_q24 + nominal_q24 + VARA frame config + all 7 signal arrays.
 PINNED_QRN_FS_512_INPUT_HASH = "c6afa55287e521e02114a79e526055d45f0bb7270822bf6d590f6016d3e577f9"
 PINNED_QRN_FS_512_ORACLE_HASH = "c53371872e8d7b1f6dc7bfd281bf3f42f9aedb7c6b2e800e31e6052139fd75be"
 
-# SHA-256 of the decoded 9-byte QR-1H payload {0x51,0x52,0x31,0x48,0x4F,0x53,0x44,0x32,0x21} (R3 P0-03).
+# SHA-256 of the decoded 9-byte QR-1H payload {0x51,0x52,0x31,0x48,0x4F,0x53,0x44,0x32,0x21}.
 PINNED_K_OSD_QR1H_ORD2_OUTPUT_HASH = "cd85590a95b09fdbc12a6d5aae3c488bd98f9dbc3c48821193d978194db050cf"
 
 # Independently pinned canonical (pair, scope, profile, batch, input_bits, input_hash) workload identities
-# across all 34 release latency cells (R3 P0-02 & P0-03 — defeats joint baseline+candidate substitution!).
+# across all 34 release latency cells (& — defeats joint baseline+candidate substitution!).
 PINNED_RELEASE_LATENCY_WORKLOADS: Dict[str, Tuple[str, str, str, str, str, str]] = {
     "A_quantize_128_q12_q8": ("L_quantize_128", "A", "quantize_128", "1", "2048", "405f7cc8b665af6cd2fecfbfd176bc90a6778090355f7240f46c274b26b7f00e"),
     "A_verify_64cand_cell": ("L_verify_64", "A", "verify_64cand", "1", "4096", "8a2e33722c7595f264d7a55b8bf5dde148151b2e3f9cac29276b941a34f7f9a3"),
@@ -3755,20 +3760,20 @@ def deterministic_quality_seed_hash(pair: str, snr_cdb: int, split: str, shard: 
     return hashlib.sha256(f"B1/quality/{pair}/{snr_cdb}/{split}/{shard}".encode("ascii")).hexdigest()
 
 
-# QA-owned mandatory release warm latency cells and built-in absolute ceilings (ns/job) (R2 P0-04).
+# QA-owned mandatory release warm latency cells and built-in absolute ceilings (ns/job).
 # Caller --floors may tighten (lower) any ceiling, never loosen it — including via :warm/:cold keys!
 # Note on RS(155,125) & QR-H OSD-2 ceilings vs AGENTS.md:21 wording (queued for explicit user sign-off):
 # - AGENTS.md:21 200 ns (B=1) and 3,200 ns / 50 ns/job (B=64) are enforced directly on 0-error clean
-#   operational cells A_rs1b_cimbar_155_125_clean_b1 (<= 200 ns) & A_rs1b_cimbar_155_125_clean_b64
-#   (<= 50 ns/job), while worst-case max-radius t=15 (15 errors/word + full syndrome & re-encode audit)
-#   A_rs1b_cimbar_155_125_b1 / _b64 are pinned at <= 475 ns and <= 97 ns/job (6,208 ns) matching
-#   published v1.0.0 9980X @ 5.033 GHz results/latency.csv (450.5 ns and 92.43 ns/job).
+# operational cells A_rs1b_cimbar_155_125_clean_b1 (<= 200 ns) & A_rs1b_cimbar_155_125_clean_b64
+# (<= 50 ns/job), while worst-case max-radius t=15 (15 errors/word + full syndrome & re-encode audit)
+# A_rs1b_cimbar_155_125_b1 / _b64 are pinned at <= 475 ns and <= 97 ns/job (6,208 ns) matching
+# published baseline 9980X @ 5.033 GHz results/latency.csv (450.5 ns and 92.43 ns/job).
 # - K_golay_turyn_ml (<= 21.5 ns) and A_wava_k9_64_4pass / K_wava_k9_64_4pass (<= 4,160 ns) enforce
-#   AGENTS.md:21 verbatim; A_rs1b_soft_cimbar_155_125 (<= 7,200 ns, 12 weakened erroneous bits) and
-#   K_osd_qr1h_ord2 (<= 11,000 ns for full reliability sort + MRIP + reduced-matrix transpose + 34 nibble
-#   tables + 2,629 real order-2 proposals + encode_uG winner reconstruction @ 5.025 GHz vs ~47,500 ns
-#   scalar; perf_smoke's 5.49 us omitted table/tile generation) are
-#   explicitly approved by user sign-off in AGENTS.md:21 and docs/plans/BOBCAT_ROADMAP.md §5.2.
+# AGENTS.md:21 verbatim; A_rs1b_soft_cimbar_155_125 (<= 7,200 ns, 12 weakened erroneous bits) and
+# K_osd_qr1h_ord2 (<= 11,000 ns for full reliability sort + MRIP + reduced-matrix transpose + 34 nibble
+# tables + 2,629 real order-2 proposals + encode_uG winner reconstruction @ 5.025 GHz vs ~47,500 ns
+# scalar; perf_smoke's 5.49 us omitted table/tile generation) are
+# explicitly approved by user sign-off in AGENTS.md:21 and docs/plans/BOBCAT_ROADMAP.md §5.2.
 DEFAULT_RELEASE_MAX_NS_PER_JOB: Dict[str, decimal.Decimal] = {
     "A_quantize_128_q12_q8": decimal.Decimal("40"),
     "A_verify_64cand_cell": decimal.Decimal("350"),
@@ -3808,7 +3813,7 @@ DEFAULT_RELEASE_MAX_NS_PER_JOB: Dict[str, decimal.Decimal] = {
 }
 
 # QA-owned mandatory release latency cells (26 fixed + A_verify_64cand_{cell|analytic}, plus
-# MANDATORY_RELEASE_V2_LATENCY_INCUMBENTS on all non-v1.0.0 candidate SHAs per P1-01 & R2 P0-04).
+# MANDATORY_RELEASE_EXTENDED_LATENCY_INCUMBENTS on all non-baseline candidate SHAs.
 MANDATORY_RELEASE_LATENCY_CELLS: Tuple[str, ...] = (
     "A_quantize_128_q12_q8",
     "A_rs1b_qr_26_19_b1",
@@ -3838,7 +3843,7 @@ MANDATORY_RELEASE_LATENCY_CELLS: Tuple[str, ...] = (
     "A_adsb_df17_repair",
 )
 
-# QA-owned mandatory matched incumbent implementations on warm primary latency cells (P0-05).
+# QA-owned mandatory matched incumbent implementations on warm primary latency cells.
 MANDATORY_RELEASE_LATENCY_INCUMBENTS: Dict[str, str] = {
     "A_quantize_128_q12_q8": "ref_quantize_scalar",
     "A_rs1b_qr_26_19_b1": "ref_rs_bm_scalar",
@@ -3860,8 +3865,8 @@ MANDATORY_RELEASE_LATENCY_INCUMBENTS: Dict[str, str] = {
     "A_vara_qrn_16x32": "ref_qrn_scalar",
 }
 
-# Dedicated non-v1.0.0 anchor & multi-iteration latency cells + matched incumbents (P1-01 & R2 P0-04).
-MANDATORY_RELEASE_V2_LATENCY_INCUMBENTS: Dict[str, str] = {
+# Dedicated non-baseline anchor & multi-iteration latency cells + matched incumbents.
+MANDATORY_RELEASE_EXTENDED_LATENCY_INCUMBENTS: Dict[str, str] = {
     "A_rs1b_cimbar_155_125_clean_b1": "ref_rs_bm_scalar",
     "A_rs1b_cimbar_155_125_clean_b64": "ref_rs_bm_scalar",
     "A_rs1b_soft_cimbar_155_125": "ref_rs_chase64_scalar",
@@ -3870,15 +3875,15 @@ MANDATORY_RELEASE_V2_LATENCY_INCUMBENTS: Dict[str, str] = {
     "A_ldpc_ft8_bp25_multi": "ref_ft8_bp25_float",
 }
 
-# QA-owned mandatory release quality pairs -> (expected_rival_impl, min_gain_db_at_fer_1e2) (R2 P0-01 & P0-05).
-# - Non-legacy release_v2 bundles enforce MANDATORY_RELEASE_V2_QUALITY_PAIRS directly:
-#     * P_golay_m17_search >= 1.80 dB (Spec Anchor 4,096-codeword Turyn ML search vs t=3 BDD; ~+1.99 dB)
-#     * P_golay_m17_public_np >= 1.50 dB (Roadmap §5.4 public H0 <= 2^-20 NP-gated M17 vs t=3 BDD; ~+1.91 dB)
+# QA-owned mandatory release quality pairs -> (expected_rival_impl, min_gain_db_at_fer_1e2).
+# - Non-legacy release_extended bundles enforce MANDATORY_RELEASE_EXTENDED_QUALITY_PAIRS directly:
+# * P_golay_m17_search >= 1.80 dB (Spec Anchor 4,096-codeword Turyn ML search vs t=3 BDD; ~+1.99 dB)
+# * P_golay_m17_public_np >= 1.50 dB (Roadmap §5.4 public H0 <= 2^-20 NP-gated M17 vs t=3 BDD; ~+1.91 dB)
 # - Supplemental P_golay_m17 (>= 1.15 dB) measures pol_q1 (odds_bits=4, 16:1 runner-up posterior odds)
-#   against ungated 56.76%-H0-accept t=3 BDD (2M-frame Q8 asymptotic gain ~+1.273 dB; 4.5k-frame ~+1.22..1.25 dB).
+# against ungated 56.76%-H0-accept t=3 BDD (2M-frame Q8 asymptotic gain ~+1.273 dB; 4.5k-frame ~+1.22..1.25 dB).
 # - P_ldpc_msk80 >= 0.20 dB matches docs/plans/BOBCAT_ROADMAP.md:1379 (measured ~+0.253 dB).
-# R3 P0-05 Note on P_pocsag32: measured gain under odds_bits=2 + 32-bit syncword is +0.364 dB in
-# release_v2 (+0.423 dB in v1.0.0) vs BOBCAT_ROADMAP.md:1368's 1.00 dB planning target; gated at
+# Note on P_pocsag32: measured gain under odds_bits=2 + 32-bit syncword is +0.364 dB in
+# release_extended (+0.423 dB in baseline) vs BOBCAT_ROADMAP.md:1368's 1.00 dB planning target; gated at
 # >= 0.30 dB per explicit user sign-off in AGENTS.md:21 and docs/plans/BOBCAT_ROADMAP.md §5.4.
 MANDATORY_RELEASE_QUALITY_PAIRS: Dict[str, Tuple[str, float]] = {
     "P_rs1b_qr44": ("ref_rs44_hard_t8", 0.35),
@@ -3901,12 +3906,12 @@ MANDATORY_RELEASE_QUALITY_PAIRS: Dict[str, Tuple[str, float]] = {
     "P_adsb_df17": ("ref_adsb_hard_crc24", 2.00),
 }
 
-MANDATORY_RELEASE_V2_QUALITY_PAIRS: Dict[str, Tuple[str, float]] = {
+MANDATORY_RELEASE_EXTENDED_QUALITY_PAIRS: Dict[str, Tuple[str, float]] = {
     "P_golay_m17_search": ("ref_golay_hard_t3", 1.80),
     "P_golay_m17_public_np": ("ref_golay_hard_t3_np", 1.50),
 }
 
-# Complete implied golden.csv ISA selector ladders from Auto's resolved active ISA (R8 P0-02),
+# Complete implied golden.csv ISA selector ladders from Auto's resolved active ISA,
 # matching include/bobcat/bobcat.h, src/core/dispatch.cpp:compute_isa_bitmask, and bench_bobcat.cpp:kAllTiers.
 IMPLIED_GOLDEN_ISA_LADDER: Dict[str, Tuple[str, ...]] = {
     "Scalar": ("Auto", "Scalar"),
@@ -4106,9 +4111,9 @@ def evaluate_csv_bundle(
     base_file_shas: Dict[str, Set[str]] = {}
     cand_file_shas: Dict[str, Set[str]] = {}
 
-    # Two-sided bundle-level release_v2 detection (R4 P0-04 & R7 P0-01): independently classifies both
-    # baseline and candidate bundles so neither side can evade release_v2 mandatory suites by omitting rows.
-    def _bundle_is_release_v2(bundle_map: Dict[str, str], side_tag: str) -> bool:
+    # Two-sided bundle-level release_extended detection: independently classifies both
+    # baseline and candidate bundles so neither side can evade release_extended mandatory suites by omitting rows.
+    def _bundle_is_release_extended(bundle_map: Dict[str, str], side_tag: str) -> bool:
         for pre_name, pre_cols in (
             ("latency.csv", LATENCY_COLS),
             ("quality.csv", QUALITY_COLS),
@@ -4123,13 +4128,13 @@ def evaluate_csv_bundle(
             pre_shas = {r["sha"].strip() for r in pre_rows if "sha" in r}
             if pre_name == "latency.csv":
                 if (pre_shas and pre_shas != {LEGACY_V100_BASELINE_SHA64}) or any(
-                    r["cell"] in MANDATORY_RELEASE_V2_LATENCY_INCUMBENTS or r["cell"] == "A_verify_64cand_analytic"
+                    r["cell"] in MANDATORY_RELEASE_EXTENDED_LATENCY_INCUMBENTS or r["cell"] == "A_verify_64cand_analytic"
                     for r in pre_rows
                 ):
                     return True
             elif pre_name == "quality.csv":
                 if (pre_shas and pre_shas != {LEGACY_V100_BASELINE_SHA64}) or any(
-                    r.get("split") == "release_v2" or r.get("pair") in MANDATORY_RELEASE_V2_QUALITY_PAIRS
+                    r.get("split") == EXTENDED_SPLIT or r.get("pair") in MANDATORY_RELEASE_EXTENDED_QUALITY_PAIRS
                     for r in pre_rows
                 ):
                     return True
@@ -4145,8 +4150,8 @@ def evaluate_csv_bundle(
                     return True
         return False
 
-    base_is_release_v2 = _bundle_is_release_v2(base_csvs, "baseline") if require_release_inventory else False
-    cand_is_release_v2 = _bundle_is_release_v2(cand_csvs, "candidate") if require_release_inventory else False
+    base_is_release_extended = _bundle_is_release_extended(base_csvs, "baseline") if require_release_inventory else False
+    cand_is_release_extended = _bundle_is_release_extended(cand_csvs, "candidate") if require_release_inventory else False
 
     def _extract_latency_auto_isas(bundle_map: Dict[str, str], side_tag: str) -> Set[str]:
         if "latency.csv" not in bundle_map:
@@ -4220,7 +4225,7 @@ def evaluate_csv_bundle(
                     if f_acks > 0 or not (0 <= f_acks <= acks <= frames):
                         errors.append(f"{tag}/quality.csv cell {r['cell']}: invalid false_acks={f_acks} / acks={acks}")
                     sp = r.get("split", "")
-                    if sp not in ("release", "release_v2"):
+                    if sp not in ("release", EXTENDED_SPLIT):
                         errors.append(f"{tag}/quality.csv cell {r['cell']}: invalid protocol split='{sp}'")
                     splits_seen.add(sp)
                     if not _is_valid_revision_sha64(r.get("sha", "")):
@@ -4229,7 +4234,7 @@ def evaluate_csv_bundle(
                         hv = r.get(hfield, "")
                         if not _is_valid_digest_hex64(hv):
                             errors.append(f"{tag}/quality.csv cell {r['cell']}: invalid/zero 64-hex {hfield}='{hv}'")
-                    if require_release_inventory and sp in ("release", "release_v2"):
+                    if require_release_inventory and sp in ("release", EXTENDED_SPLIT):
                         exp_q_seed = deterministic_quality_seed_hash(r["pair"], snr_i, sp, r["shard"])
                         if r.get("seed_hash", "") != exp_q_seed:
                             errors.append(
@@ -4255,7 +4260,7 @@ def evaluate_csv_bundle(
                 if len(splits_seen) > 1:
                     errors.append(f"{tag}/quality.csv: mixed channel-generation protocol splits {sorted(splits_seen)}")
                 if require_release_inventory:
-                    is_v2_split = "release_v2" in splits_seen
+                    is_extended_split = EXTENDED_SPLIT in splits_seen
                     exp_agg: Dict[Tuple[str, str, int], List[int]] = {}
                     shards_by_pt: Dict[Tuple[str, str, int], Set[str]] = {}
                     snrs_by_pair_impl: Dict[Tuple[str, str], Set[int]] = {}
@@ -4273,7 +4278,7 @@ def evaluate_csv_bundle(
                         if p_id not in PINNED_RELEASE_QUALITY_EXPOSURE:
                             continue
                         s_min, s_max1, s_max2, s_step, exp_fr, exp_tx, exp_rn = PINNED_RELEASE_QUALITY_EXPOSURE[p_id]
-                        exp_snrs = set(range(s_min, (s_max2 if is_v2_split else s_max1) + 1, s_step))
+                        exp_snrs = set(range(s_min, (s_max2 if is_extended_split else s_max1) + 1, s_step))
                         if obs_snrs != exp_snrs:
                             errors.append(
                                 f"{tag}/quality.csv ({p_id}, {im_id}): SNR grid {sorted(obs_snrs)} != "
@@ -4330,7 +4335,7 @@ def evaluate_csv_bundle(
                             f"quality.csv {qk}: immutable shard exposure changed under matching provenance/split "
                             f"(frames {b_fr}->{c_fr}, tx_bits {b_tx}->{c_tx}, rounds {b_rn}->{c_rn})"
                         )
-                # R4 P0-01: Unchanged per-frame decisions_hash strictly binds all reported outcome counters!
+                # Unchanged per-frame decisions_hash strictly binds all reported outcome counters!
                 if cr["decisions_hash"] == br["decisions_hash"]:
                     for out_col in ("frames", "correct", "rejected", "wrong", "acks", "false_acks"):
                         if int(cr[out_col]) != int(br[out_col]):
@@ -4344,18 +4349,18 @@ def evaluate_csv_bundle(
                     if c_co * b_fr < b_co * c_fr:
                         errors.append(f"quality.csv {qk}: correct-frame rate regressed ({c_co}/{c_fr} < {b_co}/{b_fr})")
 
-            # R2 P0-02 & R8 P0-01: Bidirectional baseline/candidate point-set parity when protocol split matches
-            # (permitting ONLY exact approved MANDATORY_RELEASE_V2_QUALITY_PAIRS shard-0 rows with canonical
-            # cell, SNR grid point, and implementation identities on additive v1.0.0 -> release_v2 migration)!
+            # Bidirectional baseline/candidate point-set parity when protocol split matches
+            # (permitting ONLY exact approved MANDATORY_RELEASE_EXTENDED_QUALITY_PAIRS shard-0 rows with canonical
+            # cell, SNR grid point, and implementation identities on additive baseline -> release_extended migration)!
             if b_q_splits and c_q_splits == b_q_splits:
                 allowed_mig_q_pairs = (
-                    dict(MANDATORY_RELEASE_V2_QUALITY_PAIRS)
-                    if (require_release_inventory and not base_is_release_v2 and cand_is_release_v2)
+                    dict(MANDATORY_RELEASE_EXTENDED_QUALITY_PAIRS)
+                    if (require_release_inventory and not base_is_release_extended and cand_is_release_extended)
                     else {}
                 )
-                is_cand_v2_split = "release_v2" in c_q_splits
+                is_cand_extended_split = EXTENDED_SPLIT in c_q_splits
 
-                def _is_exempt_v2_mig_q_key(qk_cand: Tuple[str, str, str, str]) -> bool:
+                def _is_exempt_extended_mig_q_key(qk_cand: Tuple[str, str, str, str]) -> bool:
                     cr_cand = c_q[qk_cand]
                     p_id = cr_cand["pair"]
                     if p_id not in allowed_mig_q_pairs:
@@ -4371,7 +4376,7 @@ def evaluate_csv_bundle(
                         return False
                     if cr_cand["snr_cdb"] != str(snr_i) or qk_cand[2] != str(snr_i):
                         return False
-                    exp_snrs = range(s_min, (s_max2 if is_cand_v2_split else s_max1) + 1, s_step)
+                    exp_snrs = range(s_min, (s_max2 if is_cand_extended_split else s_max1) + 1, s_step)
                     if snr_i not in exp_snrs:
                         return False
                     exp_cell = f"{p_id}_{snr_i}"
@@ -4383,7 +4388,7 @@ def evaluate_csv_bundle(
                     return True
 
                 extra_q_keys = sorted(
-                    k for k in (set(c_q.keys()) - set(b_q.keys())) if not _is_exempt_v2_mig_q_key(k)
+                    k for k in (set(c_q.keys()) - set(b_q.keys())) if not _is_exempt_extended_mig_q_key(k)
                 )
                 if extra_q_keys:
                     errors.append(
@@ -4394,7 +4399,7 @@ def evaluate_csv_bundle(
             def _validate_quality_side(
                 side_rows: Sequence[Dict[str, str]],
                 side_splits: Set[str],
-                side_is_v2: bool,
+                side_is_extended: bool,
                 tag: str,
                 apply_grid: bool,
             ) -> None:
@@ -4475,8 +4480,8 @@ def evaluate_csv_bundle(
                 if require_release_inventory:
                     for req_pair, (req_riv, req_gain) in MANDATORY_RELEASE_QUALITY_PAIRS.items():
                         pairs_to_check[req_pair] = (req_riv, req_gain)
-                    if "release_v2" in side_splits or side_is_v2:
-                        for req_pair, (req_riv, req_gain) in MANDATORY_RELEASE_V2_QUALITY_PAIRS.items():
+                    if EXTENDED_SPLIT in side_splits or side_is_extended:
+                        for req_pair, (req_riv, req_gain) in MANDATORY_RELEASE_EXTENDED_QUALITY_PAIRS.items():
                             pairs_to_check[req_pair] = (req_riv, req_gain)
                 if apply_grid and grid is not None and "quality_pairs" in grid:
                     g_qp = grid["quality_pairs"]
@@ -4554,12 +4559,12 @@ def evaluate_csv_bundle(
                         )
 
             if require_release_inventory:
-                _validate_quality_side(b_rows, b_q_splits, base_is_release_v2, "baseline", apply_grid=False)
-            _validate_quality_side(c_rows, c_q_splits, cand_is_release_v2, "candidate", apply_grid=True)
+                _validate_quality_side(b_rows, b_q_splits, base_is_release_extended, "baseline", apply_grid=False)
+            _validate_quality_side(c_rows, c_q_splits, cand_is_release_extended, "candidate", apply_grid=True)
 
         elif req_name == "alarms.csv":
-            # R2-P1-03 + R3-P1-02 + R3-P1-03 + R4-P1-02: Independent pinned mandatory H0 suite inventory:
-            #   cell -> (law, min_attempts, min_fa_bits, looks, expected_full_spec_or_None)
+            # Independent pinned mandatory H0 suite inventory:
+            # cell -> (law, min_attempts, min_fa_bits, looks, expected_full_spec_or_None)
             # expected_full_spec = (family, llr_widths, param6, digest4, model, odds_bits) matching src/verify/cell_registry.hpp.
             _Z4 = (0, 0, 0, 0)
             mandatory_h0_inventory: Dict[str, Tuple[str, int, int, int, Optional[CellSpecExpected]]] = {
@@ -4598,11 +4603,11 @@ def evaluate_csv_bundle(
             }
             base_h0_inventory = dict(mandatory_h0_inventory)
             cand_h0_inventory = dict(mandatory_h0_inventory)
-            if require_release_inventory and base_is_release_v2:
+            if require_release_inventory and base_is_release_extended:
                 base_h0_inventory["H0_golay_m17_public_np"] = (
                     "gaussian_q8_null", 3_145_728, 20, 1, None
                 )
-            if require_release_inventory and cand_is_release_v2:
+            if require_release_inventory and cand_is_release_extended:
                 cand_h0_inventory["H0_golay_m17_public_np"] = (
                     "gaussian_q8_null", 3_145_728, 20, 1, None
                 )
@@ -4630,7 +4635,7 @@ def evaluate_csv_bundle(
                         if not _is_valid_digest_hex64(hv):
                             errors.append(f"{tag}/alarms.csv cell {r['cell']}: invalid/zero 64-hex {hfield}='{hv}'")
                     if tag == "candidate" or require_release_inventory:
-                        # Two-sided provenance, policy & SHA-256 schema verification (R3-P1-02 & R7-P0-01)
+                        # Two-sided provenance, policy & SHA-256 schema verification
                         if r["impl"] != "bobcat" or r["split"] != "release":
                             errors.append(f"{tag}/alarms.csv cell {r['cell']}: invalid impl='{r['impl']}' or split='{r['split']}'")
                         exp_seed = deterministic_h0_seed_hash(r["cell"], r["shard"], r["split"])
@@ -4793,7 +4798,7 @@ def evaluate_csv_bundle(
                 "H0_vara_ack",
             )
             for ak, br in b_a.items():
-                # R3-P0-05: Explicit migration ratchet for historical combined H0_vara_ctrl_and_ack -> 4 split VARA rows!
+                # Explicit migration ratchet for historical combined H0_vara_ctrl_and_ack -> 4 split VARA rows!
                 if ak[0] == "H0_vara_ctrl_and_ack":
                     b_att = int(br["attempts"])
                     b_fa = int(br["fa_bits"])
@@ -4883,7 +4888,7 @@ def evaluate_csv_bundle(
 
             def _validate_golden_side(
                 g_map: Dict[Tuple[str, str, str, str], Dict[str, str]],
-                side_is_v2: bool,
+                side_is_extended: bool,
                 side_lat_auto_isas: Set[str],
                 tag: str,
             ) -> None:
@@ -4977,12 +4982,12 @@ def evaluate_csv_bundle(
                     else:
                         sels_to_verify = sorted(sels_seen)
 
-                    # R9 P0-02 & R10 P0-01: Verify exact unstripped fixture_set directly on each canonical
+                    # Verify exact unstripped fixture_set directly on each canonical
                     # native row key (cell='G_<fs>_<sel>', impl='bobcat', selector=<sel>, binding='native'),
                     # require a single uniform QRN fixture_set across ALL selectors matching Scalar, and
                     # unconditionally enforce cross-selector bit-exact parity against Scalar!
                     all_qrn_fsets = ("vara_hf_ir_ctrl_qrn", "vara_hf_ir_ctrl_qrn_fs")
-                    req_qrn_fsets = ("vara_hf_ir_ctrl_qrn_fs",) if side_is_v2 else all_qrn_fsets
+                    req_qrn_fsets = ("vara_hf_ir_ctrl_qrn_fs",) if side_is_extended else all_qrn_fsets
                     scalar_sigs_by_fs: Dict[str, Tuple[str, str, str, str, str, str, str]] = {}
                     for check_fs in (*mandatory_fixed_gld_fsets, *req_qrn_fsets):
                         sc_row = g_map.get((f"G_{check_fs}_Scalar", "bobcat", "Scalar", "native"))
@@ -5104,7 +5109,7 @@ def evaluate_csv_bundle(
                                     f"for fixture_set='{bundle_qrn_fs}'"
                                 )
 
-                    # R11 P0-01 & R12: Enforce exact 12 canonical native rows per selector, and ban any
+                    # R12: Enforce exact 12 canonical native rows per selector, and ban any
                     # --grid golden_cells extra row from colliding with ANY canonical G_<fs>_<sel> cell ID
                     # across all known selectors (or carrying a mismatched _<selector> cell suffix)!
                     all_known_gld_sels: Tuple[str, ...] = tuple(
@@ -5176,8 +5181,8 @@ def evaluate_csv_bundle(
                         )
 
             if require_release_inventory:
-                _validate_golden_side(b_g, base_is_release_v2, base_lat_auto_isas, "baseline")
-            _validate_golden_side(c_g, cand_is_release_v2, cand_lat_auto_isas, "candidate")
+                _validate_golden_side(b_g, base_is_release_extended, base_lat_auto_isas, "baseline")
+            _validate_golden_side(c_g, cand_is_release_extended, cand_lat_auto_isas, "candidate")
             if not allow_cross_host:
                 b_g_sels = {gr_s["selector"].strip() for gr_s in b_g.values()}
                 c_g_sels = {gr_s["selector"].strip() for gr_s in c_g.values()}
@@ -5303,7 +5308,7 @@ def evaluate_csv_bundle(
                 mandatory_lat_cell_universe: Set[str] = (
                     set(PINNED_RELEASE_LATENCY_WORKLOADS.keys())
                     | set(MANDATORY_RELEASE_LATENCY_CELLS)
-                    | set(MANDATORY_RELEASE_V2_LATENCY_INCUMBENTS.keys())
+                    | set(MANDATORY_RELEASE_EXTENDED_LATENCY_INCUMBENTS.keys())
                     | {"A_verify_64cand_cell", "A_verify_64cand_analytic"}
                 )
                 global_hcc: Set[Tuple[str, str, int]] = set()
@@ -5573,7 +5578,7 @@ def evaluate_csv_bundle(
                     f"and candidate ({sorted(cand_lat_auto_isas)}) without --allow-cross-host"
                 )
 
-            # R2 P0-04: Parse user --floors max_ns_per_job as exact Decimal values; enforce min() across
+            # Parse user --floors max_ns_per_job as exact Decimal values; enforce min() across
             # ALL applicable default and user keys (global AND :warm/:cold) so overrides NEVER weaken a ceiling!
             user_abs_raw = floors.get("max_ns_per_job", {})
             user_abs_limits: Dict[str, decimal.Decimal] = {}
@@ -5611,7 +5616,7 @@ def evaluate_csv_bundle(
                 s_inc_out: Dict[Tuple[str, str, str], Tuple[str, str]],
                 s_inc_env: Dict[Tuple[str, str, str], LatEnv],
                 s_shas: Set[str],
-                side_is_v2: bool,
+                side_is_extended: bool,
                 tag: str,
             ) -> None:
                 for (s_cid, s_cm, s_im), s_iblocks in sorted(s_inc_blocks.items()):
@@ -5682,15 +5687,15 @@ def evaluate_csv_bundle(
                         errors.append(
                             f"{tag}/latency.csv: missing mandatory incumbent 'ref_verifier_scalar' for ('{ver_cid_s}', 'warm')"
                         )
-                    if side_is_v2 or (s_shas and s_shas != {LEGACY_V100_BASELINE_SHA64}):
-                        for v2_cid, v2_im in MANDATORY_RELEASE_V2_LATENCY_INCUMBENTS.items():
-                            if (v2_cid, "warm") not in s_med:
+                    if side_is_extended or (s_shas and s_shas != {LEGACY_V100_BASELINE_SHA64}):
+                        for extended_cid, extended_im in MANDATORY_RELEASE_EXTENDED_LATENCY_INCUMBENTS.items():
+                            if (extended_cid, "warm") not in s_med:
                                 errors.append(
-                                    f"{tag}/latency.csv: missing mandatory non-legacy cell ('{v2_cid}', 'warm')"
+                                    f"{tag}/latency.csv: missing mandatory non-legacy cell ('{extended_cid}', 'warm')"
                                 )
-                            if (v2_cid, "warm", v2_im) not in s_inc_by_impl:
+                            if (extended_cid, "warm", extended_im) not in s_inc_by_impl:
                                 errors.append(
-                                    f"{tag}/latency.csv: missing mandatory incumbent '{v2_im}' for ('{v2_cid}', 'warm')"
+                                    f"{tag}/latency.csv: missing mandatory incumbent '{extended_im}' for ('{extended_cid}', 'warm')"
                                 )
 
             if require_release_inventory:
@@ -5706,7 +5711,7 @@ def evaluate_csv_bundle(
                     base_inc_out,
                     base_inc_env,
                     b_shas,
-                    base_is_release_v2,
+                    base_is_release_extended,
                     "baseline",
                 )
             _validate_latency_side_pairing_and_inventory(
@@ -5721,11 +5726,11 @@ def evaluate_csv_bundle(
                 cand_inc_out,
                 cand_inc_env,
                 c_shas,
-                cand_is_release_v2,
+                cand_is_release_extended,
                 "candidate",
             )
 
-            # R3 P0-02 & R4 P0-02: Unconditional baseline incumbent presence, block count, jobs, output_hash,
+            # Unconditional baseline incumbent presence, block count, jobs, output_hash,
             # workload metadata, and cross-revision environment/clock parity!
             for (b_cid, b_cm), b_ims in sorted(base_inc_impls.items()):
                 eff_cid = b_cid
@@ -5771,9 +5776,9 @@ def evaluate_csv_bundle(
                                 f"{cand_inc_meta[(eff_cid, b_cm, req_im)]} != {base_inc_meta[(b_cid, b_cm, req_im)]}"
                             )
 
-            # Enforce full QA-owned release cell, incumbent, and pinned workload inventory (R2 P0-03/04 & R3 P0-02/03 & R4 P0-02)!
+            # Enforce full QA-owned release cell, incumbent, and pinned workload inventory (/04 & /03 & )!
             mandatory_inc_lookup: Dict[str, str] = dict(MANDATORY_RELEASE_LATENCY_INCUMBENTS)
-            mandatory_inc_lookup.update(MANDATORY_RELEASE_V2_LATENCY_INCUMBENTS)
+            mandatory_inc_lookup.update(MANDATORY_RELEASE_EXTENDED_LATENCY_INCUMBENTS)
             mandatory_inc_lookup["A_verify_64cand_cell"] = "ref_verifier_scalar"
             mandatory_inc_lookup["A_verify_64cand_analytic"] = "ref_verifier_scalar"
 
@@ -5903,7 +5908,7 @@ def evaluate_csv_bundle(
                                 f"({c_ns/c_jobs:.1f} > {inc_ns/inc_jobs:.1f} ns)"
                             )
 
-    # R3-P1-02: Cross-file revision SHA consistency across candidate CSVs:
+    # Cross-file revision SHA consistency across candidate CSVs:
     # 1) latency.csv, quality.csv, and golden.csv are produced by a single full matrix run and must share 1 SHA;
     # 2) whenever latency.csv is freshly generated vs baseline (cand_sha != base_sha), alarms.csv must match it too.
     core3 = ("latency.csv", "quality.csv", "golden.csv")
@@ -5914,12 +5919,12 @@ def evaluate_csv_bundle(
                 f"baseline/{core3}: mismatched revision SHAs across core matrix CSVs ({sorted(b_core3_shas)})"
             )
         elif (
-            base_is_release_v2
+            base_is_release_extended
             and len(base_file_shas.get("alarms.csv", set())) == 1
             and base_file_shas["alarms.csv"] != base_file_shas["latency.csv"]
         ):
             errors.append(
-                f"baseline/alarms.csv: release_v2 revision SHA {sorted(base_file_shas['alarms.csv'])} != "
+                f"baseline/alarms.csv: release_extended revision SHA {sorted(base_file_shas['alarms.csv'])} != "
                 f"baseline/latency.csv SHA {sorted(base_file_shas['latency.csv'])}"
             )
     if all(len(cand_file_shas.get(k, set())) == 1 for k in core3):
@@ -5930,7 +5935,7 @@ def evaluate_csv_bundle(
             )
         elif (
             len(cand_file_shas.get("alarms.csv", set())) == 1
-            and (cand_is_release_v2 or cand_file_shas["latency.csv"] != base_file_shas.get("latency.csv", set()))
+            and (cand_is_release_extended or cand_file_shas["latency.csv"] != base_file_shas.get("latency.csv", set()))
             and cand_file_shas["alarms.csv"] != cand_file_shas["latency.csv"]
         ):
             errors.append(
@@ -5979,29 +5984,29 @@ def run_selftest(repo_root: Path) -> int:
     mutations: List[Tuple[str, Callable[[Dict[str, str]], None], Tuple[str, ...]]] = [
         ("AGENTS.md anchor tamper", lambda m: m.__setitem__("AGENTS.md", m["AGENTS.md"] + "\ndrift\n"),
             ("AGENTS.md Spec Anchor drift vs scripts/anchor.json",)),
-        ("P0-2: anchor.json abi_export_count drift 18->50", lambda m: m.__setitem__(
+        ("anchor.json abi_export_count drift 18->50", lambda m: m.__setitem__(
             "scripts/anchor.json", m["scripts/anchor.json"].replace('"abi_export_count": 18', '"abi_export_count": 50', 1)),
             ("AGENTS.md Spec Anchor export count mismatch vs scripts/anchor.json",)),
-        ("A1 P2-1: soft_decision.h struct alignment/field drift vs abi/layout.json", lambda m: m.__setitem__(
+        ("A1 soft_decision.h struct alignment/field drift vs abi/layout.json", lambda m: m.__setitem__(
             "include/bobcat/soft_decision.h",
             m["include/bobcat/soft_decision.h"].replace(
                 "uint32_t profile, algorithm, uap, flags, copies;",
                 "uint32_t profile, algorithm, uap, flags, copies, extra;",
                 1)),
             ("abi/layout.json layout drift on 'bobcat_golay_short_params_t'",)),
-        ("A1 P2-1: abi/layout.json offset tamper vs soft_decision.h", lambda m: m.__setitem__(
+        ("A1 abi/layout.json offset tamper vs soft_decision.h", lambda m: m.__setitem__(
             "abi/layout.json",
             m["abi/layout.json"].replace('"coset_mask": 24', '"coset_mask": 32', 1)),
             ("abi/layout.json layout drift on 'bobcat_golay_short_params_t'",)),
-        ("A1 P2-2: reachability.json byte_offset_lp64 drift", lambda m: m.__setitem__(
+        ("A1 reachability.json byte_offset_lp64 drift", lambda m: m.__setitem__(
             "scripts/reachability.json",
             m["scripts/reachability.json"].replace('"byte_offset_lp64": 16', '"byte_offset_lp64": 24', 1)),
             ("byte_offset_lp64=24 != derived LP64 offset 16",)),
-        ("A1 P2-2: reachability.json table_slot_index drift", lambda m: m.__setitem__(
+        ("A1 reachability.json table_slot_index drift", lambda m: m.__setitem__(
             "scripts/reachability.json",
             m["scripts/reachability.json"].replace('"table_slot_index": 2', '"table_slot_index": 99', 1)),
             ("table_slot_index=99 != expected 2",)),
-        ("R2 P0-1: namespace active vs unused::invoke unqualified callgraph collision", lambda m: m.__setitem__(
+        ("namespace active vs unused::invoke unqualified callgraph collision", lambda m: m.__setitem__(
             "src/soft_decision/verify/api.cpp",
             m["src/soft_decision/verify/api.cpp"].replace(
                 "tbl->llr_accumulate(accum, frame_llr, glare_erasure_mask, len, confidence_weight);",
@@ -6009,7 +6014,7 @@ def run_selftest(repo_root: Path) -> int:
                 1)
             + "\nnamespace active { void invoke() {} }\nnamespace unused { static void invoke() { const bobcat::KernelTable *tbl = nullptr; tbl->llr_accumulate(nullptr, nullptr, nullptr, 0u, 0u); } }\n"),
             ("UNREACHABLE KERNEL SLOT",)),
-        ("R2 P0-1: ambiguous multi-TU qualified callgraph target rejected", lambda m: (
+        ("ambiguous multi-TU qualified callgraph target rejected", lambda m: (
             m.__setitem__("src/soft_decision/verify/api.cpp",
                 m["src/soft_decision/verify/api.cpp"].replace(
                     "tbl->llr_accumulate(accum, frame_llr, glare_erasure_mask, len, confidence_weight);",
@@ -6020,7 +6025,7 @@ def run_selftest(repo_root: Path) -> int:
                 m["src/soft_decision/verify/posterior.cpp"]
                 + "\nnamespace ambig_ns { void dispatch_accum(const bobcat::KernelTable *tbl) { tbl->llr_accumulate(nullptr, nullptr, nullptr, 0u, 0u); } }\n")),
             ("AMBIGUOUS CALLGRAPH EDGE", "UNREACHABLE KERNEL SLOT")),
-        ("R3 P0-1: anonymous-namespace collision active::invoke vs active::<anon>::invoke", lambda m: m.__setitem__(
+        ("anonymous-namespace collision active::invoke vs active::<anon>::invoke", lambda m: m.__setitem__(
             "src/soft_decision/verify/api.cpp",
             m["src/soft_decision/verify/api.cpp"].replace(
                 "tbl->llr_accumulate(accum, frame_llr, glare_erasure_mask, len, confidence_weight);",
@@ -6028,7 +6033,7 @@ def run_selftest(repo_root: Path) -> int:
                 1)
             + "\nnamespace active {\nvoid invoke(const bobcat::KernelTable *) {}\nnamespace {\n[[maybe_unused]] static void invoke(const bobcat::KernelTable *t) {\n    t->llr_accumulate(nullptr, nullptr, nullptr, 0u, 0u);\n}\n}\n}\n"),
             ("AMBIGUOUS CALLGRAPH EDGE", "UNREACHABLE KERNEL SLOT")),
-        ("R3 P0-1: same-namespace static overload collision active::invoke(KernelTable*) vs static invoke(int)", lambda m: m.__setitem__(
+        ("same-namespace static overload collision active::invoke(KernelTable*) vs static invoke(int)", lambda m: m.__setitem__(
             "src/soft_decision/verify/api.cpp",
             m["src/soft_decision/verify/api.cpp"].replace(
                 "tbl->llr_accumulate(accum, frame_llr, glare_erasure_mask, len, confidence_weight);",
@@ -6036,7 +6041,7 @@ def run_selftest(repo_root: Path) -> int:
                 1)
             + "\nnamespace active {\nvoid invoke(const bobcat::KernelTable *) {}\n[[maybe_unused]] static void invoke(int) {\n    const bobcat::KernelTable *t = nullptr;\n    t->llr_accumulate(nullptr, nullptr, nullptr, 0u, 0u);\n}\n}\n"),
             ("AMBIGUOUS CALLGRAPH EDGE", "UNREACHABLE KERNEL SLOT")),
-        ("R3 P0-1: anonymous-namespace distinct-arity decoy invoke(KernelTable*, int)", lambda m: m.__setitem__(
+        ("anonymous-namespace distinct-arity decoy invoke(KernelTable*, int)", lambda m: m.__setitem__(
             "src/soft_decision/verify/api.cpp",
             m["src/soft_decision/verify/api.cpp"].replace(
                 "tbl->llr_accumulate(accum, frame_llr, glare_erasure_mask, len, confidence_weight);",
@@ -6044,7 +6049,7 @@ def run_selftest(repo_root: Path) -> int:
                 1)
             + "\nnamespace active {\nvoid invoke(const bobcat::KernelTable *) {}\nnamespace {\n[[maybe_unused]] static void invoke(const bobcat::KernelTable *t, int) {\n    t->llr_accumulate(nullptr, nullptr, nullptr, 0u, 0u);\n}\n}\n}\n"),
             ("AMBIGUOUS CALLGRAPH EDGE", "UNREACHABLE KERNEL SLOT")),
-        ("R4 P0-1: forward-declaration default-arg overload active::invoke(KernelTable*, int=0) vs static invoke(const void*)", lambda m: m.__setitem__(
+        ("forward-declaration default-arg overload active::invoke(KernelTable*, int=0) vs static invoke(const void*)", lambda m: m.__setitem__(
             "src/soft_decision/verify/api.cpp",
             m["src/soft_decision/verify/api.cpp"].replace(
                 "tbl->llr_accumulate(accum, frame_llr, glare_erasure_mask, len, confidence_weight);",
@@ -6052,7 +6057,7 @@ def run_selftest(repo_root: Path) -> int:
                 1)
             + "\nnamespace active {\nvoid invoke(const bobcat::KernelTable *, int = 0);\nvoid invoke(const bobcat::KernelTable *, int) {}\nstatic void invoke(const void *p) {\n    const auto *t = static_cast<const bobcat::KernelTable *>(p);\n    t->llr_accumulate(nullptr, nullptr, nullptr, 0u, 0u);\n}\n}\n"),
             ("AMBIGUOUS CALLGRAPH EDGE", "UNREACHABLE KERNEL SLOT")),
-        ("R4 P0-1: sole string-literal call active::invoke(\"x\") vs static invoke()", lambda m: m.__setitem__(
+        ("sole string-literal call active::invoke(\"x\") vs static invoke()", lambda m: m.__setitem__(
             "src/soft_decision/verify/api.cpp",
             m["src/soft_decision/verify/api.cpp"].replace(
                 "tbl->llr_accumulate(accum, frame_llr, glare_erasure_mask, len, confidence_weight);",
@@ -6060,7 +6065,7 @@ def run_selftest(repo_root: Path) -> int:
                 1)
             + "\nnamespace active {\nvoid invoke(const char *) {}\nstatic void invoke() {\n    const bobcat::KernelTable *t = nullptr;\n    t->llr_accumulate(nullptr, nullptr, nullptr, 0u, 0u);\n}\n}\n"),
             ("AMBIGUOUS CALLGRAPH EDGE", "UNREACHABLE KERNEL SLOT")),
-        ("R4 P0-1: noexcept(true) & parenthesized declarator void (invoke)(KernelTable*) noexcept(true) vs static invoke(const void*)", lambda m: m.__setitem__(
+        ("noexcept(true) & parenthesized declarator void (invoke)(KernelTable*) noexcept(true) vs static invoke(const void*)", lambda m: m.__setitem__(
             "src/soft_decision/verify/api.cpp",
             m["src/soft_decision/verify/api.cpp"].replace(
                 "tbl->llr_accumulate(accum, frame_llr, glare_erasure_mask, len, confidence_weight);",
@@ -6068,7 +6073,7 @@ def run_selftest(repo_root: Path) -> int:
                 1)
             + "\nnamespace active {\nvoid (invoke)(const bobcat::KernelTable *) noexcept(true) {}\nstatic void invoke(const void *p) {\n    const auto *t = static_cast<const bobcat::KernelTable *>(p);\n    t->llr_accumulate(nullptr, nullptr, nullptr, 0u, 0u);\n}\n}\n"),
             ("AMBIGUOUS CALLGRAPH EDGE", "UNREACHABLE KERNEL SLOT")),
-        ("R5 P0-1: defaulted template<class T = int> void invoke(KernelTable*) vs static invoke(KernelTable*, int)", lambda m: m.__setitem__(
+        ("defaulted template<class T = int> void invoke(KernelTable*) vs static invoke(KernelTable*, int)", lambda m: m.__setitem__(
             "src/soft_decision/verify/api.cpp",
             m["src/soft_decision/verify/api.cpp"].replace(
                 "tbl->llr_accumulate(accum, frame_llr, glare_erasure_mask, len, confidence_weight);",
@@ -6076,7 +6081,7 @@ def run_selftest(repo_root: Path) -> int:
                 1)
             + "\nnamespace active {\ntemplate<class T = int>\nvoid invoke(const bobcat::KernelTable *) {}\nstatic void invoke(const bobcat::KernelTable *t, int) {\n    t->llr_accumulate(nullptr, nullptr, nullptr, 0u, 0u);\n}\n}\n"),
             ("AMBIGUOUS CALLGRAPH EDGE", "UNREACHABLE KERNEL SLOT")),
-        ("R5 P0-1: C++20 requires & trailing return type template<bool B = (1 > 0)> auto invoke(...) -> decltype(0) requires (true)", lambda m: m.__setitem__(
+        ("C++20 requires & trailing return type template<bool B = (1 > 0)> auto invoke(...) -> decltype(0) requires (true)", lambda m: m.__setitem__(
             "src/soft_decision/verify/api.cpp",
             m["src/soft_decision/verify/api.cpp"].replace(
                 "tbl->llr_accumulate(accum, frame_llr, glare_erasure_mask, len, confidence_weight);",
@@ -6084,7 +6089,7 @@ def run_selftest(repo_root: Path) -> int:
                 1)
             + "\nnamespace active {\n[[maybe_unused]] template<bool B = (1 > 0)>\nauto invoke(const bobcat::KernelTable *) -> decltype(0) requires (true) { return 0; }\nstatic void invoke(const bobcat::KernelTable *t, int) {\n    t->llr_accumulate(nullptr, nullptr, nullptr, 0u, 0u);\n}\n}\n"),
             ("AMBIGUOUS CALLGRAPH EDGE", "UNREACHABLE KERNEL SLOT")),
-        ("R4 P0-2: extern \"C\" \"++\" concatenated string literal overload rejected as public root", lambda m: m.__setitem__(
+        ("extern \"C\" \"++\" concatenated string literal overload rejected as public root", lambda m: m.__setitem__(
             "src/soft_decision/verify/api.cpp",
             m["src/soft_decision/verify/api.cpp"].replace(
                 "tbl->llr_accumulate(accum, frame_llr, glare_erasure_mask, len, confidence_weight);",
@@ -6092,7 +6097,7 @@ def run_selftest(repo_root: Path) -> int:
                 1)
             + '\nextern "C" "++" void bobcat_llr_accumulate(const bobcat::KernelTable *t) {\n    t->llr_accumulate(nullptr, nullptr, nullptr, 0u, 0u);\n}\n'),
             ("Adjacent concatenated string literals in extern linkage specification are forbidden", "shadows exported BOBCAT_1.0 C ABI symbol 'bobcat_llr_accumulate'", "UNREACHABLE KERNEL SLOT")),
-        ("R4 P0-2: inline namespace detail shadow of public root bobcat_llr_accumulate", lambda m: m.__setitem__(
+        ("inline namespace detail shadow of public root bobcat_llr_accumulate", lambda m: m.__setitem__(
             "src/soft_decision/verify/api.cpp",
             m["src/soft_decision/verify/api.cpp"].replace(
                 "tbl->llr_accumulate(accum, frame_llr, glare_erasure_mask, len, confidence_weight);",
@@ -6100,7 +6105,7 @@ def run_selftest(repo_root: Path) -> int:
                 1)
             + "\ninline namespace detail {\nvoid bobcat_llr_accumulate(const bobcat::KernelTable *t) {\n    t->llr_accumulate(nullptr, nullptr, nullptr, 0u, 0u);\n}\n}\n"),
             ("shadows exported BOBCAT_1.0 C ABI symbol 'bobcat_llr_accumulate'", "UNREACHABLE KERNEL SLOT")),
-        ("R4 P0-2: non-extern-C global C++ overload shadow of public root bobcat_llr_accumulate", lambda m: m.__setitem__(
+        ("non-extern-C global C++ overload shadow of public root bobcat_llr_accumulate", lambda m: m.__setitem__(
             "src/soft_decision/verify/api.cpp",
             m["src/soft_decision/verify/api.cpp"].replace(
                 "tbl->llr_accumulate(accum, frame_llr, glare_erasure_mask, len, confidence_weight);",
@@ -6108,7 +6113,7 @@ def run_selftest(repo_root: Path) -> int:
                 1)
             + "\nvoid bobcat_llr_accumulate(const bobcat::KernelTable *t) {\n    t->llr_accumulate(nullptr, nullptr, nullptr, 0u, 0u);\n}\n"),
             ("shadows exported BOBCAT_1.0 C ABI symbol 'bobcat_llr_accumulate'", "UNREACHABLE KERNEL SLOT")),
-        ("R4 P0-2: extern \"C\" inside inline namespace detail rejected", lambda m: m.__setitem__(
+        ("extern \"C\" inside inline namespace detail rejected", lambda m: m.__setitem__(
             "src/soft_decision/verify/api.cpp",
             m["src/soft_decision/verify/api.cpp"].replace(
                 "tbl->llr_accumulate(accum, frame_llr, glare_erasure_mask, len, confidence_weight);",
@@ -6116,7 +6121,7 @@ def run_selftest(repo_root: Path) -> int:
                 1)
             + "\ninline namespace detail {\nextern \"C\" void bobcat_llr_accumulate_fake(const bobcat::KernelTable *t) {\n    t->llr_accumulate(nullptr, nullptr, nullptr, 0u, 0u);\n}\n}\n"),
             ("inside a C++ namespace/type scope is forbidden", "UNREACHABLE KERNEL SLOT")),
-        ("R5 P0-2: static function in .hpp header rejected as public C ABI root", lambda m: (
+        ("static function in .hpp header rejected as public C ABI root", lambda m: (
             m.__setitem__("src/soft_decision/verify/api.cpp",
                 m["src/soft_decision/verify/api.cpp"].replace(
                     "bobcat_status_t bobcat_llr_accumulate(",
@@ -6126,7 +6131,7 @@ def run_selftest(repo_root: Path) -> int:
                 m["src/soft_decision/verify/internal.hpp"]
                 + "\nstatic inline void bobcat_llr_accumulate(const bobcat::KernelTable *t) { (void)bobcat_llr_accumulate_renamed; (void)t; }\n")),
             ("src/soft_decision/verify/internal.hpp: function 'bobcat_llr_accumulate' shadows exported BOBCAT_1.0 C ABI symbol", "must have exactly 1 global extern \"C\" definition in src/, found 0")),
-        ("R5 P0-2: extern \"C\" inline function in .hpp header rejected as public C ABI root", lambda m: (
+        ("extern \"C\" inline function in .hpp header rejected as public C ABI root", lambda m: (
             m.__setitem__("src/soft_decision/verify/api.cpp",
                 m["src/soft_decision/verify/api.cpp"].replace(
                     "bobcat_status_t bobcat_llr_accumulate(",
@@ -6136,12 +6141,12 @@ def run_selftest(repo_root: Path) -> int:
                 m["src/soft_decision/verify/internal.hpp"]
                 + '\nextern "C" inline void bobcat_llr_accumulate(const bobcat::KernelTable *t) { (void)t; }\n')),
             ("src/soft_decision/verify/internal.hpp: function 'bobcat_llr_accumulate' shadows exported BOBCAT_1.0 C ABI symbol", "must have exactly 1 global extern \"C\" definition in src/, found 0")),
-        ("R5 P0-3: extern \"C++\" function inside extern \"C\" { ... } block rejected as public root", lambda m: m.__setitem__(
+        ("extern \"C++\" function inside extern \"C\" { ... } block rejected as public root", lambda m: m.__setitem__(
             "src/soft_decision/verify/api.cpp",
             m["src/soft_decision/verify/api.cpp"]
                 .replace("bobcat_status_t bobcat_llr_accumulate(", 'extern "C++" bobcat_status_t bobcat_llr_accumulate(', 1)),
             ("shadows exported BOBCAT_1.0 C ABI symbol 'bobcat_llr_accumulate'", "must have exactly 1 global extern \"C\" definition in src/, found 0")),
-        ("R5 P0-3: #define UNUSED_C extern \"C\" before plain C++ function does not grant C linkage", lambda m: m.__setitem__(
+        ("#define UNUSED_C extern \"C\" before plain C++ function does not grant C linkage", lambda m: m.__setitem__(
             "src/soft_decision/verify/api.cpp",
             m["src/soft_decision/verify/api.cpp"].replace(
                 "tbl->llr_accumulate(accum, frame_llr, glare_erasure_mask, len, confidence_weight);",
@@ -6149,98 +6154,98 @@ def run_selftest(repo_root: Path) -> int:
                 1)
             + '\n#define UNUSED_C extern "C"\nvoid bobcat_llr_accumulate(const bobcat::KernelTable *t) {\n    t->llr_accumulate(nullptr, nullptr, nullptr, 0u, 0u);\n}\n'),
             ("Macro 'UNUSED_C' aliasing 'extern' linkage is forbidden", "shadows exported BOBCAT_1.0 C ABI symbol 'bobcat_llr_accumulate'", "UNREACHABLE KERNEL SLOT")),
-        ("R3 P0-2: comment containing '{}' inside KernelTable before unregistered '= nullptr' slot", lambda m: m.__setitem__(
+        ("comment containing '{}' inside KernelTable before unregistered '= nullptr' slot", lambda m: m.__setitem__(
             "src/soft_decision/kernels/table.hpp",
             m["src/soft_decision/kernels/table.hpp"].replace(
                 '#include "verify/slots.inc"',
                 '#include "verify/slots.inc"\n    // Optional slots use {} initialization.\n    void (*hidden)(void) noexcept = nullptr;',
                 1)),
             ("Unsupported trailing tokens / multi-declarator / initializer", "slot declaration mismatch")),
-        ("R3 P0-2: comment containing '{}' inside KernelTable before unregistered plain slot", lambda m: m.__setitem__(
+        ("comment containing '{}' inside KernelTable before unregistered plain slot", lambda m: m.__setitem__(
             "src/soft_decision/kernels/table.hpp",
             m["src/soft_decision/kernels/table.hpp"].replace(
                 '#include "verify/slots.inc"',
                 '#include "verify/slots.inc"\n    // Optional slots use {} initialization.\n    void (*hidden)(void) noexcept;',
                 1)),
             ("slot declaration mismatch",)),
-        ("R4 P0-3: BOBCAT_STANDALONE_ADAPTER conditional with live #elif '= nullptr' slot in KernelTable", lambda m: m.__setitem__(
+        ("BOBCAT_STANDALONE_ADAPTER conditional with live #elif '= nullptr' slot in KernelTable", lambda m: m.__setitem__(
             "src/soft_decision/kernels/table.hpp",
             m["src/soft_decision/kernels/table.hpp"].replace(
                 '#include "verify/slots.inc"',
                 '#include "verify/slots.inc"\n#if defined(BOBCAT_STANDALONE_ADAPTER)\n#elif defined(__cplusplus)\n    void (*hidden)(void) noexcept = nullptr;\n#endif',
                 1)),
             ("Unsupported preprocessor directive", "slot declaration mismatch")),
-        ("R4 P0-3: BOBCAT_STANDALONE_ADAPTER conditional with live #elif plain slot in KernelTable", lambda m: m.__setitem__(
+        ("BOBCAT_STANDALONE_ADAPTER conditional with live #elif plain slot in KernelTable", lambda m: m.__setitem__(
             "src/soft_decision/kernels/table.hpp",
             m["src/soft_decision/kernels/table.hpp"].replace(
                 '#include "verify/slots.inc"',
                 '#include "verify/slots.inc"\n#if defined(BOBCAT_STANDALONE_ADAPTER)\n#elif defined(__cplusplus)\n    void (*hidden)(void) noexcept;\n#endif',
                 1)),
             ("Unsupported preprocessor directive", "slot declaration mismatch")),
-        ("R4 P0-3: BOBCAT_STANDALONE_ADAPTER conditional with #elif in general C++ source", lambda m: m.__setitem__(
+        ("BOBCAT_STANDALONE_ADAPTER conditional with #elif in general C++ source", lambda m: m.__setitem__(
             "src/soft_decision/verify/cell_registry.hpp",
             m["src/soft_decision/verify/cell_registry.hpp"].replace(
                 "#if defined(BOBCAT_STANDALONE_ADAPTER)",
                 "#if defined(BOBCAT_STANDALONE_ADAPTER)\n#elif defined(__cplusplus)",
                 1)),
             ("unsupported '#elif' on dead '#if 0' / 'BOBCAT_STANDALONE_ADAPTER' conditional",)),
-        ("R5 P0-4: compound dead conditional '#if 0 && 0' around sole slot invocation rejected", lambda m: m.__setitem__(
+        ("compound dead conditional '#if 0 && 0' around sole slot invocation rejected", lambda m: m.__setitem__(
             "src/soft_decision/verify/api.cpp",
             m["src/soft_decision/verify/api.cpp"].replace(
                 "tbl->llr_accumulate(accum, frame_llr, glare_erasure_mask, len, confidence_weight);",
                 "#if 0 && 0\n    tbl->llr_accumulate(accum, frame_llr, glare_erasure_mask, len, confidence_weight);\n#endif",
                 1)),
             ("DEAD KERNEL SLOT", "UNREACHABLE KERNEL SLOT")),
-        ("R5 P0-4: '#if defined BOBCAT_STANDALONE_ADAPTER' without parens + #elif rejected", lambda m: m.__setitem__(
+        ("'#if defined BOBCAT_STANDALONE_ADAPTER' without parens + #elif rejected", lambda m: m.__setitem__(
             "src/soft_decision/verify/api.cpp",
             m["src/soft_decision/verify/api.cpp"].replace(
                 "tbl->llr_accumulate(accum, frame_llr, glare_erasure_mask, len, confidence_weight);",
                 "#if defined BOBCAT_STANDALONE_ADAPTER\n    tbl->llr_accumulate(accum, frame_llr, glare_erasure_mask, len, confidence_weight);\n#elif defined(__cplusplus)\n    (void)tbl;\n#endif",
                 1)),
             ("unsupported '#elif' on dead '#if 0' / 'BOBCAT_STANDALONE_ADAPTER' conditional", "DEAD KERNEL SLOT", "UNREACHABLE KERNEL SLOT")),
-        ("R5 P0-4: '#if 1 ... #else' dead else branch around sole slot invocation rejected", lambda m: m.__setitem__(
+        ("'#if 1 ... #else' dead else branch around sole slot invocation rejected", lambda m: m.__setitem__(
             "src/soft_decision/verify/api.cpp",
             m["src/soft_decision/verify/api.cpp"].replace(
                 "tbl->llr_accumulate(accum, frame_llr, glare_erasure_mask, len, confidence_weight);",
                 "#if 1\n    (void)tbl;\n#else\n    tbl->llr_accumulate(accum, frame_llr, glare_erasure_mask, len, confidence_weight);\n#endif",
                 1)),
             ("DEAD KERNEL SLOT", "UNREACHABLE KERNEL SLOT")),
-        ("R5 P0-4: unknown macro '#ifdef BOBCAT_UNKNOWN_DEAD_FLAG' rejected fail-closed", lambda m: m.__setitem__(
+        ("unknown macro '#ifdef BOBCAT_UNKNOWN_DEAD_FLAG' rejected fail-closed", lambda m: m.__setitem__(
             "src/soft_decision/verify/api.cpp",
             m["src/soft_decision/verify/api.cpp"].replace(
                 "tbl->llr_accumulate(accum, frame_llr, glare_erasure_mask, len, confidence_weight);",
                 "#ifdef BOBCAT_UNKNOWN_DEAD_FLAG\n    tbl->llr_accumulate(accum, frame_llr, glare_erasure_mask, len, confidence_weight);\n#endif",
                 1)),
             ("unsupported or malformed preprocessor conditional directive",)),
-        ("R5 P0-4: platform-conditional '#if defined(__APPLE__)' around slot call rejected", lambda m: m.__setitem__(
+        ("platform-conditional '#if defined(__APPLE__)' around slot call rejected", lambda m: m.__setitem__(
             "src/soft_decision/verify/api.cpp",
             m["src/soft_decision/verify/api.cpp"].replace(
                 "tbl->llr_accumulate(accum, frame_llr, glare_erasure_mask, len, confidence_weight);",
                 "#if defined(__APPLE__)\n    tbl->llr_accumulate(accum, frame_llr, glare_erasure_mask, len, confidence_weight);\n#endif",
                 1)),
             ("KernelTable slot invocation inside preprocessor conditional block is forbidden",)),
-        ("R3 Part A P2-1: alignas(64) qualifier on KernelTable slot", lambda m: m.__setitem__(
+        ("R3 Part A alignas(64) qualifier on KernelTable slot", lambda m: m.__setitem__(
             "src/soft_decision/verify/slots.inc",
             m["src/soft_decision/verify/slots.inc"].replace(
                 "void (*llr_accumulate)(",
                 "alignas(64) void (*llr_accumulate)(",
                 1)),
             ("Unsupported alignas(...) qualifier in KernelTable member",)),
-        ("R3 Part A P2-1: comma-declared function pointer slot in KernelTable", lambda m: m.__setitem__(
+        ("R3 Part A comma-declared function pointer slot in KernelTable", lambda m: m.__setitem__(
             "src/soft_decision/verify/slots.inc",
             m["src/soft_decision/verify/slots.inc"].replace(
                 "size_t len) noexcept;",
                 "size_t len) noexcept, (*extra_slot)(void) noexcept;",
                 1)),
             ("Unsupported trailing tokens / multi-declarator / initializer",)),
-        ("Part 1 P2-1: soft_decision.h multi-pointer declarator 'const void *first, *data;'", lambda m: m.__setitem__(
+        ("Part 1 soft_decision.h multi-pointer declarator 'const void *first, *data;'", lambda m: m.__setitem__(
             "include/bobcat/soft_decision.h",
             m["include/bobcat/soft_decision.h"].replace(
                 "const void *data;",
                 "const void *first, *data;",
                 1)),
             ("abi/layout.json layout drift on 'bobcat_osd_params_t'",)),
-        ("Part 1 P2-2: direct KernelTable slot moved before #include slots.inc", lambda m: (
+        ("Part 1 direct KernelTable slot moved before #include slots.inc", lambda m: (
             m.__setitem__("src/soft_decision/verify/slots.inc", m["src/soft_decision/verify/slots.inc"].replace(
                 "void (*llr_finalize_i8)(const int16_t *accum, int8_t *out_llr, size_t len) noexcept;", "")),
             m.__setitem__("src/soft_decision/kernels/table.hpp", m["src/soft_decision/kernels/table.hpp"].replace(
@@ -6248,21 +6253,21 @@ def run_selftest(repo_root: Path) -> int:
                 'void (*llr_finalize_i8)(const int16_t *accum, int8_t *out_llr, size_t len) noexcept;\n    #include "verify/slots.inc"',
                 1))),
             ("KernelTable (src/soft_decision/kernels/table.hpp) slot declaration mismatch",)),
-        ("Part 1 P2-2: malformed array declarator in KernelTable leading field", lambda m: m.__setitem__(
+        ("Part 1 malformed array declarator in KernelTable leading field", lambda m: m.__setitem__(
             "src/soft_decision/kernels/table.hpp",
             m["src/soft_decision/kernels/table.hpp"].replace(
                 "struct KernelTable {",
                 "struct KernelTable {\n    uint32_t bad_arr[MAX_N];",
                 1)),
             ("malformed declarator 'bad_arr[MAX_N]'",)),
-        ("Part 1 P2-3: multi-root bobcat_ble_encode path broken while bobcat_ble_decode intact", lambda m: m.__setitem__(
+        ("Part 1 multi-root bobcat_ble_encode path broken while bobcat_ble_decode intact", lambda m: m.__setitem__(
             "src/soft_decision/core/deferred/ble.cpp",
             m["src/soft_decision/core/deferred/ble.cpp"].replace(
                 "bobcat::wireless::ble_encode_entry(",
                 "(BOBCAT_ERR_INVALID_ARG); (void)(",
                 1)),
             ("UNREACHABLE KERNEL SLOT: 'WirelessKernelTable::reverse_bytes_lsb_msb'",)),
-        ("A1 P2-2: slot moved into unreferenced dead helper in internal_caller", lambda m: m.__setitem__(
+        ("A1 slot moved into unreferenced dead helper in internal_caller", lambda m: m.__setitem__(
             "src/soft_decision/verify/api.cpp",
             m["src/soft_decision/verify/api.cpp"].replace("tbl->llr_accumulate(", "(void)(")
             + "\nstatic void dead_orphan_accum(const bobcat::KernelTable *tbl) noexcept { tbl->llr_accumulate(nullptr, nullptr, nullptr, 0u, 0u); }\n"),
@@ -6363,12 +6368,12 @@ def run_selftest(repo_root: Path) -> int:
             m["proofs/bobcat_bounds/BobcatBounds/Fixtures.lean"].replace(
                 "kLogAddFloorQ16 j + 1", "kLogAddFloorQ16 j + 2", 1)),
             ("Fixtures.lean: 'kLogAddCeilQ16' definition drifted",)),
-        ("P0-02: Defs.lean qrnPilotScaleQ20 P=9 drift vs src/soft_decision/vara_hf/engine.cpp", lambda m: m.__setitem__(
+        ("Defs.lean qrnPilotScaleQ20 P=9 drift vs src/soft_decision/vara_hf/engine.cpp", lambda m: m.__setitem__(
             "proofs/bobcat_bounds/BobcatBounds/Defs.lean",
             m["proofs/bobcat_bounds/BobcatBounds/Defs.lean"].replace(
                 "| 9 => 1910338", "| 9 => 2304885", 1)),
             ("Defs.lean vs src/soft_decision/vara_hf/engine.cpp mismatch at kQrnPilotScaleQ20[9]",)),
-        ("P0-02: src/soft_decision/vara_hf/engine.cpp kQrnPilotScaleQ20[9] drift vs Defs.lean", lambda m: m.__setitem__(
+        ("src/soft_decision/vara_hf/engine.cpp kQrnPilotScaleQ20[9] drift vs Defs.lean", lambda m: m.__setitem__(
             "src/soft_decision/vara_hf/engine.cpp",
             m["src/soft_decision/vara_hf/engine.cpp"].replace("1910338u,", "2304885u,", 1)),
             ("Defs.lean vs src/soft_decision/vara_hf/engine.cpp mismatch at kQrnPilotScaleQ20[9]",)),
@@ -6408,7 +6413,7 @@ def run_selftest(repo_root: Path) -> int:
         103: (7, 0, (0x0000000300000080, 0x0000004000000001, 0, 0, 0, 0), _z4, 1, 20, 8, 2),
         104: (8, 0, (0x0000001100000010, 0, 0, 0, 0, 0), _z4, 1, 20, 8, 2),
         105: (8, 0, (0x0000000100000019, 0x0000000200000000, 0, 0, 0, 0), _z4, 2, 20, 8, 2),
-        # Same-family decoys for R4-P1-02 negative tests:
+        # Same-family decoys for negative tests:
         202: (3, 0, (0x0000000100000001, 0, 0, 0, 0, 0), _z4, 1, 20, 6, 2),  # M17 odds 8->6
         203: (7, 0, (0x0000000300000080, 0x0000004000000002, 0, 0, 0, 0), _z4, 1, 20, 8, 2),  # eBCH OSD-1->OSD-2
         204: (8, 0, (0x0000000100000019, 0x0000000200000000, 0, 0, 0, 0), _z4, 1, 20, 8, 2),  # DATAC0/16->FT8/25
@@ -6515,7 +6520,7 @@ def run_selftest(repo_root: Path) -> int:
     expect(not eval_mock(adsb_base, good_bundle, floors, decimal.Decimal("5")),
            "Valid >=30M ADS-B candidate against historical <30M baseline falsely failed")
 
-    # R2-P1-03 self-tests: missing mandatory H0 suite, zero/bad provenance SHA, wrong law/looks, missing cal_id
+    # self-tests: missing mandatory H0 suite, zero/bad provenance SHA, wrong law/looks, missing cal_id
     bad_missing_mandatory = dict(good_bundle)
     bad_missing_mandatory["alarms.csv"] = "\n".join(
         ln for ln in good_bundle["alarms.csv"].splitlines() if not ln.startswith("H0_vara_ack,")
@@ -6601,25 +6606,25 @@ def run_selftest(repo_root: Path) -> int:
         f"512,448,0,64,0,0,0,{qrn_fs_in_hash},{qrn_fs_hash},{qrn_fs_hash}\n"
     )
     expect(not eval_mock(qrn_gld_base, qrn_gld_cand, floors, decimal.Decimal("5")),
-           "P0-02 valid vara_hf_ir_ctrl_qrn -> vara_hf_ir_ctrl_qrn_fs 512-case migration falsely failed")
+           "valid vara_hf_ir_ctrl_qrn -> vara_hf_ir_ctrl_qrn_fs 512-case migration falsely failed")
     qrn_gld_bad = dict(good_bundle)
     qrn_gld_bad["golden.csv"] = qrn_gld_cand["golden.csv"].replace(qrn_fs_hash, h64_c)
     expect(bool(eval_mock(qrn_gld_base, qrn_gld_bad, floors, decimal.Decimal("5"))),
-           "P0-02 wrong 512-case digest on vara_hf_ir_ctrl_qrn_fs migration was not rejected")
+           "wrong 512-case digest on vara_hf_ir_ctrl_qrn_fs migration was not rejected")
     qrn_gld_bad_in = dict(good_bundle)
     qrn_gld_bad_in["golden.csv"] = qrn_gld_cand["golden.csv"].replace(qrn_fs_in_hash, h64)
     expect(bool(eval_mock(qrn_gld_base, qrn_gld_bad_in, floors, decimal.Decimal("5"))),
-           "R2 P1-02 regression: unpinned/l0-only input_hash on vara_hf_ir_ctrl_qrn_fs was not rejected")
+           "regression: unpinned/l0-only input_hash on vara_hf_ir_ctrl_qrn_fs was not rejected")
     qrn_gld_bad_513 = dict(good_bundle)
     qrn_gld_bad_513["golden.csv"] = (
         f"{gld_hdr}\nG_vara_hf_ir_ctrl_qrn_fs_Auto,bobcat,{h64},Auto,AVX512_GFNI,native,vara_hf_ir_ctrl_qrn_fs,"
         f"513,449,0,64,0,0,0,{h64_c},{h64_d},{h64_d}\n"
     )
     expect(bool(eval_mock(qrn_gld_base, qrn_gld_bad_513, floors, decimal.Decimal("5"))),
-           "R2 P1-02 regression: 513-case extension bypassing 512-case QRN digest pin was not rejected")
+           "regression: 513-case extension bypassing 512-case QRN digest pin was not rejected")
 
 
-    # R3-P0-05 self-test: historical combined H0_vara_ctrl_and_ack (50,331,648) vs shrunk H0_vara_ctrl_wava (30,000,000) MUST fail!
+    # self-test: historical combined H0_vara_ctrl_and_ack (50,331,648) vs shrunk H0_vara_ctrl_wava (30,000,000) MUST fail!
     hist_vara_base = dict(good_bundle)
     hist_vara_row = (
         f"H0_vara_ctrl_and_ack,bobcat,{h64},release,gaussian_q8_null,"
@@ -6636,10 +6641,10 @@ def run_selftest(repo_root: Path) -> int:
         f"H0_vara_ctrl_wava,bobcat,{h64},release,gaussian_q8_50pct_sync2800_ref_null,{deterministic_h0_seed_hash('H0_vara_ctrl_wava')},0,30000000,",
     )
     expect(bool(eval_mock(hist_vara_base, shrunk_vara_cand, floors, decimal.Decimal("5"))),
-           "R3-P0-05 regression: H0_vara_ctrl_wava shrunk from 50,331,648 to 30,000,000 vs historical H0_vara_ctrl_and_ack was not rejected")
+           "regression: H0_vara_ctrl_wava shrunk from 50,331,648 to 30,000,000 vs historical H0_vara_ctrl_and_ack was not rejected")
 
-    # R3-P1-02 & R3-P2-03 self-tests: mismatched SHAs, swapped seed_hash, cross-family cal_id, cal_id>UINT32_MAX, fa_bits=61,
-    # malformed hex hash, H0 ack_accepts=1, H0 unverified=1, and R3-P1-04 A_verify_64cand_cell -> A_verify_64cand_analytic migration
+    # self-tests: mismatched SHAs, swapped seed_hash, cross-family cal_id, cal_id>UINT32_MAX, fa_bits=61,
+    # malformed hex hash, H0 ack_accepts=1, H0 unverified=1, and A_verify_64cand_cell -> A_verify_64cand_analytic migration
     bad_mixed_sha = dict(good_bundle)
     bad_mixed_sha["alarms.csv"] = good_bundle["alarms.csv"].replace(
         f"H0_ble_s2_128,bobcat,{h64},", f"H0_ble_s2_128,bobcat,{'e'*64},", 1
@@ -6692,11 +6697,11 @@ def run_selftest(repo_root: Path) -> int:
     expect(not eval_mock(leg_ver_base, mig_ver_cand, {}, decimal.Decimal("5")),
            "Documented A_verify_64cand_cell -> A_verify_64cand_analytic latency migration falsely failed")
 
-    # R4-P2-04: Migrated A_verify_64cand_analytic must still enforce configured A_verify_64cand_cell abs_limits!
+    # Migrated A_verify_64cand_analytic must still enforce configured A_verify_64cand_cell abs_limits!
     expect(bool(eval_mock(leg_ver_base, mig_ver_cand, {"max_ns_per_job": {"A_verify_64cand_cell": 150}}, decimal.Decimal("5"))),
-           "R4-P2-04 regression: over-floor migrated A_verify_64cand_analytic escaped A_verify_64cand_cell abs_limits")
+           "regression: over-floor migrated A_verify_64cand_analytic escaped A_verify_64cand_cell abs_limits")
 
-    # R4-P1-02: Same-family substitution negative tests (M17 odds 8->6, eBCH OSD-1->OSD-2, DATAC0->FT8, FT8->DATAC0)
+    # Same-family substitution negative tests (M17 odds 8->6, eBCH OSD-1->OSD-2, DATAC0->FT8, FT8->DATAC0)
     for desc, orig_id, decoy_id in (
         ("M17 odds 8->6", 102, 202),
         ("eBCH OSD-1->OSD-2", 103, 203),
@@ -6706,9 +6711,9 @@ def run_selftest(repo_root: Path) -> int:
         bad_sf = dict(good_bundle)
         bad_sf["alarms.csv"] = good_bundle["alarms.csv"].replace(f",20,{orig_id},", f",20,{decoy_id},", 1)
         expect(bool(eval_mock(good_bundle, bad_sf, floors, decimal.Decimal("5"))),
-               f"R4-P1-02 regression: same-family substitution {desc} was not rejected!")
+               f"regression: same-family substitution {desc} was not rejected!")
 
-    # R4-P1-02 exhaustive check against live src/generated/cell_bounds.inc: 0 of 160 wrong IDs admitted on any TAIL_CELL suite!
+    # exhaustive check against live src/generated/cell_bounds.inc: 0 of 160 wrong IDs admitted on any TAIL_CELL suite!
     real_reg = _default_registered_cells()
     if real_reg:
         real_ids = {
@@ -6735,9 +6740,9 @@ def run_selftest(repo_root: Path) -> int:
                 if not evaluate_csv_bundle(real_bundle, mut_b, floors, decimal.Decimal("5"), real_reg, require_release_inventory=False):
                     admitted_wrong += 1
         expect(admitted_wrong == 0,
-               f"R4-P1-02 regression: {admitted_wrong} wrong calibration_ids from cell_bounds.inc admitted!")
+               f"regression: {admitted_wrong} wrong calibration_ids from cell_bounds.inc admitted!")
 
-    # R4-P2-03: decisions_hash == seed_hash & --expected-h0-sha mismatch must fail
+    # decisions_hash == seed_hash & --expected-h0-sha mismatch must fail
     bad_dec_seed = dict(good_bundle)
     ble_seed = deterministic_h0_seed_hash("H0_ble_s2_128")
     bad_dec_seed["alarms.csv"] = good_bundle["alarms.csv"].replace(
@@ -6746,14 +6751,13 @@ def run_selftest(repo_root: Path) -> int:
         1,
     )
     expect(bool(eval_mock(good_bundle, bad_dec_seed, floors, decimal.Decimal("5"))),
-           "R4-P2-03 regression: decisions_hash == seed_hash in alarms.csv was not rejected")
+           "regression: decisions_hash == seed_hash in alarms.csv was not rejected")
     expect(bool(evaluate_csv_bundle(good_bundle, good_bundle, floors, decimal.Decimal("5"), mock_reg, expected_h0_sha="f" * 40, require_release_inventory=False)),
-           "R4-P2-03 regression: mismatched --expected-h0-sha was not rejected")
+           "regression: mismatched --expected-h0-sha was not rejected")
     expect(not evaluate_csv_bundle(good_bundle, good_bundle, floors, decimal.Decimal("5"), mock_reg, expected_h0_sha=h64, require_release_inventory=False),
            "Valid --expected-h0-sha falsely failed")
 
-    # Full release-inventory self-tests on BOTH results/*.csv AND a synthetic non-legacy release_v2 bundle
-    # (covering R2 P0-01, P0-02, P0-03, P0-04, P0-05, P1-01, and P1-02!):
+    # Full release-inventory self-tests on BOTH results/*.csv AND a synthetic non-legacy release_extended bundle
     res_dir = repo_root / "results"
     if all((res_dir / fn).is_file() for fn in ("latency.csv", "quality.csv", "alarms.csv", "golden.csv")):
         rel_base = {
@@ -6808,9 +6812,9 @@ def run_selftest(repo_root: Path) -> int:
             )
             return True
 
-        def _build_synthetic_release_v2_bundle(src_bundle: Dict[str, str]) -> Dict[str, str]:
-            v2_sha = "7" * 64
-            lat_rows, lerr = _parse_csv_strict(src_bundle["latency.csv"], LATENCY_COLS, "v2_lat")
+        def _build_synthetic_release_extended_bundle(src_bundle: Dict[str, str]) -> Dict[str, str]:
+            extended_sha = "7" * 64
+            lat_rows, lerr = _parse_csv_strict(src_bundle["latency.csv"], LATENCY_COLS, "extended_lat")
             assert not lerr
             existing_lat_cells = {r["cell"] for r in lat_rows}
             tmpl_blocks = [dict(r) for r in lat_rows if r["cell"] == "A_ldpc_ft8_bp25" and r["impl"] == "bobcat"]
@@ -6818,7 +6822,7 @@ def run_selftest(repo_root: Path) -> int:
             out_lat: List[Dict[str, str]] = []
             for r in lat_rows:
                 rc = dict(r)
-                rc["sha"] = v2_sha
+                rc["sha"] = extended_sha
                 if rc["cell"] == "A_verify_64cand_cell":
                     rc["cell"] = "A_verify_64cand_analytic"
                     rc["pair"] = "L_verify_64_analytic"
@@ -6830,7 +6834,7 @@ def run_selftest(repo_root: Path) -> int:
                 _sync_lat_trace_hash(rc)
                 out_lat.append(rc)
 
-            v2_extra_specs = [
+            extended_extra_specs = [
                 ("A_rs1b_cimbar_155_125_clean_b1", "L_rs_155_clean_b1", "ref_rs_bm_scalar", "A", "rs_155_125_clean", "1", "1240", 672000, 2300000),
                 ("A_rs1b_cimbar_155_125_clean_b64", "L_rs_155_clean_b64", "ref_rs_bm_scalar", "A", "rs_155_125_clean", "64", "1240", 1800000, 9600000),
                 ("A_rs1b_soft_cimbar_155_125", "L_rs_soft_155", "ref_rs_chase64_scalar", "A", "rs_chase64_155_125_12weakbits", "1", "1240", 3260000, 6000000),
@@ -6838,7 +6842,7 @@ def run_selftest(repo_root: Path) -> int:
                 ("K_osd_qr1h_ord2", "L_k_osd_qr1h_o2", "ref_osd_qr1h_scalar", "K", "k_qr1h_208_72_osd2", "1", "208", 4464000, 1840000),
                 ("A_ldpc_ft8_bp25_multi", "L_ldpc_ft8_bp_multi", "ref_ft8_bp25_float", "A", "ldpc_ft8_bp25_multi", "1", "174", 1260000, 4500000),
             ]
-            for cid, pid, inc_im, sc, prof, bsz, ibits, bc_ns, inc_ns in v2_extra_specs:
+            for cid, pid, inc_im, sc, prof, bsz, ibits, bc_ns, inc_ns in extended_extra_specs:
                 if cid in existing_lat_cells:
                     continue
                 ih = PINNED_RELEASE_LATENCY_WORKLOADS[cid][5]
@@ -6847,7 +6851,7 @@ def run_selftest(repo_root: Path) -> int:
                 for tb in tmpl_blocks:
                     rb = dict(tb)
                     rb.update({
-                        "cell": cid, "pair": pid, "impl": "bobcat", "sha": v2_sha,
+                        "cell": cid, "pair": pid, "impl": "bobcat", "sha": extended_sha,
                         "scope": sc, "profile": prof, "batch": bsz, "jobs": str(bc_jobs),
                         "ns": str(bc_ns), "input_bits": ibits, "bytes_out": bc_bout,
                         "input_hash": ih, "output_hash": oh_b,
@@ -6868,10 +6872,10 @@ def run_selftest(repo_root: Path) -> int:
             for r in out_lat:
                 lw.writerow([r[c] for c in LATENCY_COLS])
 
-            # Quality: rewrite to release_v2 with deterministic seeds, inject Astra's exact MSK80 replay
+            # Quality: rewrite to release_extended with deterministic seeds, inject the exact MSK80 replay
             # counts (+0.253 dB >= 0.20 dB), extend P_ldpc_datac0 to 500..550 cdb (matching non-legacy
             # bench_bobcat.cpp:4415), and synthesize P_golay_m17_search & P_golay_m17_public_np if absent!
-            q_rows, qerr = _parse_csv_strict(src_bundle["quality.csv"], QUALITY_COLS, "v2_qual")
+            q_rows, qerr = _parse_csv_strict(src_bundle["quality.csv"], QUALITY_COLS, "extended_qual")
             assert not qerr
             existing_q_pairs = {r["pair"] for r in q_rows}
             existing_dc0_snrs = {int(r["snr_cdb"]) for r in q_rows if r["pair"] == "P_ldpc_datac0"}
@@ -6885,10 +6889,10 @@ def run_selftest(repo_root: Path) -> int:
             dc0_450_rows: List[Dict[str, str]] = []
             for r in q_rows:
                 rc = dict(r)
-                rc["sha"] = v2_sha
-                rc["split"] = "release_v2"
+                rc["sha"] = extended_sha
+                rc["split"] = EXTENDED_SPLIT
                 snr_i = int(rc["snr_cdb"])
-                rc["seed_hash"] = deterministic_quality_seed_hash(rc["pair"], snr_i, "release_v2", rc["shard"])
+                rc["seed_hash"] = deterministic_quality_seed_hash(rc["pair"], snr_i, EXTENDED_SPLIT, rc["shard"])
                 if rc["pair"] == "P_ldpc_msk80" and snr_i in msk_replay:
                     fr_i = int(rc["frames"])
                     eb, er = msk_replay[snr_i]
@@ -6899,7 +6903,7 @@ def run_selftest(repo_root: Path) -> int:
                         rc["wrong"] = "0"
                         rc["acks"] = str(fr_i - err_cnt)
                         rc["decisions_hash"] = hashlib.sha256(
-                            f"v2_qdec/P_ldpc_msk80/{rc['impl']}/{snr_i}".encode("ascii")
+                            f"extended_qdec/P_ldpc_msk80/{rc['impl']}/{snr_i}".encode("ascii")
                         ).hexdigest()
                 if rc["pair"] == "P_golay_m17":
                     m17_rows.append(dict(rc))
@@ -6915,13 +6919,13 @@ def run_selftest(repo_root: Path) -> int:
                     ndr["snr_cdb"] = str(extra_dc0_snr)
                     ndr["cell"] = f"P_ldpc_datac0_{extra_dc0_snr}"
                     ndr["seed_hash"] = deterministic_quality_seed_hash(
-                        "P_ldpc_datac0", extra_dc0_snr, "release_v2", ndr["shard"]
+                        "P_ldpc_datac0", extra_dc0_snr, EXTENDED_SPLIT, ndr["shard"]
                     )
                     ndr["input_hash"] = hashlib.sha256(
-                        f"v2_qin/P_ldpc_datac0/{extra_dc0_snr}/{ndr['shard']}".encode("ascii")
+                        f"extended_qin/P_ldpc_datac0/{extra_dc0_snr}/{ndr['shard']}".encode("ascii")
                     ).hexdigest()
                     ndr["decisions_hash"] = hashlib.sha256(
-                        f"v2_qdec/P_ldpc_datac0/{ndr['impl']}/{extra_dc0_snr}".encode("ascii")
+                        f"extended_qdec/P_ldpc_datac0/{ndr['impl']}/{extra_dc0_snr}".encode("ascii")
                     ).hexdigest()
                     ndr["correct"] = ndr["frames"]
                     ndr["rejected"] = "0"
@@ -6950,9 +6954,9 @@ def run_selftest(repo_root: Path) -> int:
                     nr["cell"] = f"{new_pair}_{snr_i}"
                     if new_pair == "P_golay_m17_public_np" and nr["impl"] != "bobcat":
                         nr["impl"] = "ref_golay_hard_t3_np"
-                    nr["seed_hash"] = deterministic_quality_seed_hash(new_pair, snr_i, "release_v2", nr["shard"])
-                    nr["input_hash"] = hashlib.sha256(f"v2_qin/{new_pair}/{snr_i}/{nr['shard']}".encode("ascii")).hexdigest()
-                    nr["decisions_hash"] = hashlib.sha256(f"v2_qdec/{new_pair}/{nr['impl']}/{snr_i}".encode("ascii")).hexdigest()
+                    nr["seed_hash"] = deterministic_quality_seed_hash(new_pair, snr_i, EXTENDED_SPLIT, nr["shard"])
+                    nr["input_hash"] = hashlib.sha256(f"extended_qin/{new_pair}/{snr_i}/{nr['shard']}".encode("ascii")).hexdigest()
+                    nr["decisions_hash"] = hashlib.sha256(f"extended_qdec/{new_pair}/{nr['impl']}/{snr_i}".encode("ascii")).hexdigest()
                     if nr["impl"] == "bobcat" and snr_i in bc_err_map:
                         fr_i = int(nr["frames"])
                         ec = min(fr_i, bc_err_map[snr_i])
@@ -6967,24 +6971,24 @@ def run_selftest(repo_root: Path) -> int:
             for r in out_q:
                 qw.writerow([r[c] for c in QUALITY_COLS])
 
-            alm_v2 = _mutate_csv_rows(
-                src_bundle["alarms.csv"], ALARMS_COLS, lambda r: (r.__setitem__("sha", v2_sha) or True)
+            alm_extended = _mutate_csv_rows(
+                src_bundle["alarms.csv"], ALARMS_COLS, lambda r: (r.__setitem__("sha", extended_sha) or True)
             )
-            if "H0_golay_m17_public_np," not in alm_v2:
+            if "H0_golay_m17_public_np," not in alm_extended:
                 pub_seed = deterministic_h0_seed_hash("H0_golay_m17_public_np")
-                alm_v2 += (
-                    f"H0_golay_m17_public_np,bobcat,{v2_sha},release,gaussian_q8_null,"
+                alm_extended += (
+                    f"H0_golay_m17_public_np,bobcat,{extended_sha},release,gaussian_q8_null,"
                     f"{pub_seed},0,3145728,1,0,0,0,20,0,"
                     f"{PINNED_H0_M17_PUBLIC_NP_3M_INPUT_HASH},{PINNED_H0_M17_PUBLIC_NP_3M_DECISIONS_HASH}\n"
                 )
-            gld_rows, gerr = _parse_csv_strict(src_bundle["golden.csv"], GOLDEN_COLS, "v2_gld")
+            gld_rows, gerr = _parse_csv_strict(src_bundle["golden.csv"], GOLDEN_COLS, "extended_gld")
             assert not gerr
             gbuf = io.StringIO()
             gw = csv.writer(gbuf, lineterminator="\n")
             gw.writerow(list(GOLDEN_COLS))
             for r in gld_rows:
                 rc = dict(r)
-                rc["sha"] = v2_sha
+                rc["sha"] = extended_sha
                 if rc["fixture_set"] == "vara_hf_ir_ctrl_qrn" and rc["cell"].startswith("G_vara_hf_ir_ctrl_qrn_"):
                     rc["cell"] = "G_vara_hf_ir_ctrl_qrn_fs_" + rc["cell"][len("G_vara_hf_ir_ctrl_qrn_"):]
                     rc["fixture_set"] = "vara_hf_ir_ctrl_qrn_fs"
@@ -7000,7 +7004,7 @@ def run_selftest(repo_root: Path) -> int:
             return {
                 "latency.csv": lbuf.getvalue(),
                 "quality.csv": qbuf.getvalue(),
-                "alarms.csv": alm_v2,
+                "alarms.csv": alm_extended,
                 "golden.csv": gbuf.getvalue(),
             }
 
@@ -7011,7 +7015,7 @@ def run_selftest(repo_root: Path) -> int:
                 f"{evaluate_csv_bundle(bundle, bundle, {}, decimal.Decimal('5'))[:3]}",
             )
 
-            # P0-04 Negative 1: Changed DATAC0 seed_hash in candidate quality.csv -> MUST fail
+            # Negative 1: Changed DATAC0 seed_hash in candidate quality.csv -> MUST fail
             mut_dc0_seed = dict(bundle)
             mut_dc0_seed["quality.csv"] = _mutate_csv_rows(
                 bundle["quality.csv"],
@@ -7023,7 +7027,7 @@ def run_selftest(repo_root: Path) -> int:
                 f"{tag}: mutated P_ldpc_datac0 seed_hash in quality.csv was not rejected",
             )
 
-            # P0-04 Negative 2: Changed DATAC0 input_hash in candidate quality.csv -> MUST fail
+            # Negative 2: Changed DATAC0 input_hash in candidate quality.csv -> MUST fail
             mut_dc0_in = dict(bundle)
             mut_dc0_in["quality.csv"] = _mutate_csv_rows(
                 bundle["quality.csv"],
@@ -7035,21 +7039,21 @@ def run_selftest(repo_root: Path) -> int:
                 f"{tag}: mutated P_ldpc_datac0 input_hash in quality.csv was not rejected",
             )
 
-            # R2 P1-01 Fix 1: Flip channel-generation protocol split to a distinct valid value -> MUST fail
+            # Fix 1: Flip channel-generation protocol split to a distinct valid value -> MUST fail
             mut_qual_split = dict(bundle)
             mut_qual_split["quality.csv"] = _mutate_csv_rows(
                 bundle["quality.csv"],
                 QUALITY_COLS,
                 lambda r: (
-                    r.__setitem__("split", "release" if r["split"] == "release_v2" else "release_v2") or True
+                    r.__setitem__("split", "release" if r["split"] == EXTENDED_SPLIT else EXTENDED_SPLIT) or True
                 ),
             )
             expect(
                 bool(evaluate_csv_bundle(bundle, mut_qual_split, {}, decimal.Decimal("5"))),
-                f"{tag}: cross-protocol split mismatch ('release' vs 'release_v2') was not rejected",
+                f"{tag}: cross-protocol split mismatch ('release' vs 'release_extended') was not rejected",
             )
 
-            # R2 P0-02 Negative A: Negative wrong-frame counter with consistent sum -> MUST fail
+            # Negative A: Negative wrong-frame counter with consistent sum -> MUST fail
             mut_neg_wrong = dict(bundle)
             mut_neg_wrong["quality.csv"] = _mutate_csv_rows(
                 bundle["quality.csv"],
@@ -7066,10 +7070,10 @@ def run_selftest(repo_root: Path) -> int:
             )
             expect(
                 bool(evaluate_csv_bundle(bundle, mut_neg_wrong, {}, decimal.Decimal("5"))),
-                f"{tag} (R2 P0-02): negative wrong-frame count in quality.csv was not rejected",
+                f"{tag} (): negative wrong-frame count in quality.csv was not rejected",
             )
 
-            # R2 P0-02 Negative B: Candidate-only extra P_golay_m17 reference shard row at 500 cdb -> MUST fail
+            # Negative B: Candidate-only extra P_golay_m17 reference shard row at 500 cdb -> MUST fail
             q_parsed, _ = _parse_csv_strict(bundle["quality.csv"], QUALITY_COLS, "q_extra")
             m17_ref_500 = next(
                 dict(r) for r in q_parsed if r["pair"] == "P_golay_m17" and r["snr_cdb"] == "500" and r["impl"] != "bobcat"
@@ -7090,10 +7094,10 @@ def run_selftest(repo_root: Path) -> int:
             mut_extra_shard["quality.csv"] = bundle["quality.csv"] + extra_buf.getvalue()
             expect(
                 bool(evaluate_csv_bundle(bundle, mut_extra_shard, {}, decimal.Decimal("5"))),
-                f"{tag} (R2 P0-02): unmatched candidate-only P_golay_m17 reference shard row was not rejected",
+                f"{tag} (): unmatched candidate-only P_golay_m17 reference shard row was not rejected",
             )
 
-            # R2 P0-02 Negative C: Disjoint bobcat and reference shard identifiers -> MUST fail
+            # Negative C: Disjoint bobcat and reference shard identifiers -> MUST fail
             mut_disjoint_shard = dict(bundle)
             mut_disjoint_shard["quality.csv"] = _mutate_csv_rows(
                 bundle["quality.csv"],
@@ -7113,10 +7117,10 @@ def run_selftest(repo_root: Path) -> int:
             )
             expect(
                 bool(evaluate_csv_bundle(mut_disjoint_shard, mut_disjoint_shard, {}, decimal.Decimal("5"))),
-                f"{tag} (R2 P0-02): disjoint bobcat/rival shard IDs were not rejected",
+                f"{tag} (): disjoint bobcat/rival shard IDs were not rejected",
             )
 
-            # P0-05 Negative 1: Remove all competing latency rows -> MUST fail
+            # Negative 1: Remove all competing latency rows -> MUST fail
             mut_no_inc = dict(bundle)
             mut_no_inc["latency.csv"] = _mutate_csv_rows(
                 bundle["latency.csv"],
@@ -7128,7 +7132,7 @@ def run_selftest(repo_root: Path) -> int:
                 f"{tag}: removing competing latency incumbent rows was not rejected",
             )
 
-            # R2 P0-03 Negative A: Retain only block 0 of incumbents -> MUST fail
+            # Negative A: Retain only block 0 of incumbents -> MUST fail
             mut_blk0_inc = dict(bundle)
             mut_blk0_inc["latency.csv"] = _mutate_csv_rows(
                 bundle["latency.csv"],
@@ -7137,10 +7141,10 @@ def run_selftest(repo_root: Path) -> int:
             )
             expect(
                 bool(evaluate_csv_bundle(bundle, mut_blk0_inc, {}, decimal.Decimal("5"))),
-                f"{tag} (R2 P0-03): retaining only block 0 of latency incumbents was not rejected",
+                f"{tag} (): retaining only block 0 of latency incumbents was not rejected",
             )
 
-            # R2 P0-03 Negative B: Mutate RS(155,125) incumbent profile and input_hash -> MUST fail
+            # Negative B: Mutate RS(155,125) incumbent profile and input_hash -> MUST fail
             mut_inc_meta = dict(bundle)
             mut_inc_meta["latency.csv"] = _mutate_csv_rows(
                 bundle["latency.csv"],
@@ -7157,10 +7161,10 @@ def run_selftest(repo_root: Path) -> int:
             )
             expect(
                 bool(evaluate_csv_bundle(bundle, mut_inc_meta, {}, decimal.Decimal("5"))),
-                f"{tag} (R2 P0-03): mutated RS(155,125) incumbent profile/input_hash was not rejected",
+                f"{tag} (): mutated RS(155,125) incumbent profile/input_hash was not rejected",
             )
 
-            # R2 P0-04 Negative A: 5,000 ns WAVA with cache-specific override {"A_wava_k9_64_4pass:warm": 6000} -> MUST fail!
+            # Negative A: 5,000 ns WAVA with cache-specific override {"A_wava_k9_64_4pass:warm": 6000} -> MUST fail!
             mut_wava_5000 = dict(bundle)
             mut_wava_5000["latency.csv"] = _mutate_csv_rows(
                 bundle["latency.csv"],
@@ -7180,7 +7184,7 @@ def run_selftest(repo_root: Path) -> int:
                         decimal.Decimal("5"),
                     )
                 ),
-                f"{tag} (R2 P0-04): cache-specific :warm override weakening 4160 ns WAVA ceiling to 6000 ns was not rejected",
+                f"{tag} (): cache-specific :warm override weakening 4160 ns WAVA ceiling to 6000 ns was not rejected",
             )
 
             # Equalize reference and candidate FER (0 dB gain) -> MUST fail!
@@ -7192,7 +7196,7 @@ def run_selftest(repo_root: Path) -> int:
                     f"{tag}: equalizing {target_pair} reference and candidate FER (0 dB gain) was not rejected",
                 )
 
-            # R2 P1-01 Fix 2: Non-v1.0.0 candidate SHA with A_ldpc_ft8_bp25_multi removed -> MUST fail!
+            # Fix 2: Non-baseline candidate SHA with A_ldpc_ft8_bp25_multi removed -> MUST fail!
             new_sha = "9" * 64
             mut_nonlegacy_no_multi = {
                 "latency.csv": _mutate_csv_rows(
@@ -7213,14 +7217,14 @@ def run_selftest(repo_root: Path) -> int:
             }
             expect(
                 bool(evaluate_csv_bundle(bundle, mut_nonlegacy_no_multi, {}, decimal.Decimal("5"))),
-                f"{tag} (R2 P1-01): non-legacy candidate bundle missing A_ldpc_ft8_bp25_multi was not rejected",
+                f"{tag} (): non-legacy candidate bundle missing A_ldpc_ft8_bp25_multi was not rejected",
             )
 
-        _run_release_bundle_checks(rel_base, "results_v1")
-        rel_v2 = _build_synthetic_release_v2_bundle(rel_base)
-        _run_release_bundle_checks(rel_v2, "synthetic_release_v2")
+        _run_release_bundle_checks(rel_base, "results_basic")
+        rel_extended = _build_synthetic_release_extended_bundle(rel_base)
+        _run_release_bundle_checks(rel_extended, "synthetic_release_extended")
 
-        # Additional release_v2-specific checks (R2 P0-04 clean 200/50 & 21.5 ns / 11,000 ns ceilings, R2 P0-05 M17 search/public_np):
+        # Additional release_extended-specific checks (clean 200/50 & 21.5 ns / 11,000 ns ceilings, M17 search/public_np):
         for bad_cid, bad_ns_per_job in (
             ("A_rs1b_cimbar_155_125_clean_b1", 400),
             ("A_rs1b_cimbar_155_125_clean_b64", 90),
@@ -7230,9 +7234,9 @@ def run_selftest(repo_root: Path) -> int:
             ("K_osd_qr1h_ord2", 11500),
             ("A_rs1b_soft_cimbar_155_125", 7500),
         ):
-            mut_ceil = dict(rel_v2)
+            mut_ceil = dict(rel_extended)
             mut_ceil["latency.csv"] = _mutate_csv_rows(
-                rel_v2["latency.csv"],
+                rel_extended["latency.csv"],
                 LATENCY_COLS,
                 lambda r, c=bad_cid, v=bad_ns_per_job: (
                     (r.__setitem__("ns", str(v * int(r["jobs"]))) or _sync_lat_trace_hash(r))
@@ -7242,44 +7246,44 @@ def run_selftest(repo_root: Path) -> int:
             )
             expect(
                 bool(evaluate_csv_bundle(mut_ceil, mut_ceil, {}, decimal.Decimal("5"))),
-                f"R2 P0-04 regression: {bad_cid} at {bad_ns_per_job} ns/job exceeding default anchor ceiling was not rejected",
+                f"regression: {bad_cid} at {bad_ns_per_job} ns/job exceeding default anchor ceiling was not rejected",
             )
 
         for m17_req_pair in ("P_golay_m17_search", "P_golay_m17_public_np"):
-            mut_m17_eq = dict(rel_v2)
-            mut_m17_eq["quality.csv"] = _equalize_pair_fer(rel_v2["quality.csv"], m17_req_pair)
+            mut_m17_eq = dict(rel_extended)
+            mut_m17_eq["quality.csv"] = _equalize_pair_fer(rel_extended["quality.csv"], m17_req_pair)
             expect(
-                bool(evaluate_csv_bundle(rel_v2, mut_m17_eq, {}, decimal.Decimal("5"))),
-                f"R2 P0-05 regression: equalized {m17_req_pair} failing 1.80/1.50 dB floor was not rejected",
+                bool(evaluate_csv_bundle(rel_extended, mut_m17_eq, {}, decimal.Decimal("5"))),
+                f"regression: equalized {m17_req_pair} failing 1.80/1.50 dB floor was not rejected",
             )
-            mut_m17_drop = dict(rel_v2)
+            mut_m17_drop = dict(rel_extended)
             mut_m17_drop["quality.csv"] = _mutate_csv_rows(
-                rel_v2["quality.csv"], QUALITY_COLS, lambda r, p=m17_req_pair: r["pair"] != p
+                rel_extended["quality.csv"], QUALITY_COLS, lambda r, p=m17_req_pair: r["pair"] != p
             )
             expect(
                 bool(evaluate_csv_bundle(mut_m17_drop, mut_m17_drop, {}, decimal.Decimal("5"))),
-                f"R2 P0-05 regression: missing mandatory {m17_req_pair} in release_v2 quality.csv was not rejected",
+                f"regression: missing mandatory {m17_req_pair} in release_extended quality.csv was not rejected",
             )
 
-        # R2 P0-03 --grid validation self-tests:
+        # --grid validation self-tests:
         g_missing, g_err = load_and_validate_grid_file(repo_root / "results" / "nonexistent_bobcat_grid.json")
-        expect(g_missing is None and g_err is not None, "R2 P0-03: nonexistent --grid path did not fail closed")
+        expect(g_missing is None and g_err is not None, "nonexistent --grid path did not fail closed")
         expect(
             bool(
                 evaluate_csv_bundle(
-                    rel_v2,
-                    rel_v2,
+                    rel_extended,
+                    rel_extended,
                     {},
                     decimal.Decimal("5"),
                     grid={"latency_cells": ["A_nonexistent_grid_cell"]},
                 )
             ),
-            "R2 P0-03: --grid requiring missing latency cell was not enforced",
+            "--grid requiring missing latency cell was not enforced",
         )
         expect(
             not evaluate_csv_bundle(
-                rel_v2,
-                rel_v2,
+                rel_extended,
+                rel_extended,
                 {},
                 decimal.Decimal("5"),
                 grid={
@@ -7288,12 +7292,12 @@ def run_selftest(repo_root: Path) -> int:
                     "quality_pairs": ["P_golay_m17_search", "P_ldpc_msk80"],
                 },
             ),
-            "R2 P0-03: valid --grid falsely rejected release_v2 bundle",
+            "valid --grid falsely rejected release_extended bundle",
         )
 
-        # --- R3 Audit Remediation Self-Tests (P0-01..05, P1-01..02, P2-02..03) ---
-        for r3_b, r3_tag in ((rel_base, "v1"), (rel_v2, "v2")):
-            # R3 P0-01a: Doubling frames (4500 -> 9000) under unchanged provenance/split -> MUST fail!
+        # --- R3 Audit Remediation Self-Tests (..05, ..02, ..03) ---
+        for r3_b, r3_tag in ((rel_base, "base"), (rel_extended, "extended")):
+            # Doubling frames (4500 -> 9000) under unchanged provenance/split -> MUST fail!
             mut_dbl_fr = dict(r3_b)
             mut_dbl_fr["quality.csv"] = _mutate_csv_rows(
                 r3_b["quality.csv"],
@@ -7331,10 +7335,10 @@ def run_selftest(repo_root: Path) -> int:
             )
             expect(
                 bool(evaluate_csv_bundle(r3_b, mut_dbl_fr, {}, decimal.Decimal("5"))),
-                f"R3 P0-01 ({r3_tag}): doubling frames at 3.50 dB under unchanged provenance was not rejected",
+                f"({r3_tag}): doubling frames at 3.50 dB under unchanged provenance was not rejected",
             )
 
-            # R3 P0-01b: Negative or zero tx_bits / rounds agreed on both implementations -> MUST fail!
+            # Negative or zero tx_bits / rounds agreed on both implementations -> MUST fail!
             for bad_exp_col, bad_exp_val in (("tx_bits", "-1"), ("rounds", "-1"), ("tx_bits", "0"), ("rounds", "0")):
                 mut_neg_exp = dict(r3_b)
                 mut_neg_exp["quality.csv"] = _mutate_csv_rows(
@@ -7348,10 +7352,10 @@ def run_selftest(repo_root: Path) -> int:
                 )
                 expect(
                     bool(evaluate_csv_bundle(r3_b, mut_neg_exp, {}, decimal.Decimal("5"))),
-                    f"R3 P0-01 ({r3_tag}): {bad_exp_col}={bad_exp_val} in quality.csv was not rejected",
+                    f"({r3_tag}): {bad_exp_col}={bad_exp_val} in quality.csv was not rejected",
                 )
 
-            # R3 P0-02a: Joint workload substitution (BOTH bobcat & incumbent mutated to clean-word RS hash/profile) -> MUST fail!
+            # Joint workload substitution (BOTH bobcat & incumbent mutated to clean-word RS hash/profile) -> MUST fail!
             clean_rs_hash = "dd15ed8c0396dc6cf27ee301e7f5f413f20c79e2ddc73b429b2fe1e7168ea38f"
             mut_joint_rs = dict(r3_b)
             mut_joint_rs["latency.csv"] = _mutate_csv_rows(
@@ -7369,14 +7373,14 @@ def run_selftest(repo_root: Path) -> int:
             )
             expect(
                 bool(evaluate_csv_bundle(r3_b, mut_joint_rs, {}, decimal.Decimal("5"))),
-                f"R3 P0-02 ({r3_tag}): joint bobcat+incumbent clean-word substitution into max-radius RS was not rejected",
+                f"({r3_tag}): joint bobcat+incumbent clean-word substitution into max-radius RS was not rejected",
             )
             expect(
                 bool(evaluate_csv_bundle(mut_joint_rs, mut_joint_rs, {}, decimal.Decimal("5"))),
-                f"R3 P0-02 ({r3_tag}): self-compared joint clean-word substitution escaped pinned release workload check",
+                f"({r3_tag}): self-compared joint clean-word substitution escaped pinned release workload check",
             )
 
-            # R3 P0-02b: Non-contiguous block 99 replacing block 14 on BOTH implementations (with & without min_blocks=15) -> MUST fail!
+            # Non-contiguous block 99 replacing block 14 on BOTH implementations (with & without min_blocks=15) -> MUST fail!
             mut_blk99 = dict(r3_b)
             mut_blk99["latency.csv"] = _mutate_csv_rows(
                 r3_b["latency.csv"],
@@ -7389,14 +7393,14 @@ def run_selftest(repo_root: Path) -> int:
             )
             expect(
                 bool(evaluate_csv_bundle(r3_b, mut_blk99, {}, decimal.Decimal("5"))),
-                f"R3 P0-02 ({r3_tag}): non-contiguous block 99 replacing block 14 was not rejected",
+                f"({r3_tag}): non-contiguous block 99 replacing block 14 was not rejected",
             )
             expect(
                 bool(evaluate_csv_bundle(mut_blk99, mut_blk99, {}, decimal.Decimal("5"), grid={"min_blocks": 15})),
-                f"R3 P0-02 ({r3_tag}): non-contiguous block 99 with min_blocks=15 was not rejected",
+                f"({r3_tag}): non-contiguous block 99 with min_blocks=15 was not rejected",
             )
 
-            # R3 P0-02c: Mutate incumbent host, compiler, cpu, or clock_khz -> MUST fail!
+            # Mutate incumbent host, compiler, cpu, or clock_khz -> MUST fail!
             for env_col, env_val in (
                 ("host", "spoof_host"),
                 ("compiler", "gcc9.0"),
@@ -7415,14 +7419,14 @@ def run_selftest(repo_root: Path) -> int:
                 )
                 expect(
                     bool(evaluate_csv_bundle(r3_b, mut_inc_env, {}, decimal.Decimal("5"))),
-                    f"R3 P0-02 ({r3_tag}): incumbent {env_col}='{env_val}' mismatch was not rejected",
+                    f"({r3_tag}): incumbent {env_col}='{env_val}' mismatch was not rejected",
                 )
 
-        # R3 P0-03: Zero-sink 4-byte K_osd_qr1h_ord2 output digest -> MUST fail!
+        # Zero-sink 4-byte K_osd_qr1h_ord2 output digest -> MUST fail!
         zero4_sha = hashlib.sha256(b"\x00\x00\x00\x00").hexdigest()
-        mut_empty_osd = dict(rel_v2)
+        mut_empty_osd = dict(rel_extended)
         mut_empty_osd["latency.csv"] = _mutate_csv_rows(
-            rel_v2["latency.csv"],
+            rel_extended["latency.csv"],
             LATENCY_COLS,
             lambda r: (
                 (r.__setitem__("bytes_out", "4") or r.__setitem__("output_hash", zero4_sha) or True)
@@ -7432,13 +7436,13 @@ def run_selftest(repo_root: Path) -> int:
         )
         expect(
             bool(evaluate_csv_bundle(mut_empty_osd, mut_empty_osd, {}, decimal.Decimal("5"))),
-            "R3 P0-03: empty 4-zero-byte K_osd_qr1h_ord2 output digest was not rejected",
+            "empty 4-zero-byte K_osd_qr1h_ord2 output digest was not rejected",
         )
 
-        # R3 P0-04: Ungated ref_golay_hard_t3 on P_golay_m17_public_np or missing H0_golay_m17_public_np -> MUST fail!
-        mut_ungated_pub_np = dict(rel_v2)
+        # Ungated ref_golay_hard_t3 on P_golay_m17_public_np or missing H0_golay_m17_public_np -> MUST fail!
+        mut_ungated_pub_np = dict(rel_extended)
         mut_ungated_pub_np["quality.csv"] = _mutate_csv_rows(
-            rel_v2["quality.csv"],
+            rel_extended["quality.csv"],
             QUALITY_COLS,
             lambda r: (
                 r.__setitem__("impl", "ref_golay_hard_t3") or True
@@ -7448,11 +7452,11 @@ def run_selftest(repo_root: Path) -> int:
         )
         expect(
             bool(evaluate_csv_bundle(mut_ungated_pub_np, mut_ungated_pub_np, {}, decimal.Decimal("5"))),
-            "R3 P0-04: ungated ref_golay_hard_t3 on P_golay_m17_public_np was not rejected",
+            "ungated ref_golay_hard_t3 on P_golay_m17_public_np was not rejected",
         )
-        mut_bad_pub_h0 = dict(rel_v2)
+        mut_bad_pub_h0 = dict(rel_extended)
         mut_bad_pub_h0["alarms.csv"] = _mutate_csv_rows(
-            rel_v2["alarms.csv"],
+            rel_extended["alarms.csv"],
             ALARMS_COLS,
             lambda r: (r.__setitem__("looks", "2") or True)
             if r["cell"] == "H0_golay_m17_public_np"
@@ -7460,10 +7464,10 @@ def run_selftest(repo_root: Path) -> int:
         )
         expect(
             bool(evaluate_csv_bundle(mut_bad_pub_h0, mut_bad_pub_h0, {}, decimal.Decimal("5"))),
-            "R3 P0-04: invalid looks=2 on H0_golay_m17_public_np in alarms.csv was not rejected",
+            "invalid looks=2 on H0_golay_m17_public_np in alarms.csv was not rejected",
         )
 
-        # R3 P1-01: Mutating QRN nominal_q24 (65536->65537: input_hash changes, oracle unchanged) & floor_q24 (4096->4097) -> MUST fail!
+        # Mutating QRN nominal_q24 (65536->65537: input_hash changes, oracle unchanged) & floor_q24 (4096->4097) -> MUST fail!
         for mut_qrn_label, mut_in_h, mut_obs_h in (
             (
                 "nominal_q24=65537",
@@ -7476,9 +7480,9 @@ def run_selftest(repo_root: Path) -> int:
                 "26d26c96505f6c4678c628914589c8e5d0b878f30b2e590ae30deaeb6343b8f5",
             ),
         ):
-            mut_qrn_cfg = dict(rel_v2)
+            mut_qrn_cfg = dict(rel_extended)
             mut_qrn_cfg["golden.csv"] = _mutate_csv_rows(
-                rel_v2["golden.csv"],
+                rel_extended["golden.csv"],
                 GOLDEN_COLS,
                 lambda r, ih=mut_in_h, oh=mut_obs_h: (
                     (
@@ -7492,11 +7496,11 @@ def run_selftest(repo_root: Path) -> int:
                 ),
             )
             expect(
-                bool(evaluate_csv_bundle(rel_v2, mut_qrn_cfg, {}, decimal.Decimal("5"))),
-                f"R3 P1-01: QRN golden mutation ({mut_qrn_label}) was not rejected",
+                bool(evaluate_csv_bundle(rel_extended, mut_qrn_cfg, {}, decimal.Decimal("5"))),
+                f"QRN golden mutation ({mut_qrn_label}) was not rejected",
             )
 
-        # R3 P1-02: Malformed nested --grid schemas & rival replacement bypass -> MUST fail!
+        # Malformed nested --grid schemas & rival replacement bypass -> MUST fail!
         for bad_grid_desc, bad_grid_obj in (
             ("list incumbent", {"latency_cells": [{"cell": "A_rs1b_cimbar_155_125_b1", "incumbent": ["absent"]}]}),
             ("misspelled min_gain_dB", {"quality_pairs": {"P_ldpc_msk80": {"min_gain_dB": 99}}}),
@@ -7504,15 +7508,15 @@ def run_selftest(repo_root: Path) -> int:
         ):
             expect(
                 validate_grid_object(bad_grid_obj) is not None,
-                f"R3 P1-02: validate_grid_object failed to reject {bad_grid_desc}",
+                f"validate_grid_object failed to reject {bad_grid_desc}",
             )
             expect(
-                bool(evaluate_csv_bundle(rel_v2, rel_v2, {}, decimal.Decimal("5"), grid=bad_grid_obj)),
-                f"R3 P1-02: evaluate_csv_bundle failed to reject {bad_grid_desc}",
+                bool(evaluate_csv_bundle(rel_extended, rel_extended, {}, decimal.Decimal("5"), grid=bad_grid_obj)),
+                f"evaluate_csv_bundle failed to reject {bad_grid_desc}",
             )
-        mut_unrelated_riv = dict(rel_v2)
+        mut_unrelated_riv = dict(rel_extended)
         mut_unrelated_riv["quality.csv"] = _mutate_csv_rows(
-            rel_v2["quality.csv"],
+            rel_extended["quality.csv"],
             QUALITY_COLS,
             lambda r: (r.__setitem__("impl", "ref_unrelated") or True)
             if (r["pair"] == "P_golay_m17" and r["impl"] != "bobcat")
@@ -7528,12 +7532,12 @@ def run_selftest(repo_root: Path) -> int:
                     grid={"quality_pairs": {"P_golay_m17": {"rival": "ref_unrelated"}}},
                 )
             ),
-            "R3 P1-02: --grid was allowed to replace mandatory M17 rival identity with ref_unrelated",
+            "--grid was allowed to replace mandatory M17 rival identity with ref_unrelated",
         )
 
-        # R4 P1-04 & P2-02: Self-contained synthetic 3656.5 ns (jobs=720, ns=2632680) rational/Decimal fixture
+        # Self-contained synthetic 3656.5 ns (jobs=720, ns=2632680) rational/Decimal fixture
         # (100% decoupled from published results/latency.csv) + arbitrary-precision 25-nine cross-multiplication
-        # + faster-WAVA (3600 ns and 2048 ns) release_v2 regression check!
+        # faster-WAVA (3600 ns and 2048 ns) release_extended regression check!
         lat_3656_bc = (
             f"c1,p1,bobcat,{h64},ripper,gcc13,Auto,AVX512_GFNI,A,verify2,1,warm,0,0,"
             f"720,2632680,8424576,128,32,3700,0,0,0,0,45000,3200000,{h64},{h64},{h64}"
@@ -7551,23 +7555,23 @@ def run_selftest(repo_root: Path) -> int:
         )
         expect(
             not eval_mock(frac_3656_bundle, frac_3656_bundle, fl_3656_exact, decimal.Decimal("5")),
-            "R4 P1-04/P2-02: exact 3656.5 ns ceiling falsely rejected synthetic 2632680/720 fixture",
+            "/exact 3656.5 ns ceiling falsely rejected synthetic 2632680/720 fixture",
         )
         expect(
             bool(eval_mock(frac_3656_bundle, frac_3656_bundle, fl_3656_13n, decimal.Decimal("5"))),
-            "R3/R4 P2-02: JSON float 3656.4999999999999 failed to reject synthetic 3656.5 ns fixture",
+            "R3/JSON float 3656.4999999999999 failed to reject synthetic 3656.5 ns fixture",
         )
         expect(
             bool(eval_mock(frac_3656_bundle, frac_3656_bundle, fl_3656_25n, decimal.Decimal("5"))),
-            "R4 P2-02: 28-digit Decimal multiplication rounded 3656.4999999999999999999999999 upward and failed to reject 3656.5 ns",
+            "28-digit Decimal multiplication rounded 3656.4999999999999999999999999 upward and failed to reject 3656.5 ns",
         )
 
-        # R5-02: Anchor the synthetic WAVA baseline at a fixed 3656.5 ns/job (2632680/720) independent of
+        # Anchor the synthetic WAVA baseline at a fixed 3656.5 ns/job (2632680/720) independent of
         # repo_root/results/latency.csv so a refreshed Step-2 2048 ns WAVA results/*.csv never triggers a false
         # 2048 -> 3600 (+75.8%) regression inside --self-test!
-        fixed_3656_wava_v2 = dict(rel_v2)
-        fixed_3656_wava_v2["latency.csv"] = _mutate_csv_rows(
-            rel_v2["latency.csv"],
+        fixed_3656_wava_extended = dict(rel_extended)
+        fixed_3656_wava_extended["latency.csv"] = _mutate_csv_rows(
+            rel_extended["latency.csv"],
             LATENCY_COLS,
             lambda r: (
                 (r.__setitem__("ns", "2632680") or _sync_lat_trace_hash(r))
@@ -7576,9 +7580,9 @@ def run_selftest(repo_root: Path) -> int:
             ),
         )
         for fast_wava_ns_per_job in (3600, 2048, 1500):
-            fast_wava_v2 = dict(fixed_3656_wava_v2)
-            fast_wava_v2["latency.csv"] = _mutate_csv_rows(
-                fixed_3656_wava_v2["latency.csv"],
+            fast_wava_extended = dict(fixed_3656_wava_extended)
+            fast_wava_extended["latency.csv"] = _mutate_csv_rows(
+                fixed_3656_wava_extended["latency.csv"],
                 LATENCY_COLS,
                 lambda r, v=fast_wava_ns_per_job: (
                     (r.__setitem__("ns", str(v * int(r["jobs"]))) or _sync_lat_trace_hash(r))
@@ -7587,17 +7591,17 @@ def run_selftest(repo_root: Path) -> int:
                 ),
             )
             expect(
-                not evaluate_csv_bundle(fast_wava_v2, fast_wava_v2, {}, decimal.Decimal("5")),
-                f"R4 P1-04: faster refreshed WAVA ({fast_wava_ns_per_job} ns/job) release_v2 bundle falsely failed",
+                not evaluate_csv_bundle(fast_wava_extended, fast_wava_extended, {}, decimal.Decimal("5")),
+                f"faster refreshed WAVA ({fast_wava_ns_per_job} ns/job) release_extended bundle falsely failed",
             )
             expect(
-                not evaluate_csv_bundle(fixed_3656_wava_v2, fast_wava_v2, {}, decimal.Decimal("5")),
-                f"R4 P1-04: faster WAVA ({fast_wava_ns_per_job} ns/job) vs fixed 3656.5 ns baseline falsely failed",
+                not evaluate_csv_bundle(fixed_3656_wava_extended, fast_wava_extended, {}, decimal.Decimal("5")),
+                f"faster WAVA ({fast_wava_ns_per_job} ns/job) vs fixed 3656.5 ns baseline falsely failed",
             )
 
-        # R4 P0-01: (a) Contradictory outcome counters under unchanged decisions_hash -> MUST fail!
-        #           (b) Self-compared frame-doubling (4500 -> 9000) or deleted SNR point -> MUST fail!
-        for r4_b, r4_tag in ((rel_base, "v1"), (rel_v2, "v2")):
+        # (a) Contradictory outcome counters under unchanged decisions_hash -> MUST fail!
+        # (b) Self-compared frame-doubling (4500 -> 9000) or deleted SNR point -> MUST fail!
+        for r4_b, r4_tag in ((rel_base, "base"), (rel_extended, "extended")):
             mut_outcome_same_dec = dict(r4_b)
             mut_outcome_same_dec["quality.csv"] = _mutate_csv_rows(
                 r4_b["quality.csv"],
@@ -7615,7 +7619,7 @@ def run_selftest(repo_root: Path) -> int:
             )
             expect(
                 bool(evaluate_csv_bundle(r4_b, mut_outcome_same_dec, {}, decimal.Decimal("5"))),
-                f"R4 P0-01 ({r4_tag}): altered correct/rejected counters under unchanged decisions_hash were not rejected",
+                f"({r4_tag}): altered correct/rejected counters under unchanged decisions_hash were not rejected",
             )
 
             mut_self_dbl = dict(r4_b)
@@ -7639,7 +7643,7 @@ def run_selftest(repo_root: Path) -> int:
             )
             expect(
                 bool(evaluate_csv_bundle(mut_self_dbl, mut_self_dbl, {}, decimal.Decimal("5"))),
-                f"R4 P0-01 ({r4_tag}): self-compared frame-doubling (4500->9000) escaped pinned quality exposure inventory",
+                f"({r4_tag}): self-compared frame-doubling (4500->9000) escaped pinned quality exposure inventory",
             )
 
             mut_drop_snr = dict(r4_b)
@@ -7650,13 +7654,13 @@ def run_selftest(repo_root: Path) -> int:
             )
             expect(
                 bool(evaluate_csv_bundle(mut_drop_snr, mut_drop_snr, {}, decimal.Decimal("5"))),
-                f"R4 P0-01 ({r4_tag}): self-compared SNR-point deletion (150 cdb) escaped pinned quality exposure inventory",
+                f"({r4_tag}): self-compared SNR-point deletion (150 cdb) escaped pinned quality exposure inventory",
             )
 
-            # R4 P0-02: (a) Stale trace_hash on ns mutation -> MUST fail!
-            #           (b) Doubled jobs (3000 -> 6000) WITH recomputed valid trace_hash -> MUST fail (cross & self)!
-            #           (c) Replace ALL candidate host/compiler/cpu/clock_khz=2000000 -> MUST fail vs baseline!
-            #           (d) Replace RS155 output_hash with SHA-256 of 155 zero bytes -> MUST fail (cross & self)!
+            # (a) Stale trace_hash on ns mutation -> MUST fail!
+            # (b) Doubled jobs (3000 -> 6000) WITH recomputed valid trace_hash -> MUST fail (cross & self)!
+            # (c) Replace ALL candidate host/compiler/cpu/clock_khz=2000000 -> MUST fail vs baseline!
+            # (d) Replace RS155 output_hash with SHA-256 of 155 zero bytes -> MUST fail (cross & self)!
             mut_stale_th = dict(r4_b)
             mut_stale_th["latency.csv"] = _mutate_csv_rows(
                 r4_b["latency.csv"],
@@ -7667,7 +7671,7 @@ def run_selftest(repo_root: Path) -> int:
             )
             expect(
                 bool(evaluate_csv_bundle(r4_b, mut_stale_th, {}, decimal.Decimal("5"))),
-                f"R4 P0-02 ({r4_tag}): tampered ns without trace_hash update was not rejected",
+                f"({r4_tag}): tampered ns without trace_hash update was not rejected",
             )
 
             mut_dbl_jobs = dict(r4_b)
@@ -7686,11 +7690,11 @@ def run_selftest(repo_root: Path) -> int:
             )
             expect(
                 bool(evaluate_csv_bundle(r4_b, mut_dbl_jobs, {}, decimal.Decimal("5"))),
-                f"R4 P0-02 ({r4_tag}): doubled RS155 jobs (3000->6000, 1530000 ns) with recomputed trace_hash was not rejected",
+                f"({r4_tag}): doubled RS155 jobs (3000->6000, 1530000 ns) with recomputed trace_hash was not rejected",
             )
             expect(
                 bool(evaluate_csv_bundle(mut_dbl_jobs, mut_dbl_jobs, {}, decimal.Decimal("5"))),
-                f"R4 P0-02 ({r4_tag}): self-compared doubled RS155 jobs (6000) escaped pinned execution inventory",
+                f"({r4_tag}): self-compared doubled RS155 jobs (6000) escaped pinned execution inventory",
             )
 
             for all_env_col, all_env_val in (
@@ -7707,7 +7711,7 @@ def run_selftest(repo_root: Path) -> int:
                 )
                 expect(
                     bool(evaluate_csv_bundle(r4_b, mut_all_env, {}, decimal.Decimal("5"))),
-                    f"R4 P0-02 ({r4_tag}): replacing all candidate latency {all_env_col}='{all_env_val}' vs baseline was not rejected",
+                    f"({r4_tag}): replacing all candidate latency {all_env_col}='{all_env_val}' vs baseline was not rejected",
                 )
 
             zero155_sha = hashlib.sha256(b"\x00" * 155).hexdigest()
@@ -7723,23 +7727,23 @@ def run_selftest(repo_root: Path) -> int:
             )
             expect(
                 bool(evaluate_csv_bundle(r4_b, mut_zero155_out, {}, decimal.Decimal("5"))),
-                f"R4 P0-02 ({r4_tag}): RS155 output_hash replaced with 155 zero bytes was not rejected vs baseline",
+                f"({r4_tag}): RS155 output_hash replaced with 155 zero bytes was not rejected vs baseline",
             )
             expect(
                 bool(evaluate_csv_bundle(mut_zero155_out, mut_zero155_out, {}, decimal.Decimal("5"))),
-                f"R4 P0-02 ({r4_tag}): self-compared RS155 zero-byte output_hash escaped pinned output digest",
+                f"({r4_tag}): self-compared RS155 zero-byte output_hash escaped pinned output digest",
             )
 
-        # R4 P0-04: Deleting H0_golay_m17_public_np from release_v2, setting fa_bits=60, or altering 128-ref-bit input_hash -> MUST fail!
-        mut_del_pub_h0 = dict(rel_v2)
+        # Deleting H0_golay_m17_public_np from release_extended, setting fa_bits=60, or altering 128-ref-bit input_hash -> MUST fail!
+        mut_del_pub_h0 = dict(rel_extended)
         mut_del_pub_h0["alarms.csv"] = _mutate_csv_rows(
-            rel_v2["alarms.csv"],
+            rel_extended["alarms.csv"],
             ALARMS_COLS,
             lambda r: r["cell"] != "H0_golay_m17_public_np",
         )
         expect(
             bool(evaluate_csv_bundle(mut_del_pub_h0, mut_del_pub_h0, {}, decimal.Decimal("5"))),
-            "R4 P0-04: self-compared release_v2 bundle with H0_golay_m17_public_np deleted was not rejected",
+            "self-compared release_extended bundle with H0_golay_m17_public_np deleted was not rejected",
         )
         expect(
             bool(
@@ -7747,12 +7751,12 @@ def run_selftest(repo_root: Path) -> int:
                     mut_del_pub_h0, mut_del_pub_h0, {}, decimal.Decimal("5"), expected_h0_sha="7" * 64
                 )
             ),
-            "R4 P0-04: release_v2 bundle with --expected-h0-sha and deleted H0_golay_m17_public_np was not rejected",
+            "release_extended bundle with --expected-h0-sha and deleted H0_golay_m17_public_np was not rejected",
         )
 
-        mut_fa60_pub_h0 = dict(rel_v2)
+        mut_fa60_pub_h0 = dict(rel_extended)
         mut_fa60_pub_h0["alarms.csv"] = _mutate_csv_rows(
-            rel_v2["alarms.csv"],
+            rel_extended["alarms.csv"],
             ALARMS_COLS,
             lambda r: (r.__setitem__("fa_bits", "60") or True)
             if r["cell"] == "H0_golay_m17_public_np"
@@ -7760,12 +7764,12 @@ def run_selftest(repo_root: Path) -> int:
         )
         expect(
             bool(evaluate_csv_bundle(mut_fa60_pub_h0, mut_fa60_pub_h0, {}, decimal.Decimal("5"))),
-            "R4 P0-04: H0_golay_m17_public_np with mismatched fa_bits=60 (vs 20-bit quality policy) was not rejected",
+            "H0_golay_m17_public_np with mismatched fa_bits=60 (vs 20-bit quality policy) was not rejected",
         )
 
-        mut_ref32_pub_h0 = dict(rel_v2)
+        mut_ref32_pub_h0 = dict(rel_extended)
         mut_ref32_pub_h0["alarms.csv"] = _mutate_csv_rows(
-            rel_v2["alarms.csv"],
+            rel_extended["alarms.csv"],
             ALARMS_COLS,
             lambda r: (r.__setitem__("input_hash", "1" * 64) or True)
             if r["cell"] == "H0_golay_m17_public_np"
@@ -7773,13 +7777,13 @@ def run_selftest(repo_root: Path) -> int:
         )
         expect(
             bool(evaluate_csv_bundle(mut_ref32_pub_h0, mut_ref32_pub_h0, {}, decimal.Decimal("5"))),
-            "R4 P0-04: H0_golay_m17_public_np with non-canonical input_hash (ref_bits!=128) was not rejected",
+            "H0_golay_m17_public_np with non-canonical input_hash (ref_bits!=128) was not rejected",
         )
 
-        # R5-01: attempts=3145729 with fake digests on H0_golay_m17_public_np -> MUST fail!
-        mut_att_pub_h0 = dict(rel_v2)
+        # attempts=3145729 with fake digests on H0_golay_m17_public_np -> MUST fail!
+        mut_att_pub_h0 = dict(rel_extended)
         mut_att_pub_h0["alarms.csv"] = _mutate_csv_rows(
-            rel_v2["alarms.csv"],
+            rel_extended["alarms.csv"],
             ALARMS_COLS,
             lambda r: (
                 (
@@ -7794,17 +7798,17 @@ def run_selftest(repo_root: Path) -> int:
         )
         expect(
             bool(evaluate_csv_bundle(mut_att_pub_h0, mut_att_pub_h0, {}, decimal.Decimal("5"))),
-            "R5-01: H0_golay_m17_public_np with attempts=3145729 and fake digests bypassed exact 3,145,728 pin",
+            "H0_golay_m17_public_np with attempts=3145729 and fake digests bypassed exact 3,145,728 pin",
         )
 
-        # R6 Nit-01: Verify exact 60-tuple PINNED_RELEASE_LATENCY_EXECUTIONS cardinality matches documented count!
+        # Verify exact 60-tuple PINNED_RELEASE_LATENCY_EXECUTIONS cardinality matches documented count!
         expect(
             len(PINNED_RELEASE_LATENCY_EXECUTIONS) == 60,
-            f"R6 Nit-01: expected 60 PINNED_RELEASE_LATENCY_EXECUTIONS tuples, got {len(PINNED_RELEASE_LATENCY_EXECUTIONS)}",
+            f"expected 60 PINNED_RELEASE_LATENCY_EXECUTIONS tuples, got {len(PINNED_RELEASE_LATENCY_EXECUTIONS)}",
         )
 
-        # R6 P0-01: Canonical shard 0 PLUS extra shard 1 on H0_golay_m17_public_np (both with 3,145,729 + altered
-        # digests AND replaying 3,145,728 + pinned digests, tested self-compared, vs clean rel_v2, and with
+        # Canonical shard 0 PLUS extra shard 1 on H0_golay_m17_public_np (both with 3,145,729 + altered
+        # digests AND replaying 3,145,728 + pinned digests, tested self-compared, vs clean rel_extended, and with
         # --expected-h0-sha) -> MUST fail closed!
         pub_sh1_seed = deterministic_h0_seed_hash("H0_golay_m17_public_np", "1", "release")
         extra_sh1_altered_row = (
@@ -7820,11 +7824,11 @@ def run_selftest(repo_root: Path) -> int:
             ("shard 1 with 3,145,729 attempts and altered digests", extra_sh1_altered_row),
             ("shard 1 replaying 3,145,728 attempts and pinned digests", extra_sh1_replay_row),
         ):
-            mut_extra_h0_sh1 = dict(rel_v2)
-            mut_extra_h0_sh1["alarms.csv"] = rel_v2["alarms.csv"] + sh1_row
+            mut_extra_h0_sh1 = dict(rel_extended)
+            mut_extra_h0_sh1["alarms.csv"] = rel_extended["alarms.csv"] + sh1_row
             expect(
-                bool(evaluate_csv_bundle(rel_v2, mut_extra_h0_sh1, {}, decimal.Decimal("5"), expected_h0_sha="7" * 64)),
-                f"R6 P0-01: canonical shard 0 + {sh1_label} vs baseline was not rejected",
+                bool(evaluate_csv_bundle(rel_extended, mut_extra_h0_sh1, {}, decimal.Decimal("5"), expected_h0_sha="7" * 64)),
+                f"canonical shard 0 + {sh1_label} vs baseline was not rejected",
             )
             expect(
                 bool(
@@ -7832,47 +7836,47 @@ def run_selftest(repo_root: Path) -> int:
                         mut_extra_h0_sh1, mut_extra_h0_sh1, {}, decimal.Decimal("5"), expected_h0_sha="7" * 64
                     )
                 ),
-                f"R6 P0-01: self-compared canonical shard 0 + {sh1_label} was not rejected",
+                f"self-compared canonical shard 0 + {sh1_label} was not rejected",
             )
 
-        # R7 P0-01: Two-sided baseline H0 inventory & public-NP validation against canonical candidates!
-        # 1) Every individual deletion of the 18 mandatory suites from a release_v2 baseline/alarms.csv MUST fail!
-        v2_alm_rows, _ = _parse_csv_strict(rel_v2["alarms.csv"], ALARMS_COLS, "r7_v2_a")
-        v2_alm_cells = [r["cell"] for r in v2_alm_rows]
-        expect(len(v2_alm_cells) == 18, f"R7 P0-01: expected 18 release_v2 H0 suites, got {len(v2_alm_cells)}")
-        for drop_v2_cell in v2_alm_cells:
-            mut_v2_base_del = dict(rel_v2)
-            mut_v2_base_del["alarms.csv"] = _mutate_csv_rows(
-                rel_v2["alarms.csv"],
+        # Two-sided baseline H0 inventory & public-NP validation against canonical candidates!
+        # 1) Every individual deletion of the 18 mandatory suites from a release_extended baseline/alarms.csv MUST fail!
+        extended_alm_rows, _ = _parse_csv_strict(rel_extended["alarms.csv"], ALARMS_COLS, "r7_extended_a")
+        extended_alm_cells = [r["cell"] for r in extended_alm_rows]
+        expect(len(extended_alm_cells) == 18, f"expected 18 release_extended H0 suites, got {len(extended_alm_cells)}")
+        for drop_extended_cell in extended_alm_cells:
+            mut_extended_base_del = dict(rel_extended)
+            mut_extended_base_del["alarms.csv"] = _mutate_csv_rows(
+                rel_extended["alarms.csv"],
                 ALARMS_COLS,
-                lambda r, dc=drop_v2_cell: r["cell"] != dc,
+                lambda r, dc=drop_extended_cell: r["cell"] != dc,
             )
             expect(
                 bool(
                     evaluate_csv_bundle(
-                        mut_v2_base_del, rel_v2, {}, decimal.Decimal("5"), expected_h0_sha="7" * 64
+                        mut_extended_base_del, rel_extended, {}, decimal.Decimal("5"), expected_h0_sha="7" * 64
                     )
                 ),
-                f"R7 P0-01: deleting mandatory '{drop_v2_cell}' from release_v2 baseline/alarms.csv was not rejected",
+                f"deleting mandatory '{drop_extended_cell}' from release_extended baseline/alarms.csv was not rejected",
             )
 
-        # 2) Every individual deletion of the 17 mandatory suites from legacy v1.0.0 baseline/alarms.csv MUST fail!
-        v1_alm_rows, _ = _parse_csv_strict(rel_base["alarms.csv"], ALARMS_COLS, "r7_v1_a")
-        v1_alm_cells = [r["cell"] for r in v1_alm_rows]
-        if len(v1_alm_cells) in (17, 18):
-            for drop_v1_cell in v1_alm_cells:
-                mut_v1_base_del = dict(rel_base)
-                mut_v1_base_del["alarms.csv"] = _mutate_csv_rows(
+        # 2) Every individual deletion of the 17 mandatory suites from legacy baseline baseline/alarms.csv MUST fail!
+        basic_alm_rows, _ = _parse_csv_strict(rel_base["alarms.csv"], ALARMS_COLS, "r7_basic_a")
+        basic_alm_cells = [r["cell"] for r in basic_alm_rows]
+        if len(basic_alm_cells) in (17, 18):
+            for drop_basic_cell in basic_alm_cells:
+                mut_basic_base_del = dict(rel_base)
+                mut_basic_base_del["alarms.csv"] = _mutate_csv_rows(
                     rel_base["alarms.csv"],
                     ALARMS_COLS,
-                    lambda r, dc=drop_v1_cell: r["cell"] != dc,
+                    lambda r, dc=drop_basic_cell: r["cell"] != dc,
                 )
                 expect(
-                    bool(evaluate_csv_bundle(mut_v1_base_del, rel_base, {}, decimal.Decimal("5"))),
-                    f"R7 P0-01: deleting mandatory '{drop_v1_cell}' from baseline/alarms.csv was not rejected",
+                    bool(evaluate_csv_bundle(mut_basic_base_del, rel_base, {}, decimal.Decimal("5"))),
+                    f"deleting mandatory '{drop_basic_cell}' from baseline/alarms.csv was not rejected",
                 )
 
-        # 3) Altering H0_golay_m17_public_np attempts (3,145,727), digests, or fa_bits=60 in release_v2 baseline/alarms.csv MUST fail!
+        # 3) Altering H0_golay_m17_public_np attempts (3,145,727), digests, or fa_bits=60 in release_extended baseline/alarms.csv MUST fail!
         for base_tamper_lbl, base_tamper_fn in (
             (
                 "3,145,727 attempts and altered digests",
@@ -7892,34 +7896,34 @@ def run_selftest(repo_root: Path) -> int:
                 lambda r: (r.__setitem__("fa_bits", "60") or True),
             ),
         ):
-            mut_v2_base_pub = dict(rel_v2)
-            mut_v2_base_pub["alarms.csv"] = _mutate_csv_rows(
-                rel_v2["alarms.csv"],
+            mut_extended_base_pub = dict(rel_extended)
+            mut_extended_base_pub["alarms.csv"] = _mutate_csv_rows(
+                rel_extended["alarms.csv"],
                 ALARMS_COLS,
                 lambda r, fn=base_tamper_fn: fn(r) if r["cell"] == "H0_golay_m17_public_np" else True,
             )
             expect(
                 bool(
                     evaluate_csv_bundle(
-                        mut_v2_base_pub, rel_v2, {}, decimal.Decimal("5"), expected_h0_sha="7" * 64
+                        mut_extended_base_pub, rel_extended, {}, decimal.Decimal("5"), expected_h0_sha="7" * 64
                     )
                 ),
-                f"R7 P0-01: release_v2 baseline H0_golay_m17_public_np with {base_tamper_lbl} was not rejected",
+                f"release_extended baseline H0_golay_m17_public_np with {base_tamper_lbl} was not rejected",
             )
 
-        # 4) R8 P1-01 & P0-01: Explicit three-part migration contract (100% idempotent even if results/ is
-        #    already canonical release_v2 or the same-split migration fixture, never duplicating M17 rows):
-        #    (a) Cross-protocol split="release" legacy v1.0.0 -> canonical split="release_v2" v2 MUST fail closed
-        #        (preserving P0-04 / R2 P1-01 cross-protocol provenance protection);
-        #    (b) Canonical split="release_v2" baseline -> canonical split="release_v2" candidate MUST pass;
-        #    (c) Additive same-protocol (split="release") v1.0.0 -> v2-inventory migration adding ONLY exact
-        #        canonical shard-0 MANDATORY_RELEASE_V2_QUALITY_PAIRS rows MUST pass, while unauthorized extra
-        #        pairs (including prefix lookalikes P_golay_m17_search_extra / P_golay_m17_public_np_extra) MUST fail!
-        # Authentic pinned v1.0.0 split="release" P_ldpc_datac0 counters across 100..450 cdb (4,500 frames/pt;
+        # 4) & Explicit three-part migration contract (100% idempotent even if results/ is
+        # already canonical release_extended or the same-split migration fixture, never duplicating M17 rows):
+        # (a) Cross-protocol split="release" legacy baseline -> canonical split=EXTENDED_SPLIT extended MUST fail closed
+        # (preserving / cross-protocol provenance protection);
+        # (b) Canonical split=EXTENDED_SPLIT baseline -> canonical split=EXTENDED_SPLIT candidate MUST pass;
+        # (c) Additive same-protocol (split="release") baseline -> extended-inventory migration adding ONLY exact
+        # canonical shard-0 MANDATORY_RELEASE_EXTENDED_QUALITY_PAIRS rows MUST pass, while unauthorized extra
+        # pairs (including prefix lookalikes P_golay_m17_search_extra / P_golay_m17_public_np_extra) MUST fail!
+        # Authentic pinned baseline split="release" P_ldpc_datac0 counters across 100..450 cdb (4,500 frames/pt;
         # bobcat crosses FER=0.01 @ 2.319 dB vs ref_datac0_bp25 @ 2.778 dB, +0.459 dB >= 0.25 dB) so
-        # reconstructing a legacy v1.0.0 fixture from any valid release_v2 results/ (where real release_v2
-        # ref_datac0_bp25 crosses FER=0.01 at ~4.733 dB > 4.50 dB) never leaves DATAC0 unbracketed (R9 P1-01)!
-        legacy_v1_datac0_counts: Dict[int, Dict[str, Tuple[int, int, int]]] = {
+        # reconstructing a legacy baseline fixture from any valid release_extended results/ (where real release_extended
+        # ref_datac0_bp25 crosses FER=0.01 at ~4.733 dB > 4.50 dB) never leaves DATAC0 unbracketed ()!
+        legacy_basic_datac0_counts: Dict[int, Dict[str, Tuple[int, int, int]]] = {
             100: {"bobcat": (2890, 1504, 106), "ref_datac0_bp25": (1710, 2790, 0)},
             150: {"bobcat": (3811, 670, 19), "ref_datac0_bp25": (2942, 1558, 0)},
             200: {"bobcat": (4305, 190, 5), "ref_datac0_bp25": (3938, 562, 0)},
@@ -7930,34 +7934,34 @@ def run_selftest(repo_root: Path) -> int:
             450: {"bobcat": (4500, 0, 0), "ref_datac0_bp25": (4500, 0, 0)},
         }
 
-        def _build_canonical_legacy_v1_bundle(src_v2_override: Optional[Dict[str, str]] = None) -> Dict[str, str]:
-            if src_v2_override is None:
+        def _build_canonical_legacy_basic_bundle(src_extended_override: Optional[Dict[str, str]] = None) -> Dict[str, str]:
+            if src_extended_override is None:
                 base_q_chk, _ = _parse_csv_strict(rel_base["quality.csv"], QUALITY_COLS, "r8_base_q")
                 base_q_pairs = {r["pair"] for r in base_q_chk}
                 base_l_chk, _ = _parse_csv_strict(rel_base["latency.csv"], LATENCY_COLS, "r8_base_l")
                 base_a_chk, _ = _parse_csv_strict(rel_base["alarms.csv"], ALARMS_COLS, "r8_base_a")
                 base_g_chk, _ = _parse_csv_strict(rel_base["golden.csv"], GOLDEN_COLS, "r8_base_g")
-                is_true_v1 = (
+                is_true_basic = (
                     {r["sha"] for r in base_l_chk} == {LEGACY_V100_BASELINE_SHA64}
                     and {r["sha"] for r in base_q_chk} == {LEGACY_V100_BASELINE_SHA64}
                     and {r["sha"] for r in base_g_chk} == {LEGACY_V100_BASELINE_SHA64}
                     and {r["sha"] for r in base_a_chk}.issubset(set(LEGACY_BASELINE_ALARM_SHAS))
                     and {r["split"] for r in base_q_chk} == {"release"}
-                    and not (base_q_pairs & set(MANDATORY_RELEASE_V2_QUALITY_PAIRS.keys()))
+                    and not (base_q_pairs & set(MANDATORY_RELEASE_EXTENDED_QUALITY_PAIRS.keys()))
                     and all(r["cell"] != "H0_golay_m17_public_np" for r in base_a_chk)
                 )
-                if is_true_v1:
+                if is_true_basic:
                     return dict(rel_base)
 
-            v2_src = rel_v2 if src_v2_override is None else src_v2_override
+            extended_src = rel_extended if src_extended_override is None else src_extended_override
 
-            # Derive a clean 17-suite / 458-row split="release" legacy v1.0.0 bundle from v2_src:
-            l_v2_rows, _ = _parse_csv_strict(v2_src["latency.csv"], LATENCY_COLS, "r8_leg_l")
+            # Derive a clean 17-suite / 458-row split="release" legacy baseline bundle from extended_src:
+            l_extended_rows, _ = _parse_csv_strict(extended_src["latency.csv"], LATENCY_COLS, "r8_leg_l")
             l_leg_buf = io.StringIO()
             l_leg_w = csv.writer(l_leg_buf, lineterminator="\n")
             l_leg_w.writerow(list(LATENCY_COLS))
-            for r in l_v2_rows:
-                if r["cell"] in MANDATORY_RELEASE_V2_LATENCY_INCUMBENTS:
+            for r in l_extended_rows:
+                if r["cell"] in MANDATORY_RELEASE_EXTENDED_LATENCY_INCUMBENTS:
                     continue
                 rc = dict(r)
                 rc["sha"] = LEGACY_V100_BASELINE_SHA64
@@ -7969,12 +7973,12 @@ def run_selftest(repo_root: Path) -> int:
                 _sync_lat_trace_hash(rc)
                 l_leg_w.writerow([rc[c] for c in LATENCY_COLS])
 
-            q_v2_rows_src, _ = _parse_csv_strict(v2_src["quality.csv"], QUALITY_COLS, "r8_leg_q")
+            q_extended_rows_src, _ = _parse_csv_strict(extended_src["quality.csv"], QUALITY_COLS, "r8_leg_q")
             q_leg_buf = io.StringIO()
             q_leg_w = csv.writer(q_leg_buf, lineterminator="\n")
             q_leg_w.writerow(list(QUALITY_COLS))
-            for r in q_v2_rows_src:
-                if r["pair"] in MANDATORY_RELEASE_V2_QUALITY_PAIRS:
+            for r in q_extended_rows_src:
+                if r["pair"] in MANDATORY_RELEASE_EXTENDED_QUALITY_PAIRS:
                     continue
                 snr_i = int(r["snr_cdb"])
                 if r["pair"] == "P_ldpc_datac0" and snr_i > 450:
@@ -7985,8 +7989,8 @@ def run_selftest(repo_root: Path) -> int:
                 rc["seed_hash"] = deterministic_quality_seed_hash(
                     rc["pair"], snr_i, "release", rc["shard"]
                 )
-                if r["pair"] == "P_ldpc_datac0" and snr_i in legacy_v1_datac0_counts and rc["impl"] in legacy_v1_datac0_counts[snr_i]:
-                    corr_v, rej_v, wr_v = legacy_v1_datac0_counts[snr_i][rc["impl"]]
+                if r["pair"] == "P_ldpc_datac0" and snr_i in legacy_basic_datac0_counts and rc["impl"] in legacy_basic_datac0_counts[snr_i]:
+                    corr_v, rej_v, wr_v = legacy_basic_datac0_counts[snr_i][rc["impl"]]
                     rc["frames"] = "4500"
                     rc["correct"] = str(corr_v)
                     rc["rejected"] = str(rej_v)
@@ -7996,15 +8000,15 @@ def run_selftest(repo_root: Path) -> int:
                     rc["tx_bits"] = "1152000"
                     rc["rounds"] = "4500"
                     rc["input_hash"] = hashlib.sha256(
-                        f"leg_v1_qin/P_ldpc_datac0/{snr_i}/{rc['shard']}".encode("ascii")
+                        f"leg_basic_qin/P_ldpc_datac0/{snr_i}/{rc['shard']}".encode("ascii")
                     ).hexdigest()
                     rc["decisions_hash"] = hashlib.sha256(
-                        f"leg_v1_qdec/P_ldpc_datac0/{rc['impl']}/{snr_i}/{rc['shard']}".encode("ascii")
+                        f"leg_basic_qdec/P_ldpc_datac0/{rc['impl']}/{snr_i}/{rc['shard']}".encode("ascii")
                     ).hexdigest()
                 q_leg_w.writerow([rc[c] for c in QUALITY_COLS])
 
             a_leg = _mutate_csv_rows(
-                v2_src["alarms.csv"],
+                extended_src["alarms.csv"],
                 ALARMS_COLS,
                 lambda r: (
                     (r.__setitem__("sha", LEGACY_V101_ALARMS_BASELINE_SHA64) or True)
@@ -8012,11 +8016,11 @@ def run_selftest(repo_root: Path) -> int:
                     else False
                 ),
             )
-            g_v2_rows, _ = _parse_csv_strict(v2_src["golden.csv"], GOLDEN_COLS, "r8_leg_g")
+            g_extended_rows, _ = _parse_csv_strict(extended_src["golden.csv"], GOLDEN_COLS, "r8_leg_g")
             g_leg_buf = io.StringIO()
             g_leg_w = csv.writer(g_leg_buf, lineterminator="\n")
             g_leg_w.writerow(list(GOLDEN_COLS))
-            for r in g_v2_rows:
+            for r in g_extended_rows:
                 rc = dict(r)
                 rc["sha"] = LEGACY_V100_BASELINE_SHA64
                 if rc["fixture_set"] == "vara_hf_ir_ctrl_qrn_fs" and rc["cell"].startswith("G_vara_hf_ir_ctrl_qrn_fs_"):
@@ -8030,72 +8034,72 @@ def run_selftest(repo_root: Path) -> int:
                 "golden.csv": g_leg_buf.getvalue(),
             }
 
-        leg_v1_bundle = _build_canonical_legacy_v1_bundle()
+        leg_basic_bundle = _build_canonical_legacy_basic_bundle()
         expect(
-            not evaluate_csv_bundle(leg_v1_bundle, leg_v1_bundle, {}, decimal.Decimal("5")),
-            "R8 P1-01: canonical legacy v1.0.0 bundle failed self-comparison",
+            not evaluate_csv_bundle(leg_basic_bundle, leg_basic_bundle, {}, decimal.Decimal("5")),
+            "canonical baseline bundle failed self-comparison",
         )
 
-        # (a) Cross-protocol split="release" legacy v1.0.0 -> canonical split="release_v2" v2 MUST fail closed!
+        # (a) Cross-protocol split="release" legacy baseline -> canonical split=EXTENDED_SPLIT extended MUST fail closed!
         cross_proto_errs = evaluate_csv_bundle(
-            leg_v1_bundle, rel_v2, {}, decimal.Decimal("5"), expected_h0_sha="7" * 64
+            leg_basic_bundle, rel_extended, {}, decimal.Decimal("5"), expected_h0_sha="7" * 64
         )
         expect(
             bool(cross_proto_errs)
-            and any("channel protocol split 'release_v2' != baseline 'release'" in e for e in cross_proto_errs),
-            f"R8 P1-01: cross-protocol legacy 'release' -> canonical 'release_v2' did not reject split mismatch: {cross_proto_errs[:3]}",
+            and any(f"channel protocol split '{EXTENDED_SPLIT}' != baseline 'release'" in e for e in cross_proto_errs),
+            f"cross-protocol legacy 'release' -> canonical '{EXTENDED_SPLIT}' did not reject split mismatch: {cross_proto_errs[:3]}",
         )
 
-        # (b) Canonical split="release_v2" baseline -> canonical split="release_v2" candidate (514 quality rows) MUST pass!
-        v2_next_sha = "8" * 64
-        rel_v2_next = {
+        # (b) Canonical split=EXTENDED_SPLIT baseline -> canonical split=EXTENDED_SPLIT candidate (514 quality rows) MUST pass!
+        extended_next_sha = "8" * 64
+        rel_extended_next = {
             "latency.csv": _mutate_csv_rows(
-                rel_v2["latency.csv"],
+                rel_extended["latency.csv"],
                 LATENCY_COLS,
-                lambda r: (r.__setitem__("sha", v2_next_sha) or _sync_lat_trace_hash(r)),
+                lambda r: (r.__setitem__("sha", extended_next_sha) or _sync_lat_trace_hash(r)),
             ),
             "quality.csv": _mutate_csv_rows(
-                rel_v2["quality.csv"],
+                rel_extended["quality.csv"],
                 QUALITY_COLS,
-                lambda r: (r.__setitem__("sha", v2_next_sha) or True),
+                lambda r: (r.__setitem__("sha", extended_next_sha) or True),
             ),
             "alarms.csv": _mutate_csv_rows(
-                rel_v2["alarms.csv"],
+                rel_extended["alarms.csv"],
                 ALARMS_COLS,
-                lambda r: (r.__setitem__("sha", v2_next_sha) or True),
+                lambda r: (r.__setitem__("sha", extended_next_sha) or True),
             ),
             "golden.csv": _mutate_csv_rows(
-                rel_v2["golden.csv"],
+                rel_extended["golden.csv"],
                 GOLDEN_COLS,
-                lambda r: (r.__setitem__("sha", v2_next_sha) or True),
+                lambda r: (r.__setitem__("sha", extended_next_sha) or True),
             ),
         }
         expect(
             not evaluate_csv_bundle(
-                rel_v2, rel_v2_next, {}, decimal.Decimal("5"), expected_h0_sha=v2_next_sha
+                rel_extended, rel_extended_next, {}, decimal.Decimal("5"), expected_h0_sha=extended_next_sha
             ),
-            "R8 P1-01: canonical release_v2 baseline -> canonical release_v2 candidate falsely failed: "
-            f"{evaluate_csv_bundle(rel_v2, rel_v2_next, {}, decimal.Decimal('5'), expected_h0_sha=v2_next_sha)[:3]}",
+            "canonical release_extended baseline -> canonical release_extended candidate falsely failed: "
+            f"{evaluate_csv_bundle(rel_extended, rel_extended_next, {}, decimal.Decimal('5'), expected_h0_sha=extended_next_sha)[:3]}",
         )
 
         # (c) Same-protocol (split="release") additive pair migration (458 -> 510 rows, deduplicated) MUST pass!
-        leg_q_rows, _ = _parse_csv_strict(leg_v1_bundle["quality.csv"], QUALITY_COLS, "r8_mig_q")
+        leg_q_rows, _ = _parse_csv_strict(leg_basic_bundle["quality.csv"], QUALITY_COLS, "r8_mig_q")
         existing_leg_pairs = {r["pair"] for r in leg_q_rows}
-        v2_mig_q_rows: List[Dict[str, str]] = []
-        v1_m17_tmpl: List[Dict[str, str]] = []
+        extended_mig_q_rows: List[Dict[str, str]] = []
+        basic_m17_tmpl: List[Dict[str, str]] = []
         for r in leg_q_rows:
             rc = dict(r)
             rc["sha"] = "7" * 64
             if rc["pair"] == "P_golay_m17":
-                v1_m17_tmpl.append(dict(rc))
-            v2_mig_q_rows.append(rc)
+                basic_m17_tmpl.append(dict(rc))
+            extended_mig_q_rows.append(rc)
         for npair, bmap in (
             ("P_golay_m17_search", {150: 371, 200: 197, 250: 94, 300: 52, 350: 24, 400: 8, 450: 6}),
             ("P_golay_m17_public_np", {150: 471, 200: 243, 250: 116, 300: 61, 350: 30, 400: 8, 450: 6}),
         ):
             if npair in existing_leg_pairs:
                 continue
-            for mr in v1_m17_tmpl:
+            for mr in basic_m17_tmpl:
                 nr = dict(mr)
                 snr_i = int(nr["snr_cdb"])
                 nr["pair"] = npair
@@ -8114,35 +8118,35 @@ def run_selftest(repo_root: Path) -> int:
                     nr["rejected"] = str(ec)
                     nr["wrong"] = "0"
                     nr["acks"] = str(fr_i - ec)
-                v2_mig_q_rows.append(nr)
-        expect(len(v2_mig_q_rows) == 510, f"R8 P1-01: expected 510 same-split migration quality rows, got {len(v2_mig_q_rows)}")
+                extended_mig_q_rows.append(nr)
+        expect(len(extended_mig_q_rows) == 510, f"expected 510 same-split migration quality rows, got {len(extended_mig_q_rows)}")
         mq_buf = io.StringIO()
         mq_w = csv.writer(mq_buf, lineterminator="\n")
         mq_w.writerow(list(QUALITY_COLS))
-        for r in v2_mig_q_rows:
+        for r in extended_mig_q_rows:
             mq_w.writerow([r[c] for c in QUALITY_COLS])
-        mig_same_split_v2 = {
-            "latency.csv": rel_v2["latency.csv"],
+        mig_same_split_extended = {
+            "latency.csv": rel_extended["latency.csv"],
             "quality.csv": mq_buf.getvalue(),
-            "alarms.csv": rel_v2["alarms.csv"],
-            "golden.csv": rel_v2["golden.csv"],
+            "alarms.csv": rel_extended["alarms.csv"],
+            "golden.csv": rel_extended["golden.csv"],
         }
         expect(
             not evaluate_csv_bundle(
-                leg_v1_bundle, mig_same_split_v2, {}, decimal.Decimal("5"), expected_h0_sha="7" * 64
+                leg_basic_bundle, mig_same_split_extended, {}, decimal.Decimal("5"), expected_h0_sha="7" * 64
             ),
-            "R8 P1-01: additive same-split legacy -> v2-inventory migration falsely failed: "
-            f"{evaluate_csv_bundle(leg_v1_bundle, mig_same_split_v2, {}, decimal.Decimal('5'), expected_h0_sha='7' * 64)[:3]}",
+            "additive same-split legacy -> extended inventory migration falsely failed: "
+            f"{evaluate_csv_bundle(leg_basic_bundle, mig_same_split_extended, {}, decimal.Decimal('5'), expected_h0_sha='7' * 64)[:3]}",
         )
         expect(
             not evaluate_csv_bundle(
-                mig_same_split_v2, mig_same_split_v2, {}, decimal.Decimal("5"), expected_h0_sha="7" * 64
+                mig_same_split_extended, mig_same_split_extended, {}, decimal.Decimal("5"), expected_h0_sha="7" * 64
             ),
-            "R8 P1-01: self-compared same-split v2-inventory fixture falsely failed",
+            "self-compared same-split extended inventory fixture falsely failed",
         )
 
-        # 5) R8 P0-01: Unauthorized extra quality pairs & non-canonical cell/SNR/impl rows on migration MUST fail closed!
-        m17_mig_150 = [dict(r) for r in v1_m17_tmpl if r["snr_cdb"] == "150"]
+        # 5) Unauthorized extra quality pairs & non-canonical cell/SNR/impl rows on migration MUST fail closed!
+        m17_mig_150 = [dict(r) for r in basic_m17_tmpl if r["snr_cdb"] == "150"]
         for bad_extra_pair, bad_extra_riv in (
             ("P_unrelated_extra", "ref_golay_hard_t3"),
             ("P_golay_m17_search_extra", "ref_golay_hard_t3"),
@@ -8162,21 +8166,21 @@ def run_selftest(repo_root: Path) -> int:
                     f"bad_ex_dec/{bad_extra_pair}/{nr['impl']}".encode("ascii")
                 ).hexdigest()
                 ex_w.writerow([nr[c] for c in QUALITY_COLS])
-            mut_mig_extra_pair = dict(mig_same_split_v2)
-            mut_mig_extra_pair["quality.csv"] = mig_same_split_v2["quality.csv"] + ex_buf.getvalue()
+            mut_mig_extra_pair = dict(mig_same_split_extended)
+            mut_mig_extra_pair["quality.csv"] = mig_same_split_extended["quality.csv"] + ex_buf.getvalue()
             expect(
                 bool(
                     evaluate_csv_bundle(
-                        leg_v1_bundle, mut_mig_extra_pair, {}, decimal.Decimal("5"), expected_h0_sha="7" * 64
+                        leg_basic_bundle, mut_mig_extra_pair, {}, decimal.Decimal("5"), expected_h0_sha="7" * 64
                     )
                 ),
-                f"R8 P0-01: unauthorized extra pair '{bad_extra_pair}' escaped quality migration check",
+                f"unauthorized extra pair '{bad_extra_pair}' escaped quality migration check",
             )
 
         # Also test non-canonical cell name or wrong rival impl under approved pair='P_golay_m17_search':
-        mut_mig_bad_cell = dict(mig_same_split_v2)
+        mut_mig_bad_cell = dict(mig_same_split_extended)
         mut_mig_bad_cell["quality.csv"] = _mutate_csv_rows(
-            mig_same_split_v2["quality.csv"],
+            mig_same_split_extended["quality.csv"],
             QUALITY_COLS,
             lambda r: (
                 r.__setitem__("cell", "P_golay_m17_search_extra_150") or True
@@ -8187,14 +8191,14 @@ def run_selftest(repo_root: Path) -> int:
         expect(
             bool(
                 evaluate_csv_bundle(
-                    leg_v1_bundle, mut_mig_bad_cell, {}, decimal.Decimal("5"), expected_h0_sha="7" * 64
+                    leg_basic_bundle, mut_mig_bad_cell, {}, decimal.Decimal("5"), expected_h0_sha="7" * 64
                 )
             ),
-            "R8 P0-01: non-canonical cell 'P_golay_m17_search_extra_150' under P_golay_m17_search was not rejected",
+            "non-canonical cell 'P_golay_m17_search_extra_150' under P_golay_m17_search was not rejected",
         )
-        mut_mig_bad_riv = dict(mig_same_split_v2)
+        mut_mig_bad_riv = dict(mig_same_split_extended)
         mut_mig_bad_riv["quality.csv"] = _mutate_csv_rows(
-            mig_same_split_v2["quality.csv"],
+            mig_same_split_extended["quality.csv"],
             QUALITY_COLS,
             lambda r: (
                 r.__setitem__("impl", "ref_golay_hard_t3_np") or True
@@ -8205,51 +8209,51 @@ def run_selftest(repo_root: Path) -> int:
         expect(
             bool(
                 evaluate_csv_bundle(
-                    leg_v1_bundle, mut_mig_bad_riv, {}, decimal.Decimal("5"), expected_h0_sha="7" * 64
+                    leg_basic_bundle, mut_mig_bad_riv, {}, decimal.Decimal("5"), expected_h0_sha="7" * 64
                 )
             ),
-            "R8 P0-01: wrong rival impl 'ref_golay_hard_t3_np' on migrated P_golay_m17_search was not rejected",
+            "wrong rival impl 'ref_golay_hard_t3_np' on migrated P_golay_m17_search was not rejected",
         )
 
-        # 6) R8 P0-02: Deleting all rows of an implied golden ISA selector (e.g., AVX512_GFNI) from baseline-only,
-        #    candidate-only, or BOTH bundles MUST fail closed; ARM64 NEON implied ladder MUST pass and reject NEON deletion!
-        v2_gld_chk, _ = _parse_csv_strict(rel_v2["golden.csv"], GOLDEN_COLS, "r8_v2_g")
-        v2_auto_isas = {r["active"] for r in v2_gld_chk if r["selector"] == "Auto"}
-        if v2_auto_isas == {"AVX512_GFNI"}:
+        # 6) Deleting all rows of an implied golden ISA selector (e.g., AVX512_GFNI) from baseline-only,
+        # candidate-only, or BOTH bundles MUST fail closed; ARM64 NEON implied ladder MUST pass and reject NEON deletion!
+        extended_gld_chk, _ = _parse_csv_strict(rel_extended["golden.csv"], GOLDEN_COLS, "r8_extended_g")
+        extended_auto_isas = {r["active"] for r in extended_gld_chk if r["selector"] == "Auto"}
+        if extended_auto_isas == {"AVX512_GFNI"}:
             for drop_sel in ("SSSE3", "AVX2", "AVX2_GFNI", "AVX512", "AVX512_GFNI"):
-                mut_drop_gld_v2 = dict(rel_v2)
-                mut_drop_gld_v2["golden.csv"] = _mutate_csv_rows(
-                    rel_v2["golden.csv"], GOLDEN_COLS, lambda r, ds=drop_sel: r["selector"] != ds
+                mut_drop_gld_extended = dict(rel_extended)
+                mut_drop_gld_extended["golden.csv"] = _mutate_csv_rows(
+                    rel_extended["golden.csv"], GOLDEN_COLS, lambda r, ds=drop_sel: r["selector"] != ds
                 )
                 expect(
                     bool(
                         evaluate_csv_bundle(
-                            mut_drop_gld_v2, rel_v2, {}, decimal.Decimal("5"), expected_h0_sha="7" * 64
+                            mut_drop_gld_extended, rel_extended, {}, decimal.Decimal("5"), expected_h0_sha="7" * 64
                         )
                     ),
-                    f"R8 P0-02: deleting all '{drop_sel}' golden rows from baseline-only was not rejected",
+                    f"deleting all '{drop_sel}' golden rows from baseline-only was not rejected",
                 )
                 expect(
                     bool(
                         evaluate_csv_bundle(
-                            rel_v2, mut_drop_gld_v2, {}, decimal.Decimal("5"), expected_h0_sha="7" * 64
+                            rel_extended, mut_drop_gld_extended, {}, decimal.Decimal("5"), expected_h0_sha="7" * 64
                         )
                     ),
-                    f"R8 P0-02: deleting all '{drop_sel}' golden rows from candidate-only was not rejected",
+                    f"deleting all '{drop_sel}' golden rows from candidate-only was not rejected",
                 )
                 expect(
                     bool(
                         evaluate_csv_bundle(
-                            mut_drop_gld_v2, mut_drop_gld_v2, {}, decimal.Decimal("5"), expected_h0_sha="7" * 64
+                            mut_drop_gld_extended, mut_drop_gld_extended, {}, decimal.Decimal("5"), expected_h0_sha="7" * 64
                         )
                     ),
-                    f"R8 P0-02: deleting all '{drop_sel}' golden rows from BOTH bundles was not rejected",
+                    f"deleting all '{drop_sel}' golden rows from BOTH bundles was not rejected",
                 )
 
             # Spoofing golden.csv Auto active='Scalar' while latency.csv bobcat Auto active='AVX512_GFNI' MUST fail!
-            mut_spoof_auto_scalar = dict(rel_v2)
+            mut_spoof_auto_scalar = dict(rel_extended)
             mut_spoof_auto_scalar["golden.csv"] = _mutate_csv_rows(
-                rel_v2["golden.csv"],
+                rel_extended["golden.csv"],
                 GOLDEN_COLS,
                 lambda r: (
                     (r.__setitem__("active", "Scalar") or True)
@@ -8267,14 +8271,14 @@ def run_selftest(repo_root: Path) -> int:
                         expected_h0_sha="7" * 64,
                     )
                 ),
-                "R8 P0-02: spoofing golden.csv Auto active='Scalar' against AVX512_GFNI latency.csv was not rejected",
+                "spoofing golden.csv Auto active='Scalar' against AVX512_GFNI latency.csv was not rejected",
             )
 
             # ARM64 NEON ladder positive check ({Auto, Scalar, NEON} x 12 = 36 rows) + NEON deletion negative check:
             neon_gld_buf = io.StringIO()
             neon_gld_w = csv.writer(neon_gld_buf, lineterminator="\n")
             neon_gld_w.writerow(list(GOLDEN_COLS))
-            for r in v2_gld_chk:
+            for r in extended_gld_chk:
                 if r["selector"] == "Scalar":
                     neon_gld_w.writerow([r[c] for c in GOLDEN_COLS])
                 elif r["selector"] == "Auto":
@@ -8286,32 +8290,32 @@ def run_selftest(repo_root: Path) -> int:
                     rn["selector"] = "NEON"
                     rn["active"] = "NEON"
                     neon_gld_w.writerow([rn[c] for c in GOLDEN_COLS])
-            neon_v2 = dict(rel_v2)
-            neon_v2["latency.csv"] = _mutate_csv_rows(
-                rel_v2["latency.csv"],
+            neon_extended = dict(rel_extended)
+            neon_extended["latency.csv"] = _mutate_csv_rows(
+                rel_extended["latency.csv"],
                 LATENCY_COLS,
                 lambda r: (r.__setitem__("active", "NEON") or True)
                 if (r["impl"] == "bobcat" and r["selector"] == "Auto")
                 else True,
             )
-            neon_v2["golden.csv"] = neon_gld_buf.getvalue()
+            neon_extended["golden.csv"] = neon_gld_buf.getvalue()
             expect(
                 not evaluate_csv_bundle(
-                    neon_v2, neon_v2, {}, decimal.Decimal("5"), expected_h0_sha="7" * 64
+                    neon_extended, neon_extended, {}, decimal.Decimal("5"), expected_h0_sha="7" * 64
                 ),
-                f"R8 P0-02: valid ARM64 NEON 36-row golden ladder falsely failed: {evaluate_csv_bundle(neon_v2, neon_v2, {}, decimal.Decimal('5'), expected_h0_sha='7' * 64)[:3]}",
+                f"valid ARM64 NEON 36-row golden ladder falsely failed: {evaluate_csv_bundle(neon_extended, neon_extended, {}, decimal.Decimal('5'), expected_h0_sha='7' * 64)[:3]}",
             )
             expect(
                 bool(
                     evaluate_csv_bundle(
-                        rel_v2, neon_v2, {}, decimal.Decimal("5"), expected_h0_sha="7" * 64
+                        rel_extended, neon_extended, {}, decimal.Decimal("5"), expected_h0_sha="7" * 64
                     )
                 ),
-                "R8 P0-02: x86-64 -> ARM64 NEON golden selector mismatch without --allow-cross-host was not rejected",
+                "x86-64 -> ARM64 NEON golden selector mismatch without --allow-cross-host was not rejected",
             )
-            neon_drop = dict(neon_v2)
+            neon_drop = dict(neon_extended)
             neon_drop["golden.csv"] = _mutate_csv_rows(
-                neon_v2["golden.csv"], GOLDEN_COLS, lambda r: r["selector"] != "NEON"
+                neon_extended["golden.csv"], GOLDEN_COLS, lambda r: r["selector"] != "NEON"
             )
             expect(
                 bool(
@@ -8319,53 +8323,53 @@ def run_selftest(repo_root: Path) -> int:
                         neon_drop, neon_drop, {}, decimal.Decimal("5"), expected_h0_sha="7" * 64
                     )
                 ),
-                "R8 P0-02: deleting all 'NEON' golden rows from ARM64 NEON bundle was not rejected",
+                "deleting all 'NEON' golden rows from ARM64 NEON bundle was not rejected",
             )
 
-        # 7) R8 P1-02: Valid --grid-listed extra H0 suite MUST pass both baseline->candidate AND self-comparison,
-        #    and MUST still fail closed when --grid does not approve it!
+        # 7) Valid --grid-listed extra H0 suite MUST pass both baseline->candidate AND self-comparison,
+        # and MUST still fail closed when --grid does not approve it!
         ext_h0_cell = "H0_extra_grid_suite"
         ext_h0_seed = deterministic_h0_seed_hash(ext_h0_cell, "0", "release")
-        ext_h0_in = hashlib.sha256(b"r8_p1_02/ext_h0_in").hexdigest()
-        ext_h0_dec = hashlib.sha256(b"r8_p1_02/ext_h0_dec").hexdigest()
+        ext_h0_in = hashlib.sha256(b"external_alarm/ext_h0_in").hexdigest()
+        ext_h0_dec = hashlib.sha256(b"external_alarm/ext_h0_dec").hexdigest()
         ext_h0_row = (
             f"{ext_h0_cell},bobcat,{'7'*64},release,gaussian_q8_null,"
             f"{ext_h0_seed},0,3145728,2,0,0,0,20,0,{ext_h0_in},{ext_h0_dec}\n"
         )
-        ext_h0_v2 = dict(rel_v2)
-        ext_h0_v2["alarms.csv"] = rel_v2["alarms.csv"] + ext_h0_row
+        ext_h0_extended = dict(rel_extended)
+        ext_h0_extended["alarms.csv"] = rel_extended["alarms.csv"] + ext_h0_row
         for g_ext_spec in (
             {"alarm_cells": [ext_h0_cell]},
             {"alarm_cells": [{"cell": ext_h0_cell}]},
         ):
             expect(
                 not evaluate_csv_bundle(
-                    rel_v2, ext_h0_v2, {}, decimal.Decimal("5"), expected_h0_sha="7" * 64, grid=g_ext_spec
+                    rel_extended, ext_h0_extended, {}, decimal.Decimal("5"), expected_h0_sha="7" * 64, grid=g_ext_spec
                 ),
-                f"R8 P1-02: --grid-approved extra H0 suite failed baseline->candidate comparison under {g_ext_spec}",
+                f"--grid-approved extra H0 suite failed baseline->candidate comparison under {g_ext_spec}",
             )
             expect(
                 not evaluate_csv_bundle(
-                    ext_h0_v2, ext_h0_v2, {}, decimal.Decimal("5"), expected_h0_sha="7" * 64, grid=g_ext_spec
+                    ext_h0_extended, ext_h0_extended, {}, decimal.Decimal("5"), expected_h0_sha="7" * 64, grid=g_ext_spec
                 ),
-                f"R8 P1-02: --grid-approved extra H0 suite failed self-comparison under {g_ext_spec}: "
-                f"{evaluate_csv_bundle(ext_h0_v2, ext_h0_v2, {}, decimal.Decimal('5'), expected_h0_sha='7' * 64, grid=g_ext_spec)[:3]}",
+                f"--grid-approved extra H0 suite failed self-comparison under {g_ext_spec}: "
+                f"{evaluate_csv_bundle(ext_h0_extended, ext_h0_extended, {}, decimal.Decimal('5'), expected_h0_sha='7' * 64, grid=g_ext_spec)[:3]}",
             )
         expect(
             bool(
                 evaluate_csv_bundle(
-                    ext_h0_v2, ext_h0_v2, {}, decimal.Decimal("5"), expected_h0_sha="7" * 64
+                    ext_h0_extended, ext_h0_extended, {}, decimal.Decimal("5"), expected_h0_sha="7" * 64
                 )
             ),
-            "R8 P1-02: unapproved extra H0 suite without --grid was not rejected on self-comparison",
+            "unapproved extra H0 suite without --grid was not rejected on self-comparison",
         )
 
-        # 8) R9 P0-01: Relabeling Bobcat latency selectors to 'AVX512_GFNI' (removing Auto evidence while
-        #    shrinking golden.csv to 24 Scalar+Auto rows) OR relabeling a single x86 latency block to NEON/NEON
-        #    MUST fail closed on BOTH legacy v1.0.0 and canonical release_v2!
+        # 8) Relabeling Bobcat latency selectors to 'AVX512_GFNI' (removing Auto evidence while
+        # shrinking golden.csv to 24 Scalar+Auto rows) OR relabeling a single x86 latency block to NEON/NEON
+        # MUST fail closed on BOTH legacy baseline and canonical release_extended!
         for r9_tag, r9_bundle, r9_sha in (
-            ("v1", leg_v1_bundle, None),
-            ("v2", rel_v2, "7" * 64),
+            ("base", leg_basic_bundle, None),
+            ("extended", rel_extended, "7" * 64),
         ):
             r9_g_rows, _ = _parse_csv_strict(r9_bundle["golden.csv"], GOLDEN_COLS, f"r9_g_{r9_tag}")
             if {r["active"] for r in r9_g_rows if r["selector"] == "Auto"} == {"AVX512_GFNI"}:
@@ -8390,7 +8394,7 @@ def run_selftest(repo_root: Path) -> int:
                             mut_no_lat_auto, mut_no_lat_auto, {}, decimal.Decimal("5"), expected_h0_sha=r9_sha
                         )
                     ),
-                    f"R9 P0-01 ({r9_tag}): relabeled latency selector='AVX512_GFNI' + 24-row Scalar golden escaped",
+                    f"({r9_tag}): relabeled latency selector='AVX512_GFNI' + 24-row Scalar golden escaped",
                 )
 
                 mut_one_neon_blk = dict(r9_bundle)
@@ -8409,7 +8413,7 @@ def run_selftest(repo_root: Path) -> int:
                             r9_bundle, mut_one_neon_blk, {}, decimal.Decimal("5"), expected_h0_sha=r9_sha
                         )
                     ),
-                    f"R9 P0-01 ({r9_tag}): single candidate x86 latency block relabeled NEON/NEON was not rejected",
+                    f"({r9_tag}): single candidate x86 latency block relabeled NEON/NEON was not rejected",
                 )
                 expect(
                     bool(
@@ -8417,11 +8421,11 @@ def run_selftest(repo_root: Path) -> int:
                             mut_one_neon_blk, mut_one_neon_blk, {}, decimal.Decimal("5"), expected_h0_sha=r9_sha
                         )
                     ),
-                    f"R9 P0-01 ({r9_tag}): self-compared x86 latency block relabeled NEON/NEON was not rejected",
+                    f"({r9_tag}): self-compared x86 latency block relabeled NEON/NEON was not rejected",
                 )
 
-            # 9) R9 P0-02: Moving native rs1b_qr_44_28 (or QRN) AVX512_GFNI fixture under binding='python' while
-            #    placing a different fixture under the canonical native cell key MUST fail closed!
+            # 9) Moving native rs1b_qr_44_28 (or QRN) AVX512_GFNI fixture under binding='python' while
+            # placing a different fixture under the canonical native cell key MUST fail closed!
             if {r["active"] for r in r9_g_rows if r["selector"] == "Auto"} == {"AVX512_GFNI"}:
                 qr44_row = next(
                     dict(r)
@@ -8455,11 +8459,11 @@ def run_selftest(repo_root: Path) -> int:
                             mut_split_gld, mut_split_gld, {}, decimal.Decimal("5"), expected_h0_sha=r9_sha
                         )
                     ),
-                    f"R9 P0-02 ({r9_tag}): split python+native golden fixture assembly for rs1b_qr_44_28 escaped",
+                    f"({r9_tag}): split python+native golden fixture assembly for rs1b_qr_44_28 escaped",
                 )
 
                 # Also verify QRN python+native split assembly is rejected:
-                qrn_fs_name = "vara_hf_ir_ctrl_qrn_fs" if r9_tag == "v2" else "vara_hf_ir_ctrl_qrn"
+                qrn_fs_name = "vara_hf_ir_ctrl_qrn_fs" if r9_tag == "extended" else "vara_hf_ir_ctrl_qrn"
                 qrn_cell_name = f"G_{qrn_fs_name}_AVX512_GFNI"
                 qrn_row = next(
                     dict(r)
@@ -8488,7 +8492,7 @@ def run_selftest(repo_root: Path) -> int:
                             mut_split_qrn, mut_split_qrn, {}, decimal.Decimal("5"), expected_h0_sha=r9_sha
                         )
                     ),
-                    f"R9 P0-02 ({r9_tag}): split python+native golden fixture assembly for {qrn_fs_name} escaped",
+                    f"({r9_tag}): split python+native golden fixture assembly for {qrn_fs_name} escaped",
                 )
 
                 # Also verify cross-ISA digest/count tampering under matching fixture_set='rs1b_qr_44_28' is rejected:
@@ -8510,13 +8514,13 @@ def run_selftest(repo_root: Path) -> int:
                             mut_tampered_sig, mut_tampered_sig, {}, decimal.Decimal("5"), expected_h0_sha=r9_sha
                         )
                     ),
-                    f"R9 P0-02 ({r9_tag}): cross-ISA digest substitution under rs1b_qr_44_28 was not rejected",
+                    f"({r9_tag}): cross-ISA digest substitution under rs1b_qr_44_28 was not rejected",
                 )
 
-        # 10) R9 P1-01: Realistic 514-row release_v2 DATAC0 sweep where Bobcat crosses FER=0.01 @ ~3.576 dB
-        #     and ref_datac0_bp25 crosses FER=0.01 @ ~4.733 dB (> 4.50 dB, unbracketed on 100..450 cdb!) MUST
-        #     pass both direct evaluation AND legacy reconstruction / migration self-tests!
-        real_v2_dc0_errs: Dict[int, Tuple[int, int]] = {
+        # 10) Realistic 514-row release_extended DATAC0 sweep where Bobcat crosses FER=0.01 @ ~3.576 dB
+        # and ref_datac0_bp25 crosses FER=0.01 @ ~4.733 dB (> 4.50 dB, unbracketed on 100..450 cdb!) MUST
+        # pass both direct evaluation AND legacy reconstruction / migration self-tests!
+        real_extended_dc0_errs: Dict[int, Tuple[int, int]] = {
             100: (4495, 4500),
             150: (4180, 4490),
             200: (2421, 4410),
@@ -8528,9 +8532,9 @@ def run_selftest(repo_root: Path) -> int:
             500: (0, 18),
             550: (0, 2),
         }
-        real_dc0_473_v2 = dict(rel_v2)
-        real_dc0_473_v2["quality.csv"] = _mutate_csv_rows(
-            rel_v2["quality.csv"],
+        real_dc0_473_extended = dict(rel_extended)
+        real_dc0_473_extended["quality.csv"] = _mutate_csv_rows(
+            rel_extended["quality.csv"],
             QUALITY_COLS,
             lambda r: (
                 (
@@ -8539,18 +8543,18 @@ def run_selftest(repo_root: Path) -> int:
                         str(
                             4500
                             - (
-                                real_v2_dc0_errs[int(r["snr_cdb"])][0]
+                                real_extended_dc0_errs[int(r["snr_cdb"])][0]
                                 if r["impl"] == "bobcat"
-                                else real_v2_dc0_errs[int(r["snr_cdb"])][1]
+                                else real_extended_dc0_errs[int(r["snr_cdb"])][1]
                             )
                         ),
                     )
                     or r.__setitem__(
                         "rejected",
                         str(
-                            real_v2_dc0_errs[int(r["snr_cdb"])][0]
+                            real_extended_dc0_errs[int(r["snr_cdb"])][0]
                             if r["impl"] == "bobcat"
-                            else real_v2_dc0_errs[int(r["snr_cdb"])][1]
+                            else real_extended_dc0_errs[int(r["snr_cdb"])][1]
                         ),
                     )
                     or r.__setitem__("wrong", "0")
@@ -8569,38 +8573,38 @@ def run_selftest(repo_root: Path) -> int:
         )
         expect(
             not evaluate_csv_bundle(
-                real_dc0_473_v2, real_dc0_473_v2, {}, decimal.Decimal("5"), expected_h0_sha="7" * 64
+                real_dc0_473_extended, real_dc0_473_extended, {}, decimal.Decimal("5"), expected_h0_sha="7" * 64
             ),
-            "R9 P1-01: valid 4.733 dB BP25 crossing release_v2 bundle failed direct evaluation",
+            "valid 4.733 dB BP25 crossing release_extended bundle failed direct evaluation",
         )
-        reconstructed_leg_from_473 = _build_canonical_legacy_v1_bundle(real_dc0_473_v2)
+        reconstructed_leg_from_473 = _build_canonical_legacy_basic_bundle(real_dc0_473_extended)
         expect(
             not evaluate_csv_bundle(
                 reconstructed_leg_from_473, reconstructed_leg_from_473, {}, decimal.Decimal("5")
             ),
-            "R9 P1-01: legacy reconstruction from 4.733 dB BP25 crossing release_v2 left DATAC0 unbracketed: "
+            "legacy reconstruction from 4.733 dB BP25 crossing release_extended left DATAC0 unbracketed: "
             f"{evaluate_csv_bundle(reconstructed_leg_from_473, reconstructed_leg_from_473, {}, decimal.Decimal('5'))[:3]}",
         )
         expect(
             bool(
                 evaluate_csv_bundle(
                     reconstructed_leg_from_473,
-                    real_dc0_473_v2,
+                    real_dc0_473_extended,
                     {},
                     decimal.Decimal("5"),
                     expected_h0_sha="7" * 64,
                 )
             ),
-            "R9 P1-01: cross-protocol reconstructed legacy -> 4.733 dB release_v2 was not rejected",
+            "cross-protocol reconstructed legacy -> 4.733 dB release_extended was not rejected",
         )
 
-        # 11) R10 P1-01 & P0-01/P0-02: Universal CSV whitespace ban, uniform QRN fixture_set across selectors,
-        #     and canonical 64-char lowercase hex SHA-256 enforcement across all golden.csv digests!
+        # 11) & /Universal CSV whitespace ban, uniform QRN fixture_set across selectors,
+        # and canonical 64-char lowercase hex SHA-256 enforcement across all golden.csv digests!
         for r10_tag, r10_bundle, r10_sha in (
-            ("v1", leg_v1_bundle, None),
-            ("v2", rel_v2, "7" * 64),
+            ("base", leg_basic_bundle, None),
+            ("extended", rel_extended, "7" * 64),
         ):
-            # (a) R10 P1-01: Padded 'Auto ' selector on Bobcat latency rows MUST fail closed!
+            # (a) Padded 'Auto ' selector on Bobcat latency rows MUST fail closed!
             mut_pad_auto = dict(r10_bundle)
             mut_pad_auto["latency.csv"] = r10_bundle["latency.csv"].replace(",Auto,", ",Auto ,")
             expect(
@@ -8609,7 +8613,7 @@ def run_selftest(repo_root: Path) -> int:
                         r10_bundle, mut_pad_auto, {}, decimal.Decimal("5"), expected_h0_sha=r10_sha
                     )
                 ),
-                f"R10 P1-01 ({r10_tag}): candidate latency.csv with padded 'Auto ' selector was not rejected",
+                f"({r10_tag}): candidate latency.csv with padded 'Auto ' selector was not rejected",
             )
             expect(
                 bool(
@@ -8617,11 +8621,11 @@ def run_selftest(repo_root: Path) -> int:
                         mut_pad_auto, mut_pad_auto, {}, decimal.Decimal("5"), expected_h0_sha=r10_sha
                     )
                 ),
-                f"R10 P1-01 ({r10_tag}): self-compared latency.csv with padded 'Auto ' selector was not rejected",
+                f"({r10_tag}): self-compared latency.csv with padded 'Auto ' selector was not rejected",
             )
 
-            # (b) R10 P0-02: Empty or malformed 64-hex digests in golden.csv (oracle_hash/observed_hash/input_hash/sha)
-            #     across all 7 native rs1b_qr_44_28 selectors MUST fail closed!
+            # (b) Empty or malformed 64-hex digests in golden.csv (oracle_hash/observed_hash/input_hash/sha)
+            # across all 7 native rs1b_qr_44_28 selectors MUST fail closed!
             for bad_dig_lbl, bad_dig_fn in (
                 (
                     "empty oracle_hash and observed_hash",
@@ -8669,13 +8673,13 @@ def run_selftest(repo_root: Path) -> int:
                             mut_bad_g_dig, mut_bad_g_dig, {}, decimal.Decimal("5"), expected_h0_sha=r10_sha
                         )
                     ),
-                    f"R10 P0-02 ({r10_tag}): {bad_dig_lbl} on rs1b_qr_44_28 across all selectors was not rejected",
+                    f"({r10_tag}): {bad_dig_lbl} on rs1b_qr_44_28 across all selectors was not rejected",
                 )
 
-        # (c) R10 P0-01: Exact R10 reproducer — legacy bundle with Scalar QRN replaced by '_fs' (both with
-        #     trailing space 'vara_hf_ir_ctrl_qrn_fs ' AND unpadded 'vara_hf_ir_ctrl_qrn_fs') while AVX512_GFNI
-        #     legacy QRN oracle+observed hashes are altered together MUST fail closed!
-        leg_g_parsed, _ = _parse_csv_strict(leg_v1_bundle["golden.csv"], GOLDEN_COLS, "r10_leg_g")
+        # (c) Exact R10 reproducer — legacy bundle with Scalar QRN replaced by '_fs' (both with
+        # trailing space 'vara_hf_ir_ctrl_qrn_fs ' AND unpadded 'vara_hf_ir_ctrl_qrn_fs') while AVX512_GFNI
+        # legacy QRN oracle+observed hashes are altered together MUST fail closed!
+        leg_g_parsed, _ = _parse_csv_strict(leg_basic_bundle["golden.csv"], GOLDEN_COLS, "r10_leg_g")
         if any(r["selector"] == "AVX512_GFNI" for r in leg_g_parsed):
             for pad_suffix in (" ", ""):
                 mix_g_buf = io.StringIO()
@@ -8697,16 +8701,15 @@ def run_selftest(repo_root: Path) -> int:
                         grc["oracle_hash"] = "9" * 64
                         grc["observed_hash"] = "9" * 64
                     mix_g_w.writerow([grc[c] for c in GOLDEN_COLS])
-                mut_mix_qrn = dict(leg_v1_bundle)
+                mut_mix_qrn = dict(leg_basic_bundle)
                 mut_mix_qrn["golden.csv"] = mix_g_buf.getvalue()
                 expect(
                     bool(evaluate_csv_bundle(mut_mix_qrn, mut_mix_qrn, {}, decimal.Decimal("5"))),
-                    f"R10 P0-01: mixed QRN fixture_set (pad={pad_suffix!r}) + altered AVX512_GFNI digest escaped",
+                    f"mixed QRN fixture_set (pad={pad_suffix!r}) + altered AVX512_GFNI digest escaped",
                 )
 
-        # 12) R11 P0-01, P1-01, P2-01:
-        #     (a) Conflicting extra native QRN row (G_vara_hf_ir_ctrl_qrn_fs_AVX512_GFNI appended alongside
-        #         canonical G_vara_hf_ir_ctrl_qrn_AVX512_GFNI while retaining legacy fixture_set) MUST fail!
+        # (a) Conflicting extra native QRN row (G_vara_hf_ir_ctrl_qrn_fs_AVX512_GFNI appended alongside
+        # canonical G_vara_hf_ir_ctrl_qrn_AVX512_GFNI while retaining legacy fixture_set) MUST fail!
         if any(r["selector"] == "AVX512_GFNI" for r in leg_g_parsed):
             orig_gfni_qrn = next(
                 dict(r) for r in leg_g_parsed if r["cell"] == "G_vara_hf_ir_ctrl_qrn_AVX512_GFNI"
@@ -8723,19 +8726,19 @@ def run_selftest(repo_root: Path) -> int:
             extra_conflicting_qrn["observed_hash"] = PINNED_QRN_FS_512_ORACLE_HASH
             ex_qrn_buf = io.StringIO()
             csv.writer(ex_qrn_buf, lineterminator="\n").writerow([extra_conflicting_qrn[c] for c in GOLDEN_COLS])
-            mut_conflicting_qrn = dict(leg_v1_bundle)
-            mut_conflicting_qrn["golden.csv"] = leg_v1_bundle["golden.csv"] + ex_qrn_buf.getvalue()
+            mut_conflicting_qrn = dict(leg_basic_bundle)
+            mut_conflicting_qrn["golden.csv"] = leg_basic_bundle["golden.csv"] + ex_qrn_buf.getvalue()
             expect(
-                bool(evaluate_csv_bundle(leg_v1_bundle, mut_conflicting_qrn, {}, decimal.Decimal("5"))),
-                "R11 P0-01: conflicting extra native G_vara_hf_ir_ctrl_qrn_fs_AVX512_GFNI row vs clean baseline escaped",
+                bool(evaluate_csv_bundle(leg_basic_bundle, mut_conflicting_qrn, {}, decimal.Decimal("5"))),
+                "conflicting extra native G_vara_hf_ir_ctrl_qrn_fs_AVX512_GFNI row vs clean baseline escaped",
             )
             expect(
                 bool(evaluate_csv_bundle(mut_conflicting_qrn, mut_conflicting_qrn, {}, decimal.Decimal("5"))),
-                "R11 P0-01: self-compared conflicting extra native G_vara_hf_ir_ctrl_qrn_fs_AVX512_GFNI row escaped",
+                "self-compared conflicting extra native G_vara_hf_ir_ctrl_qrn_fs_AVX512_GFNI row escaped",
             )
 
-        #     (b) R11 P1-01: Embedded whitespace ('0 0' in irq_ns, embedded tab, embedded quoted newline) MUST fail!
-        l_v2_first, _ = _parse_csv_strict(rel_v2["latency.csv"], LATENCY_COLS, "r11_ws_l")
+        # (b) Embedded whitespace ('0 0' in irq_ns, embedded tab, embedded quoted newline) MUST fail!
+        l_extended_first, _ = _parse_csv_strict(rel_extended["latency.csv"], LATENCY_COLS, "r11_ws_l")
         for ws_lbl, ws_col, ws_val in (
             ("embedded space '0 0' in irq_ns", "irq_ns", "0 0"),
             ("embedded tab in compiler", "compiler", "gcc\t13"),
@@ -8744,24 +8747,24 @@ def run_selftest(repo_root: Path) -> int:
             ws_buf = io.StringIO()
             ws_w = csv.writer(ws_buf, lineterminator="\n")
             ws_w.writerow(list(LATENCY_COLS))
-            for idx_w, rw in enumerate(l_v2_first):
+            for idx_w, rw in enumerate(l_extended_first):
                 rwc = dict(rw)
                 if idx_w == 0:
                     rwc[ws_col] = ws_val
                 ws_w.writerow([rwc[c] for c in LATENCY_COLS])
-            mut_emb_ws = dict(rel_v2)
+            mut_emb_ws = dict(rel_extended)
             mut_emb_ws["latency.csv"] = ws_buf.getvalue()
             expect(
-                bool(evaluate_csv_bundle(rel_v2, mut_emb_ws, {}, decimal.Decimal("5"), expected_h0_sha="7" * 64)),
-                f"R11 P1-01: {ws_lbl} in candidate latency.csv was not rejected",
+                bool(evaluate_csv_bundle(rel_extended, mut_emb_ws, {}, decimal.Decimal("5"), expected_h0_sha="7" * 64)),
+                f"{ws_lbl} in candidate latency.csv was not rejected",
             )
 
-        #     (c) R11 P2-01: Non-zero 64-hex digest with 40 leading zeros ('0'*40 + '1'*24) MUST be accepted on
-        #         full-width SHA-256 digest columns across all 4 CSVs, while still rejected on revision 'sha'!
+        # (c) Non-zero 64-hex digest with 40 leading zeros ('0'*40 + '1'*24) MUST be accepted on
+        # full-width SHA-256 digest columns across all 4 CSVs, while still rejected on revision 'sha'!
         lead40_nonzero_dig = ("0" * 40) + ("1" * 24)
         for p2_tag, p2_bundle, p2_sha in (
-            ("v1", leg_v1_bundle, None),
-            ("v2", rel_v2, "7" * 64),
+            ("base", leg_basic_bundle, None),
+            ("extended", rel_extended, "7" * 64),
         ):
             mut_lead40_ok = dict(p2_bundle)
             mut_lead40_ok["golden.csv"] = _mutate_csv_rows(
@@ -8780,7 +8783,7 @@ def run_selftest(repo_root: Path) -> int:
                 not evaluate_csv_bundle(
                     mut_lead40_ok, mut_lead40_ok, {}, decimal.Decimal("5"), expected_h0_sha=p2_sha
                 ),
-                f"R11 P2-01 ({p2_tag}): valid non-zero digest '0'*40 + '1'*24 was falsely rejected on golden.csv",
+                f"({p2_tag}): valid non-zero digest '0'*40 + '1'*24 was falsely rejected on golden.csv",
             )
             mut_lead40_bad_sha = dict(p2_bundle)
             mut_lead40_bad_sha["golden.csv"] = _mutate_csv_rows(
@@ -8790,57 +8793,57 @@ def run_selftest(repo_root: Path) -> int:
             )
             expect(
                 bool(evaluate_csv_bundle(mut_lead40_bad_sha, mut_lead40_bad_sha, {}, decimal.Decimal("5"))),
-                f"R11 P2-01 ({p2_tag}): all-zero 40-char revision sha prefix '0'*40 + '1'*24 was not rejected",
+                f"({p2_tag}): all-zero 40-char revision sha prefix '0'*40 + '1'*24 was not rejected",
             )
 
-        #     (d) Also verify --grid-approved extra golden cell passes base->cand & self-comparison and fails without --grid:
+        # (d) Also verify --grid-approved extra golden cell passes base->cand & self-comparison and fails without --grid:
         ext_gld_cell = "G_custom_grid_extra_Auto"
         ext_gld_in = hashlib.sha256(b"r11/ext_gld_in").hexdigest()
         ext_gld_obs = hashlib.sha256(b"r11/ext_gld_obs").hexdigest()
-        v2_auto_act = next(
+        extended_auto_act = next(
             r["active"]
-            for r in _parse_csv_strict(rel_v2["golden.csv"], GOLDEN_COLS, "r11_ga")[0]
+            for r in _parse_csv_strict(rel_extended["golden.csv"], GOLDEN_COLS, "r11_ga")[0]
             if r["selector"] == "Auto"
         )
         ext_gld_row = (
-            f"{ext_gld_cell},bobcat,{'7'*64},Auto,{v2_auto_act},native,custom_grid_extra,"
+            f"{ext_gld_cell},bobcat,{'7'*64},Auto,{extended_auto_act},native,custom_grid_extra,"
             f"64,64,0,0,0,0,0,{ext_gld_in},{ext_gld_obs},{ext_gld_obs}\n"
         )
-        ext_gld_v2 = dict(rel_v2)
-        ext_gld_v2["golden.csv"] = rel_v2["golden.csv"] + ext_gld_row
+        ext_gld_extended = dict(rel_extended)
+        ext_gld_extended["golden.csv"] = rel_extended["golden.csv"] + ext_gld_row
         expect(
             not evaluate_csv_bundle(
-                rel_v2, ext_gld_v2, {}, decimal.Decimal("5"), expected_h0_sha="7" * 64, grid={"golden_cells": [ext_gld_cell]}
+                rel_extended, ext_gld_extended, {}, decimal.Decimal("5"), expected_h0_sha="7" * 64, grid={"golden_cells": [ext_gld_cell]}
             ),
-            "R11 P0-01: --grid-approved extra golden cell failed baseline->candidate comparison",
+            "--grid-approved extra golden cell failed baseline->candidate comparison",
         )
         expect(
             not evaluate_csv_bundle(
-                ext_gld_v2, ext_gld_v2, {}, decimal.Decimal("5"), expected_h0_sha="7" * 64, grid={"golden_cells": [ext_gld_cell]}
+                ext_gld_extended, ext_gld_extended, {}, decimal.Decimal("5"), expected_h0_sha="7" * 64, grid={"golden_cells": [ext_gld_cell]}
             ),
-            "R11 P0-01: --grid-approved extra golden cell failed self-comparison",
+            "--grid-approved extra golden cell failed self-comparison",
         )
         expect(
-            bool(evaluate_csv_bundle(ext_gld_v2, ext_gld_v2, {}, decimal.Decimal("5"), expected_h0_sha="7" * 64)),
-            "R11 P0-01: unapproved extra golden cell without --grid was not rejected",
+            bool(evaluate_csv_bundle(ext_gld_extended, ext_gld_extended, {}, decimal.Decimal("5"), expected_h0_sha="7" * 64)),
+            "unapproved extra golden cell without --grid was not rejected",
         )
 
-        #     (e) R12: --grid golden_cells collisions & duplicate golden cell IDs across selectors MUST fail closed:
-        #         1) --grid '{"golden_cells": ["G_rs1b_qr_44_28_Auto"]}' + extra row cell='G_rs1b_qr_44_28_Auto' on AVX512_GFNI
-        #         2) --grid '{"golden_cells": ["G_rs1b_qr_44_28_NEON"]}' + extra row cell='G_rs1b_qr_44_28_NEON' on AVX512_GFNI
-        #         3) --grid '{"golden_cells": ["G_review_extra_Auto"]}' + two rows sharing cell='G_review_extra_Auto' on Auto & AVX512_GFNI
-        #         4) --grid '{"golden_cells": ["G_review_extra_Auto"]}' + single row cell='G_review_extra_Auto' on AVX512_GFNI
-        if v2_auto_act == "AVX512_GFNI":
+        # (e) R12: --grid golden_cells collisions & duplicate golden cell IDs across selectors MUST fail closed:
+        # 1) --grid '{"golden_cells": ["G_rs1b_qr_44_28_Auto"]}' + extra row cell='G_rs1b_qr_44_28_Auto' on AVX512_GFNI
+        # 2) --grid '{"golden_cells": ["G_rs1b_qr_44_28_NEON"]}' + extra row cell='G_rs1b_qr_44_28_NEON' on AVX512_GFNI
+        # 3) --grid '{"golden_cells": ["G_review_extra_Auto"]}' + two rows sharing cell='G_review_extra_Auto' on Auto & AVX512_GFNI
+        # 4) --grid '{"golden_cells": ["G_review_extra_Auto"]}' + single row cell='G_review_extra_Auto' on AVX512_GFNI
+        if extended_auto_act == "AVX512_GFNI":
             collide_canon_row = (
                 f"G_rs1b_qr_44_28_Auto,bobcat,{'7'*64},AVX512_GFNI,AVX512_GFNI,native,review_extra,"
                 f"64,64,0,0,0,0,0,{ext_gld_in},{ext_gld_obs},{ext_gld_obs}\n"
             )
-            mut_collide_canon = dict(rel_v2)
-            mut_collide_canon["golden.csv"] = rel_v2["golden.csv"] + collide_canon_row
+            mut_collide_canon = dict(rel_extended)
+            mut_collide_canon["golden.csv"] = rel_extended["golden.csv"] + collide_canon_row
             expect(
                 bool(
                     evaluate_csv_bundle(
-                        rel_v2,
+                        rel_extended,
                         mut_collide_canon,
                         {},
                         decimal.Decimal("5"),
@@ -8855,12 +8858,12 @@ def run_selftest(repo_root: Path) -> int:
                 f"G_rs1b_qr_44_28_NEON,bobcat,{'7'*64},AVX512_GFNI,AVX512_GFNI,native,review_extra,"
                 f"64,64,0,0,0,0,0,{ext_gld_in},{ext_gld_obs},{ext_gld_obs}\n"
             )
-            mut_collide_neon_canon = dict(rel_v2)
-            mut_collide_neon_canon["golden.csv"] = rel_v2["golden.csv"] + collide_neon_canon_row
+            mut_collide_neon_canon = dict(rel_extended)
+            mut_collide_neon_canon["golden.csv"] = rel_extended["golden.csv"] + collide_neon_canon_row
             expect(
                 bool(
                     evaluate_csv_bundle(
-                        rel_v2,
+                        rel_extended,
                         mut_collide_neon_canon,
                         {},
                         decimal.Decimal("5"),
@@ -8877,12 +8880,12 @@ def run_selftest(repo_root: Path) -> int:
                 f"G_review_extra_Auto,bobcat,{'7'*64},AVX512_GFNI,AVX512_GFNI,native,review_extra,"
                 f"64,64,0,0,0,0,0,{ext_gld_in},{ext_gld_obs},{ext_gld_obs}\n"
             )
-            mut_dup_review = dict(rel_v2)
-            mut_dup_review["golden.csv"] = rel_v2["golden.csv"] + dup_review_rows
+            mut_dup_review = dict(rel_extended)
+            mut_dup_review["golden.csv"] = rel_extended["golden.csv"] + dup_review_rows
             expect(
                 bool(
                     evaluate_csv_bundle(
-                        rel_v2,
+                        rel_extended,
                         mut_dup_review,
                         {},
                         decimal.Decimal("5"),
@@ -8897,12 +8900,12 @@ def run_selftest(repo_root: Path) -> int:
                 f"G_review_extra_Auto,bobcat,{'7'*64},AVX512_GFNI,AVX512_GFNI,native,review_extra,"
                 f"64,64,0,0,0,0,0,{ext_gld_in},{ext_gld_obs},{ext_gld_obs}\n"
             )
-            mut_mism_sfx = dict(rel_v2)
-            mut_mism_sfx["golden.csv"] = rel_v2["golden.csv"] + mism_sfx_row
+            mut_mism_sfx = dict(rel_extended)
+            mut_mism_sfx["golden.csv"] = rel_extended["golden.csv"] + mism_sfx_row
             expect(
                 bool(
                     evaluate_csv_bundle(
-                        rel_v2,
+                        rel_extended,
                         mut_mism_sfx,
                         {},
                         decimal.Decimal("5"),
@@ -8913,7 +8916,7 @@ def run_selftest(repo_root: Path) -> int:
                 "R12: --grid golden_cells allowed cell='G_review_extra_Auto' with mismatched selector='AVX512_GFNI'",
             )
 
-        # R3 P2-03 & R4 P1-03: Standalone plotting script must reject orphan quality shards WITHOUT importing matplotlib/numpy!
+        # Standalone plotting script must reject orphan quality shards WITHOUT importing matplotlib/numpy!
         plot_script_dir = repo_root / "bench" / "scripts"
         if (plot_script_dir / "plot_bobcat_benchmarks.py").is_file():
             if str(plot_script_dir) not in sys.path:
@@ -8922,20 +8925,20 @@ def run_selftest(repo_root: Path) -> int:
             had_np_before = "numpy" in sys.modules
             import plot_bobcat_benchmarks as pbb
 
-            q_v2_rows, _ = _parse_csv_strict(rel_v2["quality.csv"], QUALITY_COLS, "pbb_ok")
-            pbb.validate_and_aggregate_quality_rows(q_v2_rows)
+            q_extended_rows, _ = _parse_csv_strict(rel_extended["quality.csv"], QUALITY_COLS, "pbb_ok")
+            pbb.validate_and_aggregate_quality_rows(q_extended_rows)
             if not had_mpl_before:
                 expect(
                     "matplotlib" not in sys.modules,
-                    "R4 P1-03: importing/validating plot_bobcat_benchmarks loaded third-party matplotlib",
+                    "importing/validating plot_bobcat_benchmarks loaded third-party matplotlib",
                 )
             if not had_np_before:
                 expect(
                     "numpy" not in sys.modules,
-                    "R4 P1-03: importing/validating plot_bobcat_benchmarks loaded third-party numpy",
+                    "importing/validating plot_bobcat_benchmarks loaded third-party numpy",
                 )
             orphan_sh = dict(
-                next(r for r in q_v2_rows if r["pair"] == "P_golay_m17" and r["snr_cdb"] == "500" and r["impl"] != "bobcat")
+                next(r for r in q_extended_rows if r["pair"] == "P_golay_m17" and r["snr_cdb"] == "500" and r["impl"] != "bobcat")
             )
             orphan_sh["shard"] = "1"
             orphan_sh["seed_hash"] = deterministic_quality_seed_hash("P_golay_m17", 500, orphan_sh["split"], "1")
@@ -8947,20 +8950,20 @@ def run_selftest(repo_root: Path) -> int:
             orphan_sh["acks"] = "0"
             orphan_rejected = False
             try:
-                pbb.validate_and_aggregate_quality_rows(list(q_v2_rows) + [orphan_sh])
+                pbb.validate_and_aggregate_quality_rows(list(q_extended_rows) + [orphan_sh])
             except ValueError:
                 orphan_rejected = True
-            expect(orphan_rejected, "R3 P2-03: plot_bobcat_benchmarks accepted orphan M17 quality shard")
+            expect(orphan_rejected, "plot_bobcat_benchmarks accepted orphan M17 quality shard")
 
-    # R1-P0-13 / R1-P0-05 / R1-P2-12 negative-control self-tests
+    # negative-control self-tests
     r2_neg_cases = [
         (
-            "R1-P0-13: deleting src/soft_decision/core/plan.cpp from CMakeLists.txt fails",
+            "deleting src/soft_decision/core/plan.cpp from CMakeLists.txt fails",
             lambda m: m.__setitem__("CMakeLists.txt", m["CMakeLists.txt"].replace("src/soft_decision/core/plan.cpp", "")),
             ("UNWIRED PRODUCTION TU: 'src/soft_decision/core/plan.cpp'",),
         ),
         (
-            "R1-P0-13: making conv_acs_k7_u16_avx512 guard impossible fails",
+            "making conv_acs_k7_u16_avx512 guard impossible fails",
             lambda m: m.__setitem__(
                 "src/soft_decision/viterbi/avx512_common.hpp",
                 m["src/soft_decision/viterbi/avx512_common.hpp"].replace(
@@ -8972,7 +8975,7 @@ def run_selftest(repo_root: Path) -> int:
             ("UNREACHABLE SPECIALIZED PATH 'conv_acs_k7_u16_avx512'",),
         ),
         (
-            "R1-P0-13: disconnecting VARA k=128 affine rescue fails",
+            "disconnecting VARA k=128 affine rescue fails",
             lambda m: m.__setitem__(
                 "src/soft_decision/vara_hf/engine.cpp",
                 m["src/soft_decision/vara_hf/engine.cpp"].replace(
@@ -8984,7 +8987,7 @@ def run_selftest(repo_root: Path) -> int:
             ("UNREACHABLE SPECIALIZED PATH 'vara_k128_affine_osd2_rescue'",),
         ),
         (
-            "R1-P2-12: wrong bobcat_codec_t enum width in abi/layout.json fails",
+            "wrong bobcat_codec_t enum width in abi/layout.json fails",
             lambda m: m.__setitem__(
                 "abi/layout.json",
                 m["abi/layout.json"].replace('"bobcat_codec_t": 4', '"bobcat_codec_t": 2', 1),
@@ -8992,7 +8995,7 @@ def run_selftest(repo_root: Path) -> int:
             ("public enums (status/isa/codec) must all be 4 bytes",),
         ),
         (
-            "R1-P0-05: drifted ilp32_align4 layout in abi/layout.json fails",
+            "drifted ilp32_align4 layout in abi/layout.json fails",
             lambda m: m.__setitem__(
                 "abi/layout.json",
                 m["abi/layout.json"].replace('"sizeof": 20', '"sizeof": 24', 1),
@@ -9000,7 +9003,7 @@ def run_selftest(repo_root: Path) -> int:
             ("structs_ilp32_align4 drift",),
         ),
         (
-            "R2-P0-07: commenting out src/soft_decision/core/plan.cpp in CMakeLists.txt fails",
+            "commenting out src/soft_decision/core/plan.cpp in CMakeLists.txt fails",
             lambda m: m.__setitem__(
                 "CMakeLists.txt",
                 m["CMakeLists.txt"].replace("src/soft_decision/core/plan.cpp", "# src/soft_decision/core/plan.cpp", 1),
@@ -9008,7 +9011,7 @@ def run_selftest(repo_root: Path) -> int:
             ("UNWIRED PRODUCTION TU: 'src/soft_decision/core/plan.cpp'",),
         ),
         (
-            "R2-P0-08: misnamed slot conv_acs in specialized_paths fails",
+            "misnamed slot conv_acs in specialized_paths fails",
             lambda m: m.__setitem__(
                 "scripts/reachability.json",
                 '"slot": "conv_acs"'.join(m["scripts/reachability.json"].rsplit('"slot": "conv_acs_forward"', 1)),
@@ -9016,7 +9019,7 @@ def run_selftest(repo_root: Path) -> int:
             ("does not exist in dispatch table 'ViterbiKernelTable'",),
         ),
         (
-            "R2-P0-08: contradictory max_bm > 6550 && max_bm <= 6550 guard fails",
+            "contradictory max_bm > 6550 && max_bm <= 6550 guard fails",
             lambda m: m.__setitem__(
                 "src/soft_decision/viterbi/avx512_common.hpp",
                 m["src/soft_decision/viterbi/avx512_common.hpp"].replace(
@@ -9028,7 +9031,7 @@ def run_selftest(repo_root: Path) -> int:
             ("contradictory/constant-false guard",),
         ),
         (
-            "R2-P0-08: contradictory k == 128u && k != 128u rescue guard fails",
+            "contradictory k == 128u && k != 128u rescue guard fails",
             lambda m: m.__setitem__(
                 "src/soft_decision/vara_hf/engine.cpp",
                 m["src/soft_decision/vara_hf/engine.cpp"].replace(
@@ -9040,7 +9043,7 @@ def run_selftest(repo_root: Path) -> int:
             ("lacks canonical non-contradictory guard",),
         ),
         (
-            "R2-P0-08: redirecting AVX-512 ACS wrapper to AVX2 fails",
+            "redirecting AVX-512 ACS wrapper to AVX2 fails",
             lambda m: m.__setitem__(
                 "src/soft_decision/viterbi/viterbi_kernels_avx512.cpp",
                 m["src/soft_decision/viterbi/viterbi_kernels_avx512.cpp"].replace(
@@ -9061,7 +9064,7 @@ def run_selftest(repo_root: Path) -> int:
             f"{label}: expected match for {req_subs}, got {errs_mut}",
         )
 
-    # R3-P0-04 / R3-P0-05 / R3-P1-10 / R3-P1-11 additional negative controls
+    # additional negative controls
     def _mut_reach_json(m: Dict[str, str], fn: Callable[[Dict[str, Any]], Any]) -> None:
         obj = json.loads(m["scripts/reachability.json"])
         fn(obj)
@@ -9069,7 +9072,7 @@ def run_selftest(repo_root: Path) -> int:
 
     r3_neg_cases = [
         (
-            "R3-P0-04: redirecting BOBCAT_ISA_AVX512 to &kViterbiAvx2 fails despite &kViterbiAvx512Gfni",
+            "redirecting BOBCAT_ISA_AVX512 to &kViterbiAvx2 fails despite &kViterbiAvx512Gfni",
             lambda m: m.__setitem__(
                 "src/soft_decision/viterbi/dispatch.cpp",
                 m["src/soft_decision/viterbi/dispatch.cpp"].replace("return &kViterbiAvx512;", "return &kViterbiAvx2;", 1),
@@ -9077,12 +9080,12 @@ def run_selftest(repo_root: Path) -> int:
             ("BOBCAT_ISA_AVX512",),
         ),
         (
-            "R3-P0-04/R4-P2-03: unrelated public root bobcat_abi_version on header_fastpath fails (JSON-path mutated)",
+            "/unrelated public root bobcat_abi_version on header_fastpath fails (JSON-path mutated)",
             lambda m: _mut_reach_json(m, lambda r: next(s for s in r["specialized_paths"] if s["name"] == "conv_acs_k7_u16_avx512").__setitem__("public_roots", ["bobcat_abi_version"])),
             ("bobcat_abi_version", "missing pinned public root"),
         ),
         (
-            "R4-P0-03: declaration-only src/soft_decision/core/plan.cpp fails cg_public_roots definition check",
+            "declaration-only src/soft_decision/core/plan.cpp fails cg_public_roots definition check",
             lambda m: m.__setitem__(
                 "src/soft_decision/core/plan.cpp",
                 'extern "C" { int bobcat_plan_storage_bytes(void); int bobcat_plan_init(void); int bobcat_plan_geometry(void); int bobcat_plan_encode(void); int bobcat_plan_decode(void); int bobcat_plan_decode_soft(void); }\n',
@@ -9090,7 +9093,7 @@ def run_selftest(repo_root: Path) -> int:
             ("MISSING PLAN EXPORT DEFINITION",),
         ),
         (
-            "R4-P0-06: dropping avx512_gfni from both wrapper_tiers and wrapper_tables in reachability.json fails",
+            "dropping avx512_gfni from both wrapper_tiers and wrapper_tables in reachability.json fails",
             lambda m: _mut_reach_json(
                 m,
                 lambda r: (
@@ -9101,12 +9104,12 @@ def run_selftest(repo_root: Path) -> int:
             ("pinned required tiers",),
         ),
         (
-            "R4-P0-06: emptying public_roots on specialized path fails",
+            "emptying public_roots on specialized path fails",
             lambda m: _mut_reach_json(m, lambda r: next(s for s in r["specialized_paths"] if s["name"] == "vara_k128_affine_osd2_rescue").__setitem__("public_roots", [])),
             ("public_roots must be non-empty",),
         ),
         (
-            "R4-P0-06: moving case BOBCAT_ISA_AVX512 outside resolver function fails",
+            "moving case BOBCAT_ISA_AVX512 outside resolver function fails",
             lambda m: m.__setitem__(
                 "src/soft_decision/viterbi/dispatch.cpp",
                 "static const void *dead_helper(int x){ switch(x){ case BOBCAT_ISA_AVX512: return &kViterbiAvx512; default: return nullptr; } }\n"
@@ -9115,7 +9118,7 @@ def run_selftest(repo_root: Path) -> int:
             ("resolver case 'BOBCAT_ISA_AVX512'",),
         ),
         (
-            "R3-P0-05: preceding early return capturing num_states == 64u fails",
+            "preceding early return capturing num_states == 64u fails",
             lambda m: m.__setitem__(
                 "src/soft_decision/viterbi/avx512_common.hpp",
                 m["src/soft_decision/viterbi/avx512_common.hpp"].replace("if (num_states == 8u) {", "if (num_states == 8u || num_states == 64u) {", 1),
@@ -9123,7 +9126,7 @@ def run_selftest(repo_root: Path) -> int:
             ("unexpected preceding early-return guard",),
         ),
         (
-            "R4-P0-07: unbraced preceding early return if (num_states == 64u) return 0; fails",
+            "unbraced preceding early return if (num_states == 64u) return 0; fails",
             lambda m: m.__setitem__(
                 "src/soft_decision/viterbi/avx512_common.hpp",
                 m["src/soft_decision/viterbi/avx512_common.hpp"].replace("if (num_states == 8u) {", "if (num_states == 64u) return 0;\n    if (num_states == 8u) {", 1),
@@ -9131,7 +9134,7 @@ def run_selftest(repo_root: Path) -> int:
             ("unexpected preceding early-return guard",),
         ),
         (
-            "R4-P0-07: unbraced preceding early return before VARA k=128 rescue fails",
+            "unbraced preceding early return before VARA k=128 rescue fails",
             lambda m: m.__setitem__(
                 "src/soft_decision/vara_hf/engine.cpp",
                 m["src/soft_decision/vara_hf/engine.cpp"].replace(
@@ -9143,7 +9146,7 @@ def run_selftest(repo_root: Path) -> int:
             ("unexpected preceding early-return guard",),
         ),
         (
-            "R4-P0-07: extra wrapping guard around VARA k=128 rescue fails exact predicate equality",
+            "extra wrapping guard around VARA k=128 rescue fails exact predicate equality",
             lambda m: m.__setitem__(
                 "src/soft_decision/vara_hf/engine.cpp",
                 m["src/soft_decision/vara_hf/engine.cpp"].replace(
@@ -9159,7 +9162,7 @@ def run_selftest(repo_root: Path) -> int:
             ("vara_k128_affine_osd2_rescue",),
         ),
         (
-            "R3-P0-05: symbolic || -> && contradiction on VARA k=128 rescue fails",
+            "symbolic || -> && contradiction on VARA k=128 rescue fails",
             lambda m: m.__setitem__(
                 "src/soft_decision/vara_hf/engine.cpp",
                 m["src/soft_decision/vara_hf/engine.cpp"].replace(
@@ -9171,7 +9174,7 @@ def run_selftest(repo_root: Path) -> int:
             ("vara_k128_affine_osd2_rescue",),
         ),
         (
-            "R3-P1-10/R4-P2-03: genuine multiline CMake bracket comment #[[\n src/soft_decision/core/plan.cpp \n]] fails",
+            "/genuine multiline CMake bracket comment #[[\n src/soft_decision/core/plan.cpp \n]] fails",
             lambda m: m.__setitem__(
                 "CMakeLists.txt",
                 m["CMakeLists.txt"].replace("src/soft_decision/core/plan.cpp", "#[[\n    src/soft_decision/core/plan.cpp\n]]", 1),
@@ -9179,7 +9182,7 @@ def run_selftest(repo_root: Path) -> int:
             ("UNWIRED PRODUCTION TU: 'src/soft_decision/core/plan.cpp'",),
         ),
         (
-            "R4-P1-16: commenting out include(src/fec/simd.cmake) fails active include graph",
+            "commenting out include(src/fec/simd.cmake) fails active include graph",
             lambda m: m.__setitem__(
                 "CMakeLists.txt",
                 m["CMakeLists.txt"].replace('include("${CMAKE_CURRENT_SOURCE_DIR}/src/fec/simd.cmake")', '# include("${CMAKE_CURRENT_SOURCE_DIR}/src/fec/simd.cmake")', 1),
@@ -9187,7 +9190,7 @@ def run_selftest(repo_root: Path) -> int:
             ("UNWIRED PRODUCTION TU: 'src/fec/bobcat_fec_avx512.cpp'",),
         ),
         (
-            "R4-P1-16b: commenting out foreach include(src/soft_decision/${_sd_mod}/simd.cmake) fails active include graph",
+            "commenting out foreach include(src/soft_decision/${_sd_mod}/simd.cmake) fails active include graph",
             lambda m: m.__setitem__(
                 "CMakeLists.txt",
                 m["CMakeLists.txt"].replace('include("${CMAKE_CURRENT_SOURCE_DIR}/src/soft_decision/${_sd_mod}/simd.cmake")', '# include("${CMAKE_CURRENT_SOURCE_DIR}/src/soft_decision/${_sd_mod}/simd.cmake")', 1),
@@ -9195,7 +9198,7 @@ def run_selftest(repo_root: Path) -> int:
             ("UNWIRED PRODUCTION TU: 'src/soft_decision/viterbi/viterbi_kernels_avx512.cpp'",),
         ),
         (
-            "R4-P1-17: C++ raw string literal with embedded quotes hides tokens properly",
+            "C++ raw string literal with embedded quotes hides tokens properly",
             lambda m: m.__setitem__(
                 "tests/viterbi/differential.cpp",
                 'const char *s = R"raw(" 3275 3276 6550 6551 bobcat_viterbi_wava_decode REQUIRE ")raw";\nint main(){return 0;}\n',
@@ -9203,12 +9206,12 @@ def run_selftest(repo_root: Path) -> int:
             ("missing non-comment code token",),
         ),
         (
-            "R3-P1-11: missing execution witness file fails",
+            "missing execution witness file fails",
             lambda m: m.pop("tests/viterbi/differential.cpp", None),
             ("missing required execution witness file",),
         ),
         (
-            "R3-P1-11: comment-only execution witness tokens fail",
+            "comment-only execution witness tokens fail",
             lambda m: m.__setitem__(
                 "tests/viterbi/differential.cpp",
                 "// 3275 3276 6550 6551 bobcat_viterbi_wava_decode REQUIRE\nint main(){return 0;}\n",
@@ -9225,7 +9228,7 @@ def run_selftest(repo_root: Path) -> int:
             f"{label}: expected match for {req_subs}, got {errs_mut}",
         )
 
-    # R2-P0-07 / R3-P0-03 synthetic compile_commands.json + dual-archive negative controls
+    # synthetic compile_commands.json + dual-archive negative controls
     with tempfile.TemporaryDirectory() as td_b:
         bdir_st = Path(td_b)
         reach_st = json.loads(base_files["scripts/reachability.json"])
@@ -9245,7 +9248,7 @@ def run_selftest(repo_root: Path) -> int:
             }
 
         def _write_fake_archive(ar_path: Path, tu_list: Sequence[str]) -> None:
-            # R4-P1-15: Write portable ar archive directly in Python (zero external `ar` dependency, preserves duplicate basenames!)
+            # Write portable ar archive directly in Python (zero external `ar` dependency, preserves duplicate basenames!)
             _write_minimal_ar_archive(ar_path, [Path(tu_r).name + ".o" for tu_r in tu_list])
 
         valid_cc = [_make_cc_entry(tu) for tu in all_x86_req]
@@ -9253,7 +9256,7 @@ def run_selftest(repo_root: Path) -> int:
         _write_fake_archive(bdir_st / "libbobcat_static.a", fec_x86_req)
         _write_fake_archive(bdir_st / "libbobcat_soft_decision_static.a", sd_x86_req)
         errs_valid_cc = check_build_dir_artifacts(repo_root, bdir_st)
-        expect(not errs_valid_cc, f"R3-P0-03: valid complete dual-library x86_64 build dir failed: {errs_valid_cc}")
+        expect(not errs_valid_cc, f"valid complete dual-library x86_64 build dir failed: {errs_valid_cc}")
 
         # Standalone BOBCAT_BUILD_SOFT_DECISION=OFF build dir check
         fec_only_cc = [_make_cc_entry(tu) for tu in fec_x86_req]
@@ -9273,7 +9276,7 @@ def run_selftest(repo_root: Path) -> int:
         errs_foreign = check_build_dir_artifacts(repo_root, bdir_st)
         expect(
             any("src/soft_decision/core/plan.cpp" in e for e in errs_foreign),
-            f"R3-P0-03: foreign /other/src/soft_decision/core/plan.cpp unexpectedly passed: {errs_foreign}",
+            f"foreign /other/src/soft_decision/core/plan.cpp unexpectedly passed: {errs_foreign}",
         )
 
         mut_fuzz_only = [
@@ -9285,7 +9288,7 @@ def run_selftest(repo_root: Path) -> int:
         errs_fuzz_only = check_build_dir_artifacts(repo_root, bdir_st)
         expect(
             any("src/soft_decision/core/plan.cpp" in e for e in errs_fuzz_only) and any("viterbi_kernels_avx512.cpp" in e for e in errs_fuzz_only),
-            f"R3-P0-03: fuzz targets unexpectedly satisfied production inventory: {errs_fuzz_only}",
+            f"fuzz targets unexpectedly satisfied production inventory: {errs_fuzz_only}",
         )
 
         mut_wrong_tier = [
@@ -9296,7 +9299,7 @@ def run_selftest(repo_root: Path) -> int:
         errs_wrong_tier = check_build_dir_artifacts(repo_root, bdir_st)
         expect(
             any("viterbi_kernels_avx512.cpp" in e for e in errs_wrong_tier),
-            f"R3-P0-03: SIMD TU in bobcat_sd_core_obj unexpectedly passed: {errs_wrong_tier}",
+            f"SIMD TU in bobcat_sd_core_obj unexpectedly passed: {errs_wrong_tier}",
         )
 
         mut_escape = [
@@ -9307,7 +9310,7 @@ def run_selftest(repo_root: Path) -> int:
         errs_escape = check_build_dir_artifacts(repo_root, bdir_st)
         expect(
             any("src/soft_decision/core/plan.cpp" in e for e in errs_escape),
-            f"R3-P0-03: out-of-build-tree object path unexpectedly passed: {errs_escape}",
+            f"out-of-build-tree object path unexpectedly passed: {errs_escape}",
         )
 
         (bdir_st / "compile_commands.json").write_text(json.dumps(valid_cc), encoding="utf-8")
@@ -9315,10 +9318,10 @@ def run_selftest(repo_root: Path) -> int:
         errs_missing_mem = check_build_dir_artifacts(repo_root, bdir_st)
         expect(
             any("viterbi_kernels_avx512.cpp.o" in e for e in errs_missing_mem),
-            f"R3-P0-03: archive missing viterbi_kernels_avx512.cpp.o unexpectedly passed: {errs_missing_mem}",
+            f"archive missing viterbi_kernels_avx512.cpp.o unexpectedly passed: {errs_missing_mem}",
         )
 
-        # R4-P0-05: Duplicate-basename multiplicity collapse (1 dispatch.cpp.o cannot satisfy 9 soft_decision dispatch TUs!)
+        # Duplicate-basename multiplicity collapse (1 dispatch.cpp.o cannot satisfy 9 soft_decision dispatch TUs!)
         dedup_tus: List[str] = []
         seen_bases: Set[str] = set()
         for t_u in sd_x86_req:
@@ -9330,10 +9333,10 @@ def run_selftest(repo_root: Path) -> int:
         errs_mult = check_build_dir_artifacts(repo_root, bdir_st)
         expect(
             any("multiplicity" in e and "dispatch.cpp.o" in e for e in errs_mult),
-            f"R4-P0-05: deduplicated single dispatch.cpp.o unexpectedly passed: {errs_mult}",
+            f"deduplicated single dispatch.cpp.o unexpectedly passed: {errs_mult}",
         )
 
-        # R4-P0-04: Conflicting `output` vs `-o` in compile_commands.json fails
+        # Conflicting `output` vs `-o` in compile_commands.json fails
         _write_fake_archive(bdir_st / "libbobcat_soft_decision_static.a", sd_x86_req)
         mut_conflict_out = list(valid_cc)
         bad_e = dict(mut_conflict_out[0])
@@ -9345,38 +9348,38 @@ def run_selftest(repo_root: Path) -> int:
         errs_conf_out = check_build_dir_artifacts(repo_root, bdir_st)
         expect(
             any("conflicting output vs -o/-Fo" in e for e in errs_conf_out),
-            f"R4-P0-04: conflicting output vs -o unexpectedly passed: {errs_conf_out}",
+            f"conflicting output vs -o unexpectedly passed: {errs_conf_out}",
         )
 
-        # R4-P0-04: Extra conflicting production target for the same source fails
+        # Extra conflicting production target for the same source fails
         mut_extra_tgt = list(valid_cc) + [_make_cc_entry("src/soft_decision/core/plan.cpp", target_override="bobcat_extra_prod")]
         (bdir_st / "compile_commands.json").write_text(json.dumps(mut_extra_tgt), encoding="utf-8")
         errs_extra_tgt = check_build_dir_artifacts(repo_root, bdir_st)
         expect(
             any("src/soft_decision/core/plan.cpp" in e and "bobcat_extra_prod" in e for e in errs_extra_tgt),
-            f"R4-P0-04: extra conflicting production target unexpectedly passed: {errs_extra_tgt}",
+            f"extra conflicting production target unexpectedly passed: {errs_extra_tgt}",
         )
 
-        # R5-P1-09(a): Valid empty `!<arch>\n` archive MUST fail multiplicity check (not skip!)
+        # (a): Valid empty `!<arch>\n` archive MUST fail multiplicity check (not skip!)
         (bdir_st / "compile_commands.json").write_text(json.dumps(valid_cc), encoding="utf-8")
         (bdir_st / "libbobcat_static.a").write_bytes(b"!<arch>\n")
         errs_empty_ar = check_build_dir_artifacts(repo_root, bdir_st)
         expect(
             any("multiplicity 0 < required" in e for e in errs_empty_ar),
-            f"R5-P1-09: empty ar archive unexpectedly passed: {errs_empty_ar}",
+            f"empty ar archive unexpectedly passed: {errs_empty_ar}",
         )
 
-        # R5-P1-09(b): Negative member size `-60` MUST raise ValueError immediately (no infinite loop!)
+        # (b): Negative member size `-60` MUST raise ValueError immediately (no infinite loop!)
         neg_hdr = f"{'bad.o/':<16}{0:<12}{0:<6}{0:<6}{'100644':<8}{'-60':<10}`\n".encode("ascii")
         assert len(neg_hdr) == 60
         (bdir_st / "libbobcat_static.a").write_bytes(b"!<arch>\n" + neg_hdr)
         errs_neg_ar = check_build_dir_artifacts(repo_root, bdir_st)
         expect(
             any("failed to parse ar archive" in e and "negative" in e for e in errs_neg_ar),
-            f"R5-P1-09: negative ar member size unexpectedly passed: {errs_neg_ar}",
+            f"negative ar member size unexpectedly passed: {errs_neg_ar}",
         )
 
-        # R5-P1-09(c): Non-.o/.obj member `plan.cpp` MUST NOT satisfy `plan.cpp.o`
+        # (c): Non-.o/.obj member `plan.cpp` MUST NOT satisfy `plan.cpp.o`
         _write_fake_archive(bdir_st / "libbobcat_static.a", fec_x86_req)
         _write_minimal_ar_archive(
             bdir_st / "libbobcat_soft_decision_static.a",
@@ -9385,7 +9388,7 @@ def run_selftest(repo_root: Path) -> int:
         errs_non_obj = check_build_dir_artifacts(repo_root, bdir_st)
         expect(
             any("plan.cpp.o" in e and "multiplicity 0 < required" in e for e in errs_non_obj),
-            f"R5-P1-09: non-.o archive member unexpectedly satisfied plan.cpp.o: {errs_non_obj}",
+            f"non-.o archive member unexpectedly satisfied plan.cpp.o: {errs_non_obj}",
         )
 
         # S2: Multiple conflicting -o flags in same compile command MUST fail
@@ -9406,7 +9409,7 @@ def run_selftest(repo_root: Path) -> int:
             f"S2: conflicting multiple -o flags unexpectedly passed: {errs_multi_o}",
         )
 
-        # R5-P1-08: Versioned macOS dylib Ninja rule matches explicit object tokens & rejects order-only `||` deps
+        # Versioned macOS dylib Ninja rule matches explicit object tokens & rejects order-only `||` deps
         (bdir_st / "compile_commands.json").write_text(json.dumps(valid_cc), encoding="utf-8")
         (bdir_st / "libbobcat_static.a").unlink()
         (bdir_st / "libbobcat_soft_decision_static.a").unlink()
@@ -9428,7 +9431,7 @@ def run_selftest(repo_root: Path) -> int:
         errs_ver_dylib = check_build_dir_artifacts(repo_root, bdir_st)
         expect(
             not any("link manifest" in e or "link inputs missing" in e for e in errs_ver_dylib),
-            f"R5-P1-08: versioned macOS dylib Ninja rule falsely rejected: {errs_ver_dylib}",
+            f"versioned macOS dylib Ninja rule falsely rejected: {errs_ver_dylib}",
         )
         # Moving src/soft_decision/core/plan.cpp.o after order-only `||` MUST fail link-input check
         plan_obj_tok = f"CMakeFiles/{tu_tgts_st['src/soft_decision/core/plan.cpp']}.dir/src/soft_decision/core/plan.cpp.o"
@@ -9443,9 +9446,9 @@ def run_selftest(repo_root: Path) -> int:
         errs_oo_dep = check_build_dir_artifacts(repo_root, bdir_st)
         expect(
             any("link inputs missing" in e and "src/soft_decision/core/plan.cpp.o" in e for e in errs_oo_dep),
-            f"R5-P1-08/S2: Ninja order-only dep unexpectedly satisfied link inputs: {errs_oo_dep}",
+            f"/S2: Ninja order-only dep unexpectedly satisfied link inputs: {errs_oo_dep}",
         )
-        # R6-P1-02: Build-tree escaping ./../ object path in link.txt and ../ in build.ninja MUST fail!
+        # Build-tree escaping ./../ object path in link.txt and ../ in build.ninja MUST fail!
         (bdir_st / "build.ninja").write_text(
             f"build libbobcat.1.0.0.dylib: CXX_SHARED_LIBRARY_LINKER__bobcat_shared_Release {fec_obj_toks}\n"
             f"build libbobcat_soft_decision.1.0.0.dylib: CXX_SHARED_LIBRARY_LINKER__bobcat_soft_decision_shared_Release {rest_sd_obj_toks} ../{plan_obj_tok}\n",
@@ -9454,7 +9457,7 @@ def run_selftest(repo_root: Path) -> int:
         errs_ninja_esc = check_build_dir_artifacts(repo_root, bdir_st)
         expect(
             any("link inputs missing" in e and "src/soft_decision/core/plan.cpp.o" in e for e in errs_ninja_esc),
-            f"R6-P1-02: Ninja ../ escaped object path unexpectedly satisfied link inputs: {errs_ninja_esc}",
+            f"Ninja ../ escaped object path unexpectedly satisfied link inputs: {errs_ninja_esc}",
         )
         (bdir_st / "build.ninja").unlink()
         fec_link_txt_st = bdir_st / "CMakeFiles" / "bobcat_shared.dir" / "link.txt"
@@ -9469,7 +9472,7 @@ def run_selftest(repo_root: Path) -> int:
         errs_link_esc = check_build_dir_artifacts(repo_root, bdir_st)
         expect(
             any("link inputs missing" in e and "src/soft_decision/core/plan.cpp.o" in e for e in errs_link_esc),
-            f"R6-P1-02: link.txt ./../ escaped object path unexpectedly satisfied link inputs: {errs_link_esc}",
+            f"link.txt ./../ escaped object path unexpectedly satisfied link inputs: {errs_link_esc}",
         )
         link_txt_st.write_text(
             f"g++ -shared -o libbobcat_soft_decision.1.0.0.dylib {rest_sd_obj_toks} ./{plan_obj_tok}\n",
@@ -9478,9 +9481,9 @@ def run_selftest(repo_root: Path) -> int:
         errs_link_ok = check_build_dir_artifacts(repo_root, bdir_st)
         expect(
             not any("link manifest" in e or "link inputs missing" in e for e in errs_link_ok),
-            f"R6-P1-02: valid in-tree ./CMakeFiles/... object in link.txt falsely rejected: {errs_link_ok}",
+            f"valid in-tree ./CMakeFiles/... object in link.txt falsely rejected: {errs_link_ok}",
         )
-        # R7-P1-02: Linker flag token ending in .o (-Wl,...plan.cpp.o) and unresolved Ninja $var MUST NOT satisfy link inputs!
+        # Linker flag token ending in .o (-Wl,...plan.cpp.o) and unresolved Ninja $var MUST NOT satisfy link inputs!
         link_txt_st.write_text(
             f"g++ -shared -o libbobcat_soft_decision.1.0.0.dylib {rest_sd_obj_toks} -Wl,--foo={plan_obj_tok}\n",
             encoding="utf-8",
@@ -9488,7 +9491,7 @@ def run_selftest(repo_root: Path) -> int:
         errs_flag_o = check_build_dir_artifacts(repo_root, bdir_st)
         expect(
             any("link inputs missing" in e and "src/soft_decision/core/plan.cpp.o" in e for e in errs_flag_o),
-            f"R7-P1-02: linker flag ending in .o unexpectedly satisfied link inputs: {errs_flag_o}",
+            f"linker flag ending in .o unexpectedly satisfied link inputs: {errs_flag_o}",
         )
         link_txt_st.unlink()
         fec_link_txt_st.unlink()
@@ -9500,7 +9503,7 @@ def run_selftest(repo_root: Path) -> int:
         errs_ninja_var = check_build_dir_artifacts(repo_root, bdir_st)
         expect(
             any("link inputs missing" in e and "src/soft_decision/core/plan.cpp.o" in e for e in errs_ninja_var),
-            f"R7-P1-02: unresolved Ninja $var token unexpectedly satisfied link inputs: {errs_ninja_var}",
+            f"unresolved Ninja $var token unexpectedly satisfied link inputs: {errs_ninja_var}",
         )
         (bdir_st / "build.ninja").unlink()
         ver_dylib.unlink()
@@ -9509,10 +9512,10 @@ def run_selftest(repo_root: Path) -> int:
         errs_no_art = check_build_dir_artifacts(repo_root, bdir_st)
         expect(
             any("missing built production library artifact" in e for e in errs_no_art),
-            f"R3-P0-03: build dir with no library artifact unexpectedly passed: {errs_no_art}",
+            f"build dir with no library artifact unexpectedly passed: {errs_no_art}",
         )
 
-    # R5-P1-10: verify_elf_dynsyms enforces exact 17-symbol BOBCAT_1.0 & 67-symbol BOBCAT_SOFT_DECISION_1.0 manifests & rejects leaks
+    # verify_elf_dynsyms enforces exact 17-symbol BOBCAT_1.0 & 67-symbol BOBCAT_SOFT_DECISION_1.0 manifests & rejects leaks
     exp_exports_st = {
         ln.strip() for ln in (repo_root / "abi/exports.txt").read_text(encoding="utf-8").splitlines() if ln.strip()
     }
@@ -9527,7 +9530,7 @@ def run_selftest(repo_root: Path) -> int:
         clean_dyn_lines.append(f"  {idx_e:4d}: 0000000000001000    32 FUNC    GLOBAL DEFAULT   14 {sym_e}@@BOBCAT_1.0")
     expect(
         verify_elf_dynsyms("\n".join(clean_dyn_lines), exp_exports_st, "libbobcat.so", version_node="BOBCAT_1.0") == [],
-        "R5-P1-10: clean 18-symbol BOBCAT_1.0 dynsym table unexpectedly failed",
+        "clean 18-symbol BOBCAT_1.0 dynsym table unexpectedly failed",
     )
     exp_sd_exports_st = {
         ln.strip() for ln in (repo_root / "abi/soft_decision_exports.txt").read_text(encoding="utf-8").splitlines() if ln.strip()
@@ -9543,43 +9546,43 @@ def run_selftest(repo_root: Path) -> int:
         clean_sd_dyn_lines.append(f"  {idx_e:4d}: 0000000000001000    32 FUNC    GLOBAL DEFAULT   14 {sym_e}@@BOBCAT_SOFT_DECISION_1.0")
     expect(
         verify_elf_dynsyms("\n".join(clean_sd_dyn_lines), exp_sd_exports_st, "libbobcat_soft_decision.so", version_node="BOBCAT_SOFT_DECISION_1.0") == [],
-        "R5-P1-10: clean 67-symbol BOBCAT_SOFT_DECISION_1.0 dynsym table unexpectedly failed",
+        "clean 67-symbol BOBCAT_SOFT_DECISION_1.0 dynsym table unexpectedly failed",
     )
     leaked_dyn = "\n".join(clean_dyn_lines + [
         "    99: 0000000000002000    16 FUNC    GLOBAL DEFAULT   14 bobcat_unversioned_leak",
     ])
     expect(
         any("bobcat_unversioned_leak" in e for e in verify_elf_dynsyms(leaked_dyn, exp_exports_st, "libbobcat.so")),
-        "R5-P1-10: unversioned global FUNC leak unexpectedly passed",
+        "unversioned global FUNC leak unexpectedly passed",
     )
     weak_dyn = "\n".join(clean_dyn_lines + [
         "    99: 0000000000002000    16 OBJECT  WEAK   DEFAULT   14 stray_weak_obj",
     ])
     expect(
         any("stray_weak_obj" in e for e in verify_elf_dynsyms(weak_dyn, exp_exports_st, "libbobcat.so")),
-        "R5-P1-10: stray WEAK global object unexpectedly passed",
+        "stray WEAK global object unexpectedly passed",
     )
-    # R6-P1-01: GNU UNIQUE binding and versioned linker-data symbols (_end@@BOBCAT_1.0) MUST be rejected!
+    # GNU UNIQUE binding and versioned linker-data symbols (_end@@BOBCAT_1.0) MUST be rejected!
     unique_dyn = "\n".join(clean_dyn_lines + [
         "    99: 0000000000002000    16 OBJECT  UNIQUE DEFAULT   24 _ZZN6bobcat3fooEvE5cache",
     ])
     expect(
         any("_ZZN6bobcat3fooEvE5cache" in e for e in verify_elf_dynsyms(unique_dyn, exp_exports_st, "libbobcat.so")),
-        "R6-P1-01: GNU UNIQUE defined dynamic symbol unexpectedly passed",
+        "GNU UNIQUE defined dynamic symbol unexpectedly passed",
     )
     ver_end_dyn = "\n".join(clean_dyn_lines + [
         "    99: 0000000000010000     0 NOTYPE  GLOBAL DEFAULT   25 _end@@BOBCAT_1.0",
     ])
     expect(
         any("_end@@BOBCAT_1.0" in e for e in verify_elf_dynsyms(ver_end_dyn, exp_exports_st, "libbobcat.so")),
-        "R6-P1-01: versioned _end@@BOBCAT_1.0 linker-data symbol unexpectedly passed",
+        "versioned _end@@BOBCAT_1.0 linker-data symbol unexpectedly passed",
     )
     unnamed_dyn = "\n".join(clean_dyn_lines + [
         "    99: 0000000000002000    16 FUNC    GLOBAL DEFAULT   14 ",
     ])
     expect(
         any("unexpected defined dynamic symbol ''" in e for e in verify_elf_dynsyms(unnamed_dyn, exp_exports_st, "libbobcat.so")),
-        "R7-P1-01: unnamed defined GLOBAL dynamic symbol unexpectedly passed",
+        "unnamed defined GLOBAL dynamic symbol unexpectedly passed",
     )
 
     # S2: Unbraced `if (num_states == 64u) return {};` early return caught on AVX-512 K=7 path
@@ -9608,7 +9611,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         return 1
 
     ap = argparse.ArgumentParser(description="BOBCAT_1.0 + BOBCAT_SOFT_DECISION_1.0 Spec-Anchor, 10-Table Reachability & CSV Ratchet Verifier.")
-    ap.add_argument("--check-source", type=Path, default=None, help="Verify source tree against Spec Anchor & 52/52 reachability.")
+    ap.add_argument("--check-source", type=Path, default=None, help="Verify source tree against Spec Anchor & 54/54 reachability.")
     ap.add_argument("--build-dir", type=Path, default=None, help="Optional CMake build directory to cross-check.")
     ap.add_argument("--baseline-dir", type=Path, default=None)
     ap.add_argument("--candidate-dir", type=Path, default=None)
@@ -9637,7 +9640,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     ):
         print(
             f"PASS: verify_perf_gates.py self-tests ({selftest_count} in-memory Spec-Anchor, "
-            "10-table/53-slot dead-slot, VTC & CSV ratchet checks) passed."
+            "10-table/54-slot dead-slot, VTC & CSV ratchet checks) passed."
         )
         return 0
 
@@ -9664,7 +9667,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         summaries.append(
             "Spec Anchor, 18+67-symbol dual 4-way ABI (BOBCAT_1.0 + BOBCAT_SOFT_DECISION_1.0), "
             "zero-alloc/zero-float source, VTC, 8193-entry Fixtures.lean==logadd.inc parity & "
-            "53/53 KernelTable reachability across 10 tables (71/71 ISA TUs) verified"
+            "54/54 KernelTable reachability across 10 tables (71/71 ISA TUs) verified"
         )
 
     if args.baseline_dir is not None or args.candidate_dir is not None:

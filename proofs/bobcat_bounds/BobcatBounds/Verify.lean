@@ -2765,21 +2765,21 @@ private theorem canonical_rel_powE {k E : Nat} (hEK : 2 ^ k = E) (hEVal : E = 65
         (q2 + Int.ofNat K0 * 65536).toNat = (q1 + Int.ofNat K0 * 65536).toNat + (q2 - q1).toNat := by
       dsimp only [K0]; simp only [Int.ofNat_eq_natCast]; omega
     exact hqArith
-  let V1 := q16DyadicMantissa r1 * 2 ^ e1
-  let V2 := q16DyadicMantissa r2 * 2 ^ e2
-  have hV1Pow : V1 ^ E = (q16DyadicMantissa r1) ^ E * 2 ^ (65536 * e1) := by
-    dsimp only [V1]
+  let mantissaTerm_1 := q16DyadicMantissa r1 * 2 ^ e1
+  let mantissaTerm_2 := q16DyadicMantissa r2 * 2 ^ e2
+  have hV1Pow : mantissaTerm_1 ^ E = (q16DyadicMantissa r1) ^ E * 2 ^ (65536 * e1) := by
+    dsimp only [mantissaTerm_1]
     rw [Nat.mul_pow, powE_pow2 E e1]
     congr 2
     rw [hEVal]
-  have hV2Pow : V2 ^ E = (q16DyadicMantissa r2) ^ E * 2 ^ (65536 * e2) := by
-    dsimp only [V2]
+  have hV2Pow : mantissaTerm_2 ^ E = (q16DyadicMantissa r2) ^ E * 2 ^ (65536 * e2) := by
+    dsimp only [mantissaTerm_2]
     rw [Nat.mul_pow, powE_pow2 E e2]
     congr 2
     rw [hEVal]
   have hV1Bounds :
-      kRatALo * 2 ^ N1 * kQ16BaseDen ^ E ≤ (kRatBFac ^ 16) * V1 ^ E ∧
-      (kRatBFac ^ 16) * V1 ^ E ≤ kRatAHi * 2 ^ N1 * kQ16BaseDen ^ E := by
+      kRatALo * 2 ^ N1 * kQ16BaseDen ^ E ≤ (kRatBFac ^ 16) * mantissaTerm_1 ^ E ∧
+      (kRatBFac ^ 16) * mantissaTerm_1 ^ E ≤ kRatAHi * 2 ^ N1 * kQ16BaseDen ^ E := by
     dsimp only [N1]
     rw [hV1Pow, Nat.pow_add]
     constructor
@@ -2796,8 +2796,8 @@ private theorem canonical_rel_powE {k E : Nat} (hEK : 2 ^ k = E) (hEVal : E = 65
               Nat.mul_le_mul_right _ hM1Hi
         _ = kRatAHi * (2 ^ (65536 * e1) * 2 ^ r1) * kQ16BaseDen ^ E := by ac_rfl
   have hV2Bounds :
-      kRatALo * (2 ^ N1 * 2 ^ d) * kQ16BaseDen ^ E ≤ (kRatBFac ^ 16) * V2 ^ E ∧
-      (kRatBFac ^ 16) * V2 ^ E ≤ kRatAHi * (2 ^ N1 * 2 ^ d) * kQ16BaseDen ^ E := by
+      kRatALo * (2 ^ N1 * 2 ^ d) * kQ16BaseDen ^ E ≤ (kRatBFac ^ 16) * mantissaTerm_2 ^ E ∧
+      (kRatBFac ^ 16) * mantissaTerm_2 ^ E ≤ kRatAHi * (2 ^ N1 * 2 ^ d) * kQ16BaseDen ^ E := by
     rw [← Nat.pow_add, ← hNDiff]
     dsimp only [N2]
     rw [hV2Pow, Nat.pow_add]
@@ -2818,45 +2818,45 @@ private theorem canonical_rel_powE {k E : Nat} (hEK : 2 ^ k = E) (hEVal : E = 65
   have hCpos : 0 < Cpos :=
     Nat.mul_pos (Nat.mul_pos (Nat.pow_pos kRatBFac_pos) (Nat.pow_pos (by decide)))
                 (Nat.pow_pos kQ16BaseDen_pos)
-  have hVRelLo : kRatALo * 2 ^ d * V1 ^ E ≤ kRatAHi * V2 ^ E := by
-    have hSc : (kRatALo * 2 ^ d * V1 ^ E) * Cpos ≤ (kRatAHi * V2 ^ E) * Cpos := by
+  have hVRelLo : kRatALo * 2 ^ d * mantissaTerm_1 ^ E ≤ kRatAHi * mantissaTerm_2 ^ E := by
+    have hSc : (kRatALo * 2 ^ d * mantissaTerm_1 ^ E) * Cpos ≤ (kRatAHi * mantissaTerm_2 ^ E) * Cpos := by
       calc
-        (kRatALo * 2 ^ d * V1 ^ E) * Cpos
-            = ((kRatBFac ^ 16) * V1 ^ E) * (kRatALo * (2 ^ N1 * 2 ^ d) * kQ16BaseDen ^ E) := by
+        (kRatALo * 2 ^ d * mantissaTerm_1 ^ E) * Cpos
+            = ((kRatBFac ^ 16) * mantissaTerm_1 ^ E) * (kRatALo * (2 ^ N1 * 2 ^ d) * kQ16BaseDen ^ E) := by
               dsimp only [Cpos]; ac_rfl
-        _ ≤ (kRatAHi * 2 ^ N1 * kQ16BaseDen ^ E) * ((kRatBFac ^ 16) * V2 ^ E) :=
+        _ ≤ (kRatAHi * 2 ^ N1 * kQ16BaseDen ^ E) * ((kRatBFac ^ 16) * mantissaTerm_2 ^ E) :=
               Nat.mul_le_mul hV1Bounds.2 hV2Bounds.1
-        _ = (kRatAHi * V2 ^ E) * Cpos := by dsimp only [Cpos]; ac_rfl
+        _ = (kRatAHi * mantissaTerm_2 ^ E) * Cpos := by dsimp only [Cpos]; ac_rfl
     exact Nat.le_of_mul_le_mul_right hSc hCpos
-  have hVRelHi : kRatALo * V2 ^ E ≤ kRatAHi * 2 ^ d * V1 ^ E := by
-    have hSc : (kRatALo * V2 ^ E) * Cpos ≤ (kRatAHi * 2 ^ d * V1 ^ E) * Cpos := by
+  have hVRelHi : kRatALo * mantissaTerm_2 ^ E ≤ kRatAHi * 2 ^ d * mantissaTerm_1 ^ E := by
+    have hSc : (kRatALo * mantissaTerm_2 ^ E) * Cpos ≤ (kRatAHi * 2 ^ d * mantissaTerm_1 ^ E) * Cpos := by
       calc
-        (kRatALo * V2 ^ E) * Cpos
-            = ((kRatBFac ^ 16) * V2 ^ E) * (kRatALo * 2 ^ N1 * kQ16BaseDen ^ E) := by
+        (kRatALo * mantissaTerm_2 ^ E) * Cpos
+            = ((kRatBFac ^ 16) * mantissaTerm_2 ^ E) * (kRatALo * 2 ^ N1 * kQ16BaseDen ^ E) := by
               dsimp only [Cpos]; ac_rfl
-        _ ≤ (kRatAHi * (2 ^ N1 * 2 ^ d) * kQ16BaseDen ^ E) * ((kRatBFac ^ 16) * V1 ^ E) :=
+        _ ≤ (kRatAHi * (2 ^ N1 * 2 ^ d) * kQ16BaseDen ^ E) * ((kRatBFac ^ 16) * mantissaTerm_1 ^ E) :=
               Nat.mul_le_mul hV2Bounds.2 hV1Bounds.1
-        _ = (kRatAHi * 2 ^ d * V1 ^ E) * Cpos := by dsimp only [Cpos]; ac_rfl
+        _ = (kRatAHi * 2 ^ d * mantissaTerm_1 ^ E) * Cpos := by dsimp only [Cpos]; ac_rfl
     exact Nat.le_of_mul_le_mul_right hSc hCpos
   let U1 := canonicalQ16RatScale.num q1 * canonicalQ16RatScale.den q2
   let U2 := canonicalQ16RatScale.num q2 * canonicalQ16RatScale.den q1
   let D := canonicalQ16RatScale.den q1 * canonicalQ16RatScale.den q2
   let P := (kQ16BaseDen * 2 ^ K0) ^ E
   have hPPos : 0 < P := Nat.pow_pos (Nat.mul_pos kQ16BaseDen_pos (Nat.pow_pos (by decide)))
-  have hUP1 : U1 ^ E * P = V1 ^ E * D ^ E := by
-    dsimp only [U1, V1, D, P]
+  have hUP1 : U1 ^ E * P = mantissaTerm_1 ^ E * D ^ E := by
+    dsimp only [U1, mantissaTerm_1, D, P]
     rw [← Nat.mul_pow, hEq1, Nat.mul_pow]
-  have hUP2 : U2 ^ E * P = V2 ^ E * D ^ E := by
-    dsimp only [U2, V2, D, P]
+  have hUP2 : U2 ^ E * P = mantissaTerm_2 ^ E * D ^ E := by
+    dsimp only [U2, mantissaTerm_2, D, P]
     rw [← Nat.mul_pow, hEq2, Nat.mul_pow]
   constructor
   · have h1 : (kRatALo * 2 ^ d * U1 ^ E) * P ≤ (kRatAHi * U2 ^ E) * P := by
       calc
         (kRatALo * 2 ^ d * U1 ^ E) * P
             = kRatALo * 2 ^ d * (U1 ^ E * P) := by ac_rfl
-        _ = (kRatALo * 2 ^ d * V1 ^ E) * D ^ E := by rw [hUP1]; ac_rfl
-        _ ≤ (kRatAHi * V2 ^ E) * D ^ E := Nat.mul_le_mul_right _ hVRelLo
-        _ = kRatAHi * (V2 ^ E * D ^ E) := by ac_rfl
+        _ = (kRatALo * 2 ^ d * mantissaTerm_1 ^ E) * D ^ E := by rw [hUP1]; ac_rfl
+        _ ≤ (kRatAHi * mantissaTerm_2 ^ E) * D ^ E := Nat.mul_le_mul_right _ hVRelLo
+        _ = kRatAHi * (mantissaTerm_2 ^ E * D ^ E) := by ac_rfl
         _ = kRatAHi * (U2 ^ E * P) := by rw [← hUP2]
         _ = (kRatAHi * U2 ^ E) * P := by ac_rfl
     exact Nat.le_of_mul_le_mul_right h1 hPPos
@@ -2864,9 +2864,9 @@ private theorem canonical_rel_powE {k E : Nat} (hEK : 2 ^ k = E) (hEVal : E = 65
       calc
         (kRatALo * U2 ^ E) * P
             = kRatALo * (U2 ^ E * P) := by ac_rfl
-        _ = (kRatALo * V2 ^ E) * D ^ E := by rw [hUP2]; ac_rfl
-        _ ≤ (kRatAHi * 2 ^ d * V1 ^ E) * D ^ E := Nat.mul_le_mul_right _ hVRelHi
-        _ = (kRatAHi * 2 ^ d) * (V1 ^ E * D ^ E) := by ac_rfl
+        _ = (kRatALo * mantissaTerm_2 ^ E) * D ^ E := by rw [hUP2]; ac_rfl
+        _ ≤ (kRatAHi * 2 ^ d * mantissaTerm_1 ^ E) * D ^ E := Nat.mul_le_mul_right _ hVRelHi
+        _ = (kRatAHi * 2 ^ d) * (mantissaTerm_1 ^ E * D ^ E) := by ac_rfl
         _ = (kRatAHi * 2 ^ d) * (U1 ^ E * P) := by rw [← hUP1]
         _ = (kRatAHi * 2 ^ d * U1 ^ E) * P := by ac_rfl
     exact Nat.le_of_mul_le_mul_right h2 hPPos

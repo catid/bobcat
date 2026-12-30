@@ -383,13 +383,13 @@ static constexpr void build_conv_acs_plan(
 
     for (uint32_t s = 0u; s < S; ++s) {
         const uint32_t v0 = s;
-        const uint32_t v1 = s | S;
+        const uint32_t lane_word_1 = s | S;
         const uint32_t y0_0 = (parity_u32_portable(v0 & g0) ^ inv0) & 1u;
         const uint32_t y0_1 = (parity_u32_portable(v0 & g1) ^ inv1) & 1u;
         const uint32_t br0 = (y0_0 << 1u) | y0_1;
 
-        const uint32_t y1_0 = (parity_u32_portable(v1 & g0) ^ inv0) & 1u;
-        const uint32_t y1_1 = (parity_u32_portable(v1 & g1) ^ inv1) & 1u;
+        const uint32_t y1_0 = (parity_u32_portable(lane_word_1 & g0) ^ inv0) & 1u;
+        const uint32_t y1_1 = (parity_u32_portable(lane_word_1 & g1) ^ inv1) & 1u;
         const uint32_t br1 = (y1_0 << 1u) | y1_1;
 
         plan->br_p0[s] = static_cast<uint8_t>(br0);
@@ -550,19 +550,19 @@ static void encode_conv_stream(
     const uint32_t raw_bits = 2u * T;
     const uint32_t period = p.period;
     const uint64_t pmask = p.puncture;
-    uint32_t phase = 0u;
+    uint32_t position = 0u;
     size_t out_bit_idx = 0u;
     for (uint32_t rb = 0u; rb < raw_bits; ++rb) {
-        if (((pmask >> phase) & 1ULL) != 0ULL) {
+        if (((pmask >> position) & 1ULL) != 0ULL) {
             if (bit_get_msb(unp_dst, rb) != 0u) {
                 out_coded_msb[out_bit_idx >> 3u] |=
                     static_cast<uint8_t>(1u << (7u - static_cast<uint32_t>(out_bit_idx & 7u)));
             }
             ++out_bit_idx;
         }
-        ++phase;
-        if (phase == period) {
-            phase = 0u;
+        ++position;
+        if (position == period) {
+            position = 0u;
         }
     }
 }
@@ -607,26 +607,26 @@ static void build_step_bm4(
     }
 
     size_t obs_idx = 0u;
-    uint32_t phase = 0u;
+    uint32_t position = 0u;
     for (uint32_t t = 0u; t < total_steps; ++t) {
         int32_t c0_0 = 0, c0_1 = 0;
-        if (((puncture >> phase) & 1ULL) != 0ULL) {
+        if (((puncture >> position) & 1ULL) != 0ULL) {
             const int32_t e0 = static_cast<int32_t>(llrs_q8[obs_idx++]);
             c0_0 = (e0 < 0) ? -e0 : 0;
             c0_1 = (e0 > 0) ?  e0 : 0;
         }
-        if (++phase == period) {
-            phase = 0u;
+        if (++position == period) {
+            position = 0u;
         }
 
         int32_t c1_0 = 0, c1_1 = 0;
-        if (((puncture >> phase) & 1ULL) != 0ULL) {
+        if (((puncture >> position) & 1ULL) != 0ULL) {
             const int32_t e1 = static_cast<int32_t>(llrs_q8[obs_idx++]);
             c1_0 = (e1 < 0) ? -e1 : 0;
             c1_1 = (e1 > 0) ?  e1 : 0;
         }
-        if (++phase == period) {
-            phase = 0u;
+        if (++position == period) {
+            position = 0u;
         }
 
         int32_t *dst = step_bm4 + static_cast<size_t>(t) * 4u;
@@ -1345,13 +1345,13 @@ static int64_t compute_circular_omitted_hi_q16(
             const uint32_t p0 = s >> 1u;
             const uint32_t p1 = p0 + half;
             const int64_t v0 = dp_cur[p0];
-            const int64_t v1 = dp_cur[p1];
+            const int64_t lane_word_1 = dp_cur[p1];
             const int64_t c0 = (v0 == BOBCAT_LOG_ZERO)
                 ? BOBCAT_LOG_ZERO
                 : (v0 - int64_t{256} * static_cast<int64_t>(bm[conv_plan.br_p0[s]]));
-            const int64_t c1 = (v1 == BOBCAT_LOG_ZERO)
+            const int64_t c1 = (lane_word_1 == BOBCAT_LOG_ZERO)
                 ? BOBCAT_LOG_ZERO
-                : (v1 - int64_t{256} * static_cast<int64_t>(bm[conv_plan.br_p1[s]]));
+                : (lane_word_1 - int64_t{256} * static_cast<int64_t>(bm[conv_plan.br_p1[s]]));
             dp_nxt[s] = fast_logadd_hi_tbl(c0, c1, ceil_tbl);
         }
         for (uint32_t s = 0u; s < S; ++s) {
@@ -1373,13 +1373,13 @@ static int64_t compute_circular_omitted_hi_q16(
             const uint32_t p0 = s >> 1u;
             const uint32_t p1 = p0 + half;
             const int64_t v0 = dp_cur[p0];
-            const int64_t v1 = dp_cur[p1];
+            const int64_t lane_word_1 = dp_cur[p1];
             const int64_t c0 = (v0 == BOBCAT_LOG_ZERO)
                 ? BOBCAT_LOG_ZERO
                 : (v0 - int64_t{256} * static_cast<int64_t>(bm[conv_plan.br_p0[s]]));
-            const int64_t c1 = (v1 == BOBCAT_LOG_ZERO)
+            const int64_t c1 = (lane_word_1 == BOBCAT_LOG_ZERO)
                 ? BOBCAT_LOG_ZERO
-                : (v1 - int64_t{256} * static_cast<int64_t>(bm[conv_plan.br_p1[s]]));
+                : (lane_word_1 - int64_t{256} * static_cast<int64_t>(bm[conv_plan.br_p1[s]]));
             dp_nxt[s] = fast_logadd_hi_tbl(c0, c1, ceil_tbl);
         }
         for (uint32_t s = 0u; s < S; ++s) {
@@ -2369,7 +2369,7 @@ bobcat_status_t viterbi_wava_decode_entry(
         circular_ml_certified = false;
     }
 
-    // P2-02: WAVA single-survivor-per-state ACS can silently drop an equal-cost closed tail-biting
+    // WAVA single-survivor-per-state ACS can silently drop an equal-cost closed tail-biting
     // twin sharing the winning end-state (or an unextracted Pass-0 minimum state). Run a single-source
     // SIMD forward ACS lap from top_s_end (recording bit-1 edge ties) to detect same-state twins!
     if (p->termination == BOBCAT_TAIL_BITING && !preprune_tie && num_distinct >= 1u &&
@@ -3082,8 +3082,8 @@ static bobcat_status_t viterbi_wava_decode_ccsds_impl(
             }
             arena.rewind(gmd_mark);
 
-            // Palomar PALOMAR-2026-12-09-000054 v1: CayleyTopL.avx512_2x16_exact_optimal
-            // Palomar PALOMAR-2026-12-11-000011 v1: CornerstoneSort.exists_sort16_60
+            // Palomar PALOMAR-2026-12-09-000054 lane_word_1: CayleyTopL.avx512_2x16_exact_optimal
+            // Palomar PALOMAR-2026-12-11-000011 lane_word_1: CornerstoneSort.exists_sort16_60
             // Top-16 partial selection per lane (exact lexicographic (margin, index) tie-breaking)
             uint8_t lane_eras16[5][16];
             for (uint32_t lane = 0u; lane < I; ++lane) {

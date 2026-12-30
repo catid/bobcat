@@ -71,7 +71,7 @@ extern const TpcKernelTable kTpcTableWasmSimd128;
 
 const TpcKernelTable *resolve_tpc_kernels(uint32_t active_isa) noexcept;
 
-// BC-ALG-R4-02: Per-ISA 6-threshold excess sum S_m = sum_i [delta_i + m_q8]_+ for Eq. 16 Stage-1 certificate
+// Per-ISA 6-threshold excess sum S_m = sum_i [delta_i + m_q8]_+ for Eq. 16 Stage-1 certificate
 void tpc_rank_excess6_scalar(
     uint32_t n_dim,
     const int16_t *llr_q8,

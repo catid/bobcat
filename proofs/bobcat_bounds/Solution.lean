@@ -220,7 +220,7 @@ theorem sol_63_batch_commit_atomic : Challenge.stmt_63_batch_commit_atomic := by
 theorem sol_64_ack_reference_sound : Challenge.stmt_64_ack_reference_sound := by
   exact @BobcatBounds.ack_reference_sound
 
-/-! ### 10. Wave-6 `BobcatBounds/{OSD,Trellis}.lean` (IDs `65..66`) -/
+/-! ### 10. `BobcatBounds/{OSD,Trellis}.lean` (IDs `65..66`) -/
 
 theorem sol_65_osd_byte_dp_tail_conservative : Challenge.stmt_65_osd_byte_dp_tail_conservative := by
   exact @BobcatBounds.osd_byte_dp_tail_conservative

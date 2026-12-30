@@ -158,7 +158,7 @@ func TestAllRegimesSip40VerifyFuncAndFailClosed(t *testing.T) {
 		if !bytes.Equal(out, msg) {
 			t.Fatalf("roundtrip mismatch on (%d,%d)", n, k)
 		}
-		if n == 65536 && (diag.Subblocks != 64 || diag.SubblocksVerified != 64) {
+		if n == 65536 && (diag.Subblocks != 1 || diag.SubblocksVerified != 1) {
 			t.Fatalf("unexpected subblock diag on 65536: %+v", diag)
 		}
 	}

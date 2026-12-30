@@ -380,7 +380,7 @@ int main() {
     };
     static const ProfileCase kCases[8] = {
         { 0x11Du, 0u,   1u,  15u,  13u,  BOBCAT_BASIS_POLY },       // IL2P shortened (15,13)
-        { 0x11Du, 0u,   1u,  26u,  19u,  BOBCAT_BASIS_POLY },       // QR v1-M (26,19) odd r=7
+        { 0x11Du, 0u,   1u,  26u,  19u,  BOBCAT_BASIS_POLY },       // QR lane_word_1-M (26,19) odd r=7
         { 0x11Du, 0u,   1u,  44u,  28u,  BOBCAT_BASIS_POLY },       // QR (44,28) r=16
         { 0x11Du, 1u,   1u,  155u, 125u, BOBCAT_BASIS_POLY },       // libcorrect / libcimbar (155,125) r=30
         { 0x12Du, 1u,   1u,  60u,  36u,  BOBCAT_BASIS_POLY },       // ECC 200 DataMatrix (60,36) r=24

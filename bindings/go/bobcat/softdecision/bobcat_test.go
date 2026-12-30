@@ -1579,7 +1579,7 @@ func TestOpticalShortBatchLlrStackerAndSymmetryEncoders(t *testing.T) {
 }
 
 
-func TestWave4PlanDiagGrayChase2CcsdsAndDminTail(t *testing.T) {
+func TestPlanDiagGrayChase2CcsdsAndDminTail(t *testing.T) {
 	ctx, err := bobcat.NewContext(bobcat.ISAAuto, 0)
 	if err != nil {
 		t.Fatal(err)
@@ -1818,14 +1818,14 @@ type cgocheckEmbeddedFrame struct {
 	VarQ24 [32]uint32
 }
 
-func TestWave4R2DminTail31v32AdsbPlanCloseRaceAndEmbeddedCgocheck(t *testing.T) {
+func TestDminTail31v32AdsbPlanCloseRaceAndEmbeddedCgocheck(t *testing.T) {
 	ctx, err := bobcat.NewContext(bobcat.ISAAuto, bobcat.FlagExperimentalADSB)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer ctx.Close()
 
-	// 1. R1-P0-01 + R1-P1-04: DMIN_TAIL 31-vs-32 nonzero post-scale reference gate & geometry metadata
+	// 1. DMIN_TAIL 31-vs-32 nonzero post-scale reference gate & geometry metadata
 	osdDminP := bobcat.OsdParams{
 		Profile: bobcat.OsdEBCH128,
 		Order:   2,
@@ -1939,7 +1939,7 @@ func TestWave4R2DminTail31v32AdsbPlanCloseRaceAndEmbeddedCgocheck(t *testing.T) 
 			err, repDmin.Verify.LogPostRatio, repStock.Verify.LogPostRatio)
 	}
 
-	// 2. R1-P1-08: Stale SoftDiag cleared after standalone Verify and after early validation failure
+	// 2. Stale SoftDiag cleared after standalone Verify and after early validation failure
 	vNeed, err := bobcat.VerifyWorkspaceBytes(4)
 	if err != nil {
 		t.Fatal(err)
@@ -1992,7 +1992,7 @@ func TestWave4R2DminTail31v32AdsbPlanCloseRaceAndEmbeddedCgocheck(t *testing.T) 
 		t.Fatalf("expected SoftDiag cleared after early validation error, got %v", err)
 	}
 
-	// 3. R1-P1-01: Compiled ADS-B Plan DecodedBytes() == 14 round-trip
+	// 3. Compiled ADS-B Plan DecodedBytes() == 14 round-trip
 	adsbP := bobcat.AdsbParams{
 		Flags:        bobcat.FlagExperimentalADSB,
 		KnownAddress: bobcat.NoIndex,
@@ -2047,7 +2047,7 @@ func TestWave4R2DminTail31v32AdsbPlanCloseRaceAndEmbeddedCgocheck(t *testing.T) 
 		t.Fatalf("Plan.DecodeSoft(ADSB) output mismatch")
 	}
 
-	// 4. R1-P0-04: Concurrent batch-1 Plan.DecodeSoft + Plan.Close race test (zero deadlock)
+	// 4. Concurrent batch-1 Plan.DecodeSoft + Plan.Close race test (zero deadlock)
 	rxClean := bobcat.Rx{
 		Policy:    pol,
 		Data:      bobcat.LLRInt16(llrs),
@@ -2144,7 +2144,7 @@ func TestWave4R2DminTail31v32AdsbPlanCloseRaceAndEmbeddedCgocheck(t *testing.T) 
 		t.Fatalf("expected >= 1 concurrent Plan.DecodeSoft call to succeed before Close()")
 	}
 
-	// 5. R1-P1-15: Embedded arrays inside pointer-bearing Go heap struct under GOEXPERIMENT=cgocheck2
+	// 5. Embedded arrays inside pointer-bearing Go heap struct under GOEXPERIMENT=cgocheck2
 	tagVal := 42
 	peer := &cgocheckEmbeddedFrame{Tag: &tagVal}
 	holder := &cgocheckEmbeddedFrame{Next: peer, Tag: &tagVal}
@@ -2213,7 +2213,7 @@ func TestWave4R2DminTail31v32AdsbPlanCloseRaceAndEmbeddedCgocheck(t *testing.T) 
 	runtime.KeepAlive(peer)
 }
 
-func TestWave4R3DiagSafetyZeroWorkspaceAndRsBounds(t *testing.T) {
+func TestDiagSafetyZeroWorkspaceAndRsBounds(t *testing.T) {
 	ctx, err := bobcat.NewContext(bobcat.ISAAuto, 0)
 	if err != nil {
 		t.Fatal(err)

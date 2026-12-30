@@ -4,7 +4,7 @@
 """CMake native shared-library builder for catid/bobcat Python bindings.
 
 Uses the exact root CMakeLists.txt object graph so per-TU SIMD isolation,
--fno-exceptions/-fno-rtti/-fno-lto flags, and the 67-symbol BOBCAT_1.0 ELF
+-fno-exceptions/-fno-rtti/-fno-lto flags, and the 67-symbol BOBCAT_SOFT_DECISION_1.0 ELF
 version script are preserved identically. Strips any poisoned host aggregate
 flags (-march=native, -mcpu=native, -mtune=native, -flto*, -fexceptions,
 -frtti) from the environment before invoking CMake.
@@ -387,7 +387,7 @@ def _configure_windows_clang_cl_cmake_defs(
     *,
     has_ninja: bool | None = None,
 ) -> list[str]:
-    """Select Windows CMake generator/toolset flags cleanly for clang-cl (R4-P1-04, R5-P1-04, R5-P2-03)."""
+    """Select Windows CMake generator/toolset flags cleanly for clang-cl."""
     defs = _strip_compiler_path_defs(list(extra_cmake_defs))
     gen_env = env.get("CMAKE_GENERATOR", "").strip()
     gen_low = gen_env.lower()
@@ -423,7 +423,7 @@ def _configure_windows_clang_cl_cmake_defs(
         env.pop("CXX", None)
         defs.extend(["-T", "ClangCL"])
     elif gen_low in _WINDOWS_COMPILER_PATH_GENERATORS:
-        # R5-P1-04: Normalize BOTH C and C++ compilers to the shared resolved clang-cl path while
+        # Normalize BOTH C and C++ compilers to the shared resolved clang-cl path while
         # preserving any -DCMAKE_{C,CXX}_COMPILER_LAUNCHER entries already in defs.
         defs.append(f"-DCMAKE_C_COMPILER={win_clang_cl}")
         defs.append(f"-DCMAKE_CXX_COMPILER={win_clang_cl}")
@@ -465,7 +465,7 @@ _BOBCAT_OWNED_MARKER = ".bobcat_build_owned"
 
 
 def _write_text_atomic(dst: pathlib.Path, content: str) -> None:
-    """Atomically write a text file using a unique temp file in the destination directory (R5-P2-04)."""
+    """Atomically write a text file using a unique temp file in the destination directory."""
     fd, tmp_name = tempfile.mkstemp(
         dir=str(dst.parent),
         prefix=f"{dst.name}.",
@@ -484,7 +484,7 @@ def _write_text_atomic(dst: pathlib.Path, content: str) -> None:
 
 
 def _prepare_build_dir_for_sig(bdir: pathlib.Path, cfg_sig: str) -> tuple[pathlib.Path, pathlib.Path]:
-    """Return an isolated Bobcat-owned build subdirectory keyed by cfg_sig (R5-P0-01, R5-P1-01).
+    """Return an isolated Bobcat-owned build subdirectory keyed by cfg_sig.
 
     Never deletes or iterates over sibling files in a caller-supplied --build-dir, and never
     silently ignores removal failures when resetting a Bobcat-owned subdirectory.

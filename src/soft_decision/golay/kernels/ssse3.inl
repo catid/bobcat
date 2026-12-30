@@ -165,9 +165,9 @@ static void syndrome_acs_impl(
                 for (uint32_t i = 0u; i < nxt_sz; i += 4u) {
                     const __m128i v0 = _mm_add_epi32(_mm_load_si128(reinterpret_cast<const __m128i *>(cur + i)), vc0);
                     const __m128i raw1 = _mm_load_si128(reinterpret_cast<const __m128i *>(cur + (i ^ vec_xor)));
-                    const __m128i v1 = _mm_add_epi32(_mm_shuffle_epi8(raw1, shuf), vc1);
-                    const __m128i gt = _mm_cmpgt_epi32(v0, v1);
-                    const __m128i mn = _mm_or_si128(_mm_and_si128(gt, v1), _mm_andnot_si128(gt, v0));
+                    const __m128i lane_word_1 = _mm_add_epi32(_mm_shuffle_epi8(raw1, shuf), vc1);
+                    const __m128i gt = _mm_cmpgt_epi32(v0, lane_word_1);
+                    const __m128i mn = _mm_or_si128(_mm_and_si128(gt, lane_word_1), _mm_andnot_si128(gt, v0));
                     _mm_store_si128(reinterpret_cast<__m128i *>(nxt + i), mn);
                     const __m128i b32 = _mm_and_si128(gt, one32);
                     const __m128i p16 = _mm_packs_epi32(b32, b32);
@@ -179,9 +179,9 @@ static void syndrome_acs_impl(
             uint32_t i = 0u;
             for (; i + 4u <= nxt_sz; i += 4u) {
                 const __m128i v0 = _mm_add_epi32(_mm_load_si128(reinterpret_cast<const __m128i *>(cur + i)), vc0);
-                const __m128i v1 = _mm_add_epi32(_mm_loadu_si128(reinterpret_cast<const __m128i *>(cur + nxt_sz + i)), vc1);
-                const __m128i gt = _mm_cmpgt_epi32(v0, v1);
-                const __m128i mn = _mm_or_si128(_mm_and_si128(gt, v1), _mm_andnot_si128(gt, v0));
+                const __m128i lane_word_1 = _mm_add_epi32(_mm_loadu_si128(reinterpret_cast<const __m128i *>(cur + nxt_sz + i)), vc1);
+                const __m128i gt = _mm_cmpgt_epi32(v0, lane_word_1);
+                const __m128i mn = _mm_or_si128(_mm_and_si128(gt, lane_word_1), _mm_andnot_si128(gt, v0));
                 _mm_store_si128(reinterpret_cast<__m128i *>(nxt + i), mn);
                 const __m128i b32 = _mm_and_si128(gt, one32);
                 const __m128i p16 = _mm_packs_epi32(b32, b32);

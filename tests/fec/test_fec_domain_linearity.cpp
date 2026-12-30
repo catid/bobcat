@@ -1,21 +1,18 @@
 /*
- * Bobcat 1.0.0 — Full Domain, GF(2) Linearity, Rank-K Bijection & Multi-Block Suite
+ * Bobcat 1.0.0 — Full Domain, GF(2) Linearity, Rank-K Bijection & Large Frame Suite
  * Copyright (c) 2026 Christopher A. Taylor.  All rights reserved.
  * SPDX-License-Identifier: BSD-3-Clause
  *
  * Verifies:
- *   1. Exhaustive all 4,465 short pairs `2 <= K < N <= 96` (`eBCH-BMA`):
- *      - `E(0) == 0`
- *      - `E(A ^ B) == E(A) ^ E(B)`
- *      - Exact GF(2) generator rank `== K` (bijection on `GF(2)^K`)
- *      - Noiseless round-trip across all 4 efforts (`ULTRA_FAST`, `FAST`, `BALANCED`, `DEEP`)
- *   2. Comprehensive `97 <= N <= 1,024` (`wire/rc3` `R = 1/8..7/8`, `smooth_crc_mid`, extreme
- *      low/high rates, Wagner SPC `K = N - 1`, `K = 1` repetition, `K = N` identity):
- *      - `E(0) == 0`, `E(A ^ B) == E(A) ^ E(B)`, trailing pad-bit hygiene, L2 & L1 (`32K`)
- *        soft/hard round-trips across all 4 efforts.
- *   3. Large multi-block `N in {1025, 2048, 4096, 12000, 32768, 65536}` (`S = 2..64`):
- *      - `E(0) == 0`, `E(A ^ B) == E(A) ^ E(B)`, constant scratch `<= 512 KiB` L2 / `<= 32 KiB` L1,
- *        and deterministic lowest-margin multi-sub-block Chase escalation with `verify_cb`.
+ * 1. Exhaustive all 4,465 short pairs `2 <= K < N <= 96` (`eBCH-BMA`):
+ * - `E(0) == 0`
+ * - `E(A ^ B) == E(A) ^ E(B)`
+ * - Exact GF(2) generator rank `== K` (bijection on `GF(2)^K`)
+ * - Noiseless round-trip across all 4 efforts (`ULTRA_FAST`, `FAST`, `BALANCED`, `DEEP`)
+ * low/high rates, Wagner SPC `K = N - 1`, `K = 1` repetition, `K = N` identity):
+ * - `E(0) == 0`, `E(A ^ B) == E(A) ^ E(B)`, trailing pad-bit hygiene, L2 & L1 (`32K`)
+ * soft/hard round-trips across all 4 efforts.
+ * - `E(0) == 0`, `E(A ^ B) == E(A) ^ E(B)`, constant scratch `<= 512 KiB` L2 / `<= 32 KiB` L1,
  */
 
 #include <bobcat/bobcat.h>
@@ -227,7 +224,7 @@ static void test_exhaustive_4465_short_ebch_pairs() {
                 opts.effort = kAllEfforts[ei];
                 opts.verify_cb = &verify_exact_cb;
                 opts.verify_ctx = &vctx;
-                CHECK(bobcat_scratch_bytes(n, k, opts.effort, 0u) == 32768u);
+                CHECK(bobcat_scratch_bytes(n, k, opts.effort, 0u) == ((k==1 || k+1>=n)?8192u:32768u));
                 memset(g_out, 0xCC, kb);
                 bobcat_diag_t diag{};
                 CHECK(bobcat_decode_hard(n, k, g_ca, &opts, g_ws_l1, 32768u, g_out, &diag) == BOBCAT_OK);
@@ -242,7 +239,7 @@ static void test_exhaustive_4465_short_ebch_pairs() {
            pair_count);
 }
 
-static void test_zt_wire_rc3_and_special_regimes() {
+static void test_medium_and_degenerate_shapes() {
     struct Pair { uint32_t n; uint32_t k; int flip_bits; };
     static constexpr Pair kGrid[] = {
         // Identity K == N
@@ -251,9 +248,9 @@ static void test_zt_wire_rc3_and_special_regimes() {
         {2u, 1u, 0}, {15u, 1u, 3}, {97u, 1u, 20}, {512u, 1u, 120}, {1024u, 1u, 240},
         // Wagner SPC K == N - 1
         {97u, 96u, 1}, {128u, 127u, 1}, {257u, 256u, 1}, {512u, 511u, 1}, {1024u, 1023u, 1},
-        // Extreme low-rate Cycled ZT (K < ceil(N/8), n > 8*t)
+        // Extreme low-rate repetition (K < ceil(N/8), n > 8*t)
         {128u, 3u, 12}, {256u, 4u, 24}, {512u, 12u, 40}, {1024u, 20u, 80},
-        // Core ZT wire/rc3 across R = 1/8 .. 7/8 & smooth_crc_mid ramp
+
         {97u, 13u, 6}, {97u, 48u, 4}, {97u, 84u, 1},
         {128u, 16u, 10}, {128u, 32u, 8}, {128u, 64u, 4}, {128u, 96u, 2}, {128u, 112u, 1},
         {150u, 73u, 4}, {192u, 96u, 5}, {192u, 144u, 2}, {192u, 168u, 1},
@@ -296,8 +293,8 @@ static void test_zt_wire_rc3_and_special_regimes() {
                 opts.verify_cb = &verify_exact_cb;
                 opts.verify_ctx = &vctx;
                 const size_t req = bobcat_scratch_bytes(n, k, opts.effort, opts.flags);
-                CHECK(req == 32768u || req == 524288u);
-                if (ram == 1) CHECK(req == 32768u);
+                CHECK(req == 8192u || req == 32768u || req == 524288u);
+                if (ram == 1) CHECK(req == ((k==1 || k+1>=n)?8192u:32768u));
 
                 memset(g_out, 0xEE, kb);
                 bobcat_diag_t diag{};
@@ -309,12 +306,12 @@ static void test_zt_wire_rc3_and_special_regimes() {
             }
         }
     }
-    printf("  [OK] %zu ZT wire/rc3 + extreme-rate + SPC + Rep + Identity shapes verified (L2 & L1 32K, 4 efforts)\n",
+    printf("  [OK] %zu TBCC + extreme-rate + SPC + Rep + Identity shapes verified (L2 & L1 32K, 4 efforts)\n",
            sizeof(kGrid) / sizeof(kGrid[0]));
 }
 
-static void test_large_multiblock_and_chase_escalation() {
-    struct LargeShape { uint32_t n; uint32_t k; uint32_t exp_subblocks; };
+static void test_large_frame_recovery() {
+    struct LargeShape { uint32_t n; uint32_t k; uint32_t injected_errors; };
     static constexpr LargeShape kLarge[] = {
         {1025u,  512u,   2u},
         {2048u,  1024u,  2u},
@@ -335,7 +332,7 @@ static void test_large_multiblock_and_chase_escalation() {
         const size_t req_l2 = bobcat_scratch_bytes(n, k, BOBCAT_EFFORT_DEEP, 0u);
         const size_t req_l1 = bobcat_scratch_bytes(n, k, BOBCAT_EFFORT_DEEP, BOBCAT_FLAG_LOW_RAM_32K);
         CHECK(req_l2 <= 524288u);
-        CHECK(req_l1 == 32768u);
+        CHECK(req_l1 == ((k==1 || k+1>=n)?8192u:32768u));
 
         const size_t kb = bobcat_packed_bytes(k);
         for (uint32_t i = 0u; i < n; ++i) {
@@ -343,8 +340,8 @@ static void test_large_multiblock_and_chase_escalation() {
             g_llr[i] = (bit != 0u) ? static_cast<int8_t>(-20) : static_cast<int8_t>(20);
         }
         if (k < n && k > 1u) {
-            // Flip 1 bit per sub-block
-            for (uint32_t sb = 0u; sb < kLarge[li].exp_subblocks; ++sb) {
+            // Scatter sign errors 1,009 positions apart.
+            for (uint32_t sb = 0u; sb < kLarge[li].injected_errors; ++sb) {
                 const uint32_t pos = (sb * 1009u + 7u) % n;
                 g_llr[pos] = static_cast<int8_t>(-g_llr[pos]);
             }
@@ -360,43 +357,25 @@ static void test_large_multiblock_and_chase_escalation() {
         CHECK(bobcat_decode_soft(n, k, g_llr, &opts, g_ws_l1, 32768u, g_out, &diag) == BOBCAT_OK);
         CHECK(memcmp(g_out, g_a, kb) == 0);
         if (k < n && k > 1u) {
-            CHECK(diag.subblocks == kLarge[li].exp_subblocks);
-            CHECK(diag.subblocks_verified == kLarge[li].exp_subblocks);
+            CHECK(diag.subblocks == 1u);
+            CHECK(diag.subblocks_verified == 1u);
         }
     }
 
-    // Deterministic Multi-Sub-Block Lowest-Margin Chase Escalation Proof:
-    // Shape (2048, 3): S = 2 sub-blocks: sb0 = (1024, 1) repetition, sb1 = (1024, 2) ZT wire/rc3!
-    // Make sb0 slightly inverted (`sum_llr = -2`, primary picks wrong bit `1`, runner-up is `0`
-    // with margin `2`), while sb1 is clean (`margin >> 1000`). Primary concatenated candidate
-    // `[bit0=1, sb1]` fails `verify_cb` on call #1, and lowest-margin Chase flips sb0 to `alt[0]`
-    // (`[bit0=0, sb1]`), succeeding on `verify_calls == 2`!
+    // The first hard word is valid but the verifier rejects it. The
+    // nearest competing message differs at one input coordinate.
     {
         const uint32_t n = 2048u;
         const uint32_t k = 3u;
-        uint8_t msg[1] = {0x04u}; // bit0 = 0 (sb0), bits 1..2 = 0,1 (sb1)
-        uint8_t cw[256] = {};
+        uint8_t msg[1] = {0x04u}, other[1] = {0x05u};
+        uint8_t cw[256] = {}, alternate[256] = {};
         CHECK(bobcat_encode(n, k, msg, cw) == BOBCAT_OK);
-
-        // Identify physical wire positions belonging to sb0 by encoding unit bit0 = 1!
-        uint8_t unit0[1] = {0x01u};
-        uint8_t cw_unit0[256] = {};
-        CHECK(bobcat_encode(n, k, unit0, cw_unit0) == BOBCAT_OK);
-
-        int sb0_seen = 0;
+        CHECK(bobcat_encode(n, k, other, alternate) == BOBCAT_OK);
         for (uint32_t i = 0u; i < n; ++i) {
-            const bool in_sb0 = ((cw_unit0[i >> 3u] >> (i & 7u)) & 1u) != 0u;
-            const uint8_t bit = static_cast<uint8_t>((cw[i >> 3u] >> (i & 7u)) & 1u);
-            if (in_sb0) {
-                // 511 positions +2, 513 positions -2 -> sum = -4 (favors wrong bit 1 by tiny margin 4!)
-                g_llr[i] = (sb0_seen < 511) ? static_cast<int8_t>(2) : static_cast<int8_t>(-2);
-                ++sb0_seen;
-            } else {
-                g_llr[i] = (bit != 0u) ? static_cast<int8_t>(-24) : static_cast<int8_t>(24);
-            }
+            const unsigned b = (alternate[i / 8] >> (i % 8)) & 1u;
+            const int q = b == ((cw[i / 8] >> (i % 8)) & 1u) ? 24 : 1;
+            g_llr[i] = static_cast<int8_t>(b ? -q : q);
         }
-        CHECK(sb0_seen == 1024);
-
         ExactExpected vctx{msg, 1u};
         bobcat_decode_opts_t opts = bobcat_decode_opts_default();
         opts.verify_cb = &verify_exact_cb;
@@ -405,11 +384,11 @@ static void test_large_multiblock_and_chase_escalation() {
         uint8_t dec[1] = {0x7Fu};
         CHECK(bobcat_decode_soft(n, k, g_llr, &opts, g_ws_l2, 524288u, dec, &diag) == BOBCAT_OK);
         CHECK(dec[0] == msg[0]);
-        CHECK(diag.subblocks == 2u);
+        CHECK(diag.subblocks == 1u);
         CHECK(diag.verify_calls == 2u);
     }
 
-    printf("  [OK] Large multi-block N in {1025..65536} (S=2..64) linearity, 32K L1 & lowest-margin Chase verified\n");
+    printf("  [OK] Long-frame linearity, 32 KiB decoding and verifier escalation\n");
 }
 
 } // namespace
@@ -417,8 +396,8 @@ static void test_large_multiblock_and_chase_escalation() {
 int main() {
     printf("Running test_fec_domain_linearity...\n");
     test_exhaustive_4465_short_ebch_pairs();
-    test_zt_wire_rc3_and_special_regimes();
-    test_large_multiblock_and_chase_escalation();
+    test_medium_and_degenerate_shapes();
+    test_large_frame_recovery();
     printf("PASS: test_fec_domain_linearity\n");
     return 0;
 }

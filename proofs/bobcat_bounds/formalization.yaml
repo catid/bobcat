@@ -30,7 +30,7 @@ project:
     separation, path-distinct 1T-pass WAVA second-path gap global circular-ML
     certificates, and FM0/Miller line-code trellises, HF systematic LDPC kernels,
     clamp-for-min-only layered min-sum with dual parity closure, QRN odd monotone
-    clipping, VARA QC-LDPC uniqueness, 4-cycle freedom, RV0 distance, nested
+    clipping, VARA QC-LDPC uniqueness, absence of length-four loops, RV0 distance, nested
     IR-HARQ prefixes, motherLen = 4k incremental LLR combining, and 16-bit
     seenMask replay/calibration immunity, Verify-Then-Commit (VTC) non-mutation,
     RS1B multi-word pre-validated sequential commit-loop refinement, and
@@ -82,7 +82,7 @@ status:
 automation:
   methods:
     - method: "agent"
-      models: ["gemini-4-carbon-high"]
+      models: ["Gemini 4"]
       framework: "Antigravity CLI"
       tool_setup: >-
         Lean v4.35.0-rc2 (zero-Mathlib empty-dependency manifest) with
@@ -104,7 +104,7 @@ automation:
   notes: >-
     Every finite field, GFNI qword-lane matrix, Golay and Mode S weight
     certificate, Q16 log-sum-exp interval bound, eBCH(128,64) cyclotomic
-    factorization, syndrome-cut trellis, and QC-LDPC 4-cycle and RV0 distance
+    factorization, syndrome-cut trellis, and QC-LDPC short loops and RV0 distance
     proof reduces strictly inside Lean's trusted kernel without compiler-trust
     shortcuts.
 
@@ -418,7 +418,7 @@ alignment:
       lean: "BobcatBounds.qc_systematic_unique"
       module: "BobcatBounds.HF"
       status: "proved"
-    - source: "Ledger 58 (M4): VARA QC-LDPC Five-Lift 4-Cycle Freedom and Punctured RV0 Distance >= 4"
+    - source: "Ledger 58 (M4): VARA QC-LDPC Five-Lift Absence of Length-Four Loops and Punctured RV0 Distance >= 4"
       lean: "BobcatBounds.qc_lifts_no_four_cycles"
       module: "BobcatBounds.HF"
       status: "proved"
@@ -454,23 +454,23 @@ alignment:
       lean: "BobcatBounds.wava_second_path_gap_ml"
       module: "BobcatBounds.Trellis"
       status: "proved"
-    - source: "Ledger 67 (V2): Algebraic eBCH(128,113,6) GF(2^7) and eBCH(256,239,6) GF(2^8) Degree-2 Artin-Schreier Quadratic Locator Equivalence"
+    - source: "Ledger 67: Algebraic eBCH(128,113,6) GF(2^7) and eBCH(256,239,6) GF(2^8) Degree-2 Artin-Schreier Quadratic Locator Equivalence"
       lean: "BobcatBounds.ebch_t2_quadratic_locator_iff"
       module: "BobcatBounds.TPC"
       status: "proved"
-    - source: "Ledger 68 (V2): 2D Turbo Product Code Minimum Distance d_prod = 6 * 6 = 36 for eBCH(128,113,6)^2 and eBCH(256,239,6)^2"
+    - source: "Ledger 68: 2D Turbo Product Code Minimum Distance d_prod = 6 * 6 = 36 for eBCH(128,113,6)^2 and eBCH(256,239,6)^2"
       lean: "BobcatBounds.tpc_product_distance_36"
       module: "BobcatBounds.TPC"
       status: "proved"
-    - source: "Ledger 69 (V2): 16-Step Reflected-Gray Chase Syndrome-Walk Exactness and Clamped Two-Polarity Pyndiah Int16 Extrinsic Safety"
+    - source: "Ledger 69: 16-Step Reflected-Gray Chase Syndrome-Walk Exactness and Clamped Two-Polarity Pyndiah Int16 Extrinsic Safety"
       lean: "BobcatBounds.tpc_gray_syndrome_extrinsic_sound"
       module: "BobcatBounds.TPC"
       status: "proved"
-    - source: "Ledger 70 (V2): Dual-Gate Product-Code d >= 36 Omitted-Shell Enclosure, Multi-Look Neyman-Pearson False-Alarm Bound, and VTC Ticket Soundness"
+    - source: "Ledger 70: Dual-Gate Product-Code d >= 36 Omitted-Shell Enclosure, Multi-Look Neyman-Pearson False-Alarm Bound, and VTC Ticket Soundness"
       lean: "BobcatBounds.tpc_dual_tail_vtc_sound"
       module: "BobcatBounds.TPC"
       status: "proved"
-    - source: "Ledger 71 (V2): ISO/IEC 18004 QR Model 2 Two-Group De-Interleaving Bijection and All-or-Nothing Multi-Block Atomic Commit"
+    - source: "Ledger 71: ISO/IEC 18004 QR Model 2 Two-Group De-Interleaving Bijection and All-or-Nothing Multi-Block Atomic Commit"
       lean: "BobcatBounds.qr_model2_deinterleave_bijection_atomic"
       module: "BobcatBounds.TPC"
       status: "proved"

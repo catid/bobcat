@@ -254,14 +254,14 @@ private theorem binDot_xor_left {m : Nat} (u1 u2 v : Fin m → Bool) :
   dsimp only
   cases u1 t <;> cases u2 t <;> cases v t <;> rfl
 
-private theorem binDot_xor_right {m : Nat} (u v1 v2 : Fin m → Bool) :
-    binDot u (fun t => xor (v1 t) (v2 t)) = xor (binDot u v1) (binDot u v2) := by
+private theorem binDot_xor_right {m : Nat} (u value_1 value_2 : Fin m → Bool) :
+    binDot u (fun t => xor (value_1 t) (value_2 t)) = xor (binDot u value_1) (binDot u value_2) := by
   unfold binDot
   rw [← foldl_xor_add]
   apply foldl_xor_congr
   intro t _
   dsimp only
-  cases u t <;> cases v1 t <;> cases v2 t <;> rfl
+  cases u t <;> cases value_1 t <;> cases value_2 t <;> rfl
 
 private theorem binDot_zero_right {m : Nat} (u : Fin m → Bool) :
     binDot u (fun _ => false) = false := by
@@ -4401,10 +4401,10 @@ theorem osd_byte_dp_tail_conservative :
             show ¬(2 < 2) by omega, show (2 == 2) = true from rfl]
           cases h2 : dp 2 with
           | none => rw [h2] at h; cases h
-          | some v2 =>
-              have hInner : (logaddHiWith kLogAddCeilQ16 (some v2) (Option.map (· + 0) (some v2))).isSome = true :=
-                osd_logaddHi_isSome_left v2 _
-              cases hInEq : logaddHiWith kLogAddCeilQ16 (some v2) (Option.map (· + 0) (some v2)) with
+          | some value_2 =>
+              have hInner : (logaddHiWith kLogAddCeilQ16 (some value_2) (Option.map (· + 0) (some value_2))).isSome = true :=
+                osd_logaddHi_isSome_left value_2 _
+              cases hInEq : logaddHiWith kLogAddCeilQ16 (some value_2) (Option.map (· + 0) (some value_2)) with
               | none => rw [hInEq] at hInner; cases hInner
               | some vIn => exact osd_logaddHi_isSome_left vIn _
     have hStep2Some : (osdLogDpRunHiWith kLogAddCeilQ16 2 (List.replicate 2 0) osdLogDpInit 2).isSome = true := by decide

@@ -3,22 +3,12 @@
  * Copyright (c) 2026 Christopher A. Taylor.  All rights reserved.
  * SPDX-License-Identifier: BSD-3-Clause
  *
- * Covers:
- *   1. High-SNR monotonicity & single-call (`max_verify_calls == 1`) Fano gate
- *      across `max_verify_calls in {1, 2, 4, 8, 64}` x 4 efforts x `{L2, LOW_RAM_32K}`
- *      on `(224, 104)`, `(224, 142)`, `(224, 168)`, `(128, 64)`, `(256, 192)`,
- *      `(512, 256)`, `(1024, 512)`, and `S = 2` `(2048, 1024)`, plus `--astra-25k`
- *      25,000-frame/cell certification across all 8 high-SNR control points.
- *   2. Exact zero-disagreement clean greedy fastpath across ALL core ZT rates
- *      (`R <= 7/8`, incl. `224/168`, `256/{192,224}`, `512/{384,448}`, `1024/{768,896}`),
- *      `DEEP` with `max_verify_calls <= 8` clean shortcut (`mean |llr_q4| >= 42`),
- *      1-bit/2-bit flip single-call non-burn invariance, and `BOBCAT_FLAG_GREEDY_ONLY`
- *      (`8,192 B` single-block / `32,768 B` multi-subblock & eBCH).
- *   3. Spatial 2x2-quad `bobcat_glare_filter_quads224_q4` (`bobcat::filter_quads`)
- *      and vectorized `bobcat_glare_filter_q4(sat_mask != NULL)` bit-exact parity
- *      against standalone reference across partial/full tiles, glare pedestals,
- *      steep gradients, saturation masks, and invalid/overlapping buffer rejection.
- *   4. `-DBOBCAT_SLIM_ZT=ON` (`BOBCAT_SLIM_ZT_TEST`) profile enforcement.
+ * 1. Delivery and verification limits across efforts and memory settings.
+ * 2. Clean and corrupted frames with the 8 KiB greedy option.
+ * 3. Spatial 2x2-quad `bobcat_glare_filter_quads224_q4` (`bobcat::filter_quads`)
+ * and vectorized `bobcat_glare_filter_q4(sat_mask != NULL)` bit-exact parity
+ * against standalone reference across partial/full tiles, glare pedestals,
+ * steep gradients, saturation masks, and invalid/overlapping buffer rejection.
  */
 
 #include <bobcat/bobcat.hpp>
@@ -93,8 +83,8 @@ static void fill_random_bits(uint64_t &rng, uint32_t k_bits, uint8_t *dst) noexc
 }
 
 // Modulate LSB-first codeword over BPSK AWGN at `ebn0_db` into Bobcat Q4 LLRs:
-//   x = +1 (bit 0) or -1 (bit 1), Es/N0 = (k/n) * 10^(ebn0_db/10), sigma^2 = 1 / (2 * Es/N0),
-//   LLR = ln(P(0)/P(1)) = 2 * y / sigma^2, Q4 = clamp(llround(8 * LLR), -127, 127).
+// x = +1 (bit 0) or -1 (bit 1), Es/N0 = (k/n) * 10^(ebn0_db/10), sigma^2 = 1 / (2 * Es/N0),
+// LLR = ln(P(0)/P(1)) = 2 * y / sigma^2, Q4 = clamp(llround(8 * LLR), -127, 127).
 static void modulate_awgn_q4(
     uint64_t &rng,
     const uint8_t *cw,
@@ -586,14 +576,13 @@ static void test_glare_filter_quads224_and_vectorized_sat() {
 }
 
 // ============================================================================
-// 2. Clean Greedy (`R <= 7/8`), `DEEP/<=8` Clean Shortcut, `BOBCAT_FLAG_GREEDY_ONLY` & `SLIM_ZT`
 // ============================================================================
-static void test_clean_greedy_deep8_greedy_only_and_slim_zt(bool print_perf) {
+static void test_clean_greedy_deep8_greedy_only(bool print_perf) {
     struct Shape {
         uint32_t n;
         uint32_t k;
     };
-    static constexpr Shape kSlimShapes[] = {
+    static constexpr Shape kCoreShapes[] = {
         {128u,  64u},
         {224u,  104u},
         {224u,  142u},
@@ -616,7 +605,6 @@ static void test_clean_greedy_deep8_greedy_only_and_slim_zt(bool print_perf) {
         {224u,  1u},
         {64u,   1u},
     };
-#if !defined(BOBCAT_SLIM_ZT_TEST)
     static constexpr Shape kFullOnlyShapes[] = {
         {64u,   32u},
         {96u,   48u},
@@ -626,7 +614,6 @@ static void test_clean_greedy_deep8_greedy_only_and_slim_zt(bool print_perf) {
         {4096u, 4096u},
         {2048u, 1u},
     };
-#endif
 
     static constexpr bobcat_effort_t kEfforts[4] = {
         BOBCAT_EFFORT_ULTRA_FAST,
@@ -664,11 +651,7 @@ static void test_clean_greedy_deep8_greedy_only_and_slim_zt(bool print_perf) {
                     opts.verify_cb = &verify_exact_count_cb;
                     opts.verify_ctx = &vctx;
                     const size_t req = bobcat_scratch_bytes(n, k, eff, fl);
-#if defined(BOBCAT_SLIM_ZT_TEST)
-                    CHECK(req == 32768u);
-#else
-                    CHECK(req == 32768u || req == 524288u);
-#endif
+                    CHECK(req == 8192u || req == 32768u || req == 524288u);
                     void *ws = (req <= 32768u) ? static_cast<void *>(g_ws_l1) : static_cast<void *>(g_ws_l2);
                     std::memset(out, 0xEE, kb);
                     bobcat_diag_t diag{};
@@ -679,14 +662,10 @@ static void test_clean_greedy_deep8_greedy_only_and_slim_zt(bool print_perf) {
             }
         }
 
-        // `BOBCAT_FLAG_GREEDY_ONLY`: clean frame succeeds inside exact 8 KiB (or 32 KiB for eBCH / S >= 2)
+        // `BOBCAT_FLAG_GREEDY_ONLY`: clean frame succeeds inside exact 8 KiB
         {
             const size_t greq = bobcat_scratch_bytes(n, k, BOBCAT_EFFORT_DEEP, BOBCAT_FLAG_GREEDY_ONLY);
-            if (k == n || k == 1u || (n >= 97u && n <= 1024u)) {
-                CHECK(greq == 8192u);
-            } else {
-                CHECK(greq == 32768u);
-            }
+            CHECK(greq == 8192u);
             void *gws = (greq == 8192u) ? static_cast<void *>(g_ws_8k) : static_cast<void *>(g_ws_l1);
             ExactVerifyCtx gvctx{msg, kb, 0u, 0u};
             bobcat_decode_opts_t gopts = bobcat_decode_opts_default();
@@ -700,11 +679,8 @@ static void test_clean_greedy_deep8_greedy_only_and_slim_zt(bool print_perf) {
             CHECK(std::memcmp(out, msg, kb) == 0);
             CHECK(gdiag.verify_calls == 1u && gvctx.wrong_candidates == 0u);
 
-            // Corrupt 2 wire positions on coded ZT / multi-subblock / eBCH shapes (k >= 8 && n - k >= 16):
-            // 1) Under `BOBCAT_FLAG_GREEDY_ONLY` (even with `max_verify_calls = 64`), must reject immediately
-            //    without trellis/Fano search and leave `msg_out` 100% untouched!
-            // 2) Under normal `ULTRA_FAST` / `DEEP` with `max_verify_calls == 1`, must NOT burn the sole
-            //    verify call on a wrong greedy/Fano candidate — Viterbi ML recovers it in 1 call!
+
+            // Greedy rejection preserves output. A one-call search can still repair these errors.
             if (k >= 8u && (n - k) >= 32u) {
                 int8_t noisy[4096];
                 std::memcpy(noisy, llr, n);
@@ -745,36 +721,12 @@ static void test_clean_greedy_deep8_greedy_only_and_slim_zt(bool print_perf) {
         }
     };
 
-    for (const auto &sh : kSlimShapes) {
+    for (const auto &sh : kCoreShapes) {
         check_shape(sh.n, sh.k);
     }
-#if !defined(BOBCAT_SLIM_ZT_TEST)
     for (const auto &sh : kFullOnlyShapes) {
         check_shape(sh.n, sh.k);
     }
-#else
-    // Verify `-DBOBCAT_SLIM_ZT=ON` cleanly rejects omitted regimes with `BOBCAT_ERR_UNSUPPORTED_PROFILE`
-    static constexpr Shape kOmittedInSlim[] = {
-        {64u,   32u},
-        {96u,   48u},
-        {1024u, 960u},
-        {1024u, 1023u},
-        {2048u, 1024u},
-        {4096u, 2048u},
-    };
-    for (const auto &om : kOmittedInSlim) {
-        CHECK(bobcat_scratch_bytes(om.n, om.k, BOBCAT_EFFORT_DEEP, 0u) == 0u);
-        CHECK(bobcat_encode(om.n, om.k, msg, cw) == BOBCAT_ERR_UNSUPPORTED_PROFILE);
-        std::memset(out, 0xAA, 16u);
-        bobcat_decode_opts_t opts = bobcat_decode_opts_default();
-        opts.flags = BOBCAT_FLAG_ALLOW_UNVERIFIED;
-        CHECK(bobcat_decode_soft(om.n, om.k, llr, &opts, g_ws_l1, 32768u, out, nullptr) ==
-              BOBCAT_ERR_UNSUPPORTED_PROFILE);
-        CHECK(bobcat_decode_hard(om.n, om.k, cw, &opts, g_ws_l1, 32768u, out, nullptr) ==
-              BOBCAT_ERR_UNSUPPORTED_PROFILE);
-        CHECK(out[0] == 0xAAu);
-    }
-#endif
 
 #if defined(BOBCAT_TEST_HAS_CLOCK)
     if (print_perf) {
@@ -790,7 +742,7 @@ static void test_clean_greedy_deep8_greedy_only_and_slim_zt(bool print_perf) {
             {"(224,168) R=3/4 32K UF/64",   224u,  168u, BOBCAT_EFFORT_ULTRA_FAST, BOBCAT_FLAG_LOW_RAM_32K, 64u},
             {"(224,168) R=3/4 L2  UF/64",   224u,  168u, BOBCAT_EFFORT_ULTRA_FAST, 0u,                      64u},
             {"(224,142) 32K DEEP/8",        224u,  142u, BOBCAT_EFFORT_DEEP,       BOBCAT_FLAG_LOW_RAM_32K,  8u},
-            {"(512,256) P7 L2 DEEP/8",      512u,  256u, BOBCAT_EFFORT_DEEP,       0u,                       8u},
+            {"(512,256) TBCC L2 DEEP/8",      512u,  256u, BOBCAT_EFFORT_DEEP,       0u,                       8u},
             {"(512,384) R=3/4 L2 UF/64",    512u,  384u, BOBCAT_EFFORT_ULTRA_FAST, 0u,                      64u},
             {"(1024,768) R=3/4 L2 UF/64",  1024u,  768u, BOBCAT_EFFORT_ULTRA_FAST, 0u,                      64u},
             {"(1024,896) R=7/8 L2 UF/64",  1024u,  896u, BOBCAT_EFFORT_ULTRA_FAST, 0u,                      64u},
@@ -876,7 +828,7 @@ static void test_clean_greedy_deep8_greedy_only_and_slim_zt(bool print_perf) {
 }
 
 // ============================================================================
-// 3. High-SNR Monotonicity & Single-Call Fano Control Cells
+// 3. High-SNR Monotonicity & Single-Call Control Cells
 // ============================================================================
 static void test_high_snr_monotonicity(uint32_t frames_per_cell, bool verbose) {
     struct ControlCell {
@@ -888,17 +840,16 @@ static void test_high_snr_monotonicity(uint32_t frames_per_cell, bool verbose) {
         bool            low_ram;
     };
 
-    // Exact 8 Astra high-SNR control points (previously 489/25k, 124/25k, 49/25k, etc. misses on B=1!)
-    // plus core ZT / P7 / 1024 shapes across L2 and LOW_RAM_32K:
+
     static constexpr ControlCell kHighSnrCells[] = {
-        {"Astra#1 (224,142) +6.0dB 32K UF",  224u,  142u, 6.0, BOBCAT_EFFORT_ULTRA_FAST, true},
-        {"Astra#2 (224,142) +6.0dB L2  UF",  224u,  142u, 6.0, BOBCAT_EFFORT_ULTRA_FAST, false},
-        {"Astra#3 (224,168) +6.0dB 32K UF",  224u,  168u, 6.0, BOBCAT_EFFORT_ULTRA_FAST, true},
-        {"Astra#4 (224,168) +6.0dB L2  UF",  224u,  168u, 6.0, BOBCAT_EFFORT_ULTRA_FAST, false},
-        {"Astra#5 (224,104) +6.0dB 32K UF",  224u,  104u, 6.0, BOBCAT_EFFORT_ULTRA_FAST, true},
-        {"Astra#6 (224,142) +7.0dB 32K UF",  224u,  142u, 7.0, BOBCAT_EFFORT_ULTRA_FAST, true},
-        {"Astra#7 (224,168) +7.0dB 32K UF",  224u,  168u, 7.0, BOBCAT_EFFORT_ULTRA_FAST, true},
-        {"Astra#8 (224,142) +8.0dB 32K UF",  224u,  142u, 8.0, BOBCAT_EFFORT_ULTRA_FAST, true},
+        {"Channel#1 (224,142) +6.0dB 32K UF",  224u,  142u, 6.0, BOBCAT_EFFORT_ULTRA_FAST, true},
+        {"Channel#2 (224,142) +6.0dB L2  UF",  224u,  142u, 6.0, BOBCAT_EFFORT_ULTRA_FAST, false},
+        {"Channel#3 (224,168) +6.0dB 32K UF",  224u,  168u, 6.0, BOBCAT_EFFORT_ULTRA_FAST, true},
+        {"Channel#4 (224,168) +6.0dB L2  UF",  224u,  168u, 6.0, BOBCAT_EFFORT_ULTRA_FAST, false},
+        {"Channel#5 (224,104) +6.0dB 32K UF",  224u,  104u, 6.0, BOBCAT_EFFORT_ULTRA_FAST, true},
+        {"Channel#6 (224,142) +7.0dB 32K UF",  224u,  142u, 7.0, BOBCAT_EFFORT_ULTRA_FAST, true},
+        {"Channel#7 (224,168) +7.0dB 32K UF",  224u,  168u, 7.0, BOBCAT_EFFORT_ULTRA_FAST, true},
+        {"Channel#8 (224,142) +8.0dB 32K UF",  224u,  142u, 8.0, BOBCAT_EFFORT_ULTRA_FAST, true},
         {"Core    (128,64)  +6.0dB L2  DEEP", 128u,   64u, 6.0, BOBCAT_EFFORT_DEEP,       false},
         {"Core    (256,192) +6.5dB L2  BAL",  256u,  192u, 6.5, BOBCAT_EFFORT_BALANCED,   false},
         {"Core    (512,256) +5.5dB 32K FAST", 512u,  256u, 5.5, BOBCAT_EFFORT_FAST,       true},
@@ -979,7 +930,7 @@ static void test_high_snr_monotonicity(uint32_t frames_per_cell, bool verbose) {
     }
 
     // Paired CRN budget monotonicity check across `B in {1, 2, 4, 8, 64}` at moderate-to-high SNR (+4.0 dB Eb/N0)
-    // across all 4 efforts & {L2, LOW_RAM_32K} (including `S = 2` `(2048, 1024)` in full build!):
+
     struct MonoShape {
         uint32_t n;
         uint32_t k;
@@ -990,9 +941,7 @@ static void test_high_snr_monotonicity(uint32_t frames_per_cell, bool verbose) {
         {224u,  142u, 4.5},
         {256u,  192u, 4.5},
         {512u,  256u, 4.0},
-#if !defined(BOBCAT_SLIM_ZT_TEST)
         {2048u, 1024u, 4.0},
-#endif
     };
     static constexpr uint32_t kBudgets[5] = {1u, 2u, 4u, 8u, 64u};
     static constexpr bobcat_effort_t kMonoEffs[4] = {
@@ -1063,7 +1012,7 @@ int main(int argc, char **argv) {
     uint32_t frames = 1000u;
     bool verbose = false;
     for (int i = 1; i < argc; ++i) {
-        if (std::strcmp(argv[i], "--astra-25k") == 0) {
+        if (std::strcmp(argv[i], "--channel-25k") == 0) {
             frames = 25000u;
             verbose = true;
         } else if (std::strcmp(argv[i], "--verbose") == 0) {
@@ -1072,7 +1021,7 @@ int main(int argc, char **argv) {
     }
 
     test_glare_filter_quads224_and_vectorized_sat();
-    test_clean_greedy_deep8_greedy_only_and_slim_zt(verbose);
+    test_clean_greedy_deep8_greedy_only(verbose);
     test_high_snr_monotonicity(frames, verbose);
 
     std::printf("PASS: test_fec_dogfood_regressions (detected ISA = %s)\n",

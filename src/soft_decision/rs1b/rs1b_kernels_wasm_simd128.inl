@@ -392,26 +392,26 @@ struct Backend {
         const Vec m_hi1 = wasm_i8x16_eq(idx16, z);
 
         Vec v0 = loadu(sc->v_ribm);
-        Vec v1 = loadu(sc->v_ribm + 16u);
-        Vec v2 = loadu(sc->v_ribm + 32u);
+        Vec lane_word_1 = loadu(sc->v_ribm + 16u);
+        Vec lane_word_2 = loadu(sc->v_ribm + 32u);
         Vec v3 = loadu(sc->v_ribm + 48u);
 
         Vec w0 = wasm_v128_and(m_om0, wasm_i8x16_shuffle(z,  v0, 15, 16,17,18,19,20,21,22,23,24,25,26,27,28,29,30));
-        Vec w1 = wasm_v128_and(m_om1, wasm_i8x16_shuffle(v0, v1, 15, 16,17,18,19,20,21,22,23,24,25,26,27,28,29,30));
-        Vec w2 = wasm_i8x16_shuffle(z, v2, 15, 16,17,18,19,20,21,22,23,24,25,26,27,28,29,30);
-        Vec w3 = wasm_v128_and(m_hi1, wasm_i8x16_shuffle(v2, v3, 15, 16,17,18,19,20,21,22,23,24,25,26,27,28,29,30));
+        Vec w1 = wasm_v128_and(m_om1, wasm_i8x16_shuffle(v0, lane_word_1, 15, 16,17,18,19,20,21,22,23,24,25,26,27,28,29,30));
+        Vec w2 = wasm_i8x16_shuffle(z, lane_word_2, 15, 16,17,18,19,20,21,22,23,24,25,26,27,28,29,30);
+        Vec w3 = wasm_v128_and(m_hi1, wasm_i8x16_shuffle(lane_word_2, v3, 15, 16,17,18,19,20,21,22,23,24,25,26,27,28,29,30));
 
         uint8_t b = 1u;
         uint32_t L = 0u;
         for (uint32_t i = 0u; i < r - e; ++i) {
             const uint32_t idx = e + i;
-            const uint8_t d = extract_byte16((idx < 16u) ? v0 : v1, idx);
+            const uint8_t d = extract_byte16((idx < 16u) ? v0 : lane_word_1, idx);
 
             const Vec blo = loadu(gf.mul_lo16[b]);
             const Vec bhi = loadu(gf.mul_hi16[b]);
             Vec n0 = nibble_map(v0, blo, bhi);
-            Vec n1 = nibble_map(v1, blo, bhi);
-            Vec n2 = nibble_map(v2, blo, bhi);
+            Vec n1 = nibble_map(lane_word_1, blo, bhi);
+            Vec n2 = nibble_map(lane_word_2, blo, bhi);
             Vec n3 = nibble_map(v3, blo, bhi);
 
             if (d != 0u) {
@@ -425,8 +425,8 @@ struct Backend {
 
             const bool swap = (d != 0u) && (2u * L <= i);
             const Vec b0 = swap ? v0 : w0;
-            const Vec b1 = swap ? v1 : w1;
-            const Vec b2 = swap ? v2 : w2;
+            const Vec b1 = swap ? lane_word_1 : w1;
+            const Vec b2 = swap ? lane_word_2 : w2;
             const Vec b3 = swap ? v3 : w3;
             if (swap) {
                 L = i + 1u - L;
@@ -438,14 +438,14 @@ struct Backend {
             w3 = wasm_v128_and(m_hi1, wasm_i8x16_shuffle(b2, b3, 15, 16,17,18,19,20,21,22,23,24,25,26,27,28,29,30));
 
             v0 = n0;
-            v1 = n1;
-            v2 = n2;
+            lane_word_1 = n1;
+            lane_word_2 = n2;
             v3 = wasm_v128_and(m_hi1, n3);
         }
 
         storeu(sc->v_ribm, v0);
-        storeu(sc->v_ribm + 16u, v1);
-        storeu(sc->v_ribm + 32u, v2);
+        storeu(sc->v_ribm + 16u, lane_word_1);
+        storeu(sc->v_ribm + 32u, lane_word_2);
         storeu(sc->v_ribm + 48u, v3);
         return L;
     }

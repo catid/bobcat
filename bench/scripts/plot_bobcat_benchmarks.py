@@ -139,7 +139,11 @@ PRETTY_QUALITY_LABELS: Dict[str, Tuple[str, str]] = {
     "P_adsb_df17": ("ADS-B DF17 Soft Repair vs Hard CRC24", "HF & Wireless"),
 }
 
-RELEASE_V2_QUALITY_LABELS: Dict[str, Tuple[str, str]] = {
+# The quality CSV split is part of the deterministic simulation seed.
+QUALITY_SCHEMA = 2
+EXTENDED_SPLIT = f"release_v{QUALITY_SCHEMA}"
+
+RELEASE_EXTENDED_QUALITY_LABELS: Dict[str, Tuple[str, str]] = {
     "P_golay_m17_search": ("M17 Golay (24,12) Turyn Search vs Hard t=3", "Optical & Short"),
     "P_golay_m17_public_np": ("M17 Golay (24,12) Public NP vs Hard t=3 NP", "Optical & Short"),
 }
@@ -469,7 +473,7 @@ def validate_and_aggregate_quality_rows(
         pair = r["pair"]
         impl = r["impl"]
         sp = r.get("split", "")
-        if sp not in ("release", "release_v2"):
+        if sp not in ("release", EXTENDED_SPLIT):
             raise ValueError(f"quality.csv {r['cell']}: invalid split='{sp}'")
         splits_seen.add(sp)
         if pair not in pair_order:
@@ -570,17 +574,17 @@ def plot_coding_gains(
 ) -> None:
     curves, pair_order, rival_for_pair, splits_seen = validate_and_aggregate_quality_rows(qual_rows)
 
-    # QA-owned mandatory minimum coding gains @ FER = 0.01 (R2 P0-01/P0-05 & R3 P0-04/P0-05):
+    # QA-owned mandatory minimum coding gains @ FER = 0.01 (/& /):
     # - P_rs1b_qr44 >= 0.35 dB, P_viterbi_k7 >= 1.10 dB, P_mlse_fm0 >= 2.00 dB, P_ldpc_tc128 >= 0.70 dB,
-    #   and P_ldpc_msk80 >= 0.20 dB match docs/plans/BOBCAT_ROADMAP.md:1365-1380 public A floors.
+    # and P_ldpc_msk80 >= 0.20 dB match docs/plans/BOBCAT_ROADMAP.md:1365-1380 public A floors.
     # - P_pocsag32 >= 0.30 dB gates measured POCSAG(32,21) soft ML (odds_bits=2 + 32-bit syncword,
-    #   measured +0.364 dB in release_v2 / +0.423 dB in v1.0.0 vs BOBCAT_ROADMAP.md:1368's 1.00 dB
-    #   planning target — explicitly approved by user sign-off in AGENTS.md:21 & BOBCAT_ROADMAP.md §5.4).
+    # measured +0.364 dB in release_extended / +0.423 dB in  vs BOBCAT_ROADMAP.md:1368's 1.00 dB
+    # planning target — explicitly approved by user sign-off in AGENTS.md:21 & BOBCAT_ROADMAP.md §5.4).
     # - P_golay_m17_search >= 1.80 dB (Spec Anchor 4,096-codeword Turyn ML search vs t=3 BDD; ~+1.97 dB)
     # - P_golay_m17_public_np >= 1.50 dB (Roadmap §5.4 public H0 <= 2^-20 NP-gated M17 vs matched-H0
-    #   ref_golay_hard_t3_np, both 0 / 3,000,000 H0 accepts; ~+1.90 dB)
+    # ref_golay_hard_t3_np, both 0 / 3,000,000 H0 accepts; ~+1.90 dB)
     # - P_golay_m17 >= 1.15 dB (supplemental pol_q1 odds_bits=4 16:1 posterior-odds delivery vs ungated
-    #   56.78%-H0-accept t=3 BDD; 2M-frame Q8 asymptotic gain ~+1.273 dB, 4.5k-frame ~+1.22..1.25 dB)
+    # 56.78%-H0-accept t=3 BDD; 2M-frame Q8 asymptotic gain ~+1.273 dB, 4.5k-frame ~+1.22..1.25 dB)
     required_min_gains_db: Dict[str, float] = {
         "P_rs1b_qr44": 0.35,
         "P_qr_format_2copy": 1.80,
@@ -606,10 +610,10 @@ def plot_coding_gains(
     for req_pair in PRETTY_QUALITY_LABELS:
         if req_pair not in pair_order:
             raise ValueError(f"quality.csv missing mandatory release pair '{req_pair}'")
-    if "release_v2" in splits_seen:
-        for req_pair in RELEASE_V2_QUALITY_LABELS:
+    if EXTENDED_SPLIT in splits_seen:
+        for req_pair in RELEASE_EXTENDED_QUALITY_LABELS:
             if req_pair not in pair_order:
-                raise ValueError(f"quality.csv (release_v2) missing mandatory M17 pair '{req_pair}'")
+                raise ValueError(f"quality.csv (release_extended) missing mandatory M17 pair '{req_pair}'")
 
     gain_entries: List[Tuple[str, str, float, float, float]] = []
     for pair in pair_order:
@@ -635,7 +639,7 @@ def plot_coding_gains(
                 f"AWGN coding gain for {pair} ({gain_db:+.2f} dB; bobcat={bc_x:.2f} dB vs "
                 f"{riv}={rv_x:.2f} dB) failed required threshold {min_gain:+.2f} dB"
             )
-        lbl, fam = PRETTY_QUALITY_LABELS.get(pair, RELEASE_V2_QUALITY_LABELS.get(pair, (pair, "FEC")))
+        lbl, fam = PRETTY_QUALITY_LABELS.get(pair, RELEASE_EXTENDED_QUALITY_LABELS.get(pair, (pair, "FEC")))
         gain_entries.append((lbl, fam, gain_db, bc_x, rv_x))
 
     fam_colors = {

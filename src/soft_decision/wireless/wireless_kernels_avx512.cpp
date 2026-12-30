@@ -59,9 +59,9 @@ static void ble_demap_p4_q8_avx512(
     #pragma GCC unroll 1
     for (; i + 16u <= coded_count; i += 16u) {
         const __m512i v0 = _mm512_loadu_si512(chip_llrs_q8 + (i << 2u));
-        const __m512i v1 = _mm512_loadu_si512(chip_llrs_q8 + (i << 2u) + 32u);
+        const __m512i lane_word_1 = _mm512_loadu_si512(chip_llrs_q8 + (i << 2u) + 32u);
         const __m512i p0 = _mm512_madd_epi16(v0, weights);
-        const __m512i p1 = _mm512_madd_epi16(v1, weights);
+        const __m512i p1 = _mm512_madd_epi16(lane_word_1, weights);
         const __m512i res = _mm512_add_epi32(
             _mm512_permutex2var_epi32(p0, idx_e, p1),
             _mm512_permutex2var_epi32(p0, idx_o, p1));

@@ -1269,13 +1269,13 @@ def stmt_58_qc_lifts_no_four_cycles : Prop :=
   ∀ (i : Fin 5),
     let Z := kVaraLiftZ i
     let r7 : Fin 24 := kVaraParityRowOrder ⟨0, by decide⟩
-    (∀ (r1 r2 : Fin 24) (t1 t2 : Fin Z) (v1 v2 : Fin (32 * Z)),
+    (∀ (r1 r2 : Fin 24) (t1 t2 : Fin Z) (vertex_1 vertex_2 : Fin (32 * Z)),
       (r1 ≠ r2 ∨ t1 ≠ t2) →
-      v1 ≠ v2 →
-      varaCheckIncidence kVaraQcShifts Z r1 t1 v1 = true →
-      varaCheckIncidence kVaraQcShifts Z r1 t1 v2 = true →
-      varaCheckIncidence kVaraQcShifts Z r2 t2 v1 = true →
-      varaCheckIncidence kVaraQcShifts Z r2 t2 v2 = false) ∧
+      vertex_1 ≠ vertex_2 →
+      varaCheckIncidence kVaraQcShifts Z r1 t1 vertex_1 = true →
+      varaCheckIncidence kVaraQcShifts Z r1 t1 vertex_2 = true →
+      varaCheckIncidence kVaraQcShifts Z r2 t2 vertex_1 = true →
+      varaCheckIncidence kVaraQcShifts Z r2 t2 vertex_2 = false) ∧
     (∀ (b : Fin 8) (idx : Fin Z),
       varaBlockWeight Z (varaEncodeParity kVaraQcShifts Z (varaSysUnit b idx.val) r7) = 3) ∧
     (∀ (b1 b2 : Fin 8) (idx1 idx2 : Fin Z),
@@ -1643,7 +1643,7 @@ def stmt_64_ack_reference_sound : Prop :=
       finalMem.protectedReport = initMem.protectedReport ∧
       finalMem.protectedStoreTrace = initMem.protectedStoreTrace)
 
-/-! ### 10. Wave-6 OSD Wire-Byte Capped Q16 DP & WAVA Second-Path Gap (`IDs 65..66`) -/
+/-! ### 10. OSD Wire-Byte Capped Q16 DP & WAVA Second-Path Gap (`IDs 65..66`) -/
 
 /-- Specification `65` (`osd_byte_dp_tail_conservative`): RS physical wire-byte grouping
     (`byte_idx = col >> 3`, pure-pivot wire bytes `= +∞`) dominates bit-distance parameters,

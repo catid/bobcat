@@ -4,13 +4,12 @@
  * SPDX-License-Identifier: BSD-3-Clause
  *
  * Verifies:
- *   1. Exact `verify_cb` budget enforcement across `max_verify_calls in {0, 1, 4, 16, 17, 18, 64, 256}`
- *      (`0` overruns; `verify_cb == NULL` without `BOBCAT_FLAG_ALLOW_UNVERIFIED` fails closed
- *      with `BOBCAT_ERR_INVALID_ARG` and `0` mutations to `msg_out`).
- *   2. `known_mask` / `known_bits` pinning (`0..64` known bits across short `eBCH-BMA`,
- *      `ZT wire/rc3` L2, `ZT wire/rc3` `32K` L1, and multi-block `N > 1,024`).
- *   3. Forced-open `-5 dB` SipHash-40 false-accept sanity test (`100,000` trials -> `0` FAs).
- *   4. Layer-2 `boxplus`, `combine_xor`, `glare_filter`, and `sip40_seal/open` boundary tests.
+ * 1. Exact `verify_cb` budget enforcement across `max_verify_calls in {0, 1, 4, 16, 17, 18, 64, 256}`
+ * (`0` overruns; `verify_cb == NULL` without `BOBCAT_FLAG_ALLOW_UNVERIFIED` fails closed
+ * with `BOBCAT_ERR_INVALID_ARG` and `0` mutations to `msg_out`).
+ * 2. `known_mask` / `known_bits` pinning (`0..64` known bits across short `eBCH-BMA`,
+ * 3. Forced-open `-5 dB` SipHash-40 false-accept sanity test (`100,000` trials -> `0` FAs).
+ * 4. Layer-2 `boxplus`, `combine_xor`, `glare_filter`, and `sip40_seal/open` boundary tests.
  */
 
 #include <bobcat/bobcat.h>
@@ -93,13 +92,13 @@ static void test_budget_enforcement_and_fail_closed() {
     static constexpr uint32_t kBudgets[] = {0u, 1u, 4u, 16u, 17u, 18u, 64u, 256u};
     struct Shape { uint32_t n; uint32_t k; };
     static constexpr Shape kShapes[] = {
-        {64u,   64u},   // Identity Chase
+        {64u,   64u},   // Identity
         {64u,   1u},    // Repetition (2 hypotheses max)
         {64u,   32u},   // Short eBCH-BMA
         {128u,  127u},  // Wagner SPC
-        {256u,  128u},  // ZT wire/rc3 General
-        {512u,  256u},  // ZT wire/rc3 P7
-        {2048u, 1024u}, // Multi-block S = 2
+        {256u,  128u},  // TBCC
+        {512u,  256u},  // TBCC
+        {2048u, 1024u},
     };
 
     int8_t erased_llr[2048];
@@ -172,9 +171,9 @@ static void test_known_mask_pinning_0_to_64() {
     static constexpr Shape kShapes[] = {
         {64u,   48u},   // Short eBCH-BMA (k <= 64)
         {96u,   72u},   // Short eBCH-BMA (k > 64)
-        {256u,  128u},  // ZT wire/rc3 General
-        {512u,  256u},  // ZT wire/rc3 P7
-        {2048u, 1024u}, // Multi-block S = 2
+        {256u,  128u},  // TBCC
+        {512u,  256u},  // TBCC
+        {2048u, 1024u},
     };
     static constexpr uint32_t kPinCounts[] = {0u, 1u, 7u, 16u, 31u, 48u, 64u};
 
@@ -246,13 +245,13 @@ static void test_known_mask_pinning_0_to_64() {
             }
         }
     }
-    printf("  [OK] known_mask pinning (0..64 bits) verified across eBCH, ZT L2, ZT 32K L1 & multi-block\n");
+    printf("  [OK] known_mask pinning (0..64 bits) verified across eBCH, TBCC and Plotkin, including low memory\n");
 }
 
 static void test_sip40_100k_false_accept_sanity() {
     // 100,000 forced-open trials on pure random/adversarial `-5 dB` noise:
-    //   - 95,000 direct random framed candidates into `bobcat_sip40_open`
-    //   - 5,000 full `-5 dB` noise `bobcat_decode_soft(..., FAST)` frames with `verify_sip40_cb`
+    // - 95,000 direct random framed candidates into `bobcat_sip40_open`
+    // - 5,000 full `-5 dB` noise `bobcat_decode_soft(..., FAST)` frames with `verify_sip40_cb`
     // Expected false accepts at 40-bit MAC tag (`2^-40` per candidate): 0 / 100,000!
     SipCtx sctx{};
     sctx.n_bits = 128u;
@@ -355,7 +354,6 @@ static void test_layer2_boundaries() {
         }
     }
 
-    // 4. sip40_seal / sip40_open: minimum k_bits = 41 (1-bit payload!), domain-separation checks
     {
         uint8_t mk[16], wk[16];
         for (int i = 0; i < 16; ++i) { mk[i] = uint8_t(i + 1); wk[i] = uint8_t(i + 0x41); }

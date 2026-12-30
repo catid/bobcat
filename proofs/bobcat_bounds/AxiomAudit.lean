@@ -1408,14 +1408,14 @@ private def isDirectWrapperFreeBinding (target : Name) (e : Expr) : Bool :=
   core.getAppFn.isConstOf target && isExactEtaBVarSpine k core.getAppArgs
 
 private def verifyWitnessAuditSelfTests : CommandElabM Unit := do
-  -- Negative control 1 (R3-P2-07): `∃ x : Nat, x = x` MUST be rejected as trivial
+  -- Negative control 1: `∃ x : Nat, x = x` MUST be rejected as trivial
   let natTy := mkConst ``Nat
   let eqReflBody := Expr.lam `x natTy (mkApp3 (mkConst ``Eq [Level.one]) natTy (.bvar 0) (.bvar 0)) .default
   let vacExists := mkApp2 (mkConst ``Exists [Level.one]) natTy eqReflBody
   if !isTrivialWitnessProp vacExists then
     throwError "AxiomAudit self-test failed: `∃ x : Nat, x = x` was not rejected by isTrivialWitnessProp"
 
-  -- Negative control 2 (R3-P2-07): dead `let _ := thm; body` MUST strip unused theorem reference
+  -- Negative control 2: dead `let _ := thm; body` MUST strip unused theorem reference
   let fakeThm := `BobcatBounds.wava_trace_closed
   let deadLet := Expr.letE `_ natTy (mkConst fakeThm) (mkConst ``Nat.zero) false
   if (collectLiveUsedConstants deadLet).contains fakeThm then

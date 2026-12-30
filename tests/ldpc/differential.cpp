@@ -714,7 +714,7 @@ static void verify_section_5_4_awgn_sensitivity_gates() {
             snrs.push_back(db);
         }
         const size_t n_pts = snrs.size();
-        // R2-P2-02: 100% deterministic, thread-schedule-independent frame count per (graph, SNR) point
+        // 100% deterministic, thread-schedule-independent frame count per (graph, SNR) point
         // (BOBCAT_DEEP_DIFF=1 runs the full uniform 1500/800 deep sweep across all points).
         struct BatchJob { size_t pi; uint32_t f_beg; uint32_t f_end; };
         std::vector<BatchJob> jobs;

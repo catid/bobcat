@@ -1660,9 +1660,9 @@ def harqCombineStep {motherLen : Nat}
              normOffsetQ16 := st.normOffsetQ16 + inp.roundNormQ16 })
     | errSt => (errSt, st)
 
-/-- General two-phase public operation execution (`Section 2.4`):
-    Phase 1 validates & stages inside `scratch` only (`0` protected stores);
-    Phase 2 commits to `protectedPayload`/`protectedReport` strictly when Phase 1 returns `some`. -/
+/-- General two-step public operation execution (`Section 2.4`):
+    Step 1 validates & stages inside `scratch` only (`0` protected stores);
+    Step 2 commits to `protectedPayload`/`protectedReport` strictly when Step 1 returns `some`. -/
 def runPublicOp {Report : Type}
     (initMem : CallerMemoryState Report)
     (stageInScratch : List (BitVec 8) → (OpStatus × List (BitVec 8) × Option (List (BitVec 8) × Report))) :
@@ -1706,7 +1706,7 @@ structure BatchCallerState (B : Nat) where
   reports : Fin B → VerifyOutcome
   scratch : List (BitVec 8)
 
-/-- Stage all `B` lanes before the single commit phase: if every lane `i : Fin B` succeeds,
+/-- Stage all `B` lanes before the single commit step. If every lane `i : Fin B` succeeds,
     write declared prefixes and reports atomically; if any lane fails (`none`), leave all `B`
     outputs and reports unchanged (Section 2.4 & Theorem 63). -/
 def runAtomicBatch {B : Nat} {HardValid : List (BitVec 8) → Prop}
@@ -1879,7 +1879,7 @@ structure Rs1bStagedWord where
   ticketSlot : VerifiedTicketSlot
   deriving DecidableEq, Repr
 
-/-- Phase 1 (`src/rs1b/soft.cpp:1456-1472`): sequentially check per-word staged decode status
+/-- Step 1 (`src/rs1b/soft.cpp:1456-1472`): sequentially check per-word staged decode status
     before touching any caller output or report buffer. -/
 def rs1bCheckDecodeLoop {B : Nat} (words : Fin B → Rs1bStagedWord) :
     List (Fin B) → OpStatus
@@ -1936,7 +1936,7 @@ def rs1bPrepareBatchCommits {B : Nat}
             ticketSlot := {} }
     (rs1bCheckDecodeLoop stagedWords (List.finRange B), stagedWords)
 
-/-- Phase 2 (`src/rs1b/soft.cpp:1477-1490`): sequentially pre-validate all `B` tickets via
+/-- Step 2 (`src/rs1b/soft.cpp:1477-1490`): sequentially pre-validate all `B` tickets via
     `VerifiedTicketSlot.validateSoft` (`gen_w = w.val + 1`) verifying pointer, byte-length,
     profile-cookie, and generation-epoch identity before the first caller store. -/
 def rs1bPreValidateLoop {B : Nat}
@@ -1957,7 +1957,7 @@ def rs1bPreValidateLoop {B : Nat}
       else
         rs1bPreValidateLoop layout init exactBytes profileTag words ws
 
-/-- Phase 3 (`src/rs1b/soft.cpp:1491-1505`): sequential word-by-word `commitSoft` store loop,
+/-- Step 3 (`src/rs1b/soft.cpp:1491-1505`): sequential word-by-word `commitSoft` store loop,
     mutating `(tickets w, state.outputs w, state.reports w)` one word at a time and aborting
     immediately if `commitSoft` returns non-`ok`. -/
 def rs1bCommitSoftLoop {B : Nat}
@@ -1986,7 +1986,7 @@ def rs1bCommitSoftLoop {B : Nat}
             reports := fun j => if j == w then rep' else st.reports j }
         rs1bCommitSoftLoop layout exactBytes profileTag words ws tickets' st'
 
-/-- Full 3-phase RS1B multi-word staged soft-decode validation & commit transaction
+/-- Full 3-step RS1B multi-word staged soft-decode validation & commit transaction
     (`src/rs1b/soft.cpp:1456-1505`). -/
 def rs1bSoftBatchExec {B : Nat}
     (layout : BatchBufferLayout B)
@@ -2642,7 +2642,7 @@ inductive HarqReachable {motherLen : Nat} (session sequence k rate looksBudget :
       HarqReachable session sequence k rate looksBudget st'
         (allObs ++ inp.obs) (allNorms ++ [inp.roundNormQ16])
 
-/-! ### 14. Wave-6 RS Wire-Byte OSD Capped Q16 DP & WAVA Second-Path Gap Primitives (`Theorems 65..66`) -/
+/-! ### 14. RS Wire-Byte OSD Capped Q16 DP & WAVA Second-Path Gap Primitives (`Theorems 65..66`) -/
 
 def optNatMin : Option Nat → Option Nat → Option Nat
   | none, y => y
@@ -3195,7 +3195,7 @@ def qrBlockTicketValid (expectedDataLen profileTag blockIdx : Nat) (blk : QrStag
      expectedDataLen profileTag (blockIdx + 1)
      blk.report blk.dstReportPtr == OpStatus.ok)
 
-/-- Two-phase atomic QR Model 2 multi-block commit (`g1` Group-1 blocks of `k1` data bytes +
+/-- Two-step atomic QR Model 2 multi-block commit (`g1` Group-1 blocks of `k1` data bytes +
     `g2` Group-2 blocks of `k2` data bytes): validates `looks >= g1 + g2` and `List.all` of all
     `g1 + g2` block `VerifiedTicketSlot` checks before committing the concatenated `g1 * k1 + g2 * k2`
     data bytes, leaving `callerOut` and ticket slots untouched if any check fails (`Theorem 71`). -/

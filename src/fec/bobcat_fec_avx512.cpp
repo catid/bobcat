@@ -1,17 +1,18 @@
 /*
  * Bobcat (BOBCAT_1.0) — x86-64 Skylake-X AVX-512F+BW+VL isolated SIMD TU for `src/fec/`
- * (`0` AVX-512DQ / `0` AVX-512VBMI / `0` VPOPCNTDQ / `0` GFNI / `0` BMI2 / `0` %zmm spills)
  * Copyright (c) 2026 Christopher A. Taylor.  All rights reserved.
  * SPDX-License-Identifier: BSD-3-Clause
  */
 
 #include "internal.hpp"
 #define BOBCAT_WIRE_TU_NS wire_avx512
-#include "fec_wire_rc2.hpp"
+#include "fec_short_wire.hpp"
 
 #if defined(__x86_64__) || defined(_M_X64)
 #include <immintrin.h>
 #endif
+
+#include "detail/fec_platform.hpp"
 
 namespace bobcat::fec_detail {
 

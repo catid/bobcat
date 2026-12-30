@@ -91,7 +91,7 @@ struct alignas(64) Rs1bSoftScratch {
     alignas(64) uint8_t unit_par_aes[256];
     alignas(64) uint8_t unit_par_wire[256];
 
-    // BC-ALG-R4-01: Support-Conditioned MDS Partition DP scratch
+    // Support-Conditioned MDS Partition DP scratch
     int64_t mds_logB_q16[256];
     int64_t mds_logT_q16[256];
     int64_t mds_rho_q16[256];
@@ -172,8 +172,8 @@ static inline bool policies_match_for_batch(
            a.log_h0_h1_q16 == b.log_h0_h1_q16;
 }
 
-// Palomar PALOMAR-2026-12-09-000054 v1: CayleyTopL.avx512_2x16_exact_optimal
-// Palomar PALOMAR-2026-12-11-000011 v1: CornerstoneSort.exists_sort16_60
+// Palomar PALOMAR-2026-12-09-000054 lane_word_1: CayleyTopL.avx512_2x16_exact_optimal
+// Palomar PALOMAR-2026-12-11-000011 lane_word_1: CornerstoneSort.exists_sort16_60
 // Stable 2-pass Q8 counting/radix sort over strictly ascending bit indices [0..count-1],
 // ordering descending by |llrs_q8[bit]| with exact ascending bit-index tie-breaking.
 static void sort_info_bits_desc_q8(
@@ -384,7 +384,7 @@ static int64_t compute_rs_analytic_omitted_hi_q16(
 }
 
 
-// BC-ALG-R4-01: Exact outward-rounded Q16 factorial log2 tables and Support-Conditioned MDS Bounds
+// Exact outward-rounded Q16 factorial log2 tables and Support-Conditioned MDS Bounds
 static constexpr uint32_t kLog2FactCeilQ16[256] = {
     0u, 0u, 65536u, 169409u, 300481u, 452650u, 622059u, 806041u,
     1002649u, 1210394u, 1428099u, 1654817u, 1889761u, 2132273u, 2381792u, 2637834u,
@@ -790,7 +790,7 @@ static bobcat_status_t decode_one_gmd_chase(
     kt.map_basis(gf, ss->hard_wire, ss->hard_aes, n, rep_id, /*to_aes=*/true);
     kt.syndromes_1cw_aes(gf, plan, ss->hard_aes, ss->base_syn);
 
-    // BC-ALG-R4-01: Single-word algebraic BDD + Eq. 7 / Eq. 5 fast-accept path under BOBCAT_TAIL_ANALYTIC.
+    // Single-word algebraic BDD + Eq. 7 / Eq. 5 fast-accept path under BOBCAT_TAIL_ANALYTIC.
     // Whenever Eq. 7 / Eq. 5 certifies acceptance, the recovered codeword is provably the unique
     // strict-ML codeword across the entire 256^k RS codebook, bypassing 64-lane GMD-Chase completely.
     if (pol.tail_mode == BOBCAT_TAIL_ANALYTIC) {
@@ -1012,7 +1012,7 @@ static bobcat_status_t decode_one_gmd_chase(
     alignas(64) uint64_t cur_sgam64[32] = {};
     if (rs_params.soft_mode == BOBCAT_RS_GRAY_CHASE2) {
         // B-21b (Chase 1972): 8 even GMD erasure steps min(2*lane, 2*((r-e_pre)/2)) (lanes 0..7)
-        // + 56 reflected-Gray p=6 symbol-margin byte flips covering weight 1..4 subsets (lanes 8..63).
+        // 56 reflected-Gray p=6 symbol-margin byte flips covering weight 1..4 subsets (lanes 8..63).
         const uint32_t max_even_extra = 2u * ((r - e_pre) / 2u);
         const uint32_t gray_max_even = (max_even_extra < max_extra) ? max_even_extra : max_extra;
         for (uint32_t lane = 0u; lane < 8u; ++lane) {

@@ -2,7 +2,7 @@
   BobcatBounds/HF.lean
   Zero-Mathlib Lean 4 proofs of Milestone 4 HF LDPC systematic kernel, FreeDV shortening
   bijection, layered normalized min-sum bounds, QRN odd monotone clipping, rate-compatible
-  VARA QC-LDPC uniqueness, 4-cycle freedom, RV0 distance, IR-HARQ prefix nesting, exact
+  VARA QC-LDPC uniqueness, absence of length-four loops, RV0 distance, IR-HARQ prefix nesting, exact
   incremental LLR combining, and validate-before-write replay immunity (Section 6.9):
     - 54 `ldpc_systematic_kernel`
     - 55 `minsum_layer_bounded`
@@ -185,9 +185,9 @@ private theorem binDot_xor_left {n : Nat} (u1 u2 v : Fin n → Bool) :
     cases u1 t <;> cases u2 t <;> cases v t <;> rfl
   rw [foldl_xor_congr _ _ _ hAnd, foldl_xor_split]
 
-private theorem binDot_xor_right {n : Nat} (u v1 v2 : Fin n → Bool) :
-    binDot u (fun t => xor (v1 t) (v2 t)) = xor (binDot u v1) (binDot u v2) := by
-  rw [binDot_comm, binDot_xor_left, binDot_comm v1 u, binDot_comm v2 u]
+private theorem binDot_xor_right {n : Nat} (u vertex_1 vertex_2 : Fin n → Bool) :
+    binDot u (fun t => xor (vertex_1 t) (vertex_2 t)) = xor (binDot u vertex_1) (binDot u vertex_2) := by
+  rw [binDot_comm, binDot_xor_left, binDot_comm vertex_1 u, binDot_comm vertex_2 u]
 
 private theorem binDot_id_left {n : Nat} (i : Fin n) (v : Fin n → Bool) :
     binDot (fun t : Fin n => i.val == t.val) v = v i := by
@@ -2159,33 +2159,33 @@ private theorem cert_no4CyclesMod16 : checkNo4CyclesMod16 = true :=
 
 private theorem vara_no_four_cycles_all_lifts (i : Fin 5) :
     let Z := kVaraLiftZ i
-    ∀ (r1 r2 : Fin 24) (t1 t2 : Fin Z) (v1 v2 : Fin (32 * Z)),
+    ∀ (r1 r2 : Fin 24) (t1 t2 : Fin Z) (vertex_1 vertex_2 : Fin (32 * Z)),
       (r1 ≠ r2 ∨ t1 ≠ t2) →
-      v1 ≠ v2 →
-      varaCheckIncidence kVaraQcShifts Z r1 t1 v1 = true →
-      varaCheckIncidence kVaraQcShifts Z r1 t1 v2 = true →
-      varaCheckIncidence kVaraQcShifts Z r2 t2 v1 = true →
-      varaCheckIncidence kVaraQcShifts Z r2 t2 v2 = false := by
-  intro Z r1 r2 t1 t2 v1 v2 hChkNe hVarNe h11 h12 h21
+      vertex_1 ≠ vertex_2 →
+      varaCheckIncidence kVaraQcShifts Z r1 t1 vertex_1 = true →
+      varaCheckIncidence kVaraQcShifts Z r1 t1 vertex_2 = true →
+      varaCheckIncidence kVaraQcShifts Z r2 t2 vertex_1 = true →
+      varaCheckIncidence kVaraQcShifts Z r2 t2 vertex_2 = false := by
+  intro Z r1 r2 t1 t2 vertex_1 vertex_2 hChkNe hVarNe h11 h12 h21
   have hZProps : 0 < Z ∧ 16 ∣ Z := varaLiftZ_props i
   apply Classical.byContradiction
   intro hNotFalse
-  have h22 : varaCheckIncidence kVaraQcShifts Z r2 t2 v2 = true := by
-    cases h : varaCheckIncidence kVaraQcShifts Z r2 t2 v2
+  have h22 : varaCheckIncidence kVaraQcShifts Z r2 t2 vertex_2 = true := by
+    cases h : varaCheckIncidence kVaraQcShifts Z r2 t2 vertex_2
     · exact False.elim (hNotFalse h)
     · rfl
-  rcases (varaCheckIncidence_iff_edge hZProps.1 r1 t1 v1).mp h11 with ⟨s1A, hE1A, hO1A⟩
-  rcases (varaCheckIncidence_iff_edge hZProps.1 r1 t1 v2).mp h12 with ⟨s1B, hE1B, hO1B⟩
-  rcases (varaCheckIncidence_iff_edge hZProps.1 r2 t2 v1).mp h21 with ⟨s2A, hE2A, hO2A⟩
-  rcases (varaCheckIncidence_iff_edge hZProps.1 r2 t2 v2).mp h22 with ⟨s2B, hE2B, hO2B⟩
-  -- Distinct blocks: v1.val / Z ≠ v2.val / Z
-  have hBlkNe : v1.val / Z ≠ v2.val / Z := by
+  rcases (varaCheckIncidence_iff_edge hZProps.1 r1 t1 vertex_1).mp h11 with ⟨s1A, hE1A, hO1A⟩
+  rcases (varaCheckIncidence_iff_edge hZProps.1 r1 t1 vertex_2).mp h12 with ⟨s1B, hE1B, hO1B⟩
+  rcases (varaCheckIncidence_iff_edge hZProps.1 r2 t2 vertex_1).mp h21 with ⟨s2A, hE2A, hO2A⟩
+  rcases (varaCheckIncidence_iff_edge hZProps.1 r2 t2 vertex_2).mp h22 with ⟨s2B, hE2B, hO2B⟩
+  -- Distinct blocks: vertex_1.val / Z ≠ vertex_2.val / Z
+  have hBlkNe : vertex_1.val / Z ≠ vertex_2.val / Z := by
     intro hBlkEq
     have hsEq : s1A = s1B := varaRowEdges_unique_shift r1 hE1A (hBlkEq ▸ hE1B)
-    have hModEq : v1.val % Z = v2.val % Z := by rw [hO1A, hsEq, ← hO1B]
-    have hValEq : v1.val = v2.val := by
-      have d1 := (Nat.div_add_mod v1.val Z).symm
-      have d2 := (Nat.div_add_mod v2.val Z).symm
+    have hModEq : vertex_1.val % Z = vertex_2.val % Z := by rw [hO1A, hsEq, ← hO1B]
+    have hValEq : vertex_1.val = vertex_2.val := by
+      have d1 := (Nat.div_add_mod vertex_1.val Z).symm
+      have d2 := (Nat.div_add_mod vertex_2.val Z).symm
       rw [hBlkEq, hModEq] at d1
       exact d1.trans d2.symm
     exact hVarNe (Fin.ext hValEq)
@@ -2243,17 +2243,17 @@ private theorem vara_no_four_cycles_all_lifts (i : Fin 5) :
   have hrBne : (r1 == r2) = false := beq_false_of_ne hrNe
   simp only [hrBne, Bool.false_eq_true, ↓reduceIte] at h2
   rw [List.all_eq_true] at h2
-  have h3 := h2 (v1.val / Z, s1A) hE1A
+  have h3 := h2 (vertex_1.val / Z, s1A) hE1A
   rw [List.all_eq_true] at h3
-  have h4 := h3 (v1.val / Z, s2A) hE2A
+  have h4 := h3 (vertex_1.val / Z, s2A) hE2A
   dsimp only at h4
   simp only [bne_self_eq_false, Bool.false_eq_true, ↓reduceIte] at h4
   rw [List.all_eq_true] at h4
-  have h5 := h4 (v2.val / Z, s1B) hE1B
+  have h5 := h4 (vertex_2.val / Z, s1B) hE1B
   rw [List.all_eq_true] at h5
-  have h6 := h5 (v2.val / Z, s2B) hE2B
+  have h6 := h5 (vertex_2.val / Z, s2B) hE2B
   dsimp only at h6
-  have hBlkBeq : (v1.val / Z == v2.val / Z) = false := beq_false_of_ne hBlkNe
+  have hBlkBeq : (vertex_1.val / Z == vertex_2.val / Z) = false := beq_false_of_ne hBlkNe
   simp only [bne_self_eq_false, hBlkBeq, Bool.false_or, Bool.false_eq_true, ↓reduceIte,
              bne_iff_ne] at h6
   exact h6 hDiffEq16
@@ -2677,7 +2677,7 @@ private def varaSysOfCoords {Z : Nat} : List (Fin 8 × Fin Z) → Fin 8 → Nat 
 /-- Theorem 58 (`qc_lifts_no_four_cycles`):
     Across all five VARA QC-LDPC lifts `i : Fin 5` (`Z ∈ {16, 32, 64, 128, 256}`):
     1. **Zero Four-Cycles:** No two distinct check rows `(r1, t1) != (r2, t2)` share two distinct
-       variable coordinates `v1 != v2`.
+       variable coordinates `vertex_1 != vertex_2`.
     2. **First Transmitted Parity Block `p[7]` (`kVaraParityRowOrder 0 = 7`):** Every systematic
        unit vector `(b, idx)` induces an exact weight-`3` column in `p[7]`, and all `8 * Z`
        systematic columns in `p[7]` are pairwise distinct.
@@ -2686,13 +2686,13 @@ private def varaSysOfCoords {Z : Nat} : List (Fin 8 × Fin Z) → Fin 8 → Nat 
 theorem qc_lifts_no_four_cycles (i : Fin 5) :
     let Z := kVaraLiftZ i
     let r7 : Fin 24 := kVaraParityRowOrder ⟨0, by decide⟩
-    (∀ (r1 r2 : Fin 24) (t1 t2 : Fin Z) (v1 v2 : Fin (32 * Z)),
+    (∀ (r1 r2 : Fin 24) (t1 t2 : Fin Z) (vertex_1 vertex_2 : Fin (32 * Z)),
       (r1 ≠ r2 ∨ t1 ≠ t2) →
-      v1 ≠ v2 →
-      varaCheckIncidence kVaraQcShifts Z r1 t1 v1 = true →
-      varaCheckIncidence kVaraQcShifts Z r1 t1 v2 = true →
-      varaCheckIncidence kVaraQcShifts Z r2 t2 v1 = true →
-      varaCheckIncidence kVaraQcShifts Z r2 t2 v2 = false) ∧
+      vertex_1 ≠ vertex_2 →
+      varaCheckIncidence kVaraQcShifts Z r1 t1 vertex_1 = true →
+      varaCheckIncidence kVaraQcShifts Z r1 t1 vertex_2 = true →
+      varaCheckIncidence kVaraQcShifts Z r2 t2 vertex_1 = true →
+      varaCheckIncidence kVaraQcShifts Z r2 t2 vertex_2 = false) ∧
     (∀ (b : Fin 8) (idx : Fin Z),
       varaBlockWeight Z (varaEncodeParity kVaraQcShifts Z (varaSysUnit b idx.val) r7) = 3) ∧
     (∀ (b1 b2 : Fin 8) (idx1 idx2 : Fin Z),

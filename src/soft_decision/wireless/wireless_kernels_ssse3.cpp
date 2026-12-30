@@ -55,8 +55,8 @@ static void ble_demap_p4_q8_ssse3(
     #pragma GCC unroll 1
     for (; i + 4u <= coded_count; i += 4u) {
         const __m128i v0 = _mm_loadu_si128(reinterpret_cast<const __m128i *>(chip_llrs_q8 + (i << 2u)));
-        const __m128i v1 = _mm_loadu_si128(reinterpret_cast<const __m128i *>(chip_llrs_q8 + (i << 2u) + 8u));
-        const __m128i h = _mm_hadd_epi32(_mm_madd_epi16(v0, w), _mm_madd_epi16(v1, w));
+        const __m128i lane_word_1 = _mm_loadu_si128(reinterpret_cast<const __m128i *>(chip_llrs_q8 + (i << 2u) + 8u));
+        const __m128i h = _mm_hadd_epi32(_mm_madd_epi16(v0, w), _mm_madd_epi16(lane_word_1, w));
         _mm_storeu_si128(reinterpret_cast<__m128i *>(out_coded_q8 + i), h);
     }
     for (; i < coded_count; ++i) {

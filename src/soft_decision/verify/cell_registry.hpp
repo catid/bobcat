@@ -37,9 +37,9 @@ struct DecoderCellSpec {
     }
 };
 
-// Canonical LLR width encoding (R3-P0-03):
-//   0u == calibrated 16-bit Q8 data + 16-bit Q8 reference (or absent reference when count == 0);
-//   nonzero == any non-Q8 data or reference quantization (e.g. 8-bit Q3), failing closed unless explicitly calibrated.
+// Canonical LLR width encoding ():
+// 0u == calibrated 16-bit Q8 data + 16-bit Q8 reference (or absent reference when count == 0);
+// nonzero == any non-Q8 data or reference quantization (e.g. 8-bit Q3), failing closed unless explicitly calibrated.
 [[maybe_unused]] static BOBCAT_CELL_FORCEINLINE constexpr uint32_t encode_llr_widths(
     uint32_t data_width,
     uint32_t ref_width = 16u) noexcept {

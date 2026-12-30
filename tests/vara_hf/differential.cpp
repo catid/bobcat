@@ -262,7 +262,7 @@ int main() {
         }
     }
 
-    // Exact P=9 finite-sample QRN blanking-boundary differential check across all active ISAs (P0-02)
+    // Exact P=9 finite-sample QRN blanking-boundary differential check across all active ISAs
     {
         const int16_t res9[9] = { 800, -800, 800, -800, 800, 800, -800, 800, -800 };
         int16_t mat32[32];

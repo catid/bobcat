@@ -193,9 +193,9 @@ static void syndrome_acs_impl(
                     if ((lane_xor & 2u) != 0u) {
                         raw1 = vextq_s32(raw1, raw1, 2);
                     }
-                    const int32x4_t v1 = vaddq_s32(raw1, vc1);
-                    const uint32x4_t gt = vcgtq_s32(v0, v1);
-                    vst1q_s32(nxt + i, vminq_s32(v0, v1));
+                    const int32x4_t lane_word_1 = vaddq_s32(raw1, vc1);
+                    const uint32x4_t gt = vcgtq_s32(v0, lane_word_1);
+                    vst1q_s32(nxt + i, vminq_s32(v0, lane_word_1));
                     const uint16x4_t n16 = vmovn_u32(vandq_u32(gt, one_u32));
                     const uint8x8_t n8 = vmovn_u16(vcombine_u16(n16, n16));
                     const uint32_t s4 = vget_lane_u32(vreinterpret_u32_u8(n8), 0);
@@ -209,9 +209,9 @@ static void syndrome_acs_impl(
             #endif
             for (; i + 4u <= nxt_sz; i += 4u) {
                 const int32x4_t v0 = vaddq_s32(vld1q_s32(cur + i), vc0);
-                const int32x4_t v1 = vaddq_s32(vld1q_s32(cur + nxt_sz + i), vc1);
-                const uint32x4_t gt = vcgtq_s32(v0, v1);
-                vst1q_s32(nxt + i, vminq_s32(v0, v1));
+                const int32x4_t lane_word_1 = vaddq_s32(vld1q_s32(cur + nxt_sz + i), vc1);
+                const uint32x4_t gt = vcgtq_s32(v0, lane_word_1);
+                vst1q_s32(nxt + i, vminq_s32(v0, lane_word_1));
                 const uint16x4_t n16 = vmovn_u32(vandq_u32(gt, one_u32));
                 const uint8x8_t n8 = vmovn_u16(vcombine_u16(n16, n16));
                 const uint32_t s4 = vget_lane_u32(vreinterpret_u32_u8(n8), 0);

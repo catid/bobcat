@@ -155,7 +155,7 @@ static bobcat_verify_result_t ref_evaluate_independent(
                 observed_ref_bits >= cell.cal_ref_bits &&
                 observed_ref_bits >= cell.min_ref_bits &&
                 (e_np - np_req) >= static_cast<int64_t>(cell.min_np_excess_q16)) {
-                // R3-P2-06: Derive independent 128-bit rational Forney validity & pass flag BEFORE consulting production helper
+                // Derive independent 128-bit rational Forney validity & pass flag BEFORE consulting production helper
                 auto mul64 = [](uint64_t a, uint64_t b, uint64_t *hi, uint64_t *lo) noexcept {
                     const uint64_t a0 = a & 0xFFFFFFFFULL, a1 = a >> 32u;
                     const uint64_t b0 = b & 0xFFFFFFFFULL, b1 = b >> 32u;
@@ -322,7 +322,7 @@ int main() {
             CHECK(pol.calibration_id != 0u);
             pol.log_h0_h1_q16 = 0;
             pol.llr_scale_q16 = 65536u;
-            observed_ref_bits = ((tc % 11u) == 0u) ? 1u : 32u; // exercise R2-P0-03 observed_ref_bits rejection too!
+            observed_ref_bits = ((tc % 11u) == 0u) ? 1u : 32u; // exercise observed_ref_bits rejection too!
         }
         if ((tc % 5u) == 0u) {
             pol.required_checks |= BOBCAT_CHECK_SYNC | BOBCAT_CHECK_CRC;
@@ -456,7 +456,7 @@ int main() {
 
             bobcat_verify_result_t res{};
             if (cell_mode) {
-                // R2-P0-02: Standalone external bobcat_verify() MUST reject BOBCAT_TAIL_CELL with BOBCAT_ERR_CALIBRATION
+                // Standalone external bobcat_verify() MUST reject BOBCAT_TAIL_CELL with BOBCAT_ERR_CALIBRATION
                 CHECK(bobcat_verify(
                     active[a].ctx, &pol, &ev, list.data(), l_cands, { ws_buf, ws_req }, &res) == BOBCAT_ERR_CALIBRATION);
                 CHECK(bobcat::verify::evaluate_candidates(
@@ -484,7 +484,7 @@ int main() {
         }
     }
 
-    // R3-P2-06: Deterministic calibrated rational Forney pass, exact-equality, and fail boundary vectors
+    // Deterministic calibrated rational Forney pass, exact-equality, and fail boundary vectors
     {
         bobcat::verify::CalibratedCellInfo syn_cell{};
         // Choose exact dyadic cell: l_lo = 1 (2^48), u_hi = 0, fa_bits = 20, h = 0 ->

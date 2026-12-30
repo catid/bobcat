@@ -417,9 +417,9 @@ namespace BOBCAT_GOLAY_AVX2_NS {
                 for (uint32_t i = 0u; i < nxt_sz; i += 8u) {
                     const __m256i v0 = _mm256_add_epi32(_mm256_load_si256(reinterpret_cast<const __m256i *>(cur + i)), vc0);
                     const __m256i raw1 = _mm256_load_si256(reinterpret_cast<const __m256i *>(cur + (i ^ vec_xor)));
-                    const __m256i v1 = _mm256_add_epi32(_mm256_permutevar8x32_epi32(raw1, perm), vc1);
-                    const __m256i gt = _mm256_cmpgt_epi32(v0, v1);
-                    const __m256i mn = _mm256_min_epi32(v0, v1);
+                    const __m256i lane_word_1 = _mm256_add_epi32(_mm256_permutevar8x32_epi32(raw1, perm), vc1);
+                    const __m256i gt = _mm256_cmpgt_epi32(v0, lane_word_1);
+                    const __m256i mn = _mm256_min_epi32(v0, lane_word_1);
                     _mm256_store_si256(reinterpret_cast<__m256i *>(nxt + i), mn);
                     const __m256i b32 = _mm256_and_si256(gt, one32);
                     const __m128i p16 = _mm_packs_epi32(_mm256_castsi256_si128(b32), _mm256_extracti128_si256(b32, 1));
@@ -434,9 +434,9 @@ namespace BOBCAT_GOLAY_AVX2_NS {
             #endif
             for (; i + 8u <= nxt_sz; i += 8u) {
                 const __m256i v0 = _mm256_add_epi32(_mm256_load_si256(reinterpret_cast<const __m256i *>(cur + i)), vc0);
-                const __m256i v1 = _mm256_add_epi32(_mm256_loadu_si256(reinterpret_cast<const __m256i *>(cur + nxt_sz + i)), vc1);
-                const __m256i gt = _mm256_cmpgt_epi32(v0, v1);
-                const __m256i mn = _mm256_min_epi32(v0, v1);
+                const __m256i lane_word_1 = _mm256_add_epi32(_mm256_loadu_si256(reinterpret_cast<const __m256i *>(cur + nxt_sz + i)), vc1);
+                const __m256i gt = _mm256_cmpgt_epi32(v0, lane_word_1);
+                const __m256i mn = _mm256_min_epi32(v0, lane_word_1);
                 _mm256_store_si256(reinterpret_cast<__m256i *>(nxt + i), mn);
                 const __m256i b32 = _mm256_and_si256(gt, one32);
                 const __m128i p16 = _mm_packs_epi32(_mm256_castsi256_si128(b32), _mm256_extracti128_si256(b32, 1));

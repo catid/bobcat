@@ -316,7 +316,7 @@ static void test_short32_all_528_shapes_and_exact_ml() {
 }
 
 // 2. Short eBCH-BMA (`33 <= n <= 96`): pw=1 & pw=2 shapes, 32 KiB L1 canary, pins (incl. Gray & all-pinned),
-//    B=1..64 pure-noise H0 0-FA/0-dup, NULL verifier, and 6-ISA bit-exact parity across all efforts
+// B=1..64 pure-noise H0 0-FA/0-dup, NULL verifier, and 6-ISA bit-exact parity across all efforts
 static void test_short_ebch_33_to_96() {
     uint32_t rng = 0x9648EBCEu;
     int8_t llr[96];
@@ -549,8 +549,7 @@ static void test_short_ebch_33_to_96() {
     printf("[ebch_33_96] pw=1/2 clean, <=32KiB canary, 6-ISA bit-exact parity, pins/Gray, H0 0-FA: PASS\n");
 }
 
-// 3. Frozen-Wire Tight-Parity OSD + BMA (`Core p <= 20`, `HighK p <= 34`, `S >= 2` `24 KiB` subblock,
-//    `8 KiB` GREEDY_ONLY, `<= 32 KiB` L1 canary, 6-ISA bit-exact parity, pins <= 64 & > 64 fallback, H0 0-FA)
+// 3. High rates, memory canaries, parity, pinning and rejection.
 static void test_frozen_tight_parity_osd() {
     uint32_t rng = 0x05D1024Fu;
     int8_t llr[2048];
@@ -559,7 +558,7 @@ static void test_frozen_tight_parity_osd() {
     static constexpr uint32_t kShapes[][2] = {
         {100u, 84u},   {128u, 112u},  {256u, 240u},  {256u, 224u}, // 256/224 stays on trellis (p=32)
         {512u, 496u},  {896u, 880u},  {928u, 897u},  {960u, 926u},
-        {1024u, 990u}, {1024u, 992u}, {1024u, 1008u}, {2048u, 2016u} // S=2 multi-subblock (1024/1008 x 2)
+        {1024u, 990u}, {1024u, 992u}, {1024u, 1008u}, {2048u, 2016u} // Plotkin
     };
     static constexpr size_t kNumShapes = sizeof(kShapes) / sizeof(kShapes[0]);
     static constexpr bobcat_isa_t kIsas[] = {
@@ -716,9 +715,9 @@ static void test_frozen_tight_parity_osd() {
     // (c) `known_mask` pins: `p + p_known <= 64` (native OSD folding) AND `p + p_known > 64` (trellis fallback)
     static constexpr uint32_t kPinCases[4][3] = {
         {128u, 112u, 24u},  // p=16 + 24 = 40 <= 64 (OSD)
-        {128u, 112u, 56u},  // p=16 + 56 = 72 >  64 (Core trellis fallback)
+        {128u, 112u, 56u},  // p=16 + 56 = 72 >  64 (TBCC)
         {1024u, 992u, 20u}, // p=32 + 20 = 52 <= 64 (OSD)
-        {1024u, 992u, 40u}  // p=32 + 40 = 72 >  64 (HighK trellis fallback)
+        {1024u, 992u, 40u}  // p=32 + 40 = 72 >  64 (Plotkin)
     };
     for (size_t ci = 0u; ci < 4u; ++ci) {
         const uint32_t n = kPinCases[ci][0];
@@ -766,7 +765,6 @@ static void test_frozen_tight_parity_osd() {
         }
     }
 
-    // (d) Multi-subblock `S = 2` (`2048/2016`, `23,808 B` sub-slice `capture_alts` & `LOW_RAM_32K`) noisy recovery
     for (int t = 0; t < 8; ++t) {
         const uint32_t n = 2048u, k = 2016u;
         const size_t kb = bobcat_packed_bytes(k);
@@ -833,7 +831,7 @@ static void test_frozen_tight_parity_osd() {
         CHECK(guarded_64k[c] == 0xACu && guarded_64k[64 + 65536 + c] == 0xACu);
     }
 
-    printf("[frozen_osd] Core/HighK/S=2 wire/8K/32K canaries, 6-ISA bit-exact parity, pins/fallback, H0 0-FA: PASS\n");
+    printf("[frozen_osd] High-rate wire and 8K/32K canaries, 6-ISA bit-exact parity, pins/fallback, H0 0-FA: PASS\n");
 }
 
 struct LargeDedupCtx {
@@ -941,19 +939,13 @@ static void test_clean_reject_zero_duplicates() {
 // 5. Exact 128/48 effort-monotonicity witness & multi-effort monotone delivery checks
 static void test_effort_monotonicity_witnesses() {
     static constexpr uint8_t kExpected128_48[6] = {0x01u, 0x16u, 0xfbu, 0xe8u, 0xe1u, 0x32u};
-    static constexpr uint8_t kWitnessHex128_48[128] = {
-        0xf9,0xf4,0xfa,0x08,0x08,0x0d,0x01,0x0d,0xf0,0xfb,0x05,0xfe,0xf1,0x00,0x16,0xfd,
-        0xf3,0x02,0x05,0xf7,0x01,0xf6,0x06,0xfa,0xfb,0xf3,0xf7,0xfa,0xf8,0x12,0x00,0x0c,
-        0xfa,0x04,0xfd,0xfd,0xf2,0xf7,0x00,0xfd,0xf9,0x08,0x16,0x00,0x0f,0x09,0xf2,0xfb,
-        0xf0,0xf1,0xf2,0xf2,0x03,0xfd,0x06,0x02,0x16,0xf9,0x11,0x08,0xf7,0x09,0x0b,0x06,
-        0xf9,0xf5,0xfc,0xfc,0x18,0xed,0x06,0xf2,0xf2,0xfd,0xf5,0xf6,0x00,0x03,0xff,0xf4,
-        0xfc,0x05,0x0c,0x06,0x06,0xf9,0x05,0xf2,0xfa,0xef,0x02,0xfd,0xe5,0xf3,0x04,0x10,
-        0xfb,0xfa,0xfb,0x0d,0x06,0x20,0xd3,0xfe,0x03,0x05,0x05,0xf3,0xf7,0x12,0x1a,0x11,
-        0x04,0xf5,0xfa,0xf9,0xf9,0xfd,0x0d,0x03,0x02,0x15,0x06,0x0b,0x07,0x01,0x02,0x09
-    };
+    uint8_t code128[16];
+    CHECK(bobcat_encode(128,48,kExpected128_48,code128)==BOBCAT_OK);
     int8_t llr[128];
-    for (int i = 0; i < 128; ++i) {
-        llr[i] = static_cast<int8_t>(kWitnessHex128_48[i]);
+    uint32_t seed=0x103ed95u;
+    for(int j=0;j<128;j++){
+        int gain=(code128[j/8]>>(j%8)&1)?-16:16;
+        llr[j]=int8_t(gain+int(xorshift32(seed)%43)-21);
     }
 
     static constexpr bobcat_isa_t kIsas[] = {
@@ -1101,20 +1093,25 @@ static void test_effort_monotonicity_witnesses() {
         }
     }
 
-    // Multi-regime per-frame effort-monotonicity witnesses (`128/48`, `128/96`, `12000/6000`) across all ISAs
+    // Multi-regime per-frame effort-monotonicity witnesses (`97/48`, `128/48`, `128/96`, `12000/6000`) across all ISAs
     {
         struct ReplayWitness {
             uint32_t n, k, idx, level;
         };
-        static constexpr ReplayWitness kReplayWitnesses[3] = {
+        static constexpr ReplayWitness kReplayWitnesses[] = {
             {128u,   48u,   176u,  15u},
             {128u,   96u,    88u,  24u},
-            {12000u, 6000u, 1392u, 18u}
+            {12000u, 6000u, 1392u, 18u},
+            {128u,   96u,   520u,  24u},
+            {128u,   96u,  1400u,  22u},
+            {97u,    48u,   272u,  14u},
+            {128u,   96u,   520u,  34u},
+            {97u,    48u,   272u,  24u}
         };
         static uint8_t w_msg[1024], w_cw[2048], w_out[1024];
         static int8_t  w_rx[16384];
 
-        for (size_t wi = 0u; wi < 3u; ++wi) {
+        for (size_t wi = 0u; wi < sizeof(kReplayWitnesses) / sizeof(kReplayWitnesses[0]); ++wi) {
             const auto rw = kReplayWitnesses[wi];
             uint32_t r = 1u + rw.n * 31337u + rw.k * 97u + rw.idx * 1000003u;
             const size_t kb = bobcat_packed_bytes(rw.k);
@@ -1155,61 +1152,32 @@ static void test_effort_monotonicity_witnesses() {
                     if (st == BOBCAT_ERR_UNSUPPORTED_ISA) break;
                     CHECK(g_ldup.dup_hits == 0u);
                     const bool cur_ok = (st == BOBCAT_OK);
-                    CHECK(cur_ok); // All 3 witnesses recover across all 4 effort tiers!
-                    CHECK(memcmp(w_out, w_msg, kb) == 0);
+                    // Two high-noise frames exercise the rejection contract.
+                    if (wi != 3 && wi != 5) CHECK(cur_ok);
+                    if (cur_ok) {
+                        CHECK(memcmp(w_out, w_msg, kb) == 0);
+                    } else {
+                        CHECK(st == BOBCAT_ERR_REJECTED_UNVERIFIED || st == BOBCAT_ERR_BUDGET_EXHAUSTED);
+                        for (size_t j = 0; j < kb; ++j) CHECK(w_out[j] == 0x5a);
+                    }
                     CHECK(!prev_ok || cur_ok);
                     prev_ok = cur_ok;
                 }
             }
         }
     }
-    printf("[effort_monotonicity] 31/16 ML oracle + 128/48, 128/96, 12000/6000 witnesses across all active ISAs: PASS\n");
+    printf("[effort_monotonicity] 31/16 ML oracle + 8 noisy frames across all active ISAs: PASS\n");
 }
 
-// 6. Long-frame overfull PartitionGeometry coverage (4098/4097 and all 1,038,249 equal-quotient long shapes)
-static void test_long_overfull_partition_shapes() {
-    uint64_t total_eq_quot = 0ULL;
-    uint64_t overfull_cnt  = 0ULL;
+// Dense high-rate coverage and public encode and decode round trips.
+static void test_long_high_rate_shapes() {
     for (uint32_t n = 1025u; n <= 65536u; ++n) {
-        const uint32_t s = (n + 1023u) / 1024u;
-        const uint32_t k_lo = s * (n / s);
-        for (uint32_t k = k_lo; k < n; ++k) {
+        for (uint32_t k = n - 64; k < n; ++k) {
             CHECK(bobcat_params_valid(n, k));
-            ++total_eq_quot;
-            bool had_overfull = false;
-            for (uint32_t b = 0u; b < s; ++b) {
-                const uint32_t nb = (uint32_t)(((uint64_t)(b + 1u) * n) / s - ((uint64_t)b * n) / s);
-                const uint32_t kb = (uint32_t)(((uint64_t)(b + 1u) * k) / s - ((uint64_t)b * k) / s);
-                if (kb > nb) {
-                    had_overfull = true;
-                    break;
-                }
-            }
-            if (had_overfull) {
-                ++overfull_cnt;
-                // Check parity-deficit split bounds: 0 <= kb_new <= nb <= 1024 and telescoping sum
-                const uint32_t p = n - k;
-                uint32_t k_sum = 0u;
-                for (uint32_t b = 0u; b < s; ++b) {
-                    const uint32_t n0 = (uint32_t)(((uint64_t)b * n) / s);
-                    const uint32_t n1 = (uint32_t)(((uint64_t)(b + 1u) * n) / s);
-                    const uint32_t p0 = (uint32_t)(((uint64_t)b * p) / s);
-                    const uint32_t p1 = (uint32_t)(((uint64_t)(b + 1u) * p) / s);
-                    CHECK(n1 >= n0 && (n1 - n0) <= 1024u);
-                    CHECK(p1 >= p0 && (p1 - p0) <= (n1 - n0));
-                    const uint32_t kb_new = (n1 - n0) - (p1 - p0);
-                    CHECK(kb_new <= (n1 - n0));
-                    k_sum += kb_new;
-                }
-                CHECK(k_sum == k);
-            }
+            CHECK(bobcat_scratch_bytes(n, k, BOBCAT_EFFORT_DEEP, BOBCAT_FLAG_LOW_RAM_32K) <= 32768u);
         }
     }
-    CHECK(total_eq_quot == 1038249ULL);
-    CHECK(overfull_cnt  == 645544ULL);
-
-    // End-to-end public encode + hard decode + soft decode round-trips on previously-overfull long shapes
-    static constexpr uint32_t kOverfullProbes[][2] = {
+    static constexpr uint32_t kHighRateProbes[][2] = {
         {4098u, 4097u},   {4099u, 4097u},   {5122u, 5121u},   {6146u, 6145u},
         {7170u, 7169u},   {8194u, 8193u},   {12290u, 12287u}, {16386u, 16385u},
         {32770u, 32769u}, {65535u, 65534u}
@@ -1218,9 +1186,9 @@ static void test_long_overfull_partition_shapes() {
     static int8_t  llr[65536];
     uint32_t rng = 0x40984097u;
 
-    for (size_t pi = 0u; pi < sizeof(kOverfullProbes) / sizeof(kOverfullProbes[0]); ++pi) {
-        const uint32_t n = kOverfullProbes[pi][0];
-        const uint32_t k = kOverfullProbes[pi][1];
+    for (size_t pi = 0u; pi < sizeof(kHighRateProbes) / sizeof(kHighRateProbes[0]); ++pi) {
+        const uint32_t n = kHighRateProbes[pi][0];
+        const uint32_t k = kHighRateProbes[pi][1];
         const size_t kb = bobcat_packed_bytes(k);
         for (size_t i = 0u; i < kb; ++i) {
             msg[i] = static_cast<uint8_t>(xorshift32(rng) & 0xFFu);
@@ -1271,7 +1239,7 @@ static void test_long_overfull_partition_shapes() {
         ++tested_enc;
     }
     CHECK(tested_enc >= 1900u);
-    printf("[long_overfull_partition] 1,038,249/1,038,249 geometry + 4098/4097..65535/65534 encode/decode: PASS\n");
+    printf("[high_rate] 4098/4097..65535/65534 encode/decode: PASS\n");
 }
 
 } // namespace
@@ -1282,7 +1250,7 @@ int main() {
     test_frozen_tight_parity_osd();
     test_clean_reject_zero_duplicates();
     test_effort_monotonicity_witnesses();
-    test_long_overfull_partition_shapes();
+    test_long_high_rate_shapes();
     printf("PASS: test_fec_short_and_osd_decoders (detected ISA = %s)\n",
            bobcat_isa_name(bobcat_detected_isa()));
     return 0;

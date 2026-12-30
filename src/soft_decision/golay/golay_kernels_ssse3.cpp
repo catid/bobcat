@@ -37,11 +37,11 @@ static inline void ssse3_prep_look24(
     const __m128i s2 = mask8_to_sign16((coset_mask24 >> 16u) & 0xFFu);
 
     const __m128i v0 = _mm_sign_epi16(_mm_loadu_si128(reinterpret_cast<const __m128i *>(src24 + 0)), s0);
-    const __m128i v1 = _mm_sign_epi16(_mm_loadu_si128(reinterpret_cast<const __m128i *>(src24 + 8)), s1);
-    const __m128i v2 = _mm_sign_epi16(_mm_loadu_si128(reinterpret_cast<const __m128i *>(src24 + 16)), s2);
+    const __m128i lane_word_1 = _mm_sign_epi16(_mm_loadu_si128(reinterpret_cast<const __m128i *>(src24 + 8)), s1);
+    const __m128i lane_word_2 = _mm_sign_epi16(_mm_loadu_si128(reinterpret_cast<const __m128i *>(src24 + 16)), s2);
     _mm_storeu_si128(reinterpret_cast<__m128i *>(dst_adj32 + 0), v0);
-    _mm_storeu_si128(reinterpret_cast<__m128i *>(dst_adj32 + 8), v1);
-    _mm_storeu_si128(reinterpret_cast<__m128i *>(dst_adj32 + 16), v2);
+    _mm_storeu_si128(reinterpret_cast<__m128i *>(dst_adj32 + 8), lane_word_1);
+    _mm_storeu_si128(reinterpret_cast<__m128i *>(dst_adj32 + 16), lane_word_2);
     _mm_storeu_si128(reinterpret_cast<__m128i *>(dst_adj32 + 24), _mm_setzero_si128());
 
     int64_t sum_abs = 0;

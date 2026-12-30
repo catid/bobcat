@@ -107,11 +107,11 @@ int main(void) {
     CHECK(bobcat_scratch_bytes(512u, 256u, BOBCAT_EFFORT_DEEP, BOBCAT_FLAG_LOW_RAM_32K) == 32768u);
     CHECK(bobcat_scratch_bytes(4096u, 2048u, BOBCAT_EFFORT_DEEP, BOBCAT_FLAG_LOW_RAM_32K) == 32768u);
     CHECK(bobcat_scratch_bytes(512u, 256u, BOBCAT_EFFORT_ULTRA_FAST, BOBCAT_FLAG_GREEDY_ONLY) == 8192u);
-    CHECK(bobcat_scratch_bytes(4096u, 2048u, BOBCAT_EFFORT_ULTRA_FAST, BOBCAT_FLAG_GREEDY_ONLY) == 32768u);
+    CHECK(bobcat_scratch_bytes(4096u, 2048u, BOBCAT_EFFORT_ULTRA_FAST, BOBCAT_FLAG_GREEDY_ONLY) == 8192u);
 
-    /* 09-11. All 5 regimes roundtrip via C99 ABI:
-     *   (a) k == n (19/19), (b) k == 1 (23/1), (c) Short eBCH (64/32),
-     *   (d) ZT wire/rc3 R=3/4 (512/384), (e) Multi-sub-block (2048/1024 + Sip40). */
+    /* 09-11. C99 round trips for five representative shapes
+     * (a) k == n (19/19), (b) k == 1 (23/1), (c) Short eBCH (64/32),
+     * (d) TBCC R=3/4 (512/384), (e) Plotkin (2048/1024 + Sip40). */
     {
         const uint32_t shapes[4][2] = {
             { 19u, 19u },
@@ -160,7 +160,7 @@ int main(void) {
         }
     }
 
-    /* 12-18. Multi-sub-block Sip40 (2048, 1024) + Layer-2 helpers */
+    /* 12-18. Plotkin Sip40 (2048, 1024) + Layer-2 helpers */
     {
         const uint32_t n_bits = 2048u;
         const uint32_t k_bits = 1024u;
@@ -198,7 +198,7 @@ int main(void) {
         opts.verify_cb = &verify_sip40_cb;
         opts.verify_ctx = &sctx;
         CHECK(bobcat_decode_soft(n_bits, k_bits, llr, &opts, ws64, 32768u, dec_framed, &diag) == BOBCAT_OK);
-        CHECK(diag.subblocks == 2u && diag.subblocks_verified == 2u);
+        CHECK(diag.subblocks == 1u && diag.subblocks_verified == 1u);
         CHECK(bobcat_sip40_open(n_bits, k_bits, sctx.frame_id, sctx.mac_key, sctx.wht_key, dec_framed, dec_payload) == BOBCAT_OK);
         CHECK(memcmp(dec_payload, payload, sizeof(payload)) == 0);
 
@@ -275,7 +275,7 @@ int main(void) {
         }
     }
 
-    /* 19. Clean-frame fast-paths (N <= 96 eBCH-BMA & S >= 2 multi-sub-block) + 0-duplicate verify_cb */
+    /* 19. Clean-frame fast-paths (N <= 96 eBCH-BMA & Plotkin) + 0-duplicate verify_cb */
     {
         /* (a) Short eBCH (96, 48): clean verifies in 1 call at ULTRA_FAST; rejection has 0 duplicates */
         {
@@ -310,7 +310,7 @@ int main(void) {
             CHECK(diag.effort_used == BOBCAT_EFFORT_DEEP);
         }
 
-        /* (b) Multi-sub-block (2048, 1024) L2 & LOW_RAM_32K: clean 1-call ULTRA_FAST + 0-dup rejection */
+        /* (b) Plotkin (2048, 1024) L2 & LOW_RAM_32K: clean 1-call ULTRA_FAST + 0-dup rejection */
         {
             const uint32_t n = 2048u, k = 1024u;
             uint8_t msg[128], cw[256], out[128];
@@ -336,7 +336,7 @@ int main(void) {
                 CHECK(bobcat_decode_soft(n, k, llr, &opts, ws64, sb_ws, out, &diag) == BOBCAT_OK);
                 CHECK(memcmp(out, msg, sizeof(msg)) == 0);
                 CHECK(diag.verify_calls == 1u && diag.effort_used == BOBCAT_EFFORT_ULTRA_FAST);
-                CHECK(diag.subblocks == 2u && diag.subblocks_verified == 2u);
+                CHECK(diag.subblocks == 1u && diag.subblocks_verified == 1u);
 
                 memset(&dlog, 0, sizeof(dlog));
                 opts = bobcat_decode_opts_default();

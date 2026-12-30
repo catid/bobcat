@@ -294,7 +294,7 @@ int main() {
         }
 
         // (b) Arbitrary strided glare counts {1, 160, 192} recover under BOBCAT_TAIL_ANALYTIC and
-        // MUST fail closed with BOBCAT_ERR_CALIBRATION under BOBCAT_TAIL_CELL (R2-P0-01)!
+        // MUST fail closed with BOBCAT_ERR_CALIBRATION under BOBCAT_TAIL_CELL ()!
         static const uint32_t kGlareCounts[3] = { 1u, 160u, 192u };
         for (size_t gi = 0u; gi < 3u; ++gi) {
             const uint32_t e_bits = kGlareCounts[gi];

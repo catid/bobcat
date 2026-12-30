@@ -215,7 +215,7 @@ int main(int argc, char **argv) {
 
     // -----------------------------------------------------------------------
     // Suite 1: Exhaustive 4,096/4,096 Golay(24,12) balanced coset proof
-    //          + 2,048/2,048 canonical half-space +-LLR polarity recovery
+    // 2,048/2,048 canonical half-space +-LLR polarity recovery
     // -----------------------------------------------------------------------
     {
         bobcat_golay_short_params_t gp_full{};
@@ -295,7 +295,7 @@ int main(int argc, char **argv) {
 
     // -----------------------------------------------------------------------
     // Suite 2: Exhaustive all-0, all-1, and glare-erased DC rejection with
-    //          mprotect(PROT_READ) VTC output/report/look_reports non-mutation!
+    // mprotect(PROT_READ) VTC output/report/look_reports non-mutation!
     // -----------------------------------------------------------------------
     {
         bobcat_golay_short_params_t gp{};
@@ -350,7 +350,7 @@ int main(int argc, char **argv) {
 
     // -----------------------------------------------------------------------
     // Suite 3: All 10 short profiles (Class A & Class B) coset + +-LLR
-    //          129-look & 512-look batch sweeps + cross-ISA bit-exact parity
+    // 129-look & 512-look batch sweeps + cross-ISA bit-exact parity
     // -----------------------------------------------------------------------
     {
         static const uint8_t kLegalDuids[7] = { 0u, 3u, 5u, 7u, 10u, 12u, 15u };
@@ -489,7 +489,7 @@ int main(int argc, char **argv) {
 
     // -----------------------------------------------------------------------
     // Suite 4: Exhaustive cross-ISA bit-exact bobcat_llr_accumulate &
-    //          bobcat_llr_finalize_i8 across edge values & lengths 1..1024
+    // bobcat_llr_finalize_i8 across edge values & lengths 1..1024
     // -----------------------------------------------------------------------
     {
         static const uint16_t kWeights[6] = { 0u, 1u, 7u, 255u, 1024u, 65535u };
@@ -669,12 +669,12 @@ int main(int argc, char **argv) {
 
     // -----------------------------------------------------------------------
     CHECK(bobcat::verify::ceil_log2_u64_q16(UINT64_MAX) == int64_t{64} * int64_t{65536});
-    // Suite 7: R2 Adversarial & Boundary Regressions (P0-1..5, P1-1..4, P1-7, A2 P2-1, B P2-3..7)
+    // Suite 7: R2 Adversarial & Boundary Regressions (..5, ..4, , A2 , B ..7)
     // -----------------------------------------------------------------------
     {
         bobcat_context_t exp_ctx{};
         CHECK(bobcat_context_init(&exp_ctx, BOBCAT_ISA_AUTO, BOBCAT_EXPERIMENTAL_ADSB) == BOBCAT_OK);
-        // 1. P1-1: Null, unaligned, and nonzero-reserved params on adsb_encode & rfid_encode
+        // 1. Null, unaligned, and nonzero-reserved params on adsb_encode & rfid_encode
         const uint8_t dummy11[11] = { 0x8Du, 0xABu, 0xCDu, 0xEFu, 0x58u, 0xC3u, 0x82u, 0xD6u, 0x90u, 0xC8u, 0xACu };
         uint8_t dummy14[14]{};
         CHECK(bobcat_adsb_encode(&exp_ctx, nullptr, { dummy11, 11u }, ws_span_a, { dummy14, 14u }) == BOBCAT_ERR_INVALID_ARG);
@@ -697,7 +697,7 @@ int main(int argc, char **argv) {
         rp_res.profile = 99u;
         CHECK(bobcat_rfid_encode(&auto_ctx, &rp_res, { dummy11, 3u }, ws_span_a, { dummy14, 3u }) == BOBCAT_ERR_UNSUPPORTED_PROFILE);
 
-        // 2. P1-2 & B P2-7: Full 14B DF17 & DF18 CF=0 wire KATs, DF18 CF=1 rejection, and QR wire KATs
+        // 2. & B Full 14B DF17 & DF18 CF=0 wire KATs, DF18 CF=1 rejection, and QR wire KATs
         static const uint8_t kWantDf17[14] = {
             0x8Du, 0xABu, 0xCDu, 0xEFu, 0x58u, 0xC3u, 0x82u, 0xD6u, 0x90u, 0xC8u, 0xACu, 0x44u, 0x8Fu, 0xA7u
         };
@@ -736,7 +736,7 @@ int main(int argc, char **argv) {
         CHECK(bobcat_golay_short_encode(&auto_ctx, &qpv, { &qv_in6, 1u }, ws_span_a, { qv2, 5u }) == BOBCAT_ERR_INVALID_ARG);
         for (uint8_t b : qv2) CHECK(b == 0xDDu);
 
-        // 3. B P2-4: Asymmetric coset_mask = 1 independent KAT on M17 message 1 (00 18 EB -> 80 18 EB)
+        // 3. B Asymmetric coset_mask = 1 independent KAT on M17 message 1 (00 18 EB -> 80 18 EB)
         bobcat_golay_short_params_t gm_kat{};
         gm_kat.profile = BOBCAT_SHORT_M17;
         gm_kat.algorithm = BOBCAT_SHORT_ML;
@@ -748,7 +748,7 @@ int main(int argc, char **argv) {
         CHECK(bobcat_golay_short_encode(&auto_ctx, &gm_kat, { m17_msg1, 2u }, ws_span_a, { cw_masked1, 3u }) == BOBCAT_OK);
         CHECK(cw_masked1[0] == 0x80u && cw_masked1[1] == 0x18u && cw_masked1[2] == 0xEBu);
 
-        // 4. P0-3, P0-5, P1-3: QR Version 7 exact prior (333412), Class B joint prior & runner-up margin 24576
+        // 4. , , QR Version 7 exact prior (333412), Class B joint prior & runner-up margin 24576
         bobcat_golay_short_params_t g_qrv{};
         g_qrv.profile = BOBCAT_SHORT_QR_VERSION;
         g_qrv.algorithm = BOBCAT_SHORT_ML;
@@ -757,7 +757,7 @@ int main(int argc, char **argv) {
         CHECK(bobcat_golay_short_encode(&auto_ctx, &g_qrv, { &v7_msg, 1u }, ws_span_a, { v7_cw, 3u }) == BOBCAT_OK);
         CHECK(v7_cw[0] == 0x1Fu && v7_cw[1] == 0x25u && v7_cw[2] == 0x00u);
 
-        // Exact P0-3 2-Q16-unit NP boundary counterexample:
+        // Exact 2-Q16-unit NP boundary counterexample:
         // 18 Q8 magnitudes of 3381 + 8 reference magnitudes [3381 x 6, 777, 146] at fa_bits=20, looks=1:
         // Under wrong prior 333410: (24*65526 + 54653 + 16853 - 333410) = 1,310,720 == 20*65536 (false NP pass).
         // Under exact outward prior 333412: 1,310,718 < 1,310,720 (exact statistic 19.9999714831 < 20 -> REJECT).
@@ -808,8 +808,8 @@ int main(int argc, char **argv) {
         CHECK(bobcat_short_decode_batch(&auto_ctx, &g_qrv, &rx_b_ok, 1u, ws_span_a, { &v7_out, 1u }, &v7_brep, &v7_lk, 1u) == BOBCAT_OK);
         CHECK(v7_out == v7_msg && v7_brep.second_metric == 24576 && v7_brep.llr_margin == 24576 && v7_lk.second_metric == 24576);
 
-        // 5. P0-4: 2-look tied QR Format 0 vs QR Format 1 MUST reject (log_post_ratio <= 0),
-        //    and looks > 1 with BOBCAT_TAIL_CELL MUST fail closed with BOBCAT_ERR_CALIBRATION
+        // 5. 2-look tied QR Format 0 vs QR Format 1 MUST reject (log_post_ratio <= 0),
+        // and looks > 1 with BOBCAT_TAIL_CELL MUST fail closed with BOBCAT_ERR_CALIBRATION
         bobcat_golay_short_params_t g_qrf{};
         g_qrf.profile = BOBCAT_SHORT_QR_FORMAT;
         g_qrf.algorithm = BOBCAT_SHORT_ML;
@@ -838,7 +838,7 @@ int main(int argc, char **argv) {
         const bobcat_rx_t rx_cell_multi = { &pol_cell_multi, { tied_qrf, 30u, 16u }, { ref16, 32u, 16u } };
         CHECK(bobcat_short_decode_batch(&auto_ctx, &g_qrf, &rx_cell_multi, 2u, ws_span_a, { &tie_out, 1u }, &tie_rep, nullptr, 0u) == BOBCAT_ERR_CALIBRATION);
 
-        // 6. A2 P2-1: Constrained ANTIPODAL_HALF_SPACE ML recovery under 7 erasures (QR Format m5=8, M17, POCSAG32 ML & CHASE)
+        // 6. A2 Constrained ANTIPODAL_HALF_SPACE ML recovery under 7 erasures (QR Format m5=8, M17, POCSAG32 ML & CHASE)
         g_qrf.flags = BOBCAT_SHORT_FLAG_ANTIPODAL_HALF_SPACE;
         const uint8_t f8_msg = static_cast<uint8_t>(8u << 3u); // payload MSB == 0
         uint8_t f8_cw[2]{};
@@ -875,8 +875,8 @@ int main(int argc, char **argv) {
             CHECK(std::memcmp(p32_out, p32_msg, 3u) == 0 && p32_rep.verify.accepted == 1u);
         }
 
-        // 7. P1-4: O(1)-workspace look_reports at looks = 32,768 (32768*24 = 786,432 B > 524,288 B workspace!)
-        //    plus PROT_READ write-trap on rejected batch!
+        // 7. O(1)-workspace look_reports at looks = 32,768 (32768*24 = 786,432 B > 524,288 B workspace!)
+        // plus PROT_READ write-trap on rejected batch!
         {
             static constexpr size_t kBigLooks = 32768u;
             bobcat_golay_short_params_t gp_big{};
@@ -957,7 +957,7 @@ int main(int argc, char **argv) {
             #endif
         }
 
-        // 7b. R1-P1-05: Asymmetric M17 coset_mask = 0x000001u per-look corrected == 0 (staged & chunked + polarity flip + zero LLRs)
+        // 7b. Asymmetric M17 coset_mask = 0x000001u per-look corrected == 0 (staged & chunked + polarity flip + zero LLRs)
         {
             bobcat_golay_short_params_t g_m17_c{};
             g_m17_c.profile = BOBCAT_SHORT_M17;
@@ -983,7 +983,7 @@ int main(int argc, char **argv) {
             bobcat_short_look_t lks_m17[2]{};
             CHECK(bobcat_short_decode_batch(&auto_ctx, &g_m17_c, &rx_m17, 2u, ws_span_a, { out_m17, 2u }, &rep_m17, lks_m17, 2u) == BOBCAT_OK);
             CHECK(std::memcmp(out_m17, m17_msg, 2u) == 0 && rep_m17.hypothesis_index == 0u && rep_m17.corrected == 0u && lks_m17[0].corrected == 0u && lks_m17[0].polarity_flipped == 0u);
-            // Now test polarity-flipped codeword at Look 1 with explicit zero-LLR tie-break (R2-P2-08 / R3-P2-08):
+            // Now test polarity-flipped codeword at Look 1 with explicit zero-LLR tie-break (/ ):
             // (i) bit 0: m17_msg[0]=0x25 bit 0 is 0, coset_mask=0x1 flips wire bit 0 to 1, polarity flip sets wire bit 0 to 0 == hard(0) -> corrected==0 & ERASURE!
             for (size_t i = 0u; i < 24u; ++i) sweep2[i] = static_cast<int8_t>(sweep2[24u + i]);
             bits_to_llr_i8(m17_cw, 24u, -96, sweep2.data() + 24u);
@@ -1000,7 +1000,7 @@ int main(int argc, char **argv) {
                   rep_m17.corrected == 1u && lks_m17[1].corrected == 1u && lks_m17[1].polarity_flipped == 1u &&
                   (rep_m17.verify.flags & BOBCAT_V_ERASURE) != 0u);
 
-            // R2-P0-05 + R2-P2-08: Force chunked streaming M17 batch (> 7,500 looks exceeds 512 KiB staged_all_q8 threshold)
+            // Force chunked streaming M17 batch (> 7,500 looks exceeds 512 KiB staged_all_q8 threshold)
             // with provisional winner displaced late (look 0 weak winner -> displaced at look 500 -> displaced at look 8100),
             // and verify BIT-EXACT parity between 512 KiB streaming mode and 2 MiB staged_all_q8 mode!
             static constexpr size_t kDispLooks = 8192u;
@@ -1036,7 +1036,7 @@ int main(int argc, char **argv) {
             CHECK(rep_stream.hypothesis_index == 8100u && rep_stream.polarity_flipped == 1u);
             CHECK(std::memcmp(&rep_stream, &rep_staged, sizeof(rep_stream)) == 0);
 
-            // R3-P1-03: Rejected 8,192-look M17 batch (identical strong codewords + empty reference -> NP fail)
+            // Rejected 8,192-look M17 batch (identical strong codewords + empty reference -> NP fail)
             // MUST yield BIT-EXACT workspace diagnostics between 512 KiB streaming and 2 MiB staged modes!
             {
                 std::vector<int16_t> tie_sweep16(kDispLooks * 24u, 0);
@@ -1064,7 +1064,7 @@ int main(int argc, char **argv) {
                 CHECK(std::memcmp(&rej_rep_staged, &rej_rep_snap, sizeof(rej_rep_snap)) == 0);
                 CHECK(bobcat_workspace_soft_diag({ ws_big_ptr, 2097152u }, &diag_staged) == BOBCAT_OK);
                 CHECK(std::memcmp(&diag_stream, &diag_staged, sizeof(diag_stream)) == 0);
-                // R4-P1-01: All 8,191 rival looks must contribute to competing mass & tie detection even on NP failure!
+                // All 8,191 rival looks must contribute to competing mass & tie detection even on NP failure!
                 CHECK(diag_stream.verify.accepted == 0u);
                 CHECK((diag_stream.verify.flags & BOBCAT_V_TIE) != 0u);
                 CHECK((diag_stream.verify.flags & BOBCAT_V_FORNEY_PASS) == 0u);
@@ -1072,7 +1072,7 @@ int main(int argc, char **argv) {
             }
         }
 
-        // 7c. R1-P1-06: 4,096-look 2-copy QR Version batch with look_reports != nullptr in default 512 KiB workspace (winner == 4095)
+        // 7c. 4,096-look 2-copy QR Version batch with look_reports != nullptr in default 512 KiB workspace (winner == 4095)
         {
             static constexpr size_t kQrLooks = 4096u;
             bobcat_golay_short_params_t gp_qv2{};
@@ -1106,9 +1106,9 @@ int main(int argc, char **argv) {
             CHECK(qv_looks[kQrLooks - 1u].best_metric == 0 && qv_looks[0].best_metric > 0);
         }
 
-        // 8. R2 P1-2: 1-bit Bonferroni effective_looks NP acceptance/rejection boundaries
-        //    (a) 64 looks * 2 polarity = 128 -> J=7 on ~27.9988-bit evidence: F=20 accepts, F=21 & F=22 reject!
-        //    (b) Non-power-of-two looks=32 -> J=5 accepts vs looks=33 -> J=6 rejects at F=20 on ~25.9988-bit evidence!
+        // 8. 1-bit Bonferroni effective_looks NP acceptance/rejection boundaries
+        // (a) 64 looks * 2 polarity = 128 -> J=7 on ~27.9988-bit evidence: F=20 accepts, F=21 & F=22 reject!
+        // (b) Non-power-of-two looks=32 -> J=5 accepts vs looks=33 -> J=6 rejects at F=20 on ~25.9988-bit evidence!
         {
             bobcat_golay_short_params_t gp_bf{};
             gp_bf.profile = BOBCAT_SHORT_M17;
@@ -1161,9 +1161,9 @@ int main(int argc, char **argv) {
             CHECK(bf_out[0] == 0xDDu && bf_out[1] == 0xDDu);
         }
 
-        // 8b. Part 2 P2-1: Balanced competing-look partition reduction order invariance at 32,768 looks
-        //     [0x5412 @ 4096, 0x5411 @ 2560, 0x5415 @ 4096 x 32766] at fa_bits=20, odds_bits=20, 32 refs @ 4096
-        //     MUST accept (~20.008 bits >= 20) whether the stronger rival 0x5411 appears first or last!
+        // 8b. Part 2 Balanced competing-look partition reduction order invariance at 32,768 looks
+        // [0x5412 @ 4096, 0x5411 @ 2560, 0x5415 @ 4096 x 32766] at fa_bits=20, odds_bits=20, 32 refs @ 4096
+        // MUST accept (~20.008 bits >= 20) whether the stronger rival 0x5411 appears first or last!
         {
             auto make_qr15 = [](uint16_t word15, int16_t mag, int16_t *dst15) {
                 for (uint32_t b = 0u; b < 15u; ++b) {
@@ -1205,9 +1205,9 @@ int main(int argc, char **argv) {
             }
         }
 
-        // 9. B P2-3 & Part 3 P2-1/P2-3/P2-4: Independent scalar oracle for bobcat_llr_accumulate & bobcat_llr_finalize_i8
-        //    covering all 4 scaling regimes (zero, identity <=127, intermediate dynamic scaling [254,1,-1] & <= 2629,
-        //    and full-scale saturation -32768/-128), w=0/1/255, glare mask, lengths up to 32768 & 32769 rejection
+        // 9. B & Part 3 //Independent scalar oracle for bobcat_llr_accumulate & bobcat_llr_finalize_i8
+        // covering all 4 scaling regimes (zero, identity <=127, intermediate dynamic scaling [254,1,-1] & <= 2629,
+        // and full-scale saturation -32768/-128), w=0/1/255, glare mask, lengths up to 32768 & 32769 rejection
         {
             alignas(4) uint8_t raw_unaligned[8]{};
             int16_t *unaligned_a = reinterpret_cast<int16_t *>(raw_unaligned + 1u);
@@ -1324,8 +1324,8 @@ int main(int argc, char **argv) {
 
     // -----------------------------------------------------------------------
     // Suite 6: Pure-noise H0 false-accept certification on bobcat_short_decode_batch
-    //          (--smoke: 25,000/cell in CTest; --cert: fail-closed >= 3,000,000/cell;
-    //           globally indexed per-trial SplitMix64 independent of thread count)
+    // (--smoke: 25,000/cell in CTest; --cert: fail-closed >= 3,000,000/cell;
+    // globally indexed per-trial SplitMix64 independent of thread count)
     // -----------------------------------------------------------------------
     {
         uint64_t trials_per_cell = cli_cert ? 3000000ULL : 25000ULL;

@@ -47,9 +47,9 @@ static void ble_demap_p4_q8_wasm(
     size_t i = 0u;
     for (; i + 4u <= coded_count; i += 4u) {
         const v128_t v0 = wasm_v128_load(chip_llrs_q8 + (i << 2u));
-        const v128_t v1 = wasm_v128_load(chip_llrs_q8 + (i << 2u) + 8u);
+        const v128_t lane_word_1 = wasm_v128_load(chip_llrs_q8 + (i << 2u) + 8u);
         const v128_t d0 = wasm_i32x4_dot_i16x8(v0, w);
-        const v128_t d1 = wasm_i32x4_dot_i16x8(v1, w);
+        const v128_t d1 = wasm_i32x4_dot_i16x8(lane_word_1, w);
         const v128_t even = wasm_i32x4_shuffle(d0, d1, 0, 2, 4, 6);
         const v128_t odd  = wasm_i32x4_shuffle(d0, d1, 1, 3, 5, 7);
         wasm_v128_store(out_coded_q8 + i, wasm_i32x4_add(even, odd));

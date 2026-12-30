@@ -225,8 +225,8 @@ static void encode_rows_avx512_gfni(
             uint8_t *dst = out_rows + r * stride;
             encode_one_row_256(in_rows + r * stride, dst);
             const __m128i v0 = _mm_loadu_si128(reinterpret_cast<const __m128i *>(dst));
-            const __m128i v1 = _mm_loadu_si128(reinterpret_cast<const __m128i *>(dst + 16u));
-            const __m128i v = _mm_xor_si128(v0, v1);
+            const __m128i lane_word_1 = _mm_loadu_si128(reinterpret_cast<const __m128i *>(dst + 16u));
+            const __m128i v = _mm_xor_si128(v0, lane_word_1);
             const __m128i p = _mm_xor_si128(
                 _mm_shuffle_epi8(par_lut, _mm_and_si128(v, m0f)),
                 _mm_shuffle_epi8(par_lut, _mm_and_si128(_mm_srli_epi16(v, 4), m0f)));

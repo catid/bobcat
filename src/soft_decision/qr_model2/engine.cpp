@@ -30,8 +30,8 @@ struct QrTable9Pair {
 
 // Complete ISO/IEC 18004:2006 Annex E Table E.1 alignment centers (280 B .rodata; 0 = unused slot)
 inline constexpr uint8_t kQrAlignCenters[40][7] = {
-    {  0u,  0u,  0u,  0u,  0u,  0u,  0u }, // V1
-    {  6u, 18u,  0u,  0u,  0u,  0u,  0u }, // V2
+    {  0u,  0u,  0u,  0u,  0u,  0u,  0u }, // LaneWord1
+    {  6u, 18u,  0u,  0u,  0u,  0u,  0u }, // LaneWord2
     {  6u, 22u,  0u,  0u,  0u,  0u,  0u }, // V3
     {  6u, 26u,  0u,  0u,  0u,  0u,  0u }, // V4
     {  6u, 30u,  0u,  0u,  0u,  0u,  0u }, // V5
@@ -72,10 +72,10 @@ inline constexpr uint8_t kQrAlignCenters[40][7] = {
     {  6u, 30u, 58u, 86u,114u,142u,170u }, // V40
 };
 
-// Complete ISO/IEC 18004:2006 Table 9 (320 B .rodata: {parity_bytes, total_blocks} for L, M, Q, H across V1..V40)
+// Complete ISO/IEC 18004:2006 Table 9 (320 B .rodata: {parity_bytes, total_blocks} for L, M, Q, H across LaneWord1..V40)
 inline constexpr QrTable9Pair kQrTable9[40][4] = {
-    { {  7u,  1u }, { 10u,  1u }, { 13u,  1u }, { 17u,  1u } }, // V1
-    { { 10u,  1u }, { 16u,  1u }, { 22u,  1u }, { 28u,  1u } }, // V2
+    { {  7u,  1u }, { 10u,  1u }, { 13u,  1u }, { 17u,  1u } }, // LaneWord1
+    { { 10u,  1u }, { 16u,  1u }, { 22u,  1u }, { 28u,  1u } }, // LaneWord2
     { { 15u,  1u }, { 26u,  1u }, { 18u,  2u }, { 22u,  2u } }, // V3
     { { 20u,  1u }, { 18u,  2u }, { 26u,  2u }, { 16u,  4u } }, // V4
     { { 26u,  1u }, { 24u,  2u }, { 18u,  4u }, { 22u,  4u } }, // V5
@@ -134,7 +134,7 @@ consteval QrVersionRawCapacity build_qr_raw_capacities() {
         // - 31 (two 15-bit format strips + 1 dark module) = 31 -> 223
         // - 2 * (dim - 16) timing modules
         // - (k_al^2 - 3) * 25 alignment modules (when v >= 2), adding back 2 * (k_al - 2) * 5
-        //   alignment-timing overlaps!
+        // alignment-timing overlaps!
         // - 36 version modules (two 3x6 blocks when v >= 7)
         uint32_t func = 223u + 2u * (dim - 16u);
         if (k_al >= 2u) {
@@ -516,18 +516,18 @@ static void extract_qr_format_llrs(
     static constexpr uint8_t kCopy1R[15] = { 8, 8, 8, 8, 8, 8, 8, 8, 7, 5, 4, 3, 2, 1, 0 };
     static constexpr uint8_t kCopy1C[15] = { 0, 1, 2, 3, 4, 5, 7, 8, 8, 8, 8, 8, 8, 8, 8 };
     for (uint32_t j = 0u; j < 15u; ++j) {
-        const int32_t v1 = read_qr_grid_llr(
+        const int32_t lane_word_1 = read_qr_grid_llr(
             raw_src, src8, width, static_cast<size_t>(kCopy1R[j]) * dim + kCopy1C[j]);
         const size_t idx2 = (j < 7u)
             ? (static_cast<size_t>(dim - 1u - j) * dim + 8u)
             : (8u * dim + (dim - 8u + (j - 7u)));
-        const int32_t v2 = read_qr_grid_llr(raw_src, src8, width, idx2);
+        const int32_t lane_word_2 = read_qr_grid_llr(raw_src, src8, width, idx2);
         if (width == 16u) {
-            out_i16[j] = static_cast<int16_t>(v1);
-            out_i16[15u + j] = static_cast<int16_t>(v2);
+            out_i16[j] = static_cast<int16_t>(lane_word_1);
+            out_i16[15u + j] = static_cast<int16_t>(lane_word_2);
         } else {
-            out_i8[j] = static_cast<int8_t>(v1);
-            out_i8[15u + j] = static_cast<int8_t>(v2);
+            out_i8[j] = static_cast<int8_t>(lane_word_1);
+            out_i8[15u + j] = static_cast<int8_t>(lane_word_2);
         }
     }
 }
@@ -544,14 +544,14 @@ static void extract_qr_version_llrs(
         const uint32_t bit = 17u - j;
         const uint32_t a = dim - 11u + (bit % 3u);
         const uint32_t b = bit / 3u;
-        const int32_t v1 = read_qr_grid_llr(raw_src, src8, width, static_cast<size_t>(a) * dim + b);
-        const int32_t v2 = read_qr_grid_llr(raw_src, src8, width, static_cast<size_t>(b) * dim + a);
+        const int32_t lane_word_1 = read_qr_grid_llr(raw_src, src8, width, static_cast<size_t>(a) * dim + b);
+        const int32_t lane_word_2 = read_qr_grid_llr(raw_src, src8, width, static_cast<size_t>(b) * dim + a);
         if (width == 16u) {
-            out_i16[j] = static_cast<int16_t>(v1);
-            out_i16[18u + j] = static_cast<int16_t>(v2);
+            out_i16[j] = static_cast<int16_t>(lane_word_1);
+            out_i16[18u + j] = static_cast<int16_t>(lane_word_2);
         } else {
-            out_i8[j] = static_cast<int8_t>(v1);
-            out_i8[18u + j] = static_cast<int8_t>(v2);
+            out_i8[j] = static_cast<int8_t>(lane_word_1);
+            out_i8[18u + j] = static_cast<int8_t>(lane_word_2);
         }
     }
 }
@@ -1323,7 +1323,7 @@ bobcat_status_t qr_model2_decode_soft_entry(
         }
     }
 
-    // 2-Phase Atomic Multi-Block Verification & Payload Assembly (B-BUG-P1-18 sound union-bound posterior)
+    // 2-Step Atomic Multi-Block Verification & Payload Assembly (sound union-bound posterior)
     static constexpr uint32_t kAllMustPassMask =
         BOBCAT_V_H0 | BOBCAT_V_NP_PASS | BOBCAT_V_FORNEY_PASS |
         BOBCAT_V_CHECKS_PASS | BOBCAT_V_TAIL_BOUND | BOBCAT_V_CALIBRATED | BOBCAT_V_COMPLETE;
