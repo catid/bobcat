@@ -311,99 +311,161 @@ BOBCAT_WIRE_SCALAR_FN inline void zero_bytes_wire(void *dst, size_t n) noexcept 
 }
 
 #if !defined(BOBCAT_SLIM_ZT)
-BOBCAT_WIRE_SCALAR_FN __attribute__((noinline)) inline void build_short_ebch_nk(int n_in, int k_in, EbchShortCode &out) noexcept {
-    out.n  = n_in;
-    out.k  = k_in;
-    out.m  = n_in - k_in;
-    out.pw = (out.m + 63) >> 6;
+struct ShortBchRawConst {
+    uint8_t  stride_tbl[kShortEbchMaxN + 1];
+    uint8_t  deg36_off[4];
+    uint8_t  deg36_cnt[4];
+    uint64_t deg36_r0[120];
+    uint8_t  deg7_cnt;
+    uint64_t deg7_r[128][2];
 
-    const int deg = (n_in <= 8) ? 3 : ((n_in <= 16) ? 4 : ((n_in <= 32) ? 5 : ((n_in <= 64) ? 6 : 7)));
-    const unsigned prim = (deg == 3) ? 0x0Bu
-                        : ((deg == 4) ? 0x13u
-                        : ((deg == 5) ? 0x25u
-                        : ((deg == 6) ? 0x43u : 0x83u)));
-    const int q_minus_1 = (1 << deg) - 1;
-
-    uint8_t exp_tbl[256];
-    zero_bytes_wire(exp_tbl, sizeof(exp_tbl));
-    unsigned cur = 1u;
-    for (int i = 0; i < q_minus_1; ++i) {
-        exp_tbl[i] = static_cast<uint8_t>(cur);
-        exp_tbl[i + q_minus_1] = static_cast<uint8_t>(cur);
-        cur <<= 1u;
-        if (cur & (1u << deg)) cur ^= prim;
+    consteval ShortBchRawConst() noexcept
+        : stride_tbl{}, deg36_off{}, deg36_cnt{}, deg36_r0{}, deg7_cnt(0u), deg7_r{} {
+        for (int n = 0; n <= kShortEbchMaxN; ++n) {
+            stride_tbl[n] = static_cast<uint8_t>(formula::stride(n));
+        }
+        int cur_off = 0;
+        const int degs[4] = {3, 4, 5, 6};
+        const unsigned prims[4] = {0x0Bu, 0x13u, 0x25u, 0x43u};
+        for (int di = 0; di < 4; ++di) {
+            const int deg = degs[di];
+            const unsigned prim = prims[di];
+            const int qm1 = (1 << deg) - 1;
+            uint8_t exp_tbl[256]{};
+            unsigned cur = 1u;
+            for (int i = 0; i < qm1; ++i) {
+                exp_tbl[i] = static_cast<uint8_t>(cur);
+                exp_tbl[i + qm1] = static_cast<uint8_t>(cur);
+                cur <<= 1u;
+                if (cur & (1u << deg)) cur ^= prim;
+            }
+            deg36_off[di] = static_cast<uint8_t>(cur_off);
+            uint8_t used[128]{};
+            int cnt = 0;
+            for (int e = 1; e < qm1; e += 2) {
+                if (used[e]) continue;
+                int ce = e, csz = 0;
+                while (!used[ce]) {
+                    used[ce] = 1u;
+                    ++csz;
+                    ce <<= 1;
+                    if (ce >= qm1) ce -= qm1;
+                }
+                uint64_t rb[8]{};
+                int pwr = 0;
+                for (int j = 0; j < qm1; ++j) {
+                    unsigned val = exp_tbl[pwr];
+                    pwr += e;
+                    if (pwr >= qm1) pwr -= qm1;
+                    const uint64_t jb = uint64_t{1} << j;
+                    for (int b = 0; b < deg; ++b) {
+                        if ((val >> b) & 1u) rb[b] |= jb;
+                    }
+                }
+                for (int bit = 0; bit < csz; ++bit) {
+                    deg36_r0[cur_off + cnt++] = rb[bit];
+                }
+            }
+            deg36_cnt[di] = static_cast<uint8_t>(cnt);
+            cur_off += cnt;
+        }
+        {
+            constexpr int deg = 7;
+            constexpr unsigned prim = 0x83u;
+            constexpr int qm1 = 127;
+            uint8_t exp_tbl[256]{};
+            unsigned cur = 1u;
+            for (int i = 0; i < qm1; ++i) {
+                exp_tbl[i] = static_cast<uint8_t>(cur);
+                exp_tbl[i + qm1] = static_cast<uint8_t>(cur);
+                cur <<= 1u;
+                if (cur & (1u << deg)) cur ^= prim;
+            }
+            uint8_t used[128]{};
+            int cnt = 0;
+            for (int e = 1; e < qm1; e += 2) {
+                if (used[e]) continue;
+                int ce = e, csz = 0;
+                while (!used[ce]) {
+                    used[ce] = 1u;
+                    ++csz;
+                    ce <<= 1;
+                    if (ce >= qm1) ce -= qm1;
+                }
+                uint64_t r0_b[8]{}, r1_b[8]{};
+                int pwr = 0;
+                for (int j = 0; j < 64; ++j) {
+                    unsigned val = exp_tbl[pwr];
+                    pwr += e;
+                    if (pwr >= qm1) pwr -= qm1;
+                    const uint64_t jb = uint64_t{1} << j;
+                    for (int b = 0; b < deg; ++b) {
+                        if ((val >> b) & 1u) r0_b[b] |= jb;
+                    }
+                }
+                for (int j = 64; j < kShortEbchMaxN; ++j) {
+                    unsigned val = exp_tbl[pwr];
+                    pwr += e;
+                    if (pwr >= qm1) pwr -= qm1;
+                    const uint64_t jb = uint64_t{1} << (j - 64);
+                    for (int b = 0; b < deg; ++b) {
+                        if ((val >> b) & 1u) r1_b[b] |= jb;
+                    }
+                }
+                for (int bit = 0; bit < csz; ++bit) {
+                    deg7_r[cnt][0] = r0_b[bit];
+                    deg7_r[cnt][1] = r1_b[bit];
+                    ++cnt;
+                }
+            }
+            deg7_cnt = static_cast<uint8_t>(cnt);
+        }
     }
+};
+inline constexpr ShortBchRawConst kShortBchRaw{};
 
-    uint8_t perm_init[kShortEbchMaxN];
-    const int st = formula::stride(n_in);
+constexpr int msb64_cx(uint64_t x) noexcept {
+    int r = 0;
+    if (x >> 32u) { r += 32; x >>= 32u; }
+    if (x >> 16u) { r += 16; x >>= 16u; }
+    if (x >>  8u) { r +=  8; x >>=  8u; }
+    if (x >>  4u) { r +=  4; x >>=  4u; }
+    if (x >>  2u) { r +=  2; x >>=  2u; }
+    if (x >>  1u) { r +=  1; }
+    return r;
+}
+
+constexpr void build_short_ebch_cx(int n_in, int k_in, uint8_t sys_perm[kShortEbchMaxN], uint64_t r_w0[72]) noexcept {
+    const int m_out = n_in - k_in;
+    const int deg = (n_in <= 8) ? 3 : ((n_in <= 16) ? 4 : ((n_in <= 32) ? 5 : ((n_in <= 64) ? 6 : 7)));
+    uint8_t perm_init[kShortEbchMaxN]{};
+    const int st = kShortBchRaw.stride_tbl[n_in];
     int cur_perm = 0;
     for (int j = 0; j < n_in; ++j) {
         perm_init[j] = static_cast<uint8_t>(cur_perm);
         cur_perm += st;
         if (cur_perm >= n_in) cur_perm -= n_in;
     }
-
-    // Single-pass incremental rightmost-pivot RREF (`H` maintained sorted by descending `par_cols[r]`,
-    // mathematically identical across all 4,465 `(n, k)` pairs to batch right-to-left Gauss-Jordan!).
-    uint64_t H[kShortEbchMaxN][2];
-    int par_cols[kShortEbchMaxN];
-    uint8_t is_par[kShortEbchMaxN];
-    zero_bytes_wire(H, sizeof(H));
-    zero_bytes_wire(par_cols, sizeof(par_cols));
-    zero_bytes_wire(is_par, sizeof(is_par));
+    uint64_t H[kShortEbchMaxN][2]{};
+    int par_cols[kShortEbchMaxN]{};
+    uint8_t is_par[kShortEbchMaxN]{};
     int n_rows = 0;
+    const uint64_t mask0 = (n_in >= 64) ? ~uint64_t{0} : ((uint64_t{1} << n_in) - 1ULL);
+    const uint64_t mask1 = (n_in <= 64) ? 0ULL : ((uint64_t{1} << (n_in - 64)) - 1ULL);
 
-    auto try_add_h_row = [&](uint64_t r0, uint64_t r1) noexcept {
-        if (n_rows >= out.m) return;
-        uint64_t t0 = r0, t1 = r1;
-        if (n_in <= 64) {
-            for (int r = 0; r < n_rows; ++r) {
-                if ((t0 >> par_cols[r]) & 1ULL) t0 ^= H[r][0];
-            }
-            if (t0 == 0ULL) return;
-            const int pc = formula::msb64_wire(t0);
-            const uint64_t cbit = uint64_t{1} << pc;
-            for (int r = 0; r < n_rows; ++r) {
-                if (H[r][0] & cbit) H[r][0] ^= t0;
-            }
-            int pos = n_rows++;
-            while (pos > 0 && par_cols[pos - 1] < pc) {
-                par_cols[pos] = par_cols[pos - 1];
-                H[pos][0] = H[pos - 1][0];
-                --pos;
-            }
-            par_cols[pos] = pc;
-            H[pos][0] = t0;
-            is_par[pc] = 1u;
-            return;
-        }
+    auto add_row = [&](uint64_t r0, uint64_t r1) noexcept {
+        if (n_rows >= m_out) return;
+        uint64_t t0 = r0 & mask0, t1 = r1 & mask1;
         for (int r = 0; r < n_rows; ++r) {
             const int pc = par_cols[r];
-            const bool hit = (pc < 64) ? (((t0 >> pc) & 1ULL) != 0ULL)
-                                       : (((t1 >> (pc - 64)) & 1ULL) != 0ULL);
-            if (hit) {
-                t0 ^= H[r][0];
-                t1 ^= H[r][1];
-            }
+            const bool hit = (pc < 64) ? (((t0 >> pc) & 1ULL) != 0ULL) : (((t1 >> (pc - 64)) & 1ULL) != 0ULL);
+            if (hit) { t0 ^= H[r][0]; t1 ^= H[r][1]; }
         }
         if (t0 == 0ULL && t1 == 0ULL) return;
-        const int pc = (t1 != 0ULL) ? (64 + formula::msb64_wire(t1)) : formula::msb64_wire(t0);
-        if (pc < 64) {
-            const uint64_t cbit = uint64_t{1} << pc;
-            for (int r = 0; r < n_rows; ++r) {
-                if (H[r][0] & cbit) {
-                    H[r][0] ^= t0;
-                    H[r][1] ^= t1;
-                }
-            }
-        } else {
-            const uint64_t cbit = uint64_t{1} << (pc - 64);
-            for (int r = 0; r < n_rows; ++r) {
-                if (H[r][1] & cbit) {
-                    H[r][0] ^= t0;
-                    H[r][1] ^= t1;
-                }
-            }
+        const int pc = (t1 != 0ULL) ? (64 + msb64_cx(t1)) : msb64_cx(t0);
+        for (int r = 0; r < n_rows; ++r) {
+            const bool hit = (pc < 64) ? (((H[r][0] >> pc) & 1ULL) != 0ULL) : (((H[r][1] >> (pc - 64)) & 1ULL) != 0ULL);
+            if (hit) { H[r][0] ^= t0; H[r][1] ^= t1; }
         }
         int pos = n_rows++;
         while (pos > 0 && par_cols[pos - 1] < pc) {
@@ -418,122 +480,302 @@ BOBCAT_WIRE_SCALAR_FN __attribute__((noinline)) inline void build_short_ebch_nk(
         is_par[pc] = 1u;
     };
 
-    // Row 0: overall even-parity check row (covers extended coordinate at infinity on `n == 2^deg`
-    // and expurgates odd-weight codewords across `2 <= k < n <= 96`; omitted at exact Hamming
-    // boundaries `m == deg, n < 2^deg` so `(7,4)`, `(15,11)`, `(31,26)`, `(63,57)` retain `d_min = 3`).
-    if (out.m >= 1 && !(out.m == deg && n_in < (1 << deg))) {
-        const uint64_t a0 = (n_in >= 64) ? ~uint64_t{0} : ((uint64_t{1} << n_in) - 1ULL);
-        const uint64_t a1 = (n_in <= 64) ? 0ULL : ((uint64_t{1} << (n_in - 64)) - 1ULL);
-        try_add_h_row(a0, a1);
+    if (m_out >= 1 && !(m_out == deg && n_in < (1 << deg))) {
+        add_row(mask0, mask1);
     }
-
-    uint8_t used_exp[128];
-    zero_bytes_wire(used_exp, sizeof(used_exp));
-    const int j_lim = (n_in < q_minus_1) ? n_in : q_minus_1;
-    const int j0_lim = (j_lim < 64) ? j_lim : 64;
-    for (int e = 1; e < q_minus_1 && n_rows < out.m; e += 2) {
-        if (used_exp[e]) continue;
-        int ce = e;
-        int csz = 0;
-        while (!used_exp[ce]) {
-            used_exp[ce] = 1u;
-            ++csz;
-            ce <<= 1;
-            if (ce >= q_minus_1) ce -= q_minus_1;
+    if (deg <= 6) {
+        const int di = deg - 3;
+        const int off = kShortBchRaw.deg36_off[di];
+        const int cnt = kShortBchRaw.deg36_cnt[di];
+        for (int i = 0; i < cnt && n_rows < m_out; ++i) {
+            add_row(kShortBchRaw.deg36_r0[off + i], 0ULL);
         }
-        uint64_t r0_b[8];
-        uint64_t r1_b[8];
-        zero_bytes_wire(r0_b, sizeof(r0_b));
-        zero_bytes_wire(r1_b, sizeof(r1_b));
-        int pwr = 0;
-        for (int j = 0; j < j0_lim; ++j) {
-            unsigned val = exp_tbl[pwr];
-            pwr += e;
-            if (pwr >= q_minus_1) pwr -= q_minus_1;
-            const uint64_t jb = uint64_t{1} << j;
-            while (val != 0u) {
-                const int b = formula::ctz64_wire(static_cast<uint64_t>(val));
-                r0_b[b] |= jb;
-                val &= (val - 1u);
-            }
-        }
-        for (int j = 64; j < j_lim; ++j) {
-            unsigned val = exp_tbl[pwr];
-            pwr += e;
-            if (pwr >= q_minus_1) pwr -= q_minus_1;
-            const uint64_t jb = uint64_t{1} << (j - 64);
-            while (val != 0u) {
-                const int b = formula::ctz64_wire(static_cast<uint64_t>(val));
-                r1_b[b] |= jb;
-                val &= (val - 1u);
-            }
-        }
-        for (int bit = 0; bit < csz && n_rows < out.m; ++bit) {
-            try_add_h_row(r0_b[bit], r1_b[bit]);
+    } else {
+        const int cnt = kShortBchRaw.deg7_cnt;
+        for (int i = 0; i < cnt && n_rows < m_out; ++i) {
+            add_row(kShortBchRaw.deg7_r[i][0], kShortBchRaw.deg7_r[i][1]);
         }
     }
-
-    // Deterministic full-rank completion fallback (guarantees `n_rows == out.m` for every `2 <= k < n <= 96`).
-    for (int j = 0; j < n_in && n_rows < out.m; ++j) {
-        const uint64_t u0 = (j < 64) ? (uint64_t{1} << j) : 0ULL;
-        const uint64_t u1 = (j >= 64) ? (uint64_t{1} << (j - 64)) : 0ULL;
-        try_add_h_row(u0, u1);
+    for (int j = 0; j < n_in && n_rows < m_out; ++j) {
+        add_row((j < 64) ? (uint64_t{1} << j) : 0ULL, (j >= 64) ? (uint64_t{1} << (j - 64)) : 0ULL);
     }
-
     int info_cnt = 0;
-    uint8_t col_to_info[kShortEbchMaxN];
-    uint64_t info_mask0 = 0ULL;
-    uint64_t info_mask1 = 0ULL;
+    uint8_t col_to_info[kShortEbchMaxN]{};
     for (int col = 0; col < n_in; ++col) {
         if (!is_par[col]) {
             col_to_info[col] = static_cast<uint8_t>(info_cnt);
-            out.sys_perm[info_cnt] = perm_init[col];
-            if (col < 64) info_mask0 |= (uint64_t{1} << col);
-            else          info_mask1 |= (uint64_t{1} << (col - 64));
+            sys_perm[info_cnt] = perm_init[col];
             ++info_cnt;
         }
     }
-    for (int r = 0; r < out.m; ++r) {
-        out.sys_perm[out.k + r] = perm_init[par_cols[r]];
-    }
-
-    for (int i = 0; i < out.k; ++i) {
-        out.r_words[i][0] = 0ULL;
-        out.r_words[i][1] = 0ULL;
-    }
-    for (int r = 0; r < out.m; ++r) {
-        uint64_t x0 = H[r][0] & info_mask0;
-        const int rw = r >> 6;
-        const uint64_t rbit = uint64_t{1} << (r & 63);
-        while (x0 != 0ULL) {
-            const int col = formula::ctz64_wire(x0);
-            out.r_words[col_to_info[col]][rw] |= rbit;
-            x0 &= (x0 - 1ULL);
-        }
-        if (n_in > 64) {
-            uint64_t x1 = H[r][1] & info_mask1;
-            while (x1 != 0ULL) {
-                const int col = 64 + formula::ctz64_wire(x1);
-                out.r_words[col_to_info[col]][rw] |= rbit;
-                x1 &= (x1 - 1ULL);
+    for (int r = 0; r < m_out; ++r) sys_perm[k_in + r] = perm_init[par_cols[r]];
+    for (int i = 0; i < k_in; ++i) r_w0[i] = 0ULL;
+    for (int r = 0; r < m_out; ++r) {
+        const uint64_t rbit = uint64_t{1} << r;
+        for (int col = 0; col < n_in; ++col) {
+            if (!is_par[col]) {
+                const bool on = (col < 64) ? (((H[r][0] >> col) & 1ULL) != 0ULL)
+                                           : (((H[r][1] >> (col - 64)) & 1ULL) != 0ULL);
+                if (on) r_w0[col_to_info[col]] |= rbit;
             }
         }
     }
 }
 
+struct ShortEbchPresetEntry {
+    uint8_t  n;
+    uint8_t  k;
+    uint8_t  sys_perm[kShortEbchMaxN];
+    uint64_t r_w0[72];
+};
+
+struct ShortEbchPresetBank {
+    static constexpr int kNumPresets = 9;
+    ShortEbchPresetEntry entries[kNumPresets];
+    consteval ShortEbchPresetBank() noexcept : entries{} {
+        const int pairs[kNumPresets][2] = {
+            {8, 4}, {16, 8}, {32, 16}, {64, 32}, {64, 48},
+            {80, 40}, {96, 48}, {96, 64}, {96, 72}
+        };
+        for (int p = 0; p < kNumPresets; ++p) {
+            entries[p].n = static_cast<uint8_t>(pairs[p][0]);
+            entries[p].k = static_cast<uint8_t>(pairs[p][1]);
+            build_short_ebch_cx(pairs[p][0], pairs[p][1], entries[p].sys_perm, entries[p].r_w0);
+        }
+    }
+};
+inline constexpr ShortEbchPresetBank kShortEbchPresets{};
+
+BOBCAT_WIRE_SCALAR_FN __attribute__((noinline)) inline void build_short_ebch_nk(int n_in, int k_in, EbchShortCode &out) noexcept {
+    out.n  = n_in;
+    out.k  = k_in;
+    out.m  = n_in - k_in;
+    out.pw = (out.m + 63) >> 6;
+
+    for (int p = 0; p < ShortEbchPresetBank::kNumPresets; ++p) {
+        const auto &e = kShortEbchPresets.entries[p];
+        if (static_cast<int>(e.n) == n_in && static_cast<int>(e.k) == k_in) {
+            for (int j = 0; j < n_in; ++j) out.sys_perm[j] = e.sys_perm[j];
+            for (int i = 0; i < k_in; ++i) {
+                out.r_words[i][0] = e.r_w0[i];
+                out.r_words[i][1] = 0ULL;
+            }
+            return;
+        }
+    }
+
+    const int deg = (n_in <= 8) ? 3 : ((n_in <= 16) ? 4 : ((n_in <= 32) ? 5 : ((n_in <= 64) ? 6 : 7)));
+    uint8_t perm_init[kShortEbchMaxN];
+    const int st = kShortBchRaw.stride_tbl[n_in];
+    int cur_perm = 0;
+    for (int j = 0; j < n_in; ++j) {
+        perm_init[j] = static_cast<uint8_t>(cur_perm);
+        cur_perm += st;
+        if (cur_perm >= n_in) cur_perm -= n_in;
+    }
+
+    const uint64_t mask0 = (n_in >= 64) ? ~uint64_t{0} : ((uint64_t{1} << n_in) - 1ULL);
+    const uint64_t mask1 = (n_in <= 64) ? 0ULL : ((uint64_t{1} << (n_in - 64)) - 1ULL);
+
+    if (n_in <= 64) {
+        uint64_t H0[64];
+        int raw_pc[64];
+        uint8_t col_to_raw[64];
+        uint64_t par_mask0 = 0ULL;
+        int n_rows = 0;
+
+        auto try_add64 = [&](uint64_t r0) noexcept {
+            if (n_rows >= out.m) return;
+            uint64_t t0 = r0 & mask0;
+            for (int r = 0; r < n_rows; ++r) {
+                const uint64_t m = uint64_t{0} - ((t0 >> raw_pc[r]) & 1ULL);
+                t0 ^= (H0[r] & m);
+            }
+            if (t0 == 0ULL) return;
+            const int pc = formula::msb64_wire(t0);
+            for (int r = 0; r < n_rows; ++r) {
+                const uint64_t m = uint64_t{0} - ((H0[r] >> pc) & 1ULL);
+                H0[r] ^= (t0 & m);
+            }
+            H0[n_rows] = t0;
+            raw_pc[n_rows] = pc;
+            col_to_raw[pc] = static_cast<uint8_t>(n_rows);
+            par_mask0 |= (uint64_t{1} << pc);
+            ++n_rows;
+        };
+
+        if (out.m >= 1 && !(out.m == deg && n_in < (1 << deg))) {
+            try_add64(mask0);
+        }
+        const int di = deg - 3;
+        const int off = kShortBchRaw.deg36_off[di];
+        const int cnt = kShortBchRaw.deg36_cnt[di];
+        for (int i = 0; i < cnt && n_rows < out.m; ++i) {
+            try_add64(kShortBchRaw.deg36_r0[off + i]);
+        }
+        for (int j = 0; j < n_in && n_rows < out.m; ++j) {
+            try_add64(uint64_t{1} << j);
+        }
+
+        const uint64_t info_mask0 = (~par_mask0) & mask0;
+        uint8_t col_to_info[64];
+        int info_cnt = 0;
+        uint64_t im = info_mask0;
+        while (im != 0ULL) {
+            const int col = formula::ctz64_wire(im);
+            im &= (im - 1ULL);
+            col_to_info[col] = static_cast<uint8_t>(info_cnt);
+            out.sys_perm[info_cnt] = perm_init[col];
+            out.r_words[info_cnt][0] = 0ULL;
+            out.r_words[info_cnt][1] = 0ULL;
+            ++info_cnt;
+        }
+        uint64_t pm = par_mask0;
+        for (int r = 0; r < out.m; ++r) {
+            const int pc = formula::msb64_wire(pm);
+            pm ^= (uint64_t{1} << pc);
+            out.sys_perm[out.k + r] = perm_init[pc];
+            uint64_t x0 = H0[col_to_raw[pc]] & info_mask0;
+            const uint64_t rbit = uint64_t{1} << r;
+            while (x0 != 0ULL) {
+                const int col = formula::ctz64_wire(x0);
+                out.r_words[col_to_info[col]][0] |= rbit;
+                x0 &= (x0 - 1ULL);
+            }
+        }
+        return;
+    }
+
+    uint64_t H0[kShortEbchMaxN], H1[kShortEbchMaxN];
+    int raw_pc[kShortEbchMaxN];
+    uint8_t col_to_raw[kShortEbchMaxN];
+    uint64_t par_mask0 = 0ULL, par_mask1 = 0ULL;
+    int n_rows = 0;
+
+    auto try_add96 = [&](uint64_t r0, uint64_t r1) noexcept {
+        if (n_rows >= out.m) return;
+        uint64_t t0 = r0 & mask0, t1 = r1 & mask1;
+        for (int r = 0; r < n_rows; ++r) {
+            const int pc = raw_pc[r];
+            const uint64_t bit = (pc < 64) ? ((t0 >> pc) & 1ULL) : ((t1 >> (pc - 64)) & 1ULL);
+            const uint64_t m = uint64_t{0} - bit;
+            t0 ^= (H0[r] & m);
+            t1 ^= (H1[r] & m);
+        }
+        if ((t0 | t1) == 0ULL) return;
+        const int pc = (t1 != 0ULL) ? (64 + formula::msb64_wire(t1)) : formula::msb64_wire(t0);
+        if (pc < 64) {
+            for (int r = 0; r < n_rows; ++r) {
+                const uint64_t m = uint64_t{0} - ((H0[r] >> pc) & 1ULL);
+                H0[r] ^= (t0 & m);
+                H1[r] ^= (t1 & m);
+            }
+            par_mask0 |= (uint64_t{1} << pc);
+        } else {
+            const int s = pc - 64;
+            for (int r = 0; r < n_rows; ++r) {
+                const uint64_t m = uint64_t{0} - ((H1[r] >> s) & 1ULL);
+                H0[r] ^= (t0 & m);
+                H1[r] ^= (t1 & m);
+            }
+            par_mask1 |= (uint64_t{1} << s);
+        }
+        H0[n_rows] = t0;
+        H1[n_rows] = t1;
+        raw_pc[n_rows] = pc;
+        col_to_raw[pc] = static_cast<uint8_t>(n_rows);
+        ++n_rows;
+    };
+
+    if (out.m >= 1 && !(out.m == deg && n_in < (1 << deg))) {
+        try_add96(mask0, mask1);
+    }
+    const int cnt = kShortBchRaw.deg7_cnt;
+    for (int i = 0; i < cnt && n_rows < out.m; ++i) {
+        try_add96(kShortBchRaw.deg7_r[i][0], kShortBchRaw.deg7_r[i][1]);
+    }
+    for (int j = 0; j < n_in && n_rows < out.m; ++j) {
+        try_add96((j < 64) ? (uint64_t{1} << j) : 0ULL, (j >= 64) ? (uint64_t{1} << (j - 64)) : 0ULL);
+    }
+
+    const uint64_t info_mask0 = (~par_mask0) & mask0;
+    const uint64_t info_mask1 = (~par_mask1) & mask1;
+    uint8_t col_to_info[kShortEbchMaxN];
+    int info_cnt = 0;
+    uint64_t im0 = info_mask0;
+    while (im0 != 0ULL) {
+        const int col = formula::ctz64_wire(im0);
+        im0 &= (im0 - 1ULL);
+        col_to_info[col] = static_cast<uint8_t>(info_cnt);
+        out.sys_perm[info_cnt] = perm_init[col];
+        out.r_words[info_cnt][0] = 0ULL;
+        out.r_words[info_cnt][1] = 0ULL;
+        ++info_cnt;
+    }
+    uint64_t im1 = info_mask1;
+    while (im1 != 0ULL) {
+        const int col = 64 + formula::ctz64_wire(im1);
+        im1 &= (im1 - 1ULL);
+        col_to_info[col] = static_cast<uint8_t>(info_cnt);
+        out.sys_perm[info_cnt] = perm_init[col];
+        out.r_words[info_cnt][0] = 0ULL;
+        out.r_words[info_cnt][1] = 0ULL;
+        ++info_cnt;
+    }
+    uint64_t pm0 = par_mask0, pm1 = par_mask1;
+    for (int r = 0; r < out.m; ++r) {
+        int pc;
+        if (pm1 != 0ULL) {
+            const int s = formula::msb64_wire(pm1);
+            pm1 ^= (uint64_t{1} << s);
+            pc = 64 + s;
+        } else {
+            pc = formula::msb64_wire(pm0);
+            pm0 ^= (uint64_t{1} << pc);
+        }
+        out.sys_perm[out.k + r] = perm_init[pc];
+        const int rr = col_to_raw[pc];
+        const int rw = r >> 6;
+        const uint64_t rbit = uint64_t{1} << (r & 63);
+        uint64_t x0 = H0[rr] & info_mask0;
+        while (x0 != 0ULL) {
+            const int col = formula::ctz64_wire(x0);
+            out.r_words[col_to_info[col]][rw] |= rbit;
+            x0 &= (x0 - 1ULL);
+        }
+        uint64_t x1 = H1[rr] & info_mask1;
+        while (x1 != 0ULL) {
+            const int col = 64 + formula::ctz64_wire(x1);
+            out.r_words[col_to_info[col]][rw] |= rbit;
+            x1 &= (x1 - 1ULL);
+        }
+    }
+}
+
 BOBCAT_WIRE_SCALAR_FN inline void encode_short_ebch(const EbchShortCode &code, const uint64_t *bits, uint8_t *tx_phys) noexcept {
-    uint64_t p0 = 0ULL, p1 = 0ULL;
     const uint64_t (*rw)[2] = code.r_words;
 #if defined(__GNUC__) || defined(__clang__)
     __asm__("" : "+r"(rw));
 #endif
+    if (code.pw == 1) {
+        uint64_t p0 = 0ULL;
+        for (int i = 0; i < code.k; ++i) {
+            const uint8_t b = static_cast<uint8_t>((bits[i >> 6] >> (i & 63)) & 1ULL);
+            tx_phys[code.sys_perm[i]] = b;
+            p0 ^= (rw[i][0] & (uint64_t{0} - static_cast<uint64_t>(b)));
+        }
+        for (int c = 0; c < code.m; ++c) {
+            tx_phys[code.sys_perm[code.k + c]] = static_cast<uint8_t>((p0 >> c) & 1ULL);
+        }
+        return;
+    }
+    uint64_t p0 = 0ULL, p1 = 0ULL;
     for (int i = 0; i < code.k; ++i) {
         const uint8_t b = static_cast<uint8_t>((bits[i >> 6] >> (i & 63)) & 1ULL);
         tx_phys[code.sys_perm[i]] = b;
-        if (b) {
-            p0 ^= rw[i][0];
-            p1 ^= rw[i][1];
-        }
+        const uint64_t bm = uint64_t{0} - static_cast<uint64_t>(b);
+        p0 ^= (rw[i][0] & bm);
+        p1 ^= (rw[i][1] & bm);
     }
     for (int c = 0; c < code.m; ++c) {
         const uint64_t pv = (c < 64) ? p0 : p1;

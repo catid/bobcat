@@ -86,7 +86,7 @@ static_assert(sizeof(zt_impl::multirate::Small) <= 32768u);
 static_assert(sizeof(zt_impl::multirate::Scheduled64) <= 32768u);
 static_assert(sizeof(fast_u8::C2L1WorkspaceT<wire::Format>) <= 32768u);
 #if !defined(BOBCAT_SLIM_ZT)
-static_assert(sizeof(ebch_impl::EbchShortWorkspaceL1) <= 26624u);
+static_assert(sizeof(ebch_impl::EbchShortWorkspaceL1) <= 32768u);
 static_assert(sizeof(zt_impl::Compact) <= 32768u);
 static_assert(sizeof(zt_impl::multirate::HighRate256) <= 32768u);
 static_assert(sizeof(zt_impl::multirate::Small24K) <= 23808u);
@@ -300,6 +300,57 @@ struct BlockJudge {
         return true;
     }
 
+    BOBCAT_FEC_SCALAR_FN bool verify_candidate_short2(uint64_t v0, uint64_t v1) noexcept {
+        if (!remaining()) {
+            if (!accepted && checks_used >= total_cap) budget_stopped = true;
+            return accepted;
+        }
+        if (req.capture_alts || words > 2) {
+            U64 u_tmp[16];
+            zero_bytes_novec(u_tmp, sizeof(u_tmp));
+            u_tmp[0] = v0;
+            u_tmp[1] = v1;
+            return verify_candidate(u_tmp, nullptr);
+        }
+        U64 u_clean[2] = {v0, (words == 2) ? v1 : 0ULL};
+        if (words > 0) u_clean[words - 1] &= low(req.k);
+        if (!pins_ok(u_clean)) return false;
+
+        for (int p = 0; p < stage_prior_limit; ++p) {
+            if (same_u(prior_u[p], u_clean)) return false;
+        }
+        if (stage_effort != BOBCAT_EFFORT_DEEP && n_prior < 16) {
+            prior_u[n_prior][0] = u_clean[0];
+            prior_u[n_prior][1] = u_clean[1];
+            ++n_prior;
+        }
+
+        if (live) {
+            uint8_t cand_bytes[16];
+            const int kb = (req.k + 7) >> 3;
+            for (int b = 0; b < kb; ++b) {
+                cand_bytes[b] = static_cast<uint8_t>((u_clean[b >> 3] >> ((b & 7) * 8)) & 0xFFu);
+            }
+            if ((req.k & 7) != 0 && kb > 0) {
+                cand_bytes[kb - 1] &= static_cast<uint8_t>((1u << (req.k & 7)) - 1u);
+            }
+            ++checks_used;
+            if (!req.verify_cb(cand_bytes, static_cast<uint32_t>(req.k), req.verify_ctx)) {
+                if (checks_used >= total_cap) budget_stopped = true;
+                return false;
+            }
+        } else {
+            ++checks_used;
+        }
+
+        accepted = true;
+        zero_bytes_novec(out.u_best, sizeof(out.u_best));
+        out.u_best[0] = u_clean[0];
+        out.u_best[1] = u_clean[1];
+        out.effort_used = stage_effort;
+        return true;
+    }
+
     void finalize_out() noexcept {
         if (req.capture_alts) {
             out.verify_calls = 0u;
@@ -337,33 +388,50 @@ struct BlockJudge {
 #if !defined(BOBCAT_SLIM_ZT)
 #include "fec_short32_ml.inl"
 
-BOBCAT_FEC_SCALAR_FN void drain_ebch_unique(
+__attribute__((always_inline)) inline uint64_t ebch_tested_bloom_bit(uint64_t v0, uint64_t v1) noexcept {
+    return uint64_t{1} << static_cast<unsigned>(((v0 ^ (v1 * 0x9E3779B97F4A7C15ULL)) * 0xBF58476D1CE4E5B9ULL) >> 58u);
+}
+
+BOBCAT_FEC_SCALAR_FN void drain_ebch_unique_limit(
     const ebch_impl::EbchShortWorkspaceL1 &ws,
     BlockJudge &judge,
     uint64_t (*tested_u)[2],
-    int &n_tested) noexcept {
-    while (judge.remaining()) {
-        int next_idx = -1;
-        for (int i = 0; i < ws.top.cnt; ++i) {
+    int &n_tested,
+    uint64_t &tested_bloom,
+    int max_checks_here,
+    int max_cost_inclusive) noexcept {
+    for (int i = 0; i < ws.top.cnt && judge.remaining() && judge.checks_used < max_checks_here; ++i) {
+        if (ws.top.cost[i] > max_cost_inclusive) break;
+        const uint64_t v0 = ws.top.u0[i];
+        const uint64_t v1 = ws.top.u1[i];
+        const uint64_t hbit = ebch_tested_bloom_bit(v0, v1);
+        if ((tested_bloom & hbit) != 0ULL) {
             bool seen = false;
             for (int t = 0; t < n_tested; ++t) {
-                if (tested_u[t][0] == ws.top.u[i][0] && tested_u[t][1] == ws.top.u[i][1]) {
+                if (tested_u[t][0] == v0 && tested_u[t][1] == v1) {
                     seen = true;
                     break;
                 }
             }
-            if (!seen) { next_idx = i; break; }
+            if (seen) continue;
         }
-        if (next_idx < 0) break;
-        U64 uc[16];
-        zero_bytes_novec(uc, sizeof(uc));
-        copy_u64_n_novec(uc, ws.top.u[next_idx], 2);
+        tested_bloom |= hbit;
         if (n_tested < 64) {
-            copy_u64_n_novec(tested_u[n_tested], uc, 2);
+            tested_u[n_tested][0] = v0;
+            tested_u[n_tested][1] = v1;
             ++n_tested;
         }
-        if (judge.verify_candidate(uc, nullptr)) return;
+        if (judge.verify_candidate_short2(v0, v1)) return;
     }
+}
+
+BOBCAT_FEC_SCALAR_FN void drain_ebch_unique(
+    const ebch_impl::EbchShortWorkspaceL1 &ws,
+    BlockJudge &judge,
+    uint64_t (*tested_u)[2],
+    int &n_tested,
+    uint64_t &tested_bloom) noexcept {
+    drain_ebch_unique_limit(ws, judge, tested_u, n_tested, tested_bloom, judge.budget, 1000000000);
 }
 
 BOBCAT_FEC_SCALAR_FN __attribute__((noinline)) void solve_short_ebch_block(
@@ -376,19 +444,17 @@ BOBCAT_FEC_SCALAR_FN __attribute__((noinline)) void solve_short_ebch_block(
         uint64_t u_hard[2];
         if (ebch_impl::try_clean_hard_ebch(code_only, clean_rx, req.known_mask, req.known_bits, u_hard) &&
             judge.open(BOBCAT_EFFORT_ULTRA_FAST, 1)) {
-            U64 uc[16];
-            zero_bytes_novec(uc, sizeof(uc));
-            copy_u64_n_novec(uc, u_hard, 2);
-            judge.verify_candidate(uc, nullptr);
+            judge.verify_candidate_short2(u_hard[0], u_hard[1]);
         }
         return;
     }
 
     auto &ws = create<ebch_impl::EbchShortWorkspaceL1>(req.scratch);
-    wire::build_short_ebch_nk(req.n, req.k, ws.code);
+    wire::build_short_ebch_nk(req.n, req.k, ws.u_mem.setup.code);
 
     uint64_t tested_u[64][2];
     int n_tested = 0;
+    uint64_t tested_bloom = 0ULL;
     bool uf_already_opened = false;
     int pre_uf_cap = 0, pre_fast_cap = 0, pre_bal_cap = 0, pre_deep_cap = 0;
 
@@ -397,18 +463,24 @@ BOBCAT_FEC_SCALAR_FN __attribute__((noinline)) void solve_short_ebch_block(
             req.effort, judge.total_cap, pre_uf_cap, pre_fast_cap, pre_bal_cap, pre_deep_cap);
         uint64_t u_hard[2];
         if (pre_uf_cap > 0 &&
-            ebch_impl::try_clean_hard_ebch(ws.code, clean_rx, req.known_mask, req.known_bits, u_hard) &&
+            ebch_impl::try_clean_hard_ebch(ws.u_mem.setup.code, clean_rx, req.known_mask, req.known_bits, u_hard) &&
             judge.open(BOBCAT_EFFORT_ULTRA_FAST, pre_uf_cap)) {
             uf_already_opened = true;
-            U64 uc[16];
-            zero_bytes_novec(uc, sizeof(uc));
-            copy_u64_n_novec(uc, u_hard, 2);
-            copy_u64_n_novec(tested_u[0], u_hard, 2);
+            tested_u[0][0] = u_hard[0];
+            tested_u[0][1] = u_hard[1];
             n_tested = 1;
-            if (judge.verify_candidate(uc, nullptr) ||
+            tested_bloom = ebch_tested_bloom_bit(u_hard[0], u_hard[1]);
+            if (judge.verify_candidate_short2(u_hard[0], u_hard[1]) ||
                 (!judge.remaining() && judge.checks_used >= judge.total_cap)) {
                 return;
             }
+        }
+    } else if (!judge.live && !req.capture_alts && req.known_mask == nullptr) {
+        uint64_t u_hard[2];
+        if (ebch_impl::try_clean_hard_ebch(ws.u_mem.setup.code, clean_rx, nullptr, nullptr, u_hard) &&
+            judge.open(req.effort, judge.total_cap)) {
+            judge.verify_candidate_short2(u_hard[0], u_hard[1]);
+            return;
         }
     }
 
@@ -420,7 +492,7 @@ BOBCAT_FEC_SCALAR_FN __attribute__((noinline)) void solve_short_ebch_block(
     ws.pinned_par[1] = 0ULL;
     ws.k_act         = 0;
     ws.m             = req.n - req.k;
-    ws.pw            = ws.code.pw;
+    ws.pw            = ws.u_mem.setup.code.pw;
     ws.sign_y[0]     = 0ULL;
     ws.sign_y[1]     = 0ULL;
 
@@ -435,15 +507,15 @@ BOBCAT_FEC_SCALAR_FN __attribute__((noinline)) void solve_short_ebch_block(
             if (b_val) {
                 if (i < 64) ws.pinned_u[0] |= (uint64_t{1} << i);
                 else        ws.pinned_u[1] |= (uint64_t{1} << (i - 64));
-                ws.pinned_par[0] ^= ws.code.r_words[i][0];
-                ws.pinned_par[1] ^= ws.code.r_words[i][1];
+                ws.pinned_par[0] ^= ws.u_mem.setup.code.r_words[i][0];
+                ws.pinned_par[1] ^= ws.u_mem.setup.code.r_words[i][1];
             }
         } else {
             const int idx = ws.k_act++;
             ws.act_orig_col[idx]  = static_cast<uint8_t>(i);
-            ws.act_parity[idx][0] = ws.code.r_words[i][0];
-            ws.act_parity[idx][1] = ws.code.r_words[i][1];
-            const int v = static_cast<int>(clean_rx[ws.code.sys_perm[i]]);
+            ws.u_mem.setup.act_parity[idx][0] = ws.u_mem.setup.code.r_words[i][0];
+            ws.u_mem.setup.act_parity[idx][1] = ws.u_mem.setup.code.r_words[i][1];
+            const int v = static_cast<int>(clean_rx[ws.u_mem.setup.code.sys_perm[i]]);
             ws.y_log[idx]    = static_cast<int8_t>(v);
             ws.abs_y[idx]    = static_cast<uint8_t>(mag(v));
             ws.llr_free[idx] = static_cast<int16_t>(v * 4);
@@ -456,7 +528,7 @@ BOBCAT_FEC_SCALAR_FN __attribute__((noinline)) void solve_short_ebch_block(
     for (int c = 0; c < ws.m; ++c) {
         const int idx = ws.k_act + c;
         ws.act_orig_col[idx] = static_cast<uint8_t>(req.k + c);
-        int v = static_cast<int>(clean_rx[ws.code.sys_perm[req.k + c]]);
+        int v = static_cast<int>(clean_rx[ws.u_mem.setup.code.sys_perm[req.k + c]]);
         if ((ws.pinned_par[c >> 6] >> (c & 63)) & 1ULL) v = -v;
         ws.y_log[idx]    = static_cast<int8_t>(v);
         ws.abs_y[idx]    = static_cast<uint8_t>(mag(v));
@@ -476,8 +548,8 @@ BOBCAT_FEC_SCALAR_FN __attribute__((noinline)) void solve_short_ebch_block(
         return;
     }
 
-    auto drain_unique = [&]() noexcept {
-        drain_ebch_unique(ws, judge, tested_u, n_tested);
+    auto drain_unique = [&]() noexcept BOBCAT_FEC_SCALAR_FN {
+        drain_ebch_unique(ws, judge, tested_u, n_tested, tested_bloom);
     };
 
     if (ws.k_act <= 13) {
@@ -496,95 +568,214 @@ BOBCAT_FEC_SCALAR_FN __attribute__((noinline)) void solve_short_ebch_block(
         return;
     }
 
-    auto run_ebch_passes = [&](bobcat_effort_t st_eff, int pass_lo, int pass_hi) noexcept {
-        const int mean_q = (sum_abs_free * 4) / (surv_free > 0 ? surv_free : 1);
-        for (int pass = pass_lo; pass < pass_hi; ++pass) {
-            const int16_t *llr_use = ws.llr_free;
-            if (pass > 0) {
-                const int sc_num = (pass < 3) ? 11 : ((pass < 5) ? 16 : 22);
-                const int amp    = ((mean_q * sc_num) >> 4) + 6;
-                uint32_t lcg     = 0x9E4A2B53u + 0xA3613059u * static_cast<uint32_t>(pass);
-                for (int j = 0; j < ws.n_act; ++j) {
-                    const int base = ws.llr_free[j];
-                    if (base == 0) {
-                        ws.llr_pert[j] = 0;
-                    } else {
-                        lcg = 1664525u * lcg + 1013904223u;
-                        const uint8_t u8 = static_cast<uint8_t>(lcg >> 24u);
-                        const int pen    = (amp * static_cast<int>(ebch_impl::kShortExpLut[u8]) + 16) >> 5;
-                        const int mg     = mx(1, mn(1023, mag(base) + 256 - pen));
-                        ws.llr_pert[j]   = static_cast<int16_t>((base < 0) ? -mg : mg);
-                    }
-                }
-                llr_use = ws.llr_pert;
-            }
-            if (pass == 0) {
-                const int s_cap = (st_eff == BOBCAT_EFFORT_ULTRA_FAST)
-                                      ? 8
-                                      : ((st_eff == BOBCAT_EFFORT_FAST) ? 9 : 11);
-                ws.init_mrb(llr_use, s_cap);
+    const bool is_live_prog = (judge.live && !req.capture_alts);
+    const bobcat_effort_t max_eff = req.effort;
+    const bool is_deep = (max_eff == BOBCAT_EFFORT_DEEP);
+
+    auto try_live_uf_probe = [&](int sub_cap, int max_cost_inc = 1000000000) noexcept BOBCAT_FEC_SCALAR_FN -> bool {
+        if (!is_live_prog || pre_uf_cap <= judge.checks_used) return false;
+        const int target_checks = mn(pre_uf_cap, sub_cap);
+        if (target_checks <= judge.checks_used) return false;
+        if (uf_already_opened || judge.open(BOBCAT_EFFORT_ULTRA_FAST, pre_uf_cap)) {
+            uf_already_opened = true;
+            drain_ebch_unique_limit(ws, judge, tested_u, n_tested, tested_bloom, target_checks, max_cost_inc);
+        }
+        return judge.accepted || (!judge.remaining() && judge.checks_used >= judge.total_cap);
+    };
+
+    // Unified single-basis MRB setup (`s_cap = 11`) + OSD-0/1 + Kaneko Order-2 ML early-stop
+    ws.init_mrb(ws.llr_free, 11);
+    ws.order_one();
+
+    if (is_live_prog && ws.top.cnt > 0) {
+        if (ws.order2_lb > 0 && ws.top.cost[0] <= ws.order2_lb) {
+            if (try_live_uf_probe(pre_uf_cap, ws.order2_lb)) return;
+        }
+        if (judge.total_cap >= 16 && (ws.top.cost[0] * 5 <= sum_abs_free)) {
+            if (try_live_uf_probe(judge.checks_used + 1)) return;
+        }
+    }
+
+    // SIMD OSD-2 + OSD-3(24) + Kaneko Order-3 ML early-stop (`~5-7 us` wf p50)
+    ws.order_two(ws.length);
+    ws.order_three(mn(ws.length, 24));
+    if (is_live_prog && ws.top.cnt > 0) {
+        if (ws.order3_lb > 0 && ws.top.cost[0] <= ws.order3_lb) {
+            if (try_live_uf_probe(pre_uf_cap, ws.order3_lb)) return;
+        }
+        if (judge.total_cap >= 16 && (ws.top.cost[0] * 7 <= sum_abs_free * 2)) {
+            if (try_live_uf_probe(mn(2, judge.checks_used + 1))) return;
+        }
+    }
+
+    // Perturbed multi-basis OSD + Box-and-Match helper (`s_cap = 10`, incremental `delta_mrb`)
+    const int mean_q = (sum_abs_free * 4) / (surv_free > 0 ? surv_free : 1);
+    auto run_perturbed_pass = [&](int pass, bool with_o3, int b2_lw_cap, int b2_hits, bool with_bma3, int b3_lw, int b3_w, int b3_hits) noexcept BOBCAT_FEC_SCALAR_FN {
+        const int sc_num = (pass < 3) ? 11 : ((pass < 5) ? 16 : 22);
+        const int amp    = ((mean_q * sc_num) >> 4) + 6;
+        uint32_t lcg     = 0x9E4A2B53u + 0xA3613059u * static_cast<uint32_t>(pass);
+        for (int j = 0; j < ws.n_act; ++j) {
+            const int base = ws.llr_free[j];
+            if (base == 0) {
+                ws.llr_pert[j] = 0;
             } else {
-                ws.delta_mrb(llr_use, 10);
+                lcg = 1664525u * lcg + 1013904223u;
+                const uint8_t u8 = static_cast<uint8_t>(lcg >> 24u);
+                const int pen    = (amp * static_cast<int>(ebch_impl::kShortExpLut[u8]) + 16) >> 5;
+                const int mg     = mx(1, mn(1023, mag(base) + 256 - pen));
+                ws.llr_pert[j]   = static_cast<int16_t>((base < 0) ? -mg : mg);
             }
-            ws.order_one();
-            if (st_eff == BOBCAT_EFFORT_ULTRA_FAST) {
-                ws.order_two(mn(ws.length, 32));
-                ws.template box_pass<2>(28, mn(ws.length, 48), 2, 0, 320);
-            } else if (st_eff == BOBCAT_EFFORT_FAST) {
-                ws.order_two(mn(ws.length, 48));
-                ws.template box_pass<2>(36, mn(ws.length, 64), 2, 0, 600);
-            } else if (st_eff == BOBCAT_EFFORT_BALANCED) {
-                ws.order_two(ws.length);
-                ws.order_three(mn(ws.length, 18));
-                ws.template box_pass<2>(ws.length, ws.length, 2, 0, 1800);
-                if (pass == 0) {
-                    ws.template box_pass<3>(24, mn(ws.length, 64), 2, 1, 1800);
-                }
-            } else {
-                ws.order_two(ws.length);
-                ws.order_three(mn(ws.length, (pass == 0) ? 24 : 16));
-                if (pass == 0) {
-                    ws.template box_pass<2>(ws.length, ws.length, 2, 0, 3200);
-                    ws.template box_pass<3>(29, ws.length, 2, 1, 3400);
-                    ws.template box_pass<3>(26, mn(ws.length, 48), 3, 3, 2800);
-                    ws.template box_pass<4>(18, mn(ws.length, 38), 3, 2, 2200);
-                } else {
-                    ws.template box_pass<2>(mn(ws.length, 68), ws.length, 2, 0, 1000);
-                    if (pass <= 2) {
-                        ws.template box_pass<3>(24, mn(ws.length, 56), 2, 1, 1000);
-                    }
-                }
-            }
+        }
+        ws.delta_mrb(ws.llr_pert, 10);
+        ws.order_one();
+        ws.order_two(ws.length);
+        if (with_o3) {
+            ws.order_three(mn(ws.length, 16));
+        }
+        ws.template box_pass<2>(mn(ws.length, b2_lw_cap), ws.length, 2, 0, b2_hits, 1);
+        if (with_bma3) {
+            ws.template box_pass<3>(b3_lw, mn(ws.length, b3_w), 2, 1, b3_hits, 2);
         }
     };
 
-    if (judge.live && !req.capture_alts) {
-        if (pre_uf_cap > judge.checks_used &&
-            (uf_already_opened || judge.open(BOBCAT_EFFORT_ULTRA_FAST, pre_uf_cap))) {
-            run_ebch_passes(BOBCAT_EFFORT_ULTRA_FAST, 0, 1);
-            drain_unique();
-        }
-        if (!judge.accepted && pre_fast_cap > judge.checks_used && judge.open(BOBCAT_EFFORT_FAST, pre_fast_cap)) {
-            run_ebch_passes(BOBCAT_EFFORT_FAST, 0, 1);
-            drain_unique();
-        }
-        if (!judge.accepted && pre_bal_cap > judge.checks_used && judge.open(BOBCAT_EFFORT_BALANCED, pre_bal_cap)) {
-            run_ebch_passes(BOBCAT_EFFORT_BALANCED, 0, 3);
-            drain_unique();
-        }
-        if (!judge.accepted && pre_deep_cap > judge.checks_used && judge.open(BOBCAT_EFFORT_DEEP, pre_deep_cap)) {
-            run_ebch_passes(BOBCAT_EFFORT_DEEP, 0, 8);
+    // Pass 0B (`ULTRA_FAST` tier; uses target `left_width` when escalating so Pass 0C resumes seamlessly)
+    const int p0_b2_lw  = (max_eff >= BOBCAT_EFFORT_BALANCED) ? ws.length : mn(ws.length, 45);
+    const int p0_b32_lw = (max_eff == BOBCAT_EFFORT_ULTRA_FAST) ? 22 : ((max_eff == BOBCAT_EFFORT_FAST) ? 26 : 29);
+
+    ws.template box_pass<2>(p0_b2_lw, ws.length, 2, 0, 960, 1);
+    const int b2_sp = ws.last_clean_p;
+    const int b2_ep = ws.last_end_p;
+    const int b2_ri = ws.last_resume_i;
+
+    ws.template box_pass<3>(p0_b32_lw, ws.length, 2, 1, 760, 2);
+    const int b32_sp = ws.last_clean_p;
+    const int b32_ep = ws.last_end_p;
+    const int b32_ri = ws.last_resume_i;
+
+    ws.template box_pass<3>(16, mn(ws.length, 30), 3, 3, 200, 2);
+
+    if (max_eff == BOBCAT_EFFORT_ULTRA_FAST) {
+        if (is_live_prog) {
+            if (pre_uf_cap > judge.checks_used &&
+                (uf_already_opened || judge.open(BOBCAT_EFFORT_ULTRA_FAST, pre_uf_cap))) {
+                drain_unique();
+            }
+        } else if (judge.open(max_eff, judge.total_cap)) {
             drain_unique();
         }
         return;
     }
 
-    const bobcat_effort_t eff = req.effort;
-    const int n_passes = (eff == BOBCAT_EFFORT_ULTRA_FAST || eff == BOBCAT_EFFORT_FAST)
-                             ? 1
-                             : ((eff == BOBCAT_EFFORT_BALANCED) ? 3 : 8);
-    if (judge.open(eff, judge.total_cap)) {
-        run_ebch_passes(eff, 0, n_passes);
+    if (is_live_prog && try_live_uf_probe(pre_uf_cap)) return;
+
+    // Pass 0C/0D (exact seamless continuation on true `init_mrb` Basis 0!)
+    if (max_eff >= BOBCAT_EFFORT_BALANCED && (b2_sp < p0_b2_lw || b2_ri > 0)) {
+        ws.template box_pass<2>(p0_b2_lw, ws.length, 2, 0, is_deep ? 1440 : 560, b2_sp, b2_ep, b2_ri);
+    }
+    if (b32_sp < p0_b32_lw || b32_ri > 0) {
+        const int b32_rem_hits = (max_eff == BOBCAT_EFFORT_FAST) ? 520 : (is_deep ? 1640 : 1040);
+        ws.template box_pass<3>(p0_b32_lw, ws.length, 2, 1, b32_rem_hits, b32_sp, b32_ep, b32_ri);
+    }
+    if (max_eff == BOBCAT_EFFORT_FAST) {
+        ws.template box_pass<3>(19, mn(ws.length, 35), 3, 3, 240, 2);
+    } else if (!is_deep) {
+        ws.template box_pass<3>(23, mn(ws.length, 42), 3, 3, 620, 2);
+    } else {
+        ws.template box_pass<3>(26, mn(ws.length, 48), 3, 3, 2200, 2);
+        ws.template box_pass<4>(18, mn(ws.length, 38), 3, 2, 1600, 3);
+    }
+
+    if (max_eff == BOBCAT_EFFORT_FAST) {
+        run_perturbed_pass(1, false, 44, 500, false, 0, 0, 0);
+        if (is_live_prog) {
+            if (!judge.accepted && pre_fast_cap > judge.checks_used &&
+                judge.open(BOBCAT_EFFORT_FAST, pre_fast_cap)) {
+                drain_unique();
+            }
+        } else if (judge.open(max_eff, judge.total_cap)) {
+            drain_unique();
+        }
+        return;
+    }
+
+    // Probe newly found Basis-0 Order-6/Order-7 candidates immediately before perturbed bases!
+    bool bal_opened = false;
+    if (is_deep && is_live_prog && pre_bal_cap > judge.checks_used && judge.total_cap >= 16) {
+        if (judge.open(BOBCAT_EFFORT_BALANCED, pre_bal_cap)) {
+            bal_opened = true;
+            drain_ebch_unique_limit(
+                ws, judge, tested_u, n_tested, tested_bloom,
+                mn(pre_bal_cap, judge.checks_used + 4), 1000000000);
+            if (judge.accepted || (!judge.remaining() && judge.checks_used >= judge.total_cap)) return;
+        }
+    }
+
+    // `BALANCED` stage (`passes 1..2`, 3 bases `0..2`)
+    for (int pass = 1; pass <= 2; ++pass) {
+        if (is_deep) {
+            run_perturbed_pass(pass, true, 64, 780, pass == 1, 23, 54, 680);
+        } else {
+            run_perturbed_pass(pass, pass == 1, (pass == 1) ? 48 : 44, (pass == 1) ? 660 : 500,
+                               pass == 1, 21, 50, 520);
+        }
+        if (is_live_prog && pre_bal_cap > judge.checks_used && judge.total_cap >= 16) {
+            if (bal_opened || judge.open(BOBCAT_EFFORT_BALANCED, pre_bal_cap)) {
+                bal_opened = true;
+                drain_ebch_unique_limit(
+                    ws, judge, tested_u, n_tested, tested_bloom,
+                    mn(pre_bal_cap, judge.checks_used + 3), 1000000000);
+                if (judge.accepted || (!judge.remaining() && judge.checks_used >= judge.total_cap)) return;
+            }
+        }
+    }
+
+    if (!is_deep) {
+        if (is_live_prog) {
+            if (!judge.accepted && pre_bal_cap > judge.checks_used &&
+                (bal_opened || judge.open(BOBCAT_EFFORT_BALANCED, pre_bal_cap))) {
+                drain_unique();
+            }
+        } else if (judge.open(max_eff, judge.total_cap)) {
+            drain_unique();
+        }
+        return;
+    }
+
+    if (is_live_prog && pre_bal_cap > judge.checks_used) {
+        if (bal_opened || judge.open(BOBCAT_EFFORT_BALANCED, pre_bal_cap)) {
+            bal_opened = true;
+            drain_ebch_unique_limit(ws, judge, tested_u, n_tested, tested_bloom, pre_bal_cap, 1000000000);
+            if (judge.accepted || (!judge.remaining() && judge.checks_used >= judge.total_cap)) return;
+        }
+    }
+
+    // `DEEP` tail stage (`pass 2` Order-5 finish + `passes 3..7`, 8 total bases `0..7`)
+    ws.template box_pass<3>(23, mn(ws.length, 54), 2, 1, 680, 2);
+
+    bool deep_opened = false;
+    if (is_live_prog && pre_deep_cap > judge.checks_used) {
+        deep_opened = judge.open(BOBCAT_EFFORT_DEEP, pre_deep_cap);
+    }
+    for (int pass = 3; pass <= 7; ++pass) {
+        const int best_before = (ws.top.cnt > 0) ? ws.top.cost[0] : 1000000000;
+        run_perturbed_pass(pass, true, 64, 760, false, 0, 0, 0);
+        if (is_live_prog && deep_opened && judge.total_cap >= 16 &&
+            ws.top.cnt > 0 && ws.top.cost[0] < best_before) {
+            const int step_lim = mn(pre_deep_cap, judge.checks_used + 1);
+            drain_ebch_unique_limit(ws, judge, tested_u, n_tested, tested_bloom, step_lim, 1000000000);
+            if (judge.accepted || (!judge.remaining() && judge.checks_used >= judge.total_cap)) return;
+        }
+    }
+
+    if (is_live_prog) {
+        if (!judge.accepted && pre_deep_cap > judge.checks_used &&
+            (deep_opened || judge.open(BOBCAT_EFFORT_DEEP, pre_deep_cap))) {
+            drain_unique();
+        }
+        return;
+    }
+
+    if (judge.open(max_eff, judge.total_cap)) {
         drain_unique();
     }
 }
