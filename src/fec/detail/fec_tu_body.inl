@@ -387,6 +387,7 @@ struct BlockJudge {
 
 #if !defined(BOBCAT_SLIM_ZT)
 #include "fec_short32_ml.inl"
+#include "fec_frozen_osd.inl"
 
 __attribute__((always_inline)) inline uint64_t ebch_tested_bloom_bit(uint64_t v0, uint64_t v1) noexcept {
     return uint64_t{1} << static_cast<unsigned>(((v0 ^ (v1 * 0x9E3779B97F4A7C15ULL)) * 0xBF58476D1CE4E5B9ULL) >> 58u);
@@ -1898,6 +1899,14 @@ BOBCAT_FEC_SCALAR_FN void decode_single_block_impl(
         out.status = BlockSolveStatus::kInvalidArgs;
         return;
     }
+#if !defined(BOBCAT_SLIM_ZT)
+    if (frozen_osd_impl::use_frozen_osd(req.n, req.k) &&
+        (!req.greedy_only || (!req.allow_greedy_fano && mask_use == nullptr)) &&
+        frozen_osd_impl::try_solve_frozen_osd_block(c, req, clean_rx, mask_use, bits_use, judge)) {
+        judge.finalize_out();
+        return;
+    }
+#endif
     if (req.greedy_only) {
         solve_zt_greedy_only(c, req, clean_rx, mask_use, bits_use, judge);
     } else if (kind == wire::BlockKind::kTrellisHighK) {

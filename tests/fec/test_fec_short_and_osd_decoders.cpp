@@ -29,17 +29,18 @@ static inline uint32_t xorshift32(uint32_t &s) noexcept {
 }
 
 struct ExactMsgCtx {
-    uint8_t  expected[128];
+    uint8_t  expected[256];
     uint32_t k_bits;
     uint32_t calls;
     uint32_t dup_hits;
-    uint8_t  seen[64][128];
+    uint8_t  seen[64][256];
 };
 
 static bool verify_exact_dedup_cb(const uint8_t *cand, uint32_t k_bits, void *opaque) {
     auto *ctx = static_cast<ExactMsgCtx *>(opaque);
     CHECK(k_bits == ctx->k_bits);
     const size_t kb = bobcat_packed_bytes(k_bits);
+    CHECK(kb <= sizeof(ctx->expected));
     for (uint32_t i = 0u; i < ctx->calls && i < 64u; ++i) {
         if (memcmp(ctx->seen[i], cand, kb) == 0) {
             ++ctx->dup_hits;
@@ -548,11 +549,299 @@ static void test_short_ebch_33_to_96() {
     printf("[ebch_33_96] pw=1/2 clean, <=32KiB canary, 6-ISA bit-exact parity, pins/Gray, H0 0-FA: PASS\n");
 }
 
+// 3. Frozen-Wire Tight-Parity OSD + BMA (`Core p <= 20`, `HighK p <= 34`, `S >= 2` `24 KiB` subblock,
+//    `8 KiB` GREEDY_ONLY, `<= 32 KiB` L1 canary, 6-ISA bit-exact parity, pins <= 64 & > 64 fallback, H0 0-FA)
+static void test_frozen_tight_parity_osd() {
+    uint32_t rng = 0x05D1024Fu;
+    int8_t llr[2048];
+    uint8_t msg[256], cw[256], out[256], out_ref[256];
+
+    static constexpr uint32_t kShapes[][2] = {
+        {100u, 84u},   {128u, 112u},  {256u, 240u},  {256u, 224u}, // 256/224 stays on trellis (p=32)
+        {512u, 496u},  {896u, 880u},  {928u, 897u},  {960u, 926u},
+        {1024u, 990u}, {1024u, 992u}, {1024u, 1008u}, {2048u, 2016u} // S=2 multi-subblock (1024/1008 x 2)
+    };
+    static constexpr size_t kNumShapes = sizeof(kShapes) / sizeof(kShapes[0]);
+    static constexpr bobcat_isa_t kIsas[] = {
+        BOBCAT_ISA_SCALAR, BOBCAT_ISA_SSSE3, BOBCAT_ISA_AVX2,
+        BOBCAT_ISA_AVX512, BOBCAT_ISA_NEON, BOBCAT_ISA_WASM_SIMD128
+    };
+    static constexpr bobcat_effort_t kEfforts[4] = {
+        BOBCAT_EFFORT_ULTRA_FAST, BOBCAT_EFFORT_FAST,
+        BOBCAT_EFFORT_BALANCED, BOBCAT_EFFORT_DEEP
+    };
+
+    alignas(64) uint8_t guarded_8k[64 + 8192 + 64];
+    alignas(64) uint8_t guarded_32k[64 + 32768 + 64];
+    alignas(64) uint8_t guarded_64k[64 + 65536 + 64];
+    memset(guarded_8k, 0xAC, sizeof(guarded_8k));
+    memset(guarded_32k, 0xAC, sizeof(guarded_32k));
+    memset(guarded_64k, 0xAC, sizeof(guarded_64k));
+    uint8_t *ws8k  = guarded_8k + 64;
+    uint8_t *ws32k = guarded_32k + 64;
+    uint8_t *ws64k = guarded_64k + 64;
+
+    // (a) Clean soft/hard, GREEDY_ONLY (8K/32K), LOW_RAM_32K (32K/64K), NULL verifier, & live verifier
+    for (size_t si = 0u; si < kNumShapes; ++si) {
+        const uint32_t n = kShapes[si][0];
+        const uint32_t k = kShapes[si][1];
+        const size_t kb = bobcat_packed_bytes(k);
+        const size_t nb = bobcat_packed_bytes(n);
+
+        memset(msg, 0, sizeof(msg));
+        for (uint32_t b = 0u; b < k; ++b) {
+            if (xorshift32(rng) & 1u) msg[b >> 3u] |= static_cast<uint8_t>(1u << (b & 7u));
+        }
+        CHECK(bobcat_encode(n, k, msg, cw) == BOBCAT_OK);
+        modulate_cw_clean(cw, n, 44, llr);
+
+        // GREEDY_ONLY in exact bobcat_scratch_bytes(..., BOBCAT_FLAG_GREEDY_ONLY)
+        const size_t sb_g = bobcat_scratch_bytes(n, k, BOBCAT_EFFORT_ULTRA_FAST, BOBCAT_FLAG_GREEDY_ONLY);
+        CHECK(sb_g <= ((n <= 1024u) ? 8192u : 32768u));
+        uint8_t *wsg = (n <= 1024u) ? ws8k : ws32k;
+
+        ExactMsgCtx ectx{};
+        memcpy(ectx.expected, msg, kb);
+        ectx.k_bits = k;
+        bobcat_decode_opts_t opts = bobcat_decode_opts_default();
+        opts.flags = BOBCAT_FLAG_GREEDY_ONLY;
+        opts.verify_cb = &verify_exact_dedup_cb;
+        opts.verify_ctx = &ectx;
+        bobcat_diag_t diag{};
+        memset(out, 0x55, kb);
+        CHECK(bobcat_decode_soft(n, k, llr, &opts, wsg, sb_g, out, &diag) == BOBCAT_OK);
+        CHECK(memcmp(out, msg, kb) == 0);
+        CHECK(diag.effort_used == BOBCAT_EFFORT_ULTRA_FAST);
+
+        // Hard decode + re-encode frozen wire round-trip
+        ectx.calls = 0u; ectx.dup_hits = 0u;
+        opts = bobcat_decode_opts_default();
+        opts.flags = BOBCAT_FLAG_LOW_RAM_32K;
+        opts.verify_cb = &verify_exact_dedup_cb;
+        opts.verify_ctx = &ectx;
+        const size_t sb_l1 = bobcat_scratch_bytes(n, k, BOBCAT_EFFORT_DEEP, BOBCAT_FLAG_LOW_RAM_32K);
+        CHECK(sb_l1 <= ((n <= 1024u) ? 32768u : 65536u));
+        uint8_t *wsl1 = (n <= 1024u) ? ws32k : ws64k;
+        memset(out, 0xAA, kb);
+        CHECK(bobcat_decode_hard(n, k, cw, &opts, wsl1, sb_l1, out, &diag) == BOBCAT_OK);
+        CHECK(memcmp(out, msg, kb) == 0);
+        uint8_t cw_rt[256];
+        CHECK(bobcat_encode(n, k, out, cw_rt) == BOBCAT_OK);
+        CHECK(memcmp(cw_rt, cw, nb) == 0);
+
+        // NULL verifier (`ALLOW_UNVERIFIED`)
+        opts = bobcat_decode_opts_default();
+        opts.flags = BOBCAT_FLAG_LOW_RAM_32K | BOBCAT_FLAG_ALLOW_UNVERIFIED;
+        memset(out, 0x33, kb);
+        CHECK(bobcat_decode_soft(n, k, llr, &opts, wsl1, sb_l1, out, &diag) == BOBCAT_OK);
+        CHECK(memcmp(out, msg, kb) == 0);
+    }
+
+    // (b) 6-ISA bit-exact parity on noisy/erasure/-128 frames across 128/112, 256/240, 1024/992, 1024/1008
+    static constexpr uint32_t kParityShapes[4][2] = {
+        {128u, 112u}, {256u, 240u}, {1024u, 992u}, {1024u, 1008u}
+    };
+    for (size_t si = 0u; si < 4u; ++si) {
+        const uint32_t n = kParityShapes[si][0];
+        const uint32_t k = kParityShapes[si][1];
+        const size_t kb = bobcat_packed_bytes(k);
+
+        for (int t = 0; t < 10; ++t) {
+            memset(msg, 0, sizeof(msg));
+            for (uint32_t b = 0u; b < k; ++b) {
+                if (xorshift32(rng) & 1u) msg[b >> 3u] |= static_cast<uint8_t>(1u << (b & 7u));
+            }
+            CHECK(bobcat_encode(n, k, msg, cw) == BOBCAT_OK);
+            modulate_cw_clean(cw, n, 24, llr);
+
+            // Inject 2..4 weak sign flips + erasures + -128 clamp
+            const int n_err = (n - k >= 32u) ? 4 : 2;
+            for (int e = 0; e < n_err; ++e) {
+                const uint32_t pos = (xorshift32(rng)) % n;
+                llr[pos] = static_cast<int8_t>((llr[pos] < 0) ? 3 : -3);
+            }
+            llr[(t * 17u) % n] = 0;
+            llr[(t * 31u + 5u) % n] = static_cast<int8_t>((llr[(t * 31u + 5u) % n] < 0) ? -128 : 127);
+
+            const bool use_l1 = (t >= 8);
+            const bobcat_effort_t eff = use_l1 ? BOBCAT_EFFORT_DEEP : kEfforts[t & 3];
+            const bool live_mode = ((t % 3) != 2);
+
+            bobcat_status_t st_ref = BOBCAT_OK;
+            bobcat_diag_t diag_ref{};
+            bool have_ref = false;
+
+            for (size_t ii = 0u; ii < sizeof(kIsas) / sizeof(kIsas[0]); ++ii) {
+                ExactMsgCtx ectx{};
+                memcpy(ectx.expected, msg, kb);
+                ectx.k_bits = k;
+
+                bobcat_decode_opts_t opts = bobcat_decode_opts_default();
+                opts.isa = kIsas[ii];
+                opts.effort = eff;
+                if (use_l1) opts.flags |= BOBCAT_FLAG_LOW_RAM_32K;
+                if (live_mode) {
+                    opts.verify_cb = &verify_exact_dedup_cb;
+                    opts.verify_ctx = &ectx;
+                } else {
+                    opts.flags |= BOBCAT_FLAG_ALLOW_UNVERIFIED;
+                }
+
+                uint8_t cur_out[128];
+                memset(cur_out, 0x7E, sizeof(cur_out));
+                bobcat_diag_t diag{};
+                uint8_t *ws_ptr = use_l1 ? ws32k : g_ws;
+                const size_t ws_cap = use_l1 ? 32768u : sizeof(g_ws);
+                const bobcat_status_t st = bobcat_decode_soft(n, k, llr, &opts, ws_ptr, ws_cap, cur_out, &diag);
+                if (st == BOBCAT_ERR_UNSUPPORTED_ISA) continue;
+                CHECK(ectx.dup_hits == 0u);
+
+                if (!have_ref) {
+                    st_ref = st;
+                    diag_ref = diag;
+                    memcpy(out_ref, cur_out, kb);
+                    have_ref = true;
+                } else {
+                    CHECK(st == st_ref);
+                    CHECK(diag.verify_calls == diag_ref.verify_calls);
+                    CHECK(diag.effort_used == diag_ref.effort_used);
+                    CHECK(memcmp(cur_out, out_ref, kb) == 0);
+                }
+            }
+            CHECK(have_ref && st_ref == BOBCAT_OK);
+            CHECK(memcmp(out_ref, msg, kb) == 0);
+        }
+    }
+
+    // (c) `known_mask` pins: `p + p_known <= 64` (native OSD folding) AND `p + p_known > 64` (trellis fallback)
+    static constexpr uint32_t kPinCases[4][3] = {
+        {128u, 112u, 24u},  // p=16 + 24 = 40 <= 64 (OSD)
+        {128u, 112u, 56u},  // p=16 + 56 = 72 >  64 (Core trellis fallback)
+        {1024u, 992u, 20u}, // p=32 + 20 = 52 <= 64 (OSD)
+        {1024u, 992u, 40u}  // p=32 + 40 = 72 >  64 (HighK trellis fallback)
+    };
+    for (size_t ci = 0u; ci < 4u; ++ci) {
+        const uint32_t n = kPinCases[ci][0];
+        const uint32_t k = kPinCases[ci][1];
+        const uint32_t n_pins = kPinCases[ci][2];
+        const size_t kb = bobcat_packed_bytes(k);
+
+        for (int t = 0; t < 6; ++t) {
+            memset(msg, 0, sizeof(msg));
+            for (uint32_t b = 0u; b < k; ++b) {
+                if (xorshift32(rng) & 1u) msg[b >> 3u] |= static_cast<uint8_t>(1u << (b & 7u));
+            }
+            CHECK(bobcat_encode(n, k, msg, cw) == BOBCAT_OK);
+            modulate_cw_clean(cw, n, 24, llr);
+            for (int e = 0; e < 3; ++e) {
+                const uint32_t pos = (static_cast<uint32_t>(t * 37 + e * 53)) % n;
+                llr[pos] = static_cast<int8_t>((llr[pos] < 0) ? 2 : -2);
+            }
+
+            uint8_t pmask[128], pbits[128];
+            memset(pmask, 0, sizeof(pmask));
+            memset(pbits, 0, sizeof(pbits));
+            for (uint32_t p = 0u; p < n_pins; ++p) {
+                const uint32_t bit_idx = (p * 11u + static_cast<uint32_t>(t)) % k;
+                pmask[bit_idx >> 3u] |= static_cast<uint8_t>(1u << (bit_idx & 7u));
+            }
+            for (size_t b = 0u; b < kb; ++b) {
+                pbits[b] = static_cast<uint8_t>(msg[b] & pmask[b]);
+            }
+
+            ExactMsgCtx ectx{};
+            memcpy(ectx.expected, msg, kb);
+            ectx.k_bits = k;
+            bobcat_decode_opts_t opts = bobcat_decode_opts_default();
+            opts.effort = BOBCAT_EFFORT_DEEP;
+            opts.known_mask = pmask;
+            opts.known_bits = pbits;
+            opts.verify_cb = &verify_exact_dedup_cb;
+            opts.verify_ctx = &ectx;
+            bobcat_diag_t diag{};
+            memset(out, 0, kb);
+            CHECK(bobcat_decode_soft(n, k, llr, &opts, g_ws, sizeof(g_ws), out, &diag) == BOBCAT_OK);
+            CHECK(memcmp(out, msg, kb) == 0);
+            CHECK(ectx.dup_hits == 0u);
+        }
+    }
+
+    // (d) Multi-subblock `S = 2` (`2048/2016`, `23,808 B` sub-slice `capture_alts` & `LOW_RAM_32K`) noisy recovery
+    for (int t = 0; t < 8; ++t) {
+        const uint32_t n = 2048u, k = 2016u;
+        const size_t kb = bobcat_packed_bytes(k);
+        memset(msg, 0, sizeof(msg));
+        for (uint32_t b = 0u; b < k; ++b) {
+            if (xorshift32(rng) & 1u) msg[b >> 3u] |= static_cast<uint8_t>(1u << (b & 7u));
+        }
+        CHECK(bobcat_encode(n, k, msg, cw) == BOBCAT_OK);
+        modulate_cw_clean(cw, n, 24, llr);
+        // Flip 2 weak bits in each subblock
+        for (int e = 0; e < 4; ++e) {
+            const uint32_t pos = (static_cast<uint32_t>(t * 131 + e * 509)) % n;
+            llr[pos] = static_cast<int8_t>((llr[pos] < 0) ? 3 : -3);
+        }
+        ExactMsgCtx ectx{};
+        memcpy(ectx.expected, msg, kb);
+        ectx.k_bits = k;
+        bobcat_decode_opts_t opts = bobcat_decode_opts_default();
+        opts.effort = BOBCAT_EFFORT_DEEP;
+        opts.flags = BOBCAT_FLAG_LOW_RAM_32K;
+        opts.verify_cb = &verify_exact_dedup_cb;
+        opts.verify_ctx = &ectx;
+        bobcat_diag_t diag{};
+        memset(out, 0, kb);
+        CHECK(bobcat_decode_soft(n, k, llr, &opts, ws64k, 65536u, out, &diag) == BOBCAT_OK);
+        CHECK(memcmp(out, msg, kb) == 0);
+        CHECK(ectx.dup_hits == 0u);
+    }
+
+    // (e) Pure-noise `H0` (`B in {1, 4, 16, 64}`) on `128/112` and `1024/1008`: `0` FA, `0` clobber, `0` dups
+    static constexpr uint32_t kH0Shapes[2][2] = {{128u, 112u}, {1024u, 1008u}};
+    static constexpr uint32_t kBCaps[4] = {1u, 4u, 16u, 64u};
+    for (size_t si = 0u; si < 2u; ++si) {
+        const uint32_t n = kH0Shapes[si][0];
+        const uint32_t k = kH0Shapes[si][1];
+        const size_t kb = bobcat_packed_bytes(k);
+        for (size_t bi = 0u; bi < 4u; ++bi) {
+            const uint32_t b_cap = kBCaps[bi];
+            for (int f = 0; f < 10; ++f) {
+                for (uint32_t j = 0u; j < n; ++j) {
+                    llr[j] = static_cast<int8_t>(static_cast<int>(xorshift32(rng) % 255u) - 127);
+                }
+                ExactMsgCtx rctx{};
+                rctx.k_bits = k;
+                bobcat_decode_opts_t opts = bobcat_decode_opts_default();
+                opts.effort = BOBCAT_EFFORT_DEEP;
+                opts.flags = BOBCAT_FLAG_LOW_RAM_32K;
+                opts.max_verify_calls = b_cap;
+                opts.verify_cb = &verify_reject_dedup_cb;
+                opts.verify_ctx = &rctx;
+                memset(out, 0xEE, kb);
+                bobcat_diag_t diag{};
+                const bobcat_status_t st = bobcat_decode_soft(n, k, llr, &opts, ws32k, 32768u, out, &diag);
+                CHECK(st == BOBCAT_ERR_BUDGET_EXHAUSTED);
+                CHECK(diag.verify_calls == b_cap && rctx.calls == b_cap && rctx.dup_hits == 0u);
+                for (size_t b = 0u; b < kb; ++b) CHECK(out[b] == 0xEEu);
+            }
+        }
+    }
+
+    for (int c = 0; c < 64; ++c) {
+        CHECK(guarded_8k[c] == 0xACu && guarded_8k[64 + 8192 + c] == 0xACu);
+        CHECK(guarded_32k[c] == 0xACu && guarded_32k[64 + 32768 + c] == 0xACu);
+        CHECK(guarded_64k[c] == 0xACu && guarded_64k[64 + 65536 + c] == 0xACu);
+    }
+
+    printf("[frozen_osd] Core/HighK/S=2 wire/8K/32K canaries, 6-ISA bit-exact parity, pins/fallback, H0 0-FA: PASS\n");
+}
+
 } // namespace
 
 int main() {
     test_short32_all_528_shapes_and_exact_ml();
     test_short_ebch_33_to_96();
+    test_frozen_tight_parity_osd();
     printf("PASS: test_fec_short_and_osd_decoders (detected ISA = %s)\n",
            bobcat_isa_name(bobcat_detected_isa()));
     return 0;
