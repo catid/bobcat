@@ -1,0 +1,11 @@
+prefix=@BOBCAT_PC_PREFIX@
+exec_prefix=${prefix}
+libdir=@BOBCAT_PC_LIBDIR@
+includedir=@BOBCAT_PC_INCLUDEDIR@
+
+Name: bobcat_soft_decision
+Description: Classical soft-decision standards FEC suite with Verify-Then-Commit (VTC)
+Version: @PROJECT_VERSION@
+Libs: -L${libdir} @BOBCAT_SD_PC_LIBS@
+Libs.private: @BOBCAT_PC_LIBS_PRIVATE@
+Cflags: @BOBCAT_PC_CFLAGS@-I${includedir}

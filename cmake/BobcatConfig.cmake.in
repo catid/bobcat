@@ -1,0 +1,8 @@
+@PACKAGE_INIT@
+include("${CMAKE_CURRENT_LIST_DIR}/BobcatTargets.cmake")
+if(TARGET bobcat::bobcat_soft_decision AND NOT TARGET bobcat::soft_decision)
+    add_library(bobcat::soft_decision ALIAS bobcat::bobcat_soft_decision)
+endif()
+if(TARGET bobcat::bobcat_soft_decision_shared AND NOT TARGET bobcat::soft_decision_shared)
+    add_library(bobcat::soft_decision_shared ALIAS bobcat::bobcat_soft_decision_shared)
+endif()

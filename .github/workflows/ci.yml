@@ -1,0 +1,441 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  patent-and-source-gates:
+    name: Patent Cleanliness, Spec Anchor & Source Gates
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12.9"
+      - name: Run Hard Patent-Clean Gate (Self-Tests + Source Tree)
+        run: |
+          python3 -B scripts/verify_patent_clean.py --self-test
+          python3 -B scripts/verify_patent_clean.py --source-dir .
+      - name: Artifact Schema & Self-Consistency Validation (Slot-4 9980X uses immutable baseline dir)
+        run: |
+          python3 -B -W error scripts/verify_perf_gates.py --self-test --check-source . --baseline-dir results --candidate-dir results
+          python3 -B -O -W error scripts/verify_perf_gates.py --self-test --check-source . --baseline-dir results --candidate-dir results
+      - name: Run Generator Self-Tests
+        run: |
+          python3 -B tools/gen_cells.py --self-test
+
+  build-test-audit:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Linux x86-64 (GCC -O3 + Shared + ISA/ELF Patent Audit)
+            os: ubuntu-24.04
+            cc: gcc
+            cxx: g++
+            opt_flags: "-O3"
+            audit_elf: true
+            check_linked_elfs: true
+            audit_shared: true
+          - name: Linux x86-64 (GCC -O2 + Shared + ISA/ELF Patent Audit)
+            os: ubuntu-24.04
+            cc: gcc
+            cxx: g++
+            opt_flags: "-O2"
+            audit_elf: true
+            check_linked_elfs: true
+            audit_shared: true
+          - name: Linux x86-64 (Clang -O3 + Shared + ISA/ELF Patent Audit)
+            os: ubuntu-24.04
+            cc: clang
+            cxx: clang++
+            opt_flags: "-O3"
+            audit_elf: true
+            check_linked_elfs: true
+            audit_shared: true
+          - name: Linux x86-64 (Clang -O2 + Shared + ISA/ELF Patent Audit)
+            os: ubuntu-24.04
+            cc: clang
+            cxx: clang++
+            opt_flags: "-O2"
+            audit_elf: true
+            check_linked_elfs: true
+            audit_shared: true
+          - name: Linux ARM64 (GCC -O3, Baseline ARMv8.0-A NEON + ISA/ELF Patent Audit)
+            os: ubuntu-24.04-arm
+            cc: gcc
+            cxx: g++
+            opt_flags: "-O3"
+            audit_elf: true
+            check_linked_elfs: true
+            audit_shared: true
+          - name: Linux ARM64 (GCC -O2, Baseline ARMv8.0-A NEON + ISA/ELF Patent Audit)
+            os: ubuntu-24.04-arm
+            cc: gcc
+            cxx: g++
+            opt_flags: "-O2"
+            audit_elf: true
+            check_linked_elfs: true
+            audit_shared: true
+          - name: Linux ARM64 (Clang -O3, Baseline ARMv8.0-A NEON + ISA/ELF Patent Audit)
+            os: ubuntu-24.04-arm
+            cc: clang
+            cxx: clang++
+            opt_flags: "-O3"
+            audit_elf: true
+            check_linked_elfs: true
+            audit_shared: true
+          - name: Linux ARM64 (Clang -O2, Baseline ARMv8.0-A NEON + ISA/ELF Patent Audit)
+            os: ubuntu-24.04-arm
+            cc: clang
+            cxx: clang++
+            opt_flags: "-O2"
+            audit_elf: true
+            check_linked_elfs: true
+            audit_shared: true
+          - name: macOS ARM64 (Apple Clang -O3, NEON + Mach-O ABI Audit)
+            os: macos-15
+            cc: clang
+            cxx: clang++
+            opt_flags: "-O3"
+            audit_elf: false
+            check_linked_elfs: false
+            audit_shared: true
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Configure & Build (Hooks-OFF, PGO-OFF, -Werror)
+        env:
+          CC: ${{ matrix.cc }}
+          CXX: ${{ matrix.cxx }}
+        run: |
+          cmake -S . -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
+            -DCMAKE_C_FLAGS_RELEASE="${{ matrix.opt_flags }} -DNDEBUG" \
+            -DCMAKE_CXX_FLAGS_RELEASE="${{ matrix.opt_flags }} -DNDEBUG" \
+            -DBOBCAT_BUILD_SHARED=ON \
+            -DBOBCAT_BUILD_TESTS=ON \
+            -DBOBCAT_BUILD_BENCH=ON \
+            -DBOBCAT_TEST_HOOKS=OFF \
+            -DBOBCAT_ENABLE_PGO=OFF \
+            -DBOBCAT_WARNINGS_AS_ERRORS=ON
+          cmake --build build -j
+      - name: Verify -O2 Matrix Compilation Flags (compile_commands.json has -O2 and 0 -O3)
+        if: ${{ matrix.opt_flags == '-O2' }}
+        run: |
+          python3 -B - << 'PY'
+          import json, pathlib, shlex
+          cmds = json.loads(pathlib.Path("build/compile_commands.json").read_text(encoding="utf-8"))
+          assert len(cmds) > 0, "compile_commands.json is empty"
+          for entry in cmds:
+              fname = entry.get("file", "<unknown>")
+              toks = entry.get("arguments") or shlex.split(entry["command"])
+              assert "-O2" in toks, f"Missing -O2 in {fname}: {toks}"
+              assert "-O3" not in toks, f"Unexpected -O3 override in {fname}: {toks}"
+          print(f"Verified {len(cmds)} TUs in compile_commands.json: all -O2, zero -O3.")
+          PY
+      - name: Run CTest Suite (incl. 67/67 C99 ABI Adversarial Harness)
+        run: ctest --test-dir build --output-on-failure
+      - name: Install LLVM Objdump on Linux ARM64 (Canonical Disassembler for audit_isa.py)
+        if: ${{ matrix.audit_elf && matrix.os == 'ubuntu-24.04-arm' }}
+        run: |
+          if ! command -v llvm-objdump >/dev/null 2>&1; then
+            sudo apt-get update && sudo apt-get install -y --no-install-recommends llvm
+          fi
+      - name: Audit ISA Purity, 67-Symbol BOBCAT_2.0 ABI & Compiled ELF Patent Scan (x86-64)
+        if: ${{ matrix.audit_elf && matrix.check_linked_elfs }}
+        run: |
+          python3 -B scripts/audit_isa.py --build-dir build --hooks-off --require-shared --check-linked-elfs
+          python3 -B scripts/verify_patent_clean.py --source-dir . --build-dir build --require-elf
+      - name: Artifact Schema & Self-Consistency Validation (Slot-4 9980X uses immutable baseline dir)
+        if: ${{ matrix.audit_elf && matrix.check_linked_elfs }}
+        run: |
+          python3 -B -W error scripts/verify_perf_gates.py --self-test --check-source . --build-dir build --baseline-dir results --candidate-dir results
+          python3 -B -O -W error scripts/verify_perf_gates.py --self-test --check-source . --build-dir build --baseline-dir results --candidate-dir results
+      - name: Audit ISA Purity, 67-Symbol BOBCAT_2.0 ABI & Compiled ELF Patent Scan (ARM64)
+        if: ${{ matrix.audit_elf && !matrix.check_linked_elfs }}
+        run: |
+          python3 -B scripts/audit_isa.py --build-dir build --hooks-off --require-shared
+          python3 -B scripts/verify_patent_clean.py --source-dir . --build-dir build --require-elf
+      - name: Audit macOS Mach-O 67-Symbol BOBCAT_2.0 Exports
+        if: ${{ !matrix.audit_elf && matrix.audit_shared }}
+        run: |
+          python3 -B scripts/audit_isa.py --build-dir build --hooks-off --require-shared
+
+  fuzz-smoke:
+    name: Isolated 67/67 C ABI libFuzzer + Production Artifact Isolation
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      CC: clang
+      CXX: clang++
+      ASAN_OPTIONS: detect_leaks=1:halt_on_error=1
+      UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Verify Byte-Identical Production libbobcat Across BOBCAT_BUILD_FUZZERS=OFF vs ON
+        run: |
+          cmake -S . -B build-off -G Ninja -DCMAKE_BUILD_TYPE=Release -DBOBCAT_BUILD_SHARED=ON -DBOBCAT_BUILD_TESTS=OFF -DBOBCAT_BUILD_FUZZERS=OFF
+          cmake --build build-off -j
+          cmake -S . -B build-on -G Ninja -DCMAKE_BUILD_TYPE=Release -DBOBCAT_BUILD_SHARED=ON -DBOBCAT_BUILD_TESTS=OFF -DBOBCAT_BUILD_FUZZERS=ON
+          cmake --build build-on -j
+          cmp -s "$(realpath build-off/libbobcat.so)" "$(realpath build-on/libbobcat.so)"
+          cmp -s build-off/libbobcat_static.a build-on/libbobcat_static.a
+          if nm -A "$(realpath build-on/libbobcat.so)" build-on/libbobcat_static.a | grep -E "__sanitizer_cov|LLVMFuzzer"; then
+            echo "FATAL: fuzzer instrumentation leaked into production libbobcat!" >&2
+            exit 1
+          fi
+          ctest --test-dir build-on -R fuzz_bobcat_c_api_smoke --output-on-failure
+      - name: Run 67/67 C ABI libFuzzer Under ASan + UBSan + LSan (10s Smoke)
+        run: |
+          cmake -S . -B build-fuzz -G Ninja \
+            -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            -DBOBCAT_BUILD_SHARED=OFF \
+            -DBOBCAT_BUILD_TESTS=OFF \
+            -DBOBCAT_BUILD_FUZZERS=ON \
+            -DBOBCAT_WARNINGS_AS_ERRORS=ON \
+            -DCMAKE_C_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer" \
+            -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer" \
+            -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=address,undefined"
+          cmake --build build-fuzz --target fuzz_bobcat_c_api -j
+          ./build-fuzz/fuzz_bobcat_c_api -max_total_time=10 -max_len=128
+
+  sanitizers:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Linux Clang / ASan + UBSan + LSan
+            flags: "-fsanitize=address,undefined -fno-omit-frame-pointer"
+            link_flags: "-fsanitize=address,undefined"
+            runner_prefix: ""
+          - name: Linux Clang / TSan
+            flags: "-fsanitize=thread -fno-omit-frame-pointer"
+            link_flags: "-fsanitize=thread"
+            runner_prefix: "setarch x86_64 -R"
+    env:
+      ASAN_OPTIONS: detect_leaks=1:halt_on_error=1
+      UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Build & Test (${{ matrix.name }})
+        env:
+          CC: clang
+          CXX: clang++
+        run: |
+          cmake -S . -B build-san -G Ninja \
+            -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            -DBOBCAT_BUILD_SHARED=ON \
+            -DBOBCAT_BUILD_TESTS=ON \
+            -DBOBCAT_TEST_HOOKS=OFF \
+            -DBOBCAT_WARNINGS_AS_ERRORS=ON \
+            -DCMAKE_C_FLAGS="${{ matrix.flags }}" \
+            -DCMAKE_CXX_FLAGS="${{ matrix.flags }}" \
+            -DCMAKE_EXE_LINKER_FLAGS="${{ matrix.link_flags }}" \
+            -DCMAKE_SHARED_LINKER_FLAGS="${{ matrix.link_flags }}"
+          cmake --build build-san -j
+          ${{ matrix.runner_prefix }} ctest --test-dir build-san -E "_noise$|^test_ldpc_differential$" --output-on-failure
+          ${{ matrix.runner_prefix }} ./build-san/test_vara_hf_noise --trials=256 --threads=2
+          ${{ matrix.runner_prefix }} ./build-san/test_wireless_noise --adsb-trials=512 --cell-trials=256 --threads=2
+
+  install-consumer:
+    name: CMake Install & Relocated Pure-C99 / C++20 Consumers
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Build, Install & Relocate Prefix
+        run: |
+          cmake -S . -B build-inst -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DBOBCAT_BUILD_SHARED=ON \
+            -DBOBCAT_BUILD_TESTS=OFF \
+            -DBOBCAT_TEST_HOOKS=OFF
+          cmake --build build-inst -j
+          cmake --install build-inst --prefix "${PWD}/stage-prefix"
+          mv -f "${PWD}/stage-prefix" "${PWD}/relocated-prefix"
+      - name: Verify find_package(Bobcat CONFIG REQUIRED) Pure-C99 & C++20 Consumers
+        run: |
+          mkdir -p consumer
+          cat > consumer/CMakeLists.txt << 'EOF'
+          cmake_minimum_required(VERSION 3.22)
+          project(bobcat_consumer LANGUAGES C CXX)
+          find_package(Bobcat CONFIG REQUIRED)
+          add_executable(app_c main.c)
+          set_property(TARGET app_c PROPERTY C_STANDARD 99)
+          set_property(TARGET app_c PROPERTY C_STANDARD_REQUIRED ON)
+          set_property(TARGET app_c PROPERTY C_EXTENSIONS OFF)
+          target_compile_options(app_c PRIVATE -std=c99 -Wall -Wextra -pedantic-errors)
+          target_link_libraries(app_c PRIVATE bobcat::bobcat_shared)
+          add_executable(app_cxx main.cpp)
+          set_property(TARGET app_cxx PROPERTY CXX_STANDARD 20)
+          set_property(TARGET app_cxx PROPERTY CXX_STANDARD_REQUIRED ON)
+          set_property(TARGET app_cxx PROPERTY CXX_EXTENSIONS OFF)
+          target_compile_options(app_cxx PRIVATE -fno-exceptions -fno-rtti -Wall -Wextra -pedantic-errors)
+          target_link_libraries(app_cxx PRIVATE bobcat::bobcat)
+          EOF
+          cat > consumer/main.c << 'EOF'
+          #include <bobcat/bobcat.h>
+          int main(void) {
+              bobcat_context_t ctx;
+              if (bobcat_abi_version() != BOBCAT_ABI_VERSION) return 1;
+              return bobcat_context_init(&ctx, BOBCAT_ISA_AUTO, 0u) == BOBCAT_OK ? 0 : 2;
+          }
+          EOF
+          cat > consumer/main.cpp << 'EOF'
+          #include <bobcat/bobcat.hpp>
+          int main() {
+              bobcat::Context ctx;
+              if (bobcat::Context::create(&ctx) != BOBCAT_OK) return 1;
+              bobcat_golay_short_params_t gp{};
+              gp.profile = BOBCAT_SHORT_M17;
+              gp.algorithm = BOBCAT_SHORT_ML;
+              bobcat::Plan<> plan;
+              return plan.init(ctx, bobcat_plan_for_golay_short(&gp)) == BOBCAT_OK ? 0 : 2;
+          }
+          EOF
+          cmake -S consumer -B consumer/build -DCMAKE_PREFIX_PATH="${PWD}/relocated-prefix"
+          cmake --build consumer/build
+          ./consumer/build/app_c
+          ./consumer/build/app_cxx
+      - name: Verify Relocated Static-Only pkg-config Pure-C99 Consumer
+        run: |
+          cmake -S . -B build-static-inst -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DBOBCAT_BUILD_SHARED=OFF \
+            -DBOBCAT_BUILD_TESTS=OFF \
+            -DBOBCAT_TEST_HOOKS=OFF
+          cmake --build build-static-inst -j
+          cmake --install build-static-inst --prefix "${PWD}/stage-static-prefix"
+          mv -f "${PWD}/stage-static-prefix" "${PWD}/relocated-static-prefix"
+          PKG_CONFIG_PATH="${PWD}/relocated-static-prefix/lib/pkgconfig:${PWD}/relocated-static-prefix/lib64/pkgconfig" \
+            gcc -std=c99 -Wall -Wextra -Werror consumer/main.c \
+            $(PKG_CONFIG_PATH="${PWD}/relocated-static-prefix/lib/pkgconfig:${PWD}/relocated-static-prefix/lib64/pkgconfig" pkg-config --cflags --libs bobcat) \
+            -o consumer/app_c_static_pc
+          ./consumer/app_c_static_pc
+
+  windows-clang-cl:
+    name: Windows x64 (clang-cl Static + Shared DLL + C99/C++20 Tests)
+    runs-on: windows-2022
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Initialize MSVC Developer Environment & Build/Test with clang-cl
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vsPath = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (-not $vsPath) { throw "Visual Studio Build Tools not found" }
+          Import-Module "$vsPath\Common7\Tools\Microsoft.VisualStudio.DevShell.dll"
+          Enter-VsDevShell -VsInstallPath $vsPath -SkipAutomaticLocation -DevCmdArguments "-arch=x64 -host_arch=x64"
+          cmake -S . -B build-win -G Ninja `
+            -DCMAKE_C_COMPILER=clang-cl `
+            -DCMAKE_CXX_COMPILER=clang-cl `
+            -DCMAKE_BUILD_TYPE=Release `
+            -DCMAKE_EXPORT_COMPILE_COMMANDS=ON `
+            -DBOBCAT_BUILD_SHARED=ON `
+            -DBOBCAT_BUILD_TESTS=ON `
+            -DBOBCAT_TEST_HOOKS=OFF `
+            -DBOBCAT_WARNINGS_AS_ERRORS=ON
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -c "import json, shlex; cc=json.load(open('build-win/compile_commands.json')); norm=lambda s: s.replace('\\','/'); pairs=[(norm(e['file']), norm(e.get('output',''))) for e in cc if '_fuzz' not in norm(e.get('output',''))]; assert len(pairs)==len(set(pairs)), 'duplicate (source, output) compile_commands entries'; core_ban=('/clang:-mssse3','/clang:-mavx','/clang:-mavx2','/clang:-mavx512f','/clang:-mgfni'); tiers={'ssse3': (('/clang:-mssse3','/clang:-mno-avx','/clang:-mno-gfni'), ('/clang:-mavx','/clang:-mavx2','/clang:-mavx512f','/clang:-mgfni')), 'avx2': (('/clang:-mavx2','/clang:-mno-avx512f','/clang:-mno-gfni'), ('/clang:-mavx512f','/clang:-mgfni')), 'avx2_gfni': (('/clang:-mavx2','/clang:-mgfni','/clang:-mno-avx512f'), ('/clang:-mavx512f',)), 'avx512': (('/clang:-mavx512f','/clang:-mavx512bw','/clang:-mavx512vl','/clang:-mno-avx512dq','/clang:-mno-gfni'), ('/clang:-mgfni','/clang:-mavx512dq')), 'avx512_gfni': (('/clang:-mavx512f','/clang:-mavx512bw','/clang:-mavx512vl','/clang:-mno-avx512dq','/clang:-mgfni'), ('/clang:-mavx512dq',))}; core=[e for e in cc if 'bobcat_core_obj.dir' in norm(e.get('output',''))]; assert len(core)==47 and len({norm(e['file']) for e in core})==47 and all((toks:=shlex.split(e['command'], posix=False)) and all(f in toks for f in ('/clang:-mno-sse','/clang:-mno-sse2')) and not any(b in toks for b in core_ban) for e in core), f'core={len(core)}'; [None for t,(req,ban) in tiers.items() for es in [[e for e in cc if norm(e['file']).endswith(f'_{t}.cpp') and '_fuzz' not in norm(e.get('output',''))]] if (len(es)!=8 or len({norm(e['file']) for e in es})!=8 or not all((toks:=shlex.split(e['command'], posix=False)) and all(f in toks for f in req) and not any(b in toks for b in ban) for e in es)) and (_ for _ in ()).throw(AssertionError(f'tier={t} count={len(es)}'))]; print('Verified clang-cl unique source-target pairs, exact required flags, and zero conflicting ISA flags across core (47) + all 5 x86 SIMD tiers (8 each)')"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --build build-win --target bobcat bobcat_shared test_c99_abi test_layout test_dispatch test_adversarial -j
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ctest --test-dir build-win --no-tests=error -R "^(test_c99_abi|test_layout|test_dispatch|test_adversarial)$" --output-on-failure
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+  bindings:
+    name: Language Bindings (Rust, Go, Python)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: "1.85.0"
+          components: clippy
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version: "1.22.12"
+          cache-dependency-path: bindings/go/go.mod
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12.9"
+      - name: Test Rust Bindings (Clippy + Strict Werror Release Tests)
+        working-directory: bindings/rust
+        run: |
+          cargo clippy --workspace --all-targets -- -D warnings
+          BOBCAT_RUST_WERROR=1 cargo test --workspace --release
+      - name: Test Go Bindings (-race, cgocheck2, demo)
+        working-directory: bindings/go
+        run: |
+          go generate ./...
+          go vet ./...
+          GOEXPERIMENT=cgocheck2 go test -race -count=1 ./...
+          go run ./cmd/demo
+      - name: Test Python Bindings (Installed Wheel + Zero-Alloc + Concurrency + -O)
+        run: |
+          REPO_DIR="${PWD}"
+          python3 -m pip install --upgrade pip pytest setuptools wheel
+          python3 -m pip install --no-build-isolation --no-deps ./bindings/python
+          (cd /tmp && python3 -B -W error -m pytest -v "${REPO_DIR}/bindings/python/tests/test_bobcat.py")
+          (cd /tmp && python3 -B -O -W error -m pytest -v "${REPO_DIR}/bindings/python/tests/test_bobcat.py")
+          (cd /tmp && python3 -B "${REPO_DIR}/bindings/python/demo.py")
+
+  lean-proofs:
+    name: Lean 4 Zero-Mathlib Proofs (64/64 Theorems, proofs/bobcat_bounds)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Install elan & Verify BobcatBounds + AxiomAudit
+        run: |
+          curl -sSfL https://raw.githubusercontent.com/leanprover/elan/36ddaff586712bd1b667caf5ee2a55137eb5a89a/elan-init.sh -o elan-init.sh
+          echo "a620ff1641616222c8d37c54845492004bb84d6877cdbc944dd65c1aa685bf53  elan-init.sh" | sha256sum -c -
+          sh elan-init.sh -y --default-toolchain none
+          rm -f elan-init.sh
+          echo "${HOME}/.elan/bin" >> "${GITHUB_PATH}"
+      - name: Build & Run AxiomAudit.lean + Solution.lean
+        working-directory: proofs/bobcat_bounds
+        run: |
+          lake build
+          lake env lean AxiomAudit.lean
+          lake env lean Solution.lean
+
+  docs-math:
+    name: GitHub GFM + Strict MathJax v3 Verification
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12.9"
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "20"
+      - name: Verify All Markdown & MathJax v3 Expressions
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          python3 -B scripts/verify_github_math.py README.md BENCHMARKS.md math.md math_details.md code_math.md docs/math proofs/bobcat_bounds/README.md

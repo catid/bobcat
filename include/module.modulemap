@@ -1,0 +1,11 @@
+module Bobcat {
+    header "bobcat/common.h"
+    header "bobcat/bobcat.h"
+    export *
+}
+
+module BobcatSoftDecision {
+    header "bobcat/common.h"
+    header "bobcat/soft_decision.h"
+    export *
+}

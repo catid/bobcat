@@ -1,0 +1,1398 @@
+\documentclass[11pt,letterpaper]{article}
+% PurrFEC Open Technical Whitepaper Portfolio, Paper 5
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage[margin=0.88in]{geometry}
+\usepackage{amsmath,amssymb,amsthm,mathtools}
+\usepackage{booktabs,array,tabularx,enumitem}
+\usepackage{xcolor}
+\usepackage{microtype}
+\usepackage{hyperref}
+\definecolor{referenceblue}{RGB}{25,55,104}
+\hypersetup{colorlinks=true,linkcolor=referenceblue,citecolor=referenceblue,
+ urlcolor=referenceblue,pdftitle={Clean-Room General-Purpose Bit Error Correction with Scoped Checks, Checkpointed Trellises and Verified List Decoding},
+ pdfauthor={Christopher A. Taylor},pdfsubject={PurrFEC defensive technical disclosure, paper 5},
+ pdfkeywords={FEC, BCH, Viterbi, puncturing, list decoding, SIMD, Lean}}
+\urlstyle{same}
+\DeclareRobustCommand{\_}{\ifmmode_\else\textunderscore\allowbreak\fi}
+\pdfstringdefDisableCommands{\def\_{_}}
+\providecommand{\lt}{<}
+\providecommand{\gt}{>}
+\sloppy
+\setlist{nosep,leftmargin=*}
+\setlength{\parindent}{1.2em}
+\setlength{\parskip}{2pt}
+\setlength{\emergencystretch}{2em}
+\setlength{\tabcolsep}{4pt}
+\renewcommand{\arraystretch}{1.12}
+\raggedbottom
+\allowdisplaybreaks[2]
+\title{\bfseries Clean-Room General-Purpose Bit Error Correction with Scoped Checks, Checkpointed Trellises and Verified List Decoding}
+\author{Christopher A. Taylor}
+\date{2026}
+\begin{document}
+\maketitle
+
+
+\begin{center}\small PurrFEC Open Technical Whitepaper Portfolio --- Paper 5 of 5\\ Open Defensive Technical Disclosure $\bullet$ Bobcat 1.0.0 (\texttt{v1.0.0}, commit \texttt{e2f7f5b4})\end{center}
+
+\textbf{Open Defensive Disclosure Notice.} The author offers this technical disclosure for public dissemination, indexing, permanent archival and examination under 35 U.S.C. \S{} 102, Article 54 of the European Patent Convention and Rules 33.1 and 64.1 of the Patent Cooperation Treaty \cite{r5,r6,r7}. The author dedicates the new methods, algorithms, mathematical constructions and wire formats originated here to the public domain as defensive prior art, to the extent permitted by law, and seeks no patent rights over them. The reference code and Bobcat Lean proofs carry the BSD-3-Clause license. The manuscript is licensed under CC BY 4.0. The identifiers INV-B7 through INV-B12 continue the Bobcat series in Paper 4. Publication dates, accessibility, subject matter, priority and jurisdiction affect the legal consequences of disclosure. The author gives \textbf{no legal warranty} of patent freedom, noninfringement, validity or freedom to operate.
+
+\begin{abstract}
+
+A receiver may have room for exactly 97 coded bits, several kilobytes of scratch memory and a rule for recognizing a valid message. Rounding its packet to a convenient code length can cost an entire additional transmission. This paper specifies a family of binary codes selected by the available length and information dimension, together with receivers that can spend a bounded number of calls to an application verifier. Short blocks use systematic extended binary checks and a reliability-ordered search. Longer blocks use zero-tail convolutional encoding with length-dependent check bits, edge-tapered puncturing and a coprime permutation. A byte trellis stores one signed difference per pair of predecessor states. Checkpoints allow suffix alternatives to be recovered in a common arena, then compacted while retaining a bounded share of equal-score events. A projected min-plus table guides a full-syndrome list search. A second implementation replays twelve decision rows at a time within 32 KiB of caller scratch. We give wire examples, layout inequalities, a finite check over 467,880 direct trellis formats, quantizer information bounds, measured crossing points for twenty shapes at five settings, and native and WebAssembly timing distributions. We distinguish reproducible arithmetic, finite tests and the 71 Lean theorems attached to the separate soft-decision library. The C interface, callback limits and conditions for committing output complete the disclosure.\end{abstract}
+
+\textbf{Keywords.} Binary forward error correction, shortened extended BCH, ordered statistics, box and match, convolutional coding, puncturing, Viterbi algorithm, checkpointing, syndrome projection, iterative deepening, list decoding, soft evidence, SIMD, bounded storage, Lean.
+
+\section{Introduction and Motivation}\label{sec:1}
+
+Consider a camera looking at a moving array of light-emitting diodes. A row of the image gives one reliability value per visible cell. A saturated region supplies neither sign nor useful confidence. The number of cells may be fixed by optics, while the number of unknown bits follows from a command, sequence number and check field. A receiver for an industrial radio encounters a related constraint when it must fit a response inside an assigned slot. Both applications can describe the coding problem with two integers, supply a signed reliability per received bit and decide whether a proposed message is usable.
+
+A best path in a terminated trellis may fail a short internal check. Two nearly tied alternatives can carry different commands. The application may accept the second candidate or reject every candidate. To predict delay and which messages reach the verifier, a receiver designer needs three limits. These are the number of observations, the memory available for alternatives and the number of permitted checks.
+
+Bobcat 1.0.0 \cite{r1,r2} assigns the wire to the pair of bit counts. The caller can trade memory and time for candidate coverage without signaling an effort level on the channel. A decoder can terminate after one successful check even with its highest ceiling selected. Deliberately choosing a smaller arena leaves the encoder untouched. The checks embedded in a trellis have an algebraic purpose. The application predicate decides delivery. These choices also let an experimenter change a search strategy while holding transmitted words, noise and external verification constant.
+
+\textbf{Scope and attribution.} This paper describes the general bit interface in \texttt{include/\allowbreak bobcat/\allowbreak bobcat.h}, implemented in \texttt{src/\allowbreak fec/\allowbreak }. The protocol-oriented interface in \texttt{libbobcat\_soft\_decision} supplies the mathematical context for the formal inventory \cite{r3}. Paper 4 concerns that line of work. Its Golay, Reed-Muller and radio-specific decoders do not define a separate wire for the shortest members of the general interface. In particular, an implementation which substitutes a familiar extended Golay code at length 24 can silently disagree with the encoder specified below.
+
+\subsection{Concise Factual History of Patent Encumbrances in Coding Theory}\label{sec:1.1}
+
+\textbf{Parallel concatenation.} The 1993 turbo-code paper described near-capacity operation using concatenation and iterative decoding \cite{r8}. US5446747A describes parallel systematic convolutional encodings and a corresponding iterative decoder \cite{r9}. A public 2003 licensing announcement documents commercial licensing activity for turbo codes \cite{r10}. This history illustrates why the age of convolutional coding by itself cannot settle questions about a particular interconnection, interleaver or decoding schedule. The principal trellis here has a single feed-forward state register and a zero endpoint. It generates alternatives by revisiting local forks.
+
+\textbf{Object delivery.} The Digital Fountain and Qualcomm Raptor family provides an example at a different layer. RFC 5053 and RFC 6330 specify Raptor and RaptorQ object delivery \cite{r11,r12}. A product announcement and IETF disclosure provide independent records of the surrounding commercial and intellectual property context \cite{r13,r14}. An RFC can be a precise technical reference even when a separate declaration describes licensing conditions. The segmented construction below partitions a finite input at both endpoints of the link. Every transmitted bit has a predetermined position. The receiver has no step that requests an open-ended sequence of repair symbols.
+
+\textbf{Byte permutations in Reed-Solomon arithmetic.} Multiplication by a constant in a binary extension field is linear over bits. One can tabulate the contribution of each four-bit half of a byte and XOR two lookups. Intel's table-lookup publication US20040054879A1 and grant US7739319B2 describe parallel lookup using SIMD instructions \cite{r15,r16}. Plank, Greenan and Miller described fast Galois field arithmetic using Intel SIMD at FAST 2013 \cite{r17}. The StreamScale grant US8683296B2, a software distribution notice and litigation records provide additional search leads \cite{r18,r19,r20}. A search for \texttt{PSHUFB} alone misses disclosures expressed in terms of table selection or storage redundancy. Conversely, finding a byte shuffle in an object file establishes little about the enclosing algorithm. In Section~\ref{sec:7}, a shuffle permutes additive costs indexed by a syndrome. Combining those entries requires a minimum and a bounded sum.
+
+\textbf{Short blocks and 5G.} TS 38.212 specifies, among other procedures, short-block coding, polar coding, LDPC coding and rate matching \cite{r21}. An implementer investigating a standard-essential patent landscape can encounter overlapping declarations around codes, rate adaptation, interleaving and control signaling. ETSI provides policy and declaration resources \cite{r22}. A declaration alone establishes neither the validity of a patent nor the application of a claim to this implementation. Compatibility with a particular radio standard requires following its specifications and checking the applicable rights separately.
+
+\textbf{Clean-room boundary.} The historical cutoff used for choosing coding primitives is 31 December 2005. Binary field checks, conventional convolutional generators, puncturing, sequential search, reliability ordering, box and match, checkpointing and iterative deepening have literature within this boundary \cite{r23,r24,r25,r26,r27,r28,r29,r30,r31,r32,r33}. The specific parameter maps, layouts and compositions disclosed here are engineering choices of the present work. Modern instruction sets, C++ implementation techniques, the optional SipHash helper \cite{r34}, the proof assistant and the measurement platforms have their own dates. The cutoff describes the coding design discipline. It conveys no conclusion about every later patent family and makes no historical claim for the present combination. No standardized post-2005 polar reliability sequence, NR lifting table or RaptorQ precode is required to reproduce the wire.
+
+\subsection{Reading the Evidence}\label{sec:1.2}
+
+Theorems state consequences of assumptions. Enumerations cover specified finite domains. Measurements describe particular inputs and builds. Section~\ref{sec:9} lists the Lean declarations. A proved recurrence leaves compiler and calling convention questions open. Likewise, two implementations can agree on a finite test corpus and disagree elsewhere.
+
+The measurements \cite{r4} include production API panels and separate controlled experiments. Trying six policies on the same noise counts six receiver decisions whose outcomes can be correlated. An observed zero applies to the reported trials.
+
+\section{Architecture, Notation and Permanent Innovation Index}\label{sec:2}
+
+Let $N$ be the number of coded bits and $K$ the total number of input bits, including any framing carried inside the code. Lowercase $n,k$ denote one independently encoded block. Unless stated otherwise, a shape such as \texttt{512/\allowbreak 128} means $N=512,K=128$. The nominal rate is $R=K/N$. With a 40-bit tag placed inside $K$, the net rate is $(K-40)/N$. A shape with $K=40$ would have no bits left for user data under this arithmetic. The general encoder has no tag requirement.
+
+\par\noindent\begin{minipage}{\linewidth}
+\textbf{Table 1. Permanent identifiers and search terms.}
+\begin{center}\small
+\begin{tabularx}{\linewidth}{@{}l>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X@{}}
+\toprule
+\textbf{ID} & \textbf{Disclosed combination} & \textbf{Principal invariant} \\
+\midrule
+INV-B7 & Length dispatch, scoped remainder and edge puncturing & Reproducible bit positions \\
+INV-B8 & Half-gap storage and checkpoint replay & Disjoint live arrays \\
+INV-B9 & Tie retention, projected bounds and list checks & Full residual at emission \\
+INV-B10 & Compact graph and window recovery & Fixed caller scratch \\
+INV-B11 & Isolated vector translation units & Common lane and tie order \\
+INV-B12 & Separate ABIs and staged verification & Bounded calls and commit \\
+\bottomrule
+\end{tabularx}
+\end{center}
+\end{minipage}\par
+
+\textbf{Bit and metric conventions.} Bit $i$ of a packed array occupies position $i\bmod 8$, counted from the least significant bit of byte $\lfloor i/8\rfloor$. There are $\lceil n/8\rceil$ bytes for $n$ bits. Clear unused high bits of the final output byte. For a soft input let $y_j$ denote a signed byte with the sentinel value $-128$ clamped to $-127$. A positive value favors zero, a negative value favors one and zero denotes an erasure. The name Q4 in this interface means eight integer units per natural-log likelihood ratio. A hard bit maps to $+32$ for zero and $-32$ for one. Define the raw disagreement cost
+
+\[
+C_y(x)=\sum_{j=0}^{n-1}|y_j|\,{\bf 1}\{x_j\ne {\bf 1}\{y_j\lt 0\}\}.
+\]
+
+With independent observations and exact scaled log likelihoods, minimizing this sum maximizes likelihood. To see this, subtract the negative log likelihood of the more likely bit in each position. The remaining term vanishes for a match and equals the magnitude of the log ratio for a disagreement. Rounding, clipping and ties affect this interpretation. A known information bit is an equality constraint. A channel observation of arbitrarily high confidence still differs conceptually from that constraint.
+
+\textbf{Data flow.} At transmit time the encoder identifies sub-blocks, computes field checks or trellis parameters, enumerates retained outputs, applies permutations and packs bytes. At receive time the inverse addressing gathers observations, the local solver proposes words, the judge applies known-bit and duplicate tests, and a successful verifier authorizes a copy to the message buffer. For multiple blocks, the local solver supplies alternatives to a whole-message search. There is one callback context for the logical frame. Layer-2 helpers can operate on either side of this pipeline without altering the shape equations.
+
+\section{[INV-B7] Unified Bit-Error-Correction Dispatch and Scoped-CRC Zero-Tail Wire}\label{sec:3}
+
+\subsection{The Innovation}\label{sec:3.1}
+
+\textbf{Domain and precedence.} The public parameter predicate admits $1\le K\le N\le65536$. Redundant coding uses $K\lt N$. At $N=1$ only identity is possible. Identity copies data and masks padding. For $K=1\lt N$ repeat the single bit across the whole word. Both bypass segmentation. For the remaining shapes put $S=\lceil N/1024\rceil$ and define
+
+\[
+a_i=\left\lfloor iN/S\right\rfloor,\qquad
+b_i=\left\lfloor iK/S\right\rfloor,\qquad
+(n_i,k_i)=(a_{i+1}-a_i,b_{i+1}-b_i).
+\]
+
+Use $0\le i\lt S$. Check $k_i\le n_i$ before encoding each block. An empty local input maps to zeros. Local identity and repetition follow the same precedence. For $2\le k\lt n\le96$ construct the systematic code below. For $n\ge97$ and $k=n-1$ append one even-parity bit. The remaining cases use the terminated trellis, with a repeated mother word if necessary. No decision depends on an estimated signal-to-noise ratio.
+
+\textbf{A boundary of the segmented implementation.} Independent floor differences preserve totals but can put a longer information piece into a shorter wire piece. For $N=4098,K=4097$ the five wire lengths are $819,820,819,820,820$ and the input lengths are $819,819,820,819,820$. Index two violates the local bound. In the reference library \texttt{bobcat\_params\_valid} accepts the pair and \texttt{bobcat\_encode} returns \texttt{BOBCAT\_ERR\_INVALID\_ARG}. Check the return value before using the wire buffer. A sufficient condition for all pieces to fit is $\lceil K/S\rceil\le\lfloor N/S\rfloor$. Section~\ref{sec:3.5} gives a construction that removes the exception in a separately agreed format.
+
+\textbf{Physical placement.} For length $u\gt1$ start at the bitwise OR of $\lfloor618034u/1000000\rfloor$ and one. Replace a value at least $u$ by one. While the greatest common divisor with $u$ exceeds one, add two and wrap to one at or above $u$. Denote the result by $s(u)$ and set $s(1)=1$. Map logical site $j$ to $\pi_u(j)=js(u)\bmod u$ using a widened product. Single parity uses this permutation on the systematic sequence followed by parity. The short code permutes its original matrix columns. The trellis permutes its emitted sequence. For $S\gt1$ map local physical site $h$ of block $i$ to $\pi_N(a_i+h)$. For $S=1$ there is no extra permutation.
+
+\textbf{Systematic extended binary checks.} For lengths through 32, through 64 and through 96 respectively use field degrees $d=5,6,7$ and primitive masks \texttt{0x25}, \texttt{0x43}, \texttt{0x83}. A bit at position $i$ denotes the coefficient of $X^i$. Start the exponent table at one, multiply by $X$ by left shift and XOR the mask if bit $d$ is set. Put $Q=2^d-1$. The following procedure defines the exact shortened and extended family, including dimensions that stop in the middle of a field check.
+
+{\small
+\begin{verbatim}
+offer the all-ones row of length n
+for e = 1,3,5,... strictly below Q:
+    skip e if visited
+    mark the orbit e,2e,4e,... modulo Q until repetition
+    let c be the orbit size
+    for b = 0,...,c-1:
+        for j = 0,...,n-1:
+            row[j] = bit b of exp[(j*e) mod Q] if j < Q else 0
+        offer row
+offer unit rows in order 0,...,n-1 if needed
+stop immediately on accepting n-k independent rows
+\end{verbatim}
+}
+
+To offer a row, XOR away each existing pivot in descending pivot order. Discard zero. Use the rightmost one as the new pivot, eliminate it from every older row and insert the row in descending order of pivot. Store up to two 64-bit words per row. The extension coordinate at $j=Q$ participates in the all-ones row even when it contributes zero to every field row. The low $c$ components are the specified choice for a short orbit. Do not substitute an arbitrary basis of the same cardinality.
+
+Label free columns $f_0,\ldots,f_{k-1}$ in increasing order and pivot columns $p_0,\ldots,p_{n-k-1}$ in decreasing order. Write input $u_i$ at $\pi_n(f_i)$. Write $\bigoplus_i H_{a,f_i}u_i$ at $\pi_n(p_a)$. A convenient representation is an array of $k$ parity vectors of $n-k$ bits each. XOR one vector per set input bit. This construction avoids a separate generator table for every dimension. The term eBCH describes the origin of the checks. A complete designed-distance assertion for a full primitive BCH code cannot automatically be transferred to a partial orbit with rank completion.
+
+\textbf{Short-list receiver.} Read the systematic hard signs, substitute pinned values, re-encode the parity and compare with the observed parity signs. Erasures of required free or parity observations defeat the clean shortcut. Offer a matching word for verification. On continuing, remove pinned columns from the free input, compute their parity contribution and negate affected parity observations. The remaining problem is linear after subtracting that known coset. If the free dimension $h$ is zero, there is one possible word. For $1\le h\le13$ enumerate $2^h$ words in binary reflected Gray order. On step $i\gt0$ toggle generator row $\mathrm{ctz}(i)$, update systematic cost by the signed weight of that coordinate and XOR its parity vector. Maintain up to 64 distinct best messages. This is the exhaustive maximum-likelihood branch even when the original length exceeds 24.
+
+For larger $h$ the receiver forms a most-reliable independent basis and an ordered list of test positions. In a systematic generator, eliminating one pivot simultaneously transforms the map back to original information bits. Preserve this map so a test pattern always yields an input in the application's coordinates. Compute the hard basis word, then the residual on nonbasis coordinates. With test set $A$ and parity vectors $P_i$ in this basis, the variable part of its cost is
+
+\[
+\sum_{i\in A}w_i+\sum_j w'_j\,{\bf 1}
+\left\{\left(e\oplus\bigoplus_{i\in A}P_i\right)_j=1\right\}.
+\]
+
+Here $e$ is the nonbasis residual and the weights come from the original evidence. For box and match, restrict the residual and rows to selected extra reliable coordinates, assign each test a short XOR signature and join left and right subsets whose labels sum to the target. A hit still needs a full cost computation. Enumerate in increasing test-index order and avoid reusing an index in the two halves. Order reliabilities by stable descending magnitude and build test positions in reverse order. Extra signature coordinates have zero test cost and toggle no basis row. Traverse each matching bucket newest first. The BMA label in this implementation refers to box and match. The decoder needs no error-locator polynomial synthesis.
+
+\par\noindent\begin{minipage}{\linewidth}
+\textbf{Table 2. Short-block search parameters.} A dash indicates an omitted order. Widths are clipped by the available ordered positions. Each pass includes order one. The final column gives left order, left width, total width and hit allowance for the main box pass.
+\begin{center}\footnotesize
+\begin{tabular}{@{}lrrrrr@{}}
+\toprule
+\textbf{Stage} & \textbf{Passes} & \textbf{Initial extra bits} & \textbf{Order two} & \textbf{Order three} & \textbf{Main box} \\
+\midrule
+Ultra Fast & 1 & 8 & 32 & --- & 2, 28, 48, 320 \\
+Fast & 1 & 9 & 48 & --- & 2, 36, 64, 600 \\
+Balanced & 3 & 11 & all & 18 & 2, all, all, 1800 \\
+Deep & 8 & 11 & all & 24 then 16 & 2, all, all, 3200 \\
+\bottomrule
+\end{tabular}
+\end{center}
+\end{minipage}\par
+
+The main pass tries zero through two right flips. The first Balanced pass adds a triple box of width 24 against up to 64 positions with one or two right flips and 1,800 hits. The first Deep pass adds triples of width 29 against all positions with one or two right flips, triples of width 26 against 48 with three right flips, and quadruples of width 18 against 38 with two or three right flips. Their allowances are 3,400, 2,800 and 2,200. Subsequent Deep passes use width 68 for the pair box with 1,000 hits. Passes one and two also try triples of width 24 against 56 positions with one or two right flips and 1,000 hits. The pair implementation limits its left width to 88.
+
+The receiver changes the basis on later passes without changing candidate scoring. With $A$ the integer floor of four times mean nonzero active magnitude, use amplitude $6+\lfloor Ac/16\rfloor$, with $c=11,16,22$ on passes 1--2, 3--4 and 5--7. Initialize a 32-bit generator with \texttt{0x9E4A2B53} plus \texttt{0xA3613059} times the pass number. Advance by $z\gets1664525z+1013904223\bmod 2^{32}$ once per nonzero observation. Use the high byte as a lookup index. Subtract the rounded product of amplitude and table entry divided by 32 from four times the original magnitude plus 256, clip to 1 through 1,023 and restore the sign. Zeros stay zero. Update the basis with extra width ten. The exact table appears in Section~\ref{sec:9}.
+
+\textbf{Scoped check count.} For the remaining local trellises set $p=n-k$, $V=\min(p,11)$ for $k\le896$ and $V=\min(p,8)$ otherwise. Define slack $s=p-V$. At $s=0$ use $r=0$. For positive slack determine a provisional count as follows.
+
+\begin{center}\small
+\begin{tabular}{@{}ll@{}}
+\toprule
+\textbf{Slack} & \textbf{Provisional count} \\
+\midrule
+1--3, 4--8, 9--14, 15--19, 20--26 & 1, 2, 3, 4, 5 respectively \\
+27--60 & 6 if $k\ge160$, otherwise 5 \\
+61 and above & 6 if $s\le80$ or $2k\gt n$ or $k\le160$, otherwise 7 \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+Apply the first applicable cap in this order. Cap at five if $k\le56$ and $56\le s\le96$. Otherwise cap at three if $k\le72$ and $s\le60$. Otherwise cap at four if $k\le96$. Call the result $r_0$, put $T_0=k+r_0+V$ and $D_0=2T_0-n$, and increment once, up to seven, if
+
+\[
+10k\ge7n,\qquad 3T_0\lt5D_0\lt4T_0.
+\]
+
+This is the smooth middle adjustment. Use the provisional length exactly once. For $8k\le7n$ take the smaller of the adjusted count and $s$. At higher rates use zero if $s\le3$ and otherwise cap the count at $\lfloor s/2\rfloor$, with a further cap of four for $k\gt896$. The resulting $r$ determines both the register and the length. For example, \texttt{256/\allowbreak 192} has slack 53 and starts with six checks. The provisional length 209 gives $D_0=162$, inside the open interval. The increment to seven yields $T=210$. Repeating the adjustment after puncturing would define a different code.
+
+\textbf{Remainder and direction.} Use $G=k+r$ free trellis times before termination and $T=G+V$ total times. The decimal coefficient masks for $r=0,1,\ldots,7$ are $0,3,5,9,29,53,111,197$. For positive degree the leading coefficient is included. Start with $a=0$. For each message bit in increasing index order take $b=u_i\oplus\lfloor a/2^{r-1}\rfloor$ and replace
+
+\[
+a\gets ((2a)\mathbin{\mathrm{XOR}}(bP_r))\bmod 2^r.
+\]
+
+Append the $r$ bits of the final register most significant first, followed by $V$ zeros. For degree zero skip the register entirely. This reversal of significance at the register boundary is independent of the packed byte convention. Only this local message participates. A separate outer frame check may cover several such messages together.
+
+\textbf{Generator selection.} Take the first $m$ in $2,3,4,6$ with $n\lt mT$. If none qualifies take eight. Thus $n=2T$ selects three. For $n\gt8T$ first generate all $8T$ symbols and repeat them cyclically to length $n$ before applying $\pi_n$. For every other case put $D=mT-n$. Use the following octal masks with the newest bit at position zero. The memory-eleven choices belong to the classical search for convolutional generators with favorable distance profiles \cite{r35,r36}. The masks themselves specify the wire.
+
+\begin{center}\small
+\begin{tabular}{@{}lll@{}}
+\toprule
+\textbf{Memory} & \textbf{Multiplicity} & \textbf{Octal masks in leg order} \\
+\midrule
+2, 3 & 2 & 05 07, or 015 017 \\
+4, 5 & 2 & 023 035, or 053 075 \\
+6, 7 & 2 & 0133 0171, or 0247 0371 \\
+8, 9 & 2 & 0561 0753, or 01131 01537 \\
+10, 11 & 2 & 02473 03217, or 04325 06747 \\
+11 & 3 & 04767 05723 06265 \\
+11 & 4 & 04767 05723 06265 07455 \\
+11 & 6 & Quartet followed by 04325 06747 \\
+11 & 8 & Quartet followed by its four 12-bit reversals \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+Initialize register $z=0$. At each time shift left, insert the next input at the low end and compute the parity of the bitwise AND of the resulting register with each leg mask. Keeping $V+1$ bits suffices for output and the low $V$ form the successor state. Emit retained legs in increasing order. Advance the logical position only on emission. During cyclic repetition the base sequence has identity stride. Repeating an already permuted short base would change the physical observations combined by the decoder.
+
+\textbf{Two-leg puncturing.} If $D=0$ keep everything. Define $A=\min(2V+6,\lfloor T/5\rfloor)$ and $B=\min(\lfloor(V+1)/2\rfloor,\lfloor T/16\rfloor)$. Start with $(c,e)=(A,B)$ if $5D\ge4T$ and $(V,0)$ otherwise. Whenever $10k\ge7n$ replace this choice with
+
+\[
+z=\min(T,\max(0,5D-3T)),\quad
+c=V+\left\lfloor (A-V)z/T\right\rfloor,\quad
+e=\lfloor Bz/T\rfloor.
+\]
+
+Let $R_d=\min(\lfloor D/2\rfloor,c)$ and $L_d=R_d+\min(D-2R_d,e)$. Drop one leg in the first $L_d$ and last $R_d$ times. On the interior start an accumulator at zero. Add $D-L_d-R_d$ at each time and, on reaching $T-L_d-R_d$, subtract that denominator and drop a leg. Count drop ordinals from zero across the entire block. If $5D\le T$ drop the leg indexed by the ordinal modulo two. Otherwise drop leg zero throughout. For memory eleven the latter rule preserves the second generator through every drop.
+
+\textbf{Three or more legs.} Allocate $q_i=0$ for $0\le i\lt T$ and a counter of $D$ outstanding drops. Every increment below consumes one outstanding drop. Stop incrementing immediately on reaching zero. First visit the pair of endpoints from left to right $m-1$ times. Then for $p=1,\ldots,m-1$ choose width
+
+\[
+w_p=\min\left(\lfloor T/3\rfloor,
+\begin{cases}V+4 & p=1,\\
+\lfloor (m-p)(V+1)/(m-1)\rfloor & p\gt1.
+\end{cases}\right)
+\]
+
+For each $j=1,\ldots,w_p-1$ increment $q_j$ then $q_{T-1-j}$. Finally visit levels $a=1,\ldots,m-1$. Count $C$ positions with $q_i\lt a$. Take $b$ equal to the lesser of $C$ and the remaining drops. Start at $\lfloor C/2\rfloor$. For each eligible site in increasing order add $b$ and on reaching $C$ subtract $C$ and increment the site. Skip empty levels. Finish the entire count array before assigning any leg numbers. Convert counts to masks in increasing time order with one global cursor starting at zero. At each time omit $q_i$ successive legs in the sequence $m-1,m-2,\ldots,0,m-1,\ldots$, advancing the cursor once per omission.
+
+\par\noindent\begin{minipage}{\linewidth}
+\textbf{Table 3. Wire arithmetic for interoperability.} The last column gives $D$ before any interleaving.
+\begin{center}\footnotesize
+\begin{tabular}{@{}lrrrrrr@{}}
+\toprule
+\textbf{Shape} & \textbf{$V$} & \textbf{$r$} & \textbf{$m$} & \textbf{Stride} & \textbf{$T$} & \textbf{$D$} \\
+\midrule
+97/13 & 11 & 5 & 4 & 59 & 29 & 19 \\
+128/48 & 11 & 5 & 3 & 79 & 64 & 64 \\
+256/192 & 11 & 7 & 2 & 159 & 210 & 164 \\
+512/128 & 11 & 6 & 4 & 317 & 145 & 68 \\
+512/172 & 11 & 7 & 3 & 317 & 190 & 58 \\
+512/256 & 11 & 7 & 2 & 317 & 274 & 36 \\
+1024/512 & 11 & 7 & 2 & 633 & 530 & 36 \\
+1024/896 & 11 & 6 & 2 & 633 & 913 & 802 \\
+1024/1022 & 2 & 0 & 2 & 633 & 1024 & 1024 \\
+\bottomrule
+\end{tabular}
+\end{center}
+\end{minipage}\par
+
+\subsection{Algorithmic Impact}\label{sec:3.2}
+
+\par\noindent\begin{minipage}{\linewidth}
+\textbf{Table 4. Measured one-percent block error crossings.} Entries are $E_s/N_0$ in dB for binary antipodal signaling in white Gaussian noise. The five columns use the same keyed 40-bit verification convention and a maximum of 64 external calls. The low-memory column is Deep with the 32 KiB flag. Each endpoint has 25,000 frames, starting at trial index 100,000. The production effort-scaling sweep supplies 100 records for the twenty canonical shapes \cite{r4}. Section~\ref{sec:6.2} describes the integer noise generator. More negative crossings require less symbol energy.
+\begin{center}\footnotesize
+\begin{tabular}{@{}lrrrrr@{}}
+\toprule
+\textbf{Shape} & \textbf{Ultra Fast} & \textbf{Fast} & \textbf{32 KiB} & \textbf{Balanced} & \textbf{Deep} \\
+\midrule
+128/48 & -3.3180 & -3.4042 & -3.1656 & -3.4508 & -3.4525 \\
+128/64 & -1.7491 & -1.7779 & -1.6942 & -1.7849 & -1.7949 \\
+128/96 & 1.2294 & 1.2180 & 1.2813 & 1.1337 & 1.1284 \\
+128/112 & 2.8978 & 2.8915 & 2.8893 & 2.8354 & 2.8444 \\
+256/64 & -5.4429 & -5.5585 & -5.4541 & -5.5782 & -5.5909 \\
+256/88 & -3.7990 & -3.9000 & -3.8097 & -3.9117 & -3.9129 \\
+256/128 & -1.6009 & -1.7215 & -1.6041 & -1.7991 & -1.8218 \\
+256/172 & 0.4640 & 0.3459 & 0.4380 & 0.2556 & 0.2365 \\
+256/192 & 1.4230 & 1.3215 & 1.3948 & 1.1882 & 1.1459 \\
+256/216 & 2.6817 & 2.5562 & 2.6417 & 2.4377 & 2.4307 \\
+256/224 & 3.1125 & 2.9871 & 3.0639 & 2.9155 & 2.9059 \\
+512/128 & -5.3321 & -5.4776 & -5.3525 & -5.5451 & -5.5649 \\
+512/172 & -3.7462 & -3.9590 & -3.8159 & -4.0335 & -4.0781 \\
+512/256 & -1.5546 & -1.7362 & -1.7623 & -1.8075 & -1.8321 \\
+512/344 & 0.5398 & 0.3356 & 0.4039 & 0.2850 & 0.2525 \\
+512/384 & 1.4855 & 1.2861 & 1.3424 & 1.2284 & 1.1652 \\
+512/428 & 2.6041 & 2.4033 & 2.4582 & 2.3429 & 2.3185 \\
+512/448 & 3.2242 & 3.0150 & 3.0752 & 2.9538 & 2.9269 \\
+1024/512 & -1.5389 & -1.6112 & -1.5485 & -1.7155 & -1.7182 \\
+1024/896 & 3.1006 & 3.0588 & 3.0667 & 2.9604 & 2.9527 \\
+\bottomrule
+\end{tabular}
+\end{center}
+\end{minipage}\par
+
+For endpoint error fractions $p_0,p_1$ bracketing 0.01 at $d_0,d_1$, the reported estimator is
+
+\[
+\widehat d=d_0+(d_1-d_0)
+\frac{\ln(p_0/0.01)}{\ln(p_0/p_1)}.
+\]
+
+For \texttt{128/\allowbreak 48} Deep the observations are 289 and 213 failures at $-3.50$ and $-3.40$ dB. The estimate is $-3.4525$ dB. The stored precision permits exact comparisons of exports. It greatly exceeds the statistical resolution of the experiment. Near a one-percent proportion the independent-binomial standard error for 25,000 frames is about 0.000629 in probability. Common random numbers can correlate estimates. The 100 reported brackets represent five million endpoint frame evaluations, with zero recorded undetected errors in the export. The brackets give no count of independent application keys.
+
+The \texttt{512/\allowbreak 128} and \texttt{1024/\allowbreak 512} Deep crossings are $-5.5649$ and $-1.7182$ dB. These experiments put 88 and 472 user bits inside the respective frames. A comparison at equal energy per payload bit must add $10\log_{10}(N/(K-40))$ to each symbol-energy value. The apparent energy advantage of a low nominal rate can change after this conversion. At a fixed shape the conversion is common to all settings.
+
+\subsection{Downstream Application(s)}\label{sec:3.3}
+
+A low-Earth-orbit telemetry link can assign an exact number of symbols to housekeeping messages and use the remaining slots for instrumentation. The receiver stores the dimensions with the slot definition and reconstructs the puncturing pattern without transmitting a puncture header. A tactical HF or VHF software-defined radio can feed reliability values from a demodulator directly into the soft interface. It must agree on bit orientation, sign and units before interpreting an erasure. A controller with only hard decisions can send the same wire to the hard interface.
+
+A two-dimensional fiducial can reserve cells for orientation, clocking and quiet regions, then number the remaining cells as physical sites. Changing the cell order is an outer permutation requiring agreement at both ends. In a QR-compatible system this technique can protect a private payload inside the standardized data field. Replacing a mandatory QR error-correction layer would require a custom reader. Similar considerations apply when an industrial IoT link transports coded data inside BLE or LoRa application frames.
+
+\subsection{Proved Theorems and Machine-Checked Formalizations}\label{sec:3.4}
+
+\textbf{Proposition 1 (systematic rank).} The short construction accepts exactly $n-k$ independent checks and gives one distinct codeword for every input.
+
+\textbf{Proof.} At insertion the proposed vector is reduced against a pivot identity submatrix. A zero residual belongs to the old span. A nonzero residual has a new pivot, and eliminating its column from the older rows leaves their pivot identity unchanged. Thus the rank increases by one. If missing rank remained after all unit vectors were offered, the final span would contain every coordinate vector while having dimension below $n$, a contradiction. In the final reduced matrix each pivot coordinate equals the dot product prescribed above. The free coordinates retain the original message and the output permutation is invertible. This proves both existence and uniqueness.
+
+\textbf{Proposition 2 (check scope).} In polynomial notation with earlier bits as higher powers, the $G$ input and check bits have zero remainder modulo $P_r$ for positive $r$.
+
+\textbf{Proof.} Let $U_i$ be the polynomial of the first $i$ bits. The register represents $X^rU_i\bmod P_r$. This holds at zero. Multiplication by $X$ shifts the register, and the previous top coefficient XOR the new input gives the coefficient to cancel at degree $r$. The register update performs exactly that cancellation. At completion, appending the register high bit first gives $X^rU_k+a$ with zero remainder in characteristic two. Hence column $i\lt G$ has value $X^{G-1-i}\bmod P_r$. Tail columns can be set to zero because the endpoint forces those inputs to zero. For $r=0$ all columns vanish by definition.
+
+\textbf{Theorem 3 (length and placement).} For locally feasible segments the construction emits exactly $N$ bits and assigns each physical site exactly once.
+
+\textbf{Proof.} The stride search terminates no later than its wrap to one. A collision modulo $u$ would make $u$ divide the difference of logical indices by coprimality. Distinct indices in range have smaller difference. The check caps ensure $T\le n$, so $D\le(m-1)T$ for a noncycled trellis. In the two-leg case the exterior consumes at most $D$. The interior adds a fixed numerator once per denominator step, hence over one full denominator it wraps exactly the numerator times. In the other case endpoint and tapered visits increment any site at most $m-1$ times, since the left and right ranges are disjoint. At level $a$, if work remains after all previous levels, each site is at least $a-1$. A full level brings all eligible sites to $a$. A partial level distributes exactly $b$ increments by the same accumulator argument. The total capacity suffices, and fewer than $m$ consecutive omissions have distinct residues modulo $m$. Consequently exactly $D$ of $mT$ positions disappear. Cycling explicitly enumerates $n$ sites. Systematic and elementary codes have the required length by construction. Local permutations cover disjoint consecutive intervals before the final permutation, and telescoping the offsets yields $N$.
+
+The C++ enumeration in Section~\ref{sec:4} independently checks every direct mask count and position. The Golay and ordered-statistics declarations in Section~\ref{sec:9} concern specified mathematical models. Propositions 1--2 and Theorem 3 are proofs in this manuscript.
+
+\subsection{Broad Parametric and Hardware Generalizations}\label{sec:3.5}
+
+One can choose a different local maximum $L$ and set $S=\lceil N/L\rceil$. To guarantee feasibility for every dimension, use the same wire offsets but choose input offsets $b_i=\lfloor Ka_i/N\rfloor$. The map $j\mapsto\lfloor Kj/N\rfloor$ increases by zero or one on each unit step. Its differences across any interval are therefore bounded by the interval length. It reaches $K$ at the end. This variant can change a boundary even for pairs feasible under both rules, so a protocol must fix the partition convention. For streams larger than the public ceiling, a framing layer can carry independent lengths and sequence positions and verify each frame or the reassembled message.
+
+Other embodiments use shortened field checks over larger fields, a different ordered set of generator multiplicities, different degree caps, separate check scopes within a block or piecewise-linear edge widths. A hardware puncturer can keep a small count RAM, a modular phase accumulator and a leg cursor. It may instead compute counts twice to eliminate that RAM. A coprime address generator uses addition and a conditional subtraction per emitted bit. Changing a generator requires rechecking complement symmetry for Section~\ref{sec:4}, and changing the maximum memory requires resizing every state-indexed array.
+
+\section{[INV-B8] Signed Half-Gap Trellis, Unified Arena and Multi-Anchor Replay}\label{sec:4}
+
+\subsection{The Innovation}\label{sec:4.1}
+
+\textbf{What has to survive.} A full row at memory eleven contains 2,048 states. A conventional decoder can retain one decision bit per state per time, but a list receiver also needs to know where a plausible losing path leaves the winning path and how much it costs. Storing a 16-bit forward value for every state at each of 530 times would consume 2,170,880 bytes for \texttt{1024/\allowbreak 512} before allocating any search table. The construction separates the information needed for immediate traceback from the information needed to generate alternatives. The latter can be recomputed locally if the first candidate fails verification.
+
+Let $S_v=2^V$ and $H=S_v/2$. At time $t$, the two predecessors $j,j+H$ lead to $2j,2j+1$ for $0\le j\lt H$. Denote by $a,b$ their costs after subtracting the least finite entry in the row. Every generator used at that time has both endpoint coefficients one. Toggling either the oldest state bit or the new input therefore complements every emitted leg. Toggling both restores the original prediction.
+
+For a policy scale $s_q$, replace each available magnitude $w$ by $\min(c,\lfloor(ws_q+4)/8\rfloor)$. Use $c=60$ on a pair and $c=\lfloor124/m\rfloor$ on other multiplicities in the full byte path. Punctures contribute zero. Let $W$ be the sum of these weights and $q$ the cost for the low predecessor and input zero. Use a 16-entry byte table for the low four leg predictions and another for the high four, indexed by their parity patterns. The elementary recurrence is
+
+\[
+z=\min(a+q,b+W-q),\qquad o=\min(a+W-q,b+q).
+\]
+
+The actual forward operation caps finite additions at 254 and reserves 255 for unreachable states. Start with only state zero reachable. Carry a level containing a 32-bit offset and the preceding least byte. Add the least to the offset when normalizing a row. A pinned input masks its forbidden successor to 255. The unpinned implementation uses a specialized inner loop once all states are reachable. A word of observations is represented by a 34-byte record with two arrays of sixteen costs, total and pin.
+
+\textbf{One signed byte per butterfly.} Put $g=\mathrm{sat}_{[-128,127]}(b-a)$. The term half-gap denotes one gap for each half-row index, with no numerical division by two. Write $d=W-2q$. Before finite output clipping, the excesses of the high predecessor over the low one are $b-a+d$ and $b-a-d$. A traceback takes the high predecessor on a strict negative comparison. For output bit $u$ replace $q$ by $q'=q$ or $W-q$ as appropriate and compare $g+W-q'\lt q'$. This needs just one signed load and one pattern lookup in addition to the known successor. Section~\ref{sec:4.4} states exactly which comparison survives clipping.
+
+\textbf{Reverse traversal.} On rejection the unpinned path starts with room $\rho+1$ at the terminating state and zero elsewhere, where $\rho\le125$ is the allowed path radius. Write $l,r'$ for successor rooms at $2j,2j+1$. Use $P(x)=\max(0,x)$ and signed saturation $s_8$. Put $u=s_8(g+d)$ and $v=s_8(g-d)$. The two rooms for each predecessor are
+
+\[
+\begin{aligned}
+x_0&=P(l-P(-u)),& y_0&=P(r'-P(-v)),\\
+x_1&=P(l-P(u)), & y_1&=P(r'-P(v)).
+\end{aligned}
+\]
+
+The larger room continues backward. Record input one precisely when its room is larger. The smaller room determines whether a competing branch deserves an event. With lower room $L$ and higher room $U$, the event charge is $U-L$. The cut starts at a positive value and may increase as storage fills. A surviving alternative is therefore reachable within the local room convention. At times before $V$ only the low predecessor is reachable from the zero start. The specialized initial traversal compares successor rooms directly on that half. Tail termination is encoded by the zero final state and the $V$ shift steps.
+
+\textbf{Two uses of one memory region.} The implementation calls its full byte workspace \texttt{C1WorkspaceT}. The arena contains 428 KiB, or 438,272 bytes. The builder occupies 107,968 low bytes. This leaves $B=330304$ bytes for gaps, saved predecessors or checkpoints and persistent decisions. During search, the temporary builder contents die. The low end becomes a projected search table while the upper $256k$ bytes continue to hold decisions. For information time $t$, the decision bitmap starts at
+
+\[
+438272-256k+256t,\qquad 0\le t\lt k.
+\]
+
+Each bitmap has 32 words of 64 bits in state order. A decision for a check or tail bit needs no persistent row when producing a message. The graph, addresses, cached candidates and base state trace are outside the overlaid arena. The scalar instantiation built from the release is 518,784 bytes, leaving 5,504 bytes in the 524,288-byte caller allocation. The laboratory envelope of 519,296 bytes also covers this instantiation. The two values refer to different layout measurements. The caller must use the public query.
+
+\par\noindent\begin{minipage}{\linewidth}
+\textbf{Table 5. Full workspace accounting in bytes.} Align the entire object to 64. The table separates alignment from useful storage.
+\begin{center}\small
+\begin{tabular}{@{}lll@{}}
+\toprule
+\textbf{Object} & \textbf{Arithmetic} & \textbf{Bytes} \\
+\midrule
+Arena & $428\cdot1024$ & 438272 \\
+Trellis map & patterns and placements with alignment & 4736 \\
+Event graph & $8704\cdot8+12$ & 69644 \\
+Seen cache & $448\cdot8+8$ & 3592 \\
+Base states & $1044\cdot2$ & 2088 \\
+Three message vectors & $3\cdot16\cdot8$ & 384 \\
+Ready byte and remaining padding & by subtraction & 68 \\
+Total & scalar object & 518784 \\
+\bottomrule
+\end{tabular}
+\end{center}
+\end{minipage}\par
+
+The builder contains 1,044 observation records, two 2,048-byte live rows, a third room row, two arrays of 2,048 four-byte paths and three 192-byte spacing regions. Fifteen saved state rows each reserve 2,048 bytes. Each has an eight-byte level and two four-byte slice endpoints. Two 256-byte bitmaps record forks and temporary decisions. There are twenty stripe levels, 64 four-byte histogram counters and 8,704 two-byte remapping entries. Round the end of the observations up to 64 before the live rows, the end of the slice endpoints up to 64 before the bitmaps, and the end of the builder up to 64. This yields the measured builder extent. Fixed row pitches allow different state counts without changing addresses during replay.
+
+\textbf{Immediate traceback and replay partition.} Put $G=T-V$. The unpinned gap path requires $G\ge V$. After the first $V$ times, represent an initial portion of $P$ times by one predecessor bitmap each and the remaining $G-P$ times by full half-gap rows. The latter use a fixed pitch of 1,024 bytes. Determine
+
+\[
+J=\left\lfloor (B-2048)/256\right\rfloor,\qquad
+P=\max\left(0,\left\lceil(4G-J)/3\right\rceil\right).
+\]
+
+Replacing a gap row by a predecessor row saves three units of 256 bytes. Put $M=\max(1,\min(216,\lfloor(B-256k)/1024\rfloor))$ and $A=\min(15,\lceil P/M\rceil)$. When $P=0$ take no slices. Otherwise place anchor $i$ at $V+\lfloor iP/A\rfloor$, ending its slice at $V+\lfloor(i+1)P/A\rfloor$. An anchor contains the complete incoming row and normalization level. This detail prevents different base offsets on partially replayed rows.
+
+{\small
+\begin{verbatim}
+initialize alpha at state zero
+advance V startup times
+for times in the prefix:
+    save alpha and level at the start of each slice
+    advance and write predecessor decisions above the suffix gap area
+for times in the suffix:
+    advance and store a half-gap row in the low bank
+trace back from terminal zero and accumulate the full syndrome
+offer a new zero-syndrome message and return if accepted
+consume suffix gaps from latest to earliest, writing decisions downward
+for slices from last to first:
+    advance from the saved row and refill the low gap bank
+    consume this slice backward, passing room and path links across seams
+finish the V startup times and retain the root link
+retire the builder and prepare the projected search
+\end{verbatim}
+}
+
+The immediate traceback decrements time from $T-1$, takes the low state bit as the input and XORs the corresponding column whenever it is one. The predecessor bit comes from the signed comparison in the suffix and from the saved bitmap in the prefix. The zero-start constraint supplies the earliest predecessor bits. The caller may therefore accept a complete word before any replay. A failed internal remainder consumes no application call.
+
+\textbf{Pinned path.} A known-message constraint can keep half of a butterfly unreachable even after startup. The implementation uses checkpoints with explicit forward and backward costs in this case and for short spans with $G\lt V$. The following rows are selected in order. Let $w$ denote the stripe width and $b$ the maximum number of local times processed together.
+
+\begin{center}\small
+\begin{tabular}{@{}lrrr@{}}
+\toprule
+\textbf{Condition} & \textbf{$w$} & \textbf{$b$} & \textbf{Direct formats} \\
+\midrule
+$k\le128,\ G\le136$ & 2 & 2 & 67815 \\
+$k\le520,\ G\le528$ & 8 & 8 & 273812 \\
+$k\le860$ & 28 & 14 & 113050 \\
+Otherwise & 56 & 8 & 13203 \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+Save the forward boundary at the beginning of each stripe of $G$. The number is $L=\lceil G/w\rceil$. Process stripes in descending order. On a two-level stripe first advance from its checkpoint to the beginning of the last local subinterval. Fill only its local forward rows. Visit them backward while carrying the reverse costs. Repeat for earlier subintervals. Pins are applied during replay as well as during the original advance. Allocate $L$ saved state rows, $b+2$ local rows, twenty predecessor bitmaps for the tail region and one level per saved row. The largest nominal width of 56 therefore needs only ten local state rows.
+
+\textbf{Effort escalation.} With a live single-block verifier, full scratch and a core trellis, the unified byte path covers Ultra Fast and Fast, and also larger ceilings for $n\gt128$ except \texttt{512/\allowbreak 256}. At the Ultra Fast or Fast ceiling or when $n\le512$ and $2k\le n$ it can build the target graph directly. For Fast, one prepared walk uses the build judge to advance the cumulative verification allowance as it runs. Other eligible requests can first try a small Ultra Fast decode. Failure preserves the seen cache. The target operation \texttt{build\_graph\_only} constructs one graph and its search data. Repeated \texttt{walk\_prepared} calls change limits and use the same decisions. When Deep follows a Balanced walk on that graph there are zero intervening trellis rebuilds. This property allows both an earlier small attempt and local checkpoint replay.
+
+For the Balanced and Deep paths at \texttt{512/\allowbreak 256} the dispatcher can use dedicated middle and thorough solvers. At lengths through 128 it can use a wider metric solver, skipping the intermediate build on a Deep request. For $k\gt896$ the high-dimension solver operates with at most 256 states. For cyclic repetition the receiver gathers each physical observation into a signed 32-bit sum indexed modulo $8T$. If the largest absolute sum $H_p$ exceeds 60, replace each sum $x$ by the signed nearest integer to $60x/H_p$ with half cases away from zero. An identity-stride base decoder then sees a single observation for each repeated symbol.
+
+\subsection{Algorithmic Impact}\label{sec:4.2}
+
+\par\noindent\begin{minipage}{\linewidth}
+\textbf{Table 6. Single-core Deep measurements on Zen 5.} The clean column gives the median at $+6$ dB over 2,000 frames. The other percentiles and success fraction use 2,500 frames at each shape's Deep crossing minus 0.50 dB, rounded to a centidecibel. Times are microseconds. Both series use 48 warmups and timed frames starting at index 1,300,000. The last column gives the mean verification count on the harder input. The benchmark ran on CPU 28. Sibling 92 recorded zero busy ticks in all twenty rows. This experiment uses a relative operating point. Section~\ref{sec:7} uses separately specified channel points.
+\begin{center}\footnotesize
+\begin{tabular}{@{}lrrrrrrr@{}}
+\toprule
+\textbf{Shape} & \textbf{Clean} & \textbf{dB} & \textbf{p50} & \textbf{p95} & \textbf{p99} & \textbf{OK \%} & \textbf{Calls} \\
+\midrule
+128/48 & 1.392 & -3.95 & 4.247 & 346.817 & 423.431 & 95.48 & 4.832 \\
+128/64 & 1.052 & -2.29 & 4.306 & 336.852 & 399.455 & 95.40 & 5.274 \\
+128/96 & 1.322 & 0.63 & 5.789 & 418.324 & 479.275 & 93.80 & 6.520 \\
+128/112 & 1.372 & 2.34 & 6.870 & 391.323 & 448.949 & 95.12 & 6.278 \\
+256/64 & 1.622 & -6.09 & 5.429 & 341.128 & 388.870 & 96.12 & 4.701 \\
+256/88 & 1.773 & -4.41 & 6.429 & 360.837 & 437.793 & 95.72 & 4.853 \\
+256/128 & 1.843 & -2.32 & 7.732 & 470.571 & 534.717 & 94.04 & 6.103 \\
+256/172 & 2.623 & -0.26 & 10.185 & 621.466 & 692.813 & 92.20 & 7.308 \\
+256/192 & 2.214 & 0.65 & 37.526 & 665.241 & 740.844 & 91.24 & 8.036 \\
+256/216 & 2.384 & 1.93 & 42.984 & 644.641 & 723.438 & 91.36 & 8.361 \\
+256/224 & 2.404 & 2.41 & 38.177 & 614.055 & 680.153 & 92.56 & 7.713 \\
+512/128 & 2.784 & -6.06 & 9.664 & 444.382 & 533.455 & 94.20 & 5.994 \\
+512/172 & 3.686 & -4.58 & 124.215 & 500.846 & 597.971 & 92.40 & 6.976 \\
+512/256 & 2.894 & -2.33 & 37.987 & 714.595 & 817.097 & 89.72 & 9.206 \\
+512/344 & 8.843 & -0.25 & 46.269 & 687.365 & 772.631 & 87.64 & 10.749 \\
+512/384 & 9.775 & 0.67 & 52.979 & 736.768 & 830.758 & 88.20 & 10.142 \\
+512/428 & 12.419 & 1.82 & 61.061 & 742.497 & 812.541 & 88.00 & 10.487 \\
+512/448 & 11.297 & 2.43 & 63.145 & 771.540 & 848.635 & 88.08 & 10.830 \\
+1024/512 & 5.208 & -2.22 & 86.940 & 641.957 & 734.325 & 88.16 & 10.390 \\
+1024/896 & 22.564 & 2.45 & 157.424 & 1029.444 & 1116.314 & 78.08 & 17.364 \\
+\bottomrule
+\end{tabular}
+\end{center}
+\end{minipage}\par
+
+A clean shortcut can dominate the median. The byte builder runs a direct greedy check when the sum of magnitudes reaches $42n$ across core Zero-Tail rates ($k/n\le7/8$), requiring zero soft-decision disagreement when $3k\gt2n$, at most one check remains or \texttt{BOBCAT\_FLAG\_GREEDY\_ONLY} is set. It tries a bounded sequential Fano search at $72n$ only when at least two checks remain. Verifier rejection sends work onward subject to its budget. The right tail includes frames paying for both a shortcut and the graph. Discarding failures or selecting only early exits misstates queue service time.
+
+Consider \texttt{1024/\allowbreak 512}. Here $G=519$ and $J=1282$, so $P=265$. The suffix consumes $254\cdot1024$ bytes and the prefix consumes $265\cdot256$. The replay capacity is 194 full gap rows per slice. Two slices of 132 and 133 times suffice. By contrast, retaining one gap row for every time after startup would occupy 531,456 bytes, already above the public full allocation. The savings depend on reusing the prefix storage after traceback and the high decision area after consuming each suffix row.
+
+\subsection{Downstream Application(s)}\label{sec:4.3}
+
+For a satellite receiver with many virtual channels, allocate one arena per simultaneously active decoding worker. Store channel inputs in a separate queue and assign the arena only while a worker owns a frame. A failed initial candidate can continue immediately on the same worker. Transferring just its current state number to another worker would lose the normalization, checkpoints and callback history.
+
+In an optical uplink, a fixed header may identify a camera and a permitted command family. Pin the known bits, including zeros, using a mask independent of their values. The stripe algorithm handles these constraints without assigning fabricated large magnitudes to particular sensor readings. A receiver that alternates pinned and unpinned requests can retain one caller allocation sized for either invocation.
+
+\subsection{Proved Theorems and Machine-Checked Formalizations}\label{sec:4.4}
+
+\textbf{Lemma 4 (sign fidelity).} For finite normalized predecessor bytes and $|d|\le124$, replacing $b-a$ by its signed eight-bit saturation preserves the sign, including equality, of each of $(b-a)+d$ and $(b-a)-d$.
+
+\textbf{Proof.} In the signed range the substitution is identity. Above 127 the two expressions are strictly positive before substitution and at least three after substitution. Below $-128$ they remain at most $-4$ after substitution and are strictly negative before it. The weight caps give $|W-2q|\le W\le124$. This proves the immediate pre-cap comparison for the byte operands. A subsequent cap can turn two distinct large costs into a tie. The lemma gives no equality of all gap magnitudes. For instance, a difference of 150 followed by adding $-100$ yields 50 without clipping and 27 with clipping.
+
+\textbf{Theorem 5 (replay identity).} For fixed observations, policy, initial state, pins and tie rules, replay from an exact saved boundary yields every byte and decision that an uninterrupted execution of the same recurrence would produce at the corresponding times.
+
+\textbf{Proof.} A boundary contains both the row and level. Given these two values, time fixes the branch tables, admissibility mask and normalization. The recurrence is a deterministic function with the same saturation operations. By induction the next row, level and derived gap match until the end of the slice. The final reverse state is fixed. Inducting backward, each reverse step now receives the same gap or recomputed forward values, the same suffix rows and the same accumulated graph state. In particular a tie has the same resolution. Passing every live reverse variable, including the cut and graph occupancy, across the slice boundary establishes the result for all preceding slices. Restarting the graph at a checkpoint would violate this hypothesis.
+
+\textbf{Finite verification 6 (arena inequalities).} Enumerate $97\le n\le1024$ and $2\le k\le n-2$, retaining direct formats with $T\le n\le8T$. For $A=0$ define $h=0$, otherwise $h=\lceil P/A\rceil$. Compute three signed residual byte counts
+
+\[
+\begin{aligned}
+F_1&=B-1024(G-P)-256P,\\
+F_2&=B-256k-1024h,\\
+F_3&=B-256k-2048(L+b+2)-5120-8L.
+\end{aligned}
+\]
+
+The first bounds simultaneous gaps and predecessor rows. During the suffix traversal, consuming one 1,024-byte row before installing a decision frees at least as much as the new 256-byte row takes. The predecessor area is already dead. The second bound reserves all decisions and the largest replayed slice simultaneously. The third bounds the entire pinned layout plus all decisions. Each extent is an integral multiple of its element alignment and the bank starts on a 64-byte boundary.
+
+\par\noindent\begin{minipage}{\linewidth}
+\textbf{Table 7. Exact C++ enumeration on the shipping format and layout.}
+\begin{center}\small
+\begin{tabular}{@{}ll@{}}
+\toprule
+\textbf{Quantity} & \textbf{Result} \\
+\midrule
+Pairs before filtering & 517360 \\
+Cycled mother words excluded & 49480 \\
+Direct core, direct high dimension & 459879, 8001 \\
+Direct total & 467880 \\
+Multiplicities 2, 3, 4, 6, 8 & 274670, 86374, 42965, 42604, 21267 \\
+Minimum $F_1,F_2,F_3$ in bytes & 2112, 64, 4008 \\
+Maximum prefix, maximum anchors used & 936, 14 \\
+Negative residuals or invalid mask counts & 0 \\
+\bottomrule
+\end{tabular}
+\end{center}
+\end{minipage}\par
+
+For reproducibility, instantiate the scalar translation unit with its own wire format, use the measured size of the builder, and apply the displayed functions with integer arithmetic. Increment one failure count per tuple if the minimum is negative. Also start a running emitted count at zero, check each reported position against it, verify no omission above leg $m-1$ and fewer than $m$ omissions, then add $m$ minus the population count of the mask. Require final count $n$. No probability model enters this check. The enumeration includes high-dimension formats for arithmetic coverage even where the live dispatcher uses a separate decoder. It does not run all possible received words or prove a search success rate. The corresponding Lean trellis theorems listed later have a different scope.
+
+\subsection{Broad Parametric and Hardware Generalizations}\label{sec:4.5}
+
+At memory $V$ the decision pitch may be $\lceil2^V/8\rceil$ bytes rounded to a vector boundary. With $b_g$ bits per signed gap the gap pitch is $\lceil2^{V-1}b_g/8\rceil$. In a bank of usable size $B'$, replacing one gap row by one decision row saves their pitch difference. Dividing the storage deficit by that difference and rounding up generalizes the prefix rule. The rule requires a positive difference and enough storage for at least one replay interval. If those conditions fail, increase the anchor count, switch to a narrower state set or select the pinned recurrence with a different stripe schedule.
+
+Sixteen-bit gaps permit larger leg costs if the signed comparison margin is re-established. A hardware pipeline may place the two predecessor halves in separate SRAM banks and generate both successors per clock. A third bank can alternate between gap and search storage after a barrier marks the last read of the builder. On a processor with nonuniform cache latency, tuning the stripe width to minimize replay work can be preferable to maximizing contiguous storage. Any such tuning must include the saved levels, alignment gaps and the transient reverse row in its live-byte inequality.
+
+\section{[INV-B9] Tie-Preserving Event Compaction, Projected Min-Plus Search and External Verification}\label{sec:5}
+
+\subsection{The Innovation}\label{sec:5.1}
+
+\textbf{Suffix alternatives.} Process time in reverse order. Each live state carries a pair consisting of the first reachable event identifier and the XOR of check columns along its preferred suffix. Identifier zero denotes an empty list. On selecting input one, XOR the current column into the corresponding successor label. At a fork let $a$ and $b$ denote the preferred and competing labels after this adjustment. The difference $a\oplus b$ is independent of every earlier decision. Store that difference once. Redirect the current link to the new event while retaining the preferred label. If the competitor fails the cut or the graph is full, propagate the preferred link alone.
+
+A full event occupies eight bytes. In order it contains 16-bit winner and loser identifiers, a 16-bit field containing time in bits 0--9 and score in bits 10--15, then byte fields for charge and syndrome difference. Identifier allocation starts at one. Both children have smaller identifiers because their times were processed earlier in the reverse pass. Within a row visit mask words in ascending order and clear the lowest set bit at each extraction. In the unpinned half-gap construction the current path packs an identifier below the syndrome, shifted by nine for a 511-event graph or sixteen for a wider graph. For rooms $U\ge L$ the score is $\min(63,\lfloor(\rho+1-L)/2\rfloor)$ and the charge is $U-L$. The score ranks a fork for admission. The charge measures the incremental payment during traversal. Interchanging these quantities changes both search coverage and pruning.
+
+\textbf{A bounded share of a tied bucket.} Let $C$ be the current node cap. On reaching $16n_e\ge15C$ with time remaining, compact the unpinned graph up to 64 times. Set the target to $Q=\lfloor Cq_{16}/16\rfloor$ for the policy numerator $q_{16}$. Count scores in 64 bins and consume entire bins from the low end while the next bin fits. The first bin that does not fit defines threshold $h$. Keep the residual number from that bin in original identifier order.
+
+{\small
+\begin{verbatim}
+remap[0] = 0
+write = 0
+for old = 1,...,event_count:
+    e = events[old]
+    e.win, e.lose = remap[e.win], remap[e.lose]
+    take = e.score < h
+    if e.score == h and remaining > 0:
+        take = true
+        remaining = remaining - 1
+    if take:
+        write = write + 1
+        events[write] = e
+        remap[old] = write
+    else:
+        remap[old] = e.win
+rewrite the current state links through remap, preserving their labels
+event_count = write
+\end{verbatim}
+}
+
+For example, 900 equal zero scores with a quota of 512 would all disappear under a strict score-less-than-zero rule. The residual rule retains the first 512 alternatives. It neither creates extra room nor promises preservation of every tie. The full checkpoint builder always shifts its label by sixteen. Its score is $\min(63,\lfloor\max(0,J-O)/2\rfloor)$ for joint cost $J$ and normalized origin $O$. It reserves nine sixteenths and reduces its excess limit to at most $2h+1$ for $0\lt h\lt64$. The compact decoder in Section~\ref{sec:6} has a different histogram and gate.
+
+\textbf{Controlling growth.} The byte policy contains radius, maximum nodes, maximum visits, band width, magnitude scale, adaptive cut, maximum emissions and retention numerator. With a negative adaptive parameter $a$ start at $\min(\rho,-a)$. For positive adaptation on $n\gt512$ start at $\max(1,\rho-86)$ if $a\ge12$ and $\max(1,\rho-104)$ if $8\le a\lt12$. Otherwise start at one. Call this $c_0$. For positive adaptation, with $l=\max(1,C-n_e)$, use the maximum of the persistent floor and
+
+\[
+c_0+\lfloor4a n_e/C\rfloor,\qquad
+c_0+a\max(0,\lfloor\log_2 C\rfloor-\lfloor\log_2 l\rfloor).
+\]
+
+Cap the cut at 254. After compaction with $h\lt64$ raise the floor to at least $\rho+2-2h$ for a positive exhausted threshold and $\rho-2h$ otherwise. Without positive adaptation only the persistent floor applies. This controls future admission separately from the historical choice of survivors.
+
+\textbf{Min-plus guide.} Denote the winner and loser links of node $i$ by $w_i,l_i$, its charge by $d_i$ and its full difference by $x_i$. Project a syndrome onto its low bits with $\pi(s)=s\bmod D$, where $D$ is 32, 64 or 128. The table describes a nonempty choice of deviations. Initialize every entry of row zero to 255, including column zero. With $x=\pi(x_i)$ compute in increasing identifier order
+
+\[
+L_i(s)=\min\left\{L_{w_i}(s),\
+\min(255,d_i+L_{l_i}(s\oplus x)),\
+\begin{cases}d_i&s=x,\\255&s\ne x.\end{cases}\right\}.
+\]
+
+The final term permits stopping immediately after deviating. A zero terminal row at column zero would introduce an empty choice at every winner chain and weaken the bound on additional deviations. The 255 sentinel safely exceeds every permitted radius. For capacity $C$, depth $J$ and $D$ columns, place $(C+1)D$ bytes of costs, $2(C+1)$ bytes of skip indices, $4J$ bytes of frames and $2J$ bytes of deviation times in a 64-byte-aligned object. A frame holds a 16-bit identifier, full residual byte and remaining budget byte.
+
+\par\noindent\begin{minipage}{\linewidth}
+\textbf{Table 8. Storage limits for selected search specializations.} Each full search uses depth 256. The last column is the floor of unused arena bytes divided by 256, before imposing a solver's input limit.
+\begin{center}\small
+\begin{tabular}{@{}lrrr@{}}
+\toprule
+\textbf{Capacity} & \textbf{Columns} & \textbf{Bytes} & \textbf{Decision rows} \\
+\midrule
+511 & 32 & 18944 & 1638 \\
+511 & 64 & 35328 & 1574 \\
+511 & 128 & 68096 & 1446 \\
+1279 & 128 & 167936 & 1056 \\
+1535 & 128 & 201216 & 926 \\
+2335 & 128 & 305216 & 519 \\
+2303 & 64 & 153600 & 1112 \\
+3135 & 64 & 208512 & 897 \\
+4607 & 64 & 305664 & 518 \\
+4607 & 32 & 158208 & 1094 \\
+6079 & 32 & 208256 & 898 \\
+8703 & 32 & 297472 & 550 \\
+\bottomrule
+\end{tabular}
+\end{center}
+\end{minipage}\par
+
+For example, a small graph with $n\gt512,k\le550$ uses 128 columns for seven checks, 64 for six, and 32 otherwise. At larger capacities the dispatcher tests actual graph size and available decision space. It can spend more memory per event when compaction leaves a sparse graph. At 8,703 events a 32-column table fits with 550 information rows. A fixed 128-column allocation of the same height would alone require 1,114,112 bytes. Section~\ref{sec:7} gives the vector form of the row update.
+
+\textbf{Banded iterative deepening.} Start with the root label as the full residual. If it is zero, first offer the preferred path. For lower endpoints $a=0,b,2b,\ldots$ through radius $\rho$ let $h=\min(\rho,a+b-1)$ where $b$ is the band width. Push the root with remaining cost $h$. Pop an empty identifier or an entry whose projected lower bound exceeds its remaining cost. Otherwise charge a visit. If the current event is too expensive, skip it. A precomputed skip starts at the winner and follows at most four earlier skip links while the intervening charge is at least the present charge. All such alternatives exceed the same remaining budget.
+
+When the event fits, first replace the parent identifier by its winner so that backtracking resumes there. Record its time at the current depth, subtract its charge and XOR the \textbf{full} difference. Emit if the residual is zero and the accumulated cost is at least $a$. Push the loser if its projected lower bound fits, its identifier is nonzero and stack depth permits. The step cap spans all bands of that walk. A band orders cost intervals, with deterministic depth-first order inside an interval. This bounded variant of iterative deepening \cite{r32} can return a higher-cost acceptable message before a lower-cost one in the same band.
+
+\textbf{Recovering distinct messages.} Trace the preferred decisions once from state zero and save the base state entering each information time. Copy the base message. Start reconstruction at the earliest changed time and invert the recorded preferred choice at each prescribed fork. On rejoining the base state, jump to the next changed information time or finish. When a fork belongs entirely to the check region it needs no change to the emitted message. Clear padding, check immutable pins and compare complete words before calling the application.
+
+The full \texttt{SeenCache} has 448 words of 64 bits. For $w=\lceil k/64\rceil$ it holds $\lfloor448/w\rfloor$ messages. Its quick rejection compares word zero, followed by all remaining words on equality. It declines insertion when full. The block judge also snapshots its earlier-stage frontier, retaining up to sixteen prior non-Deep messages for comparison on a later stage. The short solver maintains a separate tested list. A segmented receiver can skip a previously tried whole-message proposal through a two-word fingerprint. These bounded mechanisms have different scopes. A full cache is sufficient for a uniqueness proof only while all relevant proposals are represented. The experiment below measures actual repeated calls, including the cases with smaller caches.
+
+\subsection{Algorithmic Impact}\label{sec:5.2}
+
+\textbf{Duplicate and commit test.} A rejecting callback recorded the complete packed bytes on every invocation for eleven shapes in order, namely \texttt{24/\allowbreak 12}, \texttt{64/\allowbreak 32}, \texttt{96/\allowbreak 64}, \texttt{97/\allowbreak 48}, \texttt{128/\allowbreak 48}, \texttt{256/\allowbreak 192}, \texttt{512/\allowbreak 128}, \texttt{512/\allowbreak 256}, \texttt{1024/\allowbreak 512}, \texttt{1024/\allowbreak 896} and \texttt{1024/\allowbreak 960}. For each memory setting in full then low order and each ceiling in ascending order, run 100 frames per shape. Start one unsigned 32-bit generator at one and advance by $x\gets(1664525x+1013904223)\bmod2^{32}$ for each sample. Use zero for all observations on the first frame of each group and $\lfloor x/2^{27}\rfloor-16$ otherwise. Set the verifier ceiling to 64 and fill 128 output bytes with \texttt{0xA5}. Test byte equality within each decode, return false every time and check the public counter against actual calls.
+
+\begin{center}\small
+\begin{tabular}{@{}lrrrr@{}}
+\toprule
+\textbf{Memory} & \textbf{Ultra Fast} & \textbf{Fast} & \textbf{Balanced} & \textbf{Deep} \\
+\midrule
+Full & 36530 & 57177 & 58843 & 60137 \\
+Low & 20636 & 23038 & 31786 & 35194 \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+The sample has 8,800 decodes, 323,341 callbacks, zero duplicate submissions, zero changes to the sentinel buffer and zero ceiling violations. This is a deterministic regression corpus. It is deliberately concentrated on uncertain inputs. It gives no estimate of the natural frequency of those inputs.
+
+\par\noindent\begin{minipage}{\linewidth}
+\textbf{Table 9. Forced-open laboratory decisions.} The experiment disabled the energy gate, retained a 64-call ceiling and used a keyed 40-bit SipHash-2-4 framing predicate. Each policy received 200,000 pure-noise trials at $-5$ dB, 200,000 at $-10$ dB and 200,000 foreign valid transmissions at $+6$ dB. The shape rotates through \texttt{128/\allowbreak 48}, \texttt{512/\allowbreak 128}, \texttt{512/\allowbreak 256}, \texttt{1024/\allowbreak 256}, \texttt{1024/\allowbreak 344}, \texttt{1024/\allowbreak 512}, \texttt{1024/\allowbreak 768} and \texttt{1024/\allowbreak 896}. The means count verifier checks per decision under the first and third conditions. The separate escalation entry is an experimental schedule, outside the four public enumerators.
+\begin{center}\small
+\begin{tabular}{@{}lrrrr@{}}
+\toprule
+\textbf{Policy} & \textbf{Decisions} & \textbf{False accepts} & \textbf{Mean noise} & \textbf{Mean foreign} \\
+\midrule
+Ultra Fast & 600000 & 0 & 29.007 & 1.006 \\
+Fast & 600000 & 0 & 61.450 & 1.012 \\
+Balanced & 600000 & 0 & 63.994 & 1.297 \\
+Deep & 600000 & 0 & 64.000 & 2.065 \\
+Escalation & 600000 & 0 & 64.000 & 2.065 \\
+Low & 600000 & 0 & 7.947 & 1.004 \\
+\bottomrule
+\end{tabular}
+\end{center}
+\end{minipage}\par
+
+There were zero false accepts in 3,600,000 policy decisions and zero budget overruns. For an independent homogeneous Bernoulli experiment with zero observations of the event, solving $(1-p)^n=0.05$ gives the one-sided 95 percent upper endpoint $1-0.05^{1/n}$ \cite{r37}. At 600,000 trials this is about $4.993\cdot10^{-6}$. The independence and common-probability hypotheses must be justified before applying that interpretation. Pooling six policies on related frames does not by itself justify them. A CRC-16 can be supplied through the callback for accidental error detection. The denominator here belongs exclusively to the keyed experiment. No CRC-16 certification or guarantee against intentional forgery follows from it.
+
+\par\noindent\begin{minipage}{\linewidth}
+\textbf{Table 10. Cyclic erasure experiment at $+3$ dB.} Each row uses 20,000 frames. For burst percentage $p$, zero the reliabilities of $\lfloor(pN+50)/100\rfloor$ consecutive physical bits starting at a pseudorandom offset modulo $N$. Entries give percentages of correct payloads. The column E denotes the laboratory escalation schedule. The last column uses the small workspace.
+\begin{center}\footnotesize
+\begin{tabular}{@{}lrrrrrrr@{}}
+\toprule
+\textbf{Shape} & \textbf{Burst \%} & \textbf{Ultra} & \textbf{Fast} & \textbf{Bal.} & \textbf{Deep} & \textbf{E} & \textbf{Low} \\
+\midrule
+512/256 & 15 & 100.000 & 100.000 & 100.000 & 100.000 & 100.000 & 100.000 \\
+1024/256 & 15 & 100.000 & 100.000 & 100.000 & 100.000 & 100.000 & 100.000 \\
+1024/344 & 15 & 100.000 & 100.000 & 100.000 & 100.000 & 100.000 & 100.000 \\
+1024/512 & 15 & 100.000 & 100.000 & 100.000 & 100.000 & 100.000 & 100.000 \\
+1024/768 & 15 & 95.960 & 97.395 & 97.900 & 98.115 & 98.110 & 94.430 \\
+1024/896 & 15 & 0.000 & 0.000 & 0.000 & 0.000 & 0.000 & 0.000 \\
+512/256 & 25 & 100.000 & 100.000 & 100.000 & 100.000 & 100.000 & 100.000 \\
+1024/256 & 25 & 100.000 & 100.000 & 100.000 & 100.000 & 100.000 & 100.000 \\
+1024/344 & 25 & 100.000 & 100.000 & 100.000 & 100.000 & 100.000 & 100.000 \\
+1024/512 & 25 & 100.000 & 100.000 & 100.000 & 100.000 & 100.000 & 100.000 \\
+1024/768 & 25 & 0.000 & 0.000 & 0.000 & 0.000 & 0.000 & 0.000 \\
+1024/896 & 25 & 0.000 & 0.000 & 0.000 & 0.000 & 0.000 & 0.000 \\
+\bottomrule
+\end{tabular}
+\end{center}
+\end{minipage}\par
+
+No undetected errors were recorded. At \texttt{1024/\allowbreak 768} the Deep success fraction falls from 98.115 percent to zero between the two burst sizes. At \texttt{1024/\allowbreak 896} neither burst size gave a correct delivery. Reporting only half-rate rows would conceal this boundary. The measured denominator counts frames per condition. A percentage of 100 describes those frames and burst positions, and does not establish a deterministic burst radius.
+
+\subsection{Downstream Application(s)}\label{sec:5.3}
+
+An aerospace command receiver can devote its limited verification budget to distinct candidates that satisfy a complete local check. A radio gateway can instead apply packet syntax and a transport checksum before consulting its application state. In either case the callback should treat the candidate as borrowed memory, defer irreversible actions until a successful return and keep any additional rejection rules deterministic for the duration of the call. A stateful verifier which changes its decision on repeated input defeats the rationale for deduplication.
+
+In a camera reader a glare mask can make many branch costs exactly equal. The histogram rule gives some of those branches representation even if every occupied score lies in bucket zero. For an installation with recurring occlusion, measure error bursts in physical coordinates after fixing the cell order. An experiment with independent erasures at the same mean fraction does not reproduce that condition. Where a command cannot tolerate a wrong delivery, budget exhaustion is an explicit reason to request another observation.
+
+\subsection{Proved Theorems and Machine-Checked Formalizations}\label{sec:5.4}
+
+\textbf{Proposition 7 (stable quota and links).} For an acyclic event array in increasing creation order, compaction keeps exactly $\min(Q,n_e)$ events. Every retained link names a smaller retained identifier or zero.
+
+\textbf{Proof.} Summing complete bins leaves a nonnegative residual. If a threshold bin exists it contains more than that residual and the second scan takes exactly the residual earliest entries of that score. If all bins fit every entry survives. Induct on old identifier. Both children have already been mapped. A discarded entry maps to its already mapped winner. A retained entry receives the next positive number, greater than either child. The write cursor cannot overtake the read cursor. Applying the same map to live state links finishes the induction. Following a discarded node's winner means taking no deviation there, so the preferred suffix label remains valid.
+
+\textbf{Theorem 8 (admissible projected cost).} On the retained graph with nonnegative charges, a path of cost at most 125 that corrects a full syndrome by at least one deviation cannot be removed solely by the projected lower-bound comparison when it fits the remaining budget.
+
+\textbf{Proof.} A nonempty selection either bypasses the current event and starts on the winner chain, takes the event alone, or takes it and a nonempty selection on the loser chain. The cases are exhaustive by construction. Low-bit projection commutes with XOR. Induction in identifier order therefore gives the minimum cost for each projected class, truncated at 255. Every full solution maps into its projected class, which can also contain cheaper solutions. Truncation cannot increase a cost at most 125. Thus the table value is at most the cost of the proposed solution. Conversely, a zero projected residual may have nonzero discarded bits. Carrying the full residual at each branch and requiring zero at emission eliminates those false completions. The conclusion concerns the guide alone. Deletion, visit limits, maximum depth and callback budgets can all remove otherwise valid candidates.
+
+\textbf{Lemma 9 (reconvergence).} If the reconstructed path and base path enter the same state and there is no toggle until time $j$, then the two paths enter time $j$ in the same state and have identical intervening inputs.
+
+\textbf{Proof.} At fixed time the preferred bit is a function of the state and the decision row. Identical states give identical bits and hence identical shifted successors. Iterate until the next toggle. A cached jump uses only this interval and leaves the next toggle unapplied.
+
+\textbf{Theorem 10 (matched Q4 information loss on a finite panel).} For equiprobable binary antipodal input in Gaussian noise and nearest-integer quantization with rails $\pm127$, the capacity-equivalent loss is below 0.0044 dB at every tabulated crossing in Table 4 and at the five supplemental crossings of Section~\ref{sec:9}. This assertion uses matched bin likelihoods. It measures the observation channel before policy-specific rescaling.
+
+\textbf{Derivation and numerical certificate.} Put $\gamma=10^{d/10}$ for symbol SNR $d$ in dB and $Y=X+Z/\sqrt{2\gamma}$ with $X=\pm1$ and standard normal $Z$. The natural log ratio is $4\gamma Y$. Conditional on the positive input the ratio has mean $4\gamma$ and variance $8\gamma$. The unrounded byte has mean $\mu=32\gamma$ and standard deviation $\sigma=\sqrt{512\gamma}$. Let $a_j=j-1/2$ and $b_j=j+1/2$ with the outermost edges extended to infinity. Then
+
+\[
+p_j=\Phi((b_j-\mu)/\sigma)-\Phi((a_j-\mu)/\sigma),\qquad
+I_Q=\sum_{j=-127}^{127}p_j\log_2\frac{2p_j}{p_j+p_{-j}}.
+\]
+
+Reflection gives the other conditional distribution and averaging gives the displayed denominator. Channel symmetry and concavity of mutual information in the binary input law give the uniform maximizing distribution. For the continuous channel the same calculation gives
+
+\[
+I(d)=1-\int_{\mathbb R}\phi(z)
+\log_2(1+\exp(-4\gamma-\sqrt{8\gamma}z))\,dz.
+\]
+
+Define loss $\delta$ by $I(d-\delta)=I_Q(d)$. Increasing noise can be realized by adding an independent Gaussian observation error to the less noisy output. Data processing gives monotonicity, strict for finite nonzero SNR because the posterior varies continuously and the added noise mixes unequal posteriors. Quantization is a deterministic channel, so $I_Q\le I$. Bracketing $I_Q$ between two continuous values now brackets $\delta$.
+
+For a reproducible enclosure use 120-bit Arb ball arithmetic \cite{r38}. Evaluate bin masses using differences of complementary error functions from the nearer tail to avoid cancellation. Integrate on $[-14,14]$ with complex ball quadrature, passing the analyticity request through the logarithm and requesting absolute and relative tolerances $10^{-20}$. On the stated panel $\sqrt{8\gamma}\lt6$. The integrand after removing the Gaussian density is bounded by $1+6|z|/\ln 2$ since the mean is positive. Both tails together contribute at most $2\phi(14)(1/14+6/\ln 2)\lt10^{-38}$ by integrating $z\phi(z)$. Expand the integral enclosure by that amount.
+
+For each reported decimal $d$, start with endpoints 0 and 1,000 in units of $10^{-5}$ dB. Require $I(d)\gt I_Q(d)\gt I(d-0.01)$ by disjoint intervals. Bisect at integer midpoints, retaining the half with opposite signs. If a comparison overlaps, increase precision before deciding. The resulting adjacent integer endpoints give the following check values. Across the 105 cells the largest upper endpoint is 0.00257 dB, proving the finite assertion. This numerical proof is separate from the Lean inventory.
+
+\par\noindent\begin{minipage}{\linewidth}
+\textbf{Table 11. Matched-channel information in bits per symbol and adjacent bounds on loss in dB.}
+\begin{center}\small
+\begin{tabular}{@{}lrrrr@{}}
+\toprule
+\textbf{dB} & \textbf{Continuous} & \textbf{Q4} & \textbf{Lower} & \textbf{Upper} \\
+\midrule
+-8 & 0.198139261276 & 0.197962713927 & 0.00445 & 0.00446 \\
+-7.9 & 0.202134918789 & 0.201959440139 & 0.00435 & 0.00436 \\
+-5.60 & 0.313852697785 & 0.313706045128 & 0.00256 & 0.00257 \\
+-5.56 & 0.316145478291 & 0.315999397604 & 0.00254 & 0.00255 \\
+-3.50 & 0.450022474220 & 0.449908627459 & 0.00158 & 0.00159 \\
+-1.80 & 0.579369293000 & 0.579284706091 & 0.00106 & 0.00107 \\
+-1.73 & 0.584908999959 & 0.584825629807 & 0.00105 & 0.00106 \\
+1.15 & 0.805442363207 & 0.805405247428 & 0.00054 & 0.00055 \\
+2.99 & 0.911894211502 & 0.911877926396 & 0.00035 & 0.00036 \\
+3 & 0.912352116906 & 0.912335919099 & 0.00035 & 0.00036 \\
+6 & 0.990263800775 & 0.990262066050 & 0.00017 & 0.00018 \\
+\bottomrule
+\end{tabular}
+\end{center}
+\end{minipage}\par
+
+At $-8$ dB the loss exceeds 0.0044 dB. This counterexample prevents extending the finite bound to all SNRs. Large rail probabilities at the high end are compatible with small information loss because neighboring high-confidence outputs have similar posteriors. Decoder-specific BLER changes from internal clipping, search order or a different scaling law require direct measurement.
+
+\subsection{Broad Parametric and Hardware Generalizations}\label{sec:5.5}
+
+A histogram of $2^b$ bins with a stable residual counter works for arbitrary fixed-width integer ranks. A two-pass circuit may count bins while writing one memory bank and stream surviving events into another. A prefix population count gives deterministic destination offsets for parallel lanes. The remapping of links must still respect the child-before-parent dependency. Splitting counting and rewriting permits a small sequential remapper even when the butterfly stage is wide.
+
+Any binary linear projection from the full syndrome space into a smaller one commutes with XOR. Several projected tables can be built independently and their maximum remains an admissible lower bound. Summing them generally counts the same charge more than once. An implementation may select projections by check-column diversity, use 16-bit charges with a correspondingly larger sentinel, or use exact full tables near the root and coarser relaxations below. For a strict uniqueness requirement under larger verifier budgets, reserve one canonical packed message per admissible call and compare complete data after a hash hit. Capacity and eviction rules then become part of the receiver contract.
+
+\section{[INV-B10] A 32 KiB Windowed Checkpoint List Decoder}\label{sec:6}
+
+\subsection{The Innovation}\label{sec:6.1}
+
+\textbf{Caller contract.} Set \texttt{BOBCAT\_FLAG\_LOW\_RAM\_32K} in both the query and the request. Supply 32,768 bytes aligned to 64. The same flag covers multiple implementations. The compact byte path described first serves the early core stages with $97\le n\le1024$ and $k\le896$. The small generic, dedicated and segmented solvers share the allocation at other times. An implementation attempting to fit the entire program into a 32 KiB microcontroller must also budget stack, input, output and application state.
+
+There are two distinct recomputation schedules. Graph construction needs forward and backward metrics at a common time. It uses a four-level stack of spans with three saved forward boundaries. Later, a set of accepted deviation sequences needs preferred decisions in increasing time order. It uses three backward anchors and a twelve-row window. Confusing these two schedules would discard information needed by the second traversal or require a decision matrix too large for the allocation.
+
+\textbf{Compact observations and construction.} For two legs, cache two signed bytes per time after applying the policy scale and a magnitude cap of 60. An omitted leg becomes zero. For higher multiplicity regenerate the branch table on demand from placement, observations and pin constraints using $c=\lfloor120/m\rfloor$. The sum of leg magnitudes is at most 120. The compact record for a pair can recreate all four costs by complementing the disagreement contribution of each leg independently.
+
+Use a compile-time split table for lengths through 914. Let $C_1(n)=n(n-1)/2$ and initialize costs of empty or singleton intervals to zero. For depth $d=2,3,4$ start $j=1$ and process increasing $n$. With
+
+\[
+f_{d,n}(i)=C_d(i)+i+C_{d-1}(n-i),
+\]
+
+advance $j$ while $j+1\lt n$ and $f_{d,n}(j+1)\lt f_{d,n}(j)$. Store this $j$ and $C_d(n)=f_{d,n}(j)$. Retain the cursor between lengths of the same depth. The recurrence specifies an implementable split selection including its tie rule. The replay identity below does not require a claim of global optimality.
+
+Begin the backward row at the end, propagate through the known zero tail and initialize the root span to $[0,G)$. At a nontrivial span with another stack level available, advance from its left boundary by the stored split and save the resulting row and level. Shorten the parent to the left child and descend into the right child. At maximum depth, or on a singleton, replay to one time before the right endpoint, combine forward and reverse costs, emit admissible forks and decrement that endpoint. Pop an exhausted span. Right-first visitation preserves decreasing time and the child-before-parent identifier order needed by Section~\ref{sec:5}.
+
+For the compact Ultra Fast policy the nominal radius is 64, cap 255, band eight, scale eight and visit bound 512 for $k\le448$. Fast uses radius 76, cap 511, band eight, scale eight and 1,400 visits. Above 448 multiply the corresponding visit allowance by $448/k$ and round down. A length-256 refinement can increase node requests by one half. The physical cap always limits the graph to 511. In the refinement, a non-erasure-dominated block with $2k\gt n$ can also use scale and band four with a rescaled radius. The test for few erasures is eight times the zero count strictly less than $n$.
+
+\textbf{Compact event representation.} Give the winner and loser ten low bits each in words zero and one, and the time ten low bits in word two. Place a four-bit score at bits 10--13 of word zero. Store the two low bits of the seven-bit difference in positions 14--15 of word zero, and the other five in positions 10--14 of word one. The high bit of the seven-bit charge occupies bit 15 of word one. Its low six occupy positions 10--15 of word two. Retargeting changes only the low ten bits of the two link words. This six-byte structure supports the 511 nonzero identifiers plus a sentinel and distinguishes all 128 possible local check labels.
+
+The compact builder uses an excess-cost score in bins of eight, capped at 15. At three quarters occupancy it can reduce the admission radius to five eighths of its current value. Near the 15/16 occupancy mark it may compact up to three times, targeting half the cap with complete bins strictly below the threshold. Store losing cost minus winning cost capped at 127. After compaction with threshold $h\lt15$ the new limit is at most $8h-1$. A zero threshold therefore suppresses further forks. Its 16-bin rule can lose threshold ties. The 64-bin residual procedure in Section~\ref{sec:5} describes the larger builder. This difference can be measurable on erasure-heavy channels.
+
+\textbf{Windowed recovery.} Use a 16-column guide, depth 160 and up to 64 candidate lanes. Initialize an array of $k$ 64-bit masks to zero. On emission set the bit for lane $a$ at each information-time deviation belonging to that lane. Compute
+
+\[
+B_w=\lceil k/12\rceil,\quad
+S_w=12\lceil B_w/3\rceil,\quad
+G_w=\lceil k/S_w\rceil.
+\]
+
+A single reverse sweep saves the suffix row at $\min(k,(g+1)S_w)$ for each group $g$. For a window starting at $l$, set $h=\min(k,l+12)$. Reload its group's saved row, step backward to $h$ without recording decisions and then to $l$ while storing twelve or fewer decision rows. The lane update is
+
+\[
+b_{i,a}=D_i(s_a)\oplus ((M_i\mathbin{\mathrm{div}}2^a)\bmod2),
+\qquad s_a\gets(2s_a+b_{i,a})\bmod 2^V.
+\]
+
+Accumulate the actual output bits for time $i$ into one word and overwrite $M_i$ only after every active lane has consumed the old word. The lane states survive the next window reload. Transpose one lane at a time to packed message bytes, compare against remembered candidates and pass to the block judge. This is a bit-matrix representation of proposed messages in which the same memory successively holds changes and reconstructed bits.
+
+\par\noindent\begin{minipage}{\linewidth}
+\textbf{Table 12. Small workspace, measured in bytes.}
+\begin{center}\small
+\begin{tabular}{@{}lll@{}}
+\toprule
+\textbf{Component} & \textbf{Extent} & \textbf{Lifetime} \\
+\midrule
+Trellis map & 4736 & persistent \\
+Pair observations & 1828 & persistent \\
+Graph including row zero & 3084 & persistent \\
+Eight-entry full-word cache & 904 & persistent \\
+Sequential shortcut & 19320 & shared union \\
+Construction & 21184 & shared union \\
+Candidate generation and trace & 20800 & shared union \\
+Padding before union & 8 & alignment \\
+Complete object & 31744 & maximum live size \\
+\bottomrule
+\end{tabular}
+\end{center}
+\end{minipage}\par
+
+The persistent part totals 10,552 bytes before padding. In the builder, two reverse rows, one current forward row and three saved rows consume 12,288 bytes. Two arrays of 2,048 two-byte links consume 8,192 more. Fork and winner bitmaps take 512. The remaining bytes in the builder contain a step metric, four spans, sixteen counters, level, scalar controls and alignment. In recovery the toggle array uses $896\cdot8=7168$ bytes and a temporary message uses 128. Search and trace can share the remaining space because every selected deviation has already been encoded in the masks before trace begins. The eight-entry cache contains $8\cdot14$ 64-bit words, count and alignment.
+
+\subsection{Algorithmic Impact}\label{sec:6.2}
+
+\textbf{Production channel fixtures.} Tables 4, 6, 13, 15, 16 and 19 use \texttt{bobcat\_decode\_soft}, including the records labeled \texttt{hard\_waterfall}. The frame identifier is 700,000 plus the trial index. The driver uses an external 64-bit comparison for $K\le40$ and the in-band 40-bit check for $K\gt40$.
+
+For a standard normal CDF $\Phi$, table entry $i$ is the nearest integer to $4096\Phi^{-1}((i+1/2)/4096)/\sqrt{2}$ for $0\le i\lt4096$. Each pair of coded bits uses successive 12-bit fields from the low end of one SplitMix64 draw. Sum the first two entries for the first sample $z$ and the next two for the second. Round $4096\cdot32\gamma$ and $256\sqrt{512\gamma}$ to integers $A$ and $S$ at the selected hundredth of a dB. For bit $b$ form $((1-2b)A+\lfloor(zS+128)/256\rfloor)/4096$. Round to the nearest integer with ties away from zero and clamp to $\pm127$. This finite noise source approximates the continuous model of Theorem 10.
+
+\par\noindent\begin{minipage}{\linewidth}
+\textbf{Table 13. Deep and low-memory Deep on the same fixed channel points.} These rows use the Zen 5 single-core public API panel. Percentiles are microseconds. The success columns are percentages over all trials. Both policies see the same specified SNR in each row.
+\begin{center}\footnotesize
+\begin{tabular}{@{}lrrrrr@{}}
+\toprule
+\textbf{Shape} & \textbf{dB} & \textbf{Full p50/p99} & \textbf{OK \%} & \textbf{Low p50/p99} & \textbf{OK \%} \\
+\midrule
+128/48 & -3.35 & 3.996/335.921 & 99.20 & 20.631/146.438 & 98.60 \\
+128/64 & -1.80 & 4.267/316.121 & 99.00 & 23.685/158.536 & 98.90 \\
+256/128 & -2.20 & 7.661/526.114 & 96.80 & 53.921/326.317 & 92.70 \\
+256/192 & 1.15 & 10.476/572.383 & 99.00 & 84.566/420.677 & 96.30 \\
+512/128 & -5.20 & 9.454/263.963 & 99.83 & 61.081/187.029 & 99.17 \\
+512/256 & -2.51 & 44.136/832.741 & 80.67 & 134.301/685.111 & 77.50 \\
+512/384 & 0.85 & 19.399/764.940 & 93.83 & 218.165/989.755 & 90.33 \\
+1024/256 & -5.30 & 17.536/87.210 & 99.67 & 141.441/364.223 & 99.17 \\
+1024/512 & -2.55 & 487.546/832.090 & 59.00 & 967.902/1544.061 & 53.33 \\
+1024/768 & 0.75 & 135.252/974.783 & 81.67 & 619.634/2412.625 & 77.83 \\
+1024/896 & 2.65 & 135.442/1038.438 & 94.33 & 776.637/2896.447 & 90.33 \\
+\bottomrule
+\end{tabular}
+\end{center}
+\end{minipage}\par
+
+The caller allocation drops by a factor of sixteen. Latency depends on the path taken through the solver. Repeated generation of rows costs cycles even if the entire working set stays near the core. A smaller graph can also end the search sooner. The comparison must therefore include correct-delivery counts. The \texttt{512/\allowbreak 128} crossing in Table 4 moves by 0.2124 dB from Deep to low memory. At \texttt{1024/\allowbreak 512} it moves by 0.1697 dB. These are differences between measured crossing estimators, with the sampling uncertainty described in Section~\ref{sec:3.2}.
+
+The flag can select the dedicated compact solver at \texttt{512/\allowbreak 256}. For other core shapes, the later stages can select a scheduled solver when more than 32 checks remain or a smaller generic implementation otherwise. In multi-block low memory, 23,808 bytes are available to the local solver. A program that unconditionally constructs the 31,744-byte object for every flagged request would overwrite the assembled message. The dispatch test on actual local scratch precedes placement of the solver.
+
+\subsection{Downstream Application(s)}\label{sec:6.3}
+
+A microcontroller can statically reserve the aligned scratch area and use separate small buffers for sensor data and accepted output. With only one arena a second frame must wait until the first invocation completes. DMA filling the next observation buffer need not touch decoder scratch. On a multicore gateway, keeping one small arena per worker reduces the aggregate allocation from 32 MiB to 2 MiB for 64 workers. Cache residency still depends on associativity, simultaneous threads and competing data.
+
+For a UAV command link the twelve-row schedule permits a useful design separation. An application can select a memory ceiling when provisioning the receiver, then select an effort ceiling per frame subject to its latency policy. A measured 99th percentile cannot substitute for a worst-case deadline. A deadline analysis must include the verifier and, where used, additional sub-block solves. For optical readers a glare mask with many erasures should be part of that workload because compact tie handling differs from the larger graph.
+
+\subsection{Proved Theorems and Machine-Checked Formalizations}\label{sec:6.4}
+
+\textbf{Proposition 11 (bounded spans).} The split traversal needs at most three saved forward rows and processes each of the $G$ graph times exactly once as a backward event time.
+
+\textbf{Proof.} The root uses a known initial row. Every descent saves one additional boundary and increases the depth by one, with maximum depth four including the root. A split is strictly interior and partitions a span into disjoint nonempty intervals. At a leaf, processing its last time shortens the interval by exactly one. Induction on span length, with a complete right child before its left sibling, proves the visitation assertion. Recomputed forward times are deliberately excluded from the count.
+
+\textbf{Theorem 12 (lane recovery).} Given the compact recurrence and a list of at most 64 emitted paths, the window procedure returns the same information bits as tracing each lane independently with a full matrix of the recurrence's preferred decisions.
+
+\textbf{Proof.} Since $S_w\ge k/3$ and is positive, there are at most three groups. Every window is a subset of one group because $S_w$ is a multiple of twelve. Induct backward from the saved group boundary using the recurrence to obtain the same suffix rows and decisions as the full trace. At the first time all lane states are zero. If their entering states are correct, each lane reads the full trace decision and applies its own toggle, yielding the correct output bit and successor. No lane reads another lane's toggle, and the overwrite follows all reads of that time. Induct through the window and retain states across boundaries. The final partial window writes only its valid rows. At $k=896$ there are 75 windows, span 300 and three groups, with eight valid times in the final window.
+
+The scalar object measurements and compile-time limits give the displayed storage bounds. The equivalence just proved concerns replay of selected paths. There is no assertion that a smaller graph selected the same paths as its larger counterpart. Lean's ordered-statistics tail bound and trellis results in Section~\ref{sec:9} have their own mathematical hypotheses.
+
+\subsection{Broad Parametric and Hardware Generalizations}\label{sec:6.5}
+
+With $A$ reverse anchors and width $W$ choose $W\lceil\lceil k/W\rceil/A\rceil$ as the group span. For $s$ states, one-byte metrics and unpadded bit rows the principal trace storage is $(A+2)s+W\lceil s/8\rceil$ plus levels and lane states. Increasing $A$ stores more boundaries and reduces the distance replayed before each window. Increasing $W$ consumes more bitmap storage but reduces reload frequency. A designer can enumerate feasible pairs for a particular SRAM organization. The last partial window uses the actual information limit throughout.
+
+A narrow controller can use 8, 16 or 32 candidate lanes. A wider design can use several machine words per time and retain separate state vectors. A dual-port memory can read a mask and write recovered bits at the same address if the read completes before the write. An FPGA may use two banks and exchange their roles between windows. The four-level split procedure extends to a different number of forward checkpoints independently of the reverse anchor count.
+
+\section{[INV-B11] Isolated Translation Units for Six Bit-Exact Trellis and Syndrome Kernels}\label{sec:7}
+
+\subsection{The Innovation}\label{sec:7.1}
+
+\textbf{Compilation boundary.} The implementation instantiates a common solver body separately for scalar, SSSE3, AVX2, AVX-512, ARM Advanced SIMD and WebAssembly SIMD128. Each body has private linkage inside its own namespace. Each entry table refers to functions built for one target. Keeping a template specialization private prevents a linker from choosing a definition compiled with another unit's instruction set. The public dispatcher inspects features before any call into an optional unit.
+
+\par\noindent\begin{minipage}{\linewidth}
+\textbf{Table 14. Lane contracts for byte arithmetic.}
+\begin{center}\small
+\begin{tabular}{@{}lll@{}}
+\toprule
+\textbf{Unit} & \textbf{Byte lanes} & \textbf{Restriction or required operation} \\
+\midrule
+Scalar & 1 & Integer reference for every lane \\
+SSSE3 & 16 & SSE2 and SSSE3, no SSE4 or AVX \\
+AVX2 & 32 & No AVX-512, GFNI, FMA or F16C \\
+AVX-512 & 64 & F, BW and VL, no DQ or VBMI dependency \\
+ARMv8.0-A NEON & 16 & Baseline SIMD without optional crypto \\
+WASM32 SIMD128 & 16 & Standard fixed SIMD, relaxed SIMD disabled \\
+\bottomrule
+\end{tabular}
+\end{center}
+\end{minipage}\par
+
+The x86 dispatcher reads CPUID, tests OSXSAVE before reading XCR0 and requires enabled extended state for the requested register files. The AVX state test uses mask \texttt{0x6} and the wider state test uses \texttt{0xE6}. Leaf seven tests AVX2 and the wide feature bits for F, BW and VL. Hosted Linux AArch64 checks the Advanced SIMD capability. Automatic selection is limited to units actually built. A forced unavailable selector returns an unsupported-ISA status. A cached capability mask uses synchronized access. Frame observations and candidate state remain local to each call.
+
+\textbf{Forward butterfly.} Load consecutive low predecessor values and the corresponding high values separated by $H$. Use unsigned minima. Implement a finite addition by saturating addition followed by minimum with 254. In a reachability-aware step override this result with 255 on an impossible input. For the gap XOR both unsigned bytes with 128 and reinterpret them as signed bytes before signed saturated subtraction. The bias maps $0,\ldots,255$ to $-128,\ldots,127$ in order. It cancels in the difference. Store even and odd successors interleaved in state order and perform a horizontal minimum for the new level.
+
+The predecessor bitmap used for early traceback has an even-output plane followed by an odd-output plane, each reserving 1,024 bits. This differs from the state-indexed bitmaps used for later forward reconstruction. Record the high predecessor when the low cost exceeds the high cost. For reverse propagation choose the one branch when its room exceeds the zero branch's room. Predicates are converted to masks with lane zero in the least significant bit. When $H$ is smaller than the target width the scalar specialization can handle that step.
+
+\textbf{Syndrome shuffles.} Let a column index be $16b+i$ with $0\le i\lt16$ and a projected difference be $16a+j$. The loser lookup factors as
+
+\[
+(16b+i)\oplus(16a+j)=16(b\oplus a)+(i\oplus j).
+\]
+
+For 128-bit vectors fetch loser chunk $b\oplus a$ and shuffle it with the index vector $0,1,\ldots,15$ XOR $j$. SSSE3 uses a byte shuffle, NEON a table lookup and WebAssembly a byte swizzle. All requested indices are in range. AVX2 chooses the 32-byte chunk by the high bits, exchanges its 128-bit halves when bit four is set and shuffles within halves. For a 64-byte block, the wide kernel selects the block with the difference above bit five. It permutes eight 64-bit lanes by XOR with $2(\lfloor x/16\rfloor\bmod4)$, then performs the same lane-local byte shuffle. No arbitrary 64-byte permutation instruction is needed.
+
+Broadcast the charge, add with unsigned saturation and take the unsigned minimum against the winner row. Lower the single entry at the projected difference to at most the charge. A wrapping byte sum could turn the sentinel plus one into zero and generate spurious search work.
+
+\textbf{Machine-code audit.} Measured builds isolate leaves, emit zero \texttt{.bss} bytes in static archives and disable link-time mixing. Audits found zero VBMI requirements and zero ZMM spills on wide builds. At \texttt{-O2} the same wide hot-loop check passed with GCC 13.3 and Clang 20. The GCC 13.3 and Clang 20 ARMv8.0-A leaves passed with no SVE, crypto, dot-product or SHA3 dependency and zero Q-register spills. The freestanding SIMD module has zero imports (opt-in \texttt{BOBCAT\_SLIM\_ZT} compiles WebAssembly SIMD128 to 139,121 bytes raw and 37,588 bytes Brotli-11 at \texttt{-Oz}). Runtime embedding still supplies time and memory. Stack audits enforce a 12,288-byte per-frame ceiling (5,376 bytes maximum in bit-FEC kernel units and 9,456 bytes overall). Compiler or inliner changes require renewed inspection.
+
+\subsection{Algorithmic Impact}\label{sec:7.2}
+
+\par\noindent\begin{minipage}{\linewidth}
+\textbf{Table 15. Single-core Deep clean-channel latencies in microseconds.} Each pair gives median and 99th percentile at $+6$ dB. The merged CSV provides the Zen 5 Threadripper 9980X wide run on CPU 28, ARM Neoverse-V2 on CPU 1 and V8 SIMD128 on Threadripper CPU 8. The supplemental AVX2 run uses the same benchmark driver with the decode selector fixed to AVX2 on CPU 48. Sibling 112 recorded zero busy ticks and 2,562 idle ticks during that run. The forced selector applies to the 280 decode records. The 28 encodes and 22 helper cases use automatic dispatch.
+\begin{center}\footnotesize
+\begin{tabular}{@{}lrrrrr@{}}
+\toprule
+\textbf{Shape} & \textbf{Trials} & \textbf{AVX-512} & \textbf{AVX2} & \textbf{NEON} & \textbf{WASM} \\
+\midrule
+16/8 & 1000 & 0.531/9.233 & 0.531/9.043 & 0.672/13.472 & 1.362/20.882 \\
+32/16 & 1000 & 0.822/13.350 & 0.822/13.289 & 1.088/15.168 & 1.742/21.612 \\
+64/32 & 1000 & 1.983/34.872 & 1.993/34.892 & 2.752/38.337 & 3.205/51.157 \\
+96/48 & 1000 & 3.666/44.446 & 3.686/45.188 & 5.280/46.592 & 5.728/61.362 \\
+128/48 & 1000 & 1.292/2.624 & 1.282/2.584 & 1.440/2.944 & 1.933/3.956 \\
+128/64 & 1000 & 1.052/3.104 & 1.061/3.044 & 1.312/3.488 & 1.743/4.497 \\
+256/128 & 1000 & 1.893/5.569 & 1.892/5.518 & 2.080/5.728 & 2.754/5.318 \\
+256/192 & 1000 & 2.313/8.833 & 2.284/8.853 & 2.688/10.208 & 3.616/19.439 \\
+512/128 & 600 & 2.774/4.717 & 2.764/5.318 & 3.424/4.736 & 4.217/6.039 \\
+512/256 & 600 & 2.864/9.113 & 2.864/9.154 & 3.552/10.496 & 4.767/10.316 \\
+512/384 & 600 & 9.745/29.734 & 9.835/29.674 & 11.616/88.640 & 10.786/70.897 \\
+1024/256 & 600 & 4.947/10.605 & 4.958/10.696 & 6.208/13.024 & 7.561/16.865 \\
+1024/512 & 600 & 5.188/17.436 & 5.207/17.507 & 6.496/19.680 & 8.723/19.089 \\
+1024/768 & 600 & 18.598/55.723 & 18.708/55.633 & 21.728/220.866 & 20.040/160.221 \\
+1024/896 & 600 & 22.384/65.217 & 22.374/64.796 & 25.569/266.498 & 24.587/190.957 \\
+2048/1024 & 250 & 33.299/36.745 & 33.250/36.835 & 37.312/41.280 & 32.730/37.466 \\
+4096/2048 & 250 & 68.813/74.521 & 69.033/74.932 & 78.048/83.552 & 68.833/77.166 \\
+12000/6000 & 120 & 216.983/231.375 & 218.305/233.137 & 252.321/267.746 & 206.020/227.011 \\
+65536/32768 & 100 & 1070.054/1106.840 & 1064.777/1112.989 & 1218.408/1341.833 & 1091.791/1182.176 \\
+\bottomrule
+\end{tabular}
+\end{center}
+\end{minipage}\par
+
+\par\noindent\begin{minipage}{\linewidth}
+\textbf{Table 16. Fixed waterfall channel points, Deep.} SNR is in dB, success in percent and each time pair in microseconds. These are the benchmark's fixed difficult points for each shape. The right tail includes rejections.
+\begin{center}\scriptsize
+\begin{tabular}{@{}lrrrrrr@{}}
+\toprule
+\textbf{Shape} & \textbf{dB} & \textbf{OK \%} & \textbf{AVX-512} & \textbf{AVX2} & \textbf{NEON} & \textbf{WASM} \\
+\midrule
+16/8 & 2.00 & 100.00 & 0.561/9.785 & 0.571/9.775 & 0.704/14.560 & 1.402/22.554 \\
+32/16 & 0.20 & 100.00 & 11.647/14.051 & 11.637/13.801 & 13.505/15.328 & 18.538/21.412 \\
+64/32 & -0.80 & 100.00 & 29.244/34.582 & 29.203/34.481 & 32.993/38.368 & 43.315/53.891 \\
+96/48 & -1.30 & 99.70 & 40.320/126.769 & 40.230/127.600 & 43.328/147.329 & 56.615/184.657 \\
+128/48 & -3.35 & 99.20 & 3.996/335.921 & 4.006/334.709 & 12.032/509.603 & 10.536/397.918 \\
+128/64 & -1.80 & 99.00 & 4.267/316.121 & 4.267/311.825 & 13.888/524.483 & 11.928/407.773 \\
+256/128 & -2.20 & 96.80 & 7.661/526.114 & 7.672/524.361 & 24.576/591.363 & 20.772/640.793 \\
+256/192 & 1.15 & 99.00 & 10.476/572.383 & 10.496/571.712 & 34.688/835.270 & 29.294/837.789 \\
+512/128 & -5.20 & 99.83 & 9.454/263.963 & 9.524/267.249 & 26.528/356.546 & 22.224/346.812 \\
+512/256 & -2.51 & 80.67 & 44.136/832.741 & 44.716/833.282 & 238.498/1849.195 & 183.556/1426.704 \\
+512/384 & 0.85 & 93.83 & 19.399/764.940 & 19.449/771.389 & 76.480/1401.449 & 60.411/1267.625 \\
+1024/256 & -5.30 & 99.67 & 17.536/87.210 & 17.556/87.921 & 49.120/275.042 & 40.471/227.282 \\
+1024/512 & -2.55 & 59.00 & 487.546/832.090 & 488.068/832.140 & 1407.817/1720.747 & 1149.667/1502.488 \\
+1024/768 & 0.75 & 81.67 & 135.252/974.783 & 135.903/976.966 & 838.725/2461.712 & 647.363/2048.959 \\
+1024/896 & 2.65 & 94.33 & 135.442/1038.438 & 137.074/1035.433 & 973.158/2790.481 & 738.811/2300.017 \\
+2048/1024 & -2.15 & 67.20 & 205.115/2147.220 & 205.826/2150.196 & 1087.143/6949.515 & 859.492/4841.436 \\
+4096/2048 & -1.95 & 68.80 & 389.090/3613.966 & 391.564/3619.705 & 2159.950/13123.793 & 1695.027/9237.051 \\
+12000/6000 & -1.65 & 77.50 & 1046.189/5491.804 & 1051.798/5494.610 & 6242.407/25656.639 & 4857.329/18011.137 \\
+65536/32768 & -1.25 & 95.00 & 5163.946/12157.199 & 5160.652/11932.536 & 33580.656/56404.509 & 26035.736/42840.780 \\
+\bottomrule
+\end{tabular}
+\end{center}
+\end{minipage}\par
+
+The merged three-target panel contains 990 records, 330 per target. Each set comprises 28 encodes, 280 decodes and 22 helper cases. All 330 corresponding records match on output digest and success percentage. The allocation field is zero throughout. In an independent run on AVX-512, AVX2 and V8 all 330 outcome digests matched the production panel. The native allocation interposer monitors allocation functions during the timed operation. Harness preparation, sample sorting and file writing lie outside the operation. The clean timing table gives a per-row trial count so readers can identify high percentiles based on few samples.
+
+\textbf{Corpus conformance.} The separate test \texttt{tests/\allowbreak fec/\allowbreak test\_fec\_6isa\_parity.cpp} accumulates the same 64-bit FNV-1a value \texttt{0x5da32dbc2599c826} on the six targets (and \texttt{0x4154ca99fe667c0b} across the spatial $2\times2$-quad and masked glare corpus). The fold starts at 14695981039346656037, XORs the next byte and multiplies by 1099511628211 modulo $2^{64}$. A 32-bit field contributes low byte first. Covered outputs include status, verification count, effort, flags and selected decoded bytes. The selector identity differs across machines and is excluded from the common comparison. A separate replay ran the four x86 variants natively, baseline NEON under QEMU Cortex-A53, and the zero-import SIMD128 module in V8. Emulation supplies no hardware latency estimate. This digest need not equal an individual timing-row digest.
+
+\subsection{Downstream Application(s)}\label{sec:7.3}
+
+A ground station can run the same instrument decoder on a wide x86 server and an ARM board next to the radio. A browser can use the WebAssembly build to reproduce decisions from captured reliability bytes. To reproduce a disagreement, preserve the actual observations, pins, dimensions, options and verifier outcomes. An SNR and decoded string alone cannot reconstruct a tied list. A scalar reference and a forced vector target can also be run against a short deterministic fixture before enabling automatic dispatch.
+
+A high-density receiver can assign a narrower implementation on one machine and a wider one on another without renegotiating wire fields. Vector width alone is a poor predictor of end-to-end speedup. State count, replay, early verification, clock behavior, memory locality and callback cost all contribute.
+
+\subsection{Proved Theorems and Machine-Checked Formalizations}\label{sec:7.4}
+
+\textbf{Theorem 13 (lane equivalence under stated primitives).} Suppose each implementation uses identical integer tables, byte saturation, equality predicates, reductions and logical mask order. Its vector butterfly, projected recurrence and visitation order agree with the scalar algorithm for identical input and callback responses.
+
+\textbf{Proof.} The signed interpretation of $a\oplus128$ for unsigned byte $a$ equals $a-128$. Subtraction followed by signed saturation thus produces exactly $s_8(b-a)$. Finite addition capped at 254 agrees with saturation at 255 followed by minimum with 254. Restoring the sentinel for impossible arcs handles the remaining case. The interleave writes each scalar state once. Minimum is associative and commutative, so reduction order leaves its value unchanged. Strict comparisons fix equal branches. Induction over rows proves identical costs, decisions and masks.
+
+Splitting the index into disjoint high and low bits proves the shuffle identity without carry. Saturating a charged loser before taking a minimum with a byte has the same effect as evaluating the sum in a wider integer and then taking that minimum. The special one-event entry is identical. Induct over increasing event identifiers for table equality. Finally, increasing mask order and stable retention imply the same event identifiers. Given equal budgets and deterministic callback replies the traversal takes the same branches until termination. The finite corpus checks compiled instances. The companion library's Lean statements do not certify the compiler or these six leaf implementations.
+
+\subsection{Broad Parametric and Hardware Generalizations}\label{sec:7.5}
+
+For SVE or RVV, partition a row into logical groups of sixteen bytes even when hardware uses a scalable vector length. Select whole groups by the high XOR bits, then shuffle within them. Predication must leave inactive lanes out of minima and scans. If a group crosses a register boundary, materialize it in a temporary or use an indexed gather. A scalar tail can complete the logical order.
+
+An ASIC can place a min-plus unit beside each sixteen-byte memory bank. High difference bits address a bank permutation and four low bits select an XOR network inside each bank. Charge broadcast, saturated addition and minimum form a short pipeline. Write forwarding is needed if a new row depends on the immediately previous event. A parallel FPGA collector can order fork masks with a prefix sum over ascending state groups. If multiple groups jointly exceed capacity, truncate by logical state ordinal before storage. Arbitration by arrival time could change the retained set.
+
+\section{[INV-B12] Dual-Library Separation, Monotonic Effort Ceilings and Verification-First ABI}\label{sec:8}
+
+\subsection{The Innovation}\label{sec:8.1}
+
+\textbf{Two public surfaces.} \texttt{libbobcat} exposes 18 functions under \texttt{BOBCAT\_1.0} through \texttt{bobcat/\allowbreak bobcat.h}. The independent \texttt{libbobcat\_soft\_decision} exposes 67 under \texttt{BOBCAT\_SOFT\_DECISION\_1.0} through \texttt{bobcat/\allowbreak soft\_decision.h}. Common status and selector types reside in \texttt{bobcat/\allowbreak common.h}. A client can include both interfaces. A program using only the general bit code need not link the protocol collection. The ABI version value is \texttt{0x00010000} and the release string denotes 1.0.0.
+
+\par\noindent\begin{minipage}{\linewidth}
+\textbf{Table 17. Complete general C99 symbol inventory.} Prefix each item with \texttt{bobcat\_}. The packed-length and options initializers are inline conveniences.
+\begin{center}\small
+\begin{tabularx}{\linewidth}{@{}l>{\raggedright\arraybackslash}X@{}}
+\toprule
+\textbf{Purpose} & \textbf{Exported suffixes} \\
+\midrule
+Version & \texttt{abi\_version}, \texttt{version\_string} \\
+Selection & \texttt{detected\_isa}, \texttt{isa\_name} \\
+Diagnostics and alignment & \texttt{status\_string}, \texttt{workspace\_alignment} \\
+Shape and scratch & \texttt{params\_valid}, \texttt{scratch\_bytes} \\
+Layer 1 & \texttt{encode}, \texttt{decode\_soft}, \texttt{decode\_hard} \\
+Soft operations & \texttt{boxplus\_q4\_i8}, \texttt{boxplus\_q4\_array} \\
+Channel helpers & \texttt{combine\_xor\_q4}, \texttt{glare\_filter\_q4}, \texttt{glare\_filter\_quads224\_q4} \\
+Optional framing & \texttt{sip40\_seal}, \texttt{sip40\_open} \\
+\bottomrule
+\end{tabularx}
+\end{center}
+\end{minipage}\par
+
+The options record begins with four 32-bit fields in order, effort, flags, maximum verification calls and ISA. It then carries a verifier function pointer, context pointer and two read-only pointers to packed known-mask and known-value bytes. The ABI guard requires a four-byte effort enumeration, byte offset sixteen for the verifier and total size $16+4\mathrm{sizeof}(\mathrm{pointer})$ on supported platforms. The callback receives a candidate pointer, the 32-bit input length in bits and its context, and returns a Boolean. Both known pointers must be present or both absent. A set mask bit constrains the corresponding message coordinate to its known value.
+
+The default initializer selects Deep, flags zero, 64 calls and automatic ISA, with null pointers. Redundant frames require a callback or \texttt{BOBCAT\_FLAG\_ALLOW\_UNVERIFIED}; identity is exempt. Flag bits zero, one and two select low memory (\texttt{BOBCAT\_FLAG\_LOW\_RAM\_32K}), unverified permission (\texttt{BOBCAT\_FLAG\_ALLOW\_UNVERIFIED}) and $O(N)$ zero-disagreement pre-pass (\texttt{BOBCAT\_FLAG\_GREEDY\_ONLY}). Permission never suppresses a supplied verifier. Treat unverified output as a best proposal in the configured search.
+
+\textbf{Memory and failure path.} The scratch query returns zero on invalid dimensions, effort or unknown flags, 8,192 for single-block Zero-Tail, repetition or identity with \texttt{BOBCAT\_FLAG\_GREEDY\_ONLY}, 32,768 for low memory, $N\le96$, repetition, identity, segmented \texttt{BOBCAT\_FLAG\_GREEDY\_ONLY} or \texttt{BOBCAT\_SLIM\_ZT}, and 524,288 otherwise. The decoder checks alignment, extent and overlap before writing output. Use distinct buffers for observations, output, scratch, diagnostics and known arrays, with callback context independent of output. Rejection leaves output untouched; encoding rejects input-output overlap.
+
+\textbf{Effort schedule.} Enumerators zero through three mean Ultra Fast, Fast, Balanced and Deep. Let $B$ denote the effective total callback ceiling. A zero request selects 64. The single-block judge caps its live total at 65,535. Define
+
+\[
+u_F=\begin{cases}4&B\gt4,\\\lfloor B/2\rfloor&B\le4,\end{cases}
+\qquad
+u_B=\begin{cases}4&B\gt8,\\\lfloor B/3\rfloor&B\le8.\end{cases}
+\]
+
+Put $a=\min(16,\max(0,\min(64,B)-8))$ and $u_D=\min(4,\lfloor a/2\rfloor)$. Use the following \textbf{cumulative} limits. A zero skips a stage. Special initial proposals, alternative capture, identity and repetition have their own entry paths.
+
+\begin{center}\small
+\begin{tabular}{@{}lrrrr@{}}
+\toprule
+\textbf{Ceiling} & \textbf{Ultra Fast} & \textbf{Fast} & \textbf{Balanced} & \textbf{Deep} \\
+\midrule
+Ultra Fast & $B$ & 0 & 0 & 0 \\
+Fast & $u_F$ & $B$ & 0 & 0 \\
+Balanced & $u_B$ & 0 & $B$ & 0 \\
+Deep & $u_D$ & 0 & $a$ & $B$ \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+At $B=64$ a Deep invocation can check four early words, reach sixteen through Balanced and spend the remaining 48 through Deep. An unused early call remains available. At $B=9$ a Deep request allows one call through Balanced and zero in the earlier stages. A Balanced request at the same budget allows four through Ultra Fast and nine through Balanced. The implementation can attribute a successful early candidate to the active stage even when the graph was built for a higher ceiling. Raising a ceiling can change the target graph, ordering and early allocation. It does not imply nested lists or a pointwise monotone error rate.
+
+\textbf{Multi-block alternatives.} Gather the local observations by global permutation, extract bit-aligned known values and run a local solver with no external callback. For live verification collect at most two words including the best at the first two efforts and four at the later efforts. Suppress equal local messages. Re-encode each collected word and rank by $C_y$ in original observations. Define the internal margin as runner-up cost minus best cost, with 32,767 used when a best exists but a runner-up is absent. Prioritize weaker pieces by this margin. It is a sorting convention with no probability calibration.
+
+Store each retained alternative as an XOR difference from the best local word. Full memory reserves 521,216 bytes for the local solver and $8\cdot3\cdot128=3072$ for alternatives. Its assembled message uses up to 8,192 stack bytes. The small allocation contains a 23,808-byte solver, an 8,192-byte message and $6\cdot128=768$ bytes for alternatives. Slots hold at most eight weak blocks with three replacements each in the full case and six with one each in the small case. The maximum logical frame has 64 sub-blocks.
+
+Try the assembled best message and a bounded collection of changes. Enumerate all single replacements, every pair of different weak slots with their retained choices, and triples from the first six weak slots using the first replacement at each. Rank by summed cost increment with stable insertion, keeping at most 96 moves. Apply the selected XOR differences at the original bit offsets. On rejection undo them before trying the next move. Cost addition is valid for disjoint observations. After an unsuccessful stage the solver can revisit pieces in increasing order of margin. A preliminary greedy frame pass may also produce a complete proposal. Only whole messages reach the external verifier. The diagnostic count of verified pieces on success reflects coverage by this check.
+
+\textbf{Diagnostics.} Six consecutive four-byte fields make up the 24-byte \texttt{bobcat\_diag\_t}. They are \texttt{verify\_calls}, \texttt{subblocks}, \texttt{subblocks\_verified}, \texttt{effort\_used}, \texttt{isa\_used} and \texttt{flags\_out}. Bits zero through three of the last field denote verified output, unverified best, low memory and budget hit. On successful single-block verification the judge records the accepting stage. On an unsuccessful ordinary block search the effort can be the requested ceiling. There is no public margin field. Examine the status before relying on diagnostics because an argument error can return before the record is stored.
+
+\textbf{Optional channel operations.} For integer box-plus, let $x=\min(\lvert a\rvert,\lvert b\rvert)$ and $d=\lvert\lvert a\rvert-\lvert b\rvert\rvert$ using widened arithmetic. Subtract from $x$ the number of rows in Table 18 whose threshold at index $d$ exists and is at most $x$. Apply a negative sign if the input signs differ. This scalar helper widens a raw byte of $-128$ to magnitude 128. Thus the pair $(-128,-128)$ yields 122. The Layer-1 input clamp is a separate convention.
+
+\textbf{Table 18. Exact correction thresholds in increasing difference order starting at zero.}
+
+{\small
+\begin{verbatim}
+1 1 1 1 1 1 1 1 2 2 2 2 2 2 3 3 3 4 5 5 7 10
+2 2 2 3 3 3 4 4 5 5 6 8 12
+4 4 4 5 5 6 8 10 25
+5 6 7 9 12
+8 10 17
+21
+\end{verbatim}
+}
+
+For an observation of a target XOR a known partner, first clamp $-128$ to $-127$ in both the target and XOR streams. An absent target stream contributes zero. Negate the XOR reliability wherever the partner bit is one, then add the target reliability. If the peak absolute sum exceeds 60, normalize all sums to peak 60 with signed nearest rounding. A glare filter separately maps saturated raw samples or magnitudes above 192 to zero, passes magnitudes through 96 and replaces a larger surviving magnitude $x$ by $96-\lfloor(x-96)/2\rfloor$ with the original sign. A spatial $2\times2$-quad glare filter (\texttt{bobcat\_glare\_filter\_quads224\_q4}) processes $4\le m\le224$ signed 16-bit Q3 samples ($m\equiv0\pmod4$) with cyclic partial-tile padding and an optional LSB-first packed saturation mask, estimating a local halo pedestal and semi-interquartile contrast scale before symmetric rounding to signed Q4 bytes.
+
+\textbf{Optional keyed frame layout.} Require $K\gt40$. The two 16-byte keys serve separate tagging and whitening functions. Use standard SipHash-2-4 \cite{r34}. The tag input is a zero-initialized 20-byte prefix followed by the packed, padding-cleared $K-40$ payload bits rounded up to whole bytes. Prefix bytes 0--3 spell \texttt{AG4M}, bytes 4--5 are hexadecimal 10 and 04, and bytes 8--9 contain bits 16--23 of $N,K$ respectively. Bytes 10--11 hold low sixteen bits of $N$ little-endian. Bytes 12 and 15 hold the low and next byte of $K$. Write the 32-bit frame identifier little-endian at 16--19. Append the low forty result bits in increasing significance directly after the last payload bit.
+
+For whitening use a zero-initialized header beginning \texttt{AG4W}, then low sixteen bits each of $N,K$ little-endian and the frame identifier at bytes 8--11. Write the zero-based 64-bit output word index as a little-endian 32-bit integer at offset twelve. Hash thirteen header bytes for index below 256 and sixteen otherwise with the whitening key. XOR the little-endian output bytes with the frame and clear padding. Opening reverses the XOR, separates the unaligned field and checks the tag before accepting the payload. A complete protocol must separately define key management, frame identity, replay policy and consequences of rejection.
+
+\subsection{Algorithmic Impact}\label{sec:8.2}
+
+\par\noindent\begin{minipage}{\linewidth}
+\textbf{Table 19. Separate production API crossing estimates.} Both sweeps start at trial 100,000. Matching shapes reuse payload and noise draws, so these estimates can be correlated with Table 4. The API sweep uses five points per curve and 865,000 frame evaluations across 24 curves. Take the first adjacent pair bracketing one percent from above and interpolate log error probability against dB, flooring probabilities at $10^{-7}$. If both equal the target, take the first point. L denotes low-memory Deep. Units are dB. Missing modes were outside this experiment.
+\begin{center}\footnotesize
+\begin{tabular}{@{}lrrrrr@{}}
+\toprule
+\textbf{Shape} & \textbf{Ultra Fast} & \textbf{Fast} & \textbf{Balanced} & \textbf{Deep} & \textbf{L} \\
+\midrule
+64/32 & --- & --- & --- & -1.968 & --- \\
+128/48 & -3.332 & -3.427 & --- & -3.479 & --- \\
+128/64 & --- & --- & --- & -1.824 & --- \\
+128/96 & --- & --- & --- & 1.149 & --- \\
+256/192 & 1.411 & 1.326 & --- & 1.137 & --- \\
+256/224 & 3.096 & 2.964 & --- & 2.873 & --- \\
+512/256 & -1.559 & -1.734 & -1.813 & -1.835 & -1.759 \\
+512/384 & --- & --- & --- & 1.153 & --- \\
+1024/512 & -1.524 & -1.603 & -1.703 & -1.725 & --- \\
+1024/896 & --- & --- & --- & 2.963 & --- \\
+4096/2048 & --- & --- & --- & -1.317 & --- \\
+\bottomrule
+\end{tabular}
+\end{center}
+\end{minipage}\par
+
+Across the 120 rows, wrong deliveries, budget overruns and allocations were all zero. The \texttt{4096/\allowbreak 2048} observation exercises four sub-blocks with a single outer predicate. A segmented packet fails when one necessary local alternative is missing even if the other pieces are certain. If independent pieces have failure probabilities $p_i$ and all must succeed without repair, the frame failure probability is $1-\prod_i(1-p_i)$. The combination search and correlated channel errors can invalidate that independence model.
+
+\subsection{Downstream Application(s)}\label{sec:8.3}
+
+A telemetry stack may ship only the general library to a constrained endpoint while the ground station installs both. A device gateway can retain a common ABI wrapper for its sensor protocols, translate a framing rule into one verifier and record the accepted effort with each latency sample. Recording only the requested ceiling would classify a first-attempt success as expensive work.
+
+A command service should keep the callback side-effect free. Let it test a borrowed candidate using immutable frame context and return a decision. Apply changes to control state after the decode call succeeds and the verified flag is present. A display-only diagnostic session may explicitly request an unverified proposal and identify it as tentative. Reusing this path for automatic acknowledgments would change the application acceptance rule.
+
+\subsection{Proved Theorems and Machine-Checked Formalizations}\label{sec:8.4}
+
+\textbf{Proposition 14 (call ceiling).} On a progressive search governed by the table, no execution exceeds its effective total and the active stage sequence is nondecreasing.
+
+\textbf{Proof.} Each row after deleting zero entries is nondecreasing and ends at $B$. In the Deep row $u_D\le a\le B$ follows from the caps. The judge opens a stage only when unaccepted and below its cumulative limit. Each external invocation increments the shared count once. Discarding a pinned mismatch or remembered candidate does not increase the count. Induction on attempts bounds the count by the current limit. Advancing the stage preserves that bound. Success terminates the sequence. In the whole-message loop the explicit test against its stage cap precedes each callback and the same induction applies.
+
+\textbf{Proposition 15 (transactional output).} For a valid nonaliasing call requiring verification and a normally returning callback respecting its borrowed buffers, failure of every proposed message leaves the caller's message bytes unchanged.
+
+\textbf{Proof.} Local proposals are packed into temporary storage. Local alternative capture writes the assembled candidate in private storage, where applying and undoing changes cannot reach the destination. A successful checked branch first obtains a true reply and only then stores the message. The unverified success branch is excluded by hypothesis. Rejection or exhausted budget therefore returns without entering a message store. Argument checks precede candidate processing. This is a control-flow proof for ordinary calls. The model declarations \texttt{failure\_no\_store} and \texttt{batch\_commit\_atomic} in Section~\ref{sec:9} concern related transitions. The callback regression checks actual buffer bytes on the specified corpus.
+
+\subsection{Broad Parametric and Hardware Generalizations}\label{sec:8.5}
+
+A protocol may define a different sequence of cumulative budgets, reserve the final portion for a slower predicate or use independent ceilings per frame type. Monotonicity survives whenever active limits are ordered, one counter is shared and a successful decision terminates search. Changing the number of weak slots or retaining a fourth alternative changes the exploration of a product list without changing the local wire. A priority queue over summed disjoint increments can replace the move array if its storage and tie order are specified.
+
+A hardware boundary can expose a read-only candidate descriptor and a completion register. Keep the destination descriptor inactive until a matching verifier response identifies the frame and candidate. On timeout invalidate outstanding responses before reusing buffers. On a multicore system use release and acquire ordering when publishing ownership of a completed message. These extensions require synchronization beyond the synchronous C call.
+
+\section{Formal Inventory and Reproduction Record}\label{sec:9}
+
+\textbf{Proof boundary.} The standalone \texttt{proofs/\allowbreak bobcat\_bounds/\allowbreak } package contains ten mathematical modules with 71 public theorem bindings \cite{r3}. The first 64 continue the inventory used in Paper 4. This count is inclusive. Repeating a binding in an inventory creates no additional proof. In the list below each number identifies the corresponding proposition in \texttt{Challenge.lean} and its direct binding in \texttt{Solution.lean}. Prepend \texttt{BobcatBounds.} to the given constant name. Read all premises of the proposition before applying it. The results describe companion soft-decision models.
+
+{\small\raggedright\noindent \textbf{GF8.} 01 \texttt{gf8\_moduli\_irreducible}, 02 \texttt{gf8\_mul\_inverse}, 03 \texttt{gfni\_affine\_rows}, 04 \texttt{gf8\_forward\_maps}, 05 \texttt{gf8\_inverse\_maps}, 06 \texttt{ccsds\_trace\_dual}, 07 \texttt{ccsds\_dual\_gfni}, 08 \texttt{gf8\_transport\_groupoid}.\par}
+
+{\small\raggedright\noindent \textbf{CyclicRS.} 09 \texttt{rs\_roots\_distinct}, 10 \texttt{rs\_systematic\_shortening}, 11 \texttt{rs\_modified\_syndromes}, 12 \texttt{bm\_prefix\_minimal}, 13 \texttt{ribm\_scaled\_equivalence}, 14 \texttt{bm\_locator\_exact}, 15 \texttt{chien\_simple\_roots}, 16 \texttt{forney\_magnitude\_exact}, 17 \texttt{rs\_decode\_radius}, 18 \texttt{rs\_decode\_transport}.\par}
+
+{\small\raggedright\noindent \textbf{Golay.} 19 \texttt{golay\_systematic\_bijection}, 20 \texttt{golay\_spectrum\_distance}, 21 \texttt{golay\_doubly\_even\_self\_dual}, 22 \texttt{turyn\_partition\_bijective}, 23 \texttt{turyn\_ml\_optimal}, 24 \texttt{golay\_bdd\_exact}.\par}
+
+{\small\raggedright\noindent \textbf{ADSB.} 25 \texttt{mode\_s\_even\_weight}, 26 \texttt{mode\_s\_pair\_injective}, 27 \texttt{mode\_s\_no\_weight\_one\_to\_five}, 28 \texttt{mode\_s\_weight\_six}, 29 \texttt{mode\_s\_dmin\_six}, 30 \texttt{mode\_s\_three\_error\_ambiguity}.\par}
+
+{\small\raggedright\noindent \textbf{Verify.} 31 \texttt{llr\_clamp\_safe}, 32 \texttt{logadd\_table\_encloses}, 33 \texttt{lse\_fold\_sound}, 34 \texttt{posterior\_odds\_monotone}, 35 \texttt{posterior\_tail\_conservative}, 36 \texttt{forney\_erasure\_optimal}, 37 \texttt{np\_likelihood\_optimal}, 38 \texttt{sign\_mixture\_null\_mean}, 39 \texttt{np\_pfa\_bound\_log2}, 40 \texttt{joint\_check\_no\_double\_credit}, 41 \texttt{decision\_cell\_posterior}, 42 \texttt{verified\_commit\_required}.\par}
+
+{\small\raggedright\noindent \textbf{OSD.} 43 \texttt{mrip\_transform\_invertible}, 44 \texttt{mrip\_weight\_maximal}, 45 \texttt{osd\_shell\_complete}, 46 \texttt{osd\_ml\_stop\_sufficient}, 47 \texttt{ebch128\_distance\_22}, 48 \texttt{restricted\_erasure\_exact}, 65 \texttt{osd\_byte\_dp\_tail\_conservative}.\par}
+
+{\small\raggedright\noindent \textbf{Trellis.} 49 \texttt{syndrome\_cut\_ml}, 50 \texttt{viterbi\_list\_partition}, 51 \texttt{wava\_trace\_closed}, 52 \texttt{wava\_fixed\_point\_sound}, 53 \texttt{line\_trellis\_ml}, 66 \texttt{wava\_second\_path\_gap\_ml}.\par}
+
+{\small\raggedright\noindent \textbf{HF.} 54 \texttt{ldpc\_systematic\_kernel}, 55 \texttt{minsum\_layer\_bounded}, 56 \texttt{qrn\_bounded\_odd\_monotone}, 57 \texttt{qc\_systematic\_unique}, 58 \texttt{qc\_lifts\_no\_four\_cycles}, 59 \texttt{ir\_prefix\_nested}, 60 \texttt{harq\_merge\_likelihood}, 61 \texttt{harq\_replay\_no\_change}.\par}
+
+{\small\raggedright\noindent \textbf{Commit.} 62 \texttt{failure\_no\_store}, 63 \texttt{batch\_commit\_atomic}, 64 \texttt{ack\_reference\_sound}.\par}
+
+{\small\raggedright\noindent \textbf{TPC.} 67 \texttt{ebch\_t2\_quadratic\_locator\_iff}, 68 \texttt{tpc\_product\_distance\_36}, 69 \texttt{tpc\_gray\_syndrome\_extrinsic\_sound}, 70 \texttt{tpc\_dual\_tail\_vtc\_sound}, 71 \texttt{qr\_model2\_deinterleave\_bijection\_atomic}.\par}
+
+\textbf{Replay.} In a clean copy of the package use the toolchain named by \texttt{lean-toolchain}. No Mathlib dependency is needed. Run the following commands in order.
+
+{\small
+\begin{verbatim}
+lake build -KleanArgs=-DwarningAsError=true
+lake env lean AxiomAudit.lean
+lake env lean Solution.lean
+lake env leanchecker BobcatBounds
+lake env leanchecker Solution
+lake env leanchecker AxiomAudit
+\end{verbatim}
+}
+
+The package built and each audit and replay completed successfully for this disclosure. Bindings check that the solution declarations have the requested types. A proof of line-trellis optimality with specified costs cannot justify a finite-cap search over an event array after deletion. A theorem about a second path on a circular trellis cannot supply a calibrated probability for the segmented margin. The public interface proof obligations also include pointer validity, ownership, compiler behavior and callback effects. Those are outside this Lean inventory.
+
+\textbf{Supplement to Table 4.} A standalone run added \texttt{1024/\allowbreak 768} to the production effort-scaling driver using the same frame numbers, counts, channel and verification convention. In Table 4 column order the crossings are 1.3857, 1.3138, 1.3587, 1.2246, 1.2115 dB. The result is reported separately to preserve the twenty-shape panel.
+
+\textbf{Byte search policy index.} The following records specify the full byte builder, where selected by Section~\ref{sec:4}. Within each effort take the first matching row. A length limit is inclusive. A star accepts any remaining case. The entries after the condition are radius, requested node cap, visits, band, scale, adaptive cut, maximum candidates and retention numerator. Integer division rounds down. The graph also respects the storage limits in Table 8.
+
+{\small
+\begin{verbatim}
+Ultra Fast      radius nodes   visits band scale cut emit keep
+128/2k<=n           90  1472      520    8     8   0   56    9
+128/*               90  1279      480    8     6   0   52    8
+256/2k<=n           96   496      392    8     8   0   64    9
+256/*               82   432      370    8     8   0   64    9
+512/3k<=n           96   511      212    8     8   0   24    8
+512/2k<=n           86   288      288    8     8  10   64    9
+512/k<=320          74   256      256    8     8  12   64    9
+512/*               74   176  53760/k    8     8  12   64    8
+1024/k<=360        114   511      520    6     7 -10   32    7
+1024/2k<=n          92   464      450    6     6  10   26    4
+1024/*              88   320 133120/k    7     6 -16   32    7
+\end{verbatim}
+}
+
+{\small
+\begin{verbatim}
+Fast            radius nodes   visits band scale cut emit keep
+128/2k<=n           98  2047     1020    8     8   0   64    9
+128/*               94  1664      920    8     6   0   56    9
+256/2k<=n          112  1535     1550    5     8   0   64    9
+256/*              100  1279 216000/k    5     6   0   56    9
+512/3k<=n          118  1535     1500    6     8   0   64    9
+512/2k<=n          100  1535     1450    6     8   0   64    8
+512/*               94  1023 261440/k    8     6 -10   44    8
+1024/k<=360        120  1535     1650    6     7  -6   64    8
+1024/2k<=n         106  1279      710    9     6  10   42    4
+1024/k<=800         98  1023      360    8     6 -16   32    8
+1024/k<=896         98   511      350    8     6 -16   38    8
+1024/*              96  1279      700    5     5 -14   40    7
+\end{verbatim}
+}
+
+{\small
+\begin{verbatim}
+Balanced        radius nodes   visits band scale cut emit keep
+128/2k<=n          118  3400     4200    5     8   0   64    9
+128/*              112  3135     3600    5     7   0   64    9
+256/2k<=n          118  3400     4200    5     8   0   64    9
+256/*              112  3135     3800    5     7   0   64    9
+512/2k<=n          120  3400     4400    5     8   0   64    8
+512/*              110  1792     2550    5     6  -6   64    8
+1024/k<=550        125  8703     8500    5     8   7   64    5
+1024/k<=800        116  3135     4400    5     7  -6   64    8
+1024/*             110  2175     2600    5     6  -8   64    8
+\end{verbatim}
+}
+
+{\small
+\begin{verbatim}
+Deep            radius nodes   visits band scale cut emit keep
+128/*              125  8703    18000    4     8   0   64    9
+256/2k<=n          125  8703    16000    4     8   0   64    9
+256/*              120  8703    16000    4     7   0   64    9
+512/2k<=n          125  8703    16000    5     8   0   64    9
+512/*              120  8703    14000    5     7  -2   64    8
+1024/k<=360        125  8703    18000    5     8  -1   64    8
+1024/k<=550        125  8703    13000    5     8  -1   64    6
+1024/k<=800        124  6079    12000    5     7  -2   64    8
+1024/k<=896        118  6079     9500    5     6  -3   64    8
+1024/*             110  4607     6000    5     5  -4   64    8
+\end{verbatim}
+}
+
+\textbf{Short-list perturbation constants.} Read the following unsigned bytes by row, starting at index zero. They are part of the search schedule only. The systematic code and physical permutation do not depend on them.
+
+{\small
+\begin{verbatim}
+200,165,149,138,130,124,119,115,111,107,104,101, 99, 97, 94, 92,
+     90, 89, 87, 85, 84, 82, 81, 80, 79, 77, 76, 75, 74, 73, 72, 71,
+     70, 69, 68, 67, 67, 66, 65, 64, 63, 63, 62, 61, 60, 60, 59, 58,
+     58, 57, 57, 56, 55, 55, 54, 54, 53, 52, 52, 51, 51, 50, 50, 49,
+     49, 48, 48, 47, 47, 46, 46, 46, 45, 45, 44, 44, 43, 43, 42, 42,
+     42, 41, 41, 40, 40, 40, 39, 39, 38, 38, 38, 37, 37, 37, 36, 36,
+     35, 35, 35, 34, 34, 34, 33, 33, 33, 32, 32, 32, 31, 31, 31, 30,
+     30, 30, 29, 29, 29, 29, 28, 28, 28, 27, 27, 27, 26, 26, 26, 26,
+     25, 25, 25, 24, 24, 24, 24, 23, 23, 23, 22, 22, 22, 22, 21, 21,
+     21, 21, 20, 20, 20, 20, 19, 19, 19, 19, 18, 18, 18, 18, 17, 17,
+     17, 17, 16, 16, 16, 16, 16, 15, 15, 15, 15, 14, 14, 14, 14, 14,
+     13, 13, 13, 13, 12, 12, 12, 12, 12, 11, 11, 11, 11, 10, 10, 10,
+     10, 10,  9,  9,  9,  9,  9,  8,  8,  8,  8,  8,  7,  7,  7,  7,
+      7,  6,  6,  6,  6,  6,  6,  5,  5,  5,  5,  5,  4,  4,  4,  4,
+      4,  3,  3,  3,  3,  3,  3,  2,  2,  2,  2,  2,  1,  1,  1,  1,
+      1,  1,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0
+\end{verbatim}
+}
+
+\textbf{Packed test vectors.} For each shape below fill input byte $i$ with $(37i+1)\bmod256$ starting at zero. Ignore high input padding. Read each output in byte order with the left pair of hexadecimal digits denoting byte zero. An independent implementation of Section~\ref{sec:3} matched the library for this input rule on all 4,465 nontrivial short shapes and 8,352 longer examples. For each length 97 through 1,024 the latter use dimensions two, one eighth, one quarter, one half, three quarters and seven eighths of the length (rounded down), and the length less two, five or eleven. The fixtures exercise the short regime, its upper boundary, the first trellis length, the exact-multiple multiplicity rule and the smooth check increment.
+
+{\small
+\begin{verbatim}
+16/8      8b11
+24/12     05c82c
+64/32     d12080cc 7a1a139e
+96/48     1fd99f82 c2ef7cd0 33ac75a4
+97/13     29 5d5f40eb 44558b8d b0242001
+128/48    6558f3e4 c0a7fe3e c4f8f817 c811ae71
+256/192   6770cbe9 b5a34de7 2b3ddae3 d2e87cc3 1652ba8d 746dfac6 db41bf18 40fd9903
+\end{verbatim}
+}
+
+\textbf{Reproduction order.} First check packed outputs. For a noiseless fixture expand clear and set bits to 32 and $-32$ respectively, use full message equality as a test oracle and require success. Next reject every candidate and check the destination sentinel. Preserve the exact channel bytes across machines. Join the measurements on shape, operation, policy and channel. Compare serialized outcomes before comparing times.
+
+\section{Prior Art Positioning and Attribution}\label{sec:10}
+
+Binary field constructions and reliable-set decoding provide the short-block foundations \cite{r23,r24,r25,r26}. The information set, parity pivot order, scope of the remainder and multiple-of-length puncturing convention distinguish the actual bitstream. The trellis builds on classical dynamic programming, sequential decoding and puncturing \cite{r27,r28,r29}. Its implementation links state-pair differences, stored endpoints, deferred reconstruction, projected syndrome bounds and limited external verification. These details permit independent tests of each transformation.
+
+Checkpointing \cite{r30,r31} trades recomputation for storage. Iterative deepening and list decoding \cite{r32,r33} supply search principles. Here the information dimension sets the arena boundary, and the surviving event count influences the projection. A relaxed syndrome guides traversal while a full check controls emission. The ABI similarly separates exploration from acceptance.
+
+The six identifiers cover the disclosed combinations and alternatives. Numerical results apply only to the stated implementations and experiments. The publication record determines questions of availability and priority.
+
+\begin{thebibliography}{99}\small\setlength{\itemsep}{2pt}
+
+\bibitem{r1} C. A. Taylor, \href{https://github.com/catid/bobcat/releases/tag/v1.0.0}{Bobcat v1.0.0}, commit \texttt{e2f7f5b463596be48db8526dfdc6027a0004939d}, BSD-3-Clause. General C headers and implementation in \texttt{src/\allowbreak fec/\allowbreak }.
+
+\bibitem{r2} C. A. Taylor, Bobcat 1.0.0 (\texttt{v1.0.0}, \texttt{e2f7f5b4}), \texttt{tests/\allowbreak fec/\allowbreak }. See the domain-linearity, ABI, allocation, contract, dogfood-regression and six-target parity tests.
+
+\bibitem{r3} C. A. Taylor, BobcatBounds, \texttt{proofs/\allowbreak bobcat\_bounds/\allowbreak }, including \texttt{Challenge.lean}, \texttt{Solution.lean} and \texttt{AxiomAudit.lean}, Bobcat 1.0.0 (\texttt{v1.0.0}, \texttt{e2f7f5b4}).
+
+\bibitem{r4} {\raggedright C. A. Taylor, Bobcat 1.0.0 (\texttt{v1.0.0}, \texttt{e2f7f5b4}) measurement records, 29 December 2026. Production \texttt{results/\allowbreak bobcat\_fec\_effort\_scaling.csv}, \texttt{results/\allowbreak bobcat\_fec\_latency\_3isa.csv} and \texttt{results/\allowbreak bobcat\_fec\_api\_bler.csv}, with standalone verification, false-accept and cyclic burst experiments. Tables 4, 6, 9--11, 13, 15--16 and 19 specify the experimental populations.\par}
+
+\bibitem{r5} United States Code, \href{https://uscode.house.gov/us/usc/119-124/t35/s102/}{Title 35, \S{} 102}, Conditions for patentability and novelty.
+
+\bibitem{r6} European Patent Office, \href{https://www.epo.org/en/legal/epc/2020/a54.html}{European Patent Convention, Article 54}, Novelty.
+
+\bibitem{r7} World Intellectual Property Organization, Regulations under the Patent Cooperation Treaty, \href{https://www.wipo.int/en/web/pct-system/texts/rules/r33}{Rule 33, Relevant Prior Art}, and \href{https://www.wipo.int/en/web/pct-system/texts/rules/r64}{Rule 64, Prior Art for International Preliminary Examination}.
+
+\bibitem{r8} C. Berrou, A. Glavieux, and P. Thitimajshima, ``Near Shannon limit error-correcting coding and decoding: Turbo-codes (1),'' Proceedings of the IEEE International Conference on Communications, Geneva, 1993, vol. 2, pp. 1064--1070.
+
+\bibitem{r9} C. Berrou, ``Error-correction coding method with at least two systematic convolutional codings in parallel, corresponding iterative decoding method, decoding module and decoder,'' \href{https://patents.google.com/patent/US5446747A/en}{US5446747A}, U.S. filing April 16, 1992, grant August 29, 1995.
+
+\bibitem{r10} Qualcomm, \href{https://www.qualcomm.com/news/releases/2003/11/qualcomm-enters-france-telecoms-turbo-codes-licensing-program-3g}{Qualcomm enters France Telecom's turbo codes licensing program for 3G}, corporate announcement, 2003.
+
+\bibitem{r11} M. Luby, A. Shokrollahi, M. Watson, and T. Stockhammer, \href{https://www.rfc-editor.org/info/rfc5053}{Raptor Forward Error Correction Scheme for Object Delivery}, IETF RFC 5053, October 2007.
+
+\bibitem{r12} M. Luby, A. Shokrollahi, M. Watson, T. Stockhammer, and L. Minder, \href{https://www.rfc-editor.org/info/rfc6330}{RaptorQ Forward Error Correction Scheme for Object Delivery}, IETF RFC 6330, August 2011.
+
+\bibitem{r13} Qualcomm, \href{https://www.qualcomm.com/news/releases/2010/10/qualcomm-unveils-raptorq-product-enhanced-digital-content-delivery}{Qualcomm unveils RaptorQ product for enhanced digital content delivery}, corporate announcement, October 2010.
+
+\bibitem{r14} Internet Engineering Task Force, \href{https://datatracker.ietf.org/ipr/2554/}{Intellectual property rights disclosure 2554}, Qualcomm disclosure concerning RFC 6330 (RaptorQ) and the stated licensing conditions.
+
+\bibitem{r15} W. Macy, E. Debes, Y.-K. Chen, and M. Yeung, ``Method and apparatus for parallel table lookup using SIMD instructions,'' \href{https://patents.google.com/patent/US20040054879A1/en}{US20040054879A1}, application 10/612,592, filed July 1, 2003, published March 18, 2004.
+
+\bibitem{r16} W. Macy, E. Debes, Y.-K. Chen, and M. Yeung, ``Method and apparatus for parallel table lookup using SIMD instructions,'' \href{https://patents.google.com/patent/US7739319B2/en}{US7739319B2}, granted June 15, 2010.
+
+\bibitem{r17} J. S. Plank, K. M. Greenan, and E. L. Miller, ``Screaming fast Galois field arithmetic using Intel SIMD instructions,'' \href{https://www.usenix.org/conference/fast13/technical-sessions/presentation/plank_james_simd}{11th USENIX Conference on File and Storage Technologies (FAST '13)}, February 2013, pp. 299--306.
+
+\bibitem{r18} StreamScale, Inc., \href{https://patents.google.com/patent/US8683296B2/en}{U.S. Patent 8,683,296 B2}, application 13/341,833, filed December 30, 2011, granted March 25, 2014.
+
+\bibitem{r19} J. S. Plank and collaborators, \href{https://web.eecs.utk.edu/\string~jplank/plank/papers/CS-13-716.html}{GF-Complete technical report and software distribution notice}, University of Tennessee, Technical Report CS-13-716.
+
+\bibitem{r20} StreamScale, Inc. v. Cloudera, Inc., U.S. District Court for the Western District of Texas, case 6:21-cv-00198-ADA, \href{https://insight.rpxcorp.com/litigation_documents/14260429}{filed litigation document 44}.
+
+\bibitem{r21} 3GPP and ETSI, \href{https://www.etsi.org/deliver/etsi_ts/138200_138299/138212/16.15.00_60/ts_138212v161500p.pdf}{TS 38.212, NR multiplexing and channel coding}, ETSI TS 138 212, version 16.15.0.
+
+\bibitem{r22} European Telecommunications Standards Institute, \href{https://www.etsi.org/resources/intellectual-property-rights/}{Intellectual property rights policy and declaration resources}.
+
+\bibitem{r23} A. Hocquenghem, ``Codes correcteurs d'erreurs,'' Chiffres, vol. 2, pp. 147--156, 1959.
+
+\bibitem{r24} R. C. Bose and D. K. Ray-Chaudhuri, ``On a class of error correcting binary group codes,'' Information and Control, vol. 3, no. 1, pp. 68--79, 1960.
+
+\bibitem{r25} M. P. C. Fossorier and S. Lin, ``Soft-decision decoding of linear block codes based on ordered statistics,'' IEEE Transactions on Information Theory, vol. 41, no. 5, pp. 1379--1396, 1995. \href{https://doi.org/10.1109/18.412683}{DOI 10.1109/18.412683}.
+
+\bibitem{r26} A. Valembois and M. P. C. Fossorier, \href{https://ieeexplore.ieee.org/document/1291728/}{Box and match techniques applied to soft-decision decoding}, IEEE Transactions on Information Theory, 2004.
+
+\bibitem{r27} A. J. Viterbi, ``Error bounds for convolutional codes and an asymptotically optimum decoding algorithm,'' IEEE Transactions on Information Theory, vol. 13, no. 2, pp. 260--269, 1967. \href{https://doi.org/10.1109/TIT.1967.1054010}{DOI 10.1109/TIT.1967.1054010}.
+
+\bibitem{r28} R. M. Fano, A heuristic discussion of probabilistic decoding, IEEE Transactions on Information Theory, vol. 9, pp. 64--74, 1963.
+
+\bibitem{r29} J. Hagenauer, Rate-compatible punctured convolutional codes and their applications, IEEE Transactions on Communications, vol. 36, pp. 389--400, 1988.
+
+\bibitem{r30} A. Griewank, Achieving logarithmic growth of temporal and spatial complexity in reverse automatic differentiation, Optimization Methods and Software, vol. 1, 1992.
+
+\bibitem{r31} A. Griewank and A. Walther, Algorithm 799, Revolve, an implementation of checkpointing for the reverse or adjoint mode of computational differentiation, ACM Transactions on Mathematical Software, vol. 26, pp. 19--45, 2000.
+
+\bibitem{r32} R. E. Korf, Depth-first iterative-deepening, an optimal admissible tree search, Artificial Intelligence, vol. 27, pp. 97--109, 1985.
+
+\bibitem{r33} G. D. Forney, Jr., ``Exponential error bounds for erasure, list, and decision feedback schemes,'' IEEE Transactions on Information Theory, vol. 14, no. 2, pp. 206--220, 1968. \href{https://doi.org/10.1109/TIT.1968.1054129}{DOI 10.1109/TIT.1968.1054129}.
+
+\bibitem{r34} J.-P. Aumasson and D. J. Bernstein, \href{https://www.aumasson.jp/siphash/siphash.pdf}{SipHash, a fast short-input PRF}, INDOCRYPT, 2012.
+
+\bibitem{r35} J. P. Odenwalder, Optimal Decoding of Convolutional Codes, doctoral dissertation, University of California, Los Angeles, 1970.
+
+\bibitem{r36} K. J. Larsen, \href{https://orbit.dtu.dk/files/4639454/Klarsen.pdf}{Short convolutional codes with maximal free distance for rates 1/2, 1/3, and 1/4}, IEEE Transactions on Information Theory, vol. 19, 1973.
+
+\bibitem{r37} C. J. Clopper and E. S. Pearson, ``The use of confidence or fiducial limits illustrated in the case of the binomial,'' Biometrika, vol. 26, no. 4, pp. 404--413, 1934. \href{https://doi.org/10.1093/biomet/26.4.404}{DOI 10.1093/biomet/26.4.404}.
+
+\bibitem{r38} F. Johansson, \href{https://doi.org/10.1109/TC.2017.2690633}{Arb, efficient arbitrary-precision midpoint-radius interval arithmetic}, IEEE Transactions on Computers, vol. 66, 2017. See also the \href{https://flintlib.org/doc/acb_calc.html}{FLINT documentation} for rigorous numerical integration.
+
+\end{thebibliography}
+
+\end{document}

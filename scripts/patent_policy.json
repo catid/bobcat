@@ -1,0 +1,320 @@
+{
+  "disambiguated_ordinary_subtokens": [
+    "polarity",
+    "polarities"
+  ],
+  "entries_sha256": "1f76e909f478a30602787166a2a9d6f21377302ed5b283ddc1ecce864179b032",
+  "pinned_mentions": [
+    {
+      "byte_length": 7,
+      "col_byte": 60,
+      "family": "SEP_EXCLUDED",
+      "line": 186,
+      "line_sha256": "15f12b360018a703771db5449401f80b31f2930f205b7301981e8c2a9dc44036",
+      "matched_text": "RaptorQ",
+      "path": "docs/papers/04_cleanroom_wireless_radio_fec.tex",
+      "rationale": "Historical patent-encumbrance prior-art reference in published defensive whitepaper"
+    },
+    {
+      "byte_length": 5,
+      "col_byte": 52,
+      "family": "CHANNEL_SPLIT",
+      "line": 208,
+      "line_sha256": "d1e966451311923b0e4e2a52ffc844f9969a8b499ec430abf380ae38f5bb6b5b",
+      "matched_text": "polar",
+      "path": "docs/papers/04_cleanroom_wireless_radio_fec.tex",
+      "rationale": "Historical patent-encumbrance prior-art reference in published defensive whitepaper"
+    },
+    {
+      "byte_length": 13,
+      "col_byte": 11,
+      "family": "CHANNEL_SPLIT",
+      "line": 2635,
+      "line_sha256": "e3888c0647a07503513e41134e100b505809937d91de8ab330b63535c464b2dd",
+      "matched_text": "crosspolarity",
+      "path": "docs/papers/04_cleanroom_wireless_radio_fec.tex",
+      "rationale": "Ordinary signal-polarity compound label in published defensive whitepaper"
+    },
+    {
+      "byte_length": 7,
+      "col_byte": 47,
+      "family": "SEP_EXCLUDED",
+      "line": 3798,
+      "line_sha256": "d70e7eb3565c8fef3cc8a1137f51da64bd2a19bfd3ddce2ff76d43de30e7731b",
+      "matched_text": "RaptorQ",
+      "path": "docs/papers/04_cleanroom_wireless_radio_fec.tex",
+      "rationale": "Historical patent-encumbrance prior-art reference in published defensive whitepaper"
+    },
+    {
+      "byte_length": 7,
+      "col_byte": 70,
+      "family": "SEP_EXCLUDED",
+      "line": 3803,
+      "line_sha256": "fc9cc7585046f170e3c60cf3abc90ad1f5d5f8b6edd14475d16dfa9d47a5add6",
+      "matched_text": "raptorq",
+      "path": "docs/papers/04_cleanroom_wireless_radio_fec.tex",
+      "rationale": "Historical patent-encumbrance prior-art reference in published defensive whitepaper"
+    },
+    {
+      "byte_length": 7,
+      "col_byte": 138,
+      "family": "SEP_EXCLUDED",
+      "line": 3803,
+      "line_sha256": "fc9cc7585046f170e3c60cf3abc90ad1f5d5f8b6edd14475d16dfa9d47a5add6",
+      "matched_text": "RaptorQ",
+      "path": "docs/papers/04_cleanroom_wireless_radio_fec.tex",
+      "rationale": "Historical patent-encumbrance prior-art reference in published defensive whitepaper"
+    },
+    {
+      "byte_length": 7,
+      "col_byte": 41,
+      "family": "SEP_EXCLUDED",
+      "line": 3809,
+      "line_sha256": "779a0a1d9a40391b16aef9a7fecda1caf2f8ddef1dc4de73e7ad8044ad57e435",
+      "matched_text": "RaptorQ",
+      "path": "docs/papers/04_cleanroom_wireless_radio_fec.tex",
+      "rationale": "Historical patent-encumbrance prior-art reference in published defensive whitepaper"
+    },
+    {
+      "byte_length": 7,
+      "col_byte": 157,
+      "family": "SEP_EXCLUDED",
+      "line": 62,
+      "line_sha256": "76cefe604dbacc12a0fea50a964bdee9825519278840401fda05eb3c22559fb2",
+      "matched_text": "RaptorQ",
+      "path": "docs/papers/05_cleanroom_general_bit_fec.tex",
+      "rationale": "Historical patent-encumbrance prior-art reference in published defensive whitepaper"
+    },
+    {
+      "byte_length": 5,
+      "col_byte": 95,
+      "family": "CHANNEL_SPLIT",
+      "line": 66,
+      "line_sha256": "da6cbf3cd9f70a55d4fb69f2488f0ff041657865f2a23632959a93f62d85b80a",
+      "matched_text": "polar",
+      "path": "docs/papers/05_cleanroom_general_bit_fec.tex",
+      "rationale": "Historical patent-encumbrance prior-art reference in published defensive whitepaper"
+    },
+    {
+      "byte_length": 5,
+      "col_byte": 839,
+      "family": "CHANNEL_SPLIT",
+      "line": 68,
+      "line_sha256": "88b860bcc4659fe122926bb5ca5944e357cd98c7de21dc8cf34d80af47fc985d",
+      "matched_text": "polar",
+      "path": "docs/papers/05_cleanroom_general_bit_fec.tex",
+      "rationale": "Historical patent-encumbrance prior-art reference in published defensive whitepaper"
+    },
+    {
+      "byte_length": 7,
+      "col_byte": 887,
+      "family": "SEP_EXCLUDED",
+      "line": 68,
+      "line_sha256": "88b860bcc4659fe122926bb5ca5944e357cd98c7de21dc8cf34d80af47fc985d",
+      "matched_text": "RaptorQ",
+      "path": "docs/papers/05_cleanroom_general_bit_fec.tex",
+      "rationale": "Historical patent-encumbrance prior-art reference in published defensive whitepaper"
+    },
+    {
+      "byte_length": 7,
+      "col_byte": 128,
+      "family": "SEP_EXCLUDED",
+      "line": 1342,
+      "line_sha256": "f77951a6037a7c838cdca968d638c97c0fad910d4f50ed7ed914b657e8b8ccb1",
+      "matched_text": "RaptorQ",
+      "path": "docs/papers/05_cleanroom_general_bit_fec.tex",
+      "rationale": "Historical patent-encumbrance prior-art reference in published defensive whitepaper"
+    },
+    {
+      "byte_length": 7,
+      "col_byte": 94,
+      "family": "SEP_EXCLUDED",
+      "line": 1344,
+      "line_sha256": "75bd94c5ef16ba35f8b1b0e75110a78fb136288652554ab43a56a7f5eb1d963e",
+      "matched_text": "raptorq",
+      "path": "docs/papers/05_cleanroom_general_bit_fec.tex",
+      "rationale": "Historical patent-encumbrance prior-art reference in published defensive whitepaper"
+    },
+    {
+      "byte_length": 7,
+      "col_byte": 162,
+      "family": "SEP_EXCLUDED",
+      "line": 1344,
+      "line_sha256": "75bd94c5ef16ba35f8b1b0e75110a78fb136288652554ab43a56a7f5eb1d963e",
+      "matched_text": "RaptorQ",
+      "path": "docs/papers/05_cleanroom_general_bit_fec.tex",
+      "rationale": "Historical patent-encumbrance prior-art reference in published defensive whitepaper"
+    },
+    {
+      "byte_length": 7,
+      "col_byte": 181,
+      "family": "SEP_EXCLUDED",
+      "line": 1346,
+      "line_sha256": "b118decbbeb41d5b1bfe45c6b373e5197f4a6abef29f84c9f9be731a17396ee1",
+      "matched_text": "RaptorQ",
+      "path": "docs/papers/05_cleanroom_general_bit_fec.tex",
+      "rationale": "Historical patent-encumbrance prior-art reference in published defensive whitepaper"
+    },
+    {
+      "byte_length": 5,
+      "col_byte": 41,
+      "family": "CHANNEL_SPLIT",
+      "line": 1,
+      "line_sha256": "c1c8e6f8388f233a4561923c86b4473ceee068f54f28bbf6b2ba00c07919f911",
+      "matched_text": "Polar",
+      "path": "research/5g_reference_comparison.md",
+      "rationale": "External benchmark-only 3GPP TS 38.212 prior-art reference comparison"
+    },
+    {
+      "byte_length": 5,
+      "col_byte": 232,
+      "family": "CHANNEL_SPLIT",
+      "line": 3,
+      "line_sha256": "8585b0d35b1e6e6690a4f2dd13321b66dae6262f08470cdd6e2456c850b43d44",
+      "matched_text": "Polar",
+      "path": "research/5g_reference_comparison.md",
+      "rationale": "External benchmark-only 3GPP TS 38.212 prior-art reference comparison"
+    },
+    {
+      "byte_length": 5,
+      "col_byte": 60,
+      "family": "CHANNEL_SPLIT",
+      "line": 6,
+      "line_sha256": "55d482da52a257374a498252797a94851946caa13030fba434206ca2c9e0e2c3",
+      "matched_text": "Polar",
+      "path": "research/5g_reference_comparison.md",
+      "rationale": "External benchmark-only 3GPP TS 38.212 prior-art reference comparison"
+    },
+    {
+      "byte_length": 5,
+      "col_byte": 197,
+      "family": "CHANNEL_SPLIT",
+      "line": 6,
+      "line_sha256": "55d482da52a257374a498252797a94851946caa13030fba434206ca2c9e0e2c3",
+      "matched_text": "polar",
+      "path": "research/5g_reference_comparison.md",
+      "rationale": "External benchmark-only 3GPP TS 38.212 prior-art reference comparison"
+    },
+    {
+      "byte_length": 5,
+      "col_byte": 91,
+      "family": "CHANNEL_SPLIT",
+      "line": 12,
+      "line_sha256": "80e58e0ece1c511f135b96378ad0a93b847f012dc152705aeb9b73e09353e77e",
+      "matched_text": "Polar",
+      "path": "research/5g_reference_comparison.md",
+      "rationale": "External benchmark-only 3GPP TS 38.212 prior-art reference comparison"
+    },
+    {
+      "byte_length": 5,
+      "col_byte": 202,
+      "family": "CHANNEL_SPLIT",
+      "line": 23,
+      "line_sha256": "554d466f181a64310b7b274ce6c13ba35be8ba06862947d8c9219238daba26ff",
+      "matched_text": "Polar",
+      "path": "research/5g_reference_comparison.md",
+      "rationale": "External benchmark-only 3GPP TS 38.212 prior-art reference comparison"
+    },
+    {
+      "byte_length": 12,
+      "col_byte": 309,
+      "family": "CHANNEL_SPLIT",
+      "line": 23,
+      "line_sha256": "554d466f181a64310b7b274ce6c13ba35be8ba06862947d8c9219238daba26ff",
+      "matched_text": "polarization",
+      "path": "research/5g_reference_comparison.md",
+      "rationale": "External benchmark-only 3GPP TS 38.212 prior-art reference comparison"
+    },
+    {
+      "byte_length": 5,
+      "col_byte": 50,
+      "family": "CHANNEL_SPLIT",
+      "line": 24,
+      "line_sha256": "f29704740710b5ad0d1349bd3865ee1964e4a80f825a2f01bfea12c96b399bee",
+      "matched_text": "Polar",
+      "path": "research/5g_reference_comparison.md",
+      "rationale": "External benchmark-only 3GPP TS 38.212 prior-art reference comparison"
+    },
+    {
+      "byte_length": 5,
+      "col_byte": 40,
+      "family": "CHANNEL_SPLIT",
+      "line": 25,
+      "line_sha256": "9c9004adf36bec2de340ebb99651705ed01f6787685ddaa24b3b5a3140a10d19",
+      "matched_text": "Polar",
+      "path": "research/5g_reference_comparison.md",
+      "rationale": "External benchmark-only 3GPP TS 38.212 prior-art reference comparison"
+    },
+    {
+      "byte_length": 5,
+      "col_byte": 536,
+      "family": "CHANNEL_SPLIT",
+      "line": 26,
+      "line_sha256": "45edb21f44902293334c238757ad4ce6b2519320dbf5fe2baf94b24c73cc488e",
+      "matched_text": "Polar",
+      "path": "research/5g_reference_comparison.md",
+      "rationale": "External benchmark-only 3GPP TS 38.212 prior-art reference comparison"
+    },
+    {
+      "byte_length": 5,
+      "col_byte": 9,
+      "family": "CHANNEL_SPLIT",
+      "line": 37,
+      "line_sha256": "de2942efb23603ebc91aa802d6325cfbe930ea8ee3f70a46820be7f76ad660b9",
+      "matched_text": "Polar",
+      "path": "research/5g_reference_comparison.md",
+      "rationale": "External benchmark-only 3GPP TS 38.212 prior-art reference comparison"
+    },
+    {
+      "byte_length": 5,
+      "col_byte": 9,
+      "family": "CHANNEL_SPLIT",
+      "line": 38,
+      "line_sha256": "1ab40bf4ca22effde9257756dcde86f4c505b40d9e6f7410df23a33bc5724d5b",
+      "matched_text": "Polar",
+      "path": "research/5g_reference_comparison.md",
+      "rationale": "External benchmark-only 3GPP TS 38.212 prior-art reference comparison"
+    },
+    {
+      "byte_length": 5,
+      "col_byte": 9,
+      "family": "CHANNEL_SPLIT",
+      "line": 39,
+      "line_sha256": "65a776cc91d76fd00bfc0047c3a929f4e71d7ff606e56871b0e4a679df203005",
+      "matched_text": "Polar",
+      "path": "research/5g_reference_comparison.md",
+      "rationale": "External benchmark-only 3GPP TS 38.212 prior-art reference comparison"
+    },
+    {
+      "byte_length": 5,
+      "col_byte": 97,
+      "family": "CHANNEL_SPLIT",
+      "line": 43,
+      "line_sha256": "b957ae2a911b9f893ccf67f0f29402f149fe16fe2f34a8710715ae2a1ac0eaf7",
+      "matched_text": "Polar",
+      "path": "research/5g_reference_comparison.md",
+      "rationale": "External benchmark-only 3GPP TS 38.212 prior-art reference comparison"
+    },
+    {
+      "byte_length": 5,
+      "col_byte": 141,
+      "family": "CHANNEL_SPLIT",
+      "line": 43,
+      "line_sha256": "b957ae2a911b9f893ccf67f0f29402f149fe16fe2f34a8710715ae2a1ac0eaf7",
+      "matched_text": "Polar",
+      "path": "research/5g_reference_comparison.md",
+      "rationale": "External benchmark-only 3GPP TS 38.212 prior-art reference comparison"
+    },
+    {
+      "byte_length": 5,
+      "col_byte": 115,
+      "family": "CHANNEL_SPLIT",
+      "line": 44,
+      "line_sha256": "57b70f4dd028d832e68e64b2808a0af1c9d435aa9ece238b19e580ebc7670ff3",
+      "matched_text": "Polar",
+      "path": "research/5g_reference_comparison.md",
+      "rationale": "External benchmark-only 3GPP TS 38.212 prior-art reference comparison"
+    }
+  ],
+  "version": 1
+}

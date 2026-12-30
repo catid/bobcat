@@ -1,0 +1,28 @@
+{
+  "abi_export_count": 18,
+  "abi_version_node": "BOBCAT_1.0",
+  "anchor_heading": "### Repo Spec Anchor (Compaction-Proof \u2014 Edit Only on Explicit User Instruction)",
+  "anchor_section_sha256": "eeea3bbdd606599e5f89bef1ac88d1e72d57d50ca7bae0b414211b0aef166da2",
+  "required_bullets": [
+    "- **Core Invariants.**",
+    "- **Acceptance invariant.**",
+    "- **HARD PATENT BAN.**",
+    "- **Banned Regressions.**",
+    "- **Primary Floors.**"
+  ],
+  "rules_heading": "### Mandatory Anti-Regression Rules (No Exceptions)",
+  "sd_abi_export_count": 67,
+  "sd_abi_version_node": "BOBCAT_SOFT_DECISION_1.0",
+  "selectors": [
+    "Auto",
+    "Scalar",
+    "SSSE3",
+    "AVX2",
+    "AVX2_GFNI",
+    "AVX512",
+    "AVX512_GFNI",
+    "ARMv8.0-A NEON",
+    "WASM_SIMD128"
+  ],
+  "version": 1
+}

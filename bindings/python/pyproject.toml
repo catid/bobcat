@@ -1,0 +1,60 @@
+[build-system]
+requires = ["setuptools>=64", "wheel", "cmake>=3.22"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "purrfec-bobcat"
+version = "1.0.0"
+description = "Zero-allocation arbitrary-(n, k) bit-level soft/hard FEC, Layer-2 channel helpers, and soft_decision standards suite (BOBCAT_1.0)"
+readme = "README.md"
+license = { text = "BSD-3-Clause" }
+requires-python = ">=3.9"
+authors = [
+    { name = "Christopher A. Taylor" },
+]
+keywords = [
+    "fec",
+    "forward-error-correction",
+    "soft-decision",
+    "ldpc",
+    "viterbi",
+    "golay",
+    "bch",
+    "reed-solomon",
+    "osd",
+    "tpc",
+]
+classifiers = [
+    "Development Status :: 5 - Production/Stable",
+    "Intended Audience :: Developers",
+    "Intended Audience :: Science/Research",
+    "Operating System :: POSIX :: Linux",
+    "Operating System :: MacOS",
+    "Operating System :: Microsoft :: Windows",
+    "Programming Language :: C",
+    "Programming Language :: C++",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.9",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Communications :: Ham Radio",
+    "Topic :: Scientific/Engineering",
+    "Topic :: Software Development :: Libraries",
+]
+
+[project.urls]
+Homepage = "https://purrfec.com"
+Repository = "https://github.com/catid/bobcat"
+Issues = "https://github.com/catid/bobcat/issues"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["bobcat*"]
+
+[tool.setuptools.package-data]
+bobcat = ["_libbobcat*.so", "_libbobcat*.dylib", "_libbobcat*.dll", "_libbobcat*.pyd"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
