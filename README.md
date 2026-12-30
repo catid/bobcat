@@ -83,7 +83,7 @@ A CRC detects accidental errors. For a keyed check, use your own MAC callback or
 ## Set a receiver budget
 
 - **Max effort** sets a ceiling. Start with `DEEP`, the default, or choose `BALANCED`, `FAST` or `ULTRA_FAST`. A verified candidate can end the search early.
-- **Memory** belongs to the caller. Reserve up to 512 KiB per active decode, request `BOBCAT_FLAG_LOW_RAM_32K` for a 32 KiB limit, or pass `BOBCAT_FLAG_GREEDY_ONLY` for an 8 KiB clean-link pre-pass. Static builds emit `0 B` of `.bss`, make no heap allocations, and support `-DBOBCAT_SLIM_ZT=ON` (`135.9 KiB` raw / `36.7 KiB` Brotli-11 freestanding WASM SIMD128 at `-Oz`).
+- **Memory** belongs to the caller. Reserve up to 512 KiB per active decode, request `BOBCAT_FLAG_LOW_RAM_32K` for a 32 KiB limit, or pass `BOBCAT_FLAG_GREEDY_ONLY` for an 8 KiB clean-link pre-pass. Static builds emit `0 B` of `.bss`, make no heap allocations, and support `-DBOBCAT_SLIM_ZT=ON` (`207.3 KiB` raw / `52.3 KiB` Brotli-11 freestanding WASM SIMD128 at `-Oz`).
 - **Portability** comes from six bit-FEC implementations. Automatic dispatch selects scalar, SSSE3, AVX2, AVX-512BW, ARMv8.0-A NEON or freestanding WebAssembly SIMD128 as available, with bit-exact cross-target output parity.
 
 ## Measurements
@@ -92,16 +92,16 @@ Median soft decode time in **µs per frame** at +6 dB, with the default deep cei
 
 | n/k in bits | AVX-512 | NEON | SIMD128 |
 | --- | ---: | ---: | ---: |
-| 96/48 | 3.666 | 5.280 | 5.728 |
-| 512/256 | 2.864 | 3.552 | 4.767 |
-| 1024/512 | 5.188 | 6.496 | 8.723 |
-| 4096/2048 | 68.813 | 78.048 | 68.833 |
+| 96/48 | 0.380 | 0.448 | 0.441 |
+| 512/256 | 0.891 | 1.664 | 1.382 |
+| 1024/512 | 2.754 | 2.336 | 2.173 |
+| 4096/2048 | 68.833 | 70.944 | 60.049 |
 
-Across [865,000 block-error trials](results/bobcat_fec_api_bler.csv), Bobcat delivered 832,073 correct messages and rejected 32,927 frames. The run recorded **zero wrong deliveries and zero hot allocations**. Across [20 shapes and five receiver modes](results/bobcat_fec_effort_scaling.csv), the median gap to the PPV-List64 finite-blocklength limit at 1% block error rate is +0.11 dB for `DEEP`, +0.13 dB for `BALANCED`, +0.21 dB for `FAST`, +0.30 dB for `LOW_RAM_32K`, and +0.33 dB for `ULTRA_FAST`.
+Across [865,000 block-error trials](results/bobcat_fec_api_bler.csv), Bobcat delivered 832,037 correct messages and rejected 32,963 frames. The run recorded **zero wrong deliveries and zero hot allocations**. Across [20 shapes and five receiver modes](results/bobcat_fec_effort_scaling.csv), the median gap to the PPV-List64 finite-blocklength limit at 1% block error rate is +0.10 dB for `DEEP`, +0.13 dB for `BALANCED`, +0.21 dB for `FAST`, +0.30 dB for `LOW_RAM_32K`, and +0.33 dB for `ULTRA_FAST`.
 
-Against an external [3GPP TS 38.212 5G NR control-channel list reference](research/5g_reference_comparison.md) across [29 shapes from `2/1` to `1024/1008`](research/5g_extended_controls.csv), `DEEP` and `BALANCED` sweep all 22 in-spec 5G NR shapes (`64/48` to `1024/896`) at a matched 64-call Sip40 budget over `L = 32` (299 KiB), while `LOW_RAM_32K` wins 21 of 22 in 9.3× less memory (32 KiB) and sweeps all 7 non-power-of-2 fractional shapes (`96/48` to `768/512`) even against `L = 128` (1.16 MiB). `DEEP` (512 KiB) also sweeps `L = 128` 22 of 22 at matched `B = 64` (20 of 22 vs full-list `B = 129`), cuts 1024/512 waterfall p99 latency from 2,085 µs to 734 µs (`FAST` finishes `600/350` in 281 µs vs 1,603 µs), and extends seamlessly down to `2/1` (`0.03 µs` exact ML) and `8/4` (`0.71 µs` Extended Hamming) and up to rate `63/64` (`1024/1008`, `8.1 µs` clean p50) outside 5G NR's code-size and `R ≤ 7/8` limits.
+Against an external [3GPP TS 38.212 5G NR control-channel list reference](research/5g_reference_comparison.md) across [33 shapes from `2/1` to `2048/1920`](research/5g_extended_controls.csv), `DEEP`, `BALANCED`, and `FAST` sweep all 22 in-spec 5G NR shapes (`64/48` to `1024/896`) at a matched 64-call Sip40 budget over `L = 32` (299 KiB), while `LOW_RAM_32K` wins 21 of 22 in 9.3× less memory (32 KiB) and sweeps all 7 non-power-of-2 fractional shapes (`96/48` to `768/512`) even against `L = 128` (1.16 MiB). `DEEP` and `BALANCED` (512 KiB) also sweep `L = 128` 22 of 22 at matched `B = 64` (20 of 22 for `DEEP` vs full-list `B = 129`), `DEEP` cuts 1024/512 waterfall p99 latency from 2,085 µs to 483 µs (`FAST` finishes `1024/512` in 99 µs and `96/48` in 78 µs), and the same API extends down to `2/1` (`0.03 µs` exact ML) and `32/16` (`0.37 µs` exact ML p99), up to rate `63/64` (`1024/1008`, +0.10 dB from PPV-List64 in 401 µs p99), and out to `n = 2,048` (`2048/1024` `FAST` 498 µs p99) beyond 5G NR's `R ≤ 7/8` and `N_max = 1,024` control-channel limits.
 
-![Effort scaling across 29 code shapes from n = 2 to 1,024 (R = 1/8 to 63/64) against finite-blocklength PPV bounds, 3GPP 5G NR controls, and quiet single-core latency](docs/charts/bobcat_fec_effort_scaling.png)
+![Effort scaling across 33 code shapes from n = 2 to 2,048 (R = 1/8 to 63/64) against finite-blocklength PPV bounds, 3GPP 5G NR controls, and quiet single-core latency](docs/charts/bobcat_fec_effort_scaling.png)
 
 ![Bit-FEC latency across frame sizes and search settings](docs/charts/bobcat_fec_latency_3isa.png)
 
