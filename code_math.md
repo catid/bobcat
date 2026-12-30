@@ -2,13 +2,13 @@
 
 ## Bit FEC scratch layout
 
-A bit-FEC call has no compiled plan. [`bobcat_scratch_bytes`](src/fec/api.cpp#L1520-L1554) gives the allocation contract (524,288 B default, 32,768 B for `BOBCAT_FLAG_LOW_RAM_32K`, `n ≤ 96` or `-DBOBCAT_SLIM_ZT=ON`, and 8,192 B for single-block Zero-Tail, identity or repetition with `BOBCAT_FLAG_GREEDY_ONLY`, which uses a 4,352 B `CleanGreedyOnlyScratch` slice). [`decode_common_entry`](src/fec/api.cpp#L1211-L1290) validates options, disjoint buffers and alignment before decoding. Both larger and smaller allocations start on a 64-byte boundary. Static archives emit `0 B` of `.bss` across x86-64, ARM64 and WebAssembly.
+A bit-FEC call has no compiled plan. [`bobcat_scratch_bytes`](src/fec/api.cpp#L1627-L1661) gives the allocation contract (524,288 B default, 32,768 B for `BOBCAT_FLAG_LOW_RAM_32K`, `n ≤ 96` or `-DBOBCAT_SLIM_ZT=ON`, and 8,192 B for single-block Zero-Tail (`97 ≤ n ≤ 1,024`), identity or repetition with `BOBCAT_FLAG_GREEDY_ONLY`; other shapes with that flag use 32,768 B, which uses a 4,352 B `CleanGreedyOnlyScratch` slice). [`decode_common_entry`](src/fec/api.cpp#L1318-L1484) validates options, disjoint buffers and alignment before decoding. Both larger and smaller allocations start on a 64-byte boundary. The primary `libbobcat` static archive emits `0 B` of `.bss` across x86-64, ARM64 and WebAssembly (the `libbobcat_soft_decision` companion keeps an `8 B` dispatch cache).
 
 The tables give byte offsets and `sizeof` values from a native LP64 build of the scalar translation unit. These private layouts describe the implementation. Allocate the full queried size even when the active solver uses less.
 
 ### Main trellis solver
 
-The [`C1WorkspaceT` fields](src/fec/detail/fec_fast_u8.inl#L2286-L2296) occupy **518,784 B** with padding in this build. That fits the 519,296 B design budget. The [compile-time ceiling](src/fec/detail/fec_tu_body.inl#L85-L99) is 520,192 B, and callers reserve 524,288 B for this mode.
+The [`C1WorkspaceT` fields](src/fec/detail/fec_fast_u8.inl#L2286-L2296) occupy **518,784 B** with padding in this build. That fits the 519,296 B design budget. The [compile-time ceiling](src/fec/detail/fec_tu_body.inl#L88-L108) is 520,192 B, and callers reserve 524,288 B for this mode.
 
 | Offset | Bytes | Contents |
 | ---: | ---: | --- |
@@ -20,9 +20,9 @@ The [`C1WorkspaceT` fields](src/fec/detail/fec_fast_u8.inl#L2286-L2296) occupy *
 | 518,336 | 384 | Three 128-byte messages, `u_ml`, `u_base` and `u_cand` |
 | 518,720 | 1 | `base_ready`, then final alignment padding |
 
-The [builder](src/fec/detail/fec_fast_u8.inl#L2220-L2250) uses 107,968 B at the start of the arena and a 330,304 B bank above it. At full width one signed gap per state pair takes 1,024 B per tick. Packed decisions take 256 B per tick. Replaying windows lets the builder retain the decisions as it releases the gaps.
+The [builder](src/fec/detail/fec_fast_u8.inl#L2551-L2569) uses 108,480 B at the start of the arena and a 329,792 B bank above it. At full width one signed gap per state pair takes 1,024 B per tick. Packed decisions take 256 B per tick. Replaying windows lets the builder retain the decisions as it releases the gaps.
 
-During search, the last `256 × k` bytes of the arena hold message decision rows. The lower region holds a bound table and an explicit search stack. [Selection](src/fec/detail/fec_fast_u8.inl#L3108-L3140) considers message length, graph size, policy and syndrome width so the two regions fit.
+During search, the last `256 × k` bytes of the arena hold message decision rows. The lower region holds a bound table and an explicit search stack. [Selection](src/fec/detail/fec_fast_u8.inl#L3647-L3675) considers message length, graph size, policy and syndrome width so the two regions fit.
 
 ### Compact trellis solver
 
@@ -36,13 +36,13 @@ The [`C2L1WorkspaceT` layout](src/fec/detail/fec_fast_u8.inl#L3790-L3800) occupi
 | 9,648 | 904 | Seen candidates |
 | 10,560 | 19,320 / 21,184 / 20,800 | Fano scratch, checkpoint builder or candidate search |
 
-[Long frames](src/fec/api.cpp#L860-L920) reuse a smaller per-block slice. The 32 KiB layout reserves 23,808 B for a solver, 8,192 B for the assembled message and 768 B for six alternatives. The 512 KiB layout reserves 521,216 B for a solver and 3,072 B for eight sets of three alternatives. In that mode the 8,192-byte message buffer is on the stack.
+[Long frames](src/fec/api.cpp#L1060-L1070) reuse a smaller per-block slice. The 32 KiB layout reserves 23,808 B for a solver, 8,192 B for the assembled message and 768 B for six alternatives. The 512 KiB layout reserves 521,216 B for a solver and 3,072 B for eight sets of three alternatives. In that mode the 8,192-byte message buffer is on the stack.
 
 ### From the caller to a verified message
 
-The [five bit-FEC slots](src/fec/internal.hpp#L56-L82) are `decode_single_block`, `boxplus_q4_array`, `combine_xor_q4`, `glare_filter_q4` and `glare_filter_quads224_q4`. Encoding, single-value box-plus and Sip40 framing enter through [`api.cpp`](src/fec/api.cpp). Cold single-block identity and cycled low-rate paths are factored into `noinline` helpers so bit-FEC kernel translation units stay within a 5,376 B per-function stack frame (9,456 B overall repository maximum, strictly within the 12,288 B gate). The bit decoder uses the caller's callback. Its list graph and scratch are private to this call.
+The [five bit-FEC slots](src/fec/internal.hpp#L56-L82) are `decode_single_block`, `boxplus_q4_array`, `combine_xor_q4`, `glare_filter_q4` and `glare_filter_quads224_q4`. Encoding, single-value box-plus and Sip40 framing enter through [`api.cpp`](src/fec/api.cpp). Cold single-block identity and cycled low-rate paths are factored into `noinline` helpers so bit-FEC kernel translation units stay within a 5,456 B per-function stack frame with GCC 13 `-O3` (11,488 B repository-wide maximum in `decode_multi_subblocks`, strictly within the 12,288 B gate). The bit decoder uses the caller's callback. Its list graph and scratch are private to this call.
 
-[The effort schedule](src/fec/detail/fec_tu_body.inl#L1227-L1290) selects the policy before building the target graph. On this path, `FAST` builds once and walks the target directly if needed. For `BALANCED` and `DEEP`, frames up to 512 bits at rate 1/2 or below also go straight to the target graph.
+[The effort schedule](src/fec/detail/fec_tu_body.inl#L1699-L1830) selects the policy before building the target graph. On this path, `FAST` builds once and walks the target directly if needed. For `BALANCED` and `DEEP`, frames up to 512 bits at rate 1/2 or below also go straight to the target graph.
 
 Other shapes can use a preliminary ultra-fast probe. Later walks share the prepared target graph. See [the equations](docs/math/08-general-bit-fec-and-list-search.md#projected-syndromes-and-ida) for the bound used by each walk.
 

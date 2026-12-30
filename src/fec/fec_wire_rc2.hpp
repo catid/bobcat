@@ -17,8 +17,10 @@
  *      high-rate `k > floor(7n/8)` coverage).
  *      `wire_params(n, k)` is cleanly modularized here for drop-in parameter updates.
  *   5. `n_bits > 1,024` (`2 <= k_bits < n_bits <= 65,536`): Balanced sub-block split
- *      `S = (n_bits + 1023) / 1024`, `n_i in [512, 1024]`, `k_i = floor((i+1)*K/S) - floor(i*K/S)`,
- *      globally interleaved across `n_bits` with `stride_u32(n_bits)`.
+ *      `S = (n_bits + 1023) / 1024`, `n_i in [512, 1024]`, `k_i = floor((i+1)*K/S) - floor(i*K/S)`
+ *      (or parity-deficit `k_i = n_i - (floor((i+1)*(n-K)/S) - floor(i*(n-K)/S))` whenever
+ *      independent floor cuts would yield `k_i > n_i`), globally interleaved across `n_bits`
+ *      with `stride_u32(n_bits)`.
  *
  * Statutory Prior-Art Provenance (`100% <= 31 Dec 2005`):
  *   - Hocquenghem (1959), Bose & Ray-Chaudhuri (1960), Wagner (1966), Forney (1966),
@@ -269,6 +271,7 @@ inline constexpr uint8_t kWireDeBruijnMsb64[64] = {
 };
 
 inline int msb64_wire(uint64_t x) noexcept {
+#if defined(__x86_64__) || defined(_M_X64)
     x |= x >> 1u;
     x |= x >> 2u;
     x |= x >> 4u;
@@ -280,6 +283,9 @@ inline int msb64_wire(uint64_t x) noexcept {
     __asm__("" : "+r"(idx));
 #endif
     return static_cast<int>(kWireDeBruijnMsb64[idx]);
+#else
+    return 63 - __builtin_clzll(x);
+#endif
 }
 
 } // namespace formula
@@ -411,6 +417,39 @@ BOBCAT_WIRE_SCALAR_FN __attribute__((noinline)) inline void build_short_ebch_nk(
         }
 
         const uint64_t info_mask0 = (~par_mask0) & mask0;
+        uint64_t pm = par_mask0;
+        if (n_in > 32 && out.m >= 16) {
+            // (Dense case only.) Gather parity rows in descending pivot order, then one branchless 64x64 GF(2) bit-matrix
+            // transpose turns row r / column col into the systematic parity word of info column col.
+            uint64_t T[64];
+            int r = 0;
+            for (; r < out.m; ++r) {
+                const int pc = formula::msb64_wire(pm);
+                pm ^= (uint64_t{1} << pc);
+                out.sys_perm[out.k + r] = perm_init[pc];
+                T[r] = H0[col_to_raw[pc]] & info_mask0;
+            }
+            for (; r < 64; ++r) T[r] = 0ULL;
+            uint64_t tm = 0x00000000FFFFFFFFULL;
+            for (int j = 32; j != 0; j >>= 1, tm ^= (tm << j)) {
+                for (int kk = 0; kk < 64; kk = ((kk | j) + 1) & ~j) {
+                    const uint64_t t = ((T[kk] >> j) ^ T[kk | j]) & tm;
+                    T[kk] ^= (t << j);
+                    T[kk | j] ^= t;
+                }
+            }
+            int info_cnt = 0;
+            uint64_t im = info_mask0;
+            while (im != 0ULL) {
+                const int col = formula::ctz64_wire(im);
+                im &= (im - 1ULL);
+                out.sys_perm[info_cnt] = perm_init[col];
+                out.r_words[info_cnt][0] = T[col];
+                out.r_words[info_cnt][1] = 0ULL;
+                ++info_cnt;
+            }
+            return;
+        }
         uint8_t col_to_info[64];
         int info_cnt = 0;
         uint64_t im = info_mask0;
@@ -423,7 +462,6 @@ BOBCAT_WIRE_SCALAR_FN __attribute__((noinline)) inline void build_short_ebch_nk(
             out.r_words[info_cnt][1] = 0ULL;
             ++info_cnt;
         }
-        uint64_t pm = par_mask0;
         for (int r = 0; r < out.m; ++r) {
             const int pc = formula::msb64_wire(pm);
             pm ^= (uint64_t{1} << pc);
@@ -1097,11 +1135,12 @@ inline bool encode_packed_bits(uint32_t n_bits, uint32_t k_bits,
         if (!encode_single_block_u64(static_cast<int>(ni), static_cast<int>(ki), u_sub, tx_sub)) {
             return false;
         }
+        uint32_t phys = geom.phys_wire_pos(noff);
+        const uint32_t st = geom.global_stride;
         for (uint32_t j = 0u; j < ni; ++j) {
-            if (tx_sub[j] & 1u) {
-                const uint32_t phys = geom.phys_wire_pos(noff + j);
-                codeword_bytes[phys >> 3u] |= static_cast<uint8_t>(1u << (phys & 7u));
-            }
+            codeword_bytes[phys >> 3u] |= static_cast<uint8_t>((tx_sub[j] & 1u) << (phys & 7u));
+            phys += st;
+            if (phys >= n_bits) phys -= n_bits;
         }
     }
     return true;

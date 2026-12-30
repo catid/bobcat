@@ -207,7 +207,8 @@ static inline bool effort_valid(bobcat_effort_t effort) noexcept {
 
 static inline void compute_multi_sb_stage_caps(
     bobcat_effort_t max_eff, uint32_t total,
-    uint32_t &uf_cap, uint32_t &fast_cap, uint32_t &bal_cap, uint32_t &deep_cap) noexcept {
+    uint32_t &uf_cap, uint32_t &fast_cap, uint32_t &bal_cap, uint32_t &deep_cap,
+    uint32_t subblocks = 1u) noexcept {
     uf_cap = 0u;
     fast_cap = 0u;
     bal_cap = 0u;
@@ -216,13 +217,14 @@ static inline void compute_multi_sb_stage_caps(
         uf_cap = total;
         return;
     }
+    const uint32_t wide_uf = (subblocks >= 4u && total >= 32u) ? 12u : 4u;
     if (max_eff == BOBCAT_EFFORT_FAST) {
-        uf_cap = (total > 4u) ? 4u : ((total > 1u) ? (total / 2u) : 0u);
+        uf_cap = (total > 4u) ? wide_uf : ((total > 1u) ? (total / 2u) : 0u);
         fast_cap = total;
         return;
     }
     if (max_eff == BOBCAT_EFFORT_BALANCED) {
-        uf_cap = (total > 8u) ? 4u : ((total > 2u) ? (total / 3u) : 0u);
+        uf_cap = (total > 8u) ? wide_uf : ((total > 2u) ? (total / 3u) : 0u);
         bal_cap = total;
         return;
     }
@@ -230,7 +232,7 @@ static inline void compute_multi_sb_stage_caps(
     uint32_t avail = (capped > 8u) ? (capped - 8u) : 0u;
     if (avail > 16u) avail = 16u;
     bal_cap = avail;
-    uf_cap = (bal_cap >= 8u) ? 4u : (bal_cap / 2u);
+    uf_cap = (bal_cap >= 8u) ? wide_uf : (bal_cap / 2u);
     deep_cap = total;
 }
 
@@ -1187,7 +1189,7 @@ __attribute__((noinline)) static bobcat_status_t decode_multi_subblocks(
     }
 
     uint32_t ufast_cap = 0u, fast_cap = 0u, bal_cap = 0u, deep_cap = 0u;
-    compute_multi_sb_stage_caps(eff_opts.effort, verify_cap, ufast_cap, fast_cap, bal_cap, deep_cap);
+    compute_multi_sb_stage_caps(eff_opts.effort, verify_cap, ufast_cap, fast_cap, bal_cap, deep_cap, geom.subblocks);
     if (eff_opts.effort == BOBCAT_EFFORT_DEEP && geom.subblocks >= 4u && verify_cap > 24u) {
         // Reserve 16 whole-frame checks (>= 8) for DEEP while giving BALANCED Chase enough headroom
         // before DEEP overwrites `wp` across multi-subblock frames (`S >= 4`).
@@ -1253,11 +1255,9 @@ __attribute__((noinline)) static bobcat_status_t decode_multi_subblocks(
             }
             order[j] = cur;
         }
-        const uint32_t lim = (!low_ram && next_eff == BOBCAT_EFFORT_DEEP && geom.subblocks <= 16u)
+        const uint32_t lim = (geom.subblocks < uint32_t(max_weak_slots))
                                  ? geom.subblocks
-                                 : ((geom.subblocks < uint32_t(max_weak_slots))
-                                        ? geom.subblocks
-                                        : static_cast<uint32_t>(max_weak_slots));
+                                 : static_cast<uint32_t>(max_weak_slots);
         for (uint32_t i = 0u; i < lim; ++i) {
             const uint32_t sb = order[i];
             if (static_cast<int>(sb_eff[sb]) < static_cast<int>(next_eff)) {

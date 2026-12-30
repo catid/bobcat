@@ -2129,7 +2129,7 @@ struct alignas(64) GraphSearchT {
     fill_bytes_u8(lower[0], 255u, SynDim);
     skip[0] = 0;
     if (prep_n <= 0 || g.root <= 0 || g.root > g.n) return;
-    if constexpr (SynDim >= 64) {
+    if constexpr (SynDim >= 64 && Cap >= 3072) {
       zero_bytes_u8(skip, static_cast<size_t>(prep_n + 1) * sizeof(U16));
       skip[g.root] = 1u;
       for (int i = prep_n; i >= 1; --i) {
@@ -2150,7 +2150,7 @@ struct alignas(64) GraphSearchT {
       __m512i prev_v1       = _mm512_set1_epi8(-1);
       int prev_i            = -1;
       for (int i = 1; i <= prep_n; ++i) {
-        if (!skip[i]) continue;
+        if constexpr (Cap >= 3072) { if (!skip[i]) continue; }
         const EventT a = g.e[i];
         const U16 aw   = a.win_id();
         const U16 al   = a.lose_id();
@@ -2256,7 +2256,7 @@ struct alignas(64) GraphSearchT {
           16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31);
       __m256i prev_v         = _mm256_set1_epi8(-1);
       for (int i = 1; i <= prep_n; ++i) {
-        if constexpr (SynDim >= 64) { if (!skip[i]) continue; }
+        if constexpr (SynDim >= 64 && Cap >= 3072) { if (!skip[i]) continue; }
         const EventT a = g.e[i];
         const U16 aw   = a.win_id();
         const U16 al   = a.lose_id();
@@ -2320,7 +2320,7 @@ struct alignas(64) GraphSearchT {
     }
 #else
     for (int i = 1; i <= prep_n; ++i) {
-      if constexpr (SynDim >= 64) { if (!skip[i]) continue; }
+      if constexpr (SynDim >= 64 && Cap >= 3072) { if (!skip[i]) continue; }
       const EventT a = g.e[i];
       const U16 aw   = a.win_id();
       const U16 al   = a.lose_id();
@@ -2457,7 +2457,7 @@ static inline constexpr U8HalfGapPolicy policy_ultra_fast_nk(int n, int k) noexc
 static inline constexpr U8HalfGapPolicy policy_fast_nk(int n, int k) noexcept {
   if (n <= 128) {
     return (2 * k <= n) ? U8HalfGapPolicy{ 98, 2047, 1020, 8, 8,  0, 64, 9}
-                        : U8HalfGapPolicy{ 94, 1664,  920, 8, 6,  0, 56, 9};
+                        : U8HalfGapPolicy{ 94, 1535,  960, 8, 6,  0, 64, 9};
   }
   if (n <= 256) {
     return (2 * k <= n) ? U8HalfGapPolicy{112, 1535, 1550, 5, 8,  0, 64, 9}
@@ -2713,7 +2713,7 @@ struct alignas(64) C1WorkspaceT {
   }
 
   template <class Ops, bool MLe4, bool UseLink16 = false>
-#if (BOBCAT_FEC_TU_ISA == 4) || (!defined(__clang__) && (BOBCAT_FEC_TU_ISA == 3))
+#if BOBCAT_FEC_TU_ISA == 4
   __attribute__((noinline))
 #else
   inline
@@ -2753,8 +2753,8 @@ struct alignas(64) C1WorkspaceT {
           const __m512i hi0 = _mm512_max_epu8(x0, y0);
           const U64 w0      = _mm512_cmpgt_epu8_mask(y0, x0);
           const U64 fm0     = _mm512_cmpge_epu8_mask(lo0, v_cut);
-          _mm512_storeu_si512(dst + j, hi0);
-          if (fm0 != 0ULL) _mm512_storeu_si512(b.room + j, lo0);
+          _mm512_storeu_si512(dst + j,    hi0);
+          _mm512_storeu_si512(b.room + j, lo0);
           dec_out[j >> 6]     = w0;
           b.fork_mask[j >> 6] = fm0;
 
@@ -2764,8 +2764,8 @@ struct alignas(64) C1WorkspaceT {
           const __m512i hi1 = _mm512_max_epu8(x1, y1);
           const U64 w1      = _mm512_cmpgt_epu8_mask(y1, x1);
           const U64 fm1     = _mm512_cmpge_epu8_mask(lo1, v_cut);
-          _mm512_storeu_si512(dst + h + j, hi1);
-          if (fm1 != 0ULL) _mm512_storeu_si512(b.room + h + j, lo1);
+          _mm512_storeu_si512(dst + h + j,    hi1);
+          _mm512_storeu_si512(b.room + h + j, lo1);
           dec_out[(h + j) >> 6]     = w1;
           b.fork_mask[(h + j) >> 6] = fm1;
           any_fork |= (fm0 | fm1);
@@ -2901,9 +2901,74 @@ struct alignas(64) C1WorkspaceT {
       U16       *p_dst = paths16_buf(b, t);
       const U16 *p_src = paths16_buf(b, t + 1);
       const U16  col16 = static_cast<U16>(col_shifted);
+#if BOBCAT_FEC_TU_ISA == 3
+      const __m512i zip_lo  = _mm512_load_si512(kAvx512TabU8.ev_zip_lo);
+      const __m512i zip_hi  = _mm512_load_si512(kAvx512TabU8.ev_zip_hi);
+      const __m512i inc16   = _mm512_load_si512(kAvx512TabU8.id_inc16);
+      const __m512i vcol16  = _mm512_set1_epi32(static_cast<int>(col16));
+      const __m512i v_u16m  = _mm512_set1_epi32(0x0000FFFF);
+      const __m512i v_idmsk = _mm512_set1_epi32(0x000001FF);
+      const __m512i v_himsk = _mm512_set1_epi32(0x0000FE00);
+      const __m512i v_rad1  = _mm512_set1_epi32(radius + 1);
+      const __m512i v_63    = _mm512_set1_epi32(63);
+      const __m512i v_127   = _mm512_set1_epi32(127);
+      const __m512i v_255   = _mm512_set1_epi32(255);
+      const __m512i v_tick  = _mm512_set1_epi32(mn_i(1023, t) & 1023);
+      const __m512i v_zero  = _mm512_setzero_si512();
+#endif
       for (int w = 0; w < fwords && graph.n < cap; ++w) {
         U64 fm = b.fork_mask[w];
         if (fm == 0ULL) continue;
+#if BOBCAT_FEC_TU_ISA == 3
+        if (s >= 64 && graph.n + 64 <= cap && (fm & (fm - 1ULL)) != 0ULL) {
+          const U64 w_dec  = dec_out[w];
+          const int base_j = w << 6;
+          const int half_j = base_j & (h - 1);
+          for (int c = 0; c < 4; ++c) {
+            const unsigned m16_u = static_cast<unsigned>((fm >> (16 * c)) & 0xFFFFu);
+            if (m16_u == 0u) continue;
+            const __mmask16 m16 = static_cast<__mmask16>(m16_u);
+            const __mmask16 w16 = static_cast<__mmask16>((w_dec >> (16 * c)) & 0xFFFFu);
+            const int cnt = static_cast<int>(kAvx512TabU8.popcnt8[m16_u & 0xFFu] +
+                                             kAvx512TabU8.popcnt8[m16_u >> 8u]);
+            const int off   = base_j + 16 * c;
+            const int p_off = 2 * (half_j + 16 * c);
+
+            const __m512i x01 = _mm512_loadu_si512(p_src + p_off);
+            const __m512i ev  = _mm512_and_si512(x01, v_u16m);
+            const __m512i od  = _mm512_xor_si512(_mm512_srli_epi32(x01, 16), vcol16);
+            const __m512i nrm = _mm512_mask_blend_epi32(w16, ev, od);
+            const __m512i alt = _mm512_mask_blend_epi32(w16, od, ev);
+
+            const __m512i vlo = _mm512_cvtepu8_epi32(_mm_loadu_si128(reinterpret_cast<const __m128i *>(b.room + off)));
+            const __m512i vhi = _mm512_cvtepu8_epi32(_mm_loadu_si128(reinterpret_cast<const __m128i *>(dst + off)));
+            const __m512i vdl = _mm512_and_si512(_mm512_sub_epi32(vhi, vlo), v_255);
+            const __m512i vsc = _mm512_min_epi32(v_63, _mm512_srli_epi32(_mm512_max_epi32(v_zero, _mm512_sub_epi32(v_rad1, vlo)), 1));
+            const __m512i vdf = _mm512_and_si512(_mm512_srli_epi32(_mm512_xor_si512(nrm, alt), 9), v_127);
+
+            const __m512i dw_lo = _mm512_or_si512(
+                _mm512_and_si512(nrm, v_idmsk),
+                _mm512_slli_epi32(_mm512_and_si512(alt, v_idmsk), 16));
+            const __m512i dw_hi = _mm512_or_si512(
+                _mm512_or_si512(v_tick, _mm512_slli_epi32(vsc, 10)),
+                _mm512_or_si512(_mm512_slli_epi32(vdl, 16), _mm512_slli_epi32(vdf, 24)));
+
+            const __m512i c_lo = _mm512_maskz_compress_epi32(m16, dw_lo);
+            const __m512i c_hi = _mm512_maskz_compress_epi32(m16, dw_hi);
+            _mm512_storeu_si512(graph.e + graph.n + 1, _mm512_permutex2var_epi32(c_lo, zip_lo, c_hi));
+            if (cnt > 8) {
+              _mm512_storeu_si512(graph.e + graph.n + 9, _mm512_permutex2var_epi32(c_lo, zip_hi, c_hi));
+            }
+
+            const __m512i vids = _mm512_add_epi32(_mm512_set1_epi32(graph.n), inc16);
+            const __m512i vexp = _mm512_maskz_expand_epi32(m16, vids);
+            const __m512i pupd = _mm512_mask_or_epi32(nrm, m16, _mm512_and_si512(nrm, v_himsk), vexp);
+            _mm256_storeu_si256(reinterpret_cast<__m256i *>(p_dst + off), _mm512_cvtepi32_epi16(pupd));
+            graph.n += cnt;
+          }
+          continue;
+        }
+#endif
         while (fm != 0ULL && graph.n < cap) {
           const int bit_i = ctz64_u8(fm);
           fm &= fm - 1ULL;
@@ -3025,7 +3090,7 @@ struct alignas(64) C1WorkspaceT {
   }
 
   template <class Ops, bool MLe4, bool UseLink16 = false>
-#if (BOBCAT_FEC_TU_ISA == 4) || (!defined(__clang__) && (BOBCAT_FEC_TU_ISA == 3))
+#if BOBCAT_FEC_TU_ISA == 4
   __attribute__((noinline))
 #else
   inline
@@ -3561,7 +3626,7 @@ struct alignas(64) C1WorkspaceT {
     zero_bytes_u8(u_base, static_cast<size_t>(nw) * sizeof(U64));
     st_base[0] = 0;
     int st = 0;
-    const bool pf9 = (c.v == 11);
+    const bool pf9 = (c.v == 11 && c.k >= 512);
     for (int i = 0; i < c.k; ++i) {
 #if BOBCAT_FEC_TU_ISA != 0
       if (pf9 && i + 9 < c.k) {
@@ -3643,7 +3708,7 @@ struct alignas(64) C1WorkspaceT {
       const int s_mask = (1 << c.v) - 1;
       const int nw     = words_for_bits_u8(c.k);
       const U8 *dec0   = reinterpret_cast<const U8 *>(ws->decision_row(c.k, 0));
-      const bool pf9   = (c.v == 11);
+      const bool pf9   = (c.v == 11 && c.k >= 512);
       ws->ensure_base_ready(c);
       copy_bytes_u8(ws->u_cand, ws->u_base, static_cast<size_t>(nw) * sizeof(U64));
       if (depth > 0 && path[0] < c.k) {

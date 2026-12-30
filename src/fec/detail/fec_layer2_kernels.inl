@@ -136,20 +136,50 @@ void glare_filter_q4_impl(
         vst1_s8(out_llr_q4 + i, vqmovn_s16(signed16));
     }
 #elif BOBCAT_FEC_TU_ISA == 5
-    const v128_t v_lo    = wasm_i16x8_splat(-193);
-    const v128_t v_hi    = wasm_i16x8_splat(193);
-    const v128_t v_96    = wasm_i16x8_splat(96);
+    const v128_t v_144   = wasm_i16x8_splat(144);
     const v128_t v_192   = wasm_i16x8_splat(192);
     const v128_t v_zero  = wasm_i16x8_splat(0);
-    const v128_t bits_m8 = wasm_i16x8_make(1, 2, 4, 8, 16, 32, 64, 128);
+    const v128_t bits_m8 = wasm_i16x8_const(1, 2, 4, 8, 16, 32, 64, 128);
+    if (sat_mask_bytes == nullptr) {
+        for (; i + 16u <= count; i += 16u) {
+            const v128_t v0  = wasm_v128_load(raw_samples_q3 + i);
+            const v128_t v1  = wasm_v128_load(raw_samples_q3 + i + 8u);
+            const v128_t mg0 = wasm_i16x8_abs(v0);
+            const v128_t mg1 = wasm_i16x8_abs(v1);
+            const v128_t om0 = wasm_v128_and(wasm_u16x8_min(mg0, wasm_i16x8_sub(v_144, wasm_u16x8_shr(mg0, 1))),
+                                             wasm_u16x8_le(mg0, v_192));
+            const v128_t om1 = wasm_v128_and(wasm_u16x8_min(mg1, wasm_i16x8_sub(v_144, wasm_u16x8_shr(mg1, 1))),
+                                             wasm_u16x8_le(mg1, v_192));
+            const v128_t s0  = wasm_v128_bitselect(wasm_i16x8_neg(om0), om0, wasm_i16x8_lt(v0, v_zero));
+            const v128_t s1  = wasm_v128_bitselect(wasm_i16x8_neg(om1), om1, wasm_i16x8_lt(v1, v_zero));
+            wasm_v128_store(out_llr_q4 + i, wasm_i8x16_narrow_i16x8(s0, s1));
+        }
+    } else {
+        for (; i + 16u <= count; i += 16u) {
+            const v128_t v0  = wasm_v128_load(raw_samples_q3 + i);
+            const v128_t v1  = wasm_v128_load(raw_samples_q3 + i + 8u);
+            const v128_t mg0 = wasm_i16x8_abs(v0);
+            const v128_t mg1 = wasm_i16x8_abs(v1);
+            const size_t mb  = i >> 3u;
+            const v128_t sm0 = wasm_i16x8_splat(static_cast<int16_t>(sat_mask_bytes[mb]));
+            const v128_t sm1 = wasm_i16x8_splat(static_cast<int16_t>(sat_mask_bytes[mb + 1u]));
+            const v128_t kp0 = wasm_v128_andnot(wasm_u16x8_le(mg0, v_192),
+                                                wasm_i16x8_eq(wasm_v128_and(sm0, bits_m8), bits_m8));
+            const v128_t kp1 = wasm_v128_andnot(wasm_u16x8_le(mg1, v_192),
+                                                wasm_i16x8_eq(wasm_v128_and(sm1, bits_m8), bits_m8));
+            const v128_t om0 = wasm_v128_and(wasm_u16x8_min(mg0, wasm_i16x8_sub(v_144, wasm_u16x8_shr(mg0, 1))), kp0);
+            const v128_t om1 = wasm_v128_and(wasm_u16x8_min(mg1, wasm_i16x8_sub(v_144, wasm_u16x8_shr(mg1, 1))), kp1);
+            const v128_t s0  = wasm_v128_bitselect(wasm_i16x8_neg(om0), om0, wasm_i16x8_lt(v0, v_zero));
+            const v128_t s1  = wasm_v128_bitselect(wasm_i16x8_neg(om1), om1, wasm_i16x8_lt(v1, v_zero));
+            wasm_v128_store(out_llr_q4 + i, wasm_i8x16_narrow_i16x8(s0, s1));
+        }
+    }
     for (; i + 8u <= count; i += 8u) {
-        v128_t v = wasm_v128_load(raw_samples_q3 + i);
-        v = wasm_i16x8_min(wasm_i16x8_max(v, v_lo), v_hi);
+        const v128_t v  = wasm_v128_load(raw_samples_q3 + i);
         const v128_t mg = wasm_i16x8_abs(v);
-        const v128_t over = wasm_i16x8_max(wasm_i16x8_sub(mg, v_96), v_zero);
-        const v128_t shrunk = wasm_i16x8_sub(v_96, wasm_i16x8_shr(over, 1));
-        v128_t out_mg = wasm_v128_bitselect(shrunk, mg, wasm_i16x8_gt(mg, v_96));
-        v128_t z_mask = wasm_i16x8_gt(mg, v_192);
+        v128_t out_mg   = wasm_v128_and(wasm_u16x8_min(mg, wasm_i16x8_sub(v_144, wasm_u16x8_shr(mg, 1))),
+                                        wasm_u16x8_le(mg, v_192));
+        v128_t z_mask   = wasm_i16x8_splat(0);
         if (sat_mask_bytes != nullptr) {
             const v128_t sm_v = wasm_i16x8_splat(static_cast<int16_t>(sat_mask_bytes[i >> 3u]));
             z_mask = wasm_v128_or(z_mask, wasm_i16x8_eq(wasm_v128_and(sm_v, bits_m8), bits_m8));

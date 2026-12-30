@@ -16,24 +16,48 @@
 
 namespace ebch_impl {
 
-inline constexpr uint8_t kShortExpLut[256] = {
-    200,165,149,138,130,124,119,115,111,107,104,101, 99, 97, 94, 92,
-     90, 89, 87, 85, 84, 82, 81, 80, 79, 77, 76, 75, 74, 73, 72, 71,
-     70, 69, 68, 67, 67, 66, 65, 64, 63, 63, 62, 61, 60, 60, 59, 58,
-     58, 57, 57, 56, 55, 55, 54, 54, 53, 52, 52, 51, 51, 50, 50, 49,
-     49, 48, 48, 47, 47, 46, 46, 46, 45, 45, 44, 44, 43, 43, 42, 42,
-     42, 41, 41, 40, 40, 40, 39, 39, 38, 38, 38, 37, 37, 37, 36, 36,
-     35, 35, 35, 34, 34, 34, 33, 33, 33, 32, 32, 32, 31, 31, 31, 30,
-     30, 30, 29, 29, 29, 29, 28, 28, 28, 27, 27, 27, 26, 26, 26, 26,
-     25, 25, 25, 24, 24, 24, 24, 23, 23, 23, 22, 22, 22, 22, 21, 21,
-     21, 21, 20, 20, 20, 20, 19, 19, 19, 19, 18, 18, 18, 18, 17, 17,
-     17, 17, 16, 16, 16, 16, 16, 15, 15, 15, 15, 14, 14, 14, 14, 14,
-     13, 13, 13, 13, 12, 12, 12, 12, 12, 11, 11, 11, 11, 10, 10, 10,
-     10, 10,  9,  9,  9,  9,  9,  8,  8,  8,  8,  8,  7,  7,  7,  7,
-      7,  6,  6,  6,  6,  6,  6,  5,  5,  5,  5,  5,  4,  4,  4,  4,
-      4,  3,  3,  3,  3,  3,  3,  2,  2,  2,  2,  2,  1,  1,  1,  1,
-      1,  1,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0
-};
+BOBCAT_FEC_SCALAR_FN inline uint8_t short_exp_lut_u8(uint8_t idx) noexcept {
+    const unsigned g = static_cast<unsigned>(idx) >> 3u;
+    uint64_t w = 0ULL;
+    if (g < 16u) {
+        if (g < 8u) {
+            if (g < 4u) {
+                w = (g < 2u) ? ((g == 0u) ? 0x73777c828a95a5c8ULL : 0x5c5e616365686b6fULL)
+                             : ((g == 2u) ? 0x505152545557595aULL : 0x4748494a4b4c4d4fULL);
+            } else {
+                w = (g < 6u) ? ((g == 4u) ? 0x4041424343444546ULL : 0x3a3b3c3c3d3e3f3fULL)
+                             : ((g == 6u) ? 0x363637373839393aULL : 0x3132323333343435ULL);
+            }
+        } else {
+            if (g < 12u) {
+                w = (g < 10u) ? ((g == 8u)  ? 0x2e2e2e2f2f303031ULL : 0x2a2a2b2b2c2c2d2dULL)
+                              : ((g == 10u) ? 0x272728282829292aULL : 0x2424252525262626ULL);
+            } else {
+                w = (g < 14u) ? ((g == 12u) ? 0x2121222222232323ULL : 0x1e1f1f1f20202021ULL)
+                              : ((g == 14u) ? 0x1c1c1d1d1d1d1e1eULL : 0x1a1a1a1a1b1b1b1cULL);
+            }
+        }
+    } else {
+        if (g < 24u) {
+            if (g < 20u) {
+                w = (g < 18u) ? ((g == 16u) ? 0x1718181818191919ULL : 0x1515161616161717ULL)
+                              : ((g == 18u) ? 0x1313141414141515ULL : 0x1111121212121313ULL);
+            } else {
+                w = (g < 22u) ? ((g == 20u) ? 0x0f10101010101111ULL : 0x0e0e0e0e0e0f0f0fULL)
+                              : ((g == 22u) ? 0x0c0c0c0c0d0d0d0dULL : 0x0a0a0a0b0b0b0b0cULL);
+            }
+        } else {
+            if (g < 28u) {
+                w = (g < 26u) ? ((g == 24u) ? 0x0809090909090a0aULL : 0x0707070708080808ULL)
+                              : ((g == 26u) ? 0x0506060606060607ULL : 0x0404040405050505ULL);
+            } else {
+                w = (g < 30u) ? ((g == 28u) ? 0x0203030303030304ULL : 0x0101010102020202ULL)
+                              : ((g == 30u) ? 0x0000000000000101ULL : 0x0000000000000000ULL);
+            }
+        }
+    }
+    return static_cast<uint8_t>((w >> ((static_cast<unsigned>(idx) & 7u) * 8u)) & 0xFFu);
+}
 
 __attribute__((always_inline)) inline uint64_t mov_u64_scalar(uint64_t v) noexcept {
 #if defined(__aarch64__) && defined(__clang__)
@@ -64,14 +88,16 @@ __attribute__((always_inline)) inline int ctz32_debr(uint32_t x) noexcept {
 #endif
 
 struct ShortTopList64 {
-    static constexpr int kCap = 64;
+    static constexpr int kMaxCap = 72;
+    int      cap;
     int      cnt;
     int      cut;
-    int      cost[kCap];
-    uint64_t u0[kCap];
-    uint64_t u1[kCap];
+    int      cost[kMaxCap];
+    uint64_t u0[kMaxCap];
+    uint64_t u1[kMaxCap];
 
-    BOBCAT_EBCH_HOT_FN void init() noexcept {
+    BOBCAT_EBCH_HOT_FN void init(int cap_use = 64) noexcept {
+        cap = (cap_use > 0 && cap_use <= kMaxCap) ? cap_use : 64;
         cnt = 0;
         cut = 1000000000;
     }
@@ -88,8 +114,8 @@ struct ShortTopList64 {
         }
         const int ins = pos + 1;
         int hi = cnt;
-        if (cnt < kCap) ++cnt;
-        else hi = kCap - 1;
+        if (cnt < cap) ++cnt;
+        else hi = cap - 1;
         for (int k = hi; k > ins; --k) {
             cost[k] = cost[k - 1];
             u0[k]   = u0[k - 1];
@@ -98,7 +124,7 @@ struct ShortTopList64 {
         cost[ins] = c;
         u0[ins]   = v0;
         u1[ins]   = v1;
-        if (cnt == kCap) cut = cost[kCap - 1];
+        if (cnt == cap) cut = cost[cap - 1];
     }
 };
 
@@ -220,10 +246,7 @@ __attribute__((noinline)) uint32_t simd_filter16_neon(
     const uint16x8_t chi_m = vcgtq_s16(v_cut, thi);
     const uint8x16_t packed = vuzp1q_u8(vreinterpretq_u8_u16(clo_m), vreinterpretq_u8_u16(chi_m));
     if (vmaxvq_u8(packed) == 0u) return 0u;
-    static constexpr uint8_t kBitWeights[16] = {
-        1, 2, 4, 8, 16, 32, 64, 128, 1, 2, 4, 8, 16, 32, 64, 128
-    };
-    const uint8x16_t bw = vandq_u8(packed, vld1q_u8(kBitWeights));
+    const uint8x16_t bw = vandq_u8(packed, vreinterpretq_u8_u64(vdupq_n_u64(0x8040201008040201ULL)));
     return static_cast<uint32_t>(vaddv_u8(vget_low_u8(bw))) |
            (static_cast<uint32_t>(vaddv_u8(vget_high_u8(bw))) << 8u);
 }
@@ -376,13 +399,13 @@ inline void build_byte_cost_simd(
 
 struct alignas(64) EbchShortWorkspaceL1 {
     static constexpr int S   = 11;
-    static constexpr int CAP = 1760;
+    static constexpr int CAP = 1816;
 
     ShortTopList64      top;
     alignas(64) int16_t simd_dc_contig[128];
 
     // Disjoint lifetime union: `simd` tables are strictly built/used inside `order_two`/`order_three`,
-    // while `bma_pool` (`box_tup`, `link`) is strictly used inside `box_pass` (`simd_tables_ready = false`).
+    // while `bma_pool` (`box_tup`, `link`, `bkt_min_q`) is strictly used inside `box_pass`.
     union {
         struct {
             alignas(64) uint8_t row_t_byte[8][128];
@@ -391,12 +414,13 @@ struct alignas(64) EbchShortWorkspaceL1 {
             alignas(64) uint8_t nib_lut[16][16];
         } simd;
         struct {
-            uint32_t box_tup[CAP + 2];
-            uint16_t link[CAP + 2];
+            uint32_t           box_tup[CAP + 2];
+            uint16_t           link[CAP + 2];
+            alignas(8) uint8_t bkt_min_q[(1 << S) + 8];
         } bma_pool;
     } u_stage;
 
-    uint16_t            byte_cost[12][256];
+    uint16_t            byte_cost[11][256];
     uint64_t            nib_u0[12][16];
     uint64_t            mat_pool[96 * 2];
     uint64_t            item_np[100][2];
@@ -461,8 +485,6 @@ struct alignas(64) EbchShortWorkspaceL1 {
         } setup;
         uint16_t head[(1 << S) + 2];
     } u_mem;
-
-    alignas(8) uint8_t  bkt_min_q[(1 << S) + 8];
 
     inline uint64_t *row_ptr(int r) noexcept { return mat_pool + r * pw; }
     inline const uint64_t *row_ptr(int r) const noexcept { return mat_pool + r * pw; }
@@ -657,6 +679,8 @@ struct alignas(64) EbchShortWorkspaceL1 {
     }
 
     BOBCAT_EBCH_HOT_FN void prepare_simd_tables() noexcept {
+        head_zeroed = false;
+        box_size    = 0;
         simd_tables_ready = true;
         if (pw != 1) return;
         const int n_nib = 2 * nb_par;
@@ -918,6 +942,9 @@ struct alignas(64) EbchShortWorkspaceL1 {
         finalize_basis(llr, true);
     }
 
+#if BOBCAT_FEC_TU_ISA == 5
+    __attribute__((always_inline))
+#endif
     BOBCAT_FEC_SCALAR_FN void delta_mrb(const int16_t *llr, int s_cap) noexcept {
         s_eff  = mn(m, mn(s_cap, S));
         length = k_act + s_eff;
@@ -1135,45 +1162,90 @@ struct alignas(64) EbchShortWorkspaceL1 {
         }
     }
 
-    BOBCAT_EBCH_HOT_FN __attribute__((noinline)) void order_three(int width) noexcept {
+    BOBCAT_EBCH_HOT_FN __attribute__((noinline)) void order_three(int width, int min_l = 0) noexcept {
         if (width > length) width = length;
+        if (min_l >= width) return;
         if (pw == 1) {
             if (!simd_tables_ready) prepare_simd_tables();
-            for (int i = 0; i < width; ++i) {
-                const int ri = index[i];
-                if (ri < 0) continue;
-                const int c1 = pivot_base_cost + delta_cost[i];
-                if (all_nonneg_dc && c1 >= top.cut) continue;
-                const uint64_t np1 = xor_u64_scalar(base_np[0], item_np[i][0]);
-                for (int j = i + 1; j < width; ++j) {
-                    const int rj = index[j];
-                    if (rj < 0) continue;
-                    const int c2 = c1 + delta_cost[j];
+            if (n_act > 64 && min_l == 0) {
+                for (int i = 0; i < width; ++i) {
+                    const int ri = index[i];
+                    if (ri < 0) continue;
+                    const int c1 = pivot_base_cost + delta_cost[i];
+                    if (all_nonneg_dc && c1 >= top.cut) continue;
+                    const uint64_t np1 = xor_u64_scalar(base_np[0], item_np[i][0]);
+                    for (int j = i + 1; j < width; ++j) {
+                        const int rj = index[j];
+                        if (rj < 0) continue;
+                        const int c2 = c1 + delta_cost[j];
+                        if (all_nonneg_dc && c2 >= top.cut) continue;
+                        const uint64_t np2 = xor_u64_scalar(np1, item_np[j][0]);
+                        const int pf[2] = {ri, rj};
+                        score_range_pw1(np2, c2, j + 1, width, pf, 2);
+                    }
+                }
+                return;
+            }
+            for (int l = mx(2, min_l); l < width; ++l) {
+                const int rl = index[l];
+                if (rl < 0) continue;
+                const int cl = pivot_base_cost + delta_cost[l];
+                if (all_nonneg_dc && cl >= top.cut) continue;
+                const uint64_t npl = xor_u64_scalar(base_np[0], item_np[l][0]);
+                for (int i = 0; i + 1 < l; ++i) {
+                    const int ri = index[i];
+                    if (ri < 0) continue;
+                    const int c2 = cl + delta_cost[i];
                     if (all_nonneg_dc && c2 >= top.cut) continue;
-                    const uint64_t np2 = xor_u64_scalar(np1, item_np[j][0]);
-                    const int pf[2] = {ri, rj};
-                    score_range_pw1(np2, c2, j + 1, width, pf, 2);
+                    const uint64_t np2 = xor_u64_scalar(npl, item_np[i][0]);
+                    const int pf[2] = {ri, rl};
+                    score_range_pw1(np2, c2, i + 1, l, pf, 2);
                 }
             }
             return;
         }
-        uint64_t np1[2], np2[2], np3[2];
-        for (int i = 0; i < width; ++i) {
-            const int ri = index[i];
-            if (ri < 0) continue;
-            for (int w = 0; w < pw; ++w) np1[w] = xor_u64_scalar(base_np[w], item_np[i][w]);
-            const int c1 = pivot_base_cost + delta_cost[i];
-            for (int j = i + 1; j < width; ++j) {
-                const int rj = index[j];
-                if (rj < 0) continue;
-                for (int w = 0; w < pw; ++w) np2[w] = xor_u64_scalar(np1[w], item_np[j][w]);
-                const int c2 = c1 + delta_cost[j];
-                for (int l = j + 1; l < width; ++l) {
-                    const int rl = index[l];
-                    if (rl < 0) continue;
-                    const int sc = c2 + delta_cost[l];
+        if (n_act > 64 && min_l == 0) {
+            uint64_t np1[2], np2[2], np3[2];
+            for (int i = 0; i < width; ++i) {
+                const int ri = index[i];
+                if (ri < 0) continue;
+                for (int w = 0; w < pw; ++w) np1[w] = xor_u64_scalar(base_np[w], item_np[i][w]);
+                const int c1 = pivot_base_cost + delta_cost[i];
+                for (int j = i + 1; j < width; ++j) {
+                    const int rj = index[j];
+                    if (rj < 0) continue;
+                    for (int w = 0; w < pw; ++w) np2[w] = xor_u64_scalar(np1[w], item_np[j][w]);
+                    const int c2 = c1 + delta_cost[j];
+                    for (int l = j + 1; l < width; ++l) {
+                        const int rl = index[l];
+                        if (rl < 0) continue;
+                        const int sc = c2 + delta_cost[l];
+                        if (sc >= top.cut) continue;
+                        for (int w = 0; w < pw; ++w) np3[w] = xor_u64_scalar(np2[w], item_np[l][w]);
+                        const int flips[3] = {ri, rj, rl};
+                        offer_cand(sc + np_metric(np3), np3, flips, 3);
+                    }
+                }
+            }
+            return;
+        }
+        uint64_t npl[2], np2[2], np3[2];
+        for (int l = mx(2, min_l); l < width; ++l) {
+            const int rl = index[l];
+            if (rl < 0) continue;
+            for (int w = 0; w < pw; ++w) npl[w] = xor_u64_scalar(base_np[w], item_np[l][w]);
+            const int cl = pivot_base_cost + delta_cost[l];
+            for (int i = 0; i + 1 < l; ++i) {
+                const int ri = index[i];
+                if (ri < 0) continue;
+                for (int w = 0; w < pw; ++w) np2[w] = xor_u64_scalar(npl[w], item_np[i][w]);
+                const int c2 = cl + delta_cost[i];
+                for (int j = i + 1; j < l; ++j) {
+                    const int rj = index[j];
+                    if (rj < 0) continue;
+                    const int sc = c2 + delta_cost[j];
                     if (sc >= top.cut) continue;
-                    for (int w = 0; w < pw; ++w) np3[w] = xor_u64_scalar(np2[w], item_np[l][w]);
+                    for (int w = 0; w < pw; ++w) np3[w] = xor_u64_scalar(np2[w], item_np[j][w]);
                     const int flips[3] = {ri, rj, rl};
                     offer_cand(sc + np_metric(np3), np3, flips, 3);
                 }
@@ -1182,7 +1254,7 @@ struct alignas(64) EbchShortWorkspaceL1 {
     }
 
     BOBCAT_EBCH_HOT_FN __attribute__((always_inline)) inline bool bucket_viable(int h, int rhs_prune) const noexcept {
-        const uint8_t bmq = bkt_min_q[h];
+        const uint8_t bmq = u_stage.bma_pool.bkt_min_q[h];
         if (bmq == 255u) return false;
         return (!all_nonneg_prune) || (rhs_prune + (static_cast<int>(bmq) << 1) < top.cut);
     }
@@ -1194,7 +1266,7 @@ struct alignas(64) EbchShortWorkspaceL1 {
         const size_t hw = (n_bkt * sizeof(uint16_t) + 7u) >> 3u;
         BOBCAT_FEC_NOVEC_LOOP
         for (size_t w = 0u; w < hw; ++w) hp[w] = 0ULL;
-        uint64_t *bp = reinterpret_cast<uint64_t *>(bkt_min_q);
+        uint64_t *bp = reinterpret_cast<uint64_t *>(u_stage.bma_pool.bkt_min_q);
         const size_t bw = (n_bkt + 7u) >> 3u;
         BOBCAT_FEC_NOVEC_LOOP
         for (size_t w = 0u; w < bw; ++w) bp[w] = ~uint64_t{0};
@@ -1207,7 +1279,7 @@ struct alignas(64) EbchShortWorkspaceL1 {
         u_stage.bma_pool.link[z] = u_mem.head[bucket];
         u_mem.head[bucket] = static_cast<uint16_t>(z);
         const uint8_t pq = static_cast<uint8_t>((prune_tuple <= 0) ? 0 : ((prune_tuple >= 508) ? 254 : (prune_tuple >> 1)));
-        if (pq < bkt_min_q[bucket]) bkt_min_q[bucket] = pq;
+        if (pq < u_stage.bma_pool.bkt_min_q[bucket]) u_stage.bma_pool.bkt_min_q[bucket] = pq;
         if (prune_tuple < min_box_prune) min_box_prune = prune_tuple;
     }
 
@@ -1446,7 +1518,7 @@ struct alignas(64) EbchShortWorkspaceL1 {
             const size_t hw = (n_bkt * sizeof(uint16_t) + 7u) >> 3u;
             BOBCAT_FEC_NOVEC_LOOP
             for (size_t w = 0u; w < hw; ++w) hp[w] = 0ULL;
-            uint64_t *bp = reinterpret_cast<uint64_t *>(bkt_min_q);
+            uint64_t *bp = reinterpret_cast<uint64_t *>(u_stage.bma_pool.bkt_min_q);
             const size_t bw = (n_bkt + 7u) >> 3u;
             BOBCAT_FEC_NOVEC_LOOP
             for (size_t w = 0u; w < bw; ++w) bp[w] = ~uint64_t{0};
@@ -1480,6 +1552,7 @@ struct alignas(64) EbchShortWorkspaceL1 {
             clear_box_heads();
         };
 
+        const int box_cap = (n_act <= 64) ? CAP : 1760;
         int start_p = init_start_p;
         if (fast_u0_only) {
             const uint64_t b_np0 = base_np[0];
@@ -1501,14 +1574,14 @@ struct alignas(64) EbchShortWorkspaceL1 {
                             (A == 2) ? u_idx
                                      : ((A == 3) ? ((u_idx * (u_idx - 1)) >> 1)
                                                  : ((u_idx * (u_idx - 1) * (u_idx - 2)) / 6));
-                        if (box_size + worst_cnt <= CAP) {
+                        if (box_size + worst_cnt <= box_cap) {
                             if (max_right >= 3) box_add<A, true>(u_idx);
                             else                box_add<A, false>(u_idx);
                             end_p = i;
                         } else {
                             const int viable = (max_right >= 3) ? box_count_viable<A, true>(u_idx)
                                                                 : box_count_viable<A, false>(u_idx);
-                            if (box_size + viable <= CAP) {
+                            if (box_size + viable <= box_cap) {
                                 if (max_right >= 3) box_add<A, true>(u_idx);
                                 else                box_add<A, false>(u_idx);
                                 end_p = i;
@@ -1561,7 +1634,7 @@ struct alignas(64) EbchShortWorkspaceL1 {
                         const int cut_r = top.cut - r_prune;
                         for (int j = i + 1; j < j_hi; ++j) {
                             const int h1 = h ^ label[j];
-                            const uint8_t bmq = bkt_min_q[h1];
+                            const uint8_t bmq = u_stage.bma_pool.bkt_min_q[h1];
                             if (bmq == 255u) continue;
                             if (all_nonneg_prune && (prune_cost[j] + (static_cast<int>(bmq) << 1) >= cut_r)) continue;
                             box_hit_pw1_u0<A>(r_np0 ^ item_np[j][0], r_u0 ^ item_u0[j], r_cost + delta_cost[j], h1);
@@ -1574,7 +1647,7 @@ struct alignas(64) EbchShortWorkspaceL1 {
                         const int cut_r = top.cut - r_prune;
                         for (int j = i + 1; j < j_hi; ++j) {
                             const int h1 = h ^ label[j];
-                            const uint8_t bmq = bkt_min_q[h1];
+                            const uint8_t bmq = u_stage.bma_pool.bkt_min_q[h1];
                             if (bmq == 255u && h1 != 0) continue;
                             const int pj = prune_cost[j];
                             if constexpr (A == 2) {
@@ -1619,7 +1692,7 @@ struct alignas(64) EbchShortWorkspaceL1 {
                         const int cut_p = top.cut - p_prune;
                         for (int k_i = j + 1; k_i < k_hi; ++k_i) {
                             const int h2 = h1 ^ label[k_i];
-                            const uint8_t bmq = bkt_min_q[h2];
+                            const uint8_t bmq = u_stage.bma_pool.bkt_min_q[h2];
                             if (bmq == 255u) continue;
                             if (all_nonneg_prune && (prune_cost[k_i] + (static_cast<int>(bmq) << 1) >= cut_p)) continue;
                             box_hit_pw1_u0<A>(p_np0 ^ item_np[k_i][0], p_u0 ^ item_u0[k_i], p_cost + delta_cost[k_i], h2);
@@ -1663,14 +1736,14 @@ struct alignas(64) EbchShortWorkspaceL1 {
                         (A == 2) ? u_idx
                                  : ((A == 3) ? ((u_idx * (u_idx - 1)) >> 1)
                                              : ((u_idx * (u_idx - 1) * (u_idx - 2)) / 6));
-                    if (box_size + worst_cnt <= CAP) {
+                    if (box_size + worst_cnt <= box_cap) {
                         if (max_right >= 3) box_add<A, true>(u_idx);
                         else                box_add<A, false>(u_idx);
                         end_p = i;
                     } else {
                         const int viable = (max_right >= 3) ? box_count_viable<A, true>(u_idx)
                                                             : box_count_viable<A, false>(u_idx);
-                        if (box_size + viable <= CAP) {
+                        if (box_size + viable <= box_cap) {
                             if (max_right >= 3) box_add<A, true>(u_idx);
                             else                box_add<A, false>(u_idx);
                             end_p = i;

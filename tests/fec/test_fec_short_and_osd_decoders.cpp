@@ -129,10 +129,10 @@ static void test_short32_all_528_shapes_and_exact_ml() {
         }
     }
 
-    // (b) Exact brute-force Q4 ML & Top-64 List-rank verification on `(16, 8)` and `(32, 16)` (incl. pins & -128 clamp)
-    const uint32_t shapes[2][2] = {{16u, 8u}, {32u, 16u}};
+    // (b) Exact brute-force Q4 ML & Top-64 List-rank verification across power-of-2 & non-power-of-2 `(n <= 32, k <= 16)` shapes
+    const uint32_t shapes[6][2] = {{16u, 8u}, {24u, 12u}, {17u, 16u}, {30u, 15u}, {31u, 16u}, {32u, 16u}};
     static uint32_t ref_cws[65536];
-    for (int si = 0; si < 2; ++si) {
+    for (int si = 0; si < 6; ++si) {
         const uint32_t n = shapes[si][0];
         const uint32_t k = shapes[si][1];
         const uint32_t n_words = 1u << k;
@@ -148,7 +148,7 @@ static void test_short32_all_528_shapes_and_exact_ml() {
                          (static_cast<uint32_t>(c4[3]) << 24u);
         }
 
-        const int n_trials = (k == 16u) ? 40 : 120;
+        const int n_trials = (k >= 15u) ? 20 : 60;
         for (int t = 0; t < n_trials; ++t) {
             for (uint32_t j = 0u; j < n; ++j) {
                 const uint32_t r = xorshift32(rng);
@@ -1003,7 +1003,167 @@ static void test_effort_monotonicity_witnesses() {
         }
         (void)supported;
     }
-    printf("[effort_monotonicity] 128/48 witness (FAST/BALANCED/DEEP 0-loss across all active ISAs): PASS\n");
+
+    // Exact 31/16 global-ML & top-64 rank-cost oracle across all 4 efforts and all supported ISAs
+    {
+        static constexpr int8_t kRx31_16[31] = {
+            32,-34,34,33,33,33,34,33,-32,-34,32,-34,-33,-33,-32,-34,
+            34,-34,-33,-32,-34,33,-33,33,32,32,34,-34,-34,-32,32
+        };
+        static uint32_t cost31[65536];
+        uint64_t top64[64];
+        int n_top = 0;
+        for (uint32_t u = 0u; u < 65536u; ++u) {
+            const uint8_t m2[2] = {static_cast<uint8_t>(u & 0xFFu), static_cast<uint8_t>((u >> 8u) & 0xFFu)};
+            uint8_t c4[4] = {0, 0, 0, 0};
+            CHECK(bobcat_encode(31u, 16u, m2, c4) == BOBCAT_OK);
+            const uint32_t w = static_cast<uint32_t>(c4[0]) |
+                               (static_cast<uint32_t>(c4[1]) << 8u) |
+                               (static_cast<uint32_t>(c4[2]) << 16u) |
+                               (static_cast<uint32_t>(c4[3]) << 24u);
+            uint32_t c = 0u;
+            for (uint32_t j = 0u; j < 31u; ++j) {
+                const uint32_t rx_b = (kRx31_16[j] < 0) ? 1u : 0u;
+                if (((w >> j) & 1u) != rx_b) {
+                    c += static_cast<uint32_t>((kRx31_16[j] < 0) ? -int(kRx31_16[j]) : int(kRx31_16[j]));
+                }
+            }
+            cost31[u] = c;
+            const uint64_t key = (static_cast<uint64_t>(c) << 32u) | u;
+            if (n_top == 64 && key >= top64[63]) continue;
+            int pos = (n_top < 64) ? n_top++ : 63;
+            while (pos > 0 && key < top64[pos - 1]) {
+                top64[pos] = top64[pos - 1];
+                --pos;
+            }
+            top64[pos] = key;
+        }
+        CHECK(n_top == 64);
+        const uint32_t ml_u     = static_cast<uint32_t>(top64[0] & 0xFFFFFFFFULL);
+        const uint32_t ml_cost  = static_cast<uint32_t>(top64[0] >> 32u);
+        const uint32_t cut_cost = static_cast<uint32_t>(top64[63] >> 32u);
+        CHECK(ml_u == 0xd192u && ml_cost == 135u && cut_cost == 261u);
+
+        for (size_t ii = 0u; ii < sizeof(kIsas) / sizeof(kIsas[0]); ++ii) {
+            for (int ei = 0; ei < 4; ++ei) {
+                // 1) B = 1 unverified ML
+                bobcat_decode_opts_t opts = bobcat_decode_opts_default();
+                opts.isa = kIsas[ii];
+                opts.effort = kEfforts[ei];
+                opts.flags = BOBCAT_FLAG_ALLOW_UNVERIFIED;
+                opts.max_verify_calls = 1u;
+                uint8_t out2[2] = {0x5a, 0x5a};
+                bobcat_diag_t diag{};
+                bobcat_status_t st = bobcat_decode_soft(31u, 16u, kRx31_16, &opts, g_ws, 32768u, out2, &diag);
+                if (st == BOBCAT_ERR_UNSUPPORTED_ISA) break;
+                CHECK(st == BOBCAT_OK);
+                const uint32_t got_pre = static_cast<uint32_t>(out2[0]) | (static_cast<uint32_t>(out2[1]) << 8u);
+                CHECK(got_pre == ml_u);
+
+                // 2) B = 64 verified ML on call #1
+                ExactMsgCtx ectx{};
+                ectx.expected[0] = static_cast<uint8_t>(ml_u & 0xFFu);
+                ectx.expected[1] = static_cast<uint8_t>((ml_u >> 8u) & 0xFFu);
+                ectx.k_bits = 16u;
+                opts = bobcat_decode_opts_default();
+                opts.isa = kIsas[ii];
+                opts.effort = kEfforts[ei];
+                opts.max_verify_calls = 64u;
+                opts.verify_cb = &verify_exact_dedup_cb;
+                opts.verify_ctx = &ectx;
+                out2[0] = 0x5a; out2[1] = 0x5a;
+                st = bobcat_decode_soft(31u, 16u, kRx31_16, &opts, g_ws, 32768u, out2, &diag);
+                CHECK(st == BOBCAT_OK && diag.verify_calls == 1u && ectx.calls == 1u && ectx.dup_hits == 0u);
+                const uint32_t got_ver = static_cast<uint32_t>(out2[0]) | (static_cast<uint32_t>(out2[1]) << 8u);
+                CHECK(got_ver == ml_u);
+
+                // 3) Full 64-rejection top-64 cost bound (`0` proposals above rank-64 cost 261, `0` dups, `0` clobbers)
+                ExactMsgCtx rctx{};
+                rctx.k_bits = 16u;
+                opts.verify_cb = &verify_reject_dedup_cb;
+                opts.verify_ctx = &rctx;
+                out2[0] = 0x5a; out2[1] = 0x5a;
+                st = bobcat_decode_soft(31u, 16u, kRx31_16, &opts, g_ws, 32768u, out2, &diag);
+                CHECK(st == BOBCAT_ERR_BUDGET_EXHAUSTED);
+                CHECK(out2[0] == 0x5au && out2[1] == 0x5au);
+                CHECK(rctx.calls == 64u && rctx.dup_hits == 0u);
+                for (uint32_t ci = 0u; ci < 64u; ++ci) {
+                    const uint32_t u_prop = static_cast<uint32_t>(rctx.seen[ci][0]) |
+                                            (static_cast<uint32_t>(rctx.seen[ci][1]) << 8u);
+                    CHECK(cost31[u_prop] <= cut_cost);
+                    if (ci > 0u) {
+                        const uint32_t u_prev = static_cast<uint32_t>(rctx.seen[ci - 1u][0]) |
+                                                (static_cast<uint32_t>(rctx.seen[ci - 1u][1]) << 8u);
+                        CHECK(cost31[u_prev] <= cost31[u_prop]);
+                    }
+                }
+            }
+        }
+    }
+
+    // Multi-regime per-frame effort-monotonicity witnesses (`128/48`, `128/96`, `12000/6000`) across all ISAs
+    {
+        struct ReplayWitness {
+            uint32_t n, k, idx, level;
+        };
+        static constexpr ReplayWitness kReplayWitnesses[3] = {
+            {128u,   48u,   176u,  15u},
+            {128u,   96u,    88u,  24u},
+            {12000u, 6000u, 1392u, 18u}
+        };
+        static uint8_t w_msg[1024], w_cw[2048], w_out[1024];
+        static int8_t  w_rx[16384];
+
+        for (size_t wi = 0u; wi < 3u; ++wi) {
+            const auto rw = kReplayWitnesses[wi];
+            uint32_t r = 1u + rw.n * 31337u + rw.k * 97u + rw.idx * 1000003u;
+            const size_t kb = bobcat_packed_bytes(rw.k);
+            for (size_t j = 0u; j < kb; ++j) {
+                w_msg[j] = static_cast<uint8_t>(xorshift32(r) & 0xFFu);
+            }
+            if ((rw.k & 7u) != 0u) {
+                w_msg[kb - 1u] &= static_cast<uint8_t>((1u << (rw.k & 7u)) - 1u);
+            }
+            CHECK(bobcat_encode(rw.n, rw.k, w_msg, w_cw) == BOBCAT_OK);
+            for (uint32_t j = 0u; j < rw.n; ++j) {
+                const int a = static_cast<int>(xorshift32(r) % 33u);
+                const int b = static_cast<int>(xorshift32(r) % 33u);
+                const int c = static_cast<int>(xorshift32(r) % 33u);
+                const int bit = (w_cw[j >> 3u] >> (j & 7u)) & 1;
+                w_rx[j] = static_cast<int8_t>((bit ? -1 : 1) * static_cast<int>(rw.level) + a + b + c - 48);
+            }
+
+            for (size_t ii = 0u; ii < sizeof(kIsas) / sizeof(kIsas[0]); ++ii) {
+                bool prev_ok = false;
+                for (int ei = 0; ei < 4; ++ei) {
+                    const size_t sb = bobcat_scratch_bytes(rw.n, rw.k, kEfforts[ei], 0u);
+                    memset(g_ws, 0, sb);
+                    memset(&g_ldup, 0, sizeof(g_ldup));
+                    memcpy(g_ldup.expected, w_msg, kb);
+                    g_ldup.k_bits = rw.k;
+
+                    bobcat_decode_opts_t opts = bobcat_decode_opts_default();
+                    opts.isa = kIsas[ii];
+                    opts.effort = kEfforts[ei];
+                    opts.max_verify_calls = 64u;
+                    opts.verify_cb = &verify_large_exact_dedup_cb;
+                    opts.verify_ctx = &g_ldup;
+
+                    memset(w_out, 0x5a, kb);
+                    bobcat_diag_t diag{};
+                    const bobcat_status_t st = bobcat_decode_soft(rw.n, rw.k, w_rx, &opts, g_ws, sb, w_out, &diag);
+                    if (st == BOBCAT_ERR_UNSUPPORTED_ISA) break;
+                    CHECK(g_ldup.dup_hits == 0u);
+                    const bool cur_ok = (st == BOBCAT_OK);
+                    CHECK(cur_ok); // All 3 witnesses recover across all 4 effort tiers!
+                    CHECK(memcmp(w_out, w_msg, kb) == 0);
+                    CHECK(!prev_ok || cur_ok);
+                    prev_ok = cur_ok;
+                }
+            }
+        }
+    }
+    printf("[effort_monotonicity] 31/16 ML oracle + 128/48, 128/96, 12000/6000 witnesses across all active ISAs: PASS\n");
 }
 
 // 6. Long-frame overfull PartitionGeometry coverage (4098/4097 and all 1,038,249 equal-quotient long shapes)

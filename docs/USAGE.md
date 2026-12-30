@@ -22,7 +22,7 @@ From a parent CMake project use `add_subdirectory(bobcat)`. For an installed pac
 | Bit FEC | `bobcat::bobcat` / `bobcat::bobcat_shared` | `bobcat::bobcat` / `bobcat::bobcat_shared` |
 | [Companion](SOFT_DECISION.md) | `bobcat::soft_decision` / `bobcat::soft_decision_shared` | `bobcat::soft_decision` / `bobcat::soft_decision_shared` (and `bobcat::bobcat_soft_decision` aliases) |
 
-Use `target_link_libraries(receiver PRIVATE bobcat::bobcat)`. For shared linkage on Linux use `-lbobcat` or the `bobcat` pkg-config file. Static archives emit `0 B` of `.bss` across x86-64, ARM64 and WebAssembly. Set `BOBCAT_BUILD_SHARED=OFF` for static only, `BOBCAT_BUILD_SOFT_DECISION=OFF` to omit the 67-export companion, and `BOBCAT_SLIM_ZT=ON` for an opt-in static-only short-code Zero-Tail build (`97 ≤ n ≤ 1,024` with `k ≤ 896`, plus `k == 1` and `k == n` up to `n ≤ 1,024`; compiles freestanding zero-import WASM SIMD128 to `207.3 KiB` raw and `52.3 KiB` Brotli-11 at `-Oz`).
+Use `target_link_libraries(receiver PRIVATE bobcat::bobcat)`. For shared linkage on Linux use `-lbobcat` or the `bobcat` pkg-config file. The primary `libbobcat` static archive emits `0 B` of `.bss` across x86-64, ARM64 and WebAssembly (the optional `libbobcat_soft_decision` companion keeps an `8 B` dispatch cache). Set `BOBCAT_BUILD_SHARED=OFF` for static only, `BOBCAT_BUILD_SOFT_DECISION=OFF` to omit the 67-export companion, and `BOBCAT_SLIM_ZT=ON` for an opt-in static-only short-code Zero-Tail build (`97 ≤ n ≤ 1,024` with `k ≤ 896`, plus `k == 1` and `k == n` up to `n ≤ 1,024`; compiles freestanding zero-import WASM SIMD128 to `208.3 KiB` raw and `52.8 KiB` Brotli-11 at `-Oz`).
 
 ## C99 Quick Start
 

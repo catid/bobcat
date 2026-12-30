@@ -29,8 +29,10 @@
 #include "fec_layer2_kernels.inl"
 
 inline constexpr zt_impl::Limits kGeneralMid{98, 4280, 8200, 7, 8, 0, 0};
-inline constexpr zt_impl::Limits kGeneralMid128Low{110, 3800, 5200, 6, 8, 0, 0};
-inline constexpr zt_impl::Limits kGeneralDeep128High{124, 9800, 23600, 7, 8, 0, 0};
+inline constexpr zt_impl::Limits kGeneralMid128Low{104, 4280, 8200, 5, 8, 0, 0};
+inline constexpr zt_impl::Limits kGeneralMid128High{98, 4800, 8800, 4, 8, 0, 0};
+inline constexpr zt_impl::Limits kGeneralDeep128Low{118, 9800, 26000, 6, 8, 0, 0};
+inline constexpr zt_impl::Limits kGeneralDeep128High{124, 9800, 23600, 1, 8, 0, 0};
 inline constexpr zt_impl::Limits kGeneralMid1024Half{112, 6656, 12000, 6, 8, 0, 0};
 inline constexpr zt_impl::Limits kGeneralTinyMid{66, 383, 2600, 9, 7, 0, 0};
 inline constexpr zt_impl::Limits kGeneralTinyDeep{70, 511, 4200, 9, 7, 0, 0};
@@ -486,57 +488,63 @@ BOBCAT_FEC_SCALAR_FN void drain_ebch_unique(
     drain_ebch_unique_limit(ws, judge, tested_u, n_tested, tested_bloom, judge.budget, 1000000000);
 }
 
-BOBCAT_FEC_SCALAR_FN __attribute__((noinline)) void solve_short_ebch_block(
+#if BOBCAT_FEC_TU_ISA == 5
+__attribute__((always_inline))
+#endif
+BOBCAT_FEC_SCALAR_FN inline void run_perturbed_ebch_pass(
+    ebch_impl::EbchShortWorkspaceL1 &ws,
+    int mean_q,
+    int pass,
+    bool with_o3,
+    int b2_lw_cap,
+    int b2_hits,
+    bool with_bma3,
+    int b3_lw,
+    int b3_w,
+    int b3_hits) noexcept {
+    const int sc_num = (pass < 3) ? 11 : ((pass < 5) ? 16 : 22);
+    const int amp    = ((mean_q * sc_num) >> 4) + 6;
+    uint32_t lcg     = 0x9E4A2B53u + 0xA3613059u * static_cast<uint32_t>(pass);
+    for (int j = 0; j < ws.n_act; ++j) {
+        const int base = ws.llr_free[j];
+        if (base == 0) {
+            ws.llr_pert[j] = 0;
+        } else {
+            lcg = 1664525u * lcg + 1013904223u;
+            const uint8_t u8 = static_cast<uint8_t>(lcg >> 24u);
+            const int pen    = (amp * static_cast<int>(ebch_impl::short_exp_lut_u8(u8)) + 16) >> 5;
+            const int mg     = mx(1, mn(1023, mag(base) + 256 - pen));
+            ws.llr_pert[j]   = static_cast<int16_t>((base < 0) ? -mg : mg);
+        }
+    }
+    ws.delta_mrb(ws.llr_pert, 10);
+    ws.order_one();
+    ws.order_two(ws.length);
+    if (with_o3) {
+        ws.order_three(mn(ws.length, 16));
+    }
+    ws.template box_pass<2>(mn(ws.length, b2_lw_cap), ws.length, 2, 0, b2_hits, 1);
+    if (with_bma3) {
+        ws.template box_pass<3>(b3_lw, mn(ws.length, b3_w), 2, 1, b3_hits, 2);
+    }
+}
+
+// Ordered-statistics / Box-and-Match list search for `33 <= n <= 96` (kept out of line so the
+// O(n) clean hard-decision front end stays small; JIT runtimes tier the two parts up separately).
+BOBCAT_FEC_SCALAR_FN __attribute__((noinline)) void solve_short_ebch_search(
     const SingleBlockDecodeReq &req,
     const I8 *clean_rx,
-    BlockJudge &judge) noexcept {
-    if (req.greedy_only) {
-        auto &code_only = create<wire::EbchShortCode>(req.scratch);
-        wire::build_short_ebch_nk(req.n, req.k, code_only);
-        uint64_t u_hard[2];
-        if (ebch_impl::try_clean_hard_ebch(code_only, clean_rx, req.known_mask, req.known_bits, u_hard) &&
-            judge.open(BOBCAT_EFFORT_ULTRA_FAST, 1)) {
-            judge.verify_candidate_short2(u_hard[0], u_hard[1]);
-        }
-        return;
-    }
-
-    auto &ws = create<ebch_impl::EbchShortWorkspaceL1>(req.scratch);
-    wire::build_short_ebch_nk(req.n, req.k, ws.u_mem.setup.code);
-
-    uint64_t tested_u[64][2];
-    int n_tested = 0;
-    uint64_t tested_bloom = 0ULL;
-    bool uf_already_opened = false;
-    int pre_uf_cap = 0, pre_fast_cap = 0, pre_bal_cap = 0, pre_deep_cap = 0;
-
-    if (judge.live && !req.capture_alts) {
-        compute_max_effort_stage_caps(
-            req.effort, judge.total_cap, pre_uf_cap, pre_fast_cap, pre_bal_cap, pre_deep_cap);
-        uint64_t u_hard[2];
-        if (pre_uf_cap > 0 &&
-            ebch_impl::try_clean_hard_ebch(ws.u_mem.setup.code, clean_rx, req.known_mask, req.known_bits, u_hard) &&
-            judge.open(BOBCAT_EFFORT_ULTRA_FAST, pre_uf_cap)) {
-            uf_already_opened = true;
-            tested_u[0][0] = u_hard[0];
-            tested_u[0][1] = u_hard[1];
-            n_tested = 1;
-            tested_bloom = ebch_tested_bloom_bit(u_hard[0], u_hard[1]);
-            if (judge.verify_candidate_short2(u_hard[0], u_hard[1]) ||
-                (!judge.remaining() && judge.checks_used >= judge.total_cap)) {
-                return;
-            }
-        }
-    } else if (!judge.live && !req.capture_alts && req.known_mask == nullptr) {
-        uint64_t u_hard[2];
-        if (ebch_impl::try_clean_hard_ebch(ws.u_mem.setup.code, clean_rx, nullptr, nullptr, u_hard) &&
-            judge.open(req.effort, judge.total_cap)) {
-            judge.verify_candidate_short2(u_hard[0], u_hard[1]);
-            return;
-        }
-    }
-
-    ws.top.init();
+    BlockJudge &judge,
+    ebch_impl::EbchShortWorkspaceL1 &ws,
+    uint64_t (*tested_u)[2],
+    int n_tested,
+    uint64_t tested_bloom,
+    bool uf_already_opened,
+    int pre_uf_cap,
+    int pre_fast_cap,
+    int pre_bal_cap,
+    int pre_deep_cap) noexcept {
+    ws.top.init((req.n <= 64) ? 72 : 64);
 
     ws.pinned_u[0]   = 0ULL;
     ws.pinned_u[1]   = 0ULL;
@@ -673,43 +681,26 @@ BOBCAT_FEC_SCALAR_FN __attribute__((noinline)) void solve_short_ebch_block(
         if (ws.order3_lb > 0 && ws.top.cost[0] <= ws.order3_lb) {
             if (try_live_uf_probe(pre_uf_cap, ws.order3_lb)) return;
         }
-        if (judge.total_cap >= 16 && (ws.top.cost[0] * 7 <= sum_abs_free * 2)) {
+        if (judge.total_cap >= 16 && (req.n <= 64 || (ws.top.cost[0] * 7 <= sum_abs_free * 2))) {
             if (try_live_uf_probe(mn(2, judge.checks_used + 1))) return;
         }
     }
-    ws.order_three(mn(ws.length, 24));
-    if (is_live_prog && ws.top.cnt > 0 && judge.total_cap >= 16 && (ws.top.cost[0] * 7 <= sum_abs_free * 2)) {
-        if (try_live_uf_probe(mn(2, judge.checks_used + 1))) return;
+    ws.order_three(mn(ws.length, (is_deep && req.n > 64) ? 24 : 18));
+    if (is_live_prog && ws.top.cnt > 0 && judge.total_cap >= 16 &&
+        (req.n <= 64 || (ws.top.cost[0] * 7 <= sum_abs_free * 2))) {
+        if (try_live_uf_probe(mn(3, judge.checks_used + 1))) return;
+    }
+    if (is_deep && req.n <= 64) {
+        ws.order_three(mn(ws.length, 24), 18);
+        if (is_live_prog && judge.total_cap >= 16 && has_untested_top(1)) {
+            if (try_live_uf_probe(mn(3, judge.checks_used + 1))) return;
+        }
     }
 
     // Perturbed multi-basis OSD + Box-and-Match helper (`s_cap = 10`, incremental `delta_mrb`)
     const int mean_q = (sum_abs_free * 4) / (surv_free > 0 ? surv_free : 1);
-    auto run_perturbed_pass = [&](int pass, bool with_o3, int b2_lw_cap, int b2_hits, bool with_bma3, int b3_lw, int b3_w, int b3_hits) noexcept BOBCAT_FEC_SCALAR_FN {
-        const int sc_num = (pass < 3) ? 11 : ((pass < 5) ? 16 : 22);
-        const int amp    = ((mean_q * sc_num) >> 4) + 6;
-        uint32_t lcg     = 0x9E4A2B53u + 0xA3613059u * static_cast<uint32_t>(pass);
-        for (int j = 0; j < ws.n_act; ++j) {
-            const int base = ws.llr_free[j];
-            if (base == 0) {
-                ws.llr_pert[j] = 0;
-            } else {
-                lcg = 1664525u * lcg + 1013904223u;
-                const uint8_t u8 = static_cast<uint8_t>(lcg >> 24u);
-                const int pen    = (amp * static_cast<int>(ebch_impl::kShortExpLut[u8]) + 16) >> 5;
-                const int mg     = mx(1, mn(1023, mag(base) + 256 - pen));
-                ws.llr_pert[j]   = static_cast<int16_t>((base < 0) ? -mg : mg);
-            }
-        }
-        ws.delta_mrb(ws.llr_pert, 10);
-        ws.order_one();
-        ws.order_two(ws.length);
-        if (with_o3) {
-            ws.order_three(mn(ws.length, 16));
-        }
-        ws.template box_pass<2>(mn(ws.length, b2_lw_cap), ws.length, 2, 0, b2_hits, 1);
-        if (with_bma3) {
-            ws.template box_pass<3>(b3_lw, mn(ws.length, b3_w), 2, 1, b3_hits, 2);
-        }
+    auto run_perturbed_pass = [&](int pass, bool with_o3, int b2_lw_cap, int b2_hits, bool with_bma3, int b3_lw, int b3_w, int b3_hits) noexcept {
+        run_perturbed_ebch_pass(ws, mean_q, pass, with_o3, b2_lw_cap, b2_hits, with_bma3, b3_lw, b3_w, b3_hits);
     };
 
     // Pass 0B (`ULTRA_FAST` tier; uses target `left_width` when escalating so Pass 0C resumes seamlessly)
@@ -720,6 +711,9 @@ BOBCAT_FEC_SCALAR_FN __attribute__((noinline)) void solve_short_ebch_block(
     const int b2_sp = ws.last_clean_p;
     const int b2_ep = ws.last_end_p;
     const int b2_ri = ws.last_resume_i;
+    if (req.n <= 64 && is_live_prog && judge.total_cap >= 16 && has_untested_top(1)) {
+        if (try_live_uf_probe(mn(4, judge.checks_used + 1))) return;
+    }
 
     ws.template box_pass<3>(p0_b32_lw, ws.length, 2, 1, 760, 2);
     const int b32_sp = ws.last_clean_p;
@@ -727,6 +721,9 @@ BOBCAT_FEC_SCALAR_FN __attribute__((noinline)) void solve_short_ebch_block(
     const int b32_ri = ws.last_resume_i;
 
     if (max_eff == BOBCAT_EFFORT_ULTRA_FAST) {
+        if (req.n <= 64 && is_live_prog && judge.total_cap >= 16 && has_untested_top(4)) {
+            if (try_live_uf_probe(mn(8, judge.checks_used + 4))) return;
+        }
         ws.template box_pass<3>(16, mn(ws.length, 30), 3, 3, 200, 2);
         if (is_live_prog) {
             if (pre_uf_cap > judge.checks_used &&
@@ -740,6 +737,14 @@ BOBCAT_FEC_SCALAR_FN __attribute__((noinline)) void solve_short_ebch_block(
     }
 
     if (is_live_prog && try_live_uf_probe(pre_uf_cap)) return;
+
+    if (max_eff >= BOBCAT_EFFORT_BALANCED && (b2_sp < p0_b2_lw || b2_ri > 0)) {
+        ws.template box_pass<2>(p0_b2_lw, ws.length, 2, 0, is_deep ? 2300 : 860, b2_sp, b2_ep, b2_ri);
+    }
+    if (b32_sp < p0_b32_lw || b32_ri > 0) {
+        const int b32_rem_hits = (max_eff == BOBCAT_EFFORT_FAST) ? 520 : (is_deep ? 2700 : 1080);
+        ws.template box_pass<3>(p0_b32_lw, ws.length, 2, 1, b32_rem_hits, b32_sp, b32_ep, b32_ri);
+    }
 
     // Pass 0C/0D (exact seamless continuation on true `init_mrb` Basis 0, matching full v1.0.0 hit budgets!)
     bool bal_opened = false;
@@ -756,13 +761,6 @@ BOBCAT_FEC_SCALAR_FN __attribute__((noinline)) void solve_short_ebch_block(
         return judge.accepted || (!judge.remaining() && judge.checks_used >= judge.total_cap);
     };
 
-    if (max_eff >= BOBCAT_EFFORT_BALANCED && (b2_sp < p0_b2_lw || b2_ri > 0)) {
-        ws.template box_pass<2>(p0_b2_lw, ws.length, 2, 0, is_deep ? 2300 : 860, b2_sp, b2_ep, b2_ri);
-    }
-    if (b32_sp < p0_b32_lw || b32_ri > 0) {
-        const int b32_rem_hits = (max_eff == BOBCAT_EFFORT_FAST) ? 520 : (is_deep ? 2700 : 1080);
-        ws.template box_pass<3>(p0_b32_lw, ws.length, 2, 1, b32_rem_hits, b32_sp, b32_ep, b32_ri);
-    }
     if (max_eff >= BOBCAT_EFFORT_BALANCED && probe_bal_top(is_deep ? 4 : 8, is_deep ? 2 : 3)) return;
 
     if (max_eff == BOBCAT_EFFORT_FAST) {
@@ -770,10 +768,6 @@ BOBCAT_FEC_SCALAR_FN __attribute__((noinline)) void solve_short_ebch_block(
     } else if (!is_deep) {
         ws.template box_pass<3>(23, mn(ws.length, 42), 3, 3, 620, 2);
     } else {
-        if (req.n <= 64) {
-            ws.template box_pass<3>(19, mn(ws.length, 35), 3, 3, 240, 2);
-            if (probe_bal_top(4, 2)) return;
-        }
         ws.template box_pass<3>(26, mn(ws.length, 48), 3, 3, 2800, 2);
         if (probe_bal_top(4, 2)) return;
         ws.template box_pass<4>(18, mn(ws.length, 38), 3, 2, 2200, 3);
@@ -800,13 +794,19 @@ BOBCAT_FEC_SCALAR_FN __attribute__((noinline)) void solve_short_ebch_block(
     }
 
     // Probe newly found Basis-0 Order-5/6/7 candidates immediately before perturbed bases (`BALANCED` & `DEEP`)!
-    if (probe_bal_top(is_deep ? 4 : 16, is_deep ? 2 : 4)) return;
+    if (probe_bal_top(is_deep ? 8 : 16, 4)) return;
 
     // `BALANCED` stage (`passes 1..2`, 3 bases `0..2`)
     for (int pass = 1; pass <= 2; ++pass) {
         if (is_deep) {
             run_perturbed_pass(pass, true, 68, 1000, true, 24, 56, 1000);
-            if (probe_bal_top(1, 1)) return;
+            if (pass == 1) {
+                if (probe_bal_top(8, 3)) return;
+            } else {
+                const int scan_lim = (req.n <= 64) ? 16 : 8;
+                const int call_lim = (req.n <= 64) ? 16 : 5;
+                if (probe_bal_top(scan_lim, call_lim)) return;
+            }
         } else {
             run_perturbed_pass(pass, pass == 1, (pass == 1) ? 48 : 44, (pass == 1) ? 660 : 500,
                                pass == 1, 21, 50, 520);
@@ -840,8 +840,9 @@ BOBCAT_FEC_SCALAR_FN __attribute__((noinline)) void solve_short_ebch_block(
         return judge.accepted || (!judge.remaining() && judge.checks_used >= judge.total_cap);
     };
 
-    for (int pass = 3; pass <= 9; ++pass) {
-        run_perturbed_pass(pass, true, 68, 1000, pass <= 4, 22, 52, 800);
+    const int max_deep_pass = (req.n <= 64) ? 7 : 9;
+    for (int pass = 3; pass <= max_deep_pass; ++pass) {
+        run_perturbed_pass(pass, true, 68, 1000, (req.n > 64 && pass <= 4), 22, 52, 800);
         if (probe_deep_top1()) return;
     }
 
@@ -862,6 +863,60 @@ BOBCAT_FEC_SCALAR_FN __attribute__((noinline)) void solve_short_ebch_block(
     if (judge.open(max_eff, judge.total_cap)) {
         drain_unique();
     }
+}
+
+BOBCAT_FEC_SCALAR_FN __attribute__((noinline)) void solve_short_ebch_block(
+    const SingleBlockDecodeReq &req,
+    const I8 *clean_rx,
+    BlockJudge &judge) noexcept {
+    if (req.greedy_only) {
+        auto &code_only = create<wire::EbchShortCode>(req.scratch);
+        wire::build_short_ebch_nk(req.n, req.k, code_only);
+        uint64_t u_hard[2];
+        if (ebch_impl::try_clean_hard_ebch(code_only, clean_rx, req.known_mask, req.known_bits, u_hard) &&
+            judge.open(BOBCAT_EFFORT_ULTRA_FAST, 1)) {
+            judge.verify_candidate_short2(u_hard[0], u_hard[1]);
+        }
+        return;
+    }
+
+    auto &ws = create<ebch_impl::EbchShortWorkspaceL1>(req.scratch);
+    wire::build_short_ebch_nk(req.n, req.k, ws.u_mem.setup.code);
+
+    uint64_t tested_u[64][2];
+    int n_tested = 0;
+    uint64_t tested_bloom = 0ULL;
+    bool uf_already_opened = false;
+    int pre_uf_cap = 0, pre_fast_cap = 0, pre_bal_cap = 0, pre_deep_cap = 0;
+
+    if (judge.live && !req.capture_alts) {
+        compute_max_effort_stage_caps(
+            req.effort, judge.total_cap, pre_uf_cap, pre_fast_cap, pre_bal_cap, pre_deep_cap);
+        uint64_t u_hard[2];
+        if (pre_uf_cap > 0 &&
+            ebch_impl::try_clean_hard_ebch(ws.u_mem.setup.code, clean_rx, req.known_mask, req.known_bits, u_hard) &&
+            judge.open(BOBCAT_EFFORT_ULTRA_FAST, pre_uf_cap)) {
+            uf_already_opened = true;
+            tested_u[0][0] = u_hard[0];
+            tested_u[0][1] = u_hard[1];
+            n_tested = 1;
+            tested_bloom = ebch_tested_bloom_bit(u_hard[0], u_hard[1]);
+            if (judge.verify_candidate_short2(u_hard[0], u_hard[1]) ||
+                (!judge.remaining() && judge.checks_used >= judge.total_cap)) {
+                return;
+            }
+        }
+    } else if (!judge.live && !req.capture_alts && req.known_mask == nullptr) {
+        uint64_t u_hard[2];
+        if (ebch_impl::try_clean_hard_ebch(ws.u_mem.setup.code, clean_rx, nullptr, nullptr, u_hard) &&
+            judge.open(req.effort, judge.total_cap)) {
+            judge.verify_candidate_short2(u_hard[0], u_hard[1]);
+            return;
+        }
+    }
+
+    solve_short_ebch_search(req, clean_rx, judge, ws, tested_u, n_tested, tested_bloom, uf_already_opened,
+                            pre_uf_cap, pre_fast_cap, pre_bal_cap, pre_deep_cap);
 }
 #endif // !defined(BOBCAT_SLIM_ZT)
 
@@ -1451,10 +1506,15 @@ BOBCAT_FEC_SCALAR_FN __attribute__((noinline)) void solve_trellis_core_block(
     const auto &mid_lim = (c.n == 1024 && c.k == 512)
                               ? kGeneralMid1024Half
                               : ((c.n <= 128)
-                                     ? ((2 * c.k < c.n) ? kGeneralMid128Low : kGeneralMid)
+                                     ? ((2 * c.k < c.n && 3 * c.k >= c.n)
+                                            ? kGeneralMid128Low
+                                            : ((2 * c.k > c.n) ? kGeneralMid128High : kGeneralMid))
                                      : kGeneralMid256Tbl[mode_256]);
-    const auto &deep_lim = (c.n <= 128 && 2 * c.k > c.n)
-                               ? kGeneralDeep128High
+    const auto &deep_lim = (c.n <= 128)
+                               ? ((2 * c.k < c.n && 3 * c.k >= c.n)
+                                      ? kGeneralDeep128Low
+                                      : ((2 * c.k > c.n) ? kGeneralDeep128High
+                                                         : kGeneralDeep256Tbl[mode_256]))
                                : kGeneralDeep256Tbl[mode_256];
 #endif
 
@@ -1521,6 +1581,10 @@ BOBCAT_FEC_SCALAR_FN __attribute__((noinline)) void solve_trellis_core_block(
                 const auto pol = fast_u8::kFixed1024Policies[(eff_idx >= 0 && eff_idx < 4) ? eff_idx : 3];
                 create<fast_u8::Fixed1024Workspace<8703>>(req.scratch).decode_fixed_1024(
                     rx_use, pol, g_l2, sum_mag_hint, true);
+                if (eff_idx == 3 && !judge.accepted && g_l2.remaining_calls() > 0) {
+                    create<fast_u8::Fixed1024DialWorkspace>(req.scratch).decode_dial_1024(
+                        rx_use, fast_u8::kDial1024Policies[1], g_l2, sum_mag_hint);
+                }
                 return;
             }
             if (!judge.open(req.effort, judge.total_cap)) return;
@@ -1687,7 +1751,7 @@ BOBCAT_FEC_SCALAR_FN __attribute__((noinline)) void solve_trellis_core_block(
             }
             if (req.effort == BOBCAT_EFFORT_FAST) {
                 ws_l2.walk_prepared(c, target_pol, g_build, small_cap);
-                if (!judge.accepted && c.n <= 128 && 2 * c.k < c.n && g_build.remaining_calls() > 0) {
+                if (!judge.accepted && c.n <= 128 && 2 * c.k > c.n && g_build.remaining_calls() > 0) {
                     ws_l2.decode_c1(
                         c, rx_use, mask_use, bits_use,
                         fast_u8::policy_ultra_fast_nk(c.n, c.k), g_build, sum_mag_hint, false);

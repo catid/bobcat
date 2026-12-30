@@ -36,8 +36,10 @@ extern "C" {
  *   reserves `8` checks for the final deep search (`uf_cap = 0` and `bal_cap = 0`
  *   when `max_verify_calls <= 8`) while preserving the clean zero-error shortcut.
  *   Setting `BOBCAT_FLAG_GREEDY_ONLY` in `opts->flags` runs only the O(N) strict
- *   zero-disagreement clean-frame pass (8 KiB single-block / 32 KiB multi-subblock
- *   scratch) and rejects noisy frames immediately without trellis search.
+ *   zero-disagreement clean-frame pass and rejects noisy frames immediately without
+ *   trellis search. It needs 8 KiB of scratch for single-block `97 <= n_bits <= 1,024`,
+ *   `k_bits == 1` or `k_bits == n_bits`, and 32 KiB for `2 <= k_bits < n_bits <= 96`
+ *   and `n_bits > 1,024`; always size scratch with `bobcat_scratch_bytes`.
  * - Stateless & thread-safe: zero global mutable state, zero heap allocations.
  *   Scratch memory must be 64-byte aligned (`BOBCAT_WORKSPACE_ALIGN`) and sized
  *   to at least `bobcat_scratch_bytes(n_bits, k_bits, effort, flags)`.

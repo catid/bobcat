@@ -504,9 +504,9 @@ BOBCAT_FEC_AVX512_WIDE_FN BOBCAT_FAST_U8_STEP_ATTR static Level forward_gap_2ste
 #if !defined(BOBCAT_SLIM_ZT)
 inline constexpr U8HalfGapPolicy kFixed1024Policies[4] = {
     { 92,  464,   450, 6, 6, 10, 26, 4}, // ULTRA_FAST (handled by Fixed1024DialWorkspace)
-    {108, 1279,  1100, 8, 6,  9, 64, 5}, // FAST (`Search1279_128` exact 128-syn Korf IDA*)
-    {125, 8703, 11500, 5, 8,  6, 64, 6}, // BALANCED
-    {125, 8703, 17000, 3, 8,  6, 64, 6}  // DEEP
+    {108, 1279,  1100, 8, 6,  9, 64, 5}, // FAST (`Search2335_128` exact 128-syn Korf IDA*)
+    {125, 8703, 13500, 5, 8,  0, 64, 6}, // BALANCED
+    {125, 8703, 22000, 6, 8, -1, 64, 6}  // DEEP
 };
 
 template <int MaxCap>
@@ -643,13 +643,14 @@ struct alignas(64) Fixed1024Workspace {
 
   using Search511_128  = GraphSearchT<511,  128, 256, Event64>;
   using Search1023_128 = GraphSearchT<1023, 128, 256, Event64>;
-  using Search1279_128 = GraphSearchT<1279, 128, 256, Event64>;
-  using Search4607_64  = GraphSearchT<4607,  64, 256, Event64>;
+  using Search2335_128 = GraphSearchT<2335, 128, 256, Event64>;
+  using Search4735_64  = GraphSearchT<4735,  64, 256, Event64>;
   using Search8703_32  = GraphSearchT<8703,  32, 256, Event64>;
 
   static_assert(MaxCap != 511  || (sizeof(Search511_128)  + kK * 256 <= ArenaBytes));
   static_assert(MaxCap != 1023 || (sizeof(Search1023_128) + kK * 256 <= ArenaBytes));
-  static_assert(MaxCap != 8703 || (sizeof(Search4607_64)  + kK * 256 <= ArenaBytes &&
+  static_assert(MaxCap != 8703 || (sizeof(Search2335_128) + kK * 256 <= ArenaBytes &&
+                                   sizeof(Search4735_64)  + kK * 256 <= ArenaBytes &&
                                    sizeof(Search8703_32)  + kK * 256 <= ArenaBytes));
 
   struct GraphOrCheap {
@@ -1530,7 +1531,7 @@ struct alignas(64) Fixed1024Workspace {
         cut = mn_i(254, base_cut);
       }
     }
-    if ((t & kQMask) == 0 && t > kQStep && t + kQStep <= segment) {
+    if (adaptive_cut >= 0 && (t & kQMask) == 0 && t > kQStep && t + kQStep <= segment) {
       for (int i = previous + 1; i <= gc.g.n; ++i) ++b.seg_hist[gc.g.e[i].score()];
       previous = gc.g.n;
       int lvl  = 0;
@@ -1941,18 +1942,22 @@ struct alignas(64) Fixed1024Workspace {
         walk_1024_t(srch, pol, guard);
       }
     } else {
-      if (gc.g.n <= 1279) {
-        auto &srch = activate_at<Search1279_128>(arena);
+      if (gc.g.n <= 2335) {
+        auto &srch = activate_at<Search2335_128>(arena);
         srch.prepare(gc.g);
         walk_1024_t(srch, pol, guard);
-      } else if (gc.g.n <= 4607) {
-        auto &srch = activate_at<Search4607_64>(arena);
+      } else if (gc.g.n <= 4735) {
+        auto &srch = activate_at<Search4735_64>(arena);
         srch.prepare(gc.g);
         walk_1024_t(srch, pol, guard);
       } else {
         auto &srch = activate_at<Search8703_32>(arena);
         srch.prepare(gc.g);
-        walk_1024_t(srch, pol, guard);
+        auto walk_pol = pol;
+        if (sum_mag < 22200 && walk_pol.max_steps >= 20000 && walk_pol.band > 2) {
+          walk_pol.band = 2;
+        }
+        walk_1024_t(srch, walk_pol, guard);
       }
     }
   }

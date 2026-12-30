@@ -18,24 +18,6 @@
 
 namespace short32_impl {
 
-inline constexpr uint8_t kShort32DeBruijnCtz32[32] = {
-     0u,  1u, 28u,  2u, 29u, 14u, 24u,  3u,
-    30u, 22u, 20u, 15u, 25u, 17u,  4u,  8u,
-    31u, 27u, 13u, 23u, 21u, 19u, 16u,  7u,
-    26u, 12u, 18u,  6u, 11u,  5u, 10u,  9u
-};
-
-constexpr int ctz32_swar(uint32_t x) noexcept {
-    const uint32_t lsb = x & (uint32_t{0} - x);
-    uint32_t idx = (lsb * 0x077CB531u) >> 27u;
-#if defined(__GNUC__) || defined(__clang__)
-    if (!__builtin_is_constant_evaluated()) {
-        __asm__("" : "+r"(idx));
-    }
-#endif
-    return static_cast<int>(kShort32DeBruijnCtz32[idx]);
-}
-
 constexpr int popcnt32_swar(uint32_t x) noexcept {
     x = x - ((x >> 1u) & 0x55555555u);
     x = (x & 0x33333333u) + ((x >> 2u) & 0x33333333u);
@@ -46,6 +28,10 @@ constexpr int popcnt32_swar(uint32_t x) noexcept {
     }
 #endif
     return static_cast<int>((x * 0x01010101u) >> 24u);
+}
+
+constexpr int ctz32_swar(uint32_t x) noexcept {
+    return (x == 0u) ? 0 : popcnt32_swar((x & (uint32_t{0} - x)) - 1u);
 }
 
 constexpr int msb32_swar(uint32_t x) noexcept {
@@ -395,8 +381,70 @@ struct Short32JudgeAdapter {
     }
 };
 
+BOBCAT_FEC_SCALAR_FN inline void unpack_perm_u64(uint8_t *dst, uint64_t w) noexcept {
+    BOBCAT_FEC_NOVEC_LOOP
+    for (int b = 0; b < 8; ++b) {
+        dst[b] = static_cast<uint8_t>((w >> (8 * b)) & 0xFFu);
+    }
+}
+
+BOBCAT_FEC_SCALAR_FN inline void unpack_pair_u32(uint32_t *dst, uint64_t w) noexcept {
+    dst[0] = static_cast<uint32_t>(w & 0xFFFFFFFFULL);
+    dst[1] = static_cast<uint32_t>(w >> 32u);
+}
+
 BOBCAT_FEC_SCALAR_FN __attribute__((noinline)) inline const Ebch32Spec &resolve_ebch32_spec(
     int n, int k, Ebch32Spec &storage) noexcept {
+    if (n == 8 && k == 4) {
+        zero_bytes_novec(&storage, sizeof(storage));
+        storage.n = 8u; storage.k = 4u; storage.m = 4u; storage.d_min_lb = 2u;
+        unpack_perm_u64(storage.sys_perm, 0x0401060307020500ULL);
+        unpack_pair_u32(storage.r_mask   + 0, 0x000000070000000dULL);
+        unpack_pair_u32(storage.r_mask   + 2, 0x0000000b0000000eULL);
+        unpack_pair_u32(storage.gen_wire + 0, 0x0000006a0000001bULL);
+        unpack_pair_u32(storage.gen_wire + 2, 0x000000d800000056ULL);
+        return storage;
+    }
+    if (n == 16 && k == 8) {
+        zero_bytes_novec(&storage, sizeof(storage));
+        storage.n = 16u; storage.k = 8u; storage.m = 8u; storage.d_min_lb = 2u;
+        unpack_perm_u64(storage.sys_perm + 0, 0x0f060d040b020900ULL);
+        unpack_perm_u64(storage.sys_perm + 8, 0x08010a030c050e07ULL);
+        unpack_pair_u32(storage.r_mask   + 0, 0x0000003e000000b5ULL);
+        unpack_pair_u32(storage.r_mask   + 2, 0x000000d3000000ceULL);
+        unpack_pair_u32(storage.r_mask   + 4, 0x0000005d000000b9ULL);
+        unpack_pair_u32(storage.r_mask   + 6, 0x000000a20000002fULL);
+        unpack_pair_u32(storage.gen_wire + 0, 0x00005628000005a9ULL);
+        unpack_pair_u32(storage.gen_wire + 2, 0x0000498a00005126ULL);
+        unpack_pair_u32(storage.gen_wire + 4, 0x000030aa00001598ULL);
+        unpack_pair_u32(storage.gen_wire + 6, 0x0000c500000054e0ULL);
+        return storage;
+    }
+    if (n == 32 && k == 16) {
+        zero_bytes_novec(&storage, sizeof(storage));
+        storage.n = 32u; storage.k = 16u; storage.m = 16u; storage.d_min_lb = 2u;
+        unpack_perm_u64(storage.sys_perm +  0, 0x05121f0c19061300ULL);
+        unpack_perm_u64(storage.sys_perm +  8, 0x1d0a1704111e0b18ULL);
+        unpack_perm_u64(storage.sys_perm + 16, 0x081b0e0114071a0dULL);
+        unpack_perm_u64(storage.sys_perm + 24, 0x100316091c0f0215ULL);
+        unpack_pair_u32(storage.r_mask   +  0, 0x00007af90000f5f1ULL);
+        unpack_pair_u32(storage.r_mask   +  2, 0x00001ebf00003d7dULL);
+        unpack_pair_u32(storage.r_mask   +  4, 0x000088a70000faaeULL);
+        unpack_pair_u32(storage.r_mask   +  6, 0x0000ad210000b1a2ULL);
+        unpack_pair_u32(storage.r_mask   +  8, 0x00002b4900005691ULL);
+        unpack_pair_u32(storage.r_mask   + 10, 0x00000ad3000015a5ULL);
+        unpack_pair_u32(storage.r_mask   + 12, 0x0000784c0000f098ULL);
+        unpack_pair_u32(storage.r_mask   + 14, 0x0000ebe300003c26ULL);
+        unpack_pair_u32(storage.gen_wire +  0, 0x1858630e0861e30bULL);
+        unpack_pair_u32(storage.gen_wire +  2, 0x1610e3861870e2c2ULL);
+        unpack_pair_u32(storage.gen_wire +  4, 0x940161801451538cULL);
+        unpack_pair_u32(storage.gen_wire +  6, 0x1061e02004654300ULL);
+        unpack_pair_u32(storage.gen_wire +  8, 0x187028040100a30eULL);
+        unpack_pair_u32(storage.gen_wire + 10, 0x1c0221064020e380ULL);
+        unpack_pair_u32(storage.gen_wire + 12, 0x18d002880051031aULL);
+        unpack_pair_u32(storage.gen_wire + 14, 0x3c61610c1440c680ULL);
+        return storage;
+    }
     build_ebch32_spec(n, k, 2u, storage);
     return storage;
 }
@@ -485,13 +533,6 @@ BOBCAT_SHORT32_SIMD_LEAF void extract_hard_and_erasure32(
 // 2. Sub-Engine 1: (32, 16) RM(2, 5) 4-Octad 64-State Walsh-Trellis ML & List-64
 // ============================================================================
 
-alignas(64) inline constexpr int16_t kRm25QuadSign[4][8] = {
-    { 0, -1,  0, -1,  0, -1,  0, -1}, // x_hat = 3
-    { 0,  0, -1, -1,  0,  0, -1, -1}, // x_hat = 5
-    { 0,  0,  0,  0, -1, -1, -1, -1}, // x_hat = 6
-    { 0, -1, -1,  0, -1,  0,  0, -1}, // x_hat = 7
-};
-
 #if (BOBCAT_FEC_TU_ISA == 1) || (BOBCAT_FEC_TU_ISA == 4) || (BOBCAT_FEC_TU_ISA == 5)
 BOBCAT_SHORT32_SIMD_LEAF void compute_one_octad_v128(
     const int8_t *y,
@@ -501,7 +542,6 @@ BOBCAT_SHORT32_SIMD_LEAF void compute_one_octad_v128(
     bool add_tag) noexcept {
 #if BOBCAT_FEC_TU_ISA == 1
     using V16 = __m128i;
-    auto ld16   = [](const int16_t *p) -> V16 { return _mm_load_si128(reinterpret_cast<const __m128i *>(p)); };
     auto st16   = [](int16_t *p, V16 v) { _mm_store_si128(reinterpret_cast<__m128i *>(p), v); };
     auto sp16   = [](int16_t x) -> V16 { return _mm_set1_epi16(x); };
     auto add16  = [](V16 a, V16 b) -> V16 { return _mm_add_epi16(a, b); };
@@ -514,9 +554,11 @@ BOBCAT_SHORT32_SIMD_LEAF void compute_one_octad_v128(
         const __m128i pk = _mm_packs_epi16(a, a);
         return static_cast<uint8_t>(_mm_movemask_epi8(pk) & 0xFF);
     };
+    const V16 qs0 = _mm_set1_epi32(static_cast<int>(0xFFFF0000u));
+    const V16 qs1 = _mm_set1_epi64x(static_cast<long long>(0xFFFFFFFF00000000ULL));
+    const V16 qs2 = _mm_unpacklo_epi64(_mm_setzero_si128(), _mm_set1_epi16(-1));
 #elif BOBCAT_FEC_TU_ISA == 4
     using V16 = int16x8_t;
-    auto ld16   = [](const int16_t *p) -> V16 { return vld1q_s16(p); };
     auto st16   = [](int16_t *p, V16 v) { vst1q_s16(p, v); };
     auto sp16   = [](int16_t x) -> V16 { return vdupq_n_s16(x); };
     auto add16  = [](V16 a, V16 b) -> V16 { return vaddq_s16(a, b); };
@@ -526,13 +568,16 @@ BOBCAT_SHORT32_SIMD_LEAF void compute_one_octad_v128(
     auto abs16  = [](V16 a) -> V16 { return vabsq_s16(a); };
     auto shl3   = [](V16 a) -> V16 { return vshlq_n_s16(a, 3); };
     auto negmsk = [](V16 a) -> uint8_t {
-        static constexpr uint16_t kW[8] = {1, 2, 4, 8, 16, 32, 64, 128};
-        const uint16x8_t m = vandq_u16(vcltq_s16(a, vdupq_n_s16(0)), vld1q_u16(kW));
-        return static_cast<uint8_t>(vaddvq_u16(m));
+        const uint16x8_t m = vcltq_s16(a, vdupq_n_s16(0));
+        const uint16x4_t wlo = vreinterpret_u16_u64(vdup_n_u64(0x0008000400020001ULL));
+        const uint16x4_t whi = vreinterpret_u16_u64(vdup_n_u64(0x0080004000200010ULL));
+        return static_cast<uint8_t>(vaddvq_u16(vandq_u16(m, vcombine_u16(wlo, whi))));
     };
+    const V16 qs0 = vreinterpretq_s16_u32(vdupq_n_u32(0xFFFF0000u));
+    const V16 qs1 = vreinterpretq_s16_u64(vdupq_n_u64(0xFFFFFFFF00000000ULL));
+    const V16 qs2 = vcombine_s16(vdup_n_s16(0), vdup_n_s16(-1));
 #else
     using V16 = v128_t;
-    auto ld16   = [](const int16_t *p) -> V16 { return wasm_v128_load(p); };
     auto st16   = [](int16_t *p, V16 v) { wasm_v128_store(p, v); };
     auto sp16   = [](int16_t x) -> V16 { return wasm_i16x8_splat(x); };
     auto add16  = [](V16 a, V16 b) -> V16 { return wasm_i16x8_add(a, b); };
@@ -542,16 +587,19 @@ BOBCAT_SHORT32_SIMD_LEAF void compute_one_octad_v128(
     auto abs16  = [](V16 a) -> V16 { return wasm_i16x8_abs(a); };
     auto shl3   = [](V16 a) -> V16 { return wasm_i16x8_shl(a, 3); };
     auto negmsk = [](V16 a) -> uint8_t { return static_cast<uint8_t>(wasm_i16x8_bitmask(a)); };
+    const V16 qs0 = wasm_i32x4_splat(static_cast<int32_t>(0xFFFF0000u));
+    const V16 qs1 = wasm_i64x2_splat(static_cast<int64_t>(0xFFFFFFFF00000000ULL));
+    const V16 qs2 = wasm_i64x2_make(0, -1);
 #endif
+    const V16 qs3 = xor16(xor16(qs0, qs1), qs2);
 
     const int base = oct * 8;
-    auto sg = [&](int16_t val, const int16_t *s_ptr) -> V16 {
+    auto sg = [&](int16_t val, V16 s) -> V16 {
         const V16 v = sp16(val);
-        const V16 s = ld16(s_ptr);
         return sub16(xor16(v, s), s);
     };
-    const V16 v0 = sp16(y[base + 0]), v1 = sp16(y[base + 1]), v2 = sp16(y[base + 2]), v3 = sg(y[base + 3], kRm25QuadSign[0]);
-    const V16 v4 = sp16(y[base + 4]), v5 = sg(y[base + 5], kRm25QuadSign[1]), v6 = sg(y[base + 6], kRm25QuadSign[2]), v7 = sg(y[base + 7], kRm25QuadSign[3]);
+    const V16 v0 = sp16(y[base + 0]), v1 = sp16(y[base + 1]), v2 = sp16(y[base + 2]), v3 = sg(y[base + 3], qs0);
+    const V16 v4 = sp16(y[base + 4]), v5 = sg(y[base + 5], qs1), v6 = sg(y[base + 6], qs2), v7 = sg(y[base + 7], qs3);
 
     const V16 a0 = add16(v0, v1), a1 = sub16(v0, v1);
     const V16 a2 = add16(v2, v3), a3 = sub16(v2, v3);
@@ -676,10 +724,10 @@ BOBCAT_SHORT32_SIMD_LEAF void compute_4octad_walsh_tables(
     sum_abs_out = s_abs;
 
 #if BOBCAT_FEC_TU_ISA == 3
-    const __m512i sgn3 = _mm512_broadcast_i32x4(_mm_load_si128(reinterpret_cast<const __m128i *>(kRm25QuadSign[0])));
-    const __m512i sgn5 = _mm512_broadcast_i32x4(_mm_load_si128(reinterpret_cast<const __m128i *>(kRm25QuadSign[1])));
-    const __m512i sgn6 = _mm512_broadcast_i32x4(_mm_load_si128(reinterpret_cast<const __m128i *>(kRm25QuadSign[2])));
-    const __m512i sgn7 = _mm512_broadcast_i32x4(_mm_load_si128(reinterpret_cast<const __m128i *>(kRm25QuadSign[3])));
+    const __m512i sgn3 = _mm512_set1_epi32(static_cast<int>(0xFFFF0000u));
+    const __m512i sgn5 = _mm512_set1_epi64(static_cast<long long>(0xFFFFFFFF00000000ULL));
+    const __m512i sgn6 = _mm512_broadcast_i32x4(_mm_unpacklo_epi64(_mm_setzero_si128(), _mm_set1_epi16(-1)));
+    const __m512i sgn7 = _mm512_xor_si512(_mm512_xor_si512(sgn3, sgn5), sgn6);
 
     auto make_oct4_vec = [&](int xh) -> __m512i {
         const __m128i l0 = _mm_set1_epi16(static_cast<int16_t>(y[0  + xh]));
@@ -784,10 +832,10 @@ BOBCAT_SHORT32_SIMD_LEAF void compute_4octad_walsh_tables(
     return;
 
 #elif BOBCAT_FEC_TU_ISA == 2
-    const __m256i sgn3 = _mm256_broadcastsi128_si256(_mm_load_si128(reinterpret_cast<const __m128i *>(kRm25QuadSign[0])));
-    const __m256i sgn5 = _mm256_broadcastsi128_si256(_mm_load_si128(reinterpret_cast<const __m128i *>(kRm25QuadSign[1])));
-    const __m256i sgn6 = _mm256_broadcastsi128_si256(_mm_load_si128(reinterpret_cast<const __m128i *>(kRm25QuadSign[2])));
-    const __m256i sgn7 = _mm256_broadcastsi128_si256(_mm_load_si128(reinterpret_cast<const __m128i *>(kRm25QuadSign[3])));
+    const __m256i sgn3 = _mm256_set1_epi32(static_cast<int>(0xFFFF0000u));
+    const __m256i sgn5 = _mm256_set1_epi64x(static_cast<long long>(0xFFFFFFFF00000000ULL));
+    const __m256i sgn6 = _mm256_broadcastsi128_si256(_mm_unpacklo_epi64(_mm_setzero_si128(), _mm_set1_epi16(-1)));
+    const __m256i sgn7 = _mm256_xor_si256(_mm256_xor_si256(sgn3, sgn5), sgn6);
 
     auto run_pair_fwht = [&](int base_lo, int base_hi, int oct_lo, int oct_hi, __m256i out_abs[8], bool add_tag) {
         auto mk = [&](int xh) -> __m256i {
@@ -925,11 +973,13 @@ BOBCAT_SHORT32_SIMD_LEAF void compute_4octad_walsh_tables(
             const int16_t v0 = y[base + 0];
             const int16_t v1 = y[base + 1];
             const int16_t v2 = y[base + 2];
-            const int16_t v3 = kRm25QuadSign[0][q3] ? static_cast<int16_t>(-y[base + 3]) : static_cast<int16_t>(y[base + 3]);
+            const int16_t v3 = (q3 & 1) ? static_cast<int16_t>(-y[base + 3]) : static_cast<int16_t>(y[base + 3]);
             const int16_t v4 = y[base + 4];
-            const int16_t v5 = kRm25QuadSign[1][q3] ? static_cast<int16_t>(-y[base + 5]) : static_cast<int16_t>(y[base + 5]);
-            const int16_t v6 = kRm25QuadSign[2][q3] ? static_cast<int16_t>(-y[base + 6]) : static_cast<int16_t>(y[base + 6]);
-            const int16_t v7 = kRm25QuadSign[3][q3] ? static_cast<int16_t>(-y[base + 7]) : static_cast<int16_t>(y[base + 7]);
+            const int16_t v5 = (q3 & 2) ? static_cast<int16_t>(-y[base + 5]) : static_cast<int16_t>(y[base + 5]);
+            const int16_t v6 = (q3 & 4) ? static_cast<int16_t>(-y[base + 6]) : static_cast<int16_t>(y[base + 6]);
+            const int16_t v7 = ((q3 ^ (q3 >> 1) ^ (q3 >> 2)) & 1)
+                                   ? static_cast<int16_t>(-y[base + 7])
+                                   : static_cast<int16_t>(y[base + 7]);
 
             const int16_t a0 = v0 + v1, a1 = v0 - v1, a2 = v2 + v3, a3 = v2 - v3;
             const int16_t a4 = v4 + v5, a5 = v4 - v5, a6 = v6 + v7, a7 = v6 - v7;
@@ -1506,7 +1556,7 @@ BOBCAT_FEC_SCALAR_FN void solve_ebch32_exact_codebook(
 
 // ============================================================================
 // 5. Sub-Engine 3: SIMD Nibble-LUT MRB OSD-1/2/3 + Kaneko (1994) Optimality Certificate
-//    Covers `16 <= k_act <= 31, n <= 32` (`32/21`, `32/26`, and all high-rate `n <= 32`)
+//    Covers `17 <= k_act <= 31, n <= 32` (`32/21`, `32/26`, and all high-rate `n <= 32`)
 // ============================================================================
 
 BOBCAT_FEC_SCALAR_FN void solve_ebch32_simd_osd(
@@ -1781,7 +1831,7 @@ BOBCAT_FEC_SCALAR_FN __attribute__((noinline)) void solve_short32_block(
         }
     }
 
-    if (k_act <= 15) {
+    if (k_act <= 16) {
         solve_ebch32_exact_codebook(
             spec, ws.rx_clamped, pinned_msg, pinned_cw, act_gen_cw, act_msg_bit, k_act, ws, adapter);
     } else {
