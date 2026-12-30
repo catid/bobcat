@@ -933,18 +933,24 @@ __attribute__((noinline)) static bool try_multi_subblock_chase(
     const uint64_t (*alt_pool)[16],
     int max_alts_per_slot,
     const MultiSbWeakPool &wp,
-    bool have_skip_fp,
-    CandFingerprint128 skip_fp,
+    CandFingerprint128 *seen_fps,
+    int &n_seen_fps,
     bobcat_diag_t &diag) noexcept {
-    auto is_skipped = [&]() noexcept -> bool {
-        if (!have_skip_fp) return false;
+    auto check_and_record_seen = [&]() noexcept -> bool {
         const CandFingerprint128 fp = hash_cand_bytes_128(cand_msg, k_bytes);
-        return (fp.h0 == skip_fp.h0) && (fp.h1 == skip_fp.h1);
+        for (int i = 0; i < n_seen_fps; ++i) {
+            if (seen_fps[i].h0 == fp.h0 && seen_fps[i].h1 == fp.h1) {
+                return true;
+            }
+        }
+        if (n_seen_fps < 128) {
+            seen_fps[n_seen_fps++] = fp;
+        }
+        return false;
     };
 
     cand_msg[k_bytes - 1u] &= tail_byte_mask(geom.k_bits);
-    if (!is_skipped()) {
-        if (diag.verify_calls >= stage_cap) return false;
+    if (diag.verify_calls < stage_cap && !check_and_record_seen()) {
         ++diag.verify_calls;
         if (eff_opts.verify_cb(cand_msg, geom.k_bits, eff_opts.verify_ctx)) {
             return true;
@@ -1016,7 +1022,7 @@ __attribute__((noinline)) static bool try_multi_subblock_chase(
         }
         cand_msg[k_bytes - 1u] &= tail_byte_mask(geom.k_bits);
         bool accepted = false;
-        if (!is_skipped()) {
+        if (!check_and_record_seen()) {
             ++diag.verify_calls;
             accepted = eff_opts.verify_cb(cand_msg, geom.k_bits, eff_opts.verify_ctx);
         }
@@ -1109,13 +1115,13 @@ __attribute__((noinline)) static bobcat_status_t decode_multi_subblocks(
             raw, solver_bytes, cand_msg, alt_pool, max_weak_slots, max_alts_per_slot, wp);
     };
 
-    bool have_skip_fp = false;
-    CandFingerprint128 skip_fp{0ULL, 0ULL};
+    CandFingerprint128 seen_fps[128];
+    int n_seen_fps = 0;
 
     auto try_chase_up_to = [&](uint32_t stage_cap) noexcept -> bool {
         return try_multi_subblock_chase(
             geom, k_bytes, stage_cap, eff_opts, cand_msg, alt_pool, max_alts_per_slot, wp,
-            have_skip_fp, skip_fp, diag);
+            seen_fps, n_seen_fps, diag);
     };
 
     if (!live) {
@@ -1175,14 +1181,19 @@ __attribute__((noinline)) static bobcat_status_t decode_multi_subblocks(
                 diag.flags_out |= BOBCAT_DIAG_FLAG_BUDGET_HIT;
                 return BOBCAT_ERR_BUDGET_EXHAUSTED;
             }
-            skip_fp = hash_cand_bytes_128(cand_msg, k_bytes);
-            have_skip_fp = true;
+            seen_fps[n_seen_fps++] = hash_cand_bytes_128(cand_msg, k_bytes);
         }
         memset(cand_msg, 0, k_bytes);
     }
 
     uint32_t ufast_cap = 0u, fast_cap = 0u, bal_cap = 0u, deep_cap = 0u;
     compute_multi_sb_stage_caps(eff_opts.effort, verify_cap, ufast_cap, fast_cap, bal_cap, deep_cap);
+    if (eff_opts.effort == BOBCAT_EFFORT_DEEP && geom.subblocks >= 4u && verify_cap > 24u) {
+        // Reserve 16 whole-frame checks (>= 8) for DEEP while giving BALANCED Chase enough headroom
+        // before DEEP overwrites `wp` across multi-subblock frames (`S >= 4`).
+        const uint32_t want_bal = (verify_cap <= 64u) ? (verify_cap - 16u) : 48u;
+        if (want_bal > bal_cap) bal_cap = want_bal;
+    }
 
     const bobcat_effort_t init_eff =
         (ufast_cap > 0u) ? BOBCAT_EFFORT_ULTRA_FAST
@@ -1242,9 +1253,11 @@ __attribute__((noinline)) static bobcat_status_t decode_multi_subblocks(
             }
             order[j] = cur;
         }
-        const uint32_t lim = (geom.subblocks < uint32_t(max_weak_slots))
+        const uint32_t lim = (!low_ram && next_eff == BOBCAT_EFFORT_DEEP && geom.subblocks <= 16u)
                                  ? geom.subblocks
-                                 : static_cast<uint32_t>(max_weak_slots);
+                                 : ((geom.subblocks < uint32_t(max_weak_slots))
+                                        ? geom.subblocks
+                                        : static_cast<uint32_t>(max_weak_slots));
         for (uint32_t i = 0u; i < lim; ++i) {
             const uint32_t sb = order[i];
             if (static_cast<int>(sb_eff[sb]) < static_cast<int>(next_eff)) {

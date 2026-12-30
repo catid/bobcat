@@ -68,17 +68,12 @@ struct Ebch32Spec {
     uint32_t gen_wire[32]; // full 32-bit wire codeword for unit info bit i in [0..k-1]
 };
 
-BOBCAT_FEC_SCALAR_FN constexpr void build_ebch32_spec(int n_in, int k_in, uint8_t d_lb, Ebch32Spec &out) noexcept {
+BOBCAT_FEC_SCALAR_FN inline void build_ebch32_spec(int n_in, int k_in, uint8_t d_lb, Ebch32Spec &out) noexcept {
+    zero_bytes_novec(&out, sizeof(out));
     out.n = static_cast<uint8_t>(n_in);
     out.k = static_cast<uint8_t>(k_in);
     out.m = static_cast<uint8_t>(n_in - k_in);
     out.d_min_lb = d_lb;
-    BOBCAT_FEC_NOVEC_LOOP
-    for (int i = 0; i < 32; ++i) {
-        out.sys_perm[i] = 0u;
-        out.r_mask[i]   = 0u;
-        out.gen_wire[i] = 0u;
-    }
 
     const int deg = (n_in <= 8) ? 3 : ((n_in <= 16) ? 4 : 5);
     const unsigned prim = (deg == 3) ? 0x0Bu : ((deg == 4) ? 0x13u : 0x25u);
@@ -89,15 +84,11 @@ BOBCAT_FEC_SCALAR_FN constexpr void build_ebch32_spec(int n_in, int k_in, uint8_
     uint32_t H[32];
     int par_cols[32];
     uint8_t is_par[32];
-    BOBCAT_FEC_NOVEC_LOOP
-    for (int i = 0; i < 64; ++i) exp_tbl[i] = 0u;
-    BOBCAT_FEC_NOVEC_LOOP
-    for (int i = 0; i < 32; ++i) {
-        perm_init[i] = 0u;
-        H[i] = 0u;
-        par_cols[i] = 0;
-        is_par[i] = 0u;
-    }
+    zero_bytes_novec(exp_tbl, sizeof(exp_tbl));
+    zero_bytes_novec(perm_init, sizeof(perm_init));
+    zero_bytes_novec(H, sizeof(H));
+    zero_bytes_novec(par_cols, sizeof(par_cols));
+    zero_bytes_novec(is_par, sizeof(is_par));
 
     unsigned cur = 1u;
     for (int i = 0; i < q_minus_1; ++i) {
@@ -144,7 +135,8 @@ BOBCAT_FEC_SCALAR_FN constexpr void build_ebch32_spec(int n_in, int k_in, uint8_
         try_add_row(a0);
     }
 
-    uint8_t used_exp[32] = {};
+    uint8_t used_exp[32];
+    zero_bytes_novec(used_exp, sizeof(used_exp));
     const int j_lim = (n_in < q_minus_1) ? n_in : q_minus_1;
     for (int e = 1; e < q_minus_1 && n_rows < int(out.m); e += 2) {
         if (used_exp[e]) continue;
@@ -156,7 +148,8 @@ BOBCAT_FEC_SCALAR_FN constexpr void build_ebch32_spec(int n_in, int k_in, uint8_
             ce <<= 1;
             if (ce >= q_minus_1) ce -= q_minus_1;
         }
-        uint32_t r0_b[6] = {};
+        uint32_t r0_b[6];
+        zero_bytes_novec(r0_b, sizeof(r0_b));
         int pwr = 0;
         for (int j = 0; j < j_lim; ++j) {
             unsigned val = exp_tbl[pwr];
@@ -179,7 +172,8 @@ BOBCAT_FEC_SCALAR_FN constexpr void build_ebch32_spec(int n_in, int k_in, uint8_
     }
 
     int info_cnt = 0;
-    uint8_t col_to_info[32] = {};
+    uint8_t col_to_info[32];
+    zero_bytes_novec(col_to_info, sizeof(col_to_info));
     uint32_t info_mask = 0u;
     for (int col = 0; col < n_in; ++col) {
         if (!is_par[col]) {
@@ -215,151 +209,7 @@ BOBCAT_FEC_SCALAR_FN constexpr void build_ebch32_spec(int n_in, int k_in, uint8_
     }
 }
 
-consteval Ebch32Spec make_preset_spec(int n_in, int k_in, uint8_t d_lb) noexcept {
-    Ebch32Spec s{};
-    build_ebch32_spec(n_in, k_in, d_lb, s);
-    return s;
-}
-
-inline constexpr Ebch32Spec kSpec_8_4   = make_preset_spec(8,  4,  4);
-inline constexpr Ebch32Spec kSpec_16_8  = make_preset_spec(16, 8,  4);
-inline constexpr Ebch32Spec kSpec_24_12 = make_preset_spec(24, 12, 6);
-inline constexpr Ebch32Spec kSpec_32_16 = make_preset_spec(32, 16, 8);
-inline constexpr Ebch32Spec kSpec_32_21 = make_preset_spec(32, 21, 6);
-inline constexpr Ebch32Spec kSpec_32_26 = make_preset_spec(32, 26, 4);
-
-// Compile-time verified RM(2, 5) <-> (32, 16) eBCH 4-Octad Walsh-Trellis bijection tables (`5.1 KiB`)
-struct alignas(64) Rm25FastTables {
-    uint32_t enc_lo8[256];      // 1 KiB: 2-lookup wire encoder `enc_lo8[m & 0xFF] ^ enc_hi8[m >> 8]`
-    uint32_t enc_hi8[256];      // 1 KiB
-    uint16_t ext_sys[4][256];   // 2 KiB: 4-lookup wire -> msg16 systematic extractor
-    uint8_t  rm_to_wire[32];    // 32 B:  canonical RM(2,5) x in {0..31} -> physical wire index
-    uint8_t  shuf_lo_a[16];     // 16 B:  byte-shuffle mask for y[0..15] from wire[0..15]
-    uint8_t  shuf_hi_a[16];     // 16 B:  byte-shuffle mask for y[0..15] from wire[16..31]
-    uint8_t  shuf_lo_b[16];     // 16 B:  byte-shuffle mask for y[16..31] from wire[0..15]
-    uint8_t  shuf_hi_b[16];     // 16 B:  byte-shuffle mask for y[16..31] from wire[16..31]
-    uint16_t poly_lo8_msg[256]; // 512 B: 4-Octad `rm_idx` low byte -> systematic `msg16`
-    uint16_t poly_hi8_msg[256]; // 512 B: 4-Octad `rm_idx` high byte -> systematic `msg16`
-    bool     bijection_ok;
-
-    consteval Rm25FastTables() noexcept
-        : enc_lo8{}, enc_hi8{}, ext_sys{}, rm_to_wire{},
-          shuf_lo_a{}, shuf_hi_a{}, shuf_lo_b{}, shuf_hi_b{},
-          poly_lo8_msg{}, poly_hi8_msg{}, bijection_ok(true) {
-        const Ebch32Spec sp = make_preset_spec(32, 16, 8);
-
-        for (int b = 0; b < 256; ++b) {
-            uint32_t clo = 0u, chi = 0u;
-            for (int i = 0; i < 8; ++i) {
-                if ((b >> i) & 1) {
-                    clo ^= sp.gen_wire[i];
-                    chi ^= sp.gen_wire[8 + i];
-                }
-            }
-            enc_lo8[b] = clo;
-            enc_hi8[b] = chi;
-        }
-
-        for (int i = 0; i < 16; ++i) {
-            const int wp = sp.sys_perm[i];
-            const int byte_idx = wp >> 3;
-            const int bit_in_byte = wp & 7;
-            for (int v = 0; v < 256; ++v) {
-                if ((v >> bit_in_byte) & 1) {
-                    ext_sys[byte_idx][v] |= static_cast<uint16_t>(1u << i);
-                }
-            }
-        }
-
-        uint8_t log_tbl[32] = {};
-        unsigned cur = 1u;
-        for (int j = 0; j < 31; ++j) {
-            log_tbl[cur] = static_cast<uint8_t>(j);
-            cur <<= 1u;
-            if (cur & 32u) cur ^= 0x25u;
-        }
-        for (int x = 0; x < 32; ++x) {
-            const int col = (x == 0) ? 31 : static_cast<int>(log_tbl[x]);
-            rm_to_wire[x] = static_cast<uint8_t>((19 * col) & 31);
-        }
-        for (int x = 0; x < 16; ++x) {
-            const uint8_t wa = rm_to_wire[x];
-            shuf_lo_a[x] = (wa < 16u)  ? wa : 0x80u;
-            shuf_hi_a[x] = (wa >= 16u) ? static_cast<uint8_t>(wa - 16u) : 0x80u;
-            const uint8_t wb = rm_to_wire[16 + x];
-            shuf_lo_b[x] = (wb < 16u)  ? wb : 0x80u;
-            shuf_hi_b[x] = (wb >= 16u) ? static_cast<uint8_t>(wb - 16u) : 0x80u;
-        }
-
-        uint16_t basis_msg[16] = {};
-        for (int bit_i = 0; bit_i < 16; ++bit_i) {
-            const uint32_t rm_idx = uint32_t{1} << bit_i;
-            const unsigned q3 = rm_idx & 7u;
-            const unsigned m_oct[4] = {
-                (rm_idx >> 3u) & 7u,
-                (rm_idx >> 6u) & 7u,
-                (rm_idx >> 9u) & 7u,
-                ((rm_idx >> 3u) ^ (rm_idx >> 6u) ^ (rm_idx >> 9u)) & 7u,
-            };
-            const unsigned s_oct[4] = {
-                (rm_idx >> 12u) & 1u,
-                (rm_idx >> 13u) & 1u,
-                (rm_idx >> 14u) & 1u,
-                (rm_idx >> 15u) & 1u,
-            };
-            uint32_t wire_cw = 0u;
-            for (int x = 0; x < 32; ++x) {
-                const int oct = x >> 3;
-                const unsigned xh = static_cast<unsigned>(x & 7);
-                unsigned val = s_oct[oct];
-                if ((q3 & 1u) && ((xh & 3u) == 3u)) val ^= 1u;
-                if ((q3 & 2u) && ((xh & 5u) == 5u)) val ^= 1u;
-                if ((q3 & 4u) && ((xh & 6u) == 6u)) val ^= 1u;
-                if (popcnt32_swar(m_oct[oct] & xh) & 1) val ^= 1u;
-                if (val) wire_cw |= (uint32_t{1} << rm_to_wire[x]);
-            }
-            const uint16_t m16 = ext_sys[0][wire_cw & 0xFFu] |
-                                 ext_sys[1][(wire_cw >> 8u) & 0xFFu] |
-                                 ext_sys[2][(wire_cw >> 16u) & 0xFFu] |
-                                 ext_sys[3][(wire_cw >> 24u) & 0xFFu];
-            const uint32_t check_cw = enc_lo8[m16 & 0xFFu] ^ enc_hi8[m16 >> 8u];
-            if (check_cw != wire_cw) {
-                bijection_ok = false;
-            }
-            basis_msg[bit_i] = m16;
-        }
-
-        uint16_t rref[16] = {};
-        int rank = 0;
-        for (int i = 0; i < 16; ++i) {
-            uint16_t v = basis_msg[i];
-            for (int r = 0; r < rank; ++r) {
-                const int p = ctz32_swar(rref[r]);
-                if ((v >> p) & 1u) v ^= rref[r];
-            }
-            if (v != 0u) rref[rank++] = v;
-        }
-        if (rank != 16) bijection_ok = false;
-
-        for (int b = 0; b < 256; ++b) {
-            uint16_t mlo = 0u, mhi = 0u;
-            for (int i = 0; i < 8; ++i) {
-                if ((b >> i) & 1) {
-                    mlo ^= basis_msg[i];
-                    mhi ^= basis_msg[8 + i];
-                }
-            }
-            poly_lo8_msg[b] = mlo;
-            poly_hi8_msg[b] = mhi;
-        }
-    }
-};
-
-inline constexpr Rm25FastTables kRm25Fast{};
-static_assert(kRm25Fast.bijection_ok,
-              "4-Octad RM(2,5) basis must be a full-rank bijection onto (32,16) eBCH wire");
-
-#if ((BOBCAT_FEC_TU_ISA == 3) || (BOBCAT_FEC_TU_ISA == 4)) && defined(__GNUC__) && !defined(__clang__)
+#if ((BOBCAT_FEC_TU_ISA == 3) || (BOBCAT_FEC_TU_ISA == 4)) && (defined(__GNUC__) || defined(__clang__))
   #define BOBCAT_SHORT32_SIMD_LEAF __attribute__((noinline))
 #else
   #define BOBCAT_SHORT32_SIMD_LEAF inline
@@ -449,6 +299,12 @@ struct alignas(64) Short32Workspace {
     alignas(32) int16_t  costs_tmp[16];
     alignas(16) int16_t  tmp_m[8];
     alignas(64) uint8_t  S_neg[4][8];     // [oct][m]: 8-bit sign mask across q3=0..7
+    alignas(16) uint8_t  rm_shuf_lo_a[16];
+    alignas(16) uint8_t  rm_shuf_hi_a[16];
+    alignas(16) uint8_t  rm_shuf_lo_b[16];
+    alignas(16) uint8_t  rm_shuf_hi_b[16];
+    uint8_t              rm_to_wire[32];
+    uint16_t             rm_basis_msg[16];
 };
 static_assert(sizeof(Short32Workspace) <= 4096u, "Short32Workspace must fit in <= 4 KiB");
 
@@ -539,26 +395,10 @@ struct Short32JudgeAdapter {
     }
 };
 
-BOBCAT_FEC_SCALAR_FN __attribute__((noinline)) inline const Ebch32Spec &resolve_ebch32_spec_slow(
+BOBCAT_FEC_SCALAR_FN __attribute__((noinline)) inline const Ebch32Spec &resolve_ebch32_spec(
     int n, int k, Ebch32Spec &storage) noexcept {
     build_ebch32_spec(n, k, 2u, storage);
     return storage;
-}
-
-BOBCAT_FEC_SCALAR_FN inline const Ebch32Spec &resolve_ebch32_spec(
-    int n, int k, Ebch32Spec &storage) noexcept {
-    if (n == 32) {
-        if (k == 16) return kSpec_32_16;
-        if (k == 21) return kSpec_32_21;
-        if (k == 26) return kSpec_32_26;
-    } else if (n == 24 && k == 12) {
-        return kSpec_24_12;
-    } else if (n == 16 && k == 8) {
-        return kSpec_16_8;
-    } else if (n == 8 && k == 4) {
-        return kSpec_8_4;
-    }
-    return resolve_ebch32_spec_slow(n, k, storage);
 }
 
 // ============================================================================
@@ -740,6 +580,56 @@ BOBCAT_SHORT32_SIMD_LEAF void compute_one_octad_v128(
 }
 #endif
 
+BOBCAT_FEC_SCALAR_FN inline void init_rm25_bijection_ws(
+    const Ebch32Spec &spec, Short32Workspace &ws) noexcept {
+    uint8_t *log_tbl    = ws.T_lo[0]; // reuse idle workspace bytes (0 stack arrays!)
+    uint8_t *wire_to_rm = ws.T_hi[0];
+    zero_bytes_novec(log_tbl, 32);
+    zero_bytes_novec(wire_to_rm, 32);
+    unsigned cur = 1u;
+    BOBCAT_FEC_NOVEC_LOOP
+    for (int j = 0; j < 31; ++j) {
+        log_tbl[cur] = static_cast<uint8_t>(j);
+        cur <<= 1u;
+        if (cur & 32u) cur ^= 0x25u;
+    }
+    BOBCAT_FEC_NOVEC_LOOP
+    for (int x = 0; x < 32; ++x) {
+        const int col = (x == 0) ? 31 : static_cast<int>(log_tbl[x]);
+        const uint8_t w = static_cast<uint8_t>((19 * col) & 31);
+        ws.rm_to_wire[x] = w;
+        wire_to_rm[w]    = static_cast<uint8_t>(x);
+    }
+    BOBCAT_FEC_NOVEC_LOOP
+    for (int x = 0; x < 16; ++x) {
+        const uint8_t wa = ws.rm_to_wire[x];
+        ws.rm_shuf_lo_a[x] = (wa < 16u)  ? wa : 0x80u;
+        ws.rm_shuf_hi_a[x] = (wa >= 16u) ? static_cast<uint8_t>(wa - 16u) : 0x80u;
+        const uint8_t wb = ws.rm_to_wire[16 + x];
+        ws.rm_shuf_lo_b[x] = (wb < 16u)  ? wb : 0x80u;
+        ws.rm_shuf_hi_b[x] = (wb >= 16u) ? static_cast<uint8_t>(wb - 16u) : 0x80u;
+    }
+    zero_bytes_novec(ws.rm_basis_msg, sizeof(ws.rm_basis_msg));
+    BOBCAT_FEC_NOVEC_LOOP
+    for (int j = 0; j < 16; ++j) {
+        const uint16_t jbit = static_cast<uint16_t>(1u << j);
+        const unsigned x    = wire_to_rm[spec.sys_perm[j]];
+        const unsigned oct  = x >> 3u;
+        const unsigned xh   = x & 7u;
+        if ((xh & 3u) == 3u) ws.rm_basis_msg[0] |= jbit;
+        if ((xh & 5u) == 5u) ws.rm_basis_msg[1] |= jbit;
+        if ((xh & 6u) == 6u) ws.rm_basis_msg[2] |= jbit;
+        for (unsigned b = 0u; b < 3u; ++b) {
+            if ((xh >> b) & 1u) {
+                if (oct == 0u || oct == 3u) ws.rm_basis_msg[3u + b] |= jbit;
+                if (oct == 1u || oct == 3u) ws.rm_basis_msg[6u + b] |= jbit;
+                if (oct == 2u || oct == 3u) ws.rm_basis_msg[9u + b] |= jbit;
+            }
+        }
+        ws.rm_basis_msg[12u + oct] |= jbit;
+    }
+}
+
 BOBCAT_SHORT32_SIMD_LEAF void compute_4octad_walsh_tables(
     const int8_t rx_wire[32],
     Short32Workspace &ws,
@@ -750,34 +640,34 @@ BOBCAT_SHORT32_SIMD_LEAF void compute_4octad_walsh_tables(
     const __m128i w0 = _mm_load_si128(reinterpret_cast<const __m128i *>(rx_wire));
     const __m128i w1 = _mm_load_si128(reinterpret_cast<const __m128i *>(rx_wire + 16));
     const __m128i ya = _mm_or_si128(
-        _mm_shuffle_epi8(w0, _mm_load_si128(reinterpret_cast<const __m128i *>(kRm25Fast.shuf_lo_a))),
-        _mm_shuffle_epi8(w1, _mm_load_si128(reinterpret_cast<const __m128i *>(kRm25Fast.shuf_hi_a))));
+        _mm_shuffle_epi8(w0, _mm_load_si128(reinterpret_cast<const __m128i *>(ws.rm_shuf_lo_a))),
+        _mm_shuffle_epi8(w1, _mm_load_si128(reinterpret_cast<const __m128i *>(ws.rm_shuf_hi_a))));
     const __m128i yb = _mm_or_si128(
-        _mm_shuffle_epi8(w0, _mm_load_si128(reinterpret_cast<const __m128i *>(kRm25Fast.shuf_lo_b))),
-        _mm_shuffle_epi8(w1, _mm_load_si128(reinterpret_cast<const __m128i *>(kRm25Fast.shuf_hi_b))));
+        _mm_shuffle_epi8(w0, _mm_load_si128(reinterpret_cast<const __m128i *>(ws.rm_shuf_lo_b))),
+        _mm_shuffle_epi8(w1, _mm_load_si128(reinterpret_cast<const __m128i *>(ws.rm_shuf_hi_b))));
     _mm_store_si128(reinterpret_cast<__m128i *>(y),      ya);
     _mm_store_si128(reinterpret_cast<__m128i *>(y + 16), yb);
 #elif BOBCAT_FEC_TU_ISA == 4
     const uint8x16_t w0 = vreinterpretq_u8_s8(vld1q_s8(rx_wire));
     const uint8x16_t w1 = vreinterpretq_u8_s8(vld1q_s8(rx_wire + 16));
-    const uint8x16_t ya = vorrq_u8(vqtbl1q_u8(w0, vld1q_u8(kRm25Fast.shuf_lo_a)),
-                                   vqtbl1q_u8(w1, vld1q_u8(kRm25Fast.shuf_hi_a)));
-    const uint8x16_t yb = vorrq_u8(vqtbl1q_u8(w0, vld1q_u8(kRm25Fast.shuf_lo_b)),
-                                   vqtbl1q_u8(w1, vld1q_u8(kRm25Fast.shuf_hi_b)));
+    const uint8x16_t ya = vorrq_u8(vqtbl1q_u8(w0, vld1q_u8(ws.rm_shuf_lo_a)),
+                                   vqtbl1q_u8(w1, vld1q_u8(ws.rm_shuf_hi_a)));
+    const uint8x16_t yb = vorrq_u8(vqtbl1q_u8(w0, vld1q_u8(ws.rm_shuf_lo_b)),
+                                   vqtbl1q_u8(w1, vld1q_u8(ws.rm_shuf_hi_b)));
     vst1q_s8(y,      vreinterpretq_s8_u8(ya));
     vst1q_s8(y + 16, vreinterpretq_s8_u8(yb));
 #elif BOBCAT_FEC_TU_ISA == 5
     const v128_t w0 = wasm_v128_load(rx_wire);
     const v128_t w1 = wasm_v128_load(rx_wire + 16);
-    const v128_t ya = wasm_v128_or(wasm_i8x16_swizzle(w0, wasm_v128_load(kRm25Fast.shuf_lo_a)),
-                                   wasm_i8x16_swizzle(w1, wasm_v128_load(kRm25Fast.shuf_hi_a)));
-    const v128_t yb = wasm_v128_or(wasm_i8x16_swizzle(w0, wasm_v128_load(kRm25Fast.shuf_lo_b)),
-                                   wasm_i8x16_swizzle(w1, wasm_v128_load(kRm25Fast.shuf_hi_b)));
+    const v128_t ya = wasm_v128_or(wasm_i8x16_swizzle(w0, wasm_v128_load(ws.rm_shuf_lo_a)),
+                                   wasm_i8x16_swizzle(w1, wasm_v128_load(ws.rm_shuf_hi_a)));
+    const v128_t yb = wasm_v128_or(wasm_i8x16_swizzle(w0, wasm_v128_load(ws.rm_shuf_lo_b)),
+                                   wasm_i8x16_swizzle(w1, wasm_v128_load(ws.rm_shuf_hi_b)));
     wasm_v128_store(y,      ya);
     wasm_v128_store(y + 16, yb);
 #else
     BOBCAT_FEC_NOVEC_LOOP
-    for (int x = 0; x < 32; ++x) y[x] = rx_wire[kRm25Fast.rm_to_wire[x]];
+    for (int x = 0; x < 32; ++x) y[x] = rx_wire[ws.rm_to_wire[x]];
 #endif
 
     int32_t s_abs = 0;
@@ -1085,19 +975,27 @@ BOBCAT_SHORT32_SIMD_LEAF void compute_4octad_walsh_tables(
 }
 
 inline uint16_t rm_tuple_to_sys_msg(
+    const Short32Workspace &ws,
     unsigned q3, unsigned m0, unsigned m1, unsigned m2,
     unsigned s0, unsigned s1, unsigned s2, unsigned s3) noexcept {
-    const unsigned rm_idx = q3 | (m0 << 3u) | (m1 << 6u) | (m2 << 9u) |
-                            (s0 << 12u) | (s1 << 13u) | (s2 << 14u) | (s3 << 15u);
-    return static_cast<uint16_t>(kRm25Fast.poly_lo8_msg[rm_idx & 0xFFu] ^
-                                 kRm25Fast.poly_hi8_msg[(rm_idx >> 8u) & 0xFFu]);
+    unsigned r = q3 | (m0 << 3u) | (m1 << 6u) | (m2 << 9u) |
+                 (s0 << 12u) | (s1 << 13u) | (s2 << 14u) | (s3 << 15u);
+    uint16_t msg = 0u;
+    while (r != 0u) {
+        const int bi = ctz32_swar(r);
+        msg ^= ws.rm_basis_msg[bi];
+        r &= (r - 1u);
+    }
+    return msg;
 }
 
-BOBCAT_FEC_SCALAR_FN bool solve_rm25_4octad(
+BOBCAT_FEC_SCALAR_FN __attribute__((noinline)) bool solve_rm25_4octad(
+    const Ebch32Spec &spec,
     const int8_t rx_clamped[32],
     Short32Workspace &ws,
     Short32JudgeAdapter &adapter,
     int num_pins) noexcept {
+    init_rm25_bijection_ws(spec, ws);
     int32_t sum_abs = 0;
     int16_t max_corr = 0;
     compute_4octad_walsh_tables(rx_clamped, ws, sum_abs, max_corr);
@@ -1146,7 +1044,7 @@ BOBCAT_FEC_SCALAR_FN bool solve_rm25_4octad(
 
         if (unique_ml && !adapter.judge.req.capture_alts) {
             const uint16_t msg16 = rm_tuple_to_sys_msg(
-                static_cast<unsigned>(best_q3), m0, m1, m2,
+                ws, static_cast<unsigned>(best_q3), m0, m1, m2,
                 (w0 < 0) ? 1u : 0u, (w1 < 0) ? 1u : 0u,
                 (w2 < 0) ? 1u : 0u, (w3 < 0) ? 1u : 0u);
             if (adapter.pins_ok(msg16)) {
@@ -1222,7 +1120,7 @@ BOBCAT_FEC_SCALAR_FN bool solve_rm25_4octad(
                         const int32_t cost = (sum_abs - corr) >> 1;
                         if (cost > ws.top.cut_cost) break;
                         const uint16_t msg16 = rm_tuple_to_sys_msg(
-                            static_cast<unsigned>(q3),
+                            ws, static_cast<unsigned>(q3),
                             lc.m, lc.m ^ static_cast<unsigned>(d), rc.m,
                             lc.s_lo, lc.s_hi, rc.s_lo, rc.s_hi);
                         if (num_pins > 0 && !adapter.pins_ok(msg16)) continue;
@@ -1335,24 +1233,32 @@ BOBCAT_FEC_SCALAR_FN void build_nibble_cost_tables(
     int n,
     Short32Workspace &ws) noexcept {
     const int n_nibs = (n + 3) >> 2;
+    int16_t *c16 = ws.costs_tmp; // reuse idle workspace array (0 stack vectorization!)
     for (int b = 0; b < n_nibs; ++b) {
         int base_c = 0;
-        int dv[4]  = {0, 0, 0, 0};
+        int dv0 = 0, dv1 = 0, dv2 = 0, dv3 = 0;
+        BOBCAT_FEC_NOVEC_LOOP
         for (int r = 0; r < 4; ++r) {
             const int idx = 4 * b + r;
             const int v = (idx < n) ? static_cast<int>(rx_clamped[idx]) : 0;
             if (v < 0) base_c += -v;
-            dv[r] = v;
+            if (r == 0) dv0 = v;
+            else if (r == 1) dv1 = v;
+            else if (r == 2) dv2 = v;
+            else dv3 = v;
         }
-        int c16[16];
-        c16[0] = base_c;
+        c16[0] = static_cast<int16_t>(base_c);
+        BOBCAT_FEC_NOVEC_LOOP
         for (int m = 1; m < 16; ++m) {
             const int bit_i = ctz32_swar(static_cast<uint32_t>(m));
-            c16[m] = c16[m & (m - 1)] + dv[bit_i];
+            const int dv = (bit_i == 0) ? dv0 : ((bit_i == 1) ? dv1 : ((bit_i == 2) ? dv2 : dv3));
+            c16[m] = static_cast<int16_t>(static_cast<int>(c16[m & (m - 1)]) + dv);
         }
+        BOBCAT_FEC_NOVEC_LOOP
         for (int m = 0; m < 16; ++m) {
-            ws.T_lo[b][m] = static_cast<uint8_t>(c16[m] & 0xFF);
-            ws.T_hi[b][m] = static_cast<uint8_t>(c16[m] >> 8);
+            const int cv = static_cast<int>(c16[m]);
+            ws.T_lo[b][m] = static_cast<uint8_t>(cv & 0xFF);
+            ws.T_hi[b][m] = static_cast<uint8_t>(cv >> 8);
         }
     }
     for (int b = n_nibs; b < 8; ++b) {
@@ -1501,6 +1407,48 @@ BOBCAT_FEC_SCALAR_FN void solve_ebch32_exact_codebook(
 
     if (k_act == 0) {
         (void)adapter.test_candidate(pinned_msg);
+        return;
+    }
+
+    // For `n <= 8` (`k_act <= 4`, e.g. `8/4`), enumerate in canonical Gray order with first-seen
+    // tie-breaking on equal Q4 integer cost, preserving bit-exact `v1.0.0` `8/4` ML decisions.
+    if (spec.n <= 8u && k_act <= 4) {
+        const int n_lo = 1 << k_act;
+        alignas(8) uint32_t sub_msg[16];
+        zero_bytes_novec(ws.sub_nib, sizeof(ws.sub_nib));
+        zero_bytes_novec(sub_msg, sizeof(sub_msg));
+        for (int step = 0; step < n_lo; ++step) {
+            const int g = step ^ (step >> 1);
+            uint32_t cw = 0u, mb = 0u;
+            for (int i = 0; i < k_act; ++i) {
+                if ((g >> i) & 1) {
+                    cw ^= act_gen_cw[i];
+                    mb ^= act_msg_bit[i];
+                }
+            }
+            sub_msg[step] = mb;
+            for (int b = 0; b < n_nibs; ++b) {
+                ws.sub_nib[b][step] = static_cast<uint8_t>((cw >> (4 * b)) & 0xFu);
+            }
+        }
+        (void)simd_score_batch16_leaf(ws, n_nibs, pinned_cw, ws.sub_nib, 1000000000);
+        int used_list[16];
+        zero_bytes_novec(used_list, sizeof(used_list));
+        for (int pick = 0; pick < n_lo && adapter.remaining(); ++pick) {
+            int best_s = -1;
+            int32_t best_c = 1000000000;
+            for (int s = 0; s < n_lo; ++s) {
+                if (used_list[s]) continue;
+                const int32_t c = static_cast<int32_t>(ws.costs_tmp[s]);
+                if (c < best_c) {
+                    best_c = c;
+                    best_s = s;
+                }
+            }
+            if (best_s < 0) break;
+            used_list[best_s] = 1;
+            if (adapter.test_candidate(pinned_msg ^ sub_msg[best_s])) return;
+        }
         return;
     }
 
@@ -1761,37 +1709,9 @@ BOBCAT_FEC_SCALAR_FN __attribute__((noinline)) void solve_short32_block(
     uint32_t hard32      = 0u;
     extract_hard_and_erasure32(clean_rx, req.n, ws.rx_clamped, zero_mask32, hard32);
 
-    // Fast-Path A: Dedicated O(1) Clean Hard-Syndrome Shortcut & 4-Octad Walsh-Trellis for `(32, 16)`
-    if (req.n == 32 && req.k == 16) {
-        if (!adapter.has_pins && zero_mask32 == 0u && !req.capture_alts) {
-            const uint16_t u_hard = kRm25Fast.ext_sys[0][hard32 & 0xFFu] |
-                                    kRm25Fast.ext_sys[1][(hard32 >> 8u) & 0xFFu] |
-                                    kRm25Fast.ext_sys[2][(hard32 >> 16u) & 0xFFu] |
-                                    kRm25Fast.ext_sys[3][(hard32 >> 24u) & 0xFFu];
-            const uint32_t enc_hard = kRm25Fast.enc_lo8[u_hard & 0xFFu] ^
-                                      kRm25Fast.enc_hi8[u_hard >> 8u];
-            if (enc_hard == hard32) {
-                if (adapter.test_candidate(u_hard) || !adapter.remaining() || req.greedy_only) {
-                    return;
-                }
-            }
-        }
-        if (req.greedy_only && !adapter.has_pins) {
-            return;
-        }
-        if (!req.greedy_only) {
-            const int npins = adapter.has_pins ? popcnt32_swar(adapter.pin_mask) : 0;
-            if (npins <= 3) {
-                if (solve_rm25_4octad(ws.rx_clamped, ws, adapter, npins)) {
-                    return;
-                }
-            }
-        }
-    }
-
     const Ebch32Spec &spec = resolve_ebch32_spec(req.n, req.k, ws.spec_storage);
 
-    // Fast-Path B: General `n <= 32` Clean Hard-Syndrome Shortcut (supports pinned coordinates even if erased)
+    // Fast-Path A: General `n <= 32` Clean Hard-Syndrome Shortcut (supports pinned coordinates even if erased)
     if (!req.capture_alts) {
         uint32_t pinned_wire_mask = 0u;
         uint32_t u_hard  = 0u;
@@ -1829,6 +1749,16 @@ BOBCAT_FEC_SCALAR_FN __attribute__((noinline)) void solve_short32_block(
     }
     if (req.greedy_only) {
         return;
+    }
+
+    // Fast-Path B: 4-Octad Walsh-Trellis for `(32, 16)` (zero `.rodata` code tables, isolated `noinline` frame)
+    if (req.n == 32 && req.k == 16) {
+        const int npins = adapter.has_pins ? popcnt32_swar(adapter.pin_mask) : 0;
+        if (npins <= 3) {
+            if (solve_rm25_4octad(spec, ws.rx_clamped, ws, adapter, npins)) {
+                return;
+            }
+        }
     }
 
     uint32_t pinned_msg = 0u;

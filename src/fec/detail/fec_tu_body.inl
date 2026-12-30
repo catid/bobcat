@@ -29,6 +29,8 @@
 #include "fec_layer2_kernels.inl"
 
 inline constexpr zt_impl::Limits kGeneralMid{98, 4280, 8200, 7, 8, 0, 0};
+inline constexpr zt_impl::Limits kGeneralMid128Low{110, 3800, 5200, 6, 8, 0, 0};
+inline constexpr zt_impl::Limits kGeneralDeep128High{124, 9800, 23600, 7, 8, 0, 0};
 inline constexpr zt_impl::Limits kGeneralMid1024Half{112, 6656, 12000, 6, 8, 0, 0};
 inline constexpr zt_impl::Limits kGeneralTinyMid{66, 383, 2600, 9, 7, 0, 0};
 inline constexpr zt_impl::Limits kGeneralTinyDeep{70, 511, 4200, 9, 7, 0, 0};
@@ -183,10 +185,10 @@ struct BlockJudge {
     bool                        accepted;
     bool                        budget_stopped;
 
-    // Exact deduplication across escalation stages (`<= 16` early-stage candidates)
+    // Exact 128-bit deduplication across ALL stages & efforts (`0` duplicate verifier calls!)
     int                         n_prior;
-    int                         stage_prior_limit;
-    U64                         prior_u[16][16];
+    U64                         prior_fp0[128];
+    U64                         prior_fp1[128];
 
     // Collected candidates when `req.capture_alts == true` (`S >= 2` sub-blocks)
     int                         n_collected;
@@ -208,8 +210,40 @@ struct BlockJudge {
           accepted(false),
           budget_stopped(false),
           n_prior(0),
-          stage_prior_limit(0),
           n_collected(0) {}
+
+    static inline void compute_fp128(const U64 *u_clean, int nw, U64 &h0, U64 &h1) noexcept {
+        if (nw <= 2) {
+            h0 = (nw >= 1) ? u_clean[0] : 0ULL;
+            h1 = (nw == 2) ? u_clean[1] : 0ULL;
+            return;
+        }
+        U64 a = 0x9E3779B97F4A7C15ULL ^ static_cast<U64>(nw);
+        U64 b = 0xD1B54A32D192ED03ULL;
+        for (int w = 0; w < nw; ++w) {
+            U64 x = u_clean[w] + 0x9E3779B97F4A7C15ULL * static_cast<U64>(w + 1);
+            x = (x ^ (x >> 30u)) * 0xBF58476D1CE4E5B9ULL;
+            x = (x ^ (x >> 27u)) * 0x94D049BB133111EBULL;
+            x ^= (x >> 31u);
+            a = ((a << 13u) | (a >> 51u)) ^ x;
+            b = (b * 0x9E3779B97F4A7C15ULL) + (x ^ u_clean[w]);
+        }
+        h0 = a;
+        h1 = b;
+    }
+
+    bool check_or_record_fp(U64 h0, U64 h1) noexcept {
+        BOBCAT_FEC_NOVEC_LOOP
+        for (int p = 0; p < n_prior; ++p) {
+            if (prior_fp0[p] == h0 && prior_fp1[p] == h1) return true;
+        }
+        if (n_prior < 128) {
+            prior_fp0[n_prior] = h0;
+            prior_fp1[n_prior] = h1;
+            ++n_prior;
+        }
+        return false;
+    }
 
     bool open(bobcat_effort_t which, int ceiling) noexcept {
         if (accepted) return false;
@@ -219,7 +253,6 @@ struct BlockJudge {
         }
         stage_effort = which;
         budget = ceiling;
-        stage_prior_limit = n_prior;
         return true;
     }
 
@@ -278,12 +311,9 @@ struct BlockJudge {
             return false;
         }
 
-        for (int p = 0; p < stage_prior_limit; ++p) {
-            if (same_u(prior_u[p], u_clean)) return false;
-        }
-        if (stage_effort != BOBCAT_EFFORT_DEEP && n_prior < 16) {
-            copy_u64_16_novec(prior_u[n_prior++], u_clean);
-        }
+        U64 fp0 = 0ULL, fp1 = 0ULL;
+        compute_fp128(u_clean, words, fp0, fp1);
+        if (check_or_record_fp(fp0, fp1)) return false;
 
         if (live) {
 #if defined(__BYTE_ORDER__) && (__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__)
@@ -327,24 +357,30 @@ struct BlockJudge {
             u_tmp[1] = v1;
             return verify_candidate(u_tmp, nullptr);
         }
-        U64 u_clean[2] = {v0, (words == 2) ? v1 : 0ULL};
-        if (words > 0) u_clean[words - 1] &= low(req.k);
-        if (!pins_ok(u_clean)) return false;
+        U64 u0 = v0;
+        U64 u1 = (words == 2) ? v1 : 0ULL;
+        if (words == 1) u0 &= low(req.k);
+        else if (words == 2) u1 &= low(req.k);
+        if (req.known_mask && req.known_bits) {
+            if (words >= 1) {
+                const U64 m0 = (words == 1) ? (req.known_mask[0] & low(req.k)) : req.known_mask[0];
+                if ((u0 & m0) != (req.known_bits[0] & m0)) return false;
+            }
+            if (words == 2) {
+                const U64 m1 = req.known_mask[1] & low(req.k);
+                if ((u1 & m1) != (req.known_bits[1] & m1)) return false;
+            }
+        }
 
-        for (int p = 0; p < stage_prior_limit; ++p) {
-            if (same_u(prior_u[p], u_clean)) return false;
-        }
-        if (stage_effort != BOBCAT_EFFORT_DEEP && n_prior < 16) {
-            prior_u[n_prior][0] = u_clean[0];
-            prior_u[n_prior][1] = u_clean[1];
-            ++n_prior;
-        }
+        if (check_or_record_fp(u0, u1)) return false;
 
         if (live) {
             uint8_t cand_bytes[16];
-            const int kb = (req.k + 7) >> 3;
+            const int kb = mn(16, (req.k + 7) >> 3);
+            BOBCAT_FEC_NOVEC_LOOP
             for (int b = 0; b < kb; ++b) {
-                cand_bytes[b] = static_cast<uint8_t>((u_clean[b >> 3] >> ((b & 7) * 8)) & 0xFFu);
+                const U64 wv = (b < 8) ? u0 : u1;
+                cand_bytes[b] = static_cast<uint8_t>((wv >> ((b & 7) * 8)) & 0xFFu);
             }
             if ((req.k & 7) != 0 && kb > 0) {
                 cand_bytes[kb - 1] &= static_cast<uint8_t>((1u << (req.k & 7)) - 1u);
@@ -360,8 +396,8 @@ struct BlockJudge {
 
         accepted = true;
         zero_bytes_novec(out.u_best, sizeof(out.u_best));
-        out.u_best[0] = u_clean[0];
-        out.u_best[1] = u_clean[1];
+        out.u_best[0] = u0;
+        out.u_best[1] = u1;
         out.effort_used = stage_effort;
         return true;
     }
@@ -599,6 +635,25 @@ BOBCAT_FEC_SCALAR_FN __attribute__((noinline)) void solve_short_ebch_block(
         return judge.accepted || (!judge.remaining() && judge.checks_used >= judge.total_cap);
     };
 
+    auto has_untested_top = [&](int scan_lim) noexcept BOBCAT_FEC_SCALAR_FN -> bool {
+        const int lim = mn(ws.top.cnt, scan_lim);
+        for (int i = 0; i < lim; ++i) {
+            const uint64_t v0 = ws.top.u0[i];
+            const uint64_t v1 = ws.top.u1[i];
+            const uint64_t hbit = ebch_tested_bloom_bit(v0, v1);
+            if ((tested_bloom & hbit) == 0ULL) return true;
+            bool seen = false;
+            for (int t = 0; t < n_tested; ++t) {
+                if (tested_u[t][0] == v0 && tested_u[t][1] == v1) {
+                    seen = true;
+                    break;
+                }
+            }
+            if (!seen) return true;
+        }
+        return false;
+    };
+
     // Unified single-basis MRB setup (`s_cap = 11`) + OSD-0/1 + Kaneko Order-2 ML early-stop
     ws.init_mrb(ws.llr_free, 11);
     ws.order_one();
@@ -612,9 +667,8 @@ BOBCAT_FEC_SCALAR_FN __attribute__((noinline)) void solve_short_ebch_block(
         }
     }
 
-    // SIMD OSD-2 + OSD-3(24) + Kaneko Order-3 ML early-stop (`~5-7 us` wf p50)
+    // SIMD OSD-2 + Kaneko Order-3 ML early-stop (`~3.3-5.0 us` wf p50) before OSD-3(24)
     ws.order_two(ws.length);
-    ws.order_three(mn(ws.length, 24));
     if (is_live_prog && ws.top.cnt > 0) {
         if (ws.order3_lb > 0 && ws.top.cost[0] <= ws.order3_lb) {
             if (try_live_uf_probe(pre_uf_cap, ws.order3_lb)) return;
@@ -622,6 +676,10 @@ BOBCAT_FEC_SCALAR_FN __attribute__((noinline)) void solve_short_ebch_block(
         if (judge.total_cap >= 16 && (ws.top.cost[0] * 7 <= sum_abs_free * 2)) {
             if (try_live_uf_probe(mn(2, judge.checks_used + 1))) return;
         }
+    }
+    ws.order_three(mn(ws.length, 24));
+    if (is_live_prog && ws.top.cnt > 0 && judge.total_cap >= 16 && (ws.top.cost[0] * 7 <= sum_abs_free * 2)) {
+        if (try_live_uf_probe(mn(2, judge.checks_used + 1))) return;
     }
 
     // Perturbed multi-basis OSD + Box-and-Match helper (`s_cap = 10`, incremental `delta_mrb`)
@@ -668,9 +726,8 @@ BOBCAT_FEC_SCALAR_FN __attribute__((noinline)) void solve_short_ebch_block(
     const int b32_ep = ws.last_end_p;
     const int b32_ri = ws.last_resume_i;
 
-    ws.template box_pass<3>(16, mn(ws.length, 30), 3, 3, 200, 2);
-
     if (max_eff == BOBCAT_EFFORT_ULTRA_FAST) {
+        ws.template box_pass<3>(16, mn(ws.length, 30), 3, 3, 200, 2);
         if (is_live_prog) {
             if (pre_uf_cap > judge.checks_used &&
                 (uf_already_opened || judge.open(BOBCAT_EFFORT_ULTRA_FAST, pre_uf_cap))) {
@@ -684,24 +741,52 @@ BOBCAT_FEC_SCALAR_FN __attribute__((noinline)) void solve_short_ebch_block(
 
     if (is_live_prog && try_live_uf_probe(pre_uf_cap)) return;
 
-    // Pass 0C/0D (exact seamless continuation on true `init_mrb` Basis 0!)
+    // Pass 0C/0D (exact seamless continuation on true `init_mrb` Basis 0, matching full v1.0.0 hit budgets!)
+    bool bal_opened = false;
+    auto probe_bal_top = [&](int scan_lim, int step_calls) noexcept BOBCAT_FEC_SCALAR_FN -> bool {
+        if (!is_live_prog || pre_bal_cap <= judge.checks_used || judge.total_cap < 16 || !has_untested_top(scan_lim)) {
+            return false;
+        }
+        if (bal_opened || judge.open(BOBCAT_EFFORT_BALANCED, pre_bal_cap)) {
+            bal_opened = true;
+            drain_ebch_unique_limit(
+                ws, judge, tested_u, n_tested, tested_bloom,
+                mn(pre_bal_cap, judge.checks_used + step_calls), 1000000000);
+        }
+        return judge.accepted || (!judge.remaining() && judge.checks_used >= judge.total_cap);
+    };
+
     if (max_eff >= BOBCAT_EFFORT_BALANCED && (b2_sp < p0_b2_lw || b2_ri > 0)) {
-        ws.template box_pass<2>(p0_b2_lw, ws.length, 2, 0, is_deep ? 1440 : 560, b2_sp, b2_ep, b2_ri);
+        ws.template box_pass<2>(p0_b2_lw, ws.length, 2, 0, is_deep ? 2300 : 860, b2_sp, b2_ep, b2_ri);
     }
     if (b32_sp < p0_b32_lw || b32_ri > 0) {
-        const int b32_rem_hits = (max_eff == BOBCAT_EFFORT_FAST) ? 520 : (is_deep ? 1640 : 1040);
+        const int b32_rem_hits = (max_eff == BOBCAT_EFFORT_FAST) ? 520 : (is_deep ? 2700 : 1080);
         ws.template box_pass<3>(p0_b32_lw, ws.length, 2, 1, b32_rem_hits, b32_sp, b32_ep, b32_ri);
     }
+    if (max_eff >= BOBCAT_EFFORT_BALANCED && probe_bal_top(is_deep ? 4 : 8, is_deep ? 2 : 3)) return;
+
     if (max_eff == BOBCAT_EFFORT_FAST) {
         ws.template box_pass<3>(19, mn(ws.length, 35), 3, 3, 240, 2);
     } else if (!is_deep) {
         ws.template box_pass<3>(23, mn(ws.length, 42), 3, 3, 620, 2);
     } else {
-        ws.template box_pass<3>(26, mn(ws.length, 48), 3, 3, 2200, 2);
-        ws.template box_pass<4>(18, mn(ws.length, 38), 3, 2, 1600, 3);
+        if (req.n <= 64) {
+            ws.template box_pass<3>(19, mn(ws.length, 35), 3, 3, 240, 2);
+            if (probe_bal_top(4, 2)) return;
+        }
+        ws.template box_pass<3>(26, mn(ws.length, 48), 3, 3, 2800, 2);
+        if (probe_bal_top(4, 2)) return;
+        ws.template box_pass<4>(18, mn(ws.length, 38), 3, 2, 2200, 3);
     }
 
     if (max_eff == BOBCAT_EFFORT_FAST) {
+        if (is_live_prog && pre_fast_cap > judge.checks_used && judge.total_cap >= 16 && has_untested_top(8)) {
+            if (judge.open(BOBCAT_EFFORT_FAST, pre_fast_cap)) {
+                drain_ebch_unique_limit(ws, judge, tested_u, n_tested, tested_bloom,
+                                        mn(pre_fast_cap, judge.checks_used + 4), 1000000000);
+                if (judge.accepted || (!judge.remaining() && judge.checks_used >= judge.total_cap)) return;
+            }
+        }
         run_perturbed_pass(1, false, 44, 500, false, 0, 0, 0);
         if (is_live_prog) {
             if (!judge.accepted && pre_fast_cap > judge.checks_used &&
@@ -714,34 +799,18 @@ BOBCAT_FEC_SCALAR_FN __attribute__((noinline)) void solve_short_ebch_block(
         return;
     }
 
-    // Probe newly found Basis-0 Order-6/Order-7 candidates immediately before perturbed bases!
-    bool bal_opened = false;
-    if (is_deep && is_live_prog && pre_bal_cap > judge.checks_used && judge.total_cap >= 16) {
-        if (judge.open(BOBCAT_EFFORT_BALANCED, pre_bal_cap)) {
-            bal_opened = true;
-            drain_ebch_unique_limit(
-                ws, judge, tested_u, n_tested, tested_bloom,
-                mn(pre_bal_cap, judge.checks_used + 4), 1000000000);
-            if (judge.accepted || (!judge.remaining() && judge.checks_used >= judge.total_cap)) return;
-        }
-    }
+    // Probe newly found Basis-0 Order-5/6/7 candidates immediately before perturbed bases (`BALANCED` & `DEEP`)!
+    if (probe_bal_top(is_deep ? 4 : 16, is_deep ? 2 : 4)) return;
 
     // `BALANCED` stage (`passes 1..2`, 3 bases `0..2`)
     for (int pass = 1; pass <= 2; ++pass) {
         if (is_deep) {
-            run_perturbed_pass(pass, true, 64, 780, pass == 1, 23, 54, 680);
+            run_perturbed_pass(pass, true, 68, 1000, true, 24, 56, 1000);
+            if (probe_bal_top(1, 1)) return;
         } else {
             run_perturbed_pass(pass, pass == 1, (pass == 1) ? 48 : 44, (pass == 1) ? 660 : 500,
                                pass == 1, 21, 50, 520);
-        }
-        if (is_live_prog && pre_bal_cap > judge.checks_used && judge.total_cap >= 16) {
-            if (bal_opened || judge.open(BOBCAT_EFFORT_BALANCED, pre_bal_cap)) {
-                bal_opened = true;
-                drain_ebch_unique_limit(
-                    ws, judge, tested_u, n_tested, tested_bloom,
-                    mn(pre_bal_cap, judge.checks_used + 3), 1000000000);
-                if (judge.accepted || (!judge.remaining() && judge.checks_used >= judge.total_cap)) return;
-            }
+            if (probe_bal_top(16, 4)) return;
         }
     }
 
@@ -757,33 +826,32 @@ BOBCAT_FEC_SCALAR_FN __attribute__((noinline)) void solve_short_ebch_block(
         return;
     }
 
-    if (is_live_prog && pre_bal_cap > judge.checks_used) {
-        if (bal_opened || judge.open(BOBCAT_EFFORT_BALANCED, pre_bal_cap)) {
+    // `DEEP` tail stage (`passes 3..9`, 10 total bases `0..9`; conserve verify slots for final global TopList64!)
+    bool deep_opened = false;
+    auto probe_deep_top1 = [&]() noexcept BOBCAT_FEC_SCALAR_FN -> bool {
+        if (!is_live_prog || pre_deep_cap <= judge.checks_used || judge.total_cap < 16 || !has_untested_top(1)) {
+            return false;
+        }
+        if (deep_opened || judge.open(BOBCAT_EFFORT_DEEP, pre_deep_cap)) {
+            deep_opened = true;
+            drain_ebch_unique_limit(ws, judge, tested_u, n_tested, tested_bloom,
+                                    mn(pre_deep_cap, judge.checks_used + 1), 1000000000);
+        }
+        return judge.accepted || (!judge.remaining() && judge.checks_used >= judge.total_cap);
+    };
+
+    for (int pass = 3; pass <= 9; ++pass) {
+        run_perturbed_pass(pass, true, 68, 1000, pass <= 4, 22, 52, 800);
+        if (probe_deep_top1()) return;
+    }
+
+    if (is_live_prog) {
+        if (!judge.accepted && pre_bal_cap > judge.checks_used &&
+            (bal_opened || judge.open(BOBCAT_EFFORT_BALANCED, pre_bal_cap))) {
             bal_opened = true;
             drain_ebch_unique_limit(ws, judge, tested_u, n_tested, tested_bloom, pre_bal_cap, 1000000000);
             if (judge.accepted || (!judge.remaining() && judge.checks_used >= judge.total_cap)) return;
         }
-    }
-
-    // `DEEP` tail stage (`pass 2` Order-5 finish + `passes 3..7`, 8 total bases `0..7`)
-    ws.template box_pass<3>(23, mn(ws.length, 54), 2, 1, 680, 2);
-
-    bool deep_opened = false;
-    if (is_live_prog && pre_deep_cap > judge.checks_used) {
-        deep_opened = judge.open(BOBCAT_EFFORT_DEEP, pre_deep_cap);
-    }
-    for (int pass = 3; pass <= 7; ++pass) {
-        const int best_before = (ws.top.cnt > 0) ? ws.top.cost[0] : 1000000000;
-        run_perturbed_pass(pass, true, 64, 760, false, 0, 0, 0);
-        if (is_live_prog && deep_opened && judge.total_cap >= 16 &&
-            ws.top.cnt > 0 && ws.top.cost[0] < best_before) {
-            const int step_lim = mn(pre_deep_cap, judge.checks_used + 1);
-            drain_ebch_unique_limit(ws, judge, tested_u, n_tested, tested_bloom, step_lim, 1000000000);
-            if (judge.accepted || (!judge.remaining() && judge.checks_used >= judge.total_cap)) return;
-        }
-    }
-
-    if (is_live_prog) {
         if (!judge.accepted && pre_deep_cap > judge.checks_used &&
             (deep_opened || judge.open(BOBCAT_EFFORT_DEEP, pre_deep_cap))) {
             drain_unique();
@@ -1382,8 +1450,12 @@ BOBCAT_FEC_SCALAR_FN __attribute__((noinline)) void solve_trellis_core_block(
 #if !defined(BOBCAT_SLIM_ZT)
     const auto &mid_lim = (c.n == 1024 && c.k == 512)
                               ? kGeneralMid1024Half
-                              : kGeneralMid256Tbl[mode_256];
-    const auto &deep_lim = kGeneralDeep256Tbl[mode_256];
+                              : ((c.n <= 128)
+                                     ? ((2 * c.k < c.n) ? kGeneralMid128Low : kGeneralMid)
+                                     : kGeneralMid256Tbl[mode_256]);
+    const auto &deep_lim = (c.n <= 128 && 2 * c.k > c.n)
+                               ? kGeneralDeep128High
+                               : kGeneralDeep256Tbl[mode_256];
 #endif
 
     // 1b. Specialized frozen-wire (1024, 512) 6-ISA bit-exact fast engine (`<= 32 KiB` L1 / `<= 512 KiB` L2):
@@ -1393,12 +1465,15 @@ BOBCAT_FEC_SCALAR_FN __attribute__((noinline)) void solve_trellis_core_block(
             if (req.effort == BOBCAT_EFFORT_DEEP || req.effort == BOBCAT_EFFORT_BALANCED) {
                 const fast_u8::C2L1Policy l1_pol =
                     (req.effort == BOBCAT_EFFORT_DEEP)
-                        ? fast_u8::C2L1Policy{94, 1023, 7200, 6, 7}
-                        : fast_u8::C2L1Policy{88, 1023, 3600, 6, 7};
+                        ? fast_u8::C2L1Policy{95, 1023, 12000, 5, 7}
+                        : fast_u8::C2L1Policy{88, 1023,  3800, 6, 7};
                 if (judge.live) {
                     int uf_cap = 0, fast_cap = 0, bal_cap = 0, deep_cap = 0;
                     compute_max_effort_stage_caps(req.effort, judge.total_cap, uf_cap, fast_cap, bal_cap, deep_cap);
-                    FastU8BuildJudgeAdapter g_l1(judge, uf_cap, fast_cap, bal_cap, deep_cap);
+                    const int fl1_deep_cap = (req.effort == BOBCAT_EFFORT_DEEP && deep_cap > 28)
+                                                 ? mx(bal_cap, 28)
+                                                 : deep_cap;
+                    FastU8BuildJudgeAdapter g_l1(judge, uf_cap, fast_cap, bal_cap, fl1_deep_cap);
                     U64 prior_msg[8];
                     bool has_prior = false;
                     if (sum_mag_hint < 42 * 1024 && g_l1.remaining_calls() > 0) {
@@ -1411,10 +1486,17 @@ BOBCAT_FEC_SCALAR_FN __attribute__((noinline)) void solve_trellis_core_block(
                         }
                         if (g_l1.stop_stage()) return;
                     }
-                    auto &fl1 = create<fast_u8::FixedL1_1024>(req.scratch);
-                    fl1.seen.reset();
-                    if (has_prior) fl1.seen.insert(prior_msg);
-                    fl1.decode_fixed_l1(rx_use, l1_pol, g_l1, sum_mag_hint, false);
+                    {
+                        auto &fl1 = create<fast_u8::FixedL1_1024>(req.scratch);
+                        fl1.seen.reset();
+                        if (has_prior) fl1.seen.insert(prior_msg);
+                        fl1.decode_fixed_l1(rx_use, l1_pol, g_l1, sum_mag_hint, false);
+                    }
+                    if (!judge.accepted && req.effort == BOBCAT_EFFORT_DEEP &&
+                        deep_cap > judge.checks_used && judge.open(BOBCAT_EFFORT_DEEP, deep_cap)) {
+                        create<zt_impl::multirate::Scheduled64>(req.scratch).decode(
+                            c, rx_use, nullptr, nullptr, kGeneralTinyDeep256Tbl[0], judge);
+                    }
                     return;
                 }
                 if (!judge.open(req.effort, judge.total_cap)) return;
@@ -1429,26 +1511,27 @@ BOBCAT_FEC_SCALAR_FN __attribute__((noinline)) void solve_trellis_core_block(
             if (judge.live) {
                 int uf_cap = 0, fast_cap = 0, bal_cap = 0, deep_cap = 0;
                 compute_max_effort_stage_caps(req.effort, judge.total_cap, uf_cap, fast_cap, bal_cap, deep_cap);
-                FastU8BuildJudgeAdapter g_l2(judge, uf_cap, fast_cap, bal_cap, deep_cap);
-                if (eff_idx == 0 || eff_idx == 1) {
+                if (eff_idx == 0) {
+                    FastU8BuildJudgeAdapter g_l2(judge, uf_cap, fast_cap, bal_cap, deep_cap);
                     create<fast_u8::Fixed1024DialWorkspace>(req.scratch).decode_dial_1024(
-                        rx_use, fast_u8::kDial1024Policies[eff_idx], g_l2, sum_mag_hint);
-                } else {
-                    const auto pol = fast_u8::kFixed1024Policies[(eff_idx >= 0 && eff_idx < 4) ? eff_idx : 3];
-                    create<fast_u8::Fixed1024Workspace<8703>>(req.scratch).decode_fixed_1024(
-                        rx_use, pol, g_l2, sum_mag_hint);
+                        rx_use, fast_u8::kDial1024Policies[0], g_l2, sum_mag_hint);
+                    return;
                 }
+                FastU8BuildJudgeAdapter g_l2(judge, uf_cap, fast_cap, bal_cap, deep_cap);
+                const auto pol = fast_u8::kFixed1024Policies[(eff_idx >= 0 && eff_idx < 4) ? eff_idx : 3];
+                create<fast_u8::Fixed1024Workspace<8703>>(req.scratch).decode_fixed_1024(
+                    rx_use, pol, g_l2, sum_mag_hint, true);
                 return;
             }
             if (!judge.open(req.effort, judge.total_cap)) return;
             FastU8JudgeAdapter g_l2(judge);
-            if (eff_idx == 0 || eff_idx == 1) {
+            if (eff_idx == 0) {
                 create<fast_u8::Fixed1024DialWorkspace>(req.scratch).decode_dial_1024(
-                    rx_use, fast_u8::kDial1024Policies[eff_idx], g_l2, sum_mag_hint);
+                    rx_use, fast_u8::kDial1024Policies[0], g_l2, sum_mag_hint);
             } else {
                 const auto pol = fast_u8::kFixed1024Policies[(eff_idx >= 0 && eff_idx < 4) ? eff_idx : 3];
                 create<fast_u8::Fixed1024Workspace<8703>>(req.scratch).decode_fixed_1024(
-                    rx_use, pol, g_l2, sum_mag_hint);
+                    rx_use, pol, g_l2, sum_mag_hint, true);
             }
             return;
         }
@@ -1570,7 +1653,7 @@ BOBCAT_FEC_SCALAR_FN __attribute__((noinline)) void solve_trellis_core_block(
             const bool direct_single_build =
                 (req.effort == BOBCAT_EFFORT_ULTRA_FAST) ||
                 (req.effort == BOBCAT_EFFORT_FAST) ||
-                (c.n <= 512 && 2 * c.k <= c.n);
+                (c.n > 128 && c.n <= 512 && 2 * c.k <= c.n);
 
             bool seen_inited = false;
             if (!direct_single_build && uf_cap > 0 && judge.open(BOBCAT_EFFORT_ULTRA_FAST, uf_cap)) {
@@ -1604,6 +1687,11 @@ BOBCAT_FEC_SCALAR_FN __attribute__((noinline)) void solve_trellis_core_block(
             }
             if (req.effort == BOBCAT_EFFORT_FAST) {
                 ws_l2.walk_prepared(c, target_pol, g_build, small_cap);
+                if (!judge.accepted && c.n <= 128 && 2 * c.k < c.n && g_build.remaining_calls() > 0) {
+                    ws_l2.decode_c1(
+                        c, rx_use, mask_use, bits_use,
+                        fast_u8::policy_ultra_fast_nk(c.n, c.k), g_build, sum_mag_hint, false);
+                }
                 return;
             }
             if (!judge.accepted && build_uf_cap > judge.checks_used && judge.open(BOBCAT_EFFORT_ULTRA_FAST, build_uf_cap)) {

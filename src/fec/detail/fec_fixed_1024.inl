@@ -124,11 +124,14 @@ BOBCAT_FEC_NEON_SCALAR_FN __attribute__((noinline)) static bool try_fixed_greedy
     SeenT &seen, GuardT &guard) noexcept {
   if (guard.stop_stage()) return true;
   unsigned st = 0u;
+  BOBCAT_FEC_NOVEC_LOOP
   for (int w = 0; w < 8; ++w) {
     U64 bits = 0ULL;
     const int base_t = w << 6;
-#if defined(__clang__)
+#if defined(__clang__) && (BOBCAT_FEC_TU_ISA != 4)
     #pragma clang loop unroll_count(8)
+#else
+    BOBCAT_FEC_NOVEC_LOOP
 #endif
     for (int i = 0; i < 64; ++i) {
       const int t = base_t + i;
@@ -145,11 +148,20 @@ BOBCAT_FEC_NEON_SCALAR_FN __attribute__((noinline)) static bool try_fixed_greedy
     words[w] = bits;
   }
   unsigned crc = 0u;
+  BOBCAT_FEC_NOVEC_LOOP
   for (int b = 0; b < 7; ++b) {
     U64 acc = 0ULL;
-    for (int w = 0; w < 8; ++w) acc ^= words[w] & kFixed1024.crc[b][w];
+    BOBCAT_FEC_NOVEC_LOOP
+    for (int w = 0; w < 8; ++w) {
+      U64 cw = kFixed1024.crc[b][w];
+#if defined(__aarch64__) && defined(__clang__)
+      __asm__("" : "+r"(cw));
+#endif
+      acc ^= words[w] & cw;
+    }
     crc |= parity64_fixed1024(acc) << b;
   }
+  BOBCAT_FEC_NOVEC_LOOP
   for (int i = 0; i < 18; ++i) {
     const int t = 512 + i;
     const int x = static_cast<int>(rx[kFixed1024.idx0[t]] & kFixed1024.mask0[t]);
@@ -491,8 +503,8 @@ BOBCAT_FEC_AVX512_WIDE_FN BOBCAT_FAST_U8_STEP_ATTR static Level forward_gap_2ste
 
 #if !defined(BOBCAT_SLIM_ZT)
 inline constexpr U8HalfGapPolicy kFixed1024Policies[4] = {
-    { 85,  463,   420, 8, 6,  9, 14, 6}, // ULTRA_FAST (handled by Fixed1024DialWorkspace)
-    { 96, 1023,   920, 6, 6,  9, 27, 5}, // FAST       (handled by Fixed1024DialWorkspace)
+    { 92,  464,   450, 6, 6, 10, 26, 4}, // ULTRA_FAST (handled by Fixed1024DialWorkspace)
+    {108, 1279,  1100, 8, 6,  9, 64, 5}, // FAST (`Search1279_128` exact 128-syn Korf IDA*)
     {125, 8703, 11500, 5, 8,  6, 64, 6}, // BALANCED
     {125, 8703, 17000, 3, 8,  6, 64, 6}  // DEEP
 };
@@ -1240,15 +1252,12 @@ struct alignas(64) Fixed1024Workspace {
 
   BOBCAT_FEC_AVX512_WIDE_FN BOBCAT_FEC_NEON_SCALAR_FN __attribute__((noinline)) void record_forks_split(
       BuildScratchSplit &b, int t, int radius, int cap, U8 col8, bool has_ids) noexcept {
-    const U8  * __restrict__ dst      = b.ping[t & 1];
-    const U8  * __restrict__ room     = b.room;
-    const U16 * __restrict__ id_prev  = b.path_id[(t + 1) & 1];
-    U16       * __restrict__ id_cur   = b.path_id[t & 1];
-    const U8  * __restrict__ syn_prev = b.path_syn[(t + 1) & 1];
-    Event64   * __restrict__ ev_arr   = gc.g.e;
+    U16 * __restrict__ id_cur = b.path_id[t & 1];
+    U16 * __restrict__ id_prv = b.path_id[(t + 1) & 1];
     int n = gc.g.n;
     if (!has_ids) {
       zero_bytes_u8(id_cur, sizeof(b.path_id[0]));
+      zero_bytes_u8(id_prv, sizeof(b.path_id[0]));
     }
 
 #if BOBCAT_FEC_TU_ISA == 3
@@ -1257,17 +1266,21 @@ struct alignas(64) Fixed1024Workspace {
       const __m512i x = _mm512_load_si512(b.fork_mask + g);
       groups |= static_cast<U32>(_mm512_test_epi64_mask(x, x)) << g;
     }
-    const __m512i zip_lo   = _mm512_load_si512(kAvx512TabU8.ev_zip_lo);
-    const __m512i zip_hi   = _mm512_load_si512(kAvx512TabU8.ev_zip_hi);
-    const __m512i inc16    = _mm512_load_si512(kAvx512TabU8.id_inc16);
-    const __m512i v_u16m   = _mm512_set1_epi32(0xFFFF);
-    const __m512i v_rad1   = _mm512_set1_epi32(radius + 1);
-    const __m512i v_63     = _mm512_set1_epi32(63);
-    const __m512i v_255    = _mm512_set1_epi32(255);
-    const __m512i v_tick   = _mm512_set1_epi32(t & 1023);
-    const __m512i v_zero   = _mm512_setzero_si512();
-    const __m256i v_col16  = _mm256_set1_epi16(static_cast<short>(col8));
-    const __m256i v_127_16 = _mm256_set1_epi16(127);
+    const __m512i zip_lo  = _mm512_load_si512(kAvx512TabU8.ev_zip_lo);
+    const __m512i zip_hi  = _mm512_load_si512(kAvx512TabU8.ev_zip_hi);
+    const __m512i inc16   = _mm512_load_si512(kAvx512TabU8.id_inc16);
+    const __m512i v_idmsk = _mm512_set1_epi32(0x0000FFFF);
+    const __m512i v_col   = _mm512_set1_epi32(static_cast<int>(col8));
+    const __m512i v_rad1  = _mm512_set1_epi32(radius + 1);
+    const __m512i v_63    = _mm512_set1_epi32(63);
+    const __m512i v_127   = _mm512_set1_epi32(127);
+    const __m512i v_255   = _mm512_set1_epi32(255);
+    const __m512i v_tick  = _mm512_set1_epi32(t & 1023);
+    const __m512i v_zero  = _mm512_setzero_si512();
+    const U8 * __restrict__ dst      = b.ping[t & 1];
+    const U8 * __restrict__ room     = b.room;
+    const U8 * __restrict__ syn_prev = b.path_syn[(t + 1) & 1];
+    Event64  * __restrict__ ev_arr   = gc.g.e;
 
     while (groups != 0u && n < cap) {
       const int w = ctz64_u8(groups);
@@ -1286,26 +1299,23 @@ struct alignas(64) Fixed1024Workspace {
           const int off   = base_j + 16 * c;
           const int p_off = 2 * (half_j + 16 * c);
 
-          __m512i nrm_id = v_zero;
-          __m512i alt_id = v_zero;
-          if (has_ids) {
-            nrm_id = _mm512_cvtepu16_epi32(_mm256_load_si256(reinterpret_cast<const __m256i *>(id_cur + off)));
-            const __m512i pair_id = _mm512_load_si512(id_prev + p_off);
-            alt_id = _mm512_xor_si512(
-                _mm512_xor_si512(_mm512_and_si512(pair_id, v_u16m), _mm512_srli_epi32(pair_id, 16)),
-                nrm_id);
-          }
+          const __m512i nrm_id  = _mm512_cvtepu16_epi32(_mm256_load_si256(reinterpret_cast<const __m256i *>(id_cur + off)));
+          const __m512i pair_id = _mm512_load_si512(id_prv + p_off);
+          const __m512i alt_id  = _mm512_xor_si512(
+              _mm512_xor_si512(_mm512_and_si512(pair_id, v_idmsk), _mm512_srli_epi32(pair_id, 16)),
+              nrm_id);
 
-          const __m256i ps   = _mm256_load_si256(reinterpret_cast<const __m256i *>(syn_prev + p_off));
-          const __m256i df16 = _mm256_and_si256(
-              _mm256_xor_si256(_mm256_xor_si256(ps, _mm256_srli_epi16(ps, 8)), v_col16),
-              v_127_16);
-          const __m512i vdf  = _mm512_cvtepu16_epi32(df16);
+          const __m512i ps32 = _mm512_cvtepu16_epi32(
+              _mm256_load_si256(reinterpret_cast<const __m256i *>(syn_prev + p_off)));
+          const __m512i vdf  = _mm512_and_si512(
+              _mm512_xor_si512(_mm512_xor_si512(ps32, _mm512_srli_epi32(ps32, 8)), v_col),
+              v_127);
 
           const __m512i vlo = _mm512_cvtepu8_epi32(_mm_load_si128(reinterpret_cast<const __m128i *>(room + off)));
           const __m512i vhi = _mm512_cvtepu8_epi32(_mm_load_si128(reinterpret_cast<const __m128i *>(dst + off)));
           const __m512i vdl = _mm512_and_si512(_mm512_sub_epi32(vhi, vlo), v_255);
-          const __m512i vsc = _mm512_min_epi32(v_63, _mm512_srli_epi32(_mm512_max_epi32(v_zero, _mm512_sub_epi32(v_rad1, vlo)), 1));
+          const __m512i vsc = _mm512_min_epi32(
+              v_63, _mm512_srli_epi32(_mm512_max_epi32(v_zero, _mm512_sub_epi32(v_rad1, vlo)), 1));
 
           const __m512i dw_lo = _mm512_or_si512(nrm_id, _mm512_slli_epi32(alt_id, 16));
           const __m512i dw_hi = _mm512_or_si512(
@@ -1331,8 +1341,8 @@ struct alignas(64) Fixed1024Workspace {
         fm &= (fm - 1ULL);
         const int pos   = (w << 6) + bit_i;
         const int p_off = 2 * (pos & 1023);
-        const U16 nrm   = has_ids ? id_cur[pos] : U16{0};
-        const U16 alt   = has_ids ? static_cast<U16>(id_prev[p_off] ^ id_prev[p_off + 1] ^ nrm) : U16{0};
+        const U16 nrm   = id_cur[pos];
+        const U16 alt   = static_cast<U16>(id_prv[p_off] ^ id_prv[p_off + 1] ^ nrm);
         const int lo_v  = static_cast<int>(room[pos]);
         const int hi_v  = static_cast<int>(dst[pos]);
         const int dif7  = static_cast<int>(syn_prev[p_off] ^ syn_prev[p_off + 1] ^ col8) & 127;
@@ -1342,6 +1352,10 @@ struct alignas(64) Fixed1024Workspace {
       }
     }
 #else
+    const U8 * __restrict__ dst      = b.ping[t & 1];
+    const U8 * __restrict__ room     = b.room;
+    const U8 * __restrict__ syn_prev = b.path_syn[(t + 1) & 1];
+    Event64  * __restrict__ ev_arr   = gc.g.e;
     for (int w = 0; w < 32 && n < cap; ++w) {
       U64 fm = b.fork_mask[w];
       while (fm != 0ULL && n < cap) {
@@ -1349,8 +1363,8 @@ struct alignas(64) Fixed1024Workspace {
         fm &= (fm - 1ULL);
         const int pos   = (w << 6) + bit_i;
         const int p_off = 2 * (pos & 1023);
-        const U16 nrm   = has_ids ? id_cur[pos] : U16{0};
-        const U16 alt   = has_ids ? static_cast<U16>(id_prev[p_off] ^ id_prev[p_off + 1] ^ nrm) : U16{0};
+        const U16 nrm   = id_cur[pos];
+        const U16 alt   = static_cast<U16>(id_prv[p_off] ^ id_prv[p_off + 1] ^ nrm);
         const int lo_v  = static_cast<int>(room[pos]);
         const int hi_v  = static_cast<int>(dst[pos]);
         const int dif7  = static_cast<int>(syn_prev[p_off] ^ syn_prev[p_off + 1] ^ col8) & 127;
@@ -1650,7 +1664,7 @@ struct alignas(64) Fixed1024Workspace {
           if (guard.submit_candidate(u_ml, kK)) return true;
         }
         if (guard.stop_stage()) return true;
-      } else if (alternatives > 0) {
+      } else if (alternatives > 0 && pol.max_nodes <= 1023) {
         auto apply_bubble_xor = [&](int t0_b, int t_stop_b) noexcept {
           int cur_st = static_cast<int>(st_base[t0_b]) ^ 1024;
           for (int tr = t0_b - 1; tr >= t_stop_b && cur_st != static_cast<int>(st_base[tr + 1]); --tr) {
@@ -1669,105 +1683,40 @@ struct alignas(64) Fixed1024Workspace {
           }
         };
 
-        if constexpr (MaxCap == 8703) {
-          U16 *bub_t0    = b.remap_buf + 80;
-          U16 *bub_tmerg = b.remap_buf + 120;
-          U16 *bub_dsyn  = b.remap_buf + 160;
-          int n_bub      = 0;
-          int tried_1b   = 0;
-          const int max_1b = (guard.remaining_calls() > 8) ? 2 : 1;
-          for (int j = 0; j < n_cand_8703; ++j) {
-            const int t0   = static_cast<int>(cand_tick[j]);
-            int cur_st     = static_cast<int>(st_base[t0]) ^ 1024;
-            unsigned dsyn  = 0u;
-            int t          = t0 - 1;
-            for (; t >= 0 && cur_st != static_cast<int>(st_base[t + 1]); --t) {
-              const int bit  = cur_st & 1;
-              const int flip = (cur_st ^ static_cast<int>(st_base[t + 1])) & 1;
-              dsyn ^= static_cast<unsigned>(kFixed1024.at[t].col) & (0u - static_cast<unsigned>(flip));
-              int hi = 0;
-              if (t >= kBTop) {
-                const unsigned pat = static_cast<unsigned>(kFixed1024.pattern[cur_st >> 1]) ^ (static_cast<unsigned>(bit) * 3u);
-                const int q        = static_cast<int>(obs_bytes[(t << 2) + pat]);
-                hi = static_cast<int>(static_cast<int>(gap_row(t - kBTop)[cur_st >> 1]) + static_cast<int>(b.obs_tot[t]) < 2 * q);
-              } else if (t >= 11) {
-                hi = static_cast<int>(test_bit(ml_pred_row(t - 11) + bit * 16, cur_st >> 1));
-              }
-              cur_st = (cur_st >> 1) | (hi << 10);
+        static constexpr int kMaxTry  = (MaxCap == 511) ? 8  : 12;
+        static constexpr int kMaxSpan = (MaxCap == 511) ? 72 : 112;
+        const int n_try = mn_i(kMaxTry, alternatives);
+        for (int j = 0; j < n_try; ++j) {
+          const int t0     = cheap[j];
+          const int t_stop = mx_i(0, t0 - kMaxSpan);
+          int cur_st       = static_cast<int>(st_base[t0]) ^ 1024;
+          unsigned s2      = ml_syn;
+          int t            = t0 - 1;
+          for (; t >= t_stop && cur_st != static_cast<int>(st_base[t + 1]); --t) {
+            const int bit  = cur_st & 1;
+            const int flip = (cur_st ^ static_cast<int>(st_base[t + 1])) & 1;
+            s2 ^= static_cast<unsigned>(kFixed1024.at[t].col) & (0u - static_cast<unsigned>(flip));
+            int hi = 0;
+            if (t >= kBTop) {
+              const unsigned pat = static_cast<unsigned>(kFixed1024.pattern[cur_st >> 1]) ^ (static_cast<unsigned>(bit) * 3u);
+              const int q        = static_cast<int>(obs_bytes[(t << 2) + pat]);
+              hi = static_cast<int>(static_cast<int>(gap_row(t - kBTop)[cur_st >> 1]) + static_cast<int>(b.obs_tot[t]) < 2 * q);
+            } else if (t >= 11) {
+              hi = static_cast<int>(test_bit(ml_pred_row(t - 11) + bit * 16, cur_st >> 1));
             }
-            if (cur_st != static_cast<int>(st_base[t + 1])) continue;
-            if (dsyn == ml_syn && tried_1b < max_1b) {
-              copy_u64_n_novec(u_cand, u_ml, 8);
-              apply_bubble_xor(t0, 0);
-              if (!seen.contains(u_cand)) {
-                seen.insert(u_cand);
-                ++tried_1b;
-                if (guard.submit_candidate(u_cand, kK) || guard.stop_stage()) return true;
-              }
-            } else if (dsyn != 0u && n_bub < 36) {
-              bub_t0[n_bub]    = static_cast<U16>(t0);
-              bub_tmerg[n_bub] = static_cast<U16>(t + 1);
-              bub_dsyn[n_bub]  = static_cast<U16>(dsyn);
-              ++n_bub;
-            }
+            cur_st = (cur_st >> 1) | (hi << 10);
           }
-          if (guard.remaining_calls() > 8 && n_bub >= 2) {
-            int tried_2b = 0;
-            for (int c = 1; c < n_bub && tried_2b < 2; ++c) {
-              const unsigned target_s = ml_syn ^ static_cast<unsigned>(bub_dsyn[c]);
-              const int t0_c = static_cast<int>(bub_t0[c]);
-              const int tm_c = static_cast<int>(bub_tmerg[c]);
-              for (int a = 0; a < c && tried_2b < 2; ++a) {
-                if (static_cast<unsigned>(bub_dsyn[a]) != target_s) continue;
-                const int t0_a = static_cast<int>(bub_t0[a]);
-                const int tm_a = static_cast<int>(bub_tmerg[a]);
-                if (!(tm_a > t0_c || tm_c > t0_a)) continue;
-                copy_u64_n_novec(u_cand, u_ml, 8);
-                apply_bubble_xor(t0_a, 0);
-                apply_bubble_xor(t0_c, 0);
-                if (!seen.contains(u_cand)) {
-                  seen.insert(u_cand);
-                  ++tried_2b;
-                  if (guard.submit_candidate(u_cand, kK) || guard.stop_stage()) return true;
-                }
-              }
-            }
-          }
-        } else {
-          static constexpr int kMaxTry  = (MaxCap == 511) ? 8  : 12;
-          static constexpr int kMaxSpan = (MaxCap == 511) ? 72 : 112;
-          const int n_try = mn_i(kMaxTry, alternatives);
-          for (int j = 0; j < n_try; ++j) {
-            const int t0     = cheap[j];
-            const int t_stop = mx_i(0, t0 - kMaxSpan);
-            int cur_st       = static_cast<int>(st_base[t0]) ^ 1024;
-            unsigned s2      = ml_syn;
-            int t            = t0 - 1;
-            for (; t >= t_stop && cur_st != static_cast<int>(st_base[t + 1]); --t) {
-              const int bit  = cur_st & 1;
-              const int flip = (cur_st ^ static_cast<int>(st_base[t + 1])) & 1;
-              s2 ^= static_cast<unsigned>(kFixed1024.at[t].col) & (0u - static_cast<unsigned>(flip));
-              int hi = 0;
-              if (t >= kBTop) {
-                const unsigned pat = static_cast<unsigned>(kFixed1024.pattern[cur_st >> 1]) ^ (static_cast<unsigned>(bit) * 3u);
-                const int q        = static_cast<int>(obs_bytes[(t << 2) + pat]);
-                hi = static_cast<int>(static_cast<int>(gap_row(t - kBTop)[cur_st >> 1]) + static_cast<int>(b.obs_tot[t]) < 2 * q);
-              } else if (t >= 11) {
-                hi = static_cast<int>(test_bit(ml_pred_row(t - 11) + bit * 16, cur_st >> 1));
-              }
-              cur_st = (cur_st >> 1) | (hi << 10);
-            }
-            if (cur_st == static_cast<int>(st_base[t + 1]) && s2 == 0u) {
-              copy_u64_n_novec(u_cand, u_ml, 8);
-              apply_bubble_xor(t0, t_stop);
-              if (!seen.contains(u_cand)) {
-                seen.insert(u_cand);
-                if (guard.submit_candidate(u_cand, kK) || guard.stop_stage()) return true;
-                break;
-              }
+          if (cur_st == static_cast<int>(st_base[t + 1]) && s2 == 0u) {
+            copy_u64_n_novec(u_cand, u_ml, 8);
+            apply_bubble_xor(t0, t_stop);
+            if (!seen.contains(u_cand)) {
+              seen.insert(u_cand);
+              if (guard.submit_candidate(u_cand, kK) || guard.stop_stage()) return true;
+              break;
             }
           }
         }
+        (void)n_cand_8703;
       }
     }
 
@@ -1955,9 +1904,10 @@ struct alignas(64) Fixed1024Workspace {
 
   template <class GuardT>
   BOBCAT_FEC_SCALAR_FN void decode_fixed_1024(
-      const I8 * __restrict__ rx, U8HalfGapPolicy pol, GuardT &guard, int sum_mag) noexcept {
-    seen.reset();
-    if (sum_mag >= 42 * 1024) {
+      const I8 * __restrict__ rx, U8HalfGapPolicy pol, GuardT &guard,
+      int sum_mag, bool reset_seen = true) noexcept {
+    if (reset_seen) seen.reset();
+    if (reset_seen && sum_mag >= 42 * 1024) {
       if (guard.remaining_calls() <= 1) {
         if (try_greedy_direct_u8(kFmt1024, kFixed1024.at, rx, nullptr, nullptr, u_cand, seen, guard, true)) {
           return;
@@ -3170,18 +3120,26 @@ struct alignas(64) Fixed1024DialWorkspace {
     zero_bytes_u8(dl.q_hist,    static_cast<size_t>(d_lim + 2) * sizeof(U16));
     zero_bytes_u8(dl.step_head, sizeof(dl.step_head));
 
+    U32 hm_s = hash_mask;
+    U32 lm_s = hash_mask >> 4u;
+    int det_s = det_lim;
+    int d_s   = d_lim;
+    int z0    = 0;
+#if defined(__GNUC__) || defined(__clang__)
+    __asm__("" : "+r"(hm_s), "+r"(lm_s), "+r"(det_s), "+r"(d_s), "+r"(z0));
+#endif
     DialRunner runner{
         d,
         dl,
-        hash_mask,
-        hash_mask >> 4u,
-        det_lim,
-        0,
-        0,
-        0,
-        d_lim,
-        0,
-        0
+        hm_s,
+        lm_s,
+        det_s,
+        z0,
+        z0,
+        z0,
+        d_s,
+        z0,
+        z0
     };
 
     const U16 root_v = 1u;

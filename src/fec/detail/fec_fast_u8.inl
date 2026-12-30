@@ -2696,22 +2696,6 @@ struct alignas(64) C1WorkspaceT {
     } else {
       static constexpr U32 kIdMask32 = 0xFFFFu;
       U32 *p_cur = paths32_buf(b, t);
-#if BOBCAT_FEC_TU_ISA == 3
-      const __m512i v_idmsk = _mm512_set1_epi32(0x0000FFFF);
-      const __m512i v_himsk = _mm512_set1_epi32(static_cast<int>(0xFFFF0000u));
-      const int *remap_i32  = reinterpret_cast<const int *>(remap);
-      int j = 0;
-      for (; j + 16 <= s; j += 16) {
-        const __m512i vp   = _mm512_loadu_si512(p_cur + j);
-        const __m512i vids = _mm512_and_si512(vp, v_idmsk);
-        const __m512i vg   = _mm512_and_si512(_mm512_i32gather_epi32(vids, remap_i32, 2), v_idmsk);
-        _mm512_storeu_si512(p_cur + j, _mm512_or_si512(_mm512_and_si512(vp, v_himsk), vg));
-      }
-      for (; j < s; ++j) {
-        const U32 p = p_cur[j];
-        p_cur[j] = (p & ~kIdMask32) | static_cast<U32>(remap[p & kIdMask32]);
-      }
-#else
 #if BOBCAT_FEC_TU_ISA == 0 && defined(__clang__)
       #pragma clang loop vectorize(disable)
 #endif
@@ -2719,7 +2703,6 @@ struct alignas(64) C1WorkspaceT {
         const U32 p = p_cur[j];
         p_cur[j] = (p & ~kIdMask32) | static_cast<U32>(remap[p & kIdMask32]);
       }
-#endif
     }
     graph.n = write;
     if (threshold < 64) {
@@ -2918,73 +2901,9 @@ struct alignas(64) C1WorkspaceT {
       U16       *p_dst = paths16_buf(b, t);
       const U16 *p_src = paths16_buf(b, t + 1);
       const U16  col16 = static_cast<U16>(col_shifted);
-#if BOBCAT_FEC_TU_ISA == 3
-      const __m512i zip_lo  = _mm512_load_si512(kAvx512TabU8.ev_zip_lo);
-      const __m512i zip_hi  = _mm512_load_si512(kAvx512TabU8.ev_zip_hi);
-      const __m512i inc16   = _mm512_load_si512(kAvx512TabU8.id_inc16);
-      const __m512i v_col16 = _mm512_set1_epi32(static_cast<int>(col16));
-      const __m512i v_idmsk = _mm512_set1_epi32(0x01FF);
-      const __m512i v_himsk = _mm512_set1_epi32(0xFE00);
-      const __m512i v_u16m  = _mm512_set1_epi32(0xFFFF);
-      const __m512i v_rad1  = _mm512_set1_epi32(radius + 1);
-      const __m512i v_63    = _mm512_set1_epi32(63);
-      const __m512i v_127   = _mm512_set1_epi32(127);
-      const __m512i v_255   = _mm512_set1_epi32(255);
-      const __m512i v_tick  = _mm512_set1_epi32(mn_i(1023, t) & 1023);
-      const __m512i v_zero  = _mm512_setzero_si512();
-#endif
       for (int w = 0; w < fwords && graph.n < cap; ++w) {
         U64 fm = b.fork_mask[w];
         if (fm == 0ULL) continue;
-#if BOBCAT_FEC_TU_ISA == 3
-        if (s >= 64 && graph.n + 64 <= cap) {
-          const U64 w_dec  = dec_out[w];
-          const int base_j = w << 6;
-          const int half_j = base_j & (h - 1);
-          for (int c = 0; c < 4; ++c) {
-            const unsigned m16_u = static_cast<unsigned>((fm >> (16 * c)) & 0xFFFFu);
-            if (m16_u == 0u) continue;
-            const __mmask16 m16 = static_cast<__mmask16>(m16_u);
-            const __mmask16 w16 = static_cast<__mmask16>((w_dec >> (16 * c)) & 0xFFFFu);
-            const int cnt = static_cast<int>(kAvx512TabU8.popcnt8[m16_u & 0xFFu] +
-                                             kAvx512TabU8.popcnt8[m16_u >> 8u]);
-            const int off   = base_j + 16 * c;
-            const int p_off = 2 * (half_j + 16 * c);
-
-            const __m512i x   = _mm512_loadu_si512(p_src + p_off);
-            const __m512i ev  = _mm512_and_si512(x, v_u16m);
-            const __m512i od  = _mm512_xor_si512(_mm512_srli_epi32(x, 16), v_col16);
-            const __m512i nrm = _mm512_mask_blend_epi32(w16, ev, od);
-            const __m512i alt = _mm512_mask_blend_epi32(w16, od, ev);
-
-            const __m512i vlo = _mm512_cvtepu8_epi32(_mm_loadu_si128(reinterpret_cast<const __m128i *>(b.room + off)));
-            const __m512i vhi = _mm512_cvtepu8_epi32(_mm_loadu_si128(reinterpret_cast<const __m128i *>(dst + off)));
-            const __m512i vdl = _mm512_and_si512(_mm512_sub_epi32(vhi, vlo), v_255);
-            const __m512i vsc = _mm512_min_epi32(v_63, _mm512_srli_epi32(_mm512_max_epi32(v_zero, _mm512_sub_epi32(v_rad1, vlo)), 1));
-            const __m512i vdf = _mm512_and_si512(_mm512_srli_epi32(_mm512_xor_si512(nrm, alt), 9), v_127);
-
-            const __m512i dw_lo = _mm512_or_si512(_mm512_and_si512(nrm, v_idmsk),
-                                                  _mm512_slli_epi32(_mm512_and_si512(alt, v_idmsk), 16));
-            const __m512i dw_hi = _mm512_or_si512(
-                _mm512_or_si512(v_tick, _mm512_slli_epi32(vsc, 10)),
-                _mm512_or_si512(_mm512_slli_epi32(vdl, 16), _mm512_slli_epi32(vdf, 24)));
-
-            const __m512i c_lo = _mm512_maskz_compress_epi32(m16, dw_lo);
-            const __m512i c_hi = _mm512_maskz_compress_epi32(m16, dw_hi);
-            _mm512_storeu_si512(graph.e + graph.n + 1, _mm512_permutex2var_epi32(c_lo, zip_lo, c_hi));
-            if (cnt > 8) {
-              _mm512_storeu_si512(graph.e + graph.n + 9, _mm512_permutex2var_epi32(c_lo, zip_hi, c_hi));
-            }
-
-            const __m512i vids = _mm512_add_epi32(_mm512_set1_epi32(graph.n), inc16);
-            const __m512i vexp = _mm512_maskz_expand_epi32(m16, vids);
-            const __m512i pupd = _mm512_mask_or_epi32(nrm, m16, _mm512_and_si512(nrm, v_himsk), vexp);
-            _mm256_storeu_si256(reinterpret_cast<__m256i *>(p_dst + off), _mm512_cvtepi32_epi16(pupd));
-            graph.n += cnt;
-          }
-          continue;
-        }
-#endif
         while (fm != 0ULL && graph.n < cap) {
           const int bit_i = ctz64_u8(fm);
           fm &= fm - 1ULL;
@@ -3031,7 +2950,8 @@ struct alignas(64) C1WorkspaceT {
         U64 fm = b.fork_mask[w];
         if (fm == 0ULL) continue;
 #if BOBCAT_FEC_TU_ISA == 3
-        if (s >= 64 && graph.n + 64 <= cap) {
+        const U64 fm1 = fm & (fm - 1ULL);
+        if (s >= 64 && graph.n + 64 <= cap && (fm1 & (fm1 - 1ULL)) != 0ULL) {
           const U64 w_dec  = dec_out[w];
           const int base_j = w << 6;
           const int half_j = base_j & (h - 1);
@@ -3710,21 +3630,25 @@ struct alignas(64) C1WorkspaceT {
     }
   }
 
-  template <class SearchT, class GuardT>
-  void walk_prepared_t(const FormatT &c, U8HalfGapPolicy pol, GuardT &guard) noexcept {
-    const int s_mask   = (1 << c.v) - 1;
-    const int nw       = words_for_bits_u8(c.k);
-    const int cand_lim = (pol.max_cands > 0) ? static_cast<int>(pol.max_cands) : 64;
-    int       emitted  = 0;
-    auto *srch         = reinterpret_cast<SearchT *>(arena);
-    const U8 *dec0     = reinterpret_cast<const U8 *>(decision_row(c.k, 0));
-    const bool pf9     = (c.v == 11);
-    srch->walk(graph, mn_i(125, pol.radius), pol.band, pol.max_steps, [&](const U16 *path, int depth) -> bool {
-      ensure_base_ready(c);
-      copy_bytes_u8(u_cand, u_base, static_cast<size_t>(nw) * sizeof(U64));
+  template <class GuardT>
+  struct WalkPreparedEmit {
+    C1WorkspaceT  *ws;
+    const FormatT *fmt;
+    GuardT        *guard;
+    int            cand_lim;
+    int            emitted;
+
+    bool operator()(const U16 *path, int depth) noexcept {
+      const FormatT &c = *fmt;
+      const int s_mask = (1 << c.v) - 1;
+      const int nw     = words_for_bits_u8(c.k);
+      const U8 *dec0   = reinterpret_cast<const U8 *>(ws->decision_row(c.k, 0));
+      const bool pf9   = (c.v == 11);
+      ws->ensure_base_ready(c);
+      copy_bytes_u8(ws->u_cand, ws->u_base, static_cast<size_t>(nw) * sizeof(U64));
       if (depth > 0 && path[0] < c.k) {
         int i  = static_cast<int>(path[0]);
-        int st = static_cast<int>(st_base[i]);
+        int st = static_cast<int>(ws->st_base[i]);
         int at = 0;
         for (; i < c.k; ++i) {
 #if BOBCAT_FEC_TU_ISA != 0
@@ -3739,25 +3663,40 @@ struct alignas(64) C1WorkspaceT {
             d ^= 1;
             ++at;
           }
-          const int d_base = static_cast<int>((u_base[i >> 6] >> (i & 63)) & 1ULL);
-          u_cand[i >> 6] ^= static_cast<U64>(d ^ d_base) << (i & 63);
+          const int d_base = static_cast<int>((ws->u_base[i >> 6] >> (i & 63)) & 1ULL);
+          ws->u_cand[i >> 6] ^= static_cast<U64>(d ^ d_base) << (i & 63);
           st = ((st << 1) | d) & s_mask;
-          if (st == static_cast<int>(st_base[i + 1])) {
+          if (st == static_cast<int>(ws->st_base[i + 1])) {
             if (at >= depth || path[at] >= c.k) break;
             const int nxt = static_cast<int>(path[at]);
             if (nxt > i + 1) {
               i  = nxt - 1;
-              st = static_cast<int>(st_base[nxt]);
+              st = static_cast<int>(ws->st_base[nxt]);
             }
           }
         }
       }
-      const bool dup = seen.contains(u_cand, nw);
-      if (!dup) seen.insert(u_cand, nw);
-      if (dup) return guard.stop_stage();
+      const bool dup = ws->seen.contains(ws->u_cand, nw);
+      if (!dup) ws->seen.insert(ws->u_cand, nw);
+      if (dup) return guard->stop_stage();
       ++emitted;
-      return guard.submit_candidate(u_cand, c.k) || guard.stop_stage() || (emitted >= cand_lim);
-    });
+      return guard->submit_candidate(ws->u_cand, c.k) || guard->stop_stage() || (emitted >= cand_lim);
+    }
+  };
+
+  template <class SearchT, class GuardT>
+  __attribute__((noinline)) void walk_prepared_t(const FormatT &c, U8HalfGapPolicy pol, GuardT &guard) noexcept {
+    int clim = (pol.max_cands > 0) ? static_cast<int>(pol.max_cands) : 64;
+    int z0   = 0;
+#if defined(__GNUC__) || defined(__clang__)
+    __asm__("" : "+r"(clim), "+r"(z0));
+#endif
+    WalkPreparedEmit<GuardT> emit_ctx{this, &c, &guard, clim, z0};
+    auto *srch = reinterpret_cast<SearchT *>(arena);
+    srch->walk(graph, mn_i(125, pol.radius), pol.band, pol.max_steps,
+               [&emit_ctx](const U16 *path, int depth) noexcept -> bool {
+                 return emit_ctx(path, depth);
+               });
   }
 
   template <class GuardT>

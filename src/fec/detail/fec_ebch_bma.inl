@@ -822,12 +822,8 @@ struct alignas(64) EbchShortWorkspaceL1 {
         uint16_t mag_v[96];
         alignas(8) uint8_t cnt0[32];
         alignas(8) uint8_t cnt1[32];
-        {
-            uint64_t *p0 = reinterpret_cast<uint64_t *>(cnt0);
-            uint64_t *p1 = reinterpret_cast<uint64_t *>(cnt1);
-            p0[0] = 0ULL; p0[1] = 0ULL; p0[2] = 0ULL; p0[3] = 0ULL;
-            p1[0] = 0ULL; p1[1] = 0ULL; p1[2] = 0ULL; p1[3] = 0ULL;
-        }
+        zero_bytes_novec(cnt0, sizeof(cnt0));
+        zero_bytes_novec(cnt1, sizeof(cnt1));
         for (int i = 0; i < n; ++i) {
             const unsigned w = static_cast<unsigned>(mag(llr[i]));
             const unsigned wc = (w <= 1023u) ? w : 1023u;

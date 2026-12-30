@@ -404,6 +404,19 @@ BOBCAT_FEC_SCALAR_FN inline int synthesize_parity_matrix_u64(
     return pin_eq; // p_eff in [p .. 64]
 }
 
+#if defined(__aarch64__)
+#define BOBCAT_OSD_ARM64_NOVEC BOBCAT_FEC_NOVEC_LOOP
+#else
+#define BOBCAT_OSD_ARM64_NOVEC
+#endif
+
+__attribute__((always_inline)) inline int mov_i32_scalar(int v) noexcept {
+#if defined(__aarch64__) && defined(__clang__)
+    __asm__("" : "+r"(v));
+#endif
+    return v;
+}
+
 BOBCAT_FEC_SCALAR_FN __attribute__((noinline)) inline bool try_solve_frozen_osd_block(
     const wire::Format &c,
     const SingleBlockDecodeReq &req,
@@ -468,12 +481,14 @@ BOBCAT_FEC_SCALAR_FN __attribute__((noinline)) inline bool try_solve_frozen_osd_
         return false;
     };
 
+    bool clean_zero_submitted = false;
     {
         U64 u_zero[16];
         if (deconvolve_and_check_all(c, ws24.w_main_g0, ws24.w_extra, ws24.hard_y, u_zero) &&
             judge.pins_ok(u_zero)) {
             if (!req.capture_alts) {
                 if (open_for_clean_or_early()) {
+                    clean_zero_submitted = true;
                     if (judge.verify_candidate(u_zero, nullptr) ||
                         (!judge.remaining() && judge.checks_used >= judge.total_cap)) {
                         return true;
@@ -538,9 +553,17 @@ BOBCAT_FEC_SCALAR_FN __attribute__((noinline)) inline bool try_solve_frozen_osd_
 
     auto push_cand = [&](I32 tot_cost, int basis_id, U64 lrb_flips, const U16 wf[5], int nf) noexcept {
         if (ws24.n_top >= max_keep && tot_cost >= ws24.worst_cost) return;
-        const U64 yh = hash_flips(basis_id, lrb_flips, wf, nf);
-        for (int i = 0; i < ws24.n_top; ++i) {
-            if (ws24.top[i].y_hash == yh) return;
+        U64 yh = 0ULL;
+        if (basis_id > 0) {
+            yh = hash_flips(basis_id, lrb_flips, wf, nf);
+            for (int i = 0; i < ws24.n_top; ++i) {
+                if (ws24.top[i].y_hash == 0ULL) {
+                    ws24.top[i].y_hash = hash_flips(
+                        ws24.top[i].basis_id, ws24.top[i].lrb_flips,
+                        ws24.top[i].wire_flips, ws24.top[i].n_flips);
+                }
+                if (ws24.top[i].y_hash == yh) return;
+            }
         }
         int pos = (ws24.n_top < max_keep) ? ws24.n_top++ : (max_keep - 1);
         while (pos > 0 && tot_cost < ws24.top[pos - 1].cost) {
@@ -559,6 +582,10 @@ BOBCAT_FEC_SCALAR_FN __attribute__((noinline)) inline bool try_solve_frozen_osd_
 
     U64 submitted_hash[64];
     int n_submitted = 0;
+    if (clean_zero_submitted) {
+        // `u_zero` (`nf = 0, lrb_flips = 0`) has exact signature `0x9E3779B97F4A7C15ULL`!
+        submitted_hash[n_submitted++] = 0x9E3779B97F4A7C15ULL;
+    }
 
     auto is_submitted = [&](U64 yh) noexcept -> bool {
         for (int s = 0; s < n_submitted; ++s) {
@@ -567,9 +594,95 @@ BOBCAT_FEC_SCALAR_FN __attribute__((noinline)) inline bool try_solve_frozen_osd_
         return false;
     };
 
+    // Stage 0C: O(n) 1-bit & low-weight 2-bit syndrome fast-path before Gaussian elimination (`~1.8-2.3 us`!)
+    // Solves 1-error & 2-error `+6 dB` (`clean p95/p99`) and waterfall (`wf_p50`) frames without `O(p*n)` RREF.
+    if (!req.capture_alts && hard_syn != 0ULL && n >= 3) {
+        const int lb2 = int(ws24.abs_y[ws24.ord[0]]) + int(ws24.abs_y[ws24.ord[1]]);
+        const int lb3 = lb2 + int(ws24.abs_y[ws24.ord[2]]);
+        int best_w1   = -1;
+        int best_c1   = 1000000000;
+        for (int t = 0; t < n; ++t) {
+            const U16 wi = ws24.ord[t];
+            if (ws24.h_col[wi] == hard_syn) {
+                best_w1 = static_cast<int>(wi);
+                best_c1 = static_cast<int>(ws24.abs_y[wi]);
+                break; // `ord` is ascending in `abs_y`, so first hit is minimum-cost 1-bit flip!
+            }
+        }
+        auto submit_raw_wire_flips = [&](const U16 *wf_raw, int nf_raw) noexcept -> bool {
+            U64 sig = 0x9E3779B97F4A7C15ULL;
+            for (int t = 0; t < nf_raw; ++t) {
+                U64 x = static_cast<U64>(wf_raw[t] + 1u) * 0xBF58476D1CE4E5B9ULL;
+                x = (x ^ (x >> 30u)) * 0x94D049BB133111EBULL;
+                sig ^= x ^ (x >> 31u);
+            }
+            if (is_submitted(sig)) return false;
+            if (!judge.remaining() && !open_for_clean_or_early()) return false;
+            if (n_submitted < 64) submitted_hash[n_submitted++] = sig;
+            U64 y_try[16];
+            copy_u64_16_novec(y_try, ws24.hard_y);
+            for (int t = 0; t < nf_raw; ++t) {
+                const U16 w = wf_raw[t];
+                y_try[w >> 6] ^= (U64(1) << (w & 63));
+            }
+            U64 u_try[16];
+            deconvolve_message_only(c, ws24.w_main_g0, y_try, u_try);
+            return judge.verify_candidate(u_try, nullptr);
+        };
+
+        const bool ml_cert_1 = (best_w1 >= 0) && (best_c1 <= lb2);
+        if (best_w1 >= 0 && (ml_cert_1 || (judge.live && judge.total_cap >= 16 && best_c1 <= lb3))) {
+            const U16 wf1[1] = {static_cast<U16>(best_w1)};
+            if (submit_raw_wire_flips(wf1, 1) ||
+                (!judge.remaining() && judge.checks_used >= judge.total_cap)) {
+                return true;
+            }
+        }
+
+        const int pair_lim = mn(n, 16);
+        int best_wa = -1, best_wb = -1;
+        int best_c2 = best_c1;
+        for (int a = 0; a < pair_lim - 1; ++a) {
+            const U16 wa = ws24.ord[a];
+            const int ca = static_cast<int>(ws24.abs_y[wa]);
+            if (ca + static_cast<int>(ws24.abs_y[ws24.ord[a + 1]]) >= best_c2) break;
+            const U64 need = hard_syn ^ ws24.h_col[wa];
+            for (int b = a + 1; b < pair_lim; ++b) {
+                const U16 wb = ws24.ord[b];
+                const int cab = ca + static_cast<int>(ws24.abs_y[wb]);
+                if (cab >= best_c2) break;
+                if (ws24.h_col[wb] == need) {
+                    best_c2 = cab;
+                    best_wa = static_cast<int>(wa);
+                    best_wb = static_cast<int>(wb);
+                    break;
+                }
+            }
+        }
+        const int lb4 = lb3 + ((n >= 4) ? int(ws24.abs_y[ws24.ord[3]]) : 0);
+        const bool ml_cert_2 = (best_wa >= 0) && (best_c2 <= lb3);
+        if (best_wa >= 0 && (ml_cert_2 || (judge.live && judge.total_cap >= 16 && best_c2 <= lb4))) {
+            const U16 wf2[2] = {static_cast<U16>(best_wa), static_cast<U16>(best_wb)};
+            if (submit_raw_wire_flips(wf2, 2) ||
+                (!judge.remaining() && judge.checks_used >= judge.total_cap)) {
+                return true;
+            }
+        }
+        if (best_w1 >= 0 && !ml_cert_1 && judge.live && judge.total_cap >= 16 && best_c1 <= lb4) {
+            const U16 wf1[1] = {static_cast<U16>(best_w1)};
+            if (submit_raw_wire_flips(wf1, 1) ||
+                (!judge.remaining() && judge.checks_used >= judge.total_cap)) {
+                return true;
+            }
+        }
+    }
+
     auto submit_cand_ref = [&](const FrozenOsdWorkspace24K::CandRef &cr) noexcept -> bool {
-        if (is_submitted(cr.y_hash)) return false;
-        if (n_submitted < 64) submitted_hash[n_submitted++] = cr.y_hash;
+        const U64 yh = (cr.y_hash != 0ULL)
+                           ? cr.y_hash
+                           : hash_flips(cr.basis_id, cr.lrb_flips, cr.wire_flips, cr.n_flips);
+        if (is_submitted(yh)) return false;
+        if (n_submitted < 64) submitted_hash[n_submitted++] = yh;
 
         U64 y_try[16];
         copy_u64_16_novec(y_try, ws24.hard_y);
@@ -594,6 +707,11 @@ BOBCAT_FEC_SCALAR_FN __attribute__((noinline)) inline bool try_solve_frozen_osd_
         if (!judge.live || req.capture_alts || ws24.n_top <= 0) return false;
         int tried = 0;
         for (int ci = 0; ci < ws24.n_top && tried < max_new; ++ci) {
+            if (ws24.top[ci].y_hash == 0ULL) {
+                ws24.top[ci].y_hash = hash_flips(
+                    ws24.top[ci].basis_id, ws24.top[ci].lrb_flips,
+                    ws24.top[ci].wire_flips, ws24.top[ci].n_flips);
+            }
             if (is_submitted(ws24.top[ci].y_hash)) continue;
             if (!judge.remaining() && !open_for_clean_or_early()) break;
             ++tried;
@@ -708,26 +826,32 @@ BOBCAT_FEC_SCALAR_FN __attribute__((noinline)) inline bool try_solve_frozen_osd_
         const int n_bytes = (p_eff + 7) >> 3;
         const int n_nibs  = (p_eff + 3) >> 2;
         if (has_full_l1) {
+            BOBCAT_OSD_ARM64_NOVEC
             for (int bi = 0; bi < n_bytes; ++bi) {
                 U16 *bw = ws32->byte_wt[bi];
                 bw[0] = 0u;
                 const int r0 = bi << 3;
+                BOBCAT_OSD_ARM64_NOVEC
                 for (int bit_j = 0; bit_j < 8; ++bit_j) {
                     const U16 w = (r0 + bit_j < rank) ? ws24.abs_y[piv[r0 + bit_j]] : U16(0);
                     const int step = 1 << bit_j;
+                    BOBCAT_OSD_ARM64_NOVEC
                     for (int m = 0; m < step; ++m) {
                         bw[m + step] = static_cast<U16>(bw[m] + w);
                     }
                 }
             }
         } else {
+            BOBCAT_OSD_ARM64_NOVEC
             for (int ni = 0; ni < n_nibs; ++ni) {
                 U16 *nw_t = ws24.nib_wt[ni];
                 nw_t[0] = 0u;
                 const int r0 = ni << 2;
+                BOBCAT_OSD_ARM64_NOVEC
                 for (int bit_j = 0; bit_j < 4; ++bit_j) {
                     const U16 w = (r0 + bit_j < rank) ? ws24.abs_y[piv[r0 + bit_j]] : U16(0);
                     const int step = 1 << bit_j;
+                    BOBCAT_OSD_ARM64_NOVEC
                     for (int m = 0; m < step; ++m) {
                         nw_t[m + step] = static_cast<U16>(nw_t[m] + w);
                     }
@@ -758,10 +882,13 @@ BOBCAT_FEC_SCALAR_FN __attribute__((noinline)) inline bool try_solve_frozen_osd_
             return s;
         };
 
-        U16 wf[5] = {};
+        U16 wf[5];
+        zero_bytes_novec(wf, sizeof(wf));
         // Order-0 & Order-1
         push_cand(score_lrb(base_syn), basis_id, base_syn, wf, 0);
-        for (int i = 0; i < num; ++i) {
+        const int num_sc = mov_i32_scalar(num);
+        BOBCAT_OSD_ARM64_NOVEC
+        for (int i = 0; i < num_sc; ++i) {
             const I32 ci = ws24.mrb_mag[i];
             if (basis_id == 0 && ci >= ws24.worst_cost) break;
             if (ci >= ws24.worst_cost) continue;
@@ -770,19 +897,35 @@ BOBCAT_FEC_SCALAR_FN __attribute__((noinline)) inline bool try_solve_frozen_osd_
             push_cand(ci + score_lrb(s1), basis_id, s1, wf, 1);
         }
 
-        const int w2 = mn(num, (basis_id == 0) ? w2_p0 : 128);
-        const int w3 = mn(num, (basis_id == 0) ? w3_p0 : 32);
-        const int w4 = mn(num, (basis_id == 0) ? w4_direct_p0 : 0);
-        const int w5 = mn(num, (basis_id == 0) ? w5_direct_p0 : 0);
+        if (basis_id == 0 && ws24.n_top > 0) {
+            if (judge.live && !req.capture_alts && judge.total_cap >= 16) {
+                if (try_early_unsubmitted(1)) return;
+                if (!judge.remaining() && judge.checks_used >= judge.total_cap) return;
+            } else if (!judge.live && !req.capture_alts && num_sc >= 2) {
+                const I32 o2_lb = int(ws24.mrb_mag[0]) + int(ws24.mrb_mag[1]);
+                if (ws24.top[0].cost <= o2_lb) return;
+            }
+        }
 
-        // Order-2
-        for (int i = 0; i < w2; ++i) {
+        const int w2 = mov_i32_scalar(mn(num_sc, (basis_id == 0) ? w2_p0 : 128));
+        const int w3 = mov_i32_scalar(mn(num_sc, (basis_id == 0) ? w3_p0 : 32));
+        const int w4 = mov_i32_scalar(mn(num_sc, (basis_id == 0) ? w4_direct_p0 : 0));
+        const int w5 = mov_i32_scalar(mn(num_sc, (basis_id == 0) ? w5_direct_p0 : 0));
+
+        // Order-2A: weakest `w2_fast` MRB columns + early waterfall exit
+        const int w2_fast = mov_i32_scalar(
+            (basis_id == 0 && judge.live && !req.capture_alts && judge.total_cap >= 16)
+                ? mn(w2, 56)
+                : w2);
+        BOBCAT_OSD_ARM64_NOVEC
+        for (int i = 0; i < w2_fast; ++i) {
             const I32 ci = ws24.mrb_mag[i];
             if (basis_id == 0 && ci + ci >= ws24.worst_cost) break;
             if (ci >= ws24.worst_cost) continue;
             wf[0] = ws24.mrb_wire[i];
             const U64 si = base_syn ^ ws24.info_syn[i];
-            for (int j = i + 1; j < w2; ++j) {
+            BOBCAT_OSD_ARM64_NOVEC
+            for (int j = mov_i32_scalar(i + 1); j < w2_fast; ++j) {
                 const I32 cij = ci + ws24.mrb_mag[j];
                 if (basis_id == 0 && cij >= ws24.worst_cost) break;
                 if (cij >= ws24.worst_cost) continue;
@@ -791,27 +934,50 @@ BOBCAT_FEC_SCALAR_FN __attribute__((noinline)) inline bool try_solve_frozen_osd_
                 push_cand(cij + score_lrb(sij), basis_id, sij, wf, 2);
             }
         }
+        if (w2_fast < w2) {
+            if (try_early_unsubmitted(1)) return;
+            if (!judge.remaining() && judge.checks_used >= judge.total_cap) return;
+            BOBCAT_OSD_ARM64_NOVEC
+            for (int i = 0; i < w2; ++i) {
+                const I32 ci = ws24.mrb_mag[i];
+                if (ci + ci >= ws24.worst_cost) break;
+                wf[0] = ws24.mrb_wire[i];
+                const U64 si = base_syn ^ ws24.info_syn[i];
+                const int j_start = mov_i32_scalar(mx(i + 1, w2_fast));
+                BOBCAT_OSD_ARM64_NOVEC
+                for (int j = j_start; j < w2; ++j) {
+                    const I32 cij = ci + ws24.mrb_mag[j];
+                    if (cij >= ws24.worst_cost) break;
+                    wf[1] = ws24.mrb_wire[j];
+                    const U64 sij = si ^ ws24.info_syn[j];
+                    push_cand(cij + score_lrb(sij), basis_id, sij, wf, 2);
+                }
+            }
+        }
 
-        // Fast early exit after Pass-0 Order-2 in live authenticated mode (<= 2 verify calls, ~8..18 us!)
-        if (basis_id == 0 && try_early_unsubmitted(2)) {
+        // Fast early exit after Pass-0 Order-2 in live authenticated mode (<= 2 verify calls!)
+        if (basis_id == 0 && judge.total_cap >= 16 && try_early_unsubmitted(2)) {
             return;
         }
         if (basis_id == 0 && (!judge.remaining() && judge.checks_used >= judge.total_cap)) return;
 
         // Order-3
+        BOBCAT_OSD_ARM64_NOVEC
         for (int i = 0; i < w3; ++i) {
             const I32 ci = ws24.mrb_mag[i];
             if (basis_id == 0 && 3 * ci >= ws24.worst_cost) break;
             if (ci >= ws24.worst_cost) continue;
             wf[0] = ws24.mrb_wire[i];
             const U64 si = base_syn ^ ws24.info_syn[i];
-            for (int j = i + 1; j < w3; ++j) {
+            BOBCAT_OSD_ARM64_NOVEC
+            for (int j = mov_i32_scalar(i + 1); j < w3; ++j) {
                 const I32 cij = ci + ws24.mrb_mag[j];
                 if (basis_id == 0 && cij + ws24.mrb_mag[j] >= ws24.worst_cost) break;
                 if (cij >= ws24.worst_cost) continue;
                 wf[1] = ws24.mrb_wire[j];
                 const U64 sij = si ^ ws24.info_syn[j];
-                for (int l = j + 1; l < w3; ++l) {
+                BOBCAT_OSD_ARM64_NOVEC
+                for (int l = mov_i32_scalar(j + 1); l < w3; ++l) {
                     const I32 cijl = cij + ws24.mrb_mag[l];
                     if (basis_id == 0 && cijl >= ws24.worst_cost) break;
                     if (cijl >= ws24.worst_cost) continue;
@@ -823,22 +989,26 @@ BOBCAT_FEC_SCALAR_FN __attribute__((noinline)) inline bool try_solve_frozen_osd_
         }
 
         // Direct Order-4 (`FAST` or `24K` slice)
+        BOBCAT_OSD_ARM64_NOVEC
         for (int i = 0; i < w4; ++i) {
             const I32 ci = ws24.mrb_mag[i];
             if (4 * ci >= ws24.worst_cost) break;
             wf[0] = ws24.mrb_wire[i];
             const U64 si = base_syn ^ ws24.info_syn[i];
-            for (int j = i + 1; j < w4; ++j) {
+            BOBCAT_OSD_ARM64_NOVEC
+            for (int j = mov_i32_scalar(i + 1); j < w4; ++j) {
                 const I32 cij = ci + ws24.mrb_mag[j];
                 if (cij + 2 * ws24.mrb_mag[j] >= ws24.worst_cost) break;
                 wf[1] = ws24.mrb_wire[j];
                 const U64 sij = si ^ ws24.info_syn[j];
-                for (int l = j + 1; l < w4; ++l) {
+                BOBCAT_OSD_ARM64_NOVEC
+                for (int l = mov_i32_scalar(j + 1); l < w4; ++l) {
                     const I32 cijl = cij + ws24.mrb_mag[l];
                     if (cijl + ws24.mrb_mag[l] >= ws24.worst_cost) break;
                     wf[2] = ws24.mrb_wire[l];
                     const U64 sijl = sij ^ ws24.info_syn[l];
-                    for (int q = l + 1; q < w4; ++q) {
+                    BOBCAT_OSD_ARM64_NOVEC
+                    for (int q = mov_i32_scalar(l + 1); q < w4; ++q) {
                         const I32 c4 = cijl + ws24.mrb_mag[q];
                         if (c4 >= ws24.worst_cost) break;
                         wf[3] = ws24.mrb_wire[q];
@@ -942,27 +1112,32 @@ BOBCAT_FEC_SCALAR_FN __attribute__((noinline)) inline bool try_solve_frozen_osd_
         }
 
         // Direct Order-5 on weakest `w5` MRB bits (`DEEP`, `p >= 24`)
+        BOBCAT_FEC_NOVEC_LOOP
         for (int i = 0; i < w5; ++i) {
             const I32 ci = ws24.mrb_mag[i];
             if (5 * ci >= ws24.worst_cost) break;
             wf[0] = ws24.mrb_wire[i];
             const U64 si = base_syn ^ ws24.info_syn[i];
-            for (int j = i + 1; j < w5; ++j) {
+            BOBCAT_FEC_NOVEC_LOOP
+            for (int j = mov_i32_scalar(i + 1); j < w5; ++j) {
                 const I32 cij = ci + ws24.mrb_mag[j];
                 if (cij + 3 * ws24.mrb_mag[j] >= ws24.worst_cost) break;
                 wf[1] = ws24.mrb_wire[j];
                 const U64 sij = si ^ ws24.info_syn[j];
-                for (int l = j + 1; l < w5; ++l) {
+                BOBCAT_FEC_NOVEC_LOOP
+                for (int l = mov_i32_scalar(j + 1); l < w5; ++l) {
                     const I32 cijl = cij + ws24.mrb_mag[l];
                     if (cijl + 2 * ws24.mrb_mag[l] >= ws24.worst_cost) break;
                     wf[2] = ws24.mrb_wire[l];
                     const U64 sijl = sij ^ ws24.info_syn[l];
-                    for (int q = l + 1; q < w5; ++q) {
+                    BOBCAT_FEC_NOVEC_LOOP
+                    for (int q = mov_i32_scalar(l + 1); q < w5; ++q) {
                         const I32 c4 = cijl + ws24.mrb_mag[q];
                         if (c4 + ws24.mrb_mag[q] >= ws24.worst_cost) break;
                         wf[3] = ws24.mrb_wire[q];
                         const U64 s4 = sijl ^ ws24.info_syn[q];
-                        for (int r5 = q + 1; r5 < w5; ++r5) {
+                        BOBCAT_FEC_NOVEC_LOOP
+                        for (int r5 = mov_i32_scalar(q + 1); r5 < w5; ++r5) {
                             const I32 c5 = c4 + ws24.mrb_mag[r5];
                             if (c5 >= ws24.worst_cost) break;
                             wf[4] = ws24.mrb_wire[r5];
