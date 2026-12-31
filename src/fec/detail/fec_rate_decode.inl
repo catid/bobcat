@@ -23,7 +23,7 @@ struct Input {
     // Only complete transmission periods are accelerated. The five-sixths
     // profile has a shortened data column and a punctured parity sequence.
     bool accelerated() const {
-        return n >= 8192 && n <= 65536 && !(n & (n - 1)) && n == length && !opts.known_mask &&
+        return n >= 4096 && n <= 65536 && !(n & (n - 1)) && n == length && !opts.known_mask &&
                !(opts.flags & BOBCAT_FLAG_LOW_RAM_32K) && opts.effort == BOBCAT_EFFORT_DEEP &&
                (8 * k == n || 4 * k == n || 2 * k == n || 4 * k == 3 * n || k == (5 * n + 3) / 6 ||
                 8 * k == 7 * n);
@@ -895,14 +895,15 @@ static __attribute__((noinline)) bool search(const Input &input, Byte *mem, Gate
         }
         using Turned = Decoder<int16_t, true>;
         const int turned_bytes = Turned::space(b, m.z) + 4224;
+        bool near = false;
         if (gate.opts.verify_cb || b.K != b.P) {
             if (turned_bytes + b.size() * m.z <= available) {
                 Turned fast(input, mem + offset, a);
-                if (fast.primary(mem, available, gate, single))
+                if (fast.primary(mem, available, gate, single, &near))
                     return true;
             } else {
                 Decoder<int16_t> word(input, mem + offset, a);
-                if (word.primary(mem, available, gate, single))
+                if (word.primary(mem, available, gate, single, &near))
                     return true;
             }
         }
@@ -910,10 +911,10 @@ static __attribute__((noinline)) bool search(const Input &input, Byte *mem, Gate
         // contiguous vectors from the preceding row's rotation.
         if (turned_bytes + b.cols() * m.z <= available && 2 * Turned::space(b, m.z) + 4224 <= available) {
             Turned retry(input, mem + offset, a);
-            return retry.search(mem, available, gate, single);
+            return retry.search(mem, available, gate, single, near);
         }
         Decoder<int16_t> word(input, mem + offset, a);
-        return word.search(mem, available, gate, single);
+        return word.search(mem, available, gate, single, near);
     }
     int begin = 0;
     bool wide = false;

@@ -684,27 +684,81 @@
             23236, 23344, 23652, 24056, 24164, 24568, 24844, 24952, 25264, 25372, 25704, 26108, 26216, 26324,
             26836, 26944, 27176, 27580, 27732, 27840, 28560, 28668, 29056, 29164, 38188, 38720, 38956, 39784,
             40316, 40480, 41428, 41964, 41988, 42996, 43492, 43556, 44328, 44580, 45152, 45816, 46176, 47020,
-            47308, 47776, 48140, 59900, 59940, 61384, 61884, 61984};
+            47308, 47776, 48140, 59900, 59940, 61384, 61884, 61984, 128,   133,   192,   228,   333,   450,
+            631,   636,   695,   714,   755,   777,   810,   818,   865,   888,   1026,  1125,  1155,  1233,
+            1269,  1328,  1333,  1338,  1356,  1376,  1404,  1436,  1486,  1490,  1550,  1555,  1603,  1695,
+            1728,  1756,  1760,  1783,  1803,  1813,  1839,  1867,  1874,  1879,  1908,  1928,  1964,  1990,
+            1991,  2014,  2018,  2047,  2110,  2112,  2192,  2312,  2335,  2368,  2427,  2452,  2469,  2475,
+            2517,  2545,  2566,  2607,  2665,  2785,  2819,  2847,  2908,  3016,  3044,  3057,  3091,  3118,
+            3123,  3127,  3402,  3414,  3430,  3447,  3455,  3529,  3534,  3590,  3690,  3695,  3719,  3724,
+            3825,  3870,  3898,  3955,  4020,  0,     77,    129,   229,   247,   334,   563,   858,   914,
+            935,   991,   1012,  1027,  1039,  1082,  1126,  1138,  1270,  1348,  1357,  1369,  1377,  1395,
+            1434,  1437,  1487,  1499,  1551,  1579,  1687,  1696,  1708,  1729,  1747,  1753,  1814,  1826,
+            1840,  1965,  1983,  1991,  2009,  2096,  2113,  2228,  2234,  2365,  2390,  2428,  2507,  2518,
+            2550,  2600,  2670,  2705,  2760,  2781,  2786,  2798,  2818,  2820,  2839,  2908,  2909,  2921,
+            2952,  2973,  2986,  3017,  3069,  3128,  3157,  3172,  3178,  3201,  3257,  3265,  3308,  3312,
+            3359,  3372,  3403,  3464,  3476,  3591,  3612,  3680,  3737,  3776,  3857,  3871,  3958,  3970,
+            3988,  4055,  4095,  64,    128,   206,   301,   441,   453,   703,   717,   763,   780,   813,
+            826,   860,   873,   929,   958,   971,   1018,  1045,  1144,  1169,  1247,  1282,  1354,  1375,
+            1424,  1450,  1493,  1505,  1550,  1611,  1714,  1755,  1768,  1770,  1817,  1832,  1870,  1916,
+            1923,  1942,  1986,  1999,  2017,  2032,  2060,  2206,  2221,  2263,  2320,  2338,  2427,  2460,
+            2478,  2483,  2501,  2530,  2559,  2602,  2615,  2668,  2692,  2729,  2787,  2845,  2861,  2862,
+            2927,  2967,  2973,  2996,  3056,  3058,  3071,  3105,  3137,  3172,  3299,  3346,  3399,  3417,
+            3444,  3450,  3515,  3543,  3604,  3618,  3635,  3724,  3827,  3839,  3848,  3905,  3945,  4021,
+            4023,  4042,  0,     68,    184,   247,   255,   391,   554,   581,   645,   705,   768,   879,
+            908,   943,   985,   1117,  1154,  1232,  1288,  1342,  1395,  1403,  1428,  1434,  1435,  1478,
+            1542,  1570,  1617,  1747,  1755,  1774,  1802,  1805,  1858,  1888,  1927,  1983,  2005,  2009,
+            2017,  2096,  2109,  2191,  2225,  2228,  2277,  2326,  2356,  2390,  2419,  2466,  2468,  2515,
+            2621,  2661,  2696,  2743,  2754,  2777,  2846,  2876,  2900,  2908,  2946,  2977,  2981,  3043,
+            3056,  3060,  3090,  3132,  3151,  3172,  3186,  3256,  3257,  3303,  3308,  3320,  3350,  3372,
+            3405,  3429,  3476,  3519,  3543,  3585,  3589,  3680,  3704,  3728,  3733,  3824,  3831,  3857,
+            3897,  3949,  3954,  3988,  4025,  4046,  4095,  0,     17,    243,   247,   931,   935,   1008,
+            1012,  1035,  1039,  1117,  1138,  1163,  1206,  1220,  1241,  1365,  1369,  1391,  1395,  1423,
+            1434,  1444,  1451,  1478,  1499,  1704,  1708,  1743,  1747,  1805,  1811,  1826,  1854,  1979,
+            1983,  2005,  2009,  2049,  2054,  2096,  2097,  2179,  2181,  2200,  2228,  2390,  2407,  2456,
+            2477,  2503,  2507,  2532,  2553,  2781,  2798,  2834,  2835,  2839,  2855,  2900,  2908,  2921,
+            2925,  2969,  2973,  3031,  3044,  3052,  3065,  3078,  3099,  3172,  3174,  3178,  3189,  3210,
+            3257,  3308,  3325,  3372,  3389,  3417,  3438,  3476,  3493,  3598,  3608,  3612,  3641,  3680,
+            3697,  3812,  3833,  3842,  3857,  3874,  3885,  3942,  3963,  3988,  4005,  4048,  4095,  320,
+            405,   968,   978,   1856,  1866,  1931,  1941,  1984,  1994,  2080,  2090,  2156,  2166,  2180,
+            2190,  2293,  2303,  2352,  2362,  2420,  2430,  2448,  2458,  2519,  2529,  2605,  2805,  2855,
+            2860,  2937,  2942,  2959,  2964,  3019,  3034,  3100,  3115,  3176,  3207,  3287,  3354,  3446,
+            3482,  320,   747,   983,   1004,  1807,  1871,  1892,  1904,  1946,  1967,  1979,  1999,  2020,
+            2032,  2052,  2064,  2095,  2128,  2140,  2171,  2195,  2216,  2228,  2244,  2265,  2277,  2306,
+            2324,  2336,  2367,  2371,  2374,  2392,  2404,  2432,  2463,  2466,  2484,  2503,  2534,  2537,
+            2555,  2571,  2674,  2704,  2899,  2985,  3034,  3115,  320,   978,   983,   1012,  1866,  1871,
+            1900,  1941,  1946,  1975,  1994,  1999,  2028,  2060,  2090,  2095,  2136,  2166,  2171,  2190,
+            2195,  2224,  2244,  2273,  2303,  2332,  2362,  2367,  2371,  2400,  2430,  2458,  2463,  2492,
+            2499,  2529,  2534,  2605,  2644,  2738,  2775,  2805,  2825,  2855,  2907,  2937,  2959,  2993,
+            3034,  3115,  384,   962,   991,   1011,  1879,  1899,  1914,  1925,  1954,  1974,  2007,  2027,
+            2042,  2059,  2074,  2103,  2115,  2135,  2150,  2203,  2223,  2238,  2252,  2272,  2287,  2311,
+            2331,  2346,  2379,  2399,  2414,  2442,  2471,  2491,  2498,  2513,  2542,  2687,  2717,  2754,
+            2839,  2868,  2886,  2921,  2972,  3007,  3062,  3079,  3155,  3250,  3266,  3333,  3425,  3461};
         // Each table entry gives the first position, transmitted weight,
         // and number of data symbols in one representative.
         struct Run {
             uint16_t first;
             Byte size, info;
         };
-        static constexpr Run list[] = {{0, 103, 6},   {103, 104, 4}, {207, 104, 4}, {311, 105, 6},
-                                       {416, 104, 4}, {520, 104, 4}, {624, 64, 4},  {688, 66, 4},
-                                       {754, 64, 4},  {818, 64, 4},  {882, 64, 4}};
-        if (!full() || z > 1024 || (z & (z - 1)) || (&b != &eighth && &b != &long_quarter))
+        static constexpr Run list[] = {
+            {0, 103, 6},    {103, 104, 4},  {207, 104, 4},  {311, 105, 6},  {416, 104, 4},
+            {520, 104, 4},  {624, 64, 4},   {688, 66, 4},   {754, 64, 4},   {818, 64, 4},
+            {882, 64, 4},   {946, 95, 6},   {1041, 96, 6},  {1137, 97, 6},  {1234, 103, 6},
+            {1337, 104, 4}, {1441, 44, 4},  {1485, 49, 4},  {1534, 50, 4},  {1584, 54, 4}};
+        const bool quarter4k = in.n == 4096 && &b == &quarter;
+        if ((in.n < 8192 && !quarter4k && (in.n != 4096 || &b != &eighth)) || !full() || z > 1024 ||
+            (z & (z - 1)) || (&b != &eighth && &b != &long_quarter && !quarter4k))
             return gate.offer(out);
         const bool multi = gate.opts.verify_cb && gate.cap > 1;
         if (multi && gate.offer(out))
             return true;
-        const int index = (in.n == 8192    ? 0
-                           : in.n == 16384 ? 1
-                           : in.n == 32768 ? 2
-                                           : 3) +
-                          (&b == &eighth ? 0 : 4);
-        static constexpr Byte begin[] = {0, 2, 4, 5, 6, 8, 9, 10, 11};
+        const int index = in.n == 4096 ? (&b == &eighth ? 8 : 9)
+                                       : (in.n == 8192    ? 0
+                                          : in.n == 16384 ? 1
+                                          : in.n == 32768 ? 2
+                                                          : 3) +
+                                             (&b == &eighth ? 0 : 4);
+        static constexpr Byte begin[] = {0, 2, 4, 5, 6, 8, 9, 10, 11, 16, 20};
         // A sum is bounded by 105*127, including an input of -128
         // after channel clipping. Keep the initial word on metric ties.
         auto *sum = reinterpret_cast<int16_t *>(buf);
@@ -810,7 +864,8 @@
     // continue with the same edge representation. The default scratch can
     // store decoded word messages on smaller lifts. Larger lifts use their
     // exact one-byte nonuniform representation.
-    __attribute__((noinline)) bool primary(Byte *out, int available, Gate &gate, bool single) {
+    __attribute__((noinline)) bool primary(Byte *out, int available, Gate &gate, bool single,
+                                           bool *near = nullptr) {
         constexpr int scratch = 4224;
         int edge = b.size() * z;
         bool wide = count + edge + scratch <= available;
@@ -820,14 +875,17 @@
             buf += edge / sizeof(T);
         }
         reset(2);
-        int damp = b.K <= b.P ? 2 : 1;
-        int end = b.K < b.P ? (in.n <= 16384 ? 116 : 148)
-                            : (in.n > 32768 ? 116 : in.n == 32768 ? 120 : 116);
+        int damp = b.K == b.P || (b.K < b.P && in.n >= 8192) ? 2 : 1;
+        int end = in.n == 4096 ? (b.K < b.P ? 160 : 148)
+                  : b.K < b.P  ? (in.n <= 16384 ? 116 : 148)
+                               : (in.n > 32768 ? 116 : in.n == 32768 ? 120 : 116);
         for (int j = 1; j <= end; ++j) {
             if (wide)
                 layered<true>(damp);
             else
                 layered<false, true>(damp);
+            if (near && !gate.opts.verify_cb && j == 112 && in.n == 4096 && b.K != b.P)
+                *near = failures(65) <= 64;
             int cap = !gate.opts.verify_cb ? end
                       : b.E && j <= 60     ? 60
                       : b.E && j <= 80     ? 80
@@ -843,6 +901,8 @@
                 pack(out);
                 if ((closed || !single) && nominate(out, gate, closed))
                     return true;
+                if (near && cap == 112 && in.n == 4096 && b.K != b.P)
+                    *near = closed || failures(65) <= 64;
                 // A rejected closure still ends this effort. Resume with the
                 // actual message contents at the next nominal sweep number.
                 j = cap;
@@ -1397,51 +1457,98 @@
 
     // A probe changes the reliability of two uncertain variables at
     // a shared checkpoint. Only parity closures or completed estimates
+    // A probe changes the reliability of uncertain variables at
+    // a shared checkpoint. Only parity closures or completed estimates
     // reach the candidate gate. The uncertainty score schedules work.
-    __attribute__((noinline)) bool search(Byte *out, int available, Gate &gate, bool single) const {
+    __attribute__((noinline)) bool search(Byte *out, int available, Gate &gate, bool single,
+                                          bool near_tier = false) {
         gate.stage = BOBCAT_EFFORT_DEEP;
         const int n = in.n;
         const bool sparse = b.K < b.P, half = b.K == b.P, high78 = b.K > 6 * b.P;
-        const int scale = sparse && !b.E ? 1 : 2;
-        const int checkpoint = b.E ? 26 : sparse ? 52 : half ? 88 : 28;
-        const int initial = sparse   ? (n == 8192 ? (b.E ? 116 : 96) : (n == 16384 ? (b.E ? 116 : 90) : 160))
+        const bool fast4k = n == 4096;
+        constexpr int scratch = 4224;
+        const int edge = b.size() * z;
+        const bool wide = fast4k && !full() && rotating && count + edge + scratch + b.cols() * z <= available;
+        T *saved_buf = buf;
+        if (wide) {
+            count += edge;
+            buf += edge / sizeof(T);
+        }
+        auto done = [&](bool ok) {
+            if (wide) {
+                count -= edge;
+                buf = saved_buf;
+            }
+            return ok;
+        };
+        const int scale = !wide && sparse && !b.E ? 1 : 2;
+        const int checkpoint = wide ? 112 : (b.E ? 26 : sparse ? 52 : half ? 88 : 28);
+        const int initial = wide     ? 148
+                            : fast4k ? (sparse ? (b.E ? 84 : 80) : 76)
+                            : sparse ? (n == 8192 ? (b.E ? 116 : 96) : (n == 16384 ? (b.E ? 116 : 90) : 160))
                             : half   ? 168
                             : n == 8192  ? (high78 ? 84 : 88)
                             : n == 16384 ? 80
                             : n == 32768 ? 96
                                          : 92;
-        const int fullTrials = n > 32768   ? 1
+        const int fullTrials = wide        ? 4
+                               : fast4k    ? (b.E ? 14 : sparse ? 8 : 11)
+                               : n > 32768 ? 1
                                : n > 16384 ? (sparse || half ? 2 : 3)
                                : half      ? 4
                                : (n == 8192 && (b.E || high78)) ? 3
                                                                 : 2;
-        const int probes = n > 16384 || half ? fullTrials
-                           : sparse          ? (b.E ? (n == 8192 ? 20 : 18) : (n == 8192 ? 14 : 9))
+        const int probes = wide                  ? 42
+                           : fast4k              ? (b.E ? 48 : sparse ? 40 : high78 ? 60 : 54)
+                           : n > 16384 || half   ? fullTrials
+                           : sparse              ? (b.E ? (n == 8192 ? 20 : 18) : (n == 8192 ? 14 : 9))
                            : (high78 && n == 8192) ? 16
                            : n == 8192             ? 12
                                                    : 10;
         const int keep = probes > fullTrials
-                             ? (b.E ? 4 : ((n == 8192 && (sparse || high78)) ? 4 : 3))
+                             ? (wide ? 5 : fast4k ? 6 : b.E ? 4 : ((n == 8192 && (sparse || high78)) ? 4 : 3))
                              : 0;
-        const int sprint = (n == 8192 && sparse && !b.E) ? 13
+        const int sprint = wide                          ? 11
+                           : fast4k                      ? 11
+                           : (n == 8192 && sparse && !b.E) ? 13
                            : (n == 16384 && b.K > b.P)   ? 20
                                                          : 18;
-        const int length = half          ? 116
+        const int length = wide          ? 64
+                           : fast4k      ? (sparse && !b.E ? 70 : 68)
+                           : half        ? 116
                            : n > 32768   ? (sparse ? 116 : 92)
                            : n == 32768  ? (sparse ? 116 : (high78 ? 84 : 96))
                            : sparse      ? (b.E ? (n == 8192 ? 84 : 94) : (n == 8192 ? 78 : 76))
                            : (high78 && n == 8192) ? 90
                            : n == 16384            ? (high78 ? 78 : (b.K <= 4 * b.P ? 72 : 80))
                                                    : 82;
-        constexpr int scratch = 4224;
         if (count + scratch + b.cols() * z > available)
-            return single && gate.offer(out);
+            return done(single && gate.offer(out));
         Byte *votes = reinterpret_cast<Byte *>(buf) + scratch;
+        int copies = (available - count - scratch) / count;
+        const bool primary_done = gate.opts.verify_cb || b.K != b.P;
+        bool near_end = fast4k && !wide && primary_done && b.K != b.P && failures(65) <= 64;
+        bool near_primary = !wide && (near_tier || near_end);
+        T *post_primary = (!wide && near_end && gate.opts.verify_cb && keep + 2 <= copies)
+                              ? reinterpret_cast<T *>(votes + (keep + 1) * count)
+                              : nullptr;
+        if (post_primary) {
+            for (int c = 0; c < b.cols(); ++c) {
+                const T *src = x + c * pitch + (rotating ? z - map.cut[c] : 0);
+                memcpy(post_primary + c * z, src, z * sizeof(T));
+            }
+        }
         reset(scale);
+        auto step = [&]() {
+            if (wide)
+                layered<true>(1);
+            else
+                update();
+        };
         auto visit = [&](int first, int end) {
             for (int j = first + 1; j <= end; ++j) {
-                update();
-                if (j % 4 == 0 && !residual()) {
+                step();
+                if ((wide || j % 4 == 0) && !residual()) {
                     pack(out);
                     if (nominate(out, gate, true))
                         return true;
@@ -1450,37 +1557,50 @@
             return false;
         };
         if (visit(0, checkpoint))
-            return true;
+            return done(true);
         memset(votes, 0, b.cols() * z);
         int unresolved = residual(votes);
+        const int bits = fast4k ? 4 : 2;
+        const int span = 1 << bits;
         int pick[20]{};
-        choose(votes, pick, 2 * ((probes + 3) / 4), scale);
+        if (wide)
+            rank(votes, pick, bits * ((probes + span - 1) / span));
+        else
+            choose(votes, pick, bits * ((probes + span - 1) / span), scale);
         // Once the votes are consumed, use the rest of the arena
         // for a checkpoint and as many live probes as will fit.
-        int copies = (available - count - scratch) / count;
         T *saved = copies > 0 ? reinterpret_cast<T *>(votes) : nullptr;
         if (saved)
             memcpy(saved, x, count);
         if (visit(checkpoint, initial))
-            return true;
+            return done(true);
         if (!single || half) {
             pack(out);
             if (!single && gate.offer(out))
-                return true;
+                return done(true);
         }
-        bool close = b.K > b.P && (unresolved <= 16 || failures(16) <= 16);
+        bool close = !wide && (b.K > b.P || (fast4k && sparse)) && (unresolved <= 16 || failures(16) <= 16);
+        bool near = fast4k && b.K != b.P &&
+                    (wide ? (near_tier || unresolved <= 64 || failures(65) <= 64)
+                          : (near_primary || close || unresolved <= 40 || failures(40) <= 40));
+        if (wide && near && gate.opts.verify_cb && keep + 2 <= copies) {
+            post_primary = reinterpret_cast<T *>(votes + (keep + 1) * count);
+            for (int c = 0; c < b.cols(); ++c)
+                memcpy(post_primary + c * z, x + c * pitch + z - map.cut[c], z * sizeof(T));
+        }
+        const int delta = wide ? 152 : 88 * scale;
         auto start = [&](int t) {
             if (saved)
                 memcpy(x, saved, count);
             else {
                 reset(scale);
                 for (int j = 0; j < checkpoint; ++j)
-                    update();
+                    step();
             }
             int signs = half && t < 4 ? t ^ (t & 1) * 2 : t;
-            for (int j = 0; j < 2; ++j) {
-                int at = pick[2 * (t / 4) + j];
-                x[at] += T(((signs >> j) & 1 ? -88 : 88) * scale);
+            for (int j = 0; j < bits; ++j) {
+                int at = pick[bits * (t / span) + j];
+                x[at] += T((signs >> j) & 1 ? -delta : delta);
                 if (rotating || at % pitch < lanes)
                     x[at + z] = x[at];
             }
@@ -1488,7 +1608,7 @@
         auto finish = [&](int first) {
             if (visit(first, length))
                 return true;
-            if (!single) {
+            if (!single && (!fast4k || gate.diag.verify_calls < 52)) {
                 pack(out);
                 if (gate.offer(out))
                     return true;
@@ -1499,7 +1619,7 @@
         for (int t = 0; t < runFull; ++t) {
             start(t);
             if (finish(0))
-                return true;
+                return done(true);
         }
         if (keep) {
             struct Trial {
@@ -1511,7 +1631,7 @@
             for (int t = fullTrials; t < probes; ++t) {
                 start(t);
                 if (visit(0, sprint))
-                    return true;
+                    return done(true);
                 int value = uncertainty(scale) + 12 * failures(INT_MAX);
                 int i = filled;
                 if (i == keep) {
@@ -1539,26 +1659,80 @@
                 else {
                     start(group[i].id);
                     for (int h = 0; h < sprint; ++h)
-                        update();
+                        step();
                 }
                 group[i].cost = INT_MAX;
                 if (finish(sprint))
-                    return true;
+                    return done(true);
             }
         }
         if (close) {
             Decoder<int16_t> exact(in, reinterpret_cast<Byte *>(x), map);
             if (exact.settle(out, votes, gate, saved != nullptr))
+                return done(true);
+        }
+        if (near) {
+            if (wide) {
+                count -= edge;
+                buf = saved_buf;
+            }
+            Decoder<int16_t> exact(in, reinterpret_cast<Byte *>(x), map);
+            if (post_primary && gate.opts.verify_cb && gate.diag.verify_calls < gate.cap) {
+                for (int c = 0; c < b.cols(); ++c) {
+                    T *dst = exact.x + c * exact.pitch;
+                    memcpy(dst, post_primary + c * z, z * sizeof(T));
+                    memcpy(dst + z, dst, lanes * sizeof(T));
+                }
+                exact.pack(out);
+                if (exact.complete(available, out, gate, false))
+                    return true;
+            }
+            Params t{3, 64, sparse ? 40 : 42, 1, b.E ? 8 : sparse ? 6 : 7, 0};
+            if (gate.opts.verify_cb && gate.diag.verify_calls < gate.cap) {
+                for (int steps : {6, 10, 16, 24}) {
+                    exact.reset(t.scale);
+                    bool cl = exact.advance(t, steps);
+                    exact.pack(out);
+                    if (exact.complete(available, out, gate, cl))
+                        return true;
+                    if (cl)
+                        break;
+                }
+            }
+            if (!single || !gate.opts.verify_cb || gate.diag.verify_calls < gate.cap) {
+                for (int gain : {28, 48}) {
+                    exact.reset(t.scale, gain);
+                    bool cl = exact.advance(t, 64, Decoder<int16_t>::Order::alternating, gain == 28 ? 6 : 2);
+                    if (cl || !single) {
+                        exact.pack(out);
+                        if (exact.nominate(out, gate, cl))
+                            return true;
+                    }
+                }
+            }
+            if (b.K > b.P && gate.opts.verify_cb && gate.diag.verify_calls < gate.cap) {
+                for (int steps : {5, 8}) {
+                    exact.reset(t.scale, 40);
+                    bool cl = exact.advance(t, steps, Decoder<int16_t>::Order::reverse, 2);
+                    exact.pack(out);
+                    if ((cl && gate.offer(out)) || exact.complete(available, out, gate, cl))
+                        return true;
+                    if (cl)
+                        break;
+                }
+            }
+            if (wide && !gate.opts.verify_cb && exact.settle(out, votes, gate, false))
                 return true;
+            return single && gate.offer(out);
         }
         if constexpr (!rotating)
             if (gate.opts.verify_cb && gate.diag.verify_calls < gate.cap && n > 32768 && b.K > b.P &&
                 failures(65) <= 64) {
                 pack(out);
                 if (complete(available, out, gate, false))
-                    return true;
+                    return done(true);
             }
-        if (gate.opts.verify_cb && gate.diag.verify_calls < gate.cap && b.K > b.P && !full()) {
+        if (!fast4k && gate.opts.verify_cb && gate.diag.verify_calls < gate.cap && b.K > b.P && !full()) {
             Decoder<int16_t> exact(in, reinterpret_cast<Byte *>(x), map);
             Params t{3, 48, 42, 1, 7, 0, 0, 64, 0, 0, 0, 152};
             for (int steps : {6, 10, 16, 24}) {
@@ -1566,10 +1740,10 @@
                 bool cl = exact.advance(t, steps);
                 exact.pack(out);
                 if (exact.complete(available, out, gate, cl))
-                    return true;
+                    return done(true);
                 if (cl)
                     break;
             }
         }
-        return single && gate.offer(out);
+        return done(single && gate.offer(out));
     }
