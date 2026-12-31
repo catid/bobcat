@@ -51,6 +51,9 @@ struct alignas(64) Compact {
     u16 location[T], seam[N];
     u8 col[T];
     alignas(64) u8 sym[64], hi[32];
+    int peak = 0;
+    // Keep the small-frame effort schedule through n=223.
+    bool scale_repeats() const { return n >= 224 && period < n; }
     int lut(int i) const { return sym[i & 63] ^ hi[i >> 6]; }
     int symbol(int x) const { return lut((x & mask) >> 1) ^ ((-((x ^ (x >> v)) & 1)) & ((1 << m) - 1)); }
     constexpr int next(int p) const {
@@ -60,7 +63,11 @@ struct alignas(64) Compact {
     int column(int i) const { return col[i]; }
     Obs at(int j, const i8 *q) const;
     struct Linear {
+#if defined(BOBCAT_MAX_BLOCK) && BOBCAT_MAX_BLOCK < 640
+        static constexpr int words = (BOBCAT_MAX_BLOCK + 63) / 64;
+#else
         static constexpr int words = (max_bits + 63) / 64;
+#endif
         u64 b[words];
         unsigned a;
         constexpr void add(const Linear &z) {

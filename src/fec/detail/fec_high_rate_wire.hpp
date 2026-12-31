@@ -5,6 +5,8 @@ namespace high {
 // covers both rounded rate bands once 80 checks are available.
 inline bool algebraic(int n, int k) {
     int p = n - k;
+    if (n <= 2048 && 16 * p > n + 7)
+        return p <= 64;
     return p < 128 && (p < 80 || n > 64 * p + 32);
 }
 
@@ -72,20 +74,48 @@ struct BCH {
         return a;
     }
     Bits column(int i, Bits a) const {
-        if (degree < p) {
-            if (!__builtin_parityll(a.lo ^ a.hi))
-                a ^= Bits::unit(degree);
-            if (degree + 1 < p) {
-                uint32_t checks = mix(i + 1) & ((1u << (p - degree - 1)) - 1);
-                while (checks) {
-                    a ^= Bits::unit(degree + 1 + first_set32(checks));
-                    checks &= checks - 1;
+        const int extra = p - degree - 1;
+        if (extra >= 0) {
+            Word par = Word(!__builtin_parityll(a.lo ^ a.hi));
+            if (degree < 64)
+                a.lo |= par << degree;
+            else
+                a.hi |= par << (degree - 64);
+            if (extra > 0) {
+                Word checks = mix(i + 1) & (bit(extra) - 1);
+                int s = degree + 1;
+                if (s >= 64)
+                    a.hi |= checks << (s - 64);
+                else {
+                    a.lo |= checks << s;
+                    if (s + extra > 64)
+                        a.hi |= checks >> (64 - s);
                 }
             }
         }
         return a;
     }
     template <class F> void data(int k, F f) const {
+        // Both the remainder and all supplementary rows fit one word.
+        // Advance the register with a conditional XOR and insert the
+        // contiguous supplementary field in one operation per column.
+        if (p <= 64) {
+            const Word top = bit(degree), feedback = top ^ g.lo;
+            const int extra = p - degree - 1;
+            const Word mask = extra > 0 ? bit(extra) - 1 : 0;
+            Word a = g.lo;
+            for (int i = 0; i < k; ++i) {
+                Word h = a;
+                if (extra >= 0)
+                    h |= Word(!__builtin_parityll(a)) << degree;
+                if (extra > 0)
+                    h |= (mix(i + 1) & mask) << (degree + 1);
+                f(i, Bits{h, 0});
+                a <<= 1;
+                a ^= feedback & -Word((a & top) != 0);
+            }
+            return;
+        }
         Bits a = g;
         for (int i = 0; i < k; ++i, a = advance(a))
             f(i, column(i, a));
@@ -93,8 +123,10 @@ struct BCH {
     Bits parity(int k, const Byte *msg) const {
         Bits a{};
         data(k, [&](int i, Bits b) {
-            if (get(msg, i))
-                a ^= b;
+            Word m = -Word(get(msg, i));
+            a.lo ^= b.lo & m;
+            if (p > 64)
+                a.hi ^= b.hi & m;
         });
         return a;
     }

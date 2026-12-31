@@ -4,7 +4,9 @@
 
 A radio has room for 96 bits. Your message takes 48, and the receiver knows which readings were faint. **Bobcat** uses the spare bits and those confidence readings to recover the message, then asks your verifier before delivering it.
 
-Choose any **1 ≤ k ≤ n ≤ 65,536**, where `k` is your message length in bits and `n` is the coded length in bits sent over the channel (with `n − k` redundancy bits). The receiver selects a code from the two lengths. [The source map](CODE_MANIFEST.md) lists the four ranges and measurement limits.
+Choose any **1 ≤ k ≤ n ≤ 65,536**, where `k` is your message length in bits and `n` is the coded length in bits sent over the channel (with `n − k` redundancy bits). The receiver selects a code from the two lengths. [The source map](CODE_MANIFEST.md) lists the three engines and their measurement limits.
+
+Bobcat uses short codes through 96 bits and tail-biting convolutional codes through 640 bits. From 641 to 2,048 bits, messages of at most 256 bits also use the trellis. Above 2,048 bits, payloads of 2 through 160 bits use a folded short code or a terminated trellis. Other frames use quasi-cyclic parity checks, with algebraic codes for short parity. Compare `bobcat_wire_fingerprint` at both endpoints before exchanging frames. Rebuild any saved plans after upgrading.
 
 You can also pass hard bits when your receiver has no confidence measurements.
 
@@ -16,7 +18,7 @@ You can also pass hard bits when your receiver has no confidence measurements.
 
 | Your application | Link | Input and acceptance |
 | --- | --- | --- |
-| You choose the frame size and redundancy | [`libbobcat`](include/bobcat/bobcat.h) · `BOBCAT_1.0` · 18 C99 exports | LSB-first bytes or signed Q4 readings. Supply a CRC, keyed tag or application check. |
+| You choose the frame size and redundancy | [`libbobcat`](include/bobcat/bobcat.h) · `BOBCAT_1.0` · 23 C99 exports | LSB-first bytes or signed Q4 readings. Supply a CRC, keyed tag or application check. |
 | You need a particular format | [`libbobcat_soft_decision`](include/bobcat/soft_decision.h) · `BOBCAT_SOFT_DECISION_1.0` · 67 C99 exports | MSB-first bit streams or Q3/Q8 readings. Soft decoders re-encode and test the winner against alternatives and noise. |
 
 Both libraries have C++20 wrappers and share [status codes and ISA selectors](include/bobcat/common.h). Link either one or both. The companion covers Reed–Solomon, Golay, POCSAG, Viterbi, LDPC, QR, BLE and [other formats](docs/SOFT_DECISION.md#codec-families).

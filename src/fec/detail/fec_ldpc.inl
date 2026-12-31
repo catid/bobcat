@@ -14,9 +14,12 @@ struct Frame {
     const Params *balanced = nullptr;
     bool pinned(int i) const { return gate.opts.known_mask && get(gate.opts.known_mask, first + i); }
     int bit(int i) const { return get(gate.opts.known_bits, first + i); }
+    bool require_closure = false;
     bool defer() const {
-        return !assembly && n == 8192 && k == 4096 && gate.cap == 1 && !gate.opts.known_mask &&
-               gate.opts.effort == BOBCAT_EFFORT_DEEP && !(gate.opts.flags & BOBCAT_FLAG_LOW_RAM_32K);
+        if (require_closure)
+            return true;
+        return !assembly && n >= 2049 && gate.cap == 1 && !gate.opts.known_mask &&
+               gate.opts.effort > BOBCAT_EFFORT_ULTRA_FAST && !(gate.opts.flags & BOBCAT_FLAG_LOW_RAM_32K);
     }
     // A stripe is never visible to the verifier. Save the last primary
     // estimate until a complete set of checks is satisfied.
@@ -91,20 +94,20 @@ template <class T> struct BP {
         return hi(val(-127), (V)_mm256_adds_epi8((__m256i)a, (__m256i)b));
 #elif defined(__SSSE3__)
         return hi(val(-127), (V)_mm_adds_epi8((__m128i)a, (__m128i)b));
+#elif BOBCAT_FEC_TU_ISA == 4
+        return hi(val(-127), (V)vqaddq_s8((int8x16_t)a, (int8x16_t)b));
 #else
-        using U = unsigned char __attribute__((vector_size(width)));
-        V x = (V)((U)a + (U)b);
-        V limit = a < val(0) ? val(-127) : val(127);
-        return hi(val(-127), ((x ^ a) & (x ^ b)) < val(0) ? limit : x);
+        return hi(val(-127), (V)wasm_i8x16_add_sat((v128_t)a, (v128_t)b));
 #endif
     }
-#ifdef WIDE
+#if defined(WIDE) || BOBCAT_FEC_TU_ISA == 4 || BOBCAT_FEC_TU_ISA == 5
     // For unshortened lifts, the six signed extrinsics stay live through
     // the three-minimum reduction. Merge two sorted triples.
     template <int Z>
-    static inline __attribute__((always_inline)) void fullByte(T *x, T *msg, const Link *links,
+#if defined(WIDE)
+    static inline __attribute__((always_inline)) void fullByte(T *x, T *msg, T *, const Link *links,
                                                                const Params &t) {
-        for (int l = 0; l < Z; l += 64) {
+        for (int l = 0; l < Z; l += L) {
             auto read = [&](int j) {
                 V a = load(x + links[j].src + l), previous = load(msg + j * Z + l);
                 return hi(val(-127), (V)_mm512_subs_epi8((__m512i)a, (__m512i)previous));
@@ -143,6 +146,67 @@ template <class T> struct BP {
             write(5, q);
         }
     }
+#else
+    static __attribute__((noinline)) void fullByte(T *x, T *msg, T *buf, const Link *links, const Params &t) {
+        for (int l = 0; l < Z; l += L) {
+            V low = val(127), second = low, third = low, sign = val(0);
+            for (int j = 0; j < 6; ++j) {
+                V a = load(x + links[j].src + l), previous = load(msg + j * Z + l);
+#if BOBCAT_FEC_TU_ISA == 4
+                V v = hi(val(-127), (V)vqsubq_s8((int8x16_t)a, (int8x16_t)previous));
+#else
+                V v = hi(val(-127), (V)wasm_i8x16_sub_sat((v128_t)a, (v128_t)previous));
+#endif
+                put(buf + j * L, v);
+                sign ^= v;
+                V m = mag(v), e = hi(low, m);
+                third = lo(third, hi(second, e));
+                second = lo(second, e);
+                low = lo(low, m);
+            }
+            auto minus = [](V a, V b) {
+#if BOBCAT_FEC_TU_ISA == 4
+                return (V)vqsubq_u8((uint8x16_t)a, (uint8x16_t)b);
+#else
+                return (V)wasm_u8x16_sub_sat((v128_t)a, (v128_t)b);
+#endif
+            };
+            auto adjust = [&](V a, V b) { return minus(a, shr(minus(val(t.gap), b - a), 2)); };
+            V firstOut = minus(adjust(low, second), shr(minus(val(13), third - low), 3));
+            V secondOut = adjust(second, third), thirdOut = adjust(low, third);
+            for (int j = 0; j < 6; ++j) {
+                V a = load(buf + j * L), w = mag(a);
+                V h = w == low ? secondOut : (w == second ? thirdOut : firstOut);
+                T *edge = msg + j * Z + l;
+                V previous = load(edge);
+                auto neg = (sign ^ a) < val(0);
+                V mask = neg ? val(-1) : val(0);
+                h -= ((previous ^ mask) < mask) ? shr(h, 2) : val(0);
+                V y = plus(a, neg ? -h : h);
+                put(edge, y - a);
+                if constexpr (Z < 128) {
+                    put(buf + 6 * L + j * Z + l, y);
+                } else {
+                    T *dst = x + links[j].dst + l;
+                    put(dst, y);
+                    put(dst + Z, y);
+                }
+            }
+        }
+        if constexpr (Z < 128) {
+            for (int j = 0; j < 6; ++j) {
+                T *dst = x + links[j].dst;
+                for (int l = 0; l < Z; l += L) {
+                    V y = load(buf + 6 * L + j * Z + l);
+                    put(dst + l, y);
+                    put(dst + Z + l, y);
+                }
+            }
+        }
+    }
+#endif
+#endif
+#ifdef WIDE
 
     template <int Z>
     static __attribute__((noinline)) void wideRow(T *x, T *msg, const Link *links, const Params &t) {
@@ -185,7 +249,7 @@ template <class T> struct BP {
     }
 
 #endif
-    template <int D, int Z, class Index = Link>
+    template <int D, int Z, class Index = Link, bool Full = false>
 #if defined(BOBCAT_FEC_GCC_X86_RELEASE) && !defined(WIDE)
 #if BOBCAT_FEC_TU_ISA == 2
     static
@@ -196,7 +260,8 @@ template <class T> struct BP {
 #else
     static inline __attribute__((always_inline))
 #endif
-        void row(T *x, T *msg, T *buf, const Index *links, int degree, int size, const Params &t) {
+        void
+        row(T *x, T *msg, T *buf, const Index *links, int degree, int size, const Params &t) {
         constexpr bool rolling = requires(Index a) { a.check; };
         int z = Z ? Z : size, d = D ? D : degree;
         constexpr bool inplace = small && Z && Z <= L;
@@ -224,7 +289,7 @@ template <class T> struct BP {
 #else
                 V v = plus(prev, -input(msg + j * z + l));
 #endif
-                if constexpr (small) {
+                if constexpr (small && !Full) {
                     // Only a shortened lane ever carries this sentinel.
                     put(buf + j * L, prev == val(-128) ? prev : v);
                     v = prev == val(-128) ? val(127) : v;
@@ -237,7 +302,7 @@ template <class T> struct BP {
                 a = lo(a, m);
             }
             int gap = t.gap;
-            if (!gap)
+            if (!Full && !gap)
                 gap = (small ? 11 : 42) + (d - 6) * (small ? 1 : 2);
             auto correct = [&](V u, V v) {
                 V delta = shr(hi(val(0), val(gap) - (v - u)), 2);
@@ -262,15 +327,15 @@ template <class T> struct BP {
             for (int j = 0; j < d; j++) {
                 T *q = msg + j * z + l;
                 V stored = load(buf + j * L), v = stored;
-                if constexpr (small)
+                if constexpr (small && !Full)
                     v = stored == val(-128) ? val(0) : stored;
                 V w = mag(v), previous = input(q);
                 V h = split ? load(x + links[j].dst + l) : (w == a ? second : (w == b ? third : m));
                 V neg = (sign ^ v) < val(0) ? val(-1) : val(0);
-                h -= ((previous ^ neg) < neg) ? shr(h, t.damp) : val(0);
+                h -= ((previous ^ neg) < neg) ? shr(h, Full ? 2 : t.damp) : val(0);
                 h = (h ^ neg) - neg;
                 V y = plus(v, h);
-                if constexpr (small) {
+                if constexpr (small && !Full) {
                     y = stored == val(-128) ? stored : y;
                     v = stored;
                 }
@@ -279,7 +344,7 @@ template <class T> struct BP {
                     memcpy(q, &delta, Z);
                 } else
                     put(q, small ? y - v : h);
-                if constexpr (rolling)
+                if constexpr (rolling || Full)
                     put(x + links[j].dst + l, y);
                 else if constexpr (small && !inplace && Z != 128)
                     put(buf + d * L + j * z + l, y);
@@ -297,7 +362,7 @@ template <class T> struct BP {
         }
         // Every source in a rolling column starts at or ahead of the
         // destination. Its second copy stays readable until the row ends.
-        if constexpr (rolling) {
+        if constexpr (rolling || Full) {
             for (int j = 0; j < d; j++) {
                 T *dst = x + links[j].dst;
                 for (int l = 0; l < z; l += L)
@@ -313,11 +378,9 @@ template <class T> struct BP {
     }
     // Count failed lanes in one retired row. A shortened byte has
     // negative storage but represents a known zero bit.
-    static __attribute__((noinline)) int residual(const Graph &g, const Plan &p, const T *x, int r,
-                                                  Byte *votes, T *buf) {
+    static __attribute__((noinline)) int residual(const Graph &g, const Plan &p, const T *x, int r) {
         int z = g.Z, total = 0;
         for (int l = 0; l < z; l += L) {
-            int previous = total;
             V syn = val(0);
             for (int j = g.start[r]; j < g.start[r + 1]; j++) {
                 auto [c, s] = g.edge[j];
@@ -369,30 +432,14 @@ template <class T> struct BP {
             else
                 total += __builtin_popcount(__builtin_wasm_bitmask_i16x8(syn));
 #endif
-            if (votes && total > previous) {
-#ifdef WIDE
-                (void)buf;
-                while (bits) {
-                    int i = l + first_set64(bits);
-                    bits &= bits - 1;
-                    for (int j = g.start[r]; j < g.start[r + 1]; j++) {
-                        auto [c, s] = g.edge[j];
-                        ++votes[c * z + ((s + i) & (z - 1))];
-                    }
-                }
-#else
-                put(buf, syn);
-                for (int i = 0; i < std::min(L, z); i++)
-                    if (buf[i] < 0)
-                        for (int j = g.start[r]; j < g.start[r + 1]; j++) {
-                            auto [c, s] = g.edge[j];
-                            ++votes[c * z + ((s + l + i) & (z - 1))];
-                        }
-#endif
-            }
         }
         return total;
     }
+#if !defined(WIDE) && !defined(SCALAR)
+    static inline void fullByte16(T *x, T *msg, T *buf, const Link *links, int z, const Params &t) {
+        row<6, 0, Link, true>(x, msg, buf, links, 6, z, t);
+    }
+#endif
     template <int Z>
     static __attribute__((noinline)) int sweep(T *x, T *msg, T *buf, const Plan &p, const Graph &g, int count,
                                                const Params &t, Stats &stats, bool measure, bool exact) {
@@ -402,28 +449,40 @@ template <class T> struct BP {
             bool full = measure && i + 1 == count;
             for (int r = 0; r < rows; r++) {
                 int first = p.start[r], d = p.start[r + 1] - first;
-#if defined(WIDE) && !defined(SCALAR)
+                bool did_full_byte = false;
+#if (defined(WIDE) || BOBCAT_FEC_TU_ISA == 4 || BOBCAT_FEC_TU_ISA == 5) && !defined(SCALAR)
                 if constexpr (small && (Z == 128 || Z == 64)) {
-                    if (p.unshortened && t.damp == 2 && t.gap && d == 6)
-                        fullByte<Z>(x, msg + first * z, p.link + first, t);
-                    else if (Z == 64 && d == 6)
+                    if (p.unshortened && t.damp == 2 && t.gap && d == 6) {
+                        fullByte<Z>(x, msg + first * z, buf, p.link + first, t);
+                        did_full_byte = true;
+                    }
+                }
+#endif
+                if (!did_full_byte) {
+#if defined(WIDE) && !defined(SCALAR)
+                    if constexpr (small && (Z == 128 || Z == 64)) {
+                        if (Z == 64 && d == 6)
+                            row<6, Z>(x, msg + first * z, buf, p.link + first, d, z, t);
+                        else
+                            row<0, Z>(x, msg + first * z, buf, p.link + first, d, z, t);
+                    } else if constexpr (!small) {
+                        if (d == 6 && t.gap)
+                            wideRow<Z>(x, msg + first * z, p.link + first, t);
+                        else
+                            row<0, Z>(x, msg + first * z, buf, p.link + first, d, z, t);
+                    } else if (d == 6)
                         row<6, Z>(x, msg + first * z, buf, p.link + first, d, z, t);
                     else
-                        row<0, Z>(x, msg + first * z, buf, p.link + first, d, z, t);
-                } else if constexpr (!small) {
-                    if (d == 6 && t.gap)
-                        wideRow<Z>(x, msg + first * z, p.link + first, t);
+#elif !defined(SCALAR)
+                    if (small && p.unshortened && t.damp == 2 && t.gap && d == 6)
+                        fullByte16(x, msg + first * z, buf, p.link + first, z, t);
                     else
-                        row<0, Z>(x, msg + first * z, buf, p.link + first, d, z, t);
-                } else if (d == 6)
-                    row<6, Z>(x, msg + first * z, buf, p.link + first, d, z, t);
-                else
 #endif
-                    row<0, Z>(x, msg + first * z, buf, p.link + first, d, z, t);
+                        row<0, Z>(x, msg + first * z, buf, p.link + first, d, z, t);
+                }
                 if (!bad || full)
                     for (int q = p.finish.head[r]; q; q = p.finish.link[q]) {
-                        Byte *votes = full && exact ? (Byte *)(buf + Degree * (64 + z) + (buf - x)) : nullptr;
-                        bad += residual(g, p, x, q - 1, votes, buf);
+                        bad += residual(g, p, x, q - 1);
                         if (bad && !full)
                             break;
                     }
@@ -434,9 +493,11 @@ template <class T> struct BP {
         }
         return bad;
     }
-    static void rank(const Graph &g, const Plan &p, const T *x, const Frame &f, Byte *votes, int *pick,
-                     int wanted) {
+    static void rank(const Graph &g, const Plan &p, const T *x, const Frame &f, int *pick, int wanted) {
         const int z = g.Z;
+        int degree[Columns]{};
+        for (int j = 0; j < g.size(); ++j)
+            ++degree[g.edge[j].col];
         int *scores = pick + 24;
         memset(pick, 0, 48 * sizeof(int));
         for (int c = 0; c < g.ncol(); c++)
@@ -445,7 +506,7 @@ template <class T> struct BP {
                 if (i < g.K * z && (i >= f.k || f.pinned(i)))
                     continue;
                 int at = 2 * c * z + ((lane + z - p.shift[c]) & (z - 1));
-                int score = 32768 + votes[i] * (small ? 16 : 80) - std::abs(int(x[at]));
+                int score = 32768 + degree[c] * (small ? 4 : 20) - std::abs(int(x[at]));
                 int j = wanted - 1;
                 if (score <= scores[j])
                     continue;
@@ -524,6 +585,14 @@ template <class T> struct BP {
                 return sweep<128>(x, msg, buf, p, g, count, t, s, measure, exact);
             assert(z == 64);
             return sweep<64>(x, msg, buf, p, g, count, t, s, measure, exact);
+#elif BOBCAT_FEC_TU_ISA == 4 || BOBCAT_FEC_TU_ISA == 5
+            if constexpr (small) {
+                if (z == 64)
+                    return sweep<64>(x, msg, buf, p, g, count, t, s, measure, exact);
+                if (z == 128)
+                    return sweep<128>(x, msg, buf, p, g, count, t, s, measure, exact);
+            }
+            return sweep<0>(x, msg, buf, p, g, count, t, s, measure, exact);
 #else
             return sweep<0>(x, msg, buf, p, g, count, t, s, measure, exact);
 #endif
@@ -593,7 +662,9 @@ template <class T> struct BP {
         };
         if (!s.steps)
             reset();
-        const int cap = (f.gate.opts.flags & BOBCAT_FLAG_LOW_RAM_32K) ? f.gate.low_limit(t.cap) : t.cap;
+        const int cap = (f.assembly || n != 2048) && (f.gate.opts.flags & BOBCAT_FLAG_LOW_RAM_32K)
+                            ? f.gate.low_limit(t.cap)
+                            : t.cap;
         int samples = t.mode == 4 ? 2 : small && t.mode < 2 ? 3 : 8;
         for (int j = 1; j <= samples; j++) {
             int count = (cap * j + samples - 1) / samples - s.steps;
@@ -610,18 +681,16 @@ template <class T> struct BP {
         // Rebuild the exact checkpoint only on a failed primary decode.
         reset();
         T *saved = buf + Degree * (64 + z);
-        Byte *votes = (Byte *)(saved + (buf - x));
-        int *pick = (int *)(votes + N * z);
-        memset(votes, 0, N * z);
+        Byte *deferred_buf = (Byte *)(saved + (buf - x));
+        int *pick = (int *)(deferred_buf + N * z);
         int initial = advance(16, true, true);
         if (offer(!initial))
             return true;
-        rank(g, p, x, f, votes, pick, 2 * ((t.branches + 3) / 4));
+        rank(g, p, x, f, pick, 2 * ((t.branches + 3) / 4));
         const int size = (buf - x) * sizeof(T);
         memcpy(saved, x, size);
-        // Ranking is complete. Reuse votes for up to four packed messages.
-        // The verifier must see all BALANCED endpoints before any DEEP tail,
-        // including when the caller sets a small verification budget.
+        // Reserve up to four packed messages so the verifier sees all
+        // BALANCED endpoints before any DEEP tail, including at small caps.
         int deferred = 0;
         assert(!f.balanced || (!f.assembly && f.balanced->branches * m <= N * z));
         int begin = s.steps;
@@ -629,7 +698,7 @@ template <class T> struct BP {
             if (f.balanced && b == f.balanced->branches) {
                 f.gate.stage = BOBCAT_EFFORT_DEEP;
                 for (int j = 0; j < deferred; ++j)
-                    if (f.gate.offer(votes + j * m))
+                    if (f.gate.offer(deferred_buf + j * m))
                         return true;
             }
             int left = t.budget ? t.budget - (s.steps - begin) : t.length;
@@ -659,7 +728,7 @@ template <class T> struct BP {
                         if (offer(false))
                             return true;
                         advance(len - stop);
-                        pack(votes + deferred++ * m);
+                        pack(deferred_buf + deferred++ * m);
                         continue;
                     }
                 }
@@ -684,23 +753,45 @@ int scratch(const Graph &g, int k, const Params &t, const Plan &p) {
     int work = t.branches ? 2 * state + Degree * (64 + z) : state + d * (64 + z);
     return stateOffset(k) + width * work + (t.branches ? N * z + 192 : 0);
 }
+#include "fec_half_z64.inl"
 // When the doubled column bank would exceed L1, use natural column
-// orientation and signed four-bit extrinsics on the same graph.
+// orientation in 16-bit Q4 posteriors with damped sum-product extrinsics
+// (exact 8-bit extrinsics where 32 KiB permits, or 8-level Q4 nibbles).
 static __attribute__((noinline)) bool narrow(const Graph &g, int n, int k, const Channel &y, Byte *mem,
                                              Gate &gate) {
-    static_assert(Columns * 128 + Edges * 64 + 512 <= 32768);
-    int z = g.Z;
-    auto x = reinterpret_cast<Llr *>(mem);
-    auto links = mem + g.ncol() * z;
-    auto out = links + g.size() * z / 2;
-    memset(mem, 0, g.ncol() * z + g.size() * z / 2);
+    const int z = g.Z;
+    const int x_bytes = 2 * g.ncol() * z;
+    const bool byte_msg = (x_bytes + g.size() * z <= 32768);
+    const int m_bytes = byte_msg ? (g.size() * z) : (g.size() * z / 2);
+    assert(x_bytes + m_bytes <= 32768);
+    memset(mem, 0, x_bytes + m_bytes);
+    auto *x = reinterpret_cast<int16_t *>(mem);
+    auto *links = mem + x_bytes;
+    Byte out[512];
+
     auto pinned = [&](int i) { return gate.opts.known_mask && i < k && get(gate.opts.known_mask, i); };
-    for (int i = 0; i < k; i++)
-        x[i] = pinned(i) ? (get(gate.opts.known_bits, i) ? -127 : 127) : y[i] / 4;
-    for (int i = k; i < g.K * z; i++)
-        x[i] = 127;
-    for (int i = 0; i < n - k; i++)
-        x[g.K * z + i * g.P * z / (n - k)] = y[k + i] / 4;
+    uint64_t editable[Columns * 2]{};
+    auto mark_edit = [&](int pos) { editable[pos >> 6] |= uint64_t(1) << (pos & 63); };
+    auto is_edit = [&](int pos) { return int((editable[pos >> 6] >> (pos & 63)) & 1); };
+    for (int i = 0; i < g.K * z; i++)
+        x[i] = 2048;
+    for (int i = 0; i < k; i++) {
+        int pos = g.pos(i, k);
+        if (pinned(i)) {
+            x[pos] = get(gate.opts.known_bits, i) ? -2048 : 2048;
+        } else {
+            x[pos] = int16_t((std::max(-127, int(y[i])) * 17 + 8) >> 4);
+            mark_edit(pos);
+        }
+    }
+    for (int i = 0; i < n - k; i++) {
+        int pos = g.K * z + i * g.P * z / (n - k);
+        int scaled = (std::max(-127, int(y[k + i])) * 17 + 8) >> 4;
+        x[pos] = int16_t(std::clamp(int(x[pos]) + scaled, -2048, 2048));
+    }
+
+    static constexpr int8_t q4_lvl[8] = {0, 2, 5, 9, 15, 23, 34, 50};
+    static constexpr int8_t q4_cut[7] = {1, 4, 7, 12, 19, 29, 42};
     const int limit = gate.low_limit(72);
     auto closed = [&]() {
         for (int r = 0; r < g.rows(); r++)
@@ -718,34 +809,55 @@ static __attribute__((noinline)) bool narrow(const Graph &g, int n, int k, const
     for (int it = 1; it <= limit; it++) {
         for (int r = 0; r < g.rows(); r++)
             for (int l = 0; l < z; l++) {
-                int first = 128, second = 128, sg = 0, at[Degree], v[Degree];
+                int sg = 0, sum_phi = 0, at[Degree], v[Degree], old_e[Degree], c_phi[Degree];
                 int start = g.start[r], d = g.start[r + 1] - start;
                 for (int j = 0; j < d; ++j) {
                     auto a = g.edge[start + j];
                     at[j] = a.col * z + ((l + a.shift) & (z - 1));
                     int p = (start + j) * z + l;
-                    int e = (links[p / 2] >> (4 * (p % 2))) & 15;
-                    v[j] = x[at[j]] - ((e ^ 8) - 8);
+                    int prev;
+                    if (byte_msg) {
+                        prev = reinterpret_cast<const int8_t *>(links)[p];
+                    } else {
+                        int nib = (links[p / 2] >> (4 * (p % 2))) & 15;
+                        prev = (nib & 8) ? -int(q4_lvl[nib & 7]) : int(q4_lvl[nib & 7]);
+                    }
+                    old_e[j] = prev;
+                    v[j] = x[at[j]] - prev;
                     sg ^= v[j] < 0;
-                    int m = std::abs(v[j]);
-                    if (m < first) {
-                        second = first;
-                        first = m;
-                    } else
-                        second = smaller(second, m);
+                    c_phi[j] = half_z64::phi[smaller(63, std::abs(v[j]))];
+                    sum_phi += c_phi[j];
                 }
                 for (int j = 0; j < d; j++) {
-                    int h = smaller(7, bounded_max(0, (std::abs(v[j]) == first ? second : first) - 1));
-                    if (sg ^ (v[j] < 0))
-                        h = -h;
-                    int p = (start + j) * z + l, s = 4 * (p % 2);
-                    links[p / 2] = (links[p / 2] & ~(15 << s)) | ((h & 15) << s);
-                    if ((at[j] < k && !pinned(at[j])) || at[j] >= g.K * z)
-                        x[at[j]] = std::clamp(v[j] + h, -127, 127);
+                    int t = smaller(4096, sum_phi - c_phi[j]);
+                    int idx = std::min({t, 63, 10 + (t >> 2), 21 + (t >> 4), 37 + (t >> 6)});
+                    int mag_h = half_z64::hi[idx] - (t >= half_z64::cut[idx]);
+                    bool neg = sg ^ (v[j] < 0);
+                    if (old_e[j] && (neg != (old_e[j] < 0)))
+                        mag_h -= mag_h >> 1;
+                    int p = (start + j) * z + l;
+                    int h;
+                    if (byte_msg) {
+                        h = neg ? -mag_h : mag_h;
+                        reinterpret_cast<int8_t *>(links)[p] = int8_t(h);
+                    } else {
+                        int qi = 0;
+                        while (qi < 7 && mag_h >= q4_cut[qi])
+                            ++qi;
+                        int nib = (neg && qi) ? (8 | qi) : qi;
+                        int s = 4 * (p % 2);
+                        links[p / 2] = uint8_t((links[p / 2] & ~(15 << s)) | (nib << s));
+                        h = neg ? -int(q4_lvl[qi]) : int(q4_lvl[qi]);
+                    }
+                    if (is_edit(at[j]) || at[j] >= g.K * z)
+                        x[at[j]] = int16_t(std::clamp(v[j] + h, -4096, 4096));
                 }
             }
-        if (it == limit || (it % 4 == 0 && (gate.opts.verify_cb || closed()))) {
-            Channel{x, nullptr}.pack(0, k, out);
+        if (it == limit || (it % 4 == 0 && ((gate.opts.verify_cb && gate.cap > 1) || closed()))) {
+            memset(out, 0, bytes(k));
+            for (int i = 0; i < k; i++)
+                if (x[g.pos(i, k)] < 0)
+                    flip(out, i);
             if (gate.offer(out))
                 return true;
         }
@@ -787,22 +899,26 @@ static __attribute__((noinline)) bool decode(int n, int k, const Channel &y, Byt
     // A DEEP miss can resume byte decoding without replaying ULTRA_FAST.
     // Each state fits in half the default workspace, including retry storage.
     constexpr int half = BOBCAT_SCRATCH_MAX_DEFAULT_BYTES / 2;
-    const bool complete = gate.opts.verify_cb && !low && gate.opts.effort == BOBCAT_EFFORT_DEEP && i >= 0 && i <= 4;
+    const bool complete =
+        gate.opts.verify_cb && !low && gate.opts.effort == BOBCAT_EFFORT_DEEP && i >= 0 && i <= 4;
     // With a single verification call, keep the same DEEP estimate as
     // the no-callback path until a closure or the end of refinement.
     const bool defer = Frame{n, k, gate}.defer();
-    const bool retry = n == 8192 && k == 4096 && !low && !gate.opts.known_mask &&
-                       gate.opts.effort == BOBCAT_EFFORT_DEEP;
+    const bool retry =
+        n == 8192 && k == 4096 && !low && !gate.opts.known_mask && gate.opts.effort == BOBCAT_EFFORT_DEEP;
     Stats s, byte_stats;
     const Params *previous = nullptr;
     Params reduced;
     Plan p;
-    for (int effort = low ? 4 : retry ? 0 : gate.first_effort(); effort <= (low ? 4 : int(gate.opts.effort));
-         ++effort) {
+    for (int effort = low     ? 4
+                      : retry ? 0
+                              : gate.first_effort();
+         effort <= (low ? 4 : int(gate.opts.effort)); ++effort) {
         gate.stage = low ? gate.opts.effort : static_cast<bobcat_effort_t>(effort);
         Frame f{n, k, gate};
-        if (gate.opts.verify_cb && effort == BOBCAT_EFFORT_BALANCED && gate.opts.effort == BOBCAT_EFFORT_DEEP &&
-            schedule(i, effort).mode == 3 && schedule(i, effort).branches) {
+        if (gate.opts.verify_cb && effort == BOBCAT_EFFORT_BALANCED &&
+            gate.opts.effort == BOBCAT_EFFORT_DEEP && schedule(i, effort).mode == 3 &&
+            schedule(i, effort).branches) {
             f.balanced = &schedule(i, effort);
             ++effort;
         }
@@ -893,8 +1009,7 @@ static __attribute__((noinline)) bool decode_partition(int n, int k, const Chann
             sum += y[i];
         return Llr(std::clamp(sum, -127, 127));
     };
-    for (int effort = low ? 4 : gate.first_effort(); effort <= (low ? 4 : int(gate.opts.effort));
-         ++effort) {
+    for (int effort = low ? 4 : gate.first_effort(); effort <= (low ? 4 : int(gate.opts.effort)); ++effort) {
         const Params &t = general[effort];
         gate.stage = low ? gate.opts.effort : static_cast<bobcat_effort_t>(effort);
         Plan p;
@@ -923,8 +1038,8 @@ static __attribute__((noinline)) bool decode_partition(int n, int k, const Chann
     }
     return false;
 }
-#include "fec_rate_decode.inl"
 #include "fec_high_rate.inl"
+#include "fec_rate_decode.inl"
 #undef WIDE
 #undef SCALAR
 } // namespace ldpc

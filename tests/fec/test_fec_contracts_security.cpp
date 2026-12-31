@@ -245,7 +245,7 @@ static void test_known_mask_pinning_0_to_64() {
             }
         }
     }
-    printf("  [OK] known_mask pinning (0..64 bits) verified across eBCH, TBCC and Plotkin, including low memory\n");
+    printf("  [OK] known_mask pinning (0..64 bits) verified across eBCH, TBCC and QC-LDPC, including low memory\n");
 }
 
 static void test_sip40_100k_false_accept_sanity() {

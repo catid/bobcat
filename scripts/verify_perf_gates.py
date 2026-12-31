@@ -117,11 +117,11 @@ ALLOWED_FIXED_PP_MACROS: Set[str] = {
     "BOBCAT_TPC_NEON_DETAIL_NS",
     "BOBCAT_FEC_TU_ISA",
     "BOBCAT_FEC_GCC_X86_RELEASE",
-    "BOBCAT_WASM_ONLY", "NDEBUG", "PLT_MODE", "SCALAR", "WIDE", "STAGED", "__SSE4_1__",
+    "BOBCAT_WASM_ONLY", "NDEBUG", "BOBCAT_MAX_BLOCK", "SCALAR", "WIDE", "__SSE4_1__",
     "BOBCAT_WIRE_TU_NS",
     "BOBCAT_HAS_FEC_SCALAR",
     "BOBCAT_ENABLE_REGIME_SHORT", "BOBCAT_ENABLE_REGIME_TBCC",
-    "BOBCAT_ENABLE_REGIME_PLOTKIN", "BOBCAT_ENABLE_REGIME_LDPC",
+    "BOBCAT_ENABLE_REGIME_LDPC",
     "__wasm__",
     "__wasm_simd128__",
     "__AVX2__",
@@ -467,7 +467,9 @@ def _classify_pp_conditional(directive: str, expr: str, is_cpp_tu: bool) -> str:
             domains.append((None, 1234))
         elif fv == "__cplusplus":
             domains.append((None, 202002))
-        elif fv in ("BOBCAT_FEC_TU_ISA", "PLT_MODE", "O14J3_ISA_MODE"):
+        elif fv == "BOBCAT_MAX_BLOCK":
+            domains.append((None, 224, 256, 640, 641, 2048, 65536))
+        elif fv in ("BOBCAT_FEC_TU_ISA", "O14J3_ISA_MODE"):
             domains.append((None, 0, 1, 2, 3, 4, 5))
         else:
             domains.append((None, 1))

@@ -119,7 +119,7 @@ int main(void) {
 
     /* 09-11. C99 round trips for five representative shapes
      * (a) k == n (19/19), (b) k == 1 (23/1), (c) Short eBCH (64/32),
-     * (d) TBCC R=3/4 (512/384), (e) Plotkin (2048/1024 + Sip40). */
+     * (d) TBCC R=3/4 (512/384), (e) QC-LDPC (2048/1024 + Sip40). */
     {
         const uint32_t shapes[4][2] = {
             { 19u, 19u },
@@ -168,7 +168,7 @@ int main(void) {
         }
     }
 
-    /* 12-18. Plotkin Sip40 (2048, 1024) + Layer-2 helpers */
+    /* 12-18. QC-LDPC Sip40 (2048, 1024) + Layer-2 helpers */
     {
         const uint32_t n_bits = 2048u;
         const uint32_t k_bits = 1024u;
@@ -283,7 +283,7 @@ int main(void) {
         }
     }
 
-    /* 19. Clean-frame fast-paths (N <= 96 eBCH-BMA & Plotkin) + 0-duplicate verify_cb */
+    /* 19. Clean-frame fast-paths (N <= 96 eBCH-BMA & QC-LDPC) + 0-duplicate verify_cb */
     {
         /* (a) Short eBCH (96, 48): clean verifies in 1 call at ULTRA_FAST; rejection has 0 duplicates */
         {
@@ -318,7 +318,7 @@ int main(void) {
             CHECK(diag.effort_used == BOBCAT_EFFORT_DEEP);
         }
 
-        /* (b) Plotkin (2048, 1024) L2 & LOW_RAM_32K: clean 1-call ULTRA_FAST + 0-dup rejection */
+        /* (b) QC-LDPC (2048, 1024) L2 & LOW_RAM_32K: clean 1-call ULTRA_FAST + 0-dup rejection */
         {
             const uint32_t n = 2048u, k = 1024u;
             uint8_t msg[128], cw[256], out[128];

@@ -1,5 +1,5 @@
 /*
- * Bobcat 1.0.0 — 6-ISA Bit-Exact FNV-1a Parity & Universal 5-Regime Verification
+ * Bobcat 1.0.0 — 6-ISA Bit-Exact FNV-1a Parity & Three-Engine Verification
  * Copyright (c) 2026 Christopher A. Taylor.  All rights reserved.
  * SPDX-License-Identifier: BSD-3-Clause
  *
@@ -196,11 +196,11 @@ uint64_t run_isa_corpus_digest(bobcat_isa_t isa, int *fail_line_out) noexcept {
         {256u, 8u, 8, 18},
         {512u, 16u, 8, 18},
         {1024u, 32u, 8, 18},
-        // High-rate Plotkin
+        // High-rate QC-LDPC
         {960u, 900u, 22, 14},
         {1024u, 960u, 22, 14},
         {1024u, 1020u, 24, 10},
-        // Convolutional and Plotkin words
+        // Convolutional and QC-LDPC words
         {97u, 48u, 16, 19},
         {128u, 64u, 16, 19},
         {192u, 96u, 16, 19},
@@ -209,11 +209,25 @@ uint64_t run_isa_corpus_digest(bobcat_isa_t isa, int *fail_line_out) noexcept {
         {256u, 192u, 18, 17},
         {512u, 256u, 15, 20},
         {512u, 384u, 18, 17},
+        {641u, 256u, 12, 19},
+        {641u, 257u, 16, 19},
+        {768u, 96u, 7, 16},
+        {768u, 192u, 9, 16},
+        {768u, 384u, 15, 18},
         {768u, 512u, 17, 17},
+        {1024u, 552u, 15, 19},
+        {1024u, 853u, 18, 16},
+        {1024u, 992u, 28, 15},
+        {2048u, 512u, 9, 16},
+        {2048u, 1707u, 21, 14},
+        {4096u, 3840u, 26, 15},
+        {4096u, 3968u, 28, 15},
+        {4096u, 4032u, 28, 15},
+        {6144u, 5952u, 28, 15},
         {1024u, 512u, 15, 19},
         {1024u, 768u, 18, 16},
         {1024u, 896u, 21, 14},
-        // Long Plotkin and multi-hub words
+        // Long QC-LDPC and multi-hub words
         {1025u, 512u, 16, 18},
         {2048u, 1024u, 16, 18},
         {2048u, 1900u, 22, 13},

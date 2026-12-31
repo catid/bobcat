@@ -43,9 +43,23 @@ struct Obs {
 #ifdef __wasm__
 // Keep the repeated observation lookup out of the freestanding sweeps.
 __attribute__((noinline))
+#elif defined(__GNUC__) && !defined(__clang__)
+__attribute__((noinline, optimize("no-tree-vectorize", "no-tree-slp-vectorize", "no-store-merging", "no-tree-sra")))
+#else
+inline
 #endif
-inline Obs Compact::at(int j, const i8 *q) const {
-    Obs o{};
+Obs Compact::at(int j, const i8 *q) const {
+    int r0 = 0, r1 = 0, r2 = 0, r3 = 0;
+    auto set_r = [&](int idx, int val) {
+        if (idx == 0)
+            r0 = val;
+        else if (idx == 1)
+            r1 = val;
+        else if (idx == 2)
+            r2 = val;
+        else
+            r3 = val;
+    };
     int p = location[j] >> 4;
     for (int f = location[j] & 15; f; f &= f - 1) {
         int l = first_set32(f), y = q[p];
@@ -53,11 +67,32 @@ inline Obs Compact::at(int j, const i8 *q) const {
             for (int a = 4 * j + l + period; a < n; a += period)
                 y += q[a * stride % n];
         }
-        y = bounded_max(-127, smaller(127, y));
-        o.ll[l] = y;
-        o.mag += std::abs(y);
+        if (!scale_repeats())
+            y = bounded_max(-127, smaller(127, y));
+        set_r(l, y);
         p = next(p);
     }
+    int c0 = r0, c1 = r1, c2 = r2, c3 = r3;
+    if (peak > 61) {
+        auto sc = [&](int x) {
+            int w = (std::abs(x) * 61 + peak / 2) / peak;
+            return x < 0 ? -w : w;
+        };
+        c0 = sc(c0);
+        c1 = sc(c1);
+        c2 = sc(c2);
+        c3 = sc(c3);
+    }
+    int total = std::abs(c0) + std::abs(c1) + std::abs(c2) + std::abs(c3);
+#if defined(__GNUC__) && !defined(__clang__)
+    asm("" : "+r"(c0), "+r"(c1), "+r"(c2), "+r"(c3), "+r"(total));
+#endif
+    Obs o;
+    o.ll[0] = i16(c0);
+    o.ll[1] = i16(c1);
+    o.ll[2] = i16(c2);
+    o.ll[3] = i16(c3);
+    o.mag = total;
     return o;
 }
 #ifdef __AVX512BW__
@@ -156,7 +191,8 @@ struct alignas(16) Branch {
     // Build the branch table at the call site so it stays in registers.
     __attribute__((always_inline))
 #endif
-    void set(const Obs &o) {
+    void
+    set(const Obs &o) {
 #if defined(__AVX512BW__) && defined(__AVX512VL__)
         // Each lane is one symbol. Negate a leg where its bit is zero.
         // The sum bounds every partial cost, so no byte can overflow.
@@ -640,6 +676,7 @@ struct Check {
     int np = 0, last = -1, calls = 0;
     bool limited = false;
     Policy policy = Policy::Verify;
+    u32 pinned = 0, values = 0;
 
     Check(int bits, Judge judge, void *ctx) : k(bits), fn(judge), context(ctx) {}
     // Forget only this pass's proposals. The public callback gate
@@ -1377,6 +1414,10 @@ struct Engine {
             if (mode == ULTRA_FAST && check.policy != Policy::Best)
                 cap = 12;
         }
+        if (w.scale_repeats()) {
+            K = 64 + 32 * mode;
+            warm = smaller(len, 48 + 8 * mode);
+        }
         K = smaller(s, K);
         cuts = smaller(cuts, span + 1);
         width = 1 << w.r;
@@ -1417,7 +1458,7 @@ struct Engine {
         // The window can span the same observations at several tiers.
         // Spread verified retries around the ring instead of spending the
         // remaining list on nearly identical cuts.
-        if (extend && check.policy == Policy::Verify) {
+        if ((extend || w.scale_repeats()) && check.policy == Policy::Verify) {
             constexpr int quarter[] = {0, 2, 1, 3};
             cut = (cut + quarter[mode] * len / 4) % len;
         }
@@ -1515,8 +1556,8 @@ struct Osd {
         list[j] = x;
     }
     void add_item(int base, u32 s, int a = -1, int b = -1, int c = -1, int e = -1) {
-        int cost = base + value[0][s & 255] + value[1][s >> 8 & 255] + value[2][s >> 16 & 255] +
-                   value[3][s >> 24];
+        int cost =
+            base + value[0][s & 255] + value[1][s >> 8 & 255] + value[2][s >> 16 & 255] + value[3][s >> 24];
         put({cost, s, a, b, c, e});
     }
 #ifdef __AVX512BW__
@@ -1545,7 +1586,8 @@ struct Osd {
                 }
                 Z costs = _mm512_add_epi32(_mm512_madd_epi16(sums, bcast(1)),
                                            _mm512_cvtepu8_epi32(_mm_maskz_loadu_epi8(valid, weight + i)));
-                mask = _mm512_mask_cmplt_epi32_mask(valid, costs, _mm512_set1_epi32(list[limit - 1].d - base));
+                mask =
+                    _mm512_mask_cmplt_epi32_mask(valid, costs, _mm512_set1_epi32(list[limit - 1].d - base));
             }
             // The worst retained score can only decrease once full.
             // Recheck survivors in order so equal scores keep their place.
@@ -1887,8 +1929,8 @@ template <bool back, bool emit = false>
 // arguments forces callers to save them across sweeps.
 __attribute__((used))
 #endif
-__attribute__((noinline)) void sweep(const Row &t, const Branch &o, const u8 *__restrict a,
-                                     u8 *__restrict z) {
+__attribute__((noinline)) void
+sweep(const Row &t, const Branch &o, const u8 *__restrict a, u8 *__restrict z) {
 
     [[maybe_unused]] const u8 *sym = t.sym;
     [[maybe_unused]] const u8 *f = t.f;
@@ -2163,7 +2205,7 @@ struct Solver {
     template <bool back> __attribute__((noinline)) CONTROL void sweep(u8 *&x, u8 *&tmp, int a, int z) {
         // The 4096-state solver shares its eight-tick frontier between
         // the first and last passes, including deferred compact lists.
-        const int norm_mask = w.v == 12 ? 7 : norm_period(w) - 1;
+        const int norm_mask = w.v == 12 && !w.scale_repeats() ? 7 : norm_period(w) - 1;
         for (int i = a; i < z; i++) {
             int t = index(back ? z - 1 - (i - a) : i);
             if (cache)
@@ -2188,6 +2230,9 @@ struct Solver {
             if (((i - a) & norm_mask) == norm_mask)
                 normalize(x, w.s);
         }
+        // A split can carry this same frontier into the next sweep.
+        if (w.scale_repeats() && ((z - a) & norm_mask))
+            normalize(x, w.s);
     }
     // Only the small-difference tail is retained. Ties use increasing register ID.
     static __attribute__((noinline)) int minimum(const u8 *a, const u8 *b, int n) {
@@ -2445,32 +2490,28 @@ struct Solver {
                                vsubq_s16(target, vaddl_s8(vld1_s8((i8 *)a + j), vld1_s8((i8 *)b + j)))));
         total = vaddvq_s32(acc);
 #elif defined(__wasm_simd128__)
-        auto m = wasm_i16x8_splat(511);
-        auto sum = [&](int j) {
-            return wasm_i16x8_add(wasm_i16x8_load8x8(a + j), wasm_i16x8_load8x8(b + j));
-        };
-        for (int j = 0; j < n; j += 8)
-            m = wasm_i16x8_min(m, sum(j));
-        auto fold = [](v128_t x) {
-            return wasm_i16x8_min(x, wasm_i16x8_shuffle(x, x, 4, 5, 6, 7, 0, 1, 2, 3));
-        };
-        m = fold(m);
-        m = wasm_i16x8_min(m, wasm_i16x8_shuffle(m, m, 2, 3, 0, 1, 6, 7, 4, 5));
-        low = smaller<int>(wasm_i16x8_extract_lane(m, 0), wasm_i16x8_extract_lane(m, 1));
-        auto acc = wasm_i16x8_splat(0);
-        for (int j = 0; j < n; j += 8)
-            acc = wasm_i16x8_add(
-                acc, wasm_i16x8_max(wasm_i16x8_splat(0), wasm_i16x8_sub(wasm_i16x8_splat(low + 68), sum(j))));
-        auto t = wasm_u32x4_extadd_pairwise_u16x8(acc);
-        total = wasm_i32x4_extract_lane(t, 0) + wasm_i32x4_extract_lane(t, 1) +
-                wasm_i32x4_extract_lane(t, 2) + wasm_i32x4_extract_lane(t, 3);
+    auto m = wasm_i16x8_splat(511);
+    auto sum = [&](int j) { return wasm_i16x8_add(wasm_i16x8_load8x8(a + j), wasm_i16x8_load8x8(b + j)); };
+    for (int j = 0; j < n; j += 8)
+        m = wasm_i16x8_min(m, sum(j));
+    auto fold = [](v128_t x) { return wasm_i16x8_min(x, wasm_i16x8_shuffle(x, x, 4, 5, 6, 7, 0, 1, 2, 3)); };
+    m = fold(m);
+    m = wasm_i16x8_min(m, wasm_i16x8_shuffle(m, m, 2, 3, 0, 1, 6, 7, 4, 5));
+    low = smaller<int>(wasm_i16x8_extract_lane(m, 0), wasm_i16x8_extract_lane(m, 1));
+    auto acc = wasm_i16x8_splat(0);
+    for (int j = 0; j < n; j += 8)
+        acc = wasm_i16x8_add(
+            acc, wasm_i16x8_max(wasm_i16x8_splat(0), wasm_i16x8_sub(wasm_i16x8_splat(low + 68), sum(j))));
+    auto t = wasm_u32x4_extadd_pairwise_u16x8(acc);
+    total = wasm_i32x4_extract_lane(t, 0) + wasm_i32x4_extract_lane(t, 1) + wasm_i32x4_extract_lane(t, 2) +
+            wasm_i32x4_extract_lane(t, 3);
 #else
-        for (int j = 0; j < n; j++)
-            low = smaller(low, metric(a[j]) + metric(b[j]));
-        for (int j = 0; j < n; j++)
-            total += bounded_max(0, low + 68 - metric(a[j]) - metric(b[j]));
+    for (int j = 0; j < n; j++)
+        low = smaller(low, metric(a[j]) + metric(b[j]));
+    for (int j = 0; j < n; j++)
+        total += bounded_max(0, low + 68 - metric(a[j]) - metric(b[j]));
 #endif
-        return total;
+    return total;
     }
     __attribute__((noinline)) void split(int wrap, int tries, int starts, int offset) {
         auto x = mem, y = x + w.s, tmp = y;
@@ -3014,7 +3055,10 @@ struct Direct {
 #else
     __attribute__((noinline)) CONTROL
 #endif
-    void get(Branch &b, int i) const { b.set(w.at(index(i), q)); }
+    void
+    get(Branch &b, int i) const {
+        b.set(w.at(index(i), q));
+    }
     static int mass(const u8 *a, const u8 *b, int n) { return Solver::mass(a, b, n); }
     bool choose(Arena a, int cuts, int warm, int span) {
         auto x = a.take<u8>(s), y = a.take<u8>(s);
@@ -3441,8 +3485,8 @@ struct Direct {
     }
 };
 
-static __attribute__((noinline)) bool begin_deferred(const Compact &w, Check &check,
-                                                        const i8 *q, u8 *mem, Solver::Deferred &saved) {
+static __attribute__((noinline)) bool begin_deferred(const Compact &w, Check &check, const i8 *q, u8 *mem,
+                                                     Solver::Deferred &saved) {
     return Solver{w, check, q, mem}.run(0, &saved);
 }
 } // namespace compact
@@ -3570,31 +3614,42 @@ static __attribute__((noinline)) bool tiny(const Compact &w, Check &ck, const i8
         for (int j = 0; j < w.n; j++)
             table.column[j] |= bit(cw, j) << b;
     }
+    // Hold the upper message bits fixed and transform the lower
+    // twelve. Their signs multiply each column before accumulation.
     auto a = table.corr;
-    __builtin_memset(a, 0, words * sizeof(int));
+    const int bins = smaller(words, 4096);
     int mag = 0;
-    for (int j = 0; j < w.n; j++) {
-        a[table.column[j]] += q[j];
+    for (int j = 0; j < w.n; j++)
         mag += std::abs(int(q[j]));
-    }
-    for (int h = 1; h < words; h *= 2)
-        for (int l = 0; l < words; l += 2 * h)
-            for (int j = l; j < l + h; j++) {
-                int x = a[j], y = a[j + h];
-                a[j] = x + y;
-                a[j + h] = x - y;
-            }
     int count = 0, cap = e == 0 ? 8 : e == 1 ? 24 : 64;
-    for (int i = 0; i < words; i++) {
-        int d = (mag - a[i]) / 2;
-        if (count == cap && list[count - 1].d <= d)
-            continue;
-        int j = count == cap ? cap - 1 : count++;
-        while (j && list[j - 1].d > d) {
-            list[j] = list[j - 1];
-            --j;
+    if (ck.policy == Policy::Best)
+        cap = 1;
+    for (int base = 0; base < words; base += bins) {
+        __builtin_memset(a, 0, bins * sizeof(int));
+        for (int j = 0; j < w.n; j++) {
+            int mask = table.column[j];
+            a[mask & (bins - 1)] += parity(base & mask) ? -int(q[j]) : int(q[j]);
         }
-        list[j] = {d, i};
+        for (int h = 1; h < bins; h *= 2)
+            for (int l = 0; l < bins; l += 2 * h)
+                for (int j = l; j < l + h; j++) {
+                    int x = a[j], y = a[j + h];
+                    a[j] = x + y;
+                    a[j + h] = x - y;
+                }
+        for (int i = 0; i < bins; i++) {
+            if (((base + i) & ck.pinned) != ck.values)
+                continue;
+            int d = (mag - a[i]) / 2;
+            if (count == cap && list[count - 1].d <= d)
+                continue;
+            int j = count == cap ? cap - 1 : count++;
+            while (j && list[j - 1].d > d) {
+                list[j] = list[j - 1];
+                --j;
+            }
+            list[j] = {d, base + i};
+        }
     }
     for (int j = 0; j < count && ck.calls < cap; j++) {
         int x = list[j].word;
@@ -3604,9 +3659,156 @@ static __attribute__((noinline)) bool tiny(const Compact &w, Check &ck, const i8
     }
     return false;
 }
+#if !defined(BOBCAT_MAX_BLOCK) || BOBCAT_MAX_BLOCK > 256
+// On short repeated rings a single cut can exclude most valid starts.
+// Use the most reliable independent observations as information symbols
+// and rank re-encoded words against the original, unscaled sums.
+struct RingBasis {
+    static constexpr int length = 4 * (32 + 4);
+    struct Word {
+        u64 a, b;
+        u32 c, msg;
+        bool test(int i) const {
+            return i < 64 ? (a >> i) & 1 : i < 128 ? (b >> (i - 64)) & 1 : (c >> (i - 128)) & 1;
+        }
+        Word operator^(const Word &x) const { return {a ^ x.a, b ^ x.b, c ^ x.c, msg ^ x.msg}; }
+    };
+    struct Item {
+        int cost;
+        u32 msg;
+    };
+    Word row[32];
+    int value[length], order[length], pivot[32];
+    int table[length / 8][256];
+    Item list[64];
+    int count, cap;
+
+#if defined(__GNUC__) && !defined(__clang__)
+    __attribute__((noinline, optimize("no-tree-vectorize", "no-tree-slp-vectorize")))
+#else
+    __attribute__((noinline))
+#endif
+    void score(const Word &x) {
+        int d = table[16][x.c & 255] + table[17][x.c >> 8];
+        for (int i = 0; i < 8; ++i)
+            d += table[i][(x.a >> (8 * i)) & 255] + table[i + 8][(x.b >> (8 * i)) & 255];
+        if (count == cap && d >= list[cap - 1].cost)
+            return;
+        int j = count == cap ? cap - 1 : count++;
+        while (j && list[j - 1].cost > d) {
+            list[j] = list[j - 1];
+            --j;
+        }
+        list[j] = {d, x.msg};
+    }
+#if defined(__GNUC__) && !defined(__clang__)
+    __attribute__((noinline, optimize("no-tree-vectorize", "no-tree-slp-vectorize", "no-store-merging")))
+#else
+    __attribute__((noinline))
+#endif
+    bool run(const Compact &w, Check &ck, const i8 *q, int e) {
+        __builtin_memset(value, 0, sizeof value);
+        for (int i = 0, p = 0; i < w.n; ++i, p = w.next(p))
+            value[i % w.period] += q[p];
+        for (int j = 0; j < length / 8; ++j) {
+            auto t = table[j];
+            t[0] = 0;
+            for (int i = 0; i < 8; ++i) {
+                int v = value[8 * j + i];
+                t[0] += v < 0 ? -v : 0;
+            }
+            for (int i = 1; i < 256; ++i)
+                t[i] = t[i & (i - 1)] + value[8 * j + first_set32(i)];
+        }
+        for (int i = 0; i < w.period; ++i) {
+            int j = i;
+            while (j && std::abs(value[order[j - 1]]) < std::abs(value[i])) {
+                order[j] = order[j - 1];
+                --j;
+            }
+            order[j] = i;
+        }
+        Word base{0, 0, 0, 0};
+        int dimension = 0;
+        for (int b = 0; b < w.k; ++b) {
+            u8 msg[4]{}, cw[max_bits / 8];
+            flip(msg, b);
+            w.encode(msg, cw);
+            Word x{0, 0, 0, 1u << b};
+            for (int i = 0, p = 0; i < w.period; ++i, p = w.next(p)) {
+                if (!bit(cw, p))
+                    continue;
+                if (i < 64)
+                    x.a |= u64(1) << i;
+                else if (i < 128)
+                    x.b |= u64(1) << (i - 64);
+                else
+                    x.c |= 1u << (i - 128);
+            }
+            if (ck.values & x.msg)
+                base = base ^ x;
+            if (!(ck.pinned & x.msg))
+                row[dimension++] = x;
+        }
+        int rank = 0;
+        for (int j = 0; j < w.period && rank < dimension; ++j) {
+            int i = order[j], r = rank;
+            while (r < dimension && !row[r].test(i))
+                ++r;
+            if (r == dimension)
+                continue;
+            swap_values(row[r], row[rank]);
+            for (int a = 0; a < dimension; ++a)
+                if (a != rank && row[a].test(i))
+                    row[a] = row[a] ^ row[rank];
+            pivot[rank++] = i;
+        }
+        assert(rank == dimension);
+        for (int j = 0; j < rank; ++j)
+            if ((value[pivot[j]] < 0) != base.test(pivot[j]))
+                base = base ^ row[j];
+        cap = ck.policy == Policy::Verify ? (e == DEEP ? 64 : 8) : 1;
+        count = 0;
+        score(base);
+        for (int i = 0; i < rank; ++i) {
+            Word a = base ^ row[i];
+            score(a);
+            for (int j = 0; j < i; ++j) {
+                Word b = a ^ row[j];
+                score(b);
+                for (int l = 0; l < j; ++l) {
+                    Word c = b ^ row[l];
+                    score(c);
+                    for (int h = 0; h < l; ++h) {
+                        Word d = c ^ row[h];
+                        score(d);
+                        for (int u = 0; e == DEEP && u < h; ++u) {
+                            Word f = d ^ row[u];
+                            score(f);
+                        }
+                    }
+                }
+            }
+        }
+        for (int j = 0; j < count; ++j) {
+            u32 x = list[j].msg;
+            u8 msg[4] = {u8(x), u8(x >> 8), u8(x >> 16), u8(x >> 24)};
+            if (ck.verify(msg, list[j].cost))
+                return true;
+        }
+        return false;
+    }
+};
+static_assert(sizeof(RingBasis) <= BOBCAT_SCRATCH_MAX_LOW_RAM_32K_BYTES);
+#endif
+
 CONTROL bool decode(const Compact &w, const i8 *q, int e, u8 *mem, Check &ck, bool small) {
     assert(e >= 0 && e <= DEEP && ck.fn && q && mem && !(reinterpret_cast<uintptr_t>(mem) & 63));
 
+#if !defined(BOBCAT_MAX_BLOCK) || BOBCAT_MAX_BLOCK > 256
+    if (e >= BALANCED && w.scale_repeats() && w.k >= 17 && w.k <= 32)
+        return reinterpret_cast<RingBasis *>(mem)->run(w, ck, q, e);
+#endif
     if (w.k <= 12)
         return tiny(w, ck, q, mem, e);
     if (w.parity_list())

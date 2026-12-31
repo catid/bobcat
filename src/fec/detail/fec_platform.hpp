@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <cstring>
 #include <cstdlib>
+#include <type_traits>
 #endif
 #if defined(__SSSE3__)
 #include <immintrin.h>

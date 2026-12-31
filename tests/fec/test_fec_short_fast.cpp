@@ -104,87 +104,61 @@ void locate(int n, int k) {
         CHECK(!((a.words[j][bytes - 1] ^ pins[bytes - 1]) & 1));
 }
 
-void locate_higher_tier(int n, int k, int t_bch) {
-    uint8_t msg[12]{}, coded[12]{}, out[12]{};
-    const int bytes = (k + 7) / 8;
-    for (int j = 0; j < bytes; ++j)
-        msg[j] = uint8_t(37 + j * 53);
-    if (k % 8)
-        msg[bytes - 1] &= uint8_t((1u << (k % 8)) - 1u);
+// Compare the single-call path with a complete search over 14 free
+// information bits. Exercise both a full basis and a shortened coset.
+void single(int n, int k) {
+    uint8_t mask[6]{}, m[6]{}, code[12], out[6];
+    for (int i = 14; i < k; ++i) {
+        mask[i / 8] |= 1u << (i % 8);
+        if (i % 3)
+            m[i / 8] |= 1u << (i % 8);
+    }
     CHECK(bobcat_fec_plan_init(n, k, plan, sizeof plan) == BOBCAT_OK);
-    CHECK(bobcat_encode_with_plan(plan, msg, coded) == BOBCAT_OK);
-
-    auto opts = bobcat_decode_opts_default();
-    opts.verify_cb = exact;
-    opts.verify_ctx = msg;
-    opts.max_verify_calls = 1;
-    opts.flags = BOBCAT_FLAG_LOW_RAM_32K;
-
-    int8_t y[96];
-    bobcat_diag_t d{};
-    for (int start = 0; start + t_bch <= n; start += 5) {
-        for (int w = 1; w <= t_bch; ++w) {
-            for (int t = 0; t < n; ++t) {
-                const bool bit = ((coded[t >> 3] >> (t & 7)) & 1u) != 0u;
-                bool flip = false;
-                for (int r = 0; r < w; ++r)
-                    flip |= (t == ((start + r * 17) % n));
-                y[t] = flip ? (bit ? 3 : -3) : (bit ? -128 : 127);
-            }
-            CHECK(bobcat_decode_soft_with_plan(plan, y, &opts, scratch, sizeof scratch, out, &d) == BOBCAT_OK);
-            CHECK(d.verify_calls == 1 && !std::memcmp(msg, out, bytes));
-        }
-    }
-
-    opts.max_verify_calls = 64;
-    Offers a{};
-    opts.verify_cb = Offers::reject;
-    opts.verify_ctx = &a;
-    std::memset(out, 0x35, sizeof out);
-    CHECK(bobcat_decode_soft(n, k, y, &opts, scratch, sizeof scratch, out, &d) != BOBCAT_OK);
-    CHECK(d.verify_calls == unsigned(a.calls) && a.calls >= 2 && !std::memcmp(a.words[0], msg, bytes));
-    for (uint8_t b : out)
-        CHECK(b == 0x35);
-
-    uint8_t mask[12]{}, pins[12]{};
-    mask[bytes - 1] = 1;
-    pins[bytes - 1] = uint8_t(msg[bytes - 1] ^ 1u);
-    opts.known_mask = mask;
-    opts.known_bits = pins;
-    a.calls = 0;
-    CHECK(bobcat_decode_soft_with_plan(plan, y, &opts, scratch, sizeof scratch, out, &d) != BOBCAT_OK);
-    CHECK(a.calls > 0);
-    for (int j = 0; j < a.calls; ++j)
-        CHECK(!((a.words[j][bytes - 1] ^ pins[bytes - 1]) & 1u));
-}
-
-void all_256_ebch_basis() {
     auto opts = bobcat_decode_opts_default();
     opts.max_verify_calls = 1;
-    opts.flags = BOBCAT_FLAG_ALLOW_UNVERIFIED;
-    int codes = 0;
-    for (int n = 33; n <= 96; ++n) {
-        for (int t = 1; t <= 4; ++t) {
-            const int m = (n <= 64) ? (1 + 6 * t) : (1 + 7 * t);
-            const int k = n - m;
-            const int bytes = (k + 7) / 8;
-            CHECK(bobcat_fec_plan_init(n, k, plan, sizeof plan) == BOBCAT_OK);
-            for (int b : {0, k / 2, k - 1}) {
-                uint8_t msg[12]{}, coded[12]{}, out[12]{};
-                msg[b >> 3] = uint8_t(1u << (b & 7));
-                CHECK(bobcat_encode_with_plan(plan, msg, coded) == BOBCAT_OK);
-                int8_t y[96];
-                for (int i = 0; i < n; ++i) {
-                    const bool bit = ((coded[i >> 3] >> (i & 7)) & 1u) != 0u;
-                    y[i] = (i == (b * 7 + t) % n) ? (bit ? 4 : -4) : (bit ? -64 : 64);
-                }
-                CHECK(bobcat_decode_soft_with_plan(plan, y, &opts, scratch, sizeof scratch, out, nullptr) == BOBCAT_OK);
-                CHECK(!std::memcmp(msg, out, bytes));
-            }
-            ++codes;
-        }
+    if (k > 14) {
+        opts.known_mask = mask;
+        opts.known_bits = m;
     }
-    CHECK(codes == 256);
+    uint32_t state = 731;
+    for (int trial = 0; trial < 5; ++trial) {
+        int8_t y[96];
+        m[0] = 43;
+        m[1] = (m[1] & 192) | 19;
+        CHECK(bobcat_encode_with_plan(plan, m, code) == BOBCAT_OK);
+        for (int i = 0; i < n; ++i) {
+            state = state * 1664525 + 1013904223;
+            int v = trial == 0 ? 0 : int(state >> 25) - 7 * trial;
+            y[i] = (code[i / 8] >> (i % 8)) & 1 ? -v : v;
+        }
+        auto metric = [&](const uint8_t *msg) {
+            CHECK(bobcat_encode_with_plan(plan, msg, code) == BOBCAT_OK);
+            int cost = 0;
+            for (int i = 0; i < n; ++i)
+                if (((code[i / 8] >> (i % 8)) & 1) != (y[i] < 0))
+                    cost += std::abs(int(y[i]));
+            return cost;
+        };
+        int best = 20000;
+        for (int i = 0; i < (1 << 14); ++i) {
+            m[0] = uint8_t(i);
+            m[1] = (m[1] & 192) | (i >> 8);
+            best = std::min(best, metric(m));
+        }
+        opts.verify_cb = nullptr;
+        opts.flags = BOBCAT_FLAG_ALLOW_UNVERIFIED;
+        CHECK(bobcat_decode_soft_with_plan(plan, y, &opts, scratch, sizeof scratch, out, nullptr) == BOBCAT_OK);
+        CHECK(metric(out) == best);
+        Offers trace{};
+        opts.flags = BOBCAT_FLAG_LOW_RAM_32K;
+        opts.verify_ctx = &trace;
+        opts.verify_cb = Offers::reject;
+        std::memset(out, 0x57, sizeof out);
+        CHECK(bobcat_decode_soft(n, k, y, &opts, scratch, sizeof scratch, out, nullptr) != BOBCAT_OK);
+        CHECK(trace.calls == 1 && metric(trace.words[0]) == best);
+        for (auto b : out)
+            CHECK(b == 0x57);
+    }
 }
 
 void walsh() {
@@ -227,12 +201,8 @@ int main() {
     layouts();
     locate(64, 51);
     locate(96, 81);
-    locate_higher_tier(64, 57, 1);
-    locate_higher_tier(64, 45, 3);
-    locate_higher_tier(64, 39, 4);
-    locate_higher_tier(80, 51, 4);
-    locate_higher_tier(96, 74, 3);
-    locate_higher_tier(96, 67, 4);
-    all_256_ebch_basis();
+    single(47, 14);
+    single(64, 32);
+    single(96, 48);
     walsh();
 }

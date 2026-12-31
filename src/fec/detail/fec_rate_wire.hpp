@@ -6,6 +6,78 @@ constexpr int max_bits = 81920, max_checks = 67584;
 constexpr int local_bytes = 8512;
 using namespace ::bobcat::fec_detail::graphs::variable;
 
+// For short payloads use a complete period with no erased check
+// columns. The first output of every register has a unit input tap,
+// so the payload can also be read by triangular substitution.
+struct Folded {
+    static constexpr int maximum = 160, memory = 10, states = 1 << memory;
+    static constexpr int taps[] = {03117, 02751, 03535, 02465, 03337, 02263, 02677, 03453};
+    int k, checks, length;
+    static bool use(int n, int k) { return n > 2048 && k >= 2 && k <= maximum && 10 * k < n; }
+    explicit Folded(int bits)
+        : k(bits), checks(k <= 48 ? 6 : 8),
+          length(k <= 10 ? (1 << k) - 1 : k <= 16 ? 1024 : 8 * (k + checks + memory)) {}
+    int column(int i) const {
+        if (k <= 10)
+            return i + 1;
+        if (k <= 16)
+            return i < k ? 1 << i : 1 + int(high::mix(i + 1) % ((1u << k) - 1));
+        return 1 + int(high::mix(i + 1) % ((1u << checks) - 1));
+    }
+    bool partial(int n) const { return k > 16 && length < n && n < 2 * length - 8 * memory; }
+    int copy_position(int i) const { return length + (i % 8) * (length / 8) + i / 8; }
+    static int symbol(int x) {
+        int a = 0;
+        for (int j = 0; j < 8; ++j)
+            a |= __builtin_parity(x & taps[j]) << j;
+        return a;
+    }
+    template <class Add> void fingerprint(int n, Add add) const {
+        add(length);
+        if (partial(n))
+            add(8);
+        if (k > 16)
+            for (int tap : taps)
+                add(tap);
+        for (int i = 0; i < (k > 16 ? k : length); ++i)
+            add(column(i));
+    }
+    void encode(int n, const Byte *msg, Byte *out) const {
+        memset(out, 0, bytes(n));
+        if (k <= 16) {
+            int m = msg[0] + (k > 8 ? 256 * msg[1] : 0);
+            for (int i = 0; i < length; ++i)
+                if (__builtin_parity(m & column(i)))
+                    flip(out, i);
+        } else {
+            int x = 0, check = 0;
+            for (int i = 0; i < length / 8; ++i) {
+                int u = i < k ? get(msg, i) : (check >> (i - k)) & 1;
+                if (i < k && u)
+                    check ^= column(i);
+                x = 2 * (x & (states - 1)) + u;
+                out[i] = Byte(symbol(x));
+            }
+        }
+        if (partial(n)) {
+            for (int i = 0; i < length; ++i) {
+                int j = copy_position(i);
+                if (j < n && get(out, i))
+                    flip(out, j);
+            }
+        } else if (length % 8 == 0) {
+            for (int j = length / 8; j < bytes(n); ++j)
+                out[j] = out[j - length / 8];
+            if (n % 8)
+                out[n / 8] &= (1 << (n % 8)) - 1;
+        } else {
+            for (int j = length; j < n; ++j)
+                if (get(out, j - length))
+                    flip(out, j);
+        }
+    }
+};
+
 struct Match {
     const Base *base = nullptr;
     int z = 0, parts = 1;
@@ -62,11 +134,12 @@ struct Match {
 };
 
 inline Match select(int n, int k) {
-    if (n <= 2048 || tight(n, k) || half_length(n, k) || 10 * k < n)
+    if ((n <= 2048 && !(n == 2048 && k > 1024 && 3 * k < 2 * n)) || tight(n, k) || half_length(n, k) ||
+        k == 1 || Folded::use(n, k))
         return {};
     auto fit = [=](const Base &b) {
         const int block = (b.K + b.P) * b.Z;
-        int count = bounded_max((k + b.K * b.Z - 1) / (b.K * b.Z), (n + block / 2) / block);
+        int count = bounded_max((k + b.K * b.Z - 1) / (b.K * b.Z), 10 * k < n ? 1 : (n + block / 2) / block);
         int z = count * b.Z;
         if (z > max_lift || b.cols() * z > max_bits || b.rows() * z > max_checks ||
             b.size() * z > 262144 || (2 * b.cols() + b.size()) * z > 512000)

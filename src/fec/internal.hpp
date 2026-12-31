@@ -9,24 +9,32 @@
 
 #include "bobcat/bobcat.h"
 
+#ifndef BOBCAT_MAX_BLOCK
+#define BOBCAT_MAX_BLOCK BOBCAT_MAX_N_BITS
+#endif
 #ifndef BOBCAT_ENABLE_REGIME_SHORT
 #define BOBCAT_ENABLE_REGIME_SHORT 1
 #endif
 #ifndef BOBCAT_ENABLE_REGIME_TBCC
 #define BOBCAT_ENABLE_REGIME_TBCC 1
 #endif
-#ifndef BOBCAT_ENABLE_REGIME_PLOTKIN
-#define BOBCAT_ENABLE_REGIME_PLOTKIN 1
-#endif
 #ifndef BOBCAT_ENABLE_REGIME_LDPC
 #define BOBCAT_ENABLE_REGIME_LDPC 1
 #endif
 
+#if BOBCAT_MAX_BLOCK <= 640
+#undef BOBCAT_ENABLE_REGIME_LDPC
+#define BOBCAT_ENABLE_REGIME_LDPC 0
+#endif
 #if BOBCAT_ENABLE_REGIME_LDPC
 #include "detail/fec_ldpc_native.hpp"
 #endif
 
 namespace bobcat::fec_detail {
+
+inline constexpr bool extended_trellis(int n, int k) {
+    return n > 640 && n <= 2048 && k <= 256 && 3 * k <= n;
+}
 
 inline constexpr size_t kFecScratchGreedyBytes = BOBCAT_SCRATCH_MAX_GREEDY_BYTES;
 inline constexpr size_t kFecScratchL1Bytes     = BOBCAT_SCRATCH_MAX_LOW_RAM_32K_BYTES;

@@ -4,12 +4,13 @@ namespace bobcat::fec_detail {
 namespace {
 #if BOBCAT_ENABLE_REGIME_TBCC
 #include "fec_tbcc_wire.hpp"
+#if BOBCAT_MAX_BLOCK > 640
+#include "fec_tbcc_long_wire.hpp"
 #endif
-#if BOBCAT_ENABLE_REGIME_PLOTKIN
-#include "fec_plotkin32_wire.hpp"
 #endif
 #if BOBCAT_ENABLE_REGIME_LDPC
 #include "fec_ldpc_wire.hpp"
+#include "fec_block_wire.hpp"
 } // namespace
 #include "fec_ldpc_native_wire.inl"
 namespace {
@@ -26,9 +27,18 @@ struct PlanHeader {
 static constexpr uint64_t plan_tag(uint32_t n, uint32_t k) {
     return 0x626f626361742101ULL ^ (uint64_t(n) << 32) ^ k;
 }
+static constexpr bool use_ldpc(int n, [[maybe_unused]] int k) {
+    if (n == 2048 && k == 1024)
+        return true;
+    return n > 2048;
+}
 static size_t plan_size(int n, int k) {
     if (k == 1 || n == k || k + 1 == n)
         return header_size;
+#if BOBCAT_ENABLE_REGIME_LDPC
+    if (ldpc::rates::Folded::use(n, k))
+        return header_size;
+#endif
     size_t extra = 0;
 #if BOBCAT_ENABLE_REGIME_SHORT
     if (n <= 96)
@@ -37,13 +47,13 @@ static size_t plan_size(int n, int k) {
 #if BOBCAT_ENABLE_REGIME_TBCC
     if (n > 96 && n <= 640)
         extra = sizeof(tbcc::Compact);
+#if BOBCAT_MAX_BLOCK > 640
+    else if (extended_trellis(n,k))
+        extra = sizeof(tbcc::extended::Plan);
 #endif
-#if BOBCAT_ENABLE_REGIME_PLOTKIN
-    if (n > 640 && n <= 2048)
-        extra = sizeof(plotkin_wire::Plan);
 #endif
 #if BOBCAT_ENABLE_REGIME_LDPC
-    if (n > 2048 && !ldpc::tight(n, k) && !native_ldpc::find(n, k))
+    if (use_ldpc(n, k) && !ldpc::tight(n, k) && !native_ldpc::find(n, k))
         extra = ldpc::rates::select(n, k).base ? ldpc::rates::cache_bytes : 5 * sizeof(ldpc::Plan);
 #endif
     return header_size + ((extra + 63) & ~size_t(63));
@@ -80,17 +90,18 @@ static __attribute__((noinline)) void build_fixed_plan(int n, int k, [[maybe_unu
         code.init_order();
         memcpy(p, &code, sizeof code);
     }
-#endif
-#if BOBCAT_ENABLE_REGIME_PLOTKIN
-    if (n > 640 && n <= 2048) {
-        plotkin_wire::Plan code;
-        if (!make(code, n, k))
-            __builtin_trap();
+#if BOBCAT_MAX_BLOCK > 640
+    else if (extended_trellis(n,k)) {
+        tbcc::extended::Plan code{};
+        assert(code.configure(n,k));
         memcpy(p, &code, sizeof code);
     }
 #endif
+#endif
 #if BOBCAT_ENABLE_REGIME_LDPC
-    if (n > 2048) {
+    if (ldpc::rates::Folded::use(n, k))
+        return;
+    if (use_ldpc(n, k)) {
         int i = ldpc::profile_index(n, k);
         // Native descriptors already contain both immutable schedules.
         if (ldpc::tight(n, k) || native_ldpc::find(n, k))
@@ -98,7 +109,7 @@ static __attribute__((noinline)) void build_fixed_plan(int n, int k, [[maybe_unu
         const auto &graph = i < 0 ? ldpc::bank[4] : ldpc::matched_graph(n, k);
         for (int e = 0; e < 5; e++) {
             ldpc::Plan plan{};
-            const auto &t = ldpc::schedule(i, e);
+            const auto &t = n == 2048 ? ldpc::half_z64_schedule[e] : ldpc::schedule(i, e);
             prepare(graph, plan, t, k);
             memcpy(p + e * sizeof plan, &plan, sizeof plan);
         }
@@ -107,12 +118,14 @@ static __attribute__((noinline)) void build_fixed_plan(int n, int k, [[maybe_unu
 }
 static void build_plan(int n, int k, uint8_t *p) {
 #if BOBCAT_ENABLE_REGIME_LDPC
-    if (n > 2048 && k > 1 && k < n - 1 && !native_ldpc::find(n, k)) {
+    if (use_ldpc(n, k) && k > 1 && k < n - 1 && !native_ldpc::find(n, k)) {
         if (auto m = ldpc::rates::select(n, k); m.base) {
             ldpc::rates::cache(m, p);
             return;
         }
     }
+    if (ldpc::rates::Folded::use(n, k))
+        return;
 #endif
     build_fixed_plan(n, k, p);
 }
@@ -146,17 +159,6 @@ static __attribute__((noinline)) void encode_tbcc(int n, int k, const uint8_t *m
     code.encode(m, cw);
 }
 #endif
-#if BOBCAT_ENABLE_REGIME_PLOTKIN
-static __attribute__((noinline)) void encode_plotkin(int n, int k, const uint8_t *m, uint8_t *cw,
-                                                     const uint8_t *cache) {
-    plotkin_wire::Plan code;
-    if (cache)
-        memcpy(&code, cache, sizeof code);
-    else if (!make(code, n, k))
-        __builtin_trap();
-    encode(code, m, cw);
-}
-#endif
 // Hash the wire description in a fixed byte order. Exclude padding, addresses,
 // CPU features, schedules and every other decoder-only choice.
 static __attribute__((noinline)) uint64_t fingerprint(int n, int k) {
@@ -183,6 +185,15 @@ static __attribute__((noinline)) uint64_t fingerprint(int n, int k) {
     }
 #endif
 #if BOBCAT_ENABLE_REGIME_TBCC
+#if BOBCAT_MAX_BLOCK > 640
+    else if (extended_trellis(n,k)) {
+        tbcc::extended::Plan c;
+        assert(c.configure(n,k));
+        add(c.v); add(c.t); add(c.stride); add(c.period);
+        for (int i=0;i<c.m;++i) add(c.g[i]);
+        for (int i=0;i<c.t;++i) {add(c.base[i]);add(c.col[i]);}
+    }
+#endif
     else if (n <= 640) {
         tbcc::Compact c;
         c.init(n, k);
@@ -198,22 +209,9 @@ static __attribute__((noinline)) uint64_t fingerprint(int n, int k) {
         }
     }
 #endif
-#if BOBCAT_ENABLE_REGIME_PLOTKIN
-    else if (n <= 2048) {
-        plotkin_wire::Plan p;
-        if (!make(p, n, k))
-            return 0;
-        for (int i = 0; i < p.blocks; i++) {
-            int d = p.dim[i];
-            add(d);
-            for (int j = 0; j < d; j++)
-                add(plotkin_wire::rows(d)[j]);
-        }
-        for (int i = 0; i < n % 32; i++)
-            add(p.pos[i]);
-    }
-#endif
 #if BOBCAT_ENABLE_REGIME_LDPC
+    else if (auto family=block::select(n,k); family!=block::Family::general)
+        block::fingerprint(family,n,k,add);
     else if (const auto *profile = native_ldpc::find(n, k)) {
         const auto &g = profile->graph;
         add(g.K);
@@ -231,6 +229,8 @@ static __attribute__((noinline)) uint64_t fingerprint(int n, int k) {
             add(g.inverse[j]);
     } else if (ldpc::tight(n, k)) {
         ldpc::high::fingerprint(n, k, add);
+    } else if (ldpc::rates::Folded::use(n, k)) {
+        ldpc::rates::Folded(k).fingerprint(n, add);
     } else if (auto m = ldpc::rates::select(n, k); m.base) {
         ldpc::rates::fingerprint(m, n, k, add);
     } else {
@@ -253,6 +253,8 @@ static __attribute__((noinline)) uint64_t fingerprint(int n, int k) {
         add(g.H);
         add(g.Z);
         add(g.map);
+        if (n == 2048 && k == 1024)
+            add(ldpc::half_z64_stride);
         for (int j = 0; j < g.rows(); j++)
             add(g.start[j]);
         for (int j = 0; j < g.size(); j++) {
@@ -297,16 +299,30 @@ static bobcat_status_t encode_frame(int n, int k, const uint8_t *m, uint8_t *cw,
 #if BOBCAT_ENABLE_REGIME_TBCC
     else if (n <= 640)
         encode_tbcc(n, k, m, cw, cache);
+#if BOBCAT_MAX_BLOCK > 640
+    else if (extended_trellis(n,k)) {
+        tbcc::extended::Plan c;
+        if(cache) memcpy(&c,cache,sizeof c);
+        else assert(c.configure(n,k));
+        c.send(m,cw);
+    }
 #endif
-#if BOBCAT_ENABLE_REGIME_PLOTKIN
-    else if (n <= 2048)
-        encode_plotkin(n, k, m, cw, cache);
 #endif
 #if BOBCAT_ENABLE_REGIME_LDPC
+    else if (auto family=block::select(n,k); family!=block::Family::general)
+        block::encode(family,n,k,m,cw);
     else if (const auto *profile = native_ldpc::find(n, k))
         native_ldpc::encode(profile->graph, m, cw);
+    else if (ldpc::rates::Folded::use(n, k))
+        ldpc::rates::Folded(k).encode(n, m, cw);
     else if (auto match = ldpc::rates::select(n, k); match.base)
         encode_cached(match, n, k, m, cw, cache);
+    else if (n == 2048 && k == 1024) {
+        uint8_t raw[256];
+        ldpc::encode(ldpc::half_z64_graph, n, k, m, raw);
+        for (int i = 0; i < 256; ++i)
+            cw[i] = raw[i * ldpc::half_z64_stride % 256];
+    }
     else if (ldpc::profile_index(n, k) >= 0)
         ldpc::encode(ldpc::matched_graph(n, k), n, k, m, cw);
     else

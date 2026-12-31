@@ -370,7 +370,8 @@
         else
             mirror(first, d);
     }
-    template <bool wide, bool packed = false> __attribute__((noinline)) void layered(int damp) const {
+    template <bool wide, bool packed = false>
+    __attribute__((noinline)) void layered(int damp) const {
         for (int r = 0; r < b.rows(); ++r) {
             int first = b.start[r], d = b.start[r + 1] - first;
             switch (d) {
@@ -1045,17 +1046,19 @@
         auto zero = _mm512_setzero_si512();
         auto low = _mm512_broadcast_i32x4(_mm_loadu_si128(reinterpret_cast<const __m128i *>(fullMap)));
         auto high = _mm512_broadcast_i32x4(_mm_loadu_si128(reinterpret_cast<const __m128i *>(fullMap + 16)));
-        auto correction = [&](__m512i v) {
+        auto correction = [&](__m512i v) __attribute__((always_inline)) {
             auto i = _mm512_min_epu8(_mm512_avg_epu8(v, zero), _mm512_set1_epi8(31));
             auto x = _mm512_shuffle_epi8(low, i);
             return _mm512_mask_shuffle_epi8(x, _mm512_cmpgt_epi8_mask(i, _mm512_set1_epi8(15)), high, i);
         };
-        auto box = [&](__m512i a, __m512i b) {
+        auto box = [&](__m512i a, __m512i b) __attribute__((always_inline)) {
             auto sum = _mm512_add_epi8(a, b);
             auto gap = _mm512_abs_epi8(_mm512_sub_epi8(b, a));
             return _mm512_subs_epu8(_mm512_add_epi8(_mm512_min_epu8(a, b), correction(sum)), correction(gap));
         };
-        auto magnitude = [](__m512i x) { return _mm512_min_epu8(_mm512_abs_epi8(x), _mm512_set1_epi8(127)); };
+        auto magnitude = [](__m512i x) __attribute__((always_inline)) {
+            return _mm512_min_epu8(_mm512_abs_epi8(x), _mm512_set1_epi8(127));
+        };
         for (int l = 0; l < z; l += 64) {
             auto *m = msg + first * z + l;
             auto a = _mm512_set1_epi8(127), u = a, v = a, sign = zero;
@@ -1198,23 +1201,25 @@
         auto *table = precise ? fullMap : halfMap;
         auto low = _mm512_broadcast_i32x4(_mm_loadu_si128(reinterpret_cast<const __m128i *>(table)));
         auto high = _mm512_broadcast_i32x4(_mm_loadu_si128(reinterpret_cast<const __m128i *>(table + 16)));
-        auto correction = [&](W v) {
+        auto correction = [&](W v) __attribute__((always_inline)) {
             if constexpr (precise)
                 v = _mm512_avg_epu8(v, zero);
             auto y = _mm512_min_epu8(v, _mm512_set1_epi8(31));
             auto u = _mm512_shuffle_epi8(low, y);
             return _mm512_mask_shuffle_epi8(u, _mm512_cmpgt_epi8_mask(y, _mm512_set1_epi8(15)), high, y);
         };
-        auto box = [&](W a, W b) {
+        auto box = [&](W a, W b) __attribute__((always_inline)) {
             auto plus = correction(_mm512_add_epi8(a, b));
             auto less = correction(_mm512_abs_epi8(_mm512_sub_epi8(a, b)));
             return _mm512_subs_epu8(_mm512_min_epu8(a, b), _mm512_sub_epi8(less, plus));
         };
-        auto mag = [](W a) { return _mm512_min_epu8(_mm512_abs_epi8(a), _mm512_set1_epi8(127)); };
+        auto mag = [](W a) __attribute__((always_inline)) {
+            return _mm512_min_epu8(_mm512_abs_epi8(a), _mm512_set1_epi8(127));
+        };
         for (int l = 0; l < z; l += 64) {
             auto *m = msg + first * z + l;
             W sign = zero;
-            auto grab = [&](int j) {
+            auto grab = [&](int j) __attribute__((always_inline)) {
                 auto *src = rotating ? x + link[j].src + l : x + location(first + j, l);
                 auto *next = rotating ? src + 32 : x + location(first + j, l + 32);
                 auto *dst = rotating ? x + link[j].dst + l : src;
@@ -1230,7 +1235,7 @@
                 sign = _mm512_xor_si512(sign, q);
                 return q;
             };
-            auto put = [&](int j, W in, W v) {
+            auto put = [&](int j, W in, W v) __attribute__((always_inline)) {
                 auto *dst = rotating ? x + link[j].dst + l : x + location(first + j, l);
                 auto *end = rotating ? dst + 32 : x + location(first + j, l + 32);
                 auto neg = _mm512_movepi8_mask(_mm512_xor_si512(sign, in));
@@ -1263,15 +1268,15 @@
                 put(3, t, box(c, left));
             } else if constexpr (D == 5) {
                 auto t = grab(3), u = grab(4), d = mag(t), e = mag(u);
-                auto lo = [](W w0, W w1) { return _mm512_min_epu8(w0, w1); };
-                auto hi = [](W w0, W w1) { return _mm512_max_epu8(w0, w1); };
+                auto lo = [](W w0, W w1) __attribute__((always_inline)) { return _mm512_min_epu8(w0, w1); };
+                auto hi = [](W w0, W w1) __attribute__((always_inline)) { return _mm512_max_epu8(w0, w1); };
                 auto ab = lo(a, b), left = lo(ab, c), right = lo(d, e);
                 auto am = lo(hi(a, b), hi(ab, c)), bm = hi(d, e);
                 auto low0 = lo(left, right), high0 = hi(left, right), mid = lo(am, bm);
                 auto second = lo(high0, mid), third = lo(lo(hi(high0, mid), hi(am, bm)), hi(hi(a, b), c));
                 auto both = box(low0, second), rest = box(both, third), one = box(second, third),
                      two = box(low0, third);
-                auto value = [&](W w0) {
+                auto value = [&](W w0) __attribute__((always_inline)) {
                     auto v = _mm512_mask_mov_epi8(rest, _mm512_cmpeq_epi8_mask(w0, third), both);
                     v = _mm512_mask_mov_epi8(v, _mm512_cmpeq_epi8_mask(w0, second), two);
                     return _mm512_mask_mov_epi8(v, _mm512_cmpeq_epi8_mask(w0, low0), one);
@@ -1308,7 +1313,7 @@
     }
 #endif
 
-    __attribute__((noinline)) void update() const {
+    __attribute__((noinline)) void update(bool reverse = false) const {
         if (b.K > b.P) {
             for (int r = 0; r < b.rows(); ++r) {
                 int i = b.start[r], d = b.start[r + 1] - i;
@@ -1332,7 +1337,8 @@
             }
             return;
         }
-        for (int r = 0; r < b.rows(); ++r) {
+        for (int row = 0; row < b.rows(); ++row) {
+            int r = reverse ? b.rows() - 1 - row : row;
             int i = b.start[r], d = b.start[r + 1] - i;
 #ifdef WIDE
             if (b.E) {
@@ -1358,9 +1364,10 @@
         }
     }
 
-    // Rank uncertain variables at a shared checkpoint. Shortened and
-    // punctured positions have the same eligibility as in the general search.
-    __attribute__((noinline)) void choose(const Byte *votes, int *pick, int wanted, int scale) const {
+    // Rank uncertain variables at a shared checkpoint by static column degree
+    // and posterior magnitude. Shortened and punctured positions have the same
+    // eligibility as in the general search.
+    __attribute__((noinline)) void choose(int *pick, int wanted, int scale) const {
         int score[20]{};
         int degree[max_columns]{};
         for (int j = 0; j < b.size(); ++j)
@@ -1368,11 +1375,11 @@
         for (int c = in.first; c < b.cols(); ++c) {
             if (c >= b.K + b.P - b.E && c < b.K + b.P)
                 continue;
-            int bonus = b.E || b.K > b.P ? degree[c] * 37 * scale / 4 : 0;
+            int bonus = degree[c] * (b.E || b.K > b.P ? 12 : 9) * scale;
             int length = c < b.K ? smaller(z, in.k - (c - in.first) * z) : z;
             for (int l = 0; l < length; ++l) {
                 int at = position(c * z + l);
-                int value = 32768 + bonus + votes[c * z + l] * 37 * scale - std::abs(int(x[at]));
+                int value = 32768 + bonus - std::abs(int(x[at]));
                 int j = wanted - 1;
                 if (score[j] >= value)
                     continue;
@@ -1390,7 +1397,7 @@
     // A small residual can survive a clipped message. Start from a clean
     // channel state with the full message range and let two questionable
     // decisions vary. Only parity closures are useful here.
-    __attribute__((noinline)) bool settle(Byte *out, Byte *votes, Gate &gate, bool retain) const {
+    __attribute__((noinline)) bool settle(Byte *out, Byte *extra, Gate &gate, bool retain) const {
         auto move = [&]() {
             for (int r = 0; r < b.rows(); ++r)
                 wide_row(b.start[r], b.start[r + 1] - b.start[r], 1);
@@ -1399,22 +1406,21 @@
         const int limit_t = in.n == 16384 || in.n == 32768 ? 2 : 4;
         for (int t = 0; t < limit_t; ++t) {
             if (t && retain)
-                memcpy(x, votes, count);
+                memcpy(x, extra, count);
             else {
                 reset(2);
                 for (int j = 0; j < 64; ++j)
                     move();
             }
             if (!t) {
-                memset(votes, 0, b.cols() * z);
-                if (!residual(votes)) {
+                if (!residual()) {
                     pack(out);
                     if (nominate(out, gate, true))
                         return true;
                 }
-                choose(votes, pick, 2, 2);
+                choose(pick, 2, 2);
                 if (retain)
-                    memcpy(votes, x, count);
+                    memcpy(extra, x, count);
             }
             for (int i = 0; i < 2; ++i) {
                 int at = pick[i];
@@ -1455,8 +1461,69 @@
         return total;
     }
 
-    // A probe changes the reliability of two uncertain variables at
-    // a shared checkpoint. Only parity closures or completed estimates
+    // A byte per check message lets the short-row kernels process a
+    // complete 64-bit lift at once on AVX-512. Keep the posterior wide
+    // so shortening and the change of sign at a probe remain exact.
+#if defined(__GNUC__) && !defined(__clang__)
+    __attribute__((noinline, optimize("no-tree-vectorize", "no-tree-slp-vectorize", "no-store-merging")))
+#else
+    __attribute__((noinline))
+#endif
+    bool retry(Byte *out, Gate &gate) const {
+        auto saved = reinterpret_cast<Byte *>(buf) + work;
+        auto sweep = [&](int length, bool alternate) {
+            for (int j = 0; j < length; ++j) {
+                update(alternate && !(j & 1));
+                if (((j + 1) % 4 == 0 || j + 1 == length) && !residual())
+                    return true;
+            }
+            return false;
+        };
+        reset(b.E ? 2 : 1);
+        if (sweep(b.E ? 56 : 80, false)) {
+            pack(out);
+            if (gate.offer(out))
+                return true;
+        }
+        const int edges = b.size() * z;
+        const int trials = smaller(b.E ? 20 : 16, (265000 + edges / 2) / edges);
+        const int bits = 3;
+        const int group = 8;
+        int pick[12];
+        for (int i = 0; i < 12; ++i) {
+            int z0 = 0;
+#if defined(__GNUC__) && !defined(__clang__)
+            asm("" : "+r"(z0));
+#endif
+            pick[i] = z0;
+        }
+        int wanted = 3 * ((trials + 7) / 8);
+        if (b.E)
+            choose(pick, wanted, 2);
+        else
+            rank(pick, wanted);
+        memcpy(saved, x, count);
+        bool closed = sweep(b.E ? 64 : 80, !b.E);
+        pack(out);
+        if ((closed || gate.opts.verify_cb) && gate.offer(out))
+            return true;
+        for (int trial = 0; trial < trials; ++trial) {
+            memcpy(x, saved, count);
+            for (int i = 0; i < bits; ++i) {
+                int at = pick[bits * (trial / group) + i];
+                x[at] += T((trial >> i & 1) ? -128 : 128);
+                if (rotating || at % pitch < lanes)
+                    x[at + z] = x[at];
+            }
+            if (sweep(b.E ? 64 : 56, !b.E) || (gate.opts.verify_cb && gate.diag.verify_calls < 56)) {
+                pack(out);
+                if (gate.offer(out))
+                    return true;
+            }
+        }
+        return !gate.opts.verify_cb && gate.offer(out);
+    }
+
     // A probe changes the reliability of uncertain variables at
     // a shared checkpoint. Only parity closures or completed estimates
     // reach the candidate gate. The uncertainty score schedules work.
@@ -1491,46 +1558,49 @@
                             : n == 16384 ? 80
                             : n == 32768 ? 96
                                          : 92;
-        const int fullTrials = wide        ? 4
-                               : fast4k    ? (b.E ? 14 : sparse ? 8 : 11)
-                               : n > 32768 ? 1
-                               : n > 16384 ? (sparse || half ? 2 : 3)
-                               : half      ? 4
+        int copies = (available - count - scratch) / count;
+        bool discounted = wide && b.K > b.P && gate.opts.verify_cb && copies > 0;
+        const int fullTrials = discounted                   ? 8
+                               : wide                       ? 4
+                               : fast4k                     ? (b.E ? 14 : sparse ? 8 : 11)
+                               : n > 32768                  ? 1
+                               : n > 16384                  ? (sparse || half ? 2 : 3)
+                               : half                       ? 4
                                : (n == 8192 && (b.E || high78)) ? 3
                                                                 : 2;
-        const int probes = wide                  ? 42
-                           : fast4k              ? (b.E ? 48 : sparse ? 40 : high78 ? 60 : 54)
-                           : n > 16384 || half   ? fullTrials
-                           : sparse              ? (b.E ? (n == 8192 ? 20 : 18) : (n == 8192 ? 14 : 9))
+        const int probes = discounted              ? 40
+                           : wide                  ? 42
+                           : fast4k                ? (b.E ? 48 : sparse ? 40 : high78 ? 60 : 54)
+                           : n > 16384 || half     ? fullTrials
+                           : sparse                ? (b.E ? (n == 8192 ? 20 : 18) : (n == 8192 ? 14 : 9))
                            : (high78 && n == 8192) ? 16
                            : n == 8192             ? 12
                                                    : 10;
         const int keep = probes > fullTrials
                              ? (wide ? 5 : fast4k ? 6 : b.E ? 4 : ((n == 8192 && (sparse || high78)) ? 4 : 3))
                              : 0;
-        const int sprint = wide                          ? 11
-                           : fast4k                      ? 11
+        const int sprint = wide                            ? 11
+                           : fast4k                        ? 11
                            : (n == 8192 && sparse && !b.E) ? 13
-                           : (n == 16384 && b.K > b.P)   ? 20
-                                                         : 18;
-        const int length = wide          ? 64
-                           : fast4k      ? (sparse && !b.E ? 70 : 68)
-                           : half        ? 116
-                           : n > 32768   ? (sparse ? 116 : 92)
-                           : n == 32768  ? (sparse ? 116 : (high78 ? 84 : 96))
-                           : sparse      ? (b.E ? (n == 8192 ? 84 : 94) : (n == 8192 ? 78 : 76))
+                           : (n == 16384 && b.K > b.P)     ? 20
+                                                           : 18;
+        const int length = wide                    ? 64
+                           : fast4k                ? (sparse && !b.E ? 70 : 68)
+                           : half                  ? 116
+                           : n > 32768             ? (sparse ? 116 : 92)
+                           : n == 32768            ? (sparse ? 116 : (high78 ? 84 : 96))
+                           : sparse                ? (b.E ? (n == 8192 ? 84 : 94) : (n == 8192 ? 78 : 76))
                            : (high78 && n == 8192) ? 90
                            : n == 16384            ? (high78 ? 78 : (b.K <= 4 * b.P ? 72 : 80))
                                                    : 82;
         if (count + scratch + b.cols() * z > available)
             return done(single && gate.offer(out));
-        Byte *votes = reinterpret_cast<Byte *>(buf) + scratch;
-        int copies = (available - count - scratch) / count;
+        Byte *extra = reinterpret_cast<Byte *>(buf) + scratch;
         const bool primary_done = gate.opts.verify_cb || b.K != b.P;
         bool near_end = fast4k && !wide && primary_done && b.K != b.P && failures(65) <= 64;
         bool near_primary = !wide && (near_tier || near_end);
         T *post_primary = (!wide && near_end && gate.opts.verify_cb && keep + 2 <= copies)
-                              ? reinterpret_cast<T *>(votes + (keep + 1) * count)
+                              ? reinterpret_cast<T *>(extra + (keep + 1) * count)
                               : nullptr;
         if (post_primary) {
             for (int c = 0; c < b.cols(); ++c) {
@@ -1556,20 +1626,21 @@
             }
             return false;
         };
+        if (discounted)
+            memcpy(extra, x, count);
         if (visit(0, checkpoint))
             return done(true);
-        memset(votes, 0, b.cols() * z);
-        int unresolved = residual(votes);
-        const int bits = fast4k ? 4 : 2;
+        int unresolved = failures(65);
+        const int bits = discounted ? 3 : fast4k ? 4 : 2;
         const int span = 1 << bits;
         int pick[20]{};
         if (wide)
-            rank(votes, pick, bits * ((probes + span - 1) / span));
+            rank(pick, bits * ((probes + span - 1) / span),
+                 discounted ? reinterpret_cast<const T *>(extra) : nullptr);
         else
-            choose(votes, pick, bits * ((probes + span - 1) / span), scale);
-        // Once the votes are consumed, use the rest of the arena
-        // for a checkpoint and as many live probes as will fit.
-        T *saved = copies > 0 ? reinterpret_cast<T *>(votes) : nullptr;
+            choose(pick, bits * ((probes + span - 1) / span), scale);
+        // Use the rest of the arena for a checkpoint and as many live probes as will fit.
+        T *saved = copies > 0 ? reinterpret_cast<T *>(extra) : nullptr;
         if (saved)
             memcpy(saved, x, count);
         if (visit(checkpoint, initial))
@@ -1584,7 +1655,7 @@
                     (wide ? (near_tier || unresolved <= 64 || failures(65) <= 64)
                           : (near_primary || close || unresolved <= 40 || failures(40) <= 40));
         if (wide && near && gate.opts.verify_cb && keep + 2 <= copies) {
-            post_primary = reinterpret_cast<T *>(votes + (keep + 1) * count);
+            post_primary = reinterpret_cast<T *>(extra + (keep + 1) * count);
             for (int c = 0; c < b.cols(); ++c)
                 memcpy(post_primary + c * z, x + c * pitch + z - map.cut[c], z * sizeof(T));
         }
@@ -1627,7 +1698,7 @@
             };
             Trial group[6];
             int filled = 0;
-            auto store = [&](int i) { return votes + (i + 1) * count; };
+            auto store = [&](int i) { return extra + (i + 1) * count; };
             for (int t = fullTrials; t < probes; ++t) {
                 start(t);
                 if (visit(0, sprint))
@@ -1668,7 +1739,7 @@
         }
         if (close) {
             Decoder<int16_t> exact(in, reinterpret_cast<Byte *>(x), map);
-            if (exact.settle(out, votes, gate, saved != nullptr))
+            if (exact.settle(out, extra, gate, saved != nullptr))
                 return done(true);
         }
         if (near) {
@@ -1721,7 +1792,7 @@
                         break;
                 }
             }
-            if (wide && !gate.opts.verify_cb && exact.settle(out, votes, gate, false))
+            if (wide && !gate.opts.verify_cb && exact.settle(out, extra, gate, false))
                 return true;
             return single && gate.offer(out);
         }

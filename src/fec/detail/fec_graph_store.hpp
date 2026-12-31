@@ -29,6 +29,28 @@ struct Graph {
 };
 extern const Graph bank[];
 
+// Stride 3 is invertible modulo 256 and all 97-byte
+// erasure windows peel on the expanded graph.
+inline constexpr Graph half_z64_graph =
+#include "fec_half_z64_graph.inl"
+;
+
+struct Orientation {
+    uint8_t shift[34]{}, delta[108]{};
+};
+inline constexpr Orientation half_z64_layout = [] {
+    Orientation layout{};
+    for (int i = 0; i < 108; ++i)
+        layout.shift[half_z64_graph.edge[i].col] = half_z64_graph.edge[i].shift;
+    for (int i = 0; i < 108; ++i) {
+        auto [c, s] = half_z64_graph.edge[i];
+        layout.delta[i] = (s - layout.shift[c]) & 63;
+        layout.shift[c] = s;
+    }
+    return layout;
+}();
+
+
 namespace variable {
 struct Socket {
     uint8_t col, shift;

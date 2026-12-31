@@ -4,9 +4,15 @@ Start with two numbers. **n** is the number of bits you can transmit, and **k** 
 
 [Build](#build-and-link) · [C99](#c99-quick-start) · [C++20](#c20-quick-start) · [Buffers](#buffers-and-readings) · [Effort](#max-effort) · [Verification](#verification-and-diagnostics) · [Long frames](#long-frames) · [Helpers](#framing-and-channel-helpers)
 
+## Choose matching endpoints
+
+For a 1,024-bit frame, 256 message bits select the extended convolutional code and 257 select sparse checks. Through 2,048 bits, frames with more than 256 message bits and at least three transmitted bits per message bit use a single lifted low-rate graph. Above 2,048 bits, payloads of 2 through 160 bits fold into a repeated short code or a terminated trellis, while larger dimensions use quasi-cyclic parity checks. Repetition, single parity and identity take precedence at the boundaries. Compare `bobcat_wire_fingerprint(n, k)` at both ends and rebuild saved plans whenever a binary changes. The receiver handles the wire permutation. Pass samples in transmission order.
+
+The freestanding build accepts `BOBCAT_MAX_BLOCK=256` for a small-block profile. This excludes the extended trellis and sparse graphs. Set `BOBCAT_ENABLE_REGIME_SHORT=OFF` for a trellis-only receiver.
+
 ## Build and link
 
-The [C99 API](../include/bobcat/bobcat.h) has [18 exports](../abi/exports.txt) under `BOBCAT_1.0`. The [C++20 wrapper](../include/bobcat/bobcat.hpp) calls that same ABI. Use CMake 3.22 or newer with C and C++20 compilers.
+The [C99 API](../include/bobcat/bobcat.h) has [23 exports](../abi/exports.txt) under `BOBCAT_1.0`. The [C++20 wrapper](../include/bobcat/bobcat.hpp) calls that same ABI. Use CMake 3.22 or newer with C and C++20 compilers.
 
 ```sh
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
@@ -152,6 +158,8 @@ Call `bobcat_scratch_bytes(n, k, opts.effort, opts.flags)` with the options you 
 | All other frames | 524,288 | `bobcat::WorkspaceL2` |
 
 Use `bobcat::WorkspaceView` to borrow aligned storage. Keep large buffers off small thread stacks and give concurrent calls separate scratch. Encoding needs only the message and wire buffers.
+
+For folded payloads of 2 through 160 bits above 2,048 wire bits, `BOBCAT_FLAG_LOW_RAM_32K` preserves the exact search order of full memory by recomputing merge differences from stored decisions. For a single candidate on short frames through 96 bits, the decoder stops as soon as the channel metric proves a unique best codeword; keep a verifier enabled whenever corrupted frames must be withheld.
 
 ## Max effort
 

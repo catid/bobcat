@@ -1040,145 +1040,6 @@ struct BchFixedLarge {
 
 } // namespace bch_large
 
-namespace plotkin_ctrl64 {
-
-struct StripeGeom {
-    int n_b, k_b, n_off, k_off;
-};
-
-static std::vector<StripeGeom> make_stripes(int n, int k) {
-    int B = (n + 2047) / 2048;
-    std::vector<StripeGeom> st(B);
-    int no = 0, ko = 0;
-    for (int b = 0; b < B; ++b) {
-        int nb = n / B + (b < (n % B));
-        int kb = k / B + (b < (k % B));
-        st[b] = {nb, kb, no, ko};
-        no += nb;
-        ko += kb;
-    }
-    return st;
-}
-
-static void encode(int n, int k, const uint8_t *msg, uint8_t *cw) {
-    std::memset(cw, 0, (n + 7) >> 3);
-    auto st = make_stripes(n, k);
-    for (const auto &s : st) {
-        std::vector<uint8_t> m_b((s.k_b + 7) >> 3, 0), c_b((s.n_b + 7) >> 3, 0);
-        for (int i = 0; i < s.k_b; ++i)
-            if (get_bit(msg, s.k_off + i))
-                set_bit(m_b.data(), i, 1);
-        require(bobcat_encode(s.n_b, s.k_b, m_b.data(), c_b.data()) == BOBCAT_OK);
-        for (int i = 0; i < s.n_b; ++i)
-            if (get_bit(c_b.data(), i))
-                set_bit(cw, s.n_off + i, 1);
-    }
-}
-
-struct StripeCand {
-    int cost;
-    std::vector<uint8_t> msg;
-};
-struct CollectCtx {
-    int n_b, k_b;
-    const int8_t *llr_b;
-    std::vector<StripeCand> *list;
-};
-
-static bool collect_cb(const uint8_t *cand_msg, uint32_t k_bits, void *ctx_p) {
-    auto *ctx = static_cast<CollectCtx *>(ctx_p);
-    int kb = (k_bits + 7u) >> 3u;
-    std::vector<uint8_t> m(cand_msg, cand_msg + kb);
-    if (k_bits & 7u)
-        m[kb - 1] &= uint8_t((1u << (k_bits & 7u)) - 1u);
-    std::vector<uint8_t> cw((ctx->n_b + 7) >> 3, 0);
-    require(k_bits == uint32_t(ctx->k_b) &&
-            bobcat_encode(ctx->n_b, ctx->k_b, m.data(), cw.data()) == BOBCAT_OK);
-    int cost = 0;
-    for (int i = 0; i < ctx->n_b; ++i)
-        if (get_bit(cw.data(), i) != (ctx->llr_b[i] < 0))
-            cost += std::abs(int(ctx->llr_b[i]));
-    ctx->list->push_back({cost, std::move(m)});
-    return false;
-}
-
-static void decode(int n, int k, const int8_t *llr, void *scratch64, VerifyGate &gate) {
-    auto st = make_stripes(n, k);
-    const int B = (int)st.size();
-    std::vector<std::vector<StripeCand>> lists(B);
-
-    for (int b = 0; b < B; ++b) {
-        auto &s = st[b];
-        // The identity API also produces a list when all local proposals are declined.
-        CollectCtx ctx{s.n_b, s.k_b, llr + s.n_off, &lists[b]};
-        bobcat_decode_opts_t opts = bobcat_decode_opts_default();
-        opts.effort = BOBCAT_EFFORT_DEEP;
-        opts.max_verify_calls = 64;
-        opts.verify_cb = collect_cb;
-        opts.verify_ctx = &ctx;
-        std::vector<uint8_t> dummy((s.k_b + 7) / 8, 0);
-        bobcat_diag_t diag{};
-        int rc = bobcat_decode_soft(s.n_b, s.k_b, llr + s.n_off, &opts, scratch64,
-                                    BOBCAT_SCRATCH_MAX_DEFAULT_BYTES, dummy.data(), &diag);
-        require(rc == BOBCAT_ERR_BUDGET_EXHAUSTED || rc == BOBCAT_ERR_UNCORRECTABLE ||
-                rc == BOBCAT_ERR_REJECTED_UNVERIFIED);
-        require(!lists[b].empty() && diag.verify_calls == lists[b].size() && diag.verify_calls <= 64);
-        if (s.k_b == s.n_b)
-            require(lists[b].front().cost == 0);
-        std::stable_sort(lists[b].begin(), lists[b].end(),
-                         [](const StripeCand &a, const StripeCand &c) { return a.cost < c.cost; });
-    }
-
-    auto assemble = [&](const std::vector<int> &idx, uint8_t *out_msg) {
-        std::memset(out_msg, 0, (k + 7) >> 3);
-        for (int b = 0; b < B; ++b) {
-            const auto &mb = lists[b][idx[b]].msg;
-            for (int i = 0; i < st[b].k_b; ++i)
-                if (get_bit(mb.data(), i))
-                    set_bit(out_msg, st[b].k_off + i, 1);
-        }
-    };
-
-    std::vector<uint8_t> whole_msg((k + 7) >> 3, 0);
-    if (gate.cap == 1) {
-        std::vector<int> zeros(B, 0);
-        assemble(zeros, whole_msg.data());
-        gate.offer(whole_msg.data());
-        return;
-    }
-
-    struct Combo {
-        int delta_cost, last_b;
-        std::vector<int> idx;
-        bool operator>(const Combo &o) const {
-            return delta_cost != o.delta_cost ? delta_cost > o.delta_cost : idx > o.idx;
-        }
-    };
-    std::priority_queue<Combo, std::vector<Combo>, std::greater<Combo>> pq;
-    pq.push({0, 0, std::vector<int>(B, 0)});
-    int emitted = 0;
-    while (!pq.empty() && emitted < 64) {
-        auto cur = pq.top();
-        pq.pop();
-        ++emitted;
-        assemble(cur.idx, whole_msg.data());
-        if (gate.offer(whole_msg.data()))
-            return;
-        for (int b = cur.last_b; b < B; ++b) {
-            if (b > cur.last_b && cur.idx[b] != 0)
-                continue;
-            int r = cur.idx[b];
-            if (r + 1 < (int)lists[b].size()) {
-                auto nxt = cur.idx;
-                nxt[b] = r + 1;
-                int add = lists[b][r + 1].cost - lists[b][r].cost;
-                pq.push({cur.delta_cost + add, b, std::move(nxt)});
-            }
-        }
-    }
-}
-
-} // namespace plotkin_ctrl64
 struct ExactCbCtx {
     const uint8_t *truth;
     uint32_t kb;
@@ -1195,7 +1056,6 @@ enum class Kind {
     REG_R6_DV4,
     BCH_CHASE16,
     BCH_CHASE64,
-    PLOTKIN_STRIPE,
     BOBCAT_REF,
     SLOPE3,
     SLOPE4
@@ -1219,8 +1079,6 @@ static const char *kind_name(Kind k) {
         return "eBCH_FixedChase2_16";
     case Kind::BCH_CHASE64:
         return "eBCH_FixedChase2_64";
-    case Kind::PLOTKIN_STRIPE:
-        return "Plotkin2048_Stripe";
     case Kind::BOBCAT_REF:
         return "Bobcat_7203e8f";
     }
@@ -1262,8 +1120,6 @@ struct Eng {
             reg->encode(msg, cw);
         else if (bch)
             bch->encode(msg, cw);
-        else if (kind == Kind::PLOTKIN_STRIPE)
-            plotkin_ctrl64::encode(n, k, msg, cw);
         else
             require(bobcat_encode(n, k, msg, cw) == BOBCAT_OK);
     }
@@ -1292,8 +1148,6 @@ struct Eng {
             bch->decode_fixed_chase(llr, 4, gate);
         else if (kind == Kind::BCH_CHASE64)
             bch->decode_fixed_chase(llr, 6, gate);
-        else
-            plotkin_ctrl64::decode(n, k, llr, sc64, gate);
         require(gate.calls <= cap && (cap != 1 || gate.accepted));
         return gate.accepted;
     }
@@ -1312,13 +1166,13 @@ int main(int argc, char **argv) {
     require((cap == 1 || cap == 64) && db >= 0 && db <= 2000 && start > 140000000 && start <= 2000000000 &&
             frames >= 1 && frames <= 100000);
     int option = 0;
-    while (option <= 9 && std::strcmp(argv[3], kind_name(Kind(option))))
+    while (option <= int(Kind::SLOPE4) && std::strcmp(argv[3], kind_name(Kind(option))))
         ++option;
-    require(option <= 9);
+    require(option <= int(Kind::SLOPE4));
     auto kind = Kind(option);
     if (n - k < 16 || n == 2048)
-        require(kind == Kind::BOBCAT_REF || kind == Kind::PLOTKIN_STRIPE);
-    // The control label and the short stripe decoder refer to this
+        require(kind == Kind::BOBCAT_REF);
+    // The control label refers to this
     // exact build. Reject accidental linkage to the candidate archive.
     if (bobcat_wire_fingerprint(4096, 3968) != 0xe6ed950308391e60ULL) {
         std::fprintf(stderr, "Build the controls against the 7203e8f archive\n");
@@ -1388,7 +1242,7 @@ int main(int argc, char **argv) {
     std::sort(times.begin(), times.end());
     auto r = e.reg.get();
     auto b = e.bch.get();
-    int stripes = kind == Kind::PLOTKIN_STRIPE ? (n + 2047) / 2048 : 0;
+    constexpr int stripes = 0;
     std::printf("%d,%d,%s,%d,%d,%d,%d,%d,%d,%d,%d,%d,%llu,%d,%d,%d,%d,%.3f,%.3f,%016llx\n", n, k,
                 kind_name(kind), cap, db, start, frames, lost, r ? r->R : 0, r ? r->dv : 0, r ? r->Z : 0,
                 r ? r->R * r->Z - (n - k) : 0, r ? static_cast<unsigned long long>(r->circuits4) : 0ULL,

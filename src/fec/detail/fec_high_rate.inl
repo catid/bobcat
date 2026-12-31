@@ -31,6 +31,31 @@ struct Receiver {
     int cost[64];
     Word sent = 0;
 
+    // Keep all unsaturated columns and the first complete window of
+    // saturated ties. Extra trials can perturb a key by at most 58.
+    // Fall back to the full stable sort if a discarded tie could enter.
+    struct Columns {
+        static constexpr int capacity = 7168, window = 4096 + 64;
+        Word data[capacity];
+        Word *hi = nullptr;
+        Bits syndrome;
+        Id index[capacity];
+        int count, saturated, weak;
+        void add(int i, Bits h, int mag) {
+            if (mag == 127 && saturated++ >= window)
+                return;
+            if (count < capacity) {
+                index[count] = Id(i);
+                data[count] = h.lo;
+                if (hi)
+                    hi[count] = h.hi;
+                weak += mag <= 112;
+            }
+            ++count;
+        }
+    };
+    Columns *columns = nullptr;
+
     Receiver(int n, int k, const Channel &y, Gate &gate, Arena &mem, bool low)
         : n(n), k(k), p(n - k), y(y), gate(gate), single(!gate.opts.verify_cb || gate.cap == 1),
           word(mem.take<Byte>(bytes(n))) {
@@ -210,7 +235,20 @@ static __attribute__((noinline)) bool direct(Receiver &f, bool greedy) {
                 cost = c;
             }
         };
-        if (algebraic(f.n, f.k)) {
+        if (f.columns) {
+            auto &c = *f.columns;
+            c.syndrome = {s[0], f.p > 64 ? s[1] : 0};
+            c.count = c.saturated = c.weak = 0;
+            BCH(f.n, f.k).data(f.k, [&](int i, Bits h) {
+                c.add(i, h, std::abs(f.y[i]));
+                if (h.lo == s[0] && (f.p <= 64 || h.hi == s[1]))
+                    test(i);
+            });
+            for (int r = 0; r < f.p; ++r)
+                c.add(f.k + r, Bits::unit(r), std::abs(f.y[f.k + r]));
+            if (weight == 1 && f.single)
+                test(f.k + (s[0] ? first_set64(s[0]) : 64 + first_set64(s[1])));
+        } else if (algebraic(f.n, f.k)) {
             BCH(f.n, f.k).data(f.k, [&](int i, Bits h) {
                 if (h.lo == s[0] && h.hi == s[1])
                     test(i);
@@ -381,7 +419,9 @@ struct Beliefs {
                                      16, 16, 16, 15, 15, 14, 13, 12, 11, 10, 9,  9,  8,  7,  7,  6,
                                      6,  6,  5,  5,  5,  4,  3,  2,  2,  1,  1,  1,  1,  1,  0,  0};
     static int lookup(int v) { return phi[std::min(std::abs(v), 63)]; }
-    static int invert(int t) { return inv[std::min({t, 16 + (t >> 3), 32 + (t >> 5), 48 + (t >> 7), 63})]; }
+    static constexpr int invert(int t) {
+        return inv[std::min({t, 16 + (t >> 3), 32 + (t >> 5), 48 + (t >> 7), 63})];
+    }
 #ifdef WIDE
     static __m512i lookup32(__m512i q) {
         auto mag = _mm512_min_epi16(_mm512_abs_epi16(q), _mm512_set1_epi16(63));
@@ -469,10 +509,12 @@ struct Beliefs {
         __m256i hi_b = _mm256_shuffle_epi8(ld256_tbl(tb->high), m0);
         __m256i d = _mm256_sub_epi8(u, ld256_tbl(tb->c16_8));
         lo_b = _mm256_or_si256(
-            lo_b, _mm256_shuffle_epi8(ld256_tbl(tb->lo[1]), _mm256_or_si256(d, _mm256_cmpgt_epi8(d, ld256_tbl(tb->c15)))));
+            lo_b, _mm256_shuffle_epi8(ld256_tbl(tb->lo[1]),
+                                      _mm256_or_si256(d, _mm256_cmpgt_epi8(d, ld256_tbl(tb->c15)))));
         d = _mm256_sub_epi8(d, ld256_tbl(tb->c16_8));
         lo_b = _mm256_or_si256(
-            lo_b, _mm256_shuffle_epi8(ld256_tbl(tb->lo[2]), _mm256_or_si256(d, _mm256_cmpgt_epi8(d, ld256_tbl(tb->c15)))));
+            lo_b, _mm256_shuffle_epi8(ld256_tbl(tb->lo[2]),
+                                      _mm256_or_si256(d, _mm256_cmpgt_epi8(d, ld256_tbl(tb->c15)))));
         d = _mm256_sub_epi8(d, ld256_tbl(tb->c16_8));
         lo_b = _mm256_or_si256(lo_b, _mm256_shuffle_epi8(ld256_tbl(tb->lo[3]), d));
         return _mm256_unpacklo_epi8(lo_b, hi_b);
@@ -482,22 +524,23 @@ struct Beliefs {
 #if defined(__GNUC__) && !defined(__clang__)
         __asm__("" : "+r"(tb));
 #endif
-        alignas(32) static constexpr Soft kDamp[16] = {
-            damp, damp, damp, damp, damp, damp, damp, damp,
-            damp, damp, damp, damp, damp, damp, damp, damp};
+        alignas(32) static constexpr Soft kDamp[16] = {damp, damp, damp, damp, damp, damp, damp, damp,
+                                                       damp, damp, damp, damp, damp, damp, damp, damp};
         __m256i i = _mm256_min_epi16(t, ld256_tbl(tb->c63));
         i = _mm256_min_epi16(i, _mm256_add_epi16(_mm256_srli_epi16(t, 3), ld256_tbl(tb->c16)));
         i = _mm256_min_epi16(i, _mm256_add_epi16(_mm256_srli_epi16(t, 5), ld256_tbl(tb->c32)));
         i = _mm256_min_epi16(i, _mm256_add_epi16(_mm256_srli_epi16(t, 7), ld256_tbl(tb->c48)));
         __m256i u = _mm256_packus_epi16(i, i);
-        __m256i mag_b = _mm256_shuffle_epi8(
-            ld256_tbl(tb->inv[0]), _mm256_or_si256(u, _mm256_cmpgt_epi8(u, ld256_tbl(tb->c15))));
+        __m256i mag_b = _mm256_shuffle_epi8(ld256_tbl(tb->inv[0]),
+                                            _mm256_or_si256(u, _mm256_cmpgt_epi8(u, ld256_tbl(tb->c15))));
         __m256i d = _mm256_sub_epi8(u, ld256_tbl(tb->c16_8));
         mag_b = _mm256_or_si256(
-            mag_b, _mm256_shuffle_epi8(ld256_tbl(tb->inv[1]), _mm256_or_si256(d, _mm256_cmpgt_epi8(d, ld256_tbl(tb->c15)))));
+            mag_b, _mm256_shuffle_epi8(ld256_tbl(tb->inv[1]),
+                                       _mm256_or_si256(d, _mm256_cmpgt_epi8(d, ld256_tbl(tb->c15)))));
         d = _mm256_sub_epi8(d, ld256_tbl(tb->c16_8));
         mag_b = _mm256_or_si256(
-            mag_b, _mm256_shuffle_epi8(ld256_tbl(tb->inv[2]), _mm256_or_si256(d, _mm256_cmpgt_epi8(d, ld256_tbl(tb->c15)))));
+            mag_b, _mm256_shuffle_epi8(ld256_tbl(tb->inv[2]),
+                                       _mm256_or_si256(d, _mm256_cmpgt_epi8(d, ld256_tbl(tb->c15)))));
         d = _mm256_sub_epi8(d, ld256_tbl(tb->c16_8));
         mag_b = _mm256_or_si256(mag_b, _mm256_shuffle_epi8(ld256_tbl(tb->inv[3]), d));
         __m256i mag = _mm256_unpacklo_epi8(mag_b, _mm256_setzero_si256());
@@ -556,11 +599,11 @@ struct Beliefs {
         __m128i lo_b = _mm_shuffle_epi8(ld128_tbl(tb->lo[0]), m0);
         __m128i hi_b = _mm_shuffle_epi8(ld128_tbl(tb->high), m0);
         __m128i d = _mm_sub_epi8(u, ld128_tbl(tb->c16_8));
-        lo_b = _mm_or_si128(
-            lo_b, _mm_shuffle_epi8(ld128_tbl(tb->lo[1]), _mm_or_si128(d, _mm_cmpgt_epi8(d, ld128_tbl(tb->c15)))));
+        lo_b = _mm_or_si128(lo_b, _mm_shuffle_epi8(ld128_tbl(tb->lo[1]),
+                                                   _mm_or_si128(d, _mm_cmpgt_epi8(d, ld128_tbl(tb->c15)))));
         d = _mm_sub_epi8(d, ld128_tbl(tb->c16_8));
-        lo_b = _mm_or_si128(
-            lo_b, _mm_shuffle_epi8(ld128_tbl(tb->lo[2]), _mm_or_si128(d, _mm_cmpgt_epi8(d, ld128_tbl(tb->c15)))));
+        lo_b = _mm_or_si128(lo_b, _mm_shuffle_epi8(ld128_tbl(tb->lo[2]),
+                                                   _mm_or_si128(d, _mm_cmpgt_epi8(d, ld128_tbl(tb->c15)))));
         d = _mm_sub_epi8(d, ld128_tbl(tb->c16_8));
         lo_b = _mm_or_si128(lo_b, _mm_shuffle_epi8(ld128_tbl(tb->lo[3]), d));
         return _mm_unpacklo_epi8(lo_b, hi_b);
@@ -576,14 +619,14 @@ struct Beliefs {
         i = _mm_min_epi16(i, _mm_add_epi16(_mm_srli_epi16(t, 5), ld128_tbl(tb->c32)));
         i = _mm_min_epi16(i, _mm_add_epi16(_mm_srli_epi16(t, 7), ld128_tbl(tb->c48)));
         __m128i u = _mm_packus_epi16(i, i);
-        __m128i mag_b = _mm_shuffle_epi8(
-            ld128_tbl(tb->inv[0]), _mm_or_si128(u, _mm_cmpgt_epi8(u, ld128_tbl(tb->c15))));
+        __m128i mag_b =
+            _mm_shuffle_epi8(ld128_tbl(tb->inv[0]), _mm_or_si128(u, _mm_cmpgt_epi8(u, ld128_tbl(tb->c15))));
         __m128i d = _mm_sub_epi8(u, ld128_tbl(tb->c16_8));
-        mag_b = _mm_or_si128(
-            mag_b, _mm_shuffle_epi8(ld128_tbl(tb->inv[1]), _mm_or_si128(d, _mm_cmpgt_epi8(d, ld128_tbl(tb->c15)))));
+        mag_b = _mm_or_si128(mag_b, _mm_shuffle_epi8(ld128_tbl(tb->inv[1]),
+                                                     _mm_or_si128(d, _mm_cmpgt_epi8(d, ld128_tbl(tb->c15)))));
         d = _mm_sub_epi8(d, ld128_tbl(tb->c16_8));
-        mag_b = _mm_or_si128(
-            mag_b, _mm_shuffle_epi8(ld128_tbl(tb->inv[2]), _mm_or_si128(d, _mm_cmpgt_epi8(d, ld128_tbl(tb->c15)))));
+        mag_b = _mm_or_si128(mag_b, _mm_shuffle_epi8(ld128_tbl(tb->inv[2]),
+                                                     _mm_or_si128(d, _mm_cmpgt_epi8(d, ld128_tbl(tb->c15)))));
         d = _mm_sub_epi8(d, ld128_tbl(tb->c16_8));
         mag_b = _mm_or_si128(mag_b, _mm_shuffle_epi8(ld128_tbl(tb->inv[3]), d));
         __m128i mag = _mm_unpacklo_epi8(mag_b, _mm_setzero_si128());
@@ -625,8 +668,7 @@ struct Beliefs {
         i = wasm_i16x8_min(i, wasm_i16x8_add(wasm_u16x8_shr(t, 5), wasm_i16x8_splat(32)));
         return wasm_i16x8_min(i, wasm_i16x8_add(wasm_u16x8_shr(t, 7), wasm_i16x8_splat(48)));
     }
-    template <int damp>
-    static inline v128_t finish8_wasm(v128_t mag, v128_t signs, v128_t m0) {
+    template <int damp> static inline v128_t finish8_wasm(v128_t mag, v128_t signs, v128_t m0) {
         const v128_t neg = wasm_i16x8_shr(signs, 15);
         const v128_t h = wasm_i16x8_sub(wasm_v128_xor(mag, neg), neg);
         v128_t d = wasm_i16x8_mul(wasm_i16x8_sub(m0, h), wasm_i16x8_splat(damp));
@@ -634,13 +676,163 @@ struct Beliefs {
         return wasm_i16x8_add(h, wasm_i16x8_shr(d, 4));
     }
 #endif
+#if BOBCAT_FEC_TU_ISA == 1 || BOBCAT_FEC_TU_ISA == 2 || BOBCAT_FEC_TU_ISA == 4 || BOBCAT_FEC_TU_ISA == 5
+    // One posterior per lane. All three tables vanish at index 63,
+    // and only phi needs a high byte (for indices below 12).
+    struct Lanes : BP<Soft> {
+        using Half = Llr __attribute__((vector_size(L)));
+        struct Bytes {
+            alignas(16) Byte low[64]{}, high[16]{};
+            constexpr Bytes(const Soft *t) {
+                for (int i = 0; i < 64; ++i)
+                    low[i] = Byte(t[i]);
+                for (int i = 0; i < 16; ++i)
+                    high[i] = Byte(t[i] >> 8);
+            }
+        };
+        static V extend(const Llr *m) {
+#if BOBCAT_FEC_TU_ISA == 1
+            auto raw = _mm_loadl_epi64(reinterpret_cast<const __m128i *>(m));
+            return (V)_mm_srai_epi16(_mm_unpacklo_epi8(raw, raw), 8);
+#elif BOBCAT_FEC_TU_ISA == 2
+            return (V)_mm256_cvtepi8_epi16(_mm_loadu_si128(reinterpret_cast<const __m128i *>(m)));
+#else
+            Half h;
+            memcpy(&h, m, sizeof h);
+            return __builtin_convertvector(h, V);
+#endif
+        }
+        static void narrow(Llr *m, V q) {
+#if BOBCAT_FEC_TU_ISA == 1
+            auto h = _mm_packs_epi16((__m128i)q, (__m128i)q);
+            _mm_storel_epi64(reinterpret_cast<__m128i *>(m), h);
+#elif BOBCAT_FEC_TU_ISA == 2
+            auto h =
+                _mm_packs_epi16(_mm256_castsi256_si128((__m256i)q), _mm256_extracti128_si256((__m256i)q, 1));
+            _mm_storeu_si128(reinterpret_cast<__m128i *>(m), h);
+#else
+            auto h = __builtin_convertvector(q, Half);
+            memcpy(m, &h, sizeof h);
+#endif
+        }
+        template <bool wide = false> static V read(V index, const Bytes &t) {
+#if BOBCAT_FEC_TU_ISA == 1
+            const Byte *lp = t.low, *hp = t.high;
+            int one16 = 0x10101010, bias70 = 0x70707070, cap63 = 63;
+#if defined(__GNUC__) && !defined(__clang__)
+            __asm__("" : "+r"(lp), "+r"(hp), "+r"(one16), "+r"(bias70), "+r"(cap63));
+#endif
+            __m128i clamped = _mm_min_epi16((__m128i)index, _mm_set1_epi16(short(cap63)));
+            __m128i z = _mm_setzero_si128();
+            __m128i u = _mm_packus_epi16(clamped, z);
+            __m128i c70 = _mm_set1_epi32(bias70), c16 = _mm_set1_epi32(one16);
+            __m128i hi_b = z;
+            if constexpr (wide)
+                hi_b = _mm_shuffle_epi8(_mm_load_si128(reinterpret_cast<const __m128i *>(hp)),
+                                        _mm_adds_epu8(u, c70));
+            __m128i lo_b = _mm_shuffle_epi8(_mm_load_si128(reinterpret_cast<const __m128i *>(lp)),
+                                            _mm_adds_epu8(u, c70));
+            u = _mm_sub_epi8(u, c16);
+            lo_b = _mm_or_si128(lo_b,
+                                _mm_shuffle_epi8(_mm_load_si128(reinterpret_cast<const __m128i *>(lp + 16)),
+                                                 _mm_adds_epu8(u, c70)));
+            u = _mm_sub_epi8(u, c16);
+            lo_b = _mm_or_si128(lo_b,
+                                _mm_shuffle_epi8(_mm_load_si128(reinterpret_cast<const __m128i *>(lp + 32)),
+                                                 _mm_adds_epu8(u, c70)));
+            u = _mm_sub_epi8(u, c16);
+            lo_b = _mm_or_si128(lo_b,
+                                _mm_shuffle_epi8(_mm_load_si128(reinterpret_cast<const __m128i *>(lp + 48)),
+                                                 _mm_adds_epu8(u, c70)));
+            return (V)_mm_unpacklo_epi8(lo_b, hi_b);
+#elif BOBCAT_FEC_TU_ISA == 2
+            const Byte *lp = t.low, *hp = t.high;
+            int one16 = 0x10101010, bias70 = 0x70707070, cap63 = 63;
+#if defined(__GNUC__) && !defined(__clang__)
+            __asm__("" : "+r"(lp), "+r"(hp), "+r"(one16), "+r"(bias70), "+r"(cap63));
+#endif
+            __m256i clamped = _mm256_min_epi16((__m256i)index, _mm256_set1_epi16(short(cap63)));
+            __m256i z = _mm256_setzero_si256();
+            __m256i u = _mm256_packus_epi16(clamped, z);
+            __m256i c70 = _mm256_set1_epi32(bias70), c16 = _mm256_set1_epi32(one16);
+            auto bcast = [](const Byte *p) {
+                return _mm256_broadcastsi128_si256(_mm_load_si128(reinterpret_cast<const __m128i *>(p)));
+            };
+            __m256i hi_b = z;
+            if constexpr (wide)
+                hi_b = _mm256_shuffle_epi8(bcast(hp), _mm256_adds_epu8(u, c70));
+            __m256i lo_b = _mm256_shuffle_epi8(bcast(lp), _mm256_adds_epu8(u, c70));
+            u = _mm256_sub_epi8(u, c16);
+            lo_b = _mm256_or_si256(lo_b, _mm256_shuffle_epi8(bcast(lp + 16), _mm256_adds_epu8(u, c70)));
+            u = _mm256_sub_epi8(u, c16);
+            lo_b = _mm256_or_si256(lo_b, _mm256_shuffle_epi8(bcast(lp + 32), _mm256_adds_epu8(u, c70)));
+            u = _mm256_sub_epi8(u, c16);
+            lo_b = _mm256_or_si256(lo_b, _mm256_shuffle_epi8(bcast(lp + 48), _mm256_adds_epu8(u, c70)));
+            return (V)_mm256_unpacklo_epi8(lo_b, hi_b);
+#elif BOBCAT_FEC_TU_ISA == 4
+            auto j = vqmovun_s16(index);
+            auto x = vqtbl4_u8(vld1q_u8_x4(t.low), j);
+            auto result = vmovl_u8(x);
+            if constexpr (wide)
+                result = vaddq_u16(result, vshll_n_u8(vqtbl1_u8(vld1q_u8(t.high), j), 8));
+            return vreinterpretq_s16_u16(result);
+#else
+            auto j = wasm_u8x16_narrow_i16x8(index, index);
+            auto chunk = [&](int i) {
+                return wasm_i8x16_swizzle(wasm_v128_load(t.low + i), wasm_i8x16_sub(j, wasm_i8x16_splat(i)));
+            };
+            auto x = wasm_v128_or(wasm_v128_or(chunk(0), chunk(16)), wasm_v128_or(chunk(32), chunk(48)));
+            if constexpr (!wide)
+                return (V)wasm_u16x8_extend_low_u8x16(x);
+            auto y = wasm_i8x16_swizzle(wasm_v128_load(t.high), j);
+            return (V)wasm_i8x16_shuffle(x, y, 0, 16, 1, 17, 2, 18, 3, 19, 4, 20, 5, 21, 6, 22, 7, 23);
+#endif
+        }
+        static V lookup(V q) {
+            static constexpr Bytes t(phi);
+            return read<true>(mag(q), t);
+        }
+        static V invert(V t) {
+            static constexpr Bytes table(inv);
+#if BOBCAT_FEC_TU_ISA == 2 && defined(__GNUC__) && !defined(__clang__)
+            int step16 = 16;
+            __asm__("" : "+r"(step16));
+            V c16 = val(step16), c32 = c16 + c16;
+            auto i = lo(t, (t >> 3) + c16);
+            i = lo(i, (t >> 5) + c32);
+            i = lo(i, (t >> 7) + c32 + c16);
+            return read(i, table);
+#else
+            auto i = lo(t, (t >> 3) + val(16));
+            i = lo(i, (t >> 5) + val(32));
+            i = lo(i, (t >> 7) + val(48));
+            return read(i, table);
+#endif
+        }
+        template <int damp> static V update(V t, V sign, V prev) {
+            auto h = invert(t);
+            h = sign < val(0) ? -h : h;
+#if BOBCAT_FEC_TU_ISA == 2 && defined(__GNUC__) && !defined(__clang__)
+            int m15 = 15, dm = damp;
+            __asm__("" : "+r"(m15), "+r"(dm));
+            auto d = (prev - h) * val(dm);
+            return h + ((d + ((d >> 15) & val(m15))) >> 4);
+#else
+            auto d = (prev - h) * val(damp);
+            return h + ((d + ((d >> 15) & val(15))) >> 4);
+#endif
+        }
+    };
+#endif
     template <bool write, int damp>
-#if (BOBCAT_FEC_TU_ISA == 1) || (BOBCAT_FEC_TU_ISA == 2) || (BOBCAT_FEC_TU_ISA == 4) || (BOBCAT_FEC_TU_ISA == 5)
+#if (BOBCAT_FEC_TU_ISA == 1) || (BOBCAT_FEC_TU_ISA == 2) || (BOBCAT_FEC_TU_ISA == 4) ||                      \
+    (BOBCAT_FEC_TU_ISA == 5)
     __attribute__((noinline))
 #endif
     inline Llr *
     pass(int r, Llr *m) const {
-#if (BOBCAT_FEC_TU_ISA == 1) || (BOBCAT_FEC_TU_ISA == 2) || (BOBCAT_FEC_TU_ISA == 4) || (BOBCAT_FEC_TU_ISA == 5)
+#if (BOBCAT_FEC_TU_ISA == 1) || (BOBCAT_FEC_TU_ISA == 2) || (BOBCAT_FEC_TU_ISA == 4) ||                      \
+    (BOBCAT_FEC_TU_ISA == 5)
         static constexpr Tables table;
 #endif
 #if BOBCAT_FEC_TU_ISA == 4
@@ -687,7 +879,8 @@ struct Beliefs {
 #if BOBCAT_FEC_TU_ISA == 2
             for (; j + 16 <= len; j += 16) {
                 __m256i x0 = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(v + j));
-                __m256i prev = _mm256_cvtepi8_epi16(_mm_loadu_si128(reinterpret_cast<const __m128i *>(m + j)));
+                __m256i prev =
+                    _mm256_cvtepi8_epi16(_mm_loadu_si128(reinterpret_cast<const __m128i *>(m + j)));
                 if constexpr (!write) {
                     __m256i q = _mm256_sub_epi16(x0, prev);
                     _mm256_storeu_si256(reinterpret_cast<__m256i *>(v + j), q);
@@ -696,15 +889,14 @@ struct Beliefs {
                         _mm256_xor_si256(_mm256_loadu_si256(reinterpret_cast<const __m256i *>(b + j)), q));
                     __m256i p = lookup16_avx2(q, &table);
                     __m256i mag = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(a + j));
-                    _mm256_storeu_si256(
-                        reinterpret_cast<__m256i *>(a + j),
-                        _mm256_min_epi16(_mm256_add_epi16(mag, p), ld256_tbl(table.c8192)));
+                    _mm256_storeu_si256(reinterpret_cast<__m256i *>(a + j),
+                                        _mm256_min_epi16(_mm256_add_epi16(mag, p), ld256_tbl(table.c8192)));
                 } else {
                     __m256i p = lookup16_avx2(x0, &table);
-                    __m256i t = _mm256_sub_epi16(
-                        _mm256_loadu_si256(reinterpret_cast<const __m256i *>(a + j)), p);
-                    __m256i sgn = _mm256_xor_si256(
-                        _mm256_loadu_si256(reinterpret_cast<const __m256i *>(b + j)), x0);
+                    __m256i t =
+                        _mm256_sub_epi16(_mm256_loadu_si256(reinterpret_cast<const __m256i *>(a + j)), p);
+                    __m256i sgn =
+                        _mm256_xor_si256(_mm256_loadu_si256(reinterpret_cast<const __m256i *>(b + j)), x0);
                     __m256i h = update16_avx2<damp>(t, sgn, prev, &table);
                     _mm256_storeu_si256(reinterpret_cast<__m256i *>(v + j), _mm256_add_epi16(x0, h));
                     __m256i pk = _mm256_permute4x64_epi64(_mm256_packs_epi16(h, h), 0xD8);
@@ -724,15 +916,13 @@ struct Beliefs {
                         _mm_xor_si128(_mm_loadu_si128(reinterpret_cast<const __m128i *>(b + j)), q));
                     __m128i p = lookup8_ssse3(q, &table);
                     __m128i mag = _mm_loadu_si128(reinterpret_cast<const __m128i *>(a + j));
-                    _mm_storeu_si128(
-                        reinterpret_cast<__m128i *>(a + j),
-                        _mm_min_epi16(_mm_add_epi16(mag, p), ld128_tbl(table.c8192)));
+                    _mm_storeu_si128(reinterpret_cast<__m128i *>(a + j),
+                                     _mm_min_epi16(_mm_add_epi16(mag, p), ld128_tbl(table.c8192)));
                 } else {
                     __m128i p = lookup8_ssse3(x0, &table);
-                    __m128i t = _mm_sub_epi16(
-                        _mm_loadu_si128(reinterpret_cast<const __m128i *>(a + j)), p);
-                    __m128i sgn = _mm_xor_si128(
-                        _mm_loadu_si128(reinterpret_cast<const __m128i *>(b + j)), x0);
+                    __m128i t = _mm_sub_epi16(_mm_loadu_si128(reinterpret_cast<const __m128i *>(a + j)), p);
+                    __m128i sgn =
+                        _mm_xor_si128(_mm_loadu_si128(reinterpret_cast<const __m128i *>(b + j)), x0);
                     __m128i h = update8_ssse3<damp>(t, sgn, prev, &table);
                     _mm_storeu_si128(reinterpret_cast<__m128i *>(v + j), _mm_add_epi16(x0, h));
                     _mm_storel_epi64(reinterpret_cast<__m128i *>(m + j), _mm_packs_epi16(h, h));
@@ -789,10 +979,10 @@ struct Beliefs {
                     const v128_t i0 = piece8_wasm(wasm_i16x8_sub(s0, p0));
                     const v128_t i1 = piece8_wasm(wasm_i16x8_sub(s1, p1));
                     const v128_t ib = tbl64_wasm(wasm_u8x16_narrow_i16x8(i0, i1), inv0, inv1, inv2, inv3);
-                    const v128_t h0 = finish8_wasm<damp>(
-                        wasm_u16x8_extend_low_u8x16(ib), wasm_v128_xor(g0, x0), prev0);
-                    const v128_t h1 = finish8_wasm<damp>(
-                        wasm_u16x8_extend_high_u8x16(ib), wasm_v128_xor(g1, x1), prev1);
+                    const v128_t h0 =
+                        finish8_wasm<damp>(wasm_u16x8_extend_low_u8x16(ib), wasm_v128_xor(g0, x0), prev0);
+                    const v128_t h1 =
+                        finish8_wasm<damp>(wasm_u16x8_extend_high_u8x16(ib), wasm_v128_xor(g1, x1), prev1);
                     wasm_v128_store(v + j, wasm_i16x8_add(x0, h0));
                     wasm_v128_store(v + j + 8, wasm_i16x8_add(x1, h1));
                     wasm_v128_store(m + j, wasm_i8x16_narrow_i16x8(h0, h1));
@@ -859,10 +1049,28 @@ struct Beliefs {
     // For a short row, keep the two reductions in registers. Rotating the
     // lane indices also handles an incomplete last block and the two
     // staircase edges that cross the end of the row.
-    template <int W, int damp, bool narrow> static __attribute__((noinline)) void short_rows(Beliefs &b) {
+    template <int W, int damp, bool narrow, bool partial = false>
+    static __attribute__((noinline)) void short_rows(Beliefs &b) {
         static constexpr Soft sequence[32] = {0,  1,  2,  3,  4,  5,  6,  7,  8,  9,  10, 11, 12, 13, 14, 15,
                                               16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31};
         auto seq = _mm512_loadu_si512(sequence);
+        constexpr int width = W ? W : 32;
+        const int stride = partial ? b.g.z * (32 / width) : 32;
+        auto base = _mm512_and_si512(seq, _mm512_set1_epi16(-width));
+        auto slot = _mm512_sub_epi16(seq, base);
+        auto used = _mm512_cmplt_epi16_mask(slot, _mm512_set1_epi16(b.g.z));
+        auto grp = _mm512_srli_epi16(seq, width == 8 ? 3 : 4);
+        auto linear = _mm512_add_epi16(slot, _mm512_mullo_epi16(grp, _mm512_set1_epi16(b.g.z)));
+        auto idx = _mm512_add_epi16(_mm512_slli_epi16(grp, 1), _mm512_set1_epi16(1));
+        auto compact = seq;
+        if constexpr (partial && W) {
+            auto mask = _mm512_cmpge_epi16_mask(seq, _mm512_set1_epi16(b.g.z));
+            for (int j = 2; j < 32 / W; ++j) {
+                compact = _mm512_mask_add_epi16(compact, mask, compact, _mm512_set1_epi16(W - b.g.z));
+                mask = _mm512_cmpge_epi16_mask(seq, _mm512_set1_epi16(j * b.g.z));
+            }
+            compact = _mm512_mask_add_epi16(compact, mask, compact, _mm512_set1_epi16(W - b.g.z));
+        }
         auto m = b.msg;
         for (int r = 0; r < 16; ++r) {
             if constexpr (narrow)
@@ -876,21 +1084,53 @@ struct Beliefs {
             auto signs = _mm512_setzero_si512(), total = signs;
             auto u = m;
             int start = b.first[r];
+            auto expand = [&](const Llr *p) {
+                auto v = _mm512_cvtepi8_epi16(_mm256_maskz_loadu_epi8(0xffffffffu >> (32 - stride), p));
+                if constexpr (partial)
+                    return _mm512_permutexvar_epi16(linear, v);
+                return v;
+            };
+            auto select = [&](const Arc *a, bool write) {
+                if constexpr (!partial)
+                    return write ? rotation<width, true>(a, seq) : rotation<width, false>(a, seq);
+                auto arcs = _mm_maskz_loadu_epi32((1 << (32 / width)) - 1, a);
+                auto shift = _mm512_permutexvar_epi16(idx, _mm512_castsi128_si512(arcs));
+                if (!write)
+                    shift = _mm512_sub_epi16(mod, shift);
+                auto v = _mm512_add_epi16(slot, shift);
+                return _mm512_add_epi16(base, _mm512_min_epu16(v, _mm512_sub_epi16(v, mod)));
+            };
+            auto store = [&](const Arc *a, __m512i v) {
+                if constexpr (!partial)
+                    scatter<width>(b.x, a, v);
+                else if constexpr (width == 8) {
+                    _mm_mask_storeu_epi16(b.x + a[0].base, used, _mm512_castsi512_si128(v));
+                    _mm_mask_storeu_epi16(b.x + a[1].base, used, _mm512_extracti32x4_epi32(v, 1));
+                    _mm_mask_storeu_epi16(b.x + a[2].base, used, _mm512_extracti32x4_epi32(v, 2));
+                    _mm_mask_storeu_epi16(b.x + a[3].base, used, _mm512_extracti32x4_epi32(v, 3));
+                } else {
+                    _mm256_mask_storeu_epi16(b.x + a[0].base, used, _mm512_castsi512_si256(v));
+                    _mm256_mask_storeu_epi16(b.x + a[1].base, used, _mm512_extracti64x4_epi64(v, 1));
+                }
+            };
             if constexpr (W) {
                 // Only full-width data arcs enter this loop. The final
                 // data arc and all staircase arcs use the masked tail.
                 constexpr int group = 32 / W;
                 int end = b.first[r + 1] - 3 - int(b.g.lag);
-                for (; start + group <= end; start += group, u += 32) {
+                for (; start + group <= end; start += group, u += stride) {
                     const auto *a = b.arc + start;
-                    auto m0 = _mm512_cvtepi8_epi16(_mm256_loadu_si256(reinterpret_cast<const __m256i *>(u)));
-                    auto q = _mm512_sub_epi16(gather<W>(b.x, a), m0);
-                    scatter<W>(b.x, a, q);
-                    auto sel = rotation<W, false>(a, seq);
-                    auto rotated = _mm512_permutexvar_epi16(sel, q);
-                    signs = _mm512_xor_si512(signs, rotated);
-                    total =
-                        _mm512_min_epi16(_mm512_add_epi16(total, lookup32(rotated)), _mm512_set1_epi16(8192));
+                    auto q = _mm512_sub_epi16(gather<W>(b.x, a), expand(u));
+                    store(a, q);
+                    auto sel = select(a, false);
+                    auto value = lookup32(q);
+                    if constexpr (partial) {
+                        q = _mm512_maskz_mov_epi16(used, q);
+                        value = _mm512_maskz_mov_epi16(used, value);
+                    }
+                    signs = _mm512_xor_si512(signs, _mm512_permutexvar_epi16(sel, q));
+                    auto t = _mm512_add_epi16(total, _mm512_permutexvar_epi16(sel, value));
+                    total = _mm512_min_epi16(t, _mm512_set1_epi16(8192));
                 }
                 signs = _mm512_xor_si512(signs, _mm512_shuffle_i32x4(signs, signs, 0x4e));
                 total = _mm512_add_epi16(total, _mm512_shuffle_i32x4(total, total, 0x4e));
@@ -920,16 +1160,18 @@ struct Beliefs {
                 auto repeat = _mm512_and_si512(seq, _mm512_set1_epi16(W - 1));
                 total = _mm512_permutexvar_epi16(repeat, total);
                 signs = _mm512_permutexvar_epi16(repeat, signs);
-                for (int i = b.first[r]; i < start; i += 32 / W, m += 32) {
+                for (int i = b.first[r]; i < start; i += 32 / W, m += stride) {
                     const auto *a = b.arc + i;
-                    auto m0 = _mm512_cvtepi8_epi16(_mm256_loadu_si256(reinterpret_cast<const __m256i *>(m)));
+                    auto m0 = expand(m);
                     auto q = gather<W>(b.x, a);
-                    auto sel = rotation<W, true>(a, seq);
+                    auto sel = select(a, true);
                     auto s = _mm512_xor_si512(_mm512_permutexvar_epi16(sel, signs), q);
                     auto t = _mm512_sub_epi16(_mm512_permutexvar_epi16(sel, total), lookup32(q));
                     auto h = update32(t, s, m0, damp);
-                    scatter<W>(b.x, a, _mm512_add_epi16(q, h));
-                    _mm512_mask_cvtepi16_storeu_epi8(m, 0xffffffffu, h);
+                    store(a, _mm512_add_epi16(q, h));
+                    if constexpr (partial)
+                        h = _mm512_permutexvar_epi16(compact, h);
+                    _mm512_mask_cvtepi16_storeu_epi8(m, 0xffffffffu >> (32 - stride), h);
                 }
             }
             for (int e = start; e < b.first[r + 1]; ++e) {
@@ -955,6 +1197,12 @@ struct Beliefs {
             return short_rows<8, damp, narrow>(b);
         if (b.g.z == 16 && !(b.g.p % 16))
             return short_rows<16, damp, narrow>(b);
+        if constexpr (!narrow) {
+            if (b.g.width(0) <= 8)
+                return short_rows<8, damp, false, true>(b);
+            if (b.g.width(0) <= 16)
+                return short_rows<16, damp, false, true>(b);
+        }
         if (b.g.width(0) <= 32)
             return short_rows<0, damp, narrow>(b);
 #endif
@@ -975,6 +1223,23 @@ struct Beliefs {
         assert(m == b.msg + b.g.edges());
     }
     bool valid() const {
+#ifdef WIDE
+        if (g.width(0) <= 32) {
+            for (int r = 0; r < 16; ++r) {
+                int w = g.width(r);
+                Word row_sign = 0;
+                for (int e = first[r]; e < first[r + 1]; ++e) {
+                    int len = length(e, r);
+                    __mmask32 lanes = 0xffffffffu >> (32 - len);
+                    Word bits = _mm512_movepi16_mask(_mm512_maskz_loadu_epi16(lanes, x + arc[e].base));
+                    row_sign ^= bits << arc[e].turn;
+                }
+                if ((row_sign ^ (row_sign >> w)) & (bit(w) - 1))
+                    return false;
+            }
+            return true;
+        }
+#endif
         for (int r = 0; r < 16; ++r) {
             int w = g.width(r);
             memset(sign, 0, 2 * w * sizeof(Soft));
@@ -1063,27 +1328,86 @@ template <int D> struct Reencode {
                     f(64 * j + first_set64(u));
         }
     };
+    // One Batch pass has a fixed matrix and window. Keep the last basis
+    // and, when the dense cache did not fit, just the row numbers of its
+    // data columns. All check indices fit in a byte (p <= 256).
+    struct Previous {
+        static constexpr int max_n = 6144, max_window = 755;
+        Id pivot[D * 64];
+        Vec *inverse = nullptr;
+        Vec syndrome{};
+        Word hard[max_n / 64]{};
+        Byte *rows = nullptr;
+        int hubs = 0;
+
+        Byte *column(int i) const { return rows + 4 * i + 9 * std::min(hubs, i); }
+
+        void prepare(Arena &mem, const Matrix &g, bool dense) {
+            // Leave room for the full basis buffers, byte table, hits
+            // and 16-bit projection. Shrinking the projection changes hits.
+            constexpr int width = max_window;
+            constexpr int reserve =
+                4 * D * 64 + (width + 1) * (6 + sizeof(Vec)) + D * 64 + 4096 * D + 4 * width + 2 * 65536 + 64;
+#if !defined(WIDE) && BOBCAT_FEC_TU_ISA != 2
+            if (mem.left >= reserve + int(sizeof(Vec)) * g.p)
+                inverse = mem.take<Vec>(g.p);
+#endif
+            int count = g.hubs * g.z;
+            int size = 4 * g.k + 9 * count;
+            if (dense || mem.left < reserve + size)
+                return;
+            hubs = count;
+            rows = mem.take<Byte>(size);
+            data_columns(g, [&](int i, int j, int r) { column(i)[j] = Byte(r); });
+        }
+
+        Vec transform(const Matrix &g, const Vec *inv, int i) const {
+            auto r = column(i);
+            Vec v = inv[r[0]];
+            for (int j = 1; j < g.degree(i); ++j)
+                v ^= inv[r[j]];
+            return v;
+        }
+    };
+    Previous *previous = nullptr;
     Receiver &f;
     Id *pivot, *order, *info, *keys;
     Llr *change;
     Soft *delta, *table;
     Vec *inverse, *col;
     Vec residual{};
-#ifdef WIDE
+#if defined(WIDE) || BOBCAT_FEC_TU_ISA == 2 || BOBCAT_FEC_TU_ISA == 4
     Vec opposite{};
-    int rebate = 0;
 #endif
+    int rebate = 0;
     const Vec *cache = nullptr;
     bool nibbles = false, compact = false;
     int base = 0, width = 0;
     explicit Reencode(Receiver &f) : f(f) {}
+    // All z columns in a block share the same check layers and differ
+    // by a cyclic shift. Expand the block once per layer.
+    template <class F> static void data_columns(const Matrix &g, F emit) {
+        for (int c = 0; c < g.blocks; ++c) {
+            int first = c * g.z, length = std::min(g.z, g.k - first), slot = 0;
+            g.block(c, [&](int r, int shift) {
+                int base = g.start(r), width = g.width(r);
+                for (int j = 0; j < length; ++j) {
+                    emit(first + j, slot, base + shift);
+                    if (++shift == width)
+                        shift = 0;
+                }
+                ++slot;
+            });
+        }
+    }
     static Vec *columns(Arena &mem, const Matrix &g) {
         int n = g.k + g.p;
         if (mem.left < int(sizeof(Vec)) * n + 117000)
             return nullptr;
         Vec *v = mem.take<Vec>(n);
         memset(v, 0, n * sizeof(Vec));
-        for (int i = 0; i < n; ++i)
+        data_columns(g, [&](int i, int, int r) { v[i].toggle(r); });
+        for (int i = g.k; i < n; ++i)
             g.column(i, [&](int r) { v[i].toggle(r); });
         return v;
     }
@@ -1093,12 +1417,17 @@ template <int D> struct Reencode {
         h.each([&](int i) { b ^= inverse[i]; });
         return b;
     }
-#if defined(WIDE) && defined(__clang__)
+#if (defined(WIDE) && defined(__clang__)) || BOBCAT_FEC_TU_ISA == 4
     __attribute__((noinline))
 #endif
     void
     eliminate(int r, const Vec &a) {
         const int p = f.p;
+        Word nonzero = 0;
+        for (int d = 0; d < D; ++d)
+            nonzero |= a.w[d];
+        if (!nonzero)
+            return;
         int l = 0;
 #ifdef WIDE
         // Each vector spans 8 / D consecutive columns. Broadcast the
@@ -1115,10 +1444,167 @@ template <int D> struct Reencode {
             auto take = _mm512_test_epi64_mask(_mm512_permutexvar_epi64(perm, dst), flag);
             _mm512_storeu_si512(inverse + l, _mm512_mask_xor_epi64(dst, take, dst, rep));
         }
+#elif BOBCAT_FEC_TU_ISA == 1 || BOBCAT_FEC_TU_ISA == 2 || BOBCAT_FEC_TU_ISA == 4 || BOBCAT_FEC_TU_ISA == 5
+        {
+            // Branchless masked XOR eliminates 50/50 GF(2) pivot branch mispredictions.
+            constexpr int chunk = BOBCAT_FEC_TU_ISA == 2 ? sizeof(Vec) : 16;
+            typedef Word Block __attribute__((vector_size(chunk)));
+            const int w_idx = r >> 6, shift = r & 63;
+            Block a0, a1;
+            memcpy(&a0, a.w, chunk);
+            if constexpr (sizeof(Vec) > chunk)
+                memcpy(&a1, a.w + 2, chunk);
+            for (; l < p; ++l) {
+                Word m = -((inverse[l].w[w_idx] >> shift) & Word(1));
+                Block mask = Block{} + m, v0;
+                memcpy(&v0, inverse[l].w, chunk);
+                v0 ^= a0 & mask;
+                memcpy(inverse[l].w, &v0, chunk);
+                if constexpr (sizeof(Vec) > chunk) {
+                    Block value_one;
+                    memcpy(&value_one, inverse[l].w + 2, chunk);
+                    value_one ^= a1 & mask;
+                    memcpy(inverse[l].w + 2, &value_one, chunk);
+                }
+            }
+        }
 #endif
-        for (; l < p; ++l)
-            if (inverse[l].test(r))
-                inverse[l] ^= a;
+        const int w_idx = r >> 6, shift = r & 63;
+        for (; l < p; ++l) {
+            Word m = -((inverse[l].w[w_idx] >> shift) & Word(1));
+            for (int d = 0; d < D; ++d)
+                inverse[l].w[d] ^= a.w[d] & m;
+        }
+    }
+
+    // Only used for unpinned, non-repeated soft Batch input. The clipped
+    // mixture has magnitude <= 16 * 127, below the outlier threshold.
+    // Signed divisions truncate toward zero.
+    __attribute__((noinline)) Vec rank_block(const Matrix &g, const int *sum, int trial, Id *bucket) {
+        int mode = trial % 3;
+        int i = 0;
+        uint32_t bias_u = uint32_t(trial) * 0x9e3779b9u;
+#ifdef WIDE
+        auto seq = _mm512_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15);
+        auto bias = _mm512_set1_epi32(int(bias_u));
+        auto penalty = _mm512_setzero_si512();
+        for (; i + 16 <= f.n; i += 16) {
+            auto a = _mm512_loadu_si512(sum + i);
+            auto q = _mm512_cvtepi8_epi32(_mm_loadu_si128(reinterpret_cast<const __m128i *>(f.y.soft + i)));
+            q = _mm512_max_epi32(q, _mm512_set1_epi32(-127));
+            auto raw = _mm512_slli_epi32(q, 4);
+            if (mode == 2) {
+                a = _mm512_add_epi32(_mm512_add_epi32(_mm512_slli_epi32(a, 1), a), raw);
+                auto correction = _mm512_srli_epi32(_mm512_srai_epi32(a, 31), 30);
+                a = _mm512_srai_epi32(_mm512_add_epi32(a, correction), 2);
+            } else if (mode == 1) {
+                a = _mm512_add_epi32(a, raw);
+                a = _mm512_srai_epi32(_mm512_add_epi32(a, _mm512_srli_epi32(a, 31)), 1);
+            }
+            Id signs = Id(_mm512_cmplt_epi32_mask(a, _mm512_setzero_si512()));
+            memcpy(f.word + i / 8, &signs, 2);
+            auto diff = _mm512_cmplt_epi32_mask(_mm512_xor_si512(a, q), _mm512_setzero_si512());
+            penalty = _mm512_mask_add_epi32(penalty, diff, penalty, _mm512_abs_epi32(q));
+            // Same mix and modulo as the scalar tie breaker.
+            auto h = _mm512_xor_si512(seq, bias);
+            seq = _mm512_add_epi32(seq, _mm512_set1_epi32(16));
+            h = _mm512_mullo_epi32(_mm512_xor_si512(h, _mm512_srli_epi32(h, 16)),
+                                   _mm512_set1_epi32(0x7feb352d));
+            h = _mm512_mullo_epi32(_mm512_xor_si512(h, _mm512_srli_epi32(h, 15)),
+                                   _mm512_set1_epi32(0x846ca68b));
+            h = _mm512_xor_si512(h, _mm512_srli_epi32(h, 16));
+            // floor(h / 18) from the high half of the unsigned product.
+            auto mul = _mm512_set1_epi32(0x38e38e39);
+            auto even = _mm512_srli_epi64(_mm512_mul_epu32(h, mul), 34);
+            auto odd = _mm512_srli_epi64(_mm512_mul_epu32(_mm512_srli_epi64(h, 32), mul), 34);
+            auto div = _mm512_or_si512(even, _mm512_slli_epi64(odd, 32));
+            auto noise = _mm512_sub_epi32(h, _mm512_mullo_epi32(div, _mm512_set1_epi32(18)));
+            auto key = _mm512_add_epi32(_mm512_srli_epi32(_mm512_abs_epi32(a), 2), noise);
+            key = _mm512_min_epi32(key, _mm512_set1_epi32(511));
+            _mm256_storeu_si256(reinterpret_cast<__m256i *>(bucket + i), _mm512_cvtepi32_epi16(key));
+        }
+        base = _mm512_reduce_add_epi32(penalty);
+#elif BOBCAT_FEC_TU_ISA == 4
+        uint32x4_t seq = {0, 1, 2, 3};
+        const uint32x4_t bias = vdupq_n_u32(bias_u);
+        int32x4_t penalty = vdupq_n_s32(0);
+        for (; i + 8 <= f.n; i += 8) {
+            int8x8_t raw8 = vmax_s8(vld1_s8(f.y.soft + i), vdup_n_s8(-127));
+            int16x8_t q16 = vmovl_s8(raw8);
+            uint32_t sign_byte = 0;
+            for (int half = 0; half < 2; ++half) {
+                int32x4_t q = half ? vmovl_high_s16(q16) : vmovl_s16(vget_low_s16(q16));
+                int32x4_t a = vld1q_s32(sum + i + 4 * half);
+                int32x4_t raw = vshlq_n_s32(q, 4);
+                if (mode == 2) {
+                    a = vaddq_s32(vaddq_s32(vshlq_n_s32(a, 1), a), raw);
+                    a = vshrq_n_s32(vaddq_s32(a, vreinterpretq_s32_u32(vshrq_n_u32(
+                                                     vreinterpretq_u32_s32(vshrq_n_s32(a, 31)), 30))),
+                                    2);
+                } else if (mode == 1) {
+                    a = vaddq_s32(a, raw);
+                    a = vshrq_n_s32(
+                        vaddq_s32(a, vreinterpretq_s32_u32(vshrq_n_u32(vreinterpretq_u32_s32(a), 31))), 1);
+                }
+                const uint32x4_t sign_weights = {1u, 2u, 4u, 8u};
+                sign_byte |= vaddvq_u32(vandq_u32(vcltzq_s32(a), sign_weights)) << (4 * half);
+                uint32x4_t diff = vcltzq_s32(veorq_s32(a, q));
+                penalty = vaddq_s32(penalty, vandq_s32(vreinterpretq_s32_u32(diff), vabsq_s32(q)));
+                uint32x4_t h = veorq_u32(seq, bias);
+                seq = vaddq_u32(seq, vdupq_n_u32(4));
+                h = vmulq_u32(veorq_u32(h, vshrq_n_u32(h, 16)), vdupq_n_u32(0x7feb352du));
+                h = vmulq_u32(veorq_u32(h, vshrq_n_u32(h, 15)), vdupq_n_u32(0x846ca68bu));
+                h = veorq_u32(h, vshrq_n_u32(h, 16));
+                uint32x2_t m_tbl = vdup_n_u32(0x38e38e39u);
+                uint32x2_t d_lo = vmovn_u64(vshrq_n_u64(vmull_u32(vget_low_u32(h), m_tbl), 34));
+                uint32x2_t d_hi = vmovn_u64(vshrq_n_u64(vmull_u32(vget_high_u32(h), m_tbl), 34));
+                uint32x4_t noise = vsubq_u32(h, vmulq_u32(vcombine_u32(d_lo, d_hi), vdupq_n_u32(18u)));
+                uint32x4_t key = vminq_u32(
+                    vaddq_u32(vshrq_n_u32(vreinterpretq_u32_s32(vabsq_s32(a)), 2), noise), vdupq_n_u32(511u));
+                vst1_u16(bucket + i + 4 * half, vmovn_u32(key));
+            }
+            f.word[i / 8] = Byte(sign_byte);
+        }
+        base = vaddvq_s32(penalty);
+#else
+        base = 0;
+#endif
+        int total_pen = base;
+        memset(f.word + i / 8, 0, bytes(f.n - i));
+        BOBCAT_FEC_NOVEC_LOOP
+        for (int idx = i; idx < f.n; ++idx) {
+            int q = std::max(-127, int(f.y.soft[idx]));
+            int a = sum[idx];
+            if (mode == 2)
+                a = (3 * a + 16 * q) / 4;
+            else if (mode == 1)
+                a = (a + 16 * q) / 2;
+            if (a < 0)
+                flip(f.word, idx);
+            if ((a < 0) != (q < 0))
+                total_pen += std::abs(q);
+            uint32_t h = mix(uint32_t(idx) ^ bias_u);
+            uint32_t div = uint32_t((uint64_t(h) * 0x38e38e39ull) >> 34);
+            int key = (std::abs(a) >> 2) + int(h - div * 18u);
+            bucket[idx] = Id(std::min(511, key));
+        }
+        base = total_pen;
+        // Update only the columns whose effective hard sign changed.
+        Vec s = previous->syndrome;
+        for (int j = 0; j < words(f.n); ++j) {
+            Word w = 0;
+            memcpy(&w, f.word + 8 * j, std::min(8, bytes(f.n) - 8 * j));
+            for (Word u = w ^ previous->hard[j]; u; u &= u - 1) {
+                int i = 64 * j + first_set64(u);
+                if (cache)
+                    s ^= cache[i];
+                else
+                    g.column(i, [&](int r) { s.toggle(r); });
+            }
+            previous->hard[j] = w;
+        }
+        previous->syndrome = s;
+        return s;
     }
 
     bool basis(Arena &mem, const Matrix *g, Estimate soft, int scale, int trial, int window) {
@@ -1142,7 +1628,7 @@ template <int D> struct Reencode {
         Arena transient = mem;
         inverse = transient.take<Vec>(p);
         if (!soft.last)
-            sorted = transient.take<Id>(extent);
+            sorted = transient.take<Id>(extent + (previous != nullptr));
         auto bucket = g && !soft.last ? transient.take<Id>(f.n) : nullptr;
         auto dense = g ? nullptr : transient.take<Bits>(extent);
         if (!pivot || !order || !info || !keys || !inverse || !col || !change || !delta || !sorted ||
@@ -1173,64 +1659,117 @@ template <int D> struct Reencode {
             return std::min(511, key);
         };
         Vec syndrome_bits{};
-        memset(f.word, 0, bytes(f.n));
-        for (int i = 0; i < f.n; ++i) {
-            int v = reliability(i);
-            if (v < 0) {
-                flip(f.word, i);
-                if (cache)
-                    syndrome_bits ^= cache[i];
+        auto *saved = f.columns;
+        if (saved && saved->count && saved->count <= Receiver::Columns::capacity &&
+            extent <= Receiver::Columns::window && (!trial || saved->weak >= extent)) {
+            f.hard();
+            syndrome_bits.w[0] = saved->syndrome.lo;
+            if constexpr (D >= 2)
+                syndrome_bits.w[1] = saved->syndrome.hi;
+            for (int j = 0; j < saved->count; ++j) {
+                int i = saved->index[j];
+                ++count[key(i, f.y[i])];
             }
-            int q = f.y[i];
-            if ((q < 0) != (v < 0) && !f.pinned(i))
-                base += std::abs(q);
-            if (!f.pinned(i)) {
-                int a = key(i, v);
-                ++count[a];
-                if (bucket)
-                    bucket[i] = Id(a);
+            int total = 0;
+            for (int i = 0; i < 512; ++i) {
+                int len = count[i];
+                count[i] = total;
+                total += len;
             }
-        }
-        int total = 0;
-        for (int i = 0; i < 512; ++i) {
-            int len = count[i];
-            count[i] = total;
-            total += len;
-        }
-        extent = std::min(extent, total);
-        if (g) {
-            for (int i = 0; i < f.n; ++i) {
-                if (f.pinned(i))
-                    continue;
-                int j = count[bucket ? bucket[i] : key(i, reliability(i))]++;
-                if (j < extent)
-                    sorted[j] = Id(i);
-            }
-            if (!cache)
-                syndrome(*g, f.word, syndrome_bits.w);
-        } else {
-            Bits b{};
-            auto place = [&](int i, Bits h) {
-                if (get(f.word, i))
-                    b ^= h;
-                if (f.pinned(i))
-                    return;
-                int j = count[key(i, f.input(i))]++;
-                if (j < extent) {
-                    sorted[j] = Id(i);
-                    dense[j] = h;
+            for (int j = 0; j < saved->count; ++j) {
+                int i = saved->index[j], pos = count[key(i, f.y[i])]++;
+                if (pos < extent) {
+                    sorted[pos] = Id(i);
+                    dense[pos] = {saved->data[j], saved->hi ? saved->hi[j] : 0};
                 }
-            };
-            BCH(f.n, f.k).data(f.k, place);
-            for (int r = 0; r < p; ++r)
-                place(f.k + r, Bits::unit(r));
-            syndrome_bits.w[0] = b.lo;
-            syndrome_bits.w[1] = b.hi;
+            }
+        } else {
+            if (previous && bucket) {
+                syndrome_bits = rank_block(*g, soft.sum, trial, bucket);
+                for (int i = 0; i < f.n; ++i)
+                    ++count[bucket[i]];
+            } else {
+                memset(f.word, 0, bytes(f.n));
+                for (int i = 0; i < f.n; ++i) {
+                    int v = reliability(i);
+                    if (v < 0) {
+                        flip(f.word, i);
+                        if (cache)
+                            syndrome_bits ^= cache[i];
+                    }
+                    int q = f.y[i];
+                    if ((q < 0) != (v < 0) && !f.pinned(i))
+                        base += std::abs(q);
+                    if (!f.pinned(i)) {
+                        int a = key(i, v);
+                        ++count[a];
+                        if (bucket)
+                            bucket[i] = Id(a);
+                    }
+                }
+            }
+            int total = 0;
+            for (int i = 0; i < 512; ++i) {
+                int len = count[i];
+                count[i] = total;
+                total += len;
+            }
+            extent = std::min(extent, total);
+            if (previous && bucket) {
+                // Record exact ranks for the next pivot exchange. All indices
+                // outside the window share a single discard slot.
+                for (int i = 0; i < f.n; ++i) {
+                    int j = count[bucket[i]]++;
+                    bucket[i] = Id(j);
+                    sorted[std::min(j, extent)] = Id(i);
+                }
+            } else if (g) {
+                for (int i = 0; i < f.n; ++i) {
+                    if (f.pinned(i))
+                        continue;
+                    int j = count[bucket ? bucket[i] : key(i, reliability(i))]++;
+                    if (j < extent)
+                        sorted[j] = Id(i);
+                }
+                if (!cache)
+                    syndrome(*g, f.word, syndrome_bits.w);
+            } else {
+                Bits b{};
+                auto place = [&](int i, Bits h) {
+                    if (get(f.word, i))
+                        b ^= h;
+                    if (f.pinned(i))
+                        return;
+                    int j = count[key(i, f.input(i))]++;
+                    if (j < extent) {
+                        sorted[j] = Id(i);
+                        dense[j] = h;
+                    }
+                };
+                BCH(f.n, f.k).data(f.k, place);
+                for (int r = 0; r < p; ++r)
+                    place(f.k + r, Bits::unit(r));
+                syndrome_bits.w[0] = b.lo;
+                syndrome_bits.w[1] = b.hi;
+            }
         }
         memset(change, 0, 64 * D * sizeof(Llr));
-        memset(inverse, 0, p * sizeof(Vec));
-        for (int r = 0; r < p; ++r)
-            inverse[r].toggle(r);
+        // The previous inverse maps the previous pivot columns to unit
+        // vectors. Prefer exchanging rows outside the new first p.
+        // The test for independence still uses *all* unclaimed rows,
+        // so the greedy pivot order and every projected hit are unchanged.
+        Vec protect{};
+        if (previous && previous->inverse && bucket)
+            inverse = previous->inverse;
+        if (previous && previous->inverse && bucket && trial > 1) {
+            for (int r = 0; r < p; ++r)
+                if (bucket[previous->pivot[r]] < p)
+                    protect.toggle(r);
+        } else {
+            memset(inverse, 0, p * sizeof(Vec));
+            for (int r = 0; r < p; ++r)
+                inverse[r].toggle(r);
+        }
         Vec used{};
         int rank = 0;
         // Append the systematic parity basis to cover rank-deficient
@@ -1238,7 +1777,11 @@ template <int D> struct Reencode {
         for (int j = 0; j < extent + p && (rank < p || j < extent); ++j) {
             int i = j < extent ? sorted[j] : f.k + j - extent;
             Vec h{};
-            if (cache)
+            bool cached_rows = previous && previous->rows && i < f.k;
+            if (cached_rows) {
+                if (rank < p)
+                    h = previous->transform(*g, inverse, i);
+            } else if (cache)
                 h = cache[i];
             else if (g)
                 g->column(i, [&](int r) { h.toggle(r); });
@@ -1250,12 +1793,18 @@ template <int D> struct Reencode {
             int r = -1;
             Vec a{};
             if (rank < p) {
-                a = transform(h);
-                for (int d = 0; d < D; ++d)
-                    if (Word u = a.w[d] & ~used.w[d]) {
-                        r = d * 64 + first_set64(u);
+                a = cached_rows ? h : transform(h);
+                for (int d = 0; d < D; ++d) {
+                    Word u = a.w[d] & ~used.w[d];
+                    if (!u)
+                        continue;
+                    if (Word outside = u & ~protect.w[d]) {
+                        r = d * 64 + first_set64(outside);
                         break;
                     }
+                    if (r < 0)
+                        r = d * 64 + first_set64(u);
+                }
             }
             int c = get(f.word, i) ? -f.y[i] : f.y[i];
             if (r < 0) {
@@ -1267,37 +1816,70 @@ template <int D> struct Reencode {
                 continue;
             }
             a.toggle(r);
-            eliminate(r, a);
+            Word nonzero = 0;
+            for (int d = 0; d < D; ++d)
+                nonzero |= a.w[d];
+            if (nonzero)
+                eliminate(r, a);
             used.toggle(r);
             order[rank++] = Id(r);
-#ifdef WIDE
-            if (c < 0) {
+#if defined(WIDE) || BOBCAT_FEC_TU_ISA == 2 || BOBCAT_FEC_TU_ISA == 4
+            if (c < 0)
                 opposite.toggle(r);
-                rebate += c;
-            }
             change[r] = Llr(std::abs(c));
-#elif BOBCAT_FEC_TU_ISA == 4
+#elif BOBCAT_FEC_TU_ISA == 5
             change[128 * (r / 128) + 16 * (r % 8) + (r % 128) / 8] = Llr(c);
 #else
             change[r] = Llr(c);
 #endif
+            rebate += std::min(0, c);
             pivot[r] = Id(i);
         }
         assert(rank == p);
         residual = transform(syndrome_bits);
         col[0] = {};
         delta[0] = keys[0] = 0;
-        for (int i = 1; i <= width; ++i)
-            col[i] = transform(col[i]);
+        for (int i = 1; i <= width; ++i) {
+            if (previous && previous->rows && info[i] < f.k)
+                col[i] = previous->transform(*g, inverse, info[i]);
+            else
+                col[i] = transform(col[i]);
+        }
         // The transformed columns now own everything needed for scoring.
         // Reuse the inverse and the sort area for byte sums and matches.
         // Keep the same space for matches in every implementation.
         table = compact ? nullptr : mem.take<Soft>(8 * D * 256);
+        if (previous && table && bucket) {
+#if defined(WIDE) || BOBCAT_FEC_TU_ISA == 2
+            // AVX-512 and AVX2 metrics never write the reserved byte table.
+            // Its first p vectors still hold the inverse for this pass.
+            static_assert(64 * D * sizeof(Vec) <= 4096 * D);
+            previous->inverse = inverse;
+#endif
+            if (previous->inverse)
+                memcpy(previous->pivot, pivot, sizeof(Id) * p);
+        }
         if (!table) {
             nibbles = true;
             table = mem.take<Soft>(16 * D * 16);
         }
-#if !defined(WIDE) && BOBCAT_FEC_TU_ISA != 4
+#if BOBCAT_FEC_TU_ISA == 4
+        // For each bit pair in a pivot byte, store four possible
+        // unsigned costs per lane. Two magnitudes sum to at most 254.
+        // This fits even the smaller of the two table reservations.
+        if (table) {
+            auto t = reinterpret_cast<Byte *>(table);
+            for (int h = 0; h < D / 2; ++h)
+                for (int bit = 0; bit < 8; bit += 2)
+                    for (int lane = 0; lane < 16; ++lane) {
+                        auto c = change + 128 * h + 8 * lane + bit;
+                        *t++ = 0;
+                        *t++ = Byte(c[0]);
+                        *t++ = Byte(c[1]);
+                        *t++ = Byte(c[0] + c[1]);
+                    }
+        }
+#elif BOBCAT_FEC_TU_ISA <= 1
         if (table) {
             int bits = nibbles ? 4 : 8;
             for (int i = 0; i < D * 64 / bits; ++i) {
@@ -1310,20 +1892,58 @@ template <int D> struct Reencode {
 #endif
         return true;
     }
-#if BOBCAT_FEC_TU_ISA == 4
-    static __attribute__((noinline)) int metric(const Llr *change, Word a, Word b, Word c, Word d) {
-        // Each vector covers the same bit of 16 adjacent pivot bytes.
-        // Widen before adding signed penalties. At most 256 * 127 units.
-        auto sum = vdupq_n_s16(0);
+#if BOBCAT_FEC_TU_ISA == 2
+    static __attribute__((noinline)) int metric_avx2(const Llr *change, Word w0, Word w1, Word w2, Word w3) {
+        const Word words[4] = {w0, w1, w2, w3};
+        const __m256i shuf = _mm256_setr_epi8(0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 2, 2, 2, 2, 2,
+                                              2, 2, 2, 3, 3, 3, 3, 3, 3, 3, 3);
+        const __m256i bitmask = _mm256_set1_epi64x(0x8040201008040201ull);
+        const __m256i zero = _mm256_setzero_si256();
+        auto expand = [&](uint32_t m32, const Llr *src) {
+            auto rep = _mm256_shuffle_epi8(_mm256_set1_epi32(int(m32)), shuf);
+            auto mask = _mm256_cmpeq_epi8(_mm256_and_si256(rep, bitmask), bitmask);
+            return _mm256_and_si256(mask, _mm256_loadu_si256(reinterpret_cast<const __m256i *>(src)));
+        };
+        __m256i total = zero;
+        for (int d = 0; d < D; ++d) {
+            Word w = words[d];
+            auto pair = _mm256_add_epi8(expand(uint32_t(w), change + 64 * d),
+                                        expand(uint32_t(w >> 32), change + 64 * d + 32));
+            total = _mm256_add_epi64(total, _mm256_sad_epu8(pair, zero));
+        }
+        auto s128 = _mm_add_epi64(_mm256_castsi256_si128(total), _mm256_extracti128_si256(total, 1));
+        return int(_mm_cvtsi128_si64(s128) + _mm_extract_epi64(s128, 1));
+    }
+#elif BOBCAT_FEC_TU_ISA == 5
+    static int metric(const Llr *change, const Vec &b) {
+        auto sum = wasm_i16x8_splat(0);
         for (int h = 0; h < D / 2; ++h) {
-            auto v = vreinterpretq_u8_u64(vcombine_u64(vcreate_u64(h ? c : a), vcreate_u64(h ? d : b)));
+            auto v = wasm_v128_load(b.w + 2 * h);
             for (int i = 0; i < 8; ++i) {
-                auto mask = vreinterpretq_s8_u8(vtstq_u8(v, vdupq_n_u8(Byte(1 << i))));
-                auto weights = vld1q_s8(change + 128 * h + 16 * i);
-                sum = vpadalq_s8(sum, vandq_s8(mask, weights));
+                auto bits = wasm_v128_and(v, wasm_i8x16_splat(Byte(1 << i)));
+                auto mask = wasm_i8x16_ne(bits, wasm_i8x16_splat(0));
+                auto cost = wasm_v128_load(change + 128 * h + 16 * i);
+                sum = wasm_i16x8_add(sum, wasm_i16x8_extadd_pairwise_i8x16(wasm_v128_and(mask, cost)));
             }
         }
-        return int(vaddvq_s16(sum));
+        auto t = wasm_i32x4_extadd_pairwise_i16x8(sum);
+        return wasm_i32x4_extract_lane(t, 0) + wasm_i32x4_extract_lane(t, 1) + wasm_i32x4_extract_lane(t, 2) +
+               wasm_i32x4_extract_lane(t, 3);
+    }
+#elif BOBCAT_FEC_TU_ISA == 4
+    static __attribute__((noinline)) int metric(const Byte *table, Word a, Word b, Word c, Word d) {
+        const uint8x16_t pos = {0, 4, 8, 12, 16, 20, 24, 28, 32, 36, 40, 44, 48, 52, 56, 60};
+        auto sum = vdupq_n_u16(0);
+        for (int h = 0; h < D / 2; ++h) {
+            auto v = vreinterpretq_u8_u64(vcombine_u64(vcreate_u64(h ? c : a), vcreate_u64(h ? d : b)));
+            for (int j = 0; j < 4; ++j) {
+                auto index = vorrq_u8(pos, vandq_u8(v, vdupq_n_u8(3)));
+                sum = vpadalq_u8(sum, vqtbl4q_u8(vld1q_u8_x4(table), index));
+                v = vshrq_n_u8(v, 2);
+                table += 64;
+            }
+        }
+        return int(vaddvq_u16(sum));
     }
 #endif
     void consider(const Vec &b, int value, int i = 0, int j = 0, int u = 0, int v = 0, int w = 0) {
@@ -1343,9 +1963,32 @@ template <int D> struct Reencode {
         if constexpr (D > 2)
             sum = _mm512_add_epi64(sum, _mm512_sad_epu8(hi, _mm512_setzero_si512()));
         value += rebate + int(_mm512_reduce_add_epi64(sum));
+#elif BOBCAT_FEC_TU_ISA == 2
+        value += rebate;
+        if (value >= f.bound)
+            return;
+        value += metric_avx2(change, b.w[0] ^ opposite.w[0], b.w[1] ^ opposite.w[1],
+                             b.w[2 % D] ^ opposite.w[2 % D], b.w[3 % D] ^ opposite.w[3 % D]);
+#elif BOBCAT_FEC_TU_ISA == 5
+        if (value + rebate >= f.bound)
+            return;
+        value += metric(change, b);
 #elif BOBCAT_FEC_TU_ISA == 4
-        value += metric(change, b.w[0], b.w[1], b.w[2 % D], b.w[3 % D]);
+        value += rebate;
+        if (value >= f.bound)
+            return;
+        if (table)
+            value +=
+                metric(reinterpret_cast<const Byte *>(table), b.w[0] ^ opposite.w[0], b.w[1] ^ opposite.w[1],
+                       b.w[2 % D] ^ opposite.w[2 % D], b.w[3 % D] ^ opposite.w[3 % D]);
+        else {
+            Vec miss = b;
+            miss ^= opposite;
+            miss.each([&](int r) { value += change[r]; });
+        }
 #else
+        if (value + rebate >= f.bound)
+            return;
         if (nibbles && table) {
             for (int d = 0; d < D; ++d)
                 for (int a = 0; a < 16; ++a)
@@ -1410,9 +2053,10 @@ template <int D> struct Reencode {
         f.save(value);
         apply();
     }
-#ifdef WIDE
+#if defined(WIDE) || BOBCAT_FEC_TU_ISA == 2 || BOBCAT_FEC_TU_ISA == 4
     struct Screen {
-        static constexpr int groups = D == 2 ? 3 : 4;
+        // A fourth group on AVX2 would spill live vectors in the pair loop.
+        static constexpr int groups = D == 2 || BOBCAT_FEC_TU_ISA == 2 ? 3 : 4;
         uint32_t *bits[groups]{}, weights[groups]{};
         const Soft *delta = nullptr;
         int bound = 0;
@@ -1438,6 +2082,7 @@ template <int D> struct Reencode {
             }
             for (int i = 0; i < m.f.p; ++i)
                 ids[count[int(m.change[i])]++] = Id(i);
+#ifdef WIDE
             constexpr __mmask32 mask = (1u << (4 * D)) - 1;
             auto head = _mm512_xor_si512(_mm512_maskz_loadu_epi16(mask, m.residual.w),
                                          _mm512_maskz_loadu_epi16(mask, m.opposite.w));
@@ -1455,8 +2100,122 @@ template <int D> struct Reencode {
                     bits[h][j] = uint32_t(_mm512_movepi16_mask(b));
                 }
             }
+#else
+            for (int h = 0; h < groups; ++h) {
+                uint32_t w = 0;
+                for (int t = 0; t < 4; ++t)
+                    w |= uint32_t(m.change[ids[32 * h + 8 * t + 7]]) << (8 * t);
+                weights[h] = w;
+                project(m, ids + 32 * h, bits[h]);
+            }
+#endif
             return true;
         }
+#if BOBCAT_FEC_TU_ISA == 2
+        static __attribute__((noinline)) void project(const Reencode &m, const Id *ids, uint32_t *out) {
+            auto load = [](const Vec &col) {
+                if constexpr (D == 2)
+                    return _mm256_zextsi128_si256(_mm_loadu_si128(reinterpret_cast<const __m128i *>(&col)));
+                return _mm256_loadu_si256(reinterpret_cast<const __m256i *>(&col));
+            };
+            for (int j = 0; j <= m.width; ++j) {
+                auto v = j ? load(m.col[j]) : _mm256_xor_si256(load(m.residual), load(m.opposite));
+                uint32_t key = 0;
+                for (int t = 0; t < 32; t += 8) {
+                    auto r =
+                        _mm256_cvtepu16_epi32(_mm_loadu_si128(reinterpret_cast<const __m128i *>(ids + t)));
+                    auto shift = _mm256_andnot_si256(r, _mm256_set1_epi32(31));
+                    auto bits = _mm256_permutevar8x32_epi32(v, _mm256_srli_epi32(r, 5));
+                    auto x = _mm256_sllv_epi32(bits, shift);
+                    key |= uint32_t(_mm256_movemask_ps(_mm256_castsi256_ps(x))) << t;
+                }
+                out[j] = key;
+            }
+        }
+        __attribute__((noinline)) void test(int i, int j, int end, int base, Id *dst) const {
+            auto lut = _mm256_setr_epi32(0x02010100, 0x03020201, 0x03020201, 0x04030302, 0x02010100,
+                                         0x03020201, 0x03020201, 0x04030302);
+            auto nibble = _mm256_set1_epi8(15);
+            for (; j + 15 <= end; j += 16) {
+                unsigned mask = 0;
+                for (int l = 0; l < 16; l += 8) {
+                    auto d = _mm_loadu_si128(reinterpret_cast<const __m128i *>(delta + j + l));
+                    auto q = _mm256_add_epi32(_mm256_set1_epi32(base), _mm256_cvtepi16_epi32(d));
+                    for (int h = 0; h < groups; ++h) {
+                        auto b = bits[h];
+                        auto x = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(b + j + l));
+                        auto v = _mm256_xor_si256(x, _mm256_set1_epi32(int(b[0] ^ b[i])));
+                        auto lo = _mm256_shuffle_epi8(lut, _mm256_and_si256(v, nibble));
+                        auto hi = _mm256_shuffle_epi8(lut, _mm256_and_si256(_mm256_srli_epi16(v, 4), nibble));
+                        auto w = _mm256_set1_epi32(int(weights[h]));
+                        auto u = _mm256_maddubs_epi16(_mm256_add_epi8(lo, hi), w);
+                        q = _mm256_add_epi32(q, _mm256_madd_epi16(u, _mm256_set1_epi16(1)));
+                    }
+                    auto take = _mm256_cmpgt_epi32(_mm256_set1_epi32(bound), q);
+                    mask |= unsigned(_mm256_movemask_ps(_mm256_castsi256_ps(take))) << l;
+                }
+                *dst++ = Id(mask);
+            }
+        }
+#elif BOBCAT_FEC_TU_ISA == 4
+        // Pack 32 selected pivots into four bytes. Each set bit costs
+        // at least the smallest weight in its group of eight.
+        static __attribute__((noinline)) void project(const Reencode &m, const Id *ids, uint32_t *out) {
+            auto rows = [&](int i) {
+                return vcombine_u8(vmovn_u16(vld1q_u16(ids + i)), vmovn_u16(vld1q_u16(ids + i + 8)));
+            };
+            auto lo = rows(0), hi = rows(16);
+            const uint8x16_t position = {0, 1, 2, 3, 4, 5, 6, 7, 0, 1, 2, 3, 4, 5, 6, 7};
+            const uint8x16_t mask = {1, 2, 4, 8, 16, 32, 64, 128, 1, 2, 4, 8, 16, 32, 64, 128};
+            for (int j = 0; j <= m.width; ++j) {
+                auto input = reinterpret_cast<const Byte *>(j ? m.col[j].w : m.residual.w);
+                auto read = [&](int offset) {
+                    auto v = vld1q_u8(input + offset);
+                    if (!j)
+                        v = veorq_u8(v, vld1q_u8(reinterpret_cast<const Byte *>(m.opposite.w) + offset));
+                    return v;
+                };
+                uint8x16x2_t src;
+                src.val[0] = read(0);
+                src.val[1] = D == 4 ? read(16) : src.val[0];
+                auto select = [&](uint8x16_t r) {
+                    auto v = vqtbl2q_u8(src, vshrq_n_u8(r, 3));
+                    auto shift = vsubq_u8(position, vandq_u8(r, vdupq_n_u8(7)));
+                    return vandq_u8(vshlq_u8(v, vreinterpretq_s8_u8(shift)), mask);
+                };
+                auto a = vpaddq_u8(select(lo), select(hi));
+                a = vpaddq_u8(a, a);
+                out[j] = vgetq_lane_u32(vreinterpretq_u32_u8(vpaddq_u8(a, a)), 0);
+            }
+        }
+        __attribute__((noinline)) void test(int i, int j, int end, int base, Id *dst) const {
+            const uint32x4_t bits4 = {1, 2, 4, 8};
+            for (; j + 15 <= end; j += 16) {
+                unsigned mask = 0;
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC unroll 1
+#endif
+                for (int l = 0; l < 16; l += 4) {
+                    auto q = vaddw_s16(vdupq_n_s32(base), vld1_s16(delta + j + l));
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC unroll 1
+#endif
+                    for (int h = 0; h < groups; ++h) {
+                        auto b = bits[h];
+                        auto v = veorq_u32(vdupq_n_u32(b[0] ^ b[i]), vld1q_u32(b + j + l));
+                        auto n = vcntq_u8(vreinterpretq_u8_u32(v));
+                        auto w = vreinterpret_u8_u32(vdup_n_u32(weights[h]));
+                        auto lo = vpaddlq_u16(vmull_u8(vget_low_u8(n), w));
+                        auto hi = vpaddlq_u16(vmull_u8(vget_high_u8(n), w));
+                        q = vaddq_s32(q, vreinterpretq_s32_u32(vpaddq_u32(lo, hi)));
+                    }
+                    auto take = vcltq_s32(q, vdupq_n_s32(bound));
+                    mask |= vaddvq_u32(vandq_u32(take, bits4)) << l;
+                }
+                *dst++ = Id(mask);
+            }
+        }
+#else
         __attribute__((noinline)) void test(int i, int j, int end, int base, Id *dst) const {
             const auto lut =
                 _mm512_setr_epi32(0x02010100, 0x03020201, 0x03020201, 0x04030302, 0x02010100, 0x03020201,
@@ -1479,12 +2238,13 @@ template <int D> struct Reencode {
                 *dst++ = Id(_mm512_cmplt_epi32_mask(q, limit));
             }
         }
+#endif
     };
 #endif
     void pairs(int span, Arena mem, bool cross) {
         consider(residual, base);
         int prefix = std::min(width, span);
-#ifdef WIDE
+#if defined(WIDE) || BOBCAT_FEC_TU_ISA == 2 || BOBCAT_FEC_TU_ISA == 4
         Screen screen;
         bool can = prefix >= 96 && prefix <= 1024 && screen.setup(*this, mem);
 #else
@@ -1497,7 +2257,7 @@ template <int D> struct Reencode {
             consider(a, q, i);
             int end = cross && i <= 88 ? std::min(width, 1024) : prefix;
             int j = i + 1;
-#ifdef WIDE
+#if defined(WIDE) || BOBCAT_FEC_TU_ISA == 2 || BOBCAT_FEC_TU_ISA == 4
             if (can && j + 15 <= end && f.bound < INT_MAX) {
                 Id flags[64];
                 screen.bound = f.bound;
@@ -1516,9 +2276,12 @@ template <int D> struct Reencode {
             if (cross && i <= 16)
                 end = width;
             for (; j <= end; ++j) {
+                int v = q + delta[j];
+                if (v + rebate >= f.bound)
+                    continue;
                 Vec b = a;
                 b ^= col[j];
-                consider(b, q + delta[j], i, j);
+                consider(b, v, i, j);
             }
         }
     }
@@ -1634,10 +2397,13 @@ template <int D> struct Reencode {
             for (int j = i + 1; j <= end; ++j) {
 #endif
                     for (int u = head[key ^ keys[j]]; u; u = next[u]) {
-                        Vec b = a;
-                        b ^= col[u];
-                        b ^= col[j];
-                        consider(b, cost + delta[u] + delta[j], i, j, u);
+                        int v = cost + delta[u] + delta[j];
+                        if (v + rebate < f.bound) {
+                            Vec b = a;
+                            b ^= col[u];
+                            b ^= col[j];
+                            consider(b, v, i, j, u);
+                        }
                         if (!--limit)
                             return;
                     }
@@ -1678,9 +2444,116 @@ template <int D> struct Reencode {
         return count;
     }
 
+#ifdef WIDE
+    // Compact hits in order against the bound at row entry. It can
+    // only decrease until emit(), so recheck survivors in consider().
+    __attribute__((noinline)) int filter(uint32_t *hits, int n, Vec a, int cost) const {
+        a ^= opposite;
+        int bound = f.bound;
+        if (bound == INT_MAX)
+            return n;
+        int kept = 0;
+        auto v0 = _mm512_loadu_si512(change);
+        auto value_one = _mm512_loadu_si512(change + 64);
+        auto value_two = _mm512_loadu_si512(change + (2 % D) * 64);
+        auto v3 = _mm512_loadu_si512(change + (3 % D) * 64);
+        for (int h = 0; h < n; ++h) {
+            unsigned hit = hits[h];
+            int j = int(hit >> 16), x = (hit >> 8) & 255, y = hit & 255;
+            x = x >= 253 ? 0 : x;
+            int value = cost + delta[j] + delta[x] + delta[y] + rebate;
+            // All signed information deltas and the pivot rebate are
+            // included. Remaining pivot magnitudes are nonnegative.
+            if (value >= bound)
+                continue;
+            Vec b;
+            if constexpr (D == 4) {
+                auto load = [](const Vec &v) {
+                    return _mm256_loadu_si256(reinterpret_cast<const __m256i *>(&v));
+                };
+                auto c = _mm256_xor_si256(load(a), load(col[j]));
+                auto d = _mm256_ternarylogic_epi64(c, load(col[x]), load(col[y]), 0x96);
+                _mm256_storeu_si256(reinterpret_cast<__m256i *>(&b), d);
+#if defined(__GNUC__) && !defined(__clang__)
+                // GCC otherwise moves low lanes through stack slots
+                // when transferring the vector into mask registers.
+                __asm__("" : "+r"(b.w[0]), "+r"(b.w[1]), "+r"(b.w[2]), "+r"(b.w[3]));
+#endif
+            } else {
+                b = a;
+                b ^= col[j];
+                b ^= col[x];
+                b ^= col[y];
+            }
+            auto lo = _mm512_maskz_mov_epi8(b.w[0], v0);
+            lo = _mm512_mask_add_epi8(lo, b.w[1], lo, value_one);
+            auto sum = _mm512_sad_epu8(lo, _mm512_setzero_si512());
+            if constexpr (D == 4) {
+                auto hi = _mm512_maskz_mov_epi8(b.w[2], value_two);
+                hi = _mm512_mask_add_epi8(hi, b.w[3], hi, v3);
+                sum = _mm512_add_epi64(sum, _mm512_sad_epu8(hi, _mm512_setzero_si512()));
+            }
+            value += int(_mm512_reduce_add_epi64(sum));
+            if (value < bound)
+                hits[kept++] = hit;
+        }
+        return kept;
+    }
+#elif BOBCAT_FEC_TU_ISA == 4
+    __attribute__((noinline)) int filter(uint32_t *hits, int n, Vec a, int cost) const {
+        int bound = f.bound;
+        if (bound == INT_MAX || !table)
+            return n;
+        a ^= opposite;
+        auto tbl = reinterpret_cast<const Byte *>(table);
+        const uint8x16_t pos = {0, 4, 8, 12, 16, 20, 24, 28, 32, 36, 40, 44, 48, 52, 56, 60};
+        const uint8x16_t c3 = vdupq_n_u8(3);
+        const auto t0 = vld1q_u8_x4(tbl);
+        const auto t1 = vld1q_u8_x4(tbl + 64);
+        const auto t2 = vld1q_u8_x4(tbl + 128);
+        const auto t3 = vld1q_u8_x4(tbl + 192);
+        int kept = 0;
+        for (int h = 0; h < n; ++h) {
+            unsigned hit = hits[h];
+            int j = int(hit >> 16), x = (hit >> 8) & 255, y = hit & 255;
+            x = x >= 253 ? 0 : x;
+            int value = cost + delta[j] + delta[x] + delta[y] + rebate;
+            if (value >= bound)
+                continue;
+            Vec b = a;
+            b ^= col[j];
+            b ^= col[x];
+            b ^= col[y];
+            auto v0 = vreinterpretq_u8_u64(vcombine_u64(vcreate_u64(b.w[0]), vcreate_u64(b.w[1])));
+            auto sum = vpadalq_u8(vdupq_n_u16(0), vqtbl4q_u8(t0, vorrq_u8(pos, vandq_u8(v0, c3))));
+            sum = vpadalq_u8(sum, vqtbl4q_u8(t1, vorrq_u8(pos, vandq_u8(vshrq_n_u8(v0, 2), c3))));
+            sum = vpadalq_u8(sum, vqtbl4q_u8(t2, vorrq_u8(pos, vandq_u8(vshrq_n_u8(v0, 4), c3))));
+            sum = vpadalq_u8(sum, vqtbl4q_u8(t3, vorrq_u8(pos, vshrq_n_u8(v0, 6))));
+            if constexpr (D == 4) {
+                value += int(vaddvq_u16(sum));
+                if (value >= bound)
+                    continue;
+                auto value_one = vreinterpretq_u8_u64(vcombine_u64(vcreate_u64(b.w[2]), vcreate_u64(b.w[3])));
+                auto s1 = vdupq_n_u16(0);
+                for (int k = 0; k < 4; ++k) {
+                    s1 = vpadalq_u8(s1, vqtbl4q_u8(vld1q_u8_x4(tbl + 256 + 64 * k),
+                                                   vorrq_u8(pos, vandq_u8(value_one, c3))));
+                    value_one = vshrq_n_u8(value_one, 2);
+                }
+                value += int(vaddvq_u16(s1));
+            } else {
+                value += int(vaddvq_u16(sum));
+            }
+            if (value < bound)
+                hits[kept++] = hit;
+        }
+        return kept;
+    }
+#endif
+
     // Introduce u < i one at a time. Keep the first exact pair in a
     // bucket. In the layered search reserve short-distance keys for
-    // the empty pair (1), then allow singletons with one mismatch
+    // the empty pair (0xfd00), then allow singletons with one mismatch
     // (0xfe00 | u) where an exact match is absent. All candidates pay
     // the full channel cost on the information symbols and every pivot.
     static __attribute__((noinline)) void match(Reencode &m, Arena mem, int limit, int span, int pass) {
@@ -1697,11 +2570,11 @@ template <int D> struct Reencode {
         memset(head, 0, (sizeof(Id) << bits) + 4);
         int target = m.project(bits);
         if (pass) {
-            head[0] = 1;
+            head[0] = 0xfd00;
             for (int a = 0; a < bits; ++a) {
-                head[1 << a] = 1;
+                head[1 << a] = 0xfd00;
                 for (int b = 0; b < a; ++b)
-                    head[(1 << a) | (1 << b)] = 1;
+                    head[(1 << a) | (1 << b)] = 0xfd00;
             }
         }
         int left = broad ? 162 : fast ? 144 : 220, reach = fast ? 220 : 440;
@@ -1710,35 +2583,42 @@ template <int D> struct Reencode {
             if (u <= left)
                 for (int v = 0; v < u && u + v <= reach; ++v) {
                     auto &h = head[m.keys[u] ^ m.keys[v]];
-                    if (!h || h >= 0xfe00)
-                        h = Id(256 * u + v);
+                    // Preserve the first pair or reserved empty pair.
+                    h = h && h < 0xfe00 ? h : Id(256 * u + v);
                 }
             if (pass && u <= 170)
                 for (int b = 0; b < bits; ++b) {
                     auto &h = head[m.keys[u] ^ (1 << b)];
-                    if (!h)
-                        h = Id(0xfe00 | u);
+                    h = h ? h : Id(0xfe00 | u);
                 }
             int end = std::min(m.width, span - i), lookup = target ^ m.keys[i];
             int count = scan(head, m.keys, lookup, i + 1, end, hits);
             Vec a = m.residual;
             a ^= m.col[i];
             int cost = m.base + m.delta[i];
+            // The limit counts projected hits, including filtered hits.
+            count = std::min(count, limit);
+            limit -= count;
+#if defined(WIDE) || BOBCAT_FEC_TU_ISA == 4
+            if (count >= 8)
+                count = m.filter(hits, count, a, cost);
+#endif
             for (int h = 0; h < count; ++h) {
                 int j = int(hits[h] >> 16), x = (hits[h] >> 8) & 255, y = hits[h] & 255;
-                if (x == 254) {
-                    x = y;
-                    y = 0;
-                } else if (!x)
-                    y = 0;
+                x = x >= 253 ? 0 : x;
+                int v = cost + m.delta[j] + m.delta[x] + m.delta[y];
+#if !defined(WIDE) && BOBCAT_FEC_TU_ISA != 4
+                if (v + m.rebate >= m.f.bound)
+                    continue;
+#endif
                 Vec b = a;
                 b ^= m.col[j];
                 b ^= m.col[x];
                 b ^= m.col[y];
-                m.consider(b, cost + m.delta[j] + m.delta[x] + m.delta[y], i, j, x, y);
-                if (!--limit)
-                    return;
+                m.consider(b, v, i, j, x, y);
             }
+            if (!limit)
+                return;
         }
     }
 
@@ -1788,11 +2668,14 @@ template <int D> struct Reencode {
                 int cost = m.base + m.delta[i] + m.delta[j];
                 for (int k = Id(hits[h]); k; k = links[k].next) {
                     auto &s = links[k];
-                    Vec c = b;
-                    c ^= m.col[s.u];
-                    c ^= m.col[s.v];
-                    c ^= m.col[s.w];
-                    m.consider(c, cost + m.delta[s.u] + m.delta[s.v] + m.delta[s.w], i, j, s.u, s.v, s.w);
+                    int v = cost + m.delta[s.u] + m.delta[s.v] + m.delta[s.w];
+                    if (v + m.rebate < m.f.bound) {
+                        Vec c = b;
+                        c ^= m.col[s.u];
+                        c ^= m.col[s.v];
+                        c ^= m.col[s.w];
+                        m.consider(c, v, i, j, s.u, s.v, s.w);
+                    }
                     if (!--limit)
                         return;
                 }
@@ -1800,13 +2683,39 @@ template <int D> struct Reencode {
         }
     }
 
+    // With a graph, no trial changes more than four information
+    // positions. Give every pivot its best sign for free and subtract
+    // the four largest possible information savings. Even this relaxed
+    // cost must beat the receiver's insertion bound, including for lists
+    // containing rejected words. A tie cannot replace an existing slot.
+    bool dominated() const {
+        if (base + rebate < f.bound)
+            return false;
+        int savings[4]{};
+        for (int i = 1; i <= width; ++i) {
+            int v = delta[i];
+            if (v >= savings[3])
+                continue;
+            for (int &best : savings)
+                if (v < best)
+                    std::swap(v, best);
+        }
+        return base + rebate + savings[0] + savings[1] + savings[2] + savings[3] >= f.bound;
+    }
+
     static __attribute__((noinline)) bool run(Receiver &f, Arena mem, const Matrix *g, Estimate soft,
                                               int scale, int trial, int window, int pairs, int limit,
-                                              int span, const Vec *cached = nullptr, int pass = 0) {
+                                              int span, const Vec *cached = nullptr, int pass = 0,
+                                              Previous *last = nullptr) {
+        assert(!last || (g && soft.sum && scale == 16 && trial > 0 && window <= Previous::max_window &&
+                         f.p <= D * 64 && f.n <= Previous::max_n));
         Reencode m(f);
         m.cache = cached;
+        m.previous = last;
         m.compact = pass == 4;
         if (!m.basis(mem, g, soft, scale, trial, window))
+            return false;
+        if (g && pass && f.n <= 6144 && m.dominated())
             return false;
         m.pairs(pairs, mem, !g && !trial && window > 112);
         if (!g && f.p > 24 && trial > 0) {
@@ -1855,16 +2764,16 @@ static __attribute__((noinline)) void small(Receiver &f, Arena mem, bool low) {
         span = std::min(span, maximum);
     constexpr int ends[] = {1, 3, 6, 11};
     int trial = 0, shown = INT_MAX;
-    int rounds = f.n > 32768 ? 4 : f.n > 16384 ? 6 : 11;
+    int rounds = f.n >= 32768 ? 2 : f.n > 16384 ? 4 : 11;
     if (allowance < 0)
-        rounds = 3;
+        rounds = std::min(rounds, 3);
     for (int stage = 0; stage <= effort; ++stage) {
         f.gate.stage = static_cast<bobcat_effort_t>(stage);
         int end = std::min(ends[stage], rounds);
         for (; trial < end; ++trial) {
             int w = trial ? span : std::min(span, 112);
             int budget = f.p <= 24 ? 2400 : 12500;
-            bool broad = trial == 1 && f.p >= 13;
+            bool broad = trial == 1 && f.p >= 13 && f.n <= 16384;
             if (broad) {
                 int widest = std::min(maximum, std::min(4096, std::max(1024, f.n / 2)));
                 Reencode<2>::run(f, mem, nullptr, {}, 1, 0, widest, std::min(f.p <= 24 ? 156 : 430, widest),
@@ -1877,7 +2786,7 @@ static __attribute__((noinline)) void small(Receiver &f, Arena mem, bool low) {
                         return;
                 }
             }
-            if (trial == 2 && f.p >= 25)
+            if (trial == 2 && f.p >= 25 && f.n <= 16384)
                 w = std::min(maximum, 768);
             bool optimal = Reencode<2>::run(f, mem, nullptr, {}, 1, trial, w,
                                             std::min(w, trial == 2 && f.p >= 25 ? 300 : 138),
@@ -2191,9 +3100,18 @@ static __attribute__((noinline)) Correction repair(Receiver &f, const Matrix &g)
     };
     constexpr int limit = 32;
     int rank[limit], id[limit], count = 0;
+    Byte col_hits[6144];
+    const bool fast_hits = g.k <= int(sizeof(col_hits));
+    if (fast_hits) {
+        memset(col_hits, 0, g.k);
+        Reencode<2>::data_columns(g, [&](int i, int, int r) { col_hits[i] = Byte(col_hits[i] + residual(r)); });
+    }
     for (int i = 0; i < g.k; ++i) {
         int hits = 0;
-        g.column(i, [&](int r) { hits += residual(r); });
+        if (fast_hits)
+            hits = col_hits[i];
+        else
+            g.column(i, [&](int r) { hits += residual(r); });
         int w = weight + g.degree(i) - 2 * hits;
         if (!hits || w > 8 || f.pinned(i))
             continue;
@@ -2481,8 +3399,15 @@ struct Compact {
         return _mm512_add_epi16(_mm512_loadu_si512(lanes), _mm512_set1_epi16(short(start)));
     }
 
-    static __attribute__((noinline)) __m512i incoming(const Bank &b, int id, unsigned sign, int offset, int pos,
-                                                      int base, int left, int size) {
+    // Keep the live posterior and extrinsics in registers. Clang
+    // saves them across these calls, GCC allocates them across calls.
+#if defined(__clang__)
+#define BC_COMPACT_VECTOR __attribute__((always_inline))
+#else
+#define BC_COMPACT_VECTOR __attribute__((noinline))
+#endif
+    static BC_COMPACT_VECTOR __m512i incoming(const Bank &b, int id, unsigned sign, int offset, int pos,
+                                              int base, int left, int size) {
         int n = std::min(size, left);
         auto pair = _mm512_maskz_loadu_epi16(mask(n), b.pair + pos);
         auto tag = _mm512_cvtepu8_epi16(_mm256_maskz_loadu_epi8(mask(n), b.tag + pos));
@@ -2505,7 +3430,7 @@ struct Compact {
         return _mm512_mask_sub_epi16(a, neg, _mm512_setzero_si512(), a);
     }
 
-    static __attribute__((noinline)) void accumulate(const Bank &b, Soft *sum, int id, __m512i v, int pos, int n) {
+    static BC_COMPACT_VECTOR void accumulate(const Bank &b, Soft *sum, int id, __m512i v, int pos, int n) {
         auto lanes = mask(n);
         auto a = _mm512_maskz_loadu_epi16(lanes, b.pair + pos);
         auto clip = _mm512_set1_epi16(63);
@@ -2531,7 +3456,7 @@ struct Compact {
         }
     }
 
-    static __attribute__((noinline)) int minimum(__m512i x, int n, int &lane) {
+    static BC_COMPACT_VECTOR int minimum(__m512i x, int n, int &lane) {
         auto a = _mm512_mask_mov_epi16(_mm512_set1_epi16(32767), mask(n), _mm512_abs_epi16(x));
         auto b = _mm256_min_epi16(_mm512_castsi512_si256(a), _mm512_extracti64x4_epi64(a, 1));
         auto c = _mm_min_epi16(_mm256_castsi256_si128(b), _mm256_extracti128_si256(b, 1));
@@ -2539,6 +3464,8 @@ struct Compact {
         lane = first_set32(_mm512_mask_cmpeq_epi16_mask(mask(n), a, _mm512_set1_epi16(short(m))));
         return m;
     }
+
+#undef BC_COMPACT_VECTOR
 
     // Within a block the sign vector is arc-major, each arc has width
     // equal to the number of actual data bits (possibly shortened).
@@ -3487,7 +4414,7 @@ struct Packed {
         Packed b(f, g, mem);
         if (!b.precise && (!b.large || !b.small || !b.edges))
             return false;
-        int budget = borrow ? 248 : b.precise ? 416 : g.p <= 256 ? 375 : 280;
+        int budget = (f.n <= 6144 && g.p > 64) ? 28 : (borrow ? 48 : 64);
         Byte *best = local.take<Byte>(bytes(f.k));
         auto word = borrow ? local.take<Byte>(bytes(f.n)) : f.word;
         Decisions queue;
@@ -3541,6 +4468,15 @@ static __attribute__((noinline)) void decode(int n, int k, const Channel &y, Byt
     }
     Arena mem{data, greedy ? 8192 : low ? 32768 : 524288};
     Receiver f(n, k, y, gate, mem, low);
+    // Even the broad 4096-column elimination and the full match
+    // buckets fit independently in the remaining 172 KiB.
+    int hi_bytes = n - k > 64 ? int(Receiver::Columns::capacity * sizeof(Word)) : 0;
+    if (!low && !greedy && algebraic(n, k) && n >= 1536 && y.soft && !gate.opts.known_mask &&
+        mem.left - f.slots * bytes(k) >= int(sizeof(Receiver::Columns)) + hi_bytes + 176128) {
+        f.columns = mem.take<Receiver::Columns>(1);
+        f.columns->hi = hi_bytes ? mem.take<Word>(Receiver::Columns::capacity) : nullptr;
+        f.columns->count = 0;
+    }
     Arena compact_mem = mem;
     if (greedy)
         y.pack(0, n, f.word);

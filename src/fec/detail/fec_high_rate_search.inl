@@ -64,7 +64,7 @@ struct Paths {
 // Each row here is a single parity check. A lane is a conditioned BP
 // evaluation. All lanes restart from the same unconditioned state.
 struct Batch {
-    static constexpr int max_row_deg = 80;
+    int row_capacity = 80;
     const Matrix &g;
     Receiver &f;
     const Beliefs &b;
@@ -96,6 +96,11 @@ struct Batch {
             return;
         }
         if (small) {
+            if (f.p > 64) {
+                batches = pass == 1 ? 3 : 5;
+                keep = pass == 1 ? 3 : 6;
+                return;
+            }
             if (pass == 1) {
                 batches = wide ? 12 : 11;
                 keep = wide ? 24 : 19;
@@ -137,8 +142,8 @@ struct Batch {
         index = mem.take<Id>(edges);
         initial = mem.take<Llr>(edges);
         degree = mem.take<Byte>(active);
-        row_q = mem.take<Soft>(max_row_deg * lanes);
-        row_phi = mem.take<Soft>(max_row_deg * lanes);
+        row_q = mem.take<Soft>(row_capacity * lanes);
+        row_phi = mem.take<Soft>(row_capacity * lanes);
         // The workspace starts on a 64-byte boundary. Reserve a full
         // extra line across ISAs for aligning the posterior array.
         auto buffer = mem.take<Byte>(64 + lanes * (2 * active + edges));
@@ -157,7 +162,18 @@ struct Batch {
             int cap_batches = f.n <= 8192 ? (pass == 1 ? 7 : 11) : 4;
             batches = std::min(cap_batches, room);
         }
-        return paths.init(mem, (batches + 1) * lanes);
+        if (!paths.init(mem, (batches + 1) * lanes))
+            return false;
+        int capacity = std::min(384, int(mem.left / (2 * lanes * sizeof(Soft))));
+        if (capacity > row_capacity) {
+            auto both = mem.take<Soft>(2 * lanes * capacity);
+            if (both) {
+                row_q = both;
+                row_phi = both + lanes * capacity;
+                row_capacity = capacity;
+            }
+        }
+        return true;
     }
 
     static Llr clip(int v) { return Llr(std::min(127, std::max(-127, v))); }
@@ -339,7 +355,8 @@ struct Batch {
             auto x = _mm_loadu_si128(reinterpret_cast<const __m128i *>(m));
             return _mm512_zextsi256_si512(_mm256_cvtepi8_epi16(x));
         };
-#elif (BOBCAT_FEC_TU_ISA == 1) || (BOBCAT_FEC_TU_ISA == 2) || (BOBCAT_FEC_TU_ISA == 4) || (BOBCAT_FEC_TU_ISA == 5)
+#elif (BOBCAT_FEC_TU_ISA == 1) || (BOBCAT_FEC_TU_ISA == 2) || (BOBCAT_FEC_TU_ISA == 4) ||                    \
+    (BOBCAT_FEC_TU_ISA == 5)
         static constexpr Beliefs::Tables table;
 #if BOBCAT_FEC_TU_ISA == 4
         auto lo = vld1q_u8_x4(table.lo), inv = vld1q_u8_x4(table.inv);
@@ -358,14 +375,16 @@ struct Batch {
                 continue;
 #ifdef WIDE
             if constexpr (width == 16) {
-                if (deg <= max_row_deg) {
+                if (deg <= a.row_capacity) {
                     __m512i sum512 = _mm512_zextsi256_si512(_mm256_set1_epi16(a.sum[r]));
                     __m512i sign512 = _mm512_zextsi256_si512(_mm256_set1_epi16(a.sign[r]));
                     int k = 0;
                     for (; k + 2 <= deg; k += 2) {
                         int j = first + k;
-                        auto x0 = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(a.x + 16 * a.index[j]));
-                        auto x1 = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(a.x + 16 * a.index[j + 1]));
+                        auto x0 =
+                            _mm256_loadu_si256(reinterpret_cast<const __m256i *>(a.x + 16 * a.index[j]));
+                        auto x1 =
+                            _mm256_loadu_si256(reinterpret_cast<const __m256i *>(a.x + 16 * a.index[j + 1]));
                         auto x01 = _mm512_inserti64x4(_mm512_castsi256_si512(x0), x1, 1);
                         auto m01 = _mm512_cvtepi8_epi16(
                             _mm256_loadu_si256(reinterpret_cast<const __m256i *>(a.msg + 16 * j)));
@@ -376,11 +395,11 @@ struct Batch {
                         sign512 = _mm512_xor_si512(sign512, q01);
                         sum512 = _mm512_min_epi16(_mm512_add_epi16(sum512, phi01), _mm512_set1_epi16(8192));
                     }
-                    __m256i s256 = _mm256_min_epi16(
-                        _mm256_add_epi16(_mm512_castsi512_si256(sum512), _mm512_extracti64x4_epi64(sum512, 1)),
-                        _mm256_set1_epi16(8192));
-                    __m256i sg256 =
-                        _mm256_xor_si256(_mm512_castsi512_si256(sign512), _mm512_extracti64x4_epi64(sign512, 1));
+                    __m256i s256 = _mm256_min_epi16(_mm256_add_epi16(_mm512_castsi512_si256(sum512),
+                                                                     _mm512_extracti64x4_epi64(sum512, 1)),
+                                                    _mm256_set1_epi16(8192));
+                    __m256i sg256 = _mm256_xor_si256(_mm512_castsi512_si256(sign512),
+                                                     _mm512_extracti64x4_epi64(sign512, 1));
                     if (k < deg) {
                         int j = first + k;
                         auto q = _mm512_sub_epi16(read(a.x + 16 * a.index[j]), extend(a.msg + 16 * j));
@@ -402,8 +421,8 @@ struct Batch {
                         auto phi01 = _mm512_loadu_si512(a.row_phi + 16 * k);
                         auto m01 = _mm512_cvtepi8_epi16(
                             _mm256_loadu_si256(reinterpret_cast<const __m256i *>(a.msg + 16 * j)));
-                        auto h01 = Beliefs::update32(_mm512_sub_epi16(sum, phi01), _mm512_xor_si512(sign, q01),
-                                                     m01, damp);
+                        auto h01 = Beliefs::update32(_mm512_sub_epi16(sum, phi01),
+                                                     _mm512_xor_si512(sign, q01), m01, damp);
                         auto xh01 = _mm512_add_epi16(q01, h01);
                         _mm256_storeu_si256(reinterpret_cast<__m256i *>(a.x + 16 * a.index[j]),
                                             _mm512_castsi512_si256(xh01));
@@ -427,7 +446,7 @@ struct Batch {
                 }
             }
             auto sum = _mm512_set1_epi16(a.sum[r]), sign = _mm512_set1_epi16(a.sign[r]);
-            if (deg <= max_row_deg) {
+            if (deg <= a.row_capacity) {
                 for (int k = 0; k < deg; ++k) {
                     int j = first + k;
                     auto q = _mm512_sub_epi16(read(a.x + w * a.index[j]), extend(a.msg + w * j));
@@ -457,7 +476,8 @@ struct Batch {
                     auto q = _mm512_sub_epi16(read(v), extend(a.msg + w * j));
                     put(v, q);
                     sign = _mm512_xor_si512(sign, q);
-                    sum = _mm512_min_epi16(_mm512_add_epi16(sum, Beliefs::lookup32(q)), _mm512_set1_epi16(8192));
+                    sum = _mm512_min_epi16(_mm512_add_epi16(sum, Beliefs::lookup32(q)),
+                                           _mm512_set1_epi16(8192));
                 }
                 for (int j = first; j < last; ++j) {
                     auto v = a.x + w * a.index[j];
@@ -474,7 +494,7 @@ struct Batch {
                 }
             }
 #elif BOBCAT_FEC_TU_ISA == 2
-            if (deg <= max_row_deg) {
+            if (deg <= a.row_capacity) {
                 for (int lane = 0; lane < w; lane += 16) {
                     __m256i sum = _mm256_set1_epi16(a.sum[r]);
                     __m256i sign = _mm256_set1_epi16(a.sign[r]);
@@ -496,11 +516,12 @@ struct Batch {
                         Llr *m = a.msg + w * j + lane;
                         __m256i q = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(a.row_q + 16 * k));
                         __m256i p = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(a.row_phi + 16 * k));
-                        __m256i m0 = _mm256_cvtepi8_epi16(_mm_loadu_si128(reinterpret_cast<const __m128i *>(m)));
-                        __m256i h = Beliefs::update16_avx2<damp>(
-                            _mm256_sub_epi16(sum, p), _mm256_xor_si256(sign, q), m0, &table);
-                        _mm256_storeu_si256(
-                            reinterpret_cast<__m256i *>(a.x + w * a.index[j] + lane), _mm256_add_epi16(q, h));
+                        __m256i m0 =
+                            _mm256_cvtepi8_epi16(_mm_loadu_si128(reinterpret_cast<const __m128i *>(m)));
+                        __m256i h = Beliefs::update16_avx2<damp>(_mm256_sub_epi16(sum, p),
+                                                                 _mm256_xor_si256(sign, q), m0, &table);
+                        _mm256_storeu_si256(reinterpret_cast<__m256i *>(a.x + w * a.index[j] + lane),
+                                            _mm256_add_epi16(q, h));
                         __m256i pk = _mm256_permute4x64_epi64(_mm256_packs_epi16(h, h), 0xD8);
                         _mm_storeu_si128(reinterpret_cast<__m128i *>(m), _mm256_castsi256_si128(pk));
                     }
@@ -513,8 +534,8 @@ struct Batch {
                         Soft *v = a.x + w * a.index[j] + lane;
                         __m256i m0 = _mm256_cvtepi8_epi16(
                             _mm_loadu_si128(reinterpret_cast<const __m128i *>(a.msg + w * j + lane)));
-                        __m256i q = _mm256_sub_epi16(
-                            _mm256_loadu_si256(reinterpret_cast<const __m256i *>(v)), m0);
+                        __m256i q =
+                            _mm256_sub_epi16(_mm256_loadu_si256(reinterpret_cast<const __m256i *>(v)), m0);
                         _mm256_storeu_si256(reinterpret_cast<__m256i *>(v), q);
                         sign = _mm256_xor_si256(sign, q);
                         __m256i p = Beliefs::lookup16_avx2(q, &table);
@@ -525,9 +546,10 @@ struct Batch {
                         Llr *m = a.msg + w * j + lane;
                         __m256i q = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(v));
                         __m256i p = Beliefs::lookup16_avx2(q, &table);
-                        __m256i m0 = _mm256_cvtepi8_epi16(_mm_loadu_si128(reinterpret_cast<const __m128i *>(m)));
-                        __m256i h = Beliefs::update16_avx2<damp>(
-                            _mm256_sub_epi16(sum, p), _mm256_xor_si256(sign, q), m0, &table);
+                        __m256i m0 =
+                            _mm256_cvtepi8_epi16(_mm_loadu_si128(reinterpret_cast<const __m128i *>(m)));
+                        __m256i h = Beliefs::update16_avx2<damp>(_mm256_sub_epi16(sum, p),
+                                                                 _mm256_xor_si256(sign, q), m0, &table);
                         _mm256_storeu_si256(reinterpret_cast<__m256i *>(v), _mm256_add_epi16(q, h));
                         __m256i pk = _mm256_permute4x64_epi64(_mm256_packs_epi16(h, h), 0xD8);
                         _mm_storeu_si128(reinterpret_cast<__m128i *>(m), _mm256_castsi256_si128(pk));
@@ -535,17 +557,18 @@ struct Batch {
                 }
             }
 #elif BOBCAT_FEC_TU_ISA == 1
-            if (deg <= max_row_deg) {
+            if (deg <= a.row_capacity) {
                 for (int lane = 0; lane < w; lane += 8) {
                     __m128i sum = _mm_set1_epi16(a.sum[r]);
                     __m128i sign = _mm_set1_epi16(a.sign[r]);
                     for (int k = 0; k < deg; ++k) {
                         int j = first + k;
-                        __m128i raw = _mm_loadl_epi64(
-                            reinterpret_cast<const __m128i *>(a.msg + w * j + lane));
+                        __m128i raw =
+                            _mm_loadl_epi64(reinterpret_cast<const __m128i *>(a.msg + w * j + lane));
                         __m128i m0 = _mm_srai_epi16(_mm_unpacklo_epi8(raw, raw), 8);
                         __m128i q = _mm_sub_epi16(
-                            _mm_loadu_si128(reinterpret_cast<const __m128i *>(a.x + w * a.index[j] + lane)), m0);
+                            _mm_loadu_si128(reinterpret_cast<const __m128i *>(a.x + w * a.index[j] + lane)),
+                            m0);
                         _mm_storeu_si128(reinterpret_cast<__m128i *>(a.row_q + 8 * k), q);
                         sign = _mm_xor_si128(sign, q);
                         __m128i p = Beliefs::lookup8_ssse3(q, &table);
@@ -559,10 +582,10 @@ struct Batch {
                         __m128i p = _mm_loadu_si128(reinterpret_cast<const __m128i *>(a.row_phi + 8 * k));
                         __m128i raw = _mm_loadl_epi64(reinterpret_cast<const __m128i *>(m));
                         __m128i m0 = _mm_srai_epi16(_mm_unpacklo_epi8(raw, raw), 8);
-                        __m128i h = Beliefs::update8_ssse3<damp>(
-                            _mm_sub_epi16(sum, p), _mm_xor_si128(sign, q), m0, &table);
-                        _mm_storeu_si128(
-                            reinterpret_cast<__m128i *>(a.x + w * a.index[j] + lane), _mm_add_epi16(q, h));
+                        __m128i h = Beliefs::update8_ssse3<damp>(_mm_sub_epi16(sum, p),
+                                                                 _mm_xor_si128(sign, q), m0, &table);
+                        _mm_storeu_si128(reinterpret_cast<__m128i *>(a.x + w * a.index[j] + lane),
+                                         _mm_add_epi16(q, h));
                         _mm_storel_epi64(reinterpret_cast<__m128i *>(m), _mm_packs_epi16(h, h));
                     }
                 }
@@ -572,11 +595,10 @@ struct Batch {
                     __m128i sign = _mm_set1_epi16(a.sign[r]);
                     for (int j = first; j < last; ++j) {
                         Soft *v = a.x + w * a.index[j] + lane;
-                        __m128i raw = _mm_loadl_epi64(
-                            reinterpret_cast<const __m128i *>(a.msg + w * j + lane));
+                        __m128i raw =
+                            _mm_loadl_epi64(reinterpret_cast<const __m128i *>(a.msg + w * j + lane));
                         __m128i m0 = _mm_srai_epi16(_mm_unpacklo_epi8(raw, raw), 8);
-                        __m128i q = _mm_sub_epi16(
-                            _mm_loadu_si128(reinterpret_cast<const __m128i *>(v)), m0);
+                        __m128i q = _mm_sub_epi16(_mm_loadu_si128(reinterpret_cast<const __m128i *>(v)), m0);
                         _mm_storeu_si128(reinterpret_cast<__m128i *>(v), q);
                         sign = _mm_xor_si128(sign, q);
                         __m128i p = Beliefs::lookup8_ssse3(q, &table);
@@ -589,15 +611,15 @@ struct Batch {
                         __m128i p = Beliefs::lookup8_ssse3(q, &table);
                         __m128i raw = _mm_loadl_epi64(reinterpret_cast<const __m128i *>(m));
                         __m128i m0 = _mm_srai_epi16(_mm_unpacklo_epi8(raw, raw), 8);
-                        __m128i h = Beliefs::update8_ssse3<damp>(
-                            _mm_sub_epi16(sum, p), _mm_xor_si128(sign, q), m0, &table);
+                        __m128i h = Beliefs::update8_ssse3<damp>(_mm_sub_epi16(sum, p),
+                                                                 _mm_xor_si128(sign, q), m0, &table);
                         _mm_storeu_si128(reinterpret_cast<__m128i *>(v), _mm_add_epi16(q, h));
                         _mm_storel_epi64(reinterpret_cast<__m128i *>(m), _mm_packs_epi16(h, h));
                     }
                 }
             }
 #elif BOBCAT_FEC_TU_ISA == 4
-            if (deg <= max_row_deg) {
+            if (deg <= a.row_capacity) {
                 for (int lane = 0; lane < w; lane += 8) {
                     auto sum = vdupq_n_s16(a.sum[r]), sign = vdupq_n_s16(a.sign[r]);
                     for (int k = 0; k < deg; ++k) {
@@ -645,7 +667,7 @@ struct Batch {
             }
 #elif BOBCAT_FEC_TU_ISA == 5
             const v128_t c63 = wasm_i16x8_splat(63), c8192 = wasm_i16x8_splat(8192);
-            if (deg <= max_row_deg) {
+            if (deg <= a.row_capacity) {
                 for (int lane = 0; lane < w; lane += 16) {
                     v128_t sum0 = wasm_i16x8_splat(a.sum[r]), sum1 = sum0;
                     v128_t sgn0 = wasm_i16x8_splat(a.sign[r]), sgn1 = sgn0;
@@ -653,8 +675,10 @@ struct Batch {
                         int j = first + k;
                         const Soft *xp = a.x + w * a.index[j] + lane;
                         const v128_t m_raw = wasm_v128_load(a.msg + w * j + lane);
-                        const v128_t q0 = wasm_i16x8_sub(wasm_v128_load(xp), wasm_i16x8_extend_low_i8x16(m_raw));
-                        const v128_t q1 = wasm_i16x8_sub(wasm_v128_load(xp + 8), wasm_i16x8_extend_high_i8x16(m_raw));
+                        const v128_t q0 =
+                            wasm_i16x8_sub(wasm_v128_load(xp), wasm_i16x8_extend_low_i8x16(m_raw));
+                        const v128_t q1 =
+                            wasm_i16x8_sub(wasm_v128_load(xp + 8), wasm_i16x8_extend_high_i8x16(m_raw));
                         const v128_t mag0 = wasm_i16x8_min(wasm_i16x8_abs(q0), c63);
                         const v128_t mag1 = wasm_i16x8_min(wasm_i16x8_abs(q1), c63);
                         const v128_t u = wasm_u8x16_narrow_i16x8(mag0, mag1);
@@ -682,14 +706,14 @@ struct Batch {
                         const v128_t m_raw = wasm_v128_load(a.msg + w * j + lane);
                         const v128_t i0 = Beliefs::piece8_wasm(wasm_i16x8_sub(sum0, p0));
                         const v128_t i1 = Beliefs::piece8_wasm(wasm_i16x8_sub(sum1, p1));
-                        const v128_t ib = Beliefs::tbl64_wasm(
-                            wasm_u8x16_narrow_i16x8(i0, i1), inv0, inv1, inv2, inv3);
-                        const v128_t h0 = Beliefs::finish8_wasm<damp>(
-                            wasm_u16x8_extend_low_u8x16(ib), wasm_v128_xor(sgn0, q0),
-                            wasm_i16x8_extend_low_i8x16(m_raw));
-                        const v128_t h1 = Beliefs::finish8_wasm<damp>(
-                            wasm_u16x8_extend_high_u8x16(ib), wasm_v128_xor(sgn1, q1),
-                            wasm_i16x8_extend_high_i8x16(m_raw));
+                        const v128_t ib =
+                            Beliefs::tbl64_wasm(wasm_u8x16_narrow_i16x8(i0, i1), inv0, inv1, inv2, inv3);
+                        const v128_t h0 = Beliefs::finish8_wasm<damp>(wasm_u16x8_extend_low_u8x16(ib),
+                                                                      wasm_v128_xor(sgn0, q0),
+                                                                      wasm_i16x8_extend_low_i8x16(m_raw));
+                        const v128_t h1 = Beliefs::finish8_wasm<damp>(wasm_u16x8_extend_high_u8x16(ib),
+                                                                      wasm_v128_xor(sgn1, q1),
+                                                                      wasm_i16x8_extend_high_i8x16(m_raw));
                         Soft *xp = a.x + w * a.index[j] + lane;
                         wasm_v128_store(xp, wasm_i16x8_add(q0, h0));
                         wasm_v128_store(xp + 8, wasm_i16x8_add(q1, h1));
@@ -703,8 +727,10 @@ struct Batch {
                     for (int j = first; j < last; ++j) {
                         Soft *xp = a.x + w * a.index[j] + lane;
                         const v128_t m_raw = wasm_v128_load(a.msg + w * j + lane);
-                        const v128_t q0 = wasm_i16x8_sub(wasm_v128_load(xp), wasm_i16x8_extend_low_i8x16(m_raw));
-                        const v128_t q1 = wasm_i16x8_sub(wasm_v128_load(xp + 8), wasm_i16x8_extend_high_i8x16(m_raw));
+                        const v128_t q0 =
+                            wasm_i16x8_sub(wasm_v128_load(xp), wasm_i16x8_extend_low_i8x16(m_raw));
+                        const v128_t q1 =
+                            wasm_i16x8_sub(wasm_v128_load(xp + 8), wasm_i16x8_extend_high_i8x16(m_raw));
                         wasm_v128_store(xp, q0);
                         wasm_v128_store(xp + 8, q1);
                         const v128_t mag0 = wasm_i16x8_min(wasm_i16x8_abs(q0), c63);
@@ -737,14 +763,14 @@ struct Batch {
                         const v128_t m_raw = wasm_v128_load(mp);
                         const v128_t i0 = Beliefs::piece8_wasm(wasm_i16x8_sub(sum0, p0));
                         const v128_t i1 = Beliefs::piece8_wasm(wasm_i16x8_sub(sum1, p1));
-                        const v128_t ib = Beliefs::tbl64_wasm(
-                            wasm_u8x16_narrow_i16x8(i0, i1), inv0, inv1, inv2, inv3);
-                        const v128_t h0 = Beliefs::finish8_wasm<damp>(
-                            wasm_u16x8_extend_low_u8x16(ib), wasm_v128_xor(sgn0, q0),
-                            wasm_i16x8_extend_low_i8x16(m_raw));
-                        const v128_t h1 = Beliefs::finish8_wasm<damp>(
-                            wasm_u16x8_extend_high_u8x16(ib), wasm_v128_xor(sgn1, q1),
-                            wasm_i16x8_extend_high_i8x16(m_raw));
+                        const v128_t ib =
+                            Beliefs::tbl64_wasm(wasm_u8x16_narrow_i16x8(i0, i1), inv0, inv1, inv2, inv3);
+                        const v128_t h0 = Beliefs::finish8_wasm<damp>(wasm_u16x8_extend_low_u8x16(ib),
+                                                                      wasm_v128_xor(sgn0, q0),
+                                                                      wasm_i16x8_extend_low_i8x16(m_raw));
+                        const v128_t h1 = Beliefs::finish8_wasm<damp>(wasm_u16x8_extend_high_u8x16(ib),
+                                                                      wasm_v128_xor(sgn1, q1),
+                                                                      wasm_i16x8_extend_high_i8x16(m_raw));
                         wasm_v128_store(xp, wasm_i16x8_add(q0, h0));
                         wasm_v128_store(xp + 8, wasm_i16x8_add(q1, h1));
                         wasm_v128_store(mp, wasm_i8x16_narrow_i16x8(h0, h1));
@@ -757,7 +783,7 @@ struct Batch {
                 sum[i] = a.sum[r];
                 sign[i] = a.sign[r];
             }
-            if (deg <= max_row_deg) {
+            if (deg <= a.row_capacity) {
                 for (int k = 0; k < deg; ++k) {
                     int j = first + k;
                     auto v = a.x + w * a.index[j];
@@ -878,6 +904,63 @@ struct Batch {
         }
         return int(total / 16);
     }
+#if BOBCAT_FEC_TU_ISA == 1 || BOBCAT_FEC_TU_ISA == 2 || BOBCAT_FEC_TU_ISA == 4 || BOBCAT_FEC_TU_ISA == 5
+    static __attribute__((noinline)) void evaluate_lanes(const Batch &a, int lane, int bonus, int target,
+                                                         Id *cost, Id *pick, Soft *failed) {
+        int w = a.lanes;
+        using K = Beliefs::Lanes;
+        using V = K::V;
+        using U = Id __attribute__((vector_size(sizeof(V))));
+        static constexpr K::Bytes parts(logpart);
+        auto normal_v = [](V q) {
+            auto mag = K::mag(q);
+            return (U)mag * Id(8) + (U)K::read(mag, parts);
+        };
+        U total{};
+        V best = K::val(-30000), sel{};
+#if BOBCAT_FEC_TU_ISA == 1 || BOBCAT_FEC_TU_ISA == 2
+        unsigned misses = 0;
+#else
+        V misses{};
+#endif
+        for (int i = 0; i < a.active; ++i) {
+            auto q = K::load(a.x + w * i + lane);
+            total += normal_v(q) * Id(a.degree[i] - 1) + Id(8 * std::abs(int(a.channel[i])));
+            auto score = K::val(a.degree[i] > 4 ? bonus : 0) - K::mag(K::mag(q) - K::val(target));
+            sel = score > best ? K::val(i) : sel;
+            best = K::hi(best, score);
+        }
+        memcpy(pick + lane, &sel, sizeof sel);
+        for (int r = 0; r < a.g.p; ++r) {
+            auto s = K::val(a.sign[r]), sum = K::val(a.sum[r]), parity = K::val(-(a.sign[r] & 1));
+            for (int j = a.begin[r]; j < a.begin[r + 1]; ++j) {
+                auto v = K::load(a.x + w * a.index[j] + lane);
+                auto q = v - K::extend(a.msg + w * j + lane);
+                parity ^= v;
+                s ^= q;
+                total -= normal_v(q);
+                sum = K::lo(sum + K::lookup(q), K::val(8192));
+            }
+#if BOBCAT_FEC_TU_ISA == 1
+            misses |= unsigned(_mm_movemask_epi8((__m128i)parity));
+#elif BOBCAT_FEC_TU_ISA == 2
+            misses |= unsigned(_mm256_movemask_epi8((__m256i)parity));
+#else
+            misses |= parity;
+#endif
+            auto h = K::invert(sum);
+            total += (U)(K::read(h, parts) + ((s >> 15) & (h << 4)));
+        }
+        memcpy(cost + lane, &total, sizeof total);
+#if BOBCAT_FEC_TU_ISA == 1 || BOBCAT_FEC_TU_ISA == 2
+        // Only the sign is tested. Keep the running mask in a GPR.
+        for (int i = 0; i < K::L; ++i)
+            failed[lane + i] = Soft(-int((misses >> (2 * i + 1)) & 1));
+#else
+        K::put(failed + lane, misses);
+#endif
+    }
+#endif
     static __attribute__((noinline)) void evaluate(const Batch &a, Id *cost, Id *pick, Soft *failed) {
         int w = a.lanes;
         int bonus = a.pass == 4 ? 19 : a.pass == 3 ? 13 : 27;
@@ -916,6 +999,9 @@ struct Batch {
         _mm512_storeu_si512(cost, total);
         _mm512_storeu_si512(pick, sel);
         _mm512_storeu_si512(failed, misses);
+#elif BOBCAT_FEC_TU_ISA == 1 || BOBCAT_FEC_TU_ISA == 2 || BOBCAT_FEC_TU_ISA == 4 || BOBCAT_FEC_TU_ISA == 5
+        for (int lane = 0; lane < w; lane += Beliefs::Lanes::L)
+            evaluate_lanes(a, lane, bonus, target, cost, pick, failed);
 #else
         for (int l = 0; l < w; ++l) {
             unsigned total = 0;
@@ -1064,11 +1150,20 @@ struct Batch {
             return true;
         return false;
     }
-    template <int D> static __attribute__((noinline)) bool reencode(Batch &a, Arena mem, int *acc) {
+    template <int D>
+    static __attribute__((noinline)) bool reencode(Batch &a, Arena mem, int *acc,
+                                                   const typename Reencode<D>::Vec *pre = nullptr) {
         auto &f = a.f;
-        auto cache = a.retained > 2 ? Reencode<D>::columns(mem, a.g) : nullptr;
+        auto cache = pre ? pre : (a.retained > 2 ? Reencode<D>::columns(mem, a.g) : nullptr);
         for (int i = 0; i < f.n; ++i)
             acc[i] = f.pinned(i) ? 16 * f.input(i) : 16 * int(a.prior[i]);
+        typename Reencode<D>::Previous state;
+        // Trial-specific mixing and tie breaks still apply to every
+        // snapshot, even if two paths have identical hard decisions.
+        bool reuse = a.small && f.n <= state.max_n && f.y.soft && !f.y.repeat && !f.gate.opts.known_mask;
+        auto last = reuse ? &state : nullptr;
+        if (last)
+            last->prepare(mem, a.g, cache != nullptr);
         int shown = INT_MAX;
         for (int t = 1; t <= a.retained; ++t) {
             int best = 0, left = a.retained + 1 - t;
@@ -1083,22 +1178,23 @@ struct Batch {
                 int width = !a.small ? 440 : a.wide ? 742 : 634;
                 int span = !a.small ? 540 : a.wide ? 841 : 714;
                 int limit = !a.small ? 7000 : a.wide ? 12600 : 11900;
-                Reencode<D>::run(f, mem, &a.g, {acc}, 16, t, width, a.small ? 90 : 84, limit, span, cache, 1);
+                Reencode<D>::run(f, mem, &a.g, {acc}, 16, t, width, a.small ? 90 : 84, limit, span, cache, 1,
+                                 last);
             } else if (a.pass == 2) {
                 int width = !a.small ? 540 : 670;
                 int span = !a.small ? 700 : 900;
                 int limit = !a.small ? 14000 : 32000;
                 Reencode<D>::run(f, mem, &a.g, {acc}, 16, t, width, !a.small ? 136 : 190, limit, span, cache,
-                                 2);
+                                 2, last);
             } else {
-                Reencode<D>::run(f, mem, &a.g, {acc}, 16, t, 755, 140, 22300, 900, cache, 3);
+                Reencode<D>::run(f, mem, &a.g, {acc}, 16, t, 755, 140, 22300, 900, cache, 3, last);
             }
             if (!f.single && f.best < shown) {
                 shown = f.best;
                 if (f.emit(1))
                     return true;
             }
-            if (f.single && f.best <= std::min(a.margin - 18, a.estimate - 8))
+            if (f.single && (!f.best || f.best <= std::min(a.margin - 18, a.estimate - 8)))
                 return true;
         }
         return false;
@@ -1109,15 +1205,22 @@ struct Batch {
     // 100, and the accumulator is free for mapping and re-encoding.
     static __attribute__((noinline)) bool run(Beliefs &b, Receiver &f, Arena mem, int *acc, int margin) {
         int estimate = energy(b, f);
+        const Reencode<2>::Vec *cache2 = nullptr;
+        const Reencode<4>::Vec *cache4 = nullptr;
         if (f.p <= 256) {
             int w0 = f.n <= 6144 ? 490 : 380;
             int p0 = f.n <= 6144 ? 140 : 96;
             int l0 = f.n <= 6144 ? 16990 : 6500;
             int s0 = f.n <= 6144 ? 640 : 480;
-            if (f.p <= 128)
-                Reencode<2>::run(f, mem, &b.g, {acc}, 32, 0, w0, p0, l0, s0, nullptr, 1);
-            else
-                Reencode<4>::run(f, mem, &b.g, {acc}, 32, 0, w0, p0, l0, s0, nullptr, 1);
+            if (f.p <= 128) {
+                if (f.n <= 6144 && mem.left >= int(sizeof(Reencode<2>::Vec)) * f.n + 260000)
+                    cache2 = Reencode<2>::columns(mem, b.g);
+                Reencode<2>::run(f, mem, &b.g, {acc}, 32, 0, w0, p0, l0, s0, cache2, 1);
+            } else {
+                if (f.n <= 6144 && mem.left >= int(sizeof(Reencode<4>::Vec)) * f.n + 260000)
+                    cache4 = Reencode<4>::columns(mem, b.g);
+                Reencode<4>::run(f, mem, &b.g, {acc}, 32, 0, w0, p0, l0, s0, cache4, 1);
+            }
             if (f.single ? f.best <= std::min(margin - 20, estimate - 24) : f.emit(1))
                 return true;
         }
@@ -1130,6 +1233,8 @@ struct Batch {
         if (passes == 3 && f.single && b.g.blocks >= 352)
             ++passes;
         for (int pass = 1; pass <= passes; ++pass) {
+            if (f.single && !f.best)
+                break;
             Arena spare = mem;
             Batch a(b, f, margin, estimate, pass, prior);
             if (!a.prepare(spare, acc)) {
@@ -1143,7 +1248,7 @@ struct Batch {
                 assert(!a.keep);
                 continue;
             }
-            if (f.p <= 128 ? reencode<2>(a, spare, acc) : reencode<4>(a, spare, acc))
+            if (f.p <= 128 ? reencode<2>(a, spare, acc, cache2) : reencode<4>(a, spare, acc, cache4))
                 return true;
             // The estimates schedule work, never certify a word.
             // Preserve calls for later bases. The multi-call schedule

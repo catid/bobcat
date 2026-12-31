@@ -13,7 +13,8 @@ flags=(--target=wasm32 -std=c++20 "$opt" -ffreestanding -nostdinc++ -fno-excepti
        -fno-rtti -fno-lto -fno-strict-aliasing -fno-vectorize -fno-slp-vectorize
        -mbulk-memory -mno-relaxed-simd -Iinclude -Isrc/fec -DBOBCAT_WASM_ONLY
        -DBOBCAT_HAS_WASM32 -DBOBCAT_STATIC)
-for regime in SHORT TBCC PLOTKIN LDPC; do
+flags+=("-DBOBCAT_MAX_BLOCK=${BOBCAT_MAX_BLOCK:-65536}")
+for regime in SHORT TBCC LDPC; do
     name="BOBCAT_ENABLE_REGIME_$regime"
     case "${!name:-ON}" in
         ON|1) flags+=("-D$name=1") ;;

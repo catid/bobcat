@@ -337,6 +337,15 @@ void fixed() {
     CHECK(plan.unshortened);
     encode_partition(2500, 128, message, word);
     CHECK(bobcat_encode(2500, 128, message, actual) == BOBCAT_OK);
+    // The low-rate wire now repeats 146 complete eight-bit symbols.
+    // The final repetition ends halfway through a symbol.
+    CHECK(std::memcmp(word, actual, bytes(2500)));
+    uint64_t folded = 14695981039346656037ULL;
+    for (int i = 0; i < bytes(2500); ++i)
+        folded = (folded ^ actual[i]) * factor;
+    CHECK(folded == 0x9970c63c8c413fbcULL);
+    encode_partition(2500, 2490, message, word);
+    CHECK(bobcat_encode(2500, 2490, message, actual) == BOBCAT_OK);
     CHECK(!std::memcmp(word, actual, bytes(2500)));
 }
 } // namespace

@@ -1,12 +1,16 @@
 # Bobcat 1.0.0 soft-decision guide
 
-Use **`libbobcat_soft_decision`** when your sender already speaks a particular code. For example, a paging receiver can keep a confidence value for each POCSAG bit, and a QR reader can supply a sampled grid. If both endpoints can choose the frame format (`1 <= k <= n <= 65,536` bits, zero stored code tables, caller-verified delivery with 128-entry duplicate callback suppression), start with [general bit FEC](USAGE.md).
+Use **`libbobcat_soft_decision`** when your sender already speaks a particular code. For example, a paging receiver can keep a confidence value for each POCSAG bit, and a QR reader can supply a sampled grid. If both endpoints can choose the frame format (`1 <= k <= n <= 65,536` bits, caller-verified delivery with duplicate callback suppression), start with [general bit FEC](USAGE.md).
+
+The [32 KiB option and single-call budget](USAGE.md#allocate-once) apply to general bit FEC. For a standard, query its workspace and use the acceptance rules below.
 
 [Set up a decoder](#set-up-a-decoder) · [Codec families](#codec-families) · [Verification](#decide-when-to-deliver) · [C99 example](#m17-golay-in-c99) · [HF sessions](#combine-hf-rounds)
 
 The [C99 header](../include/bobcat/soft_decision.h) declares [67 exports](../abi/soft_decision_exports.txt) under `BOBCAT_SOFT_DECISION_1.0`. The [C++20 header](../include/bobcat/soft_decision.hpp) uses `bobcat::soft_decision`. The [standard build](USAGE.md#build-and-link) includes both libraries. Link the companion with `-lbobcat_soft_decision` or use its static archive.
 
 ![Illustration of weak readings and the no-signal decision](charts/bobcat_soft_demo.gif)
+
+For custom frame dimensions, use the [bit FEC guide](USAGE.md). The standards codecs select their wire layout by protocol and keep their own verification rules.
 
 ## Set up a decoder
 

@@ -581,7 +581,7 @@ static void test_frozen_tight_parity_osd() {
     static constexpr uint32_t kShapes[][2] = {
         {100u, 84u},   {128u, 112u},  {256u, 240u},  {256u, 224u}, // 256/224 stays on trellis (p=32)
         {512u, 496u},  {896u, 880u},  {928u, 897u},  {960u, 926u},
-        {1024u, 990u}, {1024u, 992u}, {1024u, 1008u}, {2048u, 2016u} // Plotkin
+        {1024u, 990u}, {1024u, 992u}, {1024u, 1008u}, {2048u, 2016u} // QC-LDPC
     };
     static constexpr size_t kNumShapes = sizeof(kShapes) / sizeof(kShapes[0]);
     static constexpr bobcat_isa_t kIsas[] = {
@@ -740,7 +740,7 @@ static void test_frozen_tight_parity_osd() {
         {128u, 112u, 24u},  // p=16 + 24 = 40 <= 64 (OSD)
         {128u, 112u, 56u},  // p=16 + 56 = 72 >  64 (TBCC)
         {1024u, 992u, 20u}, // p=32 + 20 = 52 <= 64 (OSD)
-        {1024u, 992u, 40u}  // p=32 + 40 = 72 >  64 (Plotkin)
+        {1024u, 992u, 40u}  // p=32 + 40 = 72 >  64 (QC-LDPC)
     };
     for (size_t ci = 0u; ci < 4u; ++ci) {
         const uint32_t n = kPinCases[ci][0];

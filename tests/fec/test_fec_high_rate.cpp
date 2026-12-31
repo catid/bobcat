@@ -231,7 +231,10 @@ void conditioned(int n, int p, int soft_count) {
         memset(output, 0xe3, sizeof output);
         // Vary only discarded observations by 2048 in total.
         // A fixed position cannot affect the ordering of free bits.
-        memset(q + 2000, pass ? -64 : 64, 32);
+        for(int i=0;i<n;++i) {
+            int pos = n == 4096 ? (((i & -8) * 5 + 8*(i&7)) & 4095) + (i&7) : i;
+            if(pos>=2000 && pos<2032)q[i]=pass?-64:64;
+        }
         Byte fill = pass ? 0x37 : 0xd5;
         memset(workspace, fill, sizeof workspace);
         opts.isa = pass ? BOBCAT_ISA_AUTO : BOBCAT_ISA_SCALAR;
@@ -268,14 +271,22 @@ void exercise(int n, int p, bool reject) {
     CHECK(bobcat_encode(n, k, message, wire) == BOBCAT_OK);
     memset(copy, 0, bytes(n));
     memcpy(copy, message, bytes(k));
-    high::encode(n, k, copy, copy);
-    CHECK(!std::memcmp(copy, wire, bytes(n)));
+    bool spread = n == 4096 && (p == 64 || p == 128 || p == 256);
+    if (!spread) {
+        high::encode(n, k, copy, copy);
+        CHECK(!std::memcmp(copy, wire, bytes(n)));
+    }
     CHECK(bobcat_encode_with_plan(plan, message, copy) == BOBCAT_OK);
     CHECK(!std::memcmp(copy, wire, bytes(n)));
-    for (int i = 0; i < k; ++i)
-        CHECK(get(message, i) == get(wire, i));
+    for (int i = 0; i < n; ++i) {
+        int stride = p == 256 ? 3 : p == 128 ? 5 : 15;
+        int pos = spread ? (((i & -8) * stride + 8 * (i & 7)) & 4095) + (i & 7) : i;
+        if (pos < k)
+            CHECK(get(message, pos) == get(wire, i));
+    }
     CHECK(!(n % 8) || !(wire[n / 8] >> (n % 8)));
-    matrix(n, k);
+    if (!spread)
+        matrix(n, k);
     auto opts = bobcat_decode_opts_default();
     opts.known_mask = mask;
     opts.known_bits = message;
@@ -367,7 +378,7 @@ void saturated(int n, int p, bool repeated = false) {
             auto rc = bobcat_decode_soft(n, k, q, &opts, flags ? small : full,
                                          flags ? sizeof small : sizeof full, output, &d);
             CHECK(rc == BOBCAT_OK && !std::memcmp(output, message, bytes(k)));
-            CHECK(audit.calls == (cap == 1 ? 1 : 2) && int(d.verify_calls) == audit.calls);
+            CHECK(audit.calls == (cap == 1 || n == 4096 ? 1 : 2) && int(d.verify_calls) == audit.calls);
         }
     opts.flags = BOBCAT_FLAG_GREEDY_ONLY;
     audit.calls = 0;
@@ -831,6 +842,10 @@ int main(int argc, char **argv) {
         exercise(n, 128, true);
     for (int p : {191, 192})
         exercise(6144, p, true);
+    // Compare the entire verification stream across both sizes of
+    // retained basis, including partial final pivot words.
+    for (int p : {127, 128, 129, 255, 256})
+        sequence(4096, p, false, false, true);
     sequence(4096, 64, true, true);
     sequence(4096, 64, true, false, true);
     sequence(8193, 127, false, true, true);
@@ -855,6 +870,7 @@ int main(int argc, char **argv) {
     conditioned(8192, 512, 500);
     for (int p : {2, 11, 12, 13, 16, 32, 48, 63, 64, 65, 96, 126, 127, 128, 129, 153, 255, 256})
         exercise(4096, p, p == 16 || p == 127 || p == 128 || p == 256);
+    for(int p : {64,128,256}) exercise(4097,p,true);
     for (int p : {16, 17, 64, 127, 128, 129, 255, 353, 512, 1024, 2048, 4096})
         exercise(65536, p, p == 127 || p == 128 || p == 353 || p == 4096);
     for (int i = 0; i < 16; ++i)

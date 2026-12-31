@@ -14,7 +14,7 @@ import sys
 from audit_isa import check_wasm_reactor_metadata, parse_wasm_binary_metadata
 
 PROFILES = {'Full': '1111', 'Caracal': '1110', 'AirGap': '0100'}
-REGIMES = ('SHORT', 'TBCC', 'PLOTKIN', 'LDPC')
+REGIMES = ('SHORT', 'TBCC', 'LDPC')
 # wasm32 pointers, sizes and scalar arguments are all i32.
 ARITY = {
     'abi_version': 0, 'version_string': 0, 'detected_isa': 0, 'isa_name': 1, 'status_string': 1,
@@ -70,7 +70,8 @@ def check(root, profile, isa, build):
     folder = root / f'{profile}-{isa}'
     path = folder / 'bobcat.wasm'
     if build:
-        flags = {'BOBCAT_ENABLE_REGIME_' + key: value for key, value in zip(REGIMES, regime)}
+        flags = {'BOBCAT_ENABLE_REGIME_' + key: value for key, value in zip(REGIMES, (regime[0], regime[1], regime[2]))}
+        flags['BOBCAT_MAX_BLOCK'] = {'AirGap': '256', 'Caracal': '2048', 'Full': '65536'}[profile]
         subprocess.run(['bash', 'scripts/build_freestanding.sh', folder, isa], check=True,
                        env={**os.environ, **flags}, stdout=sys.stderr)
     run('wasm-validate', *(['--disable-simd'] if scalar else []), path)
@@ -81,7 +82,7 @@ def check(root, profile, isa, build):
     counts = instructions(run('wasm-objdump', '-d', path), scalar)
     metrics = json.loads(run('node', 'tests/fec/freestanding_probe.js', path, isa, regime))
     wire = metrics.pop('wire')
-    require(len(wire) == sum(int(x) * n for x, n in zip(regime, [3, 2, 2, 6])), profile)
+    require(len(wire) == sum(int(x) * n for x, n in zip(regime, [3, 2, 10, 9])), profile)
     require(metrics['roundtrips'] == 12 * len(wire), profile)
     return (dict(profile=profile, isa=isa, module=len(raw), **metrics, **counts,
                  sha256=hashlib.sha256(raw).hexdigest()), wire)

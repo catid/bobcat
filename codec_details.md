@@ -7,7 +7,8 @@
 | Any length with `k = 1`, `k = n − 1` or `k = n` | Repetition, single parity or identity |
 | Through 96 | Simplex, balanced checks, systematic submatrices or binary BCH |
 | 97 through 640 | Tail-biting convolutional code with a dimension-dependent puncture pattern |
-| 641 through 2,048 | Plotkin construction with length-32 constituent codes |
+| 641 through 2,048 with `k ≤ 256` | Extended tail-biting convolutional code with four or eight outputs |
+| 641 through 2,048 with `k > 256` | Quasi-cyclic checks or a short-parity algebraic code |
 | 2,049 through 65,536 | Systematic quasi-cyclic parity checks with shortening, puncturing or repetition |
 
 The [encoder](src/fec/detail/fec_encoder.inl) selects the route once per word. For the two shortest dimensions that coincide, a one-bit identity and a one-bit repetition are equivalent. The [receiver](src/fec/api.cpp) uses the same dimensions and keeps verification state local to one call. See [the implementation index](CODE_MANIFEST.md) for source locations and test coverage.

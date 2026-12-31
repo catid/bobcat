@@ -9,6 +9,10 @@ void *memset(void *, int, size_t);
 int memcmp(const void *, const void *, size_t);
 }
 namespace std {
+template<bool, class T, class F> struct conditional { using type = T; };
+template<class T, class F> struct conditional<false,T,F> { using type = F; };
+template<bool B, class T, class F> using conditional_t = typename conditional<B,T,F>::type;
+inline int popcount(uint64_t x) {return __builtin_popcountll(x);}
 using ::memcmp;
 using ::memcpy;
 using ::memmove;

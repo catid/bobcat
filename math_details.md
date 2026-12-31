@@ -21,9 +21,13 @@ Use this page to go from a quantity, a wire format or a C function to its defini
 | How do parity checks, pilots and repeat transmissions help? | [5. LDPC, HF combining and wireless adapters](docs/math/05-ldpc-and-harq.md) |
 | Which conclusions depend on a model or an explicit premise? | [6. Scope of the 71 Lean statements](docs/math/06-formal-proofs-map.md) |
 | How do row and column decisions or several RS blocks give one result? | [7. Turbo product codes and QR Model 2](docs/math/07-tpc-and-qr-model2.md) |
-| How do I choose any message and wire sizes? | [8. Bit FEC, tail biting, Plotkin and sparse checks](docs/math/08-general-bit-fec-and-list-search.md) |
+| How do I choose any message and wire sizes? | [8. Bit FEC, tail biting, erasures and sparse checks](docs/math/08-general-bit-fec-and-list-search.md) |
 
 For an introduction, read [a noisy word by hand](codec_details.md) and the [mathematical overview](math.md). For the implementation, follow the [SIMD examples](simd_details.md) and [kernel table map](code_math.md).
+
+The [folded decoder](src/fec/detail/fec_rate_decode.inl) packs 1,024 decisions into 128 bytes per trellis step and reuses the two metric rows for pairs of branch weights and a 256-entry cache, matching the full decoder's merge-excess ordering. The [short receiver](src/fec/detail/fec_tu_body.inl) can certify a single winner after either of its first two complete orders or a bounded check of the remaining triples ([Chapter 8](docs/math/08-general-bit-fec-and-list-search.md)).
+
+The [wire selector](src/fec/detail/fec_block_wire.hpp) uses both frame length and dimension. The long trellis packs eight branch outputs as two nibbles. The low-rate [graph](src/fec/detail/low/graph.hpp) through 2,048 bits uses 32-bit circulants and packs parity immediately after the last message bit; its [layered updates](src/fec/detail/low/light.hpp) store signed byte contributions and rotate 16-bit beliefs. The half-rate decoder works in permuted byte order and expands punctures before iteration. The short-parity receiver stores one column per circulant orbit in full memory and regenerates columns in small memory. The [decoder](src/fec/detail/fec_block.inl) submits only complete messages to the common verifier.
 
 ## 2. What do the numbers mean?
 
@@ -84,14 +88,17 @@ For array sizes and the minimum number of looks, see [the companion guide](docs/
 
 ## 4. Which function implements it?
 
-For the primary arbitrary-$`(n, k)`$ LSB-first Bit-FEC and Layer-2 API (**18** exported functions under `@@BOBCAT_1.0`), see [`include/bobcat/bobcat.h`](include/bobcat/bobcat.h), [`include/bobcat/bobcat.hpp`](include/bobcat/bobcat.hpp), [`abi/exports.txt`](abi/exports.txt), [`src/fec/bobcat.map`](src/fec/bobcat.map), and [`docs/USAGE.md`](docs/USAGE.md).
+For the primary arbitrary-$`(n, k)`$ LSB-first Bit-FEC and Layer-2 API (**23** exported functions under `@@BOBCAT_1.0`), see [`include/bobcat/bobcat.h`](include/bobcat/bobcat.h), [`include/bobcat/bobcat.hpp`](include/bobcat/bobcat.hpp), [`abi/exports.txt`](abi/exports.txt), [`src/fec/bobcat.map`](src/fec/bobcat.map), and [`docs/USAGE.md`](docs/USAGE.md).
 
 | Bit API group | C functions after `bobcat_` |
 | --- | --- |
 | Runtime and layout | `abi_version`, `version_string`, `detected_isa`, `isa_name`, `status_string`, `workspace_alignment` |
 | Block coding | `params_valid`, `scratch_bytes`, `encode`, `decode_soft`, `decode_hard` |
+| Planning and wire format | `wire_fingerprint`, `plan_bytes`, `fec_plan_init`, `encode_with_plan`, `decode_soft_with_plan` |
 | Channel operations | `boxplus_q4_i8`, `boxplus_q4_array`, `combine_xor_q4`, `glare_filter_q4`, `glare_filter_quads224_q4` |
 | Framing | `sip40_seal`, `sip40_open` |
+
+The [shortened graph decoder](docs/math/08-general-bit-fec-and-list-search.md#shortened-graphs-and-erasures) packs 16 table indices at a time on SSSE3, AVX2, NEON and WebAssembly SIMD, combining the low and high bytes of each lookup before accumulating 16-bit costs. The 35-position decoder saves one copy of each active column and edge across progressive retries and restores the mirrored column suffixes to keep rotations contiguous.
 
 For the companion classical standards suite, the [C99 header](include/bobcat/soft_decision.h), [export list](abi/soft_decision_exports.txt) and [ELF symbol map](src/soft_decision/bobcat_soft_decision.map) describe **67 exported functions** ([`docs/SOFT_DECISION.md`](docs/SOFT_DECISION.md)). The default ELF symbol suffix is `@@BOBCAT_SOFT_DECISION_1.0`.
 

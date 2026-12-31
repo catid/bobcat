@@ -711,7 +711,18 @@ BOBCAT_FEC_SCALAR_FN __attribute__((noinline)) void solve_short_ebch_search(
         }
         ws.top.init(full);
     }
+    // In the unperturbed basis every additional pivot discrepancy
+    // costs its original magnitude. After a complete order, the next
+    // order's cheapest pivots alone bound every unseen codeword.
+    auto single_winner = [&](int bound) noexcept BOBCAT_FEC_SCALAR_FN {
+        if (judge.total_cap != 1 || !ws.top.cnt || ws.top.cost(0) >= bound ||
+            (ws.top.cnt > 1 && ws.top.cost(0) == ws.top.cost(1)))
+            return false;
+        return judge.open(max_eff, 1) &&
+               (judge.verify_candidate_short2(ws.top.lo(0), ws.top.hi(0)) || !judge.remaining());
+    };
     ws.order_one();
+    if (single_winner(ws.order2_lb)) return;
 
     if (is_live_prog && ws.top.cnt > 0) {
         if (ws.order2_lb > 0 && ws.top.cost(0) <= ws.order2_lb) {
@@ -724,6 +735,7 @@ BOBCAT_FEC_SCALAR_FN __attribute__((noinline)) void solve_short_ebch_search(
 
     // SIMD OSD-2 + Kaneko Order-3 ML early-stop (`~3.3-5.0 us` wf p50) before OSD-3(24)
     ws.order_two(ws.length);
+    if (single_winner(ws.order3_lb)) return;
     if (is_live_prog && ws.top.cnt > 0) {
         if (ws.order3_lb > 0 && ws.top.cost(0) <= ws.order3_lb) {
             if (try_live_uf_probe(pre_uf_cap, ws.order3_lb)) return;
@@ -743,6 +755,51 @@ BOBCAT_FEC_SCALAR_FN __attribute__((noinline)) void solve_short_ebch_search(
             if (try_live_uf_probe(mn(3, judge.checks_used + 1))) return;
         }
     }
+
+    // The third order covers a prefix only. A word outside that prefix
+    // either changes at least four pivots, or has a triple ending later.
+    // Check only triples whose pivot cost could tie or improve the best.
+    // These comparisons never add proposals or change the fallback order.
+    auto triple_bound = [&]() noexcept BOBCAT_FEC_SCALAR_FN {
+        if (judge.total_cap != 1 || ws.pw != 1 || !ws.top.cnt || !ws.all_nonneg_dc)
+            return 0;
+        const int best = ws.top.cost(0);
+        int seen = 0, bound = ws.pivot_base_cost;
+        for (int i = 0; i < ws.length && seen < 4; ++i)
+            if (ws.index[i] >= 0) {
+                bound += ws.delta_cost[i];
+                ++seen;
+            }
+        if (seen != 4 || best >= bound)
+            return 0;
+        int probes = 0;
+        for (int l = is_deep ? 24 : 18; l < ws.length; ++l) {
+            if (ws.index[l] < 0)
+                continue;
+            if (ws.order2_lb + ws.delta_cost[l] > best)
+                break;
+            const uint64_t base = ws.base_np[0] ^ ws.item_np[l][0];
+            for (int i = 0; i + 1 < l; ++i) {
+                if (ws.index[i] < 0)
+                    continue;
+                int part = ws.pivot_base_cost + ws.delta_cost[l] + ws.delta_cost[i];
+                if (part + ws.delta_cost[i] > best)
+                    break;
+                for (int j = i + 1; j < l; ++j) {
+                    if (ws.index[j] < 0)
+                        continue;
+                    int cost = part + ws.delta_cost[j];
+                    if (cost > best)
+                        break;
+                    if (++probes > 256 ||
+                        cost + ws.np_metric_w1(base ^ ws.item_np[i][0] ^ ws.item_np[j][0]) <= best)
+                        return 0;
+                }
+            }
+        }
+        return bound;
+    };
+    if (single_winner(triple_bound())) return;
 
     // Pass 0B (`ULTRA_FAST` tier; uses target `left_width` when escalating so Pass 0C resumes seamlessly)
     const int p0_b2_lw  = (max_eff >= BOBCAT_EFFORT_BALANCED) ? ws.length : mn(ws.length, 45);

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Recreate the three Bit FEC figures from the public decoder records."""
+"""Recreate the Bit FEC figures from the public decoder records."""
 import argparse
 import csv
 from pathlib import Path
@@ -139,7 +139,7 @@ def native(timing, out):
 
 
 def staged(timing, out):
-    fig = canvas('Staged Plotkin decoding',
+    fig = canvas('Archived half-rate decoder timings',
                  'Matched inputs    /    Open circle = median    /    Filled circle = p99    /    Times in microseconds')
     label(fig, .045, .836, 'Bits  /  effort', 11, SUB, 'bold')
     for j, (target, title) in enumerate((('Zen', 'Zen 5'), ('Grace', 'Grace'), ('V8', 'V8 SIMD128'))):
@@ -169,18 +169,69 @@ def staged(timing, out):
                     ax.scatter(b,row,s=32,color=c,zorder=4)
                     label(fig, left+.246, .803-delta*(row+.5), f'{a:.1f} / {b:,.0f}', 10, c,
                           'bold' if offset else 'normal', 'right')
-    label(fig, .045, .059, 'Upper line · control 7203e8f', 11, SUB, 'bold')
+    label(fig, .045, .059, 'Upper line · single-pass reference', 11, SUB, 'bold')
     label(fig, .305, .059, 'Lower line · staged search', 11, TEAL, 'bold')
     label(fig, .045, .029, 'Log axes. Each input set has 9,216 frames. The two DEEP tests use −1.88 and −1.97 dB respectively.', 10, SUB)
     save(fig, out / 'bobcat_fec_latency_3isa.png')
+
+
+def matched(records, out):
+    cells = {}
+    for row in records:
+        build = row.get('build', 'bobcat')
+        if build not in ('bobcat', 'unified', ''):
+            continue
+        key = int(row['n']), int(row['k'])
+        if key in cells or row['frames'] != '256' or row['cap'] != '64':
+            raise ValueError(row)
+        cells[key] = row
+    if len(cells) != 52:
+        raise ValueError(f'Incomplete sweep ({len(cells)} != 52)')
+    sample = [(768, 384), (1024, 512), (1024, 552), (1024, 853), (1024, 992),
+              (2048, 256), (2048, 512), (2048, 1024), (2048, 1792),
+              (4096, 3840), (4096, 3968), (6144, 5952)]
+    fig = canvas('Multi-rate decode time and losses',
+                 'Zen 5  ·  AVX-512  ·  DEEP  ·  up to 64 verifier calls  ·  256 frames per setting')
+    ticks = [1, 10, 100, 1000, 10000, 100000]
+    ax = panel(fig, .275, .665, ticks, ['1', '10', '100', '1k', '10k', '100k'],
+               (.75, 300000), length=len(sample), log=True)
+    for x, name in ((.045, 'Wire / data'), (.167, 'Es/N₀ (dB)'), (.275, 'Median to p99 (µs)')):
+        label(fig, x, .836, name, 11, SUB, 'bold')
+    for x, name in ((.856, 'p50 / p99 (µs)'), (.95, 'Lost')):
+        label(fig, x, .836, name, 11, SUB, 'bold', 'right')
+    delta = .655 / len(sample)
+    for i, key in enumerate(sample):
+        r = cells[key]
+        y = .803 - (i+.5) * delta
+        if i % 2:
+            band(fig, y, delta, 1)
+        label(fig, .045, y, f'{key[0]:,}/{key[1]:,}', 11, INK, 'bold')
+        label(fig, .238, y, f"{float(r['es_n0_db']):+.3f}", 10, SUB, align='right')
+        a, b = float(r['p50_us']), float(r['p99_us'])
+        if not ax.get_xlim()[0] < a <= b < ax.get_xlim()[1]:
+            raise ValueError(r)
+        ax.plot([a, b], [i, i], color=TEAL, lw=2.4)
+        ax.scatter([a, b], [i, i], s=36, facecolor=['white', TEAL],
+                   edgecolor=TEAL, linewidth=1.6, zorder=3)
+        label(fig, .856, y, f'{a:,.1f} / {b:,.1f}', 10, INK, align='right')
+        label(fig, .95, y, r['lost'], 10, TEAL, 'bold', 'right')
+    label(fig, .045, .063, 'Open circle · median (p50)', 11, SUB, 'bold')
+    label(fig, .315, .063, 'Filled circle · 99th percentile (p99)', 11, TEAL, 'bold')
+    label(fig, .045, .032, 'Log time axis. Counts include rejected frames across 256 Sip40-authenticated AWGN trials per shape.', 10, SUB)
+    save(fig, out / 'unified_sweep.png')
 
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--data', type=Path, default=Path('results'))
     parser.add_argument('--output', type=Path, default=Path('docs/charts'))
+    parser.add_argument('--sweep-only', action='store_true',
+                        help='Use the current paired measurements without the archived timing inputs')
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
+    if args.sweep_only:
+        matched(read(args.data / 'unified_sweep.csv'), args.output)
+        raise SystemExit(0)
     records = read(args.data / 'verified_sensitivity.csv')
     time_rows = read(args.data / 'verified_latency.csv')
     timing = {(int(r['n']), r['effort'], r['target']): r for r in time_rows

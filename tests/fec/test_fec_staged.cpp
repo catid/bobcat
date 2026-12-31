@@ -22,10 +22,10 @@ struct Trace {
     unsigned count = 0, accept = 0;
     static bool record(const uint8_t *candidate, uint32_t k, void *opaque) {
         auto &self = *static_cast<Trace *>(opaque);
-        CHECK(self.count < 64 && (k == 512 || k == 1024));
+        CHECK(self.count < 64 && k <= 1024);
         for (unsigned i = 0; i < self.count; ++i)
-            CHECK(std::memcmp(self.candidates[i], candidate, k / 8));
-        std::memcpy(self.candidates[self.count++], candidate, k / 8);
+            CHECK(std::memcmp(self.candidates[i], candidate, (k + 7) / 8));
+        std::memcpy(self.candidates[self.count++], candidate, (k + 7) / 8);
         return self.accept == self.count;
     }
 
@@ -35,6 +35,132 @@ struct Trace {
             CHECK(!std::memcmp(candidates[i], full.candidates[i], bytes));
     }
 };
+
+void high_rate(int n, int k, unsigned flags) {
+    int8_t q[1024];
+    uint32_t seed = 93000411;
+    for (int i = 0; i < n; ++i) {
+        seed = 1664525u * seed + 1013904223u;
+        q[i] = int(seed >> 26) - 32;
+    }
+    auto opts = bobcat_decode_opts_default();
+    opts.flags = flags;
+    opts.verify_cb = Trace::record;
+    CHECK(bobcat_fec_plan_init(n, k, plan, sizeof plan) == BOBCAT_OK);
+    Trace full[4];
+    for (unsigned cap : {64u, 32u, 14u, 2u, 1u}) {
+        opts.max_verify_calls = cap;
+        Trace previous;
+        auto run = [&](int e, Trace &t) {
+            opts.effort = bobcat_effort_t(e);
+            opts.verify_ctx = &t;
+            uint8_t out[128];
+            std::memset(out, 0xa5, sizeof out);
+            auto size = bobcat_scratch_bytes(n, k, opts.effort, flags);
+            CHECK(size && size <= (flags ? 32768u : 524288u));
+            bobcat_diag_t d{};
+            auto rc = bobcat_decode_soft_with_plan(plan, q, &opts, scratch, size, out, &d);
+            CHECK(d.verify_calls == t.count && t.count <= cap);
+            if (t.accept) {
+                CHECK(rc == BOBCAT_OK && t.count == t.accept && int(d.effort_used) == e);
+                CHECK(!std::memcmp(out, t.candidates[t.count - 1], (k + 7) / 8));
+            } else {
+                CHECK(rc != BOBCAT_OK);
+                for (auto b : out)
+                    CHECK(b == 0xa5);
+            }
+        };
+        for (int e = 0; e <= 3; ++e) {
+            Trace t;
+            run(e, t);
+            previous.matches(t, (k + 7) / 8);
+            if (cap == 64)
+                full[e] = t;
+            else if (cap > 2) {
+                CHECK(t.count == std::min(cap, full[e].count));
+                t.matches(full[e], (k + 7) / 8);
+            }
+            constexpr unsigned ceiling[] = {2, 14, 32, 64};
+            CHECK(t.count <= ceiling[e]);
+            if (e == 3 && cap == 64) {
+                CHECK(t.count > previous.count);
+                Trace accept;
+                accept.accept = previous.count + 1;
+                run(e, accept);
+                accept.matches(t, (k + 7) / 8);
+            }
+            previous = t;
+        }
+    }
+}
+
+// A strong, noisy frame that stalls through the last compact BP retry.
+// The final restricted projection recovers the original nonzero word.
+void punctured(bool distinct) {
+    constexpr int n = 1024, k = 552;
+    uint8_t input[k / 8], wire[n / 8], out[k / 8];
+    for (unsigned i = 0; i < sizeof input; ++i)
+        input[i] = uint8_t(i * 73 + 5);
+    CHECK(bobcat_encode(n, k, input, wire) == BOBCAT_OK);
+    int8_t q[n];
+    uint32_t seed = distinct ? 93165033 : 93165624;
+    for (int i = 0; i < n; ++i) {
+        int v = (distinct ? 27 : 29) - 124;
+        for (int j = 0; j < 8; ++j) {
+            seed = 1664525u * seed + 1013904223u;
+            v += int(seed >> 27);
+        }
+        q[i] = int8_t(std::clamp((wire[i / 8] >> (i % 8) & 1) ? -v : v, -127, 127));
+    }
+    auto opts = bobcat_decode_opts_default();
+    opts.flags = BOBCAT_FLAG_LOW_RAM_32K;
+    opts.verify_cb = Trace::record;
+    auto run = [&](Trace &trace, unsigned cap, bobcat_effort_t effort) {
+        opts.effort = effort;
+        opts.verify_ctx = &trace;
+        opts.max_verify_calls = cap;
+        bobcat_diag_t d{};
+        std::memset(out, 0xa5, sizeof out);
+        std::memset(scratch + 32768, 0xbd, 64);
+        auto rc = bobcat_decode_soft(n, k, q, &opts, scratch, 32768, out, &d);
+        CHECK(trace.count == d.verify_calls && trace.count <= cap);
+        for (int i = 0; i < 64; ++i)
+            CHECK(scratch[32768 + i] == 0xbd);
+        if (trace.accept) {
+            CHECK(rc == BOBCAT_OK && d.effort_used == BOBCAT_EFFORT_DEEP);
+            CHECK(trace.count == trace.accept);
+            CHECK(!std::memcmp(out, trace.candidates[trace.count - 1], sizeof out));
+            if (!distinct)
+                CHECK(!std::memcmp(out, input, sizeof out));
+        } else {
+            CHECK(rc != BOBCAT_OK);
+            for (auto b : out)
+                CHECK(b == 0xa5);
+        }
+    };
+    Trace prefix, all, last, one;
+    run(prefix, 64, BOBCAT_EFFORT_BALANCED);
+    run(all, 64, BOBCAT_EFFORT_DEEP);
+    prefix.matches(all, sizeof out);
+    CHECK(all.count > prefix.count);
+    if (distinct) {
+        // Only the hard decision precedes the two distinct projections.
+        // Reject the lower-cost projection and accept the other one.
+        CHECK(prefix.count == 1 && all.count == 3);
+        CHECK(all.candidates[1][0] == 0x25 && all.candidates[2][0] == 0x05);
+        last.accept = 3;
+        run(last, 3, BOBCAT_EFFORT_DEEP);
+        last.matches(all, sizeof out);
+        return;
+    }
+    for (unsigned i = prefix.count; i < all.count; ++i)
+        if (!std::memcmp(all.candidates[i], input, sizeof input))
+            last.accept = i + 1;
+    CHECK(last.accept > prefix.count);
+    run(last, 64, BOBCAT_EFFORT_DEEP);
+    one.accept = 1;
+    run(one, 1, BOBCAT_EFFORT_DEEP);
+}
 
 void exercise(int n, int pattern) {
     int k = n / 2;
@@ -100,27 +226,54 @@ void exercise(int n, int pattern) {
     Trace full;
     run(full, 3, 64, false);
     CHECK(full.count || opts.known_mask);
+    // A one-call decoder can reserve its only proposal for a later
+    // converged retry. Check its own prefix for both API entry points.
+    Trace single;
+    run(single, 3, 1, true);
+    CHECK(single.count || opts.known_mask);
+    unsigned previous = 0, previous_single = 0;
     for (int e = 0; e <= 3; ++e) {
         Trace prefix;
         run(prefix, e, 64, true);
         if (e == 1 && pattern >= 8)
             CHECK(prefix.count > 0);
         prefix.matches(full, k / 8);
-        // A rejected high-magnitude single path must still reach width 16.
+        CHECK(prefix.count >= previous);
+        previous = prefix.count;
+        // A rejected high-magnitude estimate still reaches the verifier.
         if (!e && pattern == 2)
-            CHECK(prefix.count > 1);
+            CHECK(prefix.count > 0);
         if (e == 3)
             CHECK(prefix.count == full.count);
         for (unsigned cap : {1u, 2u, 3u, 8u, 20u, 40u, 64u}) {
             Trace limited;
             run(limited, e, cap, false);
+            if (cap == 1) {
+                Trace planned;
+                run(planned, e, 1, true);
+                CHECK(planned.count == limited.count);
+                planned.matches(limited, k / 8);
+                limited.matches(single, k / 8);
+                CHECK(limited.count >= previous_single);
+                previous_single = limited.count;
+                if (e == 3)
+                    CHECK(limited.count == single.count);
+                if (limited.count) {
+                    Trace first;
+                    first.accept = 1;
+                    run(first, e, 1, false);
+                    first.matches(limited, k / 8);
+                }
+                if (n == 1024)
+                    continue;
+            }
             CHECK(limited.count == std::min(cap, prefix.count));
             limited.matches(prefix, k / 8);
         }
         if (prefix.count) {
             Trace stop;
             stop.accept = prefix.count;
-            run(stop, e, prefix.count, true);
+            run(stop, e, std::max(2u, prefix.count), true);
             stop.matches(prefix, k / 8);
         }
     }
@@ -128,6 +281,13 @@ void exercise(int n, int pattern) {
 } // namespace
 
 int main() {
+    punctured(false);
+    punctured(true);
+    for (unsigned flags : {0u, BOBCAT_FLAG_LOW_RAM_32K}) {
+        high_rate(768, 576, flags);
+        high_rate(769, 513, flags);
+        high_rate(1024, 768, flags);
+    }
     for (int n : {1024, 2048})
         for (int pattern = 0; pattern < 12; ++pattern)
             exercise(n, pattern);

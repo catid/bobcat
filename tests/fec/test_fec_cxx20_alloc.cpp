@@ -126,7 +126,7 @@ int main() {
             { 64u, 1u },      // Repetition
             { 64u, 32u },     // Short eBCH-BMA
             { 512u, 256u },   // TBCC
-            { 2048u, 1024u }, // Plotkin
+            { 2048u, 1024u }, // QC-LDPC
             { 4096u, 2048u }, // Multi-hub
         };
 

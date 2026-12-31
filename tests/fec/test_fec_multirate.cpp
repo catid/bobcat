@@ -89,15 +89,15 @@ void effort() {
         bool low;
     };
     constexpr Replay frames[] = {
-        {1024, 512, 56, 295, 17, 1, false},   {1024, 512, 1, 295, 17, 2, false},
-        {1024, 512, 71, 295, 17, 3, false},   {2048, 1024, 22, 321, 18, 1, false},
-        {2048, 1024, 34, 321, 18, 2, false},  {2048, 1024, 13, 321, 18, 3, false},
+        {1024, 512, 12, 295, 17, 1, false},   {1024, 512, 3, 295, 17, 2, false},
+        {1024, 512, 8, 295, 17, 3, false},   {2048, 1024, 30, 321, 18, 1, false},
+        {2048, 1024, 8, 321, 18, 2, false},  {2048, 1024, 205, 321, 18, 3, false},
         {4096, 2048, 7, 292, 17, 1, false},   {4096, 2048, 15, 292, 17, 2, false},
         {4096, 2048, 52, 292, 17, 3, false},  {8192, 4096, 2, 288, 17, 1, false},
         {8192, 4096, 3, 288, 17, 2, false},   {8192, 4096, 7, 288, 17, 3, false},
-        {1024, 512, 127, 295, 17, 1, true},   {1024, 512, 193, 295, 17, 2, true},
-        {1024, 512, 736, 295, 17, 3, true},   {2048, 1024, 49, 295, 17, 1, true},
-        {2048, 1024, 50, 295, 17, 2, true},   {2048, 1024, 148, 295, 17, 3, true},
+        {1024, 512, 12, 295, 17, 1, true},   {1024, 512, 3, 295, 17, 2, true},
+        {1024, 512, 17, 295, 17, 3, true},   {2048, 1024, 6, 295, 17, 1, true},
+        {2048, 1024, 35, 295, 17, 2, true},   {2048, 1024, 11, 295, 17, 3, true},
         {4096, 2048, 15, 295, 17, 1, true},   {4096, 2048, 45, 295, 17, 2, true},
         {4096, 2048, 7, 295, 17, 3, true},    {8192, 4096, 9, 295, 17, 1, true},
         {4096, 512, 122, 59, 8, 1, false},    {4096, 512, 23, 59, 8, 2, false},
@@ -110,11 +110,12 @@ void effort() {
         {4096, 3413, 17, 793, 28, 3, false},
         {4096, 2560, 16, 416, 20, 1, false},  {4096, 2560, 50, 416, 20, 2, false},
         {4096, 2560, 21, 416, 20, 3, false},  {4096, 3724, 5, 1080, 34, 3, false},
-        {4096, 3840, 1, 1286, 36, 1, false},  {4096, 3840, 40, 1286, 36, 2, false},
-        {4096, 3840, 3, 1286, 36, 3, false},  {4096, 3968, 13, 1619, 40, 1, false},
-        {4096, 3968, 52, 1619, 40, 2, false}, {4096, 3968, 3, 1619, 40, 3, false},
-        {4096, 3968, 3, 1735, 42, 1, true},   {4096, 3968, 126, 1735, 42, 3, true},
-        {4096, 4032, 4, 1992, 45, 1, false},  {8192, 7680, 1, 1286, 36, 1, false},
+        {4096, 3840, 4, 1286, 36, 1, false},  {4096, 3840, 40, 1286, 36, 2, false},
+        {4096, 3840, 169, 1286, 36, 3, false},  {4096, 3968, 85, 1619, 40, 1, false},
+        {4096, 3968, 295, 1619, 40, 2, false}, {4096, 3968, 401, 1619, 40, 3, false},
+        {4096, 3968, 181, 1620, 40, 1, true},  {4096, 3968, 146, 1620, 40, 2, true},
+        {4096, 3968, 2080, 1620, 40, 3, true},
+        {4096, 4032, 17, 1992, 45, 1, false},  {8192, 7680, 1, 1286, 36, 1, false},
         {8192, 7680, 26, 1286, 36, 2, false}, {8192, 7680, 13, 1286, 36, 3, false},
         {8192, 7680, 13, 1258, 35, 3, true},
     };
@@ -128,6 +129,14 @@ void effort() {
 }
 
 void recovery() {
+    // Both former compact witnesses now recover at the first tier.
+    for (int id : {19, 12}) {
+        constexpr int n = 4096, k = 3968;
+        samples(n, k, id, 1735, 42);
+        for (bool cached : {false, true})
+            for (int e = 0; e <= 3; ++e)
+                CHECK(decode(n, k, e, true, cached, false));
+    }
     // Both forward searches exhaust their useful candidates. Reversing
     // the row order on alternate sweeps recovers the transmitted message.
     auto replay = [](int n, int k, unsigned id, int level, int scale) {
@@ -135,7 +144,7 @@ void recovery() {
         for (bool cached : {false, true})
             CHECK(decode(n, k, 3, false, cached, true));
     };
-    replay(4096, 3413, 281, 802, 29);
+    replay(4096, 3413, 5, 802, 29);
     replay(8192, 7168, 85, 906, 30);
     // Recovery on the adjacent solutions of an underdetermined system.
     replay(4096, 3413, 7023, 817, 29);
@@ -313,6 +322,96 @@ void limited_calls(int n, int k, int id, int level, int scale, int delivery) {
     }
 }
 
+// A private comparison must keep the public budget and leave a rejected
+// output untouched. The single candidate must be stable across efforts.
+void single_projection(int n, int k, int level, int scale) {
+    static Proposals proposals;
+    samples(n, k, 917, level, scale);
+    uint8_t first[512];
+    const auto bytes = bobcat_packed_bytes(k);
+    CHECK(bytes <= sizeof first);
+    auto o = bobcat_decode_opts_default();
+    o.verify_cb = Proposals::visit;
+    o.verify_ctx = &proposals;
+    proposals.n = n;
+    for (unsigned cap : {1u, 64u}) {
+        o.max_verify_calls = cap;
+        bool seen = false;
+        for (int tier = 0; tier <= 3; ++tier) {
+            o.effort = bobcat_effort_t(tier);
+            proposals.count = 0;
+            std::memset(result, 0xc3, bytes);
+            bobcat_diag_t diag{};
+            const auto size = bobcat_scratch_bytes(n, k, o.effort, 0);
+            auto rc = bobcat_decode_soft(n, k, q, &o, state, size, result, &diag);
+            CHECK(rc != BOBCAT_OK);
+            CHECK(diag.verify_calls == unsigned(proposals.count) && diag.verify_calls <= cap);
+            for (size_t j = 0; j < bytes; ++j)
+                CHECK(result[j] == 0xc3);
+            if (seen && cap == 1)
+                CHECK(proposals.count == 1 && !std::memcmp(first, proposals.word[0], bytes));
+            if (proposals.count && !seen) {
+                std::memcpy(first, proposals.word[0], bytes);
+                seen = true;
+            }
+        }
+        CHECK(seen);
+    }
+}
+
+// A rejecting callback must see the same pinned prefix at every higher
+// effort, even when the compact search has to reuse all its workspace.
+void compact_prefix(int n, int k) {
+    static Proposals prior, current;
+    const auto nb = bobcat_packed_bytes(k);
+    samples(n, k, 453, 0, 2);
+    std::memset(mask, 0, nb);
+    auto o = bobcat_decode_opts_default();
+    o.flags = BOBCAT_FLAG_LOW_RAM_32K;
+    o.verify_cb = Proposals::visit;
+    o.verify_ctx = &current;
+    current.count = 0;
+    current.n = n;
+    o.max_verify_calls = 1;
+    bobcat_diag_t initial{};
+    CHECK(bobcat_decode_soft_with_plan(plan, q, &o, state, 32768, result, &initial) ==
+          BOBCAT_ERR_BUDGET_EXHAUSTED);
+    CHECK(current.count == 1);
+    mask[0] = 1;
+    message[0] = current.word[0][0] & 1;
+    o.known_mask = mask;
+    o.known_bits = message;
+    for (unsigned cap : {1u, 64u}) {
+        o.max_verify_calls = cap;
+        prior.count = 0;
+        for (int e = 0; e < 4; ++e) {
+            current.count = 0;
+            current.n = n;
+            o.effort = bobcat_effort_t(e);
+            std::memset(state + 32768, 0xe5, 64);
+            std::memset(result, 0x5c, nb);
+            bobcat_diag_t d{};
+            auto rc = bobcat_decode_soft_with_plan(plan, q, &o, state, 32768, result, &d);
+            CHECK(rc == (d.verify_calls == cap ? BOBCAT_ERR_BUDGET_EXHAUSTED :
+                                                 BOBCAT_ERR_REJECTED_UNVERIFIED));
+            CHECK(d.verify_calls == unsigned(current.count) && d.verify_calls <= cap);
+            CHECK(current.count >= prior.count);
+            for (int i = 0; i < current.count; ++i) {
+                CHECK(valid_pins(current.word[i], k, nullptr));
+                if (i < prior.count)
+                    CHECK(!std::memcmp(current.word[i], prior.word[i], nb));
+                std::memcpy(prior.word[i], current.word[i], nb);
+            }
+            prior.count = current.count;
+            for (size_t i = 0; i < nb; ++i)
+                CHECK(result[i] == 0x5c);
+            for (int i = 0; i < 64; ++i)
+                CHECK(state[32768 + i] == 0xe5);
+        }
+        CHECK(prior.count > 0);
+    }
+}
+
 void channel_workspace() {
     static Proposals reference, observed;
     constexpr int shapes[][2] = {{2112, 1056}, {4096, 2048}, {4097, 2048}, {8191, 4095}, {8192, 4096},
@@ -419,6 +518,15 @@ int main() {
     limited_calls(8192, 6827, 2, 780, 28, 9);
     limited_calls(8192, 6827, 222, 825, 29, 13);
     limited_calls(16384, 14336, 5311, 919, 30, 6);
+    single_projection(1024, 768, 905, 30);
+    single_projection(1024, 992, 1910, 44);
+    single_projection(1024, 1008, 2000, 45);
+    single_projection(2048, 2016, 2000, 45);
+    single_projection(4096, 3968, 1619, 40);
+    compact_prefix(1500, 100);
+    compact_prefix(2048, 1984);
+    compact_prefix(4096, 3840);
+    compact_prefix(4096, 3968);
     channel_workspace();
     rates();
 }

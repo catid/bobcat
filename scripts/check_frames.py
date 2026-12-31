@@ -9,7 +9,8 @@ from pathlib import Path
 
 MODES = ('ULTRA_FAST', 'FAST', 'BALANCED', 'DEEP', 'LOW_RAM_32K_ULTRA_FAST',
          'LOW_RAM_32K_FAST', 'LOW_RAM_32K_BALANCED', 'LOW_RAM_32K', 'GREEDY_ONLY')
-REQUIRED = {(64, 51), (96, 81), (96, 11), (1024, 512), (2048, 1024), (8192, 4096),
+REQUIRED = {(1024, 768), (2048, 512), (1021, 291), (1024, 960), (2047, 681), (1921, 960),
+            (64, 51), (96, 81), (96, 11), (1024, 512), (2048, 1024), (8192, 4096),
             (16384, 4096), (16384, 8192), (16384, 12288), (32768, 16384), (65536, 32768)}
 
 
@@ -103,7 +104,7 @@ def main():
     elif expected is not None:
         complete = cases == len(expected)
     else:
-        complete = cases == 693 and len(seen) == 77 and REQUIRED.issubset(seen)
+        complete = cases == 747 and len(seen) == 83 and REQUIRED.issubset(seen)
     if not complete:
         raise SystemExit(f'Incomplete coverage, found {cases} cases')
     if targets is not None and hashlib.sha256(data).hexdigest() != REPLAY_OUTPUT:

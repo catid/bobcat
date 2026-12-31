@@ -60,7 +60,10 @@ inline int profile_index(int n, int k) {
         return length <= 3584 ? 3 : 4;
     return 5;
 }
+#include "fec_half_z64_wire.hpp"
 inline const Graph &route(int n) {
+    if (n == 2048)
+        return half_z64_graph;
     assert(n >= 2049 && n <= 8192);
     switch (n) {
     case 2052: return bank[0];
@@ -105,6 +108,10 @@ __attribute__((noinline)) inline void encode(const Graph &g, int n, int k, const
             return a;
         return Ring{(a.a >> s) | (a.b << (64 - s)), (a.b >> s) | (a.a << (64 - s))};
     };
+    if (&g == &half_z64_graph) {
+        for (int i = 0; i < 16; ++i)
+            memcpy(&x[i].a, m + i * 8, 8);
+    } else
     for (int i = 0; i < k; i++)
         if (get(m, i)) {
             int j = g.pos(i, k);
@@ -131,6 +138,11 @@ __attribute__((noinline)) inline void encode(const Graph &g, int n, int k, const
     for (int r = 0; r < g.P; r++)
         x[g.K + r] = sum(r, g.K + r);
 
+    if (&g == &half_z64_graph) {
+        for (int i = 0; i < 32; ++i)
+            memcpy(w + 8 * i, &x[i].a, 8);
+        return;
+    }
     memset(w, 0, bytes(n));
     memcpy(w, m, bytes(k));
     if (k % 8)
@@ -267,8 +279,9 @@ static __attribute__((noinline)) void prepare(const Graph &g, Plan &p, const Par
         assert(last[c] != 255 && cur[c] == c);
 }
 
-// Include the nearest integral dimension at rate 15/16.
-inline bool tight(int n, int k) { return 16 * (n - k) <= n + 7; }
+// The smaller fallback graphs need enough independent checks. Use the
+// high-rate matrix for the narrow bridge just above the algebraic band.
+inline bool tight(int n, int k) { return n <= 2048 ? n - k < std::max(65, n / 8) : 16 * (n - k) <= n + 7; }
 #include "fec_high_rate_wire.hpp"
 
 // Other long frames split into systematic stripes of at most 2048 bits per side.

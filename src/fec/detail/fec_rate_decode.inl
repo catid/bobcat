@@ -4,20 +4,361 @@
 
 namespace rates {
 
+// Each channel coordinate contributes once, before quantization. The
+// maximum sum of absolute Q4 inputs is 65536 * 127, which fits in int.
+struct FoldedSearch : Folded {
+    using Folded::Folded;
+    int observation(const Channel &y, int n, int i) const {
+        if (partial(n)) {
+            int j = copy_position(i);
+            return y[i] + (j < n ? y[j] : 0);
+        }
+        int sum = 0;
+        for (; i < n; i += length)
+            sum += y[i];
+        return sum;
+    }
+    bool clean(int n, const Channel &y, Byte *mem, Gate &gate) const {
+        Byte msg[bytes_max]{};
+        int x = 0;
+        for (int i = 0; i < k; ++i) {
+            int at = k <= 10 ? (1 << i) - 1 : k <= 16 ? i : 8 * i;
+            x = (x & (states - 1)) << 1;
+            int u = (y[at] < 0) ^ (k > 16 && __builtin_parity(x & taps[0]));
+            x |= u;
+            if (u)
+                flip(msg, i);
+        }
+        encode(n, msg, mem);
+        for (int i = 0; i < n; ++i)
+            if (!y[i] || get(mem, i) != (y[i] < 0))
+                return false;
+        return gate.offer(msg);
+    }
+
+    static constexpr int bytes_max = maximum / 8, ticks = maximum + 8;
+    struct Item {
+        int score;
+        Byte msg[bytes_max];
+    };
+    struct List {
+        Item best[64];
+        int count;
+        void insert(int score, const Byte *msg, int size, int limit) {
+            if (count == limit && score >= best[count - 1].score)
+                return;
+            int i = count == limit ? count - 1 : count++;
+            while (i && best[i - 1].score > score) {
+                best[i] = best[i - 1];
+                --i;
+            }
+            best[i].score = score;
+            memcpy(best[i].msg, msg, size);
+        }
+        bool offer(Gate &gate) const {
+            for (int i = 0; i < count; ++i)
+                if (gate.offer(best[i].msg))
+                    return true;
+            return false;
+        }
+    };
+
+    struct Walsh {
+        int value[1024], a[4096];
+        uint16_t col[1024];
+        List list;
+    };
+    static_assert(sizeof(Walsh) <= 32768);
+#if defined(__GNUC__) && !defined(__clang__)
+    __attribute__((noinline, optimize("no-tree-vectorize", "no-tree-slp-vectorize", "no-store-merging")))
+#else
+    __attribute__((noinline))
+#endif
+    bool tiny(int n, const Channel &y, Byte *mem, Gate &gate) const {
+        auto &w = *block::activate<Walsh>(mem);
+        w.list.count = 0;
+        const int words = 1 << k, bins = smaller(words, 4096);
+        int known = 0, target = 0;
+        if (gate.opts.known_mask)
+            for (int j = 0; j < k; ++j)
+                if (get(gate.opts.known_mask, j)) {
+                    known |= 1 << j;
+                    target |= get(gate.opts.known_bits, j) << j;
+                }
+        for (int i = 0; i < length; ++i) {
+            w.value[i] = observation(y, n, i);
+            w.col[i] = uint16_t(column(i));
+        }
+        for (int base = 0; base < words; base += bins) {
+            memset(w.a, 0, sizeof(int) * bins);
+            for (int i = 0; i < length; ++i)
+                w.a[w.col[i] & (bins - 1)] += __builtin_parity(base & w.col[i]) ? -w.value[i] : w.value[i];
+            for (int h = 1; h < bins; h *= 2)
+                for (int l = 0; l < bins; l += 2 * h)
+                    for (int j = l; j < l + h; ++j) {
+                        int a = w.a[j], b = w.a[j + h];
+                        w.a[j] = a + b;
+                        w.a[j + h] = a - b;
+                    }
+            for (int i = 0; i < bins; ++i) {
+                int word = base + i;
+                if ((word & known) != target)
+                    continue;
+                Byte msg[] = {Byte(word), Byte(word >> 8)};
+                w.list.insert(-w.a[i], msg, 2, gate.opts.verify_cb ? 64 : 1);
+            }
+        }
+        return w.list.offer(gate);
+    }
+
+    struct Work {
+        int a[states], b[states], cost[256];
+    };
+    struct Lookup {
+        Byte sym[states], check[maximum];
+    };
+    static int next(int s, int u) { return (2 * s + u) & (states - 1); }
+    struct Compact : Lookup {
+        Byte winner[ticks][states / 8];
+        struct Replay {
+            // At k >= 17 a folded coordinate contains at most 249
+            // samples. A pair therefore costs at most 63246.
+            uint16_t pair[ticks + memory][4][4];
+            struct Entry {
+                int tag, excess;
+            } cache[256];
+            List list;
+            int cost(int i, int x) const {
+                const auto &p = pair[i];
+                return p[0][x & 3] + p[1][(x >> 2) & 3] + p[2][(x >> 4) & 3] + p[3][x >> 6];
+            }
+        };
+        union {
+            Work w;
+            Replay replay;
+        };
+        int decision(int i, int s) const { return get(winner[i], s); }
+        int excess(int i, int s, int end) {
+            int tag = i * states + s + 1;
+            auto &entry = replay.cache[(i * 131 + s + (s >> 8)) & 255];
+            if (entry.tag == tag)
+                return entry.excess;
+            int a = s, b = s, u = decision(i, s), v = 1 - u, delta = 0;
+            do {
+                delta += replay.cost(i, sym[b] ^ (255 * v)) - replay.cost(i, sym[a] ^ (255 * u));
+                a = next(a, u);
+                b = next(b, v);
+                ++i;
+                u = i < end ? decision(i, a) : 0;
+                v = i < end ? decision(i, b) : 0;
+            } while (a != b);
+            entry = {tag, delta};
+            return delta;
+        }
+    };
+    struct Full : Lookup {
+        Work w;
+        uint16_t branch[(ticks - memory + 1) * states];
+        Byte high[(ticks - memory + 1) * states];
+        static int index(int i, int j) {
+            return (i < memory ? (1 << i) - 1 : (i - memory + 1) * states - 1) + j;
+        }
+        List list;
+        int decision(int i, int s) const { return branch[index(i, s)] & 1; }
+        int excess(int i, int s, int) const {
+            int at = index(i, s);
+            return (branch[at] >> 1) + (int(high[at]) << 15);
+        }
+    };
+    static_assert(sizeof(Compact) <= 32768 && sizeof(Full) <= 524288);
+    template <bool low, class Store>
+#if defined(__GNUC__) && !defined(__clang__)
+    __attribute__((noinline, optimize("no-tree-vectorize", "no-tree-slp-vectorize", "no-store-merging")))
+#else
+    __attribute__((noinline))
+#endif
+    void build(int n, const Channel &y, Store &store, const Gate &gate) const {
+        Work &w = store.w;
+        for (int j = 0; j < states; ++j)
+            store.sym[j] = Byte(symbol(2 * j));
+        for (int j = 0; j < k; ++j)
+            store.check[j] = Byte(column(j));
+        int *prev = w.a, *curr = w.b;
+        memset(prev, 0, sizeof w.a);
+        for (int i = length / 8 - 1; i >= 0; --i) {
+            w.cost[0] = 0;
+            for (int j = 0; j < 8; ++j) {
+                int v = observation(y, n, 8 * i + j);
+                for (int t = 0; t < (1 << j); ++t) {
+                    w.cost[t + (1 << j)] = w.cost[t] + bounded_max(0, v);
+                    w.cost[t] += bounded_max(0, -v);
+                }
+            }
+            bool fixed = i < k && gate.opts.known_mask && get(gate.opts.known_mask, i);
+            int force = fixed ? get(gate.opts.known_bits, i) : 0;
+            if constexpr (low)
+                if (i < k + checks)
+                    memset(store.winner[i], 0, states / 8);
+            int live = i < memory ? 1 << i : states;
+            for (int j = 0; j < live; ++j) {
+                int a = prev[next(j, 0)] + w.cost[store.sym[j]];
+                if (i >= k + checks) {
+                    curr[j] = a;
+                    continue;
+                }
+                int b = prev[next(j, 1)] + w.cost[255 ^ store.sym[j]];
+                int bit = fixed ? force : b < a;
+                curr[j] = bit ? b : a;
+                if constexpr (low) {
+                    store.winner[i][j / 8] |= Byte(bit << (j % 8));
+                } else {
+                    int data = 2 * std::abs(b - a) + bit;
+                    store.branch[Full::index(i, j)] = uint16_t(data);
+                    store.high[Full::index(i, j)] = Byte(data >> 16);
+                }
+            }
+            std::swap(prev, curr);
+        }
+    }
+#if defined(__GNUC__) && !defined(__clang__)
+    __attribute__((noinline, optimize("no-tree-vectorize", "no-tree-slp-vectorize", "no-store-merging")))
+#else
+    __attribute__((noinline))
+#endif
+    bool compact(int n, const Channel &y, Byte *mem, Gate &gate) const {
+        auto &c = *block::activate<Compact>(mem);
+        block::activate<Work>(&c.w);
+        build<true>(n, y, c, gate);
+        auto &replay = *block::activate<Compact::Replay>(&c.replay);
+        memset(replay.cache, 0, sizeof replay.cache);
+        for (int i = 0; i < length / 8; ++i)
+            for (int j = 0; j < 4; ++j) {
+                int a = observation(y, n, 8 * i + 2 * j);
+                int b = observation(y, n, 8 * i + 2 * j + 1);
+                auto &p = replay.pair[i][j];
+                p[0] = bounded_max(0, -a) + bounded_max(0, -b);
+                p[1] = p[0] + a;
+                p[2] = p[0] + b;
+                p[3] = p[1] + b;
+            }
+        return search(c, replay.list, gate);
+    }
+#if defined(__GNUC__) && !defined(__clang__)
+    __attribute__((noinline, optimize("no-tree-vectorize", "no-tree-slp-vectorize", "no-store-merging")))
+#else
+    __attribute__((noinline))
+#endif
+    bool full(int n, const Channel &y, Byte *mem, Gate &gate) const {
+        auto &f = *block::activate<Full>(mem);
+        build<false>(n, y, f, gate);
+        return search(f, f.list, gate);
+    }
+
+    template <class Store>
+#if defined(__GNUC__) && !defined(__clang__)
+    __attribute__((noinline, optimize("no-tree-vectorize", "no-tree-slp-vectorize", "no-store-merging")))
+#else
+    __attribute__((noinline))
+#endif
+    bool search(Store &f, List &list, Gate &gate) const {
+        struct Frame {
+            int state, cost, check, choice;
+        };
+        Frame path[maximum + 1];
+        Byte msg[bytes_max]{};
+        int previous = -1, bound = 0;
+        constexpr int limits[] = {24000, 80000, 240000, 800000};
+        int stage = gate.first_effort(), visited = 0;
+        while (true) {
+            list.count = 0;
+            int i = 0, next_cost = INT_MAX;
+            path[0] = {0, 0, 0, 0};
+            while (i >= 0) {
+                if (visited == limits[stage]) {
+                    gate.stage = static_cast<bobcat_effort_t>(stage);
+                    if (list.offer(gate))
+                        return true;
+                    if (stage == int(gate.opts.effort))
+                        return false;
+                    ++stage;
+                }
+                ++visited;
+                Frame &p = path[i];
+                if (i == k) {
+                    int cost = p.cost, state = p.state;
+                    for (int j = 0; j < checks; ++j) {
+                        int u = (p.check >> j) & 1;
+                        if (u != f.decision(k + j, state))
+                            cost += f.excess(k + j, state, k + checks);
+                        state = next(state, u);
+                    }
+                    if (cost > bound)
+                        next_cost = smaller(next_cost, cost);
+                    else if (cost > previous)
+                        list.insert(cost, msg, bytes(k), gate.opts.verify_cb ? 64 : 1);
+                    --i;
+                    continue;
+                }
+                if (p.choice == 2) {
+                    --i;
+                    continue;
+                }
+                int other = p.choice++;
+                if (other && gate.opts.known_mask && get(gate.opts.known_mask, i))
+                    continue;
+                int cost = p.cost + (other ? f.excess(i, p.state, k + checks) : 0);
+                if (cost > bound) {
+                    next_cost = smaller(next_cost, cost);
+                    continue;
+                }
+                int u = f.decision(i, p.state) ^ other;
+                if (get(msg, i) != u)
+                    flip(msg, i);
+                path[i + 1] = {next(p.state, u), cost, p.check ^ (u ? f.check[i] : 0), 0};
+                ++i;
+            }
+            gate.stage = static_cast<bobcat_effort_t>(stage);
+            if (list.offer(gate))
+                return true;
+            if (next_cost == INT_MAX)
+                break;
+            previous = bound;
+            bound = next_cost + 12;
+        }
+        return false;
+    }
+};
+
+static __attribute__((noinline)) bool folded(int n, int k, const Channel &y, Byte *mem, Gate &gate,
+                                             bool low, bool greedy) {
+    FoldedSearch code(k);
+    if (code.clean(n, y, mem, gate) || greedy)
+        return gate.accepted;
+    gate.stage = gate.opts.effort;
+    if (k <= 16)
+        return code.tiny(n, y, mem, gate);
+    return low ? code.compact(n, y, mem, gate) : code.full(n, y, mem, gate);
+}
+
 struct Input {
     const Match &m;
     const Layout &p;
     const Channel &y;
     int n, k, length, first;
     const bobcat_decode_opts_t &opts;
+    int scale_shift = 0;
 
     bool pinned(int i) const { return opts.known_mask && i < k && get(opts.known_mask, i); }
     int bias(int i, int limit) const { return get(opts.known_bits, i) ? -limit : limit; }
 
-    int value(int i) const {
+    int raw_sum(int i) const {
         int v = y[i];
         for (i += length; i < n; i += length)
             v += y[i];
+        return v;
+    }
+    int value(int i) const {
+        int v = raw_sum(i) >> scale_shift;
         return smaller(127, bounded_max(-127, v));
     }
     // Only complete transmission periods are accelerated. The five-sixths
@@ -178,7 +519,7 @@ template <class T, bool rotating = false> struct Decoder {
         return small ? wasm_i8x16_bitmask(v) != 0 : wasm_i16x8_bitmask(v) != 0;
 #endif
     }
-    __attribute__((noinline)) int residual(Byte *votes = nullptr, int limit = 1) const {
+    __attribute__((noinline)) int residual(int limit = 1) const {
         int total = 0;
         for (int r = 0; r < b.rows(); r++)
             for (int l = 0; l < z; l += lanes) {
@@ -191,20 +532,12 @@ template <class T, bool rotating = false> struct Decoder {
                 }
                 if (!negative(syndrome))
                     continue;
-                if (!votes && limit == 1)
+                if (limit == 1)
                     return 1;
                 Kernel::put(buf, syndrome);
                 for (int a = 0; a < lanes; a++)
-                    if (buf[a] < 0) {
-                        ++total;
-                        if (!votes) {
-                            if (total >= limit)
-                                return total;
-                            continue;
-                        }
-                        for (int j = b.start[r]; j < b.start[r + 1]; j++)
-                            ++votes[b.edge[j].col * z + (p.rotation[j] + l + a) % z];
-                    }
+                    if (buf[a] < 0 && ++total >= limit)
+                        return total;
             }
         return total;
     }
@@ -267,7 +600,8 @@ template <class T, bool rotating = false> struct Decoder {
 #elif defined(BOBCAT_FEC_GCC_X86_RELEASE) && (BOBCAT_FEC_TU_ISA == 1 || BOBCAT_FEC_TU_ISA == 2)
     __attribute__((optimize("no-gcse", "no-tree-pre")))
 #endif
-    __attribute__((noinline)) void wide_row(int first, int degree, int damp) const {
+    __attribute__((noinline)) void
+    wide_row(int first, int degree, int damp) const {
         using K = Kernel;
         // The two narrower x86 kernels have sixteen vector registers.
         // Finish selecting magnitudes before processing signs and damping.
@@ -334,14 +668,22 @@ template <class T, bool rotating = false> struct Decoder {
     }
     __attribute__((noinline)) bool advance(const Params &t, int sweeps, Order order, int damping) const {
         assert(z % lanes == 0);
+        const bool short_rows = in.n <= 5120 && 100 * in.k <= 19 * in.n;
         for (int step = 0; step < sweeps; step++) {
-            bool reverse = !small && (order == Order::reverse || (order == Order::alternating && !(step & 1)));
+            bool reverse =
+                !small && (order == Order::reverse || (order == Order::alternating && !(step & 1)));
             int r = reverse ? b.rows() - 1 : 0;
             for (int left = b.rows(); left; --left, r += reverse ? -1 : 1) {
                 int first = b.start[r], d = b.start[r + 1] - first;
                 assert(d <= max_degree);
                 if constexpr (small)
                     Kernel::template row<0, 0>(x, msg + first * z, buf, map.link + first, d, z, t);
+                else if (short_rows && d == 3)
+                    four_min<3, false, true>(first, d, damping);
+                else if (short_rows && d == 4)
+                    four_min<4, false, true>(first, d, damping);
+                else if (short_rows && d == 5)
+                    four_min<5, false, true>(first, d, damping);
                 else
                     wide_row(first, d, damping);
             }
@@ -377,9 +719,12 @@ template <class T, bool rotating = false> struct Decoder {
         }
     }
 
-    // Rank by unsatisfied incident checks, breaking ties by reliability.
-    __attribute__((noinline)) void rank(const Byte *votes, int *pick, int wanted) const {
+    // Lower posterior magnitude with static graph column degree priority.
+    __attribute__((noinline)) void rank(int *pick, int wanted, const T *initial = nullptr) const {
         assert(wanted > 0 && wanted <= 80);
+        int degree[max_columns]{};
+        for (int j = 0; j < b.size(); ++j)
+            ++degree[b.edge[j].col];
         int scores[80]{};
         for (int i = in.first * z; i < b.cols() * z; i++) {
             if (i >= in.first * z + in.k && i < b.K * z)
@@ -389,8 +734,9 @@ template <class T, bool rotating = false> struct Decoder {
             if (in.pinned(i - in.first * z))
                 continue;
             int at = position(i);
-            int weight = votes[i] * (small ? 20 : 74);
-            int score = 32768 + weight - std::abs(int(x[at]));
+            int bonus = initial ? 0 : (b.E || b.K > b.P ? degree[i / z] * (small ? 5 : 18) : 0);
+            int value = initial ? 4 * int(x[at]) - int(initial[at]) : int(x[at]);
+            int score = 262144 + bonus - std::abs(value);
             int j = wanted - 1;
             if (scores[j] >= score)
                 continue;
@@ -414,7 +760,7 @@ template <class T, bool rotating = false> struct Decoder {
         const int rows = b.P + b.H - b.E;
         const int root = b.K + b.P;
         const int start = in.first * z;
-        int size = smaller(1536, rows * z);
+        int size = smaller(!b.E && short_retry() ? 384 : 1536, rows * z);
         while (size > 0 && 8 * ((size + 64) / 64) * (size + 4) + 4 * (size + buckets) > capacity)
             size -= 32;
         if (size <= 0)
@@ -557,18 +903,24 @@ template <class T, bool rotating = false> struct Decoder {
         return false;
     }
 
+    bool short_retry() const {
+        return in.n > 2048 && in.n <= 5120 && 10 * in.k >= in.n && 100 * in.k <= 19 * in.n && b.K < b.P &&
+               (!b.E || &b == &eighth || &b == &eighth_80) && !in.opts.known_mask &&
+               !(in.opts.flags & BOBCAT_FLAG_LOW_RAM_32K);
+    }
+
     bool run(const Params &t, int available, Byte *out, Gate &gate, int begin = 0) const {
         if (!begin)
             reset(t.scale);
         // An almost complete word can move away from the checks as
         // more messages arrive. Remember that state at the tier boundary.
         bool repair = !small && t.mode == 3 && gate.opts.verify_cb;
-        bool near = repair && begin && residual(nullptr, 65) <= 64;
+        bool near = repair && begin && residual(65) <= 64;
         bool closed = advance(t, t.cap - begin);
         pack(out);
         if ((closed || gate.opts.verify_cb) && gate.offer(out))
             return true;
-        repair = repair && (near || closed || residual(nullptr, 65) <= 64);
+        repair = repair && (near || closed || residual(65) <= 64);
         if constexpr (!small) {
             // A rejected solution or small residual can indicate a few
             // mutually supporting errors. Revisit the early beliefs before
@@ -582,6 +934,8 @@ template <class T, bool rotating = false> struct Decoder {
                 for (int steps : {6, 10, 16, 24, 48}) {
                     if (steps == 48 && t.branches)
                         break;
+                    if (!b.E && short_retry() && steps != 10)
+                        continue;
                     reset(t.scale);
                     bool exact = advance(t, steps);
                     pack(out);
@@ -595,6 +949,8 @@ template <class T, bool rotating = false> struct Decoder {
                 // forward schedule. Sweep both directions, bracketing the
                 // channel scale with weak and strong sign damping.
                 for (int gain : {28, 48}) {
+                    if (!b.E && short_retry())
+                        break;
                     reset(t.scale, gain);
                     advance(t, 64, Order::alternating, gain == 28 ? 6 : 2);
                     pack(out);
@@ -603,9 +959,22 @@ template <class T, bool rotating = false> struct Decoder {
                 }
             }
         }
+        if constexpr (!small) {
+            if (t.branches && short_retry()) {
+                using Turned = Decoder<int16_t, true>;
+                if (!b.E && 2 * count + work <= available)
+                    return retry(out, gate);
+                if (b.E && 2 * Turned::space(b, z) + work <= available) {
+                    Offsets lookup;
+                    offsets(in.m, p, lookup);
+                    Turned forward(in, reinterpret_cast<Byte *>(x), lookup);
+                    return forward.retry(out, gate);
+                }
+            }
+        }
         int size = count;
         if (t.branches && size + work + b.cols() * z <= available) {
-            auto votes = reinterpret_cast<Byte *>(buf) + work;
+            auto extra = reinterpret_cast<Byte *>(buf) + work;
             int bits = t.branches >= 16 ? 4 : 2;
             int signs = 1 << bits;
             // On large high-rate graphs a second pass in the same order
@@ -622,11 +991,9 @@ template <class T, bool rotating = false> struct Decoder {
                 if (gate.offer(out))
                     return true;
             }
-            memset(votes, 0, b.cols() * z);
-            residual(votes);
             int pick[80]{};
-            rank(votes, pick, bits * (t.branches / signs));
-            T *saved = size * 2 + work <= available ? reinterpret_cast<T *>(votes) : nullptr;
+            rank(pick, bits * (t.branches / signs));
+            T *saved = size * 2 + work <= available ? reinterpret_cast<T *>(extra) : nullptr;
             if (saved)
                 memcpy(saved, x, size);
             for (int trial = 0; trial < t.branches; trial++) {
@@ -785,7 +1152,8 @@ struct Compact {
                     a = smaller(a, h);
                 }
                 int au = combine(a, u), other = combine(au, combine(v, w));
-                int ma = combine(combine(u, v), w), mu = combine(combine(a, v), w), mv = combine(au, w), mw = combine(au, v);
+                int ma = combine(combine(u, v), w), mu = combine(combine(a, v), w), mv = combine(au, w),
+                    mw = combine(au, v);
                 for (int j = start; j < end; j++) {
                     int x = values[j - start], m = std::abs(x);
                     int h = m == a ? ma : m == u ? mu : m == v ? mv : m == w ? mw : other;
@@ -916,6 +1284,38 @@ static __attribute__((noinline)) bool search(const Input &input, Byte *mem, Gate
         Decoder<int16_t> word(input, mem + offset, a);
         return word.search(mem, available, gate, single, near);
     }
+    if (!low && !pins && gate.opts.effort == BOBCAT_EFFORT_DEEP && input.n > 2048 && input.n <= 5120 &&
+        10 * input.k >= input.n && 100 * input.k <= 19 * input.n && b.K < b.P &&
+        (!b.E || &b == &eighth || &b == &eighth_80)) {
+        using Turned = Decoder<int16_t, true>;
+        const int need = b.E ? 2 * Turned::space(b, m.z) + Turned::work : 2 * wide_bytes - Turned::work;
+        if (wide_bytes <= available && need <= available) {
+            if (cache)
+                memcpy(&a, cache + sizeof(Layout), sizeof a);
+            else
+                offsets(m, input.p, a);
+            if (!b.E) {
+                Decoder<Llr> byte(input, mem + offset, a);
+                if (byte.early(mem, gate, false))
+                    return true;
+            }
+            gate.stage = BOBCAT_EFFORT_DEEP;
+            if (!b.E) {
+                Decoder<int16_t> word(input, mem + offset, a);
+                if (gate.opts.verify_cb) {
+                    Params t{3, 10, 40, 1, 6, 0, 0, 64, 0, 0, 0, 160};
+                    word.reset(t.scale);
+                    bool exact = word.advance(t, 10);
+                    word.pack(mem);
+                    if ((exact && gate.offer(mem)) || word.complete(available, mem, gate, exact))
+                        return true;
+                }
+                return word.retry(mem, gate);
+            }
+            Turned forward(input, mem + offset, a);
+            return forward.retry(mem, gate);
+        }
+    }
     int begin = 0;
     bool wide = false;
     for (int e = low ? 4 : gate.first_effort(); e <= (low ? 4 : int(gate.opts.effort)); e++) {
@@ -928,9 +1328,29 @@ static __attribute__((noinline)) bool search(const Input &input, Byte *mem, Gate
         int edges = b.size() * m.z;
         int trials = edges <= 15360 ? (sparse ? 32 : 48) : edges <= 30720 ? 12 : edges <= 61440 ? 4 : 0;
         int length = trials == 4 && b.K > b.P ? 108 : 64;
-        Params t{e, cap, word ? (sparse ? 40 : 42) : (sparse ? 9 : 11),
-                 word && (b.K == b.P || ((low || (input.n >= 8192 && input.n <= 65536 && !(input.n & (input.n - 1)) && input.n == input.length && !pins)) && sparse)) ? 2 : 1, b.E ? 8 : sparse ? 6 : 7, 0,
-                 e == 3 ? trials : 0, length, 0, 0, 0, word ? (sparse ? 160 : 152) : 44};
+        if (10 * input.k < input.n) {
+            trials = smaller(trials, 8);
+            length = 40;
+        }
+        Params t{e,
+                 cap,
+                 word ? (sparse ? 40 : 42) : (sparse ? 9 : 11),
+                 word && (b.K == b.P ||
+                          ((low || (input.n >= 8192 && input.n <= 65536 && !(input.n & (input.n - 1)) &&
+                                    input.n == input.length && !pins)) &&
+                           sparse))
+                     ? 2
+                     : 1,
+                 b.E      ? 8
+                 : sparse ? 6
+                          : 7,
+                 0,
+                 e == 3 ? trials : 0,
+                 length,
+                 0,
+                 0,
+                 0,
+                 word ? (sparse ? 160 : 152) : 44};
         if (wide != word)
             begin = 0;
         wide = word;
@@ -960,8 +1380,20 @@ static __attribute__((noinline)) bool decode(const Match &m, int n, int k, const
         memcpy(&p, cache, sizeof p);
     else
         prepare(m, p);
-    const Input input{m, p, y, n, k, m.period(n, k), m.first(k), gate.opts};
-    y.pack(0, k, mem);
+    Input input{m, p, y, n, k, m.period(n, k), m.first(k), gate.opts};
+    if (input.length < n) {
+        int peak = 0, probe = smaller(input.length, 128);
+        for (int i = 0; i < probe; ++i)
+            peak = bounded_max(peak, std::abs(input.raw_sum(i)));
+        while ((peak >> input.scale_shift) > 127)
+            ++input.scale_shift;
+        memset(mem, 0, bytes(k));
+        for (int i = 0; i < k; ++i)
+            if (input.raw_sum(i) < 0)
+                flip(mem, i);
+    } else {
+        y.pack(0, k, mem);
+    }
     if (greedy || !gate.opts.verify_cb || gate.cap == 1) {
         if (input.consistent(mem, greedy) && gate.offer(mem))
             return true;

@@ -88,7 +88,7 @@ static consteval CcsdsSmall187 build_small_187() noexcept {
 
 [[maybe_unused]] static constexpr CcsdsSmall187 kSmall187 = build_small_187();
 
-static inline constexpr uint8_t gf187_mul_small(uint8_t a, uint8_t b) noexcept {
+static inline __attribute__((always_inline)) constexpr uint8_t gf187_mul_small(uint8_t a, uint8_t b) noexcept {
     if (a == 0u || b == 0u) {
         return 0u;
     }
@@ -96,7 +96,7 @@ static inline constexpr uint8_t gf187_mul_small(uint8_t a, uint8_t b) noexcept {
                              static_cast<uint32_t>(kSmall187.log_tbl[b])];
 }
 
-static inline constexpr uint8_t gf187_sqrt_small(uint8_t p) noexcept {
+static inline __attribute__((always_inline)) constexpr uint8_t gf187_sqrt_small(uint8_t p) noexcept {
     if (p == 0u) {
         return 0u;
     }
@@ -104,7 +104,7 @@ static inline constexpr uint8_t gf187_sqrt_small(uint8_t p) noexcept {
     return kSmall187.exp_tbl[((lp & 1u) != 0u) ? ((lp + 255u) >> 1u) : (lp >> 1u)];
 }
 
-static inline constexpr bool solve_quad_187(uint8_t b, uint8_t c, uint8_t *out) noexcept {
+static inline __attribute__((always_inline)) constexpr bool solve_quad_187(uint8_t b, uint8_t c, uint8_t *out) noexcept {
     if (b == 0u || c == 0u) {
         return false;
     }
@@ -118,7 +118,7 @@ static inline constexpr bool solve_quad_187(uint8_t b, uint8_t c, uint8_t *out) 
     return out[0] != 0u && out[1] != 0u && out[0] != out[1];
 }
 
-static inline constexpr bool solve_cubic_187(uint8_t a, uint8_t b, uint8_t c, uint8_t *out) noexcept {
+static inline __attribute__((always_inline)) constexpr bool solve_cubic_187(uint8_t a, uint8_t b, uint8_t c, uint8_t *out) noexcept {
     if (c == 0u) {
         return false;
     }
@@ -158,7 +158,7 @@ static inline constexpr bool solve_cubic_187(uint8_t a, uint8_t b, uint8_t c, ui
            out[0] != out[1] && out[0] != out[2] && out[1] != out[2];
 }
 
-static inline constexpr bool solve_quartic_187(
+static inline __attribute__((always_inline)) constexpr bool solve_quartic_187(
     uint8_t a, uint8_t b, uint8_t c, uint8_t e, uint8_t *out) noexcept {
     if (e == 0u) {
         return false;
@@ -226,7 +226,7 @@ static consteval bool verify_small_187() noexcept {
 }
 static_assert(verify_small_187(), "GF(2^8)/0x187 closed-form cubic table must recover all 3 roots");
 
-[[maybe_unused]] static inline void ccsds_solve_deg234(
+[[maybe_unused]] static inline __attribute__((always_inline)) void ccsds_solve_deg234(
     const uint8_t *lambda,
     uint32_t tot_deg,
     const uint8_t *is_erased_255,
@@ -301,7 +301,7 @@ static consteval CcsdsPow187 build_pow_187() noexcept {
 
 [[maybe_unused]] static constexpr CcsdsPow187 kPow187 = build_pow_187();
 
-[[maybe_unused]] static inline void build_nibble_lut_0x187(
+[[maybe_unused]] static inline __attribute__((always_inline)) void build_nibble_lut_0x187(
     uint8_t c, uint8_t lo[16], uint8_t hi[16]) noexcept {
 #if defined(__GNUC__) && !defined(__clang__)
     __asm__("" : "+r"(c));

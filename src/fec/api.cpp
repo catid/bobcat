@@ -15,6 +15,14 @@
 #if BOBCAT_ENABLE_REGIME_LDPC
 namespace bobcat::fec_detail::graphs {
 #include "detail/fec_graphs.inl"
+// The 128-lane compact decoder uses 16-bit posteriors and switches
+// from byte to packed messages when necessary.
+static_assert([] {
+    for (const Graph &g : bank)
+        if (g.Z == 128 && (2 * g.ncol() * g.Z + g.size() * g.Z / 2 > 32768 || g.K * g.Z > 4096))
+            return false;
+    return true;
+}());
 namespace variable {
 #include "detail/fec_rate_graphs.inl"
 } // namespace variable
@@ -1171,10 +1179,13 @@ size_t bobcat_workspace_alignment(void) {
 bool bobcat_params_valid(uint32_t n_bits, uint32_t k_bits) {
     if (!n_bits || n_bits > BOBCAT_MAX_N_BITS || !k_bits || k_bits > n_bits)
         return false;
-    return n_bits <= 96     ? BOBCAT_ENABLE_REGIME_SHORT
-           : n_bits <= 640  ? BOBCAT_ENABLE_REGIME_TBCC
-           : n_bits <= 2048 ? BOBCAT_ENABLE_REGIME_PLOTKIN
-                            : BOBCAT_ENABLE_REGIME_LDPC;
+    if (n_bits > BOBCAT_MAX_BLOCK)
+        return false;
+    if (n_bits <= 96)
+        return BOBCAT_ENABLE_REGIME_SHORT;
+    if (n_bits <= 640 || bobcat::fec_detail::extended_trellis(n_bits, k_bits))
+        return BOBCAT_ENABLE_REGIME_TBCC;
+    return BOBCAT_ENABLE_REGIME_LDPC;
 }
 
 uint64_t bobcat_wire_fingerprint(uint32_t n, uint32_t k) {
@@ -1478,13 +1489,18 @@ bobcat_status_t bobcat_sip40_open(
     whdr[7] = static_cast<uint8_t>((k_bits >> 8u) & 0xFFu);
     bobcat::fec_detail::store_le32(whdr + 8u, frame_id);
 
+    size_t cached_w = ~static_cast<size_t>(0u);
+    uint64_t cached_sw = 0ULL;
     auto unwhitened_byte = [&](size_t byte_idx) noexcept -> uint8_t {
         const size_t w = byte_idx >> 3u;
-        bobcat::fec_detail::store_le32(whdr + 12u, static_cast<uint32_t>(w));
-        const size_t hdr_len = (w < 256u) ? 13u : 16u;
-        const uint64_t sw = bobcat::fec_detail::siphash24_two_part(
-            whiten_key, whdr, hdr_len, nullptr, 0u);
-        const uint8_t wb = static_cast<uint8_t>((sw >> (8u * (byte_idx & 7u))) & 0xFFu);
+        if (w != cached_w) {
+            bobcat::fec_detail::store_le32(whdr + 12u, static_cast<uint32_t>(w));
+            const size_t hdr_len = (w < 256u) ? 13u : 16u;
+            cached_sw = bobcat::fec_detail::siphash24_two_part(
+                whiten_key, whdr, hdr_len, nullptr, 0u);
+            cached_w = w;
+        }
+        const uint8_t wb = static_cast<uint8_t>((cached_sw >> (8u * (byte_idx & 7u))) & 0xFFu);
         uint8_t v = static_cast<uint8_t>(framed_msg_bytes[byte_idx] ^ wb);
         if (byte_idx + 1u == k_bytes) {
             v &= bobcat::fec_detail::tail_byte_mask(k_bits);
