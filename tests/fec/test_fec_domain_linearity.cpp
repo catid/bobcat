@@ -16,6 +16,7 @@
  */
 
 #include <bobcat/bobcat.h>
+#include "scratch_expectation.hpp"
 
 #include <stdint.h>
 #include <stdio.h>
@@ -293,7 +294,7 @@ static void test_medium_and_degenerate_shapes() {
                 opts.verify_cb = &verify_exact_cb;
                 opts.verify_ctx = &vctx;
                 const size_t req = bobcat_scratch_bytes(n, k, opts.effort, opts.flags);
-                CHECK(req == 8192u || req == 32768u || req == 524288u);
+                CHECK(req == fec_test::scratch(n, k, opts.effort, opts.flags));
                 if (ram == 1) CHECK(req == ((k==1 || k+1>=n)?8192u:32768u));
 
                 memset(g_out, 0xEE, kb);

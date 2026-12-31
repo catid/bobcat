@@ -31,14 +31,20 @@ A strict lead greater than this bound survives input quantization. The bound say
 | Dimensions in bits | Transmitted code |
 | --- | --- |
 | Any length with `k = 1`, `k = n − 1` or `k = n` | Repetition, single parity or identity |
-| Through 96 | Shortened or extended binary BCH |
+| Through 96 | Simplex, balanced checks, systematic submatrices or binary BCH |
 | 97 through 640 | Tail-biting convolutional code with a dimension-dependent puncture pattern |
 | 641 through 2,048 | Plotkin construction with length-32 constituent codes |
 | 2,049 through 65,536 | Systematic quasi-cyclic parity checks with shortening, puncturing or repetition |
 
 ## Constructing the short code
 
-For $`2\le k\lt n\le96`$, let $`p=n-k`$. The generator is synthesized for the requested dimensions. There is no catalog of generator matrices.
+For $`2\le k\lt n\le96`$, let $`p=n-k`$. Both endpoints must agree on the wire fingerprint. Rebuild cached plans when switching builds. The [generator](../../src/fec/fec_short_wire.hpp) uses systematic coordinates in wire order for the following families, after handling single parity.
+
+- For two bits at length 4 or at least 7, and three bits at length at least 8, cycle through nonzero generator columns. At length 4 the two rows have supports {0, 2} and {1, 2, 3}. The nonzero weights are 2, 3 and 3.
+- With two through six check bits and length at least two to the power of the check count, distribute check columns evenly over all nonzero syndromes. Reserve one copy of the identity for the check positions. This minimizes the number of equal column pairs.
+- For selected dimensions through length 32, the [selector and parity rows](../../src/fec/api.cpp) use 854 bytes plus 128 bytes of binary BCH check columns. Each nonzero entry selects the first k rows of a systematic parent and the low p parity columns. Removing information rows and their coordinates shortens the parent. Removing parity coordinates punctures it.
+
+### BCH construction for the remaining dimensions
 
 | Length | Field degree | Primitive polynomial mask |
 | --- | ---: | --- |
@@ -54,7 +60,7 @@ For each new orbit, expand the field entries $`a^{ej}`$ on the ordinary retained
 
 For an orbit of size $`d`$, try binary coordinates 0 through $`d-1`$ in order, starting at the low bit. The encoder keeps independent rows and reduces against rightmost pivots in decreasing column order.
 
-It stops at rank $`p`$. If necessary it tries unit rows in increasing column order. These span the entire binary space. The overall parity constraint persists under row operations.
+It stops at rank $`p`$. If necessary it tries unit rows in increasing column order. These span the entire binary space. When included, the overall parity constraint persists under row operations.
 
 Read nonpivot columns in ascending order, then the chosen pivot columns in their reduction order. In these coordinates the matrix is $`H=[A\ I_p]`$. For a column message $`u`$,
 

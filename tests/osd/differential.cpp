@@ -5,6 +5,8 @@
  */
 
 #include "bobcat/soft_decision.h"
+#include "core/dispatch.hpp"
+#include "osd/kernels.hpp"
 #include "verify/cell_registry.hpp"
 
 #include <math.h>
@@ -24,6 +26,107 @@ static uint64_t splitmix64(uint64_t *state) noexcept {
     z = (z ^ (z >> 27u)) * 0x94d049bb133111ebULL;
     return z ^ (z >> 31u);
 }
+
+// Compare every active lane with the direct cost of its selected bits.
+// Inactive lanes have a zero pivot and zero bits, so they must not enter the minimum.
+static void check_tiles(const bobcat::osd::OsdKernelSet &kernels) {
+    alignas(64) static bobcat::osd::OsdNibbleWorkspace nw;
+    uint64_t rng = 147000001;
+    for (unsigned high = 0; high < 2; ++high) {
+        const auto check_layout = [&](unsigned bytes, unsigned stride, bool peak = false) {
+            uint32_t weight[512];
+            for (unsigned group = 0; group < 2 * bytes; ++group) {
+                for (unsigned bit = 0; bit < 4; ++bit) {
+                    // Include 65,535, 65,536 and 131,068, and unrelated costs
+                    // across groups so that a row permutation is observable.
+                    unsigned cost = splitmix64(&rng) % (high ? 32768u : 16384u);
+                    if (!high && (bytes == 64 || peak))
+                        cost = 16384u - (bit == 0);
+                    if (group == 0)
+                        cost = 16384u - (bit == 0);
+                    if (high && group == 1)
+                        cost = 16384;
+                    if (high && group == 2)
+                        cost = 32767;
+                    weight[4 * group + bit] = cost;
+                }
+                for (unsigned index = 0; index < 16; ++index) {
+                    uint32_t sum = 0;
+                    for (unsigned bit = 0; bit < 4; ++bit)
+                        if (index & (1u << bit))
+                            sum += weight[4 * group + bit];
+                    nw.b0[group][index] = static_cast<uint8_t>(sum);
+                    nw.b1[group][index] = static_cast<uint8_t>(sum >> 8);
+                    nw.b2[group][index] = high ? static_cast<uint8_t>(sum >> 16) : 0xa5;
+                }
+            }
+            nw.has_b2 = high;
+            memset(nw.tile_bytes, 0, sizeof(nw.tile_bytes));
+            memset(nw.piv_costs, 0, sizeof(nw.piv_costs));
+            uint32_t expected[64];
+            uint32_t minimum = UINT32_MAX;
+            for (unsigned row = 0; row < 64; ++row) {
+                uint32_t cost = nw.piv_costs[row] = 32767u - row * 17u;
+                for (unsigned b = 0; b < bytes; ++b) {
+                    const uint8_t value = peak || row == 0 ? 255 : static_cast<uint8_t>(splitmix64(&rng));
+                    nw.tile_bytes[row * stride + b] = value;
+                    for (unsigned j = 0; j < 8; ++j)
+                        if (value & (1u << j))
+                            cost += weight[8 * b + j];
+                }
+                if (bytes < stride)
+                    memset(nw.tile_bytes + row * stride + bytes, 0xc7, stride - bytes);
+                expected[row] = cost;
+                if (cost < minimum)
+                    minimum = cost;
+                memset(nw.byte_T, 0x69, sizeof(nw.byte_T));
+                memset(nw.out_costs, 0, sizeof(nw.out_costs));
+                CHECK(kernels.tep_score_batch64(&nw, row + 1, bytes, stride) == minimum);
+                CHECK(memcmp(expected, nw.out_costs, (row + 1) * sizeof(uint32_t)) == 0);
+            }
+        };
+        for (unsigned bytes = 0; bytes <= 64; ++bytes)
+            check_layout(bytes, (bytes + 7u) & ~7u);
+        // Force both planes to 16 * 255 in all 64 lanes. Distinct
+        // pivots also catch stores to the wrong group of four.
+        if (!high)
+            check_layout(8, 8, true);
+        // Exercise eight-byte parity with unrelated row padding.
+        for (unsigned stride = 16; stride <= 64; stride += 8)
+            check_layout(8, stride);
+    }
+}
+
+static void check_row_tails(const bobcat::osd::OsdKernelSet &kernels) {
+    using namespace bobcat::osd;
+    uint64_t rng = 147000002;
+    alignas(64) static uint64_t matrix[kOsdMaxK][kOsdMaxLimbs];
+    for (auto &row : matrix)
+        for (auto &word : row)
+            word = splitmix64(&rng);
+    for (unsigned rows = 1; rows <= kOsdMaxK; ++rows) {
+        uint64_t bits[2] = {splitmix64(&rng), splitmix64(&rng)};
+        bits[0] |= 1u;
+        bits[(rows - 1u) / 64u] |= uint64_t{1} << ((rows - 1u) % 64u);
+        if (rows % 64)
+            bits[rows / 64] |= UINT64_MAX << (rows % 64);
+        for (unsigned width = 1; width <= kOsdMaxLimbs; ++width) {
+            uint64_t out[kOsdMaxLimbs + 2], expected[kOsdMaxLimbs + 2];
+            memset(out, 0xa5, sizeof(out));
+            memcpy(expected, out, sizeof(out));
+            for (unsigned i = 0; i < width; ++i) {
+                uint64_t sum = 0;
+                for (unsigned r = 0; r < rows; ++r)
+                    if ((bits[r / 64] >> (r % 64)) & 1)
+                        sum ^= matrix[r][i];
+                expected[i + 1] = sum;
+            }
+            kernels.encode_uG(bits, rows, matrix, width, out + 1);
+            CHECK(memcmp(out, expected, sizeof(out)) == 0);
+        }
+    }
+}
+
 
 static void box_muller(uint64_t *rng, double *z0, double *z1) noexcept {
     const double u1 = (static_cast<double>(splitmix64(rng) >> 11u) + 0.5) * (1.0 / 9007199254740992.0);
@@ -212,7 +315,7 @@ int main() {
     // Discover all compiled & supported ISAs on this host (always includes SCALAR)
     std::vector<bobcat_context_t> ctxs;
     uint32_t active_isas = 0u;
-    for (uint32_t isa = BOBCAT_ISA_SCALAR; isa <= BOBCAT_ISA_NEON; ++isa) {
+    for (uint32_t isa = BOBCAT_ISA_SCALAR; isa <= BOBCAT_ISA_WASM_SIMD128; ++isa) {
         bobcat_context_t c{};
         if (bobcat_context_init(&c, static_cast<bobcat_isa_t>(isa), 0u) == BOBCAT_OK) {
             ctxs.push_back(c);
@@ -220,6 +323,30 @@ int main() {
         }
     }
     CHECK(active_isas >= 1u);
+    const auto check_kernels = [](uint32_t isa) {
+        const auto *kernels = bobcat::osd::resolve_osd_kernels(isa);
+        CHECK(kernels && kernels->isa_id == isa);
+        check_tiles(*kernels);
+        check_row_tails(*kernels);
+    };
+    for (const auto &ctx : ctxs) {
+        if (ctx.active_isa != BOBCAT_ISA_NEON) {
+            check_kernels(ctx.active_isa);
+            continue;
+        }
+        // The fastest supported subtier can bypass the baseline scorer.
+        using bobcat::Arm64Subtier;
+        CHECK(bobcat::is_arm64_subtier_supported(Arm64Subtier::kNeonV80));
+        for (Arm64Subtier sub : {Arm64Subtier::kNeonV80, Arm64Subtier::kNeonPmull,
+                                 Arm64Subtier::kNeonDotprod, Arm64Subtier::kNeonSha3}) {
+            if (!bobcat::is_arm64_subtier_supported(sub))
+                continue;
+            CHECK(bobcat::set_arm64_subtier_override(sub));
+            CHECK(bobcat::active_arm64_subtier() == sub);
+            check_kernels(ctx.active_isa);
+        }
+        bobcat::clear_arm64_subtier_override();
+    }
 
     alignas(64) static uint8_t ws_ref[131072];
     alignas(64) static uint8_t ws_cur[131072];

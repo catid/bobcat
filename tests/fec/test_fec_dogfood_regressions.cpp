@@ -12,6 +12,7 @@
  */
 
 #include <bobcat/bobcat.hpp>
+#include "scratch_expectation.hpp"
 
 #include <algorithm>
 #include <array>
@@ -651,7 +652,7 @@ static void test_clean_greedy_deep8_greedy_only(bool print_perf) {
                     opts.verify_cb = &verify_exact_count_cb;
                     opts.verify_ctx = &vctx;
                     const size_t req = bobcat_scratch_bytes(n, k, eff, fl);
-                    CHECK(req == 8192u || req == 32768u || req == 524288u);
+                    CHECK(req == fec_test::scratch(n, k, opts.effort, opts.flags));
                     void *ws = (req <= 32768u) ? static_cast<void *>(g_ws_l1) : static_cast<void *>(g_ws_l2);
                     std::memset(out, 0xEE, kb);
                     bobcat_diag_t diag{};

@@ -22,6 +22,10 @@
 #define BOBCAT_ENABLE_REGIME_LDPC 1
 #endif
 
+#if BOBCAT_ENABLE_REGIME_LDPC
+#include "detail/fec_ldpc_native.hpp"
+#endif
+
 namespace bobcat::fec_detail {
 
 inline constexpr size_t kFecScratchGreedyBytes = BOBCAT_SCRATCH_MAX_GREEDY_BYTES;

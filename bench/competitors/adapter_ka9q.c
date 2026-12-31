@@ -16,7 +16,7 @@ struct ka9q_v29_view {
     ka9q_m29_t metrics1;
     ka9q_m29_t metrics2;
     ka9q_d29_t *dp;
-    ka9q_m29_t *old_metrics, *new_metrics;
+    ka9q_m29_t *read_metrics, *new_metrics;
     ka9q_d29_t *decisions;
 };
 
@@ -120,7 +120,7 @@ int main(int argc, char **argv) {
             update_viterbi29_blk(vp, syms_bank + (size_t)f * 400u, 200);
             unsigned int best_s = 0u;
             for (unsigned int st = 1u; st < 256u; ++st) {
-                if (vw->old_metrics->w[st] < vw->old_metrics->w[best_s]) {
+                if (vw->read_metrics->w[st] < vw->read_metrics->w[best_s]) {
                     best_s = st;
                 }
             }
@@ -137,7 +137,7 @@ int main(int argc, char **argv) {
             update_viterbi29_blk(vp, syms_bank + (size_t)(i % F) * 400u, 200);
             unsigned int best_s = 0u;
             for (unsigned int st = 1u; st < 256u; ++st) {
-                if (vw->old_metrics->w[st] < vw->old_metrics->w[best_s]) best_s = st;
+                if (vw->read_metrics->w[st] < vw->read_metrics->w[best_s]) best_s = st;
             }
             chainback_viterbi29(vp, dec24, 192u, best_s);
         }
@@ -149,7 +149,7 @@ int main(int argc, char **argv) {
             update_viterbi29_blk(vp, syms, 200);
             unsigned int best_s = 0u;
             for (unsigned int st = 1u; st < 256u; ++st) {
-                if (vw->old_metrics->w[st] < vw->old_metrics->w[best_s]) best_s = st;
+                if (vw->read_metrics->w[st] < vw->read_metrics->w[best_s]) best_s = st;
             }
             chainback_viterbi29(vp, dec24, 192u, best_s);
             const uint64_t c1 = bench_tsc_stop();

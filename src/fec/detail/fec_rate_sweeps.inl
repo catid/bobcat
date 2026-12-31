@@ -1,0 +1,1575 @@
+    // Bobcat 1.0
+    // SPDX-License-Identifier: BSD-3-Clause
+
+    // Member functions of rates::Decoder. State and limits are ISA independent.
+
+    bool full() const { return in.k == b.K * z && in.n == (b.K + b.P) * z; }
+    __attribute__((noinline)) void contiguous(int scale) const {
+        using K = Kernel;
+        const int visible = b.K + b.P;
+        memset(x + visible * pitch, 0, count - visible * pitch * sizeof(T));
+        for (int c = 0; c < visible; ++c) {
+            auto *dst = x + c * pitch;
+            auto *src = in.y.soft + c * z;
+            if constexpr (small) {
+                int i = 0;
+#ifdef WIDE
+                auto fix = [&](__m512i a) {
+                    auto v = _mm512_mullo_epi16(a, _mm512_set1_epi16(scale));
+                    auto round = _mm512_add_epi16(_mm512_srai_epi16(a, 15), _mm512_set1_epi16(8));
+                    return _mm512_cvtepi16_epi8(_mm512_srai_epi16(_mm512_add_epi16(v, round), 4));
+                };
+                for (; i < z; i += 64) {
+                    auto v = _mm512_max_epi8(_mm512_loadu_si512(src + i), _mm512_set1_epi8(-127));
+                    auto a = fix(_mm512_cvtepi8_epi16(_mm512_castsi512_si256(v)));
+                    auto d = fix(_mm512_cvtepi8_epi16(_mm512_extracti64x4_epi64(v, 1)));
+                    _mm512_storeu_si512(dst + i, _mm512_inserti64x4(_mm512_castsi256_si512(a), d, 1));
+                }
+#elif defined(__aarch64__) && !defined(SCALAR)
+                auto fix = [&](int8x8_t a) {
+                    auto v = vmull_s8(a, vdup_n_s8(scale));
+                    return vshrn_n_s16(vaddq_s16(vaddq_s16(v, vdupq_n_s16(8)), vshrq_n_s16(v, 15)), 4);
+                };
+                for (; i < z; i += 16) {
+                    auto a = vmaxq_s8(vld1q_s8(src + i), vdupq_n_s8(-127));
+                    vst1q_s8(dst + i, vcombine_s8(fix(vget_low_s8(a)), fix(vget_high_s8(a))));
+                }
+#endif
+                for (; i < z; ++i) {
+                    int a = bounded_max(-127, int(src[i]));
+                    dst[i] = T((a * scale + 8 + (a >> 31)) >> 4);
+                }
+                int cut = map.cut[c];
+                if (cut) {
+                    for (int l = 0; l < cut; l += lanes)
+                        K::put(dst + l + z, K::load(dst + l));
+                    for (int l = 0; l < z; l += lanes)
+                        K::put(dst + l, K::load(dst + l + cut));
+                }
+                for (int l = 0; l < z; l += lanes)
+                    K::put(dst + l + z, K::load(dst + l));
+            } else {
+                for (int l = 0; l < z; l += lanes) {
+                    V a = extend(src + l);
+                    V q = K::hi(K::val(-127), a);
+                    K::put(dst + l, scale == 1 ? q : q + q);
+                }
+                if constexpr (rotating) {
+                    int cut = map.cut[c];
+                    if (cut) {
+                        for (int l = 0; l < cut; l += lanes)
+                            K::put(dst + l + z, K::load(dst + l));
+                        for (int l = 0; l < z; l += lanes)
+                            K::put(dst + l, K::load(dst + l + cut));
+                    }
+                    for (int l = 0; l < z; l += lanes)
+                        K::put(dst + l + z, K::load(dst + l));
+                } else {
+                    K::put(dst + z, K::load(dst));
+                }
+            }
+        }
+    }
+
+    // Both the channel and the byte edge messages are signed.
+    static inline V extend(const Llr *src) {
+#ifdef SCALAR
+        return *src;
+#elif defined(__aarch64__)
+        return (V)vmovl_s8(vld1_s8(src));
+#else
+        typedef Llr Half __attribute__((vector_size(width / 2)));
+        Half bytes;
+        memcpy(&bytes, src, sizeof bytes);
+        return __builtin_convertvector(bytes, V);
+#endif
+    }
+
+    __attribute__((noinline)) void mirror(int first, int degree) const {
+        if constexpr (lanes > 1)
+            for (int j = first; j < first + degree; ++j) {
+                T *dst = x + b.edge[j].col * pitch;
+                int n = p.rotation[j] % lanes;
+#ifdef WIDE
+                auto a = _mm512_loadu_si512(dst);
+                if (n) {
+                    a = _mm512_mask_loadu_epi16(a, (1u << n) - 1, dst + z);
+                    _mm512_storeu_si512(dst, a);
+                }
+                _mm512_storeu_si512(dst + z, a);
+#else
+                if (n)
+                    memcpy(dst, dst + z, n * sizeof(T));
+                Kernel::put(dst + z, Kernel::load(dst));
+#endif
+            }
+    }
+
+    // The two short tables are rounded log(1+exp(-x)) in the working
+    // precision. The last entry is the saturation tail.
+    static constexpr Byte halfMap[32] = {6, 5, 5, 4, 4, 3, 3, 3, 3, 2, 2, 2, 2, 1, 1, 1,
+                                         1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+    static constexpr Byte fullMap[32] = {11, 10, 9, 8, 8, 7, 6, 6, 5, 4, 4, 4, 3, 3, 3, 2,
+                                         2,  2,  2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0};
+
+    template <bool precise> static inline V lookup(V v) {
+        auto *map = precise ? fullMap : halfMap;
+        using K = Kernel;
+        auto i = K::lo(K::val(31), precise ? K::shr(v + K::val(1), 1) : v);
+#ifdef SCALAR
+        return map[i];
+#elif defined(WIDE)
+        if constexpr (precise)
+            i = (V)_mm512_min_epu16(_mm512_set1_epi16(31),
+                                    _mm512_avg_epu16((__m512i)v, _mm512_setzero_si512()));
+        auto table = _mm512_cvtepu8_epi16(_mm256_loadu_si256(reinterpret_cast<const __m256i *>(map)));
+        return (V)_mm512_permutexvar_epi16((__m512i)i, table);
+#elif defined(__aarch64__)
+        auto pair = vld1q_u8_x2(map);
+        auto j = vorrq_u16((uint16x8_t)i, vdupq_n_u16(0xff00));
+        return (V)vqtbl2q_u8(pair, vreinterpretq_u8_u16(j));
+#elif defined(__AVX2__)
+        auto a = _mm256_broadcastsi128_si256(_mm_loadu_si128(reinterpret_cast<const __m128i *>(map)));
+        auto b = _mm256_broadcastsi128_si256(_mm_loadu_si128(reinterpret_cast<const __m128i *>(map + 16)));
+        auto j = _mm256_or_si256((__m256i)i, _mm256_set1_epi16(-256));
+        return (V)_mm256_blendv_epi8(_mm256_shuffle_epi8(a, j), _mm256_shuffle_epi8(b, j),
+                                     _mm256_slli_epi16(j, 3));
+#elif defined(__SSSE3__)
+        auto a = _mm_loadu_si128(reinterpret_cast<const __m128i *>(map));
+        auto b = _mm_loadu_si128(reinterpret_cast<const __m128i *>(map + 16));
+        auto ja = _mm_add_epi8((__m128i)i, _mm_set1_epi16(static_cast<short>(0x8070u)));
+        auto jb = _mm_sub_epi8((__m128i)i, _mm_set1_epi16(static_cast<short>(0x8010u)));
+        return (V)_mm_or_si128(_mm_shuffle_epi8(a, ja), _mm_shuffle_epi8(b, jb));
+#else
+        V j = i | K::val(-256);
+        V lo, hi;
+        memcpy(&lo, map, sizeof lo);
+        memcpy(&hi, map + 16, sizeof hi);
+        auto a = wasm_i8x16_swizzle(lo, j);
+        auto b = wasm_i8x16_swizzle(hi, wasm_i8x16_sub(j, wasm_i8x16_splat(16)));
+        return (V)(a | b);
+#endif
+    }
+
+    // Process both corrections with one table instruction. Unsigned
+    // saturating narrowing maps large inputs past the end of the table,
+    // where the correction is zero.
+    template <bool precise> static inline V pair_value(V a, V b) {
+        using K = Kernel;
+        V lo = K::lo(a, b), gap = magnitude(b - a), sum = a + b;
+#if defined(__aarch64__) && !defined(SCALAR)
+        auto map = vld1q_u8_x2(precise ? fullMap : halfMap);
+        uint8x16_t indices;
+        if constexpr (precise) {
+            auto low = vqrshrn_n_u16((uint16x8_t)gap, 1);
+            indices = vqrshrn_high_n_u16(low, (uint16x8_t)sum, 1);
+        } else {
+            auto low = vqmovn_u16((uint16x8_t)gap);
+            indices = vqmovn_high_u16(low, (uint16x8_t)sum);
+        }
+        auto u = vqtbl2q_u8(map, indices);
+        auto change = vsubl_u8(vget_low_u8(u), vget_high_u8(u));
+        return (V)vqsubq_u16((uint16x8_t)lo, change);
+#else
+        return K::hi(K::val(0), lo - lookup<precise>(gap) + lookup<precise>(sum));
+#endif
+    }
+
+    static inline V magnitude(V v) {
+#if defined(__aarch64__) && !defined(SCALAR)
+        if constexpr (!small)
+            return (V)vabsq_s16((int16x8_t)v);
+#endif
+        return Kernel::mag(v);
+    }
+
+    // With room for word messages, keep the decoded values and avoid
+    // expanding them on both passes. The byte case clips at 127 and is
+    // used only for a separate DEEP trajectory.
+    template <bool wide> V incoming(const Llr *source) const {
+        if constexpr (wide)
+            return Kernel::load(reinterpret_cast<T *>(msg) + (source - msg));
+        return extend(source);
+    }
+
+    template <bool wide, bool packed = false>
+    inline void send(Llr *q, T *dst, V v, V sign, V h, int damp) const {
+        using K = Kernel;
+        V neg = (sign ^ v) < K::val(0) ? K::val(-1) : K::val(0);
+        h = K::lo(h, K::val(wide || packed ? 511 : 127));
+        h -= ((incoming<wide>(q) ^ neg) < neg) ? K::shr(h, damp) : K::val(0);
+        if constexpr (packed) {
+            V code = h > K::val(96) ? K::shr(h + K::val(1448), 4) : h;
+            store(q, (code ^ neg) - neg);
+            h = h > K::val(96) ? (h + K::val(8)) & K::val(-16) : h;
+            h = (h ^ neg) - neg;
+        } else if constexpr (wide) {
+            // Same quantizer as the general kernel, including 511 -> 512.
+            h = h > K::val(96) ? (h + K::val(8)) & K::val(-16) : h;
+            h = (h ^ neg) - neg;
+            K::put(reinterpret_cast<T *>(msg) + (q - msg), h);
+        } else {
+            h = (h ^ neg) - neg;
+            store(q, h);
+        }
+        K::put(dst, v + h);
+    }
+
+    // This order of combining the four smallest magnitudes also fixes
+    // the rounding order for ties. Three inputs need only one pair per edge.
+    template <int D, bool wide, bool packed = false>
+#if defined(__aarch64__) && defined(__GNUC__) && !defined(__clang__)
+    __attribute__((optimize("no-schedule-insns")))
+#elif defined(BOBCAT_FEC_GCC_X86_RELEASE) && (BOBCAT_FEC_TU_ISA == 1 || BOBCAT_FEC_TU_ISA == 2)
+    __attribute__((noclone, optimize("no-gcse", "no-tree-pre", "no-tree-loop-im", "no-move-loop-invariants", "no-unroll-loops")))
+#endif
+    __attribute__((noinline)) void
+    four_min(int first, int degree, int damp) const {
+        using K = Kernel;
+        int offset[D ? D : max_degree];
+        int d = D ? D : degree;
+        if constexpr (!rotating)
+            for (int j = 0; j < d; ++j)
+                offset[j] = b.edge[first + j].col * pitch + p.rotation[first + j];
+        const auto *link = map.link + first;
+        for (int l = 0; l < z; l += lanes) {
+            auto src_ptr = [&](int i) {
+                if constexpr (rotating)
+                    return x + link[i].src + l;
+                return x + (offset[i] + l - (p.rotation[first + i] + l >= z ? z : 0));
+            };
+            auto dst_ptr = [&](int i) {
+                if constexpr (rotating)
+                    return x + link[i].dst + l;
+                return x + (offset[i] + l - (p.rotation[first + i] + l >= z ? z : 0));
+            };
+            auto *m = msg + first * z + l;
+            auto read = [&](int i) {
+                auto *q = m + i * z;
+                return K::load(src_ptr(i)) - (packed ? unpack(q) : incoming<wide>(q));
+            };
+            if constexpr (D == 3) {
+                auto pair = [](V a, V b) { return combine(K::lo(a, b), K::hi(a, b)); };
+#if defined(BOBCAT_FEC_GCC_X86_RELEASE) && (BOBCAT_FEC_TU_ISA == 1 || BOBCAT_FEC_TU_ISA == 2)
+                {
+                    V q = read(0), r = read(1), s = read(2);
+                    K::put(buf + 0 * lanes, q);
+                    K::put(buf + 1 * lanes, r);
+                    K::put(buf + 2 * lanes, s);
+                    K::put(buf + 3 * lanes, q ^ r ^ s);
+                    K::put(buf + 4 * lanes, magnitude(q));
+                    K::put(buf + 5 * lanes, magnitude(r));
+                    K::put(buf + 6 * lanes, magnitude(s));
+                }
+                K::put(buf + 7 * lanes, pair(K::load(buf + 5 * lanes), K::load(buf + 6 * lanes)));
+                K::put(buf + 8 * lanes, pair(K::load(buf + 4 * lanes), K::load(buf + 6 * lanes)));
+                K::put(buf + 9 * lanes, pair(K::load(buf + 4 * lanes), K::load(buf + 5 * lanes)));
+                for (int j = 0; j < 3; ++j)
+                    send<wide, packed>(m + j * z, dst_ptr(j), K::load(buf + j * lanes),
+                                       K::load(buf + 3 * lanes), K::load(buf + (7 + j) * lanes), damp);
+#else
+                V q = read(0), r = read(1), s = read(2), sign = q ^ r ^ s;
+                V a = magnitude(q), b = magnitude(r), c = magnitude(s);
+                send<wide, packed>(m, dst_ptr(0), q, sign, pair(b, c), damp);
+                send<wide, packed>(m + z, dst_ptr(1), r, sign, pair(a, c), damp);
+                send<wide, packed>(m + 2 * z, dst_ptr(2), s, sign, pair(a, b), damp);
+#endif
+            } else {
+                V a = K::val(1024), b2 = a, c = a, e = a, sign = K::val(0);
+#if defined(BOBCAT_FEC_GCC_X86_RELEASE) && (BOBCAT_FEC_TU_ISA == 1 || BOBCAT_FEC_TU_ISA == 2)
+                for (int j = 0; j < d; ++j)
+                    K::put(buf + j * lanes, read(j));
+                for (int j = 0; j < d; ++j) {
+                    V v = K::load(buf + j * lanes);
+                    sign ^= v;
+                    V w = magnitude(v), t = K::hi(a, w), u = K::hi(b2, t);
+                    e = K::lo(e, K::hi(c, u));
+                    c = K::lo(c, u);
+                    b2 = K::lo(b2, t);
+                    a = K::lo(a, w);
+                }
+#else
+#if defined(__clang__) && defined(__aarch64__)
+                // Retain the four minima on the restricted register bank.
+#pragma clang loop unroll(disable)
+#endif
+                for (int j = 0; j < d; ++j) {
+                    V v = read(j);
+                    K::put(buf + j * lanes, v);
+                    sign ^= v;
+                    V w = magnitude(v), t = K::hi(a, w), u = K::hi(b2, t);
+                    e = K::lo(e, K::hi(c, u));
+                    c = K::lo(c, u);
+                    b2 = K::lo(b2, t);
+                    a = K::lo(a, w);
+                }
+#endif
+#if defined(BOBCAT_FEC_GCC_X86_RELEASE) && (BOBCAT_FEC_TU_ISA == 1 || BOBCAT_FEC_TU_ISA == 2)
+                static_assert(sizeof(T) * lanes * (max_degree + 12) <= work);
+                K::put(buf + (max_degree + 0) * lanes, sign);
+                K::put(buf + (max_degree + 1) * lanes, a);
+                K::put(buf + (max_degree + 2) * lanes, b2);
+                K::put(buf + (max_degree + 3) * lanes, c);
+                K::put(buf + (max_degree + 4) * lanes, e);
+                K::put(buf + (max_degree + 5) * lanes, combine(a, b2));
+                K::put(buf + (max_degree + 6) * lanes,
+                       combine(combine(K::load(buf + (max_degree + 2) * lanes),
+                                       K::load(buf + (max_degree + 3) * lanes)),
+                               K::load(buf + (max_degree + 4) * lanes)));
+                K::put(buf + (max_degree + 7) * lanes,
+                       combine(combine(K::load(buf + (max_degree + 1) * lanes),
+                                       K::load(buf + (max_degree + 3) * lanes)),
+                               K::load(buf + (max_degree + 4) * lanes)));
+                K::put(buf + (max_degree + 8) * lanes,
+                       combine(K::load(buf + (max_degree + 5) * lanes),
+                               K::load(buf + (max_degree + 4) * lanes)));
+                K::put(buf + (max_degree + 9) * lanes,
+                       combine(K::load(buf + (max_degree + 5) * lanes),
+                               K::load(buf + (max_degree + 3) * lanes)));
+                {
+                    V ce = combine(K::load(buf + (max_degree + 3) * lanes),
+                                   K::load(buf + (max_degree + 4) * lanes));
+                    V ab = K::load(buf + (max_degree + 5) * lanes);
+                    V rest = D == 4 ? K::load(buf + (max_degree + 9) * lanes)
+                                    : combine(K::lo(ab, ce), K::hi(ab, ce));
+                    K::put(buf + (max_degree + 10) * lanes, rest);
+                }
+                for (int j = 0; j < d; ++j) {
+                    V w = magnitude(K::load(buf + j * lanes));
+                    V h = w == K::load(buf + (max_degree + 1) * lanes)   ? K::load(buf + (max_degree + 6) * lanes)
+                          : w == K::load(buf + (max_degree + 2) * lanes) ? K::load(buf + (max_degree + 7) * lanes)
+                          : w == K::load(buf + (max_degree + 3) * lanes) ? K::load(buf + (max_degree + 8) * lanes)
+                          : w == K::load(buf + (max_degree + 4) * lanes) ? K::load(buf + (max_degree + 9) * lanes)
+                                                                         : K::load(buf + (max_degree + 10) * lanes);
+                    K::put(dst_ptr(j), h);
+                }
+                for (int j = 0; j < d; ++j) {
+                    T *dst = dst_ptr(j);
+                    send<wide, packed>(m + j * z, dst, K::load(buf + j * lanes),
+                                       K::load(buf + (max_degree + 0) * lanes), K::load(dst), damp);
+                }
+#else
+                V ab = combine(a, b2);
+                V ma = combine(combine(b2, c), e), mb = combine(combine(a, c), e);
+                V mc = combine(ab, e), md = combine(ab, c), ce = combine(c, e);
+                V rest = D == 4 ? md : combine(K::lo(ab, ce), K::hi(ab, ce));
+                for (int j = 0; j < d; ++j) {
+                    V v = K::load(buf + j * lanes), w = magnitude(v);
+                    V h = w == a ? ma : (w == b2 ? mb : (w == c ? mc : (w == e ? md : rest)));
+                    send<wide, packed>(m + j * z, dst_ptr(j), v, sign, h, damp);
+                }
+#endif
+            }
+        }
+        if constexpr (rotating)
+            for (int j = 0; j < d; ++j) {
+                auto *col = x + link[j].dst;
+                for (int l = 0; l < z; l += lanes)
+                    K::put(col + l + z, K::load(col + l));
+            }
+        else
+            mirror(first, d);
+    }
+    template <bool wide, bool packed = false> __attribute__((noinline)) void layered(int damp) const {
+        for (int r = 0; r < b.rows(); ++r) {
+            int first = b.start[r], d = b.start[r + 1] - first;
+            switch (d) {
+            case 3:
+                four_min<3, wide, packed>(first, d, damp);
+                break;
+            case 4:
+                four_min<4, wide, packed>(first, d, damp);
+                break;
+            case 5:
+                four_min<5, wide, packed>(first, d, damp);
+                break;
+            case 6:
+                four_min<6, wide, packed>(first, d, damp);
+                break;
+            default:
+                four_min<0, wide, packed>(first, d, damp);
+            }
+        }
+    }
+
+    // At low rates all but a few of the rows have degree three or four.
+    // Compute pair contributions directly. A degree-five row needs the
+    // first three order statistics, computed as a merge of sorted pairs.
+    template <int D, bool precise>
+#if defined(__aarch64__) && defined(__GNUC__) && !defined(__clang__)
+    __attribute__((optimize("no-schedule-insns")))
+#elif defined(BOBCAT_FEC_GCC_X86_RELEASE) && (BOBCAT_FEC_TU_ISA == 1 || BOBCAT_FEC_TU_ISA == 2)
+    __attribute__((noclone, optimize("no-gcse", "no-tree-pre", "no-tree-loop-im", "no-move-loop-invariants", "no-unroll-loops")))
+#endif
+    __attribute__((noinline)) void
+    short_row(int first) const {
+        using K = Kernel;
+        int offset[D];
+        if constexpr (!rotating)
+            for (int j = 0; j < D; ++j)
+                offset[j] = b.edge[first + j].col * pitch + p.rotation[first + j];
+        const auto *link = map.link + first;
+        auto box = [](V a, V b) { return pair_value<precise>(a, b); };
+        auto clamp_mag = [](V a) { return K::lo(K::val(127), magnitude(a)); };
+        for (int l = 0; l < z; l += lanes) {
+            auto src_ptr = [&](int i) {
+                if constexpr (rotating)
+                    return x + link[i].src + l;
+                return x + (offset[i] + l - (p.rotation[first + i] + l >= z ? z : 0));
+            };
+            auto dst_ptr = [&](int i) {
+                if constexpr (rotating)
+                    return x + link[i].dst + l;
+                return x + (offset[i] + l - (p.rotation[first + i] + l >= z ? z : 0));
+            };
+            auto *m = msg + first * z + l;
+            auto read = [&](int i) { return K::load(src_ptr(i)) - extend(m + i * z); };
+#if defined(BOBCAT_FEC_GCC_X86_RELEASE) && (BOBCAT_FEC_TU_ISA == 1 || BOBCAT_FEC_TU_ISA == 2)
+            {
+                V sign = K::val(0);
+                for (int j = 0; j < D; ++j) {
+                    V t = read(j);
+                    K::put(buf + j * lanes, t);
+                    sign ^= t;
+                    K::put(buf + (5 + j) * lanes, clamp_mag(t));
+                }
+                K::put(buf + 15 * lanes, sign);
+            }
+            if constexpr (D == 3) {
+                K::put(buf + 10 * lanes, box(K::load(buf + 6 * lanes), K::load(buf + 7 * lanes)));
+                K::put(buf + 11 * lanes, box(K::load(buf + 5 * lanes), K::load(buf + 7 * lanes)));
+                K::put(buf + 12 * lanes, box(K::load(buf + 5 * lanes), K::load(buf + 6 * lanes)));
+            } else if constexpr (D == 4) {
+                V left = box(K::load(buf + 5 * lanes), K::load(buf + 6 * lanes));
+                K::put(buf + 16 * lanes, left);
+                V right = box(K::load(buf + 7 * lanes), K::load(buf + 8 * lanes));
+                K::put(buf + 10 * lanes, box(K::load(buf + 6 * lanes), right));
+                K::put(buf + 11 * lanes, box(K::load(buf + 5 * lanes), right));
+                V l2 = K::load(buf + 16 * lanes);
+                K::put(buf + 12 * lanes, box(K::load(buf + 8 * lanes), l2));
+                K::put(buf + 13 * lanes, box(K::load(buf + 7 * lanes), l2));
+            } else {
+                {
+                    V a = K::load(buf + 5 * lanes), b = K::load(buf + 6 * lanes), c = K::load(buf + 7 * lanes);
+                    V d = K::load(buf + 8 * lanes), e = K::load(buf + 9 * lanes);
+                    V ab = K::lo(a, b), left = K::lo(ab, c), right = K::lo(d, e);
+                    V am = K::lo(K::hi(a, b), K::hi(ab, c)), bm = K::hi(d, e);
+                    V low = K::lo(left, right), high = K::hi(left, right), mid = K::lo(am, bm);
+                    V second = K::lo(high, mid);
+                    V third = K::lo(K::lo(K::hi(high, mid), K::hi(am, bm)), K::hi(K::hi(a, b), c));
+                    K::put(buf + 16 * lanes, low);
+                    K::put(buf + 17 * lanes, second);
+                    K::put(buf + 18 * lanes, third);
+                }
+                V both = box(K::load(buf + 16 * lanes), K::load(buf + 17 * lanes));
+                K::put(buf + 19 * lanes, both);
+                K::put(buf + 20 * lanes, box(both, K::load(buf + 18 * lanes)));
+                K::put(buf + 21 * lanes, box(K::load(buf + 17 * lanes), K::load(buf + 18 * lanes)));
+                K::put(buf + 22 * lanes, box(K::load(buf + 16 * lanes), K::load(buf + 18 * lanes)));
+                V low = K::load(buf + 16 * lanes), second = K::load(buf + 17 * lanes),
+                  third = K::load(buf + 18 * lanes);
+                for (int j = 0; j < 5; ++j) {
+                    V t = K::load(buf + (5 + j) * lanes);
+                    V h = t == low      ? K::load(buf + 21 * lanes)
+                          : t == second ? K::load(buf + 22 * lanes)
+                          : t == third  ? K::load(buf + 19 * lanes)
+                                        : K::load(buf + 20 * lanes);
+                    K::put(buf + (10 + j) * lanes, h);
+                }
+            }
+            for (int j = 0; j < D; ++j)
+                send<false>(m + j * z, dst_ptr(j), K::load(buf + j * lanes), K::load(buf + 15 * lanes),
+                            K::load(buf + (10 + j) * lanes), 2);
+#else
+            V q = read(0), r = read(1), s = read(2), u = K::val(0), v = u;
+            if constexpr (D > 3)
+                u = read(3);
+            if constexpr (D > 4)
+                v = read(4);
+            V sign = q ^ r ^ s ^ u ^ v;
+            auto put = [&](int i, V a, V h) { send<false>(m + i * z, dst_ptr(i), a, sign, h, 2); };
+            V a = clamp_mag(q), b = clamp_mag(r), c = clamp_mag(s);
+            if constexpr (D == 3) {
+                put(0, q, box(b, c));
+                put(1, r, box(a, c));
+                put(2, s, box(a, b));
+            } else if constexpr (D == 4) {
+                V d = clamp_mag(u), left = box(a, b), right = box(c, d);
+                put(0, q, box(b, right));
+                put(1, r, box(a, right));
+                put(2, s, box(d, left));
+                put(3, u, box(c, left));
+            } else {
+                V d = clamp_mag(u), e = clamp_mag(v);
+                V ab = K::lo(a, b), left = K::lo(ab, c), right = K::lo(d, e);
+                V am = K::lo(K::hi(a, b), K::hi(ab, c)), bm = K::hi(d, e);
+                V low = K::lo(left, right), high = K::hi(left, right), mid = K::lo(am, bm);
+                V second = K::lo(high, mid);
+                V third = K::lo(K::lo(K::hi(high, mid), K::hi(am, bm)), K::hi(K::hi(a, b), c));
+                V both = box(low, second), rest = box(both, third), one = box(second, third),
+                  two = box(low, third);
+                auto value = [&](V t) {
+                    return t == low ? one : (t == second ? two : (t == third ? both : rest));
+                };
+                put(0, q, value(a));
+                put(1, r, value(b));
+                put(2, s, value(c));
+                put(3, u, value(d));
+                put(4, v, value(e));
+            }
+#endif
+        }
+        if constexpr (rotating)
+            for (int j = 0; j < D; ++j) {
+                auto *col = x + link[j].dst;
+                for (int l = 0; l < z; l += lanes)
+                    K::put(col + l + z, K::load(col + l));
+            }
+        else
+            mirror(first, D);
+    }
+
+#ifdef WIDE
+    // For complete lifts, keep the three to six extrinsics in registers.
+    // Read and write in the rolling offsets supplied by the layout.
+    template <int D> __attribute__((noinline)) void quick(int first, const Params &t) const {
+        using K = Kernel;
+        const auto *index = map.link + first;
+        auto minus = [](V a, V b) { return (V)_mm512_subs_epu8((__m512i)a, (__m512i)b); };
+        auto adjust = [&](V a, V b) {
+            V delta = K::mag(a - b);
+            return minus(K::lo(a, b), K::shr(minus(K::val(t.gap), delta), 2));
+        };
+        for (int l = 0; l < z; l += lanes) {
+            auto *m = msg + first * z + l;
+            auto read = [&](int j) {
+                V x0 = K::load(x + index[j].src + l);
+                V prev = K::load(m + j * z);
+                return K::hi(K::val(-127), (V)_mm512_subs_epi8((__m512i)x0, (__m512i)prev));
+            };
+            V q = read(0), r = read(1), s = read(2), u = K::val(0), v = u, w = u;
+            if constexpr (D > 3)
+                u = read(3);
+            if constexpr (D > 4)
+                v = read(4);
+            if constexpr (D > 5)
+                w = read(5);
+            V sign = q ^ r ^ s ^ u ^ v ^ w;
+            auto set = [&](int j, V h, V a) {
+                auto *edge = m + j * z;
+                V prev = K::load(edge);
+                V neg = (sign ^ a) < K::val(0) ? K::val(-1) : K::val(0);
+                h -= ((prev ^ neg) < neg) ? K::shr(h, t.damp) : K::val(0);
+                h = (h ^ neg) - neg;
+                V y = K::plus(a, h);
+                K::put(edge, y - a);
+                K::put(x + index[j].dst + l, y);
+                if (z == lanes)
+                    K::put(x + index[j].dst + lanes, y);
+            };
+            V a = K::mag(q), b = K::mag(r), c = K::mag(s);
+            if constexpr (D == 3) {
+                set(0, adjust(b, c), q);
+                set(1, adjust(a, c), r);
+                set(2, adjust(a, b), s);
+            } else {
+                V d = K::mag(u), e = D < 5 ? K::val(127) : K::mag(v), f = D < 6 ? K::val(127) : K::mag(w);
+                V ab = K::lo(a, b), de = K::lo(d, e), left = K::lo(ab, c), right = K::lo(de, f);
+                V am = K::lo(K::hi(a, b), K::hi(ab, c)), bm = K::lo(K::hi(d, e), K::hi(de, f));
+                V low = K::lo(left, right), high = K::hi(left, right), mid = K::lo(am, bm);
+                V second = K::lo(high, mid);
+                V third = K::lo(K::lo(K::hi(high, mid), K::hi(am, bm)),
+                                K::lo(K::hi(K::hi(a, b), c), K::hi(K::hi(d, e), f)));
+                V rest = minus(adjust(low, second), K::shr(minus(K::val(13), third - low), 3));
+                V one = adjust(second, third), two = adjust(low, third);
+                auto update = [&](int j, V a, V x) {
+                    set(j, a == low ? one : (a == second ? two : rest), x);
+                };
+                update(0, a, q);
+                update(1, b, r);
+                update(2, c, s);
+                update(3, d, u);
+                if constexpr (D > 4)
+                    update(4, e, v);
+                if constexpr (D > 5)
+                    update(5, f, w);
+            }
+        }
+        if (z > lanes)
+            for (int j = 0; j < D; ++j) {
+                auto *dst = x + index[j].dst;
+                for (int l = 0; l < z; l += lanes)
+                    K::put(dst + l + z, K::load(dst + l));
+            }
+    }
+#endif
+
+    __attribute__((noinline)) void byte_row(int pos, int degree, const Params &t) const {
+        Kernel::template row<0, 0>(x, msg + pos * z, buf, map.link + pos, degree, z, t);
+    }
+
+    // Short valid words from the root-zero equations. Propagate each
+    // information column through the chain with a zero root, then match
+    // up to six columns whose closing checks cancel. The listed positions
+    // include the late parity checks and omit auxiliary symbols. Rotating
+    // every column by the same amount preserves the check equations.
+    __attribute__((noinline)) bool nearby(Byte *out, Gate &gate) const {
+        using K = BP<int16_t>;
+        using Lane = typename K::V;
+        static constexpr uint16_t support[] = {
+            0,     132,   312,   503,   511,   839,   1130,  1221,  1349,  1473,  1600,  1711,  1868,  1903,
+            1945,  2205,  2306,  2512,  2622,  2632,  2739,  2747,  2843,  2900,  2906,  2950,  3078,  3106,
+            3217,  3475,  3483,  3502,  3658,  3661,  3714,  3808,  3903,  3911,  3989,  4057,  4065,  4144,
+            4157,  4367,  4404,  4465,  4517,  4660,  4694,  4758,  4787,  4898,  4964,  5075,  5245,  5285,
+            5448,  5495,  5506,  5593,  5662,  5756,  5780,  5788,  5890,  5921,  5925,  6051,  6064,  6068,
+            6226,  6268,  6308,  6351,  6386,  6456,  6521,  6567,  6572,  6584,  6678,  6764,  6797,  6821,
+            6932,  7039,  7063,  7169,  7237,  7328,  7352,  7504,  7509,  7600,  7607,  7697,  7801,  7858,
+            7917,  7993,  8020,  8078,  8191,  0,     47,    422,   482,   1814,  1874,  1951,  2019,  2110,
+            2170,  2252,  2273,  2405,  2426,  2483,  2504,  2696,  2718,  2756,  2786,  2825,  2835,  2906,
+            2942,  2997,  3018,  3351,  3419,  3522,  3582,  3601,  3629,  3650,  3708,  3882,  3950,  3976,
+            4036,  4128,  4144,  4149,  4191,  4359,  4404,  4451,  4466,  4758,  4805,  4935,  4956,  5011,
+            5032,  5046,  5114,  5533,  5580,  5633,  5634,  5654,  5702,  5788,  5827,  5835,  5848,  5896,
+            5964,  6022,  6035,  6043,  6056,  6197,  6218,  6297,  6308,  6355,  6357,  6440,  6521,  6572,
+            6619,  6683,  6764,  6792,  6813,  6932,  6979,  7175,  7208,  7229,  7243,  7328,  7375,  7571,
+            7592,  7697,  7744,  7772,  7793,  7829,  7850,  7939,  8020,  8110,  8191,  0,     81,    819,
+            1015,  3687,  3747,  4020,  4080,  4111,  4171,  4381,  4402,  4790,  4811,  4996,  5017,  5427,
+            5465,  5487,  5525,  5711,  5722,  5732,  5803,  5894,  5915,  6828,  6888,  7059,  7119,  7294,
+            7315,  7373,  7394,  7743,  7803,  8025,  8085,  8240,  8305,  8321,  8326,  8756,  8771,  8792,
+            8837,  9494,  9575,  9752,  9773,  9991,  10084, 10105, 10187, 11037, 11118, 11287, 11347, 11474,
+            11495, 11548, 11629, 11668, 11689, 11805, 11865, 12119, 12140, 12260, 12281, 12294, 12315, 12650,
+            12708, 12710, 12789, 12874, 13049, 13228, 13309, 13420, 13501, 13785, 13806, 13972, 14053, 14364,
+            14424, 14457, 14478, 14624, 14705, 15332, 15353, 15377, 15458, 15533, 15554, 15718, 15739, 15909,
+            16084, 16255, 16336, 0,     388,   568,   1015,  1023,  1735,  2154,  2373,  2629,  2881,  3264,
+            3375,  3660,  3695,  3993,  4381,  4738,  4944,  5182,  5320,  5427,  5435,  5659,  5722,  5844,
+            5894,  6150,  6178,  6417,  7059,  7067,  7086,  7242,  7373,  7426,  7520,  7743,  7751,  8025,
+            8033,  8085,  8240,  8253,  8719,  8756,  8945,  9125,  9396,  9430,  9494,  9523,  9762,  9956,
+            10032, 10160, 10195, 10365, 10533, 10824, 10871, 11010, 11097, 11422, 11516, 11548, 11668, 11778,
+            11809, 11813, 12067, 12208, 12212, 12412, 12498, 12623, 12658, 12708, 12856, 13049, 13095, 13112,
+            13228, 13420, 13462, 13581, 13733, 13972, 14079, 14103, 14337, 14405, 14624, 14648, 14928, 14933,
+            15280, 15287, 15377, 15481, 15666, 15853, 15929, 16084, 16142, 16255, 0,     162,   1637,  2030,
+            7374,  7493,  8040,  8159,  8222,  8341,  8761,  8804,  9579,  9622,  9991,  10034, 10854, 10930,
+            10973, 11049, 11421, 11443, 11464, 11605, 11787, 11830, 13656, 13775, 14118, 14237, 14587, 14630,
+            14745, 14788, 15485, 15604, 16050, 16169, 16479, 16609, 16641, 16652, 17511, 17541, 17584, 17673,
+            18988, 19150, 19503, 19546, 19981, 20167, 20210, 20374, 22074, 22236, 22574, 22693, 22947, 22990,
+            23096, 23258, 23335, 23378, 23610, 23729, 24237, 24280, 24519, 24562, 24587, 24630, 25300, 25416,
+            25419, 25578, 25747, 26097, 26456, 26618, 26839, 27001, 27569, 27612, 27943, 28105, 28728, 28847,
+            28913, 28956, 29248, 29410, 30663, 30706, 30753, 30915, 31065, 31108, 31435, 31478, 31817, 32167,
+            32510, 32672, 0,     324,   3275,  4060,  14748, 14987, 16080, 16319, 16444, 16683, 17523, 17608,
+            19159, 19244, 19983, 20068, 21708, 21860, 21947, 22099, 22843, 22887, 22928, 23211, 23575, 23660,
+            27312, 27551, 28236, 28475, 29175, 29260, 29491, 29576, 30971, 31210, 32100, 32339, 32959, 33219,
+            33283, 33304, 35023, 35083, 35168, 35347, 37976, 38300, 39007, 39092, 39963, 40335, 40420, 40748,
+            44148, 44472, 45148, 45387, 45895, 45980, 46192, 46516, 46671, 46756, 47220, 47459, 48475, 48560,
+            49039, 49124, 49175, 49260, 50600, 50832, 50839, 51156, 51495, 52195, 52912, 53236, 53679, 54003,
+            55139, 55224, 55887, 56211, 57456, 57695, 57827, 57912, 58496, 58820, 61327, 61412, 61507, 61831,
+            62131, 62216, 62871, 62956, 63635, 64335, 65020, 65344, 64,    91,    478,   1200,  2572,  2599,
+            2648,  2685,  2691,  2718,  2786,  2813,  2818,  2855,  2892,  2929,  2969,  3006,  3033,  3070,
+            3075,  3102,  3143,  3180,  3226,  3263,  3290,  3317,  3344,  3381,  3402,  3439,  3477,  3504,
+            3556,  3583,  3616,  3643,  4747,  4816,  4875,  4954,  5023,  5064,  5173,  5243,  5249,  5373,
+            5433,  5449,  5514,  5577,  5656,  5758,  5784,  5867,  5939,  5992,  6019,  7487,  7497,  7666,
+            7727,  7752,  0,     80,    1186,  1531,  2588,  2637,  2707,  2802,  2871,  2881,  2905,  2958,
+            2982,  3022,  3046,  3091,  3115,  3156,  3196,  3215,  3239,  3266,  3306,  3333,  3357,  3415,
+            3455,  3493,  3517,  3532,  3572,  3632,  6085,  6174,  6232,  6275,  6365,  6413,  6472,  6532,
+            6651,  6659,  6744,  6788,  6894,  6925,  6937,  6988,  7000,  7074,  7086,  7138,  7150,  7203,
+            7215,  7238,  7250,  7326,  7338,  7390,  7402,  7427,  7439,  7501,  7513,  7563,  128,   155,
+            926,   2352,  5132,  5159,  5309,  5336,  5379,  5406,  5602,  5629,  5634,  5735,  5809,  5836,
+            5913,  6014,  6041,  6142,  6211,  6238,  6316,  6343,  6426,  6527,  6554,  6581,  6709,  6736,
+            6794,  6895,  6933,  6960,  7140,  7167,  7264,  7291,  9547,  9680,  9739,  9946,  10079, 10120,
+            10357, 10491, 10497, 10749, 10873, 10889, 11082, 11145, 11288, 11454, 11544, 11755, 11827, 11944,
+            12035, 14975, 14985, 15346, 15471, 15496, 256,   310,   1852,  4704,  10264, 10318, 10618, 10672,
+            10758, 10812, 11204, 11258, 11268, 11470, 11618, 11672, 11826, 12028, 12082, 12284, 12422, 12476,
+            12632, 12686, 12852, 13054, 13108, 13162, 13418, 13472, 13588, 13790, 13866, 13920, 14280, 14334,
+            14528, 14582, 19094, 19360, 19478, 19892, 20158, 20240, 20714, 20982, 20994, 21498, 21746, 21778,
+            22164, 22290, 22576, 22908, 23088, 23510, 23654, 23888, 24070, 29950, 29970, 30692, 30942, 30992,
+            512,   620,   3704,  9408,  20528, 20636, 21236, 21344, 21516, 21624, 22408, 22516, 22536, 22940,
+            23236, 23344, 23652, 24056, 24164, 24568, 24844, 24952, 25264, 25372, 25704, 26108, 26216, 26324,
+            26836, 26944, 27176, 27580, 27732, 27840, 28560, 28668, 29056, 29164, 38188, 38720, 38956, 39784,
+            40316, 40480, 41428, 41964, 41988, 42996, 43492, 43556, 44328, 44580, 45152, 45816, 46176, 47020,
+            47308, 47776, 48140, 59900, 59940, 61384, 61884, 61984};
+        // Each table entry gives the first position, transmitted weight,
+        // and number of data symbols in one representative.
+        struct Run {
+            uint16_t first;
+            Byte size, info;
+        };
+        static constexpr Run list[] = {{0, 103, 6},   {103, 104, 4}, {207, 104, 4}, {311, 105, 6},
+                                       {416, 104, 4}, {520, 104, 4}, {624, 64, 4},  {688, 66, 4},
+                                       {754, 64, 4},  {818, 64, 4},  {882, 64, 4}};
+        if (!full() || z > 1024 || (z & (z - 1)) || (&b != &eighth && &b != &long_quarter))
+            return gate.offer(out);
+        const bool multi = gate.opts.verify_cb && gate.cap > 1;
+        if (multi && gate.offer(out))
+            return true;
+        const int index = (in.n == 8192    ? 0
+                           : in.n == 16384 ? 1
+                           : in.n == 32768 ? 2
+                                           : 3) +
+                          (&b == &eighth ? 0 : 4);
+        static constexpr Byte begin[] = {0, 2, 4, 5, 6, 8, 9, 10, 11};
+        // A sum is bounded by 105*127, including an input of -128
+        // after channel clipping. Keep the initial word on metric ties.
+        auto *sum = reinterpret_cast<int16_t *>(buf);
+        auto *cost = sum + 1024;
+        int best = multi ? 129 : 0, which = -1, offset = 0;
+        for (int t = begin[index]; t < begin[index + 1]; ++t) {
+            Run r = list[t];
+            int last = -1;
+            memset(sum, 0, z * sizeof(int16_t));
+            for (int j = 0; j < r.size; ++j) {
+                int pos = support[r.first + j];
+                int c = pos / z, shift = pos % z;
+                if (c != last) {
+                    last = c;
+                    const auto *src = x + c * pitch + (doubled ? z - map.cut[c] : 0);
+                    const auto *y = in.y.soft + c * z;
+                    for (int l = 0; l < z; l += K::L) {
+                        Lane sign;
+                        if constexpr (small)
+                            sign = Decoder<int16_t>::extend(src + l);
+                        else
+                            sign = K::load(src + l);
+                        Lane v = K::hi(K::val(-127), Decoder<int16_t>::extend(y + l));
+                        Lane neg = sign < K::val(0) ? K::val(-1) : K::val(0);
+                        K::put(cost + l, (v ^ neg) - neg);
+                    }
+                    K::put(cost + z, K::load(cost));
+                }
+                for (int l = 0; l < z; l += K::L)
+                    K::put(sum + l, K::load(sum + l) + K::load(cost + ((l + shift) & (z - 1))));
+            }
+            for (int i = 0; i < z; ++i) {
+                if (sum[i] >= best)
+                    continue;
+                best = sum[i];
+                which = t;
+                offset = i;
+            }
+        }
+        if (which < 0)
+            return !multi && gate.offer(out);
+        auto apply = [&]() {
+            Run r = list[which];
+            for (int j = 0; j < r.info; ++j) {
+                int pos = support[r.first + j];
+                flip(out, (pos & -z) | ((pos + offset) & (z - 1)));
+            }
+        };
+        apply();
+        bool done = gate.offer(out);
+        apply();
+        return done;
+    }
+    bool nominate(Byte *out, Gate &gate, bool closed) const {
+        if (closed && b.K < b.P && in.y.soft && !in.y.repeat &&
+            (!gate.opts.verify_cb || gate.cap == 1 || gate.stage == BOBCAT_EFFORT_DEEP))
+            return nearby(out, gate);
+        return gate.offer(out);
+    }
+
+    __attribute__((noinline)) bool early(Byte *out, Gate &gate, bool single) const {
+        bool sparse = b.K < b.P;
+        Params t{0, 80, b.E ? 12 : sparse ? 9 : 11, 1, b.E ? 8 : sparse ? 6 : 7, 0};
+        reset(t.scale);
+        const bool verified = gate.opts.verify_cb != nullptr;
+        for (int j = 1; j <= (verified ? 80 : 56); ++j) {
+            for (int r = 0; r < b.rows(); ++r) {
+                int pos = b.start[r], d = b.start[r + 1] - pos;
+#ifdef WIDE
+                if (full())
+                    switch (d) {
+                    case 3:
+                        quick<3>(pos, t);
+                        continue;
+                    case 4:
+                        quick<4>(pos, t);
+                        continue;
+                    case 5:
+                        quick<5>(pos, t);
+                        continue;
+                    case 6:
+                        quick<6>(pos, t);
+                        continue;
+                    }
+#endif
+                byte_row(pos, d, t);
+            }
+            bool closed = (verified || j % 2 == 0) && !residual();
+            if (closed || (!single && !b.E && (j == 60 || j == 80))) {
+                gate.stage = verified ? static_cast<bobcat_effort_t>(j > 60) : BOBCAT_EFFORT_DEEP;
+                pack(out);
+                if (nominate(out, gate, closed))
+                    return true;
+                // A rejected closure still ends this effort. The next
+                // stage resumes from the actual messages at the nominal cap.
+                j = j <= 60 ? 60 : 80;
+            }
+        }
+        return false;
+    }
+
+    // Keep the earlier offers in their exact order. At the final level,
+    // continue with the same edge representation. The default scratch can
+    // store decoded word messages on smaller lifts. Larger lifts use their
+    // exact one-byte nonuniform representation.
+    __attribute__((noinline)) bool primary(Byte *out, int available, Gate &gate, bool single) {
+        constexpr int scratch = 4224;
+        int edge = b.size() * z;
+        bool wide = count + edge + scratch <= available;
+        T *saved = buf;
+        if (wide) {
+            count += edge;
+            buf += edge / sizeof(T);
+        }
+        reset(2);
+        int damp = b.K <= b.P ? 2 : 1;
+        int end = b.K < b.P ? (in.n <= 16384 ? 116 : 148)
+                            : (in.n > 32768 ? 116 : in.n == 32768 ? 120 : 116);
+        for (int j = 1; j <= end; ++j) {
+            if (wide)
+                layered<true>(damp);
+            else
+                layered<false, true>(damp);
+            int cap = !gate.opts.verify_cb ? end
+                      : b.E && j <= 60     ? 60
+                      : b.E && j <= 80     ? 80
+                      : j <= 112           ? 112
+                                           : end;
+            bool check = cap <= 112 || j % 4 == 0;
+            if (j == cap || (check && !residual())) {
+                bool closed = j < cap || !residual();
+                gate.stage = cap == 60    ? BOBCAT_EFFORT_ULTRA_FAST
+                             : cap == 80  ? BOBCAT_EFFORT_FAST
+                             : cap == 112 ? BOBCAT_EFFORT_BALANCED
+                                          : BOBCAT_EFFORT_DEEP;
+                pack(out);
+                if ((closed || !single) && nominate(out, gate, closed))
+                    return true;
+                // A rejected closure still ends this effort. Resume with the
+                // actual message contents at the next nominal sweep number.
+                j = cap;
+            }
+        }
+        if (wide) {
+            count -= edge;
+            buf = saved;
+        }
+        return false;
+    }
+
+    // Sum the unresolved probability mass near zero in the current fixed
+    // precision. No lane can accumulate more than 1536*32/8 on a SIMD path.
+    __attribute__((noinline)) int uncertainty(int scale) const {
+        int total = 0;
+        for (int c = 0; c < b.cols(); ++c) {
+            V sum = Kernel::val(0);
+            for (int l = 0; l < z; l += lanes) {
+                V a = Kernel::mag(Kernel::load(x + c * pitch + l));
+                sum += Kernel::hi(Kernel::val(0), Kernel::val(16 * scale) - a);
+            }
+#ifdef SCALAR
+            total += sum;
+#elif defined(WIDE)
+            total += _mm512_reduce_add_epi32(_mm512_madd_epi16((__m512i)sum, _mm512_set1_epi16(1)));
+#elif defined(__aarch64__)
+            total += vaddlvq_s16((int16x8_t)sum);
+#else
+            Kernel::put(buf, sum);
+            for (int i = 0; i < lanes; ++i)
+                total += buf[i];
+#endif
+        }
+        return total;
+    }
+
+// All checks in the long half-rate graph have degree six. Group
+// extrinsic inputs into three pairs. Each message combines its
+// partner with the other two pairs, using the Q4 correction table.
+#if defined(__aarch64__) && defined(__GNUC__) && !defined(__clang__)
+    __attribute__((optimize("no-schedule-insns")))
+#elif defined(BOBCAT_FEC_GCC_X86_RELEASE) && (BOBCAT_FEC_TU_ISA == 1 || BOBCAT_FEC_TU_ISA == 2)
+    __attribute__((optimize("no-gcse", "no-tree-pre")))
+#endif
+    __attribute__((noinline)) void
+    paired(int first) const {
+        using K = Kernel;
+        int offset[6];
+        if constexpr (!rotating)
+            for (int j = 0; j < 6; j++)
+                offset[j] = b.edge[first + j].col * pitch + p.rotation[first + j];
+        const auto *link = map.link + first;
+        auto box = [](V a, V b) { return pair_value<true>(a, b); };
+        auto clamp_mag = [](V a) { return K::lo(K::val(127), magnitude(a)); };
+        for (int l = 0; l < z; l += lanes) {
+            auto src_ptr = [&](int i) {
+                if constexpr (rotating)
+                    return x + link[i].src + l;
+                return x + (offset[i] + l - (p.rotation[first + i] + l >= z ? z : 0));
+            };
+            auto dst_ptr = [&](int i) {
+                if constexpr (rotating)
+                    return x + link[i].dst + l;
+                return x + (offset[i] + l - (p.rotation[first + i] + l >= z ? z : 0));
+            };
+            auto *m = msg + first * z + l;
+            auto read = [&](int i) { return K::load(src_ptr(i)) - extend(m + i * z); };
+#if defined(BOBCAT_FEC_GCC_X86_RELEASE) && (BOBCAT_FEC_TU_ISA == 1 || BOBCAT_FEC_TU_ISA == 2)
+            {
+                V sign = K::val(0);
+                for (int j = 0; j < 6; ++j) {
+                    V t = read(j);
+                    K::put(buf + j * lanes, t);
+                    sign ^= t;
+                    K::put(buf + (6 + j) * lanes, clamp_mag(t));
+                }
+                K::put(buf + 18 * lanes, sign);
+            }
+            K::put(buf + 19 * lanes, box(K::load(buf + 6 * lanes), K::load(buf + 7 * lanes)));
+            K::put(buf + 20 * lanes, box(K::load(buf + 8 * lanes), K::load(buf + 9 * lanes)));
+            K::put(buf + 21 * lanes, box(K::load(buf + 10 * lanes), K::load(buf + 11 * lanes)));
+            {
+                V a = box(K::load(buf + 20 * lanes), K::load(buf + 21 * lanes));
+                K::put(buf + 22 * lanes, a);
+                K::put(buf + 12 * lanes, box(K::load(buf + 7 * lanes), a));
+                K::put(buf + 13 * lanes, box(K::load(buf + 6 * lanes), K::load(buf + 22 * lanes)));
+            }
+            {
+                V e = box(K::load(buf + 19 * lanes), K::load(buf + 21 * lanes));
+                K::put(buf + 22 * lanes, e);
+                K::put(buf + 14 * lanes, box(K::load(buf + 9 * lanes), e));
+                K::put(buf + 15 * lanes, box(K::load(buf + 8 * lanes), K::load(buf + 22 * lanes)));
+            }
+            {
+                V h = box(K::load(buf + 19 * lanes), K::load(buf + 20 * lanes));
+                K::put(buf + 22 * lanes, h);
+                K::put(buf + 16 * lanes, box(K::load(buf + 11 * lanes), h));
+                K::put(buf + 17 * lanes, box(K::load(buf + 10 * lanes), K::load(buf + 22 * lanes)));
+            }
+            for (int j = 0; j < 6; ++j)
+                send<false>(m + j * z, dst_ptr(j), K::load(buf + j * lanes), K::load(buf + 18 * lanes),
+                            K::load(buf + (12 + j) * lanes), 1);
+#else
+            V q = read(0), r = read(1), s = read(2), u = read(3), v = read(4), w = read(5);
+            V sign = q ^ r ^ s ^ u ^ v ^ w;
+            auto put = [&](int i, V a, V other, V group) {
+                send<false>(m + i * z, dst_ptr(i), a, sign, box(clamp_mag(other), group), 1);
+            };
+            V left = box(clamp_mag(q), clamp_mag(r));
+            V mid = box(clamp_mag(s), clamp_mag(u));
+            V right = box(clamp_mag(v), clamp_mag(w));
+            V a = box(mid, right);
+            put(0, q, r, a);
+            put(1, r, q, a);
+            V e = box(left, right);
+            put(2, s, u, e);
+            put(3, u, s, e);
+            V h = box(left, mid);
+            put(4, v, w, h);
+            put(5, w, v, h);
+#endif
+        }
+        if constexpr (rotating)
+            for (int j = 0; j < 6; ++j) {
+                auto *col = x + link[j].dst;
+                for (int l = 0; l < z; l += lanes)
+                    K::put(col + l + z, K::load(col + l));
+            }
+        else
+            mirror(first, 6);
+    }
+
+#ifdef WIDE
+    // Keep word posteriors. Within each group of 64, both sign and
+    // message storage follow the packing order within 128-bit lanes.
+    // The low and high unpacks below restore the two contiguous vectors.
+    __attribute__((noinline)) void parallel(int first, int d) const {
+        const auto *link = map.link + first;
+        auto zero = _mm512_setzero_si512();
+        auto low = _mm512_broadcast_i32x4(_mm_loadu_si128(reinterpret_cast<const __m128i *>(fullMap)));
+        auto high = _mm512_broadcast_i32x4(_mm_loadu_si128(reinterpret_cast<const __m128i *>(fullMap + 16)));
+        auto correction = [&](__m512i v) {
+            auto i = _mm512_min_epu8(_mm512_avg_epu8(v, zero), _mm512_set1_epi8(31));
+            auto x = _mm512_shuffle_epi8(low, i);
+            return _mm512_mask_shuffle_epi8(x, _mm512_cmpgt_epi8_mask(i, _mm512_set1_epi8(15)), high, i);
+        };
+        auto box = [&](__m512i a, __m512i b) {
+            auto sum = _mm512_add_epi8(a, b);
+            auto gap = _mm512_abs_epi8(_mm512_sub_epi8(b, a));
+            return _mm512_subs_epu8(_mm512_add_epi8(_mm512_min_epu8(a, b), correction(sum)), correction(gap));
+        };
+        auto magnitude = [](__m512i x) { return _mm512_min_epu8(_mm512_abs_epi8(x), _mm512_set1_epi8(127)); };
+        for (int l = 0; l < z; l += 64) {
+            auto *m = msg + first * z + l;
+            auto a = _mm512_set1_epi8(127), u = a, v = a, sign = zero;
+            for (int j = 0; j < d; ++j) {
+                auto src = rotating ? x + link[j].src + l : x + location(first + j, l);
+                auto next = rotating ? src + 32 : x + location(first + j, l + 32);
+                auto dst = rotating ? x + link[j].dst + l : src;
+                auto end = rotating ? dst + 32 : next;
+                auto e = _mm512_loadu_si512(m + j * z);
+                auto s = _mm512_unpacklo_epi8(zero, e);
+                auto t = _mm512_unpackhi_epi8(zero, e);
+                auto q0 = _mm512_sub_epi16(_mm512_loadu_si512(src), _mm512_srai_epi16(s, 8));
+                auto q1 = _mm512_sub_epi16(_mm512_loadu_si512(next), _mm512_srai_epi16(t, 8));
+                auto q = _mm512_packs_epi16(q0, q1);
+                _mm512_storeu_si512(dst, q0);
+                _mm512_storeu_si512(end, q1);
+                _mm512_storeu_si512(reinterpret_cast<Byte *>(buf) + 64 * j, q);
+                sign = _mm512_xor_si512(sign, q);
+                auto h = magnitude(q), t0 = _mm512_max_epu8(a, h), t1 = _mm512_max_epu8(u, t0);
+                v = _mm512_min_epu8(v, t1);
+                u = _mm512_min_epu8(u, t0);
+                a = _mm512_min_epu8(a, h);
+            }
+            auto one = box(u, v), two = box(a, v), three = box(a, u), rest = box(three, v);
+            for (int j = 0; j < d; ++j) {
+                auto *dest = rotating ? x + link[j].dst + l : x + location(first + j, l);
+                auto *next = rotating ? dest + 32 : x + location(first + j, l + 32);
+                auto q = _mm512_loadu_si512(reinterpret_cast<Byte *>(buf) + 64 * j);
+                auto h = magnitude(q);
+                auto r = _mm512_mask_mov_epi8(rest, _mm512_cmpeq_epi8_mask(h, v), three);
+                r = _mm512_mask_mov_epi8(r, _mm512_cmpeq_epi8_mask(h, u), two);
+                r = _mm512_mask_mov_epi8(r, _mm512_cmpeq_epi8_mask(h, a), one);
+                auto *prev = m + j * z;
+                auto raw = _mm512_loadu_si512(prev);
+                auto neg = _mm512_movepi8_mask(_mm512_xor_si512(sign, q));
+                auto damp = (_mm512_movepi8_mask(raw) ^ neg) & _mm512_cmpneq_epi8_mask(raw, zero);
+                r = _mm512_mask_avg_epu8(r, damp, r, zero);
+                r = _mm512_mask_sub_epi8(r, neg, zero, r);
+                _mm512_storeu_si512(prev, r);
+                auto g0 = _mm512_srai_epi16(_mm512_unpacklo_epi8(zero, r), 8);
+                auto g1 = _mm512_srai_epi16(_mm512_unpackhi_epi8(zero, r), 8);
+                _mm512_storeu_si512(dest, _mm512_add_epi16(_mm512_loadu_si512(dest), g0));
+                _mm512_storeu_si512(next, _mm512_add_epi16(_mm512_loadu_si512(next), g1));
+            }
+        }
+        if constexpr (!rotating) {
+            mirror(first, d);
+            return;
+        }
+        for (int j = 0; j < d; ++j) {
+            auto *col = x + link[j].dst;
+            for (int l = 0; l < z; l += lanes)
+                Kernel::put(col + l + z, Kernel::load(col + l));
+        }
+    }
+#endif
+    // Order the three smallest inputs and remove each destination's own
+    // contribution. A tie in the first two slots leaves identical pairs.
+    // The moving layout reads forward into the second copy and only
+    // refreshes that copy once all source lanes of the row have been read.
+#if defined(BOBCAT_FEC_GCC_X86_RELEASE) && (BOBCAT_FEC_TU_ISA == 1 || BOBCAT_FEC_TU_ISA == 2)
+    __attribute__((noclone, optimize("no-gcse", "no-tree-pre")))
+#endif
+    __attribute__((noinline)) void dense(int first, int d) const {
+        using K = Kernel;
+        int offset[max_degree];
+        if constexpr (!rotating)
+            for (int j = 0; j < d; ++j)
+                offset[j] = b.edge[first + j].col * pitch + p.rotation[first + j];
+        const auto *link = map.link + first;
+        auto box = [](V a, V b) { return pair_value<true>(a, b); };
+        for (int l = 0; l < z; l += lanes) {
+            auto index = [&](int j) { return offset[j] + l - (p.rotation[first + j] + l >= z ? z : 0); };
+            auto *m = msg + first * z + l;
+            V a = K::val(1024), u = a, v = a, sign = K::val(0);
+            for (int j = 0; j < d; ++j) {
+                int at = rotating ? int(link[j].src) + l : index(j);
+                V t = K::load(x + at) - extend(m + j * z);
+                K::put(buf + j * lanes, t);
+                V h = K::lo(K::val(127), magnitude(t)), i = K::hi(a, h);
+                v = K::lo(v, K::hi(u, i));
+                u = K::lo(u, i);
+                a = K::lo(a, h);
+                sign ^= t;
+            }
+#if defined(BOBCAT_FEC_GCC_X86_RELEASE) && (BOBCAT_FEC_TU_ISA == 1 || BOBCAT_FEC_TU_ISA == 2)
+            K::put(buf + (max_degree + 0) * lanes, sign);
+            K::put(buf + (max_degree + 1) * lanes, a);
+            K::put(buf + (max_degree + 2) * lanes, u);
+            K::put(buf + (max_degree + 3) * lanes, v);
+            K::put(buf + (max_degree + 4) * lanes, box(u, v));
+            K::put(buf + (max_degree + 5) * lanes,
+                   box(K::load(buf + (max_degree + 1) * lanes), K::load(buf + (max_degree + 3) * lanes)));
+            {
+                V three = box(K::load(buf + (max_degree + 1) * lanes), K::load(buf + (max_degree + 2) * lanes));
+                K::put(buf + (max_degree + 6) * lanes, three);
+                K::put(buf + (max_degree + 7) * lanes, box(three, K::load(buf + (max_degree + 3) * lanes)));
+            }
+            for (int j = 0; j < d; ++j) {
+                V h = K::lo(K::val(127), magnitude(K::load(buf + j * lanes)));
+                V out = h == K::load(buf + (max_degree + 1) * lanes)   ? K::load(buf + (max_degree + 4) * lanes)
+                        : h == K::load(buf + (max_degree + 2) * lanes) ? K::load(buf + (max_degree + 5) * lanes)
+                        : h == K::load(buf + (max_degree + 3) * lanes) ? K::load(buf + (max_degree + 6) * lanes)
+                                                                       : K::load(buf + (max_degree + 7) * lanes);
+                int at = rotating ? int(link[j].dst) + l : index(j);
+                K::put(x + at, out);
+            }
+            for (int j = 0; j < d; ++j) {
+                int at = rotating ? int(link[j].dst) + l : index(j);
+                send<false>(m + j * z, x + at, K::load(buf + j * lanes),
+                            K::load(buf + (max_degree + 0) * lanes), K::load(x + at), 1);
+            }
+#else
+            V one = box(u, v), two = box(a, v), three = box(a, u), rest = box(three, v);
+            for (int j = 0; j < d; ++j) {
+                V t = K::load(buf + j * lanes), h = K::lo(K::val(127), magnitude(t));
+                V out = h == a ? one : (h == u ? two : (h == v ? three : rest));
+                int at = rotating ? int(link[j].dst) + l : index(j);
+                send<false>(m + j * z, x + at, t, sign, out, 1);
+            }
+#endif
+        }
+        if constexpr (rotating)
+            for (int j = 0; j < d; ++j) {
+                auto *col = x + link[j].dst;
+                for (int l = 0; l < z; l += lanes)
+                    K::put(col + l + z, K::load(col + l));
+            }
+        else
+            mirror(first, d);
+    }
+
+#ifdef WIDE
+    // Process 64 check lanes per register for degree-3..6 low and half-rate rows,
+    // matching the exact byte-clipped extrinsic arithmetic across all SIMD tiers.
+    template <int D, bool precise> __attribute__((noinline)) void twice(int first) const {
+        using W = __m512i;
+        const auto *link = map.link + first;
+        auto zero = _mm512_setzero_si512();
+        auto *table = precise ? fullMap : halfMap;
+        auto low = _mm512_broadcast_i32x4(_mm_loadu_si128(reinterpret_cast<const __m128i *>(table)));
+        auto high = _mm512_broadcast_i32x4(_mm_loadu_si128(reinterpret_cast<const __m128i *>(table + 16)));
+        auto correction = [&](W v) {
+            if constexpr (precise)
+                v = _mm512_avg_epu8(v, zero);
+            auto y = _mm512_min_epu8(v, _mm512_set1_epi8(31));
+            auto u = _mm512_shuffle_epi8(low, y);
+            return _mm512_mask_shuffle_epi8(u, _mm512_cmpgt_epi8_mask(y, _mm512_set1_epi8(15)), high, y);
+        };
+        auto box = [&](W a, W b) {
+            auto plus = correction(_mm512_add_epi8(a, b));
+            auto less = correction(_mm512_abs_epi8(_mm512_sub_epi8(a, b)));
+            return _mm512_subs_epu8(_mm512_min_epu8(a, b), _mm512_sub_epi8(less, plus));
+        };
+        auto mag = [](W a) { return _mm512_min_epu8(_mm512_abs_epi8(a), _mm512_set1_epi8(127)); };
+        for (int l = 0; l < z; l += 64) {
+            auto *m = msg + first * z + l;
+            W sign = zero;
+            auto grab = [&](int j) {
+                auto *src = rotating ? x + link[j].src + l : x + location(first + j, l);
+                auto *next = rotating ? src + 32 : x + location(first + j, l + 32);
+                auto *dst = rotating ? x + link[j].dst + l : src;
+                auto *end = rotating ? dst + 32 : next;
+                auto f = _mm512_loadu_si512(m + j * z);
+                auto a = _mm512_srai_epi16(_mm512_unpacklo_epi8(zero, f), 8);
+                auto b = _mm512_srai_epi16(_mm512_unpackhi_epi8(zero, f), 8);
+                auto s = _mm512_sub_epi16(_mm512_loadu_si512(src), a);
+                auto v = _mm512_sub_epi16(_mm512_loadu_si512(next), b);
+                auto q = _mm512_packs_epi16(s, v);
+                _mm512_storeu_si512(dst, s);
+                _mm512_storeu_si512(end, v);
+                sign = _mm512_xor_si512(sign, q);
+                return q;
+            };
+            auto put = [&](int j, W in, W v) {
+                auto *dst = rotating ? x + link[j].dst + l : x + location(first + j, l);
+                auto *end = rotating ? dst + 32 : x + location(first + j, l + 32);
+                auto neg = _mm512_movepi8_mask(_mm512_xor_si512(sign, in));
+                auto raw = _mm512_loadu_si512(m + j * z);
+                auto change = (_mm512_movepi8_mask(raw) ^ neg) & _mm512_cmpneq_epi8_mask(raw, zero);
+                if constexpr (D == 6)
+                    v = _mm512_mask_avg_epu8(v, change, v, zero);
+                else {
+                    auto frac = _mm512_and_si512(_mm512_srli_epi16(v, 2), _mm512_set1_epi8(31));
+                    v = _mm512_mask_sub_epi8(v, change, v, frac);
+                }
+                auto r = _mm512_mask_sub_epi8(v, neg, zero, v);
+                _mm512_storeu_si512(m + j * z, r);
+                auto a = _mm512_srai_epi16(_mm512_unpacklo_epi8(zero, r), 8);
+                auto b = _mm512_srai_epi16(_mm512_unpackhi_epi8(zero, r), 8);
+                _mm512_storeu_si512(dst, _mm512_add_epi16(_mm512_loadu_si512(dst), a));
+                _mm512_storeu_si512(end, _mm512_add_epi16(_mm512_loadu_si512(end), b));
+            };
+            auto q = grab(0), r = grab(1), s = grab(2);
+            auto a = mag(q), b = mag(r), c = mag(s);
+            if constexpr (D == 3) {
+                put(0, q, box(b, c));
+                put(1, r, box(a, c));
+                put(2, s, box(a, b));
+            } else if constexpr (D == 4) {
+                auto t = grab(3), d = mag(t), left = box(a, b), right = box(c, d);
+                put(0, q, box(b, right));
+                put(1, r, box(a, right));
+                put(2, s, box(d, left));
+                put(3, t, box(c, left));
+            } else if constexpr (D == 5) {
+                auto t = grab(3), u = grab(4), d = mag(t), e = mag(u);
+                auto lo = [](W w0, W w1) { return _mm512_min_epu8(w0, w1); };
+                auto hi = [](W w0, W w1) { return _mm512_max_epu8(w0, w1); };
+                auto ab = lo(a, b), left = lo(ab, c), right = lo(d, e);
+                auto am = lo(hi(a, b), hi(ab, c)), bm = hi(d, e);
+                auto low0 = lo(left, right), high0 = hi(left, right), mid = lo(am, bm);
+                auto second = lo(high0, mid), third = lo(lo(hi(high0, mid), hi(am, bm)), hi(hi(a, b), c));
+                auto both = box(low0, second), rest = box(both, third), one = box(second, third),
+                     two = box(low0, third);
+                auto value = [&](W w0) {
+                    auto v = _mm512_mask_mov_epi8(rest, _mm512_cmpeq_epi8_mask(w0, third), both);
+                    v = _mm512_mask_mov_epi8(v, _mm512_cmpeq_epi8_mask(w0, second), two);
+                    return _mm512_mask_mov_epi8(v, _mm512_cmpeq_epi8_mask(w0, low0), one);
+                };
+                put(0, q, value(a));
+                put(1, r, value(b));
+                put(2, s, value(c));
+                put(3, t, value(d));
+                put(4, u, value(e));
+            } else {
+                auto t = grab(3), u = grab(4), v = grab(5);
+                auto d = mag(t), e = mag(u), f = mag(v);
+                auto left = box(a, b), mid = box(c, d), right = box(e, f);
+                auto h = box(mid, right);
+                put(0, q, box(b, h));
+                put(1, r, box(a, h));
+                h = box(left, right);
+                put(2, s, box(d, h));
+                put(3, t, box(c, h));
+                h = box(left, mid);
+                put(4, u, box(f, h));
+                put(5, v, box(e, h));
+            }
+        }
+        if constexpr (!rotating) {
+            mirror(first, D);
+            return;
+        }
+        for (int j = 0; j < D; ++j) {
+            auto *col = x + link[j].dst;
+            for (int l = 0; l < z; l += lanes)
+                Kernel::put(col + l + z, Kernel::load(col + l));
+        }
+    }
+#endif
+
+    __attribute__((noinline)) void update() const {
+        if (b.K > b.P) {
+            for (int r = 0; r < b.rows(); ++r) {
+                int i = b.start[r], d = b.start[r + 1] - i;
+#ifdef WIDE
+                parallel(i, d);
+#else
+                dense(i, d);
+#endif
+            }
+            return;
+        }
+        if (b.K == b.P) {
+            for (int r = 0; r < b.rows(); ++r) {
+                int first = b.start[r];
+                assert(b.start[r + 1] - first == 6);
+#ifdef WIDE
+                twice<6, true>(first);
+#else
+                paired(first);
+#endif
+            }
+            return;
+        }
+        for (int r = 0; r < b.rows(); ++r) {
+            int i = b.start[r], d = b.start[r + 1] - i;
+#ifdef WIDE
+            if (b.E) {
+                if (d == 3)
+                    twice<3, true>(i);
+                else
+                    twice<4, true>(i);
+            } else if (d == 4)
+                twice<4, false>(i);
+            else
+                twice<5, false>(i);
+#else
+            if (b.E) {
+                if (d == 3)
+                    short_row<3, true>(i);
+                else
+                    short_row<4, true>(i);
+            } else if (d == 4)
+                short_row<4, false>(i);
+            else
+                short_row<5, false>(i);
+#endif
+        }
+    }
+
+    // Rank uncertain variables at a shared checkpoint. Shortened and
+    // punctured positions have the same eligibility as in the general search.
+    __attribute__((noinline)) void choose(const Byte *votes, int *pick, int wanted, int scale) const {
+        int score[20]{};
+        int degree[max_columns]{};
+        for (int j = 0; j < b.size(); ++j)
+            ++degree[b.edge[j].col];
+        for (int c = in.first; c < b.cols(); ++c) {
+            if (c >= b.K + b.P - b.E && c < b.K + b.P)
+                continue;
+            int bonus = b.E || b.K > b.P ? degree[c] * 37 * scale / 4 : 0;
+            int length = c < b.K ? smaller(z, in.k - (c - in.first) * z) : z;
+            for (int l = 0; l < length; ++l) {
+                int at = position(c * z + l);
+                int value = 32768 + bonus + votes[c * z + l] * 37 * scale - std::abs(int(x[at]));
+                int j = wanted - 1;
+                if (score[j] >= value)
+                    continue;
+                while (j && score[j - 1] < value) {
+                    score[j] = score[j - 1];
+                    pick[j] = pick[j - 1];
+                    --j;
+                }
+                score[j] = value;
+                pick[j] = at;
+            }
+        }
+    }
+
+    // A small residual can survive a clipped message. Start from a clean
+    // channel state with the full message range and let two questionable
+    // decisions vary. Only parity closures are useful here.
+    __attribute__((noinline)) bool settle(Byte *out, Byte *votes, Gate &gate, bool retain) const {
+        auto move = [&]() {
+            for (int r = 0; r < b.rows(); ++r)
+                wide_row(b.start[r], b.start[r + 1] - b.start[r], 1);
+        };
+        int pick[2]{};
+        const int limit_t = in.n == 16384 || in.n == 32768 ? 2 : 4;
+        for (int t = 0; t < limit_t; ++t) {
+            if (t && retain)
+                memcpy(x, votes, count);
+            else {
+                reset(2);
+                for (int j = 0; j < 64; ++j)
+                    move();
+            }
+            if (!t) {
+                memset(votes, 0, b.cols() * z);
+                if (!residual(votes)) {
+                    pack(out);
+                    if (nominate(out, gate, true))
+                        return true;
+                }
+                choose(votes, pick, 2, 2);
+                if (retain)
+                    memcpy(votes, x, count);
+            }
+            for (int i = 0; i < 2; ++i) {
+                int at = pick[i];
+                x[at] += T(t >> i & 1 ? -176 : 176);
+                if (at % pitch < lanes)
+                    x[at + z] = x[at];
+            }
+            for (int j = 1; j <= 76; ++j) {
+                move();
+                if (!(j % 4) && !residual()) {
+                    pack(out);
+                    if (nominate(out, gate, true))
+                        return true;
+                    break;
+                }
+            }
+        }
+        return false;
+    }
+
+    // Count the remaining failed checks. For a small cutoff it is
+    // sufficient to stop at the first vector crossing the limit.
+    __attribute__((noinline)) int failures(int bound) const {
+        int total = 0;
+        for (int r = 0; r < b.rows(); ++r)
+            for (int l = 0; l < z; l += lanes) {
+                V q = Kernel::val(0);
+                for (int j = b.start[r]; j < b.start[r + 1]; ++j)
+                    q ^= Kernel::load(x + (rotating ? int(map.link[j].check) + l : location(j, l)));
+                if (!negative(q))
+                    continue;
+                Kernel::put(buf, q);
+                for (int i = 0; i < lanes; ++i)
+                    total += buf[i] < 0;
+                if (total > bound)
+                    return total;
+            }
+        return total;
+    }
+
+    // A probe changes the reliability of two uncertain variables at
+    // a shared checkpoint. Only parity closures or completed estimates
+    // reach the candidate gate. The uncertainty score schedules work.
+    __attribute__((noinline)) bool search(Byte *out, int available, Gate &gate, bool single) const {
+        gate.stage = BOBCAT_EFFORT_DEEP;
+        const int n = in.n;
+        const bool sparse = b.K < b.P, half = b.K == b.P, high78 = b.K > 6 * b.P;
+        const int scale = sparse && !b.E ? 1 : 2;
+        const int checkpoint = b.E ? 26 : sparse ? 52 : half ? 88 : 28;
+        const int initial = sparse   ? (n == 8192 ? (b.E ? 116 : 96) : (n == 16384 ? (b.E ? 116 : 90) : 160))
+                            : half   ? 168
+                            : n == 8192  ? (high78 ? 84 : 88)
+                            : n == 16384 ? 80
+                            : n == 32768 ? 96
+                                         : 92;
+        const int fullTrials = n > 32768   ? 1
+                               : n > 16384 ? (sparse || half ? 2 : 3)
+                               : half      ? 4
+                               : (n == 8192 && (b.E || high78)) ? 3
+                                                                : 2;
+        const int probes = n > 16384 || half ? fullTrials
+                           : sparse          ? (b.E ? (n == 8192 ? 20 : 18) : (n == 8192 ? 14 : 9))
+                           : (high78 && n == 8192) ? 16
+                           : n == 8192             ? 12
+                                                   : 10;
+        const int keep = probes > fullTrials
+                             ? (b.E ? 4 : ((n == 8192 && (sparse || high78)) ? 4 : 3))
+                             : 0;
+        const int sprint = (n == 8192 && sparse && !b.E) ? 13
+                           : (n == 16384 && b.K > b.P)   ? 20
+                                                         : 18;
+        const int length = half          ? 116
+                           : n > 32768   ? (sparse ? 116 : 92)
+                           : n == 32768  ? (sparse ? 116 : (high78 ? 84 : 96))
+                           : sparse      ? (b.E ? (n == 8192 ? 84 : 94) : (n == 8192 ? 78 : 76))
+                           : (high78 && n == 8192) ? 90
+                           : n == 16384            ? (high78 ? 78 : (b.K <= 4 * b.P ? 72 : 80))
+                                                   : 82;
+        constexpr int scratch = 4224;
+        if (count + scratch + b.cols() * z > available)
+            return single && gate.offer(out);
+        Byte *votes = reinterpret_cast<Byte *>(buf) + scratch;
+        reset(scale);
+        auto visit = [&](int first, int end) {
+            for (int j = first + 1; j <= end; ++j) {
+                update();
+                if (j % 4 == 0 && !residual()) {
+                    pack(out);
+                    if (nominate(out, gate, true))
+                        return true;
+                }
+            }
+            return false;
+        };
+        if (visit(0, checkpoint))
+            return true;
+        memset(votes, 0, b.cols() * z);
+        int unresolved = residual(votes);
+        int pick[20]{};
+        choose(votes, pick, 2 * ((probes + 3) / 4), scale);
+        // Once the votes are consumed, use the rest of the arena
+        // for a checkpoint and as many live probes as will fit.
+        int copies = (available - count - scratch) / count;
+        T *saved = copies > 0 ? reinterpret_cast<T *>(votes) : nullptr;
+        if (saved)
+            memcpy(saved, x, count);
+        if (visit(checkpoint, initial))
+            return true;
+        if (!single || half) {
+            pack(out);
+            if (!single && gate.offer(out))
+                return true;
+        }
+        bool close = b.K > b.P && (unresolved <= 16 || failures(16) <= 16);
+        auto start = [&](int t) {
+            if (saved)
+                memcpy(x, saved, count);
+            else {
+                reset(scale);
+                for (int j = 0; j < checkpoint; ++j)
+                    update();
+            }
+            int signs = half && t < 4 ? t ^ (t & 1) * 2 : t;
+            for (int j = 0; j < 2; ++j) {
+                int at = pick[2 * (t / 4) + j];
+                x[at] += T(((signs >> j) & 1 ? -88 : 88) * scale);
+                if (rotating || at % pitch < lanes)
+                    x[at + z] = x[at];
+            }
+        };
+        auto finish = [&](int first) {
+            if (visit(first, length))
+                return true;
+            if (!single) {
+                pack(out);
+                if (gate.offer(out))
+                    return true;
+            }
+            return false;
+        };
+        int runFull = (b.E && n > 32768 && (unresolved <= 16 || failures(16) <= 16)) ? 4 : fullTrials;
+        for (int t = 0; t < runFull; ++t) {
+            start(t);
+            if (finish(0))
+                return true;
+        }
+        if (keep) {
+            struct Trial {
+                int cost, id;
+            };
+            Trial group[6];
+            int filled = 0;
+            auto store = [&](int i) { return votes + (i + 1) * count; };
+            for (int t = fullTrials; t < probes; ++t) {
+                start(t);
+                if (visit(0, sprint))
+                    return true;
+                int value = uncertainty(scale) + 12 * failures(INT_MAX);
+                int i = filled;
+                if (i == keep) {
+                    i = 0;
+                    for (int j = 1; j < keep; ++j)
+                        if (group[j].cost >= group[i].cost)
+                            i = j;
+                    if (value >= group[i].cost)
+                        continue;
+                } else
+                    ++filled;
+                group[i] = {value, t};
+                if (i + 1 < copies)
+                    memcpy(store(i), x, count);
+            }
+            // A replay uses exactly the same assignments and sweep
+            // count as a saved trial, irrespective of vector width.
+            for (int j = 0; j < filled; ++j) {
+                int i = 0;
+                for (int h = 1; h < filled; ++h)
+                    if (group[h].cost < group[i].cost)
+                        i = h;
+                if (i + 1 < copies)
+                    memcpy(x, store(i), count);
+                else {
+                    start(group[i].id);
+                    for (int h = 0; h < sprint; ++h)
+                        update();
+                }
+                group[i].cost = INT_MAX;
+                if (finish(sprint))
+                    return true;
+            }
+        }
+        if (close) {
+            Decoder<int16_t> exact(in, reinterpret_cast<Byte *>(x), map);
+            if (exact.settle(out, votes, gate, saved != nullptr))
+                return true;
+        }
+        if constexpr (!rotating)
+            if (gate.opts.verify_cb && gate.diag.verify_calls < gate.cap && n > 32768 && b.K > b.P &&
+                failures(65) <= 64) {
+                pack(out);
+                if (complete(available, out, gate, false))
+                    return true;
+            }
+        if (gate.opts.verify_cb && gate.diag.verify_calls < gate.cap && b.K > b.P && !full()) {
+            Decoder<int16_t> exact(in, reinterpret_cast<Byte *>(x), map);
+            Params t{3, 48, 42, 1, 7, 0, 0, 64, 0, 0, 0, 152};
+            for (int steps : {6, 10, 16, 24}) {
+                exact.reset(t.scale);
+                bool cl = exact.advance(t, steps);
+                exact.pack(out);
+                if (exact.complete(available, out, gate, cl))
+                    return true;
+                if (cl)
+                    break;
+            }
+        }
+        return single && gate.offer(out);
+    }

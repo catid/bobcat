@@ -108,7 +108,7 @@ inline void fold(W *words, int count) {
             for (int j = a; j < a + h; j++)
                 words[j + h] ^= words[j];
 }
-bool make(Plan &, int n, int k);
+constexpr bool make(Plan &, int n, int k);
 void encode(const Plan &, const B *message, B *code);
 bool recover(const Plan &, const B *code, B *message);
 bool greedy(const Plan &, const int8_t *llr, B *message);
@@ -119,7 +119,7 @@ constexpr int Q = 65536;
 constexpr int mul(int a, int b) {
     return int((int64_t(a) * b + 32768) >> 16);
 }
-void channels(int *x, int M, int active, int root) {
+constexpr void channels(int *x, int M, int active, int root) {
     for (int i = 0; i < M; i++)
         x[i] = i < active ? root : 0;
     for (int h = M / 2, level = 0; h; h /= 2, level++)
@@ -148,10 +148,10 @@ constexpr B distance[] = {32, 21, 18, 16, 16, 16, 12, 12, 12, 12, 12, 10, 8, 8, 
                           6,  6,  6,  6,  6,  4,  4,  4,  4,  4,  2,  2,  2, 2, 2, 1};
 // Near rate one, reduce reliance on the 30th increment as the weakest
 // channel becomes viable for a 21st bit. The order remains strictly increasing.
-inline int price(int i, int high) {
+constexpr inline int price(int i, int high) {
     return threshold[i] + (i == 20 ? -high : i == 29 ? high + high / 3 : 0);
 }
-inline int below(int v, int cap, int high) {
+constexpr inline int below(int v, int cap, int high) {
     int lo = 0, hi = cap;
     while (lo < hi) {
         int mid = (hi + lo) / 2;
@@ -162,7 +162,84 @@ inline int below(int v, int cap, int high) {
     }
     return lo;
 }
-bool make(Plan &p, int n, int k) {
+// At full length, each component's distance is multiplied by the
+// number of copies of its coordinates in the transmitted word. The
+// calibrated allocations balance this distance with list survival.
+struct Allocation {
+    uint16_t k, beam[4];
+    B dim[64];
+};
+inline constexpr Allocation allocation_sets[][7] = {
+    {
+        {128, {72, 144, 252, 480},
+         {31, 22, 20, 6, 15, 4, 2, 1, 12, 1, 1, 0, 1, 0, 0, 0,
+          7, 1, 1, 0, 2, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0}},
+        {256, {27, 60, 108, 480},
+         {31, 29, 29, 20, 27, 15, 13, 2, 25, 11, 8, 1, 6, 1, 0, 0,
+          21, 6, 5, 0, 3, 0, 0, 0, 2, 0, 1, 0, 0, 0, 0, 0}},
+        {768, {40, 84, 152, 640},
+         {32, 32, 32, 31, 32, 31, 32, 30, 32, 32, 31, 29, 31, 27, 26, 11,
+          32, 31, 31, 27, 31, 25, 22, 7, 31, 21, 16, 5, 13, 2, 2, 1}},
+        {853, {80, 160, 280, 832},
+         {32, 32, 32, 32, 32, 31, 31, 31, 32, 32, 32, 31, 32, 31, 29, 19,
+          32, 31, 32, 30, 32, 30, 28, 15, 31, 27, 26, 11, 22, 7, 6, 2}},
+        {896, {80, 160, 280, 832},
+         {32, 32, 32, 31, 32, 32, 31, 31, 32, 32, 32, 31, 32, 31, 31, 24,
+          32, 31, 32, 31, 32, 31, 31, 21, 31, 30, 29, 15, 26, 13, 10, 3}},
+        {960, {64, 128, 224, 464},
+         {32, 32, 32, 32, 32, 32, 32, 31, 32, 32, 32, 32, 32, 31, 32, 29,
+          32, 32, 32, 31, 32, 32, 32, 27, 32, 31, 32, 26, 31, 24, 20, 7}},
+        {992, {64, 134, 236, 580},
+         {32, 32, 32, 32, 32, 32, 32, 31, 32, 32, 32, 32, 32, 32, 32, 30,
+          32, 32, 32, 32, 32, 32, 32, 31, 32, 32, 31, 30, 32, 28, 27, 16}},
+    },
+    {
+        {256, {72, 144, 252, 480},
+         {31, 30, 27, 18, 26, 14, 11, 1, 24, 9, 6, 0, 5, 0, 0, 0,
+          19, 6, 3, 1, 2, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0,
+          14, 2, 2, 0, 2, 0, 0, 1, 1, 0, 0, 0, 0, 0, 0, 0,
+          0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}},
+        {512, {24, 51, 120, 480},
+         {31, 31, 31, 28, 31, 27, 26, 13, 31, 26, 23, 8, 19, 6, 5, 0,
+          30, 21, 17, 5, 14, 2, 1, 0, 10, 2, 0, 0, 1, 0, 1, 0,
+          26, 15, 11, 1, 7, 1, 0, 0, 6, 0, 0, 0, 0, 0, 0, 0,
+          5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}},
+        {1536, {24, 52, 128, 640},
+         {32, 32, 32, 32, 32, 32, 32, 31, 32, 32, 32, 32, 32, 31, 31, 28,
+          32, 32, 32, 31, 32, 32, 31, 26, 32, 31, 31, 24, 31, 21, 17, 5,
+          32, 32, 32, 31, 32, 31, 31, 22, 32, 31, 30, 19, 28, 15, 11, 2,
+          32, 29, 27, 14, 25, 10, 7, 1, 21, 6, 4, 0, 4, 0, 0, 0}},
+        {1707, {80, 160, 280, 1024},
+         {32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 31, 32, 31, 31, 31,
+          32, 32, 32, 32, 32, 31, 32, 30, 32, 32, 32, 28, 31, 28, 26, 13,
+          31, 32, 32, 32, 32, 32, 31, 29, 31, 31, 32, 27, 31, 26, 22, 8,
+          32, 31, 31, 24, 31, 21, 18, 5, 29, 15, 13, 3, 9, 1, 1, 1}},
+        {1792, {80, 160, 280, 832},
+         {32, 32, 32, 32, 32, 32, 32, 31, 32, 32, 32, 32, 32, 31, 32, 31,
+          32, 32, 32, 32, 32, 32, 32, 31, 32, 32, 32, 31, 31, 30, 28, 19,
+          32, 32, 32, 32, 32, 32, 31, 30, 32, 32, 32, 29, 32, 28, 27, 14,
+          32, 32, 31, 28, 31, 27, 24, 8, 31, 22, 19, 6, 15, 4, 3, 1}},
+        {1920, {64, 128, 224, 352},
+         {32, 32, 32, 32, 32, 32, 31, 32, 32, 32, 32, 32, 32, 32, 32, 32,
+          32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 31, 31, 26,
+          32, 32, 32, 32, 32, 32, 32, 32, 32, 31, 32, 31, 32, 32, 31, 25,
+          32, 32, 32, 31, 32, 31, 31, 21, 32, 29, 30, 17, 27, 14, 11, 1}},
+        {1984, {64, 128, 224, 464},
+         {32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 31,
+          32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 31, 30,
+          32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 29,
+          32, 32, 32, 32, 32, 31, 32, 28, 32, 32, 31, 26, 31, 24, 21, 7}},
+    },
+};
+constexpr const Allocation *allocation(int n, int k) {
+    if ((n != 1024 && n != 2048) || 2 * k == n)
+        return nullptr;
+    for (const auto &row : allocation_sets[n == 2048])
+        if (row.k == k)
+            return &row;
+    return nullptr;
+}
+constexpr bool make(Plan &p, int n, int k) {
     if (n < 641 || n > 2048 || k < 2 || k > n - 2)
         return false;
     if (p.n == n && p.k == k)
@@ -193,6 +270,13 @@ bool make(Plan &p, int n, int k) {
         int penalty = mul((gap * 42 + M * 16) / (M * 32), 4 * mul(rate, Q - rate));
         for (int j = M / 2; j < m; j++)
             a[j] = a[j] > penalty ? a[j] - penalty : 0;
+    }
+    if (auto design = allocation(n, k)) {
+        for (int j = 0; j < m; j++) {
+            p.quality[j] = B((a[j] * 255 + 512) >> 10);
+            p.dim[j] = design->dim[j];
+        }
+        return true;
     }
     // Find first score threshold[d-1]-a[j] reaching rank k.
     int high = rate > 61440 ? (rate - 61440) * 13 / 3072 : 0;
@@ -236,6 +320,12 @@ bool make(Plan &p, int n, int k) {
                     p.pos[at++] = i;
     }
     return true;
+}
+constexpr Plan half(int n) {
+    Plan p{};
+    if (!make(p, n, n / 2))
+        __builtin_trap();
+    return p;
 }
 [[maybe_unused]] void encode(const Plan &p, const B *msg, B *code) {
     W w[64];
@@ -375,7 +465,12 @@ __attribute__((noinline)) static void transform(W *w, W *v, int blocks) {
 #pragma GCC unroll 4
         for (int t = 0; t < 4; t++) {
             auto lo = vandq_u8(x.val[t], vdupq_n_u8(15)), hi = vshrq_n_u8(x.val[t], 4);
-            auto a = vld4q_u8((const B *)inverse.nib[t * 2]), b = vld4q_u8((const B *)inverse.nib[t * 2 + 1]);
+            auto lut = inverse.nib;
+#if defined(__clang__) && defined(BOBCAT_FEC_TU_ISA) && BOBCAT_FEC_TU_ISA == 4
+            // Consume one table pair before loading the next.
+            asm("" : "+r"(lut) : "w"(z.val[0]), "w"(z.val[1]), "w"(z.val[2]), "w"(z.val[3]));
+#endif
+            auto a = vld4q_u8((const B *)lut[t * 2]), b = vld4q_u8((const B *)lut[t * 2 + 1]);
             for (int h = 0; h < 4; h++)
                 z.val[h] = veorq_u8(z.val[h], veorq_u8(vqtbl1q_u8(a.val[h], lo), vqtbl1q_u8(b.val[h], hi)));
         }

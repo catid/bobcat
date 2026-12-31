@@ -40,6 +40,10 @@ struct Obs {
         return a;
     }
 };
+#ifdef __wasm__
+// Keep the repeated observation lookup out of the freestanding sweeps.
+__attribute__((noinline))
+#endif
 inline Obs Compact::at(int j, const i8 *q) const {
     Obs o{};
     int p = location[j] >> 4;
@@ -80,7 +84,8 @@ struct Graph {
     Event *e;
     Root *roots;
     int K, ne, nr = 0, high;
-    int hist[256]{};
+    // A bucket can contain at most the 4,096 live graph events.
+    u16 hist[256]{};
     u16 *l, *r, *remap;
     // Split link bytes let both halves share a byte-wide winner mask.
     static int get(const u16 *p, int j, [[maybe_unused]] int s) {
@@ -147,7 +152,28 @@ inline int metric(u8 a) { return a ^ signbit8; }
 struct alignas(16) Branch {
     u8 tab[16];
     int mag;
+#if BOBCAT_FEC_TU_ISA == 4 && defined(__clang__)
+    // Build the branch table at the call site so it stays in registers.
+    __attribute__((always_inline))
+#endif
     void set(const Obs &o) {
+#if defined(__AVX512BW__) && defined(__AVX512VL__)
+        // Each lane is one symbol. Negate a leg where its bit is zero.
+        // The sum bounds every partial cost, so no byte can overflow.
+        if (o.mag <= 127) {
+            constexpr __mmask16 zeros[] = {0x5555, 0x3333, 0x0f0f, 0x00ff};
+            auto z = _mm_setzero_si128(), cost = z;
+#pragma GCC unroll 4
+            for (int j = 0; j < 4; ++j) {
+                auto x = _mm_set1_epi8(o.ll[j]);
+                auto leg = _mm_mask_sub_epi8(x, zeros[j], z, x);
+                cost = _mm_add_epi8(cost, _mm_max_epi8(leg, z));
+            }
+            _mm_store_si128((__m128i *)tab, cost);
+            mag = o.mag;
+            return;
+        }
+#endif
         // Keep the complementary costs summing to mag even on hard inputs.
         // Quantize independent leg weights. Every complement now sums to
         // exactly mag, including half-unit ties and punctured legs.
@@ -206,8 +232,8 @@ inline void store32(void *p, __m256i a) { _mm256_store_si256((__m256i *)p, a); }
 template <bool back, bool emit = false>
 __attribute__((noinline)) void sweep(const Row &t, const Branch &o, const u8 *__restrict a,
                                      u8 *__restrict z) {
-    [[maybe_unused]] const u16 *links = emit ? t.g->l : nullptr;
-    [[maybe_unused]] u16 *out = emit ? t.g->r : nullptr;
+    [[maybe_unused]] const u16 *links = back && emit ? t.g->l : nullptr;
+    [[maybe_unused]] u16 *out = back && emit ? t.g->r : nullptr;
     [[maybe_unused]] const u8 *sym = t.sym;
     [[maybe_unused]] const u8 *f = t.f;
     [[maybe_unused]] u8 *plane = t.plane;
@@ -218,6 +244,7 @@ __attribute__((noinline)) void sweep(const Row &t, const Branch &o, const u8 *__
 #ifdef __AVX512BW__
     const Z tab = _mm512_broadcast_i32x4(_mm_load_si128((const __m128i *)o.tab));
     const Z mag = _mm512_set1_epi8(o.mag);
+#pragma GCC unroll 2
     for (int j = 0; j < h; j += 64) {
         Z l, r;
         if constexpr (back)
@@ -230,9 +257,13 @@ __attribute__((noinline)) void sweep(const Row &t, const Branch &o, const u8 *__
         Z p = _mm512_adds_epu8(l, x), q = _mm512_adds_epu8(r, y);
         Z d = _mm512_adds_epu8(l, y), e = _mm512_adds_epu8(r, x);
         Z u = _mm512_min_epu8(p, q), v = _mm512_min_epu8(d, e);
-        if constexpr (!back)
+        if constexpr (!back) {
             zip(z + 2 * j, u, v);
-        else {
+            if constexpr (emit) {
+                ((u64 *)plane)[j / 64] = _mm512_cmplt_epu8_mask(q, p);
+                ((u64 *)plane)[(j + h) / 64] = _mm512_cmplt_epu8_mask(e, d);
+            }
+        } else {
             _mm512_store_si512(z + j, u);
             _mm512_store_si512(z + h + j, v);
             if constexpr (emit) {
@@ -375,8 +406,8 @@ __attribute__((noinline)) void sweep(const Row &t, const Branch &o, const u8 *__
 #ifdef __AVX2__
     using V = __m256i;
     constexpr int L = 32;
-    auto load = load32;
-    auto store = store32;
+    constexpr auto load = load32;
+    constexpr auto store = store32;
     auto tab = _mm256_broadcastsi128_si256(_mm_load_si128((__m128i *)o.tab));
     auto mag = _mm256_set1_epi8(o.mag);
     auto sh =
@@ -403,7 +434,7 @@ __attribute__((noinline)) void sweep(const Row &t, const Branch &o, const u8 *__
     auto perm = [](V a, V b) { return _mm_shuffle_epi8(a, b); };
     auto bits = [](V a) { return _mm_movemask_epi8(a); };
 #endif
-    for (int j = 0; j < h; j += L) {
+    auto process = [&](int j) __attribute__((always_inline)) {
         V l, r;
         if constexpr (back) {
             auto a0 = perm(load(a + 2 * j), sh), a1 = perm(load(a + 2 * j + L), sh);
@@ -456,12 +487,15 @@ __attribute__((noinline)) void sweep(const Row &t, const Branch &o, const u8 *__
                                                                          : _mm256_castsi256_si128(c)));
                     };
 #else
-                    auto mask = _mm_set1_epi32(65535);
-                    V ev = _mm_packus_epi32(_mm_and_si128(a0, mask), _mm_and_si128(a1, mask));
-                    V od = _mm_xor_si128(_mm_packus_epi32(_mm_srli_epi32(a0, 16), _mm_srli_epi32(a1, 16)),
-                                         _mm_set1_epi16(t.col << 12));
+                    // Deinterleave the even and odd 16-bit links without arithmetic narrowing.
+                    const V order = _mm_setr_epi8(0, 1, 4, 5, 8, 9, 12, 13, 2, 3, 6, 7, 10, 11, 14, 15);
+                    V x0 = _mm_shuffle_epi8(a0, order), x1 = _mm_shuffle_epi8(a1, order);
+                    V ev = _mm_unpacklo_epi64(x0, x1);
+                    V od = _mm_xor_si128(_mm_unpackhi_epi64(x0, x1), _mm_set1_epi16(t.col << 12));
+                    const V delta = _mm_xor_si128(ev, od);
                     auto sel = [&](V c) {
-                        return _mm_blendv_epi8(ev, od, k ? _mm_unpackhi_epi8(c, c) : _mm_unpacklo_epi8(c, c));
+                        const V take = k ? _mm_unpackhi_epi8(c, c) : _mm_unpacklo_epi8(c, c);
+                        return _mm_xor_si128(ev, _mm_and_si128(take, delta));
                     };
 #endif
                     store(t.g->r + j + k, sel(m));
@@ -469,6 +503,14 @@ __attribute__((noinline)) void sweep(const Row &t, const Branch &o, const u8 *__
                 }
             }
         }
+    };
+    // The smallest trellis has 64 pairs. Process two SSSE3 vectors per trip
+    // when no fork or link records are needed.
+    constexpr int group = (L == 16 && !emit) ? 32 : L;
+    for (int j = 0; j < h; j += group) {
+        process(j);
+        if constexpr (group > L)
+            process(j + L);
     }
 #else
     if constexpr (emit)
@@ -496,9 +538,13 @@ __attribute__((noinline)) void sweep(const Row &t, const Branch &o, const u8 *__
 // Renormalize after a fixed number of rows. Keep saturated states dead.
 __attribute__((noinline)) inline int normalize(u8 *a, int n) {
 #ifdef __AVX512BW__
-    Z m = _mm512_set1_epi8(-1);
-    for (int i = 0; i < n; i += 64)
+    // State counts are multiples of 128. Split the minimum into two chains.
+    Z m = _mm512_set1_epi8(-1), hi = m;
+    for (int i = 0; i < n; i += 128) {
         m = _mm512_min_epu8(m, _mm512_load_si512(a + i));
+        hi = _mm512_min_epu8(hi, _mm512_load_si512(a + i + 64));
+    }
+    m = _mm512_min_epu8(m, hi);
     auto x = _mm256_min_epu8(_mm512_castsi512_si256(m), _mm512_extracti64x4_epi64(m, 1));
     auto b = _mm_min_epu8(_mm256_castsi256_si128(x), _mm256_extracti128_si256(x, 1));
     int off = _mm_extract_epi16(
@@ -511,9 +557,14 @@ __attribute__((noinline)) inline int normalize(u8 *a, int n) {
                                                     _mm512_set1_epi8(off)));
         }
 #elif defined(__ARM_NEON)
-    auto m = vdupq_n_s8(127);
-    for (int i = 0; i < n; i += 16)
+    auto m = vdupq_n_s8(127), b = m, c = m, d = m;
+    for (int i = 0; i < n; i += 64) {
         m = vminq_s8(m, vld1q_s8((i8 *)a + i));
+        b = vminq_s8(b, vld1q_s8((i8 *)a + i + 16));
+        c = vminq_s8(c, vld1q_s8((i8 *)a + i + 32));
+        d = vminq_s8(d, vld1q_s8((i8 *)a + i + 48));
+    }
+    m = vminq_s8(vminq_s8(m, b), vminq_s8(c, d));
     int off = 128 + vminvq_s8(m);
     if (off)
         for (int i = 0; i < n; i += 16) {
@@ -521,9 +572,18 @@ __attribute__((noinline)) inline int normalize(u8 *a, int n) {
             vst1q_s8((i8 *)a + i, vbslq_s8(vceqq_s8(x, vdupq_n_s8(127)), x, vsubq_s8(x, vdupq_n_s8(off))));
         }
 #elif defined(__wasm_simd128__)
-    auto m = wasm_i8x16_splat(127);
-    for (int i = 0; i < n; i += 16)
-        m = wasm_i8x16_min(m, wasm_v128_load(a + i));
+    // State counts are multiples of 64. Keep four independent minima
+    // so each vector load can start before the other reductions finish.
+    auto m = wasm_i8x16_splat(127), b = m, c = m, d = m;
+    for (int i = 0; i < n; i += 64) {
+        decltype(m) row[4];
+        __builtin_memcpy(row, a + i, sizeof row);
+        m = wasm_i8x16_min(m, row[0]);
+        b = wasm_i8x16_min(b, row[1]);
+        c = wasm_i8x16_min(c, row[2]);
+        d = wasm_i8x16_min(d, row[3]);
+    }
+    m = wasm_i8x16_min(wasm_i8x16_min(m, b), wasm_i8x16_min(c, d));
     m = wasm_i8x16_min(m, wasm_i64x2_shuffle(m, m, 1, 0));
     m = wasm_i8x16_min(m, wasm_i32x4_shuffle(m, m, 1, 0, 3, 2));
     m = wasm_i8x16_min(m, wasm_i16x8_shuffle(m, m, 1, 0, 3, 2, 5, 4, 7, 6));
@@ -569,22 +629,26 @@ struct Arena {
         return r;
     }
 };
-struct Stats {
-    int floor = 0, initial = 0, joins = 0, reopened = 0;
-    int cut = 0, K = 0, calls = 0, early = 0, fast = 0, overflow = 0, work = 0, limit = 0, maxd = -1, nev = 0,
-        na = 0, runs = 0, examined = 0;
-};
 using Judge = bool (*)(const u8 *, u32, void *);
 
+enum class Policy { Verify, Masked, Best };
 struct Check {
     int k;
     Judge fn;
     void *context;
-    Stats &st;
-    u8 *output;
-    u8 prev[6][N / 8];
-    int np = 0;
-    int last = -1;
+    u8 prev[6][max_bits / 8];
+    int np = 0, last = -1, calls = 0;
+    bool limited = false;
+    Policy policy = Policy::Verify;
+
+    Check(int bits, Judge judge, void *ctx) : k(bits), fn(judge), context(ctx) {}
+    // Forget only this pass's proposals. The public callback gate
+    // tracks duplicates and the total budget across all passes.
+    void reset() {
+        calls = np = 0;
+        last = -1;
+        limited = false;
+    }
     bool verify(const u8 *msg, int metric, bool remember = false) {
         int n = (k + 7) / 8;
         for (int i = 0; i < np; i++)
@@ -594,20 +658,23 @@ struct Check {
             assert(np < 6);
             __builtin_memcpy(prev[np++], msg, n);
         }
-        assert(st.calls < 64);
+        assert(calls < 64);
         if (metric >= 0) {
             assert(last <= metric);
             last = metric;
-            st.maxd = metric;
         }
-        st.calls++;
-        if (fn(msg, k, context)) {
-            __builtin_memcpy(output, msg, n);
-            return true;
-        }
-        return false;
+        calls++;
+        return fn(msg, k, context);
     }
 };
+// Four simultaneous outputs can exhaust byte metrics before the next
+// eight-tick checkpoint. Normalize halfway as well on those rings.
+inline int norm_period(const Compact &w) { return w.m == 4 ? 4 : 8; }
+inline int seam_count(const Compact &w, int e) {
+    return smaller(256, smaller(w.s, (12 + 4 * e) * (4096 / w.s)));
+}
+constexpr int work_budget[] = {8000, 22000, 55000, 160000};
+
 struct Engine {
     const Compact &w;
     Check &check;
@@ -619,7 +686,18 @@ struct Engine {
     Branch *obs;
     int K, *rank, *offset;
     u8 *charge, *terminal, *planes, *dp;
-    int width, density = 0, period = 8;
+    int width, density = 0, period = norm_period(w);
+#ifdef __AVX512BW__
+    static int min_pair(const u8 *l, const u8 *r, int s) {
+        Z lo = _mm512_set1_epi8(-1);
+        for (int i = 0; i < s; i += 64)
+            lo = _mm512_min_epu8(lo, _mm512_adds_epu8(_mm512_load_si512(l + i), _mm512_load_si512(r + i)));
+        auto y = _mm256_min_epu8(_mm512_castsi512_si256(lo), _mm512_extracti64x4_epi64(lo, 1));
+        auto b = _mm_min_epu8(_mm256_castsi256_si128(y), _mm256_extracti128_si256(y, 1));
+        return _mm_extract_epi16(
+            _mm_minpos_epu16(_mm_min_epu8(_mm_and_si128(b, _mm_set1_epi16(255)), _mm_srli_epi16(b, 8))), 0);
+    }
+#endif
     // Form a stable short list from only the near-minimum sums. If the
     // filtered band is too narrow the full counting sort is still exact.
     __attribute__((noinline)) void shortlist(Arena a, const u8 *l, const u8 *r) {
@@ -629,14 +707,9 @@ struct Engine {
         int count = 0;
 #ifdef __AVX512BW__
         // Extract a narrow band with a saturating prefilter.
-        Z lo = _mm512_set1_epi8(-1);
-        for (int i = 0; i < s; i += 64)
-            lo = _mm512_min_epu8(lo, _mm512_adds_epu8(_mm512_load_si512(l + i), _mm512_load_si512(r + i)));
-        auto y = _mm256_min_epu8(_mm512_castsi512_si256(lo), _mm512_extracti64x4_epi64(lo, 1));
-        auto b = _mm_min_epu8(_mm256_castsi256_si128(y), _mm256_extracti128_si256(y, 1));
-        int first = _mm_extract_epi16(
-            _mm_minpos_epu16(_mm_min_epu8(_mm_and_si128(b, _mm_set1_epi16(255)), _mm_srli_epi16(b, 8))), 0);
-        for (int d = first + 48; d < 255; d += 48) {
+        // Dense lists can go directly to the full histogram.
+        int first = min_pair(l, r, s);
+        for (int d = first + 48; 4 * K < s && d < 255; d += 48) {
             count = 0;
             for (int i = 0; i < s; i += 64) {
                 auto cost = _mm512_adds_epu8(_mm512_load_si512(l + i), _mm512_load_si512(r + i));
@@ -744,6 +817,18 @@ struct Engine {
         [[maybe_unused]] int low = 511;
         int total = 0;
 #ifdef __AVX512BW__
+        // If min(a+b) + 68 fits a byte, every sum clipped to 255
+        // contributes zero. Otherwise compute both passes at full width.
+        int top = min_pair(a, b, n) + 68;
+        if (top <= 255) {
+            Z sums = _mm512_setzero_si512();
+            for (int i = 0; i < n; i += 64) {
+                Z cost = _mm512_adds_epu8(_mm512_load_si512(a + i), _mm512_load_si512(b + i));
+                Z part = _mm512_subs_epu8(_mm512_set1_epi8(top), cost);
+                sums = _mm512_add_epi64(sums, _mm512_sad_epu8(part, _mm512_setzero_si512()));
+            }
+            return _mm512_reduce_add_epi64(sums);
+        }
         auto m = bcast(511);
         for (int j = 0; j < n; j += 32)
             m = _mm512_min_epu16(m, add(_mm512_cvtepu8_epi16(_mm256_load_si256((__m256i *)(a + j))),
@@ -828,7 +913,9 @@ struct Engine {
             state[a] = x;
         }
         int least = 511, turn = -1, first = -1;
-        for (int h = 0; h < 5; h++) {
+        // An open endpoint with a pending outer check cannot certify the
+        // best checked path. Let the cost-ordered search resolve it.
+        for (int h = 0; h < (check.policy != Policy::Verify && w.r ? 1 : 5); h++) {
             bool detour = h == 4;
             if (detour && turn < 0)
                 break;
@@ -879,7 +966,50 @@ struct Engine {
         }
         return false;
     }
+#ifdef __AVX512BW__
+    // Borrow the checkpoint space for one predecessor bit per state. When
+    // the cheapest open path closes, this avoids replaying every interval.
+    // A miss rebuilds all checkpoints. Check remembers any rejected offer.
+    __attribute__((noinline)) bool survivor(u8 *x, u8 *y) {
+        __builtin_memcpy(x, charge, s);
+        for (int i = 0; i < len; i++) {
+            row.plane = plane(i);
+            sweep<false, true>(row, at(i), x, y);
+            swap_values(x, y);
+            if ((i + 1) % period == 0 && normalize(x, s) == 255)
+                return false;
+        }
+        int best = 255, start = -1;
+        for (int j = 0; j < K; j++) {
+            int t = rank[j], d = metric(x[t]) + metric(terminal[t]);
+            if (d < best) {
+                start = t;
+                best = d;
+            }
+        }
+        if (start < 0)
+            return false;
+        int state = start, crc = 0;
+        u8 msg[N / 8]{};
+        for (int i = len - 1; i >= 0; i--) {
+            int j = index(i), b = state & 1;
+            if (j < w.k)
+                msg[j / 8] |= b << (j % 8);
+            crc ^= w.col[j] & -b;
+            // The forward butterfly stores even and odd decisions apart.
+            int half = s / 2, y = state >> 1;
+            state = y + half * bit(plane(i), y + b * half);
+        }
+        return state == start && !crc && check.verify(msg, -1, true);
+    }
+#endif
     int first(u8 *x, u8 *y, u8 *bank) {
+#ifdef __AVX512BW__
+        if (cap <= 20 && survivor(x, y)) {
+            early = true;
+            return -1;
+        }
+#endif
         __builtin_memcpy(x, charge, s);
         offset[0] = 0;
         for (int i = 0; i < len; i++) {
@@ -1111,7 +1241,7 @@ struct Engine {
                 int depth = 0, id = id0, need = root.path.crc, rem = d - root.d;
                 for (;;) {
                     if (--work < 0) {
-                        check.st.limit++;
+                        check.limited = true;
                         return count != 0;
                     }
                     if (d - rem <= end && id < K) {
@@ -1196,7 +1326,7 @@ struct Engine {
                 assert(state[h] == unsigned(c.target));
                 if (check.verify(c.msg, c.d))
                     return true;
-                if (check.st.calls >= cap)
+                if (check.calls >= cap)
                     return false;
             }
         }
@@ -1204,17 +1334,49 @@ struct Engine {
     }
     __attribute__((noinline)) bool run(int mode) {
         constexpr int limits[] = {8, 20, 40, 64}, events[] = {880, 1750, 3100, 3990};
-        constexpr int starts[] = {12, 16, 20, 24}, radii[] = {94, 102, 115, 125};
-        constexpr int budget[] = {8000, 22000, 55000, 160000};
-        cap = limits[mode];
-        K = starts[mode];
+        constexpr int radii[] = {94, 102, 115, 125};
+        cap = check.policy == Policy::Best ? 1 : limits[mode];
+        K = seam_count(w, mode);
         int radius = radii[mode], goal = events[mode];
-        if (w.v < 12)
-            K = smaller(256, K * (1 << (12 - w.v)));
         int cuts = mode == 3 ? 12 : mode == 0 ? 8 : 10;
-        int warm = smaller(len / 2, mode == 3 ? 72 : mode == 2 ? 65 : mode == 1 ? 55 : 40);
-        int span = smaller(len - 1, mode == 3 ? 220 : mode == 2 ? 176 : mode == 1 ? 120 : 84);
+        constexpr int first_warm = 40, first_span = 84;
+        int warm = smaller(len / 2, mode == 3 ? 72 : mode == 2 ? 65 : mode == 1 ? 55 : first_warm);
+        int span = smaller(len - 1, mode == 3 ? 220 : mode == 2 ? 176 : mode == 1 ? 120 : first_span);
 
+        // Only n-t ticks on a punctured two-output ring supply a second
+        // observation. Scale the seam window by their mean spacing.
+        const bool high_rate = 3 * w.k >= 2 * w.n;
+        const bool sparse = w.r == 4 && high_rate;
+        // On short rings the two initial fronts can already cover the
+        // entire ring, or second observations can be four ticks apart.
+        const bool tight_cut = w.r == 2 && high_rate && w.n <= 256 &&
+                               (len <= 2 * first_warm + first_span || len >= 4 * (w.n - len));
+        const bool full_radius = (sparse || tight_cut) && check.policy == Policy::Verify;
+        const bool extend = sparse || full_radius || w.sparse_pair();
+        const bool first_list = full_radius && mode == ULTRA_FAST;
+        if (extend) {
+            const int reach = smaller(len / 4, 2 * w.v * len / (w.n - len));
+            if (first_list) {
+                // Give both fronts more evidence before the first cut.
+                // The two directions can overlap by up to a quarter turn.
+                warm = 2 * reach;
+                span = reach;
+                // Keep enough low-cost detours for the chosen starts.
+                // The first list retains its own proposal and visit limits.
+                goal = events[FAST];
+            } else {
+                warm = bounded_max(warm, reach);
+                span = bounded_max(span, 2 * reach);
+            }
+            if (sparse && check.policy != Policy::Verify)
+                K *= 2;
+            // Keep the same first list across the register-size change.
+            // Two-check rings also need room for detours on retries.
+            if (first_list || (w.r == 2 && check.policy == Policy::Verify))
+                K = 48;
+            if (mode == ULTRA_FAST && check.policy != Policy::Best)
+                cap = 12;
+        }
         K = smaller(s, K);
         cuts = smaller(cuts, span + 1);
         width = 1 << w.r;
@@ -1228,7 +1390,8 @@ struct Engine {
             total += a.mag;
             obs[i].set(a);
         }
-        if (total > len * 72) {
+        // A single transmitted leg per tick rarely needs rescaling.
+        if (total > len * (sparse ? 108 : 72)) {
             int shift = total > len * 180 ? 3 : 2;
             for (int i = 0; i < len; i++) {
                 auto a = w.at(i, q);
@@ -1251,9 +1414,22 @@ struct Engine {
                 cut = (i + 1 - window / 2 + len - span / 2) % len;
             }
         }
+        // The window can span the same observations at several tiers.
+        // Spread verified retries around the ring instead of spending the
+        // remaining list on nearly identical cuts.
+        if (extend && check.policy == Policy::Verify) {
+            constexpr int quarter[] = {0, 2, 1, 3};
+            cut = (cut + quarter[mode] * len / 4) % len;
+        }
         auto sym = a.take<u8>(s / 2);
+#ifdef __AVX512BW__
+        auto base_sym = _mm512_loadu_si512(w.sym);
+        for (int j = 0; j < s / 2; j += 64)
+            _mm512_store_si512(sym + j, _mm512_xor_si512(base_sym, _mm512_set1_epi8(w.hi[j / 64])));
+#else
         for (int j = 0; j < s / 2; j++)
             sym[j] = w.lut(j);
+#endif
         row.sym = sym;
         row.h = s / 2;
         rank = a.take<int>(K);
@@ -1272,7 +1448,11 @@ struct Engine {
             predicted -= 9;
         }
 
-        g.high = smaller(radius, bounded_max(46, predicted - 9 * (density - bucket) / bucket));
+        // Sparse observations crowd the cut even on a good path.
+        // Preserve each verified tier's radius so retries can add detours.
+        // The event budget and saturation bounds still apply on every row.
+        predicted -= 9 * (density - bucket) / bucket;
+        g.high = full_radius ? radius : smaller(radius, bounded_max(46, predicted));
         int tr = ((len + block - 1) / block) * s;
         planes = mem + a.size - tr;
         a.size -= tr;
@@ -1291,14 +1471,14 @@ struct Engine {
         }
         dp = a.take<u8>(64 * g.ne);
         prepare();
-        int work = budget[mode], lo = 0, hi = smaller(g.high, 52);
+        int work = work_budget[mode], lo = 0, hi = smaller(g.high, 52);
         for (;;) {
             int next = g.high + 1;
             if (!select(work, lo, hi, next))
                 return false;
             if (replay())
                 return true;
-            if (check.st.limit || next > g.high || count == cap || check.st.calls >= cap || hi == g.high)
+            if (check.limited || next > g.high || count == cap || check.calls >= cap || hi == g.high)
                 return false;
             count = 0;
             lo = next;
@@ -1309,18 +1489,23 @@ struct Engine {
 // Parity-check OSD. Each coordinate is represented by one 32-bit column.
 // Differential impulse response y1/y0 supplies all parity rows by rotation.
 struct Osd {
-    u32 H[N], basis[32], coeff[32], value[4][256];
-    u16 order[N], freepos[N], pivot[32], counts[130];
-    u8 hard[N], imp[N];
+    u32 raw[N], H[N], basis[32], coeff[32], sy;
+    u16 order[N], freepos[N], pivot[32], counts[130], value[4][256];
+    u8 hard[N], weight[N];
     struct Item {
         int d;
         u32 mask;
         int a, b, c, e;
     };
     Item list[64];
-    int used, limit;
+    int used, limit, keep;
+    static int offers(const Compact &w, int effort) {
+        constexpr int budgets[] = {16, 24, 40, 64};
+        // With at most one check per register bit, many words can tie.
+        return w.n - w.k <= w.v ? smaller(64, 16 << effort) : budgets[effort];
+    }
     void put(Item x) {
-        if (used == limit && list[used - 1].d <= x.d)
+        if (used == limit && list[limit - 1].d <= x.d)
             return;
         int j = used < limit ? used++ : limit - 1;
         while (j && list[j - 1].d > x.d) {
@@ -1329,27 +1514,55 @@ struct Osd {
         }
         list[j] = x;
     }
-    __attribute__((noinline)) bool run(const Compact &w, Check &ck, const i8 *q, int effort) {
+    void add_item(int base, u32 s, int a = -1, int b = -1, int c = -1, int e = -1) {
+        int cost = base + value[0][s & 255] + value[1][s >> 8 & 255] + value[2][s >> 16 & 255] +
+                   value[3][s >> 24];
+        put({cost, s, a, b, c, e});
+    }
+#ifdef __AVX512BW__
+    alignas(64) u16 nibbles[4][32];
+    void make_tables() {
+        for (int j = 0; j < 4; ++j)
+            for (int i = 0; i < 32; ++i)
+                nibbles[j][i] = value[(i / 16) * 2 + j / 2][(i % 16) << (4 * (j % 2))];
+    }
+    // Both halves of a 32-bit column contribute four nibbles. Each
+    // permutation scores one nibble per half across sixteen columns.
+    __attribute__((noinline)) void final_bits(int start, int end, int base, u32 s, int a, int b, int c = -1) {
+        for (int i = start; i < end; i += 16) {
+            if (used == limit && base + weight[i] >= list[limit - 1].d)
+                break;
+            const unsigned valid = 65535u >> (16 - smaller(16, end - i));
+            unsigned mask = valid;
+            if (used == limit) {
+                Z m = _mm512_xor_si512(_mm512_set1_epi32(s), _mm512_maskz_loadu_epi32(valid, H + i));
+                Z sums = _mm512_setzero_si512();
+#pragma GCC unroll 4
+                for (int j = 0; j < 4; ++j) {
+                    Z index = _mm512_or_si512(_mm512_and_si512(m, bcast(15)), _mm512_set1_epi32(16 << 16));
+                    sums = add(sums, _mm512_permutexvar_epi16(index, _mm512_load_si512(nibbles[j])));
+                    m = _mm512_srli_epi16(m, 4);
+                }
+                Z costs = _mm512_add_epi32(_mm512_madd_epi16(sums, bcast(1)),
+                                           _mm512_cvtepu8_epi32(_mm_maskz_loadu_epi8(valid, weight + i)));
+                mask = _mm512_mask_cmplt_epi32_mask(valid, costs, _mm512_set1_epi32(list[limit - 1].d - base));
+            }
+            // The worst retained score can only decrease once full.
+            // Recheck survivors in order so equal scores keep their place.
+            while (mask) {
+                int j = i + first_set32(mask);
+                add_item(base + weight[j], s ^ H[j], a, b, c < 0 ? j : c, c < 0 ? -1 : j);
+                mask &= mask - 1;
+            }
+        }
+    }
+#endif
+    // The ordered basis and pivot costs are shared by all verified passes.
+    __attribute__((noinline)) void prepare(const Compact &w, const i8 *q, int requested) {
+        keep = offers(w, requested);
         int n = w.n, k = w.k, d = n - k;
         assert(!w.r && d <= 32 && w.anchor);
-        limit = effort == 0 ? 8 : effort == 1 ? 24 : 64;
-        used = 0;
-        int x = w.seam[w.location[0] >> 4];
-        for (int i = 0; i < k; i++) {
-            x = (x & 4095) * 2;
-            x += parity(x & w.g[0]) ^ (i == 0);
-            imp[i] = parity(x & w.g[1]);
-        }
-        int z = 0;
-        __builtin_memset(H, 0, sizeof H);
-        for (int j = 0; j < k; j++)
-            if ((w.location[j] & 15) == 3) {
-                u32 m = 1u << z++;
-                H[w.next(w.location[j] >> 4)] = m;
-                for (int i = 0; i < k; i++)
-                    H[w.location[i] >> 4] |= m & -u32(imp[j < i ? j + k - i : j - i]);
-            }
-        assert(z == d);
+        w.columns(raw, weight);
         __builtin_memset(counts, 0, sizeof counts);
         for (int i = 0; i < n; i++) {
             counts[1 + std::abs(q[i])]++;
@@ -1361,10 +1574,10 @@ struct Osd {
             order[counts[std::abs(q[i])]++] = i;
         __builtin_memset(basis, 0, sizeof basis);
         int r = 0, f = 0;
-        u32 sy = 0;
+        sy = 0;
         for (int i = 0; i < n; i++) {
             int p = order[i];
-            u32 a = H[p], b = 0;
+            u32 a = raw[p], b = 0;
             while (a) {
                 int h = first_set32(a);
                 if (!basis[h]) {
@@ -1378,9 +1591,11 @@ struct Osd {
                 a ^= basis[h];
                 b ^= coeff[h];
             }
-            if (!a)
+            if (!a) {
+                H[f] = b;
+                weight[f] = std::abs(q[p]);
                 freepos[f++] = p;
-            H[p] = b;
+            }
             sy ^= b & -u32(hard[p]);
         }
         assert(r == d && f == k);
@@ -1391,75 +1606,118 @@ struct Osd {
                 value[h][i] = value[h][i & (i - 1)] + (l < d ? std::abs(q[pivot[l]]) : 0);
             }
         }
-        auto add = [&](int base, u32 s, int a = -1, int b = -1, int c = -1, int e = -1) {
-            int cost = base + value[0][s & 255] + value[1][s >> 8 & 255] + value[2][s >> 16 & 255] +
-                       value[3][s >> 24];
-            put({cost, s, a, b, c, e});
-        };
-        add(0, sy);
-        int width = smaller(k, effort == 0   ? 12
-                               : effort == 1 ? 20
-                               : effort == 2 ? 28
-                               : effort == 3 ? 96
-                                             : 44);
-        int quartic = effort == 3 ? 42 : 22;
-
-        auto cut = [&](int cost) { return used == limit && cost >= list[used - 1].d; };
-        for (int i = 0; i < k; i++) {
-            int a = freepos[i], u = std::abs(q[a]);
-            if (cut(u))
-                break;
-            add(u, sy ^ H[a], a);
-            for (int j = i + 1; j < width; j++) {
-                int b = freepos[j], v = u + std::abs(q[b]);
-                if (cut(v))
+#ifdef __AVX512BW__
+        make_tables();
+#endif
+        used = 0;
+    }
+    __attribute__((noinline)) bool run(const Compact &w, Check &ck, int effort) {
+        const int k = w.k;
+        // The verified search bounds triples and quadruples by the sum
+        // of their reliability ranks. Try pairs first, then remember the
+        // first offer since the wider pass includes the same pairs.
+        const bool progressive = ck.policy == Policy::Verify;
+        const bool extended = progressive || w.n - k > tight;
+        constexpr int spans[] = {68, 80, 88, 96}, fourths[] = {0, 0, 52, 68};
+        constexpr int widths[] = {12, 20, 28, 96};
+        const int span = extended ? spans[effort] : widths[effort];
+        // With 25 to 32 checks many close contenders need three or
+        // four free positions. Extend only the last verified pass.
+        const bool widen = progressive && effort == DEEP && w.n - k > tight;
+        const int triples = widen ? 144 : span;
+        const int fourth = widen ? 80 : extended ? fourths[effort] : (effort == DEEP ? 42 : 0);
+        const int budget = extended ? offers(w, effort) : effort == ULTRA_FAST ? 8 : effort == FAST ? 24 : 64;
+        const int prev = progressive && effort ? spans[effort - 1] : 0;
+        const int prev4 = progressive && effort ? fourths[effort - 1] : 0;
+        bool pairs = progressive && effort == ULTRA_FAST;
+        for (;;) {
+            // Keep the requested tier's full prefix on every verified pass.
+            // Adding subsets can only push a discarded item further back.
+            limit = pairs || ck.policy == Policy::Best ? 1 : progressive ? keep : budget;
+            assert(limit > 0 && limit <= 64);
+            if (!prev) {
+                used = 0;
+                add_item(0, sy);
+            }
+            auto cut = [&](int cost) { return used == limit && cost >= list[used - 1].d; };
+            for (int i = 0; i < k; i++) {
+                int u = weight[i];
+                if (cut(u))
                     break;
-                add(v, sy ^ H[a] ^ H[b], a, b);
-                if (effort < 1)
-                    continue;
-                for (int l = j + 1; l < width; l++) {
-                    int c = freepos[l], cost = v + std::abs(q[c]);
-                    if (cut(cost))
+                u32 one = sy ^ H[i];
+                if (!prev)
+                    add_item(u, one, i);
+                for (int j = i + 1; j < smaller(k, span); j++) {
+                    int v = u + weight[j];
+                    if (cut(v))
                         break;
-                    add(cost, sy ^ H[a] ^ H[b] ^ H[c], a, b, c);
-                    if (effort < 3)
+                    u32 two = one ^ H[j];
+                    if (j >= prev)
+                        add_item(v, two, i, j);
+                    if (pairs || (!extended && effort == ULTRA_FAST))
                         continue;
-                    for (int h = l + 1; h < smaller(width, quartic); h++) {
-                        int e = freepos[h], cost4 = cost + std::abs(q[e]);
-                        if (cut(cost4))
+                    int third = extended ? triples - i - j : span;
+                    for (int l = j + 1; l < smaller(k, third); l++) {
+                        int cost = v + weight[l];
+                        if (cut(cost))
                             break;
-                        add(cost4, sy ^ H[a] ^ H[b] ^ H[c] ^ H[e], a, b, c, e);
+#ifdef __AVX512BW__
+                        // Only batch triples once no fourth change can follow.
+                        if ((extended ? 2 * l + 1 + i + j : l + 1) >= fourth) {
+                            final_bits(bounded_max(l, prev - i - j), smaller(k, third), v, two, i, j);
+                            break;
+                        }
+#endif
+                        u32 three = two ^ H[l];
+                        if (i + j + l >= prev)
+                            add_item(cost, three, i, j, l);
+                        int end = extended ? fourth - i - j - l : fourth;
+                        int start = bounded_max(l + 1, prev4 - i - j - l);
+#ifdef __AVX512BW__
+                        if (start + 8 <= smaller(k, end)) {
+                            final_bits(start, smaller(k, end), cost, three, i, j, l);
+                            continue;
+                        }
+#endif
+                        for (int h = start; h < smaller(k, end); h++) {
+                            int cost4 = cost + weight[h];
+                            if (cut(cost4))
+                                break;
+                            add_item(cost4, three ^ H[h], i, j, l, h);
+                        }
                     }
                 }
             }
-        }
-        for (int j = 0; j < used && ck.st.calls < limit; j++) {
-            auto a = list[j];
-            auto toggle = [&]() {
-                for (int i : {a.a, a.b, a.c, a.e})
-                    if (i >= 0)
-                        hard[i] ^= 1;
-                for (u32 b = a.mask; b; b &= b - 1)
-                    hard[pivot[first_set32(b)]] ^= 1;
-            };
-            toggle();
-            u8 msg[N / 8];
-            bool valid = w.inverse<true>(hard, msg);
-            assert(valid);
-            (void)valid;
-            toggle();
-            if (ck.verify(msg, a.d))
-                return true;
+            for (int j = 0; j < used && ck.calls < budget; j++) {
+                const auto &a = list[j];
+                auto toggle = [&]() {
+                    for (int i : {a.a, a.b, a.c, a.e})
+                        if (i >= 0)
+                            hard[freepos[i]] ^= 1;
+                    for (u32 b = a.mask; b; b &= b - 1)
+                        hard[pivot[first_set32(b)]] ^= 1;
+                };
+                toggle();
+                u8 msg[N / 8];
+                bool valid = w.inverse<true>(hard, msg);
+                assert(valid);
+                (void)valid;
+                toggle();
+                if (ck.verify(msg, pairs ? -1 : a.d, pairs))
+                    return true;
+            }
+            if (!pairs)
+                break;
+            pairs = false;
         }
         return false;
     }
 };
 static_assert(sizeof(Osd) <= 19456);
 
-#ifdef __SSSE3__
-
 static __attribute__((noinline)) int entering(const Compact &w, const i8 *q) {
     int x = 0, i = 0;
+#ifdef __SSSE3__
     // Each negative LLR contributes the corresponding 12-bit seam column.
     // XOR across the eight word lanes before the short scalar tail.
     auto a = _mm_setzero_si128();
@@ -1474,23 +1732,33 @@ static __attribute__((noinline)) int entering(const Compact &w, const i8 *q) {
     a = _mm_xor_si128(a, _mm_srli_si128(a, 4));
     a = _mm_xor_si128(a, _mm_srli_si128(a, 2));
     x = _mm_extract_epi16(a, 0);
+#elif defined(__ARM_NEON) || defined(__wasm_simd128__)
+    using Signs = i8 __attribute__((vector_size(8)));
+    using Columns = u16 __attribute__((vector_size(16)));
+    Columns sum{};
+    for (; i + 8 <= w.n; i += 8) {
+        Signs signs;
+        Columns rows;
+        __builtin_memcpy(&signs, q + i, sizeof signs);
+        __builtin_memcpy(&rows, w.seam + i, sizeof rows);
+        sum ^= rows & __builtin_convertvector(signs >> 7, Columns);
+    }
+    u64 halves[2];
+    __builtin_memcpy(halves, &sum, sizeof sum);
+    u64 a = halves[0] ^ halves[1];
+    a ^= a >> 32;
+    x = u16(a ^ (a >> 16));
+#endif
     for (; i < w.n; i++)
         x ^= w.seam[i] & -int(q[i] < 0);
     return x;
 }
 
-#else
-#define entering(w, q) 0
-#endif
-
 // Each leg has both endpoint taps. Invert the right half from the
 // tail-biting end register, independently of the forward recurrence.
-static __attribute__((noinline)) CONTROL bool two(const Compact &w, const u8 *h, u8 *msg, int x) {
-#ifndef __SSSE3__
-    for (int i = 0; i < w.n; i++)
-        x ^= w.seam[i] & -int(h[i]);
-#endif
-    int y = x, bad = 0, c = 0;
+// Use the same target as parity() and next() so both stay inline.
+static __attribute__((noinline)) bool two(const Compact &w, const u8 *h, u8 *msg, int x) {
+    int y = x, c = 0;
     __builtin_memset(msg, 0, (w.t + 7) / 8);
     const int half = w.t / 2;
     unsigned a_out = 0, b_out = 0;
@@ -1505,10 +1773,9 @@ static __attribute__((noinline)) CONTROL bool two(const Compact &w, const u8 *h,
         x |= h[p] ^ parity(x & f);
         int z = h[q] ^ parity(y & g);
         y |= z << w.v;
-        if ((a & 3) == 3)
-            bad |= h[w.next(p)] ^ parity(x & w.g[1]);
-        if ((b & 3) == 3)
-            bad |= h[w.next(q)] ^ parity(y & w.g[1]);
+        if (((a & 3) == 3 && h[w.next(p)] != parity(x & w.g[1])) ||
+            ((b & 3) == 3 && h[w.next(q)] != parity(y & w.g[1])))
+            return false;
         c ^= (w.col[i] & -(x & 1)) ^ (w.col[j] & -(y & 1));
         a_out = (a_out >> 1) | ((x & 1) << 7);
         b_out = b_out * 2 + (y & 1);
@@ -1527,18 +1794,18 @@ static __attribute__((noinline)) CONTROL bool two(const Compact &w, const u8 *h,
         int a = w.location[half], p = a >> 4;
         x = (x & w.mask) * 2;
         x |= h[p] ^ parity(x & w.g[!(a & 1)]);
-        if ((a & 3) == 3)
-            bad |= h[w.next(p)] ^ parity(x & w.g[1]);
+        if ((a & 3) == 3 && h[w.next(p)] != parity(x & w.g[1]))
+            return false;
         c ^= w.col[half] & -(x & 1);
         msg[half / 8] |= (x & 1) << (half % 8);
     }
     if (w.k % 8)
         msg[w.k / 8] &= (1 << (w.k % 8)) - 1;
-    return !(bad | c | ((x & w.mask) ^ y));
+    return !c && (x & w.mask) == y;
 }
 
 static __attribute__((noinline)) bool greedy(const Compact &w, Check &ck, const i8 *q) {
-    u8 hard[N], msg[N / 8];
+    u8 hard[max_bits], msg[max_bits / 8];
     // An erasure cannot certify an error-free hard slice.
     int i = 0;
     for (; i + 8 <= w.n; i += 8) {
@@ -1555,8 +1822,8 @@ static __attribute__((noinline)) bool greedy(const Compact &w, Check &ck, const 
             return false;
         hard[i] = q[i] < 0;
     }
-    return (w.m == 2 ? two(w, hard, msg, entering(w, q)) : w.inverse<true>(hard, msg)) &&
-           ck.verify(msg, 0, true);
+    const int x = entering(w, q);
+    return (w.m == 2 ? two(w, hard, msg, x) : w.inverse<true>(hard, msg, x)) && ck.verify(msg, 0, true);
 }
 static __attribute__((noinline)) CONTROL bool wide(const Compact &w, Check &check, const i8 *q, u8 *mem,
                                                    int e) {
@@ -1565,43 +1832,6 @@ static __attribute__((noinline)) CONTROL bool wide(const Compact &w, Check &chec
 }
 namespace compact {
 
-// The signed kernels store metric m as m-128. Adding a nonnegative
-// branch uses a saturating subtraction of its negated cost. The maximum
-// byte is a permanent infinity, also during normalization.
-#if defined(__ARM_NEON) || defined(__wasm_simd128__)
-constexpr int signbit8 = 128;
-#else
-constexpr int signbit8 = 0;
-#endif
-inline int metric(u8 a) { return a ^ signbit8; }
-struct alignas(16) Branch {
-    u8 tab[16];
-    int mag;
-    void set(const Obs &o) {
-        // Keep the complementary costs summing to mag even on hard inputs.
-        // Quantize independent leg weights. Every complement now sums to
-        // exactly mag, including half-unit ties and punctured legs.
-        int weight[4], zero = 0;
-        mag = 0;
-        for (int i = 0; i < 4; i++) {
-            int x = o.ll[i], a = std::abs(x);
-            int m = o.mag <= 127 ? a : (a * 124 + o.mag / 2) / o.mag;
-            mag += m;
-            weight[i] = x < 0 ? -m : m;
-            if (x < 0)
-                zero += m;
-        }
-        int c[16];
-        c[0] = zero;
-        for (int b = 1; b < 16; b *= 2)
-            for (int i = 0; i < b; i++)
-                c[i + b] = c[i] + weight[first_set32(b)];
-        for (int i = 0; i < 16; i++) {
-            int v = c[i];
-            tab[i] = signbit8 ? -v : v;
-        }
-    }
-};
 struct alignas(64) Row {
     int h;
     const u8 *sym, *hi;
@@ -1612,6 +1842,24 @@ struct alignas(64) Row {
     // One fork mask per 64 states, plus the cost of the runner-up.
     u64 *bits;
     u8 *alt;
+#ifdef __wasm_simd128__
+    using Block = decltype(wasm_i8x16_splat(0));
+    Block labels[2048 / 16];
+
+    void expand() {
+        // Every sweep uses the same half-state labels. Expand the two
+        // parts once so each swizzle needs only one contiguous load.
+        assert(h <= 2048 && h % 64 == 0);
+        for (int g = 0; g < h / 64; ++g) {
+            auto high = wasm_i8x16_splat(hi[g]);
+            for (int j = 0; j < 4; ++j) {
+                Block low;
+                __builtin_memcpy(&low, sym + 16 * j, sizeof low);
+                labels[4 * g + j] = low ^ high;
+            }
+        }
+    }
+#endif
 };
 #ifdef __AVX512BW__
 inline void unzip(Z a, Z b, Z &even, Z &odd) {
@@ -1634,6 +1882,11 @@ inline void store32(void *p, __m256i a) { _mm256_store_si256((__m256i *)p, a); }
 // No scalar fork processing inside the SIMD loop. Write a compact mask,
 // then visit set bits in canonical state order after the row is complete.
 template <bool back, bool emit = false>
+#if defined(__clang__) && defined(__ARM_NEON)
+// Keep the branch table by reference. Promoting its fields to vector
+// arguments forces callers to save them across sweeps.
+__attribute__((used))
+#endif
 __attribute__((noinline)) void sweep(const Row &t, const Branch &o, const u8 *__restrict a,
                                      u8 *__restrict z) {
 
@@ -1744,9 +1997,7 @@ __attribute__((noinline)) void sweep(const Row &t, const Branch &o, const u8 *__
                 l = wasm_v128_load(a + j);
                 r = wasm_v128_load(a + h + j);
             }
-            auto x = wasm_i8x16_swizzle(
-                     tab, wasm_v128_xor(wasm_v128_load(sym + (j & 63)), wasm_i8x16_splat(t.hi[j / 64]))),
-                 y = wasm_i8x16_sub(mag, x);
+            auto x = wasm_i8x16_swizzle(tab, t.labels[j / 16]), y = wasm_i8x16_sub(mag, x);
             auto p = wasm_i8x16_sub_sat(l, x), q = wasm_i8x16_sub_sat(r, y);
             auto d = wasm_i8x16_sub_sat(l, y), e = wasm_i8x16_sub_sat(r, x);
             auto u = wasm_i8x16_min(p, q), v = wasm_i8x16_min(d, e);
@@ -1875,74 +2126,9 @@ __attribute__((noinline)) void sweep(const Row &t, const Branch &o, const u8 *__
 
 #endif
 }
-// Renormalize after a fixed number of rows. Keep saturated states dead.
-__attribute__((noinline)) inline int normalize(u8 *a, int n) {
-#ifdef __AVX512BW__
-    Z m = _mm512_set1_epi8(-1);
-    for (int i = 0; i < n; i += 64)
-        m = _mm512_min_epu8(m, _mm512_load_si512(a + i));
-    auto x = _mm256_min_epu8(_mm512_castsi512_si256(m), _mm512_extracti64x4_epi64(m, 1));
-    auto b = _mm_min_epu8(_mm256_castsi256_si128(x), _mm256_extracti128_si256(x, 1));
-    int off = _mm_extract_epi16(
-        _mm_minpos_epu16(_mm_min_epu8(_mm_and_si128(b, _mm_set1_epi16(255)), _mm_srli_epi16(b, 8))), 0);
-    if (off)
-        for (int i = 0; i < n; i += 64) {
-            Z x = _mm512_load_si512(a + i);
-            _mm512_store_si512(a + i,
-                               _mm512_mask_sub_epi8(x, _mm512_cmpneq_epi8_mask(x, _mm512_set1_epi8(-1)), x,
-                                                    _mm512_set1_epi8(off)));
-        }
-#elif defined(__ARM_NEON)
-    auto m = vdupq_n_s8(127);
-    for (int i = 0; i < n; i += 16)
-        m = vminq_s8(m, vld1q_s8((i8 *)a + i));
-    int off = 128 + vminvq_s8(m);
-    if (off)
-        for (int i = 0; i < n; i += 16) {
-            auto x = vld1q_s8((i8 *)a + i);
-            vst1q_s8((i8 *)a + i, vbslq_s8(vceqq_s8(x, vdupq_n_s8(127)), x, vsubq_s8(x, vdupq_n_s8(off))));
-        }
-#elif defined(__wasm_simd128__)
-    auto m = wasm_i8x16_splat(127);
-    for (int i = 0; i < n; i += 16)
-        m = wasm_i8x16_min(m, wasm_v128_load(a + i));
-    m = wasm_i8x16_min(m, wasm_i64x2_shuffle(m, m, 1, 0));
-    m = wasm_i8x16_min(m, wasm_i32x4_shuffle(m, m, 1, 0, 3, 2));
-    m = wasm_i8x16_min(m, wasm_i16x8_shuffle(m, m, 1, 0, 3, 2, 5, 4, 7, 6));
-    int off = 128 + smaller<int>(wasm_i8x16_extract_lane(m, 0), wasm_i8x16_extract_lane(m, 1));
-    if (off)
-        for (int i = 0; i < n; i += 16) {
-            auto x = wasm_v128_load(a + i);
-            wasm_v128_store(a + i, wasm_v128_bitselect(x, wasm_i8x16_sub(x, wasm_i8x16_splat(off)),
-                                                       wasm_i8x16_eq(x, wasm_i8x16_splat(127))));
-        }
-#elif defined(__SSSE3__)
-    auto m = _mm_set1_epi8(-1);
-    for (int j = 0; j < n; j += 16)
-        m = _mm_min_epu8(m, _mm_load_si128((__m128i *)(a + j)));
-    auto l = _mm_min_epu8(_mm_and_si128(m, _mm_set1_epi16(255)), _mm_srli_epi16(m, 8));
-    int off = _mm_extract_epi16(_mm_minpos_epu16(l), 0);
-    if (off)
-        for (int j = 0; j < n; j += 16) {
-            auto u = _mm_load_si128((__m128i *)(a + j));
-            auto shift = _mm_andnot_si128(_mm_cmpeq_epi8(u, _mm_set1_epi8(-1)), _mm_set1_epi8(off));
-            _mm_store_si128((__m128i *)(a + j), _mm_sub_epi8(u, shift));
-        }
-#else
-    int off = 255;
-    for (int i = 0; i < n; i++)
-        off = smaller(off, int(a[i]));
-    if (off)
-        for (int i = 0; i < n; i++)
-            if (a[i] != 255)
-                a[i] -= off;
-#endif
-    return off;
-}
 
-// Bidirectional midpoint splitting. Every sweep updates every register.
-// A compact cut retains both directed prices, allowing either child to
-
+// Bidirectional midpoint splitting. Each cut stores both directed prices
+// so the two adjacent intervals can start from the same frontier.
 struct Solver {
     const Compact &w;
     Check &ck;
@@ -1968,19 +2154,38 @@ struct Solver {
     Mark *mark;
     int layers, cut = 0, step = 8, limit, used = 0, high, list, budget, beam;
     Row kernel{};
+    Branch *cache = nullptr;
     int index(int i) const {
         int a = i + cut;
         return a >= w.t ? a - w.t : a;
     }
     int tick(int g) const { return g * w.t / layers; }
     template <bool back> __attribute__((noinline)) CONTROL void sweep(u8 *&x, u8 *&tmp, int a, int z) {
+        // The 4096-state solver shares its eight-tick frontier between
+        // the first and last passes, including deferred compact lists.
+        const int norm_mask = w.v == 12 ? 7 : norm_period(w) - 1;
         for (int i = a; i < z; i++) {
             int t = index(back ? z - 1 - (i - a) : i);
-            Branch o;
-            o.set(w.at(t, q));
-            compact::sweep<back>(kernel, o, x, tmp);
+            if (cache)
+                compact::sweep<back>(kernel, cache[t], x, tmp);
+            else {
+                Branch o;
+                const auto obs = w.at(t, q);
+                if (w.m == 2 && obs.mag <= 127) {
+                    // Without rescaling, the four two-leg costs are exact.
+                    const int l = obs.ll[0], r = obs.ll[1], zero = (obs.mag - l - r) / 2;
+                    constexpr int sign = signbit8 ? -1 : 1;
+                    const u8 table[] = {u8(sign * zero), u8(sign * (zero + l)), u8(sign * (zero + r)),
+                                        u8(sign * (obs.mag - zero))};
+                    o.mag = obs.mag;
+                    for (int j = 0; j < 16; j += 4)
+                        __builtin_memcpy(o.tab + j, table, 4);
+                } else
+                    o.set(obs);
+                compact::sweep<back>(kernel, o, x, tmp);
+            }
             swap_values(x, tmp);
-            if (((i - a) & 7) == 7)
+            if (((i - a) & norm_mask) == norm_mask)
                 normalize(x, w.s);
         }
     }
@@ -2017,7 +2222,11 @@ struct Solver {
 #endif
     }
     __attribute__((noinline)) static int extract(const u8 *a, const u8 *b, int n, int bound, Mark *dst,
+#ifdef __wasm_simd128__
+                                                 int cap, bool keep_prefix = true) {
+#else
                                                  int cap) {
+#endif
         int cnt = 0;
 #ifdef __AVX512BW__
         if (bound < 255) {
@@ -2037,8 +2246,13 @@ struct Solver {
         }
 #elif defined(__wasm_simd128__) || defined(__ARM_NEON)
         if (bound < 255) {
-            for (int i = 0; i < n; i += 64) {
 #ifdef __wasm_simd128__
+            // A dense cut can require several narrower retries. Count the
+            // selected states before gathering their prices. The final cut
+            // still needs the first cap entries even when more states tie.
+            u64 masks[4096 / 64];
+            int blocks = 0;
+            for (int i = 0; i < n; i += 64) {
                 u64 mask = 0;
                 auto bias = wasm_i8x16_splat(-128);
                 for (int k = 0; k < 64; k += 16) {
@@ -2046,7 +2260,19 @@ struct Solver {
                                                 wasm_v128_xor(wasm_v128_load(b + i + k), bias));
                     mask |= u64(wasm_i8x16_bitmask(wasm_u8x16_le(s, wasm_i8x16_splat(bound)))) << k;
                 }
+                masks[blocks++] = mask;
+                cnt += __builtin_popcountll(mask);
+                if (cnt > cap) {
+                    if (!keep_prefix)
+                        return cap + 1;
+                    break;
+                }
+            }
+            cnt = 0;
+            for (int i = 0; i < blocks * 64; i += 64) {
+                u64 mask = masks[i / 64];
 #else
+            for (int i = 0; i < n; i += 64) {
                 const uint8x16_t wt = {1, 2, 4, 8, 16, 32, 64, 128, 1, 2, 4, 8, 16, 32, 64, 128};
                 auto get = [&](int k) {
                     auto bias = vdupq_n_u8(128);
@@ -2120,7 +2346,11 @@ struct Solver {
             int available = smaller(limit - used - packed, slots - used) - (layers - made - 1);
             assert(available > 0);
             int room = smaller(available, cap);
+#ifdef __wasm_simd128__
+            int count = extract(a, b, w.s, base + gap, mark + used, room, gap == 0);
+#else
             int count = extract(a, b, w.s, base + gap, mark + used, room);
+#endif
             if (count <= room || !gap) {
                 count = smaller(count, room);
                 assert(count);
@@ -2242,11 +2472,11 @@ struct Solver {
 #endif
         return total;
     }
-    __attribute__((noinline)) void split(int wrap, int tries, int starts) {
+    __attribute__((noinline)) void split(int wrap, int tries, int starts, int offset) {
         auto x = mem, y = x + w.s, tmp = y;
         int best = Inf;
         int span = smaller(w.t - 1, 2 * wrap);
-        int start = (anchor() + w.t - span / 2) % w.t;
+        int start = (anchor() + offset + w.t - span / 2) % w.t;
         cut = start;
         int chosen = 0, nr = 0, base = 0;
 
@@ -2559,7 +2789,7 @@ struct Solver {
             return false;
         for (int low = 0; low <= high; low += 32) {
             int top = smaller(high, low + 31), stop = top, n = 0;
-            int cap = list - (save ? save->count : ck.st.calls);
+            int cap = list - (save ? save->count : ck.calls);
             if (cap <= 0)
                 return false;
             for (int r = 0; r < K && budget > 0; r++) {
@@ -2623,10 +2853,19 @@ struct Solver {
     }
     __attribute__((noinline)) bool run(int e, Deferred *save = nullptr) {
         int starts = 8, wrap = smaller(w.t / 2, 84), tries = smaller(12, 22300 / w.s - 2);
+        // Reserve the tail of scratch for deferred messages on long rings.
+        if (w.n <= 512 && w.t * sizeof(Branch) <= BOBCAT_SCRATCH_MAX_LOW_RAM_32K_BYTES - Bytes) {
+            cache = reinterpret_cast<Branch *>(mem + Bytes);
+            for (int j = 0; j < w.t; j++)
+                cache[j].set(w.at(j, q));
+        }
         kernel.h = w.s / 2;
         kernel.sym = w.sym;
         kernel.hi = w.hi;
-        list = e == 0 ? 8 : e == 1 ? 16 : e == 2 ? 32 : 64;
+#ifdef __wasm_simd128__
+        kernel.expand();
+#endif
+        list = ck.policy == Policy::Best ? 1 : 8 << e;
         budget = 30000;
         high = 80;
         beam = Width;
@@ -2673,6 +2912,16 @@ struct Solver {
             starts = smaller(beam, 16);
             budget = e == 1 ? 5000 : 12000;
         }
+        int offset = 0;
+        if (w.sparse_pair() && ck.policy == Policy::Verify) {
+            // Cover more starting states on short lists. Longer lists
+            // need the room for alternate paths from each state.
+            constexpr int roots[] = {16, 16, 4, 8};
+            starts = roots[e];
+            offset = e * w.t / 4;
+            if (e == ULTRA_FAST || e == DEEP)
+                wrap = w.t / 4;
+        }
         assert(tries >= 2 && tries <= 32 && wrap >= 0 && step >= 6 && step <= 8 && starts >= 1 && list >= 1 &&
                beam >= 1 && high >= 0);
         if (w.t > 390)
@@ -2683,7 +2932,7 @@ struct Solver {
         row = (Layer *)(mem + Bytes - sizeof(Layer) * MaxL);
         mark = (Mark *)(mem + 3 * w.s);
         limit = 3430;
-        split(wrap, tries, starts);
+        split(wrap, tries, starts, offset);
         nodes = (Node *)mem;
         K = row[0].n;
         __builtin_memmove(mem, mark, 4 * used);
@@ -2725,7 +2974,7 @@ struct Solver {
         if (enumerate(*(Lists *)temp))
             return true;
         // The 4096-state first and last stages build the same graph.
-        if (save && ck.st.calls == list) {
+        if (save && ck.calls == list) {
             list = 64;
             budget = allowance;
             enumerate(*(Lists *)temp, save);
@@ -2743,14 +2992,15 @@ struct Direct {
     Check &check;
     const i8 *q;
     u8 *mem;
-    int s = w.s, len = w.t, cut = 0, K = smaller(256, smaller(s, 24 * (4096 / s)));
+    int s = w.s, len = w.t, cut = 0, K;
     int density = 0, high, ne, dropped = 0;
+    int norm_mask = norm_period(w) - 1;
     Row row{};
     u16 *rank, *offset, *ends, *hist;
     u8 *charge, *terminal, *planes, *sites;
     u32 *events;
     static bool fits(const Compact &w) {
-        int k = smaller(256, smaller(w.s, 24 * (4096 / w.s)));
+        int k = seam_count(w, DEEP);
         // Common storage plus the bounded_max of the collection and linking peaks.
         int common = 2 * k + 2 * ((w.t + 32) & ~31) + ((w.t + 7) / 8) * w.s;
         return !w.r && w.s <= 512 && w.t <= 128 &&
@@ -2759,7 +3009,12 @@ struct Direct {
                    24192;
     }
     int index(int i) const { return (i + cut) % len; }
-    __attribute__((noinline)) CONTROL void get(Branch &b, int i) const { b.set(w.at(index(i), q)); }
+#if BOBCAT_FEC_TU_ISA == 4 && defined(__clang__)
+    __attribute__((always_inline))
+#else
+    __attribute__((noinline)) CONTROL
+#endif
+    void get(Branch &b, int i) const { b.set(w.at(index(i), q)); }
     static int mass(const u8 *a, const u8 *b, int n) { return Solver::mass(a, b, n); }
     bool choose(Arena a, int cuts, int warm, int span) {
         auto x = a.take<u8>(s), y = a.take<u8>(s);
@@ -2777,7 +3032,7 @@ struct Direct {
             get(b, i < 0 ? len + i : i);
             sweep<false>(row, b, x, y);
             swap_values(x, y);
-            if ((i & 7) == 7 && normalize(x, s) == 255)
+            if ((i & norm_mask) == norm_mask && normalize(x, s) == 255)
                 return false;
         }
         __builtin_memset(x, signbit8, s);
@@ -2788,7 +3043,7 @@ struct Direct {
             get(b, i);
             sweep<true>(row, b, x, y);
             swap_values(x, y);
-            if (!(i & 7) && normalize(x, s) == 255)
+            if (!(i & norm_mask) && normalize(x, s) == 255)
                 return false;
             if (i != (j - 1) * span / (cuts - 1))
                 continue;
@@ -2856,7 +3111,7 @@ struct Direct {
             get(b, i);
             sweep<false>(row, b, x, y);
             swap_values(x, y);
-            int off = (i & 7) == 7 ? normalize(x, s) : 0;
+            int off = (i & norm_mask) == norm_mask ? normalize(x, s) : 0;
             if (off == 255)
                 return -1;
             offset[i + 1] = offset[i] + off;
@@ -2944,6 +3199,8 @@ struct Direct {
                 Branch b;
                 get(b, i);
                 sweep<false>(row, b, l, l + s);
+                if ((i & norm_mask) == norm_mask)
+                    normalize(l + s, s);
             }
             for (int i = top - 1; i >= start; i--) {
                 int target = K + (3990 - K) * (2 * len + 7 * (len - i)) / (10 * len);
@@ -2982,7 +3239,7 @@ struct Direct {
                 }
                 ends[i] = ne;
                 swap_values(x, y);
-                if (!(i & 7) && i)
+                if (!(i & norm_mask) && i)
                     bo += normalize(x, s);
             }
             top = start;
@@ -3063,8 +3320,9 @@ struct Direct {
         Frame path[128];
     };
     static_assert(sizeof(Search) <= 1856);
-    __attribute__((noinline)) CONTROL bool search(Search &z) {
-        int count = 0, work = 160000;
+    __attribute__((noinline)) CONTROL bool search(Search &z, int e) {
+        const int cap = check.policy == Policy::Best ? 1 : 64;
+        int count = 0, work = work_budget[e];
         int width = high <= 62 ? 126 : 53;
         for (int lo = 0; lo <= high; lo += width) {
             int end = smaller(lo + width - 1, high);
@@ -3088,7 +3346,7 @@ struct Direct {
                     }
                     if (d <= end) {
                         if (id == h && d >= lo) {
-                            int slot = count < 64 ? count++ : z.order[63];
+                            int slot = count < cap ? count++ : z.order[cap - 1];
                             auto &c = z.c[slot];
                             c.d = d;
                             c.state = rank[h];
@@ -3105,8 +3363,8 @@ struct Direct {
                                 j--;
                             }
                             z.order[j] = slot;
-                            if (count == 64)
-                                end = z.c[z.order[63]].d - 1;
+                            if (count == cap)
+                                end = z.c[z.order[cap - 1]].d - 1;
                         }
                     }
                     if (!depth)
@@ -3131,16 +3389,17 @@ struct Direct {
                 assert(x == c.state);
                 if (check.verify(msg, c.d))
                     return true;
-                if (check.st.calls == 64)
+                if (check.calls == cap)
                     return false;
             }
-            if (work < 0 || count == 64)
+            if (work < 0 || count == cap)
                 return false;
             count = 0;
         }
         return false;
     }
-    __attribute__((noinline)) bool run() {
+    __attribute__((noinline)) bool run(int e) {
+        K = seam_count(w, e);
         int span = len - 1, warm = len / 2, sum = 0, mx = -1;
         for (int i = 0; i < len + w.v - 1; i++) {
             sum += smaller(127, w.at(i % len, q).mag);
@@ -3154,6 +3413,9 @@ struct Direct {
         row.h = s / 2;
         row.sym = w.sym;
         row.hi = w.hi;
+#ifdef __wasm_simd128__
+        row.expand();
+#endif
         Arena a{mem, 24192};
         rank = a.take<u16>(K);
         ends = a.take<u16>(len + 1);
@@ -3175,7 +3437,7 @@ struct Direct {
         memroot = a.take<u16>(K);
         link(a);
         assert((u8 *)events >= mem + a.used + sizeof(Search));
-        return search(*(Search *)(mem + a.used));
+        return search(*(Search *)(mem + a.used), e);
     }
 };
 
@@ -3187,17 +3449,17 @@ static __attribute__((noinline)) bool begin_deferred(const Compact &w, Check &ch
 // Reliability-ordered triangular solve. The low half of each row is a
 // convolution window (pivot first). The high half carries the entering
 // register and RHS. XOR elimination never widens the window.
-static __attribute__((noinline)) bool mild(const Compact &w, Check &ck, const i8 *q, u8 *mem) {
+static __attribute__((noinline)) bool mild(const Compact &w, Check &ck, const i8 *q, u8 *mem, bool planned) {
     if (w.t <= w.v || w.period < w.n)
         return false;
     auto row = reinterpret_cast<u32 *>(mem);
-    auto next = reinterpret_cast<u16 *>(row + w.t);
-    u16 head[32]{};
+    auto next = row + w.t;
+    u32 head[32]{};
     u32 seam[12]{};
     memset(row, 0, w.t * sizeof(*row));
-    int rank = 0;
+    int rank = w.v;
     auto insert = [&](int j, u32 a) {
-        while (a & 65535) {
+        for (;;) {
             if (!row[j]) {
                 row[j] = a;
                 ++rank;
@@ -3222,26 +3484,36 @@ static __attribute__((noinline)) bool mild(const Compact &w, Check &ck, const i8
     };
     // Close the trellis before selecting independent observations.
     for (int b = 0; b < w.v; b++)
-        insert(w.t - 1 - b, 1u | (65536u << b));
+        row[w.t - 1 - b] = 1u | (65536u << b);
+
+    // Pack the one-based link and the signed observation together.
+    // One dependent load advances the list, newest observation first.
     int n = 0;
-    auto obs = next + w.n + 1;
-    for (int j = 0; j < w.t; ++j) {
-        int p = w.location[j] >> 4;
-        for (int f = w.location[j] & 15; f; f &= f - 1) {
-            int d = std::abs(int(q[p])) / 4;
-            obs[++n] = u16((j << 3) | (first_set32(f) << 1) | (q[p] < 0));
-            next[n] = head[d];
-            head[d] = n;
-            p = w.next(p);
+    auto push = [&](int p, int code) {
+        int x = q[p], d = std::abs(x) / 4;
+        next[++n] = head[d];
+        head[d] = (n << 16) | code | (x < 0);
+    };
+    if (planned && w.fits_order()) {
+        auto order = w.location + w.t;
+        for (int i = 0; i < w.n; ++i)
+            push(order[2 * i + 1], order[2 * i]);
+    } else {
+        for (int j = 0; j < w.t; ++j) {
+            int p = w.location[j] >> 4;
+            for (int f = w.location[j] & 15; f; f &= f - 1) {
+                push(p, (j << 3) | (first_set32(f) << 1));
+                p = w.next(p);
+            }
         }
     }
     for (int d = 31; d >= 0 && rank < w.t + w.v; --d) {
-        for (int i = head[d]; i && rank < w.t + w.v; i = next[i]) {
-            int j = obs[i] >> 3;
-            u32 a = w.g[(obs[i] >> 1) & 3];
+        for (u32 i = head[d]; i && rank < w.t + w.v; i = next[i >> 16]) {
+            int j = u16(i) >> 3;
+            u32 a = w.g[(i >> 1) & 3];
             if (j < w.v)
                 a = (a & ((2u << j) - 1)) | ((a >> (j + 1)) << 16);
-            insert(j, a | (u32(obs[i]) << 31));
+            insert(j, a | (i << 31));
         }
     }
     if (rank != w.t + w.v)
@@ -3264,22 +3536,57 @@ static __attribute__((noinline)) bool mild(const Compact &w, Check &ck, const i8
 static __attribute__((noinline)) CONTROL bool low(const Compact &w, Check &check, const i8 *q, u8 *mem,
                                                   int e) {
 
-    if (e == 0 && compact::Direct::fits(w))
-        return compact::Direct{w, check, q, mem}.run();
+    // Keep the full first list for callbacks and masks. For an unconstrained
+    // best proposal, scale both the seam count and work by the requested tier.
+    if ((e == 0 || check.policy == Policy::Best) && compact::Direct::fits(w)) {
+        if (compact::Direct{w, check, q, mem}.run(check.policy == Policy::Best ? e : DEEP))
+            return true;
+        if (e == 0)
+            return false;
+    }
     return compact::Solver{w, check, q, mem}.run(e);
 }
 static __attribute__((noinline)) bool tiny(const Compact &w, Check &ck, const i8 *q, u8 *mem, int e) {
     struct Score {
         int d, word;
     };
-    auto list = (Score *)mem;
-    int count = 0, cap = e == 0 ? 8 : e == 1 ? 24 : 64;
-    for (int i = 0; i < (1 << w.k); i++) {
-        u8 msg[2] = {u8(i), u8(i >> 8)}, cw[N / 8];
+    // For column c, message i contributes q or -q according to the
+    // parity of i & c. A Walsh transform sums those contributions for
+    // all messages, including every copy of a repeated observation.
+    struct Table {
+        int corr[1 << 12];
+        u16 column[max_bits];
+        Score list[64];
+    };
+    static_assert(sizeof(Table) <= BOBCAT_SCRATCH_MAX_LOW_RAM_32K_BYTES);
+    auto &table = *reinterpret_cast<Table *>(mem);
+    auto list = table.list;
+    const int words = 1 << w.k;
+    __builtin_memset(table.column, 0, w.n * sizeof(u16));
+    for (int b = 0; b < w.k; b++) {
+        u8 msg[2]{}, cw[max_bits / 8];
+        flip(msg, b);
         w.encode(msg, cw);
-        int d = 0;
         for (int j = 0; j < w.n; j++)
-            d += bounded_max(0, bit(cw, j) ? int(q[j]) : -int(q[j]));
+            table.column[j] |= bit(cw, j) << b;
+    }
+    auto a = table.corr;
+    __builtin_memset(a, 0, words * sizeof(int));
+    int mag = 0;
+    for (int j = 0; j < w.n; j++) {
+        a[table.column[j]] += q[j];
+        mag += std::abs(int(q[j]));
+    }
+    for (int h = 1; h < words; h *= 2)
+        for (int l = 0; l < words; l += 2 * h)
+            for (int j = l; j < l + h; j++) {
+                int x = a[j], y = a[j + h];
+                a[j] = x + y;
+                a[j + h] = x - y;
+            }
+    int count = 0, cap = e == 0 ? 8 : e == 1 ? 24 : 64;
+    for (int i = 0; i < words; i++) {
+        int d = (mag - a[i]) / 2;
         if (count == cap && list[count - 1].d <= d)
             continue;
         int j = count == cap ? cap - 1 : count++;
@@ -3289,7 +3596,7 @@ static __attribute__((noinline)) bool tiny(const Compact &w, Check &ck, const i8
         }
         list[j] = {d, i};
     }
-    for (int j = 0; j < count && ck.st.calls < cap; j++) {
+    for (int j = 0; j < count && ck.calls < cap; j++) {
         int x = list[j].word;
         u8 msg[2] = {u8(x), u8(x >> 8)};
         if (ck.verify(msg, list[j].d))
@@ -3297,23 +3604,18 @@ static __attribute__((noinline)) bool tiny(const Compact &w, Check &ck, const i8
     }
     return false;
 }
-CONTROL bool decode(const Compact &w, const i8 *q, int e, u8 *mem, Judge judge, void *ctx, u8 *out,
-                    bool small) {
-    assert(e >= 0 && e <= 5 && judge && q && out &&
-           (e == 5 || (mem && !(reinterpret_cast<uintptr_t>(mem) & 63))));
-    Stats st{};
-    Check ck{w.k, judge, ctx, st, out};
+CONTROL bool decode(const Compact &w, const i8 *q, int e, u8 *mem, Check &ck, bool small) {
+    assert(e >= 0 && e <= DEEP && ck.fn && q && mem && !(reinterpret_cast<uintptr_t>(mem) & 63));
 
     if (w.k <= 12)
         return tiny(w, ck, q, mem, e);
-    if (w.n - w.k <= tight && !w.r)
-        return reinterpret_cast<Osd *>(mem)->run(w, ck, q, e);
+    if (w.parity_list())
+        return reinterpret_cast<Osd *>(mem)->run(w, ck, e);
     if (small)
         return low(w, ck, q, mem, e);
     return wide(w, ck, q, mem, e);
 }
 
 } // namespace tbcc
-#undef entering
 #undef CONTROL
 #pragma GCC diagnostic pop

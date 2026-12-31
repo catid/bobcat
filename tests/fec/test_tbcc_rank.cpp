@@ -8,16 +8,52 @@ using namespace tbcc;
 int main(int argc, char **argv) {
     assert(argc == 3);
     unsigned pairs = 0, anchors = 0, falls = 0, shorts = 0, reps = 0, units = 0;
-    int a = 1;
-    for (int j = 1; j <= 4095; j++) {
-        a = (a << 1) ^ ((a >> 11) * 010173);
-        assert((a == 1) == (j == 4095));
-    }
+    auto check_order = [](int g, int period) {
+        int a = 1;
+        for (int j = 1; j <= period; j++) {
+            a = (a << 1) ^ ((a >> 11) * g);
+            assert((a == 1) == (j == period));
+        }
+    };
+    check_order(010173, 4095);
+    check_order(012417, 4095);
+    check_order(013617, 39);
     u64 h = 14695981039346656037ull;
     for (int n = atoi(argv[1]); n <= atoi(argv[2]); n++)
         for (int k = 2; k <= n - 2; k++) {
             Compact c{};
             c.init(n, k);
+            if (c.parity_list() && n <= 32 * (n - k) + 16) {
+                u32 h[N];
+                u8 imp[N];
+                c.columns(h, imp);
+                for (int j = 0; j < n; j++)
+                    assert(h[j] != 0);
+            }
+            const int d = n - k;
+            const bool fixed = d >= 25 && d <= 40 && 16 * (d - 2) < n && n < 21 * (d - 2);
+            assert(c.sparse_pair() == fixed);
+            if (fixed) {
+                assert(!c.anchor && c.g[0] == 01131 && c.g[1] == 01537);
+                for (int i = 0; i < c.t; ++i)
+                    assert(c.location[i] & 1);
+            }
+            if (d >= 25 && d <= 40 && n >= 15 * (d - 2)) {
+                // Every coordinate is checked. At exactly 15/16
+                // even a pair of flipped bits must fail membership.
+                u8 received[N]{}, decoded[N / 8];
+                for (int j = 0; j < n; j++) {
+                    received[j] = 1;
+                    assert(!c.inverse<true>(received, decoded));
+                    if (n == 16 * d)
+                        for (int i = 0; i < j; i++) {
+                            received[i] = 1;
+                            assert(!c.inverse<true>(received, decoded));
+                            received[i] = 0;
+                        }
+                    received[j] = 0;
+                }
+            }
             pairs++;
             anchors += c.anchor;
             falls += c.anchor && c.r;

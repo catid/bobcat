@@ -81,10 +81,8 @@ static inline __m128i minimum_word(__m128i a) {
 #define _mm_cvtepi8_epi16 widen_signed
 #define _mm_cvtepu8_epi16 widen_unsigned
 #define _mm_minpos_epu16 minimum_word
-static inline __m128i pack_unsigned(__m128i x, __m128i y) {
-    auto bias = _mm_set1_epi32(32768);
-    auto biased = [&](__m128i a) { return _mm_sub_epi32(_mm_andnot_si128(_mm_srai_epi32(a, 31), a), bias); };
-    return _mm_xor_si128(_mm_packs_epi32(biased(x), biased(y)), _mm_set1_epi16(-32768));
-}
-#define _mm_packus_epi32 pack_unsigned
+#endif
+
+#if !defined(BOBCAT_ENABLE_REGIME_LDPC) || BOBCAT_ENABLE_REGIME_LDPC
+#include "fec_graph_store.hpp"
 #endif

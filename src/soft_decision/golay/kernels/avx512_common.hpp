@@ -268,25 +268,25 @@ static inline void walsh8_zmm_s16(
 
     const __m512i p2 = _mm512_permutexvar_epi16(
         _mm512_load_si512(reinterpret_cast<const __m512i *>(kIdx2)), raw24);
-    const __m512i v2_all = _mm512_cvtepi16_epi32(_mm512_castsi512_si256(p2));
-    const __m256i v2_lo = _mm512_castsi512_si256(v2_all);
-    const __m256i v2_hi = _mm512_extracti64x4_epi64(v2_all, 1);
+    const __m512i p2_wide = _mm512_cvtepi16_epi32(_mm512_castsi512_si256(p2));
+    const __m256i p2_low = _mm512_castsi512_si256(p2_wide);
+    const __m256i p2_high = _mm512_extracti64x4_epi64(p2_wide, 1);
     const __m256i zero256 = _mm256_setzero_si256();
 
-    const __m256i q0 = _mm256_shuffle_epi32(v2_lo, 0x00);
-    const __m256i d1 = _mm256_shuffle_epi32(v2_lo, 0x55);
+    const __m256i q0 = _mm256_shuffle_epi32(p2_low, 0x00);
+    const __m256i d1 = _mm256_shuffle_epi32(p2_low, 0x55);
     const __m256i q1 = _mm256_mask_sub_epi32(d1, 0xAAu, zero256, d1);
-    const __m256i d2 = _mm256_shuffle_epi32(v2_lo, 0xAA);
+    const __m256i d2 = _mm256_shuffle_epi32(p2_low, 0xAA);
     const __m256i q2 = _mm256_mask_sub_epi32(d2, 0xCCu, zero256, d2);
-    const __m256i d3 = _mm256_shuffle_epi32(v2_lo, 0xFF);
+    const __m256i d3 = _mm256_shuffle_epi32(p2_low, 0xFF);
     const __m256i q3 = _mm256_mask_sub_epi32(d3, 0x3Cu, zero256, d3);
-    const __m256i d4 = _mm256_shuffle_epi32(v2_hi, 0x00);
+    const __m256i d4 = _mm256_shuffle_epi32(p2_high, 0x00);
     const __m256i q4 = _mm256_mask_sub_epi32(d4, 0xF0u, zero256, d4);
-    const __m256i d5 = _mm256_shuffle_epi32(v2_hi, 0x55);
+    const __m256i d5 = _mm256_shuffle_epi32(p2_high, 0x55);
     const __m256i q5 = _mm256_mask_sub_epi32(d5, 0x96u, zero256, d5);
-    const __m256i d6 = _mm256_shuffle_epi32(v2_hi, 0xAA);
+    const __m256i d6 = _mm256_shuffle_epi32(p2_high, 0xAA);
     const __m256i q6 = _mm256_mask_sub_epi32(d6, 0x5Au, zero256, d6);
-    const __m256i d7 = _mm256_shuffle_epi32(v2_hi, 0xFF);
+    const __m256i d7 = _mm256_shuffle_epi32(p2_high, 0xFF);
     const __m256i q7 = _mm256_mask_sub_epi32(d7, 0x66u, zero256, d7);
 
     const __m256i t1_0 = _mm256_add_epi32(q0, q1), t1_1 = _mm256_sub_epi32(q0, q1);
@@ -517,13 +517,13 @@ __attribute__((noinline)) static void pocsag32_bridge_slice_noinline(
             const __m512i y0 = pocsag32_finish_post<(G0_BIT), kPoc32PostXor[P0]>((KM01), (KM23)); \
             const __m512i y1 = pocsag32_finish_post<(G1_BIT), kPoc32PostXor[P1]>((RM01), (RM23)); \
             const __m512i v0_0 = _mm512_add_epi16(y0, INV0 ? add0_hi : add0_lo); \
-            const __m512i v1_0 = _mm512_add_epi16(pocsag32_xor_lanes_fast<18u>(y1, shuf2), INV0 ? add1_hi : add1_lo); \
+            const __m512i alt_p0 = _mm512_add_epi16(pocsag32_xor_lanes_fast<18u>(y1, shuf2), INV0 ? add1_hi : add1_lo); \
             const __m512i v0_1 = _mm512_add_epi16(y1, INV1 ? add0_hi : add0_lo); \
-            const __m512i v1_1 = _mm512_add_epi16(pocsag32_xor_lanes_fast<18u>(y0, shuf2), INV1 ? add1_hi : add1_lo); \
-            sm[15u * 32u + P0] = static_cast<uint32_t>(_mm512_cmpgt_epu16_mask(v0_0, v1_0)); \
-            sm[15u * 32u + P1] = static_cast<uint32_t>(_mm512_cmpgt_epu16_mask(v0_1, v1_1)); \
-            _mm512_store_si512(reinterpret_cast<__m512i *>(p16 + (P0 << 5u)), _mm512_min_epu16(v0_0, v1_0)); \
-            _mm512_store_si512(reinterpret_cast<__m512i *>(p16 + (P1 << 5u)), _mm512_min_epu16(v0_1, v1_1)); \
+            const __m512i alt_p1 = _mm512_add_epi16(pocsag32_xor_lanes_fast<18u>(y0, shuf2), INV1 ? add1_hi : add1_lo); \
+            sm[15u * 32u + P0] = static_cast<uint32_t>(_mm512_cmpgt_epu16_mask(v0_0, alt_p0)); \
+            sm[15u * 32u + P1] = static_cast<uint32_t>(_mm512_cmpgt_epu16_mask(v0_1, alt_p1)); \
+            _mm512_store_si512(reinterpret_cast<__m512i *>(p16 + (P0 << 5u)), _mm512_min_epu16(v0_0, alt_p0)); \
+            _mm512_store_si512(reinterpret_cast<__m512i *>(p16 + (P1 << 5u)), _mm512_min_epu16(v0_1, alt_p1)); \
         } while (0)
 
     __m512i km01_lo, km23_lo, km01_hi, km23_hi;

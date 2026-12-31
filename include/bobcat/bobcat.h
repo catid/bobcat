@@ -31,7 +31,7 @@ extern "C" {
  * - Set max_verify_calls to bound verification attempts. Zero selects the
  *   default of 64. GREEDY_ONLY stops after checking the hard decision.
  * - Scratch is 8 KiB for GREEDY_ONLY, identity, repetition or single parity.
- *   Otherwise it is 32 KiB for LOW_RAM_32K or n_bits <= 96 and 512 KiB
+ *   Otherwise it is 32 KiB for LOW_RAM_32K or n_bits <= 96 and at most 512 KiB
  *   for all remaining frames. Use bobcat_scratch_bytes to query it.
  * - The caller provides all per-frame workspace. No heap allocation is needed.
  *   Scratch memory must be 64-byte aligned (`BOBCAT_WORKSPACE_ALIGN`) and sized

@@ -3616,11 +3616,11 @@ def compute_latency_trace_hash(
     return hashlib.sha256(cell.encode("ascii") + impl.encode("ascii") + payload).hexdigest()
 
 
-# Independently pinned canonical (jobs, bytes_out, output_hash) execution & output identities across all
-# The quality CSV split is part of the deterministic simulation seed.
+# Keep the deterministic schema domain independent of the display label.
 QUALITY_SCHEMA = 2
-EXTENDED_SPLIT = f"release_v{QUALITY_SCHEMA}"
+EXTENDED_SPLIT = "release_extended"
 
+# Independently pinned canonical (jobs, bytes_out, output_hash) execution & output identities across all
 # 60 release/release_extended (cell, impl) latency pairs at full release scale=6.
 PINNED_RELEASE_LATENCY_EXECUTIONS: Dict[Tuple[str, str], Tuple[int, str, str]] = {
     ("A_quantize_128_q12_q8", "bobcat"): (4800, "256", "cfbdad0732273763e44184dd81fcd0ff7b00522323804ee8a0cbf341d2e9e63c"),
@@ -3760,7 +3760,13 @@ PINNED_RELEASE_LATENCY_WORKLOADS: Dict[str, Tuple[str, str, str, str, str, str]]
 
 
 def deterministic_quality_seed_hash(pair: str, snr_cdb: int, split: str, shard: str = "0") -> str:
-    return hashlib.sha256(f"B1/quality/{pair}/{snr_cdb}/{split}/{shard}".encode("ascii")).hexdigest()
+    if split == "release":
+        domain = "release"
+    elif split == EXTENDED_SPLIT:
+        domain = f"release_v{QUALITY_SCHEMA}"
+    else:
+        raise ValueError(f"unknown quality split {split!r}")
+    return hashlib.sha256(f"B1/quality/{pair}/{snr_cdb}/{domain}/{shard}".encode("ascii")).hexdigest()
 
 
 # QA-owned mandatory release warm latency cells and built-in absolute ceilings (ns/job).
@@ -5970,6 +5976,18 @@ def run_selftest(repo_root: Path) -> int:
         checks_run += 1
         if not cond:
             failures.append(msg)
+
+    expect(
+        deterministic_quality_seed_hash("P_rs1b_qr44", 350, EXTENDED_SPLIT)
+        == "0e9ae6d0fc3506598c61ca9e1c9cf8b953ee5a127047c407844c32e5c7866014",
+        "extended quality seed domain changed",
+    )
+    try:
+        deterministic_quality_seed_hash("P_rs1b_qr44", 350, "invalid")
+    except ValueError:
+        pass
+    else:
+        expect(False, "unknown quality split accepted")
 
     base_files = load_repo_files_for_source_check(repo_root)
     exports = base_files["abi/exports.txt"].split()

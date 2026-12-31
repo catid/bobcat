@@ -245,6 +245,7 @@ struct BlockJudge {
 };
 
 #include "fec_short32_ml.inl"
+#include "fec_short_fast.inl"
 
 __attribute__((always_inline)) inline uint64_t ebch_tested_bloom_bit(uint64_t v0, uint64_t lane_word_1) noexcept {
     return uint64_t{1} << static_cast<unsigned>(((v0 ^ (lane_word_1 * 0x9E3779B97F4A7C15ULL)) * 0xBF58476D1CE4E5B9ULL) >> 58u);
@@ -329,7 +330,7 @@ BOBCAT_FEC_SCALAR_FN inline void run_perturbed_ebch_pass(
     }
     ws.template box_pass<2>(mn(ws.length, b2_lw_cap), ws.length, 2, 0, b2_hits, 1);
     if (with_bma3) {
-        ws.template box_pass<3>(b3_lw, mn(ws.length, b3_w), 2, 1, b3_hits, 2);
+        ws.template box_pass<3>(b3_lw, b3_w, 2, 1, b3_hits, 2);
     }
 }
 
@@ -854,6 +855,11 @@ BOBCAT_FEC_SCALAR_FN void decode_single_block_impl(
     // earlier stages so their full ordered prefix still fits at DEEP.
     SingleBlockDecodeReq stage = req;
     BlockJudge judge(stage, out);
+    // Both the prefix and the search use this judge's exact two-word history.
+    if (ebch_impl::fast_prefix(req, clean_rx, pre_zero_cnt, judge)) {
+        judge.finalize_out();
+        return;
+    }
     const int cap = judge.total_cap;
     const bool progressive = judge.live && !req.greedy_only && cap > 1 &&
                              (req.n > 32 || req.k > 16);

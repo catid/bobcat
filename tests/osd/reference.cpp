@@ -5,6 +5,8 @@
  */
 
 #include "bobcat/soft_decision.h"
+#include "osd/omitted.hpp"
+#include "osd/presets.hpp"
 #include "verify/cell_registry.hpp"
 #include "verify/internal.hpp"
 
@@ -183,9 +185,51 @@ static std::vector<std::vector<uint32_t>> gray_rec(uint32_t n, uint32_t w) {
     return left;
 }
 
+// Compare every tile size and both sides of the unit-bin boundary with
+// the independent, saturating directed sum, in the original proposal order.
+static void check_omitted_tiles() {
+    using namespace bobcat;
+    const uint32_t *table = verify::logadd_ceil_table();
+    constexpr uint32_t bins[] = {0u, 1u, verify::kLogAddUnitBin - 1u, verify::kLogAddUnitBin, 8192u, 8193u};
+    constexpr uint32_t max_cost = osd::kOsdMaxN * 32767u;
+    uint64_t rng = 147000003u;
+    for (uint32_t count = 1u; count <= 64u; ++count) {
+        for (uint32_t variant = 0u; variant < 4u; ++variant) {
+            // The minimum occurs first, last, within a varying sequence, or at every position.
+            uint32_t costs[64] = {};
+            const uint32_t minimum = variant == 3u ? max_cost : 121u;
+            const uint32_t best = variant == 0u ? 0u : (variant == 1u ? count - 1u : count / 2u);
+            for (uint32_t i = 0u; i < count; ++i) {
+                costs[i] = (i == best || variant == 3u)
+                    ? minimum
+                    : minimum + 1u + static_cast<uint32_t>(splitmix64(&rng) % (max_cost - minimum));
+            }
+            const int64_t base = (count & 1u) ? 292919 : -23456789;
+            const int64_t peak = base - static_cast<int64_t>(minimum) * 256;
+            const auto check = [&](int64_t start) {
+                int64_t expected = start;
+                for (uint32_t i = 0u; i < count; ++i) {
+                    const int64_t term = base - static_cast<int64_t>(costs[i]) * 256;
+                    expected = verify::logadd_hi_q16(expected, term);
+                }
+                CHECK(osd::accumulate_omitted_tile(start, base, minimum, costs, count, table) == expected);
+            };
+            check(BOBCAT_LOG_ZERO);
+            for (const auto bin : bins) {
+                for (int delta = -1; delta <= 1; ++delta) {
+                    const int64_t gap = static_cast<int64_t>(bin) * 256 + delta;
+                    check(peak + gap);
+                    check(peak - gap);
+                }
+            }
+        }
+    }
+}
+
 } // namespace
 
 int main() {
+    check_omitted_tiles();
     bobcat_context_t ctx{};
     bobcat_verify_policy_t pol{};
     CHECK(bobcat_context_init(&ctx, BOBCAT_ISA_AUTO, 0u) == BOBCAT_OK);
@@ -236,7 +280,7 @@ int main() {
         }
     }
 
-    // 2. Verify exact cumulative proposal counts without pruning (Section 3.5 table)
+    // 2. Verify logical proposal counts, including pruned ranges (Section 3.5 table)
     {
         bobcat_verify_policy_t cell_pol = pol;
         cell_pol.tail_mode = BOBCAT_TAIL_CELL;
@@ -244,13 +288,14 @@ int main() {
 
         struct CountCase {
             uint32_t profile, n, k, order, exp_trials;
+            int64_t second_q8;
         };
         const CountCase ccases[5] = {
-            { BOBCAT_OSD_QR1H,    208u,  72u, 2u,  2629u },
-            { BOBCAT_OSD_QR2H,    352u, 128u, 2u,  8257u },
-            { BOBCAT_OSD_IL2P15,  120u, 104u, 2u,  5461u },
-            { BOBCAT_OSD_EBCH128, 128u,  64u, 2u,  2081u },
-            { BOBCAT_OSD_EBCH128, 128u,  64u, 3u, 43745u },
+            { BOBCAT_OSD_QR1H,    208u,  72u, 2u,  2629u, 40448 },
+            { BOBCAT_OSD_QR2H,    352u, 128u, 2u,  8257u, 66560 },
+            { BOBCAT_OSD_IL2P15,  120u, 104u, 2u,  5461u, 3328 },
+            { BOBCAT_OSD_EBCH128, 128u,  64u, 2u,  2081u, 18688 },
+            { BOBCAT_OSD_EBCH128, 128u,  64u, 3u, 43745u, 16640 },
         };
 
         for (const auto &cc : ccases) {
@@ -290,6 +335,32 @@ int main() {
             CHECK(rep.trials == cc.exp_trials);
             CHECK(rep.kind == BOBCAT_SOFT_ML_CONFIRMED);
             CHECK(rep.corrected == 0u);
+
+            // Uneven pivot costs exercise skipped ranges and partial tiles.
+            // Distances are from exhaustive shell enumeration on the same word.
+            for (uint32_t j = 0u; j < cc.n; ++j) {
+                const int mag = j < cc.k ? (j < 12u ? 31000 : 1536) : static_cast<int>(1u + j % 5u) * 256;
+                llrs[j] = static_cast<int16_t>((cw[j >> 3u] & (128u >> (j & 7u))) ? -mag : mag);
+            }
+            CHECK(bobcat_osd_decode(&ctx, &p, &rx, { ws, sizeof(ws) }, { dec, cc.k / 8u }, &rep) == BOBCAT_OK);
+            CHECK(memcmp(dec, msg, cc.k / 8u) == 0);
+            CHECK(rep.trials == cc.exp_trials);
+            CHECK(rep.verify.candidate_count == BOBCAT_MAX_CANDIDATES);
+            CHECK(rep.best_metric == 0 && rep.second_metric == cc.second_q8);
+            CHECK(rep.kind == BOBCAT_SOFT_ML_CONFIRMED);
+
+            // Equal costs must survive the cutoff and leave the output staged.
+            memset(llrs, 0, sizeof(llrs));
+            const bobcat_soft_result_t saved = rep;
+            CHECK(bobcat_osd_decode(&ctx, &p, &rx, { ws, sizeof(ws) }, { dec, cc.k / 8u }, &rep) ==
+                  BOBCAT_ERR_REJECTED_UNVERIFIED);
+            CHECK(memcmp(dec, msg, cc.k / 8u) == 0);
+            CHECK(memcmp(&rep, &saved, sizeof(rep)) == 0);
+            CHECK(bobcat_workspace_soft_diag({ ws, sizeof(ws) }, &rep) == BOBCAT_OK);
+            CHECK(rep.trials == cc.exp_trials);
+            CHECK(rep.verify.candidate_count == BOBCAT_MAX_CANDIDATES);
+            CHECK((rep.verify.flags & BOBCAT_V_TIE) != 0u);
+            CHECK(rep.best_metric == 0 && rep.second_metric == 0);
         }
     }
 

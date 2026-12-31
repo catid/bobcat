@@ -44,6 +44,10 @@ bool compute_cell_posterior_q16(
     int64_t *out_q_cell_q16,
     bool *out_forney_pass = nullptr) noexcept;
 
+// First bin from which every directed upper correction is one Q16 unit.
+// The definition of the table verifies this suffix at compile time.
+inline constexpr uint32_t kLogAddUnitBin = 4232u;
+
 const uint32_t *logadd_floor_table() noexcept;
 const uint32_t *logadd_ceil_table() noexcept;
 

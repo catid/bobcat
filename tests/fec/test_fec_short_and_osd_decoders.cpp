@@ -130,9 +130,12 @@ static void test_short32_all_528_shapes_and_exact_ml() {
     }
 
     // (b) Exact brute-force Q4 ML & Top-64 List-rank verification across power-of-2 & non-power-of-2 `(n <= 32, k <= 16)` shapes
-    const uint32_t shapes[6][2] = {{16u, 8u}, {24u, 12u}, {17u, 16u}, {30u, 15u}, {31u, 16u}, {32u, 16u}};
+    const uint32_t shapes[][2] = {
+        {4, 2}, {5, 3}, {8, 6}, {10, 4}, {10, 5}, {12, 6}, {16, 8}, {17, 16}, {18, 9},
+        {20, 10}, {22, 11}, {24, 12}, {26, 13}, {28, 14}, {30, 15}, {31, 16}, {32, 16}
+    };
     static uint32_t ref_cws[65536];
-    for (int si = 0; si < 6; ++si) {
+    for (size_t si = 0; si < sizeof(shapes) / sizeof(shapes[0]); ++si) {
         const uint32_t n = shapes[si][0];
         const uint32_t k = shapes[si][1];
         const uint32_t n_words = 1u << k;
@@ -148,6 +151,13 @@ static void test_short32_all_528_shapes_and_exact_ml() {
                          (static_cast<uint32_t>(c4[3]) << 24u);
         }
 
+        if (n == 4 && k == 2) {
+            CHECK(ref_cws[0] == 0 && ref_cws[1] == 5 && ref_cws[2] == 14 && ref_cws[3] == 11);
+        }
+        if (n == 10 && k == 5) {
+            CHECK(ref_cws[1] == 0xe1 && ref_cws[2] == 0x162 && ref_cws[4] == 0x264 &&
+                  ref_cws[8] == 0x3a8 && ref_cws[16] == 0x3d0);
+        }
         const int n_trials = (k >= 15u) ? 20 : 60;
         for (int t = 0; t < n_trials; ++t) {
             for (uint32_t j = 0u; j < n; ++j) {
@@ -163,13 +173,19 @@ static void test_short32_all_528_shapes_and_exact_ml() {
 
             const bool use_pins = ((t % 3) != 0);
             const uint32_t pmask = use_pins
-                                       ? ((t % 3 == 1) ? (1u << (t % k)) : ((7u << (t % (k - 3u))) & (n_words - 1u)))
+                                       ? ((k <= 3 || t % 3 == 1) ? (1u << (t % k)) : ((7u << (t % (k - 3u))) & (n_words - 1u)))
                                        : 0u;
             const uint32_t pbits = use_pins ? (xorshift32(rng) & pmask) : 0u;
             const uint8_t pmask_b[2] = {static_cast<uint8_t>(pmask & 0xFFu), static_cast<uint8_t>((pmask >> 8u) & 0xFFu)};
             const uint8_t pbits_b[2] = {static_cast<uint8_t>(pbits & 0xFFu), static_cast<uint8_t>((pbits >> 8u) & 0xFFu)};
 
-            // Brute-force top-64 exact Q4 `(cost, lex-min u)` codewords
+            // Small codebooks break ties in Gray traversal order over free bits.
+            if (n == 4 && t == 0) {
+                memset(llr, 0, n);
+                llr[1] = -1;
+            }
+            const uint32_t free_bits = k - static_cast<uint32_t>(__builtin_popcount(pmask));
+            const bool gray = n <= 8 && free_bits <= 4;
             uint64_t top64[64];
             int n_top = 0;
             for (uint32_t u = 0u; u < n_words; ++u) {
@@ -184,7 +200,14 @@ static void test_short32_all_528_shapes_and_exact_ml() {
                         cost += (v < 0) ? -v : v;
                     }
                 }
-                const uint64_t key = (static_cast<uint64_t>(static_cast<uint32_t>(cost)) << 32u) | u;
+                uint32_t tie = u;
+                if (gray) {
+                    uint32_t packed = 0;
+                    for (uint32_t j = k; j-- > 0;)
+                        if (!(pmask & (1u << j))) packed = (packed << 1) | ((u >> j) & 1u);
+                    tie = packed ^ (packed >> 1) ^ (packed >> 2) ^ (packed >> 3);
+                }
+                const uint64_t key = (static_cast<uint64_t>(cost) << 32u) | (tie << 16u) | u;
                 if (n_top == 64 && key >= top64[63]) continue;
                 int pos = (n_top < 64) ? n_top++ : 63;
                 while (pos > 0 && key < top64[pos - 1]) {
@@ -194,7 +217,7 @@ static void test_short32_all_528_shapes_and_exact_ml() {
                 top64[pos] = key;
             }
             CHECK(n_top > 0);
-            const uint32_t ml_u = static_cast<uint32_t>(top64[0] & 0xFFFFFFFFULL);
+            const uint32_t ml_u = static_cast<uint32_t>(top64[0] & 0xFFFFu);
 
             // Check B = 1 NULL-verifier exact ML match across all supported ISAs
             static constexpr bobcat_isa_t kIsas[] = {
@@ -221,7 +244,7 @@ static void test_short32_all_528_shapes_and_exact_ml() {
             // Check Rank-B (`B in {1, 4, 17, 64}`) exact list delivery & 0 duplicates
             const int target_rank = (t % 4 == 0) ? 0 : ((t % 4 == 1) ? 3 : ((t % 4 == 2) ? 16 : 63));
             if (target_rank < n_top) {
-                const uint32_t want_u = static_cast<uint32_t>(top64[target_rank] & 0xFFFFFFFFULL);
+                const uint32_t want_u = static_cast<uint32_t>(top64[target_rank] & 0xFFFFu);
                 ExactMsgCtx ectx{};
                 ectx.expected[0] = static_cast<uint8_t>(want_u & 0xFFu);
                 ectx.expected[1] = static_cast<uint8_t>((want_u >> 8u) & 0xFFu);
@@ -1034,7 +1057,7 @@ static void test_effort_monotonicity_witnesses() {
         const uint32_t ml_u     = static_cast<uint32_t>(top64[0] & 0xFFFFFFFFULL);
         const uint32_t ml_cost  = static_cast<uint32_t>(top64[0] >> 32u);
         const uint32_t cut_cost = static_cast<uint32_t>(top64[63] >> 32u);
-        CHECK(ml_u == 0xd192u && ml_cost == 135u && cut_cost == 261u);
+        CHECK(ml_u == 0xeb06u && ml_cost == 134u && cut_cost == 261u);
 
         for (size_t ii = 0u; ii < sizeof(kIsas) / sizeof(kIsas[0]); ++ii) {
             for (int ei = 0; ei < 4; ++ei) {

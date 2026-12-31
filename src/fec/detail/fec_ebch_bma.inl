@@ -997,7 +997,7 @@ struct alignas(64) EbchShortWorkspaceL1 {
         for (int c = 0; c < m; ++c)     np_idx[nonpiv_col[c]] = static_cast<uint16_t>(c);
 
         // Extract `window` (descending `nonpiv` slots) and `unrel` (ascending `piv` rows) in O(N) from `sort_idx`:
-        uint16_t unrel[96];
+        int16_t unrel[96];
         uint16_t window[96];
         int n_win = 0, n_unrel = 0;
         for (int j = 0; j < n_act; ++j) {
@@ -1006,31 +1006,31 @@ struct alignas(64) EbchShortWorkspaceL1 {
         }
         for (int j = n_act - 1; j >= 0; --j) {
             const int r = owner[sort_idx[j]];
-            if (r >= 0) unrel[n_unrel++] = static_cast<uint16_t>(r);
+            if (r >= 0) unrel[n_unrel++] = static_cast<int16_t>(r);
         }
 
-        uint64_t swapped_in[2] = {0ULL, 0ULL};
+        // Each pivot row occurs once. Mark its slot when that row has been exchanged.
         int head_a = 0;
         for (int v = 0; v < m; ++v) {
             const int c  = window[v];
             const int rw = mag(llr[nonpiv_col[c]]);
-            while (head_a < k_act && ((swapped_in[unrel[head_a] >> 6] >> (unrel[head_a] & 63)) & 1ULL)) ++head_a;
+            while (head_a < k_act && unrel[head_a] < 0) ++head_a;
             if (head_a >= k_act || mag(llr[piv_col[unrel[head_a]]]) >= rw) break;
             const int cw = c >> 6;
             const uint64_t cbit = uint64_t{1} << (c & 63);
             for (int a = head_a; a < k_act; ++a) {
                 const int r = unrel[a];
-                if ((swapped_in[r >> 6] >> (r & 63)) & 1ULL) continue;
+                if (r < 0) continue;
                 if (mag(llr[piv_col[r]]) >= rw) break;
                 if (row_ptr(r)[cw] & cbit) {
-                    swapped_in[r >> 6] |= (uint64_t{1} << (r & 63));
+                    unrel[a] = -1;
                     pivot_row(r, c);
-                    const uint16_t old_piv = piv_col[r];
+                    const uint16_t saved_piv = piv_col[r];
                     const uint16_t new_piv = nonpiv_col[c];
                     piv_col[r]    = new_piv;
-                    nonpiv_col[c] = old_piv;
-                    owner[old_piv]  = -1;
-                    np_idx[old_piv] = static_cast<uint16_t>(c);
+                    nonpiv_col[c] = saved_piv;
+                    owner[saved_piv]  = -1;
+                    np_idx[saved_piv] = static_cast<uint16_t>(c);
                     owner[new_piv]  = static_cast<int16_t>(r);
                     break;
                 }

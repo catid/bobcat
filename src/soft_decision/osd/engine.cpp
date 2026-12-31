@@ -5,6 +5,7 @@
  */
 
 #include "osd/internal.hpp"
+#include "osd/omitted.hpp"
 #include "core/arena.hpp"
 #include "core/checked.hpp"
 #include "core/commit.hpp"
@@ -12,6 +13,7 @@
 #include "core/private.hpp"
 #include "verify/internal.hpp"
 
+#include <assert.h>
 #include <limits.h>
 #include <string.h>
 
@@ -47,24 +49,18 @@ struct alignas(64) OsdDecodeWorkspace {
     alignas(64) uint64_t u_mat[kOsdMaxK][kOsdMaxLimbs];
     alignas(64) uint64_t p_rows[kOsdMaxK][kOsdMaxLimbs];
     alignas(64) uint64_t delta0[kOsdMaxLimbs];
-    alignas(64) uint64_t cur_delta[kOsdMaxLimbs];
     alignas(64) uint64_t hard_limbs[kOsdMaxLimbs];
     alignas(64) uint64_t cw0_limbs[kOsdMaxLimbs];
     alignas(64) uint64_t h_piv_limbs[2];
 
     int16_t llrs_q8[kOsdMaxN];
     uint16_t mag_q8[kOsdMaxN];
-    uint32_t sort_keys[kOsdMaxN];
+    uint64_t p0_rows[kOsdMaxK];
     uint16_t sorted_cols[kOsdMaxN];
     uint16_t piv_cols[kOsdMaxK];
     uint16_t nonpiv_cols[kOsdMaxN];
     uint8_t is_piv[kOsdMaxN];
     uint16_t piv_mag[kOsdMaxK];
-    uint16_t piv_mag_sorted[kOsdMaxK];
-
-    uint64_t p0_rows[kOsdMaxK];
-    uint64_t p0_adj[kOsdMaxK];
-    alignas(64) uint64_t p_adj[kOsdMaxK][4];
     uint64_t col_blocks[2][kOsdMaxN];
     uint64_t np_blocks[2][kOsdMaxN];
     uint32_t tile_meta[64];
@@ -130,34 +126,31 @@ static inline void transpose64x64_bits(const uint64_t in[64], uint64_t out[64]) 
 }
 
 
-static inline void shell_sort_u32(uint32_t *arr, uint32_t count) noexcept {
-    static constexpr uint32_t kGaps[8] = { 256u, 128u, 64u, 32u, 16u, 8u, 4u, 1u };
-    for (uint32_t gi = 0u; gi < 8u; ++gi) {
-        const uint32_t gap = kGaps[gi];
-        if (gap >= count) {
-            continue;
-        }
-        for (uint32_t i = gap; i < count; ++i) {
-            const uint32_t val = arr[i];
-            uint32_t j = i;
-            while (j >= gap && arr[j - gap] > val) {
-                arr[j] = arr[j - gap];
-                j -= gap;
-            }
-            arr[j] = val;
-        }
+// Two stable descending radix passes reproduce the (magnitude, column)
+// ordering, including ties. The non-pivot buffer is free until after MRIP.
+static void sort_columns(OsdDecodeWorkspace *ws, uint32_t n) noexcept {
+    uint16_t lo[256] = {};
+    uint16_t hi[256] = {};
+    for (uint32_t j = 0u; j < n; ++j) {
+        ++lo[ws->mag_q8[j] & 255u];
+        ++hi[ws->mag_q8[j] >> 8u];
     }
-}
-
-static inline void insertion_sort_u16(uint16_t *arr, uint32_t count) noexcept {
-    for (uint32_t i = 1u; i < count; ++i) {
-        const uint16_t v = arr[i];
-        uint32_t j = i;
-        while (j > 0u && arr[j - 1u] > v) {
-            arr[j] = arr[j - 1u];
-            --j;
-        }
-        arr[j] = v;
+    uint16_t low_pos = 0u;
+    uint16_t high_pos = 0u;
+    for (int b = 255; b >= 0; --b) {
+        const uint16_t low_count = lo[b];
+        const uint16_t high_count = hi[b];
+        lo[b] = low_pos;
+        hi[b] = high_pos;
+        low_pos += low_count;
+        high_pos += high_count;
+    }
+    for (uint32_t j = 0u; j < n; ++j) {
+        ws->nonpiv_cols[lo[ws->mag_q8[j] & 255u]++] = static_cast<uint16_t>(j);
+    }
+    for (uint32_t j = 0u; j < n; ++j) {
+        const uint16_t col = ws->nonpiv_cols[j];
+        ws->sorted_cols[hi[ws->mag_q8[col] >> 8u]++] = col;
     }
 }
 
@@ -265,7 +258,7 @@ static inline uint32_t preset_known_dmin(uint32_t profile) noexcept {
  * must each incur >= 1 non-pivot bit flip of cost >= m_j = min_{i in B_j \ P} mag_q8[i].
  *
  *   - Pure-pivot bytes (B_j \ P == empty) cannot flip without flipping a pivot bit, so they carry
- *     effective non-pivot cost +inf and are omitted from agree_mags[] (n_avail). If req(w) > n_avail
+ *     effective non-pivot cost +inf and are omitted from the non-pivot prefix. If req(w) > n_avail
  *     for an exact shell w < cap, pigeonhole proves zero codewords exist in shell w (continue).
  *   - Dominance over retired bit-distance bound: h_byte <= w_p + h_np_bit implies req_byte(w) >=
  *     req_bit(w), and the req smallest disjoint byte minima lower-bound any req distinct bit flips.
@@ -273,86 +266,80 @@ static inline uint32_t preset_known_dmin(uint32_t profile) noexcept {
  *     subtraction-free Q16 verify::logadd_hi_q16 DP computes the certified upper bound with 0
  *     overflows across up to all 352 zero-LLR bits.
  */
+struct DistanceFloor {
+    int remaining;
+    uint32_t count;
+    uint32_t need_q8[32];
+};
+
+// Walk the reliability permutation backwards. The first eligible bit in an
+// agreeing byte gives its non-pivot minimum, already in prefix-sum order.
+static DistanceFloor distance_floor(
+    const OsdDecodeWorkspace *ws, uint32_t profile, uint32_t n,
+    const uint64_t *word, uint32_t min_weight) noexcept {
+    DistanceFloor floor{};
+    floor.remaining = static_cast<int>(preset_known_dmin(profile));
+    if (floor.remaining == 0 || floor.remaining > 30) {
+        floor.remaining = 0;
+        return floor;
+    }
+    const bool bytes = profile == BOBCAT_OSD_QR1H || profile == BOBCAT_OSD_QR2H;
+    uint64_t excluded[kOsdMaxLimbs];
+    for (uint32_t l = 0u; l < (n + 63u) / 64u; ++l) {
+        uint64_t diff = word[l] ^ ws->hard_limbs[l];
+        if (bytes) {
+            // Collapse each differing byte to its low bit.
+            diff |= diff >> 4u;
+            diff |= diff >> 2u;
+            diff |= diff >> 1u;
+            diff &= 0x0101010101010101ULL;
+        }
+        excluded[l] = diff;
+        floor.remaining -= static_cast<int>(popcount64(diff));
+    }
+    const int required = floor.remaining - static_cast<int>(min_weight);
+    for (uint32_t j = n; j > 0u && static_cast<int>(floor.count) < required; --j) {
+        const uint32_t col = ws->sorted_cols[j - 1u];
+        if (ws->is_piv[col] != 0u) {
+            continue;
+        }
+        const uint64_t mask = uint64_t{1} << (col & (bytes ? 56u : 63u));
+        uint64_t &used = excluded[col >> 6u];
+        if ((used & mask) == 0u) {
+            used |= mask;
+            floor.need_q8[floor.count + 1u] = floor.need_q8[floor.count] + ws->mag_q8[col];
+            ++floor.count;
+        }
+    }
+    return floor;
+}
+
 static int64_t compute_dmin_unvisited_hi_q16(
     const OsdDecodeWorkspace *ws,
     uint32_t profile,
     uint32_t n,
     uint32_t k,
-    uint32_t d_min,
     const uint64_t *win_limbs,
     uint32_t q,
     int64_t orig_common_hi_q16,
     int64_t stock_hi_q16) noexcept {
-    if (q > 3u || d_min == 0u || d_min > 30u || k >= n || (n - k) > kOsdMaxN) {
+    if (q > 3u || preset_known_dmin(profile) == 0u || k >= n || n > kOsdMaxN) {
         return stock_hi_q16;
     }
     constexpr uint32_t kUnitBit = 60u;
-    const uint32_t m = n - k;
-    auto disagree_at = [&](uint32_t col) -> uint64_t {
-        return ((win_limbs[col >> 6u] ^ ws->hard_limbs[col >> 6u]) >> (col & 63u)) & 1ULL;
-    };
-
     uint32_t wp = 0u;
     for (uint32_t i = 0u; i < k; ++i) {
-        wp += static_cast<uint32_t>(disagree_at(ws->piv_cols[i]));
+        const uint32_t col = ws->piv_cols[i];
+        wp += static_cast<uint32_t>(((win_limbs[col >> 6u] ^ ws->hard_limbs[col >> 6u]) >> (col & 63u)) & 1ULL);
     }
     if (wp > q) {
         return stock_hi_q16;
     }
 
-    int d_rem = 0;
-    uint16_t agree_mags[kOsdMaxN];
-    uint32_t n_avail = 0u;
-
-    if (profile == BOBCAT_OSD_QR1H || profile == BOBCAT_OSD_QR2H) {
-        if ((n & 7u) != 0u || (n >> 3u) > (kOsdMaxN >> 3u)) {
-            return stock_hi_q16;
-        }
-        static constexpr uint16_t kPurePivotInf = 0xFFFFu;
-        const uint32_t n_bytes = n >> 3u;
-        uint16_t byte_min_np[kOsdMaxN >> 3u];
-        for (uint32_t b = 0u; b < n_bytes; ++b) {
-            byte_min_np[b] = kPurePivotInf;
-        }
-        for (uint32_t s = 0u; s < m; ++s) {
-            const uint32_t np_col = ws->nonpiv_cols[s];
-            const uint32_t b_idx = np_col >> 3u;
-            const uint16_t mag = ws->mag_q8[np_col];
-            if (mag < byte_min_np[b_idx]) {
-                byte_min_np[b_idx] = mag;
-            }
-        }
-        d_rem = static_cast<int>(d_min);
-        for (uint32_t b = 0u; b < n_bytes; ++b) {
-            const uint64_t diff_limb = win_limbs[b >> 3u] ^ ws->hard_limbs[b >> 3u];
-            if (((diff_limb >> ((b & 7u) * 8u)) & 0xFFULL) != 0ULL) {
-                --d_rem;
-            } else if (byte_min_np[b] != kPurePivotInf) {
-                agree_mags[n_avail++] = byte_min_np[b];
-            }
-        }
-    } else if (profile == BOBCAT_OSD_EBCH128) {
-        d_rem = static_cast<int>(d_min) - static_cast<int>(wp);
-        for (uint32_t s = 0u; s < m; ++s) {
-            const uint32_t np_col = ws->nonpiv_cols[s];
-            if (disagree_at(np_col) != 0ULL) {
-                --d_rem;
-            } else {
-                agree_mags[n_avail++] = ws->mag_q8[np_col];
-            }
-        }
-    } else {
-        return stock_hi_q16;
-    }
-
-    insertion_sort_u16(agree_mags, n_avail);
-
-    uint32_t need_q8[32] = {};
-    const uint32_t max_need = (n_avail < d_min) ? n_avail : d_min;
-    for (uint32_t t = 0u; t < max_need; ++t) {
-        need_q8[t + 1u] = need_q8[t] + static_cast<uint32_t>(agree_mags[t]);
-    }
-
+    const DistanceFloor floor = distance_floor(ws, profile, n, win_limbs, q + 1u);
+    const int d_rem = floor.remaining;
+    const uint32_t n_avail = floor.count;
+    const uint32_t *need_q8 = floor.need_q8;
     const uint32_t cap = (d_rem > static_cast<int>(q + 1u)) ? static_cast<uint32_t>(d_rem) : (q + 1u);
     uint64_t dp[32] = {};
     dp[0] = (uint64_t{1} << kUnitBit);
@@ -398,7 +385,7 @@ static int64_t compute_dmin_unvisited_hi_q16(
             if (w < cap && req > static_cast<int>(n_avail)) {
                 continue;
             }
-            if (req > static_cast<int>(max_need)) {
+            if (req > static_cast<int>(n_avail)) {
                 return stock_hi_q16;
             }
             if (log_dp[w] == BOBCAT_LOG_ZERO) {
@@ -422,7 +409,7 @@ static int64_t compute_dmin_unvisited_hi_q16(
         if (w < cap && req > static_cast<int>(n_avail)) {
             continue;
         }
-        if (req > static_cast<int>(max_need)) {
+        if (req > static_cast<int>(n_avail)) {
             return stock_hi_q16;
         }
         const uint32_t extra_cost = (req > 0) ? need_q8[req] : 0u;
@@ -463,7 +450,7 @@ static int64_t compute_unvisited_tail_hi_q16(
 
     int64_t bq_q8 = 0;
     for (uint32_t t = 0u; t <= q; ++t) {
-        bq_q8 += static_cast<int64_t>(ws->piv_mag_sorted[t]);
+        bq_q8 += static_cast<int64_t>(ws->piv_mag[t]);
     }
     const int64_t prior_q16 = static_cast<int64_t>(k) * int64_t{65536};
     const int64_t log_unseen_q16 = ceil_log2_u128_q16(unseen);
@@ -512,14 +499,6 @@ static inline uint32_t pack_meta(uint32_t wt, uint32_t f0, uint32_t f1, uint32_t
     return wt | (f0 << 8u) | (f1 << 16u) | (f2 << 24u);
 }
 
-// Maps internal limb (bit 0 = wire col 64*l + 0) to big-endian uint64_t for direct `<` lexicographic compare!
-static inline uint64_t limb_to_lex_u64(uint64_t v) noexcept {
-    v = ((v & 0xF0F0F0F0F0F0F0F0ULL) >> 4u) | ((v & 0x0F0F0F0F0F0F0F0FULL) << 4u);
-    v = ((v & 0xCCCCCCCCCCCCCCCCULL) >> 2u) | ((v & 0x3333333333333333ULL) << 2u);
-    v = ((v & 0xAAAAAAAAAAAAAAAAULL) >> 1u) | ((v & 0x5555555555555555ULL) << 1u);
-    return bswap64(v);
-}
-
 static inline bool light_precedes(
     const OsdDecodeWorkspace *ws,
     const OsdKernelSet &,
@@ -548,8 +527,9 @@ static inline bool light_precedes(
         }
         if (diff_a != diff_b) {
             const uint64_t wa = ws->cw0_limbs[l] ^ diff_a;
-            const uint64_t wb = ws->cw0_limbs[l] ^ diff_b;
-            return limb_to_lex_u64(wa) < limb_to_lex_u64(wb);
+            // The first differing wire bit is the least significant set bit.
+            const uint64_t diff = diff_a ^ diff_b;
+            return (wa & (diff & (0ULL - diff))) == 0ULL;
         }
     }
     return false;
@@ -558,6 +538,7 @@ static inline bool light_precedes(
 struct SearchTracker {
     int64_t best_dis_q8;
     int64_t second_dis_q8;
+    uint32_t best_meta;
     int64_t omitted_visited_hi;
     uint32_t list_len;
     uint32_t producer_ord;
@@ -593,26 +574,20 @@ static void insert_light_shortlist(
     const uint32_t cur_len = tr->list_len;
     if (cur_len < BOBCAT_MAX_CANDIDATES) {
         uint32_t idx = cur_len;
-        ws->light_list[idx] = cand;
         tr->list_len = cur_len + 1u;
-        // Sift up by cost ONLY during fill; only call full tie-break when costs match at root
         while (idx > 0u) {
             const uint32_t parent = (idx - 1u) >> 1u;
-            if (ws->light_list[idx].disagree_q8 > ws->light_list[parent].disagree_q8 ||
-                (ws->light_list[idx].disagree_q8 == ws->light_list[parent].disagree_q8 &&
-                 heap_is_worse(ws, osd_k, p.n, p.k, ws->light_list[idx], ws->light_list[parent]))) {
-                const LightCandidate tmp = ws->light_list[parent];
-                ws->light_list[parent] = ws->light_list[idx];
-                ws->light_list[idx] = tmp;
-                idx = parent;
-            } else {
+            if (!heap_is_worse(ws, osd_k, p.n, p.k, cand, ws->light_list[parent])) {
                 break;
             }
+            ws->light_list[idx] = ws->light_list[parent];
+            idx = parent;
         }
+        ws->light_list[idx] = cand;
         return;
     }
 
-    // Heap is full (64 items); root light_list[0] is the WORST retained candidate!
+    // The root is the worst retained candidate.
     const LightCandidate &worst = ws->light_list[0];
     if (cost_q8 > worst.disagree_q8 ||
         (cost_q8 == worst.disagree_q8 && !light_precedes(ws, osd_k, p.n, p.k, cost_q8, meta, worst))) {
@@ -628,33 +603,21 @@ static void insert_light_shortlist(
         tr->omitted_visited_hi = verify::logadd_hi_q16(tr->omitted_visited_hi, worst_hi);
     }
 
-    // Replace root and sift down in <= 6 steps!
-    ws->light_list[0] = cand;
+    // Move only the displaced child at each level, then fill the vacancy.
     uint32_t idx = 0u;
-    for (;;) {
-        const uint32_t left = (idx << 1u) + 1u;
-        if (left >= BOBCAT_MAX_CANDIDATES) {
+    while (2u * idx + 1u < BOBCAT_MAX_CANDIDATES) {
+        uint32_t child = 2u * idx + 1u;
+        if (child + 1u < BOBCAT_MAX_CANDIDATES &&
+            heap_is_worse(ws, osd_k, p.n, p.k, ws->light_list[child + 1u], ws->light_list[child])) {
+            ++child;
+        }
+        if (!heap_is_worse(ws, osd_k, p.n, p.k, ws->light_list[child], cand)) {
             break;
         }
-        const uint32_t right = left + 1u;
-        uint32_t worst_child = left;
-        if (right < BOBCAT_MAX_CANDIDATES &&
-            (ws->light_list[right].disagree_q8 > ws->light_list[left].disagree_q8 ||
-             (ws->light_list[right].disagree_q8 == ws->light_list[left].disagree_q8 &&
-              heap_is_worse(ws, osd_k, p.n, p.k, ws->light_list[right], ws->light_list[left])))) {
-            worst_child = right;
-        }
-        if (ws->light_list[worst_child].disagree_q8 > ws->light_list[idx].disagree_q8 ||
-            (ws->light_list[worst_child].disagree_q8 == ws->light_list[idx].disagree_q8 &&
-             heap_is_worse(ws, osd_k, p.n, p.k, ws->light_list[worst_child], ws->light_list[idx]))) {
-            const LightCandidate tmp = ws->light_list[idx];
-            ws->light_list[idx] = ws->light_list[worst_child];
-            ws->light_list[worst_child] = tmp;
-            idx = worst_child;
-        } else {
-            break;
-        }
+        ws->light_list[idx] = ws->light_list[child];
+        idx = child;
     }
+    ws->light_list[idx] = cand;
 }
 
 static void sort_final_light_shortlist(
@@ -765,23 +728,12 @@ static void flush_tile(
 
     if (tr->list_len == BOBCAT_MAX_CANDIDATES &&
         static_cast<int64_t>(batch_min) > ws->light_list[0].disagree_q8 &&
-        static_cast<int64_t>(batch_min) >= tr->second_dis_q8) {
+        static_cast<int64_t>(batch_min) > tr->second_dis_q8) {
         if (tr->tail_analytic) {
             const uint32_t *ceil_tbl = verify::logadd_ceil_table();
             const int64_t base_hi = tr->orig_common_hi_q16 - tr->prior_q16;
-            int64_t acc = tr->omitted_visited_hi;
-            for (uint32_t i = 0u; i < tile_cnt; ++i) {
-                const int64_t hi = base_hi - static_cast<int64_t>(ws->nib.out_costs[i]) * int64_t{256};
-                if (acc == BOBCAT_LOG_ZERO) {
-                    acc = hi;
-                } else {
-                    const int64_t mx = (acc >= hi) ? acc : hi;
-                    const int64_t mn = (acc >= hi) ? hi : acc;
-                    const uint64_t j = static_cast<uint64_t>(mx - mn) >> 8u;
-                    acc = mx + static_cast<int64_t>(j <= 8192u ? ceil_tbl[j] : 1u);
-                }
-            }
-            tr->omitted_visited_hi = acc;
+            tr->omitted_visited_hi = accumulate_omitted_tile(
+                tr->omitted_visited_hi, base_hi, batch_min, ws->nib.out_costs, tile_cnt, ceil_tbl);
         }
         tr->producer_ord += tile_cnt;
         return;
@@ -792,6 +744,7 @@ static void flush_tile(
         if (c < tr->best_dis_q8) {
             tr->second_dis_q8 = tr->best_dis_q8;
             tr->best_dis_q8 = c;
+            tr->best_meta = ws->tile_meta[i];
         } else if (c < tr->second_dis_q8) {
             tr->second_dis_q8 = c;
         }
@@ -810,47 +763,117 @@ static void flush_tile(
     }
 }
 
-static inline void store_proposal_in_tile(
-    OsdDecodeWorkspace *ws,
-    uint32_t slot,
-    uint32_t p_words,
-    uint32_t p_stride,
-    uint32_t piv_cost,
-    uint32_t meta) noexcept {
-    uint64_t *dst64 = reinterpret_cast<uint64_t *>(ws->nib.tile_bytes + static_cast<size_t>(slot) * p_stride);
-    if (p_words == 1u) {
-        dst64[0] = ws->cur_delta[0];
-    } else if (p_words <= 4u) {
-        dst64[0] = ws->cur_delta[0];
-        dst64[1] = ws->cur_delta[1];
-        if (p_words >= 3u) dst64[2] = ws->cur_delta[2];
-        if (p_words >= 4u) dst64[3] = ws->cur_delta[3];
-    } else {
-        for (uint32_t w = 0u; w < p_words; ++w) {
-            dst64[w] = ws->cur_delta[w];
+// Every proposal here differs from the incumbent of a completed lighter
+// shell. At most w required differences can be paid for by the pivot bits.
+static uint32_t shell_floor_q8(
+    const OsdDecodeWorkspace *ws, const bobcat_osd_params_t &p,
+    const SearchTracker &tr, uint32_t w) noexcept {
+    if (tr.tail_analytic || preset_known_dmin(p.profile) == 0u) {
+        return 0u;
+    }
+    uint64_t word[kOsdMaxLimbs];
+    const uint32_t wt = tr.best_meta & 255u;
+    for (uint32_t l = 0u; l < (p.n + 63u) / 64u; ++l) {
+        word[l] = ws->cw0_limbs[l];
+        for (uint32_t f = 0u; f < wt; ++f) {
+            word[l] ^= ws->gu_rows[(tr.best_meta >> (8u * (f + 1u))) & 255u][l];
         }
     }
-    ws->nib.piv_costs[slot] = piv_cost;
-    ws->tile_meta[slot] = meta;
+    const DistanceFloor floor = distance_floor(ws, p.profile, p.n, word, w);
+    const int req = floor.remaining - static_cast<int>(w);
+    return (req > 0 && req <= static_cast<int>(floor.count)) ? floor.need_q8[req] : 0u;
 }
 
-static inline void xor_two_p_rows(
-    uint64_t *cur,
-    const uint64_t *ra,
-    const uint64_t *rb,
-    uint32_t p_words) noexcept {
-    if (p_words == 1u) {
-        cur[0] ^= (ra[0] ^ rb[0]);
-    } else if (p_words <= 4u) {
-        cur[0] ^= (ra[0] ^ rb[0]);
-        cur[1] ^= (ra[1] ^ rb[1]);
-        if (p_words >= 3u) cur[2] ^= (ra[2] ^ rb[2]);
-        if (p_words >= 4u) cur[3] ^= (ra[3] ^ rb[3]);
-    } else {
-        for (uint32_t w = 0u; w < p_words; ++w) {
-            cur[w] ^= (ra[w] ^ rb[w]);
+// Share the fixed XOR prefix across a run. Each last row is independent,
+// so skipping a run cannot invalidate the next parity vector.
+template<uint32_t Words>
+static void search_shell(
+    OsdDecodeWorkspace *ws, const OsdKernelSet &kernels, const bobcat_osd_params_t &p,
+    SearchTracker &tr, uint32_t w, uint32_t p_bytes, uint32_t p_words) noexcept {
+    const uint32_t words = Words != 0u ? Words : p_words;
+    const uint32_t stride = words * 8u;
+    const uint32_t extra = shell_floor_q8(ws, p, tr, w);
+    const uint16_t *mag = ws->piv_mag;
+    const uint32_t min_rest = extra + mag[0] + (w == 3u ? mag[1] : 0u);
+    uint32_t count = 0u;
+    auto flush = [&]() {
+        flush_tile(ws, kernels, p, count, p_bytes, stride, &tr);
+        count = 0u;
+    };
+    auto emit = [&]<bool Triple>(const uint64_t *prefix, uint32_t cost, uint32_t meta, uint32_t length) {
+        uint32_t t = 0u;
+        while (t < length) {
+            const uint32_t space = 64u - count;
+            const uint32_t end = (length - t < space) ? length : t + space;
+            // Keep the exact accumulation order of the analytic omitted mass.
+            for (; t < end; ++t, ++count) {
+                const uint32_t r = Triple ? t : length - 1u - t;
+                auto *dst = reinterpret_cast<uint64_t *>(ws->nib.tile_bytes) + count * words;
+                for (uint32_t l = 0u; l < words; ++l) {
+                    dst[l] = prefix[l] ^ (Words == 1u ? ws->p0_rows[r] : ws->p_rows[r][l]);
+                }
+                ws->nib.piv_costs[count] = cost + mag[r];
+                ws->tile_meta[count] = meta | (r << (Triple ? 24u : 16u));
+            }
+            if (count == 64u) {
+                flush();
+            }
+        }
+    };
+
+    const uint32_t begin = tr.producer_ord;
+    for (uint32_t i = w - 1u; i < p.k; ++i) {
+        // Only flushed tiles contribute to this cutoff. Pending proposals
+        // can only decrease it. Strict comparison keeps all tied identities.
+        int64_t cutoff = INT64_MAX;
+        if (!tr.tail_analytic && tr.list_len == BOBCAT_MAX_CANDIDATES) {
+            cutoff = BOBCAT_MAX_CANDIDATES <= 2u ? tr.second_dis_q8 : ws->light_list[0].disagree_q8;
+        }
+        if (mag[i] + min_rest > cutoff) {
+            break;
+        }
+        uint64_t di[kOsdMaxLimbs];
+        for (uint32_t l = 0u; l < words; ++l) {
+            di[l] = ws->delta0[l] ^ ws->p_rows[i][l];
+        }
+        const uint32_t meta_i = w | (i << 8u);
+        // The second index runs downwards. Discard only its expensive
+        // leading range and preserve the ordinal of the first survivor.
+        uint32_t limit = i;
+        const uint32_t base = extra + mag[i] + (w == 3u ? mag[0] : 0u);
+        if (base + mag[limit - 1u] > cutoff) {
+            flush();
+            do {
+                --limit;
+                tr.producer_ord += (w == 2u ? 1u : limit);
+            } while (limit > 0u && base + mag[limit - 1u] > cutoff);
+        }
+        if (w == 2u) {
+            emit.template operator()<false>(di, mag[i], meta_i, limit);
+        } else {
+            for (uint32_t jp = limit; jp > 1u; --jp) {
+                const uint32_t j = jp - 1u;
+                uint64_t dij[kOsdMaxLimbs];
+                for (uint32_t l = 0u; l < words; ++l) {
+                    dij[l] = di[l] ^ ws->p_rows[j][l];
+                }
+                const uint32_t cost = mag[i] + mag[j];
+                uint32_t end = j;
+                while (end > 0u && cost + extra + mag[end - 1u] > cutoff) {
+                    --end;
+                }
+                emit.template operator()<true>(dij, cost, meta_i | (j << 16u), end);
+                if (end < j) {
+                    flush();
+                    tr.producer_ord += j - end;
+                }
+            }
         }
     }
+    flush();
+    // Trials and producer ordinals count the entire logical shell.
+    const uint32_t pairs = p.k * (p.k - 1u) / 2u;
+    tr.producer_ord = begin + (w == 2u ? pairs : pairs * (p.k - 2u) / 3u);
 }
 
 static bool analytic_early_stop_ready(
@@ -1166,9 +1189,8 @@ bobcat_status_t osd_decode_planned(
     const uint32_t n = p->n;
     const uint32_t k = p->k;
     const uint32_t m = n - k;
-    const uint32_t dmin_tail =
-        ((p->flags & BOBCAT_OSD_FLAG_DMIN_TAIL) != 0u) ? preset_known_dmin(p->profile) : 0u;
-    const bool optin_dmin = (dmin_tail != 0u);
+    const bool optin_dmin =
+        (p->flags & BOBCAT_OSD_FLAG_DMIN_TAIL) != 0u && preset_known_dmin(p->profile) != 0u;
     bobcat_verify_policy_t pol_eff = *rx->policy;
     if (optin_dmin) {
         if (pol_eff.tail_mode != BOBCAT_TAIL_ANALYTIC) {
@@ -1228,12 +1250,8 @@ bobcat_status_t osd_decode_planned(
         if (ell < 0) {
             ws->hard_limbs[j >> 6u] |= (uint64_t{1} << (j & 63u));
         }
-        ws->sort_keys[j] = ((0xFFFFu - static_cast<uint32_t>(mag)) << 16u) | j;
     }
-    shell_sort_u32(ws->sort_keys, n);
-    for (uint32_t j = 0u; j < n; ++j) {
-        ws->sorted_cols[j] = static_cast<uint16_t>(ws->sort_keys[j] & 0xFFFFu);
-    }
+    sort_columns(ws, n);
 
     const uint32_t u_off = (n <= 128u) ? 2u : ((n <= 384u) ? 6u : 8u);
     const OsdPresetTables &pt = osd_preset_tables();
@@ -1387,14 +1405,10 @@ bobcat_status_t osd_decode_planned(
     for (uint32_t r = 0u; r < k; ++r) {
         const uint32_t pcol = ws->piv_cols[r];
         ws->piv_mag[r] = ws->mag_q8[pcol];
-        ws->piv_mag_sorted[r] = ws->piv_mag[r];
         ws->p0_rows[r] = ws->p_rows[r][0];
-        if (r > 0u) {
-            ws->p0_adj[r] = ws->p0_rows[r - 1u] ^ ws->p0_rows[r];
-            for (uint32_t l = 0u; l < p_words && l < 4u; ++l) {
-                ws->p_adj[r][l] = ws->p_rows[r - 1u][l] ^ ws->p_rows[r][l];
-            }
-        }
+        // MRIP takes a subsequence of columns sorted by decreasing magnitude.
+        // Reversing the pivot rows and columns above makes that sequence non-decreasing.
+        assert(r == 0u || ws->piv_mag[r - 1u] <= ws->piv_mag[r]);
 
         const uint64_t h_piv_b = (ws->hard_limbs[pcol >> 6u] >> (pcol & 63u)) & 1ULL;
         if (h_piv_b != 0ULL) {
@@ -1407,7 +1421,6 @@ bobcat_status_t osd_decode_planned(
             }
         }
     }
-    insertion_sort_u16(ws->piv_mag_sorted, k);
 
     ws->nib.has_b2 = 0u;
     const uint32_t num_groups_padded = 2u * p_bytes;
@@ -1451,187 +1464,38 @@ bobcat_status_t osd_decode_planned(
     tr.prior_q16 = prior_q16;
     tr.tail_analytic = (pol.tail_mode == BOBCAT_TAIL_ANALYTIC);
 
-    uint64_t visited_count = 0ULL;
     uint32_t completed_shell = 0u;
     bool is_certified_ml = false;
 
     for (uint32_t w = 0u; w <= max_w; ++w) {
-        uint32_t tile_cnt = 0u;
-        uint64_t *tile64 = reinterpret_cast<uint64_t *>(ws->nib.tile_bytes);
         if (w == 0u) {
-            for (uint32_t l = 0u; l < p_words; ++l) {
-                ws->cur_delta[l] = ws->delta0[l];
-            }
-            store_proposal_in_tile(ws, tile_cnt++, p_words, p_stride, 0u, pack_meta(0u, 0u, 0u, 0u));
-            visited_count += 1ULL;
+            memcpy(ws->nib.tile_bytes, ws->delta0, p_stride);
+            ws->nib.piv_costs[0] = 0u;
+            ws->tile_meta[0] = 0u;
+            flush_tile(ws, *osd_k, *p, 1u, p_bytes, p_stride, &tr);
         } else if (w == 1u) {
-            for (uint32_t l = 0u; l < p_words; ++l) {
-                ws->cur_delta[l] = ws->delta0[l] ^ ws->p_rows[0][l];
-            }
-            store_proposal_in_tile(ws, tile_cnt++, p_words, p_stride, ws->piv_mag[0], pack_meta(1u, 0u, 0u, 0u));
-            if (tile_cnt == 64u) {
-                flush_tile(ws, *osd_k, *p, tile_cnt, p_bytes, p_stride, &tr);
-                tile_cnt = 0u;
-            }
-            for (uint32_t i = 1u; i < k; ++i) {
-                xor_two_p_rows(ws->cur_delta, ws->p_rows[i - 1u], ws->p_rows[i], p_words);
-                store_proposal_in_tile(
-                    ws, tile_cnt++, p_words, p_stride, ws->piv_mag[i], pack_meta(1u, i, 0u, 0u));
-                if (tile_cnt == 64u) {
-                    flush_tile(ws, *osd_k, *p, tile_cnt, p_bytes, p_stride, &tr);
-                    tile_cnt = 0u;
-                }
-            }
-            visited_count += static_cast<uint64_t>(k);
-        } else if (w == 2u) {
-            if (p_words == 1u) {
-                uint64_t d0 = ws->delta0[0] ^ ws->p0_rows[0] ^ ws->p0_rows[1];
-                for (uint32_t i = 1u; i < k; ++i) {
-                    if (i > 1u) {
-                        d0 ^= ws->p0_rows[0] ^ ws->p0_rows[i];
-                    }
-                    const uint32_t ci = ws->piv_mag[i];
-                    const uint32_t meta_i = 2u | (i << 8u);
-                    for (uint32_t j_plus1 = i; j_plus1 > 0u; --j_plus1) {
-                        const uint32_t j = j_plus1 - 1u;
-                        if (j + 1u < i) {
-                            d0 ^= ws->p0_adj[j + 1u];
-                        }
-                        tile64[tile_cnt] = d0;
-                        ws->nib.piv_costs[tile_cnt] = ci + ws->piv_mag[j];
-                        ws->tile_meta[tile_cnt] = meta_i | (j << 16u);
-                        if (++tile_cnt == 64u) {
-                            flush_tile(ws, *osd_k, *p, 64u, p_bytes, 8u, &tr);
-                            tile_cnt = 0u;
-                        }
-                    }
-                }
-            } else if (p_words <= 4u) {
-                uint64_t d0 = ws->delta0[0] ^ ws->p_rows[0][0] ^ ws->p_rows[1][0];
-                uint64_t d1 = ws->delta0[1] ^ ws->p_rows[0][1] ^ ws->p_rows[1][1];
-                uint64_t d2 = (p_words >= 3u) ? (ws->delta0[2] ^ ws->p_rows[0][2] ^ ws->p_rows[1][2]) : 0ULL;
-                uint64_t d3 = (p_words >= 4u) ? (ws->delta0[3] ^ ws->p_rows[0][3] ^ ws->p_rows[1][3]) : 0ULL;
-                for (uint32_t i = 1u; i < k; ++i) {
-                    if (i > 1u) {
-                        d0 ^= ws->p_rows[0][0] ^ ws->p_rows[i][0];
-                        d1 ^= ws->p_rows[0][1] ^ ws->p_rows[i][1];
-                        if (p_words >= 3u) d2 ^= ws->p_rows[0][2] ^ ws->p_rows[i][2];
-                        if (p_words >= 4u) d3 ^= ws->p_rows[0][3] ^ ws->p_rows[i][3];
-                    }
-                    const uint32_t ci = ws->piv_mag[i];
-                    const uint32_t meta_i = 2u | (i << 8u);
-                    for (uint32_t j_plus1 = i; j_plus1 > 0u; --j_plus1) {
-                        const uint32_t j = j_plus1 - 1u;
-                        if (j + 1u < i) {
-                            const uint64_t *adj = ws->p_adj[j + 1u];
-                            d0 ^= adj[0];
-                            d1 ^= adj[1];
-                            if (p_words >= 3u) d2 ^= adj[2];
-                            if (p_words >= 4u) d3 ^= adj[3];
-                        }
-                        uint64_t *dst = tile64 + static_cast<size_t>(tile_cnt) * p_words;
-                        dst[0] = d0;
-                        dst[1] = d1;
-                        if (p_words >= 3u) dst[2] = d2;
-                        if (p_words >= 4u) dst[3] = d3;
-                        ws->nib.piv_costs[tile_cnt] = ci + ws->piv_mag[j];
-                        ws->tile_meta[tile_cnt] = meta_i | (j << 16u);
-                        if (++tile_cnt == 64u) {
-                            flush_tile(ws, *osd_k, *p, 64u, p_bytes, p_stride, &tr);
-                            tile_cnt = 0u;
-                        }
-                    }
-                }
-            } else {
+            uint32_t count = 0u;
+            for (uint32_t i = 0u; i < k; ++i) {
+                auto *dst = reinterpret_cast<uint64_t *>(ws->nib.tile_bytes) + count * p_words;
                 for (uint32_t l = 0u; l < p_words; ++l) {
-                    ws->cur_delta[l] = ws->delta0[l] ^ ws->p_rows[0][l] ^ ws->p_rows[1][l];
+                    dst[l] = ws->delta0[l] ^ ws->p_rows[i][l];
                 }
-                for (uint32_t i = 1u; i < k; ++i) {
-                    if (i > 1u) {
-                        xor_two_p_rows(ws->cur_delta, ws->p_rows[0], ws->p_rows[i], p_words);
-                    }
-                    const uint32_t ci = ws->piv_mag[i];
-                    const uint32_t meta_i = 2u | (i << 8u);
-                    for (uint32_t j_plus1 = i; j_plus1 > 0u; --j_plus1) {
-                        const uint32_t j = j_plus1 - 1u;
-                        if (j + 1u < i) {
-                            xor_two_p_rows(ws->cur_delta, ws->p_rows[j + 1u], ws->p_rows[j], p_words);
-                        }
-                        store_proposal_in_tile(
-                            ws, tile_cnt++, p_words, p_stride, ci + ws->piv_mag[j], meta_i | (j << 16u));
-                        if (tile_cnt == 64u) {
-                            flush_tile(ws, *osd_k, *p, 64u, p_bytes, p_stride, &tr);
-                            tile_cnt = 0u;
-                        }
-                    }
+                ws->nib.piv_costs[count] = ws->piv_mag[i];
+                ws->tile_meta[count] = pack_meta(1u, i, 0u, 0u);
+                if (++count == 64u) {
+                    flush_tile(ws, *osd_k, *p, count, p_bytes, p_stride, &tr);
+                    count = 0u;
                 }
             }
-            visited_count += (static_cast<uint64_t>(k) * static_cast<uint64_t>(k - 1u)) >> 1u;
-        } else if (w == 3u) {
-            if (p_words == 1u) {
-                uint64_t d0 = ws->delta0[0] ^ ws->p0_rows[0] ^ ws->p0_rows[1] ^ ws->p0_rows[2];
-                const uint64_t p0_0 = ws->p0_rows[0];
-                const uint64_t p0_1 = ws->p0_rows[1];
-                for (uint32_t i = 2u; i < k; ++i) {
-                    if (i > 2u) {
-                        d0 ^= p0_1 ^ ws->p0_rows[i];
-                    }
-                    const uint32_t ci = ws->piv_mag[i];
-                    const uint32_t meta_i = 3u | (i << 8u);
-                    for (uint32_t j = i - 1u; j >= 1u; --j) {
-                        if (j + 1u < i) {
-                            d0 ^= ws->p0_rows[j + 1u] ^ p0_0;
-                        }
-                        const uint32_t ij_cost = ci + ws->piv_mag[j];
-                        const uint32_t meta_ij = meta_i | (j << 16u);
-                        for (uint32_t u = 0u; u < j; ++u) {
-                            if (u > 0u) {
-                                d0 ^= ws->p0_adj[u];
-                            }
-                            tile64[tile_cnt] = d0;
-                            ws->nib.piv_costs[tile_cnt] = ij_cost + ws->piv_mag[u];
-                            ws->tile_meta[tile_cnt] = meta_ij | (u << 24u);
-                            if (++tile_cnt == 64u) {
-                                flush_tile(ws, *osd_k, *p, 64u, p_bytes, 8u, &tr);
-                                tile_cnt = 0u;
-                            }
-                        }
-                    }
-                }
-            } else {
-                for (uint32_t l = 0u; l < p_words; ++l) {
-                    ws->cur_delta[l] = ws->delta0[l] ^ ws->p_rows[0][l] ^ ws->p_rows[1][l] ^ ws->p_rows[2][l];
-                }
-                for (uint32_t i = 2u; i < k; ++i) {
-                    if (i > 2u) {
-                        xor_two_p_rows(ws->cur_delta, ws->p_rows[1], ws->p_rows[i], p_words);
-                    }
-                    for (uint32_t j = i - 1u; j >= 1u; --j) {
-                        if (j + 1u < i) {
-                            xor_two_p_rows(ws->cur_delta, ws->p_rows[j + 1u], ws->p_rows[0], p_words);
-                        }
-                        const uint32_t ij_cost =
-                            static_cast<uint32_t>(ws->piv_mag[i]) + static_cast<uint32_t>(ws->piv_mag[j]);
-                        const uint32_t meta_ij = 3u | (i << 8u) | (j << 16u);
-                        for (uint32_t u = 0u; u < j; ++u) {
-                            if (u > 0u) {
-                                xor_two_p_rows(ws->cur_delta, ws->p_rows[u - 1u], ws->p_rows[u], p_words);
-                            }
-                            store_proposal_in_tile(
-                                ws, tile_cnt++, p_words, p_stride, ij_cost + ws->piv_mag[u], meta_ij | (u << 24u));
-                            if (tile_cnt == 64u) {
-                                flush_tile(ws, *osd_k, *p, 64u, p_bytes, p_stride, &tr);
-                                tile_cnt = 0u;
-                            }
-                        }
-                    }
-                }
+            flush_tile(ws, *osd_k, *p, count, p_bytes, p_stride, &tr);
+        } else {
+            switch (p_words) {
+                case 1u: search_shell<1>(ws, *osd_k, *p, tr, w, p_bytes, p_words); break;
+                case 3u: search_shell<3>(ws, *osd_k, *p, tr, w, p_bytes, p_words); break;
+                case 4u: search_shell<4>(ws, *osd_k, *p, tr, w, p_bytes, p_words); break;
+                default: search_shell<0>(ws, *osd_k, *p, tr, w, p_bytes, p_words); break;
             }
-            visited_count +=
-                (static_cast<uint64_t>(k) * static_cast<uint64_t>(k - 1u) * static_cast<uint64_t>(k - 2u)) / 6ULL;
         }
-
-        flush_tile(ws, *osd_k, *p, tile_cnt, p_bytes, p_stride, &tr);
         completed_shell = w;
 
         const bool unique_best = (tr.second_dis_q8 > tr.best_dis_q8);
@@ -1643,13 +1507,13 @@ bobcat_status_t osd_decode_planned(
         }
         int64_t bw_q8 = 0;
         for (uint32_t t = 0u; t <= w; ++t) {
-            bw_q8 += static_cast<int64_t>(ws->piv_mag_sorted[t]);
+            bw_q8 += static_cast<int64_t>(ws->piv_mag[t]);
         }
         if (unique_best && tr.best_dis_q8 < bw_q8) {
             is_certified_ml = true;
             if (!optin_dmin && w < max_w && pol.tail_mode == BOBCAT_TAIL_ANALYTIC) {
                 const int64_t unvis_hi = compute_unvisited_tail_hi_q16(
-                    ws, n, k, w, visited_count, orig_common_hi);
+                    ws, n, k, w, tr.producer_ord, orig_common_hi);
                 if (analytic_early_stop_ready(
                         ws, pol, ref_lo, orig_common_lo, orig_common_hi, prior_q16, tr, unvis_hi)) {
                     break;
@@ -1679,9 +1543,9 @@ bobcat_status_t osd_decode_planned(
                     }
                 }
                 const int64_t stock_hi = compute_unvisited_tail_hi_q16(
-                    ws, n, k, w, visited_count, orig_common_hi);
+                    ws, n, k, w, tr.producer_ord, orig_common_hi);
                 const int64_t dm_hi = compute_dmin_unvisited_hi_q16(
-                    ws, p->profile, n, k, dmin_tail, cw_prov, w, orig_common_hi, stock_hi);
+                    ws, p->profile, n, k, cw_prov, w, orig_common_hi, stock_hi);
                 bobcat_verify_policy_t stricter = pol;
                 stricter.odds_bits += 1u;
                 if (analytic_early_stop_ready(
@@ -1732,12 +1596,12 @@ bobcat_status_t osd_decode_planned(
 
     if (pol.tail_mode == BOBCAT_TAIL_ANALYTIC) {
         int64_t unvisited_hi = compute_unvisited_tail_hi_q16(
-            ws, n, k, completed_shell, visited_count, orig_common_hi);
+            ws, n, k, completed_shell, tr.producer_ord, orig_common_hi);
         if (optin_dmin && pol.model == BOBCAT_MODEL_SIGN && completed_shell <= 3u &&
             (ref_lo + orig_common_lo - tr.best_dis_q8 * int64_t{256} - prior_q16) >=
                 static_cast<int64_t>(pol.fa_bits + ceil_log2_u32(pol.looks)) * int64_t{65536}) {
             unvisited_hi = compute_dmin_unvisited_hi_q16(
-                ws, p->profile, n, k, dmin_tail, win_cw_limbs, completed_shell, orig_common_hi, unvisited_hi);
+                ws, p->profile, n, k, win_cw_limbs, completed_shell, orig_common_hi, unvisited_hi);
         }
         ev.omitted_hi = verify::logadd_hi_q16(tr.omitted_visited_hi, unvisited_hi);
         if (completed_shell >= k && tr.omitted_visited_hi == BOBCAT_LOG_ZERO && ev.omitted_hi == BOBCAT_LOG_ZERO) {

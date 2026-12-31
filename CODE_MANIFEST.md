@@ -32,7 +32,7 @@ Each CMake switch defaults to `ON`. Link the Bit-FEC static target `bobcat::bobc
 
 | Length in bits | CMake switch | Construction and decoder |
 | --- | --- | --- |
-| 1–96 | `BOBCAT_ENABLE_REGIME_SHORT` | [Polynomial eBCH synthesis](src/fec/fec_short_wire.hpp), [short maximum-likelihood decoding](src/fec/detail/fec_short32_ml.inl) and [algebraic decoding](src/fec/detail/fec_ebch_bma.inl) |
+| 1–96 | `BOBCAT_ENABLE_REGIME_SHORT` | [Short generator construction](src/fec/fec_short_wire.hpp), [short maximum-likelihood decoding](src/fec/detail/fec_short32_ml.inl) and [algebraic decoding](src/fec/detail/fec_ebch_bma.inl) |
 | 97–640 | `BOBCAT_ENABLE_REGIME_TBCC` | [Tail-biting convolutional wire](src/fec/detail/fec_tbcc_wire.hpp) and [bidirectional wrap-around Viterbi search](src/fec/detail/fec_tbcc.inl) |
 | 641–2,048 | `BOBCAT_ENABLE_REGIME_PLOTKIN` | [Plotkin projection](src/fec/detail/fec_plotkin32_wire.hpp), bounded binary elimination and [32-bit leaf decoding](src/fec/detail/fec_plotkin32.inl) |
 | 2,049–65,536 | `BOBCAT_ENABLE_REGIME_LDPC` | [Quasi-cyclic graphs](src/fec/detail/fec_graphs.inl), [rate matching](src/fec/detail/fec_ldpc_wire.hpp) and [paired-perturbation belief propagation](src/fec/detail/fec_ldpc.inl) |

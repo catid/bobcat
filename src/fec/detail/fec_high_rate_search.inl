@@ -1,0 +1,929 @@
+// Bobcat 1.0
+// SPDX-License-Identifier: BSD-3-Clause
+
+// A heap item denotes a set of absolute variable assignments. Both
+// children share one link. Their low ID bit selects the sign.
+struct Paths {
+    struct Link {
+        Id from, vertex;
+    };
+    struct Item {
+        int score;
+        Id id, depth;
+        bool before(Item other) const { return score != other.score ? score < other.score : id < other.id; }
+    };
+    Link *links;
+    Item *heap;
+    int count = 0, size = 0, limit;
+    bool init(Arena &mem, int n) {
+        limit = n;
+        links = mem.take<Link>(limit);
+        heap = mem.take<Item>(limit + 2);
+        return links && heap;
+    }
+    static int charge(int q) {
+        // 256 log(1 + exp(-q / 11)), using the even part for both signs.
+        static constexpr Byte add[] = {
+            177, 166, 155, 145, 135, 126, 117, 109, 101, 94, 87, 80, 74, 68, 63, 58, 54, 49, 46, 42, 39, 35,
+            32,  30,  27,  25,  23,  21,  19,  18,  16,  15, 14, 12, 11, 10, 10, 9,  8,  7,  7,  6,  6,  5,
+            5,   4,   4,   4,   3,   3,   3,   2,   2,   2,  2,  2,  2,  1,  1,  1,  1,  1,  1,  1,  1};
+        int a = std::abs(q);
+        return (a < int(sizeof(add)) ? add[a] : 0) + (256 * std::max(-q, 0) + 5) / 11;
+    }
+    void branch(Item from, int pos, int cost, int q) {
+        assert(count < limit && from.depth < 24);
+        links[count] = {from.id, Id(pos)};
+        int id = 2 * count++;
+        for (int s : {-1, 1}) {
+            Item a{cost + charge(s * q), Id(++id), Id(from.depth + 1)};
+            int k = ++size;
+            while (k > 1 && a.before(heap[k / 2])) {
+                heap[k] = heap[k / 2];
+                k /= 2;
+            }
+            heap[k] = a;
+        }
+    }
+    Item pop() {
+        Item a = heap[1], tail = heap[size--];
+        int i = 1;
+        while (2 * i <= size) {
+            int j = 2 * i;
+            if (j < size && heap[j + 1].before(heap[j]))
+                ++j;
+            if (!heap[j].before(tail))
+                break;
+            heap[i] = heap[j];
+            i = j;
+        }
+        heap[i] = tail;
+        return a;
+    }
+};
+
+// Each row here is a single parity check. A lane is a conditioned BP
+// evaluation. All lanes restart from the same unconditioned state.
+struct Batch {
+    static constexpr int max_row_deg = 80;
+    const Matrix &g;
+    Receiver &f;
+    const Beliefs &b;
+    int margin, estimate, pass;
+    int active = 0, edges = 0, lanes = 32, batches, keep;
+    bool wide, small;
+    Id *pos, *index;
+    int *begin;
+    Soft *x, *sum, *sign, *row_q, *row_phi;
+    Llr *channel, *initial, *msg, *pool;
+    const Llr *prior;
+    Byte *degree;
+    Paths paths;
+    struct Sample {
+        int score;
+        int slot;
+    };
+    Sample *rank;
+    int retained = 0, worst = 0;
+    using Item = Paths::Item;
+
+    Batch(const Beliefs &b, Receiver &f, int margin, int estimate, int pass, const Llr *prior)
+        : g(b.g), f(f), b(b), margin(margin), estimate(estimate), pass(pass), prior(prior) {
+        wide = g.blocks >= 352;
+        small = f.n <= 6144;
+        if (f.p > 256) {
+            batches = f.n <= 8192 ? (pass == 1 ? 7 : 11) : 4;
+            keep = 0;
+            return;
+        }
+        if (small) {
+            if (pass == 1) {
+                batches = wide ? 12 : 11;
+                keep = wide ? 24 : 19;
+            } else if (pass == 4) {
+                batches = 48;
+                keep = 86;
+            } else {
+                batches = 56;
+                keep = pass == 2 ? 135 : 118;
+            }
+            return;
+        }
+        if (pass == 1) {
+            batches = f.n <= 8192 ? 6 : 5;
+            keep = f.n <= 8192 ? 1 : 3;
+        } else {
+            batches = 9;
+            keep = 4;
+        }
+    }
+
+    // Larger check sets use two searches and no saved estimates.
+    // The second starts at weaker decisions with a longer first sweep.
+    bool restart() const { return pass == 2 && !keep; }
+
+    // Reserve the saved estimates first. Once all paths have been
+    // evaluated, the rest can be reused for elimination and scoring.
+    bool reserve(Arena mem, Arena &spare) {
+        pos = mem.take<Id>(active);
+        rank = mem.take<Sample>(keep);
+        pool = mem.take<Llr>(active * keep);
+        channel = mem.take<Llr>(active);
+        spare = mem;
+        if (!pos || !pool || !rank || (keep && spare.left < 70000))
+            return false;
+        begin = mem.take<int>(g.p + 1);
+        sum = mem.take<Soft>(g.p);
+        sign = mem.take<Soft>(g.p);
+        index = mem.take<Id>(edges);
+        initial = mem.take<Llr>(edges);
+        degree = mem.take<Byte>(active);
+        row_q = mem.take<Soft>(max_row_deg * lanes);
+        row_phi = mem.take<Soft>(max_row_deg * lanes);
+        // The workspace starts on a 64-byte boundary. Reserve a full
+        // extra line across ISAs for aligning the posterior array.
+        auto buffer = mem.take<Byte>(64 + lanes * (2 * active + edges));
+        if (!buffer)
+            return false;
+        auto offset = (64 - (uintptr_t(buffer) & 63)) & 63;
+        x = reinterpret_cast<Soft *>(buffer + offset);
+        msg = reinterpret_cast<Llr *>(x + lanes * active);
+        if (!begin || !sum || !sign || !index || !initial || !channel || !degree || !row_q || !row_phi ||
+            !x || !msg)
+            return false;
+        if (!keep) {
+            int room = (mem.left - 16) / (12 * lanes) - 1;
+            if (room < batches)
+                return false;
+            int cap_batches = f.n <= 8192 ? (pass == 1 ? 7 : 11) : 4;
+            batches = std::min(cap_batches, room);
+        }
+        return paths.init(mem, (batches + 1) * lanes);
+    }
+
+    static Llr clip(int v) { return Llr(std::min(127, std::max(-127, v))); }
+
+    bool prepare(Arena &mem, int *acc) {
+        int vars[100]{}, links[100]{};
+        auto confidence = [&](int i) {
+            if (f.pinned(i))
+                return 100;
+            int q = b.x[i], y = f.y[i];
+            if ((q < 0) != (y < 0))
+                return 0;
+            return std::min({std::abs(q), std::abs(int(prior[i])), std::abs(y) + 28, 100});
+        };
+        for (int i = 0; i < f.n; ++i) {
+            int u = confidence(i);
+            if (u < 100) {
+                ++vars[u];
+                links[u] += g.degree(i);
+            }
+        }
+        int cut = -1;
+        Arena spare{};
+        for (int width : {32, 16}) {
+            if (pass > 1 && width == 32)
+                continue;
+            lanes = width;
+            active = edges = 0;
+            int cap = pass == 1 ? (small ? 86 : 80) : pass == 3 ? 90 : 92;
+            for (int u = 0; u <= cap; ++u) {
+                active += vars[u];
+                edges += links[u];
+            }
+            int lower = width == 32 ? (small ? 78 : 63) : 62;
+            for (; cap >= lower; --cap) {
+                if (active >= 1 && reserve(mem, spare)) {
+                    cut = cap;
+                    break;
+                }
+                active -= vars[cap];
+                edges -= links[cap];
+            }
+            if (cut >= 0)
+                break;
+        }
+        if (cut < 0)
+            return false;
+        mem = spare;
+        int count = 0;
+        memset(begin, 0, (g.p + 1) * sizeof(int));
+        memset(sum, 0, g.p * sizeof(Soft));
+        memset(sign, 0, g.p * sizeof(Soft));
+        for (int i = 0; i < f.n; ++i) {
+            if (confidence(i) <= cut) {
+                pos[count] = Id(i);
+                degree[count] = Byte(g.degree(i));
+                channel[count] = Llr(f.y[i]);
+                acc[i] = count++;
+                g.column(i, [&](int r) { ++begin[r + 1]; });
+            } else
+                acc[i] = -1;
+        }
+        assert(count == active);
+        for (int r = 0; r < g.p; ++r)
+            begin[r + 1] += begin[r];
+        assert(begin[g.p] == edges);
+        // During filling, begin[r] is a cursor, one past the last
+        // written edge. Shift the array back to starts afterwards.
+        int t = 0;
+        for (int r = 0; r < 16; ++r) {
+            int w = g.width(r);
+            for (int e = b.first[r]; e < b.first[r + 1]; ++e) {
+                int len = b.length(e, r), lane = b.arc[e].turn;
+                for (int j = 0; j < len; ++j, ++t) {
+                    int i = b.arc[e].base + j, v = acc[i];
+                    int row = g.start(r) + lane;
+                    if (++lane == w)
+                        lane = 0;
+                    if (v >= 0) {
+                        int a = begin[row]++;
+                        index[a] = Id(v);
+                        initial[a] = b.msg[t];
+                    } else {
+                        int q = b.x[i] - b.msg[t];
+                        sum[row] = Soft(std::min(8192, sum[row] + Beliefs::lookup(q)));
+                        sign[row] ^= Soft((q < 0 ? -32768 : 0) + (b.x[i] < 0));
+                    }
+                }
+            }
+        }
+        assert(t == g.edges());
+        for (int r = g.p; r > 0; --r)
+            begin[r] = begin[r - 1];
+        begin[0] = 0;
+        return true;
+    }
+
+    void roots() {
+        // Expand complete levels before using path costs to select a
+        // frontier. A vertex cannot be selected twice in one path.
+        int picked[5];
+        int target = restart() ? 1 : pass == 4 ? 12 : pass == 3 ? 0 : pass == 1 && small ? 6 : 9;
+        for (int i = 0; (1 << i) < lanes && i < active; ++i) {
+            int best = INT_MIN, v = -1;
+            for (int j = 0; j < active; ++j) {
+                int q = prior[pos[j]];
+                int score =
+                    (pass == 3 || restart() ? 10 : 30) * (degree[j] > 4) - std::abs(std::abs(q) - target);
+                if (score <= best)
+                    continue;
+                bool used = false;
+                for (int k = 0; k < i; ++k)
+                    used |= picked[k] == j;
+                if (!used) {
+                    best = score;
+                    v = j;
+                }
+            }
+            assert(v >= 0);
+            picked[i] = v;
+            Item level[16];
+            int len = 1 << i;
+            if (!i)
+                level[0] = {};
+            else
+                for (int j = 0; j < len; ++j)
+                    level[j] = paths.pop();
+            for (int j = 0; j < len; ++j)
+                paths.branch(level[j], v, level[j].score, prior[pos[v]]);
+        }
+    }
+
+    void reset(const Item *set, int size) {
+        for (int i = 0; i < active; ++i) {
+            Soft q = b.x[pos[i]];
+#ifdef WIDE
+            _mm512_mask_storeu_epi16(x + lanes * i, mask(), _mm512_set1_epi16(q));
+#else
+            for (int j = 0; j < lanes; ++j)
+                x[lanes * i + j] = q;
+#endif
+        }
+        for (int i = 0; i < edges; ++i)
+#ifdef WIDE
+            _mm256_mask_storeu_epi8(msg + lanes * i, mask(), _mm256_set1_epi8(initial[i]));
+#else
+            memset(msg + lanes * i, Byte(initial[i]), lanes);
+#endif
+        for (int j = 0; j < size; ++j)
+            for (int id = set[j].id; id;) {
+                auto t = paths.links[(id - 1) / 2];
+                x[lanes * t.vertex + j] += Soft(id & 1 ? -2048 : 2048);
+                id = t.from;
+            }
+    }
+
+#ifdef WIDE
+    __mmask32 mask() const { return 0xffffffffu >> (32 - lanes); }
+    __m512i load(const Soft *v) const { return _mm512_maskz_loadu_epi16(mask(), v); }
+    __m512i extend(const Llr *v) const { return _mm512_cvtepi8_epi16(_mm256_maskz_loadu_epi8(mask(), v)); }
+#endif
+    template <int damp, int width> static __attribute__((noinline)) void sweep(Batch &a) {
+        int w = width ? width : a.lanes;
+#ifdef WIDE
+        auto read = [](const Soft *v) {
+            if constexpr (width == 32)
+                return _mm512_loadu_si512(v);
+            return _mm512_zextsi256_si512(_mm256_loadu_si256(reinterpret_cast<const __m256i *>(v)));
+        };
+        auto put = [](Soft *v, __m512i q) {
+            if constexpr (width == 32)
+                _mm512_storeu_si512(v, q);
+            else
+                _mm256_storeu_si256(reinterpret_cast<__m256i *>(v), _mm512_castsi512_si256(q));
+        };
+        auto extend = [](const Llr *m) {
+            if constexpr (width == 32)
+                return _mm512_cvtepi8_epi16(_mm256_loadu_si256(reinterpret_cast<const __m256i *>(m)));
+            auto x = _mm_loadu_si128(reinterpret_cast<const __m128i *>(m));
+            return _mm512_zextsi256_si512(_mm256_cvtepi8_epi16(x));
+        };
+#elif BOBCAT_FEC_TU_ISA == 4
+        static constexpr Beliefs::Tables table;
+        auto lo = vld1q_u8_x4(table.lo), inv = vld1q_u8_x4(table.inv);
+        auto high = vld1q_u8(table.high);
+#endif
+        for (int r = 0; r < a.g.p; ++r) {
+            int first = a.begin[r], last = a.begin[r + 1], deg = last - first;
+            if (!deg)
+                continue;
+#ifdef WIDE
+            if constexpr (width == 16) {
+                if (deg <= max_row_deg) {
+                    __m512i sum512 = _mm512_zextsi256_si512(_mm256_set1_epi16(a.sum[r]));
+                    __m512i sign512 = _mm512_zextsi256_si512(_mm256_set1_epi16(a.sign[r]));
+                    int k = 0;
+                    for (; k + 2 <= deg; k += 2) {
+                        int j = first + k;
+                        auto x0 = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(a.x + 16 * a.index[j]));
+                        auto x1 = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(a.x + 16 * a.index[j + 1]));
+                        auto x01 = _mm512_inserti64x4(_mm512_castsi256_si512(x0), x1, 1);
+                        auto m01 = _mm512_cvtepi8_epi16(
+                            _mm256_loadu_si256(reinterpret_cast<const __m256i *>(a.msg + 16 * j)));
+                        auto q01 = _mm512_sub_epi16(x01, m01);
+                        auto phi01 = Beliefs::lookup32(q01);
+                        _mm512_storeu_si512(a.row_q + 16 * k, q01);
+                        _mm512_storeu_si512(a.row_phi + 16 * k, phi01);
+                        sign512 = _mm512_xor_si512(sign512, q01);
+                        sum512 = _mm512_min_epi16(_mm512_add_epi16(sum512, phi01), _mm512_set1_epi16(8192));
+                    }
+                    __m256i s256 = _mm256_min_epi16(
+                        _mm256_add_epi16(_mm512_castsi512_si256(sum512), _mm512_extracti64x4_epi64(sum512, 1)),
+                        _mm256_set1_epi16(8192));
+                    __m256i sg256 =
+                        _mm256_xor_si256(_mm512_castsi512_si256(sign512), _mm512_extracti64x4_epi64(sign512, 1));
+                    if (k < deg) {
+                        int j = first + k;
+                        auto q = _mm512_sub_epi16(read(a.x + 16 * a.index[j]), extend(a.msg + 16 * j));
+                        auto phi = Beliefs::lookup32(q);
+                        put(a.row_q + 16 * k, q);
+                        put(a.row_phi + 16 * k, phi);
+                        sg256 = _mm256_xor_si256(sg256, _mm512_castsi512_si256(q));
+                        s256 = _mm256_min_epi16(_mm256_add_epi16(s256, _mm512_castsi512_si256(phi)),
+                                                _mm256_set1_epi16(8192));
+                    }
+                    auto sum = _mm512_inserti64x4(_mm512_castsi256_si512(s256), s256, 1);
+                    auto sign = _mm512_inserti64x4(_mm512_castsi256_si512(sg256), sg256, 1);
+                    k = 0;
+                    for (; k + 2 <= deg; k += 2) {
+                        int j = first + k;
+                        if (a.index[j] == a.index[j + 1])
+                            break;
+                        auto q01 = _mm512_loadu_si512(a.row_q + 16 * k);
+                        auto phi01 = _mm512_loadu_si512(a.row_phi + 16 * k);
+                        auto m01 = _mm512_cvtepi8_epi16(
+                            _mm256_loadu_si256(reinterpret_cast<const __m256i *>(a.msg + 16 * j)));
+                        auto h01 = Beliefs::update32(_mm512_sub_epi16(sum, phi01), _mm512_xor_si512(sign, q01),
+                                                     m01, damp);
+                        auto xh01 = _mm512_add_epi16(q01, h01);
+                        _mm256_storeu_si256(reinterpret_cast<__m256i *>(a.x + 16 * a.index[j]),
+                                            _mm512_castsi512_si256(xh01));
+                        _mm256_storeu_si256(reinterpret_cast<__m256i *>(a.x + 16 * a.index[j + 1]),
+                                            _mm512_extracti64x4_epi64(xh01, 1));
+                        _mm256_storeu_si256(reinterpret_cast<__m256i *>(a.msg + 16 * j),
+                                            _mm512_cvtepi16_epi8(h01));
+                    }
+                    for (; k < deg; ++k) {
+                        int j = first + k;
+                        auto m = a.msg + 16 * j;
+                        auto q = read(a.row_q + 16 * k);
+                        auto phi = read(a.row_phi + 16 * k);
+                        auto h = Beliefs::update32(_mm512_sub_epi16(sum, phi), _mm512_xor_si512(sign, q),
+                                                   extend(m), damp);
+                        put(a.x + 16 * a.index[j], _mm512_add_epi16(q, h));
+                        _mm_storeu_si128(reinterpret_cast<__m128i *>(m),
+                                         _mm256_cvtepi16_epi8(_mm512_castsi512_si256(h)));
+                    }
+                    continue;
+                }
+            }
+            auto sum = _mm512_set1_epi16(a.sum[r]), sign = _mm512_set1_epi16(a.sign[r]);
+            if (deg <= max_row_deg) {
+                for (int k = 0; k < deg; ++k) {
+                    int j = first + k;
+                    auto q = _mm512_sub_epi16(read(a.x + w * a.index[j]), extend(a.msg + w * j));
+                    auto phi = Beliefs::lookup32(q);
+                    put(a.row_q + w * k, q);
+                    put(a.row_phi + w * k, phi);
+                    sign = _mm512_xor_si512(sign, q);
+                    sum = _mm512_min_epi16(_mm512_add_epi16(sum, phi), _mm512_set1_epi16(8192));
+                }
+                for (int k = 0; k < deg; ++k) {
+                    int j = first + k;
+                    auto m = a.msg + w * j;
+                    auto q = read(a.row_q + w * k);
+                    auto phi = read(a.row_phi + w * k);
+                    auto h = Beliefs::update32(_mm512_sub_epi16(sum, phi), _mm512_xor_si512(sign, q),
+                                               extend(m), damp);
+                    put(a.x + w * a.index[j], _mm512_add_epi16(q, h));
+                    if constexpr (width == 32)
+                        _mm256_storeu_si256(reinterpret_cast<__m256i *>(m), _mm512_cvtepi16_epi8(h));
+                    else
+                        _mm_storeu_si128(reinterpret_cast<__m128i *>(m),
+                                         _mm256_cvtepi16_epi8(_mm512_castsi512_si256(h)));
+                }
+            } else {
+                for (int j = first; j < last; ++j) {
+                    auto v = a.x + w * a.index[j];
+                    auto q = _mm512_sub_epi16(read(v), extend(a.msg + w * j));
+                    put(v, q);
+                    sign = _mm512_xor_si512(sign, q);
+                    sum = _mm512_min_epi16(_mm512_add_epi16(sum, Beliefs::lookup32(q)), _mm512_set1_epi16(8192));
+                }
+                for (int j = first; j < last; ++j) {
+                    auto v = a.x + w * a.index[j];
+                    auto m = a.msg + w * j;
+                    auto q = read(v);
+                    auto h = Beliefs::update32(_mm512_sub_epi16(sum, Beliefs::lookup32(q)),
+                                               _mm512_xor_si512(sign, q), extend(m), damp);
+                    put(v, _mm512_add_epi16(q, h));
+                    if constexpr (width == 32)
+                        _mm256_storeu_si256(reinterpret_cast<__m256i *>(m), _mm512_cvtepi16_epi8(h));
+                    else
+                        _mm_storeu_si128(reinterpret_cast<__m128i *>(m),
+                                         _mm256_cvtepi16_epi8(_mm512_castsi512_si256(h)));
+                }
+            }
+#elif BOBCAT_FEC_TU_ISA == 4
+            if (deg <= max_row_deg) {
+                for (int lane = 0; lane < w; lane += 8) {
+                    auto sum = vdupq_n_s16(a.sum[r]), sign = vdupq_n_s16(a.sign[r]);
+                    for (int k = 0; k < deg; ++k) {
+                        int j = first + k;
+                        auto m = vmovl_s8(vld1_s8(a.msg + w * j + lane));
+                        auto q = vsubq_s16(vld1q_s16(a.x + w * a.index[j] + lane), m);
+                        auto phi = Beliefs::lookup8(q, lo, high);
+                        vst1q_s16(a.row_q + 8 * k, q);
+                        vst1q_s16(a.row_phi + 8 * k, phi);
+                        sign = veorq_s16(sign, q);
+                        sum = vminq_s16(vaddq_s16(sum, phi), vdupq_n_s16(8192));
+                    }
+                    for (int k = 0; k < deg; ++k) {
+                        int j = first + k;
+                        auto m = a.msg + w * j + lane;
+                        auto q = vld1q_s16(a.row_q + 8 * k);
+                        auto phi = vld1q_s16(a.row_phi + 8 * k);
+                        auto h = Beliefs::update8<damp>(vsubq_s16(sum, phi), veorq_s16(sign, q),
+                                                        vmovl_s8(vld1_s8(m)), inv);
+                        vst1q_s16(a.x + w * a.index[j] + lane, vaddq_s16(q, h));
+                        vst1_s8(m, vmovn_s16(h));
+                    }
+                }
+            } else {
+                for (int lane = 0; lane < w; lane += 8) {
+                    auto sum = vdupq_n_s16(a.sum[r]), sign = vdupq_n_s16(a.sign[r]);
+                    for (int j = first; j < last; ++j) {
+                        auto v = a.x + w * a.index[j] + lane;
+                        auto m = vmovl_s8(vld1_s8(a.msg + w * j + lane));
+                        auto q = vsubq_s16(vld1q_s16(v), m);
+                        vst1q_s16(v, q);
+                        sign = veorq_s16(sign, q);
+                        sum = vminq_s16(vaddq_s16(sum, Beliefs::lookup8(q, lo, high)), vdupq_n_s16(8192));
+                    }
+                    for (int j = first; j < last; ++j) {
+                        auto v = a.x + w * a.index[j] + lane;
+                        auto m = a.msg + w * j + lane;
+                        auto q = vld1q_s16(v);
+                        auto h = Beliefs::update8<damp>(vsubq_s16(sum, Beliefs::lookup8(q, lo, high)),
+                                                        veorq_s16(sign, q), vmovl_s8(vld1_s8(m)), inv);
+                        vst1q_s16(v, vaddq_s16(q, h));
+                        vst1_s8(m, vmovn_s16(h));
+                    }
+                }
+            }
+#else
+            Soft sum[32], sign[32];
+            for (int i = 0; i < w; ++i) {
+                sum[i] = a.sum[r];
+                sign[i] = a.sign[r];
+            }
+            if (deg <= max_row_deg) {
+                for (int k = 0; k < deg; ++k) {
+                    int j = first + k;
+                    auto v = a.x + w * a.index[j];
+                    auto m = a.msg + w * j;
+                    auto rq = a.row_q + w * k, rphi = a.row_phi + w * k;
+                    for (int i = 0; i < w; ++i) {
+                        Soft q = Soft(v[i] - m[i]);
+                        Soft phi = Soft(Beliefs::lookup(q));
+                        rq[i] = q;
+                        rphi[i] = phi;
+                        sign[i] ^= q;
+                        sum[i] = Soft(std::min(8192, sum[i] + phi));
+                    }
+                }
+                for (int k = 0; k < deg; ++k) {
+                    int j = first + k;
+                    auto v = a.x + w * a.index[j];
+                    auto m = a.msg + w * j;
+                    auto rq = a.row_q + w * k, rphi = a.row_phi + w * k;
+                    for (int i = 0; i < w; ++i) {
+                        Soft q = rq[i];
+                        int h = Beliefs::invert(sum[i] - rphi[i]);
+                        if ((sign[i] ^ q) < 0)
+                            h = -h;
+                        h += (m[i] - h) * damp / 16;
+                        v[i] = Soft(q + h);
+                        m[i] = Llr(h);
+                    }
+                }
+            } else {
+                for (int j = first; j < last; ++j) {
+                    auto v = a.x + w * a.index[j];
+                    auto m = a.msg + w * j;
+                    for (int i = 0; i < w; ++i) {
+                        v[i] -= m[i];
+                        sign[i] ^= v[i];
+                        sum[i] = Soft(std::min(8192, sum[i] + Beliefs::lookup(v[i])));
+                    }
+                }
+                for (int j = first; j < last; ++j) {
+                    auto v = a.x + w * a.index[j];
+                    auto m = a.msg + w * j;
+                    for (int i = 0; i < w; ++i) {
+                        int h = Beliefs::invert(sum[i] - Beliefs::lookup(v[i]));
+                        if ((sign[i] ^ v[i]) < 0)
+                            h = -h;
+                        h += (m[i] - h) * damp / 16;
+                        v[i] += Soft(h);
+                        m[i] = Llr(h);
+                    }
+                }
+            }
+#endif
+        }
+    }
+
+    template <int damp> static void iterate(Batch &a, int n) {
+        for (int i = 0; i < n; ++i) {
+#ifdef WIDE
+            if (a.lanes == 32)
+                sweep<damp, 32>(a);
+            else
+                sweep<damp, 16>(a);
+#else
+            sweep<damp, 0>(a);
+#endif
+        }
+    }
+
+    // The Bethe free energy is used only to schedule further evaluations.
+    // A channel cost and a check log partition use the same Q7 units.
+    // Keep the low 16 bits, then center the signed result at the frame
+    // allowance. Wraparound can change the order, never the final metric.
+    static constexpr Soft logpart[64] = {89, 81, 74, 67, 61, 55, 50, 45, 40, 36, 32, 29, 26, 23, 21, 18,
+                                         16, 14, 13, 11, 10, 9,  8,  7,  6,  6,  5,  4,  4,  3,  3,  3,
+                                         2,  2,  2,  2,  1,  1,  1,  1,  1,  1,  1,  1,  1,  0,  0,  0,
+                                         0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0};
+#ifdef WIDE
+    static __m512i part(__m512i v) {
+        return _mm512_permutex2var_epi16(_mm512_loadu_si512(logpart),
+                                         _mm512_min_epi16(v, _mm512_set1_epi16(63)),
+                                         _mm512_loadu_si512(logpart + 32));
+    }
+    static __m512i normal(__m512i v) {
+        auto mag = _mm512_abs_epi16(v);
+        return _mm512_add_epi16(_mm512_slli_epi16(mag, 3), part(mag));
+    }
+#endif
+    static int normal(int q) { return 8 * std::abs(q) + logpart[std::min(std::abs(q), 63)]; }
+    // Estimate the unconditioned free energy from one complete sweep's
+    // outgoing messages. Use the same Q7 units as the search heuristic,
+    // then convert to channel cost. No posterior or message is changed.
+    static __attribute__((noinline)) int energy(Beliefs &b, const Receiver &f) {
+        const Matrix &g = b.g;
+        int64_t total = 0;
+        for (int i = 0; i < f.n; ++i)
+            total += 8 * std::abs(f.input(i)) + (g.degree(i) - 1) * normal(b.x[i]);
+        int edge = 0;
+        for (int r = 0; r < 16; ++r) {
+            int w = g.width(r);
+            memset(b.sum, 0, w * sizeof(Soft));
+            memset(b.sign, 0, w * sizeof(Soft));
+            for (int e = b.first[r]; e < b.first[r + 1]; ++e) {
+                int lane = b.arc[e].turn, len = b.length(e, r);
+                for (int j = 0; j < len; ++j) {
+                    int q = b.x[b.arc[e].base + j] - b.msg[edge++];
+                    b.sign[lane] ^= Soft(q);
+                    total -= normal(q);
+                    b.sum[lane] = Soft(std::min(8192, b.sum[lane] + Beliefs::lookup(q)));
+                    if (++lane == w)
+                        lane = 0;
+                }
+            }
+            for (int j = 0; j < w; ++j) {
+                int h = Beliefs::invert(b.sum[j]);
+                total += logpart[std::min(h, 63)] + (b.sign[j] < 0 ? 16 * h : 0);
+            }
+        }
+        return int(total / 16);
+    }
+    static __attribute__((noinline)) void evaluate(const Batch &a, Id *cost, Id *pick, Soft *failed) {
+        int w = a.lanes;
+        int bonus = a.pass == 4 ? 19 : a.pass == 3 ? 13 : 27;
+        int target = a.pass == 3 ? 2 : 0;
+#ifdef WIDE
+        auto total = _mm512_setzero_si512(), misses = total, sel = total;
+        auto best = _mm512_set1_epi16(-30000);
+        for (int i = 0; i < a.active; ++i) {
+            auto q = a.load(a.x + w * i);
+            auto u = _mm512_mullo_epi16(normal(q), _mm512_set1_epi16(a.degree[i] - 1));
+            auto base = _mm512_set1_epi16(8 * std::abs(int(a.channel[i])));
+            total = _mm512_add_epi16(total, _mm512_add_epi16(base, u));
+            auto bias = _mm512_set1_epi16(a.degree[i] > 4 ? bonus : 0);
+            auto offset = _mm512_sub_epi16(_mm512_abs_epi16(q), _mm512_set1_epi16(target));
+            auto score = _mm512_sub_epi16(bias, _mm512_abs_epi16(offset));
+            sel = _mm512_mask_mov_epi16(sel, _mm512_cmpgt_epi16_mask(score, best), _mm512_set1_epi16(i));
+            best = _mm512_max_epi16(score, best);
+        }
+        for (int r = 0; r < a.g.p; ++r) {
+            auto s = _mm512_set1_epi16(a.sign[r]), sum = _mm512_set1_epi16(a.sum[r]);
+            auto parity = _mm512_set1_epi16(-(a.sign[r] & 1));
+            for (int j = a.begin[r]; j < a.begin[r + 1]; ++j) {
+                auto v = a.load(a.x + w * a.index[j]);
+                auto q = _mm512_sub_epi16(v, a.extend(a.msg + w * j));
+                parity = _mm512_xor_si512(parity, v);
+                s = _mm512_xor_si512(s, q);
+                total = _mm512_sub_epi16(total, normal(q));
+                sum = _mm512_min_epi16(_mm512_add_epi16(sum, Beliefs::lookup32(q)), _mm512_set1_epi16(8192));
+            }
+            misses = _mm512_or_si512(misses, parity);
+            auto z = _mm512_setzero_si512();
+            auto h = Beliefs::update32(sum, z, z, 0);
+            total = _mm512_add_epi16(total, part(h));
+            total = _mm512_mask_add_epi16(total, _mm512_movepi16_mask(s), total, _mm512_slli_epi16(h, 4));
+        }
+        _mm512_storeu_si512(cost, total);
+        _mm512_storeu_si512(pick, sel);
+        _mm512_storeu_si512(failed, misses);
+#else
+        for (int l = 0; l < w; ++l) {
+            unsigned total = 0;
+            int best = INT_MIN, sel = 0, miss = 0;
+            for (int i = 0; i < a.active; ++i) {
+                int v = a.x[w * i + l];
+                total += 8 * std::abs(int(a.channel[i])) + (a.degree[i] - 1) * normal(v);
+                int score = bonus * (a.degree[i] > 4) - std::abs(std::abs(v) - target);
+                if (score > best) {
+                    best = score;
+                    sel = i;
+                }
+            }
+            for (int r = 0; r < a.g.p; ++r) {
+                int s = a.sign[r], sum = a.sum[r], parity = -(s & 1);
+                for (int j = a.begin[r]; j < a.begin[r + 1]; ++j) {
+                    int v = a.x[w * a.index[j] + l], q = v - a.msg[w * j + l];
+                    parity ^= v;
+                    s ^= q;
+                    total -= normal(q);
+                    sum = std::min(8192, sum + Beliefs::lookup(q));
+                }
+                miss |= parity;
+                int h = Beliefs::invert(sum);
+                total += logpart[std::min(h, 63)] + (s < 0 ? 16 * h : 0);
+            }
+            cost[l] = Id(total);
+            pick[l] = Id(sel);
+            failed[l] = Soft(miss);
+        }
+#endif
+    }
+
+    void snapshot(int j, int score, int id) {
+        if (!keep || (retained == keep && score >= rank[worst].score))
+            return;
+        Llr cand[512];
+        if (active <= 512) {
+            for (int t = 0; t < active; ++t)
+                cand[t] = clip(x[lanes * t + j]);
+            int cur = id;
+            while (cur) {
+                auto link = paths.links[(cur - 1) / 2];
+                cand[link.vertex] = channel[link.vertex];
+                cur = link.from;
+            }
+            for (int r = 0; r < retained; ++r) {
+                if (!memcmp(pool + rank[r].slot * active, cand, active)) {
+                    if (score < rank[r].score)
+                        rank[r].score = score;
+                    return;
+                }
+            }
+        }
+        int i = retained < keep ? retained++ : worst;
+        Llr *v = pool + i * active;
+        rank[i] = {score, i};
+        if (retained == keep) {
+            worst = 0;
+            for (int t = 1; t < keep; ++t)
+                if (rank[t].score >= rank[worst].score)
+                    worst = t;
+        }
+        if (active <= 512) {
+            memcpy(v, cand, active);
+            return;
+        }
+        for (int t = 0; t < active; ++t)
+            v[t] = clip(x[lanes * t + j]);
+        while (id) {
+            auto link = paths.links[(id - 1) / 2];
+            v[link.vertex] = channel[link.vertex];
+            id = link.from;
+        }
+    }
+    bool check(int j) {
+        b.pack(f);
+        for (int t = 0; t < active; ++t)
+            if ((x[lanes * t + j] < 0) != get(f.word, pos[t]))
+                flip(f.word, pos[t]);
+        Word check[64];
+        syndrome(g, f.word, check);
+        for (int i = 0; i < words(f.p); ++i)
+            if (check[i])
+                return false;
+        f.save(f.measure());
+        return (!f.single || f.best <= std::min(margin - 16, estimate - 7)) && f.emit(1);
+    }
+    bool complete_best(const uint64_t *best_sign) {
+        int prev_best = f.best;
+        b.pack(f);
+        for (int t = 0; t < active; ++t)
+            if (((best_sign[t >> 6] >> (t & 63)) & 1u) != unsigned(get(f.word, pos[t])))
+                flip(f.word, pos[t]);
+        f.trim();
+        memset(f.word + bytes(f.k), 0, bytes(f.n) - bytes(f.k));
+        encode(f.n, f.k, f.word, f.word);
+        f.save(f.measure());
+        if (!f.single)
+            return f.best < prev_best && f.emit(1);
+        return f.best <= std::min(margin - 20, estimate - 10) && f.emit(1);
+    }
+    static __attribute__((noinline)) bool search(Batch &a) {
+        a.roots();
+        uint64_t best_sign[64]{};
+        bool have_best = false;
+        int best_e = INT_MAX;
+        for (int t = 0; t < a.batches && a.paths.size; ++t) {
+            int size = std::min(a.lanes, a.paths.size);
+            Item next[32];
+            for (int j = 0; j < size; ++j)
+                next[j] = a.paths.pop();
+            a.reset(next, size);
+            iterate<1>(a, a.restart() ? 10 : a.pass == 4 ? 11 : a.pass == 3 ? 9 : 7);
+            iterate<6>(a, a.pass == 1 || a.pass == 4 ? 2 : 3);
+            Id cost[32], pick[32];
+            Soft failed[32];
+            evaluate(a, cost, pick, failed);
+            for (int j = 0; j < size; ++j) {
+                if (failed[j] >= 0) {
+                    if (a.check(j))
+                        return true;
+                    continue;
+                }
+                Item cur = next[j];
+                int e = int(Id(cost[j] + cur.depth * 16384 - 16 * a.margin + 32768)) - 32768;
+                if (!a.keep && e < best_e && a.active <= 4096) {
+                    best_e = e;
+                    have_best = true;
+                    memset(best_sign, 0, ((a.active + 63) / 64) * sizeof(uint64_t));
+                    for (int k = 0; k < a.active; ++k)
+                        if (a.x[a.lanes * k + j] < 0)
+                            best_sign[k >> 6] |= uint64_t(1) << (k & 63);
+                }
+                a.snapshot(j, e + (a.pass == 4 ? 110 : 60) * cur.depth, cur.id);
+                int q = a.x[pick[j] * a.lanes + j];
+                if (cur.depth < 24 && std::abs(q) < 800) {
+                    // Scores stay within +/- 100000. Clamp assignments
+                    // are outside the eligible magnitude range.
+                    int score = (30 * cur.score + 130 * e) / 100;
+                    a.paths.branch(cur, pick[j], score, q);
+                }
+            }
+        }
+        if (!a.keep && have_best && a.complete_best(best_sign))
+            return true;
+        return false;
+    }
+    template <int D> static __attribute__((noinline)) bool reencode(Batch &a, Arena mem, int *acc) {
+        auto &f = a.f;
+        auto cache = a.retained > 2 ? Reencode<D>::columns(mem, a.g) : nullptr;
+        for (int i = 0; i < f.n; ++i)
+            acc[i] = f.pinned(i) ? 16 * f.input(i) : 16 * int(a.prior[i]);
+        int shown = INT_MAX;
+        for (int t = 1; t <= a.retained; ++t) {
+            int best = 0, left = a.retained + 1 - t;
+            for (int i = 1; i < left; ++i)
+                if (a.rank[i].score < a.rank[best].score)
+                    best = i;
+            auto v = a.pool + a.rank[best].slot * a.active;
+            a.rank[best] = a.rank[left - 1];
+            for (int i = 0; i < a.active; ++i)
+                acc[a.pos[i]] = 13 * int(v[i]) + 3 * int(a.channel[i]);
+            if (a.pass == 1) {
+                int width = !a.small ? 440 : a.wide ? 742 : 634;
+                int span = !a.small ? 540 : a.wide ? 841 : 714;
+                int limit = !a.small ? 7000 : a.wide ? 12600 : 11900;
+                Reencode<D>::run(f, mem, &a.g, {acc}, 16, t, width, a.small ? 90 : 84, limit, span, cache, 1);
+            } else if (a.pass == 2) {
+                int width = !a.small ? 540 : 670;
+                int span = !a.small ? 700 : 900;
+                int limit = !a.small ? 14000 : 32000;
+                Reencode<D>::run(f, mem, &a.g, {acc}, 16, t, width, !a.small ? 136 : 190, limit, span, cache,
+                                 2);
+            } else {
+                Reencode<D>::run(f, mem, &a.g, {acc}, 16, t, 755, 140, 22300, 900, cache, 3);
+            }
+            if (!f.single && f.best < shown) {
+                shown = f.best;
+                if (f.emit(1))
+                    return true;
+            }
+            if (f.single && f.best <= std::min(a.margin - 18, a.estimate - 8))
+                return true;
+        }
+        return false;
+    }
+
+    // Every pass starts at exactly the original BP state. After the
+    // initial basis the clipped estimate suffices for cutoffs below
+    // 100, and the accumulator is free for mapping and re-encoding.
+    static __attribute__((noinline)) bool run(Beliefs &b, Receiver &f, Arena mem, int *acc, int margin) {
+        int estimate = energy(b, f);
+        if (f.p <= 256) {
+            int w0 = f.n <= 6144 ? 490 : 380;
+            int p0 = f.n <= 6144 ? 140 : 96;
+            int l0 = f.n <= 6144 ? 16990 : 6500;
+            int s0 = f.n <= 6144 ? 640 : 480;
+            if (f.p <= 128)
+                Reencode<2>::run(f, mem, &b.g, {acc}, 32, 0, w0, p0, l0, s0, nullptr, 1);
+            else
+                Reencode<4>::run(f, mem, &b.g, {acc}, 32, 0, w0, p0, l0, s0, nullptr, 1);
+            if (f.single ? f.best <= std::min(margin - 20, estimate - 24) : f.emit(1))
+                return true;
+        }
+        auto prior = mem.take<Llr>(f.n);
+        if (!prior)
+            return false;
+        for (int i = 0; i < f.n; ++i)
+            prior[i] = clip(acc[i] / 32);
+        int passes = f.p > 256 ? 2 : f.n > 8192 ? 1 : f.n <= 6144 ? 3 : 2;
+        if (passes == 3 && f.single && b.g.blocks >= 352)
+            ++passes;
+        for (int pass = 1; pass <= passes; ++pass) {
+            Arena spare = mem;
+            Batch a(b, f, margin, estimate, pass, prior);
+            if (!a.prepare(spare, acc)) {
+                if (pass == 1)
+                    return false;
+                continue;
+            }
+            if (search(a))
+                return true;
+            if (f.p > 256) {
+                assert(!a.keep);
+                continue;
+            }
+            if (f.p <= 128 ? reencode<2>(a, spare, acc) : reencode<4>(a, spare, acc))
+                return true;
+            // The estimates schedule work, never certify a word.
+            // Preserve calls for later bases. The multi-call schedule
+            // uses only the unconditioned state to decide on more work.
+            if (!f.single) {
+                unsigned used = f.gate.diag.verify_calls;
+                if (pass == 1 && f.gate.ceiling >= used + 32 && f.emit(7))
+                    return true;
+                if (a.small && estimate >= margin + (a.wide ? 10 : -18))
+                    break;
+            } else {
+                int cut = a.wide ? (margin + estimate) / 2 + (a.small ? 20 : 27)
+                                 : (margin + 9 * estimate) / 10 + (a.small ? 24 : 28);
+                if (pass > 1)
+                    cut -= 8;
+                if (f.best <= cut)
+                    break;
+            }
+        }
+        return true;
+    }
+};

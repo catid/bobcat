@@ -58,13 +58,6 @@ struct Backend {
         }
     }
 
-    static inline void copy_costs64(uint32_t dst[64], const uint32_t src[64]) noexcept {
-        for (uint32_t off = 0u; off < 64u; off += 4u) {
-            _mm_storeu_si128(reinterpret_cast<__m128i *>(dst + off),
-                _mm_loadu_si128(reinterpret_cast<const __m128i *>(src + off)));
-        }
-    }
-
     static inline uint32_t min_costs64(const uint32_t c[64]) noexcept {
         __m128i acc = _mm_loadu_si128(reinterpret_cast<const __m128i *>(c));
         for (uint32_t off = 4u; off < 64u; off += 4u) {
@@ -173,14 +166,26 @@ struct Backend {
                               _mm_and_si128(_mm_loadu_si128(reinterpret_cast<const __m128i *>(s + off)), vm)));
         }
     }
+    // Unpack before adding. Each unsigned pair sums to at most 510.
+    // The two accumulators hold contiguous halves of a stripe.
+    static inline void add_pair(Vec &first, Vec &last, Vec a, Vec b) noexcept {
+        const Vec unit = _mm_set1_epi8(1);
+        first = _mm_add_epi16(first, _mm_maddubs_epi16(_mm_unpacklo_epi8(a, b), unit));
+        last = _mm_add_epi16(last, _mm_maddubs_epi16(_mm_unpackhi_epi8(a, b), unit));
+    }
+
     static inline void store_combined_u32(
-        uint32_t *dst, const uint32_t *piv, Vec ev0, Vec od0, Vec ev1, Vec od1) noexcept {
-        for (uint32_t k = 0u; k < 4u; ++k) {
-            _mm_storeu_si128(reinterpret_cast<__m128i *>(dst + 4u * k),
-                _mm_loadu_si128(reinterpret_cast<const __m128i *>(piv + 4u * k)));
-        }
-        add_ev_od_u16_to_u32(dst, ev0, od0, 0u);
-        add_ev_od_u16_to_u32(dst, ev1, od1, 8u);
+        uint32_t *dst, const uint32_t *piv, Vec a0, Vec b0, Vec a1, Vec b1) noexcept {
+        // Each sum fits a signed word before applying its base-256 weight.
+        const auto store = [dst, piv](unsigned index, Vec pair) noexcept {
+            const Vec base = _mm_loadu_si128(reinterpret_cast<const Vec *>(piv + index));
+            const Vec cost = _mm_madd_epi16(pair, _mm_set1_epi32(0x01000001));
+            _mm_storeu_si128(reinterpret_cast<Vec *>(dst + index), _mm_add_epi32(base, cost));
+        };
+        store(0, _mm_unpacklo_epi16(a0, a1));
+        store(4, _mm_unpackhi_epi16(a0, a1));
+        store(8, _mm_unpacklo_epi16(b0, b1));
+        store(12, _mm_unpackhi_epi16(b0, b1));
     }
 
     static inline void add_ev_od_u16_to_u32(uint32_t *dst, Vec ev, Vec od, uint32_t shift_bits) noexcept {

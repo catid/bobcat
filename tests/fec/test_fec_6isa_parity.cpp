@@ -9,6 +9,7 @@
  */
 
 #include "bobcat/bobcat.h"
+#include "scratch_expectation.hpp"
 
 #include <stddef.h>
 #include <stdint.h>
@@ -269,7 +270,7 @@ uint64_t run_isa_corpus_digest(bobcat_isa_t isa, int *fail_line_out) noexcept {
                 opts.max_verify_calls = 64u;
 
                 const size_t req = bobcat_scratch_bytes(cs.n, cs.k, opts.effort, opts.flags);
-                T_ASSERT(req == 8192u || req == 32768u || req == 524288u);
+                T_ASSERT(req == fec_test::scratch(cs.n, cs.k, opts.effort, opts.flags));
                 if (ram_mode == 1 || cs.n <= 96u || cs.k == 1u || cs.k == cs.n) {
                     T_ASSERT(req == ((cs.k==1 || cs.k+1>=cs.n)?8192u:32768u));
                 }

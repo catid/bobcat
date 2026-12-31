@@ -59,13 +59,6 @@ struct Backend {
                           _mm_and_si128(_mm_loadu_si128(reinterpret_cast<const __m128i *>(src + 8u)), vm128)));
     }
 
-    static inline void copy_costs64(uint32_t dst[64], const uint32_t src[64]) noexcept {
-        _mm512_storeu_si512(dst + 0u,  _mm512_loadu_si512(src + 0u));
-        _mm512_storeu_si512(dst + 16u, _mm512_loadu_si512(src + 16u));
-        _mm512_storeu_si512(dst + 32u, _mm512_loadu_si512(src + 32u));
-        _mm512_storeu_si512(dst + 48u, _mm512_loadu_si512(src + 48u));
-    }
-
     static inline uint32_t min_costs64(const uint32_t c[64]) noexcept {
         const __m512i m01 = _mm512_min_epu32(_mm512_loadu_si512(c + 0u),  _mm512_loadu_si512(c + 16u));
         const __m512i m23 = _mm512_min_epu32(_mm512_loadu_si512(c + 32u), _mm512_loadu_si512(c + 48u));
@@ -308,10 +301,10 @@ struct Backend {
             const __m512i v0_hi = lut16(nw->b0[g1], hi_nib);
             acc0_ev = add_u16(acc0_ev, add_u16(bit_and(v0_lo, m00ff), bit_and(v0_hi, m00ff)));
             acc0_od = add_u16(acc0_od, add_u16(srli_u16_8(v0_lo), srli_u16_8(v0_hi)));
-            const __m512i v1_lo = lut16(nw->b1[g0], lo_nib);
-            const __m512i v1_hi = lut16(nw->b1[g1], hi_nib);
-            acc1_ev = add_u16(acc1_ev, add_u16(bit_and(v1_lo, m00ff), bit_and(v1_hi, m00ff)));
-            acc1_od = add_u16(acc1_od, add_u16(srli_u16_8(v1_lo), srli_u16_8(v1_hi)));
+            const __m512i lut1_lo = lut16(nw->b1[g0], lo_nib);
+            const __m512i lut1_hi = lut16(nw->b1[g1], hi_nib);
+            acc1_ev = add_u16(acc1_ev, add_u16(bit_and(lut1_lo, m00ff), bit_and(lut1_hi, m00ff)));
+            acc1_od = add_u16(acc1_od, add_u16(srli_u16_8(lut1_lo), srli_u16_8(lut1_hi)));
         }
 
         const __m512i z = _mm512_setzero_si512();

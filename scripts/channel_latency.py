@@ -7,7 +7,7 @@ import subprocess
 import sys
 
 root = Path('build-channel')
-targets = {'Zen': (18, 82, 5), 'Grace': (4, -1, 7), 'V8': (18, 82, 8)}
+targets = {'Zen': (18, 82, 5), 'Grace': (2, -1, 7), 'V8': (18, 82, 8)}
 fields = ['target', 'n', 'k', 'low_ram', 'es_n0_cdb', 'sha256', 'frame',
           'status', 'calls', 'ns', 'interrupted_retries']
 window = ['target', 'n', 'k', 'low_ram', 'es_n0_cdb', 'attempt', 'cpu', 'monitor',
@@ -35,7 +35,7 @@ def generate():
 
 def run(target):
     cpu, sibling, isa = targets[target]
-    driver = (['node', 'tests/fec/channel_latency.js', root / 'replay.wasm']
+    driver = (['node', '--single-threaded', '--no-liftoff', 'tests/fec/channel_latency.js', root / 'replay.wasm']
               if target == 'V8' else [root / 'replay'])
     with (root / (target + '.csv')).open('w') as log, (root / (target + '.windows')).open('w') as ticks:
         rows = csv.writer(log, lineterminator='\n')

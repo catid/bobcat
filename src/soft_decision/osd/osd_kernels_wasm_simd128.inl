@@ -55,12 +55,6 @@ struct Backend {
         }
     }
 
-    static inline void copy_costs64(uint32_t dst[64], const uint32_t src[64]) noexcept {
-        for (uint32_t off = 0u; off < 64u; off += 4u) {
-            wasm_v128_store(dst + off, wasm_v128_load(src + off));
-        }
-    }
-
     static inline uint32_t min_costs64(const uint32_t c[64]) noexcept {
         v128_t acc = wasm_v128_load(c);
         for (uint32_t off = 4u; off < 64u; off += 4u) {

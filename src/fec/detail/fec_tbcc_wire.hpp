@@ -18,6 +18,9 @@ using u32 = uint32_t;
 using u64 = uint64_t;
 using i8 = int8_t;
 using i16 = int16_t;
+// Keep the padded plan layout. Temporary wire vectors need only one
+// bit per transmitted position in this region.
+constexpr int max_bits = 640;
 constexpr int N = 896, T = 896;
 inline int bit(const u8 *x, int i) { return (x[i / 8] >> (i % 8)) & 1; }
 inline void flip(u8 *x, int i) { x[i / 8] ^= 1u << (i % 8); }
@@ -57,11 +60,12 @@ struct alignas(64) Compact {
     int column(int i) const { return col[i]; }
     Obs at(int j, const i8 *q) const;
     struct Linear {
-        u64 b[14];
+        static constexpr int words = (max_bits + 63) / 64;
+        u64 b[words];
         unsigned a;
         constexpr void add(const Linear &z) {
             a ^= z.a;
-            for (int j = 0; j < 14; j++)
+            for (int j = 0; j < words; j++)
                 b[j] ^= z.b[j];
         }
     };
@@ -119,18 +123,94 @@ struct alignas(64) Compact {
             auto &x = rows[j];
             while (x.a != (1u << j))
                 x.add(rows[first_set32(x.a ^ (1u << j))]);
-            for (int a = 0; a < 14; a++)
+            for (int a = 0; a < Linear::words; a++)
                 for (u64 b = x.b[a]; b; b &= b - 1)
                     seam[64 * a + first_set64(b)] |= 1u << j;
         }
         return true;
     }
+    // A short ring can afford a full word of parity checks.
+    constexpr bool parity_list() const { return n - k <= tight || (n <= 160 && n - k <= 32); }
+
+    // On the nine-bit register, alternating punctures can give words
+    // of weight one or two for mean spacings between 15 and 20 ticks.
+    constexpr bool sparse_pair() const {
+        const int extra = n - t;
+        return v == 9 && r == 2 && 15 * extra < t && t < 20 * extra;
+    }
+
+    // Drive the inverse of the first output with a single unit pulse.
+    constexpr int impulse_state(int x, int i) const {
+        x = (x & mask) << 1;
+        return x | (parity(x & g[0]) ^ (i == 0));
+    }
+
+    // With the first output always present, each additional observation
+    // supplies one row of the cyclic response of g[1] / g[0].
+    __attribute__((noinline)) void columns(u32 *h, u8 *imp) const {
+        int x = seam[location[0] >> 4];
+        for (int i = 0; i < k; i++) {
+            x = impulse_state(x, i);
+            imp[i] = parity(x & g[1]);
+            h[location[i] >> 4] = 0;
+        }
+        int z = 0;
+        for (int j = 0; j < k; j++)
+            if ((location[j] & 15) == 3) {
+                u32 m = 1u << z++;
+                h[next(location[j] >> 4)] = m;
+                for (int i = 0; i < k; i++)
+                    h[location[i] >> 4] |= m & -u32(imp[j < i ? j + k - i : j - i]);
+            }
+        assert(z == n - k);
+    }
+
+    // A zero column admits a weight-one word. The second outputs have
+    // unit columns. Test the rotated pulse at each first output and stop
+    // testing a generator as soon as one column is uncovered. The masks
+    // cover the full length range, with the default mask first.
+    __attribute__((noinline)) CONTROL constexpr void select_parity() {
+        constexpr u16 taps[] = {
+            016765, 011401, 010013, 017655, 015563, 012561, 010121, 012173, 017073, 010331,
+            017673, 015167, 017705, 015005, 015553, 017541, 015211, 014617, 012345, 017401,
+            015473, 011731, 013133, 013105, 016465, 014431, 017251, 010747, 014045, 010511,
+        };
+        int rows[tight], count = 0;
+        int x = seam[location[0] >> 4];
+        u16 state[max_bits];
+        for (int i = 0; i < k; i++) {
+            if ((location[i] & 15) == 3)
+                rows[count++] = i;
+            x = impulse_state(x, i);
+            state[i] = x;
+        }
+        assert(count == n - k);
+        for (int second : taps) {
+            int i = 0;
+            for (; i < k; i++) {
+                int j = 0;
+                for (; j < count; j++) {
+                    int p = rows[j] - i;
+                    if (parity(state[p < 0 ? p + k : p] & second))
+                        break;
+                }
+                if (j == count)
+                    break;
+            }
+            if (i == k) {
+                g[1] = second;
+                return;
+            }
+        }
+        assert(false);
+    }
+
     CONTROL constexpr void init(int nn, int kk, bool trellis = true) {
-        assert(nn >= 97 && nn <= N && kk >= 2 && kk <= nn - 2);
+        assert(nn >= 97 && nn <= max_bits && kk >= 2 && kk <= nn - 2);
         n = nn;
         k = kk;
         const int deficit = n - k;
-        r = deficit <= tight ? 0 : deficit <= 40 ? 2 : n <= 256 ? (k * 3 >= 2 * n ? 2 : 0) : 4;
+        r = parity_list() ? 0 : deficit <= 40 ? 2 : n <= 256 ? (k * 3 >= 2 * n ? 2 : 0) : 4;
         t = k + r;
         poly = r == 2 ? 7 : 0x1d;
         rotation = (n == 512 && k == 256) ? 170 : 0;
@@ -179,21 +259,34 @@ struct alignas(64) Compact {
             : n <= 256 && (k * 3 <= n || k * 3 >= 2 * n) ? 10
             : n <= 384                                   ? 11
                                                          : 12;
-        for (anchor = (n - k <= tight && !r);; anchor++) {
+        for (anchor = parity_list();; anchor++) {
             if (anchor)
                 v = 12;
             s = 1 << v;
             mask = s - 1;
+            // On the shortest rings near rate 1/8 the four legs repeat.
+            // These masks raise the minimum weight for all 48 lengths
+            // and dimensions in this range, including partial repeats.
+            constexpr int repeated[] = {0251, 0333, 0367, 0373};
+            const int *taps = v == 7 && k >= 12 && k <= 14 ? repeated : codes[v - 6][m - 2];
             for (int j = 0; j < 4; j++)
-                g[j] = codes[v - 6][m - 2][j];
-            if (anchor)
-                g[0] = 010173;
+                g[j] = taps[j];
+            if (anchor) {
+                // The order-39 mask is invertible for the three-check
+                // rings of length 94..109. The other masks have order 4095.
+                g[0] = parity_list() && deficit > tight ? 012417 : 010173;
+                if (deficit == 3 && n <= 112)
+                    g[0] = 013617;
+            }
+            // Retain the first leg on sparse pairs. Keep both legs in
+            // the rank solve, since the first alone is singular at t=511.
+            const bool fixed = anchor || sparse_pair();
             int acc = t / 2, ord = 0, p = 0;
             for (int i = 0; i < t; i++) {
                 int legs = (1 << m) - 1;
                 if ((acc += m * t - period) >= t) {
                     acc -= t;
-                    int h = anchor ? m - 1 : (m == 2 ? ord % 2 : m - 1 - ord % m);
+                    int h = fixed ? m - 1 : (m == 2 ? ord % 2 : m - 1 - ord % m);
                     legs ^= 1 << h;
                     ord++;
                 }
@@ -205,9 +298,28 @@ struct alignas(64) Compact {
                 break;
             assert(!anchor);
         }
+        // Cover through rate 31/32, allowing half a bit for rounding.
+        if (deficit <= tight && n <= 32 * deficit + 16)
+            select_parity();
         if (trellis)
             init_labels();
     }
+    // A reusable plan can store two words per observation after the
+    // live tick descriptors. Preserve both tick order and leg order.
+    bool fits_order() const { return period == n && t + 2 * n <= T; }
+    void init_order() {
+        if (!fits_order())
+            return;
+        int pos = t, p = 0;
+        for (int j = 0; j < t; ++j)
+            for (int f = location[j] & 15; f; f &= f - 1) {
+                location[pos++] = u16((j << 3) | (first_set32(f) << 1));
+                location[pos++] = p;
+                p = next(p);
+            }
+        assert(pos == t + 2 * n);
+    }
+
     constexpr void init_labels() {
         auto label = [&](int j) {
             int z = 0;
@@ -251,8 +363,11 @@ struct alignas(64) Compact {
         int x = 0;
         for (int i = 0; i < n; i++)
             x ^= seam[i] & -int(hard[i]);
+        return inverse<check>(hard, msg, x);
+    }
+    template <bool check> bool inverse(const u8 *hard, u8 *msg, int x) const {
         const int init = x;
-        int c = 0, bad = 0;
+        int c = 0;
         __builtin_memset(msg, 0, (k + 7) / 8);
         for (int i = 0; i < t; i++) {
             int p = location[i] >> 4, legs = location[i] & 15;
@@ -265,7 +380,8 @@ struct alignas(64) Compact {
                 c ^= col[i] & -u;
                 for (int b = legs & (legs - 1); b; b &= b - 1) {
                     p = next(p);
-                    bad |= hard[p] ^ parity(x & g[first_set32(b)]);
+                    if (hard[p] != parity(x & g[first_set32(b)]))
+                        return false;
                 }
             }
         }
@@ -273,8 +389,9 @@ struct alignas(64) Compact {
             // Compare neighbours one period apart. Equality is transitive
             // across all repetitions and avoids division at each coordinate.
             for (int i = period, p = period * stride % n, q = 0; i < n; i++, p = next(p), q = next(q))
-                bad |= hard[p] ^ hard[q];
-            return !bad && !c && (x & mask) == init;
+                if (hard[p] != hard[q])
+                    return false;
+            return !c && (x & mask) == init;
         }
         return true;
     }

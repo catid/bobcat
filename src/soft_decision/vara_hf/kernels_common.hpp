@@ -163,9 +163,9 @@ alignas(64) static constexpr uint8_t kWavaK9Br0[128] = {
             const int16_t scaled = static_cast<int16_t>((m_other * 7u) >> 3u);
             const uint32_t out_neg = sign_xor ^ ((neg_mask >> e) & 1u);
             const int16_t new_msg = out_neg ? static_cast<int16_t>(-scaled) : scaled;
-            const int16_t old_msg = static_cast<int16_t>(msg_ptrs[e][t]);
+            const int16_t prev_msg = static_cast<int16_t>(msg_ptrs[e][t]);
             msg_ptrs[e][t] = static_cast<int8_t>(new_msg);
-            var_ptrs[e][t] = static_cast<int16_t>(var_ptrs[e][t] - old_msg + new_msg);
+            var_ptrs[e][t] = static_cast<int16_t>(var_ptrs[e][t] - prev_msg + new_msg);
         }
     }
 }

@@ -17,6 +17,15 @@ namespace {
 
 #include "generated/logadd.inc"
 
+static_assert([] {
+    for (uint32_t j = kLogAddUnitBin; j <= 8192u; ++j) {
+        if (kLogAddCeilQ16[j] != 1u) {
+            return false;
+        }
+    }
+    return kLogAddCeilQ16[kLogAddUnitBin - 1u] > 1u;
+}(), "The OSD batch shortcut requires a unit suffix of the log-add ceiling table");
+
 static constexpr uint32_t kAllowedEvidenceFlags =
     BOBCAT_V_CLAMPED | BOBCAT_V_FOLDED | BOBCAT_V_EXPERIMENTAL |
     BOBCAT_V_ERASURE | BOBCAT_V_COMPLETE | BOBCAT_V_TIE | BOBCAT_V_POLARITY_FLIPPED;

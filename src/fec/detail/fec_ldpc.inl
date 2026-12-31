@@ -12,11 +12,17 @@ struct Frame {
     Byte *assembly = nullptr;
     int first = 0;
     const Params *balanced = nullptr;
+    bool pinned(int i) const { return gate.opts.known_mask && get(gate.opts.known_mask, first + i); }
+    int bit(int i) const { return get(gate.opts.known_bits, first + i); }
+    bool defer() const {
+        return !assembly && n == 8192 && k == 4096 && gate.cap == 1 && !gate.opts.known_mask &&
+               gate.opts.effort == BOBCAT_EFFORT_DEEP && !(gate.opts.flags & BOBCAT_FLAG_LOW_RAM_32K);
+    }
     // A stripe is never visible to the verifier. Save the last primary
     // estimate until a complete set of checks is satisfied.
     bool offer(const Byte *msg, bool closed, bool primary) const {
         if (!assembly)
-            return gate.offer(msg);
+            return (closed || (gate.opts.verify_cb && !defer())) && gate.offer(msg);
         if (primary || closed)
             for (int i = 0; i < k; i++) {
                 if (get(msg, i) != get(assembly, first + i))
@@ -179,7 +185,7 @@ template <class T> struct BP {
     }
 
 #endif
-    template <int D, int Z>
+    template <int D, int Z, class Index = Link>
 #if defined(BOBCAT_FEC_GCC_X86_RELEASE) && !defined(WIDE)
 #if BOBCAT_FEC_TU_ISA == 2
     static
@@ -190,7 +196,8 @@ template <class T> struct BP {
 #else
     static inline __attribute__((always_inline))
 #endif
-        void row(T *x, T *msg, T *buf, const Link *links, int degree, int size, const Params &t) {
+        void row(T *x, T *msg, T *buf, const Index *links, int degree, int size, const Params &t) {
+        constexpr bool rolling = requires(Index a) { a.check; };
         int z = Z ? Z : size, d = D ? D : degree;
         constexpr bool inplace = small && Z && Z <= L;
         constexpr int limit = small ? 127 : 511;
@@ -237,17 +244,28 @@ template <class T> struct BP {
                 return hi(val(0), u - delta);
             };
             V m = correct(a, b), second = correct(b, c), third = correct(a, c);
-            m = hi(val(0), m - shr(hi(val(0), val(small ? 13 : 40) - (c - a)), 3));
+            if (!rolling || d > 3)
+                m = hi(val(0), m - shr(hi(val(0), val(small ? 13 : 40) - (c - a)), 3));
             m = lo(m, val(limit));
             second = lo(second, val(limit));
             third = lo(third, val(limit));
+            // Split selection from damping to fit the SSSE3 register file.
+            constexpr bool split = rolling && BOBCAT_FEC_TU_ISA == 1;
+            if constexpr (split) {
+                for (int j = 0; j < d; j++) {
+                    V v = load(buf + j * L);
+                    V w = mag(v == val(-128) ? val(0) : v);
+                    V h = w == a ? second : (w == b ? third : m);
+                    put(x + links[j].dst + l, h);
+                }
+            }
             for (int j = 0; j < d; j++) {
                 T *q = msg + j * z + l;
                 V stored = load(buf + j * L), v = stored;
                 if constexpr (small)
                     v = stored == val(-128) ? val(0) : stored;
                 V w = mag(v), previous = input(q);
-                V h = w == a ? second : (w == b ? third : m);
+                V h = split ? load(x + links[j].dst + l) : (w == a ? second : (w == b ? third : m));
                 V neg = (sign ^ v) < val(0) ? val(-1) : val(0);
                 h -= ((previous ^ neg) < neg) ? shr(h, t.damp) : val(0);
                 h = (h ^ neg) - neg;
@@ -261,7 +279,9 @@ template <class T> struct BP {
                     memcpy(q, &delta, Z);
                 } else
                     put(q, small ? y - v : h);
-                if constexpr (small && !inplace && Z != 128)
+                if constexpr (rolling)
+                    put(x + links[j].dst + l, y);
+                else if constexpr (small && !inplace && Z != 128)
                     put(buf + d * L + j * z + l, y);
                 else {
                     auto dst = x + links[j].dst + l;
@@ -275,7 +295,15 @@ template <class T> struct BP {
                 }
             }
         }
-        if constexpr (small && !inplace && Z != 128) {
+        // Every source in a rolling column starts at or ahead of the
+        // destination. Its second copy stays readable until the row ends.
+        if constexpr (rolling) {
+            for (int j = 0; j < d; j++) {
+                T *dst = x + links[j].dst;
+                for (int l = 0; l < z; l += L)
+                    put(dst + z + l, load(dst + l));
+            }
+        } else if constexpr (small && !inplace && Z != 128) {
             for (int j = 0; j < d; j++) {
                 T *dst = x + links[j].dst;
                 memcpy(dst, buf + d * L + j * z, z);
@@ -345,11 +373,11 @@ template <class T> struct BP {
 #ifdef WIDE
                 (void)buf;
                 while (bits) {
-                    int i = first_set64(bits);
+                    int i = l + first_set64(bits);
                     bits &= bits - 1;
                     for (int j = g.start[r]; j < g.start[r + 1]; j++) {
                         auto [c, s] = g.edge[j];
-                        ++votes[c * z + ((s + l + i) & (z - 1))];
+                        ++votes[c * z + ((s + i) & (z - 1))];
                     }
                 }
 #else
@@ -406,14 +434,15 @@ template <class T> struct BP {
         }
         return bad;
     }
-    static void rank(const Graph &g, const Plan &p, const T *x, int k, Byte *votes, int *pick, int wanted) {
+    static void rank(const Graph &g, const Plan &p, const T *x, const Frame &f, Byte *votes, int *pick,
+                     int wanted) {
         const int z = g.Z;
         int *scores = pick + 24;
         memset(pick, 0, 48 * sizeof(int));
         for (int c = 0; c < g.ncol(); c++)
             for (int lane = 0; lane < z; lane++) {
                 int i = c * z + lane;
-                if (i >= k && i < g.K * z)
+                if (i < g.K * z && (i >= f.k || f.pinned(i)))
                     continue;
                 int at = 2 * c * z + ((lane + z - p.shift[c]) & (z - 1));
                 int score = 32768 + votes[i] * (small ? 16 : 80) - std::abs(int(x[at]));
@@ -475,6 +504,10 @@ template <class T> struct BP {
                 }
             };
             fill(0, k, y);
+            if (f.gate.opts.known_mask)
+                for (int i = 0; i < k; ++i)
+                    if (f.pinned(i))
+                        x[pos(i)] = (f.bit(i) ? -1 : 1) * (small ? 127 : 12000);
             if (n - k == g.P * z)
                 fill(g.K, n - k, y + k);
             else
@@ -483,7 +516,7 @@ template <class T> struct BP {
             for (int c = 0; c < N; c++)
                 memcpy(x + (2 * c + 1) * z, x + 2 * c * z, z * sizeof(T));
         };
-        auto advance = [&](int count, bool measure = false, bool exact = false) __attribute__((noinline)) {
+        auto sweep_for = [&](int count, bool measure, bool exact) {
 #ifdef WIDE
             if (z == 32)
                 return sweep<32>(x, msg, buf, p, g, count, t, s, measure, exact);
@@ -494,6 +527,27 @@ template <class T> struct BP {
 #else
             return sweep<0>(x, msg, buf, p, g, count, t, s, measure, exact);
 #endif
+        };
+        auto advance = [&](int count, bool measure = false, bool exact = false) __attribute__((noinline)) {
+            const int stop = s.steps + count;
+            for (;;) {
+                int bad = sweep_for(stop - s.steps, measure, exact);
+                if (bad || !f.gate.opts.known_mask)
+                    return bad;
+                // A clipped posterior may pass every check while violating
+                // an input constraint. Restore both copies before resuming.
+                for (int i = 0; i < k; ++i) {
+                    if (!f.pinned(i))
+                        continue;
+                    int at = pos(i);
+                    if ((x[at] < 0) != f.bit(i)) {
+                        x[at] = x[at + z] = T((f.bit(i) ? -1 : 1) * (small ? 127 : 12000));
+                        ++bad;
+                    }
+                }
+                if (!bad || s.steps >= stop)
+                    return bad;
+            }
         };
         auto pack = [&](Byte *out) __attribute__((noinline)) {
             memset(out, 0, m);
@@ -524,16 +578,25 @@ template <class T> struct BP {
                             flip(out, c * z + i);
                 }
             }
+            // An exact input constraint dominates a clipped sum, even
+            // when all incident checks favor the opposite sign.
+            if (f.gate.opts.known_mask)
+                for (int i = 0; i < k; ++i)
+                    if (f.pinned(i) && f.bit(i) != get(out, i))
+                        flip(out, i);
         };
         auto offer = [&](bool closed, bool primary = false) {
+            if (!closed && !primary && (!f.gate.opts.verify_cb || f.defer()))
+                return false;
             pack(hist);
             return f.offer(hist, closed, primary);
         };
         if (!s.steps)
             reset();
+        const int cap = (f.gate.opts.flags & BOBCAT_FLAG_LOW_RAM_32K) ? f.gate.low_limit(t.cap) : t.cap;
         int samples = t.mode == 4 ? 2 : small && t.mode < 2 ? 3 : 8;
         for (int j = 1; j <= samples; j++) {
-            int count = (t.cap * j + samples - 1) / samples - s.steps;
+            int count = (cap * j + samples - 1) / samples - s.steps;
             if (count <= 0)
                 continue;
             bool closed = !advance(count);
@@ -553,7 +616,7 @@ template <class T> struct BP {
         int initial = advance(16, true, true);
         if (offer(!initial))
             return true;
-        rank(g, p, x, k, votes, pick, 2 * ((t.branches + 3) / 4));
+        rank(g, p, x, f, votes, pick, 2 * ((t.branches + 3) / 4));
         const int size = (buf - x) * sizeof(T);
         memcpy(saved, x, size);
         // Ranking is complete. Reuse votes for up to four packed messages.
@@ -631,13 +694,28 @@ static __attribute__((noinline)) bool narrow(const Graph &g, int n, int k, const
     auto links = mem + g.ncol() * z;
     auto out = links + g.size() * z / 2;
     memset(mem, 0, g.ncol() * z + g.size() * z / 2);
+    auto pinned = [&](int i) { return gate.opts.known_mask && i < k && get(gate.opts.known_mask, i); };
     for (int i = 0; i < k; i++)
-        x[i] = y[i] / 4;
+        x[i] = pinned(i) ? (get(gate.opts.known_bits, i) ? -127 : 127) : y[i] / 4;
     for (int i = k; i < g.K * z; i++)
         x[i] = 127;
     for (int i = 0; i < n - k; i++)
         x[g.K * z + i * g.P * z / (n - k)] = y[k + i] / 4;
-    for (int it = 1; it <= 72; it++) {
+    const int limit = gate.low_limit(72);
+    auto closed = [&]() {
+        for (int r = 0; r < g.rows(); r++)
+            for (int l = 0; l < z; l++) {
+                int check = 0;
+                for (int j = g.start[r]; j < g.start[r + 1]; ++j) {
+                    auto a = g.edge[j];
+                    check ^= x[a.col * z + ((l + a.shift) & (z - 1))] < 0;
+                }
+                if (check)
+                    return false;
+            }
+        return true;
+    };
+    for (int it = 1; it <= limit; it++) {
         for (int r = 0; r < g.rows(); r++)
             for (int l = 0; l < z; l++) {
                 int first = 128, second = 128, sg = 0, at[Degree], v[Degree];
@@ -662,11 +740,11 @@ static __attribute__((noinline)) bool narrow(const Graph &g, int n, int k, const
                         h = -h;
                     int p = (start + j) * z + l, s = 4 * (p % 2);
                     links[p / 2] = (links[p / 2] & ~(15 << s)) | ((h & 15) << s);
-                    if (at[j] < k || at[j] >= g.K * z)
+                    if ((at[j] < k && !pinned(at[j])) || at[j] >= g.K * z)
                         x[at[j]] = std::clamp(v[j] + h, -127, 127);
                 }
             }
-        if (it % 4 == 0) {
+        if (it == limit || (it % 4 == 0 && (gate.opts.verify_cb || closed()))) {
             Channel{x, nullptr}.pack(0, k, out);
             if (gate.offer(out))
                 return true;
@@ -676,7 +754,7 @@ static __attribute__((noinline)) bool narrow(const Graph &g, int n, int k, const
 }
 static __attribute__((noinline)) bool decode(int n, int k, const Channel &y, Byte *mem, Gate &gate, bool low,
                                              bool greedy, int i, const Byte *cached) {
-    auto &g = route(n, k);
+    auto &g = matched_graph(n, k);
     y.pack(0, k, mem);
     if (greedy || !gate.opts.verify_cb || gate.cap == 1) {
         Byte cw[1024];
@@ -684,33 +762,59 @@ static __attribute__((noinline)) bool decode(int n, int k, const Channel &y, Byt
         int j = 0;
         while (j < n && (!greedy || y[j]) && get(cw, j) == (y[j] < 0))
             ++j;
-        if (j == n)
-            return gate.offer(mem);
+        if (j == n && gate.offer(mem))
+            return true;
         if (greedy)
             return false;
     } else if (gate.offer(mem))
         return true;
-    Llr hard[8192];
-    if (!y.soft)
+    if (low && g.Z == 128) {
+        gate.stage = gate.opts.effort;
+        return narrow(g, n, k, y, mem, gate);
+    }
+    // Put an expanded hard channel at the end of the workspace. The
+    // 32-lane compact schedule uses at most 29376 bytes for n <= 2112.
+    // The 64-lane compact schedules use at most 25728 for n <= 4096.
+    constexpr int full = BOBCAT_SCRATCH_MAX_DEFAULT_BYTES;
+    int available = (low ? BOBCAT_SCRATCH_MAX_LOW_RAM_32K_BYTES : full) - (y.soft ? 0 : (n + 63) & ~63);
+    const Llr *q = y.soft;
+    if (!q) {
+        auto hard = reinterpret_cast<Llr *>(mem + available);
         for (int j = 0; j < n; j++)
             hard[j] = y[j];
-    auto q = y.soft ? y.soft : hard;
+        q = hard;
+    }
     // A DEEP miss can resume byte decoding without replaying ULTRA_FAST.
     // Each state fits in half the default workspace, including retry storage.
     constexpr int half = BOBCAT_SCRATCH_MAX_DEFAULT_BYTES / 2;
-    const bool complete = !low && gate.opts.effort == BOBCAT_EFFORT_DEEP && i >= 0 && i <= 4;
+    const bool complete = gate.opts.verify_cb && !low && gate.opts.effort == BOBCAT_EFFORT_DEEP && i >= 0 && i <= 4;
+    // With a single verification call, keep the same DEEP estimate as
+    // the no-callback path until a closure or the end of refinement.
+    const bool defer = Frame{n, k, gate}.defer();
+    const bool retry = n == 8192 && k == 4096 && !low && !gate.opts.known_mask &&
+                       gate.opts.effort == BOBCAT_EFFORT_DEEP;
     Stats s, byte_stats;
     const Params *previous = nullptr;
+    Params reduced;
     Plan p;
-    for (int effort = low ? 4 : 0; effort <= (low ? 4 : int(gate.opts.effort)); ++effort) {
+    for (int effort = low ? 4 : retry ? 0 : gate.first_effort(); effort <= (low ? 4 : int(gate.opts.effort));
+         ++effort) {
         gate.stage = low ? gate.opts.effort : static_cast<bobcat_effort_t>(effort);
         Frame f{n, k, gate};
-        if (effort == BOBCAT_EFFORT_BALANCED && gate.opts.effort == BOBCAT_EFFORT_DEEP &&
+        if (gate.opts.verify_cb && effort == BOBCAT_EFFORT_BALANCED && gate.opts.effort == BOBCAT_EFFORT_DEEP &&
             schedule(i, effort).mode == 3 && schedule(i, effort).branches) {
             f.balanced = &schedule(i, effort);
             ++effort;
         }
-        const auto &t = schedule(i, effort);
+        if (retry && !gate.opts.verify_cb && (effort == 1 || effort == 2))
+            continue;
+        const auto &preset = schedule(i, effort);
+        if (retry && effort == BOBCAT_EFFORT_DEEP) {
+            reduced = preset;
+            reduced.cap = 112;
+            reduced.branches = 0;
+        }
+        const Params &t = (retry && effort == BOBCAT_EFFORT_DEEP) ? reduced : preset;
         // Resume only compatible primary sweeps. Retry states cannot be resumed.
         if (!previous || (t.mode == 3) != (previous->mode == 3) || previous->branches ||
             t.gap != previous->gap || t.damp != previous->damp || t.scale != previous->scale ||
@@ -721,9 +825,8 @@ static __attribute__((noinline)) bool decode(int n, int k, const Channel &y, Byt
             else
                 prepare(g, p, t, k);
         }
-        if (low && scratch(g, k, t, p) > 32768)
-            return narrow(g, n, k, y, mem, gate);
-        assert(scratch(g, k, t, p) <= (low ? 32768 : complete ? half : 524288));
+        assert(scratch(g, k, t, p) <= (complete ? half : available));
+        assert(!complete || effort || half + scratch(g, k, t, p) <= available);
         previous = &t;
         auto state = mem + stateOffset(k) + (complete && effort == 0 ? half : 0);
         if (t.mode == 3 ? BP<int16_t>::run(g, p, f, t, q, state, s, mem)
@@ -740,87 +843,47 @@ static __attribute__((noinline)) bool decode(int n, int k, const Channel &y, Byt
         gate.stage = BOBCAT_EFFORT_DEEP;
         Frame f{n, k, gate};
         for (const auto &t : byte_completion[i]) {
-            assert(scratch(g, k, t, p) <= half);
+            assert(half + scratch(g, k, t, p) <= available);
             if (BP<int8_t>::run(g, p, f, t, q, mem + half + stateOffset(k), byte_stats, mem))
                 return true;
         }
     }
-    return false;
+    if (retry) {
+        // A reverse sweep uses its own layout and freshly initialized
+        // messages. Reuse the local plan after its final forward pass.
+        constexpr Params reverse{3, 128, 36, 1, 7, 1};
+        prepare(g, p, reverse, k);
+        gate.stage = BOBCAT_EFFORT_DEEP;
+        Stats restart;
+        Frame f{n, k, gate};
+        assert(scratch(g, k, reverse, p) <= half);
+        if (BP<int16_t>::run(g, p, f, reverse, q, mem + stateOffset(k), restart, mem + half))
+            return true;
+    }
+    return (!gate.opts.verify_cb || defer) && gate.offer(mem);
 }
 
-static __attribute__((noinline)) bool consistent(int n, int k, const Channel &y, const Byte *out,
-                                                 bool greedy) {
-    Byte code[8192];
-    encode_partition(n, k, out, code);
-    for (int i = 0; i < n; i++)
-        if ((greedy && !y[i]) || get(code, i) != (y[i] < 0))
-            return false;
-    return true;
+static __attribute__((noinline)) bool consistent(int n, int k, const Channel &y, Byte *code, bool greedy) {
+    encode_partition(n, k, code, code);
+    int j = 0;
+    while (j < n && (!greedy || y[j]) && get(code, j) == (y[j] < 0))
+        ++j;
+    if (k % 8)
+        code[k / 8] &= (1 << (k % 8)) - 1;
+    return j == n;
 }
 static __attribute__((noinline)) bool decode_partition(int n, int k, const Channel &y, Byte *mem, Gate &gate,
                                                        bool low, bool greedy, const Byte *cached) {
     y.pack(0, k, mem);
     bool single = !gate.opts.verify_cb || gate.cap == 1;
-    if ((single || greedy) && consistent(n, k, y, mem, greedy))
-        return gate.offer(mem);
+    if ((single || greedy) && consistent(n, k, y, mem, greedy) && gate.offer(mem))
+        return true;
     if (greedy)
         return false;
     Byte *out = mem;
     if (!single && gate.offer(out))
         return true;
     mem += stateOffset(k);
-    if (tight(n, k)) {
-        auto code = mem;
-        for (int pass = 0; pass < 4; pass++) {
-            encode_partition(n, k, out, code);
-            // A unique column matching the complete syndrome corrects a
-            // single inversion even when the channel magnitude is clipped.
-            int d = std::min(3, n - k), weight = 0;
-            for (int j = k; j < n && weight <= d; j++)
-                weight += get(code, j) != (y[j] < 0);
-            if (weight == d) {
-                int match = -1;
-                for (int i = 0; i < k; i++) {
-                    int j = 0;
-                    for (; j < d; ++j) {
-                        int a = k + tap(n - k, i, j);
-                        if (get(code, a) == (y[a] < 0))
-                            break;
-                    }
-                    if (j != d)
-                        continue;
-                    if (match >= 0) {
-                        match = -1;
-                        break;
-                    }
-                    match = i;
-                }
-                if (match >= 0) {
-                    flip(out, match);
-                    if (gate.offer(out))
-                        return true;
-                    flip(out, match);
-                }
-            }
-            int changed = 0;
-            for (int i = 0; i < k; i++) {
-                int bad = 0;
-                for (int j = 0; j < d; j++) {
-                    int a = k + tap(n - k, i, j);
-                    bad += get(code, a) != (y[a] < 0);
-                }
-                if (bad == d && std::abs(y[i]) <= 16 + pass * 12) {
-                    flip(out, i);
-                    ++changed;
-                    for (int j = 0; j < d; j++)
-                        flip(code, k + tap(n - k, i, j));
-                }
-            }
-            if (changed && gate.offer(out))
-                return true;
-        }
-        return single && gate.offer(out);
-    }
     Partition parts(n, k);
     const auto &g = bank[4];
     Llr q[4096];
@@ -830,8 +893,9 @@ static __attribute__((noinline)) bool decode_partition(int n, int k, const Chann
             sum += y[i];
         return Llr(std::clamp(sum, -127, 127));
     };
-    for (int effort = low ? 4 : 0; effort <= (low ? 4 : int(gate.opts.effort)); ++effort) {
-        const auto &t = general[effort];
+    for (int effort = low ? 4 : gate.first_effort(); effort <= (low ? 4 : int(gate.opts.effort));
+         ++effort) {
+        const Params &t = general[effort];
         gate.stage = low ? gate.opts.effort : static_cast<bobcat_effort_t>(effort);
         Plan p;
         if (cached)
@@ -859,6 +923,8 @@ static __attribute__((noinline)) bool decode_partition(int n, int k, const Chann
     }
     return false;
 }
+#include "fec_rate_decode.inl"
+#include "fec_high_rate.inl"
 #undef WIDE
 #undef SCALAR
 } // namespace ldpc

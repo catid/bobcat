@@ -8,28 +8,7 @@ inline int bytes(int k) { return (k + 7) / 8; }
 inline int words(int k) { return (k + 63) / 64; }
 inline int get(const Byte *p, int i) { return p[i / 8] >> (i % 8) & 1; }
 inline void flip(Byte *p, int i) { p[i / 8] ^= 1 << (i % 8); }
-constexpr int Columns = 72, Rows = 54, Edges = 228, Degree = 11;
-struct Edge {
-    Byte col, shift;
-};
-struct Graph {
-    int K, P, H, Z, map;
-    uint16_t start[Rows + 1];
-    Edge edge[Edges];
-    Word inverse[2];
-    int ncol() const { return K + P + H; }
-    int rows() const { return P + H; }
-    int size() const { return start[rows()]; }
-    int pos(int i, int k) const {
-        if (!map || k == K * Z)
-            return i;
-        if (map == 1)
-            return (i % K) * Z + i / K;
-        if (map == 2)
-            return i * K * Z / k;
-        return ((K - 1 - i / Z) * Z + i % Z);
-    }
-};
+using namespace ::bobcat::fec_detail::graphs;
 struct Params {
     int mode, cap, gap, damp, scale, order, branches = 0, length = 0, early = 0, cut = 0, budget = 0,
                                             amplitude = 200;
@@ -61,20 +40,43 @@ struct Plan {
     int slots;
     bool unshortened;
 };
-inline int profile_index(int n, int k) {
-    if (n > 8192)
-        return -1;
+// A nearby rate can use the same fixed graph if both halves fit.
+// Keep the length-based choice for the exact half-rate family.
+inline int half_length(int n, int k) {
     if (k == n / 2)
-        return n <= 2112 ? 0 : n <= 2560 ? 1 : n <= 3072 ? 2 : n <= 3584 ? 3 : n <= 4096 ? 4 : 5;
-    if (n == 3072 || n == 4096) {
-        if (k == n / 4)
-            return n == 3072 ? 6 : 7;
-        if (k == 3 * n / 4)
-            return n == 3072 ? 8 : 9;
-    }
-    return -1;
+        return n <= 8192 ? n : 0;
+    int size = 2 * std::max(k, n - k);
+    return size <= 8192 && 8 * k > 3 * n && 16 * k <= 9 * n ? size : 0;
 }
-#include "fec_graphs.inl"
+inline int profile_index(int n, int k) {
+    int length = half_length(n, k);
+    if (!length)
+        return -1;
+    if (length <= 2112)
+        return 0;
+    if (length <= 3072)
+        return length <= 2560 ? 1 : 2;
+    if (length <= 4096)
+        return length <= 3584 ? 3 : 4;
+    return 5;
+}
+inline const Graph &route(int n) {
+    assert(n >= 2049 && n <= 8192);
+    switch (n) {
+    case 2052: return bank[0];
+    case 2560: return bank[1];
+    case 3072: return bank[2];
+    case 3584: return bank[3];
+    case 4096: return bank[4];
+    case 8192: return bank[5];
+    }
+    if (n <= 2112)
+        return bank[0];
+    if (n <= 4096)
+        return bank[6 + (n - 1) / 128 - 16];
+    return bank[22 + (n - 1) / 256 - 16];
+}
+inline const Graph &matched_graph(int n, int k) { return route(half_length(n, k)); }
 
 // Packed little-endian rings. The effective inverse is computed offline.
 __attribute__((noinline)) inline void encode(const Graph &g, int n, int k, const Byte *m, Byte *w) {
@@ -158,14 +160,13 @@ inline constexpr Params byte_completion[][2] = {
     {{1, 56, 10, 2, 6, 0}, {2, 52, 10, 2, 6, 0, 4, 12, 0, 0, 0, 40}},
     {general[1], general[2]},
 };
-inline constexpr Params presets[][6] = {
+inline constexpr Params presets[][5] = {
     {
         {0, 32, 10, 2, 6, 0, 0, 0, 0, 0, 0, 200},
         {3, 128, 38, 1, 7, 0},
         {3, 152, 38, 1, 7, 0, 4, 44, 16, -120},
         {3, 152, 38, 1, 7, 0, 12, 84, 16, -120, 445, 200},
         {3, 208, 36, 1, 7, 0},
-        {3, 180, 38, 1, 7, 0, 48, 136, 16, 293, 0, 200},
     },
     {
         {0, 48, 10, 2, 6, 0, 0, 0, 0, 0, 0, 200},
@@ -173,7 +174,6 @@ inline constexpr Params presets[][6] = {
         {3, 144, 38, 1, 7, 0, 4, 36, 16, -120},
         {3, 144, 38, 1, 7, 0, 12, 84, 16, -120, 426, 200},
         {4, 160, 10, 2, 6, 0},
-        {3, 180, 38, 1, 7, 0, 48, 136, 16, 365, 0, 200},
     },
     {
         {0, 40, 10, 2, 6, 0, 0, 0, 0, 0, 0, 200},
@@ -181,7 +181,6 @@ inline constexpr Params presets[][6] = {
         {3, 152, 38, 1, 7, 0},
         {3, 152, 38, 1, 7, 0, 12, 84, 16, -120, 285, 200},
         {4, 120, 10, 2, 6, 0, 0, 0, 0, 0, 0, 200},
-        {3, 180, 38, 1, 7, 0, 48, 136, 16, 438, 0, 200},
     },
     {
         {0, 34, 10, 2, 6, 0, 0, 0, 0, 0, 0, 200},
@@ -189,7 +188,6 @@ inline constexpr Params presets[][6] = {
         {3, 148, 38, 1, 7, 0},
         {3, 148, 38, 1, 7, 0, 12, 84, 16, -120, 245, 200},
         {4, 110, 10, 2, 6, 0, 0, 0, 0, 0, 0, 200},
-        {3, 180, 38, 1, 7, 0, 48, 136, 16, 512, 0, 200},
     },
     {
         {0, 30, 10, 2, 6, 0, 0, 0, 0, 0, 0, 200},
@@ -197,46 +195,12 @@ inline constexpr Params presets[][6] = {
         {3, 148, 38, 1, 7, 0},
         {3, 148, 38, 1, 7, 0, 12, 84, 16, -120, 216, 200},
         {4, 110, 10, 2, 6, 0, 0, 0, 0, 0, 0, 200},
-        {3, 180, 38, 1, 7, 0, 48, 136, 16, 585, 0, 200},
     },
     {
         {0, 36, 11, 2, 7, 0, 0, 0, 0, 0, 0, 200},
         {1, 48, 11, 2, 7, 0, 0, 0, 0, 0, 0, 200},
         {2, 92, 11, 2, 7, 0, 0, 0, 0, 0, 0, 200},
         {3, 154, 42, 2, 7, 0, 12, 84, 16, -120, 93, 200},
-        {},
-        {3, 180, 42, 2, 7, 0, 48, 136, 16, 1170, 0, 200},
-    },
-    {
-        {},
-        {},
-        {},
-        {3, 110, 38, 1, 7, 0, 12, 84, 16, -120, 290, 200},
-        {},
-        {},
-    },
-    {
-        {},
-        {},
-        {},
-        {3, 110, 38, 1, 7, 0, 12, 84, 16, -120, 185, 200},
-        {},
-        {},
-    },
-    {
-        {},
-        {},
-        {},
-        {3, 118, 42, 1, 7, 0, 12, 84, 16, -120, 340, 200},
-        {},
-        {},
-    },
-    {
-        {},
-        {},
-        {},
-        {3, 118, 42, 1, 7, 0, 12, 84, 16, -120, 224, 200},
-        {},
         {},
     },
 };
@@ -303,20 +267,11 @@ static __attribute__((noinline)) void prepare(const Graph &g, Plan &p, const Par
         assert(last[c] != 255 && cur[c] == c);
 }
 
-// Long frames split into independent systematic stripes. The two integer
-// partitions have the same count, with at most 2048 bits on either side.
-// The final check graph also covers arbitrary shortened and punctured rates.
-inline bool tight(int n, int k) { return n - k <= 64 || 16 * (n - k) <= n; }
-inline int tap(int p, int i, int j) {
-    if (p >= 148 && i / p < 15) {
-        static constexpr Byte delta[15][2] = {{1, 3},   {4, 9},   {6, 13},  {8, 18},  {11, 23},
-                                              {14, 29}, {16, 33}, {19, 39}, {21, 43}, {24, 49},
-                                              {26, 53}, {28, 58}, {31, 63}, {34, 69}, {36, 73}};
-        return (i + (j ? delta[i / p][j - 1] : 0)) % p;
-    }
-    int d = 1 + (i / p) % bounded_max(1, (p - 1) / 2);
-    return (i + j * d) % p;
-}
+// Include the nearest integral dimension at rate 15/16.
+inline bool tight(int n, int k) { return 16 * (n - k) <= n + 7; }
+#include "fec_high_rate_wire.hpp"
+
+// Other long frames split into systematic stripes of at most 2048 bits per side.
 struct Partition {
     int period, count;
     Partition(int n, int k) : period(std::min(n, 4 * k)), count((std::max(k, period - k) + 2047) / 2048) {}
@@ -330,17 +285,15 @@ struct Partition {
     }
 };
 static __attribute__((noinline)) void encode_partition(int n, int k, const Byte *msg, Byte *word) {
-    memset(word, 0, bytes(n));
-    memcpy(word, msg, bytes(k));
+    // Each stripe reads only its information bits. A consistency
+    // check can append all parity to the packed signs in place.
+    if (word != msg)
+        memcpy(word, msg, bytes(k));
+    memset(word + bytes(k), 0, bytes(n) - bytes(k));
     if (k % 8)
         word[k / 8] &= (1 << (k % 8)) - 1;
-    if (tight(n, k)) {
-        for (int i = 0; i < k; i++)
-            if (get(msg, i))
-                for (int j = 0; j < std::min(3, n - k); j++)
-                    flip(word, k + tap(n - k, i, j));
-        return;
-    }
+    if (tight(n, k))
+        return high::encode(n, k, msg, word);
     Partition p(n, k);
     for (int a = 0; a < p.count; a++) {
         auto b = p.span(k, a);
@@ -358,3 +311,4 @@ static __attribute__((noinline)) void encode_partition(int n, int k, const Byte 
             flip(word, j);
 }
 } // namespace ldpc
+#include "fec_rate_wire.hpp"

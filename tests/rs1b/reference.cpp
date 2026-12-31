@@ -228,15 +228,15 @@ static void run_step_by_step_ribm_oracle_audit() {
             if (d_ref == 0u) {
                 ++m_ref;
             } else {
-                uint8_t old_C[33];
-                std::memcpy(old_C, C_ref, sizeof(old_C));
+                uint8_t saved_C[33];
+                std::memcpy(saved_C, C_ref, sizeof(saved_C));
                 const uint8_t scale = div(d_ref, b_ref);
                 for (uint32_t j = 0u; j + m_ref <= M; ++j) {
                     C_ref[j + m_ref] ^= mul(scale, B_ref[j]);
                 }
                 if (2u * L_ref <= i) {
                     L_ref = i + 1u - L_ref;
-                    std::memcpy(B_ref, old_C, sizeof(B_ref));
+                    std::memcpy(B_ref, saved_C, sizeof(B_ref));
                     b_ref = d_ref;
                     m_ref = 1u;
                 } else {

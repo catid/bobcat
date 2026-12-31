@@ -34,166 +34,12 @@ constexpr int ctz32_swar(uint32_t x) noexcept {
     return x ? wire::formula::ctz64_wire(x) : 0;
 }
 
-constexpr int msb32_swar(uint32_t x) noexcept {
-    int r = 0;
-    if (x & 0xFFFF0000u) { x >>= 16u; r += 16; }
-    if (x & 0x0000FF00u) { x >>= 8u;  r += 8;  }
-    if (x & 0x000000F0u) { x >>= 4u;  r += 4;  }
-    if (x & 0x0000000Cu) { x >>= 2u;  r += 2;  }
-    if (x & 0x00000002u) { r += 1; }
-    return r;
-}
-
 struct Ebch32Spec {
     uint8_t  n;
     uint8_t  k;
-    uint8_t  m;
-    uint8_t  d_min_lb;
     uint8_t  sys_perm[32]; // [0..k-1] = info wire positions, [k..n-1] = parity wire positions
-    uint32_t r_mask[32];   // m-bit parity mask for each info bit i in [0..k-1]
     uint32_t gen_wire[32]; // full 32-bit wire codeword for unit info bit i in [0..k-1]
 };
-
-BOBCAT_FEC_SCALAR_FN inline void build_ebch32_spec(int n_in, int k_in, uint8_t d_lb, Ebch32Spec &out) noexcept {
-    zero_bytes_novec(&out, sizeof(out));
-    out.n = static_cast<uint8_t>(n_in);
-    out.k = static_cast<uint8_t>(k_in);
-    out.m = static_cast<uint8_t>(n_in - k_in);
-    out.d_min_lb = d_lb;
-
-    const int deg = (n_in <= 8) ? 3 : ((n_in <= 16) ? 4 : 5);
-    const unsigned prim = (deg == 3) ? 0x0Bu : ((deg == 4) ? 0x13u : 0x25u);
-    const int q_minus_1 = (1 << deg) - 1;
-
-    uint8_t exp_tbl[64];
-    uint8_t perm_init[32];
-    uint32_t H[32];
-    int par_cols[32];
-    uint8_t is_par[32];
-    zero_bytes_novec(exp_tbl, sizeof(exp_tbl));
-    zero_bytes_novec(perm_init, sizeof(perm_init));
-    zero_bytes_novec(H, sizeof(H));
-    zero_bytes_novec(par_cols, sizeof(par_cols));
-    zero_bytes_novec(is_par, sizeof(is_par));
-
-    unsigned cur = 1u;
-    for (int i = 0; i < q_minus_1; ++i) {
-        exp_tbl[i] = static_cast<uint8_t>(cur);
-        exp_tbl[i + q_minus_1] = static_cast<uint8_t>(cur);
-        cur <<= 1u;
-        if (cur & (1u << deg)) cur ^= prim;
-    }
-
-    const int st = wire::formula::stride(n_in);
-    int cur_perm = 0;
-    for (int j = 0; j < n_in; ++j) {
-        perm_init[j] = static_cast<uint8_t>(cur_perm);
-        cur_perm += st;
-        if (cur_perm >= n_in) cur_perm -= n_in;
-    }
-
-    int n_rows = 0;
-    auto try_add_row = [&](uint32_t r0) noexcept {
-        if (n_rows >= int(out.m)) return;
-        uint32_t t0 = r0;
-        for (int r = 0; r < n_rows; ++r) {
-            if ((t0 >> par_cols[r]) & 1u) t0 ^= H[r];
-        }
-        if (t0 == 0u) return;
-        const int pc = msb32_swar(t0);
-        const uint32_t cbit = uint32_t{1} << pc;
-        for (int r = 0; r < n_rows; ++r) {
-            if (H[r] & cbit) H[r] ^= t0;
-        }
-        int pos = n_rows++;
-        while (pos > 0 && par_cols[pos - 1] < pc) {
-            par_cols[pos] = par_cols[pos - 1];
-            H[pos] = H[pos - 1];
-            --pos;
-        }
-        par_cols[pos] = pc;
-        H[pos] = t0;
-        is_par[pc] = 1u;
-    };
-
-    if (out.m >= 1 && !(int(out.m) == deg && n_in < (1 << deg))) {
-        const uint32_t a0 = (n_in == 32) ? 0xFFFFFFFFu : ((uint32_t{1} << n_in) - 1u);
-        try_add_row(a0);
-    }
-
-    uint8_t used_exp[32];
-    zero_bytes_novec(used_exp, sizeof(used_exp));
-    const int j_lim = (n_in < q_minus_1) ? n_in : q_minus_1;
-    for (int e = 1; e < q_minus_1 && n_rows < int(out.m); e += 2) {
-        if (used_exp[e]) continue;
-        int ce = e;
-        int csz = 0;
-        while (!used_exp[ce]) {
-            used_exp[ce] = 1u;
-            ++csz;
-            ce <<= 1;
-            if (ce >= q_minus_1) ce -= q_minus_1;
-        }
-        uint32_t r0_b[6];
-        zero_bytes_novec(r0_b, sizeof(r0_b));
-        int pwr = 0;
-        for (int j = 0; j < j_lim; ++j) {
-            unsigned val = exp_tbl[pwr];
-            pwr += e;
-            if (pwr >= q_minus_1) pwr -= q_minus_1;
-            const uint32_t jb = uint32_t{1} << j;
-            while (val != 0u) {
-                const int b = ctz32_swar(val);
-                r0_b[b] |= jb;
-                val &= (val - 1u);
-            }
-        }
-        for (int bit = 0; bit < csz && n_rows < int(out.m); ++bit) {
-            try_add_row(r0_b[bit]);
-        }
-    }
-
-    for (int j = 0; j < n_in && n_rows < int(out.m); ++j) {
-        try_add_row(uint32_t{1} << j);
-    }
-
-    int info_cnt = 0;
-    uint8_t col_to_info[32];
-    zero_bytes_novec(col_to_info, sizeof(col_to_info));
-    uint32_t info_mask = 0u;
-    for (int col = 0; col < n_in; ++col) {
-        if (!is_par[col]) {
-            col_to_info[col] = static_cast<uint8_t>(info_cnt);
-            out.sys_perm[info_cnt] = perm_init[col];
-            info_mask |= (uint32_t{1} << col);
-            ++info_cnt;
-        }
-    }
-    for (int r = 0; r < int(out.m); ++r) {
-        out.sys_perm[out.k + r] = perm_init[par_cols[r]];
-    }
-
-    for (int r = 0; r < int(out.m); ++r) {
-        uint32_t x0 = H[r] & info_mask;
-        const uint32_t rbit = uint32_t{1} << r;
-        while (x0 != 0u) {
-            const int col = ctz32_swar(x0);
-            out.r_mask[col_to_info[col]] |= rbit;
-            x0 &= (x0 - 1u);
-        }
-    }
-
-    for (int i = 0; i < int(out.k); ++i) {
-        uint32_t gw = uint32_t{1} << out.sys_perm[i];
-        uint32_t pm = out.r_mask[i];
-        while (pm != 0u) {
-            const int c = ctz32_swar(pm);
-            gw |= (uint32_t{1} << out.sys_perm[out.k + c]);
-            pm &= (pm - 1u);
-        }
-        out.gen_wire[i] = gw;
-    }
-}
 
 #if BOBCAT_FEC_TU_ISA != 0 && (defined(__GNUC__) || defined(__clang__))
   #define BOBCAT_SHORT32_SIMD_LEAF __attribute__((noinline))
@@ -271,6 +117,9 @@ struct TopList64_U32 {
 // L1-resident <= 4 KiB workspace keeping all SIMD scratch buffers off the stack (`0` ZMM/Q spills)
 struct alignas(64) Short32Workspace {
     Ebch32Spec    spec_storage;
+#if BOBCAT_FEC_TU_ISA == 3
+    alignas(64) uint32_t reduced[32];
+#endif
     TopList64_U32 top;
     alignas(64) int8_t   rx_clamped[32];
     alignas(32) int8_t   y_rm[32];
@@ -394,45 +243,55 @@ BOBCAT_FEC_SCALAR_FN inline void unpack_pair_u32(uint32_t *dst, uint64_t w) noex
     dst[1] = static_cast<uint32_t>(w >> 32u);
 }
 
+// The BCH builder selects rightmost pivots. Reduce its binary check
+// columns in reverse order and carry the corresponding physical bits.
+// Every dependent column yields one systematic generator row.
+BOBCAT_FEC_SCALAR_FN inline bool resolve_bch_columns(int n, int k, Ebch32Spec &spec) noexcept {
+    const int step = wire::formula::stride(n);
+    const uint32_t mask = (1u << (n - k)) - 1u;
+    uint64_t basis[26];
+    uint32_t pivots = 0;
+    int count = k, pos = 0;
+    for (int j = n - 1; j >= 0; --j) {
+        pos -= step;
+        if (pos < 0) pos += n;
+        const uint32_t col = bobcat::fec::short_data::checks.bits[j] & mask;
+        uint64_t row = (uint64_t{1} << (pos + 32)) | col;
+        while (uint32_t(row)) {
+            const int bit = ctz32_swar(uint32_t(row));
+            if (!(pivots & (1u << bit))) {
+                pivots |= 1u << bit;
+                basis[bit] = row;
+                break;
+            }
+            row ^= basis[bit];
+        }
+        if (!uint32_t(row)) {
+            if (!count) return false;
+            spec.sys_perm[--count] = static_cast<uint8_t>(pos);
+            spec.gen_wire[count] = uint32_t(row >> 32);
+        }
+    }
+    spec.n = static_cast<uint8_t>(n);
+    spec.k = static_cast<uint8_t>(k);
+    return count == 0;
+}
+
 BOBCAT_FEC_SCALAR_FN __attribute__((noinline)) inline const Ebch32Spec &resolve_ebch32_spec(
     int n, int k, Ebch32Spec &storage, const uint8_t *plan) noexcept {
     if (n == 8 && k == 4) {
-        storage.n = 8u; storage.k = 4u; storage.m = 4u; storage.d_min_lb = 2u;
+        storage.n = 8u; storage.k = 4u;
         unpack_perm_u64(storage.sys_perm, 0x0401060307020500ULL);
-        unpack_pair_u32(storage.r_mask   + 0, 0x000000070000000dULL);
-        unpack_pair_u32(storage.r_mask   + 2, 0x0000000b0000000eULL);
         unpack_pair_u32(storage.gen_wire + 0, 0x0000006a0000001bULL);
         unpack_pair_u32(storage.gen_wire + 2, 0x000000d800000056ULL);
         return storage;
     }
-    if (n == 16 && k == 8) {
-        storage.n = 16u; storage.k = 8u; storage.m = 8u; storage.d_min_lb = 2u;
-        unpack_perm_u64(storage.sys_perm + 0, 0x0f060d040b020900ULL);
-        unpack_perm_u64(storage.sys_perm + 8, 0x08010a030c050e07ULL);
-        unpack_pair_u32(storage.r_mask   + 0, 0x0000003e000000b5ULL);
-        unpack_pair_u32(storage.r_mask   + 2, 0x000000d3000000ceULL);
-        unpack_pair_u32(storage.r_mask   + 4, 0x0000005d000000b9ULL);
-        unpack_pair_u32(storage.r_mask   + 6, 0x000000a20000002fULL);
-        unpack_pair_u32(storage.gen_wire + 0, 0x00005628000005a9ULL);
-        unpack_pair_u32(storage.gen_wire + 2, 0x0000498a00005126ULL);
-        unpack_pair_u32(storage.gen_wire + 4, 0x000030aa00001598ULL);
-        unpack_pair_u32(storage.gen_wire + 6, 0x0000c500000054e0ULL);
-        return storage;
-    }
     if (n == 32 && k == 16) {
-        storage.n = 32u; storage.k = 16u; storage.m = 16u; storage.d_min_lb = 2u;
+        storage.n = 32u; storage.k = 16u;
         unpack_perm_u64(storage.sys_perm +  0, 0x05121f0c19061300ULL);
         unpack_perm_u64(storage.sys_perm +  8, 0x1d0a1704111e0b18ULL);
         unpack_perm_u64(storage.sys_perm + 16, 0x081b0e0114071a0dULL);
         unpack_perm_u64(storage.sys_perm + 24, 0x100316091c0f0215ULL);
-        unpack_pair_u32(storage.r_mask   +  0, 0x00007af90000f5f1ULL);
-        unpack_pair_u32(storage.r_mask   +  2, 0x00001ebf00003d7dULL);
-        unpack_pair_u32(storage.r_mask   +  4, 0x000088a70000faaeULL);
-        unpack_pair_u32(storage.r_mask   +  6, 0x0000ad210000b1a2ULL);
-        unpack_pair_u32(storage.r_mask   +  8, 0x00002b4900005691ULL);
-        unpack_pair_u32(storage.r_mask   + 10, 0x00000ad3000015a5ULL);
-        unpack_pair_u32(storage.r_mask   + 12, 0x0000784c0000f098ULL);
-        unpack_pair_u32(storage.r_mask   + 14, 0x0000ebe300003c26ULL);
         unpack_pair_u32(storage.gen_wire +  0, 0x1858630e0861e30bULL);
         unpack_pair_u32(storage.gen_wire +  2, 0x1610e3861870e2c2ULL);
         unpack_pair_u32(storage.gen_wire +  4, 0x940161801451538cULL);
@@ -443,33 +302,32 @@ BOBCAT_FEC_SCALAR_FN __attribute__((noinline)) inline const Ebch32Spec &resolve_
         unpack_pair_u32(storage.gen_wire + 14, 0x3c61610c1440c680ULL);
         return storage;
     }
-    if (plan || (n >= 9 && k >= 2 && k < n)) {
-        // Same wire code as the long-block synthesizer: reuse the algebraic builder.
-        wire::EbchShortCode code;
-        if(plan)__builtin_memcpy(&code,plan,sizeof code);
-        else wire::build_short_ebch_nk(n, k, code);
-        const int m = n - k;
-        storage.n = static_cast<uint8_t>(n);
-        storage.k = static_cast<uint8_t>(k);
-        storage.m = static_cast<uint8_t>(m);
-        storage.d_min_lb = 2u;
-        for (int i = 0; i < 32; ++i) {
-            storage.sys_perm[i] = 0u;
-            storage.r_mask[i] = 0u;
-            storage.gen_wire[i] = 0u;
-        }
-        for (int i = 0; i < n; ++i) storage.sys_perm[i] = code.sys_perm[i];
-        for (int i = 0; i < k; ++i) {
-            const uint32_t r = static_cast<uint32_t>(code.r_words[i][0]);
-            uint32_t word = 1u << code.sys_perm[i];
-            for (int j = 0; j < m; ++j)
-                if ((r >> j) & 1u) word |= 1u << code.sys_perm[k + j];
-            storage.r_mask[i] = r;
-            storage.gen_wire[i] = word;
-        }
+    if (!plan && n >= 17 && k >= 8 && n - k >= 6 &&
+        !bobcat::fec::short_data::parent(n, k) && resolve_bch_columns(n, k, storage))
         return storage;
+    wire::EbchShortCode code;
+    if (plan) __builtin_memcpy(&code, plan, sizeof code);
+    else wire::build_short_ebch_nk(n, k, code);
+    storage.n = static_cast<uint8_t>(n);
+    storage.k = static_cast<uint8_t>(k);
+    unsigned different = 0;
+    for (int i = 0; i < n; ++i) {
+        storage.sys_perm[i] = code.sys_perm[i];
+        different |= unsigned(code.sys_perm[i]) ^ unsigned(i);
     }
-    build_ebch32_spec(n, k, 2u, storage);
+    for (int i = 0; i < k; ++i) {
+        uint32_t r = static_cast<uint32_t>(code.r_words[i][0]);
+        uint32_t word = 1u << code.sys_perm[i];
+        if (!different) {
+            word |= r << k;
+        } else {
+            while (r) {
+                word |= 1u << code.sys_perm[k + ctz32_swar(r)];
+                r &= r - 1;
+            }
+        }
+        storage.gen_wire[i] = word;
+    }
     return storage;
 }
 
@@ -1560,6 +1418,89 @@ BOBCAT_FEC_SCALAR_FN __attribute__((noinline)) void solve_ebch32_exact_codebook(
 }
 
 // ============================================================================
+#if BOBCAT_FEC_TU_ISA == 3
+// Eliminate entire wire columns at once. Rows retain their original slots.
+// Only return a unique, certified maximum. The full list search handles
+// ties, insufficient rank, and larger searches.
+BOBCAT_SHORT32_SIMD_LEAF bool first_word32(
+    const Ebch32Spec &spec, const int8_t *rx, uint32_t hard,
+    const uint8_t *heads, const uint8_t *links, const uint64_t *bins,
+    uint32_t *rows, uint32_t &message) noexcept {
+    const int k = spec.k;
+    uint32_t free_rows = (1u << k) - 1u;
+    __m512i a = _mm512_maskz_loadu_epi32(__mmask16(free_rows), spec.gen_wire);
+    __m512i b = _mm512_maskz_loadu_epi32(__mmask16(free_rows >> 16), spec.gen_wire + 16);
+    int order[32], weight[32];
+    uint32_t basis = 0, chosen = 0;
+    int left = k;
+    for (int h = 1; h >= 0 && left; --h) {
+        uint64_t set = bins[h];
+        while (set && left) {
+            const int bit = 63 - __builtin_clzll(set);
+            set ^= uint64_t{1} << bit;
+            const int w = 64 * h + bit;
+            for (int j = heads[w]; j && left; j = links[j - 1]) {
+                const uint32_t col = 1u << (j - 1);
+                const __m512i mask = _mm512_set1_epi32(int(col));
+                const uint32_t hit = uint32_t(_mm512_test_epi32_mask(a, mask)) |
+                                     (uint32_t(_mm512_test_epi32_mask(b, mask)) << 16);
+                if (!(hit & free_rows)) continue;
+                const int p = ctz32_swar(hit & free_rows);
+                const uint32_t row = 1u << p;
+                const uint32_t clear = hit ^ row;
+                const __m512i v = _mm512_permutex2var_epi32(a, _mm512_set1_epi32(p), b);
+                a = _mm512_mask_xor_epi32(a, __mmask16(clear), a, v);
+                b = _mm512_mask_xor_epi32(b, __mmask16(clear >> 16), b, v);
+                free_rows ^= row;
+                basis |= col;
+                if (col & hard) chosen |= row;
+                order[--left] = p;
+                weight[left] = w;
+            }
+        }
+    }
+    if (left) return false;
+    _mm512_storeu_si512(rows, a);
+    _mm512_storeu_si512(rows + 16, b);
+    uint32_t residual = hard;
+    for (; chosen; chosen &= chosen - 1) residual ^= rows[ctz32_swar(chosen)];
+
+    // Each basis assignment determines a single word. Its pivot cost
+    // alone bounds all descendants. Visit pivots in increasing cost order.
+    int path[32];
+    int depth = 0, next = 0, cost = 0, best = 4097;
+    uint32_t winner = 0;
+    bool tied = false;
+    for (int node = 0; node < 64; ++node) {
+        int full = cost;
+        for (uint32_t x = residual & ~basis; x && full <= best; x &= x - 1)
+            full += mag(rx[ctz32_swar(x)]);
+        if (full <= best) {
+            tied = full == best;
+            best = full;
+            winner = residual ^ hard;
+        }
+        while (next == k || cost + weight[next] > best) {
+            if (!depth) {
+                if (tied) return false;
+                message = 0;
+                for (int i = 0; i < k; ++i)
+                    message |= ((winner >> spec.sys_perm[i]) & 1u) << i;
+                return true;
+            }
+            const int i = path[--depth];
+            cost -= weight[i];
+            residual ^= rows[order[i]];
+            next = i + 1;
+        }
+        residual ^= rows[order[next]];
+        cost += weight[next];
+        path[depth++] = next++;
+    }
+    return false;
+}
+#endif
+
 // Every row carries the wire in its low half and the corresponding message
 // in its high half. Reduce positive-weight columns first. After that, all
 // unresolved rows change only erased positions, so we can sort those rows
@@ -1570,9 +1511,7 @@ BOBCAT_FEC_SCALAR_FN __attribute__((noinline)) void solve_ranked_short(
     Short32Workspace &ws, Short32JudgeAdapter &adapter) noexcept {
     uint64_t rows[32];
     uint32_t bit_at[32];
-    for (int i = 0; i < dim; ++i)
-        rows[i] = generators[i] | (uint64_t(messages[i]) << 32);
-    uint32_t hard = 0, positive = 0;
+    uint32_t hard = 0;
     uint8_t links[32], heads[128];
     uint64_t bins[2];
     zero_bytes_novec(heads, sizeof(heads));
@@ -1580,11 +1519,21 @@ BOBCAT_FEC_SCALAR_FN __attribute__((noinline)) void solve_ranked_short(
     for (int i = 0; i < spec.n; ++i) {
         const int w = mag(rx[i]);
         if (!w) continue;
-        positive |= 1u << i;
         hard |= uint32_t(rx[i] < 0) << i;
         links[i] = heads[w];
         heads[w] = uint8_t(i + 1);
         bins[w >> 6] |= uint64_t{1} << (w & 63);
+    }
+#if BOBCAT_FEC_TU_ISA == 3
+    uint32_t message;
+    if (dim == spec.k && !adapter.n_tested &&
+        first_word32(spec, rx, hard, heads, links, bins, ws.reduced, message) &&
+        (adapter.test_candidate(message) || !adapter.remaining())) return;
+#endif
+    uint32_t units = 0;
+    for (int i = 0; i < dim; ++i) {
+        rows[i] = generators[i] | (uint64_t(messages[i]) << 32);
+        units |= 1u << spec.sys_perm[ctz32_swar(messages[i])];
     }
     int rank = 0;
     auto pivot = [&](uint64_t col) {
@@ -1593,8 +1542,13 @@ BOBCAT_FEC_SCALAR_FN __attribute__((noinline)) void solve_ranked_short(
         if (j == dim) return false;
         const uint64_t p = rows[j];
         rows[j] = rows[rank];
-        for (int i = 0; i < dim; ++i)
-            rows[i] ^= (uint64_t{0} - uint64_t((rows[i] & col) != 0)) & p;
+        // Free systematic columns remain unit columns. A pivot row
+        // contains exactly one of them, which it takes out of this set.
+        if (!(units & col)) {
+            for (int i = 0; i < dim; ++i)
+                rows[i] ^= (uint64_t{0} - uint64_t((rows[i] & col) != 0)) & p;
+        }
+        units &= ~uint32_t(p);
         rows[rank++] = p;
         return true;
     };
@@ -1619,13 +1573,23 @@ BOBCAT_FEC_SCALAR_FN __attribute__((noinline)) void solve_ranked_short(
     for (int i = 0; i < paid; ++i) {
         if (base & bit_at[i]) base ^= rows[i];
     }
+    // Any other word must pay for at least one pivot. Keep ties in
+    // the complete search and preserve its order after a rejection.
+    if (paid == dim && !adapter.n_tested) {
+        int margin = mag(rx[ctz32_swar(bit_at[paid - 1])]);
+        for (uint32_t x = uint32_t(base); x && margin > 0; x &= x - 1)
+            margin -= mag(rx[ctz32_swar(x)]);
+        if (margin > 0 && (adapter.test_candidate(uint32_t(base >> 32)) || !adapter.remaining()))
+            return;
+    }
     // A wire becomes final at its last influencing row. Visit the most
     // reliable pivots first and charge each wire exactly once. Positions
     // outside the active span have a constant cost and can be omitted.
     uint32_t settled[32];
+    uint32_t active = ~uint32_t{0}; // Erased positions have zero cost.
     for (int i = paid - 1; i >= 0; --i) {
-        settled[i] = uint32_t(rows[i]) & positive;
-        positive &= ~settled[i];
+        settled[i] = uint32_t(rows[i]) & active;
+        active &= ~settled[i];
     }
     const int limit = mn(64, adapter.judge.total_cap);
     int cap = adapter.n_tested ? limit : 1;
@@ -1772,6 +1736,35 @@ BOBCAT_FEC_SCALAR_FN __attribute__((noinline)) void solve_short32_block(
             ((cw_hard ^ hard32) & unpinned_mask) == 0u) {
             if (adapter.test_candidate(u_hard) || !adapter.remaining() || req.greedy_only) {
                 return;
+            }
+        } else if (!req.greedy_only && !adapter.has_pins && !zero_mask32 && spec.k >= 9 &&
+                   !(spec.n == 32 && spec.k == 16)) {
+            // A syndrome column identifies a single disagreement. All
+            // other words pay for at least two coordinates. Leave
+            // equality with that lower bound to the complete search.
+            const uint32_t syndrome = (cw_hard ^ hard32) & n_mask;
+            uint32_t best = u_hard;
+            int cost = 128;
+            if ((syndrome & (syndrome - 1u)) == 0)
+                cost = mag(ws.rx_clamped[ctz32_swar(syndrome)]);
+            for (int i = 0; i < spec.k; ++i) {
+                const int col = spec.sys_perm[i];
+                if (spec.gen_wire[i] != (syndrome | (1u << col))) continue;
+                const int w = mag(ws.rx_clamped[col]);
+                const uint32_t msg = u_hard ^ (1u << i);
+                if (w < cost || (w == cost && msg < best)) {
+                    cost = w;
+                    best = msg;
+                }
+            }
+            if (cost < 128) {
+                int a = 128, b = 128;
+                for (int i = 0; i < spec.n; ++i) {
+                    const int w = mag(ws.rx_clamped[i]);
+                    b = mn(b, a > w ? a : w);
+                    a = mn(a, w);
+                }
+                if (cost < a + b && (adapter.test_candidate(best) || !adapter.remaining())) return;
             }
         }
     }

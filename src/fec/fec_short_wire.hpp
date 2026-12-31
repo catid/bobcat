@@ -16,6 +16,40 @@
 #define BOBCAT_WIRE_SCALAR_FN
 #endif
 
+namespace bobcat::fec::short_data {
+extern const uint16_t narrow[];
+extern const uint32_t wide[];
+extern const uint8_t selector[324];
+
+struct CheckColumns {
+    uint32_t bits[32]{};
+    // Degree-five field checks in orbit order. The extension column
+    // has only the overall parity bit.
+    consteval CheckColumns() {
+        unsigned power[31];
+        unsigned x = 1;
+        for (int j = 0; j < 31; ++j) {
+            power[j] = x;
+            x <<= 1;
+            if (x & 32u) x ^= 0x25u;
+        }
+        for (int j = 0; j < 31; ++j) {
+            bits[j] = 1u | (power[j] << 1) | (power[3 * j % 31] << 6) |
+                      (power[5 * j % 31] << 11) | (power[7 * j % 31] << 16) |
+                      (power[11 * j % 31] << 21);
+        }
+        bits[31] = 1u;
+    }
+};
+extern const CheckColumns checks;
+
+static inline unsigned parent(int n, int k) noexcept {
+    // Each length uses k = 4 through n - 4.
+    return n >= 9 && n <= 32 && k >= 4 && k <= n - 4
+        ? selector[(n - 9) * (n - 6) / 2 + k - 4] : 0u;
+}
+} // namespace bobcat::fec::short_data
+
 namespace bobcat::fec::BOBCAT_WIRE_TU_NS {
 
 inline constexpr uint32_t kMaxTotalBits = 65536u;
@@ -97,7 +131,7 @@ static constexpr int ctz64_wire(uint64_t x) noexcept {
 } // namespace formula
 
 // ============================================================================
-// Short Family (`2 <= k < n <= 96`): Zero-Table Shortened/Extended `eBCH`
+// Short Family (`2 <= k < n <= 96`): Systematic binary codes
 // ============================================================================
 
 struct EbchShortCode {
@@ -842,6 +876,62 @@ consteval EbchShortCode fixed_short_code() {
     return code;
 }
 
+// Each nonzero column of a binary simplex generator occurs once per
+// period. The first columns are systematic. Every prefix of the seven
+// columns has maximum possible minimum distance for dimension three.
+static BOBCAT_WIRE_SCALAR_FN inline bool build_short_rows(int n, int k, EbchShortCode &out) noexcept {
+    const int m = n - k;
+    const bool simplex = (k == 2 && (n == 4 || n >= 7)) || (k == 3 && n >= 8);
+    const bool dual = m <= 6 && n >= (1 << m);
+    const unsigned id = short_data::parent(n, k);
+    if (!simplex && !dual && !id) return false;
+
+    out.n = n;
+    out.k = k;
+    out.m = m;
+    out.pw = (m + 63) / 64;
+    for (int i = 0; i < n; ++i) out.sys_perm[i] = static_cast<uint8_t>(i);
+    if (simplex) {
+        for (int i = 0; i < k; ++i) {
+            uint64_t a = 0, b = 0;
+            // Parity column sequence 3,2,1 or 7,3,5,6,1,2,4 (low nibble first).
+            const unsigned seq = k == 2 ? 0x123u : 0x4216537u;
+            const int period = (1 << k) - 1;
+            for (int j = 0; j < m; ++j) {
+                const uint64_t bit = (seq >> (4 * (j % period) + i)) & 1u;
+                if (j < 64) a |= bit << j;
+                else b |= bit << (j - 64);
+            }
+            out.r_words[i][0] = a;
+            out.r_words[i][1] = b;
+        }
+    } else if (dual) {
+        // H = [P^T | I]. Reserve one copy of every unit column for I,
+        // then balance the remaining copies across all nonzero syndromes.
+        const unsigned limit = 1u << m;
+        unsigned col = 1;
+        bool first = true;
+        for (int i = 0; i < k; ++i) {
+            while (first && (col & (col - 1u)) == 0) ++col;
+            out.r_words[i][0] = col;
+            out.r_words[i][1] = 0;
+            if (++col == limit) {
+                first = false;
+                col = 1;
+            }
+        }
+    } else {
+        const uint32_t mask = (1u << m) - 1u;
+        const unsigned start = (id & 127u) - 1u;
+        for (int i = 0; i < k; ++i) {
+            const unsigned r = start + static_cast<unsigned>(i);
+            out.r_words[i][0] = (id & 128u ? short_data::wide[r] : short_data::narrow[r]) & mask;
+            out.r_words[i][1] = 0;
+        }
+    }
+    return true;
+}
+
 [[maybe_unused]] static BOBCAT_WIRE_SCALAR_FN inline void build_short_ebch_nk(int n, int k, EbchShortCode &out) noexcept {
     if (n - k == 1) {
         out.n = n;
@@ -859,6 +949,7 @@ consteval EbchShortCode fixed_short_code() {
         out.sys_perm[k] = uint8_t(pos);
         return;
     }
+    if (build_short_rows(n, k, out)) return;
     if (n >= 9) {
         build_short_ebch_poly(n, k, out);
         return;

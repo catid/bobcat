@@ -21,7 +21,7 @@ Before clipping, rounding changes a reading by at most half a unit, or **1/16 na
 | Dimensions in bits | Transmitted code |
 | --- | --- |
 | Any length with `k = 1`, `k = n − 1` or `k = n` | Repetition, single parity or identity |
-| Through 96 | Shortened or extended binary BCH |
+| Through 96 | Simplex, balanced checks, systematic submatrices or binary BCH |
 | 97 through 640 | Tail-biting convolutional code with a dimension-dependent puncture pattern |
 | 641 through 2,048 | Plotkin construction with length-32 constituent codes |
 | 2,049 through 65,536 | Systematic quasi-cyclic parity checks with shortening, puncturing or repetition |

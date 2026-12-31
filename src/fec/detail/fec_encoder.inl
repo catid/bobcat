@@ -10,6 +10,9 @@ namespace {
 #endif
 #if BOBCAT_ENABLE_REGIME_LDPC
 #include "fec_ldpc_wire.hpp"
+} // namespace
+#include "fec_ldpc_native_wire.inl"
+namespace {
 #endif
 
 // Each ISA has private wire types. Store the common, pointer-free object
@@ -40,8 +43,8 @@ static size_t plan_size(int n, int k) {
         extra = sizeof(plotkin_wire::Plan);
 #endif
 #if BOBCAT_ENABLE_REGIME_LDPC
-    if (n > 2048 && !ldpc::tight(n, k))
-        extra = 5 * sizeof(ldpc::Plan);
+    if (n > 2048 && !ldpc::tight(n, k) && !native_ldpc::find(n, k))
+        extra = ldpc::rates::select(n, k).base ? ldpc::rates::cache_bytes : 5 * sizeof(ldpc::Plan);
 #endif
     return header_size + ((extra + 63) & ~size_t(63));
 }
@@ -60,7 +63,7 @@ static const uint8_t *payload(const void *storage, const PlanHeader &h) {
     return h.size == header_size ? nullptr : static_cast<const uint8_t *>(storage) + header_size;
 }
 
-static __attribute__((noinline)) void build_plan(int n, int k, [[maybe_unused]] uint8_t *p) {
+static __attribute__((noinline)) void build_fixed_plan(int n, int k, [[maybe_unused]] uint8_t *p) {
     if (k == 1 || n == k || k + 1 == n)
         return;
 #if BOBCAT_ENABLE_REGIME_SHORT
@@ -74,6 +77,7 @@ static __attribute__((noinline)) void build_plan(int n, int k, [[maybe_unused]] 
     if (n > 96 && n <= 640) {
         tbcc::Compact code{};
         code.init(n, k);
+        code.init_order();
         memcpy(p, &code, sizeof code);
     }
 #endif
@@ -88,9 +92,10 @@ static __attribute__((noinline)) void build_plan(int n, int k, [[maybe_unused]] 
 #if BOBCAT_ENABLE_REGIME_LDPC
     if (n > 2048) {
         int i = ldpc::profile_index(n, k);
-        if (ldpc::tight(n, k))
+        // Native descriptors already contain both immutable schedules.
+        if (ldpc::tight(n, k) || native_ldpc::find(n, k))
             return;
-        const auto &graph = i < 0 ? ldpc::bank[4] : ldpc::route(n, k);
+        const auto &graph = i < 0 ? ldpc::bank[4] : ldpc::matched_graph(n, k);
         for (int e = 0; e < 5; e++) {
             ldpc::Plan plan{};
             const auto &t = ldpc::schedule(i, e);
@@ -100,6 +105,18 @@ static __attribute__((noinline)) void build_plan(int n, int k, [[maybe_unused]] 
     }
 #endif
 }
+static void build_plan(int n, int k, uint8_t *p) {
+#if BOBCAT_ENABLE_REGIME_LDPC
+    if (n > 2048 && k > 1 && k < n - 1 && !native_ldpc::find(n, k)) {
+        if (auto m = ldpc::rates::select(n, k); m.base) {
+            ldpc::rates::cache(m, p);
+            return;
+        }
+    }
+#endif
+    build_fixed_plan(n, k, p);
+}
+
 #if BOBCAT_ENABLE_REGIME_SHORT
 static __attribute__((noinline)) void encode_short(int n, int k, const uint8_t *m, uint8_t *cw,
                                                    const uint8_t *cache) {
@@ -197,13 +214,28 @@ static __attribute__((noinline)) uint64_t fingerprint(int n, int k) {
     }
 #endif
 #if BOBCAT_ENABLE_REGIME_LDPC
-    else if (ldpc::tight(n, k)) {
-        for (int i = 0; i < k; i++)
-            for (int j = 0; j < smaller(3, n - k); j++)
-                add(ldpc::tap(n - k, i, j));
+    else if (const auto *profile = native_ldpc::find(n, k)) {
+        const auto &g = profile->graph;
+        add(g.K);
+        add(g.P);
+        add(g.H);
+        add(g.Z);
+        add(g.extra);
+        for (int r = 0; r < g.rows(); ++r)
+            add(g.start[r]);
+        for (int e = 0; e < g.edges(); ++e) {
+            add(g.edge[e].col);
+            add(g.edge[e].shift);
+        }
+        for (int j = 0; j < g.Z / 64; ++j)
+            add(g.inverse[j]);
+    } else if (ldpc::tight(n, k)) {
+        ldpc::high::fingerprint(n, k, add);
+    } else if (auto m = ldpc::rates::select(n, k); m.base) {
+        ldpc::rates::fingerprint(m, n, k, add);
     } else {
         int index = ldpc::profile_index(n, k);
-        auto &g = index < 0 ? ldpc::bank[4] : ldpc::route(n, k);
+        auto &g = index < 0 ? ldpc::bank[4] : ldpc::matched_graph(n, k);
         if (index < 0) {
             ldpc::Partition parts(n, k);
             add(parts.period);
@@ -271,8 +303,12 @@ static bobcat_status_t encode_frame(int n, int k, const uint8_t *m, uint8_t *cw,
         encode_plotkin(n, k, m, cw, cache);
 #endif
 #if BOBCAT_ENABLE_REGIME_LDPC
+    else if (const auto *profile = native_ldpc::find(n, k))
+        native_ldpc::encode(profile->graph, m, cw);
+    else if (auto match = ldpc::rates::select(n, k); match.base)
+        encode_cached(match, n, k, m, cw, cache);
     else if (ldpc::profile_index(n, k) >= 0)
-        ldpc::encode(ldpc::route(n, k), n, k, m, cw);
+        ldpc::encode(ldpc::matched_graph(n, k), n, k, m, cw);
     else
         ldpc::encode_partition(n, k, m, cw);
 #endif

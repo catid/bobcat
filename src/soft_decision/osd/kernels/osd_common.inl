@@ -117,13 +117,28 @@ static void encode_uG_impl(
                     Backend::xor_row64(out_vec, mat[base_r + b]);
                 } else {
                     BOBCAT_OSD_NO_AUTOVEC
-                    for (uint32_t l = 0u; l < out_limbs; ++l) {
+                    for (uint32_t l = 0u; l < kOsdMaxLimbs && l < out_limbs; ++l) {
                         out_vec[l] ^= mat[base_r + b][l];
                     }
                 }
             }
             word >>= 1u;
         }
+    }
+}
+
+// Match each plane to the lane order consumed by store_combined_u32.
+// SSSE3 pairs adjacent lookup results in two contiguous groups. The
+// other backends accumulate even and odd lanes separately.
+template <typename B>
+static inline void add_nibble_pair(
+    typename B::Vec &first, typename B::Vec &last, typename B::Vec a, typename B::Vec b) noexcept {
+    if constexpr (requires { B::add_pair(first, last, a, b); }) {
+        B::add_pair(first, last, a, b);
+    } else {
+        const auto m = B::set1_u16(0x00ffu);
+        first = B::add_u16(first, B::add_u16(B::bit_and(a, m), B::bit_and(b, m)));
+        last = B::add_u16(last, B::add_u16(B::srli_u16_8(a), B::srli_u16_8(b)));
     }
 }
 
@@ -135,17 +150,41 @@ static inline void tep_score_stripe_step(
     OsdNibbleWorkspace *nw,
     uint32_t off,
     uint32_t p_bytes,
-    bool single_chunk_fast) noexcept {
+    bool high_plane) noexcept {
     if constexpr (Backend::kVecBytes > 1u) {
         const typename Backend::Vec m0f = Backend::set1_u8(0x0Fu);
         const typename Backend::Vec m00ff = Backend::set1_u16(0x00FFu);
 
-        if (single_chunk_fast) {
-            typename Backend::Vec acc0_ev = Backend::zero();
-            typename Backend::Vec acc0_od = Backend::zero();
-            typename Backend::Vec acc1_ev = Backend::zero();
-            typename Backend::Vec acc1_od = Backend::zero();
+        // A candidate has at most 64 parity bytes. Each cost plane
+        // sums 128 unsigned bytes, at most 32,640 before widening.
+        static_assert(((kOsdMaxN + 7u) / 8u) * 2u * 255u <= 32767u);
+        typename Backend::Vec first0 = Backend::zero();
+        typename Backend::Vec last0 = Backend::zero();
+        typename Backend::Vec first1 = Backend::zero();
+        typename Backend::Vec last1 = Backend::zero();
 
+        BOBCAT_OSD_NO_UNROLL
+        for (uint32_t b = 0u; b < p_bytes; ++b) {
+            const typename Backend::Vec raw = Backend::loadu(&nw->byte_T[b][off]);
+            const typename Backend::Vec lo_nib = Backend::bit_and(raw, m0f);
+            const typename Backend::Vec hi_nib = Backend::srli_byte4(raw, m0f);
+            const uint32_t g0 = 2u * b;
+            const uint32_t g1 = g0 + 1u;
+
+            const typename Backend::Vec v0_lo = Backend::lut16(nw->b0[g0], lo_nib);
+            const typename Backend::Vec v0_hi = Backend::lut16(nw->b0[g1], hi_nib);
+            add_nibble_pair<Backend>(first0, last0, v0_lo, v0_hi);
+
+            const typename Backend::Vec lut1_lo = Backend::lut16(nw->b1[g0], lo_nib);
+            const typename Backend::Vec lut1_hi = Backend::lut16(nw->b1[g1], hi_nib);
+            add_nibble_pair<Backend>(first1, last1, lut1_lo, lut1_hi);
+        }
+        Backend::store_combined_u32(
+            nw->out_costs + off, nw->piv_costs + off, first0, last0, first1, last1);
+
+        if (high_plane) {
+            typename Backend::Vec acc2_ev = Backend::zero();
+            typename Backend::Vec acc2_od = Backend::zero();
             BOBCAT_OSD_NO_UNROLL
             for (uint32_t b = 0u; b < p_bytes; ++b) {
                 const typename Backend::Vec raw = Backend::loadu(&nw->byte_T[b][off]);
@@ -153,79 +192,14 @@ static inline void tep_score_stripe_step(
                 const typename Backend::Vec hi_nib = Backend::srli_byte4(raw, m0f);
                 const uint32_t g0 = 2u * b;
                 const uint32_t g1 = g0 + 1u;
-
-                const typename Backend::Vec v0_lo = Backend::lut16(nw->b0[g0], lo_nib);
-                const typename Backend::Vec v0_hi = Backend::lut16(nw->b0[g1], hi_nib);
-                acc0_ev = Backend::add_u16(acc0_ev, Backend::add_u16(
-                    Backend::bit_and(v0_lo, m00ff), Backend::bit_and(v0_hi, m00ff)));
-                acc0_od = Backend::add_u16(acc0_od, Backend::add_u16(
-                    Backend::srli_u16_8(v0_lo), Backend::srli_u16_8(v0_hi)));
-
-                const typename Backend::Vec v1_lo = Backend::lut16(nw->b1[g0], lo_nib);
-                const typename Backend::Vec v1_hi = Backend::lut16(nw->b1[g1], hi_nib);
-                acc1_ev = Backend::add_u16(acc1_ev, Backend::add_u16(
-                    Backend::bit_and(v1_lo, m00ff), Backend::bit_and(v1_hi, m00ff)));
-                acc1_od = Backend::add_u16(acc1_od, Backend::add_u16(
-                    Backend::srli_u16_8(v1_lo), Backend::srli_u16_8(v1_hi)));
+                const typename Backend::Vec lut2_lo = Backend::lut16(nw->b2[g0], lo_nib);
+                const typename Backend::Vec lut2_hi = Backend::lut16(nw->b2[g1], hi_nib);
+                acc2_ev = Backend::add_u16(acc2_ev, Backend::add_u16(
+                    Backend::bit_and(lut2_lo, m00ff), Backend::bit_and(lut2_hi, m00ff)));
+                acc2_od = Backend::add_u16(acc2_od, Backend::add_u16(
+                    Backend::srli_u16_8(lut2_lo), Backend::srli_u16_8(lut2_hi)));
             }
-            Backend::store_combined_u32(
-                nw->out_costs + off, nw->piv_costs + off, acc0_ev, acc0_od, acc1_ev, acc1_od);
-            return;
-        }
-
-        for (uint32_t b_start = 0u; b_start < p_bytes; b_start += 16u) {
-            const uint32_t b_end = ((b_start + 16u) < p_bytes) ? (b_start + 16u) : p_bytes;
-            typename Backend::Vec acc0_ev = Backend::zero();
-            typename Backend::Vec acc0_od = Backend::zero();
-            typename Backend::Vec acc1_ev = Backend::zero();
-            typename Backend::Vec acc1_od = Backend::zero();
-
-            BOBCAT_OSD_NO_UNROLL
-            for (uint32_t b = b_start; b < b_end; ++b) {
-                const typename Backend::Vec raw = Backend::loadu(&nw->byte_T[b][off]);
-                const typename Backend::Vec lo_nib = Backend::bit_and(raw, m0f);
-                const typename Backend::Vec hi_nib = Backend::srli_byte4(raw, m0f);
-
-                const uint32_t g0 = 2u * b;
-                const uint32_t g1 = g0 + 1u;
-
-                const typename Backend::Vec v0_lo = Backend::lut16(nw->b0[g0], lo_nib);
-                const typename Backend::Vec v0_hi = Backend::lut16(nw->b0[g1], hi_nib);
-                acc0_ev = Backend::add_u16(acc0_ev, Backend::add_u16(
-                    Backend::bit_and(v0_lo, m00ff), Backend::bit_and(v0_hi, m00ff)));
-                acc0_od = Backend::add_u16(acc0_od, Backend::add_u16(
-                    Backend::srli_u16_8(v0_lo), Backend::srli_u16_8(v0_hi)));
-
-                const typename Backend::Vec v1_lo = Backend::lut16(nw->b1[g0], lo_nib);
-                const typename Backend::Vec v1_hi = Backend::lut16(nw->b1[g1], hi_nib);
-                acc1_ev = Backend::add_u16(acc1_ev, Backend::add_u16(
-                    Backend::bit_and(v1_lo, m00ff), Backend::bit_and(v1_hi, m00ff)));
-                acc1_od = Backend::add_u16(acc1_od, Backend::add_u16(
-                    Backend::srli_u16_8(v1_lo), Backend::srli_u16_8(v1_hi)));
-            }
-
-            Backend::add_ev_od_u16_to_u32(nw->out_costs + off, acc0_ev, acc0_od, 0u);
-            Backend::add_ev_od_u16_to_u32(nw->out_costs + off, acc1_ev, acc1_od, 8u);
-
-            if (nw->has_b2 != 0u) {
-                typename Backend::Vec acc2_ev = Backend::zero();
-                typename Backend::Vec acc2_od = Backend::zero();
-                BOBCAT_OSD_NO_UNROLL
-                for (uint32_t b = b_start; b < b_end; ++b) {
-                    const typename Backend::Vec raw = Backend::loadu(&nw->byte_T[b][off]);
-                    const typename Backend::Vec lo_nib = Backend::bit_and(raw, m0f);
-                    const typename Backend::Vec hi_nib = Backend::srli_byte4(raw, m0f);
-                    const uint32_t g0 = 2u * b;
-                    const uint32_t g1 = g0 + 1u;
-                    const typename Backend::Vec v2_lo = Backend::lut16(nw->b2[g0], lo_nib);
-                    const typename Backend::Vec v2_hi = Backend::lut16(nw->b2[g1], hi_nib);
-                    acc2_ev = Backend::add_u16(acc2_ev, Backend::add_u16(
-                        Backend::bit_and(v2_lo, m00ff), Backend::bit_and(v2_hi, m00ff)));
-                    acc2_od = Backend::add_u16(acc2_od, Backend::add_u16(
-                        Backend::srli_u16_8(v2_lo), Backend::srli_u16_8(v2_hi)));
-                }
-                Backend::add_ev_od_u16_to_u32(nw->out_costs + off, acc2_ev, acc2_od, 16u);
-            }
+            Backend::add_ev_od_u16_to_u32(nw->out_costs + off, acc2_ev, acc2_od, 16u);
         }
     }
 }
@@ -236,43 +210,57 @@ static uint32_t tep_score_batch64_impl(
     uint32_t p_bytes,
     uint32_t p_stride) noexcept {
     if constexpr (Backend::kVecBytes == 1u) {
-        uint32_t best = 0xFFFFFFFFu;
-        const uint8_t *row = nw->tile_bytes;
-        BOBCAT_OSD_NO_AUTOVEC
-        for (uint32_t p = 0u; p < count; ++p, row += p_stride) {
-            uint32_t sum = nw->piv_costs[p];
+        // Sum each byte plane before applying its weight. Addition preserves
+        // carries from the lower planes. Only read b2 when it was populated.
+        // Bytes == 0 selects the runtime length, including an empty parity.
+        const auto score = [&]<uint32_t Bytes, bool High>() noexcept {
+            uint32_t best = 0xFFFFFFFFu;
+            const uint8_t *row = nw->tile_bytes;
             BOBCAT_OSD_NO_AUTOVEC
-            for (uint32_t b = 0u; b < p_bytes; ++b) {
-                const uint8_t v = row[b];
-                const uint32_t lo = static_cast<uint32_t>(v) & 0x0Fu;
-                const uint32_t hi = (static_cast<uint32_t>(v) >> 4u) & 0x0Fu;
-                const uint32_t g0 = 2u * b;
-                const uint32_t g1 = g0 + 1u;
-                sum += static_cast<uint32_t>(nw->b0[g0][lo]) | (static_cast<uint32_t>(nw->b1[g0][lo]) << 8u);
-                sum += static_cast<uint32_t>(nw->b0[g1][hi]) | (static_cast<uint32_t>(nw->b1[g1][hi]) << 8u);
-                if (nw->has_b2 != 0u) {
-                    sum += (static_cast<uint32_t>(nw->b2[g0][lo]) << 16u) +
-                           (static_cast<uint32_t>(nw->b2[g1][hi]) << 16u);
+            for (uint32_t p = 0u; p < count; ++p, row += p_stride) {
+                uint32_t low = 0u, middle = 0u, high = 0u;
+                BOBCAT_OSD_NO_AUTOVEC
+                for (uint32_t b = 0u; b < (Bytes != 0u ? Bytes : p_bytes); ++b) {
+                    const uint8_t v = row[b];
+                    const uint32_t lo = static_cast<uint32_t>(v) & 0x0Fu;
+                    const uint32_t hi = (static_cast<uint32_t>(v) >> 4u) & 0x0Fu;
+                    const uint32_t g0 = 2u * b;
+                    const uint32_t g1 = g0 + 1u;
+                    low += nw->b0[g0][lo] + nw->b0[g1][hi];
+                    middle += nw->b1[g0][lo] + nw->b1[g1][hi];
+                    if constexpr (High) {
+                        high += nw->b2[g0][lo] + nw->b2[g1][hi];
+                    }
+                }
+                const uint32_t sum = nw->piv_costs[p] + low + (middle << 8u) + (high << 16u);
+                nw->out_costs[p] = sum;
+                if (sum < best) {
+                    best = sum;
                 }
             }
-            nw->out_costs[p] = sum;
-            if (sum < best) {
-                best = sum;
-            }
-        }
-        return best;
-    } else {
-        const auto try_fast_p8 = []<typename B>(OsdNibbleWorkspace *w) noexcept -> uint32_t {
-            if constexpr (B::kVecBytes == 64u) {
-                return B::score_batch64_p8_fast(w);
-            } else {
-                (void)w;
-                return 0u;
-            }
+            return best;
         };
-        if constexpr (Backend::kVecBytes == 64u) {
+        if (p_bytes == 8u && nw->has_b2 == 0u) {
+            return score.template operator()<8u, false>();
+        }
+        return nw->has_b2 ? score.template operator()<0u, true>() : score.template operator()<0u, false>();
+    } else {
+        if constexpr (Backend::kVecBytes == 32u || Backend::kVecBytes == 64u) {
             if (count == 64u && p_bytes == 8u && p_stride == 8u && nw->has_b2 == 0u) {
-                return try_fast_p8.template operator()<Backend>(nw);
+                const auto score_p8 = []<typename B>(OsdNibbleWorkspace *w) noexcept -> uint32_t {
+                    if constexpr (B::kVecBytes == 64u) {
+                        return B::score_batch64_p8_fast(w);
+                    } else if constexpr (B::kVecBytes == 32u) {
+                        B::transpose32x8(w, 0u);
+                        B::transpose32x8(w, 32u);
+                        tep_score_stripe_step(w, 0u, 8u, false);
+                        tep_score_stripe_step(w, 32u, 8u, false);
+                        return B::min_costs64(w->out_costs);
+                    } else {
+                        return 0u;
+                    }
+                };
+                return score_p8.template operator()<Backend>(nw);
             }
         }
         const uint32_t p_bytes8 = (p_bytes + 7u) & ~7u;
@@ -283,14 +271,10 @@ static uint32_t tep_score_batch64_impl(
             }
         }
 
-        const bool single_chunk_fast = (nw->has_b2 == 0u); // max sum <= 64 * 510 = 32640 <= 65535
-        if (!single_chunk_fast) {
-            Backend::copy_costs64(nw->out_costs, nw->piv_costs);
-        }
-
+        const bool high_plane = nw->has_b2 != 0u;
         BOBCAT_OSD_NO_UNROLL
         for (uint32_t off = 0u; off < count; off += static_cast<uint32_t>(Backend::kVecBytes)) {
-            tep_score_stripe_step(nw, off, p_bytes, single_chunk_fast);
+            tep_score_stripe_step(nw, off, p_bytes, high_plane);
         }
 
         if (count == 64u) {

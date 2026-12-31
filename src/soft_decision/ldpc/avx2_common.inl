@@ -164,7 +164,7 @@ static inline void bp_layered_sweep_impl(
             const uint32_t c5  = cols[5];
             const uint32_t c6  = cols[5u + is7];
 
-            const __m128i v_old = _mm_cvtepi8_epi16(_mm_loadl_epi64(reinterpret_cast<const __m128i *>(msgs)));
+            const __m128i v_prev = _mm_cvtepi8_epi16(_mm_loadl_epi64(reinterpret_cast<const __m128i *>(msgs)));
 
             __m128i p01 = _mm_insert_epi16(z128, var_tot[c0], 0);
             __m128i p23 = _mm_insert_epi16(z128, var_tot[c2], 0);
@@ -175,7 +175,7 @@ static inline void bp_layered_sweep_impl(
             p45 = _mm_insert_epi16(p45, var_tot[c5], 1);
             const __m128i v_vt = _mm_unpacklo_epi64(_mm_unpacklo_epi32(p01, p23), _mm_unpacklo_epi32(p45, p67));
 
-            const __m128i v_diff = _mm_sub_epi16(v_vt, v_old);
+            const __m128i v_diff = _mm_sub_epi16(v_vt, v_prev);
             const __m128i v_act  = _mm_load_si128(reinterpret_cast<const __m128i *>(kActiveMask16[deg]));
             const __m128i v_neg  = _mm_and_si128(_mm_srai_epi16(v_diff, 15), v_act);
             const __m128i v_abs  = _mm_or_si128(
@@ -228,7 +228,7 @@ static inline void bp_layered_sweep_impl(
             memcpy(&c_hi_raw, cols + 4u, 8u);
             const uint64_t c_hi = c_hi_raw & hmask;
 
-            const __m128i v_old = _mm_cvtepi8_epi16(_mm_loadl_epi64(reinterpret_cast<const __m128i *>(msgs)));
+            const __m128i v_prev = _mm_cvtepi8_epi16(_mm_loadl_epi64(reinterpret_cast<const __m128i *>(msgs)));
 
             __m128i p01 = _mm_insert_epi16(z128, var_tot[cols[0]], 0);
             __m128i p23 = _mm_insert_epi16(z128, var_tot[cols[2]], 0);
@@ -240,7 +240,7 @@ static inline void bp_layered_sweep_impl(
             p67 = _mm_insert_epi16(p67, var_tot[static_cast<uint16_t>(c_hi >> 48u)], 1);
             const __m128i v_vt = _mm_unpacklo_epi64(_mm_unpacklo_epi32(p01, p23), _mm_unpacklo_epi32(p45, p67));
 
-            const __m128i v_diff = _mm_sub_epi16(v_vt, v_old);
+            const __m128i v_diff = _mm_sub_epi16(v_vt, v_prev);
             const __m128i v_act  = _mm_load_si128(reinterpret_cast<const __m128i *>(kActiveMask16[deg]));
             const __m128i v_neg  = _mm_and_si128(_mm_srai_epi16(v_diff, 15), v_act);
             const __m128i v_abs  = _mm_or_si128(
@@ -291,7 +291,7 @@ static inline void bp_layered_sweep_impl(
             const uint32_t c0 = cols[0], c1 = cols[1], c2 = cols[2], c3 = cols[3];
             const uint32_t c4 = cols[4], c5 = cols[5], c6 = cols[6], c7 = cols[7], c8 = cols[8];
 
-            const __m256i v_old = _mm256_cvtepi8_epi16(_mm_loadu_si128(reinterpret_cast<const __m128i *>(msgs)));
+            const __m256i v_prev = _mm256_cvtepi8_epi16(_mm_loadu_si128(reinterpret_cast<const __m128i *>(msgs)));
 
             __m128i p01 = _mm_insert_epi16(z128, var_tot[c0], 0);
             __m128i p23 = _mm_insert_epi16(z128, var_tot[c2], 0);
@@ -306,7 +306,7 @@ static inline void bp_layered_sweep_impl(
             const __m128i vt0  = _mm_unpacklo_epi64(_mm_unpacklo_epi32(p01, p23), _mm_unpacklo_epi32(p45, p67));
             const __m256i v_vt = _mm256_inserti128_si256(_mm256_castsi128_si256(vt0), vt1, 1);
 
-            const __m256i v_diff = _mm256_sub_epi16(v_vt, v_old);
+            const __m256i v_diff = _mm256_sub_epi16(v_vt, v_prev);
             const __m256i v_act  = _mm256_load_si256(reinterpret_cast<const __m256i *>(kActiveMask16[9]));
             const __m256i v_neg  = _mm256_and_si256(_mm256_srai_epi16(v_diff, 15), v_act);
             const __m256i v_abs  = _mm256_or_si256(
@@ -368,7 +368,7 @@ static inline void bp_layered_sweep_impl(
             const uint64_t c8b = c8b_raw & kHiColMask[(rem < 4u) ? rem : 4u];
             const uint64_t ccf = ccf_raw & kHiColMask[(rem > 4u) ? (rem - 4u) : 0u];
 
-            const __m256i v_old = _mm256_cvtepi8_epi16(_mm_loadu_si128(reinterpret_cast<const __m128i *>(msgs)));
+            const __m256i v_prev = _mm256_cvtepi8_epi16(_mm_loadu_si128(reinterpret_cast<const __m128i *>(msgs)));
 
             __m128i p01 = _mm_insert_epi16(z128, var_tot[cols[0]], 0);
             __m128i p23 = _mm_insert_epi16(z128, var_tot[cols[2]], 0);
@@ -392,7 +392,7 @@ static inline void bp_layered_sweep_impl(
             const __m128i vt1  = _mm_unpacklo_epi64(_mm_unpacklo_epi32(p89, pab), _mm_unpacklo_epi32(pcd, pef));
             const __m256i v_vt = _mm256_inserti128_si256(_mm256_castsi128_si256(vt0), vt1, 1);
 
-            const __m256i v_diff = _mm256_sub_epi16(v_vt, v_old);
+            const __m256i v_diff = _mm256_sub_epi16(v_vt, v_prev);
             const __m256i v_act  = _mm256_load_si256(reinterpret_cast<const __m256i *>(kActiveMask16[deg]));
             const __m256i v_neg  = _mm256_and_si256(_mm256_srai_epi16(v_diff, 15), v_act);
             const __m256i v_abs  = _mm256_or_si256(

@@ -10,6 +10,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #define CHECK(expr)                                                                                          \
@@ -160,6 +161,298 @@ void airgap(unsigned k, const void *plan) {
                 CHECK(a.diag.verify_calls == expected);
             }
         }
+    }
+}
+
+// Integer samples keep the effort witnesses reproducible on every ISA.
+Samples ring_samples(const Frame &f, unsigned state, int level) {
+    Samples q(f.n);
+    for (unsigned j = 0; j < f.n; ++j) {
+        int noise = -47;
+        for (int i = 0; i < 3; ++i) {
+            state = 1664525u * state + 1013904223u;
+            noise += int(state >> 27);
+        }
+        q[j] = int8_t(f.sign(j) * level + noise);
+    }
+    return q;
+}
+
+void ring_efforts() {
+    // Each frame recovers at the specified effort but has a different
+    // best proposal one step earlier. Compare payloads as well as diagnostics.
+    struct Replay {
+        unsigned n, k, seed;
+        int level, effort;
+        unsigned flags;
+    };
+    constexpr Replay frames[] = {
+        {128, 16, 43, 6, 1, 0},       {128, 16, 221, 6, 2, 0},     {128, 16, 350, 6, 3, 0},
+        {128, 16, 4449, 6, 1, low},   {128, 16, 353, 6, 2, low},   {128, 16, 660, 6, 3, low},
+        {128, 107, 123, 22, 1, 0},    {128, 107, 1296, 22, 2, 0},  {128, 107, 2305, 22, 3, 0},
+        {128, 107, 2305, 22, 3, low}, {256, 192, 57, 22, 3, 0},    {512, 448, 139, 31, 1, 0},
+        // When the primary compact pass has no path, a shorter cut recovers 576/72.
+        {576, 72, 84, 7, 3, low},     {592, 296, 531, 17, 3, low},
+    };
+    for (auto [n, k, state, level, effort, flags] : frames) {
+        if (!bobcat_params_valid(n, k))
+            continue;
+        Frame f(n, k);
+        Arena plan(bobcat_plan_bytes(n, k));
+        CHECK(bobcat_fec_plan_init(n, k, plan.data(), plan.size) == BOBCAT_OK);
+        auto q = ring_samples(f, state, level);
+        Bytes mask(f.msg.size());
+        for (int e : {effort - 1, effort}) {
+            auto opts = options(flags | BOBCAT_FLAG_ALLOW_UNVERIFIED, bobcat_effort_t(e));
+            opts.max_verify_calls = 1;
+            Arena work(bobcat_scratch_bytes(n, k, opts.effort, opts.flags));
+            Bytes out(f.msg.size(), marker), cached = out;
+            bobcat_diag_t a{}, b{};
+            CHECK(bobcat_decode_soft(n, k, q.data(), &opts, work.data(), work.size, out.data(), &a) ==
+                  BOBCAT_OK);
+            CHECK((out == f.msg) == (e == effort));
+            CHECK(!a.verify_calls && !a.subblocks_verified && a.effort_used == opts.effort);
+            CHECK((a.flags_out & BOBCAT_DIAG_FLAG_UNVERIFIED_BEST) &&
+                  !(a.flags_out & BOBCAT_DIAG_FLAG_VERIFIED));
+            opts.known_mask = mask.data();
+            opts.known_bits = f.msg.data();
+            CHECK(bobcat_decode_soft_with_plan(plan.data(), q.data(), &opts, work.data(), work.size,
+                                               cached.data(), &b) == BOBCAT_OK);
+            CHECK(cached == out && !std::memcmp(&a, &b, sizeof a));
+            work.check();
+        }
+        plan.check();
+    }
+
+    // Cross each short parity-list boundary, the complete first window
+    // at 216, and both larger register sizes. Several frames need the
+    // last offer on the first pass or the full radius on the last retry.
+    struct SparseCase {
+        unsigned n, k, seed;
+        int level, gain;
+        unsigned calls;
+        bobcat_effort_t effort;
+    };
+    constexpr SparseCase sparse[] = {
+        {131, 98, 101, 24, 1, 12, early},   {161, 134, 217, 28, 1, 12, early},
+        {197, 172, 368, 30, 1, 12, early},  {216, 162, 880, 24, 1, 12, early},
+        {217, 163, 46, 24, 1, 8, early},    {256, 213, 332, 28, 1, 12, early},
+        {257, 214, 2509, 28, 1, 6, early},  {261, 218, 29, 28, 1, 4, early},
+        {325, 284, 2920, 30, 1, 11, early}, {388, 340, 599, 30, 1, 2, early},
+        {512, 448, 1248, 30, 1, 3, early},  {576, 480, 1353, 28, 1, 11, early},
+        {192, 144, 8, 24, 1, 48, deep},     {197, 172, 1082, 30, 1, 57, deep},
+        {384, 336, 1685, 30, 2, 11, deep},  {388, 340, 2035, 30, 2, 9, deep},
+        {512, 448, 1057, 30, 2, 23, deep},  {576, 480, 2000, 28, 2, 32, deep}};
+    for (auto [n, k, state, level, gain, calls, effort] : sparse) {
+        if (!bobcat_params_valid(n, k))
+            continue;
+        Frame f(n, k);
+        auto q = ring_samples(f, state, level);
+        for (auto &x : q)
+            x = int8_t(std::clamp(gain * x, -127, 127));
+        Arena plan(bobcat_plan_bytes(n, k)), work(bobcat_scratch_bytes(n, k, deep, 0));
+        CHECK(bobcat_fec_plan_init(n, k, plan.data(), plan.size) == BOBCAT_OK);
+        auto opts = options(0, effort);
+        opts.max_verify_calls = 64;
+        auto a = f.decode(q, work, opts);
+        CHECK(a.rc == BOBCAT_OK && a.diag.effort_used == effort && a.diag.verify_calls == calls);
+        if (effort == deep) {
+            opts.effort = BOBCAT_EFFORT_BALANCED;
+            auto prefix = f.decode(q, work, opts, plan.data());
+            CHECK(prefix.rc == BOBCAT_ERR_REJECTED_UNVERIFIED && prefix.candidates.size() < calls);
+            CHECK(std::equal(prefix.candidates.begin(), prefix.candidates.end(), a.candidates.begin()));
+        }
+        opts.effort = deep;
+        CHECK(a == f.decode(q, work, opts, plan.data()));
+        opts.max_verify_calls = calls - 1;
+        auto b = f.decode(q, work, opts, plan.data());
+        CHECK(b.rc == BOBCAT_ERR_BUDGET_EXHAUSTED && b.diag.verify_calls == calls - 1);
+        CHECK(std::equal(b.candidates.begin(), b.candidates.end(), a.candidates.begin()));
+        plan.check();
+    }
+
+    // Each frame needs the last verified pass with either workspace.
+    // Test both sides of the 24-check boundary and preserve each prefix.
+    struct Extension {
+        unsigned n, k, seed;
+        int level;
+    };
+    // Seeds 1104 and 654 need the extra quadruple and triple ranges.
+    constexpr Extension cases[] = {
+        {128, 96, 19, 19}, {128, 96, 1104, 19}, {128, 103, 654, 19}, {128, 107, 70, 23}, {192, 168, 47, 25}};
+    for (auto [n, k, state, level] : cases) {
+        if (!bobcat_params_valid(n, k))
+            continue;
+        Frame f(n, k);
+        auto q = ring_samples(f, state, level);
+        Arena plan(bobcat_plan_bytes(f.n, f.k));
+        CHECK(bobcat_fec_plan_init(f.n, f.k, plan.data(), plan.size) == BOBCAT_OK);
+        for (unsigned flags : {0u, low}) {
+            Arena work(bobcat_scratch_bytes(f.n, f.k, deep, flags));
+            auto opts = options(flags, BOBCAT_EFFORT_BALANCED);
+            opts.max_verify_calls = 64;
+            auto a = f.decode(q, work, opts);
+            CHECK(a.rc == BOBCAT_ERR_REJECTED_UNVERIFIED && !a.candidates.empty());
+            opts.effort = deep;
+            auto b = f.decode(q, work, opts, plan.data());
+            CHECK(b.rc == BOBCAT_OK && b.diag.effort_used == deep);
+            CHECK(a.candidates.size() < b.candidates.size() && b.candidates.size() <= 64);
+            CHECK(std::equal(a.candidates.begin(), a.candidates.end(), b.candidates.begin()));
+            opts.max_verify_calls = a.diag.verify_calls;
+            auto limited = f.decode(q, work, opts);
+            CHECK(limited.rc == BOBCAT_ERR_BUDGET_EXHAUSTED && limited.candidates == a.candidates);
+
+            // On a tie, pin the bits that distinguish the second candidate.
+            // The unverified one-call search must get past the first one.
+            Samples ties(n);
+            auto list = f.decode(ties, work, options(flags, early), nullptr, true);
+            CHECK(list.candidates.size() >= 2);
+            auto mask = list.candidates[0];
+            const auto &next = list.candidates[1];
+            for (size_t j = 0; j < mask.size(); ++j)
+                mask[j] ^= next[j];
+            auto pinned = options(flags | BOBCAT_FLAG_ALLOW_UNVERIFIED, early);
+            pinned.max_verify_calls = 1;
+            pinned.known_mask = mask.data();
+            pinned.known_bits = next.data();
+            Bytes out(f.msg.size(), marker);
+            bobcat_diag_t diag{};
+            CHECK(bobcat_decode_soft_with_plan(plan.data(), ties.data(), &pinned, work.data(), work.size,
+                                               out.data(), &diag) == BOBCAT_OK);
+            CHECK(out == next && !diag.verify_calls && !diag.subblocks_verified && diag.effort_used == early);
+            CHECK(diag.flags_out & BOBCAT_DIAG_FLAG_UNVERIFIED_BEST);
+            work.check();
+        }
+        plan.check();
+    }
+}
+
+void ring_prefixes() {
+    // Check both sides of the offer-count and parity-list boundaries.
+    for (unsigned k : {116u, 115u, 104u, 103u}) {
+        if (!bobcat_params_valid(128, k))
+            continue;
+        Frame f(128, k);
+        Samples ties(f.n);
+        Arena plan(bobcat_plan_bytes(f.n, k));
+        CHECK(bobcat_fec_plan_init(f.n, k, plan.data(), plan.size) == BOBCAT_OK);
+        for (unsigned flags : {0u, low}) {
+            Arena work(bobcat_scratch_bytes(f.n, k, deep, flags));
+            auto opts = options(flags);
+            opts.max_verify_calls = 64;
+            auto full = f.decode(ties, work, opts, nullptr, true);
+            CHECK(full.candidates.size() == 64);
+            unsigned counts[] = {16, k == 116 ? 32u : 24u, k == 116 ? 64u : 40u, 64};
+            for (unsigned e = 0; e < 4; ++e) {
+                auto tier = options(flags, bobcat_effort_t(e));
+                tier.max_verify_calls = 64;
+                auto prefix = f.decode(ties, work, tier, plan.data(), true);
+                CHECK(prefix.candidates.size() == counts[e]);
+                CHECK(std::equal(prefix.candidates.begin(), prefix.candidates.end(), full.candidates.begin()));
+                // Exclude each earlier proposal with one differing bit.
+                // The 63-pin maximum rules out the all-pinned shortcut.
+                const auto &want = prefix.candidates.back();
+                Bytes mask(want.size());
+                for (size_t j = 0; j + 1 < prefix.candidates.size(); ++j) {
+                    const auto &other = prefix.candidates[j];
+                    auto [a, b] = std::mismatch(want.begin(), want.end(), other.begin());
+                    CHECK(a != want.end());
+                    unsigned diff = *a ^ *b;
+                    mask[a - want.begin()] |= diff & -diff;
+                }
+                tier.max_verify_calls = 1;
+                tier.known_mask = mask.data();
+                tier.known_bits = want.data();
+                auto last = f.decode(ties, work, tier, nullptr, true);
+                CHECK(last.rc == BOBCAT_ERR_BUDGET_EXHAUSTED && last.candidates.size() == 1);
+                CHECK(last.candidates.front() == want);
+                CHECK(last == f.decode(ties, work, tier, plan.data(), true));
+            }
+        }
+        plan.check();
+    }
+}
+
+void ring_scores() {
+    // Compare the Walsh list with the cost of each encoded word.
+    // An erasure at zero prevents the hard slice from skipping the search.
+    struct Shape {
+        unsigned n, k;
+    };
+    constexpr Shape cases[] = {{97, 2}, {104, 12}, {256, 8}, {257, 9}, {640, 12}};
+    for (auto [n, k] : cases) {
+        if (!bobcat_params_valid(n, k))
+            continue;
+        Frame f(n, k);
+        Arena plan(bobcat_plan_bytes(n, k));
+        CHECK(bobcat_fec_plan_init(n, k, plan.data(), plan.size) == BOBCAT_OK);
+        for (bool ties : {false, true}) {
+            Samples q(n);
+            if (!ties)
+                for (unsigned i = 1; i < n; ++i)
+                    q[i] = int8_t(int((i * 73 + 55) % 256) - 128);
+            std::vector<std::pair<int, unsigned>> ranked;
+            for (unsigned x = 0; x < (1u << k); ++x) {
+                for (unsigned i = 0; i < f.msg.size(); ++i)
+                    f.msg[i] = uint8_t(x >> (8 * i));
+                CHECK(bobcat_encode_with_plan(plan.data(), f.msg.data(), f.word.data()) == BOBCAT_OK);
+                int cost = 0;
+                for (unsigned i = 0; i < n; ++i)
+                    cost += std::max(0, -f.sign(i) * std::max(-127, int(q[i])));
+                ranked.emplace_back(cost, x);
+            }
+            std::sort(ranked.begin(), ranked.end());
+            for (unsigned flags : {0u, low}) {
+                auto opts = options(flags);
+                opts.max_verify_calls = 64;
+                Arena work(bobcat_scratch_bytes(n, k, deep, flags));
+                auto r = f.decode(q, work, opts, plan.data(), true);
+                CHECK(r.candidates.size() == std::min<size_t>(64, ranked.size()));
+                for (unsigned i = 0; i < r.candidates.size(); ++i)
+                    for (unsigned j = 0; j < f.msg.size(); ++j)
+                        CHECK(r.candidates[i][j] == uint8_t(ranked[i].second >> (8 * j)));
+            }
+        }
+        plan.check();
+    }
+}
+
+void ring_coverage() {
+    // Flipping any one observation must invalidate the hard slice.
+    for (unsigned n : {97u, 100u, 112u, 113u, 128u, 160u, 192u, 224u, 256u}) {
+        const unsigned k = n - (n + 15) / 32;
+        if (!bobcat_params_valid(n, k))
+            continue;
+        Frame f(n, k);
+        auto opts = options(greedy, early);
+        Arena plan(bobcat_plan_bytes(n, k)), work(bobcat_scratch_bytes(n, k, early, greedy));
+        CHECK(bobcat_fec_plan_init(n, k, plan.data(), plan.size) == BOBCAT_OK);
+        auto q = f.channel();
+        for (auto &x : q) {
+            x = -x;
+            auto r = f.decode(q, work, opts, plan.data());
+            CHECK(r.rc == BOBCAT_ERR_REJECTED_UNVERIFIED && !r.diag.verify_calls);
+            x = -x;
+        }
+        plan.check();
+    }
+    // At 511 ticks, the first output alone cannot determine the
+    // entering state. The transmitted second outputs complete the solve.
+    if (bobcat_params_valid(543, 509)) {
+        Frame f(543, 509);
+        Arena plan(bobcat_plan_bytes(f.n, f.k));
+        CHECK(bobcat_fec_plan_init(f.n, f.k, plan.data(), plan.size) == BOBCAT_OK);
+        auto q = f.channel();
+        Arena hard(bobcat_scratch_bytes(f.n, f.k, early, greedy));
+        CHECK(f.decode(q, hard, options(greedy, early), plan.data()).rc == BOBCAT_OK);
+        q[0] = int8_t(-f.sign(0));
+        for (unsigned flags : {0u, low}) {
+            Arena work(bobcat_scratch_bytes(f.n, f.k, deep, flags));
+            auto opts = options(flags);
+            auto a = f.decode(q, work, opts);
+            CHECK(a.rc == BOBCAT_OK && a == f.decode(q, work, opts, plan.data()));
+        }
+        plan.check();
     }
 }
 
@@ -493,6 +786,10 @@ void glare() {
 
 int main() {
     glare();
+    ring_efforts();
+    ring_scores();
+    ring_prefixes();
+    ring_coverage();
     CHECK(!bobcat_wire_fingerprint(0, 0) && !bobcat_wire_fingerprint(32, 33) &&
           !bobcat_wire_fingerprint(65537, 1));
     CHECK(!bobcat_plan_bytes(0, 0) && !bobcat_plan_bytes(32, 33));
@@ -500,10 +797,10 @@ int main() {
     struct Shape {
         unsigned n, k;
     };
-    constexpr Shape shapes[] = {{31, 16},     {96, 48},     {224, 104},   {224, 142},
-                                {224, 168},   {336, 168},   {513, 256},   {592, 296},
-                                {640, 320},   {1024, 552},  {1081, 903},  {2052, 1026},
-                                {2560, 1280}, {3072, 1536}, {3584, 1792}, {4096, 2048}};
+    constexpr Shape shapes[] = {{31, 16},     {96, 48},     {128, 96},    {224, 104},   {224, 142},
+                                {224, 168},   {320, 252},   {320, 253},   {336, 168},   {512, 480},
+                                {513, 256},   {592, 296},   {640, 320},   {1024, 552},  {1081, 903},
+                                {2052, 1026}, {2560, 1280}, {3072, 1536}, {3584, 1792}, {4096, 2048}};
     for (auto [n, k] : shapes) {
         if (!bobcat_params_valid(n, k))
             continue;
@@ -515,7 +812,7 @@ int main() {
         plan_contracts(f, plan);
         if (n == 1081)
             punctured_gate(f);
-        if (n == 2052 || n == 2560)
+        if (n == 128 || n == 2052 || n == 2560)
             retry_order(f, plan.data());
         if (n == 224)
             airgap(k, plan.data());

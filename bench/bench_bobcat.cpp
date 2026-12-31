@@ -4707,16 +4707,17 @@ int main(int argc, char **argv) {
             });
         }
 
-        // The quality split contributes to the deterministic simulation seed.
+        // Keep simulation inputs stable when the CSV display label changes.
         constexpr int quality_schema = 2;
-        const std::string qual_protocol_split =
+        const char *qual_protocol_split = cfg.baseline_fixture_mode ? "release" : "release_extended";
+        const std::string seed_domain =
             cfg.baseline_fixture_mode ? "release" : "release_v" + std::to_string(quality_schema);
         for (const QualityPairSpec &qs : qspecs) {
             uint64_t sweep_b_corr = 0u, sweep_r_corr = 0u, last_b_corr = 0u, last_r_corr = 0u;
             for (int32_t snr = qs.snr_min_cdb; snr <= qs.snr_max_cdb; snr += qs.snr_step_cdb) {
                 std::string seed_hex;
                 const std::string tag =
-                    "B1/quality/" + qs.pair + "/" + std::to_string(snr) + "/" + qual_protocol_split + "/0";
+                    "B1/quality/" + qs.pair + "/" + std::to_string(snr) + "/" + seed_domain + "/0";
                 const uint64_t seed0 = sha256_seed64_ascii(tag, &seed_hex);
 
                 uint64_t b_corr = 0u, b_rej = 0u, b_wrong = 0u;

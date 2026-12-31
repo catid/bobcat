@@ -4710,8 +4710,8 @@ bobcat_status_t ldpc_hf_decode_entry(
                         }
                     }
                     flush_w_batch();
-                    const int64_t v1_shells_hi = w_centered_hi;
-                    const int64_t single_basis_hi = verify::logadd_hi_q16(best_unvis_1_hi, v1_shells_hi);
+                    const int64_t base_shells_hi = w_centered_hi;
+                    const int64_t single_basis_hi = verify::logadd_hi_q16(best_unvis_1_hi, base_shells_hi);
                     if (single_basis_hi < final_osd_omitted_hi) {
                         final_osd_omitted_hi = single_basis_hi;
                     }
@@ -4737,7 +4737,7 @@ bobcat_status_t ldpc_hf_decode_entry(
                     const bool can_possibly_accept =
                         (e_np_p3 >= np_req_p3) &&
                         ((top_win_lo - fixed_denom_p3) >= strict_odds_q16) &&
-                        ((top_win_lo - v1_shells_hi) >= strict_odds_q16);
+                        ((top_win_lo - base_shells_hi) >= strict_odds_q16);
 
                     const bool is_datac0_o2 = (p->order >= 2u && spec->graph_id == BOBCAT_LDPC_DATAC0 && use_k <= 112u);
                     const int64_t p3_entry_Slack = (p->order >= 3u || is_datac0_o2)
@@ -4761,7 +4761,7 @@ bobcat_status_t ldpc_hf_decode_entry(
                         uint64_t *r4_i1_sorted  = arena.alloc_array<uint64_t>(static_cast<size_t>(use_k) * 4u);
                         int64_t  *dp_buf_k9     = arena.alloc_array<int64_t>(13u * 512u);
                         uint16_t *piv_i1_sorted = arena.alloc_array<uint16_t>(use_k);
-                        int64_t v1_ext_hi = v1_shells_hi;
+                        int64_t extended_shells_hi = base_shells_hi;
 
                         if (r4_i1_sorted != nullptr && piv_i1_sorted != nullptr) {
                             // First complete W == 3 on original use_piv[m3_w .. m3_cap-1]
@@ -4788,7 +4788,7 @@ bobcat_status_t ldpc_hf_decode_entry(
                                     }
                                 }
                                 flush_w_batch();
-                                v1_ext_hi = w_centered_hi;
+                                extended_shells_hi = w_centered_hi;
                             }
 
                             // Sort I_1 rows ascending by raw chan_abs_q8 so 0..m4_cap-1 are the 36 weakest channel pivots of I_1!
@@ -4817,7 +4817,7 @@ bobcat_status_t ldpc_hf_decode_entry(
                                 r4_i1_sorted[4u * pos + 3u] = rw3;
                             }
 
-                            if (do_w4 && (top_win_lo - v1_ext_hi) >= strict_odds_q16) {
+                            if (do_w4 && (top_win_lo - extended_shells_hi) >= strict_odds_q16) {
                                 // Switch use_r4 / g_np / w_pdelta to chan_abs-sorted I_1 and score W == 4 on 0..m4_cap-1!
                                 use_r4 = r4_i1_sorted;
                                 use_piv = piv_i1_sorted;
@@ -4863,7 +4863,7 @@ bobcat_status_t ldpc_hf_decode_entry(
                                     }
                                 }
                                 flush_w_batch();
-                                v1_ext_hi = w_centered_hi;
+                                extended_shells_hi = w_centered_hi;
                             }
 
                             auto eval_i1_unvisited = [&](uint32_t cur_m5_cap) noexcept {
@@ -4889,18 +4889,18 @@ bobcat_status_t ldpc_hf_decode_entry(
                                         best_u1_ext_hi = cu_hi;
                                     }
                                 }
-                                const int64_t sb_ext_hi = verify::logadd_hi_q16(v1_ext_hi, best_u1_ext_hi);
+                                const int64_t sb_ext_hi = verify::logadd_hi_q16(extended_shells_hi, best_u1_ext_hi);
                                 if (sb_ext_hi < final_osd_omitted_hi) {
                                     final_osd_omitted_hi = sb_ext_hi;
                                 }
                             };
 
-                            if ((top_win_lo - v1_ext_hi) >= strict_odds_q16) {
+                            if ((top_win_lo - extended_shells_hi) >= strict_odds_q16) {
                                 eval_i1_unvisited(0u);
                             }
 
                             if (do_w4 && m5_cap >= 5u &&
-                                (top_win_lo - v1_ext_hi) >= strict_odds_q16 &&
+                                (top_win_lo - extended_shells_hi) >= strict_odds_q16 &&
                                 (top_win_lo - final_osd_omitted_hi) < need_odds_q16 &&
                                 (top_win_lo - final_osd_omitted_hi) >= (strict_odds_q16 - int64_t{28} * int64_t{65536})) {
                                 i1_m5_used = m5_cap;
@@ -4940,13 +4940,13 @@ bobcat_status_t ldpc_hf_decode_entry(
                                     }
                                 }
                                 flush_w_batch();
-                                v1_ext_hi = w_centered_hi;
-                                if ((top_win_lo - v1_ext_hi) >= strict_odds_q16) {
+                                extended_shells_hi = w_centered_hi;
+                                if ((top_win_lo - extended_shells_hi) >= strict_odds_q16) {
                                     eval_i1_unvisited(m5_cap);
                                 }
                             }
                         }
-                        if ((top_win_lo - v1_ext_hi) >= strict_odds_q16 &&
+                        if ((top_win_lo - extended_shells_hi) >= strict_odds_q16 &&
                             (top_win_lo - final_osd_omitted_hi) < need_odds_q16 &&
                             (top_win_lo - final_osd_omitted_hi) >= (strict_odds_q16 - ((spec->outer_kind == kOuterNone || is_datac0_o2) ? int64_t{36} : int64_t{16}) * int64_t{65536})) {
                             static constexpr uint32_t kMaxBases = 24u;
@@ -5001,7 +5001,7 @@ bobcat_status_t ldpc_hf_decode_entry(
                                     parent, spec->s_sent, top_e.cw_4w, chan_hard_words, chan_abs_q8,
                                     w_err_rem, w_clean_rem, guide_hard, guide_abs, nullptr, 0, spec);
 
-                                int64_t v_union_hi = v1_ext_hi;
+                                int64_t v_union_hi = extended_shells_hi;
 
                                 const uint32_t eff_max_bases = (do_w4 && spec->graph_id == BOBCAT_LDPC_FT8)
                                     ? 12u

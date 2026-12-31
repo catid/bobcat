@@ -226,8 +226,8 @@ static bool solve_ccsds_rs_from_xi(
         if (disc == 0u) {
             ++m_shift;
         } else {
-            uint8_t old_c[33];
-            memcpy(old_c, c_poly, sizeof(old_c));
+            uint8_t saved_c[33];
+            memcpy(saved_c, c_poly, sizeof(saved_c));
             const uint8_t scale = gf187_mul(disc, kCcsdsRs.inv_tbl[b_prev]);
             const uint32_t scale_log = kCcsdsRs.log_tbl[scale];
             for (uint32_t j = 0u; j + m_shift <= 32u; ++j) {
@@ -240,7 +240,7 @@ static bool solve_ccsds_rs_from_xi(
             }
             if (2u * l_deg <= i) {
                 l_deg = i + 1u - l_deg;
-                memcpy(b_poly, old_c, sizeof(b_poly));
+                memcpy(b_poly, saved_c, sizeof(b_poly));
                 b_prev = disc;
                 m_shift = 1u;
             } else {

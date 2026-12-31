@@ -5,6 +5,7 @@ Recompile with a final RTL dump. Reject any mismatch with the object that
 was actually linked. Count reloads folded into arithmetic instructions.
 GCC marks its own stack slots with %sfp. Local arrays have separate names.
 """
+import argparse
 import collections
 import csv
 import filecmp
@@ -46,13 +47,29 @@ def classify(rtl):
     return kinds
 
 def main():
-    root = Path('build').resolve()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--build-dir', type=Path, default=Path('build'))
+    parser.add_argument('--osd', action='store_true', help='replay the complete x86 OSD module')
+    parser.add_argument('--require-zero', action='store_true', help='fail on any vector or mask spill')
+    args = parser.parse_args()
+    root = args.build_dir.resolve()
     commands = json.loads((root / 'compile_commands.json').read_text())
+    if args.osd:
+        targets = ('scalar', 'ssse3', 'avx2', 'avx2_gfni', 'avx512', 'avx512_gfni')
+        expected = ['engine.cpp', 'dispatch.cpp', 'presets.cpp']
+        expected.extend('osd_kernels_' + target + '.cpp' for target in targets)
+        selected = [r for r in commands if '/src/soft_decision/osd/' in Path(r['file']).as_posix()]
+    else:
+        expected = ['bobcat_fec_' + target + '.cpp' for target in ('ssse3', 'avx2', 'avx512')]
+        selected = [r for r in commands if Path(r['file']).name in expected]
+    found = sorted(Path(r['file']).name for r in selected)
+    if found != sorted(expected):
+        raise SystemExit(f'Expected exactly {sorted(expected)}, found {found}')
+    total = 0
     writer = csv.writer(sys.stdout, lineterminator='\n')
     writer.writerow(('object', 'function', 'rtl_mode', 'slot_instructions'))
-    for target in ('ssse3', 'avx2', 'avx512'):
-        source = 'bobcat_fec_' + target + '.cpp'
-        rule, = [r for r in commands if Path(r['file']).name == source]
+    for source in expected:
+        rule, = [r for r in selected if Path(r['file']).name == source]
         cmd = shlex.split(rule['command'])
         work = Path(rule['directory'])
         idx = cmd.index('-o') + 1
@@ -67,7 +84,10 @@ def main():
                                        for mode in classify(insn))
             for (fn, mode), n in sorted(hits.items()):
                 writer.writerow((obj.name, fn, mode, n))
+            total += sum(hits.values())
             print(obj.name, sum(hits.values()), file=sys.stderr)
+    if args.require_zero and total:
+        raise SystemExit(f'{total} vector or mask spill instructions')
 
 if __name__ == '__main__':
     main()

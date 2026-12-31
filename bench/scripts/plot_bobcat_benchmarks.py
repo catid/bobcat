@@ -139,9 +139,9 @@ PRETTY_QUALITY_LABELS: Dict[str, Tuple[str, str]] = {
     "P_adsb_df17": ("ADS-B DF17 Soft Repair vs Hard CRC24", "HF & Wireless"),
 }
 
-# The quality CSV split is part of the deterministic simulation seed.
+# Keep the deterministic schema domain independent of the display label.
 QUALITY_SCHEMA = 2
-EXTENDED_SPLIT = f"release_v{QUALITY_SCHEMA}"
+EXTENDED_SPLIT = "release_extended"
 
 RELEASE_EXTENDED_QUALITY_LABELS: Dict[str, Tuple[str, str]] = {
     "P_golay_m17_search": ("M17 Golay (24,12) Turyn Search vs Hard t=3", "Optical & Short"),
@@ -451,7 +451,13 @@ def plot_latency_overview(
 
 
 def deterministic_quality_seed_hash(pair: str, snr_cdb: int, split: str, shard: str = "0") -> str:
-    return hashlib.sha256(f"B1/quality/{pair}/{snr_cdb}/{split}/{shard}".encode("ascii")).hexdigest()
+    if split == "release":
+        domain = "release"
+    elif split == EXTENDED_SPLIT:
+        domain = f"release_v{QUALITY_SCHEMA}"
+    else:
+        raise ValueError(f"unknown quality split {split!r}")
+    return hashlib.sha256(f"B1/quality/{pair}/{snr_cdb}/{domain}/{shard}".encode("ascii")).hexdigest()
 
 
 def validate_and_aggregate_quality_rows(

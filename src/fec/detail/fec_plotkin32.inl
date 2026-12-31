@@ -91,6 +91,8 @@ struct PltProfileConfig {
     int max_chunk = 2048; // Max subtree LLR chunk (auto-stepped down to 32 B to fit <=32K / <=512K!)
     bool low_ram_32k = false;
     uint8_t pack_carry = 0;         // 3 selects compressed right siblings
+    bool metric_bins = false;
+    uint8_t groups = 0;
     bool force_no_shortcut = false; // True ONLY during pure-noise forced-64 stress & first-loss observer
 
     int cap_at(int b, int active_cap) const noexcept {
@@ -285,7 +287,7 @@ inline constexpr unsigned gf32_s1_swar(Word w) noexcept {
            (static_cast<unsigned>(parity32_swar(w & 0xFFFF0000u)) << 4u);
 }
 
-inline Word form_word(const Word *rows, Word x) noexcept {
+constexpr inline Word form_word(const Word *rows, Word x) noexcept {
     Word v = 0u;
     while (x != 0u) {
         v ^= rows[first_set32(x)];
@@ -343,9 +345,9 @@ struct alignas(64) SimplexK23Book {
     Word words3[8] = {};
     Word pad[4] = {};
 
-    void init() noexcept {
-        static constexpr Word kGen2[2] = {1840700269u, 3067833782u};
-        static constexpr Word kGen3[3] = {2595580629u, 2899948390u, 3474865272u};
+    constexpr void init() noexcept {
+        constexpr Word kGen2[2] = {1840700269u, 3067833782u};
+        constexpr Word kGen3[3] = {2595580629u, 2899948390u, 3474865272u};
         for (Word i = 0; i < 4u; ++i)
             words2[i] = form_word(kGen2, i);
         for (Word i = 0; i < 8u; ++i)
@@ -386,7 +388,7 @@ struct alignas(64) Bv10CodeBook {
                                            0xC03B4220u, 0x7EA2C040u, 0xA3D7C280u, 0xC1D88300u, 0x576FC400u,
                                            0xE9838800u, 0x8DEE9000u, 0xEF946000u};
 
-    void init(int which_mode) noexcept {
+    constexpr void init(int which_mode) noexcept {
         *this = {};
         mode = static_cast<uint8_t>(which_mode);
         Word info_mask = 0u;
@@ -396,7 +398,7 @@ struct alignas(64) Bv10CodeBook {
             d = 12;
             r = 20;
             int k = 0;
-            static constexpr uint8_t kPivs1F20[12] = {0, 1, 2, 3, 4, 6, 7, 8, 10, 11, 12, 13};
+            constexpr uint8_t kPivs1F20[12] = {0, 1, 2, 3, 4, 6, 7, 8, 10, 11, 12, 13};
             for (int i = 0; i < 13; ++i) {
                 if (i == 5)
                     continue;
@@ -412,7 +414,7 @@ struct alignas(64) Bv10CodeBook {
         } else if (which_mode == 2) {
             d = 12;
             r = 20;
-            static constexpr uint8_t kPivsFirst12[12] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12};
+            constexpr uint8_t kPivsFirst12[12] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12};
             for (int i = 0; i < 12; ++i) {
                 gen[i] = kParent13[i];
                 piv_of_row[i] = kPivsFirst12[i];
@@ -422,7 +424,7 @@ struct alignas(64) Bv10CodeBook {
             PLT_CHECK(which_mode == 3);
             d = 13;
             r = 19;
-            static constexpr uint8_t kPivs13[13] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12, 13};
+            constexpr uint8_t kPivs13[13] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12, 13};
             for (int i = 0; i < 13; ++i) {
                 gen[i] = kParent13[i];
                 piv_of_row[i] = kPivs13[i];
@@ -488,8 +490,10 @@ struct alignas(64) Bv10CodeBook {
         n_act = static_cast<uint8_t>(32 - n_inv);
         PLT_CHECK(n_act <= 24);
 
-        std::memset(act_pos, 0xFF, sizeof(act_pos));
-        std::memset(inv_pos, 0xFF, sizeof(inv_pos));
+        for (auto &item : act_pos)
+            item = 0xFF;
+        for (auto &item : inv_pos)
+            item = 0xFF;
         int ia = 0, ii = 0;
         for (int j = 0; j < 32; ++j) {
             if ((act_m >> j) & 1u)
@@ -521,7 +525,7 @@ struct alignas(64) Bv10CodeBook {
         }
     }
 
-    inline uint32_t pack_act24(Word w) const noexcept {
+    constexpr inline uint32_t pack_act24(Word w) const noexcept {
         uint32_t p24 = 0u;
         for (int k = 0; k < n_act; ++k) {
             p24 |= ((w >> act_pos[k]) & 1u) << k;
@@ -577,9 +581,10 @@ struct alignas(64) SubcodeFamily {
 
     inline Word invert(Word w) const noexcept { return plotkin_wire::inverse(w); }
 
-    void build_from_generators(const Word src_gen[32]) noexcept {
+    constexpr void build_from_generators(const Word src_gen[32]) noexcept {
         *this = {};
-        std::memcpy(gen, src_gen, sizeof(gen));
+        for (int i = 0; i < 32; ++i)
+            gen[i] = src_gen[i];
         Word a[32] = {}, b[32] = {};
         for (int d = 1; d <= 32; ++d) {
             Word x = gen[d - 1], y = 1u << (d - 1);
@@ -717,7 +722,7 @@ struct alignas(64) Ebch32DualBasis {
     alignas(64) uint16_t fixed[32]{};
     Word active[24]{}, whole[24]{};
     Word zero[32]{};
-    void init_groups(const Bv10CodeBook &bk) {
+    constexpr void init_groups(const Bv10CodeBook &bk) {
         for (unsigned i = 0; i < 32; i++) {
             Word w = plotkin_wire::form(bk.split, i ^ (i >> 1));
             fixed[i] = w >> bk.n_act;
@@ -762,7 +767,7 @@ struct alignas(64) Ebch32DualBasis {
         return s3;
     }
 
-    void init() noexcept {
+    constexpr void init() noexcept {
         *this = {};
         const auto *gen = plotkin_wire::base;
         for (int i = 0; i < 16; i++)
@@ -781,7 +786,8 @@ struct alignas(64) Ebch32DualBasis {
         fam.build_from_generators(gen);
 
         // Build d=26 [32,26,4] Hamming bijection:
-        std::memset(ham26_pos, 0xFF, sizeof(ham26_pos));
+        for (auto &item : ham26_pos)
+            item = 0xFF;
         for (int j = 0; j < 32; ++j) {
             const uint8_t s = static_cast<uint8_t>(fam.inv_hi[j] >> 10u);
             PLT_CHECK(s > 0u && s < 64u && ham26_pos[s] == 0xFFu);
@@ -792,7 +798,8 @@ struct alignas(64) Ebch32DualBasis {
         for (int i = 0; i < 32; i++)
             dmin_ebch[i] = i <= 1 ? 32 : proven_dmin_high(i);
         // Build GF(2^5) Algebraic t<=2 BCH LUTs & eHamming(8,4,4) codebook:
-        std::memset(gf32_quad_root, 0xFF, sizeof(gf32_quad_root));
+        for (auto &item : gf32_quad_root)
+            item = 0xFF;
         for (unsigned u = 0u; u < 32u; ++u) {
             bch_s3_col[u] = static_cast<uint8_t>(gf32_pow(u, 3));
             gf32_inv3[u] = (u == 0u) ? 0u : static_cast<uint8_t>(gf32_pow(gf32_pow(u, 3), 30));
@@ -823,7 +830,7 @@ struct SubcodeCatalog {
         PLT_CHECK(mode == 1);
         return bv12_1f20;
     }
-    void init() {
+    constexpr void init() {
         base.init();
         simplex.init();
         bv12_1f20.init(1);
@@ -1013,6 +1020,8 @@ inline PltProfileConfig profile(const PltCompiledPlan &p, int e, const PltIsaApi
             c.L = e == 0 ? 20 : e == 1 ? 42 : 76;
         if (p.k * 16 > 15 * p.n)
             c.L = e == 0 ? 14 : e == 1 ? 30 : 64;
+        if (auto design = plotkin_wire::allocation(p.n, p.k))
+            c.L = design->beam[e];
         c.fuse_frozen = true;
         c.window_ticks = e == 0 ? 94 : e == 1 ? 99 : 102;
         c.verify_cap = e == 0 ? 16 : e == 1 ? 28 : 48;
@@ -1057,6 +1066,9 @@ inline PltProfileConfig profile(const PltCompiledPlan &p, int e, const PltIsaApi
                    : 240;
     if (!punctured && p.k * 6 <= p.n && e < 3)
         c.L += c.L / 2;
+    if (e < 4)
+        if (auto design = plotkin_wire::allocation(p.n, p.k))
+            c.L = design->beam[e];
     c.fuse_frozen = true;
     c.window_ticks = severe || e == 4 ? 120 : e == 0 ? 104 : e == 3 ? 116 : 106;
     if (middle && e >= 3) {
@@ -1626,6 +1638,17 @@ __attribute__((always_inline)) static inline int sumabs256(__m256i v) noexcept {
 }
 #endif
 
+#if PLT_MODE == 4
+// Load the two halves in the kernel that consumes them. Promoting a
+// pointer argument to vectors keeps them live across other calls.
+template <class T> static inline const T *neon_source(const T *p) {
+#ifdef __clang__
+    PLT_BARRIER("" : "+r"(p));
+#endif
+    return p;
+}
+#endif
+
 __attribute__((noinline)) static void extract_hd_norm32(const L *q, Word &hd_out, int &norm_out) noexcept {
 #if PLT_MODE == 5
     V x = wasm_v128_load(q), y = wasm_v128_load(q + 16);
@@ -1657,6 +1680,7 @@ __attribute__((noinline)) static void extract_hd_norm32(const L *q, Word &hd_out
     hd_out = static_cast<Word>(_mm256_movepi8_mask(v));
     norm_out = sumabs256(_mm256_abs_epi8(v));
 #elif PLT_MODE == 4
+    q = neon_source(q);
     const int8x16_t v0 = vld1q_s8(q);
     const int8x16_t lane_group_one = vld1q_s8(q + 16);
     const uint8x16_t bmask = vreinterpretq_u8_s8(vld1q_s8(kBitSign64));
@@ -1672,7 +1696,24 @@ __attribute__((noinline)) static void extract_hd_norm32(const L *q, Word &hd_out
 #endif
 }
 
+static inline Word leaf_signs(const L *q) noexcept {
+#if PLT_MODE == 3
+    return Word(_mm256_movemask_epi8(_mm256_loadu_si256(reinterpret_cast<const __m256i *>(q))));
+#elif PLT_MODE == 5
+    return mask32(wasm_v128_load(q), wasm_v128_load(q + 16));
+#else
+    Word hd;
+    int norm;
+    extract_hd_norm32(q, hd, norm);
+    return hd;
+#endif
+}
+
+#if PLT_MODE == 3 || PLT_MODE == 5
+static inline int adjust_leaf32(const L *q, bool zero_leaf) noexcept {
+#else
 BOBCAT_FEC_SSSE3_LEAF __attribute__((noinline)) static int adjust_leaf32(const L *q, bool zero_leaf) noexcept {
+#endif
 #if PLT_MODE == 5
     int adj = 16, pen = 0;
     for (int i = 0; i < 32; i += 16) {
@@ -1719,7 +1760,18 @@ BOBCAT_FEC_SSSE3_LEAF __attribute__((noinline)) static int adjust_leaf32(const L
         }
     }
     return (s >> 5) + neg;
-#elif PLT_MODE == 2 || PLT_MODE == 3
+#elif PLT_MODE == 3
+    const __m256i x = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(q));
+    const __m256i m = _mm256_min_epu8(_mm256_abs_epi8(x), _mm256_set1_epi8(63));
+    auto weights = _mm512_permutex2var_epi16(
+        _mm512_cvtepu8_epi16(_mm256_load_si256(reinterpret_cast<const __m256i *>(kFineJac))),
+        _mm512_cvtepu8_epi16(m),
+        _mm512_cvtepu8_epi16(_mm256_load_si256(reinterpret_cast<const __m256i *>(kFineJac + 32))));
+    const int c = (sumabs256(_mm512_cvtepi16_epi8(weights)) + 16) >> 5;
+    if (!zero_leaf)
+        return c;
+    return c + sumabs256(_mm256_abs_epi8(_mm256_min_epi8(x, _mm256_setzero_si256())));
+#elif PLT_MODE == 2
     const __m256i zero = _mm256_setzero_si256();
     const __m256i v = _mm256_loadu_si256((const __m256i *)q);
     const __m256i a = _mm256_abs_epi8(v);
@@ -1739,6 +1791,7 @@ BOBCAT_FEC_SSSE3_LEAF __attribute__((noinline)) static int adjust_leaf32(const L
         return c;
     return c + sumabs256(_mm256_and_si256(a, _mm256_cmpgt_epi8(zero, v)));
 #elif PLT_MODE == 4
+    q = neon_source(q);
     const uint8x16x4_t tbl = vld1q_u8_x4(kFineJac);
     const int8x16_t v0 = vld1q_s8(q);
     const int8x16_t lane_group_one = vld1q_s8(q + 16);
@@ -2789,7 +2842,7 @@ struct Heap {
     int max_idx;
     bool use_small;
 
-    void init(Hit *buf, uint16_t *head_buf, uint16_t *link_buf, int capacity, int win_ticks) noexcept {
+    void init(Hit *buf, uint16_t *head_buf, uint16_t *link_buf, int capacity, int win_ticks, bool bins = false) noexcept {
         PLT_BARRIER("" : "+r"(head_buf), "+r"(link_buf));
         h = buf;
         head = head_buf;
@@ -2802,7 +2855,7 @@ struct Heap {
         high = -1;
         max_key = 0ULL;
         max_idx = 0;
-        use_small = (capacity <= 64);
+        use_small = capacity < 8 || (!bins && capacity <= 64);
         if (use_small) {
             k_small = reinterpret_cast<W *>(buf);
         } else {
@@ -2830,7 +2883,7 @@ struct Heap {
         size = r;
     }
 
-    inline void put_bin(int c, Word word, int parent) noexcept {
+    __attribute__((always_inline)) inline void put_bin(int c, Word word, int parent) noexcept {
         if (high - c >= 128)
             rebuild(c);
         int i;
@@ -2898,7 +2951,13 @@ struct Heap {
         }
     }
 
-    __attribute__((noinline)) void put_accept(int c, Word word, int parent) noexcept {
+#if PLT_MODE == 1 || PLT_MODE == 2
+    // Keep bucket insertion out of the Walsh loop with 16 vector registers.
+    __attribute__((noinline))
+#else
+    __attribute__((always_inline)) inline
+#endif
+    void put_accept(int c, Word word, int parent) noexcept {
         if (window_ticks < 10000) {
             const int cw = c + window_ticks;
             if (cw < ceiling)
@@ -4209,7 +4268,7 @@ __attribute__((noinline)) static Word coset_viable_mask32(const L *q, int count,
         }
         PLT_BARRIER("" : "+r"(cut0) : "w"(best));
         const uint16x8_t cmp =
-            vandq_u16(vcgeq_s16(best, vdupq_n_s16(static_cast<int16_t>(cut0))), vld1q_u16(kBit16));
+            vandq_u16(vcgeq_s16(best, vdupq_n_s16(static_cast<int16_t>(cut0))), vld1q_u16(neon_source(kBit16)));
         out |= static_cast<Word>(vaddvq_u16(cmp)) << c0;
     }
     return out & mask_all;
@@ -4288,6 +4347,72 @@ __attribute__((noinline)) static Word wht_u32_avx512(const L *q, Word off, int r
 }
 #endif
 
+#if PLT_MODE == 4 || PLT_MODE == 5
+// Score two signed 16-point transforms. A lower Walsh index survives
+// exactly when the strongest eligible partner reaches the cutoff.
+__attribute__((noinline)) static Word wht_u32_pair(const L *q, Word off, int r, int cut, S *work) noexcept {
+    using Octet = L __attribute__((vector_size(8)));
+    using Eight = S __attribute__((vector_size(16)));
+    [[maybe_unused]] const Eight bits{1, 2, 4, 8, 16, 32, 64, 128};
+    auto load = [&](int first) {
+        Octet input;
+        __builtin_memcpy(&input, q + first, 8);
+        Eight x = __builtin_convertvector(input, Eight);
+        Eight mask = (bits & S((off >> first) & 255)) != 0;
+        return (x ^ mask) - mask;
+    };
+    // Alternating factors of -2 turn selected sums into differences.
+    // The two half-transforms have magnitude at most 16 * 127.
+    auto transform = [](Eight x) {
+        Eight y = __builtin_shufflevector(x, x, 1, 0, 3, 2, 5, 4, 7, 6);
+        x = (y + x) + (Eight{0, -2, 0, -2, 0, -2, 0, -2} * x);
+        y = __builtin_shufflevector(x, x, 2, 3, 0, 1, 6, 7, 4, 5);
+        x = (y + x) + (Eight{0, 0, -2, -2, 0, 0, -2, -2} * x);
+        y = __builtin_shufflevector(x, x, 4, 5, 6, 7, 0, 1, 2, 3);
+        return __builtin_shufflevector(x + y, y - x, 0, 1, 2, 3, 12, 13, 14, 15);
+    };
+    auto magnitude = [](Eight x) { return x < 0 ? -x : x; };
+    auto maximum = [](Eight x, Eight y) { return x > y ? x : y; };
+    auto reduce = [&](Eight x) {
+        if (r >= 1)
+            x = maximum(x, __builtin_shufflevector(x, x, 1, 0, 3, 2, 5, 4, 7, 6));
+        if (r >= 2)
+            x = maximum(x, __builtin_shufflevector(x, x, 2, 3, 0, 1, 6, 7, 4, 5));
+        if (r >= 3)
+            x = maximum(x, __builtin_shufflevector(x, x, 4, 5, 6, 7, 0, 1, 2, 3));
+        return x;
+    };
+    Eight a = load(0), b = load(8), c = load(16), d = load(24);
+    Eight x = transform(a + b), y = transform(a - b);
+    Eight u = transform(c + d), v = transform(c - d);
+    Eight ax = magnitude(x), ay = magnitude(y);
+    Eight au = magnitude(u), av = magnitude(v);
+    Eight m = reduce(au), n = reduce(av);
+    if (r == 4)
+        m = n = maximum(m, n);
+    auto mask = [&](Eight z) {
+        Eight yes = z >= S(cut);
+#if PLT_MODE == 5
+        return Word(wasm_i16x8_bitmask((v128_t)yes));
+#else
+        return Word(vaddvq_u16((uint16x8_t)(yes & bits)));
+#endif
+    };
+    Word live = mask(ax + m) | (mask(ay + n) << 8);
+    if (live) {
+        __builtin_memcpy(work + 0, &x, 16);
+        __builtin_memcpy(work + 8, &y, 16);
+        __builtin_memcpy(work + 16, &u, 16);
+        __builtin_memcpy(work + 24, &v, 16);
+        __builtin_memcpy(work + 32, &ax, 16);
+        __builtin_memcpy(work + 40, &ay, 16);
+        __builtin_memcpy(work + 48, &au, 16);
+        __builtin_memcpy(work + 56, &av, 16);
+    }
+    return live;
+}
+#endif
+
 // Each lower Walsh index matches one contiguous group of upper indices.
 // A strict mask avoids scanning the whole group on a nearly full list.
 static inline Word partners([[maybe_unused]] const S *upper, int start, int m, int target) {
@@ -4310,7 +4435,8 @@ static inline Word partners([[maybe_unused]] const S *upper, int start, int m, i
     static constexpr H bits[] = {1, 2, 4, 8, 16, 32, 64, 128};
     auto t = vdupq_n_s16(target);
     auto x = vcgeq_s16(vld1q_s16(upper), t), y = vcgeq_s16(vld1q_s16(upper + 8), t);
-    return group & (vaddvq_u16(x & vld1q_u16(bits)) | (Word(vaddvq_u16(y & vld1q_u16(bits)) << 8)));
+    auto weights = vld1q_u16(neon_source(bits));
+    return group & (vaddvq_u16(x & weights) | (Word(vaddvq_u16(y & weights) << 8)));
 #else
     return group;
 #endif
@@ -4386,6 +4512,8 @@ __attribute__((noinline)) static void pair_list_wht_single_parent(Heap &h, const
             live_u = wht_u32_avx512(q_cur, off, r, cut0, wht_arena);
             if (live_u == 0u)
                 continue;
+#elif PLT_MODE == 4 || PLT_MODE == 5
+            live_u = wht_u32_pair(q_cur, off, r, cut0, wht_arena);
 #else
             {
                 for (int half = 0; half < 32; half += 16) {
@@ -5298,11 +5426,14 @@ struct alignas(64) Search32Arena {
 #endif
     }
 
+#if defined(__GNUC__) && !defined(__clang__) && PLT_MODE == 3
+    __attribute__((noinline)) Word unpack_syndrome(unsigned syn) const noexcept {
+#else
     __attribute__((always_inline)) inline Word unpack_syndrome(unsigned syn) const noexcept {
+#endif
         if (syn == 0u)
             return 0u;
 #if PLT_MODE == 3
-        PLT_BARRIER("" : "+r"(syn));
         const __m256i vs = _mm256_set1_epi16(static_cast<short>(syn));
         const Word lo =
             static_cast<Word>(_mm256_test_epi16_mask(_mm256_load_si256((const __m256i *)(label + 0)), vs));
@@ -5417,10 +5548,10 @@ __attribute__((noinline)) static Word single_costs(Search32Arena &s, unsigned sy
 
 static inline bool try_exact_dmin_parent_skip(Heap &h, int p, int base, const L *q, int d, Word hd,
                                               const SubcodeFamily &fam, H *order_out, bool &order_ready,
-                                              bool &zero_emitted) noexcept {
+                                              bool &zero_emitted, bool shared) noexcept {
     order_ready = false;
     zero_emitted = false;
-    int rem = h.bound - base;
+    int rem = (shared ? h.ceiling : h.bound) - base;
     if (rem <= 0)
         return true;
     if (rem > 127)
@@ -5430,7 +5561,7 @@ static inline bool try_exact_dmin_parent_skip(Heap &h, int p, int base, const L 
     if (syn_full == 0u) {
         h.put(base, hd, p);
         zero_emitted = true;
-        rem = h.bound - base;
+        rem = (shared ? h.ceiling : h.bound) - base;
         if (rem <= 0)
             return true;
         if (rem > 127)
@@ -5492,8 +5623,8 @@ static inline bool try_exact_dmin_parent_skip(Heap &h, int p, int base, const L 
 __attribute__((noinline)) static bool try_sparse_live_dfs(Heap &h, int p, int base, const L *q, int d,
                                                           Word hd, const SubcodeFamily &fam,
                                                           bool zero_emitted, bool has_skip2, Word skip_w0,
-                                                          Word skip_w1) noexcept {
-    const int rem0 = h.bound - base;
+                                                          Word skip_w1, bool shared) noexcept {
+    const int rem0 = (shared ? h.ceiling : h.bound) - base;
     if (rem0 <= 0)
         return true;
     if (rem0 > 127)
@@ -5852,9 +5983,39 @@ try_bch_t2_certify_or_solve(Heap &h, int p, int base, const L *q, int d, Word hd
 }
 
 #if PLT_MODE != 0
-BOBCAT_FEC_SSSE3_LEAF __attribute__((noinline)) static Word batch_expand_mask32(Search32Arena &s, int r_bits, unsigned v,
-                                                          int thr_val, Word allowed) noexcept {
+#if PLT_MODE == 3 || PLT_MODE == 5
+__attribute__((always_inline)) static inline Word
+#else
+BOBCAT_FEC_SSSE3_LEAF __attribute__((noinline)) static Word
+#endif
+batch_expand_mask32(Search32Arena &s, int r_bits, unsigned v, int thr_val, Word allowed) noexcept {
 #if PLT_MODE == 5
+    // All terms are nonnegative. Saturation cannot change any score
+    // below a byte-sized exclusive bound, or admit a discarded score.
+    if (thr_val <= 255) {
+        Word take = 0;
+        for (int h = 0; h < 32; h += 16) {
+            V x = wasm_v128_xor(wasm_v128_load(s.cnib[0] + h), wasm_i8x16_splat(v));
+            V a = wasm_i8x16_swizzle(wasm_v128_load(s.t_lo[0] + 16), wasm_v128_and(x, wasm_i8x16_splat(15)));
+            V b = wasm_i8x16_swizzle(wasm_v128_load(s.t_lo[1] + 16), wasm_u8x16_shr(x, 4));
+            V sum = wasm_u8x16_add_sat(a, b);
+            if (r_bits > 8) {
+                V y = wasm_v128_xor(wasm_v128_load(s.cnib[1] + h), wasm_i8x16_splat(v >> 8));
+                V c =
+                    wasm_i8x16_swizzle(wasm_v128_load(s.t_lo[2] + 16), wasm_v128_and(y, wasm_i8x16_splat(15)));
+                V d = wasm_i8x16_swizzle(wasm_v128_load(s.t_lo[3] + 16), wasm_u8x16_shr(y, 4));
+                sum = wasm_u8x16_add_sat(sum, wasm_u8x16_add_sat(c, d));
+            }
+            V score = wasm_u8x16_add_sat(sum, wasm_v128_load(s.cnib[2] + h));
+            Word hits = wasm_i8x16_bitmask(wasm_u8x16_lt(score, wasm_i8x16_splat(thr_val)));
+            if (hits) {
+                wasm_v128_store(s.cost_arr + h, wasm_u16x8_extend_low_u8x16(score));
+                wasm_v128_store(s.cost_arr + h + 8, wasm_u16x8_extend_high_u8x16(score));
+                take |= hits << h;
+            }
+        }
+        return take & allowed;
+    }
     if (r_bits <= 8)
         return allowed & score128<1>(s.cnib, v, s.t_lo, s.t_hi, s.mag16, s.cost_arr, thr_val);
     return allowed & score128<2>(s.cnib, v, s.t_lo, s.t_hi, s.mag16, s.cost_arr, thr_val);
@@ -6025,6 +6186,9 @@ BOBCAT_FEC_SSSE3_LEAF __attribute__((noinline)) static Word batch_expand_mask32(
 #endif
 
 // r-Specialized 1/2/3-vpermw OSD-1/2/3 (0 vpermi2w, 2-nibble NEON/AVX2 for r<=8!):
+#if defined(__GNUC__) && !defined(__clang__)
+__attribute__((noclone))
+#endif
 __attribute__((noinline)) static void batch_inner32(Heap &h, int p, int base, Search32Arena &s, int d,
                                                     Word hd, int depth, bool zero_emitted,
                                                     bool has_skip2 = false, Word skip_w0 = 0u,
@@ -6040,7 +6204,8 @@ __attribute__((noinline)) static void batch_inner32(Heap &h, int p, int base, Se
         __m128i z128 = _mm_xor_si128(_mm256_castsi256_si128(y256), _mm256_extracti128_si256(y256, 1));
         z128 = _mm_xor_si128(z128, _mm_srli_si128(z128, 8));
         z128 = _mm_xor_si128(z128, _mm_srli_si128(z128, 4));
-        syn = static_cast<unsigned>(_mm_extract_epi16(_mm_xor_si128(z128, _mm_srli_si128(z128, 2)), 0));
+        const unsigned pair = static_cast<unsigned>(_mm_cvtsi128_si32(z128));
+        syn = (pair ^ (pair >> 16)) & 65535u;
     }
 #else
     unsigned syn = 0u;
@@ -6201,6 +6366,34 @@ __attribute__((noinline)) static void batch_inner32(Heap &h, int p, int base, Se
     const int n_nibs = (r_bits <= 8) ? 2 : 4;
     uint8_t (*t_lo)[32] = s.t_lo;
     uint8_t (*t_hi)[32] = s.t_hi;
+#if PLT_MODE == 5
+    // Split each exact sum into bytes. Also retain the saturated
+    // sum in the second half of the low-byte row for narrow bounds.
+    for (int k = 0; k < n_nibs; ++k) {
+        V a = wasm_v128_and(wasm_i16x8_splat(wt[4 * k]), wasm_i16x8_make(0, -1, 0, -1, 0, -1, 0, -1));
+        a = wasm_i16x8_add(
+            a, wasm_v128_and(wasm_i16x8_splat(wt[4 * k + 1]), wasm_i16x8_make(0, 0, -1, -1, 0, 0, -1, -1)));
+        a = wasm_i16x8_add(
+            a, wasm_v128_and(wasm_i16x8_splat(wt[4 * k + 2]), wasm_i16x8_make(0, 0, 0, 0, -1, -1, -1, -1)));
+        V b = wasm_i16x8_add(a, wasm_i16x8_splat(wt[4 * k + 3]));
+        wasm_v128_store(t_lo[k],
+                        wasm_i8x16_shuffle(a, b, 0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24, 26, 28, 30));
+        wasm_v128_store(t_hi[k],
+                        wasm_i8x16_shuffle(a, b, 1, 3, 5, 7, 9, 11, 13, 15, 17, 19, 21, 23, 25, 27, 29, 31));
+        wasm_v128_store(t_lo[k] + 16, wasm_u8x16_narrow_i16x8(a, b));
+    }
+    for (int i = 0; i < 32; i += 16) {
+        V a = wasm_v128_load(s.col + i), b = wasm_v128_load(s.col + i + 8);
+        wasm_v128_store(s.cnib[0] + i,
+                        wasm_i8x16_shuffle(a, b, 0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24, 26, 28, 30));
+        wasm_v128_store(s.cnib[1] + i,
+                        wasm_i8x16_shuffle(a, b, 1, 3, 5, 7, 9, 11, 13, 15, 17, 19, 21, 23, 25, 27, 29, 31));
+        V m = wasm_i8x16_abs(wasm_v128_load(s.q + i));
+        wasm_v128_store(s.cnib[2] + i, m);
+        wasm_v128_store(s.mag16 + i, wasm_u16x8_extend_low_u8x16(m));
+        wasm_v128_store(s.mag16 + i + 8, wasm_u16x8_extend_high_u8x16(m));
+    }
+#else
     for (int k = 0; k < n_nibs; ++k) {
         for (int m = 0; m < 16; ++m) {
             const uint16_t sum =
@@ -6218,6 +6411,7 @@ __attribute__((noinline)) static void batch_inner32(Heap &h, int p, int base, Se
         col_hi[i] = static_cast<uint8_t>(s.col[i] >> 8u);
         mag16[i] = static_cast<uint16_t>((s.q[i] < 0) ? -static_cast<int>(s.q[i]) : static_cast<int>(s.q[i]));
     }
+#endif
 #endif
 
     auto expand = [&](int paid, Word w, unsigned v, Word allowed) noexcept {
@@ -6510,12 +6704,14 @@ __attribute__((noinline)) PLT_SCALAR_AVX2 static void leaf_high_rate(Heap &h, in
     Word active = 0u;
     int i = begin, end = max_end, c = base;
     bool odd = odd0;
+    // Cancelling a parity correction takes another flip, which costs at
+    // least the pivot weight. The corrected cost bounds all descendants.
     for (;;) {
-        if (i < end && c + static_cast<int>(key[i] >> 5u) < h.bound) {
+        if (i < end && c + static_cast<int>(key[i] >> 5u) + (odd ? 0 : weight) < h.bound) {
             const int b = c + (key[i] >> 5u);
             const Word w = hd ^ pivot ^ (1u << (key[i] & 31u));
             h.put(b + (odd ? 0 : weight), w, p);
-            if (i > begin && b + static_cast<int>(key[begin] >> 5u) < h.bound) {
+            if (i > begin && b + static_cast<int>(key[begin] >> 5u) + (odd ? weight : 0) < h.bound) {
                 active |= (1u << i);
                 end = i;
                 i = begin;
@@ -6594,6 +6790,9 @@ static inline void fold_carry(Word *w, int len) {
 
 // Retain the g outputs for the next child. Compute its sibling's f from the same
 // registers before moving to the next parent. Source and both levels are disjoint.
+#if PLT_MODE == 4 && defined(__clang__)
+__attribute__((noinline))
+#endif
 static inline void descend64(L *mid, L *leaf, const L *src, const Word *carry) {
 #if PLT_MODE == 3 || PLT_MODE == 2
     auto half = [&](int i) __attribute__((always_inline)) {
@@ -6864,6 +7063,7 @@ __attribute__((noinline)) static void small_costs(const L *q, S *a) {
     wasm_v128_store(a, wasm_i16x8_add(wasm_i16x8_extend_low_i8x16(x), wasm_i16x8_extend_low_i8x16(y)));
     wasm_v128_store(a + 8, wasm_i16x8_add(wasm_i16x8_extend_high_i8x16(x), wasm_i16x8_extend_high_i8x16(y)));
 #elif PLT_MODE == 4
+    q = neon_source(q);
     auto x = vld1q_s8(q), y = vld1q_s8(q + 16);
     vst1q_s16(a, vaddl_s8(vget_low_s8(x), vget_low_s8(y)));
     vst1q_s16(a + 8, vaddl_high_s8(x, y));
@@ -6890,7 +7090,9 @@ __attribute__((noinline)) static void tail_pairs(Heap &h, int p, int base, const
         int shift = sh;
         PLT_BARRIER("" : "+r"(data), "+r"(shift), "+r"(x));
         auto col = _mm512_srl_epi16(_mm512_loadu_si512(data), _mm_cvtsi32_si128(shift));
-        return _mm512_cmpeq_epi16_mask(col, _mm512_set1_epi16(short(x)));
+        Word m = _cvtmask32_u32(_mm512_cmpeq_epi16_mask(col, _mm512_set1_epi16(short(x))));
+        PLT_BARRIER("" : "+r"(m));
+        return m;
 #elif PLT_MODE == 4 || PLT_MODE == 5
         // For d <= 26 the high six bits identify at most one column.
         // For shorter checks, tabulate the four projections of those bits.
@@ -6977,11 +7179,13 @@ struct SlabTree {
     bool stop_at_b1 = true;
     bool parent_u8 = true;
     bool prev_odd_zero = false;
+    uint8_t ties_left = 0;
     int chunk = 32;
     int base_chunk = 32;
     int max_l = 64;
     int max_pool = 64;
     int tree_depth = 4;
+    uint16_t parents[2] = {1, 1};
     // Hit storage only needed during binding.
     size_t sub_llr_bytes = 0;
     int cur_tail = 2;
@@ -7188,7 +7392,7 @@ struct SlabTree {
         return words;
     }
     inline const Word *carry(int j, int id) const {
-        if (cfg->pack_carry && j)
+        if (j && cfg->pack_carry)
             return load_pack(j, id);
         return reinterpret_cast<const Word *>(right[j] + (id << (2 + j)));
     }
@@ -8008,10 +8212,434 @@ struct SlabTree {
         count = sz;
     }
 
-    __attribute__((noinline)) PLT_SCALAR_AVX2 void run_leaf(int b) noexcept {
+    // Parent indices stay absolute so tie breaks, order selection and the
+    // carry tree are independent of the number of groups requested.
+    __attribute__((noinline)) void expand(int b, int begin, int end, Heap &h) noexcept {
         const int d = plan->dim[b];
         const auto &cat = *plan->catalog;
         const auto &B = cat.base;
+        L *in = level(32);
+        const uint64_t tl0 = prof ? now_ns_prof() : 0ULL;
+        if (d == 1) {
+            for (int i = begin; i < end; ++i) {
+                int c = cost[i];
+                if (c >= h.bound) {
+                    if (costs_sorted)
+                        break;
+                    continue;
+                }
+                const L *q = in + i * 32;
+                c += adjust_leaf32(q, false);
+                if (c >= h.bound)
+                    continue;
+                Word hd = 0u;
+                int norm = 0;
+                extract_hd_norm32(q, hd, norm);
+                const int cost0 = quote_mask32(q, hd);
+                h.put(c + cost0, 0u, i);
+                h.put(c + norm - cost0, ~0u, i);
+            }
+            if (prof)
+                prof->ns_leaf_d01 += (now_ns_prof() - tl0);
+        } else if (plan->use_simplex_k23 && (d == 2 || d == 3)) {
+            const Word *bk = cat.simplex.book(d);
+            const int cnt = 1 << d;
+            for (int i = begin; i < end; ++i) {
+                int c = cost[i];
+                if (c >= h.bound) {
+                    if (costs_sorted)
+                        break;
+                    continue;
+                }
+                const L *q = in + i * 32;
+                c += adjust_leaf32(q, false);
+                if (c >= h.bound)
+                    continue;
+                Word hd = leaf_signs(q);
+                for (int g = 0; g < cnt; ++g) {
+                    const Word w = bk[g];
+                    h.put(c + quote_mask32(q, w ^ hd), w, i);
+                }
+            }
+            if (prof)
+                prof->ns_leaf_low += (now_ns_prof() - tl0);
+        } else if (d <= 5) {
+            const int cnt = 1 << d;
+            S *a = reinterpret_cast<S *>(aux_buf);
+            for (int i = begin; i < end; ++i) {
+                int c = cost[i];
+                if (c >= h.bound) {
+                    if (costs_sorted)
+                        break;
+                    continue;
+                }
+                const L *q = in + i * 32;
+                c += adjust_leaf32(q, false);
+                if (c >= h.bound)
+                    continue;
+                Word hd;
+                int norm;
+                extract_hd_norm32(q, hd, norm);
+                small_costs(q, a);
+                fwht16_s16_inplace(a);
+#if PLT_MODE >= 3
+                // Gray pairs are complements. Screen both using |correlation|.
+                const int cut = norm - 2 * smaller(4096, h.bound - c);
+                Word pass = pass_small(a, cut);
+                if (!pass)
+                    continue;
+                for (int j = 0; j < cnt / 2; j++) {
+                    int r = j ^ (j >> 1);
+                    if (!(pass & (1u << r)))
+                        continue;
+                    Word word = B.linear[r] * 65537u;
+                    if (j & 1)
+                        word = ~word;
+                    int z = j & 1 ? -a[r] : a[r];
+                    h.put(c + ((norm - z) >> 1), word, i);
+                    h.put(c + ((norm + z) >> 1), ~word, i);
+                }
+#else
+                Word word = 0;
+                for (int g = 0; g < cnt; g++) {
+                    if (g)
+                        word ^= B.fam.gen[first_set32(unsigned(g))];
+                    int key = g ^ (g >> 1);
+                    int z = a[key >> 1];
+                    h.put(c + ((norm + ((key & 1) ? z : -z)) >> 1), word, i);
+                }
+#endif
+            }
+            if (prof)
+                prof->ns_leaf_low += now_ns_prof() - tl0;
+        } else if ((d == 12 && plan->d12_mode != D12_EBCH_8) || (d == 13 && plan->use_bv13)) {
+            const Bv10CodeBook &bk = (d == 12) ? cat.bv12_book(plan->d12_mode) : cat.bv12_1f20;
+            for (int i = begin; i < end; ++i) {
+                int c = cost[i];
+                if (c >= h.bound) {
+                    if (costs_sorted)
+                        break;
+                    continue;
+                }
+                const L *q = in + i * 32;
+                c += adjust_leaf32(q, false);
+                if (c >= h.bound)
+                    continue;
+                Word hd = leaf_signs(q);
+                if (cfg->enable_rm25_turbo) {
+                    leaf_bv10_32way(h, i, c, q, hd, bk, cat.base, aux_buf, cfg->enable_dmin_skip, prof);
+                } else {
+                    Search32Arena *sa = reinterpret_cast<Search32Arena *>(aux_buf);
+                    run_bv10_rref(h, i, c, q, hd, bk, *sa, osd_order_for_parent(i, b), prof);
+                }
+            }
+            if (prof)
+                prof->ns_leaf_k11_15 += (now_ns_prof() - tl0);
+        } else if (d <= 10) {
+            PLT_CHECK(plan->fam_id[b] == 0u);
+            S *wht_arena = reinterpret_cast<S *>(aux_buf);
+            for (int i = begin; i < end; ++i) {
+                int c = cost[i];
+                if (c >= h.bound) {
+                    if (costs_sorted)
+                        break;
+                    continue;
+                }
+                const L *q = in + i * 32;
+                c += adjust_leaf32(q, false);
+                if (c >= h.bound)
+                    continue;
+                pair_list_wht_single_parent(h, q, i, c, d, B, wht_arena, cfg->enable_dmin_skip, nullptr,
+                                            false);
+            }
+            if (prof)
+                prof->ns_leaf_low += (now_ns_prof() - tl0);
+        } else if (d <= 15 || (d == 16 && cfg->enable_rm25_turbo)) {
+
+            // (3-6x faster than the per-parent v-pruned RM(1,4)-coset kernels on Zen 5; both stay verified in selftest):
+            PLT_CHECK(plan->fam_id[b] == 0u);
+            S *wht_arena = reinterpret_cast<S *>(aux_buf);
+            for (int i = begin; i < end; ++i) {
+                int c = cost[i];
+                if (c >= h.bound) {
+                    if (costs_sorted)
+                        break;
+                    continue;
+                }
+                const L *q = in + i * 32;
+                c += adjust_leaf32(q, false);
+                if (c >= h.bound)
+                    continue;
+                pair_list_wht_single_parent(h, q, i, c, d, B, wht_arena, cfg->enable_dmin_skip, prof,
+                                            cfg->enable_rm25_turbo && d == 16);
+            }
+            if (prof) {
+                const uint64_t dt = now_ns_prof() - tl0;
+                if (d == 16)
+                    prof->ns_leaf_k16 += dt;
+                else
+                    prof->ns_leaf_k11_15 += dt;
+            }
+        } else if (d <= 30) {
+            const SubcodeFamily &fam = cat.family(plan->fam_id[b]);
+            Search32Arena *sa = reinterpret_cast<Search32Arena *>(aux_buf);
+            for (int i = begin; i < end; ++i) {
+                int c = cost[i];
+                if (c >= h.bound) {
+                    if (costs_sorted)
+                        break;
+                    continue;
+                }
+                const L *q = in + i * 32;
+                c += adjust_leaf32(q, false);
+                if (c >= h.bound)
+                    continue;
+                Word hd = leaf_signs(q);
+
+                // The first group must dispatch the same search at every effort.
+                // Its window follows the best cost, independent of heap capacity.
+                const bool shared = cfg->groups && begin == 0;
+                if (cfg->pair_start && i >= cfg->pair_start && h.size &&
+                    (shared ? h.ceiling : h.bound) - c <= cfg->pair_ticks + (d >= 26 ? 25 : 0)) {
+                    tail_pairs(h, i, c, q, d, hd, fam);
+                    continue;
+                }
+                if (prof) {
+                    if (d == 16)
+                        ++prof->k16_parents;
+                    else if (d <= 25)
+                        ++prof->k17_25_parents;
+                    else
+                        ++prof->k26_30_parents;
+                }
+
+                bool order_ready = false, zero_emitted = false;
+                if (cfg->enable_dmin_skip && try_exact_dmin_parent_skip(h, i, c, q, d, hd, fam, sa->order,
+                                                                        order_ready, zero_emitted, shared)) {
+                    if (prof) {
+                        if (d == 16)
+                            ++prof->k16_skipped;
+                        else if (d <= 25)
+                            ++prof->k17_25_zero_ge;
+                        else
+                            ++prof->k26_30_zero_ge;
+                    }
+                    continue;
+                }
+                if (cfg->enable_sparse_dfs &&
+                    try_sparse_live_dfs(h, i, c, q, d, hd, fam, zero_emitted, false, 0u, 0u, shared)) {
+                    if (prof) {
+                        if (d == 16)
+                            ++prof->k16_skipped;
+                        else if (d <= 25)
+                            ++prof->k17_25_zero_ge;
+                        else
+                            ++prof->k26_30_zero_ge;
+                    }
+                    continue;
+                }
+
+                if (cfg->enable_alg_fast && d == 30) {
+                    if (prof)
+                        --prof->k26_30_parents;
+                    leaf_d30_dual_spc(h, i, c, q, hd, fam, aux_buf, prof, zero_emitted,
+                                      order_ready ? sa->order : nullptr);
+                    continue;
+                }
+                Word skip_w0 = 0u, skip_w1 = 0u;
+                bool has_skip2 = false;
+                if (cfg->enable_alg_fast && d == 29) {
+                    if (try_fast_d29_rep4(h, i, c, q, hd, fam, skip_w0, skip_w1, has_skip2, prof,
+                                          zero_emitted)) {
+                        continue;
+                    }
+                }
+                if (cfg->enable_alg_fast && d == 26) {
+                    if (prof)
+                        --prof->k26_30_parents;
+                    const int ord_o = osd_order_for_parent(i, b);
+                    const int max_wt = (ord_o <= 1) ? 3 : ((ord_o == 2) ? 4 : 5);
+                    leaf_d26_hamming(h, i, c, q, hd, max_wt, B, aux_buf, prof, zero_emitted,
+                                     order_ready ? sa->order : nullptr);
+                    continue;
+                }
+                if (cfg->enable_bch_turbo && cfg->enable_eham_direct && d == 28) {
+                    if (try_fast_d28_eham8(h, i, c, q, hd, fam, B, aux_buf, prof, zero_emitted)) {
+                        continue;
+                    }
+                }
+                if (cfg->enable_bch_turbo && cfg->enable_eham_direct && d == 27) {
+                    if (try_fast_d27_eham16(h, i, c, q, hd, fam, aux_buf, prof, zero_emitted)) {
+                        continue;
+                    }
+                }
+                if (cfg->enable_bch_turbo && cfg->enable_bch_cert && d >= 17 && d <= 25) {
+                    if (try_bch_t2_certify_or_solve(h, i, c, q, d, hd, fam, B, sa->order, order_ready,
+                                                    has_skip2, skip_w0, skip_w1)) {
+                        if (prof)
+                            ++prof->k17_25_zero_ge;
+                        continue;
+                    }
+                }
+
+                if (prof && d >= 17 && d <= 25)
+                    ++prof->k17_25_rref;
+                sa->q = q;
+                sa->prepare(fam, d, order_ready);
+                int ord = osd_order_for_parent(i, b);
+                if (d >= 27 && ord > 2 && cur_chase <= 3)
+                    ord = 2;
+                batch_inner32(h, i, c, *sa, d, hd, ord, zero_emitted, has_skip2, skip_w0, skip_w1);
+            }
+            if (prof) {
+                const uint64_t dt = now_ns_prof() - tl0;
+                if (d == 16)
+                    prof->ns_leaf_k16 += dt;
+                else if (d <= 25)
+                    prof->ns_leaf_k17_25 += dt;
+                else
+                    prof->ns_leaf_k26_30 += dt;
+            }
+        } else {
+            H *key_arena = reinterpret_cast<H *>(aux_buf);
+            for (int i = begin; i < end; ++i) {
+                int c = cost[i];
+                if (c >= h.bound) {
+                    if (costs_sorted)
+                        break;
+                    continue;
+                }
+                const L *q = in + i * 32;
+                c += adjust_leaf32(q, false);
+                if (c >= h.bound)
+                    continue;
+                Word hd = leaf_signs(q);
+                leaf_high_rate(h, i, c, q, d, hd, key_arena);
+            }
+            if (prof)
+                prof->ns_leaf_high += (now_ns_prof() - tl0);
+        }
+
+    }
+
+    // Keep a sorted prefix for each effort. Once a prefix has been
+    // selected its Hit records lie strictly before the active heap.
+    // Only unselected children can be displaced by the next parents.
+    __attribute__((noinline)) int select_group(Heap &h, int take, bool more) noexcept {
+        PLT_CHECK(!h.use_small && h.cap <= 256 && h.window_ticks <= 128);
+        auto *keys = reinterpret_cast<W *>(aux_buf);
+        int size = 0;
+#if PLT_MODE == 3
+        // The complete padded network fits the 2 KiB key buffer.
+        for (int i = 0; i < h.size; ++i) {
+            const auto &a = h.h[i];
+            if (a.cost < h.ceiling)
+                keys[size++] = pack_hit_key(a.cost, a.parent, a.word);
+        }
+        if (size > 1)
+            sort_narrow(keys, size);
+#else
+        // The live cost window never aliases two different costs
+        // in the same bucket. Only ties need sorting. A later band
+        // can displace a suffix entry, even within a split tie.
+        const int top = smaller(h.high, h.ceiling - 1);
+        for (int c = h.ceiling - h.window_ticks; c <= top; ++c) {
+            int first = size;
+            for (int at = h.head[c & 127]; at; at = h.link[at - 1]) {
+                const auto &a = h.h[at - 1];
+                PLT_CHECK(a.cost == c);
+                const W key = pack_hit_key(c, a.parent, a.word);
+                int pos = size++;
+                while (pos > first && key < keys[pos - 1]) {
+                    keys[pos] = keys[pos - 1];
+                    --pos;
+                }
+                keys[pos] = key;
+            }
+            if (!more && size >= take)
+                break;
+        }
+#endif
+        int keep = smaller(take, size);
+        for (int i = 0; i < keep; ++i)
+            h.h[i] = {int(keys[i] >> 42), Word(keys[i]), int((keys[i] >> 32) & 1023)};
+        if (more) {
+            h.h += keep;
+            h.cap -= keep;
+            h.size = size - keep;
+            // Relink in ascending key order so the next eviction
+            // removes the largest key at the highest cost.
+            h.high = -1;
+            __builtin_memset(h.head, 0, 128 * sizeof(uint16_t));
+            for (int i = 0; i < h.size; ++i) {
+                W key = keys[keep + i];
+                int c = int(key >> 42);
+                h.h[i] = {c, Word(key), int((key >> 32) & 1023)};
+                h.link[i] = h.head[c & 127];
+                h.head[c & 127] = uint16_t(i + 1);
+                h.high = c;
+            }
+            h.bound = h.size && h.size == h.cap ? smaller(h.high, h.ceiling) : h.ceiling;
+        }
+        return keep;
+    }
+
+    __attribute__((noinline)) void progressive(int b, int out_cap, Heap &h) noexcept {
+        const bool large = plan->n == 2048;
+        const int widths[] = {large ? 34 : 30, large ? 88 : 72, out_cap};
+        if (cfg->groups == 1 && ties_left) {
+            const int full = h.cap;
+            h.cap = smaller(widths[0] + 7, full);
+            expand(b, 0, count, h);
+
+            // A full heap can discard ties at its exclusive bound. Only
+            // commit a prefix strictly below it. Count just enough of the
+            // highest bucket to decide whether it intersects that prefix.
+            int spare = h.cap - widths[0];
+            if (h.size == h.cap && h.high < h.ceiling) {
+                for (int at = h.head[h.high & 127]; at && spare >= 0; at = h.link[at - 1])
+                    --spare;
+            }
+            if (spare >= 0) {
+                const int kept = select_group(h, widths[0], false);
+                PLT_CHECK(kept > 0 && h.h[kept - 1].cost < h.bound);
+                parents[0] = parents[1] = count = kept;
+                for (int i = 0; i < count; ++i)
+                    sel_idx[i] = i;
+                return;
+            }
+            // No source path or carry has been committed yet.
+            --ties_left;
+            h.init(hits, heap_head, heap_link, full, h.window_ticks, true);
+        }
+        int begin = 0, kept = 0;
+        for (int band = 0; band < cfg->groups; ++band) {
+            const int end = band < 2 ? parents[band] : count;
+            const bool last = end == count || band + 1 == cfg->groups;
+            const int stop = last ? int(cfg->groups) - 1 : band;
+            const int limit = smaller(out_cap, widths[stop]);
+            PLT_CHECK(end >= begin && end <= count && limit >= kept);
+            if (kept < limit) {
+                if (end > begin)
+                    expand(b, begin, end, h);
+                kept += select_group(h, limit - kept, !last);
+            }
+            for (int i = band; i <= stop && i < 2; ++i)
+                parents[i] = smaller(kept, widths[i]);
+            if (last)
+                break;
+            begin = end;
+        }
+        PLT_CHECK(kept > 0);
+        count = kept;
+        // sel_idx aliases heap links and becomes live only after the last
+        // selection. Each group is sorted separately, as required by expand.
+        for (int i = 0; i < count; ++i)
+            sel_idx[i] = i;
+    }
+
+    __attribute__((noinline)) PLT_SCALAR_AVX2 void run_leaf(int b) noexcept {
+        const int d = plan->dim[b];
         L *in = level(32);
         const uint64_t t0 = prof ? now_ns_prof() : 0ULL;
 
@@ -8055,7 +8683,6 @@ struct SlabTree {
                 }
             }
 
-            const uint64_t tl0 = prof ? now_ns_prof() : 0ULL;
             const int out_cap = cfg->cap_at(b, cap);
             const bool do_rerank = (b > 0 && cap == max_l && cfg->look_mode > 0 &&
                                     ((cfg->focus_mask >> static_cast<unsigned>(b)) & 1ULL) != 0ULL &&
@@ -8070,326 +8697,26 @@ struct SlabTree {
             PLT_BARRIER("" : "+r"(eff_win));
             const int heap_cap = (do_rerank && max_pool > out_cap) ? max_pool : out_cap;
             Heap &h = *heap_obj;
-            h.init(hits, heap_head, heap_link, heap_cap, eff_win);
+            h.init(hits, heap_head, heap_link, heap_cap, eff_win, cfg->metric_bins);
 
-            if (d == 1) {
-                for (int i = 0; i < count; ++i) {
-                    int c = cost[i];
-                    if (c >= h.bound) {
-                        if (costs_sorted)
-                            break;
-                        continue;
-                    }
-                    const L *q = in + i * 32;
-                    c += adjust_leaf32(q, false);
-                    if (c >= h.bound)
-                        continue;
-                    Word hd = 0u;
-                    int norm = 0;
-                    extract_hd_norm32(q, hd, norm);
-                    const int cost0 = quote_mask32(q, hd);
-                    h.put(c + cost0, 0u, i);
-                    h.put(c + norm - cost0, ~0u, i);
-                }
-                if (prof)
-                    prof->ns_leaf_d01 += (now_ns_prof() - tl0);
-            } else if (plan->use_simplex_k23 && (d == 2 || d == 3)) {
-                const Word *bk = cat.simplex.book(d);
-                const int cnt = 1 << d;
-                for (int i = 0; i < count; ++i) {
-                    int c = cost[i];
-                    if (c >= h.bound) {
-                        if (costs_sorted)
-                            break;
-                        continue;
-                    }
-                    const L *q = in + i * 32;
-                    c += adjust_leaf32(q, false);
-                    if (c >= h.bound)
-                        continue;
-                    Word hd = 0u;
-                    int dummy = 0;
-                    extract_hd_norm32(q, hd, dummy);
-                    for (int g = 0; g < cnt; ++g) {
-                        const Word w = bk[g];
-                        h.put(c + quote_mask32(q, w ^ hd), w, i);
-                    }
-                }
-                if (prof)
-                    prof->ns_leaf_low += (now_ns_prof() - tl0);
-            } else if (d <= 5) {
-                const int cnt = 1 << d;
-                S *a = reinterpret_cast<S *>(aux_buf);
-                for (int i = 0; i < count; ++i) {
-                    int c = cost[i];
-                    if (c >= h.bound) {
-                        if (costs_sorted)
-                            break;
-                        continue;
-                    }
-                    const L *q = in + i * 32;
-                    c += adjust_leaf32(q, false);
-                    if (c >= h.bound)
-                        continue;
-                    Word hd;
-                    int norm;
-                    extract_hd_norm32(q, hd, norm);
-                    small_costs(q, a);
-                    fwht16_s16_inplace(a);
-#if PLT_MODE >= 3
-                    // Gray pairs are complements. Screen both using |correlation|.
-                    const int cut = norm - 2 * smaller(4096, h.bound - c);
-                    Word pass = pass_small(a, cut);
-                    if (!pass)
-                        continue;
-                    for (int j = 0; j < cnt / 2; j++) {
-                        int r = j ^ (j >> 1);
-                        if (!(pass & (1u << r)))
-                            continue;
-                        Word word = B.linear[r] * 65537u;
-                        if (j & 1)
-                            word = ~word;
-                        int z = j & 1 ? -a[r] : a[r];
-                        h.put(c + ((norm - z) >> 1), word, i);
-                        h.put(c + ((norm + z) >> 1), ~word, i);
-                    }
-#else
-                    Word word = 0;
-                    for (int g = 0; g < cnt; g++) {
-                        if (g)
-                            word ^= B.fam.gen[first_set32(unsigned(g))];
-                        int key = g ^ (g >> 1);
-                        int z = a[key >> 1];
-                        h.put(c + ((norm + ((key & 1) ? z : -z)) >> 1), word, i);
-                    }
-#endif
-                }
-                if (prof)
-                    prof->ns_leaf_low += now_ns_prof() - tl0;
-            } else if ((d == 12 && plan->d12_mode != D12_EBCH_8) || (d == 13 && plan->use_bv13)) {
-                const Bv10CodeBook &bk = (d == 12) ? cat.bv12_book(plan->d12_mode) : cat.bv12_1f20;
-                for (int i = 0; i < count; ++i) {
-                    int c = cost[i];
-                    if (c >= h.bound) {
-                        if (costs_sorted)
-                            break;
-                        continue;
-                    }
-                    const L *q = in + i * 32;
-                    c += adjust_leaf32(q, false);
-                    if (c >= h.bound)
-                        continue;
-                    Word hd = 0u;
-                    int dummy = 0;
-                    extract_hd_norm32(q, hd, dummy);
-                    if (cfg->enable_rm25_turbo) {
-                        leaf_bv10_32way(h, i, c, q, hd, bk, cat.base, aux_buf, cfg->enable_dmin_skip, prof);
-                    } else {
-                        Search32Arena *sa = reinterpret_cast<Search32Arena *>(aux_buf);
-                        run_bv10_rref(h, i, c, q, hd, bk, *sa, osd_order_for_parent(i, b), prof);
-                    }
-                }
-                if (prof)
-                    prof->ns_leaf_k11_15 += (now_ns_prof() - tl0);
-            } else if (d <= 10) {
-                PLT_CHECK(plan->fam_id[b] == 0u);
-                S *wht_arena = reinterpret_cast<S *>(aux_buf);
-                for (int i = 0; i < count; ++i) {
-                    int c = cost[i];
-                    if (c >= h.bound) {
-                        if (costs_sorted)
-                            break;
-                        continue;
-                    }
-                    const L *q = in + i * 32;
-                    c += adjust_leaf32(q, false);
-                    if (c >= h.bound)
-                        continue;
-                    pair_list_wht_single_parent(h, q, i, c, d, B, wht_arena, cfg->enable_dmin_skip, nullptr,
-                                                false);
-                }
-                if (prof)
-                    prof->ns_leaf_low += (now_ns_prof() - tl0);
-            } else if (d <= 15 || (d == 16 && cfg->enable_rm25_turbo)) {
-
-                // (3-6x faster than the per-parent v-pruned RM(1,4)-coset kernels on Zen 5; both stay verified in selftest):
-                PLT_CHECK(plan->fam_id[b] == 0u);
-                S *wht_arena = reinterpret_cast<S *>(aux_buf);
-                for (int i = 0; i < count; ++i) {
-                    int c = cost[i];
-                    if (c >= h.bound) {
-                        if (costs_sorted)
-                            break;
-                        continue;
-                    }
-                    const L *q = in + i * 32;
-                    c += adjust_leaf32(q, false);
-                    if (c >= h.bound)
-                        continue;
-                    pair_list_wht_single_parent(h, q, i, c, d, B, wht_arena, cfg->enable_dmin_skip, prof,
-                                                cfg->enable_rm25_turbo && d == 16);
-                }
-                if (prof) {
-                    const uint64_t dt = now_ns_prof() - tl0;
-                    if (d == 16)
-                        prof->ns_leaf_k16 += dt;
-                    else
-                        prof->ns_leaf_k11_15 += dt;
-                }
-            } else if (d <= 30) {
-                const SubcodeFamily &fam = cat.family(plan->fam_id[b]);
-                Search32Arena *sa = reinterpret_cast<Search32Arena *>(aux_buf);
-                for (int i = 0; i < count; ++i) {
-                    int c = cost[i];
-                    if (c >= h.bound) {
-                        if (costs_sorted)
-                            break;
-                        continue;
-                    }
-                    const L *q = in + i * 32;
-                    c += adjust_leaf32(q, false);
-                    if (c >= h.bound)
-                        continue;
-                    Word hd = 0u;
-                    int dummy = 0;
-                    extract_hd_norm32(q, hd, dummy);
-
-                    if (cfg->pair_start && i >= cfg->pair_start && h.size &&
-                        h.bound - c <= cfg->pair_ticks + (d >= 26 ? 25 : 0)) {
-                        tail_pairs(h, i, c, q, d, hd, fam);
-                        continue;
-                    }
-                    if (prof) {
-                        if (d == 16)
-                            ++prof->k16_parents;
-                        else if (d <= 25)
-                            ++prof->k17_25_parents;
-                        else
-                            ++prof->k26_30_parents;
-                    }
-
-                    bool order_ready = false, zero_emitted = false;
-                    if (cfg->enable_dmin_skip && try_exact_dmin_parent_skip(h, i, c, q, d, hd, fam, sa->order,
-                                                                            order_ready, zero_emitted)) {
-                        if (prof) {
-                            if (d == 16)
-                                ++prof->k16_skipped;
-                            else if (d <= 25)
-                                ++prof->k17_25_zero_ge;
-                            else
-                                ++prof->k26_30_zero_ge;
-                        }
-                        continue;
-                    }
-                    if (cfg->enable_sparse_dfs &&
-                        try_sparse_live_dfs(h, i, c, q, d, hd, fam, zero_emitted, false, 0u, 0u)) {
-                        if (prof) {
-                            if (d == 16)
-                                ++prof->k16_skipped;
-                            else if (d <= 25)
-                                ++prof->k17_25_zero_ge;
-                            else
-                                ++prof->k26_30_zero_ge;
-                        }
-                        continue;
-                    }
-
-                    if (cfg->enable_alg_fast && d == 30) {
-                        if (prof)
-                            --prof->k26_30_parents;
-                        leaf_d30_dual_spc(h, i, c, q, hd, fam, aux_buf, prof, zero_emitted,
-                                          order_ready ? sa->order : nullptr);
-                        continue;
-                    }
-                    Word skip_w0 = 0u, skip_w1 = 0u;
-                    bool has_skip2 = false;
-                    if (cfg->enable_alg_fast && d == 29) {
-                        if (try_fast_d29_rep4(h, i, c, q, hd, fam, skip_w0, skip_w1, has_skip2, prof,
-                                              zero_emitted)) {
-                            continue;
-                        }
-                    }
-                    if (cfg->enable_alg_fast && d == 26) {
-                        if (prof)
-                            --prof->k26_30_parents;
-                        const int ord_o = osd_order_for_parent(i, b);
-                        const int max_wt = (ord_o <= 1) ? 3 : ((ord_o == 2) ? 4 : 5);
-                        leaf_d26_hamming(h, i, c, q, hd, max_wt, B, aux_buf, prof, zero_emitted,
-                                         order_ready ? sa->order : nullptr);
-                        continue;
-                    }
-                    if (cfg->enable_bch_turbo && cfg->enable_eham_direct && d == 28) {
-                        if (try_fast_d28_eham8(h, i, c, q, hd, fam, B, aux_buf, prof, zero_emitted)) {
-                            continue;
-                        }
-                    }
-                    if (cfg->enable_bch_turbo && cfg->enable_eham_direct && d == 27) {
-                        if (try_fast_d27_eham16(h, i, c, q, hd, fam, aux_buf, prof, zero_emitted)) {
-                            continue;
-                        }
-                    }
-                    if (cfg->enable_bch_turbo && cfg->enable_bch_cert && d >= 17 && d <= 25) {
-                        if (try_bch_t2_certify_or_solve(h, i, c, q, d, hd, fam, B, sa->order, order_ready,
-                                                        has_skip2, skip_w0, skip_w1)) {
-                            if (prof)
-                                ++prof->k17_25_zero_ge;
-                            continue;
-                        }
-                    }
-
-                    if (prof && d >= 17 && d <= 25)
-                        ++prof->k17_25_rref;
-                    sa->q = q;
-                    sa->prepare(fam, d, order_ready);
-                    int ord = osd_order_for_parent(i, b);
-                    if (d >= 27 && ord > 2 && cur_chase <= 3)
-                        ord = 2;
-                    batch_inner32(h, i, c, *sa, d, hd, ord, zero_emitted, has_skip2, skip_w0, skip_w1);
-                }
-                if (prof) {
-                    const uint64_t dt = now_ns_prof() - tl0;
-                    if (d == 16)
-                        prof->ns_leaf_k16 += dt;
-                    else if (d <= 25)
-                        prof->ns_leaf_k17_25 += dt;
-                    else
-                        prof->ns_leaf_k26_30 += dt;
-                }
+            if (cfg->groups) {
+                progressive(b, out_cap, h);
             } else {
-                H *key_arena = reinterpret_cast<H *>(aux_buf);
-                for (int i = 0; i < count; ++i) {
-                    int c = cost[i];
-                    if (c >= h.bound) {
-                        if (costs_sorted)
-                            break;
-                        continue;
-                    }
-                    const L *q = in + i * 32;
-                    c += adjust_leaf32(q, false);
-                    if (c >= h.bound)
-                        continue;
-                    Word hd = 0u;
-                    int dummy = 0;
-                    extract_hd_norm32(q, hd, dummy);
-                    leaf_high_rate(h, i, c, q, d, hd, key_arena);
+                expand(b, 0, count, h);
+                const uint64_t ts = prof ? now_ns_prof() : 0ULL;
+                PLT_CHECK(h.size > 0);
+                if (h.use_small) {
+                    count = finalize_small_heap(h, heap_cap, eff_win, sel_idx, aux_buf);
+                } else {
+                    count = select_survivor_indices(hits, h.size, heap_cap, eff_win, sel_idx, aux_buf);
+                }
+                if (do_rerank && count > out_cap) {
+                    rerank_future(b, out_cap, m_fused);
                 }
                 if (prof)
-                    prof->ns_leaf_high += (now_ns_prof() - tl0);
-            }
-
-            const uint64_t ts = prof ? now_ns_prof() : 0ULL;
-            PLT_CHECK(h.size > 0);
-            if (h.use_small) {
-                count = finalize_small_heap(h, heap_cap, eff_win, sel_idx, aux_buf);
-            } else {
-                count = select_survivor_indices(hits, h.size, heap_cap, eff_win, sel_idx, aux_buf);
-            }
-            if (do_rerank && count > out_cap) {
-                rerank_future(b, out_cap, m_fused);
+                    prof->ns_radix_select += (now_ns_prof() - ts);
             }
             costs_sorted = true;
-            if (prof)
-                prof->ns_radix_select += (now_ns_prof() - ts);
         }
 
         if (truth_slot >= 0 && obs != nullptr) {
@@ -8473,6 +8800,9 @@ struct SlabTree {
             cur_tail = cfg->tail_chase_order;
         }
         count = 1;
+        // Cap the number of repeated expansions on heavily quantized input.
+        ties_left = 2;
+        parents[0] = parents[1] = 1;
         costs_sorted = true;
         cost[0] = 0;
         truth_slot = (obs && obs->true_leaf_words) ? 0 : -1;
@@ -8524,7 +8854,8 @@ struct alignas(8) FinalCand {
 __attribute__((noinline)) PLT_SCALAR_AVX2 static bool finalize_and_verify(SlabTree &t, const L *y,
                                                                           PltVerifyState &vstate,
                                                                           int &early_count,
-                                                                          int max_pre_slots) noexcept {
+                                                                          int max_pre_slots, int first = 0,
+                                                                          int *saved = nullptr) noexcept {
     const auto &plan = *t.plan;
     const size_t mb = static_cast<size_t>(plan.msg_bytes);
     U *m = t.aux_buf + 1408;
@@ -8572,7 +8903,14 @@ __attribute__((noinline)) PLT_SCALAR_AVX2 static bool finalize_and_verify(SlabTr
         PLT_BARRIER("" : "+r"(pool_cap));
         const int flip_win = t.cfg->force_no_shortcut ? 10000 : t.cfg->b0_flip_win;
 
-        int used = 0;
+        // The wide pass extends the very same pool when more parents
+        // become eligible. The subtree channel buffer is dead here.
+        int used = saved ? *saved : 0;
+        if (saved) {
+            PLT_CHECK(t.sub_llr_bytes >= 2048 + 64 * sizeof(FinalCand) && pool_cap == 64);
+            if (used)
+                __builtin_memcpy(static_cast<void *>(pool), t.sub_llr + 2048, used * sizeof(FinalCand));
+        }
         auto offer = [&](FinalCand z) noexcept {
             if (used < pool_cap) {
                 int cur = used++;
@@ -8596,7 +8934,7 @@ __attribute__((noinline)) PLT_SCALAR_AVX2 static bool finalize_and_verify(SlabTr
         };
 
         int *keys = reinterpret_cast<int *>(t.aux_buf + 1664);
-        for (int i = 0; i < t.count; ++i) {
+        for (int i = first; i < t.count; ++i) {
             t.complete_b1_folded(x_buf, i, 0u);
 
             Word w_ml = 0u;
@@ -8658,6 +8996,10 @@ __attribute__((noinline)) PLT_SCALAR_AVX2 static bool finalize_and_verify(SlabTr
             }
         }
 
+        if (saved) {
+            *saved = used;
+            __builtin_memcpy(t.sub_llr + 2048, pool, used * sizeof(FinalCand));
+        }
         static constexpr int kPoolGaps[3] = {13, 4, 1};
         for (int g = 0; g < 3; ++g) {
             const int gap = kPoolGaps[g];
@@ -8800,9 +9142,8 @@ __attribute__((noinline)) static bool decode_impl(const PltCompiledPlan &plan, c
     }
 
     if (cfg.stage0_sc && cfg.L > 1 && !cfg.force_no_shortcut && vstate.obs == nullptr) {
-        const int s0_cap = smaller(eff_limit, vstate.calls + 1);
-        if (vstate.calls < s0_cap) {
-            vstate.limit = s0_cap;
+        if (vstate.calls < eff_limit) {
+            vstate.limit = vstate.calls + 1;
             t.execute(y, 1);
             const uint64_t tf0 = prof ? now_ns_prof() : 0ULL;
             const bool ok0 = finalize_and_verify(t, y, vstate, early, max_pre_slots);
@@ -8820,9 +9161,9 @@ __attribute__((noinline)) static bool decode_impl(const PltCompiledPlan &plan, c
     }
 
     if (cfg.stage1_l > 0 && cfg.stage1_l < cfg.L && !cfg.force_no_shortcut && vstate.obs == nullptr) {
-        const int s1_cap = smaller(eff_limit, vstate.calls + cfg.stage1_verify_cap);
-        if (vstate.calls < s1_cap) {
-            vstate.limit = s1_cap;
+        if (vstate.calls < eff_limit && cfg.stage1_verify_cap > 0) {
+            const int room = eff_limit - vstate.calls;
+            vstate.limit = vstate.calls + smaller(room, cfg.stage1_verify_cap);
             t.execute(y, cfg.stage1_l);
             const uint64_t tf1 = prof ? now_ns_prof() : 0ULL;
             const bool ok1 = finalize_and_verify(t, y, vstate, early, max_pre_slots);

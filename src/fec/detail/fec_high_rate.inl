@@ -1,0 +1,3277 @@
+// Bobcat 1.0
+// SPDX-License-Identifier: BSD-3-Clause
+namespace high {
+using Soft = int16_t;
+using Id = uint16_t;
+
+struct Arena {
+    Byte *data;
+    int left;
+    template <class T> T *take(int count) {
+        int n = (count * int(sizeof(T)) + 7) & ~7;
+        if (n > left)
+            return nullptr;
+        auto *p = reinterpret_cast<T *>(data);
+        data += n;
+        left -= n;
+        return p;
+    }
+};
+
+// Store complete information words, ranked by channel disagreement. Never
+// spend a lone verification call on a partially decoded set of checks.
+struct Receiver {
+    int n, k, p;
+    const Channel &y;
+    Gate &gate;
+    bool single;
+    Byte *word, *list;
+    int stride = 0;
+    int slots, used = 0, worst = 0, best = INT_MAX, bound = INT_MAX;
+    int cost[64];
+    Word sent = 0;
+
+    Receiver(int n, int k, const Channel &y, Gate &gate, Arena &mem, bool low)
+        : n(n), k(k), p(n - k), y(y), gate(gate), single(!gate.opts.verify_cb || gate.cap == 1),
+          word(mem.take<Byte>(bytes(n))) {
+        if (low || single)
+            slots = 1;
+        else if (algebraic(n, k))
+            slots = std::min(64, 262144 / bytes(k));
+        else
+            slots = p > 256 || n > 16384 ? 1 : std::min(64, 32768 / bytes(k));
+        list = nullptr;
+        assert(word);
+    }
+    bool pinned(int i) const { return gate.opts.known_mask && i < k && get(gate.opts.known_mask, i); }
+    int input(int i) const {
+        if (pinned(i))
+            return get(gate.opts.known_bits, i) ? -2048 : 2048;
+        return y[i];
+    }
+    void hard() const {
+        y.pack(0, n, word);
+        if (gate.opts.known_mask)
+            for (int i = 0; i < k; ++i)
+                if (pinned(i) && get(word, i) != get(gate.opts.known_bits, i))
+                    flip(word, i);
+    }
+    // Fixed bits contribute the same cost to every feasible word.
+    // Exclude that constant from both the metrics and work estimates.
+    int measure(int *peak = nullptr) const {
+        int value = 0, largest = 0;
+        for (int i = 0; i < n; ++i) {
+            int q = y[i];
+            if (get(word, i) != (q < 0) && !pinned(i)) {
+                value += std::abs(q);
+                largest = std::max(largest, std::abs(q));
+            }
+        }
+        if (peak)
+            *peak = largest;
+        return value;
+    }
+    void trim() const {
+        if (k % 8)
+            word[k / 8] &= (1 << (k % 8)) - 1;
+    }
+    Byte *entry(int i) const { return list + i * (stride ? stride : bytes(k)); }
+    void save(int value) {
+        if (value >= bound)
+            return;
+        Byte tail = word[(k - 1) / 8];
+        trim();
+        // In one slot, even a duplicate can block the next distinct word.
+        if (slots == 1 && !single && gate.diag.verify_calls && gate.rejected(gate.fingerprint(word))) {
+            word[(k - 1) / 8] = tail;
+            return;
+        }
+        assert(!stride);
+        remember(word, bytes(k), value);
+        word[(k - 1) / 8] = tail;
+    }
+    void remember(const Byte *src, int width, int value) {
+        for (int i = 0; i < used; ++i)
+            if (cost[i] == value && !memcmp(entry(i), src, width))
+                return;
+        int at = used < slots ? used++ : worst;
+        memcpy(entry(at), src, width);
+        cost[at] = value;
+        sent &= ~bit(at);
+        best = std::min(best, value);
+        if (used == slots) {
+            worst = 0;
+            for (int i = 1; i < used; ++i)
+                if (cost[i] > cost[worst])
+                    worst = i;
+            bound = cost[worst];
+        }
+    }
+    bool emit(int count) {
+        while (count-- > 0) {
+            int j = -1;
+            for (int i = 0; i < used; ++i)
+                if (!(sent & bit(i)) && (j < 0 || cost[i] < cost[j]))
+                    j = i;
+            if (j < 0)
+                break;
+            sent |= bit(j);
+            Byte *out = entry(j);
+            if (stride) {
+                auto ids = reinterpret_cast<const Id *>(out);
+                hard();
+                for (int a = 1; a <= ids[0]; ++a)
+                    flip(word, ids[a]);
+                trim();
+                out = word;
+            }
+            if (gate.offer(out))
+                return true;
+            if (slots == 1) {
+                // A rejection retires this entry and its pruning bound.
+                used = 0;
+                bound = INT_MAX;
+            }
+        }
+        return false;
+    }
+    // Estimate self-information in Q4 metric units. This controls effort
+    // only. It cannot accept a word or bypass the verification callback.
+    int allowance() const {
+        static constexpr uint16_t penalty[] = {
+            1420, 1296, 1180, 1071, 971, 878, 792, 714, 642, 576, 516, 462, 412, 368, 328, 292, 260, 231, 205,
+            182,  162,  143,  127,  112, 100, 88,  78,  69,  61,  54,  48,  42,  37,  33,  29,  26,  23,  20,
+            18,   16,   14,   12,   11,  9,   8,   7,   7,   6,   5,   4,   4,   3,   3,   3,   2,   2,   2,
+            2,    1,    1,    1,    1,   1,   1,   1,   1,   1,   0,   0,   0,   0,   0,   0,   0,   0,   0};
+        int sum = 0;
+        for (int i = 0; i < n; ++i) {
+            int a = std::abs(input(i));
+            if (a < int(sizeof(penalty) / sizeof(*penalty)))
+                sum += penalty[a];
+        }
+        return (p * 1420 - sum) / 256;
+    }
+};
+
+inline void syndrome(const Matrix &g, const Byte *word, Word *s) {
+    g.reduce(word, s);
+    int a = 0;
+    for (int t = 0; t < g.p; ++t) {
+        int r = g.index(t), b = get(word, g.k + r);
+        if (g.lag && t >= 7)
+            a ^= get(word, g.k + g.index(t - 7));
+        if (a != b)
+            s[r / 64] ^= bit(r);
+        a = b;
+    }
+}
+
+// A syndrome match gives a nearest word when its cost cannot exceed
+// that of any two changes. At tiny redundancy multiple columns can match.
+static __attribute__((noinline)) bool direct(Receiver &f, bool greedy) {
+    Word s[64];
+    if (algebraic(f.n, f.k)) {
+        Bits b = BCH(f.n, f.k).parity(f.k, f.word);
+        for (int i = 0; i < f.p; ++i)
+            if (get(f.word, f.k + i))
+                b ^= Bits::unit(i);
+        s[0] = b.lo;
+        s[1] = b.hi;
+    } else
+        syndrome(Matrix(f.n, f.k), f.word, s);
+    int weight = 0;
+    for (int j = 0; j < words(f.p); ++j)
+        weight += __builtin_popcountll(s[j]);
+    if (greedy) {
+        if (weight)
+            return false;
+        for (int i = 0; i < f.n; ++i)
+            if (!f.y[i])
+                return false;
+    }
+    if (weight) {
+        if (!algebraic(f.n, f.k) && weight != 1 && weight != 2 && weight != 3 && weight != 4 && weight != 13)
+            return false;
+        int a = 256, b = 256;
+        for (int i = 0; i < f.n; ++i) {
+            int q = std::abs(f.input(i));
+            if (q < b) {
+                b = std::max(a, q);
+                a = std::min(a, q);
+                if (b == 0)
+                    break;
+            }
+        }
+        int match = -1, cost = algebraic(f.n, f.k) ? 127 : a + b;
+        auto test = [&](int i) {
+            int c = std::abs(f.input(i));
+            if (c <= cost && !f.pinned(i)) {
+                match = i;
+                cost = c;
+            }
+        };
+        if (algebraic(f.n, f.k)) {
+            BCH(f.n, f.k).data(f.k, [&](int i, Bits h) {
+                if (h.lo == s[0] && h.hi == s[1])
+                    test(i);
+            });
+            // With several attempts the systematic hard word has
+            // already failed. A parity-only change would repeat it.
+            if (weight == 1 && f.single)
+                test(f.k + (s[0] ? first_set64(s[0]) : 64 + first_set64(s[1])));
+        } else {
+            int i = Matrix(f.n, f.k).locate(s, weight);
+            if (i >= 0)
+                test(i);
+        }
+        if (match < 0)
+            return false;
+        flip(f.word, match);
+        // The syndrome can locate a saturated error outside every
+        // reliability window. Retain the complete word and compare it
+        // with the re-encoded choices before spending a lone call.
+        if (cost > a + b) {
+            f.save(cost);
+            return false;
+        }
+    }
+    f.trim();
+    return f.gate.offer(f.word);
+}
+
+// Shift the check sums and leave posterior storage in place. Each arc visits contiguous
+// symbols once. The two halves of the check buffer meet at the wrap.
+struct Arc {
+    Id base, turn;
+};
+
+// A layer sees at most d arcs from every 16 rotations of a
+// degree-d family. Across all compact layouts there are at most
+// 77 such groups and 394 arcs, including the staircase.
+static constexpr int layer_limit = 394;
+
+inline int packed_turn(const Matrix &g, int c, int r) {
+    int copy;
+    uint32_t rows = g.layers(c, copy);
+    int at = copy ? __builtin_popcount(rows & ((1u << r) - 1u)) : 0;
+    return g.turn(c, r, copy, at);
+}
+
+struct Beliefs {
+    const Matrix &g;
+    int first[17]{};
+    Arc *arc;
+    Soft *x, *sum, *sign;
+    Llr *msg;
+    // When full messages fit, keep the posterior at the far end for
+    // re-encoding. The schedule names only data arcs in each layer.
+    // One byte encodes the number of absent columns and the rotation.
+    // A skip marker covers a whole run of floor(255 / width) columns.
+    Byte *schedule = nullptr;
+    int at[17]{};
+
+    bool compressed(Arena m) {
+        const int w = g.width(0);
+        auto end = m.data + m.left;
+        x = reinterpret_cast<Soft *>(end) - (g.k + g.p);
+        msg = m.take<Llr>(g.edges());
+        sum = m.take<Soft>(4 * w);
+        if (!msg || !sum)
+            return false;
+        sign = sum + 2 * w;
+        // Every marker accounts for at least floor(255 / w) of
+        // the unoccupied row and block pairs.
+        int size = g.data_links() + (16 * g.blocks - g.data_links()) / (255 / w);
+        schedule = m.take<Byte>(size);
+        return schedule && m.data <= reinterpret_cast<Byte *>(x);
+    }
+
+    void compress() {
+        int u = 0;
+        for (int r = 0; r < 16; r++) {
+            at[r] = u;
+            int prev = 0, w = g.width(r), skip = 255 / w;
+            for (int c = 0; c < g.blocks; c++) {
+                int copy;
+                if (g.layers(c, copy) & (1u << r)) {
+                    int gap = c - prev;
+                    while (gap >= skip) {
+                        schedule[u++] = 255;
+                        gap -= skip;
+                    }
+                    schedule[u++] = Byte(gap * w + packed_turn(g, c, r));
+                    prev = c + 1;
+                }
+            }
+        }
+        at[16] = u;
+        assert(u <= g.data_links() + (16 * g.blocks - g.data_links()) / (255 / g.width(0)));
+    }
+
+    template <int W = 0> __attribute__((always_inline)) void layer(int r) {
+        int w = W ? W : g.width(r);
+        int skip = 255 / w, prev = 0, count = 0;
+        for (int i = at[r]; i < at[r + 1]; i++) {
+            int d = schedule[i];
+            if (d == 255) {
+                prev += skip;
+                continue;
+            }
+            int c = prev + d / w;
+            assert(count < layer_limit);
+            arc[count++] = {Id(c * g.z), Id(d % w)};
+            prev = c + 1;
+        }
+        assert(count + 2 + g.lag <= layer_limit);
+        arc[count++] = {Id(g.k + g.start(r)), 0};
+        arc[count++] = {Id(g.k + g.start((r + 15) % 16)), Id(!r)};
+        if (g.lag)
+            arc[count++] = {Id(g.k + g.start((r + 9) % 16)), Id(r < 7)};
+        first[r] = 0;
+        first[r + 1] = count;
+    }
+
+    explicit Beliefs(const Matrix &g) : g(g) {}
+
+    bool init(Arena &mem) {
+        arc = mem.take<Arc>(g.links());
+        x = mem.take<Soft>(g.k + g.p);
+        msg = mem.take<Llr>(g.edges());
+        sum = mem.take<Soft>(4 * g.width(0));
+        if (!arc || !x || !msg || !sum)
+            return false;
+        sign = sum + 2 * g.width(0);
+        int cursor[16];
+        for (int c = 0; c < g.blocks; ++c)
+            g.block(c, [&](int r, int) { ++first[r + 1]; });
+        for (int r = 0; r < 16; ++r) {
+            cursor[r] = first[r];
+            first[r + 1] += first[r] + 2 + g.lag;
+        }
+        for (int c = 0; c < g.blocks; ++c)
+            g.block(c, [&](int r, int turn) { arc[cursor[r]++] = {Id(c * g.z), Id(turn)}; });
+        for (int r = 0; r < 16; ++r) {
+            arc[cursor[r]++] = {Id(g.k + g.start(r)), 0};
+            arc[cursor[r]++] = {Id(g.k + g.start((r + 15) % 16)), Id(!r)};
+            if (g.lag)
+                arc[cursor[r]++] = {Id(g.k + g.start((r + 9) % 16)), Id(r < 7)};
+            assert(cursor[r] == first[r + 1]);
+        }
+        return true;
+    }
+    int length(int e, int r) const {
+        if (arc[e].base < g.k)
+            return std::min(g.z, g.k - arc[e].base);
+        return g.width(r) - arc[e].turn;
+    }
+    void reset(const Receiver &f) const {
+        for (int i = 0; i < f.n; ++i)
+            x[i] = Soft(f.input(i));
+        memset(msg, 0, g.edges());
+    }
+    // -512 log(tanh(m / 16)), saturated at 2048. The sum bound 8192
+    // leaves ample room to remove any one contribution before inversion.
+    static constexpr Soft phi[64] = {2048, 1420, 1067, 863, 720, 612, 525, 455, 395, 345, 302, 265, 232,
+                                     204,  180,  158,  139, 123, 108, 96,  84,  74,  66,  58,  51,  45,
+                                     40,   35,   31,   27,  24,  21,  19,  17,  15,  13,  11,  10,  9,
+                                     8,    7,    6,    5,   5,   4,   4,   3,   3,   3,   2,   2,   2,
+                                     2,    1,    1,    1,   1,   1,   1,   1,   1,   0,   0,   0};
+    static constexpr Soft inv[64] = {76, 55, 50, 47, 44, 43, 41, 40, 39, 38, 37, 36, 36, 35, 34, 34,
+                                     33, 33, 31, 29, 27, 25, 24, 23, 22, 21, 20, 19, 19, 18, 17, 17,
+                                     16, 16, 16, 15, 15, 14, 13, 12, 11, 10, 9,  9,  8,  7,  7,  6,
+                                     6,  6,  5,  5,  5,  4,  3,  2,  2,  1,  1,  1,  1,  1,  0,  0};
+    static int lookup(int v) { return phi[std::min(std::abs(v), 63)]; }
+    static int invert(int t) { return inv[std::min({t, 16 + (t >> 3), 32 + (t >> 5), 48 + (t >> 7), 63})]; }
+#ifdef WIDE
+    static __m512i lookup32(__m512i q) {
+        auto mag = _mm512_min_epi16(_mm512_abs_epi16(q), _mm512_set1_epi16(63));
+        return _mm512_permutex2var_epi16(_mm512_loadu_si512(phi), mag, _mm512_loadu_si512(phi + 32));
+    }
+    static __m512i update32(__m512i t, __m512i signs, __m512i m0, int damp) {
+        auto i = _mm512_min_epi16(t, _mm512_set1_epi16(63));
+        i = _mm512_min_epi16(i, _mm512_add_epi16(_mm512_srli_epi16(t, 3), _mm512_set1_epi16(16)));
+        i = _mm512_min_epi16(i, _mm512_add_epi16(_mm512_srli_epi16(t, 5), _mm512_set1_epi16(32)));
+        i = _mm512_min_epi16(i, _mm512_add_epi16(_mm512_srli_epi16(t, 7), _mm512_set1_epi16(48)));
+        auto h = _mm512_permutex2var_epi16(_mm512_loadu_si512(inv), i, _mm512_loadu_si512(inv + 32));
+        h = _mm512_mask_sub_epi16(h, _mm512_movepi16_mask(signs), _mm512_setzero_si512(), h);
+        auto d = _mm512_mullo_epi16(_mm512_sub_epi16(m0, h), _mm512_set1_epi16(damp));
+        // Signed division by 16 truncates towards zero.
+        d = _mm512_add_epi16(d, _mm512_srli_epi16(_mm512_srai_epi16(d, 15), 12));
+        h = _mm512_add_epi16(h, _mm512_srai_epi16(d, 4));
+        return h;
+    }
+#endif
+#if BOBCAT_FEC_TU_ISA == 4
+    // All entries beyond index 63 vanish. The high byte of phi
+    // vanishes from index 12 onward. Table lookups outside their
+    // ranges return zero, so unsigned saturating narrowing suffices.
+    struct Tables {
+        Byte lo[64]{}, high[16]{}, inv[64]{};
+        constexpr Tables() {
+            for (int i = 0; i < 64; ++i) {
+                lo[i] = Byte(Beliefs::phi[i]);
+                inv[i] = Byte(Beliefs::inv[i]);
+                if (i < 16)
+                    high[i] = Byte(Beliefs::phi[i] >> 8);
+            }
+        }
+    };
+
+    static int16x8_t lookup8(int16x8_t q, uint8x16x4_t lo, uint8x16_t high) {
+        auto index = vqmovun_s16(vabsq_s16(q));
+        auto a = vqtbl4_u8(lo, index), b = vqtbl1_u8(high, index);
+        return vreinterpretq_s16_u16(vaddq_u16(vmovl_u8(a), vshll_n_u8(b, 8)));
+    }
+    template <int damp>
+    static int16x8_t update8(int16x8_t t, int16x8_t signs, int16x8_t m, uint8x16x4_t inv) {
+        auto i = vminq_s16(t, vaddq_s16(vshrq_n_s16(t, 3), vdupq_n_s16(16)));
+        i = vminq_s16(i, vaddq_s16(vshrq_n_s16(t, 5), vdupq_n_s16(32)));
+        i = vminq_s16(i, vaddq_s16(vshrq_n_s16(t, 7), vdupq_n_s16(48)));
+        auto mag = vreinterpretq_s16_u16(vmovl_u8(vqtbl4_u8(inv, vqmovun_s16(i))));
+        auto neg = vshrq_n_s16(signs, 15);
+        auto h = vsubq_s16(veorq_s16(mag, neg), neg);
+        auto d = vmulq_n_s16(vsubq_s16(m, h), damp);
+        d = vaddq_s16(d, vandq_s16(vshrq_n_s16(d, 15), vdupq_n_s16(15)));
+        return vaddq_s16(h, vshrq_n_s16(d, 4));
+    }
+#endif
+    template <bool write, int damp>
+#if BOBCAT_FEC_TU_ISA == 4
+    __attribute__((noinline))
+#endif
+    inline Llr *
+    pass(int r, Llr *m) const {
+#if BOBCAT_FEC_TU_ISA == 4
+        static constexpr Tables table;
+        auto lo = vld1q_u8_x4(table.lo), inv = vld1q_u8_x4(table.inv);
+        auto high = vld1q_u8(table.high);
+#endif
+        for (int e = first[r]; e < first[r + 1]; ++e) {
+            auto *v = x + arc[e].base;
+            auto *a = sum + arc[e].turn;
+            auto *b = sign + arc[e].turn;
+            int len = length(e, r);
+            int j = 0;
+#ifdef WIDE
+            for (; j < len; j += 32) {
+                int count = std::min(32, len - j);
+                __mmask32 lanes = 0xffffffffu >> (32 - count);
+                auto q = _mm512_maskz_loadu_epi16(lanes, v + j);
+                auto m0 = _mm512_cvtepi8_epi16(_mm256_maskz_loadu_epi8(lanes, m + j));
+                auto s = _mm512_maskz_loadu_epi16(lanes, a + j);
+                auto signs = _mm512_maskz_loadu_epi16(lanes, b + j);
+                if constexpr (!write)
+                    q = _mm512_sub_epi16(q, m0);
+                auto p = lookup32(q);
+                signs = _mm512_xor_si512(signs, q);
+                if constexpr (!write) {
+                    s = _mm512_min_epi16(_mm512_add_epi16(s, p), _mm512_set1_epi16(8192));
+                    _mm512_mask_storeu_epi16(a + j, lanes, s);
+                    _mm512_mask_storeu_epi16(b + j, lanes, signs);
+                } else {
+                    auto t = _mm512_sub_epi16(s, p);
+                    auto h = update32(t, signs, m0, damp);
+                    q = _mm512_add_epi16(q, h);
+                    _mm512_mask_cvtepi16_storeu_epi8(m + j, lanes, h);
+                }
+                _mm512_mask_storeu_epi16(v + j, lanes, q);
+            }
+#else
+#if BOBCAT_FEC_TU_ISA == 4
+            for (; j + 8 <= len; j += 8) {
+                auto x0 = vld1q_s16(v + j);
+                auto prev = vmovl_s8(vld1_s8(m + j));
+                auto mag = vld1q_s16(a + j), sgn = vld1q_s16(b + j);
+                if constexpr (!write) {
+                    auto q = vsubq_s16(x0, prev);
+                    vst1q_s16(v + j, q);
+                    mag = vminq_s16(vaddq_s16(mag, lookup8(q, lo, high)), vdupq_n_s16(8192));
+                    vst1q_s16(a + j, mag);
+                    vst1q_s16(b + j, veorq_s16(sgn, q));
+                } else {
+                    auto h =
+                        update8<damp>(vsubq_s16(mag, lookup8(x0, lo, high)), veorq_s16(sgn, x0), prev, inv);
+                    vst1q_s16(v + j, vaddq_s16(x0, h));
+                    vst1_s8(m + j, vmovn_s16(h));
+                }
+            }
+#endif
+            for (; j < len; ++j) {
+                if constexpr (!write) {
+                    int q = v[j] - m[j];
+                    v[j] = Soft(q);
+                    a[j] = Soft(std::min(8192, a[j] + lookup(q)));
+                    b[j] ^= v[j];
+                } else {
+                    int q = v[j], h = invert(a[j] - lookup(q));
+                    if ((b[j] ^ q) < 0)
+                        h = -h;
+                    h += (m[j] - h) * damp / 16;
+                    v[j] = Soft(q + h);
+                    m[j] = Llr(h);
+                }
+            }
+#endif
+            m += len;
+        }
+        return m;
+    }
+#ifdef WIDE
+    template <int W> static __m512i gather(const Soft *x, const Arc *a) {
+        if constexpr (W == 16) {
+            auto q = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(x + a[0].base));
+            auto p = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(x + a[1].base));
+            return _mm512_inserti64x4(_mm512_castsi256_si512(q), p, 1);
+        } else {
+            auto read = [&](int i) {
+                return _mm_loadu_si128(reinterpret_cast<const __m128i *>(x + a[i].base));
+            };
+            auto q = _mm512_castsi128_si512(read(0));
+            q = _mm512_inserti32x4(q, read(1), 1);
+            q = _mm512_inserti32x4(q, read(2), 2);
+            return _mm512_inserti32x4(q, read(3), 3);
+        }
+    }
+    template <int W> static void scatter(Soft *x, const Arc *a, __m512i q) {
+        if constexpr (W == 16) {
+            _mm256_storeu_si256(reinterpret_cast<__m256i *>(x + a[0].base), _mm512_castsi512_si256(q));
+            _mm256_storeu_si256(reinterpret_cast<__m256i *>(x + a[1].base), _mm512_extracti64x4_epi64(q, 1));
+        } else {
+            _mm_storeu_si128(reinterpret_cast<__m128i *>(x + a[0].base), _mm512_castsi512_si128(q));
+            _mm_storeu_si128(reinterpret_cast<__m128i *>(x + a[1].base), _mm512_extracti32x4_epi32(q, 1));
+            _mm_storeu_si128(reinterpret_cast<__m128i *>(x + a[2].base), _mm512_extracti32x4_epi32(q, 2));
+            _mm_storeu_si128(reinterpret_cast<__m128i *>(x + a[3].base), _mm512_extracti32x4_epi32(q, 3));
+        }
+    }
+    template <int W, bool write> static __m512i rotation(const Arc *a, __m512i seq) {
+        // Replicate each turn across its own group of W lanes.
+        auto v = _mm_maskz_loadu_epi32((1 << (32 / W)) - 1, a);
+        auto index = _mm512_srli_epi16(seq, W == 8 ? 3 : 4);
+        index = _mm512_add_epi16(_mm512_slli_epi16(index, 1), _mm512_set1_epi16(1));
+        auto shift = _mm512_permutexvar_epi16(index, _mm512_castsi128_si512(v));
+        auto x = write ? _mm512_add_epi16(seq, shift) : _mm512_sub_epi16(seq, shift);
+        return _mm512_or_si512(_mm512_and_si512(x, _mm512_set1_epi16(W - 1)),
+                               _mm512_and_si512(seq, _mm512_set1_epi16(-W)));
+    }
+    // For a short row, keep the two reductions in registers. Rotating the
+    // lane indices also handles an incomplete last block and the two
+    // staircase edges that cross the end of the row.
+    template <int W, int damp, bool narrow> static __attribute__((noinline)) void short_rows(Beliefs &b) {
+        static constexpr Soft sequence[32] = {0,  1,  2,  3,  4,  5,  6,  7,  8,  9,  10, 11, 12, 13, 14, 15,
+                                              16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31};
+        auto seq = _mm512_loadu_si512(sequence);
+        auto m = b.msg;
+        for (int r = 0; r < 16; ++r) {
+            if constexpr (narrow)
+                b.layer<W>(r);
+            int w = b.g.width(r);
+            auto mod = _mm512_set1_epi16(w);
+            auto turn = [&](int j) {
+                auto v = _mm512_add_epi16(seq, _mm512_set1_epi16(j));
+                return _mm512_min_epu16(v, _mm512_sub_epi16(v, mod));
+            };
+            auto signs = _mm512_setzero_si512(), total = signs;
+            auto u = m;
+            int start = b.first[r];
+            if constexpr (W) {
+                // Only full-width data arcs enter this loop. The final
+                // data arc and all staircase arcs use the masked tail.
+                constexpr int group = 32 / W;
+                int end = b.first[r + 1] - 3 - int(b.g.lag);
+                for (; start + group <= end; start += group, u += 32) {
+                    const auto *a = b.arc + start;
+                    auto m0 = _mm512_cvtepi8_epi16(_mm256_loadu_si256(reinterpret_cast<const __m256i *>(u)));
+                    auto q = _mm512_sub_epi16(gather<W>(b.x, a), m0);
+                    scatter<W>(b.x, a, q);
+                    auto sel = rotation<W, false>(a, seq);
+                    auto rotated = _mm512_permutexvar_epi16(sel, q);
+                    signs = _mm512_xor_si512(signs, rotated);
+                    total =
+                        _mm512_min_epi16(_mm512_add_epi16(total, lookup32(rotated)), _mm512_set1_epi16(8192));
+                }
+                signs = _mm512_xor_si512(signs, _mm512_shuffle_i32x4(signs, signs, 0x4e));
+                total = _mm512_add_epi16(total, _mm512_shuffle_i32x4(total, total, 0x4e));
+                total = _mm512_min_epi16(total, _mm512_set1_epi16(8192));
+                if constexpr (W == 8) {
+                    signs = _mm512_xor_si512(signs, _mm512_shuffle_i32x4(signs, signs, 0xb1));
+                    total = _mm512_add_epi16(total, _mm512_shuffle_i32x4(total, total, 0xb1));
+                    total = _mm512_min_epi16(total, _mm512_set1_epi16(8192));
+                }
+            }
+            for (int e = start; e < b.first[r + 1]; ++e) {
+                int len = b.length(e, r);
+                __mmask32 active = 0xffffffffu >> (32 - len);
+                auto v = b.x + b.arc[e].base;
+                auto q = _mm512_sub_epi16(_mm512_maskz_loadu_epi16(active, v),
+                                          _mm512_cvtepi8_epi16(_mm256_maskz_loadu_epi8(active, u)));
+                _mm512_mask_storeu_epi16(v, active, q);
+                auto p = _mm512_maskz_mov_epi16(active, lookup32(q));
+                auto index = turn(w - b.arc[e].turn);
+                signs = _mm512_xor_si512(signs, _mm512_permutexvar_epi16(index, q));
+                auto t = _mm512_add_epi16(total, _mm512_permutexvar_epi16(index, p));
+                total = _mm512_min_epi16(t, _mm512_set1_epi16(8192));
+                u += len;
+            }
+            if constexpr (W) {
+                // Replicate the tail's completed sum in each group.
+                auto repeat = _mm512_and_si512(seq, _mm512_set1_epi16(W - 1));
+                total = _mm512_permutexvar_epi16(repeat, total);
+                signs = _mm512_permutexvar_epi16(repeat, signs);
+                for (int i = b.first[r]; i < start; i += 32 / W, m += 32) {
+                    const auto *a = b.arc + i;
+                    auto m0 = _mm512_cvtepi8_epi16(_mm256_loadu_si256(reinterpret_cast<const __m256i *>(m)));
+                    auto q = gather<W>(b.x, a);
+                    auto sel = rotation<W, true>(a, seq);
+                    auto s = _mm512_xor_si512(_mm512_permutexvar_epi16(sel, signs), q);
+                    auto t = _mm512_sub_epi16(_mm512_permutexvar_epi16(sel, total), lookup32(q));
+                    auto h = update32(t, s, m0, damp);
+                    scatter<W>(b.x, a, _mm512_add_epi16(q, h));
+                    _mm512_mask_cvtepi16_storeu_epi8(m, 0xffffffffu, h);
+                }
+            }
+            for (int e = start; e < b.first[r + 1]; ++e) {
+                int len = b.length(e, r);
+                __mmask32 active = 0xffffffffu >> (32 - len);
+                auto v = b.x + b.arc[e].base;
+                auto q = _mm512_maskz_loadu_epi16(active, v);
+                auto m0 = _mm512_cvtepi8_epi16(_mm256_maskz_loadu_epi8(active, m));
+                auto index = turn(b.arc[e].turn);
+                auto s = _mm512_xor_si512(_mm512_permutexvar_epi16(index, signs), q);
+                auto t = _mm512_sub_epi16(_mm512_permutexvar_epi16(index, total), lookup32(q));
+                auto h = update32(t, s, m0, damp);
+                _mm512_mask_storeu_epi16(v, active, _mm512_add_epi16(q, h));
+                _mm512_mask_cvtepi16_storeu_epi8(m, active, h);
+                m += len;
+            }
+        }
+    }
+#endif
+    template <int damp, bool narrow = false> static __attribute__((noinline)) void sweep(Beliefs &b) {
+#ifdef WIDE
+        if (b.g.z == 8 && !(b.g.p % 16))
+            return short_rows<8, damp, narrow>(b);
+        if (b.g.z == 16 && !(b.g.p % 16))
+            return short_rows<16, damp, narrow>(b);
+        if (b.g.width(0) <= 32)
+            return short_rows<0, damp, narrow>(b);
+#endif
+        auto *m = b.msg;
+        for (int r = 0; r < 16; ++r) {
+            if constexpr (narrow)
+                b.layer(r);
+            int w = b.g.width(r);
+            memset(b.sum, 0, 2 * w * sizeof(Soft));
+            memset(b.sign, 0, 2 * w * sizeof(Soft));
+            b.pass<false, 0>(r, m);
+            for (int j = 0; j < w; ++j) {
+                b.sum[j] = b.sum[j + w] = Soft(std::min(8192, b.sum[j] + b.sum[j + w]));
+                b.sign[j] = b.sign[j + w] = b.sign[j] ^ b.sign[j + w];
+            }
+            m = b.pass<true, damp>(r, m);
+        }
+        assert(m == b.msg + b.g.edges());
+    }
+    bool valid() const {
+        for (int r = 0; r < 16; ++r) {
+            int w = g.width(r);
+            memset(sign, 0, 2 * w * sizeof(Soft));
+            for (int e = first[r]; e < first[r + 1]; ++e) {
+                const auto *v = x + arc[e].base;
+                auto *b = sign + arc[e].turn;
+                int len = length(e, r);
+#ifdef WIDE
+                for (int j = 0; j < len; j += 32) {
+                    __mmask32 lanes = 0xffffffffu >> (32 - std::min(32, len - j));
+                    auto a = _mm512_maskz_loadu_epi16(lanes, b + j);
+                    auto q = _mm512_maskz_loadu_epi16(lanes, v + j);
+                    _mm512_mask_storeu_epi16(b + j, lanes, _mm512_xor_si512(a, q));
+                }
+#else
+                int j = 0;
+#if BOBCAT_FEC_TU_ISA == 4
+                for (; j + 8 <= len; j += 8)
+                    vst1q_s16(b + j, veorq_s16(vld1q_s16(b + j), vld1q_s16(v + j)));
+#endif
+                for (; j < len; ++j)
+                    b[j] ^= v[j];
+#endif
+            }
+            for (int j = 0; j < w; ++j)
+                if ((sign[j] ^ sign[j + w]) < 0)
+                    return false;
+        }
+        return true;
+    }
+    void add(int *acc, int n) const {
+        int i = 0;
+#ifdef WIDE
+        for (; i + 16 <= n; i += 16) {
+            auto v = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(x + i));
+            auto a = _mm512_loadu_si512(acc + i);
+            _mm512_storeu_si512(acc + i, _mm512_add_epi32(a, _mm512_maskz_cvtepi16_epi32(0xffff, v)));
+        }
+#elif BOBCAT_FEC_TU_ISA == 4
+        for (; i + 8 <= n; i += 8) {
+            auto v = vld1q_s16(x + i);
+            vst1q_s32(acc + i, vaddw_s16(vld1q_s32(acc + i), vget_low_s16(v)));
+            vst1q_s32(acc + i + 4, vaddw_high_s16(vld1q_s32(acc + i + 4), v));
+        }
+#endif
+        for (; i < n; ++i)
+            acc[i] += x[i];
+    }
+    void pack(Receiver &f) const {
+        int i = 0;
+#ifdef WIDE
+        for (; i + 32 <= f.n; i += 32) {
+            uint32_t a = _mm512_movepi16_mask(_mm512_loadu_si512(x + i));
+            memcpy(f.word + i / 8, &a, sizeof a);
+        }
+#endif
+        memset(f.word + i / 8, 0, bytes(f.n - i));
+        for (; i < f.n; ++i)
+            if (x[i] < 0)
+                flip(f.word, i);
+    }
+};
+
+struct Estimate {
+    const int *sum = nullptr;
+    const Soft *last = nullptr;
+    explicit operator bool() const { return sum || last; }
+    int operator[](int i) const { return sum ? sum[i] : last[i]; }
+};
+
+// Dual ordered-statistics decoding. The pivot columns span the check
+// space. Re-encode each trial on the complementary information set.
+// Only the unreliable end of that set needs explicit storage.
+template <int D> struct Reencode {
+    struct Vec {
+        Word w[D];
+        bool test(int r) const { return w[r / 64] & bit(r); }
+        void toggle(int r) { w[r / 64] ^= bit(r); }
+        void operator^=(const Vec &b) {
+            for (int j = 0; j < D; ++j)
+                w[j] ^= b.w[j];
+        }
+        template <class F> void each(F f) const {
+            for (int j = 0; j < D; ++j)
+                for (Word u = w[j]; u; u &= u - 1)
+                    f(64 * j + first_set64(u));
+        }
+    };
+    Receiver &f;
+    Id *pivot, *order, *info, *keys;
+    Llr *change;
+    Soft *delta, *table;
+    Vec *inverse, *col;
+    Vec residual{};
+#ifdef WIDE
+    Vec opposite{};
+    int rebate = 0;
+#endif
+    const Vec *cache = nullptr;
+    bool nibbles = false, compact = false;
+    int base = 0, width = 0;
+    explicit Reencode(Receiver &f) : f(f) {}
+    static Vec *columns(Arena &mem, const Matrix &g) {
+        int n = g.k + g.p;
+        if (mem.left < int(sizeof(Vec)) * n + 117000)
+            return nullptr;
+        Vec *v = mem.take<Vec>(n);
+        memset(v, 0, n * sizeof(Vec));
+        for (int i = 0; i < n; ++i)
+            g.column(i, [&](int r) { v[i].toggle(r); });
+        return v;
+    }
+
+    Vec transform(const Vec &h) const {
+        Vec b{};
+        h.each([&](int i) { b ^= inverse[i]; });
+        return b;
+    }
+#if defined(WIDE) && defined(__clang__)
+    __attribute__((noinline))
+#endif
+    void
+    eliminate(int r, const Vec &a) {
+        const int p = f.p;
+        int l = 0;
+#ifdef WIDE
+        // Each vector spans 8 / D consecutive columns. Broadcast the
+        // pivot word inside each one before selecting the XOR lanes.
+        constexpr int step = 8 / D;
+        const auto group =
+            D == 4 ? _mm512_setr_epi64(0, 0, 0, 0, 4, 4, 4, 4) : _mm512_setr_epi64(0, 0, 2, 2, 4, 4, 6, 6);
+        auto perm = _mm512_add_epi64(group, _mm512_set1_epi64(r / 64));
+        auto flag = _mm512_set1_epi64(bit(r));
+        auto rep =
+            _mm512_setr_epi64(a.w[0], a.w[1], a.w[2 % D], a.w[3 % D], a.w[0], a.w[1], a.w[2 % D], a.w[3 % D]);
+        for (; l + step <= p; l += step) {
+            auto dst = _mm512_loadu_si512(inverse + l);
+            auto take = _mm512_test_epi64_mask(_mm512_permutexvar_epi64(perm, dst), flag);
+            _mm512_storeu_si512(inverse + l, _mm512_mask_xor_epi64(dst, take, dst, rep));
+        }
+#endif
+        for (; l < p; ++l)
+            if (inverse[l].test(r))
+                inverse[l] ^= a;
+    }
+
+    bool basis(Arena &mem, const Matrix *g, Estimate soft, int scale, int trial, int window) {
+        int p = f.p, extent = p + window;
+        // A short posterior can occupy the far end of the arena. Keep
+        // indices at the front until both reliability passes have read it.
+        auto sorted = soft.last ? mem.take<Id>(extent) : nullptr;
+        // Reuse the start of the basis arrays for the two sort passes.
+        Arena staging = mem;
+        int *count = staging.take<int>(512);
+        pivot = mem.take<Id>(p);
+        order = mem.take<Id>(p);
+        info = mem.take<Id>(window + 1);
+        keys = mem.take<Id>(window + 1);
+        col = mem.take<Vec>(window + 1);
+        change = mem.take<Llr>(D * 64);
+        delta = mem.take<Soft>(window + 1);
+        if (!count || staging.data > mem.data ||
+            (soft.last && staging.data > reinterpret_cast<const Byte *>(soft.last)))
+            return false;
+        Arena transient = mem;
+        inverse = transient.take<Vec>(p);
+        if (!soft.last)
+            sorted = transient.take<Id>(extent);
+        auto bucket = g && !soft.last ? transient.take<Id>(f.n) : nullptr;
+        auto dense = g ? nullptr : transient.take<Bits>(extent);
+        if (!pivot || !order || !info || !keys || !inverse || !col || !change || !delta || !sorted ||
+            (!g && !dense))
+            return false;
+        // Stable counting sort. Vary the reliability ties between bases.
+        memset(count, 0, 512 * sizeof(int));
+        auto reliability = [&](int i) {
+            if (!soft)
+                return f.input(i);
+            if (compact)
+                return soft[i];
+            int a = soft[i];
+            if (trial % 3 == 2)
+                a = (3 * a + scale * f.input(i)) / 4;
+            else if (trial % 3 == 1) {
+                int raw = scale * f.input(i);
+                a = std::abs(a) > 200 * scale ? raw : (a + raw) / 2;
+            }
+            return a;
+        };
+        auto key = [&](int i, int v) {
+            unsigned h = mix(uint32_t(i) ^ (uint32_t(trial) * 0x9e3779b9u));
+            int noise = trial ? int(h % (soft ? 18 : 59)) : 0;
+            int key = (std::abs(v) * 4) / scale + noise;
+            if (soft.last && !compact && trial > 3)
+                key = std::min(key, 5 * std::abs(f.input(i)) + int((h >> 16) % 18) + 8);
+            return std::min(511, key);
+        };
+        Vec syndrome_bits{};
+        memset(f.word, 0, bytes(f.n));
+        for (int i = 0; i < f.n; ++i) {
+            int v = reliability(i);
+            if (v < 0) {
+                flip(f.word, i);
+                if (cache)
+                    syndrome_bits ^= cache[i];
+            }
+            int q = f.y[i];
+            if ((q < 0) != (v < 0) && !f.pinned(i))
+                base += std::abs(q);
+            if (!f.pinned(i)) {
+                int a = key(i, v);
+                ++count[a];
+                if (bucket)
+                    bucket[i] = Id(a);
+            }
+        }
+        int total = 0;
+        for (int i = 0; i < 512; ++i) {
+            int len = count[i];
+            count[i] = total;
+            total += len;
+        }
+        extent = std::min(extent, total);
+        if (g) {
+            for (int i = 0; i < f.n; ++i) {
+                if (f.pinned(i))
+                    continue;
+                int j = count[bucket ? bucket[i] : key(i, reliability(i))]++;
+                if (j < extent)
+                    sorted[j] = Id(i);
+            }
+            if (!cache)
+                syndrome(*g, f.word, syndrome_bits.w);
+        } else {
+            Bits b{};
+            auto place = [&](int i, Bits h) {
+                if (get(f.word, i))
+                    b ^= h;
+                if (f.pinned(i))
+                    return;
+                int j = count[key(i, f.input(i))]++;
+                if (j < extent) {
+                    sorted[j] = Id(i);
+                    dense[j] = h;
+                }
+            };
+            BCH(f.n, f.k).data(f.k, place);
+            for (int r = 0; r < p; ++r)
+                place(f.k + r, Bits::unit(r));
+            syndrome_bits.w[0] = b.lo;
+            syndrome_bits.w[1] = b.hi;
+        }
+        memset(change, 0, 64 * D * sizeof(Llr));
+        memset(inverse, 0, p * sizeof(Vec));
+        for (int r = 0; r < p; ++r)
+            inverse[r].toggle(r);
+        Vec used{};
+        int rank = 0;
+        // Append the systematic parity basis to cover rank-deficient
+        // windows. Dependent columns already stored stay dependent.
+        for (int j = 0; j < extent + p && (rank < p || j < extent); ++j) {
+            int i = j < extent ? sorted[j] : f.k + j - extent;
+            Vec h{};
+            if (cache)
+                h = cache[i];
+            else if (g)
+                g->column(i, [&](int r) { h.toggle(r); });
+            else if (j < extent) {
+                h.w[0] = dense[j].lo;
+                h.w[1] = dense[j].hi;
+            } else
+                h.toggle(j - extent);
+            int r = -1;
+            Vec a{};
+            if (rank < p) {
+                a = transform(h);
+                for (int d = 0; d < D; ++d)
+                    if (Word u = a.w[d] & ~used.w[d]) {
+                        r = d * 64 + first_set64(u);
+                        break;
+                    }
+            }
+            int c = get(f.word, i) ? -f.y[i] : f.y[i];
+            if (r < 0) {
+                if (j < extent && width < window) {
+                    info[++width] = Id(i);
+                    col[width] = h;
+                    delta[width] = Soft(c);
+                }
+                continue;
+            }
+            a.toggle(r);
+            eliminate(r, a);
+            used.toggle(r);
+            order[rank++] = Id(r);
+#ifdef WIDE
+            if (c < 0) {
+                opposite.toggle(r);
+                rebate += c;
+            }
+            change[r] = Llr(std::abs(c));
+#elif BOBCAT_FEC_TU_ISA == 4
+            change[128 * (r / 128) + 16 * (r % 8) + (r % 128) / 8] = Llr(c);
+#else
+            change[r] = Llr(c);
+#endif
+            pivot[r] = Id(i);
+        }
+        assert(rank == p);
+        residual = transform(syndrome_bits);
+        col[0] = {};
+        delta[0] = keys[0] = 0;
+        for (int i = 1; i <= width; ++i)
+            col[i] = transform(col[i]);
+        // The transformed columns now own everything needed for scoring.
+        // Reuse the inverse and the sort area for byte sums and matches.
+        // Keep the same space for matches in every implementation.
+        table = compact ? nullptr : mem.take<Soft>(8 * D * 256);
+        if (!table) {
+            nibbles = true;
+            table = mem.take<Soft>(16 * D * 16);
+        }
+#if !defined(WIDE) && BOBCAT_FEC_TU_ISA != 4
+        if (table) {
+            int bits = nibbles ? 4 : 8;
+            for (int i = 0; i < D * 64 / bits; ++i) {
+                Soft *t = table + (i << bits);
+                t[0] = 0;
+                for (int j = 1; j < (1 << bits); ++j)
+                    t[j] = Soft(t[j & (j - 1)] + change[bits * i + first_set32(j)]);
+            }
+        }
+#endif
+        return true;
+    }
+#if BOBCAT_FEC_TU_ISA == 4
+    static __attribute__((noinline)) int metric(const Llr *change, Word a, Word b, Word c, Word d) {
+        // Each vector covers the same bit of 16 adjacent pivot bytes.
+        // Widen before adding signed penalties. At most 256 * 127 units.
+        auto sum = vdupq_n_s16(0);
+        for (int h = 0; h < D / 2; ++h) {
+            auto v = vreinterpretq_u8_u64(vcombine_u64(vcreate_u64(h ? c : a), vcreate_u64(h ? d : b)));
+            for (int i = 0; i < 8; ++i) {
+                auto mask = vreinterpretq_s8_u8(vtstq_u8(v, vdupq_n_u8(Byte(1 << i))));
+                auto weights = vld1q_s8(change + 128 * h + 16 * i);
+                sum = vpadalq_s8(sum, vandq_s8(mask, weights));
+            }
+        }
+        return int(vaddvq_s16(sum));
+    }
+#endif
+    void consider(const Vec &b, int value, int i = 0, int j = 0, int u = 0, int v = 0, int w = 0) {
+#ifdef WIDE
+        // Flipping a pivot that disagreed with the channel removes
+        // its cost. Subtract all such costs, then count remaining misses.
+        // Each byte receives at most two magnitudes of at most 127.
+        auto lo = _mm512_setzero_si512(), hi = lo;
+        for (int d = 0; d < D; ++d) {
+            auto a = _mm512_maskz_loadu_epi8(b.w[d] ^ opposite.w[d], change + 64 * d);
+            if (d < 2)
+                lo = _mm512_add_epi8(lo, a);
+            else
+                hi = _mm512_add_epi8(hi, a);
+        }
+        auto sum = _mm512_sad_epu8(lo, _mm512_setzero_si512());
+        if constexpr (D > 2)
+            sum = _mm512_add_epi64(sum, _mm512_sad_epu8(hi, _mm512_setzero_si512()));
+        value += rebate + int(_mm512_reduce_add_epi64(sum));
+#elif BOBCAT_FEC_TU_ISA == 4
+        value += metric(change, b.w[0], b.w[1], b.w[2 % D], b.w[3 % D]);
+#else
+        if (nibbles && table) {
+            for (int d = 0; d < D; ++d)
+                for (int a = 0; a < 16; ++a)
+                    value += table[16 * (16 * d + a) + ((b.w[d] >> (a * 4)) & 15)];
+        } else if (table) {
+            for (int d = 0; d < D; ++d)
+                for (int a = 0; a < 8; ++a)
+                    value += table[256 * (8 * d + a) + Byte(b.w[d] >> (a * 8))];
+        } else
+            b.each([&](int r) { value += change[r]; });
+#endif
+        if (value >= f.bound)
+            return;
+        submit(b, i, j, u, v, w, value);
+    }
+    // With the channel ordering the base payload is fixed. A
+    // sorted set of changes stores an exact list entry in a few bytes.
+    __attribute__((noinline)) void sparse(const Vec &b, int i, int j, int u, int v, int w, int value) {
+        Id set[133];
+        int len = 0;
+        auto add = [&](int r) {
+            if (r >= f.k)
+                return;
+            assert(len < f.p + 5);
+            int at = ++len;
+            while (at > 1 && set[at - 1] > r) {
+                set[at] = set[at - 1];
+                --at;
+            }
+            set[at] = Id(r);
+        };
+        b.each([&](int r) { add(pivot[r]); });
+        if (i)
+            add(info[i]);
+        if (j)
+            add(info[j]);
+        if (u)
+            add(info[u]);
+        if (v)
+            add(info[v]);
+        if (w)
+            add(info[w]);
+        // The systematic hard payload was already offered.
+        if (len) {
+            set[0] = Id(len);
+            for (int t = len + 1; t < f.stride / 2; ++t)
+                set[t] = 0;
+            f.remember(reinterpret_cast<const Byte *>(set), f.stride, value);
+        }
+    }
+    __attribute__((noinline)) void submit(const Vec &b, int i, int j, int u, int v, int w, int value) {
+        if constexpr (D == 2)
+            if (f.stride)
+                return sparse(b, i, j, u, v, w, value);
+        auto apply = [&]() {
+            b.each([&](int r) { flip(f.word, pivot[r]); });
+            for (int a : {i, j, u, v, w})
+                if (a)
+                    flip(f.word, info[a]);
+        };
+        apply();
+        f.save(value);
+        apply();
+    }
+#ifdef WIDE
+    struct Screen {
+        static constexpr int groups = D == 2 ? 3 : 4;
+        uint32_t *bits[groups]{}, weights[groups]{};
+        const Soft *delta = nullptr;
+        int bound = 0;
+        __attribute__((noinline)) bool setup(const Reencode &m, Arena mem) {
+            if (m.f.p < groups * 32)
+                return false;
+            delta = m.delta;
+            for (auto &b : bits)
+                if (!(b = mem.take<uint32_t>(m.width + 1)))
+                    return false;
+            auto count = mem.take<Id>(128);
+            auto ids = mem.take<Id>(m.f.p);
+            if (!count || !ids)
+                return false;
+            memset(count, 0, 128 * sizeof(Id));
+            for (int i = 0; i < m.f.p; ++i)
+                ++count[int(m.change[i])];
+            int pos = 0;
+            for (int i = 127; i >= 0; --i) {
+                int n = count[i];
+                count[i] = Id(pos);
+                pos += n;
+            }
+            for (int i = 0; i < m.f.p; ++i)
+                ids[count[int(m.change[i])]++] = Id(i);
+            constexpr __mmask32 mask = (1u << (4 * D)) - 1;
+            auto head = _mm512_xor_si512(_mm512_maskz_loadu_epi16(mask, m.residual.w),
+                                         _mm512_maskz_loadu_epi16(mask, m.opposite.w));
+            for (int h = 0; h < groups; ++h) {
+                auto r = _mm512_loadu_si512(ids + 32 * h);
+                auto index = _mm512_srli_epi16(r, 4);
+                auto shift = _mm512_andnot_si512(r, _mm512_set1_epi16(15));
+                uint32_t w = 0;
+                for (int t = 0; t < 4; ++t)
+                    w |= uint32_t(m.change[ids[32 * h + 8 * t + 7]]) << (8 * t);
+                weights[h] = w;
+                for (int j = 0; j <= m.width; ++j) {
+                    auto a = j ? _mm512_maskz_loadu_epi16(mask, m.col[j].w) : head;
+                    auto b = _mm512_sllv_epi16(_mm512_permutexvar_epi16(index, a), shift);
+                    bits[h][j] = uint32_t(_mm512_movepi16_mask(b));
+                }
+            }
+            return true;
+        }
+        __attribute__((noinline)) void test(int i, int j, int end, int base, Id *dst) const {
+            const auto lut =
+                _mm512_setr_epi32(0x02010100, 0x03020201, 0x03020201, 0x04030302, 0x02010100, 0x03020201,
+                                  0x03020201, 0x04030302, 0x02010100, 0x03020201, 0x03020201, 0x04030302,
+                                  0x02010100, 0x03020201, 0x03020201, 0x04030302);
+            const auto nibble = _mm512_set1_epi8(15);
+            const auto limit = _mm512_set1_epi32(bound);
+            for (; j + 15 <= end; j += 16) {
+                auto d = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(delta + j));
+                auto q = _mm512_add_epi32(_mm512_set1_epi32(base), _mm512_cvtepi16_epi32(d));
+                for (int h = 0; h < groups; ++h) {
+                    auto b = bits[h];
+                    auto v = _mm512_xor_si512(_mm512_set1_epi32(int(b[0] ^ b[i])), _mm512_loadu_si512(b + j));
+                    auto lo = _mm512_shuffle_epi8(lut, _mm512_and_si512(v, nibble));
+                    auto hi = _mm512_shuffle_epi8(lut, _mm512_and_si512(_mm512_srli_epi16(v, 4), nibble));
+                    auto u =
+                        _mm512_maddubs_epi16(_mm512_add_epi8(lo, hi), _mm512_set1_epi32(int(weights[h])));
+                    q = _mm512_add_epi32(q, _mm512_madd_epi16(u, _mm512_set1_epi16(1)));
+                }
+                *dst++ = Id(_mm512_cmplt_epi32_mask(q, limit));
+            }
+        }
+    };
+#endif
+    void pairs(int span, Arena mem, bool cross) {
+        consider(residual, base);
+        int prefix = std::min(width, span);
+#ifdef WIDE
+        Screen screen;
+        bool can = prefix >= 96 && prefix <= 1024 && screen.setup(*this, mem);
+#else
+        (void)mem;
+#endif
+        for (int i = 1; i <= width; ++i) {
+            Vec a = residual;
+            a ^= col[i];
+            int q = base + delta[i];
+            consider(a, q, i);
+            int end = cross && i <= 88 ? std::min(width, 1024) : prefix;
+            int j = i + 1;
+#ifdef WIDE
+            if (can && j + 15 <= end && f.bound < INT_MAX) {
+                Id flags[64];
+                screen.bound = f.bound;
+                screen.test(i, j, end, q + rebate, flags);
+                int group = 0;
+                for (; j + 15 <= end; j += 16) {
+                    for (unsigned sel = flags[group++]; sel; sel &= sel - 1) {
+                        int next = j + first_set32(sel);
+                        Vec b = a;
+                        b ^= col[next];
+                        consider(b, q + delta[next], i, next);
+                    }
+                }
+            }
+#endif
+            if (cross && i <= 16)
+                end = width;
+            for (; j <= end; ++j) {
+                Vec b = a;
+                b ^= col[j];
+                consider(b, q + delta[j], i, j);
+            }
+        }
+    }
+    // Select independent, well populated control rows from the reliable
+    // end of the pivot order. Match partial re-encodings on those rows.
+    int project(int bits) {
+        Word span[64]{};
+        int key = 0, used = 0;
+#ifdef WIDE
+        Byte selected[16]{};
+        assert(bits <= 16);
+#else
+        memset(keys, 0, (width + 1) * sizeof(Id));
+#endif
+        for (int pass = 0; pass < 2 && used < bits; ++pass) {
+            for (int t = f.p - 1; t >= 0 && used < bits; --t) {
+                int r = order[t], degree = 0;
+                Word u = 0;
+                for (int j = 0; j < std::min(width, 64); ++j) {
+                    bool b = col[j + 1].test(r);
+                    u |= Word(b) << j;
+                    degree += b;
+                }
+                if ((degree >= 15) != (pass == 0))
+                    continue;
+                while (u) {
+                    int a = first_set64(u);
+                    if (!span[a]) {
+                        span[a] = u;
+#ifdef WIDE
+                        selected[used] = Byte(r);
+#endif
+                        int v = 1 << used++;
+                        key |= residual.test(r) * v;
+#ifndef WIDE
+                        for (int j = 1; j <= width; ++j)
+                            keys[j] |= Id(col[j].test(r) * v);
+#endif
+                        break;
+                    }
+                    u ^= span[a];
+                }
+            }
+        }
+#ifdef WIDE
+        auto small = _mm256_cvtepu8_epi16(_mm_loadu_si128(reinterpret_cast<const __m128i *>(selected)));
+        auto rows = _mm512_zextsi256_si512(small);
+        auto index = _mm512_srli_epi16(rows, 4);
+        auto shift = _mm512_andnot_si512(rows, _mm512_set1_epi16(15));
+        keys[0] = 0;
+        for (int j = 1; j <= width; ++j) {
+            auto v = _mm512_maskz_loadu_epi16((1u << (4 * D)) - 1, col[j].w);
+            auto x = _mm512_sllv_epi16(_mm512_permutexvar_epi16(index, v), shift);
+            keys[j] = Id(_mm512_movepi16_mask(x) & ((1u << used) - 1));
+        }
+#endif
+        return key;
+    }
+#ifdef WIDE
+    // A 1024-bit index tests up to 32 projected labels. A set bit
+    // only admits the original chain lookup. It cannot create a hit.
+    static __attribute__((noinline)) void candidates(const Id *present, const Id *keys, int key, int count,
+                                                     uint32_t *out) {
+        auto lo = _mm512_loadu_si512(present);
+        auto hi = _mm512_loadu_si512(present + 32);
+        for (int j = 0; j < count; j += 32) {
+            int len = std::min(32, count - j);
+            __mmask32 mask = 0xffffffffu >> (32 - len);
+            auto u = _mm512_maskz_loadu_epi16(mask, keys + j);
+            auto v = _mm512_xor_si512(u, _mm512_set1_epi16(Soft(key)));
+            auto w = _mm512_permutex2var_epi16(lo, _mm512_srli_epi16(v, 4), hi);
+            auto bit = _mm512_sllv_epi16(_mm512_set1_epi16(1), _mm512_and_si512(v, _mm512_set1_epi16(15)));
+            *out++ = _mm512_mask_test_epi16_mask(mask, w, bit);
+        }
+    }
+#endif
+
+    // Match a single left change against two ordered right changes.
+    // The linked lists retain collisions on a shorter projection. Both
+    // the outer triangle and the number of full scores are bounded.
+    void triples(Arena mem, int bits, int span, int prefix, int limit) {
+        auto head = mem.take<Id>(1 << bits);
+        auto next = mem.take<Id>(width + 1);
+        if (!head || !next)
+            return;
+        int target = project(bits);
+        memset(head, 0, sizeof(Id) << bits);
+#ifdef WIDE
+        Id present[64]{};
+        assert(bits <= 10 && width <= 1024);
+#endif
+        for (int i = 2; i <= width && 2 * i < span; ++i) {
+            if (i <= prefix + 1) {
+                auto &h = head[keys[i - 1]];
+#ifdef WIDE
+                int value = keys[i - 1];
+                present[value / 16] |= Id(1u << (value % 16));
+#endif
+                next[i - 1] = h;
+                h = Id(i - 1);
+            }
+            Vec a = residual;
+            a ^= col[i];
+            int key = target ^ keys[i], cost = base + delta[i];
+            int end = std::min(width, span - i);
+#ifdef WIDE
+            uint32_t hits[32];
+            candidates(present, keys + i + 1, key, end - i, hits);
+            for (int g = i + 1; g <= end; g += 32)
+                for (uint32_t mask = hits[(g - i - 1) / 32]; mask; mask &= mask - 1) {
+                    int j = g + first_set32(mask);
+#else
+            for (int j = i + 1; j <= end; ++j) {
+#endif
+                    for (int u = head[key ^ keys[j]]; u; u = next[u]) {
+                        Vec b = a;
+                        b ^= col[u];
+                        b ^= col[j];
+                        consider(b, cost + delta[u] + delta[j], i, j, u);
+                        if (!--limit)
+                            return;
+                    }
+                }
+        }
+    }
+
+    // Visit hits in order even when looking up 16 buckets at a time.
+    // A gather reads 4 bytes from an initialized, padded 2-byte table.
+    static __attribute__((noinline)) int scan(const Id *head, const Id *keys, int key, int j, int end,
+                                              uint32_t *hits) {
+        int count = 0;
+#ifdef WIDE
+        auto lanes = _mm512_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15);
+        auto index = _mm512_slli_epi32(_mm512_add_epi32(lanes, _mm512_set1_epi32(j)), 16);
+        auto low = _mm512_set1_epi32(65535);
+        for (; j + 15 <= end; j += 16) {
+            auto chunk = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(keys + j));
+            auto addr = _mm512_cvtepu16_epi32(_mm256_xor_si256(chunk, _mm256_set1_epi16(short(key))));
+            auto data = _mm512_i32gather_epi32(addr, head, 2);
+            auto mask = _mm512_test_epi32_mask(data, low);
+            auto hit = _mm512_or_si512(_mm512_and_si512(data, low), index);
+            _mm512_mask_compressstoreu_epi32(hits + count, mask, hit);
+            // Count the low 16 bits without a call across live vectors.
+            unsigned k = mask;
+            k -= (k >> 1) & 0x5555u;
+            k = (k & 0x3333u) + ((k >> 2) & 0x3333u);
+            k = (k + (k >> 4)) & 0x0f0fu;
+            count += int((k + (k >> 8)) & 31);
+            index = _mm512_add_epi32(index, _mm512_set1_epi32(16 << 16));
+        }
+#endif
+        for (; j <= end; ++j) {
+            int pair = head[key ^ keys[j]];
+            hits[count] = uint32_t(j << 16) | uint32_t(pair);
+            count += pair != 0;
+        }
+        return count;
+    }
+
+    // Introduce u < i one at a time. Keep the first exact pair in a
+    // bucket. In the layered search reserve short-distance keys for
+    // the empty pair (1), then allow singletons with one mismatch
+    // (0xfe00 | u) where an exact match is absent. All candidates pay
+    // the full channel cost on the information symbols and every pivot.
+    static __attribute__((noinline)) void match(Reencode &m, Arena mem, int limit, int span, int pass) {
+        if (!limit || m.width < 3)
+            return;
+        auto hits = mem.take<uint32_t>(m.width);
+        bool fast = pass == 1, broad = fast && m.f.n <= 6144 && D == 2;
+        int bits = std::min(fast && !broad ? 15 : 16, m.f.p);
+        while (bits > 1 && (2 << bits) + 8 > mem.left)
+            --bits;
+        auto head = mem.take<Id>((1 << bits) + 2);
+        if (!hits || !head)
+            return;
+        memset(head, 0, (sizeof(Id) << bits) + 4);
+        int target = m.project(bits);
+        if (pass) {
+            head[0] = 1;
+            for (int a = 0; a < bits; ++a) {
+                head[1 << a] = 1;
+                for (int b = 0; b < a; ++b)
+                    head[(1 << a) | (1 << b)] = 1;
+            }
+        }
+        int left = broad ? 162 : fast ? 144 : 220, reach = fast ? 220 : 440;
+        for (int i = 2; i <= m.width && 2 * i < span; ++i) {
+            int u = i - 1;
+            if (u <= left)
+                for (int v = 0; v < u && u + v <= reach; ++v) {
+                    auto &h = head[m.keys[u] ^ m.keys[v]];
+                    if (!h || h >= 0xfe00)
+                        h = Id(256 * u + v);
+                }
+            if (pass && u <= 170)
+                for (int b = 0; b < bits; ++b) {
+                    auto &h = head[m.keys[u] ^ (1 << b)];
+                    if (!h)
+                        h = Id(0xfe00 | u);
+                }
+            int end = std::min(m.width, span - i), lookup = target ^ m.keys[i];
+            int count = scan(head, m.keys, lookup, i + 1, end, hits);
+            Vec a = m.residual;
+            a ^= m.col[i];
+            int cost = m.base + m.delta[i];
+            for (int h = 0; h < count; ++h) {
+                int j = int(hits[h] >> 16), x = (hits[h] >> 8) & 255, y = hits[h] & 255;
+                if (x == 254) {
+                    x = y;
+                    y = 0;
+                } else if (!x)
+                    y = 0;
+                Vec b = a;
+                b ^= m.col[j];
+                b ^= m.col[x];
+                b ^= m.col[y];
+                m.consider(b, cost + m.delta[j] + m.delta[x] + m.delta[y], i, j, x, y);
+                if (!--limit)
+                    return;
+            }
+        }
+    }
+
+    // Match two right changes with two or three earlier positions.
+    // Keep collisions in submission order within each left prefix.
+    static __attribute__((noinline)) void extend(Reencode &m, Arena mem, bool five, int bits, int left,
+                                                 int span, int limit) {
+        struct Link {
+            Id next;
+            Byte u, v, w;
+        };
+        int n = std::min(left, m.width);
+        if (n < 3)
+            return;
+        int size = n * (n - 1) / 2;
+        if (five)
+            size = size * (n - 2) / 3;
+        assert(size < 65536 && left < 256);
+        auto hits = mem.take<uint32_t>(m.width);
+        auto head = mem.take<Id>((1 << bits) + 2);
+        auto links = mem.take<Link>(size + 1);
+        if (!hits || !head || !links)
+            return;
+        int target = m.project(bits), used = 0;
+        memset(head, 0, (sizeof(Id) << bits) + 4);
+        for (int i = 3; i <= m.width && 2 * i < span; ++i) {
+            int u = i - 1;
+            if (u <= n) {
+                for (int v = 1; v < u; ++v) {
+                    int a = m.keys[u] ^ m.keys[v];
+                    for (int w = five; w < (five ? v : 1); ++w) {
+                        auto &h = head[a ^ m.keys[w]];
+                        assert(used < size);
+                        links[++used] = {h, Byte(u), Byte(v), Byte(w)};
+                        h = Id(used);
+                    }
+                }
+            }
+            int end = std::min(m.width, span - i);
+            int count = scan(head, m.keys, target ^ m.keys[i], i + 1, end, hits);
+            Vec a = m.residual;
+            a ^= m.col[i];
+            for (int h = 0; h < count; ++h) {
+                int j = int(hits[h] >> 16);
+                Vec b = a;
+                b ^= m.col[j];
+                int cost = m.base + m.delta[i] + m.delta[j];
+                for (int k = Id(hits[h]); k; k = links[k].next) {
+                    auto &s = links[k];
+                    Vec c = b;
+                    c ^= m.col[s.u];
+                    c ^= m.col[s.v];
+                    c ^= m.col[s.w];
+                    m.consider(c, cost + m.delta[s.u] + m.delta[s.v] + m.delta[s.w], i, j, s.u, s.v, s.w);
+                    if (!--limit)
+                        return;
+                }
+            }
+        }
+    }
+
+    static __attribute__((noinline)) bool run(Receiver &f, Arena mem, const Matrix *g, Estimate soft,
+                                              int scale, int trial, int window, int pairs, int limit,
+                                              int span, const Vec *cached = nullptr, int pass = 0) {
+        Reencode m(f);
+        m.cache = cached;
+        m.compact = pass == 4;
+        if (!m.basis(mem, g, soft, scale, trial, window))
+            return false;
+        m.pairs(pairs, mem, !g && !trial && window > 112);
+        if (!g && f.p > 24 && trial > 0) {
+            if (trial == 1)
+                m.triples(mem, 6, 340, 68, 49000);
+            if (trial == 2)
+                m.triples(mem, 8, 710, 100, 33000);
+            if (trial == 3 || trial == 6 || trial == 9)
+                m.triples(mem, 7, 568, 110, 51000);
+            if (trial == 4 || trial == 7)
+                m.triples(mem, 5, 295, 70, 39000);
+            if constexpr (D == 2)
+                if (f.p >= 49) {
+                    if (trial == 1 || trial == 5 || trial == 8)
+                        extend(m, mem, false, 10, 69, 352, 46000);
+                    if (trial == 3 || trial == 6 || trial == 9)
+                        extend(m, mem, true, 12, 42, 330, 48000);
+                    if (trial == 7 || trial == 10)
+                        extend(m, mem, false, 8, 43, 240, 38500);
+                }
+        }
+        // On the initial channel ordering, any remaining word changes
+        // three information symbols or one beyond the tested prefix.
+        // All other increments are nonnegative, including the pivots.
+        if (!g && trial == 0 && pairs >= m.width && m.width >= 3) {
+            int cost = std::min<int>(m.delta[m.width], m.delta[1] + m.delta[2] + m.delta[3]);
+            if (f.best <= m.base + cost)
+                return true;
+        }
+        if (pass && !trial)
+            m.triples(mem, 9, 460, 100, 10000);
+        else if (pass >= 2 && trial % 3 == 0)
+            m.triples(mem, 10, m.compact && f.n <= 5120 ? 625 : 530, 90, m.compact ? 11000 : 12000);
+        match(m, mem, limit, span, pass);
+        return false;
+    }
+};
+
+static __attribute__((noinline)) void small(Receiver &f, Arena mem, bool low) {
+    int effort = int(f.gate.opts.effort), allowance = f.allowance();
+    int span = f.p <= 24 ? 112 : f.p <= 48 ? 196 : 328;
+    // At most 38p + 40w + 400 bytes during elimination, including
+    // alignment. The table and match buckets are optional.
+    int maximum = (mem.left - 38 * f.p - 400) / 40;
+    if (low)
+        span = std::min(span, maximum);
+    constexpr int ends[] = {1, 3, 6, 11};
+    int trial = 0, shown = INT_MAX;
+    int rounds = f.n > 32768 ? 4 : f.n > 16384 ? 6 : 11;
+    if (allowance < 0)
+        rounds = 3;
+    for (int stage = 0; stage <= effort; ++stage) {
+        f.gate.stage = static_cast<bobcat_effort_t>(stage);
+        int end = std::min(ends[stage], rounds);
+        for (; trial < end; ++trial) {
+            int w = trial ? span : std::min(span, 112);
+            int budget = f.p <= 24 ? 2400 : 12500;
+            bool broad = trial == 1 && f.p >= 13;
+            if (broad) {
+                int widest = std::min(maximum, std::min(4096, std::max(1024, f.n / 2)));
+                Reencode<2>::run(f, mem, nullptr, {}, 1, 0, widest, std::min(f.p <= 24 ? 156 : 430, widest),
+                                 0, 0);
+                if (f.single && f.best <= allowance - 28 && f.emit(1))
+                    return;
+                if (!f.single && f.best < shown) {
+                    shown = f.best;
+                    if (f.emit(1))
+                        return;
+                }
+            }
+            if (trial == 2 && f.p >= 25)
+                w = std::min(maximum, 768);
+            bool optimal = Reencode<2>::run(f, mem, nullptr, {}, 1, trial, w,
+                                            std::min(w, trial == 2 && f.p >= 25 ? 300 : 138),
+                                            trial ? budget : 0, std::min(800, w * 2));
+            if (f.single && (optimal || f.best <= allowance - 28) && f.emit(1))
+                return;
+            if (!f.single && f.best < shown) {
+                shown = f.best;
+                if (f.emit(1))
+                    return;
+            }
+        }
+        if ((!f.single || stage == effort) && f.emit(stage == 3 ? 64 : 1 << stage))
+            return;
+    }
+}
+
+// Best-first conditioning of uncertain graph variables. The low 12
+// bits identify a branch, the rest of a heap key carry its path cost.
+// Both children share one (parent, position) entry.
+struct Decisions {
+    uint32_t *node, *heap;
+    int size = 0, count = 0;
+    static constexpr unsigned mask = 4095;
+
+    bool init(Arena &mem, int budget) {
+        assert(budget * 2 <= int(mask));
+        node = mem.take<uint32_t>(budget);
+        heap = mem.take<uint32_t>(budget + 2);
+        return node && heap;
+    }
+    void push(uint32_t from, int pos, int q) {
+        // Quantized log(1 + exp(-q / 11)), including both signs.
+        static constexpr Byte extra[] = {
+            244, 228, 213, 199, 186, 173, 161, 150, 139, 129, 119, 110, 102, 94, 87, 80, 74, 68,
+            63,  58,  53,  49,  45,  41,  38,  35,  32,  29,  27,  24,  22,  20, 19, 17, 16, 14,
+            13,  12,  11,  10,  9,   8,   8,   7,   6,   6,   5,   5,   4,   4,  4,  3,  3,  3,
+            3,   2,   2,   2,   2,   2,   2,   1,   1,   1,   1,   1,   1,   1,  1,  1,  1,  1};
+        int a = std::abs(q);
+        int penalty = a < int(sizeof(extra)) ? extra[a] : 0;
+        node[count] = (uint32_t(pos) << 12) | (from & mask);
+        int id = 2 * count++;
+        for (int sign : {-1, 1}) {
+            // At depth <=24 with |q| <800, the cost fits in 20 bits.
+            uint32_t score = (from >> 12) + penalty + 32 * std::max(0, -q * sign);
+            uint32_t key = (score << 12) | uint32_t(++id);
+            int j = ++size;
+            while (j > 1 && key < heap[j / 2]) {
+                heap[j] = heap[j / 2];
+                j /= 2;
+            }
+            heap[j] = key;
+        }
+    }
+    uint32_t pop() {
+        uint32_t key = heap[1], end = heap[size--];
+        int j = 1;
+        while (2 * j <= size) {
+            int c = 2 * j;
+            if (c < size && heap[c + 1] < heap[c])
+                ++c;
+            if (heap[c] >= end)
+                break;
+            heap[j] = heap[c];
+            j = c;
+        }
+        heap[j] = end;
+        return key;
+    }
+    template <class F> int condition(uint32_t key, F set) const {
+        int depth = 0;
+        for (unsigned i = key & mask; i;) {
+            uint32_t u = node[(i - 1) / 2];
+            set(int(u >> 12), i & 1 ? -2048 : 2048);
+            i = u & mask;
+            ++depth;
+        }
+        return depth;
+    }
+};
+
+#include "fec_high_rate_search.inl"
+
+static __attribute__((noinline)) void refine(Receiver &f, Arena mem, Beliefs &b, int *acc, int scale) {
+    const Matrix &g = b.g;
+    int margin = f.allowance();
+    if (!acc || (f.single && !f.best))
+        return;
+    if ((f.n <= 12288 || (f.p > 256 && f.n <= 18432)) && f.p <= 640 && margin >= 2 * f.p && scale == 32 &&
+        Batch::run(b, f, mem, acc, margin))
+        return;
+    int budget = f.n <= 8192 ? 10 : f.n <= 16384 ? 6 : 2;
+    if (margin < 2 * f.p)
+        budget = 2;
+    int bases = f.p <= 256 ? std::min(budget, 5) : 0;
+    int sweeps = 12;
+    Decisions queue;
+    if (!queue.init(mem, budget))
+        return;
+    Arena spare = mem;
+    Soft *saved = spare.take<Soft>(f.n);
+    Llr *messages = spare.take<Llr>(g.edges());
+    if (saved && messages) {
+        memcpy(saved, b.x, f.n * sizeof(Soft));
+        memcpy(messages, b.msg, g.edges());
+        mem = spare;
+    } else
+        saved = nullptr;
+    int shown = INT_MAX;
+    for (int t = 0; t < budget; ++t) {
+        uint32_t id = 0;
+        int depth = 0;
+        if (t) {
+            if (!queue.size)
+                break;
+            id = queue.pop();
+            if (saved) {
+                memcpy(b.x, saved, f.n * sizeof(Soft));
+                memcpy(b.msg, messages, g.edges());
+            } else
+                b.reset(f);
+            depth = queue.condition(id, [&](int i, int value) { b.x[i] += Soft(value); });
+            scale = 6;
+            memset(acc, 0, f.n * sizeof(int));
+            for (int j = 0; j < sweeps; ++j) {
+                Beliefs::sweep<1>(b);
+                if (j >= sweeps - scale)
+                    b.add(acc, f.n);
+            }
+            if (b.valid()) {
+                b.pack(f);
+                f.save(f.measure());
+                if ((!f.single || f.best <= margin - (f.p <= 128 ? 12 : 44)) && f.emit(1))
+                    return;
+                continue;
+            }
+        }
+        if (t < bases) {
+            bool narrow = t % 3 != 0;
+            int width = narrow ? 360 : 540;
+            int pairs = !(t % 6) ? width : narrow ? 112 : 224;
+            int limit = narrow ? 6000 : 12000, span = narrow ? 450 : 600;
+            if (f.p <= 128)
+                Reencode<2>::run(f, mem, &g, {acc}, scale, t, width, pairs, limit, span);
+            else
+                Reencode<4>::run(f, mem, &g, {acc}, scale, t, width, pairs, limit, span);
+            if (!f.single && f.best < shown) {
+                shown = f.best;
+                if (f.emit(1))
+                    return;
+            }
+            if (f.single && t >= 2 && f.best <= margin - 52)
+                return;
+        }
+        if (depth >= 24)
+            continue;
+        int pick = -1, score = INT_MIN;
+        for (int i = 0; i < f.n; ++i) {
+            int q = t ? acc[i] / scale : b.x[i];
+            // Conditioned and externally fixed values exceed the range of
+            // a channel sample plus all incoming messages.
+            if (std::abs(q) >= 800)
+                continue;
+            int w = g.degree(i) * 6 - 2 * std::abs(q);
+            if (w > score) {
+                score = w;
+                pick = i;
+            }
+        }
+        if (pick >= 0)
+            queue.push(id, pick, t ? acc[pick] / scale : b.x[pick]);
+    }
+}
+
+struct Correction {
+    int cost = INT_MAX;
+    int first = -1, second = -1, third = -1;
+    void apply(Byte *word) const {
+        flip(word, first);
+        if (second >= 0) {
+            flip(word, second);
+            flip(word, third);
+        }
+    }
+};
+
+// Invert a rotation at a given check. Each group of 16 blocks
+// contributes at most three entries. Keep the remaining two checks
+// in staircase order, so that a single parity change moves by one.
+struct Neighbors {
+    struct Entry {
+        Id i, u, v;
+    };
+    Entry entry[3 * (544 / 16)];
+    int count;
+    void fill(const Matrix &g, const Receiver &f, int t) {
+        count = 0;
+        if (t < 0 || t >= g.p)
+            return;
+        int r = t % 16;
+        for (int c = g.hubs; c < g.hubs + g.triples; ++c) {
+            int copy;
+            auto m = g.layers(c, copy);
+            if (!(m & (1u << r)))
+                continue;
+            int rank = __builtin_popcount(m & ((1u << r) - 1));
+            int lane = t / 16 - g.turn(c, r, copy, rank);
+            if (lane < 0)
+                lane += g.width(r);
+            int i = c * g.z + lane;
+            if (lane >= g.z || i >= g.k || f.pinned(i))
+                continue;
+            auto other = [&](int j) {
+                int layer = first_set32(m);
+                m &= m - 1;
+                int pos = lane + g.turn(c, layer, copy, j);
+                if (pos >= g.width(layer))
+                    pos -= g.width(layer);
+                return 16 * pos + layer;
+            };
+            m &= ~(1u << r);
+            int a = other(rank == 0 ? 1 : 0);
+            int b = other(rank == 2 ? 1 : 2);
+            assert(count < 102);
+            entry[count++] = {Id(i), Id(std::min(a, b)), Id(std::max(a, b))};
+        }
+    }
+};
+
+// Three degree-three errors can leave just one unsatisfied check.
+// A column through it leaves two checks u,v. Match a column through
+// each of u,v on both remaining rows, allowing one adjacent change.
+static __attribute__((noinline)) void trio(Receiver &f, const Matrix &g, int t, int base, Correction &best) {
+    auto delta = [&](int i) { return get(f.word, i) ? -f.y[i] : int(f.y[i]); };
+    Neighbors center, left, right;
+    // One parity error may also displace the initial check itself.
+    for (int dt : {0, -1, 1}) {
+        if (t + dt < 0 || t + dt >= g.p)
+            continue;
+        int initial = base + (dt ? delta(g.k + g.index(std::min(t, t + dt))) : 0);
+        center.fill(g, f, t + dt);
+        for (int j = 0; j < center.count; ++j) {
+            auto c = center.entry[j];
+            constexpr int step[][2] = {{0, 0}, {-1, 0}, {1, 0}, {0, -1}, {0, 1}};
+            for (auto [du, dv] : step) {
+                if (dt && (du || dv))
+                    break;
+                int u = c.u + du, v = c.v + dv;
+                int parity = du ? std::min(u, int(c.u)) : dv ? std::min(v, int(c.v)) : -1;
+                left.fill(g, f, u);
+                right.fill(g, f, v);
+                for (int a = 0; a < left.count; ++a) {
+                    auto x = left.entry[a];
+                    if (x.i == c.i)
+                        continue;
+                    for (int b = 0; b < right.count; ++b) {
+                        auto y = right.entry[b];
+                        int distance = std::abs(x.u - y.u) + std::abs(x.v - y.v);
+                        if (distance > int(!dt && !du && !dv))
+                            continue;
+                        if (y.i == x.i || y.i == c.i)
+                            continue;
+                        int score = initial + delta(c.i) + delta(x.i) + delta(y.i);
+                        int at = parity;
+                        if (distance)
+                            at = x.u != y.u ? std::min(x.u, y.u) : std::min(x.v, y.v);
+                        if (at >= 0)
+                            score += delta(g.k + g.index(at));
+                        if (score < best.cost)
+                            best = {score, c.i, x.i, y.i};
+                    }
+                }
+            }
+        }
+    }
+}
+
+// A data error can cancel all but one of its checks against a parity
+// error. Rank adjacent data columns by residual weight, promoting exact
+// matches and matches leaving a single parity column. Score each trial
+// against the original posterior, including every induced parity flip.
+static __attribute__((noinline)) Correction repair(Receiver &f, const Matrix &g) {
+    Word s[64];
+    syndrome(g, f.word, s);
+    int weight = 0;
+    for (int j = 0; j < words(g.p); ++j)
+        weight += __builtin_popcountll(s[j]);
+    if (!weight || weight > 16)
+        return {};
+    auto toggle = [&](int i) { g.column(i, [&](int r) { s[r / 64] ^= bit(r); }); };
+    auto delta = [&](int i) { return get(f.word, i) ? -f.y[i] : int(f.y[i]); };
+    auto residual = [&](int r) { return int(s[r / 64] >> (r % 64) & 1); };
+    auto parity = [&](int w) {
+        if (w > (g.lag ? 3 : 2))
+            return false;
+        int t = g.p;
+        for (int j = 0; j < words(g.p); ++j)
+            for (Word a = s[j]; a;) {
+                int r = 63 - __builtin_clzll(a);
+                t = std::min(t, g.time(j * 64 + r));
+                a ^= bit(r);
+            }
+        if (t == g.p)
+            return false;
+        int at = g.k + g.index(t);
+        if (g.degree(at) != w)
+            return false;
+        bool match = true;
+        g.column(at, [&](int r) { match &= residual(r) != 0; });
+        return match;
+    };
+    constexpr int limit = 32;
+    int rank[limit], id[limit], count = 0;
+    for (int i = 0; i < g.k; ++i) {
+        int hits = 0;
+        g.column(i, [&](int r) { hits += residual(r); });
+        int w = weight + g.degree(i) - 2 * hits;
+        if (!hits || w > 8 || f.pinned(i))
+            continue;
+        if (w && w <= 3) {
+            toggle(i);
+            if (parity(w))
+                w = 0;
+            toggle(i);
+        }
+        int score = w * 128 + std::abs(f.y[i]);
+        if (count == limit && score >= rank[limit - 1])
+            continue;
+        int a = std::min(count, limit - 1);
+        while (a && score < rank[a - 1]) {
+            rank[a] = rank[a - 1];
+            id[a] = id[a - 1];
+            --a;
+        }
+        rank[a] = score;
+        id[a] = i;
+        if (count < limit)
+            ++count;
+    }
+    // Every immediate neighbor can be pinned while a displaced
+    // triple remains eligible on the next row.
+    bool triples = weight == 1 && f.n > 8192 && !g.lag && g.triples <= 544;
+    if (!count && !triples)
+        return {};
+    int base = f.measure();
+    Correction result;
+    for (int j = -1; j < count; ++j) {
+        int value = base, a = 0, history = 0;
+        if (j >= 0) {
+            toggle(id[j]);
+            value += delta(id[j]);
+        }
+        for (int t = 0; t < g.p; ++t) {
+            int r = g.index(t);
+            a ^= residual(r);
+            if (g.lag)
+                a ^= history >> 6;
+            history = ((history & 63) << 1) | a;
+            if (a)
+                value += delta(g.k + r);
+        }
+        if (j < 0)
+            result.cost = value;
+        else {
+            toggle(id[j]);
+            if (value < result.cost)
+                result = {value, id[j]};
+        }
+    }
+    // Limit the extra row inversions to sparse failures on the
+    // long codes. The one-step staircase makes adjacency exact.
+    if (triples) {
+        int r = 0;
+        while (!residual(r))
+            ++r;
+        trio(f, g, g.time(r), base, result);
+    }
+    return result;
+}
+
+inline bool alternative(Receiver &f, const Matrix &g) {
+    auto trial = repair(f, g);
+    if (trial.first < 0)
+        return false;
+    trial.apply(f.word);
+    f.save(trial.cost);
+    trial.apply(f.word);
+    return !f.single && f.emit(1);
+}
+
+// Complete an estimate by systematic re-encoding before comparing costs.
+inline void complete(Receiver &f) {
+    f.trim();
+    memset(f.word + bytes(f.k), 0, bytes(f.n) - bytes(f.k));
+    encode(f.n, f.k, f.word, f.word);
+    f.save(f.measure());
+}
+
+// If a valid word contradicts several confident signs, a nearby
+// weight-four difference can include one reliable position beyond
+// the basis window. Match triples of strong discrepancies to a
+// fourth column. All comparisons use the untouched channel costs.
+static __attribute__((noinline)) void nearby(Receiver &f, const Matrix &g, int value) {
+    constexpr int limit = 8;
+    int id[limit], cost[limit], used = 0;
+    for (int i = 0; i < f.n; ++i) {
+        int v = get(f.word, i) ? f.y[i] : -f.y[i];
+        if (v <= 0 || f.pinned(i) || (used == limit && v <= cost[limit - 1]))
+            continue;
+        int j = std::min(used, limit - 1);
+        while (j && v > cost[j - 1]) {
+            id[j] = id[j - 1];
+            cost[j] = cost[j - 1];
+            --j;
+        }
+        id[j] = i;
+        cost[j] = v;
+        if (used < limit)
+            ++used;
+    }
+    assert(g.p <= 256);
+    Word s[4] = {};
+    auto change = [&](int j) { g.column(id[j], [&](int a) { s[a / 64] ^= bit(a); }); };
+    for (int a = 2; a < used; ++a) {
+        change(a);
+        for (int b = 1; b < a; ++b) {
+            change(b);
+            for (int c = 0; c < b; ++c) {
+                change(c);
+                int wt = 0;
+                for (Word v : s)
+                    wt += __builtin_popcountll(v);
+                int i = g.locate(s, wt);
+                change(c);
+                if (i < 0 || f.pinned(i))
+                    continue;
+                int delta = get(f.word, i) ? -f.y[i] : int(f.y[i]);
+                int rank = value - cost[a] - cost[b] - cost[c] + delta;
+                if (rank >= f.best)
+                    continue;
+                auto apply = [&]() {
+                    flip(f.word, id[a]);
+                    flip(f.word, id[b]);
+                    flip(f.word, id[c]);
+                    flip(f.word, i);
+                };
+                apply();
+                f.save(rank);
+                apply();
+            }
+            change(b);
+        }
+        change(a);
+    }
+}
+
+// Convergence certifies a codeword but not its channel cost. For a
+// short list of discrepancies, compare a raw channel basis before
+// spending a lone call. The iteration buffers can be borrowed here
+// because a single response always ends this decode.
+static __attribute__((noinline)) bool converged(Receiver &f, const Matrix &g, Arena free) {
+    int peak = 0;
+    int value = f.measure(&peak);
+    f.save(value);
+    if (!f.single)
+        return f.emit(1);
+    if (f.p <= 256 && peak >= 40 && 4 * peak >= value && value <= 2 * f.p)
+        nearby(f, g, value);
+    if (f.p <= 256 && peak >= 48 && 3 * peak >= value && value <= 2 * f.p) {
+        if (f.p <= 128)
+            Reencode<2>::run(f, free, &g, {}, 1, 0, 96, 48, 0, 0);
+        else
+            Reencode<4>::run(f, free, &g, {}, 1, 0, 96, 48, 0, 0);
+    }
+    f.emit(1);
+    return true;
+}
+
+static __attribute__((noinline)) void layered(Receiver &f, Arena mem, Beliefs &b, Arena free) {
+    auto *acc = mem.take<int>(f.n);
+    if (acc)
+        memset(acc, 0, f.n * sizeof(int));
+    b.reset(f);
+    constexpr int steps[] = {6, 14, 24, 32};
+    int done = 0;
+    for (int stage = 0; stage <= int(f.gate.opts.effort); ++stage) {
+        f.gate.stage = static_cast<bobcat_effort_t>(stage);
+        for (; done < steps[stage];) {
+            Beliefs::sweep<2>(b);
+            ++done;
+            if (acc)
+                b.add(acc, f.n);
+            if ((done == 1 || done % 4 == 0 || done == steps[stage]) && b.valid()) {
+                b.pack(f);
+                if (converged(f, b.g, free))
+                    return;
+            }
+        }
+        if (!f.single || stage == int(f.gate.opts.effort)) {
+            b.pack(f);
+            if (stage == 3 && alternative(f, b.g))
+                return;
+            complete(f);
+            if (!f.single && f.emit(1))
+                return;
+        }
+    }
+    if (f.gate.opts.effort == BOBCAT_EFFORT_DEEP)
+        refine(f, mem, b, acc, done);
+    if (!f.gate.accepted)
+        f.emit(64);
+}
+
+// Flooding offset min-sum for frames too large for the layered state.
+// Each check retains two magnitudes, their minimum's block and sign,
+// and the sign product. Each block contributes at most once to a check.
+struct Compact {
+    struct Bank {
+        Id *pair;
+        Byte *tag, *high;
+
+        void add(int id, int v, int r) const {
+            Id state = pair[r];
+            int m = std::min(63, std::abs(v)), a = state & 63;
+            state ^= v < 0 ? 128 : 0;
+            if (m <= a) {
+                int b = (a << 8) | ((id & 768) << 6);
+                state = Id(b | (state & 128) | (v < 0 ? 64 : 0) | m);
+                tag[r] = Byte(id);
+                if (high)
+                    high[r] = Byte(id >> 10);
+            } else if (m < ((state >> 8) & 63))
+                state = Id((state & 0xc0ff) | (m << 8));
+            pair[r] = state;
+        }
+        int read(int id, int r, int sign, int offset) const {
+            Id state = pair[r];
+            int owner = tag[r] | ((state >> 6) & 768) | (high ? high[r] << 10 : 0);
+            int m = state & 63;
+            if (owner == id) {
+                m = (state >> 8) & 63;
+                sign = (state >> 6) & 1;
+            }
+            int a = std::max(0, m - offset);
+            return ((state >> 7) & 1) ^ sign ? -a : a;
+        }
+    };
+    Bank bank[2];
+    Byte *signs;
+    Soft *sum;
+    int pick = -1;
+    bool select = false;
+    Byte *saved;
+    const Matrix &g;
+    Receiver &f;
+
+    Compact(const Matrix &g, Receiver &f, Arena mem) : g(g), f(f) {
+        for (int a : {0, 1}) {
+            auto buf = mem.take<Byte>(3 * g.p);
+            assert(buf);
+            bank[a].pair = reinterpret_cast<Id *>(buf);
+            bank[a].tag = buf + 2 * g.p;
+            bank[a].high = g.blocks + 16 > 1024 ? mem.take<Byte>(g.p) : nullptr;
+            assert(bank[a].high || g.blocks + 16 <= 1024);
+        }
+        signs = mem.take<Byte>(bytes(g.edges()));
+        sum = signs ? mem.take<Soft>(g.p) : nullptr;
+        saved = f.single ? mem.take<Byte>(bytes(f.k)) : nullptr;
+    }
+
+#ifdef WIDE
+    // Each data block uses distinct layers. Within one layer a block
+    // visits a consecutive run, wrapping at most once. Read the same
+    // incoming messages on both passes so no vector array is needed.
+    static unsigned mask(int n) { return ~0u >> (32 - n); }
+
+    static unsigned bits(const Byte *p, int i, int n) {
+        int len = bytes(i % 8 + n);
+        p += i / 8;
+        Word w = 0;
+        for (int b = 0; b < len; ++b)
+            w |= Word(p[b]) << (8 * b);
+        return unsigned(w >> (i % 8)) & mask(n);
+    }
+
+    static void store(Byte *p, int i, int n, unsigned data) {
+        int len = bytes(i % 8 + n);
+        p += i / 8;
+        Word w = 0;
+        for (int b = 0; b < len; ++b)
+            w |= Word(p[b]) << (8 * b);
+        w &= ~(Word(mask(n)) << (i % 8));
+        w |= Word(data & mask(n)) << (i % 8);
+        for (int b = 0; b < len; ++b)
+            p[b] = Byte(w >> (8 * b));
+    }
+
+    static __m512i sequence(int start) {
+        static constexpr Id lanes[32] = {0,  1,  2,  3,  4,  5,  6,  7,  8,  9,  10, 11, 12, 13, 14, 15,
+                                         16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31};
+        return _mm512_add_epi16(_mm512_loadu_si512(lanes), _mm512_set1_epi16(short(start)));
+    }
+
+    static __attribute__((noinline)) __m512i incoming(const Bank &b, int id, unsigned sign, int offset, int pos,
+                                                      int base, int left, int size) {
+        int n = std::min(size, left);
+        auto pair = _mm512_maskz_loadu_epi16(mask(n), b.pair + pos);
+        auto tag = _mm512_cvtepu8_epi16(_mm256_maskz_loadu_epi8(mask(n), b.tag + pos));
+        if (n < size) {
+            auto lo = mask(size - n);
+            auto sel = sequence(-n);
+            auto hi = _mm512_maskz_loadu_epi16(lo, b.pair + base);
+            auto extra = _mm512_cvtepu8_epi16(_mm256_maskz_loadu_epi8(lo, b.tag + base));
+            pair = _mm512_mask_permutexvar_epi16(pair, ~mask(n), sel, hi);
+            tag = _mm512_mask_permutexvar_epi16(tag, ~mask(n), sel, extra);
+        }
+        auto src = _mm512_or_si512(tag, _mm512_and_si512(_mm512_srli_epi16(pair, 6), _mm512_set1_epi16(768)));
+        auto own = _mm512_cmpeq_epi16_mask(src, _mm512_set1_epi16(short(id)));
+        auto x = _mm512_mask_srli_epi16(pair, own, pair, 8);
+        auto a = _mm512_and_si512(x, _mm512_set1_epi16(63));
+        a = _mm512_subs_epu16(a, _mm512_set1_epi16(short(offset)));
+        auto first = _mm512_test_epi16_mask(pair, _mm512_set1_epi16(64));
+        auto neg = _mm512_test_epi16_mask(pair, _mm512_set1_epi16(128));
+        neg ^= (first & own) | (sign & ~own);
+        return _mm512_mask_sub_epi16(a, neg, _mm512_setzero_si512(), a);
+    }
+
+    static __attribute__((noinline)) void accumulate(const Bank &b, Soft *sum, int id, __m512i v, int pos, int n) {
+        auto lanes = mask(n);
+        auto a = _mm512_maskz_loadu_epi16(lanes, b.pair + pos);
+        auto clip = _mm512_set1_epi16(63);
+        auto first = _mm512_and_si512(a, clip);
+        auto second = _mm512_and_si512(_mm512_srli_epi16(a, 8), clip);
+        auto q = _mm512_min_epi16(clip, _mm512_abs_epi16(v));
+        auto take = _mm512_cmple_epi16_mask(q, first);
+        auto next = _mm512_min_epi16(second, _mm512_max_epi16(first, q));
+        auto out = _mm512_or_si512(_mm512_min_epi16(q, first), _mm512_slli_epi16(next, 8));
+        auto neg = _mm512_movepi16_mask(v);
+        auto marks = _mm512_and_si512(a, _mm512_set1_epi16(short(0xc0c0)));
+        marks = _mm512_mask_mov_epi16(marks, take,
+                                      _mm512_or_si512(_mm512_and_si512(marks, _mm512_set1_epi16(128)),
+                                                      _mm512_set1_epi16(short((id & 768) << 6))));
+        marks = _mm512_mask_add_epi16(marks, neg & take, marks, _mm512_set1_epi16(64));
+        marks = _mm512_xor_si512(marks, _mm512_maskz_set1_epi16(neg, 128));
+        _mm512_mask_storeu_epi16(b.pair + pos, lanes, _mm512_or_si512(out, marks));
+        _mm256_mask_storeu_epi8(b.tag + pos, lanes & take, _mm256_set1_epi8(char(id)));
+        if (sum) {
+            auto s = _mm512_maskz_loadu_epi16(lanes, sum + pos);
+            s = _mm512_add_epi16(s, Beliefs::lookup32(v));
+            _mm512_mask_storeu_epi16(sum + pos, lanes, _mm512_min_epi16(s, _mm512_set1_epi16(8192)));
+        }
+    }
+
+    static __attribute__((noinline)) int minimum(__m512i x, int n, int &lane) {
+        auto a = _mm512_mask_mov_epi16(_mm512_set1_epi16(32767), mask(n), _mm512_abs_epi16(x));
+        auto b = _mm256_min_epi16(_mm512_castsi512_si256(a), _mm512_extracti64x4_epi64(a, 1));
+        auto c = _mm_min_epi16(_mm256_castsi256_si128(b), _mm256_extracti128_si256(b, 1));
+        int m = _mm_extract_epi16(_mm_minpos_epu16(c), 0);
+        lane = first_set32(_mm512_mask_cmpeq_epi16_mask(mask(n), a, _mm512_set1_epi16(short(m))));
+        return m;
+    }
+
+    // Within a block the sign vector is arc-major, each arc has width
+    // equal to the number of actual data bits (possibly shortened).
+    static __attribute__((noinline)) void group(Compact &c, int round, int pos, int force, int &score,
+                                                int block, int edge, int len, const int *rows, const int *end,
+                                                const int *base) {
+        int to = round & 1, start = block * c.g.z;
+        int size = std::min(c.g.z, c.g.k - start);
+        int offset = c.sum ? 0 : round <= 12 ? 6 : 5;
+        for (int j = 0; j < size; j += 32) {
+            int n = std::min(size - j, 32), i = start + j;
+            auto raw = _mm256_maskz_loadu_epi8(mask(n), c.f.y.soft + i);
+            auto x = _mm512_cvtepi8_epi16(_mm256_max_epi8(raw, _mm256_set1_epi8(-127)));
+            if (pos >= i && pos < i + n)
+                x = _mm512_mask_add_epi16(x, 1u << (pos - i), x, _mm512_set1_epi16(short(force)));
+            unsigned decision = c.signs ? 0 : bits(c.f.word, i, n);
+            auto row = [&](int a) {
+                int r = rows[a] + j;
+                return r < end[a] ? r : r - end[a] + base[a];
+            };
+            auto read = [&](int a, int r) {
+                unsigned sign = c.signs ? bits(c.signs, edge + a * size + j, n) : decision;
+                return incoming(c.bank[1 - to], block, sign, offset, r, base[a], end[a] - r, n);
+            };
+            if (round)
+                for (int a = 0; a < len; ++a)
+                    x = _mm512_add_epi16(x, read(a, row(a)));
+            if (c.select) {
+                int lane = 0, m = minimum(x, n, lane), value = len * 9 - 2 * m;
+                if (value > score) {
+                    score = value;
+                    c.pick = i + lane;
+                }
+            }
+            for (int a = 0; a < len; ++a) {
+                int r = row(a), count = std::min(n, end[a] - r);
+                auto q = round ? _mm512_sub_epi16(x, read(a, r)) : x;
+                accumulate(c.bank[to], c.sum, block, q, r, count);
+                if (count < n) {
+                    auto tail = _mm512_permutexvar_epi16(sequence(count), q);
+                    accumulate(c.bank[to], c.sum, block, tail, base[a], n - count);
+                }
+                if (c.signs)
+                    store(c.signs, edge + a * size + j, n, _mm512_movepi16_mask(q));
+            }
+            store(c.f.word, i, n, _mm512_movepi16_mask(x));
+        }
+    }
+#elif BOBCAT_FEC_TU_ISA == 4
+    // Lane j visits check (turn+j) mod width. If the run crosses
+    // the seam, its two backing windows, each eight checks long,
+    // are disjoint. Table extensions preserve the other lanes.
+    struct Ring {
+        int pos, base, left;
+        static constexpr Byte seq[16] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15};
+
+        template <class T> uint16x8_t read(const T *p) const {
+            auto b = reinterpret_cast<const Byte *>(p);
+            if (left >= 8)
+                return vreinterpretq_u16_u8(vld1q_u8(b + 2 * pos));
+            int start = pos + left - 8;
+            auto i = vsubq_u8(vld1q_u8(seq), vdupq_n_u8(Byte(2 * left)));
+            auto lo = vqtbl1q_u8(vld1q_u8(b + 2 * start), vaddq_u8(i, vdupq_n_u8(16)));
+            return vreinterpretq_u16_u8(vqtbx1q_u8(lo, vld1q_u8(b + 2 * base), i));
+        }
+        uint8x8_t tags(const Byte *p) const {
+            if (left >= 8)
+                return vld1_u8(p + pos);
+            auto w = vcombine_u8(vld1_u8(p + pos + left - 8), vld1_u8(p + base));
+            return vqtbl1_u8(w, vadd_u8(vld1_u8(seq), vdup_n_u8(Byte(8 - left))));
+        }
+        template <class T> void write(T *p, uint16x8_t values) const {
+            auto b = reinterpret_cast<Byte *>(p);
+            auto v = vreinterpretq_u8_u16(values);
+            if (left >= 8) {
+                vst1q_u8(b + 2 * pos, v);
+                return;
+            }
+            auto first = b + 2 * (pos + left - 8), second = b + 2 * base;
+            auto i = vaddq_u8(vld1q_u8(seq), vdupq_n_u8(Byte(2 * left)));
+            vst1q_u8(first, vqtbx1q_u8(vld1q_u8(first), v, vsubq_u8(i, vdupq_n_u8(16))));
+            vst1q_u8(second, vqtbx1q_u8(vld1q_u8(second), v, i));
+        }
+        void mark(Byte *p, uint8x8_t v) const {
+            if (left >= 8) {
+                vst1_u8(p + pos, v);
+                return;
+            }
+            auto first = p + pos + left - 8, second = p + base;
+            auto i = vadd_u8(vld1_u8(seq), vdup_n_u8(Byte(left)));
+            vst1_u8(first, vtbx1_u8(vld1_u8(first), v, vsub_u8(i, vdup_n_u8(8))));
+            vst1_u8(second, vtbx1_u8(vld1_u8(second), v, i));
+        }
+    };
+    static constexpr Byte lane[8] = {1, 2, 4, 8, 16, 32, 64, 128};
+    static Byte mask8(uint16x8_t q) { return vaddv_u8(vand_u8(vmovn_u16(q), vld1_u8(lane))); }
+    static uint16x8_t expand8(Byte sign) { return vtstq_u16(vdupq_n_u16(sign), vmovl_u8(vld1_u8(lane))); }
+    static __attribute__((always_inline)) int16x8_t incoming8(const Bank &b, int id, Byte sign, int offset,
+                                                              Ring window) {
+        auto pair = window.read(b.pair);
+        auto tag = vmovl_u8(window.tags(b.tag));
+        auto src = vorrq_u16(tag, vandq_u16(vshrq_n_u16(pair, 6), vdupq_n_u16(768)));
+        auto own = vceqq_u16(src, vdupq_n_u16(Id(id)));
+        auto x = vbslq_u16(own, vshrq_n_u16(pair, 8), pair);
+        auto m = vqsubq_u16(vandq_u16(x, vdupq_n_u16(63)), vdupq_n_u16(Id(offset)));
+        auto first = vtstq_u16(pair, vdupq_n_u16(64));
+        auto neg = veorq_u16(vtstq_u16(pair, vdupq_n_u16(128)), vbslq_u16(own, first, expand8(sign)));
+        return vreinterpretq_s16_u16(vsubq_u16(veorq_u16(m, neg), neg));
+    }
+    // GCC needs a separate register set for the inverse permutation.
+    // Clang keeps the active decisions live across the inlined work.
+#if defined(__clang__)
+    __attribute__((always_inline))
+#else
+    __attribute__((noinline))
+#endif
+    static void
+    accumulate8(const Bank &b, Soft *sum, int id, int16x8_t v, Ring window) {
+        auto a = window.read(b.pair);
+        auto clip = vdupq_n_u16(63);
+        auto first = vandq_u16(a, clip);
+        auto second = vandq_u16(vshrq_n_u16(a, 8), clip);
+        auto q = vminq_u16(clip, vreinterpretq_u16_s16(vabsq_s16(v)));
+        auto take = vcleq_u16(q, first);
+        auto next = vminq_u16(second, vmaxq_u16(first, q));
+        auto out = vorrq_u16(vminq_u16(q, first), vshlq_n_u16(next, 8));
+        auto neg = vcltq_s16(v, vdupq_n_s16(0));
+        auto repl = vorrq_u16(vandq_u16(neg, vdupq_n_u16(64)), vdupq_n_u16(Id((id & 768) << 6)));
+        auto marks = vbslq_u16(take, repl, vandq_u16(a, vdupq_n_u16(0xc040)));
+        marks = vorrq_u16(marks, vandq_u16(veorq_u16(a, neg), vdupq_n_u16(128)));
+        window.write(b.pair, vorrq_u16(out, marks));
+        window.mark(b.tag, vbsl_u8(vmovn_u16(take), vdup_n_u8(Byte(id)), window.tags(b.tag)));
+        if (sum) {
+            static constexpr Beliefs::Tables table;
+            auto phi = Beliefs::lookup8(v, vld1q_u8_x4(table.lo), vld1q_u8(table.high));
+            auto s = vaddq_u16(window.read(sum), vreinterpretq_u16_s16(phi));
+            window.write(sum, vminq_u16(s, vdupq_n_u16(8192)));
+        }
+    }
+    // Use arc-major signs only for complete, byte-aligned groups.
+    static __attribute__((noinline)) void group8(Compact &c, int round, int pos, int force, int &score,
+                                                 int block, int edge, int len, int size, const int *rows,
+                                                 const int *end, const int *base) {
+        int to = round & 1, start = block * c.g.z;
+        int offset = c.sum ? 0 : round <= 12 ? 6 : 5;
+        for (int j = 0; j < size; j += 8) {
+            auto i = start + j;
+            auto x = vmovl_s8(vmax_s8(vld1_s8(c.f.y.soft + i), vdup_n_s8(-127)));
+            if (pos >= i && pos < i + 8)
+                x = vaddq_s16(x, vreinterpretq_s16_u16(
+                                     vandq_u16(expand8(Byte(1u << (pos - i))), vdupq_n_u16(Id(force)))));
+            auto window = [&](int a) {
+                int r = rows[a] + j;
+                if (r >= end[a])
+                    r += base[a] - end[a];
+                return Ring{r, base[a], end[a] - r};
+            };
+            auto read = [&](int a, Ring w) {
+                Byte sign = c.signs ? c.signs[(edge + a * size + j) / 8] : c.f.word[i / 8];
+                return incoming8(c.bank[1 - to], block, sign, offset, w);
+            };
+            if (round)
+                for (int a = 0; a < len; ++a)
+                    x = vaddq_s16(x, read(a, window(a)));
+            if (c.select) {
+                auto magn = vabsq_s16(x);
+                int m = vminvq_s16(magn), value = len * 9 - 2 * m;
+                if (value > score) {
+                    score = value;
+                    c.pick = i + first_set32(mask8(vceqq_s16(magn, vdupq_n_s16(Soft(m)))));
+                }
+            }
+            for (int a = 0; a < len; ++a) {
+                auto w = window(a);
+                auto q = round ? vsubq_s16(x, read(a, w)) : x;
+                accumulate8(c.bank[to], c.sum, block, q, w);
+                if (c.signs)
+                    c.signs[(edge + a * size + j) / 8] = mask8(vcltq_s16(q, vdupq_n_s16(0)));
+            }
+            c.f.word[i / 8] = mask8(vcltq_s16(x, vdupq_n_s16(0)));
+        }
+    }
+#endif
+
+    static __attribute__((noinline)) void step(Compact &c, int round, int pos, int force) {
+        auto &f = c.f;
+        auto &g = c.g;
+        int to = round & 1, from = 1 - to, edge = 0, score = INT_MIN;
+        if (c.sum)
+            memset(c.sum, 0, g.p * sizeof(Soft));
+        memset(c.bank[to].pair, 63, 2 * g.p);
+#if BOBCAT_FEC_TU_ISA == 4
+        // Tag updates may merge a partial set of lanes on the first visit.
+        memset(c.bank[to].tag, 0, g.p);
+#endif
+        if (!round) {
+            memset(f.word, 0, bytes(f.n));
+            if (c.signs)
+                memset(c.signs, 0, bytes(g.edges()));
+        }
+        int rows[13], end[13], base[13];
+        auto update = [&](int i, int id, int len) {
+            int q[13], x = f.input(i) + (i == pos ? force : 0);
+            if (round) {
+                // When per-edge signs do not fit, approximate the other
+                // signs by the last decision. The minimum is always exact.
+                for (int a = 0; a < len; ++a) {
+                    int r = rows[a], sign = c.signs ? get(c.signs, edge + a) : get(f.word, i);
+                    q[a] = c.bank[from].read(id, r, sign, c.sum ? 0 : round <= 12 ? 6 : 5);
+                    x += q[a];
+                }
+            }
+            if (c.select && !f.pinned(i)) {
+                int value = len * 9 - 2 * std::abs(x);
+                if (value > score) {
+                    score = value;
+                    c.pick = i;
+                }
+            }
+            if (get(f.word, i) != (x < 0))
+                flip(f.word, i);
+            for (int a = 0; a < len; ++a, ++edge) {
+                int r = rows[a], v = round ? x - q[a] : x;
+                c.bank[to].add(id, v, r);
+                if (c.sum)
+                    c.sum[r] = Soft(std::min(8192, c.sum[r] + Beliefs::lookup(v)));
+                if (c.signs && get(c.signs, edge) != (v < 0))
+                    flip(c.signs, edge);
+            }
+        };
+        for (int block = 0; block < g.blocks; ++block) {
+            int count = 0;
+            g.block(block, [&](int r, int turn) {
+                base[count] = g.start(r);
+                end[count] = g.start(r) + g.width(r);
+                rows[count++] = g.start(r) + turn;
+            });
+            int stop = std::min(g.k, (block + 1) * g.z);
+#ifdef WIDE
+            if (g.z >= 16 && !c.bank[to].high && f.y.soft && !f.y.repeat && !f.gate.opts.known_mask) {
+                group(c, round, pos, force, score, block, edge, count, rows, end, base);
+                edge += count * (stop - block * g.z);
+                continue;
+            }
+#elif BOBCAT_FEC_TU_ISA == 4
+            int size = stop - block * g.z;
+            if (g.z >= 16 && !(g.z % 8) && !(size % 8) && !c.bank[to].high && f.y.soft && !f.y.repeat &&
+                !f.gate.opts.known_mask) {
+                group8(c, round, pos, force, score, block, edge, count, size, rows, end, base);
+                edge += count * size;
+                continue;
+            }
+#endif
+            for (int i = block * g.z; i < stop; ++i) {
+                update(i, block, count);
+                for (int a = 0; a < count; ++a)
+                    if (++rows[a] == end[a])
+                        rows[a] = base[a];
+            }
+        }
+        for (int t = 0; t < g.p; ++t) {
+            rows[0] = g.index(t);
+            if (t + 1 < g.p)
+                rows[1] = g.index(t + 1);
+            if (g.lag && t + 7 < g.p)
+                rows[2] = g.index(t + 7);
+            update(g.k + rows[0], g.blocks + t % 16, 1 + (t + 1 < g.p) + (g.lag && t + 7 < g.p));
+        }
+        assert(edge == g.edges());
+        // When there is room, exclude the minimum exactly and use the
+        // aggregate magnitude as an approximation for other positions.
+        if (c.sum) {
+            for (int i = 0; i < g.p; ++i) {
+                auto &a = c.bank[to].pair[i];
+                int total = c.sum[i], rest = total - Beliefs::lookup(a & 63);
+                a = Id((a & 0xc0c0) | std::min(63, Beliefs::invert(total)) |
+                       (std::min(63, Beliefs::invert(rest)) << 8));
+            }
+        }
+    }
+
+    int metric(bool &valid) const {
+        Word s[64];
+        g.reduce(f.word, s);
+        int a = 0, cost = 0, history = 0;
+        valid = true;
+        int first = 0;
+#ifdef WIDE
+        if (f.y.soft && !f.y.repeat && !f.gate.opts.known_mask) {
+            auto sum = _mm512_setzero_si512();
+            for (; first + 64 <= f.k; first += 64) {
+                Word bits;
+                memcpy(&bits, f.word + first / 8, 8);
+                auto q = _mm512_loadu_si512(f.y.soft + first);
+                q = _mm512_max_epi8(q, _mm512_set1_epi8(-127));
+                auto m = _mm512_maskz_abs_epi8(bits ^ _mm512_movepi8_mask(q), q);
+                sum = _mm512_add_epi64(sum, _mm512_sad_epu8(m, _mm512_setzero_si512()));
+            }
+            cost = int(_mm512_reduce_add_epi64(sum));
+        }
+#elif BOBCAT_FEC_TU_ISA == 4
+        if (f.y.soft && !f.y.repeat && !f.gate.opts.known_mask) {
+            auto sum = vdupq_n_s32(0);
+            for (; first + 8 <= f.k; first += 8) {
+                auto q = vmax_s8(vld1_s8(f.y.soft + first), vdup_n_s8(-127));
+                auto diff =
+                    veor_u8(vclt_s8(q, vdup_n_s8(0)), vtst_u8(vdup_n_u8(f.word[first / 8]), vld1_u8(lane)));
+                sum = vpadalq_s16(sum, vmovl_s8(vand_s8(vreinterpret_s8_u8(diff), vabs_s8(q))));
+            }
+            cost = vaddvq_s32(sum);
+        }
+#endif
+        for (int i = first; i < f.k; ++i) {
+            int q = f.y[i];
+            if (get(f.word, i) != (q < 0) && !f.pinned(i))
+                cost += std::abs(q);
+        }
+        for (int t = 0; t < g.p; ++t) {
+            int r = g.index(t), i = g.k + r, q = f.y[i];
+            a ^= int((s[r / 64] >> (r % 64)) & 1);
+            if (g.lag)
+                a ^= history >> 6;
+            history = ((history & 63) << 1) | a;
+            valid &= a == get(f.word, i);
+            if (a != (q < 0))
+                cost += std::abs(q);
+        }
+        return cost;
+    }
+};
+
+static __attribute__((noinline)) void compact(Receiver &f, Arena mem, const Matrix &g) {
+    Compact c(g, f, mem);
+    constexpr int steps[] = {8, 16, 32, 48};
+    int end = steps[int(f.gate.opts.effort)];
+    bool expand = false;
+    int choices[3], count = 0;
+    int best = INT_MAX, at = 0, sign = 0, pos = -1;
+    Correction change;
+    auto stage = BOBCAT_EFFORT_ULTRA_FAST;
+    int last = -1, previous = 0, location = -1;
+    // The first evaluation records up to three different uncertain
+    // positions. Restart from the channel for either sign of each.
+    for (int j = 0; j <= 2 * count; ++j) {
+        int pick = j ? choices[(j - 1) / 2] : -1;
+        int force = j ? (j % 2 ? -2048 : 2048) : 0;
+        int limit = j ? (expand ? 44 : 28) : end;
+        for (int t = 0; t <= limit; ++t) {
+            f.gate.stage = j ? BOBCAT_EFFORT_DEEP
+                             : static_cast<bobcat_effort_t>(t <= 8    ? 0
+                                                            : t <= 16 ? 1
+                                                            : t <= 32 ? 2
+                                                                      : 3);
+            if (!j && c.sum && end == 48 && t == 32)
+                expand = f.allowance() >= 2 * f.p;
+            c.select = !j && c.sum && (t == 48 || (expand && (t == 32 || t == 40)));
+            c.pick = -1;
+            Compact::step(c, t, pick, force);
+            if (c.pick >= 0) {
+                bool fresh = true;
+                for (int i = 0; i < count; ++i)
+                    fresh &= choices[i] != c.pick;
+                if (fresh) {
+                    assert(count < 3);
+                    choices[count++] = c.pick;
+                }
+            }
+            Correction trial;
+            if (!j && t == 48)
+                trial = repair(f, g);
+            if (!f.single) {
+                // At most twelve bias probes plus one residual repair.
+                if (j && (expand ? t != 22 && t != 44 : t < 8 || t % 4))
+                    continue;
+                Byte tail = f.word[(f.k - 1) / 8];
+                if (trial.first >= 0) {
+                    trial.apply(f.word);
+                    f.trim();
+                    if (f.gate.offer(f.word))
+                        return;
+                    trial.apply(f.word);
+                    f.word[(f.k - 1) / 8] = tail;
+                }
+                f.trim();
+                if (f.gate.offer(f.word))
+                    return;
+                f.word[(f.k - 1) / 8] = tail;
+                continue;
+            }
+            bool valid;
+            int value = c.metric(valid);
+            if (trial.first >= 0)
+                value = trial.cost;
+            if (value < best) {
+                change = trial;
+                best = value;
+                stage = f.gate.stage;
+                at = t;
+                sign = force;
+                pos = pick;
+                if (c.saved)
+                    memcpy(c.saved, f.word, bytes(f.k));
+            }
+            last = t;
+            previous = force;
+            location = pick;
+            if (valid) {
+                if (!j)
+                    count = 0;
+                break;
+            }
+        }
+    }
+    if (f.single) {
+        // On the largest frames there may be no room for a second
+        // payload. Replay only the winning prefix with the same bias.
+        if (c.saved)
+            memcpy(f.word, c.saved, bytes(f.k));
+        else if (last != at || previous != sign || location != pos) {
+            c.select = false;
+            for (int t = 0; t <= at; ++t)
+                Compact::step(c, t, pos, sign);
+        }
+        f.gate.stage = stage;
+        if (change.first >= 0)
+            change.apply(f.word);
+        f.trim();
+        f.gate.offer(f.word);
+    }
+}
+
+// The small workspace can keep a layered decoder by packing each edge
+// into four bits. Even message levels allow exact half-sums. At degree
+// four these are at most 112, while the degree-13 columns need 364.
+struct Packed {
+    Receiver &f;
+    const Matrix &g;
+    int split;
+    Soft *large;
+    Llr *small;
+    Byte *edges;
+    Beliefs exact;
+    bool precise;
+    Id support[77];
+    static constexpr Llr value[16] = {0, 2, 4, 8, 12, 20, 32, 56, 0, -2, -4, -8, -12, -20, -32, -56};
+#ifdef WIDE
+    using Level = Soft;
+#else
+    using Level = Byte;
+#endif
+    static constexpr Level level[64] = {0, 0, 1, 1, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 4, 4, 5, 5, 5, 5, 5,
+                                        5, 5, 5, 5, 5, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6,
+                                        6, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7};
+
+    Packed(Receiver &f, const Matrix &g, Arena mem)
+        : f(f), g(g), split(g.hubs * g.z), large(nullptr), small(nullptr), edges(nullptr), exact(g) {
+        precise = f.n <= 5120 && f.p <= 256 && exact.compressed(mem);
+        if (!precise) {
+            large = mem.take<Soft>(split);
+            small = mem.take<Llr>(f.n - split);
+            edges = mem.take<Byte>((g.edges() + 1) / 2 + 16);
+            // Store reflected support to enumerate the blocks in each row.
+            int count = 0, base = 0;
+            for (int end : {g.hubs, g.hubs + g.triples, g.blocks}) {
+                for (int c = base; c < end; c += 16) {
+                    int copy;
+                    uint32_t m = g.layers(c, copy), row = 0;
+                    for (; m; m &= m - 1)
+                        row |= 1u << ((16 - first_set32(m)) & 15);
+                    assert(count < 77);
+                    support[count++] = Id(row);
+                }
+                base = end;
+            }
+        }
+    }
+    void reset() {
+        if (precise) {
+            exact.compress();
+            exact.reset(f);
+            return;
+        }
+        memset(large, 0, sizeof(Soft) * split);
+        memset(small, 0, f.n - split);
+        memset(edges, 0, (g.edges() + 1) / 2 + 16);
+    }
+    void fix(int i, int a) {
+        if (precise)
+            exact.x[i] += Soft(a);
+        else if (i < split)
+            large[i] = Soft(a / 2);
+        else
+            small[i - split] = a < 0 ? -127 : 127;
+    }
+    int posterior(int i) const {
+        if (precise)
+            return exact.x[i];
+        int s = i < split ? large[i] : small[i - split];
+        if (i >= split && std::abs(s) == 127)
+            s = s < 0 ? -1024 : 1024;
+        return f.input(i) + 2 * s;
+    }
+    void adjust(int i, int d) {
+        if (i < split) {
+            if (std::abs(large[i]) != 1024)
+                large[i] += Soft(d);
+        } else if (std::abs(small[i - split]) != 127)
+            small[i - split] += Llr(d);
+    }
+#ifdef WIDE
+    inline __m512i received(int first, __mmask32 lanes, __m512i &s) const {
+        auto channel = _mm256_maskz_loadu_epi8(lanes, f.y.soft + first);
+        auto a = _mm512_maskz_cvtepi8_epi16(lanes, _mm256_max_epi8(channel, _mm256_set1_epi8(-127)));
+
+        if (first < split)
+            s = _mm512_maskz_loadu_epi16(lanes, large + first);
+        else {
+            auto v = _mm256_maskz_loadu_epi8(lanes, small + (first - split));
+            s = _mm512_maskz_cvtepi8_epi16(lanes, v);
+            auto fixed = _mm512_cmpeq_epi16_mask(_mm512_abs_epi16(s), _mm512_set1_epi16(127));
+            auto mag = _mm512_set1_epi16(1024);
+            s = _mm512_mask_mov_epi16(
+                s, fixed, _mm512_mask_sub_epi16(mag, _mm512_movepi16_mask(s), _mm512_setzero_si512(), mag));
+        }
+        return _mm512_add_epi16(a, _mm512_add_epi16(s, s));
+    }
+    inline __m512i decode32(int edge, __mmask16 pairs, __mmask32 lanes, __m512i values) const {
+        auto packed = _mm256_cvtepu8_epi16(_mm_maskz_loadu_epi8(pairs, edges + edge / 2));
+        auto indices = _mm256_and_si256(_mm256_or_si256(packed, _mm256_slli_epi16(packed, 4)),
+                                        _mm256_set1_epi16(0x0f0f));
+        return _mm512_permutexvar_epi16(_mm512_maskz_cvtepu8_epi16(lanes, indices), values);
+    }
+    template <bool write> void arc32(int first, int length, int edge, Soft *sum, Soft *sign, int damp) {
+        __mmask32 lanes = 0xffffffffu >> (32 - length);
+        __mmask16 pairs = __mmask16((1u << (length / 2)) - 1);
+        auto values = _mm512_maskz_cvtepi8_epi16(0xffff, _mm256_maskz_loadu_epi8(0xffff, value));
+        auto m = decode32(edge, pairs, lanes, values);
+        __m512i s;
+        auto q = _mm512_sub_epi16(received(first, lanes, s), m);
+        auto p = Beliefs::lookup32(q);
+        auto u = _mm512_maskz_loadu_epi16(lanes, sum);
+        auto signs = _mm512_xor_si512(q, _mm512_maskz_loadu_epi16(lanes, sign));
+        if constexpr (!write) {
+            u = _mm512_min_epi16(_mm512_add_epi16(u, p), _mm512_set1_epi16(8192));
+            _mm512_mask_storeu_epi16(sum, lanes, u);
+            _mm512_mask_storeu_epi16(sign, lanes, signs);
+        } else {
+            auto h = Beliefs::update32(_mm512_sub_epi16(u, p), signs, m, damp);
+            auto i = _mm512_min_epi16(_mm512_abs_epi16(h), _mm512_set1_epi16(63));
+            auto code =
+                _mm512_permutex2var_epi16(_mm512_loadu_si512(level), i, _mm512_loadu_si512(level + 32));
+            code = _mm512_mask_add_epi16(code, _mm512_movepi16_mask(h), code, _mm512_set1_epi16(8));
+            auto two =
+                _mm256_maddubs_epi16(_mm512_maskz_cvtepi16_epi8(lanes, code), _mm256_set1_epi16(0x1001));
+            _mm256_mask_cvtepi16_storeu_epi8(edges + edge / 2, pairs, two);
+            auto next = _mm512_permutexvar_epi16(code, values);
+            auto delta = _mm512_srai_epi16(_mm512_sub_epi16(next, m), 1);
+            auto mask = lanes & _mm512_cmpneq_epi16_mask(_mm512_abs_epi16(s), _mm512_set1_epi16(1024));
+            s = _mm512_add_epi16(s, delta);
+            if (first < split)
+                _mm512_mask_storeu_epi16(large + first, mask, s);
+            else
+                _mm512_mask_cvtepi16_storeu_epi8(small + (first - split), mask, s);
+        }
+    }
+#endif
+#if BOBCAT_FEC_TU_ISA == 4
+    template <bool write, int damp>
+    __attribute__((noinline)) void lanes8(int first, int length, int edge, Soft *sum, Soft *sign) {
+        static constexpr Beliefs::Tables table;
+        auto high = vld1q_u8(table.high);
+        for (int j = 0; j < length; j += 8, edge += 8) {
+            uint32_t u;
+            memcpy(&u, edges + edge / 2, 4);
+            auto bytes0 = vreinterpret_u8_u32(vdup_n_u32(u));
+            auto id = vzip1_u8(vand_u8(bytes0, vdup_n_u8(15)), vshr_n_u8(bytes0, 4));
+            auto values = vld1q_s8(value);
+            auto m = vmovl_s8(vqtbl1_s8(values, id));
+            int i = first + j;
+            auto sample = vmax_s8(vld1_s8(f.y.soft + i), vdup_n_s8(-127));
+            auto raw = i < split ? vld1q_s16(large + i) : vmovl_s8(vld1_s8(small + (i - split)));
+            auto fixed = vceqq_s16(vabsq_s16(raw), vdupq_n_s16(i < split ? 1024 : 127));
+            auto limit = vbslq_s16(vcltzq_s16(raw), vdupq_n_s16(-1024), vdupq_n_s16(1024));
+            auto x = vbslq_s16(fixed, limit, raw);
+            auto q = vsubq_s16(vaddw_s8(vaddq_s16(x, x), sample), m);
+            auto tptr = &table;
+            const Byte *bins = level;
+#if defined(__GNUC__) && !defined(__clang__)
+            // Keep each table load next to its lookup on GCC.
+            __asm__("" : "+r"(tptr), "+r"(bins));
+#endif
+            auto phi = Beliefs::lookup8(q, vld1q_u8_x4(tptr->lo), high);
+            int t = j;
+            auto mag = vld1q_s16(sum + t);
+            auto neg = veorq_s16(vld1q_s16(sign + t), q);
+            if constexpr (!write) {
+                vst1q_s16(sum + t, vminq_s16(vaddq_s16(mag, phi), vdupq_n_s16(8192)));
+                vst1q_s16(sign + t, neg);
+            } else {
+                auto inv = vld1q_u8_x4(tptr->inv);
+                auto h = Beliefs::update8<damp>(vsubq_s16(mag, phi), neg, m, inv);
+                auto index = vmovn_u16(vreinterpretq_u16_s16(vminq_s16(vabsq_s16(h), vdupq_n_s16(63))));
+                auto code = vqtbl4_u8(vld1q_u8_x4(bins), index);
+                code = vorr_u8(code, vand_u8(vmovn_u16(vcltzq_s16(h)), vdup_n_u8(8)));
+                auto merged = vorr_u8(vuzp1_u8(code, code), vshl_n_u8(vuzp2_u8(code, code), 4));
+                uint32_t pair = vget_lane_u32(vreinterpret_u32_u8(merged), 0);
+                memcpy(edges + edge / 2, &pair, 4);
+                auto delta = vshrq_n_s16(vsubq_s16(vmovl_s8(vqtbl1_s8(values, code)), m), 1);
+                auto next = vbslq_s16(fixed, raw, vaddq_s16(raw, delta));
+                if (i < split)
+                    vst1q_s16(large + i, next);
+                else
+                    vst1_s8(small + (i - split), vmovn_s16(next));
+            }
+        }
+    }
+#endif
+    template <bool write, int damp>
+    int pass(int edge, const Arc *arc, int count, int w, Soft *sum, Soft *sign) {
+        for (int a = 0; a < count; ++a) {
+            int first = arc[a].base, shift = arc[a].turn;
+            int length = first < g.k ? std::min(g.z, g.k - first) : w - shift;
+#ifdef WIDE
+            if (f.y.soft && !f.y.repeat && !f.gate.opts.known_mask && !((edge | length) & 1)) {
+                arc32<write>(first, length, edge, sum + shift, sign + shift, damp);
+                edge += length;
+                continue;
+            }
+#endif
+            int j = 0;
+#if BOBCAT_FEC_TU_ISA == 4
+            if (f.y.soft && !f.y.repeat && !f.gate.opts.known_mask && !(edge & 1)) {
+                j = length & ~7;
+                if (j)
+                    lanes8<write, damp>(first, j, edge, sum + shift, sign + shift);
+                edge += j;
+            }
+#endif
+            for (; j < length; ++j, ++edge) {
+                Byte &v = edges[edge / 2];
+                int d = 4 * (edge % 2), m = value[(v >> d) & 15];
+                int i = first + j, q = posterior(i) - m, t = shift + j;
+                if constexpr (!write) {
+                    sum[t] = Soft(std::min(8192, sum[t] + Beliefs::lookup(q)));
+                    sign[t] ^= Soft(q);
+                } else {
+                    int h = Beliefs::invert(sum[t] - Beliefs::lookup(q));
+                    if ((sign[t] ^ q) < 0)
+                        h = -h;
+                    h += (m - h) * damp / 16;
+                    int u = level[std::min(63, std::abs(h))] | (h < 0 ? 8 : 0);
+                    v = Byte((v & ~(15 << d)) | (u << d));
+                    adjust(i, (value[u] - m) / 2);
+                }
+            }
+        }
+        return edge;
+    }
+    // A single layer fits on the stack. In either representation its
+    // final data arc may be short and the staircase may wrap.
+    int arcs(Arc *arc, int r) {
+        if (precise) {
+            exact.arc = arc;
+            exact.layer(r);
+            exact.arc = nullptr;
+            return exact.first[r + 1];
+        }
+        int count = 0, j = 0, base = 0;
+        for (int end : {g.hubs, g.hubs + g.triples, g.blocks}) {
+            for (int start = base; start < end; start += 16) {
+                uint32_t m = support[j++];
+                m = ((m << r) | (m >> (16 - r))) & ((1u << std::min(16, end - start)) - 1u);
+                for (; m; m &= m - 1) {
+                    int c = start + first_set32(m);
+                    assert(count < layer_limit);
+                    arc[count++] = {Id(c * g.z), Id(packed_turn(g, c, r))};
+                }
+            }
+            base = end;
+        }
+        assert(count + 2 + g.lag <= layer_limit);
+        arc[count++] = {Id(g.k + g.start(r)), 0};
+        arc[count++] = {Id(g.k + g.start((r + 15) % 16)), Id(!r)};
+        if (g.lag)
+            arc[count++] = {Id(g.k + g.start((r + 9) % 16)), Id(r < 7)};
+        return count;
+    }
+
+    template <int damp> static __attribute__((noinline)) void sweep(Packed &b) {
+        Arc arc[layer_limit];
+        if (b.precise) {
+            b.exact.arc = arc;
+            Beliefs::sweep<damp, true>(b.exact);
+            b.exact.arc = nullptr;
+            return;
+        }
+        const Matrix &g = b.g;
+        int edge = 0;
+        for (int r = 0; r < 16; ++r) {
+            int w = g.width(r), count = b.arcs(arc, r);
+            // Each row starts on a byte, with at most one unused nibble.
+            edge = (edge + 1) & ~1;
+            Soft sum[64]{}, sign[64]{};
+            b.pass<false, 0>(edge, arc, count, w, sum, sign);
+            for (int j = 0; j < w; ++j) {
+                sum[j] = sum[j + w] = Soft(std::min(8192, sum[j] + sum[j + w]));
+                sign[j] = sign[j + w] = sign[j] ^ sign[j + w];
+            }
+            edge = b.pass<true, damp>(edge, arc, count, w, sum, sign);
+        }
+        assert(g.edges() <= edge && edge < g.edges() + 16);
+    }
+    bool valid() const {
+        if (precise)
+            exact.pack(f);
+        else {
+            memset(f.word, 0, bytes(f.n));
+            for (int i = 0; i < f.n; ++i)
+                if (posterior(i) < 0)
+                    flip(f.word, i);
+        }
+        Word s[8];
+        syndrome(g, f.word, s);
+        for (int j = 0; j < words(g.p); ++j)
+            if (s[j])
+                return false;
+        return true;
+    }
+    // Use the same energy heuristic for the queue in either layout.
+    // A fixed variable contributes 2048 * 8 to the normalization.
+    __attribute__((noinline)) int energy(int depth, bool &good) {
+        good = true;
+        int edge = 0, total = depth * 16384;
+        for (int i = 0; i < f.n; ++i)
+            total += 8 * std::abs(f.input(i)) + (g.degree(i) - 1) * Batch::normal(posterior(i));
+        Arc arc[layer_limit];
+        for (int r = 0; r < 16; ++r) {
+            int w = g.width(r), count = arcs(arc, r);
+            if (!precise)
+                edge = (edge + 1) & ~1;
+            Soft sum[64]{}, sign[64]{};
+            for (int a = 0; a < count; ++a) {
+                int first = arc[a].base, shift = arc[a].turn;
+                int length = first < g.k ? std::min(g.z, g.k - first) : w - shift;
+#ifdef WIDE
+                if (precise ||
+                    (f.y.soft && !f.y.repeat && !f.gate.opts.known_mask && !((edge | length) & 1))) {
+                    __mmask32 lanes = 0xffffffffu >> (32 - length);
+                    __m512i p, m;
+                    if (precise) {
+                        p = _mm512_maskz_loadu_epi16(lanes, exact.x + first);
+                        m = _mm512_cvtepi8_epi16(_mm256_maskz_loadu_epi8(lanes, exact.msg + edge));
+                    } else {
+                        __m512i s;
+                        auto values =
+                            _mm512_maskz_cvtepi8_epi16(0xffff, _mm256_maskz_loadu_epi8(0xffff, value));
+                        p = received(first, lanes, s);
+                        m = decode32(edge, __mmask16((1u << (length / 2)) - 1), lanes, values);
+                    }
+                    auto q = _mm512_sub_epi16(p, m);
+                    auto mag = Batch::normal(q);
+                    if (!precise) {
+                        auto neg = _mm512_cmplt_epi16_mask(p, _mm512_set1_epi16(-1300));
+                        auto pos = _mm512_cmpgt_epi16_mask(p, _mm512_set1_epi16(1300));
+                        mag = _mm512_mask_sub_epi16(mag, neg, mag, _mm512_slli_epi16(m, 3));
+                        mag = _mm512_mask_add_epi16(mag, pos, mag, _mm512_slli_epi16(m, 3));
+                    }
+                    auto norm = _mm512_madd_epi16(_mm512_maskz_mov_epi16(lanes, mag), _mm512_set1_epi16(1));
+                    total -= _mm512_reduce_add_epi32(norm);
+                    auto phi =
+                        _mm512_add_epi16(_mm512_maskz_loadu_epi16(lanes, sum + shift), Beliefs::lookup32(q));
+                    _mm512_mask_storeu_epi16(sum + shift, lanes,
+                                             _mm512_min_epi16(phi, _mm512_set1_epi16(8192)));
+                    auto signs = _mm512_or_si512(_mm512_and_si512(q, _mm512_set1_epi16(-32768)),
+                                                 _mm512_srli_epi16(p, 15));
+                    auto v = _mm512_xor_si512(signs, _mm512_maskz_loadu_epi16(lanes, sign + shift));
+                    _mm512_mask_storeu_epi16(sign + shift, lanes, v);
+                    edge += length;
+                    continue;
+                }
+#endif
+                for (int j = 0; j < length; ++j, ++edge) {
+                    int m = precise ? exact.msg[edge] : value[(edges[edge / 2] >> (4 * (edge % 2))) & 15];
+                    int p = posterior(first + j), q = p - m;
+                    total -= Batch::normal(q);
+                    // In the packed representation an imposed decision
+                    // keeps its sentinel in place of a running sum.
+                    if (!precise && std::abs(p) > 1300 && !f.pinned(first + j))
+                        total += p > 0 ? -8 * m : 8 * m;
+                    int lane = j + shift;
+                    sum[lane] = Soft(std::min(8192, sum[lane] + Beliefs::lookup(q)));
+                    sign[lane] ^= Soft((q < 0 ? -32768 : 0) + (p < 0));
+                }
+            }
+            for (int j = 0; j < w; ++j) {
+                good &= !((sign[j] ^ sign[j + w]) & 1);
+                int h = Beliefs::invert(sum[j] + sum[j + w]);
+                total += Batch::logpart[std::min(h, 63)] + ((sign[j] ^ sign[j + w]) < 0 ? 16 * h : 0);
+            }
+        }
+        assert(g.edges() <= edge && edge < g.edges() + 16);
+
+        return total;
+    }
+
+    // A four-way start avoids committing the entire search to the
+    // estimated reliability of one initial bit.
+    void seed(Decisions &queue) const {
+        int chosen[2] = {-1, -1}, best[2] = {INT_MIN, INT_MIN};
+        for (int i = 0; i < f.n; ++i) {
+            int q = posterior(i);
+            if (std::abs(q) >= 800)
+                continue;
+            int score = 30 * (g.degree(i) > 4) - std::abs(std::abs(q) - 1);
+            if (score > best[1]) {
+                int j = score > best[0] ? 0 : 1;
+                if (!j) {
+                    best[1] = best[0];
+                    chosen[1] = chosen[0];
+                }
+                best[j] = score;
+                chosen[j] = i;
+            }
+        }
+        if (chosen[1] < 0)
+            return;
+        queue.push(400000u << 12, chosen[0], posterior(chosen[0]));
+        uint32_t a = queue.pop(), b = queue.pop();
+        queue.push(a, chosen[1], posterior(chosen[1]));
+        queue.push(b, chosen[1], posterior(chosen[1]));
+    }
+
+    // Elimination borrows the entire arena after the two sorting
+    // passes. The next conditioned path rebuilds its state from input.
+    __attribute__((noinline)) void search(Decisions &queue, int budget, Arena mem) {
+        int margin = f.allowance(), ep = 0, shown = INT_MAX;
+        if (margin < 2 * f.p || !f.best)
+            budget = 8;
+        if (precise) {
+            seed(queue);
+            budget -= 4;
+        }
+        bool short_code = f.p <= 256;
+        int trial = 0;
+        for (int t = 0; t < budget; ++t) {
+            uint32_t id = 0;
+            int depth = 0, e = 0;
+            bool good = true;
+            if (t) {
+                if (!queue.size)
+                    break;
+                id = queue.pop();
+                reset();
+                depth = queue.condition(id, [&](int i, int v) { fix(i, v); });
+                if (precise) {
+                    for (int j = 0; j < 9; ++j)
+                        sweep<1>(*this);
+                    for (int j = 0; j < 3; ++j)
+                        sweep<6>(*this);
+                } else if (short_code) {
+                    for (int j = 0; j < 10; ++j)
+                        sweep<1>(*this);
+                    sweep<2>(*this);
+                } else {
+                    for (int j = 0; j < 15; ++j)
+                        sweep<1>(*this);
+                }
+                if (short_code)
+                    e = energy(depth, good);
+                if (good && valid()) {
+                    f.save(f.measure());
+                    int reserve = precise ? 20 : short_code ? 90 : 88;
+                    if ((!f.single || f.best <= margin - reserve) && f.emit(1))
+                        return;
+                    continue;
+                }
+            }
+            if (short_code) {
+                if (!t)
+                    e = energy(depth, good);
+                if (!t)
+                    ep = e;
+                // A key reserves 20 bits for the biased energy and
+                // branch charge. At |q| < 800 the latter is < 26000.
+                int64_t prev = t ? int(id >> 12) - 400000 : 0;
+                int64_t cost = prev * 30 / 100 + (int64_t(e) - ep) * (precise ? 150 : 117) / 100 + 400000;
+                cost = std::clamp<int64_t>(cost, 0, 1000000);
+                id = (uint32_t(cost) << 12) | (id & Decisions::mask);
+            }
+            bool use = short_code && (t < (precise ? 4 : 5) || t % (precise ? 2 : 3) == 0);
+            auto last = reinterpret_cast<Soft *>(mem.data + mem.left) - f.n;
+            assert(precise ? last == exact.x : reinterpret_cast<Byte *>(last) >= edges);
+            int pick = -1, score = INT_MIN, chosen = 0;
+            for (int i = 0; i < f.n; ++i) {
+                int q = posterior(i);
+                if (use)
+                    last[i] = Soft(q);
+                if (std::abs(q) >= 800)
+                    continue;
+                int value = short_code ? (g.degree(i) > 4 ? (precise ? 15 : 14) : 0) - std::abs(q)
+                                       : 6 * g.degree(i) - 2 * std::abs(q - (q >= 0 ? 1 : -1));
+                if (value > score) {
+                    score = value;
+                    pick = i;
+                    chosen = q;
+                }
+            }
+            if (depth < 24 && pick >= 0 && (t || !queue.size))
+                queue.push(id, pick, chosen);
+            if (!use)
+                continue;
+            // Only path decisions carry artificial information. A strong
+            // unconstrained posterior can also exceed the branch cutoff.
+            queue.condition(id, [&](int i, int) { last[i] = Soft(f.input(i)); });
+            int width = precise ? 370 : 410, num = precise ? 3 * trial : t;
+            int pairs = num % 3 ? 152 : width;
+            int limit = precise ? 10800 : 18000;
+            int span = width + (precise ? 130 : 128);
+            if (f.p <= 128)
+                Reencode<2>::run(f, mem, &g, {nullptr, last}, 1, num, width, pairs, limit, span, nullptr, 4);
+            else
+                Reencode<4>::run(f, mem, &g, {nullptr, last}, 1, num, width, pairs, limit, span, nullptr, 4);
+            ++trial;
+            if (!f.single && f.best < shown) {
+                shown = f.best;
+                if (f.emit(1))
+                    return;
+            }
+            if (f.single && (precise || t) && f.best <= margin - (precise ? 20 : 32) &&
+                f.best <= ep / 16 - (precise ? 5 : 12))
+                return;
+        }
+    }
+
+    static __attribute__((noinline)) bool run(Receiver &f, Arena mem, const Matrix &g) {
+        // This scoped buffer stores one candidate and both queue arrays.
+        alignas(8) Byte storage[4096];
+        Arena local{storage, sizeof storage};
+        // A dense short graph can borrow the working word's space.
+        // All candidate data and the queue survive in local storage.
+        int split = g.hubs * g.z;
+        auto pad = [](int n) { return (n + 7) & ~7; };
+        bool borrow = pad(2 * split) + pad(f.n - split) + pad((g.edges() + 1) / 2 + 16) > mem.left;
+        if (borrow)
+            mem = {f.word, 32768};
+        Packed b(f, g, mem);
+        if (!b.precise && (!b.large || !b.small || !b.edges))
+            return false;
+        int budget = borrow ? 248 : b.precise ? 416 : g.p <= 256 ? 375 : 280;
+        Byte *best = local.take<Byte>(bytes(f.k));
+        auto word = borrow ? local.take<Byte>(bytes(f.n)) : f.word;
+        Decisions queue;
+        if (!best || !word || !queue.init(local, budget))
+            return false;
+        assert(!f.used);
+        f.word = word;
+        f.list = best;
+        b.reset();
+        constexpr int steps[] = {6, 14, 24, 40};
+        int done = 0;
+        for (int stage = 0; stage <= int(f.gate.opts.effort); ++stage) {
+            int end = b.precise && stage == 3 ? 32 : steps[stage];
+            f.gate.stage = static_cast<bobcat_effort_t>(stage);
+            while (done < end) {
+                sweep<2>(b);
+                ++done;
+                if ((done == 1 || done % 4 == 0 || done == end) && b.valid()) {
+                    if (converged(f, g, mem))
+                        return true;
+                }
+            }
+            if (!f.single || stage == int(f.gate.opts.effort)) {
+                if (stage == 3 && alternative(f, g))
+                    return true;
+                complete(f);
+                if (!f.single && f.emit(1))
+                    return true;
+            }
+        }
+        if (f.gate.opts.effort == BOBCAT_EFFORT_DEEP)
+            b.search(queue, budget, mem);
+        if (!f.gate.accepted)
+            f.emit(64);
+        return true;
+    }
+};
+
+static __attribute__((noinline)) void decode(int n, int k, const Channel &y, Byte *data, Gate &gate, bool low,
+                                             bool greedy) {
+    // A systematic payload can pass independently of parity errors.
+    // Preserve the short clean path when verification can try again.
+    if (!greedy && gate.opts.verify_cb && gate.cap > 1) {
+        y.pack(0, k, data);
+        if (gate.opts.known_mask)
+            for (int i = 0; i < k; ++i)
+                if (get(gate.opts.known_mask, i) && get(gate.opts.known_bits, i) != get(data, i))
+                    flip(data, i);
+        if (gate.offer(data))
+            return;
+    }
+    Arena mem{data, greedy ? 8192 : low ? 32768 : 524288};
+    Receiver f(n, k, y, gate, mem, low);
+    Arena compact_mem = mem;
+    if (greedy)
+        y.pack(0, n, f.word);
+    else {
+        f.list = mem.take<Byte>(f.slots * bytes(k));
+        assert(f.list);
+        f.hard();
+    }
+    if (direct(f, greedy) || greedy)
+        return;
+    if (algebraic(n, k)) {
+        if (!f.single && !f.used && f.slots < 64) {
+            int stride = 2 * (f.p + 6);
+            int available = compact_mem.left - 38 * f.p - 408;
+            int reserve = std::min(328, (mem.left - 38 * f.p - 400) / 40);
+            int slots = std::min(64, (available - 40 * reserve) / stride);
+            if (slots > f.slots) {
+                mem = compact_mem;
+                f.slots = slots;
+                f.stride = stride;
+                f.list = mem.take<Byte>(slots * stride);
+                assert(f.list);
+            }
+        }
+        return small(f, mem, low);
+    }
+    Matrix g(n, k);
+    if (low && n <= 8192 && g.p <= 512 && Packed::run(f, compact_mem, g))
+        return;
+    Beliefs b(g);
+    Arena work = mem;
+    if (b.init(work))
+        layered(f, work, b, mem);
+    else
+        compact(f, compact_mem, g);
+}
+} // namespace high
